@@ -273,6 +273,7 @@ func (a *App) View() {
 	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
 	a.linkTarget(root)
 	a.bindOrderRoot(root)
+	a.bindDRMOrderRoot(root)
 	a.bindQueueRoot(root)
 	a.flightQ(root)
 
@@ -355,6 +356,7 @@ func (a *App) View() {
 			a.playerTitleSlot(shown, titleClear)
 		})
 		a.codecDragGhost()
+		a.drmDragGhost()
 		a.queueDragGhost()
 		a.playerOverlay(page)
 	})

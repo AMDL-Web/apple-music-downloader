@@ -229,21 +229,62 @@ export const FIELDS = [
       { value: 'album', label: 'Album + track gain', hint: 'Writes album and track gain for stereo albums (skips Atmos).' },
     ],
   },
+  // Music videos
   {
     key: 'download.music_video_quality',
-    section: 'quality',
-    group: 'music_videos',
+    section: 'music_video',
+    group: 'video_quality',
     type: 'select',
-    label: 'Music video quality',
-    defaultValue: 'best',
+    label: 'Max resolution',
+    help: 'Picks the highest tier up to this cap.',
+    defaultValue: '2160p',
     options: [
-      { value: 'best', label: 'Best available' },
+      { value: '2160p', label: '4K (2160p)' },
       { value: '1080p', label: '1080p HD' },
       { value: '720p', label: '720p HD' },
       { value: '480p', label: '480p SD' },
       { value: 'sd', label: 'SD' },
     ],
   },
+  {
+    key: 'download.music_video_codec',
+    section: 'music_video',
+    group: 'video_quality',
+    type: 'select',
+    label: 'Video codec',
+    defaultValue: 'hevc',
+    options: [
+      { value: 'hevc', label: 'HEVC first' },
+      { value: 'h264', label: 'H.264 first' },
+    ],
+  },
+  {
+    key: 'download.music_video_dynamic_range',
+    section: 'music_video',
+    group: 'video_quality',
+    type: 'select',
+    label: 'Dynamic range',
+    defaultValue: 'hdr',
+    options: [
+      { value: 'hdr', label: 'HDR first', hint: 'Prefers HDR10/HLG and skips Dolby Vision.' },
+      { value: 'dv', label: 'Dolby Vision first', hint: 'Prefers Dolby Vision for compatible displays.' },
+      { value: 'sdr', label: 'SDR only', hint: 'Always selects SDR for consistent colors.' },
+    ],
+  },
+  {
+    key: 'download.music_video_audio',
+    section: 'music_video',
+    group: 'video_quality',
+    type: 'select',
+    label: 'Video audio',
+    defaultValue: 'aac',
+    options: [
+      { value: 'aac', label: 'Stereo AAC' },
+      { value: 'atmos', label: 'Dolby Atmos first' },
+      { value: 'ac3', label: 'Dolby Digital first' },
+    ],
+  },
+  { key: 'download.music_video_path_format', section: 'music_video', group: 'names', type: 'template', label: 'Music videos', defaultValue: 'music-videos/{ArtistName}/{SongName}' },
   // Storage & files
   {
     key: 'download.downloads_dir',
@@ -274,12 +315,7 @@ export const FIELDS = [
   { key: 'download.library_path_format', section: 'files', group: 'names', type: 'template', label: 'Library', help: 'Songs, albums and artists; {SongNumber} counts across discs and {TrackNumber} restarts at 1 per disc.', defaultValue: 'library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}' },
   { key: 'download.playlist_path_format', section: 'files', group: 'names', type: 'template', label: 'Playlists', help: '{SongNumber} is the position in the playlist.', defaultValue: 'playlists/{PlaylistName}/{SongNumber:02d}. {SongName}' },
   { key: 'download.station_path_format', section: 'files', group: 'names', type: 'template', label: 'Stations', help: '{SongNumber} is the position in the station’s track list.', defaultValue: 'stations/{StationName}/{SongNumber:02d}. {SongName}' },
-  { key: 'download.music_video_path_format', section: 'files', group: 'names', type: 'template', label: 'Music videos', defaultValue: 'music-videos/{ArtistName}/{SongName}' },
-  {
-    key: 'download.disc_folder_format',
-    section: 'files',
-    group: 'names',
-    type: 'select',
+  { key: 'download.disc_folder_format', section: 'files', group: 'names', type: 'select',
     label: 'Multi-disc subfolder',
     help: 'Skipped for single-disc albums.',
     defaultValue: '',
@@ -651,7 +687,7 @@ export const FIELD_GROUP_LABELS = {
   lossless: 'Lossless audio',
   integrity: 'File verification',
   loudness: 'Loudness',
-  music_videos: 'Music videos',
+  video_quality: 'Video quality',
   folders: 'Folders',
   names: 'File names',
   defaults: 'Static covers',
@@ -690,6 +726,11 @@ const REQUIRES = {
   'download.lyrics_file_timing': savesLRC,
   'download.lyrics_extras': usesLyricsDefault('download.lyrics_file_extras'),
   'download.lyrics_file_extras': savesLRC,
+  'download.music_video_dynamic_range': (v) => {
+    const q = String(v('download.music_video_quality') ?? '2160p').trim().toLowerCase();
+    if (q === '' || q === 'best' || q === '4k' || q === '2160p') return true;
+    return String(v('download.music_video_codec') || 'hevc').trim().toLowerCase() !== 'h264';
+  },
 };
 
 /** Whether the field of `key` takes no input under the values `valueOf` gives (the draft over the base). */

@@ -120,6 +120,8 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupIntegrity()
 	case "Loudness":
 		return locales.FieldGroupLoudness()
+	case "VideoQuality":
+		return locales.FieldGroupMusicVideoQuality()
 	case "Music videos":
 		return locales.FieldGroupMusicVideos()
 	case "Appearance":
@@ -270,14 +272,32 @@ var configFields = []configField{
 			{value: "track", labelFn: locales.FieldOptReplayGainTrack},
 			{value: "album", labelFn: locales.FieldOptReplayGainAlbum},
 		}},
-	{key: "download.music_video_quality", section: "quality", group: "Music videos", kind: fieldSelect, labelFn: locales.FieldMusicVideoQualityLabel,
+	{key: "download.music_video_quality", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVQualityLabel,
 		options: []option{
-			{value: "best", labelFn: locales.FieldOptVideoQualityBest},
+			{value: "2160p", labelFn: locales.FieldOptMV2160p},
 			{value: "1080p", label: "1080p HD"},
 			{value: "720p", label: "720p HD"},
 			{value: "480p", label: "480p SD"},
 			{value: "sd", label: "SD"},
 		}},
+	{key: "download.music_video_codec", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVCodecLabel,
+		options: []option{
+			{value: "hevc", labelFn: locales.FieldOptMVHEVC},
+			{value: "h264", labelFn: locales.FieldOptMVH264},
+		}},
+	{key: "download.music_video_dynamic_range", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVRangeLabel,
+		options: []option{
+			{value: "hdr", labelFn: locales.FieldOptMVRangeHDR},
+			{value: "dv", labelFn: locales.FieldOptMVRangeDV},
+			{value: "sdr", labelFn: locales.FieldOptMVRangeSDR},
+		}},
+	{key: "download.music_video_audio", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVAudioLabel,
+		options: []option{
+			{value: "aac", labelFn: locales.FieldOptMVAudioAAC},
+			{value: "atmos", labelFn: locales.FieldOptMVAudioAtmos},
+			{value: "ac3", labelFn: locales.FieldOptMVAudioAC3},
+		}},
+	{key: "download.music_video_path_format", section: "music_video", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldMusicVideoPathLabel},
 
 	{key: "download.downloads_dir", section: "files", kind: fieldPath, confirm: true, labelFn: locales.FieldDownloadsDirLabel},
 	{key: "download.temp_dir", section: "files", kind: fieldPath, labelFn: locales.FieldTempDirLabel},
@@ -288,7 +308,6 @@ var configFields = []configField{
 		helpFn: locales.FieldPlaylistPathHelp},
 	{key: "download.station_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldStationPathLabel,
 		helpFn: locales.FieldStationPathHelp},
-	{key: "download.music_video_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldMusicVideoPathLabel},
 	{key: "download.disc_folder_format", section: "files", group: "File names", kind: fieldSelect, labelFn: locales.FieldDiscFolderLabel,
 		options: []option{
 			{value: "", labelFn: locales.StatusOff}, {value: "CD{DiscNumber}", label: "CD1"}, {value: "Disc {DiscNumber}", label: "Disc 1"},

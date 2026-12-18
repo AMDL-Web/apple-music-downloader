@@ -1,0 +1,484 @@
+package drm
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const indexFileName = "index.json"
+
+type persistedIndex struct {
+	Version     int          `json:"version"`
+	Credentials []Credential `json:"credentials"`
+}
+
+// Store manages the prioritized pool of up to MaxCredentials PlayReady (.prd)
+// and Widevine (.wvd) device credentials in a private directory (0700/0600) or
+// purely in memory (NewMemoryStore).
+type Store struct {
+	mu           sync.RWMutex
+	dir          string
+	creds        []Credential
+	memBlobs     map[string][]byte
+	live         LiveProvider
+	probeAdamIDs []string
+	now          func() time.Time
+}
+
+// NewStore opens or initializes a file-backed DRM credential store rooted at dir.
+func NewStore(dir string, live LiveProvider) (*Store, error) {
+	s := &Store{
+		dir:      dir,
+		memBlobs: map[string][]byte{},
+		live:     live,
+		now:      time.Now,
+	}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// NewMemoryStore creates an in-memory DRM store with no disk I/O (for tests and demo mode).
+func NewMemoryStore(live LiveProvider) *Store {
+	return &Store{
+		memBlobs: map[string][]byte{},
+		live:     live,
+		now:      time.Now,
+	}
+}
+
+// SetLiveProvider attaches or replaces the live license probe provider.
+func (s *Store) SetLiveProvider(live LiveProvider) {
+	s.mu.Lock()
+	s.live = live
+	s.mu.Unlock()
+}
+
+func (s *Store) load() error {
+	if s.dir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(s.dir, indexFileName))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("drm: read index: %w", err)
+	}
+	var idx persistedIndex
+	if err := json.Unmarshal(raw, &idx); err != nil {
+		return fmt.Errorf("drm: parse index: %w", err)
+	}
+	valid := make([]Credential, 0, len(idx.Credentials))
+	for _, c := range idx.Credentials {
+		if len(valid) >= MaxCredentials {
+			break
+		}
+		if c.ID == "" || (c.Kind != KindPlayReady && c.Kind != KindWidevine) {
+			continue
+		}
+		blobPath := s.blobPath(c.ID, c.Kind)
+		if _, err := os.Stat(blobPath); err != nil {
+			continue
+		}
+		valid = append(valid, c)
+	}
+	s.creds = normalizeCredentialOrder(valid)
+	return nil
+}
+
+func (s *Store) blobPath(id string, kind Kind) string {
+	ext := ".wvd"
+	if kind == KindPlayReady {
+		ext = ".prd"
+	}
+	return filepath.Join(s.dir, id+ext)
+}
+
+func normalizeCredentialOrder(list []Credential) []Credential {
+	enabled := make([]Credential, 0, len(list))
+	disabled := make([]Credential, 0, len(list))
+	for _, c := range list {
+		if c.Enabled {
+			enabled = append(enabled, c)
+		} else {
+			disabled = append(disabled, c)
+		}
+	}
+	return append(enabled, disabled...)
+}
+
+// Snapshot returns the current ordered credentials and unlocked MV capabilities.
+func (s *Store) Snapshot() Snapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	list := slices.Clone(s.creds)
+	if list == nil {
+		list = []Credential{}
+	}
+	return Snapshot{
+		MaxCredentials: MaxCredentials,
+		Credentials:    list,
+		Capabilities:   ComputeCapabilities(list),
+	}
+}
+
+// Import auto-detects, validates, deduplicates, and persists a .prd or .wvd
+// credential. When autoVerify is true and a live Apple Music account is ready,
+// Import immediately runs a read-only Apple license probe before returning.
+func (s *Store) Import(ctx context.Context, fileName string, raw []byte, autoVerify bool) (Credential, error) {
+	parsed, err := ParseAndValidate(fileName, raw, s.now())
+	if err != nil {
+		return Credential{}, err
+	}
+
+	s.mu.Lock()
+	for _, existing := range s.creds {
+		if existing.Fingerprint == parsed.meta.Fingerprint {
+			s.mu.Unlock()
+			return existing, ErrDuplicate
+		}
+	}
+	if len(s.creds) >= MaxCredentials {
+		s.mu.Unlock()
+		return Credential{}, ErrLimitReached
+	}
+
+	id, err := newCredentialID()
+	if err != nil {
+		s.mu.Unlock()
+		return Credential{}, err
+	}
+	parsed.meta.ID = id
+	blob := bytes.Clone(raw)
+
+	if err := s.writeBlobLocked(id, parsed.meta.Kind, blob); err != nil {
+		s.mu.Unlock()
+		return Credential{}, err
+	}
+	// Place newly imported enabled credential at the end of the enabled block.
+	next := normalizeCredentialOrder(append(slices.Clone(s.creds), parsed.meta))
+	if err := s.writeIndexLocked(next); err != nil {
+		s.removeBlobLocked(id, parsed.meta.Kind)
+		s.mu.Unlock()
+		return Credential{}, err
+	}
+	s.creds = next
+	live := s.live
+	adamIDs := slices.Clone(s.probeAdamIDs)
+	meta := parsed.meta
+	s.mu.Unlock()
+
+	if autoVerify && live != nil && live.HasReadyAccount() {
+		outcome := probeCredentialLive(ctx, live, parsed, adamIDs)
+		updated, aerr := s.applyOutcome(id, outcome)
+		if aerr != nil {
+			if !errors.Is(aerr, ErrNotFound) {
+				return meta, aerr
+			}
+		} else {
+			meta = updated
+		}
+	}
+	return meta, nil
+}
+
+// SetOrder sets the enabled credential IDs in priority order. Any stored
+// credential omitted from enabledIDs stays in the pool as disabled (matching
+// AMDL's codec priority dual-block model). Unknown IDs are rejected.
+func (s *Store) SetOrder(enabledIDs []string) (Snapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	byID := make(map[string]Credential, len(s.creds))
+	for _, c := range s.creds {
+		byID[c.ID] = c
+	}
+
+	seen := make(map[string]bool, len(enabledIDs))
+	next := make([]Credential, 0, len(s.creds))
+	for _, rawID := range enabledIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" || seen[id] {
+			continue
+		}
+		c, ok := byID[id]
+		if !ok {
+			return Snapshot{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+		}
+		seen[id] = true
+		c.Enabled = true
+		next = append(next, c)
+	}
+	for _, c := range s.creds {
+		if seen[c.ID] {
+			continue
+		}
+		c.Enabled = false
+		next = append(next, c)
+	}
+	if err := s.writeIndexLocked(next); err != nil {
+		return Snapshot{}, err
+	}
+	s.creds = next
+	return Snapshot{
+		MaxCredentials: MaxCredentials,
+		Credentials:    slices.Clone(s.creds),
+		Capabilities:   ComputeCapabilities(s.creds),
+	}, nil
+}
+
+// Verify runs a live read-only Apple Music license probe against credential id.
+func (s *Store) Verify(ctx context.Context, id string) (Credential, error) {
+	id = strings.TrimSpace(id)
+	parsed, live, adamIDs, err := s.loadParsed(id)
+	if err != nil {
+		return Credential{}, err
+	}
+	outcome := probeCredentialLive(ctx, live, parsed, adamIDs)
+	return s.applyOutcome(id, outcome)
+}
+
+// VerifyAll probes every stored credential with bounded concurrency (2).
+func (s *Store) VerifyAll(ctx context.Context) (Snapshot, error) {
+	snap := s.Snapshot()
+	if len(snap.Credentials) == 0 {
+		return snap, nil
+	}
+	sem := make(chan struct{}, 2)
+	var (
+		wg    sync.WaitGroup
+		errMu sync.Mutex
+		errs  []error
+	)
+	for _, c := range snap.Credentials {
+		id := c.ID
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			if _, err := s.Verify(ctx, id); err != nil && !errors.Is(err, ErrNotFound) {
+				errMu.Lock()
+				errs = append(errs, fmt.Errorf("verify %s: %w", id, err))
+				errMu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if cerr := ctx.Err(); cerr != nil {
+		errs = append(errs, cerr)
+	}
+	return s.Snapshot(), errors.Join(errs...)
+}
+
+// Delete removes credential id from the pool and deletes its private key file.
+func (s *Store) Delete(id string) error {
+	id = strings.TrimSpace(id)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := slices.IndexFunc(s.creds, func(c Credential) bool { return c.ID == id })
+	if idx < 0 {
+		return ErrNotFound
+	}
+	removed := s.creds[idx]
+	next := append(slices.Clone(s.creds[:idx]), s.creds[idx+1:]...)
+	if err := s.writeIndexLocked(next); err != nil {
+		return err
+	}
+	s.removeBlobLocked(removed.ID, removed.Kind)
+	s.creds = next
+	return nil
+}
+
+// LoadEnabledDevices returns all enabled, non-rejected devices in priority order
+// ready for the download pipeline.
+func (s *Store) LoadEnabledDevices() []LoadedDevice {
+	s.mu.RLock()
+	list := slices.Clone(s.creds)
+	s.mu.RUnlock()
+
+	out := make([]LoadedDevice, 0, len(list))
+	for _, c := range list {
+		if !c.EffectiveUsable() {
+			continue
+		}
+		raw, err := s.readBlob(c.ID, c.Kind)
+		if err != nil {
+			continue
+		}
+		dev, err := ParseLoadedDevice(c, raw)
+		if err != nil {
+			continue
+		}
+		out = append(out, dev)
+	}
+	return out
+}
+
+func (s *Store) loadParsed(id string) (*parsedCredential, LiveProvider, []string, error) {
+	s.mu.RLock()
+	idx := slices.IndexFunc(s.creds, func(c Credential) bool { return c.ID == id })
+	if idx < 0 {
+		s.mu.RUnlock()
+		return nil, nil, nil, ErrNotFound
+	}
+	c := s.creds[idx]
+	live := s.live
+	adamIDs := slices.Clone(s.probeAdamIDs)
+	s.mu.RUnlock()
+
+	raw, err := s.readBlob(c.ID, c.Kind)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	parsed, err := ParseAndValidate(c.FileName, raw, s.now())
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	parsed.meta.ID = c.ID
+	parsed.meta.Enabled = c.Enabled
+	parsed.meta.ImportedAt = c.ImportedAt
+	return parsed, live, adamIDs, nil
+}
+
+func (s *Store) applyOutcome(id string, out verifyOutcome) (Credential, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := slices.IndexFunc(s.creds, func(c Credential) bool { return c.ID == id })
+	if idx < 0 {
+		return Credential{}, ErrNotFound
+	}
+	c := s.creds[idx]
+	c.Status = out.status
+	c.MaxQuality = out.maxQ
+	c.VerifyLatencyMS = out.latencyMS
+	c.VerifyDetail = out.detail
+	c.VerifyError = out.errMsg
+	c.VerifyErrorCode = out.errCode
+	if out.status == StatusVerified || out.status == StatusRejected {
+		c.VerifiedAt = s.now().UTC().Format(time.RFC3339)
+	}
+	next := slices.Clone(s.creds)
+	next[idx] = c
+	if err := s.writeIndexLocked(next); err != nil {
+		return Credential{}, err
+	}
+	s.creds = next
+	return c, nil
+}
+
+func (s *Store) readBlob(id string, kind Kind) ([]byte, error) {
+	s.mu.RLock()
+	if raw, ok := s.memBlobs[id]; ok {
+		cp := bytes.Clone(raw)
+		s.mu.RUnlock()
+		return cp, nil
+	}
+	dir := s.dir
+	s.mu.RUnlock()
+	if dir == "" {
+		return nil, ErrNotFound
+	}
+	raw, err := os.ReadFile(s.blobPath(id, kind))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return raw, nil
+}
+
+func (s *Store) writeBlobLocked(id string, kind Kind, raw []byte) error {
+	if s.dir == "" {
+		s.memBlobs[id] = bytes.Clone(raw)
+		return nil
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return fmt.Errorf("drm: create dir: %w", err)
+	}
+	return writeFileAtomic(s.blobPath(id, kind), raw, 0o600)
+}
+
+func (s *Store) removeBlobLocked(id string, kind Kind) {
+	delete(s.memBlobs, id)
+	if s.dir != "" {
+		_ = os.Remove(s.blobPath(id, kind))
+	}
+}
+
+func (s *Store) writeIndexLocked(creds []Credential) error {
+	if s.dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return fmt.Errorf("drm: create dir: %w", err)
+	}
+	raw, err := json.MarshalIndent(persistedIndex{Version: 1, Credentials: creds}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(s.dir, indexFileName), raw, 0o600)
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".drm-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+func newCredentialID() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "drm_" + hex.EncodeToString(b[:]), nil
+}

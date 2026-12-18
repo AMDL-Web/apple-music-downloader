@@ -90,3 +90,51 @@ test('codec labels and ALAC choices match the Settings fields', async () => {
   assert.deepEqual(BIT_DEPTHS, [16, 24]);
   assert.ok(CODECS.every((c) => c.hint), 'every codec has a description');
 });
+
+test('all four music video override fields round-trip cleanly and reject invalid enums', async () => {
+  const { applyOverrides } = await import('../static/js/lib/overrides.js');
+  const d = optionDefaults({
+    ...SERVER,
+    music_video_quality: '2160p',
+    music_video_codec: 'hevc',
+    music_video_dynamic_range: 'hdr',
+    music_video_audio: 'aac',
+  });
+  const wanted = {
+    music_video_quality: '1080p',
+    music_video_codec: 'h264',
+    music_video_dynamic_range: 'sdr',
+    music_video_audio: 'atmos',
+  };
+  const sanitized = sanitizeOverrides({ ...wanted, music_video_extra: 'drop' });
+  assert.deepEqual(sanitized, wanted);
+
+  const merged = applyOverrides(d, sanitized);
+  assert.deepEqual(buildOverrides(d, merged), wanted);
+
+  // Invalid MV enum values are rejected instead of forwarded.
+  assert.deepEqual(
+    sanitizeOverrides({
+      music_video_quality: '8k',
+      music_video_codec: 'vp9',
+      music_video_dynamic_range: 'hlg',
+      music_video_audio: 'flac',
+    }),
+    {},
+  );
+  // Case-insensitive + alias normalization stays lossless.
+  assert.deepEqual(
+    sanitizeOverrides({
+      music_video_quality: ' 4K ',
+      music_video_codec: ' HEVC ',
+      music_video_dynamic_range: ' DV ',
+      music_video_audio: ' AC3 ',
+    }),
+    {
+      music_video_quality: '2160p',
+      music_video_codec: 'hevc',
+      music_video_dynamic_range: 'dv',
+      music_video_audio: 'ac3',
+    },
+  );
+});

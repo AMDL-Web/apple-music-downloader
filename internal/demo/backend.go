@@ -17,6 +17,7 @@ import (
 	"amdl/internal/client"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/drm"
 	"amdl/internal/outputrule"
 	"amdl/internal/progress"
 	"amdl/internal/themes"
@@ -68,6 +69,7 @@ type Backend struct {
 	check           *domain.CheckRun
 	upgrade         *demoUpgradeState
 	themes          *themes.Store
+	drm             *drm.Store
 	mediaCDNOpt     *client.MediaCDNOptimizeSnapshot
 	stateRevs       map[domain.StateDomain]uint64
 }
@@ -88,7 +90,7 @@ type job struct {
 // that moment: two running, one waiting, some finished, one failed.
 func New(now func() time.Time) *Backend {
 	b := &Backend{now: now, signedIn: true, accountEnabled: true, accountSync: true, accountApple: true, pending: map[string]bool{}, feeds: map[chan domain.DownloadFeedMessage]bool{}, covers: map[string][]byte{}, hooks: demoHooks(), rules: newDemoRules(),
-		paused: map[string]bool{}, removed: map[string]bool{}, upgrade: defaultDemoUpgrade(), themes: themes.NewMemoryStore()}
+		paused: map[string]bool{}, removed: map[string]bool{}, upgrade: defaultDemoUpgrade(), themes: themes.NewMemoryStore(), drm: drm.NewMemoryStore(nil)}
 	view, err := config.MutableView(config.Default())
 	if err != nil {
 		panic("demo: the default config does not render: " + err.Error())

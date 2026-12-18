@@ -1,0 +1,169 @@
+package ui
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/locales"
+	"amdl/internal/drm"
+)
+
+func TestMusicVideoFieldOffTracksDRMCapabilities(t *testing.T) {
+	t.Parallel()
+	a := settingsWindowApp()
+	a.Store.Config.Values["download"] = map[string]any{
+		"quality_priority":          []any{"alac", "aac"},
+		"music_video_quality":       "2160p",
+		"music_video_codec":         "hevc",
+		"music_video_dynamic_range": "hdr",
+		"music_video_audio":         "aac",
+	}
+
+	codecF := fieldDef("download.music_video_codec")
+	rangeF := fieldDef("download.music_video_dynamic_range")
+	audioF := fieldDef("download.music_video_audio")
+
+	// 1. No external DRM keys -> codec, dynamic range, and audio are greyed out.
+	a.Store.DRM.Credentials = nil
+	a.Store.DRM.Capabilities = drm.ComputeCapabilities(nil)
+	if !a.fieldOff(codecF) || !a.fieldOff(rangeF) || !a.fieldOff(audioF) {
+		t.Fatalf("expected codec/range/audio disabled without keys; got codec=%v range=%v audio=%v",
+			a.fieldOff(codecF), a.fieldOff(rangeF), a.fieldOff(audioF))
+	}
+
+	// 2. Rejected key only -> still greyed out.
+	rej := []drm.Credential{{ID: "k1", Kind: drm.KindWidevine, Enabled: true, Status: drm.StatusRejected, MaxQuality: drm.Quality2160p}}
+	a.Store.DRM.Credentials = rej
+	a.Store.DRM.Capabilities = drm.ComputeCapabilities(rej)
+	if !a.fieldOff(codecF) || !a.fieldOff(rangeF) || !a.fieldOff(audioF) {
+		t.Fatalf("rejected key should keep advanced MV controls disabled")
+	}
+
+	// 3. Enabled 1080p key (L3) -> codec, range (under HEVC), audio unlock, while Can4K stays false.
+	l3 := []drm.Credential{{ID: "k2", Kind: drm.KindWidevine, Enabled: true, Status: drm.StatusVerified, MaxQuality: drm.Quality1080p}}
+	a.Store.DRM.Credentials = l3
+	a.Store.DRM.Capabilities = drm.ComputeCapabilities(l3)
+	if a.Store.DRM.Capabilities.Can4K {
+		t.Fatalf("L3 key should not unlock 4K")
+	}
+	if a.fieldOff(codecF) || a.fieldOff(rangeF) || a.fieldOff(audioF) {
+		t.Fatalf("L3 key should unlock codec/range/audio; got codec=%v range=%v audio=%v",
+			a.fieldOff(codecF), a.fieldOff(rangeF), a.fieldOff(audioF))
+	}
+
+	// 4. Enabled 4K key (SL3000) with 2160p selected -> codec locks to HEVC, dynamic range stays enabled.
+	sl3000 := []drm.Credential{{ID: "k3", Kind: drm.KindPlayReady, Enabled: true, Status: drm.StatusVerified, MaxQuality: drm.Quality2160p}}
+	a.Store.DRM.Credentials = sl3000
+	a.Store.DRM.Capabilities = drm.ComputeCapabilities(sl3000)
+	a.Store.Config.Values["download"].(map[string]any)["music_video_quality"] = "2160p"
+	a.Store.Config.Values["download"].(map[string]any)["music_video_codec"] = "h264"
+	a.Sync()
+	if !a.fieldOff(codecF) || a.fieldOff(rangeF) || a.mvEffectiveCodec() != "hevc" {
+		t.Fatalf("4K active should lock codec to HEVC and keep dynamic range enabled; off=(%v,%v) eff=%q",
+			a.fieldOff(codecF), a.fieldOff(rangeF), a.mvEffectiveCodec())
+	}
+
+	// Lowering Max resolution to 1080p unlocks codec and restores saved H.264 (disabling dynamic range).
+	a.Store.Config.Values["download"].(map[string]any)["music_video_quality"] = "1080p"
+	a.Sync()
+	if a.fieldOff(codecF) || !a.fieldOff(rangeF) || a.mvEffectiveCodec() != "h264" {
+		t.Fatalf("1080p with 4K key should unlock codec and honor saved H.264; off=(%v,%v) eff=%q",
+			a.fieldOff(codecF), a.fieldOff(rangeF), a.mvEffectiveCodec())
+	}
+}
+
+func TestDRMOrderPlaceAndMoveParity(t *testing.T) {
+	t.Parallel()
+	on := []string{"k1", "k2"}
+	off := []string{"k3"}
+
+	// Move k2 down into Not used (min = 0).
+	nextOn, nextOff, ok := moveCodec(on, off, "k2", 1, 0)
+	if !ok || !slices.Equal(nextOn, []string{"k1"}) || !slices.Equal(nextOff, []string{"k2", "k3"}) {
+		t.Fatalf("move k2 down = (%v, %v, %v)", nextOn, nextOff, ok)
+	}
+	// Move last enabled key k1 down into Not used (min = 0 allows empty enabled block).
+	nextOn, nextOff, ok = moveCodec(nextOn, nextOff, "k1", 1, 0)
+	if !ok || len(nextOn) != 0 || !slices.Equal(nextOff, []string{"k1", "k2", "k3"}) {
+		t.Fatalf("move last key down = (%v, %v, %v)", nextOn, nextOff, ok)
+	}
+	// Move k1 back up into In use.
+	nextOn, nextOff, ok = moveCodec(nextOn, nextOff, "k1", -1, 0)
+	if !ok || !slices.Equal(nextOn, []string{"k1"}) || !slices.Equal(nextOff, []string{"k2", "k3"}) {
+		t.Fatalf("move k1 back up = (%v, %v, %v)", nextOn, nextOff, ok)
+	}
+
+	// Drag placement into empty enabled block top slot.
+	placedOn, placedOff := placeDRMCred(nil, []string{"k1", "k2"}, "k2", drmBlocksFor(1, 1).top(true, 0)+drmOrderRow/2)
+	if !slices.Equal(placedOn, []string{"k2"}) || !slices.Equal(placedOff, []string{"k1"}) {
+		t.Fatalf("place into empty enabled block = (%v, %v)", placedOn, placedOff)
+	}
+}
+
+func TestMusicVideoSettingsRenderAndLocaleSingleLine(t *testing.T) {
+	ui.TakeTurn(t)
+	for _, tag := range []string{"en", "zh-Hans", "zh-Hant", "ja"} {
+		t.Run(tag, func(t *testing.T) {
+			a := settingsWindowApp()
+			a.Store.Config.Values["download"] = map[string]any{
+				"quality_priority":          []any{"alac", "aac"},
+				"music_video_quality":       "2160p",
+				"music_video_codec":         "hevc",
+				"music_video_dynamic_range": "hdr",
+				"music_video_audio":         "aac",
+			}
+			a.Store.DRM.Loaded = true
+			a.Store.DRM.Credentials = []drm.Credential{
+				{ID: "k1", Kind: drm.KindPlayReady, Enabled: true, Name: "EXPRESSLUCK M53", SecurityLevel: "SL3000", Status: drm.StatusVerified, MaxQuality: drm.Quality2160p, VerifyLatencyMS: 142},
+				{ID: "k2", Kind: drm.KindWidevine, Enabled: false, Name: "ChromeCDM 4464", SecurityLevel: "L3", Status: drm.StatusLocalOK, MaxQuality: drm.Quality1080p},
+			}
+			a.Store.DRM.Capabilities = drm.ComputeCapabilities(a.Store.DRM.Credentials)
+			tt := ui.NewTester(a.View, 1280, 800)
+			defer tt.Close()
+			setTestLocale(t, tag)
+			tt.SetLocale(tag)
+
+			a.GoSettings("music_video")
+			for range 6 {
+				tt.Frame()
+			}
+			if _, ok := tt.Find(locales.FieldMVQualityLabel()); !ok {
+				t.Fatalf("locale %s: missing Max resolution label", tag)
+			}
+			if _, ok := tt.Find(locales.FieldOptMV2160p()); !ok {
+				t.Fatalf("locale %s: expected 4K resolution displayed while SL3000 key is active", tag)
+			}
+			if _, ok := tt.Find("EXPRESSLUCK M53"); !ok {
+				t.Fatalf("locale %s: missing imported credential row", tag)
+			}
+			// Disabling/removing the active 4K key snaps Max resolution back to
+			// 1080p HD, displays H.264 fallback, and collapses Dynamic Range.
+			a.Store.SetDRMOrder(nil)
+			a.Sync()
+			tt.Frame()
+			if a.Store.DRM.Capabilities.HasEnabled || a.Store.DRM.Capabilities.Can4K {
+				t.Fatalf("expected HasEnabled=false and Can4K=false after disabling all keys")
+			}
+			if _, ok := tt.Find("1080p HD"); !ok {
+				t.Fatalf("locale %s: expected Max resolution to snap back to 1080p HD without a 4K key", tag)
+			}
+			if _, ok := tt.Find(locales.FieldOptMVH264()); !ok {
+				t.Fatalf("locale %s: expected disabled codec control to display H.264 fallback", tag)
+			}
+			if _, ok := tt.Find(locales.FieldMVRangeLabel()); ok {
+				t.Fatalf("locale %s: expected Dynamic Range child to stay collapsed when codec falls back to H.264", tag)
+			}
+		})
+	}
+}
+
+func fieldDef(key string) *configField {
+	for i := range configFields {
+		if configFields[i].key == key {
+			return &configFields[i]
+		}
+	}
+	return nil
+}

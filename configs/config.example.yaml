@@ -457,8 +457,19 @@ download:
   # integer seconds: capture duration for live radio station recordings (station/ra.xxxx where isLive=true).
   # Allowed range: 1-3600 (0 uses the default 30s). Default: 30.
   radio_duration_seconds: 30
-  # string: preferred Classic music video quality tier: best, 1080p, 720p, 480p, or sd. Default: best.
-  music_video_quality: "best"
+  # enum: 2160p, 1080p, 720p, 480p, sd. Maximum resolution tier for music video downloads.
+  # 2160p (4K) requires an enabled PlayReady SL3000 or Widevine L1 credential in Settings -> Music videos;
+  # without one, downloads automatically fall back to the highest unlocked tier (up to 1080p). Default: "2160p".
+  music_video_quality: "2160p"
+  # enum: hevc, h264. Preferred video codec when external PlayReady/Widevine credentials unlock HLS music videos.
+  # Without external credentials, built-in Classic downloads always use H.264. Default: "hevc".
+  music_video_codec: "hevc"
+  # enum: hdr, dv, sdr. Preferred dynamic range for HEVC HLS music videos ("hdr" prefers HDR10/HLG and skips
+  # Dolby Vision Profile 5; "dv" prefers Dolby Vision; "sdr" stays on standard dynamic range). Default: "hdr".
+  music_video_dynamic_range: "hdr"
+  # enum: aac, atmos, ac3. Preferred audio track muxed into HLS music videos ("aac" stereo AAC, "atmos" Dolby
+  # Atmos E-AC-3, "ac3" Dolby Digital AC-3). Built-in Classic downloads always use stereo AAC. Default: "aac".
+  music_video_audio: "aac"
 
 simulate:
   # All simulate keys are runtime-mutable through PUT /api/v1/config and

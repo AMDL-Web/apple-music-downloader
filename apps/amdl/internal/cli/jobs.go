@@ -67,7 +67,7 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 	})
 	sampleRate := fs.Int("max-sample-rate", 0, "highest ALAC sample rate in Hz (download.alac_max_sample_rate)")
 	bitDepth := fs.Int("max-bit-depth", 0, "highest ALAC bit depth (download.alac_max_bit_depth)")
-	videoQuality := fs.String("video-quality", "", "preferred music video quality: best, 1080p, 720p, 480p or sd (download.music_video_quality)")
+	videoQuality := fs.String("video-quality", "", "maximum music video resolution: 2160p, 1080p, 720p, 480p or sd (download.music_video_quality)")
 	include := fs.String("include", "", "an artist link's releases: all (default), albums, singles, live, compilations, appears_on or raw")
 	wait := fs.Bool("wait", false, "wait until every job finishes and print them")
 	watch := fs.Bool("watch", false, "stream the jobs' events as NDJSON until they finish")

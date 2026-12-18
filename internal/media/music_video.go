@@ -265,11 +265,96 @@ func (r *trackRun) videoTemplateUsesCodec() bool {
 	return pathformat.References(pattern, "Codec")
 }
 
+func classicVideoQuality(q string) string {
+	switch strings.ToLower(strings.TrimSpace(q)) {
+	case "", "best", "4k", "2160p":
+		return "best"
+	default:
+		return strings.ToLower(strings.TrimSpace(q))
+	}
+}
+
+func classicQualityMaxHeight(q string) int {
+	switch strings.ToLower(strings.TrimSpace(q)) {
+	case "", "best", "4k", "2160p":
+		return 2160
+	case "1080p":
+		return 1080
+	case "720p", "hdmv":
+		return 720
+	case "480p":
+		return 480
+	case "sd", "sdmv":
+		return 360
+	default:
+		return 2160
+	}
+}
+
+func classicAssetTierHeight(a amclassic.ClassicAsset) int {
+	f := strings.ToLower(strings.TrimSpace(a.Flavor))
+	switch f {
+	case "1080p":
+		return 1080
+	case "hdmv", "720p":
+		return 720
+	case "480p":
+		return 480
+	case "sdmv", "sd":
+		return 360
+	default:
+		switch {
+		case strings.Contains(f, "2160") || strings.Contains(f, "4k"):
+			return 2160
+		case strings.Contains(f, "1080"):
+			return 1080
+		case strings.Contains(f, "720"):
+			return 720
+		case strings.Contains(f, "480"):
+			return 480
+		default:
+			return 1080
+		}
+	}
+}
+
+func filterClassicVideoAssetsByMaxQuality(videos []amclassic.ClassicAsset, maxQuality string) []amclassic.ClassicAsset {
+	capH := classicQualityMaxHeight(maxQuality)
+	out := make([]amclassic.ClassicAsset, 0, len(videos))
+	for _, a := range videos {
+		if classicAssetTierHeight(a) <= capH {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func videoPathWithExt(path, ext string) string {
+	if ext == "" || path == "" {
+		return path
+	}
+	cur := filepath.Ext(path)
+	if strings.EqualFold(cur, ext) {
+		return path
+	}
+	if cur == "" {
+		return path + ext
+	}
+	return strings.TrimSuffix(path, cur) + ext
+}
+
 // resolveVideoOutputPath expands the music-video output path and, when the path
 // is not pinned by a fixed slot path, disambiguates same-name collisions
 // against concurrent downloads, SQLite tracked files, and on-disk MP4 cnID tags.
 func (r *trackRun) resolveVideoOutputPath(ctx context.Context, codec, quality string) (string, error) {
+	return r.resolveVideoOutputPathWithExt(ctx, codec, quality, ".m4v")
+}
+
+func (r *trackRun) resolveVideoOutputPathWithExt(ctx context.Context, codec, quality, ext string) (string, error) {
 	basePath := r.target.outputPath(r.d.cfg, r.song, codec, quality)
+	if r.target.fixedPath == "" && ext != "" {
+		basePath = videoPathWithExt(basePath, ext)
+	}
 	if r.target.fixedPath != "" || r.song.ID == "" {
 		return basePath, nil
 	}
@@ -385,13 +470,15 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 	templateUsesCodec := r.videoTemplateUsesCodec()
 
 	var (
-		disp       *amcore.ClassicDispatch
-		candidates []musicVideoCandidate
+		disp             *amcore.ClassicDispatch
+		candidates       []musicVideoCandidate
+		hlsFallbackTier  string
+		hlsFallbackError error
 	)
 
 	if d.cfg.Simulate.Enabled {
-		tier := d.cfg.Download.MusicVideoQuality
-		if tier == "" || tier == "best" {
+		tier := classicVideoQuality(d.cfg.Download.MusicVideoQuality)
+		if tier == "best" {
 			tier = "1080p"
 		}
 		candidates = []musicVideoCandidate{{
@@ -403,6 +490,19 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 			simulated:    true,
 		}}
 	} else {
+		// When enabled PlayReady/Widevine credentials are available, prefer the
+		// HLS + Multi-DRM path (supporting 4K/HEVC/HDR/Atmos) and gracefully
+		// fall back to built-in Classic .m4v if HLS fails.
+		if handled, reqTier, hlsErr := r.tryHLSMusicVideo(ctx, set); handled {
+			return hlsErr
+		} else if hlsErr != nil {
+			hlsFallbackTier = reqTier
+			hlsFallbackError = hlsErr
+			logging.FromContext(ctx, d.logger).Warn("hls music video failed; falling back to Classic",
+				"job_id", r.job.ID, "item_id", item.ID, "adam_id", item.AdamID,
+				"requested_tier", reqTier, "error", hlsErr)
+		}
+
 		// When the output path does not depend on codec/quality and an existing
 		// file for this same MV ID is already on disk, adopt before dispatching.
 		if !r.target.replace && !d.cfg.Download.OverwriteExisting &&
@@ -426,6 +526,9 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 
 		resolver, ok := d.wrapper.(classicDispatchResolver)
 		if !ok || d.wrapper == nil {
+			if hlsFallbackError != nil {
+				return fmt.Errorf("hls music video %s: %w", r.song.ID, hlsFallbackError)
+			}
 			return errors.New("music video download requires a logged-in native Apple Music engine")
 		}
 		set(domain.ItemResolving, "Selecting music video stream", nil)
@@ -466,7 +569,15 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 			}
 			return err
 		}
-		ordered, oerr := amclassic.OrderClassicAssets(videos, d.cfg.Download.MusicVideoQuality, true)
+		videos = filterClassicVideoAssetsByMaxQuality(videos, d.cfg.Download.MusicVideoQuality)
+		if len(videos) == 0 {
+			err := fmt.Errorf("music video %s has no Classic video assets within %s cap", r.song.ID, classicVideoQuality(d.cfg.Download.MusicVideoQuality))
+			if r.slot != nil {
+				return slotUnavailableError{err: err}
+			}
+			return err
+		}
+		ordered, oerr := amclassic.OrderClassicAssets(videos, classicVideoQuality(d.cfg.Download.MusicVideoQuality), true)
 		if oerr != nil {
 			return fmt.Errorf("select music video quality: %w", oerr)
 		}
@@ -483,7 +594,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		lastErr           error
 		retryableErr      error
 		failedCheckpoints []string
-		requestedTier     = candidates[0].qualityLabel
+		requestedTier     = firstNonEmpty(hlsFallbackTier, candidates[0].qualityLabel)
 	)
 
 	for i, cand := range candidates {
@@ -501,14 +612,19 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		item.Progress.ResetForAttempt()
 
 		var pendingFallback *domain.CodecFallback
-		if i > 0 {
-			prevTier := candidates[i-1].qualityLabel
-			reason := codecFailureReason(lastErr)
+		if i > 0 || hlsFallbackError != nil {
+			prevTier := hlsFallbackTier
+			cause := hlsFallbackError
+			if i > 0 {
+				prevTier = candidates[i-1].qualityLabel
+				cause = lastErr
+			}
+			reason := codecFailureReason(cause)
 			pendingFallback = domain.NewCodecFallback(requestedTier, tier, reason)
 			logging.FromContext(ctx, d.logger).Debug("music video quality fallback",
 				"job_id", r.job.ID, "item_id", item.ID, "adam_id", item.AdamID,
 				"from_quality", prevTier, "to_quality", tier, "reason", reason)
-			item.StatusMessage = fmt.Sprintf("Video quality %s failed; falling back to %s", prevTier, tier)
+			item.StatusMessage = fmt.Sprintf("Video quality %s failed; falling back to %s", firstNonEmpty(prevTier, requestedTier), tier)
 			_ = r.reporter.UpdateItem(ctx, item)
 			_ = r.reporter.Event(ctx, domain.Event{
 				JobID:   r.job.ID,
@@ -517,7 +633,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 				Phase:   tier,
 				Message: item.StatusMessage,
 				Payload: domain.MarshalEventPayload(*item, map[string]any{
-					"from_codec": prevTier, "to_codec": tier, "requested_codec": requestedTier,
+					"from_codec": firstNonEmpty(prevTier, requestedTier), "to_codec": tier, "requested_codec": requestedTier,
 					"reason": reason, "is_downgrade": pendingFallback != nil && pendingFallback.IsDowngrade,
 				}),
 			})
@@ -785,7 +901,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		outCodecName := strings.ToUpper(outCodec)
 		item.CodecFallback = pendingFallback
 		switch {
-		case i > 0:
+		case i > 0 || pendingFallback != nil:
 			item.StatusMessage = fmt.Sprintf("Music video completed after fallback to %s (%s)", tier, outCodecName)
 		case fetchAttempts > 1 || decryptAttempts > 1:
 			item.StatusMessage = fmt.Sprintf("Music video completed (%s, %s; %d/%d attempts)", outCodecName, tier, fetchAttempts, decryptAttempts)

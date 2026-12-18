@@ -192,6 +192,7 @@ type Store struct {
 	// Upgrades holds backend-hosted major-upgrade migration tools.
 	Upgrades UpgradesState
 	Themes   ThemesState
+	DRM      DRMState
 	// accountOps counts the account changes waiting for their answer.
 	accountOps int
 	// A poll started before a completed account change cannot publish its
@@ -295,6 +296,7 @@ func (s *Store) reset() {
 	s.DeviceSlots = DeviceSlotsState{}
 	s.Upgrades = UpgradesState{}
 	s.Themes = defaultThemesState()
+	s.DRM = defaultDRMState()
 	s.accountsRead, s.accountsReading, s.accountsDirty, s.accountsInvSeq, s.everLive = time.Time{}, false, false, 0, false
 	s.Records.reset()
 	s.Queue.reset()

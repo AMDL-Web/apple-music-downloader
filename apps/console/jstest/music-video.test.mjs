@@ -128,7 +128,7 @@ test('music-video quality spec, codec labels, and probedQuality handle video tie
   assert.deepEqual(qualitySpecParts({ resolution: '1080p', bitrate: 5400000 }), ['1080p', '5,400\u00a0kbps']);
 
   const defaults = optionDefaults({});
-  assert.equal(defaults.music_video_quality, 'best');
+  assert.equal(defaults.music_video_quality, '2160p');
   assert.deepEqual(buildOverrides(defaults, { ...defaults, music_video_quality: '720p' }), { music_video_quality: '720p' });
 
   const slots = [

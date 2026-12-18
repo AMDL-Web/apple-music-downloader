@@ -675,6 +675,164 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/drm/credentials:
+    get:
+      tags: [Configuration]
+      summary: List imported PlayReady and Widevine credentials and unlocked MV capabilities
+      operationId: listDRMCredentials
+      responses:
+        '200':
+          description: Ordered DRM credential pool and derived capabilities.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DRMSnapshot'
+        '503':
+          description: DRM credential store unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags: [Configuration]
+      summary: Import a PlayReady (.prd) or Widevine (.wvd) device credential
+      operationId: importDRMCredential
+      parameters:
+        - name: filename
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: verify
+          in: query
+          required: false
+          schema:
+            type: boolean
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Imported credential metadata and validation result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DRMCredential'
+        '400':
+          description: Invalid or unsupported credential file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Duplicate credential or maximum pool capacity reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Uploaded credential exceeds 256 KiB size limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/drm/credentials/order:
+    put:
+      tags: [Configuration]
+      summary: Set enabled DRM credentials in priority order
+      operationId: reorderDRMCredentials
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DRMOrderRequest'
+      responses:
+        '200':
+          description: Updated ordered DRM credential pool.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DRMSnapshot'
+        '404':
+          description: Referenced credential was not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/drm/credentials/verify:
+    post:
+      tags: [Configuration]
+      summary: Run read-only Apple Music live verification against all stored credentials
+      operationId: verifyAllDRMCredentials
+      responses:
+        '200':
+          description: Updated credential pool snapshot after verification.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DRMSnapshot'
+  /api/v1/drm/credentials/{id}/verify:
+    post:
+      tags: [Configuration]
+      summary: Run read-only Apple Music live verification against one credential
+      operationId: verifyDRMCredential
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Updated credential validation result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DRMCredential'
+        '404':
+          description: Credential not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/drm/credentials/{id}:
+    delete:
+      tags: [Configuration]
+      summary: Remove a stored DRM credential and delete its private key file
+      operationId: deleteDRMCredential
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Credential removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string}
+        '404':
+          description: Credential not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/system/upgrades:
     get:
       tags: [System]
@@ -4762,6 +4920,8 @@ components:
         - main_not_done
         - quality_present
         - check_running
+        - drm_credential_duplicate
+        - drm_credential_limit_reached
         - request_too_large
         - invalid_overrides
         - config_key_not_mutable
@@ -6631,7 +6791,16 @@ components:
           maximum: 8
         music_video_quality:
           type: string
-          enum: [best, 1080p, 720p, 480p, sd]
+          enum: [2160p, 1080p, 720p, 480p, sd]
+        music_video_codec:
+          type: string
+          enum: [hevc, h264]
+        music_video_dynamic_range:
+          type: string
+          enum: [hdr, dv, sdr]
+        music_video_audio:
+          type: string
+          enum: [aac, atmos, ac3]
     RuntimeConfig:
       type: object
       description: >-
@@ -6982,9 +7151,29 @@ components:
                 station. 0 defaults to 30 seconds; maximum is 3600 seconds.
             music_video_quality:
               type: string
-              enum: [best, 1080p, 720p, 480p, sd]
+              enum: [2160p, 1080p, 720p, 480p, sd]
               description: >-
-                Preferred Classic music video quality tier (default "best").
+                Maximum resolution tier for music video downloads. 2160p (4K) requires
+                an enabled PlayReady SL3000 or Widevine L1 credential.
+            music_video_codec:
+              type: string
+              enum: [hevc, h264]
+              description: >-
+                Preferred video codec when external DRM credentials unlock HLS music
+                videos. Without external credentials, built-in Classic uses H.264.
+            music_video_dynamic_range:
+              type: string
+              enum: [hdr, dv, sdr]
+              description: >-
+                Preferred dynamic range for HEVC HLS music videos (hdr prefers
+                HDR10/HLG over Dolby Vision Profile 5; dv prefers Dolby Vision;
+                sdr restricts to standard dynamic range).
+            music_video_audio:
+              type: string
+              enum: [aac, atmos, ac3]
+              description: >-
+                Preferred audio track muxed into HLS music videos (aac stereo,
+                atmos Dolby Atmos E-AC-3, or ac3 Dolby Digital).
             check_integrity: {type: boolean}
             alac_escape_repair:
               type: string
@@ -9574,7 +9763,7 @@ components:
         total: {type: integer, minimum: 0}
     StateDomain:
       type: string
-      enum: [accounts, config, wrapper, library_sync, hooks, rules, stats, logs, system, upgrades, themes]
+      enum: [accounts, config, wrapper, library_sync, hooks, rules, stats, logs, system, upgrades, themes, drm]
       description: >-
         Control-plane state domain invalidated by a state_invalidated beacon on
         GET /downloads/events.
@@ -10476,3 +10665,61 @@ components:
         bytes:
           type: integer
           format: int64
+    DRMOrderRequest:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          items: {type: string}
+    DRMCapabilities:
+      type: object
+      required: [has_enabled, can_4k, can_playready_4k, can_widevine_4k, enabled_count, total_count]
+      properties:
+        has_enabled: {type: boolean}
+        can_4k: {type: boolean}
+        can_playready_4k: {type: boolean}
+        can_widevine_4k: {type: boolean}
+        enabled_count: {type: integer}
+        total_count: {type: integer}
+    DRMCredential:
+      type: object
+      required: [id, kind, enabled, name, security_level, fingerprint, status, imported_at]
+      properties:
+        id: {type: string}
+        kind:
+          type: string
+          enum: [playready, widevine]
+        enabled: {type: boolean}
+        name: {type: string}
+        file_name: {type: string}
+        security_level: {type: string}
+        system_id: {type: integer}
+        manufacturer: {type: string}
+        model_name: {type: string}
+        provider_id: {type: string}
+        cert_chain_depth: {type: integer}
+        chain_verified: {type: boolean}
+        expires_at: {type: string}
+        fingerprint: {type: string}
+        status:
+          type: string
+          enum: [local_ok, verified, rejected, error]
+        max_quality: {type: string}
+        verified_at: {type: string}
+        verify_latency_ms: {type: integer, format: int64}
+        verify_detail: {type: string}
+        verify_error: {type: string}
+        verify_error_code: {type: string}
+        imported_at: {type: string}
+    DRMSnapshot:
+      type: object
+      required: [max_credentials, credentials, capabilities]
+      properties:
+        max_credentials: {type: integer}
+        credentials:
+          type: array
+          items:
+            $ref: '#/components/schemas/DRMCredential'
+        capabilities:
+          $ref: '#/components/schemas/DRMCapabilities'

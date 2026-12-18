@@ -62,6 +62,7 @@ type settingsForm struct {
 	edit     fieldEdit
 	login    loginForm
 	order    orderDrag
+	drmOrder drmOrderDrag
 	// syncGuide is the open library-sync onboarding confirmation sheet.
 	syncGuide *syncGuideState
 	// flacMigratePrompt shows an inline migration-guide shortcut under
@@ -195,6 +196,7 @@ var settingsNav = []settingsNavGroup{
 	}},
 	{title: locales.SettingsNavDownloads, backend: true, pages: []settingsPage{
 		{"quality", locales.SettingsNavQuality, icNote},
+		{"music_video", locales.SettingsNavMusicVideo, icVideo},
 		{"files", locales.SettingsNavFiles, icDisk},
 		{"lyrics_artwork", locales.SettingsNavLyricsArtwork, icLibrary},
 		{"jobs", locales.SettingsNavJobs, icQueue},
@@ -258,6 +260,9 @@ func (a *App) warmSettings() {
 	}
 	if a.Store.Config.Values == nil || a.Store.Config.Stale() {
 		a.Store.WatchConfig()
+	}
+	if !a.Store.DRM.Loaded && !a.Store.DRM.Loading {
+		a.Store.LoadDRM()
 	}
 }
 
@@ -520,6 +525,9 @@ func (a *App) settingsSections(width func() float32, available func() bool, sc s
 			(next.live != prev.live) {
 			s.WatchServer()
 			s.WatchConfig()
+			if !s.DRM.Loaded && !s.DRM.Loading {
+				s.LoadDRM()
+			}
 			pollTick.Set(pollTick.Peek() + 1)
 		}
 	})
@@ -532,6 +540,9 @@ func (a *App) settingsSections(width func() float32, available func() bool, sc s
 		if !hidden.Get() {
 			s.WatchServer()
 			s.WatchConfig()
+			if !s.DRM.Loaded && !s.DRM.Loading {
+				s.LoadDRM()
+			}
 			every := store.ServerEvery
 			if s.Config.Restarting {
 				every = 200 * time.Millisecond

@@ -52,7 +52,7 @@ func normalizeVideoCodecTag(tag string) string {
 	switch strings.ToLower(strings.TrimSpace(tag)) {
 	case "avc1", "avc3":
 		return "h264"
-	case "hvc1", "hev1":
+	case "hvc1", "hev1", "dvh1", "dvhe":
 		return "hevc"
 	default:
 		if s := strings.ToLower(strings.TrimSpace(tag)); s != "" {
@@ -62,13 +62,15 @@ func normalizeVideoCodecTag(tag string) string {
 	}
 }
 
-func videoQualityFromHeight(height int) string {
+func videoQualityFromDimensions(width, height int) string {
 	switch {
-	case height >= 1080:
+	case height >= 2000 || width >= 3200:
+		return "2160p"
+	case height >= 1000 || width >= 1600:
 		return "1080p"
-	case height >= 720:
+	case height >= 680 || width >= 1100:
 		return "720p"
-	case height >= 480:
+	case height >= 440 || width >= 700:
 		return "480p"
 	case height > 0:
 		return "sd"
@@ -125,19 +127,22 @@ func readAdoptedAudioInfo(path string) adoptedAudioInfo {
 		}
 		return adoptedAudioInfo{}
 	}
-	if strings.EqualFold(filepath.Ext(path), ".m4v") {
-		if vinfo, err := probeMP4VideoInfo(path); err == nil {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == ".m4v" || ext == ".mp4" {
+		if vinfo, err := probeMP4VideoInfo(path); err == nil && vinfo.Codec != "" {
 			out := adoptedAudioInfo{
 				entry:   strings.ToLower(strings.TrimSpace(vinfo.Codec)),
 				codec:   normalizeVideoCodecTag(vinfo.Codec),
-				quality: videoQualityFromHeight(vinfo.Height),
+				quality: videoQualityFromDimensions(vinfo.Width, vinfo.Height),
 			}
 			if ainfo, aerr := probeMP4AudioInfo(path); aerr == nil && ainfo.SampleRate > 0 {
 				out.sampleRate = ainfo.SampleRate
 			}
 			return out
 		}
-		return adoptedAudioInfo{codec: "m4v"}
+		if ext == ".m4v" {
+			return adoptedAudioInfo{codec: "m4v"}
+		}
 	}
 	info, err := probeMP4AudioInfo(path)
 	if err != nil {
