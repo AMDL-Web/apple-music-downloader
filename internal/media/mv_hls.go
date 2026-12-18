@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -106,19 +107,7 @@ func (d *Downloader) DownloadHLSMusicVideo(
 		return nil, fmt.Errorf("media: parse mv master playlist: %w", err)
 	}
 
-	codecPolicy := hls.VideoCodecPolicy(cfg.MusicVideoCodec)
-	qNorm := strings.ToLower(strings.TrimSpace(cfg.MusicVideoQuality))
-	if caps.Can4K && (qNorm == "" || qNorm == "best" || qNorm == "4k" || qNorm == "2160p") {
-		codecPolicy = hls.VideoCodecHEVC
-	}
-	ordered, err := hls.OrderMVVideoVariants(master.Variants, hls.MVSelectOptions{
-		Quality:              cfg.MusicVideoQuality,
-		Codec:                codecPolicy,
-		DynamicRange:         hls.VideoDynamicRange(cfg.MusicVideoDynamicRange),
-		Allow4K:              caps.Can4K,
-		AllowPlayReadySL3000: caps.CanPlayReady4K,
-		AllowWidevineL1:      caps.CanWidevine4K,
-	})
+	ordered, err := selectMVVideoVariants(master.Variants, cfg, caps)
 	if err != nil {
 		return nil, fmt.Errorf("media: select mv variant: %w", err)
 	}
@@ -625,19 +614,7 @@ func (r *trackRun) tryHLSMusicVideo(ctx context.Context, set publishStage) (hand
 		return false, "", fmt.Errorf("parse mv master playlist: %w", err)
 	}
 
-	codecPolicy := hls.VideoCodecPolicy(d.cfg.Download.MusicVideoCodec)
-	qNorm := strings.ToLower(strings.TrimSpace(d.cfg.Download.MusicVideoQuality))
-	if caps.Can4K && (qNorm == "" || qNorm == "best" || qNorm == "4k" || qNorm == "2160p") {
-		codecPolicy = hls.VideoCodecHEVC
-	}
-	ordered, err := hls.OrderMVVideoVariants(master.Variants, hls.MVSelectOptions{
-		Quality:              d.cfg.Download.MusicVideoQuality,
-		Codec:                codecPolicy,
-		DynamicRange:         hls.VideoDynamicRange(d.cfg.Download.MusicVideoDynamicRange),
-		Allow4K:              caps.Can4K,
-		AllowPlayReadySL3000: caps.CanPlayReady4K,
-		AllowWidevineL1:      caps.CanWidevine4K,
-	})
+	ordered, err := selectMVVideoVariants(master.Variants, d.cfg.Download, caps)
 	r.timings.selectStream += time.Since(selectStart)
 	if err != nil || len(ordered) == 0 {
 		if err == nil {
@@ -1013,12 +990,73 @@ func fetchHLSResource(ctx context.Context, hc *http.Client, rawURL string, br *h
 	return buf.Bytes(), nil
 }
 
+// selectMVVideoVariants orders eligible HLS video variants and enforces strict
+// user policy constraints that upstream ranking alone only deprioritizes:
+//   - "sdr" strictly excludes HDR and Dolby Vision variants.
+//   - 2160p (4K) variants must use HEVC (hvc1/hev1/dvh1/dvhe).
+func selectMVVideoVariants(variants []hls.VideoVariant, cfg config.DownloadConfig, caps drm.Capabilities) ([]hls.VideoVariant, error) {
+	codecPolicy := hls.VideoCodecPolicy(cfg.MusicVideoCodec)
+	qNorm := strings.ToLower(strings.TrimSpace(cfg.MusicVideoQuality))
+	if caps.Can4K && (qNorm == "" || qNorm == "best" || qNorm == "4k" || qNorm == "2160p") {
+		codecPolicy = hls.VideoCodecHEVC
+	}
+	ordered, err := hls.OrderMVVideoVariants(variants, hls.MVSelectOptions{
+		Quality:              cfg.MusicVideoQuality,
+		Codec:                codecPolicy,
+		DynamicRange:         hls.VideoDynamicRange(cfg.MusicVideoDynamicRange),
+		Allow4K:              caps.Can4K,
+		AllowPlayReadySL3000: caps.CanPlayReady4K,
+		AllowWidevineL1:      caps.CanWidevine4K,
+	})
+	if err != nil {
+		return nil, err
+	}
+	sdrOnly := strings.EqualFold(strings.TrimSpace(cfg.MusicVideoDynamicRange), string(hls.VideoRangeSDR))
+	filtered := make([]hls.VideoVariant, 0, len(ordered))
+	for _, v := range ordered {
+		if sdrOnly && !v.IsSDR() {
+			continue
+		}
+		if v.EffectiveHeight() >= 2160 && !v.IsHEVC() {
+			continue
+		}
+		filtered = append(filtered, v)
+	}
+	if len(filtered) == 0 {
+		return nil, hls.ErrNoVariants
+	}
+	return filtered, nil
+}
+
+func parseContentRange(raw string) (start, end int64, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if !strings.HasPrefix(strings.ToLower(raw), "bytes ") {
+		return 0, 0, false
+	}
+	spec := strings.TrimSpace(raw[6:])
+	rangePart, _, hasSlash := strings.Cut(spec, "/")
+	if !hasSlash {
+		return 0, 0, false
+	}
+	startStr, endStr, hasDash := strings.Cut(strings.TrimSpace(rangePart), "-")
+	if !hasDash {
+		return 0, 0, false
+	}
+	s, err1 := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	e, err2 := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
+	if err1 != nil || err2 != nil || s < 0 || e < s {
+		return 0, 0, false
+	}
+	return s, e, true
+}
+
 func streamHLSResource(ctx context.Context, hc *http.Client, rawURL string, br *hls.ByteRange, dst io.Writer) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
 	}
-	if br != nil && br.Length > 0 {
+	isRange := br != nil && br.Length > 0
+	if isRange {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", br.Offset, br.Offset+br.Length-1))
 	}
 	resp, err := hc.Do(req)
@@ -1026,9 +1064,41 @@ func streamHLSResource(ctx context.Context, hc *http.Client, rawURL string, br *
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+
+	if isRange {
+		if resp.StatusCode != http.StatusPartialContent {
+			return fmt.Errorf("HTTP %d for Range request %s (want 206 Partial Content)", resp.StatusCode, rawURL)
+		}
+		wantEnd := br.Offset + br.Length - 1
+		gotStart, gotEnd, ok := parseContentRange(resp.Header.Get("Content-Range"))
+		if !ok || gotStart != br.Offset || gotEnd != wantEnd {
+			return fmt.Errorf("unexpected Content-Range %q fetching %s (want bytes %d-%d/*)", resp.Header.Get("Content-Range"), rawURL, br.Offset, wantEnd)
+		}
+		if resp.ContentLength >= 0 && resp.ContentLength != br.Length {
+			return fmt.Errorf("Content-Length mismatch fetching %s: got %d, want %d", rawURL, resp.ContentLength, br.Length)
+		}
+		n, err := io.Copy(dst, resp.Body)
+		if err != nil {
+			return err
+		}
+		if n != br.Length {
+			return fmt.Errorf("incomplete Range read fetching %s: got %d of %d bytes", rawURL, n, br.Length)
+		}
+		return nil
+	}
+
+	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, rawURL)
 	}
-	_, err = io.Copy(dst, resp.Body)
-	return err
+	n, err := io.Copy(dst, resp.Body)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("empty response (0 bytes) fetching %s", rawURL)
+	}
+	if resp.ContentLength >= 0 && n != resp.ContentLength {
+		return fmt.Errorf("incomplete read fetching %s: got %d of %d bytes", rawURL, n, resp.ContentLength)
+	}
+	return nil
 }

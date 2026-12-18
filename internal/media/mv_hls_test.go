@@ -26,6 +26,7 @@ import (
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
+	"github.com/SyngUp/amcore-hiro-go/hls"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/widevine"
 
@@ -766,4 +767,380 @@ func TestInheritPlaylistQuery(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
+}
+
+func TestHLSSegmentIntegrityRejectsEmptyIgnoredRangeAndShortReads(t *testing.T) {
+	t.Parallel()
+
+	videoKID := bytes.Repeat([]byte{0x21}, 16)
+	audioKID := bytes.Repeat([]byte{0x43}, 16)
+	videoCK := bytes.Repeat([]byte{0x65}, 16)
+	audioCK := bytes.Repeat([]byte{0x87}, 16)
+
+	wvd, priv := testBuildWVD(t, widevine.SecurityLevelL1, 22590, "VendorIntegrity", "TestL1")
+	videoInit, videoFrag1 := testBuildSyntheticFMP4("vide", "hvc1", 24000, 3840, 2160, bytes.Repeat([]byte("VID-SEG1-DATA"), 4))
+	videoFrag2 := testBuildSyntheticFMP4Fragment(2, 24000, 24000, bytes.Repeat([]byte("VID-SEG2-DATA"), 4))
+	audioInit, audioFrag := testBuildSyntheticFMP4("soun", "mp4a", 48000, 0, 0, bytes.Repeat([]byte("AUD-SEG1-DATA"), 4))
+	combinedVideo := bytes.Join([][]byte{videoInit, videoFrag1, videoFrag2}, nil)
+
+	videoPSSH := testWidevinePSSHBase64(videoKID)
+	audioPSSH := testWidevinePSSHBase64(audioKID)
+
+	modes := []struct {
+		name string
+	}{
+		{name: "empty_trailing_segment"},
+		{name: "range_ignored_returns_200"},
+		{name: "short_content_length_response"},
+	}
+
+	for _, tc := range modes {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/master.m3u8":
+					fmt.Fprintf(w, `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-stereo-256",NAME="English",CHANNELS="2",DEFAULT=YES,URI="%s/audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=18000000,RESOLUTION=3840x2160,FRAME-RATE=23.976,CODECS="hvc1.2.4.L150.B0,mp4a.40.2",VIDEO-RANGE=SDR,AUDIO="audio-stereo-256"
+%s/video.m3u8
+`, srv.URL, srv.URL)
+				case "/video.m3u8":
+					if tc.name == "range_ignored_returns_200" {
+						fmt.Fprintf(w, `#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:6
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="data:text/plain;base64,%s",KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
+#EXT-X-MAP:URI="video-combined.mp4",BYTERANGE="%d@0"
+#EXTINF:1.0,
+#EXT-X-BYTERANGE:%d@%d
+video-combined.mp4
+#EXTINF:1.0,
+#EXT-X-BYTERANGE:%d@%d
+video-combined.mp4
+#EXT-X-ENDLIST
+`, videoPSSH, len(videoInit), len(videoFrag1), len(videoInit), len(videoFrag2), len(videoInit)+len(videoFrag1))
+						return
+					}
+					fmt.Fprintf(w, `#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:6
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="data:text/plain;base64,%s",KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
+#EXT-X-MAP:URI="video-init.mp4"
+#EXTINF:1.0,
+video-seg1.m4s
+#EXTINF:1.0,
+video-seg2.m4s
+#EXT-X-ENDLIST
+`, videoPSSH)
+				case "/audio.m3u8":
+					fmt.Fprintf(w, `#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:6
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="data:text/plain;base64,%s",KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
+#EXT-X-MAP:URI="audio-init.mp4"
+#EXTINF:1.0,
+audio-seg1.m4s
+#EXT-X-ENDLIST
+`, audioPSSH)
+				case "/video-init.mp4":
+					_, _ = w.Write(videoInit)
+				case "/video-seg1.m4s":
+					_, _ = w.Write(videoFrag1)
+				case "/video-seg2.m4s":
+					switch tc.name {
+					case "empty_trailing_segment":
+						w.WriteHeader(http.StatusOK)
+					case "short_content_length_response":
+						// Advertise full fragment length, write only half, then close connection abruptly.
+						hj, ok := w.(http.Hijacker)
+						if !ok {
+							t.Errorf("ResponseWriter does not support Hijacker")
+							return
+						}
+						conn, rw, err := hj.Hijack()
+						if err != nil {
+							t.Errorf("Hijack: %v", err)
+							return
+						}
+						partial := videoFrag2[:len(videoFrag2)/2]
+						_, _ = fmt.Fprintf(rw, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", len(videoFrag2))
+						_, _ = rw.Write(partial)
+						_ = rw.Flush()
+						_ = conn.Close()
+					}
+				case "/video-combined.mp4":
+					// Intentionally ignore Range header and return 200 OK with the full file.
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(combinedVideo)
+				case "/audio-init.mp4":
+					_, _ = w.Write(audioInit)
+				case "/audio-seg1.m4s":
+					_, _ = w.Write(audioFrag)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			live := &fakeDRMLiveProvider{
+				masterURL: srv.URL + "/master.m3u8",
+				hc:        srv.Client(),
+				onLicense: func(_ context.Context, _, _, keyURI string, challenge []byte, _ int) ([]byte, error) {
+					if strings.Contains(keyURI, videoPSSH) {
+						return testSignWidevineLicense(t, &priv.PublicKey, challenge, videoKID, videoCK), nil
+					}
+					return testSignWidevineLicense(t, &priv.PublicKey, challenge, audioKID, audioCK), nil
+				},
+			}
+			drmStore, err := drm.NewStore(filepath.Join(t.TempDir(), "drm"), live)
+			if err != nil {
+				t.Fatalf("drm.NewStore: %v", err)
+			}
+			if _, err := drmStore.Import(t.Context(), "test-l1.wvd", wvd, false); err != nil {
+				t.Fatalf("import wvd: %v", err)
+			}
+
+			outDir := t.TempDir()
+			outPath := filepath.Join(outDir, "should-not-commit.mp4")
+			d := newTestDownloader(&Downloader{
+				cfg:  config.Default(),
+				http: srv.Client(),
+			})
+			d.SetDRM(drmStore, live)
+
+			cfg := config.Default().Download
+			cfg.MusicVideoQuality = "2160p"
+			cfg.MusicVideoCodec = "hevc"
+			cfg.MusicVideoDynamicRange = "sdr"
+			cfg.MusicVideoAudio = "aac"
+
+			if _, err := d.DownloadHLSMusicVideo(t.Context(), "1677888899", outPath, nil, cfg); err == nil {
+				t.Fatalf("%s: DownloadHLSMusicVideo succeeded, want segment integrity error", tc.name)
+			}
+			if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
+				t.Fatalf("%s: incomplete output file %q was committed (statErr=%v)", tc.name, outPath, statErr)
+			}
+		})
+	}
+}
+
+func TestSelectMVVideoVariantsStrictSDRAnd4KHEVC(t *testing.T) {
+	t.Parallel()
+
+	variants := []hls.VideoVariant{
+		{URI: "https://cdn.example/4k-avc-sdr.m3u8", Width: 3840, Height: 2160, Bandwidth: 22000000, Codecs: "avc1.640033,mp4a.40.2", VideoRange: "SDR"},
+		{URI: "https://cdn.example/4k-hevc-hdr.m3u8", Width: 3840, Height: 2160, Bandwidth: 20000000, Codecs: "hvc1.2.4.L150.B0,mp4a.40.2", VideoRange: "PQ"},
+		{URI: "https://cdn.example/4k-hevc-dv.m3u8", Width: 3840, Height: 2160, Bandwidth: 21000000, Codecs: "dvh1.05.06,mp4a.40.2", VideoRange: "PQ"},
+		{URI: "https://cdn.example/1080-hevc-hdr.m3u8", Width: 1920, Height: 1080, Bandwidth: 9000000, Codecs: "hvc1.2.4.L120.B0,mp4a.40.2", VideoRange: "PQ"},
+		{URI: "https://cdn.example/1080-hevc-sdr.m3u8", Width: 1920, Height: 1080, Bandwidth: 8000000, Codecs: "hvc1.1.6.L120.B0,mp4a.40.2", VideoRange: "SDR"},
+		{URI: "https://cdn.example/1080-avc-sdr.m3u8", Width: 1920, Height: 1080, Bandwidth: 6000000, Codecs: "avc1.640028,mp4a.40.2", VideoRange: "SDR"},
+	}
+	caps := drm.Capabilities{HasEnabled: true, Can4K: true, CanPlayReady4K: true, CanWidevine4K: true}
+
+	// 1) SDR-only must strictly exclude all HDR/DV variants AND 4K non-HEVC (4k-avc-sdr).
+	cfgSDR := config.Default().Download
+	cfgSDR.MusicVideoQuality = "2160p"
+	cfgSDR.MusicVideoCodec = "hevc"
+	cfgSDR.MusicVideoDynamicRange = "sdr"
+	gotSDR, err := selectMVVideoVariants(variants, cfgSDR, caps)
+	if err != nil {
+		t.Fatalf("selectMVVideoVariants(sdr): %v", err)
+	}
+	if len(gotSDR) != 2 {
+		t.Fatalf("sdr variants len = %d, want 2 (1080 HEVC SDR + 1080 AVC SDR): %+v", len(gotSDR), gotSDR)
+	}
+	for _, v := range gotSDR {
+		if !v.IsSDR() {
+			t.Errorf("sdr policy leaked non-SDR variant: %s (%s)", v.URI, v.VideoRange)
+		}
+		if v.EffectiveHeight() >= 2160 && !v.IsHEVC() {
+			t.Errorf("4K policy leaked non-HEVC variant: %s (%s)", v.URI, v.Codecs)
+		}
+	}
+
+	// 2) SDR-only against an HDR-only manifest must return ErrNoVariants instead of picking HDR.
+	hdrOnly := []hls.VideoVariant{variants[1], variants[2], variants[3]}
+	if got, err := selectMVVideoVariants(hdrOnly, cfgSDR, caps); err == nil {
+		t.Fatalf("selectMVVideoVariants(sdr on HDR-only) = %+v, want error", got)
+	}
+
+	// 3) HDR 2160p keeps 4K HEVC and excludes 4K non-HEVC (4k-avc-sdr).
+	cfgHDR := config.Default().Download
+	cfgHDR.MusicVideoQuality = "2160p"
+	cfgHDR.MusicVideoCodec = "h264" // 4K must still lock to HEVC and drop 4K AVC
+	cfgHDR.MusicVideoDynamicRange = "hdr"
+	gotHDR, err := selectMVVideoVariants(variants, cfgHDR, caps)
+	if err != nil {
+		t.Fatalf("selectMVVideoVariants(hdr): %v", err)
+	}
+	if gotHDR[0].URI != "https://cdn.example/4k-hevc-hdr.m3u8" {
+		t.Fatalf("top 4K HDR variant = %s, want 4k-hevc-hdr", gotHDR[0].URI)
+	}
+	for _, v := range gotHDR {
+		if v.URI == "https://cdn.example/4k-avc-sdr.m3u8" {
+			t.Errorf("4K non-HEVC variant should have been excluded")
+		}
+	}
+}
+
+func TestProcessMusicVideoClassicRespectsMaxQualityCap(t *testing.T) {
+	t.Parallel()
+
+	videoKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x12}, 16), IV: bytes.Repeat([]byte{0x23}, 16)}
+	audioKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x34}, 16), IV: bytes.Repeat([]byte{0x45}, 16)}
+	video720Plain := bytes.Repeat([]byte("CLASSIC-720P-V"), 4)
+	audio720Plain := bytes.Repeat([]byte("CLASSIC-720P-A"), 4)
+	classic720Bytes := makeSyntheticClassicM4VForTest([][]byte{video720Plain}, [][]byte{audio720Plain}, videoKey, audioKey)
+
+	t.Run("hls_fallback_respects_720p_cap", func(t *testing.T) {
+		t.Parallel()
+
+		var mu sync.Mutex
+		var requested1080 bool
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/master.m3u8":
+				http.Error(w, "hls unavailable", http.StatusServiceUnavailable)
+			case "/classic-1080p.m4v":
+				mu.Lock()
+				requested1080 = true
+				mu.Unlock()
+				http.Error(w, "should never request 1080p under 720p cap", http.StatusInternalServerError)
+			case "/classic-720p.m4v":
+				w.Header().Set("Content-Type", "video/mp4")
+				http.ServeContent(w, r, "classic-720p.m4v", time.Time{}, bytes.NewReader(classic720Bytes))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		wvd, _ := testBuildWVD(t, widevine.SecurityLevelL3, 4464, "VendorCap", "CapL3")
+		live := &fakeDRMLiveProvider{masterURL: srv.URL + "/master.m3u8", hc: srv.Client()}
+		drmStore, err := drm.NewStore(filepath.Join(t.TempDir(), "drm"), live)
+		if err != nil {
+			t.Fatalf("drm.NewStore: %v", err)
+		}
+		if _, err := drmStore.Import(t.Context(), "cap-l3.wvd", wvd, false); err != nil {
+			t.Fatalf("import wvd: %v", err)
+		}
+
+		mv := applemusic.Song{ID: "1677888871", Kind: applemusic.TypeVideo, Name: "Cap 720p", ArtistName: "Cap Artist", DurationInMillis: 1000}
+		disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+			Title: mv.Name,
+			Assets: []amclassic.ClassicAsset{
+				{Flavor: "1080p", URL: srv.URL + "/classic-1080p.m4v", FileSize: 999999, FileExtension: "m4v", Kind: "music-video", Sinfs: []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}}},
+				{Flavor: "hdmv", URL: srv.URL + "/classic-720p.m4v", FileSize: int64(len(classic720Bytes)), FileExtension: "m4v", Kind: "music-video", Sinfs: []amclassic.SinfEntry{{ID: 2, Sinf2: []byte{1}}}},
+			},
+			DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+				return map[string]amclassic.TrackKey{"video": videoKey, "audio": audioKey}, nil
+			},
+		})
+
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = t.TempDir()
+		cfg.Download.TempDir = t.TempDir()
+		cfg.Download.EmbedCover = false
+		cfg.Download.MusicVideoQuality = "720p"
+
+		d := newTestDownloader(&Downloader{
+			cfg:     cfg,
+			catalog: fakeMusicVideoCatalog{mv: mv},
+			wrapper: fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp},
+			http:    srv.Client(),
+		})
+		d.SetDRM(drmStore, live)
+
+		job := domain.Job{
+			ID:           "job-mv-cap-720p",
+			Input:        "https://music.apple.com/jp/music-video/cap/1677888871",
+			CanonicalKey: "music-video:jp:1677888871",
+		}
+		reporter := &recordingReporter{}
+		if err := d.ProcessJob(t.Context(), job, reporter); err != nil {
+			t.Fatalf("ProcessJob(720p cap): %v", err)
+		}
+		mu.Lock()
+		got1080 := requested1080
+		mu.Unlock()
+		if got1080 {
+			t.Fatal("Classic fallback requested 1080p asset despite 720p max quality cap")
+		}
+		final := reporter.items[len(reporter.items)-1]
+		if final.Status != domain.ItemCompleted || !strings.Contains(final.StatusMessage, "720p") {
+			t.Fatalf("final item = %+v, want completed 720p", final)
+		}
+	})
+
+	t.Run("job_override_720p_cap_blocks_1080p_upgrade", func(t *testing.T) {
+		t.Parallel()
+
+		var mu sync.Mutex
+		var requested1080 bool
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/classic-1080p.m4v":
+				mu.Lock()
+				requested1080 = true
+				mu.Unlock()
+				w.Header().Set("Content-Type", "video/mp4")
+				http.ServeContent(w, r, "classic-1080p.m4v", time.Time{}, bytes.NewReader(classic720Bytes))
+			case "/classic-720p.m4v":
+				http.Error(w, "720p broken", http.StatusNotFound)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		mv := applemusic.Song{ID: "1677888872", Kind: applemusic.TypeVideo, Name: "Override 720p", ArtistName: "Cap Artist", DurationInMillis: 1000}
+		disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+			Title: mv.Name,
+			Assets: []amclassic.ClassicAsset{
+				{Flavor: "1080p", URL: srv.URL + "/classic-1080p.m4v", FileSize: 999999, FileExtension: "m4v", Kind: "music-video", Sinfs: []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}}},
+				{Flavor: "hdmv", URL: srv.URL + "/classic-720p.m4v", FileSize: int64(len(classic720Bytes)), FileExtension: "m4v", Kind: "music-video", Sinfs: []amclassic.SinfEntry{{ID: 2, Sinf2: []byte{1}}}},
+			},
+			DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+				return map[string]amclassic.TrackKey{"video": videoKey, "audio": audioKey}, nil
+			},
+		})
+
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = t.TempDir()
+		cfg.Download.TempDir = t.TempDir()
+		cfg.Download.EmbedCover = false
+		cfg.Download.MusicVideoQuality = "2160p"
+		cfg.Download.MaxAttempts = 1
+
+		d := newTestDownloader(&Downloader{
+			cfg:     cfg,
+			catalog: fakeMusicVideoCatalog{mv: mv},
+			wrapper: fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp},
+			http:    srv.Client(),
+		})
+
+		q720 := "720p"
+		job := domain.Job{
+			ID:           "job-mv-override-720p",
+			Input:        "https://music.apple.com/jp/music-video/override/1677888872",
+			CanonicalKey: "music-video:jp:1677888872",
+			Overrides:    &config.DownloadOverrides{MusicVideoQuality: &q720},
+		}
+		reporter := &recordingReporter{}
+		if err := d.ProcessJob(t.Context(), job, reporter); err == nil {
+			t.Fatal("ProcessJob succeeded by upgrading to 1080p despite 720p override cap")
+		}
+		mu.Lock()
+		got1080 := requested1080
+		mu.Unlock()
+		if got1080 {
+			t.Fatal("Classic downloader requested 1080p asset despite 720p per-job override cap")
+		}
+	})
 }

@@ -274,6 +274,61 @@ func classicVideoQuality(q string) string {
 	}
 }
 
+func classicQualityMaxHeight(q string) int {
+	switch strings.ToLower(strings.TrimSpace(q)) {
+	case "", "best", "4k", "2160p":
+		return 2160
+	case "1080p":
+		return 1080
+	case "720p", "hdmv":
+		return 720
+	case "480p":
+		return 480
+	case "sd", "sdmv":
+		return 360
+	default:
+		return 2160
+	}
+}
+
+func classicAssetTierHeight(a amclassic.ClassicAsset) int {
+	f := strings.ToLower(strings.TrimSpace(a.Flavor))
+	switch f {
+	case "1080p":
+		return 1080
+	case "hdmv", "720p":
+		return 720
+	case "480p":
+		return 480
+	case "sdmv", "sd":
+		return 360
+	default:
+		switch {
+		case strings.Contains(f, "2160") || strings.Contains(f, "4k"):
+			return 2160
+		case strings.Contains(f, "1080"):
+			return 1080
+		case strings.Contains(f, "720"):
+			return 720
+		case strings.Contains(f, "480"):
+			return 480
+		default:
+			return 1080
+		}
+	}
+}
+
+func filterClassicVideoAssetsByMaxQuality(videos []amclassic.ClassicAsset, maxQuality string) []amclassic.ClassicAsset {
+	capH := classicQualityMaxHeight(maxQuality)
+	out := make([]amclassic.ClassicAsset, 0, len(videos))
+	for _, a := range videos {
+		if classicAssetTierHeight(a) <= capH {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 func videoPathWithExt(path, ext string) string {
 	if ext == "" || path == "" {
 		return path
@@ -509,6 +564,14 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		}
 		if len(videos) == 0 {
 			err := fmt.Errorf("music video %s has no Classic video assets", r.song.ID)
+			if r.slot != nil {
+				return slotUnavailableError{err: err}
+			}
+			return err
+		}
+		videos = filterClassicVideoAssetsByMaxQuality(videos, d.cfg.Download.MusicVideoQuality)
+		if len(videos) == 0 {
+			err := fmt.Errorf("music video %s has no Classic video assets within %s cap", r.song.ID, classicVideoQuality(d.cfg.Download.MusicVideoQuality))
 			if r.slot != nil {
 				return slotUnavailableError{err: err}
 			}
