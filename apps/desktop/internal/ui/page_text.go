@@ -34,39 +34,57 @@ func (a *App) primePageText(c *ui.Context) {
 		// prewarming resumes where it left off instead of restarting from 0.
 		state := &pageLabelState{}
 		ui.Effect(func() {
-			if runtime.GOOS == "linux" && c.PreparingGPU() {
+			prepGPU := runtime.GOOS == "linux" && c.PreparingGPU()
+			// While Linux Vulkan is still initializing on Home, warm only the
+			// first few CPU-side Queue scaled-font seeds (which survive GPU
+			// takeover inside text.System) so an immediate click on Queue never
+			// pays cold FreeType/Cairo face creation on frame 1.
+			if prepGPU && (a.sig.screen.Get() != ScreenHome || state.swSeedsDone) {
 				return
 			}
 			if !state.done && !c.WindowHidden().Get() && !a.scrolling() && a.sig.screen.Get() != ScreenSetup {
-				a.preparePageLabels(c, state)
+				a.preparePageLabels(c, state, prepGPU)
 			}
 		})
 		return
 	}
-	a.preparePageLabels(c, &pageLabelState{})
+	a.preparePageLabels(c, &pageLabelState{}, false)
 }
 
 type pageLabelState struct {
 	pending     []pageLabel
 	initialized bool
+	swSeedsDone bool
 	queueDone   bool
 	done        bool
 	running     bool
 }
 
 // Under Linux, a click can beat the second frame, while the window
-// still paints in software. Resolve the queue's first Pango fallback
-// faces once Home is visible, pacing calls so the foreground text
-// mutex never starves. Leave glyph uploads and secondary screen faces
-// for preparePageLabels once the GPU takes over.
+// still paints in software. Resolve the queue and detail Pango fallback
+// faces once Home is visible, yielding briefly on navigation and stopping
+// as soon as Vulkan is ready so it never contends with preparePageLabels.
 func (a *App) primeQueueOnShow(c *ui.Context) {
 	var started bool
 	var stop atomic.Bool
+	var pauseUntil atomic.Int64
 	ui.OnCleanup(func() { stop.Store(true) })
 	ui.Effect(func() {
-		if c.WindowHidden().Get() {
+		if c.WindowHidden().Get() || !c.PreparingGPU() {
 			stop.Store(true)
 		}
+	})
+	// Whenever the user switches screens while still in software startup,
+	// pause background priming briefly so the destination mount never waits
+	// on text.System.mu.
+	firstScreen := true
+	ui.Effect(func() {
+		_ = a.sig.screen.Get()
+		if firstScreen {
+			firstScreen = false
+			return
+		}
+		pauseUntil.Store(time.Now().Add(25 * time.Millisecond).UnixNano())
 	})
 	ui.AfterFrame(func() {
 		if started {
@@ -77,7 +95,8 @@ func (a *App) primeQueueOnShow(c *ui.Context) {
 			return
 		}
 		family := c.Theme().Font
-		// Queue-only faces needed if the user clicks Queue right away.
+		// Queue faces first, followed by Album Detail faces. The goroutine
+		// yields immediately if a navigation begins.
 		attrs := [...]s.Attr{
 			s.Of(s.FontSize(12.5), s.FontWeight(650)),
 			stPillText,
@@ -88,6 +107,18 @@ func (a *App) primeQueueOnShow(c *ui.Context) {
 			s.FontSize(12),
 			s.Of(s.FontSize(12.5), s.FontWeight(500)),
 			displayStyle(22),
+			s.Of(displayStyle(52), s.FontFeatures("tnum")),
+			displayStyle(20),
+			metaStyle(11),
+			stRowTitle,
+			// Album detail faces
+			displayStyle(36),
+			displayStyle(31),
+			s.Of(metaStyle(22), s.FontWeight(600)),
+			metaStyle(12),
+			s.Of(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum")),
+			s.Of(s.FontSize(heroArtist)),
+			s.Of(metaStyle(14)),
 		}
 		var fonts [len(attrs)]ui.Font
 		for i, attr := range attrs {
@@ -101,30 +132,41 @@ func (a *App) primeQueueOnShow(c *ui.Context) {
 				Weight: int(st.FontWeight()), Features: st.FontFeatures(),
 			}
 		}
-		sample := locales.NavQueue() + " A0"
+		sample := locales.NavQueue() + " A0 ア"
 		go func() {
 			for _, font := range fonts {
-				if stop.Load() {
-					return
+				for {
+					if stop.Load() {
+						return
+					}
+					rem := pauseUntil.Load() - time.Now().UnixNano()
+					if rem <= 0 {
+						break
+					}
+					time.Sleep(time.Duration(rem))
 				}
 				ui.Shape(sample, font)
-				time.Sleep(time.Millisecond)
+				runtime.Gosched()
 			}
 		}()
 	})
 }
 
-func (a *App) preparePageLabels(c *ui.Context, state *pageLabelState) {
+func (a *App) preparePageLabels(c *ui.Context, state *pageLabelState, swOnly bool) {
 	if state.done || state.running {
 		return
 	}
 	state.running = true
 	ui.OnCleanup(func() { state.running = false })
 	start := a.Screen
-	skipFrames := 1
-	if !state.initialized {
-		skipFrames = 2
+	skipFrames := 2
+	if swOnly {
+		skipFrames = 0
+	} else if !state.initialized && start == ScreenHome {
+		skipFrames = 1
 	}
+	swBudget := 16
+	deferQueue := 8
 	ui.OnFrame(func(ui.Frame) (again bool) {
 		defer func() {
 			if !again {
@@ -134,17 +176,53 @@ func (a *App) preparePageLabels(c *ui.Context, state *pageLabelState) {
 		if c.WindowHidden().Peek() || start != a.Screen || a.scrolling() {
 			return false
 		}
+		// Never stack prewarming onto Queue's initial data-arrival mount frame,
+		// bounded so an idle or disconnected queue still drains cleanly.
+		if a.Screen == ScreenQueue && deferQueue > 0 && a.Store != nil && a.Store.Queue.List(store.Tab(a.Tab)).Status == store.SearchLoading {
+			deferQueue--
+			return true
+		}
 		if skipFrames > 0 {
 			skipFrames--
 			return true
 		}
 		if !state.initialized {
 			state.initialized = true
-			state.pending = a.pageLabels()
+			state.pending = a.pageLabels(c)
+			if swOnly && a.Store != nil && a.Store.Loaded {
+				if ql := a.queueLabels(c); len(ql) > 0 {
+					state.queueDone = true
+					// Place live Queue labels right after the 10 Queue scaled-font
+					// seeds so their glyphs rasterize before an early Queue click.
+					cut := min(10, len(state.pending))
+					merged := make([]pageLabel, 0, len(state.pending)+len(ql))
+					merged = append(merged, state.pending[:cut]...)
+					merged = append(merged, ql...)
+					merged = append(merged, state.pending[cut:]...)
+					state.pending = merged
+				}
+			}
 		}
 		t := time.Now()
+		budget := 1200 * time.Microsecond
+		maxCount := 4
+		if swOnly {
+			// Home frames 2–3 are otherwise ~0.5ms; spend up to 6ms warming the
+			// Queue Cairo scaled fonts + common Queue glyphs before an early
+			// click can land.
+			budget = 6000 * time.Microsecond
+			maxCount = 16
+		}
 		for count := 1; ; count++ {
+			if swOnly && swBudget <= 0 {
+				state.swSeedsDone = true
+				return false
+			}
 			if len(state.pending) == 0 {
+				if swOnly {
+					state.swSeedsDone = true
+					return false
+				}
 				if !state.queueDone {
 					state.queueDone = true
 					state.pending = a.queueLabels(c)
@@ -158,6 +236,9 @@ func (a *App) preparePageLabels(c *ui.Context, state *pageLabelState) {
 			}
 			hint := state.pending[0]
 			state.pending = state.pending[1:]
+			if swOnly {
+				swBudget--
+			}
 			if len(hint.text) == 0 || len(hint.text) > 256 {
 				continue
 			}
@@ -165,14 +246,14 @@ func (a *App) preparePageLabels(c *ui.Context, state *pageLabelState) {
 			c.PrepareText(l, hint.ink)
 			// A cold platform font match can take the whole allowance by
 			// itself. Leave the rest of this frame for the current page.
-			if count >= 4 || time.Since(t) >= 1200*time.Microsecond {
+			if count >= maxCount || time.Since(t) >= budget {
 				return true
 			}
 		}
 	})
 }
 
-func (a *App) pageLabels() []pageLabel {
+func (a *App) pageLabels(c *ui.Context) []pageLabel {
 	fg, muted := adaptiveInk.Fg, adaptiveInk.Muted
 	const digits = "0123456789"
 	single := func(size float32, weight s.Weight) s.Attr {
@@ -184,34 +265,76 @@ func (a *App) pageLabels() []pageLabel {
 	chip := s.Of(metaStyle(11), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"))
 	unit := single(30*.44, 600)
 	foot := s.Of(stRowSub, s.FontFeatures("tnum"))
-	labels := []pageLabel{
-		{locales.NavLibrary(), displayStyle(22), fg},
-		{locales.NavQueue(), heading(22), fg},
-		{locales.QueueTabAll(), segmentLabel, fg},
-		{locales.QueueNewestFirst(), s.FontSize(12), muted},
-		{locales.ActionClear(), single(12.5, 500), muted},
-		{locales.NavSettings(), s.Of(s.FontSize(16), s.FontWeight(650)), fg},
-		{locales.SettingsNavStatus(), single(13, 600), fg},
-		{locales.SettingsNavStatus(), heading(20), fg},
-		{locales.StatusNeedsLook(), s.Of(heading(30), s.Ellipsis("…")), fg},
-		{locales.StatusSignedOut(), s.Of(heading(30), s.Ellipsis("…")), fg},
-		{locales.StatusLogInToDecrypt(), foot, muted},
-		{locales.SettingsLogsNoErrors(), displayStyle(26), fg},
-		{locales.ActivityFinished(), stPillText, muted},
-		{locales.RecordStatusNotDownloaded(), stPillText, muted},
-		{digits, s.Of(metaStyle(11), s.SingleLine(true)), muted},
-		{digits, chip, muted},
-		{locales.StatusAllGood(), s.Of(heading(30), s.Ellipsis("…")), fg},
-		{locales.StatusOff(), displayStyle(26), fg},
-		{locales.StatusNoHooks(), s.Of(heading(26), s.Ellipsis("…")), fg},
-		{locales.ActionDetails(), single(12.5, 650), fg},
-		{digits, heading(30), fg},
-		{digits, foot, muted},
-		{locales.SettingsTracksUnit(0), unit, muted},
-		// Seed Player queue faces so opening the Up Next pane doesn't resolve
-		// fresh Canvas2D / Pango font metrics on its first layout pass.
-		{"0123456789:", monoStyle(17 * .8), deckMuted},
-		{"A0", single(17, 600), deckWhite},
+	var labels []pageLabel
+	if runtime.GOOS == "linux" {
+		// Warm Queue & Detail scaled fonts first (cairo_scaled_font_create for
+		// BOTH primary Latin and CJK/Kana fallback faces) before Settings so
+		// an early click on Queue/Detail hits warm glyphs.
+		const swSeed = "0123456789 AaEeIiOoUu·/-队ア"
+		labels = append(labels,
+			pageLabel{swSeed, displayStyle(heroTitle), fg},
+			pageLabel{swSeed, s.FontSize(heroBy), muted},
+			pageLabel{swSeed, stPillText, muted},
+			pageLabel{swSeed, stRowTitle, fg},
+			pageLabel{swSeed, stRowSub, muted},
+			pageLabel{"0123456789.", s.Of(displayStyle(52), s.FontFeatures("tnum")), fg},
+			pageLabel{"MBGBKB", displayStyle(20), fg},
+			pageLabel{"0123456789 ALACFLC/·:", metaStyle(11), muted},
+			pageLabel{swSeed, segmentLabel, fg},
+			pageLabel{locales.ActionDetails() + " " + locales.NavQueue(), s.Of(s.FontSize(12.5), s.FontWeight(650)), fg},
+		)
+	}
+	labels = append(labels,
+		pageLabel{locales.NavLibrary(), displayStyle(22), fg},
+		pageLabel{locales.NavQueue(), heading(22), fg},
+		pageLabel{locales.QueueTabAll(), segmentLabel, fg},
+		pageLabel{locales.QueueNewestFirst(), s.FontSize(12), muted},
+		pageLabel{locales.ActionClear(), single(12.5, 500), muted},
+		pageLabel{locales.NavSettings(), s.Of(s.FontSize(16), s.FontWeight(650)), fg},
+		pageLabel{locales.SettingsNavStatus(), single(13, 600), fg},
+		pageLabel{locales.SettingsNavStatus(), heading(20), fg},
+		pageLabel{locales.StatusNeedsLook(), s.Of(heading(30), s.Ellipsis("…")), fg},
+		pageLabel{locales.StatusSignedOut(), s.Of(heading(30), s.Ellipsis("…")), fg},
+		pageLabel{locales.StatusLogInToDecrypt(), foot, muted},
+		pageLabel{locales.SettingsLogsNoErrors(), displayStyle(26), fg},
+		pageLabel{locales.ActivityFinished(), stPillText, muted},
+		pageLabel{locales.RecordStatusNotDownloaded(), stPillText, muted},
+		pageLabel{digits, s.Of(metaStyle(11), s.SingleLine(true)), muted},
+		pageLabel{digits, chip, muted},
+		pageLabel{locales.StatusAllGood(), s.Of(heading(30), s.Ellipsis("…")), fg},
+		pageLabel{locales.StatusOff(), displayStyle(26), fg},
+		pageLabel{locales.StatusNoHooks(), s.Of(heading(26), s.Ellipsis("…")), fg},
+		pageLabel{locales.ActionDetails(), single(12.5, 650), fg},
+		pageLabel{digits, heading(30), fg},
+		pageLabel{digits, foot, muted},
+		pageLabel{locales.SettingsTracksUnit(0), unit, muted},
+		// Seed Player queue faces after Settings so early Settings entry stays
+		// warm while Player Up Next / full-deck lyrics resolve during idle.
+		pageLabel{"0123456789:", monoStyle(17 * .8), deckMuted},
+		pageLabel{"0A ア", single(17, 600), deckWhite},
+		pageLabel{locales.NavQueue() + " 0A", s.Of(s.FontSize(17*1.35), s.FontWeight(700), s.SingleLine(true)), deckWhite},
+		pageLabel{"0A", s.Of(s.FontSize(17*.84), s.SingleLine(true)), deckMuted},
+	)
+	if sz := c.Size().Peek(); sz.Width > 0 && sz.Height > 0 {
+		margin := max(sz.Width*.086, (sz.Width-1460)/2)
+		headerH := max(float32(52), c.TitleBar().Peek().Height)
+		colW := max(240, min(550, sz.Width*.32, (sz.Height-headerH-60-115)/1.18))
+		paneW := sz.Width - margin - (margin + colW + min(sz.Width*.083, 142))
+		paneH := sz.Height - headerH - 60
+		if paneW > 50 && paneH > 50 {
+			lfont := min(40, max(21, min(paneW*.055, paneH*.045)))
+			fontAttr := s.Attr{}
+			if activeUIFont != "" {
+				fontAttr = s.Font(activeUIFont)
+			}
+			// Include Han + Latin + Kana so Canvas2D and Pango resolve both
+			// primary and CJK fallback faces at the exact lyric size while idle.
+			lyricSeed := locales.NavQueue() + " A0 ア"
+			labels = append(labels,
+				pageLabel{lyricSeed, s.Of(fontAttr, s.FontSize(lfont), s.FontWeight(750), s.LineHeight(1.32)), deckWhite},
+				pageLabel{lyricSeed, s.Of(fontAttr, s.FontSize(lfont*.55), s.FontWeight(600), s.LineHeight(1.34)), deckWhite},
+			)
+		}
 	}
 	if runtime.GOOS == "js" || runtime.GOOS == "linux" {
 		// The same short captions recur on most boards, even before the
@@ -238,8 +361,14 @@ func (a *App) pageLabels() []pageLabel {
 			pageLabel{digits, s.FontSize(heroBy), muted},
 			pageLabel{digits, stPillText, muted},
 			pageLabel{seed, displayStyle(44), fg},
+			pageLabel{seed, displayStyle(36), fg},
 			pageLabel{seed, displayStyle(32), fg},
+			pageLabel{seed, displayStyle(31), fg},
 			pageLabel{seed, displayStyle(28), fg},
+			pageLabel{seed, s.Of(metaStyle(22), s.FontWeight(600)), fg},
+			pageLabel{seed, s.Of(s.FontSize(heroArtist)), fg},
+			pageLabel{seed, s.Of(metaStyle(14)), muted},
+			pageLabel{seed, metaStyle(12), muted},
 			pageLabel{seed, s.Of(s.FontSize(14), s.FontWeight(650)), fg},
 			pageLabel{seed, s.Of(s.FontSize(15), s.FontWeight(650)), fg},
 			pageLabel{seed, s.Of(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum")), fg},
@@ -273,6 +402,13 @@ func (a *App) pageLabels() []pageLabel {
 				labels = append(labels, pageLabel{p.label(), heading(20), fg})
 				for _, f := range fieldsOf(p.id) {
 					labels = append(labels, pageLabel{f.Label(), s.Of(s.FontSize(13), s.FontWeight(600)), fg}, pageLabel{f.Help(), stRowSub, muted})
+				}
+			case "files":
+				if c.Size().Peek().Height >= 950 {
+					labels = append(labels, pageLabel{p.label(), heading(20), fg})
+					for _, f := range fieldsOf(p.id) {
+						labels = append(labels, pageLabel{f.Label(), s.Of(s.FontSize(13), s.FontWeight(600)), fg}, pageLabel{f.Help(), stRowSub, muted})
+					}
 				}
 			}
 		}

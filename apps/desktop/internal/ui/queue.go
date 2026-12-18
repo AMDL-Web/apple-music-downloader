@@ -1583,6 +1583,28 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 				})
 			}
 		}).EstimatedRowHeight(72)
+		if a.PageMotion && (runtime.GOOS == "js" || (runtime.GOOS == "linux" && c.PreparingGPU())) {
+			// On Wasm and Linux software-startup frames, mount only visible
+			// rows first, then enable overscan once the first GPU frame is live
+			// (without hooking OnWidth, so window resizes never rebuild rows).
+			list.Overscan(0)
+			overscanReady := false
+			restore := func() {
+				if !overscanReady {
+					overscanReady = true
+					list.Overscan(2)
+				}
+			}
+			if runtime.GOOS == "js" {
+				ui.AfterFrame(restore)
+			} else {
+				ui.Effect(func() {
+					if !c.PreparingGPU() {
+						ui.AfterFrame(restore)
+					}
+				})
+			}
+		}
 		qf.listEl = list
 		if a.PageMotion {
 			ui.Effect(func() {

@@ -85,6 +85,14 @@ func (l heroLayout) titleHeightBudget(c *ui.Context, artist string) float32 {
 
 func (l heroLayout) titleSizeForWidth(c *ui.Context, title string) float32 {
 	size := l.titleFor(title)
+	if size > l.title2 && l.width > 0 {
+		// Probe at the already-common two-line size first so long titles that
+		// clearly wrap never trigger a cold font load at the single-line size.
+		w2 := c.ShapeText(title, displayStyleFor(title, l.title2), 0).Width
+		if w2*(size/l.title2) > l.width*1.05 {
+			return l.title2
+		}
+	}
 	if c.ShapeText(title, displayStyleFor(title, size), 0).Width > l.width {
 		size = min(size, l.title2)
 	}
