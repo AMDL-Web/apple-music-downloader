@@ -258,6 +258,67 @@ func (a *App) deckVideo() func() *ui.VideoPlayer {
 	return ui.NewMemo(func() *ui.VideoPlayer { return a.motionPlayer(master.Get()) }).Get
 }
 
+// Exchange the glyph at its smallest point. A reversal follows the current
+// scale, and buffering alone never changes the transport's play intent.
+func (p *Playback) transportIcon(size float32, ink s.Color) {
+	phase := ui.AnimateTo(func() float32 {
+		if p.Playing() {
+			return 1
+		}
+		return -1
+	}, ctxSlowed(ui.Current(), ui.Animation{Duration: 290 * time.Millisecond, Ease: ui.CubicBezier(.22, 0, .16, 1)}))
+	amount := func() float32 { v := phase.Get(); return max(v, -v) }
+	ui.Icon(func() *ui.SVG {
+		if phase.Get() > 0 {
+			return icPlayerPause
+		}
+		return icPlayerPlay
+	}).Style(s.FontSize(size), s.TextColor(ink),
+		ui.LivePose(func() s.Transform { return s.Transform{Scale: lerp(.32, 1, amount())} }),
+		ui.LiveOpacity(func() float32 { return lerp(.36, 1, amount()) }))
+}
+
+// A click advances one triangle. The leading tip shrinks away as the
+// trailing one takes its place and a new tip grows from the other edge.
+func skipKey(key, label string, edge, size float32, ink s.Color, direction float32, press func()) ui.Element {
+	ic := icSkipRight
+	if direction < 0 {
+		ic = icSkipLeft
+	}
+	steps := ui.NewAnimated(0, ctxSlowed(ui.Current(), ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.CubicBezier(.28, .04, .21, 1)}))
+	b := transportKey(key, edge, func() {
+		// Each integer has the same pose. Retarget from the current
+		// fraction on a fast second click instead of resetting the arrows.
+		steps.Set(steps.Target() + 1)
+		press()
+	}).Label(label)
+	b.Children(func() {
+		t := func() float32 { v := steps.Get(); return v - float32(int(v)) }
+		inset := (edge - size) / 2
+		for i := -1; i <= 1; i++ {
+			scale := func() float32 {
+				switch i {
+				case -1:
+					return smoothstep(.18, 1, t())
+				case 1:
+					return 1 - smoothstep(0, .72, t())
+				default:
+					return 1
+				}
+			}
+			ui.Icon(ic).Style(s.Position(s.Absolute), s.Left(inset), s.Top(inset), s.FontSize(size), s.TextColor(ink),
+				ui.LiveOpacity(scale), ui.LivePose(func() s.Transform {
+					k, x := scale(), t()-.5
+					if i != 0 {
+						x = float32(i) * (1 - .5*k)
+					}
+					return s.Transform{X: direction * size * .46 * x, Scale: max(.01, k)}
+				}))
+		}
+	})
+	return b
+}
+
 func (a *App) deckCover(width func() float32, progress *ui.Animated) func() ui.Rect {
 	p := a.Player
 	scale := ui.AnimateTo(func() float32 {

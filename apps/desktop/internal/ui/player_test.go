@@ -7,6 +7,7 @@ import (
 	"image"
 	"math"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -489,6 +490,63 @@ func TestPlaybackDragSeeksOnceAndOnlyWithinTheSameSelection(t *testing.T) {
 	tt.ClickAt(r.Center())
 	if len(seeks) != 2 || seeks[1] < 29 || seeks[1] > 31 {
 		t.Fatalf("slider stayed captured after track change: %v", seeks)
+	}
+}
+
+func TestTransportAnimatesGlyphsInsideFixedTargets(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	p := NewPlayback(true)
+	p.Begin([]listening.Track{{ID: "1"}, {ID: "2"}}, listening.Start{})
+	var commands []string
+	p.Send = func(cmd string, _ float64) { commands = append(commands, cmd) }
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#242424"))).Children(func() {
+			p.transport(true, 0)
+		})
+	}, 400, 80)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Frame()
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return r
+	}
+	next, toggle := find(locales.PlayerNext()), find(locales.PlayerPause())
+	rest := tt.Image()
+	tt.MoveTo(next.Center())
+	tt.Advance(200 * time.Millisecond)
+	if regionDiffPixels(rest, tt.Image(), next) != 0 {
+		t.Error("hover painted a backdrop around Next")
+	}
+	tt.ClickAt(next.Center())
+	tt.Advance(70 * time.Millisecond)
+	if regionDiffPixels(rest, tt.Image(), next) == 0 || find(locales.PlayerNext()) != next {
+		t.Error("Next should animate inside its original target")
+	}
+	tt.ClickAt(next.Center())
+	tt.Advance(400 * time.Millisecond)
+	if regionDiffPixels(rest, tt.Image(), next) != 0 {
+		t.Error("repeated skips did not restore both arrows")
+	}
+	tt.ClickAt(toggle.Center())
+	tt.Advance(55 * time.Millisecond)
+	middle := tt.Image()
+	if find(locales.PlayerPlay()) != toggle {
+		t.Error("pause changed the hit target")
+	}
+	tt.Advance(400 * time.Millisecond)
+	if regionDiffPixels(middle, rest, toggle) == 0 || regionDiffPixels(middle, tt.Image(), toggle) == 0 {
+		t.Error("pause jumped between static icons")
+	}
+	tt.ClickAt(toggle.Center())
+	tt.Advance(400 * time.Millisecond)
+	if !slices.Equal(commands, []string{"next", "next", "pause", "resume"}) || regionDiffPixels(rest, tt.Image(), toggle) != 0 {
+		t.Errorf("transport did not return to its playing state: %v", commands)
 	}
 }
 

@@ -46,10 +46,16 @@ func glassRow() ui.Element {
 		s.Background(deckWash), s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.14)))
 }
 
-func transportKey(key string, size float32, ink s.Color, click func()) ui.Element {
+func transportButton(key string, size float32, click func()) ui.Element {
 	return ui.ButtonBase().Key("player-"+key).OnClick(click).Style(
 		s.Width(size), s.Height(size), s.NoShrink(true), s.Radius(size/2), s.Justify(s.Center), s.Align(s.Center),
-		s.Cursor(s.CursorPointer), s.Hover(s.Background(ink.Alpha(.1))), s.Pressed(s.Scale(.87), s.Background(ink.Alpha(.17))), ui.Animate(deckTouch))
+		s.Cursor(s.CursorPointer))
+}
+
+func transportKey(key string, size float32, click func()) ui.Element {
+	return transportButton(key, size, click).Style(s.Pressed(s.Opacity(.64)), ui.Animate(&ui.Transition{
+		Animation: ctxSlowed(ui.Current(), ui.Animation{Duration: 85 * time.Millisecond, Ease: ui.EaseOut}), Opacity: true, Colors: true,
+	}))
 }
 
 func deckTool(key, label string, ic *ui.SVG, selected func() bool, click func()) ui.Element {
@@ -82,13 +88,8 @@ func (p *Playback) transport(large bool, gap float32) {
 		ink = deckWhite
 		row.Style(s.Width(s.Fill), s.Justify(s.SpaceBetween))
 	}
-	key := func(k, label string, ic *ui.SVG, press func()) ui.Element {
-		b := transportKey(k, edge, ink, press).Label(label)
-		b.Children(func() { ui.Icon(ic).Style(s.FontSize(skip), s.TextColor(ink)) })
-		return b
-	}
 	mode := func(k, label string, ic *ui.SVG, on func() bool, press func()) {
-		b := transportKey(k, 36, ink, press).Label(label).Checked(on)
+		b := transportKey(k, 36, press).Label(label).Checked(on)
 		b.Style(s.Radius(11), s.When(on, s.Background(deckWhite.Alpha(.24))))
 		b.Children(func() {
 			ui.Icon(ic).Style(s.FontSize(18), s.TextColor(deckMuted), s.When(on, s.TextColor(deckWhite)))
@@ -98,21 +99,19 @@ func (p *Playback) transport(large bool, gap float32) {
 		if large {
 			mode("shuffle", locales.PlayerShuffle(), icShuffle, func() bool { return p.State.Get().Shuffle }, func() { p.Send("shuffle", onValue(!p.State.Peek().Shuffle)) })
 		}
-		key("previous", locales.PlayerPrevious(), icPlayerPrev, p.Previous)
+		skipKey("previous", locales.PlayerPrevious(), edge, skip, ink, -1, p.Previous)
 		label := func() string {
 			if p.Playing() {
 				return locales.PlayerPause()
 			}
 			return locales.PlayerPlay()
 		}
-		b := transportKey("toggle", center, ink, p.toggle).Label(label).KeyShortcuts(0, ui.KeySpace)
+		b := transportKey("toggle", center, p.toggle).Label(label).KeyShortcuts(0, ui.KeySpace)
 		b.Children(func() {
-			ui.Show(func() bool { return p.State.Get().Loading && p.Playing() }, func() { ui.Spinner().Style(s.FontSize(main*.82), s.TextColor(ink)) }, func() {
-				ui.Icon(p.playIcon).Style(s.FontSize(main), s.TextColor(ink))
-			})
+			p.transportIcon(main, ink)
 		})
 		end := func() bool { return !p.HasNext() }
-		key("next", locales.PlayerNext(), icPlayerNext, func() { p.Send("next", 0) }).Disabled(end).Style(s.When(end, s.Opacity(.32)))
+		skipKey("next", locales.PlayerNext(), edge, skip, ink, 1, func() { p.Send("next", 0) }).Disabled(end).Style(s.When(end, s.Opacity(.32)))
 		if large {
 			ui.DynamicOn(func() bool { return p.State.Get().Repeat == 1 }, func(one bool) {
 				ic, label := icRepeat, locales.PlayerRepeat()
