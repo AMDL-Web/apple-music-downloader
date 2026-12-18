@@ -46,7 +46,8 @@ entries:
   #   #   exec: runs a local command via `command`.
   #   type: "webhook"
   #   # list enum, required, at least one: job_queued, job_finished,
-  #   # job_failed, job_cancelled.
+  #   # job_failed, job_cancelled, account_auth_failed, library_sync_failed,
+  #   # disk_check_issues.
   #   #   job_queued: job was just created and queued. Fires before any track
   #   #     is resolved, so the payload has no `items` and total_items
   #   #     is 0; the job status is "queued". Cannot be combined with any
@@ -71,6 +72,9 @@ entries:
   #   # track skipped) does not trigger this hook. Library presets default true;
   #   # hand-written entries default false.
   #   skip_empty: true
+  #   # integer: library refresh presets only (0..120). Coalesces burst
+  #   # job_finished events into a single refresh after this many quiet seconds.
+  #   debounce_seconds: 15
   #   # integer: per-attempt timeout in seconds. 0 or omitted defaults to 30.
   #   # Webhook max is 120; exec max is 3600.
   #   timeout_seconds: 30
@@ -87,7 +91,8 @@ entries:
   #     X-Api-Key: "replace-with-your-api-key"
   #   # string, type webhook only: the preset the hooks API built this
   #   # request from (GET /api/v1/hooks/presets lists them: ntfy, bark,
-  #   # telegram, plex, jellyfin, emby, navidrome, custom), for clients to show.
+  #   # telegram, discord, slack, gotify, plex, jellyfin, emby, navidrome,
+  #   # custom), for clients to show.
   #   # The request itself is in url, method, headers and body (preset: navidrome
   #   # also checks the Subsonic JSON response body, f=json); an unknown preset
   #   # fails backend startup with an error naming this entry. Omitted = none.
@@ -100,6 +105,9 @@ entries:
   #   # such as a library refresh, just ignores it. A template that does not
   #   # parse fails backend startup with an error naming this entry.
   #   body: ""
+  #   # string, type webhook only: optional HMAC-SHA256 signing secret sent as
+  #   # X-AMDL-Signature-256: sha256=<hex> over exact body bytes (disallowed on GET).
+  #   secret: ""
   #   # integer: maximum total attempts including the first. Values <= 0 behave
   #   # as 1 (single attempt, no retry); max is 10. Retries wait 1 second between
   #   # attempts. When the backend shuts down, retries stop at once and an attempt

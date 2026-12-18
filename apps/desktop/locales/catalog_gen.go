@@ -11341,6 +11341,90 @@ func (msgs Messages) HookEventQueued() string {
 	return Catalog.Format(msgs.locale, "hookEventQueued", nil)
 }
 
+// HookEventAccountAuth says "Account auth"
+// in the language the app shows.
+func HookEventAccountAuth() string {
+	return Catalog.Say("hookEventAccountAuth", nil)
+}
+
+// HookEventAccountAuth says "Account auth"
+// in the language of msgs.
+func (msgs Messages) HookEventAccountAuth() string {
+	return Catalog.Format(msgs.locale, "hookEventAccountAuth", nil)
+}
+
+// HookEventLibrarySync says "Library sync"
+// in the language the app shows.
+func HookEventLibrarySync() string {
+	return Catalog.Say("hookEventLibrarySync", nil)
+}
+
+// HookEventLibrarySync says "Library sync"
+// in the language of msgs.
+func (msgs Messages) HookEventLibrarySync() string {
+	return Catalog.Format(msgs.locale, "hookEventLibrarySync", nil)
+}
+
+// HookEventDiskCheck says "Disk check"
+// in the language the app shows.
+func HookEventDiskCheck() string {
+	return Catalog.Say("hookEventDiskCheck", nil)
+}
+
+// HookEventDiskCheck says "Disk check"
+// in the language of msgs.
+func (msgs Messages) HookEventDiskCheck() string {
+	return Catalog.Format(msgs.locale, "hookEventDiskCheck", nil)
+}
+
+// HookSystemAlerts says "System alerts"
+// in the language the app shows.
+func HookSystemAlerts() string {
+	return Catalog.Say("hookSystemAlerts", nil)
+}
+
+// HookSystemAlerts says "System alerts"
+// in the language of msgs.
+func (msgs Messages) HookSystemAlerts() string {
+	return Catalog.Format(msgs.locale, "hookSystemAlerts", nil)
+}
+
+// HookSkipEmpty says "Skip empty runs"
+// in the language the app shows.
+func HookSkipEmpty() string {
+	return Catalog.Say("hookSkipEmpty", nil)
+}
+
+// HookSkipEmpty says "Skip empty runs"
+// in the language of msgs.
+func (msgs Messages) HookSkipEmpty() string {
+	return Catalog.Format(msgs.locale, "hookSkipEmpty", nil)
+}
+
+// HookDebounceSeconds says "Debounce (seconds)"
+// in the language the app shows.
+func HookDebounceSeconds() string {
+	return Catalog.Say("hookDebounceSeconds", nil)
+}
+
+// HookDebounceSeconds says "Debounce (seconds)"
+// in the language of msgs.
+func (msgs Messages) HookDebounceSeconds() string {
+	return Catalog.Format(msgs.locale, "hookDebounceSeconds", nil)
+}
+
+// HookDebouncePlaceholder says "0 (immediate)"
+// in the language the app shows.
+func HookDebouncePlaceholder() string {
+	return Catalog.Say("hookDebouncePlaceholder", nil)
+}
+
+// HookDebouncePlaceholder says "0 (immediate)"
+// in the language of msgs.
+func (msgs Messages) HookDebouncePlaceholder() string {
+	return Catalog.Format(msgs.locale, "hookDebouncePlaceholder", nil)
+}
+
 // HookTypeSongs says "Songs"
 // in the language the app shows.
 func HookTypeSongs() string {
@@ -11699,6 +11783,18 @@ func HookErrPickService() string {
 // in the language of msgs.
 func (msgs Messages) HookErrPickService() string {
 	return Catalog.Format(msgs.locale, "hookErrPickService", nil)
+}
+
+// HookErrDebounceRange says "Debounce must be 0–120 seconds"
+// in the language the app shows.
+func HookErrDebounceRange() string {
+	return Catalog.Say("hookErrDebounceRange", nil)
+}
+
+// HookErrDebounceRange says "Debounce must be 0–120 seconds"
+// in the language of msgs.
+func (msgs Messages) HookErrDebounceRange() string {
+	return Catalog.Format(msgs.locale, "hookErrDebounceRange", nil)
 }
 
 // SetupDemoNoLocal says "Not in the demo"

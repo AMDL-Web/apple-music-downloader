@@ -5,13 +5,26 @@
 // /api/v1/hooks/{name} takes {preset, values} and builds the request.
 // Pure, so node --test covers it.
 
-/** The events a hook runs on, in the editor's order. */
+/** The download lifecycle events a hook runs on, in the editor's order. */
 export const HOOK_EVENTS = [
   { id: 'job_finished', label: 'Finished' },
   { id: 'job_failed', label: 'Failed' },
   { id: 'job_cancelled', label: 'Cancelled' },
   { id: 'job_queued', label: 'Queued' },
 ];
+
+/** The non-job system alert events a hook can subscribe to, in the editor's order. */
+export const HOOK_SYSTEM_EVENTS = [
+  { id: 'account_auth_failed', label: 'Account auth' },
+  { id: 'library_sync_failed', label: 'Library sync' },
+  { id: 'disk_check_issues', label: 'Disk check' },
+];
+
+/** Every known hook event in display order. */
+export const ALL_HOOK_EVENTS = [...HOOK_EVENTS, ...HOOK_SYSTEM_EVENTS];
+
+const DOWNLOAD_EVENT_IDS = new Set(HOOK_EVENTS.map((e) => e.id));
+const KNOWN_EVENT_IDS = new Set(ALL_HOOK_EVENTS.map((e) => e.id));
 
 /** The job types a hook can be limited to, in the editor's order. */
 export const HOOK_TYPES = [
@@ -80,15 +93,25 @@ export function webhookTarget(entry, presets) {
 }
 
 /**
- * The events after a click on `id`: a queued download is a hook of its own
- * (the backend runs one entry once per download), so turning Queued on, or
- * anything while Queued is on, starts over with that one choice.
+ * The events after a click on `id`: a queued download cannot combine with
+ * terminal download events, while system events and unknown future event IDs
+ * stay independent.
  */
 export function toggleEvent(events, id) {
-  const on = !events.includes(id);
-  const next = (on && id === 'job_queued') || events.includes('job_queued') ? [] : events.filter((e) => e !== id);
+  const list = Array.isArray(events) ? events : [];
+  const on = !list.includes(id);
+  let next = list.filter((e) => e !== id);
+  if (on && DOWNLOAD_EVENT_IDS.has(id)) {
+    if (id === 'job_queued') {
+      next = next.filter((e) => !DOWNLOAD_EVENT_IDS.has(e));
+    } else {
+      next = next.filter((e) => e !== 'job_queued');
+    }
+  }
   if (on) next.push(id);
-  return HOOK_EVENTS.map((e) => e.id).filter((e) => next.includes(e));
+  const ordered = ALL_HOOK_EVENTS.map((e) => e.id).filter((e) => next.includes(e));
+  const unknown = next.filter((e) => !KNOWN_EVENT_IDS.has(e));
+  return [...ordered, ...unknown];
 }
 
 /** The job types after a click on `id` ('all' clears them); all five is the same as none: every type. */
@@ -131,9 +154,27 @@ export function hookWrite(draft, entries) {
     if (!name) return { error: 'Name is needed' };
     if (freeName(name, entries) !== name) return { error: `A hook is named ${name}` };
   }
-  const events = HOOK_EVENTS.map((e) => e.id).filter((e) => draft.events.includes(e));
+  const rawEvents = Array.isArray(draft.events) ? draft.events : [];
+  const known = ALL_HOOK_EVENTS.map((e) => e.id).filter((e) => rawEvents.includes(e));
+  const unknown = rawEvents.filter((e) => !KNOWN_EVENT_IDS.has(e));
+  const events = [...known, ...unknown];
   if (events.length === 0) return { error: 'Pick when it runs' };
-  const body = { events, job_types: HOOK_TYPES.map((t) => t.id).filter((t) => draft.types.includes(t)) };
+  const body = {
+    events,
+    job_types: HOOK_TYPES.map((t) => t.id).filter((t) => draft.types.includes(t)),
+    skip_empty: Boolean(draft.skipEmpty),
+  };
+  const isLibrary = Boolean(draft.isLibrary || (draft.preset && draft.preset.kind === 'library'));
+  if (isLibrary && draft.debounce !== undefined) {
+    const rawDeb = String(draft.debounce).trim();
+    let sec = 0;
+    if (rawDeb !== '') {
+      if (!/^\d+$/.test(rawDeb)) return { error: 'Debounce must be 0–120 seconds' };
+      sec = Number(rawDeb);
+      if (sec < 0 || sec > 120) return { error: 'Debounce must be 0–120 seconds' };
+    }
+    body.debounce_seconds = sec;
+  }
   if (!draft.editing || draft.replace) {
     if (!draft.preset) return { error: 'Pick a service' };
     const missing = missingValue(draft.preset, draft.values);
