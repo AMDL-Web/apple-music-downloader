@@ -135,7 +135,7 @@ func TestFriendlyDownloadErrorCoversAllErrorCategories(t *testing.T) {
 		{
 			name:   "region restricted track 3077",
 			raw:    "Apple Music play track unavailable in region (failureType 3077: not available)",
-			want:   []string{"unavailable", "region"},
+			want:   []string{"Rights", "regional"},
 			forbid: []string{"failureType 3077"},
 		},
 		{
@@ -285,7 +285,7 @@ func TestFriendlyDownloadErrorCoversAllErrorCategories(t *testing.T) {
 		{
 			name:   "subPlaybackDispatch 3076 with equals sign maps to rights/streaming message",
 			raw:    "request device m3u8: amcore: subPlaybackDispatch rejected (failureType=3076, m-allowed=false, customerMessage=This song is currently unavailable.)",
-			want:   []string{"Streaming unavailable"},
+			want:   []string{"Rights or regional restriction"},
 			forbid: []string{"subPlaybackDispatch", "3076"},
 		},
 		{

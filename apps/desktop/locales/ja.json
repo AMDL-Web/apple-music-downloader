@@ -392,7 +392,7 @@
   "trackStateRightsRestricted": "配信対象外",
   "trackStateFailed": "失敗",
   "trackStateCancelled": "キャンセル",
-  "trackSubRightsRestricted": "権利または地域の制限によりストリーミング未配信",
+  "trackSubRightsRestricted": "権利または地域の制限",
   "trackSubRetry": "再試行 {attempt}/{max}",
   "trackSubCodecRetry": "{quality} → 再試行 {attempt}/{max}",
   "trackSubFetchingMeta": "メタデータ・カバー・歌詞を取得中",

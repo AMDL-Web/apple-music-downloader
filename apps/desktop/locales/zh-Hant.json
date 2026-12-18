@@ -392,7 +392,7 @@
   "trackStateRightsRestricted": "版權受限",
   "trackStateFailed": "失敗",
   "trackStateCancelled": "已取消",
-  "trackSubRightsRestricted": "因版權或地區限制，目前未開放串流播放",
+  "trackSubRightsRestricted": "版權或地區限制",
   "trackSubRetry": "第 {attempt}/{max} 次重試",
   "trackSubCodecRetry": "{quality} → 第 {attempt}/{max} 次重試",
   "trackSubFetchingMeta": "正在取得中繼資料、封面與歌詞",

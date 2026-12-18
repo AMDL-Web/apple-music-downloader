@@ -104,10 +104,10 @@ func DownloadErrNoStorefront() string {
 
 func DownloadErrUnavailableInRegion() string {
 	return pickLang(
-		"Streaming unavailable here due to rights or region",
-		"版权或区域限制，当前未开放流媒体播放",
-		"因版權或地區限制，目前未開放串流播放",
-		"権利または地域の制限によりストリーミング未配信",
+		"Rights or regional restriction",
+		"版权或区域限制",
+		"版權或地區限制",
+		"権利または地域の制限",
 	)
 }
 

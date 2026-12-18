@@ -381,7 +381,7 @@ function friendlyDownloadError(text) {
     lower.includes('failuretype 3046') ||
     lower.includes('failuretype=3046')
   ) {
-    return 'Streaming unavailable here due to rights or region';
+    return 'Rights or regional restriction';
   }
   const codec = CODEC_NOT_FOUND.exec(text);
   if (codec) {

@@ -224,5 +224,5 @@ test('rights-restricted unavailable items and activity render as neutral skipped
   });
   assert.equal(act.label, 'Rights restricted');
   assert.equal(act.role, 'neutral');
-  assert.match(act.text, /Streaming unavailable/);
+  assert.equal(act.text, 'Rights or regional restriction');
 });

@@ -4729,13 +4729,13 @@ func (msgs Messages) TrackStateCancelled() string {
 	return Catalog.Format(msgs.locale, "trackStateCancelled", nil)
 }
 
-// TrackSubRightsRestricted says "Streaming unavailable here due to rights or region"
+// TrackSubRightsRestricted says "Rights or regional restriction"
 // in the language the app shows.
 func TrackSubRightsRestricted() string {
 	return Catalog.Say("trackSubRightsRestricted", nil)
 }
 
-// TrackSubRightsRestricted says "Streaming unavailable here due to rights or region"
+// TrackSubRightsRestricted says "Rights or regional restriction"
 // in the language of msgs.
 func (msgs Messages) TrackSubRightsRestricted() string {
 	return Catalog.Format(msgs.locale, "trackSubRightsRestricted", nil)

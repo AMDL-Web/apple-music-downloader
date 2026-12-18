@@ -363,7 +363,7 @@ func TestRightsRestrictedAlbumTracksShowNonErrorReason(t *testing.T) {
 	}
 	openFixture(a, j)
 	tt := stillTester(detailView(a), 1280, 800)
-	for _, want := range []string{"1 / 2 finished · 1 rights restricted", "Rights restricted", "Streaming unavailable here due to rights or region"} {
+	for _, want := range []string{"1 / 2 finished · 1 rights restricted", "Rights restricted", "Rights or regional restriction"} {
 		if !tt.HasText(want) {
 			t.Errorf("rights-restricted album page missing %q: %q", want, tt.Texts())
 		}

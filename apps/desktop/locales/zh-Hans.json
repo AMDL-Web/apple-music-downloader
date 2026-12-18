@@ -392,7 +392,7 @@
   "trackStateRightsRestricted": "版权受限",
   "trackStateFailed": "失败",
   "trackStateCancelled": "已取消",
-  "trackSubRightsRestricted": "版权或区域限制，当前未开放流媒体播放",
+  "trackSubRightsRestricted": "版权或区域限制",
   "trackSubRetry": "第 {attempt}/{max} 次重试",
   "trackSubCodecRetry": "{quality} → 第 {attempt}/{max} 次重试",
   "trackSubFetchingMeta": "正在获取元数据、封面与歌词",

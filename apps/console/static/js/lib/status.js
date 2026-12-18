@@ -457,7 +457,7 @@ export function activityView(entry) {
   if (type === 'item_unavailable' && (phase === 'rights unavailable' || isRightsUnavailableText(entry && entry.phase) || isRightsUnavailableText(entry && entry.message))) {
     label = 'Rights restricted';
     role = 'neutral';
-    text = 'Streaming unavailable here due to rights or region';
+    text = 'Rights or regional restriction';
   }
   if (type === 'standalone_cover_failed') {
     const rawMsg = String((entry && entry.message) || '').trim().toLowerCase();

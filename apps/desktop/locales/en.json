@@ -1268,7 +1268,7 @@
   "trackStateRightsRestricted": "Rights restricted",
   "trackStateFailed": "Failed",
   "trackStateCancelled": "Cancelled",
-  "trackSubRightsRestricted": "Streaming unavailable here due to rights or region",
+  "trackSubRightsRestricted": "Rights or regional restriction",
   "trackSubRetry": "retry {attempt} of {max}",
   "@trackSubRetry": {
     "placeholders": {
