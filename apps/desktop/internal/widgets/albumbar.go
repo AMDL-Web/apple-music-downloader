@@ -65,11 +65,14 @@ func ShowAlbumBar(key any, read func() AlbumBar) ui.Element {
 		return albumBarFrame{
 			b:      b,
 			h:      h,
-			reduce: b.Still || c.Preferences().ReduceMotion,
+			reduce: b.Still || c.Preferences().ReduceMotion || b.Resolving && c.WindowHidden().Get(),
 		}
 	}, func(next, _ albumBarFrame) {
 		if next.h != d.h {
 			heightSig.Set(next.h)
+		}
+		if d.reduce && !next.reduce {
+			d.phase.resume()
 		}
 		d.b, d.h, d.reduce = next.b, next.h, next.reduce
 		d.liveAnim.Set(float32(next.b.Album.Live))
@@ -164,6 +167,9 @@ func (d *albumDraw) draw(p *ui.Painter, r ui.Rect) {
 		}
 	}
 	d.p = nil
+	if d.b.Resolving && !d.reduce {
+		p.AnimationFrame()
+	}
 }
 
 // fillCell fills d.cell, under its clip.
@@ -173,9 +179,6 @@ func (d *albumDraw) fillCell() {
 	if b.Resolving {
 		p.Fill(clip, b.Working.Alpha(0.45), 0)
 		stripes(p, clip, 0, d.phase.shift(p.Now(), d.reduce))
-		if !d.reduce {
-			p.AnimationFrameRate(30)
-		}
 		return
 	}
 	if w := d.span * min(d.live, 1); w > 0 {

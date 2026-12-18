@@ -1,6 +1,7 @@
 package widgets
 
 import (
+	"bytes"
 	"image/color"
 	"math"
 	"testing"
@@ -184,5 +185,61 @@ func TestShowStageBarSkipsRepaintWhenStateUnchanged(t *testing.T) {
 	dl.Set(0.9)
 	if !tt.FrameRequested() {
 		t.Fatal("expected repaint request after genuine stage change")
+	}
+}
+
+// A timer-paced stripe skips refreshes even when it is the only moving
+// element. Test each bar alone so another animation can't keep it alive.
+func TestProgressStripesFollowRefresh(t *testing.T) {
+	t.Parallel()
+	for _, which := range []string{"album", "stage"} {
+		t.Run(which, func(t *testing.T) {
+			t.Parallel()
+			ui.TakeTurn(t)
+			still := ui.NewSignal(false)
+			tt := ui.NewTester(func() {
+				ink := style.RGB(210, 55, 120)
+				if which == "album" {
+					ShowAlbumBar("resolving", func() AlbumBar {
+						return AlbumBar{Resolving: true, Working: ink, Still: still.Get()}
+					})
+				} else {
+					ShowStageBar("running", func() StageBar {
+						return StageBar{Running: true, Indeterminate: true, Color: ink, Still: still.Get()}
+					})
+				}
+			}, 256, 24)
+			defer tt.Close()
+			check := func(want bool) {
+				t.Helper()
+				tt.Frame()
+				tt.Frame()
+				if got := tt.FrameRequested(); got != want {
+					t.Errorf("asked for another frame = %v, want %v", got, want)
+				}
+			}
+			check(true)
+			still.Set(true)
+			check(false)
+			still.Set(false)
+			check(true)
+			tt.SetWindowHidden(true)
+			check(false)
+			paused := append([]byte(nil), tt.Image().Pix...)
+			tt.Advance(2500 * time.Millisecond)
+			// Another part of the window may still need to settle while hidden.
+			before := tt.Stats().Painted
+			tt.Frame()
+			if tt.Stats().Painted != before {
+				t.Error("hidden bar kept painting")
+			}
+			tt.SetWindowHidden(false)
+			if !bytes.Equal(paused, tt.Image().Pix) {
+				t.Error("stripes jumped across the time spent hidden")
+			}
+			check(true)
+			tt.SetReduceMotion(true)
+			check(false)
+		})
 	}
 }
