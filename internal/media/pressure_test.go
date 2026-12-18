@@ -268,7 +268,7 @@ func TestPressureCommitWaitAndFloor(t *testing.T) {
 		release := takePermit(t, commit)
 		done := make(chan error, 1)
 		go func() {
-			_, err := commitToOutput(src, dst, commit, func(string, string) error { return syscall.EXDEV }, p)
+			_, err := commitToOutput(t.Context(), src, dst, commit, func(string, string) error { return syscall.EXDEV }, p)
 			done <- err
 		}()
 		synctest.Wait()
@@ -534,9 +534,10 @@ func TestPressurePreservesPriorityAcrossShrink(t *testing.T) {
 	}
 }
 
-// A motion cover shares a download permit but has no flight permit. A
-// concurrent audio burst can close the window while the cover is in use.
-func TestPressureParksReturningMotionCover(t *testing.T) {
+// Motion covers use their own dedicated transfer pool instead of borrowing
+// audio downloadLimit, so a full or parked audio download window neither blocks
+// motion cover downloads nor gets reopened by them.
+func TestMotionCoverIsolatedFromAudioDownloadPool(t *testing.T) {
 	t.Parallel()
 	const name = "sq_hevc_2160_hi.mp4"
 	srv := newMotionTestServer(t, map[string][]byte{name: make([]byte, 128)}, false)
@@ -544,34 +545,157 @@ func TestPressureParksReturningMotionCover(t *testing.T) {
 	cfg.Download.MaxParallelDownloads = 4
 	cfg.Download.TempDir = t.TempDir()
 	d := newTestDownloader(&Downloader{cfg: cfg})
-	var finish []func()
+	var held []func()
 	for range 4 {
-		remuxed, done := d.disk.downloaded(1, takePermit(t, d.downloadLimit), takePermit(t, d.inFlightLimit))
-		remuxed()
-		finish = append(finish, done)
+		held = append(held, takePermit(t, d.downloadLimit))
 	}
-	var once sync.Once
-	d.http = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if filepath.Base(req.URL.Path) == name {
-			once.Do(func() {
-				_, done := d.disk.downloaded(512<<20, takePermit(t, d.downloadLimit), takePermit(t, d.inFlightLimit))
-				finish = append(finish, done)
-			})
+	defer func() {
+		for _, release := range held {
+			release()
 		}
-		return srv.Client().Transport.RoundTrip(req)
-	})}
+	}()
 	if err := d.downloadMotionCoverFile(t.Context(), srv.URL+"/sq/master.m3u8", filepath.Join(t.TempDir(), "cover.mp4"), "hevc"); err != nil {
 		t.Fatal(err)
 	}
 	if d.downloadLimit.Load() != 4 {
-		t.Error("motion cover reopened download slot while post-download backlog filled window")
+		t.Fatalf("downloadLimit load = %d, want 4 (untouched by motion cover)", d.downloadLimit.Load())
 	}
-	for _, done := range finish {
-		done()
+	if d.motionCoverLimit.Load() != 0 {
+		t.Fatalf("motionCoverLimit leaked: load = %d", d.motionCoverLimit.Load())
 	}
-	if d.downloadLimit.Load() != 0 || d.inFlightLimit.Load() != 0 {
-		t.Fatal("leaked permits")
+}
+
+func TestPressureNetworkWaitDoesNotThrottleDownloads(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dl, flight := limits.NewSemaphore(16), limits.NewSemaphore(20)
+		p := newDiskPressure(dl, flight)
+
+		// 12 Hi-Res tracks (768 MiB total, exceeding both Post>=6 and 512 MiB)
+		// finish audio download, remux, and pause on slow cover/lyrics enrichment.
+		var resumes, finishes []func()
+		for range 12 {
+			lease := p.downloadedTrack(64<<20, takePermit(t, dl), takePermit(t, flight))
+			lease.remuxed()
+			resumes = append(resumes, lease.suspendNetWait())
+			finishes = append(finishes, lease.finished)
+			time.Sleep(50 * time.Millisecond)
+		}
+		if s := p.snapshot(); s.Pressured || s.Downloads != 16 || s.Post != 0 || s.CheckpointBytes != 0 {
+			t.Fatalf("network-waiting tracks triggered disk pressure: %+v", s)
+		}
+		// All 16 download slots and all 20 in-flight slots must be available for
+		// unrelated tracks while those 12 tracks stay parked waiting on covers.
+		var dlHeld, flHeld []func()
+		for range 16 {
+			dlHeld = append(dlHeld, takePermit(t, dl))
+		}
+		for range 20 {
+			flHeld = append(flHeld, takePermit(t, flight))
+		}
+		for _, r := range dlHeld {
+			r()
+		}
+		for _, r := range flHeld {
+			r()
+		}
+
+		// Tracks suspended before remux (e.g. waiting on FairPlay keys) must also
+		// stay out of disk backlog so unrelated downloads keep full concurrency.
+		var keyResumes, keyFinishes []func()
+		for range 8 {
+			lease := p.downloadedTrack(32<<20, takePermit(t, dl), takePermit(t, flight))
+			keyResumes = append(keyResumes, lease.suspendNetWait())
+			keyFinishes = append(keyFinishes, lease.finished)
+		}
+		if s := p.snapshot(); s.Pressured || s.Downloads != 16 || s.Post != 0 || s.CheckpointBytes != 0 {
+			t.Fatalf("key-waiting tracks triggered disk pressure: %+v", s)
+		}
+		if dl.Load() != 0 {
+			t.Fatalf("download permits parked during key wait: load=%d", dl.Load())
+		}
+		for i := range keyResumes {
+			keyResumes[i]()
+			keyFinishes[i]()
+		}
+
+		// Resuming cover-waiting tracks restores post-download accounting for
+		// tagging/commit and drains cleanly back to zero on finish.
+		for _, resume := range resumes {
+			resume()
+		}
+		if s := p.snapshot(); s.Post != 12 || s.CheckpointBytes != 12*(64<<20) {
+			t.Fatalf("resumed tracks missing from post accounting: %+v", s)
+		}
+		for _, done := range finishes {
+			done()
+		}
+		if s := p.snapshot(); s.Pressured || s.Downloads != 16 || s.Post != 0 || s.CheckpointBytes != 0 || dl.Load() != 0 || flight.Load() != 0 {
+			t.Fatalf("undrained pressure state: %+v dl=%d flight=%d", s, dl.Load(), flight.Load())
+		}
+	})
+}
+
+func TestCommitToOutputRespectsContextCancellationAndPriority(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	makeSrc := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("audio"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
 	}
+	exdev := func(string, string) error { return syscall.EXDEV }
+
+	synctest.Test(t, func(t *testing.T) {
+		dl, flight := limits.NewSemaphore(4), limits.NewSemaphore(8)
+		p := newDiskPressure(dl, flight)
+		commit := limits.NewSemaphore(1)
+		held := takePermit(t, commit)
+
+		cancelCtx, cancel := context.WithCancel(t.Context())
+		cancelDone := make(chan error, 1)
+		go func() {
+			_, err := commitToOutput(cancelCtx, makeSrc("s1"), filepath.Join(dir, "d1"), commit, exdev, p)
+			cancelDone <- err
+		}()
+		synctest.Wait()
+		time.Sleep(time.Second)
+		cancel()
+		if err := <-cancelDone; !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled commitToOutput error = %v, want context.Canceled", err)
+		}
+		if s := p.snapshot(); s.CommitWait != 0 {
+			t.Fatalf("canceled commit polluted CommitWait: %+v", s)
+		}
+
+		order := make(chan string, 2)
+		go func() {
+			_, err := commitToOutput(limits.WithPriority(t.Context(), 20), makeSrc("low"), filepath.Join(dir, "dlow"), commit, exdev, nil)
+			if err != nil {
+				t.Errorf("low commit: %v", err)
+			}
+			order <- "low"
+		}()
+		synctest.Wait()
+		go func() {
+			_, err := commitToOutput(limits.WithPriority(t.Context(), 1), makeSrc("high"), filepath.Join(dir, "dhigh"), commit, exdev, nil)
+			if err != nil {
+				t.Errorf("high commit: %v", err)
+			}
+			order <- "high"
+		}()
+		synctest.Wait()
+		held()
+		first, second := <-order, <-order
+		if first != "high" || second != "low" {
+			t.Fatalf("commit priority order = (%s, %s), want (high, low)", first, second)
+		}
+		if commit.Load() != 0 {
+			t.Fatalf("commitLimit leaked: load=%d", commit.Load())
+		}
+	})
 }
 
 func TestPressureRangePostSuppressionProbeAndPartialLoanSlowdown(t *testing.T) {

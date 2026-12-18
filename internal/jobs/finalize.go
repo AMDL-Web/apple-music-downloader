@@ -202,6 +202,7 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelCauseFunc, job d
 		m.mu.Lock()
 		delete(m.cancels, jobID)
 		delete(m.remaining, jobID)
+		delete(m.pausedSlots, jobID)
 		m.mu.Unlock()
 		m.wake.broadcast()
 		m.wakeStreams(jobID)

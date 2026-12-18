@@ -231,7 +231,8 @@ record; it may need just one selected song or hundreds of tracks.
 | Decrypts | CPUs (`GOMAXPROCS`) | Tracks in the decrypt stage, and the goroutines decrypting their samples |
 | Cross-volume commits | 3 | Parallel file copies, not same-volume renames |
 | Native store requests (`pools.wrapper_requests`) | 4 per account | Per-account `amcore-hiro-go` `StoreGate` concurrency for native `subPlaybackDispatch` manifests and FairPlay `/music/fps` key delivery; adaptive pacing within 2–6 requests/s |
-| `catalog.max_parallel_requests` | 16 (default) | Apple control-plane HTTP: Catalog API, web token, HLS manifests, artwork, and lyrics |
+| `catalog.max_parallel_requests` | 16 (default) | Apple control-plane HTTP: Catalog API, web token, HLS manifests, and lyrics |
+| Artwork requests | 16 (8 constrained) | Dedicated cover CDN gate isolated from control-plane API/manifest traffic (plus 2 concurrent motion-cover video transfers) |
 | Catalog rate | 10 per second | Sustained authenticated amp-api rate |
 | Catalog burst | 16 | Token-bucket burst for the same traffic |
 

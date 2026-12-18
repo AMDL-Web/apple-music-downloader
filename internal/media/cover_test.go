@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
+	"amdl/internal/limits"
 	"amdl/internal/wrapper"
 )
 
@@ -1648,5 +1650,265 @@ func TestCoverCachePrefetchEarlyCancelDoesNotStrandJoinedWaiter(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("joined track hung after prefetch cancelled early")
+	}
+}
+
+func TestOneOffLibraryJobDetachesSlowStandaloneCover(t *testing.T) {
+	t.Parallel()
+	coverStarted := make(chan struct{})
+	releaseCover := make(chan struct{})
+	song := applemusic.Song{
+		ID: "song-1", Name: "Alone Again", ArtistName: "The Weeknd",
+		AlbumID: "alb-1", AlbumName: "After Hours", AlbumArtist: "The Weeknd",
+		AlbumArtistID: "art-1", TrackNumber: 1, DiscNumber: 1,
+		ArtworkURL:            "https://art.test/album/{w}x{h}bb.jpg",
+		AlbumArtworkURL:       "https://art.test/album/{w}x{h}bb.jpg",
+		AlbumArtistArtworkURL: "https://art.test/artist/{w}x{h}bb.jpg",
+	}
+	catalog := fakeDownloaderCatalog{
+		albums: map[string]applemusic.Collection{
+			"alb-1": {
+				ID: "alb-1", Name: "After Hours", Artist: "The Weeknd", ArtistID: "art-1",
+				ArtworkURL: "https://art.test/album/{w}x{h}bb.jpg",
+				Tracks:     []applemusic.Song{song},
+			},
+		},
+		cover: func(ctx context.Context, url, _, _ string) ([]byte, error) {
+			if url == "https://art.test/artist/{w}x{h}bb.jpg" {
+				select {
+				case <-coverStarted:
+				default:
+					close(coverStarted)
+				}
+				select {
+				case <-releaseCover:
+					return []byte("artist-bytes"), nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return []byte("album-bytes"), nil
+		},
+	}
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.SaveAlbumCover = true
+	cfg.Download.SaveArtistCover = true
+	cfg.Download.EmbedCover = false
+	cfg.Catalog.MotionArtworkEnabled = false
+
+	d := newTestDownloader(&Downloader{
+		cfg:                  cfg,
+		catalog:              catalog,
+		wrapper:              &fakeDownloaderWrapper{status: wrapper.Status{Ready: true, LoggedIn: true, Regions: []string{"jp"}}},
+		background:           &sync.WaitGroup{},
+		standaloneCoverGrace: 30 * time.Millisecond,
+	})
+	d.standaloneCoverState = newStandaloneCoverState()
+
+	// Pre-create the track file at its placement path so early skip adopts it
+	// immediately and any delay can only come from standalone covers.
+	resolved := albumCollection(catalog.albums["alb-1"])
+	targets := d.trackTargets(applemusic.ParsedURL{Type: applemusic.TypeAlbum, Storefront: "jp", ID: "alb-1"}, resolved)
+	outPath, ok := targets[0].earlySkipPath(cfg, song)
+	if !ok {
+		t.Fatal("expected earlySkipPath for library album track")
+	}
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outPath, []byte("existing-audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	job := domain.Job{
+		ID:           "job-oneoff-cover",
+		Input:        "https://music.apple.com/jp/album/alb-1",
+		CanonicalKey: "album:jp:alb-1",
+		Storefront:   "jp",
+	}
+	start := time.Now()
+	if err := d.processJob(t.Context(), job, &recordingReporter{}); err != nil {
+		t.Fatalf("processJob() error = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("one-off library processJob() blocked for %v on slow standalone cover", elapsed)
+	}
+	<-coverStarted
+	close(releaseCover)
+
+	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := d.Wait(waitCtx); err != nil {
+		t.Fatalf("Downloader.Wait() error = %v", err)
+	}
+	_, artistDir := targets[0].coverDirs(cfg, song)
+	if data, err := os.ReadFile(filepath.Join(artistDir, "artist.jpg")); err != nil || string(data) != "artist-bytes" {
+		t.Fatalf("detached artist.jpg = (%q, %v), want (artist-bytes, nil)", string(data), err)
+	}
+}
+
+type coverWaitTestMedia struct {
+	simulatedMedia
+	fetchCover func(ctx context.Context, urls []string, format, size string) ([]byte, error)
+}
+
+func (m coverWaitTestMedia) coverArt(ctx context.Context, urls []string, format, size string) ([]byte, error) {
+	return m.fetchCover(ctx, urls, format, size)
+}
+
+func (m coverWaitTestMedia) fetch(_ context.Context, req fetchRequest, _ transferProgress) (encryptedMedia, error) {
+	return encryptedMedia{codec: req.codec, size: req.estimatedBytes}, nil
+}
+
+func (m coverWaitTestMedia) decrypt(_ context.Context, _ decryptRequest, hooks decryptHooks) error {
+	if hooks.ready != nil {
+		hooks.ready()
+	}
+	if hooks.afterInput != nil {
+		hooks.afterInput()
+	}
+	return nil
+}
+
+func (coverWaitTestMedia) verify(context.Context, stagedFile) error { return nil }
+func (coverWaitTestMedia) tag(context.Context, stagedFile, applemusic.Song, string, []byte) error {
+	return nil
+}
+
+// End-to-end regression test: six tracks from Album A parked in awaitEnrich
+// waiting on a slow embedded cover must not trip diskPressure or stall an
+// unrelated Album B download sharing the same Downloader pools.
+func TestTrackCoverWaitDoesNotStallOtherAlbumDownloads(t *testing.T) {
+	t.Parallel()
+	const slowCoverURL = "https://art.test/slow-album/{w}x{h}bb.jpg"
+	const fastCoverURL = "https://art.test/fast-album/{w}x{h}bb.jpg"
+
+	releaseSlow := make(chan struct{})
+	cfg := simulateConfig(t)
+	cfg.Download.MaxParallelDownloads = 4
+	cfg.Download.EmbedCover = true
+	cfg.Download.EmbedLyrics = false
+	cfg.Download.SaveAlbumCover = false
+	cfg.Download.SaveArtistCover = false
+	cfg.Download.MaxAttempts = 1
+	cfg.Download.QualityPriority = []string{"aac"}
+
+	catalog, _ := coverCatalog(func(ctx context.Context, url, _, _ string) ([]byte, error) {
+		if url == slowCoverURL {
+			select {
+			case <-releaseSlow:
+				return []byte("slow-cover"), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return []byte("fast-cover"), nil
+	})
+	d := newTestDownloader(&Downloader{
+		cfg:           cfg,
+		catalog:       catalog,
+		downloadLimit: limits.NewSemaphore(4),
+		inFlightLimit: limits.NewSemaphore(6),
+		slowStage:     slowStageThresholds{Enrich: 10 * time.Millisecond},
+	})
+	d.disk = newDiskPressure(d.downloadLimit, d.inFlightLimit)
+
+	makeRun := func(jobID, songID, coverURL string, idx int) (*trackRun, *recordingReporter) {
+		song := applemusic.Song{
+			ID: songID, Name: "Track " + songID, ArtistName: "Artist",
+			AlbumID: jobID, AlbumName: "Album " + jobID, AlbumArtist: "Artist",
+			TrackNumber: idx, DiscNumber: 1, DurationInMillis: 180000,
+			ArtworkURL: coverURL, ExtendedAssetURLsResolved: true,
+		}
+		rep := &recordingReporter{}
+		run := d.newTrackRun(
+			domain.Job{ID: jobID, Storefront: "us"},
+			domain.JobItem{ID: "item-" + songID, JobID: jobID, AdamID: songID, Index: idx},
+			song,
+			trackTarget{
+				storefront: "us", collectionType: applemusic.TypeAlbum,
+				collectionName: song.AlbumName, collectionID: jobID, collectionIndex: idx,
+				fixedPath: filepath.Join(cfg.Download.DownloadsDir, songID+".m4a"),
+			},
+			newTrackMetadataResolver(d, "us"),
+			rep,
+		)
+		run.standaloneCoversHandled = true
+		run.media = coverWaitTestMedia{
+			simulatedMedia: simulatedMedia{cfg: cfg, outputs: d.simulatedOutputs},
+			fetchCover:     d.fetchCover,
+		}
+		return run, rep
+	}
+
+	const slowTracks = 6
+	slowReps := make([]*recordingReporter, slowTracks)
+	var slowWG sync.WaitGroup
+	for i := range slowTracks {
+		run, rep := makeRun("job-slow", fmt.Sprintf("slow-%d", i+1), slowCoverURL, i+1)
+		slowReps[i] = rep
+		slowWG.Add(1)
+		go func() {
+			defer slowWG.Done()
+			if err := run.run(t.Context()); err != nil {
+				t.Errorf("slow track %s failed: %v", run.item.AdamID, err)
+			}
+		}()
+	}
+
+	// Wait until all 6 Album A tracks are parked in awaitEnrich (WaitCoverWait).
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		waiting := 0
+		for _, rep := range slowReps {
+			rep.mu.Lock()
+			for _, it := range rep.items {
+				if it.WaitNotice != nil && it.WaitNotice.Code == domain.WaitCoverWait {
+					waiting++
+					break
+				}
+			}
+			rep.mu.Unlock()
+		}
+		if waiting == slowTracks {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(releaseSlow)
+			slowWG.Wait()
+			t.Fatalf("only %d/%d tracks reached WaitCoverWait", waiting, slowTracks)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if snap := d.PressureSnapshot().Disk; snap.Pressured || snap.Downloads != 4 || snap.Post != 0 {
+		close(releaseSlow)
+		slowWG.Wait()
+		t.Fatalf("cover-waiting tracks tripped diskPressure: %+v", snap)
+	}
+
+	// While all 6 Album A tracks remain blocked on their slow cover, Album B
+	// must download and finish immediately without stalling.
+	fastRun, _ := makeRun("job-fast", "fast-1", fastCoverURL, 1)
+	fastCtx, cancelFast := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancelFast()
+	if err := fastRun.run(fastCtx); err != nil {
+		close(releaseSlow)
+		slowWG.Wait()
+		t.Fatalf("unrelated Album B track stalled while Album A waited on cover: %v", err)
+	}
+	if fastRun.item.Status != domain.ItemCompleted {
+		close(releaseSlow)
+		slowWG.Wait()
+		t.Fatalf("Album B status = %q, want completed", fastRun.item.Status)
+	}
+
+	close(releaseSlow)
+	slowWG.Wait()
+	if snap := d.PressureSnapshot().Disk; snap.Post != 0 || d.downloadLimit.Load() != 0 || d.inFlightLimit.Load() != 0 {
+		t.Fatalf("leaked permits after drain: disk=%+v dl=%d flight=%d", snap, d.downloadLimit.Load(), d.inFlightLimit.Load())
 	}
 }

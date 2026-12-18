@@ -47,6 +47,7 @@ type CatalogClient struct {
 	coverPolicy      coverFetchPolicy
 	logger           *slog.Logger
 	gate             *limits.RequestGate
+	coverGate        *limits.RequestGate
 	// retryDelay is replaceable by same-package tests so 429 behavior can be
 	// verified without sleeping through the production fallback delay.
 	retryDelay func(http.Header) time.Duration
@@ -104,6 +105,7 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 		coverMaxHedges:   maxHedges,
 		logger:           logger,
 		gate:             gate,
+		coverGate:        newCoverRequestGate(cfg.MaxParallelRequests, limits.ConstrainedMemory()),
 		retryDelay:       defaultRetryDelay,
 		cache:            newCatalogCache(),
 		playbackHints:    options.playbackHints,
@@ -185,6 +187,12 @@ func newCatalogHTTPClient(maxParallel int, proxyURL func() string) *http.Client 
 // a per-job limiter.
 func (c *CatalogClient) RequestGate() *limits.RequestGate {
 	return c.gate
+}
+
+// CoverRequestGate exposes the dedicated artwork request gate isolated from
+// the Catalog/manifest/lyrics control-plane gate.
+func (c *CatalogClient) CoverRequestGate() *limits.RequestGate {
+	return c.coverGate
 }
 
 // CatalogPressure reports effective pacing and the pause applicable to AMP

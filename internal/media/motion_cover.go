@@ -196,7 +196,8 @@ func (d *Downloader) downloadMotionCoverFile(ctx context.Context, masterURL, des
 	if httpClient == nil {
 		httpClient = newHTTPClient()
 	}
-	masterBody, err := downloadText(ctx, httpClient, masterURL, d.requestGate)
+	playlistGate := d.coverGate
+	masterBody, err := downloadText(ctx, httpClient, masterURL, playlistGate)
 	if err != nil {
 		return fmt.Errorf("fetch motion master playlist: %w", err)
 	}
@@ -208,7 +209,7 @@ func (d *Downloader) downloadMotionCoverFile(ctx context.Context, masterURL, des
 	if !ok {
 		return motionNonRetryableError{errors.New("motion master playlist has no playable video rendition")}
 	}
-	mediaBody, err := downloadText(ctx, httpClient, selected.URI, d.requestGate)
+	mediaBody, err := downloadText(ctx, httpClient, selected.URI, playlistGate)
 	if err != nil {
 		return fmt.Errorf("fetch motion media playlist: %w", err)
 	}
@@ -234,47 +235,53 @@ func (d *Downloader) downloadMotionCoverFile(ctx context.Context, masterURL, des
 	// behind and must be cleaned up here.
 	defer os.Remove(tmpPath)
 
-	if d.downloadLimit != nil {
-		release, err := d.downloadLimit.Acquire(ctx)
+	downloadErr := func() error {
+		if d.motionCoverLimit != nil {
+			release, err := d.motionCoverLimit.Acquire(ctx)
+			if err != nil {
+				_ = tmp.Close()
+				return err
+			}
+			defer release()
+		}
+
+		bw := bufio.NewWriterSize(tmp, transferBufferBytes)
+		written, err := amhls.DownloadVideoMedia(ctx, media, bw, amhls.VideoDownloadOptions{
+			HTTPClient:   httpClient,
+			MaxFileBytes: maxMotionCoverBytes,
+			StallTimeout: mediaStallTimeout,
+		})
 		if err != nil {
 			_ = tmp.Close()
+			if errors.Is(err, amhls.ErrVideoTooLarge) || errors.Is(err, amhls.ErrNoSegments) {
+				return motionNonRetryableError{err}
+			}
 			return err
 		}
-		defer d.diskController().returnPermits(release, nil)
-	}
-
-	bw := bufio.NewWriterSize(tmp, transferBufferBytes)
-	written, err := amhls.DownloadVideoMedia(ctx, media, bw, amhls.VideoDownloadOptions{
-		HTTPClient:   httpClient,
-		MaxFileBytes: maxMotionCoverBytes,
-		StallTimeout: mediaStallTimeout,
-	})
-	if err != nil {
-		_ = tmp.Close()
-		if errors.Is(err, amhls.ErrVideoTooLarge) || errors.Is(err, amhls.ErrNoSegments) {
-			return motionNonRetryableError{err}
+		if written == 0 {
+			_ = tmp.Close()
+			return errors.New("motion cover download produced empty file")
 		}
-		return err
-	}
-	if written == 0 {
-		_ = tmp.Close()
-		return errors.New("motion cover download produced empty file")
-	}
-	if err := bw.Flush(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("flush motion cover temp file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync motion cover temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close motion cover temp file: %w", err)
+		if err := bw.Flush(); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("flush motion cover temp file: %w", err)
+		}
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("sync motion cover temp file: %w", err)
+		}
+		if err := tmp.Close(); err != nil {
+			return fmt.Errorf("close motion cover temp file: %w", err)
+		}
+		return nil
+	}()
+	if downloadErr != nil {
+		return downloadErr
 	}
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return fmt.Errorf("create motion cover dir: %w", err)
 	}
-	if err := finalizeToOutputWithLimit(tmpPath, destPath, d.commitLimit); err != nil {
+	if err := finalizeToOutputWithContext(ctx, tmpPath, destPath, d.commitLimit); err != nil {
 		return fmt.Errorf("commit motion cover: %w", err)
 	}
 	return nil

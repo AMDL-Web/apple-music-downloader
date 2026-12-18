@@ -184,7 +184,10 @@ func (m simulatedMedia) transcodeToFLAC(ctx context.Context, staged stagedFile, 
 	return out, res, func() {}, nil
 }
 
-func (m simulatedMedia) commit(staged stagedFile, outPath string) (int64, error) {
+func (m simulatedMedia) commit(ctx context.Context, staged stagedFile, outPath string) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	m.outputs.add(outPath, simulatedOutput{
 		size:       staged.size,
 		codec:      staged.codec,

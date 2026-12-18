@@ -56,7 +56,7 @@ func newTestDownloader(lit *Downloader) *Downloader {
 	d.covers = lit.covers
 	d.standaloneCoverState = lit.standaloneCoverState
 	for _, pool := range []struct{ dst, src **limits.Semaphore }{
-		{&d.downloadLimit, &lit.downloadLimit}, {&d.decryptLimit, &lit.decryptLimit}, {&d.inFlightLimit, &lit.inFlightLimit},
+		{&d.downloadLimit, &lit.downloadLimit}, {&d.decryptLimit, &lit.decryptLimit}, {&d.inFlightLimit, &lit.inFlightLimit}, {&d.motionCoverLimit, &lit.motionCoverLimit},
 	} {
 		if *pool.src != nil {
 			*pool.dst = *pool.src
@@ -64,6 +64,9 @@ func newTestDownloader(lit *Downloader) *Downloader {
 	}
 	if lit.requestGate != nil {
 		d.requestGate = lit.requestGate
+	}
+	if lit.coverGate != nil {
+		d.coverGate = lit.coverGate
 	}
 	if lit.simulatedOutputs != nil {
 		d.simulatedOutputs = lit.simulatedOutputs

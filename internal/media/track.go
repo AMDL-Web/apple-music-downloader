@@ -151,6 +151,10 @@ type trackRun struct {
 	// lyricsOnly makes the run a lyrics refresh of the slot's file
 	// (refreshLyrics) instead of a download.
 	lyricsOnly bool
+	// standaloneCoversHandled marks a one-off library run whose job runner
+	// already launched standalone album/artist/motion covers asynchronously so
+	// individual tracks do not block on processOutputLocks before stream select.
+	standaloneCoversHandled bool
 	// enriched is set once cover and lyrics hold what enrich fetched.
 	// enrichment holds the in-flight background cover/lyrics fetch until
 	// awaitEnrich applies it or stopEnrich cancels and drains it.
@@ -403,7 +407,7 @@ func (r *trackRun) process(ctx context.Context) error {
 	if outPath, ok := r.earlySkipPath(); ok {
 		if _, exists := r.media.statOutput(outPath); exists {
 			r.song = r.initial
-			if r.slot == nil {
+			if r.slot == nil && !r.standaloneCoversHandled {
 				r.saveStandaloneCovers(ctx)
 			}
 			skipped, err := r.claimOutput(ctx, outPath, "")
@@ -431,11 +435,11 @@ func (r *trackRun) process(ctx context.Context) error {
 		}
 	}
 	r.timings.resolve += time.Since(resolveStart)
-	// Record runs already fetch standalone album/artist/motion covers in a
-	// background goroutine (record_run.go#runRecord); calling saveStandaloneCovers
-	// here would contend on processOutputLocks and stall track downloads until
-	// those covers finish.
-	if r.slot == nil {
+	// Record runs (and one-off library runs orchestrated by processJob) fetch
+	// standalone album/artist/motion covers in a background goroutine; calling
+	// saveStandaloneCovers here would contend on processOutputLocks and stall
+	// track downloads until those covers finish.
+	if r.slot == nil && !r.standaloneCoversHandled {
 		r.saveStandaloneCovers(ctx)
 	}
 	codecs, err := r.slotCodecs()
@@ -760,10 +764,31 @@ func (r *trackRun) startEnrich(ctx context.Context) {
 	}()
 }
 
+type transferDemandPauser interface {
+	PauseSlotTransfer(runID string) func()
+}
+
+func (r *trackRun) pauseTransferDemand() func() {
+	if r.slot == nil {
+		return func() {}
+	}
+	if p, ok := r.record.(transferDemandPauser); ok {
+		return p.PauseSlotTransfer(r.job.ID)
+	}
+	if p, ok := r.base.(transferDemandPauser); ok {
+		return p.PauseSlotTransfer(r.job.ID)
+	}
+	return func() {}
+}
+
 // awaitEnrich joins the background cover/lyrics fetch started by startEnrich
 // and applies its results to r on the track's main goroutine. Neither cover nor
 // lyrics failure aborts the track, so the only error returned is cancellation.
 func (r *trackRun) awaitEnrich(ctx context.Context) (trackLyrics, []byte, error) {
+	return r.awaitEnrichWithPause(ctx, nil)
+}
+
+func (r *trackRun) awaitEnrichWithPause(ctx context.Context, pauseNetWait func() func()) (trackLyrics, []byte, error) {
 	if r.enriched {
 		return r.lyrics, r.cover, nil
 	}
@@ -777,6 +802,42 @@ func (r *trackRun) awaitEnrich(ctx context.Context) (trackLyrics, []byte, error)
 		}
 	}
 	e := r.enrichment
+	// Fast path: cover and lyrics usually finish before download/decrypt ends.
+	// Only pause disk-pressure and admission transfer demand when this track
+	// actually has to block waiting on external enrichment I/O.
+	select {
+	case <-e.done:
+	default:
+		if err := r.waitForEnrich(ctx, e, pauseNetWait); err != nil {
+			return trackLyrics{}, nil, err
+		}
+	}
+	r.enrichment = nil
+	e.cancel()
+	if err := ctx.Err(); err != nil {
+		return trackLyrics{}, nil, err
+	}
+	if e.err != nil {
+		return trackLyrics{}, nil, e.err
+	}
+	r.applyEnrich(ctx, e)
+	return r.lyrics, r.cover, nil
+}
+
+func (r *trackRun) waitForEnrich(ctx context.Context, e *trackEnrichment, pauseNetWait func() func()) error {
+	var resumePressure func()
+	if pauseNetWait != nil {
+		resumePressure = pauseNetWait()
+	}
+	skipResume := false
+	defer func() {
+		if resumePressure != nil && !skipResume {
+			resumePressure()
+		}
+	}()
+	resumeDemand := r.pauseTransferDemand()
+	defer resumeDemand()
+
 	buildEnrichNotice := func(startedAt time.Time) *domain.WaitNotice {
 		if !e.coverDone.Load() {
 			if ev := e.coverEvent.Load(); ev != nil {
@@ -830,24 +891,18 @@ func (r *trackRun) awaitEnrich(ctx context.Context) (trackLyrics, []byte, error)
 	case <-e.done:
 		e.setCoverEventListener(nil)
 		stopWatch()
+		return nil
 	case <-ctx.Done():
 		e.setCoverEventListener(nil)
 		stopWatch()
 		e.cancel()
 		<-e.done
 		r.enrichment = nil
-		return trackLyrics{}, nil, ctx.Err()
+		// Avoid momentarily inflating diskPressure backlog when a batch of
+		// cover-waiting tracks cancels together; releaseInFlight closes the lease.
+		skipResume = true
+		return ctx.Err()
 	}
-	r.enrichment = nil
-	e.cancel()
-	if err := ctx.Err(); err != nil {
-		return trackLyrics{}, nil, err
-	}
-	if e.err != nil {
-		return trackLyrics{}, nil, e.err
-	}
-	r.applyEnrich(ctx, e)
-	return r.lyrics, r.cover, nil
 }
 
 func (r *trackRun) applyEnrich(ctx context.Context, e *trackEnrichment) {

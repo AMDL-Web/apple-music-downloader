@@ -41,9 +41,12 @@ type Manager struct {
 	finalizing map[string]bool
 	workers    int
 	// downloadWindow is sampled at claim time. remaining holds only active
-	// audio runs that have finished planning, guarded by mu.
+	// audio runs that have finished planning, and pausedSlots counts planned
+	// slots currently parked on non-transfer network waits (cover/lyrics),
+	// both guarded by mu.
 	downloadWindow func() int
 	remaining      map[string]int
+	pausedSlots    map[string]int
 	// capacity is how many submitted or retried jobs may wait for a worker
 	// (queueCapacity; tests lower it).
 	capacity int

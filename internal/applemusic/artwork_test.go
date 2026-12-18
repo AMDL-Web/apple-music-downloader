@@ -575,3 +575,129 @@ func TestFetchCoverSerialFallbackPastMultipleRefusedEdges(t *testing.T) {
 		t.Fatalf("FetchCover() = (%q, %v), want (third-edge-cover-ok, nil)", data, err)
 	}
 }
+
+func TestFetchCoverIsolatedFromCatalogRequestGate(t *testing.T) {
+	t.Parallel()
+	coverEntered := make(chan struct{}, 2)
+	releaseCovers := make(chan struct{})
+	defer close(releaseCovers)
+
+	client := newTestClient(t, config.CatalogConfig{MaxParallelRequests: 2}, func(req *http.Request) *http.Response {
+		if strings.HasPrefix(req.URL.Path, "/image/") {
+			coverEntered <- struct{}{}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     make(http.Header),
+				Body: &blockingCoverBody{
+					ctx: func() context.Context {
+						ctx, cancel := context.WithCancel(req.Context())
+						go func() {
+							select {
+							case <-releaseCovers:
+								cancel()
+							case <-req.Context().Done():
+								cancel()
+							}
+						}()
+						return ctx
+					}(),
+				},
+			}
+		}
+		return jsonResponse(http.StatusOK, `{"data":[{"id":"100","attributes":{"name":"Fast Song","artistName":"Artist","albumName":"Album","durationInMillis":180000}}]}`)
+	})
+
+	// Hold two slow covers in flight — equal to the Catalog RequestGate ceiling.
+	coverCtx, cancelCovers := context.WithCancel(t.Context())
+	defer cancelCovers()
+	var wg sync.WaitGroup
+	for i := range 2 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, _ = client.FetchCover(coverCtx, []string{
+				"https://is1-ssl.mzstatic.com/image/thumb/slow-" + string(rune('a'+i)) + "/{w}x{h}bb.jpg",
+			}, "jpg", "5000x5000")
+		}(i)
+	}
+	for range 2 {
+		<-coverEntered
+	}
+	if inFlight := client.RequestGate().InFlight(); inFlight != 0 {
+		t.Fatalf("slow covers consumed %d slots from Catalog RequestGate, want 0", inFlight)
+	}
+	songCtx, cancelSong := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancelSong()
+	song, err := client.SongMetadata(songCtx, "us", "100")
+	if err != nil || song.Name != "Fast Song" {
+		t.Fatalf("SongMetadata() while covers stalled = (%+v, %v), want Fast Song", song, err)
+	}
+	cancelCovers()
+	wg.Wait()
+
+	// Conversely, a saturated Catalog RequestGate must not suppress cover hedging.
+	gateA, err := client.RequestGate().Acquire(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gateA()
+	gateB, err := client.RequestGate().Acquire(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gateB()
+	if !client.RequestGate().Saturated() {
+		t.Fatal("expected Catalog RequestGate to be saturated")
+	}
+
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer slowSrv.Close()
+	fastSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "hedged-while-catalog-full")
+	}))
+	defer fastSrv.Close()
+
+	slowAddr := slowSrv.Listener.Addr().String()
+	fastAddr := fastSrv.Listener.Addr().String()
+	slowIP, _, _ := net.SplitHostPort(slowAddr)
+	const fastIP = "198.51.100.9"
+	var firstDial atomic.Bool
+	hedgeClient := newTestCatalogClient(config.CatalogConfig{MaxParallelRequests: 2}, nil, withRequestGate(client.RequestGate()))
+	hedgeClient.artworkEdge = cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, _, _ := net.SplitHostPort(addr)
+			if host == fastIP {
+				return (&net.Dialer{}).DialContext(ctx, network, fastAddr)
+			}
+			if host == slowIP || firstDial.CompareAndSwap(false, true) {
+				return (&net.Dialer{}).DialContext(ctx, network, slowAddr)
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, fastAddr)
+		},
+		LookupIPAddr: func(context.Context, string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP(slowIP)}, {IP: net.ParseIP(fastIP)}}, nil
+		},
+	})
+	hedgeClient.coverPolicy = coverFetchPolicy{
+		TotalBudget:    2 * time.Second,
+		AttemptTimeout: time.Second,
+		StallTimeout:   500 * time.Millisecond,
+		HedgeDelay:     30 * time.Millisecond,
+	}
+	var hedged atomic.Bool
+	ctx := WithCoverProgressHook(t.Context(), func(ev CoverEvent) {
+		if ev.Kind == CoverEventHedge {
+			hedged.Store(true)
+		}
+	})
+	data, err := hedgeClient.FetchCover(ctx, []string{"http://cdn.isolated.test/img/{w}x{h}bb.jpg"}, "jpg", "5000x5000")
+	if err != nil || string(data) != "hedged-while-catalog-full" {
+		t.Fatalf("FetchCover() under saturated Catalog gate = (%q, %v)", data, err)
+	}
+	if !hedged.Load() {
+		t.Fatal("expected cover hedge to fire even while Catalog RequestGate is saturated")
+	}
+}
