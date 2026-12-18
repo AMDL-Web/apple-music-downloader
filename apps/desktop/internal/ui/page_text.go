@@ -24,8 +24,9 @@ type pageLabel struct {
 }
 
 func (a *App) primePageText(c *ui.Context) {
-	if runtime.GOOS == "linux" {
-		// An early click can interrupt even the first fallback match.
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		// Early navigation can interrupt the first batch on Pango and
+		// Core Text, leaving the next page to shape all its labels at once.
 		// Resume on the settled page, without polling during motion.
 		prepared := false
 		ui.Effect(func() {
