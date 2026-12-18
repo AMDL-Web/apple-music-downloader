@@ -998,8 +998,9 @@ can supply `aac`. Without it, `he` may still be available through WebPlayback an
 the link's id or a track's is `404 catalog_not_found`; any other failure of the lookup,
 including a URL it cannot parse, is `502 upstream_error`.
 
-The probe shares one HLS inventory across codecs per track occurrence; on failure
-it re-acquires the source per `download.max_attempts`. It does
+The probe checks the catalog and device masters for split AAC and HE-AAC
+offerings, sharing one device lookup and reading each distinct master at most
+once per track occurrence per attempt. Retries follow `download.max_attempts`. It does
 not read individual media playlists, verify media segments or enter encrypted media
 transfer. Region validation requires a signed-in account serving the URL's storefront.
 

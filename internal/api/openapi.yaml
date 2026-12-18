@@ -2611,9 +2611,11 @@ paths:
         catalog.album_track_url_mode; station resolution uses the signed-in
         account's media-user-token. Internally this reuses the download jobs' region
         check, collection resolution, track metadata refresh, retries, concurrency
-        scheduling, HLS source selection and codec/ALAC filtering rules. Each
-        track occurrence shares one HLS inventory across codecs, with retries
-        up to download.max_attempts. Classic assets are probed separately. The query does
+        scheduling, HLS source selection and codec/ALAC filtering rules.
+        AAC and HE-AAC may come from different masters. A track occurrence
+        shares one device manifest lookup and reads each distinct master at
+        most once per attempt, up to download.max_attempts. Classic assets
+        are probed separately. The query does
         not read individual media playlists, does not verify media segments, and
         never enters the encrypted media transfer. The region check requires an
         active Apple Music account (or configured remote wrapper) to be ready
