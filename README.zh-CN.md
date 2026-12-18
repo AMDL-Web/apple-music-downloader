@@ -175,7 +175,7 @@ downloads/
 
 ## 已知限制
 
-- **音乐视频画质。** 独立 MV 和专辑、歌单内嵌的 MV 均在 `download.music_video_quality` 上限内从高到低尝试。同档优先使用已启用的兼容设备（增强 HLS `.mp4`，最高 4K），再尝试内置 Classic FairPlay（`.m4v`，最高 1080p）。
+- **音乐视频画质。** 独立 MV 和专辑、歌单内嵌的 MV 均在 `download.music_video_quality` 上限内，优先用已启用的兼容设备从高到低尝试增强 HLS（`.mp4`，最高 4K）。只有 HLS 不可用时才用内置 Classic FairPlay（`.m4v`，最高 1080p），即使后者有更高画质。
 - **单用户、无鉴权。** 所有 API 端点均为有意设计的开放接口，请在反向代理或网关层自行配置访问控制。
 - **电台无固定曲目表。** 点播与个性化电台解析返回的是 Apple 当前提供的滚动曲目列表；Apple Music 1 等直播电台按 `download.radio_duration_seconds`（默认 30 秒，支持 1–3600 秒）限时录制为 `.m4a` 片段。
 - **曲库接口无公开文档。** `amp-api.music.apple.com` 使用抓取的网页令牌提供 Enhanced HLS 清单与动态封面，可能随时变动。

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -65,6 +66,60 @@ func TestProbeReusesSameStorefrontCachedVideoAcrossKinds(t *testing.T) {
 	}
 	if len(live.webIDs) != 1 || live.webIDs[0] != "cached-4k-mv" {
 		t.Fatalf("webIDs = %v, want [cached-4k-mv]", live.webIDs)
+	}
+}
+
+func TestRefusalRefreshCoalescesAndRetiresRejectedDevice(t *testing.T) {
+	t.Parallel()
+	live := rejectingProbe(t, probeMaster1080)
+	s, c := newProbeTestStore(t, live, widevine.SecurityLevelL3)
+	defer s.Close()
+	first := s.LoadEnabledDevices()
+	if len(first) != 1 || s.LoadEnabledDevices()[0].Widevine != first[0].Widevine {
+		t.Fatal("parsed device was not reused")
+	}
+	s.RecheckAfterRefusal(c, context.DeadlineExceeded)
+	for _, code := range []int{429, 503} {
+		err := ampapi.LicenseError{Status: code}
+		if classifyLicenseError(err, 0).status != StatusError {
+			t.Fatalf("transient %d treated as rejection", code)
+		}
+		s.RecheckAfterRefusal(c, err)
+	}
+	s.workers.Wait()
+	if len(live.webIDs) != 0 {
+		t.Fatal("transient error triggered revalidation")
+	}
+	for range 12 {
+		s.RecheckAfterRefusal(c, ampapi.LicenseError{Status: 400, ErrorCode: "-42191"})
+	}
+	s.workers.Wait()
+	if err := s.RecordDownload(c, "jp", "1", 1080); err != nil {
+		t.Fatal(err)
+	}
+	if live.licCalls != 1 || s.Snapshot().Capabilities.HasEnabled || len(s.LoadEnabledDevices()) != 0 || len(s.loaded) != 0 {
+		t.Fatalf("revalidation calls=%d, enabled=%v", live.licCalls, s.Snapshot().Capabilities.HasEnabled)
+	}
+}
+
+func TestRefusalRefreshShutdown(t *testing.T) {
+	t.Parallel()
+	started := make(chan struct{})
+	live := &probeFakeLive{ready: true, web: func(ctx context.Context, _ string) (ampapi.WebPlaybackVideo, error) {
+		close(started)
+		<-ctx.Done()
+		return ampapi.WebPlaybackVideo{}, ctx.Err()
+	}}
+	s, c := newProbeTestStore(t, live, widevine.SecurityLevelL3)
+	s.RecheckAfterRefusal(c, ampapi.LicenseError{Status: 400, ErrorCode: "-42191"})
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("verification not started")
+	}
+	s.Close()
+	if s.Snapshot().Credentials[0] != c {
+		t.Fatal("shutdown committed a canceled probe")
 	}
 }
 

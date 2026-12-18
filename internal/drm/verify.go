@@ -312,6 +312,9 @@ func classifyLicenseError(err error, latency int64) verifyOutcome {
 	}
 	var licErr ampapi.LicenseError
 	if errors.As(err, &licErr) {
+		if licErr.Status == 429 || licErr.Status >= 500 {
+			return verifyOutcome{status: StatusError, latencyMS: latency, errMsg: shortProbeError(err)}
+		}
 		code := licErr.ErrorCode
 		if code == "" && licErr.Status != 0 {
 			code = fmt.Sprintf("%d", licErr.Status)

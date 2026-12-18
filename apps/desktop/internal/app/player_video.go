@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 	"time"
 
@@ -42,23 +43,25 @@ func (m *mixedQueue) orderSlice() []int {
 }
 
 type videoSession struct {
-	id               uint64
-	track            listening.Track
-	displayIndex     int
-	ctx              context.Context
-	cancel           context.CancelFunc
-	stopLoopback     func()
-	player           *ui.VideoPlayer
-	tickStop         chan struct{}
-	wantPlaying      bool
-	pendingSeek      time.Duration
-	seekApplied      bool
-	endedHandled     bool
-	resolved         listening.ResolvedVideo
-	requestedQuality string
-	failure          string
-	deadline         time.Time
-	handoff          videoHandoff
+	id                           uint64
+	track                        listening.Track
+	displayIndex                 int
+	ctx                          context.Context
+	cancel                       context.CancelFunc
+	stopLoopback                 func()
+	player                       *ui.VideoPlayer
+	tickStop                     chan struct{}
+	wantPlaying                  bool
+	pendingSeek                  time.Duration
+	seekApplied                  bool
+	endedHandled                 bool
+	resolved                     listening.ResolvedVideo
+	requestedQuality             string
+	failure                      string
+	deadline                     time.Time
+	switchStart, opened, readyAt time.Time
+	seeks                        int
+	handoff                      videoHandoff
 	// The detached, audible source survives online quality changes. Never
 	// chain sessions: a replacement takes ownership of this one source.
 	audio *videoSession
@@ -228,7 +231,8 @@ func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayInd
 		requestedQuality: quality,
 	}
 	if switching {
-		vs.deadline = time.Now().Add(30 * time.Second)
+		vs.switchStart = time.Now()
+		vs.deadline = vs.switchStart.Add(30 * time.Second)
 		a.player.nextVideo = vs
 		a.view.Player.VideoQuality.Set(quality)
 		a.view.Player.VideoSwitching.Set(true)
@@ -249,8 +253,18 @@ func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayInd
 		})
 	}
 
+	var startup *mvstream.Startup
+	if switching {
+		startup = a.player.video.resolved.Startup
+	}
+	if startup == nil {
+		startup = &mvstream.Startup{}
+	}
 	go func() {
 		resolved, err := lib.ResolveVideo(ctx, mvstream.Request{Storefront: track.Storefront, VideoID: track.ID, Quality: quality, Enhanced: enhanced})
+		if resolved.Protocol == "hls" || resolved.Protocol == "classic" {
+			resolved.Startup = startup
+		}
 		var stopLoopback func()
 		openURL := resolved.MediaURL
 		if err == nil && (resolved.Protocol == "classic" || resolved.Protocol == "hls") {
@@ -308,6 +322,23 @@ func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayInd
 				// Muted is MyGo's decorative-video mode (held under
 				// Reduce Motion). Zero gain keeps the media clock running.
 				vs.player.SetVolume(0)
+				vs.opened = time.Now()
+				// GStreamer's seekLocked queues a seek issued before preroll.
+				// Other engines can drop it until the item is ready.
+				if runtime.GOOS == "linux" && resolved.Protocol != "local" {
+					old := a.player.video
+					if old.player != nil && old.wantPlaying && old.player.Playing() && !old.player.Buffering() {
+						// Budget one more round trip for the seek. A warm local
+						// source should not pay the cold CDN lead on every change.
+						vs.handoff.lead = min(275*time.Millisecond, 110*time.Millisecond+vs.opened.Sub(vs.switchStart))
+						if resolved.Protocol == "classic" {
+							vs.handoff.lead = 275 * time.Millisecond
+						}
+						target, _, _ := vs.handoff.align(vs.opened, old.sound().player.Position(), 0, true)
+						vs.player.Seek(target)
+						vs.seeks++
+					}
+				}
 				a.view.Player.NextVideo.Set(vs.player)
 				a.startVideoTicker(vs, mq)
 				return
@@ -641,6 +672,20 @@ func (a *App) switchVideoQuality(quality string) {
 		a.cancelVideoSwitch()
 		return
 	}
+	// The original online source is still decoding as the audio clock.
+	// Switching back needs no network request, seek, or audio handoff.
+	if audio := vs.audio; audio != nil && vs.player != nil && audio.resolved.Quality == quality && audio.resolved.Protocol == vs.resolved.Protocol &&
+		vs.wantPlaying && audio.player != nil && audio.player.Playing() && audio.player.Ready() && !audio.player.Buffering() &&
+		audio.player.Err() == nil && (audio.player.Position()-vs.player.Position()).Abs() <= 24*time.Millisecond {
+		a.cancelVideoSwitch()
+		vs.audio = nil
+		a.player.video = audio
+		a.view.Player.VideoSwitchFailed.Set(false)
+		audio.displayIndex = vs.displayIndex
+		a.publishVideo(audio, mq)
+		vs.close()
+		return
+	}
 	a.startVideoTrack(mq, vs.track, vs.displayIndex, quality, 0, vs.wantPlaying)
 }
 
@@ -660,15 +705,6 @@ func (a *App) cancelVideoSwitch() {
 func (a *App) failVideoSwitch() {
 	a.cancelVideoSwitch()
 	a.view.Player.VideoSwitchFailed.Set(true)
-}
-
-type videoHandoff struct {
-	started      time.Time
-	target, lead time.Duration
-	waiting      bool
-	resumed      time.Time
-	fade         time.Time
-	mix          float64
 }
 
 // Play on one clock again at a transport discontinuity, or if the old
@@ -698,51 +734,6 @@ func (a *App) setVideoMix(vs *videoSession) {
 	vs.sound().player.SetVolume(a.player.volume * (1 - mix))
 }
 
-// Ready stays true across seeks. Run the silent decoder through preroll
-// before trusting its clock, then let the live source catch up if necessary.
-func (h *videoHandoff) align(now time.Time, live, next time.Duration, advancing bool) (seek time.Duration, hold, ready bool) {
-	const tolerance = 24 * time.Millisecond
-	if !h.started.IsZero() {
-		delta := next - live
-		preroll := 40 * time.Millisecond
-		if !advancing {
-			preroll = min(preroll, live/2)
-		}
-		if !h.waiting && (next < h.target+preroll || next-h.target > now.Sub(h.started)+45*time.Millisecond) {
-			return -1, false, false
-		}
-		if !advancing && (delta.Abs() <= 45*time.Millisecond || live < tolerance && next <= 100*time.Millisecond) {
-			return -1, false, true
-		}
-		if advancing && !h.resumed.IsZero() && now.Sub(h.resumed) < 100*time.Millisecond {
-			return -1, false, false
-		}
-		if advancing && delta.Abs() <= tolerance {
-			if h.waiting {
-				if delta > 8*time.Millisecond {
-					return -1, true, false
-				}
-				h.waiting = false
-				h.resumed = now
-				return -1, false, false
-			}
-			return -1, false, true
-		}
-		if advancing && delta > 0 && delta <= h.lead+200*time.Millisecond {
-			h.waiting = true
-			return -1, true, false
-		}
-	}
-	h.started, h.waiting, h.resumed = now, false, time.Time{}
-	if advancing {
-		h.lead = min(2*time.Second, max(200*time.Millisecond, 2*h.lead))
-		h.target = live + h.lead
-	} else {
-		h.target = max(0, live-75*time.Millisecond)
-	}
-	return h.target, false, false
-}
-
 func (a *App) pollVideoSwitch(next *videoSession, mq *mixedQueue) {
 	old, vp := a.player.video, next.player
 	if err := vp.Err(); err != nil || vp.Ended() {
@@ -763,6 +754,9 @@ func (a *App) pollVideoSwitch(next *videoSession, mq *mixedQueue) {
 	advancing := old.wantPlaying && old.player.Playing() && !old.player.Buffering()
 	now := time.Now()
 	h := &next.handoff
+	if next.readyAt.IsZero() {
+		next.readyAt = now
+	}
 	seek, hold, ready := h.align(now, old.sound().player.Position(), vp.Position(), advancing)
 	if !ready && h.mix > 0 {
 		next.handoff = videoHandoff{}
@@ -771,6 +765,7 @@ func (a *App) pollVideoSwitch(next *videoSession, mq *mixedQueue) {
 	}
 	switch {
 	case seek >= 0:
+		next.seeks++
 		vp.Seek(seek)
 		if !vp.Playing() {
 			vp.Play()
@@ -798,6 +793,11 @@ func (a *App) pollVideoSwitch(next *videoSession, mq *mixedQueue) {
 func (a *App) commitVideoSwitch(mq *mixedQueue, keepSound bool) {
 	old, next := a.player.video, a.player.nextVideo
 	next.stopTicks()
+	if !next.switchStart.IsZero() {
+		a.log.Debug("video handoff", "video", next.track.ID, "protocol", next.resolved.Protocol, "quality", next.resolved.Quality,
+			"open_ms", next.opened.Sub(next.switchStart).Milliseconds(), "ready_ms", next.readyAt.Sub(next.switchStart).Milliseconds(),
+			"seeks", next.seeks, "total_ms", time.Since(next.switchStart).Milliseconds())
+	}
 	next.displayIndex, next.wantPlaying = old.displayIndex, old.wantPlaying
 	if !next.wantPlaying {
 		next.player.Pause()

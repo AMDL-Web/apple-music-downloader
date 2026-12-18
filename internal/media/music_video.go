@@ -566,7 +566,7 @@ func (r *trackRun) videoFallback(ctx context.Context, requestedTier, prevTier, t
 	d, item := r.d, &r.item
 	reason := codecFailureReason(cause)
 	pendingFallback := domain.NewCodecFallback(requestedTier, tier, reason)
-	if prevTier == tier {
+	if prevTier == tier || classicQualityMaxHeight(prevTier) < classicQualityMaxHeight(tier) {
 		return pendingFallback
 	}
 	logging.FromContext(ctx, d.logger).Debug("music video quality fallback",
@@ -588,8 +588,8 @@ func (r *trackRun) videoFallback(ctx context.Context, requestedTier, prevTier, t
 	return pendingFallback
 }
 
-// runMusicVideo tries higher tiers first and HLS before Classic at a tie.
-// Do not dispatch Classic until it can beat the next HLS rendition.
+// Exhaust compatible HLS renditions before dispatching Classic, even when
+// Classic might have a higher resolution than the next HLS candidate.
 func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 	d, item := r.d, &r.item
 	r.song.Kind = applemusic.TypeVideo
@@ -606,7 +606,6 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		requestedTier, prevTier string
 	)
 	needClassic := !d.cfg.Simulate.Enabled
-	classicCeiling := min(1080, classicQualityMaxHeight(d.cfg.Download.MusicVideoQuality))
 	if d.cfg.Simulate.Enabled {
 		tier := classicVideoQuality(d.cfg.Download.MusicVideoQuality)
 		if tier == "best" {
@@ -634,7 +633,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if needClassic && (i == len(candidates) || candidates[i].height() < classicCeiling) {
+		if needClassic && i == len(candidates) {
 			needClassic = false
 			if done, err := r.adoptClassicVideo(ctx); done {
 				return err
@@ -646,17 +645,10 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 				if ctx.Err() != nil || isAccountFatalError(err) {
 					return err
 				}
-				if i == len(candidates) {
-					if lastErr != nil {
-						return errors.Join(err, lastErr)
-					}
-					return err
-				}
-				logging.FromContext(ctx, d.logger).Warn("Classic music video unavailable; continuing HLS", "adam_id", item.AdamID, "error", err)
-			} else {
-				candidates = append(candidates, classic...)
-				slices.SortStableFunc(candidates[i:], func(a, b musicVideoCandidate) int { return b.height() - a.height() })
+				return errors.Join(err, lastErr)
 			}
+			slices.SortStableFunc(classic, func(a, b musicVideoCandidate) int { return b.height() - a.height() })
+			candidates = append(candidates, classic...)
 		}
 
 		cand := candidates[i]

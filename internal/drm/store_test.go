@@ -16,6 +16,21 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/widevine"
 )
 
+func TestTransientProbePreservesLastDecision(t *testing.T) {
+	t.Parallel()
+	for _, status := range []Status{StatusVerified, StatusRejected} {
+		s, c := newProbeTestStore(t, nil, widevine.SecurityLevelL3)
+		previous, err := s.applyOutcome(c.ID, verifyOutcome{status: status, maxQ: Quality1080p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.applyOutcome(c.ID, verifyOutcome{status: StatusError, errMsg: "timeout"})
+		if err != nil || got.Status != previous.Status || got.MaxQuality != previous.MaxQuality || !got.VerifyIncomplete || got.VerifiedAt != previous.VerifiedAt {
+			t.Fatalf("lost %s decision after timeout: %v %v", status, got.Status, err)
+		}
+	}
+}
+
 func pbVarint(v uint64) []byte {
 	var buf [10]byte
 	n := binary.PutUvarint(buf[:], v)

@@ -35,6 +35,11 @@ type Store struct {
 	live     ProbeProvider
 	probes   map[probeKey]string
 	now      func() time.Time
+	loaded   map[string]LoadedDevice
+	refresh  map[string]time.Time
+	stop     context.CancelFunc
+	closed   bool
+	workers  sync.WaitGroup
 }
 
 // NewStore opens or initializes a file-backed DRM credential store rooted at dir.
@@ -65,6 +70,11 @@ func (s *Store) SetLiveProvider(live ProbeProvider) {
 	s.mu.Lock()
 	s.live = live
 	s.probes = nil
+	s.loaded = nil
+	s.refresh = nil
+	if s.stop != nil {
+		s.stop()
+	}
 	s.mu.Unlock()
 }
 
@@ -234,6 +244,7 @@ func (s *Store) SetOrder(enabledIDs []string) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	s.creds = next
+	s.loaded = nil
 	return Snapshot{
 		MaxCredentials: MaxCredentials,
 		Credentials:    slices.Clone(s.creds),
@@ -305,6 +316,8 @@ func (s *Store) Delete(id string) error {
 		return err
 	}
 	s.removeBlobLocked(removed.ID, removed.Kind)
+	delete(s.loaded, id)
+	delete(s.refresh, id)
 	s.creds = next
 	return nil
 }
@@ -312,23 +325,34 @@ func (s *Store) Delete(id string) error {
 // LoadEnabledDevices returns all enabled, non-rejected devices in priority order
 // ready for the download pipeline.
 func (s *Store) LoadEnabledDevices() []LoadedDevice {
-	s.mu.RLock()
-	list := slices.Clone(s.creds)
-	s.mu.RUnlock()
-
-	out := make([]LoadedDevice, 0, len(list))
-	for _, c := range list {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	if s.loaded == nil {
+		s.loaded = make(map[string]LoadedDevice)
+	}
+	out := make([]LoadedDevice, 0, len(s.creds))
+	for _, c := range s.creds {
 		if !c.EffectiveUsable() {
 			continue
 		}
-		raw, err := s.readBlob(c.ID, c.Kind)
-		if err != nil {
-			continue
+		// Device material is immutable for this ID. Each request still
+		// creates its own session and reads the latest verification result.
+		dev, ok := s.loaded[c.ID]
+		if !ok {
+			raw, err := s.readBlobLocked(c.ID, c.Kind)
+			if err != nil {
+				continue
+			}
+			dev, err = ParseLoadedDevice(c, raw)
+			if err != nil {
+				continue
+			}
+			s.loaded[c.ID] = dev
 		}
-		dev, err := ParseLoadedDevice(c, raw)
-		if err != nil {
-			continue
-		}
+		dev.Credential = c
 		out = append(out, dev)
 	}
 	return out
@@ -375,7 +399,14 @@ func (s *Store) RecordDownload(c Credential, storefront, adamID string, height i
 	if quality != c.MaxQuality {
 		return nil
 	}
-	_, err := s.applyOutcome(c.ID, verifyOutcome{
+	// The download may have started before a more recent recheck rejected
+	// this device or reduced its capabilities.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !slices.Contains(s.creds, c) || !c.EffectiveUsable() {
+		return nil
+	}
+	_, err := s.applyOutcomeLocked(c.ID, verifyOutcome{
 		status: StatusVerified, maxQ: quality, detail: "Apple license verified",
 	})
 	return err
@@ -384,14 +415,21 @@ func (s *Store) RecordDownload(c Credential, storefront, adamID string, height i
 func (s *Store) applyOutcome(id string, out verifyOutcome) (Credential, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.applyOutcomeLocked(id, out)
+}
+
+func (s *Store) applyOutcomeLocked(id string, out verifyOutcome) (Credential, error) {
 	idx := slices.IndexFunc(s.creds, func(c Credential) bool { return c.ID == id })
 	if idx < 0 {
 		return Credential{}, ErrNotFound
 	}
 	c := s.creds[idx]
-	if out.status == StatusLocalOK && (c.Status == StatusVerified || c.Status == StatusRejected) {
-		// Neither an empty chart nor signing out can overturn online evidence.
+	if (out.status == StatusLocalOK || out.status == StatusError) && (c.Status == StatusVerified || c.Status == StatusRejected) {
+		// A transient failure or an empty chart cannot overturn online evidence.
 		c.VerifyIncomplete = true
+		if out.status == StatusError {
+			c.VerifyError = out.errMsg
+		}
 	} else {
 		c.VerifyIncomplete = out.incomplete
 		c.Status = out.status
@@ -410,18 +448,23 @@ func (s *Store) applyOutcome(id string, out verifyOutcome) (Credential, error) {
 		return Credential{}, err
 	}
 	s.creds = next
+	if !c.EffectiveUsable() {
+		delete(s.loaded, id)
+	}
 	return c, nil
 }
 
 func (s *Store) readBlob(id string, kind Kind) ([]byte, error) {
 	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.readBlobLocked(id, kind)
+}
+
+func (s *Store) readBlobLocked(id string, kind Kind) ([]byte, error) {
 	if raw, ok := s.memBlobs[id]; ok {
-		cp := bytes.Clone(raw)
-		s.mu.RUnlock()
-		return cp, nil
+		return bytes.Clone(raw), nil
 	}
 	dir := s.dir
-	s.mu.RUnlock()
 	if dir == "" {
 		return nil, ErrNotFound
 	}

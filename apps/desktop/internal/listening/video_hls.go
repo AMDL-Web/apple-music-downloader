@@ -20,7 +20,7 @@ import (
 // them and the AMDL backend handles no media requests.
 func StartHLSVideoLoopback(ctx context.Context, resolved ResolvedVideo) (string, func(), error) {
 	p := resolved.HLS
-	reader, err := mvstream.Open(ctx, resolved.HTTPClient, p)
+	reader, err := mvstream.OpenWithStartup(ctx, resolved.HTTPClient, p, resolved.Startup)
 	if err != nil {
 		return "", nil, err
 	}

@@ -538,6 +538,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("open drm store: %w", err)
 	}
+	defer drmStore.Close()
 	downloader.SetDRM(drmStore, wrapperClient)
 	apiServer, err := api.New(api.Deps{
 		Config: cfgStore, Store: store, Hub: hub, Manager: manager,

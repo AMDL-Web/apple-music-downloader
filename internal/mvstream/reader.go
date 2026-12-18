@@ -36,28 +36,51 @@ type entry struct {
 }
 
 func Open(ctx context.Context, hc *http.Client, p *Plan) (*Reader, error) {
+	return OpenWithStartup(ctx, hc, p, nil)
+}
+
+func OpenWithStartup(ctx context.Context, hc *http.Client, p *Plan, cache *Startup) (*Reader, error) {
 	if p == nil {
 		return nil, errors.New("mv: missing HLS plan")
 	}
 	if hc == nil {
 		hc = http.DefaultClient
 	}
-	v, err := openTrack(ctx, hc, p.Video)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var a *TrackReader
+	var audioErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a, audioErr = openTrack(ctx, hc, p.Audio, cache)
+		if audioErr != nil {
+			cancel()
+		}
+	}()
+	v, err := openTrack(ctx, hc, p.Video, cache)
+	if err != nil {
+		cancel()
+	}
+	<-done
+	if audioErr != nil && (err == nil || errors.Is(err, context.Canceled)) {
+		return nil, fmt.Errorf("mv: audio init: %w", audioErr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("mv: video init: %w", err)
-	}
-	a, err := openTrack(ctx, hc, p.Audio)
-	if err != nil {
-		return nil, fmt.Errorf("mv: audio init: %w", err)
 	}
 	return &Reader{Video: v, Audio: a, timeline: mergeTimeline(p.Video, p.Audio)}, nil
 }
 
-func openTrack(ctx context.Context, hc *http.Client, t Track) (*TrackReader, error) {
+func openTrack(ctx context.Context, hc *http.Client, t Track, cache *Startup) (*TrackReader, error) {
 	if err := t.validate(); err != nil {
 		return nil, err
 	}
-	raw, err := t.Init.fetch(ctx, hc)
+	var span ByteRange
+	if t.Init.Range != nil {
+		span = *t.Init.Range
+	}
+	raw, err := cache.Read(ctx, t.Init.URL, span, func() ([]byte, error) { return t.Init.fetch(ctx, hc) })
 	if err != nil {
 		return nil, err
 	}

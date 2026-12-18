@@ -133,6 +133,14 @@ func TestVideoQualityKeepsOneAudioClockUntilTransportChange(t *testing.T) {
 	if original.player.Volume() != .3 || a.player.video.player.Volume() != 0 {
 		t.Fatal("gain applied to wrong source")
 	}
+	a.player.mixed = &mixedQueue{tracks: []listening.Track{track}}
+	active := a.player.video
+	a.switchVideoQuality("1080p")
+	if a.player.video != original || original.ctx.Err() != nil || active.ctx.Err() == nil || a.player.nextVideo != nil || original.player.Volume() != .3 {
+		t.Fatal("returning to the audio clock should not open a third decoder")
+	}
+	a.player.nextVideo = newSource("720p")
+	a.commitVideoSwitch(a.player.mixed, true)
 	a.handleMixedCommand("pause", 0)
 	if original.ctx.Err() == nil || a.player.video.audio != nil || a.player.video.player.Playing() || a.player.video.player.Volume() != .3 {
 		t.Fatal("pause did not consolidate playback onto the selected source")

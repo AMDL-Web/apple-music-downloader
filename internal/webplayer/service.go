@@ -44,6 +44,7 @@ type Service struct {
 	cancel  context.CancelFunc
 	unsub   func()
 	online  onlineSource
+	video   videoCatalog
 	histMu  sync.Mutex
 	history *playHistory
 }
@@ -68,6 +69,7 @@ func (s *Service) Close() {
 		s.unsub()
 	}
 	s.cancel()
+	s.video.clear()
 	s.RevokeActivity()
 	s.online.close()
 }

@@ -12,10 +12,13 @@ import (
 )
 
 type Request struct {
-	VideoID    string `json:"video_id"`
-	Storefront string `json:"storefront,omitempty"`
-	Quality    string `json:"quality,omitempty"`
-	Preview    bool   `json:"preview,omitempty"`
+	Catalog *Catalog `json:"-"`
+	// Embedded menus only: return tiers, never prepare media or track keys.
+	DiscoverOnly bool   `json:"-"`
+	VideoID      string `json:"video_id"`
+	Storefront   string `json:"storefront,omitempty"`
+	Quality      string `json:"quality,omitempty"`
+	Preview      bool   `json:"preview,omitempty"`
 	// Only clients with a split-track reader opt in. Old clients expect
 	// media_url to be a single MP4, not a pair of HLS renditions.
 	Enhanced bool `json:"enhanced,omitempty"`
@@ -41,7 +44,7 @@ type Result struct {
 	PreviewURL string       `json:"preview_url,omitempty"`
 	Available  []string     `json:"available,omitempty"`
 	HLS        *Plan        `json:"hls,omitempty"`
-	// During server-side selection, cap supplemental Classic tiers by the
+	// During server-side selection, cap fallback Classic tiers by the
 	// same policy as HLS. Clients only need the resulting available list.
 	QualityLimit string `json:"-"`
 }

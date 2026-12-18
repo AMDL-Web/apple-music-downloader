@@ -69,7 +69,10 @@ func TestVideoChoicesRefreshDownloadedSource(t *testing.T) {
 	defer st.Close()
 	lib := &Library{b: &binding{ctx: ctx}}
 	lib.b.Store = st
-	lib.b.ResolveVideo = func(context.Context, mvstream.Request) (mvstream.Result, error) {
+	lib.b.ResolveVideo = func(_ context.Context, req mvstream.Request) (mvstream.Result, error) {
+		if !req.DiscoverOnly {
+			t.Fatal("menu requested full playback")
+		}
 		return mvstream.Result{Protocol: "hls", Quality: "2160p", Available: []string{"2160p", "1080p", "720p"}}, nil
 	}
 	track := Track{ID: "42", Storefront: "jp", IsVideo: true}

@@ -6,48 +6,53 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 )
 
-func TestVideoBestChecksClassicAfterEnhancedDowngrade(t *testing.T) {
+func TestHLSDoesNotProbeClassicForGapsOrDowngrades(t *testing.T) {
 	t.Parallel()
-	svc := New(Config{
-		EnhancedVideo: func(context.Context, VideoResolveRequest) (VideoResolveResult, error) {
-			return VideoResolveResult{Protocol: "hls", Quality: "480p", Available: []string{"1080p", "720p", "480p"}}, nil
-		},
-		ClassicDispatch: func(context.Context, string) (*amcore.ClassicDispatch, error) {
-			return amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
-				Assets: []amclassic.ClassicAsset{{Flavor: "1080p", Kind: "music-video", FileExtension: "m4v", URL: "https://example.org/hd.m4v", Sinfs: []amclassic.SinfEntry{{ID: 1}}}},
-				DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
-					return map[string]amclassic.TrackKey{"video": {Key: make([]byte, 16), IV: make([]byte, 16)}}, nil
-				},
-			}), nil
-		},
-	})
-	defer svc.Close()
-	got, err := svc.ResolveVideo(t.Context(), VideoResolveRequest{VideoID: "1468538206", Quality: "best", Enhanced: true})
-	if err != nil || got.Protocol != "classic" || got.Quality != "1080p" {
-		t.Fatalf("best = %s %s, %v", got.Protocol, got.Quality, err)
+	for _, tiers := range [][]string{{"2160p", "480p"}, {"480p"}, {"1080p", "720p", "480p"}} {
+		svc := New(Config{
+			EnhancedVideo: func(context.Context, VideoResolveRequest) (VideoResolveResult, error) {
+				return VideoResolveResult{Protocol: "hls", Quality: "480p", Available: tiers}, nil
+			},
+			ClassicDispatch: func(context.Context, string) (*amcore.ClassicDispatch, error) {
+				t.Error("unnecessary Classic dispatch")
+				return nil, amcore.ErrNoClassicAssets
+			},
+		})
+		defer svc.Close()
+		for _, q := range []string{"best", "480p"} {
+			got, err := svc.ResolveVideo(t.Context(), VideoResolveRequest{VideoID: "1468538206", Quality: q, Enhanced: true})
+			if err != nil || got.Protocol != "hls" || got.Quality != "480p" || !slices.Equal(got.Available, tiers) {
+				t.Fatalf("selection %s: %s %s %v %v", q, got.Protocol, got.Quality, got.Available, err)
+			}
+		}
 	}
 }
 
-func TestVideoTierGapsAndAVCOnlyBest(t *testing.T) {
+func TestClassicExplicitTierNeverUsesNeighbor(t *testing.T) {
 	t.Parallel()
-	// Some Apple masters have UHD HEVC and SD AVC with nothing between.
-	classic := VideoResolveResult{Protocol: "classic", Quality: "1080p", Available: []string{"1080p", "720p", "480p"}}
-	enhanced := VideoResolveResult{Protocol: "hls", Quality: "2160p", Available: []string{"2160p", "480p"}}
-	got := combineVideoTiers(enhanced, classic, "best")
-	if got.Protocol != "hls" || !slices.Equal(got.Available, []string{"2160p", "1080p", "720p", "480p"}) {
-		t.Fatalf("UHD switcher lost Classic tiers: %s %v", got.Protocol, got.Available)
+	svc := New(Config{ClassicDispatch: func(context.Context, string) (*amcore.ClassicDispatch, error) {
+		return amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+			Assets: []amclassic.ClassicAsset{{Flavor: "sdmv", Kind: "music-video", FileExtension: "m4v", URL: "https://example.org/sd.m4v", Sinfs: []amclassic.SinfEntry{{ID: 1}}}},
+			DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+				t.Error("prepared an unrequested asset")
+				return nil, errors.New("unexpected prepare")
+			},
+		}), nil
+	}})
+	defer svc.Close()
+	menu, err := svc.ResolveVideo(t.Context(), VideoResolveRequest{VideoID: "1468538206", DiscoverOnly: true})
+	if err != nil || !slices.Equal(menu.Available, []string{"480p"}) || len(menu.Keys) > 0 || menu.MediaURL != "" {
+		t.Fatalf("bad menu %v %v", menu.Available, err)
 	}
-	enhanced.Quality, enhanced.Available = "480p", []string{"480p"}
-	if got := combineVideoTiers(enhanced, classic, "best"); got.Quality != "1080p" {
-		t.Fatalf("AVC-only auto downgraded to %s", got.Quality)
-	}
-	if got := combineVideoTiers(enhanced, classic, "480p"); got.Protocol != "hls" {
-		t.Fatalf("explicit enhanced tier replaced with %s", got.Protocol)
+	_, err = svc.ResolveVideo(t.Context(), VideoResolveRequest{VideoID: "1468538206", Quality: "1080p"})
+	if Category(err) != "quality" {
+		t.Fatalf("missing tier: %v", err)
 	}
 }
 
@@ -181,5 +186,27 @@ func TestResolveVideoRejectsNonCatalogIDAndClassifiesAmcoreAccountErrors(t *test
 	_, err := svc.ResolveVideo(context.Background(), VideoResolveRequest{VideoID: "1800448689", Quality: "1080p"})
 	if err == nil || StatusCode(err) != http.StatusForbidden || Category(err) != "account" {
 		t.Fatalf("ErrNoAccount classified as err=%v status=%d cat=%q, want 403/account", err, StatusCode(err), Category(err))
+	}
+}
+
+func TestVideoCatalogScope(t *testing.T) {
+	t.Parallel()
+	var c videoCatalog
+	now := time.Now()
+	one := c.get("1", "jp", "A", now)
+	if c.get("1", "jp", "A", now.Add(time.Second)) != one {
+		t.Fatal("warm title lost")
+	}
+	for _, change := range []struct {
+		id, sf, account string
+		when            time.Time
+	}{
+		{"2", "jp", "A", now}, {"2", "us", "A", now}, {"2", "us", "B", now}, {"2", "us", "B", now.Add(3 * time.Minute)},
+	} {
+		next := c.get(change.id, change.sf, change.account, change.when)
+		if next == one {
+			t.Fatalf("reused after %+v", change)
+		}
+		one = next
 	}
 }

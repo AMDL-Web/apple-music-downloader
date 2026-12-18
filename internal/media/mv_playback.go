@@ -14,18 +14,27 @@ import (
 	"amdl/internal/mvstream"
 )
 
-func (d *Downloader) mvMaster(ctx context.Context, id string, cfg config.DownloadConfig, caps drm.Capabilities) (*hls.MasterPlaylist, []hls.VideoVariant, error) {
-	vid, err := d.drmLive.WebPlaybackMusicVideo(ctx, id)
-	if err != nil {
-		return nil, nil, fmt.Errorf("mv webPlayback %s: %w", id, err)
+func (d *Downloader) mvMaster(ctx context.Context, id string, cfg config.DownloadConfig, caps drm.Capabilities, catalog *mvstream.Catalog) (*hls.MasterPlaylist, []hls.VideoVariant, error) {
+	if catalog == nil {
+		catalog = &mvstream.Catalog{}
 	}
-	body, err := fetchHLSText(ctx, d.hlsHTTPClient(), vid.HLSPlaylistURL)
+	master, err := catalog.Master.Load(ctx, id, func() (*hls.MasterPlaylist, error) {
+		vid, err := d.drmLive.WebPlaybackMusicVideo(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("mv webPlayback %s: %w", id, err)
+		}
+		body, err := fetchHLSText(ctx, d.hlsHTTPClient(), vid.HLSPlaylistURL)
+		if err != nil {
+			return nil, fmt.Errorf("mv master playlist: %w", err)
+		}
+		master, err := hls.ParseMasterPlaylist(body, vid.HLSPlaylistURL)
+		if err != nil {
+			return nil, fmt.Errorf("parse mv master playlist: %w", err)
+		}
+		return master, nil
+	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("mv master playlist: %w", err)
-	}
-	master, err := hls.ParseMasterPlaylist(body, vid.HLSPlaylistURL)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parse mv master playlist: %w", err)
+		return nil, nil, err
 	}
 	ordered, err := selectMVVideoVariants(master.Variants, cfg, caps)
 	return master, ordered, err
@@ -40,7 +49,7 @@ type mvPair struct {
 
 // mvRenditions is shared with downloads. A failed variant must not leave a
 // video key or device selection behind for the next candidate.
-func (d *Downloader) mvRenditions(ctx context.Context, id string, master *hls.MasterPlaylist, v hls.VideoVariant, devices []drm.LoadedDevice, audio string) (mvPair, error) {
+func (d *Downloader) mvRenditions(ctx context.Context, id string, master *hls.MasterPlaylist, v hls.VideoVariant, devices []drm.LoadedDevice, audio string, catalog *mvstream.Catalog) (mvPair, error) {
 	fetch := func(uri string) (hls.EncryptedMediaPlaylist, error) {
 		body, err := fetchHLSText(ctx, d.hlsHTTPClient(), uri)
 		if err != nil {
@@ -48,7 +57,26 @@ func (d *Downloader) mvRenditions(ctx context.Context, id string, master *hls.Ma
 		}
 		return hls.ParseEncryptedMediaPlaylist(body, uri)
 	}
+	r, ok := hls.SelectMVAudioRendition(master, v, hls.VideoAudioPolicy(audio))
+	if !ok || r.URI == "" {
+		return mvPair{}, errors.New("mv master playlist has no audio rendition")
+	}
 	var p mvPair
+	p.rendition = r
+	// Only interactive playback overlaps the two small playlist requests.
+	// Do not speculate on segments or dispatch extra license requests.
+	var audioErr error
+	var done chan struct{}
+	if catalog != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		done = make(chan struct{})
+		go func() {
+			defer close(done)
+			p.audio, audioErr = catalog.Audio.Load(ctx, r.URI, func() (hls.EncryptedMediaPlaylist, error) { return fetch(r.URI) })
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	var err error
 	p.video, err = fetch(v.URI)
 	if err != nil {
@@ -63,6 +91,7 @@ func (d *Downloader) mvRenditions(ctx context.Context, id string, master *hls.Ma
 		if ctx.Err() != nil || isAccountFatalError(err) {
 			return mvPair{}, err
 		}
+		d.drmStore.RecheckAfterRefusal(dev.Credential, err)
 	}
 	if err != nil {
 		return mvPair{}, err
@@ -70,14 +99,13 @@ func (d *Downloader) mvRenditions(ctx context.Context, id string, master *hls.Ma
 	if len(p.videoKey) == 0 {
 		return mvPair{}, fmt.Errorf("no compatible DRM credential for %dx%d %s", v.Width, v.Height, v.Codecs)
 	}
-	r, ok := hls.SelectMVAudioRendition(master, v, hls.VideoAudioPolicy(audio))
-	if !ok || r.URI == "" {
-		return mvPair{}, errors.New("mv master playlist has no audio rendition")
+	if done != nil {
+		<-done
+	} else {
+		p.audio, audioErr = fetch(r.URI)
 	}
-	p.rendition = r
-	p.audio, err = fetch(r.URI)
-	if err != nil {
-		return mvPair{}, err
+	if audioErr != nil {
+		return mvPair{}, audioErr
 	}
 	p.audioKey, err = acquireAudioKey(ctx, d.drmLive, id, p.audio, p.device, devices)
 	return p, err
@@ -113,16 +141,19 @@ func mvCodecs(master *hls.MasterPlaylist, v hls.VideoVariant, audioGroup string)
 // ResolveHLSVideo resolves manifests only. Native and Wasm clients open
 // initialization and media segments directly, on demand.
 func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, cfg config.DownloadConfig) (mvstream.Result, error) {
-	devs, caps := d.activeDRMDevices()
+	var caps drm.Capabilities
+	if d != nil && d.drmStore != nil && d.drmLive != nil {
+		caps = d.drmStore.Snapshot().Capabilities
+	}
 	if !caps.HasEnabled {
-		return mvstream.Result{}, ErrNoDRMCredentials
+		return mvstream.Result{QualityLimit: cfg.MusicVideoQuality}, ErrNoDRMCredentials
 	}
 	if req.AACOnly {
 		cfg.MusicVideoAudio = config.MusicVideoAudioAAC
 	}
-	master, ordered, err := d.mvMaster(ctx, req.VideoID, cfg, caps)
+	master, ordered, err := d.mvMaster(ctx, req.VideoID, cfg, caps, req.Catalog)
 	if err != nil {
-		return mvstream.Result{}, err
+		return mvstream.Result{QualityLimit: cfg.MusicVideoQuality}, err
 	}
 	var available []string
 	var candidates []hls.VideoVariant
@@ -141,12 +172,19 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 			seen[v.URI] = true
 		}
 	}
+	if req.DiscoverOnly && len(available) > 0 {
+		return mvstream.Result{Protocol: "hls", Available: available}, nil
+	}
+	if len(candidates) == 0 {
+		return mvstream.Result{Available: available, QualityLimit: cfg.MusicVideoQuality}, hls.ErrNoVariants
+	}
+	devs := d.drmStore.LoadEnabledDevices()
 	var lastErr error = hls.ErrNoVariants
 	for _, v := range candidates {
 		if err := ctx.Err(); err != nil {
 			return mvstream.Result{}, err
 		}
-		p, err := d.mvRenditions(ctx, req.VideoID, master, v, devs, cfg.MusicVideoAudio)
+		p, err := d.mvRenditions(ctx, req.VideoID, master, v, devs, cfg.MusicVideoAudio, req.Catalog)
 		if err != nil {
 			if ctx.Err() != nil || isAccountFatalError(err) {
 				return mvstream.Result{}, err

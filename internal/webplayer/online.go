@@ -62,6 +62,7 @@ func (s *onlineSource) revokeLocked() {
 }
 
 func (s *Service) recheckAccount() {
+	s.video.clear()
 	s.online.Lock()
 	defer s.online.Unlock()
 	if s.online.owner != nil {

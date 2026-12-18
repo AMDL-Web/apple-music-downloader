@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -421,10 +422,12 @@ func TestProcessMusicVideoHLSMultiDRM4KAndKeyFailover(t *testing.T) {
 	videoPSSH := testWidevinePSSHBase64(videoKID)
 	audioPSSH := testWidevinePSSHBase64(audioKID)
 
+	var masters, audios atomic.Int32
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/master.m3u8":
+			masters.Add(1)
 			fmt.Fprintf(w, `#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-atmos",NAME="English",CHANNELS="16/JOC",DEFAULT=YES,URI="%s/audio-atmos.m3u8?accessKey=cdn-token"
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-stereo-256",NAME="English",CHANNELS="2",DEFAULT=NO,URI="%s/audio-aac.m3u8?accessKey=cdn-token"
@@ -446,6 +449,7 @@ video-seg2.m4s
 #EXT-X-ENDLIST
 `, videoPSSH)
 		case "/audio-atmos.m3u8":
+			audios.Add(1)
 			fmt.Fprintf(w, `#EXTM3U
 #EXT-X-VERSION:7
 #EXT-X-TARGETDURATION:6
@@ -617,11 +621,22 @@ audio-seg1.m4s
 
 	// The same policy and credential failover must work without the file
 	// pipeline, including independent audio selection and random access.
-	req := mvstream.Request{VideoID: mv.ID, Quality: "2160p", Enhanced: true}
+	req := mvstream.Request{VideoID: mv.ID, Quality: "best", Enhanced: true, Catalog: &mvstream.Catalog{}, DiscoverOnly: true}
+	beforeCalls = len(live.licenseCalls)
+	masters.Store(0)
+	audios.Store(0)
+	menu, err := d.ResolveHLSVideo(t.Context(), req, cfg.Download)
+	if err != nil || menu.HLS != nil || len(menu.Available) == 0 || len(live.licenseCalls) != beforeCalls || audios.Load() != 0 {
+		t.Fatalf("menu prepared streams: %v %v", menu.Available, err)
+	}
+	req.DiscoverOnly, req.Quality = false, "2160p"
 	res, err := d.ResolveHLSVideo(t.Context(), req, cfg.Download)
 	if err != nil || res.HLS == nil || res.Quality != "2160p" || res.HLS.Audio.Codec != "ec-3" ||
 		!bytes.Equal(res.HLS.Video.Key, videoCK) || !bytes.Equal(res.HLS.Audio.Key, audioCK) {
 		t.Fatalf("resolve enhanced video: quality %q, err %v", res.Quality, err)
+	}
+	if _, err := d.ResolveHLSVideo(t.Context(), req, cfg.Download); err != nil || masters.Load() != 1 || audios.Load() != 1 {
+		t.Fatalf("repeated selection: masters=%d audio=%d err=%v", masters.Load(), audios.Load(), err)
 	}
 	reader, err := mvstream.Open(t.Context(), srv.Client(), res.HLS)
 	if err != nil {
@@ -646,6 +661,7 @@ func TestProcessMusicVideoHLSAllKeysFailFallsBackToClassic(t *testing.T) {
 	audioPlain := bytes.Repeat([]byte("CLASSIC-FALLBACK-A"), 4)
 	classicBytes := makeSyntheticClassicM4VForTest([][]byte{videoPlain}, [][]byte{audioPlain}, videoKey, audioKey)
 
+	var triedSD atomic.Bool
 	videoPSSH := testWidevinePSSHBase64(bytes.Repeat([]byte{0x99}, 16))
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -661,7 +677,7 @@ func TestProcessMusicVideoHLSAllKeysFailFallsBackToClassic(t *testing.T) {
 %s/video-sd.m3u8
 `, srv.URL, srv.URL, srv.URL, srv.URL)
 		case "/video-sd.m3u8":
-			t.Error("tried HLS SD before the working Classic 1080p asset")
+			triedSD.Store(true)
 			http.NotFound(w, r)
 		case "/video-4k.m3u8", "/video-1080p.m3u8":
 			fmt.Fprintf(w, `#EXTM3U
@@ -674,6 +690,9 @@ func TestProcessMusicVideoHLSAllKeysFailFallsBackToClassic(t *testing.T) {
 #EXT-X-ENDLIST
 `, videoPSSH, srv.URL, srv.URL)
 		case "/classic-1080p.m4v":
+			if !triedSD.Load() {
+				t.Error("Classic started before HLS SD was exhausted")
+			}
 			w.Header().Set("Content-Type", "video/mp4")
 			http.ServeContent(w, r, "classic-1080p.m4v", time.Time{}, bytes.NewReader(classicBytes))
 		default:

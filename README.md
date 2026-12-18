@@ -175,7 +175,7 @@ Runtime settings and webhooks live in SQLite (`amdl.db`) with optional partial o
 
 ## Limits
 
-- **Music video quality.** Downloads try the highest available tier within `download.music_video_quality`. At each tier, enabled compatible devices get priority (Enhanced HLS `.mp4`, up to 4K), then built-in Classic FairPlay (`.m4v`, up to 1080p). This applies to standalone videos and videos in albums and playlists.
+- **Music video quality.** Within `download.music_video_quality`, downloads try all compatible Enhanced HLS tiers (`.mp4`, up to 4K) from highest to lowest using enabled devices. Built-in Classic FairPlay (`.m4v`, up to 1080p) is a last resort, even if it offers a higher resolution. This applies to standalone videos and videos in albums and playlists.
 - **Single user, no auth.** Every API endpoint is intentionally unauthenticated. Place access control in a reverse proxy or gateway in front of it.
 - **Radio has no fixed tracklist.** Curated and personalized stations resolve to whatever rolling tracks Apple offers right now; live broadcasts such as Apple Music 1 record a time-bounded `.m4a` clip controlled by `download.radio_duration_seconds` (default 30 s, 1–3600 s).
 - **Undocumented Apple catalog.** `amp-api.music.apple.com` serves Enhanced HLS manifests and motion covers with a scraped web token and may change without notice.

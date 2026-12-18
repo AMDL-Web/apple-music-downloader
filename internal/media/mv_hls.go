@@ -75,14 +75,14 @@ func (d *Downloader) DownloadHLSMusicVideo(
 	}
 
 	hc := d.hlsHTTPClient()
-	master, ordered, err := d.mvMaster(ctx, adamID, cfg, caps)
+	master, ordered, err := d.mvMaster(ctx, adamID, cfg, caps, nil)
 	if err != nil {
 		return nil, err
 	}
 
 	var lastErr error
 	for _, variant := range ordered {
-		pair, err := d.mvRenditions(ctx, adamID, master, variant, devs, cfg.MusicVideoAudio)
+		pair, err := d.mvRenditions(ctx, adamID, master, variant, devs, cfg.MusicVideoAudio, nil)
 		if err != nil {
 			if ctx.Err() != nil || isAccountFatalError(err) {
 				return nil, err
@@ -497,7 +497,7 @@ func (r *trackRun) hlsVideoCandidates(ctx context.Context, set publishStage) (hl
 	}
 	set(domain.ItemResolving, "Selecting HLS music video stream", nil)
 	start := time.Now()
-	master, ordered, err := d.mvMaster(amcore.WithRegion(ctx, r.target.storefront), r.song.ID, d.cfg.Download, caps)
+	master, ordered, err := d.mvMaster(amcore.WithRegion(ctx, r.target.storefront), r.song.ID, d.cfg.Download, caps, nil)
 	r.timings.selectStream += time.Since(start)
 	if err != nil {
 		return hlsVideoSource{}, nil, err
@@ -519,7 +519,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	tier := hlsVideoTierLabel(variant.EffectiveHeight())
 	outCodec := hlsVideoCodecLabel(variant.Codecs)
 
-	pair, err := d.mvRenditions(liveCtx, r.song.ID, source.master, variant, source.devices, d.cfg.Download.MusicVideoAudio)
+	pair, err := d.mvRenditions(liveCtx, r.song.ID, source.master, variant, source.devices, d.cfg.Download.MusicVideoAudio, nil)
 	if err != nil {
 		if ctx.Err() != nil || isAccountFatalError(err) {
 			return true, err
