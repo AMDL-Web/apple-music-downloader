@@ -48,3 +48,32 @@ func TestPageTextSurvivesEarlyNavigation(t *testing.T) {
 		t.Fatal("completed pass restarted on a later visit")
 	}
 }
+
+// No animation is running during the software preview. Switching views
+// and closing a window while the fallback fonts resolve must need no
+// more frames. Exercise the shared font system from the foreground too.
+func TestQueueFacesDuringWindowClose(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, navigate := range []bool{false, true} {
+		a, _ := newTestApp(remoteSettings())
+		a.Screen = ScreenHome
+		tt := ui.NewTester(func() {
+			a.ensureSignals()
+			a.primeQueueOnShow(ui.Current())
+		}, 320, 180)
+		tt.Frame()
+		if navigate {
+			a.Screen = ScreenQueue
+			a.sig.screen.Set(a.Screen)
+			tt.Frame()
+		}
+		if tt.FrameRequested() {
+			t.Error("font lookup kept an idle window repainting")
+		}
+		tt.Close()
+		if len(ui.Shape("Queue", ui.Font{Size: 13})) == 0 {
+			t.Fatal("foreground shaping failed after closing the window")
+		}
+	}
+}

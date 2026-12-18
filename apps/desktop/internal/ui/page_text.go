@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -30,6 +31,12 @@ func (a *App) primePageText(c *ui.Context) {
 		// Resume on the settled page, without polling during motion.
 		prepared := false
 		ui.Effect(func() {
+			if runtime.GOOS == "linux" && c.PreparingGPU() {
+				if a.Screen == ScreenHome {
+					a.primeQueueOnShow(c)
+				}
+				return
+			}
 			if !prepared && !c.WindowHidden().Get() && !a.scrolling() && a.sig.screen.Get() != ScreenSetup {
 				a.preparePageLabels(c, func() { prepared = true })
 			}
@@ -37,6 +44,66 @@ func (a *App) primePageText(c *ui.Context) {
 		return
 	}
 	a.preparePageLabels(c, nil)
+}
+
+// Under Linux, a click can beat the second frame, while the window
+// still paints in software. Resolve the queue's first Pango fallback
+// faces once Home is visible. Leave glyph uploads for the GPU frames.
+func (a *App) primeQueueOnShow(c *ui.Context) {
+	var started bool
+	var stop atomic.Bool
+	ui.OnCleanup(func() { stop.Store(true) })
+	ui.Effect(func() {
+		interrupted := a.sig.screen.Get() != ScreenHome || c.WindowHidden().Get() || a.scrolling()
+		if started && interrupted {
+			stop.Store(true)
+		}
+	})
+	ui.AfterFrame(func() {
+		if started {
+			return
+		}
+		started = true
+		if a.Screen != ScreenHome || c.WindowHidden().Peek() || a.scrolling() {
+			return
+		}
+		family := c.Theme().Font
+		attrs := [...]s.Attr{
+			s.Of(s.FontSize(12.5), s.FontWeight(650)),
+			stPillText,
+			displayStyle(heroTitle),
+			s.FontSize(heroBy),
+			tagTextStyle(),
+			segmentLabel,
+			s.FontSize(12),
+			s.Of(s.FontSize(12.5), s.FontWeight(500)),
+			displayStyle(22),
+		}
+		var fonts [len(attrs)]ui.Font
+		for i, attr := range attrs {
+			st := s.Resolve(attr)
+			name := st.Font()
+			if name == "" {
+				name = family
+			}
+			fonts[i] = ui.Font{
+				Family: name, Size: st.FontSize(),
+				Weight: int(st.FontWeight()), Features: st.FontFeatures(),
+			}
+		}
+		// Keep the worker independent of the window. Shape serializes one
+		// short sample at a time with foreground text work.
+		text := locales.NavQueue()
+		go func() {
+			for _, font := range fonts {
+				if stop.Load() {
+					return
+				}
+				ui.Shape(text, font)
+				runtime.Gosched()
+			}
+		}()
+	})
 }
 
 func (a *App) preparePageLabels(c *ui.Context, done func()) {
