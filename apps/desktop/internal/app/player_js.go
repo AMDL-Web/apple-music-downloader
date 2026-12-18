@@ -52,6 +52,7 @@ type webSession struct {
 	activeSlot      int
 	activeGen       uint64
 	activeMeta      client.PlayerResolveResponse
+	activeOverride  string
 	loudnessGainDB  float64
 	loudnessPeak    float64
 	hasLoudness     bool
@@ -66,6 +67,8 @@ type webSession struct {
 	crossfadeCancel context.CancelFunc
 	trackSeq        uint64
 	trackCancel     context.CancelFunc
+	switchSeq       uint64
+	switchCancel    context.CancelFunc
 	streamCancel    context.CancelFunc
 	lyricsSeq       uint64
 	lyricsCancel    context.CancelFunc
@@ -116,6 +119,8 @@ func (a *App) initPlayer() {
 	p.Send = a.sendPlayer
 	p.SongCredits = a.webSongCredits
 	p.SongMotion = a.webSongMotion
+	p.TrackStreams = a.webTrackStreams
+	p.SwitchStream = a.switchWebStream
 	a.view.Player = p
 }
 
@@ -175,6 +180,10 @@ func (s *webSession) close() {
 	if s.trackCancel != nil {
 		s.trackCancel()
 		s.trackCancel = nil
+	}
+	if s.switchCancel != nil {
+		s.switchCancel()
+		s.switchCancel = nil
 	}
 	if s.streamCancel != nil {
 		s.streamCancel()
@@ -304,6 +313,13 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 		s.trackCancel()
 		s.trackCancel = nil
 	}
+	if s.switchCancel != nil {
+		s.switchCancel()
+		s.switchCancel = nil
+	}
+	if a.view != nil && a.view.Player != nil {
+		a.view.Player.SwitchingStream.Set("")
+	}
 	if s.streamCancel != nil {
 		s.streamCancel()
 		s.streamCancel = nil
@@ -318,6 +334,7 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 	s.displayIndex = displayIndex
 	s.activeLoaded = false
 	s.activeMeta = client.PlayerResolveResponse{}
+	s.activeOverride = ""
 	s.loudnessGainDB = 0
 	s.loudnessPeak = 0
 	s.hasLoudness = false
@@ -425,6 +442,7 @@ func (a *App) launchPCMStream(s *webSession, ctx context.Context, slot int, gen 
 		songID = cur.ID
 	}
 	prefs := a.settings.AudioPreferences.Normalized()
+	slotOverride := s.activeOverride
 	go func() {
 		err := streamDirectTrack(ctx, engine, slot, gen, res, startSec, directStreamCallbacks{
 			onLoudness: func(gainDB, peak float64) {
@@ -442,6 +460,7 @@ func (a *App) launchPCMStream(s *webSession, ctx context.Context, slot int, gen 
 			onRefreshKeys: func(rctx context.Context) ([]client.PlayerKeyMaterial, error) {
 				freshRes, rerr := c.ResolvePlayer(rctx, client.PlayerResolveRequest{
 					SongID:  songID,
+					Slot:    slotOverride,
 					Level:   prefs.Stream.Level,
 					Policy:  prefs.Stream.Policy,
 					Atmos:   prefs.Stream.Atmos,
@@ -709,7 +728,7 @@ func (a *App) sendPlayer(action string, value float64) {
 		v := clampUnit(value)
 		a.player.volume = v
 		a.player.hasInitialVolume = true
-		saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, v))
+		saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, a.settings.QualityMenu, v))
 		if s := a.player.session; s != nil && a.player.engine != nil {
 			gain := soundCheckLinearGain(s.loudnessGainDB, s.loudnessPeak, s.hasLoudness, a.settings.SoundCheck)
 			a.player.engine.SetGain(s.activeSlot, v, gain)
@@ -886,6 +905,95 @@ func (a *App) webSongMotion(ctx context.Context, storefront, songID string) stri
 		return ""
 	}
 	return master
+}
+
+func (a *App) webTrackStreams(ctx context.Context, songID string) ([]playeripc.TrackStream, error) {
+	c := a.store.Client()
+	if c == nil || !ampapi.IsCatalogID(songID) {
+		return nil, nil
+	}
+	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	opts, err := c.PlayerStreams(tctx, songID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]playeripc.TrackStream, 0, len(opts))
+	for _, o := range opts {
+		out = append(out, playeripc.TrackStream{
+			Slot:       o.Slot,
+			Codec:      o.Codec,
+			BitDepth:   o.BitDepth,
+			SampleRate: o.SampleRate,
+			BitRate:    o.BitRate,
+			Quality:    o.Quality,
+			AudioGroup: o.AudioGroup,
+		})
+	}
+	return out, nil
+}
+
+func (a *App) switchWebStream(target playeripc.StreamSwitch) {
+	s := a.player.session
+	c := a.store.Client()
+	p := a.view.Player
+	if s == nil || c == nil || p == nil || a.player.engine == nil || a.quitting {
+		return
+	}
+	if !playeripc.IsPlayableOnlineSlot(target.Slot) {
+		return
+	}
+	cur, ok := a.currentTrack(s)
+	if !ok {
+		return
+	}
+	if s.switchCancel != nil {
+		s.switchCancel()
+		s.switchCancel = nil
+	}
+	s.switchSeq++
+	seq := s.switchSeq
+	p.SwitchingStream.Set(target.Slot)
+	tctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	s.switchCancel = cancel
+	req := client.PlayerResolveRequest{
+		SongID: cur.ID,
+		Slot:   target.Slot,
+	}
+	go func() {
+		defer cancel()
+		res, err := c.ResolvePlayer(tctx, req)
+		a.postNoSync(func() {
+			if a.player.session != s || s.switchSeq != seq || a.quitting {
+				return
+			}
+			p.SwitchingStream.Set("")
+			nowTrack, ok := a.currentTrack(s)
+			if !ok || nowTrack.ID != cur.ID {
+				return
+			}
+			if err != nil {
+				if !s.activeLoaded {
+					s.loading = false
+					s.playing = false
+					s.failure = webPlayerFailureCategory(err)
+					a.pushWebPlayerStatus(false)
+				}
+				return
+			}
+			var posSec float64
+			if s.activeLoaded {
+				posSec = a.player.engine.Position(s.activeSlot)
+			}
+			autoplay := s.wantPlaying || !s.activeLoaded
+			s.activeOverride = target.Slot
+			s.loudnessGainDB = 0
+			s.loudnessPeak = 0
+			s.hasLoudness = false
+			s.wantPlaying = autoplay
+			a.activateResolved(s, res, posSec, autoplay)
+		})
+	}()
 }
 
 func (a *App) effectiveDurationSec(s *webSession) float64 {

@@ -80,6 +80,27 @@ func PlayerAudioQuality() string {
 func PlayerQualitySettings() string {
 	return pickLang("Audio Quality Settings", "音频质量设置", "音訊品質設定", "音質設定")
 }
+func PlayerMoreCodecs() string {
+	return pickLang("More codecs", "更多编码", "更多編碼", "その他のコーデック")
+}
+func PlayerHiddenInMore() string {
+	return pickLang("In More", "收在更多", "收在更多", "その他")
+}
+func PlayerNotAvailableOnTrack() string {
+	return pickLang("Not available", "此曲暂无", "此曲暫無", "対象外")
+}
+func PlayerAtmosHeadphones() string {
+	return pickLang("Dolby Atmos · Headphones", "Dolby Atmos · 耳机", "Dolby Atmos · 耳機", "Dolby Atmos・ヘッドフォン")
+}
+func PlayerAtmosSpeakers() string {
+	return pickLang("Dolby Atmos · Speakers", "Dolby Atmos · 扬声器", "Dolby Atmos · 揚聲器", "Dolby Atmos・スピーカー")
+}
+func PlayerPinToMenu(name string) string {
+	return pickLang("Show "+name+" in menu", "将"+name+"放到外层", "將"+name+"放到外層", name+"を外側に表示")
+}
+func PlayerMoveToMore(name string) string {
+	return pickLang("Move "+name+" to More", "将"+name+"收进更多", "將"+name+"收進更多", name+"をその他へ移動")
+}
 func PlayerStreamQuality() string {
 	return pickLang("Streaming quality", "在线音质", "串流音質", "ストリーミング音質")
 }

@@ -112,10 +112,11 @@ type browserPlayerPrefsPayload struct {
 	CacheMiB         int              `json:"cache_mib,omitempty"`
 	DeviceID         string           `json:"device_id,omitempty"`
 	LyricDetail      string           `json:"lyric_detail,omitempty"`
+	QualityMenu      string           `json:"quality_menu,omitempty"`
 	Volume           float64          `json:"volume"`
 }
 
-func encodeBrowserPlayerPrefs(prefs playeripc.AudioPreferences, lyricDetail string, volume float64) string {
+func encodeBrowserPlayerPrefs(prefs playeripc.AudioPreferences, lyricDetail, qualityMenu string, volume float64) string {
 	p := prefs.Normalized()
 	b, err := json.Marshal(browserPlayerPrefsPayload{
 		SoundCheck:       p.SoundCheck,
@@ -125,6 +126,7 @@ func encodeBrowserPlayerPrefs(prefs playeripc.AudioPreferences, lyricDetail stri
 		CacheMiB:         p.CacheMiB,
 		DeviceID:         p.DeviceID,
 		LyricDetail:      lyricDetail,
+		QualityMenu:      qualityMenu,
 		Volume:           clampUnit(volume),
 	})
 	if err != nil {
@@ -133,13 +135,13 @@ func encodeBrowserPlayerPrefs(prefs playeripc.AudioPreferences, lyricDetail stri
 	return string(b)
 }
 
-func decodeBrowserPlayerPrefs(raw string) (playeripc.AudioPreferences, string, float64, bool) {
+func decodeBrowserPlayerPrefs(raw string) (playeripc.AudioPreferences, string, string, float64, bool) {
 	if strings.TrimSpace(raw) == "" {
-		return playeripc.AudioPreferences{}, "", 0, false
+		return playeripc.AudioPreferences{}, "", "", 0, false
 	}
 	var p browserPlayerPrefsPayload
 	if err := json.Unmarshal([]byte(raw), &p); err != nil {
-		return playeripc.AudioPreferences{}, "", 0, false
+		return playeripc.AudioPreferences{}, "", "", 0, false
 	}
 	prefs := playeripc.AudioPreferences{
 		SoundCheck:       p.SoundCheck,
@@ -153,7 +155,11 @@ func decodeBrowserPlayerPrefs(raw string) (playeripc.AudioPreferences, string, f
 	if vol <= 0 || vol > 1 || math.IsNaN(vol) {
 		vol = 1.0
 	}
-	return prefs, p.LyricDetail, vol, true
+	qm := strings.TrimSpace(p.QualityMenu)
+	if qm != "" {
+		qm = playeripc.EncodeQualityMenu(playeripc.NormalizeQualityMenu(qm))
+	}
+	return prefs, p.LyricDetail, qm, vol, true
 }
 
 func clampUnit(v float64) float64 {

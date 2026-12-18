@@ -39,13 +39,13 @@ func TestBrowserPlayerPrefsRoundTrip(t *testing.T) {
 		CacheMiB:         1024,
 		DeviceID:         "sink-1",
 	}
-	raw := encodeBrowserPlayerPrefs(prefs, "translation", 0.42)
-	gotPrefs, gotLyric, gotVol, ok := decodeBrowserPlayerPrefs(raw)
+	raw := encodeBrowserPlayerPrefs(prefs, "translation", "hires,atmos-binaural,high", 0.42)
+	gotPrefs, gotLyric, gotMenu, gotVol, ok := decodeBrowserPlayerPrefs(raw)
 	if !ok {
 		t.Fatal("decode failed")
 	}
-	if gotPrefs != prefs || gotLyric != "translation" || math.Abs(gotVol-0.42) > 1e-6 {
-		t.Fatalf("roundtrip mismatch: prefs=%+v lyric=%q vol=%v", gotPrefs, gotLyric, gotVol)
+	if gotPrefs != prefs || gotLyric != "translation" || gotMenu != "hires,atmos-binaural,high" || math.Abs(gotVol-0.42) > 1e-6 {
+		t.Fatalf("roundtrip mismatch: prefs=%+v lyric=%q menu=%q vol=%v", gotPrefs, gotLyric, gotMenu, gotVol)
 	}
 }
 

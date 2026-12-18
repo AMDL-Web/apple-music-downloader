@@ -3,7 +3,9 @@
 package ui
 
 import (
+	"context"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -138,18 +140,18 @@ func TestPlaybackQualityFollowsDecoderWithoutShiftingTimeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if icon := find(locales.PlayerLocal()); icon.Y >= q.Y || find(locales.PlayerHiRes()).Y >= icon.Y || find(locales.PlayerSeek()) != bar {
-		t.Fatalf("download mark not in the popover above the timeline: %v", icon)
+	if row := find(locales.PlayerLocal()); row.Y >= q.Y || find(locales.PlayerMoreCodecs()).Y <= row.Y || find(locales.PlayerSeek()) != bar {
+		t.Fatalf("downloaded stream not in the popover above the timeline: %v", row)
 	}
 	st.ID, st.Index, st.Local, st.Codec = "2", 1, false, "aac"
 	st.Signal = playeripc.Signal{Bitrate: 256000, SampleRate: 44100, Quality: "high", Fallback: "unavailable"}
 	p.Update(st)
 	tt.Frame()
-	find("AAC 256 kbps")
+	q2 := find("AAC 256 kbps")
 	if _, ok := tt.Find(locales.PlayerLocal()); ok || find(locales.PlayerSeek()) != bar || find("0:10").X != left.X {
 		t.Fatal("an online fallback retained the download mark or moved the controls")
 	}
-	if _, ok := tt.Find(locales.PlayerHiRes()); ok {
+	if _, ok := tt.Find(locales.PlayerMoreCodecs()); ok {
 		t.Fatal("old popover survived a song change")
 	}
 	if err := tt.Click("AAC 256 kbps"); err != nil {
@@ -160,9 +162,7 @@ func TestPlaybackQualityFollowsDecoderWithoutShiftingTimeline(t *testing.T) {
 	if _, ok := tt.Find(locales.PlayerLocal()); ok {
 		t.Fatal("stream presented as downloaded")
 	}
-	if err := tt.Click("AAC 256 kbps"); err != nil {
-		t.Fatal(err)
-	}
+	tt.ClickAt(q2.Center())
 	tt.Frame()
 	if _, ok := tt.Find(locales.PlayerHigh()); ok {
 		t.Fatal("second click left the popover open")
@@ -175,18 +175,31 @@ func TestPlaybackQualityFollowsDecoderWithoutShiftingTimeline(t *testing.T) {
 	}
 }
 
-func TestPlaybackQualityOpensSettingsWithoutStopping(t *testing.T) {
+func TestPlaybackQualityPickerSwitchesStreamsAndCustomizesMoreCodecs(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	prefs := mode.DefaultSettings()
 	prefs.Mode = mode.Standalone
-	a, _ := newTestApp(prefs)
+	a, act := newTestApp(prefs)
+	a.Act = applyingActions{fakeActions: act, app: a}
 	p := NewPlayback(true)
 	a.Player = p
 	p.Available.Set(true)
-	p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{})
-	p.Update(listening.Status{ID: "1", Playing: true, Codec: "alac", Position: time.Minute, Signal: playeripc.Signal{BitDepth: 24, SampleRate: 48000}})
-	p.Send = func(command string, _ float64) { t.Fatalf("unexpected player command %s", command) }
+	p.TrackStreams = func(_ context.Context, songID string) ([]playeripc.TrackStream, error) {
+		return []playeripc.TrackStream{
+			{Slot: playeripc.SlotLocal, LocalIndex: 0, Codec: "flac", BitDepth: 24, SampleRate: 96000, Quality: "local"},
+			{Slot: playeripc.SlotHiRes, Codec: "alac", BitDepth: 24, SampleRate: 96000, Quality: "hires"},
+			{Slot: playeripc.SlotLossless, Codec: "alac", BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+			{Slot: playeripc.SlotAtmosBinaural, Codec: "aac", BitRate: 256000, Quality: "atmos-binaural"},
+			{Slot: playeripc.SlotHigh, Codec: "aac", BitRate: 256000, Quality: "high"},
+			{Slot: playeripc.SlotEfficient, Codec: "aac", BitRate: 64000, Quality: "efficient"},
+		}, nil
+	}
+	var switched []playeripc.StreamSwitch
+	p.SwitchStream = func(sw playeripc.StreamSwitch) { switched = append(switched, sw) }
+	p.Begin([]listening.Track{{ID: "1", Title: "Song"}, {ID: "2", Title: "Old Song"}}, listening.Start{})
+	p.Update(listening.Status{ID: "1", Playing: true, Local: true, Codec: "flac", Position: time.Minute, Signal: playeripc.Signal{BitDepth: 24, SampleRate: 96000, Quality: "local"}})
+	p.Send = func(command string, _ float64) { t.Fatalf("unexpected transport command %s", command) }
 	p.expanded.Set(true)
 	tt := stillTester(a.View, 1280, 840)
 	defer tt.Close()
@@ -198,21 +211,76 @@ func TestPlaybackQualityOpensSettingsWithoutStopping(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	const quality = "ALAC 24-bit · 48 kHz"
+	const quality = "FLAC 24-bit · 96 kHz"
 	click(quality)
-	if _, ok := tt.Find(locales.PlayerLossless()); !ok {
-		t.Fatal("24/48 treated as hi-res")
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	// Default outer menu includes Local, Hi-Res, Lossless, Atmos Headphones, High;
+	// Data Saver stays tucked in "More codecs".
+	if _, ok := tt.Find(locales.PlayerHiRes()); !ok {
+		t.Fatal("missing Hi-Res in outer menu")
 	}
+	if _, ok := tt.Find(locales.PlayerAtmosHeadphones()); !ok {
+		t.Fatal("missing Atmos Headphones in outer menu")
+	}
+	if _, ok := tt.Find(locales.PlayerEfficient()); ok {
+		t.Fatal("Data Saver should start tucked inside More codecs")
+	}
+	// Clicking an available stream switches immediately without stopping playback.
+	click(locales.PlayerAtmosHeadphones())
+	if len(switched) != 1 || switched[0].Slot != playeripc.SlotAtmosBinaural {
+		t.Fatalf("switched = %+v, want atmos-binaural", switched)
+	}
+	// Escape dismisses only the quality popover, keeping Now Playing expanded.
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if _, ok := tt.Find(locales.PlayerQualitySettings()); ok || !p.expanded.Peek() {
-		t.Fatal("escape should only dismiss quality details")
+	if _, ok := tt.Find(locales.PlayerMoreCodecs()); ok || !p.expanded.Peek() {
+		t.Fatal("escape should only dismiss quality popover")
 	}
+	// Open "More codecs" and promote Data Saver into the outer menu.
 	click(quality)
-	click(locales.PlayerQualitySettings())
-	tt.Advance(time.Second)
-	if a.Screen != ScreenSettings || a.set.page != "playback" || p.expanded.Peek() || !p.Playing() || p.State.Peek().Position != time.Minute {
-		t.Fatal("expected playback settings with the same active track and position")
+	click(locales.PlayerMoreCodecs())
+	if _, ok := tt.Find(locales.PlayerHiddenInMore()); !ok {
+		t.Fatal("missing In More heading")
+	}
+	click(locales.PlayerPinToMenu(locales.PlayerEfficient()))
+	tt.Advance(400 * time.Millisecond)
+	if !slices.Contains(playeripc.NormalizeQualityMenu(a.Settings.QualityMenu), playeripc.SlotEfficient) {
+		t.Fatalf("QualityMenu did not persist Data Saver: %q", a.Settings.QualityMenu)
+	}
+	// Return to outer menu and verify Data Saver is now shown directly.
+	click(locales.PlayerMoreCodecs())
+	if _, ok := tt.Find(locales.PlayerEfficient()); !ok {
+		t.Fatal("promoted Data Saver missing from outer menu")
+	}
+
+	// Verify keyboard reorder (Alt+Up) persists new order and fallback keeps
+	// the currently playing stream visible even when all pinned slots are absent.
+	click(locales.PlayerMoreCodecs())
+	if err := tt.Focus(locales.PlayerEfficient()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Alt, ui.KeyUp)
+	tt.Frame()
+	if got := playeripc.NormalizeQualityMenu(a.Settings.QualityMenu); got[len(got)-2] != playeripc.SlotEfficient {
+		t.Fatalf("Alt+Up did not move Data Saver up: %v", got)
+	}
+	// Pin only Hi-Res + Atmos, then switch to an AAC-only track: outer menu
+	// must still show the active High Quality stream as fallback.
+	a.saveQualityMenu([]string{playeripc.SlotHiRes, playeripc.SlotAtmosBinaural})
+	p.TrackStreams = func(_ context.Context, _ string) ([]playeripc.TrackStream, error) {
+		return []playeripc.TrackStream{
+			{Slot: playeripc.SlotHigh, Codec: "aac", BitRate: 256000, Quality: "high"},
+			{Slot: playeripc.SlotEfficient, Codec: "aac", BitRate: 64000, Quality: "efficient"},
+		}, nil
+	}
+	p.Update(listening.Status{ID: "2", Index: 1, Playing: true, Codec: "aac", Signal: playeripc.Signal{Bitrate: 256000, Quality: "high"}})
+	tt.Frame()
+	click("AAC 256 kbps")
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find(locales.PlayerHigh()); !ok {
+		t.Fatal("outer menu omitted currently playing stream when song lacks all pinned slots")
 	}
 }
 
@@ -296,27 +364,36 @@ func TestPlaybackQualityFadesContentWithGlass(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(45 * time.Millisecond)
-	r, ok := tt.Find(locales.PlayerQualitySettings())
+	r, ok := tt.Find(locales.PlayerMoreCodecs())
 	if !ok {
-		t.Fatal("missing quality action")
+		t.Fatal("missing quality menu action")
 	}
-	// Measure the blue button against the glass above it. Its contrast
-	// should rise gradually, then stay visible as dismissal starts.
+	// Measure the dark popover card against the lighter ambient backdrop
+	// outside it: opacity should rise smoothly on open and stay visible as
+	// dismissal begins.
 	contrast := func() int {
 		img := tt.Image()
-		x, y := int(r.X+9), int(r.Center().Y)
-		return int(img.RGBAAt(x, y).B) - int(img.RGBAAt(x, y-21).B)
+		inX, inY := int(r.X+12), int(r.Center().Y)
+		outX := max(4, int(r.X)-28)
+		cIn, cOut := img.RGBAAt(inX, inY), img.RGBAAt(outX, inY)
+		diff := func(a, b uint8) int {
+			if a > b {
+				return int(a - b)
+			}
+			return int(b - a)
+		}
+		return diff(cIn.R, cOut.R) + diff(cIn.G, cOut.G) + diff(cIn.B, cOut.B)
 	}
 	opening := contrast()
 	tt.Advance(time.Second)
 	before := contrast()
 	if opening <= 0 || opening >= before {
-		t.Fatalf("button appeared without fading: contrast %d -> %d", opening, before)
+		t.Fatalf("popover appeared without fading: contrast %d -> %d", opening, before)
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if during := contrast(); during < before/2 {
-		t.Fatalf("button disappeared before glass: contrast %d -> %d", before, during)
+		t.Fatalf("popover disappeared immediately on escape: contrast %d -> %d", before, during)
 	}
 }
 
