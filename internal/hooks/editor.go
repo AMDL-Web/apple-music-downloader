@@ -36,9 +36,17 @@ type Store interface {
 // removing or testing one through the API is refused with ErrReadOnly.
 type Editor struct {
 	store       Store
+	hooksPath   string
 	execEntries []Entry
 	d           *Dispatcher
 	mu          sync.Mutex
+}
+
+// SetHooksPath sets the fixed startup hooks.yaml path used by ReloadExec.
+func (ed *Editor) SetHooksPath(path string) {
+	ed.mu.Lock()
+	ed.hooksPath = path
+	ed.mu.Unlock()
 }
 
 // NewEditor returns an Editor backed by store, preserving execEntries as
@@ -279,6 +287,17 @@ func (ed *Editor) Delete(name string) error {
 // Test sends the webhook entry name once with a sample payload of its first
 // event, returning any delivery error. Command entries are refused.
 func (ed *Editor) Test(ctx context.Context, name string) error {
+	return ed.sendOnce(ctx, name, nil)
+}
+
+// Replay sends the webhook entry name once with payload (typically
+// reconstructed from a terminal job's current database records). Command
+// entries are refused with ErrReadOnly, matching Test.
+func (ed *Editor) Replay(ctx context.Context, name string, payload Payload) error {
+	return ed.sendOnce(ctx, name, &payload)
+}
+
+func (ed *Editor) sendOnce(ctx context.Context, name string, custom *Payload) error {
 	ed.mu.Lock()
 	if ed.isExec(name) {
 		ed.mu.Unlock()
@@ -294,9 +313,40 @@ func (ed *Editor) Test(ctx context.Context, name string) error {
 		return ErrNotFound
 	}
 	entry := webhooks[idx]
+	payload := samplePayload(entry)
+	if custom != nil {
+		payload = *custom
+	}
 	ctx, cancel := context.WithTimeout(ctx, entry.Timeout())
 	defer cancel()
-	return ed.d.runnerFor(entry).Run(ctx, entry, samplePayload(entry))
+	return ed.d.runnerFor(entry).Run(ctx, entry, payload)
+}
+
+// ReloadExec reloads read-only exec entries from the startup hooks.yaml path
+// atomically under the editor lock. Missing/invalid files or new name
+// collisions with existing SQLite webhooks are refused while keeping the
+// previous configuration active.
+func (ed *Editor) ReloadExec(ctx context.Context) (Listing, error) {
+	ed.mu.Lock()
+	defer ed.mu.Unlock()
+	execEntries, err := ReloadExecFile(ed.hooksPath)
+	if err != nil {
+		return Listing{}, err
+	}
+	enabled, webhooks, err := ed.loadLocked(ctx)
+	if err != nil {
+		return Listing{}, err
+	}
+	cfg, collisions := MergeConfig(enabled, execEntries, webhooks)
+	if len(collisions) > 0 {
+		return Listing{}, &InvalidError{Err: fmt.Errorf("reload refused: exec hook name(s) collide with existing webhook(s): %s", strings.Join(collisions, ", "))}
+	}
+	if err := cfg.validate(); err != nil {
+		return Listing{}, &InvalidError{Err: err}
+	}
+	ed.execEntries = execEntries
+	ed.d.SetConfig(cfg)
+	return listingOf(cfg), nil
 }
 
 // upgradeLegacyNotifyTemplate ensures an existing notification preset entry

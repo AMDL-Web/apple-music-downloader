@@ -1405,6 +1405,36 @@ paths:
           $ref: '#/components/responses/InvalidHooksFile'
         '503':
           $ref: '#/components/responses/HooksNotEditable'
+  /api/v1/hooks/reload:
+    post:
+      tags: [System]
+      summary: Reload exec hooks from hooks.yaml
+      description: >-
+        Re-reads the server's configured read-only hooks.yaml path and atomically
+        replaces the active command (exec) hook entries without restarting. Webhook
+        entries and the global switch remain managed in amdl.db. If hooks.yaml is
+        missing, malformed, invalid, or collides with an existing webhook name,
+        the request fails with 422 and the previously loaded exec entries stay
+        active unchanged.
+      operationId: reloadHooks
+      responses:
+        '200':
+          description: Exec hooks reloaded; returns the updated hook listing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HooksResponse'
+        '422':
+          description: >-
+            invalid_hook or invalid_hooks_file: hooks.yaml is missing, unreadable,
+            invalid, or collides with a stored webhook name; previous exec hooks
+            remain active.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/HooksNotEditable'
   /api/v1/hooks/{name}/test:
     post:
       tags: [System]
@@ -1432,6 +1462,53 @@ paths:
           $ref: '#/components/responses/HookNotFound'
         '409':
           $ref: '#/components/responses/HookReadOnly'
+        '422':
+          $ref: '#/components/responses/InvalidHooksFile'
+        '503':
+          $ref: '#/components/responses/HooksNotEditable'
+  /api/v1/hooks/{name}/replay:
+    post:
+      tags: [System]
+      summary: Replay a webhook hook for a terminal download job
+      description: >-
+        Sends the saved webhook entry named name once using the reconstructed
+        terminal payload of job_id. It runs whether or not the hook or global
+        switch is enabled, without retries, bounded by the entry's timeout, and
+        records no event. The response is 200 either way; succeeded reports
+        whether the endpoint accepted the request. Command (exec) hooks are never
+        executed over HTTP and always return 409 hook_read_only.
+      operationId: replayHook
+      parameters:
+        - $ref: '#/components/parameters/HookName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HookReplayRequest'
+      responses:
+        '200':
+          description: The replay ran.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HookTestResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: hook_not_found or job_not_found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            hook_read_only (the hook is a command hook in hooks.yaml) or
+            job_active (the target job has not reached a terminal state).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           $ref: '#/components/responses/InvalidHooksFile'
         '503':
@@ -4234,6 +4311,37 @@ paths:
           $ref: '#/components/responses/JobNotFound'
         '500':
           $ref: '#/components/responses/StoreError'
+  /api/v1/downloads/{job_id}/hook-payload:
+    get:
+      tags: [Downloads]
+      summary: Reconstruct the terminal hook payload for a download job
+      description: >-
+        Reconstructs the terminal hook JSON payload for a completed, failed, or
+        cancelled download job from the persisted job, item, and catalog records.
+        This is a reconstructed payload rather than a frozen historical snapshot:
+        record rollups reflect current store state and timestamp is the current
+        UTC time. Useful for debugging webhook templates or testing local exec
+        scripts via stdin without triggering side effects.
+      operationId: getJobHookPayload
+      parameters:
+        - $ref: '#/components/parameters/JobID'
+      responses:
+        '200':
+          description: Reconstructed terminal hook payload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HookPayload'
+        '404':
+          $ref: '#/components/responses/JobNotFound'
+        '409':
+          description: job_active; the job has not reached a terminal state yet.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/StoreError'
 components:
   parameters:
     HookName:
@@ -5536,6 +5644,159 @@ components:
         error:
           type: string
           description: Present when succeeded is false; what a dispatched run would record in its hook_failed event.
+    HookReplayRequest:
+      type: object
+      additionalProperties: false
+      required: [job_id]
+      properties:
+        job_id:
+          type: string
+          description: ID of a completed, failed, or cancelled download job whose reconstructed payload will be sent.
+    HookPayload:
+      type: object
+      additionalProperties: false
+      required: [event, timestamp, job]
+      properties:
+        event:
+          type: string
+          description: Terminal hook event name (job_finished, job_failed, or job_cancelled).
+        timestamp:
+          type: string
+          format: date-time
+          description: UTC RFC3339 timestamp when this payload was reconstructed.
+        job:
+          $ref: '#/components/schemas/HookJobPayload'
+        resource:
+          $ref: '#/components/schemas/HookResourcePayload'
+        output_dirs:
+          type: array
+          items:
+            type: string
+          description: Sorted unique absolute parent directories of completed items with output paths.
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/HookItemPayload'
+    HookJobPayload:
+      type: object
+      additionalProperties: false
+      required: [id, input, type, status, total_items, completed_items, skipped_items, failed_items, cancelled_items, will_retry]
+      properties:
+        id:
+          type: string
+        input:
+          type: string
+        type:
+          type: string
+        storefront:
+          type: string
+        title:
+          type: string
+        artist_name:
+          type: string
+        status:
+          type: string
+        total_items:
+          type: integer
+        completed_items:
+          type: integer
+        skipped_items:
+          type: integer
+        failed_items:
+          type: integer
+        cancelled_items:
+          type: integer
+        error:
+          type: string
+        trigger:
+          type: string
+        will_retry:
+          type: boolean
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+    HookResourcePayload:
+      type: object
+      additionalProperties: false
+      required: [kind, id, state, tracks_done, tracks_wanted]
+      properties:
+        kind:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        artist_name:
+          type: string
+        artist_id:
+          type: string
+        release_date:
+          type: string
+        genre:
+          type: string
+        upc:
+          type: string
+        content_rating:
+          type: string
+        artwork_url:
+          type: string
+        state:
+          type: string
+        tracks_done:
+          type: integer
+        tracks_wanted:
+          type: integer
+    HookItemPayload:
+      type: object
+      additionalProperties: false
+      required: [id, status]
+      properties:
+        id:
+          type: string
+        adam_id:
+          type: string
+        isrc:
+          type: string
+        disc_number:
+          type: integer
+        track_number:
+          type: integer
+        duration_ms:
+          type: integer
+        title:
+          type: string
+        artist:
+          type: string
+        album:
+          type: string
+        status:
+          type: string
+        codec:
+          type: string
+        bit_depth:
+          type: integer
+        sample_rate:
+          type: integer
+        bitrate:
+          type: integer
+        file_size:
+          type: integer
+          format: int64
+        lyrics_status:
+          type: string
+        slot:
+          type: string
+        output_path:
+          type: string
+        alac_damage:
+          $ref: '#/components/schemas/ALACDamage'
+        codec_fallback:
+          $ref: '#/components/schemas/CodecFallback'
+        error:
+          type: string
     RulesResponse:
       type: object
       additionalProperties: false

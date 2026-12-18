@@ -552,6 +552,29 @@ func (m *Manager) finalizeLogged(job domain.Job, eventType domain.EventType, mes
 	}
 }
 
+// BuildHookPayload reconstructs the terminal hook payload for a finished,
+// failed, or cancelled job from persisted job, item, and catalog records. It
+// does not return an exact historical snapshot: record rollups and track
+// metadata reflect current store state, and timestamp is the current UTC time.
+func (m *Manager) BuildHookPayload(ctx context.Context, jobID string) (hooks.Payload, error) {
+	job, err := m.store.GetJob(ctx, jobID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return hooks.Payload{}, db.ErrJobNotFound
+		}
+		return hooks.Payload{}, err
+	}
+	event := hookEventForStatus(job.Status)
+	if event == "" {
+		return hooks.Payload{}, db.ErrJobNotTerminal
+	}
+	items, err := m.store.ListItems(ctx, jobID)
+	if err != nil {
+		return hooks.Payload{}, fmt.Errorf("list items for job %s: %w", jobID, err)
+	}
+	return hooks.BuildPayload(event, job, items, m.hookRun(ctx, job, items)), nil
+}
+
 // hookEventForStatus maps a job's final status to the hook event name hook
 // entries subscribe to in hooks.yaml. Returns "" for non-terminal statuses.
 func hookEventForStatus(status domain.JobStatus) string {

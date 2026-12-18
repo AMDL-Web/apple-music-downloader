@@ -344,16 +344,7 @@ func (d *Dispatcher) DispatchRun(event string, job domain.Job, items []domain.Jo
 		return
 	}
 
-	itemList, outputDirs := itemPayloads(items, run.TrackMeta)
-	payload := Payload{
-		Event:      event,
-		Timestamp:  time.Now().UTC().Format(time.RFC3339),
-		Job:        jobPayload(job),
-		Resource:   run.Resource,
-		OutputDirs: outputDirs,
-		Items:      itemList,
-	}
-	payload.Job.WillRetry = willRetry
+	payload := BuildPayload(event, job, items, run)
 
 	var accepted []Entry
 	var debounced []Entry

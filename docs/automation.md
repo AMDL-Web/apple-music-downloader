@@ -13,9 +13,10 @@ the hooks API ([api.md](api.md#config-and-hooks)) and the Hooks settings of the 
 changes take effect on the next job event with no YAML file required.
 
 **Command (`exec`) entries stay file-only in `hooks.yaml`** (`--hooks` / `AMDL_HOOKS_CONFIG`, default
-`configs/hooks.yaml`), read once at startup — a hand edit to an `exec` hook needs a restart, and the API
-never creates, modifies, deletes, or tests `exec` entries (though the master `enabled` switch in SQLite
-controls whether both webhooks and `exec` hooks fire). A missing `hooks.yaml` is not an error. If a legacy
+`configs/hooks.yaml`), read at startup and reloadable on demand via `POST /api/v1/hooks/reload` (`amdl hooks reload`)
+without restarting — the API never creates, modifies, deletes, tests, or replays `exec` entries (though the master `enabled` switch in SQLite
+controls whether both webhooks and `exec` hooks fire). A missing `hooks.yaml` is not an error at startup; an explicit reload
+returns `422` if the file is missing, invalid, or collides with a webhook name, leaving the previously loaded `exec` entries active. If a legacy
 `hooks.yaml` also holds webhook entries or an `enabled` flag after migration, AMDL logs a startup warning
 and ignores them (SQLite is authoritative); if an `exec` entry in `hooks.yaml` shares a name with a webhook
 in SQLite, the `exec` entry wins and the duplicate webhook is skipped with an error log.
@@ -190,6 +191,22 @@ Every enabled entry whose `events` and `job_types` match runs for every job; a s
 cannot choose among them. On shutdown, hooks get a short drain: retries stop at once,
 and an attempt still running when the drain ends is cancelled and recorded as
 `hook_failed`.
+
+### Debugging, payload export, and replay
+
+To develop webhook templates or test local `exec` scripts without re-downloading an album:
+
+- **Export a terminal job's reconstructed payload**: `amdl hooks payload <job_id>` (`GET /api/v1/downloads/{job_id}/hook-payload`)
+  reconstructs the terminal JSON payload (`job_finished`, `job_failed`, or `job_cancelled`) from persisted job, item, and
+  catalog records. Because it is reconstructed on demand rather than stored as a frozen historical snapshot, `resource` rollups
+  reflect current database state and `timestamp` is the current UTC time. You can pipe it directly into a local `exec` script
+  (`amdl hooks payload job_01abc | python3 scripts/hooks/replaygain-rsgain.py`).
+- **Replay a webhook hook**: `amdl hooks replay <name> --job-id <job_id>` (`POST /api/v1/hooks/{name}/replay`) sends a saved
+  webhook once with that reconstructed payload (even if disabled, with no retries and no recorded audit events). Command (`exec`)
+  hooks are never triggered over HTTP and return `409 hook_read_only`.
+- **Reload `hooks.yaml` without restarting**: after editing `exec` hooks on disk, run `amdl hooks reload` (`POST /api/v1/hooks/reload`)
+  to re-read the server's configured `--hooks` path atomically. Any missing file, syntax error, validation failure, or name
+  collision with a SQLite webhook returns `422` and keeps the previous `exec` entries active.
 
 ## Library sync
 
