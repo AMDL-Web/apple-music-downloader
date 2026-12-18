@@ -390,21 +390,17 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 			// goes, so the tile has it when the cover lands (flyCover).
 			open.Children(func() {
 				coverBorder := lightCoverBorder()
-				cover := widgets.ShowCover(func() widgets.Cover {
-					_ = a.sig.revSearch.Get()
-					sz := size()
-					return widgets.Cover{
-						ArtTemplate: h.ArtworkURL,
-						ArtPx:       a.tileArtPixels(c, sz),
-						HoldArt:     a.holdArt,
-						ArtKey:      artKey,
-						Placeholder: hitPalette(h).Bg,
-						Size:        sz,
-						Radius:      radius,
-						Color:       1,
-						Border:      coverBorder,
-					}
-				})
+				cover := widgets.Cover{
+					HoldArt:     a.holdArt,
+					ArtKey:      artKey,
+					Placeholder: hitPalette(h).Bg,
+					Size:        ui.Untrack(size),
+					Radius:      radius,
+					Color:       1,
+					Border:      coverBorder,
+				}.ShowArtwork(func() (string, int) { return h.ArtworkURL, artPixels() }).Style(
+					mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill),
+				)
 				if round {
 					a.artistFlySource(cover, from, ui.Untrack(artPixels))
 				} else {
