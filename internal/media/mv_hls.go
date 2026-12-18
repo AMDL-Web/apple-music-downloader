@@ -100,12 +100,12 @@ func (d *Downloader) DownloadHLSMusicVideo(
 	}
 
 	ordered, err := hls.OrderMVVideoVariants(master.Variants, hls.MVSelectOptions{
-		Quality:             cfg.MusicVideoQuality,
-		Codec:               hls.VideoCodecPolicy(cfg.MusicVideoCodec),
-		DynamicRange:        hls.VideoDynamicRange(cfg.MusicVideoDynamicRange),
-		Allow4K:             caps.Can4K,
+		Quality:              cfg.MusicVideoQuality,
+		Codec:                hls.VideoCodecPolicy(cfg.MusicVideoCodec),
+		DynamicRange:         hls.VideoDynamicRange(cfg.MusicVideoDynamicRange),
+		Allow4K:              caps.Can4K,
 		AllowPlayReadySL3000: caps.CanPlayReady4K,
-		AllowWidevineL1:     caps.CanWidevine4K,
+		AllowWidevineL1:      caps.CanWidevine4K,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("media: select mv variant: %w", err)
