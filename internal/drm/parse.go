@@ -169,12 +169,14 @@ func fingerprintPlayReady(dev *playready.Device) string {
 	h := sha256.New()
 	h.Write([]byte("playready:"))
 	if k := dev.EncryptionPublicKey(); k != nil {
-		h.Write(k.X.Bytes())
-		h.Write(k.Y.Bytes())
+		if der, err := x509.MarshalPKIXPublicKey(k); err == nil {
+			h.Write(der)
+		}
 	}
 	if k := dev.SigningPublicKey(); k != nil {
-		h.Write(k.X.Bytes())
-		h.Write(k.Y.Bytes())
+		if der, err := x509.MarshalPKIXPublicKey(k); err == nil {
+			h.Write(der)
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }

@@ -30,7 +30,7 @@ func testWVDBlob(t *testing.T, secLevel uint8, systemID uint32) []byte {
 		var b [10]byte
 		return b[:binary.PutUvarint(b[:], v)]
 	}
-	fVar := func(num, v uint64) []byte { return append(varint((num<<3)|0), varint(v)...) }
+	fVar := func(num, v uint64) []byte { return append(varint(num<<3), varint(v)...) }
 	fBytes := func(num uint64, b []byte) []byte {
 		out := append(varint((num<<3)|2), varint(uint64(len(b)))...)
 		return append(out, b...)

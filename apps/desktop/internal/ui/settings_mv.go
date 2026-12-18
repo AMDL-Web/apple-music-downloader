@@ -208,7 +208,10 @@ func (a *App) musicVideoSettings() {
 			return
 		}
 		a.mvQualityGroup()
-		a.set.opening.afterGroup("music_video", a.drmKeyPoolGroup)
+		a.set.opening.afterGroup("music_video", func() {
+			a.drmKeyPoolGroup()
+			a.mvFilePathGroup()
+		})
 	})
 }
 
@@ -219,9 +222,10 @@ func (a *App) mvQualityGroup() {
 	cField := byKey["download.music_video_codec"]
 	rField := byKey["download.music_video_dynamic_range"]
 	aField := byKey["download.music_video_audio"]
+	qualityFields := []*configField{qField, cField, rField, aField}
 
 	ui.Column().Key("group-VideoQuality").Style(s.Gap(8)).Children(func() {
-		a.groupHeading(fieldGroupLabel("VideoQuality"), all)
+		a.groupHeading(fieldGroupLabel("VideoQuality"), qualityFields)
 		settingsGroupCard("fields-VideoQuality").Children(func() {
 			settingsRows(func() {
 				a.mvFieldRow(qField, false, a.mvQualityHelp)
@@ -239,6 +243,20 @@ func (a *App) mvQualityGroup() {
 			})
 			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(adaptiveInk.Line))
 			a.mvFieldRow(aField, false, a.mvAudioHelp)
+		})
+	})
+}
+
+func (a *App) mvFilePathGroup() {
+	byKey := fieldsByKey(fieldsOf("music_video"))
+	pField := byKey["download.music_video_path_format"]
+	if pField == nil {
+		return
+	}
+	ui.Column().Key("group-MVFileNames").Style(s.Gap(8)).Children(func() {
+		a.groupHeading(fieldGroupLabel("File names"), []*configField{pField})
+		settingsGroupCard("fields-MVFileNames").Children(func() {
+			a.fieldRow(pField)
 		})
 	})
 }

@@ -301,17 +301,20 @@ func TestAlbumFetchesAllTrackPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := trackIDs(album.Tracks), []string{"song-1", "song-2", "song-3"}; !reflect.DeepEqual(got, want) {
+	if got, want := trackIDs(album.Tracks), []string{"song-1", "video-1", "song-2", "video-2", "song-3"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("track IDs = %#v, want %#v", got, want)
 	}
-	if got, want := album.Tracks[2].DiscCount, 2; got != want {
+	if !album.Tracks[1].IsMusicVideo() || !album.Tracks[3].IsMusicVideo() {
+		t.Fatalf("expected video-1 and video-2 to be music videos: %+v", album.Tracks)
+	}
+	if got, want := album.Tracks[4].DiscCount, 2; got != want {
 		t.Fatalf("last track DiscCount = %d, want %d", got, want)
 	}
 	if len(paths) != 2 || paths[1] != "/v1/catalog/cn/albums/album-1/tracks?extend=extendedAssetUrls&include=artists&offset=1" {
 		t.Fatalf("request paths = %#v", paths)
 	}
 	for _, tr := range album.Tracks {
-		if !tr.ExtendedAssetURLsResolved {
+		if !tr.IsMusicVideo() && !tr.ExtendedAssetURLsResolved {
 			t.Fatalf("paged track %s missing ExtendedAssetURLsResolved", tr.ID)
 		}
 	}
@@ -370,13 +373,13 @@ func TestAlbumTrackCounts(t *testing.T) {
 		{
 			// Apple's album trackCount is the whole release — a real 29+19
 			// two-disc album reports 48 — which would tag every track of both
-			// discs as N of 48. The music video is not downloadable and never
-			// becomes a track, so it is excluded from disc 1's total as well.
+			// discs as N of 48. Embedded music videos are included on their
+			// disc and counted toward that disc's total.
 			name: "multi-disc counts tracks per disc",
-			body: albumWithTracks(3,
+			body: albumWithTracks(4,
 				[4]any{"song-1", "songs", 1, 1}, [4]any{"song-2", "songs", 2, 1},
 				[4]any{"video-1", "music-videos", 3, 1}, [4]any{"song-3", "songs", 1, 2}),
-			wantTrackCount: []int{2, 2, 1},
+			wantTrackCount: []int{3, 3, 3, 1},
 			wantDiscCount:  2,
 		},
 		{

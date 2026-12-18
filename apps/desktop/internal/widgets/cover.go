@@ -29,8 +29,11 @@ type Cover struct {
 	// background color, or a neutral one.
 	Placeholder s.Color
 	Size        float32
-	Radius      float32
-	Color       float32
+	// Wide uses Size as the width of a 16:9 video poster. Queue rows
+	// intentionally leave it off to center-crop into their square slot.
+	Wide   bool
+	Radius float32
+	Color  float32
 	// Dim darkens a grayscale cover, as a queued or failed job's.
 	Dim float32
 	// Jump shows Color at once rather than easing to it, for a caller that
@@ -58,6 +61,13 @@ type Cover struct {
 	// which its picture shows where Place puts it, as a flight does the
 	// album page's cover (face).
 	Place func(slot ui.Element) Placement
+}
+
+func (cv Cover) height(width float32) float32 {
+	if cv.Wide {
+		return width * 9 / 16
+	}
+	return width
 }
 
 // Placement is where a placed cover's picture shows (Cover's Place): X and
@@ -244,7 +254,7 @@ func showStaticCover(cv Cover, resolvedImage func() ui.ImageSource) ui.Element {
 
 	attrs := []s.Attr{
 		s.Width(s.Px(cv.Size)),
-		s.Height(s.Px(cv.Size)),
+		s.Height(s.Px(cv.height(cv.Size))),
 		s.Radius(cv.Radius),
 		s.Background(bg),
 		s.Shadow(shadows[0], shadows[1:]...),
@@ -357,7 +367,7 @@ func ShowCover(read func() Cover) ui.Element {
 	}
 	slot := ui.Box().Style(
 		s.Width(func() s.Length { return s.Px(read().Size) }),
-		s.Height(func() s.Length { return s.Px(read().Size) }),
+		s.Height(func() s.Length { cv := read(); return s.Px(cv.height(cv.Size)) }),
 	)
 	slot.Children(func() {
 		place := func() Placement {
@@ -613,7 +623,7 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 
 	box := ui.Box().Style(
 		s.Width(func() s.Length { sz, _ := dims(); return s.Px(sz) }),
-		s.Height(func() s.Length { sz, _ := dims(); return s.Px(sz) }),
+		s.Height(func() s.Length { sz, _ := dims(); return s.Px(read().height(sz)) }),
 		s.Radius(func() float32 { _, r := dims(); return r }),
 		s.Background(func() s.Color {
 			if c := read().Placeholder; c.A > 0 {

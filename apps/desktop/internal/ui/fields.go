@@ -122,6 +122,8 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupLoudness()
 	case "VideoQuality":
 		return locales.FieldGroupMusicVideoQuality()
+	case "Music videos":
+		return locales.FieldGroupMusicVideos()
 	case "Appearance":
 		return locales.FieldGroupAppearance()
 	case "Artwork":
@@ -270,7 +272,6 @@ var configFields = []configField{
 			{value: "track", labelFn: locales.FieldOptReplayGainTrack},
 			{value: "album", labelFn: locales.FieldOptReplayGainAlbum},
 		}},
-
 	{key: "download.music_video_quality", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVQualityLabel,
 		options: []option{
 			{value: "2160p", labelFn: locales.FieldOptMV2160p},
@@ -296,6 +297,7 @@ var configFields = []configField{
 			{value: "atmos", labelFn: locales.FieldOptMVAudioAtmos},
 			{value: "ac3", labelFn: locales.FieldOptMVAudioAC3},
 		}},
+	{key: "download.music_video_path_format", section: "music_video", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldMusicVideoPathLabel},
 
 	{key: "download.downloads_dir", section: "files", kind: fieldPath, confirm: true, labelFn: locales.FieldDownloadsDirLabel},
 	{key: "download.temp_dir", section: "files", kind: fieldPath, labelFn: locales.FieldTempDirLabel},

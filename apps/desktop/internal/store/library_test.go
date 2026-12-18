@@ -154,7 +154,7 @@ func (f *appleKeep) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/v1/apple-library/albums":
 		reply(client.AppleLibraryPage{Kind: "albums", Total: 1, Items: []domain.AppleLibraryItem{
 			{Kind: "albums", ID: "l.1", CatalogID: keepAlbum, URL: "https://music.apple.com/jp/album/x/" + keepAlbum, Name: "nameless story"}}})
-	case r.URL.Path == "/api/v1/library/albums" || r.URL.Path == "/api/v1/library/playlists":
+	case r.URL.Path == "/api/v1/library/albums" || r.URL.Path == "/api/v1/library/playlists" || r.URL.Path == "/api/v1/library/music-videos":
 		if f.hold != nil && r.URL.Path == "/api/v1/library/albums" {
 			select {
 			case <-f.hold:

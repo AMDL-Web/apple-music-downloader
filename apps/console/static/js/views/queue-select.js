@@ -8,7 +8,7 @@
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { cancelDownload, retryDownload, deleteDownload, resetRecord, pauseRecord, deleteRecord } from '../api.js';
 import { jobTitle } from '../lib/format.js';
-import { recordTitle } from '../lib/records.js';
+import { recordTitle, retryScope } from '../lib/records.js';
 import { runLimited } from '../lib/bulk.js';
 import { selectionState } from '../lib/selection.js';
 import { rowsProgressText, rowsSummary } from '../lib/queue-rows.js';
@@ -18,8 +18,6 @@ import { ConfirmDialog } from '../ui/dialogs.js';
 
 export const BULK_LIMIT = 4;
 
-const RETRY_STATES = ['failed', 'given_up', 'missing'];
-
 /** One row's request for `action`. */
 function call(action, row) {
   if (row.kind === 'station') {
@@ -27,7 +25,7 @@ function call(action, row) {
     return { retry: retryDownload, pause: cancelDownload, remove: deleteDownload }[action](id);
   }
   const { kind, record: r, live } = row;
-  if (action === 'retry') return resetRecord(kind, r.id, { what: 'audio', states: RETRY_STATES });
+  if (action === 'retry') return resetRecord(kind, r.id, retryScope(kind, r));
   if (action === 'again') return resetRecord(kind, r.id, { what: 'audio' });
   if (action === 'pause') return live ? cancelDownload(live.id) : pauseRecord(kind, r.id);
   return deleteRecord(kind, r.id);

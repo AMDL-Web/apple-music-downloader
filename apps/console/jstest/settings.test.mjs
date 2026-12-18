@@ -312,6 +312,7 @@ test('templateExample builds the sample track path the way the backend does', ()
   );
   assert.equal(ex('download.playlist_path_format'), 'playlists/Summer Mix/01. Nikes.m4a');
   assert.equal(ex('download.station_path_format'), 'stations/Frank Ocean Radio/01. Nikes.m4a');
+  assert.equal(ex('download.music_video_path_format'), 'music-videos/Frank Ocean/Nikes.m4v');
   // Unknown variables stay; reserved characters become "_" per segment; an
   // empty segment is "_"; Codec is upper case; invalid specs stay literal.
   assert.equal(templateExample('a/{Foo}/{Quality}/{AlbumName} [{Codec}]/{TrackNumber:03d} {SongName}'), 'a/{Foo}/16-bit_44 kHz/Blonde [ALAC]/{TrackNumber_03d} Nikes.m4a');
@@ -351,7 +352,7 @@ test('every field states its default, and every default matches config.example.y
     assert.deepEqual(f.defaultValue, exampleDefault(f.key), `${f.key} drifted from config.example.yaml`);
   }
   const templates = FIELDS.filter((f) => (f.type === 'template' || f.type === 'path') && f.key.startsWith('download.'));
-  assert.equal(templates.length, 5);
+  assert.equal(templates.length, 6);
   for (const f of templates) {
     assert.ok(f.defaultValue, `${f.key} has no defaultValue`);
     assert.equal(f.defaultValue, exampleValue(f.key.split('.')[1]), `${f.key} drifted from config.example.yaml`);

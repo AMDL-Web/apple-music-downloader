@@ -162,7 +162,7 @@ export function templateUnknownVars(template) {
 }
 
 /** Which template a path_format key is: library, playlist or station. */
-export const templateKind = (key) => (/download\.([a-z]+)_path_format/.exec(key) || [])[1] || 'library';
+export const templateKind = (key) => (/download\.([a-z_]+)_path_format/.exec(key) || [])[1] || 'library';
 
 // One sample track for the example under each template: track 1 of Blonde
 // (ids and UPC are placeholders).
@@ -205,9 +205,21 @@ const safeName = (v) => v.replace(/[/\\<>:"|?*]/g, '_').replace(/^[.\s]+|[.\s]+$
  * Nikes.m4a". Unknown variables stay as written, as on the server.
  */
 export function templateExample(template, kind = 'library', losslessFormat = 'alac') {
-  const isFLAC = losslessFormat === 'flac';
-  const ext = isFLAC ? '.flac' : '.m4a';
-  const values = { ...SAMPLE, Codec: isFLAC ? 'FLAC' : 'ALAC', SongNumber: '1', PlaylistName: '', PlaylistId: '', StationName: '', StationId: '', ...(COLLECTIONS[kind] || {}) };
+  const isVideo = kind === 'music_video';
+  const isFLAC = !isVideo && losslessFormat === 'flac';
+  const ext = isVideo ? '.m4v' : (isFLAC ? '.flac' : '.m4a');
+  const codec = isVideo ? 'H264' : (isFLAC ? 'FLAC' : 'ALAC');
+  const values = {
+    ...SAMPLE,
+    Codec: codec,
+    ...(isVideo ? { Quality: '1080p' } : {}),
+    SongNumber: '1',
+    PlaylistName: '',
+    PlaylistId: '',
+    StationName: '',
+    StationId: '',
+    ...(COLLECTIONS[kind] || {}),
+  };
   const segments = String(template || '').split('/');
   return segments
     .map((segment, i) => {

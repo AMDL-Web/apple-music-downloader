@@ -265,14 +265,14 @@ func (a *App) firstPlayable() (index int, item string) {
 	if page.ID != "" && page.Status == store.SearchReady {
 		byAdam := a.detailItemsByAdamID()
 		for i, t := range page.Album.Tracks {
-			if ampapi.IsCatalogID(t.ID) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
+			if t.Kind != "music-video" && ampapi.IsCatalogID(t.ID) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
 				return i, ""
 			}
 		}
 	} else if job := a.Store.Detail(); job != nil {
 		items := a.Store.JobItems(job.ID)
 		for i := range items {
-			if ampapi.IsCatalogID(items[i].AdamID) && !jobItemRightsRestricted(&items[i]) {
+			if items[i].Kind != "music-video" && ampapi.IsCatalogID(items[i].AdamID) && !jobItemRightsRestricted(&items[i]) {
 				return -1, items[i].ID
 			}
 		}
@@ -383,7 +383,7 @@ func (a *App) albumQueue(index int) ([]listening.Track, int) {
 	q := make([]listening.Track, 0, len(tracks))
 	start := -1
 	for i, t := range tracks {
-		if ampapi.IsCatalogID(t.ID) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
+		if t.Kind != "music-video" && ampapi.IsCatalogID(t.ID) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
 			if i == index {
 				start = len(q)
 			}
@@ -421,7 +421,7 @@ func (a *App) jobQueue(item string) ([]listening.Track, int) {
 	items := a.Store.JobItems(j.ID)
 	for i := range items {
 		t := items[i]
-		if !ampapi.IsCatalogID(t.AdamID) || jobItemRightsRestricted(&items[i]) {
+		if t.Kind == "music-video" || !ampapi.IsCatalogID(t.AdamID) || jobItemRightsRestricted(&items[i]) {
 			continue
 		}
 		if t.ID == item {
@@ -452,7 +452,7 @@ func songAlbumID(album, song, rawURL string) string {
 }
 
 func (a *App) playerSearch(h client.SearchHit) {
-	if a.Player == nil || !ampapi.IsCatalogID(h.ID) {
+	if a.Player == nil || h.Type == "music-video" || !ampapi.IsCatalogID(h.ID) {
 		return
 	}
 	canPlay := func() bool {

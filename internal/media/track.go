@@ -62,7 +62,7 @@ type trackTarget struct {
 // fixedPath keeps its folder and base name while updating only the extension.
 func (t trackTarget) outputPath(cfg config.Config, song applemusic.Song, codec, quality string) string {
 	if t.fixedPath != "" {
-		if t.replace && codec != "" {
+		if t.replace && codec != "" && !song.IsMusicVideo() && t.collectionType != applemusic.TypeVideo {
 			_, wantExt := outputCodecAndExt(cfg.Download, codec)
 			if curExt := filepath.Ext(t.fixedPath); curExt != "" && !strings.EqualFold(curExt, wantExt) {
 				return stripAudioExt(t.fixedPath) + wantExt
@@ -136,7 +136,8 @@ type trackRun struct {
 	// against this track's shared retry budget.
 	fetchRetriesUsed int
 
-	output outputLease
+	output       outputLease
+	mvClaimedKey string
 	// slot and record are set for a slot of a record run (processRecordRun):
 	// the run claims the slot's path before it downloads and reports the
 	// slot's outcome (reportSlot). Both nil for a one-off run.
@@ -222,6 +223,7 @@ func (r *trackRun) run(ctx context.Context) (err error) {
 		r.stopEnrich()
 		r.cover = nil
 		r.output.release()
+		r.releaseMVPathClaim()
 	}()
 	defer func() {
 		if p := recover(); p != nil {
@@ -378,6 +380,9 @@ func (t trackTarget) earlySkipPathForCodec(cfg config.Config, initial applemusic
 }
 
 func (r *trackRun) earlySkipPath() (string, bool) {
+	if r.isMusicVideo() {
+		return "", false
+	}
 	prefCodec := ""
 	if codecs, err := r.slotCodecs(); err == nil && len(codecs) > 0 {
 		prefCodec = codecs[0]
@@ -444,8 +449,11 @@ func (r *trackRun) process(ctx context.Context) error {
 	// standalone album/artist/motion covers in a background goroutine; calling
 	// saveStandaloneCovers here would contend on processOutputLocks and stall
 	// track downloads until those covers finish.
-	if r.slot == nil && !r.standaloneCoversHandled {
+	if r.slot == nil && !r.standaloneCoversHandled && r.target.collectionType != applemusic.TypeVideo {
 		r.saveStandaloneCovers(ctx)
+	}
+	if r.isMusicVideo() {
+		return r.runMusicVideo(ctx, set)
 	}
 	codecs, err := r.slotCodecs()
 	if err != nil {
@@ -703,9 +711,9 @@ func (r *trackRun) startEnrich(ctx context.Context) {
 	cfg := r.d.cfg
 	song := r.song
 	needCover := cfg.Download.EmbedCover
-	needLyrics := (cfg.Download.EmbedLyrics || len(cfg.Download.LyricsFiles) > 0) && song.HasLyrics
+	needLyrics := !r.isMusicVideo() && (cfg.Download.EmbedLyrics || len(cfg.Download.LyricsFiles) > 0) && song.HasLyrics
 	if !needCover && !needLyrics {
-		r.item.LyricsStatus = skippedLyricsStatus(song.HasLyrics)
+		r.item.LyricsStatus = skippedLyricsStatus(!r.isMusicVideo() && song.HasLyrics)
 		r.enriched = true
 		return
 	}

@@ -23,11 +23,11 @@ export const recordAt = (r) => time((r && (r.activity_at || r.updated_at)) || ''
 /** A station run's place in the activity order: its last update, as the server sorts it. */
 export const stationAt = (j) => time((j && j.updated_at) || '');
 
-/** The streams a tab reads, by the type filter: albums, playlists, stations. */
+/** The streams a tab reads, by the type filter: albums, playlists, music-videos, stations. */
 export function tabStreams(filters) {
   if (!filters || filters.tab === 'active') return [];
-  const all = ['albums', 'playlists', 'stations'];
-  const only = { album: 'albums', playlist: 'playlists', station: 'stations' }[filters.type];
+  const all = ['albums', 'playlists', 'music-videos', 'stations'];
+  const only = { album: 'albums', playlist: 'playlists', 'music-video': 'music-videos', station: 'stations' }[filters.type];
   return only ? [only] : all;
 }
 
@@ -142,11 +142,17 @@ export function recordLink(kind, r) {
   if (!r) return '';
   if (r.url) return r.url;
   const sf = r.pinned_storefront || r.storefront_read || '';
-  return sf ? `https://music.apple.com/${sf}/${kind === 'playlists' ? 'playlist' : 'album'}/${encodeURIComponent(r.id)}` : '';
+  const pathKind = kind === 'playlists' ? 'playlist' : kind === 'music-videos' ? 'music-video' : 'album';
+  return sf ? `https://music.apple.com/${sf}/${pathKind}/${encodeURIComponent(r.id)}` : '';
 }
 
-/** A record kind's word for routes and calls: albums or playlists. */
-export const recordKind = (name) => (name === 'playlists' ? 'playlists' : 'albums');
+/** A record kind's word for routes and calls: albums, playlists or music-videos. */
+export const recordKind = (name) =>
+  name === 'playlists' || name === 'playlist'
+    ? 'playlists'
+    : name === 'music-videos' || name === 'music-video'
+      ? 'music-videos'
+      : 'albums';
 
 /** A row's key: albums:<id>, playlists:<id> or station:<job id>. */
 export const rowKey = (row) => row.id;
@@ -205,7 +211,7 @@ export function liveMatches(job, filters) {
 /** The row of a queued or running run: its record's row, or a station run's. */
 export function liveRow(job, records = new Map()) {
   if (!job.resource) return { ...stationRow(job), live: job };
-  const kind = job.resource.kind === 'playlist' ? 'playlists' : 'albums';
+  const kind = recordKind(job.resource.kind);
   const id = `${kind}:${job.resource.id}`;
   return { id, kind, record: records.get(id) || liveRecord(job), live: job, at: Infinity };
 }
@@ -230,10 +236,16 @@ export function tabCounts({ summary, failedRecords, stations, pendingFailed, fee
   const out = { all: undefined, active: undefined, done: undefined, failed: undefined };
   if (feed) out.active = (feed.queued || 0) + (feed.running || 0);
   if (summary && stations) {
-    out.all = rec('albums', (s) => s.total) + rec('playlists', (s) => s.total) + (stations.total || 0);
-    out.done = rec('albums', (s) => s.states && s.states.complete) + rec('playlists', (s) => s.states && s.states.complete) + (stations.completed || 0);
+    out.all = rec('albums', (s) => s.total) + rec('playlists', (s) => s.total) + rec('music_videos', (s) => s.total) + (stations.total || 0);
+    out.done =
+      rec('albums', (s) => s.states && s.states.complete) +
+      rec('playlists', (s) => s.states && s.states.complete) +
+      rec('music_videos', (s) => s.states && s.states.complete) +
+      (stations.completed || 0);
   }
-  if (failedRecords && stations && has(pendingFailed)) out.failed = (failedRecords.albums || 0) + (failedRecords.playlists || 0) + (stations.failed || 0) + pendingFailed;
+  if (failedRecords && stations && has(pendingFailed)) {
+    out.failed = (failedRecords.albums || 0) + (failedRecords.playlists || 0) + (failedRecords.music_videos || 0) + (stations.failed || 0) + pendingFailed;
+  }
   return out;
 }
 

@@ -1319,3 +1319,124 @@ func TestManagerCleansRecordArtifactsWhenFailedTrackIsUnlisted(t *testing.T) {
 		t.Fatalf("cleaned after failed track unlisted = %+v, want %+v", got, want)
 	}
 }
+
+func TestLyricsResetAndPlanExcludeMusicVideos(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	m, store := newRecordManager(t, keyedProcessor{}, cfg)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// 1. Mixed album (1 song + 1 embedded music video).
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb-mv", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{ID: "alb-mv", Name: "Mixed Album", ArtistName: "Band", ReleaseTrackCount: 2},
+		Tracks: []domain.Track{
+			{SongID: "s1", Name: "Song 1", ArtistName: "Band", DiscNumber: 1, TrackNumber: 1, SongNumber: 1},
+			{SongID: "mv1", Kind: "music-video", Name: "Video 1", ArtistName: "Band", DiscNumber: 1, TrackNumber: 2, SongNumber: 2},
+		},
+		Storefront: "jp",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-mv", SongID: "s1", Slot: domain.SlotMain}, db.FileOutcome{
+		Path: filepath.Join(cfg.Download.DownloadsDir, "Band", "Mixed Album", "01 Song 1.m4a"), Codec: "alac", FileSize: 100, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-mv", SongID: "mv1", Slot: domain.SlotMain}, db.FileOutcome{
+		Path: filepath.Join(cfg.Download.DownloadsDir, "Band", "Mixed Album", "02 Video 1.m4v"), Codec: "h264", FileSize: 200, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Whole-album lyrics reset plans ONLY the audio song s1, never embedded mv1.
+	res, err := m.Reset(ctx, ResetRequest{Kind: domain.ResourceAlbum, ID: "alb-mv", What: ResetLyrics})
+	if err != nil || res.Run == nil {
+		t.Fatalf("Reset(mixed album, lyrics) = (%+v, %v), want queued run", res, err)
+	}
+	plan, err := m.PlanRun(ctx, *res.Run)
+	if err != nil {
+		t.Fatalf("PlanRun(mixed album, lyrics): %v", err)
+	}
+	if len(plan.Slots) != 1 || plan.Slots[0].SongID != "s1" {
+		t.Fatalf("mixed album lyrics plan slots = %+v, want only song s1", plan.Slots)
+	}
+	// Cancel the queued run so subsequent targeted reset can test the same record.
+	if err := m.Cancel(ctx, res.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Targeted lyrics reset naming only the embedded MV queues no run.
+	resMVOnly, err := m.Reset(ctx, ResetRequest{Kind: domain.ResourceAlbum, ID: "alb-mv", What: ResetLyrics, SongIDs: []string{"mv1"}})
+	if err != nil {
+		t.Fatalf("Reset(embedded mv only, lyrics): %v", err)
+	}
+	if resMVOnly.Run != nil {
+		t.Fatalf("Reset(embedded mv only, lyrics) queued %+v, want nil run", resMVOnly.Run)
+	}
+
+	// 2. Mixed playlist (1 song + 1 embedded music video).
+	if _, err := store.AddPlaylist(ctx, db.PlaylistAdd{ID: "pl.mv", Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyPlaylistRead(ctx, db.PlaylistRead{
+		Playlist: domain.Playlist{ID: "pl.mv", Name: "Mixed Playlist"},
+		Tracks: []domain.PlaylistTrack{
+			{SongID: "ps1", Name: "Song 1", ArtistName: "Band", Position: 1},
+			{SongID: "pmv1", Kind: "music-video", Name: "Video 1", ArtistName: "Band", Position: 2},
+		},
+		Storefront: "jp",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourcePlaylist, OwnerID: "pl.mv", SongID: "ps1", Slot: domain.SlotMain}, db.FileOutcome{
+		Path: filepath.Join(cfg.Download.DownloadsDir, "Playlists", "Mixed Playlist", "01 Song 1.m4a"), Codec: "alac", FileSize: 100, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourcePlaylist, OwnerID: "pl.mv", SongID: "pmv1", Slot: domain.SlotMain}, db.FileOutcome{
+		Path: filepath.Join(cfg.Download.DownloadsDir, "Playlists", "Mixed Playlist", "02 Video 1.m4v"), Codec: "h264", FileSize: 200, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plRes, err := m.Reset(ctx, ResetRequest{Kind: domain.ResourcePlaylist, ID: "pl.mv", What: ResetLyrics})
+	if err != nil || plRes.Run == nil {
+		t.Fatalf("Reset(mixed playlist, lyrics) = (%+v, %v), want queued run", plRes, err)
+	}
+	plPlan, err := m.PlanRun(ctx, *plRes.Run)
+	if err != nil {
+		t.Fatalf("PlanRun(mixed playlist, lyrics): %v", err)
+	}
+	if len(plPlan.Slots) != 1 || plPlan.Slots[0].SongID != "ps1" {
+		t.Fatalf("mixed playlist lyrics plan slots = %+v, want only song ps1", plPlan.Slots)
+	}
+
+	// 3. Standalone music video queues no lyrics run.
+	if _, err := store.AddMusicVideo(ctx, db.MusicVideoAdd{ID: "mv-standalone", Source: domain.SourceManual, Storefront: "jp", Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyMusicVideoRead(ctx, db.MusicVideoRead{
+		MusicVideo: domain.MusicVideo{ID: "mv-standalone", Name: "Solo MV", ArtistName: "Band"},
+		Storefront: "jp",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceMusicVideo, OwnerID: "mv-standalone", SongID: "mv-standalone", Slot: domain.SlotMain}, db.FileOutcome{
+		Path: filepath.Join(cfg.Download.DownloadsDir, "music-videos", "Band", "Solo MV.m4v"), Codec: "h264", FileSize: 200, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	soloRes, err := m.Reset(ctx, ResetRequest{Kind: domain.ResourceMusicVideo, ID: "mv-standalone", What: ResetLyrics})
+	if err != nil {
+		t.Fatalf("Reset(standalone mv, lyrics): %v", err)
+	}
+	if soloRes.Run != nil {
+		t.Fatalf("Reset(standalone mv, lyrics) queued %+v, want nil run", soloRes.Run)
+	}
+}

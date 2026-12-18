@@ -302,13 +302,25 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		return err
 	}
 	if parsed.Type == applemusic.TypeVideo {
-		return fmt.Errorf("%s download is not implemented", parsed.Type)
-	}
-
-	// The signed-in accounts may change between submission and execution, so
-	// retain a defensive check even though Submit already validated this storefront.
-	if err := d.validateStorefront(ctx, parsed.Storefront, "the link's storefront"); err != nil {
-		return err
+		readSF := parsed.Storefront
+		which := "the link's storefront"
+		if !d.cfg.Simulate.Enabled && !d.tokens.Serves(parsed.Storefront) {
+			if account, aerr := d.AccountStorefront(ctx); aerr == nil && account != "" {
+				readSF = account
+				which = "the account storefront"
+			}
+		}
+		if err := d.validateStorefront(ctx, readSF, which); err != nil {
+			return err
+		}
+		parsed.Storefront = readSF
+		d.storefront = readSF
+	} else {
+		// The signed-in accounts may change between submission and execution, so
+		// retain a defensive check even though Submit already validated this storefront.
+		if err := d.validateStorefront(ctx, parsed.Storefront, "the link's storefront"); err != nil {
+			return err
+		}
 	}
 	job.Type = string(parsed.Type)
 	job.Storefront = parsed.Storefront
@@ -824,7 +836,7 @@ func syncJobItems(ctx context.Context, job domain.Job, tracks []applemusic.Song,
 			continue
 		}
 		items[i] = domain.JobItem{
-			ID: ids.NewID("item"), JobID: job.ID, AdamID: track.ID, Kind: "song", Index: i + 1,
+			ID: ids.NewID("item"), JobID: job.ID, AdamID: track.ID, Kind: string(track.MediaKind()), Index: i + 1,
 			Title: track.Name, Artist: track.ArtistName, Album: track.AlbumName, DurationMS: track.DurationInMillis,
 			ArtworkURL: firstNonEmpty(track.ArtworkURL, track.AlbumArtworkURL), HasLyrics: track.HasLyrics,
 			Status: domain.ItemQueued,

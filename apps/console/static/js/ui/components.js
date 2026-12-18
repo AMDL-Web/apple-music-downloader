@@ -55,8 +55,9 @@ export function JobProgress({ job }) {
   const rate = rates && rates[job.id];
   const words = rate ? speedWords(0, rate.left) : null;
   const p = jobProgress(job);
-  const cells = progressCells(job);
-  const legend = progressLegend(job);
+  const video = job.type === 'music-video';
+  const cells = video ? null : progressCells(job);
+  const legend = video ? null : progressLegend(job);
   const text = [
     html`<span key="text" class="jprog-text">${p.text}</span>`,
     legend
@@ -96,10 +97,10 @@ export function JobProgress({ job }) {
     <div
       class=${p.indeterminate ? 'pbar is-indeterminate' : 'pbar'}
       role="progressbar"
-      aria-label="Tracks"
+      aria-label=${video ? 'Music video' : 'Tracks'}
       aria-valuemin="0"
-      aria-valuemax=${p.total}
-      aria-valuenow=${p.indeterminate ? undefined : p.done}
+      aria-valuemax=${video ? 100 : p.total}
+      aria-valuenow=${p.indeterminate ? undefined : video ? Math.round(p.fraction * 100) : p.done}
       aria-valuetext=${p.aria}
     >
       ${p.total > 0 ? [seg('success', p.completed), seg('skipped', p.skipped), seg('danger', p.failed), seg('neutral', p.cancelled)] : null} ${live}
@@ -125,11 +126,11 @@ export function StageTrack({ item }) {
  * failure (an expired pre-signed URL, for example), where a music glyph shows.
  * `children` lie over the image (a motion cover).
  */
-export function Artwork({ url, bg, px, widths, sizes, className, eager, children }) {
+export function Artwork({ url, bg, px, widths, sizes, className, eager, wide = false, children }) {
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [url]);
-  const src = artworkUrl(url, px);
-  const srcset = widths ? artworkSrcset(url, widths) : '';
+  const src = artworkUrl(url, px, 'webp', wide);
+  const srcset = widths ? artworkSrcset(url, widths, wide) : '';
   return html`<div class=${className ? `art ${className}` : 'art'} style=${bg ? { '--art-bg': bg } : undefined}>
     ${src && !failed
       ? html`<img

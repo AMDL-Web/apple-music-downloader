@@ -61,7 +61,7 @@ func TestSearchReturnsOneGroupPerType(t *testing.T) {
 	}
 	// The term is trimmed with inner runs of space collapsed, the storefront is
 	// catalog.default_storefront, and every group is read, 10 per group.
-	if want := []string{"search us/Taylor Swift [songs albums playlists artists] 10+0"}; !reflect.DeepEqual(catalog.calls, want) {
+	if want := []string{"search us/Taylor Swift [songs albums playlists artists music-videos] 10+0"}; !reflect.DeepEqual(catalog.calls, want) {
 		t.Fatalf("catalog calls = %v, want %v", catalog.calls, want)
 	}
 	want := map[string]any{
@@ -96,7 +96,8 @@ func TestSearchReturnsOneGroupPerType(t *testing.T) {
 			}},
 		},
 		// A group without hits is there, empty.
-		"artists": map[string]any{"items": []any{}},
+		"artists":      map[string]any{"items": []any{}},
+		"music_videos": map[string]any{"items": []any{}},
 	}
 	if got := decodeBody(t, recorder.Body.Bytes()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("response = %v\nwant       %v", got, want)

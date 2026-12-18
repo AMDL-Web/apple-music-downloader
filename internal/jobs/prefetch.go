@@ -223,7 +223,7 @@ func (m *Manager) markPrefetchTried(jobID string) {
 
 func (m *Manager) prefetchTarget(ctx context.Context, job domain.Job) (JobMetadataTarget, bool) {
 	if job.ResourceID != "" {
-		if job.ResourceKind != domain.ResourceAlbum && job.ResourceKind != domain.ResourcePlaylist {
+		if job.ResourceKind != domain.ResourceAlbum && job.ResourceKind != domain.ResourcePlaylist && job.ResourceKind != domain.ResourceMusicVideo {
 			return JobMetadataTarget{}, false
 		}
 		sf := job.Storefront
@@ -243,7 +243,7 @@ func (m *Manager) prefetchTarget(ctx context.Context, job domain.Job) (JobMetada
 		return JobMetadataTarget{}, false
 	}
 	switch key.Type {
-	case string(domain.ResourceAlbum), string(domain.ResourcePlaylist), "station":
+	case string(domain.ResourceAlbum), string(domain.ResourcePlaylist), string(domain.ResourceMusicVideo), "station":
 		sf := key.Storefront
 		if sf == "" {
 			sf = job.Storefront

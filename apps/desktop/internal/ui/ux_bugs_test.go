@@ -126,7 +126,7 @@ func TestFailedLinkCardsShowURLAndDockSeparatesFailed(t *testing.T) {
 	a.Store.Omni.Text = "links"
 	a.Store.Omni.Links = []*store.Link{
 		{URL: "https://music.apple.com/cn/album/999", State: store.LinkFailed, Err: "read Apple Music catalog: Apple Music has no album 999 in storefront cn (404)"},
-		{URL: "https://music.apple.com/cn/music-video/clip/1", State: store.LinkUnsupported},
+		{URL: "https://music.apple.com/cn/curator/apple-music/976439526", State: store.LinkUnsupported},
 	}
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.Frame()

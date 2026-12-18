@@ -18,8 +18,8 @@ export const markWords = (mark) =>
 export const markHref = (mark, jobHref) => (mark.job ? jobHref(mark.job.id) : mark.resource ? recordHash(mark.resource.kind, mark.resource.id) : '');
 
 /** Props: mark, href, focusable (false: Open is out of the Tab order). */
-export function MarkNote({ mark, href, focusable = true }) {
-  const text = markWords(mark).replaceAll(' ', '\u00a0');
+export function MarkNote({ mark, href, focusable = true, specs = '' }) {
+  const text = specs || markWords(mark).replaceAll(' ', '\u00a0');
   return html`<span class="new-link-prior" data-state=${mark.state}>
     <${Icon} name=${ICONS[mark.state]} size="sm" />
     <span

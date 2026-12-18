@@ -6,7 +6,7 @@
 // asked about when a download needs it (views/download-ask.js).
 
 import { html, useState } from '../ui/preact.js';
-import { PRESETS, QUALITY_KEYS, SAMPLE_RATES, BIT_DEPTHS, choices, rateLabel, customLabel } from '../lib/overrides.js';
+import { PRESETS, QUALITY_KEYS, SAMPLE_RATES, BIT_DEPTHS, MUSIC_VIDEO_QUALITIES, choices, rateLabel, customLabel } from '../lib/overrides.js';
 import { fieldByKey } from '../lib/settings.js';
 import { Button } from '../ui/components.js';
 import { Dialog } from '../ui/dialogs.js';
@@ -71,6 +71,7 @@ export function CustomSheet({ defaults, start, onDone, onFollow, onClose }) {
   const num = (e) => Number.parseInt(e.currentTarget.value, 10);
   const rate = fieldByKey('download.alac_max_sample_rate');
   const depth = fieldByKey('download.alac_max_bit_depth');
+  const mvQuality = fieldByKey('download.music_video_quality');
   // The ALAC limits stay while ALAC is not listed, greyed, so the sheet keeps its height.
   const alac = draft.quality_priority.includes('alac');
   return html`<${Dialog} name="custom" className="sheet sheet-custom" placement=${phone ? 'bottom' : 'center'} labelledBy="new-custom-title" onClose=${onClose}>
@@ -106,6 +107,12 @@ export function CustomSheet({ defaults, start, onDone, onFollow, onClose }) {
           </select>
         </label>
       </div>
+      <label class="new-custom-field">
+        <span>${mvQuality.label}</span>
+        <select class="select" value=${String(draft.music_video_quality || '2160p')} onChange=${(e) => set('music_video_quality', e.currentTarget.value)}>
+          ${MUSIC_VIDEO_QUALITIES.map((o) => html`<option key=${o.value} value=${o.value}>${o.label}</option>`)}
+        </select>
+      </label>
     </div>
     <div class="dialog-actions new-custom-actions">
       <${Button} className="new-custom-follow" onClick=${onFollow}>Use Settings</${Button}>

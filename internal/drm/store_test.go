@@ -26,7 +26,7 @@ func pbVarint(v uint64) []byte {
 }
 
 func pbFieldVarint(num uint64, v uint64) []byte {
-	out := pbVarint((num << 3) | 0)
+	out := pbVarint(num << 3)
 	return append(out, pbVarint(v)...)
 }
 

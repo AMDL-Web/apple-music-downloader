@@ -364,7 +364,11 @@ func (s *Store) JobItems(id string) []domain.JobItem {
 // TrackHit is the hit that downloads track alone, as a song found by search
 // would.
 func TrackHit(t client.AlbumTrack) client.SearchHit {
-	return client.SearchHit{Type: "song", ID: t.ID, Name: t.Name, URL: t.URL, ArtistName: t.ArtistName, DurationMS: t.DurationMS}
+	typ := "song"
+	if t.Kind == "music-video" {
+		typ = "music-video"
+	}
+	return client.SearchHit{Type: typ, ID: t.ID, Name: t.Name, URL: t.URL, ArtistName: t.ArtistName, DurationMS: t.DurationMS}
 }
 
 // TrackMark is how track stands: through the page's run of its album,

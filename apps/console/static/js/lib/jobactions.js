@@ -39,8 +39,13 @@ export function jobAllows(job, action) {
 
 const MENU_LABELS = { details: 'Show details', top: 'Run next', bottom: 'Run last', retry: 'Retry', again: 'Download again…', cancel: 'Cancel', pause: 'Pause', copy: 'Copy link', delete: 'Delete…' };
 
-/** The words of the link from a record's run to its record: "Open album", "Open playlist". */
-export const openRecordLabel = (job) => (job && job.resource && job.resource.kind === 'playlist' ? 'Open playlist' : 'Open album');
+/** The words of the link from a record's run to its record: "Open album", "Open playlist", "Open music video". */
+export const openRecordLabel = (job) => {
+  const kind = job && job.resource && job.resource.kind;
+  if (kind === 'playlist') return 'Open playlist';
+  if (kind === 'music-video') return 'Open music video';
+  return 'Open album';
+};
 
 /**
  * A run's menu (a station run's row on Activity), as the desktop app draws

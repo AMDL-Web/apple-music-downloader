@@ -192,13 +192,43 @@ func TestLookupStationAndArtist(t *testing.T) {
 	}
 }
 
+func TestLookupPreviewsMusicVideo(t *testing.T) {
+	t.Parallel()
+	catalog := &fakeCatalog{
+		t: t,
+		musicVideo: &applemusic.Song{
+			ID:               "1558533900",
+			Name:             "Never Gonna Give You Up",
+			ArtistName:       "Rick Astley",
+			ArtistID:         "669771",
+			ArtistURL:        "https://music.apple.com/us/artist/rick-astley/669771",
+			ArtworkURL:       "https://is1-ssl.mzstatic.com/mv/{w}x{h}bb.jpg",
+			ReleaseDate:      "1987-07-27",
+			GenreNames:       []string{"Pop", "Music"},
+			DurationInMillis: 213000,
+		},
+	}
+	handler := newLookupServer(t, catalog, nil)
+	recorder := requestJSON(t, handler, http.MethodPost, "/api/v1/lookup",
+		`{"url":"https://music.apple.com/us/music-video/never-gonna-give-you-up/1558533900"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("music-video lookup status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var got map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["type"] != "music-video" || got["id"] != "1558533900" ||
+		got["title"] != "Never Gonna Give You Up" || got["artist_name"] != "Rick Astley" ||
+		got["genre"] != "Pop" {
+		t.Fatalf("music-video lookup = %v", got)
+	}
+}
+
 func TestLookupRejectsLinksItCannotDownload(t *testing.T) {
 	t.Parallel()
 	catalog := &fakeCatalog{t: t}
 	handler := newLookupServer(t, catalog, nil)
-	recorder := requestJSON(t, handler, http.MethodPost, "/api/v1/lookup",
-		`{"url":"https://music.apple.com/us/music-video/never-gonna-give-you-up/1558533900"}`)
-	assertLookupErrorLink(t, recorder, http.StatusBadRequest, CodeInvalidRequest, "music-video")
 
 	for _, body := range []string{
 		`{"url":"https://example.com/us/album/x/1"}`,

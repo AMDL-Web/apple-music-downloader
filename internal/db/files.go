@@ -239,3 +239,26 @@ func (s *Store) AlbumExistingFilePath(ctx context.Context, albumID string) (stri
 	}
 	return filepath.Join(s.DownloadsDir(), filepath.FromSlash(stored)), nil
 }
+
+// FindFilePathOwner returns the catalog song/music-video ID that already owns
+// path (case-insensitively via files.path_fold) when it differs from
+// excludeSongID, or "" when no other catalog item holds path.
+func (s *Store) FindFilePathOwner(ctx context.Context, path, excludeSongID string) (string, error) {
+	rel := storedPath(s.DownloadsDir(), path)
+	fold := pathformat.FoldPath(rel)
+	if fold == "" {
+		return "", nil
+	}
+	var songID string
+	err := s.readDB.QueryRowContext(ctx,
+		`SELECT song_id FROM files
+		 WHERE path_fold <> '' AND path_fold = ?
+		   AND song_id <> ?
+		 LIMIT 1`,
+		fold, excludeSongID,
+	).Scan(&songID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return songID, err
+}

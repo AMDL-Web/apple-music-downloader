@@ -223,13 +223,13 @@ func (a *App) captureScreens(dir string) error {
 		a.setShotSize(a.shotW, a.shotH)
 		a.view.GoSettings("connection")
 	}, 1500*time.Millisecond)
-	// A lookup only reads the catalog; the music video shows the row of a
+	// A lookup only reads the catalog; the curator link shows the row of a
 	// link that cannot download.
 	shot("06-new", func() {
 		a.view.Theme = a.opts.Theme
 		a.setShotSize(a.shotW, a.shotH)
 		a.view.Go(appui.ScreenHome)
-		a.store.SetOmniText(shotAlbum + "\nhttps://music.apple.com/cn/album/halo-ep/1818784232\nhttps://music.apple.com/cn/music-video/clip/1")
+		a.store.SetOmniText(shotAlbum + "\nhttps://music.apple.com/cn/album/halo-ep/1818784232\nhttps://music.apple.com/cn/curator/apple-music/976439526")
 	}, 4*time.Second)
 	shot("08-status", func() {
 		a.view.Theme = a.opts.Theme

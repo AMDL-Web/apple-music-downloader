@@ -172,6 +172,9 @@ func (r *pipelineRecordReporter) ApplyAlbumRead(context.Context, db.AlbumRead) e
 func (r *pipelineRecordReporter) ApplyPlaylistRead(context.Context, db.PlaylistRead) error {
 	return nil
 }
+func (r *pipelineRecordReporter) ApplyMusicVideoRead(context.Context, db.MusicVideoRead) error {
+	return nil
+}
 func (r *pipelineRecordReporter) SetCatalogState(context.Context, domain.ResourceKind, string, domain.CatalogState) error {
 	return nil
 }

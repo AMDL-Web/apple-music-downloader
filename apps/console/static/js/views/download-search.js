@@ -18,7 +18,7 @@ import { shownHits, hasMore, nextStop, hitKey, SEARCH_GROUPS, SEARCH_FIRST, SEAR
 import { shortError } from '../lib/lookup.js';
 import { Card, Button, Icon, Artwork, Skeleton, Notice, Segmented } from '../ui/components.js';
 import { MenuButton } from '../ui/menu.js';
-import { AlbumTile, ArtistTile, SkeletonTiles } from './download-tiles.js';
+import { AlbumTile, searchTile, SkeletonTiles } from './download-tiles.js';
 import { HitRow, SkeletonHits } from './download-songs.js';
 import { GroupView } from './download-search-group.js';
 import { useLate } from '../ui/hooks.js';
@@ -70,7 +70,7 @@ function artistMenuLabel(o) {
 
 // Placeholders per group while the first answer loads: a typical answer,
 // so the page is about its final height when the hits arrive.
-const SKELETON_ROWS = { songs: SEARCH_FIRST, albums: SEARCH_FIRST, playlists: SEARCH_FIRST, artists: 2 };
+const SKELETON_ROWS = { songs: SEARCH_FIRST, albums: SEARCH_FIRST, playlists: SEARCH_FIRST, artists: 2, music_videos: SEARCH_FIRST };
 
 /** A failed read: what failed, the server's reason without the catalog prefix it repeats, Retry. */
 function FailNote({ what, error, onRetry }) {
@@ -107,8 +107,7 @@ function Groups({ data, loading, row, onGroup }) {
     if (!loading && !(group && group.items.length)) return null;
     const items = group ? group.items.slice(0, SEARCH_FIRST) : [];
     const songs = g.id === 'songs';
-    const kind = g.id === 'artists' ? 'artist' : g.id === 'playlists' ? 'playlist' : 'album';
-    const Tile = kind === 'artist' ? ArtistTile : AlbumTile;
+    const { kind, Tile } = searchTile(g.id);
     const label = `new-search-${g.id}`;
     let body;
     if (loading) {
@@ -378,6 +377,7 @@ export function SearchCard({ s, term, tooLong, inputRef, openHit, focusArtist, r
       onGroup=${onGroup}
       onAll=${onAllResults}
       onMore=${s.more}
+      onEnsureGroup=${s.ensureGroup}
     />`;
   } else {
     content = html`<${Groups} data=${search.data} loading=${loading} row=${row} onGroup=${onGroup} />`;

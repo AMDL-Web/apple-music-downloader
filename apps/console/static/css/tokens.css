@@ -14,6 +14,8 @@
   /* Text over Apple artwork when its own palette fails 4.5:1 (lib/format.js artTextColor). */
   --on-art-light: #ffffff;
   --on-art-dark: #000000;
+  --queue-art: 44px;
+  --preview-width: 48px;
 
   /* System font fallbacks; a skin sets --font-sans, --font-display and --font-mono. */
   --font-system: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial,

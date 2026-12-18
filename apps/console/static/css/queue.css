@@ -108,6 +108,50 @@
   --job-trail: 76px;
 }
 
+.page-queue .job-row {
+  min-height: 65px;
+  padding-block: 10px;
+  grid-template-columns: var(--queue-art) minmax(0, 1fr) var(--job-prog, 200px) 148px 80px var(--job-trail);
+}
+
+.page-queue .job-row > .art {
+  width: var(--queue-art);
+  height: var(--queue-art);
+}
+
+.page-queue .job-row .job-status {
+  justify-self: start;
+}
+
+.page-queue .job-row .job-sub {
+  flex-wrap: nowrap;
+}
+
+.page-queue .record-flag {
+  flex: none;
+}
+
+.video-specs {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+
+@media (max-width: 1279px) {
+  .page-queue .job-row {
+    grid-template-columns: var(--queue-art) minmax(0, 1fr) var(--job-prog, 176px) 148px 72px var(--job-trail);
+  }
+}
+
+@media (max-width: 1023px) {
+  .page-queue .job-row {
+    grid-template-columns: var(--queue-art) minmax(0, 1fr) var(--job-prog, 152px) 120px var(--job-trail);
+  }
+}
+
 .page-queue .job-chevron {
   display: none;
 }
@@ -172,6 +216,28 @@
 }
 
 @media (max-width: 639px) {
+  .page-queue .job-row,
+  .page-queue .job-row[data-progress="off"] {
+    grid-template-columns: var(--queue-art) minmax(0, 1fr) clamp(118px, 36vw, 160px);
+    grid-template-areas: "art main status" "art main prog";
+    padding-block: 10px;
+    row-gap: 0;
+  }
+
+  .page-queue .job-row .job-status {
+    justify-self: end;
+  }
+
+  .page-queue .job-row[data-progress="off"] .job-status {
+    grid-row: 1 / -1;
+  }
+
+  .page-queue .job-list.is-selecting .job-row,
+  .page-queue .job-list.is-selecting .job-row[data-progress="off"] {
+    grid-template-columns: minmax(0, 1fr) clamp(118px, 36vw, 160px);
+    grid-template-areas: "main status" "main prog";
+  }
+
   /* On a phone "…" closes the row, its glyph where the row's padding ends
      and its 44 px target over the link's padding, and a failed job's Retry
      goes under the text, in line with the title. */
@@ -189,7 +255,7 @@
     grid-row: 2;
     grid-column: 1;
     justify-self: start;
-    margin: 0 0 var(--s-3) calc(var(--s-4) + 48px + var(--s-3));
+    margin: 0 0 var(--s-3) calc(var(--s-4) + var(--queue-art) + var(--s-3));
   }
 }
 
@@ -265,8 +331,8 @@
   left: var(--card-pad-x);
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: var(--queue-art);
+  height: var(--queue-art);
   border-radius: var(--r-control);
   background: var(--bg-chrome);
   -webkit-backdrop-filter: blur(20px) saturate(1.6);

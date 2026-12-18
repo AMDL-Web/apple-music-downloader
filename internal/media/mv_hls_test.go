@@ -1,0 +1,713 @@
+package media
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
+	"github.com/SyngUp/amcore-hiro-go/widevine"
+
+	"amdl/internal/applemusic"
+	"amdl/internal/config"
+	"amdl/internal/domain"
+	"amdl/internal/drm"
+)
+
+func testPBVarint(v uint64) []byte {
+	var buf [10]byte
+	n := binary.PutUvarint(buf[:], v)
+	return buf[:n]
+}
+
+func testPBFieldVarint(num, v uint64) []byte {
+	return append(testPBVarint(num<<3), testPBVarint(v)...)
+}
+
+func testPBFieldBytes(num uint64, b []byte) []byte {
+	out := testPBVarint((num << 3) | 2)
+	out = append(out, testPBVarint(uint64(len(b)))...)
+	return append(out, b...)
+}
+
+func testBuildWVD(t *testing.T, secLevel uint8, systemID uint32, company, model string) ([]byte, *rsa.PrivateKey) {
+	t.Helper()
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rsa key: %v", err)
+	}
+	privDER := x509.MarshalPKCS1PrivateKey(priv)
+	pubDER := x509.MarshalPKCS1PublicKey(&priv.PublicKey)
+
+	var drmCert []byte
+	drmCert = append(drmCert, testPBFieldVarint(1, 2)...)
+	drmCert = append(drmCert, testPBFieldBytes(4, pubDER)...)
+	drmCert = append(drmCert, testPBFieldVarint(5, uint64(systemID))...)
+
+	var signedCert []byte
+	signedCert = append(signedCert, testPBFieldBytes(1, drmCert)...)
+	signedCert = append(signedCert, testPBFieldBytes(2, bytes.Repeat([]byte{0xaa}, 32))...)
+
+	var cid []byte
+	cid = append(cid, testPBFieldVarint(1, 1)...)
+	cid = append(cid, testPBFieldBytes(2, signedCert)...)
+	cid = append(cid, testPBFieldBytes(3, append(testPBFieldBytes(1, []byte("company_name")), testPBFieldBytes(2, []byte(company))...))...)
+	cid = append(cid, testPBFieldBytes(3, append(testPBFieldBytes(1, []byte("model_name")), testPBFieldBytes(2, []byte(model))...))...)
+
+	out := make([]byte, 0, 11+len(privDER)+len(cid))
+	out = append(out, 'W', 'V', 'D', 2, widevine.DeviceTypeAndroid, secLevel, 0)
+	out = binary.BigEndian.AppendUint16(out, uint16(len(privDER)))
+	out = append(out, privDER...)
+	out = binary.BigEndian.AppendUint16(out, uint16(len(cid)))
+	out = append(out, cid...)
+	return out, priv
+}
+
+func testAESCMAC(key, msg []byte) []byte {
+	blk, _ := aes.NewCipher(key)
+	var l [16]byte
+	blk.Encrypt(l[:], l[:])
+	shift := func(in [16]byte) (out [16]byte) {
+		var carry byte
+		for i := 15; i >= 0; i-- {
+			out[i] = (in[i] << 1) | carry
+			carry = in[i] >> 7
+		}
+		if in[0]&0x80 != 0 {
+			out[15] ^= 0x87
+		}
+		return out
+	}
+	k1 := shift(l)
+	k2 := shift(k1)
+
+	n := (len(msg) + 15) / 16
+	complete := len(msg) > 0 && len(msg)%16 == 0
+	if n == 0 {
+		n = 1
+	}
+	var last [16]byte
+	if complete {
+		copy(last[:], msg[(n-1)*16:])
+		for i := range 16 {
+			last[i] ^= k1[i]
+		}
+	} else {
+		rem := msg[(n-1)*16:]
+		copy(last[:], rem)
+		last[len(rem)] = 0x80
+		for i := range 16 {
+			last[i] ^= k2[i]
+		}
+	}
+	var x [16]byte
+	for i := range n - 1 {
+		for j := range 16 {
+			x[j] ^= msg[i*16+j]
+		}
+		blk.Encrypt(x[:], x[:])
+	}
+	for j := range 16 {
+		x[j] ^= last[j]
+	}
+	blk.Encrypt(x[:], x[:])
+	return x[:]
+}
+
+func testExtractSignedMessageBody(challenge []byte) []byte {
+	// Widevine SignedMessage: field 2 (wire type 2) is msg (LicenseRequest bytes).
+	for i := 0; i < len(challenge); {
+		tag, n := binary.Uvarint(challenge[i:])
+		if n <= 0 {
+			break
+		}
+		i += n
+		fieldNum := tag >> 3
+		wireType := tag & 7
+		switch wireType {
+		case 0:
+			_, m := binary.Uvarint(challenge[i:])
+			if m <= 0 {
+				return nil
+			}
+			i += m
+		case 2:
+			ln, m := binary.Uvarint(challenge[i:])
+			if m <= 0 || i+m+int(ln) > len(challenge) {
+				return nil
+			}
+			val := challenge[i+m : i+m+int(ln)]
+			if fieldNum == 2 {
+				return val
+			}
+			i += m + int(ln)
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+func testSignWidevineLicense(t *testing.T, pub *rsa.PublicKey, challenge, kid, contentKey []byte) []byte {
+	t.Helper()
+	reqBytes := testExtractSignedMessageBody(challenge)
+	if len(reqBytes) == 0 {
+		t.Fatalf("failed to extract LicenseRequest from challenge")
+	}
+	sessionKey := bytes.Repeat([]byte{0x42}, 16)
+	encCtx := append(append([]byte{1}, "ENCRYPTION\x00"...), reqBytes...)
+	encCtx = binary.BigEndian.AppendUint32(encCtx, 128)
+	encKey := testAESCMAC(sessionKey, encCtx)
+
+	authCtx := append(append([]byte{1}, "AUTHENTICATION\x00"...), reqBytes...)
+	authCtx = binary.BigEndian.AppendUint32(authCtx, 512)
+	k1 := testAESCMAC(sessionKey, authCtx)
+	authCtx[0] = 2
+	k2 := testAESCMAC(sessionKey, authCtx)
+	authKey := append(k1, k2...)
+
+	iv := bytes.Repeat([]byte{0x24}, 16)
+	pad := aes.BlockSize - len(contentKey)%aes.BlockSize
+	padded := append(bytes.Clone(contentKey), bytes.Repeat([]byte{byte(pad)}, pad)...)
+	blk, err := aes.NewCipher(encKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encCK := make([]byte, len(padded))
+	cipher.NewCBCEncrypter(blk, iv).CryptBlocks(encCK, padded)
+
+	kc := append([]byte(nil), testPBFieldBytes(1, kid)...)
+	kc = append(kc, testPBFieldBytes(2, iv)...)
+	kc = append(kc, testPBFieldBytes(3, encCK)...)
+	kc = append(kc, testPBFieldVarint(4, widevine.KeyTypeContent)...)
+	body := testPBFieldBytes(3, kc)
+
+	mac := hmac.New(sha256.New, authKey)
+	mac.Write(body)
+	sig := mac.Sum(nil)
+
+	wrapped, err := rsa.EncryptOAEP(sha1.New(), rand.Reader, pub, sessionKey, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []byte
+	out = append(out, testPBFieldVarint(1, 2)...) // LICENSE
+	out = append(out, testPBFieldBytes(2, body)...)
+	out = append(out, testPBFieldBytes(3, sig)...)
+	out = append(out, testPBFieldBytes(4, wrapped)...)
+	return out
+}
+
+func testWidevinePSSHBase64(kid []byte) string {
+	wvData := testPBFieldBytes(2, kid) // WidevinePsshData.key_ids
+	sysID := []byte{0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed}
+	payload := make([]byte, 0, 4+16+4+len(wvData))
+	payload = append(payload, 0, 0, 0, 0) // version=0, flags=0
+	payload = append(payload, sysID...)
+	payload = binary.BigEndian.AppendUint32(payload, uint32(len(wvData)))
+	payload = append(payload, wvData...)
+	box := make([]byte, 8+len(payload))
+	binary.BigEndian.PutUint32(box[0:4], uint32(len(box)))
+	copy(box[4:8], "pssh")
+	copy(box[8:], payload)
+	return base64.StdEncoding.EncodeToString(box)
+}
+
+// testBuildSyntheticFMP4 builds a minimal ISO-compliant fragmented MP4 (init + 1 fragment)
+// that MuxInterleavedMP4File and ProbeVideoInfo/ProbeAudioInfo parse cleanly.
+func testBuildSyntheticFMP4(handler, codec string, timescale, width, height uint32, sampleData []byte) (initSeg, fragSeg []byte) {
+	box := func(typ string, payload []byte) []byte {
+		out := make([]byte, 8+len(payload))
+		binary.BigEndian.PutUint32(out[0:4], uint32(len(out)))
+		copy(out[4:8], typ)
+		copy(out[8:], payload)
+		return out
+	}
+
+	ftyp := box("ftyp", []byte("isom\x00\x00\x00\x00isomiso2mp42"))
+
+	// mvhd v0 (100 bytes: 4 version/flags + 96 body)
+	mvhd := make([]byte, 100)
+	binary.BigEndian.PutUint32(mvhd[12:16], 1000)       // timescale
+	binary.BigEndian.PutUint32(mvhd[16:20], 1000)       // duration
+	binary.BigEndian.PutUint32(mvhd[20:24], 0x00010000) // rate
+	binary.BigEndian.PutUint16(mvhd[24:26], 0x0100)     // volume
+	binary.BigEndian.PutUint32(mvhd[36:40], 0x00010000) // matrix[0]
+	binary.BigEndian.PutUint32(mvhd[52:56], 0x00010000) // matrix[4]
+	binary.BigEndian.PutUint32(mvhd[68:72], 0x40000000) // matrix[8]
+	binary.BigEndian.PutUint32(mvhd[96:100], 2)         // next_track_id
+
+	// tkhd v0 (84 bytes)
+	tkhd := make([]byte, 84)
+	tkhd[3] = 0x03                                // flags: enabled|in_movie
+	binary.BigEndian.PutUint32(tkhd[12:16], 1)    // track_id
+	binary.BigEndian.PutUint32(tkhd[20:24], 1000) // duration
+	if handler == "soun" {
+		binary.BigEndian.PutUint16(tkhd[36:38], 0x0100) // volume
+	}
+	binary.BigEndian.PutUint32(tkhd[40:44], 0x00010000)
+	binary.BigEndian.PutUint32(tkhd[56:60], 0x00010000)
+	binary.BigEndian.PutUint32(tkhd[72:76], 0x40000000)
+	binary.BigEndian.PutUint32(tkhd[76:80], width<<16)
+	binary.BigEndian.PutUint32(tkhd[80:84], height<<16)
+
+	// mdhd v0 (24 bytes)
+	mdhd := make([]byte, 24)
+	binary.BigEndian.PutUint32(mdhd[12:16], timescale)
+	binary.BigEndian.PutUint32(mdhd[16:20], timescale)
+
+	hdlr := make([]byte, 25)
+	copy(hdlr[8:12], handler)
+
+	var entryBody []byte
+	if handler == "vide" {
+		entryBody = make([]byte, 78)
+		binary.BigEndian.PutUint16(entryBody[6:8], 1)
+		binary.BigEndian.PutUint16(entryBody[24:26], uint16(width))
+		binary.BigEndian.PutUint16(entryBody[26:28], uint16(height))
+		binary.BigEndian.PutUint32(entryBody[28:32], 0x00480000)
+		binary.BigEndian.PutUint32(entryBody[32:36], 0x00480000)
+		binary.BigEndian.PutUint16(entryBody[40:42], 1)
+		binary.BigEndian.PutUint16(entryBody[74:76], 0x0018)
+		binary.BigEndian.PutUint16(entryBody[76:78], 0xFFFF)
+	} else {
+		entryBody = make([]byte, 28)
+		binary.BigEndian.PutUint16(entryBody[6:8], 1)
+		binary.BigEndian.PutUint16(entryBody[16:18], 2)
+		binary.BigEndian.PutUint16(entryBody[18:20], 16)
+		binary.BigEndian.PutUint32(entryBody[24:28], timescale<<16)
+	}
+	entry := box(codec, entryBody)
+	stsdP := make([]byte, 8+len(entry))
+	binary.BigEndian.PutUint32(stsdP[4:8], 1)
+	copy(stsdP[8:], entry)
+	emptyTable := make([]byte, 8)
+	stbl := box("stbl", bytes.Join([][]byte{
+		box("stsd", stsdP),
+		box("stts", emptyTable),
+		box("stsc", emptyTable),
+		box("stsz", make([]byte, 12)),
+		box("stco", emptyTable),
+	}, nil))
+	var mediaHdr []byte
+	if handler == "vide" {
+		mediaHdr = box("vmhd", make([]byte, 12))
+	} else {
+		mediaHdr = box("smhd", make([]byte, 8))
+	}
+	drefP := make([]byte, 8)
+	binary.BigEndian.PutUint32(drefP[4:8], 1)
+	urlBox := box("url ", []byte{0, 0, 0, 1})
+	dinf := box("dinf", box("dref", append(drefP, urlBox...)))
+	minf := box("minf", bytes.Join([][]byte{mediaHdr, dinf, stbl}, nil))
+	mdia := box("mdia", bytes.Join([][]byte{box("mdhd", mdhd), box("hdlr", hdlr), minf}, nil))
+	trak := box("trak", bytes.Join([][]byte{box("tkhd", tkhd), mdia}, nil))
+
+	trex := make([]byte, 24)
+	binary.BigEndian.PutUint32(trex[4:8], 1)           // track_id
+	binary.BigEndian.PutUint32(trex[8:12], 1)          // default_sample_description_index
+	binary.BigEndian.PutUint32(trex[12:16], timescale) // default_sample_duration
+	mvex := box("mvex", box("trex", trex))
+
+	moov := box("moov", bytes.Join([][]byte{box("mvhd", mvhd), trak, mvex}, nil))
+	initSeg = bytes.Join([][]byte{ftyp, moov}, nil)
+
+	// Single moof + mdat with 1 sample.
+	mfhd := make([]byte, 8)
+	binary.BigEndian.PutUint32(mfhd[4:8], 1)
+	tfhd := make([]byte, 8)
+	tfhd[1] = 0x02 // default-base-is-moof (0x020000)
+	binary.BigEndian.PutUint32(tfhd[4:8], 1)
+	tfdt := make([]byte, 8) // version 0, baseMediaDecodeTime = 0
+
+	buildTrun := func(dataOffset int32) []byte {
+		trun := make([]byte, 20)
+		// flags: data_offset_present (0x000001) | sample_duration_present (0x000100) | sample_size_present (0x000200)
+		trun[2] = 0x03
+		trun[3] = 0x01
+		binary.BigEndian.PutUint32(trun[4:8], 1) // sample_count = 1
+		binary.BigEndian.PutUint32(trun[8:12], uint32(dataOffset))
+		binary.BigEndian.PutUint32(trun[12:16], timescale)
+		binary.BigEndian.PutUint32(trun[16:20], uint32(len(sampleData)))
+		return box("trun", trun)
+	}
+	probeMoof := box("moof", bytes.Join([][]byte{
+		box("mfhd", mfhd),
+		box("traf", bytes.Join([][]byte{box("tfhd", tfhd), box("tfdt", tfdt), buildTrun(0)}, nil)),
+	}, nil))
+	moof := box("moof", bytes.Join([][]byte{
+		box("mfhd", mfhd),
+		box("traf", bytes.Join([][]byte{box("tfhd", tfhd), box("tfdt", tfdt), buildTrun(int32(len(probeMoof) + 8))}, nil)),
+	}, nil))
+	mdat := box("mdat", sampleData)
+	fragSeg = bytes.Join([][]byte{moof, mdat}, nil)
+	return initSeg, fragSeg
+}
+
+type fakeDRMLiveProvider struct {
+	mu           sync.Mutex
+	masterURL    string
+	hc           *http.Client
+	licenseCalls []string
+	onLicense    func(ctx context.Context, adamID, keySystem, keyURI string, challenge []byte, callIndex int) ([]byte, error)
+}
+
+func (f *fakeDRMLiveProvider) HasReadyAccount() bool { return true }
+func (f *fakeDRMLiveProvider) HTTPClient() *http.Client {
+	if f.hc != nil {
+		return f.hc
+	}
+	return http.DefaultClient
+}
+func (f *fakeDRMLiveProvider) WebPlaybackMusicVideo(_ context.Context, _ string) (ampapi.WebPlaybackVideo, error) {
+	return ampapi.WebPlaybackVideo{HLSPlaylistURL: f.masterURL}, nil
+}
+func (f *fakeDRMLiveProvider) AcquireDRMLicense(ctx context.Context, adamID, keySystem, keyURI string, challenge []byte) ([]byte, error) {
+	f.mu.Lock()
+	idx := len(f.licenseCalls)
+	f.licenseCalls = append(f.licenseCalls, keySystem+":"+keyURI)
+	f.mu.Unlock()
+	return f.onLicense(ctx, adamID, keySystem, keyURI, challenge, idx)
+}
+
+func TestProcessMusicVideoHLSMultiDRM4KAndKeyFailover(t *testing.T) {
+	t.Parallel()
+
+	videoKID := bytes.Repeat([]byte{0x12}, 16)
+	audioKID := bytes.Repeat([]byte{0x34}, 16)
+	videoCK := bytes.Repeat([]byte{0x56}, 16)
+	audioCK := bytes.Repeat([]byte{0x78}, 16)
+
+	wvdPrimary, _ := testBuildWVD(t, widevine.SecurityLevelL1, 22584, "VendorA", "PrimaryL1")
+	wvdBackup, backupPriv := testBuildWVD(t, widevine.SecurityLevelL1, 22585, "VendorB", "BackupL1")
+
+	videoInit, videoFrag := testBuildSyntheticFMP4("vide", "hvc1", 24000, 3840, 2160, bytes.Repeat([]byte("HEVC4K-FRAME-DATA"), 4))
+	audioInit, audioFrag := testBuildSyntheticFMP4("soun", "ec-3", 48000, 0, 0, bytes.Repeat([]byte("ATMOS-FRAME-DATA"), 4))
+
+	videoPSSH := testWidevinePSSHBase64(videoKID)
+	audioPSSH := testWidevinePSSHBase64(audioKID)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/master.m3u8":
+			fmt.Fprintf(w, `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-atmos",NAME="English",CHANNELS="16/JOC",DEFAULT=YES,URI="%s/audio-atmos.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-stereo-256",NAME="English",CHANNELS="2",DEFAULT=NO,URI="%s/audio-aac.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=18000000,RESOLUTION=3840x2160,FRAME-RATE=23.976,CODECS="hvc1.2.4.L150.B0,ec-3",VIDEO-RANGE=PQ,AUDIO="audio-atmos",ALLOWED-CPC="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed:WIDEVINE_HARDWARE"
+%s/video-4k.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,FRAME-RATE=23.976,CODECS="avc1.640028,mp4a.40.2",VIDEO-RANGE=SDR,AUDIO="audio-stereo-256"
+%s/video-1080p.m3u8
+`, srv.URL, srv.URL, srv.URL, srv.URL)
+		case "/video-4k.m3u8":
+			fmt.Fprintf(w, `#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:6
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="data:text/plain;base64,%s",KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
+#EXT-X-MAP:URI="%s/video-init.mp4"
+#EXTINF:1.0,
+%s/video-seg1.m4s
+#EXT-X-ENDLIST
+`, videoPSSH, srv.URL, srv.URL)
+		case "/audio-atmos.m3u8":
+			fmt.Fprintf(w, `#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:6
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="data:text/plain;base64,%s",KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
+#EXT-X-MAP:URI="%s/audio-init.mp4"
+#EXTINF:1.0,
+%s/audio-seg1.m4s
+#EXT-X-ENDLIST
+`, audioPSSH, srv.URL, srv.URL)
+		case "/video-init.mp4":
+			_, _ = w.Write(videoInit)
+		case "/video-seg1.m4s":
+			_, _ = w.Write(videoFrag)
+		case "/audio-init.mp4":
+			_, _ = w.Write(audioInit)
+		case "/audio-seg1.m4s":
+			_, _ = w.Write(audioFrag)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var attemptedPrimary, attemptedBackup bool
+	live := &fakeDRMLiveProvider{
+		masterURL: srv.URL + "/master.m3u8",
+		hc:        srv.Client(),
+		onLicense: func(_ context.Context, _, _, keyURI string, challenge []byte, _ int) ([]byte, error) {
+			// Primary L1 device carries model "PrimaryL1" in its plaintext ClientIdentification.
+			if bytes.Contains(challenge, []byte("PrimaryL1")) {
+				attemptedPrimary = true
+				return nil, ampapi.LicenseError{KeySystem: ampapi.KeySystemWidevine, Status: -1021, ErrorCode: "-42191"}
+			}
+			attemptedBackup = true
+			if strings.Contains(keyURI, videoPSSH) {
+				return testSignWidevineLicense(t, &backupPriv.PublicKey, challenge, videoKID, videoCK), nil
+			}
+			return testSignWidevineLicense(t, &backupPriv.PublicKey, challenge, audioKID, audioCK), nil
+		},
+	}
+
+	drmStore, err := drm.NewStore(filepath.Join(t.TempDir(), "drm"), live)
+	if err != nil {
+		t.Fatalf("drm.NewStore: %v", err)
+	}
+	c1, err := drmStore.Import(t.Context(), "primary.wvd", wvdPrimary, false)
+	if err != nil {
+		t.Fatalf("import primary: %v", err)
+	}
+	c2, err := drmStore.Import(t.Context(), "backup.wvd", wvdBackup, false)
+	if err != nil {
+		t.Fatalf("import backup: %v", err)
+	}
+	if _, err := drmStore.SetOrder([]string{c1.ID, c2.ID}); err != nil {
+		t.Fatalf("SetOrder: %v", err)
+	}
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.EmbedCover = false
+	cfg.Download.MusicVideoQuality = config.MusicVideoQuality2160p
+	cfg.Download.MusicVideoCodec = config.MusicVideoCodecH264 // 4K locks effective codec to HEVC
+	cfg.Download.MusicVideoDynamicRange = config.MusicVideoRangeHDR
+	cfg.Download.MusicVideoAudio = config.MusicVideoAudioAtmos
+
+	mv := applemusic.Song{
+		ID:               "1677888865",
+		Kind:             applemusic.TypeVideo,
+		Name:             "Faint (4K UPGRADE)",
+		ArtistName:       "LINKIN PARK",
+		DurationInMillis: 1000,
+	}
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeMusicVideoCatalog{mv: mv},
+		wrapper: fakeDownloaderWrapper{status: readyWrapper},
+		http:    srv.Client(),
+	})
+	d.SetDRM(drmStore, live)
+
+	reporter := &recordingReporter{}
+	job := domain.Job{
+		ID:           "job-mv-hls-4k",
+		Input:        "https://music.apple.com/jp/music-video/faint/1677888865",
+		CanonicalKey: "music-video:jp:1677888865",
+	}
+	if err := d.ProcessJob(t.Context(), job, reporter); err != nil {
+		t.Logf("licenseCalls=%v attemptedPrimary=%v attemptedBackup=%v events=%d", live.licenseCalls, attemptedPrimary, attemptedBackup, len(reporter.events))
+		for _, ev := range reporter.events {
+			t.Logf("  ev type=%s phase=%s msg=%s", ev.Type, ev.Phase, ev.Message)
+		}
+		t.Fatalf("ProcessJob(hls 4k): %v", err)
+	}
+
+	if !attemptedPrimary || !attemptedBackup {
+		t.Fatalf("expected pool failover primary->backup, got primary=%v backup=%v", attemptedPrimary, attemptedBackup)
+	}
+	final := reporter.items[len(reporter.items)-1]
+	if final.Status != domain.ItemCompleted {
+		t.Fatalf("final status = %s, want completed", final.Status)
+	}
+	if !strings.HasSuffix(final.OutputPath, ".mp4") {
+		t.Fatalf("OutputPath = %q, want .mp4 suffix", final.OutputPath)
+	}
+	if final.Codec != "hevc" {
+		t.Fatalf("Codec = %q, want hevc", final.Codec)
+	}
+	if final.SampleRate != 48000 {
+		t.Fatalf("SampleRate = %d, want 48000", final.SampleRate)
+	}
+	if !strings.Contains(final.StatusMessage, "2160p HDR10 · Atmos") {
+		t.Fatalf("StatusMessage = %q, want 2160p HDR10 · Atmos", final.StatusMessage)
+	}
+
+	// Verify on-disk container tags (stik=6 + metadata) and disk probe (2160p HEVC .mp4).
+	rawOut, err := os.ReadFile(final.OutputPath)
+	if err != nil {
+		t.Fatalf("read output mp4: %v", err)
+	}
+	tags, err := ammp4.ReadTags(bytes.NewReader(rawOut), int64(len(rawOut)))
+	if err != nil {
+		t.Fatalf("ReadTags: %v", err)
+	}
+	if tags.MediaType != ammp4.MediaTypeMusicVideo || tags.Title != mv.Name || tags.Artist != mv.ArtistName {
+		t.Fatalf("unexpected tags = %+v", tags)
+	}
+	probed := readAdoptedAudioInfo(final.OutputPath)
+	if probed.codec != "hevc" || probed.quality != "2160p" || probed.sampleRate != 48000 {
+		t.Fatalf("readAdoptedAudioInfo(.mp4) = %+v, want codec=hevc quality=2160p sampleRate=48000", probed)
+	}
+
+	// Second run with overwrite_existing=false adopts existing .mp4 without re-requesting licenses.
+	beforeCalls := len(live.licenseCalls)
+	reporter2 := &recordingReporter{}
+	job2 := job
+	job2.ID = "job-mv-hls-4k-skip"
+	if err := d.ProcessJob(t.Context(), job2, reporter2); err != nil {
+		t.Fatalf("second ProcessJob(hls 4k): %v", err)
+	}
+	final2 := reporter2.items[len(reporter2.items)-1]
+	if final2.Status != domain.ItemSkipped || final2.Codec != "hevc" {
+		t.Fatalf("second run item = %+v, want skipped hevc", final2)
+	}
+	// Note: video key acquisition happens before claimOutput only if not pre-adopted,
+	// so verify the file on disk was preserved intact.
+	afterOut, err := os.ReadFile(final.OutputPath)
+	if err != nil || !bytes.Equal(rawOut, afterOut) {
+		t.Fatalf("expected existing .mp4 preserved untouched on overwrite_existing=false (calls %d->%d)", beforeCalls, len(live.licenseCalls))
+	}
+}
+
+func TestProcessMusicVideoHLSAllKeysFailFallsBackToClassic(t *testing.T) {
+	t.Parallel()
+
+	videoKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x11}, 16), IV: bytes.Repeat([]byte{0x22}, 16)}
+	audioKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x33}, 16), IV: bytes.Repeat([]byte{0x44}, 16)}
+	videoPlain := bytes.Repeat([]byte("CLASSIC-FALLBACK-V"), 4)
+	audioPlain := bytes.Repeat([]byte("CLASSIC-FALLBACK-A"), 4)
+	classicBytes := makeSyntheticClassicM4VForTest([][]byte{videoPlain}, [][]byte{audioPlain}, videoKey, audioKey)
+
+	videoPSSH := testWidevinePSSHBase64(bytes.Repeat([]byte{0x99}, 16))
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/master.m3u8":
+			fmt.Fprintf(w, `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-stereo-256",NAME="English",CHANNELS="2",DEFAULT=YES,URI="%s/audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=18000000,RESOLUTION=3840x2160,FRAME-RATE=23.976,CODECS="hvc1.2.4.L150.B0,mp4a.40.2",VIDEO-RANGE=SDR,AUDIO="audio-stereo-256",ALLOWED-CPC="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed:WIDEVINE_HARDWARE"
+%s/video-4k.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,FRAME-RATE=23.976,CODECS="avc1.640028,mp4a.40.2",VIDEO-RANGE=SDR,AUDIO="audio-stereo-256"
+%s/video-1080p.m3u8
+`, srv.URL, srv.URL, srv.URL)
+		case "/video-4k.m3u8", "/video-1080p.m3u8":
+			fmt.Fprintf(w, `#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:6
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="data:text/plain;base64,%s",KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
+#EXT-X-MAP:URI="%s/init.mp4"
+#EXTINF:1.0,
+%s/seg1.m4s
+#EXT-X-ENDLIST
+`, videoPSSH, srv.URL, srv.URL)
+		case "/classic-1080p.m4v":
+			w.Header().Set("Content-Type", "video/mp4")
+			http.ServeContent(w, r, "classic-1080p.m4v", time.Time{}, bytes.NewReader(classicBytes))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	wvd, _ := testBuildWVD(t, widevine.SecurityLevelL1, 22586, "VendorC", "RevokedL1")
+	live := &fakeDRMLiveProvider{
+		masterURL: srv.URL + "/master.m3u8",
+		hc:        srv.Client(),
+		onLicense: func(_ context.Context, _, _, _ string, _ []byte, _ int) ([]byte, error) {
+			return nil, ampapi.LicenseError{KeySystem: ampapi.KeySystemWidevine, Status: -1021, ErrorCode: "-42191"}
+		},
+	}
+	drmStore, err := drm.NewStore(filepath.Join(t.TempDir(), "drm"), live)
+	if err != nil {
+		t.Fatalf("drm.NewStore: %v", err)
+	}
+	if _, err := drmStore.Import(t.Context(), "revoked.wvd", wvd, false); err != nil {
+		t.Fatalf("import wvd: %v", err)
+	}
+
+	mv := applemusic.Song{
+		ID:               "1677888866",
+		Kind:             applemusic.TypeVideo,
+		Name:             "Fallback Test",
+		ArtistName:       "Test Artist",
+		DurationInMillis: 1000,
+	}
+	disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+		Title: mv.Name,
+		Assets: []amclassic.ClassicAsset{{
+			Flavor:        "1080p",
+			URL:           srv.URL + "/classic-1080p.m4v",
+			FileSize:      int64(len(classicBytes)),
+			FileExtension: "m4v",
+			Kind:          "music-video",
+			Sinfs:         []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+		}},
+		DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+			return map[string]amclassic.TrackKey{"video": videoKey, "audio": audioKey}, nil
+		},
+	})
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.EmbedCover = false
+
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeMusicVideoCatalog{mv: mv},
+		wrapper: fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp},
+		http:    srv.Client(),
+	})
+	d.SetDRM(drmStore, live)
+
+	reporter := &recordingReporter{}
+	job := domain.Job{
+		ID:           "job-mv-hls-fallback",
+		Input:        "https://music.apple.com/jp/music-video/fallback-test/1677888866",
+		CanonicalKey: "music-video:jp:1677888866",
+	}
+	if err := d.ProcessJob(t.Context(), job, reporter); err != nil {
+		t.Fatalf("ProcessJob(hls fallback to classic): %v", err)
+	}
+	final := reporter.items[len(reporter.items)-1]
+	if final.Status != domain.ItemCompleted {
+		t.Fatalf("final status = %s, want completed", final.Status)
+	}
+	if !strings.HasSuffix(final.OutputPath, ".m4v") {
+		t.Fatalf("OutputPath = %q, want .m4v Classic fallback", final.OutputPath)
+	}
+	if final.Codec != "h264" {
+		t.Fatalf("Codec = %q, want h264", final.Codec)
+	}
+	if final.CodecFallback == nil || !final.CodecFallback.IsDowngrade || final.CodecFallback.RequestedCodec != "2160p" || final.CodecFallback.ActualCodec != "1080p" {
+		t.Fatalf("CodecFallback = %+v, want 2160p -> 1080p downgrade", final.CodecFallback)
+	}
+	outBytes, err := os.ReadFile(final.OutputPath)
+	if err != nil {
+		t.Fatalf("read fallback m4v: %v", err)
+	}
+	if !bytes.Contains(outBytes, videoPlain) || !bytes.Contains(outBytes, audioPlain) {
+		t.Fatalf("fallback Classic .m4v missing decrypted payloads")
+	}
+	tags, err := ammp4.ReadTags(bytes.NewReader(outBytes), int64(len(outBytes)))
+	if err != nil {
+		t.Fatalf("ReadTags: %v", err)
+	}
+	if tags.MediaType != ammp4.MediaTypeMusicVideo {
+		t.Fatalf("fallback MediaType = %d, want MediaTypeMusicVideo", tags.MediaType)
+	}
+}

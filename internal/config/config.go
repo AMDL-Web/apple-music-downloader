@@ -191,6 +191,7 @@ type DownloadConfig struct {
 	LibraryPathFormat    string   `yaml:"library_path_format" json:"library_path_format"`
 	PlaylistPathFormat   string   `yaml:"playlist_path_format" json:"playlist_path_format"`
 	StationPathFormat    string   `yaml:"station_path_format" json:"station_path_format"`
+	MusicVideoPathFormat string   `yaml:"music_video_path_format" json:"music_video_path_format"`
 	DiscFolderFormat     string   `yaml:"disc_folder_format" json:"disc_folder_format"`
 	DisabledTags         []string `yaml:"disabled_tags" json:"disabled_tags"`
 	ArtistSeparator      string   `yaml:"artist_separator" json:"artist_separator"`
@@ -252,8 +253,9 @@ type DownloadConfig struct {
 	// station recording captures (1..3600). Default: 30.
 	RadioDurationSeconds int `yaml:"radio_duration_seconds" json:"radio_duration_seconds"`
 	// MusicVideoQuality caps the maximum resolution tier for music video
-	// downloads: "best", "2160p" (4K, requires an enabled PlayReady SL3000 or
-	// Widevine L1 credential), "1080p", "720p", "480p", or "sd". Default: "best".
+	// downloads: "2160p" (4K, requires an enabled PlayReady SL3000 or
+	// Widevine L1 credential; legacy alias "best" / "4k"), "1080p", "720p",
+	// "480p", or "sd". Default: "2160p".
 	MusicVideoQuality string `yaml:"music_video_quality" json:"music_video_quality"`
 	// MusicVideoCodec selects preferred video codec when external DRM
 	// credentials unlock HLS music videos: "hevc" (default) or "h264".
@@ -318,6 +320,7 @@ const (
 	// album downloads (and track tags for non-album downloads).
 	ReplayGainAlbum = "album"
 
+	// Music video quality tiers accepted by download.music_video_quality.
 	MusicVideoQualityBest  = "best"
 	MusicVideoQuality2160p = "2160p"
 	MusicVideoQuality1080p = "1080p"
@@ -411,6 +414,7 @@ func Default() Config {
 			LibraryPathFormat:       "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}",
 			PlaylistPathFormat:      "playlists/{PlaylistName}/{SongNumber:02d}. {SongName}",
 			StationPathFormat:       "stations/{StationName}/{SongNumber:02d}. {SongName}",
+			MusicVideoPathFormat:    "music-videos/{ArtistName}/{SongName}",
 			DiscFolderFormat:        "",
 			ArtistSeparator:         "",
 			TempDir:                 "data/tmp", CoverSize: "5000x5000", CoverFormat: "jpg",

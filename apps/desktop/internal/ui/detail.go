@@ -117,6 +117,9 @@ func albumProgressFn(readJob func() *store.Job, key string, h float32, ink, trac
 	})
 	resolvingMemo := ui.NewMemo(func() bool { return snap.Get().resolving })
 	finishedText := ui.NewMemo(func() string {
+		if j := readJob(); j.IsMusicVideo() {
+			return videoStage(j)
+		}
 		st := snap.Get()
 		if st.failed > 0 {
 			return locales.DetailFinishedCountFailed(st.done, st.total, st.failed)
@@ -159,7 +162,12 @@ func albumProgressFn(readJob func() *store.Job, key string, h float32, ink, trac
 		// change container height (0px layout shift).
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Show(resolvingMemo.Get, func() {
-				metaText(locales.DetailResolvingTracks(), size).Style(s.TextColor(text), s.SingleLine(true))
+				metaTextFn(func() string {
+					if j := readJob(); j.IsMusicVideo() {
+						return videoStage(j)
+					}
+					return locales.DetailResolvingTracks()
+				}, size).Style(s.TextColor(text), s.SingleLine(true))
 			}, func() {
 				metaTextFn(finishedText.Get, size).Style(s.TextColor(text), s.SingleLine(true), s.NoShrink(true))
 				ui.Show(hasWait.Get, func() {
@@ -576,7 +584,11 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 			n := monoFn(func() string {
 				return fmt.Sprint(idxMemo.Get())
 			}, 12).Style(s.TextColor(adaptiveInk.Faint), s.Width(trackNumber), s.TextAlign(s.Center))
-			a.playerNumber(n, initial.AdamID, -1, itemID, func() bool { return !restrictedMemo.Get() })
+			if initial.Kind != "music-video" {
+				a.playerNumber(n, initial.AdamID, -1, itemID, func() bool { return !restrictedMemo.Get() })
+			} else if j := a.Store.Detail(); j != nil {
+				a.embeddedVideoArt(initial.ArtworkURL, j.ArtworkURL)
+			}
 			trackNamesStyledFn(titleMemo.Get, false, func() s.Color {
 				if restrictedMemo.Get() {
 					return adaptiveInk.Muted
@@ -906,7 +918,7 @@ func (a *App) activity(jobID string, width func() float32) {
 		ui.Show(func() bool {
 			_ = a.sig.revJobStatus.Get()
 			j := curJob()
-			return j != nil && savedDir(j) != ""
+			return j != nil && !j.IsMusicVideo() && savedDir(j) != ""
 		}, func() {
 			ui.Column().Style(s.Gap(4), s.Padding(10, 0, 0, 0), s.BorderColor(adaptiveInk.Line), s.BorderWidth(1, 0, 0, 0)).Children(func() {
 				label(locales.DetailSavedTo())

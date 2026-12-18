@@ -245,9 +245,11 @@ type JobPreviewMetadata struct {
 	ArtistName        string
 	ArtistID          string
 	ArtistURL         string
+	AlbumName         string
 	CuratorName       string
 	ReleaseDate       string
 	Genre             string
+	DurationMS        int
 	ContentRating     string
 	ReleaseTrackCount int
 	ArtworkColors     domain.ArtworkColors
@@ -419,7 +421,9 @@ func (f JobListFilter) whereClause() (string, []any) {
 				WHEN 'album' THEN (SELECT a.state = 'complete' AND a.tracks_failed + a.tracks_given_up + a.tracks_missing = 0
 					FROM albums a WHERE a.id = j.resource_id)
 				WHEN 'playlist' THEN (SELECT p.state = 'complete' AND p.tracks_failed + p.tracks_given_up + p.tracks_missing = 0
-					FROM playlists p WHERE p.id = j.resource_id) END, 0) = 0`)
+					FROM playlists p WHERE p.id = j.resource_id)
+				WHEN 'music-video' THEN (SELECT m.state = 'complete' AND m.tracks_failed + m.tracks_given_up + m.tracks_missing = 0
+					FROM music_videos m WHERE m.id = j.resource_id) END, 0) = 0`)
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		like := "%" + escapeLike(q) + "%"

@@ -6,6 +6,13 @@
 import { codecName } from './overrides.js';
 import { count } from './format.js';
 
+// An audio-only reset deliberately preserves pause. A standalone video
+// has one slot and no cover jobs: reset all to re-arm and resume it together.
+export function retryScope(kind, record) {
+  if (kind === 'music-videos' && record.paused && !record.tracks_done) return { what: 'all' };
+  return { what: 'audio', states: ['failed', 'given_up', 'missing'] };
+}
+
 /** A record's title: its name, or its id while it was never read. */
 export const recordTitle = (r) => (r && r.name ? r.name : r ? `Not read yet · ${r.id}` : '');
 
@@ -170,9 +177,14 @@ export function songsIn(record, states) {
   }).map((t) => t.song_id);
 }
 
-/** A record kind's word: "album" or "playlist", plural with n !== 1. */
+/** A record kind's word: "album", "playlist" or "music video", plural with n !== 1. */
 export const kindWord = (kind, n = 1) => {
-  const one = kind === 'playlists' || kind === 'playlist' ? 'playlist' : 'album';
+  const one =
+    kind === 'playlists' || kind === 'playlist'
+      ? 'playlist'
+      : kind === 'music-videos' || kind === 'music-video'
+        ? 'music video'
+        : 'album';
   return n === 1 ? one : `${one}s`;
 };
 
@@ -181,10 +193,10 @@ export const kindWord = (kind, n = 1) => {
  * `queued` when it queued a run, else why nothing downloads yet. A reset
  * leaves a paused record paused.
  */
-export function resetNote(out, record, queued) {
+export function resetNote(out, record, queued, what) {
   if (out && out.job) return queued;
   const name = recordTitle(record);
-  if (record && record.paused) return `Reset “${name}”. Resume it to download`;
+  if (what !== 'all' && record && record.paused) return `Reset “${name}”. Resume it to download`;
   if (out && out.slots) return `Reset “${name}”. It waits for room in the queue`;
   return 'Nothing to download';
 }

@@ -284,6 +284,7 @@ export const FIELDS = [
       { value: 'ac3', label: 'Dolby Digital first' },
     ],
   },
+  { key: 'download.music_video_path_format', section: 'music_video', group: 'names', type: 'template', label: 'Music videos', defaultValue: 'music-videos/{ArtistName}/{SongName}' },
   // Storage & files
   {
     key: 'download.downloads_dir',
@@ -314,11 +315,7 @@ export const FIELDS = [
   { key: 'download.library_path_format', section: 'files', group: 'names', type: 'template', label: 'Library', help: 'Songs, albums and artists; {SongNumber} counts across discs and {TrackNumber} restarts at 1 per disc.', defaultValue: 'library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}' },
   { key: 'download.playlist_path_format', section: 'files', group: 'names', type: 'template', label: 'Playlists', help: '{SongNumber} is the position in the playlist.', defaultValue: 'playlists/{PlaylistName}/{SongNumber:02d}. {SongName}' },
   { key: 'download.station_path_format', section: 'files', group: 'names', type: 'template', label: 'Stations', help: '{SongNumber} is the position in the station’s track list.', defaultValue: 'stations/{StationName}/{SongNumber:02d}. {SongName}' },
-  {
-    key: 'download.disc_folder_format',
-    section: 'files',
-    group: 'names',
-    type: 'select',
+  { key: 'download.disc_folder_format', section: 'files', group: 'names', type: 'select',
     label: 'Multi-disc subfolder',
     help: 'Skipped for single-disc albums.',
     defaultValue: '',

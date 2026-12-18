@@ -1397,9 +1397,6 @@
 
 :root[data-skin="music"] [data-section="jobs"] .job-row {
   position: relative;
-  grid-template-columns: 48px minmax(0, 1fr) var(--job-prog, 200px) 148px 80px var(--job-trail, 16px);
-  min-height: 68px;
-  padding: var(--row-pad-y) var(--card-pad-x);
 }
 
 :root[data-skin="music"] [data-section="jobs"] .job-list > li + li > .job-row::before,
@@ -1408,7 +1405,7 @@
   position: absolute;
   top: 0;
   right: 0;
-  left: calc(var(--card-pad-x) + 48px + var(--s-3));
+  left: calc(var(--card-pad-x) + var(--queue-art) + var(--s-3));
   border-top: var(--row-divider);
 }
 
@@ -1443,8 +1440,6 @@
 }
 
 :root[data-skin="music"] [data-section="jobs"] .job-row > .art {
-  width: 48px;
-  height: 48px;
   border-radius: var(--r-art);
   box-shadow: 0 0 0 0.5px var(--border-subtle);
 }
@@ -1461,18 +1456,6 @@
 :root[data-skin="music"] .job-updated {
   font-size: var(--fs-13);
   line-height: var(--lh-13);
-}
-
-@media (max-width: 1279px) {
-  :root[data-skin="music"] [data-section="jobs"] .job-row {
-    grid-template-columns: 48px minmax(0, 1fr) var(--job-prog, 176px) 148px 72px var(--job-trail, 16px);
-  }
-}
-
-@media (max-width: 1023px) {
-  :root[data-skin="music"] [data-section="jobs"] .job-row {
-    grid-template-columns: 48px minmax(0, 1fr) var(--job-prog, 128px) 140px var(--job-trail, 16px);
-  }
 }
 
 /* ---- Rows and cells on a grouped surface ------------------------- */
@@ -2018,7 +2001,7 @@
   position: absolute;
   top: 0;
   right: 0;
-  left: calc(var(--card-pad-x) + var(--check-size) + 48px + 2 * var(--s-3));
+  left: calc(var(--card-pad-x) + var(--check-size) + var(--preview-width) + 2 * var(--s-3));
   border-top: var(--row-divider);
 }
 
@@ -2090,7 +2073,7 @@
 /* Search hits: Albums, Playlists and Artists sit on the page as Overview's
    wall (its tile and shadow), Songs are the detected-link rows on a grouped surface,
    hairlines from the text, no rule across columns. */
-:root[data-skin="music"] :is([data-section="hits-albums"], [data-section="hits-playlists"], [data-section="hits-artists"]) > .card-body {
+:root[data-skin="music"] :is([data-section="hits-albums"], [data-section="hits-playlists"], [data-section="hits-artists"], [data-section="hits-music_videos"]) > .card-body {
   padding: 0;
   background: transparent;
   border-radius: 0;
@@ -2401,10 +2384,8 @@
   line-height: var(--lh-15);
 }
 
-/* The Queue's grip covers the 48 px cover with its corners. */
+/* The Queue's grip follows the cover's corners. */
 :root[data-skin="music"] .job-grip {
-  width: 48px;
-  height: 48px;
   border-radius: var(--r-art);
 }
 
@@ -3082,31 +3063,9 @@
     border-top: var(--row-divider);
   }
 
-  /* Queue rows: two-line cards with the cover, hairlines inset to the text. */
-  :root[data-skin="music"] [data-section="jobs"] .job-row {
-    grid-template-columns: 48px minmax(0, 1fr) auto;
-    min-height: 76px;
-    padding: var(--s-3) var(--s-4);
-  }
-
   :root[data-skin="music"] [data-section="jobs"] .job-list > li + li > .job-row::before,
   :root[data-skin="music"] [data-section="jobs"] .job-list > li + li[data-action]::before {
-    left: calc(var(--s-4) + 48px + var(--s-3));
-  }
-
-  :root[data-skin="music"] [data-section="jobs"] .job-row > .art {
-    grid-row: 1 / span 2;
-    align-self: start;
-  }
-
-  :root[data-skin="music"] [data-section="jobs"] .job-progress {
-    grid-column: 2 / -1;
-  }
-
-  /* A finished job has one row: the cover is centered beside it. */
-  :root[data-skin="music"] [data-section="jobs"] .job-row[data-progress="off"] > .art {
-    grid-row: 1;
-    align-self: center;
+    left: calc(var(--s-4) + var(--queue-art) + var(--s-3));
   }
 
   /* Submitted rows too: the bar starts under the title, as in the Queue. */
@@ -3121,14 +3080,6 @@
 
   /* Selecting, the checkbox leads the row: the cover gives its room to the
      title, the status and the reason, and the hairline starts at the text. */
-  :root[data-skin="music"] [data-section="jobs"] .job-list.is-selecting .job-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  :root[data-skin="music"] [data-section="jobs"] .job-list.is-selecting .job-progress {
-    grid-column: 1 / -1;
-  }
-
   :root[data-skin="music"] [data-section="jobs"] .job-list.is-selecting > li + li > .job-row::before {
     left: var(--s-3);
   }

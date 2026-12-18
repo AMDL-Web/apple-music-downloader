@@ -24,7 +24,7 @@ test('linkIssue flags what cannot be sent and what needs attention', () => {
   assert.equal(linkIssue(entry(IGOR)), null);
   const notApple = linkIssue(entry('https://open.spotify.com/album/x'));
   assert.deepEqual([notApple.code, notApple.role, notApple.blocking], ['not_apple', 'danger', true]);
-  assert.equal(linkIssue(entry(VIDEO)).code, 'music_video');
+  assert.equal(linkIssue(entry(VIDEO)), null);
   assert.equal(linkIssue(entry('https://music.apple.com/us/curator/apple-music/976439548')).code, 'unsupported');
   const st = linkIssue(entry(STATION));
   assert.deepEqual([st.code, st.role, st.blocking, st.href], ['needs_token', 'warning', false, '#/settings?section=account']);

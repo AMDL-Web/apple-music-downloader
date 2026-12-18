@@ -367,8 +367,8 @@ marks it missing. Each download of a record is a run, which the API calls a job:
 
 | Route | What it does |
 | --- | --- |
-| `GET /library/albums`, `GET /library/playlists` | List records: `state` (`none`, `partial`, `complete`), `flag` (`failed`, `given_up`, `missing`, `waiting`, `paused`, `unresolved`), `source`, `q`, `sort` (`added`, `name`, `artist`, `release`, `activity`), `limit` (max 500), `offset` |
-| `GET /library/albums/{id}`, `GET /library/playlists/{id}` | One record with `sources`, `in_apple_library`, `last_checked_at` and `tracks`, each with its `files` |
+| `GET /library/albums`, `GET /library/playlists`, `GET /library/music-videos` | List records: `state` (`none`, `partial`, `complete`), `flag` (`failed`, `given_up`, `missing`, `waiting`, `paused`, `unresolved`), `source`, `q`, `sort` (`added`, `name`, `artist`, `release`, `activity`), `limit` (max 500), `offset` |
+| `GET /library/albums/{id}`, `GET /library/playlists/{id}`, `GET /library/music-videos/{id}` | One record with `sources`, `in_apple_library`, `last_checked_at` and `tracks`, each with its `files` |
 | `GET /library/summary` | Records per state and flag, pending adds, the last check |
 | `POST /library/add` | `POST /downloads` plus `codecs` and `now` (`include` works on both) |
 | `POST /library/{kind}/{id}/download` | Queue the record's run now; `{codec}` adds another quality, `{now: true}` puts the run first |
@@ -379,7 +379,13 @@ marks it missing. Each download of a record is a run, which the API calls a job:
 | `GET /library/pending`, `DELETE /library/pending/{id}`, `POST /library/pending/{id}/retry` | Adds waiting for a catalog read |
 | `POST /library/check`, `GET /library/check` | Check the stored files on disk |
 
-`{kind}` is `albums` or `playlists`; another value is `404 resource_not_found`.
+`{kind}` is `albums`, `playlists`, or `music-videos`; another value is `404 resource_not_found`.
+
+Music video records include an optional `file` summary of the saved main file
+(`quality_label`, `codec`, `file_size` in bytes and the producing `last_job_id`).
+Missing fields mean unknown,
+not the requested download quality. This also applies to `resource_updated`
+and the `resource` marks on search results and link lookups.
 
 ```bash
 curl 'http://localhost:18080/api/v1/library/albums?flag=given_up,missing&sort=name'
@@ -811,7 +817,7 @@ media-user-token; the token is never echoed.
 | --- | --- |
 | `url` missing, unknown body field | `400 invalid_request` |
 | Not an Apple Music link the backend parses | `400 invalid_request` |
-| A music video or a live radio station | `400 invalid_request`, `details.link` |
+| A live radio station | `400 invalid_request`, `details.link` |
 | Apple has no resource with the link's id (its 404) | `404 catalog_not_found`, `details.link` |
 | The catalog read fails otherwise | `502 upstream_error`, `details.link` |
 | No answer within 15 seconds | `504 upstream_timeout`, `details.link` |
@@ -847,13 +853,13 @@ curl 'http://localhost:18080/api/v1/search?term=Taylor+Swift&storefront=us&limit
    "url":"https://music.apple.com/us/artist/taylor-swift/159260351","genre":"Pop", …}]}}
 ```
 
-Searches the Apple Music catalog for songs, albums, playlists and artists, one page per group in
+Searches the Apple Music catalog for songs, albums, playlists, artists and music videos, one page per group in
 Apple's relevance order. Nothing is downloaded and no job is created.
 
 | Parameter | Meaning |
 | --- | --- |
 | `term` | Required. Runs of white space count as one space; at most 200 characters. |
-| `types` | A subset of `songs`, `albums`, `playlists`, `artists`, comma-separated or repeated; default all four. Groups come back in that order whatever order is given. |
+| `types` | A subset of `songs`, `albums`, `playlists`, `artists`, `music-videos`, comma-separated or repeated; default all five. Groups come back in that order whatever order is given. |
 | `storefront` | A two-letter storefront code, normally one a logged-in account serves (`GET /accounts` lists their `region`); each hit's `url` carries it. Default `default_storefront` from `GET /system`. |
 | `limit`, `offset` | Hits per group, 1-50 (default 10), and where each group's page starts (default 0). |
 

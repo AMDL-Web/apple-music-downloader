@@ -1765,6 +1765,18 @@ func (msgs Messages) CountStations(count int) string {
 	return Catalog.Format(msgs.locale, "countStations", map[string]any{"count": count})
 }
 
+// CountMusicVideos says "{count, plural, one {# music video} other {# music videos}}"
+// in the language the app shows.
+func CountMusicVideos(count int) string {
+	return Catalog.Say("countMusicVideos", map[string]any{"count": count})
+}
+
+// CountMusicVideos says "{count, plural, one {# music video} other {# music videos}}"
+// in the language of msgs.
+func (msgs Messages) CountMusicVideos(count int) string {
+	return Catalog.Format(msgs.locale, "countMusicVideos", map[string]any{"count": count})
+}
+
 // CountLinks says "{count, plural, one {# link} other {# links}}"
 // in the language the app shows.
 func CountLinks(count int) string {
@@ -4103,6 +4115,90 @@ func AlbumArtworkLabel() string {
 // in the language of msgs.
 func (msgs Messages) AlbumArtworkLabel() string {
 	return Catalog.Format(msgs.locale, "albumArtworkLabel", nil)
+}
+
+// LibraryDownloadedVideos says "Downloaded music videos"
+// in the language the app shows.
+func LibraryDownloadedVideos() string {
+	return Catalog.Say("libraryDownloadedVideos", nil)
+}
+
+// LibraryDownloadedVideos says "Downloaded music videos"
+// in the language of msgs.
+func (msgs Messages) LibraryDownloadedVideos() string {
+	return Catalog.Format(msgs.locale, "libraryDownloadedVideos", nil)
+}
+
+// LibrarySortAdded says "Date added"
+// in the language the app shows.
+func LibrarySortAdded() string {
+	return Catalog.Say("librarySortAdded", nil)
+}
+
+// LibrarySortAdded says "Date added"
+// in the language of msgs.
+func (msgs Messages) LibrarySortAdded() string {
+	return Catalog.Format(msgs.locale, "librarySortAdded", nil)
+}
+
+// LibrarySortName says "Name"
+// in the language the app shows.
+func LibrarySortName() string {
+	return Catalog.Say("librarySortName", nil)
+}
+
+// LibrarySortName says "Name"
+// in the language of msgs.
+func (msgs Messages) LibrarySortName() string {
+	return Catalog.Format(msgs.locale, "librarySortName", nil)
+}
+
+// LibrarySortArtist says "Artist"
+// in the language the app shows.
+func LibrarySortArtist() string {
+	return Catalog.Say("librarySortArtist", nil)
+}
+
+// LibrarySortArtist says "Artist"
+// in the language of msgs.
+func (msgs Messages) LibrarySortArtist() string {
+	return Catalog.Format(msgs.locale, "librarySortArtist", nil)
+}
+
+// VideoFileInfo says "File information"
+// in the language the app shows.
+func VideoFileInfo() string {
+	return Catalog.Say("videoFileInfo", nil)
+}
+
+// VideoFileInfo says "File information"
+// in the language of msgs.
+func (msgs Messages) VideoFileInfo() string {
+	return Catalog.Format(msgs.locale, "videoFileInfo", nil)
+}
+
+// VideoCodec says "Video codec"
+// in the language the app shows.
+func VideoCodec() string {
+	return Catalog.Say("videoCodec", nil)
+}
+
+// VideoCodec says "Video codec"
+// in the language of msgs.
+func (msgs Messages) VideoCodec() string {
+	return Catalog.Format(msgs.locale, "videoCodec", nil)
+}
+
+// VideoQuality says "Video quality"
+// in the language the app shows.
+func VideoQuality() string {
+	return Catalog.Say("videoQuality", nil)
+}
+
+// VideoQuality says "Video quality"
+// in the language of msgs.
+func (msgs Messages) VideoQuality() string {
+	return Catalog.Format(msgs.locale, "videoQuality", nil)
 }
 
 // AlbumFigureSize says "Size"
@@ -8459,6 +8555,30 @@ func FieldStationPathHelp() string {
 // in the language of msgs.
 func (msgs Messages) FieldStationPathHelp() string {
 	return Catalog.Format(msgs.locale, "fieldStationPathHelp", nil)
+}
+
+// FieldGroupMusicVideos says "Music videos"
+// in the language the app shows.
+func FieldGroupMusicVideos() string {
+	return Catalog.Say("fieldGroupMusicVideos", nil)
+}
+
+// FieldGroupMusicVideos says "Music videos"
+// in the language of msgs.
+func (msgs Messages) FieldGroupMusicVideos() string {
+	return Catalog.Format(msgs.locale, "fieldGroupMusicVideos", nil)
+}
+
+// FieldMusicVideoPathLabel says "Music videos"
+// in the language the app shows.
+func FieldMusicVideoPathLabel() string {
+	return Catalog.Say("fieldMusicVideoPathLabel", nil)
+}
+
+// FieldMusicVideoPathLabel says "Music videos"
+// in the language of msgs.
+func (msgs Messages) FieldMusicVideoPathLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMusicVideoPathLabel", nil)
 }
 
 // FieldDiscFolderLabel says "Multi-disc subfolder"

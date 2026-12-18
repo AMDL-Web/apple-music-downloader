@@ -6,7 +6,7 @@
 // action (app.recordsStamp) and the page epoch.
 
 import { useState, useEffect, useRef } from '../ui/preact.js';
-import { getLibrarySummary, listAlbumRecords, listPlaylistRecords, listDownloads, listPendingAdds } from '../api.js';
+import { getLibrarySummary, listAlbumRecords, listPlaylistRecords, listMusicVideoRecords, listDownloads, listPendingAdds } from '../api.js';
 import { tabCounts, FAILED_FLAGS } from '../lib/queue-rows.js';
 
 const REFRESH_MS = 1500;
@@ -24,7 +24,11 @@ export function useQueueFacts(app) {
     let live = true;
     Promise.allSettled([
       getLibrarySummary(),
-      Promise.all([total(listAlbumRecords({ flag: FAILED_FLAGS, limit: 1 })), total(listPlaylistRecords({ flag: FAILED_FLAGS, limit: 1 }))]),
+      Promise.all([
+        total(listAlbumRecords({ flag: FAILED_FLAGS, limit: 1 })),
+        total(listPlaylistRecords({ flag: FAILED_FLAGS, limit: 1 })),
+        total(listMusicVideoRecords({ flag: FAILED_FLAGS, limit: 1 })),
+      ]),
       listDownloads({ resource_kind: 'none', limit: 1 }),
       listPendingAdds({ state: 'failed' }),
     ]).then(([s, f, st, p]) => {
@@ -32,7 +36,7 @@ export function useQueueFacts(app) {
       setFacts((x) => {
         const next = {
           summary: s.status === 'fulfilled' ? s.value : x.summary,
-          failedRecords: f.status === 'fulfilled' ? { albums: f.value[0], playlists: f.value[1] } : x.failedRecords,
+          failedRecords: f.status === 'fulfilled' ? { albums: f.value[0], playlists: f.value[1], music_videos: f.value[2] } : x.failedRecords,
           stations: st.status === 'fulfilled' && st.value ? { ...(st.value.status_counts || {}), total: st.value.total || 0 } : x.stations,
           // A failed read leaves the adds unknown as none, so the Failed list still draws.
           failedAdds: p.status === 'fulfilled' && p.value && Array.isArray(p.value.items) ? p.value.items : x.failedAdds || [],

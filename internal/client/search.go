@@ -70,12 +70,13 @@ type HitGroup struct {
 // SearchResult is the SearchResponse schema; a group that was not asked for
 // is nil.
 type SearchResult struct {
-	Term       string    `json:"term"`
-	Storefront string    `json:"storefront"`
-	Songs      *HitGroup `json:"songs,omitempty"`
-	Albums     *HitGroup `json:"albums,omitempty"`
-	Playlists  *HitGroup `json:"playlists,omitempty"`
-	Artists    *HitGroup `json:"artists,omitempty"`
+	Term        string    `json:"term"`
+	Storefront  string    `json:"storefront"`
+	Songs       *HitGroup `json:"songs,omitempty"`
+	Albums      *HitGroup `json:"albums,omitempty"`
+	Playlists   *HitGroup `json:"playlists,omitempty"`
+	Artists     *HitGroup `json:"artists,omitempty"`
+	MusicVideos *HitGroup `json:"music_videos,omitempty"`
 }
 
 // ArtistSection is one non-empty native Apple Music shelf on an artist page.
@@ -185,6 +186,7 @@ type Album struct {
 // downloads that song alone.
 type AlbumTrack struct {
 	ID                 string   `json:"id"`
+	Kind               string   `json:"kind,omitempty"`
 	URL                string   `json:"url"`
 	DiscNumber         int      `json:"disc_number"`
 	TrackNumber        int      `json:"track_number"`

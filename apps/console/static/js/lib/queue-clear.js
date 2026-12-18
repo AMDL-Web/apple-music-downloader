@@ -16,7 +16,8 @@ export function clearCounts({ summary, counts, stations, feed }) {
   const failed = (counts && counts.failed) || 0;
   const recTotal =
     ((summary && summary.albums && summary.albums.total) || 0) +
-    ((summary && summary.playlists && summary.playlists.total) || 0);
+    ((summary && summary.playlists && summary.playlists.total) || 0) +
+    ((summary && summary.music_videos && summary.music_videos.total) || 0);
   const stTerm = stations ? (stations.completed || 0) + (stations.failed || 0) + (stations.cancelled || 0) : 0;
   const failedPending = (summary && summary.pending && summary.pending.failed) || 0;
   const rawHistory = Math.max(0, recTotal + stTerm + failedPending - (queued + running));

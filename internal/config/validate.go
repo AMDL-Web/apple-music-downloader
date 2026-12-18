@@ -271,6 +271,7 @@ func (c Config) Validate() error {
 		{"download.library_path_format", c.Download.LibraryPathFormat},
 		{"download.playlist_path_format", c.Download.PlaylistPathFormat},
 		{"download.station_path_format", c.Download.StationPathFormat},
+		{"download.music_video_path_format", c.Download.MusicVideoPathFormat},
 	} {
 		if strings.TrimSpace(format.value) == "" {
 			return fmt.Errorf("%s cannot be empty", format.key)
