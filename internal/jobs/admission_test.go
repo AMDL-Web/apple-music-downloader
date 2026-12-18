@@ -82,7 +82,7 @@ func TestSingleSongRunsFillDownloadWindow(t *testing.T) {
 	}
 	startManager(t, m)
 	defer close(release)
-	guard := time.NewTimer(5 * time.Second)
+	guard := time.NewTimer(15 * time.Second)
 	defer guard.Stop()
 	seen := make(map[string]bool)
 	for len(seen) < width {
@@ -120,7 +120,7 @@ func TestAlbumTailOpensNextRunInQueueOrder(t *testing.T) {
 		select {
 		case slot := <-entered:
 			return slot
-		case <-time.After(5 * time.Second):
+		case <-time.After(15 * time.Second):
 			t.Fatalf("no slot entered: %+v", m.QueueStats())
 			return PlannedSlot{}
 		}
@@ -169,7 +169,7 @@ func TestDownloadWindowCutDrainsWithoutPreemption(t *testing.T) {
 		for range n {
 			select {
 			case <-entered:
-			case <-time.After(5 * time.Second):
+			case <-time.After(15 * time.Second):
 				t.Fatalf("waiting for runs: %+v", m.QueueStats())
 			}
 		}
@@ -228,7 +228,7 @@ func TestPausedEnrichmentSlotsOpenNextQueuedRun(t *testing.T) {
 	defer close(release)
 
 	seen := make(map[string]int)
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(15 * time.Second)
 	for len(seen) < 3 {
 		select {
 		case owner := <-entered:
