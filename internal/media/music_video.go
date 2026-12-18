@@ -1,0 +1,820 @@
+package media
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"amdl/internal/applemusic"
+	"amdl/internal/db"
+	"amdl/internal/domain"
+	"amdl/internal/logging"
+	"amdl/internal/pathformat"
+
+	amcore "github.com/SyngUp/amcore-hiro-go"
+	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
+)
+
+type musicVideoCatalog interface {
+	MusicVideo(ctx context.Context, storefront, id string) (applemusic.Song, error)
+}
+
+// FilePathOwnerChecker queries persisted file ownership (SQLite files.path_fold)
+// so distinct music videos that expand to the same output path are disambiguated
+// instead of colliding or falsely skipping each other.
+type FilePathOwnerChecker interface {
+	FindFilePathOwner(ctx context.Context, path, excludeSongID string) (string, error)
+}
+
+// SetFilePathOwnerChecker attaches the database-backed file path ownership
+// checker used for same-name music-video collision disambiguation.
+func (d *Downloader) SetFilePathOwnerChecker(checker FilePathOwnerChecker) {
+	d.filePathOwnerChecker = checker
+}
+
+func (d *Downloader) pathOwnerChecker() FilePathOwnerChecker {
+	if d.filePathOwnerChecker != nil {
+		return d.filePathOwnerChecker
+	}
+	if checker, ok := d.albumDirChecker.(FilePathOwnerChecker); ok {
+		return checker
+	}
+	return nil
+}
+
+// errVideoAdoptedOnReclaim signals that a post-decrypt {Codec} path re-claim
+// adopted an existing file at the resolved final path without overwriting it.
+var errVideoAdoptedOnReclaim = errors.New("video adopted on reclaim")
+
+type mvPathClaim struct {
+	songID string
+	refs   int
+}
+
+// mvPathRegistry serializes in-flight music-video output path ownership across
+// concurrent jobs/tracks in the same process so two distinct music videos with
+// identical ArtistName/SongName never race onto the same .m4v path.
+type mvPathRegistry struct {
+	mu     sync.Mutex
+	claims map[string]mvPathClaim
+}
+
+func newMVPathRegistry() *mvPathRegistry {
+	return &mvPathRegistry{claims: make(map[string]mvPathClaim)}
+}
+
+func (reg *mvPathRegistry) claim(
+	ctx context.Context,
+	basePath, songID string,
+	checkExternal func(context.Context, string) (bool, error),
+) (chosenPath, claimKey string, err error) {
+	if songID == "" {
+		return basePath, "", nil
+	}
+	for attempt := 0; attempt < 64; attempt++ {
+		cand := basePath
+		if attempt == 1 {
+			cand = appendVideoCollisionSuffix(basePath, fmt.Sprintf(" [%s]", songID))
+		} else if attempt > 1 {
+			cand = appendVideoCollisionSuffix(basePath, fmt.Sprintf(" [%s-%d]", songID, attempt))
+		}
+		key := pathformat.FoldPath(filepath.Clean(cand))
+
+		// Reserve the candidate slot before checking external ownership so no
+		// competing song ID can claim, write to SQLite, and release the path in
+		// the gap between checkExternal and registration.
+		reg.mu.Lock()
+		if existing, ok := reg.claims[key]; ok && existing.songID != songID {
+			reg.mu.Unlock()
+			continue
+		}
+		cur := reg.claims[key]
+		cur.songID = songID
+		cur.refs++
+		reg.claims[key] = cur
+		reg.mu.Unlock()
+
+		if checkExternal != nil {
+			taken, cerr := checkExternal(ctx, cand)
+			if cerr != nil {
+				reg.release(key)
+				return "", "", cerr
+			}
+			if taken {
+				reg.release(key)
+				continue
+			}
+		}
+
+		return cand, key, nil
+	}
+	return "", "", fmt.Errorf("music-video path collision for %q: %w", basePath, db.ErrPathTaken)
+}
+
+func (reg *mvPathRegistry) release(key string) {
+	if reg == nil || key == "" {
+		return
+	}
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	cur, ok := reg.claims[key]
+	if !ok {
+		return
+	}
+	cur.refs--
+	if cur.refs <= 0 {
+		delete(reg.claims, key)
+	} else {
+		reg.claims[key] = cur
+	}
+}
+
+func appendVideoCollisionSuffix(path, suffix string) string {
+	ext := filepath.Ext(path)
+	if ext == "" {
+		ext = ".m4v"
+	}
+	base := strings.TrimSuffix(filepath.Base(path), ext)
+	budget := maxSegmentBytes - len(suffix) - len(ext)
+	if budget < 1 {
+		budget = 1
+	}
+	return filepath.Join(filepath.Dir(path), pathformat.CleanCapped(base, budget)+suffix+ext)
+}
+
+func musicVideoQualityLabel(flavor string) string {
+	switch strings.ToLower(strings.TrimSpace(flavor)) {
+	case "1080p":
+		return "1080p"
+	case "hdmv", "720p":
+		return "720p"
+	case "480p":
+		return "480p"
+	case "sdmv", "sd":
+		return "sd"
+	default:
+		if f := strings.TrimSpace(flavor); f != "" {
+			return f
+		}
+		return "classic"
+	}
+}
+
+func musicVideoCodecFromTracks(codecs map[string][]string) string {
+	for _, tag := range codecs["vide"] {
+		if norm := normalizeVideoCodecTag(tag); norm != "" {
+			return norm
+		}
+	}
+	return "m4v"
+}
+
+func musicVideoMetaString(meta map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := meta[k].(string); ok {
+			if s = strings.TrimSpace(s); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// enrichMusicVideoFromAsset fills missing catalog metadata fields from
+// authoritative subPlaybackDispatch Classic asset metadata without overwriting
+// non-empty catalog values.
+func enrichMusicVideoFromAsset(song applemusic.Song, dispatchTitle string, asset amclassic.ClassicAsset) applemusic.Song {
+	song.Kind = applemusic.TypeVideo
+	if song.Name == "" || song.Name == song.ID {
+		if name := firstNonEmpty(asset.Title(), strings.TrimSpace(dispatchTitle)); name != "" {
+			song.Name = name
+		}
+	}
+	if song.ArtistName == "" {
+		song.ArtistName = musicVideoMetaString(asset.Metadata, "artistName")
+	}
+	if song.AlbumName == "" {
+		song.AlbumName = musicVideoMetaString(asset.Metadata, "playlistName", "albumName")
+	}
+	if song.AlbumArtist == "" {
+		song.AlbumArtist = firstNonEmpty(musicVideoMetaString(asset.Metadata, "playlistArtistName"), song.ArtistName)
+	}
+	if len(song.GenreNames) == 0 {
+		if genre := musicVideoMetaString(asset.Metadata, "genre"); genre != "" {
+			song.GenreNames = []string{genre}
+			song.PrimaryGenre = genre
+		}
+	}
+	if song.ReleaseDate == "" {
+		song.ReleaseDate = musicVideoMetaString(asset.Metadata, "releaseDate")
+	}
+	if song.DurationInMillis <= 0 {
+		if ms := asset.DurationMS(); ms > 0 {
+			song.DurationInMillis = ms
+		}
+	}
+	if song.ArtworkURL == "" && strings.TrimSpace(asset.ArtworkURL) != "" {
+		song.ArtworkURL = strings.TrimSpace(asset.ArtworkURL)
+	}
+	return song
+}
+
+func (d *Downloader) resolveMusicVideo(ctx context.Context, storefront, id string) (applemusic.Song, error) {
+	mc, ok := d.catalog.(musicVideoCatalog)
+	if !ok {
+		return applemusic.Song{ID: id, Kind: applemusic.TypeVideo, Name: id}, nil
+	}
+	song, err := mc.MusicVideo(ctx, storefront, id)
+	if err != nil {
+		return applemusic.Song{}, err
+	}
+	song.Kind = applemusic.TypeVideo
+	if song.ID == "" {
+		song.ID = id
+	}
+	if song.Name == "" {
+		song.Name = id
+	}
+	return song, nil
+}
+
+func (r *trackRun) isMusicVideo() bool {
+	return r.target.collectionType == applemusic.TypeVideo ||
+		r.song.IsMusicVideo() || r.initial.IsMusicVideo() ||
+		r.item.Kind == string(applemusic.TypeVideo)
+}
+
+func (r *trackRun) releaseMVPathClaim() {
+	if r.mvClaimedKey != "" {
+		r.d.mvPathClaims.release(r.mvClaimedKey)
+		r.mvClaimedKey = ""
+	}
+}
+
+func (r *trackRun) videoTemplateUsesCodec() bool {
+	if r.target.fixedPath != "" {
+		return false
+	}
+	pattern := pathPattern(r.d.cfg, r.target.collectionType)
+	return pathformat.References(pattern, "Codec")
+}
+
+// resolveVideoOutputPath expands the music-video output path and, when the path
+// is not pinned by a fixed slot path, disambiguates same-name collisions
+// against concurrent downloads, SQLite tracked files, and on-disk MP4 cnID tags.
+func (r *trackRun) resolveVideoOutputPath(ctx context.Context, codec, quality string) (string, error) {
+	basePath := r.target.outputPath(r.d.cfg, r.song, codec, quality)
+	if r.target.fixedPath != "" || r.song.ID == "" {
+		return basePath, nil
+	}
+	if r.d.mvPathClaims == nil {
+		return basePath, nil
+	}
+	r.releaseMVPathClaim()
+	checker := r.d.pathOwnerChecker()
+	chosen, key, err := r.d.mvPathClaims.claim(ctx, basePath, r.song.ID, func(checkCtx context.Context, cand string) (bool, error) {
+		if checker != nil {
+			owner, cerr := checker.FindFilePathOwner(checkCtx, cand, r.song.ID)
+			if cerr != nil {
+				return false, cerr
+			}
+			if owner != "" {
+				return true, nil
+			}
+		}
+		if !r.d.cfg.Simulate.Enabled {
+			if _, exists := statDiskOutput(cand); exists {
+				if cnID := readMP4CatalogID64(cand); cnID > 0 && strconv.FormatInt(cnID, 10) != r.song.ID {
+					return true, nil
+				}
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	r.mvClaimedKey = key
+	return chosen, nil
+}
+
+func probeEncryptedVideoCodec(path string) string {
+	if path == "" {
+		return "m4v"
+	}
+	vinfo, err := probeMP4VideoInfo(path)
+	if err != nil || vinfo.Codec == "" {
+		return "m4v"
+	}
+	return normalizeVideoCodecTag(vinfo.Codec)
+}
+
+func (r *trackRun) syncVideoMetadata(ctx context.Context, song applemusic.Song) {
+	r.song = song
+	item := &r.item
+	item.Kind = string(applemusic.TypeVideo)
+	item.Title = firstNonEmpty(song.Name, item.Title)
+	item.Artist = firstNonEmpty(song.ArtistName, item.Artist)
+	item.Album = firstNonEmpty(song.AlbumName, item.Album)
+	if song.DurationInMillis > 0 {
+		item.DurationMS = song.DurationInMillis
+	}
+	artworkURL, colors := song.DisplayArtwork()
+	item.ArtworkURL = firstNonEmpty(artworkURL, item.ArtworkURL)
+	_ = r.reporter.UpdateItem(ctx, item)
+
+	if r.target.collectionType == applemusic.TypeVideo {
+		changed := false
+		if r.job.Title == "" || r.job.Title == r.song.ID {
+			if song.Name != "" && song.Name != r.job.Title {
+				r.job.Title = song.Name
+				changed = true
+			}
+		}
+		if r.job.ArtistName == "" && song.ArtistName != "" {
+			r.job.ArtistName = song.ArtistName
+			changed = true
+		}
+		if r.job.ArtworkURL == "" && artworkURL != "" {
+			r.job.ArtworkURL = artworkURL
+			r.job.ArtworkBgColor = colors.BgColor
+			r.job.ArtworkTextColor1 = colors.TextColor1
+			r.job.ArtworkTextColor2 = colors.TextColor2
+			r.job.ArtworkTextColor3 = colors.TextColor3
+			r.job.ArtworkTextColor4 = colors.TextColor4
+			changed = true
+		}
+		if r.job.ReleaseDate == "" && song.ReleaseDate != "" {
+			r.job.ReleaseDate = song.ReleaseDate
+			changed = true
+		}
+		if r.job.Genre == "" {
+			if g := applemusic.PrimaryGenre(song.GenreNames); g != "" {
+				r.job.Genre = g
+				changed = true
+			}
+		}
+		if changed {
+			_ = r.base.SetJob(ctx, &r.job)
+		}
+	}
+}
+
+type musicVideoCandidate struct {
+	asset        amclassic.ClassicAsset
+	qualityLabel string
+	simulated    bool
+}
+
+// runMusicVideo carries a standalone or embedded music video through the
+// unified trackRun pipeline: Classic dispatch, ordered quality fallback,
+// collision-safe path claim, global concurrency/disk-pressure permits,
+// progressGate coalescing, async cover enrichment, {Codec} overwrite protection,
+// FairPlay Classic decryption, iTunes stik=6 tagging, and atomic commit.
+func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
+	d, item := r.d, &r.item
+	r.song.Kind = applemusic.TypeVideo
+	item.Kind = string(applemusic.TypeVideo)
+	maxAttempts := r.maxAttempts()
+	templateUsesCodec := r.videoTemplateUsesCodec()
+
+	var (
+		disp       *amcore.ClassicDispatch
+		candidates []musicVideoCandidate
+	)
+
+	if d.cfg.Simulate.Enabled {
+		tier := d.cfg.Download.MusicVideoQuality
+		if tier == "" || tier == "best" {
+			tier = "1080p"
+		}
+		candidates = []musicVideoCandidate{{
+			asset: amclassic.ClassicAsset{
+				Flavor:   tier,
+				FileSize: estimatedMediaBytes(r.song.DurationInMillis, 4_000_000),
+			},
+			qualityLabel: musicVideoQualityLabel(tier),
+			simulated:    true,
+		}}
+	} else {
+		// When the output path does not depend on codec/quality and an existing
+		// file for this same MV ID is already on disk, adopt before dispatching.
+		if !r.target.replace && !d.cfg.Download.OverwriteExisting &&
+			(r.target.fixedPath != "" || !fileNamesQuality(pathPattern(d.cfg, r.target.collectionType))) {
+			prePath, perr := r.resolveVideoOutputPath(ctx, "m4v", "")
+			if perr != nil {
+				return perr
+			}
+			if _, exists := r.media.statOutput(prePath); exists {
+				prevCodec := item.Codec
+				item.Codec = ""
+				skip, err := r.claimOutput(ctx, prePath, "")
+				if skip || err != nil {
+					r.output.release()
+					return err
+				}
+				r.output.release()
+				item.Codec = prevCodec
+			}
+		}
+
+		resolver, ok := d.wrapper.(classicDispatchResolver)
+		if !ok || d.wrapper == nil {
+			return errors.New("music video download requires a logged-in native Apple Music engine")
+		}
+		set(domain.ItemResolving, "Selecting music video stream", nil)
+		selectStart := time.Now()
+		var derr error
+		disp, _, derr = retryValue(ctx, maxAttempts, retryBackoff, func(attempt int) (*amcore.ClassicDispatch, error) {
+			attempts := clampAttempts(maxAttempts)
+			d.setItemAttempt(ctx, r.reporter, item, "download", attempt, attempts, fmt.Sprintf("Dispatching music video (%d/%d)", attempt, attempts))
+			return resolver.ClassicDispatch(amcore.WithRegion(ctx, r.target.storefront), r.song.ID)
+		}, func(failure retryFailure) {
+			d.setRetryFailure(ctx, r.reporter, item, "download", "music-video", failure)
+			d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "dispatch_music_video", "m4v", failure)
+		})
+		r.timings.selectStream += time.Since(selectStart)
+		if derr != nil {
+			if errors.Is(derr, amcore.ErrNoClassicAssets) && r.slot != nil {
+				return slotUnavailableError{err: fmt.Errorf("dispatch music video %s: %w", r.song.ID, derr)}
+			}
+			return fmt.Errorf("dispatch music video %s: %w", r.song.ID, derr)
+		}
+		if disp == nil || len(disp.Assets) == 0 {
+			err := fmt.Errorf("dispatch music video %s: %w", r.song.ID, amcore.ErrNoClassicAssets)
+			if r.slot != nil {
+				return slotUnavailableError{err: err}
+			}
+			return err
+		}
+		var videos []amclassic.ClassicAsset
+		for _, a := range disp.Assets {
+			if a.IsVideo() && strings.TrimSpace(a.URL) != "" && len(a.Sinfs) > 0 {
+				videos = append(videos, a)
+			}
+		}
+		if len(videos) == 0 {
+			err := fmt.Errorf("music video %s has no Classic video assets", r.song.ID)
+			if r.slot != nil {
+				return slotUnavailableError{err: err}
+			}
+			return err
+		}
+		ordered, oerr := amclassic.OrderClassicAssets(videos, d.cfg.Download.MusicVideoQuality, true)
+		if oerr != nil {
+			return fmt.Errorf("select music video quality: %w", oerr)
+		}
+		candidates = make([]musicVideoCandidate, 0, len(ordered))
+		for _, asset := range ordered {
+			candidates = append(candidates, musicVideoCandidate{
+				asset:        asset,
+				qualityLabel: musicVideoQualityLabel(asset.Flavor),
+			})
+		}
+	}
+
+	var (
+		lastErr           error
+		retryableErr      error
+		failedCheckpoints []string
+		requestedTier     = candidates[0].qualityLabel
+	)
+
+	for i, cand := range candidates {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		tier := cand.qualityLabel
+		item.Codec = "m4v"
+		if cand.simulated {
+			item.Codec = "h264"
+		}
+		item.BitDepth, item.SampleRate, item.Bitrate = 0, 0, 0
+		item.ALACDamage = nil
+		item.CodecFallback = nil
+		item.Progress.ResetForAttempt()
+
+		var pendingFallback *domain.CodecFallback
+		if i > 0 {
+			prevTier := candidates[i-1].qualityLabel
+			reason := codecFailureReason(lastErr)
+			pendingFallback = domain.NewCodecFallback(requestedTier, tier, reason)
+			logging.FromContext(ctx, d.logger).Debug("music video quality fallback",
+				"job_id", r.job.ID, "item_id", item.ID, "adam_id", item.AdamID,
+				"from_quality", prevTier, "to_quality", tier, "reason", reason)
+			item.StatusMessage = fmt.Sprintf("Video quality %s failed; falling back to %s", prevTier, tier)
+			_ = r.reporter.UpdateItem(ctx, item)
+			_ = r.reporter.Event(ctx, domain.Event{
+				JobID:   r.job.ID,
+				ItemID:  item.ID,
+				Type:    domain.EventCodecFallback,
+				Phase:   tier,
+				Message: item.StatusMessage,
+				Payload: domain.MarshalEventPayload(*item, map[string]any{
+					"from_codec": prevTier, "to_codec": tier, "requested_codec": requestedTier,
+					"reason": reason, "is_downgrade": pendingFallback != nil && pendingFallback.IsDowngrade,
+				}),
+			})
+		}
+
+		var trackKeys map[string]amclassic.TrackKey
+		if !cand.simulated {
+			var kerr error
+			trackKeys, kerr = disp.DeriveKeys(cand.asset, true)
+			if kerr != nil {
+				lastErr = fmt.Errorf("derive music video keys (%s): %w", cand.asset.Flavor, kerr)
+				if !isNonRetryableError(lastErr) {
+					retryableErr = lastErr
+				}
+				continue
+			}
+			if _, hasVideo := trackKeys["video"]; !hasVideo {
+				lastErr = fmt.Errorf("music video asset %q missing video track key", cand.asset.Flavor)
+				continue
+			}
+			r.syncVideoMetadata(ctx, enrichMusicVideoFromAsset(r.song, disp.Title, cand.asset))
+		}
+
+		info := selectedMediaInfo{
+			MediaURI:   cand.asset.URL,
+			CodecID:    classicCodecID(cand.asset),
+			SampleRate: cand.asset.SampleRate(),
+			Bandwidth:  cand.asset.BitRate(),
+			Classic: &classicMediaInfo{
+				flavor:       cand.asset.Flavor,
+				fileSize:     cand.asset.FileSize,
+				md5:          cand.asset.MD5,
+				chunks:       cand.asset.Chunks,
+				trackKeys:    trackKeys,
+				isVideo:      true,
+				qualityLabel: tier,
+				sampleRate:   cand.asset.SampleRate(),
+			},
+		}
+		d.setItemQuality(ctx, r.reporter, item, 0, info.SampleRate, info.Bandwidth)
+		_ = r.reporter.Event(ctx, domain.Event{
+			JobID:  r.job.ID,
+			ItemID: item.ID,
+			Type:   domain.EventCodecSelected,
+			Phase:  tier,
+			Payload: domain.MarshalEventPayload(*item, map[string]any{
+				"codec_id": info.CodecID, "sample_rate": info.SampleRate, "bitrate": info.Bandwidth,
+				"quality": tier, "attempt": item.Attempt, "max_attempts": item.MaxAttempts,
+			}),
+		})
+
+		initialCodec := item.Codec
+		outPath, perr := r.resolveVideoOutputPath(ctx, initialCodec, tier)
+		if perr != nil {
+			return perr
+		}
+
+		if !templateUsesCodec || cand.simulated {
+			skipped, cerr := r.claimOutput(ctx, outPath, tier)
+			if cerr != nil {
+				r.output.release()
+				if ctx.Err() != nil || errors.Is(cerr, db.ErrPathTaken) {
+					return cerr
+				}
+				lastErr = cerr
+				if !isNonRetryableError(cerr) {
+					retryableErr = cerr
+				}
+				continue
+			}
+			if skipped {
+				r.output.release()
+				for _, cp := range failedCheckpoints {
+					r.media.discardCheckpoint(r.owner, cp)
+				}
+				return nil
+			}
+			r.startEnrich(ctx)
+		}
+
+		estimated := estimatedMediaBytes(r.song.DurationInMillis, info.Bandwidth)
+		if cand.asset.FileSize > 0 {
+			estimated = cand.asset.FileSize
+		}
+		selected := selectedDownloadMedia{
+			info:           info,
+			songID:         r.song.ID,
+			estimatedBytes: estimated,
+		}
+		var keys keyPrefetch
+		checkpointKey := outPath
+
+		// Fetch phase through unified inFlight/download/disk-pressure/progressGate pipeline.
+		fetchCap := clampAttempts(maxAttempts) - r.fetchRetriesUsed
+		fetched, fetchAttempts, fetchErr := retryValue(ctx, fetchCap, retryBackoff, func(n int) (selectedDownloadMedia, error) {
+			dlCtx := ctx
+			if n == fetchCap {
+				_, dlCtx = withFinalAttemptCaps(ctx)
+			}
+			d.setItemAttempt(ctx, r.reporter, item, "download", n, fetchCap, fmt.Sprintf("Downloading music video %s (%d/%d)", tier, n, fetchCap))
+			dlStart := time.Now()
+			res, err := d.downloadSelectedEnhancedMediaWithBackend(dlCtx, r.media, selected, initialCodec, r.owner, checkpointKey, &keys, set)
+			r.timings.download += time.Since(dlStart)
+			return res, err
+		}, func(failure retryFailure) {
+			if r.output.held() && outPath != "" {
+				r.media.discardOutput(outPath)
+			}
+			d.setRetryFailure(ctx, r.reporter, item, "download", tier, failure)
+			d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "download", tier, failure)
+		})
+		r.fetchRetriesUsed += fetchAttempts - 1
+		if fetchErr != nil {
+			r.output.release()
+			if ctx.Err() != nil || isAccountFatalError(fetchErr) {
+				return fetchErr
+			}
+			failedCheckpoints = append(failedCheckpoints, checkpointKey)
+			d.reportCodecFailed(ctx, r.reporter, r.job, *item, tier, "download", fetchCap, fetchAttempts, fetchErr)
+			lastErr = fetchErr
+			if !isNonRetryableError(fetchErr) {
+				retryableErr = fetchErr
+			}
+			continue
+		}
+		if fetchAttempts > 1 {
+			d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "download", tier, fetchAttempts)
+		}
+
+		// When the output path template names {Codec}, probe the encrypted MP4
+		// sample entry (sinf/frma) now to resolve "h264"/"hevc" and claim/adopt
+		// BEFORE decrypting so overwrite_existing=false is strictly honored.
+		attemptCodec := initialCodec
+		if templateUsesCodec && !cand.simulated {
+			probed := probeEncryptedVideoCodec(fetched.rawPath)
+			attemptCodec = probed
+			item.Codec = probed
+			finalPath, rerr := r.resolveVideoOutputPath(ctx, probed, tier)
+			if rerr != nil {
+				cleanupResumableDownload(fetched.rawPath)
+				fetched.release()
+				return rerr
+			}
+			skipped, cerr := r.claimOutput(ctx, finalPath, tier)
+			if cerr != nil {
+				r.output.release()
+				cleanupResumableDownload(fetched.rawPath)
+				fetched.release()
+				if ctx.Err() != nil || errors.Is(cerr, db.ErrPathTaken) {
+					return cerr
+				}
+				lastErr = cerr
+				if !isNonRetryableError(cerr) {
+					retryableErr = cerr
+				}
+				continue
+			}
+			if skipped {
+				cleanupResumableDownload(fetched.rawPath)
+				fetched.release()
+				r.output.release()
+				for _, cp := range failedCheckpoints {
+					r.media.discardCheckpoint(r.owner, cp)
+				}
+				return nil
+			}
+			outPath = finalPath
+			r.startEnrich(ctx)
+
+			// Belt-and-suspenders: if DecryptMP4Stream discovers a different
+			// video codec than the pre-decrypt probe, re-claim before commit.
+			fetched.reclaimVideoOutput = func(reclaimCtx context.Context, detectedCodec string) (string, bool, error) {
+				if detectedCodec == "" || detectedCodec == attemptCodec {
+					return outPath, false, nil
+				}
+				newPath, nerr := r.resolveVideoOutputPath(reclaimCtx, detectedCodec, tier)
+				if nerr != nil {
+					return "", false, nerr
+				}
+				if filepath.Clean(newPath) == filepath.Clean(outPath) {
+					return outPath, false, nil
+				}
+				item.Codec = detectedCodec
+				r.output.release()
+				skip, cerr := r.claimOutput(reclaimCtx, newPath, tier)
+				if cerr != nil {
+					return "", false, cerr
+				}
+				outPath = newPath
+				return newPath, skip, nil
+			}
+		}
+
+		replaceOldPath := ""
+		if r.target.replace && r.target.fixedPath != "" && filepath.Clean(r.target.fixedPath) != filepath.Clean(outPath) {
+			replaceOldPath = r.target.fixedPath
+		}
+
+		// Decrypt, verify, tag (with stik=6 + embedded cover), and commit phase.
+		adoptedOnReclaim := false
+		_, decryptAttempts, decryptErr := retryValue(ctx, maxAttempts, retryBackoff, func(n int) (struct{}, error) {
+			attempts := clampAttempts(maxAttempts)
+			d.setItemAttempt(ctx, r.reporter, item, "decrypt", n, attempts, fmt.Sprintf("Decrypting music video %s (%d/%d)", tier, n, attempts))
+			awaitEnrich := func(waitCtx context.Context) (trackLyrics, []byte, error) {
+				return r.awaitEnrichWithPause(waitCtx, fetched.pauseNetWait)
+			}
+			err := d.downloadEnhancedCodec(ctx, r.job, item, r.song, attemptCodec, awaitEnrich, outPath, fetched, &keys, r.reporter, set, &r.timings)
+			if errors.Is(err, errVideoAdoptedOnReclaim) {
+				// Adopting an existing file on reclaim is a terminal success;
+				// return nil so retryValue never retries and overwrites it.
+				adoptedOnReclaim = true
+				return struct{}{}, nil
+			}
+			return struct{}{}, err
+		}, func(failure retryFailure) {
+			if r.output.held() && outPath != "" {
+				r.media.discardOutput(outPath)
+			}
+			d.setRetryFailure(ctx, r.reporter, item, "decrypt", tier, failure)
+			d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "decrypt", tier, failure)
+		})
+
+		if ctx.Err() == nil {
+			cleanupResumableDownload(fetched.rawPath)
+		}
+		fetched.release()
+		keys.end()
+
+		if adoptedOnReclaim {
+			r.output.release()
+			for _, cp := range failedCheckpoints {
+				r.media.discardCheckpoint(r.owner, cp)
+			}
+			return nil
+		}
+		if decryptErr != nil {
+			r.output.release()
+			if ctx.Err() != nil || errors.Is(decryptErr, db.ErrPathTaken) || isAccountFatalError(decryptErr) {
+				return decryptErr
+			}
+			d.reportCodecFailed(ctx, r.reporter, r.job, *item, tier, "decrypt", maxAttempts, decryptAttempts, decryptErr)
+			lastErr = decryptErr
+			if !isNonRetryableError(decryptErr) {
+				retryableErr = decryptErr
+			}
+			continue
+		}
+		if decryptAttempts > 1 {
+			d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "decrypt", tier, decryptAttempts)
+		}
+
+		for _, cp := range failedCheckpoints {
+			r.media.discardCheckpoint(r.owner, cp)
+		}
+		if replaceOldPath != "" && !d.cfg.Simulate.Enabled {
+			if r.slot != nil {
+				r.replaceOldPath = replaceOldPath
+			} else {
+				_ = os.Remove(replaceOldPath)
+				removeStagedFileParts(replaceOldPath)
+			}
+		}
+
+		outCodec := firstNonEmpty(item.Codec, attemptCodec)
+		outCodecName := strings.ToUpper(outCodec)
+		item.CodecFallback = pendingFallback
+		switch {
+		case i > 0:
+			item.StatusMessage = fmt.Sprintf("Music video completed after fallback to %s (%s)", tier, outCodecName)
+		case fetchAttempts > 1 || decryptAttempts > 1:
+			item.StatusMessage = fmt.Sprintf("Music video completed (%s, %s; %d/%d attempts)", outCodecName, tier, fetchAttempts, decryptAttempts)
+		default:
+			item.StatusMessage = fmt.Sprintf("Music video completed (%s, %s)", outCodecName, tier)
+		}
+		d.persistTerminal(ctx, r.reporter, item, func() domain.Event {
+			return domain.Event{
+				JobID:   r.job.ID,
+				ItemID:  item.ID,
+				Type:    domain.EventItemCompleted,
+				Message: item.StatusMessage,
+				Payload: domain.MarshalEventPayload(*item, map[string]any{
+					"codec": outCodec, "quality": tier,
+					"download_attempts": fetchAttempts, "decrypt_attempts": decryptAttempts,
+					"max_attempts": clampAttempts(maxAttempts),
+				}),
+			}
+		})
+		r.cover = nil
+		r.output.release()
+		return nil
+	}
+
+	if lastErr == nil {
+		lastErr = fmt.Errorf("music video %s download failed", r.song.ID)
+	}
+	if retryableErr != nil && isNonRetryableError(lastErr) {
+		return retryableErr
+	}
+	return lastErr
+}

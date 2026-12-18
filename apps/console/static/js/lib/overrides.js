@@ -38,6 +38,8 @@ const CODEC_VALUES = CODECS.map((c) => c.value);
 /** Selectable values, as in Settings; a server default outside a list is added by choices(). */
 export const SAMPLE_RATES = settingsOptions('alac_max_sample_rate').map((o) => o.value);
 export const BIT_DEPTHS = settingsOptions('alac_max_bit_depth').map((o) => o.value);
+export const MUSIC_VIDEO_QUALITIES = settingsOptions('music_video_quality').map((o) => ({ value: o.value, label: o.label }));
+const MV_QUALITY_VALUES = MUSIC_VIDEO_QUALITIES.map((o) => o.value);
 
 /** The documented defaults (configs/config.example.yaml), used for a key the server leaves out. */
 export const OPTION_DEFAULTS = Object.freeze({
@@ -45,6 +47,7 @@ export const OPTION_DEFAULTS = Object.freeze({
   codec_alternative: true,
   alac_max_sample_rate: 192000,
   alac_max_bit_depth: 24,
+  music_video_quality: 'best',
 });
 
 /** The option keys the page edits, in display order. */
@@ -63,6 +66,8 @@ function validValue(key, v) {
     case 'alac_max_sample_rate':
     case 'alac_max_bit_depth':
       return isPosInt(v);
+    case 'music_video_quality':
+      return typeof v === 'string' && MV_QUALITY_VALUES.includes(v);
     default:
       return false;
   }
@@ -132,7 +137,7 @@ export function rateLabel(hz) {
 }
 
 /** The keys a quality preset sets: every option key. */
-export const QUALITY_KEYS = ['quality_priority', 'codec_alternative', 'alac_max_sample_rate', 'alac_max_bit_depth'];
+export const QUALITY_KEYS = ['quality_priority', 'codec_alternative', 'alac_max_sample_rate', 'alac_max_bit_depth', 'music_video_quality'];
 
 /**
  * The quality presets of the submit row, in menu order. "follow" sends no
@@ -168,7 +173,7 @@ export function presetOverrides(defaults, preset, custom = null) {
   return buildOverrides(defaults, presetValues(defaults, preset, custom));
 }
 
-const SHORT = { alac: 'ALAC', ec3: 'Dolby Atmos', ac3: 'Dolby Digital', aac: 'AAC', 'aac-classic': 'AAC Classic', he: 'HE-AAC', xhe: 'xHE-AAC', 'aac-binaural': 'AAC binaural', 'aac-downmix': 'AAC downmix', 'he-binaural': 'HE-AAC binaural', 'he-downmix': 'HE-AAC downmix' };
+const SHORT = { alac: 'ALAC', ec3: 'Dolby Atmos', ac3: 'Dolby Digital', aac: 'AAC', 'aac-classic': 'AAC Classic', he: 'HE-AAC', xhe: 'xHE-AAC', 'aac-binaural': 'AAC binaural', 'aac-downmix': 'AAC downmix', 'he-binaural': 'HE-AAC binaural', 'he-downmix': 'HE-AAC downmix', h264: 'H.264', avc: 'H.264', hevc: 'HEVC', h265: 'HEVC', m4v: 'M4V' };
 const LONG = { ...SHORT, alac: 'ALAC (lossless)' };
 
 /** A codec's short name ("Dolby Atmos"), as Settings and the record drawer say it; `long` spells ALAC as "ALAC (lossless)". */
@@ -220,10 +225,41 @@ export const AAC_LC = 'AAC-LC, 256 kbps';
  * probe saw, else AAC_LC through the fallback, or nothing without it; plus
  * probeWarning. Returns {text, warning}.
  */
+const VIDEO_SLOT_IDS = new Set(['4k', '1080p', '720p', '480p', 'sd', 'h264', 'hevc', 'video']);
+
+// Matches amcore-hiro-go/classic.OrderClassicAssets preference order so the
+// preview predicts the exact tier the backend selects when the asked tier is absent.
+const VIDEO_FALLBACK_ORDER = {
+  best: ['4k', '1080p', '720p', '480p', 'sd'],
+  '4k': ['4k', '1080p', '720p', '480p', 'sd'],
+  '1080p': ['1080p', '720p', '480p', 'sd'],
+  '720p': ['720p', '1080p', '480p', 'sd'],
+  '480p': ['480p', 'sd', '720p', '1080p'],
+  sd: ['sd', '480p', '720p', '1080p'],
+};
+
+function pickVideoSlot(want, offered) {
+  const order = VIDEO_FALLBACK_ORDER[want] || VIDEO_FALLBACK_ORDER.best;
+  for (const id of order) {
+    const hit = offered.find((s) => s.id === id);
+    if (hit) return hit;
+  }
+  return offered[0];
+}
+
 export function probedQuality(values, slots) {
   const list = values && Array.isArray(values.quality_priority) ? values.quality_priority : [];
   const tried = values && values.codec_alternative === false ? list.slice(0, 1) : list;
   const offered = (Array.isArray(slots) ? slots : []).filter((s) => s.tracks > 0);
+  if (offered.length > 0 && offered.every((s) => VIDEO_SLOT_IDS.has(s.id) || s.codec === 'h264' || s.codec === 'hevc')) {
+    const want = String((values && values.music_video_quality) || 'best').trim().toLowerCase() || 'best';
+    const picked = pickVideoSlot(want, offered);
+    const codec = picked.codec ? codecName(picked.codec) : '';
+    const detail = [codec, picked.best].filter(Boolean).join(', ');
+    const text = detail && !String(picked.label || '').toLowerCase().includes(detail.toLowerCase()) ? `${picked.label || picked.id} (${detail})` : picked.label || detail || picked.id;
+    const warning = want !== 'best' && picked.id !== want ? `${want} not offered` : '';
+    return { text, warning };
+  }
   let text = 'nothing';
   for (const c of tried) {
     if (c === 'aac-lc') {

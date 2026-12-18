@@ -259,16 +259,26 @@ export const logoutWrapper = (username) => request('POST', '/api/v1/wrapper/logo
 /** Clears the default account's library-sync anchor; the next poll re-anchors without submitting albums. */
 export const resetLibrarySync = () => request('POST', '/api/v1/library-sync/reset');
 
-// Records (/library): `kind` is album(s) or playlist(s).
-const rec = (kind) => (kind === 'playlists' || kind === 'playlist' ? 'playlists' : 'albums');
+// Records (/library): `kind` is album(s), playlist(s) or music-video(s).
+const rec = (kind) =>
+  kind === 'playlists' || kind === 'playlist'
+    ? 'playlists'
+    : kind === 'music-videos' || kind === 'music-video'
+      ? 'music-videos'
+      : 'albums';
 /** Record counts per state and flag, pending adds and the last disk check (LibrarySummary). */
 export const getLibrarySummary = () => request('GET', '/api/v1/library/summary');
 /** One page of album records: query {state?, flag?, source?, q?, sort?, limit?, offset?}; {items, total}. */
 export const listAlbumRecords = (query) => request('GET', '/api/v1/library/albums', query);
 export const listPlaylistRecords = (query) => request('GET', '/api/v1/library/playlists', query);
+export const listMusicVideoRecords = (query) => request('GET', '/api/v1/library/music-videos', query);
 /** One record with its tracks and their slots (RecordDetail); 404 resource_not_found. */
-export const getRecord = (kind, id) =>
-  rec(kind) === 'playlists' ? request('GET', `/api/v1/library/playlists/${encodeURIComponent(id)}`) : request('GET', `/api/v1/library/albums/${encodeURIComponent(id)}`);
+export const getRecord = (kind, id) => {
+  const k = rec(kind);
+  if (k === 'playlists') return request('GET', `/api/v1/library/playlists/${encodeURIComponent(id)}`);
+  if (k === 'music-videos') return request('GET', `/api/v1/library/music-videos/${encodeURIComponent(id)}`);
+  return request('GET', `/api/v1/library/albums/${encodeURIComponent(id)}`);
+};
 /** Queues the record's run now; body {codec?, songs?, now?}: a codec adds that quality as another slot. */
 export const downloadRecord = (kind, id, body = {}) => request('POST', `/api/v1/library/${rec(kind)}/${encodeURIComponent(id)}/download`, undefined, { body });
 /** Downloads again: body {what: all|audio|lyrics|covers, slot?, songs?, codecs?, states?}; 409 run_active. */

@@ -170,9 +170,14 @@ export function songsIn(record, states) {
   }).map((t) => t.song_id);
 }
 
-/** A record kind's word: "album" or "playlist", plural with n !== 1. */
+/** A record kind's word: "album", "playlist" or "music video", plural with n !== 1. */
 export const kindWord = (kind, n = 1) => {
-  const one = kind === 'playlists' || kind === 'playlist' ? 'playlist' : 'album';
+  const one =
+    kind === 'playlists' || kind === 'playlist'
+      ? 'playlist'
+      : kind === 'music-videos' || kind === 'music-video'
+        ? 'music video'
+        : 'album';
   return n === 1 ? one : `${one}s`;
 };
 

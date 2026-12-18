@@ -50,6 +50,8 @@ func (s *Server) resourceMarks(ctx context.Context, typ applemusic.URLType, ids 
 		return s.store.RecordMarks(ctx, domain.ResourceAlbum, ids)
 	case applemusic.TypePlaylist:
 		return s.store.RecordMarks(ctx, domain.ResourcePlaylist, ids)
+	case applemusic.TypeVideo:
+		return s.store.RecordMarks(ctx, domain.ResourceMusicVideo, ids)
 	case applemusic.TypeSong:
 		return s.store.SongMarks(ctx, ids)
 	}

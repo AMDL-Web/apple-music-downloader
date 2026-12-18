@@ -36,6 +36,13 @@ type playlistResource struct {
 	ActivityAt  time.Time `json:"activity_at"`
 }
 
+// musicVideoResource is the MusicVideoResource schema.
+type musicVideoResource struct {
+	domain.MusicVideo
+	ActiveJobID string    `json:"active_job_id,omitempty"`
+	ActivityAt  time.Time `json:"activity_at"`
+}
+
 // fileSlot is the FileSlot schema: one quality of one track copy. Path is
 // absolute.
 type fileSlot struct {
@@ -63,6 +70,7 @@ type fileSlot struct {
 // song of a playlist record, with its slots.
 type recordTrack struct {
 	SongID       string              `json:"song_id"`
+	Kind         string              `json:"kind,omitempty"`
 	DiscNumber   int                 `json:"disc_number,omitempty"`
 	TrackNumber  int                 `json:"track_number,omitempty"`
 	SongNumber   int                 `json:"song_number,omitempty"`
@@ -96,7 +104,7 @@ func resourceKind(r *http.Request) (domain.ResourceKind, bool) {
 func recordRef(w http.ResponseWriter, r *http.Request) (domain.ResourceKind, string, bool) {
 	kind, ok := resourceKind(r)
 	if !ok {
-		writeError(w, http.StatusNotFound, CodeResourceNotFound, fmt.Sprintf("no record kind %q: albums or playlists", r.PathValue("kind")))
+		writeError(w, http.StatusNotFound, CodeResourceNotFound, fmt.Sprintf("no record kind %q: albums, playlists or music-videos", r.PathValue("kind")))
 		return "", "", false
 	}
 	return kind, r.PathValue("id"), true
@@ -179,7 +187,8 @@ func (s *Server) listLibrary(kind domain.ResourceKind) http.HandlerFunc {
 		}
 		var items any
 		var total int
-		if kind == domain.ResourceAlbum {
+		switch kind {
+		case domain.ResourceAlbum:
 			list, n, err := s.store.ListAlbums(r.Context(), filter)
 			if err != nil {
 				writeStoreError(w, "list album records", err)
@@ -190,7 +199,7 @@ func (s *Server) listLibrary(kind domain.ResourceKind) http.HandlerFunc {
 				out = append(out, albumResource{Album: it.Record, ActiveJobID: it.ActiveJobID, ActivityAt: it.ActivityAt})
 			}
 			items, total = out, n
-		} else {
+		case domain.ResourcePlaylist:
 			list, n, err := s.store.ListPlaylists(r.Context(), filter)
 			if err != nil {
 				writeStoreError(w, "list playlist records", err)
@@ -199,6 +208,17 @@ func (s *Server) listLibrary(kind domain.ResourceKind) http.HandlerFunc {
 			out := make([]playlistResource, 0, len(list))
 			for _, it := range list {
 				out = append(out, playlistResource{Playlist: it.Record, ActiveJobID: it.ActiveJobID, ActivityAt: it.ActivityAt})
+			}
+			items, total = out, n
+		case domain.ResourceMusicVideo:
+			list, n, err := s.store.ListMusicVideos(r.Context(), filter)
+			if err != nil {
+				writeStoreError(w, "list music-video records", err)
+				return
+			}
+			out := make([]musicVideoResource, 0, len(list))
+			for _, it := range list {
+				out = append(out, musicVideoResource{MusicVideo: it.Record, ActiveJobID: it.ActiveJobID, ActivityAt: it.ActivityAt})
 			}
 			items, total = out, n
 		}
@@ -251,8 +271,10 @@ func (s *Server) recordBody(r *http.Request, kind domain.ResourceKind, id string
 	if err != nil {
 		return nil, err
 	}
-	if in, ok := s.appleLibrary.Membership(ctx, pin, string(kind)+"s", []string{id})[id]; ok {
-		detail.InAppleLibrary = &in
+	if kind != domain.ResourceMusicVideo {
+		if in, ok := s.appleLibrary.Membership(ctx, pin, string(kind)+"s", []string{id})[id]; ok {
+			detail.InAppleLibrary = &in
+		}
 	}
 	active, _, err := s.store.ActiveRunID(ctx, kind, id)
 	if err != nil {
@@ -263,7 +285,8 @@ func (s *Server) recordBody(r *http.Request, kind domain.ResourceKind, id string
 		return nil, err
 	}
 	detail.Tracks = []recordTrack{}
-	if kind == domain.ResourceAlbum {
+	switch kind {
+	case domain.ResourceAlbum:
 		album, err := s.store.GetAlbum(ctx, id)
 		if err != nil {
 			return nil, err
@@ -274,7 +297,7 @@ func (s *Server) recordBody(r *http.Request, kind domain.ResourceKind, id string
 		}
 		for _, t := range tracks {
 			detail.Tracks = append(detail.Tracks, recordTrack{
-				SongID: t.SongID, DiscNumber: t.DiscNumber, TrackNumber: t.TrackNumber, SongNumber: t.SongNumber,
+				SongID: t.SongID, Kind: t.MediaKind(), DiscNumber: t.DiscNumber, TrackNumber: t.TrackNumber, SongNumber: t.SongNumber,
 				Name: t.Name, ArtistName: t.ArtistName, DurationMS: t.DurationMS, HasLyrics: t.HasLyrics,
 				Wanted: t.Wanted, Availability: t.Availability, Files: orEmpty(slots[t.SongID]),
 			})
@@ -283,26 +306,42 @@ func (s *Server) recordBody(r *http.Request, kind domain.ResourceKind, id string
 			albumResource
 			recordDetail
 		}{albumResource{Album: album, ActiveJobID: active, ActivityAt: activity}, detail}, nil
-	}
-	playlist, err := s.store.GetPlaylist(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	tracks, err := s.store.ListPlaylistTracks(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	for _, t := range tracks {
+	case domain.ResourceMusicVideo:
+		mv, err := s.store.GetMusicVideo(ctx, id)
+		if err != nil {
+			return nil, err
+		}
 		detail.Tracks = append(detail.Tracks, recordTrack{
-			SongID: t.SongID, Position: t.Position, Name: t.Name, ArtistName: t.ArtistName, AlbumName: t.AlbumName,
-			DurationMS: t.DurationMS, HasLyrics: t.HasLyrics, Wanted: t.RemovedAt == nil, Availability: t.Availability,
-			RemovedAt: t.RemovedAt, Files: orEmpty(slots[t.SongID]),
+			SongID: mv.ID, Kind: string(domain.ResourceMusicVideo), SongNumber: 1,
+			Name: mv.Name, ArtistName: mv.ArtistName, AlbumName: mv.AlbumName,
+			DurationMS: mv.DurationMS, Wanted: true, Availability: domain.Available,
+			Files: orEmpty(slots[mv.ID]),
 		})
+		return struct {
+			musicVideoResource
+			recordDetail
+		}{musicVideoResource{MusicVideo: mv, ActiveJobID: active, ActivityAt: activity}, detail}, nil
+	default:
+		playlist, err := s.store.GetPlaylist(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		tracks, err := s.store.ListPlaylistTracks(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range tracks {
+			detail.Tracks = append(detail.Tracks, recordTrack{
+				SongID: t.SongID, Kind: t.MediaKind(), Position: t.Position, Name: t.Name, ArtistName: t.ArtistName, AlbumName: t.AlbumName,
+				DurationMS: t.DurationMS, HasLyrics: t.HasLyrics, Wanted: t.RemovedAt == nil, Availability: t.Availability,
+				RemovedAt: t.RemovedAt, Files: orEmpty(slots[t.SongID]),
+			})
+		}
+		return struct {
+			playlistResource
+			recordDetail
+		}{playlistResource{Playlist: playlist, ActiveJobID: active, ActivityAt: activity}, detail}, nil
 	}
-	return struct {
-		playlistResource
-		recordDetail
-	}{playlistResource{Playlist: playlist, ActiveJobID: active, ActivityAt: activity}, detail}, nil
 }
 
 func orEmpty[T any](v []T) []T {
@@ -325,6 +364,11 @@ func (s *Server) librarySummary(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, "count playlist records", err)
 		return
 	}
+	musicVideos, err := s.store.CountRecords(r.Context(), domain.ResourceMusicVideo, now)
+	if err != nil {
+		writeStoreError(w, "count music-video records", err)
+		return
+	}
 	pending, err := s.store.CountPending(r.Context())
 	if err != nil {
 		writeStoreError(w, "count pending adds", err)
@@ -335,7 +379,7 @@ func (s *Server) librarySummary(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, "read the last disk check", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"albums": albums, "playlists": playlists, "pending": pending, "check": check})
+	writeJSON(w, http.StatusOK, map[string]any{"albums": albums, "playlists": playlists, "music_videos": musicVideos, "pending": pending, "check": check})
 }
 
 // libraryAddRequest is the LibraryAddRequest schema.
@@ -459,9 +503,15 @@ func (s *Server) downloadRecord(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 && !decodeJSONBody(w, r, &req, true) {
 		return
 	}
-	if req.Codec != "" && !slices.Contains(config.Codecs, req.Codec) {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, fmt.Sprintf("codec %q is not one of %s", req.Codec, strings.Join(config.Codecs, ", ")))
-		return
+	if req.Codec != "" {
+		if kind == domain.ResourceMusicVideo {
+			writeError(w, http.StatusBadRequest, CodeInvalidRequest, "additional audio quality slots are not supported for music videos")
+			return
+		}
+		if !slices.Contains(config.Codecs, req.Codec) {
+			writeError(w, http.StatusBadRequest, CodeInvalidRequest, fmt.Sprintf("codec %q is not one of %s", req.Codec, strings.Join(config.Codecs, ", ")))
+			return
+		}
 	}
 	res, err := s.manager.DownloadRecord(r.Context(), jobs.RecordDownload{Kind: kind, ID: id, Codec: req.Codec, SongIDs: req.Songs, Now: req.Now})
 	if err != nil {
@@ -599,11 +649,11 @@ func (s *Server) resetLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	var kinds []domain.ResourceKind
 	if req.Kind == "" {
-		kinds = []domain.ResourceKind{domain.ResourceAlbum, domain.ResourcePlaylist}
+		kinds = []domain.ResourceKind{domain.ResourceAlbum, domain.ResourcePlaylist, domain.ResourceMusicVideo}
 	} else if kind, ok := domain.ParseResourceKindPlural(req.Kind); ok {
 		kinds = []domain.ResourceKind{kind}
 	} else {
-		writeError(w, http.StatusBadRequest, CodeInvalidScope, "kind must be albums or playlists")
+		writeError(w, http.StatusBadRequest, CodeInvalidScope, "kind must be albums, playlists or music-videos")
 		return
 	}
 	states := req.States
@@ -682,7 +732,7 @@ func (s *Server) startCheck(w http.ResponseWriter, r *http.Request) {
 	if req.Kind != "" || req.ID != "" {
 		kind, ok := domain.ParseResourceKindPlural(req.Kind)
 		if !ok || req.ID == "" {
-			writeError(w, http.StatusBadRequest, CodeInvalidScope, "kind (albums or playlists) and id go together; neither checks the whole library")
+			writeError(w, http.StatusBadRequest, CodeInvalidScope, "kind (albums, playlists or music-videos) and id go together; neither checks the whole library")
 			return
 		}
 		creq.Resource = &domain.ResourceRef{Kind: kind, ID: req.ID}

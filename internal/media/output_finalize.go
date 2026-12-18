@@ -107,7 +107,19 @@ func (r *trackRun) adoptExisting(ctx context.Context, outPath string, size int64
 	item := &r.item
 	r.media.discardCheckpoint(r.owner, outPath)
 	info := r.media.outputInfo(outPath)
-	if item.Codec == "" && info.codec != "" {
+	if r.isMusicVideo() {
+		// Adopted video files record their probed codec, resolution, sample
+		// rate, and bitrate rather than inheriting the candidate attempt's.
+		item.BitDepth = 0
+		if info.codec != "" {
+			item.Codec = info.codec
+		} else if item.Codec == "m4v" {
+			item.Codec = ""
+		}
+		item.SampleRate = info.sampleRate
+		item.Bitrate = info.bitrate
+		r.quality = info.quality
+	} else if item.Codec == "" && info.codec != "" {
 		item.Codec = info.codec
 		item.BitDepth = info.bitDepth
 		item.SampleRate = info.sampleRate
@@ -133,7 +145,7 @@ func (r *trackRun) adoptExisting(ctx context.Context, outPath string, size int64
 	item.Attempt = 0
 	item.MaxAttempts = 0
 	item.StatusMessage = "File already exists; kept"
-	if r.d.albumRG != nil {
+	if r.d.albumRG != nil && !r.isMusicVideo() {
 		r.d.albumRG.recordSkipped(outPath, item.Codec, item.DurationMS)
 	}
 	r.d.persistTerminal(ctx, r.reporter, item, func() domain.Event {
@@ -141,10 +153,11 @@ func (r *trackRun) adoptExisting(ctx context.Context, outPath string, size int64
 	})
 }
 
-// sampleEntryKinds is the audio sample entry type of each codec's file.
+// sampleEntryKinds is the audio/video sample entry type of each codec's file.
 var sampleEntryKinds = map[string]string{
 	"alac": "alac", "flac": "flac", "ec3": "ec-3", "ac3": "ac-3",
 	"aac": "mp4a", "aac-classic": "mp4a", "he": "mp4a", "xhe": "mp4a", "aac-binaural": "mp4a", "aac-downmix": "mp4a", "he-binaural": "mp4a", "he-downmix": "mp4a",
+	"h264": "avc1", "hevc": "hvc1",
 }
 
 // adoptedCodec is the codec of a file adopted at a slot's path whose audio
@@ -167,6 +180,10 @@ func adoptedCodec(entry, selected string) (codec string, same bool) {
 		return "ec3", false
 	case "ac-3":
 		return "ac3", false
+	case "avc1", "avc3":
+		return "h264", selected == "h264" || selected == "m4v"
+	case "hvc1", "hev1":
+		return "hevc", selected == "hevc" || selected == "m4v"
 	}
 	return "", false
 }
@@ -308,14 +325,18 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	}
 	// The sidecars are staged beside their final names now and renamed into
 	// place once the track is committed, so a failed attempt never touches the
-	// sidecars of a file it was going to replace.
+	// sidecars of a file it was going to replace. Music videos do not carry
+	// audio lyrics sidecars or embedded lyrics.
+	isVideo := out.staged.isVideo || out.song.IsMusicVideo()
 	var sidecars stagedSidecars
 	defer sidecars.discard()
-	if err := sidecars.stageLyrics(backend, out.outPath, d.cfg.Download.LyricsFiles, lyrics); err != nil {
-		return fmt.Errorf("write lyrics file: %w", err)
+	if !isVideo {
+		if err := sidecars.stageLyrics(backend, out.outPath, d.cfg.Download.LyricsFiles, lyrics); err != nil {
+			return fmt.Errorf("write lyrics file: %w", err)
+		}
 	}
 	embedded := ""
-	if d.cfg.Download.EmbedLyrics {
+	if !isVideo && d.cfg.Download.EmbedLyrics {
 		embedded = lyrics.embedded
 	}
 	convertToFLAC := out.codec == "alac" && d.cfg.Download.LosslessFormat == config.LosslessFormatFLAC
@@ -452,7 +473,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		return fmt.Errorf("%s: %w", out.labels.commitErr, err)
 	}
 	commitSpan.End("bytes", size)
-	if d.albumRG != nil {
+	if d.albumRG != nil && !isVideo {
 		d.albumRG.recordDownloadedWithLayout(out.outPath, outCodec, out.song.DurationInMillis, measuredLoudness, staged.headFaststart)
 	}
 	logging.FromContext(ctx, d.logger).Debug("track output committed",

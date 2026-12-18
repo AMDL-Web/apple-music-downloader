@@ -273,6 +273,10 @@ download:
   # playlist_path_format, with {StationName}/{StationId} for the station's name/id; {SongNumber}
   # is the 1-based position. When the key is absent, the value below applies. Runtime key.
   station_path_format: "stations/{StationName}/{SongNumber:02d}. {SongName}"
+  # string template: output path for music video (music-video/<slug>/<id>) tasks (extension ".m4v").
+  # Supports {ArtistName}, {SongName}, {AlbumName}, {SongId}, {ReleaseDate}, {Quality}, {Codec}, etc.
+  # When the key is absent, the value below applies. Runtime key.
+  music_video_path_format: "music-videos/{ArtistName}/{SongName}"
   # string template: optional single-segment subfolder name inserted under the album folder for
   # multi-disc library releases (disc count > 1), for example "CD{DiscNumber}" (CD1, CD2),
   # "Disc {DiscNumber}" (Disc 1, Disc 2), or "CD{DiscNumber:02d}" (CD01, CD02). Single-disc
@@ -453,6 +457,8 @@ download:
   # integer seconds: capture duration for live radio station recordings (station/ra.xxxx where isLive=true).
   # Allowed range: 1-3600 (0 uses the default 30s). Default: 30.
   radio_duration_seconds: 30
+  # string: preferred Classic music video quality tier: best, 1080p, 720p, 480p, or sd. Default: best.
+  music_video_quality: "best"
 
 simulate:
   # All simulate keys are runtime-mutable through PUT /api/v1/config and

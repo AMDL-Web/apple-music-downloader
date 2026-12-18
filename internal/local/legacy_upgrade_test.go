@@ -464,7 +464,7 @@ func TestClearLegacyWrapperUpgradeMigratesCleanlyOnNextStart(t *testing.T) {
 	_ = checkDB.QueryRow(`PRAGMA user_version`).Scan(&afterVer)
 	_ = checkDB.QueryRow(`PRAGMA integrity_check`).Scan(&afterIC)
 	_ = checkDB.QueryRow(`SELECT COUNT(*) FROM albums WHERE id = 'alb-v23'`).Scan(&afterAlbums)
-	if afterVer != 15 || afterIC != "ok" || afterAlbums != 1 {
+	if afterVer != 16 || afterIC != "ok" || afterAlbums != 1 {
 		t.Fatalf("post-upgrade db state invalid: ver=%d integrity=%q albums=%d", afterVer, afterIC, afterAlbums)
 	}
 }

@@ -12,7 +12,7 @@ import (
 )
 
 var allowedListTypes = map[string]struct{}{
-	"song": {}, "album": {}, "playlist": {}, "artist": {}, "station": {},
+	"song": {}, "album": {}, "playlist": {}, "artist": {}, "station": {}, "music-video": {},
 }
 
 func parseJobListFilter(r *http.Request) (db.JobListFilter, error) {
@@ -48,16 +48,16 @@ func parseJobListFilter(r *http.Request) (db.JobListFilter, error) {
 
 	for _, t := range parseCSVQuery(q, "type") {
 		if _, ok := allowedListTypes[t]; !ok {
-			return filter, fmt.Errorf("type %q is not supported; allowed: song, album, playlist, artist, station", t)
+			return filter, fmt.Errorf("type %q is not supported; allowed: song, album, playlist, artist, station, music-video", t)
 		}
 		filter.Types = append(filter.Types, t)
 	}
 
 	switch kind := domain.ResourceKind(q.Get("resource_kind")); kind {
-	case "", domain.ResourceAlbum, domain.ResourcePlaylist, db.NoRecord:
+	case "", domain.ResourceAlbum, domain.ResourcePlaylist, domain.ResourceMusicVideo, db.NoRecord:
 		filter.ResourceKind = kind
 	default:
-		return filter, fmt.Errorf("resource_kind must be album, playlist or none")
+		return filter, fmt.Errorf("resource_kind must be album, playlist, music-video or none")
 	}
 	filter.ResourceID = strings.TrimSpace(q.Get("resource_id"))
 	for _, t := range parseCSVQuery(q, "trigger") {

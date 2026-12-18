@@ -820,6 +820,9 @@ func (r *detachTestRecordReporter) ApplyAlbumRead(context.Context, db.AlbumRead)
 func (r *detachTestRecordReporter) ApplyPlaylistRead(context.Context, db.PlaylistRead) error {
 	return nil
 }
+func (r *detachTestRecordReporter) ApplyMusicVideoRead(context.Context, db.MusicVideoRead) error {
+	return nil
+}
 func (r *detachTestRecordReporter) PlanRun(context.Context, domain.Job) (jobs.Plan, error) {
 	return r.plan, nil
 }

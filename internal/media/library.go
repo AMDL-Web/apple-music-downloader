@@ -169,6 +169,10 @@ func libraryTrackPathFor(cfg config.Config, p libraryPlacement, codec, quality s
 		track.DiscCount = discCount
 	}
 	outCodec, ext := outputCodecAndExt(cfg.Download, codec)
+	if track.IsMusicVideo() {
+		outCodec = codec
+		ext = ".m4v"
+	}
 	segments := strings.Split(cfg.Download.LibraryPathFormat, "/")
 	name := safeName(formatPattern(segments[len(segments)-1], pathTemplateContext{song: track, collectionIndex: p.Number, codec: outCodec, quality: quality, artistSeparator: cfg.Download.ArtistSeparator})) + ext
 	dir := p.ExistingTrackDir

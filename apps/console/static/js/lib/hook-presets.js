@@ -20,6 +20,7 @@ export const HOOK_TYPES = [
   { id: 'playlist', label: 'Playlists' },
   { id: 'artist', label: 'Artists' },
   { id: 'station', label: 'Stations' },
+  { id: 'music-video', label: 'Music videos' },
 ];
 
 /** The preset kinds GET /hooks/presets names, in the editor's order, with their headings. */

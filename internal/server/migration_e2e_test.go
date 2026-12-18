@@ -390,10 +390,10 @@ entries:
 	}
 	srv1.stop(t)
 
-	// Verify DB upgraded to v15 with all v12 rows intact and WAL-safe .v12.bak created.
+	// Verify DB upgraded to v16 with all v12 rows intact and WAL-safe .v12.bak created.
 	ver, albums := sqliteUserVersionAndCount(t, dbPath, "albums")
-	if ver != 15 || albums != 1 {
-		t.Fatalf("upgraded db: ver=%d albums=%d, want 15 and 1", ver, albums)
+	if ver != 16 || albums != 1 {
+		t.Fatalf("upgraded db: ver=%d albums=%d, want 16 and 1", ver, albums)
 	}
 	bakVer, bakAlbums := sqliteUserVersionAndCount(t, dbPath+".v12.bak", "albums")
 	if bakVer != 12 || bakAlbums != 1 {

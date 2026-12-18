@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
@@ -31,6 +33,48 @@ func probeMP4AudioInfo(path string) (ammp4.AudioStreamInfo, error) {
 		return ammp4.AudioStreamInfo{}, err
 	}
 	return ammp4.ProbeAudioInfo(f, stat.Size())
+}
+
+func probeMP4VideoInfo(path string) (ammp4.VideoStreamInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return ammp4.VideoStreamInfo{}, err
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return ammp4.VideoStreamInfo{}, err
+	}
+	return ammp4.ProbeVideoInfo(f, stat.Size())
+}
+
+func normalizeVideoCodecTag(tag string) string {
+	switch strings.ToLower(strings.TrimSpace(tag)) {
+	case "avc1", "avc3":
+		return "h264"
+	case "hvc1", "hev1":
+		return "hevc"
+	default:
+		if s := strings.ToLower(strings.TrimSpace(tag)); s != "" {
+			return s
+		}
+		return "m4v"
+	}
+}
+
+func videoQualityFromHeight(height int) string {
+	switch {
+	case height >= 1080:
+		return "1080p"
+	case height >= 720:
+		return "720p"
+	case height >= 480:
+		return "480p"
+	case height > 0:
+		return "sd"
+	default:
+		return ""
+	}
 }
 
 // readSampleRate is the sample rate in Hz that the audio sample entry of the
@@ -80,6 +124,20 @@ func readAdoptedAudioInfo(path string) adoptedAudioInfo {
 			return info
 		}
 		return adoptedAudioInfo{}
+	}
+	if strings.EqualFold(filepath.Ext(path), ".m4v") {
+		if vinfo, err := probeMP4VideoInfo(path); err == nil {
+			out := adoptedAudioInfo{
+				entry:   strings.ToLower(strings.TrimSpace(vinfo.Codec)),
+				codec:   normalizeVideoCodecTag(vinfo.Codec),
+				quality: videoQualityFromHeight(vinfo.Height),
+			}
+			if ainfo, aerr := probeMP4AudioInfo(path); aerr == nil && ainfo.SampleRate > 0 {
+				out.sampleRate = ainfo.SampleRate
+			}
+			return out
+		}
+		return adoptedAudioInfo{codec: "m4v"}
 	}
 	info, err := probeMP4AudioInfo(path)
 	if err != nil {

@@ -79,7 +79,7 @@ func (m *libraryModel) refresh(t *testing.T, s *Store, kind domain.ResourceKind,
 			tr.ISRC, tr.ArtistName = "code-"+tr.SongID, "artist"
 			tr.DurationMS, tr.HasLyrics = i+1000, i%2 == 0
 			read.Tracks[i] = tr
-			tr.AlbumID, tr.ListPosition, tr.Availability = "r", i+1, domain.Available
+			tr.AlbumID, tr.Kind, tr.ListPosition, tr.Availability = "r", "song", i+1, domain.Available
 			tr.Wanted = m.all || m.album[tr.SongID].Wanted
 			m.album[tr.SongID] = tr
 			if tr.Wanted {
@@ -97,7 +97,7 @@ func (m *libraryModel) refresh(t *testing.T, s *Store, kind domain.ResourceKind,
 		}
 	}
 	for i, id := range songs {
-		tr := domain.PlaylistTrack{SongID: id, Name: "song " + id, ArtistName: "artist", AlbumName: "album",
+		tr := domain.PlaylistTrack{SongID: id, Kind: "song", Name: "song " + id, ArtistName: "artist", AlbumName: "album",
 			DurationMS: 1000 + i, HasLyrics: i%2 == 0}
 		if i%3 == 2 {
 			tr.Position, tr.Availability = 10+i, domain.Unavailable
@@ -143,7 +143,7 @@ func runLibraryModel(t *testing.T, seed uint64) {
 			must(t, err)
 			tr, exists := m.album[id]
 			if !exists {
-				tr = domain.Track{AlbumID: "r", SongID: id, Availability: domain.Available}
+				tr = domain.Track{AlbumID: "r", SongID: id, Kind: "song", Availability: domain.Available}
 			}
 			tr.Wanted = true
 			m.album[id] = tr

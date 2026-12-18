@@ -55,6 +55,7 @@ type albumResponse struct {
 // fields have the names and meaning of the SearchSong fields of the same name.
 type albumTrack struct {
 	ID                 string   `json:"id"`
+	Kind               string   `json:"kind,omitempty"`
 	URL                string   `json:"url"`
 	DiscNumber         int      `json:"disc_number"`
 	TrackNumber        int      `json:"track_number"`
@@ -188,8 +189,14 @@ func newAlbumResponse(storefront, id string, album applemusic.Collection) albumR
 	for _, song := range album.Tracks {
 		disc := max(1, song.DiscNumber)
 		resp.DiscCount = max(resp.DiscCount, disc)
+		urlType := applemusic.TypeSong
+		trackKind := ""
+		if song.IsMusicVideo() {
+			urlType = applemusic.TypeVideo
+			trackKind = string(song.MediaKind())
+		}
 		track := albumTrack{
-			ID: song.ID, URL: hitURL(applemusic.TypeSong, storefront, song.ID, song.URL),
+			ID: song.ID, Kind: trackKind, URL: hitURL(urlType, storefront, song.ID, song.URL),
 			DiscNumber: disc, TrackNumber: song.TrackNumber, Name: song.Name, ArtistName: song.ArtistName,
 			DurationMS: song.DurationInMillis, ContentRating: song.ContentRating,
 			AppleDigitalMaster: song.AppleDigitalMaster, AudioTraits: song.AudioTraits, HasLyrics: song.HasLyrics,

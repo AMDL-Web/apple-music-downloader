@@ -836,7 +836,7 @@ func (m markLook) copy() ui.Element {
 // 3-band single-layer block blur structure as tileGrid (shared Overview rows,
 // viewport-visible near-extra block blurred as 1 layer on exit, and off-screen
 // far-extra unmounting at 0 ms).
-func (a *App) songGrid(hits func() []client.SearchHit, skelCount func() int, width func() float32, inArtistLayer bool, stageExiting *ui.Signal[bool]) {
+func (a *App) songGrid(group string, hits func() []client.SearchHit, skelCount func() int, width func() float32, inArtistLayer bool, stageExiting *ui.Signal[bool]) {
 	cw := func() float32 {
 		w := width()
 		return gridCellWidth(w, songGap, songColumns(w))
@@ -852,7 +852,7 @@ func (a *App) songGrid(hits func() []client.SearchHit, skelCount func() int, wid
 		if inArtistLayer {
 			return len(xs)
 		}
-		return min(len(xs), overviewCount("songs", width()))
+		return min(len(xs), overviewCount(group, width()))
 	}
 	nearEnd := func() int {
 		xs := hits()
@@ -875,7 +875,7 @@ func (a *App) songGrid(hits func() []client.SearchHit, skelCount func() int, wid
 			ui.For(func() []keyedHitKey {
 				return a.keyedHitKeys(rowHits())
 			}, func(it keyedHitKey) string {
-				return "songs:" + it.key + "\x00" + it.url
+				return group + ":" + it.key + "\x00" + it.url
 			}, func(it keyedHitKey) {
 				if h, ok := a.hitByKey(ui.Untrack(rowHits), it.key); ok {
 					liveHit := func() client.SearchHit {
@@ -884,7 +884,7 @@ func (a *App) songGrid(hits func() []client.SearchHit, skelCount func() int, wid
 						}
 						return h
 					}
-					a.songCard(h, liveHit, "songs:"+it.key, cw, inArtistLayer, withCardMotion)
+					a.songCard(h, liveHit, group+":"+it.key, cw, inArtistLayer, withCardMotion)
 				}
 			})
 		})
@@ -1038,7 +1038,9 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 			})
 		})
 
-		a.playerSearch(h)
+		if h.Type != "music-video" {
+			a.playerSearch(h)
+		}
 		songState := func() (mark store.MarkState, job string, wait, startingOn bool) {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revJobStatus.Get()
@@ -1307,7 +1309,7 @@ func hitPalette(h client.SearchHit) Palette {
 // skeletonMoreRows is how many placeholder rows a focused search subtab shows
 // while its next page loads.
 func skeletonMoreRows(g string) int {
-	if g == "songs" {
+	if isSongRowGroup(g) {
 		return 4
 	}
 	return 2
@@ -1317,7 +1319,7 @@ func skeletonMoreRows(g string) int {
 // rows at width so auto-pagination triggers at the same real-content threshold.
 func skeletonMoreHeight(g string, width float32) float32 {
 	rows := float32(skeletonMoreRows(g))
-	if g == "songs" {
+	if isSongRowGroup(g) {
 		return rows*songHeight + (rows-1)*songGap
 	}
 	sz := tileSize(width, 0)
@@ -1419,9 +1421,18 @@ func (a *App) openSongPlace(h client.SearchHit, job string) {
 		a.OpenJob(job)
 		return
 	}
-	if r := a.Store.HitRecord(h); r != nil && r.Kind == domain.ResourceAlbum {
-		a.OpenAlbum(client.SearchHit{Type: "album", ID: r.ID, Name: h.AlbumName, ArtistName: h.ArtistName, ArtistID: h.ArtistID, ArtworkURL: h.ArtworkURL,
-			ArtworkBgColor: h.ArtworkBgColor, ArtworkTextColor1: h.ArtworkTextColor1, ArtworkTextColor2: h.ArtworkTextColor2,
-			ArtworkTextColor3: h.ArtworkTextColor3, ArtworkTextColor4: h.ArtworkTextColor4, Resource: r})
+	if r := a.Store.HitRecord(h); r != nil {
+		switch r.Kind {
+		case domain.ResourceAlbum:
+			a.OpenAlbum(client.SearchHit{Type: "album", ID: r.ID, Name: h.AlbumName, ArtistName: h.ArtistName, ArtistID: h.ArtistID, ArtworkURL: h.ArtworkURL,
+				ArtworkBgColor: h.ArtworkBgColor, ArtworkTextColor1: h.ArtworkTextColor1, ArtworkTextColor2: h.ArtworkTextColor2,
+				ArtworkTextColor3: h.ArtworkTextColor3, ArtworkTextColor4: h.ArtworkTextColor4, Resource: r})
+		case domain.ResourceMusicVideo:
+			if last := a.Store.LastRun(domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: r.ID}); last != nil {
+				a.OpenJob(last.ID)
+			} else {
+				a.downloadAgain(h)
+			}
+		}
 	}
 }

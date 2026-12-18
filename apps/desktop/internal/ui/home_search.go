@@ -502,6 +502,8 @@ func (a *App) artistBody(width func() float32) {
 // is how far from the end of a group shown alone its next page is read.
 const groupRow, loadAhead = 30, 600
 
+func isSongRowGroup(g string) bool { return g == "songs" || g == "music-videos" }
+
 func groupTitle(g string) string {
 	switch g {
 	case "albums":
@@ -512,6 +514,8 @@ func groupTitle(g string) string {
 		return locales.SearchGroupPlaylists()
 	case "artists":
 		return locales.SearchGroupArtists()
+	case "music-videos":
+		return locales.FieldGroupMusicVideos()
 	default:
 		if g == "" {
 			return ""
@@ -1051,7 +1055,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 				if !alone() {
 					return overviewCount(g, w)
 				}
-				if g == "songs" {
+				if isSongRowGroup(g) {
 					return skeletonMoreRows(g) * songColumns(w)
 				}
 				return skeletonMoreRows(g) * tileColumns(w)
@@ -1063,7 +1067,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 			if hg == nil || hg.NextOffset == 0 {
 				return 0
 			}
-			if g == "songs" {
+			if isSongRowGroup(g) {
 				return skeletonMoreRows(g) * songColumns(w)
 			}
 			return skeletonMoreRows(g) * tileColumns(w)
@@ -1079,7 +1083,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 				).Children(func() {
 					ui.Show(func() bool { return !hasResult() }, func() {
 						sw := float32(72)
-						if g == "songs" {
+						if isSongRowGroup(g) {
 							sw = 64
 						}
 						ui.Box().Key("head-sk").Style(
@@ -1134,7 +1138,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 // overviewCount is how many hits of group the overview shows at width: a
 // row of tiles, or two rows of song cards, four when a row holds one.
 func overviewCount(g string, width float32) int {
-	if g == "songs" {
+	if isSongRowGroup(g) {
 		return max(4, 2*songColumns(width))
 	}
 	return tileColumns(width)
@@ -1150,7 +1154,7 @@ func focusedGroupCount(g string, total int, hasMore bool, width float32) int {
 		return total
 	}
 	cols := tileColumns(width)
-	if g == "songs" {
+	if isSongRowGroup(g) {
 		cols = songColumns(width)
 	}
 	if cols <= 1 || total <= cols {
@@ -1242,8 +1246,8 @@ func (a *App) groupMore(g string, width func() float32) {
 func (a *App) groupGrid(g string, hits func() []client.SearchHit, whole func() bool, skelCount func() int, width func() float32, stageExiting *ui.Signal[bool]) {
 	grid := ui.Column().Key("grid").Style(a.groupMotion())
 	grid.Children(func() {
-		if g == "songs" {
-			a.songGrid(hits, skelCount, width, false, stageExiting)
+		if isSongRowGroup(g) {
+			a.songGrid(g, hits, skelCount, width, false, stageExiting)
 			return
 		}
 		a.tileGrid(g, hits, whole, skelCount, width, false, stageExiting)
@@ -1317,7 +1321,7 @@ func (a *App) focusGroup(group string) {
 		var snugGroup string
 		var snugFromCols int
 		var snugOldSize, snugNewSize float32
-		if prev == "" && group != "" && group != "songs" && a.searchWidth > 0 {
+		if prev == "" && group != "" && !isSongRowGroup(group) && a.searchWidth > 0 {
 			if hg := store.HitGroup(a.Store.Search.Result, group); hg != nil && hg.NextOffset == 0 && len(hg.Items) > 0 {
 				oldCols := tileColumns(a.searchWidth)
 				newCols := tileGridColumns(a.searchWidth, len(hg.Items))
@@ -2158,7 +2162,7 @@ func (a *App) searchSections() []searchSection {
 			items = items[:n]
 		}
 		cols := songColumns(w)
-		if q.Focus != "songs" {
+		if !isSongRowGroup(q.Focus) {
 			count := 0
 			if hg.NextOffset == 0 {
 				count = len(items)
@@ -2178,7 +2182,7 @@ func (a *App) searchSections() []searchSection {
 			items = items[:n]
 		}
 		cols := tileColumns(w)
-		if g == "songs" {
+		if isSongRowGroup(g) {
 			cols = songColumns(w)
 		}
 		out = append(out, searchSection{items: items, cols: cols})

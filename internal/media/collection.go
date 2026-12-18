@@ -87,6 +87,12 @@ func (d *Downloader) resolveCollection(ctx context.Context, parsed applemusic.Pa
 			CuratorName:   station.Artist,
 			ArtworkColors: station.ArtworkColors,
 		}, nil
+	case applemusic.TypeVideo:
+		song, err := d.resolveMusicVideo(ctx, parsed.Storefront, parsed.ID)
+		if err != nil {
+			return resolvedCollection{}, err
+		}
+		return musicVideoCollection(song), nil
 	case applemusic.TypeArtist:
 		artist, err := d.catalog.ArtistAlbums(ctx, parsed.Storefront, parsed.ID)
 		if err != nil {
@@ -127,6 +133,23 @@ func playlistCollection(playlist applemusic.Collection) resolvedCollection {
 		// artistName) in Artist.
 		CuratorName:   playlist.Artist,
 		ArtworkColors: playlist.ArtworkColors,
+	}
+}
+
+// musicVideoCollection is a standalone music-video read as a single-item collection.
+func musicVideoCollection(song applemusic.Song) resolvedCollection {
+	song.Kind = applemusic.TypeVideo
+	artworkURL, colors := song.DisplayArtwork()
+	return resolvedCollection{
+		Tracks:        []applemusic.Song{song},
+		ID:            song.ID,
+		Name:          song.Name,
+		ArtworkURL:    artworkURL,
+		ArtistName:    song.ArtistName,
+		ArtistURL:     song.ArtistURL,
+		ReleaseDate:   song.ReleaseDate,
+		Genre:         applemusic.PrimaryGenre(song.GenreNames),
+		ArtworkColors: colors,
 	}
 }
 

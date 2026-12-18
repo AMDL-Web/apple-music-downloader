@@ -18,14 +18,26 @@ const queuePage = 100
 // of them.
 var failedFlags = []string{FilterFailed, FilterGivenUp, FilterMissing}
 
-// The streams the queue merges below Up next: amdl's album and playlist
-// records, and the runs of no record (stations, the 1.x history).
+// The streams the queue merges below Up next: amdl's album, playlist and
+// music-video records, and the runs of no record (stations, the 1.x history).
 const (
 	streamAlbums = iota
 	streamPlaylists
+	streamMusicVideos
 	streamStations
 	streamCount
 )
+
+func recordStreamIndex(kind domain.ResourceKind) int {
+	switch kind {
+	case domain.ResourcePlaylist:
+		return streamPlaylists
+	case domain.ResourceMusicVideo:
+		return streamMusicVideos
+	default:
+		return streamAlbums
+	}
+}
 
 // QueueRow is one row of the queue below Up next: a record, or a run of no
 // record.
@@ -188,7 +200,7 @@ func (s *Store) QueueClearCounts() ClearCounts {
 		// Recompute against live active counts so clearing or starting a run
 		// updates the menu label immediately without waiting for the next count read.
 		active := queued + running
-		history = max(0, s.Queue.Summary.Albums.Total+s.Queue.Summary.Playlists.Total+s.Queue.stationTerm+len(s.Queue.Adds)-active)
+		history = max(0, s.Queue.Summary.Albums.Total+s.Queue.Summary.Playlists.Total+s.Queue.Summary.MusicVideos.Total+s.Queue.stationTerm+len(s.Queue.Adds)-active)
 	}
 	return ClearCounts{
 		Queued:  queued,
@@ -576,6 +588,37 @@ func (s *Store) LastRun(ref domain.ResourceRef) *Job {
 	return nil
 }
 
+// LoadLastRun returns the newest cached run of ref immediately if present, or
+// fetches the newest run from the backend when it aged out of the live job
+// snapshot, upserting it into the store before invoking done on the UI thread.
+func (s *Store) LoadLastRun(ref domain.ResourceRef, done func(*Job)) {
+	if j := s.LastRun(ref); j != nil {
+		if done != nil {
+			done(j)
+		}
+		return
+	}
+	if s.client == nil || ref.Kind == "" || ref.ID == "" {
+		if done != nil {
+			done(nil)
+		}
+		return
+	}
+	c, ctx := s.client, s.ctx
+	go func() {
+		l, err := c.Downloads(ctx, client.ListQuery{Resource: ref, Sort: "updated_at", Limit: 1})
+		s.postIf(ctx, func() {
+			var found *Job
+			if err == nil && len(l.Downloads) > 0 {
+				found = s.upsertWith(l.Downloads[0], false)
+			}
+			if done != nil {
+				done(found)
+			}
+		})
+	}()
+}
+
 // MoreQueue reads the next page of tab t's stream whose last item read is
 // the newest, the one that holds the list's end back.
 func (s *Store) MoreQueue(t Tab) {
@@ -731,10 +774,7 @@ func (s *Store) SeedQueue(records []Record) {
 		for _, r := range records {
 			if recordOnTab(r, t) {
 				rec := r
-				i := streamAlbums
-				if r.Ref.Kind == domain.ResourcePlaylist {
-					i = streamPlaylists
-				}
+				i := recordStreamIndex(r.Ref.Kind)
 				l.streams[i].items = append(l.streams[i].items, QueueRow{Record: &rec})
 			}
 		}
@@ -808,8 +848,11 @@ func readStream(ctx context.Context, c *client.Client, i int, t Tab, offset, lim
 		return rows, l.Total, err
 	}
 	kind := domain.ResourceAlbum
-	if i == streamPlaylists {
+	switch i {
+	case streamPlaylists:
 		kind = domain.ResourcePlaylist
+	case streamMusicVideos:
+		kind = domain.ResourceMusicVideo
 	}
 	q := client.RecordQuery{Sort: "activity", Offset: offset, Limit: limit}
 	switch t {
@@ -841,21 +884,23 @@ func (q *QueueList) count(s *Store) {
 	s.markDirty(DirtyQueue)
 	go func() {
 		var (
-			sum     client.LibrarySummary
-			sumErr  error
-			adds    []domain.PendingAdd
-			addsErr error
-			failedA int
-			failedP int
-			errA    error
-			errP    error
-			doneSt  int
-			failSt  int
-			errDone error
-			errFail error
-			wg      sync.WaitGroup
+			sum      client.LibrarySummary
+			sumErr   error
+			adds     []domain.PendingAdd
+			addsErr  error
+			failedA  int
+			failedP  int
+			failedMV int
+			errA     error
+			errP     error
+			errMV    error
+			doneSt   int
+			failSt   int
+			errDone  error
+			errFail  error
+			wg       sync.WaitGroup
 		)
-		wg.Add(6)
+		wg.Add(7)
 		go func() { defer wg.Done(); sum, sumErr = c.LibrarySummary(ctx) }()
 		go func() { defer wg.Done(); adds, addsErr = c.PendingAdds(ctx) }()
 		go func() {
@@ -868,6 +913,10 @@ func (q *QueueList) count(s *Store) {
 		}()
 		go func() {
 			defer wg.Done()
+			_, failedMV, errMV = readRecords(ctx, c, domain.ResourceMusicVideo, client.RecordQuery{Flag: failedFlags, Limit: 1})
+		}()
+		go func() {
+			defer wg.Done()
 			l, err := c.Downloads(ctx, client.ListQuery{NoRecord: true, Status: []domain.JobStatus{domain.JobCompleted}, Limit: 1})
 			doneSt, errDone = l.Total, err
 		}()
@@ -877,8 +926,8 @@ func (q *QueueList) count(s *Store) {
 			failSt, errFail = l.Total, err
 		}()
 		wg.Wait()
-		failed := failedA + failedP
-		failedErr := firstErr(errA, firstErr(errP, firstErr(errDone, errFail)))
+		failed := failedA + failedP + failedMV
+		failedErr := firstErr(errA, firstErr(errP, firstErr(errMV, firstErr(errDone, errFail))))
 		termSt := doneSt + failSt
 		s.postIf(ctx, func() {
 			q.countBusy, q.countsIn = false, true
@@ -899,10 +948,10 @@ func (q *QueueList) count(s *Store) {
 				}
 			}
 			if sumErr == nil && addsErr == nil && failedErr == nil {
-				q.done = sum.Albums.States[domain.RecordComplete] + sum.Playlists.States[domain.RecordComplete] + doneSt
+				q.done = sum.Albums.States[domain.RecordComplete] + sum.Playlists.States[domain.RecordComplete] + sum.MusicVideos.States[domain.RecordComplete] + doneSt
 				q.failed = failed + failSt + len(q.Adds)
 				q.stationTerm = termSt
-				q.history = max(0, sum.Albums.Total+sum.Playlists.Total+termSt+len(q.Adds)-s.Count(TabActive))
+				q.history = max(0, sum.Albums.Total+sum.Playlists.Total+sum.MusicVideos.Total+termSt+len(q.Adds)-s.Count(TabActive))
 				q.counted = true
 			}
 			if q.countAgain {
@@ -947,10 +996,7 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 	if !q.open {
 		return
 	}
-	i := streamAlbums
-	if r.Ref.Kind == domain.ResourcePlaylist {
-		i = streamPlaylists
-	}
+	i := recordStreamIndex(r.Ref.Kind)
 	moved := false
 	for t := TabAll; t <= TabFailed; t++ {
 		l := &q.tabs[t]

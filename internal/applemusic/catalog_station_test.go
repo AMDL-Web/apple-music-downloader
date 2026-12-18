@@ -36,8 +36,11 @@ func TestStationTracksResolvesTracksFormat(t *testing.T) {
 	if station.Type != TypeStation || station.Name != "My Station" || station.ArtworkURL != "station-art" {
 		t.Fatalf("station = %+v", station)
 	}
-	if got, want := trackIDs(station.Tracks), []string{"song-1", "song-2"}; !reflect.DeepEqual(got, want) {
+	if got, want := trackIDs(station.Tracks), []string{"song-1", "video-1", "song-2"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("track IDs = %#v, want %#v", got, want)
+	}
+	if !station.Tracks[1].IsMusicVideo() {
+		t.Fatalf("station track %s IsMusicVideo() = false, want true", station.Tracks[1].ID)
 	}
 	if gotMediaToken != "media-token-xyz" {
 		t.Fatalf("Media-User-Token header = %q", gotMediaToken)

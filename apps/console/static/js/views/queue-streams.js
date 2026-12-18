@@ -8,9 +8,9 @@
 // record or station run in place at once.
 
 import { useState, useEffect, useRef } from '../ui/preact.js';
-import { listAlbumRecords, listPlaylistRecords, listDownloads } from '../api.js';
+import { listAlbumRecords, listPlaylistRecords, listMusicVideoRecords, listDownloads } from '../api.js';
 import { cached, remember } from '../lib/cache.js';
-import { tabStreams, streamQuery, appendItems, patchStream, dropFromStream, recordOnTab, stationOnTab, exhausted, STREAM_PAGE } from '../lib/queue-rows.js';
+import { tabStreams, streamQuery, appendItems, patchStream, dropFromStream, recordOnTab, stationOnTab, exhausted, recordKind, STREAM_PAGE } from '../lib/queue-rows.js';
 
 const REFRESH_MS = 1500;
 
@@ -18,7 +18,7 @@ const REFRESH_MS = 1500;
 function readPage(name, filters, offset, limit) {
   const q = streamQuery(name, filters, offset, limit);
   if (name === 'stations') return listDownloads(q).then((b) => ({ items: (b && b.downloads) || [], total: (b && b.total) || 0 }));
-  const call = name === 'playlists' ? listPlaylistRecords : listAlbumRecords;
+  const call = name === 'playlists' ? listPlaylistRecords : name === 'music-videos' ? listMusicVideoRecords : listAlbumRecords;
   return call(q).then((b) => ({ items: (b && b.items) || [], total: (b && b.total) || 0 }));
 }
 
@@ -130,7 +130,7 @@ export function useQueueStreams(app, filters, listKey, key) {
             needsReload = true;
             continue;
           }
-          const name = m.resource_kind === 'playlist' ? 'playlists' : 'albums';
+          const name = recordKind(m.resource_kind);
           if (!reads.has(name)) continue;
           if (filters.q) {
             needsReload = true;
@@ -141,7 +141,7 @@ export function useQueueStreams(app, filters, listKey, key) {
           const belongs = recordOnTab(m.resource, tab);
           if (existed !== belongs) needsReload = true;
         } else if (m.type === 'resource_deleted') {
-          const name = m.resource_kind === 'playlist' ? 'playlists' : 'albums';
+          const name = recordKind(m.resource_kind);
           if (reads.has(name) && !exhausted(curStreams[name])) needsReload = true;
         } else if (m.type === 'download_upserted' && m.job && !m.job.resource && !['queued', 'running'].includes(m.job.status)) {
           if (!reads.has('stations') || (filters.type === 'station' && m.job.type !== 'station')) continue;
@@ -161,7 +161,7 @@ export function useQueueStreams(app, filters, listKey, key) {
         let streams = s.streams;
         for (const m of batch) {
           if (m.type === 'resource_updated' && m.resource) {
-            const name = m.resource_kind === 'playlist' ? 'playlists' : 'albums';
+            const name = recordKind(m.resource_kind);
             if (!reads.has(name) || filters.q) continue;
             const next = patchStream(name, streams[name], m.resource, recordOnTab(m.resource, tab));
             if (next !== streams[name]) streams = { ...streams, [name]: next };
@@ -170,7 +170,7 @@ export function useQueueStreams(app, filters, listKey, key) {
             const next = patchStream('stations', streams.stations, m.job, stationOnTab(m.job, tab));
             if (next !== streams.stations) streams = { ...streams, stations: next };
           } else if (m.type === 'resource_deleted') {
-            const name = m.resource_kind === 'playlist' ? 'playlists' : 'albums';
+            const name = recordKind(m.resource_kind);
             if (!reads.has(name)) continue;
             const next = dropFromStream(streams[name], m.resource_id);
             if (next !== streams[name]) streams = { ...streams, [name]: next };

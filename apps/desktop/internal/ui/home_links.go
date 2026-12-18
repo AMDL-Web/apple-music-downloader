@@ -352,9 +352,6 @@ func linkText(l *store.Link) (title, meta string) {
 		}
 		switch l.State {
 		case store.LinkUnsupported:
-			if strings.Contains(l.URL, "/music-video/") {
-				return locales.LinkMusicVideo(), u
-			}
 			return locales.LinkNotDownloadable(), u
 		case store.LinkFailed:
 			errText := strings.TrimPrefix(l.Err, "read Apple Music catalog: ")

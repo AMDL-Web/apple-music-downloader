@@ -33,14 +33,24 @@ function Foot({ state, footRef, onRetry }) {
  * createSearcher state().more), row (as download-search.js), onGroup(id),
  * onAll() (every group again), onMore(id) (the next page).
  */
-export function GroupView({ group, data, term, loading, stale, more, row, onGroup, onAll, onMore }) {
+export function GroupView({ group, data, term, loading, stale, more, row, onGroup, onAll, onMore, onEnsureGroup }) {
   const meta = SEARCH_GROUPS.find((g) => g.id === group);
   const g = data && data[group];
   const items = g && Array.isArray(g.items) ? g.items : [];
-  const foot = loading ? '' : groupFoot(g, more[group]);
-  const songs = group === 'songs';
+  const probing = !loading && !stale && more[group] === 'loading' && items.length === 0;
+  const foot = loading || probing ? '' : groupFoot(g, more[group]);
+  const songs = group === 'songs' || group === 'music_videos';
   const kind = group === 'artists' ? 'artist' : group === 'playlists' ? 'playlist' : 'album';
   const Tile = kind === 'artist' ? ArtistTile : AlbumTile;
+
+  // Apple's multi-type catalog search may omit music-videos for queries
+  // dominated by songs; when the user opens Music videos alone and the first
+  // multi-type page had none, run a single music-videos query.
+  useEffect(() => {
+    if (!loading && !stale && group === 'music_videos' && items.length === 0 && !(g && g.next_offset) && onEnsureGroup) {
+      onEnsureGroup(group);
+    }
+  }, [group, term, loading, stale, items.length]);
 
   // The next page is read once the foot comes within LOAD_AHEAD of the
   // viewport. A new observer after every page: its first callback reports
@@ -57,7 +67,7 @@ export function GroupView({ group, data, term, loading, stale, more, row, onGrou
   }, [want, group, items.length]);
 
   let body;
-  if (loading) {
+  if (loading || probing) {
     body = songs ? html`<${SkeletonHits} n=${SEARCH_FIRST} />` : html`<${SkeletonTiles} n=${SEARCH_FIRST} kind=${kind} expanded />`;
   } else if (!items.length && !(g && g.next_offset)) {
     body = null;
@@ -76,7 +86,7 @@ export function GroupView({ group, data, term, loading, stale, more, row, onGrou
       <${Button} variant="ghost" size="sm" icon="chevron-left" className="new-group-back" aria-label="All results" title="All results" onClick=${onAll} />
       <${Segmented} label="Result group" options=${TABS} value=${group} onChange=${(id) => id !== group && onGroup(id)} />
     </div>
-    ${body && songs ? html`<${Card} section="hits-songs" className="card-flush new-search-group">${body}</${Card}>` : null}
+    ${body && songs ? html`<${Card} section=${`hits-${group}`} className="card-flush new-search-group">${body}</${Card}>` : null}
     ${body && !songs ? html`<section class="new-search-group" data-section=${`hits-${group}`}>${body}</section>` : null}
     ${body
       ? null

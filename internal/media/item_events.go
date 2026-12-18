@@ -13,6 +13,17 @@ import (
 	"amdl/internal/logging"
 )
 
+func publishItemProgress(ctx context.Context, reporter jobs.Reporter, jobID string, item *domain.JobItem) {
+	if pub, ok := reporter.(itemProgressPublisher); ok {
+		_ = pub.PublishItemProgress(ctx, item, func() domain.Event {
+			return itemProgressEvent(jobID, *item)
+		})
+		return
+	}
+	_ = reporter.UpdateItem(ctx, item)
+	_ = reporter.Event(ctx, itemProgressEvent(jobID, *item))
+}
+
 // reportCodecFailed emits the codec_failed event for either the download or
 // the decrypt phase, using the attempts actually spent in that phase.
 //

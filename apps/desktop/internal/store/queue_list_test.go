@@ -17,11 +17,12 @@ import (
 // queueFake serves the record lists by activity, a page at a time, and
 // the station runs, as the backend does.
 type queueFake struct {
-	mu        sync.Mutex
-	albums    []client.AlbumRecord
-	playlists []client.PlaylistRecord
-	stations  []domain.Job
-	reads     map[string]int
+	mu          sync.Mutex
+	albums      []client.AlbumRecord
+	playlists   []client.PlaylistRecord
+	musicVideos []client.MusicVideoRecord
+	stations    []domain.Job
+	reads       map[string]int
 }
 
 func (f *queueFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +57,9 @@ func (f *queueFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/library/playlists":
 		from, to := page(len(f.playlists))
 		reply(map[string]any{"items": f.playlists[from:to], "total": len(f.playlists)})
+	case "/api/v1/library/music-videos":
+		from, to := page(len(f.musicVideos))
+		reply(map[string]any{"items": f.musicVideos[from:to], "total": len(f.musicVideos)})
 	case "/api/v1/downloads":
 		from, to := page(len(f.stations))
 		reply(client.DownloadList{Downloads: f.stations[from:to], Total: len(f.stations)})
@@ -187,7 +191,7 @@ func TestTheQueueCountsDoneAndFailed(t *testing.T) {
 		}
 		q := r.URL.Query()
 		switch r.URL.Path {
-		case "/api/v1/library/albums", "/api/v1/library/playlists":
+		case "/api/v1/library/albums", "/api/v1/library/playlists", "/api/v1/library/music-videos":
 			mu.Lock()
 			flags = append(flags, strings.Join(q["flag"], ","))
 			mu.Unlock()
@@ -246,7 +250,7 @@ func TestTheStoreIsNotLoadedWhileATabIsStillBeingRead(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/v1/library/albums", "/api/v1/library/playlists":
+		case "/api/v1/library/albums", "/api/v1/library/playlists", "/api/v1/library/music-videos":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
 		case "/api/v1/downloads":
 			_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{}})
@@ -303,7 +307,7 @@ func TestClearHistoryPrunesLocalStateSynchronouslyWithNotice(t *testing.T) {
 		case <-r.Context().Done():
 		}
 		switch r.URL.Path {
-		case "/api/v1/library/albums", "/api/v1/library/playlists":
+		case "/api/v1/library/albums", "/api/v1/library/playlists", "/api/v1/library/music-videos":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
 		case "/api/v1/downloads":
 			_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{}})
@@ -373,7 +377,7 @@ func TestClearHistoryPreservesHookProtectedDownloadWhenSkippedActive(t *testing.
 				RemovedRecords: 1,
 				SkippedActive:  1,
 			})
-		case "/api/v1/library/albums", "/api/v1/library/playlists":
+		case "/api/v1/library/albums", "/api/v1/library/playlists", "/api/v1/library/music-videos":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
 		case "/api/v1/downloads":
 			if r.URL.Query().Get("no_record") == "true" {

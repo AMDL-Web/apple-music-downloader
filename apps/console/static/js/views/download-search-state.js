@@ -78,6 +78,7 @@ export function useSearch({ term, debounced, artistId, storefront = '', epoch, s
     // Typed but not searched yet (the debounce): the card shows it is coming.
     pending: Boolean(term) && term !== search.term,
     more: (group) => searcher.current.more(group),
+    ensureGroup: (group) => searcher.current.ensureGroup(group),
     retry: () => searcher.current.retry(),
     artistMore: () => artists.current.more(),
     artistRetry: () => artists.current.retry(),

@@ -36,6 +36,9 @@ const RESET_ITEMS = [
   { id: 'covers', label: 'Covers again' },
   { id: 'all', label: 'Everything again' },
 ];
+const MV_RESET_ITEMS = [{ id: 'audio', label: 'Download again' }];
+
+const singularKind = (kind) => (kind === 'playlists' ? 'playlist' : kind === 'music-videos' ? 'music-video' : 'album');
 
 /** The record and its last runs, read again when the feed says it changed. */
 function useRecord(app, kind, id) {
@@ -45,7 +48,7 @@ function useRecord(app, kind, id) {
   useEffect(() => setState({ record: null, runs: [], error: null }), [key]);
   useEffect(() => {
     let live = true;
-    const res = kind === 'playlists' ? 'playlist' : 'album';
+    const res = singularKind(kind);
     Promise.allSettled([getRecord(kind, id), listDownloads({ resource_kind: res, resource_id: id, sort: 'created_at', order: 'desc', limit: RUNS })]).then(([r, j]) => {
       if (!live) return;
       setState((s) => ({
@@ -60,7 +63,7 @@ function useRecord(app, kind, id) {
   }, [key, stamp, app.epoch]);
   const timer = useRef(null);
   useEffect(() => {
-    const res = kind === 'playlists' ? 'playlist' : 'album';
+    const res = singularKind(kind);
     const off = app.subscribeFeed((batch) => {
       const mine = batch.some(
         (m) =>
@@ -141,7 +144,9 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
   // state; the storefront of its last read is said only where it differs.
   const region = regionTag(record.pinned_storefront, useRegions());
   const read = record.storefront_read ? record.storefront_read.toUpperCase() : '';
-  const meta = [kindWord(kind) === 'album' ? 'Album' : 'Playlist', year, record.genre, trackCountText(record), read !== region ? read : ''].filter(Boolean).join(' · ');
+  const isMV = kind === 'music-videos';
+  const kindLabel = isMV ? 'Music video' : kind === 'playlists' ? 'Playlist' : 'Album';
+  const meta = [kindLabel, year, record.genre, isMV ? trackLength(record.duration_ms) : trackCountText(record), read !== region ? read : ''].filter(Boolean).join(' · ');
   // The quality most tracks have is said once, with the record's other
   // qualities; a track shows a chip only where its main quality differs.
   // With another quality, each track's state names every quality it has.
@@ -194,7 +199,7 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
   const allConfirmedALACUntouched = hasConfirmedALACDamage && confirmedALACViews.every((v) => v.untouched);
   const hasALACPatchedOnly = !hasConfirmedALACDamage && alacViews.length > 0;
   const fbSummary = fallbackSummary(allFiles.map((f) => f.codec_fallback));
-  const artistId = kind === 'albums' ? record.artist_id || artistIdFromUrl(record.artist_url) : '';
+  const artistId = kind === 'albums' || isMV ? record.artist_id || artistIdFromUrl(record.artist_url) : '';
   return html`<div class="drawer-body">
     <header class="drawer-head" style=${paletteStyle(palette)}>
       <${Artwork} url=${recordArt(record)} bg=${palette && palette.bg} px=${240} widths=${HEAD_ART} sizes="(max-width: 639px) 88px, 112px" className="art-64" eager />
@@ -229,18 +234,20 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
 
     <div class="drawer-actions">
       <div class="drawer-actions-row">
-        <${MenuButton} className="record-reset" text="Reset" icon="rotate" label="Reset" title=${active ? 'Pause it first' : undefined} heading=${name} disabled=${Boolean(busy) || active} items=${RESET_ITEMS} onChoose=${onReset} />
-        <${MenuButton}
-          className="record-add"
-          text="Add quality"
-          icon="plus"
-          label="Add quality"
-          title=${active ? 'Pause it first' : undefined}
-          heading="Add quality"
-          disabled=${Boolean(busy) || active || !doneTracks}
-          items=${slotChoices([]).map((c) => ({ id: c, label: CHOICE_LABEL[c] || c }))}
-          onChoose=${addQuality}
-        />
+        <${MenuButton} className="record-reset" text="Reset" icon="rotate" label="Reset" title=${active ? 'Pause it first' : undefined} heading=${name} disabled=${Boolean(busy) || active} items=${isMV ? MV_RESET_ITEMS : RESET_ITEMS} onChoose=${onReset} />
+        ${isMV
+          ? null
+          : html`<${MenuButton}
+              className="record-add"
+              text="Add quality"
+              icon="plus"
+              label="Add quality"
+              title=${active ? 'Pause it first' : undefined}
+              heading="Add quality"
+              disabled=${Boolean(busy) || active || !doneTracks}
+              items=${slotChoices([]).map((c) => ({ id: c, label: CHOICE_LABEL[c] || c }))}
+              onChoose=${addQuality}
+            />`}
         ${record.paused && record.state !== 'complete'
           ? html`<${Button} variant="primary" icon="play" disabled=${Boolean(busy)} onClick=${() => act('resume', () => resumeRecord(kind, record.id), 'Resumed')}>Resume</${Button}>`
           : recordHasWork(record)
@@ -260,7 +267,7 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
       ${tracks.length === 0
         ? html`<${Empty} icon="list" title=${record.resolved_at ? 'No tracks' : 'Not read yet'} />`
         : html`<ol class="rtracks">
-            ${tracks.map((t, i) => html`<${RecordTrack} key=${t.song_id} t=${t} n=${t.position !== undefined ? t.position + 1 : t.song_number || i + 1} artist=${record.artist_name} usual=${usual} multi=${multi} disabled=${Boolean(busy) || active} onReset=${(what) => resetWhat(what, [t.song_id])} />`)}
+            ${tracks.map((t, i) => html`<${RecordTrack} key=${t.song_id} t=${t} n=${t.position || t.song_number || i + 1} artist=${record.artist_name} usual=${usual} multi=${multi} disabled=${Boolean(busy) || active} onReset=${(what) => resetWhat(what, [t.song_id])} />`)}
           </ol>`}
     </section>
 
@@ -341,7 +348,7 @@ function RecordTrack({ t, n, artist, usual, multi, disabled, onReset }) {
     </span>
     <span class="rtrack-menu">
       ${done || (s.main && ['failed', 'given_up', 'missing'].includes(s.main.audio_state))
-        ? html`<${MenuButton} className="rtrack-btn" size="sm" label=${`Actions for ${t.name}`} title=${disabled ? 'Pause it first' : 'More actions'} heading=${t.name} disabled=${disabled} items=${TRACK_ITEMS} onChoose=${onReset} />`
+        ? html`<${MenuButton} className="rtrack-btn" size="sm" label=${`Actions for ${t.name}`} title=${disabled ? 'Pause it first' : 'More actions'} heading=${t.name} disabled=${disabled} items=${t.kind === 'music-video' ? MV_RESET_ITEMS : TRACK_ITEMS} onChoose=${onReset} />`
         : null}
     </span>
     ${s.note || dmg || fb

@@ -18,14 +18,15 @@ type SearchType string
 
 // The result groups Search reads.
 const (
-	SearchSongs     SearchType = "songs"
-	SearchAlbums    SearchType = "albums"
-	SearchPlaylists SearchType = "playlists"
-	SearchArtists   SearchType = "artists"
+	SearchSongs       SearchType = "songs"
+	SearchAlbums      SearchType = "albums"
+	SearchPlaylists   SearchType = "playlists"
+	SearchArtists     SearchType = "artists"
+	SearchMusicVideos SearchType = "music-videos"
 )
 
 // SearchTypes lists every SearchType in the order results are shown.
-var SearchTypes = []SearchType{SearchSongs, SearchAlbums, SearchPlaylists, SearchArtists}
+var SearchTypes = []SearchType{SearchSongs, SearchAlbums, SearchPlaylists, SearchArtists, SearchMusicVideos}
 
 // SearchResults holds one catalog search's hits per group, each in Apple's
 // relevance order. NextOffset maps a group to the offset of its next page and
@@ -38,6 +39,7 @@ type SearchResults struct {
 	Albums        []Collection
 	Playlists     []Collection
 	Artists       []Artist
+	MusicVideos   []Song
 	NextOffset    map[SearchType]int
 	InLibrary     map[SearchType]map[string]bool
 	TokenRejected bool // the search endpoint refused the supplied user token
@@ -134,6 +136,8 @@ func (c *CatalogClient) fetchSearch(ctx context.Context, storefront, term string
 			case SearchArtists:
 				out.Artists = append(out.Artists, mapSearchArtist(raw))
 				continue
+			case SearchMusicVideos:
+				out.MusicVideos = append(out.MusicVideos, mapSearchSong(raw))
 			}
 			if a := raw.Attrs(); mediaUserToken != "" && !rejected && a.InLibraryKnown {
 				if out.InLibrary[typ] == nil {

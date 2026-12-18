@@ -1765,6 +1765,18 @@ func (msgs Messages) CountStations(count int) string {
 	return Catalog.Format(msgs.locale, "countStations", map[string]any{"count": count})
 }
 
+// CountMusicVideos says "{count, plural, one {# music video} other {# music videos}}"
+// in the language the app shows.
+func CountMusicVideos(count int) string {
+	return Catalog.Say("countMusicVideos", map[string]any{"count": count})
+}
+
+// CountMusicVideos says "{count, plural, one {# music video} other {# music videos}}"
+// in the language of msgs.
+func (msgs Messages) CountMusicVideos(count int) string {
+	return Catalog.Format(msgs.locale, "countMusicVideos", map[string]any{"count": count})
+}
+
 // CountLinks says "{count, plural, one {# link} other {# links}}"
 // in the language the app shows.
 func CountLinks(count int) string {
@@ -8459,6 +8471,54 @@ func FieldStationPathHelp() string {
 // in the language of msgs.
 func (msgs Messages) FieldStationPathHelp() string {
 	return Catalog.Format(msgs.locale, "fieldStationPathHelp", nil)
+}
+
+// FieldGroupMusicVideos says "Music videos"
+// in the language the app shows.
+func FieldGroupMusicVideos() string {
+	return Catalog.Say("fieldGroupMusicVideos", nil)
+}
+
+// FieldGroupMusicVideos says "Music videos"
+// in the language of msgs.
+func (msgs Messages) FieldGroupMusicVideos() string {
+	return Catalog.Format(msgs.locale, "fieldGroupMusicVideos", nil)
+}
+
+// FieldMusicVideoQualityLabel says "Music video quality"
+// in the language the app shows.
+func FieldMusicVideoQualityLabel() string {
+	return Catalog.Say("fieldMusicVideoQualityLabel", nil)
+}
+
+// FieldMusicVideoQualityLabel says "Music video quality"
+// in the language of msgs.
+func (msgs Messages) FieldMusicVideoQualityLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMusicVideoQualityLabel", nil)
+}
+
+// FieldOptVideoQualityBest says "Best available"
+// in the language the app shows.
+func FieldOptVideoQualityBest() string {
+	return Catalog.Say("fieldOptVideoQualityBest", nil)
+}
+
+// FieldOptVideoQualityBest says "Best available"
+// in the language of msgs.
+func (msgs Messages) FieldOptVideoQualityBest() string {
+	return Catalog.Format(msgs.locale, "fieldOptVideoQualityBest", nil)
+}
+
+// FieldMusicVideoPathLabel says "Music videos"
+// in the language the app shows.
+func FieldMusicVideoPathLabel() string {
+	return Catalog.Say("fieldMusicVideoPathLabel", nil)
+}
+
+// FieldMusicVideoPathLabel says "Music videos"
+// in the language of msgs.
+func (msgs Messages) FieldMusicVideoPathLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMusicVideoPathLabel", nil)
 }
 
 // FieldDiscFolderLabel says "Multi-disc subfolder"

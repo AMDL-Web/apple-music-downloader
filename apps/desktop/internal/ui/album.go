@@ -934,7 +934,9 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 				}),
 				style.Width(trackNumber), style.TextAlign(style.Center),
 			)
-			a.playerNumber(n, initial.ID, trackIdx, "", func() bool { return !restrictedMemo.Get() })
+			if initial.Kind != "music-video" {
+				a.playerNumber(n, initial.ID, trackIdx, "", func() bool { return !restrictedMemo.Get() })
+			}
 			trackNamesStyledFn(titleMemo.Get, initial.ContentRating == "explicit", func() style.Color {
 				if restrictedMemo.Get() {
 					return adaptiveInk.Muted

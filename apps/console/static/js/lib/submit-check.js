@@ -23,7 +23,6 @@ const SIGN_IN_HASH = settingsHash('account');
 export function linkIssue(entry, lookup = null, { hasToken = false, regions = null } = {}) {
   const link = entry && entry.link;
   if (!link) return { code: 'not_apple', role: 'danger', blocking: true, message: 'Not an Apple Music link' };
-  if (link.kind === 'music-video') return { code: 'music_video', role: 'danger', blocking: true, message: 'Music videos cannot be downloaded' };
   if (link.kind === 'unknown' && link.noStorefront) {
     return { code: 'no_storefront', role: 'danger', blocking: true, message: 'No storefront in this link: add one, as in music.apple.com/us/album/…' };
   }
@@ -102,6 +101,7 @@ const NOUNS = {
   playlist: ['playlist', 'playlists'],
   artist: ['artist', 'artists'],
   station: ['station', 'stations'],
+  'music-video': ['music video', 'music videos'],
 };
 
 /**
