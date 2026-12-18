@@ -34,9 +34,9 @@ persist under `./data/db/` alongside the SQLite database.
 > HTTPS access to GitHub from the container) and persists the verified bundle under
 > `./data/db/wasm/` across restarts and upgrades.
 
-Image tags follow the release version **without the leading `v`** — stable `v2.6.2`
-publishes `2.6.2`, `2.6`, and `latest`; prereleases/RCs such as `v2.6.2-rc.1` publish
-only `:2.6.2-rc.1` (and `:2.6.2-rc.1-allinone`) and never move `:latest`. Pin a version
+Image tags follow the release version **without the leading `v`** — stable `v2.6.3`
+publishes `2.6.3`, `2.6`, and `latest`; prereleases/RCs such as `v2.6.3-rc.1` publish
+only `:2.6.3-rc.1` (and `:2.6.3-rc.1-allinone`) and never move `:latest`. Pin a version
 by replacing `:latest` in the compose file with the exact tag (no `v` prefix).
 
 > Anonymous pulls need the GHCR package to be public. This repository's is. If you fork
