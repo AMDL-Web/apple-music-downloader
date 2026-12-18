@@ -520,18 +520,26 @@ func TestTransportAnimatesGlyphsInsideFixedTargets(t *testing.T) {
 	rest := tt.Image()
 	tt.MoveTo(next.Center())
 	tt.Advance(200 * time.Millisecond)
-	if regionDiffPixels(rest, tt.Image(), next) != 0 {
-		t.Error("hover painted a backdrop around Next")
+	hover := tt.Image()
+	top := ui.Rect{X: next.X, Y: next.Y, W: next.W, H: 6}
+	if regionDiffPixels(rest, hover, next) == 0 || regionDiffPixels(rest, hover, top) != 0 || find(locales.PlayerNext()) != next {
+		t.Error("hover should enlarge the glyph without painting a backdrop or resizing the target")
 	}
 	tt.ClickAt(next.Center())
 	tt.Advance(70 * time.Millisecond)
-	if regionDiffPixels(rest, tt.Image(), next) == 0 || find(locales.PlayerNext()) != next {
+	if regionDiffPixels(hover, tt.Image(), next) == 0 || find(locales.PlayerNext()) != next {
 		t.Error("Next should animate inside its original target")
 	}
 	tt.ClickAt(next.Center())
 	tt.Advance(400 * time.Millisecond)
-	if regionDiffPixels(rest, tt.Image(), next) != 0 {
+	if regionDiffPixels(hover, tt.Image(), next) != 0 {
 		t.Error("repeated skips did not restore both arrows")
+	}
+	tt.MoveTo(toggle.Center())
+	tt.Advance(200 * time.Millisecond)
+	hoverPause := tt.Image()
+	if regionDiffPixels(rest, hoverPause, toggle) == 0 || regionDiffPixels(rest, hoverPause, next) != 0 {
+		t.Error("hover did not follow the pointer from Next to Pause")
 	}
 	tt.ClickAt(toggle.Center())
 	tt.Advance(55 * time.Millisecond)
@@ -540,11 +548,16 @@ func TestTransportAnimatesGlyphsInsideFixedTargets(t *testing.T) {
 		t.Error("pause changed the hit target")
 	}
 	tt.Advance(400 * time.Millisecond)
-	if regionDiffPixels(middle, rest, toggle) == 0 || regionDiffPixels(middle, tt.Image(), toggle) == 0 {
+	if regionDiffPixels(middle, hoverPause, toggle) == 0 || regionDiffPixels(middle, tt.Image(), toggle) == 0 {
 		t.Error("pause jumped between static icons")
 	}
 	tt.ClickAt(toggle.Center())
 	tt.Advance(400 * time.Millisecond)
+	if regionDiffPixels(hoverPause, tt.Image(), toggle) != 0 {
+		t.Error("resume did not restore the hovered pause glyph")
+	}
+	tt.MoveTo(ui.Point{X: 1, Y: 79})
+	tt.Advance(200 * time.Millisecond)
 	if !slices.Equal(commands, []string{"next", "next", "pause", "resume"}) || regionDiffPixels(rest, tt.Image(), toggle) != 0 {
 		t.Errorf("transport did not return to its playing state: %v", commands)
 	}
