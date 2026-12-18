@@ -7,7 +7,7 @@
 
 import { html, useState } from '../ui/preact.js';
 import { pauseRecord, resumeRecord, resetRecord, deleteRecord, cancelDownload } from '../api.js';
-import { recordTitle, resetNote } from '../lib/records.js';
+import { recordTitle, resetNote, retryScope } from '../lib/records.js';
 import { recordMenu, recordLink } from '../lib/queue-rows.js';
 import { actionError } from '../lib/jobactions.js';
 import { useApp, copyText } from '../ui/components.js';
@@ -15,7 +15,6 @@ import { ConfirmDialog } from '../ui/dialogs.js';
 import { MenuButton } from '../ui/menu.js';
 
 const TITLE_MAX = 48;
-const RETRY_STATES = ['failed', 'given_up', 'missing'];
 
 /**
  * Props: row (a record row: kind, record, live), href (its drawer),
@@ -55,7 +54,8 @@ export function RecordMenu({ row, href, onLeaving, place, onMove }) {
     } else if (id === 'resume') act(() => resumeRecord(kind, r.id), 'Resumed');
     else if (id === 'retry') {
       onLeaving(row.id);
-      act(() => resetRecord(kind, r.id, { what: 'audio', states: RETRY_STATES }), (out) => resetNote(out, r, `Downloading “${short}” again`));
+      const scope = retryScope(kind, r);
+      act(() => resetRecord(kind, r.id, scope), (out) => resetNote(out, r, `Downloading “${short}” again`, scope.what));
     }
   };
   const confirm = async () => {

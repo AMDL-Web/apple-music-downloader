@@ -86,6 +86,34 @@ test('video and album keep the same queue geometry and menu alignment', async ({
   }
 });
 
+test('retry an omitted video group without a next-page cursor', async ({ page }) => {
+  let attempts = 0;
+  await page.route('**/api/v1/search?*', (r) => {
+    const q = new URL(r.request().url()).searchParams;
+    if (!q.has('types')) return r.fulfill({ json: { term: 'North', albums: { items: [] } } });
+    if (++attempts === 1) return r.fulfill({ status: 503, json: { message: 'Unavailable' } });
+    return r.fulfill({ json: { term: 'North', music_videos: { items: [hit] } } });
+  });
+  await open(page, '#/new?q=North&group=music_videos');
+  await page.locator('.new-search-foot-retry').click({ timeout: 5000 });
+  await expect(page.locator(`.new-tile[data-kind="music-video"][data-id="${hit.id}"]`)).toContainText(hit.name);
+});
+
+test('retry re-arms and unpauses a failed standalone video', async ({ page }) => {
+  const failed = { ...record, state: 'none', file: null, paused: true, tracks_done: 0, tracks_failed: 1,
+    tracks: [{ kind: hit.type, song_id: hit.id, files: [{ slot: 'main', audio_state: 'failed' }] }] };
+  await page.route('**/api/v1/library/music-videos/70001', (r) => r.fulfill({ json: failed }));
+  await page.route('**/api/v1/downloads?*resource_kind=music-video*', (r) => r.fulfill({ json: { downloads: [] } }));
+  let reset;
+  await page.route('**/api/v1/library/music-videos/70001/reset', (r) => {
+    reset = r.request().postDataJSON();
+    return r.fulfill({ json: { slots: 1, job: null } });
+  });
+  await open(page, '#/queue/music-videos/70001');
+  await page.getByRole('dialog', { name: hit.name }).getByRole('button', { name: 'Retry' }).click({ timeout: 5000 });
+  await expect.poll(() => reset?.what).toBe('all');
+});
+
 test('a failed video retries into a live stage without a duplicate track list', async ({ page }) => {
   const job = { id: 'mv-failed', type: hit.type, title: hit.name, artist_name: hit.artist_name, total_items: 1,
     resource: { kind: hit.type, id: hit.id }, status: 'failed', failed_items: 1, error: 'Write failed' };

@@ -8,7 +8,7 @@
 import { html } from '../ui/preact.js';
 import { buildHash, recordHash } from '../lib/route.js';
 import { isNotFound } from '../lib/jobview.js';
-import { recordTitle, resetNote } from '../lib/records.js';
+import { recordTitle, resetNote, retryScope } from '../lib/records.js';
 import { Button } from '../ui/components.js';
 import { JobRow } from './queue-row.js';
 import { RecordRow } from './record-row.js';
@@ -18,8 +18,6 @@ import { useRegions } from './region-tag.js';
 import { regionTag } from '../lib/accounts.js';
 import { JobGrip } from './queue-order.js';
 import { recordFailed } from '../lib/queue-rows.js';
-
-const RETRY_STATES = ['failed', 'given_up', 'missing'];
 
 /** Where a row opens: a record's drawer, or a station run's. */
 export const rowHref = (row, params) => (row.kind === 'station' ? buildHash('queue', params, row.job.id) : recordHash(row.kind, row.record.id, params));
@@ -99,8 +97,9 @@ export function QueueRows({ rows, params, selecting, selected, onToggle, order, 
 export async function retryRow(app, row, reset) {
   if (row.kind === 'station') return runOne(app, 'retry', row.job);
   try {
-    const out = await reset(row.kind, row.record.id, { what: 'audio', states: RETRY_STATES });
-    app.toast({ message: resetNote(out, row.record, `Downloading “${recordTitle(row.record)}” again`), role: 'success' });
+    const scope = retryScope(row.kind, row.record);
+    const out = await reset(row.kind, row.record.id, scope);
+    app.toast({ message: resetNote(out, row.record, `Downloading “${recordTitle(row.record)}” again`, scope.what), role: 'success' });
     if (app.recordsChanged) app.recordsChanged();
     return true;
   } catch (e) {

@@ -13,7 +13,7 @@
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { getRecord, pauseRecord, resumeRecord, resetRecord, deleteRecord, downloadRecord, listDownloads, getDownload } from '../api.js';
 import { artPalette, paletteStyle, artWidths, trackLength, count } from '../lib/format.js';
-import { recordTitle, recordSub, recordArt, recordPalette, recordView, trackState, slotQuality, audioView, slotStates, hasExtraSlots, extraCodecs, runSlot, recordHasWork, trackCountText, kindWord, commonQuality, resetNote } from '../lib/records.js';
+import { recordTitle, recordSub, recordArt, recordPalette, recordView, trackState, slotQuality, audioView, slotStates, hasExtraSlots, extraCodecs, runSlot, recordHasWork, trackCountText, kindWord, commonQuality, resetNote, retryScope } from '../lib/records.js';
 import { slotChoices, CHOICE_LABEL } from '../lib/download-ask.js';
 import { alacDamageView, codecFallbackView, fallbackSummary } from '../lib/status.js';
 import { buildHash } from '../lib/route.js';
@@ -179,7 +179,8 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
       setBusy('');
     }
   };
-  const resetWhat = (what, songs) => act(`reset-${what}`, () => resetRecord(kind, record.id, songs ? { what, songs } : { what }), (out) => resetNote(out, record, `Downloading “${name}” again`));
+  const reset = (scope) => act(`reset-${scope.what}`, () => resetRecord(kind, record.id, scope), (out) => resetNote(out, record, `Downloading “${name}” again`, scope.what));
+  const resetWhat = (what, songs) => reset(songs ? { what, songs } : { what });
   const onReset = (what) => (what === 'audio' || what === 'all' ? setAsk({ what }) : resetWhat(what));
   const addQuality = (codec) => act(`add-${codec}`, () => downloadRecord(kind, record.id, { codec }), `Adding ${CHOICE_LABEL[codec] || codec} to “${name}”`);
   const remove = async () => {
@@ -249,7 +250,7 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
       <div class="drawer-actions">
         <div class="drawer-actions-row">
           ${!active && !doneTracks && recordFailed(record)
-            ? html`<${Button} variant="primary" icon="rotate" disabled=${Boolean(busy)} onClick=${() => resetWhat('audio')}>Retry</${Button}>`
+            ? html`<${Button} variant="primary" icon="rotate" disabled=${Boolean(busy)} onClick=${() => reset(retryScope(kind, record))}>Retry</${Button}>`
             : !active && doneTracks
               ? html`<${Button} icon="rotate" disabled=${Boolean(busy)} onClick=${() => onReset('audio')}>Download again</${Button}>`
               : toggle}

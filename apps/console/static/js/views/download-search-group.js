@@ -87,12 +87,12 @@ export function GroupView({ group, data, term, loading, stale, more, row, onGrou
     </div>
     ${body && songs ? html`<${Card} section=${`hits-${group}`} className="card-flush new-search-group">${body}</${Card}>` : null}
     ${body && !songs ? html`<section class="new-search-group" data-section=${`hits-${group}`}>${body}</section>` : null}
-    ${body
+    ${body || foot === 'error'
       ? null
       : html`<p class="new-search-note new-search-empty">
           <${Icon} name="search" size="sm" />
           <span>No ${meta.many} for “<span dir="auto">${term}</span>”</span>
         </p>`}
-    ${foot ? html`<${Foot} state=${foot} footRef=${footRef} onRetry=${() => onMore(group)} />` : null}
+    ${foot ? html`<${Foot} state=${foot} footRef=${footRef} onRetry=${() => g?.next_offset ? onMore(group) : onEnsureGroup(group)} />` : null}
   </div>`;
 }
