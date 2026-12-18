@@ -8,7 +8,30 @@ import (
 	"testing"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 )
+
+func TestVideoBestChecksClassicAfterEnhancedDowngrade(t *testing.T) {
+	t.Parallel()
+	svc := New(Config{
+		EnhancedVideo: func(context.Context, VideoResolveRequest) (VideoResolveResult, error) {
+			return VideoResolveResult{Protocol: "hls", Quality: "480p", Available: []string{"1080p", "720p", "480p"}}, nil
+		},
+		ClassicDispatch: func(context.Context, string) (*amcore.ClassicDispatch, error) {
+			return amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+				Assets: []amclassic.ClassicAsset{{Flavor: "1080p", Kind: "music-video", FileExtension: "m4v", URL: "https://example.org/hd.m4v", Sinfs: []amclassic.SinfEntry{{ID: 1}}}},
+				DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+					return map[string]amclassic.TrackKey{"video": {Key: make([]byte, 16), IV: make([]byte, 16)}}, nil
+				},
+			}), nil
+		},
+	})
+	defer svc.Close()
+	got, err := svc.ResolveVideo(t.Context(), VideoResolveRequest{VideoID: "1468538206", Quality: "best", Enhanced: true})
+	if err != nil || got.Protocol != "classic" || got.Quality != "1080p" {
+		t.Fatalf("best = %s %s, %v", got.Protocol, got.Quality, err)
+	}
+}
 
 func TestVideoTierGapsAndAVCOnlyBest(t *testing.T) {
 	t.Parallel()

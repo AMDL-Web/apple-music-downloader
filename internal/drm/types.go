@@ -3,6 +3,7 @@ package drm
 import (
 	"errors"
 
+	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playready"
 	"github.com/SyngUp/amcore-hiro-go/widevine"
 )
@@ -23,6 +24,17 @@ const (
 	KindPlayReady Kind = "playready"
 	KindWidevine  Kind = "widevine"
 )
+
+func (k Kind) KeyFormat() string {
+	switch k {
+	case KindPlayReady:
+		return hls.PlayReadyKeyFormat
+	case KindWidevine:
+		return hls.WidevineKeyFormat
+	default:
+		return ""
+	}
+}
 
 // Status describes the latest validation state of a credential.
 type Status string
@@ -97,6 +109,8 @@ func (c Credential) EffectiveUsable() bool {
 // Capabilities summarizes what high-quality MV controls are unlocked by the
 // currently enabled, non-rejected credentials in the pool.
 type Capabilities struct {
+	HasPlayReady   bool `json:"-"`
+	HasWidevine    bool `json:"-"`
 	HasEnabled     bool `json:"has_enabled"`
 	Can4K          bool `json:"can_4k"`
 	CanPlayReady4K bool `json:"can_playready_4k"`
@@ -132,6 +146,8 @@ func ComputeCapabilities(creds []Credential) Capabilities {
 			continue
 		}
 		caps.HasEnabled = true
+		caps.HasPlayReady = caps.HasPlayReady || c.Kind == KindPlayReady
+		caps.HasWidevine = caps.HasWidevine || c.Kind == KindWidevine
 		if c.MaxQuality == Quality2160p {
 			caps.Can4K = true
 			if c.Kind == KindPlayReady {

@@ -101,9 +101,11 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 		res, err := s.cfg.EnhancedVideo(dispatchCtx, req)
 		enhanced = res
 		if err == nil {
-			// A 4K HLS master may jump straight to SD. Fill real gaps from
-			// Classic rather than dropping 1080p/720p from the switcher.
-			if len(res.Available) == 0 || (slices.Contains(res.Available, "1080p") && slices.Contains(res.Available, "720p") && slices.Contains(res.Available, "480p")) {
+			// Available describes the master, not which tiers actually worked.
+			// Also check Classic when auto fell below HD, even on a full ladder.
+			full := slices.Contains(res.Available, "1080p") && slices.Contains(res.Available, "720p") && slices.Contains(res.Available, "480p")
+			checkBest := quality == "best" && res.Quality != "2160p" && res.Quality != "1080p"
+			if !checkBest && (len(res.Available) == 0 || full) {
 				return res, nil
 			}
 			classic, classicErr := s.resolveClassicVideo(dispatchCtx, storefront, videoID, "best", res.QualityLimit, false)

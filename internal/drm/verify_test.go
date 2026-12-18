@@ -14,8 +14,20 @@ import (
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/widevine"
 )
+
+func TestProbeMixedCPC(t *testing.T) {
+	t.Parallel()
+	vs := []hls.VideoVariant{{URI: "hd", Width: 1912, Height: 804, AllowedCPC: hls.PlayReadyKeyFormat + ":SL2000," + hls.WidevineKeyFormat + ":WIDEVINE_HARDWARE"}}
+	if _, ok := pickProbeVariant(vs, KindPlayReady, false); !ok {
+		t.Error("missing PlayReady HD probe")
+	}
+	if _, ok := pickProbeVariant(vs, KindWidevine, false); ok {
+		t.Error("software Widevine probe selected a hardware-only variant")
+	}
+}
 
 type probeFakeLive struct {
 	ready      bool
