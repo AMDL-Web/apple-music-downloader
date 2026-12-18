@@ -1,40 +1,15 @@
 package app
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
 	"strings"
 
-	mp4ff "github.com/Eyevinn/mp4ff/mp4"
-
 	"amdl/apps/desktop/internal/playeripc"
 	"amdl/internal/client"
 )
-
-// soundCheckLinearGain converts Apple Music track loudness (dB relative to
-// -16 LUFS) and sample peak into a linear Web Audio GainNode multiplier.
-// Mirrors amcore-hiro-go/player Sound Check peak limiting (headroom <= 0.99).
-func soundCheckLinearGain(gainDB, peak float64, hasLoudness, enabled bool) float64 {
-	if !enabled || !hasLoudness || math.IsNaN(gainDB) || math.IsInf(gainDB, 0) {
-		return 1.0
-	}
-	linear := math.Pow(10, gainDB/20.0)
-	if peak > 0 && !math.IsNaN(peak) && !math.IsInf(peak, 0) {
-		if maxLinear := 0.99 / peak; linear > maxLinear {
-			linear = maxLinear
-		}
-	}
-	if linear < 0.05 {
-		return 0.05
-	}
-	if linear > 4.0 {
-		return 4.0
-	}
-	return linear
-}
 
 // webPlayerFailureCategory maps a backend API error onto the desktop player UI's
 // failure taxonomy ("account", "quality", "network", "play").
@@ -76,26 +51,6 @@ func webPlayerFailureCategory(err error) string {
 			return "play"
 		}
 	}
-}
-
-// findSegmentForTime locates the HLS segment containing targetSec and the
-// intra-segment offset (seconds) to skip before emitting audio samples.
-func findSegmentForTime(segs []client.PlayerSegment, targetSec float64) (segIdx int, skipSec float64) {
-	if len(segs) == 0 || targetSec <= 0 {
-		return 0, 0
-	}
-	var cursor float64
-	for i, seg := range segs {
-		dur := float64(seg.DurationMS) / 1000.0
-		if dur <= 0 {
-			continue
-		}
-		if cursor+dur > targetSec {
-			return i, max(0, targetSec-cursor)
-		}
-		cursor += dur
-	}
-	return len(segs) - 1, 0
 }
 
 // segmentByteRangeHeader formats an HTTP Range header for an explicit byte range,
@@ -184,56 +139,6 @@ const (
 	// scheduling slack while still guaranteeing a glitch-free 35ms crossfade.
 	seamlessCommitMinHeadroomSec = 0.10
 )
-
-// extractAudioEditMediaTimeSec returns the leading encoder-priming trim (in
-// seconds) declared by the audio track's MP4 edit list (elst), e.g. 2112/48000
-// (~44 ms) for Apple AAC-LC/Atmos or 2112/24000 (~88 ms) for HE-AAC.
-func extractAudioEditMediaTimeSec(init *mp4ff.InitSegment) float64 {
-	if init == nil || init.Moov == nil {
-		return 0
-	}
-	for _, trak := range init.Moov.Traks {
-		if trak.Mdia == nil || trak.Mdia.Mdhd == nil || trak.Mdia.Mdhd.Timescale == 0 || trak.Edts == nil {
-			continue
-		}
-		ts := float64(trak.Mdia.Mdhd.Timescale)
-		for _, elst := range trak.Edts.Elst {
-			for _, entry := range elst.Entries {
-				if entry.MediaTime > 0 {
-					return float64(entry.MediaTime) / ts
-				}
-			}
-		}
-	}
-	return 0
-}
-
-// initBytesEditMediaTimeSec parses an fMP4 init segment's elst priming trim
-// before selecting which HLS segment to fetch.
-func initBytesEditMediaTimeSec(initBytes []byte) float64 {
-	if len(initBytes) == 0 {
-		return 0
-	}
-	f, err := mp4ff.DecodeFile(bytes.NewReader(initBytes))
-	if err != nil || f == nil || f.Init == nil {
-		return 0
-	}
-	return extractAudioEditMediaTimeSec(f.Init)
-}
-
-// findSegmentForTimeWithEdit maps a unified presentation timestamp startSec to
-// the HLS segment index taking elst priming delay into account, stepping back
-// one segment near boundaries so slight #EXTINF rounding or AAC MDCT warm-up
-// never starts past startSec.
-func findSegmentForTimeWithEdit(segs []client.PlayerSegment, startSec, elstMediaTimeSec float64) (segIdx int, approxSkipSec float64) {
-	decodeTarget := max(0, startSec+max(0, elstMediaTimeSec))
-	idx, skip := findSegmentForTime(segs, decodeTarget)
-	if idx > 0 && skip < 0.05 {
-		prevDur := float64(segs[idx-1].DurationMS) / 1000.0
-		return idx - 1, prevDur + skip
-	}
-	return idx, skip
-}
 
 func isAtmosQualitySlot(slot string) bool {
 	return slot == playeripc.SlotAtmosBinaural || slot == playeripc.SlotAtmosDownmix

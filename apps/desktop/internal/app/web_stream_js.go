@@ -213,8 +213,8 @@ func streamDirectTrack(
 	}
 
 	// 2. Parse edit-list priming trim (elst) and locate starting segment.
-	elstSec := initBytesEditMediaTimeSec(initBytes)
-	startSegIdx, skipSec := findSegmentForTimeWithEdit(res.Segments, startSec, elstSec)
+	elstSec := ammp4.InitAudioEditSeconds(initBytes)
+	startSegIdx, skipSec := pcm.SegmentSeek(len(res.Segments), func(i int) int64 { return res.Segments[i].DurationMS }, startSec, elstSec)
 
 	// 3. Build FairPlay key source from resolved 16-byte Key/IV list.
 	var keyMu sync.Mutex
@@ -308,7 +308,7 @@ func streamDirectTrack(
 	err = ammp4.DecryptFragments(ctx, segReader, keyOf, ammp4.FragmentOptions{
 		Workers: 1,
 		OnInit: func(init *mp4ff.InitSegment, _ ammp4.InitEncryption) (ammp4.InitDecision, error) {
-			if es := extractAudioEditMediaTimeSec(init); es > 0 {
+			if es := ammp4.AudioEditSeconds(init); es > 0 {
 				elstSec = es
 			}
 			entry, ts, err := findAudioSampleEntry(init)

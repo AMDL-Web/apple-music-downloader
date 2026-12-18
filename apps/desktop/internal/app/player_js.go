@@ -10,6 +10,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/activity"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
+	"github.com/SyngUp/amcore-hiro-go/pcm"
 	"github.com/SyngUp/amcore-hiro-go/schedule"
 	"github.com/egoist/mygo"
 
@@ -469,7 +470,7 @@ func (a *App) activateResolved(s *webSession, res client.PlayerResolveResponse, 
 	s.loading = true
 	s.ended = false
 	s.failure = ""
-	gain := soundCheckLinearGain(s.loudnessGainDB, s.loudnessPeak, s.hasLoudness, a.settings.SoundCheck)
+	gain := pcm.WebAudioGain(s.loudnessGainDB, s.loudnessPeak, s.hasLoudness, a.settings.SoundCheck)
 
 	slot := s.activeSlot
 	gen := a.player.engine.BeginPCM(slot, startSec, a.playerVolume(), gain, autoplay)
@@ -510,7 +511,7 @@ func (a *App) launchPCMStream(s *webSession, ctx context.Context, slot int, gen 
 					s.loudnessGainDB = gainDB
 					s.loudnessPeak = peak
 					s.hasLoudness = true
-					g := soundCheckLinearGain(gainDB, peak, true, a.settings.SoundCheck)
+					g := pcm.WebAudioGain(gainDB, peak, true, a.settings.SoundCheck)
 					engine.SetGain(slot, a.playerVolume(), g)
 				})
 			},
@@ -634,7 +635,7 @@ func (a *App) maybeStartCrossfade(s *webSession) {
 	s.dropPrefetch()
 	s.crossfading = true
 
-	gain := soundCheckLinearGain(0, 0, false, a.settings.SoundCheck)
+	gain := pcm.WebAudioGain(0, 0, false, a.settings.SoundCheck)
 	if s.streamCancel != nil {
 		s.streamCancel()
 		s.streamCancel = nil
@@ -758,7 +759,7 @@ func (a *App) sendPlayer(action string, value float64) {
 		a.player.hasInitialVolume = true
 		saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, a.settings.QualityMenu, v))
 		if s := a.player.session; s != nil && a.player.engine != nil {
-			gain := soundCheckLinearGain(s.loudnessGainDB, s.loudnessPeak, s.hasLoudness, a.settings.SoundCheck)
+			gain := pcm.WebAudioGain(s.loudnessGainDB, s.loudnessPeak, s.hasLoudness, a.settings.SoundCheck)
 			a.player.engine.SetGain(s.activeSlot, v, gain)
 			a.pushWebPlayerStatus(false)
 		}
@@ -867,7 +868,7 @@ func (a *App) configurePlayer(prefs playeripc.AudioPreferences) {
 	}
 	if s := a.player.session; s != nil {
 		if a.player.engine != nil && s.activeLoaded {
-			gain := soundCheckLinearGain(s.loudnessGainDB, s.loudnessPeak, s.hasLoudness, prefs.SoundCheck)
+			gain := pcm.WebAudioGain(s.loudnessGainDB, s.loudnessPeak, s.hasLoudness, prefs.SoundCheck)
 			a.player.engine.SetGain(s.activeSlot, a.playerVolume(), gain)
 		}
 		if s.prefetch != nil && s.prefetch.stream != prefs.Stream {
@@ -1142,7 +1143,7 @@ func (a *App) completeStagedSwitch(s *webSession, st *stagedStreamSwitch, seamle
 		return
 	}
 
-	toLoudness := soundCheckLinearGain(st.loudnessGain, st.loudnessPeak, st.hasLoudness, a.settings.SoundCheck)
+	toLoudness := pcm.WebAudioGain(st.loudnessGain, st.loudnessPeak, st.hasLoudness, a.settings.SoundCheck)
 
 	// User paused while the spare slot was pre-decoding: cue cleanly while paused.
 	if !s.wantPlaying {
