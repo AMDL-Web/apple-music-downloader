@@ -141,11 +141,33 @@ func server(placeholder, def string) Field {
 // joinURL is base with path after it, base's trailing slashes dropped.
 func joinURL(base, path string) string { return strings.TrimRight(base, "/") + path }
 
-// jsonLiteral is s as a JSON string, to write into a body template; Build
-// has kept {{ and }} out of it.
-func jsonLiteral(s string) string {
-	raw, _ := json.Marshal(s) // a string always marshals
-	return string(raw)
+type jsonField struct {
+	key string
+	val any // nil emits {{json $m}}
+}
+
+// jsonTemplateBody builds a Message-prefixed JSON object template whose static
+// values are JSON-encoded via json.Marshal and whose nil field emits {{json $m}}.
+func jsonTemplateBody(fields ...jsonField) string {
+	var b strings.Builder
+	b.WriteString(Message)
+	b.WriteByte('{')
+	for i, f := range fields {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		k, _ := json.Marshal(f.key)
+		b.Write(k)
+		b.WriteByte(':')
+		if f.val == nil {
+			b.WriteString("{{json $m}}")
+		} else {
+			v, _ := json.Marshal(f.val)
+			b.Write(v)
+		}
+	}
+	b.WriteByte('}')
+	return b.String()
 }
 
 func subsonicSalt() (string, error) {
@@ -181,8 +203,12 @@ var All = []Preset{
 		},
 		// Bark's POST /push takes a JSON body with the device's key.
 		build: func(v map[string]string) (Request, error) {
-			body := fmt.Sprintf(`%s{"device_key": %s, "title": %s, "body": {{json $m}}, "group": %s}`,
-				Message, jsonLiteral(v["key"]), jsonLiteral(title), jsonLiteral(title))
+			body := jsonTemplateBody(
+				jsonField{"device_key", v["key"]},
+				jsonField{"title", title},
+				jsonField{"body", nil},
+				jsonField{"group", title},
+			)
 			return Request{Method: http.MethodPost, URL: joinURL(v["server"], "/push"), Headers: map[string]string{}, Body: body}, nil
 		}},
 	{ID: "telegram", Name: "Telegram", Kind: Notify, Events: finishedOrFailed,
@@ -195,7 +221,10 @@ var All = []Preset{
 			if strings.ContainsAny(v["token"], "/ ?#") {
 				return Request{}, fmt.Errorf("Bot token is the one BotFather gave, as 123456:ABC…")
 			}
-			body := fmt.Sprintf(`%s{"chat_id": %s, "text": {{json $m}}}`, Message, jsonLiteral(v["chat"]))
+			body := jsonTemplateBody(
+				jsonField{"chat_id", v["chat"]},
+				jsonField{"text", nil},
+			)
 			return Request{Method: http.MethodPost, URL: "https://api.telegram.org/bot" + v["token"] + "/sendMessage",
 				Headers: map[string]string{}, Body: body}, nil
 		}},
@@ -205,7 +234,7 @@ var All = []Preset{
 		},
 		// Discord Execute Webhook accepts JSON {"content": "..."} and replies 204.
 		build: func(v map[string]string) (Request, error) {
-			body := fmt.Sprintf(`%s{"content": {{json $m}}}`, Message)
+			body := jsonTemplateBody(jsonField{"content", nil})
 			return Request{Method: http.MethodPost, URL: v["url"], Headers: map[string]string{}, Body: body}, nil
 		}},
 	{ID: "slack", Name: "Slack", Kind: Notify, Events: finishedOrFailed,
@@ -214,7 +243,7 @@ var All = []Preset{
 		},
 		// Slack Incoming Webhooks accept JSON {"text": "..."} and reply 200.
 		build: func(v map[string]string) (Request, error) {
-			body := fmt.Sprintf(`%s{"text": {{json $m}}}`, Message)
+			body := jsonTemplateBody(jsonField{"text", nil})
 			return Request{Method: http.MethodPost, URL: v["url"], Headers: map[string]string{}, Body: body}, nil
 		}},
 	{ID: "gotify", Name: "Gotify", Kind: Notify, Events: finishedOrFailed,
@@ -225,7 +254,11 @@ var All = []Preset{
 		// Gotify POST /message accepts X-Gotify-Key header (keeping the token
 		// out of the URL) and JSON {title, message, priority}.
 		build: func(v map[string]string) (Request, error) {
-			body := fmt.Sprintf(`%s{"title": %s, "message": {{json $m}}, "priority": 5}`, Message, jsonLiteral(title))
+			body := jsonTemplateBody(
+				jsonField{"title", title},
+				jsonField{"message", nil},
+				jsonField{"priority", 5},
+			)
 			return Request{Method: http.MethodPost, URL: joinURL(v["server"], "/message"),
 				Headers: map[string]string{"X-Gotify-Key": v["token"]}, Body: body}, nil
 		}},
