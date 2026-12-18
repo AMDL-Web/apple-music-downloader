@@ -51,6 +51,9 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
         if (seekSec > this.playedSec) {
           this.skipSec(seekSec - this.playedSec);
         }
+        if (typeof m.playedSec === "number" && Number.isFinite(m.playedSec) && m.playedSec >= 0) {
+          this.playedSec = m.playedSec;
+        }
         this.ended = false;
         this.starved = false;
         if (m.play) {

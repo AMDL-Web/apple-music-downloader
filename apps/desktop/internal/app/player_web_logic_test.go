@@ -97,15 +97,15 @@ func TestExactPlaybackPositionAndSeamlessReadyState(t *testing.T) {
 	}
 
 	// Still buffering before catching up to live position + headroom.
-	if st := seamlessReadyState(68.0, 0.40, 68.20, 6.0, false); st != 0 {
+	if st := seamlessReadyState(68.0, 0.40, 68.20, 6.0, seamlessMinHeadroomSec, false); st != 0 {
 		t.Fatalf("buffering state = %d, want 0", st)
 	}
 	// Caught up inside first segment with >= headroom.
-	if st := seamlessReadyState(68.0, 0.60, 68.20, 6.0, false); st != 1 {
+	if st := seamlessReadyState(68.0, 0.60, 68.20, 6.0, seamlessMinHeadroomSec, false); st != 1 {
 		t.Fatalf("ready state = %d, want 1", st)
 	}
 	// Slower CDN (1.2s elapsed) still catches up inside a 6s segment.
-	if st := seamlessReadyState(68.0, 1.60, 69.20, 6.0, false); st != 1 {
+	if st := seamlessReadyState(68.0, 1.60, 69.20, 6.0, seamlessMinHeadroomSec, false); st != 1 {
 		t.Fatalf("slow-CDN catch-up state = %d, want 1", st)
 	}
 	// UI-loop scheduling slack (e.g. 50ms later) still commits cleanly.
@@ -116,14 +116,14 @@ func TestExactPlaybackPositionAndSeamlessReadyState(t *testing.T) {
 		t.Fatal("canCommitSeamlessSwap accepted insufficient 50ms headroom")
 	}
 	// Extreme stall where backpressure is full while live track ran past staged end.
-	if st := seamlessReadyState(68.0, 5.8, 76.0, 6.0, false); st != -1 {
+	if st := seamlessReadyState(68.0, 5.8, 76.0, 6.0, seamlessMinHeadroomSec, false); st != -1 {
 		t.Fatalf("stalled fallback state = %d, want -1", st)
 	}
 	// Near track end: EOS with remaining audio swaps cleanly; already past end falls back.
-	if st := seamlessReadyState(212.0, 0.40, 212.20, 6.0, true); st != 1 {
+	if st := seamlessReadyState(212.0, 0.40, 212.20, 6.0, seamlessMinHeadroomSec, true); st != 1 {
 		t.Fatalf("near-EOS ready state = %d, want 1", st)
 	}
-	if st := seamlessReadyState(212.0, 0.20, 212.25, 6.0, true); st != -1 {
+	if st := seamlessReadyState(212.0, 0.20, 212.25, 6.0, seamlessMinHeadroomSec, true); st != -1 {
 		t.Fatalf("past-EOS state = %d, want -1", st)
 	}
 }
@@ -141,6 +141,15 @@ func TestEditListAndTfdtExactSkip(t *testing.T) {
 	if got := exactFragmentSkipSec(152.0, heElst, bmdt, 24000, 0); math.Abs(got-(152.0-(149.76-heElst))) > 1e-5 {
 		t.Fatalf("HE-AAC mid-song skip = %v, want %v", got, 152.0-(149.76-heElst))
 	}
+	if got := aacDecoderOutputDelaySamples("mp4a.40.5", 24000, 48000); got != 962 {
+		t.Fatalf("HE-AAC explicit SBR delay = %d, want 962", got)
+	}
+	if got := aacDecoderOutputDelaySamples("mp4a.40.2", 24000, 48000); got != 962 {
+		t.Fatalf("HE-AAC backwards-compat SBR delay = %d, want 962", got)
+	}
+	if got := aacDecoderOutputDelaySamples("mp4a.40.2", 48000, 48000); got != 0 {
+		t.Fatalf("AAC-LC extra delay = %d, want 0", got)
+	}
 	// Segment boundary step-back prevents #EXTINF rounding from starting past startSec.
 	segs := []client.PlayerSegment{{DurationMS: 14997}, {DurationMS: 14997}, {DurationMS: 14997}}
 	idx, _ := findSegmentForTimeWithEdit(segs, 14.960, aacElst) // decodeTarget = 15.004 (<50ms into seg 1)
@@ -150,5 +159,51 @@ func TestEditListAndTfdtExactSkip(t *testing.T) {
 	idx2, _ := findSegmentForTimeWithEdit(segs, 16.0, aacElst)
 	if idx2 != 1 {
 		t.Fatalf("mid-segment segIdx = %d, want 1", idx2)
+	}
+}
+
+func TestEstimateMasterOffsetDetectsPositiveAndNegativeAtmosShift(t *testing.T) {
+	t.Parallel()
+	// Synthesize a broadband chirp+pulse test signal at 48 kHz covering [18.0s, 22.0s].
+	sig := func(tSec float64) float32 {
+		if tSec < 0 {
+			return 0
+		}
+		v := 0.4*math.Sin(2*math.Pi*(180*tSec+120*tSec*tSec)) +
+			0.3*math.Sin(2*math.Pi*(510*tSec)) +
+			0.3*math.Cos(2*math.Pi*(930*tSec+40*math.Sin(7*tSec)))
+		return float32(v)
+	}
+	makePreview := func(startSec, durSec, shiftSec float64, sr int) *pcmTimelinePreview {
+		p := &pcmTimelinePreview{}
+		p.reset(startSec)
+		n := int(durSec * float64(sr))
+		buf := make([]float32, n)
+		for i := range n {
+			ts := startSec + float64(i)/float64(sr) - shiftSec
+			buf[i] = sig(ts)
+		}
+		// Feed in small chunks to verify fractional accumulator continuity.
+		for off := 0; off < n; off += 1024 {
+			end := min(n, off+1024)
+			p.appendPlanar([][]float32{buf[off:end]}, sr)
+		}
+		return p
+	}
+
+	// Stereo -> Atmos delayed by +68.06 ms (matches real YOASOBI Idol master).
+	fromStereo := makePreview(18.0, 3.0, 0.0, 96000)
+	toAtmos := makePreview(19.55, 1.4, +0.06806, 48000)
+	delta, corr, ok := estimateMasterOffset(fromStereo, toAtmos, 19.82, atmosMaxAlignLagSec)
+	if !ok || corr < 0.9 || math.Abs(delta-0.06806) > 0.001 {
+		t.Fatalf("stereo->atmos offset = %.5fs (corr=%.3f ok=%v), want +0.06806s", delta, corr, ok)
+	}
+
+	// Reverse (Atmos -> Stereo): Stereo is 68.06 ms earlier (-0.06806s).
+	fromAtmos := makePreview(18.0, 3.0, +0.06806, 48000)
+	toStereo := makePreview(19.55, 1.4, 0.0, 48000)
+	delta2, corr2, ok2 := estimateMasterOffset(fromAtmos, toStereo, 19.82, atmosMaxAlignLagSec)
+	if !ok2 || corr2 < 0.9 || math.Abs(delta2-(-0.06806)) > 0.001 {
+		t.Fatalf("atmos->stereo offset = %.5fs (corr=%.3f ok=%v), want -0.06806s", delta2, corr2, ok2)
 	}
 }

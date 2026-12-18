@@ -50,6 +50,7 @@ type stagedStreamSwitch struct {
 	targetSlot   string
 	meta         client.PlayerResolveResponse
 	baseSec      float64
+	alignMaster  bool
 	loudnessGain float64
 	loudnessPeak float64
 	hasLoudness  bool
@@ -1101,7 +1102,23 @@ func (a *App) switchWebStream(target playeripc.StreamSwitch) {
 			engine := a.player.engine
 			fromSlot := s.activeSlot
 			toSlot := 1 - fromSlot
-			baseSec := engine.ExactPositionAt(fromSlot, engine.AudioTime())
+			curSlot := playeripc.SlotOfStatus(playeripc.Status{
+				Codec: s.activeMeta.Codec,
+				Signal: playeripc.Signal{
+					Quality:    s.activeMeta.Quality,
+					BitDepth:   s.activeMeta.BitDepth,
+					SampleRate: s.activeMeta.SampleRate,
+					Bitrate:    s.activeMeta.Bitrate,
+				},
+			})
+			alignMaster := isAtmosQualitySlot(curSlot) != isAtmosQualitySlot(target.Slot)
+			livePos := engine.ExactPositionAt(fromSlot, engine.AudioTime())
+			baseSec := livePos
+			headroomSec := seamlessMinHeadroomSec
+			if alignMaster {
+				baseSec = max(0, livePos-atmosStageLookbackSec)
+				headroomSec = atmosStageHeadroomSec
+			}
 			toGen := engine.BeginPCM(toSlot, baseSec, 0, 1.0, false)
 			streamCtx, streamCancel := context.WithCancel(s.ctx)
 			st := &stagedStreamSwitch{
@@ -1112,6 +1129,7 @@ func (a *App) switchWebStream(target playeripc.StreamSwitch) {
 				targetSlot:   target.Slot,
 				meta:         res,
 				baseSec:      baseSec,
+				alignMaster:  alignMaster,
 				streamCancel: streamCancel,
 			}
 			s.stagedSwitch = st
@@ -1119,7 +1137,7 @@ func (a *App) switchWebStream(target playeripc.StreamSwitch) {
 			engine.WatchPCMBuffer(toSlot, toGen, func(bufferedSec float64, eos bool) {
 				tSwap := engine.AudioTime() + seamlessSwapLeadSec
 				swapTarget := engine.ExactPositionAt(fromSlot, tSwap)
-				state := seamlessReadyState(baseSec, bufferedSec, swapTarget, pcmBackpressureMaxSec, eos)
+				state := seamlessReadyState(baseSec, bufferedSec, swapTarget, pcmBackpressureMaxSec, headroomSec, eos)
 				if state == 0 {
 					return
 				}
@@ -1179,7 +1197,7 @@ func (a *App) completeStagedSwitch(s *webSession, st *stagedStreamSwitch, seamle
 
 	// Execute sample-quantum-aligned micro-crossfade while old slot stays live.
 	if seamless {
-		if _, swapped := engine.SeamlessSwapPCM(s.activeSlot, st.slot, st.gen, seamlessSwapFadeSec, seamlessSwapLeadSec, a.playerVolume(), toLoudness); swapped {
+		if _, swapped := engine.SeamlessSwapPCM(s.activeSlot, st.slot, st.gen, seamlessSwapFadeSec, seamlessSwapLeadSec, a.playerVolume(), toLoudness, st.alignMaster); swapped {
 			oldSlot := s.activeSlot
 			oldStreamCancel := s.streamCancel
 			s.activeSlot = st.slot

@@ -82,6 +82,9 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
         if (seekSec > this.playedSec) {
           this.skipSec(seekSec - this.playedSec);
         }
+        if (typeof m.playedSec === "number" && Number.isFinite(m.playedSec) && m.playedSec >= 0) {
+          this.playedSec = m.playedSec;
+        }
         this.ended = false;
         this.starved = false;
         if (m.play) {
@@ -309,6 +312,7 @@ type audioSlot struct {
 	ended          bool
 	eosPushed      bool
 	pcmWatch       func(bufferedSec float64, eos bool)
+	preview        pcmTimelinePreview
 }
 
 // webAudioEngine manages two Web Audio playback slots supporting both
@@ -330,6 +334,8 @@ type webAudioEngine struct {
 	sinkID             string
 	closed             bool
 	workletReadyWaiter []func()
+	decimateScratch    []byte
+	decimateMono       []float32
 }
 
 func newWebAudioEngine(onEvent func(audioEvent)) *webAudioEngine {
@@ -646,6 +652,7 @@ func (e *webAudioEngine) BeginPCM(idx int, baseSec, volume, loudnessGain float64
 	slot.ended = false
 	slot.eosPushed = false
 	slot.pcmWatch = nil
+	slot.preview.reset(baseSec)
 	slot.pending = nil
 	slot.wantPlay = autoplay
 	slot.pendingEOS = false
@@ -689,6 +696,7 @@ func (e *webAudioEngine) PushPCMPlanar(idx int, gen uint64, planes [][]float32, 
 		jsPlanes[ch] = arr
 	}
 	slot.bufferedSec += float64(len(planes[0])) / float64(max(1, srcRate))
+	slot.preview.appendPlanar(planes, srcRate)
 	bufNow := slot.bufferedSec
 	eosNow := slot.eosPushed
 	watch := slot.pcmWatch
@@ -707,6 +715,45 @@ func (e *webAudioEngine) PushPCMPlanar(idx int, gen uint64, planes [][]float32, 
 	return true
 }
 
+// decimateJSPlanes4k copies channel 0 of a JS Float32Array PCM frame into Go
+// (typically 1024-2048 floats = 4-8 KB) and appends it to slot's 4 kHz preview
+// without using Function/eval (keeping strict CSP compatibility).
+func (e *webAudioEngine) appendJSPlanesPreview(p *pcmTimelinePreview, jsPlanes []js.Value, frames, srcRate int) {
+	if len(jsPlanes) == 0 || frames <= 0 || srcRate <= 0 {
+		return
+	}
+	byteLen := frames * 4
+	if cap(e.decimateScratch) < byteLen {
+		e.decimateScratch = make([]byte, byteLen)
+	}
+	raw := e.decimateScratch[:byteLen]
+	arr := jsPlanes[0]
+	u8 := js.Global().Get("Uint8Array").New(arr.Get("buffer"), arr.Get("byteOffset"), byteLen)
+	js.CopyBytesToGo(raw, u8)
+
+	if cap(e.decimateMono) < frames {
+		e.decimateMono = make([]float32, frames)
+	}
+	mono := e.decimateMono[:frames]
+	// On little-endian wasm32, Float32Array bytes map directly to float32.
+	for i := range frames {
+		off := i * 4
+		bits := uint32(raw[off]) | uint32(raw[off+1])<<8 | uint32(raw[off+2])<<16 | uint32(raw[off+3])<<24
+		mono[i] = math.Float32frombits(bits)
+	}
+	if len(jsPlanes) > 1 {
+		arrR := jsPlanes[1]
+		u8R := js.Global().Get("Uint8Array").New(arrR.Get("buffer"), arrR.Get("byteOffset"), byteLen)
+		js.CopyBytesToGo(raw, u8R)
+		for i := range frames {
+			off := i * 4
+			bits := uint32(raw[off]) | uint32(raw[off+1])<<8 | uint32(raw[off+2])<<16 | uint32(raw[off+3])<<24
+			mono[i] = 0.5 * (mono[i] + math.Float32frombits(bits))
+		}
+	}
+	p.appendPlanar([][]float32{mono}, srcRate)
+}
+
 // PushPCMJS enqueues already-allocated JS Float32Array planes (e.g. from
 // WebCodecs AudioDecoder) directly onto slot's AudioWorkletNode.
 func (e *webAudioEngine) PushPCMJS(idx int, gen uint64, jsPlanes []js.Value, frames, srcRate int) bool {
@@ -719,6 +766,7 @@ func (e *webAudioEngine) PushPCMJS(idx int, gen uint64, jsPlanes []js.Value, fra
 		e.mu.Unlock()
 		return false
 	}
+	e.appendJSPlanesPreview(&slot.preview, jsPlanes, frames, srcRate)
 	slot.bufferedSec += float64(frames) / float64(max(1, srcRate))
 	bufNow := slot.bufferedSec
 	eosNow := slot.eosPushed
@@ -845,9 +893,9 @@ func (e *webAudioEngine) CuePausedPCM(idx int, gen uint64, seekSec, volume, loud
 
 // SeamlessSwapPCM schedules a sample-quantum-aligned micro-crossfade from
 // fromIdx to a pre-buffered PCM slot (toIdx, toGen) at AudioContext.currentTime
-// + leadSec. Returns (swapTrackSec, true) when scheduled, or (_, false) if the
-// staged slot cannot cover swapTrackSec cleanly.
-func (e *webAudioEngine) SeamlessSwapPCM(fromIdx, toIdx int, toGen uint64, fadeSec, leadSec, volume, toLoudnessGain float64) (float64, bool) {
+// + leadSec. When alignMaster is true (e.g. stereo <-> Dolby Atmos), it
+// cross-correlates the 4 kHz slot previews to compensate per-master offsets.
+func (e *webAudioEngine) SeamlessSwapPCM(fromIdx, toIdx int, toGen uint64, fadeSec, leadSec, volume, toLoudnessGain float64, alignMaster bool) (float64, bool) {
 	if e.closed || e.ctx.IsUndefined() || e.ctx.IsNull() {
 		return 0, false
 	}
@@ -873,23 +921,37 @@ func (e *webAudioEngine) SeamlessSwapPCM(fromIdx, toIdx int, toGen uint64, fadeS
 	toBase := to.playedSec
 	toBuf := to.bufferedSec
 	toEOS := to.eosPushed
-	if !canCommitSeamlessSwap(toBase, toBuf, swapTrackSec, toEOS) {
+	cueSeekSec := swapTrackSec
+	masterDelta := 0.0
+	if alignMaster {
+		if delta, _, matched := estimateMasterOffset(&from.preview, &to.preview, swapTrackSec, atmosMaxAlignLagSec); matched {
+			cand := swapTrackSec + delta
+			if cand >= toBase && canCommitSeamlessSwap(toBase, toBuf, cand, toEOS) {
+				cueSeekSec = cand
+				masterDelta = delta
+			}
+		}
+	}
+	if !canCommitSeamlessSwap(toBase, toBuf, cueSeekSec, toEOS) {
 		e.mu.Unlock()
 		return swapTrackSec, false
 	}
 	to.pcmWatch = nil
 	to.wantPlay = true
 	to.clockValid = false
-	if swapTrackSec > to.playedSec {
-		delta := swapTrackSec - to.playedSec
-		to.playedSec = swapTrackSec
-		to.bufferedSec = max(0, to.bufferedSec-delta)
+	if cueSeekSec > toBase {
+		to.bufferedSec = max(0, to.bufferedSec-(cueSeekSec-toBase))
+	}
+	to.playedSec = swapTrackSec
+	if masterDelta != 0 {
+		to.preview.shiftTimeline(-masterDelta)
 	}
 	e.mu.Unlock()
 
 	msg := js.Global().Get("Object").New()
 	msg.Set("type", "cue")
-	msg.Set("seekSec", max(0, swapTrackSec))
+	msg.Set("seekSec", max(0, cueSeekSec))
+	msg.Set("playedSec", max(0, swapTrackSec))
 	msg.Set("startAtTime", tSwap)
 	msg.Set("play", true)
 	to.worklet.Get("port").Call("postMessage", msg)
@@ -1117,6 +1179,7 @@ func (e *webAudioEngine) StopSlot(idx int) {
 	slot.ended = false
 	slot.eosPushed = false
 	slot.pcmWatch = nil
+	slot.preview.reset(0)
 	slot.bufferedSec = 0
 	slot.playedSec = 0
 	slot.clockPlayedSec = 0

@@ -352,7 +352,7 @@ func streamDirectTrack(
 						if rate <= 0 {
 							rate = sampleRate
 						}
-						aacSkipRemaining = int64(math.Round(aacSkipSec * float64(rate)))
+						aacSkipRemaining = int64(math.Round(aacSkipSec*float64(rate))) + aacDecoderOutputDelaySamples(codecStr, sampleRate, outRate)
 					}
 					rem := aacSkipRemaining
 					if rem > 0 {
