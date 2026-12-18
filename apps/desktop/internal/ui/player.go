@@ -54,6 +54,10 @@ type Playback struct {
 	HideOutputDevice                                   bool
 	HideCache                                          bool
 	RemoteSource                                       *ui.Signal[bool]
+	Video                                              *ui.Signal[*ui.VideoPlayer]
+	VideoQuality                                       *ui.Signal[string]
+	VideoQualities                                     *ui.Signal[[]string]
+	SwitchVideoQuality                                 func(string)
 }
 
 func NewPlayback(installed bool) *Playback {
@@ -67,10 +71,14 @@ func NewPlayback(installed bool) *Playback {
 		qualityMenu: ui.NewSignal(""), streamsCache: map[string][]playeripc.TrackStream{},
 		streamsSig:     ui.NewSignalFunc([]playeripc.TrackStream(nil), nil),
 		streamsLoading: ui.NewSignal(false),
+		Video:          ui.NewSignalFunc[*ui.VideoPlayer](nil, nil),
+		VideoQuality:   ui.NewSignal(""),
+		VideoQualities: ui.NewSignalFunc([]string(nil), slices.Equal),
 	}
 }
 
-func (p *Playback) Enabled() bool { return p.Installed.Get() && p.Available.Get() && !p.Busy.Get() }
+func (p *Playback) Enabled() bool      { return p.Installed.Get() && p.Available.Get() && !p.Busy.Get() }
+func (p *Playback) CanPlayVideo() bool { return p.Available.Get() && !p.Busy.Get() }
 
 // Playing includes the pending transport intent during a track change.
 func (p *Playback) Playing() bool            { return p.playing.Get() }
@@ -149,6 +157,9 @@ func (p *Playback) Clear() {
 	clear(p.streamsCache)
 	p.streamsSig.Set(nil)
 	p.streamsLoading.Set(false)
+	p.Video.Set(nil)
+	p.VideoQuality.Set("")
+	p.VideoQualities.Set(nil)
 	p.Update(listening.Status{})
 }
 
