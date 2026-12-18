@@ -31,7 +31,7 @@ const (
 )
 
 // SearchGroups are the result groups in the order they are shown.
-var SearchGroups = []string{"albums", "songs", "playlists", "artists"}
+var SearchGroups = []string{"albums", "songs", "playlists", "artists", "music-videos"}
 
 // SearchStatus is how far a search or an artist's first page has come.
 type SearchStatus int
@@ -326,6 +326,8 @@ func (s *Store) applyMore(gen int, term, group string, page *client.HitGroup, er
 		next.Playlists = merged
 	case "artists":
 		next.Artists = merged
+	case "music-videos":
+		next.MusicVideos = merged
 	}
 	q.Result = &next
 	q.cache.put(q.key, next)
@@ -346,6 +348,8 @@ func hitGroup(r *client.SearchResult, group string) *client.HitGroup {
 		return r.Playlists
 	case "artists":
 		return r.Artists
+	case "music-videos":
+		return r.MusicVideos
 	}
 	return nil
 }

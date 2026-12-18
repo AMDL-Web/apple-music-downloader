@@ -26,6 +26,7 @@ export const SEARCH_GROUPS = [
   { id: 'songs', label: 'Songs', one: 'song', many: 'songs' },
   { id: 'playlists', label: 'Playlists', one: 'playlist', many: 'playlists' },
   { id: 'artists', label: 'Artists', one: 'artist', many: 'artists' },
+  { id: 'music_videos', apiType: 'music-videos', label: 'Music videos', one: 'music video', many: 'music videos' },
 ];
 
 /** The group #/new?group= shows alone: one of SEARCH_GROUPS' ids, else '' (every group). */
@@ -166,9 +167,10 @@ export function createSearcher({ search, onChange = () => {}, cache = new Map() 
       const mine = new AbortController();
       moreCtrls.set(group, mine);
       set({ ...st, more: { ...st.more, [group]: 'loading' } });
+      const apiType = (SEARCH_GROUPS.find((x) => x.id === group) || {}).apiType || group;
       const query = sf
-        ? { term, storefront: sf, types: group, offset: g.next_offset, limit: SEARCH_MORE }
-        : { term, types: group, offset: g.next_offset, limit: SEARCH_MORE };
+        ? { term, storefront: sf, types: apiType, offset: g.next_offset, limit: SEARCH_MORE }
+        : { term, types: apiType, offset: g.next_offset, limit: SEARCH_MORE };
       Promise.resolve()
         .then(unlessAborted(mine.signal, () => search(query, mine.signal)))
         .then(

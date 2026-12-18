@@ -101,6 +101,7 @@ const NOUNS = {
   playlist: ['playlist', 'playlists'],
   artist: ['artist', 'artists'],
   station: ['station', 'stations'],
+  'music-video': ['music video', 'music videos'],
 };
 
 /**

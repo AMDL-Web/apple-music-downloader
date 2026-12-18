@@ -1307,7 +1307,7 @@ func hitPalette(h client.SearchHit) Palette {
 // skeletonMoreRows is how many placeholder rows a focused search subtab shows
 // while its next page loads.
 func skeletonMoreRows(g string) int {
-	if g == "songs" {
+	if isSongRowGroup(g) {
 		return 4
 	}
 	return 2
@@ -1317,7 +1317,7 @@ func skeletonMoreRows(g string) int {
 // rows at width so auto-pagination triggers at the same real-content threshold.
 func skeletonMoreHeight(g string, width float32) float32 {
 	rows := float32(skeletonMoreRows(g))
-	if g == "songs" {
+	if isSongRowGroup(g) {
 		return rows*songHeight + (rows-1)*songGap
 	}
 	sz := tileSize(width, 0)

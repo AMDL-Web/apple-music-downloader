@@ -38,7 +38,7 @@ export function GroupView({ group, data, term, loading, stale, more, row, onGrou
   const g = data && data[group];
   const items = g && Array.isArray(g.items) ? g.items : [];
   const foot = loading ? '' : groupFoot(g, more[group]);
-  const songs = group === 'songs';
+  const songs = group === 'songs' || group === 'music_videos';
   const kind = group === 'artists' ? 'artist' : group === 'playlists' ? 'playlist' : 'album';
   const Tile = kind === 'artist' ? ArtistTile : AlbumTile;
 
