@@ -39,17 +39,20 @@ func (a *App) logPlayback(before, st listening.Status) {
 	}
 	log := a.log.With("queue", a.player.sequence, "index", st.Index, "position_ms", st.Position.Milliseconds(), "state", state, "local", st.Local, "codec", codec, "volume", st.Volume)
 	if st.Failure != "" {
-		reason := st.Failure
-		switch reason {
-		case "account", "play", "version", "component", "device", "format", "stream_changed", "queue",
-			"network", "timeout", "unavailable", "quality", "rateLimited":
-		default:
-			reason = "unknown"
-		}
-		log.Warn("player state", "reason", reason)
+		log.Warn("player state", "reason", playerFailureClass(st.Failure))
 		return
 	}
 	log.Debug("player state")
+}
+
+func playerFailureClass(reason string) string {
+	switch reason {
+	case "account", "play", "version", "component", "device", "format", "stream_changed", "queue",
+		"network", "timeout", "unavailable", "quality", "rateLimited":
+		return reason
+	default:
+		return "unknown"
+	}
 }
 
 // Component and installation errors can contain private paths or stream

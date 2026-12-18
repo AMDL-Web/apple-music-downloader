@@ -30,26 +30,6 @@ func main() {
 	}
 }
 
-// Play selects an occurrence before its decoder is ready. Pause works during
-// loading, but Seek needs the activated decoder. Keep the desired transport
-// across further switches rather than sampling the empty engine again.
-type switchTransport struct {
-	position, duration time.Duration
-	paused             bool
-}
-
-func (s switchTransport) restore(p *player.Player) error {
-	if s.position > 0 {
-		if err := p.Seek(s.position); err != nil {
-			return err
-		}
-	}
-	if s.paused {
-		return nil
-	}
-	return p.Resume()
-}
-
 func run(in io.Reader, out io.Writer) error {
 	dec, enc := json.NewDecoder(in), json.NewEncoder(out)
 	if err := enc.Encode(playeripc.Status{Protocol: playeripc.Protocol}); err != nil {
@@ -83,13 +63,8 @@ func run(in io.Reader, out io.Writer) error {
 	p, err := player.New(src,
 		player.WithActivity(sink),
 		player.WithQualityFor(func(song amsdk.Song) (string, playback.QualityPolicy) {
-			if ov := src.override.Load(); ov != nil && ov.song == song.CatalogID {
-				// Even a cache hit must not start playing the intro before
-				// the command loop can pause the newly selected occurrence.
-				<-ov.paused
-				if playeripc.IsPlayableOnlineSlot(ov.sw.Slot) {
-					return ov.sw.Slot, playback.QualityPolicy{Mode: playback.Strict}
-				}
+			if ov := src.override.Load(); ov != nil && ov.song == song.CatalogID && playeripc.IsPlayableOnlineSlot(ov.sw.Slot) {
+				return ov.sw.Slot, playback.QualityPolicy{Mode: playback.Strict}
 			}
 			return stream.Load().(playeripc.Stream).Rendition()
 		}),
@@ -159,23 +134,23 @@ func run(in io.Reader, out io.Writer) error {
 	playAt(q.indexOf(start.Index), nil)
 	orderChanged := true
 	var details *playeripc.Details
-	var pending *switchTransport
+	var switchID uint64
+	var switched <-chan error
+	var cancelSwitch context.CancelFunc
+	retireSwitch := func() {
+		if cancelSwitch != nil {
+			cancelSwitch()
+			cancelSwitch = nil
+		}
+		switched = nil
+	}
+	defer retireSwitch()
 	command := func(c playeripc.Command) error {
 		s := p.State()
 		if s.Index < 0 {
 			return nil
 		}
 		index := q.index(s.Index)
-		if pending != nil {
-			switch c.Action {
-			case "seek":
-				pending.position = time.Duration(c.Value * float64(time.Second))
-				return nil
-			case "pause", "resume":
-				pending.paused = c.Action == "pause"
-				return nil
-			}
-		}
 		switch c.Action {
 		case "inspect", "clear":
 			details = inspect(ctx, src.Cache, c.Action, prefs.CacheBytes())
@@ -204,19 +179,29 @@ func run(in io.Reader, out io.Writer) error {
 			if c.StreamSwitch == nil || !playeripc.IsKnownStreamSlot(c.StreamSwitch.Slot) {
 				return nil
 			}
-			if pending == nil {
-				pending = &switchTransport{
-					position: s.Position, duration: s.Duration,
-					paused: !s.Playing && !s.Loading && !s.Failed,
-				}
+			retireSwitch()
+			switchID = c.SwitchID
+			target := *c.StreamSwitch
+			if s.Token == 0 || s.Failed {
+				// Only a failed or not-yet-open selection has no live voice.
+				playAt(index, &streamOverride{song: s.Song.CatalogID, sw: target})
+				return nil
 			}
-			paused := make(chan struct{})
-			defer close(paused)
-			playAt(index, &streamOverride{song: s.Song.CatalogID, sw: *c.StreamSwitch, paused: paused})
-			return p.Pause()
+			quality, policy := prefs.Stream.Rendition()
+			if playeripc.IsPlayableOnlineSlot(target.Slot) {
+				quality, policy = target.Slot, playback.QualityPolicy{Mode: playback.Strict}
+			}
+			r := player.Rendition{Quality: quality, Policy: policy, Store: &selectedStore{src, target}}
+			stage, cancel := context.WithTimeout(ctx, 45*time.Second)
+			result := make(chan error, 1)
+			switched, cancelSwitch = result, cancel
+			starts.Go(func() {
+				defer cancel()
+				result <- p.SwitchRendition(stage, s.Token, r)
+			})
 		case "playAt":
 			if i := int(c.Value); i >= 0 && i < len(q.order) {
-				pending = nil
+				retireSwitch()
 				playAt(i, nil)
 			}
 		case "next", "previous":
@@ -226,16 +211,12 @@ func run(in io.Reader, out io.Writer) error {
 			}
 			target := q.step(index, delta)
 			if target < 0 {
-				if delta < 0 && pending != nil {
-					pending.position = 0
-					return nil
-				}
 				if delta < 0 && !s.Loading && !s.Failed {
 					return p.Seek(0)
 				}
 				return nil
 			}
-			pending = nil
+			retireSwitch()
 			// Prefer native skips: Next can claim an in-flight prefetch.
 			if target != index && q.step(s.Index, delta) == q.slot(target) {
 				src.override.Store(nil)
@@ -260,23 +241,12 @@ func run(in io.Reader, out io.Writer) error {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	var failure error
+	var switchFailure string
 	lastSongID := ""
 	for {
 		s := p.State()
 		if s.Index < 0 {
 			return nil
-		}
-		if pending != nil {
-			switch {
-			case s.Failed || failure != nil:
-				pending = nil
-			case s.Loading:
-				s.Position, s.Duration = pending.position, pending.duration
-			default:
-				failure = pending.restore(p)
-				pending = nil
-				s = p.State()
-			}
 		}
 		if lastSongID != "" && s.Song.CatalogID != lastSongID {
 			src.override.Store(nil)
@@ -287,6 +257,7 @@ func run(in io.Reader, out io.Writer) error {
 			Ended: s.Ended, Position: s.Position, Duration: s.Duration, Volume: s.Volume,
 			Shuffle: q.shuffle, Repeat: int(s.Repeat),
 			Details: details, DeviceUnavailable: unavailable,
+			SwitchID: switchID, Switching: switched != nil || switchID != 0 && s.Loading, SwitchFailure: switchFailure,
 		}
 		details = nil
 		if s.Failed || failure != nil {
@@ -305,11 +276,17 @@ func run(in io.Reader, out io.Writer) error {
 			return err
 		}
 		failure = nil
+		switchFailure = ""
 		select {
 		case <-ctx.Done():
 			return nil
 		case c := <-commands:
 			failure = command(c)
+		case err := <-switched:
+			retireSwitch()
+			if err != nil && !errors.Is(err, context.Canceled) {
+				switchFailure = playbackFailure(err)
+			}
 		case _, ok := <-p.Changes():
 			if !ok {
 				return nil

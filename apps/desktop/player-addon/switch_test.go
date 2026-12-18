@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -32,13 +33,25 @@ func TestSwitchStreamPreservesTransport(t *testing.T) {
 		"-t", "30", "-c:a", "flac", flac).CombinedOutput(); err != nil {
 		t.Fatalf("generate renditions: %v: %s", err, out)
 	}
-	// Serve one rendition and leave the other loading until superseded.
+	fi, err := os.Stat(flac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hold back the incoming stream while the old decoder must still play.
+	allow := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Query().Get("level") == playeripc.SlotHigh:
 			<-r.Context().Done()
+		case r.URL.Query().Get("level") == playeripc.SlotEfficient:
+			w.WriteHeader(http.StatusNotAcceptable)
 		case r.URL.Path == "/resolve/123":
-			json.NewEncoder(w).Encode(playback.Stream{Type: "flac", Codec: "flac", Quality: playeripc.SlotLossless})
+			select {
+			case <-allow:
+			case <-r.Context().Done():
+				return
+			}
+			json.NewEncoder(w).Encode(playback.Stream{Type: "flac", Codec: "flac", Quality: playeripc.SlotLossless, Size: fi.Size()})
 		default:
 			http.ServeFile(w, r, flac)
 		}
@@ -76,13 +89,18 @@ func TestSwitchStreamPreservesTransport(t *testing.T) {
 			if st.Failure != "" {
 				t.Fatalf("playback failed: %+v", st)
 			}
+			if st.SwitchFailure != "" && !match(st) {
+				t.Fatalf("unexpected switch failure: %+v", st)
+			}
 			if match(st) {
 				return st
 			}
 		}
 	}
+	var switchID uint64
 	selectStream := func(slot string) {
-		send(playeripc.Command{Action: "switchStream", StreamSwitch: &playeripc.StreamSwitch{Slot: slot}})
+		switchID++
+		send(playeripc.Command{Action: "switchStream", StreamSwitch: &playeripc.StreamSwitch{Slot: slot}, SwitchID: switchID})
 	}
 	wait(func(st playeripc.Status) bool { return st.Protocol == playeripc.Protocol })
 	send(playeripc.Start{IDs: []string{"123"}, Files: map[string][]string{"123": {alac}}, Cache: t.TempDir(), Base: server.URL})
@@ -90,7 +108,15 @@ func TestSwitchStreamPreservesTransport(t *testing.T) {
 	send(playeripc.Command{Action: "seek", Value: 12})
 	wait(func(st playeripc.Status) bool { return st.Position >= 12*time.Second })
 	selectStream(playeripc.SlotLossless)
-	switched := wait(func(st playeripc.Status) bool { return st.Codec == "flac" && !st.Loading })
+	before := wait(func(st playeripc.Status) bool { return st.Switching })
+	if before.Loading || !before.Playing || before.Codec != "alac" {
+		t.Fatalf("old stream stopped before replacement resolved: %+v", before)
+	}
+	wait(func(st playeripc.Status) bool { return st.Position > before.Position })
+	close(allow)
+	switched := wait(func(st playeripc.Status) bool {
+		return st.SwitchID == switchID && !st.Switching && st.Codec == "flac" && !st.Loading
+	})
 	if !switched.Playing || switched.Position < 11*time.Second {
 		t.Fatalf("playing switch restarted: %+v", switched)
 	}
@@ -98,22 +124,29 @@ func TestSwitchStreamPreservesTransport(t *testing.T) {
 	send(playeripc.Command{Action: "pause"})
 	paused := wait(func(st playeripc.Status) bool { return !st.Playing && !st.Loading })
 	selectStream(playeripc.SlotHigh)
-	loading := wait(func(st playeripc.Status) bool { return st.Loading })
-	if loading.Position < 11*time.Second || loading.Duration != paused.Duration {
+	loading := wait(func(st playeripc.Status) bool { return st.Switching })
+	if loading.Playing || loading.Loading || loading.Position < 11*time.Second || loading.Duration != paused.Duration {
 		t.Fatalf("lost progress during switch: %+v", loading)
 	}
 	send(playeripc.Command{Action: "seek", Value: 18})
 	selectStream(playeripc.SlotLocal)
-	switched = wait(func(st playeripc.Status) bool { return st.Codec == "alac" && !st.Loading })
+	switched = wait(func(st playeripc.Status) bool {
+		return st.SwitchID == switchID && !st.Switching && st.Codec == "alac" && !st.Loading
+	})
 	if switched.Playing || switched.Position < 17*time.Second || switched.Position > 19*time.Second {
 		t.Fatalf("superseding switch lost paused seek: %+v", switched)
 	}
 
 	selectStream(playeripc.SlotHigh)
-	wait(func(st playeripc.Status) bool { return st.Loading })
+	wait(func(st playeripc.Status) bool { return st.Switching })
 	send(playeripc.Command{Action: "playAt", Value: 0})
-	restarted := wait(func(st playeripc.Status) bool { return !st.Loading })
+	restarted := wait(func(st playeripc.Status) bool { return !st.Loading && !st.Switching })
 	if !restarted.Playing || restarted.Position >= time.Second {
 		t.Fatalf("explicit replay inherited pending switch: %+v", restarted)
+	}
+	selectStream(playeripc.SlotEfficient)
+	failed := wait(func(st playeripc.Status) bool { return st.SwitchFailure != "" })
+	if failed.SwitchFailure != "quality" || !failed.Playing || failed.Codec != "alac" {
+		t.Fatalf("failed switch interrupted playback: %+v", failed)
 	}
 }

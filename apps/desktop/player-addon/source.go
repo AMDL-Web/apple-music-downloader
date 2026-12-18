@@ -26,9 +26,8 @@ const localQuality = "local"
 var errNoAccount = errors.New("no active subscription account")
 
 type streamOverride struct {
-	song   string
-	sw     playeripc.StreamSwitch
-	paused <-chan struct{} // closed once the new selection is held for seeking
+	song string
+	sw   playeripc.StreamSwitch
 }
 
 // source implements the SDK's Session and AudioStore seams. Even a prepared
@@ -116,13 +115,28 @@ func (s *source) Download(ctx context.Context, id, ask string, info *player.Stre
 }
 
 func (s *source) Lookup(id, ask string) (*player.Download, *player.StreamInfo, bool) {
+	return s.lookup(id, ask, s.override.Load())
+}
+
+// Each staging request has its own selection. A superseding switch or
+// same-song prefetch must not change which copy the decoder is opening.
+type selectedStore struct {
+	*source
+	target playeripc.StreamSwitch
+}
+
+func (s *selectedStore) Lookup(id, ask string) (*player.Download, *player.StreamInfo, bool) {
+	return s.lookup(id, ask, &streamOverride{song: id[strings.LastIndexByte(id, '/')+1:], sw: s.target})
+}
+
+func (s *source) lookup(id, ask string, ov *streamOverride) (*player.Download, *player.StreamInfo, bool) {
 	// Only streaming caches are quality- and policy-specific. A download
 	// from this queue's library takes precedence under every online policy,
 	// unless the listener explicitly chose an online stream (or a specific
 	// local copy) for the current song.
 	song := id[strings.LastIndexByte(id, '/')+1:]
 	skipLocal := false
-	if ov := s.override.Load(); ov != nil && ov.song == song {
+	if ov != nil && ov.song == song {
 		if ov.sw.Slot == playeripc.SlotLocal {
 			if files := s.files[song]; ov.sw.LocalIndex >= 0 && ov.sw.LocalIndex < len(files) {
 				path := files[ov.sw.LocalIndex]
