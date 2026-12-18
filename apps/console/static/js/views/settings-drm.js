@@ -208,6 +208,20 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
     }
   };
 
+  const effectiveQuality = () => {
+    const q = String(form.valueOf('download.music_video_quality') || '').trim().toLowerCase();
+    if (!q || q === 'best' || q === '4k' || q === '2160p') {
+      return can4K ? '2160p' : '1080p';
+    }
+    return q;
+  };
+  const codecLockedToHEVC = hasKey && effectiveQuality() === '2160p';
+  const effectiveCodec = () => {
+    if (!hasKey) return 'h264';
+    if (codecLockedToHEVC) return 'hevc';
+    return String(form.valueOf('download.music_video_codec') || 'hevc').trim().toLowerCase() === 'h264' ? 'h264' : 'hevc';
+  };
+
   const decorateField = (f) => {
     if (f.key === 'download.music_video_quality') {
       const help = !hasKey
@@ -220,8 +234,13 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
       );
       return { ...f, help, options };
     }
-    if (f.key === 'download.music_video_codec' && !hasKey) {
-      return { ...f, help: 'Built-in downloads use H.264; import a key to unlock HEVC.' };
+    if (f.key === 'download.music_video_codec') {
+      if (!hasKey) {
+        return { ...f, help: 'Built-in downloads use H.264; import a key to unlock HEVC.' };
+      }
+      if (codecLockedToHEVC) {
+        return { ...f, help: '4K streams use HEVC only; lower Max resolution for H.264.' };
+      }
     }
     if (f.key === 'download.music_video_dynamic_range' && !hasKey) {
       return { ...f, help: 'Built-in downloads are SDR only; import a key for HDR.' };
@@ -233,25 +252,21 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   };
 
   const effectiveDisplayValue = (f) => {
-    const raw = form.valueOf(f.key);
-    if (f.key === 'download.music_video_quality') {
-      const q = String(raw || '').trim().toLowerCase();
-      if (!q || q === 'best' || q === '4k' || q === '2160p') {
-        return can4K ? '2160p' : '1080p';
-      }
-      return q;
-    }
+    if (f.key === 'download.music_video_quality') return effectiveQuality();
+    if (f.key === 'download.music_video_codec') return effectiveCodec();
     if (!hasKey) {
-      if (f.key === 'download.music_video_codec') return 'h264';
       if (f.key === 'download.music_video_dynamic_range') return 'sdr';
       if (f.key === 'download.music_video_audio') return 'aac';
     }
-    return raw;
+    return form.valueOf(f.key);
   };
 
   const isFieldOff = (f) => {
     if (fieldDisabled(f.key, form.valueOf)) return true;
-    if (!hasKey && (f.key === 'download.music_video_codec' || f.key === 'download.music_video_dynamic_range' || f.key === 'download.music_video_audio')) {
+    if (f.key === 'download.music_video_codec' && (!hasKey || codecLockedToHEVC)) {
+      return true;
+    }
+    if (!hasKey && (f.key === 'download.music_video_dynamic_range' || f.key === 'download.music_video_audio')) {
       return true;
     }
     return false;
@@ -311,9 +326,8 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
           ? html`<${SkeletonRows} n=${4} kind="line" />`
           : html`<div class="field-list">
               ${fields.map((raw) => {
-                if (raw.key === 'download.music_video_dynamic_range') {
-                  const effCodec = hasKey ? String(form.valueOf('download.music_video_codec') || 'hevc').toLowerCase() : 'h264';
-                  if (!hasKey || effCodec === 'h264') return null;
+                if (raw.key === 'download.music_video_dynamic_range' && (!hasKey || effectiveCodec() === 'h264')) {
+                  return null;
                 }
                 const f = decorateField(raw);
                 const lockedBy = (form.lockedKeys && form.lockedKeys[f.key]) || '';

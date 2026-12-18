@@ -17389,18 +17389,6 @@ func (msgs Messages) FieldMVQualityHelpNo4K() string {
 	return Catalog.Format(msgs.locale, "fieldMVQualityHelpNo4K", nil)
 }
 
-// FieldMVQualityHelpH264Cap says "H.264 caps at 1080p; switch to HEVC first for 4K."
-// in the language the app shows.
-func FieldMVQualityHelpH264Cap() string {
-	return Catalog.Say("fieldMVQualityHelpH264Cap", nil)
-}
-
-// FieldMVQualityHelpH264Cap says "H.264 caps at 1080p; switch to HEVC first for 4K."
-// in the language of msgs.
-func (msgs Messages) FieldMVQualityHelpH264Cap() string {
-	return Catalog.Format(msgs.locale, "fieldMVQualityHelpH264Cap", nil)
-}
-
 // FieldOptMV2160p says "4K (2160p)"
 // in the language the app shows.
 func FieldOptMV2160p() string {
@@ -17447,6 +17435,18 @@ func FieldMVCodecHelpNoKey() string {
 // in the language of msgs.
 func (msgs Messages) FieldMVCodecHelpNoKey() string {
 	return Catalog.Format(msgs.locale, "fieldMVCodecHelpNoKey", nil)
+}
+
+// FieldMVCodecHelp4K says "4K streams use HEVC only; lower Max resolution for H.264."
+// in the language the app shows.
+func FieldMVCodecHelp4K() string {
+	return Catalog.Say("fieldMVCodecHelp4K", nil)
+}
+
+// FieldMVCodecHelp4K says "4K streams use HEVC only; lower Max resolution for H.264."
+// in the language of msgs.
+func (msgs Messages) FieldMVCodecHelp4K() string {
+	return Catalog.Format(msgs.locale, "fieldMVCodecHelp4K", nil)
 }
 
 // FieldOptMVHEVC says "HEVC first"

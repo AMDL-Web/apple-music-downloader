@@ -53,11 +53,24 @@ func TestMusicVideoFieldOffTracksDRMCapabilities(t *testing.T) {
 			a.fieldOff(codecF), a.fieldOff(rangeF), a.fieldOff(audioF))
 	}
 
-	// Switching codec to H.264 disables dynamic range while keeping codec and audio enabled.
+	// 4. Enabled 4K key (SL3000) with 2160p selected -> codec locks to HEVC, dynamic range stays enabled.
+	sl3000 := []drm.Credential{{ID: "k3", Kind: drm.KindPlayReady, Enabled: true, Status: drm.StatusVerified, MaxQuality: drm.Quality2160p}}
+	a.Store.DRM.Credentials = sl3000
+	a.Store.DRM.Capabilities = drm.ComputeCapabilities(sl3000)
+	a.Store.Config.Values["download"].(map[string]any)["music_video_quality"] = "2160p"
 	a.Store.Config.Values["download"].(map[string]any)["music_video_codec"] = "h264"
 	a.Sync()
-	if a.fieldOff(codecF) || !a.fieldOff(rangeF) || a.fieldOff(audioF) {
-		t.Fatalf("h264 should disable dynamic range only")
+	if !a.fieldOff(codecF) || a.fieldOff(rangeF) || a.mvEffectiveCodec() != "hevc" {
+		t.Fatalf("4K active should lock codec to HEVC and keep dynamic range enabled; off=(%v,%v) eff=%q",
+			a.fieldOff(codecF), a.fieldOff(rangeF), a.mvEffectiveCodec())
+	}
+
+	// Lowering Max resolution to 1080p unlocks codec and restores saved H.264 (disabling dynamic range).
+	a.Store.Config.Values["download"].(map[string]any)["music_video_quality"] = "1080p"
+	a.Sync()
+	if a.fieldOff(codecF) || !a.fieldOff(rangeF) || a.mvEffectiveCodec() != "h264" {
+		t.Fatalf("1080p with 4K key should unlock codec and honor saved H.264; off=(%v,%v) eff=%q",
+			a.fieldOff(codecF), a.fieldOff(rangeF), a.mvEffectiveCodec())
 	}
 }
 

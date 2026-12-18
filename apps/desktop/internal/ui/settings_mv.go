@@ -233,7 +233,7 @@ func (a *App) mvQualityGroup() {
 				if !a.Store.DRM.Capabilities.HasEnabled {
 					return false
 				}
-				return !strings.EqualFold(valueText(a.configVal("download.music_video_codec")), "h264")
+				return a.mvEffectiveCodec() != "h264"
 			}, func() {
 				a.mvFieldRow(rField, true, a.mvRangeHelp)
 			})
@@ -243,6 +243,30 @@ func (a *App) mvQualityGroup() {
 	})
 }
 
+func (a *App) mvEffectiveQuality() string {
+	raw := strings.ToLower(strings.TrimSpace(valueText(a.configVal("download.music_video_quality"))))
+	if raw == "" || raw == "best" || raw == "4k" || raw == "2160p" {
+		if a.Store.DRM.Capabilities.Can4K {
+			return "2160p"
+		}
+		return "1080p"
+	}
+	return raw
+}
+
+func (a *App) mvEffectiveCodec() string {
+	if !a.Store.DRM.Capabilities.HasEnabled {
+		return "h264"
+	}
+	if a.mvEffectiveQuality() == "2160p" {
+		return "hevc"
+	}
+	if strings.EqualFold(strings.TrimSpace(valueText(a.configVal("download.music_video_codec"))), "h264") {
+		return "h264"
+	}
+	return "hevc"
+}
+
 func (a *App) mvQualityHelp() (string, bool) {
 	_ = a.sig.revConfig.Get()
 	_ = a.sig.revDRM.Get()
@@ -250,21 +274,20 @@ func (a *App) mvQualityHelp() (string, bool) {
 	if !caps.HasEnabled {
 		return locales.FieldMVQualityHelpNoKey(), false
 	}
-	res := strings.ToLower(strings.TrimSpace(valueText(a.configVal("download.music_video_quality"))))
-	codec := strings.ToLower(strings.TrimSpace(valueText(a.configVal("download.music_video_codec"))))
 	if !caps.Can4K {
 		return locales.FieldMVQualityHelpNo4K(), false
-	}
-	if (res == "" || res == "best" || res == "4k" || res == "2160p") && codec == "h264" {
-		return locales.FieldMVQualityHelpH264Cap(), true
 	}
 	return locales.FieldMVQualityHelp(), false
 }
 
 func (a *App) mvCodecHelp() (string, bool) {
+	_ = a.sig.revConfig.Get()
 	_ = a.sig.revDRM.Get()
 	if !a.Store.DRM.Capabilities.HasEnabled {
 		return locales.FieldMVCodecHelpNoKey(), false
+	}
+	if a.mvEffectiveQuality() == "2160p" {
+		return locales.FieldMVCodecHelp4K(), false
 	}
 	return "", false
 }

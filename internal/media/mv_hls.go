@@ -99,9 +99,14 @@ func (d *Downloader) DownloadHLSMusicVideo(
 		return nil, fmt.Errorf("media: parse mv master playlist: %w", err)
 	}
 
+	codecPolicy := hls.VideoCodecPolicy(cfg.MusicVideoCodec)
+	qNorm := strings.ToLower(strings.TrimSpace(cfg.MusicVideoQuality))
+	if caps.Can4K && (qNorm == "" || qNorm == "best" || qNorm == "4k" || qNorm == "2160p") {
+		codecPolicy = hls.VideoCodecHEVC
+	}
 	ordered, err := hls.OrderMVVideoVariants(master.Variants, hls.MVSelectOptions{
 		Quality:              cfg.MusicVideoQuality,
-		Codec:                hls.VideoCodecPolicy(cfg.MusicVideoCodec),
+		Codec:                codecPolicy,
 		DynamicRange:         hls.VideoDynamicRange(cfg.MusicVideoDynamicRange),
 		Allow4K:              caps.Can4K,
 		AllowPlayReadySL3000: caps.CanPlayReady4K,
