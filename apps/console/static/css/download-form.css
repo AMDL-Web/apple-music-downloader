@@ -320,11 +320,20 @@
 
 .new-link {
   display: grid;
-  grid-template-columns: auto 48px minmax(0, 1fr) auto;
+  grid-template-columns: auto var(--preview-width) minmax(0, 1fr) auto;
   grid-template-areas: "pick art main actions";
   align-items: center;
   gap: var(--s-3);
   padding: var(--s-3) var(--card-pad-x);
+}
+
+.new-link[data-kind="music-video"] {
+  --preview-width: 96px;
+}
+
+.new-link[data-kind="music-video"] .new-link-art {
+  width: var(--preview-width);
+  height: 54px;
 }
 
 .new-link-art {

@@ -186,9 +186,9 @@ export function DownloadPage({ route }) {
    * confirmation that may add another quality instead. run(overrides)
    * sends a plain download with the page's overrides and the answer's.
    */
-  const askFirst = ({ title, name, traits, again = 0, mark = null, songs, run, onAgain }) => {
+  const askFirst = ({ type, title, name, traits, again = 0, mark = null, songs, run, onAgain }) => {
     const priority = defaults ? defaults.quality_priority : [];
-    const asks = downloadAsks({ traits, priority, follow: choice.preset === 'follow', again });
+    const asks = downloadAsks({ type, traits, priority, follow: choice.preset === 'follow', again });
     const go = (answer) =>
       again && mark && mark.resource
         ? runAgain({ app, resource: mark.resource, songs, answer, name, noteSubmitted }).then((result) => result && onAgain && onAgain(result))
@@ -272,6 +272,7 @@ export function DownloadPage({ route }) {
     const name = (data && data.title) || url;
     askFirst({
       title: `Download “${name}” again`,
+      type: data?.type || mark?.resource?.kind,
       name,
       traits: data ? data.audio_traits : [],
       again: markedFiles(mark),
@@ -304,6 +305,7 @@ export function DownloadPage({ route }) {
   const askHit = (hit, run, again = 0, mark = null) =>
     askFirst({
       title: again ? `Download “${hit.name}” again` : `Download “${hit.name}”`,
+      type: hit.type,
       name: hit.name,
       traits: hit.audio_traits,
       again,
@@ -408,6 +410,7 @@ export function DownloadPage({ route }) {
 
   const asks = chosenValues ? qualityText(chosenValues) : '';
   const probedOf = (url) => linkQuality(chosenValues, PROBES.get(url), statusOf(url).data);
+  const videosOnly = entries.length > 0 && entries.every((e) => e.link?.kind === 'music-video');
   return html`<div class="page page-new" data-mode=${docked ? 'docked' : 'empty'} data-view=${view} data-tinted=${tint ? '' : undefined} style=${style}>
     <div class="new-top">
       <${Compose}
@@ -472,7 +475,7 @@ export function DownloadPage({ route }) {
             onRemove: removeEntry,
             onRetry: (url) => queue.current.retry(url),
             onAgain: againLink,
-            onQuality: (entry, data) => setQuality({ url: entry.url, title: data.title || entry.url, tracks: data.track_count }),
+            onQuality: (entry, data) => setQuality({ url: entry.url, title: data.title || entry.url, tracks: data.track_count, video: data.type === 'music-video' }),
             onPick,
             storefront,
             probed: probedOf,
@@ -484,7 +487,7 @@ export function DownloadPage({ route }) {
           barRef=${barRef}
           on=${entries.length > 0}
           count=${linkCount}
-          asks=${dockQuality(chosenValues, sendable.map(probedOf))}
+          asks=${videosOnly ? '' : dockQuality(chosenValues, sendable.map(probedOf))}
           label=${label}
           disabled=${busy || sendable.length === 0}
           busy=${busy}
@@ -524,6 +527,7 @@ export function DownloadPage({ route }) {
       ? html`<${QualitySheet}
           url=${quality.url}
           title=${quality.title}
+          video=${quality.video}
           tracks=${quality.tracks}
           onProbed=${() => setProbed((n) => n + 1)}
           onClose=${() => setQuality(null)}

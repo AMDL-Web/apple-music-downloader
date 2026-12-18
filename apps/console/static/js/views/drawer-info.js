@@ -78,7 +78,7 @@ const when = (value) =>
  * replays it when the drawer opens) plus live events. The list scrolls
  * instead of growing.
  */
-function Activity({ activity, paused }) {
+export function Activity({ activity, paused }) {
   const rows = activityRows(activity, paused);
   if (rows.length === 0) return null;
   return html`<section class="activity" aria-labelledby="activity-title">
@@ -123,7 +123,7 @@ export function DetailsSection({ job, activity, hooks, onOpen }) {
         <code class="mono" title=${job.id}>${job.id}</code>
         <${CopyButton} text=${job.id} label="Copy job ID" />
       </div>
-      <${Activity} activity=${activity} paused=${isPausedRun(job)} />
+      ${job.type !== 'music-video' ? html`<${Activity} activity=${activity} paused=${isPausedRun(job)} />` : null}
       <section aria-labelledby="hooks-title">
         <h4 id="hooks-title" class="subsection-title">Hooks</h4>
         ${hooks.length === 0

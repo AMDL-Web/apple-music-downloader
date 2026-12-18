@@ -19,20 +19,13 @@ import {
   createDownload,
 } from '../api.js';
 import { appleBulkButtonLabel, appleBulkTitle, appleKindCount, appleBulkToast } from '../lib/library-actions.js';
-import { libraryHash, recordHash, buildHash, settingsHash } from '../lib/route.js';
+import { recordHash, buildHash, settingsHash } from '../lib/route.js';
 import { count, trackLength } from '../lib/format.js';
 import { resultView } from '../lib/submit.js';
-import { useApp, Icon, Segmented, ErrorNote, SkeletonJobRows, Button, Empty, Notice, Artwork, RelTime } from '../ui/components.js';
+import { useApp, Icon, ErrorNote, SkeletonJobRows, Button, Empty, Notice, Artwork, RelTime } from '../ui/components.js';
 import { Dialog } from '../ui/dialogs.js';
-import { useDebounced } from '../ui/hooks.js';
 
 const PAGE = 50;
-const KINDS = [
-  { value: 'albums', label: 'Albums' },
-  { value: 'songs', label: 'Songs' },
-  { value: 'playlists', label: 'Playlists' },
-  { value: 'artists', label: 'Artists' },
-];
 const MARK_PAGES = 10;
 const REFRESH_MS = 1500;
 const SYNC_POLL_MS = 2000;
@@ -124,7 +117,7 @@ function useRecordIds(app) {
 }
 
 /** The default account's sync status, polled while a sync runs. */
-function useAppleStatus(app) {
+export function useAppleStatus(app) {
   const [status, setStatus] = useState({ data: null, error: null });
   const [stamp, setStamp] = useState(0);
   useEffect(() => {
@@ -146,15 +139,9 @@ function useAppleStatus(app) {
   return [status, () => setStamp((n) => n + 1), running];
 }
 
-export function AppleLibrary({ filters }) {
+export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   const app = useApp();
   const kind = filters.kind;
-  const [qInput, setQInput] = useState(filters.q);
-  const q = useDebounced(qInput, 300);
-  useEffect(() => {
-    if (q !== filters.q) app.navigate(libraryHash({ ...filters, q }), { replace: true });
-  }, [q]);
-  const [status, reloadStatus, syncing] = useAppleStatus(app);
   const [ids, reloadIds] = useRecordIds(app);
   const [page, setPage] = useState({ items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' });
   const key = `${kind}|${filters.q}`;
@@ -214,15 +201,6 @@ export function AppleLibrary({ filters }) {
     </${Notice}>`;
   }
   return html`<div class="apple-lib">
-    <div class="toolbar">
-      <${Segmented} label="Kind" size="sm" options=${KINDS.map((k) => ({ ...k, count: st && st.counts ? count(st.counts[k.value] || 0) : undefined }))} value=${kind} onChange=${(v) => app.navigate(libraryHash({ ...filters, kind: v, q: '' }))} />
-      <div class="toolbar-filters">
-        <label class="search">
-          <${Icon} name="search" />
-          <input type="search" data-filter placeholder="Filter this list" aria-label="Filter by name, artist or album" value=${qInput} onInput=${(e) => setQInput(e.currentTarget.value)} />
-        </label>
-      </div>
-    </div>
     <div class="card library-check" data-section="apple-sync">
       <div class="card-body library-check-body">
         <span class="library-check-text">

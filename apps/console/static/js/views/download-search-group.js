@@ -8,7 +8,7 @@
 import { html, useEffect, useRef } from '../ui/preact.js';
 import { SEARCH_GROUPS, SEARCH_FIRST, groupFoot } from '../lib/search.js';
 import { Card, Button, Icon, Segmented } from '../ui/components.js';
-import { AlbumTile, ArtistTile, SkeletonTiles } from './download-tiles.js';
+import { searchTile, SkeletonTiles } from './download-tiles.js';
 import { HitRow, SkeletonHits } from './download-songs.js';
 
 /** How far below the viewport the end of the list starts the next page. */
@@ -39,9 +39,8 @@ export function GroupView({ group, data, term, loading, stale, more, row, onGrou
   const items = g && Array.isArray(g.items) ? g.items : [];
   const probing = !loading && !stale && more[group] === 'loading' && items.length === 0;
   const foot = loading || probing ? '' : groupFoot(g, more[group]);
-  const songs = group === 'songs' || group === 'music_videos';
-  const kind = group === 'artists' ? 'artist' : group === 'playlists' ? 'playlist' : 'album';
-  const Tile = kind === 'artist' ? ArtistTile : AlbumTile;
+  const songs = group === 'songs';
+  const { kind, Tile } = searchTile(group);
 
   // Apple's multi-type catalog search may omit music-videos for queries
   // dominated by songs; when the user opens Music videos alone and the first

@@ -32,6 +32,7 @@ export function resourceMark(resource, songState, tracks) {
   const r = resource && typeof resource === 'object' && resource.kind && resource.id ? resource : null;
   if (!r) return null;
   const ref = { kind: r.kind, id: r.id };
+  if (r.kind === 'music-video' && r.state === 'complete' && r.file) ref.file = r.file;
   const job = r.active_job_id ? { id: r.active_job_id } : null;
   const withheld = Math.max(0, Number(r.withheld_count) || 0);
   if (songState !== undefined) {
@@ -74,6 +75,7 @@ export function markFields(kind, id, record) {
     withheld_count: r.withheld_count || 0,
     wanted_all: r.wanted_all !== false,
     paused: Boolean(r.paused),
+    ...(kind === 'music-video' ? { file: r.file } : {}),
     ...(r.active_job_id ? { active_job_id: r.active_job_id } : {}),
   };
 }

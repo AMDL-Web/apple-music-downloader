@@ -64,8 +64,8 @@ export function QueueRows({ rows, params, selecting, selected, onToggle, order, 
           </label>`
         : null}
       ${job
-        ? html`<${JobRow} job=${job} href=${href} region=${region} selected=${selecting ? on : undefined} onSelect=${select} />`
-        : html`<${RecordRow} record=${r} region=${region} runStatus=${r.active_job_id ? 'completed' : ''} href=${href} selected=${selecting ? on : undefined} onSelect=${select} />`}
+        ? html`<${JobRow} job=${job} record=${r} href=${href} region=${region} selected=${selecting ? on : undefined} onSelect=${select} />`
+        : html`<${RecordRow} kind=${row.kind} record=${r} region=${region} runStatus=${r.active_job_id ? 'completed' : ''} href=${href} selected=${selecting ? on : undefined} onSelect=${select} />`}
       ${retry
         ? html`<${Button}
             size="sm"

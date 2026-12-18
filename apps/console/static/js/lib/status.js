@@ -274,6 +274,10 @@ export function jobProgress(job) {
   // Never below the tracks already finished, should a snapshot lack progress.
   const fraction = working ? Math.max(clamp01(job.progress), c.total ? (c.done + c.failed + c.cancelled) / c.total : 0) : 0;
   const percent = working ? Math.min(99, Math.round(fraction * 100)) : 0;
+  if (job && job.type === 'music-video') {
+    const text = indeterminate ? 'Resolving' : working ? `${percent}%` : '';
+    return { ...c, indeterminate, working, fraction, text, aria: text || jobStatusView(job).label };
+  }
   let aria = `${c.done} of ${c.total} tracks`;
   if (c.skipped) aria += `, ${c.skipped} already on disk`;
   if (c.failed) aria += `, ${c.failed} failed`;

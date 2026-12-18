@@ -11,7 +11,7 @@
 // tells the app at once (recordsChanged), ahead of the feed.
 
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
-import { getRecord, pauseRecord, resumeRecord, resetRecord, deleteRecord, downloadRecord, listDownloads } from '../api.js';
+import { getRecord, pauseRecord, resumeRecord, resetRecord, deleteRecord, downloadRecord, listDownloads, getDownload } from '../api.js';
 import { artPalette, paletteStyle, artWidths, trackLength, count } from '../lib/format.js';
 import { recordTitle, recordSub, recordArt, recordPalette, recordView, trackState, slotQuality, audioView, slotStates, hasExtraSlots, extraCodecs, runSlot, recordHasWork, trackCountText, kindWord, commonQuality, resetNote } from '../lib/records.js';
 import { slotChoices, CHOICE_LABEL } from '../lib/download-ask.js';
@@ -22,6 +22,10 @@ import { useApp, Artwork, Badge, Button, Empty, ErrorNote, SkeletonRows, StatusT
 import { ConfirmDialog } from '../ui/dialogs.js';
 import { MenuButton } from '../ui/menu.js';
 import { JobRow } from './queue-row.js';
+import { VideoArt, VideoRecord, videoMeta } from './drawer-video.js';
+import { TrackIdentity } from './drawer-tracks.js';
+import { videoSlot, videoStill } from '../lib/music-video.js';
+import { recordFailed } from '../lib/queue-rows.js';
 import { RegionTag, useRegions } from './region-tag.js';
 import { regionTag } from '../lib/accounts.js';
 
@@ -145,8 +149,8 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
   const region = regionTag(record.pinned_storefront, useRegions());
   const read = record.storefront_read ? record.storefront_read.toUpperCase() : '';
   const isMV = kind === 'music-videos';
-  const kindLabel = isMV ? 'Music video' : kind === 'playlists' ? 'Playlist' : 'Album';
-  const meta = [kindLabel, year, record.genre, isMV ? trackLength(record.duration_ms) : trackCountText(record), read !== region ? read : ''].filter(Boolean).join(' · ');
+  const kindLabel = kind === 'playlists' ? 'Playlist' : 'Album';
+  const meta = isMV ? videoMeta(record) : [kindLabel, year, record.genre, trackCountText(record), read !== region ? read : ''].filter(Boolean).join(' · ');
   // The quality most tracks have is said once, with the record's other
   // qualities; a track shows a chip only where its main quality differs.
   // With another quality, each track's state names every quality it has.
@@ -200,9 +204,18 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
   const hasALACPatchedOnly = !hasConfirmedALACDamage && alacViews.length > 0;
   const fbSummary = fallbackSummary(allFiles.map((f) => f.codec_fallback));
   const artistId = kind === 'albums' || isMV ? record.artist_id || artistIdFromUrl(record.artist_url) : '';
+  const latest = record.active_job_id || runs[0]?.id;
+  const jobId = isMV ? latest || videoSlot(record)?.last_job_id : '';
+  const removeButton = html`<${Button} variant="ghost" icon="trash" className="drawer-delete" disabled=${Boolean(busy) || active} title=${active ? 'Pause it first' : undefined} onClick=${() => setAsk({ what: 'delete' })}>Remove from amdl</${Button}>`;
+  const toggle = record.paused && record.state !== 'complete'
+    ? html`<${Button} variant="primary" icon="play" disabled=${Boolean(busy)} onClick=${() => act('resume', () => resumeRecord(kind, record.id), 'Resumed')}>Resume</${Button}>`
+    : recordHasWork(record)
+      ? html`<${Button} icon="pause" disabled=${Boolean(busy)} onClick=${() => act('pause', () => pauseRecord(kind, record.id), 'Paused')}>Pause</${Button}>`
+      : null;
   return html`<div class="drawer-body">
-    <header class="drawer-head" style=${paletteStyle(palette)}>
-      <${Artwork} url=${recordArt(record)} bg=${palette && palette.bg} px=${240} widths=${HEAD_ART} sizes="(max-width: 639px) 88px, 112px" className="art-64" eager />
+    <header class=${isMV ? 'drawer-head video-head' : 'drawer-head'} style=${paletteStyle(palette)}>
+      ${isMV ? html`<${VideoArt} url=${recordArt(record)} bg=${palette?.bg} />`
+        : html`<${Artwork} url=${recordArt(record)} bg=${palette && palette.bg} px=${240} widths=${HEAD_ART} sizes="(max-width: 639px) 88px, 112px" className="art-64" eager />`}
       <div class="drawer-head-text">
         <h2 id="drawer-title" class=${record.name ? 'drawer-title' : 'drawer-title is-unresolved'} dir="auto">${name}</h2>
         ${sub
@@ -211,7 +224,7 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
             : html`<p class="drawer-artist" dir="auto">${sub}</p>`
           : null}
         ${meta ? html`<p class="drawer-meta">${meta}</p>` : null}
-        ${qualities ? html`<p class="drawer-meta drawer-summary">${qualities}</p>` : null}
+        ${!isMV && qualities ? html`<p class="drawer-meta drawer-summary">${qualities}</p>` : null}
         <div class="drawer-badges">
           <${RegionTag} region=${region} />
           <${Badge} view=${view} />
@@ -232,12 +245,25 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
       ? html`<div class="notice" data-role="warning"><${Icon} name="triangle-alert" /><div class="notice-body">${fbSummary.banner}</div></div>`
       : null}
 
-    <div class="drawer-actions">
+    ${isMV ? html`<${VideoRecord} jobId=${jobId} record=${record}>
+      <div class="drawer-actions">
+        <div class="drawer-actions-row">
+          ${!active && !doneTracks && recordFailed(record)
+            ? html`<${Button} variant="primary" icon="rotate" disabled=${Boolean(busy)} onClick=${() => resetWhat('audio')}>Retry</${Button}>`
+            : !active && doneTracks
+              ? html`<${Button} icon="rotate" disabled=${Boolean(busy)} onClick=${() => onReset('audio')}>Download again</${Button}>`
+              : toggle}
+          ${removeButton}
+        </div>
+        ${jobId ? html`<div class="drawer-actions-row">
+          <a class="btn btn-ghost" href=${buildHash('logs', { job_id: jobId })}><${Icon} name="file-text" />View logs</a>
+          <a class="btn btn-ghost" href=${buildHash('queue', {}, jobId)}><${Icon} name="chevron-right" />Run details</a>
+        </div>` : null}
+      </div>
+    </${VideoRecord}>` : html`<div class="drawer-actions">
       <div class="drawer-actions-row">
-        <${MenuButton} className="record-reset" text="Reset" icon="rotate" label="Reset" title=${active ? 'Pause it first' : undefined} heading=${name} disabled=${Boolean(busy) || active} items=${isMV ? MV_RESET_ITEMS : RESET_ITEMS} onChoose=${onReset} />
-        ${isMV
-          ? null
-          : html`<${MenuButton}
+        <${MenuButton} className="record-reset" text="Reset" icon="rotate" label="Reset" title=${active ? 'Pause it first' : undefined} heading=${name} disabled=${Boolean(busy) || active} items=${RESET_ITEMS} onChoose=${onReset} />
+        <${MenuButton}
               className="record-add"
               text="Add quality"
               icon="plus"
@@ -247,18 +273,14 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
               disabled=${Boolean(busy) || active || !doneTracks}
               items=${slotChoices([]).map((c) => ({ id: c, label: CHOICE_LABEL[c] || c }))}
               onChoose=${addQuality}
-            />`}
-        ${record.paused && record.state !== 'complete'
-          ? html`<${Button} variant="primary" icon="play" disabled=${Boolean(busy)} onClick=${() => act('resume', () => resumeRecord(kind, record.id), 'Resumed')}>Resume</${Button}>`
-          : recordHasWork(record)
-            ? html`<${Button} icon="pause" disabled=${Boolean(busy)} onClick=${() => act('pause', () => pauseRecord(kind, record.id), 'Paused')}>Pause</${Button}>`
-            : null}
+            />
+        ${toggle}
         ${record.tracks_missing
           ? html`<${Button} icon="download" className="record-missing" disabled=${Boolean(busy) || active} title=${active ? 'Pause it first' : undefined} onClick=${() => act('missing', () => resetRecord(kind, record.id, { what: 'audio', states: ['missing'] }), (out) => resetNote(out, record, `Downloading ${count(record.tracks_missing)} missing`))}>Download missing</${Button}>`
           : null}
       </div>
       <div class="drawer-actions-row">
-        <${Button} variant="ghost" icon="trash" className="drawer-delete" disabled=${Boolean(busy) || active} title=${active ? 'Pause it first' : undefined} onClick=${() => setAsk({ what: 'delete' })}>Remove from amdl</${Button}>
+        ${removeButton}
       </div>
     </div>
 
@@ -266,16 +288,14 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
       <div class="section-head"><h3 id="tracks-title" class="section-title">Tracks</h3></div>
       ${tracks.length === 0
         ? html`<${Empty} icon="list" title=${record.resolved_at ? 'No tracks' : 'Not read yet'} />`
-        : html`<ol class="rtracks">
-            ${tracks.map((t, i) => html`<${RecordTrack} key=${t.song_id} t=${t} n=${t.position || t.song_number || i + 1} artist=${record.artist_name} usual=${usual} multi=${multi} disabled=${Boolean(busy) || active} onReset=${(what) => resetWhat(what, [t.song_id])} />`)}
-          </ol>`}
-    </section>
+        : html`<${RecordTracks} record=${record} latest=${latest} usual=${usual} multi=${multi} disabled=${Boolean(busy) || active} resetWhat=${resetWhat} />`}
+    </section>`}
 
-    ${runs.length
+    ${runs.length > (isMV ? 1 : 0)
       ? html`<section class="drawer-section" aria-labelledby="runs-title">
-          <div class="section-head"><h3 id="runs-title" class="section-title">Runs</h3></div>
+          <div class="section-head"><h3 id="runs-title" class="section-title">${isMV ? 'Earlier runs' : 'Runs'}</h3></div>
           <ul class="job-list record-runs">
-            ${runs.map((j) => html`<li key=${j.id} class="job-item"><${JobRow} job=${j} href=${buildHash('queue', {}, j.id)} also=${runSlot(record, j.id)} /></li>`)}
+            ${runs.filter((j) => j.id !== jobId).map((j) => html`<li key=${j.id} class="job-item"><${JobRow} job=${j} record=${record} href=${buildHash('queue', {}, j.id)} also=${runSlot(record, j.id)} /></li>`)}
           </ul>
         </section>`
       : null}
@@ -299,9 +319,37 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
           busy=${busy.startsWith('reset')}
           onConfirm=${() => resetWhat(ask.what).then(() => setAsk(null))}
           onCancel=${() => setAsk(null)}
-        >${doneTracks ? `Replaces the ${count(doneTracks)} downloaded ${doneTracks === 1 ? 'file' : 'files'} once each new copy is complete.` : 'Downloads every track again.'}</${ConfirmDialog}>`
+        >${isMV ? 'Replaces the downloaded file.' : doneTracks ? `Replaces the ${count(doneTracks)} downloaded ${doneTracks === 1 ? 'file' : 'files'} once each new copy is complete.` : 'Downloads every track again.'}</${ConfirmDialog}>`
       : null}
   </div>`;
+}
+
+// Record tracks have no artwork field. For mixed collections only, use
+// the most recent run's independent stills, keyed by catalog ID, not order.
+function RecordTracks({ record, latest, usual, multi, disabled, resetWhat }) {
+  const [stills, setStills] = useState(new Map());
+  const [error, setError] = useState(null);
+  const [stamp, setStamp] = useState(0);
+  const parentArt = recordArt(record);
+  const needArt = latest && record.tracks.some((t) => t.kind === 'music-video');
+  useEffect(() => {
+    setStills(new Map());
+    setError(null);
+    if (!needArt) return;
+    let live = true;
+    getDownload(latest).then(
+      ({ items }) => {
+        if (!live) return;
+        setStills(new Map((items || []).filter((it) => it.kind === 'music-video').map((it) => [it.adam_id, videoStill(it, parentArt)])));
+      },
+      (e) => { if (live && e.status !== 404) setError(e); },
+    );
+    return () => { live = false; };
+  }, [latest, needArt, parentArt, stamp]);
+  return html`${error ? html`<${ErrorNote} title="Couldn't load video artwork" error=${error} onRetry=${() => setStamp((n) => n + 1)} />` : null}
+    <ol class="rtracks">
+      ${record.tracks.map((t, i) => html`<${RecordTrack} key=${t.song_id} t=${t} n=${t.position || t.song_number || i + 1} artist=${record.artist_name} still=${stills.get(t.song_id)} usual=${usual} multi=${multi} disabled=${disabled} onReset=${(what) => resetWhat(what, [t.song_id])} />`)}
+    </ol>`;
 }
 
 const TRACK_ITEMS = [
@@ -315,7 +363,7 @@ const TRACK_ITEMS = [
  * than one quality (`multi`) the state names each quality with its own
  * state ("✓ ALAC ◌ AAC"), so one still waiting never reads as downloaded.
  */
-function RecordTrack({ t, n, artist, usual, multi, disabled, onReset }) {
+function RecordTrack({ t, n, artist, still, usual, multi, disabled, onReset }) {
   const s = trackState(t);
   const slots = s.main && slotQuality(s.main) !== usual ? [s.main] : [];
   const each = multi && t.wanted && t.availability !== 'unavailable' ? slotStates(t) : [];
@@ -329,10 +377,7 @@ function RecordTrack({ t, n, artist, usual, multi, disabled, onReset }) {
   const fb = fallbackSlot ? codecFallbackView(fallbackSlot.codec_fallback) : null;
   return html`<li class="rtrack" data-row tabindex="-1" data-state=${s.main ? s.main.audio_state : 'none'} data-wanted=${t.wanted ? undefined : 'false'}>
     <span class="track-index num">${n}</span>
-    <span class="track-main">
-      <span class="track-title" dir="auto" title=${t.name}>${t.name}</span>
-      ${t.artist_name && t.artist_name !== artist ? html`<span class="track-artist" dir="auto">${t.artist_name}</span>` : null}
-    </span>
+    <${TrackIdentity} title=${t.name} artist=${t.artist_name !== artist ? t.artist_name : ''} video=${t.kind === 'music-video'} still=${still} />
     <span class="rtrack-slots">
       ${slots.map((f) => {
         const q = slotQuality(f);

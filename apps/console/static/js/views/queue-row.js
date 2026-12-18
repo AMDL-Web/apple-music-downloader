@@ -4,12 +4,14 @@
 import { html } from '../ui/preact.js';
 import { artPalette, paletteStyle, jobFacts, artWidths } from '../lib/format.js';
 
-// The row's cover is drawn 48 px wide (40 in the base, 48 in the skin).
-const ROW_ART = artWidths(40, 48);
+import { videoFile, videoSpecs } from '../lib/music-video.js';
 import { rowView } from '../lib/jobview.js';
 import { upsertJob, removeJob } from '../lib/store.js';
 import { useApp, Artwork, Badge, JobProgress, RelTime, Icon } from '../ui/components.js';
 import { RegionTag } from './region-tag.js';
+
+const ROW_ART = artWidths(40, 44, 48);
+const VIDEO_ART = artWidths(80);
 
 /**
  * One job in a list: artwork, title and a second line, progress while it
@@ -26,10 +28,12 @@ import { RegionTag } from './region-tag.js';
  * record's run of another quality names it: "AAC"); `region` leads it with
  * a region tag (views/region-tag.js), where the list shows one.
  */
-export function JobRow({ job, href, selected, onSelect, also = '', region = '' }) {
+export function JobRow({ job, record, href, selected, onSelect, also = '', region = '' }) {
   const app = useApp();
   // With a region tag the second line does not say the storefront again.
-  const v = rowView(job, region ? job.storefront : app && app.defaultStorefront);
+  const v = rowView(job, region ? job.storefront : app && app.defaultStorefront, record);
+  const video = job.type === 'music-video';
+  const specs = video ? videoSpecs(videoFile(record, job)) : '';
   const sub = [v.sub, also].filter(Boolean).join(' · ');
   const palette = artPalette(job);
   const f = jobFacts(job);
@@ -45,12 +49,12 @@ export function JobRow({ job, href, selected, onSelect, also = '', region = '' }
     href=${href}
     data-row
     data-status=${job.status}
-    data-progress=${v.progress ? 'on' : 'off'}
+    data-progress=${v.progress ? 'on' : specs ? 'file' : 'off'}
     data-selected=${selected ? '' : undefined}
     style=${paletteStyle(palette)}
     onClick=${onClick}
   >
-    <${Artwork} url=${job.artwork_url} bg=${palette && palette.bg} px=${100} widths=${ROW_ART} sizes="48px" className="art-40" />
+    <${Artwork} url=${job.artwork_url} bg=${palette && palette.bg} wide=${video} px=${video ? 160 : 100} widths=${video ? VIDEO_ART : ROW_ART} sizes=${video ? '80px' : '44px'} className="art-40" />
     <span class="job-main">
       <span class="job-facts">
         ${f.type ? html`<span class="job-fact" data-key="type">${f.type}</span>` : null}
@@ -66,7 +70,7 @@ export function JobRow({ job, href, selected, onSelect, also = '', region = '' }
           : null}
       ${v.reason ? html`<span class="job-error" title=${job.error}>${v.reason}</span>` : null}
     </span>
-    <span class="job-progress">${v.progress ? html`<${JobProgress} job=${job} />` : null}</span>
+    <span class="job-progress">${v.progress ? html`<${JobProgress} job=${job} />` : specs ? html`<span class="video-specs num" title=${specs}>${specs}</span>` : null}</span>
     <span class="job-status">
       ${v.iconOnly
         ? html`<span class="status-text status-icon" data-role=${v.view.role} role="img" aria-label=${v.view.label} title=${v.view.label}><${Icon} name=${v.view.icon} size="sm" /></span>`
