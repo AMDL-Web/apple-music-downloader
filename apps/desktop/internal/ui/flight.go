@@ -386,15 +386,15 @@ type flight struct {
 	pick ui.Rect
 
 	// Retained 1.0 animation state and element registries.
-	anim        *ui.Animated
-	loop        *ui.FrameLoop
-	animGoal    float32
-	animSpring  ui.Animation
-	animStarted bool
-	closeWait   int
-	coverEl     ui.Element
-	surfEl      ui.Element
-	artistCopy  ui.Element
+	anim           *ui.Animated
+	loop           *ui.FrameLoop
+	animGoal       float32
+	animSpring     ui.Animation
+	animStarted    bool
+	closeWait      int
+	coverEl        ui.Element
+	surfEl         ui.Element
+	artistCopy     ui.Element
 	sources        []*flightSourceReg
 	cards          []*flightCardReg
 	badges         []*flightBadgeReg
