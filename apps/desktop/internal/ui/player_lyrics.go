@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 )
 
@@ -483,7 +484,7 @@ func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha *u
 
 // The highlight has a soft leading edge. Only the syllable being sung
 // needs a gradient; already sung and upcoming runs are plain text.
-var syllableLight = shader.MustCompile(`package main
+var syllableLight = widgets.MustPrepareShader(`package main
 var Frontier float
 var Feather float
 var Rest float
@@ -491,6 +492,10 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	intensity := mix(1.0,Rest,smoothstep(Frontier-Feather,Frontier+Feather,pos.x))
 	return vec4(intensity,intensity,intensity,intensity)
 }`)
+
+// This shader only fills text. Ask Vulkan to build the mask variants
+// before the first lyric reaches its highlighted syllable.
+func init() { syllableLight.PrepareGlyphs() }
 
 func (f lyricFace) paint(p *ui.Painter, r ui.Rect, now time.Duration, rest float32, halo bool) {
 	for i := 0; i < len(f.spans); i++ {

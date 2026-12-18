@@ -138,11 +138,12 @@ func (f *flight) blendQueue(wallpaper bool) bool {
 	return !wallpaper && f.under == ScreenQueue && !f.still && !f.grow
 }
 
-// Crossfade the queue and track list together. Making the ground opaque
-// before the tracks start to appear leaves both lists blank at midpoint.
+// Let the ground cover most of the queue before the tracks and log enter.
+// A short overlap avoids an empty panel without superimposing legible
+// lists during a reversal, including on the web where blur is disabled.
 func (f *flight) groundShown(wallpaper bool) float32 {
 	if f.blendQueue(wallpaper) {
-		return smoothstep(.18, .72, f.cross())
+		return smoothstep(.33, .55, f.cross())
 	}
 	return unit(2 * f.cross())
 }
@@ -170,7 +171,7 @@ func (f *flight) rowsShown(wallpaper bool) float32 {
 		return smoothstep(0.32, 0.95, f.q)
 	}
 	if f.blendQueue(wallpaper) {
-		return smoothstep(.28, .82, f.cross())
+		return smoothstep(.445, .62, f.cross())
 	}
 	return smoothstep(.5, 1, f.cross())
 }

@@ -3,9 +3,8 @@
   var wasmMeta = document.querySelector('meta[name="amdl-wasm"]');
   var sizeMeta = document.querySelector('meta[name="amdl-wasm-size"]');
   var wasmFile = wasmMeta ? wasmMeta.getAttribute("content") : "";
-  var fallbackTotal = sizeMeta ? parseInt(sizeMeta.getAttribute("content") || "0", 10) : 0;
+  var rawSize = sizeMeta ? parseInt(sizeMeta.getAttribute("content") || "0", 10) : 0;
 
-  var fillEl = document.getElementById("boot-fill");
   var detailEl = document.getElementById("boot-detail");
   var errorEl = document.getElementById("boot-error");
   var trackEl = document.getElementById("boot-track");
@@ -51,21 +50,6 @@
     });
   }
 
-  function formatMB(bytes) {
-    return (bytes / 1048576).toFixed(1) + " MB";
-  }
-
-  function setProgress(loaded, total) {
-    if (!fillEl || !detailEl) return;
-    if (total > 0) {
-      var pct = Math.min(100, Math.round((loaded / total) * 100));
-      fillEl.style.width = pct + "%";
-      detailEl.textContent = formatMB(loaded) + " / " + formatMB(total);
-    } else if (loaded > 0) {
-      detailEl.textContent = formatMB(loaded);
-    }
-  }
-
   function showError(err) {
     if (titleEl) titleEl.textContent = "Could not start AMDL Console (Beta)";
     if (trackEl) trackEl.hidden = true;
@@ -86,65 +70,12 @@
   var go = new Go();
   go.env = { AMDL_WASM_CONSOLE: "1" };
 
-  fetch(wasmFile)
-    .then(function (resp) {
-      if (!resp.ok) {
-        throw new Error("HTTP " + resp.status + " loading " + wasmFile);
-      }
-      var contentLen = parseInt(resp.headers.get("Content-Length") || "0", 10);
-      var isCompressed = Boolean(resp.headers.get("Content-Encoding"));
-      // When Content-Encoding is set, ReadableStream emits decompressed bytes
-      // while Content-Length reports compressed bytes; only compute a ratio
-      // when both sides use the same scale.
-      var total = !isCompressed && contentLen > 0 ? contentLen : 0;
-      if (!resp.body || typeof ReadableStream === "undefined") {
-        return WebAssembly.instantiateStreaming(Promise.resolve(resp), go.importObject);
-      }
-      var loaded = 0;
-      var reader = resp.body.getReader();
-      var stream = new ReadableStream({
-        start: function (controller) {
-          function pump() {
-            reader
-              .read()
-              .then(function (res) {
-                if (res.done) {
-                  if (fillEl) fillEl.style.width = "100%";
-                  if (detailEl) detailEl.textContent = "Starting…";
-                  controller.close();
-                  return;
-                }
-                loaded += res.value.byteLength;
-                setProgress(loaded, total);
-                controller.enqueue(res.value);
-                pump();
-              })
-              .catch(function (err) {
-                controller.error(err);
-              });
-          }
-          pump();
-        },
-      });
-      var headers = new Headers(resp.headers);
-      headers.set("Content-Type", "application/wasm");
-      if (isCompressed) {
-        headers.delete("Content-Encoding");
-        headers.delete("Content-Length");
-      }
-      var wrapped = new Response(stream, { status: resp.status, statusText: resp.statusText, headers: headers });
-      if (typeof WebAssembly.instantiateStreaming === "function") {
-        return WebAssembly.instantiateStreaming(wrapped, go.importObject);
-      }
-      return wrapped.arrayBuffer().then(function (buf) {
-        return WebAssembly.instantiate(buf, go.importObject);
-      });
-    })
+  loadAMDLWasm(go, wasmFile, rawSize)
     .then(function (result) {
-      if (fallbackTotal > 0 && detailEl) {
+      if (rawSize > 0 && detailEl) {
         detailEl.textContent = "";
       }
-      return go.run(result.instance);
+      return runAMDL(go, result);
     })
     .catch(showError);
 })();

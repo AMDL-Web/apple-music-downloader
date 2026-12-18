@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -106,6 +107,195 @@ type appleStageKey struct {
 	kind    string
 	account string
 	state   string
+}
+
+var (
+	appleSongTitle    = style.Of(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+	appleTileTitle    = style.Of(style.FontSize(13), style.FontWeight(600), style.Ellipsis("…"), style.MaxLines(2))
+	appleTileSubtitle = style.Of(style.FontSize(12), style.SingleLine(true), style.Ellipsis("…"))
+)
+
+// A cold browser viewport can introduce over a hundred Canvas labels.
+// Shape the first screen while the covers load, then use the entry
+// transition's transparent frames to rasterize those labels. Ready pages
+// (including a back navigation) bypass this work entirely.
+func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) func() appleStageKey {
+	web := a.BrowserConsole || runtime.GOOS == "js"
+	if !a.PageMotion {
+		return stage
+	}
+	c := ui.Current()
+	shown := ui.NewSignal(appleStageKey{})
+	ui.Watch(stage, func(next, prev appleStageKey) {
+		if !a.PageMotion || c.Preferences().ReduceMotion || prev.state != "reading" || next.state != "list" || prev.kind != next.kind || prev.account != next.account || c.WindowHidden().Peek() {
+			shown.Set(next)
+			return
+		}
+		st := a.appleListState(next.account, next.kind)
+		if st.Y() != 0 || st.Scrolling() {
+			shown.Set(next)
+			return
+		}
+		query := filter()
+		items := filterAppleItems(a.Store.Library.Apple.Items, query)
+		height := c.Size().Peek().Height
+		width := a.pageWidth()
+		// Song labels are first measured without a width.
+		size := float32(0)
+		cols := 1
+		n := 1 + int(height/appleSongRowHeight)
+		if next.kind != "songs" {
+			w := width - 2*libraryPadX
+			size = tileSize(w, 0)
+			cols = min(maxAppleGridCols, tileColumns(w))
+			n = (1 + int(height/(size+appleGridRowChrome))) * cols
+		}
+		n = min(n, len(items))
+		visible := items[:n]
+		// Fractional columns use different subpixel glyphs. Each batch
+		// must continue at the same column the list would paint.
+		grid := appleLabelGrid{
+			kind: next.kind, count: n, columns: cols, size: size,
+			left: c.Size().Peek().Width - width + libraryPadX,
+		}
+		if grid.kind == "songs" {
+			grid.left += 40 + 12 // cover and gap in appleRow
+		}
+		changed := func() bool {
+			return !a.PageMotion || c.Preferences().ReduceMotion || c.WindowHidden().Peek() || st.Y() != 0 || st.Scrolling() || filter() != query || a.pageWidth() != width || c.Size().Peek().Height != height
+		}
+		if !web {
+			// The native list can mount immediately. Fill the atlas a few
+			// labels at a time during the existing transparent part of entry.
+			shown.Set(next)
+			until := c.Now().Add(a.tune.scaleDuration(stageSwitchEnterTransition.Animation.Delay))
+			ui.OnFrame(func(f ui.Frame) bool {
+				if !f.Now.Before(until) || changed() {
+					visible = nil
+					return false
+				}
+				visible = grid.warm(c, visible, true)
+				return len(visible) > 0
+			})
+			return
+		}
+		if next.kind == "songs" {
+			grid.warm(c, visible, false)
+			shown.Set(next)
+			return
+		}
+		if n <= 9 {
+			shown.Set(next)
+			return
+		}
+		// Queue the visible covers before shaping. Their loaders already bound
+		// concurrency and cancel pending work when all the holds go away.
+		px := a.tileArtPixels(c, size)
+		var holds []func()
+		for _, it := range visible {
+			if _, drop := a.holdArt(it.ArtworkURL, px); drop != nil {
+				holds = append(holds, drop)
+			}
+		}
+		release := func() {
+			for _, drop := range holds {
+				drop()
+			}
+			holds = nil
+		}
+		ui.OnCleanup(release)
+		// OnFrame can run in the same frame as the response. Start shaping
+		// there so we never stack two batches or mount a cold grid on top
+		// of the first batch.
+		pending := visible
+		var until time.Time
+		ui.OnFrame(func(f ui.Frame) (again bool) {
+			defer func() {
+				if !again {
+					// OnFrame keeps its callback until the stage changes. Avoid
+					// pinning a whole filtered library through the first rows.
+					pending, visible = nil, nil
+					release()
+				}
+			}()
+			// A changed viewport or query takes precedence over speculative work.
+			if changed() {
+				shown.Set(next)
+				return false
+			}
+			if len(pending) > 0 {
+				pending = grid.warm(c, pending, false)
+				// A small grid can finish in layout on the next frame.
+				if n <= 30 {
+					pending = nil
+				}
+				return true
+			}
+			if shown.Peek() != next {
+				shown.Set(next)
+				until = f.Now.Add(a.tune.scaleDuration(stageSwitchEnterTransition.Animation.Delay))
+				return true
+			}
+			if len(holds) > 0 {
+				// The mounted tiles have their own holds. Leave this frame for
+				// the extra rows that prepare for keyboard navigation.
+				release()
+				return a.PageMotion && f.Now.Before(until)
+			}
+			if !a.PageMotion || !f.Now.Before(until) {
+				return false
+			}
+			visible = grid.warm(c, visible, true)
+			return len(visible) > 0
+		})
+	})
+	return shown.Get
+}
+
+type appleLabelGrid struct {
+	kind           string
+	count, columns int
+	left, size     float32
+}
+
+// Keep the same text, wrapping width and colours as the mounted tile.
+// Limiting work by both time and count also bounds bursts of cache hits.
+func (g appleLabelGrid) warm(c *ui.Context, items []domain.AppleLibraryItem, raster bool) []domain.AppleLibraryItem {
+	budget := 6 * time.Millisecond
+	if runtime.GOOS != "js" && raster {
+		budget = 2500 * time.Microsecond
+	}
+	start := time.Now()
+	for range min(20, len(items)) {
+		column := (g.count - len(items)) % g.columns
+		x := g.left + float32(column)*(g.size+tileGap)
+		it := items[0]
+		items = items[1:]
+		var name, sub string
+		title := appleTileTitle
+		if g.kind == "songs" {
+			title, name, sub = appleSongTitle, it.Name, appleSongSubtitle(it)
+		} else {
+			name, sub = appleTileMeta(g.kind, it)
+		}
+		text := c.ShapeText(name, title, g.size)
+		if raster {
+			c.PrepareTextAt(text, x, adaptiveInk.Fg)
+		}
+		if sub != "" {
+			text := c.ShapeText(sub, appleTileSubtitle, g.size)
+			if raster {
+				c.PrepareTextAt(text, x, adaptiveInk.Muted)
+			}
+		}
+		if time.Since(start) >= budget {
+			break
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	return items
 }
 
 // appleList is the Apple library's list of the chosen kind: albums and
@@ -314,13 +504,13 @@ func (a *App) appleList() {
 	a.bindSwitchStage(stage, activeSlideDir, true)
 	mounted := false
 	stage.Children(func() {
-		ui.DynamicOn(func() appleStageKey {
+		ui.DynamicOn(a.appleGridStage(func() appleStageKey {
 			_ = a.sig.revLibrary.Get()
 			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.revRecords.Get()
 			_ = a.sig.revLibraryUI.Get()
 			return appleStageKey{kind: l.AppleKind, account: l.AppleAccount, state: curState()}
-		}, func(sk appleStageKey) {
+		}, curFilter), func(sk appleStageKey) {
 			enterMode := stageEnterNone
 			if mounted && sk.state != "reading" {
 				enterMode = stageEnterForDir(activeSlideDir(), true)
@@ -781,13 +971,13 @@ func (a *App) appleListState(account, kind string) *ui.ScrollState {
 	return st
 }
 
-func (a *App) appleItemByID(id string) (domain.AppleLibraryItem, bool) {
-	for _, it := range a.Store.Library.Apple.Items {
-		if it.ID == id {
-			return it, true
+func appleItemIndex(items []domain.AppleLibraryItem, id string) int {
+	for i := range items {
+		if items[i].ID == id {
+			return i
 		}
 	}
-	return domain.AppleLibraryItem{}, false
+	return -1
 }
 
 // appleSongsFor is the Apple library's songs for acct, a row each, built as
@@ -812,15 +1002,36 @@ func (a *App) appleSongsFor(acct string, curFilter func() string) {
 	}, slices.Equal)
 	ui.Box().Key("apple-area-"+key).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 		list := ui.List(ids, func(id string) string { return id }, func(id string, _ ui.ListRow) {
-			if it, ok := a.appleItemByID(id); ok {
-				a.appleRow(it)
+			if read := a.appleItemReader(id); read != nil {
+				a.appleRow(read)
 			}
-		}).EstimatedRowHeight(58)
+		}).EstimatedRowHeight(appleSongRowHeight)
+		if a.BrowserConsole || runtime.GOOS == "js" {
+			prepareAppleRows(list)
+		}
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("apple-" + key).TrackScroll(st)
 		a.bindScrollbar(listEl)
 		a.watchScroll("apple-"+key, st)
 		a.fadeEdges(listEl, st)
 		a.noteView(listEl)
+	})
+}
+
+const appleSongRowHeight = 58
+
+// Build the viewport before the two rows kept for Tab and screen readers.
+// When the width changes, the rows reflow and need the same treatment.
+func prepareAppleRows[T any, K comparable](list *ui.ListElement[T, K]) {
+	prepared := false
+	list.OnWidth(func(float32) {
+		prepared = false
+		list.Overscan(0)
+	})
+	ui.AfterFrame(func() {
+		if !prepared {
+			prepared = true
+			list.Overscan(2)
+		}
 	})
 }
 
@@ -897,12 +1108,13 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string) {
 		list := ui.List(rows, func(r appleGridRow) string { return r.key }, func(r appleGridRow, _ ui.ListRow) {
 			ui.Row().Style(style.Padding(0, libraryPadX, appleGridGapY, libraryPadX), style.Gap(tileGap), style.Align(style.Start)).Children(func() {
 				for _, id := range r.ids[:r.count] {
-					if it, ok := a.appleItemByID(id); ok {
-						a.appleTile(kind, it, r.size)
+					if read := a.appleItemReader(id); read != nil {
+						a.appleTile(kind, read, r.size)
 					}
 				}
 			})
 		}).EstimatedRowHeight(appleGridEstimatedRowHeight(ui.Untrack(a.pageWidth)))
+		prepareAppleRows(list)
 		list.OnWidth(func(w float32) {
 			list.EstimatedRowHeight(appleGridEstimatedRowHeight(w))
 		})
@@ -920,16 +1132,25 @@ func appleLibraryOnly(kind string, it domain.AppleLibraryItem) bool {
 	return kind == "playlists" && it.CatalogID == ""
 }
 
-func (a *App) appleItemReader(id string, initItem domain.AppleLibraryItem) func() domain.AppleLibraryItem {
-	last := initItem
+func (a *App) appleItemReader(id string) func() domain.AppleLibraryItem {
+	index := appleItemIndex(a.Store.Library.Apple.Items, id)
+	if index < 0 {
+		return nil
+	}
+	last := a.Store.Library.Apple.Items[index]
 	return func() domain.AppleLibraryItem {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
-		if cur, ok := a.appleItemByID(id); ok {
-			last = cur
-			return cur
+		// Bindings on the same row share the last offset. Filtering,
+		// reordering and pagination may move it, so verify the ID.
+		items := a.Store.Library.Apple.Items
+		if index < 0 || index >= len(items) || items[index].ID != id {
+			index = appleItemIndex(items, id)
+		}
+		if index >= 0 {
+			last = items[index]
 		}
 		return last
 	}
@@ -956,8 +1177,9 @@ func appleTileMeta(kind string, it domain.AppleLibraryItem) (name, sub string) {
 // cover large, which opens an album's page or a library-only playlist's
 // tracks, its title on up to two lines, its artist or curator, and its one
 // control in the cover's corner (appleControl).
-func (a *App) appleTile(kind string, it domain.AppleLibraryItem, size float32) {
-	curItem := a.appleItemReader(it.ID, it)
+func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, size float32) {
+	c := ui.Current()
+	it := ui.Untrack(curItem)
 	hover := ui.NewSignal(false)
 	ui.Column().Key(it.ID).Style(style.Width(size), style.Gap(10)).Children(func() {
 		art := ui.Box().Key("art").Style(style.Width(size), style.Height(size))
@@ -988,20 +1210,15 @@ func (a *App) appleTile(kind string, it domain.AppleLibraryItem, size float32) {
 			})
 			open.Children(func() {
 				coverBorder := lightCoverBorder()
-				cover := widgets.ShowCover(func() widgets.Cover {
-					cur := curItem()
-					return widgets.Cover{
-						ArtTemplate: cur.ArtworkURL,
-						ArtPx:       int(2 * size),
-						HoldArt:     a.holdArt,
-						ArtKey:      artKey,
-						Placeholder: adaptiveInk.Track,
-						Size:        size,
-						Radius:      radiusCover,
-						Color:       1,
-						Border:      coverBorder,
-					}
-				})
+				cover := widgets.Cover{
+					HoldArt:     a.holdArt,
+					ArtKey:      artKey,
+					Placeholder: adaptiveInk.Track,
+					Size:        size,
+					Radius:      radiusCover,
+					Color:       1,
+					Border:      coverBorder,
+				}.ShowArtwork(func() (string, int) { return curItem().ArtworkURL, a.tileArtPixels(c, size) })
 				a.flySourceCover(cover, a.appleFrom(kind, it), radiusCover, 1, 0, 0, coverBorder)
 				ui.Show(func() bool { return curItem().ArtworkURL == "" }, func() {
 					ui.Box().Style(
@@ -1018,7 +1235,7 @@ func (a *App) appleTile(kind string, it domain.AppleLibraryItem, size float32) {
 			ui.Text(func() string {
 				name, _ := appleTileMeta(kind, curItem())
 				return name
-			}).Style(style.FontSize(13), style.FontWeight(600), style.Ellipsis("…"), style.MaxLines(2), style.MaxWidth(size))
+			}).Style(appleTileTitle, style.MaxWidth(size))
 			ui.Show(func() bool {
 				_, sub := appleTileMeta(kind, curItem())
 				return sub != ""
@@ -1026,7 +1243,7 @@ func (a *App) appleTile(kind string, it domain.AppleLibraryItem, size float32) {
 				ui.Text(func() string {
 					_, sub := appleTileMeta(kind, curItem())
 					return sub
-				}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(size))
+				}).Style(appleTileSubtitle, style.TextColor(adaptiveInk.Muted), style.MaxWidth(size))
 			})
 		})
 	})
@@ -1303,38 +1520,34 @@ func appleAccountLabels(on []client.AppleLibraryAccountStatus) (labels, names []
 	return labels, names
 }
 
+func appleSongSubtitle(cur domain.AppleLibraryItem) string {
+	if cur.ArtistName == "" {
+		return cur.AlbumName
+	}
+	if cur.AlbumName == "" {
+		return cur.ArtistName
+	}
+	return joinParts([]string{cur.ArtistName, cur.AlbumName})
+}
+
 // appleRow is an Apple library song: its cover, title, artist and album,
 // and its Add or downloaded state.
-func (a *App) appleRow(it domain.AppleLibraryItem) {
-	curItem := a.appleItemReader(it.ID, it)
-	subFn := func() string {
-		cur := curItem()
-		var parts []string
-		for _, p := range []string{cur.ArtistName, cur.AlbumName} {
-			if p != "" {
-				parts = append(parts, p)
-			}
-		}
-		return joinParts(parts)
-	}
+func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
+	it := ui.Untrack(curItem)
+	subFn := func() string { return appleSongSubtitle(curItem()) }
 	ui.Row().Key(it.ID).Style(
 		style.Padding(8, libraryPadX), style.Gap(12), style.Align(style.Center),
 		style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0),
 	).Children(func() {
 		ui.Box().Style(style.Width(40), style.Height(40), style.NoShrink(true)).Children(func() {
-			widgets.ShowCover(func() widgets.Cover {
-				cur := curItem()
-				return widgets.Cover{
-					ArtTemplate: cur.ArtworkURL,
-					ArtPx:       80,
-					HoldArt:     a.holdArt,
-					ArtKey:      artKey,
-					Placeholder: adaptiveInk.Track,
-					Size:        40,
-					Radius:      radiusInner,
-					Color:       1,
-				}
-			})
+			widgets.Cover{
+				HoldArt:     a.holdArt,
+				ArtKey:      artKey,
+				Placeholder: adaptiveInk.Track,
+				Size:        40,
+				Radius:      radiusInner,
+				Color:       1,
+			}.ShowArtwork(func() (string, int) { return curItem().ArtworkURL, 80 })
 			ui.Show(func() bool { return curItem().ArtworkURL == "" }, func() {
 				ui.Box().Style(
 					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
@@ -1345,9 +1558,9 @@ func (a *App) appleRow(it domain.AppleLibraryItem) {
 			})
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(func() string { return curItem().Name }).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Text(func() string { return curItem().Name }).Style(appleSongTitle)
 			ui.Show(func() bool { return subFn() != "" }, func() {
-				ui.Text(subFn).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Text(subFn).Style(appleTileSubtitle, style.TextColor(adaptiveInk.Muted))
 			})
 		})
 		type appleAddKey struct {

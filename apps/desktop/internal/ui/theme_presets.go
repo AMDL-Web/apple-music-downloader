@@ -22,10 +22,18 @@ func BuiltinThemes() []themes.Theme {
 
 // BuiltinThemeByID returns a copy of built-in preset id, or nil if unknown.
 func BuiltinThemeByID(id string) *themes.Theme {
+	if preset := builtinTheme(id); preset != nil {
+		cp := preset.Clone()
+		return &cp
+	}
+	return nil
+}
+
+// builtinTheme borrows the preset for read-only rendering.
+func builtinTheme(id string) *themes.Theme {
 	for i := range builtinThemesList {
 		if builtinThemesList[i].ID == id {
-			cp := builtinThemesList[i].Clone()
-			return &cp
+			return &builtinThemesList[i]
 		}
 	}
 	return nil

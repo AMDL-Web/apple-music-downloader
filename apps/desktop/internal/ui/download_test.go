@@ -52,7 +52,7 @@ func TestSearchShowsOneGroupUnderTabsAndReadsItsNextPages(t *testing.T) {
 	tt := stillTester(a.View, 1280, 800)
 	a.Store.SetOmniText("a")
 	tt.Frame()
-	run(func() bool { return a.Store.Search.Status == store.SearchReady })
+	run(func() bool { return demoSearchReady(a) })
 	tt.Frame()
 	songs := len(a.Store.Search.Result.Songs.Items)
 	if songs != store.SearchFirst || !tt.HasText("Playlists") {

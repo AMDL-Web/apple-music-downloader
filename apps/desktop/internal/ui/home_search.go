@@ -521,7 +521,7 @@ func groupTitle(g string) string {
 }
 
 // The fade animation for initial async content loads; Overview <-> single-group
-// switches use scoped shared-element glide (groupMotion/titleMotion/hitMotion)
+// switches use scoped shared-element glide (groupMotion/groupHeadMotion/hitMotion)
 // while independent segmented switches use switchSlide (switch_motion.go).
 var groupFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
 
@@ -829,22 +829,24 @@ func (a *App) groupMotion() style.Attr {
 	return a.overviewMotionAttr(groupGlideAttr, groupGlideTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 }
 
-// titleMotion attaches opacity-only Enter/Exit to groupHead (and Enter-only to
-// groupMore). Keeping titleMotionBothAttr directly attached (not gated on the
-// overviewGlide signal) ensures the heading's Exit is already resolved when
-// ui.Show removes it inside a batched focusGroup watch, while departing groups
-// and searchGen remounts unmount their parents at 0 ms without firing it.
-func (a *App) titleMotion(withExit bool) style.Attr {
+// Keep the heading's Exit attached at rest so it is resolved when
+// ui.Show removes it inside a batched focusGroup watch.
+func (a *App) groupHeadMotion(crossing bool) style.Attr {
 	if !a.PageMotion {
 		return style.Attr{}
 	}
-	if withExit {
-		return style.Dynamic(func() style.Attr {
-			_ = a.sig.revTune.Get()
-			return a.scaledAttr(titleMotionBothAttr, titleMotionBothTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
-		})
+	attr, tr := titleMotionBothAttr, titleMotionBothTransition
+	if crossing {
+		// Without blur, let the shared group glide past the preceding
+		// captions before bringing its heading into view.
+		tr.Animation.Delay = switchGlide.Spring.Duration * 3 / 4
+		tr.Animation.Duration = searchSwitchOut.Duration
+		attr = style.Of(style.Enter(style.Opacity(0)), style.Exit(searchExitBlur), ui.Animate(&tr))
 	}
-	return a.overviewMotionAttr(titleMotionEnterAttr, titleMotionEnterTransition, style.Enter(style.Opacity(0)))
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		return a.scaledAttr(attr, tr, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+	})
 }
 
 func (a *App) hitMotion(enterX float32) style.Attr {
@@ -1069,9 +1071,11 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 
 		ui.Column().Key(g).Style(style.Gap(14), a.groupColumnMotion(g)).Children(func() {
 			ui.Show(func() bool { return !alone() }, func() {
+				crossing := searchSwitchBlur == 0 && a.overviewGlide.returningToOverview &&
+					a.overviewGlide.focusGroup == g && slices.Index(ui.Untrack(shownGroups), g) > 0
 				ui.Box().Key("head-slot").Style(
 					style.Height(groupRow), style.Width(style.Fill),
-					a.titleMotion(true),
+					a.groupHeadMotion(crossing),
 				).Children(func() {
 					ui.Show(func() bool { return !hasResult() }, func() {
 						sw := float32(72)
@@ -1221,7 +1225,7 @@ func (a *App) groupMore(g string, width func() float32) {
 		ui.Row().Key("more-failed").Style(
 			style.Height(groupRow), style.Gap(10),
 			style.Justify(style.Center), style.Align(style.Center),
-			a.titleMotion(false),
+			a.overviewMotionAttr(titleMotionEnterAttr, titleMotionEnterTransition, style.Enter(style.Opacity(0))),
 		).Children(func() {
 			ui.Text(locales.SearchCouldNotLoadMore()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
 			button(buttonGhost, locales.ActionTryAgain(), nil).OnClick(func() {
@@ -1534,15 +1538,7 @@ func (a *App) groupPills(q *store.Search) {
 
 	track.Draw(func(p *ui.Painter, r ui.Rect) {
 		if !pillReady.Peek() {
-			idx := sel.Peek()
-			if idx >= 0 && idx < len(segs) {
-				at := track.LayoutBounds()
-				chosen := segs[idx].LayoutBounds()
-				if chosen.W > 0 && at.W > 0 {
-					pillY, pillH = chosen.Y-at.Y, chosen.H
-					p.Fill(ui.Rect{X: r.X + chosen.X - at.X, Y: r.Y + pillY, W: chosen.W, H: pillH}, adaptiveInk.Pill, radiusFull)
-				}
-			}
+			// The selected segment owns the background until its size is known.
 			return
 		}
 		p.Fill(ui.Rect{X: r.X + pillX.Peek(), Y: r.Y + pillY, W: pillW.Peek(), H: pillH}, adaptiveInk.Pill, radiusFull)

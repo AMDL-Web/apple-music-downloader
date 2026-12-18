@@ -360,14 +360,20 @@ func buttonRooms(kind buttonKind, text string, ic *ui.SVG, off bool, rooms ...st
 				ui.Text(text).Style(style.FontSize(size), style.FontWeight(style.Weight(w)), colAttr, style.SingleLine(true))
 				return
 			}
-			fontStyle := style.Of(style.FontSize(size), style.FontWeight(style.Weight(w)))
-			minW := c.ShapeText(text, fontStyle, 0).Width
-			for _, r := range rooms {
-				if r != "" && r != text {
-					minW = max(minW, c.ShapeText(r, fontStyle, 0).Width)
+			fontStyle := style.Of(style.FontSize(size), style.FontWeight(style.Weight(w)), style.SingleLine(true))
+			// A locale change can replace a fallback font after the button
+			// mounts. Keep the reserved width in sync with the visible label.
+			reserve := func() float32 {
+				_ = c.Locale()
+				minW := c.ShapeText(text, fontStyle, 0).Width
+				for _, r := range rooms {
+					if r != "" && r != text {
+						minW = max(minW, c.ShapeText(r, fontStyle, 0).Width)
+					}
 				}
+				return minW
 			}
-			ui.Text(text).Style(style.FontSize(size), style.FontWeight(style.Weight(w)), colAttr, style.SingleLine(true), style.TextAlign(style.Center), style.MinWidth(minW))
+			ui.Text(text).Style(fontStyle, colAttr, style.TextAlign(style.Center), style.MinWidth(reserve))
 		}
 	})
 	return b
@@ -417,6 +423,8 @@ func segmentedWithMotion(key string, selected *ui.Signal[int], labels, room []st
 	}
 	return segmentedTipsFn(key, selected, labelFns, roomFns, colorFn, tips, motion)
 }
+
+var segmentLabel = style.Of(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.SingleLine(true))
 
 // segmentedRoomFn is segmentedRoom whose segment labels, room sizers, and tint
 // colors update reactively in place without remounting the track or
@@ -477,13 +485,13 @@ func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func()
 			// Each segment keeps the width of its widest label.
 			seg.Children(func() {
 				if idx >= len(room) || room[idx] == nil {
-					ui.Text(labelFn).Style(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(ink.Get), style.SingleLine(true))
+					ui.Text(labelFn).Style(segmentLabel, style.TextColor(ink.Get))
 					return
 				}
 				roomFn := room[idx]
 				ui.Box().Children(func() {
-					ui.Text(roomFn).Style(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.SingleLine(true), style.Invisible(true))
-					ui.Text(labelFn).Style(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(ink.Get), style.SingleLine(true), style.TextAlign(style.Center), style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0))
+					ui.Text(roomFn).Style(segmentLabel, style.Invisible(true))
+					ui.Text(labelFn).Style(segmentLabel, style.TextColor(ink.Get), style.TextAlign(style.Center), style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0))
 				})
 			})
 		}
@@ -527,15 +535,7 @@ func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func()
 
 	track.Draw(func(p *ui.Painter, r ui.Rect) {
 		if !pillReady.Peek() {
-			sel := selected.Peek()
-			if sel >= 0 && sel < len(segs) {
-				at := track.LayoutBounds()
-				chosen := segs[sel].LayoutBounds()
-				if chosen.W > 0 && at.W > 0 {
-					pillY, pillH = chosen.Y-at.Y, chosen.H
-					p.Fill(ui.Rect{X: r.X + chosen.X - at.X, Y: r.Y + pillY, W: chosen.W, H: pillH}, adaptiveInk.Pill, radiusFull)
-				}
-			}
+			// The selected segment owns the background until its size is known.
 			return
 		}
 		p.Fill(ui.Rect{X: r.X + pillX.Peek(), Y: r.Y + pillY, W: pillW.Peek(), H: pillH}, adaptiveInk.Pill, radiusFull)
@@ -566,36 +566,23 @@ func paintHoverBg(el ui.Element, rest, hover, down style.Color, radius float32) 
 	el.Style(attrs...)
 }
 
-// paintRowHover paints a list row's translucent hover highlight in the paint
-// pass, inset past its bottom divider and optional left accent stripe.
-func paintRowHover(row ui.Element, col style.Color, leftInset float32) {
-	hovered := false
-	row.OnHover(func(in bool) {
-		if hovered != in {
-			hovered = in
-			row.Repaint()
-		}
-	})
-	row.Draw(func(p *ui.Painter, r ui.Rect) {
-		if hovered {
-			p.Fill(ui.Rect{X: r.X + leftInset, Y: r.Y, W: max(0, r.W-leftInset), H: max(0, r.H-1)}, col, 0)
-		}
-	})
-}
-
-// paintRowHoverFn is paintRowHover whose left inset tracks reactive state.
-func paintRowHoverFn(row ui.Element, col style.Color, leftInset func() float32) {
-	hovered := false
-	inset := ui.Untrack(leftInset)
-	ui.Effect(func() {
-		next := leftInset()
-		if next != inset {
-			inset = next
-			if hovered {
-				row.Repaint()
+// Keep the last painted hover while the page takes the pointer. A quick
+// tap delivers enter, press and release in one frame. Lighting the row on
+// that enter would flash a stripe just before the page guard clears it.
+func (a *App) paintRowHover(row ui.Element, col style.Color, leftInset func() float32) {
+	var hovered, lit bool
+	var inset float32
+	if leftInset != nil {
+		ui.Effect(func() {
+			next := leftInset()
+			if next != inset {
+				inset = next
+				if lit {
+					row.Repaint()
+				}
 			}
-		}
-	})
+		})
+	}
 	row.OnHover(func(in bool) {
 		if hovered != in {
 			hovered = in
@@ -603,7 +590,10 @@ func paintRowHoverFn(row ui.Element, col style.Color, leftInset func() float32) 
 		}
 	})
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
-		if hovered {
+		if a.Screen == ScreenQueue && !a.fly.moving {
+			lit = hovered
+		}
+		if lit {
 			p.Fill(ui.Rect{X: r.X + inset, Y: r.Y, W: max(0, r.W-inset), H: max(0, r.H-1)}, col, 0)
 		}
 	})

@@ -46,7 +46,7 @@ func (a *App) playerOverlay(page ui.Element) {
 			travel.Jump(1)
 		}
 		ui.Show(func() bool { return p.expanded.Get() || travel.Get() > 0 }, func() {
-			ui.Watch(func() bool { return travel.Get() == 1 && p.expanded.Get() }, func(opaque, _ bool) {
+			ui.Watch(func() bool { return travel.Get() >= deckOpaqueAt }, func(opaque, _ bool) {
 				covered.Set(opaque)
 			})
 			ui.OnCleanup(func() {

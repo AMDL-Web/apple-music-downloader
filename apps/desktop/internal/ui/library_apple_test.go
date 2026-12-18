@@ -1018,3 +1018,222 @@ func TestLibraryCapsuleSwitchUsesSharedStageMotion(t *testing.T) {
 		t.Errorf("StaticEffects diagnostics: %v", st)
 	}
 }
+
+// A screen of covers must be ready on the first frame. Tabs and the
+// screen reader should reach the rows just past it on the next one.
+func TestAppleGridShowsItsVisibleRowsBeforePreparingTheNext(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	_, tt, _ := bulkApp(t, 80, 1280)
+	first := builtAlbums(tt)
+	tt.Frame()
+	next := builtAlbums(tt)
+	if first < 10 || first >= next {
+		t.Errorf("grid built %d tiles to show the viewport and %d after preparing the following rows", first, next)
+	}
+}
+
+// A 160 DIP grid card fits a 256 px cover on an ordinary display. Asking
+// for the 384 px version there more than doubles the decoded working set.
+// Re-evaluate on both display changes and zoom without remounting the card.
+func TestBrowserTileTracksDisplayAndZoom(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := &App{BrowserConsole: true}
+	var bucket int
+	tt := stillTester(func() {
+		c := ui.Current()
+		ui.Effect(func() {
+			_, bucket = artKey("https://example.org/{w}x{h}.{f}", a.tileArtPixels(c, 160))
+		})
+	}, 320, 240)
+	check := func(want int) {
+		t.Helper()
+		if bucket != want {
+			t.Fatalf("cover request is %d px, want %d", bucket, want)
+		}
+	}
+	tt.SetScale(1)
+	check(256)
+	tt.SetScale(2)
+	check(384)
+	tt.SetZoom(.75)
+	check(256)
+	tt.SetZoom(1)
+	check(384)
+}
+
+// Even a laptop viewport can spend a frame measuring cold Canvas text.
+// Switching away during that work must cancel it, and a ready page must
+// come back in the same frame without a second loading state.
+func TestColdBrowserGridYieldsWithoutDelayingReturns(t *testing.T) {
+	t.Parallel()
+	for _, size := range [][2]int{{1280, 800}, {2560, 1440}} {
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			testGridReturn(t, size[0], size[1], true, false)
+		})
+	}
+}
+
+// There are no transparent entry frames to work in if motion is off.
+// The first scroll after a response must already target the new grid.
+func TestColdBrowserGridWithoutTransition(t *testing.T) {
+	t.Parallel()
+	t.Run("still", func(t *testing.T) { testGridReturn(t, 1280, 800, false, false) })
+	t.Run("reduce-motion", func(t *testing.T) { testGridReturn(t, 1280, 800, true, true) })
+}
+
+func testGridReturn(t *testing.T, w, h int, motion, reduced bool) {
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.BrowserConsole = true
+	a.PageMotion = motion
+	for i := range 200 {
+		a.Store.Library.Apple.Items = append(a.Store.Library.Apple.Items, domain.AppleLibraryItem{
+			ID: strconv.Itoa(i), Name: fmt.Sprintf("作品 %03d", i), ArtistName: "Artist",
+		})
+	}
+	reading := appleStageKey{account: "one", kind: "albums", state: "reading"}
+	grid := appleStageKey{account: "one", kind: "albums", state: "list"}
+	songs := appleStageKey{account: "one", kind: "songs", state: "list"}
+	stage := ui.NewSignal(reading)
+	var shown func() appleStageKey
+	tt := ui.NewTesterWith(func() {
+		a.ensureSignals()
+		shown = a.appleGridStage(stage.Get, func() string { return "" })
+	}, float32(w), float32(h), ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: reduced}})
+	defer tt.Close()
+	stage.Set(grid)
+	tt.Frame()
+	if !motion || reduced {
+		if shown() != grid {
+			t.Fatal("ready grid waited for a disabled transition")
+		}
+		return
+	}
+	if shown() != reading {
+		t.Fatal("cold grid ran in a single frame")
+	}
+	stage.Set(songs)
+	tt.Frame()
+	tt.Advance(time.Second)
+	if shown() != songs {
+		t.Fatal("cancelled grid replaced the current page")
+	}
+	stage.Set(reading)
+	tt.Frame()
+	stage.Set(grid)
+	tt.Advance(time.Second)
+	if shown() != grid {
+		t.Fatal("first grid never appeared")
+	}
+	stage.Set(songs)
+	tt.Frame()
+	stage.Set(grid)
+	tt.Frame()
+	if shown() != grid {
+		t.Fatal("returning to a ready page re-entered loading")
+	}
+}
+
+// A mounted row can outlive a sort or a refresh. Its action must still
+// resolve the same item, even when its old position has been recycled.
+func TestAppleItemReaderTracksReorder(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.ensureSignals()
+	page := &a.Store.Library.Apple
+	page.Items = []domain.AppleLibraryItem{{ID: "a"}, {ID: "b", Name: "first"}}
+	read := a.appleItemReader("b")
+	page.Items = []domain.AppleLibraryItem{{ID: "b", Name: "second"}, {ID: "a"}}
+	if got := read(); got.ID != "b" || got.Name != "second" {
+		t.Fatalf("after reorder: %+v", got)
+	}
+	page.Items = nil
+	if got := read(); got.ID != "b" || got.Name != "second" {
+		t.Fatalf("pending refresh: %+v", got)
+	}
+	page.Items = []domain.AppleLibraryItem{{ID: "a"}, {ID: "b", Name: "third"}}
+	if got := read(); got.ID != "b" || got.Name != "third" {
+		t.Fatalf("after refresh: %+v", got)
+	}
+}
+
+// Reflow after a sidebar or window width change rebuilds all the affected
+// rows. Put the visible ones first again, including after a second resize.
+func TestAppleGridReflowsVisibleRowsBeforeOverscan(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := bulkApp(t, 120, 1280)
+	a.BrowserConsole = true
+	tt.Frame()
+	for _, width := range []float32{1920, 1280} {
+		tt.Resize(width, 800)
+		first := builtAlbums(tt)
+		tt.Frame()
+		next := builtAlbums(tt)
+		if first < 10 || first >= next {
+			t.Errorf("width %.0f: built %d tiles in the resize frame and %d after preparing the following rows", width, first, next)
+		}
+	}
+}
+
+// A viewport or query change supersedes preparation of the old results.
+func TestColdBrowserGridAbandonsStalePreparation(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.BrowserConsole = true
+	a.PageMotion = true
+	for i := range 200 {
+		a.Store.Library.Apple.Items = append(a.Store.Library.Apple.Items, domain.AppleLibraryItem{
+			ID: strconv.Itoa(i), Name: fmt.Sprintf("作品 %03d", i),
+		})
+	}
+	reading := appleStageKey{account: "one", kind: "albums", state: "reading"}
+	grid := appleStageKey{account: "one", kind: "albums", state: "list"}
+	filter := ui.NewSignal("")
+	stage := ui.NewSignal(reading)
+	var shown func() appleStageKey
+	tt := ui.NewTester(func() {
+		a.ensureSignals()
+		shown = a.appleGridStage(stage.Get, filter.Get)
+	}, 2560, 1440)
+	defer tt.Close()
+	begin := func() {
+		stage.Set(reading)
+		tt.Frame()
+		filter.Set("")
+		stage.Set(grid)
+		tt.Frame()
+	}
+	begin()
+	filter.Set("no such album")
+	tt.Frame()
+	if shown() != grid {
+		t.Fatal("a filter change waited for the old page")
+	}
+	begin()
+	tt.Resize(1920, 1080)
+	tt.Frame()
+	if shown() != grid {
+		t.Fatal("a resize waited for the old viewport")
+	}
+	stage.Set(reading)
+	tt.Frame()
+	tt.SetWindowHidden(true)
+	stage.Set(grid)
+	tt.Frame()
+	tt.SetWindowHidden(false)
+	if shown() != grid {
+		t.Fatal("a hidden window queued viewport preparation")
+	}
+	begin()
+	offline := appleStageKey{account: "one", kind: "albums", state: "failed"}
+	stage.Set(offline)
+	tt.Advance(time.Second)
+	if shown() != offline {
+		t.Fatal("an old grid obscured an offline error")
+	}
+}

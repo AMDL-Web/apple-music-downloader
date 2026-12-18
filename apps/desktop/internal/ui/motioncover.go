@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"math"
+	"runtime"
+
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
@@ -8,7 +11,17 @@ import (
 
 // artKey normalizes artwork (template, px) to a deduplicated (key, bucket)
 // identity for widgets.Cover.
-var artKey = artwork.Key
+var artKey = artwork.ViewKey
+
+// Keep the browser's visible grid in the decoded cache. A fixed 2x
+// request on a 1x display can evict the entire previous page of tiles.
+func (a *App) tileArtPixels(c *ui.Context, size float32) int {
+	if !a.BrowserConsole && runtime.GOOS != "js" {
+		return int(2 * size)
+	}
+	scale := max(1, min(2, c.Scale().Get()*c.Zoom()))
+	return int(math.Ceil(float64(size * scale)))
+}
 
 // holdArt retains a cover entry for a mounted widgets.Cover and returns its
 // per-entry ImageSource signal and idempotent release callback.

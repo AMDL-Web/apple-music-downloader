@@ -27,6 +27,44 @@ func (redVideo) Next() (ui.VideoFrame, error) {
 
 func (redVideo) Rewind() error { return nil }
 
+func TestMotionCoverResumesWithSamePlayer(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, kind := range []string{"static", "reactive"} {
+		t.Run(kind, func(t *testing.T) {
+			p, err := ui.NewVideoPlayer(redVideo{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			cv := Cover{Size: 40, Placeholder: style.Hex("#0000ff"), Video: p}
+			tt := ui.NewTester(func() {
+				if kind == "static" {
+					cv.Show()
+				} else {
+					ShowCover(func() Cover { return cv })
+				}
+			}, 40, 40)
+			defer tt.Close()
+			red := func() uint8 {
+				tt.Advance(time.Second)
+				return tt.Image().RGBAAt(20, 20).R
+			}
+			if r := red(); r < 250 {
+				t.Fatalf("initial video red = %d", r)
+			}
+			p.Pause()
+			if r := red(); r > 5 {
+				t.Fatalf("paused poster red = %d", r)
+			}
+			p.Play()
+			if r := red(); r < 250 {
+				t.Fatalf("resumed video red = %d", r)
+			}
+		})
+	}
+}
+
 // A motion cover that goes, as the pointer leaves a recent cover, fades
 // out over its still as it fades in, rather than leaving at once.
 func TestTheMotionCoverFadesOut(t *testing.T) {
@@ -334,6 +372,73 @@ func TestShowCoverCrossBucketResizeAvoidsPlaceholderFlash(t *testing.T) {
 	}
 }
 
+// A recycled library cover keeps its last picture across a display change,
+// but never across an item change, even if the old decode lands late.
+func TestShowArtworkFollowsTheItemAndResolution(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	type request struct {
+		url string
+		px  int
+	}
+	first, larger, other := request{"one", 128}, request{"one", 384}, request{"two", 384}
+	current := ui.NewSignal(first)
+	pictures := map[request]*ui.Signal[ui.ImageSource]{
+		first:  ui.NewSignal[ui.ImageSource](solidBitmap(color.RGBA{255, 0, 0, 255})),
+		larger: ui.NewSignal[ui.ImageSource](nil),
+		other:  ui.NewSignal[ui.ImageSource](nil),
+	}
+	held := map[request]int{}
+	tt := ui.NewTester(func() {
+		Cover{
+			Size: 40, Color: 1, Placeholder: style.RGB(0, 0, 255),
+			HoldArt: func(url string, px int) (*ui.Signal[ui.ImageSource], func()) {
+				key := request{url, px}
+				held[key]++
+				return pictures[key], func() { held[key]-- }
+			},
+		}.ShowArtwork(func() (string, int) {
+			r := current.Get()
+			return r.url, r.px
+		})
+	}, 40, 40)
+	tt.SetScale(1)
+	pixel := func() color.RGBA {
+		tt.Frame()
+		return tt.Image().RGBAAt(20, 20)
+	}
+	if c := pixel(); c.R < 240 {
+		t.Errorf("cached image flashed on mount: %v", c)
+	}
+	current.Set(larger)
+	if c := pixel(); c.R < 240 || held[first] != 0 || held[larger] != 1 {
+		t.Errorf("higher resolution pending: %v, holds %v", c, held)
+	}
+	current.Set(other)
+	if c := pixel(); c.B < 240 || held[larger] != 0 || held[other] != 1 {
+		t.Errorf("new item inherited the previous image: %v, holds %v", c, held)
+	}
+	pictures[larger].Set(solidBitmap(color.RGBA{255, 0, 0, 255}))
+	tt.Advance(coverReveal)
+	if c := pixel(); c.B < 240 {
+		t.Errorf("late decode replaced the new item: %v", c)
+	}
+	pictures[other].Set(solidBitmap(color.RGBA{0, 255, 0, 255}))
+	tt.Frame()
+	tt.Advance(coverReveal / 3)
+	if c := tt.Image().RGBAAt(20, 20); c.G < 30 || c.B < 30 {
+		t.Errorf("new image did not fade in over the placeholder: %v", c)
+	}
+	tt.Advance(coverReveal)
+	if c := pixel(); c.G < 240 {
+		t.Errorf("new image did not settle: %v", c)
+	}
+	tt.Close()
+	if held[other] != 0 {
+		t.Errorf("unmounted cover still held: %v", held)
+	}
+}
+
 // TestCoverRevealsSmoothlyFromPlaceholderColor verifies that asynchronously
 // decoded artwork fades in smoothly over its palette Placeholder color instead
 // of popping in on 1 frame, while covers already cached at mount render at
@@ -501,5 +606,54 @@ func TestShowCoverVideoFadeOutCrossfadesToStill(t *testing.T) {
 	tt.Frame()
 	if c := tt.Image().RGBAAt(20, 20); c.R < 245 || c.B > 10 {
 		t.Fatalf("fade restored to 0 pixel = %v, want full red video again", c)
+	}
+}
+
+// A fractional size change near the end of a flight must still resample
+// the artwork. Snapping layout edges instead leaves several identical
+// frames followed by a full-pixel jump across the entire image.
+func TestPlacedCoverKeepsMovingWithinOnePixel(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	bitmap := image.NewRGBA(image.Rect(0, 0, 128, 128))
+	for y := range 128 {
+		for x := range 128 {
+			if x%4 < 2 {
+				bitmap.SetRGBA(x, y, color.RGBA{R: 255, A: 255})
+			} else {
+				bitmap.SetRGBA(x, y, color.RGBA{B: 255, A: 255})
+			}
+		}
+	}
+	art := ui.NewSignal[ui.ImageSource](ui.NewBitmap(bitmap))
+	scale := ui.NewSignal[float32](1)
+	tt := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			return Cover{Size: 64, Color: 1, ArtTemplate: "test", ArtPx: 128,
+				HoldArt: func(string, int) (*ui.Signal[ui.ImageSource], func()) { return art, func() {} },
+				Place:   func(ui.Element) Placement { return Placement{Scale: scale.Get(), Radius: 8} },
+			}
+		})
+	}, 96, 96)
+	tt.SetScale(2)
+	sample := func(w float32) uint32 {
+		scale.Set(w / 128)
+		tt.Frame()
+		img := tt.Image()
+		var sum uint32
+		for x := 65; x < 115; x += 4 {
+			sum += uint32(img.RGBAAt(x, 64).B)
+		}
+		return sum
+	}
+	// The mini player returns a zero Placement until its new slot has
+	// bounds. A default transform there would reveal a full-size duplicate.
+	sample(0)
+	if p := tt.Image().RGBAAt(65, 64); p.R > 180 && p.G < 40 {
+		t.Errorf("zero placement shows a full-size cover: %v", p)
+	}
+	a, b, c := sample(127.58), sample(127.79), sample(128)
+	if !(a > b && b > c) {
+		t.Fatalf("texture stopped before reaching its slot: blue next to each red stripe = %d, %d, %d", a, b, c)
 	}
 }

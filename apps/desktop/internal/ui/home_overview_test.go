@@ -11,6 +11,12 @@ import (
 	"amdl/internal/domain"
 )
 
+// The first account list can change the search owner and restart the
+// query. Wait for that owner's first page before testing pagination.
+func demoSearchReady(a *App) bool {
+	return a.Store.Server.Accounts != nil && a.Store.Search.Status == store.SearchReady
+}
+
 // overviewApp is home on the demo's answer to "a", in the overview.
 func overviewApp(t *testing.T) (*App, *ui.Tester, func(until func() bool)) {
 	t.Helper()
@@ -19,7 +25,7 @@ func overviewApp(t *testing.T) (*App, *ui.Tester, func(until func() bool)) {
 	tt := stillTester(a.View, 1280, 800)
 	a.Store.SetOmniText("a")
 	tt.Frame()
-	run(func() bool { tt.Frame(); return a.Store.Search.Status == store.SearchReady })
+	run(func() bool { tt.Frame(); return demoSearchReady(a) })
 	tt.Frame()
 	return a, tt, run
 }

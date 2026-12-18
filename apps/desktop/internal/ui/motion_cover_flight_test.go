@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"runtime"
 	"testing"
 	"time"
 
@@ -49,6 +50,15 @@ func encodeSolidPNG(t *testing.T, c color.RGBA) []byte {
 	return buf.Bytes()
 }
 
+// Browser playback uses the in-memory cache and has no filesystem.
+func motionCoverTestDir(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "js" {
+		return ""
+	}
+	return t.TempDir()
+}
+
 func setupMotionAlbumSearchApp(t *testing.T) (*App, *ui.Tester, client.SearchHit, ui.Rect, *ui.VideoPlayer) {
 	t.Helper()
 
@@ -67,7 +77,7 @@ func setupMotionAlbumSearchApp(t *testing.T) (*App, *ui.Tester, client.SearchHit
 	}, staticArtRT{data: stillPNG})
 	a.Motion = motion.New(func(fn func()) {
 		fn()
-	}, t.TempDir(), nil)
+	}, motionCoverTestDir(t), nil)
 	t.Cleanup(func() { a.Motion.Close() })
 
 	const artURL = "https://art.test/motion-collapse/{w}x{h}bb.png"
@@ -100,27 +110,7 @@ func setupMotionAlbumSearchApp(t *testing.T) (*App, *ui.Tester, client.SearchHit
 	}
 	t.Cleanup(func() { player.Close() })
 
-	// Preload static still artwork for both tile and album page buckets.
-	deadline := time.After(2 * time.Second)
-	for a.Art.Get(artURL, 512) == nil || a.Art.Get(artURL, 360) == nil {
-		select {
-		case fn := <-artPost:
-			fn()
-			a.Sync()
-			tt.Frame()
-		case <-deadline:
-			t.Fatal("timed out waiting for static cover decode")
-		}
-	}
-	for {
-		select {
-		case fn := <-artPost:
-			fn()
-		default:
-			goto drained
-		}
-	}
-drained:
+	waitSearchCover(t, a, tt, alb, artPost)
 	a.Motion.Seed(motionURL, 2*pageCover, player)
 	a.Sync()
 	for range 8 {
@@ -401,7 +391,7 @@ func TestMotionCoverQueueHeroFlightMatchesSourceVideoState(t *testing.T) {
 			}, staticArtRT{data: stillPNG})
 			a.Motion = motion.New(func(fn func()) {
 				fn()
-			}, t.TempDir(), nil)
+			}, motionCoverTestDir(t), nil)
 			defer a.Motion.Close()
 
 			tt := ui.NewTester(a.View, tc.width, 800)
@@ -420,7 +410,11 @@ func TestMotionCoverQueueHeroFlightMatchesSourceVideoState(t *testing.T) {
 			tt.Frame()
 
 			deadline := time.After(2 * time.Second)
-			for a.Art.Get(artURL, 512) == nil {
+			size := heroCover
+			if a.heroCompact() {
+				size = heroCoverCompact
+			}
+			for a.Art.Peek(artURL, 2*size) == nil {
 				select {
 				case fn := <-artPost:
 					fn()

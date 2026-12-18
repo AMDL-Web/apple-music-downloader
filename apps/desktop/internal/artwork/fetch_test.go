@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -321,9 +325,19 @@ func TestAnOversizedCoverIsDecodedSmaller(t *testing.T) {
 	if err := (&png.Encoder{CompressionLevel: png.NoCompression}).Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1203, 802))); err != nil {
 		t.Fatal(err)
 	}
-	img, err := decode(buf.Bytes())
+	pic, err := (coverLoad{}).decodePicture(buf.Bytes(), maxSide)
+	img, resized := pic.img, pic.resized
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(resized) > 0 {
+		cached, _, err := image.Decode(bytes.NewReader(resized))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, a := cached.At(10, 10).RGBA(); a != 0 {
+			t.Error("resized cover lost its transparency in the disk cache")
+		}
 	}
 	b, ok := img.(*ui.Bitmap)
 	if !ok {
@@ -331,6 +345,39 @@ func TestAnOversizedCoverIsDecodedSmaller(t *testing.T) {
 	}
 	if w, h := b.Size(); w != maxSide || h != maxSide*2/3 {
 		t.Errorf("decoded at %d×%d, want %d×%d", w, h, maxSide, maxSide*2/3)
+	}
+}
+
+// The stored photo has red on the left. The EXIF rotation puts red on top.
+// The large-cover path must not resize the raw pixels to the rotated dimensions.
+func TestOversizedPhotoStaysUpright(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	im := image.NewRGBA(image.Rect(0, 0, 1204, 602))
+	draw.Draw(im, im.Bounds(), image.NewUniform(color.RGBA{0, 0, 255, 255}), image.Point{}, draw.Src)
+	draw.Draw(im, image.Rect(0, 0, 602, 602), image.NewUniform(color.RGBA{255, 0, 0, 255}), image.Point{}, draw.Src)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, im, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A single big-endian TIFF Orientation entry, 6 (90 degrees clockwise).
+	data := append([]byte("\xff\xd8\xff\xe1\x00\x22Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00"), buf.Bytes()[2:]...)
+	pic, err := (coverLoad{}).decodePicture(data, maxSide)
+	img := pic.img
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, h := ui.ImageSize(img); w != maxSide/2 || h != maxSide {
+		t.Fatalf("oriented cover: %gx%g", w, h)
+	}
+	tt := ui.NewTester(func() {
+		ui.Image(func() ui.ImageSource { return img }).Fit(ui.Contain).Style(style.Width(60), style.Height(120))
+	}, 60, 120)
+	defer tt.Close()
+	tt.Frame()
+	got := tt.Image()
+	if got.RGBAAt(48, 24).R < 200 || got.RGBAAt(12, 96).B < 200 {
+		t.Fatal("lost the EXIF rotation when downsizing the cover")
 	}
 }
 
@@ -516,5 +563,37 @@ func TestPeekBytesAndFetchBytesReuseMemoryCache(t *testing.T) {
 	c.ReleaseDecoded()
 	if _, ok := c.PeekBytes(tpl); ok {
 		t.Fatal("expected ReleaseDecoded to clear raw cover bytes cache")
+	}
+}
+
+// Opening a thumbnail asks for a larger cover in a new view. Until
+// it arrives, reuse the best decoded version of this artwork only.
+func TestDetailKeepsDecodedThumbnailUntilFullSize(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	data := pngBytes(t)
+	w := newWindow(t, memLink{http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		rw.Write(data)
+	})})
+	const tpl = "https://example.invalid/a/{w}x{h}bb.jpg"
+	getOnce(t, w.c, w.posted, tpl, 128)
+	thumb := w.c.Peek(tpl, 128)
+	if thumb == nil || w.c.Peek(tpl, 512) != nil || w.c.Preview(tpl) != thumb {
+		t.Fatal("dropped the thumbnail while opening its detail page")
+	}
+	if w.c.Preview("https://example.invalid/b/{w}x{h}bb.jpg") != nil {
+		t.Fatal("a different album reused this thumbnail")
+	}
+	if hits.Load() != 1 || w.c.running != 0 {
+		t.Fatal("a preview initiated a fetch")
+	}
+	getOnce(t, w.c, w.posted, tpl, 512)
+	if got := w.c.Preview(tpl); got != w.c.Peek(tpl, 512) || got == thumb {
+		t.Fatal("larger artwork did not take over")
+	}
+	w.c.ReleaseDecoded()
+	if w.c.Preview(tpl) != nil {
+		t.Fatal("preview pinned discarded pixels")
 	}
 }

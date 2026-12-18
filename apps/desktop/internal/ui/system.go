@@ -32,7 +32,17 @@ func statusBoardSpan(id string, cols int, narrow bool) int {
 
 // Both skeletons and live tiles keep the same rhythm. A missing chart
 // or an extra account must not displace the sections below the board.
-const statusCardHeight = 150
+const statusCardHeight, statusCardGap = 150, 14
+
+func statusColumns(width float32) int {
+	switch {
+	case width >= 940:
+		return 4
+	case width < 500:
+		return 1
+	}
+	return 2
+}
 
 // statusBoard is Settings' first page: one tile per domain of the backend,
 // each opening its section, as the web console's board. Each card owns its own
@@ -50,22 +60,15 @@ func (a *App) statusBoard(widthFn func() float32) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revConn.Get()
 		width := widthFn()
-		cols := 2
-		switch {
-		case width >= 940:
-			cols = 4
-		case width < 500:
-			cols = 1
-		}
 		ready := !sv.Read.IsZero()
 		return boardLayoutKey{
 			ready:        ready,
-			cols:         cols,
+			cols:         statusColumns(width),
 			narrow:       width < 780,
 			reduceMotion: !ready && c.Preferences().ReduceMotion,
 		}
 	}, func(lk boardLayoutKey) {
-		ui.Box().Style(style.Columns(style.Repeat(lk.cols, style.Fr(1))), style.Gap(14)).Children(func() {
+		ui.Box().Style(style.Columns(style.Repeat(lk.cols, style.Fr(1))), style.Gap(statusCardGap)).Children(func() {
 			if !lk.ready {
 				// Match the real bento grid's column spans and row heights so
 				// slow WAN backends do not jump sibling sections on load.

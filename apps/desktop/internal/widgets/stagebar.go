@@ -32,8 +32,7 @@ type StageBar struct {
 	// Running draws moving stripes over the segment being worked on;
 	// Indeterminate fills it with them when it has no fraction yet.
 	Running, Indeterminate bool
-	// Still holds the stripes in place, as the desktop's reduced motion
-	// does: moving, they pace the window to 30 frames a second.
+	// Still holds the stripes in place, as does reduced motion.
 	Still       bool
 	Height, Gap float32
 }
@@ -113,11 +112,14 @@ func ShowStageBar(key any, read func() StageBar) ui.Element {
 		for i := range d.anims {
 			fill[i] = d.anims[i].Get()
 		}
-		reduce := b.Still || c.Preferences().ReduceMotion
+		reduce := b.Still || c.Preferences().ReduceMotion || b.Running && c.WindowHidden().Get()
 		if synced && b == d.b && h == d.h && gap == d.gap && fill == d.fill && reduce == d.reduce {
 			return
 		}
 		synced = true
+		if d.reduce && !reduce {
+			d.phase.resume()
+		}
 		d.b, d.h, d.gap, d.fill = b, h, gap, fill
 		d.current = b.Stages.Current()
 		d.reduce = reduce
@@ -241,7 +243,7 @@ func (d *stageDraw) fillSeg() {
 	if d.stripe {
 		stripes(d.p, done, 0, d.phase.shift(d.p.Now(), d.reduce))
 		if !d.reduce {
-			d.p.AnimationFrameRate(30)
+			d.p.AnimationFrame()
 		}
 	}
 }
@@ -271,6 +273,10 @@ type stripePhase struct {
 	at   float32
 	last time.Time
 }
+
+// No paint need have run since the bar went still. Exclude that whole
+// interval from the first live frame.
+func (s *stripePhase) resume() { s.last = time.Time{} }
 
 func (s *stripePhase) shift(now time.Time, still bool) float32 {
 	if !still && !s.last.IsZero() && now.After(s.last) {

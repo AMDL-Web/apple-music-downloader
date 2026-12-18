@@ -59,6 +59,9 @@ func (a *App) View() {
 	hidden := c.WindowHidden()
 
 	a.shortcuts()
+	if a.PageMotion && a.Screen != ScreenSetup {
+		a.primePageText(c)
+	}
 
 	ui.Effect(func() {
 		_ = c.Locale()

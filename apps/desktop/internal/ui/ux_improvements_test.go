@@ -6,10 +6,12 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -70,8 +72,14 @@ func TestSearchPartialBadgeAndClickableSongCard(t *testing.T) {
 	r, ok := tt.Find("2/9")
 	if !ok {
 		t.Errorf("partial album tile does not show 2/9 fraction badge: %q", tt.Texts())
-	} else if r.W < 20 {
-		t.Errorf("partial badge width = %v, looks clipped", r.W)
+	} else {
+		// The system monospace face differs by platform. Check the
+		// actual ink reservation and the space on both sides of it.
+		want := a.uiCtx().ShapeText("2/9", style.Of(style.Font(MonoFont), style.FontSize(11), style.FontWeight(700), style.FontFeatures("tnum"), style.SingleLine(true)), 0).Width
+		button, found := tt.Find(locales.TilePartialLabel(partialAlbum.Name, 2, 9))
+		if !found || r.W < want-0.5 || r.X <= button.X || r.X+r.W >= button.X+button.W {
+			t.Errorf("partial badge clipped: text=%v (needs %.2f), control=%v, found=%v", r, want, button, found)
+		}
 	}
 	if !tt.HasText("3:33") {
 		t.Errorf("song card missing duration 3:33: %q", tt.Texts())

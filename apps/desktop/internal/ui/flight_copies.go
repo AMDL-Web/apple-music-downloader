@@ -119,13 +119,17 @@ func (a *App) flightCopies() {
 					style.Dynamic(func() style.Attr { return tagSurface(goldAndFg()) }),
 				)
 				box.Children(func() {
-					// Clip inside the pill's horizontal padding (leaving 2 DIP
-					// of right overhang slack while staying 4 DIP clear of the
-					// right border) so arriving tail units never touch the frame.
+					// Leave 2 DIP of ink overhang on both sides inside the pill.
+					// DirectWrite can shade the pixel before the first letter's
+					// advance. Clipping at the pen changes that pixel on handoff.
 					ui.Box().Key("words").Style(
-						style.Position(style.Absolute), style.Left(6), style.Right(4), style.Top(0), style.Bottom(0),
+						style.Position(style.Absolute), style.Left(4), style.Right(4), style.Top(0), style.Bottom(0),
 						style.Overflow(style.Clip),
-					).Children(func() { tagMorph(tk.fromText, tk.toText, tFn, expandFn, inkFn) })
+					).Children(func() {
+						ui.Box().Style(
+							style.Position(style.Absolute), style.Left(2), style.Right(0), style.Top(0), style.Bottom(0),
+						).Children(func() { tagMorph(tk.fromText, tk.toText, tFn, expandFn, inkFn) })
+					})
 				})
 			})
 

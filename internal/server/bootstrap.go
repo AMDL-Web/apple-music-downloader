@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"amdl/configs"
+	"amdl/internal/browserturn"
 	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/hooks"
@@ -312,6 +313,9 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 	}()
 	res.store = store
 
+	// The first open also initializes SQLite. Let the browser paint
+	// before loading the remaining configuration from the open store.
+	browserturn.Yield(ctx)
 	_, sepMigrated, err := store.GetConfigMeta(ctx, db.MetaArtistSeparatorImported)
 	if err != nil {
 		return nil, fmt.Errorf("check download.artist_separator migration: %w", err)

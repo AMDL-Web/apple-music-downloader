@@ -16,6 +16,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/internal/browsernet"
+	"amdl/internal/browserturn"
 	"amdl/internal/client"
 	"amdl/internal/local"
 	"amdl/internal/server"
@@ -72,6 +73,42 @@ type ownBackend struct {
 	stopOnce  sync.Once
 }
 
+// browserTransport lets a browser task finish before a local JSON
+// read runs SQLite and encodes its result. Starting a Go goroutine alone
+// would run all that work inside the same input or animation callback.
+// Writes, streams and the remote client keep their normal scheduling.
+type browserTransport struct {
+	*local.InProcTransport
+	pageSlot chan struct{}
+}
+
+func newBrowserTransport(t *local.InProcTransport) browserTransport {
+	return browserTransport{InProcTransport: t, pageSlot: make(chan struct{}, 1)}
+}
+
+func (b browserTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodGet && r.Header.Get("Accept") == "application/json" {
+		// A batch of SQLite pages can schedule all its timers together and
+		// run back to back before the next paint. Schedule the next page
+		// after the previous one has reached response headers. Keep first
+		// pages, status reads and network-backed searches independent.
+		path := r.URL.Path
+		library := strings.HasPrefix(path, "/api/v1/apple-library/") || strings.HasPrefix(path, "/api/v1/library/")
+		if library && r.URL.Query().Has("offset") {
+			select {
+			case b.pageSlot <- struct{}{}:
+				defer func() { <-b.pageSlot }()
+			case <-r.Context().Done():
+				return b.InProcTransport.RoundTrip(r)
+			}
+		}
+		browserturn.Yield(r.Context())
+	}
+	// InProcTransport checks cancellation and closes the body before
+	// it starts the handler, including when cancelled during the wait.
+	return b.InProcTransport.RoundTrip(r)
+}
+
 func (b *ownBackend) stop() {
 	if b == nil {
 		return
@@ -108,6 +145,9 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 		if old != nil {
 			old.stop()
 		}
+		// Don't open SQLite in the same browser task that mounted
+		// the window and started compiling its WebGL programs.
+		browserturn.Yield(context.Background())
 		own, err := startBrowserBackend(dirs.Data, dirs.Music, tempDir)
 		posted := a.tryPost(func() {
 			if gen != a.gen || a.quitting {
@@ -123,7 +163,7 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 				return
 			}
 			a.backend, a.startErr = own, ""
-			c, cerr := client.NewWith(own.base, own.transport)
+			c, cerr := client.NewWith(own.base, newBrowserTransport(own.transport))
 			if cerr != nil {
 				a.startErr = cerr.Error()
 				return

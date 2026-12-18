@@ -1,0 +1,816 @@
+package ui
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+)
+
+func settingsWindowApp() *App {
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Server.Read = time.Now()
+	a.Store.Config.Values = map[string]any{}
+	a.PageMotion = true
+	return a
+}
+
+func settingsWindowTester(t *testing.T, target string, always bool) (*App, *ui.Tester) {
+	t.Helper()
+	a := settingsWindowApp()
+	a.ScrollbarsAlways = always
+	tt := ui.NewTester(a.View, 1280, 800)
+	a.GoSettings(target)
+	tt.Frame()
+	return a, tt
+}
+
+// A deep link used to paint Status before jumping to the requested
+// section on the next frame. Even a section too close to the bottom to
+// align with the top needs its final position on the very first frame.
+func TestSettingsDeepLinkFirstPaint(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		target string
+		always bool
+	}{
+		{"account", false}, {"appearance", false}, {"updates", false}, {"updates", true},
+	} {
+		a, tt := settingsWindowTester(t, tc.target, tc.always)
+		f := &a.set
+		target := f.secEls[tc.target]
+		first := target.LayoutBounds()
+		st := a.scrollState("settings")
+		extent := st.MaxY()
+		if !target.Valid() || first.Y < f.areaTop || first.Y >= 800 {
+			t.Errorf("%s: target not visible on entry: %v", tc.target, first)
+		}
+		if !tc.always && f.secEls["lyrics_artwork"].Valid() {
+			t.Errorf("%s: mounted offscreen lyric editors on entry", tc.target)
+		}
+		for range 24 {
+			tt.Frame()
+			if got := target.LayoutBounds(); math.Abs(float64(got.Y-first.Y)) > .01 || math.Abs(float64(got.H-first.H)) > .01 {
+				t.Errorf("%s: target moved from %v to %v while the form opened", tc.target, first, got)
+				break
+			}
+		}
+		if !f.secEls["lyrics_artwork"].Valid() || f.secEls[tc.target] != target || math.Abs(float64(st.Y()-min(f.tops[tc.target], st.MaxY()))) > .5 {
+			t.Errorf("%s: incomplete form or unstable target after opening", tc.target)
+		}
+		if tc.always && st.MaxY() != extent {
+			t.Errorf("%s: visible scroll bar changed extent from %g to %g", tc.target, extent, st.MaxY())
+		}
+		// An explicit link to Status overrides the remembered offset.
+		a.Go(ScreenHome)
+		tt.Frame()
+		a.GoSettings("status")
+		tt.Frame()
+		if st.Y() != 0 {
+			t.Errorf("Status retained Y=%g after %s", st.Y(), tc.target)
+		}
+		tt.Close()
+	}
+}
+
+// Restoring the view partway through a section should cost only the
+// visible viewport. A handful of short headings can follow Jobs.
+func TestSettingsReopenAtScrollOffset(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := settingsWindowTester(t, "", false)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	f, st := &a.set, a.scrollState("settings")
+	st.ScrollTo(0, f.tops["jobs"]+f.secEls["jobs"].LayoutBounds().H-120)
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	if a.sig.scrollAlpha.Peek() != 0 {
+		t.Fatal("scrollbar did not settle")
+	}
+	visible := map[string]ui.Rect{}
+	for id, el := range f.secEls {
+		b := el.LayoutBounds()
+		if b.Y+b.H > f.areaTop && b.Y < 800 {
+			visible[id] = b
+		}
+	}
+	y := st.Y()
+	a.Go(ScreenHome)
+	tt.Frame()
+	a.Go(ScreenSettings)
+	for i := range 24 {
+		tt.Frame()
+		if i == 0 && f.secEls["account"].Valid() {
+			t.Error("returning to Jobs built offscreen Account controls on the same frame")
+		}
+		if a.sig.scrollAlpha.Peek() != 0 {
+			t.Fatalf("frame %d: adding offscreen sections revived the scrollbar", i)
+		}
+		for id, b := range visible {
+			got := f.secEls[id].LayoutBounds()
+			if math.Abs(float64(b.Y-got.Y)) > .01 || math.Abs(float64(min(b.Y+b.H, 800)-min(got.Y+got.H, 800))) > .01 {
+				t.Fatalf("frame %d: %s moved from %v to %v on return", i, id, b, got)
+			}
+		}
+	}
+	if math.Abs(float64(st.Y()-y)) > .01 || !f.secEls["account"].Valid() {
+		t.Errorf("incomplete restored form or lost offset: got %g, want %g", st.Y(), y)
+	}
+	tt.Wheel(ui.Point{X: 950, Y: 405}, 0, 48, true, 0)
+	if a.sig.scrollAlpha.Peek() == 0 {
+		t.Fatal("wheel did not show the scrollbar")
+	}
+}
+
+// Prepending a section moves the scroll origin but must never take over
+// from a touchpad, a wheel notch or a trip back up the index.
+func TestSettingsDeepLinkEarlyInput(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		page    string
+		precise bool
+		dy      float32
+		count   int
+	}{
+		{"updates", true, -48, 1}, {"account", false, -48, 1},
+		{"connection", true, 48, 8}, {"appearance", false, -48, 8},
+		{"quality", true, -750, 1}, {"", false, 142, 1},
+	} {
+		a, tt := settingsWindowTester(t, tc.page, false)
+		target := a.set.secEls[tc.page]
+		before := target.LayoutBounds().Y
+		last := before
+		for n := range tc.count {
+			tt.Wheel(ui.Point{X: 950, Y: 405}, 0, tc.dy, tc.precise, 0)
+			y := target.LayoutBounds().Y
+			if (tc.dy > 0 && y > last+.5) || (tc.dy < 0 && y < last-.5) {
+				t.Errorf("%s reversed on wheel event %d: %g -> %g", tc.page, n, last, y)
+			}
+			if n == 0 && !tc.precise && math.Abs(float64(y-before)) >= math.Abs(float64(tc.dy))-.5 {
+				t.Errorf("%s wheel jumped to its destination", tc.page)
+			}
+			last = y
+		}
+		if tc.page == "account" && last > a.set.areaTop+settingsSectionGap && !a.set.secEls[""].Valid() {
+			t.Error("scroll revealed a blank board above Account")
+		}
+		tt.Advance(time.Second)
+		got, want := before-target.LayoutBounds().Y, tc.dy*float32(tc.count)
+		if math.Abs(float64(got-want)) > .5 {
+			t.Errorf("%s precise=%t: wheel moved the page by %g, want %g", tc.page, tc.precise, got, want)
+		}
+		tt.Close()
+	}
+	a, tt := settingsWindowTester(t, "updates", false)
+	defer tt.Close()
+	target := a.set.secEls["updates"]
+	last := target.LayoutBounds().Y
+	if err := tt.Click(locales.SettingsNavStatus()); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 55 {
+		tt.Frame()
+		next := target.LayoutBounds().Y
+		if next < last-.5 {
+			t.Fatalf("frame %d: reversed from %g to %g", i, last, next)
+		}
+		last = next
+	}
+	if st := a.scrollState("settings"); st.Y() != 0 || st.Scrolling() || !a.set.secEls[""].Valid() {
+		t.Errorf("Status never reached the top, Y=%g", st.Y())
+	}
+}
+
+// When the last notch would have crossed the current layout, the next
+// one must reverse immediately, even before the form finishes opening.
+func TestSettingsEarlyWheelReversal(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := settingsWindowTester(t, "connection", false)
+	defer tt.Close()
+	target := a.set.secEls["connection"]
+	before := target.LayoutBounds().Y
+	for i := range 9 {
+		dy := float32(-48)
+		if i >= 5 {
+			dy = 48
+		}
+		tt.Wheel(ui.Point{X: 950, Y: 400}, 0, dy, false, 0)
+		y := target.LayoutBounds().Y
+		if i >= 5 && y > before+.5 {
+			t.Errorf("old momentum after reversal: %g to %g", before, y)
+		}
+		before = y
+	}
+}
+
+// The neighbouring heading can already exist even though its controls
+// are still off screen. Far cards used to wait for the entire prefix.
+func TestSettingsCardStartsMovingDuringOpen(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, id := range []string{"account", "server"} {
+		a, tt := settingsWindowTester(t, "", false)
+		st := a.scrollState("settings")
+		a.showSection(id)
+		for range 3 {
+			tt.Frame()
+		}
+		if st.Y() <= 0 || !st.Scrolling() {
+			t.Errorf("%s card stalled or jumped before its section was ready", id)
+		}
+		tt.Advance(time.Second)
+		if want := min(a.set.tops[id], st.MaxY()); math.Abs(float64(st.Y()-want)) > .5 || st.Scrolling() {
+			t.Errorf("%s settled at %g, want %g", id, st.Y(), want)
+		}
+		tt.Close()
+	}
+}
+
+// Before the selection's animated position is known, the selected
+// segment and the track used to draw the same rounded background twice.
+// The doubled antialiased edge disappeared one frame after mounting.
+func TestSettingsAndSearchSegmentFirstPaint(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	shown := ui.NewSignal(false)
+	var choices ui.Element
+	tt := ui.NewTester(func() {
+		a.ensureSignals()
+		c := ui.Current()
+		a.syncTheme(c)
+		ui.OnCleanup(func() { a.forgetTheme(c) })
+		ui.Show(shown.Get, func() {
+			ui.Column().Children(func() {
+				choices = settingsSegments("theme", ui.NewSignal(0), []string{locales.SettingsThemeSystem(), locales.SettingsThemeLight(), locales.SettingsThemeDark()})
+				a.groupPills(&a.Store.Search)
+			})
+		})
+	}, 1280, 180)
+	defer tt.Close()
+	shown.Set(true)
+	tt.Frame()
+	first := cloneRGBAForTest(tt.Image())
+	tt.Frame()
+	for name, track := range map[string]ui.Element{"settings": choices, "search": a.tabsTrack} {
+		if !track.Valid() {
+			t.Fatalf("%s track missing", name)
+		}
+		if n := regionDiffPixels(first, tt.Image(), track.LayoutBounds()); n != 0 {
+			t.Errorf("%s first frame changed %d pixels without input", name, n)
+		}
+	}
+}
+
+// ScrollState publishes the final offset after presentation. The first
+// frame needs the same fade over partially visible content as the second.
+func TestSettingsDeepLinkFirstPaintEdges(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.EdgeFades = true
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	a.GoSettings("updates")
+	tt.Frame()
+	first := cloneRGBAForTest(tt.Image())
+	tt.Frame()
+	col := a.set.secEls["updates"].LayoutBounds()
+	edge := ui.Rect{X: col.X, Y: a.set.areaTop, W: col.W, H: scrollFade}
+	if n := regionDiffPixels(first, tt.Image(), edge); n != 0 {
+		t.Errorf("first frame changed %d pixels at the scroll edge", n)
+	}
+}
+
+func TestSettingsReopenAtScrollOffsetDuringGlide(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := settingsWindowTester(t, "", false)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	if err := tt.Click(locales.SettingsNavAppearance()); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		tt.Frame()
+	}
+	st := a.scrollState("settings")
+	if !st.Scrolling() || st.Y() <= 0 {
+		t.Fatal("expected a moving view")
+	}
+	start := st.Y()
+	var id string
+	nearest := float32(-1)
+	for key, top := range a.set.tops {
+		if top <= start && top > nearest {
+			id, nearest = key, top
+		}
+	}
+	before := a.set.secEls[id].LayoutBounds()
+	a.Go(ScreenHome)
+	tt.Frame()
+	a.Go(ScreenSettings)
+	tt.Frame()
+	if first := a.set.secEls[id].LayoutBounds(); math.Abs(float64(first.Y-before.Y)) > .01 {
+		t.Errorf("returned to %s at %g after leaving it at %g", id, first.Y, before.Y)
+	}
+	tt.Advance(time.Second)
+	if math.Abs(float64(st.Y()-start)) > .5 || st.Scrolling() {
+		t.Errorf("stale glide moved from %g to %g", start, st.Y())
+	}
+}
+
+func TestSettingsResizeDuringOpen(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, height := range []float32{800, 2160} {
+		a := settingsWindowApp()
+		tt := ui.NewTester(a.View, 1280, height)
+		a.GoSettings("appearance")
+		tt.Frame()
+		if height == 800 {
+			tt.Resize(1470, 910)
+		}
+		target := a.set.secEls["appearance"]
+		first := target.LayoutBounds()
+		if a.set.secEls["account"].Valid() {
+			t.Errorf("height %g mounted the entire form before paint", height)
+		}
+		tt.Advance(time.Second)
+		if !a.set.secEls["account"].Valid() || target != a.set.secEls["appearance"] || math.Abs(float64(first.Y-target.LayoutBounds().Y)) > .01 {
+			t.Errorf("height %g shifted or dropped the active section", height)
+		}
+		tt.Close()
+	}
+}
+
+// An index click can arrive between the first and last offscreen card.
+// Fill in the rest of that section before revealing it and keep the same
+// controls mounted throughout.
+func TestSettingsOpenPartiallyBuiltSection(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.BrowserConsole = true
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	a.GoSettings("")
+	tt.Frame()
+	for i := 0; i < 18 && !a.set.secEls["files"].Valid(); i++ {
+		tt.Frame()
+	}
+	section := a.set.secEls["quality"]
+	if !section.Valid() {
+		t.Fatal("missing quality section")
+	}
+	first := section.LayoutBounds()
+	if first.Y < 800 {
+		t.Fatal("quality section unexpectedly visible")
+	}
+	a.showSection("quality")
+	tt.Frame()
+	filled := section.LayoutBounds()
+	if first.H >= filled.H {
+		t.Fatal("all offscreen field groups mounted together")
+	}
+	tt.Advance(time.Second)
+	if final := section.LayoutBounds(); section != a.set.secEls["quality"] || final.H != filled.H || final.Y < a.set.areaTop || final.Y >= 800 {
+		t.Fatalf("section moved or changed extent after reveal: %v -> %v", filled, final)
+	}
+}
+
+// Status and configuration arrive independently. A sync account can make a
+// section grow after the whole form has opened, above the pinned editor.
+func TestSettingsPinTracksLateAccountsBeforePaint(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.GoSettings("files")
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(time.Second)
+	editor := a.set.secEls["files"]
+	sync := a.set.secEls["library_sync"]
+	before := editor.LayoutBounds()
+	if a.set.opening != nil || before.Y < a.set.areaTop || before.Y >= 800 {
+		t.Fatalf("editor did not settle at the top: %v", before)
+	}
+	accounts := &client.LibrarySync{Accounts: []client.LibrarySyncAccount{{AccountID: "first"}}}
+	for _, status := range []*client.LibrarySync{accounts, nil} {
+		h := sync.LayoutBounds().H
+		a.Store.Server.Sync = status
+		a.Sync()
+		tt.Frame()
+		if sync.LayoutBounds().H == h {
+			t.Fatal("sync rows did not change")
+		}
+		if got := editor.LayoutBounds(); got != before {
+			t.Fatalf("pinned editor moved for one frame: %v -> %v", before, got)
+		}
+	}
+
+	// A real gesture on the very frame that updates the rows takes over.
+	st := a.scrollState("settings")
+	y := st.Y()
+	a.Store.Server.Sync = accounts
+	a.Sync()
+	tt.Wheel(ui.Point{X: 850, Y: 440}, 0, 90, true, 0)
+	tt.Frame()
+	if st.Y() != y+90 {
+		t.Fatalf("late status reclaimed the scroll: %g -> %g", y, st.Y())
+	}
+}
+
+// The account heading can reach the fold while the account list still
+// puts the first editor well below it. A resize must fill that space
+// before the enlarged window paints, without replacing the visible list.
+func TestSettingsRevealAccountEditorsAtTheirOwnPosition(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.BrowserConsole = true
+	for _, id := range []string{"one", "two", "three", "four", "five"} {
+		a.Store.Server.Accounts = append(a.Store.Server.Accounts, client.Account{ID: id, Region: "cn", Enabled: true, State: client.AccountActive})
+	}
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	a.GoSettings("")
+	tt.Frame()
+	for i := 0; i < 8 && !a.set.secEls["library_sync"].Valid(); i++ {
+		tt.Frame()
+	}
+	account := a.set.secEls["account"]
+	if !account.Valid() {
+		t.Fatal("account list missing")
+	}
+	first := account.LayoutBounds()
+	if first.Y >= 800 || first.Y+first.H <= 800 {
+		t.Fatalf("account list did not span the fold: %v", first)
+	}
+	tt.Resize(1280, 1700)
+	large := account.LayoutBounds()
+	if first.H >= large.H {
+		t.Fatalf("expected the editors to mount as the window grew: %v -> %v", first, large)
+	}
+	tt.Advance(time.Second)
+	if last := account.LayoutBounds(); account != a.set.secEls["account"] || last != large {
+		t.Fatalf("account section shifted after resize: %v -> %v", large, last)
+	}
+}
+
+// The account heading can be in the view a frame before the form is
+// tall enough to pin it. A card click must not snap to that temporary end.
+func TestSettingsCardBeforeItsSectionCanReachTheTop(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.BrowserConsole = true
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	a.GoSettings("")
+	tt.Frame()
+	tt.Frame() // The press mounted the account list, not all its fields.
+	st := a.scrollState("settings")
+	if !a.set.secEls["account"].Valid() || a.set.tops["account"] <= st.MaxY() {
+		t.Fatal("expected the visible account heading above an incomplete form")
+	}
+	a.showSection("account")
+	for range 3 {
+		tt.Frame()
+	}
+	if st.Y() <= 0 || !st.Scrolling() {
+		t.Fatalf("the card stalled or jumped to a partial height: %g", st.Y())
+	}
+	tt.Advance(time.Second)
+	if top := a.set.tops["account"]; math.Abs(float64(st.Y()-top)) > .5 || st.Scrolling() {
+		t.Errorf("account settled at %g, want %g", st.Y(), top)
+	}
+}
+
+// Replacing a tall account list or a loading skeleton can shrink the
+// mounted span for just one layout pass. Keep the requested section
+// pinned and all its visible controls painted through that pass.
+func TestSettingsPinWhenContentShrinksDuringOpen(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, id := range []string{"account", "quality", "library_sync", "migrations"} {
+		a := settingsWindowApp()
+		a.BrowserConsole = true
+		sv := &a.Store.Server
+		sv.Wrapper = &client.WrapperStatus{Ready: true}
+		height := float32(800)
+		if id == "account" {
+			height = 740
+			for _, name := range []string{"one", "two", "three", "four", "five"} {
+				sv.Accounts = append(sv.Accounts, client.Account{ID: name, Region: "cn", Enabled: true, State: client.AccountActive})
+			}
+		} else {
+			sv.Accounts = []client.Account{}
+			a.Store.Config.Values = nil
+		}
+		tt := ui.NewTester(a.View, 1280, height)
+		a.GoSettings(id)
+		tt.Frame()
+		tt.Frame()
+		section := a.set.secEls[id]
+		before := section.LayoutBounds()
+		if id == "account" {
+			sv.Accounts = []client.Account{}
+		} else {
+			a.Store.Config.Err = "offline"
+		}
+		a.Sync()
+		tt.Frame()
+		if got := section.LayoutBounds(); math.Abs(float64(got.Y-before.Y)) > .5 {
+			t.Errorf("%s moved from %g to %g as the form shrank", id, before.Y, got.Y)
+		}
+		first := cloneRGBAForTest(tt.Image())
+		tt.Advance(time.Second)
+		view := ui.Rect{X: before.X, Y: before.Y, W: before.W, H: height - before.Y}
+		if n := regionDiffPixels(first, tt.Image(), view); n > 0 {
+			t.Errorf("%s: %d pixels changed after the first updated frame", id, n)
+		}
+		tt.Close()
+	}
+}
+
+// A precise event can cross more unmeasured sections than will fit in
+// one layout. It must arrive on that input frame, including at a real end.
+func TestSettingsLargePreciseScrollFirstPaint(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		page string
+		dy   float32
+	}{
+		{"updates", -1500}, {"updates", -2900}, {"", 2900}, {"", 10000},
+	} {
+		a, tt := settingsWindowTester(t, tc.page, false)
+		target := a.set.secEls[tc.page]
+		before := target.LayoutBounds().Y
+		tt.Wheel(ui.Point{X: 950, Y: 405}, 0, tc.dy, true, 0)
+		now := before - target.LayoutBounds().Y
+		tt.Advance(time.Second)
+		last := before - target.LayoutBounds().Y
+		end := a.scrollState("settings").MaxY()
+		want := max(-end, min(end, tc.dy))
+		if math.Abs(float64(now-want)) > .5 || math.Abs(float64(now-last)) > .5 {
+			t.Errorf("%q dy=%g: moved %g on input and %g in total, want %g", tc.page, tc.dy, now, last, want)
+		}
+		tt.Close()
+	}
+}
+
+// If a backend section was missing when Settings opened, rejoining must
+// respect a newer local selection or gesture on the very first live frame.
+func TestSettingsReconnectFirstPaint(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, input := range []string{"link", "scroll", "index"} {
+		a := settingsWindowApp()
+		a.Store.Server.Read = time.Time{}
+		tt := ui.NewTester(a.View, 1280, 800)
+		a.GoSettings("quality")
+		tt.Advance(time.Second)
+		if a.set.secEls["quality"].Valid() {
+			t.Fatal("quality must be offline at the start")
+		}
+		section, want := "quality", a.set.areaTop+settingsPinRoom
+		switch input {
+		case "scroll":
+			tt.Wheel(ui.Point{X: 950, Y: 405}, 0, 490, true, 0)
+			section = "appearance"
+		case "index":
+			if err := tt.Click(locales.SettingsNavConnection()); err != nil {
+				t.Fatal(err)
+			}
+			section = "connection"
+		}
+		if input != "link" {
+			tt.Advance(time.Second)
+			want = a.set.secEls[section].LayoutBounds().Y
+		}
+		a.Store.Server.Read = time.Now()
+		a.Sync()
+		for frame := range 4 {
+			tt.Frame()
+			el := a.set.secEls[section]
+			if !el.Valid() || math.Abs(float64(el.LayoutBounds().Y-want)) > .5 {
+				t.Errorf("%s frame %d: %s at %g, want %g", input, frame, section, el.LayoutBounds().Y, want)
+			}
+		}
+		tt.Close()
+	}
+}
+
+// An End request can already have reached the bottom of a partial
+// form while the selected heading is still too low to pin.
+func TestSettingsIndexAtTemporaryEnd(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.BrowserConsole = true
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	a.Go(ScreenSettings)
+	tt.Frame()
+	st := a.scrollState("settings")
+	st.ScrollTo(0, 100000)
+	tt.Frame()
+	from, top := st.Y(), a.set.tops["account"]
+	if from != st.MaxY() || top <= from+.5 || a.set.opening == nil {
+		t.Fatalf("expected a temporary end below Account, got %g of %g (top %g)", from, st.MaxY(), top)
+	}
+	if err := tt.Click(locales.SettingsNavAccount()); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		tt.Frame()
+	}
+	if st.Y() <= from || st.Y() >= top || !st.Scrolling() {
+		t.Fatalf("index stalled or jumped from %g to %g (target %g)", from, st.Y(), top)
+	}
+	tt.Advance(time.Second)
+	if math.Abs(float64(st.Y()-top)) > .5 || st.Scrolling() {
+		t.Fatalf("Account settled at %g, want %g", st.Y(), top)
+	}
+}
+
+// A click can start a glide while offscreen sections are still mounting.
+// The provisional range used to shorten the thumb and send it backwards.
+func TestSettingsGlideThumb(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := settingsWindowTester(t, "quality", false)
+	defer tt.Close()
+	for range 5 {
+		tt.Frame()
+	}
+	if err := tt.Click(locales.SettingsNavFiles()); err != nil {
+		t.Fatal(err)
+	}
+	for range 16 {
+		tt.Frame()
+		if settingsThumbVisible(a, tt) {
+			if a.set.opening != nil || !a.set.gliding {
+				t.Fatalf("first visible thumb: opening=%t gliding=%t", a.set.opening != nil, a.set.gliding)
+			}
+			return
+		}
+	}
+	t.Fatal("settled scroll range never showed its moving thumb")
+}
+
+// A single input between the last mount and the next OnFrame used to
+// move the content with no scrollbar feedback.
+func TestSettingsGestureAfterLastMount(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := settingsWindowTester(t, "quality", false)
+	defer tt.Close()
+	for range 5 {
+		tt.Frame()
+	}
+	if err := tt.Click(locales.SettingsNavFiles()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 16 && a.set.opening != nil; i++ {
+		tt.Frame()
+	}
+	if a.set.opening != nil || !a.set.gliding {
+		t.Fatal("expected the last mount during the glide")
+	}
+	tt.Wheel(ui.Point{X: 950, Y: 405}, 0, 48, true, 0)
+	if !settingsThumbVisible(a, tt) {
+		t.Fatal("gesture immediately after the last mount lost its scrollbar")
+	}
+}
+
+// The gutter is flat. Sample the thumb's center against its edge.
+func settingsThumbVisible(a *App, tt *ui.Tester) bool {
+	img := tt.Image()
+	w := img.Bounds().Dx()
+	for y := int(a.set.areaTop) + 1; y < img.Bounds().Dy()-1; y++ {
+		x, edge := img.RGBAAt(w-scrollGutter/2, y), img.RGBAAt(w-scrollGutter, y)
+		if d := int(x.R) - int(edge.R); d > 12 || d < -12 {
+			return true
+		}
+	}
+	return false
+}
+
+// A Recorder can dispatch two events before the next layout. Tester.Wheel
+// presents a frame after each event and would hide lost trackpad deltas.
+func TestSettingsScrollBurstDuringOpen(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	const dt = time.Second / 60
+	at := ui.Point{X: 950, Y: 405}
+	touch := func(dy float32) ui.ScrollEvent { return ui.ScrollEvent{DY: dy, Precise: true} }
+	for _, tc := range []struct {
+		page        string
+		first, last ui.ScrollEvent
+	}{
+		{"", touch(300), touch(50)}, {"", touch(50), touch(300)},
+		{"", touch(300), touch(-250)}, {"", touch(300), touch(-300)},
+		{"quality", touch(-300), touch(-50)}, {"quality", touch(-300), touch(350)},
+		{"", touch(10000), touch(-100)}, {"updates", touch(-10000), touch(100)},
+		{"", touch(300), ui.ScrollEvent{Precise: true, Phase: ui.ScrollCanceled}},
+		{"quality", touch(-300), ui.ScrollEvent{DY: 350}},
+		{"quality", ui.ScrollEvent{DY: -300}, touch(48)},
+	} {
+		a := settingsWindowApp()
+		rec := ui.NewRecorder(a.View, ui.RecorderOptions{Width: 1280, Height: 800})
+		rec.Frame(0, nil)
+		rec.Frame(dt, func() { a.GoSettings(tc.page) })
+		target := a.set.secEls[tc.page]
+		before := target.LayoutBounds().Y
+		rec.AdvanceTo(2 * dt)
+		rec.SendScroll(at, tc.first)
+		rec.SendScroll(at, tc.last)
+		rec.Frame(2*dt, nil)
+		first := before - target.LayoutBounds().Y
+		last := first
+		for i := 3; i < 24; i++ {
+			rec.Frame(time.Duration(i)*dt, nil)
+			y := before - target.LayoutBounds().Y
+			if tc.last.Precise && math.Abs(float64(y-first)) > .5 || !tc.last.Precise && y < last-.5 {
+				t.Errorf("%q %v then %v: changed direction or resumed on frame %d (%g to %g)", tc.page, tc.first, tc.last, i, last, y)
+				break
+			}
+			last = y
+		}
+		// Clamp each input against the real ends of the completed form.
+		limit := a.scrollState("settings").MaxY()
+		start := min(a.set.tops[tc.page], limit)
+		want := start
+		if tc.first.Precise {
+			want = max(0, min(want+tc.first.DY, limit))
+		}
+		end := max(0, min(want+tc.last.DY, limit))
+		if tc.last.Precise {
+			want = end
+		}
+		if math.Abs(float64(first-(want-start))) > .5 || math.Abs(float64(last-(end-start))) > .5 {
+			t.Errorf("%q %v then %v: moved %g then %g, want %g then %g", tc.page, tc.first, tc.last, first, last, want-start, end-start)
+		}
+		rec.Close()
+	}
+}
+
+// A thumb drag takes over before the next frame. A touchpad also
+// interrupts a native wheel notch, which ScrollState.Scrolling omits.
+func TestSettingsInputTakesOverDuringOpen(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	const dt = time.Second / 120
+	at := ui.Point{X: 950, Y: 405}
+	for _, input := range []string{"wheel", "touchpad", "reverse"} {
+		a := settingsWindowApp()
+		rec := ui.NewRecorder(a.View, ui.RecorderOptions{Width: 1280, Height: 800, FrameRate: 120})
+		rec.Frame(0, nil)
+		rec.Frame(dt, func() { a.GoSettings("") })
+		target := a.set.secEls[""]
+		before := target.LayoutBounds().Y
+		rec.Scroll(at, 0, 50)
+		rec.Frame(2*dt, nil)
+		rec.Frame(3*dt, nil)
+		m := a.set.opening
+		if m == nil {
+			t.Fatal("settings finished opening before the drag")
+		}
+		next := 4
+		if input == "reverse" {
+			rec.SendScroll(at, ui.ScrollEvent{DY: 48})
+			rec.Frame(4*dt, nil)
+			rec.Frame(5*dt, nil)
+			rec.Scroll(at, 0, -10)
+			next = 6
+		} else {
+			rec.SendScroll(at, ui.ScrollEvent{DY: m.st.MaxY(), Precise: input == "touchpad"})
+			from := ui.Point{X: 1280 - scrollGutter/2, Y: 125}
+			rec.Drag(from, ui.Point{X: from.X, Y: from.Y + 45})
+		}
+		y := before - target.LayoutBounds().Y
+		if y == m.st.Y() {
+			t.Fatalf("%s: input did not move the view", input)
+		}
+		for i := next; i < 28; i++ {
+			rec.Frame(time.Duration(i)*dt, nil)
+			if math.Abs(float64(m.st.Y()-y)) > .5 {
+				t.Errorf("%s: on frame %d input to %g gave way to %g", input, i, y, m.st.Y())
+				break
+			}
+		}
+		rec.Close()
+	}
+}

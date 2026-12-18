@@ -322,7 +322,8 @@ type flight struct {
 	own   [flightParts]bool
 	// words are the texts that morph word by word, as their match and the
 	// page break them into lines differently (wordMorph).
-	words [flightParts]*wordFlight
+	words     [flightParts]*wordFlight
+	titleWrap titleWrap
 	// tag is the page's quality tag, as this frame lays it out, when it
 	// morphs, pills are shared trailing badges (partALAC, partFallback) when
 	// they fly, and label its label, when it swaps.
@@ -545,6 +546,7 @@ func (a *App) syncFlight(now time.Time) {
 		for i := range f.own {
 			f.own[i] = f.q == 1
 		}
+		f.titleWrap = titleWrap{}
 		f.clearSourceHiding()
 		if f.q == 0 {
 			f.pick = ui.Rect{}
@@ -787,6 +789,7 @@ func (a *App) stepFlight(now time.Time) bool {
 		}
 	} else {
 		f.closeWait = 0
+		f.titleWrap = titleWrap{}
 		f.clearSourceHiding()
 		f.lostAt = 0
 		// A text that morphs sets off in the lines of the side it leaves.
@@ -1057,15 +1060,23 @@ func (f *flight) heroAnchorDelta(parts ...flightPart) (float32, float32, bool) {
 // page shows it) to 1 (where the page does): q itself, so that it sets off
 // in the first frame, ahead of what travels, and lands as the flight ends;
 // q's spring eases it in and out.
-func (f *flight) lead() float32 { return max(f.q, f.lostAt) }
+func (f *flight) lead() float32 {
+	q := max(f.q, f.lostAt)
+	// A growing page can travel a full screen height. The spring snaps
+	// its last fraction to one, still a physical pixel for a low tile.
+	// Let surface and cover land together before that final sample.
+	if f.grow && q > .984 {
+		return lerp(q, 1, smoothstep(.984, .999, q))
+	}
+	return q
+}
 
 // flyPage shows el, a part of the album page, as this frame of a flight
 // has it: from where its match under the page shows, scaled from the
 // match's size (a text's font size, a cover's side) to its own, which is
 // size, and a cover's corners from the match's radius; or, with no match,
-// fading in as it rises. A cover is not scaled: it returns where its
-// picture shows in this frame (widgets.Cover's Place), in place but while
-// it flies.
+// fading in as it rises. A cover keeps its layout slot and applies the
+// returned placement to its picture (widgets.Cover's Place).
 func (a *App) flyPage(el ui.Element, part flightPart, text string, size float32) widgets.Placement {
 	a.ensureSignals()
 	f := &a.fly
@@ -1099,7 +1110,7 @@ func (a *App) flyPage(el ui.Element, part flightPart, text string, size float32)
 			Y:      lerp(src.box.Y, dst.Y, t) - dst.Y,
 			Scale:  sc,
 			Radius: lerp(src.size, size, t),
-			Effect: f.clipCover(src.box, t),
+			Effect: f.clipCover(src.box, t, sc),
 		}
 	}
 

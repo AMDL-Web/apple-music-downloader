@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/wasm"
+
 	"amdl/internal/browsernet"
 	"amdl/internal/wasmconsole"
 )
@@ -74,7 +76,7 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 
 	rawWASMPath := filepath.Join(tmpDir, "app.wasm")
 	ldflags := strings.Join([]string{
-		"-s -w",
+		"-w",
 		"-X github.com/egoist/mygo.production=1",
 		"-X amdl/internal/buildinfo.Version=" + version,
 		"-X amdl/internal/buildinfo.Commit=" + commit,
@@ -88,24 +90,33 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	if standaloneApp {
 		buildTags += ",amdl_browser_app"
 	}
-	cmd := exec.Command("go", "build",
-		"-trimpath",
-		"-tags", buildTags,
-		"-ldflags", ldflags,
-		"-o", rawWASMPath,
-		"./apps/desktop",
-	)
-	cmd.Dir = root
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0")
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("compile apps/desktop for js/wasm: %w", err)
+	compile := func(flags string) ([]byte, error) {
+		cmd := exec.Command("go", "build",
+			"-trimpath", "-tags", buildTags, "-ldflags", flags,
+			"-o", rawWASMPath, "./apps/desktop",
+		)
+		cmd.Dir = root
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0")
+		if err := cmd.Run(); err != nil {
+			return nil, fmt.Errorf("compile apps/desktop for js/wasm: %w", err)
+		}
+		return os.ReadFile(rawWASMPath)
 	}
-
-	rawWASM, err := os.ReadFile(rawWASMPath)
+	linked, err := compile(ldflags)
 	if err != nil {
 		return err
+	}
+	// Keep names just long enough to identify UI code. An incompatible
+	// linker must still produce the usual stripped, runnable bundle.
+	rawWASM, ok := prepareUI(linked)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "WASM UI preparation unavailable for this link format, using standard build")
+		rawWASM, err = compile("-s " + ldflags)
+		if err != nil {
+			return err
+		}
 	}
 	wasmSum := sha256.Sum256(rawWASM)
 	wasmSumHex := hex.EncodeToString(wasmSum[:])
@@ -134,7 +145,8 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	var brBytes []byte
 	if withBrotli {
 		if brBin, err := exec.LookPath("brotli"); err == nil {
-			brCmd := exec.Command(brBin, "-q", "9", "-c", rawWASMPath)
+			brCmd := exec.Command(brBin, "-q", "9", "-c")
+			brCmd.Stdin = bytes.NewReader(rawWASM)
 			out, err := brCmd.Output()
 			if err != nil {
 				return fmt.Errorf("brotli compress wasm: %w", err)
@@ -148,7 +160,7 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	if err != nil {
 		return err
 	}
-	loaderBytes, err := os.ReadFile(filepath.Join(goroot, "lib", "wasm", "wasm_exec.js"))
+	loaderBytes, err := wasm.Loader(goroot)
 	if err != nil {
 		return fmt.Errorf("read wasm_exec.js: %w", err)
 	}
@@ -164,6 +176,11 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	if err != nil {
 		return err
 	}
+	streamJS, err := pageAssets.ReadFile("page/load-wasm.js")
+	if err != nil {
+		return err
+	}
+	bootJSBytes = append(streamJS, bootJSBytes...)
 	bootJSFile := hashedName("boot", ".js", bootJSBytes)
 
 	var browserFSBytes []byte
@@ -181,6 +198,12 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 		return err
 	}
 	bootCSSFile := hashedName("boot", ".css", bootCSSBytes)
+
+	artworkWorkerBytes, err := pageAssets.ReadFile("page/artwork-worker.js")
+	if err != nil {
+		return err
+	}
+	artworkWorkerFile := hashedName("artwork-worker", ".js", artworkWorkerBytes)
 
 	workletJSBytes, err := pageAssets.ReadFile("page/pcm-worklet.js")
 	if err != nil {
@@ -200,34 +223,36 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	}
 	repl := strings.NewReplacer(
 		"{{WASM_FILE}}", wasmFile,
-		"{{WASM_GZIP_BYTES}}", strconv.Itoa(len(gzBytes)),
+		"{{WASM_RAW_BYTES}}", strconv.Itoa(len(rawWASM)),
 		"{{ICON_FILE}}", iconFile,
 		"{{BOOT_CSS_FILE}}", bootCSSFile,
 		"{{LOADER_FILE}}", loaderFile,
 		"{{BOOT_JS_FILE}}", bootJSFile,
 		"{{BROWSER_FS_FILE}}", browserFSFile,
+		"{{ARTWORK_WORKER_FILE}}", artworkWorkerFile,
 		"{{WORKLET_JS_FILE}}", workletJSFile,
 		"{{WISP_URL}}", strings.TrimSpace(wispURL),
 	)
 	indexBytes := []byte(repl.Replace(string(indexTmpl)))
 
 	manifest := wasmconsole.Manifest{
-		SchemaVersion: wasmconsole.SchemaVersion,
-		Version:       version,
-		Commit:        commit,
-		BuildDate:     buildDate,
-		WASMFile:      wasmFile,
-		WASMGzipFile:  wasmGzipFile,
-		WASMBrotli:    brFile,
-		WASMSha256:    wasmSumHex,
-		WASMRawBytes:  int64(len(rawWASM)),
-		WASMGzipBytes: int64(len(gzBytes)),
-		LoaderFile:    loaderFile,
-		BootJSFile:    bootJSFile,
-		BootCSSFile:   bootCSSFile,
-		BrowserFSFile: browserFSFile,
-		WorkletJSFile: workletJSFile,
-		IconFile:      iconFile,
+		SchemaVersion:     wasmconsole.SchemaVersion,
+		Version:           version,
+		Commit:            commit,
+		BuildDate:         buildDate,
+		WASMFile:          wasmFile,
+		WASMGzipFile:      wasmGzipFile,
+		WASMBrotli:        brFile,
+		WASMSha256:        wasmSumHex,
+		WASMRawBytes:      int64(len(rawWASM)),
+		WASMGzipBytes:     int64(len(gzBytes)),
+		LoaderFile:        loaderFile,
+		BootJSFile:        bootJSFile,
+		BootCSSFile:       bootCSSFile,
+		BrowserFSFile:     browserFSFile,
+		ArtworkWorkerFile: artworkWorkerFile,
+		WorkletJSFile:     workletJSFile,
+		IconFile:          iconFile,
 	}
 	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -242,6 +267,7 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 		loaderFile:               loaderBytes,
 		bootJSFile:               bootJSBytes,
 		bootCSSFile:              bootCSSBytes,
+		artworkWorkerFile:        artworkWorkerBytes,
 		workletJSFile:            workletJSBytes,
 		iconFile:                 iconBytes,
 	}
@@ -330,6 +356,9 @@ func verifyOwnedOutputDir(outDir string) error {
 	}
 	if manifest.BrowserFSFile != "" {
 		known[manifest.BrowserFSFile] = true
+	}
+	if manifest.ArtworkWorkerFile != "" {
+		known[manifest.ArtworkWorkerFile] = true
 	}
 	if manifest.WorkletJSFile != "" {
 		known[manifest.WorkletJSFile] = true

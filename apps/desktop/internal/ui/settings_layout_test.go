@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -616,5 +617,153 @@ func TestSettingsUpdatesAtScrollEnd(t *testing.T) {
 	}
 	if last == label.Y {
 		t.Fatal("download option did not expand below the switch")
+	}
+}
+
+// Opening the status board should not build every editor below the fold.
+// A click in the index before the editors have been laid out must still
+// glide to the selection, and going back must not tear down any editors.
+func TestSettingsBuildsBelowTheFoldAcrossFrames(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Server.Read = time.Now()
+	a.Store.Config.Values = map[string]any{}
+	a.PageMotion = true
+	a.GoSettings("")
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	f := &a.set
+	if !f.secEls[""].Valid() || f.secEls["about"].Valid() {
+		t.Fatalf("first frame has %d sections, want the status board without the last section", len(f.secEls))
+	}
+	first := f.secEls[""]
+	if err := tt.Click(locales.SettingsNavAppearance()); err != nil {
+		t.Fatal(err)
+	}
+	st := a.scrollState("settings")
+	var last float32
+	for frame := range 55 {
+		tt.Frame()
+		if frame == 2 && (st.Y() == 0 || f.secEls["about"].Valid()) {
+			t.Fatalf("early click waited for all the editors: y %g, %d sections", st.Y(), len(f.secEls))
+		}
+		if st.Y() < last-.5 {
+			t.Fatalf("reversed from %g to %g while adding sections", last, st.Y())
+		}
+		last = st.Y()
+	}
+	want := min(f.tops["appearance"], st.MaxY())
+	if f.page != "appearance" || want <= 0 || math.Abs(float64(st.Y()-want)) > .5 || !f.secEls["about"].Valid() {
+		t.Fatalf("early navigation: page %q, y %g, want %g, sections %d", f.page, st.Y(), want, len(f.secEls))
+	}
+	appearance := f.secEls["appearance"]
+	a.GoSettings("")
+	tt.Advance(time.Second)
+	if st.Y() != 0 || f.secEls[""] != first || f.secEls["appearance"] != appearance {
+		t.Errorf("returning to Status changed the mounted editors or retained offset %g", st.Y())
+	}
+}
+
+// A real wheel event stops MyGo's scroll animation. Newly measured
+// sections must not grab the pane back from the user.
+func TestSettingsWheelTakesOverEarlyNavigation(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Server.Read = time.Now()
+	a.Store.Config.Values = map[string]any{}
+	a.PageMotion = true
+	a.GoSettings("")
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	if err := tt.Click(locales.SettingsNavAppearance()); err != nil {
+		t.Fatal(err)
+	}
+	st := a.scrollState("settings")
+	for range 4 {
+		tt.Frame()
+	}
+	if !st.Scrolling() || st.Y() <= 0 {
+		t.Fatal("click never started a glide")
+	}
+	before := st.Y()
+	tt.Wheel(ui.Point{X: 950, Y: 405}, 0, -48, true, 0)
+	tt.Frame()
+	after := st.Y()
+	tt.Advance(time.Second)
+	if st.Y() != after || st.Scrolling() || after >= before {
+		t.Errorf("wheel failed to take over: %g -> %g -> %g", before, after, st.Y())
+	}
+}
+
+// A taller screen used to schedule the whole form on the first frame,
+// even though Status and the first few settings filled the pane. Compare
+// the visible first layout with the one after all editors are ready.
+func TestSettingsInitialViewportAtLargeSizes(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, h := range []int{900, 1080, 1440, 2160, 3000, 3600} {
+		a, _ := newTestApp(remoteSettings())
+		a.Store.Server.Read = time.Now()
+		a.PageMotion, a.BrowserConsole = true, true
+		a.GoSettings("")
+		// Short loading and error rows can fit many more sections.
+		switch h {
+		case 3000:
+			a.Store.Config.Values = nil
+		case 3600:
+			a.Store.Config.Values = nil
+			a.Store.Config.Err = "unavailable"
+		default:
+			a.Store.Config.Values = map[string]any{}
+		}
+		tt := ui.NewTester(a.View, 2560, float32(h))
+		initial := map[string]ui.Rect{}
+		for k, el := range a.set.secEls {
+			initial[k] = el.LayoutBounds()
+		}
+		if w := tt.OwnedWrites(); len(w) > 0 {
+			t.Errorf("height %d ownership: %v", h, w)
+		}
+		if _, ok := initial["hooks"]; ok && h <= 2160 {
+			t.Errorf("height %d built the end of the form before first paint", h)
+		}
+		tt.Advance(time.Second)
+		if _, ok := a.set.secEls["hooks"]; !ok {
+			t.Errorf("height %d never finished mounting the form", h)
+		}
+		for k, el := range a.set.secEls {
+			b := el.LayoutBounds()
+			if b.Y >= float32(h) {
+				continue
+			}
+			got, ok := initial[k]
+			if !ok || got.Y != b.Y || min(got.Y+got.H, float32(h)) != min(b.Y+b.H, float32(h)) {
+				t.Errorf("height %d, in view %q: initial %+v, settled %+v", h, k, got, b)
+			}
+		}
+		tt.Close()
+	}
+}
+
+// Depending on the width, the status cards occupy three, four or five
+// rows. Seeing the next heading at the fold does not require the inputs
+// below it, even if they would fit without the window's title bar.
+func TestSettingsFirstFrameStopsAtHeading(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, size := range [][2]float32{{1100, 916}, {1280, 800}, {1500, 658}} {
+		a, _ := newTestApp(remoteSettings())
+		a.Store.Server.Read = time.Now()
+		a.Store.Config.Values = map[string]any{}
+		a.PageMotion, a.BrowserConsole = true, true
+		a.GoSettings("")
+		tt := ui.NewTester(a.View, size[0], size[1])
+		heading := a.set.secEls["account"].LayoutBounds()
+		if heading.Y+settingsHeadingHeight+settingsBodyGap >= size[1] && a.set.secEls["library_sync"].Valid() {
+			t.Errorf("at %v the account body below the viewport was built with its heading %v", size, heading)
+		}
+		tt.Close()
 	}
 }

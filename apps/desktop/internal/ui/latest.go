@@ -47,6 +47,7 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 	// between downloading now and latest download shifts nothing below (0px).
 	ui.Row().Style(s.Padding(18, 28, 24, 28), s.Gap(28), s.Align(s.End)).Children(func() {
 		a.heroCover(curJob, compact, func() ui.Element {
+			holdArt, holdMotion := a.holdArt, a.holdMotion
 			return widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revQueue.Get()
@@ -61,7 +62,7 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 				return widgets.Cover{
 					ArtTemplate: j.ArtworkURL,
 					ArtPx:       int(size * 2),
-					HoldArt:     a.holdArt,
+					HoldArt:     holdArt,
 					ArtKey:      artKey,
 					Placeholder: pal.Bg,
 					Size:        size,
@@ -69,7 +70,7 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 					Color:       1,
 					Shadow:      1,
 					Video:       video,
-					HoldVideo:   a.holdMotion,
+					HoldVideo:   holdMotion,
 				}
 			})
 		})
@@ -83,19 +84,13 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 			}
 		})
 		names.Children(func() {
-			kickerFn := func() string {
-				j := curJob()
-				if j.FinishedAt != nil {
-					return locales.LatestDownloadFinished(dayClock(*j.FinishedAt, time.Now()))
-				}
-				return locales.LatestDownload()
-			}
+			kickerFn := func() string { return latestKicker(curJob()) }
 			a.heroNames(curJob, kickerFn, hcLive, compact, namesW)
 		})
 		if compact {
 			return
 		}
-		ui.Column().Style(s.Align(s.End), s.Gap(10), s.NoShrink(true)).Children(func() {
+		ui.Column().Style(s.Align(s.End), s.Gap(10), s.NoShrink(true), a.heroSideOpacity(heroFrom(initial))).Children(func() {
 			ui.Show(func() bool {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revQueue.Get()
@@ -290,6 +285,7 @@ func coverKey(j *store.Job) string { return j.Type + "\x00" + j.Name() + "\x00" 
 // so that the cover landing here goes on playing, then fades out.
 func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 	jobID := item.Peek().ID
+	source := "wall:" + jobID
 	nameMemo := item.Select(func(st *wallJobSnap) string { return st.asJob().Name() })
 	coverMemo := item.Select(func(st *wallJobSnap) struct {
 		artURL, motionURL, bg string
@@ -311,7 +307,7 @@ func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 	).Label(nameMemo.Get).OnHover(func(in bool) {
 		hover.Set(in)
 	}).OnClick(func() {
-		a.openingFrom("wall:" + jobID)
+		a.openingFrom(source)
 		a.OpenJob(jobID)
 	})
 	t.Children(func() {
@@ -339,28 +335,34 @@ func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 		)
 		// A lifted cover's shadow is a hero cover's at its size, which the
 		// page's cover keeps as it leaves.
-		a.flySourceCoverFn(frame, "wall:"+jobID, radiusControl, nil, nil, lift.Peek, func() bool {
-			return (hover.Peek() || (a.fly.moving && a.fly.from == "wall:"+jobID)) && a.motionActive(coverMemo.Peek().motionURL)
+		a.flySourceCoverFn(frame, source, radiusControl, nil, nil, lift.Peek, func() bool {
+			return (hover.Peek() || (a.fly.moving && a.fly.from == source)) && a.motionActive(coverMemo.Peek().motionURL)
 		})
+		// The real cover and its flight copy share the same inputs. Only
+		// entering or leaving this tile's flight can change its player.
+		active := ui.NewMemo(func() bool {
+			_ = a.sig.fly.Get()
+			return hover.Get() || a.fly.moving && a.fly.from == source
+		})
+		holdArt, holdMotion := a.holdArt, a.holdMotion
 		cover := func() {
 			widgets.ShowCover(func() widgets.Cover {
-				_ = a.sig.fly.Get()
 				cv := coverMemo.Get()
 				var video *ui.VideoPlayer
-				if hover.Get() || (a.fly.moving && a.fly.from == "wall:"+jobID) {
+				if active.Get() {
 					video = a.motionPlayer(cv.motionURL)
 				}
 				return widgets.Cover{
 					ArtTemplate: cv.artURL,
 					ArtPx:       int(size * 2),
-					HoldArt:     a.holdArt,
+					HoldArt:     holdArt,
 					ArtKey:      artKey,
 					Placeholder: ParsePalette(cv.bg, "", "", "", "").Bg,
 					Size:        size,
 					Radius:      radiusControl,
 					Color:       1,
 					Video:       video,
-					HoldVideo:   a.holdMotion,
+					HoldVideo:   holdMotion,
 				}
 			})
 		}
@@ -389,4 +391,11 @@ func dayClock(t, now time.Time) string {
 		return locales.FormatDateShortUS(t)
 	}
 	return locales.FormatDateMedium(t)
+}
+
+func latestKicker(j *store.Job) string {
+	if j.FinishedAt != nil {
+		return locales.LatestDownloadFinished(dayClock(*j.FinishedAt, time.Now()))
+	}
+	return locales.LatestDownload()
 }

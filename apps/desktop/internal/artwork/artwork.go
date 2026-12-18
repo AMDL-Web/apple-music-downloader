@@ -27,17 +27,12 @@ import (
 	"golang.org/x/image/draw"
 )
 
-// keepBytes bounds the decoded covers kept: past it, the covers shown
-// longest ago are released, never one shown in the last shownLately, nor
-// one the window's last frame drew (lastFrame), however long ago that
-// was: an idle window draws no frames, and a cover it shows must not go
-// when a fetch lands meanwhile. A screen left and opened again finds its
-// covers decoded, which a fetch, even from the disk, would show only some
-// frames late, as placeholders first. failedRelease is how long a cover
-// that failed and is no longer asked for is remembered, and sweepEvery how
-// often the cache looks. maxSide is the longest side a cover is decoded
-// at: a URL without a size, as a private playlist's, is the picture as
-// uploaded, up to 4000 pixels, where no view shows more than 1200.
+// keepBytes bounds decoded covers. Evict the least recently shown
+// first, allowing a grace period of shownLately when possible. Protect
+// the last frame's covers even on an idle window that draws no frames.
+// failedRelease is how long to remember an unused failed request and
+// sweepEvery bounds how often to check outside memory pressure. maxSide
+// limits large uploads served at a fixed URL, such as playlist covers.
 const (
 	keepBytes     = 384 << 20
 	keepBytesJS   = 64 << 20
@@ -106,8 +101,11 @@ type Cache struct {
 	post func(func())
 	http *http.Client
 	// disk, when set, keeps fetched covers across launches.
-	disk    *diskCache
-	entries map[coverKey]*entry
+	disk     *diskCache
+	entries  map[coverKey]*entry
+	uploads  uploads
+	previews previews
+	refs     map[*ui.Bitmap]int
 	// queue are the covers waiting for a slot, in the order asked for;
 	// running counts the ones loading; pumpQueued says a pump waits for the
 	// end of the frame, and waiting that a loading Get-only cover is to be
@@ -124,8 +122,8 @@ type Cache struct {
 	parts     map[string]part
 	partBytes int
 	// raw retains recently fetched compressed cover bytes in RAM keyed by
-	// normalized template key so blurred wallpapers can reuse already-loaded
-	// covers immediately without hitting disk or re-downloading from the CDN.
+	// normalized template key. Wallpapers and evicted tiles can reuse them
+	// without hitting disk or re-downloading from the CDN.
 	rawMu    sync.Mutex
 	raw      map[string]rawCover
 	rawOrder []string
@@ -151,8 +149,14 @@ type coverKey struct {
 }
 
 type rawCover struct {
+	*original
+	px       int
+	fallback []int // larger buckets the CDN refused, scoped to this cache entry
+}
+
+type original struct {
 	data []byte
-	px   int
+	refs int // under rawMu, one per normalized template
 }
 
 type entry struct {
@@ -160,6 +164,12 @@ type entry struct {
 	// a fetch reads (keyOf).
 	src string
 	img ui.ImageSource
+	// A fixed URL has a single entry even if its signed query changes.
+	// A browser can show a small rendition until a larger holder arrives.
+	want, loaded int
+	// fit is the display size requested for this decode. A native upload
+	// keeps its full pixels even when the first view only uses a thumbnail.
+	fit int
 	// sig notifies retained Hold subscribers when img changes, created
 	// lazily on Hold so Get-only callers do not touch the reactive graph.
 	sig *ui.Signal[ui.ImageSource]
@@ -190,11 +200,8 @@ type entry struct {
 	stopRetry func()
 }
 
-func (e *entry) signal() *ui.Signal[ui.ImageSource] {
-	if e.sig == nil {
-		e.sig = ui.NewSignal[ui.ImageSource](e.img)
-	}
-	return e.sig
+func (e *entry) ready() bool {
+	return e.img != nil && e.loaded >= e.want
 }
 
 func (e *entry) setImage(img ui.ImageSource) {
@@ -265,6 +272,17 @@ func Key(template string, px int) (string, int) {
 	return keyOf(template), 0
 }
 
+// ViewKey is the identity watched by a mounted cover. On the web, a
+// resize may need a larger decode of a single fixed URL. Watch its size
+// bucket without treating a renewed signature as new artwork.
+func ViewKey(template string, px int) (string, int) {
+	k, b := Key(template, px)
+	if runtime.GOOS == "js" && k != "" && b == 0 {
+		return k, bucket(px)
+	}
+	return k, b
+}
+
 // URL fills an artwork URL template, whose {w}x{h} and {f} placeholders the
 // catalog leaves for the client, for a square of px pixels. A URL without
 // placeholders, as a private playlist's, is returned as it is.
@@ -286,6 +304,50 @@ func (c *Cache) Peek(template string, px int) ui.ImageSource {
 	return nil
 }
 
+// Preview returns the largest already decoded version of the same artwork.
+// A new detail view can keep a thumbnail on screen while it holds a larger
+// size. Neither start a fetch nor sync-decode pixels released by a sweep.
+func (c *Cache) Preview(template string) ui.ImageSource {
+	if c == nil || template == "" {
+		return nil
+	}
+	key, b := Key(template, 1)
+	// Fixed URLs already share one entry at every size.
+	if b == 0 {
+		return nil
+	}
+	for i := len(coverSizes) - 1; i >= 0; i-- {
+		if e := c.entries[coverKey{key, coverSizes[i]}]; e != nil && e.img != nil && !e.pixelsReleased {
+			return e.img
+		}
+	}
+	return nil
+}
+
+func (c *Cache) request(key coverKey, px int, now time.Time) *entry {
+	e := c.entries[key]
+	if e == nil {
+		e = &entry{}
+		c.entries[key] = e
+		if img, loaded := c.previews.ready(key.template, px); img != nil {
+			e.img, e.bytes, e.loaded = img, decodedBytes(img), loaded
+			c.retainCover(img)
+			c.PeekBytes(key.template)
+		}
+	} else if runtime.GOOS == "js" && e.img != nil && e.holders == 0 && now.Sub(e.lastGet) > lastFrame {
+		// Returning to a decoded tile bypasses both smaller caches. Keep
+		// them in display order too, or the next eviction can leave this
+		// page without even a thumbnail. Don't reorder on every Get frame.
+		c.previews.get(key.template)
+		c.PeekBytes(key.template)
+	}
+	e.fit = px
+	if runtime.GOOS == "js" && key.px == 0 {
+		e.want = max(e.want, bucket(px))
+	}
+	return e
+}
+
 // Hold retains the cover for template at px pixels for a mounted retained view,
 // returning a per-entry Signal that receives the decoded ImageSource without a
 // global UI redraw and an idempotent release function to call on unmount.
@@ -296,14 +358,22 @@ func (c *Cache) Hold(template string, px int) (*ui.Signal[ui.ImageSource], func(
 	}
 	key := coverKey{k, b}
 	now := c.now()
-	e := c.entries[key]
-	if e == nil {
-		e = &entry{}
-		c.entries[key] = e
-	}
+	e := c.request(key, px, now)
 	e.holders++
 	e.used, e.src, e.pixelsReleased = now, template, false
-	sig := e.signal()
+	if e.sig == nil {
+		img := e.img
+		// The mounted tile is usually sharper than its small eviction
+		// preview. Keep those pixels through the flight into detail.
+		if img == nil && runtime.GOOS == "js" && b > previewSide {
+			img = c.Preview(template)
+		}
+		if img == nil {
+			img = c.previews.get(k)
+		}
+		e.sig = ui.NewSignal(img)
+	}
+	sig := e.sig
 	if !c.paused {
 		c.ensureLoaded(key, e, now)
 	}
@@ -321,6 +391,10 @@ func (c *Cache) Hold(template string, px int) (*ui.Signal[ui.ImageSource], func(
 		t := c.now()
 		e.used = t
 		if e.holders == 0 {
+			// A pending request may have lent this view a thumbnail.
+			if e.img == nil {
+				e.sig = nil
+			}
 			e.clearRetry()
 			if len(c.queue) > 0 && (e.running || e.loading) {
 				c.schedulePump()
@@ -341,21 +415,25 @@ func (c *Cache) Get(template string, px int) ui.ImageSource {
 	}
 	key := coverKey{k, b}
 	now := c.now()
-	e := c.entries[key]
-	if e == nil {
-		e = &entry{}
-		c.entries[key] = e
-	}
+	e := c.request(key, px, now)
+	first := e.lastGet.IsZero()
 	e.used, e.lastGet, e.src, e.pixelsReleased, c.lastGet = now, now, template, false, now
 	if !c.paused {
 		c.ensureLoaded(key, e, now)
 	}
-	c.maybeScheduleSweep(now)
+	// Polling a large visible set on every frame must not itself trigger
+	// another frame. Recheck the budget when a cover joins it.
+	if first || now.Sub(c.swept) > sweepEvery {
+		c.maybeScheduleSweep(now)
+	}
+	if e.img == nil {
+		return c.previews.get(k)
+	}
 	return e.img
 }
 
 func (c *Cache) ensureLoaded(key coverKey, e *entry, now time.Time) {
-	if e.img != nil || e.loading {
+	if e.ready() || e.loading {
 		return
 	}
 	if e.failures == 0 || now.Sub(e.failedAt) >= retryWait(e.failures) {
@@ -368,7 +446,7 @@ func (c *Cache) ensureLoaded(key coverKey, e *entry, now time.Time) {
 }
 
 func (c *Cache) startOrQueue(key coverKey, e *entry) {
-	if c.paused || e.img != nil || e.loading {
+	if c.paused || e.ready() || e.loading {
 		return
 	}
 	e.clearRetry()
@@ -398,7 +476,7 @@ func (c *Cache) scheduleRetry(key coverKey, e *entry, d time.Duration) {
 				return
 			}
 			e.stopRetry = nil
-			if c.paused || e.holders == 0 || e.img != nil || e.loading {
+			if c.paused || e.holders == 0 || e.ready() || e.loading {
 				return
 			}
 			e.used = c.now()
@@ -409,11 +487,11 @@ func (c *Cache) scheduleRetry(key coverKey, e *entry, d time.Duration) {
 
 func (c *Cache) maybeScheduleSweep(now time.Time) {
 	if c.swept.IsZero() {
-		// Nothing to sweep yet: the first sweep falls due a while on.
 		c.swept = now
-		return
 	}
-	if now.Sub(c.swept) > sweepEvery && !c.sweepQueued {
+	// Reusing a live bitmap bypasses fetch's budget check. Coalesce those
+	// hits, and trim again when a held set larger than the budget unmounts.
+	if (c.bytes > c.keep || now.Sub(c.swept) > sweepEvery) && !c.sweepQueued {
 		c.sweepQueued = true
 		c.post(func() {
 			c.sweepQueued = false
@@ -427,13 +505,15 @@ func retryWait(n int) time.Duration {
 	return min(retryFirst<<min(n-1, 10), retryMost)
 }
 
+var coverSizes = [...]int{64, 128, 256, 384, 512, 768, 1200}
+
 func bucket(px int) int {
-	for _, b := range []int{64, 128, 256, 512, 768, 1200} {
+	for _, b := range coverSizes {
 		if px <= b {
 			return b
 		}
 	}
-	return 1200
+	return coverSizes[len(coverSizes)-1]
 }
 
 // shown reports whether e is currently retained via Hold or was asked for by
@@ -445,6 +525,14 @@ func (c *Cache) shown(e *entry) bool {
 	return !e.lastGet.IsZero() && !e.lastGet.Before(c.lastGet.Add(-lastFrame))
 }
 
+// coverLoad snapshots the preview on the UI thread. A worker decoding the same
+// original can skip a second canvas readback without touching the LRU.
+type coverLoad struct {
+	*Cache
+	fit   int
+	thumb *ui.Bitmap
+}
+
 // start loads the cover of e in a slot.
 func (c *Cache) start(key coverKey, e *entry) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -452,7 +540,8 @@ func (c *Cache) start(key coverKey, e *entry) {
 	e.gen++
 	gen := e.gen
 	e.running, e.cancel = true, cancel
-	go c.fetch(ctx, cancel, key, e, e.src, gen)
+	load := coverLoad{Cache: c, fit: e.fit, thumb: c.previews.reusable(key.template)}
+	go load.fetch(ctx, cancel, key, e, e.src, gen, max(key.px, e.want))
 }
 
 // pump runs after covers are queued or released: unshown covers leave the
@@ -540,9 +629,9 @@ func (c *Cache) next() {
 	}
 }
 
-func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverKey, origin *entry, template string, gen uint64) {
-	url := URL(template, key.px)
-	img, status, err := c.loadSized(ctx, template, key.px)
+func (c coverLoad) fetch(ctx context.Context, cancel context.CancelFunc, key coverKey, origin *entry, template string, gen uint64, want int) {
+	url := URL(template, want)
+	pic, status, err := c.loadSized(ctx, template, want)
 	cancel()
 	c.post(func() {
 		c.running--
@@ -555,7 +644,7 @@ func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverK
 		if errors.Is(err, context.Canceled) {
 			// If a retained view is still holding this cover and the cache is
 			// active, re-enqueue immediately rather than waiting for a frame Get.
-			if e.holders > 0 && !c.paused && e.img == nil {
+			if e.holders > 0 && !c.paused && !e.ready() {
 				e.loading = true
 				c.queue = append(c.queue, key)
 			}
@@ -579,10 +668,18 @@ func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverK
 			}
 			return
 		}
-		e.failures, e.bytes, e.pixelsReleased = 0, decodedBytes(img), false
-		e.setImage(img)
-		c.bytes += e.bytes
+		if e.img != nil {
+			c.forgetCover(e)
+		}
+		e.failures, e.bytes, e.pixelsReleased, e.loaded = 0, decodedBytes(pic.img), false, want
+		c.previews.put(key.template, pic.thumb)
+		e.setImage(pic.img)
+		c.retainCover(pic.img)
 		now := c.now()
+		// A larger view can have joined the same upload during decode.
+		if !e.ready() && c.shown(e) {
+			c.ensureLoaded(key, e, now)
+		}
 		if c.bytes > c.keep {
 			c.sweep(now)
 		} else {
@@ -604,6 +701,9 @@ func (c *Cache) PeekBytes(template string) ([]byte, bool) {
 	}
 	c.rawMu.Lock()
 	rc, ok := c.raw[k]
+	if ok {
+		touchCover(c.rawOrder, k)
+	}
 	c.rawMu.Unlock()
 	if !ok || len(rc.data) == 0 {
 		return nil, false
@@ -611,42 +711,80 @@ func (c *Cache) PeekBytes(template string) ([]byte, bool) {
 	return rc.data, true
 }
 
+const rawMaxEntries = 512
+
+func rawLimits() (budget, largest int) {
+	if runtime.GOOS == "js" {
+		// No artwork directory in the browser. Keep room for large
+		// uploaded JPEGs alongside the much smaller catalog covers.
+		return 24 << 20, 2 << 20
+	}
+	return rawKeepBytes, rawMaxBytes
+}
+
+func (c *Cache) dropRaw(key string) {
+	r := c.raw[key]
+	delete(c.raw, key)
+	i := slices.Index(c.rawOrder, key)
+	c.rawOrder = slices.Delete(c.rawOrder, i, i+1)
+	r.refs--
+	if r.refs == 0 {
+		c.rawBytes -= cap(r.data)
+	}
+}
+
 func (c *Cache) putRaw(template string, px int, data []byte) {
-	if c == nil || template == "" || len(data) == 0 || len(data) > rawMaxBytes {
+	budget, largest := rawLimits()
+	if c == nil || template == "" || len(data) == 0 || len(data) > largest {
 		return
 	}
-	k, _ := Key(template, px)
-	if k == "" {
-		return
-	}
+	k, size := Key(template, px)
 	c.rawMu.Lock()
 	defer c.rawMu.Unlock()
 	if c.raw == nil {
 		c.raw = map[string]rawCover{}
 	}
-	if prev, ok := c.raw[k]; ok {
-		// Move key to the tail of LRU order.
-		if idx := slices.Index(c.rawOrder, k); idx >= 0 {
-			c.rawOrder = append(slices.Delete(c.rawOrder, idx, idx+1), k)
-		}
-		// Keep existing bytes if they already cover wallpaper thumbnail resolution
-		// and are at least as large as the incoming bucket.
-		if prev.px == 0 || (prev.px >= px && prev.px >= 256) {
+	prev, ok := c.raw[k]
+	if ok {
+		if prev.px >= size {
+			touchCover(c.rawOrder, k)
 			return
 		}
-		c.rawBytes -= len(prev.data)
-	} else {
-		c.rawOrder = append(c.rawOrder, k)
+		c.dropRaw(k)
 	}
-	c.raw[k] = rawCover{data: data, px: px}
-	c.rawBytes += len(data)
-	for c.rawBytes > rawKeepBytes && len(c.rawOrder) > 0 {
-		old := c.rawOrder[0]
-		c.rawOrder = c.rawOrder[1:]
-		if rem, exists := c.raw[old]; exists {
-			c.rawBytes -= len(rem.data)
-			delete(c.raw, old)
+	c.rawOrder = append(c.rawOrder, k)
+	// A single uploaded picture can have a signed URL for each song.
+	// Compare actual bodies, never just their length or path.
+	var src *original
+	if k != template {
+		for _, r := range c.raw {
+			if bytes.Equal(r.data, data) {
+				src = r.original
+				break
+			}
 		}
+	}
+	if src == nil {
+		src = &original{data: data}
+		c.rawBytes += cap(data)
+	}
+	src.refs++
+	c.raw[k] = rawCover{original: src, px: size, fallback: prev.fallback}
+	for c.rawBytes > budget || len(c.rawOrder) > rawMaxEntries {
+		c.dropRaw(c.rawOrder[0])
+	}
+}
+
+// The disk cache aliases a refused URL to a successful smaller response.
+// Keep the same association in RAM, without mislabelling the original's
+// resolution or suppressing an untried size.
+func (c *Cache) rememberFallback(template string, want, served int) {
+	k := keyOf(template)
+	c.rawMu.Lock()
+	defer c.rawMu.Unlock()
+	if r, ok := c.raw[k]; ok && r.px >= served && r.px < want && !slices.Contains(r.fallback, want) {
+		r.fallback = append(r.fallback, want)
+		c.raw[k] = r
 	}
 }
 
@@ -668,7 +806,7 @@ func (c *Cache) FetchBytes(ctx context.Context, template string, px int) ([]byte
 		return data, nil
 	}
 	if strings.Contains(template, "{w}") {
-		for _, alt := range []int{256, 512, 128, 768, 1200, 64} {
+		for _, alt := range []int{256, 384, 512, 128, 768, 1200, 64} {
 			if data, ok := c.disk.get(keyOf(URL(template, alt))); ok && len(data) > 0 {
 				c.putRaw(template, alt, data)
 				return data, nil
@@ -685,6 +823,7 @@ func (c *Cache) FetchBytes(ctx context.Context, template string, px int) ([]byte
 				if d, _, ferr := c.download(ctx, URL(template, alt)); ferr == nil && len(d) > 0 {
 					c.disk.put(keyOf(u), d)
 					c.putRaw(template, alt, d)
+					c.rememberFallback(template, want, alt)
 					return d, nil
 				}
 			}
@@ -698,16 +837,17 @@ func (c *Cache) FetchBytes(ctx context.Context, template string, px int) ([]byte
 
 // loadSized loads the cover at its size, or, when the CDN refuses that size,
 // at the next smaller one that it serves.
-func (c *Cache) loadSized(ctx context.Context, template string, want int) (ui.ImageSource, int, error) {
-	img, status, err := c.load(ctx, template, want, URL(template, want))
+func (c coverLoad) loadSized(ctx context.Context, template string, want int) (picture, int, error) {
+	pic, status, err := c.load(ctx, template, want, URL(template, want))
 	if err == nil || !refused(status) || !strings.Contains(template, "{w}") {
-		return img, status, err
+		return pic, status, err
 	}
 	for _, px := range fallbackPx {
 		if px >= want {
 			continue
 		}
 		if smaller, _, ferr := c.load(ctx, template, px, URL(template, px)); ferr == nil {
+			c.rememberFallback(template, want, px)
 			// The disk keeps it under the refused size's URL too, so a later
 			// load of that size finds it without asking the CDN again.
 			if data, ok := c.disk.get(keyOf(URL(template, px))); ok {
@@ -716,7 +856,7 @@ func (c *Cache) loadSized(ctx context.Context, template string, want int) (ui.Im
 			return smaller, http.StatusOK, nil
 		}
 	}
-	return img, status, err
+	return pic, status, err
 }
 
 // keyOf is what names the picture at url in the caches: url itself, but
@@ -732,59 +872,97 @@ func keyOf(url string) string {
 // refused reports a status that another size of the same cover may not get.
 func refused(status int) bool { return status == http.StatusForbidden || status == http.StatusNotFound }
 
-// load reads and decodes the cover at url, from the disk cache when it holds
-// it, with the HTTP status it came with: 200 from the disk, 0 when none came.
-func (c *Cache) load(ctx context.Context, template string, px int, url string) (ui.ImageSource, int, error) {
-	if data, ok := c.disk.get(keyOf(url)); ok {
-		if img, err := decode(data); err == nil {
-			c.putRaw(template, px, data)
-			return img, http.StatusOK, nil
+// cachedOriginal returns a suitable response or a known fallback for
+// this bucket. At a fixed URL every size comes from the same bytes.
+func (c *Cache) cachedOriginal(template string, px int) []byte {
+	k, b := Key(template, px)
+	c.rawMu.Lock()
+	defer c.rawMu.Unlock()
+	r, ok := c.raw[k]
+	if ok && (b == 0 || r.px == b || runtime.GOOS == "js" && r.px >= b || slices.Contains(r.fallback, b)) {
+		touchCover(c.rawOrder, k)
+		return r.data
+	}
+	return nil
+}
+
+// load tries the encoded bytes already in this session before opening
+// a file or a new HTTP request. Invalid cached bytes fall through.
+func (c coverLoad) load(ctx context.Context, template string, px int, url string) (picture, int, error) {
+	if data := c.cachedOriginal(template, px); data != nil {
+		if pic, err := c.decodeCover(ctx, url, data, px); err == nil {
+			return pic, http.StatusOK, nil
 		}
+		if err := ctx.Err(); err != nil {
+			return picture{}, 0, err
+		}
+		// FetchBytes can cache a response before its first decode.
+		// Drop only that body: another request may have replaced it.
+		k := keyOf(template)
+		c.rawMu.Lock()
+		if cur, ok := c.raw[k]; ok && &cur.data[0] == &data[0] {
+			c.dropRaw(k)
+		}
+		c.rawMu.Unlock()
+	}
+	// A newly fetched body can differ from the one behind the old preview.
+	c.thumb = nil
+	if data, ok := c.disk.get(keyOf(url)); ok {
+		if pic, err := c.decodeCover(ctx, url, data, px); err == nil {
+			c.putRaw(template, px, data)
+			return pic, http.StatusOK, nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return picture{}, 0, err
 	}
 	data, status, err := c.download(ctx, url)
 	if err != nil {
-		return nil, status, err
+		return picture{}, status, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, status, err
+		return picture{}, status, err
 	}
-	img, resized, err := decodeAndFit(data)
+	pic, err := c.decodeCover(ctx, url, data, px)
 	if err != nil {
-		return nil, status, err
+		return picture{}, status, err
 	}
-	if len(resized) > 0 {
-		c.disk.put(keyOf(url), resized)
-		c.putRaw(template, px, resized)
-	} else {
-		c.disk.put(keyOf(url), data)
-		c.putRaw(template, px, data)
+	if len(pic.resized) > 0 {
+		data = pic.resized
 	}
-	return img, status, nil
+	c.disk.put(keyOf(url), data)
+	c.putRaw(template, px, data)
+	return pic, status, nil
 }
 
-// decode decodes a cover, no larger than maxSide on its longer side.
-func decode(data []byte) (ui.ImageSource, error) {
-	img, _, err := decodeAndFit(data)
-	return img, err
+type picture struct {
+	img     ui.ImageSource
+	thumb   *ui.Bitmap
+	resized []byte
 }
 
-// decodeAndFit decodes a cover, scaling down images larger than maxSide on
-// their longer side and returning a JPEG-encoded resized copy when smaller
-// than the original upload so the disk cache skips future downscaling.
-func decodeAndFit(data []byte) (ui.ImageSource, []byte, error) {
-	img, err := ui.DecodeImage(data)
-	b, ok := img.(*ui.Bitmap)
-	if err != nil || !ok {
+// Decode a large upload once. Ordinary JPEGs can be resized directly from
+// YCbCr, without creating a full RGBA copy. Cache a smaller encoded JPEG
+// when possible so the next launch skips that work.
+func decodeAndFitGo(data []byte) (ui.ImageSource, []byte, error) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	w, h := cfg.Width, cfg.Height
+	if err != nil || max(w, h) <= maxSide {
+		img, err := ui.DecodeImage(data)
 		return img, nil, err
 	}
-	w, h := b.Size()
-	if max(w, h) <= maxSide {
+	if format != "jpeg" || bytes.Contains(data, []byte("Exif\x00\x00")) {
+		// Let MyGo handle the orientation and alpha channel. Keep the
+		// original on disk rather than flattening it into a JPEG.
+		img, err := ui.DecodeBitmapScaled(data, maxSide)
+		if err != nil {
+			return nil, nil, err
+		}
 		return img, nil, nil
 	}
-	src, _, err := image.Decode(bytes.NewReader(data))
+	src, err := jpeg.Decode(bytes.NewReader(data))
 	if err != nil {
-		// A format only the view decodes shows at its own size.
-		return img, nil, nil
+		return nil, nil, err
 	}
 	f := float64(maxSide) / float64(max(w, h))
 	dst := image.NewRGBA(image.Rect(0, 0, max(1, int(float64(w)*f)), max(1, int(float64(h)*f))))
@@ -915,11 +1093,20 @@ func (c *Cache) sweep(now time.Time) {
 		case e.img == nil && now.Sub(e.used) > failedRelease:
 			e.clearRetry()
 			delete(c.entries, k)
-		case e.img != nil && now.Sub(e.used) > shownLately && !c.shown(e):
+		case e.img != nil && !c.shown(e):
+			// A fast scroll can visit hundreds of tiles in the grace
+			// period. Under memory pressure, a thumbnail can cover the
+			// first frame back while the full bitmap is decoded again.
+			if now.Sub(e.used) <= shownLately {
+				if c.bytes > c.keep && c.previews.images[k.template].thumb != nil {
+					old = append(old, k)
+				}
+				continue
+			}
 			// Drop CPU-side RGBA pixels for offscreen bitmaps while keeping
 			// their GPU textures and compressed backing data for fast return.
 			if !e.pixelsReleased {
-				if bm, ok := e.img.(*ui.Bitmap); ok {
+				if bm, ok := e.img.(*ui.Bitmap); ok && c.refs[bm] <= 1 {
 					bm.ReleasePixels()
 					e.pixelsReleased = true
 				}
@@ -936,7 +1123,8 @@ func (c *Cache) sweep(now time.Time) {
 			break
 		}
 		e := c.entries[k]
-		c.bytes -= e.bytes
+		c.previews.remember(k.template, e)
+		c.forgetCover(e)
 		e.clearRetry()
 		delete(c.entries, k)
 	}
@@ -968,7 +1156,7 @@ func (c *Cache) Resume() {
 	c.paused = false
 	now := c.now()
 	for k, e := range c.entries {
-		if e.holders == 0 || e.img != nil || e.loading {
+		if e.holders == 0 || e.ready() || e.loading {
 			continue
 		}
 		if e.failures == 0 || now.Sub(e.failedAt) >= retryWait(e.failures) {
@@ -1008,6 +1196,9 @@ func (c *Cache) ReleaseDecoded() {
 		delete(c.entries, k)
 	}
 	c.bytes = 0
+	clear(c.refs)
+	c.uploads.reset()
+	c.previews = previews{}
 	c.rawMu.Lock()
 	clear(c.raw)
 	c.rawOrder = nil

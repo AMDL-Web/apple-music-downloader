@@ -2,7 +2,7 @@ package ui
 
 import (
 	"image"
-	"os"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -14,16 +14,13 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/api"
 	"amdl/internal/client"
 )
 
 func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	spec, err := os.ReadFile("../../../../internal/api/openapi.yaml")
-	if err != nil {
-		t.Fatalf("read the API contract: %v", err)
-	}
 	type schema struct {
 		Properties map[string]schema `yaml:"properties"`
 	}
@@ -32,7 +29,7 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 			Schemas map[string]schema `yaml:"schemas"`
 		} `yaml:"components"`
 	}
-	if err := yaml.Unmarshal(spec, &doc); err != nil {
+	if err := yaml.Unmarshal(api.OpenAPI, &doc); err != nil {
 		t.Fatal(err)
 	}
 	api := map[string]bool{}
@@ -1363,6 +1360,13 @@ func TestSettingsLogExportCopyPath(t *testing.T) {
 
 	if !tt.HasText(locales.SettingsExportLogsSaved("amdl-diagnostics-20261214-032640.zip")) {
 		t.Fatalf("missing saved filename text: %q", tt.Texts())
+	}
+	if runtime.GOOS == "js" {
+		// Web downloads have no local path, even outside BrowserConsole.
+		if tt.HasText(locales.ActionCopyPath()) || tt.HasText(revealLabel()) {
+			t.Fatalf("offered host file actions for a browser download: %q", tt.Texts())
+		}
+		return
 	}
 	if !tt.HasText(locales.ActionCopyPath()) {
 		t.Fatalf("missing Copy path button after export: %q", tt.Texts())

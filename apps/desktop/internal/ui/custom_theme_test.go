@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -888,6 +889,18 @@ func TestAlbumGlassUncachedAlbumUpdatesBackdropImmediately(t *testing.T) {
 	tt.SetScale(1)
 	tt.SetDark(true)
 
+	settleBackdrop := func() {
+		for range 8 {
+			drainArt()
+			tt.Advance(80 * time.Millisecond)
+			if runtime.GOOS == "js" {
+				// The virtual clock cannot run createImageBitmap's promise.
+				// Return to the browser between steps so it can post the result.
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}
+
 	// Wait until both search tile covers are cached in artwork.Cache RAM and
 	// the initial red Album Glass backdrop settles.
 	deadline := time.Now().Add(5 * time.Second)
@@ -901,10 +914,7 @@ func TestAlbumGlassUncachedAlbumUpdatesBackdropImmediately(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	for range 8 {
-		drainArt()
-		tt.Advance(80 * time.Millisecond)
-	}
+	settleBackdrop()
 	const sampleX, sampleY = 340, 24
 	beforePx := tt.Image().RGBAAt(sampleX, sampleY)
 	if beforePx.R <= beforePx.B+20 {
@@ -921,10 +931,7 @@ func TestAlbumGlassUncachedAlbumUpdatesBackdropImmediately(t *testing.T) {
 	a.Sync()
 
 	// Crossfade must start immediately and settle to blue while Album is STILL SearchLoading.
-	for range 8 {
-		drainArt()
-		tt.Advance(80 * time.Millisecond)
-	}
+	settleBackdrop()
 	if got := redundant256.Load(); got != 0 {
 		t.Fatalf("expected 0 redundant 256px HTTP fetches when tile cover is in RAM, got %d", got)
 	}

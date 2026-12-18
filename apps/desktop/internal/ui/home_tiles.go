@@ -311,6 +311,8 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key string, size func() float32, inArtistLayer bool, enterX float32, withCardMotion bool) {
 	hk, from := a.hitKey(h), a.hitFrom(h)
 	round := h.Type == "artist"
+	c := ui.Current()
+	artPixels := func() int { return a.tileArtPixels(c, size()) }
 	radius := float32(radiusCover)
 	if round {
 		radius = radiusFull
@@ -371,7 +373,7 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 				switch cur.Type {
 				case "artist":
 					a.artistOpenedByKeys = open.FocusVisible()
-					a.openArtist(cur, open.Bounds(), int(2*ui.Untrack(size)))
+					a.openArtist(cur, open.Bounds(), ui.Untrack(artPixels))
 					a.Sync()
 				case "album", "playlist":
 					a.openingFrom("hit:" + hk)
@@ -388,23 +390,19 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 			// goes, so the tile has it when the cover lands (flyCover).
 			open.Children(func() {
 				coverBorder := lightCoverBorder()
-				cover := widgets.ShowCover(func() widgets.Cover {
-					_ = a.sig.revSearch.Get()
-					sz := size()
-					return widgets.Cover{
-						ArtTemplate: h.ArtworkURL,
-						ArtPx:       int(2 * sz),
-						HoldArt:     a.holdArt,
-						ArtKey:      artKey,
-						Placeholder: hitPalette(h).Bg,
-						Size:        sz,
-						Radius:      radius,
-						Color:       1,
-						Border:      coverBorder,
-					}
-				})
+				cover := widgets.Cover{
+					HoldArt:     a.holdArt,
+					ArtKey:      artKey,
+					Placeholder: hitPalette(h).Bg,
+					Size:        ui.Untrack(size),
+					Radius:      radius,
+					Color:       1,
+					Border:      coverBorder,
+				}.ShowArtwork(func() (string, int) { return h.ArtworkURL, artPixels() }).Style(
+					mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill),
+				)
 				if round {
-					a.artistFlySource(cover, from, int(2*ui.Untrack(size)))
+					a.artistFlySource(cover, from, ui.Untrack(artPixels))
 				} else {
 					a.flySourceCover(cover, from, radius, 1, 0, 0, coverBorder)
 				}

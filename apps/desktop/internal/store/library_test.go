@@ -336,6 +336,13 @@ func TestAppleListLoadsFirstPageProgressively(t *testing.T) {
 	if l.Apple.Total != total {
 		t.Fatalf("page 0 total = %d, want %d", l.Apple.Total, total)
 	}
+	// The visible covers already have a first page. Change tabs before
+	// the second arrives, then return without running another posted read.
+	s.SetAppleKind("songs")
+	s.SetAppleKind("albums")
+	if len(l.Apple.Items) != applePage || l.Apple.Items[0].ID != "l.albums0" || !l.AppleLoadingMore || l.AppleStatus == SearchReady {
+		t.Fatalf("immediate return: %d items, loading more %v, status %v", len(l.Apple.Items), l.AppleLoadingMore, l.AppleStatus)
+	}
 	release()
 	settle(func() bool { return l.AppleStatus == SearchReady && !l.AppleLoadingMore })
 	if err := inOrder(l.Apple.Items, "albums"); err != nil || len(l.Apple.Items) != total {

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,8 +20,12 @@ func titleBreak(text string, size, width float32) string {
 }
 
 func titleBreakWith(c *ui.Context, text string, size, width float32) string {
-	cjk := isCJK() || hasCJK(text)
-	fits := func(s string) bool { return titleWidthFor(c, s, size, cjk) <= width+1 }
+	st := displayStyleFor(text, size)
+	return breakMeasuredTitle(text, width, func(s string) float32 { return titleWidthFor(c, s, st) })
+}
+
+func breakMeasuredTitle(text string, width float32, measure func(string) float32) string {
+	fits := func(s string) bool { return measure(s) <= width+1 }
 	if width <= 0 || strings.Contains(text, "\n") || fits(text) {
 		return text
 	}
@@ -30,17 +35,32 @@ func titleBreakWith(c *ui.Context, text string, size, width float32) string {
 			return a + "\n" + b
 		}
 	}
+	// As the break moves right the first line grows and the second
+	// shrinks. Look for their crossing, keeping the best of the measured
+	// pairs (the earlier break wins a tie). Measure whole strings: adding
+	// glyph widths would lose kerning and contextual shaping.
 	pieces := titlePieces(text)
-	best, out := float32(-1), text
-	for i := 1; i < len(pieces); i++ {
-		a := strings.TrimRight(strings.Join(pieces[:i], ""), " ")
-		b := strings.TrimSpace(strings.Join(pieces[i:], ""))
-		wa, wb := titleWidthFor(c, a, size, cjk), titleWidthFor(c, b, size, cjk)
-		if wa > width+1 || wb > width+1 {
-			continue
+	ends := make([]int, len(pieces))
+	at := 0
+	for i, piece := range pieces {
+		at += len(piece)
+		ends[i] = at
+	}
+	best, split := float32(-1), 0
+	out := text
+	for lo, hi := 0, len(ends)-2; lo <= hi; {
+		mid := lo + (hi-lo)/2
+		i := ends[mid]
+		a := strings.TrimRight(text[:i], " ")
+		b := strings.TrimSpace(text[i:])
+		wa, wb := measure(a), measure(b)
+		if m := max(wa, wb); m <= width+1 && (best < 0 || m < best || m == best && i < split) {
+			best, split, out = m, i, a+"\n"+b
 		}
-		if m := max(wa, wb); best < 0 || m < best {
-			best, out = m, a+"\n"+b
+		if wa < wb {
+			lo = mid + 1
+		} else {
+			hi = mid - 1
 		}
 	}
 	return out
@@ -48,11 +68,10 @@ func titleBreakWith(c *ui.Context, text string, size, width float32) string {
 
 // titleWidthFor measures s with the exact display typography (cjk vs Latin)
 // that display(title, size) uses when painting the full title.
-func titleWidthFor(c *ui.Context, s string, size float32, cjk bool) float32 {
+func titleWidthFor(c *ui.Context, s string, st style.Attr) float32 {
 	if s == "" {
 		return 0
 	}
-	st := displayTextStyle(size, cjk)
 	if c != nil {
 		return c.ShapeText(s, st, 0).Width
 	}
@@ -61,7 +80,7 @@ func titleWidthFor(c *ui.Context, s string, size float32, cjk bool) float32 {
 
 // titleWidth is how wide s is set as display sets it at size.
 func titleWidth(s string, size float32) float32 {
-	return titleWidthFor(nil, s, size, isCJK() || hasCJK(s))
+	return titleWidthFor(nil, s, displayStyleFor(s, size))
 }
 
 // qualifierOpen pairs each bracket a title's qualifiers open with the one

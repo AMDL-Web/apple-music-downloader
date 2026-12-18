@@ -1,0 +1,119 @@
+package artwork
+
+import (
+	"slices"
+	"weak"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// The browser has a much smaller decoded cache and no artwork directory.
+// Keep a small picture for the first frame back even after a cover has been
+// evicted. Only use it as a final image when big enough for that view.
+// 192 images at 128² RGBA including mipmaps cost at most 16 MiB.
+const (
+	previewSide  = 128
+	previewCount = 192
+)
+
+type previews struct {
+	images map[string]preview
+	order  []string
+}
+
+// A weak pointer lets a returning tile reuse a bitmap still live in a
+// transition or awaiting collection. Evicting the thumbnail removes both.
+type preview struct {
+	thumb  *ui.Bitmap
+	full   weak.Pointer[ui.Bitmap]
+	loaded int
+}
+
+// Both caches are small. Move an existing key to the most recent end
+// without allocating a list node per image or reordering on every draw.
+func touchCover(order []string, key string) {
+	i := slices.Index(order, key)
+	copy(order[i:], order[i+1:])
+	order[len(order)-1] = key
+}
+
+func (p *previews) put(template string, thumb *ui.Bitmap) {
+	if thumb == nil {
+		return
+	}
+	if p.images == nil {
+		p.images = make(map[string]preview)
+	}
+	if old := p.images[template].thumb; old != nil {
+		w, h := old.Size()
+		x, y := thumb.Size()
+		if max(w, h) >= max(x, y) {
+			thumb = old
+		}
+		touchCover(p.order, template)
+		p.images[template] = preview{thumb: thumb}
+		return
+	}
+	if len(p.order) >= previewCount {
+		delete(p.images, p.order[0])
+		p.order = slices.Delete(p.order, 0, 1)
+	}
+	p.order = append(p.order, template)
+	p.images[template] = preview{thumb: thumb}
+}
+
+func (p *previews) get(template string) ui.ImageSource {
+	if b := p.images[template].thumb; b != nil {
+		touchCover(p.order, template)
+		return b
+	}
+	return nil
+}
+
+// A small song-row thumbnail may still need to grow on a larger request.
+func (p *previews) reusable(template string) *ui.Bitmap {
+	if b := p.images[template].thumb; b != nil {
+		if w, h := b.Size(); max(w, h) >= previewSide {
+			return b
+		}
+	}
+	return nil
+}
+
+// remember is called on eviction. A released bitmap could block painting
+// while it restores its pixels, so only try intact browser tiles.
+func (p *previews) remember(key string, e *entry) {
+	v := p.images[key]
+	if v.thumb == nil || e.pixelsReleased || e.loaded <= previewSide {
+		return
+	}
+	if b, ok := e.img.(*ui.Bitmap); ok && b != v.thumb {
+		if w, h := b.Size(); max(w, h) <= previewSide {
+			return
+		}
+		v.full, v.loaded = weak.Make(b), e.loaded
+		p.images[key] = v
+	}
+}
+
+// ready returns only a matching rendition or a thumbnail large enough
+// for the requested view. A different bucket must still be fetched.
+func (p *previews) ready(key string, px int) (*ui.Bitmap, int) {
+	v := p.images[key]
+	if v.thumb == nil {
+		return nil, 0
+	}
+	want := bucket(px)
+	if v.loaded == want {
+		p.images[key] = preview{thumb: v.thumb}
+		if b := v.full.Value(); b != nil {
+			touchCover(p.order, key)
+			return b, v.loaded
+		}
+	}
+	if w, h := v.thumb.Size(); max(w, h) >= want {
+		touchCover(p.order, key)
+		return v.thumb, max(w, h)
+	}
+	return nil, 0
+}

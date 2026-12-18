@@ -921,10 +921,16 @@ func TestPlaybackSkipsCoveredPageAndRestoresOnStop(t *testing.T) {
 	tt.Frame()
 	check(true)
 	p.expanded.Set(true)
+	// The backdrop covers the page before the controls finish moving.
+	tt.Advance(215 * time.Millisecond)
+	check(false)
 	tt.Advance(time.Second)
 	check(false)
 	p.expanded.Set(false)
-	tt.Advance(200 * time.Millisecond)
+	// The first part of the return still covers the entire page.
+	tt.Advance(20 * time.Millisecond)
+	check(false)
+	tt.Advance(180 * time.Millisecond)
 	check(true)
 	p.expanded.Set(true)
 	tt.Advance(time.Second)

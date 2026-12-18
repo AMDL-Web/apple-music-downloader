@@ -381,26 +381,26 @@ func (a *App) activeThemeSelection() themes.Selection {
 	return themes.Selection{ThemeID: "default"}
 }
 
+// themeByID borrows the current definition. Editors clone it before writing.
 func (a *App) themeByID(id string) *themes.Theme {
 	if id == "" {
 		id = "default"
 	}
 	if a.Store != nil {
 		if custom := a.Store.Themes.CustomTheme(id); custom != nil {
-			cp := custom.Clone()
-			return &cp
+			return custom
 		}
 	}
-	if preset := BuiltinThemeByID(id); preset != nil {
+	if preset := builtinTheme(id); preset != nil {
 		return preset
 	}
-	return BuiltinThemeByID("default")
+	return builtinTheme("default")
 }
 
+// activeThemeDefFor returns a read-only view for this render.
 func (a *App) activeThemeDefFor(dark bool) *themes.Theme {
 	if a.themeEd != nil && a.themeEd.open {
-		cp := a.themeEd.draft.Clone()
-		return &cp
+		return &a.themeEd.draft
 	}
 	sel := a.activeThemeSelection()
 	id := sel.ThemeID

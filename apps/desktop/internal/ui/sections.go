@@ -35,7 +35,7 @@ func (a *App) backendSection(id string) {
 	case "logging":
 		a.logExportRow()
 	case "server":
-		a.configFile()
+		a.set.opening.afterGroup(id, a.configFile)
 	}
 }
 
@@ -124,16 +124,7 @@ func (a *App) sectionFields(id string) {
 				groups = append(groups, f.group)
 			}
 		}
-		for _, g := range append([]string{""}, groups...) {
-			var in []*configField
-			for _, f := range fields {
-				if f.group == g {
-					in = append(in, f)
-				}
-			}
-			if len(in) == 0 {
-				continue
-			}
+		build := func(g string, in []*configField) {
 			a.set.edit.init()
 			ui.Column().Key("group-" + g).Style(style.Gap(8)).Children(func() {
 				if len(in) == 1 && in[0].kind == fieldTags {
@@ -181,6 +172,26 @@ func (a *App) sectionFields(id string) {
 			})
 			if g == "AutoDownload" {
 				a.syncAccounts()
+			}
+		}
+		// The account list above the editors is already a group of its
+		// own. Its heading can be visible with all editors below the fold.
+		first := id != "account"
+		for _, g := range append([]string{""}, groups...) {
+			var in []*configField
+			for _, f := range fields {
+				if f.group == g {
+					in = append(in, f)
+				}
+			}
+			if len(in) == 0 {
+				continue
+			}
+			if first {
+				build(g, in)
+				first = false
+			} else {
+				a.set.opening.afterGroup(id, func() { build(g, in) })
 			}
 		}
 	})

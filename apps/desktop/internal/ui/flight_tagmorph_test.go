@@ -138,6 +138,7 @@ func TestTagMorphPreservesTabularNumeralAlignment(t *testing.T) {
 		{name: "from_endpoint_t0", from: fromText, to: toText, label: fromText, tVal: 0},
 		{name: "to_endpoint_t1", from: fromText, to: toText, label: toText, tVal: 1},
 		{name: "mixed_cjk_baseline_t1", from: "ALAC 24/48", to: "ALAC 24位 · 48 kHz", label: "ALAC 24位 · 48 kHz", tVal: 1},
+		{name: "mixed_cjk_baseline_t0", from: "ALAC 24位 · 48 kHz", to: "ALAC 24/48", label: "ALAC 24位 · 48 kHz", tVal: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want, boxW := renderSingle(tc.label)

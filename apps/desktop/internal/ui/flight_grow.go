@@ -379,11 +379,12 @@ func (f *flight) growCover(src flightSrc, dst ui.Rect, size float32) widgets.Pla
 	at := ui.Rect{X: dst.X - ridePrev.X, Y: dst.Y - ridePrev.Y, W: dst.W, H: dst.H}
 	f.cover = at
 	t := f.lead()
+	sc := lerp(src.box.W, dst.W, t) / dst.W
 	return widgets.Placement{
 		X:      lerp(src.box.X, at.X, t) - (at.X + f.ride.X),
 		Y:      lerp(src.box.Y, at.Y, t) - (at.Y + f.ride.Y),
-		Scale:  lerp(src.box.W, dst.W, t) / dst.W,
+		Scale:  sc,
 		Radius: lerp(src.size, size, t),
-		Effect: f.clipCover(src.box, t),
+		Effect: f.clipCover(src.box, t, sc),
 	}
 }
