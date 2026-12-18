@@ -13,6 +13,19 @@ import (
 // past two.
 const titleLines = 2
 
+// MyGo shares immutable layouts while the text, font and shaping
+// parameters match. The same pair needs only one line-break comparison
+// per flight, even if it produces no word morph. Positions stay live.
+type titleWrapKey struct {
+	from, to                                 *ui.TextLayout
+	srcW, srcH, dstW, dstH, srcSize, dstSize float32
+	lines                                    int
+}
+type titleWrap struct {
+	key   titleWrapKey
+	words *wordFlight
+}
+
 // wordAt is one contiguous chunk of a title laid out by the platform text
 // shaper on a line: its exact text, its top-left x and baseline y inside the
 // title box, its line index, and its rune span [start, end) in the shaped

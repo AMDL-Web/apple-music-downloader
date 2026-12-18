@@ -322,7 +322,8 @@ type flight struct {
 	own   [flightParts]bool
 	// words are the texts that morph word by word, as their match and the
 	// page break them into lines differently (wordMorph).
-	words [flightParts]*wordFlight
+	words     [flightParts]*wordFlight
+	titleWrap titleWrap
 	// tag is the page's quality tag, as this frame lays it out, when it
 	// morphs, pills are shared trailing badges (partALAC, partFallback) when
 	// they fly, and label its label, when it swaps.
@@ -545,6 +546,7 @@ func (a *App) syncFlight(now time.Time) {
 		for i := range f.own {
 			f.own[i] = f.q == 1
 		}
+		f.titleWrap = titleWrap{}
 		f.clearSourceHiding()
 		if f.q == 0 {
 			f.pick = ui.Rect{}
@@ -787,6 +789,7 @@ func (a *App) stepFlight(now time.Time) bool {
 		}
 	} else {
 		f.closeWait = 0
+		f.titleWrap = titleWrap{}
 		f.clearSourceHiding()
 		f.lostAt = 0
 		// A text that morphs sets off in the lines of the side it leaves.

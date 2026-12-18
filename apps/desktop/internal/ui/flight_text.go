@@ -129,8 +129,13 @@ func (a *App) evalDestReg(d *flightDestReg) {
 				to := c.ShapeText(d.text, displayStyleFor(d.text, d.size), 0)
 				if len(from.Lines) == 1 && len(to.Lines) == 1 && from.Width <= src.box.W && to.Width <= dst.W {
 					ft.advance = textAdvance{from.Width, to.Width}
-				} else if w, ok := wordMorphWith(c, src, d.span, dst); ok {
-					f.words[d.part] = w
+				} else {
+					key := titleWrapKey{from, to, src.box.W, src.box.H, dst.W, dst.H, src.size, d.size, src.maxLines}
+					if f.titleWrap.key != key {
+						w, _ := wordMorphWith(c, src, d.span, dst)
+						f.titleWrap = titleWrap{key: key, words: w}
+					}
+					f.words[d.part] = f.titleWrap.words
 				}
 			}
 		}
