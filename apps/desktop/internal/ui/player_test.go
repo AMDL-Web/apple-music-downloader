@@ -174,6 +174,42 @@ func TestPlaybackPreservesBrowserGeometry(t *testing.T) {
 	}
 }
 
+func TestPlaybackStopFadesInPlaceAboveConnection(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.PageMotion = ScreenHome, true
+	p := NewPlayback(true)
+	a.Player = p
+	p.Begin([]listening.Track{{ID: "101", Title: "Song", Artist: "Artist"}}, listening.Start{})
+	p.Update(listening.Status{ID: "101", Playing: true, Duration: time.Minute})
+	tt := ui.NewTester(a.View, 1120, 720)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+	player, ok := tt.Find(locales.PlayerNow())
+	if !ok {
+		t.Fatal("missing mini player")
+	}
+	server, ok := tt.Find(locales.SidebarConnectionSettings())
+	if !ok {
+		t.Fatal("missing connection card")
+	}
+	// Exiting elements leave hit testing before they stop painting.
+	before := tt.Image()
+	p.Clear()
+	tt.Advance(revealOutDuration / 4)
+	during := tt.Image()
+	tt.Advance(revealOutDuration)
+	after := tt.Image()
+	if n := regionDiffPixels(before, during, server); n != 0 {
+		t.Errorf("player exit changed %d pixels on the connection card", n)
+	}
+	if regionDiffPixels(before, during, player) == 0 || regionDiffPixels(during, after, player) == 0 {
+		t.Error("expected a partial fade at the original player position")
+	}
+}
+
 func TestPlaybackHoverKeepsControlsNamedWithoutTooltips(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
