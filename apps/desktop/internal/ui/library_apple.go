@@ -166,10 +166,16 @@ func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) f
 		}
 		if !web {
 			// The native list can mount immediately. Fill the atlas a few
-			// labels at a time during the existing transparent part of entry.
+			// labels at a time during the existing transparent part of entry,
+			// starting on the next frame so it never stacks on the mount frame.
 			shown.Set(next)
 			until := c.Now().Add(a.tune.scaleDuration(stageSwitchEnterTransition.Animation.Delay))
+			first := true
 			ui.OnFrame(func(f ui.Frame) bool {
+				if first {
+					first = false
+					return !changed()
+				}
 				if !f.Now.Before(until) || changed() {
 					visible = nil
 					return false
@@ -224,9 +230,13 @@ func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) f
 				return false
 			}
 			if len(pending) > 0 {
-				pending = grid.warm(c, pending, false)
+				// On Wasm, rasterize glyphs alongside shaping in small 1.5ms
+				// slices before revealing large grids (e.g. 4K wide screens) so
+				// first paint never stalls on a burst of Canvas2D getImageData
+				// readbacks and atlas uploads.
+				pending = grid.warm(c, pending, runtime.GOOS == "js")
 				// A small grid can finish in layout on the next frame.
-				if n <= 30 {
+				if n <= 30 && runtime.GOOS != "js" {
 					pending = nil
 				}
 				return true
@@ -262,11 +272,13 @@ type appleLabelGrid struct {
 // Limiting work by both time and count also bounds bursts of cache hits.
 func (g appleLabelGrid) warm(c *ui.Context, items []domain.AppleLibraryItem, raster bool) []domain.AppleLibraryItem {
 	budget := 1500 * time.Microsecond
+	limit := 8
 	if runtime.GOOS != "js" && raster {
 		budget = 1000 * time.Microsecond
+		limit = 4
 	}
 	start := time.Now()
-	for range min(8, len(items)) {
+	for range min(limit, len(items)) {
 		column := (g.count - len(items)) % g.columns
 		x := g.left + float32(column)*(g.size+tileGap)
 		it := items[0]
@@ -1025,6 +1037,7 @@ const appleSongRowHeight = 58
 // When the width changes, the rows reflow and need the same treatment.
 func prepareAppleRows[T any, K comparable](list *ui.ListElement[T, K]) {
 	prepared := false
+	list.Overscan(0)
 	list.OnWidth(func(float32) {
 		prepared = false
 		list.Overscan(0)

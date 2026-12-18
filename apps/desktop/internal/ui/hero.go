@@ -111,9 +111,9 @@ func (l heroLayout) titleSize(c *ui.Context, title, artist string) (float32, str
 		if h <= budget {
 			return size, wrapped
 		}
-		next := max(minSize, size*(budget/h)-0.5)
-		if next >= size-0.25 {
-			next = max(minSize, size-0.5)
+		next := max(minSize, float32(int(size*(budget/h)-0.5)))
+		if next >= size {
+			next = max(minSize, float32(int(size))-1)
 		}
 		size = next
 	}

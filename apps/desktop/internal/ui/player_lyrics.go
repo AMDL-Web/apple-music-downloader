@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -76,7 +77,7 @@ func (a *App) syncedLyrics(travel *ui.Animated, detail func() string) {
 // Wrap between the first layout of the cover and the reveal of the pane.
 // Reversing the motion keeps the lines already wrapped. Once open, a
 // resize or a track change lays out the whole page immediately.
-func prepareLyricFaces(lines []listening.Line, font, width float32, travel *ui.Animated) ([]lyricFace, func() bool) {
+func prepareLyricFaces(c *ui.Context, lines []listening.Line, font, width float32, initial int, travel *ui.Animated) ([]lyricFace, func() bool) {
 	const start, end = .06, playerPaneStart - .1
 	const frameBudget = 1500 * time.Microsecond
 	faces := make([]lyricFace, len(lines))
@@ -90,12 +91,17 @@ func prepareLyricFaces(lines []listening.Line, font, width float32, travel *ui.A
 		ready.Set(true)
 		return faces, ready.Get
 	}
+	visLo := max(0, initial-2)
+	visHi := min(len(lines), max(0, initial)+12)
 	goal := 0
 	pumping := false
 	step := func(limit int) {
 		t0 := time.Now()
 		for done < limit {
 			faces[done] = shapeLyric(lines[done], font, width)
+			if runtime.GOOS != "js" && c != nil && done >= visLo && done < visHi && faces[done].layout != nil {
+				c.PrepareText(faces[done].layout, deckWhite)
+			}
 			done++
 			if time.Since(t0) >= frameBudget {
 				break
@@ -205,7 +211,7 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 			}, nil)
 		})
 	}
-	faces, ready := prepareLyricFaces(lines, font, width, travel)
+	faces, ready := prepareLyricFaces(c, lines, font, width, initial, travel)
 	// Keep the same scroll view, focus and syllable clock as the second
 	// line appears. Both layouts are already shaped at the pane width.
 	mix := a.lyricDetailMix(detail)
@@ -213,7 +219,8 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 	lag := make([]*ui.Animated, len(lines))
 	rows := func() {
 		ui.Box().Style(s.Height(anchor))
-		for i, l := range lines {
+		buildRow := func(i int) {
+			l := lines[i]
 			face := faces[i]
 			hasExtra := face.pronunciation != nil || face.translation != nil
 			staticHeight := face.layout.Height
@@ -313,6 +320,48 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 					})
 				})
 			})
+		}
+
+		// During expand, mount the visible viewport window first and append
+		// offscreen chunks below the fold at 24 rows/frame (preserving exact
+		// total scroll height via spacers) so mounting 100+ verses never spikes
+		// a single animation frame on Wasm or Native.
+		const chunkSize = 24
+		firstEnd := len(lines)
+		if travel.Peek() < 1 && len(lines) > chunkSize {
+			firstEnd = min(len(lines), max(chunkSize, max(0, initial)+16))
+		}
+		for i := range firstEnd {
+			buildRow(i)
+		}
+		if firstEnd < len(lines) {
+			mounted := ui.NewSignal(firstEnd)
+			ui.OnFrame(func(ui.Frame) bool {
+				cur := mounted.Peek()
+				if cur >= len(lines) {
+					return false
+				}
+				next := min(len(lines), cur+chunkSize)
+				mounted.Set(next)
+				return next < len(lines)
+			})
+			for start := firstEnd; start < len(lines); start += chunkSize {
+				from, to := start, min(len(lines), start+chunkSize)
+				ui.Show(func() bool { return mounted.Get() > from }, func() {
+					for i := from; i < to; i++ {
+						buildRow(i)
+					}
+				}, func() {
+					ui.Box().Style(s.Height(func() s.Length {
+						m := mix.Get()
+						var h float32
+						for i := from; i < to; i++ {
+							h += pitch(faces[i].height(m))
+						}
+						return s.Px(h)
+					}))
+				})
+			}
 		}
 		ui.Box().Style(s.Height(size.Height - anchor))
 		// The row starts and the scroll position must change in the same

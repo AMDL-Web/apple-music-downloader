@@ -28,27 +28,37 @@ func (a *App) primePageText(c *ui.Context) {
 	if runtime.GOOS == "linux" {
 		a.primeQueueOnShow(c)
 	}
-	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
-		// Early navigation can interrupt the first batch on Pango and
-		// Core Text, leaving the next page to shape all its labels at once.
-		// Resume on the settled page, without polling during motion.
-		prepared := false
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "js" {
+		// Early navigation or scrolling can interrupt prewarming on Pango,
+		// Core Text, and Canvas 2D. Keep the queue cursor across pauses so
+		// prewarming resumes where it left off instead of restarting from 0.
+		state := &pageLabelState{}
 		ui.Effect(func() {
 			if runtime.GOOS == "linux" && c.PreparingGPU() {
 				return
 			}
-			if !prepared && !c.WindowHidden().Get() && !a.scrolling() && a.sig.screen.Get() != ScreenSetup {
-				a.preparePageLabels(c, func() { prepared = true })
+			if !state.done && !c.WindowHidden().Get() && !a.scrolling() && a.sig.screen.Get() != ScreenSetup {
+				a.preparePageLabels(c, state)
 			}
 		})
 		return
 	}
-	a.preparePageLabels(c, nil)
+	a.preparePageLabels(c, &pageLabelState{})
+}
+
+type pageLabelState struct {
+	pending     []pageLabel
+	initialized bool
+	queueDone   bool
+	done        bool
+	running     bool
 }
 
 // Under Linux, a click can beat the second frame, while the window
 // still paints in software. Resolve the queue's first Pango fallback
-// faces once Home is visible. Leave glyph uploads for the GPU frames.
+// faces once Home is visible, pacing calls so the foreground text
+// mutex never starves. Leave glyph uploads and secondary screen faces
+// for preparePageLabels once the GPU takes over.
 func (a *App) primeQueueOnShow(c *ui.Context) {
 	var started bool
 	var stop atomic.Bool
@@ -67,9 +77,7 @@ func (a *App) primeQueueOnShow(c *ui.Context) {
 			return
 		}
 		family := c.Theme().Font
-		// Cover all distinct font size/weight/family faces used across Queue,
-		// Album Detail, Library, Settings, and Player so cold Pango/fontconfig
-		// resolution finishes in the background before the user navigates.
+		// Queue-only faces needed if the user clicks Queue right away.
 		attrs := [...]s.Attr{
 			s.Of(s.FontSize(12.5), s.FontWeight(650)),
 			stPillText,
@@ -80,28 +88,6 @@ func (a *App) primeQueueOnShow(c *ui.Context) {
 			s.FontSize(12),
 			s.Of(s.FontSize(12.5), s.FontWeight(500)),
 			displayStyle(22),
-			// Album detail hero & track rows
-			displayStyle(52),
-			displayStyle(36),
-			displayStyle(34),
-			displayStyle(26),
-			s.Of(s.FontSize(17), s.FontWeight(600)),
-			s.Of(s.FontSize(14), s.FontWeight(600)),
-			s.Of(s.FontSize(13), s.FontWeight(600)),
-			s.Of(s.FontSize(13), s.FontWeight(500)),
-			stRowTitle,
-			stRowSub,
-			monoStyle(11),
-			// Settings headings & cards
-			s.Of(s.FontSize(16), s.FontWeight(650)),
-			displayStyle(20),
-			displayStyle(30),
-			s.Of(s.FontSize(11.5), s.FontWeight(600)),
-			metaStyle(11),
-			// Player queue
-			s.Of(s.FontSize(17*1.35), s.FontWeight(700)),
-			s.Of(s.FontSize(17*.84)),
-			monoStyle(17 * .8),
 		}
 		var fonts [len(attrs)]ui.Font
 		for i, attr := range attrs {
@@ -115,8 +101,6 @@ func (a *App) primeQueueOnShow(c *ui.Context) {
 				Weight: int(st.FontWeight()), Features: st.FontFeatures(),
 			}
 		}
-		// Keep the worker independent of the window. Shape serializes one
-		// short sample at a time with foreground text work.
 		sample := locales.NavQueue() + " A0"
 		go func() {
 			for _, font := range fonts {
@@ -124,50 +108,56 @@ func (a *App) primeQueueOnShow(c *ui.Context) {
 					return
 				}
 				ui.Shape(sample, font)
-				runtime.Gosched()
+				time.Sleep(time.Millisecond)
 			}
 		}()
 	})
 }
 
-func (a *App) preparePageLabels(c *ui.Context, done func()) {
+func (a *App) preparePageLabels(c *ui.Context, state *pageLabelState) {
+	if state.done || state.running {
+		return
+	}
+	state.running = true
+	ui.OnCleanup(func() { state.running = false })
 	start := a.Screen
-	var pending []pageLabel
-	first, queue := true, start == ScreenHome
+	skipFrames := 1
+	if !state.initialized {
+		skipFrames = 2
+	}
 	ui.OnFrame(func(ui.Frame) (again bool) {
 		defer func() {
 			if !again {
-				pending = nil
+				state.running = false
 			}
 		}()
 		if c.WindowHidden().Peek() || start != a.Screen || a.scrolling() {
 			return false
 		}
-		if first {
-			first = false
+		if skipFrames > 0 {
+			skipFrames--
 			return true
 		}
-		if pending == nil {
-			pending = a.pageLabels()
+		if !state.initialized {
+			state.initialized = true
+			state.pending = a.pageLabels()
 		}
 		t := time.Now()
 		for count := 1; ; count++ {
-			if len(pending) == 0 {
-				if done != nil {
-					done()
-					done = nil
+			if len(state.pending) == 0 {
+				if !state.queueDone {
+					state.queueDone = true
+					state.pending = a.queueLabels(c)
+					if len(state.pending) > 0 {
+						continue
+					}
 				}
-				if !queue {
-					return false
-				}
-				queue = false
-				pending = a.queueLabels(c)
-				if len(pending) == 0 {
-					return false
-				}
+				state.done = true
+				state.pending = nil
+				return false
 			}
-			hint := pending[0]
-			pending = pending[1:]
+			hint := state.pending[0]
+			state.pending = state.pending[1:]
 			if len(hint.text) == 0 || len(hint.text) > 256 {
 				continue
 			}
@@ -218,8 +208,12 @@ func (a *App) pageLabels() []pageLabel {
 		{digits, heading(30), fg},
 		{digits, foot, muted},
 		{locales.SettingsTracksUnit(0), unit, muted},
+		// Seed Player queue faces so opening the Up Next pane doesn't resolve
+		// fresh Canvas2D / Pango font metrics on its first layout pass.
+		{"0123456789:", monoStyle(17 * .8), deckMuted},
+		{"A0", single(17, 600), deckWhite},
 	}
-	if runtime.GOOS == "js" {
+	if runtime.GOOS == "js" || runtime.GOOS == "linux" {
 		// The same short captions recur on most boards, even before the
 		// first server response tells us the values next to them.
 		for _, v := range []string{locales.StatusQueueDepth(0, 0), locales.StatusIntervalMin(0), locales.StatusEngineRemote(), locales.StatusEngineNative(), locales.SettingsLogs24h()} {
@@ -236,8 +230,25 @@ func (a *App) pageLabels() []pageLabel {
 		}
 	}
 	if runtime.GOOS == "linux" {
-		// Resolve Pango's fallback fonts before the queue opens.
-		labels = append(labels, pageLabel{digits, displayStyle(heroTitle), fg}, pageLabel{digits, s.FontSize(heroBy), muted}, pageLabel{digits, stPillText, muted})
+		// Resolve Pango's fallback faces (including Album Detail & Kana) inside
+		// the budgeted preparePageLabels loop rather than a competing goroutine.
+		const seed = "0123456789 Aアあ"
+		labels = append(labels,
+			pageLabel{digits, displayStyle(heroTitle), fg},
+			pageLabel{digits, s.FontSize(heroBy), muted},
+			pageLabel{digits, stPillText, muted},
+			pageLabel{seed, displayStyle(44), fg},
+			pageLabel{seed, displayStyle(32), fg},
+			pageLabel{seed, displayStyle(28), fg},
+			pageLabel{seed, s.Of(s.FontSize(14), s.FontWeight(650)), fg},
+			pageLabel{seed, s.Of(s.FontSize(15), s.FontWeight(650)), fg},
+			pageLabel{seed, s.Of(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum")), fg},
+			pageLabel{seed, s.Of(s.FontSize(12), s.FontFeatures("tnum")), muted},
+			pageLabel{seed, s.Of(s.Font(MonoFont), s.FontSize(12)), muted},
+			pageLabel{seed, s.Of(s.Font(MonoFont), s.FontSize(11.5)), muted},
+			pageLabel{seed, stRowTitle, fg},
+			pageLabel{seed, stRowSub, muted},
+		)
 	}
 	if runtime.GOOS == "windows" {
 		return labels
