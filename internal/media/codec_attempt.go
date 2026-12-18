@@ -122,7 +122,10 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 		item.ALACDamage = nil
 		attempts := clampAttempts(maxAttempts)
 		d.setItemAttempt(ctx, r.reporter, item, "decrypt", n, attempts, fmt.Sprintf("Decrypting %s (%d/%d)", codecName, n, attempts))
-		return struct{}{}, d.downloadEnhancedCodec(ctx, r.job, item, r.song, codec, r.awaitEnrich, attempt.outPath, attempt.enhanced, &attempt.keys, r.reporter, set, &r.timings)
+		awaitEnrich := func(waitCtx context.Context) (trackLyrics, []byte, error) {
+			return r.awaitEnrichWithPause(waitCtx, attempt.enhanced.pauseNetWait)
+		}
+		return struct{}{}, d.downloadEnhancedCodec(ctx, r.job, item, r.song, codec, awaitEnrich, attempt.outPath, attempt.enhanced, &attempt.keys, r.reporter, set, &r.timings)
 	}, func(failure retryFailure) {
 		discardFailedOutput()
 		d.setRetryFailure(ctx, r.reporter, item, "decrypt", codecName, failure)

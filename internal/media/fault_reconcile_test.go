@@ -50,7 +50,7 @@ type interruptedCommit struct {
 	point string
 }
 
-func (m interruptedCommit) commit(staged stagedFile, dst string) (int64, error) {
+func (m interruptedCommit) commit(ctx context.Context, staged stagedFile, dst string) (int64, error) {
 	if m.point == "copy" {
 		// stdin is a pipe held open by the parent, so the copy cannot reach
 		// EOF or rename its staging file before we observe a partial write.
@@ -72,7 +72,7 @@ func (m interruptedCommit) commit(staged stagedFile, dst string) (int64, error) 
 		}()
 		return finalizeToOutputWithRenameSize("/dev/stdin", dst, nil, func(string, string) error { return syscall.EXDEV })
 	}
-	size, err := m.realMedia.commit(staged, dst)
+	size, err := m.realMedia.commit(ctx, staged, dst)
 	if err == nil && m.point == "rename" {
 		os.Exit(faultExit)
 	}

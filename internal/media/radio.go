@@ -190,7 +190,7 @@ func (d *Downloader) processLiveStation(
 	if err := backend.mkdirAll(filepath.Dir(outPath)); err != nil {
 		return d.failLiveStationItem(ctx, job, item, reporter, fmt.Errorf("create live radio output directory: %w", err))
 	}
-	size, err := backend.commit(staged, outPath)
+	size, err := backend.commit(ctx, staged, outPath)
 	if err != nil {
 		return d.failLiveStationItem(ctx, job, item, reporter, fmt.Errorf("commit live radio capture: %w", err))
 	}

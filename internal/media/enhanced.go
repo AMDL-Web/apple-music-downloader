@@ -344,7 +344,10 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 		return selectedDownloadMedia{}, fmt.Errorf("download encrypted media: %w", err)
 	}
 	if pressure != nil {
-		media.remuxed, releaseInFlight = pressure.downloaded(max(media.size, media.transferredBytes), releaseDownload, releaseInFlight)
+		lease := pressure.downloadedTrack(max(media.size, media.transferredBytes), releaseDownload, releaseInFlight)
+		media.remuxed = lease.remuxed
+		media.suspendNetWait = lease.suspendNetWait
+		releaseInFlight = lease.finished
 	} else {
 		media.remuxed = releaseInFlight
 		releaseDownload()
@@ -545,7 +548,15 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 		stopKeyWatch := d.watchSlowStage(ctx, d.slowThresholds().KeyWait, domain.WaitKeySlow, "key", "waiting for FairPlay decryption key")
 		keyStart := time.Now()
 		keySpan := logging.BeginPerfSpan(ctx, d.logger, "prepare_keys", "codec", codec)
-		_ = backend.prepareKeys(ctx, song.ID, selected.info.Keys)
+		func() {
+			resumePressure := selected.pauseNetWait()
+			defer func() {
+				if ctx.Err() == nil {
+					resumePressure()
+				}
+			}()
+			_ = backend.prepareKeys(ctx, song.ID, selected.info.Keys)
+		}()
 		keySpan.End()
 		stopKeyWatch()
 		if timings != nil {

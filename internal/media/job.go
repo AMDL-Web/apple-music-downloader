@@ -353,13 +353,32 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	if err := reporter.SetJob(ctx, &job); err != nil {
 		return err
 	}
-	// Start standalone playlist/station covers in the background so a slow
-	// artwork CDN never delays resolving items or starting audio downloads.
+	targets := d.trackTargets(parsed, resolved)
+	// Start standalone covers in the background for both playlist/station and
+	// library (song/album/artist) one-off runs so a slow artwork CDN never
+	// delays resolving items or starting audio downloads.
 	var (
 		coverDone     chan struct{}
 		cancelCover   context.CancelCauseFunc
 		coverDetached bool
 	)
+	reportCoverErr := func(coverCtx context.Context, phase string, coverErr error) {
+		if coverErr == nil {
+			return
+		}
+		eventCtx := coverCtx
+		if coverCtx.Err() != nil {
+			if !errors.Is(context.Cause(coverCtx), errStandaloneCoverTimeout) {
+				return
+			}
+			var cancel context.CancelFunc
+			eventCtx, cancel = context.WithTimeout(context.WithoutCancel(coverCtx), terminalWriteTimeout)
+			defer cancel()
+		}
+		logging.FromContext(eventCtx, d.logger).Warn("standalone cover save failed; continuing",
+			"phase", phase, "error", coverErr)
+		_ = reporter.Event(eventCtx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: phase, Message: coverErr.Error()})
+	}
 	if (parsed.Type == applemusic.TypePlaylist || parsed.Type == applemusic.TypeStation) && len(tracks) > 0 {
 		needStatic := d.cfg.Download.SavePlaylistCover
 		needMotion := parsed.Type == applemusic.TypePlaylist && len(d.cfg.Download.MotionCoverFiles) > 0
@@ -375,23 +394,6 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 			first := tracks[0]
 			go func() {
 				defer close(coverDone)
-				reportCoverErr := func(phase string, coverErr error) {
-					if coverErr == nil {
-						return
-					}
-					eventCtx := coverCtx
-					if coverCtx.Err() != nil {
-						if !errors.Is(context.Cause(coverCtx), errStandaloneCoverTimeout) {
-							return
-						}
-						var cancel context.CancelFunc
-						eventCtx, cancel = context.WithTimeout(context.WithoutCancel(coverCtx), terminalWriteTimeout)
-						defer cancel()
-					}
-					logging.FromContext(eventCtx, d.logger).Warn("standalone cover save failed; continuing",
-						"phase", phase, "error", coverErr)
-					_ = reporter.Event(eventCtx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: phase, Message: coverErr.Error()})
-				}
 				if parsed.Type == applemusic.TypePlaylist && playlistFolderNeedsAlbumArtist(d.cfg.Download.PlaylistPathFormat) && first.AlbumArtist == "" && len(first.AlbumArtists) == 0 && first.ID != "" {
 					if enriched, err := newTrackMetadataResolver(d, parsed.Storefront).song(coverCtx, first, applemusic.TypePlaylist); err == nil && enriched.ID != "" {
 						first = enriched
@@ -403,18 +405,90 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 					wg.Add(1)
 					go func() {
 						defer wg.Done()
-						reportCoverErr("playlist_cover", d.savePlaylistCover(coverCtx, resolved.ArtworkURL, folder, false))
+						reportCoverErr(coverCtx, "playlist_cover", d.savePlaylistCover(coverCtx, resolved.ArtworkURL, folder, false))
 					}()
 				}
 				if needMotion {
 					wg.Add(1)
 					go func() {
 						defer wg.Done()
-						reportCoverErr("motion_cover", d.savePlaylistMotionCovers(coverCtx, parsed.Storefront, collectionID, folder, false))
+						reportCoverErr(coverCtx, "motion_cover", d.savePlaylistMotionCovers(coverCtx, parsed.Storefront, collectionID, folder, false))
 					}()
 				}
 				wg.Wait()
 			}()
+		}
+	} else if inLibrary(parsed.Type) && len(tracks) > 0 {
+		cfg := d.cfg.Download
+		if cfg.SaveAlbumCover || cfg.SaveArtistCover || len(cfg.MotionCoverFiles) > 0 {
+			type libraryCoverTask struct {
+				song      applemusic.Song
+				albumDir  string
+				artistDir string
+			}
+			type libraryCoverKey struct {
+				albumDir  string
+				artistDir string
+				albumID   string
+			}
+			seen := make(map[libraryCoverKey]struct{})
+			tasks := make([]libraryCoverTask, 0, 1)
+			for i, track := range tracks {
+				albumDir, artistDir := targets[i].coverDirs(d.cfg, track)
+				song := track
+				if targets[i].placement != nil {
+					song.AlbumArtworkURL = firstNonEmpty(song.AlbumArtworkURL, targets[i].placement.Album.ArtworkURL)
+				}
+				key := libraryCoverKey{albumDir: albumDir, artistDir: artistDir, albumID: song.AlbumID}
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+				tasks = append(tasks, libraryCoverTask{song: song, albumDir: albumDir, artistDir: artistDir})
+			}
+			if len(tasks) > 0 {
+				var coverCtx context.Context
+				coverCtx, cancelCover = context.WithCancelCause(context.WithoutCancel(ctx))
+				defer func() {
+					if !coverDetached {
+						cancelCover(nil)
+					}
+				}()
+				coverDone = make(chan struct{})
+				go func() {
+					defer close(coverDone)
+					const maxParallelLibraryCovers = 4
+					var sem chan struct{}
+					if len(tasks) > maxParallelLibraryCovers {
+						sem = make(chan struct{}, maxParallelLibraryCovers)
+					}
+					var wg sync.WaitGroup
+				coverLoop:
+					for _, task := range tasks {
+						if coverCtx.Err() != nil {
+							break
+						}
+						if sem != nil {
+							select {
+							case sem <- struct{}{}:
+							case <-coverCtx.Done():
+								break coverLoop
+							}
+						}
+						wg.Add(1)
+						go func(task libraryCoverTask) {
+							defer wg.Done()
+							if sem != nil {
+								defer func() { <-sem }()
+							}
+							if err := d.saveStandaloneCovers(coverCtx, task.song, parsed.Type, parsed.Storefront, task.albumDir, task.artistDir); err != nil {
+								reportCoverErr(coverCtx, standaloneCoverErrorPhase(err), err)
+							}
+						}(task)
+					}
+					wg.Wait()
+				}()
+			}
 		}
 	}
 	stopOrDetachCovers := func() {
@@ -468,7 +542,6 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	defer stopCoverWarmup()
 	d.startMotionArtworkBackfill(ctx, job.ID, parsed, tracks, reporter)
 
-	targets := d.trackTargets(parsed, resolved)
 	items, finished, err := syncJobItems(ctx, job, tracks, reporter)
 	if err != nil {
 		if cancelCover != nil {
@@ -508,7 +581,9 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	runErr := runTrackTasksBounded(ctx, log, len(order), make([]bool, len(order)), d.trackLookaheadLimit(), false, func(trackCtx context.Context, pos int) error {
 		i := order[pos]
 		trackCtx = limits.WithSubpriority(trackCtx, int64(i))
-		err := d.runLogged(trackCtx, d.newTrackRun(job, items[i], tracks[i], targets[i], metadata, reporter))
+		run := d.newTrackRun(job, items[i], tracks[i], targets[i], metadata, reporter)
+		run.standaloneCoversHandled = true
+		err := d.runLogged(trackCtx, run)
 		if errors.As(err, new(slotUnavailableError)) {
 			// Not offered / rights-restricted is an outcome, not a failure of the run.
 			return nil
