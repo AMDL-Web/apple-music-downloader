@@ -658,21 +658,9 @@ func TestSettingsGlideThumb(t *testing.T) {
 	if err := tt.Click(locales.SettingsNavFiles()); err != nil {
 		t.Fatal(err)
 	}
-	// The gutter is flat. Sample the thumb's center against its edge.
-	visible := func() bool {
-		img := tt.Image()
-		w := img.Bounds().Dx()
-		for y := int(a.set.areaTop) + 1; y < img.Bounds().Dy()-1; y++ {
-			x, edge := img.RGBAAt(w-scrollGutter/2, y), img.RGBAAt(w-scrollGutter, y)
-			if d := int(x.R) - int(edge.R); d > 12 || d < -12 {
-				return true
-			}
-		}
-		return false
-	}
 	for range 16 {
 		tt.Frame()
-		if visible() {
+		if settingsThumbVisible(a, tt) {
 			if a.set.opening != nil || !a.set.gliding {
 				t.Fatalf("first visible thumb: opening=%t gliding=%t", a.set.opening != nil, a.set.gliding)
 			}
@@ -680,4 +668,42 @@ func TestSettingsGlideThumb(t *testing.T) {
 		}
 	}
 	t.Fatal("settled scroll range never showed its moving thumb")
+}
+
+// A single input between the last mount and the next OnFrame used to
+// move the content with no scrollbar feedback.
+func TestSettingsGestureAfterLastMount(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := settingsWindowTester(t, "quality", false)
+	defer tt.Close()
+	for range 5 {
+		tt.Frame()
+	}
+	if err := tt.Click(locales.SettingsNavFiles()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 16 && a.set.opening != nil; i++ {
+		tt.Frame()
+	}
+	if a.set.opening != nil || !a.set.gliding {
+		t.Fatal("expected the last mount during the glide")
+	}
+	tt.Wheel(ui.Point{X: 950, Y: 405}, 0, 48, true, 0)
+	if !settingsThumbVisible(a, tt) {
+		t.Fatal("gesture immediately after the last mount lost its scrollbar")
+	}
+}
+
+// The gutter is flat. Sample the thumb's center against its edge.
+func settingsThumbVisible(a *App, tt *ui.Tester) bool {
+	img := tt.Image()
+	w := img.Bounds().Dx()
+	for y := int(a.set.areaTop) + 1; y < img.Bounds().Dy()-1; y++ {
+		x, edge := img.RGBAAt(w-scrollGutter/2, y), img.RGBAAt(w-scrollGutter, y)
+		if d := int(x.R) - int(edge.R); d > 12 || d < -12 {
+			return true
+		}
+	}
+	return false
 }

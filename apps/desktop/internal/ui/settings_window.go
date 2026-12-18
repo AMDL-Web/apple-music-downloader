@@ -35,6 +35,7 @@ type settingsWindow struct {
 	landed, aligning bool
 	missingAnchor    bool
 	wheel, touched   bool
+	barHidden        bool
 	lastWheel, goal  float32
 	crossing         bool
 	pending          []*pendingGroup
@@ -101,7 +102,8 @@ func (a *App) openSettingsWindow(sc scrollViewport, available func() bool) *sett
 	if !anchor.atStart() {
 		// Offset and content changes must cancel before snapping to pixels.
 		// Don't flash a moving thumb when the index reveals a deep link.
-		sc.FractionalScroll().Scrollbars(false)
+		sc.FractionalScroll()
+		m.setBarHidden(true)
 	}
 	first := true
 	ui.OnFrame(func(ui.Frame) bool {
@@ -113,7 +115,7 @@ func (a *App) openSettingsWindow(sc scrollViewport, available func() bool) *sett
 		if !available() {
 			m.revealGroups(true)
 			m.span.Set(settingsSpan{end: len(order)})
-			sc.Scrollbars(true)
+			m.setBarHidden(false)
 			return false
 		}
 		m.passes = 0
@@ -125,6 +127,14 @@ func (a *App) openSettingsWindow(sc scrollViewport, available func() bool) *sett
 func (v settingsViewport) atStart() bool               { return v.first == "" && v.offset == 0 }
 func (m *settingsWindow) complete(r settingsSpan) bool { return r.start == 0 && r.end == len(m.order) }
 
+// Scrollbars invalidates paint and hover even for an unchanged setting.
+func (m *settingsWindow) setBarHidden(hidden bool) {
+	if m.barHidden != hidden {
+		m.barHidden = hidden
+		m.sc.Scrollbars(!hidden)
+	}
+}
+
 // Pass regular input to MyGo. For a gesture that would hit an artificial
 // edge, retain its destination until Place measures enough of the form.
 // Consecutive wheel notches accumulate. Reversing cancels their momentum.
@@ -134,11 +144,13 @@ func (m *settingsWindow) scroll(ev ui.ScrollEvent) bool {
 		return false
 	}
 	f.pinSet, f.gliding, f.glidePending = false, false, false
+	// A gesture can arrive after Place cleared opening but before the
+	// next OnFrame restores the bar. Enable it before MyGo scrolls.
+	m.setBarHidden(false)
 	if f.opening != m {
 		return false
 	}
 	m.touched = true
-	m.sc.Scrollbars(true)
 	r, y := m.span.Peek(), m.st.Y()
 	next := y + ev.DY
 	if !ev.Precise && m.wheel && (m.goal-y)*ev.DY > 0 {
@@ -214,7 +226,7 @@ func (m *settingsWindow) extend() bool {
 	if m.complete(r) {
 		// Restore the bar after Place's last anchor correction has
 		// committed. Otherwise a finished glide flashes a stationary thumb.
-		m.sc.Scrollbars(true)
+		m.setBarHidden(false)
 		return false
 	}
 	if f.pinSet {
@@ -225,7 +237,7 @@ func (m *settingsWindow) extend() bool {
 		m.touched = true
 		// The growing range would drive the thumb backwards. A real
 		// wheel or trackpad gesture still enables it immediately in scroll.
-		m.sc.Scrollbars(false)
+		m.setBarHidden(true)
 	}
 	// ScrollTo would cancel a wheel notch, so keep the origin still
 	// during a glide within the measured span. The far end may grow.
@@ -324,7 +336,7 @@ func (m *settingsWindow) Place(_, h float32) {
 	if !target.Valid() {
 		m.missingAnchor = true
 		f.opening = nil
-		m.sc.Scrollbars(true)
+		m.setBarHidden(false)
 		return
 	}
 	area, here := m.sc.LayoutBounds(), m.marker.LayoutBounds()
