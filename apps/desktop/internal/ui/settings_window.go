@@ -302,17 +302,6 @@ func (m *settingsWindow) extend() bool {
 // Match the duration of a MyGo wheel notch across an unmeasured edge.
 var settingsWheel = ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}
 
-// The skeleton and live board share the same fixed rows.
-func settingsBoardHeight(w float32) float32 {
-	cols := statusColumns(w)
-	cells := 0
-	for _, id := range statusBoardOrder {
-		cells += statusBoardSpan(id, cols, w < 780)
-	}
-	rows := (cells + cols - 1) / cols
-	return settingsHeadingHeight + settingsBodyGap + float32(rows)*(statusCardHeight+statusCardGap) - statusCardGap
-}
-
 func (m *settingsWindow) mount(p settingsPage, body func()) {
 	i := m.order[p.id]
 	if m.complete(m.span.Peek()) || i == 0 && m.anchor.first == "" {
