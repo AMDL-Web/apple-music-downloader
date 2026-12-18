@@ -644,3 +644,40 @@ func TestSettingsIndexAtTemporaryEnd(t *testing.T) {
 		t.Fatalf("Account settled at %g, want %g", st.Y(), top)
 	}
 }
+
+// A click can start a glide while offscreen sections are still mounting.
+// The provisional range used to shorten the thumb and send it backwards.
+func TestSettingsGlideThumb(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := settingsWindowTester(t, "quality", false)
+	defer tt.Close()
+	for range 5 {
+		tt.Frame()
+	}
+	if err := tt.Click(locales.SettingsNavFiles()); err != nil {
+		t.Fatal(err)
+	}
+	// The gutter is flat. Sample the thumb's center against its edge.
+	visible := func() bool {
+		img := tt.Image()
+		w := img.Bounds().Dx()
+		for y := int(a.set.areaTop) + 1; y < img.Bounds().Dy()-1; y++ {
+			x, edge := img.RGBAAt(w-scrollGutter/2, y), img.RGBAAt(w-scrollGutter, y)
+			if d := int(x.R) - int(edge.R); d > 12 || d < -12 {
+				return true
+			}
+		}
+		return false
+	}
+	for range 16 {
+		tt.Frame()
+		if visible() {
+			if a.set.opening != nil || !a.set.gliding {
+				t.Fatalf("first visible thumb: opening=%t gliding=%t", a.set.opening != nil, a.set.gliding)
+			}
+			return
+		}
+	}
+	t.Fatal("settled scroll range never showed its moving thumb")
+}

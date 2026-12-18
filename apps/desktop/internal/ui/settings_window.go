@@ -113,6 +113,7 @@ func (a *App) openSettingsWindow(sc scrollViewport, available func() bool) *sett
 		if !available() {
 			m.revealGroups(true)
 			m.span.Set(settingsSpan{end: len(order)})
+			sc.Scrollbars(true)
 			return false
 		}
 		m.passes = 0
@@ -211,6 +212,9 @@ func (m *settingsWindow) extend() bool {
 		}
 	}
 	if m.complete(r) {
+		// Restore the bar after Place's last anchor correction has
+		// committed. Otherwise a finished glide flashes a stationary thumb.
+		m.sc.Scrollbars(true)
 		return false
 	}
 	if f.pinSet {
@@ -219,7 +223,9 @@ func (m *settingsWindow) extend() bool {
 	}
 	if f.gliding {
 		m.touched = true
-		m.sc.Scrollbars(true)
+		// The growing range would drive the thumb backwards. A real
+		// wheel or trackpad gesture still enables it immediately in scroll.
+		m.sc.Scrollbars(false)
 	}
 	// ScrollTo would cancel a wheel notch, so keep the origin still
 	// during a glide within the measured span. The far end may grow.
@@ -249,7 +255,7 @@ func (m *settingsWindow) extend() bool {
 		}
 	}
 	m.span.Set(r)
-	return !m.complete(r)
+	return true
 }
 
 // Match the duration of a MyGo wheel notch across an unmeasured edge.
@@ -434,7 +440,6 @@ func (m *settingsWindow) Place(_, h float32) {
 	m.top, m.landed, m.crossing = top, true, false
 	if m.complete(r) {
 		f.opening = nil
-		m.sc.Scrollbars(true)
 	}
 }
 
