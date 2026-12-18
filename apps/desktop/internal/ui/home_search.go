@@ -502,7 +502,7 @@ func (a *App) artistBody(width func() float32) {
 // is how far from the end of a group shown alone its next page is read.
 const groupRow, loadAhead = 30, 600
 
-func isSongRowGroup(g string) bool { return g == "songs" || g == "music-videos" }
+func isSongRowGroup(g string) bool { return g == "songs" }
 
 func groupTitle(g string) string {
 	switch g {
@@ -1004,7 +1004,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 				return groupContentGrid
 			}
 			hg := store.HitGroup(q.Result, g)
-			if hg != nil && (len(hg.Items) > 0 || hg.NextOffset > 0) {
+			if q.More[g] != store.PageIdle || hg != nil && (len(hg.Items) > 0 || hg.NextOffset > 0) {
 				return groupContentGrid
 			}
 			return groupContentEmpty
@@ -1051,14 +1051,11 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
 			w := width()
-			if q.Result == nil {
+			if q.Result == nil || alone() && q.More[g] == store.PageLoading {
 				if !alone() {
 					return overviewCount(g, w)
 				}
-				if isSongRowGroup(g) {
-					return skeletonMoreRows(g) * songColumns(w)
-				}
-				return skeletonMoreRows(g) * tileColumns(w)
+				return skeletonMoreRows(g) * groupColumns(g, w, 0)
 			}
 			if !alone() || q.More[g] == store.PageFailed {
 				return 0
@@ -1067,10 +1064,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 			if hg == nil || hg.NextOffset == 0 {
 				return 0
 			}
-			if isSongRowGroup(g) {
-				return skeletonMoreRows(g) * songColumns(w)
-			}
-			return skeletonMoreRows(g) * tileColumns(w)
+			return skeletonMoreRows(g) * groupColumns(g, w, 0)
 		}
 
 		ui.Column().Key(g).Style(style.Gap(14), a.groupColumnMotion(g)).Children(func() {
@@ -1127,7 +1121,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 					return false
 				}
 				hg := store.HitGroup(q.Result, g)
-				return hg != nil && hg.NextOffset > 0
+				return q.More[g] == store.PageFailed || hg != nil && hg.NextOffset > 0
 			}, func() {
 				a.groupMore(g, width)
 			})
@@ -1141,7 +1135,7 @@ func overviewCount(g string, width float32) int {
 	if isSongRowGroup(g) {
 		return max(4, 2*songColumns(width))
 	}
-	return tileColumns(width)
+	return groupColumns(g, width, 0)
 }
 
 // focusedGroupCount returns how many loaded hits of a focused single-group
@@ -1153,10 +1147,7 @@ func focusedGroupCount(g string, total int, hasMore bool, width float32) int {
 	if !hasMore {
 		return total
 	}
-	cols := tileColumns(width)
-	if isSongRowGroup(g) {
-		cols = songColumns(width)
-	}
+	cols := groupColumns(g, width, 0)
 	if cols <= 1 || total <= cols {
 		return total
 	}
@@ -1321,7 +1312,7 @@ func (a *App) focusGroup(group string) {
 		var snugGroup string
 		var snugFromCols int
 		var snugOldSize, snugNewSize float32
-		if prev == "" && group != "" && !isSongRowGroup(group) && a.searchWidth > 0 {
+		if prev == "" && group != "" && !isSongRowGroup(group) && group != "music-videos" && a.searchWidth > 0 {
 			if hg := store.HitGroup(a.Store.Search.Result, group); hg != nil && hg.NextOffset == 0 && len(hg.Items) > 0 {
 				oldCols := tileColumns(a.searchWidth)
 				newCols := tileGridColumns(a.searchWidth, len(hg.Items))
@@ -2161,15 +2152,11 @@ func (a *App) searchSections() []searchSection {
 		if n := q.FocusedCount[q.Focus]; n > 0 && n < len(items) {
 			items = items[:n]
 		}
-		cols := songColumns(w)
-		if !isSongRowGroup(q.Focus) {
-			count := 0
-			if hg.NextOffset == 0 {
-				count = len(items)
-			}
-			cols = tileGridColumns(w, count)
+		count := 0
+		if hg.NextOffset == 0 {
+			count = len(items)
 		}
-		return []searchSection{{items: items, cols: cols}}
+		return []searchSection{{items: items, cols: groupColumns(q.Focus, w, count)}}
 	}
 	var out []searchSection
 	for _, g := range store.SearchGroups {
@@ -2181,11 +2168,7 @@ func (a *App) searchSections() []searchSection {
 		if n, ok := q.Overview[g]; ok && n < len(items) {
 			items = items[:n]
 		}
-		cols := tileColumns(w)
-		if isSongRowGroup(g) {
-			cols = songColumns(w)
-		}
-		out = append(out, searchSection{items: items, cols: cols})
+		out = append(out, searchSection{items: items, cols: groupColumns(g, w, 0)})
 	}
 	return out
 }
@@ -2397,6 +2380,9 @@ func (a *App) actOnHit() {
 	case "album", "playlist":
 		a.openingFrom("hit:" + store.HitKey(*h))
 		a.OpenAlbum(*h)
+		return
+	case "music-video":
+		a.actOnVideo(*h)
 		return
 	}
 	if m, _ := s.HitMark(*h); m != store.MarkActive {

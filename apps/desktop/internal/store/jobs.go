@@ -119,6 +119,12 @@ func (j *Job) Name() string {
 	return j.Title
 }
 
+// IsMusicVideo applies to a standalone job, never to an album or playlist
+// merely because one of its items is a video.
+func (j *Job) IsMusicVideo() bool {
+	return j != nil && (j.ResourceKind == domain.ResourceMusicVideo || j.Type == "music-video")
+}
+
 // Kind is the job's type as the app shows it: an album's EP, Single or
 // Album (AlbumKind), else the type, capitalized.
 func (j *Job) Kind() string {

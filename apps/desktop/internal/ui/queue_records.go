@@ -82,6 +82,9 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
+		if ref.Kind == domain.ResourceMusicVideo && curRecord().VideoFile != nil {
+			return ""
+		}
 		if last := s.LastRun(ref); last != nil && last.Status == domain.JobCompleted {
 			return last.ID
 		}
@@ -136,57 +139,61 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 				return a.recordRegion(curRecord())
 			})
 		})
-		ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
-			c := ui.Current()
-			widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
-				_ = a.recordRev(ref)
-				_ = a.sig.revQueue.Get()
-				_ = a.sig.revJobStatus.Get()
-				r := curRecord()
-				pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
-				al := a.countsAlbum(r.TracksDone, 0, r.TracksFailed+r.TracksGivenUp, 0, r.TracksWanted, failedOf(r) && r.TracksWanted == 0)
-				return widgets.AlbumBar{
-					Album:     al,
-					Completed: adaptiveInk.OK,
-					Skipped:   adaptiveInk.Skip,
-					Failed:    adaptiveInk.Bad,
-					Cancelled: adaptiveInk.Muted,
-					Working:   AccentFor(pal, a.rawTokens(c)),
-					Live:      adaptiveInk.Fg.Alpha(0.32),
-					Track:     adaptiveInk.Track,
-				}
-			})
-			ui.Row().Children(func() {
-				monoFn(func() string {
+		if ref.Kind == domain.ResourceMusicVideo {
+			a.videoRecordFacts(curRecord, compact)
+		} else {
+			ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
+				c := ui.Current()
+				widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
+					_ = a.recordRev(ref)
 					_ = a.sig.revQueue.Get()
-					_ = a.sig.revRecords.Get()
 					_ = a.sig.revJobStatus.Get()
 					r := curRecord()
-					if r.TracksWanted > 0 {
-						return a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone}, func(n rowCountKey) string {
-							return fmt.Sprintf("%d/%d", n.done, n.total)
-						})
+					pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
+					al := a.countsAlbum(r.TracksDone, 0, r.TracksFailed+r.TracksGivenUp, 0, r.TracksWanted, failedOf(r) && r.TracksWanted == 0)
+					return widgets.AlbumBar{
+						Album:     al,
+						Completed: adaptiveInk.OK,
+						Skipped:   adaptiveInk.Skip,
+						Failed:    adaptiveInk.Bad,
+						Cancelled: adaptiveInk.Muted,
+						Working:   AccentFor(pal, a.rawTokens(c)),
+						Live:      adaptiveInk.Fg.Alpha(0.32),
+						Track:     adaptiveInk.Track,
 					}
-					return "—"
-				}, 11).Style(style.TextColor(adaptiveInk.Muted))
-				ui.Spacer()
-				metaTextFn(func() string {
-					_ = a.sig.revQueue.Get()
-					_ = a.sig.revRecords.Get()
-					_ = a.sig.revJobStatus.Get()
-					r := curRecord()
-					note, _ := a.recordNote(r, s.LastRun(ref))
-					return note
-				}, 11).Style(style.TextColor(func() style.Color {
-					_ = a.sig.revQueue.Get()
-					_ = a.sig.revRecords.Get()
-					_ = a.sig.revJobStatus.Get()
-					r := curRecord()
-					_, col := a.recordNote(r, s.LastRun(ref))
-					return col
-				}), style.Ellipsis("…"))
+				})
+				ui.Row().Children(func() {
+					monoFn(func() string {
+						_ = a.sig.revQueue.Get()
+						_ = a.sig.revRecords.Get()
+						_ = a.sig.revJobStatus.Get()
+						r := curRecord()
+						if r.TracksWanted > 0 {
+							return a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone}, func(n rowCountKey) string {
+								return fmt.Sprintf("%d/%d", n.done, n.total)
+							})
+						}
+						return "—"
+					}, 11).Style(style.TextColor(adaptiveInk.Muted))
+					ui.Spacer()
+					metaTextFn(func() string {
+						_ = a.sig.revQueue.Get()
+						_ = a.sig.revRecords.Get()
+						_ = a.sig.revJobStatus.Get()
+						r := curRecord()
+						note, _ := a.recordNote(r, s.LastRun(ref))
+						return note
+					}, 11).Style(style.TextColor(func() style.Color {
+						_ = a.sig.revQueue.Get()
+						_ = a.sig.revRecords.Get()
+						_ = a.sig.revJobStatus.Get()
+						r := curRecord()
+						_, col := a.recordNote(r, s.LastRun(ref))
+						return col
+					}), style.Ellipsis("…"))
+				})
 			})
-		})
+		}
 		ui.Show(func() bool { return !compact() }, func() {
 			ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
 				ui.DynamicOn(func() recordPillKey {
@@ -292,7 +299,7 @@ func (a *App) recordSub(r *store.Record) string {
 	case domain.ResourcePlaylist:
 		typ = "playlist"
 	case domain.ResourceMusicVideo:
-		typ = "music-video"
+		return videoFacts(r.By, "MV", a.songLength(r.DurationMS))
 	}
 	return a.texts.rowSub.of(rowSubKey{by: r.By, typ: typ, title: r.Name}, func(k rowSubKey) string {
 		return rowSubtitle(&store.Job{Job: domain.Job{ArtistName: k.by, Type: k.typ, Title: k.title, Status: domain.JobQueued}})
@@ -426,7 +433,7 @@ func recordHit(r store.Record) client.SearchHit {
 	return client.SearchHit{Type: typ, ID: r.Ref.ID, URL: link, Name: r.Name, ArtistName: r.By,
 		ArtistID: cmp.Or(r.ArtistID, ampapi.ArtistIDFromURL(r.ArtistURL)), ArtworkURL: r.Artwork.URL,
 		ArtworkBgColor: c.Bg, ArtworkTextColor1: c.Text1, ArtworkTextColor2: c.Text2, ArtworkTextColor3: c.Text3, ArtworkTextColor4: c.Text4,
-		TrackCount: r.TrackCount(), Resource: r.Mark()}
+		DurationMS: r.DurationMS, TrackCount: r.TrackCount(), Resource: r.Mark()}
 }
 
 // showDetails opens what shows a row: an album or playlist record's page,

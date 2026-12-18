@@ -936,6 +936,8 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 			)
 			if initial.Kind != "music-video" {
 				a.playerNumber(n, initial.ID, trackIdx, "", func() bool { return !restrictedMemo.Get() })
+			} else {
+				a.embeddedVideoArt(initial.ArtworkURL, s.Search.Album.Album.ArtworkURL)
 			}
 			trackNamesStyledFn(titleMemo.Get, initial.ContentRating == "explicit", func() style.Color {
 				if restrictedMemo.Get() {
