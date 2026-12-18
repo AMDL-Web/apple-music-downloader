@@ -70,6 +70,10 @@ type albumSample struct {
 	color s.Color
 }
 
+// At this point the backdrop covers the whole page with opaque pixels.
+// Keep the same threshold on the return trip and during reversals.
+const deckOpaqueAt = .72
+
 func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split func() float32, artwork func() ui.Rect) {
 	c, p := ui.Current(), a.Player
 	hidden := c.WindowHidden()
@@ -86,7 +90,7 @@ func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split func()
 	dirty, moving := true, false
 	layer.PassThrough(true).Style(
 		s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Right(0),
-		s.Opacity(func() float32 { return unit(travel.Get() / .72) }),
+		s.Opacity(func() float32 { return unit(travel.Get() / deckOpaqueAt) }),
 	).Draw(func(paint *ui.Painter, r ui.Rect) {
 		if dirty {
 			dirty = false
