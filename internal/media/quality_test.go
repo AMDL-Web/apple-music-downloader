@@ -623,6 +623,7 @@ func TestQualityQueryReportsMusicVideoTiers(t *testing.T) {
 				FileSize:      120 << 20,
 				FileExtension: "m4v",
 				Kind:          "music-video",
+				Metadata:      map[string]any{"width": 1920, "height": 1080},
 				Sinfs:         []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
 			},
 			{
@@ -648,11 +649,11 @@ func TestQualityQueryReportsMusicVideoTiers(t *testing.T) {
 	if qs[0].ID != "1080p" || !qs[0].Available || qs[0].FileSize != 120<<20 || qs[0].Resolution != "1920x1080" {
 		t.Fatalf("1080p tier = %+v", qs[0])
 	}
-	if qs[1].ID != "720p" || qs[1].Available {
-		t.Fatalf("720p tier = %+v, want unavailable", qs[1])
+	if qs[1].ID != "720p" || qs[1].Available || qs[1].Resolution != "" {
+		t.Fatalf("720p tier = %+v, want unavailable with empty resolution", qs[1])
 	}
-	if qs[2].ID != "480p" || !qs[2].Available || qs[2].FileSize != 45<<20 {
-		t.Fatalf("480p tier = %+v", qs[2])
+	if qs[2].ID != "480p" || !qs[2].Available || qs[2].FileSize != 45<<20 || qs[2].Resolution != "" {
+		t.Fatalf("480p tier = %+v, want empty resolution without authoritative metadata", qs[2])
 	}
 }
 

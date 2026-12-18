@@ -107,7 +107,19 @@ func (r *trackRun) adoptExisting(ctx context.Context, outPath string, size int64
 	item := &r.item
 	r.media.discardCheckpoint(r.owner, outPath)
 	info := r.media.outputInfo(outPath)
-	if item.Codec == "" && info.codec != "" {
+	if r.isMusicVideo() {
+		// Adopted video files record their probed codec, resolution, sample
+		// rate, and bitrate rather than inheriting the candidate attempt's.
+		item.BitDepth = 0
+		if info.codec != "" {
+			item.Codec = info.codec
+		} else if item.Codec == "m4v" {
+			item.Codec = ""
+		}
+		item.SampleRate = info.sampleRate
+		item.Bitrate = info.bitrate
+		r.quality = info.quality
+	} else if item.Codec == "" && info.codec != "" {
 		item.Codec = info.codec
 		item.BitDepth = info.bitDepth
 		item.SampleRate = info.sampleRate

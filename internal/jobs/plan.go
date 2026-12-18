@@ -309,22 +309,33 @@ func (m *Manager) settleUnplannedItems(ctx context.Context, jobID string, items 
 	return m.store.ResetItems(ctx, jobID, reset, now)
 }
 
-// doneSlots is the done slots of songIDs (every song when empty) whose
-// track the record still lists, for a lyrics run.
+// doneSlots is the done audio slots of songIDs (every song when empty) whose
+// track the record still lists, for a lyrics run. Music videos have no lyrics
+// and are always excluded.
 func (m *Manager) doneSlots(ctx context.Context, kind domain.ResourceKind, id string, songIDs []string) ([]db.PlanSlot, error) {
-	slots, err := m.store.DoneSlots(ctx, kind, id)
-	if err != nil || len(songIDs) == 0 {
-		return slots, err
+	if kind == domain.ResourceMusicVideo {
+		return nil, nil
 	}
-	only := map[string]bool{}
-	for _, songID := range songIDs {
-		only[songID] = true
+	slots, err := m.store.DoneSlots(ctx, kind, id)
+	if err != nil {
+		return nil, err
+	}
+	var only map[string]bool
+	if len(songIDs) > 0 {
+		only = make(map[string]bool, len(songIDs))
+		for _, songID := range songIDs {
+			only[songID] = true
+		}
 	}
 	out := slots[:0]
 	for _, slot := range slots {
-		if only[slot.File.SongID] {
-			out = append(out, slot)
+		if slot.Kind == string(domain.ResourceMusicVideo) {
+			continue
 		}
+		if only != nil && !only[slot.File.SongID] {
+			continue
+		}
+		out = append(out, slot)
 	}
 	return out, nil
 }

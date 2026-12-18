@@ -273,16 +273,15 @@ func qualityDescription(option QualityOption) string {
 }
 
 type musicVideoQualitySpec struct {
-	id         string
-	label      string
-	resolution string
+	id    string
+	label string
 }
 
 var musicVideoQualitySpecs = []musicVideoQualitySpec{
-	{id: "1080p", label: "1080p HD", resolution: "1920x1080"},
-	{id: "720p", label: "720p HD", resolution: "1280x720"},
-	{id: "480p", label: "480p SD", resolution: "720x480"},
-	{id: "sd", label: "SD", resolution: "640x480"},
+	{id: "1080p", label: "1080p HD"},
+	{id: "720p", label: "720p HD"},
+	{id: "480p", label: "480p SD"},
+	{id: "sd", label: "SD"},
 }
 
 func (d *Downloader) queryMusicVideoQuality(ctx context.Context, parsed applemusic.ParsedURL) (QualityResult, error) {
@@ -356,17 +355,14 @@ func (d *Downloader) queryMusicVideoOptions(ctx context.Context, storefront stri
 	options := make([]QualityOption, 0, len(musicVideoQualitySpecs))
 	for _, spec := range musicVideoQualitySpecs {
 		opt := QualityOption{
-			ID:         spec.id,
-			Label:      spec.label,
-			Resolution: spec.resolution,
+			ID:    spec.id,
+			Label: spec.label,
 		}
 		if entry, ok := byTier[spec.id]; ok {
 			desc := entry.desc
 			opt.Available = true
 			opt.CodecID = classicCodecID(entry.asset)
-			if desc.Resolution != "" {
-				opt.Resolution = desc.Resolution
-			}
+			opt.Resolution = desc.Resolution
 			opt.FileSize = desc.FileSize
 			opt.SampleRate = entry.asset.SampleRate()
 			opt.Bitrate = entry.asset.BitRate()

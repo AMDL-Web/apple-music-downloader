@@ -11,6 +11,7 @@ import { clearCounts } from '../static/js/lib/queue-clear.js';
 import { kindWord } from '../static/js/lib/records.js';
 import { openRecordLabel } from '../static/js/lib/jobactions.js';
 import { optionDefaults, buildOverrides, probedQuality } from '../static/js/lib/overrides.js';
+import { isCodecDowngrade, codecFallbackView } from '../static/js/lib/status.js';
 
 test('music-video search hit and lookup preview render artist, album, and duration without track count', () => {
   const hv = hitView({
@@ -64,6 +65,25 @@ test('music-video quality spec, codec labels, and probedQuality handle video tie
   assert.equal(probedQuality(defaults, slots).text, '1080p HD (H.264, 5,400\u00a0kbps)');
   assert.equal(probedQuality({ ...defaults, music_video_quality: '720p' }, slots).text, '720p HD (H.264, 2,800\u00a0kbps)');
   assert.equal(probedQuality({ ...defaults, music_video_quality: '480p' }, slots).warning, '480p not offered');
+
+  // Matches classic.OrderClassicAssets preference order when asked tier is absent:
+  // requesting 480p with only 1080p and SD offered picks SD, not 1080p.
+  const sparseSlots = [
+    { id: '1080p', label: '1080p HD', tracks: 1, total: 1 },
+    { id: 'sd', label: 'SD', tracks: 1, total: 1 },
+  ];
+  const sparsePick = probedQuality({ ...defaults, music_video_quality: '480p' }, sparseSlots);
+  assert.equal(sparsePick.text, 'SD');
+  assert.equal(sparsePick.warning, '480p not offered');
+
+  // Video quality tier downgrade detection matches Go domain.IsCodecDowngrade.
+  assert.equal(isCodecDowngrade('1080p', '720p'), true);
+  assert.equal(isCodecDowngrade('720p', '480p'), true);
+  assert.equal(isCodecDowngrade('720p', '1080p'), false);
+  const fb = codecFallbackView({ requested_codec: '1080p', actual_codec: '720p', reason: '404' });
+  assert.equal(fb.isDowngrade, true);
+  assert.equal(fb.role, 'warning');
+  assert.equal(fb.badge, 'Downgraded · 720p');
 });
 
 test('music-video records integrate cleanly across routing, streams, counts, and labels', () => {

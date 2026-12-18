@@ -503,9 +503,15 @@ func (s *Server) downloadRecord(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 && !decodeJSONBody(w, r, &req, true) {
 		return
 	}
-	if req.Codec != "" && !slices.Contains(config.Codecs, req.Codec) {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, fmt.Sprintf("codec %q is not one of %s", req.Codec, strings.Join(config.Codecs, ", ")))
-		return
+	if req.Codec != "" {
+		if kind == domain.ResourceMusicVideo {
+			writeError(w, http.StatusBadRequest, CodeInvalidRequest, "additional audio quality slots are not supported for music videos")
+			return
+		}
+		if !slices.Contains(config.Codecs, req.Codec) {
+			writeError(w, http.StatusBadRequest, CodeInvalidRequest, fmt.Sprintf("codec %q is not one of %s", req.Codec, strings.Join(config.Codecs, ", ")))
+			return
+		}
 	}
 	res, err := s.manager.DownloadRecord(r.Context(), jobs.RecordDownload{Kind: kind, ID: id, Codec: req.Codec, SongIDs: req.Songs, Now: req.Now})
 	if err != nil {

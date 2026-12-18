@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -97,5 +101,91 @@ func TestMusicVideosExcludedFromAudioPlayer(t *testing.T) {
 	}
 	if mark, _ := a.Store.HitMark(a.Store.Search.Result.MusicVideos.Items[0]); mark != store.MarkDone {
 		t.Fatalf("HitMark(completed MV) = %v, want MarkDone", mark)
+	}
+}
+
+func TestHistoricalMusicVideoRecordOpensDetailsViaFallbackFetch(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	const (
+		mvID  = "159000999"
+		jobID = "job_mv_aged_out"
+	)
+	var queried bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/downloads" &&
+			r.URL.Query().Get("resource_kind") == string(domain.ResourceMusicVideo) &&
+			r.URL.Query().Get("resource_id") == mvID {
+			queried = true
+			_ = json.NewEncoder(w).Encode(client.DownloadList{
+				Downloads: []domain.Job{{
+					ID:           jobID,
+					Type:         "music-video",
+					Status:       domain.JobCompleted,
+					Title:        "Aged Out MV",
+					ArtistName:   "YOASOBI",
+					ResourceKind: domain.ResourceMusicVideo,
+					ResourceID:   mvID,
+				}},
+			})
+			return
+		}
+		if r.URL.Path == "/api/v1/downloads/"+jobID {
+			_ = json.NewEncoder(w).Encode(client.DownloadDetail{
+				Job: domain.Job{
+					ID:           jobID,
+					Type:         "music-video",
+					Status:       domain.JobCompleted,
+					Title:        "Aged Out MV",
+					ArtistName:   "YOASOBI",
+					ResourceKind: domain.ResourceMusicVideo,
+					ResourceID:   mvID,
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	posted := make(chan func(), 32)
+	a, _ := newTestApp(remoteSettings())
+	a.Store = store.New(func(fn func()) { posted <- fn }, nil)
+	cli, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	a.Store.Connect(cli)
+	defer a.Store.Connect(nil)
+	a.Screen = ScreenQueue
+
+	rec := store.Record{
+		Ref:    domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: mvID},
+		Name:   "Aged Out MV",
+		By:     "YOASOBI",
+		Rollup: domain.Rollup{State: domain.RecordComplete, TracksWanted: 1, TracksDone: 1},
+	}
+	if a.Store.LastRun(rec.Ref) != nil {
+		t.Fatalf("expected no cached run before showDetails")
+	}
+
+	a.showDetails(&rec, nil, "")
+
+	deadline := time.After(3 * time.Second)
+	for a.Store.DetailID != jobID {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-deadline:
+			t.Fatalf("timed out waiting for historical MV detail open (queried=%v, screen=%v, detail=%q)", queried, a.Screen, a.Store.DetailID)
+		}
+	}
+	if !queried {
+		t.Fatalf("expected fallback query to /api/v1/downloads for aged-out MV record")
+	}
+	if a.Screen != ScreenAlbum {
+		t.Fatalf("screen = %v, want ScreenAlbum", a.Screen)
 	}
 }

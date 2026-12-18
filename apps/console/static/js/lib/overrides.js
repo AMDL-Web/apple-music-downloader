@@ -227,13 +227,33 @@ export const AAC_LC = 'AAC-LC, 256 kbps';
  */
 const VIDEO_SLOT_IDS = new Set(['4k', '1080p', '720p', '480p', 'sd', 'h264', 'hevc', 'video']);
 
+// Matches amcore-hiro-go/classic.OrderClassicAssets preference order so the
+// preview predicts the exact tier the backend selects when the asked tier is absent.
+const VIDEO_FALLBACK_ORDER = {
+  best: ['4k', '1080p', '720p', '480p', 'sd'],
+  '4k': ['4k', '1080p', '720p', '480p', 'sd'],
+  '1080p': ['1080p', '720p', '480p', 'sd'],
+  '720p': ['720p', '1080p', '480p', 'sd'],
+  '480p': ['480p', 'sd', '720p', '1080p'],
+  sd: ['sd', '480p', '720p', '1080p'],
+};
+
+function pickVideoSlot(want, offered) {
+  const order = VIDEO_FALLBACK_ORDER[want] || VIDEO_FALLBACK_ORDER.best;
+  for (const id of order) {
+    const hit = offered.find((s) => s.id === id);
+    if (hit) return hit;
+  }
+  return offered[0];
+}
+
 export function probedQuality(values, slots) {
   const list = values && Array.isArray(values.quality_priority) ? values.quality_priority : [];
   const tried = values && values.codec_alternative === false ? list.slice(0, 1) : list;
   const offered = (Array.isArray(slots) ? slots : []).filter((s) => s.tracks > 0);
   if (offered.length > 0 && offered.every((s) => VIDEO_SLOT_IDS.has(s.id) || s.codec === 'h264' || s.codec === 'hevc')) {
-    const want = (values && values.music_video_quality) || 'best';
-    const picked = (want !== 'best' && offered.find((s) => s.id === want)) || offered[0];
+    const want = String((values && values.music_video_quality) || 'best').trim().toLowerCase() || 'best';
+    const picked = pickVideoSlot(want, offered);
     const codec = picked.codec ? codecName(picked.codec) : '';
     const detail = [codec, picked.best].filter(Boolean).join(', ');
     const text = detail && !String(picked.label || '').toLowerCase().includes(detail.toLowerCase()) ? `${picked.label || picked.id} (${detail})` : picked.label || detail || picked.id;

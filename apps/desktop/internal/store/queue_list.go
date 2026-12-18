@@ -588,6 +588,37 @@ func (s *Store) LastRun(ref domain.ResourceRef) *Job {
 	return nil
 }
 
+// LoadLastRun returns the newest cached run of ref immediately if present, or
+// fetches the newest run from the backend when it aged out of the live job
+// snapshot, upserting it into the store before invoking done on the UI thread.
+func (s *Store) LoadLastRun(ref domain.ResourceRef, done func(*Job)) {
+	if j := s.LastRun(ref); j != nil {
+		if done != nil {
+			done(j)
+		}
+		return
+	}
+	if s.client == nil || ref.Kind == "" || ref.ID == "" {
+		if done != nil {
+			done(nil)
+		}
+		return
+	}
+	c, ctx := s.client, s.ctx
+	go func() {
+		l, err := c.Downloads(ctx, client.ListQuery{Resource: ref, Sort: "updated_at", Limit: 1})
+		s.postIf(ctx, func() {
+			var found *Job
+			if err == nil && len(l.Downloads) > 0 {
+				found = s.upsertWith(l.Downloads[0], false)
+			}
+			if done != nil {
+				done(found)
+			}
+		})
+	}()
+}
+
 // MoreQueue reads the next page of tab t's stream whose last item read is
 // the newest, the one that holds the list's end back.
 func (s *Store) MoreQueue(t Tab) {

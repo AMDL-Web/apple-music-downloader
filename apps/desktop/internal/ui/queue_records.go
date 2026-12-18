@@ -441,6 +441,20 @@ func (a *App) showDetails(r *store.Record, j *store.Job, from string) {
 	if j != nil {
 		a.openingFrom(from)
 		a.OpenJob(j.ID)
+		return
+	}
+	if r != nil && r.Ref.Kind == domain.ResourceMusicVideo {
+		a.Store.LoadLastRun(r.Ref, func(found *store.Job) {
+			if found == nil {
+				return
+			}
+			if a.Screen == ScreenAlbum && a.Store.DetailID == found.ID {
+				return
+			}
+			a.openingFrom(from)
+			a.OpenJob(found.ID)
+			a.Sync()
+		})
 	}
 }
 
@@ -477,7 +491,7 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 	} else if j != nil {
 		from = "row:" + j.ID
 	}
-	if (r != nil && (r.Ref.Kind == domain.ResourceAlbum || r.Ref.Kind == domain.ResourcePlaylist)) || j != nil || (r != nil && s.LastRun(r.Ref) != nil) {
+	if r != nil || j != nil {
 		m.Item(locales.RecordMenuShowDetails()).OnClick(func() {
 			a.showDetails(r, j, from)
 		})

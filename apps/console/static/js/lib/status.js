@@ -587,6 +587,21 @@ const FALLBACK_CODEC_NAMES = {
   'he-binaural': 'HE-AAC Binaural',
   'he-downmix': 'HE-AAC Downmix',
   'aac-lc': 'AAC-LC',
+  '4k': '4K',
+  '1080p': '1080p',
+  '720p': '720p',
+  '480p': '480p',
+  sd: 'SD',
+  h264: 'H.264',
+  hevc: 'HEVC',
+};
+
+const VIDEO_QUALITY_RANK = {
+  '4k': 5,
+  '1080p': 4,
+  '720p': 3,
+  '480p': 2,
+  sd: 1,
 };
 
 function fallbackCodecLabel(codec) {
@@ -602,6 +617,9 @@ export function isCodecDowngrade(requested, actual) {
   const req = String(requested || '').trim().toLowerCase();
   const act = String(actual || '').trim().toLowerCase();
   if (!req || !act || req === act) return false;
+  if (VIDEO_QUALITY_RANK[req] && VIDEO_QUALITY_RANK[act]) {
+    return VIDEO_QUALITY_RANK[act] < VIDEO_QUALITY_RANK[req];
+  }
   if (act === 'aac-lc') return true;
   if (req === 'alac') return true;
   if (req === 'ec3' || req === 'ac3') return act === 'aac' || act === 'aac-classic' || act === 'he' || act === 'xhe' || act === 'aac-binaural' || act === 'aac-downmix' || act === 'he-binaural' || act === 'he-downmix';

@@ -659,10 +659,20 @@ func TestMusicVideoFallbackOnHTTP404AndMD5Mismatch(t *testing.T) {
 			if final.Status != domain.ItemCompleted {
 				t.Fatalf("final status = %q, want completed", final.Status)
 			}
+			if final.CodecFallback == nil || !final.CodecFallback.IsDowngrade {
+				t.Fatalf("final CodecFallback = %+v, want IsDowngrade=true", final.CodecFallback)
+			}
+			roundTripped := domain.ParseCodecFallback(final.CodecFallback.MarshalColumn())
+			if roundTripped == nil || !roundTripped.IsDowngrade {
+				t.Fatalf("persisted CodecFallback round-trip = %+v, want IsDowngrade=true", roundTripped)
+			}
 			var sawFallback bool
 			for _, ev := range reporter.events {
 				if ev.Type == domain.EventCodecFallback {
 					sawFallback = true
+					if !strings.Contains(string(ev.Payload), `"is_downgrade":true`) {
+						t.Fatalf("EventCodecFallback payload = %s, want is_downgrade:true", string(ev.Payload))
+					}
 				}
 			}
 			if !sawFallback {
@@ -905,5 +915,334 @@ func TestEnrichMusicVideoFromAssetPreservesCatalogFields(t *testing.T) {
 		got.PrimaryGenre != "J-Pop" || got.ReleaseDate != "2022-05-12" || got.DurationInMillis != 275000 ||
 		got.ArtworkURL != "https://is1-ssl.mzstatic.com/dispatch.jpg" {
 		t.Fatalf("enrichMusicVideoFromAsset = %+v", got)
+	}
+}
+
+func makeClearSyntheticM4VForTest(videoCodec string, width, height uint16, audioSampleRate uint16, payload []byte) []byte {
+	box := func(typ string, p []byte) []byte {
+		out := make([]byte, 8+len(p))
+		binary.BigEndian.PutUint32(out[0:4], uint32(len(out)))
+		copy(out[4:8], typ)
+		copy(out[8:], p)
+		return out
+	}
+	vEntry := make([]byte, 78)
+	binary.BigEndian.PutUint16(vEntry[24:26], width)
+	binary.BigEndian.PutUint16(vEntry[26:28], height)
+	vStsdP := make([]byte, 8)
+	binary.BigEndian.PutUint32(vStsdP[4:8], 1)
+	vStsdP = append(vStsdP, box(videoCodec, vEntry)...)
+	vHdlrP := make([]byte, 16)
+	copy(vHdlrP[8:12], "vide")
+	vTrak := box("trak", box("mdia", bytes.Join([][]byte{
+		box("hdlr", vHdlrP),
+		box("minf", box("stbl", box("stsd", vStsdP))),
+	}, nil)))
+
+	aEntry := make([]byte, 28)
+	binary.BigEndian.PutUint16(aEntry[16:18], 2)
+	binary.BigEndian.PutUint16(aEntry[18:20], 16)
+	binary.BigEndian.PutUint16(aEntry[24:26], audioSampleRate)
+	aStsdP := make([]byte, 8)
+	binary.BigEndian.PutUint32(aStsdP[4:8], 1)
+	aStsdP = append(aStsdP, box("mp4a", aEntry)...)
+	aHdlrP := make([]byte, 16)
+	copy(aHdlrP[8:12], "soun")
+	aTrak := box("trak", box("mdia", bytes.Join([][]byte{
+		box("hdlr", aHdlrP),
+		box("minf", box("stbl", box("stsd", aStsdP))),
+	}, nil)))
+
+	ftyp := box("ftyp", []byte("M4V \x00\x00\x00\x00M4V mp42isom"))
+	moov := box("moov", bytes.Join([][]byte{vTrak, aTrak}, nil))
+	mdat := box("mdat", payload)
+	return bytes.Join([][]byte{ftyp, moov, mdat}, nil)
+}
+
+func TestMusicVideoReclaimAdoptedDoesNotRetryOrOverwrite(t *testing.T) {
+	t.Parallel()
+
+	videoKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x11}, 16), IV: bytes.Repeat([]byte{0x22}, 16)}
+	audioKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x33}, 16), IV: bytes.Repeat([]byte{0x44}, 16)}
+	rawBytes := makeSyntheticClassicM4VForTest(
+		[][]byte{bytes.Repeat([]byte("NEW-VIDEO-DATA!!"), 8)},
+		[][]byte{bytes.Repeat([]byte("NEW-AUDIO-DATA!!"), 8)},
+		videoKey, audioKey,
+	)
+	// Strip the video sample entry's sinf box so pre-decrypt ProbeVideoInfo
+	// sees "drmi" -> placeholder "m4v", forcing DecryptMP4Stream ("avc1" ->
+	// "h264") to exercise reclaimVideoOutput inside retryValue(MaxAttempts=3).
+	rawBytes = bytes.Replace(rawBytes, []byte("sinf"), []byte("free"), 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "mv.m4v", time.Time{}, bytes.NewReader(rawBytes))
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.OverwriteExisting = false
+	cfg.Download.MaxAttempts = 3
+	cfg.Download.EmbedCover = false
+	cfg.Download.MusicVideoPathFormat = "music-videos/{ArtistName}/{SongName} [{Codec}]"
+
+	existingPath := filepath.Join(cfg.Download.DownloadsDir, "music-videos", "Artist", "Reclaim [H264].m4v")
+	if err := os.MkdirAll(filepath.Dir(existingPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existingBytes := makeClearSyntheticM4VForTest("avc1", 1280, 720, 48000, bytes.Repeat([]byte("KEEP-ME"), 64))
+	if err := os.WriteFile(existingPath, existingBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var deriveCalls atomic.Int32
+	mv := applemusic.Song{ID: "1558533950", Kind: applemusic.TypeVideo, Name: "Reclaim", ArtistName: "Artist"}
+	disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+		Assets: []amclassic.ClassicAsset{{
+			Flavor: "1080p", URL: srv.URL + "/mv.m4v", FileSize: int64(len(rawBytes)),
+			FileExtension: "m4v", Kind: "music-video",
+			Sinfs: []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+		}},
+		DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+			deriveCalls.Add(1)
+			return map[string]amclassic.TrackKey{"video": videoKey, "audio": audioKey}, nil
+		},
+	})
+
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeMusicVideoCatalog{mv: mv},
+		wrapper: fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp},
+		http:    srv.Client(),
+	})
+
+	reporter := &recordingReporter{}
+	if err := d.ProcessJob(t.Context(), domain.Job{
+		ID:           "job-mv-reclaim",
+		Input:        "https://music.apple.com/us/music-video/reclaim/1558533950",
+		CanonicalKey: "music-video:us:1558533950",
+	}, reporter); err != nil {
+		t.Fatalf("ProcessJob: %v", err)
+	}
+	final := reporter.items[len(reporter.items)-1]
+	if final.Status != domain.ItemSkipped {
+		t.Fatalf("final status = %q, want skipped_existing", final.Status)
+	}
+	decryptStarts := 0
+	for _, it := range reporter.items {
+		if it.Status == domain.ItemDecrypting {
+			decryptStarts++
+		}
+	}
+	if decryptStarts != 1 {
+		t.Fatalf("decrypt stage entries = %d, want 1 (reclaim adoption must happen once and not retry)", decryptStarts)
+	}
+	if deriveCalls.Load() != 1 {
+		t.Fatalf("derive attempts = %d, want 1", deriveCalls.Load())
+	}
+	after, err := os.ReadFile(existingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, existingBytes) {
+		t.Fatalf("existing file was overwritten (%d bytes -> %d bytes)", len(existingBytes), len(after))
+	}
+}
+
+func TestMusicVideoCodecInDirectorySegmentReusesExisting(t *testing.T) {
+	t.Parallel()
+
+	videoKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x11}, 16), IV: bytes.Repeat([]byte{0x22}, 16)}
+	audioKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x33}, 16), IV: bytes.Repeat([]byte{0x44}, 16)}
+	rawBytes := makeSyntheticClassicM4VForTest(
+		[][]byte{bytes.Repeat([]byte("V-DIR-CODEC-TEST"), 4)},
+		[][]byte{bytes.Repeat([]byte("A-DIR-CODEC-TEST"), 4)},
+		videoKey, audioKey,
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "mv.m4v", time.Time{}, bytes.NewReader(rawBytes))
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.OverwriteExisting = false
+	cfg.Download.EmbedCover = false
+	cfg.Download.MusicVideoPathFormat = "music-videos/{Codec}/{SongName}"
+
+	existingPath := filepath.Join(cfg.Download.DownloadsDir, "music-videos", "H264", "Hero.m4v")
+	if err := os.MkdirAll(filepath.Dir(existingPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existingBytes := makeClearSyntheticM4VForTest("avc1", 1280, 720, 48000, bytes.Repeat([]byte("EXISTING-DIR"), 32))
+	if err := os.WriteFile(existingPath, existingBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mv := applemusic.Song{ID: "1558533960", Kind: applemusic.TypeVideo, Name: "Hero", ArtistName: "YOASOBI"}
+	disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+		Assets: []amclassic.ClassicAsset{{
+			Flavor: "1080p", URL: srv.URL + "/mv.m4v", FileSize: int64(len(rawBytes)),
+			FileExtension: "m4v", Kind: "music-video",
+			Sinfs: []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+		}},
+		DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+			return map[string]amclassic.TrackKey{"video": videoKey, "audio": audioKey}, nil
+		},
+	})
+
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeMusicVideoCatalog{mv: mv},
+		wrapper: fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp},
+		http:    srv.Client(),
+	})
+	reporter := &recordingReporter{}
+	if err := d.ProcessJob(t.Context(), domain.Job{
+		ID:           "job-mv-dir-codec",
+		Input:        "https://music.apple.com/us/music-video/hero/1558533960",
+		CanonicalKey: "music-video:us:1558533960",
+	}, reporter); err != nil {
+		t.Fatalf("ProcessJob: %v", err)
+	}
+	final := reporter.items[len(reporter.items)-1]
+	if final.Status != domain.ItemSkipped || final.OutputPath != existingPath {
+		t.Fatalf("final item = %+v, want skipped_existing at %q", final, existingPath)
+	}
+	for _, it := range reporter.items {
+		if it.Status == domain.ItemDecrypting {
+			t.Fatalf("expected pre-decrypt probe to adopt existing directory-{Codec} file before decrypt stage")
+		}
+	}
+	after, err := os.ReadFile(existingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, existingBytes) {
+		t.Fatalf("existing directory-{Codec} file was modified")
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Download.DownloadsDir, "music-videos", "M4V", "Hero.m4v")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected fallback M4V/Hero.m4v created")
+	}
+}
+
+func TestAdoptExistingMusicVideoOverwritesCandidateMetadata(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "Hero.m4v")
+	fileBytes := makeClearSyntheticM4VForTest("avc1", 1280, 720, 48000, bytes.Repeat([]byte("720P"), 128))
+	if err := os.WriteFile(outPath, fileBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = dir
+	cfg.Download.TempDir = t.TempDir()
+	d := newTestDownloader(&Downloader{cfg: cfg, catalog: fakeDownloaderCatalog{}, wrapper: fakeDownloaderWrapper{status: readyWrapper}})
+	reporter := &recordingReporter{}
+	run := &trackRun{
+		d:        d,
+		reporter: reporter,
+		media:    d.backend(),
+		job:      domain.Job{ID: "job-adopt-mv"},
+		song:     applemusic.Song{ID: "1558533970", Kind: applemusic.TypeVideo, Name: "Hero"},
+		quality:  "1080p",
+		item: domain.JobItem{
+			ID:       "item-adopt-mv",
+			JobID:    "job-adopt-mv",
+			AdamID:   "1558533970",
+			Kind:     string(applemusic.TypeVideo),
+			Codec:    "m4v",
+			BitDepth: 24,
+			Bitrate:  3456789,
+		},
+	}
+
+	run.adoptExisting(t.Context(), outPath, int64(len(fileBytes)))
+
+	if run.item.Codec != "h264" {
+		t.Fatalf("adopted Codec = %q, want h264", run.item.Codec)
+	}
+	if run.quality != "720p" {
+		t.Fatalf("adopted quality = %q, want 720p (not candidate 1080p)", run.quality)
+	}
+	if run.item.SampleRate != 48000 {
+		t.Fatalf("adopted SampleRate = %d, want 48000", run.item.SampleRate)
+	}
+	if run.item.Bitrate != 0 {
+		t.Fatalf("adopted Bitrate = %d, want 0 (not stale candidate 3456789)", run.item.Bitrate)
+	}
+	if run.item.BitDepth != 0 {
+		t.Fatalf("adopted BitDepth = %d, want 0", run.item.BitDepth)
+	}
+}
+
+func TestMVPathRegistryClaimPreventsExternalCheckTOCTOU(t *testing.T) {
+	t.Parallel()
+
+	reg := newMVPathRegistry()
+	base := filepath.Join(t.TempDir(), "Artist", "Hero.m4v")
+	inCheck := make(chan struct{})
+	releaseCheck := make(chan struct{})
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var pathA, pathB string
+	var keyA, keyB string
+	var errA, errB error
+
+	go func() {
+		defer wg.Done()
+		pathA, keyA, errA = reg.claim(t.Context(), base, "mv-A", func(_ context.Context, candidate string) (bool, error) {
+			if candidate == base {
+				close(inCheck)
+				<-releaseCheck
+			}
+			return false, nil
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		<-inCheck
+		pathB, keyB, errB = reg.claim(t.Context(), base, "mv-B", func(_ context.Context, _ string) (bool, error) {
+			return false, nil
+		})
+		close(releaseCheck)
+	}()
+
+	wg.Wait()
+	defer reg.release(keyA)
+	defer reg.release(keyB)
+	if errA != nil || errB != nil {
+		t.Fatalf("claim errors: errA=%v errB=%v", errA, errB)
+	}
+	if pathA == pathB {
+		t.Fatalf("concurrent claims collided on identical path %q", pathA)
+	}
+	if pathA != base || !strings.Contains(pathB, "[mv-B]") {
+		t.Fatalf("unexpected claimed paths: pathA=%q pathB=%q", pathA, pathB)
+	}
+}
+
+func TestMVPathRegistryClaimReturnsErrorWhenAllCandidatesOccupied(t *testing.T) {
+	t.Parallel()
+
+	reg := newMVPathRegistry()
+	var checks int
+	chosen, key, err := reg.claim(t.Context(), "occupied.m4v", "7", func(context.Context, string) (bool, error) {
+		checks++
+		return true, nil
+	})
+	if !errors.Is(err, db.ErrPathTaken) {
+		t.Fatalf("claim(all occupied) = (%q, %q, %v), want db.ErrPathTaken", chosen, key, err)
+	}
+	if chosen != "" || key != "" || checks != 64 {
+		t.Fatalf("claim(all occupied) returned chosen=%q key=%q after %d checks", chosen, key, checks)
 	}
 }

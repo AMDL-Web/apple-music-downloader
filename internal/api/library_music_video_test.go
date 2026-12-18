@@ -119,6 +119,11 @@ func TestLibraryMusicVideoRoutesAndDownloadsQuery(t *testing.T) {
 		t.Fatalf("resourceMark(music-video) = %+v, want complete music-video mark", mark)
 	}
 
+	// Reject additional audio codec slot requests on standalone music videos.
+	if rec := requestJSON(t, h, http.MethodPost, "/api/v1/library/music-videos/1558533900/download", `{"codec":"alac"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /library/music-videos/1558533900/download with audio codec = %d %s, want 400", rec.Code, rec.Body)
+	}
+
 	// Pause, resume, delete routes accept music-videos.
 	if rec := requestJSON(t, h, http.MethodPost, "/api/v1/library/music-videos/1558533900/pause", ""); rec.Code != http.StatusOK {
 		t.Fatalf("POST /pause = %d %s", rec.Code, rec.Body)

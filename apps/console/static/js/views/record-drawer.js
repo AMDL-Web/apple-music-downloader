@@ -267,7 +267,7 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
       ${tracks.length === 0
         ? html`<${Empty} icon="list" title=${record.resolved_at ? 'No tracks' : 'Not read yet'} />`
         : html`<ol class="rtracks">
-            ${tracks.map((t, i) => html`<${RecordTrack} key=${t.song_id} t=${t} n=${t.position !== undefined ? t.position + 1 : t.song_number || i + 1} artist=${record.artist_name} usual=${usual} multi=${multi} disabled=${Boolean(busy) || active} onReset=${(what) => resetWhat(what, [t.song_id])} />`)}
+            ${tracks.map((t, i) => html`<${RecordTrack} key=${t.song_id} t=${t} n=${t.position || t.song_number || i + 1} artist=${record.artist_name} usual=${usual} multi=${multi} disabled=${Boolean(busy) || active} onReset=${(what) => resetWhat(what, [t.song_id])} />`)}
           </ol>`}
     </section>
 

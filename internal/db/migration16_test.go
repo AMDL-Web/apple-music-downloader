@@ -281,4 +281,36 @@ func TestMigration16EmbeddedTrackKindsAndPathOwnerLookup(t *testing.T) {
 	if !strings.Contains(plan.String(), "idx_files_path_fold") {
 		t.Fatalf("expected FindFilePathOwner to use idx_files_path_fold, got:\n%s", plan.String())
 	}
+
+	// Additional audio quality slots (e.g. alac) must never be created for
+	// standalone music videos or embedded music-video tracks inside albums.
+	if err := st.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-1", SongID: "s-1", Slot: domain.SlotMain}, FileOutcome{
+		Path: filepath.Join(downloads, "Artist", "Mixed Album", "01 Song 1.m4a"), Codec: "aac", FileSize: 100, Now: now,
+	}); err != nil {
+		t.Fatalf("MarkFileDone(song): %v", err)
+	}
+	if err := st.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-1", SongID: "mv-1", Slot: domain.SlotMain}, FileOutcome{
+		Path: filepath.Join(downloads, "Artist", "Mixed Album", "02 Video 1.m4v"), Codec: "h264", QualityLabel: "1080p", FileSize: 200, Now: now,
+	}); err != nil {
+		t.Fatalf("MarkFileDone(embedded mv): %v", err)
+	}
+	if err := st.RequestSlots(ctx, domain.ResourceAlbum, "alb-1", nil, "alac", now.Add(time.Second)); err != nil {
+		t.Fatalf("RequestSlots(mixed album, alac): %v", err)
+	}
+	due, err := st.DueSlots(ctx, domain.ResourceAlbum, "alb-1", now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("DueSlots after RequestSlots: %v", err)
+	}
+	if len(due) != 1 || due[0].File.SongID != "s-1" || due[0].File.Slot != "alac" {
+		t.Fatalf("mixed album extra audio slot due = %+v, want only song s-1 alac (never embedded mv-1)", due)
+	}
+	if err := st.RequestSlot(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-1", SongID: "mv-1", Slot: "alac"}, now.Add(time.Second)); err != ErrQualityPresent {
+		t.Fatalf("RequestSlot(embedded mv, alac) = %v, want ErrQualityPresent", err)
+	}
+	if err := st.RequestSlot(ctx, domain.FileKey{OwnerKind: domain.ResourceMusicVideo, OwnerID: "mv-a", SongID: "mv-a", Slot: "alac"}, now.Add(time.Second)); err == nil {
+		t.Fatalf("RequestSlot(standalone music-video, alac) succeeded, want error")
+	}
+	if err := st.RequestSlots(ctx, domain.ResourceMusicVideo, "mv-a", nil, "alac", now.Add(time.Second)); err == nil {
+		t.Fatalf("RequestSlots(standalone music-video, alac) succeeded, want error")
+	}
 }

@@ -86,23 +86,9 @@ func (reg *mvPathRegistry) claim(
 		}
 		key := pathformat.FoldPath(filepath.Clean(cand))
 
-		reg.mu.Lock()
-		if existing, ok := reg.claims[key]; ok && existing.songID != songID {
-			reg.mu.Unlock()
-			continue
-		}
-		reg.mu.Unlock()
-
-		if checkExternal != nil {
-			taken, cerr := checkExternal(ctx, cand)
-			if cerr != nil {
-				return "", "", cerr
-			}
-			if taken {
-				continue
-			}
-		}
-
+		// Reserve the candidate slot before checking external ownership so no
+		// competing song ID can claim, write to SQLite, and release the path in
+		// the gap between checkExternal and registration.
 		reg.mu.Lock()
 		if existing, ok := reg.claims[key]; ok && existing.songID != songID {
 			reg.mu.Unlock()
@@ -113,9 +99,22 @@ func (reg *mvPathRegistry) claim(
 		cur.refs++
 		reg.claims[key] = cur
 		reg.mu.Unlock()
+
+		if checkExternal != nil {
+			taken, cerr := checkExternal(ctx, cand)
+			if cerr != nil {
+				reg.release(key)
+				return "", "", cerr
+			}
+			if taken {
+				reg.release(key)
+				continue
+			}
+		}
+
 		return cand, key, nil
 	}
-	return basePath, "", nil
+	return "", "", fmt.Errorf("music-video path collision for %q: %w", basePath, db.ErrPathTaken)
 }
 
 func (reg *mvPathRegistry) release(key string) {
@@ -263,8 +262,7 @@ func (r *trackRun) videoTemplateUsesCodec() bool {
 		return false
 	}
 	pattern := pathPattern(r.d.cfg, r.target.collectionType)
-	segments := strings.Split(pattern, "/")
-	return pathformat.References(segments[len(segments)-1], "Codec")
+	return pathformat.References(pattern, "Codec")
 }
 
 // resolveVideoOutputPath expands the music-video output path and, when the path
@@ -520,7 +518,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 				Message: item.StatusMessage,
 				Payload: domain.MarshalEventPayload(*item, map[string]any{
 					"from_codec": prevTier, "to_codec": tier, "requested_codec": requestedTier,
-					"reason": reason, "is_downgrade": true,
+					"reason": reason, "is_downgrade": pendingFallback != nil && pendingFallback.IsDowngrade,
 				}),
 			})
 		}
@@ -719,13 +717,21 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		}
 
 		// Decrypt, verify, tag (with stik=6 + embedded cover), and commit phase.
+		adoptedOnReclaim := false
 		_, decryptAttempts, decryptErr := retryValue(ctx, maxAttempts, retryBackoff, func(n int) (struct{}, error) {
 			attempts := clampAttempts(maxAttempts)
 			d.setItemAttempt(ctx, r.reporter, item, "decrypt", n, attempts, fmt.Sprintf("Decrypting music video %s (%d/%d)", tier, n, attempts))
 			awaitEnrich := func(waitCtx context.Context) (trackLyrics, []byte, error) {
 				return r.awaitEnrichWithPause(waitCtx, fetched.pauseNetWait)
 			}
-			return struct{}{}, d.downloadEnhancedCodec(ctx, r.job, item, r.song, attemptCodec, awaitEnrich, outPath, fetched, &keys, r.reporter, set, &r.timings)
+			err := d.downloadEnhancedCodec(ctx, r.job, item, r.song, attemptCodec, awaitEnrich, outPath, fetched, &keys, r.reporter, set, &r.timings)
+			if errors.Is(err, errVideoAdoptedOnReclaim) {
+				// Adopting an existing file on reclaim is a terminal success;
+				// return nil so retryValue never retries and overwrites it.
+				adoptedOnReclaim = true
+				return struct{}{}, nil
+			}
+			return struct{}{}, err
 		}, func(failure retryFailure) {
 			if r.output.held() && outPath != "" {
 				r.media.discardOutput(outPath)
@@ -740,7 +746,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		fetched.release()
 		keys.end()
 
-		if errors.Is(decryptErr, errVideoAdoptedOnReclaim) {
+		if adoptedOnReclaim {
 			r.output.release()
 			for _, cp := range failedCheckpoints {
 				r.media.discardCheckpoint(r.owner, cp)
