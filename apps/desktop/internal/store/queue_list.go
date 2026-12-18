@@ -588,32 +588,44 @@ func (s *Store) LastRun(ref domain.ResourceRef) *Job {
 	return nil
 }
 
-// LoadLastRun returns the newest cached run of ref immediately if present, or
-// fetches the newest run from the backend when it aged out of the live job
-// snapshot, upserting it into the store before invoking done on the UI thread.
-func (s *Store) LoadLastRun(ref domain.ResourceRef, done func(*Job)) {
-	if j := s.LastRun(ref); j != nil {
-		if done != nil {
-			done(j)
-		}
+// LoadVideoRun follows the resource's exact active or saved run even when
+// the mark arrived before its job snapshot. Older records may have no ID.
+func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
+	ref, id := r.Ref, r.ActiveJobID
+	if id == "" && r.VideoFile != nil {
+		id = r.VideoFile.LastJobID
+	}
+	j := s.Job(id)
+	if id == "" {
+		j = s.LastRun(ref)
+	}
+	if j != nil {
+		done(j)
 		return
 	}
 	if s.client == nil || ref.Kind == "" || ref.ID == "" {
-		if done != nil {
-			done(nil)
-		}
 		return
 	}
 	c, ctx := s.client, s.ctx
 	go func() {
+		if id != "" {
+			d, err := c.Download(ctx, id)
+			s.postIf(ctx, func() {
+				if err != nil {
+					s.setNotice(Reason(err), true)
+					return
+				}
+				s.applyDetail(id, d)
+				done(s.Job(id))
+			})
+			return
+		}
 		l, err := c.Downloads(ctx, client.ListQuery{Resource: ref, Sort: "updated_at", Limit: 1})
 		s.postIf(ctx, func() {
-			var found *Job
-			if err == nil && len(l.Downloads) > 0 {
-				found = s.upsertWith(l.Downloads[0], false)
-			}
-			if done != nil {
-				done(found)
+			if err != nil {
+				s.setNotice(Reason(err), true)
+			} else if len(l.Downloads) > 0 {
+				done(s.upsertWith(l.Downloads[0], false))
 			}
 		})
 	}()

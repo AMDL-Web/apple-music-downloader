@@ -295,6 +295,12 @@ func (s *Store) MoreSearch(group string) {
 		return
 	}
 	g := hitGroup(q.Result, group)
+	// A failed type-scoped first page has no cursor to retry.
+	if group == "music-videos" && q.More[group] == PageFailed && (g == nil || len(g.Items) == 0 && g.NextOffset == 0) {
+		delete(q.emptyProbed, group)
+		s.ensureFocusedGroup(group)
+		return
+	}
 	if g == nil || g.NextOffset == 0 || s.client == nil || s.restartMovedSearch(q.Term) {
 		return
 	}
@@ -401,7 +407,7 @@ func (s *Store) ensureFocusedGroup(group string) {
 	if q.emptyProbed == nil {
 		q.emptyProbed = map[string]int{}
 	}
-	if q.emptyProbed[group] == q.gen {
+	if gen, ok := q.emptyProbed[group]; ok && gen == q.gen {
 		return
 	}
 	q.emptyProbed[group] = q.gen

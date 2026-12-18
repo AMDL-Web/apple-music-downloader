@@ -3,15 +3,88 @@ import assert from 'node:assert/strict';
 
 import { hitView } from '../static/js/lib/search.js';
 import { previewFacts, qualitySpecParts } from '../static/js/lib/lookup.js';
-import { typeLabel, codecLabel } from '../static/js/lib/format.js';
-import { kindPath } from '../static/js/lib/marks.js';
+import { typeLabel, codecLabel, artworkUrl, artworkSrcset, jobFacts } from '../static/js/lib/format.js';
+import { kindPath, applyResourceFeed, withLatest, resourceMark } from '../static/js/lib/marks.js';
 import { parseHash, recordHash, queueFilters } from '../static/js/lib/route.js';
 import { tabStreams, liveMatches, liveRow, recordLink, tabCounts } from '../static/js/lib/queue-rows.js';
 import { clearCounts } from '../static/js/lib/queue-clear.js';
 import { kindWord } from '../static/js/lib/records.js';
 import { openRecordLabel } from '../static/js/lib/jobactions.js';
-import { optionDefaults, buildOverrides, probedQuality } from '../static/js/lib/overrides.js';
-import { isCodecDowngrade, codecFallbackView } from '../static/js/lib/status.js';
+import { optionDefaults, buildOverrides, probedQuality, linkQuality } from '../static/js/lib/overrides.js';
+import { isCodecDowngrade, codecFallbackView, jobProgress } from '../static/js/lib/status.js';
+import { rowView } from '../static/js/lib/jobview.js';
+import { videoState, videoStill, videoSpecs, videoSubtitle } from '../static/js/lib/music-video.js';
+import { downloadAsks, againCall } from '../static/js/lib/download-ask.js';
+
+test('video artwork stays wide at every density and never reuses the album fallback', () => {
+  const url = 'https://example.org/{w}x{h}mv.jpg';
+  assert.equal(artworkUrl(url, 96, 'webp', true), 'https://example.org/96x54mv.webp');
+  assert.equal(artworkSrcset(url, [96, 192], true), 'https://example.org/96x54mv.webp 96w, https://example.org/192x108mv.webp 192w');
+  assert.equal(artworkUrl(url, 96), 'https://example.org/96x96mv.webp');
+  const signed = 'https://example.org/cover.jpg?expires=12345';
+  assert.equal(artworkUrl(signed, 96, 'webp', true), signed);
+  const video = { kind: 'music-video', artwork_url: url };
+  assert.equal(videoStill(video, url), '');
+  assert.equal(videoStill(video, signed), url);
+  assert.equal(videoStill({ ...video, kind: 'song' }, signed), '');
+});
+
+test('live row and record share duration; one-file progress is never a track count', () => {
+  const record = { artist_name: 'North', duration_ms: 198000 };
+  const job = { type: 'music-video', artist_name: record.artist_name, title: 'Sky', total_items: 1, status: 'queued' };
+  assert.equal(rowView(job, '', record).sub, videoSubtitle(record));
+  assert.equal(jobProgress(job).text, '');
+  assert.equal(jobProgress({ ...job, status: 'running', progress: 0.54 }).text, '54%');
+  const done = { ...job, status: 'completed', completed_items: 1 };
+  assert.doesNotMatch(jobProgress(done).aria, /track|1\s*\/\s*1/);
+  assert.equal(jobFacts(done).tracks, '');
+  assert.equal(rowView(done).sub, 'North · MV');
+  assert.equal(rowView({ ...done, type: 'album' }).sub, 'North · 1 track');
+});
+
+test('file details are tied to the saved main slot, not an older attempt or requested quality', () => {
+  const slot = { slot: 'main', audio_state: 'done', last_job_id: 'latest', quality_label: '1080p', codec: 'h264', file_size: 135500000 };
+  const record = { file: slot, tracks: [{ files: [{ slot: 'other', quality_label: 'SD' }, slot] }] };
+  const detail = {
+    job: { id: 'old', status: 'completed' },
+    items: [{ status: 'completed', codec: 'hevc', status_message: 'selected 4K', output_path: '/old.m4v' }],
+  };
+  assert.equal(videoSpecs(videoState(record, detail).file), '1080p · H.264 · 135.5 MB');
+  assert.equal(videoSpecs(videoState(record, detail, true).file), 'HEVC');
+  assert.equal(videoState(record, detail, true).file.path, '/old.m4v');
+  slot.audio_state = 'missing';
+  assert.equal(videoState(record, detail).file, undefined);
+  assert.ok(videoState(record, detail).error);
+  const run = { job: { id: 'next', status: 'running' }, items: [{ status: 'downloading', status_message: '1080p' }] };
+  assert.deepEqual(videoState({ ...record, active_job_id: 'next' }, run), { live: true });
+  run.job.status = 'failed';
+  run.job.error = 'failed';
+  run.items[0] = { status: 'failed', error: 'disk full' };
+  assert.deepEqual(videoState(record, run, true), { error: 'disk full' });
+  assert.equal(videoSpecs(videoState(null, run, true).file), '');
+});
+
+test('re-downloading a video confirms replacement but never offers unsupported audio slots', () => {
+  const input = { type: 'music-video', traits: ['lossless', 'atmos'], priority: ['alac', 'ec3'] };
+  assert.deepEqual(downloadAsks(input).codecs, []);
+  const asks = downloadAsks({ ...input, again: 1 });
+  assert.equal(asks.again, 1);
+  assert.deepEqual(asks.slots, []);
+  assert.equal(againCall({ slot: asks.slots[0] }).call, 'reset');
+  assert.deepEqual(downloadAsks({ ...input, type: 'album' }).codecs, input.priority);
+});
+
+test('catalog marks follow file replacements and never infer video quality from audio traits', () => {
+  const resource = { kind: 'music-video', id: '1', state: 'complete', tracks_done: 1, file: { codec: 'h264', quality_label: '720p' } };
+  const news = (file) => applyResourceFeed(new Map(), [{
+    type: 'resource_updated', resource_kind: resource.kind, resource_id: resource.id, resource: { ...resource, file },
+  }]);
+  const specs = (fresh) => videoSpecs(resourceMark(withLatest(resource, fresh)).resource.file);
+  assert.equal(specs(null), '720p · H.264');
+  assert.equal(specs(news({ codec: 'hevc', quality_label: '1080p' })), '1080p · HEVC');
+  assert.equal(specs(news(undefined)), '');
+  assert.equal(linkQuality({ quality_priority: ['aac-lc'] }, null, { type: 'music-video', audio_traits: ['stereo'] }), null);
+});
 
 test('music-video search hit and lookup preview render artist, album, and duration without track count', () => {
   const hv = hitView({

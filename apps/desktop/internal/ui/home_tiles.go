@@ -30,8 +30,25 @@ const (
 	// songMin is the narrowest song card before a row holds one fewer.
 	songMin = 300
 	// songHeight is a song card's height around its padTile-inset cover.
-	songHeight = 64
+	songHeight         = 64
+	videoTileMin       = 260
+	videoRadius        = 14
+	videoCaptionGap    = 9
+	videoCaptionHeight = 40
 )
+
+// A video always keeps its landscape column, even on a short final page.
+// Grid bands, paging, placeholders and arrow keys must all use this count.
+func groupColumns(group string, width float32, whole int) int {
+	switch group {
+	case "music-videos":
+		return max(1, int((width+tileGap)/(videoTileMin+tileGap)))
+	case "songs":
+		return songColumns(width)
+	default:
+		return tileGridColumns(width, whole)
+	}
+}
 
 // tileColumns is how many tiles a row width wide holds, at least three.
 func tileColumns(width float32) int { return tileFit(width, tileMin) }
@@ -93,8 +110,9 @@ const (
 )
 
 type keyedHitKey struct {
-	key string
-	url string
+	key   string
+	url   string
+	index int
 }
 
 func (a *App) keyedHitKeys(hits []client.SearchHit) []keyedHitKey {
@@ -109,6 +127,7 @@ func (a *App) keyedHitKeys(hits []client.SearchHit) []keyedHitKey {
 			out[i] = keyedHitKey{key: hk, url: h.URL}
 		}
 		seen[hk]++
+		out[i].index = i
 	}
 	return out
 }
@@ -166,7 +185,8 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 		if whole() {
 			count = len(xs)
 		}
-		return tileSize(width(), count)
+		w := width()
+		return gridCellWidth(w, tileGap, groupColumns(key, w, count))
 	}
 	round := key == "artists"
 	skelN := func() int {
@@ -181,10 +201,11 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 			return len(xs)
 		}
 		w := width()
-		if whole() && len(xs) > 0 && len(xs) <= tileGridColumns(w, len(xs)) {
-			return len(xs)
+		count := 0
+		if whole() {
+			count = len(xs)
 		}
-		return min(len(xs), tileColumns(w))
+		return min(len(xs), groupColumns(key, w, count))
 	}
 	nearEnd := func() int {
 		xs := hits()
@@ -192,7 +213,7 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 			return len(xs)
 		}
 		hc := headCount()
-		return min(len(xs), hc+tileNearExtraRows*tileColumns(width()))
+		return min(len(xs), hc+tileNearExtraRows*groupColumns(key, width(), 0))
 	}
 
 	renderRow := func(rowKey string, rowHits func() []client.SearchHit, extraAttr mygostyle.Attr, withCardMotion bool) {
@@ -209,6 +230,23 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 			}, func(it keyedHitKey) string {
 				return key + ":" + it.key + "\x00" + it.url
 			}, func(it keyedHitKey) {
+				if key == "music-videos" {
+					// Paging appends to each band. Use the known index on this
+					// hot path; an existing key can move when the window resizes.
+					h := ui.Untrack(rowHits)[it.index]
+					live := func() client.SearchHit {
+						xs := rowHits()
+						if it.index < len(xs) && xs[it.index].ID == h.ID {
+							return xs[it.index]
+						}
+						if cur, ok := a.hitByKey(xs, it.key); ok {
+							return cur
+						}
+						return h
+					}
+					a.videoSearchTile(h, live, key+":"+it.key, sizeFn, withCardMotion)
+					return
+				}
 				if h, idx, ok := a.hitIndexByKey(ui.Untrack(rowHits), it.key); ok {
 					liveHit := func() client.SearchHit {
 						if cur, ok := a.hitByKey(rowHits(), it.key); ok {
@@ -240,7 +278,11 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 			ui.Row().Key(blockKey).Style(blockAttrs...).Children(func() {
 				ui.DynamicOn(countFn, func(n int) {
 					for i := range n {
-						a.skeletonTileCard(i+1, round, sizeFn)
+						if key == "music-videos" {
+							videoSkeleton(i+1, sizeFn)
+						} else {
+							a.skeletonTileCard(i+1, round, sizeFn)
+						}
 					}
 				})
 			})
@@ -301,6 +343,195 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 		})
 		renderSkelBlock("far-sk", farSkelCount, false)
 	})
+}
+
+// A poster is a navigation target, not a player. Its one overlay is the
+// running time; the action always occupies the same slot beside the title.
+func (a *App) videoPoster(h client.SearchHit, size func() float32, click func()) ui.Element {
+	c := ui.Current()
+	open := ui.ButtonBase().Key("open").Label(h.Name).OnClick(click).Style(
+		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(size()) }),
+		mygostyle.Height(func() mygostyle.Length { return mygostyle.Px(size() * 9 / 16) }),
+		mygostyle.Radius(videoRadius), mygostyle.Cursor(mygostyle.CursorPointer),
+	)
+	open.Children(func() {
+		widgets.Cover{
+			HoldArt: a.holdArt, ArtKey: artKey, Placeholder: hitPalette(h).Bg,
+			Size: ui.Untrack(size), Wide: true, Radius: videoRadius, Color: 1, Border: lightCoverBorder(),
+		}.ShowArtwork(func() (string, int) {
+			return h.ArtworkURL, a.tileArtPixels(c, size())
+		}).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill))
+		videoTimecode(a.songLength(h.DurationMS), false)
+	})
+	return open
+}
+
+func videoTimecode(length string, compact bool) {
+	if length == "" {
+		return
+	}
+	inset, height, font := float32(10), float32(21), float32(12)
+	if compact {
+		inset, height, font = 4, 16, 10
+	}
+	ui.Row().Key("timecode").Style(
+		mygostyle.Position(mygostyle.Absolute), mygostyle.Right(inset), mygostyle.Bottom(inset),
+		mygostyle.Background(mygostyle.RGBA(0, 0, 0, .74)), mygostyle.Radius(5),
+		mygostyle.Height(height), mygostyle.PaddingX(6), mygostyle.Align(mygostyle.Center),
+	).PassThrough(true).Children(func() {
+		ui.Text(length).Style(mygostyle.FontSize(font), mygostyle.FontFeatures("tnum"),
+			mygostyle.SingleLine(true), mygostyle.TextColor(mygostyle.RGB(255, 255, 255)))
+	})
+}
+
+func videoCaption(h client.SearchHit, subtitle func() string, action func()) {
+	ui.Row().Key("caption").Style(
+		mygostyle.Height(videoCaptionHeight), mygostyle.Align(mygostyle.Center), mygostyle.Gap(6),
+	).Children(func() {
+		ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
+			ui.Row().Style(mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
+				tileTitle(h.Name, 1).Style(mygostyle.FontSize(14), mygostyle.Shrink(1))
+				if h.ContentRating == "explicit" {
+					explicitBadge()
+				}
+			})
+			ui.Text(subtitle).Style(appleTileSubtitle, mygostyle.FixedLineHeight(tileSubLineH), mygostyle.TextColor(adaptiveInk.Muted))
+		})
+		action()
+	})
+}
+
+func videoSkeleton(slot int, size func() float32) {
+	ui.Column().Key(slot).Style(
+		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(size()) }), mygostyle.Gap(videoCaptionGap),
+	).Children(func() {
+		skeleton(1, 1).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Radius(videoRadius),
+			mygostyle.Height(func() mygostyle.Length { return mygostyle.Px(size() * 9 / 16) }))
+		ui.Row().Style(mygostyle.Height(videoCaptionHeight), mygostyle.Align(mygostyle.Center)).Children(func() {
+			ui.Column().Style(mygostyle.Grow(1), mygostyle.Gap(8)).Children(func() {
+				skeleton(1, 11).Style(mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(size() * .58) }))
+				skeleton(1, 9).Style(mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(size() * .38) }))
+			})
+			skeleton(tileControlSize, tileControlSize).Style(mygostyle.Radius(radiusFull))
+		})
+	})
+}
+
+func (a *App) videoSearchTile(h client.SearchHit, live func() client.SearchHit, key string, size func() float32, motion bool) {
+	hk := a.hitKey(h)
+	card := ui.Column().Key(key).Style(
+		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(size()) }), mygostyle.Gap(videoCaptionGap),
+	)
+	if motion {
+		card.Style(a.hitMotion(0))
+	}
+	card.Children(func() {
+		selected := func() bool { return a.sig.searchSelIdx.Is(hk) && !a.sig.artistActive.Get() }
+		click := func() { a.actOnVideo(ui.Untrack(live)) }
+		open := a.videoPoster(h, size, click)
+		focusRingWhen(open, videoRadius, func() bool { return selected() && a.keyedRing() })
+		ui.Effect(func() {
+			if selected() {
+				_ = a.sig.searchReveal.Get()
+				if a.searchReveal {
+					card.ScrollIntoView(ui.ScrollIntoViewOptions{})
+					a.searchReveal = false
+				}
+			}
+		})
+		state := ui.NewMemo(func() tileControlKey {
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
+			mark, _ := a.Store.HitMark(live())
+			start, starting := a.Store.Search.Starting[hk]
+			return tileControlKey{mark: mark, wait: a.waited(starting, start)}
+		})
+		videoCaption(h, func() string {
+			if state.Get().mark == store.MarkDone {
+				if spec := a.savedVideoText(h.ID, a.Store.HitRecord(live())); spec != "" {
+					return videoFacts(h.ArtistName, spec)
+				}
+			}
+			return a.tileLine(h)
+		}, func() {
+			label := func() string {
+				switch st := state.Get(); {
+				case st.mark == store.MarkDone:
+					return locales.TileInLibraryOpenLabel()
+				case st.mark == store.MarkActive:
+					return locales.TileInQueueOpenLabel()
+				case st.mark == store.MarkPaused:
+					return locales.TilePausedClickResumeTip()
+				case st.wait:
+					return locales.LinkStarting()
+				default:
+					return a.tileActionLabel(tileLabelDownload, h.Name)
+				}
+			}
+			ui.ButtonBase().Key("action").Label(label).Tooltip(label).OnClick(click).Style(
+				mygostyle.Width(tileControlSize), mygostyle.Height(tileControlSize), mygostyle.NoShrink(true),
+				mygostyle.Radius(radiusFull), mygostyle.Background(adaptiveInk.Wash),
+				mygostyle.Hover(mygostyle.Background(adaptiveInk.Track)), mygostyle.Cursor(mygostyle.CursorPointer),
+				mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+			).Children(func() {
+				ui.DynamicOn(state.Get, func(st tileControlKey) {
+					ic, ink := icDown, adaptiveInk.Fg
+					switch {
+					case st.mark == store.MarkDone:
+						ic, ink = icCheck, adaptiveInk.OK
+					case st.mark == store.MarkPaused:
+						ic = icPause
+					case st.mark == store.MarkActive:
+						ic, ink = icClock, adaptiveInk.Accent
+					case st.wait:
+						ui.Spinner().Style(mygostyle.FontSize(16), mygostyle.TextColor(adaptiveInk.Muted))
+						return
+					}
+					ui.Icon(ic).Style(mygostyle.FontSize(18), mygostyle.TextColor(ink))
+				})
+			})
+		})
+	})
+}
+
+func (a *App) savedVideoText(id string, mark *domain.ResourceMark) string {
+	if mark != nil && mark.File != nil {
+		return a.videoFileText(&store.Record{VideoFile: mark.File}, nil)
+	}
+	_ = a.sig.revQueue.Get()
+	_ = a.sig.revLibrary.Get()
+	ref := domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: id}
+	r := a.Store.Queue.Find(ref)
+	if r == nil || r.VideoFile == nil {
+		r = a.Store.Library.Videos.Find(id)
+	}
+	if r != nil && r.VideoFile != nil {
+		return a.videoFileText(r, nil)
+	}
+	_ = a.sig.revJobStatus.Get()
+	return a.videoFileText(r, a.Store.LastRun(ref))
+}
+
+func (a *App) actOnVideo(h client.SearchHit) {
+	mark, job := a.Store.HitMark(h)
+	switch mark {
+	case store.MarkActive, store.MarkDone:
+		a.openVideoJob(h.ID, job, a.Store.HitRecord(h))
+	default:
+		if _, starting := a.Store.Search.Starting[a.hitKey(h)]; !starting {
+			a.download(h)
+		}
+	}
+}
+
+func (a *App) openVideoJob(id, job string, mark *domain.ResourceMark) {
+	// Historical records may no longer have a run in the live snapshot.
+	// Use the queue's fallback fetch rather than offering to re-download.
+	r := &store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: id}, ActiveJobID: job}
+	if mark != nil {
+		r.VideoFile = mark.File
+	}
+	a.showDetails(r, nil, "")
 }
 
 // hitTile is an album's, a playlist's or an artist's tile: the cover large,
@@ -1319,6 +1550,10 @@ func skeletonMoreRows(g string) int {
 // rows at width so auto-pagination triggers at the same real-content threshold.
 func skeletonMoreHeight(g string, width float32) float32 {
 	rows := float32(skeletonMoreRows(g))
+	if g == "music-videos" {
+		w := gridCellWidth(width, tileGap, groupColumns(g, width, 0))
+		return rows*(w*9/16+videoCaptionGap+videoCaptionHeight) + (rows-1)*24
+	}
 	if isSongRowGroup(g) {
 		return rows*songHeight + (rows-1)*songGap
 	}
@@ -1427,12 +1662,6 @@ func (a *App) openSongPlace(h client.SearchHit, job string) {
 			a.OpenAlbum(client.SearchHit{Type: "album", ID: r.ID, Name: h.AlbumName, ArtistName: h.ArtistName, ArtistID: h.ArtistID, ArtworkURL: h.ArtworkURL,
 				ArtworkBgColor: h.ArtworkBgColor, ArtworkTextColor1: h.ArtworkTextColor1, ArtworkTextColor2: h.ArtworkTextColor2,
 				ArtworkTextColor3: h.ArtworkTextColor3, ArtworkTextColor4: h.ArtworkTextColor4, Resource: r})
-		case domain.ResourceMusicVideo:
-			if last := a.Store.LastRun(domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: r.ID}); last != nil {
-				a.OpenJob(last.ID)
-			} else {
-				a.downloadAgain(h)
-			}
 		}
 	}
 }

@@ -51,8 +51,7 @@ type LinkState int
 const (
 	LinkPending LinkState = iota
 	LinkReady
-	// LinkUnsupported: the backend parsed the link but does not download its
-	// type, such as a music video.
+	// LinkUnsupported: the backend parsed the link but does not download its type.
 	LinkUnsupported
 	LinkFailed
 )
@@ -250,7 +249,26 @@ func (s *Store) LookupOne(url string, then func(client.Lookup)) {
 
 // ResourceFor is the record mark of what a preview names, with the
 // newest news; nil for none.
-func (s *Store) ResourceFor(l client.Lookup) *domain.ResourceMark { return s.Latest(l.Resource) }
+func (s *Store) ResourceFor(l client.Lookup) *domain.ResourceMark {
+	if l.Type == "music-video" && l.Resource == nil {
+		return s.Latest(s.RecordMark(domain.ResourceMusicVideo, l.ID))
+	}
+	return s.Latest(l.Resource)
+}
+
+// RunningID also recognizes an MV run whose resource update arrived
+// before the job snapshot, or which was started without a catalog URL.
+func (s *Store) RunningID(l *Link) string {
+	if l.State == LinkReady && l.Lookup.Type == "music-video" {
+		if m := s.ResourceFor(l.Lookup); m != nil && m.ActiveJobID != "" {
+			return m.ActiveJobID
+		}
+	}
+	if j := s.Running(l); j != nil {
+		return j.ID
+	}
+	return ""
+}
 
 // Held reports whether amdl's record already holds what the preview names:
 // the song downloaded, or the album or playlist whole. A submit of it
@@ -268,7 +286,7 @@ func (s *Store) Held(l *Link) bool {
 func (s *Store) Startable() []*Link {
 	var out []*Link
 	for _, l := range s.Omni.Links {
-		if l.State == LinkReady && s.Running(l) == nil && !s.Held(l) {
+		if l.State == LinkReady && s.RunningID(l) == "" && !s.Held(l) {
 			out = append(out, l)
 		}
 	}

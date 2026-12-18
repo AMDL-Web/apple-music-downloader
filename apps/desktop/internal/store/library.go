@@ -44,6 +44,8 @@ type Record struct {
 	Name, By            string
 	ArtistID, ArtistURL string
 	Artwork             domain.Artwork
+	DurationMS          int
+	VideoFile           *domain.VideoFileSpec
 	// Storefront is the one its runs read it in, empty for the default
 	// account's.
 	Storefront  string
@@ -95,12 +97,14 @@ func (r Record) Link() string {
 // Mark is the record as a search hit's mark reads it.
 func (r Record) Mark() *domain.ResourceMark {
 	return &domain.ResourceMark{Kind: r.Ref.Kind, ID: r.Ref.ID, State: r.State, TracksDone: r.TracksDone, TracksWanted: r.TracksWanted,
-		WithheldCount: r.WithheldCount, WantedAll: r.WantedAll, ActiveJobID: r.ActiveJobID, Paused: r.Paused}
+		WithheldCount: r.WithheldCount, WantedAll: r.WantedAll, ActiveJobID: r.ActiveJobID, Paused: r.Paused, File: r.VideoFile}
 }
 
 // Library is the Library screen: the Apple Music account library the
 // backend keeps a copy of.
 type Library struct {
+	// Videos is the local downloads shelf, independent of AppleAccount.
+	Videos VideoLibrary
 	// AppleKind is the Apple tab's list, one of AppleKinds.
 	AppleKind   string
 	Apple       client.AppleLibraryPage
@@ -174,14 +178,14 @@ func (l *Library) reset() {
 // Open reports whether the Library screen follows the Apple library.
 func (l *Library) Open() bool { return l.open }
 
-// OpenLibrary reads the Apple library list.
+// OpenLibrary reads the selected library list.
 func (s *Store) OpenLibrary() {
 	s.Library.open = true
 	s.markDirty(DirtyLibrary)
 	s.Library.refresh(s)
 }
 
-// CloseLibrary stops the Library screen from following the Apple library.
+// CloseLibrary stops the Library screen from following its list.
 func (s *Store) CloseLibrary() {
 	if s.Library.open {
 		s.Library.open = false
@@ -190,10 +194,29 @@ func (s *Store) CloseLibrary() {
 	}
 }
 
-// SetAppleKind shows the Apple library's list of kind.
+// Kind identifies the displayed list without using the local video shelf
+// as an Apple account kind or changing the selected account.
+func (l *Library) Kind() string {
+	if l.Videos.Selected {
+		return "music-videos"
+	}
+	return l.AppleKind
+}
+
+// SetAppleKind switches the library list. Only account kinds read Apple.
 func (s *Store) SetAppleKind(kind string) {
 	l := &s.Library
-	if l.AppleKind == kind {
+	if l.Kind() == kind {
+		return
+	}
+	l.Videos.Selected = kind == "music-videos"
+	if l.Videos.Selected {
+		if l.Videos.Query != "" {
+			l.Videos.Query = ""
+			l.Videos.clearResults()
+		}
+		s.markDirty(DirtyLibrary)
+		l.refresh(s)
 		return
 	}
 	l.AppleKind = kind
@@ -365,7 +388,12 @@ func (l *Library) Mark(kind domain.ResourceKind, catalogID string) *domain.Resou
 }
 
 // recordMoved notes that amdl keeps record ref, marking its Apple item.
-func (l *Library) recordMoved(ref domain.ResourceRef) { l.Kept[ref.ID] = true }
+func (l *Library) recordMoved(ref domain.ResourceRef) {
+	l.Kept[ref.ID] = true
+	if ref.Kind == domain.ResourceMusicVideo {
+		l.Videos.Stale = true
+	}
+}
 
 // AppleSongMark is how an Apple Music library song stands in amdl's records:
 // MarkDone / MarkActive / MarkPaused from its latest mark, holding MarkActive
@@ -614,6 +642,9 @@ func (s *Store) mergeInFlightSongMarks(items []domain.AppleLibraryItem) {
 // recordForgotten drops stale song marks and Added entries tied to a deleted
 // record so Library tiles and song rows return cleanly to Add.
 func (l *Library) recordForgotten(ref domain.ResourceRef) {
+	if ref.Kind == domain.ResourceMusicVideo {
+		l.Videos.Stale = true
+	}
 	if ref.Kind == domain.ResourceAlbum {
 		if l.songReadGen != nil {
 			l.songReadGen[ref.ID]++
@@ -668,13 +699,17 @@ func (l *Library) recordForgotten(ref domain.ResourceRef) {
 	}
 }
 
-// refresh reads the Apple list again, keeping what it shows until the
+// refresh reads the selected list again, keeping what it shows until the
 // answer.
 func (l *Library) refresh(s *Store) {
 	if !l.open || s.client == nil {
 		return
 	}
 	l.gen++
+	if l.Videos.Selected {
+		l.readVideos(s, 0)
+		return
+	}
 	l.readApple(s, l.gen)
 }
 
@@ -719,7 +754,8 @@ func playlistRecord(p client.PlaylistRecord) Record {
 
 func musicVideoRecord(mv client.MusicVideoRecord) Record {
 	return Record{Ref: domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: mv.ID}, Name: mv.Name, By: mv.ArtistName, ArtistID: mv.ArtistID, ArtistURL: mv.ArtistURL, Artwork: mv.Artwork,
-		Storefront: mv.PinnedStorefront, ResolvedAt: mv.ResolvedAt != nil, Catalog: mv.CatalogState, Paused: mv.Paused, ActiveJobID: mv.ActiveJobID,
+		DurationMS: mv.DurationMS, VideoFile: mv.File,
+		Storefront: cmp.Or(mv.PinnedStorefront, mv.StorefrontRead), ResolvedAt: mv.ResolvedAt != nil, Catalog: mv.CatalogState, Paused: mv.Paused, ActiveJobID: mv.ActiveJobID,
 		Rollup: mv.Rollup, WantedAll: true, ActivityAt: mv.ActivityAt}
 }
 
@@ -1046,7 +1082,7 @@ func readAppleRemaining(ctx context.Context, c *client.Client, kind, account str
 // new items for the current kind or finishes.
 func (s *Store) PollAppleSync() {
 	l := &s.Library
-	if !l.open || s.client == nil || l.syncPolling {
+	if !l.open || l.Videos.Selected || s.client == nil || l.syncPolling {
 		return
 	}
 	c, ctx, gen := s.client, s.ctx, l.gen

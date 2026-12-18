@@ -66,7 +66,13 @@ func (a *App) OpenJob(id string) {
 	s := a.Store
 	a.openedByJob = true
 	a.fromLibraryAlbum = false
-	h, album := s.JobAlbum(s.Job(id))
+	j := s.Job(id)
+	h, album := s.JobAlbum(j)
+	if j.IsMusicVideo() && a.fly.next != heroFrom(j) {
+		// The queue thumbnail is cropped square; don't stretch it into
+		// the full poster during a shared-element transition.
+		a.fly.next = ""
+	}
 	a.openPage(domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}, id)
 	if album {
 		s.OpenAlbum(h)
@@ -254,8 +260,21 @@ func (a *App) albumScreen(_ float32) {
 		return heroColorsFor(a.pagePalette(), a.rawTokens(c))
 	})
 
+	isVideo := func() bool {
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revAlbum.Get()
+		return s.Search.Album.ID == "" && s.Detail().IsMusicVideo()
+	}
 	layoutFn := func() heroLayout {
-		return pageHero(a.pageWidth(), a.heroCompact())
+		l := pageHero(a.pageWidth(), a.heroCompact())
+		if isVideo() {
+			l.posterWidth = 440
+			if l.compact || a.pageWidth() < 900 {
+				l.posterWidth = 256
+			}
+			l.width -= l.posterWidth - l.cover
+		}
+		return l
 	}
 
 	// The head is as tall whatever its title (collectionHero), so the lower
@@ -268,13 +287,24 @@ func (a *App) albumScreen(_ float32) {
 		style.Left(0), style.Right(0), style.Bottom(0),
 		style.Align(style.Stretch),
 		style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
-	).Label(locales.AlbumTracksLabel())
+	).Label(func() string {
+		if isVideo() {
+			return locales.LinkMusicVideo()
+		}
+		return locales.AlbumTracksLabel()
+	})
 	a.flyPanel(lower)
 	lower.Children(func() {
 		rows := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Stretch))
 		a.flyRows(rows)
 		rows.Children(func() {
-			a.pageTracks(hcLive.accent.Get)
+			ui.DynamicOn(isVideo, func(video bool) {
+				if video {
+					a.videoPanel(hcLive.accent.Get)
+				} else {
+					a.pageTracks(hcLive.accent.Get)
+				}
+			})
 			ui.DynamicOn(func() string {
 				_ = a.sig.revJobStatus.Get()
 				if j := s.Detail(); j != nil {
@@ -296,9 +326,10 @@ func (a *App) albumScreen(_ float32) {
 	})
 
 	type pageHeroMountKey struct {
-		albumID string
-		jobID   string
-		compact bool
+		albumID     string
+		jobID       string
+		compact     bool
+		posterWidth float32
 	}
 
 	ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0)).Children(func() {
@@ -315,7 +346,8 @@ func (a *App) albumScreen(_ float32) {
 			if p.ID == "" && j != nil {
 				jid = j.ID
 			}
-			return pageHeroMountKey{albumID: p.ID, jobID: jid, compact: a.heroCompact()}
+			l := layoutFn()
+			return pageHeroMountKey{albumID: p.ID, jobID: jid, compact: l.compact, posterWidth: l.posterWidth}
 		}, func(mk pageHeroMountKey) {
 			if mk.albumID == "" && mk.jobID == "" {
 				return
@@ -349,7 +381,8 @@ func (a *App) albumScreen(_ float32) {
 					tone, dim, shadow, border, videoFade, jump := a.flyCover()
 					return widgets.Cover{
 						ArtTemplate:  artwork,
-						ArtPx:        512,
+						ArtPx:        max(512, int(size*2)),
+						Wide:         mk.posterWidth > 0,
 						Image:        a.Art.Preview(artwork),
 						HoldArt:      holdArt,
 						ArtKey:       artKey,
@@ -428,7 +461,11 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 		unit string
 	}
 	ui.Row().Style(style.Gap(heroGap), style.MaxWidth(heroBand)).Children(func() {
-		for idx := range 4 {
+		slots := 4
+		if l0.posterWidth > 0 {
+			slots = 3
+		}
+		for idx := range slots {
 			i := idx
 			nameMemo := ui.NewMemo(func() string {
 				bf := figsMemo.Get()
@@ -580,6 +617,9 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 			})
 		}
 	})
+	if l0.posterWidth > 0 {
+		return // the standalone video panel owns progress
+	}
 	ui.Show(func() bool {
 		_ = a.sig.revJobStatus.Get()
 		return s.Detail() != nil
@@ -655,6 +695,12 @@ func (a *App) pageHead(l heroLayout, p *store.AlbumPage, j *store.Job, pal Palet
 				a.openArtistDirect(artistHit, sf)
 			}
 		}
+	}
+	if !album && j.IsMusicVideo() {
+		_ = a.jobRev(j.ID)
+		_, year := releaseDateForms(j.ReleaseDate)
+		h.kicker = videoFacts(locales.LinkMusicVideo(), year, a.videoDuration(a.videoRecord(j), j))
+		return h
 	}
 	// What the download made of it, once known, stands for what the album
 	// offers.
@@ -736,12 +782,23 @@ func (a *App) pageFigures(l heroLayout, p *store.AlbumPage, j *store.Job, f albu
 		if r := locales.FormatRemaining(j.RemainingAt(c.Now())); r != "" {
 			out[2] = figure{name: locales.AlbumFigureLeft(), value: r}
 		}
+		if p.ID == "" && j.IsMusicVideo() {
+			return out
+		}
 		done, total := jobTracks(j)
 		return append(out, count(done, total))
 	case j != nil:
 		var d time.Duration
 		if j.StartedAt != nil && j.FinishedAt != nil {
 			d = j.FinishedAt.Sub(*j.StartedAt)
+		}
+		if p.ID == "" && j.IsMusicVideo() {
+			file := videoFile(a.videoRecord(j), j)
+			out := []figure{}
+			if file.QualityLabel != "" {
+				out = append(out, figure{name: locales.VideoQuality(), value: file.QualityLabel})
+			}
+			return append(out, size(file.FileSize), took(d))
 		}
 		done, total := jobTracks(j)
 		if j.Status == domain.JobCompleted && p.ID != "" {
@@ -1205,15 +1262,17 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 				})
 			}
 		}
-		button(buttonOnArt, retryWord(j), nil).OnClick(func() {
-			if !live {
-				return
-			}
-			if cur := s.Detail(); cur != nil {
-				s.Retry(cur.ID)
-				a.Sync()
-			}
-		})
+		if p.ID != "" || !j.IsMusicVideo() {
+			button(buttonOnArt, retryWord(j), nil).OnClick(func() {
+				if !live {
+					return
+				}
+				if cur := s.Detail(); cur != nil {
+					s.Retry(cur.ID)
+					a.Sync()
+				}
+			})
+		}
 	case domain.JobCompleted:
 		if p.ID != "" {
 			again()
@@ -1356,6 +1415,11 @@ func (a *App) pageArtist(p *store.AlbumPage, j *store.Job, name string) (client.
 	}
 	if j != nil && j.Type != "playlist" && j.Type != "station" {
 		id = cmp.Or(id, ampapi.ArtistIDFromURL(j.ArtistURL))
+		if id == "" && j.IsMusicVideo() {
+			if r := a.videoRecord(j); r != nil {
+				id, artistURL = r.ArtistID, r.ArtistURL
+			}
+		}
 		if id == "" && j.Type == "artist" {
 			id = ampapi.ArtistIDFromURL(j.Input)
 		}

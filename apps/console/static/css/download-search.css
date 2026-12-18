@@ -53,6 +53,85 @@
   list-style: none;
 }
 
+.library-videos {
+  container-type: inline-size;
+}
+
+.new-wall[data-kind="music-video"] {
+  --cols: 3;
+}
+
+@container (max-width: 739px) {
+  .new-wall[data-kind="music-video"] {
+    --cols: 2;
+  }
+}
+
+@container (max-width: 479px) {
+  .new-wall[data-kind="music-video"] {
+    --cols: 1;
+  }
+
+  .new-search-group .new-wall[data-kind="music-video"]:not([data-expanded]) {
+    grid-auto-columns: 78%;
+  }
+}
+
+.new-tile[data-kind="music-video"] .art {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--r-card);
+}
+
+.video-time {
+  position: absolute;
+  right: var(--s-2);
+  bottom: var(--s-2);
+  padding: 2px var(--s-1_5);
+  border-radius: var(--r-control);
+  background: color-mix(in srgb, var(--on-art-dark) 72%, transparent);
+  color: var(--on-art-light);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+}
+
+.video-caption {
+  display: flex;
+  gap: var(--s-2);
+  align-items: center;
+  min-height: 40px;
+}
+
+.new-tile-job + .video-caption {
+  margin-top: var(--s-2);
+}
+
+.video-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.video-copy .wall-sub {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.video-caption .new-tile-go {
+  position: relative;
+  inset: auto;
+  flex: none;
+  opacity: 1;
+  background: var(--bg-hover);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.new-tile[data-prior="complete"] .video-caption .new-tile-go:not(:hover) {
+  color: var(--success-text);
+}
+
 @container (max-width: 959px) {
   .new-wall {
     --cols: 3;

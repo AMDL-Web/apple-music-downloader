@@ -1,7 +1,7 @@
 // What a job list row and the job drawer say about a job. Pure: the views
 // (views/queue-row.js, views/drawer*.js) only draw what these return.
 
-import { jobTitle, jobSubtitle, typeLabel, isUnresolved, linkLabel, unresolvedHint, errorSummary, codecLabel, codecMeaning, bytes } from './format.js';
+import { jobTitle, jobSubtitle, typeLabel, isUnresolved, linkLabel, unresolvedHint, errorSummary, codecLabel, codecMeaning, bytes, trackLength } from './format.js';
 import { jobCounts, jobStatusView, activityView } from './status.js';
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -36,7 +36,7 @@ export function activeFirst(jobs) {
  * `progress` whether the row draws the progress bar (queued and running only);
  * `iconOnly` whether the status is the icon alone (a plain completed job).
  */
-export function rowView(job, defaultStorefront = '') {
+export function rowView(job, defaultStorefront = '', record = null) {
   const c = jobCounts(job);
   const view = jobStatusView(job);
   const failed = job.status === 'failed';
@@ -55,9 +55,14 @@ export function rowView(job, defaultStorefront = '') {
   } else {
     title = jobTitle(job);
     if (jobSubtitle(job)) parts.push(jobSubtitle(job));
-    if (job.type && job.type !== 'album') parts.push(typeLabel(job.type));
+    const video = job.type === 'music-video';
+    if (video) {
+      parts.push('MV');
+      const length = trackLength(job.duration_ms || record?.duration_ms);
+      if (length) parts.push(length);
+    } else if (job.type && job.type !== 'album') parts.push(typeLabel(job.type));
     if (job.storefront && defaultStorefront && job.storefront.toLowerCase() !== defaultStorefront.toLowerCase()) parts.push(job.storefront.toUpperCase());
-    if (!progress && c.total > 0) {
+    if (!video && !progress && c.total > 0) {
       if (job.status === 'completed' && c.failed === 0) parts.push(plural(c.total, 'track', 'tracks'));
       else if (c.done > 0 || c.failed > 0) parts.push(`${c.done} of ${plural(c.total, 'track', 'tracks')}${c.failed > 0 ? `, ${c.failed} failed` : ''}`);
     }

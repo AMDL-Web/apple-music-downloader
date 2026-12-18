@@ -60,19 +60,20 @@ export function useDrawerDetail({ jobId, app }) {
 
   // Once the snapshot for this jobId arrives, open the per-job stream right
   // away for active jobs. For an already-terminal job, defer the history
-  // replay until the user expands the collapsed Details section.
+  // replay until the user expands Details. A video shows Activity inline.
   const loaded = Boolean(detail && detail.job && detail.job.id === jobId);
   const loadedTerminal = Boolean(loaded && isTerminal(detail.job.status));
+  const replay = historyRequested || (loaded && detail.job.type === 'music-video');
   useEffect(() => {
     if (!loaded) return;
-    if (!loadedTerminal || historyRequested) setStreamActive(true);
+    if (!loadedTerminal || replay) setStreamActive(true);
     else setStreamEnded(true);
-  }, [loaded, loadedTerminal, historyRequested, jobId]);
+  }, [loaded, loadedTerminal, replay, jobId]);
 
   useEffect(() => {
     if (!loaded || !streamActive) return undefined;
     const openedTerminal = Boolean(detailRef.current && detailRef.current.job && isTerminal(detailRef.current.job.status));
-    const startCursor = historyRequested ? null : (detailRef.current && detailRef.current.cursor) ?? null;
+    const startCursor = replay ? null : (detailRef.current && detailRef.current.cursor) ?? null;
     if (!openedTerminal) setStreamEnded(false);
     const coalescer = createCoalescer((batch) => setDetail((d) => (d && d.job && d.job.id === jobId ? applyJobEvents(d, batch) : d)), 100);
     const client = new StreamClient({
@@ -100,7 +101,7 @@ export function useDrawerDetail({ jobId, app }) {
       client.stop();
       releaseSecondary(client);
     };
-  }, [loaded, streamActive, jobId, streamKey, historyRequested]);
+  }, [loaded, streamActive, jobId, streamKey, replay]);
 
   // A finished job's stream ends (204), so later changes made elsewhere reach
   // the drawer only through the overview feed: a delete, or a retry that starts

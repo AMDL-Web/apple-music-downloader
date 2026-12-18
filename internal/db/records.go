@@ -156,8 +156,26 @@ const musicVideoColumns = `id, name, artist_name, artist_id, artist_url, album_n
 	artwork, resolved_at, storefront_read, pinned_storefront, catalog_state, paused, priority, overrides,
 	tracks_wanted, tracks_done, tracks_failed, tracks_given_up, tracks_missing, state, added_at, refreshed_at, completed_at, updated_at`
 
+// A standalone video has one main file. Join on its complete key so listing a
+// page costs one query, and a reset or missing file never advertises old specs.
+const videoFileJoin = ` LEFT JOIN files vf ON vf.owner_kind = 'music-video'
+	AND vf.owner_id = r.id AND vf.song_id = r.id AND vf.slot = 'main' AND vf.audio_state = 'done'`
+const videoFileColumns = `, vf.codec, vf.quality_label, vf.file_size, vf.last_run_id`
+
+type videoFileRow struct {
+	codec, quality, run sql.NullString
+	size                sql.NullInt64
+}
+
+func (v videoFileRow) spec() *domain.VideoFileSpec {
+	if v.codec.String == "" && v.quality.String == "" && v.size.Int64 <= 0 {
+		return nil
+	}
+	return &domain.VideoFileSpec{Codec: v.codec.String, QualityLabel: v.quality.String, FileSize: v.size.Int64, LastJobID: v.run.String}
+}
+
 func getMusicVideo(ctx context.Context, q rowQueryer, id string) (domain.MusicVideo, error) {
-	mv, err := scanMusicVideo(q.QueryRowContext(ctx, `SELECT `+musicVideoColumns+` FROM music_videos WHERE id = ?`, id))
+	mv, err := scanMusicVideo(q.QueryRowContext(ctx, `SELECT `+qualifyColumns("r.", musicVideoColumns)+videoFileColumns+` FROM music_videos r`+videoFileJoin+` WHERE r.id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.MusicVideo{}, ErrRecordNotFound
 	}
@@ -166,6 +184,7 @@ func getMusicVideo(ctx context.Context, q rowQueryer, id string) (domain.MusicVi
 
 func scanMusicVideo(row jobScanner) (domain.MusicVideo, error) {
 	var (
+		file                                    videoFileRow
 		mv                                      domain.MusicVideo
 		artwork, catalogState, overrides, state string
 		added, updated                          string
@@ -174,10 +193,12 @@ func scanMusicVideo(row jobScanner) (domain.MusicVideo, error) {
 	err := row.Scan(
 		&mv.ID, &mv.Name, &mv.ArtistName, &mv.ArtistID, &mv.ArtistURL, &mv.AlbumName, &mv.AlbumID, &mv.ReleaseDate, &mv.Genre, &mv.DurationMS, &mv.ISRC, &mv.ContentRating,
 		&artwork, &resolved, &mv.StorefrontRead, &mv.PinnedStorefront, &catalogState, &mv.Paused, &mv.Priority, &overrides,
-		&mv.TracksWanted, &mv.TracksDone, &mv.TracksFailed, &mv.TracksGivenUp, &mv.TracksMissing, &state, &added, &refreshed, &completed, &updated)
+		&mv.TracksWanted, &mv.TracksDone, &mv.TracksFailed, &mv.TracksGivenUp, &mv.TracksMissing, &state, &added, &refreshed, &completed, &updated,
+		&file.codec, &file.quality, &file.size, &file.run)
 	if err != nil {
 		return domain.MusicVideo{}, err
 	}
+	mv.File = file.spec()
 	if mv.Artwork, err = decodeArtwork(artwork); err != nil {
 		return domain.MusicVideo{}, fmt.Errorf("music-video %s: %w", mv.ID, err)
 	}

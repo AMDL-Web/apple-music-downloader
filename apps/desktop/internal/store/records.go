@@ -121,6 +121,10 @@ func (s *Store) applyDecodedResource(r Record) {
 func (s *Store) putMark(mark domain.ResourceMark) {
 	ref := domain.ResourceRef{Kind: mark.Kind, ID: mark.ID}
 	old, had := s.Records.marks[ref]
+	// SSE decodes a fresh pointer even when the main file hasn't changed.
+	if old.File != nil && mark.File != nil && *old.File == *mark.File {
+		mark.File = old.File
+	}
 	s.Records.marks[ref] = mark
 	delete(s.Records.gone, ref)
 	if had && old == mark {

@@ -18,6 +18,7 @@ import { html, useState } from '../ui/preact.js';
 import { artPalette, paletteStyle, artWidths, linkLabel } from '../lib/format.js';
 import { kindLabel, previewFacts, needsAttention, ROWS_SHOWN, LOOKUP_LIMIT } from '../lib/lookup.js';
 import { markedFiles } from '../lib/marks.js';
+import { videoSpecs } from '../lib/music-video.js';
 import { Card, Button, Icon, Artwork, Skeleton } from '../ui/components.js';
 import { MarkNote, markHref } from './download-mark.js';
 
@@ -34,6 +35,7 @@ const breakable = (text) => text.split('/').map((part, i, all) => (i < all.lengt
 // artist or station would read every track of a whole catalog.
 const QUALITY_TYPES = ['album', 'song', 'music-video'];
 const LINK_ART = artWidths(48);
+const VIDEO_ART = [96, 192, 288];
 
 /**
  * Props: entries (scanLinks), statusOf(url) (the lookup status, with
@@ -87,6 +89,7 @@ function LinkRow({ entry, status, issue, mark, picked, row }) {
   const facts = previewFacts(data);
   const palette = data ? artPalette(data) : null;
   const kind = link ? link.kind : 'invalid';
+  const video = kind === 'music-video';
   const typeText = data && data.type ? kindLabel(data.type) : link ? kindLabel(link.kind, link.trackId) : 'Not Apple Music';
   const loading = status.state === 'loading' || status.state === 'queued';
   // A row with no preview is titled by its link, cut like a Queue row's so
@@ -106,7 +109,8 @@ function LinkRow({ entry, status, issue, mark, picked, row }) {
     ...(facts ? facts.facts.filter((f) => f.key !== 'type' && f.key !== 'genre') : []),
     artist ? { key: 'scope', text: 'Whole discography' } : null,
   ].filter(Boolean);
-  const probed = data && !blocked ? row.probed(entry.url) : null;
+  const savedVideo = video && mark?.state === 'complete';
+  const probed = data && !blocked && !savedVideo ? row.probed(entry.url) : null;
   // Download again replaces the downloaded tracks; a run in the queue has them already.
   const onDisk = !blocked && mark && mark.state !== 'active' ? markedFiles(mark) : 0;
   return html`<li
@@ -132,7 +136,7 @@ function LinkRow({ entry, status, issue, mark, picked, row }) {
       />
     </label>
     ${data
-      ? html`<${Artwork} url=${data.artwork_url} bg=${palette && palette.bg} px=${100} widths=${LINK_ART} sizes="48px" className="art-48 new-link-art" />`
+      ? html`<${Artwork} url=${data.artwork_url} bg=${palette && palette.bg} wide=${video} px=${video ? 192 : 100} widths=${video ? VIDEO_ART : LINK_ART} sizes=${video ? '96px' : '48px'} className="art-48 new-link-art" />`
       : html`<div class="art art-48 new-link-art" aria-hidden="true">
           ${loading ? html`<${Skeleton} kind="tile" />` : html`<span class="art-glyph"><${Icon} name=${link ? 'music' : 'circle-slash'} /></span>`}
         </div>`}
@@ -151,7 +155,7 @@ function LinkRow({ entry, status, issue, mark, picked, row }) {
       ${link && link.noStorefront && link.storefront && !issue
         ? html`<span class="new-link-note" data-note="storefront">No storefront in the link: read as ${link.storefront.toUpperCase()}, like the other links</span>`
         : null}
-      ${mark && !blocked ? html`<${MarkNote} mark=${mark} href=${markHref(mark, row.jobHref)} />` : null}
+      ${mark && !blocked ? html`<${MarkNote} mark=${mark} href=${markHref(mark, row.jobHref)} specs=${savedVideo ? videoSpecs(mark.resource.file) : ''} />` : null}
       ${probed
         ? html`<span class="new-link-will">
             <span>Will download: ${keepSpec(probed.text)}</span>
@@ -176,11 +180,11 @@ function LinkRow({ entry, status, issue, mark, picked, row }) {
             icon="disc"
             className="new-link-quality"
             aria-label="Available qualities"
-            title="See which formats each track offers"
+            title=${video ? 'See available video qualities' : 'See which formats each track offers'}
             onClick=${() => row.onQuality(entry, data)}
           >Available qualities</${Button}>`
         : null}
-      ${onDisk
+      ${onDisk && !video
         ? html`<${Button} size="sm" icon="rotate" className="new-link-again" onClick=${() => row.onAgain(entry.url, mark)}>Download again</${Button}>`
         : null}
       ${status.state === 'error' && issue && !issue.blocking
