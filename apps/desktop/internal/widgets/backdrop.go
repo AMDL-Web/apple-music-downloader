@@ -49,6 +49,8 @@ type backdropPaint struct {
 	flat   bool
 }
 
+func (b *backdropPaint) unlit() bool { return b.flat || b.light.A == 0 && b.deep.A == 0 }
+
 // Show builds the backdrop as a layer under its parent's other children.
 func (b Backdrop) Show() {
 	ShowBackdrop(func() Backdrop { return b })
@@ -125,7 +127,7 @@ func ShowBackdrop(read func() Backdrop) {
 	host.Children(func() {
 		ui.Show(opaqueGround.Get, func() {
 			layerWall = ui.Element{}
-			layerOpaque = ui.Box().Key("layer").Style(s.Width(s.Fill), s.Height(s.Fill)).Cache().Draw(paint.drawGlow())
+			layerOpaque = ui.Box().Key("layer").Style(s.Width(s.Fill), s.Height(s.Fill)).Hidden(paint.unlit()).Cache().Draw(paint.drawGlow())
 		}, func() {
 			layerOpaque = ui.Element{}
 			// Over a wallpaper, render uncached so glowOverBackdrop reads the
@@ -146,7 +148,9 @@ func ShowBackdrop(read func() Backdrop) {
 		if *paint != next {
 			*paint = next
 			if layerOpaque.Valid() {
-				layerOpaque.Cache()
+				// Even an empty cached layer renders into a full-size bitmap.
+				// Follow the mixed colors so the last lit frame still draws.
+				layerOpaque.Hidden(next.unlit()).Cache()
 				layerOpaque.Repaint()
 			}
 			if layerWall.Valid() {

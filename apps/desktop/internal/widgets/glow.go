@@ -129,7 +129,7 @@ func (b *backdropPaint) drawGlow() func(*ui.Painter, ui.Rect) {
 	v := glow.NewValues()
 	v.Vec3(glowLightDisc, lightX, lightY, lightR).Float(glowSigma, glowSigmaDIPs)
 	return func(p *ui.Painter, r ui.Rect) {
-		if b.flat || (b.light.A == 0 && b.deep.A == 0) {
+		if b.unlit() {
 			return
 		}
 		v.Color(glowGround, b.ground).Color(glowLight, b.light).Color(glowDeep, b.deep)
@@ -142,7 +142,7 @@ func (b *backdropPaint) drawGlowOverBackdrop() func(*ui.Painter, ui.Rect) {
 	v := glowOverBackdrop.NewValues()
 	v.Vec3(glowBGLLightDisc, lightX, lightY, lightR).Float(glowBGLSigma, glowSigmaDIPs)
 	return func(p *ui.Painter, r ui.Rect) {
-		if b.flat || (b.light.A == 0 && b.deep.A == 0) {
+		if b.unlit() {
 			return
 		}
 		v.Color(glowBGLLight, b.light).Color(glowBGLDeep, b.deep)

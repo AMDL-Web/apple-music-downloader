@@ -243,3 +243,46 @@ func TestBackdropEasesMidFlightPaletteArrivalAndContinuesAtRest(t *testing.T) {
 		t.Errorf("backdrop flashed leaving palette after Back landed: plainG=%d afterBackG=%d", plainG, afterBackG)
 	}
 }
+
+// A screen with no palette, including the first frames before the GPU
+// is ready, should not draw an empty, full-size cache. As soon as the
+// light has color the same layer must paint again, including after a
+// return to the unlit screen.
+func TestBackdropSkipsEmptyLayer(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	plain := Backdrop{Ground: s.Hex("#111219"), Strength: 0.55, Height: 48}
+	lit := plain
+	lit.Light, lit.Deep = s.Hex("#e15eae"), s.Hex("#813154")
+	cur := ui.NewSignalFunc(plain, nil)
+	var c *ui.Context
+	tt := ui.NewTester(func() {
+		c = ui.Current()
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(plain.Ground)).Children(func() { ShowBackdrop(cur.Get) })
+	}, 64, 48)
+	t.Cleanup(tt.Close)
+	sample := func() uint8 { return tt.Image().RGBAAt(32, 24).R }
+	show := func(b Backdrop) {
+		c.DisableAnimations()
+		cur.Set(b)
+		tt.Frame()
+	}
+	ground := sample()
+	if n := tt.Stats().Layers; n != 0 {
+		t.Fatalf("empty backdrop rendered %d layers", n)
+	}
+	show(lit)
+	glow := sample()
+	if glow <= ground {
+		t.Fatal("palette did not light the backdrop")
+	}
+	before := tt.Stats().Layers
+	show(plain)
+	if sample() != ground || tt.Stats().Layers != before {
+		t.Fatal("unlit backdrop retained or redrew its cached light")
+	}
+	show(lit)
+	if sample() != glow {
+		t.Fatal("returning light missed its first frame")
+	}
+}
