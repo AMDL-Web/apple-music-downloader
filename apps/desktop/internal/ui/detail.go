@@ -576,9 +576,7 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 			n := monoFn(func() string {
 				return fmt.Sprint(idxMemo.Get())
 			}, 12).Style(s.TextColor(adaptiveInk.Faint), s.Width(trackNumber), s.TextAlign(s.Center))
-			if initial.Kind != "music-video" {
-				a.playerNumber(n, initial.AdamID, -1, itemID, func() bool { return !restrictedMemo.Get() })
-			}
+			a.playerNumberWithKind(n, initial.AdamID, -1, itemID, initial.Kind == "music-video", func() bool { return !restrictedMemo.Get() })
 			trackNamesStyledFn(titleMemo.Get, false, func() s.Color {
 				if restrictedMemo.Get() {
 					return adaptiveInk.Muted

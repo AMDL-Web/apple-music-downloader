@@ -272,18 +272,27 @@ func (a *App) detailItemsByAdamID() map[string]*domain.JobItem {
 // The primary queue is the track list on screen. A job can be visible
 // while catalog metadata loads and may contain only part of the album.
 func (a *App) firstPlayable() (index int, item string) {
+	p := a.Player
 	page := &a.Store.Search.Album
 	if page.ID != "" && page.Status == store.SearchReady {
 		byAdam := a.detailItemsByAdamID()
 		for i, t := range page.Album.Tracks {
-			if t.Kind != "music-video" && ampapi.IsCatalogID(t.ID) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
+			isVideo := t.Kind == "music-video"
+			if (!isVideo && !p.Enabled()) || (isVideo && !p.CanPlayVideo()) {
+				continue
+			}
+			if ampapi.IsCatalogID(t.ID) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
 				return i, ""
 			}
 		}
 	} else if job := a.Store.Detail(); job != nil {
 		items := a.Store.JobItems(job.ID)
 		for i := range items {
-			if items[i].Kind != "music-video" && ampapi.IsCatalogID(items[i].AdamID) && !jobItemRightsRestricted(&items[i]) {
+			isVideo := items[i].Kind == "music-video"
+			if (!isVideo && !p.Enabled()) || (isVideo && !p.CanPlayVideo()) {
+				continue
+			}
+			if ampapi.IsCatalogID(items[i].AdamID) && !jobItemRightsRestricted(&items[i]) {
 				return -1, items[i].ID
 			}
 		}
@@ -296,7 +305,7 @@ func (a *App) playerCollection(live bool) {
 		return
 	}
 	ui.Show(func() bool {
-		if !a.Player.Enabled() {
+		if !a.Player.Enabled() && !a.Player.CanPlayVideo() {
 			return false
 		}
 		_ = a.sig.revAlbum.Get()
@@ -306,20 +315,40 @@ func (a *App) playerCollection(live bool) {
 		return index >= 0 || id != ""
 	}, func() {
 		button(buttonOnArt, locales.PlayerPlayAll(), icPlayerPlay).Key("play-all").OnClick(func() {
-			if !live || !a.Player.Enabled() {
+			if !live || (!a.Player.Enabled() && !a.Player.CanPlayVideo()) {
 				return
 			}
 			if index, item := a.firstPlayable(); index >= 0 {
-				a.Player.playAll(a.albumQueue(index))
+				q, idx := a.albumQueue(index)
+				a.Player.playAll(q, idx)
+				if idx >= 0 && idx < len(q) && q[idx].IsVideo {
+					a.Player.expanded.Set(true)
+				}
 			} else if item != "" {
-				a.Player.playAll(a.jobQueue(item))
+				q, idx := a.jobQueue(item)
+				a.Player.playAll(q, idx)
+				if idx >= 0 && idx < len(q) && q[idx].IsVideo {
+					a.Player.expanded.Set(true)
+				}
 			}
 		})
 	})
 }
 
-func (a *App) playAlbum(index int) { a.Player.play(a.albumQueue(index)) }
-func (a *App) playJob(item string) { a.Player.play(a.jobQueue(item)) }
+func (a *App) playAlbum(index int) {
+	q, idx := a.albumQueue(index)
+	a.Player.play(q, idx)
+	if idx >= 0 && idx < len(q) && q[idx].IsVideo {
+		a.Player.expanded.Set(true)
+	}
+}
+func (a *App) playJob(item string) {
+	q, idx := a.jobQueue(item)
+	a.Player.play(q, idx)
+	if idx >= 0 && idx < len(q) && q[idx].IsVideo {
+		a.Player.expanded.Set(true)
+	}
+}
 
 func albumPageOrigin(page *store.AlbumPage) listening.Origin {
 	if page == nil {
@@ -394,7 +423,7 @@ func (a *App) albumQueue(index int) ([]listening.Track, int) {
 	q := make([]listening.Track, 0, len(tracks))
 	start := -1
 	for i, t := range tracks {
-		if t.Kind != "music-video" && ampapi.IsCatalogID(t.ID) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
+		if ampapi.IsCatalogID(t.ID) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
 			if i == index {
 				start = len(q)
 			}
@@ -410,7 +439,7 @@ func (a *App) albumQueue(index int) ([]listening.Track, int) {
 				Entry: albumEntry(page.ID, i), ID: t.ID, Title: t.Name, Artist: firstNonEmptyStr(t.ArtistName, album.artist),
 				Album: firstNonEmptyStr(t.AlbumName, album.title), Cover: art, Background: color, Motion: album.motion,
 				Storefront: firstNonEmptyStr(store.LinkStorefront(t.URL), sf), AlbumID: songAlbumID(albumID, t.ID, t.URL), ArtistID: artistID,
-				Duration: time.Duration(t.DurationMS) * time.Millisecond, Origin: origin,
+				Duration: time.Duration(t.DurationMS) * time.Millisecond, Origin: origin, IsVideo: t.Kind == "music-video",
 			})
 		}
 	}
@@ -432,7 +461,7 @@ func (a *App) jobQueue(item string) ([]listening.Track, int) {
 	items := a.Store.JobItems(j.ID)
 	for i := range items {
 		t := items[i]
-		if t.Kind == "music-video" || !ampapi.IsCatalogID(t.AdamID) || jobItemRightsRestricted(&items[i]) {
+		if !ampapi.IsCatalogID(t.AdamID) || jobItemRightsRestricted(&items[i]) {
 			continue
 		}
 		if t.ID == item {
@@ -444,7 +473,7 @@ func (a *App) jobQueue(item string) ([]listening.Track, int) {
 			bg = j.ArtworkBgColor
 		}
 		q = append(q, listening.Track{Entry: t.ID, ID: t.AdamID, Title: t.Title, Artist: t.Artist, Album: t.Album, Cover: art, Background: bg, Motion: master,
-			Storefront: firstNonEmptyStr(j.Storefront, a.Store.SearchRegion()), AlbumID: albumID, Duration: time.Duration(t.DurationMS) * time.Millisecond, Origin: origin})
+			Storefront: firstNonEmptyStr(j.Storefront, a.Store.SearchRegion()), AlbumID: albumID, Duration: time.Duration(t.DurationMS) * time.Millisecond, Origin: origin, IsVideo: t.Kind == "music-video"})
 	}
 	return q, start
 }
@@ -463,11 +492,16 @@ func songAlbumID(album, song, rawURL string) string {
 }
 
 func (a *App) playerSearch(h client.SearchHit) {
-	if a.Player == nil || h.Type == "music-video" || !ampapi.IsCatalogID(h.ID) {
+	if a.Player == nil || !ampapi.IsCatalogID(h.ID) {
 		return
 	}
+	isVideo := h.Type == "music-video"
 	canPlay := func() bool {
-		if !a.Player.Enabled() {
+		if isVideo {
+			if !a.Player.CanPlayVideo() {
+				return false
+			}
+		} else if !a.Player.Enabled() {
 			return false
 		}
 		_ = a.sig.revRecords.Get()
@@ -480,9 +514,12 @@ func (a *App) playerSearch(h client.SearchHit) {
 		a.playerEntry(h.ID, "", func() {
 			t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
 				Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Storefront: firstNonEmptyStr(store.LinkStorefront(h.URL), a.Store.SearchRegion()),
-				Duration: time.Duration(h.DurationMS) * time.Millisecond}
+				Duration: time.Duration(h.DurationMS) * time.Millisecond, IsVideo: isVideo}
 			t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
 			a.Player.play([]listening.Track{t}, 0)
+			if isVideo {
+				a.Player.expanded.Set(true)
+			}
 		})
 	})
 }
@@ -492,6 +529,10 @@ func albumEntry(page string, index int) string {
 }
 
 func (a *App) playerNumber(number ui.Element, id string, index int, item string, playable func() bool) {
+	a.playerNumberWithKind(number, id, index, item, false, playable)
+}
+
+func (a *App) playerNumberWithKind(number ui.Element, id string, index int, item string, isVideo bool, playable func() bool) {
 	p := a.Player
 	if p == nil || !ampapi.IsCatalogID(id) {
 		return
@@ -502,7 +543,13 @@ func (a *App) playerNumber(number ui.Element, id string, index int, item string,
 		entry = albumEntry(a.Store.Search.Album.ID, index)
 		play = func() { a.playAlbum(index) }
 	}
-	canPlay := func() bool { return p.Enabled() && (playable == nil || playable()) }
+	canPlay := func() bool {
+		ok := p.Enabled()
+		if isVideo {
+			ok = p.CanPlayVideo()
+		}
+		return ok && (playable == nil || playable())
+	}
 	number.Style(s.When(canPlay, s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0))),
 		s.When(func() bool { return canPlay() && p.Current().ID == id && p.Current().Entry == entry }, s.Opacity(0)))
 	ui.Show(canPlay, func() { a.playerEntry(id, entry, play) })

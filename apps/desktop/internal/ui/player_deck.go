@@ -136,73 +136,77 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.TextColor(deckWhite))
 	a.bindQualityOrderRoot(root)
 	root.Children(func() {
-		// Paint behind the controls, using the cover's layout from this frame.
-		light := ui.Box().Key("player-light")
-		var artwork func() ui.Rect
-		var back, mute, volume, extra, lyrics, queue ui.Element
-		detail, optionsOpen := ui.NewSignal(a.Settings.LyricDetail), ui.NewSignal(false)
-		head := ui.Row().Style(s.Height(func() s.Length { return s.Px(header()) }),
-			s.PaddingStart(func() float32 { return max(20, bar.Get().Left+captionGap) }),
-			s.PaddingEnd(func() float32 { return max(20, bar.Get().Right+captionGap) }),
-			s.Align(s.Center)).DragWindow()
-		deckPart(head, travel, .48, -10).Children(func() {
-			glassRow().Children(func() {
-				back = deckTool("collapse", locales.PlayerCollapse(), icChevron, nil, collapse).KeyShortcuts(0, ui.KeyEscape)
+		ui.Show(func() bool { return p.Current().IsVideo }, func() {
+			a.videoDeckContent(root, travel, header, collapse)
+		}, func() {
+			// Paint behind the controls, using the cover's layout from this frame.
+			light := ui.Box().Key("player-light")
+			var artwork func() ui.Rect
+			var back, mute, volume, extra, lyrics, queue ui.Element
+			detail, optionsOpen := ui.NewSignal(a.Settings.LyricDetail), ui.NewSignal(false)
+			head := ui.Row().Style(s.Height(func() s.Length { return s.Px(header()) }),
+				s.PaddingStart(func() float32 { return max(20, bar.Get().Left+captionGap) }),
+				s.PaddingEnd(func() float32 { return max(20, bar.Get().Right+captionGap) }),
+				s.Align(s.Center)).DragWindow()
+			deckPart(head, travel, .48, -10).Children(func() {
+				glassRow().Children(func() {
+					back = deckTool("collapse", locales.PlayerCollapse(), icChevron, nil, collapse).KeyShortcuts(0, ui.KeyEscape)
+				})
+				ui.Spacer()
+				glassRow().Style(s.Width(174), s.Padding(0, 10, 0, 4)).Children(func() { mute, volume = p.volumeRow(true) })
 			})
-			ui.Spacer()
-			glassRow().Style(s.Width(174), s.Padding(0, 10, 0, 4)).Children(func() { mute, volume = p.volumeRow(true) })
+			const bottom = 60
+			margin := func() float32 { w := c.Size().Get().Width; return max(w*.086, (w-1460)/2) }
+			width := func() float32 {
+				sz := c.Size().Get()
+				return max(240, min(550, sz.Width*.32, (sz.Height-header()-bottom-115)/1.18))
+			}
+			cover := func() float32 { return min(width()*.94, c.Size().Get().Height-header()-bottom-199) }
+			// Keep the pane at full width until it is gone. Rewrapping lyrics
+			// on every frame would change their position under the fading text.
+			// Move the actual cover slot so collapsing from solo mode still
+			// starts from the correct window coordinates.
+			split := a.deckReveal(func() bool { return p.pane.Get() != closedPane }, 440*time.Millisecond, ui.CubicBezier(.32, 0, .28, 1))
+			// Slide both columns together. A stationary panel would draw its
+			// last lines on top of the cover as the cover crosses the gutter.
+			shift := func() float32 {
+				center := (c.Size().Get().Width - width()) / 2
+				return (center - margin()) * (1 - split())
+			}
+			left := func() s.Length { return s.Px(margin() + shift()) }
+			right := func() s.Length {
+				return s.Px(margin() + width() + min(c.Size().Get().Width*.083, 142))
+			}
+			ui.Box().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Position(s.Absolute), s.Left(left), s.Top(0), s.Bottom(0), s.Width(width), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					artwork = a.deckCover(cover, travel)
+					el := ui.Column().Style(s.Width(s.Fill), s.MarginTop(func() float32 { return min(32, width()*.07) }))
+					deckPart(el, travel, .78, 26).Children(func() { a.playingDeck(width) })
+				})
+				// Both panes share the same track. Sliding it must not re-wrap
+				// lyrics or rebuild the list on the cover's first moving frame.
+				flight := func() float32 { return unit((travel.Get() - playerPaneStart) / (1 - playerPaneStart)) }
+				ui.Column().Style(s.Position(s.Absolute), s.Left(right), s.Right(func() s.Length { return s.Px(margin()) }), s.Top(0), s.Bottom(0),
+					ui.LivePose(func() s.Transform { return s.Transform{X: shift(), Y: (1 - flight()) * 24} }),
+					ui.LiveOpacity(func() float32 { return smoothstep(paneFadeStart, 1, split()) * flight() })).Children(func() {
+					a.deckPane(lyricsPane, split, func() { a.syncedLyrics(travel, detail.Get) })
+					a.deckPane(queuePane, split, a.playerQueue)
+				})
+			})
+			a.playerBackdrop(light, travel, split, artwork)
+			foot := ui.Row().Style(s.Height(bottom), s.Gap(8), s.PaddingEnd(20), s.Align(s.Center), s.Justify(s.End))
+			deckPart(foot, travel, .6, 10).Children(func() {
+				extra = a.lyricOptions(detail, optionsOpen)
+				glassRow().Style(s.Gap(2)).Children(func() {
+					lyrics = deckTool("lyrics", locales.PlayerLyrics(), icWords, func() bool { return p.pane.Get() == lyricsPane }, func() { p.togglePane(lyricsPane) })
+					queue = deckTool("queue", locales.PlayerQueue(), icQueue, func() bool { return p.pane.Get() == queuePane }, func() { p.togglePane(queuePane) })
+				})
+			})
+			fade := a.deckEdgeFade(root, optionsOpen.Get, back, mute, volume, extra, lyrics, queue)
+			head.Style(fade)
+			foot.Style(fade)
+			a.qualityCodecDragGhost()
 		})
-		const bottom = 60
-		margin := func() float32 { w := c.Size().Get().Width; return max(w*.086, (w-1460)/2) }
-		width := func() float32 {
-			sz := c.Size().Get()
-			return max(240, min(550, sz.Width*.32, (sz.Height-header()-bottom-115)/1.18))
-		}
-		cover := func() float32 { return min(width()*.94, c.Size().Get().Height-header()-bottom-199) }
-		// Keep the pane at full width until it is gone. Rewrapping lyrics
-		// on every frame would change their position under the fading text.
-		// Move the actual cover slot so collapsing from solo mode still
-		// starts from the correct window coordinates.
-		split := a.deckReveal(func() bool { return p.pane.Get() != closedPane }, 440*time.Millisecond, ui.CubicBezier(.32, 0, .28, 1))
-		// Slide both columns together. A stationary panel would draw its
-		// last lines on top of the cover as the cover crosses the gutter.
-		shift := func() float32 {
-			center := (c.Size().Get().Width - width()) / 2
-			return (center - margin()) * (1 - split())
-		}
-		left := func() s.Length { return s.Px(margin() + shift()) }
-		right := func() s.Length {
-			return s.Px(margin() + width() + min(c.Size().Get().Width*.083, 142))
-		}
-		ui.Box().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-			ui.Column().Style(s.Position(s.Absolute), s.Left(left), s.Top(0), s.Bottom(0), s.Width(width), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				artwork = a.deckCover(cover, travel)
-				el := ui.Column().Style(s.Width(s.Fill), s.MarginTop(func() float32 { return min(32, width()*.07) }))
-				deckPart(el, travel, .78, 26).Children(func() { a.playingDeck(width) })
-			})
-			// Both panes share the same track. Sliding it must not re-wrap
-			// lyrics or rebuild the list on the cover's first moving frame.
-			flight := func() float32 { return unit((travel.Get() - playerPaneStart) / (1 - playerPaneStart)) }
-			ui.Column().Style(s.Position(s.Absolute), s.Left(right), s.Right(func() s.Length { return s.Px(margin()) }), s.Top(0), s.Bottom(0),
-				ui.LivePose(func() s.Transform { return s.Transform{X: shift(), Y: (1 - flight()) * 24} }),
-				ui.LiveOpacity(func() float32 { return smoothstep(paneFadeStart, 1, split()) * flight() })).Children(func() {
-				a.deckPane(lyricsPane, split, func() { a.syncedLyrics(travel, detail.Get) })
-				a.deckPane(queuePane, split, a.playerQueue)
-			})
-		})
-		a.playerBackdrop(light, travel, split, artwork)
-		foot := ui.Row().Style(s.Height(bottom), s.Gap(8), s.PaddingEnd(20), s.Align(s.Center), s.Justify(s.End))
-		deckPart(foot, travel, .6, 10).Children(func() {
-			extra = a.lyricOptions(detail, optionsOpen)
-			glassRow().Style(s.Gap(2)).Children(func() {
-				lyrics = deckTool("lyrics", locales.PlayerLyrics(), icWords, func() bool { return p.pane.Get() == lyricsPane }, func() { p.togglePane(lyricsPane) })
-				queue = deckTool("queue", locales.PlayerQueue(), icQueue, func() bool { return p.pane.Get() == queuePane }, func() { p.togglePane(queuePane) })
-			})
-		})
-		fade := a.deckEdgeFade(root, optionsOpen.Get, back, mute, volume, extra, lyrics, queue)
-		head.Style(fade)
-		foot.Style(fade)
-		a.qualityCodecDragGhost()
 	})
 }
 

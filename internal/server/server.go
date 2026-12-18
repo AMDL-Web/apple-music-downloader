@@ -467,7 +467,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	mvPreviewFn := func(ctx context.Context, storefront, id string) (string, error) {
 		sf := strings.TrimSpace(storefront)
 		if sf == "" {
-			sf = downloader.AccountStorefront(ctx)
+			sf, _ = downloader.AccountStorefront(ctx)
 		}
 		mv, err := catalog.MusicVideo(ctx, sf, id)
 		if err != nil {

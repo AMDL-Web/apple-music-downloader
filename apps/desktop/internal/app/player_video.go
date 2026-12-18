@@ -41,20 +41,20 @@ func (m *mixedQueue) orderSlice() []int {
 }
 
 type videoSession struct {
-	id            uint64
-	track         listening.Track
-	displayIndex  int
-	ctx           context.Context
-	cancel        context.CancelFunc
-	stopLoopback  func()
-	player        *ui.VideoPlayer
-	tickStop      chan struct{}
-	wantPlaying   bool
-	pendingSeek   time.Duration
-	seekApplied   bool
-	endedHandled  bool
-	resolved      listening.ResolvedVideo
-	failure       string
+	id           uint64
+	track        listening.Track
+	displayIndex int
+	ctx          context.Context
+	cancel       context.CancelFunc
+	stopLoopback func()
+	player       *ui.VideoPlayer
+	tickStop     chan struct{}
+	wantPlaying  bool
+	pendingSeek  time.Duration
+	seekApplied  bool
+	endedHandled bool
+	resolved     listening.ResolvedVideo
+	failure      string
 }
 
 func (v *videoSession) close() {

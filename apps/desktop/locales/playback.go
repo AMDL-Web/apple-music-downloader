@@ -64,6 +64,15 @@ func PlayerNoLyrics() string {
 func PlayerLocal() string {
 	return pickLang("Downloaded", "已下载", "已下載", "ダウンロード済み")
 }
+func PlayerPreview() string {
+	return pickLang("Preview", "预览", "預覽", "プレビュー")
+}
+func PlayerPiP() string {
+	return pickLang("Picture in Picture", "画中画", "子母畫面", "ピクチャ・イン・ピクチャ")
+}
+func PlayerVideoQuality() string {
+	return pickLang("Video Quality", "视频画质", "影片畫質", "画質")
+}
 func PlayerOnline() string { return pickLang("Streaming", "在线", "線上", "ストリーミング") }
 func PlayerFailed() string {
 	return pickLang("Can’t play this track", "无法播放此曲", "無法播放這首歌", "この曲を再生できません")

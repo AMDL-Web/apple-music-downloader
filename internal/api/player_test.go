@@ -17,12 +17,12 @@ type fakePlayerService struct {
 	resolveVideoRes webplayer.VideoResolveResult
 	resolveVideoErr error
 	streams         []webplayer.StreamOption
-	streamsErr error
-	lyrics     []lyrics.ResolvedLine
-	credits    webplayer.SongCredits
-	motion     string
-	activities []webplayer.ActivityEvent
-	revoked    bool
+	streamsErr      error
+	lyrics          []lyrics.ResolvedLine
+	credits         webplayer.SongCredits
+	motion          string
+	activities      []webplayer.ActivityEvent
+	revoked         bool
 }
 
 func (f *fakePlayerService) Resolve(_ context.Context, _ webplayer.ResolveRequest) (webplayer.ResolveResult, error) {

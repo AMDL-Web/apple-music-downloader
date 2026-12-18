@@ -15,7 +15,7 @@ import (
 	"amdl/internal/domain"
 )
 
-func TestMusicVideosExcludedFromAudioPlayer(t *testing.T) {
+func TestMusicVideosPlayableAcrossAlbumJobAndSearch(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, albums := searchApp(t)
@@ -24,7 +24,7 @@ func TestMusicVideosExcludedFromAudioPlayer(t *testing.T) {
 	p.Available.Set(true)
 	a.Player = p
 
-	// 1. Embedded music-video track inside an album is skipped by firstPlayable and albumQueue.
+	// 1. Embedded music-video track inside an album is playable as a video track in mixed queues.
 	a.OpenAlbum(albums[0])
 	page := &a.Store.Search.Album
 	page.Status = store.SearchReady
@@ -36,15 +36,16 @@ func TestMusicVideosExcludedFromAudioPlayer(t *testing.T) {
 		},
 	}
 	idx, item := a.firstPlayable()
-	if idx != 1 || item != "" {
-		t.Fatalf("firstPlayable(album with leading MV) = (%d, %q), want (1, \"\")", idx, item)
+	if idx != 0 || item != "" {
+		t.Fatalf("firstPlayable(album with leading MV) = (%d, %q), want (0, \"\")", idx, item)
 	}
 	q, start := a.albumQueue(1)
-	if len(q) != 1 || q[0].ID != "159000112" || start != 0 {
-		t.Fatalf("albumQueue(1) = (%+v, %d), want only Audio Track at start 0", q, start)
+	if len(q) != 2 || !q[0].IsVideo || q[0].ID != "159000111" || q[1].IsVideo || q[1].ID != "159000112" || start != 1 {
+		t.Fatalf("albumQueue(1) = (%+v, %d), want mixed [MV, Audio] with start 1", q, start)
 	}
 
-	// 2. Standalone music-video job has no playable audio items.
+	// 2. Standalone music-video job exposes a playable video item even when audio add-on is not installed.
+	p.Installed.Set(false)
 	a.Store.CloseAlbum()
 	mvJob := domain.Job{
 		ID:           "job_mv1",
@@ -64,14 +65,14 @@ func TestMusicVideosExcludedFromAudioPlayer(t *testing.T) {
 		Status: domain.ItemCompleted,
 	}}
 	a.Store.OpenDetail("job_mv1")
-	if idx, item := a.firstPlayable(); idx != -1 || item != "" {
-		t.Fatalf("firstPlayable(music-video job) = (%d, %q), want (-1, \"\")", idx, item)
+	if idx, item := a.firstPlayable(); idx != -1 || item != "item_1" {
+		t.Fatalf("firstPlayable(music-video job) = (%d, %q), want (-1, \"item_1\")", idx, item)
 	}
-	if jq, jstart := a.jobQueue("item_1"); len(jq) != 0 || jstart != -1 {
-		t.Fatalf("jobQueue(music-video) = (%+v, %d), want empty", jq, jstart)
+	if jq, jstart := a.jobQueue("item_1"); len(jq) != 1 || !jq[0].IsVideo || jq[0].ID != "159000111" || jstart != 0 {
+		t.Fatalf("jobQueue(music-video) = (%+v, %d), want single MV at start 0", jq, jstart)
 	}
 
-	// 3. Music-video search card never mounts an audio play button.
+	// 3. Music-video search card mounts a video Play button and preserves completion state.
 	a.Screen = ScreenHome
 	a.Store.Search.Term = "hero"
 	a.Store.Search.Status = store.SearchReady
@@ -96,8 +97,8 @@ func TestMusicVideosExcludedFromAudioPlayer(t *testing.T) {
 	tt := ui.NewTester(a.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
-	if _, ok := tt.Find(locales.PlayerPlay()); ok {
-		t.Fatalf("music-video search card mounted an audio Play button")
+	if _, ok := tt.Find(locales.PlayerPlay()); !ok {
+		t.Fatalf("music-video search card did not mount Play button")
 	}
 	if mark, _ := a.Store.HitMark(a.Store.Search.Result.MusicVideos.Items[0]); mark != store.MarkDone {
 		t.Fatalf("HitMark(completed MV) = %v, want MarkDone", mark)
