@@ -9,18 +9,21 @@ import (
 // DRMState holds the backend-synced PlayReady/Widevine credential pool and
 // derived high-quality music-video capabilities.
 type DRMState struct {
-	Loaded         bool
-	Loading        bool
-	Importing      bool
-	Saving         bool
-	VerifyingAll   bool
-	Verifying      map[string]bool
-	Err            string
-	MaxCredentials int
-	Credentials    []drm.Credential
-	Capabilities   drm.Capabilities
-	Rev            uint64
-	dirty          bool
+	Loaded            bool
+	Loading           bool
+	Importing         bool
+	Saving            bool
+	VerifyingAll      bool
+	Verifying         map[string]bool
+	Err               string
+	MaxCredentials    int
+	Credentials       []drm.Credential
+	Capabilities      drm.Capabilities
+	Rev               uint64
+	dirty             bool
+	reorderInFlight   bool
+	hasPendingReorder bool
+	pendingReorder    []string
 }
 
 func defaultDRMState() DRMState {
@@ -80,6 +83,10 @@ func (s *Store) LoadDRM() {
 				s.markDirty(DirtyDRM)
 				return
 			}
+			if s.DRM.reorderInFlight || s.DRM.hasPendingReorder {
+				s.DRM.dirty = true
+				return
+			}
 			s.applyDRMSnapshot(snap)
 			if s.DRM.dirty {
 				s.LoadDRM()
@@ -132,11 +139,9 @@ func (s *Store) ImportDRMCredential(fileName string, raw []byte, verify bool, do
 }
 
 // SetDRMOrder optimistically updates enabled/disabled credential ordering and
-// capabilities on the UI thread, then persists via PUT /api/v1/drm/credentials/order.
+// capabilities on the UI thread, then persists via serialized PUT
+// /api/v1/drm/credentials/order requests (coalescing rapid successive edits).
 func (s *Store) SetDRMOrder(enabledIDs []string) {
-	prevCreds := slices.Clone(s.DRM.Credentials)
-	prevCaps := s.DRM.Capabilities
-
 	byID := make(map[string]drm.Credential, len(s.DRM.Credentials))
 	for _, c := range s.DRM.Credentials {
 		byID[c.ID] = c
@@ -168,22 +173,42 @@ func (s *Store) SetDRMOrder(enabledIDs []string) {
 	if s.client == nil {
 		return
 	}
+	s.DRM.pendingReorder = slices.Clone(enabledIDs)
+	s.DRM.hasPendingReorder = true
+	if !s.DRM.reorderInFlight {
+		s.flushDRMReorder()
+	}
+}
+
+func (s *Store) flushDRMReorder() {
+	if s.client == nil || !s.DRM.hasPendingReorder || s.DRM.reorderInFlight {
+		return
+	}
 	c, ctx := s.client, s.ctx
-	idsCopy := slices.Clone(enabledIDs)
+	idsCopy := slices.Clone(s.DRM.pendingReorder)
+	s.DRM.pendingReorder = nil
+	s.DRM.hasPendingReorder = false
+	s.DRM.reorderInFlight = true
 	s.DRM.Saving = true
 	go func() {
 		snap, err := c.ReorderDRMCredentials(ctx, idsCopy)
 		s.postIf(ctx, func() {
+			s.DRM.reorderInFlight = false
+			if s.DRM.hasPendingReorder {
+				s.flushDRMReorder()
+				return
+			}
 			s.DRM.Saving = false
 			if err != nil {
-				s.DRM.Credentials = prevCreds
-				s.DRM.Capabilities = prevCaps
 				s.DRM.Err = err.Error()
-				s.DRM.Rev++
 				s.markDirty(DirtyDRM)
+				s.LoadDRM()
 				return
 			}
 			s.applyDRMSnapshot(snap)
+			if s.DRM.dirty {
+				s.LoadDRM()
+			}
 		})
 	}()
 }

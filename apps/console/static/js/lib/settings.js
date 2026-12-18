@@ -726,7 +726,11 @@ const REQUIRES = {
   'download.lyrics_file_timing': savesLRC,
   'download.lyrics_extras': usesLyricsDefault('download.lyrics_file_extras'),
   'download.lyrics_file_extras': savesLRC,
-  'download.music_video_dynamic_range': (v) => String(v('download.music_video_codec') || 'hevc').toLowerCase() !== 'h264',
+  'download.music_video_dynamic_range': (v) => {
+    const q = String(v('download.music_video_quality') ?? '2160p').trim().toLowerCase();
+    if (q === '' || q === 'best' || q === '4k' || q === '2160p') return true;
+    return String(v('download.music_video_codec') || 'hevc').trim().toLowerCase() !== 'h264';
+  },
 };
 
 /** Whether the field of `key` takes no input under the values `valueOf` gives (the draft over the base). */

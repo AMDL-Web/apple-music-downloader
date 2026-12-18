@@ -40,6 +40,12 @@ export const SAMPLE_RATES = settingsOptions('alac_max_sample_rate').map((o) => o
 export const BIT_DEPTHS = settingsOptions('alac_max_bit_depth').map((o) => o.value);
 export const MUSIC_VIDEO_QUALITIES = settingsOptions('music_video_quality').map((o) => ({ value: o.value, label: o.label }));
 const MV_QUALITY_VALUES = MUSIC_VIDEO_QUALITIES.map((o) => o.value);
+export const MUSIC_VIDEO_CODECS = settingsOptions('music_video_codec').map((o) => ({ value: o.value, label: o.label }));
+const MV_CODEC_VALUES = MUSIC_VIDEO_CODECS.map((o) => o.value);
+export const MUSIC_VIDEO_DYNAMIC_RANGES = settingsOptions('music_video_dynamic_range').map((o) => ({ value: o.value, label: o.label }));
+const MV_DYNAMIC_RANGE_VALUES = MUSIC_VIDEO_DYNAMIC_RANGES.map((o) => o.value);
+export const MUSIC_VIDEO_AUDIOS = settingsOptions('music_video_audio').map((o) => ({ value: o.value, label: o.label }));
+const MV_AUDIO_VALUES = MUSIC_VIDEO_AUDIOS.map((o) => o.value);
 
 /** The documented defaults (configs/config.example.yaml), used for a key the server leaves out. */
 export const OPTION_DEFAULTS = Object.freeze({
@@ -48,6 +54,9 @@ export const OPTION_DEFAULTS = Object.freeze({
   alac_max_sample_rate: 192000,
   alac_max_bit_depth: 24,
   music_video_quality: '2160p',
+  music_video_codec: 'hevc',
+  music_video_dynamic_range: 'hdr',
+  music_video_audio: 'aac',
 });
 
 /** The option keys the page edits, in display order. */
@@ -64,6 +73,23 @@ function normalizeMVQuality(v) {
   return q;
 }
 
+function normalizeMVEnum(v) {
+  return typeof v === 'string' ? v.trim().toLowerCase() : '';
+}
+
+function normalizeOptionValue(key, v) {
+  switch (key) {
+    case 'music_video_quality':
+      return normalizeMVQuality(v);
+    case 'music_video_codec':
+    case 'music_video_dynamic_range':
+    case 'music_video_audio':
+      return normalizeMVEnum(v);
+    default:
+      return v;
+  }
+}
+
 /** Whether `v` is a valid value for option `key`; lists are checked item by item. */
 function validValue(key, v) {
   if (BOOL_KEYS.has(key)) return typeof v === 'boolean';
@@ -75,6 +101,12 @@ function validValue(key, v) {
       return isPosInt(v);
     case 'music_video_quality':
       return MV_QUALITY_VALUES.includes(normalizeMVQuality(v));
+    case 'music_video_codec':
+      return MV_CODEC_VALUES.includes(normalizeMVEnum(v));
+    case 'music_video_dynamic_range':
+      return MV_DYNAMIC_RANGE_VALUES.includes(normalizeMVEnum(v));
+    case 'music_video_audio':
+      return MV_AUDIO_VALUES.includes(normalizeMVEnum(v));
     default:
       return false;
   }
@@ -88,14 +120,14 @@ export function optionDefaults(download) {
   const src = download && typeof download === 'object' ? download : {};
   const out = {};
   for (const key of OPTION_KEYS) {
-    const v = src[key];
-    if (key === 'music_video_quality') {
-      const norm = normalizeMVQuality(v);
-      out[key] = MV_QUALITY_VALUES.includes(norm) ? norm : OPTION_DEFAULTS[key];
-      continue;
+    const raw = src[key];
+    if (validValue(key, raw)) {
+      const v = normalizeOptionValue(key, raw);
+      out[key] = Array.isArray(v) ? v.slice() : v;
+    } else {
+      const def = OPTION_DEFAULTS[key];
+      out[key] = Array.isArray(def) ? def.slice() : def;
     }
-    out[key] = validValue(key, v) ? v : OPTION_DEFAULTS[key];
-    if (Array.isArray(out[key])) out[key] = out[key].slice();
   }
   return out;
 }
@@ -107,9 +139,11 @@ export function optionDefaults(download) {
 export function buildOverrides(defaults, values) {
   const out = {};
   for (const key of OPTION_KEYS) {
-    const v = values ? values[key] : undefined;
-    if (v === undefined || !validValue(key, v)) continue;
-    if (sameValue(v, defaults[key])) continue;
+    const raw = values ? values[key] : undefined;
+    if (raw === undefined || !validValue(key, raw)) continue;
+    const v = normalizeOptionValue(key, raw);
+    const def = defaults ? normalizeOptionValue(key, defaults[key]) : undefined;
+    if (sameValue(v, def)) continue;
     out[key] = Array.isArray(v) ? v.slice() : v;
   }
   return out;
@@ -123,7 +157,10 @@ export function sanitizeOverrides(obj) {
   const out = {};
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
   for (const key of OPTION_KEYS) {
-    if (key in obj && validValue(key, obj[key])) out[key] = Array.isArray(obj[key]) ? obj[key].slice() : obj[key];
+    if (key in obj && validValue(key, obj[key])) {
+      const v = normalizeOptionValue(key, obj[key]);
+      out[key] = Array.isArray(v) ? v.slice() : v;
+    }
   }
   return out;
 }
@@ -149,7 +186,16 @@ export function rateLabel(hz) {
 }
 
 /** The keys a quality preset sets: every option key. */
-export const QUALITY_KEYS = ['quality_priority', 'codec_alternative', 'alac_max_sample_rate', 'alac_max_bit_depth', 'music_video_quality'];
+export const QUALITY_KEYS = [
+  'quality_priority',
+  'codec_alternative',
+  'alac_max_sample_rate',
+  'alac_max_bit_depth',
+  'music_video_quality',
+  'music_video_codec',
+  'music_video_dynamic_range',
+  'music_video_audio',
+];
 
 /**
  * The quality presets of the submit row, in menu order. "follow" sends no

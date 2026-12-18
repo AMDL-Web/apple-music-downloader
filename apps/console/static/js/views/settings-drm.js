@@ -11,6 +11,7 @@ import {
   deleteDRMCredential,
 } from '../api.js';
 import { FIELD_GROUP_LABELS, fieldDisabled } from '../lib/settings.js';
+import { createDRMReorderQueue } from '../lib/drm-reorder.js';
 import { locate, placeItem, canonicalIndex, dropTarget, keyTarget, moveMessage } from '../lib/sortable.js';
 import { useSortable } from '../ui/sortable.js';
 import { Button, Icon, ErrorNote, SkeletonRows } from '../ui/components.js';
@@ -50,10 +51,12 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   const fileRef = useRef(null);
   const refocus = useRef(null);
   const root = useRef(null);
+  const reorderQueue = useRef(null);
 
   const load = useCallback(async () => {
     try {
       const next = await listDRMCredentials();
+      if (reorderQueue.current && reorderQueue.current.isBusy()) return;
       setSnap(next);
       setErr('');
     } catch (e) {
@@ -64,7 +67,30 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   }, []);
 
   useEffect(() => {
+    const q = createDRMReorderQueue({
+      reorder: (ids) => reorderDRMCredentials(ids),
+      onSnapshot: (saved) => {
+        setSnap(saved);
+        setErr('');
+      },
+      onError: (e) => {
+        setErr(e?.message || 'Failed to update key order');
+      },
+      onReload: async () => {
+        try {
+          const fresh = await listDRMCredentials();
+          setSnap(fresh);
+        } catch {
+          // Keep the reorder error surfaced above.
+        }
+      },
+    });
+    reorderQueue.current = q;
     load();
+    return () => {
+      q.dispose();
+      if (reorderQueue.current === q) reorderQueue.current = null;
+    };
   }, [load]);
 
   const creds = Array.isArray(snap.credentials) ? snap.credentials : [];
@@ -80,10 +106,9 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   };
   const canonicalOrder = creds.map((c) => c.id);
 
-  const commitOrder = async (id, to, lists) => {
+  const commitOrder = (id, to, lists) => {
     const from = locate(committed, id);
     const next = lists || placeItem(committed, id, to.list, to.index);
-    const prevSnap = snap;
     const enabledSet = new Set(next.used);
     const optimistic = [
       ...next.used.map((cid) => ({ ...byId.get(cid), enabled: true })),
@@ -104,13 +129,8 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
     });
     const label = byId.get(id)?.name || id;
     setSaid(moveMessage(label, from, to, next));
-    try {
-      const saved = await reorderDRMCredentials(next.used);
-      setSnap(saved);
-      setErr('');
-    } catch (e) {
-      setSnap(prevSnap);
-      setErr(e?.message || 'Failed to update key order');
+    if (reorderQueue.current) {
+      reorderQueue.current.enqueue(next.used);
     }
   };
 
@@ -281,14 +301,16 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   };
 
   const isFieldOff = (f) => {
-    if (fieldDisabled(f.key, form.valueOf)) return true;
-    if (f.key === 'download.music_video_codec' && (!hasKey || codecLockedToHEVC)) {
-      return true;
+    if (f.key === 'download.music_video_codec') {
+      return !hasKey || codecLockedToHEVC;
     }
-    if (!hasKey && (f.key === 'download.music_video_dynamic_range' || f.key === 'download.music_video_audio')) {
-      return true;
+    if (f.key === 'download.music_video_dynamic_range') {
+      return !hasKey || effectiveCodec() === 'h264';
     }
-    return false;
+    if (f.key === 'download.music_video_audio') {
+      return !hasKey;
+    }
+    return fieldDisabled(f.key, form.valueOf);
   };
 
   const { used, unused } = sort.lists;
