@@ -30,6 +30,26 @@ func main() {
 	}
 }
 
+// Play selects an occurrence before its decoder is ready. Pause works during
+// loading, but Seek needs the activated decoder. Keep the desired transport
+// across further switches rather than sampling the empty engine again.
+type switchTransport struct {
+	position, duration time.Duration
+	paused             bool
+}
+
+func (s switchTransport) restore(p *player.Player) error {
+	if s.position > 0 {
+		if err := p.Seek(s.position); err != nil {
+			return err
+		}
+	}
+	if s.paused {
+		return nil
+	}
+	return p.Resume()
+}
+
 func run(in io.Reader, out io.Writer) error {
 	dec, enc := json.NewDecoder(in), json.NewEncoder(out)
 	if err := enc.Encode(playeripc.Status{Protocol: playeripc.Protocol}); err != nil {
@@ -63,8 +83,13 @@ func run(in io.Reader, out io.Writer) error {
 	p, err := player.New(src,
 		player.WithActivity(sink),
 		player.WithQualityFor(func(song amsdk.Song) (string, playback.QualityPolicy) {
-			if ov := src.override.Load(); ov != nil && ov.song == song.CatalogID && playeripc.IsPlayableOnlineSlot(ov.sw.Slot) {
-				return ov.sw.Slot, playback.QualityPolicy{Mode: playback.Strict}
+			if ov := src.override.Load(); ov != nil && ov.song == song.CatalogID {
+				// Even a cache hit must not start playing the intro before
+				// the command loop can pause the newly selected occurrence.
+				<-ov.paused
+				if playeripc.IsPlayableOnlineSlot(ov.sw.Slot) {
+					return ov.sw.Slot, playback.QualityPolicy{Mode: playback.Strict}
+				}
 			}
 			return stream.Load().(playeripc.Stream).Rendition()
 		}),
@@ -124,21 +149,33 @@ func run(in io.Reader, out io.Writer) error {
 	}
 	q := playOrder{repeat: player.RepeatMode(start.Repeat)}
 	q.reorder(len(start.IDs), start.Index, start.Shuffle)
-	playAt := func(index int) {
+	playAt := func(index int, override *streamOverride) {
 		p.Stop()
+		src.override.Store(override)
 		songs := q.rotate(start.IDs, index)
 		output.plan.Store(q.snapshot())
 		open(-1, func(ctx context.Context) error { return p.Play(ctx, songs...) })
 	}
-	playAt(q.indexOf(start.Index))
+	playAt(q.indexOf(start.Index), nil)
 	orderChanged := true
 	var details *playeripc.Details
+	var pending *switchTransport
 	command := func(c playeripc.Command) error {
 		s := p.State()
 		if s.Index < 0 {
 			return nil
 		}
 		index := q.index(s.Index)
+		if pending != nil {
+			switch c.Action {
+			case "seek":
+				pending.position = time.Duration(c.Value * float64(time.Second))
+				return nil
+			case "pause", "resume":
+				pending.paused = c.Action == "pause"
+				return nil
+			}
+		}
 		switch c.Action {
 		case "inspect", "clear":
 			details = inspect(ctx, src.Cache, c.Action, prefs.CacheBytes())
@@ -167,39 +204,44 @@ func run(in io.Reader, out io.Writer) error {
 			if c.StreamSwitch == nil || !playeripc.IsKnownStreamSlot(c.StreamSwitch.Slot) {
 				return nil
 			}
-			pos := s.Position
-			wasPaused := !s.Playing && !s.Loading && !s.Failed
-			src.override.Store(&streamOverride{song: s.Song.CatalogID, sw: *c.StreamSwitch})
-			playAt(index)
-			if pos > 0 {
-				_ = p.Seek(pos)
+			if pending == nil {
+				pending = &switchTransport{
+					position: s.Position, duration: s.Duration,
+					paused: !s.Playing && !s.Loading && !s.Failed,
+				}
 			}
-			if wasPaused {
-				_ = p.Pause()
-			}
+			paused := make(chan struct{})
+			defer close(paused)
+			playAt(index, &streamOverride{song: s.Song.CatalogID, sw: *c.StreamSwitch, paused: paused})
+			return p.Pause()
 		case "playAt":
 			if i := int(c.Value); i >= 0 && i < len(q.order) {
-				src.override.Store(nil)
-				playAt(i)
+				pending = nil
+				playAt(i, nil)
 			}
 		case "next", "previous":
-			src.override.Store(nil)
 			delta, skip := 1, p.Next
 			if c.Action == "previous" {
 				delta, skip = -1, p.Previous
 			}
 			target := q.step(index, delta)
 			if target < 0 {
+				if delta < 0 && pending != nil {
+					pending.position = 0
+					return nil
+				}
 				if delta < 0 && !s.Loading && !s.Failed {
 					return p.Seek(0)
 				}
 				return nil
 			}
+			pending = nil
 			// Prefer native skips: Next can claim an in-flight prefetch.
 			if target != index && q.step(s.Index, delta) == q.slot(target) {
+				src.override.Store(nil)
 				open(s.Index, skip)
 			} else {
-				playAt(target)
+				playAt(target, nil)
 			}
 		case "shuffle", "repeat":
 			if c.Action == "shuffle" {
@@ -223,6 +265,18 @@ func run(in io.Reader, out io.Writer) error {
 		s := p.State()
 		if s.Index < 0 {
 			return nil
+		}
+		if pending != nil {
+			switch {
+			case s.Failed || failure != nil:
+				pending = nil
+			case s.Loading:
+				s.Position, s.Duration = pending.position, pending.duration
+			default:
+				failure = pending.restore(p)
+				pending = nil
+				s = p.State()
+			}
 		}
 		if lastSongID != "" && s.Song.CatalogID != lastSongID {
 			src.override.Store(nil)

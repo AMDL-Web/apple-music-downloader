@@ -26,8 +26,9 @@ const localQuality = "local"
 var errNoAccount = errors.New("no active subscription account")
 
 type streamOverride struct {
-	song string
-	sw   playeripc.StreamSwitch
+	song   string
+	sw     playeripc.StreamSwitch
+	paused <-chan struct{} // closed once the new selection is held for seeking
 }
 
 // source implements the SDK's Session and AudioStore seams. Even a prepared
