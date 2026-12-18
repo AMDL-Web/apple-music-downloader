@@ -49,7 +49,7 @@ func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 		if full {
 			color, control = deckWhite, deckVolume
 		}
-		mute = transportKey("mute", 28, color, func() {
+		mute = transportButton("mute", 28, func() {
 			if v := p.State.Peek().Volume; v > 0 {
 				p.beforeMute = v
 				p.Send("volume", 0)
@@ -60,7 +60,9 @@ func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 				}
 				p.Send("volume", v)
 			}
-		}).Label(label).Children(func() {
+		}).Label(label).Style(
+			s.Hover(s.Background(color.Alpha(.1))), s.Pressed(s.Scale(.87), s.Background(color.Alpha(.17))), ui.Animate(deckTouch),
+		).Children(func() {
 			ui.Icon(p.volumeIcon).Style(s.FontSize(17), s.TextColor(color))
 		})
 		volume, _, _ = p.playerSlider(control)
