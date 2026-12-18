@@ -204,20 +204,54 @@ func onValue(on bool) float64 {
 	return 0
 }
 
+func jobItemRightsRestricted(it *domain.JobItem) bool {
+	return it != nil && it.Status == domain.ItemUnavailable &&
+		(store.IsRightsUnavailable(it.StatusMessage) || store.IsRightsUnavailable(it.Error))
+}
+
+func albumTrackRightsRestricted(t client.AlbumTrack, it *domain.JobItem) bool {
+	if jobItemRightsRestricted(it) {
+		return true
+	}
+	return t.State == domain.AudioUnavailable && t.DurationMS <= 0
+}
+
+func (a *App) detailItemsByAdamID() map[string]*domain.JobItem {
+	j := a.Store.Detail()
+	if j == nil {
+		return nil
+	}
+	items := a.Store.JobItems(j.ID)
+	if len(items) == 0 {
+		return nil
+	}
+	byID := make(map[string]*domain.JobItem, len(items))
+	for i := range items {
+		if aid := items[i].AdamID; aid != "" {
+			if _, exists := byID[aid]; !exists {
+				byID[aid] = &items[i]
+			}
+		}
+	}
+	return byID
+}
+
 // The primary queue is the track list on screen. A job can be visible
 // while catalog metadata loads and may contain only part of the album.
 func (a *App) firstPlayable() (index int, item string) {
 	page := &a.Store.Search.Album
 	if page.ID != "" && page.Status == store.SearchReady {
+		byAdam := a.detailItemsByAdamID()
 		for i, t := range page.Album.Tracks {
-			if ampapi.IsCatalogID(t.ID) {
+			if ampapi.IsCatalogID(t.ID) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
 				return i, ""
 			}
 		}
 	} else if job := a.Store.Detail(); job != nil {
-		for _, t := range a.Store.JobItems(job.ID) {
-			if ampapi.IsCatalogID(t.AdamID) {
-				return -1, t.ID
+		items := a.Store.JobItems(job.ID)
+		for i := range items {
+			if ampapi.IsCatalogID(items[i].AdamID) && !jobItemRightsRestricted(&items[i]) {
+				return -1, items[i].ID
 			}
 		}
 	}
@@ -234,6 +268,7 @@ func (a *App) playerCollection(live bool) {
 		}
 		_ = a.sig.revAlbum.Get()
 		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
 		index, id := a.firstPlayable()
 		return index >= 0 || id != ""
 	}, func() {
@@ -322,10 +357,11 @@ func (a *App) albumQueue(index int) ([]listening.Track, int) {
 		album.title, album.artist, album.motion = "", "", ""
 		albumID = ""
 	}
+	byAdam := a.detailItemsByAdamID()
 	q := make([]listening.Track, 0, len(tracks))
 	start := -1
 	for i, t := range tracks {
-		if ampapi.IsCatalogID(t.ID) {
+		if ampapi.IsCatalogID(t.ID) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
 			if i == index {
 				start = len(q)
 			}
@@ -360,8 +396,10 @@ func (a *App) jobQueue(item string) ([]listening.Track, int) {
 	}
 	origin := jobOrigin(j)
 	start := -1
-	for _, t := range a.Store.JobItems(j.ID) {
-		if !ampapi.IsCatalogID(t.AdamID) {
+	items := a.Store.JobItems(j.ID)
+	for i := range items {
+		t := items[i]
+		if !ampapi.IsCatalogID(t.AdamID) || jobItemRightsRestricted(&items[i]) {
 			continue
 		}
 		if t.ID == item {
@@ -395,7 +433,17 @@ func (a *App) playerSearch(h client.SearchHit) {
 	if a.Player == nil || !ampapi.IsCatalogID(h.ID) {
 		return
 	}
-	ui.Show(a.Player.Enabled, func() {
+	canPlay := func() bool {
+		if !a.Player.Enabled() {
+			return false
+		}
+		_ = a.sig.revRecords.Get()
+		if r := a.Store.HitRecord(h); r != nil && r.SongState == domain.AudioUnavailable && h.DurationMS <= 0 {
+			return false
+		}
+		return true
+	}
+	ui.Show(canPlay, func() {
 		a.playerEntry(h.ID, "", func() {
 			t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
 				Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Storefront: firstNonEmptyStr(store.LinkStorefront(h.URL), a.Store.SearchRegion()),
@@ -410,7 +458,7 @@ func albumEntry(page string, index int) string {
 	return page + ":" + strconv.Itoa(index)
 }
 
-func (a *App) playerNumber(number ui.Element, id string, index int, item string) {
+func (a *App) playerNumber(number ui.Element, id string, index int, item string, playable func() bool) {
 	p := a.Player
 	if p == nil || !ampapi.IsCatalogID(id) {
 		return
@@ -421,9 +469,10 @@ func (a *App) playerNumber(number ui.Element, id string, index int, item string)
 		entry = albumEntry(a.Store.Search.Album.ID, index)
 		play = func() { a.playAlbum(index) }
 	}
-	number.Style(s.When(p.Enabled, s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0))),
-		s.When(func() bool { return p.Enabled() && p.Current().ID == id && p.Current().Entry == entry }, s.Opacity(0)))
-	ui.Show(p.Enabled, func() { a.playerEntry(id, entry, play) })
+	canPlay := func() bool { return p.Enabled() && (playable == nil || playable()) }
+	number.Style(s.When(canPlay, s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0))),
+		s.When(func() bool { return canPlay() && p.Current().ID == id && p.Current().Entry == entry }, s.Opacity(0)))
+	ui.Show(canPlay, func() { a.playerEntry(id, entry, play) })
 }
 
 func (a *App) playerEntry(id, entry string, play func()) {
