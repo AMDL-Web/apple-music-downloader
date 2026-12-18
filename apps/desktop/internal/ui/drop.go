@@ -117,6 +117,7 @@ func (a *App) dropZone() {
 		s.Exit(s.Opacity(0)),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
 	).PassThrough(true)
+	a.wallpaperScrimSurface(veil)
 	veil.Children(func() {
 		ui.Column().Key("drop-card").Style(
 			s.Width(360), s.MaxWidth(s.Percent(100)), s.Height(176), s.Gap(12),

@@ -273,8 +273,9 @@ if [[ "$RUN_LINT" == "true" ]]; then
   T_LINT_START="$(now_ms)"
   for meta in "$AFTER_DIR"/*/meta.json; do
     scene_dir="$(dirname "$meta")"
+    lint_out="$scene_dir/lint-artifacts"
     echo "=== motion-lint: $(basename "$scene_dir") ==="
-    if ! motion-lint --meta "$meta" "$scene_dir"; then
+    if ! motion-lint --meta "$meta" --out-dir "$lint_out" "$scene_dir"; then
       LINT_FAILURES=$((LINT_FAILURES + 1))
     fi
   done
@@ -291,3 +292,6 @@ echo ""
 echo "ui-preview [DONE] total=${TOTAL_MS}ms (build=${BUILD_MS}ms, capture=${CAP_MS}ms, player=${T_PLAYER_MS}ms, lint=${T_LINT_MS}ms, lint_failures=${LINT_FAILURES})"
 echo "  manifest: $MANIFEST_PATH"
 [[ -f "$PLAYER_HTML" ]] && echo "  player:   $PLAYER_HTML"
+if [[ "$LINT_FAILURES" -gt 0 ]]; then
+  exit 2
+fi

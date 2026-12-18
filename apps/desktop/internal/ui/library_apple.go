@@ -744,10 +744,12 @@ func (a *App) appleSyncProgressBanner() {
 		}
 		return lastSnap
 	}
-	ui.Box().Key("apple-sync-banner-wrap").Style(
+	syncWrap := ui.Box().Key("apple-sync-banner-wrap").Style(
 		style.Padding(0, libraryPadX, 10, libraryPadX),
 		a.revealMotion(),
-	).Children(func() {
+	)
+	a.glassSurface(syncWrap)
+	syncWrap.Children(func() {
 		ui.Row().Key("apple-sync-banner").Style(
 			style.Padding(8, 12), style.Gap(10), style.Align(style.Center),
 			style.Radius(radiusControl), style.Background(adaptiveInk.Raise),
@@ -920,49 +922,53 @@ func (a *App) appleFilterField() {
 		}
 	}
 	focused := false
-	box := ui.Row().Key("apple-filter-box").Style(
-		style.Width(210), style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(6),
-		style.Radius(radiusControl), style.Background(adaptiveInk.Raise),
-		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center),
-	)
-	box.DrawOver(func(p *ui.Painter, r ui.Rect) {
+	wrap := ui.Box().Key("apple-filter-wrap").Style(style.Width(210), style.Height(30), style.Radius(radiusControl))
+	wrap.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if focused {
 			p.FocusRing(r, radiusControl)
 		}
 	})
-	box.Children(func() {
-		ui.Icon(icSearch).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint))
-		in := ui.TextInputBase(f.filterSig).Placeholder(phFn).
-			Key("apple-filter").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.FontSize(12.5)).
-			Label(phFn).FocusRing(false)
-		in.OnChange(func() {
-			f.filter = f.filterSig.Peek()
-		})
-		in.OnFocus(func(on bool) {
-			if focused != on {
-				focused = on
-				box.Repaint()
-			}
-		})
-		ui.Show(func() bool {
-			_ = a.sig.revLibrary.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revLibraryUI.Get()
-			return f.filterSig.Get() != ""
-		}, func() {
-			clr := ui.ButtonBase().Key("apple-filter-clear").Style(
-				style.Width(18), style.Height(18), style.Radius(radiusFull),
-				style.Align(style.Center), style.Justify(style.Center),
-				style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Track)),
-			).Label(locales.LibraryClearFilter())
-			clr.OnClick(func() {
-				f.filter = ""
-				f.filterSig.Set("")
-				a.Sync()
+	wrap.Children(func() {
+		box := ui.Row().Key("apple-filter-box").Style(
+			style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, 10, 0, 10), style.Gap(6),
+			style.Radius(radiusControl), style.Background(adaptiveInk.Raise),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center),
+		)
+		a.glassSurface(box)
+		box.Children(func() {
+			ui.Icon(icSearch).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint))
+			in := ui.TextInputBase(f.filterSig).Placeholder(phFn).
+				Key("apple-filter").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.FontSize(12.5)).
+				Label(phFn).FocusRing(false)
+			in.OnChange(func() {
+				f.filter = f.filterSig.Peek()
 			})
-			clr.Children(func() {
-				ui.Icon(icCross).Style(style.FontSize(10), style.TextColor(adaptiveInk.Muted))
+			in.OnFocus(func(on bool) {
+				if focused != on {
+					focused = on
+					wrap.Repaint()
+				}
+			})
+			ui.Show(func() bool {
+				_ = a.sig.revLibrary.Get()
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revRecords.Get()
+				_ = a.sig.revLibraryUI.Get()
+				return f.filterSig.Get() != ""
+			}, func() {
+				clr := ui.ButtonBase().Key("apple-filter-clear").Style(
+					style.Width(18), style.Height(18), style.Radius(radiusFull),
+					style.Align(style.Center), style.Justify(style.Center),
+					style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Track)),
+				).Label(locales.LibraryClearFilter())
+				clr.OnClick(func() {
+					f.filter = ""
+					f.filterSig.Set("")
+					a.Sync()
+				})
+				clr.Children(func() {
+					ui.Icon(icCross).Style(style.FontSize(10), style.TextColor(adaptiveInk.Muted))
+				})
 			})
 		})
 	})
