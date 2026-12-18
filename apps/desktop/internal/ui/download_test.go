@@ -52,11 +52,7 @@ func TestSearchShowsOneGroupUnderTabsAndReadsItsNextPages(t *testing.T) {
 	tt := stillTester(a.View, 1280, 800)
 	a.Store.SetOmniText("a")
 	tt.Frame()
-	// The first account list can change the search owner and restart the
-	// query. Wait for that owner's first page before testing pagination.
-	run(func() bool {
-		return a.Store.Server.Accounts != nil && a.Store.Search.Status == store.SearchReady
-	})
+	run(func() bool { return demoSearchReady(a) })
 	tt.Frame()
 	songs := len(a.Store.Search.Result.Songs.Items)
 	if songs != store.SearchFirst || !tt.HasText("Playlists") {
