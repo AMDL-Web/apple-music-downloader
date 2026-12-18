@@ -33,6 +33,7 @@ type settingsWindow struct {
 	top              float32
 	passes           int
 	landed, aligning bool
+	missingAnchor    bool
 	wheel, touched   bool
 	lastWheel, goal  float32
 	crossing         bool
@@ -304,7 +305,18 @@ func (m *settingsWindow) Place(_, h float32) {
 		return
 	}
 	target := f.secEls[m.anchor.first]
+	if m.missingAnchor && target.Valid() {
+		// Backend sections just reappeared. A gesture or a new selection
+		// in the meantime supersedes the old, unavailable deep link.
+		m.missingAnchor = false
+		m.anchor = f.resume
+		if f.pinSet {
+			m.anchor = settingsViewport{first: f.pin, offset: f.pinOff}
+		}
+		target = f.secEls[m.anchor.first]
+	}
 	if !target.Valid() {
+		m.missingAnchor = true
 		f.opening = nil
 		m.sc.Scrollbars(true)
 		return
@@ -330,16 +342,19 @@ func (m *settingsWindow) Place(_, h float32) {
 	for len(m.pending) > 0 && !m.pending[0].slot.Valid() {
 		m.pending = m.pending[1:]
 	}
-	// The account list may fill the view on its own. Check the first
-	// missing control where it will paint after restoring the scroll.
-	if len(m.pending) > 0 && m.pending[0].slot.LayoutBounds().Y < area.Y+area.H+1+max(0, dest-viewY) {
-		m.revealGroups(true)
-		return
+	// Replacing a skeleton may append new editors above older markers.
+	// Check their position after restoring the scroll, in any order.
+	for _, g := range m.pending {
+		if g.slot.Valid() && g.slot.LayoutBounds().Y < area.Y+area.H+1+max(0, dest-viewY) {
+			m.revealGroups(true)
+			return
+		}
 	}
 	m.passes++
 	// If many short sections fit, measure them in pairs. Leave room
-	// for a final positioning pass even on a very tall display.
-	bulk := !m.landed && m.passes >= 6
+	// for a final positioning pass even on a very tall display or
+	// a single touchpad event spanning several unmeasured sections.
+	bulk := (!m.landed || m.crossing) && m.passes >= 6
 	short := h+settingsPinRoom+settingsBottomRoom < area.H
 	switch {
 	case r.end < len(m.order) && h-1-max(y, dest)+settingsPinRoom < area.H:
@@ -376,7 +391,7 @@ func (m *settingsWindow) Place(_, h float32) {
 	if m.crossing || clamped || !m.anchor.atStart() && (!m.landed || math.Abs(float64(top-m.top)) > .01) {
 		// MyGo applies deferred ScrollState requests after the first
 		// four layout passes. Beyond that, position the view directly.
-		late := (!m.landed || pinned) && m.passes > 4 || clamped
+		late := m.passes > 4 || clamped
 		if f.gliding || m.crossing && m.wheel || late {
 			if !m.aligning {
 				// The parent adopts the new extent at the end of this
@@ -386,12 +401,18 @@ func (m *settingsWindow) Place(_, h float32) {
 				return
 			}
 			m.aligning = false
-			m.sc.ScrollTo(0, y)
-			if m.crossing {
+			switch {
+			case m.crossing && !m.wheel:
+				m.sc.ScrollTo(0, dest)
+			case m.crossing:
+				m.sc.ScrollTo(0, y)
 				m.goal = dest
 				m.st.ScrollTo(0, dest, settingsWheel)
-			} else if f.gliding {
-				m.retarget(maxY, here.Y)
+			default:
+				m.sc.ScrollTo(0, y)
+				if f.gliding {
+					m.retarget(maxY, here.Y)
+				}
 			}
 		} else {
 			m.st.ScrollTo(0, dest)

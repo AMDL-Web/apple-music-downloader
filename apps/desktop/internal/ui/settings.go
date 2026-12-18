@@ -755,6 +755,9 @@ func (a *App) followSections(area, contentEl ui.Element) {
 						}
 						return
 					}
+					if m := f.opening; m != nil && f.glidePending && top > maxY+.5 && m.span.Peek().end < len(m.order) {
+						return
+					}
 					f.gliding, f.glidePending = false, false
 				}
 				if math.Abs(float64(y-yNow)) > 0.5 {
@@ -815,18 +818,20 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[f
 		f.page, f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff = p.id, p.id, true, -1, false, 0
 		f.pageSig.Set(p.id)
 		if st := a.scrolls["settings"]; st != nil {
-			if top, ok := f.tops[p.id]; ok {
-				target := max(0, min(top, st.MaxY()))
-				if a.PageMotion && (st.Scrolling() || math.Abs(float64(target-st.Y())) > .5) {
-					f.gliding, f.glidePending, f.glideTo = true, true, target
-					st.ScrollTo(0, target, a.tune.slowed(settingsGlide))
-				} else {
-					f.gliding, f.glidePending = false, false
-					st.ScrollTo(0, target)
-				}
-			} else if a.PageMotion {
-				// followSections will advance toward the unmounted section.
+			top, ok := f.tops[p.id]
+			limit := st.MaxY()
+			target := max(0, min(top, limit))
+			switch {
+			case a.PageMotion && (!ok || f.opening != nil && top > limit+.5 && st.Y() >= limit-.5):
+				// Even a mounted heading may be beyond the temporary
+				// end. Start gliding as the next controls are laid out.
 				f.gliding, f.glidePending, f.glideTo = true, true, -1
+			case a.PageMotion && (st.Scrolling() || math.Abs(float64(target-st.Y())) > .5):
+				f.gliding, f.glidePending, f.glideTo = true, true, target
+				st.ScrollTo(0, target, a.tune.slowed(settingsGlide))
+			case ok:
+				f.gliding, f.glidePending = false, false
+				st.ScrollTo(0, target)
 			}
 		}
 	})

@@ -542,3 +542,105 @@ func TestSettingsPinWhenContentShrinksDuringOpen(t *testing.T) {
 		tt.Close()
 	}
 }
+
+// A precise event can cross more unmeasured sections than will fit in
+// one layout. It must arrive on that input frame, including at a real end.
+func TestSettingsLargePreciseScrollFirstPaint(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		page string
+		dy   float32
+	}{
+		{"updates", -1500}, {"updates", -2900}, {"", 2900}, {"", 10000},
+	} {
+		a, tt := settingsWindowTester(t, tc.page, false)
+		target := a.set.secEls[tc.page]
+		before := target.LayoutBounds().Y
+		tt.Wheel(ui.Point{X: 950, Y: 405}, 0, tc.dy, true, 0)
+		now := before - target.LayoutBounds().Y
+		tt.Advance(time.Second)
+		last := before - target.LayoutBounds().Y
+		end := a.scrollState("settings").MaxY()
+		want := max(-end, min(end, tc.dy))
+		if math.Abs(float64(now-want)) > .5 || math.Abs(float64(now-last)) > .5 {
+			t.Errorf("%q dy=%g: moved %g on input and %g in total, want %g", tc.page, tc.dy, now, last, want)
+		}
+		tt.Close()
+	}
+}
+
+// If a backend section was missing when Settings opened, rejoining must
+// respect a newer local selection or gesture on the very first live frame.
+func TestSettingsReconnectFirstPaint(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, input := range []string{"link", "scroll", "index"} {
+		a := settingsWindowApp()
+		a.Store.Server.Read = time.Time{}
+		tt := ui.NewTester(a.View, 1280, 800)
+		a.GoSettings("quality")
+		tt.Advance(time.Second)
+		if a.set.secEls["quality"].Valid() {
+			t.Fatal("quality must be offline at the start")
+		}
+		section, want := "quality", a.set.areaTop+settingsPinRoom
+		switch input {
+		case "scroll":
+			tt.Wheel(ui.Point{X: 950, Y: 405}, 0, 490, true, 0)
+			section = "appearance"
+		case "index":
+			if err := tt.Click(locales.SettingsNavConnection()); err != nil {
+				t.Fatal(err)
+			}
+			section = "connection"
+		}
+		if input != "link" {
+			tt.Advance(time.Second)
+			want = a.set.secEls[section].LayoutBounds().Y
+		}
+		a.Store.Server.Read = time.Now()
+		a.Sync()
+		for frame := range 4 {
+			tt.Frame()
+			el := a.set.secEls[section]
+			if !el.Valid() || math.Abs(float64(el.LayoutBounds().Y-want)) > .5 {
+				t.Errorf("%s frame %d: %s at %g, want %g", input, frame, section, el.LayoutBounds().Y, want)
+			}
+		}
+		tt.Close()
+	}
+}
+
+// An End request can already have reached the bottom of a partial
+// form while the selected heading is still too low to pin.
+func TestSettingsIndexAtTemporaryEnd(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.BrowserConsole = true
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	a.Go(ScreenSettings)
+	tt.Frame()
+	st := a.scrollState("settings")
+	st.ScrollTo(0, 100000)
+	tt.Frame()
+	from, top := st.Y(), a.set.tops["account"]
+	if from != st.MaxY() || top <= from+.5 || a.set.opening == nil {
+		t.Fatalf("expected a temporary end below Account, got %g of %g (top %g)", from, st.MaxY(), top)
+	}
+	if err := tt.Click(locales.SettingsNavAccount()); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		tt.Frame()
+	}
+	if st.Y() <= from || st.Y() >= top || !st.Scrolling() {
+		t.Fatalf("index stalled or jumped from %g to %g (target %g)", from, st.Y(), top)
+	}
+	tt.Advance(time.Second)
+	if math.Abs(float64(st.Y()-top)) > .5 || st.Scrolling() {
+		t.Fatalf("Account settled at %g, want %g", st.Y(), top)
+	}
+}
