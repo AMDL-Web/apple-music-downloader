@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"amdl/apps/desktop/internal/listening"
 	appui "amdl/apps/desktop/internal/ui"
+	"amdl/internal/client"
 	"amdl/internal/local"
 )
 
@@ -48,10 +50,43 @@ func TestLiveVideoSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Stop()
-	measureNativeSwitch(t, &lib, id)
+	enhanced := false
+	if device := os.Getenv("AMDL_PLAYER_DEVICE"); device != "" {
+		enhanced = true
+		raw, err := os.ReadFile(device)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := client.New(b.Base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		cred, err := c.ImportDRMCredential(ctx, filepath.Base(device), raw, false)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("BENCH device kind=%s name=%q sl=%s max=%s status=%s", cred.Kind, cred.Name, cred.SecurityLevel, cred.MaxQuality, cred.Status)
+	}
+	measureNativeSwitch(t, &lib, id, enhanced)
 }
 
-func measureNativeSwitch(t *testing.T, lib *listening.Library, id string) {
+func nearestRank(samples []int64, p int) int64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	i := (len(samples)*p+99)/100 - 1
+	if i < 0 {
+		i = 0
+	}
+	if i >= len(samples) {
+		i = len(samples) - 1
+	}
+	return samples[i]
+}
+
+func measureNativeSwitch(t *testing.T, lib *listening.Library, id string, enhanced bool) {
 	t.Helper()
 	p := appui.NewPlayback(false)
 	a := &App{log: slog.New(slog.NewTextHandler(io.Discard, nil)), view: &appui.App{Player: p}, headless: newHeadlessLoop(640, 360, 1)}
@@ -100,6 +135,13 @@ func measureNativeSwitch(t *testing.T, lib *listening.Library, id string) {
 	wait(func() bool { return p.Video.Peek() != nil && p.Video.Peek().Ready() && p.Video.Peek().Position() > 0 })
 	src := a.player.video.resolved
 	t.Logf("BENCH startup %s %s %v %dms", src.Protocol, src.Quality, src.Available, time.Since(start).Milliseconds())
+	wantProtocol := "classic"
+	if enhanced {
+		wantProtocol = "hls"
+	}
+	if src.Protocol != wantProtocol {
+		t.Fatalf("BENCH protocol %s, want %s", src.Protocol, wantProtocol)
+	}
 	if len(src.Available) < 2 {
 		t.Fatal("BENCH requires two tiers")
 	}
@@ -108,7 +150,7 @@ func measureNativeSwitch(t *testing.T, lib *listening.Library, id string) {
 	a.loadVideoChoices()
 	wait(func() bool { return !p.VideoChoicesLoading.Peek() })
 	t.Logf("BENCH menu %dms", time.Since(start).Milliseconds())
-	var samples []int64
+	var samples, opened, reused []int64
 	for i := range 10 {
 		target := src.Available[len(src.Available)-1]
 		if i%2 != 0 {
@@ -120,6 +162,9 @@ func measureNativeSwitch(t *testing.T, lib *listening.Library, id string) {
 		old := a.player.video
 		start = time.Now()
 		a.switchVideoQuality(target)
+		// Switching back to the source that stayed alive as the audio clock
+		// publishes synchronously without opening a new stream.
+		reuse := a.player.video != old && a.player.nextVideo == nil
 		var open, ready time.Duration
 		wait(func() bool {
 			if vp := p.NextVideo.Peek(); vp != nil {
@@ -137,9 +182,22 @@ func measureNativeSwitch(t *testing.T, lib *listening.Library, id string) {
 		if got.Quality != target {
 			t.Fatalf("BENCH wanted %s got %s", target, got.Quality)
 		}
-		t.Logf("BENCH %s %s open=%d ready=%d total=%dms seeks=%d", got.Protocol, target, open.Milliseconds(), ready.Milliseconds(), total, a.player.video.seeks)
+		if got.Protocol != wantProtocol {
+			t.Fatalf("BENCH switch protocol %s, want %s", got.Protocol, wantProtocol)
+		}
+		mode := "open"
+		opened = append(opened, total)
+		if reuse {
+			mode = "reuse"
+			reused = append(reused, total)
+			opened = opened[:len(opened)-1]
+		}
+		t.Logf("BENCH %s %s mode=%s open=%d ready=%d total=%dms seeks=%d", got.Protocol, target, mode, open.Milliseconds(), ready.Milliseconds(), total, a.player.video.seeks)
 		samples = append(samples, total)
 	}
-	slices.Sort(samples)
-	t.Logf("BENCH p50=%d p95=%dms", samples[4], samples[9])
+	for _, list := range [][]int64{samples, opened, reused} {
+		slices.Sort(list)
+	}
+	t.Logf("BENCH all p50=%d p95=%dms open p50=%d p95=%dms reuse p50=%d p95=%dms",
+		nearestRank(samples, 50), nearestRank(samples, 95), nearestRank(opened, 50), nearestRank(opened, 95), nearestRank(reused, 50), nearestRank(reused, 95))
 }
