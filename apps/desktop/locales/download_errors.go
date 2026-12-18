@@ -340,12 +340,12 @@ func DownloadErrTLSFailed() string {
 	)
 }
 
-func DownloadErrPlaybackDeviceLimit() string {
+func DownloadErrPlaybackLicenseRejected() string {
 	return pickLang(
-		"Playback device limit reached (3062)",
-		"播放设备已达上限（3062）",
-		"播放裝置已達上限（3062）",
-		"再生デバイス数の上限に達しました（3062）",
+		"Apple denied playback authorization (3062)",
+		"Apple 拒绝播放授权（3062）",
+		"Apple 拒絕播放授權（3062）",
+		"Apple が再生を許可しませんでした（3062）",
 	)
 }
 

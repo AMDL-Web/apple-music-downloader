@@ -308,7 +308,7 @@ function friendlyDownloadError(text) {
   const sfExp = STOREFRONT_EXPIRED.exec(text);
   if (sfExp) return `Account ${sfExp[2]} for storefront ${sfExp[1].toUpperCase()} needs re-login in Settings → Account`;
   if (/acquirewebplaybacklicense rejected request \(failuretype 3062[:)]/.test(lower)) {
-    return 'Playback device limit reached (3062)';
+    return 'Apple denied playback authorization (3062)';
   }
   if (lower.includes('device slot limit') || lower.includes('(3058)') || lower.includes('device_limit_reached')) {
     return acct

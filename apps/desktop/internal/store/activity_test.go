@@ -30,8 +30,13 @@ func TestCodecAttemptsReportOnlyFallbackOrTerminalOutcome(t *testing.T) {
 		if ok {
 			kinds = append(kinds, kind)
 		}
-		if e.Type == domain.EventCodecFallback && (!strings.Contains(text, "3062") || !strings.Contains(text, "AAC Classic")) {
-			t.Errorf("fallback lost license failure or target codec: %q", text)
+		if e.Type == domain.EventCodecFallback {
+			if !strings.Contains(text, "3062") || !strings.Contains(text, "AAC Classic") {
+				t.Errorf("fallback lost license failure or target codec: %q", text)
+			}
+			if strings.Contains(strings.ToLower(text), "device limit") || strings.Contains(text, "3058") {
+				t.Errorf("license rejection misreported as an account device limit: %q", text)
+			}
 		}
 	}
 	if !slices.Equal(kinds, []ActivityKind{ActivityWarn, ActivityDone, ActivityFailed, ActivityFailed}) {

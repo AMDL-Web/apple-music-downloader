@@ -36,6 +36,7 @@ test('codec attempts yield one downgrade warning, not a track failure, live and 
     const rows = activityRows(state.activity);
     assert.deepEqual(rows.map(({ entry, view }) => [entry.id, view.role]), [[3, 'warning'], [6, 'danger'], [7, 'danger'], [8, 'info']]);
     assert.match(rows[0].view.text, /ALAC.*AAC Classic.*3062/);
+    assert.doesNotMatch(rows[0].view.text, /device limit|unbind/i);
   }
 });
 
