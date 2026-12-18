@@ -192,9 +192,20 @@ func (c *Client) url(path string, query url.Values) string {
 // Call sends one request and returns the body of a 2xx answer as is, nil for an
 // empty one, for callers that pass the backend's JSON through unchanged.
 func (c *Client) Call(ctx context.Context, method, path string, query url.Values, body any) (json.RawMessage, error) {
+	cl := c
+	if isLongHookAction(method, path) && cl.api.Timeout > 0 && cl.api.Timeout < HookActionWait {
+		cl = cl.WithTimeout(HookActionWait)
+	}
 	var raw json.RawMessage
-	err := c.do(ctx, method, path, query, body, &raw)
+	err := cl.do(ctx, method, path, query, body, &raw)
 	return raw, err
+}
+
+func isLongHookAction(method, path string) bool {
+	if method != http.MethodPost || !strings.HasPrefix(path, "/api/v1/hooks/") {
+		return false
+	}
+	return strings.HasSuffix(path, "/test") || strings.HasSuffix(path, "/replay")
 }
 
 // LoginWait bounds a wrapper login or two-step request: longer than a wrapper

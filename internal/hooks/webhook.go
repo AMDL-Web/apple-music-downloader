@@ -3,6 +3,9 @@ package hooks
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,12 +15,27 @@ import (
 	"time"
 )
 
+// SignatureHeader is the HTTP header carrying the HMAC-SHA256 digest of the
+// exact rendered request body when Entry.Secret is configured.
+const SignatureHeader = "X-AMDL-Signature-256"
+
 var webhookClient = func() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConns = 64
 	transport.MaxIdleConnsPerHost = 16
 	transport.IdleConnTimeout = 90 * time.Second
 	return &http.Client{Transport: transport}
+}()
+
+// webhookSignedClient refuses HTTP redirects so HMAC-signed requests never
+// forward signatures to another target or mutate method/body across a redirect.
+var webhookSignedClient = func() *http.Client {
+	return &http.Client{
+		Transport: webhookClient.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }()
 
 type webhookRunner struct {
@@ -33,19 +51,37 @@ func (r *webhookRunner) Run(ctx context.Context, entry Entry, payload Payload) e
 	if method == "" {
 		method = http.MethodPost
 	}
+	needsTemplateData := (method != http.MethodGet && entry.Body != "")
+	if !needsTemplateData {
+		for _, v := range entry.Headers {
+			if hasTemplateBraces(v) {
+				needsTemplateData = true
+				break
+			}
+		}
+	}
+	var tmplData map[string]any
+	if needsTemplateData {
+		var err error
+		tmplData, err = payloadTemplateData(payload)
+		if err != nil {
+			return fmt.Errorf("build template data: %w", err)
+		}
+	}
+
+	var rawBody []byte
 	var body io.Reader
 	if method != http.MethodGet {
-		var raw []byte
 		var err error
 		if entry.Body != "" {
-			raw, err = renderBody(entry.Body, payload)
+			rawBody, err = renderTemplateData(entry.Body, tmplData)
 		} else {
-			raw, err = json.Marshal(payload)
+			rawBody, err = json.Marshal(payload)
 		}
 		if err != nil {
 			return fmt.Errorf("build body: %w", err)
 		}
-		body = bytes.NewReader(raw)
+		body = bytes.NewReader(rawBody)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, entry.URL, body)
@@ -56,10 +92,31 @@ func (r *webhookRunner) Run(ctx context.Context, entry Entry, payload Payload) e
 		req.Header.Set("Content-Type", "application/json")
 	}
 	for k, v := range entry.Headers {
-		req.Header.Set(k, v)
+		rendered, err := renderHeaderValue(v, tmplData)
+		if err != nil {
+			return fmt.Errorf("build header %q: %w", k, err)
+		}
+		req.Header.Set(k, rendered)
+	}
+	if entry.Secret != "" {
+		mac := hmac.New(sha256.New, []byte(entry.Secret))
+		mac.Write(rawBody)
+		req.Header.Set(SignatureHeader, "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
 
-	resp, err := r.client.Do(req)
+	client := r.client
+	if entry.Secret != "" {
+		if client == nil || client == webhookClient {
+			client = webhookSignedClient
+		} else {
+			cp := *client
+			cp.CheckRedirect = func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			}
+			client = &cp
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("request: %w", redactURLError(err))
 	}

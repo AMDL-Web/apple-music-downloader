@@ -187,4 +187,35 @@ func TestMissingAndUnsafeValuesAreRefused(t *testing.T) {
 	if _, err := p.Build(map[string]string{"url": "https://x.example", "command": "rm"}); err == nil || !strings.Contains(err.Error(), "command") {
 		t.Errorf("a field the preset does not ask for: %v", err)
 	}
+	if _, err := p.Build(map[string]string{"url": "https://x.example", "method": "GET", "secret": "s"}); err == nil {
+		t.Errorf("custom GET with signing secret must be rejected")
+	}
+	w, err = p.Build(map[string]string{"url": "https://x.example", "method": "POST", "header": "X-Event: {{.event}}", "secret": "my-secret"})
+	if err != nil || w.Headers["X-Event"] != "{{.event}}" || w.Secret != "my-secret" {
+		t.Errorf("custom POST with templated header and secret: %+v %v", w, err)
+	}
+}
+
+func TestDiscordSlackGotifyAndPlexSectionPresets(t *testing.T) {
+	t.Parallel()
+	dw := build(t, "discord", map[string]string{"url": "https://discord.com/api/webhooks/1/tok"})
+	if dw.Method != "POST" || dw.URL != "https://discord.com/api/webhooks/1/tok" || !strings.Contains(dw.Body, `"content"`) {
+		t.Fatalf("discord build = %+v", dw)
+	}
+	sw := build(t, "slack", map[string]string{"url": "https://hooks.slack.com/services/T/B/X"})
+	if sw.Method != "POST" || sw.URL != "https://hooks.slack.com/services/T/B/X" || !strings.Contains(sw.Body, `"text"`) {
+		t.Fatalf("slack build = %+v", sw)
+	}
+	gw := build(t, "gotify", map[string]string{"server": "http://nas:80/", "token": "app-tok"})
+	if gw.Method != "POST" || gw.URL != "http://nas:80/message" || gw.Headers["X-Gotify-Key"] != "app-tok" || !strings.Contains(gw.Body, `"message"`) {
+		t.Fatalf("gotify build = %+v", gw)
+	}
+	pw := build(t, "plex", map[string]string{"server": "http://nas:32400/", "token": "pt", "section": "4"})
+	if pw.Method != "GET" || pw.URL != "http://nas:32400/library/sections/4/refresh" || pw.Headers["X-Plex-Token"] != "pt" {
+		t.Fatalf("plex section build = %+v", pw)
+	}
+	p, _ := Find("plex")
+	if _, err := p.Build(map[string]string{"server": "http://nas:32400", "token": "pt", "section": "music"}); err == nil {
+		t.Fatal("plex non-numeric section should be rejected")
+	}
 }

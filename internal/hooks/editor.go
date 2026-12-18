@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"amdl/internal/domain"
+	"amdl/internal/hookpreset"
 )
 
 // StoredWebhook is one persisted webhook row in amdl.db.
@@ -75,19 +77,23 @@ func (e *InvalidError) Unwrap() error { return e.Err }
 // entry's value; a new entry starts from none, and from NewEvents when Events
 // is nil.
 type WebhookPatch struct {
-	Enabled        *bool
-	Events         *[]string
-	NewEvents      []string
-	Preset         *string
-	JobTypes       *[]string
-	SkipEmpty      *bool
-	NewSkipEmpty   bool
-	TimeoutSeconds *int
-	MaxAttempts    *int
-	Method         *string
-	URL            *string
-	Headers        *map[string]string
-	Body           *string
+	Enabled            *bool
+	Events             *[]string
+	NewEvents          []string
+	Preset             *string
+	JobTypes           *[]string
+	SkipEmpty          *bool
+	NewSkipEmpty       bool
+	DebounceSeconds    *int
+	NewDebounceSeconds int
+	TimeoutSeconds     *int
+	MaxAttempts        *int
+	Method             *string
+	URL                *string
+	Headers            *map[string]string
+	Body               *string
+	Secret             *string
+	ClearSecret        bool
 }
 
 func (p WebhookPatch) apply(e *Entry) {
@@ -103,6 +109,9 @@ func (p WebhookPatch) apply(e *Entry) {
 	}
 	if p.SkipEmpty != nil {
 		e.SkipEmpty = *p.SkipEmpty
+	}
+	if p.DebounceSeconds != nil {
+		e.DebounceSeconds = *p.DebounceSeconds
 	}
 	if p.TimeoutSeconds != nil {
 		e.TimeoutSeconds = *p.TimeoutSeconds
@@ -124,6 +133,12 @@ func (p WebhookPatch) apply(e *Entry) {
 	}
 	if p.Body != nil {
 		e.Body = *p.Body
+	}
+	if p.ClearSecret {
+		e.Secret = ""
+	}
+	if p.Secret != nil {
+		e.Secret = *p.Secret
 	}
 	if p.Preset != nil {
 		e.Preset = *p.Preset
@@ -196,12 +211,24 @@ func (ed *Editor) PutWebhook(name string, p WebhookPatch) (ListedEntry, error) {
 		if p.SkipEmpty == nil {
 			entry.SkipEmpty = p.NewSkipEmpty
 		}
+		if p.DebounceSeconds == nil {
+			entry.DebounceSeconds = p.NewDebounceSeconds
+		}
 	}
 	p.apply(&entry)
+	// When replacing a library preset with a non-library target without an
+	// explicit debounce_seconds, drop the stale debounce setting cleanly.
+	if p.DebounceSeconds == nil && !entry.isLibraryPreset() && entry.DebounceSeconds > 0 {
+		entry.DebounceSeconds = 0
+	}
 	entry.Name = name
 	entry.Type = typeWebhook
 	entry.Command = ""
 	entry.Workdir = ""
+
+	if err := upgradeLegacyNotifyTemplate(&entry); err != nil {
+		return ListedEntry{}, &InvalidError{Err: err}
+	}
 
 	nextWebhooks := slices.Clone(webhooks)
 	if idx >= 0 {
@@ -272,13 +299,67 @@ func (ed *Editor) Test(ctx context.Context, name string) error {
 	return ed.d.runnerFor(entry).Run(ctx, entry, samplePayload(entry))
 }
 
+// upgradeLegacyNotifyTemplate ensures an existing notification preset entry
+// persisted before system events existed can render system alerts cleanly when
+// the user adds a system event subscription without replacing the service.
+func upgradeLegacyNotifyTemplate(entry *Entry) error {
+	if !slices.ContainsFunc(entry.Events, IsSystemEvent) {
+		return nil
+	}
+	if entry.Preset == "" || entry.Preset == "custom" {
+		return nil
+	}
+	p, ok := hookpreset.Find(entry.Preset)
+	if !ok || p.Kind != hookpreset.Notify {
+		return nil
+	}
+	if strings.Contains(entry.Body, hookpreset.Message) {
+		return nil
+	}
+	if strings.Contains(entry.Body, hookpreset.LegacyMessage) {
+		entry.Body = strings.Replace(entry.Body, hookpreset.LegacyMessage, hookpreset.Message, 1)
+		return nil
+	}
+	return fmt.Errorf("hooks.entries[%q]: replace this notification hook to subscribe to system events", entry.Name)
+}
+
 // samplePayload is what a test of entry sends: a finished one-track album
-// named as a test, under entry's first event.
+// named as a test, or a sample system alert when entry's first event is a
+// system event.
 func samplePayload(entry Entry) Payload {
 	now := time.Now().UTC()
 	event := string(domain.EventJobFinished)
 	if len(entry.Events) > 0 {
 		event = entry.Events[0]
+	}
+	switch event {
+	case EventAccountAuthFailed:
+		return Payload{
+			Event:     event,
+			Timestamp: now.Format(time.RFC3339),
+			System: &SystemPayload{Account: &AccountAlertPayload{
+				AccountID: "test-account", AccountName: "amdl", Region: "us",
+				Reason: "session_expired", NeedsLogin: true,
+			}},
+		}
+	case EventLibrarySyncFailed:
+		return Payload{
+			Event:     event,
+			Timestamp: now.Format(time.RFC3339),
+			System: &SystemPayload{LibrarySync: &LibrarySyncAlertPayload{
+				AccountID: "test-account", AccountName: "amdl", Region: "us",
+				Error: "test library sync error",
+			}},
+		}
+	case EventDiskCheckIssues:
+		return Payload{
+			Event:     event,
+			Timestamp: now.Format(time.RFC3339),
+			System: &SystemPayload{DiskCheck: &DiskCheckAlertPayload{
+				CheckID: "check_test", Trigger: "manual", Scope: "all",
+				Checked: 10, Missing: 1,
+			}},
+		}
 	}
 	payload := Payload{Event: event, Timestamp: now.Format(time.RFC3339), Job: JobPayload{
 		ID: "job_test", Input: "https://music.apple.com/", Type: "album",

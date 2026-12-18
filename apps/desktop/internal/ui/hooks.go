@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,16 +14,22 @@ import (
 	"amdl/internal/client"
 )
 
-// hookEvents and hookTypes are the events and job types a hook runs on, in
-// the order the editor offers them.
+type hookEventOption struct {
+	id    string
+	label func() string
+}
+
+// hookEvents, hookSystemEvents and hookTypes are the events and job types a
+// hook runs on, in the order the editor offers them.
 var (
-	hookEvents = []struct {
-		id    string
-		label func() string
-	}{
+	hookEvents = []hookEventOption{
 		{"job_finished", locales.HookEventFinished}, {"job_failed", locales.HookEventFailed}, {"job_cancelled", locales.HookEventCancelled}, {"job_queued", locales.HookEventQueued},
 	}
-	hookTypes = []struct {
+	hookSystemEvents = []hookEventOption{
+		{"account_auth_failed", locales.HookEventAccountAuth}, {"library_sync_failed", locales.HookEventLibrarySync}, {"disk_check_issues", locales.HookEventDiskCheck},
+	}
+	allHookEvents = append(slices.Clone(hookEvents), hookSystemEvents...)
+	hookTypes     = []struct {
 		id    string
 		label func() string
 	}{
@@ -41,28 +48,44 @@ type hookSheet struct {
 	editing, kind string
 	// preset is the service whose fields show, "" for the list of them;
 	// replace, when editing, points the hook at a service anew.
-	preset  string
-	replace bool
-	name    string
-	fields  map[string]*string
-	choice  map[string]*int
-	events  map[string]bool
-	types   map[string]bool
-	busy    bool
-	since   time.Time
-	err     string
+	preset        string
+	replace       bool
+	name          string
+	fields        map[string]*string
+	choice        map[string]*int
+	events        map[string]bool
+	unknownEvents []string
+	types         map[string]bool
+	skipEmpty     bool
+	debounce      string
+	savedDebounce string
+	busy          bool
+	since         time.Time
+	err           string
 
-	nameSig    *ui.Signal[string]
-	fieldSigs  map[string]*ui.Signal[string]
-	choiceSigs map[string]*ui.Signal[int]
+	nameSig      *ui.Signal[string]
+	skipEmptySig *ui.Signal[bool]
+	debounceSig  *ui.Signal[string]
+	fieldSigs    map[string]*ui.Signal[string]
+	secretShown  map[string]*ui.Signal[bool]
+	choiceSigs   map[string]*ui.Signal[int]
 }
 
 func (d *hookSheet) ensureSignals() {
 	if d.nameSig == nil {
 		d.nameSig = ui.NewSignal(d.name)
 	}
+	if d.skipEmptySig == nil {
+		d.skipEmptySig = ui.NewSignal(d.skipEmpty)
+	}
+	if d.debounceSig == nil {
+		d.debounceSig = ui.NewSignal(d.debounce)
+	}
 	if d.fieldSigs == nil {
 		d.fieldSigs = map[string]*ui.Signal[string]{}
+	}
+	if d.secretShown == nil {
+		d.secretShown = map[string]*ui.Signal[bool]{}
 	}
 	if d.choiceSigs == nil {
 		d.choiceSigs = map[string]*ui.Signal[int]{}
@@ -74,6 +97,9 @@ func (d *hookSheet) ensureSignals() {
 				v = *p
 			}
 			d.fieldSigs[k] = ui.NewSignal(v)
+		}
+		if d.secretShown[k] == nil {
+			d.secretShown[k] = ui.NewSignal(false)
 		}
 	}
 	for k, p := range d.choice {
@@ -195,7 +221,7 @@ func (a *App) hookRow(item *ui.Store[hookSnap]) {
 	}
 	chipsMemo := item.Select(func(h *hookSnap) hookChipsKey {
 		var events []string
-		for idx, ev := range hookEvents {
+		for idx, ev := range allHookEvents {
 			if h.EventsMask&(1<<idx) != 0 {
 				events = append(events, ev.label())
 			}
@@ -442,6 +468,22 @@ func presetGridCols(n int) int {
 	}
 }
 
+// OpenHookSheet opens the add-hook sheet for preset ("" opens the preset picker).
+// Used by headless screenshot automation.
+func (a *App) OpenHookSheet(preset string) {
+	a.openHookSheet(nil, preset)
+}
+
+// CloseHookSheet dismisses the hook sheet if open.
+func (a *App) CloseHookSheet() {
+	if a.hookAsk != nil {
+		a.hookAsk.open = false
+		a.hookAsk = nil
+	}
+	a.sig.hookOpen.Set(false)
+	a.Sync()
+}
+
 // openHookSheet opens the sheet editing e, or adding a hook of preset
 // ("" to pick one) when e is nil.
 func (a *App) openHookSheet(e *client.HookEntry, preset string) {
@@ -456,8 +498,16 @@ func (a *App) openHookSheet(e *client.HookEntry, preset string) {
 	}
 	if e != nil {
 		d.editing, d.kind = e.Name, e.Preset
+		d.skipEmpty = e.SkipEmpty
+		if e.DebounceSeconds > 0 {
+			d.debounce = strconv.Itoa(e.DebounceSeconds)
+		}
 		for _, ev := range e.Events {
-			d.events[ev] = true
+			if slices.ContainsFunc(allHookEvents, func(o hookEventOption) bool { return o.id == ev }) {
+				d.events[ev] = true
+			} else {
+				d.unknownEvents = append(d.unknownEvents, ev)
+			}
 		}
 		for _, t := range e.JobTypes {
 			d.types[t] = true
@@ -476,15 +526,31 @@ func (a *App) choosePreset(d *hookSheet, id string) {
 	p, _ := a.findPreset(id)
 	d.preset, d.err = id, ""
 	d.fields, d.choice = map[string]*string{}, map[string]*int{}
-	d.fieldSigs, d.choiceSigs = map[string]*ui.Signal[string]{}, map[string]*ui.Signal[int]{}
+	d.fieldSigs, d.secretShown, d.choiceSigs = map[string]*ui.Signal[string]{}, map[string]*ui.Signal[bool]{}, map[string]*ui.Signal[int]{}
 	for _, f := range p.Fields {
 		d.fields[f.Key] = new(string)
 		d.fieldSigs[f.Key] = ui.NewSignal("")
+		d.secretShown[f.Key] = ui.NewSignal(false)
 		i := max(0, slices.Index(f.Choices, f.Default))
 		d.choice[f.Key] = &i
 		d.choiceSigs[f.Key] = ui.NewSignal(i)
 	}
 	if d.editing != "" {
+		if p.Kind != "library" {
+			d.debounce = ""
+			if d.debounceSig != nil {
+				d.debounceSig.Set("")
+			}
+		} else if d.debounce == "" {
+			if d.savedDebounce != "" {
+				d.debounce = d.savedDebounce
+			} else if p.DebounceSeconds > 0 {
+				d.debounce = strconv.Itoa(p.DebounceSeconds)
+			}
+			if d.debounceSig != nil {
+				d.debounceSig.Set(d.debounce)
+			}
+		}
 		a.Sync()
 		return
 	}
@@ -493,6 +559,22 @@ func (a *App) choosePreset(d *hookSheet, id string) {
 		d.nameSig.Set(d.name)
 	} else {
 		d.nameSig = ui.NewSignal(d.name)
+	}
+	d.skipEmpty = p.SkipEmpty
+	if d.skipEmptySig != nil {
+		d.skipEmptySig.Set(d.skipEmpty)
+	} else {
+		d.skipEmptySig = ui.NewSignal(d.skipEmpty)
+	}
+	if p.DebounceSeconds > 0 {
+		d.debounce = strconv.Itoa(p.DebounceSeconds)
+	} else {
+		d.debounce = ""
+	}
+	if d.debounceSig != nil {
+		d.debounceSig.Set(d.debounce)
+	} else {
+		d.debounceSig = ui.NewSignal(d.debounce)
 	}
 	d.events = map[string]bool{}
 	for _, ev := range p.Events {
@@ -568,6 +650,10 @@ func (a *App) hookDialog() {
 				b.OnClick(func() {
 					if d.preset == "" && (d.editing == "" || d.replace) {
 						d.replace = false
+						d.debounce = d.savedDebounce
+						if d.debounceSig != nil {
+							d.debounceSig.Set(d.debounce)
+						}
 					}
 					d.preset, d.err = "", ""
 					a.Sync()
@@ -662,6 +748,7 @@ func (a *App) hookForm(d *hookSheet) {
 				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
 				metaText(p.Name+" · "+strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://"), 12).Style(style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 				button(buttonGhost, locales.ActionReplaceEllipsis(), nil).OnClick(func() {
+					d.savedDebounce = d.debounce
 					d.replace, d.preset = true, ""
 					a.Sync()
 				})
@@ -710,9 +797,11 @@ func (a *App) hookForm(d *hookSheet) {
 						})
 					default:
 						fSig := d.fieldSigs[f.Key]
-						in := field(key, fSig, placeholder, true)
+						var in *ui.TextInputElement
 						if f.Secret {
-							in.Password(true)
+							_, in = fieldBoxSecret(key, fSig, d.secretShown[f.Key], placeholder, true)
+						} else {
+							in = field(key, fSig, placeholder, true)
 						}
 						in.OnChange(func() {
 							*d.fields[f.Key] = fSig.Peek()
@@ -732,12 +821,41 @@ func (a *App) hookForm(d *hookSheet) {
 						return d.events[ev.id]
 					}, func() {
 						on := !d.events[ev.id]
-						// A queued download is a hook of its own: the
-						// backend runs one entry once per download.
-						if on && ev.id == "job_queued" || d.events["job_queued"] {
-							d.events = map[string]bool{}
+						// A queued download cannot combine with terminal download
+						// events; system events remain independent.
+						if on && ev.id == "job_queued" {
+							for _, je := range hookEvents {
+								if je.id != "job_queued" {
+									delete(d.events, je.id)
+								}
+							}
+						} else if on && d.events["job_queued"] {
+							delete(d.events, "job_queued")
 						}
-						d.events[ev.id] = on
+						if on {
+							d.events[ev.id] = true
+						} else {
+							delete(d.events, ev.id)
+						}
+						a.Sync()
+					})
+				}
+			})
+		})
+		ui.Column().Style(style.Gap(8)).Children(func() {
+			formLabel(locales.HookSystemAlerts())
+			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+				for _, evItem := range hookSystemEvents {
+					ev := evItem
+					choiceChip("ev-"+ev.id, ev.label(), func() bool {
+						_ = a.sig.revHookForm.Get()
+						return d.events[ev.id]
+					}, func() {
+						if d.events[ev.id] {
+							delete(d.events, ev.id)
+						} else {
+							d.events[ev.id] = true
+						}
 						a.Sync()
 					})
 				}
@@ -772,7 +890,33 @@ func (a *App) hookForm(d *hookSheet) {
 				}
 			})
 		})
+		ui.Row().Key("hook-skip-empty-row").Style(style.Reverse(true), style.Gap(12), style.Align(style.Center)).Children(func() {
+			toggle("hook-skip-empty", d.skipEmptySig, locales.HookSkipEmpty()).OnChange(func() {
+				d.skipEmpty = d.skipEmptySig.Peek()
+				a.Sync()
+			})
+			ui.Text(locales.HookSkipEmpty()).Style(style.FontSize(13), style.FontWeight(500), style.Grow(1))
+		})
+		if a.hookSheetIsLibrary(d) {
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				formLabel(locales.HookDebounceSeconds())
+				in := field("hook-debounce", d.debounceSig, locales.HookDebouncePlaceholder(), true)
+				in.OnChange(func() {
+					d.debounce = d.debounceSig.Peek()
+					a.Sync()
+				})
+			})
+		}
 	})
+}
+
+func (a *App) hookSheetIsLibrary(d *hookSheet) bool {
+	id := d.preset
+	if id == "" && d.editing != "" && !d.replace {
+		id = d.kind
+	}
+	p, ok := a.findPreset(id)
+	return ok && p.Kind == "library"
 }
 
 func (a *App) hookEntry(name string) client.HookEntry {
@@ -849,11 +993,12 @@ func (a *App) saveHook(d *hookSheet) {
 		}
 	}
 	var w client.HookWrite
-	for _, ev := range hookEvents {
+	for _, ev := range allHookEvents {
 		if d.events[ev.id] {
 			w.Events = append(w.Events, ev.id)
 		}
 	}
+	w.Events = append(w.Events, d.unknownEvents...)
 	if len(w.Events) == 0 {
 		d.err = locales.HookErrPickEvent()
 		a.Sync()
@@ -866,6 +1011,26 @@ func (a *App) saveHook(d *hookSheet) {
 		}
 	}
 	w.JobTypes = &types
+	skipEmpty := d.skipEmpty
+	w.SkipEmpty = &skipEmpty
+	if a.hookSheetIsLibrary(d) {
+		rawDeb := d.debounce
+		if d.debounceSig != nil {
+			rawDeb = d.debounceSig.Peek()
+		}
+		rawDeb = strings.TrimSpace(rawDeb)
+		sec := 0
+		if rawDeb != "" {
+			parsed, err := strconv.Atoi(rawDeb)
+			if err != nil || parsed < 0 || parsed > 120 {
+				d.err = locales.HookErrDebounceRange()
+				a.Sync()
+				return
+			}
+			sec = parsed
+		}
+		w.DebounceSeconds = &sec
+	}
 	if d.editing == "" || d.replace {
 		p, ok := a.findPreset(d.preset)
 		if !ok {

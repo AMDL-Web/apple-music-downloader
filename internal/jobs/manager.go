@@ -80,7 +80,8 @@ type Manager struct {
 	// slot to carry the failure, guarded by mu (noteRecordRunEnd).
 	backoff map[recordKey]recordBackoff
 	// check is the running or last disk check (StartCheck).
-	check checkState
+	check   checkState
+	checkWG sync.WaitGroup
 
 	// cfg reads the live config (SetConfig); nil means the defaults.
 	cfg func() config.Config
@@ -299,24 +300,33 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	started := m.started
 	cancel := m.workerCancel
 	m.lifecycleMu.Unlock()
-	if !started {
-		return nil
+	if started {
+		cancel(ErrShutdown)
 	}
-	cancel(ErrShutdown)
 	return m.Wait(ctx)
 }
 
-// Wait blocks until every worker has returned, or until ctx expires.
+// Wait blocks until every worker and in-flight disk check has returned, or
+// until ctx expires.
 func (m *Manager) Wait(ctx context.Context) error {
 	m.lifecycleMu.Lock()
 	started := m.started
 	done := m.workerDone
 	m.lifecycleMu.Unlock()
-	if !started {
-		return nil
+	if started {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
+	checksDone := make(chan struct{})
+	go func() {
+		m.checkWG.Wait()
+		close(checksDone)
+	}()
 	select {
-	case <-done:
+	case <-checksDone:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

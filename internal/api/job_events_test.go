@@ -443,11 +443,20 @@ func TestQueuedHookAppearsPendingInDetailAndFollowJobReceivesOutcome(t *testing.
 	}
 
 	var seenHookSucceeded bool
+	detailSeen := make(chan struct{}, 1)
 	followErr := make(chan error, 1)
 	go func() {
 		followCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		followErr <- cl.FollowJob(followCtx, "queued3", client.JobHandlers{
+			Detail: func(d client.DownloadDetail) {
+				if d.HooksPending {
+					select {
+					case detailSeen <- struct{}{}:
+					default:
+					}
+				}
+			},
 			Event: func(ev domain.Event) {
 				if ev.Type == domain.EventHookSucceeded {
 					seenHookSucceeded = true
@@ -456,7 +465,11 @@ func TestQueuedHookAppearsPendingInDetailAndFollowJobReceivesOutcome(t *testing.
 		})
 	}()
 
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-detailSeen:
+	case <-time.After(3 * time.Second):
+		t.Fatal("FollowJob did not fetch pending detail in time")
+	}
 	close(release)
 
 	if err := <-followErr; err != nil {

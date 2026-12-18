@@ -1267,10 +1267,8 @@ paths:
       tags: [System]
       summary: Turn every hook on or off
       description: >-
-        Sets the global enabled switch of hooks.yaml. The file is edited in place,
-        keeping its comments and entries, and the change applies to the next job
-        event. When hooks.yaml no longer loads, nothing is written: fix the file
-        first.
+        Sets the global hooks enabled switch in amdl.db; the change applies to
+        the next job or system event without modifying hooks.yaml.
       operationId: setHooksEnabled
       requestBody:
         required: true
@@ -1304,10 +1302,10 @@ paths:
       summary: List the services a webhook can be built for
       description: >-
         Returns the presets PUT /hooks/{name} builds a webhook from with preset
-        and values: notifications (ntfy, Bark, Telegram), library refreshes (Plex,
-        Jellyfin, Emby, Navidrome) and a custom request, each with the fields it asks for and
-        the events a new hook of it runs on. Each builds the request its service
-        documents.
+        and values: notifications (ntfy, Bark, Telegram, Discord, Slack, Gotify),
+        library refreshes (Plex, Jellyfin, Emby, Navidrome) and a custom request,
+        each with the fields it asks for and the events a new hook of it runs on.
+        Each builds the request its service documents.
       operationId: listHookPresets
       responses:
         '200':
@@ -1328,12 +1326,11 @@ paths:
       tags: [System]
       summary: Create or change a webhook hook
       description: >-
-        Writes the webhook entry named name in hooks.yaml, appended when no entry has
+        Writes the webhook entry named name in amdl.db, appended when no entry has
         the name. Omitted fields keep the entry's current values, so a client can
         change a hook's events or switch without sending its address and tokens
-        again; a new entry needs events and url. The result must pass the same
-        validation as at startup and applies to the next job event; hooks.yaml keeps
-        its comments and other entries.
+        again; a new entry needs events and url. The result must pass validation
+        and applies to the next job or system event without modifying hooks.yaml.
 
         preset and values build url, method, headers and body from a preset of GET
         /hooks/presets and replace all four; a new entry of a preset runs on the
@@ -1413,12 +1410,14 @@ paths:
       tags: [System]
       summary: Send a webhook hook once
       description: >-
-        Sends the webhook entry named name once, as a job event would but with a
-        sample payload: a finished one-track album titled "Test from amdl" under the
-        entry's first event. It is sent whether or not the hook or the global switch
-        is on, without retries, cut off after 30 seconds, and records no event. The
-        answer is 200 either way; succeeded says whether the endpoint took it. A
-        command (exec) entry is not run: 409 hook_read_only.
+        Sends the webhook entry named name once, as an event would but with a
+        sample payload (a finished one-track album titled "Test from amdl", or a
+        sample system alert payload when the entry subscribes only to system
+        events) under the entry's first event. It is sent whether or not the hook
+        or the global switch is on, without retries, bounded by the entry's
+        timeout (default 30 seconds, up to 120 seconds), and records no event.
+        The answer is 200 either way; succeeded says whether the endpoint took
+        it. A command (exec) entry is not run: 409 hook_read_only.
       operationId: testHook
       parameters:
         - $ref: '#/components/parameters/HookName'
@@ -5348,7 +5347,7 @@ components:
           type: array
           items:
             type: string
-            enum: [job_queued, job_finished, job_failed, job_cancelled]
+            enum: [job_queued, job_finished, job_failed, job_cancelled, account_auth_failed, library_sync_failed, disk_check_issues]
         job_types:
           type: array
           description: An empty array means the entry matches every job type.
@@ -5358,11 +5357,19 @@ components:
         skip_empty:
           type: boolean
           description: When true, job_finished runs with zero completed items (all tracks skipped) do not trigger this hook.
+        debounce_seconds:
+          type: integer
+          minimum: 1
+          maximum: 120
+          description: Library refresh presets only; coalesces bursts of job_finished events into a single refresh after this many quiet seconds (absent when immediate).
         timeout_seconds:
           type: integer
           minimum: 1
           maximum: 3600
           description: Per-attempt timeout in seconds; absent means the default 30 seconds (1-120 for webhook, 1-3600 for exec).
+        has_secret:
+          type: boolean
+          description: Webhook entries only; true when an HMAC-SHA256 signing secret is stored (the secret itself is never returned).
         preset:
           type: string
           description: Webhook entries only, absent when its request was written by hand; the id of the preset (GET /hooks/presets) it was built from.
@@ -5409,10 +5416,10 @@ components:
         events:
           type: array
           minItems: 1
-          description: job_queued cannot be combined with the terminal events in one entry.
+          description: job_queued cannot be combined with terminal job events in one entry; system events may combine freely.
           items:
             type: string
-            enum: [job_queued, job_finished, job_failed, job_cancelled]
+            enum: [job_queued, job_finished, job_failed, job_cancelled, account_auth_failed, library_sync_failed, disk_check_issues]
         job_types:
           type: array
           description: An empty array matches every job type.
@@ -5422,6 +5429,11 @@ components:
         skip_empty:
           type: boolean
           description: When true, job_finished runs with zero completed items do not trigger this hook.
+        debounce_seconds:
+          type: integer
+          minimum: 0
+          maximum: 120
+          description: Library refresh presets only; coalesce burst job_finished refreshes (0 disables debouncing, max 120).
         timeout_seconds:
           type: integer
           minimum: 0
@@ -5440,15 +5452,18 @@ components:
           description: An absolute http or https URL with a host.
         headers:
           type: object
-          description: Extra request headers; replaces all of them. A Content-Type here replaces application/json.
+          description: Extra request headers; replaces all of them. Values may use Go text/template syntax over the payload. A Content-Type here replaces application/json.
           additionalProperties:
             type: string
         body:
           type: string
           description: >-
             A Go text/template rendered over the payload as its JSON reads (.event,
-            .job.title, .items) into the request body; json writes a value as a
+            .job.title, .items, .system) into the request body; json writes a value as a
             JSON literal. Empty sends the JSON payload itself.
+        secret:
+          type: string
+          description: Optional HMAC-SHA256 signing secret sent as X-AMDL-Signature-256 (empty string clears an existing secret; disallowed on GET).
     HookPreset:
       type: object
       additionalProperties: false
@@ -5469,10 +5484,15 @@ components:
           description: The events a new hook of the preset runs on unless the write sends its own.
           items:
             type: string
-            enum: [job_queued, job_finished, job_failed, job_cancelled]
+            enum: [job_queued, job_finished, job_failed, job_cancelled, account_auth_failed, library_sync_failed, disk_check_issues]
         skip_empty:
           type: boolean
           description: Default skip_empty value for a new hook of this preset when the write omits skip_empty.
+        debounce_seconds:
+          type: integer
+          minimum: 0
+          maximum: 120
+          description: Default debounce window in seconds for a new hook of this preset when the write omits debounce_seconds.
         fields:
           type: array
           items:

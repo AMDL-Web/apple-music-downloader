@@ -344,9 +344,36 @@ func Run(ctx context.Context, opts Options) (err error) {
 		appleLibrary.Refresh(backgroundCtx)
 		hub.Invalidate(domain.StateAccounts, domain.StateWrapper, domain.StateLibrarySync, domain.StateSystem)
 	})
+	accountService.OnAlert(func(a accounts.Alert) {
+		hookDispatcher.DispatchSystem(hooks.EventAccountAuthFailed, hooks.SystemPayload{
+			Account: &hooks.AccountAlertPayload{
+				AccountID:          a.AccountID,
+				AccountName:        a.AccountName,
+				Region:             a.Region,
+				Reason:             a.Reason,
+				NeedsLogin:         a.NeedsLogin,
+				DeviceLimitReached: a.DeviceLimitReached,
+			},
+		})
+	})
 	libraryWatcher.SetOnChange(func() {
 		hub.Invalidate(domain.StateLibrarySync)
 	})
+	libraryWatcher.SetOnFailure(func(f librarysync.FailureAlert) {
+		hookDispatcher.DispatchSystem(hooks.EventLibrarySyncFailed, hooks.SystemPayload{
+			LibrarySync: &hooks.LibrarySyncAlertPayload{
+				AccountID:   f.AccountID,
+				AccountName: f.AccountName,
+				Region:      f.Region,
+				Error:       f.Error,
+			},
+		})
+	})
+	if pruned, err := store.PruneDetachedHookEvents(context.WithoutCancel(ctx), time.Now().UTC().AddDate(0, 0, -90)); err != nil {
+		logSystem.Logger.Warn("prune detached hook events", "error", err)
+	} else if pruned > 0 {
+		logSystem.Logger.Debug("pruned old detached hook events", "count", pruned)
+	}
 	logSystem.Store.SetOnError(func() {
 		hub.Invalidate(domain.StateLogs)
 	})

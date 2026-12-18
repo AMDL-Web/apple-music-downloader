@@ -293,6 +293,12 @@
   gap: var(--s-4);
 }
 
+.check-group.hook-types-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s-2) var(--s-4);
+}
+
 .hook-body {
   height: auto;
   min-height: calc(var(--lh-13) * 4 + var(--s-2) * 2);

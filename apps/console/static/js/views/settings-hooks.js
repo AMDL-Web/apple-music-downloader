@@ -7,7 +7,7 @@
 import { html, useEffect, useRef, useState } from '../ui/preact.js';
 import { count, relTime } from '../lib/format.js';
 import { STATS_DAYS } from '../lib/sysdata.js';
-import { HOOK_EVENTS, typesLabel, webhookTarget, withEntry, withoutEntry } from '../lib/hook-presets.js';
+import { ALL_HOOK_EVENTS, typesLabel, webhookTarget, withEntry, withoutEntry } from '../lib/hook-presets.js';
 import { setHooksEnabled, putHook, testHook, deleteHook } from '../api.js';
 import { primeStatus, refreshStatus } from '../ui/system-status.js';
 import { Button, Icon, useApp } from '../ui/components.js';
@@ -20,10 +20,13 @@ const TEST_SHOWN_MS = 10000;
 // A test that answers sooner shows no "Sending" in between.
 const TEST_SLOW_MS = 400;
 
-const eventsLabel = (events) =>
-  HOOK_EVENTS.filter((e) => (events || []).includes(e.id))
-    .map((e) => e.label)
-    .join(' · ');
+const eventsLabel = (events) => {
+  const list = Array.isArray(events) ? events : [];
+  const known = ALL_HOOK_EVENTS.filter((e) => list.includes(e.id)).map((e) => e.label);
+  const knownIds = new Set(ALL_HOOK_EVENTS.map((e) => e.id));
+  const unknown = list.filter((id) => !knownIds.has(id));
+  return [...known, ...unknown].join(' · ');
+};
 
 /** A webhook's ⋯ menu: Edit…, Delete…. */
 function RowMenu({ name, disabled, onEdit, onDelete }) {
