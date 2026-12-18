@@ -36,8 +36,7 @@ type settingsWindow struct {
 	wheel, touched   bool
 	lastWheel, goal  float32
 	crossing         bool
-	pending          []*ui.Signal[bool]
-	pendingSection   ui.Element
+	pending          []*pendingGroup
 }
 
 func (a *App) openSettingsWindow(sc scrollViewport, available func() bool) *settingsWindow {
@@ -115,6 +114,7 @@ func (a *App) openSettingsWindow(sc scrollViewport, available func() bool) *sett
 			m.span.Set(settingsSpan{end: len(order)})
 			return false
 		}
+		m.passes = 0
 		return m.extend()
 	})
 	return m
@@ -172,21 +172,27 @@ func (m *settingsWindow) canStageGroup(id string) bool {
 	return !m.complete(r) && r.end == m.order[id]+1
 }
 
+type pendingGroup struct {
+	ready *ui.Signal[bool]
+	slot  ui.Element
+}
+
 // Each group is mounted once and keeps its controls, focus and draft.
 func (m *settingsWindow) afterGroup(id string, build func()) {
 	if !m.canStageGroup(id) {
 		build()
 		return
 	}
-	ready := ui.NewSignal(false)
-	m.pending = append(m.pending, ready)
-	m.pendingSection = m.app.set.secEls[id]
-	ui.Show(ready.Get, build)
+	g := &pendingGroup{ready: ui.NewSignal(false)}
+	m.pending = append(m.pending, g)
+	ui.Show(g.ready.Get, build, func() {
+		g.slot = ui.Box().Style(style.Height(1))
+	})
 }
 
 func (m *settingsWindow) revealGroups(all bool) {
 	for len(m.pending) > 0 {
-		m.pending[0].Set(true)
+		m.pending[0].ready.Set(true)
 		m.pending = m.pending[1:]
 		if !all {
 			return
@@ -232,6 +238,9 @@ func (m *settingsWindow) extend() bool {
 		r.end++
 	case r.start > 0 && (!f.pinSet || m.order[f.pin] < r.end):
 		r.start--
+		// A simultaneous collapse can cancel the added height. Even if
+		// the column stays the same size, the anchor has moved in it.
+		m.marker.Relayout()
 	default:
 		r.end++
 		if f.gliding {
@@ -274,7 +283,7 @@ func (*settingsWindow) ContentSize() (float32, float32) { return 1, 1 }
 
 func (m *settingsWindow) Place(_, h float32) {
 	f := &m.app.set
-	if m.passes > 0 && f.opening != m {
+	if m.landed && f.opening != m {
 		// Late status can resize a section above a settled pin. Apply the
 		// correction before painting. followSections runs one frame later.
 		if !f.pinSet || f.gliding || f.pinPending || f.pinY < 0 || m.st.Scrolling() {
@@ -302,7 +311,8 @@ func (m *settingsWindow) Place(_, h float32) {
 	}
 	area, here := m.sc.LayoutBounds(), m.marker.LayoutBounds()
 	top := target.LayoutBounds().Y - here.Y
-	y := area.Y + settingsPinRoom - here.Y + top - m.top
+	viewY := area.Y + settingsPinRoom - here.Y
+	y := viewY + top - m.top
 	pinned := f.pinSet && f.pin == m.anchor.first && !f.gliding
 	if pinned {
 		y = top + f.pinOff
@@ -315,9 +325,14 @@ func (m *settingsWindow) Place(_, h float32) {
 	if m.crossing {
 		dest = m.goal + (top - m.top)
 	}
-	// Resizing or a large gesture may move a queued section into view.
-	// Mount the remaining controls in this layout pass, before it paints.
-	if len(m.pending) > 0 && m.pendingSection.LayoutBounds().Y < area.Y+area.H+1 {
+	// Replacing a field group can remove its marker. Revealing a dead
+	// group would not schedule the next layout to fill a short page.
+	for len(m.pending) > 0 && !m.pending[0].slot.Valid() {
+		m.pending = m.pending[1:]
+	}
+	// The account list may fill the view on its own. Check the first
+	// missing control where it will paint after restoring the scroll.
+	if len(m.pending) > 0 && m.pending[0].slot.LayoutBounds().Y < area.Y+area.H+1+max(0, dest-viewY) {
 		m.revealGroups(true)
 		return
 	}
@@ -329,7 +344,7 @@ func (m *settingsWindow) Place(_, h float32) {
 	switch {
 	case r.end < len(m.order) && h-1-max(y, dest)+settingsPinRoom < area.H:
 		r.end++
-		if !m.landed && m.passes >= 3 {
+		if (!m.landed || pinned && !m.anchor.atStart()) && m.passes >= 3 {
 			r.end = min(len(m.order), r.end+1)
 		}
 		if bulk {
@@ -355,10 +370,13 @@ func (m *settingsWindow) Place(_, h float32) {
 	// Inserting at both ends can require two layouts in one frame.
 	// Compensate just once, after the final layout, and ignore fractional
 	// rounding noise so it cannot cancel a live scroll.
-	if m.crossing || !m.anchor.atStart() && (!m.landed || math.Abs(float64(top-m.top)) > .01) {
+	// Shrinking a list can clamp the view before the next section grows
+	// it again. ScrollState still holds the last presented position.
+	clamped := pinned && m.landed && m.st.Y() > viewY+.5
+	if m.crossing || clamped || !m.anchor.atStart() && (!m.landed || math.Abs(float64(top-m.top)) > .01) {
 		// MyGo applies deferred ScrollState requests after the first
 		// four layout passes. Beyond that, position the view directly.
-		late := !m.landed && m.passes > 4
+		late := (!m.landed || pinned) && m.passes > 4 || clamped
 		if f.gliding || m.crossing && m.wheel || late {
 			if !m.aligning {
 				// The parent adopts the new extent at the end of this

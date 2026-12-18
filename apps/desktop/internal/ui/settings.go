@@ -234,9 +234,9 @@ func (a *App) showSection(id string) {
 	f.page, f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff, f.gliding, f.glidePending = id, id, true, -1, false, 0, false, false
 	if m := f.opening; m != nil && a.Screen == ScreenSettings {
 		r := m.span.Peek()
-		if i, ok := m.order[id]; ok && (i < r.start || i >= r.end) {
-			// A status card can be pressed before its destination has
-			// mounted. Advance as it fills in, just like an index click.
+		if i, ok := m.order[id]; ok && (i < r.start || i >= r.end || f.tops[id] > m.st.MaxY()+.5) {
+			// Even a mounted heading may not reach the top yet. Glide
+			// as the form grows instead of jumping to each temporary end.
 			f.gliding, f.glidePending, f.glideTo = true, true, -1
 		}
 	}

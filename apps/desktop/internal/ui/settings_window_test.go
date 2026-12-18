@@ -429,3 +429,116 @@ func TestSettingsPinTracksLateAccountsBeforePaint(t *testing.T) {
 		t.Fatalf("late status reclaimed the scroll: %g -> %g", y, st.Y())
 	}
 }
+
+// The account heading can reach the fold while the account list still
+// puts the first editor well below it. A resize must fill that space
+// before the enlarged window paints, without replacing the visible list.
+func TestSettingsRevealAccountEditorsAtTheirOwnPosition(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.BrowserConsole = true
+	for _, id := range []string{"one", "two", "three", "four", "five"} {
+		a.Store.Server.Accounts = append(a.Store.Server.Accounts, client.Account{ID: id, Region: "cn", Enabled: true, State: client.AccountActive})
+	}
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	a.GoSettings("")
+	tt.Frame()
+	for i := 0; i < 8 && !a.set.secEls["library_sync"].Valid(); i++ {
+		tt.Frame()
+	}
+	account := a.set.secEls["account"]
+	if !account.Valid() {
+		t.Fatal("account list missing")
+	}
+	first := account.LayoutBounds()
+	if first.Y >= 800 || first.Y+first.H <= 800 {
+		t.Fatalf("account list did not span the fold: %v", first)
+	}
+	tt.Resize(1280, 1700)
+	large := account.LayoutBounds()
+	if first.H >= large.H {
+		t.Fatalf("expected the editors to mount as the window grew: %v -> %v", first, large)
+	}
+	tt.Advance(time.Second)
+	if last := account.LayoutBounds(); account != a.set.secEls["account"] || last != large {
+		t.Fatalf("account section shifted after resize: %v -> %v", large, last)
+	}
+}
+
+// The account heading can be in the view a frame before the form is
+// tall enough to pin it. A card click must not snap to that temporary end.
+func TestSettingsCardBeforeItsSectionCanReachTheTop(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.BrowserConsole = true
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	a.GoSettings("")
+	tt.Frame()
+	tt.Frame() // The press mounted the account list, not all its fields.
+	st := a.scrollState("settings")
+	if !a.set.secEls["account"].Valid() || a.set.tops["account"] <= st.MaxY() {
+		t.Fatal("expected the visible account heading above an incomplete form")
+	}
+	a.showSection("account")
+	for range 3 {
+		tt.Frame()
+	}
+	if st.Y() <= 0 || !st.Scrolling() {
+		t.Fatalf("the card stalled or jumped to a partial height: %g", st.Y())
+	}
+	tt.Advance(time.Second)
+	if top := a.set.tops["account"]; math.Abs(float64(st.Y()-top)) > .5 || st.Scrolling() {
+		t.Errorf("account settled at %g, want %g", st.Y(), top)
+	}
+}
+
+// Replacing a tall account list or a loading skeleton can shrink the
+// mounted span for just one layout pass. Keep the requested section
+// pinned and all its visible controls painted through that pass.
+func TestSettingsPinWhenContentShrinksDuringOpen(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, id := range []string{"account", "quality", "library_sync", "migrations"} {
+		a := settingsWindowApp()
+		a.BrowserConsole = true
+		sv := &a.Store.Server
+		sv.Wrapper = &client.WrapperStatus{Ready: true}
+		height := float32(800)
+		if id == "account" {
+			height = 740
+			for _, name := range []string{"one", "two", "three", "four", "five"} {
+				sv.Accounts = append(sv.Accounts, client.Account{ID: name, Region: "cn", Enabled: true, State: client.AccountActive})
+			}
+		} else {
+			sv.Accounts = []client.Account{}
+			a.Store.Config.Values = nil
+		}
+		tt := ui.NewTester(a.View, 1280, height)
+		a.GoSettings(id)
+		tt.Frame()
+		tt.Frame()
+		section := a.set.secEls[id]
+		before := section.LayoutBounds()
+		if id == "account" {
+			sv.Accounts = []client.Account{}
+		} else {
+			a.Store.Config.Err = "offline"
+		}
+		a.Sync()
+		tt.Frame()
+		if got := section.LayoutBounds(); math.Abs(float64(got.Y-before.Y)) > .5 {
+			t.Errorf("%s moved from %g to %g as the form shrank", id, before.Y, got.Y)
+		}
+		first := cloneRGBAForTest(tt.Image())
+		tt.Advance(time.Second)
+		view := ui.Rect{X: before.X, Y: before.Y, W: before.W, H: height - before.Y}
+		if n := regionDiffPixels(first, tt.Image(), view); n > 0 {
+			t.Errorf("%s: %d pixels changed after the first updated frame", id, n)
+		}
+		tt.Close()
+	}
+}

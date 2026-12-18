@@ -174,7 +174,9 @@ func (a *App) sectionFields(id string) {
 				a.syncAccounts()
 			}
 		}
-		first := true
+		// The account list above the editors is already a group of its
+		// own. Its heading can be visible with all editors below the fold.
+		first := id != "account"
 		for _, g := range append([]string{""}, groups...) {
 			var in []*configField
 			for _, f := range fields {
