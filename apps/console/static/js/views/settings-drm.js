@@ -319,19 +319,21 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
         <strong>${cred.name}</strong>
         <span class="muted" style="margin-left: 8px; font-size: 0.85em">${meta}</span>
       </span>
-      <${Button}
-        variant="ghost"
-        size="sm"
-        icon="rotate"
-        disabled=${offline || busy}
-        aria-label=${`Verify ${cred.name}`}
-        title="Verify against Apple Music"
-        onClick=${() => onVerifyOne(id)}
-      />
-      ${inUse
-        ? html`<${Button} variant="ghost" size="sm" icon="x" className="list-remove" disabled=${offline} aria-label=${`Stop using ${cred.name}`} onClick=${() => disableKey(id)} />`
-        : html`<${Button} variant="ghost" size="sm" icon="plus" className="list-add" disabled=${offline} aria-label=${`Use ${cred.name}`} onClick=${() => enableKey(id)} />`}
-      <${Button} variant="ghost" size="sm" icon="trash" disabled=${offline} aria-label=${`Remove ${cred.name}`} onClick=${() => onDelete(id)} />
+      <span style="display:inline-flex;align-items:center;gap:2px">
+        <${Button}
+          variant="ghost"
+          size="sm"
+          icon="rotate"
+          disabled=${offline || busy}
+          aria-label=${`Verify ${cred.name}`}
+          title="Verify against Apple Music"
+          onClick=${() => onVerifyOne(id)}
+        />
+        ${inUse
+          ? html`<${Button} variant="ghost" size="sm" icon="x" className="list-remove" disabled=${offline} aria-label=${`Stop using ${cred.name}`} onClick=${() => disableKey(id)} />`
+          : html`<${Button} variant="ghost" size="sm" icon="plus" className="list-add" disabled=${offline} aria-label=${`Use ${cred.name}`} onClick=${() => enableKey(id)} />`}
+        <${Button} variant="ghost" size="sm" icon="trash" disabled=${offline} aria-label=${`Remove ${cred.name}`} onClick=${() => onDelete(id)} />
+      </span>
       <span class="list-grip" aria-hidden="true"><${Icon} name="grip" /></span>
     </li>`;
   };
