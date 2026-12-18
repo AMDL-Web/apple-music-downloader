@@ -4,10 +4,75 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 )
+
+func TestVideoTierGapsAndAVCOnlyBest(t *testing.T) {
+	t.Parallel()
+	// Some Apple masters have UHD HEVC and SD AVC with nothing between.
+	classic := VideoResolveResult{Protocol: "classic", Quality: "1080p", Available: []string{"1080p", "720p", "480p"}}
+	enhanced := VideoResolveResult{Protocol: "hls", Quality: "2160p", Available: []string{"2160p", "480p"}}
+	got := combineVideoTiers(enhanced, classic, "best")
+	if got.Protocol != "hls" || !slices.Equal(got.Available, []string{"2160p", "1080p", "720p", "480p"}) {
+		t.Fatalf("UHD switcher lost Classic tiers: %s %v", got.Protocol, got.Available)
+	}
+	enhanced.Quality, enhanced.Available = "480p", []string{"480p"}
+	if got := combineVideoTiers(enhanced, classic, "best"); got.Quality != "1080p" {
+		t.Fatalf("AVC-only auto downgraded to %s", got.Quality)
+	}
+	if got := combineVideoTiers(enhanced, classic, "480p"); got.Protocol != "hls" {
+		t.Fatalf("explicit enhanced tier replaced with %s", got.Protocol)
+	}
+}
+
+func TestEnhancedVideoNegotiation(t *testing.T) {
+	t.Parallel()
+	var enhanced, classic int
+	svc := New(Config{
+		EnhancedVideo: func(ctx context.Context, req VideoResolveRequest) (VideoResolveResult, error) {
+			enhanced++
+			if amcore.RegionFromContext(ctx) != "jp" {
+				t.Fatal("storefront lost")
+			}
+			if req.Quality == "2160p" && !req.AVCOnly {
+				return VideoResolveResult{Protocol: "hls", Quality: req.Quality}, nil
+			}
+			return VideoResolveResult{}, errors.New("no compatible rendition")
+		},
+		ClassicDispatch: func(context.Context, string) (*amcore.ClassicDispatch, error) {
+			classic++
+			return nil, amcore.ErrNoClassicAssets
+		},
+		MusicVideoPreview: func(context.Context, string, string) (string, error) {
+			return "https://example.org/preview", nil
+		},
+	})
+	defer svc.Close()
+	req := VideoResolveRequest{VideoID: "1677888865", Storefront: " JP ", Quality: "4K", Enhanced: true}
+	res, err := svc.ResolveVideo(t.Context(), req)
+	if err != nil || res.Protocol != "hls" || res.Quality != "2160p" || classic != 0 {
+		t.Fatalf("enhanced resolution: %s %s, classic=%d err=%v", res.Protocol, res.Quality, classic, err)
+	}
+	req.AVCOnly = true
+	if _, err = svc.ResolveVideo(t.Context(), req); StatusCode(err) != http.StatusNotAcceptable || classic != 0 {
+		t.Fatalf("explicit 4K downgraded: %v, classic=%d", err, classic)
+	}
+	req.Quality = ""
+	res, err = svc.ResolveVideo(t.Context(), req)
+	if err != nil || res.Protocol != "preview" || classic != 1 {
+		t.Fatalf("automatic fallback: %s classic=%d err=%v", res.Protocol, classic, err)
+	}
+	req.Preview = true
+	_, _ = svc.ResolveVideo(t.Context(), req)
+	req.Preview, req.Enhanced = false, false
+	_, _ = svc.ResolveVideo(t.Context(), req)
+	if enhanced != 3 || classic != 2 {
+		t.Fatalf("unexpected dispatches: enhanced=%d classic=%d", enhanced, classic)
+	}
+}
 
 func TestResolveVideoValidationAndPreviewFallback(t *testing.T) {
 	t.Parallel()

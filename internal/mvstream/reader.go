@@ -1,0 +1,210 @@
+package mvstream
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"time"
+
+	"github.com/SyngUp/amcore-hiro-go/classic"
+	"github.com/SyngUp/amcore-hiro-go/hls"
+	"github.com/SyngUp/amcore-hiro-go/mp4"
+)
+
+// Reader borrows the playback transport. Only the two initialization
+// segments are resident for the session; a seek does not read the prefix.
+type Reader struct {
+	Video, Audio *TrackReader
+	timeline     []entry
+	firstAudio   []byte
+}
+
+type TrackReader struct {
+	http      *http.Client
+	track     Track
+	raw, init []byte
+	dec       mp4.SampleDecrypter
+}
+
+type entry struct {
+	start        time.Duration
+	video, audio int // -1 when only the other track starts here
+}
+
+func Open(ctx context.Context, hc *http.Client, p *Plan) (*Reader, error) {
+	if p == nil {
+		return nil, errors.New("mv: missing HLS plan")
+	}
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	v, err := openTrack(ctx, hc, p.Video)
+	if err != nil {
+		return nil, fmt.Errorf("mv: video init: %w", err)
+	}
+	a, err := openTrack(ctx, hc, p.Audio)
+	if err != nil {
+		return nil, fmt.Errorf("mv: audio init: %w", err)
+	}
+	return &Reader{Video: v, Audio: a, timeline: mergeTimeline(p.Video, p.Audio)}, nil
+}
+
+func openTrack(ctx context.Context, hc *http.Client, t Track) (*TrackReader, error) {
+	if err := t.validate(); err != nil {
+		return nil, err
+	}
+	raw, err := t.Init.fetch(ctx, hc)
+	if err != nil {
+		return nil, err
+	}
+	init, _, err := mp4.ReadInitSegment(bytes.NewReader(raw), 0)
+	if err != nil {
+		return nil, err
+	}
+	r := &TrackReader{http: hc, track: t, raw: raw, init: raw}
+	if enc := mp4.InspectInitEncryption(init); enc.Scheme != "" {
+		r.dec, err = mp4.NewSampleDecrypter(enc, t.Key)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := mp4.PrepareInit(init); err != nil {
+			return nil, err
+		}
+		var b bytes.Buffer
+		if err := init.Encode(&b); err != nil {
+			return nil, err
+		}
+		r.init = b.Bytes()
+	}
+	return r, nil
+}
+
+func (r *TrackReader) Init() []byte { return r.init }
+
+func (r *TrackReader) Read(ctx context.Context, i int) ([]byte, error) {
+	if i < 0 || i >= len(r.track.Segments) {
+		return nil, errors.New("mv: invalid segment index")
+	}
+	s := r.track.Segments[i]
+	data, err := s.fetch(ctx, r.http)
+	if err != nil || r.dec == nil {
+		return data, err
+	}
+	// amcore's passthrough preserves tfdt/fragment boundaries. Give it a
+	// self-contained stream, then omit the already delivered init.
+	var out bytes.Buffer
+	out.Grow(len(r.init) + len(data))
+	src := io.MultiReader(bytes.NewReader(r.raw), bytes.NewReader(data))
+	key := func(int, bool) (mp4.SampleDecrypter, error) { return r.dec, nil }
+	if err := mp4.DecryptStream(ctx, src, &out, key, mp4.StreamOptions{}); err != nil {
+		return nil, err
+	}
+	frag, ok := bytes.CutPrefix(out.Bytes(), r.init)
+	if !ok || len(frag) == 0 {
+		return nil, errors.New("mv: inconsistent fragment initialization")
+	}
+	return frag, nil
+}
+
+// Playback buffers one complete fragment at a time, unlike streaming
+// downloads. Fail a broken or oversized segment instead of buffering a movie.
+func (p Piece) fetch(ctx context.Context, hc *http.Client) ([]byte, error) {
+	const limit = 64 << 20
+	var br *hls.ByteRange
+	if p.Range != nil {
+		if p.Range.Length <= 0 || p.Range.Length > limit || p.Range.Offset < 0 {
+			return nil, errors.New("mv: invalid playback range")
+		}
+		br = &hls.ByteRange{Offset: p.Range.Offset, Length: p.Range.Length, HasOffset: true}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var buf bytes.Buffer
+	if err := stream(ctx, hc, p.URL, br, &buf, limit); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// Merge start times, not indices: audio and video EXTINF durations, counts
+// and final partial segments need not match.
+func mergeTimeline(v, a Track) []entry {
+	var out []entry
+	var vt, at time.Duration
+	for vi, ai := 0, 0; vi < len(v.Segments) || ai < len(a.Segments); {
+		e := entry{video: -1, audio: -1}
+		takeVideo := vi < len(v.Segments) && (ai == len(a.Segments) || vt <= at)
+		takeAudio := ai < len(a.Segments) && (vi == len(v.Segments) || at <= vt)
+		if takeVideo {
+			e.start, e.video = vt, vi
+			vt += time.Duration(v.Segments[vi].Duration * float64(time.Second))
+			vi++
+		}
+		if takeAudio {
+			e.start, e.audio = at, ai
+			at += time.Duration(a.Segments[ai].Duration * float64(time.Second))
+			ai++
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func (r *Reader) Duration() time.Duration { return r.Video.track.Duration() }
+func (r *Reader) HasAudio() bool          { return true }
+func (r *Reader) VideoMIMEType() string   { return `video/mp4; codecs="` + r.Video.track.Codec + `"` }
+func (r *Reader) AudioMIMEType() string   { return `audio/mp4; codecs="` + r.Audio.track.Codec + `"` }
+func (r *Reader) VideoInit() []byte       { return r.Video.Init() }
+func (r *Reader) AudioInit() []byte       { return r.Audio.Init() }
+func (r *Reader) SegmentCount() int       { return len(r.timeline) }
+
+func (r *Reader) SegmentInfo(i int) (classic.FMP4SegmentInfo, bool) {
+	if i < 0 || i >= len(r.timeline) {
+		return classic.FMP4SegmentInfo{}, false
+	}
+	return classic.FMP4SegmentInfo{Index: i, Start: r.timeline[i].start}, true
+}
+
+func (r *Reader) SegmentIndexForTime(t time.Duration) int {
+	i := sort.Search(len(r.timeline), func(i int) bool { return r.timeline[i].start > t }) - 1
+	// Start at the earlier of the two covering fragments so the decoder
+	// has both the video keyframe and audio covering the seek point.
+	var video, audio bool
+	for ; i > 0; i-- {
+		video = video || r.timeline[i].video >= 0
+		audio = audio || r.timeline[i].audio >= 0
+		if video && audio {
+			return i
+		}
+	}
+	return 0
+}
+
+// PrimeAudio lets the MSE pump measure the presentation origin before its
+// first read. Reuse that small fragment if starting at the beginning.
+func (r *Reader) PrimeAudio(ctx context.Context) ([]byte, error) {
+	a, err := r.Audio.Read(ctx, 0)
+	r.firstAudio = a
+	return a, err
+}
+
+func (r *Reader) ReadSegmentPair(ctx context.Context, i int, _ uint32) (v, a []byte, err error) {
+	if i < 0 || i >= len(r.timeline) {
+		return nil, nil, errors.New("mv: invalid timeline index")
+	}
+	e := r.timeline[i]
+	if e.video >= 0 {
+		v, err = r.Video.Read(ctx, e.video)
+	}
+	if e.audio == 0 && r.firstAudio != nil {
+		a = r.firstAudio
+	} else if err == nil && e.audio >= 0 {
+		a, err = r.Audio.Read(ctx, e.audio)
+	}
+	r.firstAudio = nil
+	return
+}

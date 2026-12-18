@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +22,7 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/drm"
 	"amdl/internal/logging"
+	"amdl/internal/mvstream"
 )
 
 // ErrNoDRMCredentials reports that no enabled, non-rejected PlayReady or
@@ -70,105 +69,29 @@ func (d *Downloader) DownloadHLSMusicVideo(
 	tags *ammp4.TrackTags,
 	cfg config.DownloadConfig,
 ) (*HLSMusicVideoResult, error) {
-	if d == nil || d.drmStore == nil || d.drmLive == nil {
-		return nil, ErrNoDRMCredentials
-	}
-	devs := d.drmStore.LoadEnabledDevices()
-	if len(devs) == 0 {
-		return nil, ErrNoDRMCredentials
-	}
-
-	creds := make([]drm.Credential, len(devs))
-	for i, dev := range devs {
-		creds[i] = dev.Credential
-	}
-	caps := drm.ComputeCapabilities(creds)
+	devs, caps := d.activeDRMDevices()
 	if !caps.HasEnabled {
 		return nil, ErrNoDRMCredentials
 	}
 
-	vid, err := d.drmLive.WebPlaybackMusicVideo(ctx, adamID)
+	hc := d.hlsHTTPClient()
+	master, ordered, err := d.mvMaster(ctx, adamID, cfg, caps)
 	if err != nil {
-		return nil, fmt.Errorf("media: mv webPlayback %s: %w", adamID, err)
-	}
-	hc := d.http
-	if hc == nil {
-		hc = d.drmLive.HTTPClient()
-	}
-	if hc == nil {
-		hc = http.DefaultClient
-	}
-	masterBody, err := fetchHLSText(ctx, hc, vid.HLSPlaylistURL)
-	if err != nil {
-		return nil, fmt.Errorf("media: mv master playlist: %w", err)
-	}
-	master, err := hls.ParseMasterPlaylist(masterBody, vid.HLSPlaylistURL)
-	if err != nil {
-		return nil, fmt.Errorf("media: parse mv master playlist: %w", err)
-	}
-
-	ordered, err := selectMVVideoVariants(master.Variants, cfg, caps)
-	if err != nil {
-		return nil, fmt.Errorf("media: select mv variant: %w", err)
+		return nil, err
 	}
 
 	var lastErr error
 	for _, variant := range ordered {
-		videoBody, err := fetchHLSText(ctx, hc, variant.URI)
+		pair, err := d.mvRenditions(ctx, adamID, master, variant, devs, cfg.MusicVideoAudio)
 		if err != nil {
-			lastErr = err
-			continue
-		}
-		videoPL, err := hls.ParseEncryptedMediaPlaylist(videoBody, variant.URI)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-
-		compat := compatibleDevicesForVariant(devs, variant, videoPL)
-		if len(compat) == 0 {
-			lastErr = fmt.Errorf("no compatible DRM credential for %dx%d %s", variant.Width, variant.Height, variant.Codecs)
-			continue
-		}
-
-		var (
-			videoKey []byte
-			usedDev  drm.LoadedDevice
-		)
-		for _, dev := range compat {
-			k, kerr := drm.AcquireContentKey(ctx, d.drmLive, adamID, videoPL, dev)
-			if kerr == nil && len(k) > 0 {
-				videoKey = k
-				usedDev = dev
-				break
+			if ctx.Err() != nil || isAccountFatalError(err) {
+				return nil, err
 			}
-			lastErr = kerr
-		}
-		if len(videoKey) == 0 {
-			continue
-		}
-
-		audioRend, hasAudio := hls.SelectMVAudioRendition(master, variant, hls.VideoAudioPolicy(cfg.MusicVideoAudio))
-		if !hasAudio || strings.TrimSpace(audioRend.URI) == "" {
-			lastErr = errors.New("media: mv master playlist has no audio rendition")
-			continue
-		}
-		audioBody, err := fetchHLSText(ctx, hc, audioRend.URI)
-		if err != nil {
 			lastErr = err
 			continue
 		}
-		audioPL, err := hls.ParseEncryptedMediaPlaylist(audioBody, audioRend.URI)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		audioKey, err := acquireAudioKey(ctx, d.drmLive, adamID, audioPL, usedDev, devs)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-
+		videoPL, videoKey, usedDev := pair.video, pair.videoKey, pair.device
+		audioRend, audioPL, audioKey := pair.rendition, pair.audio, pair.audioKey
 		tmpDir, err := os.MkdirTemp(filepath.Dir(outPath), ".amdl-mv-*")
 		if err != nil {
 			return nil, fmt.Errorf("media: create mv temp dir: %w", err)
@@ -305,8 +228,8 @@ func downloadAndDecryptHLSStream(
 	dstPath string,
 	onProgress func(doneSegs, totalSegs int, totalBytes int64),
 ) error {
-	initURL := inheritPlaylistQuery(playlistURL, pl.InitURI)
-	initBytes, err := fetchHLSResource(ctx, hc, initURL, pl.InitRange)
+	initURL := mvstream.ResourceURL(playlistURL, pl.InitURI)
+	initBytes, err := mvstream.Fetch(ctx, hc, initURL, pl.InitRange)
 	if err != nil {
 		return fmt.Errorf("fetch init segment: %w", err)
 	}
@@ -336,9 +259,9 @@ func downloadAndDecryptHLSStream(
 		var streamedBytes int64 = int64(len(initBytes))
 		if totalSegs <= 1 {
 			for i, seg := range pl.Segments {
-				segURL := inheritPlaylistQuery(playlistURL, seg.URI)
+				segURL := mvstream.ResourceURL(playlistURL, seg.URI)
 				cw := &countingWriter{w: pw}
-				if err := streamHLSResource(fetchCtx, hc, segURL, seg.ByteRange, cw); err != nil {
+				if err := mvstream.Stream(fetchCtx, hc, segURL, seg.ByteRange, cw); err != nil {
 					_ = pw.CloseWithError(err)
 					return
 				}
@@ -372,14 +295,14 @@ func downloadAndDecryptHLSStream(
 				go func(idx int, s hls.Segment) {
 					defer workerWG.Done()
 					segPath := filepath.Join(segDir, fmt.Sprintf("%s.seg%05d.part", segPrefix, idx))
-					segURL := inheritPlaylistQuery(playlistURL, s.URI)
+					segURL := mvstream.ResourceURL(playlistURL, s.URI)
 					f, ferr := os.Create(segPath)
 					if ferr != nil {
 						slots[idx] <- hlsSegmentResult{err: ferr}
 						return
 					}
 					cw := &countingWriter{w: f}
-					serr := streamHLSResource(fetchCtx, hc, segURL, s.ByteRange, cw)
+					serr := mvstream.Stream(fetchCtx, hc, segURL, s.ByteRange, cw)
 					cerr := f.Close()
 					if serr != nil {
 						_ = os.Remove(segPath)
@@ -591,38 +514,12 @@ func (r *trackRun) tryHLSMusicVideo(ctx context.Context, set publishStage) (hand
 	set(domain.ItemResolving, "Selecting HLS music video stream", nil)
 	selectStart := time.Now()
 	liveCtx := amcore.WithRegion(ctx, r.target.storefront)
-	vid, err := d.drmLive.WebPlaybackMusicVideo(liveCtx, r.song.ID)
-	if err != nil {
-		r.timings.selectStream += time.Since(selectStart)
-		if ctx.Err() != nil || isAccountFatalError(err) {
-			return true, "", err
-		}
-		return false, "", fmt.Errorf("mv webPlayback %s: %w", r.song.ID, err)
-	}
 	hc := d.hlsHTTPClient()
-	masterBody, err := fetchHLSText(ctx, hc, vid.HLSPlaylistURL)
-	if err != nil {
-		r.timings.selectStream += time.Since(selectStart)
-		if ctx.Err() != nil {
-			return true, "", err
-		}
-		return false, "", fmt.Errorf("mv master playlist: %w", err)
-	}
-	master, err := hls.ParseMasterPlaylist(masterBody, vid.HLSPlaylistURL)
-	if err != nil {
-		r.timings.selectStream += time.Since(selectStart)
-		return false, "", fmt.Errorf("parse mv master playlist: %w", err)
-	}
-
-	ordered, err := selectMVVideoVariants(master.Variants, d.cfg.Download, caps)
+	master, ordered, err := d.mvMaster(liveCtx, r.song.ID, d.cfg.Download, caps)
 	r.timings.selectStream += time.Since(selectStart)
-	if err != nil || len(ordered) == 0 {
-		if err == nil {
-			err = errors.New("no eligible HLS music video variants")
-		}
-		return false, "", err
+	if err != nil {
+		return ctx.Err() != nil || isAccountFatalError(err), "", err
 	}
-
 	requestedTier = hlsVideoTierLabel(ordered[0].EffectiveHeight())
 	var lastErr error
 	var prevTier string
@@ -634,71 +531,7 @@ func (r *trackRun) tryHLSMusicVideo(ctx context.Context, set publishStage) (hand
 		tier := hlsVideoTierLabel(variant.EffectiveHeight())
 		outCodec := hlsVideoCodecLabel(variant.Codecs)
 
-		videoBody, err := fetchHLSText(ctx, hc, variant.URI)
-		if err != nil {
-			if ctx.Err() != nil {
-				return true, requestedTier, err
-			}
-			lastErr = err
-			prevTier = tier
-			continue
-		}
-		videoPL, err := hls.ParseEncryptedMediaPlaylist(videoBody, variant.URI)
-		if err != nil {
-			lastErr = err
-			prevTier = tier
-			continue
-		}
-		compat := compatibleDevicesForVariant(devs, variant, videoPL)
-		if len(compat) == 0 {
-			lastErr = fmt.Errorf("no compatible DRM credential for %dx%d %s", variant.Width, variant.Height, variant.Codecs)
-			prevTier = tier
-			continue
-		}
-
-		var (
-			videoKey []byte
-			usedDev  drm.LoadedDevice
-		)
-		for _, dev := range compat {
-			k, kerr := drm.AcquireContentKey(liveCtx, d.drmLive, r.song.ID, videoPL, dev)
-			if kerr == nil && len(k) > 0 {
-				videoKey = k
-				usedDev = dev
-				break
-			}
-			if ctx.Err() != nil || isAccountFatalError(kerr) {
-				return true, requestedTier, kerr
-			}
-			lastErr = kerr
-		}
-		if len(videoKey) == 0 {
-			prevTier = tier
-			continue
-		}
-
-		audioRend, hasAudio := hls.SelectMVAudioRendition(master, variant, hls.VideoAudioPolicy(d.cfg.Download.MusicVideoAudio))
-		if !hasAudio || strings.TrimSpace(audioRend.URI) == "" {
-			lastErr = errors.New("mv master playlist has no audio rendition")
-			prevTier = tier
-			continue
-		}
-		audioBody, err := fetchHLSText(ctx, hc, audioRend.URI)
-		if err != nil {
-			if ctx.Err() != nil {
-				return true, requestedTier, err
-			}
-			lastErr = err
-			prevTier = tier
-			continue
-		}
-		audioPL, err := hls.ParseEncryptedMediaPlaylist(audioBody, audioRend.URI)
-		if err != nil {
-			lastErr = err
-			prevTier = tier
-			continue
-		}
-		audioKey, err := acquireAudioKey(liveCtx, d.drmLive, r.song.ID, audioPL, usedDev, devs)
+		pair, err := d.mvRenditions(liveCtx, r.song.ID, master, variant, devs, d.cfg.Download.MusicVideoAudio)
 		if err != nil {
 			if ctx.Err() != nil || isAccountFatalError(err) {
 				return true, requestedTier, err
@@ -707,7 +540,8 @@ func (r *trackRun) tryHLSMusicVideo(ctx context.Context, set publishStage) (hand
 			prevTier = tier
 			continue
 		}
-
+		videoPL, videoKey, usedDev := pair.video, pair.videoKey, pair.device
+		audioRend, audioPL, audioKey := pair.rendition, pair.audio, pair.audioKey
 		qualityLabel := hlsMusicVideoQualityLabel(variant, audioRend)
 		item.Codec = outCodec
 		item.BitDepth, item.SampleRate, item.Bitrate = 0, 0, variant.Bandwidth
@@ -954,40 +788,12 @@ func (r *trackRun) tryHLSMusicVideo(ctx context.Context, set publishStage) (hand
 	return false, requestedTier, lastErr
 }
 
-// inheritPlaylistQuery copies the signed query string (such as Apple's CDN
-// accessKey) from a variant/rendition playlist URL onto a same-origin init or
-// media segment URL when RFC 3986 relative resolution left it without a query.
-// Cross-origin URLs are never modified so auth tokens are never leaked.
-func inheritPlaylistQuery(playlistURL, resourceURL string) string {
-	bu, err := url.Parse(playlistURL)
-	if err != nil || bu.RawQuery == "" {
-		return resourceURL
-	}
-	tu, err := url.Parse(resourceURL)
-	if err != nil || tu.RawQuery != "" {
-		return resourceURL
-	}
-	if strings.EqualFold(bu.Scheme, tu.Scheme) && strings.EqualFold(bu.Host, tu.Host) {
-		tu.RawQuery = bu.RawQuery
-		return tu.String()
-	}
-	return resourceURL
-}
-
 func fetchHLSText(ctx context.Context, hc *http.Client, rawURL string) (string, error) {
-	raw, err := fetchHLSResource(ctx, hc, rawURL, nil)
+	raw, err := mvstream.Fetch(ctx, hc, rawURL, nil)
 	if err != nil {
 		return "", err
 	}
 	return string(raw), nil
-}
-
-func fetchHLSResource(ctx context.Context, hc *http.Client, rawURL string, br *hls.ByteRange) ([]byte, error) {
-	var buf bytes.Buffer
-	if err := streamHLSResource(ctx, hc, rawURL, br, &buf); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
 }
 
 // selectMVVideoVariants orders eligible HLS video variants and enforces strict
@@ -1026,79 +832,4 @@ func selectMVVideoVariants(variants []hls.VideoVariant, cfg config.DownloadConfi
 		return nil, hls.ErrNoVariants
 	}
 	return filtered, nil
-}
-
-func parseContentRange(raw string) (start, end int64, ok bool) {
-	raw = strings.TrimSpace(raw)
-	if !strings.HasPrefix(strings.ToLower(raw), "bytes ") {
-		return 0, 0, false
-	}
-	spec := strings.TrimSpace(raw[6:])
-	rangePart, _, hasSlash := strings.Cut(spec, "/")
-	if !hasSlash {
-		return 0, 0, false
-	}
-	startStr, endStr, hasDash := strings.Cut(strings.TrimSpace(rangePart), "-")
-	if !hasDash {
-		return 0, 0, false
-	}
-	s, err1 := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
-	e, err2 := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
-	if err1 != nil || err2 != nil || s < 0 || e < s {
-		return 0, 0, false
-	}
-	return s, e, true
-}
-
-func streamHLSResource(ctx context.Context, hc *http.Client, rawURL string, br *hls.ByteRange, dst io.Writer) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return err
-	}
-	isRange := br != nil && br.Length > 0
-	if isRange {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", br.Offset, br.Offset+br.Length-1))
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if isRange {
-		if resp.StatusCode != http.StatusPartialContent {
-			return fmt.Errorf("HTTP %d for Range request %s (want 206 Partial Content)", resp.StatusCode, rawURL)
-		}
-		wantEnd := br.Offset + br.Length - 1
-		gotStart, gotEnd, ok := parseContentRange(resp.Header.Get("Content-Range"))
-		if !ok || gotStart != br.Offset || gotEnd != wantEnd {
-			return fmt.Errorf("unexpected Content-Range %q fetching %s (want bytes %d-%d/*)", resp.Header.Get("Content-Range"), rawURL, br.Offset, wantEnd)
-		}
-		if resp.ContentLength >= 0 && resp.ContentLength != br.Length {
-			return fmt.Errorf("Content-Length mismatch fetching %s: got %d, want %d", rawURL, resp.ContentLength, br.Length)
-		}
-		n, err := io.Copy(dst, resp.Body)
-		if err != nil {
-			return err
-		}
-		if n != br.Length {
-			return fmt.Errorf("incomplete Range read fetching %s: got %d of %d bytes", rawURL, n, br.Length)
-		}
-		return nil
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, rawURL)
-	}
-	n, err := io.Copy(dst, resp.Body)
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return fmt.Errorf("empty response (0 bytes) fetching %s", rawURL)
-	}
-	if resp.ContentLength >= 0 && n != resp.ContentLength {
-		return fmt.Errorf("incomplete read fetching %s: got %d of %d bytes", rawURL, n, resp.ContentLength)
-	}
-	return nil
 }

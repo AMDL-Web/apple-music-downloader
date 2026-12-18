@@ -20,6 +20,7 @@ import (
 	"amdl/apps/desktop/internal/listening"
 	"amdl/internal/browsernet"
 	"amdl/internal/client"
+	"amdl/internal/mvstream"
 )
 
 const (
@@ -61,6 +62,7 @@ type webVideoPlayer struct {
 	cancel     context.CancelFunc
 	track      listening.Track
 	resolved   client.PlayerVideoResolveResponse
+	quality    string
 	vp         *ui.VideoPlayer
 	mse        *webMSEController // nil when playing cleartext preview URL
 	pendingPos time.Duration
@@ -85,13 +87,24 @@ func (w *webVideoPlayer) close() {
 	}
 }
 
-// webMSEController drives a browser MediaSource with independent video and
-// audio SourceBuffers fed by classic.FMP4Segmenter (and directly reusable for
-// future split-track HLS fMP4 streams).
+// Both Classic and enhanced HLS feed the same bounded MSE pump.
+type videoSegments interface {
+	SegmentIndexForTime(time.Duration) int
+	SegmentCount() int
+	SegmentInfo(int) (amclassic.FMP4SegmentInfo, bool)
+	ReadSegmentPair(context.Context, int, uint32) ([]byte, []byte, error)
+	VideoMIMEType() string
+	AudioMIMEType() string
+	VideoInit() []byte
+	AudioInit() []byte
+	HasAudio() bool
+	Duration() time.Duration
+}
+
 type webMSEController struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
-	seg         *amclassic.FMP4Segmenter
+	seg         videoSegments
 	ms          js.Value
 	objURL      string
 	videoSB     js.Value
@@ -108,6 +121,7 @@ type webMSEController struct {
 	eosCalled   bool
 	seekGen     uint64
 	seekReq     *mseSeekRequest
+	fetchCancel context.CancelFunc
 	posSec      float64
 	onInitReady func()
 	onError     func(error)
@@ -155,7 +169,7 @@ func supportsBrowserMSE(videoMIME, audioMIME string) bool {
 	return supported
 }
 
-func newWebMSEController(parent context.Context, seg *amclassic.FMP4Segmenter, startPos time.Duration, onInitReady func(), onError func(error)) (*webMSEController, string, error) {
+func newWebMSEController(parent context.Context, seg videoSegments, startPos time.Duration, onInitReady func(), onError func(error)) (*webMSEController, string, error) {
 	msCtor := js.Global().Get("MediaSource")
 	if msCtor.IsUndefined() || msCtor.IsNull() {
 		return nil, "", errors.New("MediaSource unavailable")
@@ -247,6 +261,9 @@ func (c *webMSEController) updatePosition(pos time.Duration) {
 
 func (c *webMSEController) seek(target time.Duration) {
 	c.mu.Lock()
+	if c.fetchCancel != nil {
+		c.fetchCancel()
+	}
 	c.seekGen++
 	c.seekReq = &mseSeekRequest{gen: c.seekGen, target: target}
 	c.posSec = target.Seconds()
@@ -359,12 +376,26 @@ func (c *webMSEController) run() {
 		c.evictOld(curPos)
 
 		c.mu.Lock()
+		if c.seekReq != nil {
+			c.mu.Unlock()
+			continue
+		}
 		gen := c.seekGen
 		seq := c.seqNum
 		c.seqNum++
+		fetchCtx, cancel := context.WithCancel(c.ctx)
+		c.fetchCancel = cancel
 		c.mu.Unlock()
 
-		vFrag, aFrag, err := c.seg.ReadSegmentPair(c.ctx, nextIdx, seq)
+		vFrag, aFrag, err := c.seg.ReadSegmentPair(fetchCtx, nextIdx, seq)
+		cancel()
+		c.mu.Lock()
+		c.fetchCancel = nil
+		stale := c.seekGen != gen || c.closed
+		c.mu.Unlock()
+		if stale {
+			continue
+		}
 		if err != nil {
 			if c.ctx.Err() != nil {
 				return
@@ -373,14 +404,6 @@ func (c *webMSEController) run() {
 				c.onError(err)
 			}
 			return
-		}
-
-		// Discard fetched segment if a seek invalidated this generation while in flight.
-		c.mu.Lock()
-		stale := c.seekGen != gen || c.closed
-		c.mu.Unlock()
-		if stale {
-			continue
 		}
 
 		if len(vFrag) > 0 {
@@ -446,6 +469,11 @@ func (c *webMSEController) initSourceBuffers() error {
 			return fmt.Errorf("append audio init: %w", err)
 		}
 	}
+	if hls, ok := c.seg.(*mvstream.Reader); ok {
+		if err := c.alignHLSOrigin(hls); err != nil {
+			return fmt.Errorf("align HLS presentation: %w", err)
+		}
+	}
 	if d := c.seg.Duration().Seconds(); d > 0 {
 		_ = jsTry(func() {
 			if c.ms.Get("readyState").String() == "open" {
@@ -456,13 +484,46 @@ func (c *webMSEController) initSourceBuffers() error {
 	return nil
 }
 
+// Some Apple VODs have nonzero initial presentation timestamps. MSE keeps
+// them verbatim, leaving currentTime=0 permanently unbuffered. Measure the
+// browser's post-edit-list origin on the small audio fragment, even for a
+// mid-track quality switch. Shift both timelines by the same amount.
+func (c *webMSEController) alignHLSOrigin(hls *mvstream.Reader) error {
+	first, err := hls.PrimeAudio(c.ctx)
+	if err != nil {
+		return err
+	}
+	if err := appendBufferWait(c.ctx, c.audioSB, first); err != nil {
+		return err
+	}
+	var start, end float64
+	if err := jsTry(func() {
+		br := c.audioSB.Get("buffered")
+		start = br.Call("start", 0).Float()
+		end = br.Call("end", br.Get("length").Int()-1).Float()
+	}); err != nil {
+		return err
+	}
+	if err := removeRangeWait(c.ctx, c.audioSB, 0, end); err != nil {
+		return err
+	}
+	return jsTry(func() {
+		c.audioSB.Set("timestampOffset", -start)
+		c.videoSB.Set("timestampOffset", -start)
+	})
+}
+
 func (c *webMSEController) isTimeBuffered(sec float64) bool {
-	if c.videoSB.IsUndefined() || c.videoSB.IsNull() {
+	return bufferContains(c.videoSB, sec) && (!c.seg.HasAudio() || bufferContains(c.audioSB, sec))
+}
+
+func bufferContains(sb js.Value, sec float64) bool {
+	if sb.IsUndefined() || sb.IsNull() {
 		return false
 	}
 	var buffered bool
 	_ = jsTry(func() {
-		br := c.videoSB.Get("buffered")
+		br := sb.Get("buffered")
 		if br.IsUndefined() || br.IsNull() {
 			return
 		}
@@ -718,6 +779,10 @@ func (a *App) closeWebVideo(s *webSession) {
 }
 
 func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality string, resumePos time.Duration, autoplay bool) {
+	a.startWebVideoSource(s, track, quality, resumePos, autoplay, true)
+}
+
+func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality string, resumePos time.Duration, autoplay, enhanced bool) {
 	sameTrack := s.video != nil && s.video.track.ID == track.ID && quality != ""
 	var prevQuality string
 	var prevVideo *webVideoPlayer
@@ -728,7 +793,7 @@ func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality s
 		}
 		prevVideo = s.video
 		if a.view != nil && a.view.Player != nil {
-			prevQuality = a.view.Player.VideoQuality.Peek()
+			prevQuality = prevVideo.resolved.Quality
 			a.view.Player.VideoQuality.Set(quality)
 		}
 	} else {
@@ -754,6 +819,8 @@ func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality s
 	a.pushWebPlayerStatus(false)
 
 	restoreOnSwitchFailure := func(category string) {
+		vcancel()
+		s.trackCancel = nil
 		if sameTrack && prevVideo != nil && s.video == prevVideo {
 			prevVideo.seq = seq
 			if prevQuality != "" && a.view != nil && a.view.Player != nil {
@@ -773,11 +840,29 @@ func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality s
 	}
 
 	go func() {
-		res, err := c.ResolvePlayerVideo(vctx, client.PlayerVideoResolveRequest{
-			VideoID:    track.ID,
-			Storefront: track.Storefront,
-			Quality:    quality,
-		})
+		req := client.PlayerVideoResolveRequest{
+			VideoID: track.ID, Storefront: track.Storefront, Quality: quality,
+			Enhanced: enhanced && supportsBrowserMSE(`video/mp4; codecs="avc1.640028"`, `audio/mp4; codecs="mp4a.40.2"`),
+		}
+		if req.Enhanced {
+			req.AVCOnly = !supportsBrowserMSE(`video/mp4; codecs="hvc1.1.6.L120.B0"`, "")
+			req.AACOnly = !supportsBrowserMSE(`video/mp4; codecs="avc1.640028"`, `audio/mp4; codecs="ec-3"`)
+		}
+		res, err := c.ResolvePlayerVideo(vctx, req)
+		var seg videoSegments
+		if err == nil && res.Protocol == "hls" {
+			hc := &http.Client{Transport: browsernet.MediaRoundTripper()}
+			var reader *mvstream.Reader
+			reader, err = mvstream.Open(vctx, hc, res.HLS)
+			if err == nil && supportsBrowserMSE(reader.VideoMIMEType(), reader.AudioMIMEType()) {
+				seg = reader
+			} else if vctx.Err() == nil {
+				// An exact profile may be unsupported despite the family
+				// probe. Never give the element an encrypted playlist URL.
+				req.Enhanced, req.AVCOnly, req.AACOnly = false, false, false
+				res, err = c.ResolvePlayerVideo(vctx, req)
+			}
+		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				return
@@ -792,7 +877,6 @@ func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality s
 		}
 
 		// For Classic streams, prepare the fMP4 segmenter and verify browser MSE support.
-		var seg *amclassic.FMP4Segmenter
 		if res.Protocol == "classic" {
 			keys := make(map[string]amclassic.TrackKey, len(res.Keys))
 			for _, k := range res.Keys {
@@ -826,7 +910,7 @@ func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality s
 		// to the official cleartext preview URL; never hand an encrypted Classic
 		// URL directly to the browser video element.
 		useMSE := seg != nil && supportsBrowserMSE(seg.VideoMIMEType(), seg.AudioMIMEType())
-		if res.Protocol == "classic" && !useMSE {
+		if res.Protocol != "preview" && !useMSE {
 			pres, perr := c.ResolvePlayerVideo(vctx, client.PlayerVideoResolveRequest{
 				VideoID:    track.ID,
 				Storefront: track.Storefront,
@@ -863,6 +947,7 @@ func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality s
 				cancel:     vcancel,
 				track:      track,
 				resolved:   res,
+				quality:    quality,
 				pendingPos: targetPos,
 			}
 
@@ -881,7 +966,10 @@ func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality s
 				}
 				ctrl, objURL, merr := newWebMSEController(vctx, seg, targetPos, onInitReady, func(err error) {
 					a.postNoSync(func() {
-						if a.player.session != s || s.video != wvp || a.quitting {
+						if a.player.session != s || s.video != wvp || wvp.seq != s.trackSeq || a.quitting {
+							return
+						}
+						if a.retryWebClassic(s, wvp) {
 							return
 						}
 						s.loading = false
@@ -915,6 +1003,8 @@ func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality s
 			wvp.vp = vp
 			oldVideo := s.video
 			s.video = wvp
+			// The active player owns its own cancellation until replacement succeeds.
+			s.trackCancel = nil
 			a.view.Player.Video.Set(vp)
 			a.view.Player.VideoQuality.Set(res.Quality)
 			a.view.Player.VideoQualities.Set(res.Available)
@@ -926,6 +1016,21 @@ func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality s
 	}()
 }
 
+// isTypeSupported is advisory. A decoder or a CDN fetch can still fail
+// asynchronously after the MediaSource has been attached.
+func (a *App) retryWebClassic(s *webSession, w *webVideoPlayer) bool {
+	if w.resolved.Protocol != "hls" || w.quality == "2160p" {
+		return false
+	}
+	pos := w.pendingPos
+	if w.vp != nil && (pos == 0 || w.seekDone) {
+		pos = w.vp.Position()
+	}
+	a.closeWebVideo(s)
+	a.startWebVideoSource(s, w.track, w.quality, pos, s.wantPlaying, false)
+	return true
+}
+
 func (a *App) pollWebVideo(s *webSession) {
 	if s == nil || s.video == nil || s.video.vp == nil || s.video.seq != s.trackSeq {
 		return
@@ -933,6 +1038,9 @@ func (a *App) pollWebVideo(s *webSession) {
 	wvp := s.video
 	vp := wvp.vp
 	if err := vp.Err(); err != nil && s.failure == "" {
+		if a.retryWebClassic(s, wvp) {
+			return
+		}
 		s.failure = "play"
 		s.loading = false
 		s.playing = false

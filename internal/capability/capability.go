@@ -385,7 +385,7 @@ var NotExposed = map[string]string{
 	"installFontPack":         "triggers browser-initiated on-demand download of the same-origin WOFF2 UI font pack; not a CLI or MCP workflow",
 	"uninstallFontPack":       "removes the server-cached same-origin WOFF2 UI font pack from Settings; not a CLI or MCP workflow",
 	"resolvePlayerTrack":      "resolves a track into a local audio token or direct Apple CDN manifest + FairPlay keys for remote/Wasm playback; not a CLI or MCP workflow",
-	"resolvePlayerVideo":      "resolves a music video into a direct Apple CDN Classic stream + FairPlay Classic keys or preview URL for remote/Wasm playback; not a CLI or MCP workflow",
+	"resolvePlayerVideo":      "resolves direct CDN enhanced HLS, Classic or preview playback for remote/Wasm video players; not a CLI or MCP workflow",
 	"getPlayerStreams":        "lists playable online audio renditions for the in-player quality picker in remote/Wasm playback; not a CLI or MCP workflow",
 	"streamPlayerAudio":       "streams local downloaded audio bytes for remote/Wasm playback; not a CLI or MCP workflow",
 	"proxyPlayerAudio":        "optional fallback proxy for allowlisted Apple CDN media URLs when direct client fetch fails; not a CLI or MCP workflow",

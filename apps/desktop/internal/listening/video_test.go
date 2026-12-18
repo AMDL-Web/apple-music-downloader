@@ -4,6 +4,7 @@ package listening
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,44 @@ import (
 	amcore "github.com/SyngUp/amcore-hiro-go"
 
 	"amdl/internal/client"
+	"amdl/internal/server"
+	"amdl/internal/webplayer"
 )
+
+func TestRemoteVideoRetriesClassicOnLegacyBackend(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			VideoID string `json:"video_id"`
+			Quality string `json:"quality"`
+		}
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "invalid_request", "message": err.Error()}})
+			return
+		}
+		if req.VideoID != "1800447875" || req.Quality != "720p" {
+			t.Errorf("legacy request changed: %+v", req)
+		}
+		_, _ = w.Write([]byte(`{"protocol":"classic","quality":"720p"}`))
+	}))
+	defer srv.Close()
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := client.PlayerVideoResolveRequest{VideoID: "1800447875", Quality: "720p", Enhanced: true, AVCOnly: true, AACOnly: true}
+	res, err := c.ResolvePlayerVideo(t.Context(), req)
+	if err != nil || res.Protocol != "classic" {
+		t.Fatalf("legacy negotiation: %s %v", res.Protocol, err)
+	}
+	req.Quality = "2160p"
+	if _, err := c.ResolvePlayerVideo(t.Context(), req); err == nil {
+		t.Fatal("legacy backend cannot satisfy explicit UHD")
+	}
+}
 
 func TestResolveVideoRemotePreviewAndClassicMapping(t *testing.T) {
 	t.Parallel()
@@ -48,7 +86,7 @@ func TestResolveVideoRemotePreviewAndClassicMapping(t *testing.T) {
 	detach := lib.AttachRemote(c)
 	defer detach()
 
-	rv, err := lib.ResolveVideo(context.Background(), "jp", "1800447875", "1080p", false)
+	rv, err := lib.ResolveVideo(context.Background(), client.PlayerVideoResolveRequest{Storefront: "jp", VideoID: "1800447875", Quality: "1080p", Enhanced: true})
 	if err != nil {
 		t.Fatalf("ResolveVideo remote: %v", err)
 	}
@@ -63,12 +101,8 @@ func TestResolveVideoRemotePreviewAndClassicMapping(t *testing.T) {
 	}
 }
 
-func TestLocalVideoTierNormalizationAndErrorClassification(t *testing.T) {
+func TestLocalVideoResolutionUsesSharedControlPlane(t *testing.T) {
 	t.Parallel()
-
-	if got := classicVideoQualityTier("sdmv"); got != "480p" {
-		t.Fatalf("classicVideoQualityTier(sdmv) = %q, want 480p", got)
-	}
 	for _, tc := range []struct {
 		err  error
 		want string
@@ -78,9 +112,19 @@ func TestLocalVideoTierNormalizationAndErrorClassification(t *testing.T) {
 		{amcore.ErrNoClassicAssets, "quality"},
 		{amcore.ErrRegionalUnavailable, "quality"},
 	} {
+		svc := webplayer.New(webplayer.Config{
+			ClassicDispatch: func(context.Context, string) (*amcore.ClassicDispatch, error) {
+				return nil, tc.err
+			},
+		})
+		lib := &Library{}
+		detach := lib.Attach(server.LocalLibrary{ResolveVideo: svc.ResolveVideo})
+		_, err := lib.ResolveVideo(t.Context(), client.PlayerVideoResolveRequest{Storefront: "jp", VideoID: "1800447875", Quality: "1080p", Enhanced: true})
+		detach()
+		svc.Close()
 		var ve *VideoError
-		if err := classifyVideoResolveError(tc.err); !errors.As(err, &ve) || ve.Category != tc.want {
-			t.Errorf("classifyVideoResolveError(%v) = %v, want category %q", tc.err, err, tc.want)
+		if !errors.As(err, &ve) || ve.Category != tc.want {
+			t.Errorf("resolve %v: %v, want %s", tc.err, err, tc.want)
 		}
 	}
 }

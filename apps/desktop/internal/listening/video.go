@@ -12,32 +12,30 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	amcore "github.com/SyngUp/amcore-hiro-go"
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 
 	"amdl/internal/client"
+	"amdl/internal/mvstream"
+	"amdl/internal/webplayer"
 )
 
-// ResolvedVideo describes a playable music video source resolved for the
-// native desktop player: either a local downloaded file on disk, a direct
-// Apple CDN Classic stream with FairPlay Classic per-track keys, or an
-// official cleartext preview URL.
+// ResolvedVideo is a local file, enhanced HLS, Classic MP4 or preview.
 type ResolvedVideo struct {
-	Protocol   string // "local", "classic", "preview"
+	Protocol   string // "local", "hls", "classic", "preview"
 	LocalPath  string
 	Flavor     string
-	Quality    string // "local", "1080p", "720p", "480p", "sd", "preview"
+	Quality    string // "local", "2160p", "1080p", "720p", "480p", "sd", "preview"
 	Codec      string
 	Duration   time.Duration
 	MediaURL   string
 	FileSize   int64
 	Keys       map[string]amclassic.TrackKey
 	Available  []string
+	HLS        *mvstream.Plan
 	HTTPClient *http.Client
 }
 
@@ -57,33 +55,21 @@ func (e *VideoError) Error() string {
 
 func (e *VideoError) Unwrap() error { return e.Err }
 
-func classicVideoQualityTier(flavor string) string {
-	switch strings.ToLower(strings.TrimSpace(flavor)) {
-	case "1080p":
-		return "1080p"
-	case "hdmv", "720p":
-		return "720p"
-	case "480p", "sdmv", "sd":
-		return "480p"
-	default:
-		return strings.ToLower(strings.TrimSpace(flavor))
-	}
-}
-
-// ResolveVideo resolves a music video for native desktop playback. In local
-// mode it prefers an existing downloaded file on disk when quality is empty or
-// "best"/"local", then resolves a direct Apple CDN Classic stream, falling
-// back to the official preview URL when no account or Classic asset is
-// available. In remote mode it queries the stateless server control plane and
-// never fetches video bytes through the AMDL server.
-func (l *Library) ResolveVideo(parent context.Context, storefront, videoID, quality string, previewOnly bool) (ResolvedVideo, error) {
-	videoID = strings.TrimSpace(videoID)
-	storefront = strings.ToLower(strings.TrimSpace(storefront))
-	quality = strings.ToLower(strings.TrimSpace(quality))
-
+// ResolveVideo prefers local files before consulting the same control plane
+// used by remote desktop and browser players.
+func (l *Library) ResolveVideo(parent context.Context, req mvstream.Request) (ResolvedVideo, error) {
+	videoID := strings.TrimSpace(req.VideoID)
+	quality := strings.ToLower(strings.TrimSpace(req.Quality))
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
 	if rb := l.acquireRemote(); rb != nil {
 		defer rb.users.Done()
-		return l.resolveVideoRemote(parent, rb, storefront, videoID, quality, previewOnly)
+		defer context.AfterFunc(rb.ctx, cancel)()
+		if rb.client == nil {
+			return ResolvedVideo{}, &VideoError{Category: "play", Err: errors.New("remote client unavailable")}
+		}
+		res, err := rb.client.ResolvePlayerVideo(ctx, req)
+		return mapVideoResult(res, rb.directHTTP, err)
 	}
 	b := l.acquire()
 	if b == nil {
@@ -91,12 +77,10 @@ func (l *Library) ResolveVideo(parent context.Context, storefront, videoID, qual
 	}
 	defer b.users.Done()
 
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
 	defer context.AfterFunc(b.ctx, cancel)()
 
 	// Prefer an already-downloaded local file when no specific online tier is requested.
-	if !previewOnly && (quality == "" || quality == "best" || quality == "local") && b.Store != nil {
+	if !req.Preview && (quality == "" || quality == "best" || quality == "local") && b.Store != nil {
 		if paths, _, err := b.Store.CompletedPaths(ctx, []string{videoID}); err == nil {
 			for _, p := range paths[videoID] {
 				if info, serr := os.Stat(p); serr == nil && !info.IsDir() && info.Size() > 0 {
@@ -112,142 +96,23 @@ func (l *Library) ResolveVideo(parent context.Context, storefront, videoID, qual
 		}
 	}
 
-	previewFallback := func() (ResolvedVideo, bool) {
-		if b.MusicVideoPreview == nil {
-			return ResolvedVideo{}, false
-		}
-		u, err := b.MusicVideoPreview(ctx, storefront, videoID)
-		u = strings.TrimSpace(u)
-		if err != nil || u == "" {
-			return ResolvedVideo{}, false
-		}
-		return ResolvedVideo{
-			Protocol: "preview",
-			Quality:  "preview",
-			MediaURL: u,
-		}, true
+	if b.ResolveVideo == nil {
+		return ResolvedVideo{}, &VideoError{Category: "play", Err: errors.New("video resolver unavailable")}
 	}
-
-	if previewOnly {
-		if rv, ok := previewFallback(); ok {
-			return rv, nil
-		}
-		return ResolvedVideo{}, &VideoError{Category: "quality", Err: errors.New("music video preview unavailable")}
-	}
-
-	if b.Pool == nil {
-		if quality == "" || quality == "best" {
-			if rv, ok := previewFallback(); ok {
-				return rv, nil
-			}
-		}
-		return ResolvedVideo{}, &VideoError{Category: "account", Err: errors.New("no Apple Music account available")}
-	}
-
-	dispatchCtx := ctx
-	if storefront != "" {
-		dispatchCtx = amcore.WithRegion(ctx, storefront)
-	}
-	disp, err := b.Pool.ClassicDispatch(dispatchCtx, videoID)
-	if err != nil {
-		if quality == "" || quality == "best" {
-			if rv, ok := previewFallback(); ok {
-				return rv, nil
-			}
-		}
-		return ResolvedVideo{}, classifyVideoResolveError(err)
-	}
-
-	var videos []amclassic.ClassicAsset
-	if disp != nil {
-		for _, a := range disp.Assets {
-			if a.IsVideo() && strings.TrimSpace(a.URL) != "" && len(a.Sinfs) > 0 {
-				videos = append(videos, a)
-			}
-		}
-	}
-	if len(videos) == 0 {
-		if quality == "" || quality == "best" {
-			if rv, ok := previewFallback(); ok {
-				return rv, nil
-			}
-		}
-		return ResolvedVideo{}, &VideoError{Category: "quality", Err: amcore.ErrNoClassicAssets}
-	}
-
-	reqQuality := quality
-	switch reqQuality {
-	case "", "local":
-		reqQuality = "best"
-	case "sd", "sdmv":
-		reqQuality = "480p"
-	}
-	ordered, err := amclassic.OrderClassicAssets(videos, reqQuality, true)
-	if err != nil || len(ordered) == 0 {
-		return ResolvedVideo{}, &VideoError{Category: "quality", Err: err}
-	}
-
-	bestOrder, _ := amclassic.OrderClassicAssets(videos, "best", true)
-	available := make([]string, 0, len(bestOrder))
-	for _, a := range bestOrder {
-		tier := classicVideoQualityTier(a.Flavor)
-		if tier != "" && !slices.Contains(available, tier) {
-			available = append(available, tier)
-		}
-	}
-
-	var (
-		chosen    amclassic.ClassicAsset
-		trackKeys map[string]amclassic.TrackKey
-		lastErr   error
-	)
-	for _, cand := range ordered {
-		tk, kerr := disp.DeriveKeys(cand, true)
-		if kerr != nil {
-			lastErr = kerr
-			continue
-		}
-		if _, hasVideo := tk["video"]; !hasVideo {
-			lastErr = errors.New("classic video asset missing video track key")
-			continue
-		}
-		chosen = cand
-		trackKeys = tk
-		break
-	}
-	if len(trackKeys) == 0 {
-		return ResolvedVideo{}, &VideoError{Category: "play", Err: lastErr}
-	}
-
-	return ResolvedVideo{
-		Protocol:   "classic",
-		Flavor:     chosen.Flavor,
-		Quality:    classicVideoQualityTier(chosen.Flavor),
-		Codec:      "h264",
-		Duration:   time.Duration(chosen.DurationMS()) * time.Millisecond,
-		MediaURL:   chosen.URL,
-		FileSize:   chosen.FileSize,
-		Keys:       trackKeys,
-		Available:  available,
-		HTTPClient: &http.Client{Timeout: 0},
-	}, nil
+	res, err := b.ResolveVideo(ctx, req)
+	return mapVideoResult(res, http.DefaultClient, err)
 }
 
-func (l *Library) resolveVideoRemote(parent context.Context, rb *remoteBinding, storefront, videoID, quality string, previewOnly bool) (ResolvedVideo, error) {
-	if rb.client == nil {
-		return ResolvedVideo{}, &VideoError{Category: "play", Err: errors.New("remote client unavailable")}
-	}
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	defer context.AfterFunc(rb.ctx, cancel)()
-
-	res, err := rb.client.ResolvePlayerVideo(ctx, client.PlayerVideoResolveRequest{
-		VideoID:    videoID,
-		Storefront: storefront,
-		Quality:    quality,
-		Preview:    previewOnly,
-	})
+func mapVideoResult(res mvstream.Result, hc *http.Client, err error) (ResolvedVideo, error) {
 	if err != nil {
+		var re *webplayer.ResolveError
+		if errors.As(err, &re) {
+			category := re.Category
+			if category == "unavailable" {
+				category = "quality"
+			}
+			return ResolvedVideo{}, &VideoError{Category: category, Err: err}
+		}
 		if apiErr, ok := err.(*client.APIError); ok {
 			switch apiErr.Status {
 			case http.StatusForbidden, http.StatusUnauthorized:
@@ -286,21 +151,9 @@ func (l *Library) resolveVideoRemote(parent context.Context, rb *remoteBinding, 
 		FileSize:   res.FileSize,
 		Keys:       keys,
 		Available:  res.Available,
-		HTTPClient: rb.directHTTP,
+		HTTPClient: hc,
+		HLS:        res.HLS,
 	}, nil
-}
-
-func classifyVideoResolveError(err error) error {
-	if errors.Is(err, amcore.ErrNoClassicAssets) {
-		return &VideoError{Category: "quality", Err: err}
-	}
-	switch amcore.ErrorCategory(err) {
-	case amcore.ErrorCategorySignIn, amcore.ErrorCategorySetup, "auth", "subscription":
-		return &VideoError{Category: "account", Err: err}
-	case amcore.ErrorCategoryUnavailable:
-		return &VideoError{Category: "quality", Err: err}
-	}
-	return &VideoError{Category: "play", Err: err}
 }
 
 type httpRangeSource struct {
@@ -347,21 +200,22 @@ func StartClassicVideoLoopback(ctx context.Context, resolved ResolvedVideo) (str
 		return "", nil, err
 	}
 
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /mv.mp4", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "mv.mp4", time.Time{}, rar.NewReadSeeker(r.Context()))
+	})
+	return startVideoLoopback(ctx, mux, "mv.mp4")
+}
+
+func startVideoLoopback(ctx context.Context, handler http.Handler, name string) (string, func(), error) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err
 	}
-	token := rand.Text()
-	route := "/" + token + "/mv.mp4"
+	prefix := "/" + rand.Text()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+route, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "video/mp4")
-		http.ServeContent(w, r, "mv.mp4", time.Time{}, rar.NewReadSeeker(r.Context()))
-	})
-	mux.HandleFunc("HEAD "+route, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "video/mp4")
-		http.ServeContent(w, r, "mv.mp4", time.Time{}, rar.NewReadSeeker(r.Context()))
-	})
+	mux.Handle(prefix+"/", http.StripPrefix(prefix, handler))
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -370,27 +224,12 @@ func StartClassicVideoLoopback(ctx context.Context, resolved ResolvedVideo) (str
 	}
 	go srv.Serve(ln)
 
-	var stopOnce sync.Once
-	var stopAfter func() bool
-	stop := func() {
-		stopOnce.Do(func() {
-			if stopAfter != nil {
-				stopAfter()
-			}
-			_ = ln.Close()
-			go func() {
-				shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
-				if srv.Shutdown(shutdownCtx) != nil {
-					_ = srv.Close()
-				}
-			}()
-		})
-	}
-	stopAfter = context.AfterFunc(ctx, stop)
+	shutdown := sync.OnceFunc(func() { _ = srv.Close(); _ = ln.Close() })
+	unregister := context.AfterFunc(ctx, shutdown)
+	stop := func() { unregister(); shutdown() }
 	if ctx.Err() != nil {
 		stop()
 		return "", nil, ctx.Err()
 	}
-	return "http://" + ln.Addr().String() + route, stop, nil
+	return "http://" + ln.Addr().String() + prefix + "/" + name, stop, nil
 }

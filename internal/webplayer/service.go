@@ -30,6 +30,7 @@ type Config struct {
 	Song                 func(context.Context, string, string) (ampapi.Song, error)
 	SongMotion           func(context.Context, string, string) (string, error)
 	MusicVideoPreview    func(context.Context, string, string) (string, error)
+	EnhancedVideo        func(context.Context, VideoResolveRequest) (VideoResolveResult, error)
 	ClassicDispatch      func(context.Context, string) (*amcore.ClassicDispatch, error)
 	Hints                *playback.HintStore
 	NewPlaybackTransport func() *cdnhttp.EdgeTransport
