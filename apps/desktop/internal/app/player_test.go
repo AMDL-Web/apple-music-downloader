@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,6 +17,69 @@ import (
 	"amdl/apps/desktop/internal/playeripc"
 	appui "amdl/apps/desktop/internal/ui"
 )
+
+func TestSwitchVideoKeepsActiveSessionUntilReplacement(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	p := appui.NewPlayback(false)
+	a := &App{log: slog.Default(), view: &appui.App{Player: p}, headless: newHeadlessLoop(1280, 800, 1)}
+	a.player.library = &listening.Library{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	track := listening.Track{ID: "42", IsVideo: true}
+	vs := &videoSession{ctx: ctx, cancel: cancel, track: track, wantPlaying: true}
+	a.player.video = vs
+	a.player.mixed = &mixedQueue{tracks: []listening.Track{track}}
+	p.Begin([]listening.Track{track}, listening.Start{})
+	p.VideoQuality.Set("local")
+	a.switchVideoQuality("720p")
+	if ctx.Err() != nil || a.player.video != vs || p.VideoQuality.Peek() != "local" {
+		t.Fatal("request retired the playing source before the new video was available")
+	}
+	first := a.player.nextVideo
+	a.switchVideoQuality("1080p")
+	if first.ctx.Err() == nil || !p.VideoSwitching.Peek() {
+		t.Fatal("reselecting did not cancel just the first pending source")
+	}
+	for range 2 {
+		select {
+		case task := <-a.headless.queue:
+			task.fn()
+		case <-time.After(2 * time.Second):
+			t.Fatal("resolution did not complete")
+		}
+	}
+	if ctx.Err() != nil || a.player.video != vs || a.player.nextVideo != nil || p.VideoSwitching.Peek() || !p.VideoSwitchFailed.Peek() {
+		t.Fatal("failed source did not roll back to uninterrupted playback")
+	}
+}
+
+func TestVideoHandoffRejectsStaleFramesAndFollowsTransport(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	now := time.Now()
+	var h videoHandoff
+	seek, _, _ := h.align(now, 5*time.Second, 0, true)
+	if seek <= 5*time.Second {
+		t.Fatal("did not seek ahead of the moving source")
+	}
+	if _, _, ready := h.align(now.Add(200*ms), seek, seek, true); ready {
+		t.Fatal("the clock reported the requested seek without decoding")
+	}
+	if _, hold, ready := h.align(now.Add(250*ms), 5250*ms, seek+150*ms, true); !hold || ready {
+		t.Fatal("ahead of the active source: must wait without replacing it")
+	}
+	if _, _, ready := h.align(now.Add(350*ms), 5350*ms, seek+150*ms, true); !ready {
+		t.Fatal("aligned pictures should hand off")
+	}
+	seek, _, ready := h.align(now.Add(400*ms), 20*time.Second, 5350*ms, false)
+	if ready || seek < 19*time.Second {
+		t.Fatal("ignored a seek and pause during preroll")
+	}
+	if _, _, ready := h.align(now.Add(500*ms), 20*time.Second, seek+60*ms, false); !ready {
+		t.Fatal("paused player should accept a warmed picture")
+	}
+}
 
 // This test publishes to the process-wide Now Playing module.
 func TestNowPlayingLastTrackGainsNextWithoutMoving(t *testing.T) {

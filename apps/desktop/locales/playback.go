@@ -73,6 +73,9 @@ func PlayerPiP() string {
 func PlayerVideoQuality() string {
 	return pickLang("Video Quality", "视频画质", "影片畫質", "画質")
 }
+func PlayerVideoUnavailable() string {
+	return pickLang("Source unavailable", "片源不可用", "片源無法使用", "再生元を利用できません")
+}
 func PlayerOnline() string { return pickLang("Streaming", "在线", "線上", "ストリーミング") }
 func PlayerFailed() string {
 	return pickLang("Can’t play this track", "无法播放此曲", "無法播放這首歌", "この曲を再生できません")

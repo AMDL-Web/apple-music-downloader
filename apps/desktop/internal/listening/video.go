@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,72 @@ func (e *VideoError) Error() string {
 
 func (e *VideoError) Unwrap() error { return e.Err }
 
+func (b *binding) localVideo(ctx context.Context, id string) (ResolvedVideo, error) {
+	if b.Store != nil {
+		paths, _, err := b.Store.CompletedPaths(ctx, []string{id})
+		if err != nil {
+			return ResolvedVideo{}, err
+		}
+		for _, path := range paths[id] {
+			if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+				return ResolvedVideo{
+					Protocol:  "local",
+					Quality:   "local",
+					LocalPath: path,
+					FileSize:  info.Size(),
+					Available: []string{"local"},
+				}, nil
+			}
+		}
+	}
+	return ResolvedVideo{}, &VideoError{Category: "quality", Err: os.ErrNotExist}
+}
+
+// VideoChoices probes the other source only when the menu opens. Playing a
+// download never has to wait for the network or request playback keys.
+func (l *Library) VideoChoices(parent context.Context, track Track, current ResolvedVideo) ([]string, error) {
+	if current.Protocol == "preview" {
+		return current.Available, nil
+	}
+	b := l.acquire()
+	if b == nil {
+		return current.Available, nil
+	}
+	defer b.users.Done()
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	defer context.AfterFunc(b.ctx, cancel)()
+	if current.Protocol == "local" {
+		if b.ResolveVideo == nil {
+			return current.Available, nil
+		}
+		res, err := b.ResolveVideo(ctx, mvstream.Request{
+			Storefront: track.Storefront,
+			VideoID:    track.ID,
+			Enhanced:   true,
+		})
+		if err != nil {
+			return current.Available, err
+		}
+		choices := []string{"local"}
+		for _, q := range res.Available {
+			if q != "" && !slices.Contains(choices, q) {
+				choices = append(choices, q)
+			}
+		}
+		return choices, nil
+	}
+	if _, err := b.localVideo(ctx, track.ID); err == nil {
+		if slices.Contains(current.Available, "local") {
+			return current.Available, nil
+		}
+		return append([]string{"local"}, current.Available...), nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return current.Available, err
+	}
+	return current.Available, nil
+}
+
 // ResolveVideo prefers local files before consulting the same control plane
 // used by remote desktop and browser players.
 func (l *Library) ResolveVideo(parent context.Context, req mvstream.Request) (ResolvedVideo, error) {
@@ -80,19 +147,9 @@ func (l *Library) ResolveVideo(parent context.Context, req mvstream.Request) (Re
 	defer context.AfterFunc(b.ctx, cancel)()
 
 	// Prefer an already-downloaded local file when no specific online tier is requested.
-	if !req.Preview && (quality == "" || quality == "best" || quality == "local") && b.Store != nil {
-		if paths, _, err := b.Store.CompletedPaths(ctx, []string{videoID}); err == nil {
-			for _, p := range paths[videoID] {
-				if info, serr := os.Stat(p); serr == nil && !info.IsDir() && info.Size() > 0 {
-					return ResolvedVideo{
-						Protocol:  "local",
-						LocalPath: p,
-						Quality:   "local",
-						FileSize:  info.Size(),
-						Available: []string{"local"},
-					}, nil
-				}
-			}
+	if !req.Preview && (quality == "" || quality == "best" || quality == "local") {
+		if rv, err := b.localVideo(ctx, videoID); err == nil || quality == "local" {
+			return rv, err
 		}
 	}
 

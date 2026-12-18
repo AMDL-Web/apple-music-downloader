@@ -8,11 +8,18 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 
 	"amdl/internal/client"
+	"amdl/internal/db"
+	"amdl/internal/domain"
+	"amdl/internal/mvstream"
 	"amdl/internal/server"
 	"amdl/internal/webplayer"
 )
@@ -49,6 +56,65 @@ func TestRemoteVideoRetriesClassicOnLegacyBackend(t *testing.T) {
 	req.Quality = "2160p"
 	if _, err := c.ResolvePlayerVideo(t.Context(), req); err == nil {
 		t.Fatal("legacy backend cannot satisfy explicit UHD")
+	}
+}
+
+func TestVideoChoicesRefreshDownloadedSource(t *testing.T) {
+	t.Parallel()
+	ctx, dir := t.Context(), t.TempDir()
+	st, err := db.OpenWith(filepath.Join(dir, "test.db"), db.Options{DownloadsDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	lib := &Library{b: &binding{ctx: ctx}}
+	lib.b.Store = st
+	lib.b.ResolveVideo = func(context.Context, mvstream.Request) (mvstream.Result, error) {
+		return mvstream.Result{Protocol: "hls", Quality: "2160p", Available: []string{"2160p", "1080p", "720p"}}, nil
+	}
+	track := Track{ID: "42", Storefront: "jp", IsVideo: true}
+	current := ResolvedVideo{Protocol: "classic", Available: []string{"720p"}}
+	check := func(want ...string) {
+		t.Helper()
+		got, err := lib.VideoChoices(ctx, track, current)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("choices %v (%v), want %v", got, err, want)
+		}
+	}
+	check("720p")
+	now := time.Now()
+	if _, err := st.AddMusicVideo(ctx, db.MusicVideoAdd{ID: track.ID, Source: domain.SourceManual, Storefront: "jp", Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "test.m4v")
+	if err := os.WriteFile(path, []byte("movie"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	key := domain.FileKey{OwnerKind: domain.ResourceMusicVideo, OwnerID: track.ID, SongID: track.ID, Slot: domain.SlotMain}
+	if err := st.MarkFileDone(ctx, key, db.FileOutcome{Path: path, Now: now, FileSize: 5}); err != nil {
+		t.Fatal(err)
+	}
+	check("local", "720p")
+	if rv, err := lib.ResolveVideo(ctx, mvstream.Request{Storefront: "jp", VideoID: track.ID, Quality: "local"}); err != nil || rv.LocalPath != path {
+		t.Fatalf("download path %q, error %v", rv.LocalPath, err)
+	}
+	localChoices, err := lib.VideoChoices(ctx, track, ResolvedVideo{Protocol: "local", Quality: "local", Available: []string{"local"}})
+	if err != nil || !slices.Equal(localChoices, []string{"local", "2160p", "1080p", "720p"}) {
+		t.Fatalf("local->online choices %v (%v), want [local 2160p 1080p 720p]", localChoices, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	check("720p")
+}
+
+func TestExplicitLocalVideoDoesNotFallThroughToStreaming(t *testing.T) {
+	t.Parallel()
+	lib := &Library{b: &binding{ctx: t.Context()}}
+	_, err := lib.ResolveVideo(t.Context(), mvstream.Request{Storefront: "jp", VideoID: "42", Quality: "local"})
+	var ve *VideoError
+	if !errors.As(err, &ve) || ve.Category != "quality" {
+		t.Fatalf("missing download should not try an online account: %v", err)
 	}
 }
 

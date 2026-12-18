@@ -66,17 +66,24 @@ func (a *App) playerSlot() {
 		ui.Column().Key("player-mini").OnShortcut(0, ui.KeySpace, p.space).Style(s.Padding(0, 0, 8, 0), a.fadePresence()).Children(func() {
 			card := ui.Column().Style(s.Padding(8, 6, 6, 6), s.Radius(radiusControl), s.Background(adaptiveInk.Wash))
 			card.Children(func() {
-				// Collapsed sidebar 16:9 live mini video window when playing an MV.
 				ui.Show(func() bool { return p.Current().IsVideo }, func() {
-					ui.ButtonBase().Key("player-mini-video").Label(locales.PlayerNow()).OnClick(func() {
+					mini := ui.ButtonBase().Key("player-mini-video").Label(locales.PlayerNow()).OnClick(func() {
 						p.expanded.Set(true)
 					}).Style(
-						s.Width(s.Fill), s.Height(104), s.MarginBottom(6),
+						s.Width(s.Fill), s.AspectRatio(p.videoAspect), s.MaxHeight(220), s.MarginBottom(6),
 						s.Radius(radiusControl-2), s.Overflow(s.Clip),
 						s.Background(s.Hex("#0B0D12")), s.Cursor(s.CursorPointer),
 						s.Align(s.Center), s.Justify(s.Center),
-					).Children(func() {
-						ui.Show(func() bool { return !p.expanded.Get() && !p.present.Get() && p.Video.Get() != nil }, func() {
+						s.When(p.present.Get, s.Opacity(0)),
+					)
+					p.videoOrigin = mini
+					ui.OnCleanup(func() {
+						if p.videoOrigin == mini {
+							p.videoOrigin = ui.Element{}
+						}
+					})
+					mini.Children(func() {
+						ui.Show(func() bool { return !p.present.Get() && p.Video.Get() != nil }, func() {
 							ui.DynamicOn(func() *ui.VideoPlayer { return p.Video.Get() }, func(vp *ui.VideoPlayer) {
 								if vp != nil {
 									ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))

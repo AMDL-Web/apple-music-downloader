@@ -36,6 +36,44 @@ func videoQualityBadgeLabel(q string) string {
 	}
 }
 
+func (p *Playback) videoAspect() float32 {
+	if vp := p.Video.Get(); vp != nil {
+		if w, h := vp.Size(); w > 0 && h > 0 {
+			return float32(w) / float32(h)
+		}
+	}
+	return 16.0 / 9
+}
+
+func (p *Playback) FloatingVideo() {
+	ui.Shortcut(0, ui.KeySpace, p.space)
+	ui.Shortcut(0, ui.KeyEscape, p.ToggleVideoWindow)
+	root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Group()
+	root.Children(func() {
+		ui.Box().DragWindow().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0)).Children(func() {
+			ui.DynamicOn(p.Video.Get, func(vp *ui.VideoPlayer) {
+				if vp != nil {
+					ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill)).PassThrough(true)
+				}
+			})
+		})
+		controls := func(b ui.Element) {
+			b.Style(s.Background(s.Hex("#10121A").Alpha(.8)), s.Opacity(0), s.GroupHover(s.Opacity(1)),
+				s.GroupFocusWithin(s.Opacity(1)), ui.Animate(deckTouch))
+		}
+		closeBtn := deckTool("floating-close", locales.ActionClose(), icCross, nil, p.ToggleVideoWindow)
+		controls(closeBtn.Style(s.Position(s.Absolute), s.Top(8), s.Left(8)))
+		play := ui.ButtonBase().Label(func() string {
+			if p.Playing() {
+				return locales.PlayerPause()
+			}
+			return locales.PlayerPlay()
+		}).OnClick(p.toggle).Style(s.Width(42), s.Height(42), s.Radius(21), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
+		controls(play)
+		play.Children(func() { ui.Icon(p.playIcon).Style(s.FontSize(20), s.TextColor(deckWhite)) })
+	})
+}
+
 func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func() float32, collapse func()) {
 	p := a.Player
 	c := ui.Current()
@@ -67,12 +105,13 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	}
 	root.OverlayShortcut(0, ui.KeyF, toggleFullscreen).OverlayShortcut(0, ui.KeyEscape, exitOrCollapse)
 
-	var back, capsule, mute, volume, sliderEl, queueBtn, fsBtn ui.Element
+	var back, capsule, mute, volume, sliderEl, queueBtn, pipBtn, fsBtn ui.Element
 
 	// Pure dark cinema canvas behind the video frame.
 	ui.Box().Key("player-video-bg").Style(
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 		s.Background(s.Hex("#08090D")),
+		ui.LiveOpacity(func() float32 { return unit(travel.Get() / deckOpaqueAt) }),
 	)
 
 	// Right-side queue drawer reveal (only queuePane applies to MVs).
@@ -86,6 +125,32 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		return max(320, c.Size().Get().Width-drawerW()*split())
 	}
 	stageRight := func() s.Length { return s.Px(drawerW() * split()) }
+	// Move one live surface all the way back to its slot. With the sidebar
+	// hidden, use the title player's cover or fade into the page instead.
+	ui.Watch(func() bool { return travel.Get() > 0 }, func(on, _ bool) { p.present.Set(on) })
+	ui.OnCleanup(func() { p.present.Set(false) })
+	origin := func() ui.Rect {
+		if p.videoOrigin.Valid() {
+			return p.videoOrigin.Bounds()
+		}
+		if p.origin.Valid() {
+			return p.origin.Bounds()
+		}
+		return ui.Rect{}
+	}
+	stage := func() ui.Rect {
+		size := c.Size().Get()
+		to := ui.Rect{W: size.Width - drawerW()*split(), H: size.Height}
+		k := travel.Get()
+		if k >= 1 {
+			return to
+		}
+		from := origin()
+		if from.W <= 0 || from.H <= 0 {
+			return to
+		}
+		return ui.Rect{X: from.X * (1 - k), Y: from.Y * (1 - k), W: lerp(from.W, to.W, k), H: lerp(from.H, to.H, k)}
+	}
 	capsuleWidth := func() float32 {
 		w := stageW()
 		return min(680, max(320, w-24))
@@ -115,7 +180,17 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			qualityOpen.Set(false)
 			p.toggle()
 		}).Style(
-			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(stageRight), s.Bottom(0),
+			s.Position(s.Absolute),
+			s.Left(func() s.Length { return s.Px(stage().X) }), s.Top(func() s.Length { return s.Px(stage().Y) }),
+			s.Width(func() s.Length { return s.Px(stage().W) }), s.Height(func() s.Length { return s.Px(stage().H) }),
+			s.Radius(func() float32 { return (radiusControl - 2) * (1 - travel.Get()) }),
+			ui.LiveOpacity(func() float32 {
+				k := travel.Get()
+				if k == 0 || !p.videoOrigin.Valid() {
+					return unit(k / deckOpaqueAt)
+				}
+				return 1
+			}),
 			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 			s.Overflow(s.Clip),
 		).Children(func() {
@@ -153,7 +228,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 				s.Width(func() s.Length { return s.Px(drawerW()) }),
 				s.Padding(0, 20, 0, 12),
 				ui.LivePose(func() s.Transform { return s.Transform{X: (1 - split()) * drawerW()} }),
-				ui.LiveOpacity(func() float32 { return smoothstep(0.15, 1, split()) }),
+				ui.LiveOpacity(func() float32 { return smoothstep(0.15, 1, split()) * travel.Get() }),
 			).Children(a.playerQueue)
 		})
 	})
@@ -253,9 +328,9 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 						return p.VideoQuality.Get() != "" || len(p.VideoQualities.Get()) > 0
 					}, func() {
 						ui.ButtonBase().Key("player-video-quality").Label(locales.PlayerVideoQuality()).OnClick(func() {
-							tiers := p.VideoQualities.Peek()
-							if len(tiers) <= 1 {
-								return
+							p.VideoSwitchFailed.Set(false)
+							if !qualityOpen.Peek() && p.LoadVideoChoices != nil {
+								p.LoadVideoChoices()
 							}
 							qualityOpen.Set(!qualityOpen.Peek())
 						}).Style(
@@ -268,7 +343,10 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 						).Children(func() {
 							ui.Text(func() string {
 								return videoQualityBadgeLabel(p.VideoQuality.Get())
-							}).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(deckWhite), s.SingleLine(true))
+							}).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(deckWhite), s.SingleLine(true), s.When(p.VideoSwitching.Get, s.Opacity(0)))
+							ui.Show(p.VideoSwitching.Get, func() {
+								ui.Spinner().Style(s.Position(s.Absolute), s.FontSize(14), s.TextColor(deckWhite))
+							})
 						})
 					})
 
@@ -277,16 +355,16 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 						p.togglePane(queuePane)
 					})
 
-					pipActive := func() bool {
-						vp := p.Video.Get()
-						return vp != nil && vp.IsPictureInPictureActive().Get()
-					}
-					pipDisabled := func() bool { return p.Video.Get() == nil }
-					deckTool("pip", locales.PlayerPiP(), icPiP, pipActive, func() {
-						if vp := p.Video.Peek(); vp != nil {
-							vp.TogglePictureInPicture()
+					if p.ToggleVideoWindow != nil {
+						pipDisabled := func() bool {
+							vp := p.Video.Get()
+							return vp == nil || !vp.Ready()
 						}
-					}).Disabled(pipDisabled).Style(s.When(pipDisabled, s.Opacity(.35)))
+						pipBtn = deckTool("pip", locales.PlayerPiP(), icPiP, p.VideoFloating.Get, func() {
+							qualityOpen.Set(false)
+							p.ToggleVideoWindow()
+						}).Disabled(pipDisabled).Style(s.When(pipDisabled, s.Opacity(.35)))
+					}
 
 					fsActive := func() bool { return p.Fullscreen != nil && p.Fullscreen.Get() }
 					fsLabel := func() string {
@@ -314,7 +392,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	})
 
 	// Upward quality tier popover anchored above the floating capsule's quality button.
-	ui.Show(func() bool { return qualityOpen.Get() && len(p.VideoQualities.Get()) > 1 }, func() {
+	ui.Show(func() bool { return qualityOpen.Get() && len(p.VideoQualities.Get()) > 0 }, func() {
 		ui.Column().Key("player-video-quality-menu").Style(
 			s.Position(s.Absolute),
 			s.Bottom(112),
@@ -324,7 +402,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 				capW := capsuleWidth()
 				return s.Px(dw + max(24, (stageW-capW)/2) + 114)
 			}),
-			s.Padding(6), s.Gap(2), s.Radius(12),
+			s.MinWidth(114), s.Padding(6), s.Gap(2), s.Radius(12),
 			s.Background(s.Hex("#141720").Alpha(0.95)),
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(0.14)),
 			s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: -4, Color: s.RGBA(0, 0, 0, 0.52)}),
@@ -333,16 +411,20 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 				if joined == "" {
 					return
 				}
-				for _, tier := range strings.Split(joined, ",") {
+				tiers := strings.Split(joined, ",")
+				for i, tier := range tiers {
+					if i == 1 && tiers[0] == "local" {
+						ui.Text(locales.PlayerOnline()).Style(s.Padding(4, 12), s.FontSize(11), s.TextColor(deckMuted))
+					}
 					t := tier
 					selected := func() bool { return strings.EqualFold(p.VideoQuality.Get(), t) }
 					ui.ButtonBase().Key("video-tier-"+t).Label(videoQualityBadgeLabel(t)).OnClick(func() {
 						qualityOpen.Set(false)
-						if p.SwitchVideoQuality != nil && !selected() {
+						if p.SwitchVideoQuality != nil && (!selected() || p.VideoSwitching.Peek()) {
 							p.SwitchVideoQuality(t)
 						}
 					}).Style(
-						s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(8),
+						s.Width(s.Fill), s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(8),
 						s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(deckWash)),
 						s.When(selected, s.Background(deckWhite.Alpha(0.18))),
@@ -352,15 +434,37 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 						)
 					})
 				}
+				if joined == "local" {
+					ui.Row().Style(s.Height(30), s.Align(s.Center), s.Padding(0, 12), s.Gap(6)).Children(func() {
+						ui.Show(p.VideoChoicesLoading.Get, func() {
+							ui.Text(locales.PlayerOnline()).Style(s.FontSize(12), s.TextColor(deckMuted))
+							ui.Spinner().Style(s.FontSize(12), s.TextColor(deckMuted))
+						}, func() {
+							ui.Text(locales.PlayerVideoUnavailable()).Style(s.FontSize(12), s.TextColor(deckMuted))
+						})
+					})
+				}
 			})
+		})
+	})
+
+	ui.Show(p.VideoSwitchFailed.Get, func() {
+		ui.OnCleanup(c.After(3*time.Second, func() { p.VideoSwitchFailed.Set(false) }))
+		ui.Row().Style(s.Position(s.Absolute), s.Left(0), s.Right(stageRight), s.Bottom(116), s.Justify(s.Center)).PassThrough(true).Children(func() {
+			ui.Text(locales.PlayerVideoUnavailable()).Style(s.Padding(6, 12), s.FontSize(12), s.TextColor(deckWhite),
+				s.Background(s.Hex("#10121A").Alpha(.85)), s.Radius(12))
 		})
 	})
 
 	// Auto-fade top-left header and bottom floating capsule while playing.
 	keepChrome := func() bool {
-		return qualityOpen.Get() || queueOpen() || !p.Playing() || p.State.Get().Loading
+		return qualityOpen.Get() || queueOpen() || p.VideoSwitching.Get() || !p.Playing() || p.State.Get().Loading
 	}
-	fade := a.deckEdgeFade(root, keepChrome, back, capsule, mute, volume, sliderEl, queueBtn, fsBtn)
+	controls := []ui.Element{back, capsule, mute, volume, sliderEl, queueBtn, fsBtn}
+	if pipBtn.Valid() {
+		controls = append(controls, pipBtn)
+	}
+	fade := a.deckEdgeFade(root, keepChrome, controls...)
 	head.Style(fade)
 	foot.Style(fade)
 }

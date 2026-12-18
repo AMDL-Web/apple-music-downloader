@@ -32,6 +32,7 @@ type Playback struct {
 	playing, expanded, present                         *ui.Signal[bool]
 	pane                                               *ui.Signal[playerPane]
 	origin                                             ui.Element
+	videoOrigin                                        ui.Element
 	beforeMute                                         float64
 	order                                              *ui.Signal[[]listening.Track]
 	original                                           []listening.Track
@@ -55,8 +56,14 @@ type Playback struct {
 	HideCache                                          bool
 	RemoteSource                                       *ui.Signal[bool]
 	Video                                              *ui.Signal[*ui.VideoPlayer]
+	NextVideo                                          *ui.Signal[*ui.VideoPlayer]
+	VideoSwitching, VideoSwitchFailed                  *ui.Signal[bool]
+	VideoFloating                                      *ui.Signal[bool]
+	ToggleVideoWindow                                  func()
 	VideoQuality                                       *ui.Signal[string]
 	VideoQualities                                     *ui.Signal[[]string]
+	VideoChoicesLoading                                *ui.Signal[bool]
+	LoadVideoChoices                                   func()
 	SwitchVideoQuality                                 func(string)
 	Fullscreen                                         *ui.Signal[bool]
 	ToggleFullscreen                                   func()
@@ -71,12 +78,17 @@ func NewPlayback(installed bool) *Playback {
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 		RemoteSource: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
 		qualityMenu: ui.NewSignal(""), streamsCache: map[string][]playeripc.TrackStream{},
-		streamsSig:     ui.NewSignalFunc([]playeripc.TrackStream(nil), nil),
-		streamsLoading: ui.NewSignal(false),
-		Video:          ui.NewSignalFunc[*ui.VideoPlayer](nil, nil),
-		VideoQuality:   ui.NewSignal(""),
-		VideoQualities: ui.NewSignalFunc([]string(nil), slices.Equal),
-		Fullscreen:     ui.NewSignal(false),
+		streamsSig:          ui.NewSignalFunc([]playeripc.TrackStream(nil), nil),
+		streamsLoading:      ui.NewSignal(false),
+		Video:               ui.NewSignalFunc[*ui.VideoPlayer](nil, nil),
+		NextVideo:           ui.NewSignal[*ui.VideoPlayer](nil),
+		VideoSwitching:      ui.NewSignal(false),
+		VideoSwitchFailed:   ui.NewSignal(false),
+		VideoFloating:       ui.NewSignal(false),
+		VideoQuality:        ui.NewSignal(""),
+		VideoQualities:      ui.NewSignalFunc([]string(nil), slices.Equal),
+		VideoChoicesLoading: ui.NewSignal(false),
+		Fullscreen:          ui.NewSignal(false),
 	}
 }
 
@@ -161,8 +173,12 @@ func (p *Playback) Clear() {
 	p.streamsSig.Set(nil)
 	p.streamsLoading.Set(false)
 	p.Video.Set(nil)
+	p.NextVideo.Set(nil)
+	p.VideoSwitching.Set(false)
+	p.VideoSwitchFailed.Set(false)
 	p.VideoQuality.Set("")
 	p.VideoQualities.Set(nil)
+	p.VideoChoicesLoading.Set(false)
 	p.Update(listening.Status{})
 }
 

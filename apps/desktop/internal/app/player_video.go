@@ -57,6 +57,8 @@ type videoSession struct {
 	resolved         listening.ResolvedVideo
 	requestedQuality string
 	failure          string
+	deadline         time.Time
+	handoff          videoHandoff
 }
 
 func (v *videoSession) close() {
@@ -94,6 +96,8 @@ func (a *App) stopAudioSessionOnly() {
 }
 
 func (a *App) stopVideoSessionOnly() {
+	a.closeVideoWindow()
+	a.cancelVideoSwitch()
 	if a.player.video != nil {
 		a.log.Debug("player stop video", "queue", a.player.sequence)
 		a.player.video.close()
@@ -103,6 +107,8 @@ func (a *App) stopVideoSessionOnly() {
 		a.view.Player.Video.Set(nil)
 		a.view.Player.VideoQuality.Set("")
 		a.view.Player.VideoQualities.Set(nil)
+		a.view.Player.VideoChoicesLoading.Set(false)
+		a.view.Player.VideoSwitchFailed.Set(false)
 	}
 }
 
@@ -178,24 +184,19 @@ func (a *App) startMixedDisplayIndex(mq *mixedQueue, displayIndex int, quality s
 }
 
 func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay bool) {
-	a.startVideoSource(mq, track, displayIndex, quality, resumePos, autoplay, true)
+	switching := quality != "" && a.player.video != nil && a.player.video.track.ID == track.ID
+	a.startVideoSource(mq, track, displayIndex, quality, resumePos, autoplay, true, switching)
 }
 
-func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay, enhanced bool) {
-	sameTrack := a.player.video != nil && a.player.video.track.ID == track.ID && quality != ""
-	if sameTrack {
-		a.player.video.close()
-		a.player.video = nil
-		if a.view != nil && a.view.Player != nil {
-			a.view.Player.Video.Set(nil)
-			a.view.Player.VideoQuality.Set(quality)
-		}
-	} else {
-		a.stopVideoSessionOnly()
-	}
+func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay, enhanced, switching bool) {
 	lib := a.player.library
 	if lib == nil || a.view == nil || a.view.Player == nil {
 		return
+	}
+	if switching {
+		a.cancelVideoSwitch()
+	} else {
+		a.stopVideoSessionOnly()
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -210,92 +211,46 @@ func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayInd
 		pendingSeek:      resumePos,
 		requestedQuality: quality,
 	}
-	a.player.video = vs
-
-	a.pushMixedStatus(mq, listening.Status{
-		ID:       track.ID,
-		Index:    displayIndex,
-		Loading:  true,
-		Playing:  false,
-		Position: resumePos,
-		Duration: track.Duration,
-		Volume:   a.player.volume,
-		Shuffle:  mq.order.Shuffle,
-		Repeat:   mq.order.Repeat,
-		Order:    mq.orderSlice(),
-	})
+	if switching {
+		vs.deadline = time.Now().Add(30 * time.Second)
+		a.player.nextVideo = vs
+		a.view.Player.VideoSwitching.Set(true)
+		a.view.Player.VideoSwitchFailed.Set(false)
+	} else {
+		a.player.video = vs
+		a.pushMixedStatus(mq, listening.Status{
+			ID:       track.ID,
+			Index:    displayIndex,
+			Loading:  true,
+			Playing:  false,
+			Position: resumePos,
+			Duration: track.Duration,
+			Volume:   a.player.volume,
+			Shuffle:  mq.order.Shuffle,
+			Repeat:   mq.order.Repeat,
+			Order:    mq.orderSlice(),
+		})
+	}
 
 	go func() {
 		resolved, err := lib.ResolveVideo(ctx, mvstream.Request{Storefront: track.Storefront, VideoID: track.ID, Quality: quality, Enhanced: enhanced})
-		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				return
-			}
-			cat := "play"
-			var ve *listening.VideoError
-			if errors.As(err, &ve) && ve.Category != "" {
-				cat = ve.Category
-			}
-			a.postNoSync(func() {
-				if a.player.video != vs || a.quitting {
-					return
-				}
-				vs.failure = cat
-				a.log.Warn("video resolve failed", "video", track.ID, "category", cat, "error", err)
-				a.pushVideoStatus(vs, mq)
-			})
-			return
-		}
-
-		var (
-			openPath     string
-			openURL      string
-			stopLoopback func()
-		)
-		switch resolved.Protocol {
-		case "local":
-			openPath = resolved.LocalPath
-		case "preview":
-			openURL = resolved.MediaURL
-		case "classic", "hls":
+		var stopLoopback func()
+		openURL := resolved.MediaURL
+		if err == nil && (resolved.Protocol == "classic" || resolved.Protocol == "hls") {
 			start := listening.StartClassicVideoLoopback
 			if resolved.Protocol == "hls" {
 				start = listening.StartHLSVideoLoopback
 			}
-			u, stop, lerr := start(ctx, resolved)
-			if lerr != nil {
-				if errors.Is(lerr, context.Canceled) {
-					return
-				}
-				a.postNoSync(func() {
-					if a.player.video != vs || a.quitting {
-						return
-					}
-					vs.resolved = resolved
-					if a.retryClassicVideo(vs, mq) {
-						return
-					}
-					vs.failure = "play"
-					a.log.Warn("video loopback failed", "video", track.ID, "protocol", resolved.Protocol)
-					a.pushVideoStatus(vs, mq)
-				})
-				return
+			openURL, stopLoopback, err = start(ctx, resolved)
+		}
+		if errors.Is(err, context.Canceled) {
+			if stopLoopback != nil {
+				stopLoopback()
 			}
-			openURL = u
-			stopLoopback = stop
-		default:
-			a.postNoSync(func() {
-				if a.player.video != vs || a.quitting {
-					return
-				}
-				vs.failure = "play"
-				a.pushVideoStatus(vs, mq)
-			})
 			return
 		}
-
 		a.postNoSync(func() {
-			if a.player.video != vs || a.quitting {
+			if (a.player.video != vs && a.player.nextVideo != vs) || a.quitting {
 				if stopLoopback != nil {
 					stopLoopback()
 				}
@@ -304,39 +259,43 @@ func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayInd
 			vs.resolved = resolved
 			vs.stopLoopback = stopLoopback
 
-			var (
-				vp   *ui.VideoPlayer
-				oerr error
-			)
-			if openPath != "" {
-				vp, oerr = video.Open(openPath)
-			} else {
-				vp, oerr = video.OpenURL(openURL)
-			}
-			if oerr != nil {
-				if stopLoopback != nil {
-					stopLoopback()
-					vs.stopLoopback = nil
+			if err == nil {
+				switch resolved.Protocol {
+				case "local":
+					vs.player, err = video.Open(resolved.LocalPath)
+				case "classic", "hls", "preview":
+					vs.player, err = video.OpenURL(openURL)
+				default:
+					err = errors.New("unknown video protocol")
 				}
+			}
+			if err != nil {
+				a.log.Warn("video source failed", "video", track.ID, "protocol", resolved.Protocol, "error", err)
 				if a.retryClassicVideo(vs, mq) {
 					return
 				}
+				if switching {
+					a.failVideoSwitch()
+					return
+				}
 				vs.failure = "play"
-				a.log.Warn("video open failed", "video", track.ID, "protocol", resolved.Protocol, "error", oerr)
+				var ve *listening.VideoError
+				if errors.As(err, &ve) && ve.Category != "" {
+					vs.failure = ve.Category
+				}
+				vs.close()
 				a.pushVideoStatus(vs, mq)
 				return
 			}
-			vp.SetVolume(a.player.volume)
-			vp.SetMuted(a.player.volume <= 0)
-			if !vs.wantPlaying {
-				vp.Pause()
+			if switching {
+				// Muted is MyGo's decorative-video mode (held under
+				// Reduce Motion). Zero gain keeps the media clock running.
+				vs.player.SetVolume(0)
+				a.view.Player.NextVideo.Set(vs.player)
+				a.startVideoTicker(vs, mq)
+				return
 			}
-			vs.player = vp
-			a.view.Player.Video.Set(vp)
-			a.view.Player.VideoQuality.Set(resolved.Quality)
-			a.view.Player.VideoQualities.Set(resolved.Available)
-			a.startVideoTicker(vs, mq)
-			a.pushVideoStatus(vs, mq)
+			a.publishVideo(vs, mq)
 		})
 	}()
 }
@@ -348,19 +307,40 @@ func (a *App) retryClassicVideo(vs *videoSession, mq *mixedQueue) bool {
 	if vs.resolved.Protocol != "hls" || vs.requestedQuality == "2160p" {
 		return false
 	}
+	isSwitch := a.player.nextVideo == vs
 	pos := vs.pendingSeek
-	if vs.player != nil && (pos == 0 || vs.seekApplied) {
+	if !isSwitch && vs.player != nil && (pos == 0 || vs.seekApplied) {
 		pos = vs.player.Position()
 	}
-	a.startVideoSource(mq, vs.track, vs.displayIndex, vs.requestedQuality, pos, vs.wantPlaying, false)
+	a.startVideoSource(mq, vs.track, vs.displayIndex, vs.requestedQuality, pos, vs.wantPlaying, false, isSwitch)
 	return true
+}
+
+func (a *App) publishVideo(vs *videoSession, mq *mixedQueue) {
+	p := a.view.Player
+	vs.player.SetVolume(a.player.volume)
+	if !vs.wantPlaying {
+		vs.player.Pause()
+	} else if !vs.player.Playing() {
+		vs.player.Play()
+	}
+	p.Video.Set(vs.player)
+	p.VideoQuality.Set(vs.resolved.Quality)
+	p.VideoQualities.Set(vs.resolved.Available)
+	p.VideoChoicesLoading.Set(false)
+	a.startVideoTicker(vs, mq)
+	a.pushVideoStatus(vs, mq)
 }
 
 func (a *App) startVideoTicker(vs *videoSession, mq *mixedQueue) {
 	stop := make(chan struct{})
 	vs.tickStop = stop
+	interval := 150 * time.Millisecond
+	if a.player.nextVideo == vs {
+		interval = 30 * time.Millisecond
+	}
 	go func() {
-		ticker := time.NewTicker(150 * time.Millisecond)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -368,10 +348,14 @@ func (a *App) startVideoTicker(vs *videoSession, mq *mixedQueue) {
 				return
 			case <-ticker.C:
 				a.postNoSync(func() {
-					if a.player.video != vs || a.quitting {
+					if vs.tickStop != stop || a.quitting {
 						return
 					}
-					a.pollVideoSession(vs, mq)
+					if a.player.nextVideo == vs {
+						a.pollVideoSwitch(vs, mq)
+					} else if a.player.video == vs {
+						a.pollVideoSession(vs, mq)
+					}
 				})
 			}
 		}
@@ -379,6 +363,10 @@ func (a *App) startVideoTicker(vs *videoSession, mq *mixedQueue) {
 }
 
 func (a *App) pollVideoSession(vs *videoSession, mq *mixedQueue) {
+	if next := a.player.nextVideo; next != nil && time.Now().After(next.deadline) {
+		a.log.Warn("video switch timed out", "video", vs.track.ID)
+		a.failVideoSwitch()
+	}
 	vp := vs.player
 	if vp == nil {
 		return
@@ -465,7 +453,6 @@ func (a *App) handleMixedCommand(action string, value float64) bool {
 		a.player.volume = value
 		if vs != nil && vs.player != nil {
 			vs.player.SetVolume(value)
-			vs.player.SetMuted(value <= 0)
 			a.pushVideoStatus(vs, mq)
 			return true
 		}
@@ -591,15 +578,128 @@ func (a *App) handleMixedCommand(action string, value float64) bool {
 	return false
 }
 
+func (a *App) loadVideoChoices() {
+	vs, lib := a.player.video, a.player.library
+	p := a.view.Player
+	if vs == nil || lib == nil || p.VideoChoicesLoading.Peek() {
+		return
+	}
+	p.VideoChoicesLoading.Set(true)
+	go func() {
+		choices, err := lib.VideoChoices(vs.ctx, vs.track, vs.resolved)
+		a.postNoSync(func() {
+			if a.player.video != vs || a.quitting {
+				return
+			}
+			p.VideoChoicesLoading.Set(false)
+			if err != nil {
+				a.log.Warn("video sources unavailable", "video", vs.track.ID, "error", err)
+			}
+			p.VideoQualities.Set(choices)
+		})
+	}()
+}
+
 func (a *App) switchVideoQuality(quality string) {
 	vs := a.player.video
 	mq := a.player.mixed
 	if vs == nil || mq == nil || quality == "" {
 		return
 	}
-	pos := vs.pendingSeek
-	if vs.player != nil && (vs.pendingSeek == 0 || vs.seekApplied) {
-		pos = vs.player.Position()
+	if vs.resolved.Quality == quality {
+		a.cancelVideoSwitch()
+		return
 	}
-	a.startVideoTrack(mq, vs.track, vs.displayIndex, quality, pos, vs.wantPlaying)
+	a.startVideoTrack(mq, vs.track, vs.displayIndex, quality, 0, vs.wantPlaying)
+}
+
+func (a *App) cancelVideoSwitch() {
+	if next := a.player.nextVideo; next != nil {
+		a.player.nextVideo = nil
+		a.view.Player.NextVideo.Set(nil)
+		a.view.Player.VideoSwitching.Set(false)
+		next.close()
+	}
+}
+
+func (a *App) failVideoSwitch() {
+	a.cancelVideoSwitch()
+	a.view.Player.VideoSwitchFailed.Set(true)
+}
+
+type videoHandoff struct {
+	started      time.Time
+	target, lead time.Duration
+	waiting      bool
+}
+
+// Ready stays true across seeks. Run the silent decoder through preroll
+// before trusting its clock, then let the live source catch up if necessary.
+func (h *videoHandoff) align(now time.Time, live, next time.Duration, advancing bool) (seek time.Duration, hold, ready bool) {
+	const tolerance = 45 * time.Millisecond
+	if !h.started.IsZero() {
+		delta := next - live
+		preroll := 40 * time.Millisecond
+		if !advancing {
+			preroll = min(preroll, live/2)
+		}
+		if !h.waiting && (next < h.target+preroll || next-h.target > now.Sub(h.started)+tolerance) {
+			return -1, false, false
+		}
+		if delta.Abs() <= tolerance || (!advancing && live < tolerance && next <= 100*time.Millisecond) {
+			return -1, false, true
+		}
+		if advancing && delta > 0 && delta <= h.lead+200*time.Millisecond {
+			h.waiting = true
+			return -1, true, false
+		}
+	}
+	h.started, h.waiting = now, false
+	if advancing {
+		h.lead = min(2*time.Second, max(200*time.Millisecond, 2*h.lead))
+		h.target = live + h.lead
+	} else {
+		h.target = max(0, live-75*time.Millisecond)
+	}
+	return h.target, false, false
+}
+
+func (a *App) pollVideoSwitch(next *videoSession, mq *mixedQueue) {
+	old, vp := a.player.video, next.player
+	if err := vp.Err(); err != nil || vp.Ended() {
+		a.log.Warn("video preroll failed", "video", next.track.ID, "error", err)
+		if err != nil && a.retryClassicVideo(next, mq) {
+			return
+		}
+		a.failVideoSwitch()
+		return
+	}
+	if !vp.Ready() || vp.Buffering() || old.player == nil {
+		return
+	}
+	advancing := old.wantPlaying && old.player.Playing() && !old.player.Buffering()
+	seek, hold, ready := next.handoff.align(time.Now(), old.player.Position(), vp.Position(), advancing)
+	switch {
+	case seek >= 0:
+		vp.Seek(seek)
+		if !vp.Playing() {
+			vp.Play()
+		}
+	case hold && vp.Playing():
+		vp.Pause()
+	case ready:
+		close(next.tickStop)
+		next.tickStop = nil
+		next.displayIndex, next.wantPlaying = old.displayIndex, old.wantPlaying
+		if !next.wantPlaying {
+			vp.Pause()
+			vp.Seek(old.player.Position())
+		}
+		a.player.video, a.player.nextVideo = next, nil
+		old.player.SetVolume(0)
+		a.publishVideo(next, mq)
+		a.view.Player.NextVideo.Set(nil)
+		a.view.Player.VideoSwitching.Set(false)
+		old.close()
+	}
 }

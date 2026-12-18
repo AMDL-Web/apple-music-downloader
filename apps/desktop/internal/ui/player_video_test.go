@@ -4,6 +4,10 @@ package ui
 
 import (
 	"context"
+	"image"
+	"image/color"
+	"image/draw"
+	"math"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +20,73 @@ import (
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
+
+type wideVideoFrame struct{ image.Image }
+
+func (v wideVideoFrame) Next() (ui.VideoFrame, error) {
+	return ui.VideoFrame{Image: v.Image, Duration: time.Minute}, nil
+}
+func (wideVideoFrame) Rewind() error { return nil }
+
+func TestVideoReturnsToWideMiniPlayer(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := searchApp(t)
+	a.PageMotion = true
+	p := NewPlayback(false)
+	a.Player = p
+	frame := image.NewRGBA(image.Rect(0, 0, 48, 20))
+	draw.Draw(frame, frame.Bounds(), image.NewUniform(color.RGBA{0, 255, 0, 255}), image.Point{}, draw.Src)
+	vp, err := ui.NewVideoPlayer(wideVideoFrame{frame})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vp.Close()
+	p.Begin([]listening.Track{{ID: "42", IsVideo: true, Title: "Wide MV"}}, listening.Start{})
+	p.Video.Set(vp)
+	p.Update(listening.Status{ID: "42"})
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	advance := func(n int) {
+		for range n {
+			tt.Frame()
+		}
+	}
+	advance(32)
+	mini := videoBounds(t, tt, locales.PlayerNow())
+	if math.Abs(float64(mini.H-mini.W*20/48)) > 1 {
+		t.Errorf("48:20 mini video padded to %+v", mini)
+	}
+	if err := tt.Click(locales.PlayerNow()); err != nil {
+		t.Fatal(err)
+	}
+	advance(32)
+	if err := tt.Click(locales.PlayerCollapse()); err != nil {
+		t.Fatal(err)
+	}
+	advance(8)
+	img := tt.Image()
+	var left, right int
+	for x := range img.Bounds().Dx() {
+		for y := range img.Bounds().Dy() {
+			r, g, b, _ := img.At(x, y).RGBA()
+			if g > 60000 && r < 5000 && b < 5000 {
+				if right == 0 {
+					left = x
+				}
+				right = x + 1
+				break
+			}
+		}
+	}
+	if right-left <= int(mini.W) || right-left >= 1279 {
+		t.Fatalf("video should be in flight to the mini player, horizontal span %d..%d", left, right)
+	}
+	advance(24)
+	if got := videoBounds(t, tt, locales.PlayerNow()); got != mini || p.present.Peek() {
+		t.Fatalf("mini player did not reclaim the video: %+v -> %+v", mini, got)
+	}
+}
 
 func TestMusicVideoPlaybackWithoutAudioAddonAndCinemaStage(t *testing.T) {
 	t.Parallel()
@@ -31,9 +102,10 @@ func TestMusicVideoPlaybackWithoutAudioAddonAndCinemaStage(t *testing.T) {
 	p.Play = func(tracks []listening.Track, start listening.Start) {
 		played = tracks
 		p.Begin(tracks, start)
-		p.VideoQuality.Set("1080p")
-		p.VideoQualities.Set([]string{"1080p", "720p"})
+		p.VideoQuality.Set("local")
+		p.VideoQualities.Set([]string{"local"})
 	}
+	p.LoadVideoChoices = func() { p.VideoQualities.Set([]string{"local", "1080p", "720p"}) }
 	var switchedQuality string
 	p.SwitchVideoQuality = func(q string) {
 		switchedQuality = q
@@ -101,6 +173,13 @@ func TestMusicVideoPlaybackWithoutAudioAddonAndCinemaStage(t *testing.T) {
 	tt.Frame()
 	if switchedQuality != "720p" {
 		t.Fatalf("switchedQuality = %q, want 720p", switchedQuality)
+	}
+	if err := tt.Click(locales.PlayerVideoQuality()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.PlayerLocal()); err != nil || switchedQuality != "local" {
+		t.Fatalf("switch back to download: selection %q, error %v", switchedQuality, err)
 	}
 
 	// Click fullscreen button and verify state toggles.

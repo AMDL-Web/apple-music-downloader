@@ -26,6 +26,8 @@ type playerHost struct {
 	detachRemote  func()
 	session       *session
 	video         *videoSession
+	nextVideo     *videoSession
+	videoWindow   *mygo.Window
 	mixed         *mixedQueue
 	lastDone      <-chan struct{} // stop is asynchronous, including before an uninstall
 	installCancel context.CancelFunc
@@ -58,6 +60,8 @@ func (a *App) initPlayer() {
 	p.Send = a.sendPlayer
 	p.SwitchStream = a.switchPlayerStream
 	p.SwitchVideoQuality = a.switchVideoQuality
+	p.LoadVideoChoices = a.loadVideoChoices
+	p.ToggleVideoWindow = a.toggleVideoWindow
 	a.view.Player = p
 }
 

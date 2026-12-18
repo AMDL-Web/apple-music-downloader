@@ -28,6 +28,13 @@ func (a *App) playerOverlay(page ui.Element) {
 	covered := ui.NewSignal(false)
 	page.Style(s.When(covered.Get, s.Opacity(0)))
 	ui.Show(func() bool { return p.active() && a.sig.screen.Get() != ScreenSetup }, func() {
+		// MyGo only drives a decoder attached to a window. The next source
+		// must keep decoding even when the user collapses the cinema stage.
+		ui.DynamicOn(p.NextVideo.Get, func(vp *ui.VideoPlayer) {
+			if vp != nil {
+				ui.Video(vp).Style(s.Position(s.Absolute), s.Width(1), s.Height(1), s.Opacity(0)).PassThrough(true)
+			}
+		})
 		ui.Shortcut(0, ui.KeySpace, p.space)
 		travel := ui.NewAnimated(0, ui.Animation{})
 		ui.Watch(p.expanded.Get, func(open, _ bool) {

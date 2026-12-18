@@ -73,7 +73,9 @@ func TestMusicVideosPlayableAcrossAlbumJobAndSearch(t *testing.T) {
 	}
 
 	// 3. Music-video search card mounts a video Play button and preserves completion state.
-	a.Screen = ScreenHome
+	a.Store.CloseDetail()
+	a.Store.SetOmniText("hero")
+	a.Store.WantSearch("hero")
 	a.Store.Search.Term = "hero"
 	a.Store.Search.Status = store.SearchReady
 	a.Store.Search.Result = &client.SearchResult{
@@ -94,6 +96,8 @@ func TestMusicVideosPlayableAcrossAlbumJobAndSearch(t *testing.T) {
 			},
 		}}},
 	}
+	a.Go(ScreenHome)
+	a.Sync()
 	tt := ui.NewTester(a.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
