@@ -264,7 +264,10 @@ func tagMorphStyled(from, to string, st style.Attr, tFn, expandFn func() float32
 		})
 	}
 
-	mountClippedGap := func(key, text string, nowFn, nextFn, relXFn func() float32, targetBase float32, opFn func() float32) {
+	// The inset is constant inside the moving gap. Lay it out at its
+	// fractional position so the glyphs rasterize on the same subpixel
+	// grid as the whole label, including digits next to a CJK fallback.
+	mountClippedGap := func(key, text string, nowFn, nextFn func() float32, relX, targetBase float32, opFn func() float32) {
 		if text == "" {
 			return
 		}
@@ -277,16 +280,9 @@ func tagMorphStyled(from, to string, st style.Attr, tFn, expandFn func() float32
 			style.Overflow(style.Clip),
 		).Children(func() {
 			ui.Row().Style(
-				style.Position(style.Absolute), style.Left(0),
+				style.Position(style.Absolute), style.Left(style.Offset(relX)),
 				style.Top(topOff), style.Bottom(-topOff),
 				style.Width(pw+2), style.Align(style.Center),
-				ui.LivePose(func() style.Transform {
-					dx := cleanDelta(relXFn())
-					if dx == 0 {
-						return style.Transform{}
-					}
-					return style.Transform{X: dx}
-				}),
 				ui.LiveOpacity(opFn),
 			).Children(func() {
 				ui.Text(text).Style(st, style.SingleLine(true), style.TextColor(inkFn))
@@ -440,7 +436,7 @@ func tagMorphStyled(from, to string, st style.Attr, tFn, expandFn func() float32
 					return
 				}
 				relX := run.leftX - f0
-				mountClippedGap(key, run.text, nowFn, nextFn, func() float32 { return relX }, targetBase, opFn)
+				mountClippedGap(key, run.text, nowFn, nextFn, relX, targetBase, opFn)
 			}
 			if okA {
 				mountGapSide("ga"+keySuffix, runA, l0, r0, fromBaseOff, outOpFn)

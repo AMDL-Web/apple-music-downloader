@@ -360,14 +360,20 @@ func buttonRooms(kind buttonKind, text string, ic *ui.SVG, off bool, rooms ...st
 				ui.Text(text).Style(style.FontSize(size), style.FontWeight(style.Weight(w)), colAttr, style.SingleLine(true))
 				return
 			}
-			fontStyle := style.Of(style.FontSize(size), style.FontWeight(style.Weight(w)))
-			minW := c.ShapeText(text, fontStyle, 0).Width
-			for _, r := range rooms {
-				if r != "" && r != text {
-					minW = max(minW, c.ShapeText(r, fontStyle, 0).Width)
+			fontStyle := style.Of(style.FontSize(size), style.FontWeight(style.Weight(w)), style.SingleLine(true))
+			// A locale change can replace a fallback font after the button
+			// mounts. Keep the reserved width in sync with the visible label.
+			reserve := func() float32 {
+				_ = c.Locale()
+				minW := c.ShapeText(text, fontStyle, 0).Width
+				for _, r := range rooms {
+					if r != "" && r != text {
+						minW = max(minW, c.ShapeText(r, fontStyle, 0).Width)
+					}
 				}
+				return minW
 			}
-			ui.Text(text).Style(style.FontSize(size), style.FontWeight(style.Weight(w)), colAttr, style.SingleLine(true), style.TextAlign(style.Center), style.MinWidth(minW))
+			ui.Text(text).Style(fontStyle, colAttr, style.TextAlign(style.Center), style.MinWidth(reserve))
 		}
 	})
 	return b
