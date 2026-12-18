@@ -223,7 +223,6 @@ var overrideExclusions = map[string]bool{
 	"download.media_cdn_auto":          true,
 	"download.media_cdn_ip":            true,
 	"download.radio_duration_seconds":  true,
-	"download.music_video_quality":     true,
 	// Restart keys, so never runtime; listed to keep the godoc's list whole.
 	"download.max_running_jobs":       true,
 	"download.max_parallel_downloads": true,

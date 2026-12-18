@@ -6493,6 +6493,9 @@ components:
           type: integer
           minimum: 0
           maximum: 8
+        music_video_quality:
+          type: string
+          enum: [best, 1080p, 720p, 480p, sd]
     RuntimeConfig:
       type: object
       description: >-

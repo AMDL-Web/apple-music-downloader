@@ -55,6 +55,55 @@ func musicVideoCodecFromTracks(codecs map[string][]string) string {
 	return "m4v"
 }
 
+func musicVideoMetaString(meta map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := meta[k].(string); ok {
+			if s = strings.TrimSpace(s); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// enrichMusicVideoFromAsset fills missing catalog metadata fields from
+// authoritative subPlaybackDispatch Classic asset metadata without overwriting
+// non-empty catalog values.
+func enrichMusicVideoFromAsset(song applemusic.Song, dispatchTitle string, asset amclassic.ClassicAsset) applemusic.Song {
+	if song.Name == "" || song.Name == song.ID {
+		if name := firstNonEmpty(asset.Title(), strings.TrimSpace(dispatchTitle)); name != "" {
+			song.Name = name
+		}
+	}
+	if song.ArtistName == "" {
+		song.ArtistName = musicVideoMetaString(asset.Metadata, "artistName")
+	}
+	if song.AlbumName == "" {
+		song.AlbumName = musicVideoMetaString(asset.Metadata, "playlistName", "albumName")
+	}
+	if song.AlbumArtist == "" {
+		song.AlbumArtist = firstNonEmpty(musicVideoMetaString(asset.Metadata, "playlistArtistName"), song.ArtistName)
+	}
+	if len(song.GenreNames) == 0 {
+		if genre := musicVideoMetaString(asset.Metadata, "genre"); genre != "" {
+			song.GenreNames = []string{genre}
+			song.PrimaryGenre = genre
+		}
+	}
+	if song.ReleaseDate == "" {
+		song.ReleaseDate = musicVideoMetaString(asset.Metadata, "releaseDate")
+	}
+	if song.DurationInMillis <= 0 {
+		if ms := asset.DurationMS(); ms > 0 {
+			song.DurationInMillis = ms
+		}
+	}
+	if song.ArtworkURL == "" && strings.TrimSpace(asset.ArtworkURL) != "" {
+		song.ArtworkURL = strings.TrimSpace(asset.ArtworkURL)
+	}
+	return song
+}
+
 // processMusicVideo downloads a single Apple Music music video via
 // amcore-hiro-go's Classic FairPlay (.m4v) dispatch and streaming MP4
 // decrypter, writes metadata + embedded cover art, and commits the .m4v file.
@@ -183,8 +232,9 @@ func (d *Downloader) processMusicVideo(
 			continue
 		}
 
+		enrichedSong := enrichMusicVideoFromAsset(song, disp.Title, asset)
 		qualityLabel := musicVideoQualityLabel(asset.Flavor)
-		outPath := outputPathWithRules(d.cfg, d.activeRules, song, applemusic.TypeVideo, 1, "", "", "m4v", qualityLabel)
+		outPath := outputPathWithRules(d.cfg, d.activeRules, enrichedSong, applemusic.TypeVideo, 1, "", "", "m4v", qualityLabel)
 
 		if !d.cfg.Download.OverwriteExisting {
 			if existingSize, exists := backend.statOutput(outPath); exists {
@@ -207,7 +257,7 @@ func (d *Downloader) processMusicVideo(
 			}
 		}
 
-		if err := d.downloadAndDecryptMusicVideo(ctx, backend, job, item, song, asset, trackKeys, qualityLabel, outPath, reporter); err != nil {
+		if err := d.downloadAndDecryptMusicVideo(ctx, backend, job, item, enrichedSong, asset, trackKeys, qualityLabel, outPath, reporter); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

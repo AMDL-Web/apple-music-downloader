@@ -27,6 +27,7 @@ type DownloadOverrides struct {
 	ALACMaxBitDepth      *int      `json:"alac_max_bit_depth,omitempty"`
 	LosslessFormat       *string   `json:"lossless_format,omitempty"`
 	FLACCompressionLevel *int      `json:"flac_compression_level,omitempty"`
+	MusicVideoQuality    *string   `json:"music_video_quality,omitempty"`
 }
 
 // Apply returns base with every non-nil override substituted. Nil-safe: a nil
@@ -53,6 +54,9 @@ func (o *DownloadOverrides) Apply(base Config) Config {
 	}
 	if o.FLACCompressionLevel != nil {
 		d.FLACCompressionLevel = *o.FLACCompressionLevel
+	}
+	if o.MusicVideoQuality != nil {
+		d.MusicVideoQuality = *o.MusicVideoQuality
 	}
 	return base
 }

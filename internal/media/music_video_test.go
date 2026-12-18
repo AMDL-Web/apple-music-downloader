@@ -297,3 +297,25 @@ func TestProcessMusicVideoDownloadsDecryptsTagsAndSkipsExisting(t *testing.T) {
 		t.Fatalf("second run items = %+v, want skipped", reporter2.items)
 	}
 }
+
+func TestEnrichMusicVideoFromAssetPreservesCatalogFields(t *testing.T) {
+	t.Parallel()
+	asset := amclassic.ClassicAsset{
+		ArtworkURL: "https://is1-ssl.mzstatic.com/dispatch.jpg",
+		Metadata: map[string]any{
+			"itemName":     "Dispatch Title",
+			"artistName":   "Dispatch Artist",
+			"playlistName": "Dispatch Album",
+			"genre":        "J-Pop",
+			"releaseDate":  "2022-05-12",
+			"duration":     275000,
+		},
+	}
+	base := applemusic.Song{ID: "1800448689", Name: "Catalog Title", ArtistName: ""}
+	got := enrichMusicVideoFromAsset(base, "Fallback Title", asset)
+	if got.Name != "Catalog Title" || got.ArtistName != "Dispatch Artist" || got.AlbumName != "Dispatch Album" ||
+		got.PrimaryGenre != "J-Pop" || got.ReleaseDate != "2022-05-12" || got.DurationInMillis != 275000 ||
+		got.ArtworkURL != "https://is1-ssl.mzstatic.com/dispatch.jpg" {
+		t.Fatalf("enrichMusicVideoFromAsset = %+v", got)
+	}
+}
