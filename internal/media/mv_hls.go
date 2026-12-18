@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -186,11 +187,11 @@ func (d *Downloader) DownloadHLSMusicVideo(
 
 		videoDecPath := filepath.Join(tmpDir, "video.mp4")
 		audioDecPath := filepath.Join(tmpDir, "audio.mp4")
-		if err := downloadAndDecryptHLSStream(ctx, hc, videoPL, videoKey, videoDecPath); err != nil {
+		if err := downloadAndDecryptHLSStream(ctx, hc, variant.URI, videoPL, videoKey, videoDecPath); err != nil {
 			lastErr = fmt.Errorf("video track: %w", err)
 			continue
 		}
-		if err := downloadAndDecryptHLSStream(ctx, hc, audioPL, audioKey, audioDecPath); err != nil {
+		if err := downloadAndDecryptHLSStream(ctx, hc, audioRend.URI, audioPL, audioKey, audioDecPath); err != nil {
 			lastErr = fmt.Errorf("audio track: %w", err)
 			continue
 		}
@@ -297,11 +298,13 @@ func acquireAudioKey(
 func downloadAndDecryptHLSStream(
 	ctx context.Context,
 	hc *http.Client,
+	playlistURL string,
 	pl hls.EncryptedMediaPlaylist,
 	key []byte,
 	dstPath string,
 ) error {
-	initBytes, err := fetchHLSResource(ctx, hc, pl.InitURI, pl.InitRange)
+	initURL := inheritPlaylistQuery(playlistURL, pl.InitURI)
+	initBytes, err := fetchHLSResource(ctx, hc, initURL, pl.InitRange)
 	if err != nil {
 		return fmt.Errorf("fetch init segment: %w", err)
 	}
@@ -319,7 +322,8 @@ func downloadAndDecryptHLSStream(
 			return
 		}
 		for _, seg := range pl.Segments {
-			if err := streamHLSResource(ctx, hc, seg.URI, seg.ByteRange, pw); err != nil {
+			segURL := inheritPlaylistQuery(playlistURL, seg.URI)
+			if err := streamHLSResource(ctx, hc, segURL, seg.ByteRange, pw); err != nil {
 				_ = pw.CloseWithError(err)
 				return
 			}
@@ -671,9 +675,9 @@ func (r *trackRun) tryHLSMusicVideo(ctx context.Context, set publishStage) (hand
 			markResolved(p)
 			startDownload(p)
 		})
-		streamErr := downloadAndDecryptHLSStream(ctx, hc, videoPL, videoKey, videoDecPath)
+		streamErr := downloadAndDecryptHLSStream(ctx, hc, variant.URI, videoPL, videoKey, videoDecPath)
 		if streamErr == nil {
-			streamErr = downloadAndDecryptHLSStream(ctx, hc, audioPL, audioKey, audioDecPath)
+			streamErr = downloadAndDecryptHLSStream(ctx, hc, audioRend.URI, audioPL, audioKey, audioDecPath)
 		}
 		r.timings.download += time.Since(dlStart)
 		releaseDL()
@@ -798,6 +802,26 @@ func (r *trackRun) tryHLSMusicVideo(ctx context.Context, set publishStage) (hand
 		lastErr = errors.New("no playable HLS music video variant succeeded")
 	}
 	return false, requestedTier, lastErr
+}
+
+// inheritPlaylistQuery copies the signed query string (such as Apple's CDN
+// accessKey) from a variant/rendition playlist URL onto a same-origin init or
+// media segment URL when RFC 3986 relative resolution left it without a query.
+// Cross-origin URLs are never modified so auth tokens are never leaked.
+func inheritPlaylistQuery(playlistURL, resourceURL string) string {
+	bu, err := url.Parse(playlistURL)
+	if err != nil || bu.RawQuery == "" {
+		return resourceURL
+	}
+	tu, err := url.Parse(resourceURL)
+	if err != nil || tu.RawQuery != "" {
+		return resourceURL
+	}
+	if strings.EqualFold(bu.Scheme, tu.Scheme) && strings.EqualFold(bu.Host, tu.Host) {
+		tu.RawQuery = bu.RawQuery
+		return tu.String()
+	}
+	return resourceURL
 }
 
 func fetchHLSText(ctx context.Context, hc *http.Client, rawURL string) (string, error) {

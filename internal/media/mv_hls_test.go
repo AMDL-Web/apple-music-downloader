@@ -413,40 +413,48 @@ func TestProcessMusicVideoHLSMultiDRM4KAndKeyFailover(t *testing.T) {
 		switch r.URL.Path {
 		case "/master.m3u8":
 			fmt.Fprintf(w, `#EXTM3U
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-atmos",NAME="English",CHANNELS="16/JOC",DEFAULT=YES,URI="%s/audio-atmos.m3u8"
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-stereo-256",NAME="English",CHANNELS="2",DEFAULT=NO,URI="%s/audio-aac.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-atmos",NAME="English",CHANNELS="16/JOC",DEFAULT=YES,URI="%s/audio-atmos.m3u8?accessKey=cdn-token"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-stereo-256",NAME="English",CHANNELS="2",DEFAULT=NO,URI="%s/audio-aac.m3u8?accessKey=cdn-token"
 #EXT-X-STREAM-INF:BANDWIDTH=18000000,RESOLUTION=3840x2160,FRAME-RATE=23.976,CODECS="hvc1.2.4.L150.B0,ec-3",VIDEO-RANGE=PQ,AUDIO="audio-atmos",ALLOWED-CPC="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed:WIDEVINE_HARDWARE"
-%s/video-4k.m3u8
+%s/video-4k.m3u8?accessKey=cdn-token
 #EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,FRAME-RATE=23.976,CODECS="avc1.640028,mp4a.40.2",VIDEO-RANGE=SDR,AUDIO="audio-stereo-256"
-%s/video-1080p.m3u8
+%s/video-1080p.m3u8?accessKey=cdn-token
 `, srv.URL, srv.URL, srv.URL, srv.URL)
 		case "/video-4k.m3u8":
 			fmt.Fprintf(w, `#EXTM3U
 #EXT-X-VERSION:7
 #EXT-X-TARGETDURATION:6
 #EXT-X-KEY:METHOD=SAMPLE-AES,URI="data:text/plain;base64,%s",KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
-#EXT-X-MAP:URI="%s/video-init.mp4"
+#EXT-X-MAP:URI="video-init.mp4"
 #EXTINF:1.0,
-%s/video-seg1.m4s
+video-seg1.m4s
 #EXT-X-ENDLIST
-`, videoPSSH, srv.URL, srv.URL)
+`, videoPSSH)
 		case "/audio-atmos.m3u8":
 			fmt.Fprintf(w, `#EXTM3U
 #EXT-X-VERSION:7
 #EXT-X-TARGETDURATION:6
 #EXT-X-KEY:METHOD=SAMPLE-AES,URI="data:text/plain;base64,%s",KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
-#EXT-X-MAP:URI="%s/audio-init.mp4"
+#EXT-X-MAP:URI="audio-init.mp4"
 #EXTINF:1.0,
-%s/audio-seg1.m4s
+audio-seg1.m4s
 #EXT-X-ENDLIST
-`, audioPSSH, srv.URL, srv.URL)
+`, audioPSSH)
 		case "/video-init.mp4":
 			_, _ = w.Write(videoInit)
 		case "/video-seg1.m4s":
+			if r.URL.Query().Get("accessKey") != "cdn-token" {
+				http.Error(w, "missing accessKey", http.StatusForbidden)
+				return
+			}
 			_, _ = w.Write(videoFrag)
 		case "/audio-init.mp4":
 			_, _ = w.Write(audioInit)
 		case "/audio-seg1.m4s":
+			if r.URL.Query().Get("accessKey") != "cdn-token" {
+				http.Error(w, "missing accessKey", http.StatusForbidden)
+				return
+			}
 			_, _ = w.Write(audioFrag)
 		default:
 			http.NotFound(w, r)
@@ -709,5 +717,34 @@ func TestProcessMusicVideoHLSAllKeysFailFallsBackToClassic(t *testing.T) {
 	}
 	if tags.MediaType != ammp4.MediaTypeMusicVideo {
 		t.Fatalf("fallback MediaType = %d, want MediaTypeMusicVideo", tags.MediaType)
+	}
+}
+
+func TestInheritPlaylistQuery(t *testing.T) {
+	t.Parallel()
+	const pl = "https://mvod.itunes.apple.com/path/video.m3u8?accessKey=secret123"
+	cases := []struct {
+		name, resource, want string
+	}{
+		{
+			name:     "same origin inherits accessKey",
+			resource: "https://mvod.itunes.apple.com/path/seg1.m4s",
+			want:     "https://mvod.itunes.apple.com/path/seg1.m4s?accessKey=secret123",
+		},
+		{
+			name:     "existing query preserved",
+			resource: "https://mvod.itunes.apple.com/path/seg1.m4s?accessKey=own",
+			want:     "https://mvod.itunes.apple.com/path/seg1.m4s?accessKey=own",
+		},
+		{
+			name:     "cross origin never leaks query",
+			resource: "https://other.example.com/path/seg1.m4s",
+			want:     "https://other.example.com/path/seg1.m4s",
+		},
+	}
+	for _, tc := range cases {
+		if got := inheritPlaylistQuery(pl, tc.resource); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
