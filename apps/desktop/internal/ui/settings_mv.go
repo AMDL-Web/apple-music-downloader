@@ -289,7 +289,10 @@ func (a *App) mvCodecHelp() (string, bool) {
 	if a.mvEffectiveQuality() == "2160p" {
 		return locales.FieldMVCodecHelp4K(), false
 	}
-	return "", false
+	if a.mvEffectiveCodec() == "h264" {
+		return locales.FieldMVCodecHelpH264(), false
+	}
+	return locales.FieldMVCodecHelpHEVC(), false
 }
 
 func (a *App) mvRangeHelp() (string, bool) {
@@ -309,11 +312,19 @@ func (a *App) mvRangeHelp() (string, bool) {
 }
 
 func (a *App) mvAudioHelp() (string, bool) {
+	_ = a.sig.revConfig.Get()
 	_ = a.sig.revDRM.Get()
 	if !a.Store.DRM.Capabilities.HasEnabled {
 		return locales.FieldMVAudioHelpNoKey(), false
 	}
-	return "", false
+	switch strings.ToLower(strings.TrimSpace(valueText(a.configVal("download.music_video_audio")))) {
+	case "atmos":
+		return locales.FieldMVAudioHelpAtmos(), false
+	case "ac3":
+		return locales.FieldMVAudioHelpAC3(), false
+	default:
+		return locales.FieldMVAudioHelpAAC(), false
+	}
 }
 
 // mvFieldRow renders one music-video setting row with fixed height (zero

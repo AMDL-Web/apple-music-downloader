@@ -241,12 +241,31 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
       if (codecLockedToHEVC) {
         return { ...f, help: '4K streams use HEVC only; lower Max resolution for H.264.' };
       }
+      return {
+        ...f,
+        help:
+          effectiveCodec() === 'h264'
+            ? 'Broadest player compatibility; caps at 1080p SDR.'
+            : 'Higher efficiency and HDR support; falls back to H.264 when unavailable.',
+      };
     }
     if (f.key === 'download.music_video_dynamic_range' && !hasKey) {
       return { ...f, help: 'Built-in downloads are SDR only; import a key for HDR.' };
     }
-    if (f.key === 'download.music_video_audio' && !hasKey) {
-      return { ...f, help: 'Built-in downloads use stereo AAC; import a key for Atmos.' };
+    if (f.key === 'download.music_video_audio') {
+      if (!hasKey) {
+        return { ...f, help: 'Built-in downloads use stereo AAC; import a key for Atmos.' };
+      }
+      const audioVal = String(form.valueOf('download.music_video_audio') || 'aac').trim().toLowerCase();
+      return {
+        ...f,
+        help:
+          audioVal === 'atmos'
+            ? 'Prefers Dolby Atmos E-AC-3; falls back to AC-3 or AAC.'
+            : audioVal === 'ac3'
+              ? 'Prefers Dolby Digital 5.1 AC-3; falls back to stereo AAC.'
+              : 'Standard stereo AAC for universal playback.',
+      };
     }
     return f;
   };

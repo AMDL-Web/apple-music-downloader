@@ -17449,6 +17449,30 @@ func (msgs Messages) FieldMVCodecHelp4K() string {
 	return Catalog.Format(msgs.locale, "fieldMVCodecHelp4K", nil)
 }
 
+// FieldMVCodecHelpHEVC says "Higher efficiency and HDR support; falls back to H.264 when unavailable."
+// in the language the app shows.
+func FieldMVCodecHelpHEVC() string {
+	return Catalog.Say("fieldMVCodecHelpHEVC", nil)
+}
+
+// FieldMVCodecHelpHEVC says "Higher efficiency and HDR support; falls back to H.264 when unavailable."
+// in the language of msgs.
+func (msgs Messages) FieldMVCodecHelpHEVC() string {
+	return Catalog.Format(msgs.locale, "fieldMVCodecHelpHEVC", nil)
+}
+
+// FieldMVCodecHelpH264 says "Broadest player compatibility; caps at 1080p SDR."
+// in the language the app shows.
+func FieldMVCodecHelpH264() string {
+	return Catalog.Say("fieldMVCodecHelpH264", nil)
+}
+
+// FieldMVCodecHelpH264 says "Broadest player compatibility; caps at 1080p SDR."
+// in the language of msgs.
+func (msgs Messages) FieldMVCodecHelpH264() string {
+	return Catalog.Format(msgs.locale, "fieldMVCodecHelpH264", nil)
+}
+
 // FieldOptMVHEVC says "HEVC first"
 // in the language the app shows.
 func FieldOptMVHEVC() string {
@@ -17591,6 +17615,42 @@ func FieldMVAudioHelpNoKey() string {
 // in the language of msgs.
 func (msgs Messages) FieldMVAudioHelpNoKey() string {
 	return Catalog.Format(msgs.locale, "fieldMVAudioHelpNoKey", nil)
+}
+
+// FieldMVAudioHelpAAC says "Standard stereo AAC for universal playback."
+// in the language the app shows.
+func FieldMVAudioHelpAAC() string {
+	return Catalog.Say("fieldMVAudioHelpAAC", nil)
+}
+
+// FieldMVAudioHelpAAC says "Standard stereo AAC for universal playback."
+// in the language of msgs.
+func (msgs Messages) FieldMVAudioHelpAAC() string {
+	return Catalog.Format(msgs.locale, "fieldMVAudioHelpAAC", nil)
+}
+
+// FieldMVAudioHelpAtmos says "Prefers Dolby Atmos E-AC-3; falls back to AC-3 or AAC."
+// in the language the app shows.
+func FieldMVAudioHelpAtmos() string {
+	return Catalog.Say("fieldMVAudioHelpAtmos", nil)
+}
+
+// FieldMVAudioHelpAtmos says "Prefers Dolby Atmos E-AC-3; falls back to AC-3 or AAC."
+// in the language of msgs.
+func (msgs Messages) FieldMVAudioHelpAtmos() string {
+	return Catalog.Format(msgs.locale, "fieldMVAudioHelpAtmos", nil)
+}
+
+// FieldMVAudioHelpAC3 says "Prefers Dolby Digital 5.1 AC-3; falls back to stereo AAC."
+// in the language the app shows.
+func FieldMVAudioHelpAC3() string {
+	return Catalog.Say("fieldMVAudioHelpAC3", nil)
+}
+
+// FieldMVAudioHelpAC3 says "Prefers Dolby Digital 5.1 AC-3; falls back to stereo AAC."
+// in the language of msgs.
+func (msgs Messages) FieldMVAudioHelpAC3() string {
+	return Catalog.Format(msgs.locale, "fieldMVAudioHelpAC3", nil)
 }
 
 // FieldOptMVAudioAAC says "Stereo AAC"
