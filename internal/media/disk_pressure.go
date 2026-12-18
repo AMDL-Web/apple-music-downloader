@@ -133,33 +133,98 @@ func (p *diskPressure) balance(download, flight func()) {
 	p.flight.resize(window, flight)
 }
 
+type diskPostLease struct {
+	remuxed        func()
+	suspendNetWait func() func()
+	finished       func()
+}
+
 func (p *diskPressure) downloaded(size int64, download, flight func()) (remuxed, finished func()) {
+	lease := p.downloadedTrack(size, download, flight)
+	return lease.remuxed, lease.finished
+}
+
+func (p *diskPressure) downloadedTrack(size int64, download, flight func()) diskPostLease {
 	p.mu.Lock()
 	p.Post++
 	p.CheckpointBytes += size
 	p.update(time.Now())
 	p.balance(download, nil)
 	p.mu.Unlock()
+
+	active := true
+	done := false
+	isRemuxed := false
+
 	// Preserve the original early return on a healthy sink. Keep accounting
 	// for the checkpoint until final cleanup even across a finalize retry.
-	remuxed = func() {
+	remuxed := func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
+		if done {
+			return
+		}
+		isRemuxed = true
 		if flight != nil && !p.Pressured {
-			flight()
+			f := flight
 			flight = nil
+			f()
 		}
 	}
-	finished = sync.OnceFunc(func() {
+	// suspendNetWait temporarily removes a track blocked on external network
+	// I/O (cover artwork, lyrics, or FairPlay key fetch) from disk backlog
+	// accounting so slow upstream edges never trip slow-disk throttling and
+	// stall unrelated audio downloads.
+	suspendNetWait := func() func() {
 		p.mu.Lock()
-		defer p.mu.Unlock()
+		if done || !active {
+			p.mu.Unlock()
+			return func() {}
+		}
+		active = false
 		p.Post--
 		p.CheckpointBytes -= size
 		p.update(time.Now())
-		p.balance(nil, flight)
+		var relFlight func()
+		if isRemuxed && flight != nil {
+			relFlight = flight
+			flight = nil
+		}
+		p.balance(nil, relFlight)
+		p.mu.Unlock()
+
+		return sync.OnceFunc(func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if done || active {
+				return
+			}
+			active = true
+			p.Post++
+			p.CheckpointBytes += size
+			p.update(time.Now())
+			p.balance(nil, nil)
+		})
+	}
+	finished := sync.OnceFunc(func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		done = true
+		if active {
+			active = false
+			p.Post--
+			p.CheckpointBytes -= size
+		}
+		relFlight := flight
 		flight = nil
+		p.update(time.Now())
+		p.balance(nil, relFlight)
 	})
-	return remuxed, finished
+	return diskPostLease{
+		remuxed:        remuxed,
+		suspendNetWait: suspendNetWait,
+		finished:       finished,
+	}
 }
 
 // Fixtures may replace either pool. A parked permit must always belong

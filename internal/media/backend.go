@@ -104,7 +104,7 @@ type mediaBackend interface {
 	transcodeToFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte, compressionLevel int) (stagedFile, flacTranscodeResult, func(), error)
 	// commit moves the staged file to outPath and returns its final size; see
 	// finalizeToOutput for why this is the only way a track reaches outPath.
-	commit(staged stagedFile, outPath string) (int64, error)
+	commit(ctx context.Context, staged stagedFile, outPath string) (int64, error)
 	// rewriteLyrics replaces the embedded lyrics of the finished track at
 	// path, keeping every other tag. Regular faststart files whose updated moov
 	// fits in the head [moov][free] slot are overwritten in place via a single
@@ -179,9 +179,19 @@ type encryptedMedia struct {
 	live *liveDecryptSession
 	// releaseInFlight owns the global media-backpressure permit acquired just
 	// before the transfer. remuxed can return the permit early on a fast
-	// sink. releaseInFlight always closes the post-download accounting.
+	// sink. suspendNetWait pauses disk-pressure accounting while the track
+	// waits on external network enrichment or FairPlay keys. releaseInFlight
+	// always closes the post-download accounting.
 	remuxed         func()
+	suspendNetWait  func() func()
 	releaseInFlight func()
+}
+
+func (m encryptedMedia) pauseNetWait() func() {
+	if m.suspendNetWait != nil {
+		return m.suspendNetWait()
+	}
+	return func() {}
 }
 
 func (m encryptedMedia) takeLiveDecrypt() *liveDecryptSession {
@@ -846,13 +856,13 @@ func (m realMedia) patchReplayGainFast(ctx context.Context, path string, rg repl
 	return writeMP4ReplayGainDirect(ctx, path, rg, commitLimit, knownFaststart)
 }
 
-func (m realMedia) commit(staged stagedFile, outPath string) (int64, error) {
+func (m realMedia) commit(ctx context.Context, staged stagedFile, outPath string) (int64, error) {
 	var commitLimit *limits.Semaphore
 	var pressure *diskPressure
 	if m.d != nil {
 		commitLimit, pressure = m.d.commitLimit, m.d.disk
 	}
-	size, err := commitToOutput(staged.path, outPath, commitLimit, renameReplace, pressure)
+	size, err := commitToOutput(ctx, staged.path, outPath, commitLimit, renameReplace, pressure)
 	if err != nil {
 		return 0, err
 	}

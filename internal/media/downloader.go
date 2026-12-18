@@ -56,9 +56,11 @@ type Downloader struct {
 	liveDecryptLimit *limits.Semaphore
 	inFlightLimit    *limits.Semaphore
 	commitLimit      *limits.Semaphore
+	motionCoverLimit *limits.Semaphore
 	disk             *diskPressure
 	segmentPool      *segmentPool
 	requestGate      *limits.RequestGate
+	coverGate        *limits.RequestGate
 	// disableStreamOverlap forces serial download-then-decrypt (used by parity
 	// tests; production defaults to overlapped live decryption).
 	disableStreamOverlap bool
@@ -137,6 +139,11 @@ func NewDownloader(store *config.Store, tokens *usertoken.Provider, catalog *app
 // writes instead of N-way seek thrashing.
 const maxParallelCrossFSCommits = 3
 
+// maxParallelMotionCoverDownloads bounds concurrent animated-cover MP4 fetches
+// independently of audio downloadLimit so slow or detached background motion
+// covers never consume audio transfer slots.
+const maxParallelMotionCoverDownloads = 2
+
 // NewDownloaderFrom is NewDownloader over any Catalog and Wrapper, so tests
 // can run the real pipeline against fakes. A catalog that also answers
 // Apple's playback requests (as *applemusic.CatalogClient does) serves the
@@ -154,6 +161,7 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 		liveDecryptLimit: limits.NewSemaphore(liveDecryptSlotsForTempDir(config.MaxParallelDecrypts, cfg.Download.TempDir)),
 		inFlightLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads + config.MaxParallelDecrypts),
 		commitLimit:      limits.NewSemaphore(maxParallelCrossFSCommits),
+		motionCoverLimit: limits.NewSemaphore(maxParallelMotionCoverDownloads),
 		segmentPool:      newSegmentPool(cfg.Download.MaxParallelDownloads),
 		lyricsTokens:     newLyricsTokenState(),
 		simulatedOutputs: newOutputSet(),
@@ -166,6 +174,9 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 	}
 	if gated, ok := catalog.(interface{ RequestGate() *limits.RequestGate }); ok {
 		d.requestGate = gated.RequestGate()
+	}
+	if gated, ok := catalog.(interface{ CoverRequestGate() *limits.RequestGate }); ok {
+		d.coverGate = gated.CoverRequestGate()
 	}
 	return d
 }

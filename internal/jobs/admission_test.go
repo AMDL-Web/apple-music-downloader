@@ -198,3 +198,55 @@ func TestDownloadWindowCutDrainsWithoutPreemption(t *testing.T) {
 		t.Fatalf("spare capacity not refilled: %+v", stats)
 	}
 }
+
+func TestPausedEnrichmentSlotsOpenNextQueuedRun(t *testing.T) {
+	t.Parallel()
+	entered := make(chan string, 16)
+	release := make(chan struct{})
+	pauseReady := make(chan struct{})
+	var m *Manager
+	var job101 string
+	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1", "2"}, outcome: func(slot PlannedSlot) error {
+		entered <- slot.OwnerID
+		if slot.OwnerID == "101" {
+			<-pauseReady
+			resume := m.PauseSlotTransfer(job101)
+			defer resume()
+		}
+		<-release
+		return nil
+	}}
+	// Window=6 with 2 slots/album and planLookahead=3: albums 101..103 fill both
+	// producing=3 and demand=6, keeping 104 queued until 101 pauses for covers.
+	m = NewManager(dbtest.Open(t), events.NewHub(), p, 6, slog.Default())
+	m.SetDownloadWindow(func() int { return 6 })
+	job101 = submitOne(t, m, "album|us|101")
+	for _, id := range []string{"102", "103", "104"} {
+		submitOne(t, m, "album|us|"+id)
+	}
+	startManager(t, m)
+	defer close(release)
+
+	seen := make(map[string]int)
+	deadline := time.After(5 * time.Second)
+	for len(seen) < 3 {
+		select {
+		case owner := <-entered:
+			seen[owner]++
+		case <-deadline:
+			t.Fatalf("initial albums did not start (seen=%v, stats=%+v)", seen, m.QueueStats())
+		}
+	}
+	if stats := m.QueueStats(); stats.QueueDepth != 1 || seen["104"] > 0 {
+		t.Fatalf("expected album 104 to stay queued while 101..103 fill window: seen=%v stats=%+v", seen, stats)
+	}
+	close(pauseReady)
+	for seen["104"] == 0 {
+		select {
+		case owner := <-entered:
+			seen[owner]++
+		case <-deadline:
+			t.Fatalf("queued album 104 did not start after album 101 paused on cover enrichment (seen=%v, stats=%+v)", seen, m.QueueStats())
+		}
+	}
+}

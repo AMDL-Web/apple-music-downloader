@@ -1,5 +1,7 @@
 package jobs
 
+import "sync"
+
 // SetDownloadWindow enables slot-aware admission. Call before Start. The
 // callback must only read a snapshot: it runs under mu and must not wait
 // for a permit or call back into the manager. Without a media window the
@@ -7,6 +9,7 @@ package jobs
 func (m *Manager) SetDownloadWindow(window func() int) {
 	m.downloadWindow = window
 	m.remaining = make(map[string]int)
+	m.pausedSlots = make(map[string]int)
 }
 
 // Before a read and PlanRun we cannot tell a selected song from a whole
@@ -28,12 +31,14 @@ func (m *Manager) canClaimLocked() bool {
 	unknown := active - len(m.remaining)
 	producing := unknown
 	demand := unknown * ((window + planLookahead - 1) / planLookahead)
-	for _, slots := range m.remaining {
-		// A run waiting only on artwork or album finalization still
-		// counts against workers, but no longer needs a transfer.
-		if slots > 0 {
+	for id, slots := range m.remaining {
+		// A run waiting only on artwork, lyrics enrichment, or album
+		// finalization still counts against workers, but no longer needs a
+		// transfer slot.
+		effective := slots - m.pausedSlots[id]
+		if effective > 0 {
 			producing++
-			demand += slots
+			demand += effective
 		}
 	}
 	// Overlap some reads even if a large plan alone fills the window:
@@ -48,6 +53,31 @@ func (m *Manager) plannedAudio(runID string, slots int) {
 		m.remaining[runID] = slots
 		m.wake.broadcast()
 	}
+}
+
+// PauseSlotTransfer temporarily removes one planned slot from transfer
+// admission demand while it waits on non-transfer network work (such as slow
+// embedded cover or lyrics enrichment). The returned function restores demand
+// at most once.
+func (m *Manager) PauseSlotTransfer(runID string) func() {
+	m.mu.Lock()
+	if m.remaining == nil || m.cancels[runID] == nil {
+		m.mu.Unlock()
+		return func() {}
+	}
+	if m.pausedSlots == nil {
+		m.pausedSlots = make(map[string]int)
+	}
+	m.pausedSlots[runID]++
+	m.wake.broadcast()
+	m.mu.Unlock()
+	return sync.OnceFunc(func() {
+		m.mu.Lock()
+		if m.pausedSlots[runID] > 0 {
+			m.pausedSlots[runID]--
+		}
+		m.mu.Unlock()
+	})
 }
 
 // The record contract reports one successful outcome write per slot. A

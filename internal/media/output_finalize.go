@@ -443,7 +443,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	staged.bitrate = out.item.Bitrate
 	commitStart := time.Now()
 	commitSpan := logging.BeginPerfSpan(ctx, d.logger, "commit", "codec", outCodec)
-	size, err := backend.commit(staged, out.outPath)
+	size, err := backend.commit(ctx, staged, out.outPath)
 	if out.timings != nil {
 		out.timings.commit += time.Since(commitStart)
 	}
@@ -674,12 +674,12 @@ func finalizeToOutput(src, dst string) error {
 }
 
 func finalizeToOutputWithLimit(src, dst string, commitLimit *limits.Semaphore) error {
-	_, err := finalizeToOutputWithSize(src, dst, commitLimit)
-	return err
+	return finalizeToOutputWithContext(context.Background(), src, dst, commitLimit)
 }
 
-func finalizeToOutputWithSize(src, dst string, commitLimit *limits.Semaphore) (int64, error) {
-	return finalizeToOutputWithRenameSize(src, dst, commitLimit, renameReplace)
+func finalizeToOutputWithContext(ctx context.Context, src, dst string, commitLimit *limits.Semaphore) error {
+	_, err := commitToOutput(ctx, src, dst, commitLimit, renameReplace, nil)
+	return err
 }
 
 func finalizeToOutputWithRename(src, dst string, commitLimit *limits.Semaphore, rename func(string, string) error) error {
@@ -688,14 +688,22 @@ func finalizeToOutputWithRename(src, dst string, commitLimit *limits.Semaphore, 
 }
 
 func finalizeToOutputWithRenameSize(src, dst string, commitLimit *limits.Semaphore, rename func(string, string) error) (int64, error) {
-	return commitToOutput(src, dst, commitLimit, rename, nil)
+	return commitToOutput(context.Background(), src, dst, commitLimit, rename, nil)
 }
 
-func commitToOutput(src, dst string, commitLimit *limits.Semaphore, rename func(string, string) error, pressure *diskPressure) (int64, error) {
+func commitToOutput(ctx context.Context, src, dst string, commitLimit *limits.Semaphore, rename func(string, string) error, pressure *diskPressure) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	start := time.Now()
 	var wait time.Duration
+	recordCommit := false
 	if pressure != nil {
-		defer func() { pressure.commit(wait, time.Since(start)-wait) }()
+		defer func() {
+			if recordCommit {
+				pressure.commit(wait, time.Since(start)-wait)
+			}
+		}()
 	}
 	if err := rename(src, dst); err != nil {
 		if !isCrossDeviceRenameError(err) {
@@ -703,13 +711,14 @@ func commitToOutput(src, dst string, commitLimit *limits.Semaphore, rename func(
 		}
 		if commitLimit != nil {
 			queued := time.Now()
-			release, acqErr := commitLimit.Acquire(context.Background())
+			release, acqErr := commitLimit.Acquire(ctx)
 			if acqErr != nil {
 				return -1, acqErr
 			}
 			wait = time.Since(queued)
 			defer release()
 		}
+		recordCommit = true
 		written, chmodDone, err := copyIntoPlaceWithSize(src, dst)
 		if err != nil {
 			return -1, err
@@ -721,6 +730,7 @@ func commitToOutput(src, dst string, commitLimit *limits.Semaphore, rename func(
 		}
 		return written, nil
 	}
+	recordCommit = true
 	return -1, os.Chmod(dst, 0o644)
 }
 

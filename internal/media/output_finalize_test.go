@@ -649,11 +649,11 @@ func (m replaceMedia) tag(context.Context, stagedFile, applemusic.Song, string, 
 	return m.tagErr
 }
 
-func (m replaceMedia) commit(staged stagedFile, outPath string) (int64, error) {
+func (m replaceMedia) commit(ctx context.Context, staged stagedFile, outPath string) (int64, error) {
 	if m.commitErr != nil {
 		return 0, m.commitErr
 	}
-	return m.realMedia.commit(staged, outPath)
+	return m.realMedia.commit(ctx, staged, outPath)
 }
 
 // replaceFixture is a library folder holding one finished track with both
