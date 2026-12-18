@@ -2,8 +2,9 @@
 
 > Type: reference
 
-Audio only. Apple Music music videos will not be supported: under L3 the pipeline can
-only reach low-resolution video, which does not meet this project's quality bar.
+Audio tracks (ALAC, Dolby Atmos, AC-3, AAC, HE-AAC, AAC Classic) use the pipeline below.
+Standalone Apple Music music videos (`music-video` links) download via Classic FairPlay
+(`.m4v`, up to 1080p HD) using streaming multi-track decryption (`amcore-hiro-go/classic`).
 
 ## Stages
 

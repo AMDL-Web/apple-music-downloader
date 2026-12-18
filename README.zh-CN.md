@@ -175,7 +175,7 @@ downloads/
 
 ## 已知限制
 
-- **仅支持音频。** 不支持音乐视频：在 L3 级别下流水线只能获取低分辨率视频。
+- **音乐视频走 Classic 路径。** 独立的 `music-video` 链接通过 Classic FairPlay 下载为 `.m4v`（最高 1080p HD，由 `download.music_video_quality` 与 `download.music_video_path_format` 控制）；专辑与歌单内嵌的音乐视频暂不随合集自动下载。
 - **单用户、无鉴权。** 所有 API 端点均为有意设计的开放接口，请在反向代理或网关层自行配置访问控制。
 - **电台无固定曲目表。** 点播与个性化电台解析返回的是 Apple 当前提供的滚动曲目列表；Apple Music 1 等直播电台按 `download.radio_duration_seconds`（默认 30 秒，支持 1–3600 秒）限时录制为 `.m4a` 片段。
 - **曲库接口无公开文档。** `amp-api.music.apple.com` 使用抓取的网页令牌提供 Enhanced HLS 清单与动态封面，可能随时变动。

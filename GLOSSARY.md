@@ -18,7 +18,7 @@ wins when they disagree, so details are not copied here.
 | Pinned storefront | The storefront a record's runs read it in (`pinned_storefront`, a pending add's `storefront`): the link's when an account serves it, else the default account's; not `storefront_read`, which is the storefront of the last track-list read | `internal/media#Downloader.RunStorefront` |
 | enhancedHls | The amp-api-only HLS manifest that lists the lossless and spatial variants | `internal/applemusic#Song` |
 | editorialVideo, motion artwork | Animated album covers, amp-api only; absence is normal, never an error | `internal/applemusic#CatalogClient.MotionArtworkViaWebToken` |
-| L3 | The Widevine security level the pipeline runs at; it caps video quality, which is why music videos are out of scope | [docs/download-pipeline.md](docs/download-pipeline.md#download-pipeline) |
+| Classic asset | Non-fragmented Apple Music FairPlay `.m4p` (AAC Classic) or `.m4v` (music video, up to 1080p HD) delivered via `subPlaybackDispatch` and decrypted in-process by `amcore-hiro-go/classic` | [docs/download-pipeline.md](docs/download-pipeline.md#download-pipeline) |
 
 ## Jobs and pipeline
 

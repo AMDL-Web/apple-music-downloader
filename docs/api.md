@@ -811,7 +811,7 @@ media-user-token; the token is never echoed.
 | --- | --- |
 | `url` missing, unknown body field | `400 invalid_request` |
 | Not an Apple Music link the backend parses | `400 invalid_request` |
-| A music video or a live radio station | `400 invalid_request`, `details.link` |
+| A live radio station | `400 invalid_request`, `details.link` |
 | Apple has no resource with the link's id (its 404) | `404 catalog_not_found`, `details.link` |
 | The catalog read fails otherwise | `502 upstream_error`, `details.link` |
 | No answer within 15 seconds | `504 upstream_timeout`, `details.link` |
