@@ -493,6 +493,10 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	return vec4(intensity,intensity,intensity,intensity)
 }`)
 
+// This shader only fills text. Ask Vulkan to build the mask variants
+// before the first lyric reaches its highlighted syllable.
+func init() { syllableLight.PrepareGlyphs() }
+
 func (f lyricFace) paint(p *ui.Painter, r ui.Rect, now time.Duration, rest float32, halo bool) {
 	for i := 0; i < len(f.spans); i++ {
 		w := f.spans[i]

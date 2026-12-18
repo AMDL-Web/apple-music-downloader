@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/wasm"
+
 	"amdl/internal/browsernet"
 	"amdl/internal/wasmconsole"
 )
@@ -148,7 +150,7 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	if err != nil {
 		return err
 	}
-	loaderBytes, err := os.ReadFile(filepath.Join(goroot, "lib", "wasm", "wasm_exec.js"))
+	loaderBytes, err := wasm.Loader(goroot)
 	if err != nil {
 		return fmt.Errorf("read wasm_exec.js: %w", err)
 	}

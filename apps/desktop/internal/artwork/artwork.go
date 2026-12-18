@@ -167,6 +167,9 @@ type entry struct {
 	// A fixed URL has a single entry even if its signed query changes.
 	// A browser can show a small rendition until a larger holder arrives.
 	want, loaded int
+	// fit is the display size requested for this decode. A native upload
+	// keeps its full pixels even when the first view only uses a thumbnail.
+	fit int
 	// sig notifies retained Hold subscribers when img changes, created
 	// lazily on Hold so Get-only callers do not touch the reactive graph.
 	sig *ui.Signal[ui.ImageSource]
@@ -338,6 +341,7 @@ func (c *Cache) request(key coverKey, px int, now time.Time) *entry {
 		c.previews.get(key.template)
 		c.PeekBytes(key.template)
 	}
+	e.fit = px
 	if runtime.GOOS == "js" && key.px == 0 {
 		e.want = max(e.want, bucket(px))
 	}
@@ -525,6 +529,7 @@ func (c *Cache) shown(e *entry) bool {
 // original can skip a second canvas readback without touching the LRU.
 type coverLoad struct {
 	*Cache
+	fit   int
 	thumb *ui.Bitmap
 }
 
@@ -535,7 +540,7 @@ func (c *Cache) start(key coverKey, e *entry) {
 	e.gen++
 	gen := e.gen
 	e.running, e.cancel = true, cancel
-	load := coverLoad{Cache: c, thumb: c.previews.reusable(key.template)}
+	load := coverLoad{Cache: c, fit: e.fit, thumb: c.previews.reusable(key.template)}
 	go load.fetch(ctx, cancel, key, e, e.src, gen, max(key.px, e.want))
 }
 
