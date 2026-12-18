@@ -34,16 +34,24 @@ const retryDelay = time.Second
 // records its outcome.
 const recordTimeout = 5 * time.Second
 
+type hookPool struct {
+	sem        chan struct{}
+	maxWaiting int
+	inFlight   int // running + waiting; guarded by Dispatcher.mu
+}
+
 // Dispatcher fans a job-lifecycle event out to every enabled hook entry that
 // subscribes to it. Dispatch never blocks the caller: matching hooks run in
-// background goroutines bounded by a concurrency semaphore.
+// background goroutines bounded by separate webhook and exec concurrency pools
+// with bounded waiting queues.
 type Dispatcher struct {
 	// cfg is swapped whole by SetConfig when Editor writes hooks.yaml; an
 	// execution already dispatched keeps the entry it started with.
-	cfg      atomic.Pointer[Config]
-	recorder EventRecorder
-	logger   *slog.Logger
-	sem      chan struct{}
+	cfg         atomic.Pointer[Config]
+	recorder    EventRecorder
+	logger      *slog.Logger
+	webhookPool hookPool
+	execPool    hookPool
 
 	// runner, when set, runs every entry in place of its type's runner. Tests
 	// set it; NewDispatcher leaves it nil.
@@ -58,19 +66,21 @@ type Dispatcher struct {
 	retryCtx    context.Context
 	stopRetries context.CancelFunc
 
-	// mu guards wg.Add against a concurrent Shutdown. sync.WaitGroup requires
-	// that any Add(positive) happening when the counter could be zero
-	// happens-before the Wait call that observes it; without this mutex, a
-	// worker could call Dispatch (wg.Add) concurrently with Shutdown (wg.Wait)
-	// after the dispatcher was supposed to be draining, which is undefined
-	// behavior per the sync.WaitGroup docs. closed additionally makes
-	// Shutdown a permanent cutover: once called, later Dispatch calls are
-	// dropped instead of racing to add more work. mu also guards pending.
-	mu     sync.Mutex
-	closed bool
-	wg     sync.WaitGroup
-	wait   sync.Once
-	done   chan struct{}
+	// mu guards wg.Add against a concurrent Shutdown, pending counts, pool
+	// waiting counts, and satRecording. sync.WaitGroup requires that any
+	// Add(positive) happening when the counter could be zero happens-before
+	// the Wait call that observes it; without this mutex, a worker could call
+	// Dispatch (wg.Add) concurrently with Shutdown (wg.Wait) after the
+	// dispatcher was supposed to be draining, which is undefined behavior per
+	// the sync.WaitGroup docs. closed additionally makes Shutdown a permanent
+	// cutover: once called, later Dispatch calls are dropped instead of racing
+	// to add more work.
+	mu           sync.Mutex
+	closed       bool
+	satRecording int
+	wg           sync.WaitGroup
+	wait         sync.Once
+	done         chan struct{}
 
 	// pending counts, per job id, how many dispatched hook executions haven't
 	// recorded their terminal hook_succeeded/hook_failed event yet. A caller
@@ -89,14 +99,26 @@ func NewDispatcher(cfg Config, recorder EventRecorder, logger *slog.Logger) *Dis
 	runCtx, abortRuns := context.WithCancel(context.Background())
 	retryCtx, stopRetries := context.WithCancel(runCtx)
 	d := &Dispatcher{
-		recorder: recorder, logger: logger,
-		sem:    make(chan struct{}, maxConcurrent),
-		runCtx: runCtx, abortRuns: abortRuns, retryCtx: retryCtx, stopRetries: stopRetries,
-		pending: map[string]int{},
-		done:    make(chan struct{}),
+		recorder:    recorder,
+		logger:      logger,
+		webhookPool: hookPool{sem: make(chan struct{}, maxConcurrent), maxWaiting: maxWebhookQueued},
+		execPool:    hookPool{sem: make(chan struct{}, maxConcurrent), maxWaiting: maxExecQueued},
+		runCtx:      runCtx,
+		abortRuns:   abortRuns,
+		retryCtx:    retryCtx,
+		stopRetries: stopRetries,
+		pending:     map[string]int{},
+		done:        make(chan struct{}),
 	}
 	d.cfg.Store(&cfg)
 	return d
+}
+
+func (d *Dispatcher) poolFor(entry Entry) *hookPool {
+	if entry.Type == typeExec {
+		return &d.execPool
+	}
+	return &d.webhookPool
 }
 
 // SetConfig replaces the configuration later events are dispatched with.
@@ -116,16 +138,18 @@ type Listing struct {
 // its origin (scheme and host), its headers only by name: the path, query,
 // header values and body may hold tokens.
 type ListedEntry struct {
-	Name        string   `json:"name"`
-	Enabled     bool     `json:"enabled"`
-	Type        string   `json:"type"`
-	Events      []string `json:"events"`
-	JobTypes    []string `json:"job_types"`
-	Preset      string   `json:"preset,omitempty"`
-	Method      string   `json:"method,omitempty"`
-	Origin      string   `json:"origin,omitempty"`
-	HeaderNames []string `json:"header_names,omitempty"`
-	MaxAttempts int      `json:"max_attempts,omitempty"`
+	Name           string   `json:"name"`
+	Enabled        bool     `json:"enabled"`
+	Type           string   `json:"type"`
+	Events         []string `json:"events"`
+	JobTypes       []string `json:"job_types"`
+	SkipEmpty      bool     `json:"skip_empty,omitempty"`
+	TimeoutSeconds int      `json:"timeout_seconds,omitempty"`
+	Preset         string   `json:"preset,omitempty"`
+	Method         string   `json:"method,omitempty"`
+	Origin         string   `json:"origin,omitempty"`
+	HeaderNames    []string `json:"header_names,omitempty"`
+	MaxAttempts    int      `json:"max_attempts,omitempty"`
 }
 
 // List returns configured entries in file order. Nil-safe for deployments
@@ -147,11 +171,13 @@ func listingOf(cfg Config) Listing {
 
 func listedEntry(entry Entry) ListedEntry {
 	out := ListedEntry{
-		Name:     entry.Name,
-		Enabled:  entry.IsEnabled(),
-		Type:     entry.Type,
-		Events:   append([]string{}, entry.Events...),
-		JobTypes: append([]string{}, entry.JobTypes...),
+		Name:           entry.Name,
+		Enabled:        entry.IsEnabled(),
+		Type:           entry.Type,
+		Events:         append([]string{}, entry.Events...),
+		JobTypes:       append([]string{}, entry.JobTypes...),
+		SkipEmpty:      entry.SkipEmpty,
+		TimeoutSeconds: entry.TimeoutSeconds,
 	}
 	if entry.Type != typeWebhook {
 		return out
@@ -194,8 +220,12 @@ func (d *Dispatcher) WouldDispatch(event string, job domain.Job) bool {
 	if job.Trigger == domain.TriggerArtist {
 		jobTypes = append(jobTypes, "artist")
 	}
+	emptyFinished := event == string(domain.EventJobFinished) && job.CompletedItems == 0
 	for _, e := range cfg.Entries {
 		if e.IsEnabled() && e.MatchesEvent(event) && slices.ContainsFunc(jobTypes, e.MatchesJobType) {
+			if emptyFinished && e.SkipEmpty {
+				continue
+			}
 			return true
 		}
 	}
@@ -230,6 +260,7 @@ func (d *Dispatcher) DispatchRun(event string, job domain.Job, items []domain.Jo
 		jobTypes = append(jobTypes, "artist")
 	}
 	willRetry := run.WillRetry && event == string(domain.EventJobFailed)
+	emptyFinished := event == string(domain.EventJobFinished) && job.CompletedItems == 0
 	var matched []Entry
 	for _, e := range cfg.Entries {
 		if !e.IsEnabled() || !e.MatchesEvent(event) || !slices.ContainsFunc(jobTypes, e.MatchesJobType) {
@@ -238,15 +269,29 @@ func (d *Dispatcher) DispatchRun(event string, job domain.Job, items []domain.Jo
 		if willRetry && e.skipsRetries() {
 			continue
 		}
+		if emptyFinished && e.SkipEmpty {
+			continue
+		}
 		matched = append(matched, e)
 	}
 	if len(matched) == 0 {
 		return
 	}
 
-	payload := Payload{Event: event, Timestamp: time.Now().UTC().Format(time.RFC3339), Job: jobPayload(job), Resource: run.Resource, Items: itemPayloads(items)}
+	itemList, outputDirs := itemPayloads(items, run.TrackMeta)
+	payload := Payload{
+		Event:      event,
+		Timestamp:  time.Now().UTC().Format(time.RFC3339),
+		Job:        jobPayload(job),
+		Resource:   run.Resource,
+		OutputDirs: outputDirs,
+		Items:      itemList,
+	}
 	payload.Job.WillRetry = willRetry
 
+	var accepted []Entry
+	var saturated []Entry
+	var dropped int
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
@@ -255,13 +300,48 @@ func (d *Dispatcher) DispatchRun(event string, job domain.Job, items []domain.Jo
 		d.logger.Warn("hooks not run: the dispatcher has shut down", "job_id", job.ID, "hook_event", event, "hooks", len(matched))
 		return
 	}
-	d.wg.Add(len(matched))
-	d.pending[job.ID] += len(matched)
+	for _, entry := range matched {
+		pool := d.poolFor(entry)
+		if pool.inFlight >= cap(pool.sem)+pool.maxWaiting {
+			if d.satRecording < maxSatRecordActive {
+				d.satRecording++
+				d.wg.Add(1)
+				d.pending[job.ID]++
+				saturated = append(saturated, entry)
+			} else {
+				dropped++
+			}
+			continue
+		}
+		pool.inFlight++
+		d.wg.Add(1)
+		d.pending[job.ID]++
+		accepted = append(accepted, entry)
+	}
 	d.mu.Unlock()
 
-	for _, entry := range matched {
+	if dropped > 0 {
+		d.logger.Warn("hooks dropped: hook queue saturated", "job_id", job.ID, "hook_event", event, "dropped", dropped)
+	}
+	for _, entry := range saturated {
+		go d.recordSaturated(entry, payload)
+	}
+	for _, entry := range accepted {
 		go d.execute(entry, payload)
 	}
+}
+
+func (d *Dispatcher) recordSaturated(entry Entry, payload Payload) {
+	defer func() {
+		d.mu.Lock()
+		d.satRecording--
+		d.mu.Unlock()
+		d.donePending(payload.Job.ID)
+		d.wg.Done()
+	}()
+	logger := d.logger.With("job_id", payload.Job.ID, "hook", entry.Name, "hook_event", payload.Event)
+	logger.Warn("hook not run: execution queue saturated", "type", entry.Type)
+	d.record(logger, entry, payload.Job.ID, domain.EventHookFailed, "not run: hook queue saturated", map[string]any{"attempts": 0})
 }
 
 // Pending reports whether jobID has any dispatched hook execution that
@@ -277,16 +357,23 @@ func (d *Dispatcher) Pending(jobID string) bool {
 }
 
 func (d *Dispatcher) execute(entry Entry, payload Payload) {
-	defer d.wg.Done()
-	defer d.donePending(payload.Job.ID)
+	pool := d.poolFor(entry)
+	defer func() {
+		d.mu.Lock()
+		pool.inFlight--
+		d.mu.Unlock()
+		d.donePending(payload.Job.ID)
+		d.wg.Done()
+	}()
 	logger := d.logger.With("job_id", payload.Job.ID, "hook", entry.Name, "hook_event", payload.Event)
+
 	select {
-	case d.sem <- struct{}{}:
+	case pool.sem <- struct{}{}:
 	case <-d.runCtx.Done():
 		d.record(logger, entry, payload.Job.ID, domain.EventHookFailed, "not run: the backend shut down first", map[string]any{"attempts": 0})
 		return
 	}
-	defer func() { <-d.sem }()
+	defer func() { <-pool.sem }()
 
 	runner := d.runnerFor(entry)
 
@@ -299,11 +386,12 @@ func (d *Dispatcher) execute(entry Entry, payload Payload) {
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
+	attemptTimeout := entry.Timeout()
 	var lastErr error
 	attempt := 0
 	for attempt < maxAttempts {
 		attempt++
-		runCtx, cancel := context.WithTimeout(d.runCtx, hookTimeout)
+		runCtx, cancel := context.WithTimeout(d.runCtx, attemptTimeout)
 		start := time.Now()
 		err := runner.Run(runCtx, entry, payload)
 		duration := time.Since(start)

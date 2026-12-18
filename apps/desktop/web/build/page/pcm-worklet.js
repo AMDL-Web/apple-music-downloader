@@ -20,6 +20,7 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
     this.fadeTarget = 0;
     this.fadeStep = 1 / 256;
     this.playedSec = 0;
+    this.startAtTime = 0;
     this.reportCounter = 0;
 
     this.port.onmessage = (e) => {
@@ -33,18 +34,42 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
           this.bufferedSec += len / rate;
           if (this.starved && this.playing) {
             this.starved = false;
-            this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec });
+            this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec, ctxTime: currentTime });
           }
         }
       } else if (m.type === "play") {
+        this.startAtTime = 0;
         this.playing = true;
         this.ended = false;
         this.fadeTarget = 1;
         if (this.chunks.length > 0 && !this.started) {
           this.started = true;
-          this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec });
+          this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec, ctxTime: currentTime });
+        }
+      } else if (m.type === "cue") {
+        const seekSec = typeof m.seekSec === "number" && Number.isFinite(m.seekSec) ? m.seekSec : this.playedSec;
+        if (seekSec > this.playedSec) {
+          this.skipSec(seekSec - this.playedSec);
+        }
+        if (typeof m.playedSec === "number" && Number.isFinite(m.playedSec) && m.playedSec >= 0) {
+          this.playedSec = m.playedSec;
+        }
+        this.ended = false;
+        this.starved = false;
+        if (m.play) {
+          this.startAtTime = typeof m.startAtTime === "number" && Number.isFinite(m.startAtTime) ? m.startAtTime : 0;
+          this.playing = true;
+          // External GainNode owns the micro-crossfade ramp; keep unity gain here.
+          this.fadeGain = 1;
+          this.fadeTarget = 1;
+        } else {
+          this.startAtTime = 0;
+          this.playing = false;
+          this.fadeGain = 0;
+          this.fadeTarget = 0;
         }
       } else if (m.type === "pause") {
+        this.startAtTime = 0;
         this.fadeTarget = 0;
       } else if (m.type === "eos") {
         this.eos = true;
@@ -60,9 +85,32 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
         this.started = false;
         this.fadeGain = 0;
         this.fadeTarget = 0;
+        this.startAtTime = 0;
         this.playedSec = typeof m.baseSec === "number" && Number.isFinite(m.baseSec) ? Math.max(0, m.baseSec) : 0;
       }
     };
+  }
+
+  skipSec(deltaSec) {
+    if (!(deltaSec > 0)) return;
+    let remSec = deltaSec;
+    while (remSec > 0 && this.chunks.length > 0) {
+      const head = this.chunks[0];
+      const availSamples = head.length - this.phase;
+      const availSec = availSamples / head.srcRate;
+      if (remSec >= availSec) {
+        remSec -= availSec;
+        this.playedSec += availSec;
+        this.bufferedSec = Math.max(0, this.bufferedSec - availSec);
+        this.phase = 0;
+        this.chunks.shift();
+      } else {
+        this.phase += remSec * head.srcRate;
+        this.playedSec += remSec;
+        this.bufferedSec = Math.max(0, this.bufferedSec - remSec);
+        remSec = 0;
+      }
+    }
   }
 
   process(_inputs, outputs) {
@@ -76,8 +124,31 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
       return true;
     }
 
+    let startOffset = 0;
+    if (this.playing && this.startAtTime > 0) {
+      const blockEnd = currentTime + frames / sampleRate;
+      if (this.startAtTime >= blockEnd) {
+        for (let ch = 0; ch < outCh; ch++) out[ch].fill(0);
+        return true;
+      }
+      if (currentTime > this.startAtTime) {
+        // Message arrived after the scheduled swap instant: advance past the
+        // missed interval so phase stays locked to the shared clock with no echo.
+        this.skipSec(currentTime - this.startAtTime);
+        startOffset = 0;
+      } else {
+        startOffset = Math.max(0, Math.min(frames, Math.round((this.startAtTime - currentTime) * sampleRate)));
+      }
+      this.startAtTime = 0;
+      if (startOffset > 0) {
+        for (let ch = 0; ch < outCh; ch++) {
+          for (let z = 0; z < startOffset; z++) out[ch][z] = 0;
+        }
+      }
+    }
+
     let produced = 0;
-    for (let i = 0; i < frames; i++) {
+    for (let i = startOffset; i < frames; i++) {
       let head = this.chunks[0];
       while (head && this.phase >= head.length) {
         const lastIdx = head.length - 1;
@@ -93,10 +164,6 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
       if (!head) {
         for (let ch = 0; ch < outCh; ch++) out[ch][i] = 0;
         continue;
-      }
-      if (!this.started) {
-        this.started = true;
-        this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec });
       }
       const idx = Math.floor(this.phase);
       const frac = this.phase - idx;
@@ -132,18 +199,23 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
       }
     }
 
+    const endCtxTime = currentTime + (startOffset + produced) / sampleRate;
     if (produced > 0) {
       this.playedSec += produced / sampleRate;
+      if (!this.started) {
+        this.started = true;
+        this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec, ctxTime: endCtxTime });
+      }
     }
 
     if (this.chunks.length === 0 && this.playing) {
       if (this.eos && !this.ended) {
         this.ended = true;
         this.playing = false;
-        this.port.postMessage({ type: "ended", playedSec: this.playedSec, bufferedSec: 0 });
+        this.port.postMessage({ type: "ended", playedSec: this.playedSec, bufferedSec: 0, ctxTime: endCtxTime });
       } else if (!this.eos && !this.starved) {
         this.starved = true;
-        this.port.postMessage({ type: "waiting", playedSec: this.playedSec, bufferedSec: 0 });
+        this.port.postMessage({ type: "waiting", playedSec: this.playedSec, bufferedSec: 0, ctxTime: endCtxTime });
       }
     }
 
@@ -161,6 +233,7 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
         type: "clock",
         playedSec: this.playedSec,
         bufferedSec: totalBuf,
+        ctxTime: endCtxTime,
         playing: this.playing && !this.starved,
       });
     }

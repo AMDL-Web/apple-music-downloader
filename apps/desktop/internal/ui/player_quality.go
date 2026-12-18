@@ -1,18 +1,147 @@
 package ui
 
 import (
-	"github.com/egoist/mygo/plugins/glass"
+	"context"
+	"math"
+	"slices"
+	"strconv"
+	"time"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/playeripc"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
 
-var qualityWave = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 32" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round">
-<path d="M2 18C5-1 14-1 19 16C22 26 25 31 30 28M14 18C14.6 14 15.4 11 16 10M21 3C26 1 29 9 31 16C34 26 37 31 42 28M33 3C38 1 41 9 43 16C48 34 57 33 62 14M49 20Q50 17 50.5 14"/>
-</svg>`))
+const (
+	qOrderRow  = float32(32)
+	qOrderGap  = float32(4)
+	qOrderPad  = float32(3)
+	qOrderHead = float32(28)
+)
+
+var qAccent = s.Hex("#93a8ff")
+
+// playerCodecDrag identifies a playback encoding row dragged inside "More codecs".
+type playerCodecDrag string
+
+// qualityOrderDrag tracks an in-flight drag or spring landing inside the player's
+// "More codecs" dual-block list, mirroring settings' orderDrag (orderfield.go).
+type qualityOrderDrag struct {
+	rev          *ui.Signal[uint64]
+	item         string
+	on, off      []string
+	press        string
+	grabX, grabY float32
+	needGrab     bool
+	lastAt       ui.Point
+	dragW        float32
+	dragAt       *ui.Signal[ui.Point]
+	box          ui.Element
+	dragRow      ui.Element
+	landed       string
+	land         s.Transform
+	landAt       time.Time
+	landGen      uint64
+	cancelLand   func()
+}
+
+func (d *qualityOrderDrag) ensureSignals() {
+	if d.rev == nil {
+		d.rev = ui.NewSignal(uint64(0))
+	}
+	if d.dragAt == nil {
+		d.dragAt = ui.NewSignal(ui.Point{})
+	}
+}
+
+func (d *qualityOrderDrag) bump() {
+	if d.rev != nil {
+		d.rev.Set(d.rev.Peek() + 1)
+	}
+}
+
+func (d *qualityOrderDrag) setDragAt(at ui.Point) {
+	if d.needGrab && d.dragRow.Valid() {
+		rb := d.dragRow.Bounds()
+		if rb.W > 0 {
+			d.grabX = clampDragGrab(at.X-rb.X, rb.W)
+			d.grabY = clampDragGrab(at.Y-rb.Y, rb.H)
+		}
+		d.needGrab = false
+	}
+	d.lastAt = at
+	if d.dragAt != nil {
+		d.dragAt.Set(at)
+	}
+}
+
+type qOrderBlocks struct{ onH, offTop, offH float32 }
+
+func qBlocksFor(n, m int) qOrderBlocks {
+	span := func(k int) float32 {
+		k = max(k, 1)
+		return 2*qOrderPad + float32(k)*qOrderRow + float32(k-1)*qOrderGap
+	}
+	b := qOrderBlocks{onH: span(n), offH: span(m)}
+	b.offTop = b.onH + qOrderHead
+	return b
+}
+
+func (b qOrderBlocks) height() float32 { return b.offTop + b.offH }
+
+func (b qOrderBlocks) top(inUse bool, i int) float32 {
+	y := qOrderPad + float32(i)*(qOrderRow+qOrderGap)
+	if !inUse {
+		y += b.offTop
+	}
+	return y
+}
+
+func placeQualityCodec(on, off []string, item string, y float32) ([]string, []string) {
+	other := func(v string) bool { return v == item }
+	on, off = slices.DeleteFunc(slices.Clone(on), other), slices.DeleteFunc(slices.Clone(off), other)
+	best, inUse, at := math.Inf(1), true, len(on)
+	try := func(use bool, i int) {
+		n, m := len(on), len(off)
+		if use {
+			n++
+		} else {
+			m++
+		}
+		if n < 1 {
+			return
+		}
+		mid := qBlocksFor(n, m).top(use, i) + qOrderRow/2
+		if d := math.Abs(float64(mid - y)); d < best {
+			best, inUse, at = d, use, i
+		}
+	}
+	for i := range len(on) + 1 {
+		try(true, i)
+	}
+	for i := range len(off) + 1 {
+		try(false, i)
+	}
+	if inUse {
+		nextOn := slices.Insert(on, at, item)
+		return nextOn, playeripc.UnusedQualitySlots(nextOn)
+	}
+	return on, playeripc.UnusedQualitySlots(on)
+}
+
+func (d *qualityOrderDrag) settle(now time.Time, on, off []string, px, py float32) {
+	use, i := where(on, off, d.item)
+	d.landGen++
+	d.landed, d.landAt = d.item, now
+	d.land = s.Transform{X: px - d.grabX - qOrderPad, Y: py - d.grabY - qBlocksFor(len(on), len(off)).top(use, i)}
+	d.item = ""
+	d.press = ""
+	d.needGrab = false
+}
 
 // The queue gilds all 24-bit files. The detail describes the actual stream,
 // so 24/48 is still Lossless even when Hi-Res is the preferred quality.
@@ -33,63 +162,964 @@ func qualityTitle(q qualityKey, level string) string {
 	}
 }
 
-func (a *App) qualityBadge() {
-	p := a.Player
-	type badge struct {
-		qualityKey
-		level string
-		local bool
+func qualitySlotLabel(slot string) string {
+	switch slot {
+	case playeripc.SlotLocal:
+		return locales.PlayerLocal()
+	case playeripc.SlotHiRes:
+		return locales.PlayerHiRes()
+	case playeripc.SlotLossless:
+		return locales.PlayerLossless()
+	case playeripc.SlotAtmosBinaural:
+		return locales.PlayerAtmosHeadphones()
+	case playeripc.SlotAtmosDownmix:
+		return locales.PlayerAtmosSpeakers()
+	case playeripc.SlotHigh:
+		return locales.PlayerHigh()
+	case playeripc.SlotEfficient:
+		return locales.PlayerEfficient()
+	default:
+		return locales.PlayerAudioQuality()
 	}
-	ui.DynamicOn(func() badge {
-		st := p.State.Get()
-		return badge{qualityKey{st.Codec, st.Signal.BitDepth, st.Signal.SampleRate, st.Signal.Bitrate}, st.Signal.Quality, st.Local}
-	}, func(b badge) {
-		if b.codec == "" {
+}
+
+func formatTrackStreamSpec(st playeripc.TrackStream) string {
+	if st.Codec == "" {
+		return ""
+	}
+	if st.Slot == playeripc.SlotEfficient {
+		if st.BitRate > 0 {
+			return "HE-AAC " + format.Number(float64(st.BitRate)/1000, 0) + " kbps"
+		}
+		return "HE-AAC"
+	}
+	text, _ := qualitySpec(st.Codec, st.BitDepth, st.SampleRate)
+	if st.Codec == "aac" && st.BitRate > 0 {
+		text += " " + format.Number(float64(st.BitRate)/1000, 0) + " kbps"
+	}
+	return text
+}
+
+func currentStatusStream(st listening.Status) (playeripc.TrackStream, bool) {
+	slot := playeripc.SlotOfStatus(st)
+	if slot == "" || st.Codec == "" {
+		return playeripc.TrackStream{}, false
+	}
+	return playeripc.TrackStream{
+		Slot:       slot,
+		LocalIndex: st.Signal.LocalIndex,
+		Codec:      st.Codec,
+		BitDepth:   st.Signal.BitDepth,
+		SampleRate: st.Signal.SampleRate,
+		BitRate:    st.Signal.Bitrate,
+		Quality:    st.Signal.Quality,
+	}, true
+}
+
+func (a *App) savedQualityMenuLists() (on, off []string) {
+	raw := a.Settings.QualityMenu
+	if a.Player != nil && a.Player.qualityMenu != nil {
+		if v := a.Player.qualityMenu.Get(); v != "" {
+			raw = v
+		}
+	}
+	on = playeripc.NormalizeQualityMenu(raw)
+	return on, playeripc.UnusedQualitySlots(on)
+}
+
+func (a *App) saveQualityMenu(on []string) {
+	encoded := playeripc.EncodeQualityMenu(on)
+	next := a.Settings
+	next.QualityMenu = encoded
+	a.set.draft.QualityMenu = encoded
+	if a.Player != nil && a.Player.qualityMenu != nil {
+		a.Player.qualityMenu.Set(encoded)
+	}
+	if a.Act != nil {
+		a.Act.ApplySettings(next)
+	} else {
+		a.Settings = next
+	}
+}
+
+func (a *App) scheduleQualityLandClear(c *ui.Context) {
+	p := a.Player
+	if p == nil {
+		return
+	}
+	d := &p.qualityOrder
+	if d.cancelLand != nil {
+		d.cancelLand()
+	}
+	gen := d.landGen
+	d.cancelLand = c.After(orderLanding, func() {
+		if d.landGen == gen {
+			d.landed = ""
+			d.bump()
+		}
+	})
+}
+
+func (a *App) cancelQualityDragAt(c *ui.Context, item string, at ui.Point) {
+	p := a.Player
+	if p == nil {
+		return
+	}
+	d := &p.qualityOrder
+	if item == "" || (d.item != item && d.landed != item) || !d.box.Valid() {
+		return
+	}
+	d.item = item
+	d.setDragAt(at)
+	origin := d.box.Bounds()
+	px, py := at.X-origin.X, at.Y-origin.Y
+	on, off := a.savedQualityMenuLists()
+	d.settle(c.Now(), on, off, px, py)
+	a.scheduleQualityLandClear(c)
+	d.bump()
+}
+
+func (a *App) bindQualityOrderRoot(root ui.Element) {
+	p := a.Player
+	if p == nil {
+		return
+	}
+	c := ui.Current()
+	d := &p.qualityOrder
+	d.ensureSignals()
+	root.OnDragMove(func(v playerCodecDrag, at ui.Point) {
+		if string(v) != d.item {
 			return
 		}
-		text, gold := qualitySpec(b.codec, b.depth, b.rate)
-		if b.codec == "aac" && b.bitrate > 0 {
-			text += " " + format.Number(float64(b.bitrate)/1000, 0) + " kbps"
+		d.setDragAt(at)
+	})
+	root.OnDrop(func(v playerCodecDrag, at ui.Point) {
+		a.cancelQualityDragAt(c, string(v), at)
+	})
+}
+
+func (a *App) ensureTrackStreams(songID string) {
+	p := a.Player
+	if p == nil || songID == "" {
+		return
+	}
+	if cached, ok := p.streamsCache[songID]; ok {
+		p.streamsSong = songID
+		p.streamsSig.Set(cached)
+		p.streamsLoading.Set(false)
+		return
+	}
+	if p.streamsSong == songID && p.streamsLoading.Peek() {
+		return
+	}
+	if p.streamsCancel != nil {
+		p.streamsCancel()
+		p.streamsCancel = nil
+	}
+	p.streamsSong = songID
+	p.streamsSig.Set(nil)
+	fetch := p.TrackStreams
+	if fetch == nil {
+		p.streamsLoading.Set(false)
+		return
+	}
+	p.streamsLoading.Set(true)
+	c := ui.Current()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	p.streamsCancel = cancel
+	go func() {
+		defer cancel()
+		streams, err := fetch(ctx, songID)
+		if ctx.Err() != nil {
+			return
 		}
-		open := ui.NewSignal(false)
-		trigger := ui.ButtonBase().Key("player-quality").Label(text).OnClick(func() { open.Set(!open.Peek()) }).
-			Style(s.Height(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Pressed(s.Scale(.97)), ui.Animate(deckTouch))
-		trigger.Children(func() { tag(text, gold, deckWhite) })
-		ui.Watch(p.expanded.Get, func(expanded, _ bool) {
-			if !expanded {
-				open.Set(false)
+		c.Post(func() {
+			if p.streamsSong != songID {
+				return
 			}
+			p.streamsLoading.Set(false)
+			if err == nil && streams != nil {
+				if len(p.streamsCache) > 64 {
+					clear(p.streamsCache)
+				}
+				p.streamsCache[songID] = streams
+				p.streamsSig.Set(streams)
+			}
+		})
+	}()
+}
+
+// effectiveTrackStreams returns the real playable streams for the active song,
+// ensuring the currently playing rendition is always represented even while
+// the full manifest inventory is still loading.
+func (p *Playback) effectiveTrackStreams(st listening.Status) []playeripc.TrackStream {
+	var list []playeripc.TrackStream
+	if p.streamsSong == st.ID {
+		list = p.streamsSig.Get()
+	}
+	cur, hasCur := currentStatusStream(st)
+	if len(list) == 0 {
+		if hasCur {
+			return []playeripc.TrackStream{cur}
+		}
+		return nil
+	}
+	if !hasCur {
+		return list
+	}
+	for _, item := range list {
+		if item.Slot == cur.Slot && (cur.Slot != playeripc.SlotLocal || item.LocalIndex == cur.LocalIndex) {
+			return list
+		}
+	}
+	return append([]playeripc.TrackStream{cur}, list...)
+}
+
+func deckPopoverBackground(coverBg string) s.Color {
+	bg := s.Hex("#292c3b")
+	if tint, err := s.ParseHex(coverBg); err == nil && tint.A == 255 {
+		bg = bg.Mix(tint, .32)
+	}
+	return bg
+}
+
+func (a *App) qualityBadge() {
+	p := a.Player
+	open := ui.NewSignal(false)
+	moreMode := ui.NewSignal(false)
+	ui.Watch(p.expanded.Get, func(expanded, _ bool) {
+		if !expanded {
+			open.Set(false)
+			moreMode.Set(false)
+		}
+	})
+	ui.Watch(func() string { return p.State.Get().ID }, func(nextID, prevID string) {
+		if nextID != prevID {
+			open.Set(false)
+			moreMode.Set(false)
+			if p.streamsCancel != nil {
+				p.streamsCancel()
+				p.streamsCancel = nil
+			}
+			p.streamsLoading.Set(false)
+		}
+	})
+	ui.Watch(open.Get, func(isOpen, _ bool) {
+		if !isOpen {
+			moreMode.Set(false)
+			return
+		}
+		if id := p.State.Peek().ID; id != "" {
+			a.ensureTrackStreams(id)
+		}
+	})
+
+	type badge struct {
+		qualityKey
+		level   string
+		local   bool
+		failure string
+	}
+	badgeInfo := ui.NewMemo(func() badge {
+		st := p.State.Get()
+		return badge{
+			qualityKey: qualityKey{st.Codec, st.Signal.BitDepth, st.Signal.SampleRate, st.Signal.Bitrate},
+			level:      st.Signal.Quality,
+			local:      st.Local,
+			failure:    st.Failure,
+		}
+	})
+	visible := func() bool {
+		b := badgeInfo.Get()
+		return b.codec != "" || b.failure == "quality"
+	}
+	ui.Show(visible, func() {
+		badgeLabel := func() string {
+			b := badgeInfo.Get()
+			if b.codec == "" {
+				return locales.PlayerAudioQuality()
+			}
+			text, _ := qualitySpec(b.codec, b.depth, b.rate)
+			if b.codec == "aac" && b.bitrate > 0 {
+				text += " " + format.Number(float64(b.bitrate)/1000, 0) + " kbps"
+			}
+			return text
+		}
+		trigger := ui.ButtonBase().Key("player-quality").Label(badgeLabel).OnClick(func() { open.Set(!open.Peek()) }).
+			Style(s.Height(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Pressed(s.Scale(.97)), ui.Animate(deckTouch))
+		trigger.Children(func() {
+			ui.DynamicOn(badgeInfo.Get, func(b badge) {
+				if b.codec == "" {
+					tag(locales.PlayerAudioQuality(), false, deckWhite)
+					return
+				}
+				text, gold := qualitySpec(b.codec, b.depth, b.rate)
+				if b.codec == "aac" && b.bitrate > 0 {
+					text += " " + format.Number(float64(b.bitrate)/1000, 0) + " kbps"
+				}
+				tag(text, gold, deckWhite)
+			})
 		})
 		ui.PopoverBase(trigger, open, func(panel ui.Element) {
 			// Only the popover root enters on first layout. On dismissal MyGo
 			// keeps just the children with an exit, so fade the whole card there.
 			panel.Style(a.fadeMotion(fadeEnter))
-			ui.Column().Style(s.MinWidth(200), s.Padding(22, 16, 18, 16), s.Align(s.Center), s.Radius(21),
-				s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, .23)}), a.fadeMotion(fadeExit)).
-				Material(glass.Glass{Tint: s.Hex("#28304a").Alpha(.60)}).Children(func() {
-				if playeripc.IsLosslessCodec(b.codec) {
-					ui.Icon(qualityWave).Style(s.Width(60), s.Height(30), s.TextColor(deckWhite))
-				} else {
-					ui.Icon(icVolume).Style(s.FontSize(30), s.TextColor(deckWhite))
-				}
-				ui.Text(qualityTitle(b.qualityKey, b.level)).Style(s.MarginTop(11), s.FontSize(17), s.FontWeight(700), s.TextColor(deckWhite), s.SingleLine(true))
-				ui.Row().Style(s.MarginTop(5), s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Text(text).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(deckWhite.Alpha(.88)), s.SingleLine(true))
-					if b.local {
-						ui.Icon(icDownloaded).Label(locales.PlayerLocal()).Style(s.FontSize(15), s.TextColor(deckWhite))
-					}
+			cardBg := func() s.Color { return deckPopoverBackground(p.Current().Background).Alpha(.97) }
+			card := ui.Column().Key("player-quality-popover").Style(
+				s.Padding(5), s.Gap(2), s.Radius(15),
+				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
+				s.Background(cardBg),
+				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .22)}),
+				a.fadeMotion(fadeExit),
+			)
+			card.Children(func() {
+				ui.Show(moreMode.Get, func() {
+					a.qualityMoreEditor(func() { moreMode.Set(false) })
+				}, func() {
+					a.qualityOuterMenu(func() { moreMode.Set(true) })
 				})
-				label := locales.PlayerQualitySettings()
-				ui.ButtonBase().Key("player-quality-settings").Label(label).OnClick(func() {
-					open.Set(false)
-					p.expanded.Set(false)
-					a.GoSettings("playback")
-				}).Style(s.MarginTop(16), s.Height(31), s.Padding(0, 15), s.Radius(16), s.Align(s.Center), s.Justify(s.Center),
-					s.Background(s.Hex("#0878ed")), s.Cursor(s.CursorPointer), s.Pressed(s.Scale(.96)), ui.Animate(deckTouch)).
-					Children(func() {
-						ui.Text(label).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(deckWhite), s.SingleLine(true))
-					})
 			})
-		}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 20, EdgeMargin: 12})
+		}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 14, EdgeMargin: 12})
+	})
+}
+
+func (a *App) qualityOuterMenu(openMore func()) {
+	p := a.Player
+	type outerKey struct {
+		id         string
+		codec      string
+		local      bool
+		localIndex int
+		depth      int
+		rate       int
+		bitrate    int
+		quality    string
+		pinnedKey  string
+		switching  string
+		loading    bool
+		streamsLen int
+	}
+	keyFn := func() outerKey {
+		st := p.State.Get()
+		on, _ := a.savedQualityMenuLists()
+		streams := p.effectiveTrackStreams(st)
+		return outerKey{
+			id:         st.ID,
+			codec:      st.Codec,
+			local:      st.Local,
+			localIndex: st.Signal.LocalIndex,
+			depth:      st.Signal.BitDepth,
+			rate:       st.Signal.SampleRate,
+			bitrate:    st.Signal.Bitrate,
+			quality:    st.Signal.Quality,
+			pinnedKey:  playeripc.EncodeQualityMenu(on),
+			switching:  p.SwitchingStream.Get(),
+			loading:    p.streamsLoading.Get(),
+			streamsLen: len(streams),
+		}
+	}
+
+	ui.DynamicOn(keyFn, func(ok outerKey) {
+		st := p.State.Peek()
+		streams := p.effectiveTrackStreams(st)
+		pinned := playeripc.NormalizeQualityMenu(ok.pinnedKey)
+		activeSlot := playeripc.SlotOfStatus(st)
+		activeLocal := st.Signal.LocalIndex
+
+		// Project user's pinned slot order onto the streams actually available
+		// on this song. Multiple local copies expand in place under SlotLocal.
+		var outer []playeripc.TrackStream
+		added := func(it playeripc.TrackStream) bool {
+			for _, x := range outer {
+				if x.Slot == it.Slot && (it.Slot != playeripc.SlotLocal || x.LocalIndex == it.LocalIndex) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, slot := range pinned {
+			for _, it := range streams {
+				if it.Slot == slot && !added(it) {
+					outer = append(outer, it)
+				}
+			}
+		}
+		// Always keep the currently playing rendition visible so an unpinned
+		// choice or a track lacking all pinned slots never yields an empty menu.
+		if cur, hasCur := currentStatusStream(st); hasCur && !added(cur) {
+			matched := cur
+			for _, it := range streams {
+				if it.Slot == cur.Slot && (cur.Slot != playeripc.SlotLocal || it.LocalIndex == cur.LocalIndex) {
+					matched = it
+					break
+				}
+			}
+			outer = append(outer, matched)
+		}
+
+		hiddenAvail := 0
+		for _, it := range streams {
+			if !added(it) {
+				hiddenAvail++
+			}
+		}
+
+		ui.Column().Style(s.MinWidth(256), s.Gap(2)).Children(func() {
+			for _, item := range outer {
+				it := item
+				isActive := it.Slot == activeSlot && (it.Slot != playeripc.SlotLocal || it.LocalIndex == activeLocal)
+				isSwitching := ok.switching != "" && ok.switching == it.Slot && (it.Slot != playeripc.SlotLocal || !isActive)
+				label := qualitySlotLabel(it.Slot)
+				spec := formatTrackStreamSpec(it)
+				rowKey := "player-stream-" + it.Slot
+				if it.Slot == playeripc.SlotLocal {
+					rowKey += "-" + strconv.Itoa(it.LocalIndex)
+				}
+				btn := ui.ButtonBase().Key(rowKey).Label(label).Style(
+					s.Height(31), s.Padding(0, 10), s.Align(s.Center), s.Gap(8), s.Radius(10),
+					s.Cursor(s.CursorPointer), s.Focused(s.Background(deckWash)), s.Hover(s.Background(deckWash)),
+				)
+				btn.OnClick(func() {
+					if isActive || p.SwitchStream == nil {
+						return
+					}
+					p.SwitchStream(playeripc.StreamSwitch{
+						Slot:       it.Slot,
+						LocalIndex: it.LocalIndex,
+						AudioGroup: it.AudioGroup,
+					})
+				})
+				btn.Children(func() {
+					if it.Slot == playeripc.SlotLocal {
+						ui.Icon(icDownloaded).Style(s.FontSize(13), s.TextColor(deckWhite.Alpha(.85)), s.NoShrink(true))
+					}
+					ui.Text(label).Style(s.TextColor(deckWhite), s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true))
+					ui.Spacer()
+					if spec != "" {
+						col := deckWhite.Alpha(.56)
+						if isActive {
+							col = deckWhite.Alpha(.84)
+						}
+						ui.Text(spec).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(col), s.SingleLine(true))
+					}
+					ui.Box().Style(s.Width(14), s.Height(14), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+						if isSwitching {
+							ui.Spinner().Style(s.FontSize(11), s.TextColor(deckWhite))
+						} else {
+							ui.Icon(icCheck).Style(s.FontSize(13), s.TextColor(deckWhite), s.When(func() bool { return !isActive }, s.Opacity(0)))
+						}
+					})
+				})
+			}
+
+			ui.Box().Style(s.Height(1), s.Margin(3, 6), s.Background(deckWhite.Alpha(.10)))
+
+			moreBtn := ui.ButtonBase().Key("player-more-codecs").Label(locales.PlayerMoreCodecs()).OnClick(openMore).Style(
+				s.Height(30), s.Padding(0, 10), s.Align(s.Center), s.Gap(6), s.Radius(10),
+				s.Cursor(s.CursorPointer), s.Focused(s.Background(deckWash)), s.Hover(s.Background(deckWash)),
+			)
+			moreBtn.Children(func() {
+				ui.Text(locales.PlayerMoreCodecs()).Style(s.TextColor(deckWhite.Alpha(.86)), s.FontSize(12), s.FontWeight(550), s.SingleLine(true))
+				ui.Spacer()
+				if ok.loading {
+					ui.Spinner().Style(s.FontSize(11), s.TextColor(deckWhite.Alpha(.6)))
+				} else if hiddenAvail > 0 {
+					ui.Text("+"+strconv.Itoa(hiddenAvail)).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(deckWhite.Alpha(.50)), s.SingleLine(true))
+				}
+				ui.Icon(icForward).Style(s.FontSize(11), s.TextColor(deckWhite.Alpha(.50)), s.NoShrink(true))
+			})
+		})
+	})
+}
+
+func (a *App) qualityMoreEditor(goBack func()) {
+	c := ui.Current()
+	p := a.Player
+	d := &p.qualityOrder
+	d.ensureSignals()
+
+	curLists := func() (on, off []string) {
+		_ = d.rev.Get()
+		if d.item != "" {
+			return d.on, d.off
+		}
+		return a.savedQualityMenuLists()
+	}
+	blocks := func() qOrderBlocks {
+		on, off := curLists()
+		return qBlocksFor(len(on), len(off))
+	}
+
+	ui.OnCleanup(func() {
+		if d.cancelLand != nil {
+			d.cancelLand()
+			d.cancelLand = nil
+		}
+		if d.item != "" {
+			d.item = ""
+			d.press = ""
+			d.needGrab = false
+		}
+	})
+
+	boxH := ui.AnimateTo(func() float32 { return blocks().height() }, orderMotion)
+
+	ui.Column().Key("player-more-codecs-view").Style(s.Width(316), s.Gap(4)).Children(func() {
+		ui.Row().Style(s.Height(28), s.Padding(0, 2), s.Align(s.Center)).Children(func() {
+			back := ui.ButtonBase().Key("player-more-codecs-back").Label(locales.PlayerMoreCodecs()).OnClick(goBack).Style(
+				s.Height(26), s.Padding(0, 8, 0, 4), s.Gap(4), s.Radius(8), s.Align(s.Center),
+				s.Cursor(s.CursorPointer), s.Hover(s.Background(deckWash)), s.Focused(s.Background(deckWash)),
+			)
+			back.Children(func() {
+				ui.Icon(icBack).Style(s.FontSize(12), s.TextColor(deckWhite.Alpha(.88)))
+				ui.Text(locales.PlayerMoreCodecs()).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(deckWhite), s.SingleLine(true))
+			})
+		})
+
+		box := ui.Box().Key("player-quality-order").Ref(&d.box).FocusGroup(ui.Vertical).Style(
+			s.Width(s.Fill),
+			s.Height(func() s.Length { return s.Px(snapAnimatedHeight(c, boxH.Get(), boxH.Target())) }),
+		)
+		box.OnDragMove(func(v playerCodecDrag, at ui.Point) {
+			if string(v) != d.item {
+				return
+			}
+			d.setDragAt(at)
+			origin := box.Bounds()
+			py := at.Y - origin.Y
+			nextOn, nextOff := placeQualityCodec(d.on, d.off, d.item, py-d.grabY+qOrderRow/2)
+			if !slices.Equal(nextOn, d.on) || !slices.Equal(nextOff, d.off) {
+				d.on, d.off = nextOn, nextOff
+				d.bump()
+			}
+		})
+		box.OnDrop(func(v playerCodecDrag, at ui.Point) {
+			item := string(v)
+			if item == "" || (d.item != item && d.landed != item) {
+				return
+			}
+			d.item = item
+			d.setDragAt(at)
+			origin := box.Bounds()
+			px, py := at.X-origin.X, at.Y-origin.Y
+			d.on, d.off = placeQualityCodec(d.on, d.off, item, py-d.grabY+qOrderRow/2)
+			on, off := d.on, d.off
+			d.settle(c.Now(), on, off, px, py)
+			a.scheduleQualityLandClear(c)
+			saved, _ := a.savedQualityMenuLists()
+			if !slices.Equal(on, saved) {
+				a.saveQualityMenu(on)
+			}
+			d.bump()
+		})
+
+		box.Children(func() {
+			ui.Text(locales.PlayerHiddenInMore()).Key("player-more-heading").Style(
+				s.FontSize(11), s.FontWeight(600), s.TextColor(deckWhite.Alpha(.50)),
+				s.Position(s.Absolute),
+				s.Top(func() s.Length { return s.Px(blocks().onH + 7) }),
+				s.Left(6),
+				ui.Animate(orderSlide),
+			)
+			ui.Show(func() bool {
+				_, off := curLists()
+				return len(off) == 0
+			}, func() {
+				ui.Box().Key("player-more-empty").Style(
+					s.Position(s.Absolute), s.Top(func() s.Length { return s.Px(blocks().offTop + qOrderPad) }),
+					s.Left(qOrderPad), s.Right(qOrderPad), s.Height(qOrderRow),
+					s.Radius(radiusControl), s.BorderWidth(1), s.BorderStyle(s.Dashed), s.BorderColor(deckWhite.Alpha(.18)),
+				).PassThrough(true)
+			})
+			for _, slot := range playeripc.AllStreamSlots {
+				a.qualityCodecRow(box, slot, curLists)
+			}
+			ui.Show(func() bool {
+				_ = d.rev.Get()
+				return d.item != ""
+			}, func() {
+				ui.Box().Key("player-quality-slot").Style(
+					s.Position(s.Absolute),
+					s.Top(func() s.Length {
+						_ = d.rev.Get()
+						if d.item == "" {
+							return s.Px(0)
+						}
+						use, i := where(d.on, d.off, d.item)
+						return s.Px(qBlocksFor(len(d.on), len(d.off)).top(use, i))
+					}),
+					s.Left(qOrderPad), s.Right(qOrderPad), s.Height(qOrderRow),
+					s.Radius(radiusControl), s.Background(qAccent.Alpha(.16)),
+					s.BorderWidth(1.5), s.BorderColor(qAccent), s.BorderStyle(s.Dashed),
+					ui.Animate(orderSlide),
+				).PassThrough(true)
+			})
+		})
+	})
+}
+
+func (a *App) streamForSlot(slot string) (playeripc.TrackStream, bool) {
+	p := a.Player
+	st := p.State.Get()
+	for _, it := range p.effectiveTrackStreams(st) {
+		if it.Slot == slot {
+			return it, true
+		}
+	}
+	return playeripc.TrackStream{}, false
+}
+
+func (a *App) qualityCodecRow(box ui.Element, slot string, curLists func() ([]string, []string)) {
+	c := ui.Current()
+	p := a.Player
+	d := &p.qualityOrder
+	label := qualitySlotLabel(slot)
+
+	pos := func() (use bool, i int, on, off []string) {
+		on, off = curLists()
+		use, i = where(on, off, slot)
+		return use, i, on, off
+	}
+	targetTop := func() float32 {
+		use, i, on, off := pos()
+		return qBlocksFor(len(on), len(off)).top(use, i)
+	}
+
+	animX := ui.NewAnimated(0, orderMotion)
+	animY := ui.NewAnimated(0, orderMotion)
+	prevTop := ui.Untrack(targetTop)
+	var seenLandGen uint64
+	type rowAnimState struct {
+		top     float32
+		landGen uint64
+		dragged bool
+	}
+	ui.Watch(func() rowAnimState {
+		top := targetTop()
+		var gen uint64
+		if d.landed == slot {
+			gen = d.landGen
+		}
+		return rowAnimState{top: top, landGen: gen, dragged: d.item == slot}
+	}, func(st, _ rowAnimState) {
+		switch {
+		case st.landGen != 0 && st.landGen != seenLandGen:
+			seenLandGen = st.landGen
+			prevTop = st.top
+			animX.Jump(d.land.X)
+			animY.Jump(d.land.Y)
+			animX.Set(0)
+			animY.Set(0)
+		case st.dragged:
+			prevTop = st.top
+			animX.Jump(0)
+			animY.Jump(0)
+		case st.top != prevTop:
+			delta := (prevTop + animY.Peek()) - st.top
+			prevTop = st.top
+			animY.Jump(delta)
+			animY.Set(0)
+		}
+	})
+
+	row := ui.Row().Key("player-codec-"+slot).Focusable().Label(label).Description(moveHint()).
+		Value(func() string {
+			use, i, on, _ := pos()
+			if use {
+				return locales.FieldOrderInUse(i+1, len(on))
+			}
+			return locales.PlayerHiddenInMore()
+		}).
+		Style(
+			s.Position(s.Absolute),
+			s.Top(func() s.Length { return s.Px(targetTop()) }),
+			s.Left(qOrderPad), s.Right(qOrderPad), s.Height(qOrderRow),
+			s.Padding(0, 8, 0, 10), s.Gap(7), s.Radius(radiusControl),
+			s.Align(s.Center), s.Background(func() s.Color {
+				if use, _, _, _ := pos(); use {
+					return deckWhite.Alpha(.09)
+				}
+				return s.Transparent
+			}),
+			s.Cursor(s.CursorGrab),
+			s.ZIndex(func() int {
+				_ = d.rev.Get()
+				if d.landed == slot && c.Now().Sub(d.landAt) < orderLanding {
+					return 2
+				}
+				return 1
+			}),
+			ui.LiveOpacity(func() float32 {
+				_ = d.rev.Get()
+				if d.item == slot {
+					return 0
+				}
+				return 1
+			}),
+			ui.LivePose(ui.AnimatedPose{X: animX, Y: animY}),
+			s.Dynamic(func() s.Attr {
+				_ = d.rev.Get()
+				if d.item == "" {
+					return s.Hover(s.Background(deckWhite.Alpha(.14)))
+				}
+				return s.Of()
+			}),
+			ui.Animate(orderColor),
+		).Drag(playerCodecDrag(slot))
+
+	togPressed := false
+	row.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			d.press, d.grabX, d.grabY = slot, ev.X, ev.Y
+			d.lastAt = ev.Window
+		case ui.PointerRelease:
+			wasTap := d.press == slot && d.item == "" && !togPressed
+			togPressed = false
+			if d.press == slot && d.item == "" {
+				d.press = ""
+			}
+			if wasTap && p.SwitchStream != nil {
+				if st, ok := a.streamForSlot(slot); ok {
+					activeSlot := playeripc.SlotOfStatus(p.State.Peek())
+					if st.Slot != activeSlot {
+						p.SwitchStream(playeripc.StreamSwitch{
+							Slot:       st.Slot,
+							LocalIndex: st.LocalIndex,
+							AudioGroup: st.AudioGroup,
+						})
+					}
+				}
+			}
+		}
+	})
+	row.OnDragging(func(dragging bool) {
+		switch {
+		case dragging && d.item == "":
+			on, off := a.savedQualityMenuLists()
+			d.item, d.on, d.off, d.landed = slot, slices.Clone(on), slices.Clone(off), ""
+			d.dragRow = row
+			rb := row.Bounds()
+			d.dragW = rb.W
+			if d.press != slot {
+				d.needGrab = true
+				d.grabX, d.grabY = rb.W/2, qOrderRow/2
+				if d.grabX <= 0 {
+					d.grabX = qOrderRow
+				}
+				d.lastAt = ui.Point{X: rb.X + d.grabX, Y: rb.Y + d.grabY}
+			} else {
+				d.needGrab = false
+			}
+			if d.dragAt != nil {
+				d.dragAt.Set(d.lastAt)
+			}
+			d.bump()
+		case !dragging && d.item == slot:
+			origin := box.Bounds()
+			px, py := d.lastAt.X-origin.X, d.lastAt.Y-origin.Y
+			on, off := a.savedQualityMenuLists()
+			d.settle(c.Now(), on, off, px, py)
+			a.scheduleQualityLandClear(c)
+			d.bump()
+		}
+	})
+	row.OnDragMissed(func(at ui.Point) {
+		a.cancelQualityDragAt(c, slot, at)
+	})
+	for _, mv := range []struct {
+		key ui.Key
+		by  int
+	}{{ui.KeyUp, -1}, {ui.KeyDown, 1}} {
+		by := mv.by
+		row.OnShortcut(ui.Alt, mv.key, func() {
+			if d.item != "" {
+				return
+			}
+			on, off := a.savedQualityMenuLists()
+			if next, _, ok := moveCodec(on, off, slot, by, 1); ok {
+				a.saveQualityMenu(next)
+				d.bump()
+			}
+		})
+	}
+
+	row.Children(func() {
+		ui.Text(func() string {
+			use, i, _, _ := pos()
+			if !use {
+				return ""
+			}
+			return strconv.Itoa(i + 1)
+		}).Style(
+			s.Font(MonoFont), s.FontSize(11), s.FontWeight(500),
+			s.FontFeatures("tnum"), s.SingleLine(true),
+			s.TextColor(qAccent), s.Width(13), s.NoShrink(true),
+		)
+		avail := func() bool { _, ok := a.streamForSlot(slot); return ok }
+		playing := func() bool { return playeripc.SlotOfStatus(p.State.Get()) == slot }
+		if slot == playeripc.SlotLocal {
+			ui.Icon(icDownloaded).Style(
+				s.FontSize(12), s.NoShrink(true),
+				s.TextColor(func() s.Color {
+					if avail() {
+						return deckWhite.Alpha(.85)
+					}
+					return deckWhite.Alpha(.38)
+				}),
+			)
+		}
+		ui.Text(label).Style(
+			s.FontSize(12), s.FontWeight(540), s.SingleLine(true), s.Ellipsis("…"),
+			s.TextColor(func() s.Color {
+				use, _, _, _ := pos()
+				if !avail() {
+					return deckWhite.Alpha(.40)
+				}
+				if use {
+					return deckWhite
+				}
+				return deckWhite.Alpha(.74)
+			}),
+		)
+		ui.Show(playing, func() {
+			ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(qAccent), s.NoShrink(true))
+		})
+		ui.Spacer()
+		ui.Text(func() string {
+			if st, ok := a.streamForSlot(slot); ok {
+				return formatTrackStreamSpec(st)
+			}
+			return locales.PlayerNotAvailableOnTrack()
+		}).Style(
+			s.FontSize(10.5), s.FontFeatures("tnum"), s.SingleLine(true),
+			s.TextColor(func() s.Color {
+				if avail() {
+					return deckWhite.Alpha(.54)
+				}
+				return deckWhite.Alpha(.34)
+			}),
+		)
+		togDisabled := func() bool {
+			use, _, on, _ := pos()
+			return use && len(on) <= 1
+		}
+		togLabel := func() string {
+			use, _, _, _ := pos()
+			if use {
+				return locales.PlayerMoveToMore(label)
+			}
+			return locales.PlayerPinToMenu(label)
+		}
+		tog := ui.ButtonBase().Key("player-toggle-"+slot).Label(togLabel).Tooltip(togLabel).Disabled(togDisabled).DimDisabled(false).Style(
+			s.Width(22), s.Height(22), s.Radius(radiusInner), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.Center),
+			ui.LiveOpacity(func() float32 {
+				if togDisabled() {
+					return 0.30
+				}
+				return 1
+			}),
+			s.Dynamic(func() s.Attr {
+				if togDisabled() {
+					return s.Of()
+				}
+				return s.Of(s.Cursor(s.CursorPointer), s.Hover(s.Background(deckWhite.Alpha(.16))))
+			}),
+		)
+		tog.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerPress {
+				togPressed = true
+			}
+		})
+		tog.OnClick(func() {
+			if togDisabled() {
+				return
+			}
+			use, _, on, _ := pos()
+			if use {
+				next := slices.DeleteFunc(slices.Clone(on), func(x string) bool { return x == slot })
+				a.saveQualityMenu(next)
+			} else {
+				next := append(slices.Clone(on), slot)
+				a.saveQualityMenu(next)
+			}
+			d.bump()
+		})
+		tog.Children(func() {
+			ui.Icon(func() *ui.SVG {
+				use, _, _, _ := pos()
+				if use {
+					return icMinus
+				}
+				return icPlus
+			}).Style(s.FontSize(11), s.TextColor(deckWhite.Alpha(.72)))
+		})
+		ui.Icon(icGrip).Style(s.FontSize(12), s.TextColor(deckWhite.Alpha(.34)), s.NoShrink(true))
+	})
+}
+
+func (a *App) qualityCodecDragGhost() {
+	p := a.Player
+	if p == nil {
+		return
+	}
+	d := &p.qualityOrder
+	d.ensureSignals()
+	ui.Show(func() bool {
+		_ = d.rev.Get()
+		return d.item != ""
+	}, func() {
+		ui.Overlay(func() {
+			pos := func() (slot string, use bool, i int) {
+				_ = d.rev.Get()
+				slot = d.item
+				use, i = where(d.on, d.off, slot)
+				return slot, use, i
+			}
+			cardBg := func() s.Color { return deckPopoverBackground(p.Current().Background).Mix(deckWhite, .08).Alpha(.96) }
+			ui.Row().Key("player-codec-drag-ghost").IgnoreInput(true).Style(
+				s.Position(s.Absolute), s.Top(0), s.Left(0),
+				s.Width(func() s.Length {
+					_ = d.rev.Get()
+					return s.Px(d.dragW)
+				}),
+				s.Height(qOrderRow),
+				s.Padding(0, 8, 0, 10), s.Gap(7), s.Radius(radiusControl),
+				s.Align(s.Center), s.Background(cardBg),
+				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.22)),
+				s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 28, Color: s.RGBA(0, 0, 0, 0.42)}),
+				s.Opacity(0.92),
+				ui.LivePose(func() s.Transform {
+					pt := d.dragAt.Get()
+					return s.Transform{X: pt.X - d.grabX, Y: pt.Y - d.grabY}
+				}),
+			).Children(func() {
+				ui.Text(func() string {
+					_, use, i := pos()
+					if !use {
+						return ""
+					}
+					return strconv.Itoa(i + 1)
+				}).Style(
+					s.Font(MonoFont), s.FontSize(11), s.FontWeight(500),
+					s.FontFeatures("tnum"), s.SingleLine(true),
+					s.TextColor(qAccent), s.Width(13), s.NoShrink(true),
+				)
+				ui.Text(func() string {
+					slot, _, _ := pos()
+					return qualitySlotLabel(slot)
+				}).Style(s.FontSize(12), s.FontWeight(540), s.TextColor(deckWhite), s.SingleLine(true), s.Ellipsis("…"))
+				ui.Spacer()
+				ui.Text(func() string {
+					slot, _, _ := pos()
+					if st, ok := a.streamForSlot(slot); ok {
+						return formatTrackStreamSpec(st)
+					}
+					return locales.PlayerNotAvailableOnTrack()
+				}).Style(s.FontSize(10.5), s.FontFeatures("tnum"), s.TextColor(deckWhite.Alpha(.54)), s.SingleLine(true))
+				ui.Icon(icGrip).Style(s.FontSize(12), s.TextColor(deckWhite.Alpha(.45)), s.NoShrink(true))
+			})
+		})
 	})
 }

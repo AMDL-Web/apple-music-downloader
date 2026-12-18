@@ -162,7 +162,10 @@ export function itemStatusView(item, nowMs = Date.now()) {
         view = { icon: 'archive', role: 'skipped', label: 'Already on disk' };
         break;
       case 'unavailable':
-        view = { icon: 'circle-minus', role: 'skipped', label: 'Not offered' };
+        view =
+          item && (isRightsUnavailableText(item.status_message) || isRightsUnavailableText(item.error))
+            ? { icon: 'lock', role: 'skipped', label: 'Rights restricted' }
+            : { icon: 'circle-minus', role: 'skipped', label: 'Not offered' };
         break;
       case 'failed':
         view = { icon: 'circle-x', role: 'danger', label: 'Failed', detail: (item && item.error) || undefined };
@@ -184,6 +187,22 @@ export function itemStatusView(item, nowMs = Date.now()) {
     view.retry = item.max_attempts > 0 ? `Retry ${item.attempt}/${item.max_attempts}` : `Retry ${item.attempt}`;
   }
   return view;
+}
+
+function isRightsUnavailableText(raw) {
+  const lower = String(raw || '').trim().toLowerCase();
+  return (
+    lower === 'rights_unavailable' ||
+    lower.includes('unavailable for streaming') ||
+    lower.includes('track unavailable in region') ||
+    lower.includes('track unavailable in storefront') ||
+    lower.includes('failuretype=3076') ||
+    lower.includes('failuretype 3076') ||
+    lower.includes('failuretype=3077') ||
+    lower.includes('failuretype 3077') ||
+    lower.includes('failuretype=3046') ||
+    lower.includes('failuretype 3046')
+  );
 }
 
 /** @returns {StatusView} */
@@ -435,6 +454,11 @@ export function activityView(entry) {
   const message = errorSummary(entry && entry.message);
   const phase = entry && entry.phase ? String(entry.phase).replaceAll('_', ' ') : '';
   let text = message && message.toLowerCase() !== plain && !(type === 'item_unavailable' && message.toLowerCase() === 'unavailable') ? message : phase;
+  if (type === 'item_unavailable' && (phase === 'rights unavailable' || isRightsUnavailableText(entry && entry.phase) || isRightsUnavailableText(entry && entry.message))) {
+    label = 'Rights restricted';
+    role = 'neutral';
+    text = 'Rights or regional restriction';
+  }
   if (type === 'standalone_cover_failed') {
     const rawMsg = String((entry && entry.message) || '').trim().toLowerCase();
     if ((entry && entry.phase) === 'artist_cover' || rawMsg.startsWith('save artist cover:')) {

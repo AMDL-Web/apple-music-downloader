@@ -104,10 +104,10 @@ func DownloadErrNoStorefront() string {
 
 func DownloadErrUnavailableInRegion() string {
 	return pickLang(
-		"This track is unavailable or restricted in the current account's region",
-		"该曲目在当前账号所属区域不可播放或已下架",
-		"該曲目在目前帳號所屬區域無法播放或已下架",
-		"このトラックは現在のアカウント地域では利用できないか配信終了しています",
+		"Rights or regional restriction",
+		"版权或区域限制",
+		"版權或地區限制",
+		"権利または地域の制限",
 	)
 }
 

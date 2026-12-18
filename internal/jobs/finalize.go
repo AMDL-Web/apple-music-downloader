@@ -487,19 +487,52 @@ func (m *Manager) hookRun(ctx context.Context, job domain.Job, items []domain.Jo
 		if err != nil {
 			return run
 		}
-		res.Name, rollup, run.WantedAll = a.Name, a.Rollup, a.WantedAll
+		res.Name = a.Name
+		res.ArtistName = a.ArtistName
+		res.ArtistID = a.ArtistID
+		res.ReleaseDate = a.ReleaseDate
+		res.Genre = a.Genre
+		res.UPC = a.UPC
+		res.ContentRating = a.ContentRating
+		res.ArtworkURL = a.Artwork.URL
+		rollup, run.WantedAll = a.Rollup, a.WantedAll
+		if len(items) > 0 {
+			if tracks, err := m.store.ListAlbumTracks(ctx, job.ResourceID); err == nil && len(tracks) > 0 {
+				meta := make(map[string]hooks.TrackMeta, len(tracks))
+				for _, tr := range tracks {
+					if tr.SongID == "" {
+						continue
+					}
+					meta[tr.SongID] = hooks.TrackMeta{
+						ISRC:        tr.ISRC,
+						DiscNumber:  tr.DiscNumber,
+						TrackNumber: tr.TrackNumber,
+					}
+				}
+				run.TrackMeta = meta
+			}
+		}
 	case domain.ResourcePlaylist:
 		p, err := m.store.GetPlaylist(ctx, job.ResourceID)
 		if err != nil {
 			return run
 		}
-		res.Name, rollup, run.WantedAll = p.Name, p.Rollup, true
+		res.Name = p.Name
+		res.ArtworkURL = p.Artwork.URL
+		rollup, run.WantedAll = p.Rollup, true
 	case domain.ResourceMusicVideo:
 		mv, err := m.store.GetMusicVideo(ctx, job.ResourceID)
 		if err != nil {
 			return run
 		}
-		res.Name, rollup, run.WantedAll = mv.Name, mv.Rollup, true
+		res.Name = mv.Name
+		res.ArtistName = mv.ArtistName
+		res.ArtistID = mv.ArtistID
+		res.ReleaseDate = mv.ReleaseDate
+		res.Genre = mv.Genre
+		res.ContentRating = mv.ContentRating
+		res.ArtworkURL = mv.Artwork.URL
+		rollup, run.WantedAll = mv.Rollup, true
 	default:
 		return run
 	}

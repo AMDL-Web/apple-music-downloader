@@ -54,6 +54,7 @@ func (a *App) initPlayer() {
 	p.Inspect = a.inspectPlayer
 	p.Play = a.play
 	p.Send = a.sendPlayer
+	p.SwitchStream = a.switchPlayerStream
 	a.view.Player = p
 }
 
@@ -212,6 +213,25 @@ func (a *App) sendPlayer(action string, value float64) {
 	}
 }
 
+func (a *App) switchPlayerStream(target playeripc.StreamSwitch) {
+	if !playeripc.IsKnownStreamSlot(target.Slot) {
+		return
+	}
+	s := a.player.session
+	if s == nil {
+		return
+	}
+	select {
+	case s.commands <- listening.Command{Action: "switchStream", StreamSwitch: &target}:
+		a.log.Debug("player switch stream", "queue", a.player.sequence, "slot", target.Slot, "local_index", target.LocalIndex)
+		if a.view != nil && a.view.Player != nil {
+			a.view.Player.SwitchingStream.Set(target.Slot)
+		}
+	default:
+		a.log.Warn("player busy", "action", "switchStream")
+	}
+}
+
 func (a *App) play(queue []listening.Track, start listening.Start) {
 	index := start.Index
 	p, lib := a.view.Player, a.player.library
@@ -239,6 +259,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	}
 	p.SongMotion = lib.SongMotion
 	p.SongCredits = lib.SongCredits
+	p.TrackStreams = lib.TrackStreams
 	p.Begin(queue, start)
 	a.log.Debug("player start", "queue", a.player.sequence, "count", len(queue), "index", index, "shuffle", start.Shuffle, "repeat", start.Repeat, "match_rate", start.MatchRate, "sound_check", start.SoundCheck,
 		"quality", start.Stream.Level, "policy", start.Stream.Policy, "atmos", start.Stream.Atmos, "crossfade", start.CrossfadeSeconds)
@@ -287,6 +308,9 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 			post(func() {
 				before := p.State.Peek()
 				a.logPlayback(before, st)
+				if !st.Loading && p.SwitchingStream.Peek() != "" {
+					p.SwitchingStream.Set("")
+				}
 				p.Update(st)
 				if a.player.off != nil {
 					updateMedia(p, before, st)

@@ -1290,7 +1290,8 @@ enabled on a server instance, every route below returns
 
 | Method & path | Purpose |
 | --- | --- |
-| `POST /api/v1/player/resolve` | Resolve a catalog `song_id` into a direct Apple Music HLS manifest + FairPlay key material (`media_url`, `init_range`, `segments`, `keys`) for direct client-to-CDN fetching and local decryption. Respects `level`, `policy`, `atmos`, `ahead`, and `refresh`. The server acts strictly as a stateless control plane and never serves or relays audio bytes. |
+| `POST /api/v1/player/resolve` | Resolve a catalog `song_id` into a direct Apple Music HLS manifest + FairPlay key material (`media_url`, `init_range`, `segments`, `keys`) for direct client-to-CDN fetching and local decryption. Respects `slot` (exact per-track rendition override), `level`, `policy`, `atmos`, `ahead`, and `refresh`. The server acts strictly as a stateless control plane and never serves or relays audio bytes. |
+| `GET /api/v1/player/songs/{song_id}/streams` | List the concrete playable online audio renditions advertised by Apple Music for `song_id` (excluding standalone `ec-3`/`ac-3`). |
 | `GET /api/v1/player/songs/{song_id}/lyrics` | Return parsed timed lyrics (`?lang=` optional), preferring adjacent local `.ttml` / `.lrc` files before falling back to the catalog. |
 | `GET /api/v1/player/songs/{song_id}/credits` | Resolve clickable catalog artist and album links for a song (`?storefront=` optional). |
 | `GET /api/v1/player/songs/{song_id}/motion` | Resolve the animated cover HLS master URL for a song (`?storefront=` optional). |

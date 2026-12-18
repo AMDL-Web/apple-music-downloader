@@ -4705,6 +4705,18 @@ func (msgs Messages) TrackStateNotOffered() string {
 	return Catalog.Format(msgs.locale, "trackStateNotOffered", nil)
 }
 
+// TrackStateRightsRestricted says "Rights restricted"
+// in the language the app shows.
+func TrackStateRightsRestricted() string {
+	return Catalog.Say("trackStateRightsRestricted", nil)
+}
+
+// TrackStateRightsRestricted says "Rights restricted"
+// in the language of msgs.
+func (msgs Messages) TrackStateRightsRestricted() string {
+	return Catalog.Format(msgs.locale, "trackStateRightsRestricted", nil)
+}
+
 // TrackStateFailed says "Failed"
 // in the language the app shows.
 func TrackStateFailed() string {
@@ -4727,6 +4739,18 @@ func TrackStateCancelled() string {
 // in the language of msgs.
 func (msgs Messages) TrackStateCancelled() string {
 	return Catalog.Format(msgs.locale, "trackStateCancelled", nil)
+}
+
+// TrackSubRightsRestricted says "Rights or regional restriction"
+// in the language the app shows.
+func TrackSubRightsRestricted() string {
+	return Catalog.Say("trackSubRightsRestricted", nil)
+}
+
+// TrackSubRightsRestricted says "Rights or regional restriction"
+// in the language of msgs.
+func (msgs Messages) TrackSubRightsRestricted() string {
+	return Catalog.Format(msgs.locale, "trackSubRightsRestricted", nil)
 }
 
 // TrackSubRetry says "retry {attempt} of {max}"
@@ -4799,6 +4823,30 @@ func DetailFinishedCountFailed(done int, total int, failed int) string {
 // in the language of msgs.
 func (msgs Messages) DetailFinishedCountFailed(done int, total int, failed int) string {
 	return Catalog.Format(msgs.locale, "detailFinishedCountFailed", map[string]any{"done": done, "total": total, "failed": failed})
+}
+
+// DetailFinishedCountRightsRestricted says "{done} / {total} finished · {restricted} rights restricted"
+// in the language the app shows.
+func DetailFinishedCountRightsRestricted(done int, total int, restricted int) string {
+	return Catalog.Say("detailFinishedCountRightsRestricted", map[string]any{"done": done, "total": total, "restricted": restricted})
+}
+
+// DetailFinishedCountRightsRestricted says "{done} / {total} finished · {restricted} rights restricted"
+// in the language of msgs.
+func (msgs Messages) DetailFinishedCountRightsRestricted(done int, total int, restricted int) string {
+	return Catalog.Format(msgs.locale, "detailFinishedCountRightsRestricted", map[string]any{"done": done, "total": total, "restricted": restricted})
+}
+
+// DetailFinishedCountNotOffered says "{done} / {total} finished · {unavailable} not offered"
+// in the language the app shows.
+func DetailFinishedCountNotOffered(done int, total int, unavailable int) string {
+	return Catalog.Say("detailFinishedCountNotOffered", map[string]any{"done": done, "total": total, "unavailable": unavailable})
+}
+
+// DetailFinishedCountNotOffered says "{done} / {total} finished · {unavailable} not offered"
+// in the language of msgs.
+func (msgs Messages) DetailFinishedCountNotOffered(done int, total int, unavailable int) string {
+	return Catalog.Format(msgs.locale, "detailFinishedCountNotOffered", map[string]any{"done": done, "total": total, "unavailable": unavailable})
 }
 
 // DetailActivity says "Activity"
@@ -12887,6 +12935,18 @@ func ActivityTrackNotOffered(track string) string {
 // in the language of msgs.
 func (msgs Messages) ActivityTrackNotOffered(track string) string {
 	return Catalog.Format(msgs.locale, "activityTrackNotOffered", map[string]any{"track": track})
+}
+
+// ActivityTrackRightsRestricted says "{track} rights restricted"
+// in the language the app shows.
+func ActivityTrackRightsRestricted(track string) string {
+	return Catalog.Say("activityTrackRightsRestricted", map[string]any{"track": track})
+}
+
+// ActivityTrackRightsRestricted says "{track} rights restricted"
+// in the language of msgs.
+func (msgs Messages) ActivityTrackRightsRestricted(track string) string {
+	return Catalog.Format(msgs.locale, "activityTrackRightsRestricted", map[string]any{"track": track})
 }
 
 // ActivityTrackLyricsWritten says "{track}: lyrics written"

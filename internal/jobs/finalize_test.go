@@ -917,3 +917,77 @@ func TestCancelAndDeleteOfMissingAndFinishedJobs(t *testing.T) {
 		}
 	}
 }
+
+func TestHookRunEnrichesAlbumResourceAndTrackMeta(t *testing.T) {
+	t.Parallel()
+	store := dbtest.Open(t)
+	manager := NewManager(store, events.NewHub(), recoveryProcessor{}, 1, slog.Default())
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{
+		ID:        "alb-meta",
+		Source:    domain.SourceManual,
+		WantedAll: true,
+		Now:       now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{
+			ID:                "alb-meta",
+			Name:              "Test Album",
+			ArtistName:        "Test Artist",
+			ArtistID:          "art-1",
+			ReleaseDate:       "2026-04-12",
+			Genre:             "Electronic",
+			UPC:               "00602557123456",
+			ContentRating:     "explicit",
+			Artwork:           domain.Artwork{URL: "https://example.test/cover.jpg"},
+			ReleaseTrackCount: 1,
+		},
+		Tracks: []domain.Track{{
+			AlbumID:     "alb-meta",
+			SongID:      "song-1",
+			DiscNumber:  2,
+			TrackNumber: 4,
+			SongNumber:  4,
+			Name:        "Song 1",
+			ArtistName:  "Test Artist",
+			ISRC:        "USRC17607839",
+			Wanted:      true,
+		}},
+		Storefront: "us",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	job := domain.Job{
+		ID:           "job-alb",
+		Type:         "album",
+		ResourceKind: domain.ResourceAlbum,
+		ResourceID:   "alb-meta",
+		Status:       domain.JobCompleted,
+	}
+	items := []domain.JobItem{{
+		ID:         "item-1",
+		AdamID:     "song-1",
+		Status:     domain.ItemCompleted,
+		OutputPath: "/music/Test Artist/Test Album/04. Song 1.m4a",
+	}}
+	rc := manager.hookRun(ctx, job, items)
+	if rc.Resource == nil {
+		t.Fatal("Resource is nil")
+	}
+	if rc.Resource.UPC != "00602557123456" || rc.Resource.ArtistName != "Test Artist" ||
+		rc.Resource.ArtistID != "art-1" || rc.Resource.ReleaseDate != "2026-04-12" ||
+		rc.Resource.Genre != "Electronic" || rc.Resource.ContentRating != "explicit" ||
+		rc.Resource.ArtworkURL != "https://example.test/cover.jpg" {
+		t.Fatalf("unexpected Resource payload: %+v", rc.Resource)
+	}
+	tm, ok := rc.TrackMeta["song-1"]
+	if !ok || tm.ISRC != "USRC17607839" || tm.DiscNumber != 2 || tm.TrackNumber != 4 {
+		t.Fatalf("unexpected TrackMeta: %+v", rc.TrackMeta)
+	}
+}

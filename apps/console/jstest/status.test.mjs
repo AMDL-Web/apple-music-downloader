@@ -207,3 +207,22 @@ test('isCodecDowngrade handles aac-classic parity with Go domain logic', () => {
   assert.equal(isCodecDowngrade('aac-classic', 'aac'), false);
   assert.equal(isCodecDowngrade('aac-classic', 'he'), true);
 });
+
+test('rights-restricted unavailable items and activity render as neutral skipped status', () => {
+  const view = itemStatusView({
+    status: 'unavailable',
+    status_message: 'Unavailable for streaming (rights or regional restriction)',
+  });
+  assert.equal(view.label, 'Rights restricted');
+  assert.equal(view.role, 'skipped');
+  assert.equal(view.icon, 'lock');
+
+  const act = activityView({
+    type: 'item_unavailable',
+    phase: 'rights_unavailable',
+    message: 'Unavailable for streaming (rights or regional restriction)',
+  });
+  assert.equal(act.label, 'Rights restricted');
+  assert.equal(act.role, 'neutral');
+  assert.equal(act.text, 'Rights or regional restriction');
+});

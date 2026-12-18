@@ -1459,3 +1459,96 @@ func TestTrackPlayButtonCenteredWithoutBox(t *testing.T) {
 		t.Fatalf("clicked track 10 play button -> played index %d, want 9", playedIdx)
 	}
 }
+
+func TestRightsRestrictedTracksDisablePlaybackAndSkipQueue(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Settings.HideSidebar = true
+	p := NewPlayback(true)
+	p.Available.Set(true)
+	a.Player = p
+	var played []listening.Track
+	var playedStart listening.Start
+	playCalls := 0
+	p.Play = func(q []listening.Track, start listening.Start) {
+		playCalls++
+		played = q
+		playedStart = start
+	}
+
+	now := time.Now()
+	j := &store.Job{
+		Job: domain.Job{
+			ID: "job-rights-play", Type: "album", Status: domain.JobCompleted,
+			Input: "https://music.apple.com/jp/album/1802004324", Storefront: "jp",
+			ResourceKind: domain.ResourceAlbum, ResourceID: "1802004324",
+			Title: "Heaven's Feel Concert", ArtistName: "Yuki Kajiura",
+			TotalItems: 3, CompletedItems: 2, SkippedItems: 1,
+			StartedAt: &now, FinishedAt: &now,
+		},
+		Items: []domain.JobItem{
+			{ID: "i1", Index: 1, AdamID: "1802004325", Title: "overture", Status: domain.ItemCompleted, DurationMS: 185000, Codec: "alac"},
+			{ID: "i2", Index: 2, AdamID: "1802004514", Title: "I beg you[Live]", Artist: "Aimer", Status: domain.ItemUnavailable, StatusMessage: domain.RightsUnavailableMessage},
+			{ID: "i3", Index: 3, AdamID: "1802004515", Title: "in early spring", Status: domain.ItemCompleted, DurationMS: 127000, Codec: "alac"},
+		},
+	}
+	openFixture(a, j)
+
+	// 1. Job-only detail view: jobQueue skips the rights-restricted track and playJob on it is a no-op.
+	jq, start := a.jobQueue("i2")
+	if start != -1 || len(jq) != 2 || jq[0].ID != "1802004325" || jq[1].ID != "1802004515" {
+		t.Fatalf("jobQueue(restricted) = (len=%d, start=%d), want 2 playable tracks and start=-1", len(jq), start)
+	}
+	a.playJob("i2")
+	if playCalls != 0 {
+		t.Fatalf("playJob(restricted) triggered Play %d times, want 0", playCalls)
+	}
+	tt := stillTester(detailView(a), 1280, 800)
+	// Clicking track 2's number area must not trigger playback because no play button is mounted.
+	n2, ok := tt.Find("2")
+	if !ok {
+		t.Fatalf("missing track number 2 in detail view: %q", tt.Texts())
+	}
+	tt.MoveTo(ui.Point{X: n2.X + n2.W/2, Y: n2.Y + n2.H/2})
+	tt.Frame()
+	tt.ClickAt(ui.Point{X: n2.X + n2.W/2, Y: n2.Y + n2.H/2})
+	if playCalls != 0 {
+		t.Fatalf("clicking restricted track row in detail view triggered Play %d times, want 0", playCalls)
+	}
+
+	// 2. Loaded album view: albumQueue skips the rights-restricted track and playAlbum on it is a no-op.
+	page := &a.Store.Search.Album
+	page.Status = store.SearchReady
+	page.Album = client.Album{
+		ID: "1802004324", Title: "Heaven's Feel Concert", ArtistName: "Yuki Kajiura",
+		Storefront: "jp", TrackCount: 3, DiscCount: 1,
+		Tracks: []client.AlbumTrack{
+			{ID: "1802004325", DiscNumber: 1, TrackNumber: 1, Name: "overture", DurationMS: 185000, State: domain.AudioDone},
+			{ID: "1802004514", DiscNumber: 1, TrackNumber: 2, Name: "I beg you[Live]", ArtistName: "Aimer", DurationMS: 0, State: domain.AudioUnavailable},
+			{ID: "1802004515", DiscNumber: 1, TrackNumber: 3, Name: "in early spring", DurationMS: 127000, State: domain.AudioDone},
+		},
+	}
+	a.Sync()
+	tt.Frame()
+	aq, astart := a.albumQueue(1)
+	if astart != -1 || len(aq) != 2 || aq[0].ID != "1802004325" || aq[1].ID != "1802004515" {
+		t.Fatalf("albumQueue(restricted) = (len=%d, start=%d), want 2 playable tracks and start=-1", len(aq), astart)
+	}
+	a.playAlbum(1)
+	if playCalls != 0 {
+		t.Fatalf("playAlbum(restricted) triggered Play %d times, want 0", playCalls)
+	}
+	// Playing track 3 starts at index 1 in the 2-track filtered queue.
+	a.playAlbum(2)
+	if playCalls != 1 || playedStart.Index != 1 || len(played) != 2 || played[1].ID != "1802004515" {
+		t.Fatalf("playAlbum(2) -> calls=%d start=%d len=%d, want calls=1 start=1 len=2", playCalls, playedStart.Index, len(played))
+	}
+	// When all tracks on an album are rights-restricted, firstPlayable reports none so Play All hides.
+	page.Album.Tracks = []client.AlbumTrack{
+		{ID: "1802004514", DiscNumber: 1, TrackNumber: 1, Name: "I beg you[Live]", ArtistName: "Aimer", DurationMS: 0, State: domain.AudioUnavailable},
+	}
+	if idx, item := a.firstPlayable(); idx != -1 || item != "" {
+		t.Fatalf("firstPlayable on all-restricted album = (%d, %q), want (-1, \"\")", idx, item)
+	}
+}

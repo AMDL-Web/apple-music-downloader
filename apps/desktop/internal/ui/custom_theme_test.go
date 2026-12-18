@@ -1230,6 +1230,94 @@ func TestWallpaperLowerPanelCohesiveOpenCloseCurves(t *testing.T) {
 	}
 }
 
+// A one-level change in the wallpaper should still be visible through
+// dark glass as a fractional change in the local mean. Checking a whole
+// series catches both flat bands and the jumps between them.
+func TestWallpaperGlassTransmission(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
+	a.SyncStore()
+	k := CompileTokens(BuiltinThemeByID("album-glass"), true, s.Color{})
+	theme := themeFromTokens(&k, 0)
+	const step = sidebarWidth / 8
+	tt := ui.NewTester(func() {
+		ui.Themed(theme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			for i := range 16 {
+				ui.Box().Style(s.Position(s.Absolute), s.Left(float32(i*step)), s.Top(0), s.Bottom(0),
+					s.Width(step), s.Background(s.RGB(50, 52, uint8(56+i%8))))
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+				a.sidebar(ui.NewSignal(true), ui.NewAnimated(sidebarWidth, ui.Smooth))
+				a.flyPanel(ui.Box().Style(s.Grow(1), s.Height(s.Fill)))
+			})
+		})
+	}, 16*step, 480)
+	t.Cleanup(tt.Close)
+	for _, scale := range []int{1, 2} {
+		tt.SetScale(float32(scale))
+		tt.Frame()
+		im := tt.Image()
+		for region, tint := range []s.Color{k.SidebarBg, theme.Resolve(detailGround())} {
+			var prev float64
+			for i := range 8 {
+				x := (region*8+i)*step + 8
+				var sum int
+				for y := 216 * scale; y < 312*scale; y++ {
+					for col := x * scale; col < (x+14)*scale; col++ {
+						sum += int(im.RGBAAt(col, y).B)
+					}
+				}
+				mean := float64(sum) / float64(96*14*scale*scale)
+				want := 1 - float64(tint.A)/255
+				if d := mean - prev; i > 0 && (d < want-.08 || d > want+.08) {
+					t.Errorf("scale %d, %s, step %d: %.3f -> %.3f, want delta %.3f", scale, []string{"sidebar", "tracks"}[region], i, prev, mean, want)
+					break
+				}
+				prev = mean
+			}
+		}
+	}
+}
+
+// Dimming a full-resolution (unblurred) image must not round away levels
+// before the sidebar or cards even see the wallpaper.
+func TestSharpWallpaperDimTransmission(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	th := BuiltinThemeByID("album-glass")
+	th.ID = "sharp"
+	th.Background.Mode = "image"
+	th.Background.ImageURL = "https://example.invalid/wall.png"
+	th.Background.Blur = ptrFloat32(0)
+	a.Store.SaveCustomTheme(*th, true, nil)
+	a.SyncStore()
+	src := image.NewRGBA(image.Rect(0, 0, 128, 48))
+	for y := range 48 {
+		for x := range 128 {
+			src.SetRGBA(x, y, color.RGBA{50, 52, uint8(56 + x/64), 255})
+		}
+	}
+	a.wallpapers = newWallpaperCache()
+	a.wallpapers.entries[th.Background.ImageURL] = &wallpaperEntry{bmp: ui.NewBitmap(src), loaded: true}
+	tt := ui.NewTester(a.wallpaperLayer, 128, 48)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	im := tt.Image()
+	var delta int
+	for y := range 48 {
+		for x := 8; x < 56; x++ {
+			delta += int(im.RGBAAt(x+64, y).B) - int(im.RGBAAt(x, y).B)
+		}
+	}
+	want := 1 - float64(ThemeBackgroundDim(th, true))
+	if got := float64(delta) / (48 * 48); got < want-.04 || got > want+.04 {
+		t.Fatalf("sharp wallpaper: one level became %.3f, want %.3f", got, want)
+	}
+}
+
 // The scroll view first renders into a transparent layer for the edge
 // fades. An ordinary 8-bit blend rounds away most of a wallpaper's dither.
 // Check that a one-level change behind glass still changes the mean colour,
@@ -1238,7 +1326,6 @@ func TestSettingsWallpaperBlend(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	a.EdgeFades = true
 	a.Store.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
 	a.SyncStore()
 	glass := CompileTokens(BuiltinThemeByID("album-glass"), true, s.Color{}).Raise
@@ -1254,7 +1341,13 @@ func TestSettingsWallpaperBlend(t *testing.T) {
 		})
 	}, 128, 112)
 	t.Cleanup(tt.Close)
-	for _, scale := range []float32{1, 2} {
+	for _, tc := range []struct {
+		scale float32
+		fades bool
+	}{{1, true}, {2, true}, {2, false}} {
+		scale := tc.scale
+		a.EdgeFades = tc.fades
+		a.Sync()
 		tt.SetScale(scale)
 		for range 4 {
 			tt.Frame()

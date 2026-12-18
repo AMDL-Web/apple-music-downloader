@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
+	"github.com/SyngUp/amcore-hiro-go/hls"
 )
 
 func TestResolveRequiresOnlinePlaybackAccount(t *testing.T) {
@@ -107,5 +108,64 @@ func TestWebplayerHistoryForwardsContainer(t *testing.T) {
 		!reflect.DeepEqual(events[2]["container-ids"], wantPL) ||
 		events[2]["feature-name"] != activity.DefaultFeature {
 		t.Fatalf("library playlist payload = %+v", events[2])
+	}
+}
+
+func TestInventoryPlayableVariantsExcludesEC3AC3AndPicksHighestPerSlot(t *testing.T) {
+	t.Parallel()
+	variants := []hls.AudioVariant{
+		{URI: "https://cdn/ec3.m3u8", Audio: "audio-atmos-2768", Codecs: "ec-3", Bandwidth: 768000},
+		{URI: "https://cdn/ac3.m3u8", Audio: "audio-ac3-384", Codecs: "ac-3", Bandwidth: 384000},
+		{URI: "https://cdn/xhe.m3u8", Audio: "audio-xhe-stereo-128", Codecs: "mp4a.40.42", Bandwidth: 128000},
+		{URI: "https://cdn/alac192.m3u8", Audio: "audio-alac-stereo-192000-24", Codecs: "alac", Bandwidth: 4800000, SampleRate: 192000, BitDepth: 24},
+		{URI: "https://cdn/alac96.m3u8", Audio: "audio-alac-stereo-96000-24", Codecs: "alac", Bandwidth: 2800000, SampleRate: 96000, BitDepth: 24},
+		{URI: "https://cdn/alac48.m3u8", Audio: "audio-alac-stereo-48000-24", Codecs: "alac", Bandwidth: 1600000, SampleRate: 48000, BitDepth: 24},
+		{URI: "https://cdn/alac44.m3u8", Audio: "audio-alac-stereo-44100-16", Codecs: "alac", Bandwidth: 900000, SampleRate: 44100, BitDepth: 16},
+		{URI: "https://cdn/bin.m3u8", Audio: "audio-stereo-256-binaural", Codecs: "mp4a.40.2", Bandwidth: 270000},
+		{URI: "https://cdn/dm.m3u8", Audio: "audio-stereo-256-downmix", Codecs: "mp4a.40.2", Bandwidth: 270000},
+		{URI: "https://cdn/aac.m3u8", Audio: "audio-stereo-256", Codecs: "mp4a.40.2", Bandwidth: 270000},
+		{URI: "https://cdn/he.m3u8", Audio: "audio-HE-stereo-64", Codecs: "mp4a.40.5", Bandwidth: 70000},
+	}
+	got := InventoryPlayableVariants(variants)
+	wantSlots := []string{"hires", "lossless", "atmos-binaural", "atmos-downmix", "high", "efficient"}
+	if len(got) != len(wantSlots) {
+		t.Fatalf("got %d streams %+v, want %v", len(got), got, wantSlots)
+	}
+	for i, w := range wantSlots {
+		if got[i].Slot != w {
+			t.Fatalf("slot[%d] = %q, want %q (%+v)", i, got[i].Slot, w, got[i])
+		}
+	}
+	if got[0].SampleRate != 192000 || got[0].BitDepth != 24 {
+		t.Fatalf("hires = %+v, want 24/192", got[0])
+	}
+	if got[1].SampleRate != 48000 || got[1].BitDepth != 24 {
+		t.Fatalf("lossless = %+v, want 24/48", got[1])
+	}
+	if got[2].BitRate != 256000 || got[5].BitRate != 64000 {
+		t.Fatalf("bitrates = binaural:%d efficient:%d", got[2].BitRate, got[5].BitRate)
+	}
+
+	// Track with only 16/44.1 ALAC + AAC must NOT advertise hires or Atmos.
+	stdOnly := InventoryPlayableVariants([]hls.AudioVariant{
+		{URI: "https://cdn/alac44.m3u8", Audio: "audio-alac-stereo-44100-16", Codecs: "alac", Bandwidth: 900000, SampleRate: 44100, BitDepth: 16},
+		{URI: "https://cdn/aac.m3u8", Audio: "audio-stereo-256", Codecs: "mp4a.40.2", Bandwidth: 270000},
+	})
+	if len(stdOnly) != 2 || stdOnly[0].Slot != "lossless" || stdOnly[0].SampleRate != 44100 || stdOnly[1].Slot != "high" {
+		t.Fatalf("stdOnly = %+v, want [lossless 16/44.1, high]", stdOnly)
+	}
+}
+
+func TestExactSlotCandidateRejectsUnsupportedCodecs(t *testing.T) {
+	t.Parallel()
+	for _, bad := range []string{"", "ec3", "ac3", "atmos", "xhe", "local"} {
+		if _, ok := exactSlotCandidate(bad); ok {
+			t.Fatalf("exactSlotCandidate(%q) unexpectedly accepted", bad)
+		}
+	}
+	for _, good := range []string{"hires", "lossless", "atmos-binaural", "atmos-downmix", "high", "efficient"} {
+		if _, ok := exactSlotCandidate(good); !ok {
+			t.Fatalf("exactSlotCandidate(%q) rejected", good)
+		}
 	}
 }

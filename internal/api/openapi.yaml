@@ -170,6 +170,40 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /api/v1/player/songs/{song_id}/streams:
+    get:
+      tags: [Player]
+      summary: List concrete playable online audio streams for a catalog song
+      operationId: getPlayerStreams
+      parameters:
+        - name: song_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Playable online audio renditions advertised for the song.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [streams]
+                properties:
+                  streams:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PlayerStreamOption'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Error'
+        '406':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/player/songs/{song_id}/lyrics:
     get:
       tags: [Player]
@@ -5373,6 +5407,14 @@ components:
           items:
             type: string
             enum: [song, album, playlist, artist, station, music-video]
+        skip_empty:
+          type: boolean
+          description: When true, job_finished runs with zero completed items (all tracks skipped) do not trigger this hook.
+        timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 3600
+          description: Per-attempt timeout in seconds; absent means the default 30 seconds (1-120 for webhook, 1-3600 for exec).
         preset:
           type: string
           description: Webhook entries only, absent when its request was written by hand; the id of the preset (GET /hooks/presets) it was built from.
@@ -5429,9 +5471,18 @@ components:
           items:
             type: string
             enum: [song, album, playlist, artist, station, music-video]
+        skip_empty:
+          type: boolean
+          description: When true, job_finished runs with zero completed items do not trigger this hook.
+        timeout_seconds:
+          type: integer
+          minimum: 0
+          maximum: 120
+          description: Per-attempt timeout in seconds (0 resets to the default 30 seconds, 1-120 for webhooks).
         max_attempts:
           type: integer
-          description: Total attempts including the first; 0 or less behaves as 1.
+          maximum: 10
+          description: Total attempts including the first; 0 or less behaves as 1 (max 10).
         method:
           type: string
           enum: [GET, POST, PUT]
@@ -5471,6 +5522,9 @@ components:
           items:
             type: string
             enum: [job_queued, job_finished, job_failed, job_cancelled]
+        skip_empty:
+          type: boolean
+          description: Default skip_empty value for a new hook of this preset when the write omits skip_empty.
         fields:
           type: array
           items:
@@ -9580,6 +9634,12 @@ components:
             finished).
           items:
             $ref: '#/components/schemas/HookState'
+        hooks_pending:
+          type: boolean
+          description: >-
+            True while the job's finalize sequence or any dispatched post-download
+            hook is still queued or running, including before hook_started is
+            persisted. Omitted when false.
         event_cursor:
           type: integer
           format: int64
@@ -10129,6 +10189,8 @@ components:
       properties:
         song_id:
           type: string
+        slot:
+          type: string
         level:
           type: string
         policy:
@@ -10139,6 +10201,24 @@ components:
           type: boolean
         refresh:
           type: boolean
+    PlayerStreamOption:
+      type: object
+      required: [slot, codec]
+      properties:
+        slot:
+          type: string
+        codec:
+          type: string
+        bit_depth:
+          type: integer
+        sample_rate:
+          type: integer
+        bitrate:
+          type: integer
+        quality:
+          type: string
+        audio_group:
+          type: string
     PlayerByteRange:
       type: object
       required: [offset, length]

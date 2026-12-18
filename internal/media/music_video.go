@@ -442,14 +442,14 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		r.timings.selectStream += time.Since(selectStart)
 		if derr != nil {
 			if errors.Is(derr, amcore.ErrNoClassicAssets) && r.slot != nil {
-				return slotUnavailableError{fmt.Errorf("dispatch music video %s: %w", r.song.ID, derr)}
+				return slotUnavailableError{err: fmt.Errorf("dispatch music video %s: %w", r.song.ID, derr)}
 			}
 			return fmt.Errorf("dispatch music video %s: %w", r.song.ID, derr)
 		}
 		if disp == nil || len(disp.Assets) == 0 {
 			err := fmt.Errorf("dispatch music video %s: %w", r.song.ID, amcore.ErrNoClassicAssets)
 			if r.slot != nil {
-				return slotUnavailableError{err}
+				return slotUnavailableError{err: err}
 			}
 			return err
 		}
@@ -462,7 +462,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		if len(videos) == 0 {
 			err := fmt.Errorf("music video %s has no Classic video assets", r.song.ID)
 			if r.slot != nil {
-				return slotUnavailableError{err}
+				return slotUnavailableError{err: err}
 			}
 			return err
 		}

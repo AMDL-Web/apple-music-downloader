@@ -134,6 +134,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 	root := ui.Column().Key("now-playing").Modal().Role(ui.RoleDialog).Label(locales.PlayerNow()).
 		OverlayShortcut(0, ui.KeyEscape, collapse).OverlayShortcut(0, ui.KeySpace, p.space).
 		Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.TextColor(deckWhite))
+	a.bindQualityOrderRoot(root)
 	root.Children(func() {
 		// Paint behind the controls, using the cover's layout from this frame.
 		light := ui.Box().Key("player-light")
@@ -201,6 +202,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		fade := a.deckEdgeFade(root, optionsOpen.Get, back, mute, volume, extra, lyrics, queue)
 		head.Style(fade)
 		foot.Style(fade)
+		a.qualityCodecDragGhost()
 	})
 }
 

@@ -295,16 +295,27 @@ func (s *Server) getDownload(w http.ResponseWriter, r *http.Request) {
 	job.Progress = &p
 	// The snapshot and the SSE stream are two access modes of one state, so
 	// hook outcomes — which the stream pushes as hook_* events — must be
-	// visible here too, derived from those same persisted events.
+	// visible here too, derived from those same persisted events. Check
+	// FinalizeInFlight -> HooksPending strictly BEFORE reading persisted hook
+	// events: terminal hook events are committed before Pending drops, so
+	// observing pending=false guarantees ListHookEvents already sees them and
+	// never misclassifies a finished hook as interrupted. Also expose
+	// hooks_pending when true so clients (e.g. FollowJob) stay subscribed
+	// while a hook is queued waiting for a pool slot before hook_started lands.
+	hooksPending := s.manager.FinalizeInFlight(id) || s.manager.HooksPending(id)
 	hookEvents, err := s.store.ListHookEvents(r.Context(), id)
 	if err != nil {
 		writeStoreError(w, "list hook events", err)
 		return
 	}
-	hooks := domain.SummarizeHooks(hookEvents, s.manager.HooksPending(id))
-	writeJSON(w, http.StatusOK, map[string]any{
+	hooks := domain.SummarizeHooks(hookEvents, hooksPending)
+	resp := map[string]any{
 		"job": job, "items": items, "hooks": hooks, "event_cursor": eventCursor,
-	})
+	}
+	if hooksPending {
+		resp["hooks_pending"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) deleteDownload(w http.ResponseWriter, r *http.Request) {

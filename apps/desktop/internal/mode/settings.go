@@ -48,6 +48,10 @@ type Settings struct {
 	// Preferences for the separately installed native audio component.
 	playeripc.AudioPreferences
 	LyricDetail string `json:"player_lyric_detail,omitempty"`
+	// QualityMenu stores comma-separated pinned stream slots for the player
+	// quality popover in display order (kept as a comparable string so Settings
+	// stays comparable).
+	QualityMenu string `json:"player_quality_menu,omitempty"`
 	// AutoCheckUpdates checks for newer desktop releases in the background.
 	AutoCheckUpdates bool `json:"auto_check_updates"`
 	// AutoDownloadUpdates downloads and installs updates found in the
@@ -258,6 +262,9 @@ func LoadSettings(dir string) (Settings, error) {
 	err = json.Unmarshal(raw, &s)
 	if s.LyricDetail != "translation" && s.LyricDetail != "pronunciation" {
 		s.LyricDetail = ""
+	}
+	if strings.TrimSpace(s.QualityMenu) != "" {
+		s.QualityMenu = playeripc.EncodeQualityMenu(playeripc.NormalizeQualityMenu(s.QualityMenu))
 	}
 	return s, err
 }

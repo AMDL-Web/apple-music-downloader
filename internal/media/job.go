@@ -595,7 +595,12 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		trackCtx = limits.WithSubpriority(trackCtx, int64(i))
 		run := d.newTrackRun(job, items[i], tracks[i], targets[i], metadata, reporter)
 		run.standaloneCoversHandled = true
-		return d.runLogged(trackCtx, run)
+		err := d.runLogged(trackCtx, run)
+		if errors.As(err, new(slotUnavailableError)) {
+			// Not offered / rights-restricted is an outcome, not a failure of the run.
+			return nil
+		}
+		return err
 	})
 	stopPrefetch()
 	if runErr == nil && ctx.Err() == nil && d.albumRG != nil {

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -706,13 +707,13 @@ func readRecords(ctx context.Context, c *client.Client, kind domain.ResourceKind
 
 func albumRecord(a client.AlbumRecord) Record {
 	return Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: a.ID}, Name: a.Name, By: a.ArtistName, ArtistID: a.ArtistID, ArtistURL: a.ArtistURL, Artwork: a.Artwork,
-		Storefront: a.PinnedStorefront, ResolvedAt: a.ResolvedAt != nil, Catalog: a.CatalogState, Paused: a.Paused, ActiveJobID: a.ActiveJobID,
+		Storefront: cmp.Or(a.PinnedStorefront, a.StorefrontRead), ResolvedAt: a.ResolvedAt != nil, Catalog: a.CatalogState, Paused: a.Paused, ActiveJobID: a.ActiveJobID,
 		Rollup: a.Rollup, WithheldCount: a.WithheldCount, WantedAll: a.WantedAll, ReleaseTrackCount: a.ReleaseTrackCount, ActivityAt: a.ActivityAt}
 }
 
 func playlistRecord(p client.PlaylistRecord) Record {
 	return Record{Ref: domain.ResourceRef{Kind: domain.ResourcePlaylist, ID: p.ID}, Name: p.Name, By: p.CuratorName, Artwork: p.Artwork,
-		Storefront: p.PinnedStorefront, ResolvedAt: p.ResolvedAt != nil, Catalog: p.CatalogState, Paused: p.Paused, ActiveJobID: p.ActiveJobID,
+		Storefront: cmp.Or(p.PinnedStorefront, p.StorefrontRead), ResolvedAt: p.ResolvedAt != nil, Catalog: p.CatalogState, Paused: p.Paused, ActiveJobID: p.ActiveJobID,
 		Rollup: p.Rollup, WantedAll: true, ActivityAt: p.ActivityAt}
 }
 
