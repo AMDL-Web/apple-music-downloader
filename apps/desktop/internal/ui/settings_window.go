@@ -204,11 +204,20 @@ func (m *settingsWindow) scroll(ev ui.ScrollEvent) bool {
 // budget on both Native and Web. Split only the section being appended beyond
 // an already filled viewport. Never defer a deep link or a scroll.
 func (m *settingsWindow) canStageGroup(id string) bool {
-	if m == nil || !m.landed || m.touched || m.app.set.gliding {
+	if m == nil || m.touched || m.app.set.gliding {
 		return false
 	}
 	r := m.span.Peek()
-	return !m.complete(r) && r.end == m.order[id]+1
+	if m.complete(r) || r.end != m.order[id]+1 {
+		return false
+	}
+	// During initial landing from Status, allow below-the-fold secondary groups
+	// in appended sections to defer; Place (lines 395-400) synchronously reveals
+	// any group whose placeholder lands inside the viewport.
+	if !m.landed && (!m.anchor.atStart() || m.order[id] == 0) {
+		return false
+	}
+	return true
 }
 
 type pendingGroup struct {
@@ -391,10 +400,12 @@ func (m *settingsWindow) Place(_, h float32) {
 		m.pending = m.pending[1:]
 	}
 	// Replacing a skeleton may append new editors above older markers.
-	// Check their position after restoring the scroll, in any order.
-	for _, g := range m.pending {
+	// Reveal only the visible group so later groups pushed below the fold
+	// stay deferred until the following frame.
+	for i, g := range m.pending {
 		if g.slot.Valid() && g.slot.LayoutBounds().Y < area.Y+area.H+1+max(0, dest-viewY) {
-			m.revealGroups(true)
+			g.ready.Set(true)
+			m.pending = append(m.pending[:i], m.pending[i+1:]...)
 			return
 		}
 	}

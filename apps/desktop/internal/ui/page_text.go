@@ -28,10 +28,10 @@ func (a *App) primePageText(c *ui.Context) {
 	if runtime.GOOS == "linux" {
 		a.primeQueueOnShow(c)
 	}
-	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "js" {
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "js" {
 		// Early navigation or scrolling can interrupt prewarming on Pango,
-		// Core Text, and Canvas 2D. Keep the queue cursor across pauses so
-		// prewarming resumes where it left off instead of restarting from 0.
+		// Core Text, DirectWrite, and Canvas 2D. Keep the queue cursor across
+		// pauses so prewarming resumes where it left off instead of restarting.
 		state := &pageLabelState{}
 		ui.Effect(func() {
 			prepGPU := runtime.GOOS == "linux" && c.PreparingGPU()
@@ -212,6 +212,11 @@ func (a *App) preparePageLabels(c *ui.Context, state *pageLabelState, swOnly boo
 			// click can land.
 			budget = 6000 * time.Microsecond
 			maxCount = 16
+		} else if runtime.GOOS == "js" {
+			// Drain Settings & Queue glyph warming cleanly during idle Home
+			// frames while staying well inside a 120Hz frame budget.
+			budget = 2000 * time.Microsecond
+			maxCount = 8
 		}
 		for count := 1; ; count++ {
 			if swOnly && swBudget <= 0 {
@@ -308,8 +313,57 @@ func (a *App) pageLabels(c *ui.Context) []pageLabel {
 		pageLabel{digits, heading(30), fg},
 		pageLabel{digits, foot, muted},
 		pageLabel{locales.SettingsTracksUnit(0), unit, muted},
-		// Seed Player queue faces after Settings so early Settings entry stays
-		// warm while Player Up Next / full-deck lyrics resolve during idle.
+	)
+	if runtime.GOOS == "js" || runtime.GOOS == "linux" {
+		// The same short captions recur on most boards, even before the
+		// first server response tells us the values next to them.
+		for _, v := range []string{locales.StatusQueueDepth(0, 0), locales.StatusIntervalMin(0), locales.StatusEngineRemote(), locales.StatusEngineNative(), locales.SettingsLogs24h()} {
+			labels = append(labels, pageLabel{v, chip, muted})
+		}
+		for _, v := range []string{locales.StatusAllAnswerUptime(uptime(0)), locales.StatusDownloadPool(0), locales.StatusNoLibrarySync(), locales.StatusDays(store.StatsDays) + " · " + locales.StatusWritten(""), locales.StatusUsed("", 0), locales.SettingsLogsNoSay()} {
+			labels = append(labels, pageLabel{v, foot, muted})
+		}
+		for _, v := range []string{locales.StatusOfBusy(0), locales.PanelFreeUnit("")} {
+			labels = append(labels, pageLabel{v, unit, muted})
+		}
+		for _, v := range []string{locales.ActionTest(), locales.ActionTesting()} {
+			labels = append(labels, pageLabel{v, single(12.5, 500), fg})
+		}
+	}
+	for _, g := range settingsNav {
+		if g.title != nil {
+			labels = append(labels, pageLabel{g.title(), single(11.5, 600), muted})
+		}
+		for _, p := range g.pages {
+			if p.id == "" || !a.showSettingsPage(p) {
+				continue
+			}
+			labels = append(labels, pageLabel{p.label(), page, muted})
+			if slices.Contains(statusBoardOrder, p.id) {
+				labels = append(labels, pageLabel{p.label(), card, fg})
+			}
+			if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+				continue
+			}
+			switch p.id {
+			case "account", "library_sync", "quality":
+				labels = append(labels, pageLabel{p.label(), heading(20), fg})
+				for _, f := range fieldsOf(p.id) {
+					labels = append(labels, pageLabel{f.Label(), s.Of(s.FontSize(13), s.FontWeight(600)), fg}, pageLabel{f.Help(), stRowSub, muted})
+				}
+			case "files":
+				if c.Size().Peek().Height >= 950 {
+					labels = append(labels, pageLabel{p.label(), heading(20), fg})
+					for _, f := range fieldsOf(p.id) {
+						labels = append(labels, pageLabel{f.Label(), s.Of(s.FontSize(13), s.FontWeight(600)), fg}, pageLabel{f.Help(), stRowSub, muted})
+					}
+				}
+			}
+		}
+	}
+	// Seed Player queue & lyric faces after Settings nav/first-screen labels
+	// so early Settings entry stays warm while Player resolves during idle.
+	labels = append(labels,
 		pageLabel{"0123456789:", monoStyle(17 * .8), deckMuted},
 		pageLabel{"0A ア", single(17, 600), deckWhite},
 		pageLabel{locales.NavQueue() + " 0A", s.Of(s.FontSize(17*1.35), s.FontWeight(700), s.SingleLine(true)), deckWhite},
@@ -334,22 +388,6 @@ func (a *App) pageLabels(c *ui.Context) []pageLabel {
 				pageLabel{lyricSeed, s.Of(fontAttr, s.FontSize(lfont), s.FontWeight(750), s.LineHeight(1.32)), deckWhite},
 				pageLabel{lyricSeed, s.Of(fontAttr, s.FontSize(lfont*.55), s.FontWeight(600), s.LineHeight(1.34)), deckWhite},
 			)
-		}
-	}
-	if runtime.GOOS == "js" || runtime.GOOS == "linux" {
-		// The same short captions recur on most boards, even before the
-		// first server response tells us the values next to them.
-		for _, v := range []string{locales.StatusQueueDepth(0, 0), locales.StatusIntervalMin(0), locales.StatusEngineRemote(), locales.StatusEngineNative(), locales.SettingsLogs24h()} {
-			labels = append(labels, pageLabel{v, chip, muted})
-		}
-		for _, v := range []string{locales.StatusAllAnswerUptime(uptime(0)), locales.StatusDownloadPool(0), locales.StatusNoLibrarySync(), locales.StatusDays(store.StatsDays) + " · " + locales.StatusWritten(""), locales.StatusUsed("", 0), locales.SettingsLogsNoSay()} {
-			labels = append(labels, pageLabel{v, foot, muted})
-		}
-		for _, v := range []string{locales.StatusOfBusy(0), locales.PanelFreeUnit("")} {
-			labels = append(labels, pageLabel{v, unit, muted})
-		}
-		for _, v := range []string{locales.ActionTest(), locales.ActionTesting()} {
-			labels = append(labels, pageLabel{v, single(12.5, 500), fg})
 		}
 	}
 	if runtime.GOOS == "linux" {
@@ -378,40 +416,6 @@ func (a *App) pageLabels(c *ui.Context) []pageLabel {
 			pageLabel{seed, stRowTitle, fg},
 			pageLabel{seed, stRowSub, muted},
 		)
-	}
-	if runtime.GOOS == "windows" {
-		return labels
-	}
-	for _, g := range settingsNav {
-		if g.title != nil {
-			labels = append(labels, pageLabel{g.title(), single(11.5, 600), muted})
-		}
-		for _, p := range g.pages {
-			if p.id == "" || !a.showSettingsPage(p) {
-				continue
-			}
-			labels = append(labels, pageLabel{p.label(), page, muted})
-			if slices.Contains(statusBoardOrder, p.id) {
-				labels = append(labels, pageLabel{p.label(), card, fg})
-			}
-			if runtime.GOOS == "linux" {
-				continue
-			}
-			switch p.id {
-			case "account", "library_sync", "quality":
-				labels = append(labels, pageLabel{p.label(), heading(20), fg})
-				for _, f := range fieldsOf(p.id) {
-					labels = append(labels, pageLabel{f.Label(), s.Of(s.FontSize(13), s.FontWeight(600)), fg}, pageLabel{f.Help(), stRowSub, muted})
-				}
-			case "files":
-				if c.Size().Peek().Height >= 950 {
-					labels = append(labels, pageLabel{p.label(), heading(20), fg})
-					for _, f := range fieldsOf(p.id) {
-						labels = append(labels, pageLabel{f.Label(), s.Of(s.FontSize(13), s.FontWeight(600)), fg}, pageLabel{f.Help(), stRowSub, muted})
-					}
-				}
-			}
-		}
 	}
 	return labels
 }
