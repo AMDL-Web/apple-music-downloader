@@ -83,15 +83,15 @@ func (a *App) playerSlot() {
 						}
 					})
 					mini.Children(func() {
-						ui.Show(func() bool { return !p.present.Get() && p.Video.Get() != nil }, func() {
-							ui.DynamicOn(func() *ui.VideoPlayer { return p.Video.Get() }, func(vp *ui.VideoPlayer) {
+						ui.Show(func() bool { return !p.present.Get() && !p.VideoFloating.Get() }, func() {
+							ui.DynamicOn(p.mainVideo, func(vp *ui.VideoPlayer) {
 								if vp != nil {
 									ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+								} else {
+									ui.Show(func() bool { return p.State.Get().Loading && p.State.Get().Failure == "" }, func() {
+										ui.Spinner().Style(s.FontSize(18), s.TextColor(deckWhite))
+									})
 								}
-							})
-						}, func() {
-							ui.Show(func() bool { return p.State.Get().Loading && p.State.Get().Failure == "" }, func() {
-								ui.Spinner().Style(s.FontSize(18), s.TextColor(deckWhite))
 							})
 						})
 					})

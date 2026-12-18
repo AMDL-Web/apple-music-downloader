@@ -28,6 +28,49 @@ func (v wideVideoFrame) Next() (ui.VideoFrame, error) {
 }
 func (wideVideoFrame) Rewind() error { return nil }
 
+func TestFloatingVideoCloseKeepsContrastUnderPointer(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	p := NewPlayback(false)
+	white := image.NewGray(image.Rect(0, 0, 48, 20))
+	draw.Draw(white, white.Bounds(), image.White, image.Point{}, draw.Src)
+	vp, err := ui.NewVideoPlayer(wideVideoFrame{white})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vp.Close()
+	p.Video.Set(vp)
+	closed := false
+	p.ToggleVideoWindow = func() { closed = true }
+	tt := ui.NewTester(p.FloatingVideo, 420, 175)
+	defer tt.Close()
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: 175, Y: 70})
+	tt.Advance(time.Second)
+	box := videoBounds(t, tt, locales.ActionClose())
+	tt.MoveTo(box.Center())
+	tt.Advance(time.Second)
+	img := tt.Image()
+	bright, dark := 0, 0
+	for x := int(box.X); x < int(box.X+box.W); x++ {
+		for y := int(box.Y); y < int(box.Y+box.H); y++ {
+			if img.RGBAAt(x, y).R > 170 {
+				bright++
+			}
+			if img.RGBAAt(x, y).R < 100 {
+				dark++
+			}
+		}
+	}
+	if bright < 8 || dark < 250 {
+		t.Fatalf("close lost contrast over bright video on hover: %d bright, %d dark", bright, dark)
+	}
+	tt.ClickAt(box.Center())
+	if !closed {
+		t.Fatal("hovered close did not respond")
+	}
+}
+
 func TestVideoReturnsToWideMiniPlayer(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -54,6 +97,13 @@ func TestVideoReturnsToWideMiniPlayer(t *testing.T) {
 	}
 	advance(32)
 	mini := videoBounds(t, tt, locales.PlayerNow())
+	p.VideoFloating.Set(true)
+	advance(2)
+	if tt.Image().RGBAAt(int(mini.Center().X), int(mini.Center().Y)).G > 40 {
+		t.Error("sidebar still paints floating video")
+	}
+	p.VideoFloating.Set(false)
+	advance(2)
 	if math.Abs(float64(mini.H-mini.W*20/48)) > 1 {
 		t.Errorf("48:20 mini video padded to %+v", mini)
 	}
@@ -61,6 +111,13 @@ func TestVideoReturnsToWideMiniPlayer(t *testing.T) {
 		t.Fatal(err)
 	}
 	advance(32)
+	p.VideoFloating.Set(true)
+	advance(2)
+	if tt.Image().RGBAAt(640, 400).G > 40 {
+		t.Error("cinema still paints floating video")
+	}
+	p.VideoFloating.Set(false)
+	advance(2)
 	if err := tt.Click(locales.PlayerCollapse()); err != nil {
 		t.Fatal(err)
 	}

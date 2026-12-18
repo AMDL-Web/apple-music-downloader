@@ -57,19 +57,25 @@ func (p *Playback) FloatingVideo() {
 				}
 			})
 		})
-		controls := func(b ui.Element) {
-			b.Style(s.Background(s.Hex("#10121A").Alpha(.8)), s.Opacity(0), s.GroupHover(s.Opacity(1)),
-				s.GroupFocusWithin(s.Opacity(1)), ui.Animate(deckTouch))
+		// Keep contrast over bright frames even when the pointer moves from
+		// the drag surface onto the button. The cinema tools use a pale wash.
+		control := func(b ui.Element) ui.Element {
+			return b.Style(s.Background(s.Hex("#10121A").Alpha(.8)), s.Opacity(0),
+				s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)),
+				s.Hover(s.Opacity(1), s.Background(s.Hex("#282B35").Alpha(.95))),
+				s.Pressed(s.Opacity(1), s.Scale(.94)), s.Cursor(s.CursorPointer),
+				s.Align(s.Center), s.Justify(s.Center), ui.Animate(deckTouch))
 		}
-		closeBtn := deckTool("floating-close", locales.ActionClose(), icCross, nil, p.ToggleVideoWindow)
-		controls(closeBtn.Style(s.Position(s.Absolute), s.Top(8), s.Left(8)))
+		closeBtn := control(ui.ButtonBase().Key("player-floating-close").Label(locales.ActionClose()).OnClick(p.ToggleVideoWindow))
+		closeBtn.Style(s.Position(s.Absolute), s.Top(6), s.Left(6), s.Width(36), s.Height(36), s.Radius(18)).
+			Children(func() { ui.Icon(icCross).Style(s.FontSize(18), s.TextColor(deckWhite)) })
 		play := ui.ButtonBase().Label(func() string {
 			if p.Playing() {
 				return locales.PlayerPause()
 			}
 			return locales.PlayerPlay()
-		}).OnClick(p.toggle).Style(s.Width(42), s.Height(42), s.Radius(21), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
-		controls(play)
+		}).OnClick(p.toggle).Style(s.Width(42), s.Height(42), s.Radius(21))
+		control(play)
 		play.Children(func() { ui.Icon(p.playIcon).Style(s.FontSize(20), s.TextColor(deckWhite)) })
 	})
 }
@@ -194,7 +200,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 			s.Overflow(s.Clip),
 		).Children(func() {
-			ui.DynamicOn(func() *ui.VideoPlayer { return p.Video.Get() }, func(vp *ui.VideoPlayer) {
+			ui.DynamicOn(p.mainVideo, func(vp *ui.VideoPlayer) {
 				if vp != nil {
 					ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
 				}
@@ -203,7 +209,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			ui.Show(func() bool {
 				vp := p.Video.Get()
 				st := p.State.Get()
-				return st.Failure == "" && (vp == nil || !vp.Ready() || st.Loading)
+				return !p.VideoFloating.Get() && st.Failure == "" && (vp == nil || !vp.Ready() || st.Loading)
 			}, func() {
 				ui.Box().Style(
 					s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
@@ -343,10 +349,8 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 						).Children(func() {
 							ui.Text(func() string {
 								return videoQualityBadgeLabel(p.VideoQuality.Get())
-							}).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(deckWhite), s.SingleLine(true), s.When(p.VideoSwitching.Get, s.Opacity(0)))
-							ui.Show(p.VideoSwitching.Get, func() {
-								ui.Spinner().Style(s.Position(s.Absolute), s.FontSize(14), s.TextColor(deckWhite))
-							})
+							}).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(deckWhite), s.SingleLine(true),
+								s.When(p.VideoSwitching.Get, s.TextColor(deckWhite.Alpha(.48))))
 						})
 					})
 

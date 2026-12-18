@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"image"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -27,13 +28,13 @@ func TestSwitchVideoKeepsActiveSessionUntilReplacement(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	track := listening.Track{ID: "42", IsVideo: true}
-	vs := &videoSession{ctx: ctx, cancel: cancel, track: track, wantPlaying: true}
+	vs := &videoSession{ctx: ctx, cancel: cancel, track: track, wantPlaying: true, resolved: listening.ResolvedVideo{Quality: "local"}}
 	a.player.video = vs
 	a.player.mixed = &mixedQueue{tracks: []listening.Track{track}}
 	p.Begin([]listening.Track{track}, listening.Start{})
 	p.VideoQuality.Set("local")
 	a.switchVideoQuality("720p")
-	if ctx.Err() != nil || a.player.video != vs || p.VideoQuality.Peek() != "local" {
+	if ctx.Err() != nil || a.player.video != vs || p.VideoQuality.Peek() != "720p" {
 		t.Fatal("request retired the playing source before the new video was available")
 	}
 	first := a.player.nextVideo
@@ -41,7 +42,7 @@ func TestSwitchVideoKeepsActiveSessionUntilReplacement(t *testing.T) {
 	if first.ctx.Err() == nil || !p.VideoSwitching.Peek() {
 		t.Fatal("reselecting did not cancel just the first pending source")
 	}
-	for range 2 {
+	for p.VideoSwitching.Peek() {
 		select {
 		case task := <-a.headless.queue:
 			task.fn()
@@ -49,7 +50,7 @@ func TestSwitchVideoKeepsActiveSessionUntilReplacement(t *testing.T) {
 			t.Fatal("resolution did not complete")
 		}
 	}
-	if ctx.Err() != nil || a.player.video != vs || a.player.nextVideo != nil || p.VideoSwitching.Peek() || !p.VideoSwitchFailed.Peek() {
+	if ctx.Err() != nil || a.player.video != vs || a.player.nextVideo != nil || p.VideoQuality.Peek() != "local" || !p.VideoSwitchFailed.Peek() {
 		t.Fatal("failed source did not roll back to uninterrupted playback")
 	}
 }
@@ -69,15 +70,72 @@ func TestVideoHandoffRejectsStaleFramesAndFollowsTransport(t *testing.T) {
 	if _, hold, ready := h.align(now.Add(250*ms), 5250*ms, seek+150*ms, true); !hold || ready {
 		t.Fatal("ahead of the active source: must wait without replacing it")
 	}
-	if _, _, ready := h.align(now.Add(350*ms), 5350*ms, seek+150*ms, true); !ready {
-		t.Fatal("aligned pictures should hand off")
+	if _, hold, ready := h.align(now.Add(350*ms), 5350*ms, seek+150*ms, true); hold || ready {
+		t.Fatal("resume the silent player before switching pictures")
 	}
-	seek, _, ready := h.align(now.Add(400*ms), 20*time.Second, 5350*ms, false)
+	if _, _, ready := h.align(now.Add(470*ms), 5470*ms, seek+270*ms, true); !ready {
+		t.Fatal("running, aligned pictures should hand off")
+	}
+	seek, _, ready := h.align(now.Add(490*ms), 20*time.Second, 5470*ms, false)
 	if ready || seek < 19*time.Second {
 		t.Fatal("ignored a seek and pause during preroll")
 	}
-	if _, _, ready := h.align(now.Add(500*ms), 20*time.Second, seek+60*ms, false); !ready {
+	if _, _, ready := h.align(now.Add(560*ms), 20*time.Second, seek+60*ms, false); !ready {
 		t.Fatal("paused player should accept a warmed picture")
+	}
+}
+
+type testVideoFrames struct{}
+
+func (testVideoFrames) Next() (ui.VideoFrame, error) {
+	return ui.VideoFrame{Image: image.NewGray(image.Rect(0, 0, 4, 4)), Duration: time.Second}, nil
+}
+func (testVideoFrames) Rewind() error { return nil }
+
+func TestVideoQualityKeepsOneAudioClockUntilTransportChange(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	p := appui.NewPlayback(false)
+	a := &App{log: slog.Default(), view: &appui.App{Player: p}, headless: newHeadlessLoop(1280, 800, 1)}
+	track := listening.Track{ID: "42", IsVideo: true}
+	p.Begin([]listening.Track{track}, listening.Start{})
+	a.player.volume = .6
+	newSource := func(quality string) *videoSession {
+		vp, err := ui.NewVideoPlayer(testVideoFrames{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		t.Cleanup(vp.Close)
+		vp.SetVolume(0)
+		return &videoSession{player: vp, track: track, ctx: ctx, cancel: cancel, wantPlaying: true,
+			resolved: listening.ResolvedVideo{Protocol: "hls", Quality: quality}}
+	}
+	original := newSource("1080p")
+	original.player.SetVolume(.6)
+	a.player.video = original
+	defer a.stopVideoSessionOnly()
+	for _, q := range []string{"720p", "480p", "2160p"} {
+		old := a.player.video
+		next := newSource(q)
+		a.player.nextVideo = next
+		a.commitVideoSwitch(nil, true)
+		if a.player.video != next || next.audio != original || original.audio != nil || original.ctx.Err() != nil ||
+			next.player.Volume() != 0 || original.player.Volume() != .6 {
+			t.Fatalf("lost the original audio clock switching to %s", q)
+		}
+		if old != original && old.ctx.Err() == nil {
+			t.Fatal("intermediate decoder leaked")
+		}
+	}
+	a.handleMixedCommand("volume", .3)
+	if original.player.Volume() != .3 || a.player.video.player.Volume() != 0 {
+		t.Fatal("gain applied to wrong source")
+	}
+	a.handleMixedCommand("pause", 0)
+	if original.ctx.Err() == nil || a.player.video.audio != nil || a.player.video.player.Playing() || a.player.video.player.Volume() != .3 {
+		t.Fatal("pause did not consolidate playback onto the selected source")
 	}
 }
 

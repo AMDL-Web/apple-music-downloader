@@ -95,6 +95,13 @@ func NewPlayback(installed bool) *Playback {
 func (p *Playback) Enabled() bool      { return p.Installed.Get() && p.Available.Get() && !p.Busy.Get() }
 func (p *Playback) CanPlayVideo() bool { return p.Available.Get() && !p.Busy.Get() }
 
+func (p *Playback) mainVideo() *ui.VideoPlayer {
+	if p.VideoFloating.Get() {
+		return nil
+	}
+	return p.Video.Get()
+}
+
 // Playing includes the pending transport intent during a track change.
 func (p *Playback) Playing() bool            { return p.playing.Get() }
 func (p *Playback) Current() listening.Track { return p.current.Get() }
