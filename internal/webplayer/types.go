@@ -1,6 +1,10 @@
 package webplayer
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
+)
 
 // ErrInvalidSongID reports an empty or malformed song identifier.
 var ErrInvalidSongID = errors.New("webplayer: invalid song id")
@@ -37,15 +41,7 @@ type ResolveRequest struct {
 
 // StreamOption describes one concrete playable online audio rendition advertised
 // by Apple Music for a song. Signed URLs are never exposed.
-type StreamOption struct {
-	Slot       string `json:"slot"`
-	Codec      string `json:"codec"`
-	BitDepth   int    `json:"bit_depth,omitempty"`
-	SampleRate int    `json:"sample_rate,omitempty"`
-	BitRate    int    `json:"bitrate,omitempty"`
-	Quality    string `json:"quality,omitempty"`
-	AudioGroup string `json:"audio_group,omitempty"`
-}
+type StreamOption = stereo.Stream
 
 // ByteRange is an inclusive start offset and byte length within a media resource.
 type ByteRange struct {

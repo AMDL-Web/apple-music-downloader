@@ -83,32 +83,12 @@ func normalizeSongID(raw string) string {
 	return id
 }
 
-func normalizeLevel(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "efficient", "high", "lossless", "hires":
-		return strings.ToLower(strings.TrimSpace(raw))
+func normalizePolicyMode(raw string) playback.QualityMode {
+	switch mode := playback.QualityMode(strings.ToLower(strings.TrimSpace(raw))); mode {
+	case playback.Strict, playback.PreferStability:
+		return mode
 	default:
-		return "hires"
-	}
-}
-
-func normalizeAtmos(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "headphones", "speakers":
-		return strings.ToLower(strings.TrimSpace(raw))
-	default:
-		return ""
-	}
-}
-
-func normalizePolicyMode(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "strict":
-		return "strict"
-	case "stable":
-		return "stable"
-	default:
-		return ""
+		return playback.PreferQuality
 	}
 }
 
@@ -147,11 +127,22 @@ func (s *Service) Lyrics(ctx context.Context, songID, language string) ([]lyrics
 	if s.cfg.Pool != nil {
 		if mgr := s.cfg.Pool.Manager(); mgr != nil {
 			fallback = func(callCtx context.Context, id string) (string, error) {
-				return mgr.Lyrics(callCtx, id, amcore.LyricsOptions{Language: language, Script: ampapi.DefaultLyricsScript})
+				owner, err := s.selectAccount()
+				if err != nil || owner == nil {
+					return "", err
+				}
+				ctx, cancel := context.WithCancel(amcore.WithAccount(callCtx, owner.scope.AccountID))
+				defer cancel()
+				defer context.AfterFunc(owner.ctx, cancel)()
+				return mgr.Lyrics(ctx, id, amcore.LyricsOptions{Language: language, Script: ampapi.DefaultLyricsScript})
 			}
 		}
 	}
-	lines := readLyrics(ctx, songID, localPaths, language, fallback)
+	lines, err := lyrics.ReadPlayback(ctx, songID, localPaths, language, fallback)
+	// Preserve the existing optional-lyrics response on catalog misses.
+	if err != nil && ctx.Err() == nil && s.cfg.Logger != nil {
+		s.cfg.Logger.Debug("player lyrics unavailable", "song", songID)
+	}
 	if lines == nil {
 		lines = []lyrics.ResolvedLine{}
 	}
@@ -206,7 +197,7 @@ func classifyOnlineError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	if isCandidateMissingErr(err) {
+	if errors.Is(err, playback.ErrNoEnhancedHLS) {
 		return &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: err}
 	}
 	diag := playback.Diagnose(err)

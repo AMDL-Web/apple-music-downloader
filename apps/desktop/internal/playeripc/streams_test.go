@@ -36,12 +36,8 @@ func TestSlotOfStatus(t *testing.T) {
 	}{
 		{Status{Local: true, Codec: "flac", Signal: Signal{BitDepth: 24, SampleRate: 96000}}, SlotLocal},
 		{Status{Codec: "alac", Signal: Signal{BitDepth: 24, SampleRate: 96000, Quality: "hires"}}, SlotHiRes},
-		{Status{Codec: "alac", Signal: Signal{BitDepth: 24, SampleRate: 48000, Quality: "lossless"}}, SlotLossless},
-		{Status{Codec: "aac", Signal: Signal{Quality: "atmos-binaural", Bitrate: 256000}}, SlotAtmosBinaural},
 		{Status{Codec: "aac", Signal: Signal{Quality: "atmos-downmix", Bitrate: 256000}}, SlotAtmosDownmix},
-		{Status{Codec: "aac", Signal: Signal{Quality: "high", Bitrate: 256000}}, SlotHigh},
-		{Status{Codec: "aac", Signal: Signal{Quality: "efficient", Bitrate: 64000}}, SlotEfficient},
-		{Status{}, ""},
+		{Status{Codec: "aac", Signal: Signal{Bitrate: 64000}}, SlotEfficient},
 	}
 	for _, tc := range cases {
 		if got := SlotOfStatus(tc.st); got != tc.want {

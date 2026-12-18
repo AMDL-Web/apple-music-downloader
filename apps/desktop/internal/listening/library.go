@@ -17,6 +17,7 @@ import (
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
+	"github.com/SyngUp/amcore-hiro-go/lyrics"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/apps/desktop/internal/playeripc"
@@ -342,11 +343,10 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 			return b.Pool.Manager().Lyrics(amcore.WithAccount(ctx, owner.scope.AccountID), song, amcore.LyricsOptions{Language: commands.LyricLanguage, Script: ampapi.DefaultLyricsScript})
 		}
 	}
-	queue := NewLyricQueue(ctx, func(ctx context.Context, id, language string) ([]Line, error) {
-		return readLyrics(ctx, id, files[id], language, catalog), nil
-	})
-	defer func() { cancel(); queue.Wait() }()
-	follow := followLyrics(queue, start.IDs, commands.LyricLanguage, lines)
+	follow, wait := followLyrics(ctx, allowed, commands.LyricLanguage, func(ctx context.Context, id, language string) ([]Line, error) {
+		return lyrics.ReadPlayback(ctx, id, files[id], language, catalog)
+	}, lines)
+	defer func() { cancel(); wait() }()
 	return execute(ctx, path, start, commands, func(st Status) {
 		if e := st.Activity; e != nil {
 			if owner != nil && allowed[e.ID] {
@@ -363,35 +363,27 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 	})
 }
 
-func followLyrics(q *LyricQueue, ids []string, language string, lines func(string, []Line)) func(Status) {
-	var order playeripc.QueueOrder
-	var current string
+// The addon reports the successor its engine actually admitted. Older
+// addons omit PrefetchID and still load foreground lyrics normally.
+func followLyrics(ctx context.Context, allowed map[string]bool, language string, lookup lyrics.Lookup, lines func(string, []Line)) (func(Status), func()) {
+	var q *lyrics.Queue
+	q = lyrics.NewQueue(ctx, lookup, func() {
+		id, got, _ := q.Current()
+		if got != nil {
+			lines(id, got)
+		}
+	})
 	return func(st Status) {
-		if st.Order != nil {
-			order.Order = st.Order
-		}
-		order.Repeat = st.Repeat
-		if current != st.ID {
-			// A predicted track can show its lyrics with the first loading
-			// status. For a cold selection, give audio resolution priority.
-			if st.Failure != "" || st.Loading && (q.ahead == nil || q.ahead.id != st.ID) {
-				q.Select("", language, nil)
-				current = ""
-				return
-			}
-			current = st.ID
-			emit := func(got []Line) { lines(st.ID, got) }
-			if hit := q.Select(st.ID, language, emit); hit != nil {
-				emit(hit)
-			}
-		}
-		if st.Loading || st.Failure != "" {
+		if st.Failure != "" {
+			q.Update(lyrics.Playback{})
 			return
 		}
-		var next string
-		if i := order.Occurrence(order.AutoNext(st.Index)); i >= 0 && i < len(ids) && ids[i] != st.ID {
-			next = ids[i]
+		state := lyrics.Playback{SongID: st.ID, Language: language, Loading: st.Loading}
+		if allowed[st.PrefetchID] {
+			state.AheadID = st.PrefetchID
 		}
-		q.Prefetch(next, language)
-	}
+		if hit := q.Update(state); hit != nil {
+			lines(st.ID, hit)
+		}
+	}, q.Wait
 }

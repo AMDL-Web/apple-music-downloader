@@ -17,6 +17,7 @@ import (
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 	"github.com/SyngUp/amcore-hiro-go/fairplay"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
+	"github.com/SyngUp/amcore-hiro-go/pcm"
 
 	"amdl/internal/client"
 )
@@ -346,13 +347,7 @@ func streamDirectTrack(
 					aacSkipMu.Lock()
 					if !aacSkipInit {
 						aacSkipInit = true
-						// Use decoded output sample rate (e.g. 44100/48000 for SBR HE-AAC
-						// whose stsd box reports half-rate core 22050/24000).
-						rate := outRate
-						if rate <= 0 {
-							rate = sampleRate
-						}
-						aacSkipRemaining = int64(math.Round(aacSkipSec*float64(rate))) + aacDecoderOutputDelaySamples(codecStr, sampleRate, outRate)
+						aacSkipRemaining = pcm.AACSkipFrames(aacSkipSec, codecStr, sampleRate, outRate)
 					}
 					rem := aacSkipRemaining
 					if rem > 0 {
@@ -394,7 +389,7 @@ func streamDirectTrack(
 				}
 				exactSkip := skipSec
 				if hasTfdt && timescale > 0 {
-					exactSkip = exactFragmentSkipSec(startSec, elstSec, bmdt, timescale, skipSec)
+					exactSkip = pcm.SkipSeconds(startSec, elstSec, bmdt, timescale, skipSec)
 				}
 				if alacDec != nil {
 					skipRemaining = int64(math.Round(exactSkip * float64(sampleRate)))

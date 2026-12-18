@@ -6,17 +6,23 @@ import (
 	"context"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playback"
+	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
 
 	"amdl/apps/desktop/internal/playeripc"
-	"amdl/internal/webplayer"
 )
+
+func onlineTrackStream(o stereo.Stream) playeripc.TrackStream {
+	return playeripc.TrackStream{
+		Slot: o.Slot, Codec: o.Codec, Quality: o.Quality, AudioGroup: o.AudioGroup,
+		BitDepth: o.BitDepth, SampleRate: o.SampleRate, BitRate: o.BitRate,
+	}
+}
 
 func playableLocalCodec(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -50,15 +56,7 @@ func (l *Library) TrackStreams(parent context.Context, songID string) ([]playeri
 		}
 		out := make([]playeripc.TrackStream, 0, len(opts))
 		for _, o := range opts {
-			out = append(out, playeripc.TrackStream{
-				Slot:       o.Slot,
-				Codec:      o.Codec,
-				BitDepth:   o.BitDepth,
-				SampleRate: o.SampleRate,
-				BitRate:    o.BitRate,
-				Quality:    o.Quality,
-				AudioGroup: o.AudioGroup,
-			})
+			out = append(out, onlineTrackStream(o))
 		}
 		return out, nil
 	}
@@ -103,19 +101,8 @@ func (l *Library) TrackStreams(parent context.Context, songID string) ([]playeri
 	}
 
 	var hints playback.AudioHints
-	var hasHints bool
 	if b.Hints != nil {
-		hints, hasHints = b.Hints.Lookup(owner.scope.Storefront, songID)
-	}
-	enhancedHLS := ""
-	hiRes := true
-	if hasHints {
-		if hints.MasterKnown {
-			enhancedHLS = hints.MasterURL
-		}
-		if hints.TraitsKnown {
-			hiRes = slices.Contains(hints.Traits, "hi-res-lossless")
-		}
+		hints, _ = b.Hints.Lookup(owner.scope.Storefront, songID)
 	}
 	hc := &http.Client{Timeout: 15 * time.Second}
 	if owner.edge != nil {
@@ -124,12 +111,9 @@ func (l *Library) TrackStreams(parent context.Context, songID string) ([]playeri
 		hc.Transport = b.NewPlaybackTransport()
 	}
 
-	set, err := playback.ResolveEnhancedVariants(ctx, playback.EnhancedSelectOptions{
-		SongID:        songID,
-		Codec:         "",
-		EnhancedHLS:   enhancedHLS,
-		HiResLossless: hiRes,
-		HTTPClient:    hc,
+	streams, err := playback.ResolveStereoStreams(ctx, hints, playback.EnhancedSelectOptions{
+		SongID:     songID,
+		HTTPClient: hc,
 		DeviceManifest: func(callCtx context.Context) (string, error) {
 			return owner.account.M3U8(callCtx, songID)
 		},
@@ -146,16 +130,8 @@ func (l *Library) TrackStreams(parent context.Context, songID string) ([]playeri
 		}
 		return nil, err
 	}
-	for _, o := range webplayer.InventoryPlayableVariants(set.Variants) {
-		out = append(out, playeripc.TrackStream{
-			Slot:       o.Slot,
-			Codec:      o.Codec,
-			BitDepth:   o.BitDepth,
-			SampleRate: o.SampleRate,
-			BitRate:    o.BitRate,
-			Quality:    o.Quality,
-			AudioGroup: o.AudioGroup,
-		})
+	for _, o := range streams {
+		out = append(out, onlineTrackStream(o))
 	}
 	return out, nil
 }

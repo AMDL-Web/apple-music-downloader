@@ -66,7 +66,7 @@ func TestHistoryOptOutRevokesPendingReport(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	blocked, release := make(chan struct{}), make(chan struct{})
-	reporter := historyReporter(ctx, activity.Config{
+	reporter := activity.NewWithContext(ctx, activity.Config{
 		Endpoint: srv.URL, MediaUserToken: offlineProvider,
 		DeveloperToken: func(context.Context) (string, error) { close(blocked); <-release; return "offline", nil },
 	})
@@ -103,10 +103,10 @@ func TestHistoryExitDrainsAfterPlayerClose(t *testing.T) {
 	defer cancel()
 	b := &binding{}
 	owner := &playbackOwner{ctx: t.Context()}
-	r := historyReporter(ctx, activity.Config{Endpoint: srv.URL, MediaUserToken: offlineProvider, DeveloperToken: offlineProvider})
+	r := activity.NewWithContext(ctx, activity.Config{Endpoint: srv.URL, MediaUserToken: offlineProvider, DeveloperToken: offlineProvider})
 	h := &playHistory{owner: owner, cancel: cancel, events: make(chan playeripc.Activity, 3), done: make(chan struct{})}
 	l := Library{b: b, history: h}
-	go func() { defer close(h.done); runHistory(ctx, h.events, r) }()
+	go func() { defer close(h.done); activity.Forward(r, h.events, historyEvent) }()
 	l.record(b, owner, playeripc.Activity{Kind: "start", ID: "123", Duration: time.Minute})
 	l.record(b, owner, playeripc.Activity{Kind: "seek", ID: "123", From: time.Second, Position: 5 * time.Second})
 	playerDone := make(chan struct{})
@@ -120,34 +120,9 @@ func TestHistoryExitDrainsAfterPlayerClose(t *testing.T) {
 	}
 }
 
-func TestHistoryContainersMatchRingo(t *testing.T) {
+func TestHistoryForwardsIPCOrigin(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name        string
-		origin      Origin
-		wantType    int
-		wantIDs     map[string]any
-		wantFeature string
-	}{
-		{"catalog album", Origin{Kind: OriginAlbum, ID: "1538265733"}, activity.ContainerAlbum, map[string]any{"album-adam-id": "1538265733"}, activity.AlbumFeature},
-		{"library album", Origin{Kind: OriginAlbum, ID: "l.AbCd"}, activity.ContainerAlbum, map[string]any{"cloud-album-id": "l.AbCd"}, activity.DefaultFeature},
-		{"catalog playlist", Origin{Kind: OriginPlaylist, ID: "pl.1", Version: "v"}, activity.ContainerPlaylist, map[string]any{"global-playlist-id": "pl.1", "playlist-version-hash": "v"}, activity.PlaylistFeature},
-		{"library playlist paired", Origin{Kind: OriginPlaylist, ID: "p.2", CatalogID: "pl.3", Version: "v2"}, activity.ContainerPlaylist, map[string]any{"global-playlist-id": "pl.3", "universal-library-id": "p.2", "playlist-version-hash": "v2"}, activity.DefaultFeature},
-		{"library playlist own", Origin{Kind: OriginPlaylist, ID: "p.2"}, activity.ContainerPlaylist, map[string]any{"universal-library-id": "p.2"}, activity.DefaultFeature},
-		{"station", Origin{Kind: OriginStation, ID: "ra.1234"}, activity.ContainerRadio, map[string]any{"station-id": "ra.1234"}, activity.DefaultFeature},
-		{"personal station", Origin{Kind: OriginStation, ID: "st.99"}, activity.ContainerRadio, map[string]any{"station-id": "st.99", "station-personalized-id": 99}, activity.DefaultFeature},
-		{"artist", Origin{Kind: OriginArtist, ID: "12"}, activity.ContainerArtist, nil, ""},
-		{"empty album id", Origin{Kind: OriginAlbum}, activity.ContainerNone, nil, ""},
-		{"none", Origin{}, activity.ContainerNone, nil, ""},
-	}
-	for _, tc := range cases {
-		c := activityContainer(tc.origin)
-		if c.Type != tc.wantType || !reflect.DeepEqual(c.IDs, tc.wantIDs) || c.Feature != tc.wantFeature {
-			t.Errorf("%s: got %+v, want type=%d ids=%v feature=%q", tc.name, c, tc.wantType, tc.wantIDs, tc.wantFeature)
-		}
-	}
-
-	// End-to-end forwarding through runHistory into activity.Reporter.
+	// Check the IPC origin through the real reporter.
 	var (
 		mu     sync.Mutex
 		posted []map[string]any
@@ -170,7 +145,7 @@ func TestHistoryContainersMatchRingo(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	r := historyReporter(ctx, activity.Config{
+	r := activity.NewWithContext(ctx, activity.Config{
 		Endpoint: srv.URL, MediaUserToken: offlineProvider, DeveloperToken: offlineProvider,
 		Storefront: func(context.Context) (string, error) { return "cn", nil },
 	})
@@ -181,7 +156,7 @@ func TestHistoryContainersMatchRingo(t *testing.T) {
 	}
 	events <- playeripc.Activity{Kind: "end", ID: "1858184301", Position: 30 * time.Second, Duration: time.Minute, Reason: activity.EndNaturalEnd}
 	close(events)
-	runHistory(ctx, events, r)
+	activity.Forward(r, events, historyEvent)
 
 	mu.Lock()
 	defer mu.Unlock()

@@ -9,8 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -28,59 +26,43 @@ import (
 func TestLyricsResumeAfterFailedSkip(t *testing.T) {
 	t.Parallel()
 	var seen []string
-	queue := NewLyricQueue(t.Context(), func(context.Context, string, string) ([]Line, error) {
+	follow, wait := followLyrics(t.Context(), nil, "", func(context.Context, string, string) ([]Line, error) {
 		return []Line{{Text: "line"}}, nil
-	})
-	follow := followLyrics(queue, nil, "", func(id string, lines []Line) {
+	}, func(id string, lines []Line) {
 		if len(lines) > 0 {
 			seen = append(seen, id)
 		}
 	})
 	for _, st := range []Status{{ID: "1"}, {ID: "1", Playing: true}, {ID: "2", Loading: true}, {ID: "2", Failure: "play"}, {ID: "1"}} {
 		follow(st)
-		queue.Wait()
+		wait()
 	}
 	if !reflect.DeepEqual(seen, []string{"1", "1"}) {
 		t.Fatalf("expected lyrics again after failed skip, got %v", seen)
 	}
 }
 
-func TestLyricLookaheadFollowsDisplayOrder(t *testing.T) {
+func TestLyricsFollowOnlyAdmittedQueueEntries(t *testing.T) {
 	t.Parallel()
-	var reads [3]atomic.Int32
-	queue := NewLyricQueue(t.Context(), func(_ context.Context, id, _ string) ([]Line, error) {
-		reads[id[0]-'1'].Add(1)
-		return []Line{{Text: id}}, nil
-	})
+	var reads atomic.Int32
 	var seen []string
-	follow := followLyrics(queue, []string{"1", "2", "3"}, "ja", func(id string, got []Line) {
-		seen = append(seen, id+":"+got[0].Text)
-	})
-	follow(Status{ID: "1", Order: []int{0, 2, 1}})
-	follow(Status{ID: "1", Playing: true})
-	queue.Wait()
-	counts := func() [3]int32 { return [3]int32{reads[0].Load(), reads[1].Load(), reads[2].Load()} }
-	if counts() != [3]int32{1, 0, 1} || !reflect.DeepEqual(seen, []string{"1:1"}) {
-		t.Fatalf("wrong prediction or early publication: %v %v", counts(), seen)
+	follow, wait := followLyrics(t.Context(), map[string]bool{"1": true, "3": true}, "ja", func(_ context.Context, id, lang string) ([]Line, error) {
+		reads.Add(1)
+		return []Line{{Text: id + lang}}, nil
+	}, func(id string, got []Line) { seen = append(seen, id+":"+got[0].Text) })
+	follow(Status{ID: "1", PrefetchID: "2"})
+	wait()
+	if reads.Load() != 1 {
+		t.Fatal("unlisted successor reached the library")
 	}
-	follow(Status{ID: "3", Index: 1, Loading: true})
-	if !reflect.DeepEqual(seen, []string{"1:1", "3:3"}) {
-		t.Fatalf("warm lyrics missing at selection: %v", seen)
+	follow(Status{ID: "1", PrefetchID: "3"})
+	wait()
+	if reads.Load() != 2 || !reflect.DeepEqual(seen, []string{"1:1ja"}) {
+		t.Fatalf("premature lyrics: %v", seen)
 	}
-	follow(Status{ID: "3", Index: 1, Repeat: playeripc.RepeatOne})
-	queue.Wait()
-	if counts() != [3]int32{1, 0, 1} {
-		t.Fatalf("repeat-one fetched another song: %v", counts())
-	}
-	follow(Status{ID: "2", Index: 2})
-	queue.Wait()
-	if counts() != [3]int32{1, 1, 1} {
-		t.Fatalf("read past the end: %v", counts())
-	}
-	follow(Status{ID: "2", Index: 2, Repeat: playeripc.RepeatAll})
-	queue.Wait()
-	if counts() != [3]int32{2, 1, 1} {
-		t.Fatalf("repeat-all did not wrap: %v", counts())
+	follow(Status{ID: "3", Loading: true})
+	if !reflect.DeepEqual(seen, []string{"1:1ja", "3:3ja"}) {
+		t.Fatalf("warm answer missed selection: %v", seen)
 	}
 }
 
@@ -118,33 +100,6 @@ func TestBridgeRestrictsRoutesAndQueue(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusServiceUnavailable || calls.Load() != 1 {
 		t.Fatalf("authorized request: %s; session calls: %d", res.Status, calls.Load())
-	}
-}
-
-func TestLocalSidecarBeforeCatalog(t *testing.T) {
-	t.Parallel()
-	name := filepath.Join(t.TempDir(), "album.01")
-	paths := []string{name + ".m4a"}
-	catalog := func(context.Context, string) (string, error) { return "[00:00.50]online", nil }
-	if err := os.WriteFile(name+".lrc", []byte("[ar:artist]\n[00:02.00][00:01.25]<00:01.25>local\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := readLyrics(t.Context(), "123", paths, "", catalog); !reflect.DeepEqual(got, []Line{{At: 1250 * time.Millisecond, Text: "local"}, {At: 2 * time.Second, Text: "local"}}) {
-		t.Fatalf("local sidecar: %v", got)
-	}
-	if err := os.Remove(name + ".lrc"); err != nil {
-		t.Fatal(err)
-	}
-	if got := readLyrics(t.Context(), "123", paths, "", catalog); !reflect.DeepEqual(got, []Line{{At: 500 * time.Millisecond, Text: "online"}}) {
-		t.Fatalf("catalog fallback: %v", got)
-	}
-}
-
-func TestEnhancedSidecarKeepsOnlyRealWordTimes(t *testing.T) {
-	t.Parallel()
-	lines := parseLyrics("[00:01.00]<00:01.00>星<00:01.27>空<00:02.10>\n[00:03.00]夜\n[00:04.00]<00:04.00>空<00:04.25>港", "")
-	if len(lines) != 3 || !lines[0].Sung || len(lines[0].Words) != 2 || lines[0].Words[1].Start != 1270*time.Millisecond || lines[0].End != 2100*time.Millisecond || lines[1].Sung || lines[2].Sung {
-		t.Fatalf("sidecar timing: %+v", lines)
 	}
 }
 
@@ -192,17 +147,6 @@ func TestPlayerMotionReadStopsWithEmbeddedBackend(t *testing.T) {
 	}
 	if lib.SongMotion(ctx, "jp", "124") != "" {
 		t.Fatal("detached library still served motion")
-	}
-}
-
-func TestPlainCatalogLyricsRemainReadableWithoutTiming(t *testing.T) {
-	t.Parallel()
-	catalog := func(context.Context, string) (string, error) {
-		return "\ufeff First line \r\n\r\n  Second line\n", nil
-	}
-	got := readLyrics(t.Context(), "123", nil, "", catalog)
-	if !reflect.DeepEqual(got, []Line{{Text: "First line"}, {Text: "Second line"}}) {
-		t.Fatalf("plain catalog lyrics: %+v", got)
 	}
 }
 

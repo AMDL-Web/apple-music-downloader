@@ -144,9 +144,8 @@ func (l *Library) playRemote(parent context.Context, rb *remoteBinding, path str
 	start.Files = nil
 	start.FileBitrates = nil
 
-	queue := NewLyricQueue(ctx, rb.client.PlayerLyrics)
-	defer func() { cancel(); queue.Wait() }()
-	follow := followLyrics(queue, start.IDs, commands.LyricLanguage, lines)
+	follow, wait := followLyrics(ctx, allowed, commands.LyricLanguage, rb.client.PlayerLyrics, lines)
+	defer func() { cancel(); wait() }()
 
 	return execute(ctx, path, start, commands, func(st Status) {
 		if e := st.Activity; e != nil {

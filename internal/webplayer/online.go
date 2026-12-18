@@ -6,8 +6,6 @@ import (
 	"errors"
 	"math"
 	"net/http"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,12 +16,6 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/internal/browsernet"
-)
-
-const (
-	losslessMaxRate = 48000
-	hiResMaxRate    = 192000
-	hiResMaxBits    = 24
 )
 
 type onlineSource struct {
@@ -139,195 +131,42 @@ func (s *Service) selectAccount() (*playbackOwner, error) {
 	return o.owner, nil
 }
 
-type qualityCandidate struct {
-	quality string
-	codec   string
-	maxRate int
-	maxBits int
+func (owner *playbackOwner) streamOptions(songID string) playback.EnhancedSelectOptions {
+	return playback.EnhancedSelectOptions{
+		SongID:     songID,
+		HTTPClient: owner.httpClient,
+		DeviceManifest: func(callCtx context.Context) (string, error) {
+			return owner.account.M3U8(callCtx, songID)
+		},
+		InvalidateDeviceManifest: func(callCtx context.Context) {
+			owner.account.InvalidateM3U8(callCtx, songID)
+		},
+		WebPlaybackFallback: func(callCtx context.Context) ([]hls.AudioVariant, error) {
+			return owner.account.WebPlaybackVariants(callCtx, songID)
+		},
+	}
 }
 
-func hasTrait(traits []string, target string) bool {
-	return slices.Contains(traits, target)
-}
-
-func qualityCandidates(level, atmos, policy string, hints playback.AudioHints, hasHints bool) ([]qualityCandidate, string) {
-	wanted := level
-	traitsKnown := hasHints && hints.TraitsKnown
-	hasAtmos := hasTrait(hints.Traits, "atmos")
-	hasLossless := hasTrait(hints.Traits, "lossless") || hasTrait(hints.Traits, "hi-res-lossless")
-	var out []qualityCandidate
-	if atmos != "" {
-		if atmos == "headphones" {
-			wanted = "atmos-binaural"
-			if !traitsKnown || hasAtmos || policy == "strict" {
-				out = append(out, qualityCandidate{quality: "atmos-binaural", codec: "aac-binaural"})
-			}
-		} else {
-			wanted = "atmos-downmix"
-			if !traitsKnown || hasAtmos || policy == "strict" {
-				out = append(out, qualityCandidate{quality: "atmos-downmix", codec: "aac-downmix"})
-			}
-		}
+func (s *Service) audioHints(owner *playbackOwner, songID string) playback.AudioHints {
+	if s.cfg.Hints == nil {
+		return playback.AudioHints{}
 	}
-	switch level {
-	case "hires", "lossless":
-		if !traitsKnown || hasLossless || policy == "strict" {
-			maxRate := losslessMaxRate
-			if level == "hires" {
-				maxRate = hiResMaxRate
-			}
-			out = append(out, qualityCandidate{
-				quality: level,
-				codec:   "alac",
-				maxRate: maxRate,
-				maxBits: hiResMaxBits,
-			})
-		}
-		out = append(out,
-			qualityCandidate{quality: "high", codec: "aac"},
-			qualityCandidate{quality: "efficient", codec: "he"},
-		)
-	case "efficient":
-		out = append(out,
-			qualityCandidate{quality: "efficient", codec: "he"},
-			qualityCandidate{quality: "high", codec: "aac"},
-		)
-	default:
-		out = append(out,
-			qualityCandidate{quality: "high", codec: "aac"},
-			qualityCandidate{quality: "efficient", codec: "he"},
-		)
-	}
-	if policy == "strict" && len(out) > 1 {
-		out = out[:1]
-	} else if policy == "stable" && (atmos != "" || level == "lossless" || level == "hires") {
-		slices.SortStableFunc(out, func(a, b qualityCandidate) int {
-			rank := func(c qualityCandidate) int {
-				switch c.quality {
-				case "high":
-					return 0
-				case "efficient":
-					return 1
-				default:
-					return 2
-				}
-			}
-			return rank(a) - rank(b)
-		})
-	}
-	return out, wanted
-}
-
-func exactSlotCandidate(raw string) (qualityCandidate, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "hires":
-		return qualityCandidate{quality: "hires", codec: "alac", maxRate: hiResMaxRate, maxBits: hiResMaxBits}, true
-	case "lossless":
-		return qualityCandidate{quality: "lossless", codec: "alac", maxRate: losslessMaxRate, maxBits: hiResMaxBits}, true
-	case "atmos-binaural":
-		return qualityCandidate{quality: "atmos-binaural", codec: "aac-binaural"}, true
-	case "atmos-downmix":
-		return qualityCandidate{quality: "atmos-downmix", codec: "aac-downmix"}, true
-	case "high":
-		return qualityCandidate{quality: "high", codec: "aac"}, true
-	case "efficient":
-		return qualityCandidate{quality: "efficient", codec: "he"}, true
-	default:
-		return qualityCandidate{}, false
-	}
+	hints, _ := s.cfg.Hints.Lookup(owner.scope.Storefront, songID)
+	return hints
 }
 
 func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songID string, req ResolveRequest) (ResolveResult, error) {
-	level := normalizeLevel(req.Level)
-	atmos := normalizeAtmos(req.Atmos)
-	policy := normalizePolicyMode(req.Policy)
-	explicitSlot := strings.TrimSpace(req.Slot) != ""
-
-	var hints playback.AudioHints
-	var hasHints bool
-	if s.cfg.Hints != nil {
-		hints, hasHints = s.cfg.Hints.Lookup(owner.scope.Storefront, songID)
-	}
+	hints := s.audioHints(owner, songID)
 	if req.Refresh {
 		owner.account.InvalidateM3U8(ctx, songID)
 	}
 
-	var candidates []qualityCandidate
-	var wanted string
-	if explicitSlot {
-		c, ok := exactSlotCandidate(req.Slot)
-		if !ok {
-			return ResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: playback.ErrQualityUnavailable}
-		}
-		candidates = []qualityCandidate{c}
-		wanted = c.quality
-		policy = "strict"
-	} else {
-		candidates, wanted = qualityCandidates(level, atmos, policy, hints, hasHints)
+	quality := playback.StereoRequest{
+		Level: req.Level, Atmos: req.Atmos, Mode: normalizePolicyMode(req.Policy), Slot: req.Slot,
 	}
-	var (
-		chosen    *playback.EnhancedSelection
-		chosenC   qualityCandidate
-		lastErr   error
-		sawNotFnd bool
-	)
-	for _, c := range candidates {
-		if ctx.Err() != nil {
-			return ResolveResult{}, ctx.Err()
-		}
-		enhancedHLS := ""
-		hiRes := false
-		if explicitSlot {
-			if hasHints && hints.MasterKnown {
-				enhancedHLS = hints.MasterURL
-			}
-			hiRes = c.quality == "hires"
-		} else if policy != "strict" && hasHints {
-			if hints.MasterKnown {
-				enhancedHLS = hints.MasterURL
-			}
-			hiRes = hasTrait(hints.Traits, "hi-res-lossless") || !hints.TraitsKnown
-		}
-		sel, err := playback.SelectEnhancedStream(ctx, playback.EnhancedSelectOptions{
-			SongID:        songID,
-			Codec:         c.codec,
-			EnhancedHLS:   enhancedHLS,
-			HiResLossless: hiRes && c.quality == "hires",
-			MaxSampleRate: c.maxRate,
-			MaxBitDepth:   c.maxBits,
-			HTTPClient:    owner.httpClient,
-			DeviceManifest: func(callCtx context.Context) (string, error) {
-				return owner.account.M3U8(callCtx, songID)
-			},
-			InvalidateDeviceManifest: func(callCtx context.Context) {
-				owner.account.InvalidateM3U8(callCtx, songID)
-			},
-			WebPlaybackFallback: func(callCtx context.Context) ([]hls.AudioVariant, error) {
-				return owner.account.WebPlaybackVariants(callCtx, songID)
-			},
-		})
-		if err != nil {
-			if isCandidateMissingErr(err) {
-				sawNotFnd = true
-				lastErr = err
-				continue
-			}
-			return ResolveResult{}, classifyOnlineError(err)
-		}
-		if policy == "strict" && c.quality == "hires" && sel.Variant.SampleRate <= losslessMaxRate {
-			sawNotFnd = true
-			lastErr = playback.ErrQualityUnavailable
-			continue
-		}
-		chosen = sel
-		chosenC = c
-		break
-	}
-	if chosen == nil {
-		if sawNotFnd {
-			return ResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: lastErr}
-		}
-		return ResolveResult{}, classifyOnlineError(lastErr)
+	chosen, selection, err := quality.Select(ctx, hints, owner.streamOptions(songID))
+	if err != nil {
+		return ResolveResult{}, classifyOnlineError(err)
 	}
 
 	// Acquire FairPlay AES-128 content keys in parallel for the selected stream.
@@ -367,31 +206,16 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songI
 		segs = append(segs, item)
 	}
 
-	codecLabel := canonicalCodecLabel(chosen.Variant.Codecs, chosenC.codec)
-	actualQuality := actualQualityLabel(chosenC.quality, codecLabel, chosen.Variant.SampleRate)
-	fallbackReason := ""
-	if actualQuality != wanted {
-		if policy == "stable" {
-			fallbackReason = string(playback.FallbackStability)
-		} else {
-			fallbackReason = string(playback.FallbackUnavailable)
-		}
-	}
-	bitRate := chosen.Variant.Bandwidth
-	if br := hls.GroupBitRate(chosen.Variant.Audio); br > 0 {
-		bitRate = br
-	}
-
 	return ResolveResult{
 		ContentType:      "audio/mp4",
-		Codec:            codecLabel,
-		BitDepth:         chosen.Variant.BitDepth,
-		SampleRate:       chosen.Variant.SampleRate,
-		BitRate:          bitRate,
+		Codec:            selection.Codec,
+		BitDepth:         selection.BitDepth,
+		SampleRate:       selection.SampleRate,
+		BitRate:          selection.BitRate,
 		DurationMS:       int64(math.Round(chosen.Media.Duration * 1000)),
-		Quality:          actualQuality,
-		RequestedQuality: wanted,
-		FallbackReason:   fallbackReason,
+		Quality:          selection.ActualQuality,
+		RequestedQuality: selection.RequestedQuality,
+		FallbackReason:   string(selection.FallbackReason),
 		MediaURL:         mediaURL,
 		InitRange:        initRange,
 		Segments:         segs,
@@ -444,41 +268,4 @@ func fetchSingleKey(ctx context.Context, account *amcore.PlaybackAccount, songID
 		return k, err
 	}
 	return account.Key(ctx, songID, keyURI)
-}
-
-func isCandidateMissingErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	var notFound *hls.CodecNotFoundError
-	return errors.As(err, &notFound) ||
-		errors.Is(err, playback.ErrQualityUnavailable) ||
-		errors.Is(err, playback.ErrNoEnhancedHLS)
-}
-
-func canonicalCodecLabel(variantCodec, fallback string) string {
-	c := strings.ToLower(strings.TrimSpace(variantCodec))
-	if c == "" {
-		c = strings.ToLower(strings.TrimSpace(fallback))
-	}
-	switch {
-	case strings.Contains(c, "alac"):
-		return "alac"
-	case strings.Contains(c, "ec-3") || c == "ec3":
-		return "ec3"
-	case strings.Contains(c, "ac-3") || c == "ac3":
-		return "ac3"
-	default:
-		return "aac"
-	}
-}
-
-func actualQualityLabel(candidateQuality, codec string, sampleRate int) string {
-	if codec == "alac" {
-		if sampleRate > losslessMaxRate {
-			return "hires"
-		}
-		return "lossless"
-	}
-	return candidateQuality
 }

@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
+	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
 )
 
 // PlayerResolveRequest asks the backend control plane to resolve a catalog song
@@ -22,15 +24,7 @@ type PlayerResolveRequest struct {
 }
 
 // PlayerStreamOption describes one concrete playable online rendition for a song.
-type PlayerStreamOption struct {
-	Slot       string `json:"slot"`
-	Codec      string `json:"codec"`
-	BitDepth   int    `json:"bit_depth,omitempty"`
-	SampleRate int    `json:"sample_rate,omitempty"`
-	BitRate    int    `json:"bitrate,omitempty"`
-	Quality    string `json:"quality,omitempty"`
-	AudioGroup string `json:"audio_group,omitempty"`
-}
+type PlayerStreamOption = stereo.Stream
 
 // PlayerByteRange is an inclusive start offset and byte length within a media resource.
 type PlayerByteRange struct {
@@ -128,9 +122,12 @@ func (c *Client) BaseURL() string {
 
 // PlayerLyrics fetches resolved timed/plain lyrics for songID.
 func (c *Client) PlayerLyrics(ctx context.Context, songID, lang string) ([]lyrics.ResolvedLine, error) {
-	var q url.Values
+	q := url.Values{}
 	if lang = strings.TrimSpace(lang); lang != "" {
-		q = url.Values{"lang": {lang}}
+		q.Set("lang", lang)
+	}
+	if priority, ok := schedule.PriorityFromContext(ctx); ok && priority == schedule.BackgroundPriority {
+		q.Set("ahead", "1")
 	}
 	var out struct {
 		Lines []lyrics.ResolvedLine `json:"lines"`

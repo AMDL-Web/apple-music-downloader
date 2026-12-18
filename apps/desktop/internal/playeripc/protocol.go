@@ -73,7 +73,8 @@ type Status struct {
 	Activity          *Activity `json:",omitempty"` // sent alone, in playback order
 	ID                string
 	Index             int
-	Order             []int `json:",omitempty"` // original queue indices, sent only on changes
+	Order             []int  `json:",omitempty"` // original queue indices, sent only on changes
+	PrefetchID        string `json:",omitempty"` // successor admitted by the audio engine
 	Playing           bool
 	Loading           bool
 	Ended             bool

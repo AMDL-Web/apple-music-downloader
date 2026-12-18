@@ -3,6 +3,8 @@ package playeripc
 import (
 	"slices"
 	"strings"
+
+	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
 )
 
 // Canonical playback stream slots ordered for menu display and customization.
@@ -10,24 +12,16 @@ import (
 // is wired into the player.
 const (
 	SlotLocal         = "local"
-	SlotHiRes         = "hires"
-	SlotLossless      = "lossless"
-	SlotAtmosBinaural = "atmos-binaural"
-	SlotAtmosDownmix  = "atmos-downmix"
-	SlotHigh          = "high"
-	SlotEfficient     = "efficient"
+	SlotHiRes         = stereo.HiRes
+	SlotLossless      = stereo.Lossless
+	SlotAtmosBinaural = stereo.AtmosBinaural
+	SlotAtmosDownmix  = stereo.AtmosDownmix
+	SlotHigh          = stereo.High
+	SlotEfficient     = stereo.Efficient
 )
 
 // AllStreamSlots lists every supported playable stream slot in canonical order.
-var AllStreamSlots = []string{
-	SlotLocal,
-	SlotHiRes,
-	SlotLossless,
-	SlotAtmosBinaural,
-	SlotAtmosDownmix,
-	SlotHigh,
-	SlotEfficient,
-}
+var AllStreamSlots = append([]string{SlotLocal}, stereo.Slots()...)
 
 // DefaultQualityMenuSlots is the default set of encodings shown in the outer
 // player quality popover; the remaining slots start tucked under "More codecs".
@@ -123,22 +117,5 @@ func SlotOfStatus(st Status) string {
 	if st.Local {
 		return SlotLocal
 	}
-	switch {
-	case IsAtmos(st.Signal.Quality):
-		return st.Signal.Quality
-	case IsLosslessCodec(st.Codec) && st.Signal.SampleRate > 48000:
-		return SlotHiRes
-	case IsLosslessCodec(st.Codec):
-		return SlotLossless
-	case st.Signal.Quality == SlotEfficient:
-		return SlotEfficient
-	case st.Signal.Quality == SlotHigh:
-		return SlotHigh
-	case st.Codec == "aac" && st.Signal.Bitrate > 0 && st.Signal.Bitrate <= 64000:
-		return SlotEfficient
-	case st.Codec != "":
-		return SlotHigh
-	default:
-		return ""
-	}
+	return stereo.SlotForSignal(st.Signal.Quality, st.Codec, st.Signal.SampleRate, st.Signal.Bitrate)
 }

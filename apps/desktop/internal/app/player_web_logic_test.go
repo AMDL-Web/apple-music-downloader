@@ -131,28 +131,9 @@ func TestExactPlaybackPositionAndSeamlessReadyState(t *testing.T) {
 	}
 }
 
-func TestEditListAndTfdtExactSkip(t *testing.T) {
+func TestEditListAndSegmentSelection(t *testing.T) {
 	t.Parallel()
-	// AAC-LC 48kHz with 2112-tick elst (44ms) at start of song trims priming.
 	aacElst := 2112.0 / 48000.0
-	if got := exactFragmentSkipSec(0, aacElst, 0, 48000, 0); math.Abs(got-aacElst) > 1e-6 {
-		t.Fatalf("AAC start skip = %v, want %v", got, aacElst)
-	}
-	// HE-AAC (mdhd timescale 24kHz, 2112 ticks = 88ms) mid-song aligns with ALAC.
-	heElst := 2112.0 / 24000.0
-	bmdt := uint64(149.7600 * 24000)
-	if got := exactFragmentSkipSec(152.0, heElst, bmdt, 24000, 0); math.Abs(got-(152.0-(149.76-heElst))) > 1e-5 {
-		t.Fatalf("HE-AAC mid-song skip = %v, want %v", got, 152.0-(149.76-heElst))
-	}
-	if got := aacDecoderOutputDelaySamples("mp4a.40.5", 24000, 48000); got != 962 {
-		t.Fatalf("HE-AAC explicit SBR delay = %d, want 962", got)
-	}
-	if got := aacDecoderOutputDelaySamples("mp4a.40.2", 24000, 48000); got != 962 {
-		t.Fatalf("HE-AAC backwards-compat SBR delay = %d, want 962", got)
-	}
-	if got := aacDecoderOutputDelaySamples("mp4a.40.2", 48000, 48000); got != 0 {
-		t.Fatalf("AAC-LC extra delay = %d, want 0", got)
-	}
 	// Verify initBytesEditMediaTimeSec parses a real fMP4 moov/trak/edts/elst.
 	init := mp4ff.CreateEmptyInit()
 	trak := mp4ff.CreateEmptyTrak(1, 48000, "soun", "und")
@@ -179,58 +160,5 @@ func TestEditListAndTfdtExactSkip(t *testing.T) {
 	idx2, _ := findSegmentForTimeWithEdit(segs, 16.0, aacElst)
 	if idx2 != 1 {
 		t.Fatalf("mid-segment segIdx = %d, want 1", idx2)
-	}
-}
-
-func TestEstimateMasterOffsetDetectsPositiveAndNegativeAtmosShift(t *testing.T) {
-	t.Parallel()
-	// Synthesize a broadband chirp+pulse test signal at 48 kHz covering [18.0s, 22.0s].
-	sig := func(tSec float64) float32 {
-		if tSec < 0 {
-			return 0
-		}
-		v := 0.4*math.Sin(2*math.Pi*(180*tSec+120*tSec*tSec)) +
-			0.3*math.Sin(2*math.Pi*(510*tSec)) +
-			0.3*math.Cos(2*math.Pi*(930*tSec+40*math.Sin(7*tSec)))
-		return float32(v)
-	}
-	makePreview := func(startSec, durSec, shiftSec float64, sr int) *pcmTimelinePreview {
-		p := &pcmTimelinePreview{}
-		p.reset(startSec)
-		n := int(durSec * float64(sr))
-		buf := make([]float32, n)
-		for i := range n {
-			ts := startSec + float64(i)/float64(sr) - shiftSec
-			buf[i] = sig(ts)
-		}
-		// Feed in small chunks to verify fractional accumulator continuity.
-		for off := 0; off < n; off += 1024 {
-			end := min(n, off+1024)
-			p.appendPlanar([][]float32{buf[off:end]}, sr)
-		}
-		return p
-	}
-
-	// Stereo -> Atmos delayed by +68.06 ms (matches real YOASOBI Idol master).
-	fromStereo := makePreview(18.0, 3.0, 0.0, 96000)
-	toAtmos := makePreview(19.55, 1.4, +0.06806, 48000)
-	delta, corr, ok := estimateMasterOffset(fromStereo, toAtmos, 19.82, atmosMaxAlignLagSec)
-	if !ok || corr < 0.9 || math.Abs(delta-0.06806) > 0.001 {
-		t.Fatalf("stereo->atmos offset = %.5fs (corr=%.3f ok=%v), want +0.06806s", delta, corr, ok)
-	}
-
-	// Shifting Atmos onto the unified timeline brings subsequent alignment to ~0.
-	toAtmos.shiftTimeline(-delta)
-	deltaZero, corrZero, okZero := estimateMasterOffset(fromStereo, toAtmos, 19.82, atmosMaxAlignLagSec)
-	if !okZero || corrZero < 0.9 || math.Abs(deltaZero) > 0.001 {
-		t.Fatalf("post-shift offset = %.5fs (corr=%.3f ok=%v), want ~0", deltaZero, corrZero, okZero)
-	}
-
-	// Reverse (Atmos -> Stereo): Stereo is 68.06 ms earlier (-0.06806s).
-	fromAtmos := makePreview(18.0, 3.0, +0.06806, 48000)
-	toStereo := makePreview(19.55, 1.4, 0.0, 48000)
-	delta2, corr2, ok2 := estimateMasterOffset(fromAtmos, toStereo, 19.82, atmosMaxAlignLagSec)
-	if !ok2 || corr2 < 0.9 || math.Abs(delta2-(-0.06806)) > 0.001 {
-		t.Fatalf("atmos->stereo offset = %.5fs (corr=%.3f ok=%v), want -0.06806s", delta2, corr2, ok2)
 	}
 }

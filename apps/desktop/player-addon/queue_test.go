@@ -129,12 +129,16 @@ func TestQueueSuccessorAfterJump(t *testing.T) {
 		t.Fatal("single repeat must not trap manual skips")
 	}
 	q.repeat = player.RepeatOff
+	published := q.snapshot()
 	q.reorder(len(ids), 2, true)
 	if q.index(0) != 0 || q.index(q.next(0)) != 1 {
 		t.Fatal("shuffle should keep the decoder and replan its successor")
 	}
 	current := q.order[2]
 	q.rotate(ids, 2)
+	if published.index(0) != 2 || published.next(1) != -1 {
+		t.Fatal("reorder or rotation mutated an in-flight SDK handoff")
+	}
 	q.reorder(len(ids), current, false)
 	if q.index(0) != current {
 		t.Fatal("unshuffle should restore original occurrence after a jump")

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
 
 	"amdl/internal/webplayer"
 )
@@ -119,7 +120,11 @@ func (s *Server) playerLyrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lang := strings.TrimSpace(r.URL.Query().Get("lang"))
-	lines, err := s.player.Lyrics(r.Context(), songID, lang)
+	ctx := r.Context()
+	if r.URL.Query().Get("ahead") == "1" {
+		ctx = schedule.WithPrefetch(ctx)
+	}
+	lines, err := s.player.Lyrics(ctx, songID, lang)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, CodeUpstreamError, "failed to load lyrics")
 		return

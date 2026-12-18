@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
 
+	"amdl/internal/client"
 	"amdl/internal/webplayer"
 )
 
@@ -17,6 +20,7 @@ type fakePlayerService struct {
 	streams    []webplayer.StreamOption
 	streamsErr error
 	lyrics     []lyrics.ResolvedLine
+	onLyrics   func(context.Context)
 	credits    webplayer.SongCredits
 	motion     string
 	activities []webplayer.ActivityEvent
@@ -31,8 +35,42 @@ func (f *fakePlayerService) Streams(_ context.Context, _ string) ([]webplayer.St
 	return f.streams, f.streamsErr
 }
 
-func (f *fakePlayerService) Lyrics(_ context.Context, _, _ string) ([]lyrics.ResolvedLine, error) {
+func (f *fakePlayerService) Lyrics(ctx context.Context, _, _ string) ([]lyrics.ResolvedLine, error) {
+	if f.onLyrics != nil {
+		f.onLyrics(ctx)
+	}
 	return f.lyrics, nil
+}
+
+func TestPlayerLyricsPreservePrefetchBudgetAcrossHTTP(t *testing.T) {
+	t.Parallel()
+	type budget struct {
+		background bool
+		retries    int
+	}
+	got := make(chan budget, 2)
+	fake := &fakePlayerService{onLyrics: func(ctx context.Context) {
+		p, ok := schedule.PriorityFromContext(ctx)
+		got <- budget{ok && p == schedule.BackgroundPriority, schedule.EffectiveMaxRetries(ctx, 3)}
+	}}
+	srv := httptest.NewServer(newServer(t, Deps{Player: fake}).Routes())
+	defer srv.Close()
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []budget{{true, 0}, {false, 3}} {
+		ctx := t.Context()
+		if want.background {
+			ctx = schedule.WithPrefetch(ctx)
+		}
+		if _, err := c.PlayerLyrics(ctx, "12345", "ja"); err != nil {
+			t.Fatal(err)
+		}
+		if b := <-got; b != want {
+			t.Fatalf("lyrics budget = %+v, want %+v", b, want)
+		}
+	}
 }
 
 func (f *fakePlayerService) SongCredits(_ context.Context, _, _ string) (webplayer.SongCredits, error) {

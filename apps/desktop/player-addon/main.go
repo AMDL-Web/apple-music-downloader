@@ -253,7 +253,8 @@ func run(in io.Reader, out io.Writer) error {
 		}
 		lastSongID = s.Song.CatalogID
 		st := playeripc.Status{
-			ID: s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing, Loading: s.Loading || s.Starved,
+			PrefetchID: s.PrefetchID,
+			ID:         s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing, Loading: s.Loading || s.Starved,
 			Ended: s.Ended, Position: s.Position, Duration: s.Duration, Volume: s.Volume,
 			Shuffle: q.shuffle, Repeat: int(s.Repeat),
 			Details: details, DeviceUnavailable: unavailable,

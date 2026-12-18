@@ -210,6 +210,12 @@ paths:
       summary: Read parsed lyrics for a catalog song (local sidecar first, then catalog)
       operationId: getPlayerLyrics
       parameters:
+        - name: ahead
+          in: query
+          description: Use background priority without retries for next-track lookahead.
+          schema:
+            type: string
+            enum: ['1']
         - name: song_id
           in: path
           required: true

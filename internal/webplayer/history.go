@@ -2,8 +2,6 @@ package webplayer
 
 import (
 	"context"
-	"io"
-	"net/http"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
@@ -77,129 +75,25 @@ func (s *Service) startHistoryLocked(owner *playbackOwner) {
 	go func() {
 		defer close(h.done)
 		defer cancel()
-		r := historyReporter(ctx, activity.Config{
-			MediaUserToken: func(context.Context) (string, error) {
-				token, err := owner.account.MediaUserToken(ctx, owner.scope.AccountID, false)
-				return token.MusicToken, err
-			},
-			DeveloperToken: func(context.Context) (string, error) {
-				if err := ctx.Err(); err != nil {
-					return "", err
-				}
-				return s.cfg.Pool.Manager().AMPClient().DeveloperToken(ctx)
-			},
-			Storefront: func(context.Context) (string, error) {
-				return owner.scope.Storefront, ctx.Err()
-			},
-			OnError: func(error) {
-				if s.cfg.Logger != nil && ctx.Err() == nil {
-					s.cfg.Logger.Warn("webplayer history unavailable", "stage", "report")
-				}
-			},
+		r := owner.account.Reporter(ctx, browsernet.ControlOrDefaultRoundTripper(), func(error) {
+			if s.cfg.Logger != nil && ctx.Err() == nil {
+				s.cfg.Logger.Warn("webplayer history unavailable", "stage", "report")
+			}
 		})
-		runHistory(ctx, h.events, r)
+		activity.Forward(r, h.events, historyEvent)
 	}()
 }
 
-func runHistory(ctx context.Context, events <-chan ActivityEvent, r *activity.Reporter) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case e, ok := <-events:
-			if ctx.Err() != nil {
-				return
-			}
-			if !ok {
-				r.Flush(time.Second)
-				return
-			}
-			pos := time.Duration(e.PositionMS) * time.Millisecond
-			dur := time.Duration(e.DurationMS) * time.Millisecond
-			switch e.Kind {
-			case "start":
-				song := activity.Song{
-					ID:        e.SongID,
-					Duration:  dur,
-					Container: activityContainer(e.Container),
-					Mode:      activity.Mode{Shuffle: e.Shuffle, Repeat: e.Repeat},
-				}
-				r.Start(song, pos, e.Resumed)
-			case "end":
-				r.End(e.SongID, pos, e.Reason, dur)
-			case "seek":
-				r.Seek(e.SongID, time.Duration(e.FromMS)*time.Millisecond, pos, dur)
-			}
-		}
+func historyEvent(e ActivityEvent) activity.Event {
+	var origin activity.Origin
+	if e.Container != nil {
+		origin = activity.Origin(*e.Container)
 	}
-}
-
-func activityContainer(c *ActivityContainer) activity.Container {
-	if c == nil {
-		return activity.Container{}
+	return activity.Event{
+		Kind: e.Kind, Reason: e.Reason, Resumed: e.Resumed,
+		Position: time.Duration(e.PositionMS) * time.Millisecond,
+		From:     time.Duration(e.FromMS) * time.Millisecond,
+		Song: activity.Song{ID: e.SongID, Duration: time.Duration(e.DurationMS) * time.Millisecond,
+			Container: origin.Container(), Mode: activity.Mode{Shuffle: e.Shuffle, Repeat: e.Repeat}},
 	}
-	switch c.Kind {
-	case "album":
-		if c.ID == "" {
-			return activity.Container{}
-		}
-		return activity.AlbumContainer(c.ID)
-	case "playlist":
-		if c.ID == "" && c.CatalogID == "" {
-			return activity.Container{}
-		}
-		return activity.PlaylistContainer(c.ID, c.CatalogID, c.Version)
-	case "station":
-		if c.ID == "" {
-			return activity.Container{}
-		}
-		return activity.StationContainer(c.ID)
-	case "artist":
-		return activity.Container{Type: activity.ContainerArtist}
-	default:
-		return activity.Container{}
-	}
-}
-
-func historyReporter(ctx context.Context, cfg activity.Config) *activity.Reporter {
-	cfg.Enabled = func() bool { return ctx.Err() == nil }
-	cfg.HTTPClient = &http.Client{
-		Transport: historyTransport{ctx},
-		Timeout:   15 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	return activity.New(cfg)
-}
-
-type historyTransport struct{ consent context.Context }
-
-func (t historyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if err := t.consent.Err(); err != nil {
-		if r.Body != nil {
-			_ = r.Body.Close()
-		}
-		return nil, err
-	}
-	ctx, cancel := context.WithCancel(r.Context())
-	stop := context.AfterFunc(t.consent, cancel)
-	finish := func() { stop(); cancel() }
-	res, err := browsernet.ControlOrDefaultRoundTripper().RoundTrip(r.WithContext(ctx))
-	if err != nil {
-		finish()
-		return nil, err
-	}
-	res.Body = &historyBody{res.Body, finish}
-	return res, nil
-}
-
-type historyBody struct {
-	io.ReadCloser
-	finish func()
-}
-
-func (b *historyBody) Close() error {
-	defer b.finish()
-	return b.ReadCloser.Close()
 }
