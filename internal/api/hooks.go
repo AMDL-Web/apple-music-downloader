@@ -70,17 +70,19 @@ func (s *Server) setHooksEnabled(w http.ResponseWriter, r *http.Request) {
 // the request from internal/hookpreset in place of URL, Method, Headers and
 // Body.
 type hookWrite struct {
-	Preset      *string            `json:"preset"`
-	Values      map[string]string  `json:"values"`
-	Type        *string            `json:"type"`
-	Enabled     *bool              `json:"enabled"`
-	Events      *[]string          `json:"events"`
-	JobTypes    *[]string          `json:"job_types"`
-	MaxAttempts *int               `json:"max_attempts"`
-	Method      *string            `json:"method"`
-	URL         *string            `json:"url"`
-	Headers     *map[string]string `json:"headers"`
-	Body        *string            `json:"body"`
+	Preset         *string            `json:"preset"`
+	Values         map[string]string  `json:"values"`
+	Type           *string            `json:"type"`
+	Enabled        *bool              `json:"enabled"`
+	Events         *[]string          `json:"events"`
+	JobTypes       *[]string          `json:"job_types"`
+	SkipEmpty      *bool              `json:"skip_empty"`
+	TimeoutSeconds *int               `json:"timeout_seconds"`
+	MaxAttempts    *int               `json:"max_attempts"`
+	Method         *string            `json:"method"`
+	URL            *string            `json:"url"`
+	Headers        *map[string]string `json:"headers"`
+	Body           *string            `json:"body"`
 }
 
 func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +103,8 @@ func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	patch := hooks.WebhookPatch{
-		Enabled: req.Enabled, Events: req.Events, JobTypes: req.JobTypes, MaxAttempts: req.MaxAttempts,
+		Enabled: req.Enabled, Events: req.Events, JobTypes: req.JobTypes,
+		SkipEmpty: req.SkipEmpty, TimeoutSeconds: req.TimeoutSeconds, MaxAttempts: req.MaxAttempts,
 		Method: req.Method, URL: req.URL, Headers: req.Headers, Body: req.Body,
 	}
 	raw := req.Method != nil || req.URL != nil || req.Headers != nil || req.Body != nil
@@ -121,7 +124,7 @@ func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		patch.Method, patch.URL, patch.Headers, patch.Body = &built.Method, &built.URL, &built.Headers, &built.Body
-		patch.Preset, patch.NewEvents = &p.ID, p.Events
+		patch.Preset, patch.NewEvents, patch.NewSkipEmpty = &p.ID, p.Events, p.SkipEmpty
 	case req.Values != nil:
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "values need a preset")
 		return

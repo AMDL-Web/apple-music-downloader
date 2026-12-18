@@ -1,18 +1,13 @@
 package hooks
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
-
-	"amdl/internal/sysproc"
 )
 
 // stderrTailBytes caps how much of a failed exec hook's stderr is kept. The
@@ -34,21 +29,8 @@ func (r *execRunner) Run(ctx context.Context, entry Entry, payload Payload) erro
 		return fmt.Errorf("encode payload: %w", err)
 	}
 
-	cmd := exec.CommandContext(ctx, "sh", "-c", entry.Command)
-	cmd.Dir = entry.Workdir
-	cmd.Stdin = bytes.NewReader(raw)
-	cmd.Env = hookEnv(os.Environ(), payload)
-	// On cancel/timeout, force-close after this grace period so Wait can't
-	// block indefinitely on grandchildren that inherited the pipes.
-	cmd.WaitDelay = 5 * time.Second
-	// Put the command in its own process group and kill the whole group on
-	// timeout, so a shell script's child processes don't outlive the hook.
-	setupProcessGroup(cmd)
-	sysproc.NoConsole(cmd)
-
 	stderr := &tailWriter{limit: stderrTailBytes}
-	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
+	if err := runExecCommand(ctx, entry, raw, hookEnv(os.Environ(), payload), stderr); err != nil {
 		if tail := stderr.String(); tail != "" {
 			return fmt.Errorf("%w: %s", err, tail)
 		}
@@ -99,10 +81,12 @@ func buildEnv(payload Payload) []string {
 		"AMDL_FAILED_ITEMS=" + strconv.Itoa(payload.Job.FailedItems),
 		"AMDL_CANCELLED_ITEMS=" + strconv.Itoa(payload.Job.CancelledItems),
 		"AMDL_OUTPUT_PATHS=" + strings.Join(outputPaths, "\n"),
+		"AMDL_OUTPUT_DIRS=" + strings.Join(payload.OutputDirs, "\n"),
 		"AMDL_JOB_TRIGGER=" + payload.Job.Trigger,
 		"AMDL_JOB_WILL_RETRY=" + strconv.FormatBool(payload.Job.WillRetry),
 		"AMDL_RESOURCE_KIND=" + resource.Kind,
 		"AMDL_RESOURCE_ID=" + resource.ID,
+		"AMDL_ALBUM_UPC=" + resource.UPC,
 	}
 }
 

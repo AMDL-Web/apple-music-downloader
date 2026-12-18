@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/hooks"
@@ -368,5 +369,100 @@ func TestEventsKeepStreamingThroughAFailedRead(t *testing.T) {
 	}
 	if strings.Join(names, ",") != "job_started,job_finished" {
 		t.Fatalf("sent %v; a failed read ended the stream before job_finished", names)
+	}
+}
+
+// TestQueuedHookAppearsPendingInDetailAndFollowJobReceivesOutcome guards the
+// race where both execution slots of a hook pool are busy so a third terminal
+// job's hook is queued before hook_started is written: GET /downloads/{id} must
+// report hooks_pending=true and FollowJob must stay attached until hook_succeeded
+// arrives.
+func TestQueuedHookAppearsPendingInDetailAndFollowJobReceivesOutcome(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	hookServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer hookServer.Close()
+
+	store := openStore(t)
+	hub := events.NewHub()
+	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
+	dispatcher := hooks.NewDispatcher(hooks.Config{Enabled: true, Entries: []hooks.Entry{{
+		Name: "notify", Type: "webhook", Events: []string{"job_finished"}, URL: hookServer.URL,
+	}}}, manager.Event, slog.Default())
+	manager.SetHooks(dispatcher)
+	defer dispatcher.Shutdown(context.Background())
+
+	server := newServer(t, Deps{Store: store, Hub: hub, Manager: manager})
+	ts := newHTTPServer(t, server.Routes())
+	defer ts.Close()
+
+	ctx := context.Background()
+	for _, id := range []string{"busy1", "busy2", "queued3"} {
+		job := domain.Job{ID: id, Input: "song|us|" + id, Type: "song", Status: domain.JobCompleted, CompletedItems: 1}
+		if err := store.CreateJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.Event(ctx, domain.Event{JobID: id, Type: domain.EventJobFinished, Message: "completed"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Occupy both webhook concurrency slots with busy1 and busy2.
+	dispatcher.Dispatch("job_finished", domain.Job{ID: "busy1", Type: "song", Status: domain.JobCompleted, CompletedItems: 1}, nil)
+	dispatcher.Dispatch("job_finished", domain.Job{ID: "busy2", Type: "song", Status: domain.JobCompleted, CompletedItems: 1}, nil)
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("webhook pool did not saturate in time")
+		}
+	}
+
+	// Now dispatch queued3 while both slots are occupied: queued3 is pending
+	// before hook_started is recorded.
+	dispatcher.Dispatch("job_finished", domain.Job{ID: "queued3", Type: "song", Status: domain.JobCompleted, CompletedItems: 1}, nil)
+
+	cl, err := client.New(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := cl.Download(ctx, "queued3")
+	if err != nil {
+		t.Fatalf("Download(queued3): %v", err)
+	}
+	if !detail.HooksPending || !detail.HooksRunning() {
+		t.Fatalf("queued3 detail HooksPending=%v HooksRunning=%v Hooks=%+v, want pending=true running=true", detail.HooksPending, detail.HooksRunning(), detail.Hooks)
+	}
+
+	var seenHookSucceeded bool
+	followErr := make(chan error, 1)
+	go func() {
+		followCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		followErr <- cl.FollowJob(followCtx, "queued3", client.JobHandlers{
+			Event: func(ev domain.Event) {
+				if ev.Type == domain.EventHookSucceeded {
+					seenHookSucceeded = true
+				}
+			},
+		})
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+
+	if err := <-followErr; err != nil {
+		t.Fatalf("FollowJob(queued3): %v", err)
+	}
+	if !seenHookSucceeded {
+		t.Fatal("FollowJob exited without receiving hook_succeeded for queued hook")
 	}
 }
