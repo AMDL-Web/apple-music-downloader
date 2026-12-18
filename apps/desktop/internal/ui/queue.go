@@ -393,8 +393,8 @@ func isHiRes(q string) bool {
 }
 
 // Share both the full label and the queue's gold treatment with Now Playing.
-func qualitySpec(codec string, depth, rate int) (string, bool) {
-	return format.LongQuality(codec, depth, rate), isHiRes(format.Quality(codec, depth, rate, 0))
+func qualitySpec(codec string, depth, rate, bitrate int) (string, bool) {
+	return format.LongQuality(codec, depth, rate, bitrate), isHiRes(format.Quality(codec, depth, rate, bitrate))
 }
 
 // The window heights, in DIPs, below which the queue's top gives up room
