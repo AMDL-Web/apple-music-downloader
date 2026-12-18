@@ -134,8 +134,8 @@ type trackRun struct {
 	// against this track's shared retry budget.
 	fetchRetriesUsed int
 
-	output        outputLease
-	mvClaimedKey  string
+	output       outputLease
+	mvClaimedKey string
 	// slot and record are set for a slot of a record run (processRecordRun):
 	// the run claims the slot's path before it downloads and reports the
 	// slot's outcome (reportSlot). Both nil for a one-off run.

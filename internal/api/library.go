@@ -312,7 +312,7 @@ func (s *Server) recordBody(r *http.Request, kind domain.ResourceKind, id string
 			return nil, err
 		}
 		detail.Tracks = append(detail.Tracks, recordTrack{
-			SongID: mv.ID, Kind: string(domain.ResourceMusicVideo), Position: 1,
+			SongID: mv.ID, Kind: string(domain.ResourceMusicVideo), SongNumber: 1,
 			Name: mv.Name, ArtistName: mv.ArtistName, AlbumName: mv.AlbumName,
 			DurationMS: mv.DurationMS, Wanted: true, Availability: domain.Available,
 			Files: orEmpty(slots[mv.ID]),

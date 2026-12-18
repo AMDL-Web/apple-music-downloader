@@ -378,6 +378,7 @@ export function SearchCard({ s, term, tooLong, inputRef, openHit, focusArtist, r
       onGroup=${onGroup}
       onAll=${onAllResults}
       onMore=${s.more}
+      onEnsureGroup=${s.ensureGroup}
     />`;
   } else {
     content = html`<${Groups} data=${search.data} loading=${loading} row=${row} onGroup=${onGroup} />`;

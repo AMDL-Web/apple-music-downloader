@@ -592,9 +592,9 @@ func TestMusicVideoFallbackOnHTTP404AndMD5Mismatch(t *testing.T) {
 	goodMD5 := hex.EncodeToString(goodSum[:])
 
 	for _, tc := range []struct {
-		name      string
-		bad1080   bool
-		badMD5    bool
+		name    string
+		bad1080 bool
+		badMD5  bool
 	}{
 		{name: "http_404_on_1080p_falls_back_to_720p", bad1080: true},
 		{name: "md5_mismatch_on_1080p_falls_back_to_720p", badMD5: true},

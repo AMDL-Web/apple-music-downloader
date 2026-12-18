@@ -348,7 +348,7 @@ function RecordTrack({ t, n, artist, usual, multi, disabled, onReset }) {
     </span>
     <span class="rtrack-menu">
       ${done || (s.main && ['failed', 'given_up', 'missing'].includes(s.main.audio_state))
-        ? html`<${MenuButton} className="rtrack-btn" size="sm" label=${`Actions for ${t.name}`} title=${disabled ? 'Pause it first' : 'More actions'} heading=${t.name} disabled=${disabled} items=${TRACK_ITEMS} onChoose=${onReset} />`
+        ? html`<${MenuButton} className="rtrack-btn" size="sm" label=${`Actions for ${t.name}`} title=${disabled ? 'Pause it first' : 'More actions'} heading=${t.name} disabled=${disabled} items=${t.kind === 'music-video' ? MV_RESET_ITEMS : TRACK_ITEMS} onChoose=${onReset} />`
         : null}
     </span>
     ${s.note || dmg || fb

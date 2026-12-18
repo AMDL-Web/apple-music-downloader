@@ -98,6 +98,7 @@ export function createSearcher({ search, onChange = () => {}, cache = new Map() 
   let st = { term: '', storefront: '', status: 'idle', data: null, error: null, stale: false, more: {} };
   let ctrl = null;
   const moreCtrls = new Map();
+  const emptyProbed = new Set();
   let disposed = false;
   const set = (next) => {
     st = next;
@@ -186,6 +187,41 @@ export function createSearcher({ search, onChange = () => {}, cache = new Map() 
           (error) => {
             if (moreCtrls.get(group) !== mine || mine.signal.aborted || ABORTED(error)) return;
             moreCtrls.delete(group);
+            set({ ...st, more: { ...st.more, [group]: 'error' } });
+          },
+        );
+    },
+    ensureGroup(group) {
+      const data = st.status === 'ready' ? st.data : null;
+      if (!data || !st.term || moreCtrls.has(group)) return;
+      const g = data[group];
+      if ((g && Array.isArray(g.items) && g.items.length > 0) || (g && g.next_offset)) return;
+      const probeKey = `${keyOf(st.term, st.storefront)}\0${group}`;
+      if (emptyProbed.has(probeKey)) return;
+      emptyProbed.add(probeKey);
+      const term = st.term;
+      const sf = st.storefront;
+      const mine = new AbortController();
+      moreCtrls.set(group, mine);
+      set({ ...st, more: { ...st.more, [group]: 'loading' } });
+      const apiType = (SEARCH_GROUPS.find((x) => x.id === group) || {}).apiType || group;
+      const query = sf ? { term, storefront: sf, types: apiType, limit: SEARCH_MORE } : { term, types: apiType, limit: SEARCH_MORE };
+      Promise.resolve()
+        .then(unlessAborted(mine.signal, () => search(query, mine.signal)))
+        .then(
+          (page) => {
+            if (moreCtrls.get(group) !== mine || mine.signal.aborted) return;
+            moreCtrls.delete(group);
+            const next = { ...st.data, [group]: appendPage(st.data[group], page && page[group]) };
+            remember(cache, keyOf(term, sf), next);
+            const more = { ...st.more };
+            delete more[group];
+            set({ ...st, data: next, more });
+          },
+          (error) => {
+            if (moreCtrls.get(group) !== mine || mine.signal.aborted || ABORTED(error)) return;
+            moreCtrls.delete(group);
+            emptyProbed.delete(probeKey);
             set({ ...st, more: { ...st.more, [group]: 'error' } });
           },
         );

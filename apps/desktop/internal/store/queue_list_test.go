@@ -17,12 +17,12 @@ import (
 // queueFake serves the record lists by activity, a page at a time, and
 // the station runs, as the backend does.
 type queueFake struct {
-	mu        sync.Mutex
+	mu          sync.Mutex
 	albums      []client.AlbumRecord
 	playlists   []client.PlaylistRecord
 	musicVideos []client.MusicVideoRecord
 	stations    []domain.Job
-	reads     map[string]int
+	reads       map[string]int
 }
 
 func (f *queueFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {

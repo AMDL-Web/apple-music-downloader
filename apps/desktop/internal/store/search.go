@@ -107,6 +107,9 @@ type Search struct {
 	songWatch map[string]time.Time
 	// songReading counts the reads of the songs shown that are out.
 	songReading int
+	// emptyProbed tracks per-generation single-group fallback probes (e.g.
+	// music-videos omitted by Apple's multi-type search).
+	emptyProbed map[string]int
 }
 
 // ArtistPages is one artist, its non-empty native Apple Music shelves, and the
@@ -280,6 +283,9 @@ func (s *Store) applySearch(gen int, term string, r client.SearchResult, err err
 	q.cache.put(q.key, r)
 	q.Status, q.Result, q.Stale, q.Err = SearchReady, &r, false, ""
 	s.markDirty(DirtySearch)
+	if q.Focus == "music-videos" {
+		s.ensureFocusedGroup(q.Focus)
+	}
 }
 
 // MoreSearch reads group's next page and adds it after the hits shown.
@@ -377,6 +383,38 @@ func (s *Store) FocusGroup(group string) {
 		s.Search.Focus = group
 		s.markDirty(DirtySearch)
 	}
+	if group == "music-videos" {
+		s.ensureFocusedGroup(group)
+	}
+}
+
+// ensureFocusedGroup runs a single type-scoped search when Apple's multi-type
+// catalog search omitted music-videos for a query dominated by other types.
+func (s *Store) ensureFocusedGroup(group string) {
+	q := &s.Search
+	if q.Status != SearchReady || q.Result == nil || s.client == nil || q.More[group] == PageLoading {
+		return
+	}
+	if g := hitGroup(q.Result, group); g != nil && (len(g.Items) > 0 || g.NextOffset > 0) {
+		return
+	}
+	if q.emptyProbed == nil {
+		q.emptyProbed = map[string]int{}
+	}
+	if q.emptyProbed[group] == q.gen {
+		return
+	}
+	q.emptyProbed[group] = q.gen
+	if q.More == nil {
+		q.More = map[string]PageState{}
+	}
+	q.More[group] = PageLoading
+	s.markDirty(DirtySearch)
+	c, ctx, gen, term, storefront := s.client, s.ctx, q.gen, q.Term, s.searchStorefrontFor(q.Term)
+	go func() {
+		r, err := c.Search(ctx, client.SearchQuery{Term: term, Storefront: storefront, Types: []string{group}, Limit: SearchMore})
+		s.postIf(ctx, func() { s.applyMore(gen, term, group, hitGroup(&r, group), err) })
+	}()
 }
 
 // appendPage is g with page's hits after its own, each id once, and page's
