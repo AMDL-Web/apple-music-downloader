@@ -1070,16 +1070,24 @@ func TestColdBrowserGridYieldsWithoutDelayingReturns(t *testing.T) {
 	t.Parallel()
 	for _, size := range [][2]int{{1280, 800}, {2560, 1440}} {
 		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
-			testGridReturn(t, size[0], size[1])
+			testGridReturn(t, size[0], size[1], true, false)
 		})
 	}
 }
 
-func testGridReturn(t *testing.T, w, h int) {
+// There are no transparent entry frames to work in if motion is off.
+// The first scroll after a response must already target the new grid.
+func TestColdBrowserGridWithoutTransition(t *testing.T) {
+	t.Parallel()
+	t.Run("still", func(t *testing.T) { testGridReturn(t, 1280, 800, false, false) })
+	t.Run("reduce-motion", func(t *testing.T) { testGridReturn(t, 1280, 800, true, true) })
+}
+
+func testGridReturn(t *testing.T, w, h int, motion, reduced bool) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.BrowserConsole = true
-	a.PageMotion = true
+	a.PageMotion = motion
 	for i := range 200 {
 		a.Store.Library.Apple.Items = append(a.Store.Library.Apple.Items, domain.AppleLibraryItem{
 			ID: strconv.Itoa(i), Name: fmt.Sprintf("作品 %03d", i), ArtistName: "Artist",
@@ -1090,13 +1098,19 @@ func testGridReturn(t *testing.T, w, h int) {
 	songs := appleStageKey{account: "one", kind: "songs", state: "list"}
 	stage := ui.NewSignal(reading)
 	var shown func() appleStageKey
-	tt := ui.NewTester(func() {
+	tt := ui.NewTesterWith(func() {
 		a.ensureSignals()
 		shown = a.appleGridStage(stage.Get, func() string { return "" })
-	}, float32(w), float32(h))
+	}, float32(w), float32(h), ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: reduced}})
 	defer tt.Close()
 	stage.Set(grid)
 	tt.Frame()
+	if !motion || reduced {
+		if shown() != grid {
+			t.Fatal("ready grid waited for a disabled transition")
+		}
+		return
+	}
 	if shown() != reading {
 		t.Fatal("cold grid ran in a single frame")
 	}

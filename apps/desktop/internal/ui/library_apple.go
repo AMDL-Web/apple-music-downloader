@@ -121,13 +121,13 @@ var (
 // (including a back navigation) bypass this work entirely.
 func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) func() appleStageKey {
 	web := a.BrowserConsole || runtime.GOOS == "js"
-	if !web && !a.PageMotion {
+	if !a.PageMotion {
 		return stage
 	}
 	c := ui.Current()
 	shown := ui.NewSignal(appleStageKey{})
 	ui.Watch(stage, func(next, prev appleStageKey) {
-		if (!web && (!a.PageMotion || c.Preferences().ReduceMotion)) || prev.state != "reading" || next.state != "list" || prev.kind != next.kind || prev.account != next.account || c.WindowHidden().Peek() {
+		if !a.PageMotion || c.Preferences().ReduceMotion || prev.state != "reading" || next.state != "list" || prev.kind != next.kind || prev.account != next.account || c.WindowHidden().Peek() {
 			shown.Set(next)
 			return
 		}
@@ -162,7 +162,7 @@ func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) f
 			grid.left += 40 + 12 // cover and gap in appleRow
 		}
 		changed := func() bool {
-			return c.WindowHidden().Peek() || st.Y() != 0 || st.Scrolling() || filter() != query || a.pageWidth() != width || c.Size().Peek().Height != height
+			return !a.PageMotion || c.Preferences().ReduceMotion || c.WindowHidden().Peek() || st.Y() != 0 || st.Scrolling() || filter() != query || a.pageWidth() != width || c.Size().Peek().Height != height
 		}
 		if !web {
 			// The native list can mount immediately. Fill the atlas a few
