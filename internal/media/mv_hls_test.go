@@ -1001,8 +1001,7 @@ func TestProcessMusicVideoClassicRespectsMaxQualityCap(t *testing.T) {
 
 		var mu sync.Mutex
 		var requested1080 bool
-		var srv *httptest.Server
-		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/master.m3u8":
 				http.Error(w, "hls unavailable", http.StatusServiceUnavailable)
@@ -1082,8 +1081,7 @@ func TestProcessMusicVideoClassicRespectsMaxQualityCap(t *testing.T) {
 
 		var mu sync.Mutex
 		var requested1080 bool
-		var srv *httptest.Server
-		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/classic-1080p.m4v":
 				mu.Lock()
