@@ -57,6 +57,7 @@ export function PresetGrid({ presets, error, onRetry, onPick, disabled, scope = 
 function PresetField({ preset, field, value, onChange }) {
   const id = `hook-${preset.id}-${field.key}`;
   const placeholder = field.placeholder || field.default || '';
+  const [shown, setShown] = useState(false);
   if (Array.isArray(field.choices) && field.choices.length) {
     return html`<div class="form-row">
       <span class="field-label" id=${`${id}-label`}>${field.label}</span>
@@ -75,14 +76,30 @@ function PresetField({ preset, field, value, onChange }) {
   };
   return html`<div class="form-row">
     <label class="field-label" for=${id}>${field.label}</label>
-    ${field.multiline ? html`<textarea ...${common} rows="4"></textarea>` : html`<input ...${common} type=${field.secret ? 'password' : 'text'} />`}
+    ${field.multiline
+      ? html`<textarea ...${common} rows="4"></textarea>`
+      : field.secret
+        ? html`<span class="field-secret">
+            <input ...${common} type=${shown ? 'text' : 'password'} />
+            <${Button}
+              variant="ghost"
+              size="sm"
+              icon=${shown ? 'eye-off' : 'eye'}
+              className="field-secret-toggle"
+              aria-label=${shown ? `Hide ${field.label}` : `Show ${field.label}`}
+              aria-pressed=${String(shown)}
+              aria-controls=${id}
+              onClick=${() => setShown((v) => !v)}
+            />
+          </span>`
+        : html`<input ...${common} type="text" />`}
   </div>`;
 }
 
-function CheckSet({ id, label, options, isOn, onToggle }) {
+function CheckSet({ id, label, options, isOn, onToggle, groupClass }) {
   return html`<div class="form-row">
     <span class="field-label" id=${id}>${label}</span>
-    <div class="check-group" role="group" aria-labelledby=${id}>
+    <div class=${groupClass ? `check-group ${groupClass}` : 'check-group'} role="group" aria-labelledby=${id}>
       ${options.map(
         (o) => html`<label key=${o.id} class="check" data-choice=${o.id}>
           <input type="checkbox" checked=${isOn(o.id)} onChange=${() => onToggle(o.id)} />
@@ -210,6 +227,7 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
             <${CheckSet}
               id="hook-types-label"
               label="For"
+              groupClass="hook-types-grid"
               options=${[{ id: 'all', label: 'All' }, ...HOOK_TYPES]}
               isOn=${(id) => (id === 'all' ? d.types.length === 0 : d.types.includes(id))}
               onToggle=${(id) => set({ types: toggleType(d.types, id) })}

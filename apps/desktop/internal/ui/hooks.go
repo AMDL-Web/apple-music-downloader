@@ -62,21 +62,29 @@ type hookSheet struct {
 	since         time.Time
 	err           string
 
-	nameSig     *ui.Signal[string]
-	debounceSig *ui.Signal[string]
-	fieldSigs   map[string]*ui.Signal[string]
-	choiceSigs  map[string]*ui.Signal[int]
+	nameSig      *ui.Signal[string]
+	skipEmptySig *ui.Signal[bool]
+	debounceSig  *ui.Signal[string]
+	fieldSigs    map[string]*ui.Signal[string]
+	secretShown  map[string]*ui.Signal[bool]
+	choiceSigs   map[string]*ui.Signal[int]
 }
 
 func (d *hookSheet) ensureSignals() {
 	if d.nameSig == nil {
 		d.nameSig = ui.NewSignal(d.name)
 	}
+	if d.skipEmptySig == nil {
+		d.skipEmptySig = ui.NewSignal(d.skipEmpty)
+	}
 	if d.debounceSig == nil {
 		d.debounceSig = ui.NewSignal(d.debounce)
 	}
 	if d.fieldSigs == nil {
 		d.fieldSigs = map[string]*ui.Signal[string]{}
+	}
+	if d.secretShown == nil {
+		d.secretShown = map[string]*ui.Signal[bool]{}
 	}
 	if d.choiceSigs == nil {
 		d.choiceSigs = map[string]*ui.Signal[int]{}
@@ -88,6 +96,9 @@ func (d *hookSheet) ensureSignals() {
 				v = *p
 			}
 			d.fieldSigs[k] = ui.NewSignal(v)
+		}
+		if d.secretShown[k] == nil {
+			d.secretShown[k] = ui.NewSignal(false)
 		}
 	}
 	for k, p := range d.choice {
@@ -514,10 +525,11 @@ func (a *App) choosePreset(d *hookSheet, id string) {
 	p, _ := a.findPreset(id)
 	d.preset, d.err = id, ""
 	d.fields, d.choice = map[string]*string{}, map[string]*int{}
-	d.fieldSigs, d.choiceSigs = map[string]*ui.Signal[string]{}, map[string]*ui.Signal[int]{}
+	d.fieldSigs, d.secretShown, d.choiceSigs = map[string]*ui.Signal[string]{}, map[string]*ui.Signal[bool]{}, map[string]*ui.Signal[int]{}
 	for _, f := range p.Fields {
 		d.fields[f.Key] = new(string)
 		d.fieldSigs[f.Key] = ui.NewSignal("")
+		d.secretShown[f.Key] = ui.NewSignal(false)
 		i := max(0, slices.Index(f.Choices, f.Default))
 		d.choice[f.Key] = &i
 		d.choiceSigs[f.Key] = ui.NewSignal(i)
@@ -544,6 +556,11 @@ func (a *App) choosePreset(d *hookSheet, id string) {
 		d.nameSig = ui.NewSignal(d.name)
 	}
 	d.skipEmpty = p.SkipEmpty
+	if d.skipEmptySig != nil {
+		d.skipEmptySig.Set(d.skipEmpty)
+	} else {
+		d.skipEmptySig = ui.NewSignal(d.skipEmpty)
+	}
 	if p.DebounceSeconds > 0 {
 		d.debounce = strconv.Itoa(p.DebounceSeconds)
 	} else {
@@ -770,9 +787,11 @@ func (a *App) hookForm(d *hookSheet) {
 						})
 					default:
 						fSig := d.fieldSigs[f.Key]
-						in := field(key, fSig, placeholder, true)
+						var in *ui.TextInputElement
 						if f.Secret {
-							in.Password(true)
+							_, in = fieldBoxSecret(key, fSig, d.secretShown[f.Key], placeholder, true)
+						} else {
+							in = field(key, fSig, placeholder, true)
 						}
 						in.OnChange(func() {
 							*d.fields[f.Key] = fSig.Peek()
@@ -861,14 +880,12 @@ func (a *App) hookForm(d *hookSheet) {
 				}
 			})
 		})
-		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			choiceChip("hook-skip-empty", locales.HookSkipEmpty(), func() bool {
-				_ = a.sig.revHookForm.Get()
-				return d.skipEmpty
-			}, func() {
-				d.skipEmpty = !d.skipEmpty
+		ui.Row().Key("hook-skip-empty-row").Style(style.Reverse(true), style.Gap(12), style.Align(style.Center)).Children(func() {
+			toggle("hook-skip-empty", d.skipEmptySig, locales.HookSkipEmpty()).OnChange(func() {
+				d.skipEmpty = d.skipEmptySig.Peek()
 				a.Sync()
 			})
+			ui.Text(locales.HookSkipEmpty()).Style(style.FontSize(13), style.FontWeight(500), style.Grow(1))
 		})
 		if a.hookSheetIsLibrary(d) {
 			ui.Column().Style(style.Gap(6)).Children(func() {
