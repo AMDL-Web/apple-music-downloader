@@ -20,14 +20,17 @@ type fakePlayerService struct {
 	streams    []webplayer.StreamOption
 	streamsErr error
 	lyrics     []lyrics.ResolvedLine
-	onLyrics   func(context.Context)
+	onRequest  func(context.Context)
 	credits    webplayer.SongCredits
 	motion     string
 	activities []webplayer.ActivityEvent
 	revoked    bool
 }
 
-func (f *fakePlayerService) Resolve(_ context.Context, _ webplayer.ResolveRequest) (webplayer.ResolveResult, error) {
+func (f *fakePlayerService) Resolve(ctx context.Context, _ webplayer.ResolveRequest) (webplayer.ResolveResult, error) {
+	if f.onRequest != nil {
+		f.onRequest(ctx)
+	}
 	return f.resolveRes, f.resolveErr
 }
 
@@ -36,20 +39,20 @@ func (f *fakePlayerService) Streams(_ context.Context, _ string) ([]webplayer.St
 }
 
 func (f *fakePlayerService) Lyrics(ctx context.Context, _, _ string) ([]lyrics.ResolvedLine, error) {
-	if f.onLyrics != nil {
-		f.onLyrics(ctx)
+	if f.onRequest != nil {
+		f.onRequest(ctx)
 	}
 	return f.lyrics, nil
 }
 
-func TestPlayerLyricsPreservePrefetchBudgetAcrossHTTP(t *testing.T) {
+func TestPlayerPreservesPrefetchBudgetAcrossHTTP(t *testing.T) {
 	t.Parallel()
 	type budget struct {
 		background bool
 		retries    int
 	}
 	got := make(chan budget, 2)
-	fake := &fakePlayerService{onLyrics: func(ctx context.Context) {
+	fake := &fakePlayerService{onRequest: func(ctx context.Context) {
 		p, ok := schedule.PriorityFromContext(ctx)
 		got <- budget{ok && p == schedule.BackgroundPriority, schedule.EffectiveMaxRetries(ctx, 3)}
 	}}
@@ -60,6 +63,12 @@ func TestPlayerLyricsPreservePrefetchBudgetAcrossHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []budget{{true, 0}, {false, 3}} {
+		if _, err := c.ResolvePlayer(t.Context(), client.PlayerResolveRequest{SongID: "12345", Ahead: want.background}); err != nil {
+			t.Fatal(err)
+		}
+		if b := <-got; b != want {
+			t.Fatalf("resolve budget = %+v, want %+v", b, want)
+		}
 		ctx := t.Context()
 		if want.background {
 			ctx = schedule.WithPrefetch(ctx)

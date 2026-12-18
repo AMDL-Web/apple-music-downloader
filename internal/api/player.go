@@ -32,6 +32,14 @@ func (s *Server) requirePlayer(w http.ResponseWriter) bool {
 	return true
 }
 
+// Restore the caller's scheduling class across the HTTP boundary.
+func playerRequestContext(r *http.Request, ahead bool) context.Context {
+	if ahead {
+		return schedule.WithPrefetch(r.Context())
+	}
+	return r.Context()
+}
+
 func (s *Server) resolvePlayer(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlayer(w) {
 		return
@@ -40,7 +48,7 @@ func (s *Server) resolvePlayer(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req, true) {
 		return
 	}
-	res, err := s.player.Resolve(r.Context(), req)
+	res, err := s.player.Resolve(playerRequestContext(r, req.Ahead), req)
 	if err != nil {
 		if errors.Is(err, webplayer.ErrInvalidSongID) {
 			writeError(w, http.StatusBadRequest, CodeInvalidRequest, "song_id must be an Apple Music catalog id")
@@ -120,10 +128,7 @@ func (s *Server) playerLyrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lang := strings.TrimSpace(r.URL.Query().Get("lang"))
-	ctx := r.Context()
-	if r.URL.Query().Get("ahead") == "1" {
-		ctx = schedule.WithPrefetch(ctx)
-	}
+	ctx := playerRequestContext(r, r.URL.Query().Get("ahead") == "1")
 	lines, err := s.player.Lyrics(ctx, songID, lang)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, CodeUpstreamError, "failed to load lyrics")

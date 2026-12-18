@@ -10340,6 +10340,7 @@ components:
           type: string
         ahead:
           type: boolean
+          description: Speculative next-track resolution uses background priority and no extra retries.
         refresh:
           type: boolean
     PlayerStreamOption:
