@@ -1394,3 +1394,39 @@ func TestSearchCoverGrowCloseLandingHasNoBorderShrinkOrWhiteTail(t *testing.T) {
 			lastRed.W, landedRed.W, shrink)
 	}
 }
+
+// Keep a mounted wall cover subscribed to its artwork, without looking up
+// that artwork again on every tick of another cover's flight.
+func TestWallCoverIgnoresUnrelatedFlight(t *testing.T) {
+	// Observe the real artwork key function. This test owns the package hook.
+	ui.TakeTurn(t)
+	key := artKey
+	defer func() { artKey = key }()
+	var seen string
+	artKey = func(template string, px int) (string, int) {
+		seen = template
+		return key(template, px)
+	}
+	a, _ := newTestApp(remoteSettings())
+	a.Art = nil
+	a.ensureSignals()
+	item := ui.NewStore(wallJobSnap{ID: "tile", ArtworkURL: "first"})
+	tt := ui.NewTester(func() { a.wallCover(item, wallTile) }, 160, 100)
+	defer tt.Close()
+	tt.Frame()
+	if seen != "first" {
+		t.Fatal("missing initial artwork lookup")
+	}
+	seen = ""
+	a.fly.moving, a.fly.from = true, "wall:another"
+	bumpSignal(a.sig.fly)
+	tt.Frame()
+	if seen != "" {
+		t.Fatal("an unrelated flight recomputed the wall artwork key")
+	}
+	item.Update(func(s *wallJobSnap) { s.ArtworkURL = "replacement" })
+	tt.Frame()
+	if seen != "replacement" {
+		t.Fatal("stale artwork after an in-place queue update")
+	}
+}

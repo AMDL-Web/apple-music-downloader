@@ -329,6 +329,7 @@ func (a *App) albumScreen(_ float32) {
 				return a.pageHead(ui.Untrack(layoutFn), p, j, pal, hc, &hcLive)
 			}
 			coverFn := func(size float32) ui.Element {
+				holdArt, holdMotion, place := a.holdArt, a.holdMotion, a.placeCover
 				el := widgets.ShowCover(func() widgets.Cover {
 					_ = a.sig.revJobStatus.Get()
 					_ = a.sig.revAlbum.Get()
@@ -345,7 +346,7 @@ func (a *App) albumScreen(_ float32) {
 						ArtTemplate:  artwork,
 						ArtPx:        512,
 						Image:        a.Art.Preview(artwork),
-						HoldArt:      a.holdArt,
+						HoldArt:      holdArt,
 						ArtKey:       artKey,
 						Placeholder:  a.pagePalette().Bg,
 						Size:         size,
@@ -357,8 +358,8 @@ func (a *App) albumScreen(_ float32) {
 						Border:       border,
 						Video:        video,
 						VideoFadeOut: videoFade,
-						HoldVideo:    a.holdMotion,
-						Place:        a.placeCover,
+						HoldVideo:    holdMotion,
+						Place:        place,
 					}
 				}).Label(locales.AlbumArtworkLabel())
 				a.flyCoverSlot(el)
@@ -778,16 +779,30 @@ func (a *App) pageFigures(l heroLayout, p *store.AlbumPage, j *store.Job, f albu
 		}
 		n = count(r.TracksDone, partialTotal)
 	}
+	// Only a catalog band's duration and playlist count need the tracks.
+	// Cover and palette reads run throughout a flight.
+	var duration time.Duration
+	playlist := p.Kind() == domain.ResourcePlaylist
+	artists := map[string]bool{}
+	if p.Status == store.SearchReady {
+		for i := range p.Album.Tracks {
+			t := &p.Album.Tracks[i]
+			duration += time.Duration(t.DurationMS) * time.Millisecond
+			if playlist {
+				artists[t.ArtistName] = true
+			}
+		}
+	}
 	length := figure{name: locales.AlbumFigureLength(), value: "—"}
-	if m := int(f.length.Round(time.Minute) / time.Minute); m > 0 {
+	if m := int(duration.Round(time.Minute) / time.Minute); m > 0 {
 		length = figure{name: locales.AlbumFigureLength(), value: strconv.Itoa(m), unit: locales.AlbumFigureMinUnit()}
 	}
-	if p.Kind() == domain.ResourcePlaylist {
-		artists := "—"
-		if f.artists > 0 {
-			artists = strconv.Itoa(f.artists)
+	if playlist {
+		count := "—"
+		if len(artists) > 0 {
+			count = strconv.Itoa(len(artists))
 		}
-		return []figure{{name: locales.AlbumFigureArtists(), value: artists}, length, where, n}
+		return []figure{{name: locales.AlbumFigureArtists(), value: count}, length, where, n}
 	}
 	return []figure{a.releaseFigure(l, f.releaseDate), {name: locales.AlbumFigureGenre(), value: firstNonEmptyStr(f.genre, "—")}, length, n}
 }

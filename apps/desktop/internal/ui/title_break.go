@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,8 +20,8 @@ func titleBreak(text string, size, width float32) string {
 }
 
 func titleBreakWith(c *ui.Context, text string, size, width float32) string {
-	cjk := isCJK() || hasCJK(text)
-	return breakMeasuredTitle(text, width, func(s string) float32 { return titleWidthFor(c, s, size, cjk) })
+	st := displayStyleFor(text, size)
+	return breakMeasuredTitle(text, width, func(s string) float32 { return titleWidthFor(c, s, st) })
 }
 
 func breakMeasuredTitle(text string, width float32, measure func(string) float32) string {
@@ -67,11 +68,10 @@ func breakMeasuredTitle(text string, width float32, measure func(string) float32
 
 // titleWidthFor measures s with the exact display typography (cjk vs Latin)
 // that display(title, size) uses when painting the full title.
-func titleWidthFor(c *ui.Context, s string, size float32, cjk bool) float32 {
+func titleWidthFor(c *ui.Context, s string, st style.Attr) float32 {
 	if s == "" {
 		return 0
 	}
-	st := displayTextStyle(size, cjk)
 	if c != nil {
 		return c.ShapeText(s, st, 0).Width
 	}
@@ -80,7 +80,7 @@ func titleWidthFor(c *ui.Context, s string, size float32, cjk bool) float32 {
 
 // titleWidth is how wide s is set as display sets it at size.
 func titleWidth(s string, size float32) float32 {
-	return titleWidthFor(nil, s, size, isCJK() || hasCJK(s))
+	return titleWidthFor(nil, s, displayStyleFor(s, size))
 }
 
 // qualifierOpen pairs each bracket a title's qualifiers open with the one

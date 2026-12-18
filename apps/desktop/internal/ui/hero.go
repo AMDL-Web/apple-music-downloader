@@ -514,8 +514,7 @@ func (a *App) restFadeTransition(el ui.Element) {
 			return a.scaledAttr(
 				fadeSwapAttr,
 				fadeSwapTransition,
-				style.Enter(style.Opacity(0)),
-				style.Exit(style.Opacity(0)),
+				fadeBoth,
 			)
 		}
 		return ui.Animate(nil)
