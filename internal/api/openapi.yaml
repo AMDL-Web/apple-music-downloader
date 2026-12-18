@@ -194,6 +194,8 @@ paths:
           $ref: '#/components/responses/Error'
         '406':
           $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
         '502':
           $ref: '#/components/responses/Error'
         '503':
@@ -10337,6 +10339,7 @@ components:
       properties:
         video_id:
           type: string
+          pattern: '^[0-9]+$'
         storefront:
           type: string
         quality:

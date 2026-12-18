@@ -383,7 +383,13 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 		s.crossfadeCancel = nil
 		s.crossfading = false
 	}
+	if s.prefetchCancel != nil {
+		s.prefetchCancel()
+		s.prefetchCancel = nil
+	}
+	s.prefetchSeq++
 	a.player.engine.StopAll()
+	s.activeGen++
 	a.closeWebVideo(s)
 
 	s.displayIndex = displayIndex
@@ -608,6 +614,9 @@ func (a *App) schedulePrefetch(s *webSession) {
 		return
 	}
 	nextTrack := s.queue[occ]
+	if s.video != nil || nextTrack.IsVideo {
+		return
+	}
 	prefs := a.settings.AudioPreferences.Normalized()
 	streamPref := prefs.Stream
 	if s.prefetch != nil &&
@@ -652,7 +661,7 @@ func (a *App) schedulePrefetch(s *webSession) {
 }
 
 func (a *App) maybeStartCrossfade(s *webSession) {
-	if s == nil || !s.playing || s.loading || s.crossfading || s.crossfadeSec <= 0 || s.prefetch == nil || a.player.engine == nil || s.switchCancel != nil || s.stagedSwitch != nil || s.hasRetiring {
+	if s == nil || s.video != nil || !s.playing || s.loading || s.crossfading || s.crossfadeSec <= 0 || s.prefetch == nil || a.player.engine == nil || s.switchCancel != nil || s.stagedSwitch != nil || s.hasRetiring {
 		return
 	}
 	dur := a.effectiveDurationSec(s)
@@ -678,6 +687,10 @@ func (a *App) maybeStartCrossfade(s *webSession) {
 		return
 	}
 	nextTrack := s.queue[occ]
+	if nextTrack.IsVideo {
+		s.prefetch = nil
+		return
+	}
 	fromSlot := s.activeSlot
 	toSlot := 1 - fromSlot
 	s.prefetch = nil
@@ -740,7 +753,7 @@ func (a *App) maybeStartCrossfade(s *webSession) {
 
 func (a *App) handleAudioEvent(ev audioEvent) {
 	s := a.player.session
-	if s == nil || a.quitting || ev.slot != s.activeSlot || ev.gen != s.activeGen {
+	if s == nil || s.video != nil || a.quitting || ev.slot != s.activeSlot || ev.gen != s.activeGen {
 		return
 	}
 	switch ev.kind {

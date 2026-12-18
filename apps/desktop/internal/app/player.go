@@ -392,9 +392,6 @@ func (a *App) startSingleAudioInMixed(mq *mixedQueue, track listening.Track, dis
 		Origin:           track.Origin,
 		Repeat:           0,
 	}
-	if mq.order.Repeat == 1 {
-		start.Repeat = 1
-	}
 	lib.SetListeningHistory(start.ListeningHistory)
 	a.pushMixedStatus(mq, listening.Status{
 		ID:       track.ID,
@@ -429,7 +426,7 @@ func (a *App) startSingleAudioInMixed(mq *mixedQueue, track listening.Track, dis
 			post(func() {
 				a.player.session = nil
 				a.pushMixedStatus(mq, listening.Status{
-					ID: track.ID, Index: displayIndex, Volume: a.player.volume,
+					ID: track.ID, Index: mq.displayIndex, Volume: a.player.volume,
 					Shuffle: mq.order.Shuffle, Repeat: mq.order.Repeat, Order: mq.orderSlice(), Failure: "component",
 				})
 			})
@@ -443,16 +440,17 @@ func (a *App) startSingleAudioInMixed(mq *mixedQueue, track listening.Track, dis
 		err := lib.Play(ctx, playerinstall.Path(data), start, controls, func(st listening.Status) {
 			post(func() {
 				before := p.State.Peek()
-				st.Index = displayIndex
+				curIdx := mq.displayIndex
+				st.Index = curIdx
 				st.Shuffle = mq.order.Shuffle
 				st.Repeat = mq.order.Repeat
 				st.Order = mq.orderSlice()
 				if !st.Loading && p.SwitchingStream.Peek() != "" {
 					p.SwitchingStream.Set("")
 				}
-				// Detect natural end of the single audio track inside a mixed queue.
-				if !advanced && mq.order.Repeat != playeripc.RepeatOne && (st.Ended || (before.Playing && !st.Playing && !st.Loading && st.Failure == "" && st.Duration > 0 && st.Position >= st.Duration-500*time.Millisecond)) {
-					if nextIdx := mq.order.AutoNext(displayIndex); nextIdx >= 0 {
+				// Advance through the mixed queue strictly on authoritative natural end.
+				if !advanced && st.Ended && st.Failure == "" {
+					if nextIdx := mq.order.AutoNext(curIdx); nextIdx >= 0 {
 						advanced = true
 						a.startMixedDisplayIndex(mq, nextIdx, "", 0)
 						return

@@ -14,6 +14,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
@@ -62,10 +63,8 @@ func classicVideoQualityTier(flavor string) string {
 		return "1080p"
 	case "hdmv", "720p":
 		return "720p"
-	case "480p":
+	case "480p", "sdmv", "sd":
 		return "480p"
-	case "sdmv", "sd":
-		return "sd"
 	default:
 		return strings.ToLower(strings.TrimSpace(flavor))
 	}
@@ -177,8 +176,11 @@ func (l *Library) ResolveVideo(parent context.Context, storefront, videoID, qual
 	}
 
 	reqQuality := quality
-	if reqQuality == "" || reqQuality == "local" {
+	switch reqQuality {
+	case "", "local":
 		reqQuality = "best"
+	case "sd", "sdmv":
+		reqQuality = "480p"
 	}
 	ordered, err := amclassic.OrderClassicAssets(videos, reqQuality, true)
 	if err != nil || len(ordered) == 0 {
@@ -252,6 +254,10 @@ func (l *Library) resolveVideoRemote(parent context.Context, rb *remoteBinding, 
 				return ResolvedVideo{}, &VideoError{Category: "account", Err: err}
 			case http.StatusNotAcceptable:
 				return ResolvedVideo{}, &VideoError{Category: "quality", Err: err}
+			case http.StatusTooManyRequests:
+				return ResolvedVideo{}, &VideoError{Category: "rateLimited", Err: err}
+			case http.StatusServiceUnavailable:
+				return ResolvedVideo{}, &VideoError{Category: "network", Err: err}
 			}
 		}
 		return ResolvedVideo{}, &VideoError{Category: "play", Err: err}
@@ -288,8 +294,11 @@ func classifyVideoResolveError(err error) error {
 	if errors.Is(err, amcore.ErrNoClassicAssets) {
 		return &VideoError{Category: "quality", Err: err}
 	}
-	if cat := amcore.ErrorCategory(err); cat == "auth" || cat == "subscription" {
+	switch amcore.ErrorCategory(err) {
+	case amcore.ErrorCategorySignIn, amcore.ErrorCategorySetup, "auth", "subscription":
 		return &VideoError{Category: "account", Err: err}
+	case amcore.ErrorCategoryUnavailable:
+		return &VideoError{Category: "quality", Err: err}
 	}
 	return &VideoError{Category: "play", Err: err}
 }
@@ -361,12 +370,27 @@ func StartClassicVideoLoopback(ctx context.Context, resolved ResolvedVideo) (str
 	}
 	go srv.Serve(ln)
 
+	var stopOnce sync.Once
+	var stopAfter func() bool
 	stop := func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if srv.Shutdown(shutdownCtx) != nil {
-			_ = srv.Close()
-		}
+		stopOnce.Do(func() {
+			if stopAfter != nil {
+				stopAfter()
+			}
+			_ = ln.Close()
+			go func() {
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				if srv.Shutdown(shutdownCtx) != nil {
+					_ = srv.Close()
+				}
+			}()
+		})
+	}
+	stopAfter = context.AfterFunc(ctx, stop)
+	if ctx.Err() != nil {
+		stop()
+		return "", nil, ctx.Err()
 	}
 	return "http://" + ln.Addr().String() + route, stop, nil
 }

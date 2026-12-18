@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 )
 
@@ -66,11 +67,24 @@ func (s *Service) resolveVideoPreview(ctx context.Context, storefront, videoID s
 // official cleartext preview URL. It never relays or serves video bytes.
 func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (VideoResolveResult, error) {
 	videoID := normalizeSongID(req.VideoID)
-	if videoID == "" {
+	if !ampapi.IsCatalogID(videoID) {
 		return VideoResolveResult{}, ErrInvalidSongID
 	}
 	storefront := strings.ToLower(strings.TrimSpace(req.Storefront))
 	quality := normalizeVideoQuality(req.Quality)
+
+	tryPreview := func() (VideoResolveResult, bool) {
+		previewURL, err := s.resolveVideoPreview(ctx, storefront, videoID)
+		if err != nil || previewURL == "" {
+			return VideoResolveResult{}, false
+		}
+		return VideoResolveResult{
+			Protocol:   "preview",
+			Quality:    "preview",
+			MediaURL:   previewURL,
+			PreviewURL: previewURL,
+		}, true
+	}
 
 	if req.Preview {
 		previewURL, err := s.resolveVideoPreview(ctx, storefront, videoID)
@@ -95,33 +109,26 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 
 	disp, err := s.dispatchClassicVideo(dispatchCtx, videoID)
 	if err != nil {
-		// Fall back to official preview when the user has no playback account
-		// or the catalog video has no Classic asset in this region (unless a
-		// specific Classic quality tier was explicitly requested).
+		classified := classifyOnlineError(err)
+		if errors.Is(err, amcore.ErrNoClassicAssets) {
+			classified = &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: err}
+		}
+		// Only fall back to preview on explicit account/asset unavailability,
+		// never masking transient network or rate-limit errors.
 		if quality == "best" {
-			if previewURL, perr := s.resolveVideoPreview(ctx, storefront, videoID); perr == nil && previewURL != "" {
-				return VideoResolveResult{
-					Protocol:   "preview",
-					Quality:    "preview",
-					MediaURL:   previewURL,
-					PreviewURL: previewURL,
-				}, nil
+			cat := Category(classified)
+			if cat == "account" || cat == "quality" || cat == "unavailable" {
+				if res, ok := tryPreview(); ok {
+					return res, nil
+				}
 			}
 		}
-		if errors.Is(err, amcore.ErrNoClassicAssets) {
-			return VideoResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: err}
-		}
-		return VideoResolveResult{}, classifyOnlineError(err)
+		return VideoResolveResult{}, classified
 	}
 	if disp == nil || len(disp.Assets) == 0 {
 		if quality == "best" {
-			if previewURL, perr := s.resolveVideoPreview(ctx, storefront, videoID); perr == nil && previewURL != "" {
-				return VideoResolveResult{
-					Protocol:   "preview",
-					Quality:    "preview",
-					MediaURL:   previewURL,
-					PreviewURL: previewURL,
-				}, nil
+			if res, ok := tryPreview(); ok {
+				return res, nil
 			}
 		}
 		return VideoResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: amcore.ErrNoClassicAssets}
@@ -134,6 +141,11 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 		}
 	}
 	if len(videos) == 0 {
+		if quality == "best" {
+			if res, ok := tryPreview(); ok {
+				return res, nil
+			}
+		}
 		return VideoResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: amcore.ErrNoClassicAssets}
 	}
 

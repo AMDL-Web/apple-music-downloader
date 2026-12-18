@@ -41,13 +41,31 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	c := ui.Current()
 	bar := c.TitleBar()
 	qualityOpen := ui.NewSignal(false)
+	videoOwnedFS := ui.NewSignal(false)
+	var lastFSToggle time.Time
 
 	toggleFullscreen := func() {
-		if p.ToggleFullscreen != nil {
-			p.ToggleFullscreen()
+		if p.ToggleFullscreen == nil {
+			return
 		}
+		now := c.Now()
+		if !lastFSToggle.IsZero() && now.Sub(lastFSToggle) < 250*time.Millisecond {
+			return
+		}
+		lastFSToggle = now
+		entering := p.Fullscreen == nil || !p.Fullscreen.Peek()
+		videoOwnedFS.Set(entering)
+		p.ToggleFullscreen()
 	}
-	root.OverlayShortcut(0, ui.KeyF, toggleFullscreen)
+	exitOrCollapse := func() {
+		if videoOwnedFS.Peek() && p.Fullscreen != nil && p.Fullscreen.Peek() && p.ToggleFullscreen != nil {
+			videoOwnedFS.Set(false)
+			p.ToggleFullscreen()
+			return
+		}
+		collapse()
+	}
+	root.OverlayShortcut(0, ui.KeyF, toggleFullscreen).OverlayShortcut(0, ui.KeyEscape, exitOrCollapse)
 
 	var back, capsule, mute, volume, sliderEl, queueBtn, fsBtn ui.Element
 
@@ -64,10 +82,23 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		w := c.Size().Get().Width
 		return min(360, max(280, w*0.28))
 	}
+	stageW := func() float32 {
+		return max(320, c.Size().Get().Width-drawerW()*split())
+	}
 	stageRight := func() s.Length { return s.Px(drawerW() * split()) }
 	capsuleWidth := func() float32 {
-		w := c.Size().Get().Width - drawerW()*split()
-		return min(680, max(440, w-48))
+		w := stageW()
+		return min(680, max(320, w-24))
+	}
+	sideZoneWidth := func() float32 {
+		cw := capsuleWidth()
+		if cw < 520 {
+			return 116
+		}
+		if cw < 600 {
+			return 146
+		}
+		return 172
 	}
 
 	// Main video stage + optional right queue drawer.
@@ -140,7 +171,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			s.Background(s.Hex("#10121A").Alpha(0.72)),
 			s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: -4, Color: s.RGBA(0, 0, 0, 0.42)}),
 		).Children(func() {
-			back = deckTool("collapse", locales.PlayerCollapse(), icChevron, nil, collapse).KeyShortcuts(0, ui.KeyEscape)
+			back = deckTool("collapse", locales.PlayerCollapse(), icChevron, nil, exitOrCollapse)
 		})
 
 		// Title & artist pill anchored cleanly in the top-left corner.
@@ -207,7 +238,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			// Row 2: symmetric 3-zone controls so Play/Pause sits dead-center.
 			ui.Row().Style(s.Width(s.Fill), s.Height(38), s.Align(s.Center), s.Gap(8)).Children(func() {
 				// Left zone: volume mute + slider.
-				ui.Row().Style(s.Width(172), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(func() s.Length { return s.Px(sideZoneWidth()) }), s.NoShrink(true), s.Align(s.Center)).Children(func() {
 					mute, volume = p.volumeRow(true)
 				})
 
@@ -217,7 +248,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 				})
 
 				// Right zone: quality pill, queue, PiP, fullscreen.
-				ui.Row().Style(s.Width(172), s.NoShrink(true), s.Align(s.Center), s.Justify(s.End), s.Gap(2)).Children(func() {
+				ui.Row().Style(s.Width(func() s.Length { return s.Px(sideZoneWidth()) }), s.NoShrink(true), s.Align(s.Center), s.Justify(s.End), s.Gap(2)).Children(func() {
 					ui.Show(func() bool {
 						return p.VideoQuality.Get() != "" || len(p.VideoQualities.Get()) > 0
 					}, func() {

@@ -4,9 +4,12 @@ package listening
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	amcore "github.com/SyngUp/amcore-hiro-go"
 
 	"amdl/internal/client"
 )
@@ -57,5 +60,27 @@ func TestResolveVideoRemotePreviewAndClassicMapping(t *testing.T) {
 	}
 	if len(rv.Available) != 2 || rv.Available[0] != "1080p" {
 		t.Fatalf("unexpected available tiers: %v", rv.Available)
+	}
+}
+
+func TestLocalVideoTierNormalizationAndErrorClassification(t *testing.T) {
+	t.Parallel()
+
+	if got := classicVideoQualityTier("sdmv"); got != "480p" {
+		t.Fatalf("classicVideoQualityTier(sdmv) = %q, want 480p", got)
+	}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{amcore.ErrNoAccount, "account"},
+		{amcore.ErrSubscriptionInactive, "account"},
+		{amcore.ErrNoClassicAssets, "quality"},
+		{amcore.ErrRegionalUnavailable, "quality"},
+	} {
+		var ve *VideoError
+		if err := classifyVideoResolveError(tc.err); !errors.As(err, &ve) || ve.Category != tc.want {
+			t.Errorf("classifyVideoResolveError(%v) = %v, want category %q", tc.err, err, tc.want)
+		}
 	}
 }

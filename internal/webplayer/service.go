@@ -228,9 +228,13 @@ func classifyOnlineError(err error) error {
 		category = "network"
 		status = http.StatusServiceUnavailable
 	default:
-		if cat := amcore.ErrorCategory(err); cat == "auth" || cat == "subscription" {
+		switch amcore.ErrorCategory(err) {
+		case amcore.ErrorCategorySignIn, amcore.ErrorCategorySetup, "auth", "subscription":
 			category = "account"
 			status = http.StatusForbidden
+		case amcore.ErrorCategoryUnavailable:
+			category = "quality"
+			status = http.StatusNotAcceptable
 		}
 	}
 	return &ResolveError{Category: category, Status: status, Err: err}

@@ -76,3 +76,22 @@ func TestClassicVideoQualityTierDeduplicatesSDTo480p(t *testing.T) {
 		t.Errorf("normalizeVideoQuality(sd) = %q, want 480p", got)
 	}
 }
+
+func TestResolveVideoRejectsNonCatalogIDAndClassifiesAmcoreAccountErrors(t *testing.T) {
+	t.Parallel()
+
+	svc := New(Config{
+		ClassicDispatch: func(context.Context, string) (*amcore.ClassicDispatch, error) {
+			return nil, amcore.ErrNoAccount
+		},
+	})
+	defer svc.Close()
+
+	if _, err := svc.ResolveVideo(context.Background(), VideoResolveRequest{VideoID: "not-numeric"}); !errors.Is(err, ErrInvalidSongID) {
+		t.Fatalf("non-numeric video_id err = %v, want ErrInvalidSongID", err)
+	}
+	_, err := svc.ResolveVideo(context.Background(), VideoResolveRequest{VideoID: "1800448689", Quality: "1080p"})
+	if err == nil || StatusCode(err) != http.StatusForbidden || Category(err) != "account" {
+		t.Fatalf("ErrNoAccount classified as err=%v status=%d cat=%q, want 403/account", err, StatusCode(err), Category(err))
+	}
+}

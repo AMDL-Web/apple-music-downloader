@@ -153,7 +153,7 @@ func (a *App) startMixedDisplayIndex(mq *mixedQueue, displayIndex int, quality s
 
 	if track.IsVideo {
 		a.stopAudioSessionOnly()
-		a.startVideoTrack(mq, track, displayIndex, quality, resumePos)
+		a.startVideoTrack(mq, track, displayIndex, quality, resumePos, true)
 		return
 	}
 
@@ -175,7 +175,7 @@ func (a *App) startMixedDisplayIndex(mq *mixedQueue, displayIndex int, quality s
 	a.startSingleAudioInMixed(mq, track, displayIndex)
 }
 
-func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration) {
+func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay bool) {
 	sameTrack := a.player.video != nil && a.player.video.track.ID == track.ID && quality != ""
 	if sameTrack {
 		a.player.video.close()
@@ -200,7 +200,7 @@ func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayInde
 		displayIndex: displayIndex,
 		ctx:          ctx,
 		cancel:       cancel,
-		wantPlaying:  true,
+		wantPlaying:  autoplay,
 		pendingSeek:  resumePos,
 	}
 	a.player.video = vs
@@ -299,6 +299,10 @@ func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayInde
 				vp, oerr = video.OpenURL(openURL)
 			}
 			if oerr != nil {
+				if stopLoopback != nil {
+					stopLoopback()
+					vs.stopLoopback = nil
+				}
 				vs.failure = "play"
 				a.log.Warn("video open failed", "video", track.ID, "protocol", resolved.Protocol, "error", oerr)
 				a.pushVideoStatus(vs, mq)
@@ -561,5 +565,5 @@ func (a *App) switchVideoQuality(quality string) {
 	if vs.player != nil && (vs.pendingSeek == 0 || vs.seekApplied) {
 		pos = vs.player.Position()
 	}
-	a.startVideoTrack(mq, vs.track, vs.displayIndex, quality, pos)
+	a.startVideoTrack(mq, vs.track, vs.displayIndex, quality, pos, vs.wantPlaying)
 }
