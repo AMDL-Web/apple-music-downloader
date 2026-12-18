@@ -8,6 +8,9 @@ index idx_check_runs_scope_finished on check_runs(scope, finished_at) unique=0 o
 index idx_files_album_path_fold on files(owner_kind, path_fold) unique=0 origin=c WHERE path_fold <> ''
 index idx_files_due on files(audio_state, next_attempt_at) unique=0 origin=c
 index idx_files_path on files(path) unique=1 origin=c WHERE path <> ''
+index idx_files_path_fold on files(path_fold) unique=0 origin=c WHERE path_fold <> ''
+index idx_music_videos_pick on music_videos(paused, priority) unique=0 origin=c
+index idx_music_videos_state on music_videos(state, added_at) unique=0 origin=c
 index idx_pending_adds_catalog on pending_adds(kind, catalog_id) unique=1 origin=c
 index idx_playlist_tracks_song on playlist_tracks(song_id) unique=0 origin=c
 index idx_playlists_added_at on playlists(added_at DESC) unique=0 origin=c
@@ -172,6 +175,38 @@ table library_sync_anchor
   column song_name TEXT notnull=1 default='' pk=0
   column album_name TEXT notnull=1 default='' pk=0
   constraint pk(account_id, position)
+table music_videos
+  column id TEXT notnull=0 default=NULL pk=1
+  column name TEXT notnull=1 default='' pk=0
+  column artist_name TEXT notnull=1 default='' pk=0
+  column artist_id TEXT notnull=1 default='' pk=0
+  column artist_url TEXT notnull=1 default='' pk=0
+  column album_name TEXT notnull=1 default='' pk=0
+  column album_id TEXT notnull=1 default='' pk=0
+  column release_date TEXT notnull=1 default='' pk=0
+  column genre TEXT notnull=1 default='' pk=0
+  column duration_ms INTEGER notnull=1 default=0 pk=0
+  column isrc TEXT notnull=1 default='' pk=0
+  column content_rating TEXT notnull=1 default='' pk=0
+  column artwork TEXT notnull=1 default='' pk=0
+  column resolved_at TEXT notnull=0 default=NULL pk=0
+  column storefront_read TEXT notnull=1 default='' pk=0
+  column pinned_storefront TEXT notnull=1 default='' pk=0
+  column catalog_state TEXT notnull=1 default='ok' pk=0
+  column paused INTEGER notnull=1 default=0 pk=0
+  column priority INTEGER notnull=1 default=1 pk=0
+  column overrides TEXT notnull=1 default='' pk=0
+  column tracks_wanted INTEGER notnull=1 default=1 pk=0
+  column tracks_done INTEGER notnull=1 default=0 pk=0
+  column tracks_failed INTEGER notnull=1 default=0 pk=0
+  column tracks_given_up INTEGER notnull=1 default=0 pk=0
+  column tracks_missing INTEGER notnull=1 default=0 pk=0
+  column state TEXT notnull=1 default='none' pk=0
+  column added_at TEXT notnull=1 default=NULL pk=0
+  column refreshed_at TEXT notnull=0 default=NULL pk=0
+  column completed_at TEXT notnull=0 default=NULL pk=0
+  column updated_at TEXT notnull=1 default=NULL pk=0
+  constraint pk(id)
 table output_rules
   column id TEXT notnull=0 default=NULL pk=1
   column position INTEGER notnull=1 default=NULL pk=0
@@ -204,6 +239,7 @@ table playlist_tracks
   column has_lyrics INTEGER notnull=1 default=0 pk=0
   column availability TEXT notnull=1 default='available' pk=0
   column removed_at TEXT notnull=0 default=NULL pk=0
+  column kind TEXT notnull=1 default='song' pk=0
   constraint pk(playlist_id, song_id)
 table playlists
   column id TEXT notnull=0 default=NULL pk=1
@@ -352,6 +388,7 @@ table tracks
   column wanted INTEGER notnull=1 default=0 pk=0
   column availability TEXT notnull=1 default='available' pk=0
   column list_position INTEGER notnull=1 default=0 pk=0
+  column kind TEXT notnull=1 default='song' pk=0
   constraint pk(album_id, song_id)
 table webhook_hooks
   column name TEXT notnull=0 default=NULL pk=1

@@ -24,10 +24,13 @@ func TestCatalogMusicVideoParsesAndCaches(t *testing.T) {
 			return resp, nil
 		}
 		if req.URL.Path != "/v1/catalog/jp/music-videos/1558533900" {
-			t.Fatalf("unexpected path: %s", req.URL.Path)
+			t.Errorf("unexpected path: %s", req.URL.Path)
+			resp := jsonResponse(http.StatusNotFound, `{"errors":[{"status":"404"}]}`)
+			resp.Request = req
+			return resp, nil
 		}
-		if got := req.URL.Query().Get("include"); got != "artists,albums" {
-			t.Fatalf("include query = %q, want artists,albums", got)
+		if got := req.URL.Query().Get("include"); got != "albums,artists" {
+			t.Errorf("include query = %q, want albums,artists", got)
 		}
 		resp := jsonResponse(http.StatusOK, `{
 			"data": [{

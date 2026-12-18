@@ -13,20 +13,35 @@ import (
 type ResourceKind string
 
 const (
-	ResourceAlbum    ResourceKind = "album"
-	ResourcePlaylist ResourceKind = "playlist"
+	ResourceAlbum      ResourceKind = "album"
+	ResourcePlaylist   ResourceKind = "playlist"
+	ResourceMusicVideo ResourceKind = "music-video"
 )
 
-// ParseResourceKindPlural parses a plural API resource kind ("albums" or
-// "playlists") into its singular ResourceKind.
+// ParseResourceKindPlural parses a plural API resource kind ("albums",
+// "playlists", or "music-videos") into its singular ResourceKind.
 func ParseResourceKindPlural(raw string) (ResourceKind, bool) {
 	switch raw {
 	case "albums":
 		return ResourceAlbum, true
 	case "playlists":
 		return ResourcePlaylist, true
+	case "music-videos":
+		return ResourceMusicVideo, true
 	default:
 		return "", false
+	}
+}
+
+// Plural returns the plural API path segment for k.
+func (k ResourceKind) Plural() string {
+	switch k {
+	case ResourcePlaylist:
+		return "playlists"
+	case ResourceMusicVideo:
+		return "music-videos"
+	default:
+		return "albums"
 	}
 }
 
@@ -225,6 +240,7 @@ type Album struct {
 type Track struct {
 	AlbumID      string       `json:"album_id"`
 	SongID       string       `json:"song_id"`
+	Kind         string       `json:"kind,omitempty"`
 	DiscNumber   int          `json:"disc_number"`
 	TrackNumber  int          `json:"track_number"`
 	SongNumber   int          `json:"song_number"`
@@ -236,6 +252,14 @@ type Track struct {
 	Wanted       bool         `json:"wanted"`
 	Availability Availability `json:"availability"`
 	ListPosition int          `json:"list_position"`
+}
+
+// MediaKind returns "music-video" for embedded music videos and "song" otherwise.
+func (t Track) MediaKind() string {
+	if t.Kind == "music-video" {
+		return "music-video"
+	}
+	return "song"
 }
 
 // Playlist is one catalog playlist record (a pl. id). Playlists without a
@@ -268,6 +292,7 @@ type Playlist struct {
 type PlaylistTrack struct {
 	PlaylistID   string       `json:"playlist_id"`
 	SongID       string       `json:"song_id"`
+	Kind         string       `json:"kind,omitempty"`
 	Position     int          `json:"position"`
 	Name         string       `json:"name"`
 	ArtistName   string       `json:"artist_name"`
@@ -276,6 +301,45 @@ type PlaylistTrack struct {
 	HasLyrics    bool         `json:"has_lyrics"`
 	Availability Availability `json:"availability"`
 	RemovedAt    *time.Time   `json:"removed_at,omitempty"`
+}
+
+// MediaKind returns "music-video" for embedded music videos and "song" otherwise.
+func (t PlaylistTrack) MediaKind() string {
+	if t.Kind == "music-video" {
+		return "music-video"
+	}
+	return "song"
+}
+
+// MusicVideo is one catalog music-video record, keyed by its catalog id
+// without a storefront. Its single downloadable file lives in files under
+// (owner_kind='music-video', owner_id=id, song_id=id, slot='main').
+type MusicVideo struct {
+	ID               string                    `json:"id"`
+	Name             string                    `json:"name"`
+	ArtistName       string                    `json:"artist_name"`
+	ArtistID         string                    `json:"artist_id,omitempty"`
+	ArtistURL        string                    `json:"artist_url,omitempty"`
+	AlbumName        string                    `json:"album_name,omitempty"`
+	AlbumID          string                    `json:"album_id,omitempty"`
+	ReleaseDate      string                    `json:"release_date,omitempty"`
+	Genre            string                    `json:"genre,omitempty"`
+	DurationMS       int                       `json:"duration_ms,omitempty"`
+	ISRC             string                    `json:"isrc,omitempty"`
+	ContentRating    string                    `json:"content_rating,omitempty"`
+	Artwork          Artwork                   `json:"artwork"`
+	ResolvedAt       *time.Time                `json:"resolved_at,omitempty"`
+	StorefrontRead   string                    `json:"storefront_read,omitempty"`
+	PinnedStorefront string                    `json:"pinned_storefront,omitempty"`
+	CatalogState     CatalogState              `json:"catalog_state"`
+	Paused           bool                      `json:"paused"`
+	Priority         int                       `json:"priority"`
+	Overrides        *config.DownloadOverrides `json:"overrides,omitempty"`
+	Rollup
+	AddedAt     time.Time  `json:"added_at"`
+	RefreshedAt *time.Time `json:"refreshed_at,omitempty"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
 // FileKey names one slot: one quality of one track copy. OwnerKind is album
@@ -375,9 +439,9 @@ type ResourceRef struct {
 	ID   string       `json:"id"`
 }
 
-// Valid reports whether r names an album or playlist record with a non-empty id.
+// Valid reports whether r names an album, playlist, or music-video record with a non-empty id.
 func (r ResourceRef) Valid() bool {
-	return (r.Kind == ResourceAlbum || r.Kind == ResourcePlaylist) && r.ID != ""
+	return (r.Kind == ResourceAlbum || r.Kind == ResourcePlaylist || r.Kind == ResourceMusicVideo) && r.ID != ""
 }
 
 // Key formats r as "<kind>:<id>", used for check scopes and resume owners.

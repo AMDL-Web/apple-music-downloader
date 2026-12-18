@@ -23,6 +23,8 @@ func recordTable(kind domain.ResourceKind) (string, error) {
 		return "albums", nil
 	case domain.ResourcePlaylist:
 		return "playlists", nil
+	case domain.ResourceMusicVideo:
+		return "music_videos", nil
 	}
 	return "", fmt.Errorf("unknown record kind %q", kind)
 }
@@ -31,28 +33,37 @@ func recordTable(kind domain.ResourceKind) (string, error) {
 // track primary key *inside* the same GROUP BY, never on an individual slot:
 // any slot can set a flag and an unavailable main excludes the whole song.
 var rollupCountsSQL = map[domain.ResourceKind]string{
-	domain.ResourceAlbum:    rollupQuery(domain.ResourceAlbum, 0),
-	domain.ResourcePlaylist: rollupQuery(domain.ResourcePlaylist, 0),
+	domain.ResourceAlbum:      rollupQuery(domain.ResourceAlbum, 0),
+	domain.ResourcePlaylist:   rollupQuery(domain.ResourcePlaylist, 0),
+	domain.ResourceMusicVideo: rollupQuery(domain.ResourceMusicVideo, 0),
 }
 
 var rollupSongSQL = map[domain.ResourceKind]string{
-	domain.ResourceAlbum:    rollupQuery(domain.ResourceAlbum, 1),
-	domain.ResourcePlaylist: rollupQuery(domain.ResourcePlaylist, 1),
+	domain.ResourceAlbum:      rollupQuery(domain.ResourceAlbum, 1),
+	domain.ResourcePlaylist:   rollupQuery(domain.ResourcePlaylist, 1),
+	domain.ResourceMusicVideo: rollupQuery(domain.ResourceMusicVideo, 1),
 }
 
 func rollupQuery(kind domain.ResourceKind, songs int) string {
 	from := `FROM tracks t
 			LEFT JOIN files f ON f.owner_kind = 'album' AND f.owner_id = t.album_id AND f.song_id = t.song_id
 			WHERE t.album_id = ? AND t.wanted = 1 AND t.availability = 'available'`
-	if kind == domain.ResourcePlaylist {
+	keyCol := `t.song_id`
+	switch kind {
+	case domain.ResourcePlaylist:
 		from = `FROM playlist_tracks t
 			LEFT JOIN files f ON f.owner_kind = 'playlist' AND f.owner_id = t.playlist_id AND f.song_id = t.song_id
 			WHERE t.playlist_id = ? AND t.removed_at IS NULL AND t.availability = 'available'`
+	case domain.ResourceMusicVideo:
+		from = `FROM music_videos t
+			LEFT JOIN files f ON f.owner_kind = 'music-video' AND f.owner_id = t.id AND f.song_id = t.id
+			WHERE t.id = ?`
+		keyCol = `t.id`
 	}
 	if songs == 1 {
-		from += ` AND t.song_id = ?`
+		from += ` AND ` + keyCol + ` = ?`
 	} else if songs > 1 {
-		from += ` AND t.song_id IN (` + placeholders(songs) + `)`
+		from += ` AND ` + keyCol + ` IN (` + placeholders(songs) + `)`
 	}
 	return `SELECT COUNT(*),
 			COALESCE(SUM(is_done), 0),
@@ -66,7 +77,7 @@ func rollupQuery(kind domain.ResourceKind, songs int) string {
 				MAX(CASE WHEN f.audio_state = 'given_up' THEN 1 ELSE 0 END) AS is_given_up,
 				MAX(CASE WHEN f.audio_state = 'missing' THEN 1 ELSE 0 END) AS is_missing,
 				MAX(CASE WHEN f.slot = 'main' AND f.audio_state = 'unavailable' THEN 1 ELSE 0 END) AS is_unavail
-			` + from + ` GROUP BY t.song_id
+			` + from + ` GROUP BY ` + keyCol + `
 		)
 		WHERE is_unavail = 0`
 }

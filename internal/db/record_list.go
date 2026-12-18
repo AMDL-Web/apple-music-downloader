@@ -38,9 +38,12 @@ const (
 // slot is ever retried: the picker plans only those tracks.
 func waitingSlotSQL(kind domain.ResourceKind) string {
 	listed := `EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = w.owner_id AND t.song_id = w.song_id AND t.wanted = 1 AND t.availability = 'available')`
-	if kind == domain.ResourcePlaylist {
+	switch kind {
+	case domain.ResourcePlaylist:
 		listed = `EXISTS (SELECT 1 FROM playlist_tracks t WHERE t.playlist_id = w.owner_id AND t.song_id = w.song_id
 			AND t.removed_at IS NULL AND t.availability = 'available')`
+	case domain.ResourceMusicVideo:
+		listed = `EXISTS (SELECT 1 FROM music_videos m WHERE m.id = w.owner_id AND m.id = w.song_id)`
 	}
 	return `w.owner_kind = '` + string(kind) + `' AND w.audio_state = 'failed' AND w.next_attempt_at > ? AND ` + listed
 }
@@ -113,6 +116,11 @@ func (s *Store) ListAlbums(ctx context.Context, f RecordFilter) ([]RecordListIte
 // ListPlaylists is ListAlbums for playlist records.
 func (s *Store) ListPlaylists(ctx context.Context, f RecordFilter) ([]RecordListItem[domain.Playlist], int, error) {
 	return listRecords(ctx, s, domain.ResourcePlaylist, playlistColumns, f, scanPlaylist)
+}
+
+// ListMusicVideos is ListAlbums for music-video records.
+func (s *Store) ListMusicVideos(ctx context.Context, f RecordFilter) ([]RecordListItem[domain.MusicVideo], int, error) {
+	return listRecords(ctx, s, domain.ResourceMusicVideo, musicVideoColumns, f, scanMusicVideo)
 }
 
 // ListRecordIDs returns only the ids of records of kind matching f, skipping
@@ -246,7 +254,7 @@ func recordWhere(kind domain.ResourceKind, f RecordFilter) (string, []any, error
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		like := "%" + escapeLike(q) + "%"
-		if kind == domain.ResourceAlbum {
+		if kind == domain.ResourceAlbum || kind == domain.ResourceMusicVideo {
 			conds = append(conds, `(r.name LIKE ? ESCAPE '\' OR r.artist_name LIKE ? ESCAPE '\' OR r.id = ?)`)
 		} else {
 			conds = append(conds, `(r.name LIKE ? ESCAPE '\' OR r.curator_name LIKE ? ESCAPE '\' OR r.id = ?)`)
