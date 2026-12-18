@@ -301,6 +301,30 @@ export const listAppleLibrary = (kind, query) => request('GET', `/api/v1/apple-l
 export const listAppleLibraryTracks = (id) => request('GET', `/api/v1/apple-library/playlists/${encodeURIComponent(id)}/tracks`);
 
 /** Stream URLs; StreamClient appends ?cursor=. */
+export const listDRMCredentials = () => request('GET', '/api/v1/drm/credentials');
+export async function importDRMCredential(file, verify = true) {
+  const qs = { filename: file?.name || '', verify: verify ? 'true' : 'false' };
+  const url = resolveUrl('/api/v1/drm/credentials', qs);
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': file?.name || '' },
+    body: await file.arrayBuffer(),
+  });
+  const text = await resp.text();
+  let parsed = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!resp.ok) throw toApiError(resp.status, parsed, text || resp.statusText);
+  return parsed;
+}
+export const reorderDRMCredentials = (ids) => request('PUT', '/api/v1/drm/credentials/order', undefined, { body: { ids } });
+export const verifyDRMCredential = (id) => request('POST', `/api/v1/drm/credentials/${encodeURIComponent(id)}/verify`);
+export const verifyAllDRMCredentials = () => request('POST', '/api/v1/drm/credentials/verify');
+export const deleteDRMCredential = (id) => request('DELETE', `/api/v1/drm/credentials/${encodeURIComponent(id)}`);
+
 export const feedStreamUrl = () => resolveUrl('/api/v1/downloads/events');
 export const jobStreamUrl = (id) => resolveUrl(`/api/v1/downloads/${encodeURIComponent(id)}/events`);
 export const logStreamUrl = (query) => resolveUrl('/api/v1/logs/stream', query);
