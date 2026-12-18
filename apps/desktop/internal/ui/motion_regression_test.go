@@ -54,18 +54,23 @@ func injectSSEProgressTick(t *testing.T, a *App, job *store.Job, itemIdx int, dl
 	if job == nil || itemIdx < 0 || itemIdx >= len(job.Items) {
 		return
 	}
-	chaosEventSeq++
 	it := job.Items[itemIdx]
 	it.Status = domain.ItemDownloading
 	it.Progress.Download = dl
 	it.Progress.DownloadBytes += 32768
+	injectSSEItem(t, a, job, domain.EventItemProgress, it)
+}
+
+func injectSSEItem(t *testing.T, a *App, job *store.Job, typ domain.EventType, it domain.JobItem) {
+	t.Helper()
+	chaosEventSeq++
 	raw, err := json.Marshal(it)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.Store.ApplyEvent(job.ID, domain.Event{
 		ID:      chaosEventSeq,
-		Type:    domain.EventItemProgress,
+		Type:    typ,
 		ItemID:  it.ID,
 		Payload: raw,
 	})
@@ -795,11 +800,26 @@ func TestLayer4SSEChaos30HzConcurrent(t *testing.T) {
 				}
 			}
 		}
-		// Settle within 2s and verify silence.
-		for range 12 {
-			tt.Advance(160 * time.Millisecond)
-			tt.Frame()
+		// Once the flight settles, active tracks still need a frame for their
+		// stripes. The demo can have several downloads in flight at once.
+		settle := func() {
+			for range 12 {
+				tt.Advance(160 * time.Millisecond)
+				tt.Frame()
+			}
 		}
+		settle()
+		if tt.Animating() || !tt.FrameRequested() {
+			t.Errorf("active tracks after flight: animating=%v frameReq=%v", tt.Animating(), tt.FrameRequested())
+		}
+		for _, it := range now.Items {
+			if itemRunning(&it) {
+				it.Status = domain.ItemCompleted
+				it.Progress.Download = 1
+				injectSSEItem(t, a, now, domain.EventItemCompleted, it)
+			}
+		}
+		settle()
 		if tt.Animating() || tt.FrameRequested() {
 			t.Errorf("post-SSE flight did not settle silent: animating=%v frameReq=%v", tt.Animating(), tt.FrameRequested())
 		}
