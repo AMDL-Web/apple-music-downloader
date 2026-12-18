@@ -249,6 +249,10 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	}
 
 	// Overview -> Songs (shared Songs group glides smoothly up from below Albums).
+	albumLine, ok := tt.Find(a.tileLine(albums[0]))
+	if !ok {
+		t.Fatal("Overview missing the first album's artist line")
+	}
 	if err := tt.Click("Songs"); err != nil {
 		t.Fatalf("click Songs: %v", err)
 	}
@@ -275,8 +279,11 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 		t.Fatalf("settled Songs missing %q", songs[0].Name)
 	}
 	settledSongsImg := tt.Image()
-	initAlbumDiff := rectMeanAbsDiff(returnedOverviewImg, settledSongsImg, overviewAlbum0)
-	firstAlbumDiff := rectMeanAbsDiff(osFirstFrameImg, settledSongsImg, overviewAlbum0)
+	// The album's accessible name selects the nearly empty cover. Once
+	// Songs settles, three new song rows fill that rectangle. Measure the
+	// fading artist line below it, where the settled background is clear.
+	initAlbumDiff := rectMeanAbsDiff(returnedOverviewImg, settledSongsImg, albumLine)
+	firstAlbumDiff := rectMeanAbsDiff(osFirstFrameImg, settledSongsImg, albumLine)
 	if firstAlbumDiff < 5 || firstAlbumDiff >= initAlbumDiff*0.95 {
 		t.Fatalf("Overview -> Songs first frame: departing Albums diff=%.2f (init=%.2f), expected smooth switchOut fade-out", firstAlbumDiff, initAlbumDiff)
 	}
@@ -778,8 +785,8 @@ func TestSearchCacheMissSongsNoFirstFrameJump(t *testing.T) {
 //     Albums -> Songs allocate at most a handful of block-level GPU effect
 //     layers per frame (<= 4) instead of dozens of per-card blur targets.
 //  2. During Songs -> Overview, Albums (positioned above the downward-gliding
-//     Songs rows) enters through a blur-to-sharp layer so crisp gliding songs
-//     never collide with crisp incoming albums.
+//     Songs rows) enters through a blur-to-sharp layer. Without blur, the
+//     gliding Songs heading must not paint over the fading album captions.
 func TestSearchSubtabReturnBoundedLayersAndCrossDeBlur(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -836,17 +843,20 @@ func TestSearchSubtabReturnBoundedLayersAndCrossDeBlur(t *testing.T) {
 		tt.Frame()
 	}
 
-	measureTransition := func(label string, trigger func(), maxAllowedPerFrame int) (peakLayers int, lateLayers int) {
+	measureTransition := func(label string, trigger func(), maxAllowedPerFrame int, sample func(int)) (peakLayers int, lateLayers int) {
 		trigger()
 		for frame := range 18 {
 			before := tt.Stats().Layers
 			tt.Frame()
 			delta := tt.Stats().Layers - before
+			if sample != nil {
+				sample(frame)
+			}
 			if delta > peakLayers {
 				peakLayers = delta
 			}
 			// Frames 10..15 (160..240ms) are past the 140ms exit blur window;
-			// layers here come from entering blur-to-sharp groups.
+			// native layers here come from entering blur-to-sharp groups.
 			if frame >= 10 && frame <= 15 {
 				lateLayers += delta
 			}
@@ -862,24 +872,44 @@ func TestSearchSubtabReturnBoundedLayersAndCrossDeBlur(t *testing.T) {
 	for range 30 {
 		tt.Frame()
 	}
-	albPeak, _ := measureTransition("Albums -> Overview (35 albums)", func() { a.focusGroup("") }, 4)
+	albPeak, _ := measureTransition("Albums -> Overview (35 albums)", func() { a.focusGroup("") }, 4, nil)
 	if albPeak == 0 {
-		t.Fatalf("Albums -> Overview: expected block blur exit layer on near-extra, got 0 layers")
+		t.Fatalf("Albums -> Overview: expected block exit layer on near-extra, got 0 layers")
 	}
 	for range 25 {
 		tt.Frame()
 	}
 
 	// Open Songs (48 items), settle, then return Songs -> Overview.
+	var sample func(int)
+	var entering []float64
+	if searchSwitchBlur == 0 {
+		line, ok := tt.Find(a.tileLine(albums[0]))
+		if !ok {
+			t.Fatal("Overview missing the first album's artist line")
+		}
+		settled := tt.Image()
+		// The Songs heading crosses the first album's two text rows at
+		// frames 8 and 9. Its ink must not interrupt their fade-in.
+		sample = func(frame int) {
+			if frame == 8 || frame == 9 || frame == 12 {
+				entering = append(entering, rectMeanAbsDiff(tt.Image(), settled, line))
+			}
+		}
+	}
 	a.focusGroup("songs")
 	for range 30 {
 		tt.Frame()
 	}
-	songPeak, songLate := measureTransition("Songs -> Overview (48 songs)", func() { a.focusGroup("") }, 4)
+	songPeak, songLate := measureTransition("Songs -> Overview (48 songs)", func() { a.focusGroup("") }, 4, sample)
 	if songPeak == 0 {
-		t.Fatalf("Songs -> Overview: expected block blur layers, got 0")
+		t.Fatalf("Songs -> Overview: expected group layers, got 0")
 	}
-	if songLate == 0 {
+	if searchSwitchBlur == 0 {
+		if len(entering) != 3 || !(entering[0] > entering[1] && entering[1] > entering[2] && entering[2] > 0) {
+			t.Fatalf("Songs -> Overview: expected uninterrupted album fade while the heading crosses, differences=%v layers=%d", entering, songLate)
+		}
+	} else if songLate == 0 {
 		t.Fatalf("Songs -> Overview: expected Albums above gliding Songs to animate Blur->0 past 140ms, got 0 late layers")
 	}
 	for range 25 {
@@ -891,8 +921,8 @@ func TestSearchSubtabReturnBoundedLayersAndCrossDeBlur(t *testing.T) {
 	for range 30 {
 		tt.Frame()
 	}
-	subPeak, _ := measureTransition("Albums -> Songs (35 -> 48)", func() { a.focusGroup("songs") }, 3)
+	subPeak, _ := measureTransition("Albums -> Songs (35 -> 48)", func() { a.focusGroup("songs") }, 3, nil)
 	if subPeak == 0 {
-		t.Fatalf("Albums -> Songs: expected single visible-band blur layer on exit, got 0")
+		t.Fatalf("Albums -> Songs: expected visible-band layer on exit, got 0")
 	}
 }
