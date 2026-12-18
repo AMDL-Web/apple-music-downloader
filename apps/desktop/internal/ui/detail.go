@@ -587,7 +587,7 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 			if initial.Kind != "music-video" {
 				a.playerNumber(n, initial.AdamID, -1, itemID, func() bool { return !restrictedMemo.Get() })
 			} else if j := a.Store.Detail(); j != nil {
-				a.embeddedVideoArt(initial.ArtworkURL, j.ArtworkURL)
+				a.embeddedVideoPlayable(initial.ArtworkURL, j.ArtworkURL, initial.AdamID, -1, itemID, func() bool { return !restrictedMemo.Get() })
 			}
 			trackNamesStyledFn(titleMemo.Get, false, func() s.Color {
 				if restrictedMemo.Get() {

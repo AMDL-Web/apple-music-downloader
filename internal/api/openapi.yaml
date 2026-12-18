@@ -170,6 +170,36 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /api/v1/player/video/resolve:
+    post:
+      tags: [Player]
+      summary: Resolve a catalog music video into a direct Apple CDN Classic stream or preview URL
+      operationId: resolvePlayerVideo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlayerVideoResolveRequest'
+      responses:
+        '200':
+          description: Resolved direct Apple CDN Classic video stream or official preview URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerVideoResolveResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Error'
+        '406':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/player/songs/{song_id}/streams:
     get:
       tags: [Player]
@@ -10492,6 +10522,60 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PlayerKeyMaterial'
+    PlayerVideoResolveRequest:
+      type: object
+      required: [video_id]
+      properties:
+        video_id:
+          type: string
+          pattern: '^[0-9]+$'
+        storefront:
+          type: string
+        quality:
+          type: string
+        preview:
+          type: boolean
+    PlayerVideoTrackKey:
+      type: object
+      required: [track, key, iv]
+      properties:
+        track:
+          type: string
+        key:
+          type: string
+        iv:
+          type: string
+    PlayerVideoResolveResponse:
+      type: object
+      required: [protocol, media_url]
+      properties:
+        protocol:
+          type: string
+          enum: [classic, preview]
+        flavor:
+          type: string
+        quality:
+          type: string
+        codec:
+          type: string
+        duration_ms:
+          type: integer
+          format: int64
+        media_url:
+          type: string
+        file_size:
+          type: integer
+          format: int64
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerVideoTrackKey'
+        preview_url:
+          type: string
+        available:
+          type: array
+          items:
+            type: string
     ThemeColors:
       type: object
       required: [ground, surface, fg, muted, accent]

@@ -345,23 +345,30 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 	})
 }
 
-// A poster is a navigation target, not a player. Its one overlay is the
-// running time; the action always occupies the same slot beside the title.
+// A poster is a navigation target, with the running time at bottom-right and an
+// independent playback button at bottom-left; the download/library action
+// always occupies the same slot beside the title below.
 func (a *App) videoPoster(h client.SearchHit, size func() float32, click func()) ui.Element {
 	c := ui.Current()
-	open := ui.ButtonBase().Key("open").Label(h.Name).OnClick(click).Style(
+	var open ui.Element
+	ui.Box().Style(
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(size()) }),
 		mygostyle.Height(func() mygostyle.Length { return mygostyle.Px(size() * 9 / 16) }),
-		mygostyle.Radius(videoRadius), mygostyle.Cursor(mygostyle.CursorPointer),
-	)
-	open.Children(func() {
-		widgets.Cover{
-			HoldArt: a.holdArt, ArtKey: artKey, Placeholder: hitPalette(h).Bg,
-			Size: ui.Untrack(size), Wide: true, Radius: videoRadius, Color: 1, Border: lightCoverBorder(),
-		}.ShowArtwork(func() (string, int) {
-			return h.ArtworkURL, a.tileArtPixels(c, size())
-		}).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill))
-		videoTimecode(a.songLength(h.DurationMS), false)
+	).Group().Children(func() {
+		open = ui.ButtonBase().Key("open").Label(h.Name).OnClick(click).Style(
+			mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill),
+			mygostyle.Radius(videoRadius), mygostyle.Cursor(mygostyle.CursorPointer),
+		)
+		open.Children(func() {
+			widgets.Cover{
+				HoldArt: a.holdArt, ArtKey: artKey, Placeholder: hitPalette(h).Bg,
+				Size: ui.Untrack(size), Wide: true, Radius: videoRadius, Color: 1, Border: lightCoverBorder(),
+			}.ShowArtwork(func() (string, int) {
+				return h.ArtworkURL, a.tileArtPixels(c, size())
+			}).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill))
+			videoTimecode(a.songLength(h.DurationMS), false)
+		})
+		a.videoPosterPlayButton(h.ID, false, func() { a.playVideoHit(h) })
 	})
 	return open
 }
@@ -1269,9 +1276,7 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 			})
 		})
 
-		if h.Type != "music-video" {
-			a.playerSearch(h)
-		}
+		a.playerSearch(h)
 		songState := func() (mark store.MarkState, job string, wait, startingOn bool) {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revJobStatus.Get()

@@ -113,6 +113,7 @@ type webSession struct {
 	historyPausedID    string
 	lastReportedPos    time.Duration
 	tickStop           chan struct{}
+	video              *webVideoPlayer
 }
 
 func (a *App) playerVolume() float64 {
@@ -155,6 +156,7 @@ func (a *App) initPlayer() {
 	p.SongMotion = a.webSongMotion
 	p.TrackStreams = a.webTrackStreams
 	p.SwitchStream = a.switchWebStream
+	p.SwitchVideoQuality = a.switchVideoQuality
 	a.view.Player = p
 }
 
@@ -250,6 +252,10 @@ func (s *webSession) close() {
 		s.crossfadeCancel()
 		s.crossfadeCancel = nil
 	}
+	if s.video != nil {
+		s.video.close()
+		s.video = nil
+	}
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -327,6 +333,10 @@ func (a *App) startWebTick(s *webSession) {
 					if a.player.session != s || a.quitting {
 						return
 					}
+					if s.video != nil {
+						a.pollWebVideo(s)
+						return
+					}
 					if s.playing || s.loading {
 						a.maybeStartCrossfade(s)
 						a.pushWebPlayerStatus(false)
@@ -373,7 +383,14 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 		s.crossfadeCancel = nil
 		s.crossfading = false
 	}
+	if s.prefetchCancel != nil {
+		s.prefetchCancel()
+		s.prefetchCancel = nil
+	}
+	s.prefetchSeq++
 	a.player.engine.StopAll()
+	s.activeGen++
+	a.closeWebVideo(s)
 
 	s.displayIndex = displayIndex
 	s.activeLoaded = false
@@ -388,6 +405,12 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 	s.failure = ""
 	s.wantPlaying = autoplay
 	s.lastReportedPos = 0
+
+	if track.IsVideo {
+		s.prefetch = nil
+		a.startWebVideoTrack(s, track, "", 0, autoplay)
+		return
+	}
 
 	prefs := a.settings.AudioPreferences.Normalized()
 	streamPref := prefs.Stream
@@ -591,6 +614,9 @@ func (a *App) schedulePrefetch(s *webSession) {
 		return
 	}
 	nextTrack := s.queue[occ]
+	if s.video != nil || nextTrack.IsVideo {
+		return
+	}
 	prefs := a.settings.AudioPreferences.Normalized()
 	streamPref := prefs.Stream
 	if s.prefetch != nil &&
@@ -635,7 +661,7 @@ func (a *App) schedulePrefetch(s *webSession) {
 }
 
 func (a *App) maybeStartCrossfade(s *webSession) {
-	if s == nil || !s.playing || s.loading || s.crossfading || s.crossfadeSec <= 0 || s.prefetch == nil || a.player.engine == nil || s.switchCancel != nil || s.stagedSwitch != nil || s.hasRetiring {
+	if s == nil || s.video != nil || !s.playing || s.loading || s.crossfading || s.crossfadeSec <= 0 || s.prefetch == nil || a.player.engine == nil || s.switchCancel != nil || s.stagedSwitch != nil || s.hasRetiring {
 		return
 	}
 	dur := a.effectiveDurationSec(s)
@@ -661,6 +687,10 @@ func (a *App) maybeStartCrossfade(s *webSession) {
 		return
 	}
 	nextTrack := s.queue[occ]
+	if nextTrack.IsVideo {
+		s.prefetch = nil
+		return
+	}
 	fromSlot := s.activeSlot
 	toSlot := 1 - fromSlot
 	s.prefetch = nil
@@ -723,7 +753,7 @@ func (a *App) maybeStartCrossfade(s *webSession) {
 
 func (a *App) handleAudioEvent(ev audioEvent) {
 	s := a.player.session
-	if s == nil || a.quitting || ev.slot != s.activeSlot || ev.gen != s.activeGen {
+	if s == nil || s.video != nil || a.quitting || ev.slot != s.activeSlot || ev.gen != s.activeGen {
 		return
 	}
 	switch ev.kind {
@@ -788,10 +818,18 @@ func (a *App) sendPlayer(action string, value float64) {
 		a.player.volume = v
 		a.player.hasInitialVolume = true
 		saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, a.settings.QualityMenu, v))
-		if s := a.player.session; s != nil && a.player.engine != nil {
-			gain := soundCheckLinearGain(s.loudnessGainDB, s.loudnessPeak, s.hasLoudness, a.settings.SoundCheck)
-			a.player.engine.SetGain(s.activeSlot, v, gain)
-			a.pushWebPlayerStatus(false)
+		if s := a.player.session; s != nil {
+			if s.video != nil && s.video.vp != nil {
+				s.video.vp.SetVolume(v)
+				s.video.vp.SetMuted(v <= 0)
+				a.pushWebPlayerStatus(false)
+				return
+			}
+			if a.player.engine != nil {
+				gain := soundCheckLinearGain(s.loudnessGainDB, s.loudnessPeak, s.hasLoudness, a.settings.SoundCheck)
+				a.player.engine.SetGain(s.activeSlot, v, gain)
+				a.pushWebPlayerStatus(false)
+			}
 		}
 		return
 	}
@@ -803,11 +841,27 @@ func (a *App) sendPlayer(action string, value float64) {
 	case "pause":
 		s.wantPlaying = false
 		s.playing = false
+		if s.video != nil && s.video.vp != nil {
+			s.video.vp.Pause()
+			a.pushWebPlayerStatus(false)
+			return
+		}
 		a.player.engine.Pause(s.activeSlot)
 		a.finishHistoryOnStop(s, activity.EndPaused)
 		a.pushWebPlayerStatus(false)
 	case "resume":
 		s.wantPlaying = true
+		if s.video != nil {
+			if s.ended {
+				s.ended = false
+				a.seekWebVideo(s, 0)
+			}
+			if s.video.vp != nil {
+				s.video.vp.Play()
+			}
+			a.pushWebPlayerStatus(false)
+			return
+		}
 		if s.ended {
 			s.ended = false
 			a.seekSession(s, 0)
@@ -820,6 +874,10 @@ func (a *App) sendPlayer(action string, value float64) {
 		a.player.engine.Resume(s.activeSlot)
 		a.pushWebPlayerStatus(false)
 	case "seek":
+		if s.video != nil {
+			a.seekWebVideo(s, value)
+			return
+		}
 		a.seekSession(s, value)
 	case "playAt":
 		i := int(value)
@@ -1270,6 +1328,16 @@ func (a *App) effectiveDurationSec(s *webSession) float64 {
 	if s == nil {
 		return 0
 	}
+	if s.video != nil {
+		if s.video.vp != nil {
+			if d := s.video.vp.Duration(); d > 0 {
+				return d.Seconds()
+			}
+		}
+		if s.video.resolved.DurationMS > 0 {
+			return float64(s.video.resolved.DurationMS) / 1000.0
+		}
+	}
 	if a.player.engine != nil && s.activeLoaded {
 		if d := a.player.engine.Duration(s.activeSlot); d > 0 {
 			return d
@@ -1295,7 +1363,16 @@ func (a *App) pushWebPlayerStatus(includeOrder bool) {
 		return
 	}
 	var pos time.Duration
-	if a.player.engine != nil && s.activeLoaded {
+	codec := s.activeMeta.Codec
+	quality := s.activeMeta.Quality
+	if s.video != nil {
+		if s.video.vp != nil {
+			pos = s.video.vp.Position()
+			s.lastReportedPos = pos
+		}
+		codec = s.video.resolved.Codec
+		quality = s.video.resolved.Quality
+	} else if a.player.engine != nil && s.activeLoaded {
 		pos = time.Duration(a.player.engine.Position(s.activeSlot) * float64(time.Second))
 		s.lastReportedPos = pos
 	}
@@ -1316,10 +1393,10 @@ func (a *App) pushWebPlayerStatus(includeOrder bool) {
 		Shuffle:           s.order.Shuffle,
 		Repeat:            s.order.Repeat,
 		Local:             false,
-		Codec:             s.activeMeta.Codec,
+		Codec:             codec,
 		DeviceUnavailable: a.player.deviceUnavailable,
 		Signal: playeripc.Signal{
-			Quality:    s.activeMeta.Quality,
+			Quality:    quality,
 			BitDepth:   s.activeMeta.BitDepth,
 			SampleRate: s.activeMeta.SampleRate,
 			Bitrate:    s.activeMeta.Bitrate,

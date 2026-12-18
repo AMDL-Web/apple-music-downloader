@@ -26,6 +26,8 @@ type Track struct {
 	ArtistID, AlbumID, Storefront   string
 	Duration                        time.Duration
 	Origin                          Origin
+	IsVideo                         bool
+	PreviewURL                      string
 }
 
 // Line retains the SDK's timing provenance (Sung) and syllables.

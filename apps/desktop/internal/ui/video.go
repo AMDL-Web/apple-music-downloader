@@ -3,14 +3,18 @@ package ui
 import (
 	"cmp"
 	"strings"
+	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/region"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/format"
 )
@@ -85,6 +89,202 @@ func (a *App) embeddedVideoArt(url, parent string) {
 		ArtTemplate: url, ArtPx: 112, HoldArt: a.holdArt, ArtKey: artKey,
 		Size: 56, Wide: true, Color: 1, Radius: radiusInner, Placeholder: adaptiveInk.Wash,
 	}.Show().Style(s.NoShrink(true))
+}
+
+func (a *App) embeddedVideoPlayable(url, parent, id string, index int, item string, playable func() bool) {
+	p := a.Player
+	if p == nil || !ampapi.IsCatalogID(id) {
+		a.embeddedVideoArt(url, parent)
+		return
+	}
+	entry := item
+	play := func() { a.playJob(item) }
+	if item == "" {
+		entry = albumEntry(a.Store.Search.Album.ID, index)
+		play = func() { a.playAlbum(index) }
+	}
+	canPlay := func() bool {
+		return p.CanPlayVideo() && (playable == nil || playable())
+	}
+	current := func() bool { return p.Current().ID == id && p.Current().Entry == entry }
+	playing := func() bool { return current() && p.playing.Get() }
+
+	hasArt := url != "" && url != parent
+	ui.Box().Style(s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+		if hasArt {
+			widgets.Cover{
+				ArtTemplate: url, ArtPx: 112, HoldArt: a.holdArt, ArtKey: artKey,
+				Size: 56, Wide: true, Color: 1, Radius: radiusInner, Placeholder: adaptiveInk.Wash,
+			}.Show().Style(s.NoShrink(true))
+		} else {
+			badge := metaText("MV", 11).Style(s.TextColor(adaptiveInk.Muted), s.Width(28), s.TextAlign(s.Center))
+			badge.Style(
+				s.When(canPlay, s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0))),
+				s.When(func() bool { return canPlay() && current() }, s.Opacity(0)),
+			)
+		}
+		ui.Show(canPlay, func() {
+			label := func() string {
+				if playing() {
+					return locales.PlayerPause()
+				}
+				return locales.PlayerPlay()
+			}
+			b := ui.ButtonBase().Key("play-mv-"+id).Label(label).OnClick(func() {
+				if current() {
+					p.toggle()
+				} else {
+					play()
+				}
+			}).Style(
+				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.Radius(radiusInner), s.Opacity(0),
+				s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)),
+				s.When(current, s.Opacity(1)),
+			)
+			if hasArt {
+				b.Style(s.Background(s.RGBA(0, 0, 0, .52)), s.Hover(s.Background(s.RGBA(0, 0, 0, .64))))
+			}
+			b.Children(func() {
+				icCol := func() s.Color {
+					if hasArt {
+						return s.RGB(255, 255, 255)
+					}
+					if current() {
+						return adaptiveInk.Accent
+					}
+					return adaptiveInk.Fg
+				}
+				ui.Icon(func() *ui.SVG {
+					if playing() {
+						return icPlayerPause
+					}
+					return icPlayerPlay
+				}).Style(s.FontSize(14), s.TextColor(icCol))
+			})
+		})
+	})
+}
+
+func (a *App) playVideoHit(h client.SearchHit) {
+	if a.Player == nil || !ampapi.IsCatalogID(h.ID) {
+		return
+	}
+	t := listening.Track{
+		ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
+		Cover: h.ArtworkURL, Background: h.ArtworkBgColor,
+		Storefront: firstNonEmptyStr(store.LinkStorefront(h.URL), a.Store.SearchRegion()),
+		Duration:   time.Duration(h.DurationMS) * time.Millisecond,
+		IsVideo:    true,
+	}
+	t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
+	a.Player.play([]listening.Track{t}, 0)
+	a.Player.expanded.Set(true)
+}
+
+func (a *App) playVideoJob(j *store.Job) {
+	if a.Player == nil || j == nil {
+		return
+	}
+	vidID := j.ResourceID
+	var dur time.Duration
+	var itemID string
+	if it := videoItem(j); it != nil {
+		if vidID == "" {
+			vidID = it.AdamID
+		}
+		if it.DurationMS > 0 {
+			dur = time.Duration(it.DurationMS) * time.Millisecond
+		}
+		itemID = it.ID
+	}
+	if !ampapi.IsCatalogID(vidID) {
+		return
+	}
+	if dur == 0 {
+		if r := a.videoRecord(j); r != nil && r.DurationMS > 0 {
+			dur = time.Duration(r.DurationMS) * time.Millisecond
+		}
+	}
+	t := listening.Track{
+		Entry:      itemID,
+		ID:         vidID,
+		Title:      j.Name(),
+		Artist:     j.By(),
+		Cover:      j.ArtworkURL,
+		Background: j.ArtworkBgColor,
+		Storefront: firstNonEmptyStr(j.Storefront, a.Store.SearchRegion()),
+		Duration:   dur,
+		Origin:     jobOrigin(j),
+		IsVideo:    true,
+	}
+	a.Player.play([]listening.Track{t}, 0)
+	a.Player.expanded.Set(true)
+}
+
+// videoPosterPlayButton renders the independent play/pause button anchored at
+// the bottom-left of a 16:9 MV poster (always visible on the standalone detail
+// hero; hover/active reveal on search and library grid tiles).
+func (a *App) videoPosterPlayButton(id string, hero bool, play func()) {
+	p := a.Player
+	if p == nil || !ampapi.IsCatalogID(id) {
+		return
+	}
+	canPlay := func() bool {
+		if !p.CanPlayVideo() {
+			return false
+		}
+		if hero {
+			_ = a.sig.fly.Get()
+			if a.fly.moving {
+				return false
+			}
+		}
+		return true
+	}
+	current := func() bool { return p.Current().ID == id && p.Current().IsVideo }
+	playing := func() bool { return current() && p.playing.Get() }
+	size, inset, iconSize := float32(34), float32(10), float32(15)
+	if hero {
+		size, inset, iconSize = 42, 14, 18
+	}
+	ui.Show(canPlay, func() {
+		label := func() string {
+			if playing() {
+				return locales.PlayerPause()
+			}
+			return locales.PlayerPlay()
+		}
+		b := ui.ButtonBase().Key("video-play-"+id).Label(label).OnClick(func() {
+			if current() {
+				p.toggle()
+			} else {
+				play()
+			}
+		}).Style(
+			s.Position(s.Absolute), s.Left(inset), s.Bottom(inset),
+			s.Width(size), s.Height(size), s.Radius(size/2),
+			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Background(s.RGBA(12, 14, 20, .78)),
+			s.Hover(s.Background(s.RGBA(12, 14, 20, .92))),
+			s.Pressed(s.Scale(.90)),
+			s.BorderWidth(1), s.BorderColor(s.RGB(255, 255, 255).Alpha(.18)),
+			s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 16, Spread: -2, Color: s.RGBA(0, 0, 0, .45)}),
+			ui.Animate(deckTouch),
+		)
+		if !hero {
+			b.Style(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(current, s.Opacity(1)))
+		}
+		b.Children(func() {
+			ui.Icon(func() *ui.SVG {
+				if playing() {
+					return icPlayerPause
+				}
+				return icPlayerPlay
+			}).Style(s.FontSize(iconSize), s.TextColor(s.RGB(255, 255, 255)))
+		})
+	})
 }
 
 func videoStage(j *store.Job) string {

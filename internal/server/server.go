@@ -60,6 +60,7 @@ type LocalLibrary struct {
 	Pool                 *wrapper.Client
 	Song                 func(context.Context, string, string) (ampapi.Song, error)
 	SongMotion           func(context.Context, string, string) (string, error)
+	MusicVideoPreview    func(context.Context, string, string) (string, error)
 	Hints                *playback.HintStore
 	NewPlaybackTransport func() *cdnhttp.EdgeTransport
 }
@@ -464,6 +465,17 @@ func Run(ctx context.Context, opts Options) (err error) {
 		fontSvc = fontMgr
 	}
 	var songMotionFn func(context.Context, string, string) (string, error)
+	mvPreviewFn := func(ctx context.Context, storefront, id string) (string, error) {
+		sf := strings.TrimSpace(storefront)
+		if sf == "" {
+			sf, _ = downloader.AccountStorefront(ctx)
+		}
+		mv, err := catalog.MusicVideo(ctx, sf, id)
+		if err != nil {
+			return "", err
+		}
+		return mv.PreviewURL, nil
+	}
 	webPlayer := webplayer.New(webplayer.Config{
 		Store: store,
 		Pool:  wrapperClient,
@@ -474,6 +486,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 			}
 			return songMotionFn(ctx, storefront, id)
 		},
+		MusicVideoPreview:    mvPreviewFn,
 		Hints:                hints,
 		NewPlaybackTransport: downloader.NewPlaybackTransport,
 		Logger:               logSystem.Logger.With("component", "http"),
@@ -562,7 +575,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if opts.AttachLocal != nil {
 		detach = opts.AttachLocal(LocalLibrary{
 			Store: store, Pool: wrapperClient, Song: catalog.SongMetadata, SongMotion: apiServer.SongMotion,
-			Hints: hints, NewPlaybackTransport: downloader.NewPlaybackTransport,
+			MusicVideoPreview: mvPreviewFn,
+			Hints:             hints, NewPlaybackTransport: downloader.NewPlaybackTransport,
 		})
 	}
 	serveErr := make(chan error, 1)

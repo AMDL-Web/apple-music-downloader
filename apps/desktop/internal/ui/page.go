@@ -367,41 +367,74 @@ func (a *App) albumScreen(_ float32) {
 			}
 			coverFn := func(size float32) ui.Element {
 				holdArt, holdMotion, place := a.holdArt, a.holdMotion, a.placeCover
-				el := widgets.ShowCover(func() widgets.Cover {
-					_ = a.sig.revJobStatus.Get()
-					_ = a.sig.revAlbum.Get()
-					_ = a.sig.fly.Get()
-					p, j := &s.Search.Album, s.Detail()
-					artwork := albumOf(p).artwork
-					if j != nil && j.ArtworkURL != "" {
-						artwork = j.ArtworkURL
-					}
-					master, _ := a.pageMotion()
-					video := a.motionPlayer(master)
-					tone, dim, shadow, border, videoFade, jump := a.flyCover()
-					return widgets.Cover{
-						ArtTemplate:  artwork,
-						ArtPx:        max(512, int(size*2)),
-						Wide:         mk.posterWidth > 0,
-						Image:        a.Art.Preview(artwork),
-						HoldArt:      holdArt,
-						ArtKey:       artKey,
-						Placeholder:  a.pagePalette().Bg,
-						Size:         size,
-						Radius:       radiusCover,
-						Color:        tone,
-						Dim:          dim,
-						Jump:         jump,
-						Shadow:       shadow,
-						Border:       border,
-						Video:        video,
-						VideoFadeOut: videoFade,
-						HoldVideo:    holdMotion,
-						Place:        place,
-					}
-				}).Label(locales.AlbumArtworkLabel())
-				a.flyCoverSlot(el)
-				return el
+				buildCover := func() ui.Element {
+					el := widgets.ShowCover(func() widgets.Cover {
+						_ = a.sig.revJobStatus.Get()
+						_ = a.sig.revAlbum.Get()
+						_ = a.sig.fly.Get()
+						p, j := &s.Search.Album, s.Detail()
+						artwork := albumOf(p).artwork
+						if j != nil && j.ArtworkURL != "" {
+							artwork = j.ArtworkURL
+						}
+						master, _ := a.pageMotion()
+						video := a.motionPlayer(master)
+						tone, dim, shadow, border, videoFade, jump := a.flyCover()
+						return widgets.Cover{
+							ArtTemplate:  artwork,
+							ArtPx:        max(512, int(size*2)),
+							Wide:         mk.posterWidth > 0,
+							Image:        a.Art.Preview(artwork),
+							HoldArt:      holdArt,
+							ArtKey:       artKey,
+							Placeholder:  a.pagePalette().Bg,
+							Size:         size,
+							Radius:       radiusCover,
+							Color:        tone,
+							Dim:          dim,
+							Jump:         jump,
+							Shadow:       shadow,
+							Border:       border,
+							Video:        video,
+							VideoFadeOut: videoFade,
+							HoldVideo:    holdMotion,
+							Place:        place,
+						}
+					}).Label(locales.AlbumArtworkLabel())
+					a.flyCoverSlot(el)
+					return el
+				}
+				if mk.posterWidth <= 0 {
+					return buildCover()
+				}
+				wrap := ui.Box().Style(style.NoShrink(true))
+				wrap.Children(func() {
+					buildCover()
+					ui.DynamicOn(func() string {
+						_ = a.sig.revJobStatus.Get()
+						j := s.Detail()
+						if j == nil || !j.IsMusicVideo() {
+							return ""
+						}
+						if j.ResourceID != "" {
+							return j.ResourceID
+						}
+						if it := videoItem(j); it != nil {
+							return it.AdamID
+						}
+						return ""
+					}, func(vidID string) {
+						if vidID == "" {
+							return
+						}
+						a.videoPosterPlayButton(vidID, true, func() {
+							if j := s.Detail(); j != nil {
+								a.playVideoJob(j)
+							}
+						})
+					})
+				})
+				return wrap
 			}
 			bandFn := func() {
 				a.pageBand(layoutFn, &hcLive)

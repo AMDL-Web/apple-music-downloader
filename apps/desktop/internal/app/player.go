@@ -25,6 +25,8 @@ type playerHost struct {
 	library       *listening.Library
 	detachRemote  func()
 	session       *session
+	video         *videoSession
+	mixed         *mixedQueue
 	lastDone      <-chan struct{} // stop is asynchronous, including before an uninstall
 	installCancel context.CancelFunc
 	inspectCancel context.CancelFunc
@@ -55,6 +57,7 @@ func (a *App) initPlayer() {
 	p.Play = a.play
 	p.Send = a.sendPlayer
 	p.SwitchStream = a.switchPlayerStream
+	p.SwitchVideoQuality = a.switchVideoQuality
 	a.view.Player = p
 }
 
@@ -106,11 +109,9 @@ func (a *App) disconnectPlayer() {
 
 func (a *App) stopPlayback() {
 	a.endInspection()
-	if a.player.session != nil {
-		a.log.Debug("player stop", "queue", a.player.sequence)
-		a.player.session.cancel()
-		a.player.session = nil
-	}
+	a.stopAudioSessionOnly()
+	a.stopVideoSessionOnly()
+	a.player.mixed = nil
 	if a.player.off != nil {
 		a.player.off()
 		a.player.off = nil
@@ -177,6 +178,9 @@ func (a *App) sendPlayer(action string, value float64) {
 		a.stopPlayback()
 		return
 	}
+	if a.handleMixedCommand(action, value) {
+		return
+	}
 	if action == "volume" {
 		a.player.volume = value
 		s := a.player.session
@@ -235,10 +239,19 @@ func (a *App) switchPlayerStream(target playeripc.StreamSwitch) {
 func (a *App) play(queue []listening.Track, start listening.Start) {
 	index := start.Index
 	p, lib := a.view.Player, a.player.library
-	if index < 0 || index >= len(queue) || lib == nil || !p.Enabled() || a.quitting {
+	if index < 0 || index >= len(queue) || lib == nil || a.quitting {
+		return
+	}
+	if queueHasVideo(queue) {
+		a.playMixedQueue(queue, start)
+		return
+	}
+	if !p.Enabled() {
 		return
 	}
 	a.endInspection()
+	a.stopVideoSessionOnly()
+	a.player.mixed = nil
 	wait := a.player.lastDone
 	if old := a.player.session; old != nil {
 		old.cancel()
@@ -352,5 +365,120 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 }
 
 func (a *App) hasActivePlayerSession() bool {
-	return a.player.session != nil
+	return a.player.session != nil || a.player.video != nil
+}
+
+func (a *App) startSingleAudioInMixed(mq *mixedQueue, track listening.Track, displayIndex int) {
+	p, lib := a.view.Player, a.player.library
+	if p == nil || lib == nil || a.quitting {
+		return
+	}
+	wait := a.player.lastDone
+	if old := a.player.session; old != nil {
+		old.cancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &session{cancel: cancel, done: make(chan struct{}), commands: make(chan listening.Command, 16), volume: make(chan float64, 1), preferences: make(chan playeripc.AudioPreferences, 1)}
+	a.player.sequence++
+	a.player.session = s
+	a.player.lastDone = s.done
+
+	start := listening.Start{
+		IDs:              []string{track.ID},
+		Index:            0,
+		Volume:           a.player.volume,
+		Cache:            filepath.Join(a.dirs.Cache, "player"),
+		AudioPreferences: a.settings.AudioPreferences.Normalized(),
+		Origin:           track.Origin,
+		Repeat:           0,
+	}
+	lib.SetListeningHistory(start.ListeningHistory)
+	a.pushMixedStatus(mq, listening.Status{
+		ID:       track.ID,
+		Index:    displayIndex,
+		Loading:  true,
+		Duration: track.Duration,
+		Volume:   a.player.volume,
+		Shuffle:  mq.order.Shuffle,
+		Repeat:   mq.order.Repeat,
+		Order:    mq.orderSlice(),
+	})
+
+	language := locales.Current()
+	data := a.dirs.Data
+	go func() {
+		defer close(s.done)
+		defer cancel()
+		if wait != nil {
+			<-wait
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		post := func(fn func()) {
+			a.postNoSync(func() {
+				if a.player.session == s && a.player.mixed == mq && !a.quitting {
+					fn()
+				}
+			})
+		}
+		if !playerinstall.Installed(data) {
+			post(func() {
+				a.player.session = nil
+				a.pushMixedStatus(mq, listening.Status{
+					ID: track.ID, Index: mq.displayIndex, Volume: a.player.volume,
+					Shuffle: mq.order.Shuffle, Repeat: mq.order.Repeat, Order: mq.orderSlice(), Failure: "component",
+				})
+			})
+			return
+		}
+		controls := listening.Controls{
+			Commands: s.commands, Volume: s.volume, Preferences: s.preferences, LyricLanguage: language,
+			BypassResolverCache: s.clearResolver.Load,
+		}
+		var advanced bool
+		err := lib.Play(ctx, playerinstall.Path(data), start, controls, func(st listening.Status) {
+			post(func() {
+				before := p.State.Peek()
+				curIdx := mq.displayIndex
+				st.Index = curIdx
+				st.Shuffle = mq.order.Shuffle
+				st.Repeat = mq.order.Repeat
+				st.Order = mq.orderSlice()
+				if !st.Loading && p.SwitchingStream.Peek() != "" {
+					p.SwitchingStream.Set("")
+				}
+				// Advance through the mixed queue strictly on authoritative natural end.
+				if !advanced && st.Ended && st.Failure == "" {
+					if nextIdx := mq.order.AutoNext(curIdx); nextIdx >= 0 {
+						advanced = true
+						a.startMixedDisplayIndex(mq, nextIdx, "", 0)
+						return
+					}
+				}
+				p.Update(st)
+				if a.player.off != nil {
+					updateMedia(p, before, st)
+				}
+			})
+		}, func(id string, lines []listening.Line) {
+			post(func() {
+				if p.State.Peek().ID == id {
+					p.Lines.Set(lines)
+				}
+			})
+		})
+		post(func() {
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			a.player.session = nil
+			st := p.State.Peek()
+			st.Playing, st.Loading, st.Failure = false, false, "component"
+			if errors.Is(err, listening.ErrIncompatible) {
+				st.Failure = "version"
+			}
+			p.Update(st)
+		})
+	}()
 }

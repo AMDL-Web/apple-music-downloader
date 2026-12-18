@@ -29,6 +29,8 @@ type Config struct {
 	Pool                 *wrapper.Client
 	Song                 func(context.Context, string, string) (ampapi.Song, error)
 	SongMotion           func(context.Context, string, string) (string, error)
+	MusicVideoPreview    func(context.Context, string, string) (string, error)
+	ClassicDispatch      func(context.Context, string) (*amcore.ClassicDispatch, error)
 	Hints                *playback.HintStore
 	NewPlaybackTransport func() *cdnhttp.EdgeTransport
 	Logger               *slog.Logger
@@ -226,9 +228,13 @@ func classifyOnlineError(err error) error {
 		category = "network"
 		status = http.StatusServiceUnavailable
 	default:
-		if cat := amcore.ErrorCategory(err); cat == "auth" || cat == "subscription" {
+		switch amcore.ErrorCategory(err) {
+		case amcore.ErrorCategorySignIn, amcore.ErrorCategorySetup, "auth", "subscription":
 			category = "account"
 			status = http.StatusForbidden
+		case amcore.ErrorCategoryUnavailable:
+			category = "quality"
+			status = http.StatusNotAcceptable
 		}
 	}
 	return &ResolveError{Category: category, Status: status, Err: err}
