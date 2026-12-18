@@ -199,6 +199,8 @@ type flightTag struct {
 // the album page.
 type flightSourceReg struct {
 	el         ui.Element
+	screen     Screen
+	hasScreen  bool
 	from       string
 	part       flightPart
 	text       string
@@ -227,17 +229,27 @@ type flightSourceReg struct {
 }
 
 type flightCardReg struct {
-	el     ui.Element
-	from   string
-	radius float32
+	el        ui.Element
+	screen    Screen
+	hasScreen bool
+	from      string
+	radius    float32
 }
 
 type flightBadgeReg struct {
-	el     ui.Element
-	from   string
-	part   flightPart
-	build  func() ui.Element
-	hidden bool
+	el        ui.Element
+	screen    Screen
+	hasScreen bool
+	from      string
+	part      flightPart
+	build     func() ui.Element
+	hidden    bool
+}
+
+type screenEl struct {
+	el        ui.Element
+	screen    Screen
+	hasScreen bool
 }
 
 type destKind uint8
@@ -347,7 +359,7 @@ type flight struct {
 	edgeOK bool
 	// viewEls are the retained scroll containers registered by scroll.go,
 	// whose bounds populate views/viewsPrev each flight frame (flightClip).
-	viewEls          []ui.Element
+	viewEls          []screenEl
 	views, viewsPrev []ui.Rect
 	// grow is set while the page shown opened from a cover it grows out of
 	// (flight_grow.go); main is the main column's box in the window as the
@@ -374,21 +386,44 @@ type flight struct {
 	pick ui.Rect
 
 	// Retained 1.0 animation state and element registries.
-	anim        *ui.Animated
-	loop        *ui.FrameLoop
-	animGoal    float32
-	animSpring  ui.Animation
-	animStarted bool
-	closeWait   int
-	coverEl     ui.Element
-	surfEl      ui.Element
-	artistCopy  ui.Element
-	sources     []*flightSourceReg
-	cards       []*flightCardReg
-	badges      []*flightBadgeReg
-	wallRegs    []*flightWallReg
-	edges       []ui.Element
-	dests       []*flightDestReg
+	anim           *ui.Animated
+	loop           *ui.FrameLoop
+	animGoal       float32
+	animSpring     ui.Animation
+	animStarted    bool
+	closeWait      int
+	coverEl        ui.Element
+	surfEl         ui.Element
+	artistCopy     ui.Element
+	sources        []*flightSourceReg
+	cards          []*flightCardReg
+	badges         []*flightBadgeReg
+	wallRegs       []*flightWallReg
+	edges          []screenEl
+	dests          []*flightDestReg
+	mountScreen    Screen
+	hasMountScreen bool
+}
+
+func (a *App) activeUnderScreen() Screen {
+	if a.Screen == ScreenAlbum {
+		return a.fly.under
+	}
+	return a.Screen
+}
+
+func (f *flight) onScreenLayer(hasScreen bool, sc, active Screen) bool {
+	return !hasScreen || sc == active
+}
+
+func (a *App) inScreen(sc Screen, fn func()) {
+	f := &a.fly
+	prevScreen, prevHas := f.mountScreen, f.hasMountScreen
+	f.mountScreen, f.hasMountScreen = sc, true
+	defer func() {
+		f.mountScreen, f.hasMountScreen = prevScreen, prevHas
+	}()
+	fn()
 }
 
 // flightWall is a recent cover of the queue: its job ID, its laid-out box in
@@ -400,15 +435,18 @@ type flightWall struct {
 }
 
 type flightWallReg struct {
-	id    string
-	el    ui.Element
-	lift  *ui.Animated
-	build func()
+	id        string
+	el        ui.Element
+	screen    Screen
+	hasScreen bool
+	lift      *ui.Animated
+	build     func()
 }
 
 func (a *App) registerWall(reg *flightWallReg) {
 	a.ensureSignals()
 	f := &a.fly
+	reg.screen, reg.hasScreen = f.mountScreen, f.hasMountScreen
 	f.wallRegs = append(f.wallRegs, reg)
 	ui.OnCleanup(func() {
 		for i, x := range f.wallRegs {
@@ -502,12 +540,16 @@ func (a *App) syncFlight(now time.Time) {
 
 	// Capture the clicked source cover's box while the previous screen is still
 	// mounted and laid out, and snapshot current scroll container bounds.
+	activeUnder := a.activeUnderScreen()
 	if len(f.viewsPrev) == 0 {
-		f.snapshotViews()
+		f.snapshotViews(activeUnder)
 	}
 	if inPage && !f.moving && f.q == 0 && f.pick.W <= 0 && f.from != "" {
 		var fallback ui.Rect
 		for _, reg := range f.sources {
+			if !f.onScreenLayer(reg.hasScreen, reg.screen, activeUnder) {
+				continue
+			}
 			if reg.part == partCover && reg.from == f.from && reg.el.Valid() {
 				if box := reg.el.Bounds(); box.W > 0 && box.H > 0 {
 					if f.onScreen(box) {
@@ -631,12 +673,15 @@ func (f *flight) startSpring(aim float32, spring ui.Animation) {
 }
 
 // snapshotViews refreshes f.viewsPrev / f.views from the mounted scroll
-// containers registered by scroll.go.
-func (f *flight) snapshotViews() {
+// containers registered by scroll.go for the active underlying screen.
+func (f *flight) snapshotViews(active Screen) {
 	f.viewsPrev, f.views = f.views, f.viewsPrev[:0]
-	for _, el := range f.viewEls {
-		if el.Valid() {
-			if r := el.Bounds(); r.W > 0 && r.H > 0 {
+	for _, se := range f.viewEls {
+		if !f.onScreenLayer(se.hasScreen, se.screen, active) {
+			continue
+		}
+		if se.el.Valid() {
+			if r := se.el.Bounds(); r.W > 0 && r.H > 0 {
 				f.views = append(f.views, r)
 			}
 		}
@@ -659,7 +704,8 @@ func (a *App) stepFlight(now time.Time) bool {
 	f.still = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 	inPage := a.Screen == ScreenAlbum
 
-	f.snapshotViews()
+	activeUnder := a.activeUnderScreen()
+	f.snapshotViews(activeUnder)
 
 	if f.awaitingQueueReturn() && !a.prepareQueueReturn() {
 		return true
@@ -667,9 +713,12 @@ func (a *App) stepFlight(now time.Time) bool {
 
 	// Refresh list top edge for the lower panel flight.
 	f.edgeOK = false
-	for _, el := range f.edges {
-		if el.Valid() {
-			if r := el.Bounds(); r.H > 0 {
+	for _, se := range f.edges {
+		if !f.onScreenLayer(se.hasScreen, se.screen, activeUnder) {
+			continue
+		}
+		if se.el.Valid() {
+			if r := se.el.Bounds(); r.H > 0 {
 				f.edge, f.edgeOK = r.Y, true
 			}
 		}
@@ -834,11 +883,15 @@ func (a *App) evaluateFlightParts() {
 	f.wall = f.wall[:0]
 
 	// Phase 1: sources (only when motion is enabled and a source is named).
+	activeUnder := a.activeUnderScreen()
 	if !f.still && f.from != "" {
 		for _, reg := range f.sources {
 			a.evalSourceReg(reg)
 		}
 		for _, reg := range f.cards {
+			if !f.onScreenLayer(reg.hasScreen, reg.screen, activeUnder) {
+				continue
+			}
 			if reg.from == f.from && reg.el.Valid() {
 				if box := reg.el.Bounds(); box.W > 0 && box.H > 0 {
 					f.card = flightSrc{box: box, size: reg.radius, ok: true}
@@ -893,6 +946,9 @@ func (f *flight) updateWall() {
 		return
 	}
 	for _, reg := range f.wallRegs {
+		if !f.onScreenLayer(reg.hasScreen, reg.screen, f.under) {
+			continue
+		}
 		if !reg.el.Valid() || (reg.lift != nil && reg.lift.Peek() > 0.01) {
 			continue
 		}
@@ -913,7 +969,7 @@ func (f *flight) hasWall(id string) bool {
 
 func (f *flight) updateSourceHiding() {
 	for _, reg := range f.sources {
-		if !reg.hide || !f.moving || f.still || !f.ready || reg.from == "" || reg.from != f.from || !reg.el.Valid() {
+		if !f.onScreenLayer(reg.hasScreen, reg.screen, f.under) || !reg.hide || !f.moving || f.still || !f.ready || reg.from == "" || reg.from != f.from || !reg.el.Valid() {
 			reg.hidden = false
 			continue
 		}

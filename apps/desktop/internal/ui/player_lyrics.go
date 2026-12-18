@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -76,19 +77,75 @@ func (a *App) syncedLyrics(travel *ui.Animated, detail func() string) {
 // Wrap between the first layout of the cover and the reveal of the pane.
 // Reversing the motion keeps the lines already wrapped. Once open, a
 // resize or a track change lays out the whole page immediately.
-func prepareLyricFaces(lines []listening.Line, font, width float32, travel *ui.Animated) ([]lyricFace, func() bool) {
+func prepareLyricFaces(c *ui.Context, lines []listening.Line, font, width float32, initial int, travel *ui.Animated) ([]lyricFace, func() bool) {
 	const start, end = .06, playerPaneStart - .1
+	const frameBudget = 1500 * time.Microsecond
 	faces := make([]lyricFace, len(lines))
+	if len(lines) == 0 || travel.Peek() >= 1 {
+		for i, line := range lines {
+			faces[i] = shapeLyric(line, font, width)
+		}
+		return faces, func() bool { return true }
+	}
 	done := 0
 	ready := ui.NewSignal(false)
+	visLo := max(0, initial-2)
+	visHi := min(len(lines), max(0, initial)+12)
+	goal := 0
+	pumping := false
+	step := func(limit int) {
+		t0 := time.Now()
+		for done < limit {
+			faces[done] = shapeLyric(lines[done], font, width)
+			if runtime.GOOS != "js" && c != nil && done >= visLo && done < visHi && faces[done].layout != nil {
+				c.PrepareText(faces[done].layout, deckWhite)
+			}
+			done++
+			if time.Since(t0) >= frameBudget {
+				break
+			}
+		}
+		if done == len(lines) {
+			ready.Set(true)
+		}
+	}
+	ensurePump := func() {
+		if pumping || done >= len(lines) {
+			return
+		}
+		pumping = true
+		ui.OnFrame(func(ui.Frame) bool {
+			if done >= len(lines) {
+				pumping = false
+				return false
+			}
+			if done < goal {
+				step(goal)
+			}
+			if done >= len(lines) {
+				pumping = false
+				return false
+			}
+			if done < goal {
+				return true
+			}
+			pumping = false
+			return false
+		})
+	}
 	ui.Watch(func() int {
 		progress := unit((travel.Get() - start) / (end - start))
-		return max(done, int(progress*float32(len(lines))))
+		return max(goal, int(progress*float32(len(lines))))
 	}, func(n, _ int) {
-		for ; done < n; done++ {
-			faces[done] = shapeLyric(lines[done], font, width)
+		if n > goal {
+			goal = n
 		}
-		ready.Set(done == len(lines))
+		if done < goal {
+			step(goal)
+			if done < goal {
+				ensurePump()
+			}
+		}
 	})
 	return faces, ready.Get
 }
@@ -152,7 +209,7 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 			}, nil)
 		})
 	}
-	faces, ready := prepareLyricFaces(lines, font, width, travel)
+	faces, ready := prepareLyricFaces(c, lines, font, width, initial, travel)
 	// Keep the same scroll view, focus and syllable clock as the second
 	// line appears. Both layouts are already shaped at the pane width.
 	mix := a.lyricDetailMix(detail)
@@ -160,54 +217,27 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 	lag := make([]*ui.Animated, len(lines))
 	rows := func() {
 		ui.Box().Style(s.Height(anchor))
-		for i, l := range lines {
+		buildRow := func(i int) {
+			l := lines[i]
 			face := faces[i]
+			hasExtra := face.pronunciation != nil || face.translation != nil
+			staticHeight := face.layout.Height
 			height := func() float32 {
-				if face.pronunciation == nil && face.translation == nil {
-					return face.layout.Height
+				if !hasExtra {
+					return staticHeight
 				}
 				return face.height(mix.Get())
 			}
-			lag[i] = ui.NewAnimated(0, ui.Smooth)
 			hover := ui.NewSignal(false)
 			on := func() bool { return active.Get() == i }
-			depth := ui.NewMemo(func() float32 {
-				if on() {
-					return 0
-				}
-				if hover.Get() || browse.Get() {
-					return -1
-				}
-				return min(5, float32(math.Abs(float64(i-active.Get()))))
-			})
-			alpha := ui.AnimateTo(func() float32 {
-				d := depth.Get()
-				switch {
-				case d == 0 || hover.Get():
-					return 1
-				case d < 0:
-					return .78
-				default:
-					return .62 - .076*d
-				}
-			}, a.tune.slowed(ui.Animation{Duration: 320 * time.Millisecond, NonMotion: true}))
-			soft := ui.AnimateTo(func() float32 {
-				d := depth.Get()
-				return max(0, d-.6) * font * .021
-			}, a.tune.slowed(ui.Animation{Duration: 380 * time.Millisecond, Ease: ui.EaseInOut}))
-			zoom := ui.AnimateTo(func() float32 {
-				if on() || browse.Get() {
-					return 1
-				}
-				return .954
-			}, a.tune.slowed(ui.Animation{Spring: ui.SpringOptions{Duration: 550 * time.Millisecond, Bounce: .1}}))
+			var rowHeight s.Attr
+			if !hasExtra {
+				rowHeight = s.Height(pitch(staticHeight))
+			} else {
+				rowHeight = s.Height(func() s.Length { return s.Px(pitch(height())) })
+			}
 			b := ui.ButtonBase().Key(i).Label(l.Text).FocusRing(false).OnHover(hover.Set).
-				Style(s.Width(s.Fill), s.Height(func() s.Length { return s.Px(pitch(height())) }), s.Padding(pad), s.Origin(0, 0),
-					ui.LivePose(func() s.Transform {
-						// Zoom around the original line, independent of the extra text.
-						z := zoom.Get()
-						return s.Transform{Scale: z, Y: lag[i].Get() + (1-z)*(pad+face.layout.Height/2)}
-					}))
+				Style(s.Width(s.Fill), rowHeight)
 			if !still {
 				b.Style(s.Cursor(s.CursorPointer)).OnClick(func() {
 					if cancelBrowse != nil {
@@ -219,10 +249,49 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 			}
 			// LivePose lets a row move outside its box, so the renderer cannot
 			// discard its blurred layer. Keep the scroll geometry and seek
-			// targets, mounting the paint only as the row nears the viewport.
+			// targets, mounting the paint and per-row animations only as the
+			// row nears the viewport so offscreen verses never allocate or tick
+			// springs/memos on every active/browse transition.
 			near := b.InView(ui.InViewOptions{Margin: s.Edges{Top: 2 * font, Bottom: 2 * font}})
 			b.Children(func() {
 				ui.Show(func() bool { return near.Get() || on() }, func() {
+					rowLag := ui.NewAnimated(0, ui.Smooth)
+					lag[i] = rowLag
+					ui.OnCleanup(func() {
+						if lag[i] == rowLag {
+							lag[i] = nil
+						}
+					})
+					depth := ui.NewMemo(func() float32 {
+						if on() {
+							return 0
+						}
+						if hover.Get() || browse.Get() {
+							return -1
+						}
+						return min(5, float32(math.Abs(float64(i-active.Get()))))
+					})
+					alpha := ui.AnimateTo(func() float32 {
+						d := depth.Get()
+						switch {
+						case d == 0 || hover.Get():
+							return 1
+						case d < 0:
+							return .78
+						default:
+							return .62 - .076*d
+						}
+					}, a.tune.slowed(ui.Animation{Duration: 320 * time.Millisecond, NonMotion: true}))
+					soft := ui.AnimateTo(func() float32 {
+						d := depth.Get()
+						return max(0, d-.6) * font * .021
+					}, a.tune.slowed(ui.Animation{Duration: 380 * time.Millisecond, Ease: ui.EaseInOut}))
+					zoom := ui.AnimateTo(func() float32 {
+						if on() || browse.Get() {
+							return 1
+						}
+						return .954
+					}, a.tune.slowed(ui.Animation{Spring: ui.SpringOptions{Duration: 550 * time.Millisecond, Bounce: .1}}))
 					// The current line leads. Distribute first-time glyph work
 					// over the reveal without creating another layer per row.
 					opacity := func() float32 {
@@ -236,12 +305,61 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 						start := playerPaneStart + .035*float32(min(10, order))
 						return alpha.Get() * smoothstep(start, start+.10, k)
 					}
-					ui.Box().Style(s.Width(width), s.Height(height), ui.LiveOpacity(opacity)).
-						Blur(func() float64 { return float64(soft.Get()) }).PassThrough(true).Children(func() {
-						face.show(p, &clock, on, alpha, mix)
+					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(pad), s.Origin(0, 0),
+						ui.LivePose(func() s.Transform {
+							// Zoom around the original line, independent of the extra text.
+							z := zoom.Get()
+							return s.Transform{Scale: z, Y: rowLag.Get() + (1-z)*(pad+face.layout.Height/2)}
+						})).PassThrough(true).Children(func() {
+						ui.Box().Style(s.Width(width), s.Height(height), ui.LiveOpacity(opacity)).
+							Blur(func() float64 { return float64(soft.Get()) }).PassThrough(true).Children(func() {
+							face.show(p, &clock, on, alpha, mix)
+						})
 					})
 				})
 			})
+		}
+
+		// During expand, mount the visible viewport window first and append
+		// offscreen chunks below the fold at 24 rows/frame (preserving exact
+		// total scroll height via spacers) so mounting 100+ verses never spikes
+		// a single animation frame on Wasm or Native.
+		const chunkSize = 24
+		firstEnd := len(lines)
+		if travel.Peek() < 1 && len(lines) > chunkSize {
+			firstEnd = min(len(lines), max(chunkSize, max(0, initial)+16))
+		}
+		for i := range firstEnd {
+			buildRow(i)
+		}
+		if firstEnd < len(lines) {
+			mounted := ui.NewSignal(firstEnd)
+			ui.OnFrame(func(ui.Frame) bool {
+				cur := mounted.Peek()
+				if cur >= len(lines) {
+					return false
+				}
+				next := min(len(lines), cur+chunkSize)
+				mounted.Set(next)
+				return next < len(lines)
+			})
+			for start := firstEnd; start < len(lines); start += chunkSize {
+				from, to := start, min(len(lines), start+chunkSize)
+				ui.Show(func() bool { return mounted.Get() > from }, func() {
+					for i := from; i < to; i++ {
+						buildRow(i)
+					}
+				}, func() {
+					ui.Box().Style(s.Height(func() s.Length {
+						m := mix.Get()
+						var h float32
+						for i := from; i < to; i++ {
+							h += pitch(faces[i].height(m))
+						}
+						return s.Px(h)
+					}))
+				})
+			}
 		}
 		ui.Box().Style(s.Height(size.Height - anchor))
 		// The row starts and the scroll position must change in the same
@@ -285,6 +403,9 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 			scroll.ScrollTo(0, offsets[i])
 			for j, y := range offsets {
 				if y < offsets[i]-size.Height || y > offsets[i]+size.Height {
+					continue
+				}
+				if lag[j] == nil {
 					continue
 				}
 				lag[j].Jump(lag[j].Peek() + delta)

@@ -58,6 +58,11 @@ func (a *App) libraryScreen(_ bool) {
 	if !s.Library.Open() {
 		s.OpenLibrary()
 	}
+	ui.Effect(func() {
+		if a.sig.screen.Get() == ScreenLibrary && !s.Library.Open() {
+			s.OpenLibrary()
+		}
+	})
 	ui.Show(func() bool {
 		_ = a.sig.revConn.Get()
 		return s.Conn.Phase == client.Offline

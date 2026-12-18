@@ -335,8 +335,10 @@ func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 		)
 		// A lifted cover's shadow is a hero cover's at its size, which the
 		// page's cover keeps as it leaves.
-		a.flySourceCoverFn(frame, source, radiusControl, nil, nil, lift.Peek, func() bool {
-			return (hover.Peek() || (a.fly.moving && a.fly.from == source)) && a.motionActive(coverMemo.Peek().motionURL)
+		a.inScreen(ScreenQueue, func() {
+			a.flySourceCoverFn(frame, source, radiusControl, nil, nil, lift.Peek, func() bool {
+				return (hover.Peek() || (a.fly.moving && a.fly.from == source)) && a.motionActive(coverMemo.Peek().motionURL)
+			})
 		})
 		// The real cover and its flight copy share the same inputs. Only
 		// entering or leaving this tile's flight can change its player.
@@ -369,7 +371,9 @@ func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 		frame.Children(cover)
 		// Register once so evaluateFlightParts captures laid-out bounds each
 		// flight frame without leaking duplicate wall copies or zero-size boxes.
-		a.registerWall(&flightWallReg{id: jobID, el: frame, lift: lift, build: cover})
+		a.inScreen(ScreenQueue, func() {
+			a.registerWall(&flightWallReg{id: jobID, el: frame, lift: lift, build: cover})
+		})
 	})
 }
 

@@ -188,7 +188,14 @@ func (a *App) scrollPane(key string, gutter float32, children func(scrollViewpor
 		cards := key != "album" && key != "activity"
 		edges := a.scrollEffect(sc, st, cards)
 		if cards {
-			a.noteView(sc)
+			switch key {
+			case "settings":
+				a.inScreen(ScreenSettings, func() { a.noteView(sc) })
+			case "home", "home-body", "search", "artist":
+				a.inScreen(ScreenHome, func() { a.noteView(sc) })
+			default:
+				a.noteView(sc)
+			}
 		}
 		sc.Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(0, gutter, 0, 0)).Children(func() { children(scrollViewport{sc, edges}) })
@@ -307,11 +314,12 @@ func scrollEdgeMask(height, top, bottom float32) ui.Mask {
 // noteView notes sc, a scroll container of a screen the album page flies
 // from or to, for flightClip: the page's own containers are not noted.
 func (a *App) noteView(sc ui.Element) {
-	a.fly.viewEls = append(a.fly.viewEls, sc)
+	f := &a.fly
+	f.viewEls = append(f.viewEls, screenEl{el: sc, screen: f.mountScreen, hasScreen: f.hasMountScreen})
 	ui.OnCleanup(func() {
-		for i, el := range a.fly.viewEls {
-			if el == sc {
-				a.fly.viewEls = append(a.fly.viewEls[:i], a.fly.viewEls[i+1:]...)
+		for i, se := range f.viewEls {
+			if se.el == sc {
+				f.viewEls = append(f.viewEls[:i], f.viewEls[i+1:]...)
 				break
 			}
 		}
