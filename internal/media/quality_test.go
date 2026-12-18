@@ -248,6 +248,36 @@ func TestQualityQueryMissingHEKeepsEnhancedAAC(t *testing.T) {
 	}
 }
 
+func TestQualityQueryLegacyHEDoesNotHideCatalogFailure(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			http.Error(w, "temporary failure", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(qualityTestMaster + qualityHE))
+	}))
+	defer srv.Close()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.Default()
+		cfg.Download.MaxAttempts = 2
+		calls := &callLog{}
+		d := newTestDownloader(&Downloader{cfg: cfg, http: bubbleClient(), wrapper: fakeDownloaderWrapper{
+			calls: calls, m3u8Err: amcore.ErrNoHLSPlaylist,
+			webPlaybackVariants: []hls.AudioVariant{{Audio: "audio-HE-stereo-64", Bandwidth: 64000, URI: srv.URL + "/he"}},
+		}})
+		got, err := d.querySongQualities(t.Context(), "jp", applemusic.Song{ID: "1", EnhancedHLS: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(got, func(q QualityOption) bool { return q.ID == "aac" && q.Available }) ||
+			hits.Load() != 2 || calls.count("wrapper m3u8 1") != 1 {
+			t.Fatalf("expected fresh catalog on retry, hits=%d calls=%v qualities=%v", hits.Load(), calls.list(), got)
+		}
+	})
+}
+
 func TestQualityQuerySongWithoutEnhancedHLSOffersNothing(t *testing.T) {
 	t.Parallel()
 	service := newTestQualityService(config.Default(), fakeDownloaderCatalog{song: applemusic.Song{

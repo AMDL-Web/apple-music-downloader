@@ -164,7 +164,7 @@ func probeVariants(ctx context.Context, opts playback.EnhancedSelectOptions) (ma
 	found := make(map[string]hls.AudioVariant)
 	limits := hls.SelectOptions{MaxSampleRate: opts.MaxSampleRate, MaxBitDepth: opts.MaxBitDepth, MaxBitRate: opts.MaxBitRate}
 	for _, spec := range qualitySpecs {
-		if spec.id == "aac-classic" || (set.Source == "webplayback" && spec.id != hls.CodecHE) {
+		if spec.id == "aac-classic" {
 			continue
 		}
 		selected, err := probeVariant(ctx, opts, set, spec.id, limits)
@@ -181,7 +181,16 @@ func probeVariants(ctx context.Context, opts playback.EnhancedSelectOptions) (ma
 
 func probeVariant(ctx context.Context, opts playback.EnhancedSelectOptions, set *playback.EnhancedVariants, codec string, limits hls.SelectOptions) (hls.AudioVariant, error) {
 	v, err := hls.SelectAudioVariant(set.Variants, codec, limits)
-	if set.Source == "webplayback" || (codec != hls.CodecAAC && codec != hls.CodecHE) {
+	if set.Source == "webplayback" {
+		// Legacy HE can succeed after a catalog failure. Resolve AAC against
+		// the cached native sources so that failure still reaches retryValue.
+		if codec == hls.CodecHE {
+			return v, err
+		}
+		if codec != hls.CodecAAC || opts.EnhancedHLS == "" {
+			return hls.AudioVariant{}, hls.ErrCodecNotFound
+		}
+	} else if codec != hls.CodecAAC && codec != hls.CodecHE {
 		return v, err
 	}
 	// A device inventory chosen for Hi-Res ALAC is not necessarily the
