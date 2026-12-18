@@ -161,6 +161,11 @@ func FriendlyDownloadError(raw string) string {
 	if m := reStorefrontExpired.FindStringSubmatch(trimmed); len(m) == 3 {
 		return locales.DownloadErrStorefrontExpired(strings.ToUpper(m[1]), m[2])
 	}
+	// A WebPlayback refusal alone doesn't establish a full device roster (3058).
+	const licenseRefusal = "acquirewebplaybacklicense rejected request (failuretype 3062"
+	if strings.Contains(lower, licenseRefusal+":") || strings.Contains(lower, licenseRefusal+")") {
+		return locales.DownloadErrPlaybackLicenseRejected()
+	}
 	if kind, account := ClassifyDownloadError(trimmed); kind != AccountIssueNone {
 		switch kind {
 		case AccountIssueDeviceLimit:

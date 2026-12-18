@@ -235,8 +235,7 @@ func TestTagMorphNonOverlappingFadeAndSepPairing(t *testing.T) {
 }
 
 // TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop verifies that opening
-// and closing an album from the queue hero (both non-Hi-Res outlined
-// "ALAC 16/44.1" on a long-titled 96-track album and Hi-Res gold "ALAC 24/96"):
+// and closing an album from the queue hero (lossless and bitrate labels):
 //  1. Keeps the sibling track-count capsule aligned on the same row and clear
 //     of the flying quality tag's live right edge whenever visible during Open
 //     and Close (never dropping onto a lower line or overlapping borders).
@@ -250,14 +249,17 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 		name     string
 		title    string
 		artist   string
+		codec    string
 		bitDepth int
 		sampleHz int
+		bitrate  int
 		tracks   int
 	}{
 		{
 			name:     "alac_16_441_long_title",
 			title:    "月姫 -A piece of blue glass moon- Original Soundtrack",
 			artist:   "群星",
+			codec:    "alac",
 			bitDepth: 16,
 			sampleHz: 44100,
 			tracks:   96,
@@ -266,9 +268,19 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 			name:     "alac_24_96_hires",
 			title:    "迷跡波",
 			artist:   "MyGO!!!!!",
+			codec:    "alac",
 			bitDepth: 24,
 			sampleHz: 96000,
 			tracks:   13,
+		},
+		{
+			name:     "aac_bitrate",
+			title:    "ソードアート・オンライン ミュージックコレクション",
+			artist:   "梶浦由記",
+			codec:    "aac",
+			sampleHz: 44100,
+			bitrate:  256000,
+			tracks:   131,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,7 +309,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 				{
 					ID: "it-1", JobID: jobID, Index: 1, Title: "Track 1", AdamID: "t-1",
 					Status: domain.ItemCompleted, DurationMS: 220_000,
-					Codec: "alac", BitDepth: tc.bitDepth, SampleRate: tc.sampleHz,
+					Codec: tc.codec, BitDepth: tc.bitDepth, SampleRate: tc.sampleHz, Bitrate: tc.bitrate,
 				},
 			}
 			a.Sync()
@@ -326,6 +338,9 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 				tv := f.travel()
 				wt := f.tagExpand()
 				src, dst := f.src[partTag].box, f.tag.box
+				if dst.W <= src.W {
+					t.Fatalf("detail quality should expand: queue width %.1f, detail width %.1f", src.W, dst.W)
+				}
 				tagX := lerp(src.X, dst.X, tv)
 				tagY := lerp(src.Y, dst.Y, tv)
 				tagW := lerp(src.W, dst.W, wt)

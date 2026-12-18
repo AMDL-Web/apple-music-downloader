@@ -340,6 +340,15 @@ func DownloadErrTLSFailed() string {
 	)
 }
 
+func DownloadErrPlaybackLicenseRejected() string {
+	return pickLang(
+		"Apple denied playback authorization (3062)",
+		"Apple 拒绝播放授权（3062）",
+		"Apple 拒絕播放授權（3062）",
+		"Apple が再生を許可しませんでした（3062）",
+	)
+}
+
 func DownloadErrDecryptFailed() string {
 	return pickLang(
 		"Audio decryption failed (FairPlay key error)",

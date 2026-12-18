@@ -2603,7 +2603,7 @@ paths:
       description: |
         Resolves an Apple Music song, album, playlist, artist or station URL that the
         backend supports and returns, for each song, a summary of the codecs,
-        bitrates, sample rates and bit depths its master playlist currently declares;
+        bitrates, sample rates and bit depths available from its audio sources;
         no download job is created.
         Every link type returns a tracks array: a song has one element, and
         collections keep Apple Music's original order and repeated track occurrences.
@@ -2611,16 +2611,17 @@ paths:
         catalog.album_track_url_mode; station resolution uses the signed-in
         account's media-user-token. Internally this reuses the download jobs' region
         check, collection resolution, track metadata refresh, retries, concurrency
-        scheduling, HLS source selection and codec/ALAC filtering rules. On the
-        normal success path, each track occurrence reads its master playlist once
-        and all qualities are summarized from it; on failure the source is fetched
-        again and the master re-read, up to download.max_attempts. The query does
+        scheduling, HLS source selection and codec/ALAC filtering rules.
+        AAC and HE-AAC may come from different masters. A track occurrence
+        shares one device manifest lookup and reads each distinct master at
+        most once per attempt, up to download.max_attempts. Classic assets
+        are probed separately. The query does
         not read individual media playlists, does not verify media segments, and
         never enters the encrypted media transfer. The region check requires an
         active Apple Music account (or configured remote wrapper) to be ready
-        and the URL's storefront to be among the served regions. music-video is not supported. A song for which the
-        catalog lists no Enhanced HLS master reports every quality with
-        available=false. Apple answering 404 for the link's id, or for a track's,
+        and the URL's storefront to be among the served regions. music-video is not supported.
+        Without Enhanced HLS, aac is unavailable but he and aac-classic may
+        still be offered. Apple answering 404 for the link's id, or for a track's,
         is 404 catalog_not_found; any other failure after the url field is
         present, including a URL the backend cannot parse, is 502 upstream_error.
       operationId: queryQuality
@@ -6815,6 +6816,7 @@ components:
       properties:
         quality_priority:
           type: array
+          description: Ordered codec choices. Use aac for Enhanced HLS only and list aac-classic separately for Classic AAC.
           items:
             type: string
             enum: [alac, aac, aac-classic, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3]
@@ -6934,6 +6936,7 @@ components:
               description: Media transfers in flight across all jobs; values <= 0 behave as 1.
             quality_priority:
               type: array
+              description: Ordered codec choices. Use aac for Enhanced HLS only and list aac-classic separately for Classic AAC.
               minItems: 1
               items:
                 type: string
@@ -8005,7 +8008,11 @@ components:
         label: {type: string}
         available:
           type: boolean
-          description: Whether the master playlist declares a variant that fits the current codec and ALAC limits; it does not mean a specific media playlist or the media segments have been verified.
+          description: >-
+            Whether a matching source was found within the configured limits.
+            aac requires Enhanced HLS, aac-classic requires a Classic asset,
+            and only he can also use legacy WebPlayback. Media is not downloaded
+            or verified by this probe.
         codec: {type: string}
         codec_id: {type: string}
         channels: {type: integer}
@@ -9458,9 +9465,7 @@ components:
           format: double
           description: >-
             Fraction in [0,1] of the encrypted bytes fed through the decryptor.
-            The aac-lc path decrypts in one opaque pass with no intermediate
-            count, so there it jumps 0 → 1 at the remux boundary instead of
-            sweeping. Pinned to 1 when the item completes.
+            Pinned to 1 when the item completes.
         resolved:
           type: boolean
           description: Catalog metadata for the track was fetched.
@@ -9576,17 +9581,16 @@ components:
           description: >-
             Sample rate in Hz of the codec currently being attempted (e.g.
             96000). Taken from the HLS manifest; when the manifest names none
-            (AAC variants, aac-lc) it is read from the finished file just
+            (some AAC variants) it is read from the finished file just
             before the track is tagged, so it stays 0/absent until then, and
             for good if the file declares none.
         bitrate:
           type: integer
           description: >-
             Bitrate in bits per second of the codec currently being
-            attempted: the HLS variant's advertised average bandwidth, not a
-            true constant bitrate, and 256000 for aac-lc, whose media
-            playlist declares none. 0/absent before the codec's quality has
-            been resolved.
+            attempted: the HLS variant's advertised bandwidth or the Classic
+            asset's bitrate, not a guarantee of constant bitrate. 0/absent
+            before the codec's quality has been resolved.
         file_size:
           type: integer
           format: int64
@@ -9951,8 +9955,8 @@ components:
         is_downgrade:
           type: boolean
           description: >-
-            True for lossy quality downgrades (for example alac or ec3 to aac
-            or aac-lc, or any fallback to web aac-lc); false for non-lossy /
+            True for lossy quality downgrades (for example alac to aac
+            or aac-classic); false for non-lossy /
             lateral fallbacks such as ec3 to alac.
     WaitNotice:
       type: object

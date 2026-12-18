@@ -22,6 +22,7 @@ import (
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/hls"
 )
 
 const qualityTestMediaPlaylist = `#EXTM3U
@@ -179,6 +180,104 @@ audio.m3u8
 	}
 }
 
+const qualityHE = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-HE-stereo-64",NAME="HE-AAC"
+#EXT-X-STREAM-INF:BANDWIDTH=75000,AVERAGE-BANDWIDTH=64000,CODECS="mp4a.40.5",AUDIO="audio-HE-stereo-64"
+he.m3u8
+`
+
+func TestQualityQuerySplitAACMasters(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, catalog, device string
+		hiRes                 bool
+	}{
+		{"device adds AAC", "#EXTM3U\n" + qualityHE, qualityTestMaster, false},
+		{"device adds HE", qualityTestMaster, "#EXTM3U\n" + qualityHE, false},
+		{"hi-res device omits catalog AAC", qualityTestMaster, "#EXTM3U\n" + qualityHE, true},
+		{"hi-res device must not override catalog AAC", qualityTestMaster, strings.ReplaceAll(qualityTestMaster, "256", "192") + qualityHE, true},
+		{"both missing from catalog", "#EXTM3U\n" + alac48Rendition, qualityTestMaster + qualityHE, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hits, calls := &callLog{}, &callLog{}
+			srv := hlsServer(t, map[string]string{"/catalog": tc.catalog, "/device": tc.device}, hits)
+			d := newTestDownloader(&Downloader{cfg: config.Default(), http: srv.Client(),
+				wrapper: fakeDownloaderWrapper{calls: calls, m3u8: srv.URL + "/device"}})
+			got, err := d.querySongQualities(t.Context(), "jp", applemusic.Song{
+				ID: "1", EnhancedHLS: srv.URL + "/catalog", HiResLossless: tc.hiRes,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			available := map[string]int{}
+			for _, q := range got {
+				if q.Available {
+					available[q.ID] = q.Bitrate
+				}
+			}
+			if available["aac"] != 256000 || available["he"] != 64000 {
+				t.Errorf("split master availability = %v, want AAC 256 and HE 64", available)
+			}
+			if !slices.Equal(hits.list(), []string{"/catalog", "/device"}) ||
+				calls.count("wrapper m3u8 1") != 1 || len(calls.with("wrapper webPlaybackVariants ")) != 0 {
+				t.Errorf("expected one lookup per master and no media or WebPlayback: hits=%v calls=%v", hits.list(), calls.list())
+			}
+		})
+	}
+}
+
+func TestQualityQueryMissingHEKeepsEnhancedAAC(t *testing.T) {
+	t.Parallel()
+	hits, calls := &callLog{}, &callLog{}
+	srv := hlsServer(t, map[string]string{"/catalog": qualityTestMaster}, hits)
+	d := newTestDownloader(&Downloader{cfg: config.Default(), http: srv.Client(),
+		wrapper: fakeDownloaderWrapper{calls: calls, m3u8Err: amcore.ErrNoHLSPlaylist, webPlaybackVariants: []hls.AudioVariant{
+			{Audio: "audio-stereo-192", Bandwidth: 192000, URI: srv.URL + "/aac"},
+			{Audio: "audio-HE-stereo-64", Bandwidth: 64000, URI: srv.URL + "/he"},
+		}}})
+	got, err := d.querySongQualities(t.Context(), "jp", applemusic.Song{ID: "1", EnhancedHLS: srv.URL + "/catalog"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rates := map[string]int{}
+	for _, q := range got {
+		rates[q.ID] = q.Bitrate
+	}
+	if rates["aac"] != 256000 || rates["he"] != 64000 || calls.count("wrapper webPlaybackVariants 1") != 1 ||
+		!slices.Equal(hits.list(), []string{"/catalog"}) {
+		t.Fatalf("rates=%v calls=%v hits=%v", rates, calls.list(), hits.list())
+	}
+}
+
+func TestQualityQueryLegacyHEDoesNotHideCatalogFailure(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			http.Error(w, "temporary failure", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(qualityTestMaster + qualityHE))
+	}))
+	defer srv.Close()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.Default()
+		cfg.Download.MaxAttempts = 2
+		calls := &callLog{}
+		d := newTestDownloader(&Downloader{cfg: cfg, http: bubbleClient(), wrapper: fakeDownloaderWrapper{
+			calls: calls, m3u8Err: amcore.ErrNoHLSPlaylist,
+			webPlaybackVariants: []hls.AudioVariant{{Audio: "audio-HE-stereo-64", Bandwidth: 64000, URI: srv.URL + "/he"}},
+		}})
+		got, err := d.querySongQualities(t.Context(), "jp", applemusic.Song{ID: "1", EnhancedHLS: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(got, func(q QualityOption) bool { return q.ID == "aac" && q.Available }) ||
+			hits.Load() != 2 || calls.count("wrapper m3u8 1") != 1 {
+			t.Fatalf("expected fresh catalog on retry, hits=%d calls=%v qualities=%v", hits.Load(), calls.list(), got)
+		}
+	})
+}
+
 func TestQualityQuerySongWithoutEnhancedHLSOffersNothing(t *testing.T) {
 	t.Parallel()
 	service := newTestQualityService(config.Default(), fakeDownloaderCatalog{song: applemusic.Song{
@@ -238,15 +337,16 @@ audio.m3u8
 	})
 }
 
+const alac48Rendition = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-alac-stereo-48000-24",NAME="ALAC",BIT-DEPTH=24,SAMPLE-RATE=48000
+#EXT-X-STREAM-INF:BANDWIDTH=2400000,AVERAGE-BANDWIDTH=2000000,CODECS="alac",AUDIO="audio-alac-stereo-48000-24"
+alac-48/media.m3u8
+`
+
 // hiResManifests serves the two masters of a hi-res-lossless track the
 // way Apple did for song 1635388718: the web player's enhancedHls offers ALAC
 // only at 48 kHz, while the device manifest also lists 88.2 kHz.
 func hiResManifests(t *testing.T) (webMaster, deviceMaster string) {
 	t.Helper()
-	const alac48 = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-alac-stereo-48000-24",NAME="ALAC",BIT-DEPTH=24,SAMPLE-RATE=48000
-#EXT-X-STREAM-INF:BANDWIDTH=2400000,AVERAGE-BANDWIDTH=2000000,CODECS="alac",AUDIO="audio-alac-stereo-48000-24"
-alac-48/media.m3u8
-`
 	const alac88 = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-alac-stereo-88200-24",NAME="ALAC",BIT-DEPTH=24,SAMPLE-RATE=88200
 #EXT-X-STREAM-INF:BANDWIDTH=4300000,AVERAGE-BANDWIDTH=3600000,CODECS="alac",AUDIO="audio-alac-stereo-88200-24"
 alac-88/media.m3u8
@@ -254,9 +354,9 @@ alac-88/media.m3u8
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/web.m3u8":
-			_, _ = w.Write([]byte("#EXTM3U\n" + alac48))
+			_, _ = w.Write([]byte(qualityTestMaster + qualityHE + alac48Rendition))
 		case "/device.m3u8":
-			_, _ = w.Write([]byte("#EXTM3U\n" + alac48 + alac88))
+			_, _ = w.Write([]byte(qualityTestMaster + qualityHE + alac48Rendition + alac88))
 		case "/alac-48/media.m3u8", "/alac-88/media.m3u8":
 			_, _ = w.Write([]byte("#EXTM3U\n" +
 				"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://itunes.apple.com/P000000000/s1/e1/c23\"\n" +
@@ -576,7 +676,7 @@ func TestQualityQueryReadsTheTokenOnEveryQuery(t *testing.T) {
 func TestQualityQueryCollectionUsesWebFastPathForNonHiResTracks(t *testing.T) {
 	t.Parallel()
 	manifest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeQualityTestPlaylist(w, r, qualityTestMaster)
+		writeQualityTestPlaylist(w, r, qualityTestMaster+qualityHE)
 	}))
 	defer manifest.Close()
 

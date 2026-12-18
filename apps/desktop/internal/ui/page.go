@@ -663,7 +663,7 @@ func (a *App) pageHead(l heroLayout, p *store.AlbumPage, j *store.Job, pal Palet
 		it = firstWithSpec(j)
 	}
 	if it != nil {
-		h.quality, h.hi = qualitySpec(it.Codec, it.BitDepth, it.SampleRate)
+		h.quality, h.hi = qualitySpec(it.Codec, it.BitDepth, it.SampleRate, it.Bitrate)
 	} else if hints := qualityHints(f.traits); len(hints) > 0 {
 		h.quality, h.hi, h.hints = localizeQualityHint(hints[0]), hints[0] == "Hi-Res Lossless", hints[1:]
 	}

@@ -384,9 +384,7 @@ func lastToken(calls *callLog) string {
 var readyWrapper = wrapper.Status{Ready: true, LoggedIn: true, Regions: []string{"cn"}}
 
 // fakeDownloaderWrapper is the package's one fake Wrapper. Its zero value
-// answers every call with nothing and decrypts samples unchanged. calls, when
-// set, records "wrapper status", "wrapper m3u8 <id>", "wrapper lyrics",
-// "wrapper webPlayback" and "wrapper license".
+// answers every call with nothing and decrypts samples unchanged.
 type fakeDownloaderWrapper struct {
 	status    wrapper.Status
 	statusErr error
@@ -409,14 +407,10 @@ type fakeDownloaderWrapper struct {
 	// and cancellation tests).
 	lyricsHook func(context.Context, wrapper.LyricsRequestOptions) (string, error)
 
-	// webPlaybackErr fails WebPlayback, stopping an AAC-LC fetch attempt.
-	webPlayback            string
-	webPlaybackErr         error
 	webPlaybackVariants    []amhls.AudioVariant
 	webPlaybackVariantsErr error
 	classicDispatch        *amcore.ClassicDispatch
 	classicDispatchErr     error
-	license                string
 
 	// keys, when set, answers PrefetchKeys (needed false) and PrepareKeys
 	// (needed true).
@@ -466,11 +460,6 @@ func (f fakeDownloaderWrapper) Lyrics(ctx context.Context, _ string, opts wrappe
 	return f.lyrics, f.lyricsErr
 }
 
-func (f fakeDownloaderWrapper) WebPlayback(context.Context, string) (string, error) {
-	f.calls.add("wrapper webPlayback")
-	return f.webPlayback, f.webPlaybackErr
-}
-
 func (f fakeDownloaderWrapper) WebPlaybackVariants(_ context.Context, id string) ([]amhls.AudioVariant, error) {
 	f.calls.add("wrapper webPlaybackVariants " + id)
 	return f.webPlaybackVariants, f.webPlaybackVariantsErr
@@ -506,11 +495,6 @@ func (f fakeDownloaderWrapper) PrepareKeys(ctx context.Context, songID string, k
 		return f.keys(ctx, songID, keys, true)
 	}
 	return nil
-}
-
-func (f fakeDownloaderWrapper) License(context.Context, string, string, string) (string, error) {
-	f.calls.add("wrapper license")
-	return f.license, nil
 }
 
 // identitySampleDecrypter leaves each sample unchanged, standing in for a
