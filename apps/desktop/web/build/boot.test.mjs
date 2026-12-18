@@ -63,3 +63,71 @@ for (const entry of ["boot.js", "app-boot.js"]) {
     assert.equal(fill.style.transform, "scaleX(1)");
   });
 }
+
+// Startup must hand the live instance straight to Go, even if posting the
+// module is unsupported, blocked by policy or the worker never replies.
+for (const mode of ["stream", "buffer", "blocked", "no-clone", "small-device", "low-memory", "plain"]) {
+  test("background compilation keeps startup independent / " + mode, async () => {
+    const module = await WebAssembly.compile(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
+    const instance = { exports: mode === "plain" ? {} : { __amdlWarm: () => assert.fail("ran on live instance") } };
+    const sent = [];
+    let worker, timer, ended = 0;
+    const page = {
+      WebAssembly: {
+        instantiateStreaming: mode !== "buffer" ? async () => ({module, instance}) : undefined,
+        instantiate: async () => ({module, instance}),
+      },
+      fetch: async () => new Response(null),
+      document: {
+        getElementById: () => null,
+        querySelector: s => s.includes("amdl-artwork-worker") ? {content: "worker.js"} : null,
+      },
+      navigator: { hardwareConcurrency: mode === "small-device" ? 2 : 8, deviceMemory: mode === "low-memory" ? 2 : 8 },
+      Worker: class {
+        constructor(url) {
+          if (mode === "blocked") throw new Error("unavailable");
+          assert.equal(url, "worker.js");
+          worker = this;
+        }
+        postMessage(value) {
+          if (mode === "no-clone") throw new Error("cannot clone");
+          sent.push(value);
+        }
+        terminate() { ended++; }
+      },
+      setTimeout(f) { timer = f; return 1; },
+      clearTimeout() { timer = undefined; },
+      performance, Response, Headers,
+    };
+    const load = vm.runInNewContext(source("load-wasm.js") + "\nloadAMDLWasm", page);
+    const result = await load({}, "bundle.wasm", 8);
+    assert.equal(result.instance, instance);
+    if (mode === "stream" || mode === "buffer") {
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0], module);
+      if (mode === "stream") worker.onmessage({data: true});
+      else timer();
+    } else {
+      assert.equal(sent.length, 0);
+    }
+    assert.equal(ended, worker ? 1 : 0);
+    assert.equal(timer, undefined);
+  });
+}
+
+test("the artwork worker still decodes without WebAssembly in its own realm", async () => {
+  const blob = new Blob(["test"]), options = {resizeWidth: 96}, bitmap = {};
+  let reply;
+  const self = {postMessage(value, transfer) { reply = {value, transfer}; }};
+  vm.runInNewContext(source("artwork-worker.js"), {
+    self, WebAssembly: undefined,
+    async createImageBitmap(input, resize) {
+      assert.equal(input, blob);
+      assert.equal(resize, options);
+      return bitmap;
+    },
+  });
+  await self.onmessage({data: {blob, options}});
+  assert.equal(reply.value, bitmap);
+  assert.equal(reply.transfer[0], bitmap);
+});

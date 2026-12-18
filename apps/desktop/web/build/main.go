@@ -76,7 +76,7 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 
 	rawWASMPath := filepath.Join(tmpDir, "app.wasm")
 	ldflags := strings.Join([]string{
-		"-s -w",
+		"-w",
 		"-X github.com/egoist/mygo.production=1",
 		"-X amdl/internal/buildinfo.Version=" + version,
 		"-X amdl/internal/buildinfo.Commit=" + commit,
@@ -90,24 +90,33 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	if standaloneApp {
 		buildTags += ",amdl_browser_app"
 	}
-	cmd := exec.Command("go", "build",
-		"-trimpath",
-		"-tags", buildTags,
-		"-ldflags", ldflags,
-		"-o", rawWASMPath,
-		"./apps/desktop",
-	)
-	cmd.Dir = root
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0")
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("compile apps/desktop for js/wasm: %w", err)
+	compile := func(flags string) ([]byte, error) {
+		cmd := exec.Command("go", "build",
+			"-trimpath", "-tags", buildTags, "-ldflags", flags,
+			"-o", rawWASMPath, "./apps/desktop",
+		)
+		cmd.Dir = root
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0")
+		if err := cmd.Run(); err != nil {
+			return nil, fmt.Errorf("compile apps/desktop for js/wasm: %w", err)
+		}
+		return os.ReadFile(rawWASMPath)
 	}
-
-	rawWASM, err := os.ReadFile(rawWASMPath)
+	linked, err := compile(ldflags)
 	if err != nil {
 		return err
+	}
+	// Keep names just long enough to identify UI code. An incompatible
+	// linker must still produce the usual stripped, runnable bundle.
+	rawWASM, ok := prepareUI(linked)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "WASM UI preparation unavailable for this link format, using standard build")
+		rawWASM, err = compile("-s " + ldflags)
+		if err != nil {
+			return err
+		}
 	}
 	wasmSum := sha256.Sum256(rawWASM)
 	wasmSumHex := hex.EncodeToString(wasmSum[:])
@@ -136,7 +145,8 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	var brBytes []byte
 	if withBrotli {
 		if brBin, err := exec.LookPath("brotli"); err == nil {
-			brCmd := exec.Command(brBin, "-q", "9", "-c", rawWASMPath)
+			brCmd := exec.Command(brBin, "-q", "9", "-c")
+			brCmd.Stdin = bytes.NewReader(rawWASM)
 			out, err := brCmd.Output()
 			if err != nil {
 				return fmt.Errorf("brotli compress wasm: %w", err)

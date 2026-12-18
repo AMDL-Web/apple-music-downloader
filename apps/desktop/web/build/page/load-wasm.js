@@ -46,11 +46,41 @@ async function loadAMDLWasm(go, wasmFile, rawSize) {
     module = new Response(stream, { headers });
   }
   try {
-    if (typeof WebAssembly.instantiateStreaming === "function") {
-      return await WebAssembly.instantiateStreaming(module, go.importObject);
-    }
-    return await WebAssembly.instantiate(await module.arrayBuffer(), go.importObject);
+    const result = typeof WebAssembly.instantiateStreaming === "function"
+      ? await WebAssembly.instantiateStreaming(module, go.importObject)
+      : await WebAssembly.instantiate(await module.arrayBuffer(), go.importObject);
+    prepareAMDLCode(result);
+    return result;
   } finally {
     cancelProgress();
+  }
+}
+
+// Chromium lazily compiles many functions during the first click even
+// after instantiateStreaming. Clones of this module can share compiled
+// code. Never wait for compilation or give the worker the running app.
+function prepareAMDLCode({ instance, module }) {
+  if (!instance.exports.__amdlWarm || typeof Worker !== "function") return;
+  // A second instance briefly needs its own linear memory.
+  if (navigator.hardwareConcurrency < 4 || navigator.deviceMemory < 4) return;
+  const url = document.querySelector('meta[name="amdl-artwork-worker"]')?.content;
+  if (!url) return;
+  let worker, timer;
+  function finish(ok) {
+    if (!worker) return;
+    clearTimeout(timer);
+    worker.terminate();
+    worker = null;
+    performance.mark?.(ok ? "wasm.warmdone" : "wasm.warmfailed");
+  }
+  try {
+    worker = new Worker(url);
+    worker.onmessage = event => finish(event.data === true);
+    worker.onerror = worker.onmessageerror = () => finish(false);
+    timer = setTimeout(() => finish(false), 5000);
+    performance.mark?.("wasm.warmstart");
+    worker.postMessage(module);
+  } catch {
+    finish(false);
   }
 }
