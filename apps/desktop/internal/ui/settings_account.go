@@ -380,8 +380,7 @@ func (a *App) logoutDialog() {
 			a.Sync()
 		}
 	})
-	ui.DialogBase(f.logoutOpenSig, func(back, panel ui.Element) {
-		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
+	a.dialogBase(f.logoutOpenSig, func(_, panel ui.Element) {
 		panel.Key("logout").Style(
 			style.Width(440), style.Padding(padCard), style.Gap(12),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
@@ -444,8 +443,7 @@ func (a *App) deviceSlotsDialog() {
 			a.Sync()
 		}
 	})
-	ui.DialogBase(openSig, func(back, panel ui.Element) {
-		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
+	a.dialogBase(openSig, func(_, panel ui.Element) {
 		panel.Key("device-slots").Style(
 			style.Width(540), style.Padding(padCard), style.Gap(12),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),

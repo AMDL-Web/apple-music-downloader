@@ -611,7 +611,8 @@ func (a *App) hookDialog() {
 			a.hookAsk.open = false
 		}
 	})
-	ui.Dialog(a.sig.hookOpen, func(panel ui.Element) {
+	a.dialogBase(a.sig.hookOpen, func(back, panel ui.Element) {
+		back.Style(style.Padding(24))
 		c := ui.Current()
 		d := a.hookAsk
 		if d == nil {

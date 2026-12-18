@@ -1889,12 +1889,11 @@ func (a *App) deleteDialog() {
 			a.deleting = nil
 		}
 	})
-	ui.DialogBase(a.sig.deleteOpen, func(back, panel ui.Element) {
+	a.dialogBase(a.sig.deleteOpen, func(_, panel ui.Element) {
 		j := a.deleting
 		if j == nil {
 			return
 		}
-		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Key("delete").Style(
 			style.Width(440), style.Padding(padCard), style.Gap(12), style.Radius(radiusCard),
 			style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),

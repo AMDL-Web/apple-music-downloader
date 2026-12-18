@@ -1318,6 +1318,56 @@ func TestSharpWallpaperDimTransmission(t *testing.T) {
 	}
 }
 
+// Lightweight CI key-path probe: a one-level wallpaper step behind a.dialogBase
+// must survive both the 45% black modal scrim (even when CardOpacity == 1) and
+// the translucent dialog card without 8-bit alpha-blend quantization collapse.
+func TestDialogWallpaperGlassTransmission(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
+	a.SyncStore()
+	k := CompileTokens(BuiltinThemeByID("album-glass"), true, s.Color{})
+	theme := themeFromTokens(&k, 0)
+	open := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Themed(theme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(128), s.Background(s.RGB(50, 52, 56)))
+			ui.Box().Style(s.Position(s.Absolute), s.Left(128), s.Top(0), s.Bottom(0), s.Width(128), s.Background(s.RGB(50, 52, 57)))
+			a.dialogBase(open, func(_, panel ui.Element) {
+				panel.Key("probe-dialog").Style(s.Width(120), s.Height(60), s.Background(adaptiveInk.Raise))
+			})
+		})
+	}, 256, 160)
+	t.Cleanup(tt.Close)
+
+	for _, scale := range []int{1, 2} {
+		tt.SetScale(float32(scale))
+		tt.Frame()
+		im := tt.Image()
+		meanB := func(x0, y0, w, h int) float64 {
+			var sum int
+			for y := y0 * scale; y < (y0+h)*scale; y++ {
+				for x := x0 * scale; x < (x0+w)*scale; x++ {
+					sum += int(im.RGBAAt(x, y).B)
+				}
+			}
+			return float64(sum) / float64(w*h*scale*scale)
+		}
+		// Top scrim band (y=8..36): 45% black scrim leaves 0.55 transmission.
+		scrimDelta := meanB(144, 8, 48, 28) - meanB(64, 8, 48, 28)
+		if scrimDelta < 0.47 || scrimDelta > 0.63 {
+			t.Errorf("scale %d dialog scrim: 1-level wallpaper step became %.3f, want ~0.550", scale, scrimDelta)
+		}
+		// Center translucent card over scrim: combined transmission is 0.55 * (1 - Raise.A/255).
+		wantCard := 0.55 * (1 - float64(k.Raise.A)/255)
+		cardDelta := meanB(136, 60, 40, 40) - meanB(80, 60, 40, 40)
+		if cardDelta < wantCard-0.06 || cardDelta > wantCard+0.06 {
+			t.Errorf("scale %d dialog card: 1-level wallpaper step became %.3f, want ~%.3f", scale, cardDelta, wantCard)
+		}
+	}
+}
+
 // The scroll view first renders into a transparent layer for the edge
 // fades. An ordinary 8-bit blend rounds away most of a wallpaper's dither.
 // Check that a one-level change behind glass still changes the mean colour,

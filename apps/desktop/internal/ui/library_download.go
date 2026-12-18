@@ -126,8 +126,7 @@ func (a *App) libraryBulkDownloadDialog() {
 		return out
 	}
 
-	ui.DialogBase(f.bulkOpen, func(back, panel ui.Element) {
-		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
+	a.dialogBase(f.bulkOpen, func(_, panel ui.Element) {
 		panel.Key("library-bulk-download").Style(
 			style.Width(460), style.Padding(padCard), style.Gap(16),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),

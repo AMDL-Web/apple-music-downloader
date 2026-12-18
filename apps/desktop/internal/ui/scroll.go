@@ -148,6 +148,34 @@ func (a *App) glassSurface(el ui.Element) {
 	})
 }
 
+// wallpaperScrimSurface composites a translucent full-window scrim (such as a
+// modal backdrop or drag-drop veil) against any active wallpaper theme in
+// float before dithering, even when card opacity is 1.
+func (a *App) wallpaperScrimSurface(el ui.Element) {
+	c := ui.Current()
+	ui.Watch(func() bool {
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
+		return ThemeHasWallpaper(a.activeThemeDef()) && !c.PreparingGPU()
+	}, func(enabled, prev bool) {
+		if enabled {
+			el.Effect(wallpaperGlass.Effect(shader.Options{}))
+		} else if prev {
+			el.Effect(nil)
+		}
+	})
+}
+
+// dialogBase wraps ui.DialogBase so every modal scrim and translucent dialog
+// panel composites against wallpaper themes in float before dithering.
+func (a *App) dialogBase(open *ui.Signal[bool], fn func(back, panel ui.Element)) {
+	ui.DialogBase(open, func(back, panel ui.Element) {
+		back.Style(s.Background(s.RGBA(0, 0, 0, 0.45)))
+		a.wallpaperScrimSurface(back)
+		fn(back, panel)
+	})
+}
+
 func (a *App) wallpaperCards() bool {
 	_ = a.sig.revThemes.Get()
 	_ = a.sig.revThemeDraft.Get()
