@@ -947,7 +947,7 @@ func (a *App) drmCredRow(
 			}).TooltipTruncated().Style(
 				s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…"),
 				s.TextColor(func() s.Color {
-					if credOf().Status == drm.StatusRejected && !a.isDRMVerifying(id) {
+					if c := credOf(); c.Status == drm.StatusRejected && !c.VerifyIncomplete && !a.isDRMVerifying(id) {
 						return adaptiveInk.Bad
 					}
 					return adaptiveInk.Faint
@@ -1190,6 +1190,9 @@ func drmStatusColor(c drm.Credential, verifying bool) s.Color {
 	if verifying {
 		return adaptiveInk.Muted
 	}
+	if c.VerifyIncomplete {
+		return adaptiveInk.Warn
+	}
 	switch c.Status {
 	case drm.StatusVerified:
 		return adaptiveInk.OK
@@ -1205,6 +1208,9 @@ func drmStatusColor(c drm.Credential, verifying bool) s.Color {
 func drmSubtitle(c drm.Credential, verifying bool) string {
 	if verifying {
 		return locales.DrmPoolVerifying()
+	}
+	if c.VerifyIncomplete {
+		return locales.DrmStatusIncomplete()
 	}
 	withLatency := func(text string) string {
 		if c.VerifyLatencyMS > 0 {

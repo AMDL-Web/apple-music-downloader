@@ -83,6 +83,9 @@ type Credential struct {
 	VerifyError     string `json:"verify_error,omitempty"`
 	VerifyErrorCode string `json:"verify_error_code,omitempty"`
 	ImportedAt      string `json:"imported_at"`
+	// VerifyIncomplete means the latest attempt found no suitable catalog
+	// sample. Status and MaxQuality retain the last conclusive assessment.
+	VerifyIncomplete bool `json:"verify_incomplete,omitempty"`
 }
 
 // EffectiveUsable reports whether this credential is enabled and not explicitly

@@ -501,7 +501,7 @@ audio-seg1.m4s
 		},
 	}
 
-	drmStore, err := drm.NewStore(filepath.Join(t.TempDir(), "drm"), live)
+	drmStore, err := drm.NewStore(filepath.Join(t.TempDir(), "drm"), nil)
 	if err != nil {
 		t.Fatalf("drm.NewStore: %v", err)
 	}
@@ -561,6 +561,10 @@ audio-seg1.m4s
 	final := reporter.items[len(reporter.items)-1]
 	if final.Status != domain.ItemCompleted {
 		t.Fatalf("final status = %s, want completed", final.Status)
+	}
+	got := drmStore.Snapshot().Credentials
+	if got[0].Status != drm.StatusLocalOK || got[1].Status != drm.StatusVerified || got[1].VerifiedAt == "" {
+		t.Fatalf("expected only the successful backup device to be verified: %+v", got)
 	}
 	if !strings.HasSuffix(final.OutputPath, ".mp4") {
 		t.Fatalf("OutputPath = %q, want .mp4 suffix", final.OutputPath)
@@ -681,7 +685,7 @@ func TestProcessMusicVideoHLSAllKeysFailFallsBackToClassic(t *testing.T) {
 			return nil, ampapi.LicenseError{KeySystem: ampapi.KeySystemWidevine, Status: -1021, ErrorCode: "-42191"}
 		},
 	}
-	drmStore, err := drm.NewStore(filepath.Join(t.TempDir(), "drm"), live)
+	drmStore, err := drm.NewStore(filepath.Join(t.TempDir(), "drm"), nil)
 	if err != nil {
 		t.Fatalf("drm.NewStore: %v", err)
 	}
@@ -918,7 +922,7 @@ audio-seg1.m4s
 					return testSignWidevineLicense(t, &priv.PublicKey, challenge, audioKID, audioCK), nil
 				},
 			}
-			drmStore, err := drm.NewStore(filepath.Join(t.TempDir(), "drm"), live)
+			drmStore, err := drm.NewStore(filepath.Join(t.TempDir(), "drm"), nil)
 			if err != nil {
 				t.Fatalf("drm.NewStore: %v", err)
 			}
@@ -1043,7 +1047,7 @@ func TestProcessMusicVideoClassicRespectsMaxQualityCap(t *testing.T) {
 
 		wvd, _ := testBuildWVD(t, widevine.SecurityLevelL3, 4464, "VendorCap", "CapL3")
 		live := &fakeDRMLiveProvider{masterURL: srv.URL + "/master.m3u8", hc: srv.Client()}
-		drmStore, err := drm.NewStore(filepath.Join(t.TempDir(), "drm"), live)
+		drmStore, err := drm.NewStore(filepath.Join(t.TempDir(), "drm"), nil)
 		if err != nil {
 			t.Fatalf("drm.NewStore: %v", err)
 		}

@@ -116,7 +116,7 @@ func TestMusicVideoSettingsRenderAndLocaleSingleLine(t *testing.T) {
 			}
 			a.Store.DRM.Loaded = true
 			a.Store.DRM.Credentials = []drm.Credential{
-				{ID: "k1", Kind: drm.KindPlayReady, Enabled: true, Name: "EXPRESSLUCK M53", SecurityLevel: "SL3000", Status: drm.StatusVerified, MaxQuality: drm.Quality2160p, VerifyLatencyMS: 142},
+				{ID: "k1", Kind: drm.KindPlayReady, Enabled: true, Name: "EXPRESSLUCK M53", SecurityLevel: "SL3000", Status: drm.StatusVerified, MaxQuality: drm.Quality2160p, VerifyIncomplete: true},
 				{ID: "k2", Kind: drm.KindWidevine, Enabled: false, Name: "ChromeCDM 4464", SecurityLevel: "L3", Status: drm.StatusLocalOK, MaxQuality: drm.Quality1080p},
 			}
 			a.Store.DRM.Capabilities = drm.ComputeCapabilities(a.Store.DRM.Credentials)

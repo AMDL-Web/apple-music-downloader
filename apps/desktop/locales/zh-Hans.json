@@ -1502,6 +1502,7 @@
   "drmStatus4K": "可解 4K",
   "drmStatus1080p": "最高 1080p",
   "drmStatusLocalOnly": "仅本地校验",
+  "drmStatusIncomplete": "在线验证未完成",
   "drmStatusRejected": "Apple 拒签",
   "drmStatusError": "验证失败",
   "drmDetailPRChain": "微软根证书链有效",

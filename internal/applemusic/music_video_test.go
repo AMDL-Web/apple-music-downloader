@@ -3,10 +3,38 @@ package applemusic
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestChartMusicVideoIDs(t *testing.T) {
+	t.Parallel()
+	client := newTestClient(t, enUS, func(r *http.Request) *http.Response {
+		q := r.URL.Query()
+		if r.URL.Path != "/v1/catalog/jp/charts" || q.Get("types") != "music-videos" ||
+			q.Get("limit") != "100" || q.Get("chart") != "most-played" {
+			t.Errorf("unexpected chart URL: %s", r.URL)
+		}
+		return jsonResponse(http.StatusOK, `{"results":{"music-videos":[{"data":[
+			{"id":"23","attributes":{"has4K":false}}, null,
+			{"id":"11"},
+			{"id":"12","attributes":{"has4K":true,"contentRating":"explicit"}},
+			{"id":"13","attributes":{"has4K":true,"contentRating":"clean"}},
+			{"id":"14","attributes":{"has4K":true}}
+		]}],"songs":[{"data":[{"id":"99"}]}]}}`)
+	})
+	for want4K, want := range map[bool][]string{
+		true:  {"13", "14", "11"},
+		false: {"23", "11", "13", "14"},
+	} {
+		got, err := client.ChartMusicVideoIDs(t.Context(), "jp", want4K)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("4K=%v: chart = %v, err = %v", want4K, got, err)
+		}
+	}
+}
 
 func TestCatalogMusicVideoParsesAndCaches(t *testing.T) {
 	t.Parallel()

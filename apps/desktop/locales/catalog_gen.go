@@ -18049,6 +18049,18 @@ func (msgs Messages) DrmStatusLocalOnly() string {
 	return Catalog.Format(msgs.locale, "drmStatusLocalOnly", nil)
 }
 
+// DrmStatusIncomplete says "Online verification incomplete"
+// in the language the app shows.
+func DrmStatusIncomplete() string {
+	return Catalog.Say("drmStatusIncomplete", nil)
+}
+
+// DrmStatusIncomplete says "Online verification incomplete"
+// in the language of msgs.
+func (msgs Messages) DrmStatusIncomplete() string {
+	return Catalog.Format(msgs.locale, "drmStatusIncomplete", nil)
+}
+
 // DrmStatusRejected says "Apple rejected"
 // in the language the app shows.
 func DrmStatusRejected() string {

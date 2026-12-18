@@ -19,6 +19,7 @@ import { SettingsField } from './settings-fields.js';
 
 function statusText(cred, busy) {
   if (busy) return 'Verifying…';
+  if (cred.verify_incomplete) return 'Online verification incomplete';
   switch (cred.status) {
     case 'verified':
       return cred.max_quality === '2160p' ? '4K / HDR' : 'Up to 1080p';
@@ -328,7 +329,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
       key=${id}
       class="list-item"
       data-item=${id}
-      title=${cred.verify_error || cred.verify_detail || meta}
+      title=${cred.verify_incomplete ? meta : cred.verify_error || cred.verify_detail || meta}
       tabindex="0"
       aria-label=${where}
       aria-roledescription="sortable item"

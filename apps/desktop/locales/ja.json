@@ -1502,6 +1502,7 @@
   "drmStatus4K": "4K 対応",
   "drmStatus1080p": "最大 1080p",
   "drmStatusLocalOnly": "ローカル検証済",
+  "drmStatusIncomplete": "オンライン検証未完了",
   "drmStatusRejected": "Apple 拒否",
   "drmStatusError": "検証エラー",
   "drmDetailPRChain": "Microsoft ルート証明書チェーン確認済",

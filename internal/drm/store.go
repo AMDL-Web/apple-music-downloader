@@ -28,17 +28,17 @@ type persistedIndex struct {
 // and Widevine (.wvd) device credentials in a private directory (0700/0600) or
 // purely in memory (NewMemoryStore).
 type Store struct {
-	mu           sync.RWMutex
-	dir          string
-	creds        []Credential
-	memBlobs     map[string][]byte
-	live         LiveProvider
-	probeAdamIDs []string
-	now          func() time.Time
+	mu       sync.RWMutex
+	dir      string
+	creds    []Credential
+	memBlobs map[string][]byte
+	live     ProbeProvider
+	probes   map[probeKey]string
+	now      func() time.Time
 }
 
 // NewStore opens or initializes a file-backed DRM credential store rooted at dir.
-func NewStore(dir string, live LiveProvider) (*Store, error) {
+func NewStore(dir string, live ProbeProvider) (*Store, error) {
 	s := &Store{
 		dir:      dir,
 		memBlobs: map[string][]byte{},
@@ -52,7 +52,7 @@ func NewStore(dir string, live LiveProvider) (*Store, error) {
 }
 
 // NewMemoryStore creates an in-memory DRM store with no disk I/O (for tests and demo mode).
-func NewMemoryStore(live LiveProvider) *Store {
+func NewMemoryStore(live ProbeProvider) *Store {
 	return &Store{
 		memBlobs: map[string][]byte{},
 		live:     live,
@@ -61,9 +61,10 @@ func NewMemoryStore(live LiveProvider) *Store {
 }
 
 // SetLiveProvider attaches or replaces the live license probe provider.
-func (s *Store) SetLiveProvider(live LiveProvider) {
+func (s *Store) SetLiveProvider(live ProbeProvider) {
 	s.mu.Lock()
 	s.live = live
+	s.probes = nil
 	s.mu.Unlock()
 }
 
@@ -178,12 +179,11 @@ func (s *Store) Import(ctx context.Context, fileName string, raw []byte, autoVer
 	}
 	s.creds = next
 	live := s.live
-	adamIDs := slices.Clone(s.probeAdamIDs)
 	meta := parsed.meta
 	s.mu.Unlock()
 
 	if autoVerify && live != nil && live.HasReadyAccount() {
-		outcome := probeCredentialLive(ctx, live, parsed, adamIDs)
+		outcome := s.probeCredentialLive(ctx, live, parsed)
 		updated, aerr := s.applyOutcome(id, outcome)
 		if aerr != nil {
 			if !errors.Is(aerr, ErrNotFound) {
@@ -244,11 +244,11 @@ func (s *Store) SetOrder(enabledIDs []string) (Snapshot, error) {
 // Verify runs a live read-only Apple Music license probe against credential id.
 func (s *Store) Verify(ctx context.Context, id string) (Credential, error) {
 	id = strings.TrimSpace(id)
-	parsed, live, adamIDs, err := s.loadParsed(id)
+	parsed, live, err := s.loadParsed(id)
 	if err != nil {
 		return Credential{}, err
 	}
-	outcome := probeCredentialLive(ctx, live, parsed, adamIDs)
+	outcome := s.probeCredentialLive(ctx, live, parsed)
 	return s.applyOutcome(id, outcome)
 }
 
@@ -334,30 +334,51 @@ func (s *Store) LoadEnabledDevices() []LoadedDevice {
 	return out
 }
 
-func (s *Store) loadParsed(id string) (*parsedCredential, LiveProvider, []string, error) {
+func (s *Store) loadParsed(id string) (*parsedCredential, ProbeProvider, error) {
 	s.mu.RLock()
 	idx := slices.IndexFunc(s.creds, func(c Credential) bool { return c.ID == id })
 	if idx < 0 {
 		s.mu.RUnlock()
-		return nil, nil, nil, ErrNotFound
+		return nil, nil, ErrNotFound
 	}
 	c := s.creds[idx]
 	live := s.live
-	adamIDs := slices.Clone(s.probeAdamIDs)
 	s.mu.RUnlock()
 
 	raw, err := s.readBlob(c.ID, c.Kind)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	parsed, err := ParseAndValidate(c.FileName, raw, s.now())
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	parsed.meta.ID = c.ID
 	parsed.meta.Enabled = c.Enabled
 	parsed.meta.ImportedAt = c.ImportedAt
-	return parsed, live, adamIDs, nil
+	return parsed, live, nil
+}
+
+// RecordDownload records only the device that actually produced the finished
+// video. A lower-quality download proves neither a cap nor 4K support.
+func (s *Store) RecordDownload(c Credential, storefront, adamID string, height int) error {
+	if height < 1080 {
+		return nil
+	}
+	quality := Quality1080p
+	if height >= 2160 {
+		quality = Quality2160p
+	}
+	if sf := strings.ToLower(strings.TrimSpace(storefront)); sf != "" && adamID != "" {
+		s.rememberProbe(probeKey{sf, c.Kind, quality}, adamID)
+	}
+	if quality != c.MaxQuality {
+		return nil
+	}
+	_, err := s.applyOutcome(c.ID, verifyOutcome{
+		status: StatusVerified, maxQ: quality, detail: "Apple license verified",
+	})
+	return err
 }
 
 func (s *Store) applyOutcome(id string, out verifyOutcome) (Credential, error) {
@@ -368,12 +389,18 @@ func (s *Store) applyOutcome(id string, out verifyOutcome) (Credential, error) {
 		return Credential{}, ErrNotFound
 	}
 	c := s.creds[idx]
-	c.Status = out.status
-	c.MaxQuality = out.maxQ
-	c.VerifyLatencyMS = out.latencyMS
-	c.VerifyDetail = out.detail
-	c.VerifyError = out.errMsg
-	c.VerifyErrorCode = out.errCode
+	if out.status == StatusLocalOK && (c.Status == StatusVerified || c.Status == StatusRejected) {
+		// Neither an empty chart nor signing out can overturn online evidence.
+		c.VerifyIncomplete = true
+	} else {
+		c.VerifyIncomplete = out.incomplete
+		c.Status = out.status
+		c.MaxQuality = out.maxQ
+		c.VerifyLatencyMS = out.latencyMS
+		c.VerifyDetail = out.detail
+		c.VerifyError = out.errMsg
+		c.VerifyErrorCode = out.errCode
+	}
 	if out.status == StatusVerified || out.status == StatusRejected {
 		c.VerifiedAt = s.now().UTC().Format(time.RFC3339)
 	}

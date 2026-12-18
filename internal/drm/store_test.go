@@ -6,17 +6,13 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/binary"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 
-	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/widevine"
 )
 
@@ -197,57 +193,9 @@ func TestStoreMaxCredentialsLimit(t *testing.T) {
 	}
 }
 
-type fakeLiveProvider struct {
-	ready      bool
-	masterURL  string
-	licenseErr error
-	hc         *http.Client
-}
-
-func (f *fakeLiveProvider) HasReadyAccount() bool { return f.ready }
-func (f *fakeLiveProvider) WebPlaybackMusicVideo(_ context.Context, _ string) (ampapi.WebPlaybackVideo, error) {
-	return ampapi.WebPlaybackVideo{HLSPlaylistURL: f.masterURL}, nil
-}
-func (f *fakeLiveProvider) AcquireDRMLicense(_ context.Context, _, _, _ string, _ []byte) ([]byte, error) {
-	return nil, f.licenseErr
-}
-func (f *fakeLiveProvider) HTTPClient() *http.Client { return f.hc }
-
 func TestStoreLiveVerifyRejectionDisablesCapability(t *testing.T) {
 	t.Parallel()
-	// Minimal Widevine PSSH v0 box carrying KeyID.
-	psshPayload := pbFieldBytes(2, bytes.Repeat([]byte{0x11}, 16))
-	psshBox := make([]byte, 32+len(psshPayload))
-	binary.BigEndian.PutUint32(psshBox[0:4], uint32(len(psshBox)))
-	copy(psshBox[4:8], "pssh")
-	copy(psshBox[12:28], []byte{0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed})
-	binary.BigEndian.PutUint32(psshBox[28:32], uint32(len(psshPayload)))
-	copy(psshBox[32:], psshPayload)
-	psshB64 := base64.StdEncoding.EncodeToString(psshBox)
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/master.m3u8":
-			_, _ = w.Write([]byte("#EXTM3U\n" +
-				"#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=3840x2160,CODECS=\"hvc1.2.4.L150.B0\",ALLOWED-CPC=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed:WIDEVINE_HARDWARE\"\n" +
-				"/v4k.m3u8\n" +
-				"#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028\"\n" +
-				"/v1080.m3u8\n"))
-		default:
-			_, _ = w.Write([]byte("#EXTM3U\n" +
-				"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"data:text/plain;base64," + psshB64 + "\",KEYFORMAT=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\"\n" +
-				"#EXT-X-MAP:URI=\"init.mp4\"\n" +
-				"#EXTINF:4.0,\nseg0.m4s\n#EXT-X-ENDLIST\n"))
-		}
-	}))
-	defer ts.Close()
-
-	live := &fakeLiveProvider{
-		ready:      true,
-		masterURL:  ts.URL + "/master.m3u8",
-		licenseErr: ampapi.LicenseError{Status: 400, ErrorCode: "-42191", CustomerMessage: "revoked"},
-		hc:         ts.Client(),
-	}
+	live := rejectingProbe(t, probeMaster4K)
 	st := NewMemoryStore(live)
 	raw := buildTestWVD(t, widevine.SecurityLevelL1, 22584, "Revoked", "Device")
 	cred, err := st.Import(context.Background(), "revoked.wvd", raw, true)
@@ -266,36 +214,7 @@ func TestStoreLiveVerifyRejectionDisablesCapability(t *testing.T) {
 func TestStoreVerifyPropagatesPersistenceErrorAndPreservesMemory(t *testing.T) {
 	t.Parallel()
 
-	psshPayload := pbFieldBytes(2, bytes.Repeat([]byte{0x22}, 16))
-	psshBox := make([]byte, 32+len(psshPayload))
-	binary.BigEndian.PutUint32(psshBox[0:4], uint32(len(psshBox)))
-	copy(psshBox[4:8], "pssh")
-	copy(psshBox[12:28], []byte{0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed})
-	binary.BigEndian.PutUint32(psshBox[28:32], uint32(len(psshPayload)))
-	copy(psshBox[32:], psshPayload)
-	psshB64 := base64.StdEncoding.EncodeToString(psshBox)
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/master.m3u8":
-			_, _ = w.Write([]byte("#EXTM3U\n" +
-				"#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028\"\n" +
-				"/v1080.m3u8\n"))
-		default:
-			_, _ = w.Write([]byte("#EXTM3U\n" +
-				"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"data:text/plain;base64," + psshB64 + "\",KEYFORMAT=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\"\n" +
-				"#EXT-X-MAP:URI=\"init.mp4\"\n" +
-				"#EXTINF:4.0,\nseg0.m4s\n#EXT-X-ENDLIST\n"))
-		}
-	}))
-	defer ts.Close()
-
-	live := &fakeLiveProvider{
-		ready:      true,
-		masterURL:  ts.URL + "/master.m3u8",
-		licenseErr: ampapi.LicenseError{Status: 400, ErrorCode: "-42191", CustomerMessage: "revoked"},
-		hc:         ts.Client(),
-	}
+	live := rejectingProbe(t, probeMaster1080)
 
 	dir := filepath.Join(t.TempDir(), "drm")
 	indexPath := filepath.Join(dir, indexFileName)

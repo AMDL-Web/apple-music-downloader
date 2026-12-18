@@ -4100,6 +4100,7 @@
   "drmStatus4K": "4K / HDR",
   "drmStatus1080p": "Up to 1080p",
   "drmStatusLocalOnly": "Local check",
+  "drmStatusIncomplete": "Online verification incomplete",
   "drmStatusRejected": "Apple rejected",
   "drmStatusError": "Check failed",
   "drmDetailPRChain": "Microsoft root chain verified",

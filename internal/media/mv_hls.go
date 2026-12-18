@@ -122,6 +122,7 @@ func (d *Downloader) DownloadHLSMusicVideo(
 			}
 		}
 
+		d.recordMVDownload(ctx, adamID, usedDev.Credential, variant)
 		return &HLSMusicVideoResult{
 			Width:        variant.Width,
 			Height:       variant.Height,
@@ -138,6 +139,14 @@ func (d *Downloader) DownloadHLSMusicVideo(
 		lastErr = errors.New("no playable HLS music video variant succeeded")
 	}
 	return nil, fmt.Errorf("media: hls mv %s: %w", adamID, lastErr)
+}
+
+func (d *Downloader) recordMVDownload(ctx context.Context, adamID string, cred drm.Credential, variant hls.VideoVariant) {
+	// A bookkeeping failure cannot undo an already committed file.
+	err := d.drmStore.RecordDownload(cred, amcore.RegionFromContext(ctx), adamID, variant.EffectiveHeight())
+	if err != nil && !errors.Is(err, drm.ErrNotFound) {
+		logging.FromContext(ctx, d.logger).Warn("record MV verification", "error", err)
+	}
 }
 
 func compatibleDevicesForVariant(devs []drm.LoadedDevice, v hls.VideoVariant, pl hls.EncryptedMediaPlaylist) []drm.LoadedDevice {
@@ -777,6 +786,7 @@ func (r *trackRun) tryHLSMusicVideo(ctx context.Context, set publishStage) (hand
 				}),
 			}
 		})
+		d.recordMVDownload(liveCtx, r.song.ID, usedDev.Credential, variant)
 		r.cover = nil
 		r.output.release()
 		return true, requestedTier, nil

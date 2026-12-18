@@ -9,17 +9,19 @@ import (
 	"strings"
 	"time"
 
+	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playready"
 	"github.com/SyngUp/amcore-hiro-go/widevine"
 )
 
-// DefaultProbeAdamIDs are well-known catalog 4K music videos carrying both
-// 4K (SL3000/L1) and 1080p/SD renditions for read-only license probing.
-var DefaultProbeAdamIDs = []string{
-	"1677888865", // LINKIN PARK - Faint (4K UPGRADE)
-	"1511179124", // The Weeknd - Save Your Tears (4K)
+// ProbeProvider resolves a single account and its public storefront chart.
+// Downloads only require LiveProvider; they do not need chart access.
+type ProbeProvider interface {
+	LiveProvider
+	ProbeAccount(context.Context) (context.Context, string)
+	ChartMusicVideoIDs(context.Context, string, bool) ([]string, error)
 }
 
 // LiveProvider supplies authenticated Apple Music MV manifest and license calls
@@ -34,99 +36,148 @@ type LiveProvider interface {
 
 // verifyOutcome captures the result of one live probe against Apple Music.
 type verifyOutcome struct {
-	status    Status
-	maxQ      string
-	latencyMS int64
-	detail    string
-	errMsg    string
-	errCode   string
+	status     Status
+	maxQ       string
+	latencyMS  int64
+	detail     string
+	errMsg     string
+	errCode    string
+	incomplete bool
 }
 
-func probeCredentialLive(ctx context.Context, live LiveProvider, parsed *parsedCredential, adamIDs []string) verifyOutcome {
+// Only cache catalog IDs, never signed playlist URLs or account material.
+// The cached title still has to pass the current account's manifest check.
+type probeKey struct {
+	storefront string
+	kind       Kind
+	quality    string
+}
+
+const probeLimit = 12
+
+func (s *Store) rememberProbe(key probeKey, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.probes == nil {
+		s.probes = make(map[probeKey]string)
+	}
+	s.probes[key] = id
+}
+
+func (s *Store) probeCredentialLive(ctx context.Context, live ProbeProvider, parsed *parsedCredential) verifyOutcome {
+	meta := parsed.meta
+	local := verifyOutcome{status: StatusLocalOK, maxQ: meta.MaxQuality, detail: localOKDetail(meta.Kind)}
 	if live == nil || !live.HasReadyAccount() {
-		return verifyOutcome{
-			status: StatusLocalOK,
-			maxQ:   parsed.meta.MaxQuality,
-			detail: localOKDetail(parsed.meta.Kind),
-		}
+		return local
 	}
-	if len(adamIDs) == 0 {
-		adamIDs = DefaultProbeAdamIDs
+	local.incomplete = true
+	ctx, sf := live.ProbeAccount(ctx)
+	if sf == "" {
+		return local
 	}
-
-	probeCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
+	key := probeKey{sf, meta.Kind, meta.MaxQuality}
+	s.mu.RLock()
+	cached := s.probes[key]
+	s.mu.RUnlock()
 
-	var (
-		adamID   string
-		master   *hls.MasterPlaylist
-		fetchErr error
-	)
-	for _, cand := range adamIDs {
-		vid, err := live.WebPlaybackMusicVideo(probeCtx, cand)
-		if err != nil {
-			fetchErr = err
-			continue
-		}
-		mp, err := fetchMasterPlaylist(probeCtx, live.HTTPClient(), vid.HLSPlaylistURL)
-		if err != nil {
-			fetchErr = err
-			continue
-		}
-		adamID = cand
-		master = mp
-		break
+	failed := func(err error) verifyOutcome {
+		return verifyOutcome{status: StatusError, maxQ: meta.MaxQuality, errMsg: shortProbeError(err)}
 	}
-	if master == nil {
-		return verifyOutcome{
-			status: StatusError,
-			maxQ:   parsed.meta.MaxQuality,
-			errMsg: shortProbeError(fetchErr),
+	try := func(id string) verifyOutcome {
+		vid, err := live.WebPlaybackMusicVideo(ctx, id)
+		if err != nil {
+			// amcore reports a catalog video without HLS as a non-retryable
+			// playback result. Skip that title, not the entire storefront.
+			var noPlaylist ampapi.NonRetryableError
+			if isProbeUnavailable(err) || ampapi.IsNotFound(err) || errors.As(err, &noPlaylist) {
+				return local
+			}
+			return failed(err)
 		}
+		if strings.TrimSpace(vid.HLSPlaylistURL) == "" {
+			return local
+		}
+		master, err := fetchMasterPlaylist(ctx, live.HTTPClient(), vid.HLSPlaylistURL)
+		if err != nil {
+			if errors.Is(err, errPlaylistGone) {
+				return local
+			}
+			return failed(err)
+		}
+		res := probeMasterLicense(ctx, live, id, master, parsed)
+		if res.incomplete {
+			return local
+		}
+		if res.status == StatusVerified {
+			s.rememberProbe(key, id)
+		}
+		return res
 	}
-
-	want4K := parsed.meta.MaxQuality == Quality2160p
-	if want4K {
-		if v4k, ok := pickProbeVariant(master.Variants, parsed.meta.Kind, true); ok {
-			res := probeVariantLicense(probeCtx, live, adamID, v4k, parsed)
-			if res.status == StatusVerified {
-				res.maxQ = Quality2160p
-				return res
-			}
-			if res.status == StatusError {
-				res.maxQ = parsed.meta.MaxQuality
-				return res
-			}
-			// 4K tier was rejected by Apple: test a 1080p/SD tier to distinguish
-			// "capped at 1080p" from "revoked / fully rejected".
-			if vHD, ok := pickProbeVariant(master.Variants, parsed.meta.Kind, false); ok {
-				hdRes := probeVariantLicense(probeCtx, live, adamID, vHD, parsed)
-				if hdRes.status == StatusVerified {
-					hdRes.maxQ = Quality1080p
-					hdRes.detail = "4K tier rejected; verified up to 1080p"
-					return hdRes
-				}
-			}
-			res.maxQ = ""
+	if cached != "" {
+		if res := try(cached); !res.incomplete {
 			return res
 		}
+		s.mu.Lock()
+		if s.probes[key] == cached {
+			delete(s.probes, key)
+		}
+		s.mu.Unlock()
 	}
-
-	vHD, ok := pickProbeVariant(master.Variants, parsed.meta.Kind, false)
-	if !ok {
-		return verifyOutcome{
-			status: StatusError,
-			maxQ:   parsed.meta.MaxQuality,
-			errMsg: "no probe video rendition found",
+	if err := ctx.Err(); err != nil {
+		return failed(err)
+	}
+	ids, err := live.ChartMusicVideoIDs(ctx, sf, meta.MaxQuality == Quality2160p)
+	if err != nil {
+		return failed(err)
+	}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return failed(err)
+		}
+		if id == "" || id == cached || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if res := try(id); !res.incomplete {
+			return res
+		}
+		if len(seen) == probeLimit {
+			break
 		}
 	}
-	res := probeVariantLicense(probeCtx, live, adamID, vHD, parsed)
-	if res.status == StatusVerified {
-		res.maxQ = Quality1080p
-	} else if res.status == StatusError {
+	return local
+}
+
+func probeMasterLicense(ctx context.Context, live LiveProvider, adamID string, master *hls.MasterPlaylist, parsed *parsedCredential) verifyOutcome {
+	want4K := parsed.meta.MaxQuality == Quality2160p
+	v, ok := pickProbeVariant(master.Variants, parsed.meta.Kind, want4K)
+	if !ok {
+		return verifyOutcome{incomplete: true}
+	}
+	res := probeVariantLicense(ctx, live, adamID, v, parsed)
+	if res.status == StatusVerified || res.status == StatusError {
 		res.maxQ = parsed.meta.MaxQuality
-	} else {
-		res.maxQ = ""
+	}
+	// A lower tier is informative only after an explicit 4K rejection, not
+	// when the chart title simply lacks a compatible 4K rendition.
+	if want4K && res.status == StatusRejected {
+		if hd, ok := pickProbeVariant(master.Variants, parsed.meta.Kind, false); ok {
+			lower := probeVariantLicense(ctx, live, adamID, hd, parsed)
+			switch {
+			case lower.incomplete:
+				return lower
+			case lower.status == StatusError:
+				lower.maxQ = parsed.meta.MaxQuality
+				return lower
+			case lower.status == StatusVerified:
+				lower.maxQ = Quality1080p
+				lower.detail = "4K tier rejected; verified up to 1080p"
+				return lower
+			}
+		}
 	}
 	return res
 }
@@ -139,7 +190,7 @@ func pickProbeVariant(variants []hls.VideoVariant, kind Kind, want4K bool) (hls.
 			continue
 		}
 		is4K := v.EffectiveHeight() >= 2160
-		if want4K != is4K {
+		if want4K != is4K || v.EffectiveHeight() < 1080 {
 			continue
 		}
 		if want4K {
@@ -161,6 +212,9 @@ func pickProbeVariant(variants []hls.VideoVariant, kind Kind, want4K bool) (hls.
 
 func probeVariantLicense(ctx context.Context, live LiveProvider, adamID string, variant hls.VideoVariant, parsed *parsedCredential) verifyOutcome {
 	pl, err := fetchMediaPlaylist(ctx, live.HTTPClient(), variant.URI)
+	if errors.Is(err, errPlaylistGone) {
+		return verifyOutcome{incomplete: true}
+	}
 	if err != nil {
 		return verifyOutcome{status: StatusError, errMsg: shortProbeError(err)}
 	}
@@ -169,7 +223,7 @@ func probeVariantLicense(ctx context.Context, live LiveProvider, adamID string, 
 	case KindPlayReady:
 		key, ok := pl.KeyFor(hls.PlayReadyKeyFormat)
 		if !ok || len(key.InitData) == 0 {
-			return verifyOutcome{status: StatusError, errMsg: "stream has no PlayReady key"}
+			return verifyOutcome{incomplete: true}
 		}
 		sess, err := parsed.playReady.NewSessionFromInitData(key.InitData)
 		if err != nil {
@@ -196,7 +250,7 @@ func probeVariantLicense(ctx context.Context, live LiveProvider, adamID string, 
 	case KindWidevine:
 		key, ok := pl.KeyFor(hls.WidevineKeyFormat)
 		if !ok || len(key.InitData) == 0 {
-			return verifyOutcome{status: StatusError, errMsg: "stream has no Widevine key"}
+			return verifyOutcome{incomplete: true}
 		}
 		sess, err := parsed.widevine.NewSessionFromPSSH(key.InitData)
 		if err != nil {
@@ -225,7 +279,23 @@ func probeVariantLicense(ctx context.Context, live LiveProvider, adamID string, 
 	}
 }
 
+// A regional refusal or an explicit-content restriction (3082) rules out
+// this sample only. Do not retry it with another account.
+func isProbeUnavailable(err error) bool {
+	var playback ampapi.PlaybackError
+	return errors.Is(err, amcore.ErrRegionalUnavailable) || ampapi.IsRegionUnavailable(err) ||
+		(errors.As(err, &playback) && playback.FailureType == "3082")
+}
+
 func classifyLicenseError(err error, latency int64) verifyOutcome {
+	if isProbeUnavailable(err) {
+		return verifyOutcome{
+			status:     StatusError,
+			latencyMS:  latency,
+			incomplete: true,
+			errMsg:     shortProbeError(err),
+		}
+	}
 	var licErr ampapi.LicenseError
 	if errors.As(err, &licErr) {
 		code := licErr.ErrorCode
@@ -266,6 +336,8 @@ func fetchMediaPlaylist(ctx context.Context, hc *http.Client, rawURL string) (hl
 	return hls.ParseEncryptedMediaPlaylist(body, rawURL)
 }
 
+var errPlaylistGone = errors.New("playlist unavailable")
+
 func fetchPlaylistText(ctx context.Context, hc *http.Client, rawURL string) (string, error) {
 	if hc == nil {
 		hc = http.DefaultClient
@@ -280,6 +352,9 @@ func fetchPlaylistText(ctx context.Context, hc *http.Client, rawURL string) (str
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return "", errPlaylistGone
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("playlist HTTP %d", resp.StatusCode)
 	}

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
+	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
@@ -15,6 +17,29 @@ func (c *Client) HasReadyAccount() bool {
 		return false
 	}
 	return c.HasReadyLocalAccount("")
+}
+
+// ProbeAccount pins both playback and verification to the selected account.
+// An unavailable default must not silently turn into a different storefront.
+func (c *Client) ProbeAccount(ctx context.Context) (context.Context, string) {
+	accounts := c.orderedLocalAccounts()
+	if len(accounts) == 0 {
+		return ctx, ""
+	}
+	id := accounts[0].ID
+	if sel, _ := selectorFromContext(ctx); sel != "" {
+		_, _, ids, _ := c.localCandidatesForContext(ctx)
+		if len(ids) == 0 {
+			return ctx, ""
+		}
+		id = ids[0]
+	}
+	for _, a := range accounts {
+		if a.ID == id && a.Ready && !c.isSchedulingExcluded(id) && !c.health.State(id).Degraded(c.now()) {
+			return amcore.WithAccount(ctx, id), strings.ToLower(strings.TrimSpace(a.Region))
+		}
+	}
+	return ctx, ""
 }
 
 // WebPlaybackMusicVideo resolves the multi-DRM HLS master playlist metadata for

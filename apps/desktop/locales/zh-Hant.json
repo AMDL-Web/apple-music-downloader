@@ -1502,6 +1502,7 @@
   "drmStatus4K": "可解 4K",
   "drmStatus1080p": "最高 1080p",
   "drmStatusLocalOnly": "僅本機校驗",
+  "drmStatusIncomplete": "線上驗證未完成",
   "drmStatusRejected": "Apple 拒簽",
   "drmStatusError": "驗證失敗",
   "drmDetailPRChain": "微軟根憑證鏈有效",

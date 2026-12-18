@@ -529,7 +529,12 @@ func Run(ctx context.Context, opts Options) (err error) {
 		return fmt.Errorf("open themes store: %w", err)
 	}
 	drmDir := filepath.Join(filepath.Dir(cfg.Database.Path), "drm")
-	drmStore, err := drm.NewStore(drmDir, wrapperClient)
+	// Reuse the server's catalog client (proxy, request budget and token refresh).
+	probes := struct {
+		*wrapper.Client
+		*applemusic.CatalogClient
+	}{wrapperClient, catalog}
+	drmStore, err := drm.NewStore(drmDir, probes)
 	if err != nil {
 		return fmt.Errorf("open drm store: %w", err)
 	}
