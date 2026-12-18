@@ -70,14 +70,15 @@ body: '{"chat_id": "123456", "text": {{json (printf "%s · %v of %v tracks" (or 
 (`GET /api/v1/hooks/presets` lists them); clients show it, and the request stays in the
 other keys. `max_attempts` counts the first try (max 10), and retries wait one second between attempts.
 
-**Exec entries** run `command` through `sh -c` on Unix with the JSON payload on stdin, optionally
-in `workdir`. On timeout or shutdown on Unix, AMDL sends `SIGTERM` to the command's process group
-first and waits briefly before escalating to `SIGKILL`. See [hook-recipes.md](hook-recipes.md) for
-verified MusicBrainz `RELEASETYPE`, `beets`, and `rclone` scripts. The command inherits the backend's
-environment (`PATH`, `HOME`, `TZ`, …)
-**without** any `AMDL_*` variable: those are the backend's own settings, and one left
-over from an older install may hold a secret. Pass what a script needs explicitly. These
-variables are set instead:
+**Exec entries** run `command` through `sh -c` on Unix or `cmd.exe /d /s /c` on Windows with the
+JSON payload on stdin, optionally in `workdir`. On timeout or shutdown, Unix sends `SIGTERM` to the
+command's process group first and waits briefly before escalating to `SIGKILL`, while Windows
+terminates the entire process tree atomically via a Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
+See [hook-recipes.md](hook-recipes.md) for verified MusicBrainz `RELEASETYPE`, `beets`, and `rclone`
+scripts. The command inherits the backend's environment (`PATH`, `HOME`, `TZ`, …)
+**without** any `AMDL_*` variable (matched case-insensitively on Windows): those are the backend's
+own settings, and one left over from an older install may hold a secret. Pass what a script needs
+explicitly. These variables are set instead:
 
 ```text
 AMDL_EVENT            job_queued | job_finished | job_failed | job_cancelled

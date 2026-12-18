@@ -75,3 +75,41 @@ func TestTailWriterKeepsTheEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestHookEnvCaseInsensitiveDropsMixedCaseBackendVars(t *testing.T) {
+	t.Parallel()
+	environ := []string{
+		"Path=C:\\Windows\\System32",
+		"amdl_catalog_media_user_token=secret1",
+		"Amdl_Config=secret2",
+		"AMDL_OTHER=secret3",
+		"NOT_AMDL=kept",
+	}
+	payload := Payload{Event: "job_finished", Job: JobPayload{ID: "job_win"}}
+
+	gotWin := map[string]string{}
+	for _, kv := range hookEnvForOS(environ, payload, true) {
+		k, v, _ := strings.Cut(kv, "=")
+		gotWin[k] = v
+	}
+	for _, bad := range []string{"amdl_catalog_media_user_token", "Amdl_Config", "AMDL_OTHER"} {
+		if _, ok := gotWin[bad]; ok {
+			t.Errorf("case-insensitive hookEnv leaked %s", bad)
+		}
+	}
+	if gotWin["NOT_AMDL"] != "kept" || gotWin["AMDL_JOB_ID"] != "job_win" {
+		t.Fatalf("unexpected Windows hookEnv: %+v", gotWin)
+	}
+
+	gotUnix := map[string]string{}
+	for _, kv := range hookEnvForOS(environ, payload, false) {
+		k, v, _ := strings.Cut(kv, "=")
+		gotUnix[k] = v
+	}
+	if gotUnix["amdl_catalog_media_user_token"] != "secret1" {
+		t.Errorf("case-sensitive Unix hookEnv unexpectedly dropped lowercase var")
+	}
+	if _, ok := gotUnix["AMDL_OTHER"]; ok {
+		t.Errorf("case-sensitive Unix hookEnv leaked AMDL_OTHER")
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -259,10 +260,14 @@ func TestDispatchWebhookFailureRecordsFailure(t *testing.T) {
 func TestDispatchExecRunsCommandWithEnvAndStdin(t *testing.T) {
 	t.Parallel()
 	outPath := filepath.Join(t.TempDir(), "out.txt")
+	cmd := "cat > " + outPath + " && printf '%s' \"$AMDL_JOB_ID:$AMDL_JOB_STATUS\" >> " + outPath
+	if runtime.GOOS == "windows" {
+		cmd = `findstr "^" > "` + outPath + `" && echo %AMDL_JOB_ID%:%AMDL_JOB_STATUS% >> "` + outPath + `"`
+	}
 	cfg := Config{Enabled: true, Entries: []Entry{
 		{
 			Name: "post-process", Type: "exec", Events: []string{"job_finished"},
-			Command: "cat > " + outPath + " && printf '%s' \"$AMDL_JOB_ID:$AMDL_JOB_STATUS\" >> " + outPath,
+			Command: cmd,
 		},
 	}}
 	collector := newEventCollector(2)

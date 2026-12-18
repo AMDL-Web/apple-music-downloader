@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -43,16 +44,31 @@ func (r *execRunner) Run(ctx context.Context, entry Entry, payload Payload) erro
 // without any AMDL_* variable, plus the documented hook variables. The AMDL_*
 // variables are the backend's own settings, and one left over from an older
 // install may hold a secret, so none is passed on; PATH, HOME, TZ and the
-// rest are.
+// rest are. On Windows, environment variable names are case-insensitive, so
+// matching folds case there.
 func hookEnv(environ []string, payload Payload) []string {
-	env := make([]string, 0, len(environ)+16)
+	return hookEnvForOS(environ, payload, runtime.GOOS == "windows")
+}
+
+func hookEnvForOS(environ []string, payload Payload, caseInsensitive bool) []string {
+	env := make([]string, 0, len(environ)+18)
 	for _, kv := range environ {
-		if strings.HasPrefix(kv, backendEnvPrefix) {
+		if hasBackendEnvPrefix(kv, caseInsensitive) {
 			continue
 		}
 		env = append(env, kv)
 	}
 	return append(env, buildEnv(payload)...)
+}
+
+func hasBackendEnvPrefix(kv string, caseInsensitive bool) bool {
+	if len(kv) < len(backendEnvPrefix) {
+		return false
+	}
+	if caseInsensitive {
+		return strings.EqualFold(kv[:len(backendEnvPrefix)], backendEnvPrefix)
+	}
+	return strings.HasPrefix(kv, backendEnvPrefix)
 }
 
 // buildEnv returns the documented hook variables (docs/automation.md, and the
