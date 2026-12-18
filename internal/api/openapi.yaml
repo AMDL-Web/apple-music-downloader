@@ -5348,7 +5348,7 @@ components:
           type: array
           items:
             type: string
-            enum: [job_queued, job_finished, job_failed, job_cancelled]
+            enum: [job_queued, job_finished, job_failed, job_cancelled, account_auth_failed, library_sync_failed, disk_check_issues]
         job_types:
           type: array
           description: An empty array means the entry matches every job type.
@@ -5358,11 +5358,19 @@ components:
         skip_empty:
           type: boolean
           description: When true, job_finished runs with zero completed items (all tracks skipped) do not trigger this hook.
+        debounce_seconds:
+          type: integer
+          minimum: 1
+          maximum: 120
+          description: Library refresh presets only; coalesces bursts of job_finished events into a single refresh after this many quiet seconds (absent when immediate).
         timeout_seconds:
           type: integer
           minimum: 1
           maximum: 3600
           description: Per-attempt timeout in seconds; absent means the default 30 seconds (1-120 for webhook, 1-3600 for exec).
+        has_secret:
+          type: boolean
+          description: Webhook entries only; true when an HMAC-SHA256 signing secret is stored (the secret itself is never returned).
         preset:
           type: string
           description: Webhook entries only, absent when its request was written by hand; the id of the preset (GET /hooks/presets) it was built from.
@@ -5409,10 +5417,10 @@ components:
         events:
           type: array
           minItems: 1
-          description: job_queued cannot be combined with the terminal events in one entry.
+          description: job_queued cannot be combined with terminal job events in one entry; system events may combine freely.
           items:
             type: string
-            enum: [job_queued, job_finished, job_failed, job_cancelled]
+            enum: [job_queued, job_finished, job_failed, job_cancelled, account_auth_failed, library_sync_failed, disk_check_issues]
         job_types:
           type: array
           description: An empty array matches every job type.
@@ -5422,6 +5430,11 @@ components:
         skip_empty:
           type: boolean
           description: When true, job_finished runs with zero completed items do not trigger this hook.
+        debounce_seconds:
+          type: integer
+          minimum: 0
+          maximum: 120
+          description: Library refresh presets only; coalesce burst job_finished refreshes (0 disables debouncing, max 120).
         timeout_seconds:
           type: integer
           minimum: 0
@@ -5440,15 +5453,18 @@ components:
           description: An absolute http or https URL with a host.
         headers:
           type: object
-          description: Extra request headers; replaces all of them. A Content-Type here replaces application/json.
+          description: Extra request headers; replaces all of them. Values may use Go text/template syntax over the payload. A Content-Type here replaces application/json.
           additionalProperties:
             type: string
         body:
           type: string
           description: >-
             A Go text/template rendered over the payload as its JSON reads (.event,
-            .job.title, .items) into the request body; json writes a value as a
+            .job.title, .items, .system) into the request body; json writes a value as a
             JSON literal. Empty sends the JSON payload itself.
+        secret:
+          type: string
+          description: Optional HMAC-SHA256 signing secret sent as X-AMDL-Signature-256 (empty string clears an existing secret; disallowed on GET).
     HookPreset:
       type: object
       additionalProperties: false
@@ -5469,10 +5485,15 @@ components:
           description: The events a new hook of the preset runs on unless the write sends its own.
           items:
             type: string
-            enum: [job_queued, job_finished, job_failed, job_cancelled]
+            enum: [job_queued, job_finished, job_failed, job_cancelled, account_auth_failed, library_sync_failed, disk_check_issues]
         skip_empty:
           type: boolean
           description: Default skip_empty value for a new hook of this preset when the write omits skip_empty.
+        debounce_seconds:
+          type: integer
+          minimum: 0
+          maximum: 120
+          description: Default debounce window in seconds for a new hook of this preset when the write omits debounce_seconds.
         fields:
           type: array
           items:

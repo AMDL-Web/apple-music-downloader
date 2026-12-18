@@ -70,19 +70,21 @@ func (s *Server) setHooksEnabled(w http.ResponseWriter, r *http.Request) {
 // the request from internal/hookpreset in place of URL, Method, Headers and
 // Body.
 type hookWrite struct {
-	Preset         *string            `json:"preset"`
-	Values         map[string]string  `json:"values"`
-	Type           *string            `json:"type"`
-	Enabled        *bool              `json:"enabled"`
-	Events         *[]string          `json:"events"`
-	JobTypes       *[]string          `json:"job_types"`
-	SkipEmpty      *bool              `json:"skip_empty"`
-	TimeoutSeconds *int               `json:"timeout_seconds"`
-	MaxAttempts    *int               `json:"max_attempts"`
-	Method         *string            `json:"method"`
-	URL            *string            `json:"url"`
-	Headers        *map[string]string `json:"headers"`
-	Body           *string            `json:"body"`
+	Preset          *string            `json:"preset"`
+	Values          map[string]string  `json:"values"`
+	Type            *string            `json:"type"`
+	Enabled         *bool              `json:"enabled"`
+	Events          *[]string          `json:"events"`
+	JobTypes        *[]string          `json:"job_types"`
+	SkipEmpty       *bool              `json:"skip_empty"`
+	DebounceSeconds *int               `json:"debounce_seconds"`
+	TimeoutSeconds  *int               `json:"timeout_seconds"`
+	MaxAttempts     *int               `json:"max_attempts"`
+	Method          *string            `json:"method"`
+	URL             *string            `json:"url"`
+	Headers         *map[string]string `json:"headers"`
+	Body            *string            `json:"body"`
+	Secret          *string            `json:"secret"`
 }
 
 func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
@@ -104,8 +106,9 @@ func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
 	}
 	patch := hooks.WebhookPatch{
 		Enabled: req.Enabled, Events: req.Events, JobTypes: req.JobTypes,
-		SkipEmpty: req.SkipEmpty, TimeoutSeconds: req.TimeoutSeconds, MaxAttempts: req.MaxAttempts,
-		Method: req.Method, URL: req.URL, Headers: req.Headers, Body: req.Body,
+		SkipEmpty: req.SkipEmpty, DebounceSeconds: req.DebounceSeconds,
+		TimeoutSeconds: req.TimeoutSeconds, MaxAttempts: req.MaxAttempts,
+		Method: req.Method, URL: req.URL, Headers: req.Headers, Body: req.Body, Secret: req.Secret,
 	}
 	raw := req.Method != nil || req.URL != nil || req.Headers != nil || req.Body != nil
 	switch {
@@ -124,7 +127,12 @@ func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		patch.Method, patch.URL, patch.Headers, patch.Body = &built.Method, &built.URL, &built.Headers, &built.Body
-		patch.Preset, patch.NewEvents, patch.NewSkipEmpty = &p.ID, p.Events, p.SkipEmpty
+		patch.Preset, patch.NewEvents, patch.NewSkipEmpty, patch.NewDebounceSeconds = &p.ID, p.Events, p.SkipEmpty, p.DebounceSeconds
+		patch.ClearSecret = true
+		if req.Secret == nil && built.Secret != "" {
+			s := built.Secret
+			patch.Secret = &s
+		}
 	case req.Values != nil:
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "values need a preset")
 		return
@@ -132,6 +140,9 @@ func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
 		// A request written by hand is no preset's any more.
 		none := ""
 		patch.Preset = &none
+		if req.URL != nil && req.Secret == nil {
+			patch.ClearSecret = true
+		}
 	}
 	entry, err := ed.PutWebhook(name, patch)
 	if err != nil {

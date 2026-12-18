@@ -6,11 +6,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
 	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/hooks"
 )
 
 // checkDirWorkers bounds parallel os.ReadDir calls during a disk check so
@@ -140,18 +142,25 @@ func (m *Manager) CheckStatus() (domain.CheckRun, uint64, bool) {
 // ones missing; it never marks a found file, moves files or queues a
 // download. More than half missing aborts without marking unless forced.
 func (m *Manager) StartCheck(ctx context.Context, req CheckRequest) (domain.CheckRun, error) {
+	scope := domain.NewCheckScope(req.Resource)
+	if req.Trigger == "" {
+		req.Trigger = domain.CheckManual
+	}
 	dir := m.config().Download.DownloadsDir
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		m.hooks.DispatchSystem(hooks.EventDiskCheckIssues, hooks.SystemPayload{
+			DiskCheck: &hooks.DiskCheckAlertPayload{
+				Trigger:       string(req.Trigger),
+				Scope:         string(scope),
+				AbortedReason: "downloads_dir_unavailable",
+			},
+		})
 		return domain.CheckRun{}, ErrDownloadsDirUnavailable
 	}
-	scope := domain.NewCheckScope(req.Resource)
 	if req.Resource != nil {
 		if _, err := m.recordStatus(ctx, req.Resource.Kind, req.Resource.ID); err != nil {
 			return domain.CheckRun{}, err
 		}
-	}
-	if req.Trigger == "" {
-		req.Trigger = domain.CheckManual
 	}
 	m.check.mu.Lock()
 	if m.check.current != nil && m.check.current.FinishedAt == nil {
@@ -166,7 +175,11 @@ func (m *Manager) StartCheck(ctx context.Context, req CheckRequest) (domain.Chec
 	m.check.current = &run
 	m.check.version++
 	m.check.mu.Unlock()
-	go m.runCheck(run, req)
+	m.checkWG.Add(1)
+	go func() {
+		defer m.checkWG.Done()
+		m.runCheck(run, req)
+	}()
 	return run, nil
 }
 
@@ -175,11 +188,25 @@ func (m *Manager) runCheck(run domain.CheckRun, req CheckRequest) {
 	finish := func(aborted string) {
 		now := time.Now().UTC()
 		run.FinishedAt, run.AbortedReason = &now, aborted
+		persisted := true
 		if err := m.store.FinishCheckRun(ctx, run.ID, run.Checked, run.Missing, aborted, now); err != nil {
+			persisted = false
 			m.logger.Error("record the end of a disk check", "check_id", run.ID, "error", err)
 		}
 		m.check.set(run)
 		m.logger.Info("disk check finished", "check_id", run.ID, "scope", run.Scope, "checked", run.Checked, "missing", run.Missing, "aborted", aborted)
+		if persisted && (run.Missing > 0 || aborted != "") {
+			m.hooks.DispatchSystem(hooks.EventDiskCheckIssues, hooks.SystemPayload{
+				DiskCheck: &hooks.DiskCheckAlertPayload{
+					CheckID:       strconv.FormatInt(run.ID, 10),
+					Trigger:       string(run.Trigger),
+					Scope:         string(run.Scope),
+					Checked:       run.Checked,
+					Missing:       run.Missing,
+					AbortedReason: aborted,
+				},
+			})
+		}
 	}
 	var kind domain.ResourceKind
 	var id string

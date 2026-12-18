@@ -58,7 +58,8 @@ func (b *Backend) putHook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	preset, newEvents, newSkipEmpty := "", []string(nil), false
+	preset, newEvents, newSkipEmpty, newDebounce := "", []string(nil), false, 0
+	builtSecret := ""
 	if req.Preset != "" {
 		p, ok := hookpreset.Find(req.Preset)
 		if !ok {
@@ -71,7 +72,7 @@ func (b *Backend) putHook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Method, req.URL, req.Headers = built.Method, built.URL, &built.Headers
-		preset, newEvents, newSkipEmpty = p.ID, p.Events, p.SkipEmpty
+		preset, newEvents, newSkipEmpty, newDebounce, builtSecret = p.ID, p.Events, p.SkipEmpty, p.DebounceSeconds, built.Secret
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -86,12 +87,17 @@ func (b *Backend) putHook(w http.ResponseWriter, r *http.Request) {
 	} else {
 		e.Events = newEvents
 		e.SkipEmpty = newSkipEmpty
+		e.DebounceSeconds = newDebounce
 	}
 	switch {
 	case preset != "":
 		e.Preset = preset
+		e.HasSecret = builtSecret != ""
 	case req.URL != "" || req.Method != "" || req.Headers != nil || req.Body != nil:
 		e.Preset = ""
+		if req.URL != "" && req.Secret == nil {
+			e.HasSecret = false
+		}
 	}
 	if req.Enabled != nil {
 		e.Enabled = *req.Enabled
@@ -105,8 +111,14 @@ func (b *Backend) putHook(w http.ResponseWriter, r *http.Request) {
 	if req.SkipEmpty != nil {
 		e.SkipEmpty = *req.SkipEmpty
 	}
+	if req.DebounceSeconds != nil {
+		e.DebounceSeconds = *req.DebounceSeconds
+	}
 	if req.TimeoutSeconds != nil {
 		e.TimeoutSeconds = *req.TimeoutSeconds
+	}
+	if req.Secret != nil {
+		e.HasSecret = *req.Secret != ""
 	}
 	if req.MaxAttempts != nil {
 		e.MaxAttempts = max(1, *req.MaxAttempts)

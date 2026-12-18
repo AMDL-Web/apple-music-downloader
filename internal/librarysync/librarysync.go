@@ -103,6 +103,14 @@ type AccountStatus struct {
 	TotalSubmitted int        `json:"total_submitted"`
 }
 
+// FailureAlert describes an edge-triggered library sync failure for one account.
+type FailureAlert struct {
+	AccountID   string
+	AccountName string
+	Region      string
+	Error       string
+}
+
 // Watcher polls the libraries on a schedule taken from the live config and
 // the accounts table, so enabling, disabling, and re-timing all take effect
 // without a restart.
@@ -115,9 +123,10 @@ type Watcher struct {
 	jobs     Submitter
 	logger   *slog.Logger
 
-	mu       sync.Mutex
-	states   map[string]*accountState
-	onChange func()
+	mu        sync.Mutex
+	states    map[string]*accountState
+	onChange  func()
+	onFailure func(FailureAlert)
 }
 
 // accountState is one account's watcher state.
@@ -145,6 +154,10 @@ type accountState struct {
 	// idleReason is remembered so an account that cannot run (no token) says
 	// so once per distinct reason rather than every tick.
 	idleReason string
+	// alerted tracks whether an active sync failure alert has already fired
+	// for this account; reset when a pass succeeds so transient blips don't
+	// spam notifications on every poll tick.
+	alerted bool
 	// clientErrorPasses counts, per library album id, the consecutive passes
 	// whose catalog lookup failed with a non-retryable client error; see
 	// giveUpOnAlbum.
@@ -172,6 +185,15 @@ func New(cfg *config.Store, tokens *usertoken.Provider, accounts Accounts, libra
 func (w *Watcher) SetOnChange(fn func()) {
 	w.mu.Lock()
 	w.onChange = fn
+	w.mu.Unlock()
+}
+
+// SetOnFailure registers a callback invoked once when an account transitions
+// from healthy into a genuine library sync error (ignoring IdleNoToken and
+// context cancellation), re-arming after a successful pass.
+func (w *Watcher) SetOnFailure(fn func(FailureAlert)) {
+	w.mu.Lock()
+	w.onFailure = fn
 	w.mu.Unlock()
 }
 
@@ -255,7 +277,7 @@ func (w *Watcher) tick(ctx context.Context) {
 			continue
 		}
 		started := time.Now()
-		if w.runOnce(ctx, st, a.Region) {
+		if w.runOnce(ctx, st, a.Name, a.Region) {
 			st.lastRun = started
 		} // Without a token, check again next tick.
 	}
@@ -264,18 +286,18 @@ func (w *Watcher) tick(ctx context.Context) {
 // RunOnce performs a single pass for an account. Exported so tests can
 // drive it directly.
 func (w *Watcher) RunOnce(ctx context.Context, accountID string) {
-	region := ""
+	name, region := "", ""
 	if accounts, err := w.listAccounts(ctx); err == nil {
 		for _, a := range accounts {
 			if a.ID == accountID {
-				region = a.Region
+				name, region = a.Name, a.Region
 			}
 		}
 	}
-	w.runOnce(ctx, w.state(accountID), region)
+	w.runOnce(ctx, w.state(accountID), name, region)
 }
 
-func (w *Watcher) runOnce(ctx context.Context, st *accountState, region string) bool {
+func (w *Watcher) runOnce(ctx context.Context, st *accountState, accountName, region string) bool {
 	ctx = limits.WithPriority(ctx, limits.BackgroundPriority)
 	pass := w.tokens.BeginPass(ctx, st.id)
 	if pass == nil {
@@ -291,22 +313,42 @@ func (w *Watcher) runOnce(ctx context.Context, st *accountState, region string) 
 	defer cancel()
 	submitted, err := w.pass(ctx, st, pass.Initial(), region)
 	now := time.Now()
+	realErr := err != nil && !errors.Is(err, context.Canceled)
+	fireAlert := false
 	st.mu.Lock()
 	st.lastPollAt = &now
 	st.lastSubmitted = submitted
 	st.totalSubmitted += submitted
 	if err != nil {
 		st.lastError = err.Error()
+		if realErr && !st.alerted {
+			st.alerted = true
+			fireAlert = true
+		}
 	} else {
 		st.lastError = ""
+		st.alerted = false
 	}
 	st.mu.Unlock()
 	w.notifyChange()
 	if applemusic.IsUserTokenRejected(err) {
 		pass.Reject()
 	}
-	if err != nil && !errors.Is(err, context.Canceled) {
+	if realErr {
 		st.logger.Warn("library sync pass failed", "error", err)
+		if fireAlert {
+			w.mu.Lock()
+			fn := w.onFailure
+			w.mu.Unlock()
+			if fn != nil {
+				fn(FailureAlert{
+					AccountID:   st.id,
+					AccountName: accountName,
+					Region:      region,
+					Error:       err.Error(),
+				})
+			}
+		}
 	}
 	return true
 }
