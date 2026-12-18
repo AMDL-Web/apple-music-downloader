@@ -66,12 +66,12 @@ for (const entry of ["boot.js", "app-boot.js"]) {
 
 // Startup must hand the live instance straight to Go, even if posting the
 // module is unsupported, blocked by policy or the worker never replies.
-for (const mode of ["stream", "buffer", "blocked", "no-clone", "small-device", "low-memory", "plain"]) {
+for (const mode of ["stream", "buffer", "blocked", "no-clone", "small-device", "low-memory", "no-memory-hint", "no-core-count", "plain"]) {
   test("background compilation keeps startup independent / " + mode, async () => {
     const module = await WebAssembly.compile(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
     const instance = { exports: mode === "plain" ? {} : { __amdlWarm: () => assert.fail("ran on live instance") } };
     const sent = [];
-    let worker, timer, ended = 0;
+    let worker, timer, animation, ended = 0;
     const page = {
       WebAssembly: {
         instantiateStreaming: mode !== "buffer" ? async () => ({module, instance}) : undefined,
@@ -82,7 +82,10 @@ for (const mode of ["stream", "buffer", "blocked", "no-clone", "small-device", "
         getElementById: () => null,
         querySelector: s => s.includes("amdl-artwork-worker") ? {content: "worker.js"} : null,
       },
-      navigator: { hardwareConcurrency: mode === "small-device" ? 2 : 8, deviceMemory: mode === "low-memory" ? 2 : 8 },
+      navigator: {
+        hardwareConcurrency: mode === "no-core-count" ? undefined : mode === "small-device" ? 2 : 8,
+        deviceMemory: mode === "no-memory-hint" ? undefined : mode === "low-memory" ? 2 : 8,
+      },
       Worker: class {
         constructor(url) {
           if (mode === "blocked") throw new Error("unavailable");
@@ -95,13 +98,17 @@ for (const mode of ["stream", "buffer", "blocked", "no-clone", "small-device", "
         }
         terminate() { ended++; }
       },
+      requestAnimationFrame(f) { animation = f; },
       setTimeout(f) { timer = f; return 1; },
       clearTimeout() { timer = undefined; },
       performance, Response, Headers,
     };
-    const load = vm.runInNewContext(source("load-wasm.js") + "\nloadAMDLWasm", page);
-    const result = await load({}, "bundle.wasm", 8);
-    assert.equal(result.instance, instance);
+    const {loadAMDLWasm, runAMDL} = vm.runInNewContext(source("load-wasm.js") + "\n({loadAMDLWasm, runAMDL})", page);
+    const running = Promise.withResolvers();
+    const go = {run(live) { assert.equal(live, instance); return running.promise; }};
+    assert.equal(runAMDL(go, await loadAMDLWasm(go, "bundle.wasm", 8)), running.promise);
+    assert.equal(worker, undefined, "Go gets the startup frame to itself");
+    if (animation) animation();
     if (mode === "stream" || mode === "buffer") {
       assert.equal(sent.length, 1);
       assert.equal(sent[0], module);

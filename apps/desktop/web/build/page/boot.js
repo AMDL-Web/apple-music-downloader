@@ -75,7 +75,7 @@
       if (rawSize > 0 && detailEl) {
         detailEl.textContent = "";
       }
-      return go.run(result.instance);
+      return runAMDL(go, result);
     })
     .catch(showError);
 })();

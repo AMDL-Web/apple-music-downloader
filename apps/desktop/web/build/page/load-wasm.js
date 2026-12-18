@@ -46,23 +46,30 @@ async function loadAMDLWasm(go, wasmFile, rawSize) {
     module = new Response(stream, { headers });
   }
   try {
-    const result = typeof WebAssembly.instantiateStreaming === "function"
+    return typeof WebAssembly.instantiateStreaming === "function"
       ? await WebAssembly.instantiateStreaming(module, go.importObject)
       : await WebAssembly.instantiate(await module.arrayBuffer(), go.importObject);
-    prepareAMDLCode(result);
-    return result;
   } finally {
     cancelProgress();
   }
 }
 
+// A disposable instance briefly needs another copy of linear memory.
+// Give Go its first turn, and only use the worker on devices that report
+// enough capacity. Browsers can omit either hint.
+function runAMDL(go, {instance, module}) {
+  const running = go.run(instance);
+  if (instance.exports.__amdlWarm && typeof Worker === "function" &&
+      navigator.hardwareConcurrency >= 4 && navigator.deviceMemory >= 4) {
+    requestAnimationFrame(() => prepareAMDLCode(module));
+  }
+  return running;
+}
+
 // Chromium lazily compiles many functions during the first click even
 // after instantiateStreaming. Clones of this module can share compiled
 // code. Never wait for compilation or give the worker the running app.
-function prepareAMDLCode({ instance, module }) {
-  if (!instance.exports.__amdlWarm || typeof Worker !== "function") return;
-  // A second instance briefly needs its own linear memory.
-  if (navigator.hardwareConcurrency < 4 || navigator.deviceMemory < 4) return;
+function prepareAMDLCode(module) {
   const url = document.querySelector('meta[name="amdl-artwork-worker"]')?.content;
   if (!url) return;
   let worker, timer;
