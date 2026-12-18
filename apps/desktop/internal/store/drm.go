@@ -95,8 +95,10 @@ func (s *Store) LoadDRM() {
 	}()
 }
 
-// ImportDRMCredential uploads a .prd or .wvd credential blob to the backend
-// and refreshes the pool snapshot on completion.
+// ImportDRMCredential uploads a .prd or .wvd credential blob to the backend,
+// refreshes the pool snapshot immediately so the new row appears without
+// waiting on network probing, and triggers live verification asynchronously
+// when verify is true.
 func (s *Store) ImportDRMCredential(fileName string, raw []byte, verify bool, done func(drm.Credential, error)) {
 	if s.client == nil {
 		if done != nil {
@@ -109,7 +111,9 @@ func (s *Store) ImportDRMCredential(fileName string, raw []byte, verify bool, do
 	s.DRM.Err = ""
 	s.markDirty(DirtyDRM)
 	go func() {
-		cred, err := c.ImportDRMCredential(ctx, fileName, raw, verify)
+		// Always persist with verify=false first so the credential enters the
+		// pool immediately after local validation; live probing runs per-row.
+		cred, err := c.ImportDRMCredential(ctx, fileName, raw, false)
 		var snap drm.Snapshot
 		var snapErr error
 		if err == nil {
@@ -130,6 +134,9 @@ func (s *Store) ImportDRMCredential(fileName string, raw []byte, verify bool, do
 			} else {
 				s.DRM.Err = ""
 				s.LoadDRM()
+			}
+			if verify && cred.ID != "" {
+				s.VerifyDRMCredential(cred.ID)
 			}
 			if done != nil {
 				done(cred, nil)
@@ -233,7 +240,9 @@ func (s *Store) VerifyDRMCredential(id string) {
 		s.postIf(ctx, func() {
 			delete(s.DRM.Verifying, id)
 			if err != nil {
-				s.DRM.Err = err.Error()
+				if s.DRM.ByID(id) != nil {
+					s.DRM.Err = err.Error()
+				}
 				s.markDirty(DirtyDRM)
 				return
 			}

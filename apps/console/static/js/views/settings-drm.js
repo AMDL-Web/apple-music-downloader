@@ -170,24 +170,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
     go(id, keyTarget({ lists: committed, order: canonicalOrder, min: 0, id, dir: e.key === 'ArrowUp' ? -1 : 1 }));
   };
 
-  const onFilePick = async (e) => {
-    const file = e.currentTarget.files && e.currentTarget.files[0];
-    e.currentTarget.value = '';
-    if (!file) return;
-    setImporting(true);
-    setErr('');
-    try {
-      await importDRMCredential(file, true);
-      await load();
-    } catch (ex) {
-      setErr(ex?.message || 'Import failed');
-    } finally {
-      setImporting(false);
-    }
-  };
-
-  const onVerifyOne = async (id) => {
-    if (offline || verifyingIds.has(id)) return;
+  const runVerifyOne = async (id) => {
     setVerifyingIds((prev) => new Set(prev).add(id));
     setErr('');
     try {
@@ -202,6 +185,35 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
         return next;
       });
     }
+  };
+
+  const onFilePick = async (e) => {
+    const file = e.currentTarget.files && e.currentTarget.files[0];
+    e.currentTarget.value = '';
+    if (!file) return;
+    setImporting(true);
+    setErr('');
+    let importedId = '';
+    try {
+      const cred = await importDRMCredential(file, false);
+      importedId = cred?.id || '';
+      if (importedId && !offline) {
+        setVerifyingIds((prev) => new Set(prev).add(importedId));
+      }
+      await load();
+    } catch (ex) {
+      setErr(ex?.message || 'Import failed');
+    } finally {
+      setImporting(false);
+    }
+    if (importedId && !offline) {
+      void runVerifyOne(importedId);
+    }
+  };
+
+  const onVerifyOne = async (id) => {
+    if (offline || verifyingIds.has(id)) return;
+    await runVerifyOne(id);
   };
 
   const onVerifyAll = async () => {

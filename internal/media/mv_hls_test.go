@@ -965,25 +965,38 @@ audio-seg1.m4s
 func TestMixedCPCDeviceSelection(t *testing.T) {
 	t.Parallel()
 	pr := drm.Credential{Kind: drm.KindPlayReady, Enabled: true, MaxQuality: drm.Quality1080p}
+	pr4K := drm.Credential{Kind: drm.KindPlayReady, Enabled: true, MaxQuality: drm.Quality2160p}
 	wv := drm.Credential{Kind: drm.KindWidevine, Enabled: true, MaxQuality: drm.Quality1080p}
-	hd := hls.VideoVariant{URI: "hd", Width: 1912, Height: 804, AllowedCPC: hls.PlayReadyKeyFormat + ":SL2000," + hls.WidevineKeyFormat + ":WIDEVINE_HARDWARE"}
+	hd := hls.VideoVariant{URI: "hd", Width: 1912, Height: 804, HDCP: "TYPE-0", AllowedCPC: hls.PlayReadyKeyFormat + ":SL2000," + hls.WidevineKeyFormat + ":WIDEVINE_HARDWARE"}
+	hdHard := hls.VideoVariant{URI: "hd-hard", Width: 1912, Height: 804, HDCP: "TYPE-1", AllowedCPC: hls.PlayReadyKeyFormat + ":SL3000," + hls.WidevineKeyFormat + ":WIDEVINE_HARDWARE"}
 	variants := []hls.VideoVariant{{URI: "sd", Width: 862, Height: 362}, hd}
 	for _, tc := range []struct {
 		dev  drm.Credential
 		want string
-	}{{pr, "hd"}, {wv, "sd"}} {
+	}{{pr, "hd"}, {wv, "hd"}} {
 		got, err := selectMVVideoVariants(variants, config.Default().Download, drm.ComputeCapabilities([]drm.Credential{tc.dev}))
 		if err != nil || len(got) == 0 || got[0].URI != tc.want {
 			t.Errorf("first variant for %s: %+v, %v", tc.dev.Kind, got, err)
 		}
 	}
-	devs := []drm.LoadedDevice{{Credential: wv}, {Credential: pr}}
+	// HDCP=TYPE-1 / SL3000 hardware HD stays restricted to hardware devices.
+	hardVariants := []hls.VideoVariant{{URI: "sd", Width: 862, Height: 362}, hdHard}
+	for _, tc := range []struct {
+		dev  drm.Credential
+		want string
+	}{{pr4K, "hd-hard"}, {wv, "sd"}} {
+		got, err := selectMVVideoVariants(hardVariants, config.Default().Download, drm.ComputeCapabilities([]drm.Credential{tc.dev}))
+		if err != nil || len(got) == 0 || got[0].URI != tc.want {
+			t.Errorf("first hardware-HD variant for %s: %+v, %v", tc.dev.Kind, got, err)
+		}
+	}
+	devs := []drm.LoadedDevice{{Credential: wv}, {Credential: pr4K}}
 	pl := hls.EncryptedMediaPlaylist{Keys: []hls.DRMKey{{Format: hls.WidevineKeyFormat}, {Format: hls.PlayReadyKeyFormat}}}
-	if got := compatibleDevicesForVariant(devs, hd, pl); len(got) != 1 || got[0].Credential.Kind != drm.KindPlayReady {
-		t.Fatal("expected only PlayReady on mixed HD")
+	if got := compatibleDevicesForVariant(devs, hdHard, pl); len(got) != 1 || got[0].Credential.Kind != drm.KindPlayReady {
+		t.Fatal("expected only PlayReady SL3000 on HDCP=TYPE-1 HD")
 	}
 	pl.Keys = pl.Keys[:1]
-	if len(compatibleDevicesForVariant(devs, hd, pl)) != 0 {
+	if len(compatibleDevicesForVariant(devs, hdHard, pl)) != 0 {
 		t.Fatal("device selected without a matching media key")
 	}
 }

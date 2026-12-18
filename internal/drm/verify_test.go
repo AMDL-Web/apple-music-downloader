@@ -20,12 +20,51 @@ import (
 
 func TestProbeMixedCPC(t *testing.T) {
 	t.Parallel()
-	vs := []hls.VideoVariant{{URI: "hd", Width: 1912, Height: 804, AllowedCPC: hls.PlayReadyKeyFormat + ":SL2000," + hls.WidevineKeyFormat + ":WIDEVINE_HARDWARE"}}
-	if _, ok := pickProbeVariant(vs, KindPlayReady, false); !ok {
+	hd := hls.VideoVariant{URI: "hd", Width: 1912, Height: 804, HDCP: "TYPE-0", AllowedCPC: hls.PlayReadyKeyFormat + ":SL2000," + hls.WidevineKeyFormat + ":WIDEVINE_HARDWARE"}
+	if _, ok := pickProbeVariant([]hls.VideoVariant{hd}, KindPlayReady, false); !ok {
 		t.Error("missing PlayReady HD probe")
 	}
-	if _, ok := pickProbeVariant(vs, KindWidevine, false); ok {
-		t.Error("software Widevine probe selected a hardware-only variant")
+	if _, ok := pickProbeVariant([]hls.VideoVariant{hd}, KindWidevine, false); !ok {
+		t.Error("Widevine L3 probe skipped HDCP=TYPE-0 1080p variant")
+	}
+	hdType1 := hd
+	hdType1.HDCP = "TYPE-1"
+	if _, ok := pickProbeVariant([]hls.VideoVariant{hdType1}, KindWidevine, false); ok {
+		t.Error("Widevine L3 probe selected an HDCP=TYPE-1 variant")
+	}
+	uhd := hls.VideoVariant{URI: "uhd", Width: 3840, Height: 2160, HDCP: "TYPE-1", AllowedCPC: hls.PlayReadyKeyFormat + ":SL3000," + hls.WidevineKeyFormat + ":WIDEVINE_HARDWARE"}
+	if _, ok := pickProbeVariant([]hls.VideoVariant{uhd}, KindWidevine, false); ok {
+		t.Error("Widevine L3 probe selected a 4K hardware variant")
+	}
+}
+
+func TestProbeReusesSameStorefrontCachedVideoAcrossKinds(t *testing.T) {
+	t.Parallel()
+	ts := probeMasterServer(t, probeMaster4K)
+	live := &probeFakeLive{
+		ready: true,
+		chart: []string{"chart-mv"},
+		hc:    ts.Client(),
+		web: func(_ context.Context, id string) (ampapi.WebPlaybackVideo, error) {
+			return ampapi.WebPlaybackVideo{HLSPlaylistURL: ts.URL + "/master.m3u8"}, nil
+		},
+		license: func(context.Context, string, string, string, []byte) ([]byte, error) {
+			return nil, ampapi.LicenseError{Status: 400, ErrorCode: "-42191"}
+		},
+	}
+	st, l3 := newProbeTestStore(t, live, widevine.SecurityLevelL3)
+	// Seed storefront cache as if a PlayReady SL3000 4K probe already succeeded.
+	st.rememberProbe(probeKey{storefront: "jp", kind: KindPlayReady, quality: Quality2160p}, "cached-4k-mv")
+
+	got, err := st.Verify(amcore.WithRegion(t.Context(), "jp"), l3.ID)
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if got.Status != StatusRejected || len(live.chartCalls) != 0 {
+		t.Fatalf("expected direct reuse without chart call; status=%s charts=%v webIDs=%v", got.Status, live.chartCalls, live.webIDs)
+	}
+	if len(live.webIDs) != 1 || live.webIDs[0] != "cached-4k-mv" {
+		t.Fatalf("webIDs = %v, want [cached-4k-mv]", live.webIDs)
 	}
 }
 

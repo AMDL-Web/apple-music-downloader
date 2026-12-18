@@ -126,3 +126,76 @@ func TestSetDRMOrderSerializesCoalescesAndPreventsStaleOverwrite(t *testing.T) {
 		t.Fatalf("final EnabledIDs = %v, want [k3 k1 k2]", got)
 	}
 }
+
+func TestImportDRMCredentialShowsRowImmediatelyThenVerifiesAsync(t *testing.T) {
+	t.Parallel()
+
+	verifyStarted := make(chan struct{})
+	releaseVerify := make(chan struct{})
+	var importVerifyParam atomic.Value
+	var mu sync.Mutex
+	stored := drm.Credential{
+		ID:            "k-new",
+		Kind:          drm.KindWidevine,
+		Enabled:       true,
+		Name:          "Widevine L3",
+		SecurityLevel: "L3",
+		Status:        drm.StatusLocalOK,
+		MaxQuality:    drm.Quality1080p,
+	}
+
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/drm/credentials":
+			importVerifyParam.Store(r.URL.Query().Get("verify"))
+			mu.Lock()
+			c := stored
+			mu.Unlock()
+			testkit.Reply(w, http.StatusCreated, c)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/drm/credentials":
+			mu.Lock()
+			list := []drm.Credential{stored}
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, drm.Snapshot{
+				MaxCredentials: drm.MaxCredentials,
+				Credentials:    list,
+				Capabilities:   drm.ComputeCapabilities(list),
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/drm/credentials/k-new/verify":
+			close(verifyStarted)
+			<-releaseVerify
+			mu.Lock()
+			stored.Status = drm.StatusVerified
+			stored.VerifyLatencyMS = 250
+			c := stored
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, c)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	s.ImportDRMCredential("device.wvd", []byte("dummy"), true, nil)
+
+	// Pump the UI queue until import finishes and schedules async verify.
+	settle(func() bool { return !s.DRM.Importing && s.DRM.ByID("k-new") != nil && s.DRM.Verifying["k-new"] })
+	<-verifyStarted
+
+	if got, _ := importVerifyParam.Load().(string); got != "false" {
+		t.Fatalf("import query verify = %q, want \"false\" for immediate row insert", got)
+	}
+	if c := s.DRM.ByID("k-new"); c == nil || c.Status != drm.StatusLocalOK {
+		t.Fatalf("imported row before verify finishes = %+v, want local_ok row present immediately", c)
+	}
+	if !s.DRM.Verifying["k-new"] {
+		t.Fatal("expected Verifying[k-new] = true while background verify is in flight")
+	}
+
+	// Unblock background verification and confirm row updates cleanly.
+	close(releaseVerify)
+	settle(func() bool { return !s.DRM.Verifying["k-new"] })
+
+	if c := s.DRM.ByID("k-new"); c == nil || c.Status != drm.StatusVerified || c.VerifyLatencyMS != 250 {
+		t.Fatalf("row after async verify = %+v, want verified with 250ms", c)
+	}
+}

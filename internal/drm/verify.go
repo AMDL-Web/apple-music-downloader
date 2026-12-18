@@ -64,6 +64,27 @@ func (s *Store) rememberProbe(key probeKey, id string) {
 	s.probes[key] = id
 }
 
+func (s *Store) cachedProbe(key probeKey) (id string, exact bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if id = s.probes[key]; id != "" {
+		return id, true
+	}
+	// A verified MV in the same storefront almost always carries all key
+	// formats (and 4K MVs also carry 1080p renditions), so reuse it as a
+	// zero-cost first candidate before fetching the storefront chart.
+	for k, v := range s.probes {
+		if k.storefront != key.storefront || v == "" {
+			continue
+		}
+		if key.quality == Quality2160p && k.quality != Quality2160p {
+			continue
+		}
+		return v, false
+	}
+	return "", false
+}
+
 func (s *Store) probeCredentialLive(ctx context.Context, live ProbeProvider, parsed *parsedCredential) verifyOutcome {
 	meta := parsed.meta
 	local := verifyOutcome{status: StatusLocalOK, maxQ: meta.MaxQuality, detail: localOKDetail(meta.Kind)}
@@ -78,9 +99,7 @@ func (s *Store) probeCredentialLive(ctx context.Context, live ProbeProvider, par
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	key := probeKey{sf, meta.Kind, meta.MaxQuality}
-	s.mu.RLock()
-	cached := s.probes[key]
-	s.mu.RUnlock()
+	cached, cachedExact := s.cachedProbe(key)
 
 	failed := func(err error) verifyOutcome {
 		return verifyOutcome{status: StatusError, maxQ: meta.MaxQuality, errMsg: shortProbeError(err)}
@@ -119,11 +138,13 @@ func (s *Store) probeCredentialLive(ctx context.Context, live ProbeProvider, par
 		if res := try(cached); !res.incomplete {
 			return res
 		}
-		s.mu.Lock()
-		if s.probes[key] == cached {
-			delete(s.probes, key)
+		if cachedExact {
+			s.mu.Lock()
+			if s.probes[key] == cached {
+				delete(s.probes, key)
+			}
+			s.mu.Unlock()
 		}
-		s.mu.Unlock()
 	}
 	if err := ctx.Err(); err != nil {
 		return failed(err)
