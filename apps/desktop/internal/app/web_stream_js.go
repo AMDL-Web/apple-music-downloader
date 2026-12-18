@@ -324,20 +324,33 @@ func streamDirectTrack(
 					return ammp4.InitDecision{}, errors.New("browser lacks WebCodecs AudioDecoder for AAC")
 				}
 				descBytes, codecStr, channels := aacCodecInfoFromEntry(entry)
-				skipRemaining = int64(math.Round(skipSec * float64(sampleRate)))
-				var skipMu sync.Mutex
+				var (
+					skipMu           sync.Mutex
+					aacSkipInit      bool
+					aacSkipRemaining int64
+				)
 				dec, err := newWebCodecsAACDecoder(codecStr, sampleRate, channels, descBytes, func(jsPlanes []js.Value, frames, outRate int) {
 					skipMu.Lock()
-					rem := skipRemaining
+					if !aacSkipInit {
+						aacSkipInit = true
+						// Use decoded output sample rate (e.g. 44100/48000 for SBR HE-AAC
+						// whose stsd box reports half-rate core 22050/24000).
+						rate := outRate
+						if rate <= 0 {
+							rate = sampleRate
+						}
+						aacSkipRemaining = int64(math.Round(skipSec * float64(rate)))
+					}
+					rem := aacSkipRemaining
 					if rem > 0 {
 						if int64(frames) <= rem {
-							skipRemaining -= int64(frames)
+							aacSkipRemaining -= int64(frames)
 							skipMu.Unlock()
 							return
 						}
 						// Trim leading frames within this AudioData buffer.
 						trim := int(rem)
-						skipRemaining = 0
+						aacSkipRemaining = 0
 						trimmed := make([]js.Value, len(jsPlanes))
 						for ch, arr := range jsPlanes {
 							trimmed[ch] = arr.Call("slice", trim)

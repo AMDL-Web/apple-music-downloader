@@ -171,3 +171,72 @@ func clampUnit(v float64) float64 {
 	}
 	return v
 }
+
+const (
+	// seamlessSwapFadeSec is the short linear crossfade window for in-track
+	// codec switches. Correlated renditions of the same song sum linearly to
+	// unity gain without a 3 dB bump, while masking codec phase/loudness steps.
+	seamlessSwapFadeSec = 0.035
+	// seamlessSwapLeadSec gives the AudioWorklet render thread headroom to
+	// receive the cue message strictly before the scheduled AudioContext time.
+	seamlessSwapLeadSec = 0.025
+	// seamlessMinHeadroomSec is the minimum pre-decoded PCM required beyond
+	// the scheduled swap timestamp before notifying the UI loop to swap.
+	seamlessMinHeadroomSec = 0.30
+	// seamlessCommitMinHeadroomSec is the minimum remaining PCM required when
+	// SeamlessSwapPCM actually commits on the UI loop, providing 200ms of
+	// scheduling slack while still guaranteeing a glitch-free 35ms crossfade.
+	seamlessCommitMinHeadroomSec = 0.10
+)
+
+// exactPlaybackPosition projects a worklet slot's track timestamp forward from
+// its last reported (clockPlayed, clockCtx) pair to targetCtx.
+func exactPlaybackPosition(fallbackPlayed, clockPlayed, clockCtx, targetCtx float64, clockValid, playing bool) float64 {
+	if playing && clockValid && !math.IsNaN(clockCtx) && !math.IsNaN(targetCtx) {
+		delta := targetCtx - clockCtx
+		if delta > 0 && delta < 2.0 {
+			return max(0, clockPlayed+delta)
+		}
+		if delta <= 0 {
+			return max(0, clockPlayed)
+		}
+	}
+	if math.IsNaN(fallbackPlayed) || math.IsInf(fallbackPlayed, 0) || fallbackPlayed < 0 {
+		return 0
+	}
+	return fallbackPlayed
+}
+
+// seamlessReadyState classifies whether a staged PCM slot covering
+// [toBaseSec, toBaseSec+toBufferedSec] is ready to seamlessly take over at
+// swapTrackSec. Returns:
+//   - +1 when ready to execute the seamless crossfade,
+//   -  0 when still buffering toward swapTrackSec + headroom,
+//   - -1 when the live track has run past what the staged slot can catch up to
+//     under backpressure (caller should fall back to re-activating at live pos).
+func seamlessReadyState(toBaseSec, toBufferedSec, swapTrackSec, maxBackpressureSec float64, toEOS bool) int {
+	toEnd := toBaseSec + toBufferedSec
+	if toEOS {
+		if toEnd > swapTrackSec+0.05 {
+			return 1
+		}
+		return -1
+	}
+	if toEnd >= swapTrackSec+seamlessMinHeadroomSec {
+		return 1
+	}
+	if maxBackpressureSec > 0 && toBufferedSec >= maxBackpressureSec-0.5 && toEnd < swapTrackSec+seamlessMinHeadroomSec {
+		return -1
+	}
+	return 0
+}
+
+// canCommitSeamlessSwap reports whether a staged slot still has enough decoded
+// PCM past swapTrackSec to complete the micro-crossfade without starving.
+func canCommitSeamlessSwap(toBaseSec, toBufferedSec, swapTrackSec float64, toEOS bool) bool {
+	toEnd := toBaseSec + toBufferedSec
+	if toEOS {
+		return toEnd > swapTrackSec+0.04
+	}
+	return toEnd >= swapTrackSec+seamlessCommitMinHeadroomSec
+}

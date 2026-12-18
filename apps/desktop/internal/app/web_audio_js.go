@@ -52,6 +52,7 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
     this.fadeTarget = 0;
     this.fadeStep = 1 / 256;
     this.playedSec = 0;
+    this.startAtTime = 0;
     this.reportCounter = 0;
     this.port.onmessage = (e) => {
       const m = e.data;
@@ -64,18 +65,38 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
           this.bufferedSec += len / rate;
           if (this.starved && this.playing) {
             this.starved = false;
-            this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec });
+            this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec, ctxTime: currentTime });
           }
         }
       } else if (m.type === "play") {
+        this.startAtTime = 0;
         this.playing = true;
         this.ended = false;
         this.fadeTarget = 1;
         if (this.chunks.length > 0 && !this.started) {
           this.started = true;
-          this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec });
+          this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec, ctxTime: currentTime });
+        }
+      } else if (m.type === "cue") {
+        const seekSec = typeof m.seekSec === "number" && Number.isFinite(m.seekSec) ? m.seekSec : this.playedSec;
+        if (seekSec > this.playedSec) {
+          this.skipSec(seekSec - this.playedSec);
+        }
+        this.ended = false;
+        this.starved = false;
+        if (m.play) {
+          this.startAtTime = typeof m.startAtTime === "number" && Number.isFinite(m.startAtTime) ? m.startAtTime : 0;
+          this.playing = true;
+          this.fadeGain = 1;
+          this.fadeTarget = 1;
+        } else {
+          this.startAtTime = 0;
+          this.playing = false;
+          this.fadeGain = 0;
+          this.fadeTarget = 0;
         }
       } else if (m.type === "pause") {
+        this.startAtTime = 0;
         this.fadeTarget = 0;
       } else if (m.type === "eos") {
         this.eos = true;
@@ -91,9 +112,32 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
         this.started = false;
         this.fadeGain = 0;
         this.fadeTarget = 0;
+        this.startAtTime = 0;
         this.playedSec = typeof m.baseSec === "number" && Number.isFinite(m.baseSec) ? Math.max(0, m.baseSec) : 0;
       }
     };
+  }
+
+  skipSec(deltaSec) {
+    if (!(deltaSec > 0)) return;
+    let remSec = deltaSec;
+    while (remSec > 0 && this.chunks.length > 0) {
+      const head = this.chunks[0];
+      const availSamples = head.length - this.phase;
+      const availSec = availSamples / head.srcRate;
+      if (remSec >= availSec) {
+        remSec -= availSec;
+        this.playedSec += availSec;
+        this.bufferedSec = Math.max(0, this.bufferedSec - availSec);
+        this.phase = 0;
+        this.chunks.shift();
+      } else {
+        this.phase += remSec * head.srcRate;
+        this.playedSec += remSec;
+        this.bufferedSec = Math.max(0, this.bufferedSec - remSec);
+        remSec = 0;
+      }
+    }
   }
 
   process(_inputs, outputs) {
@@ -107,8 +151,24 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
       return true;
     }
 
+    let startOffset = 0;
+    if (this.playing && this.startAtTime > 0) {
+      const blockEnd = currentTime + frames / sampleRate;
+      if (this.startAtTime >= blockEnd) {
+        for (let ch = 0; ch < outCh; ch++) out[ch].fill(0);
+        return true;
+      }
+      startOffset = Math.max(0, Math.min(frames, Math.round((this.startAtTime - currentTime) * sampleRate)));
+      this.startAtTime = 0;
+      if (startOffset > 0) {
+        for (let ch = 0; ch < outCh; ch++) {
+          for (let z = 0; z < startOffset; z++) out[ch][z] = 0;
+        }
+      }
+    }
+
     let produced = 0;
-    for (let i = 0; i < frames; i++) {
+    for (let i = startOffset; i < frames; i++) {
       let head = this.chunks[0];
       while (head && this.phase >= head.length) {
         const lastIdx = head.length - 1;
@@ -124,10 +184,6 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
       if (!head) {
         for (let ch = 0; ch < outCh; ch++) out[ch][i] = 0;
         continue;
-      }
-      if (!this.started) {
-        this.started = true;
-        this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec });
       }
       const idx = Math.floor(this.phase);
       const frac = this.phase - idx;
@@ -163,18 +219,23 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
       }
     }
 
+    const endCtxTime = currentTime + (startOffset + produced) / sampleRate;
     if (produced > 0) {
       this.playedSec += produced / sampleRate;
+      if (!this.started) {
+        this.started = true;
+        this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec, ctxTime: endCtxTime });
+      }
     }
 
     if (this.chunks.length === 0 && this.playing) {
       if (this.eos && !this.ended) {
         this.ended = true;
         this.playing = false;
-        this.port.postMessage({ type: "ended", playedSec: this.playedSec, bufferedSec: 0 });
+        this.port.postMessage({ type: "ended", playedSec: this.playedSec, bufferedSec: 0, ctxTime: endCtxTime });
       } else if (!this.eos && !this.starved) {
         this.starved = true;
-        this.port.postMessage({ type: "waiting", playedSec: this.playedSec, bufferedSec: 0 });
+        this.port.postMessage({ type: "waiting", playedSec: this.playedSec, bufferedSec: 0, ctxTime: endCtxTime });
       }
     }
 
@@ -192,6 +253,7 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
         type: "clock",
         playedSec: this.playedSec,
         bufferedSec: totalBuf,
+        ctxTime: endCtxTime,
         playing: this.playing && !this.starved,
       });
     }
@@ -233,10 +295,15 @@ type audioSlot struct {
 	pendingEOS   bool
 
 	// Shared live playback telemetry (protected by engine.mu for safe cross-goroutine reads)
-	playedSec   float64
-	bufferedSec float64
-	playing     bool
-	ended       bool
+	playedSec      float64
+	bufferedSec    float64
+	clockPlayedSec float64
+	clockCtxTime   float64
+	clockValid     bool
+	playing        bool
+	ended          bool
+	eosPushed      bool
+	pcmWatch       func(bufferedSec float64, eos bool)
 }
 
 // webAudioEngine manages two Web Audio playback slots supporting both
@@ -440,6 +507,15 @@ func (e *webAudioEngine) attachWorkletPort(slot *audioSlot) {
 		typ := data.Get("type").String()
 		played := data.Get("playedSec").Float()
 		buffered := data.Get("bufferedSec").Float()
+		ctxTimeVal := data.Get("ctxTime")
+		hasCtxTime := ctxTimeVal.Type() == js.TypeNumber
+		ctxTime := 0.0
+		if hasCtxTime {
+			ctxTime = ctxTimeVal.Float()
+			if math.IsNaN(ctxTime) || math.IsInf(ctxTime, 0) || ctxTime <= 0 {
+				hasCtxTime = false
+			}
+		}
 
 		e.mu.Lock()
 		if !math.IsNaN(played) && !math.IsInf(played, 0) && played >= 0 {
@@ -452,14 +528,28 @@ func (e *webAudioEngine) attachWorkletPort(slot *audioSlot) {
 		case "playing":
 			slot.playing = true
 			slot.ended = false
+			if hasCtxTime {
+				slot.clockPlayedSec = slot.playedSec
+				slot.clockCtxTime = ctxTime
+				slot.clockValid = true
+			}
 		case "waiting":
 			slot.playing = false
+			slot.clockValid = false
 		case "ended":
 			slot.playing = false
 			slot.ended = true
+			slot.clockValid = false
 		case "clock":
 			if data.Get("playing").Type() == js.TypeBoolean {
 				slot.playing = data.Get("playing").Bool()
+			}
+			if slot.playing && hasCtxTime {
+				slot.clockPlayedSec = slot.playedSec
+				slot.clockCtxTime = ctxTime
+				slot.clockValid = true
+			} else if !slot.playing {
+				slot.clockValid = false
 			}
 		}
 		gen := slot.gen
@@ -544,8 +634,13 @@ func (e *webAudioEngine) BeginPCM(idx int, baseSec, volume, loudnessGain float64
 	slot.mode = slotModePCM
 	slot.playedSec = max(0, baseSec)
 	slot.bufferedSec = 0
+	slot.clockPlayedSec = 0
+	slot.clockCtxTime = 0
+	slot.clockValid = false
 	slot.playing = false
 	slot.ended = false
+	slot.eosPushed = false
+	slot.pcmWatch = nil
 	slot.pending = nil
 	slot.wantPlay = autoplay
 	slot.pendingEOS = false
@@ -589,6 +684,9 @@ func (e *webAudioEngine) PushPCMPlanar(idx int, gen uint64, planes [][]float32, 
 		jsPlanes[ch] = arr
 	}
 	slot.bufferedSec += float64(len(planes[0])) / float64(max(1, srcRate))
+	bufNow := slot.bufferedSec
+	eosNow := slot.eosPushed
+	watch := slot.pcmWatch
 	ready := !slot.worklet.IsUndefined() && !slot.worklet.IsNull()
 	if !ready {
 		slot.pending = append(slot.pending, pendingPCM{planes: jsPlanes, srcRate: srcRate})
@@ -597,6 +695,9 @@ func (e *webAudioEngine) PushPCMPlanar(idx int, gen uint64, planes [][]float32, 
 
 	if ready {
 		e.postPCMToWorklet(slot.worklet.Get("port"), jsPlanes, srcRate)
+	}
+	if watch != nil {
+		watch(bufNow, eosNow)
 	}
 	return true
 }
@@ -614,6 +715,9 @@ func (e *webAudioEngine) PushPCMJS(idx int, gen uint64, jsPlanes []js.Value, fra
 		return false
 	}
 	slot.bufferedSec += float64(frames) / float64(max(1, srcRate))
+	bufNow := slot.bufferedSec
+	eosNow := slot.eosPushed
+	watch := slot.pcmWatch
 	ready := !slot.worklet.IsUndefined() && !slot.worklet.IsNull()
 	if !ready {
 		slot.pending = append(slot.pending, pendingPCM{planes: jsPlanes, srcRate: srcRate})
@@ -622,6 +726,9 @@ func (e *webAudioEngine) PushPCMJS(idx int, gen uint64, jsPlanes []js.Value, fra
 
 	if ready {
 		e.postPCMToWorklet(slot.worklet.Get("port"), jsPlanes, srcRate)
+	}
+	if watch != nil {
+		watch(bufNow, eosNow)
 	}
 	return true
 }
@@ -634,6 +741,9 @@ func (e *webAudioEngine) MarkEOS(idx int, gen uint64) {
 		e.mu.Unlock()
 		return
 	}
+	slot.eosPushed = true
+	bufNow := slot.bufferedSec
+	watch := slot.pcmWatch
 	ready := !slot.worklet.IsUndefined() && !slot.worklet.IsNull()
 	if !ready {
 		slot.pendingEOS = true
@@ -644,6 +754,158 @@ func (e *webAudioEngine) MarkEOS(idx int, gen uint64) {
 		msg.Set("type", "eos")
 		slot.worklet.Get("port").Call("postMessage", msg)
 	}
+	if watch != nil {
+		watch(bufNow, true)
+	}
+}
+
+// WatchPCMBuffer registers a callback fired whenever PCM chunks or EOS arrive
+// on (idx, gen). Passing nil clears the watcher.
+func (e *webAudioEngine) WatchPCMBuffer(idx int, gen uint64, fn func(bufferedSec float64, eos bool)) {
+	e.mu.Lock()
+	slot := e.slots[idx]
+	if e.closed || slot.mode != slotModePCM || slot.gen != gen {
+		e.mu.Unlock()
+		return
+	}
+	slot.pcmWatch = fn
+	bufNow := slot.bufferedSec
+	eosNow := slot.eosPushed
+	e.mu.Unlock()
+	if fn != nil && (bufNow > 0 || eosNow) {
+		fn(bufNow, eosNow)
+	}
+}
+
+// AudioTime returns the current AudioContext.currentTime in seconds, or 0 if
+// the AudioContext is not active yet.
+func (e *webAudioEngine) AudioTime() float64 {
+	if e.ctx.IsUndefined() || e.ctx.IsNull() {
+		return 0
+	}
+	t := e.ctx.Get("currentTime").Float()
+	if math.IsNaN(t) || math.IsInf(t, 0) || t < 0 {
+		return 0
+	}
+	return t
+}
+
+// ExactPositionAt projects slot idx's playback position to targetCtxTime on the
+// shared AudioContext timeline for tight dual-slot alignment.
+func (e *webAudioEngine) ExactPositionAt(idx int, targetCtxTime float64) float64 {
+	slot := e.slots[idx]
+	if slot.mode == slotModePCM {
+		e.mu.Lock()
+		v := exactPlaybackPosition(slot.playedSec, slot.clockPlayedSec, slot.clockCtxTime, targetCtxTime, slot.clockValid, slot.playing)
+		e.mu.Unlock()
+		return v
+	}
+	pos := e.Position(idx)
+	now := e.AudioTime()
+	if now > 0 && targetCtxTime > now && !slot.el.Get("paused").Bool() {
+		pos += targetCtxTime - now
+	}
+	return pos
+}
+
+// CuePausedPCM advances a staged paused PCM slot to seekSec and applies its
+// steady-state gain so resuming starts immediately without extra buffering.
+func (e *webAudioEngine) CuePausedPCM(idx int, gen uint64, seekSec, volume, loudnessGain float64) bool {
+	slot := e.slots[idx]
+	e.mu.Lock()
+	if e.closed || slot.mode != slotModePCM || slot.gen != gen {
+		e.mu.Unlock()
+		return false
+	}
+	slot.pcmWatch = nil
+	slot.wantPlay = false
+	slot.playing = false
+	slot.clockValid = false
+	if seekSec > slot.playedSec {
+		slot.playedSec = seekSec
+	}
+	ready := !slot.worklet.IsUndefined() && !slot.worklet.IsNull()
+	e.mu.Unlock()
+
+	e.setGainNode(slot.workletGain, volume*loudnessGain, 0)
+	if ready {
+		msg := js.Global().Get("Object").New()
+		msg.Set("type", "cue")
+		msg.Set("seekSec", max(0, seekSec))
+		msg.Set("play", false)
+		slot.worklet.Get("port").Call("postMessage", msg)
+	}
+	return true
+}
+
+// SeamlessSwapPCM schedules a sample-quantum-aligned micro-crossfade from
+// fromIdx to a pre-buffered PCM slot (toIdx, toGen) at AudioContext.currentTime
+// + leadSec. Returns (swapTrackSec, true) when scheduled, or (_, false) if the
+// staged slot cannot cover swapTrackSec cleanly.
+func (e *webAudioEngine) SeamlessSwapPCM(fromIdx, toIdx int, toGen uint64, fadeSec, leadSec, volume, toLoudnessGain float64) (float64, bool) {
+	if e.closed || e.ctx.IsUndefined() || e.ctx.IsNull() {
+		return 0, false
+	}
+	from, to := e.slots[fromIdx], e.slots[toIdx]
+	fromGain := from.mediaGain
+	if from.mode == slotModePCM {
+		fromGain = from.workletGain
+	}
+	toGain := to.workletGain
+	if fromGain.IsUndefined() || fromGain.IsNull() || toGain.IsUndefined() || toGain.IsNull() || to.worklet.IsUndefined() || to.worklet.IsNull() {
+		return 0, false
+	}
+
+	now := e.AudioTime()
+	tSwap := now + max(0.01, leadSec)
+	swapTrackSec := e.ExactPositionAt(fromIdx, tSwap)
+
+	e.mu.Lock()
+	if e.closed || to.mode != slotModePCM || to.gen != toGen {
+		e.mu.Unlock()
+		return swapTrackSec, false
+	}
+	toBase := to.playedSec
+	toBuf := to.bufferedSec
+	toEOS := to.eosPushed
+	if !canCommitSeamlessSwap(toBase, toBuf, swapTrackSec, toEOS) {
+		e.mu.Unlock()
+		return swapTrackSec, false
+	}
+	to.pcmWatch = nil
+	to.wantPlay = true
+	to.clockValid = false
+	if swapTrackSec > to.playedSec {
+		delta := swapTrackSec - to.playedSec
+		to.playedSec = swapTrackSec
+		to.bufferedSec = max(0, to.bufferedSec-delta)
+	}
+	e.mu.Unlock()
+
+	msg := js.Global().Get("Object").New()
+	msg.Set("type", "cue")
+	msg.Set("seekSec", max(0, swapTrackSec))
+	msg.Set("startAtTime", tSwap)
+	msg.Set("play", true)
+	to.worklet.Get("port").Call("postMessage", msg)
+
+	target := clampUnit(volume) * toLoudnessGain
+	if math.IsNaN(target) || target < 0 {
+		target = 0
+	}
+	fg := fromGain.Get("gain")
+	curFrom := fg.Get("value").Float()
+	fg.Call("cancelScheduledValues", now)
+	fg.Call("setValueAtTime", curFrom, now)
+	fg.Call("setValueAtTime", curFrom, tSwap)
+	fg.Call("linearRampToValueAtTime", 0.0, tSwap+max(0.005, fadeSec))
+
+	tg := toGain.Get("gain")
+	tg.Call("cancelScheduledValues", now)
+	tg.Call("setValueAtTime", 0.0, now)
+	tg.Call("setValueAtTime", 0.0, tSwap)
+	tg.Call("linearRampToValueAtTime", target, tSwap+max(0.005, fadeSec))
+	return swapTrackSec, true
 }
 
 // BufferedSec returns the currently queued PCM duration on a PCM slot.
@@ -669,8 +931,13 @@ func (e *webAudioEngine) Load(idx int, url string, volume, loudnessGain float64,
 	slot.mode = slotModeMedia
 	slot.playedSec = 0
 	slot.bufferedSec = 0
+	slot.clockPlayedSec = 0
+	slot.clockCtxTime = 0
+	slot.clockValid = false
 	slot.playing = false
 	slot.ended = false
+	slot.eosPushed = false
+	slot.pcmWatch = nil
 	e.mu.Unlock()
 
 	e.setSlotGain(slot, volume*loudnessGain, 0)
@@ -727,6 +994,7 @@ func (e *webAudioEngine) Pause(idx int) {
 		e.mu.Lock()
 		slot.wantPlay = false
 		slot.playing = false
+		slot.clockValid = false
 		e.mu.Unlock()
 		if !slot.worklet.IsUndefined() && !slot.worklet.IsNull() {
 			msg := js.Global().Get("Object").New()
@@ -842,8 +1110,13 @@ func (e *webAudioEngine) StopSlot(idx int) {
 	slot.gen++
 	slot.playing = false
 	slot.ended = false
+	slot.eosPushed = false
+	slot.pcmWatch = nil
 	slot.bufferedSec = 0
 	slot.playedSec = 0
+	slot.clockPlayedSec = 0
+	slot.clockCtxTime = 0
+	slot.clockValid = false
 	slot.wantPlay = false
 	slot.pendingEOS = false
 	slot.pending = nil
