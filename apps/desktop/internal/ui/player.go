@@ -41,6 +41,7 @@ type Playback struct {
 	TrackStreams                                       func(ctx context.Context, songID string) ([]playeripc.TrackStream, error)
 	SwitchStream                                       func(playeripc.StreamSwitch)
 	SwitchingStream                                    *ui.Signal[string]
+	badgeQuality                                       *ui.Signal[qualityKey]
 	qualityMenu                                        *ui.Signal[string]
 	streamsCache                                       map[string][]playeripc.TrackStream
 	streamsSig                                         *ui.Signal[[]playeripc.TrackStream]
@@ -64,7 +65,8 @@ func NewPlayback(installed bool) *Playback {
 		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane),
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 		RemoteSource: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
-		qualityMenu: ui.NewSignal(""), streamsCache: map[string][]playeripc.TrackStream{},
+		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""),
+		streamsCache:   map[string][]playeripc.TrackStream{},
 		streamsSig:     ui.NewSignalFunc([]playeripc.TrackStream(nil), nil),
 		streamsLoading: ui.NewSignal(false),
 	}
@@ -116,6 +118,11 @@ func (p *Playback) Update(st listening.Status) {
 		track = q[st.Index]
 	}
 	p.current.Set(track)
+	// The decoder may report a new song before its signal path. Hold only
+	// the badge across that gap; stream selection must use the live status.
+	if st.Codec != "" || st.ID == "" || st.Failure != "" {
+		p.badgeQuality.Set(qualityKey{st.Codec, st.Signal.BitDepth, st.Signal.SampleRate, st.Signal.Bitrate})
+	}
 	p.State.Set(st)
 }
 

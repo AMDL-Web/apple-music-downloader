@@ -107,9 +107,7 @@ func (p *Playback) transport(large bool, gap float32) {
 		}
 		b := transportKey("toggle", center, ink, p.toggle).Label(label).KeyShortcuts(0, ui.KeySpace)
 		b.Children(func() {
-			ui.Show(func() bool { return p.State.Get().Loading && p.Playing() }, func() { ui.Spinner().Style(s.FontSize(main*.82), s.TextColor(ink)) }, func() {
-				ui.Icon(p.playIcon).Style(s.FontSize(main), s.TextColor(ink))
-			})
+			ui.Icon(p.playIcon).Style(s.FontSize(main), s.TextColor(ink))
 		})
 		end := func() bool { return !p.HasNext() }
 		key("next", locales.PlayerNext(), icPlayerNext, func() { p.Send("next", 0) }).Disabled(end).Style(s.When(end, s.Opacity(.32)))

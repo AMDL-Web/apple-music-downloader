@@ -284,6 +284,67 @@ func TestPlaybackQualityPickerSwitchesStreamsAndCustomizesMoreCodecs(t *testing.
 	}
 }
 
+func TestPlaybackControlsStaySteadyUntilNextQualityArrives(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback(true)
+	a.Player = p
+	q := []listening.Track{{ID: "1"}, {ID: "2"}, {ID: "3"}}
+	p.Begin(q, listening.Start{})
+	p.expanded.Set(true)
+	tt := stillTester(a.View, 1120, 720)
+	defer tt.Close()
+	tt.SetScale(1)
+	signal := playeripc.Signal{BitDepth: 24, SampleRate: 48000}
+	p.Update(listening.Status{ID: "1", Playing: true, Codec: "alac", Signal: signal})
+	tt.Advance(time.Second)
+	const quality = "ALAC 24-bit · 48 kHz"
+	badge, ok := tt.Find(quality)
+	pause, found := tt.Find(locales.PlayerPause())
+	if !ok || !found {
+		t.Fatal("missing initial playback controls")
+	}
+	before := tt.Image()
+	for _, st := range []listening.Status{
+		{ID: "2", Index: 1, Loading: true},
+		{ID: "2", Index: 1, Playing: true},
+		{ID: "2", Index: 1, Playing: true, Codec: "alac", Signal: signal},
+		{ID: "3", Index: 2, Loading: true},
+	} {
+		p.Update(st)
+		tt.Frame()
+		if _, ok := currentStatusStream(p.State.Peek()); st.Codec == "" && ok {
+			t.Fatal("previous stream leaked into the new song's quality menu")
+		}
+		frame := tt.Image()
+		if n := regionDiffPixels(before, frame, pause); n != 0 {
+			t.Errorf("pending playback changed %d pause button pixels", n)
+		}
+		if got, ok := tt.Find(quality); !ok || got != badge || regionDiffPixels(before, frame, badge) != 0 {
+			t.Errorf("quality badge flickered during transition to song %s", st.ID)
+		}
+	}
+	p.Update(listening.Status{ID: "3", Index: 2, Playing: true, Codec: "aac", Signal: playeripc.Signal{Bitrate: 256000}})
+	tt.Frame()
+	if _, ok := tt.Find("AAC 256 kbps"); !ok {
+		t.Fatal("new stream did not replace the previous quality")
+	}
+	p.Clear()
+	p.Begin(q, listening.Start{})
+	p.expanded.Set(true)
+	tt.Frame()
+	if _, ok := tt.Find("AAC 256 kbps"); ok {
+		t.Fatal("previous session's quality survived stop")
+	}
+	p.Update(listening.Status{ID: "1", Playing: true, Codec: "alac", Signal: signal})
+	p.Update(listening.Status{ID: "2", Index: 1, Failure: "quality"})
+	tt.Frame()
+	if _, ok := tt.Find(locales.PlayerAudioQuality()); !ok {
+		t.Fatal("previous quality hid the recovery menu")
+	}
+}
+
 func TestNowPlayingLyricChoiceFollowsSongWithoutSeeking(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

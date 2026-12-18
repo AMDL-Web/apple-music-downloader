@@ -421,43 +421,24 @@ func (a *App) qualityBadge() {
 	})
 
 	type badge struct {
-		qualityKey
-		level   string
-		local   bool
-		failure string
+		text string
+		gold bool
 	}
 	badgeInfo := ui.NewMemo(func() badge {
-		st := p.State.Get()
-		return badge{
-			qualityKey: qualityKey{st.Codec, st.Signal.BitDepth, st.Signal.SampleRate, st.Signal.Bitrate},
-			level:      st.Signal.Quality,
-			local:      st.Local,
-			failure:    st.Failure,
+		q := p.badgeQuality.Get()
+		if q.codec == "" && p.State.Get().Failure == "quality" {
+			return badge{text: locales.PlayerAudioQuality()}
 		}
+		text, gold := playbackQualitySpec(q.codec, q.depth, q.rate, q.bitrate)
+		return badge{text, gold}
 	})
-	visible := func() bool {
-		b := badgeInfo.Get()
-		return b.codec != "" || b.failure == "quality"
-	}
-	ui.Show(visible, func() {
-		badgeLabel := func() string {
-			b := badgeInfo.Get()
-			if b.codec == "" {
-				return locales.PlayerAudioQuality()
-			}
-			text, _ := playbackQualitySpec(b.codec, b.depth, b.rate, b.bitrate)
-			return text
-		}
+	badgeLabel := func() string { return badgeInfo.Get().text }
+	ui.Show(func() bool { return badgeLabel() != "" }, func() {
 		trigger := ui.ButtonBase().Key("player-quality").Label(badgeLabel).OnClick(func() { open.Set(!open.Peek()) }).
 			Style(s.Height(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Pressed(s.Scale(.97)), ui.Animate(deckTouch))
 		trigger.Children(func() {
 			ui.DynamicOn(badgeInfo.Get, func(b badge) {
-				if b.codec == "" {
-					tag(locales.PlayerAudioQuality(), false, deckWhite)
-					return
-				}
-				text, gold := playbackQualitySpec(b.codec, b.depth, b.rate, b.bitrate)
-				tag(text, gold, deckWhite)
+				tag(b.text, b.gold, deckWhite)
 			})
 		})
 		ui.PopoverBase(trigger, open, func(panel ui.Element) {
