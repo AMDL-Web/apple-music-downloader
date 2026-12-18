@@ -160,18 +160,18 @@ const musicVideoColumns = `id, name, artist_name, artist_id, artist_url, album_n
 // page costs one query, and a reset or missing file never advertises old specs.
 const videoFileJoin = ` LEFT JOIN files vf ON vf.owner_kind = 'music-video'
 	AND vf.owner_id = r.id AND vf.song_id = r.id AND vf.slot = 'main' AND vf.audio_state = 'done'`
-const videoFileColumns = `, vf.codec, vf.quality_label, vf.file_size`
+const videoFileColumns = `, vf.codec, vf.quality_label, vf.file_size, vf.last_run_id`
 
 type videoFileRow struct {
-	codec, quality sql.NullString
-	size           sql.NullInt64
+	codec, quality, run sql.NullString
+	size                sql.NullInt64
 }
 
 func (v videoFileRow) spec() *domain.VideoFileSpec {
 	if v.codec.String == "" && v.quality.String == "" && v.size.Int64 <= 0 {
 		return nil
 	}
-	return &domain.VideoFileSpec{Codec: v.codec.String, QualityLabel: v.quality.String, FileSize: v.size.Int64}
+	return &domain.VideoFileSpec{Codec: v.codec.String, QualityLabel: v.quality.String, FileSize: v.size.Int64, LastJobID: v.run.String}
 }
 
 func getMusicVideo(ctx context.Context, q rowQueryer, id string) (domain.MusicVideo, error) {
@@ -194,7 +194,7 @@ func scanMusicVideo(row jobScanner) (domain.MusicVideo, error) {
 		&mv.ID, &mv.Name, &mv.ArtistName, &mv.ArtistID, &mv.ArtistURL, &mv.AlbumName, &mv.AlbumID, &mv.ReleaseDate, &mv.Genre, &mv.DurationMS, &mv.ISRC, &mv.ContentRating,
 		&artwork, &resolved, &mv.StorefrontRead, &mv.PinnedStorefront, &catalogState, &mv.Paused, &mv.Priority, &overrides,
 		&mv.TracksWanted, &mv.TracksDone, &mv.TracksFailed, &mv.TracksGivenUp, &mv.TracksMissing, &state, &added, &refreshed, &completed, &updated,
-		&file.codec, &file.quality, &file.size)
+		&file.codec, &file.quality, &file.size, &file.run)
 	if err != nil {
 		return domain.MusicVideo{}, err
 	}

@@ -77,16 +77,26 @@ func TestVideoDetailKeepsPosterAndActivityWhenRunChanges(t *testing.T) {
 	j.Items[0].Status = domain.ItemDecrypting
 	check(locales.QueueStatusDecrypting())
 	j.Status, j.Items[0].Status, j.Items[0].Error = domain.JobFailed, domain.ItemFailed, "write failed"
+	a.Store.SeedQueue([]store.Record{{Ref: ref, VideoFile: &domain.VideoFileSpec{QualityLabel: "1080p"}}})
 	check("write failed")
+	if _, ok := tt.Find("1080p"); ok {
+		t.Fatal("failed attempt borrowed the saved copy's quality")
+	}
 	videoBounds(t, tt, locales.ActionRetry())
+	a.Store.SeedQueue(nil)
 	j.Status, j.Items[0].Status, j.Items[0].Error = domain.JobCompleted, domain.ItemCompleted, ""
 	j.Items[0].OutputPath = "/videos/Video.m4v"
 	check(j.Items[0].OutputPath)
 	if _, ok := tt.Find(locales.VideoQuality()); ok {
 		t.Fatal("invented a resolution before the file summary arrived")
 	}
-	a.Store.SeedQueue([]store.Record{{Ref: ref, VideoFile: &domain.VideoFileSpec{QualityLabel: "720p", Codec: "h264", FileSize: 10000000}}})
+	a.Store.SeedQueue([]store.Record{{Ref: ref, VideoFile: &domain.VideoFileSpec{LastJobID: j.ID, QualityLabel: "720p", Codec: "h264", FileSize: 10000000}}})
 	check("720p")
+	a.Store.SeedQueue([]store.Record{{Ref: ref, VideoFile: &domain.VideoFileSpec{LastJobID: "different", QualityLabel: "1080p"}}})
+	check(j.Items[0].OutputPath)
+	if _, ok := tt.Find("1080p"); ok {
+		t.Fatal("historic run borrowed a later copy's quality")
+	}
 	if _, ok := tt.Find(locales.ActionRetry()); ok {
 		t.Fatal("retry still mounted after completion")
 	}

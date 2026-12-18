@@ -382,7 +382,8 @@ marks it missing. Each download of a record is a run, which the API calls a job:
 `{kind}` is `albums`, `playlists`, or `music-videos`; another value is `404 resource_not_found`.
 
 Music video records include an optional `file` summary of the saved main file
-(`quality_label`, `codec`, `file_size` in bytes). Missing fields mean unknown,
+(`quality_label`, `codec`, `file_size` in bytes and the producing `last_job_id`).
+Missing fields mean unknown,
 not the requested download quality. This also applies to `resource_updated`
 and the `resource` marks on search results and link lookups.
 

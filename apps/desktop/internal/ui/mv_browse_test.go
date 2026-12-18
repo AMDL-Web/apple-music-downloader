@@ -97,7 +97,7 @@ func TestVideoLinkPreviewAndHistoricalNavigation(t *testing.T) {
 	l := s.Omni.Links[0]
 	l.State = store.LinkReady
 	l.Lookup = client.Lookup{Type: "music-video", ID: "123", Title: "A clip", ArtistName: "Artist", DurationMS: 198000,
-		Resource: &domain.ResourceMark{Kind: domain.ResourceMusicVideo, ID: "123", State: domain.RecordComplete, TracksWanted: 1, TracksDone: 1, File: &domain.VideoFileSpec{QualityLabel: "720p"}}}
+		Resource: &domain.ResourceMark{Kind: domain.ResourceMusicVideo, ID: "123", State: domain.RecordComplete, TracksWanted: 1, TracksDone: 1, File: &domain.VideoFileSpec{LastJobID: "saved", QualityLabel: "720p"}}}
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{{
 		ID: "saved", Type: "music-video", Status: domain.JobCompleted, ResourceKind: domain.ResourceMusicVideo, ResourceID: "123",
 	}}})
@@ -119,6 +119,29 @@ func TestVideoLinkPreviewAndHistoricalNavigation(t *testing.T) {
 	if s.DetailID != "saved" || a.asking != nil {
 		t.Fatalf("saved link failed to open job: %q", s.DetailID)
 	}
+	videoBounds(t, tt, "720p")
+}
+
+func TestVideoActiveMarkDoesNotOpenPreviousFailure(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	next := domain.Job{ID: "new", Type: "music-video", ResourceKind: domain.ResourceMusicVideo, ResourceID: "333", Status: domain.JobRunning}
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/downloads/new": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.DownloadDetail{Job: next})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+	old := next
+	old.ID, old.Status = "old", domain.JobFailed
+	a.Store.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{old}})
+	a.actOnVideo(client.SearchHit{Type: "music-video", ID: "333", Resource: &domain.ResourceMark{
+		Kind: domain.ResourceMusicVideo, ID: "333", ActiveJobID: next.ID,
+	}})
+	if a.Store.DetailID == old.ID {
+		t.Fatal("active resource opened a cached failed attempt")
+	}
+	run(func() bool { return a.Store.DetailID == next.ID })
 }
 
 func TestVideoLibraryGridUsesLocalFilesAndNoAppleActions(t *testing.T) {

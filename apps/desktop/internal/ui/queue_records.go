@@ -452,28 +452,24 @@ func (a *App) showDetails(r *store.Record, j *store.Job, from string) {
 		a.OpenAlbum(hit)
 		return
 	}
-	if j == nil && r != nil {
-		if j = a.Store.LiveRun(r); j == nil {
-			j = a.Store.LastRun(r.Ref)
-		}
-	}
-	if j != nil {
-		a.openingFrom(from)
-		a.OpenJob(j.ID)
-		return
-	}
-	if r != nil && r.Ref.Kind == domain.ResourceMusicVideo {
-		a.Store.LoadLastRun(r.Ref, func(found *store.Job) {
-			if found == nil {
+	if j == nil && r != nil && r.Ref.Kind == domain.ResourceMusicVideo {
+		screen := a.Screen
+		a.Store.LoadVideoRun(r, func(found *store.Job) {
+			if found == nil || screen != a.Screen {
 				return
 			}
-			if a.Screen == ScreenAlbum && a.Store.DetailID == found.ID {
-				return
+			if f := r.VideoFile; f != nil && f.LastJobID == found.ID {
+				found.VideoFile = f
 			}
 			a.openingFrom(from)
 			a.OpenJob(found.ID)
 			a.Sync()
 		})
+		return
+	}
+	if j != nil {
+		a.openingFrom(from)
+		a.OpenJob(j.ID)
 	}
 }
 

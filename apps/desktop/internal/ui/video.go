@@ -35,13 +35,19 @@ func (a *App) videoDuration(r *store.Record, j *store.Job) string {
 // The selected tier can change during fallback. Advertise only the saved
 // slot's label, never the preference, an event message or the file name.
 func videoFile(r *store.Record, j *store.Job) domain.VideoFileSpec {
+	if j != nil && j.Status != domain.JobCompleted {
+		return domain.VideoFileSpec{}
+	}
 	if r != nil {
-		if r.VideoFile != nil {
-			return *r.VideoFile
-		}
 		if r.TracksMissing > 0 {
 			return domain.VideoFileSpec{}
 		}
+		if f := r.VideoFile; f != nil && (j == nil || f.LastJobID == j.ID) {
+			return *f
+		}
+	}
+	if j != nil && j.VideoFile != nil && j.VideoFile.LastJobID == j.ID {
+		return *j.VideoFile
 	}
 	if it := videoItem(j); it != nil && it.Finished() {
 		return domain.VideoFileSpec{Codec: it.Codec, FileSize: it.FileSize}
@@ -233,6 +239,9 @@ func (a *App) videoRecordFacts(record func() *store.Record, compact func() bool)
 				return locales.QueueStatusFailed()
 			}
 			if r.State == domain.RecordComplete {
+				if r.VideoFile != nil {
+					return a.videoFileText(r, nil)
+				}
 				return a.videoFileText(r, last)
 			}
 			if compact() && r.Paused {

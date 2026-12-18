@@ -20,7 +20,10 @@ type Job struct {
 	// Items are the job's tracks, by index, once the app has followed it;
 	// nil for a job only the list feed has reported.
 	Items []domain.JobItem
-	Hooks []domain.HookState
+	// VideoFile is the saved slot selected when opening this specific run.
+	// A later download of the same video may replace the current record.
+	VideoFile *domain.VideoFileSpec
+	Hooks     []domain.HookState
 	// Activity is what happened to the job, newest first, from its events.
 	Activity []Activity
 	// Stages is how far the job's tracks have come on average, and Progress

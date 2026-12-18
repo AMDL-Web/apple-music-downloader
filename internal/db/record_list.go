@@ -397,7 +397,7 @@ func recordMarks(ctx context.Context, q rowsQueryer, kind domain.ResourceKind, i
 		dest := []any{&m.ID, &state, &m.TracksDone, &m.TracksWanted, &m.WithheldCount, &m.WantedAll, &m.Paused, &m.ActiveJobID}
 		var file videoFileRow
 		if kind == domain.ResourceMusicVideo {
-			dest = append(dest, &file.codec, &file.quality, &file.size)
+			dest = append(dest, &file.codec, &file.quality, &file.size, &file.run)
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err

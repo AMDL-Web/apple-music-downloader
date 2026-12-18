@@ -314,6 +314,7 @@ func (t PlaylistTrack) MediaKind() string {
 // VideoFileSpec is the display-only projection of a completed main slot.
 // It deliberately excludes the local path and configured quality preference.
 type VideoFileSpec struct {
+	LastJobID    string `json:"last_job_id,omitempty"`
 	Codec        string `json:"codec,omitempty"`
 	QualityLabel string `json:"quality_label,omitempty"`
 	FileSize     int64  `json:"file_size,omitempty"`

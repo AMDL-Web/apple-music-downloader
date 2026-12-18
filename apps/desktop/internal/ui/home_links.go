@@ -310,10 +310,10 @@ func (a *App) linkOpenAction(l *store.Link) func() {
 	switch lk.Type {
 	case "music-video":
 		if id := a.Store.RunningID(l); id != "" {
-			return func() { a.openVideoJob(lk.ID, id) }
+			return func() { a.openVideoJob(lk.ID, id, a.Store.ResourceFor(lk)) }
 		}
 		if lk.ID != "" && a.Store.Held(l) {
-			return func() { a.openVideoJob(lk.ID, "") }
+			return func() { a.openVideoJob(lk.ID, "", a.Store.ResourceFor(lk)) }
 		}
 	case "album", "playlist":
 		if lk.ID == "" {

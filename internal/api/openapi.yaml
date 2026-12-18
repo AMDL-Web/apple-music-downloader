@@ -8484,6 +8484,7 @@ components:
       type: object
       description: Recorded specifications of the completed main video file, absent for pending, missing or failed copies.
       properties:
+        last_job_id: {type: string}
         codec: {type: string}
         quality_label: {type: string}
         file_size: {type: integer, format: int64}

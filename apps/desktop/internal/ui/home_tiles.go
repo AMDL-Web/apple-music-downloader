@@ -516,7 +516,7 @@ func (a *App) actOnVideo(h client.SearchHit) {
 	mark, job := a.Store.HitMark(h)
 	switch mark {
 	case store.MarkActive, store.MarkDone:
-		a.openVideoJob(h.ID, job)
+		a.openVideoJob(h.ID, job, a.Store.HitRecord(h))
 	default:
 		if _, starting := a.Store.Search.Starting[a.hitKey(h)]; !starting {
 			a.download(h)
@@ -524,11 +524,14 @@ func (a *App) actOnVideo(h client.SearchHit) {
 	}
 }
 
-func (a *App) openVideoJob(id, job string) {
+func (a *App) openVideoJob(id, job string, mark *domain.ResourceMark) {
 	// Historical records may no longer have a run in the live snapshot.
 	// Use the queue's fallback fetch rather than offering to re-download.
 	r := &store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: id}, ActiveJobID: job}
-	a.showDetails(r, a.Store.Job(job), "")
+	if mark != nil {
+		r.VideoFile = mark.File
+	}
+	a.showDetails(r, nil, "")
 }
 
 // hitTile is an album's, a playlist's or an artist's tile: the cover large,
