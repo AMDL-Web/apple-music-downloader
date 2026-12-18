@@ -158,7 +158,12 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
         for (let ch = 0; ch < outCh; ch++) out[ch].fill(0);
         return true;
       }
-      startOffset = Math.max(0, Math.min(frames, Math.round((this.startAtTime - currentTime) * sampleRate)));
+      if (currentTime > this.startAtTime) {
+        this.skipSec(currentTime - this.startAtTime);
+        startOffset = 0;
+      } else {
+        startOffset = Math.max(0, Math.min(frames, Math.round((this.startAtTime - currentTime) * sampleRate)));
+      }
       this.startAtTime = 0;
       if (startOffset > 0) {
         for (let ch = 0; ch < outCh; ch++) {

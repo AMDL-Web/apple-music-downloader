@@ -127,3 +127,28 @@ func TestExactPlaybackPositionAndSeamlessReadyState(t *testing.T) {
 		t.Fatalf("past-EOS state = %d, want -1", st)
 	}
 }
+
+func TestEditListAndTfdtExactSkip(t *testing.T) {
+	t.Parallel()
+	// AAC-LC 48kHz with 2112-tick elst (44ms) at start of song trims priming.
+	aacElst := 2112.0 / 48000.0
+	if got := exactFragmentSkipSec(0, aacElst, 0, 48000, 0); math.Abs(got-aacElst) > 1e-6 {
+		t.Fatalf("AAC start skip = %v, want %v", got, aacElst)
+	}
+	// HE-AAC (mdhd timescale 24kHz, 2112 ticks = 88ms) mid-song aligns with ALAC.
+	heElst := 2112.0 / 24000.0
+	bmdt := uint64(149.7600 * 24000)
+	if got := exactFragmentSkipSec(152.0, heElst, bmdt, 24000, 0); math.Abs(got-(152.0-(149.76-heElst))) > 1e-5 {
+		t.Fatalf("HE-AAC mid-song skip = %v, want %v", got, 152.0-(149.76-heElst))
+	}
+	// Segment boundary step-back prevents #EXTINF rounding from starting past startSec.
+	segs := []client.PlayerSegment{{DurationMS: 14997}, {DurationMS: 14997}, {DurationMS: 14997}}
+	idx, _ := findSegmentForTimeWithEdit(segs, 14.960, aacElst) // decodeTarget = 15.004 (<50ms into seg 1)
+	if idx != 0 {
+		t.Fatalf("boundary step-back segIdx = %d, want 0", idx)
+	}
+	idx2, _ := findSegmentForTimeWithEdit(segs, 16.0, aacElst)
+	if idx2 != 1 {
+		t.Fatalf("mid-segment segIdx = %d, want 1", idx2)
+	}
+}

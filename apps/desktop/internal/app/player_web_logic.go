@@ -1,11 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
 	"strings"
+
+	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 
 	"amdl/apps/desktop/internal/playeripc"
 	"amdl/internal/client"
@@ -177,17 +180,79 @@ const (
 	// codec switches. Correlated renditions of the same song sum linearly to
 	// unity gain without a 3 dB bump, while masking codec phase/loudness steps.
 	seamlessSwapFadeSec = 0.035
-	// seamlessSwapLeadSec gives the AudioWorklet render thread headroom to
-	// receive the cue message strictly before the scheduled AudioContext time.
-	seamlessSwapLeadSec = 0.025
+	// seamlessSwapLeadSec gives the AudioWorklet render thread generous
+	// headroom to receive the cue message strictly before AudioContext tSwap,
+	// even under main-thread UI/GC activity.
+	seamlessSwapLeadSec = 0.080
 	// seamlessMinHeadroomSec is the minimum pre-decoded PCM required beyond
 	// the scheduled swap timestamp before notifying the UI loop to swap.
-	seamlessMinHeadroomSec = 0.30
+	seamlessMinHeadroomSec = 0.35
 	// seamlessCommitMinHeadroomSec is the minimum remaining PCM required when
-	// SeamlessSwapPCM actually commits on the UI loop, providing 200ms of
+	// SeamlessSwapPCM actually commits on the UI loop, providing 250ms of
 	// scheduling slack while still guaranteeing a glitch-free 35ms crossfade.
 	seamlessCommitMinHeadroomSec = 0.10
 )
+
+// extractAudioEditMediaTimeSec returns the leading encoder-priming trim (in
+// seconds) declared by the audio track's MP4 edit list (elst), e.g. 2112/48000
+// (~44 ms) for Apple AAC-LC/Atmos or 2112/24000 (~88 ms) for HE-AAC.
+func extractAudioEditMediaTimeSec(init *mp4ff.InitSegment) float64 {
+	if init == nil || init.Moov == nil {
+		return 0
+	}
+	for _, trak := range init.Moov.Traks {
+		if trak.Mdia == nil || trak.Mdia.Mdhd == nil || trak.Mdia.Mdhd.Timescale == 0 || trak.Edts == nil {
+			continue
+		}
+		ts := float64(trak.Mdia.Mdhd.Timescale)
+		for _, elst := range trak.Edts.Elst {
+			for _, entry := range elst.Entries {
+				if entry.MediaTime > 0 {
+					return float64(entry.MediaTime) / ts
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// initBytesEditMediaTimeSec parses an fMP4 init segment's elst priming trim
+// before selecting which HLS segment to fetch.
+func initBytesEditMediaTimeSec(initBytes []byte) float64 {
+	if len(initBytes) == 0 {
+		return 0
+	}
+	f, err := mp4ff.DecodeFile(bytes.NewReader(initBytes))
+	if err != nil || f == nil || f.Init == nil {
+		return 0
+	}
+	return extractAudioEditMediaTimeSec(f.Init)
+}
+
+// findSegmentForTimeWithEdit maps a unified presentation timestamp startSec to
+// the HLS segment index taking elst priming delay into account, stepping back
+// one segment near boundaries so slight #EXTINF rounding or AAC MDCT warm-up
+// never starts past startSec.
+func findSegmentForTimeWithEdit(segs []client.PlayerSegment, startSec, elstMediaTimeSec float64) (segIdx int, approxSkipSec float64) {
+	decodeTarget := max(0, startSec+max(0, elstMediaTimeSec))
+	idx, skip := findSegmentForTime(segs, decodeTarget)
+	if idx > 0 && skip < 0.05 {
+		prevDur := float64(segs[idx-1].DurationMS) / 1000.0
+		return idx - 1, prevDur + skip
+	}
+	return idx, skip
+}
+
+// exactFragmentSkipSec computes the exact intra-fragment skip (in seconds)
+// needed to start emitting audio at unified presentation time startSec, given
+// the fragment's actual fMP4 tfdt BaseMediaDecodeTime and track timescale.
+func exactFragmentSkipSec(startSec, elstMediaTimeSec float64, bmdt uint64, timescale uint32, fallbackSkipSec float64) float64 {
+	if timescale == 0 {
+		return max(0, fallbackSkipSec)
+	}
+	fragStartPresSec := float64(bmdt)/float64(timescale) - max(0, elstMediaTimeSec)
+	return max(0, startSec-fragStartPresSec)
+}
 
 // exactPlaybackPosition projects a worklet slot's track timestamp forward from
 // its last reported (clockPlayed, clockCtx) pair to targetCtx.
