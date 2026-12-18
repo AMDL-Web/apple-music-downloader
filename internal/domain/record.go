@@ -311,10 +311,20 @@ func (t PlaylistTrack) MediaKind() string {
 	return "song"
 }
 
+// VideoFileSpec is the display-only projection of a completed main slot.
+// It deliberately excludes the local path and configured quality preference.
+type VideoFileSpec struct {
+	LastJobID    string `json:"last_job_id,omitempty"`
+	Codec        string `json:"codec,omitempty"`
+	QualityLabel string `json:"quality_label,omitempty"`
+	FileSize     int64  `json:"file_size,omitempty"`
+}
+
 // MusicVideo is one catalog music-video record, keyed by its catalog id
 // without a storefront. Its single downloadable file lives in files under
 // (owner_kind='music-video', owner_id=id, song_id=id, slot='main').
 type MusicVideo struct {
+	File             *VideoFileSpec            `json:"file,omitempty"`
 	ID               string                    `json:"id"`
 	Name             string                    `json:"name"`
 	ArtistName       string                    `json:"artist_name"`
@@ -541,12 +551,13 @@ type CheckRun struct {
 // from the disk. For a song it is the album record holding the song, with
 // SongState its main slot's state.
 type ResourceMark struct {
-	Kind          ResourceKind `json:"kind"`
-	ID            string       `json:"id"`
-	State         RecordState  `json:"state"`
-	TracksDone    int          `json:"tracks_done"`
-	TracksWanted  int          `json:"tracks_wanted"`
-	WithheldCount int          `json:"withheld_count"`
+	File          *VideoFileSpec `json:"file,omitempty"`
+	Kind          ResourceKind   `json:"kind"`
+	ID            string         `json:"id"`
+	State         RecordState    `json:"state"`
+	TracksDone    int            `json:"tracks_done"`
+	TracksWanted  int            `json:"tracks_wanted"`
+	WithheldCount int            `json:"withheld_count"`
 	// WantedAll is false for an album record that wants only the tracks
 	// added one by one: State and the counts cover those tracks, so a
 	// complete record of that kind may not hold the whole album. Always

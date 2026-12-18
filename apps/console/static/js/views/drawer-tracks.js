@@ -8,7 +8,8 @@ import { albumCodec, trackView, trackNote, stagePercent } from '../lib/jobview.j
 import { itemStatusView, jobWaitSummary, isTerminal, isPausedRun, alacDamageView, codecFallbackView } from '../lib/status.js';
 import { albumProgress } from '../lib/album-progress.js';
 import { useJobRate } from '../ui/job-rate.js';
-import { StatusText, StageTrack, Icon, Chip } from '../ui/components.js';
+import { StatusText, StageTrack, Icon, Chip, Artwork } from '../ui/components.js';
+import { videoStill } from '../lib/music-video.js';
 
 const OUTCOME_WORDS = { completed: 'saved', skipped_existing: 'already on disk', unavailable: 'not offered', failed: 'failed', cancelled: 'cancelled' };
 
@@ -80,7 +81,7 @@ export function AlbumProgress({ job, items }) {
 }
 
 /** `paused`: the run ended because its record was paused, so its stopped tracks read Paused. */
-export function TrackList({ items, albumArtist, keepStatus, paused = false }) {
+export function TrackList({ items, albumArtist, parentArt, keepStatus, paused = false }) {
   const hasWait = Array.isArray(items) && items.some((it) => it && it.wait_notice && !isTerminal(it.status));
   const now = useWaitClock(hasWait);
   const mode = albumCodec(items);
@@ -97,10 +98,7 @@ export function TrackList({ items, albumArtist, keepStatus, paused = false }) {
       const hasNoteRow = Boolean((it.status === 'failed' && it.error) || dmg || fb);
       return html`<li key=${it.id} class="track" data-row tabindex="-1" data-status=${it.status} data-detail=${t.status ? '' : undefined} data-warn=${dmg || fb || v.wait ? '' : undefined}>
         <span class="track-index num">${it.index}</span>
-        <span class="track-main">
-          <span class="track-title" dir="auto" title=${it.title}>${it.title || html`<span class="muted">Untitled</span>`}</span>
-          ${t.artist ? html`<span class="track-artist" dir="auto">${t.artist}</span>` : null}
-        </span>
+        <${TrackIdentity} title=${it.title} artist=${t.artist} video=${it.kind === 'music-video'} still=${videoStill(it, parentArt)} />
         <span class="track-codec">${t.codec ? html`<${Chip} title=${codecMeaning(it) || undefined}>${t.codec}</${Chip}>` : null}</span>
         <span class="track-len num">${trackLength(it.duration_ms)}</span>
         <span class="track-size num">${it.file_size > 0 ? bytes(it.file_size) : pct ? html`<span class="track-pct">${pct}</span>` : ''}</span>
@@ -126,4 +124,13 @@ export function TrackList({ items, albumArtist, keepStatus, paused = false }) {
       </li>`;
     })}
   </ol>`;
+}
+
+export function TrackIdentity({ title, artist, video, still }) {
+  const sub = [artist, video ? 'MV' : ''].filter(Boolean).join(' · ');
+  return html`<span class=${still ? 'track-main has-still' : 'track-main'}>
+    ${still ? html`<${Artwork} url=${still} wide px=${128} widths=${[64, 128, 192]} sizes="64px" className="video-still" />` : null}
+    <span class="track-title" dir="auto" title=${title}>${title || html`<span class="muted">Untitled</span>`}</span>
+    ${sub ? html`<span class="track-artist" dir="auto">${sub}</span>` : null}
+  </span>`;
 }

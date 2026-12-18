@@ -21,7 +21,7 @@ export const PROBES = new Map();
 const PROBES_MAX = 50;
 
 /** Props: url, title, tracks (the preview's track count, when known), onProbed() (an answer arrived), onClose. */
-export function QualitySheet({ url, title, tracks: expected, onProbed, onClose }) {
+export function QualitySheet({ url, title, tracks: expected, video, onProbed, onClose }) {
   const [state, setState] = useState({ loading: true, data: null, error: null });
   const [all, setAll] = useState(false);
   const [run, setRun] = useState(0);
@@ -71,7 +71,7 @@ export function QualitySheet({ url, title, tracks: expected, onProbed, onClose }
     ${state.loading
       ? html`<div class="quality-wait" role="status">
           <span class="pulse" data-role="info" aria-hidden="true"></span>
-          <span>${expected > 1 ? `Reading the master playlist of each of ${count(expected)} tracks.` : "Reading the track's master playlist."}</span>
+          <span>${video ? 'Checking video qualities.' : expected > 1 ? `Reading the master playlist of each of ${count(expected)} tracks.` : "Reading the track's master playlist."}</span>
           <${Button} size="sm" className="quality-cancel" onClick=${onClose}>Cancel</${Button}>
         </div>`
       : null}
@@ -92,14 +92,14 @@ export function QualitySheet({ url, title, tracks: expected, onProbed, onClose }
               ${offered.map(
                 (s) => html`<li key=${s.id} class="quality-slot" data-id=${s.id}>
                   <span class="quality-slot-label">${slotName(s).label}${slotName(s).codec ? html`<span class="quality-slot-codec">${slotName(s).codec}</span>` : null}</span>
-                  <span class="quality-slot-count">${s.total === 1 ? '1 track' : s.tracks === s.total ? `All ${count(s.total)} tracks` : `${count(s.tracks)} of ${count(s.total)} tracks`}</span>
+                  ${!video ? html`<span class="quality-slot-count">${s.total === 1 ? '1 track' : s.tracks === s.total ? `All ${count(s.total)} tracks` : `${count(s.tracks)} of ${count(s.total)} tracks`}</span>` : null}
                   ${s.bestParts.length
                     ? html`<span class="quality-slot-best dot-strip">${s.bestParts.map((p, i) => html`<span key=${i}>${i ? p : `Up to ${p}`}</span>`)}</span>`
                     : null}
                 </li>`,
               )}
               </ul>`
-            : html`<p class="quality-same">No enhanced formats. Downloads fall back to ${AAC_LC}.</p>`}
+            : html`<p class="quality-same">${video ? 'No video quality available.' : `No enhanced formats. Downloads fall back to ${AAC_LC}.`}</p>`}
           ${missing.length && offered.length ? html`<p class="new-hint">Not offered: ${missing.map((s) => s.label).join(', ')}.</p>` : null}
           ${tracks.length > 1 && !all && offered.length
             ? html`<p class="quality-same">

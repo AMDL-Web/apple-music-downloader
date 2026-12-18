@@ -934,7 +934,11 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 				}),
 				style.Width(trackNumber), style.TextAlign(style.Center),
 			)
-			a.playerNumberWithKind(n, initial.ID, trackIdx, "", initial.Kind == "music-video", func() bool { return !restrictedMemo.Get() })
+			if initial.Kind != "music-video" {
+				a.playerNumber(n, initial.ID, trackIdx, "", func() bool { return !restrictedMemo.Get() })
+			} else {
+				a.embeddedVideoPlayable(initial.ArtworkURL, s.Search.Album.Album.ArtworkURL, initial.ID, trackIdx, "", func() bool { return !restrictedMemo.Get() })
+			}
 			trackNamesStyledFn(titleMemo.Get, initial.ContentRating == "explicit", func() style.Color {
 				if restrictedMemo.Get() {
 					return adaptiveInk.Muted

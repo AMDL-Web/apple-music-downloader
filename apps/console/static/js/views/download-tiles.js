@@ -7,7 +7,9 @@
 // library downloads again (after a confirmation) instead.
 
 import { html } from '../ui/preact.js';
-import { artPalette, paletteStyle, artWidths } from '../lib/format.js';
+import { artPalette, paletteStyle, artWidths, releaseYear, trackLength } from '../lib/format.js';
+import { recordArt, recordPalette, recordTitle } from '../lib/records.js';
+import { videoFile, videoSpecs } from '../lib/music-video.js';
 import { hitView } from '../lib/search.js';
 import { markFraction } from '../lib/marks.js';
 import { markHref } from './download-mark.js';
@@ -15,9 +17,61 @@ import { Icon, Artwork } from '../ui/components.js';
 
 const TILE_ART = artWidths(232);
 const TILE_SIZES = '(max-width: 639px) 45vw, 232px';
+const VIDEO_ART = [256, 320, 480, 640, 800, 960, 1280];
 
 const BADGE_LABEL = { active: () => 'In the queue', paused: () => 'Paused', complete: () => 'In your library', partial: (m) => `${m.done} of ${m.total} tracks in your library` };
 const BADGE_ICON = { active: 'clock', paused: 'pause', complete: 'circle-check' };
+
+export function searchTile(group) {
+  if (group === 'music_videos') return { kind: 'music-video', Tile: VideoTile };
+  if (group === 'artists') return { kind: 'artist', Tile: ArtistTile };
+  return { kind: group === 'playlists' ? 'playlist' : 'album', Tile: AlbumTile };
+}
+
+// The still carries only a timecode. In search the caption owns the action;
+// in Downloads the entire tile opens the record, including its file actions.
+export function VideoTile({ hit, row, record, href }) {
+  const source = record || hit;
+  const title = record ? recordTitle(record) : hit.name;
+  const palette = artPalette(record ? recordPalette(record) : hit);
+  const length = trackLength(source.duration_ms);
+  const mark = record ? null : row.markOf(hit);
+  const queued = mark?.state === 'active';
+  const saved = mark?.state === 'complete';
+  const sub = [source.artist_name, record ? videoSpecs(videoFile(record)) : saved ? videoSpecs(mark.resource.file) : releaseYear(hit)].filter(Boolean).join(' · ');
+  const busy = !record && row.busy.has(hit.url);
+  const cover = html`<${Artwork} url=${record ? recordArt(record) : hit.artwork_url} bg=${palette?.bg} wide px=${640} widths=${VIDEO_ART} sizes="(max-width: 639px) 80vw, 340px" className="video-still">
+    ${length ? html`<span class="video-time num">${length}</span>` : null}
+  </${Artwork}>`;
+  const Wrap = record ? 'a' : 'div';
+  return html`<li class="new-tile" data-kind="music-video" data-id=${source.id} data-prior=${mark?.state} style=${paletteStyle(palette)}>
+    <${Wrap} class="wall-tile" href=${href}>
+      ${mark ? html`<a class="new-tile-job" href=${markHref(mark, row.jobHref)} tabindex="-1" aria-label=${[title, length].filter(Boolean).join(' · ')} title=${BADGE_LABEL[mark.state](mark)}>${cover}</a>` : cover}
+      <div class="video-caption">
+        <div class="video-copy">
+          <span class="wall-title new-tile-title" title=${title}>
+            <span class="new-tile-name" dir="auto">${title}</span>
+            ${source.content_rating === 'explicit' ? html`<span class="new-link-explicit" title="Explicit" aria-label="Explicit">E</span>` : null}
+          </span>
+          <span class="wall-sub" dir="auto" title=${sub}>${sub}</span>
+        </div>
+        ${record
+          ? html`<${Icon} name="chevron-right" />`
+          : saved || queued
+          ? html`<a class="new-tile-go" data-hit-primary href=${markHref(mark, row.jobHref)}
+              aria-label=${`Open ${title}`} title=${queued ? 'Open download' : 'Open in library'}
+            ><${Icon} name=${BADGE_ICON[mark.state]} /></a>`
+          : html`<button type="button" class="new-tile-go" data-hit-primary
+              aria-disabled=${busy ? 'true' : undefined}
+              aria-busy=${busy ? 'true' : undefined}
+              aria-label=${`Download ${title}`}
+              title="Download"
+              onClick=${() => busy || row.onDownload(hit)}
+            ><${Icon} name="download" /></button>`}
+      </div>
+    </${Wrap}>
+  </li>`;
+}
 
 /**
  * An album or playlist hit. row: {busy, jobHref(id), onDownload(hit),

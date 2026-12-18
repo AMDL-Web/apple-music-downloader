@@ -85,6 +85,7 @@ type omniLinkSnap struct {
 	TextColor3    string
 	TextColor4    string
 	TrackCount    int
+	DurationMS    int
 	Storefront    string
 	ContentRating string
 	Refused       string
@@ -337,11 +338,12 @@ func (a *App) snapshotOmniLinks() []omniLinkSnap {
 			TextColor3:    lk.ArtworkTextColor3,
 			TextColor4:    lk.ArtworkTextColor4,
 			TrackCount:    lk.TrackCount,
+			DurationMS:    lk.DurationMS,
 			Storefront:    lk.Storefront,
 			ContentRating: lk.ContentRating,
 			Refused:       refused(s, l),
 			HasClient:     hasClient,
-			Running:       s.Running(l) != nil,
+			Running:       s.RunningID(l) != "",
 			Held:          s.Held(l),
 			Openable:      a.linkOpenAction(l) != nil,
 		}

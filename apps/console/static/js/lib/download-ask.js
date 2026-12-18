@@ -49,8 +49,9 @@ export function slotChoices(traits) {
  * replaces (0 for a plain download), which always asks and offers another
  * quality (`slots`) instead.
  */
-export function downloadAsks({ traits, priority, follow = true, again = 0 }) {
+export function downloadAsks({ type, traits, priority, follow = true, again = 0 }) {
   const n = Math.max(0, Number(again) || 0);
+  if (type === 'music-video') return { codecs: [], again: n, slots: [] };
   if (n > 0) return { codecs: [], again: n, slots: slotChoices(traits) };
   return { codecs: follow ? codecChoices(traits, priority) : [], again: 0, slots: [] };
 }

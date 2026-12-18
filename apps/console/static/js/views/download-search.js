@@ -18,7 +18,7 @@ import { shownHits, hasMore, nextStop, hitKey, SEARCH_GROUPS, SEARCH_FIRST, SEAR
 import { shortError } from '../lib/lookup.js';
 import { Card, Button, Icon, Artwork, Skeleton, Notice, Segmented } from '../ui/components.js';
 import { MenuButton } from '../ui/menu.js';
-import { AlbumTile, ArtistTile, SkeletonTiles } from './download-tiles.js';
+import { AlbumTile, searchTile, SkeletonTiles } from './download-tiles.js';
 import { HitRow, SkeletonHits } from './download-songs.js';
 import { GroupView } from './download-search-group.js';
 import { useLate } from '../ui/hooks.js';
@@ -106,9 +106,8 @@ function Groups({ data, loading, row, onGroup }) {
     const group = data && data[g.id];
     if (!loading && !(group && group.items.length)) return null;
     const items = group ? group.items.slice(0, SEARCH_FIRST) : [];
-    const songs = g.id === 'songs' || g.id === 'music_videos';
-    const kind = g.id === 'artists' ? 'artist' : g.id === 'playlists' ? 'playlist' : 'album';
-    const Tile = kind === 'artist' ? ArtistTile : AlbumTile;
+    const songs = g.id === 'songs';
+    const { kind, Tile } = searchTile(g.id);
     const label = `new-search-${g.id}`;
     let body;
     if (loading) {

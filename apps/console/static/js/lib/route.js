@@ -56,7 +56,10 @@ export function parseHash(hash) {
   }
   if (parts.length === 3 && (page === 'queue' || page === 'library') && RECORD_KINDS.includes(parts[1])) {
     const id = decodeSegment(parts[2]);
-    if (id && page === 'queue') return { page, jobId: null, record: { kind: parts[1], id }, params };
+    if (id && (page === 'queue' || parts[1] === 'music-videos')) {
+      if (page === 'library') params.kind = 'music-videos';
+      return { page, jobId: null, record: { kind: parts[1], id }, params };
+    }
     if (id) return { page: 'queue', jobId: null, record: { kind: parts[1], id }, params: {}, replace: true };
   }
   return { page: 'notfound', jobId: null, params };
@@ -83,19 +86,21 @@ function oldLibraryParams(params) {
   return { tab, type: params.tab === 'playlists' ? 'playlist' : params.tab === 'albums' ? 'album' : '', q: typeof params.q === 'string' ? params.q : '' };
 }
 
-const APPLE_KINDS = ['albums', 'songs', 'playlists', 'artists'];
+const LIBRARY_KINDS = ['albums', 'songs', 'playlists', 'artists', 'music-videos'];
 
-/** Normalizes Library route params (the Apple Music library): q and kind. */
+/** Normalizes Library route params (Apple Music and downloaded videos). */
 export function libraryFilters(params = {}) {
   const q = typeof params.q === 'string' ? params.q : '';
-  const kind = APPLE_KINDS.includes(params.kind) ? params.kind : APPLE_KINDS[0];
+  const kind = LIBRARY_KINDS.includes(params.kind) ? params.kind : LIBRARY_KINDS[0];
   return { q, kind };
 }
 
 /** The Library hash for these filters (defaults left out). */
 export function libraryHash(f = {}) {
-  return buildHash('library', { q: f.q || '', kind: f.kind && f.kind !== APPLE_KINDS[0] ? f.kind : '' });
+  return buildHash('library', { q: f.q || '', kind: f.kind && f.kind !== LIBRARY_KINDS[0] ? f.kind : '' });
 }
+
+export const libraryVideoHash = (id, q) => `#/library/music-videos/${encodeURIComponent(id)}${q ? `?${new URLSearchParams({ q })}` : ''}`;
 
 /** Builds a hash from a page, optional job id and params (empty values omitted). */
 // The Queue's last tab, type and words, kept for the life of the browser

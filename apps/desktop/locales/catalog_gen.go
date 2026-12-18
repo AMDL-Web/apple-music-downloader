@@ -4117,6 +4117,90 @@ func (msgs Messages) AlbumArtworkLabel() string {
 	return Catalog.Format(msgs.locale, "albumArtworkLabel", nil)
 }
 
+// LibraryDownloadedVideos says "Downloaded music videos"
+// in the language the app shows.
+func LibraryDownloadedVideos() string {
+	return Catalog.Say("libraryDownloadedVideos", nil)
+}
+
+// LibraryDownloadedVideos says "Downloaded music videos"
+// in the language of msgs.
+func (msgs Messages) LibraryDownloadedVideos() string {
+	return Catalog.Format(msgs.locale, "libraryDownloadedVideos", nil)
+}
+
+// LibrarySortAdded says "Date added"
+// in the language the app shows.
+func LibrarySortAdded() string {
+	return Catalog.Say("librarySortAdded", nil)
+}
+
+// LibrarySortAdded says "Date added"
+// in the language of msgs.
+func (msgs Messages) LibrarySortAdded() string {
+	return Catalog.Format(msgs.locale, "librarySortAdded", nil)
+}
+
+// LibrarySortName says "Name"
+// in the language the app shows.
+func LibrarySortName() string {
+	return Catalog.Say("librarySortName", nil)
+}
+
+// LibrarySortName says "Name"
+// in the language of msgs.
+func (msgs Messages) LibrarySortName() string {
+	return Catalog.Format(msgs.locale, "librarySortName", nil)
+}
+
+// LibrarySortArtist says "Artist"
+// in the language the app shows.
+func LibrarySortArtist() string {
+	return Catalog.Say("librarySortArtist", nil)
+}
+
+// LibrarySortArtist says "Artist"
+// in the language of msgs.
+func (msgs Messages) LibrarySortArtist() string {
+	return Catalog.Format(msgs.locale, "librarySortArtist", nil)
+}
+
+// VideoFileInfo says "File information"
+// in the language the app shows.
+func VideoFileInfo() string {
+	return Catalog.Say("videoFileInfo", nil)
+}
+
+// VideoFileInfo says "File information"
+// in the language of msgs.
+func (msgs Messages) VideoFileInfo() string {
+	return Catalog.Format(msgs.locale, "videoFileInfo", nil)
+}
+
+// VideoCodec says "Video codec"
+// in the language the app shows.
+func VideoCodec() string {
+	return Catalog.Say("videoCodec", nil)
+}
+
+// VideoCodec says "Video codec"
+// in the language of msgs.
+func (msgs Messages) VideoCodec() string {
+	return Catalog.Format(msgs.locale, "videoCodec", nil)
+}
+
+// VideoQuality says "Video quality"
+// in the language the app shows.
+func VideoQuality() string {
+	return Catalog.Say("videoQuality", nil)
+}
+
+// VideoQuality says "Video quality"
+// in the language of msgs.
+func (msgs Messages) VideoQuality() string {
+	return Catalog.Format(msgs.locale, "videoQuality", nil)
+}
+
 // AlbumFigureSize says "Size"
 // in the language the app shows.
 func AlbumFigureSize() string {

@@ -94,6 +94,8 @@ func (a *App) beginAppleStageSwitch(dir int, label string) {
 
 func appleKindDebugName(kind string) string {
 	switch kind {
+	case "music-videos":
+		return locales.FieldGroupMusicVideos()
 	case "songs":
 		return locales.SearchGroupSongs()
 	case "playlists":
@@ -298,8 +300,10 @@ func (g appleLabelGrid) warm(c *ui.Context, items []domain.AppleLibraryItem, ras
 	return items
 }
 
-// appleList is the Apple library's list of the chosen kind: albums and
-// playlists as a grid of their covers, songs as rows.
+// Keep the local shelf out of store.AppleKinds: it has no account or sync.
+var libraryKinds = append(slices.Clone(store.AppleKinds), "music-videos")
+
+// appleList shares the same switch stage between account lists and downloads.
 func (a *App) appleList() {
 	c := ui.Current()
 	s := a.Store
@@ -307,7 +311,7 @@ func (a *App) appleList() {
 	f := &a.lib
 	f.slideDir = 0
 	f.slideAt = time.Time{}
-	if idx := slices.Index(store.AppleKinds, l.AppleKind); idx >= 0 {
+	if idx := slices.Index(libraryKinds, l.Kind()); idx >= 0 {
 		f.apple = idx
 	}
 	appleSig := ui.NewSignal(f.apple)
@@ -327,7 +331,7 @@ func (a *App) appleList() {
 	// Mirror external store/plain-field updates into library signals without
 	// overwriting in-flight user typing on unrelated SSE ticks.
 	ui.Watch(func() uint64 { return a.sig.revLibrary.Get() ^ (a.sig.revLibraryUI.Get() << 32) }, func(_, _ uint64) {
-		if idx := slices.Index(store.AppleKinds, l.AppleKind); idx >= 0 && idx != f.apple {
+		if idx := slices.Index(libraryKinds, l.Kind()); idx >= 0 && idx != f.apple {
 			f.apple = idx
 		}
 		if appleSig.Peek() != f.apple {
@@ -343,17 +347,17 @@ func (a *App) appleList() {
 
 	// React to kind segmented control clicks.
 	ui.Watch(appleSig.Get, func(next, _ int) {
-		if next < 0 || next >= len(store.AppleKinds) {
+		if next < 0 || next >= len(libraryKinds) {
 			return
 		}
-		wantKind := store.AppleKinds[next]
-		if next == f.apple && l.AppleKind == wantKind {
+		wantKind := libraryKinds[next]
+		if next == f.apple && l.Kind() == wantKind {
 			return
 		}
 		prev := f.apple
-		prevKind := l.AppleKind
-		if prev >= 0 && prev < len(store.AppleKinds) {
-			prevKind = store.AppleKinds[prev]
+		prevKind := l.Kind()
+		if prev >= 0 && prev < len(libraryKinds) {
+			prevKind = libraryKinds[prev]
 		}
 		f.apple = next
 		a.beginAppleStageSwitch(switchDir(prev, next), appleKindDebugName(prevKind)+" → "+appleKindDebugName(wantKind))
@@ -363,6 +367,7 @@ func (a *App) appleList() {
 		s.SetAppleKind(wantKind)
 		a.Sync()
 	})
+	a.watchVideoLibrary(filterSig)
 
 	// Mirror user filter input into f.filter synchronously.
 	ui.Watch(filterSig.Get, func(v, _ string) {
@@ -377,6 +382,7 @@ func (a *App) appleList() {
 	// Poll sync status while a backend Apple library sync pass is running so
 	// progress bars stay live and newly synced items stream into the view.
 	hidden := c.WindowHidden()
+	localVideos := ui.NewMemo(a.videoLibrarySelected)
 	syncingSig := ui.NewMemo(func() bool {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
@@ -397,7 +403,7 @@ func (a *App) appleList() {
 			cancelPoll()
 			cancelPoll = nil
 		}
-		if hidden.Get() {
+		if hidden.Get() || localVideos.Get() {
 			return
 		}
 		every := store.AppleSyncIdlePollEvery
@@ -449,12 +455,15 @@ func (a *App) appleList() {
 	}
 
 	ui.Row().Style(style.Padding(0, libraryPadX, 10, libraryPadX), style.Gap(8), style.Align(style.Center)).Children(func() {
-		segmented("apple", f.appleSig, []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists()}, nil)
+		segmented("apple", f.appleSig, []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists(), locales.FieldGroupMusicVideos()}, nil)
 		ui.Show(func() bool {
 			_ = a.sig.revLibrary.Get()
 			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.revRecords.Get()
 			_ = a.sig.revLibraryUI.Get()
+			if l.Videos.Selected {
+				return l.Videos.Total > 0
+			}
 			return len(l.Apple.Items) > 0
 		}, func() {
 			metaTextFn(func() string {
@@ -462,6 +471,9 @@ func (a *App) appleList() {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revRecords.Get()
 				_ = a.sig.revLibraryUI.Get()
+				if l.Videos.Selected {
+					return locales.CountMusicVideos(l.Videos.Total)
+				}
 				total := max(l.Apple.Total, len(l.Apple.Items))
 				if l.AppleLoadingMore && len(l.Apple.Items) < total {
 					return locales.LibraryLoadingMore(len(l.Apple.Items), total)
@@ -475,7 +487,7 @@ func (a *App) appleList() {
 		})
 		ui.Spacer()
 		a.appleFilterField()
-		a.appleAccounts()
+		ui.Show(func() bool { return !a.videoLibrarySelected() }, a.appleAccounts)
 	})
 
 	// Compact sync progress strip while items are already visible and syncing
@@ -485,7 +497,7 @@ func (a *App) appleList() {
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
-		return l.AppleSyncing() && len(l.Apple.Items) > 0
+		return !l.Videos.Selected && l.AppleSyncing() && len(l.Apple.Items) > 0
 	}, func() {
 		a.appleSyncProgressBanner()
 	})
@@ -509,6 +521,9 @@ func (a *App) appleList() {
 			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.revRecords.Get()
 			_ = a.sig.revLibraryUI.Get()
+			if l.Videos.Selected {
+				return appleStageKey{kind: l.Kind(), state: "videos"}
+			}
 			return appleStageKey{kind: l.AppleKind, account: l.AppleAccount, state: curState()}
 		}, curFilter), func(sk appleStageKey) {
 			enterMode := stageEnterNone
@@ -525,6 +540,8 @@ func (a *App) appleList() {
 			shown := ui.Column().Key(sk.kind + "/" + sk.account + "/" + sk.state).Style(attrs...)
 			shown.Children(func() {
 				switch sk.state {
+				case "videos":
+					a.videoLibrary()
 				case "failed":
 					a.appleUnavailableView()
 				case "sync_failed":
@@ -892,7 +909,7 @@ func (a *App) appleFilterField() {
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
-		switch a.Store.Library.AppleKind {
+		switch a.Store.Library.Kind() {
 		case "albums":
 			return locales.LibraryFilterAlbums()
 		case "songs":
@@ -1629,10 +1646,9 @@ func (a *App) appleAdd(it domain.AppleLibraryItem) {
 	})
 }
 
-// AppleKind shows the Apple library's list of kind, one of
-// store.AppleKinds.
+// AppleKind shows an account list or the local video shelf.
 func (a *App) AppleKind(kind string) {
-	for i, k := range store.AppleKinds {
+	for i, k := range libraryKinds {
 		if k == kind {
 			a.lib.apple = i
 			if a.lib.appleSig != nil {

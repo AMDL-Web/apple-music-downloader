@@ -302,6 +302,10 @@ const ENHANCED_TRAITS = ['lossless', 'hi-res-lossless', 'atmos', 'spatial'];
  */
 export function linkQuality(values, probe, preview) {
   if (!values) return null;
+  if (preview?.type === 'music-video') {
+    const slots = probe ? qualityOverview(probe) : [];
+    return slots.some((s) => s.tracks > 0) ? probedQuality(values, slots) : null;
+  }
   if (probe) return probedQuality(values, qualityOverview(probe));
   const traits = preview && Array.isArray(preview.audio_traits) ? preview.audio_traits : [];
   const list = Array.isArray(values.quality_priority) ? values.quality_priority : [];

@@ -102,6 +102,7 @@ func TestMigration16MusicVideoRecordLifecycle(t *testing.T) {
 		Slot:      domain.SlotMain,
 	}
 	if err := st.MarkFileDone(ctx, key, FileOutcome{
+		RunID:        "video-run",
 		Path:         outPath,
 		Codec:        "h264",
 		QualityLabel: "1080p",
@@ -139,6 +140,10 @@ func TestMigration16MusicVideoRecordLifecycle(t *testing.T) {
 	if err != nil || total != 1 || len(listed) != 1 || listed[0].Record.ID != "1558533900" {
 		t.Fatalf("ListMusicVideos = (%+v, %d, %v)", listed, total, err)
 	}
+	if file, mark := listed[0].Record.File, marks[mv.ID].File; file == nil || mv.File == nil || mark == nil || *file != *mv.File || *file != *mark ||
+		file.Codec != "h264" || file.QualityLabel != "1080p" || file.FileSize != 123456 || file.LastJobID != "video-run" {
+		t.Fatalf("completed main file: list %+v, detail %+v, mark %+v", file, mv.File, mark)
+	}
 	counts, err := st.CountRecords(ctx, domain.ResourceMusicVideo, now.Add(4*time.Second))
 	if err != nil || counts.Total != 1 || counts.States[domain.RecordComplete] != 1 {
 		t.Fatalf("CountRecords = (%+v, %v)", counts, err)
@@ -163,7 +168,7 @@ func TestMigration16MusicVideoRecordLifecycle(t *testing.T) {
 		t.Fatalf("ResetFiles = (%d, %v), want (1, nil)", resetN, err)
 	}
 	mv, err = st.GetMusicVideo(ctx, "1558533900")
-	if err != nil || mv.State != domain.RecordNone || mv.TracksDone != 0 {
+	if err != nil || mv.State != domain.RecordNone || mv.TracksDone != 0 || mv.File != nil {
 		t.Fatalf("after reset = (%+v, %v)", mv, err)
 	}
 
