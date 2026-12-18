@@ -1346,7 +1346,7 @@ func (a *App) pageArtist(p *store.AlbumPage, j *store.Job, name string) (client.
 		id = cmp.Or(id, p.Hit.ArtistID)
 		sf = cmp.Or(sf, p.Storefront)
 	}
-	if j != nil && j.Type != "playlist" && j.Type != "station" && j.Type != "music-video" {
+	if j != nil && j.Type != "playlist" && j.Type != "station" {
 		id = cmp.Or(id, ampapi.ArtistIDFromURL(j.ArtistURL))
 		if id == "" && j.Type == "artist" {
 			id = ampapi.ArtistIDFromURL(j.Input)
