@@ -87,6 +87,9 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		return locales.ActivityTrackAlreadyOnDisk(track), ActivityDone, true
 	case domain.EventItemUnavailable:
 		raw := strings.TrimSpace(firstNonEmpty(it.Error, e.Message))
+		if e.Phase == domain.EventPhaseRightsUnavailable || IsRightsUnavailable(raw) {
+			return locales.ActivityTrackRightsRestricted(track), ActivityInfo, true
+		}
 		if strings.EqualFold(raw, "unavailable") {
 			return locales.ActivityTrackNotOffered(track), ActivityWarn, true
 		}

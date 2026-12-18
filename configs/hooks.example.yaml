@@ -21,11 +21,14 @@ enabled: false
 
 # list: hook definitions. Evaluated independently for every job queued and
 # terminal job event; every entry whose `enabled`, `events`, and `job_types`
-# all match runs, at most 2 executions at once across all jobs and entries,
-# and each attempt is cut off after 30 seconds (neither limit is a key). Add a
-# list item to create a new hook, delete one to remove it, or flip `enabled` to
-# pause it without losing its configuration. A download submission cannot
-# choose among the entries: every enabled matching entry runs for every job.
+# all match runs. Webhook and exec entries run in separate concurrency pools
+# (at most 2 webhooks and 2 exec commands at once, each with a bounded waiting
+# queue), so long-running local commands never starve lightweight webhooks.
+# Each attempt defaults to 30 seconds and may be overridden per entry via
+# `timeout_seconds` (1..120 for webhooks, 1..3600 for exec). Add a list item
+# to create a new hook, delete one to remove it, or flip `enabled` to pause it
+# without losing its configuration. A download submission cannot choose among
+# the entries: every enabled matching entry runs for every job.
 #
 # To enable a hook, uncomment one of the example list items below (remove the
 # leading "# " from each of its lines) and edit the values. With every item
@@ -64,6 +67,13 @@ entries:
   #   # playlist record, or a station; song also matches an album whose
   #   # tracks were added one by one, artist the runs an artist link started.
   #   job_types: ["album"]
+  #   # bool: when true, a job_finished run with zero completed items (every
+  #   # track skipped) does not trigger this hook. Library presets default true;
+  #   # hand-written entries default false.
+  #   skip_empty: true
+  #   # integer: per-attempt timeout in seconds. 0 or omitted defaults to 30.
+  #   # Webhook max is 120; exec max is 3600.
+  #   timeout_seconds: 30
   #   # string, required for type webhook: target URL of the request.
   #   # Must be an absolute http:// or https:// URL with a host; anything else
   #   # fails backend startup with an error naming this entry.
@@ -91,21 +101,28 @@ entries:
   #   # parse fails backend startup with an error naming this entry.
   #   body: ""
   #   # integer: maximum total attempts including the first. Values <= 0 behave
-  #   # as 1 (single attempt, no retry). Retries wait 1 second between attempts.
-  #   # When the backend shuts down, retries stop at once and an attempt still
-  #   # running after a short drain is cancelled and recorded as hook_failed.
+  #   # as 1 (single attempt, no retry); max is 10. Retries wait 1 second between
+  #   # attempts. When the backend shuts down, retries stop at once and an attempt
+  #   # still running after a short drain is cancelled and recorded as hook_failed.
   #   max_attempts: 2
   #
   # --- exec example: run a local script for post-processing ---
   # - name: "post-process"
   #   type: "exec"
   #   events: ["job_finished", "job_failed"]
-  #   # string, required for type exec: command executed via `sh -c`. The JSON
-  #   # payload (see below) is written to the command's stdin. The command
-  #   # inherits the backend's environment (PATH, HOME, TZ, ...) WITHOUT any
-  #   # AMDL_* variable: those are the backend's own settings, and one left
-  #   # over from an older install may hold a secret, so pass what a script
-  #   # needs explicitly. These variables are set instead:
+  #   skip_empty: true
+  #   timeout_seconds: 300
+  #   # string, required for type exec: command executed via `sh -c` on Unix or
+  #   # `cmd.exe /d /s /c` on Windows. The JSON payload (see below) is written to
+  #   # the command's stdin. On timeout/shutdown, Unix sends SIGTERM to the
+  #   # process group first with a brief grace window before SIGKILL, and Windows
+  #   # terminates the entire process tree via a Job Object. See
+  #   # docs/hook-recipes.md for MusicBrainz RELEASETYPE, beets, and rclone
+  #   # recipes. The command inherits the backend's environment (PATH, HOME, TZ,
+  #   # ...) WITHOUT any AMDL_* variable (case-insensitive on Windows): those are
+  #   # the backend's own settings, and one left over from an older install may
+  #   # hold a secret, so pass what a script needs explicitly. These variables are
+  #   # set instead:
   #   #   AMDL_EVENT           - job_queued | job_finished | job_failed | job_cancelled
   #   #   AMDL_JOB_ID          - job ID
   #   #   AMDL_JOB_TYPE        - song | album | playlist | artist | station
@@ -119,12 +136,15 @@ entries:
   #   #   AMDL_FAILED_ITEMS    - failed tracks
   #   #   AMDL_CANCELLED_ITEMS - tracks cancelled before they finished
   #   #   AMDL_OUTPUT_PATHS    - newline-separated absolute paths of every
-  #   #                          downloaded track's output file
+  #   #                          item with an output file
+  #   #   AMDL_OUTPUT_DIRS     - newline-separated unique, sorted absolute
+  #   #                          directories of completed items
   #   #   AMDL_JOB_TRIGGER     - manual | library_sync | artist | retry | reset | import_1x
   #   #   AMDL_JOB_WILL_RETRY  - true when a failed job's tracks all wait for
   #   #                          an automatic retry
   #   #   AMDL_RESOURCE_KIND   - album | playlist (empty for a station)
   #   #   AMDL_RESOURCE_ID     - the record's catalog id (empty for a station)
+  #   #   AMDL_ALBUM_UPC       - album UPC barcode when known (empty otherwise)
   #   # A failing command records the last 4 KiB of its stderr in its
   #   # hook_failed event.
   #   command: "/opt/amdl/hooks/on-complete.sh"
@@ -136,9 +156,10 @@ entries:
 # and written to an exec hook's stdin. The job counters are the API's job
 # counters; "title" and "artist_name" are present once the link has resolved
 # (never for job_queued), "error" only when the job has an error, "started_at"
-# and "finished_at" (RFC 3339) only once set, and "items" is absent for
-# job_queued.
-# Every "output_path" is absolute.
+# and "finished_at" (RFC 3339) only once set, and "items"/"output_dirs" are
+# absent for job_queued. Every "output_path" and "output_dirs" entry is
+# absolute. Authoritative album/track metadata (upc, isrc, disc_number,
+# track_number) is populated from SQLite when available and omitted otherwise.
 #
 # {
 #   "event": "job_finished",
@@ -159,16 +180,44 @@ entries:
 #     "started_at": "2026-07-04T10:28:41Z",
 #     "finished_at": "2026-07-04T10:30:00Z"
 #   },
+#   "resource": {
+#     "kind": "album",
+#     "id": "1463409338",
+#     "name": "Album Name",
+#     "artist_name": "Artist Name",
+#     "artist_id": "12345",
+#     "release_date": "2026-04-12",
+#     "genre": "Electronic",
+#     "upc": "00602557123456",
+#     "artwork_url": "https://is1-ssl.mzstatic.com/...",
+#     "state": "complete",
+#     "tracks_done": 12,
+#     "tracks_wanted": 12
+#   },
+#   "output_dirs": [
+#     "/app/data/downloads/library/Artist Name/Album Name"
+#   ],
 #   "items": [
 #     {
 #       "id": "item_1",
+#       "adam_id": "1463409340",
+#       "isrc": "USRC17607839",
+#       "disc_number": 1,
+#       "track_number": 1,
+#       "duration_ms": 215000,
 #       "title": "Song 1",
 #       "artist": "Artist Name",
 #       "album": "Album Name",
 #       "status": "completed",
 #       "codec": "alac",
+#       "bit_depth": 24,
+#       "sample_rate": 96000,
+#       "file_size": 45123456,
+#       "lyrics_status": "fetched",
+#       "slot": "main",
 #       "output_path": "/app/data/downloads/library/Artist Name/Album Name/01. Song 1.m4a",
-#       "alac_damage": { ... } // omitted on clean tracks and non-ALAC codecs
+#       "alac_damage": { ... }, // omitted on clean tracks and non-ALAC codecs
+#       "codec_fallback": { ... } // omitted when preferred codec succeeded
 #     }
 #   ]
 # }

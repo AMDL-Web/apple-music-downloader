@@ -78,6 +78,10 @@ func TestLoadConfigRejects(t *testing.T) {
 		{"webhook without url", "entries:\n  - name: bad\n    type: webhook\n    events: [job_finished]\n", "url is required"},
 		{"exec without command", "entries:\n  - name: bad\n    type: exec\n    events: [job_finished]\n", "command is required"},
 		{"unknown job type", "entries:\n  - name: bad\n" + webhook + "    events: [job_finished]\n    job_types: [single]\n", "unsupported job type"},
+		{"negative timeout", "entries:\n  - name: bad\n" + webhook + "    events: [job_finished]\n    timeout_seconds: -1\n", "timeout_seconds must be >= 0"},
+		{"webhook timeout too large", "entries:\n  - name: bad\n" + webhook + "    events: [job_finished]\n    timeout_seconds: 121\n", "timeout_seconds for webhook must be at most 120"},
+		{"exec timeout too large", "entries:\n  - name: bad\n    type: exec\n    events: [job_finished]\n    command: /bin/true\n    timeout_seconds: 3601\n", "timeout_seconds for exec must be at most 3600"},
+		{"max_attempts too large", "entries:\n  - name: bad\n" + webhook + "    events: [job_finished]\n    max_attempts: 11\n", "max_attempts must be at most 10"},
 		{"unknown field", "unknown_field: true\n", "unknown_field"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -102,11 +106,6 @@ entries:
     events: ["job_finished"]
     url: "http://example.local/refresh"
     send_payload: false
-    timeout_seconds: 15
-  - type: "exec"
-    events: ["job_failed"]
-    command: "/bin/true"
-    timeout_seconds: 5
 `)
 	_, err := LoadConfig(path)
 	if err == nil {
@@ -114,12 +113,42 @@ entries:
 	}
 	for _, want := range []string{
 		"timeout_seconds", "max_concurrent",
-		`entries["refresh"].send_payload`, `entries["refresh"].timeout_seconds`, "entries[1].timeout_seconds",
+		`entries["refresh"].send_payload`,
 		"docs/upgrading-to-2.0.md",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %q", err, want)
 		}
+	}
+}
+
+func TestLoadConfigAcceptsEntryTimeoutAndSkipEmpty(t *testing.T) {
+	t.Parallel()
+	path := writeHooksConfig(t, `
+enabled: true
+entries:
+  - name: "refresh"
+    type: "webhook"
+    events: ["job_finished"]
+    url: "http://example.local/refresh"
+    skip_empty: true
+    timeout_seconds: 90
+  - name: "beets"
+    type: "exec"
+    events: ["job_finished"]
+    command: "/bin/true"
+    skip_empty: true
+    timeout_seconds: 600
+`)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if !cfg.Entries[0].SkipEmpty || cfg.Entries[0].TimeoutSeconds != 90 {
+		t.Fatalf("webhook entry = %+v, want skip_empty=true timeout_seconds=90", cfg.Entries[0])
+	}
+	if !cfg.Entries[1].SkipEmpty || cfg.Entries[1].TimeoutSeconds != 600 {
+		t.Fatalf("exec entry = %+v, want skip_empty=true timeout_seconds=600", cfg.Entries[1])
 	}
 }
 

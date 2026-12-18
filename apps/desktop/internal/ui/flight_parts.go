@@ -37,6 +37,7 @@ func (a *App) flyPanel(el ui.Element) {
 	a.ensureSignals()
 	c := ui.Current()
 	f := &a.fly
+	a.glassSurface(el)
 	el.Style(
 		style.Dynamic(func() style.Attr {
 			_ = a.sig.fly.Get()

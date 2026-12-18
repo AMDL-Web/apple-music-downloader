@@ -64,6 +64,7 @@ func (a *App) sidebar(vib ui.Reader[bool], side *ui.Animated) {
 					return style.Attr{}
 				}),
 			)
+			a.glassSurface(col)
 			col.Children(func() {
 				// The band of the traffic lights and the sidebar button
 				// (sidebarToggle), which drags the window.

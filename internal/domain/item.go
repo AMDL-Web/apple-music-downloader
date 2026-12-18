@@ -25,6 +25,14 @@ const (
 	// account storefront does not list it. Not a failure, never retried.
 	ItemUnavailable ItemStatus = "unavailable"
 	ItemCancelled   ItemStatus = "cancelled"
+
+	// EventPhaseRightsUnavailable marks an item_unavailable event caused by
+	// Apple Music rights or regional streaming unavailability (confirmed
+	// catalog placeholder without playable stream, or Store 3076/3077/3046/-1002).
+	EventPhaseRightsUnavailable = "rights_unavailable"
+	// RightsUnavailableMessage is the canonical JobItem.StatusMessage written
+	// when a track is not offered for streaming due to rights or region.
+	RightsUnavailableMessage = "Unavailable for streaming (rights or regional restriction)"
 )
 
 // WaitCode classifies why an active track is currently taking longer than

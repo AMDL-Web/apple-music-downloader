@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,8 +51,11 @@ func (src *source) signal(path player.SignalPath) playeripc.Signal {
 		BitDepth: path.Decoded.BitDepth, SampleRate: path.Decoded.SampleRate,
 		Quality: path.Quality, Fallback: string(path.FallbackReason),
 	}
-	if strings.HasPrefix(path.Quality, localQuality+"/") {
+	if rest, ok := strings.CutPrefix(path.Quality, localQuality+"/"); ok {
 		s.Quality = localQuality
+		if idx, err := strconv.Atoi(rest); err == nil && idx >= 0 {
+			s.LocalIndex = idx
+		}
 	}
 	if path.Decoded.Codec == "aac" {
 		rate, _ := src.bitrates.Load(streamKey{path.TrackID, path.Quality})

@@ -13,11 +13,23 @@ import (
 // into a direct Apple CDN HLS manifest and FairPlay keys.
 type PlayerResolveRequest struct {
 	SongID  string `json:"song_id"`
+	Slot    string `json:"slot,omitempty"`
 	Level   string `json:"level,omitempty"`
 	Policy  string `json:"policy,omitempty"`
 	Atmos   string `json:"atmos,omitempty"`
 	Ahead   bool   `json:"ahead,omitempty"`
 	Refresh bool   `json:"refresh,omitempty"`
+}
+
+// PlayerStreamOption describes one concrete playable online rendition for a song.
+type PlayerStreamOption struct {
+	Slot       string `json:"slot"`
+	Codec      string `json:"codec"`
+	BitDepth   int    `json:"bit_depth,omitempty"`
+	SampleRate int    `json:"sample_rate,omitempty"`
+	BitRate    int    `json:"bitrate,omitempty"`
+	Quality    string `json:"quality,omitempty"`
+	AudioGroup string `json:"audio_group,omitempty"`
 }
 
 // PlayerByteRange is an inclusive start offset and byte length within a media resource.
@@ -96,6 +108,17 @@ func (c *Client) ResolvePlayer(ctx context.Context, req PlayerResolveRequest) (P
 	var out PlayerResolveResponse
 	err := c.do(ctx, http.MethodPost, "/api/v1/player/resolve", nil, req, &out, http.StatusOK)
 	return out, err
+}
+
+// PlayerStreams fetches the concrete playable online streams for songID.
+func (c *Client) PlayerStreams(ctx context.Context, songID string) ([]PlayerStreamOption, error) {
+	var out struct {
+		Streams []PlayerStreamOption `json:"streams"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/api/v1/player/songs/"+url.PathEscape(songID)+"/streams", nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return out.Streams, nil
 }
 
 // BaseURL returns the normalized base URL configured for this client.

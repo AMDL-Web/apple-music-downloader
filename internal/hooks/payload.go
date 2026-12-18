@@ -1,6 +1,8 @@
 package hooks
 
 import (
+	"path/filepath"
+	"sort"
 	"time"
 
 	"amdl/internal/domain"
@@ -13,23 +15,47 @@ type Payload struct {
 	// Resource is the record the run downloads for; absent for a station
 	// run and for imported 1.x history without a record.
 	Resource *ResourcePayload `json:"resource,omitempty"`
-	Items    []ItemPayload    `json:"items,omitempty"`
+	// OutputDirs lists the unique, sorted absolute parent directories of
+	// completed items that have an output path. Absent when no item completed
+	// with a path (including job_queued).
+	OutputDirs []string      `json:"output_dirs,omitempty"`
+	Items      []ItemPayload `json:"items,omitempty"`
 }
 
 // ResourcePayload is the run's record as hooks see it, read when the hook
-// is dispatched.
+// is dispatched. Authoritative catalog fields come from the stored album or
+// playlist record; fields unavailable for a record kind are omitted.
 type ResourcePayload struct {
-	Kind         string `json:"kind"`
-	ID           string `json:"id"`
-	Name         string `json:"name,omitempty"`
-	State        string `json:"state"`
-	TracksDone   int    `json:"tracks_done"`
-	TracksWanted int    `json:"tracks_wanted"`
+	Kind          string `json:"kind"`
+	ID            string `json:"id"`
+	Name          string `json:"name,omitempty"`
+	ArtistName    string `json:"artist_name,omitempty"`
+	ArtistID      string `json:"artist_id,omitempty"`
+	ReleaseDate   string `json:"release_date,omitempty"`
+	Genre         string `json:"genre,omitempty"`
+	UPC           string `json:"upc,omitempty"`
+	ContentRating string `json:"content_rating,omitempty"`
+	ArtworkURL    string `json:"artwork_url,omitempty"`
+	State         string `json:"state"`
+	TracksDone    int    `json:"tracks_done"`
+	TracksWanted  int    `json:"tracks_wanted"`
+}
+
+// TrackMeta carries authoritative album-track metadata from the stored tracks
+// table for one song_id. Only populated for album runs where tracks exist in
+// SQLite; playlist and station runs omit these fields.
+type TrackMeta struct {
+	ISRC        string
+	DiscNumber  int
+	TrackNumber int
 }
 
 // RunContext is what a dispatch knows of a run beyond its row.
 type RunContext struct {
 	Resource *ResourcePayload
+	// TrackMeta maps a track's Apple Music song_id (JobItem.AdamID) to its
+	// authoritative album-track metadata (ISRC, disc/track numbers).
+	TrackMeta map[string]TrackMeta
 	// WantedAll is false for an album record whose tracks were added one by
 	// one; such runs also match the job type song.
 	WantedAll bool
@@ -68,15 +94,27 @@ type JobPayload struct {
 
 // ItemPayload is one track as hooks see it. OutputPath is absolute.
 type ItemPayload struct {
-	ID         string             `json:"id"`
-	Title      string             `json:"title,omitempty"`
-	Artist     string             `json:"artist,omitempty"`
-	Album      string             `json:"album,omitempty"`
-	Status     string             `json:"status"`
-	Codec      string             `json:"codec,omitempty"`
-	OutputPath string             `json:"output_path,omitempty"`
-	ALACDamage *domain.ALACDamage `json:"alac_damage,omitempty"`
-	Error      string             `json:"error,omitempty"`
+	ID            string                `json:"id"`
+	AdamID        string                `json:"adam_id,omitempty"`
+	ISRC          string                `json:"isrc,omitempty"`
+	DiscNumber    int                   `json:"disc_number,omitempty"`
+	TrackNumber   int                   `json:"track_number,omitempty"`
+	DurationMS    int                   `json:"duration_ms,omitempty"`
+	Title         string                `json:"title,omitempty"`
+	Artist        string                `json:"artist,omitempty"`
+	Album         string                `json:"album,omitempty"`
+	Status        string                `json:"status"`
+	Codec         string                `json:"codec,omitempty"`
+	BitDepth      int                   `json:"bit_depth,omitempty"`
+	SampleRate    int                   `json:"sample_rate,omitempty"`
+	Bitrate       int                   `json:"bitrate,omitempty"`
+	FileSize      int64                 `json:"file_size,omitempty"`
+	LyricsStatus  string                `json:"lyrics_status,omitempty"`
+	Slot          string                `json:"slot,omitempty"`
+	OutputPath    string                `json:"output_path,omitempty"`
+	ALACDamage    *domain.ALACDamage    `json:"alac_damage,omitempty"`
+	CodecFallback *domain.CodecFallback `json:"codec_fallback,omitempty"`
+	Error         string                `json:"error,omitempty"`
 }
 
 func jobPayload(job domain.Job) JobPayload {
@@ -90,14 +128,61 @@ func jobPayload(job domain.Job) JobPayload {
 	}
 }
 
-func itemPayloads(items []domain.JobItem) []ItemPayload {
-	out := make([]ItemPayload, 0, len(items))
-	for _, item := range items {
-		out = append(out, ItemPayload{
-			ID: item.ID, Title: item.Title, Artist: item.Artist, Album: item.Album,
-			Status: string(item.Status), Codec: item.Codec, OutputPath: domain.AbsolutePath(item.OutputPath),
-			ALACDamage: item.ALACDamage.Clone(), Error: item.Error,
-		})
+func cloneCodecFallback(cf *domain.CodecFallback) *domain.CodecFallback {
+	if cf == nil {
+		return nil
 	}
-	return out
+	cp := *cf
+	return &cp
+}
+
+func itemPayloads(items []domain.JobItem, trackMeta map[string]TrackMeta) ([]ItemPayload, []string) {
+	out := make([]ItemPayload, 0, len(items))
+	dirSet := map[string]struct{}{}
+	for _, item := range items {
+		absPath := domain.AbsolutePath(item.OutputPath)
+		p := ItemPayload{
+			ID:            item.ID,
+			AdamID:        item.AdamID,
+			DurationMS:    item.DurationMS,
+			Title:         item.Title,
+			Artist:        item.Artist,
+			Album:         item.Album,
+			Status:        string(item.Status),
+			Codec:         item.Codec,
+			BitDepth:      item.BitDepth,
+			SampleRate:    item.SampleRate,
+			Bitrate:       item.Bitrate,
+			FileSize:      item.FileSize,
+			LyricsStatus:  string(item.LyricsStatus),
+			Slot:          item.Slot,
+			OutputPath:    absPath,
+			ALACDamage:    item.ALACDamage.Clone(),
+			CodecFallback: cloneCodecFallback(item.CodecFallback),
+			Error:         item.Error,
+		}
+		if item.AdamID != "" && len(trackMeta) > 0 {
+			if tm, ok := trackMeta[item.AdamID]; ok {
+				p.ISRC = tm.ISRC
+				p.DiscNumber = tm.DiscNumber
+				p.TrackNumber = tm.TrackNumber
+			}
+		}
+		out = append(out, p)
+		if item.Status == domain.ItemCompleted && absPath != "" {
+			dir := filepath.Dir(absPath)
+			if dir != "" && dir != "." {
+				dirSet[dir] = struct{}{}
+			}
+		}
+	}
+	var dirs []string
+	if len(dirSet) > 0 {
+		dirs = make([]string, 0, len(dirSet))
+		for d := range dirSet {
+			dirs = append(dirs, d)
+		}
+		sort.Strings(dirs)
+	}
+	return out, dirs
 }

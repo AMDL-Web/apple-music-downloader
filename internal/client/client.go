@@ -202,6 +202,10 @@ func (c *Client) Call(ctx context.Context, method, path string, query url.Values
 // wrapper.login_timeout_seconds' default for a wrapper-manager.
 const LoginWait = 10 * time.Minute
 
+// HookActionWait bounds synchronous webhook actions (test, replay), leaving
+// headroom above the backend's 120 s maximum webhook timeout.
+const HookActionWait = 135 * time.Second
+
 // WithTimeout returns a client whose non-streaming calls wait up to d, for the
 // response headers too; c keeps its own bounds.
 func (c *Client) WithTimeout(d time.Duration) *Client {
@@ -419,7 +423,11 @@ func (c *Client) DeleteHook(ctx context.Context, name string) error {
 // TestHook sends the webhook hook name once with a sample payload.
 func (c *Client) TestHook(ctx context.Context, name string) (HookTest, error) {
 	var t HookTest
-	err := c.do(ctx, http.MethodPost, "/api/v1/hooks/"+url.PathEscape(name)+"/test", nil, nil, &t)
+	cl := c
+	if cl.api.Timeout > 0 && cl.api.Timeout < HookActionWait {
+		cl = cl.WithTimeout(HookActionWait)
+	}
+	err := cl.do(ctx, http.MethodPost, "/api/v1/hooks/"+url.PathEscape(name)+"/test", nil, nil, &t)
 	return t, err
 }
 

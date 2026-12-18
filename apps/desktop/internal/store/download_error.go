@@ -126,6 +126,26 @@ func isHexOrHyphen(s string) bool {
 	return true
 }
 
+// IsRightsUnavailable reports whether a backend status message, event phase,
+// or error indicates Apple Music rights or regional streaming unavailability.
+func IsRightsUnavailable(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" {
+		return false
+	}
+	return lower == domain.EventPhaseRightsUnavailable ||
+		lower == strings.ToLower(domain.RightsUnavailableMessage) ||
+		strings.Contains(lower, "unavailable for streaming") ||
+		strings.Contains(lower, "track unavailable in region") ||
+		strings.Contains(lower, "track unavailable in storefront") ||
+		strings.Contains(lower, "failuretype 3076") ||
+		strings.Contains(lower, "failuretype=3076") ||
+		strings.Contains(lower, "failuretype 3077") ||
+		strings.Contains(lower, "failuretype=3077") ||
+		strings.Contains(lower, "failuretype 3046") ||
+		strings.Contains(lower, "failuretype=3046")
+}
+
 // FriendlyDownloadError turns raw backend, wrapper, network, filesystem, and
 // catalog error chains into concise localized guidance for the activity log,
 // track subtitle, and queue rows. Unrecognized errors are cleaned of redundant
@@ -208,10 +228,7 @@ func FriendlyDownloadError(raw string) string {
 	}
 
 	// 4. Region restriction, catalog availability, unsupported links & codecs.
-	if strings.Contains(lower, "track unavailable in region") ||
-		strings.Contains(lower, "failuretype 3076") ||
-		strings.Contains(lower, "failuretype 3077") ||
-		strings.Contains(lower, "failuretype 3046") {
+	if IsRightsUnavailable(trimmed) {
 		return locales.DownloadErrUnavailableInRegion()
 	}
 	if m := reCodecNotFound.FindStringSubmatch(trimmed); len(m) == 2 {

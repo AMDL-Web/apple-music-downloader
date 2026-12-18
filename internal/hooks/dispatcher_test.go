@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -259,10 +260,14 @@ func TestDispatchWebhookFailureRecordsFailure(t *testing.T) {
 func TestDispatchExecRunsCommandWithEnvAndStdin(t *testing.T) {
 	t.Parallel()
 	outPath := filepath.Join(t.TempDir(), "out.txt")
+	cmd := "cat > " + outPath + " && printf '%s' \"$AMDL_JOB_ID:$AMDL_JOB_STATUS\" >> " + outPath
+	if runtime.GOOS == "windows" {
+		cmd = `findstr "^" > "` + outPath + `" && echo %AMDL_JOB_ID%:%AMDL_JOB_STATUS% >> "` + outPath + `"`
+	}
 	cfg := Config{Enabled: true, Entries: []Entry{
 		{
 			Name: "post-process", Type: "exec", Events: []string{"job_finished"},
-			Command: "cat > " + outPath + " && printf '%s' \"$AMDL_JOB_ID:$AMDL_JOB_STATUS\" >> " + outPath,
+			Command: cmd,
 		},
 	}}
 	collector := newEventCollector(2)
@@ -468,5 +473,170 @@ func TestWouldDispatchFastPath(t *testing.T) {
 	}
 	if !enabled.WouldDispatch("job_failed", domain.Job{Type: "album", Trigger: domain.TriggerArtist}) {
 		t.Fatal("artist-triggered job must match artist-scoped hook")
+	}
+}
+
+func TestSkipEmptySkipsZeroCompletedFinishedJobs(t *testing.T) {
+	t.Parallel()
+	var ran []string
+	var mu sync.Mutex
+	d := NewDispatcher(Config{Enabled: true, Entries: []Entry{
+		{Name: "skip-empty", Type: "webhook", Events: []string{"job_finished", "job_failed"}, SkipEmpty: true, URL: "http://example.test"},
+		{Name: "always", Type: "webhook", Events: []string{"job_finished"}, URL: "http://example.test"},
+	}}, nil, discardLogger())
+	d.runner = runnerFunc(func(_ context.Context, entry Entry, payload Payload) error {
+		mu.Lock()
+		ran = append(ran, entry.Name+":"+payload.Event+":"+payload.Job.ID)
+		mu.Unlock()
+		return nil
+	})
+
+	emptyJob := domain.Job{ID: "j-empty", Type: "album", CompletedItems: 0, SkippedItems: 5}
+	if !d.WouldDispatch("job_finished", emptyJob) {
+		t.Fatal("always hook should still match empty finished job")
+	}
+	onlySkip := NewDispatcher(Config{Enabled: true, Entries: []Entry{
+		{Name: "skip-empty", Type: "webhook", Events: []string{"job_finished"}, SkipEmpty: true, URL: "http://example.test"},
+	}}, nil, discardLogger())
+	if onlySkip.WouldDispatch("job_finished", emptyJob) {
+		t.Fatal("skip_empty hook must not match empty job_finished in WouldDispatch")
+	}
+	if !onlySkip.WouldDispatch("job_finished", domain.Job{ID: "j-ok", Type: "album", CompletedItems: 1}) {
+		t.Fatal("skip_empty hook must match non-empty job_finished")
+	}
+
+	d.Dispatch("job_finished", emptyJob, nil)
+	d.Dispatch("job_failed", emptyJob, nil)
+	d.Dispatch("job_finished", domain.Job{ID: "j-written", Type: "album", CompletedItems: 2}, nil)
+	if err := d.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]bool{
+		"always:job_finished:j-empty":       true,
+		"skip-empty:job_failed:j-empty":     true,
+		"skip-empty:job_finished:j-written": true,
+		"always:job_finished:j-written":     true,
+	}
+	if len(ran) != len(want) {
+		t.Fatalf("ran = %v, want %v", ran, want)
+	}
+	for _, r := range ran {
+		if !want[r] {
+			t.Errorf("unexpected execution %q", r)
+		}
+	}
+}
+
+type runnerFunc func(ctx context.Context, entry Entry, payload Payload) error
+
+func (f runnerFunc) Run(ctx context.Context, entry Entry, payload Payload) error {
+	return f(ctx, entry, payload)
+}
+
+func TestWebhookAndExecPoolsAreIsolatedAndBounded(t *testing.T) {
+	t.Parallel()
+	releaseExec := make(chan struct{})
+	execStarted := make(chan struct{}, 2)
+	webhookDone := make(chan struct{}, 1)
+
+	var failedMu sync.Mutex
+	var failedMsgs []string
+	rec := func(_ context.Context, ev domain.Event) error {
+		if ev.Type == domain.EventHookFailed {
+			failedMu.Lock()
+			failedMsgs = append(failedMsgs, ev.JobID+":"+ev.Message)
+			failedMu.Unlock()
+		}
+		return nil
+	}
+
+	d := NewDispatcher(Config{Enabled: true, Entries: []Entry{
+		{Name: "slow-exec", Type: "exec", Events: []string{"job_finished"}, Command: "/bin/true"},
+		{Name: "fast-hook", Type: "webhook", Events: []string{"job_finished"}, URL: "http://example.test"},
+	}}, rec, discardLogger())
+	// Low-cap waiting queue for saturation testing.
+	d.execPool.maxWaiting = 1
+	d.runner = runnerFunc(func(ctx context.Context, entry Entry, _ Payload) error {
+		if entry.Type == typeExec {
+			select {
+			case execStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseExec:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return nil
+		}
+		select {
+		case webhookDone <- struct{}{}:
+		default:
+		}
+		return nil
+	})
+
+	// Fill both exec running slots.
+	d.Dispatch("job_finished", domain.Job{ID: "j1", Type: "album"}, nil)
+	d.Dispatch("job_finished", domain.Job{ID: "j2", Type: "album"}, nil)
+	for range 2 {
+		select {
+		case <-execStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("exec slots did not fill in time")
+		}
+	}
+
+	// Webhook must still run immediately while exec pool is 100% occupied.
+	select {
+	case <-webhookDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("webhook was starved by saturated exec pool")
+	}
+
+	// One exec can wait (maxWaiting=1); the next must saturate and fail fast.
+	d.Dispatch("job_finished", domain.Job{ID: "j3", Type: "album"}, nil)
+	d.Dispatch("job_finished", domain.Job{ID: "j4", Type: "album"}, nil)
+
+	close(releaseExec)
+	if err := d.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	failedMu.Lock()
+	defer failedMu.Unlock()
+	foundSaturated := false
+	for _, msg := range failedMsgs {
+		if strings.Contains(msg, "j4:") && strings.Contains(msg, "saturated") {
+			foundSaturated = true
+		}
+	}
+	if !foundSaturated {
+		t.Fatalf("expected saturated failure for j4, got %v", failedMsgs)
+	}
+}
+
+func TestPerEntryTimeoutIsApplied(t *testing.T) {
+	t.Parallel()
+	var gotDeadline time.Duration
+	d := NewDispatcher(Config{Enabled: true, Entries: []Entry{
+		{Name: "custom-timeout", Type: "exec", Events: []string{"job_finished"}, Command: "/bin/true", TimeoutSeconds: 45},
+	}}, nil, discardLogger())
+	d.runner = runnerFunc(func(ctx context.Context, _ Entry, _ Payload) error {
+		dl, ok := ctx.Deadline()
+		if !ok {
+			t.Error("attempt context missing deadline")
+			return nil
+		}
+		gotDeadline = time.Until(dl)
+		return nil
+	})
+	d.Dispatch("job_finished", domain.Job{ID: "j1", Type: "album"}, nil)
+	if err := d.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if gotDeadline < 40*time.Second || gotDeadline > 46*time.Second {
+		t.Fatalf("attempt deadline remaining = %s, want ~45s", gotDeadline)
 	}
 }

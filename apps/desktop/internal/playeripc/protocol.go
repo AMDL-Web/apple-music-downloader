@@ -33,9 +33,10 @@ type Start struct {
 }
 
 type Command struct {
-	Action      string
-	Value       float64
-	Preferences *AudioPreferences `json:",omitempty"`
+	Action       string
+	Value        float64
+	Preferences  *AudioPreferences `json:",omitempty"`
+	StreamSwitch *StreamSwitch     `json:",omitempty"`
 }
 
 type Device struct {
@@ -52,6 +53,7 @@ type Details struct {
 type Signal struct {
 	Bitrate                                       int `json:",omitempty"`
 	BitDepth, SampleRate, MixerRate, HardwareRate int
+	LocalIndex                                    int `json:",omitempty"`
 	Quality, Fallback                             string
 }
 

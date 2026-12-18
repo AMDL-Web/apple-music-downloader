@@ -22,12 +22,14 @@ import (
 )
 
 type albumProgressSnap struct {
-	album     progress.Album
-	done      int
-	failed    int
-	total     int
-	short     bool
-	resolving bool
+	album            progress.Album
+	done             int
+	failed           int
+	unavailable      int
+	rightsRestricted int
+	total            int
+	short            bool
+	resolving        bool
 }
 
 func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
@@ -36,6 +38,15 @@ func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
 	}
 	a := j.Album()
 	done, failed, total := a.OnDisk, a.Failed, a.Total
+	var unavailable, rightsRestricted int
+	for _, it := range j.Items {
+		if it.Status == domain.ItemUnavailable {
+			unavailable++
+			if store.IsRightsUnavailable(it.StatusMessage) || store.IsRightsUnavailable(it.Error) {
+				rightsRestricted++
+			}
+		}
+	}
 	if total == 0 || len(j.Items) < j.TotalItems {
 		// Before all tracks arrive, draw the bar from job counters + overall
 		// progress so neither the bar nor the total uses a partial subset.
@@ -58,17 +69,20 @@ func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
 		a.Percent = int(math.Round(float64(done) * 100 / float64(total)))
 	}
 	return albumProgressSnap{
-		album:     a,
-		done:      done,
-		failed:    failed,
-		total:     total,
-		short:     j.Status == domain.JobFailed || j.Status == domain.JobCancelled,
-		resolving: total == 0 && (j.Status == domain.JobQueued || j.Status == domain.JobRunning),
+		album:            a,
+		done:             done,
+		failed:           failed,
+		unavailable:      unavailable,
+		rightsRestricted: rightsRestricted,
+		total:            total,
+		short:            j.Status == domain.JobFailed || j.Status == domain.JobCancelled,
+		resolving:        total == 0 && (j.Status == domain.JobQueued || j.Status == domain.JobRunning),
 	}
 }
 
 func albumProgressSnapEqual(a, b albumProgressSnap) bool {
-	if a.done != b.done || a.failed != b.failed || a.total != b.total ||
+	if a.done != b.done || a.failed != b.failed || a.unavailable != b.unavailable ||
+		a.rightsRestricted != b.rightsRestricted || a.total != b.total ||
 		a.short != b.short || a.resolving != b.resolving {
 		return false
 	}
@@ -106,6 +120,12 @@ func albumProgressFn(readJob func() *store.Job, key string, h float32, ink, trac
 		st := snap.Get()
 		if st.failed > 0 {
 			return locales.DetailFinishedCountFailed(st.done, st.total, st.failed)
+		}
+		if st.rightsRestricted > 0 && st.rightsRestricted == st.unavailable {
+			return locales.DetailFinishedCountRightsRestricted(st.done, st.total, st.rightsRestricted)
+		}
+		if st.unavailable > 0 {
+			return locales.DetailFinishedCountNotOffered(st.done, st.total, st.unavailable)
 		}
 		return locales.DetailFinishedCount(st.done, st.total)
 	})
@@ -463,13 +483,14 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 		return trackLit(&it) || nextLit
 	})
 	type trackRowMeta struct {
-		bgKind   uint8 // 0 none, 1 lit, 2 wait
-		tooltip  string
-		index    int
-		title    string
-		duration string
-		subCol   uint8 // 0 muted, 1 warn, 2 bad
-		state    trackStateDisp
+		bgKind     uint8 // 0 none, 1 lit, 2 wait
+		tooltip    string
+		index      int
+		title      string
+		duration   string
+		restricted bool
+		subCol     uint8 // 0 muted, 1 warn, 2 bad
+		state      trackStateDisp
 	}
 	metaMemo := ui.NewMemo(func() trackRowMeta {
 		it := subSelf()
@@ -480,7 +501,7 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 			bg = 1
 		}
 		var tip string
-		if it.Status == domain.ItemFailed {
+		if it.Status == domain.ItemFailed || it.Status == domain.ItemUnavailable {
 			tip = a.trackSubText(&it)
 		}
 		var subCol uint8
@@ -490,13 +511,14 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 			subCol = 2
 		}
 		return trackRowMeta{
-			bgKind:   bg,
-			tooltip:  tip,
-			index:    it.Index,
-			title:    it.Title,
-			duration: a.songLength(it.DurationMS),
-			subCol:   subCol,
-			state:    trackStateDisplay(&it),
+			bgKind:     bg,
+			tooltip:    tip,
+			index:      it.Index,
+			title:      it.Title,
+			duration:   a.songLength(it.DurationMS),
+			restricted: jobItemRightsRestricted(&it),
+			subCol:     subCol,
+			state:      trackStateDisplay(&it),
 		}
 	})
 	subTextMemo := ui.NewMemo(func() string {
@@ -520,6 +542,7 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 	idxMemo := ui.NewMemo(func() int { return metaMemo.Get().index })
 	titleMemo := ui.NewMemo(func() string { return metaMemo.Get().title })
 	durMemo := ui.NewMemo(func() string { return metaMemo.Get().duration })
+	restrictedMemo := ui.NewMemo(func() bool { return metaMemo.Get().restricted })
 	subColMemo := ui.NewMemo(func() uint8 { return metaMemo.Get().subCol })
 	stateMemo := ui.NewMemo(func() trackStateDisp { return metaMemo.Get().state })
 	stateIcMemo := ui.NewMemo(func() *ui.SVG { return stateMemo.Get().ic })
@@ -553,8 +576,13 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 			n := monoFn(func() string {
 				return fmt.Sprint(idxMemo.Get())
 			}, 12).Style(s.TextColor(adaptiveInk.Faint), s.Width(trackNumber), s.TextAlign(s.Center))
-			a.playerNumber(n, initial.AdamID, -1, itemID)
-			trackNamesColoredFn(titleMemo.Get, false, subTextMemo.Get, func() s.Color {
+			a.playerNumber(n, initial.AdamID, -1, itemID, func() bool { return !restrictedMemo.Get() })
+			trackNamesStyledFn(titleMemo.Get, false, func() s.Color {
+				if restrictedMemo.Get() {
+					return adaptiveInk.Muted
+				}
+				return adaptiveInk.Fg
+			}, subTextMemo.Get, func() s.Color {
 				switch subColMemo.Get() {
 				case 1:
 					return adaptiveInk.Warn
@@ -705,6 +733,13 @@ func trackSub(it *domain.JobItem) string {
 		return locales.TrackSubCodecRetry(q, it.Attempt, it.MaxAttempts)
 	case it.FileSize > 0:
 		return q + " · " + format.Bytes(it.FileSize)
+	case it.Status == domain.ItemUnavailable:
+		if store.IsRightsUnavailable(it.StatusMessage) || store.IsRightsUnavailable(it.Error) {
+			return locales.TrackSubRightsRestricted()
+		}
+		if it.StatusMessage != "" {
+			return store.FriendlyDownloadError(it.StatusMessage)
+		}
 	case it.Status == domain.ItemFailed && (it.Error != "" || it.StatusMessage != ""):
 		if msg := store.FriendlyDownloadError(it.Error); msg != "" && msg != it.Error {
 			return msg
@@ -771,7 +806,10 @@ func trackStateDisplay(it *domain.JobItem) trackStateDisp {
 	case domain.ItemSkipped:
 		return trackStateDisp{ic: icCheck, text: locales.TrackStateOnDisk(), col: adaptiveInk.Skip}
 	case domain.ItemUnavailable:
-		return trackStateDisp{ic: icCross, text: locales.TrackStateNotOffered(), col: adaptiveInk.Skip}
+		if store.IsRightsUnavailable(it.StatusMessage) || store.IsRightsUnavailable(it.Error) {
+			return trackStateDisp{ic: icLock, text: locales.TrackStateRightsRestricted(), col: adaptiveInk.Skip}
+		}
+		return trackStateDisp{ic: icMinus, text: locales.TrackStateNotOffered(), col: adaptiveInk.Skip}
 	case domain.ItemFailed:
 		return trackStateDisp{ic: icCross, text: locales.TrackStateFailed(), col: adaptiveInk.Bad}
 	case domain.ItemCancelled:

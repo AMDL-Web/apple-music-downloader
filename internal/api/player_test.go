@@ -14,6 +14,8 @@ import (
 type fakePlayerService struct {
 	resolveRes webplayer.ResolveResult
 	resolveErr error
+	streams    []webplayer.StreamOption
+	streamsErr error
 	lyrics     []lyrics.ResolvedLine
 	credits    webplayer.SongCredits
 	motion     string
@@ -23,6 +25,10 @@ type fakePlayerService struct {
 
 func (f *fakePlayerService) Resolve(_ context.Context, _ webplayer.ResolveRequest) (webplayer.ResolveResult, error) {
 	return f.resolveRes, f.resolveErr
+}
+
+func (f *fakePlayerService) Streams(_ context.Context, _ string) ([]webplayer.StreamOption, error) {
+	return f.streams, f.streamsErr
 }
 
 func (f *fakePlayerService) Lyrics(_ context.Context, _, _ string) ([]lyrics.ResolvedLine, error) {
@@ -53,6 +59,10 @@ func TestPlayerRoutes(t *testing.T) {
 			MediaURL: "https://audio-ssl.itunes.apple.com/test.m4a",
 			Keys:     []webplayer.KeyMaterial{{URI: "skd://test", Key: "AAAAAAAAAAAAAAAAAAAAAA==", IV: "AAAAAAAAAAAAAAAAAAAAAA=="}},
 		},
+		streams: []webplayer.StreamOption{
+			{Slot: "hires", Codec: "alac", BitDepth: 24, SampleRate: 96000, Quality: "hires", AudioGroup: "audio-alac-stereo-96000-24"},
+			{Slot: "atmos-binaural", Codec: "aac", BitRate: 256000, Quality: "atmos-binaural", AudioGroup: "audio-stereo-256-binaural"},
+		},
 		lyrics:  []lyrics.ResolvedLine{{Text: "Hello"}},
 		credits: webplayer.SongCredits{ArtistID: "11", AlbumID: "22", ArtistName: "A", AlbumName: "B"},
 		motion:  "https://example.com/master.m4a",
@@ -74,6 +84,17 @@ func TestPlayerRoutes(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("removed endpoint %s status = %d, want 404", removed, rec.Code)
 		}
+	}
+
+	rec = requestJSON(t, routes, http.MethodGet, "/api/v1/player/songs/12345/streams", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("streams status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var streamsOut struct {
+		Streams []webplayer.StreamOption `json:"streams"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &streamsOut); err != nil || len(streamsOut.Streams) != 2 || streamsOut.Streams[0].Slot != "hires" || streamsOut.Streams[1].Slot != "atmos-binaural" {
+		t.Fatalf("streams decode = %+v, err=%v", streamsOut, err)
 	}
 
 	rec = requestJSON(t, routes, http.MethodGet, "/api/v1/player/songs/12345/lyrics?lang=ja", "")

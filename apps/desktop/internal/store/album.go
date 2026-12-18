@@ -155,7 +155,7 @@ func PageKind(h client.SearchHit) domain.ResourceKind {
 func (p *AlbumPage) Kind() domain.ResourceKind { return PageKind(p.Hit) }
 
 // AlbumJob is the run of record (kind, id) the album screen shows: a queued
-// or running one, else the latest that completed; "" for none.
+// or running one, else the latest completed or failed run; "" for none.
 func (s *Store) AlbumJob(kind domain.ResourceKind, id string) string {
 	done := ""
 	for _, j := range s.Jobs {
@@ -165,7 +165,7 @@ func (s *Store) AlbumJob(kind domain.ResourceKind, id string) string {
 		switch j.Status {
 		case domain.JobQueued, domain.JobRunning:
 			return j.ID
-		case domain.JobCompleted:
+		case domain.JobCompleted, domain.JobFailed:
 			if done == "" {
 				done = j.ID
 			}
