@@ -757,3 +757,23 @@ test('in-flight save preserves new keystrokes equal to the stale base and keeps 
   assert.equal(typedAfterExternal.typing, true, 'fresh input after external update must survive blur');
   assert.equal(typedAfterExternal.displayValue, '50001');
 });
+
+test('music_video_dynamic_range stays enabled at 4K even if saved codec was h264, and disables at 1080p h264', async () => {
+  const { fieldDisabled } = await import('../static/js/lib/settings.js');
+  const val = (map) => (k) => map[k];
+  assert.equal(
+    fieldDisabled('download.music_video_dynamic_range', val({ 'download.music_video_quality': '2160p', 'download.music_video_codec': 'h264' })),
+    false,
+    '2160p forces HEVC so dynamic range remains active',
+  );
+  assert.equal(
+    fieldDisabled('download.music_video_dynamic_range', val({ 'download.music_video_quality': '1080p', 'download.music_video_codec': 'h264' })),
+    true,
+    '1080p with H.264 disables dynamic range',
+  );
+  assert.equal(
+    fieldDisabled('download.music_video_dynamic_range', val({ 'download.music_video_quality': '1080p', 'download.music_video_codec': 'hevc' })),
+    false,
+    '1080p with HEVC enables dynamic range',
+  );
+});

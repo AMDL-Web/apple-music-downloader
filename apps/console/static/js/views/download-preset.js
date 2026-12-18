@@ -109,7 +109,7 @@ export function CustomSheet({ defaults, start, onDone, onFollow, onClose }) {
       </div>
       <label class="new-custom-field">
         <span>${mvQuality.label}</span>
-        <select class="select" value=${String(draft.music_video_quality || 'best')} onChange=${(e) => set('music_video_quality', e.currentTarget.value)}>
+        <select class="select" value=${String(draft.music_video_quality || '2160p')} onChange=${(e) => set('music_video_quality', e.currentTarget.value)}>
           ${MUSIC_VIDEO_QUALITIES.map((o) => html`<option key=${o.value} value=${o.value}>${o.label}</option>`)}
         </select>
       </label>

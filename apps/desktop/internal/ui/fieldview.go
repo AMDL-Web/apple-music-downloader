@@ -150,6 +150,15 @@ func (a *App) fieldOff(f *configField) bool {
 	case "library_sync.interval_minutes":
 		on, _ := a.configVal("library_sync.enabled").(bool)
 		return !on
+	case "download.music_video_codec":
+		return !a.Store.DRM.Capabilities.HasEnabled || a.mvEffectiveQuality() == "2160p"
+	case "download.music_video_audio":
+		return !a.Store.DRM.Capabilities.HasEnabled
+	case "download.music_video_dynamic_range":
+		if !a.Store.DRM.Capabilities.HasEnabled {
+			return true
+		}
+		return a.mvEffectiveCodec() == "h264"
 	}
 	return false
 }
@@ -661,10 +670,27 @@ func (a *App) selectField(f *configField, off func() bool) {
 	}
 	choices := make([]settingsChoice, 0, len(f.options))
 	for _, o := range f.options {
-		choices = append(choices, settingsChoice{valueText(o.value), o.Label()})
+		choices = append(choices, settingsChoice{value: valueText(o.value), label: o.Label()})
 	}
 	computeCur := func() string {
 		v := a.configVal(f.key)
+		if f.section == "music_video" {
+			_ = a.sig.revDRM.Get()
+			switch f.key {
+			case "download.music_video_quality":
+				return a.mvEffectiveQuality()
+			case "download.music_video_codec":
+				return a.mvEffectiveCodec()
+			case "download.music_video_dynamic_range":
+				if !a.Store.DRM.Capabilities.HasEnabled {
+					return "sdr"
+				}
+			case "download.music_video_audio":
+				if !a.Store.DRM.Capabilities.HasEnabled {
+					return "aac"
+				}
+			}
+		}
 		for _, o := range f.options {
 			if o.matches(v) {
 				return valueText(o.value)
@@ -680,7 +706,27 @@ func (a *App) selectField(f *configField, off func() bool) {
 	curSig := ui.NewSignal(ui.Untrack(computeCur))
 	ui.Watch(computeCur, func(v, _ string) { curSig.Set(v) })
 	ui.Column().Style(style.Align(style.End)).Children(func() {
-		trigger := settingsSelect(f.key, f.Label(), width, curSig, choices).Disabled(off)
+		var trigger ui.Element
+		if f.key == "download.music_video_quality" {
+			sel := ui.SelectBase(curSig)
+			trigger = settingsSelectRichOptions(f.key, f.Label(), width, curSig, sel, func() []settingsRichChoice {
+				_ = a.sig.revDRM.Get()
+				can4K := a.Store.DRM.Capabilities.Can4K
+				out := make([]settingsRichChoice, 0, len(f.options))
+				for _, o := range f.options {
+					v := valueText(o.value)
+					ch := settingsRichChoice{value: v, label: o.Label()}
+					if v == "2160p" && !can4K {
+						ch.disabled = true
+						ch.badge = locales.FieldMVNeeds4KKey()
+					}
+					out = append(out, ch)
+				}
+				return out
+			}).Disabled(off)
+		} else {
+			trigger = settingsSelect(f.key, f.Label(), width, curSig, choices).Disabled(off)
+		}
 		trigger.OnChange(func() {
 			chosen := curSig.Peek()
 			prevVal := valueText(a.Store.Config.Value(f.key))

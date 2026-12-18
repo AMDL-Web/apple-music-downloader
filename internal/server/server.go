@@ -31,6 +31,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/drm"
 	"amdl/internal/events"
 	"amdl/internal/fontpack"
 	"amdl/internal/hooks"
@@ -483,6 +484,12 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("open themes store: %w", err)
 	}
+	drmDir := filepath.Join(filepath.Dir(cfg.Database.Path), "drm")
+	drmStore, err := drm.NewStore(drmDir, wrapperClient)
+	if err != nil {
+		return fmt.Errorf("open drm store: %w", err)
+	}
+	downloader.SetDRM(drmStore, wrapperClient)
 	apiServer, err := api.New(api.Deps{
 		Config: cfgStore, Store: store, Hub: hub, Manager: manager,
 		Logger: logSystem.Logger, Logging: logSystem,
@@ -494,6 +501,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Upgrades:          upgradeManager,
 		Player:            webPlayer,
 		Themes:            themesStore,
+		DRM:               drmStore,
 		AccountStorefront: downloader.AccountStorefront,
 		Restart: func() {
 			select {

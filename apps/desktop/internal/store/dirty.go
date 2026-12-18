@@ -26,7 +26,8 @@ const (
 	DirtyNotice                            // Notice
 	DirtyActivity                          // Job.Activity log lines
 	DirtyThemes                            // Themes (Active, Custom, Loading, Saving, Uploading, Err)
-	DirtyAll       DirtyDomain = (1 << 19) - 1
+	DirtyDRM                               // DRM (Credentials, Capabilities, Loading, Importing, Verifying, Err)
+	DirtyAll       DirtyDomain = (1 << 20) - 1
 )
 
 // ItemKey identifies a single track item within a job.

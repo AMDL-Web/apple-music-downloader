@@ -252,9 +252,23 @@ type DownloadConfig struct {
 	// RadioDurationSeconds bounds how many seconds of audio a live radio
 	// station recording captures (1..3600). Default: 30.
 	RadioDurationSeconds int `yaml:"radio_duration_seconds" json:"radio_duration_seconds"`
-	// MusicVideoQuality selects the preferred Classic music video tier
-	// ("best", "1080p", "720p", "480p", or "sd"). Default: "best".
+	// MusicVideoQuality caps the maximum resolution tier for music video
+	// downloads: "2160p" (4K, requires an enabled PlayReady SL3000 or
+	// Widevine L1 credential; legacy alias "best" / "4k"), "1080p", "720p",
+	// "480p", or "sd". Default: "2160p".
 	MusicVideoQuality string `yaml:"music_video_quality" json:"music_video_quality"`
+	// MusicVideoCodec selects preferred video codec when external DRM
+	// credentials unlock HLS music videos: "hevc" (default) or "h264".
+	// Without external credentials, built-in Classic downloads are H.264 only.
+	MusicVideoCodec string `yaml:"music_video_codec" json:"music_video_codec"`
+	// MusicVideoDynamicRange selects preferred dynamic range for HEVC HLS
+	// music videos: "hdr" (default, prefers HDR10/HLG and avoids Dolby Vision
+	// Profile 5), "dv" (prefers Dolby Vision), or "sdr" (SDR only).
+	MusicVideoDynamicRange string `yaml:"music_video_dynamic_range" json:"music_video_dynamic_range"`
+	// MusicVideoAudio selects the audio track muxed with HLS music videos:
+	// "aac" (default stereo AAC), "atmos" (Dolby Atmos E-AC-3), or "ac3"
+	// (Dolby Digital AC-3). Built-in Classic downloads always use stereo AAC.
+	MusicVideoAudio string `yaml:"music_video_audio" json:"music_video_audio"`
 }
 
 // EffectiveEmbedCoverSize returns the resolution used for embedded track
@@ -308,10 +322,22 @@ const (
 
 	// Music video quality tiers accepted by download.music_video_quality.
 	MusicVideoQualityBest  = "best"
+	MusicVideoQuality2160p = "2160p"
 	MusicVideoQuality1080p = "1080p"
 	MusicVideoQuality720p  = "720p"
 	MusicVideoQuality480p  = "480p"
 	MusicVideoQualitySD    = "sd"
+
+	MusicVideoCodecHEVC = "hevc"
+	MusicVideoCodecH264 = "h264"
+
+	MusicVideoRangeHDR = "hdr"
+	MusicVideoRangeDV  = "dv"
+	MusicVideoRangeSDR = "sdr"
+
+	MusicVideoAudioAAC   = "aac"
+	MusicVideoAudioAtmos = "atmos"
+	MusicVideoAudioAC3   = "ac3"
 )
 
 const (
@@ -400,12 +426,15 @@ func Default() Config {
 			LyricsFileTiming: "", LyricsFileExtras: "",
 			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24,
 			LosslessFormat: LosslessFormatALAC, FLACCompressionLevel: DefaultFLACCompressionLevel,
-			CheckIntegrity:       true,
-			ALACEscapeRepair:     ALACEscapeRepairEndOnly,
-			ReplayGain:           ReplayGainOff,
-			MediaCDNIP:           "",
-			RadioDurationSeconds: 30,
-			MusicVideoQuality:    MusicVideoQualityBest,
+			CheckIntegrity:         true,
+			ALACEscapeRepair:       ALACEscapeRepairEndOnly,
+			ReplayGain:             ReplayGainOff,
+			MediaCDNIP:             "",
+			RadioDurationSeconds:   30,
+			MusicVideoQuality:      MusicVideoQuality2160p,
+			MusicVideoCodec:        MusicVideoCodecHEVC,
+			MusicVideoDynamicRange: MusicVideoRangeHDR,
+			MusicVideoAudio:        MusicVideoAudioAAC,
 		},
 		Simulate: SimulateConfig{Enabled: false, MinSpeedKBps: 512, MaxSpeedKBps: 4096},
 		// Off by default: this is the one feature that creates download jobs

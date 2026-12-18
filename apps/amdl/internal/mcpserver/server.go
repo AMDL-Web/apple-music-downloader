@@ -660,7 +660,7 @@ var customSchemas = map[string]map[string]any{
 		"codec_fallback":      withDescription(toggle, "Fall back to the next codec when one is unavailable; omit for the server's setting."),
 		"max_sample_rate":     map[string]any{"type": "integer", "description": "Highest ALAC sample rate in Hz."},
 		"max_bit_depth":       map[string]any{"type": "integer", "description": "Highest ALAC bit depth."},
-		"music_video_quality": withDescription(map[string]any{"type": "string", "enum": []string{"best", "1080p", "720p", "480p", "sd"}}, "Preferred music video quality tier (best, 1080p, 720p, 480p, sd); omit for the server's setting."),
+		"music_video_quality": withDescription(map[string]any{"type": "string", "enum": []string{"2160p", "1080p", "720p", "480p", "sd"}}, "Maximum music video resolution tier (2160p, 1080p, 720p, 480p, sd); omit for the server's setting."),
 	}, "urls"),
 	"delete_job": obj(map[string]any{
 		"job_id": withDescription(str, "The finished job to delete; a record's run deletes its record."),

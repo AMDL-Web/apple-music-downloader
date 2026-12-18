@@ -12,6 +12,9 @@ import (
 func (a *App) controlOff(f *configField) func() bool {
 	return func() bool {
 		_ = a.sig.revConfig.Get()
+		if f.section == "music_video" {
+			_ = a.sig.revDRM.Get()
+		}
 		return a.fieldOff(f) || a.Store.Config.LockedBy(f.key) != ""
 	}
 }
