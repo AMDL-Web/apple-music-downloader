@@ -266,7 +266,7 @@ func (s *Store) applySearch(gen int, term string, r client.SearchResult, err err
 	if q.gen != gen {
 		return
 	}
-	if err == nil && publicFirstPage(q.key, r.Storefront, cmp.Or(SearchTermStorefront(term), s.SearchRegion()), r.Songs, r.Albums, r.Artists, r.Playlists) {
+	if err == nil && publicFirstPage(q.key, r.Storefront, cmp.Or(SearchTermStorefront(term), s.SearchRegion()), r.Songs, r.Albums, r.Artists, r.Playlists, r.MusicVideos) {
 		q.key = s.searchKey(term)
 	}
 	if s.restartMovedSearch(term) {

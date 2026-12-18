@@ -32,7 +32,7 @@ const breakable = (text) => text.split('/').map((part, i, all) => (i < all.lengt
 
 // Types the quality probe is quick and meaningful for: one release. An
 // artist or station would read every track of a whole catalog.
-const QUALITY_TYPES = ['album', 'song'];
+const QUALITY_TYPES = ['album', 'song', 'music-video'];
 const LINK_ART = artWidths(48);
 
 /**

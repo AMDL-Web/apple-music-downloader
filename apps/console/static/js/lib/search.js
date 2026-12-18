@@ -366,10 +366,10 @@ export function hitView(hit) {
   const add = (key, text, auto = false) => {
     if (text) facts.push({ key, text, auto });
   };
-  if (hit.type === 'song') {
+  if (hit.type === 'song' || hit.type === 'music-video') {
     add('artist', hit.artist_name, true);
     // A single's album is named after the song: saying it twice says nothing.
-    if (hit.album_name !== hit.name) add('album', hit.album_name, true);
+    if (hit.album_name && hit.album_name !== hit.name) add('album', hit.album_name, true);
     add('length', trackLength(hit.duration_ms));
   } else if (hit.type === 'album') {
     add('artist', hit.artist_name, true);

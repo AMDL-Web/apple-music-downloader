@@ -210,13 +210,13 @@ func (a *App) firstPlayable() (index int, item string) {
 	page := &a.Store.Search.Album
 	if page.ID != "" && page.Status == store.SearchReady {
 		for i, t := range page.Album.Tracks {
-			if ampapi.IsCatalogID(t.ID) {
+			if t.Kind != "music-video" && ampapi.IsCatalogID(t.ID) {
 				return i, ""
 			}
 		}
 	} else if job := a.Store.Detail(); job != nil {
 		for _, t := range a.Store.JobItems(job.ID) {
-			if ampapi.IsCatalogID(t.AdamID) {
+			if t.Kind != "music-video" && ampapi.IsCatalogID(t.AdamID) {
 				return -1, t.ID
 			}
 		}
@@ -325,7 +325,7 @@ func (a *App) albumQueue(index int) ([]listening.Track, int) {
 	q := make([]listening.Track, 0, len(tracks))
 	start := -1
 	for i, t := range tracks {
-		if ampapi.IsCatalogID(t.ID) {
+		if t.Kind != "music-video" && ampapi.IsCatalogID(t.ID) {
 			if i == index {
 				start = len(q)
 			}
@@ -361,7 +361,7 @@ func (a *App) jobQueue(item string) ([]listening.Track, int) {
 	origin := jobOrigin(j)
 	start := -1
 	for _, t := range a.Store.JobItems(j.ID) {
-		if !ampapi.IsCatalogID(t.AdamID) {
+		if t.Kind == "music-video" || !ampapi.IsCatalogID(t.AdamID) {
 			continue
 		}
 		if t.ID == item {
@@ -392,7 +392,7 @@ func songAlbumID(album, song, rawURL string) string {
 }
 
 func (a *App) playerSearch(h client.SearchHit) {
-	if a.Player == nil || !ampapi.IsCatalogID(h.ID) {
+	if a.Player == nil || h.Type == "music-video" || !ampapi.IsCatalogID(h.ID) {
 		return
 	}
 	ui.Show(a.Player.Enabled, func() {

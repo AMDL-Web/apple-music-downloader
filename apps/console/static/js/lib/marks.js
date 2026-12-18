@@ -6,8 +6,13 @@
 /** A record's key: "album:<id>" or "playlist:<id>"; '' without one. */
 export const resourceKey = (r) => (r && r.kind && r.id ? `${r.kind}:${r.id}` : '');
 
-/** The /library path segment of a record kind: 'albums' or 'playlists'. */
-export const kindPath = (kind) => (kind === 'playlist' || kind === 'playlists' ? 'playlists' : 'albums');
+/** The /library path segment of a record kind: 'albums', 'playlists' or 'music-videos'. */
+export const kindPath = (kind) =>
+  kind === 'playlist' || kind === 'playlists'
+    ? 'playlists'
+    : kind === 'music-video' || kind === 'music-videos'
+      ? 'music-videos'
+      : 'albums';
 
 const WAITING = new Set(['pending', 'running', 'failed']);
 

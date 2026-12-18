@@ -288,8 +288,11 @@ func failedOf(r *store.Record) bool { return r.Failed() }
 // as a job's row says them.
 func (a *App) recordSub(r *store.Record) string {
 	typ := "album"
-	if r.Ref.Kind == domain.ResourcePlaylist {
+	switch r.Ref.Kind {
+	case domain.ResourcePlaylist:
 		typ = "playlist"
+	case domain.ResourceMusicVideo:
+		typ = "music-video"
 	}
 	return a.texts.rowSub.of(rowSubKey{by: r.By, typ: typ, title: r.Name}, func(k rowSubKey) string {
 		return rowSubtitle(&store.Job{Job: domain.Job{ArtistName: k.by, Type: k.typ, Title: k.title, Status: domain.JobQueued}})
@@ -410,8 +413,11 @@ func (a *App) recordPill(r store.Record) {
 func recordHit(r store.Record) client.SearchHit {
 	c := r.Artwork.Colors
 	typ := "album"
-	if r.Ref.Kind == domain.ResourcePlaylist {
+	switch r.Ref.Kind {
+	case domain.ResourcePlaylist:
 		typ = "playlist"
+	case domain.ResourceMusicVideo:
+		typ = "music-video"
 	}
 	return client.SearchHit{Type: typ, ID: r.Ref.ID, Name: r.Name, ArtistName: r.By,
 		ArtistID: cmp.Or(r.ArtistID, ampapi.ArtistIDFromURL(r.ArtistURL)), ArtworkURL: r.Artwork.URL,
@@ -618,7 +624,7 @@ func (a *App) missingBar() {
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
 		sum := s.Queue.Summary
-		return sum != nil && sum.Albums.Flags[store.FilterMissing]+sum.Playlists.Flags[store.FilterMissing] > 0
+		return sum != nil && sum.Albums.Flags[store.FilterMissing]+sum.Playlists.Flags[store.FilterMissing]+sum.MusicVideos.Flags[store.FilterMissing] > 0
 	}, func() {
 		button(buttonPlain, locales.RecordDownloadMissing(), icDown).OnClick(func() {
 			s.ResetFlagged(store.FilterMissing)

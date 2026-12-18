@@ -76,7 +76,7 @@ func (r Record) TrackCount() int {
 	if r.ReleaseTrackCount > 0 {
 		return r.ReleaseTrackCount
 	}
-	if r.Ref.Kind == domain.ResourcePlaylist || (r.WantedAll && r.ResolvedAt) {
+	if r.Ref.Kind == domain.ResourcePlaylist || r.Ref.Kind == domain.ResourceMusicVideo || (r.WantedAll && r.ResolvedAt) {
 		return r.TracksWanted
 	}
 	return 0
@@ -679,20 +679,29 @@ func (l *Library) refresh(s *Store) {
 
 // readRecords reads a page of the records of kind.
 func readRecords(ctx context.Context, c *client.Client, kind domain.ResourceKind, q client.RecordQuery) ([]Record, int, error) {
-	if kind == domain.ResourcePlaylist {
+	switch kind {
+	case domain.ResourcePlaylist:
 		page, err := c.LibraryPlaylists(ctx, q)
 		rows := make([]Record, len(page.Items))
 		for i, p := range page.Items {
 			rows[i] = playlistRecord(p)
 		}
 		return rows, page.Total, err
+	case domain.ResourceMusicVideo:
+		page, err := c.LibraryMusicVideos(ctx, q)
+		rows := make([]Record, len(page.Items))
+		for i, mv := range page.Items {
+			rows[i] = musicVideoRecord(mv)
+		}
+		return rows, page.Total, err
+	default:
+		page, err := c.LibraryAlbums(ctx, q)
+		rows := make([]Record, len(page.Items))
+		for i, a := range page.Items {
+			rows[i] = albumRecord(a)
+		}
+		return rows, page.Total, err
 	}
-	page, err := c.LibraryAlbums(ctx, q)
-	rows := make([]Record, len(page.Items))
-	for i, a := range page.Items {
-		rows[i] = albumRecord(a)
-	}
-	return rows, page.Total, err
 }
 
 func albumRecord(a client.AlbumRecord) Record {
@@ -705,6 +714,12 @@ func playlistRecord(p client.PlaylistRecord) Record {
 	return Record{Ref: domain.ResourceRef{Kind: domain.ResourcePlaylist, ID: p.ID}, Name: p.Name, By: p.CuratorName, Artwork: p.Artwork,
 		Storefront: p.PinnedStorefront, ResolvedAt: p.ResolvedAt != nil, Catalog: p.CatalogState, Paused: p.Paused, ActiveJobID: p.ActiveJobID,
 		Rollup: p.Rollup, WantedAll: true, ActivityAt: p.ActivityAt}
+}
+
+func musicVideoRecord(mv client.MusicVideoRecord) Record {
+	return Record{Ref: domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: mv.ID}, Name: mv.Name, By: mv.ArtistName, ArtistID: mv.ArtistID, ArtistURL: mv.ArtistURL, Artwork: mv.Artwork,
+		Storefront: mv.PinnedStorefront, ResolvedAt: mv.ResolvedAt != nil, Catalog: mv.CatalogState, Paused: mv.Paused, ActiveJobID: mv.ActiveJobID,
+		Rollup: mv.Rollup, WantedAll: true, ActivityAt: mv.ActivityAt}
 }
 
 func (l *Library) stopRead() {
@@ -752,10 +767,11 @@ func (l *Library) readApple(s *Store, gen int) {
 	}
 	s.markDirty(DirtyLibrary)
 	go func() {
-		var albums, plists []Record
+		var albums, plists, mvs []Record
 		var wg sync.WaitGroup
 		wg.Go(func() { albums = readAllRecords(ctx, c, domain.ResourceAlbum) })
 		wg.Go(func() { plists = readAllRecords(ctx, c, domain.ResourcePlaylist) })
+		wg.Go(func() { mvs = readAllRecords(ctx, c, domain.ResourceMusicVideo) })
 
 		publish := func(id string, part client.AppleLibraryPage) {
 			s.postIf(ctx, func() {
@@ -827,13 +843,17 @@ func (l *Library) readApple(s *Store, gen int) {
 		}
 		wg.Wait()
 
-		kept := make(map[string]bool, len(albums)+len(plists))
-		marks := make(map[domain.ResourceRef]*domain.ResourceMark, len(albums)+len(plists))
+		kept := make(map[string]bool, len(albums)+len(plists)+len(mvs))
+		marks := make(map[domain.ResourceRef]*domain.ResourceMark, len(albums)+len(plists)+len(mvs))
 		for _, r := range albums {
 			kept[r.Ref.ID] = true
 			marks[r.Ref] = r.Mark()
 		}
 		for _, r := range plists {
+			kept[r.Ref.ID] = true
+			marks[r.Ref] = r.Mark()
+		}
+		for _, r := range mvs {
 			kept[r.Ref.ID] = true
 			marks[r.Ref] = r.Mark()
 		}

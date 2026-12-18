@@ -111,7 +111,11 @@ export function TemplateControl({ field, id, value, losslessFormat, invalid, des
     </div>
     ${open
       ? html`<div class="template-popover" id=${`${id}-vars`} role="group" aria-label=${`Insert a variable into ${field.label}`}>
-          <p class="template-popover-note">"/" starts a folder; ".flac" or ".m4a" is added to the last part.</p>
+          <p class="template-popover-note">
+            ${field.key === 'download.music_video_path_format'
+              ? '"/" starts a folder; ".m4v" is added to the last part.'
+              : '"/" starts a folder; ".flac" or ".m4a" is added to the last part.'}
+          </p>
           <div class="template-chips">
             ${TEMPLATE_VARIABLES.filter(([name]) => name !== 'Tag').map(
               ([name, what]) => html`<button

@@ -313,6 +313,14 @@
       }
     }
   },
+  "countMusicVideos": "{count, plural, one {# music video} other {# music videos}}",
+  "@countMusicVideos": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "countLinks": "{count, plural, one {# link} other {# links}}",
   "@countLinks": {
     "placeholders": {

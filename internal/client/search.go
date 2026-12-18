@@ -186,6 +186,7 @@ type Album struct {
 // downloads that song alone.
 type AlbumTrack struct {
 	ID                 string   `json:"id"`
+	Kind               string   `json:"kind,omitempty"`
 	URL                string   `json:"url"`
 	DiscNumber         int      `json:"disc_number"`
 	TrackNumber        int      `json:"track_number"`

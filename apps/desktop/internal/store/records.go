@@ -54,6 +54,17 @@ func decodeFeedResource(m domain.DownloadFeedMessage) (Record, bool) {
 		r := playlistRecord(*v)
 		r.Ref.ID = m.ResourceID
 		return r, true
+	case client.MusicVideoRecord:
+		r := musicVideoRecord(v)
+		r.Ref.ID = m.ResourceID
+		return r, true
+	case *client.MusicVideoRecord:
+		if v == nil {
+			return Record{}, false
+		}
+		r := musicVideoRecord(*v)
+		r.Ref.ID = m.ResourceID
+		return r, true
 	}
 	var raw []byte
 	switch v := m.Resource.(type) {
@@ -82,6 +93,10 @@ func decodeFeedResource(m domain.DownloadFeedMessage) (Record, bool) {
 		var p client.PlaylistRecord
 		err = json.Unmarshal(raw, &p)
 		r = playlistRecord(p)
+	case domain.ResourceMusicVideo:
+		var mv client.MusicVideoRecord
+		err = json.Unmarshal(raw, &mv)
+		r = musicVideoRecord(mv)
 	default:
 		return Record{}, false
 	}
@@ -297,6 +312,8 @@ func (s *Store) HitRecord(h client.SearchHit) *domain.ResourceMark {
 		return s.Latest(s.RecordMark(domain.ResourceAlbum, h.ID))
 	case "playlist":
 		return s.Latest(s.RecordMark(domain.ResourcePlaylist, h.ID))
+	case "music-video":
+		return s.Latest(s.RecordMark(domain.ResourceMusicVideo, h.ID))
 	case "song":
 		if id := s.Search.sent[HitKey(h)]; id != "" && !s.Search.gone[id] {
 			if j := s.byID[id]; j != nil && j.ResourceKind != "" && j.ResourceID != "" {
@@ -317,10 +334,21 @@ func (s *Store) HitRef(h client.SearchHit) (domain.ResourceRef, bool) {
 	if r := s.HitRecord(h); r != nil && r.Kind != "" && r.ID != "" {
 		return domain.ResourceRef{Kind: r.Kind, ID: r.ID}, true
 	}
-	if h.ID != "" && (h.Type == "album" || h.Type == "playlist") {
-		ref := domain.ResourceRef{Kind: PageKind(h), ID: h.ID}
-		if !s.Records.gone[ref] {
-			return ref, true
+	if h.ID != "" {
+		var kind domain.ResourceKind
+		switch h.Type {
+		case "album":
+			kind = domain.ResourceAlbum
+		case "playlist":
+			kind = domain.ResourcePlaylist
+		case "music-video":
+			kind = domain.ResourceMusicVideo
+		}
+		if kind != "" {
+			ref := domain.ResourceRef{Kind: kind, ID: h.ID}
+			if !s.Records.gone[ref] {
+				return ref, true
+			}
 		}
 	}
 	return domain.ResourceRef{}, false

@@ -528,7 +528,7 @@ export function displayId(id) {
   return typeof id === 'string' && /^job_[0-9a-f]{8,}$/i.test(id) ? shortId(id) : String(id || '');
 }
 
-const TYPE_LABELS = { song: 'Song', album: 'Album', playlist: 'Playlist', artist: 'Artist', station: 'Station' };
+const TYPE_LABELS = { song: 'Song', album: 'Album', playlist: 'Playlist', artist: 'Artist', station: 'Station', 'music-video': 'Music video' };
 
 /** Human label for a job type. */
 export function typeLabel(type) {

@@ -176,9 +176,9 @@ export function previewFacts(data) {
     if (text) facts.push({ key, text });
   };
   add('type', KIND_LABELS[data.type] || '');
-  add('tracks', typeof data.track_count === 'number' && data.type !== 'song' ? plural(data.track_count, 'track', 'tracks') : '');
+  add('tracks', typeof data.track_count === 'number' && data.type !== 'song' && data.type !== 'music-video' ? plural(data.track_count, 'track', 'tracks') : '');
   add('year', releaseYear(data));
-  add('length', data.type === 'song' ? trackLength(data.duration_ms) : '');
+  add('length', data.type === 'song' || data.type === 'music-video' ? trackLength(data.duration_ms) : '');
   add('genre', typeof data.genre === 'string' ? data.genre : '');
   const title = data.title || '';
   const sub = data.artist_name || data.curator_name || '';
@@ -187,7 +187,7 @@ export function previewFacts(data) {
   return {
     title,
     sub: sub === title ? '' : sub,
-    album: data.type === 'song' && data.album_name && data.album_name !== title ? data.album_name : '',
+    album: (data.type === 'song' || data.type === 'music-video') && data.album_name && data.album_name !== title ? data.album_name : '',
     facts,
     explicit: data.content_rating === 'explicit',
     adm: data.apple_digital_master === true,
@@ -210,6 +210,7 @@ export function qualitySpec(opt) {
 export function qualitySpecParts(opt) {
   if (!opt) return [];
   const parts = [];
+  if (opt.resolution) parts.push(String(opt.resolution));
   if (opt.bit_depth > 0 && opt.sample_rate > 0) parts.push(`${opt.bit_depth}-bit / ${kHz(opt.sample_rate)}${NBSP}kHz`);
   else if (opt.sample_rate > 0) parts.push(`${kHz(opt.sample_rate)}${NBSP}kHz`);
   if (opt.bitrate > 0) parts.push(`${count(Math.round(opt.bitrate / 1000))}${NBSP}kbps`);

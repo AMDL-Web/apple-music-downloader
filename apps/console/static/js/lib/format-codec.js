@@ -15,6 +15,11 @@ const codecNames = {
   'he-downmix': 'HE-AAC Downmix',
   ec3: 'Dolby Atmos',
   ac3: 'Dolby Digital',
+  h264: 'H.264',
+  avc: 'H.264',
+  hevc: 'HEVC',
+  h265: 'HEVC',
+  m4v: 'M4V',
 };
 
 /** Sample rate in Hz as kHz text: 96000 -> "96", 44100 -> "44.1". */

@@ -1,0 +1,101 @@
+package ui
+
+import (
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+	"amdl/internal/domain"
+)
+
+func TestMusicVideosExcludedFromAudioPlayer(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, albums := searchApp(t)
+	p := NewPlayback(false)
+	p.Installed.Set(true)
+	p.Available.Set(true)
+	a.Player = p
+
+	// 1. Embedded music-video track inside an album is skipped by firstPlayable and albumQueue.
+	a.OpenAlbum(albums[0])
+	page := &a.Store.Search.Album
+	page.Status = store.SearchReady
+	page.Album = client.Album{
+		ID: albums[0].ID, Title: albums[0].Name, TrackCount: 2, DiscCount: 1,
+		Tracks: []client.AlbumTrack{
+			{ID: "159000111", Kind: "music-video", TrackNumber: 1, DiscNumber: 1, Name: "Bonus Video"},
+			{ID: "159000112", TrackNumber: 2, DiscNumber: 1, Name: "Audio Track"},
+		},
+	}
+	idx, item := a.firstPlayable()
+	if idx != 1 || item != "" {
+		t.Fatalf("firstPlayable(album with leading MV) = (%d, %q), want (1, \"\")", idx, item)
+	}
+	q, start := a.albumQueue(1)
+	if len(q) != 1 || q[0].ID != "159000112" || start != 0 {
+		t.Fatalf("albumQueue(1) = (%+v, %d), want only Audio Track at start 0", q, start)
+	}
+
+	// 2. Standalone music-video job has no playable audio items.
+	a.Store.CloseAlbum()
+	mvJob := domain.Job{
+		ID:           "job_mv1",
+		Type:         "music-video",
+		Status:       domain.JobCompleted,
+		Title:        "Hero",
+		ResourceKind: domain.ResourceMusicVideo,
+		ResourceID:   "159000111",
+	}
+	a.Store.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{mvJob}})
+	a.Store.Job("job_mv1").Items = []domain.JobItem{{
+		ID:     "item_1",
+		Index:  1,
+		AdamID: "159000111",
+		Kind:   "music-video",
+		Title:  "Hero",
+		Status: domain.ItemCompleted,
+	}}
+	a.Store.OpenDetail("job_mv1")
+	if idx, item := a.firstPlayable(); idx != -1 || item != "" {
+		t.Fatalf("firstPlayable(music-video job) = (%d, %q), want (-1, \"\")", idx, item)
+	}
+	if jq, jstart := a.jobQueue("item_1"); len(jq) != 0 || jstart != -1 {
+		t.Fatalf("jobQueue(music-video) = (%+v, %d), want empty", jq, jstart)
+	}
+
+	// 3. Music-video search card never mounts an audio play button.
+	a.Screen = ScreenHome
+	a.Store.Search.Term = "hero"
+	a.Store.Search.Status = store.SearchReady
+	a.Store.Search.Result = &client.SearchResult{
+		Term:       "hero",
+		Storefront: "jp",
+		MusicVideos: &client.HitGroup{Items: []client.SearchHit{{
+			ID:         "159000111",
+			Type:       "music-video",
+			Name:       "Hero",
+			ArtistName: "YOASOBI",
+			URL:        "https://music.apple.com/jp/music-video/hero/159000111",
+			Resource: &domain.ResourceMark{
+				Kind:         domain.ResourceMusicVideo,
+				ID:           "159000111",
+				State:        domain.RecordComplete,
+				TracksWanted: 1,
+				TracksDone:   1,
+			},
+		}}},
+	}
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	if _, ok := tt.Find(locales.PlayerPlay()); ok {
+		t.Fatalf("music-video search card mounted an audio Play button")
+	}
+	if mark, _ := a.Store.HitMark(a.Store.Search.Result.MusicVideos.Items[0]); mark != store.MarkDone {
+		t.Fatalf("HitMark(completed MV) = %v, want MarkDone", mark)
+	}
+}

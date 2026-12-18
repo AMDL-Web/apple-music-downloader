@@ -21,9 +21,11 @@ export function MissingBar({ summary, onChanged }) {
 
   const check = liveCheck || (summary && summary.check) || null;
   const running = isCheckRunning(check);
-  const missing = summary ? (summary.albums.flags.missing || 0) + (summary.playlists.flags.missing || 0) : 0;
+  const missing = summary
+    ? (summary.albums.flags.missing || 0) + (summary.playlists.flags.missing || 0) + ((summary.music_videos && summary.music_videos.flags && summary.music_videos.flags.missing) || 0)
+    : 0;
   const totalRecords = summary
-    ? (summary.albums.total || 0) + (summary.playlists.total || 0)
+    ? (summary.albums.total || 0) + (summary.playlists.total || 0) + ((summary.music_videos && summary.music_videos.total) || 0)
     : 0;
 
   // Keep live check synchronized with feed check_updated events.

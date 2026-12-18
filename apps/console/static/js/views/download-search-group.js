@@ -76,7 +76,7 @@ export function GroupView({ group, data, term, loading, stale, more, row, onGrou
       <${Button} variant="ghost" size="sm" icon="chevron-left" className="new-group-back" aria-label="All results" title="All results" onClick=${onAll} />
       <${Segmented} label="Result group" options=${TABS} value=${group} onChange=${(id) => id !== group && onGroup(id)} />
     </div>
-    ${body && songs ? html`<${Card} section="hits-songs" className="card-flush new-search-group">${body}</${Card}>` : null}
+    ${body && songs ? html`<${Card} section=${`hits-${group}`} className="card-flush new-search-group">${body}</${Card}>` : null}
     ${body && !songs ? html`<section class="new-search-group" data-section=${`hits-${group}`}>${body}</section>` : null}
     ${body
       ? null

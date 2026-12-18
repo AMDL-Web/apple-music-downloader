@@ -190,6 +190,8 @@ func CountByType(mediaType string, n int) string {
 		return CountArtists(n)
 	case "station":
 		return CountStations(n)
+	case "music-video":
+		return CountMusicVideos(n)
 	default:
 		return CountLinks(n)
 	}

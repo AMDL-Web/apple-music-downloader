@@ -8345,7 +8345,11 @@ components:
       properties:
         id:
           type: string
-          description: Apple Music catalog id of the song, the adam_id of its job item.
+          description: Apple Music catalog id of the song or embedded music video, the adam_id of its job item.
+        kind:
+          type: string
+          enum: [song, music-video]
+          description: Track media kind when not a regular song (set to music-video for embedded album/playlist videos).
         url:
           type: string
           description: A /song/ link that downloads exactly this song when submitted, as on a song search hit.

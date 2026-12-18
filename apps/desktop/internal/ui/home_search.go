@@ -1247,7 +1247,7 @@ func (a *App) groupGrid(g string, hits func() []client.SearchHit, whole func() b
 	grid := ui.Column().Key("grid").Style(a.groupMotion())
 	grid.Children(func() {
 		if isSongRowGroup(g) {
-			a.songGrid(hits, skelCount, width, false, stageExiting)
+			a.songGrid(g, hits, skelCount, width, false, stageExiting)
 			return
 		}
 		a.tileGrid(g, hits, whole, skelCount, width, false, stageExiting)

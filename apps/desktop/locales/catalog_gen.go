@@ -1765,6 +1765,18 @@ func (msgs Messages) CountStations(count int) string {
 	return Catalog.Format(msgs.locale, "countStations", map[string]any{"count": count})
 }
 
+// CountMusicVideos says "{count, plural, one {# music video} other {# music videos}}"
+// in the language the app shows.
+func CountMusicVideos(count int) string {
+	return Catalog.Say("countMusicVideos", map[string]any{"count": count})
+}
+
+// CountMusicVideos says "{count, plural, one {# music video} other {# music videos}}"
+// in the language of msgs.
+func (msgs Messages) CountMusicVideos(count int) string {
+	return Catalog.Format(msgs.locale, "countMusicVideos", map[string]any{"count": count})
+}
+
 // CountLinks says "{count, plural, one {# link} other {# links}}"
 // in the language the app shows.
 func CountLinks(count int) string {

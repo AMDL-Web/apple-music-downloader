@@ -213,7 +213,7 @@ func (s *Store) Running(l *Link) *Job {
 
 // jobLinkPattern takes the type and id from a music.apple.com path:
 // /cn/album/name/1858184006, /cn/album/1858184006?i=…, /us/playlist/x/pl.….
-var jobLinkPattern = regexp.MustCompile(`music\.apple\.com/[a-z]{2}/(album|song|playlist|artist|station)/(?:[^/?#]+/)?([^/?#]+)(?:\?i=(\d+))?`)
+var jobLinkPattern = regexp.MustCompile(`music\.apple\.com/[a-z]{2}/(album|song|playlist|artist|station|music-video)/(?:[^/?#]+/)?([^/?#]+)(?:\?i=(\d+))?`)
 
 func parseLink(u string) (typ, id string, ok bool) {
 	m := jobLinkPattern.FindStringSubmatch(u)
