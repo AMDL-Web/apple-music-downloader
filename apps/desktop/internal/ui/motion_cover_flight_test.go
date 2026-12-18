@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"runtime"
 	"testing"
 	"time"
 
@@ -49,6 +50,15 @@ func encodeSolidPNG(t *testing.T, c color.RGBA) []byte {
 	return buf.Bytes()
 }
 
+// Browser playback uses the in-memory cache and has no filesystem.
+func motionCoverTestDir(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "js" {
+		return ""
+	}
+	return t.TempDir()
+}
+
 func setupMotionAlbumSearchApp(t *testing.T) (*App, *ui.Tester, client.SearchHit, ui.Rect, *ui.VideoPlayer) {
 	t.Helper()
 
@@ -67,7 +77,7 @@ func setupMotionAlbumSearchApp(t *testing.T) (*App, *ui.Tester, client.SearchHit
 	}, staticArtRT{data: stillPNG})
 	a.Motion = motion.New(func(fn func()) {
 		fn()
-	}, t.TempDir(), nil)
+	}, motionCoverTestDir(t), nil)
 	t.Cleanup(func() { a.Motion.Close() })
 
 	const artURL = "https://art.test/motion-collapse/{w}x{h}bb.png"
@@ -401,7 +411,7 @@ func TestMotionCoverQueueHeroFlightMatchesSourceVideoState(t *testing.T) {
 			}, staticArtRT{data: stillPNG})
 			a.Motion = motion.New(func(fn func()) {
 				fn()
-			}, t.TempDir(), nil)
+			}, motionCoverTestDir(t), nil)
 			defer a.Motion.Close()
 
 			tt := ui.NewTester(a.View, tc.width, 800)

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -58,7 +60,7 @@ func TestADropWithoutAnAppleMusicLinkIsIgnored(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := demoApp(t)
 	a.Go(ScreenQueue)
-	files, err := transfer.FileData("/tmp/cover.jpg")
+	files, err := transfer.FileData(filepath.Join(os.TempDir(), "cover.jpg"))
 	if err != nil {
 		t.Fatal(err)
 	}
