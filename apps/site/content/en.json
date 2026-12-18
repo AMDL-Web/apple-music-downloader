@@ -143,7 +143,7 @@
     },
     "file": {
       "title": "Files on your disk",
-      "text": "Configurable `library/` tree, processing rules, early `skip_existing`, and 7 hook presets (Plex, Jellyfin, Emby, Navidrome, Telegram, Bark, ntfy).",
+      "text": "Configurable `library/` tree, rules, early `skip_existing`, and 10 hook presets (Plex, Jellyfin, Emby, Navidrome + 6 notify services) plus exec.",
       "note": "Early skip_existing checks disk with zero upstream calls."
     },
     "label": "Folder tree under library/ where artist folder Mira Solenne contains artist.jpg and album folder Glass Weather with numbered .m4a tracks and cover.jpg.",
