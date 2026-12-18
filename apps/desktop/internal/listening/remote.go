@@ -19,6 +19,7 @@ import (
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/fairplay"
+	"github.com/SyngUp/amcore-hiro-go/lyrics"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
@@ -144,7 +145,7 @@ func (l *Library) playRemote(parent context.Context, rb *remoteBinding, path str
 	start.Files = nil
 	start.FileBitrates = nil
 
-	follow, wait := followLyrics(ctx, allowed, commands.LyricLanguage, rb.client.PlayerLyrics, lines)
+	follow, wait := followLyrics(ctx, allowed, commands.LyricLanguage, lyrics.NewRemoteQueue, rb.client.PlayerLyrics, lines)
 	defer func() { cancel(); wait() }()
 
 	return execute(ctx, path, start, commands, func(st Status) {

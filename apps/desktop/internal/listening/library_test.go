@@ -17,6 +17,7 @@ import (
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
+	"github.com/SyngUp/amcore-hiro-go/lyrics"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/apps/desktop/internal/playeripc"
@@ -26,7 +27,7 @@ import (
 func TestLyricsResumeAfterFailedSkip(t *testing.T) {
 	t.Parallel()
 	var seen []string
-	follow, wait := followLyrics(t.Context(), nil, "", func(context.Context, string, string) ([]Line, error) {
+	follow, wait := followLyrics(t.Context(), nil, "", lyrics.NewQueue, func(context.Context, string, string) ([]Line, error) {
 		return []Line{{Text: "line"}}, nil
 	}, func(id string, lines []Line) {
 		if len(lines) > 0 {
@@ -46,7 +47,7 @@ func TestLyricsFollowOnlyAdmittedQueueEntries(t *testing.T) {
 	t.Parallel()
 	var reads atomic.Int32
 	var seen []string
-	follow, wait := followLyrics(t.Context(), map[string]bool{"1": true, "3": true}, "ja", func(_ context.Context, id, lang string) ([]Line, error) {
+	follow, wait := followLyrics(t.Context(), map[string]bool{"1": true, "3": true}, "ja", lyrics.NewRemoteQueue, func(_ context.Context, id, lang string) ([]Line, error) {
 		reads.Add(1)
 		return []Line{{Text: id + lang}}, nil
 	}, func(id string, got []Line) { seen = append(seen, id+":"+got[0].Text) })

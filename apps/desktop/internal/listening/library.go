@@ -343,7 +343,7 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 			return b.Pool.Manager().Lyrics(amcore.WithAccount(ctx, owner.scope.AccountID), song, amcore.LyricsOptions{Language: commands.LyricLanguage, Script: ampapi.DefaultLyricsScript})
 		}
 	}
-	follow, wait := followLyrics(ctx, allowed, commands.LyricLanguage, func(ctx context.Context, id, language string) ([]Line, error) {
+	follow, wait := followLyrics(ctx, allowed, commands.LyricLanguage, lyrics.NewQueue, func(ctx context.Context, id, language string) ([]Line, error) {
 		return lyrics.ReadPlayback(ctx, id, files[id], language, catalog)
 	}, lines)
 	defer func() { cancel(); wait() }()
@@ -363,11 +363,12 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 	})
 }
 
-// The addon reports the successor its engine actually admitted. Older
-// addons omit PrefetchID and still load foreground lyrics normally.
-func followLyrics(ctx context.Context, allowed map[string]bool, language string, lookup lyrics.Lookup, lines func(string, []Line)) (func(Status), func()) {
+type lyricQueueFactory func(context.Context, lyrics.Lookup, func()) *lyrics.Queue
+
+// The addon reports the successor its engine actually admitted.
+func followLyrics(ctx context.Context, allowed map[string]bool, language string, newQueue lyricQueueFactory, lookup lyrics.Lookup, lines func(string, []Line)) (func(Status), func()) {
 	var q *lyrics.Queue
-	q = lyrics.NewQueue(ctx, lookup, func() {
+	q = newQueue(ctx, lookup, func() {
 		id, got, _ := q.Current()
 		if got != nil {
 			lines(id, got)

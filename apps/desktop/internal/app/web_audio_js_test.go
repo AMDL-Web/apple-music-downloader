@@ -36,7 +36,7 @@ func TestBrowserLyricsReadyAtShuffledSelection(t *testing.T) {
 	slot := &audioSlot{mode: slotModePCM, playedSec: 20, bufferedSec: 9}
 	a.player.engine = &webAudioEngine{slots: [2]*audioSlot{slot, nil}}
 	var calls atomic.Int32
-	s.lyrics = lyrics.NewQueue(t.Context(), func(_ context.Context, id, _ string) ([]listening.Line, error) {
+	s.lyrics = lyrics.NewRemoteQueue(t.Context(), func(_ context.Context, id, _ string) ([]listening.Line, error) {
 		calls.Add(1)
 		return []listening.Line{{Text: id}}, nil
 	}, nil)

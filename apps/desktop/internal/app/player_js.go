@@ -290,7 +290,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 		wantPlaying:  true,
 		tickStop:     make(chan struct{}),
 	}
-	s.lyrics = lyrics.NewQueue(ctx, a.store.Client().PlayerLyrics, func() {
+	s.lyrics = lyrics.NewRemoteQueue(ctx, a.store.Client().PlayerLyrics, func() {
 		a.postNoSync(func() {
 			if a.player.session != s || a.quitting {
 				return
