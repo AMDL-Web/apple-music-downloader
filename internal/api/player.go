@@ -15,6 +15,7 @@ import (
 // Wasm and remote desktop playback.
 type PlayerService interface {
 	Resolve(ctx context.Context, req webplayer.ResolveRequest) (webplayer.ResolveResult, error)
+	ResolveVideo(ctx context.Context, req webplayer.VideoResolveRequest) (webplayer.VideoResolveResult, error)
 	Streams(ctx context.Context, songID string) ([]webplayer.StreamOption, error)
 	Lyrics(ctx context.Context, songID, language string) ([]lyrics.ResolvedLine, error)
 	SongCredits(ctx context.Context, storefront, songID string) (webplayer.SongCredits, error)
@@ -43,6 +44,44 @@ func (s *Server) resolvePlayer(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, webplayer.ErrInvalidSongID) {
 			writeError(w, http.StatusBadRequest, CodeInvalidRequest, "song_id must be an Apple Music catalog id")
+			return
+		}
+		var re *webplayer.ResolveError
+		if errors.As(err, &re) {
+			status := re.Status
+			if status == 0 {
+				status = http.StatusBadGateway
+			}
+			code := CodeUpstreamError
+			switch re.Category {
+			case "account":
+				code = CodeAuthenticationFailed
+			case "rateLimited":
+				code = CodeUpstreamRateLimited
+			case "quality", "unavailable":
+				code = CodeFeatureUnavailable
+			}
+			writeErrorDetails(w, status, code, re.Category, map[string]any{"category": re.Category})
+			return
+		}
+		writeErrorDetails(w, http.StatusBadGateway, CodeUpstreamError, "play", map[string]any{"category": "play"})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) resolvePlayerVideo(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlayer(w) {
+		return
+	}
+	var req webplayer.VideoResolveRequest
+	if !decodeJSONBody(w, r, &req, true) {
+		return
+	}
+	res, err := s.player.ResolveVideo(r.Context(), req)
+	if err != nil {
+		if errors.Is(err, webplayer.ErrInvalidSongID) {
+			writeError(w, http.StatusBadRequest, CodeInvalidRequest, "video_id must be an Apple Music catalog id")
 			return
 		}
 		var re *webplayer.ResolveError

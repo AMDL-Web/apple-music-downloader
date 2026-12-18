@@ -12,9 +12,11 @@ import (
 )
 
 type fakePlayerService struct {
-	resolveRes webplayer.ResolveResult
-	resolveErr error
-	streams    []webplayer.StreamOption
+	resolveRes      webplayer.ResolveResult
+	resolveErr      error
+	resolveVideoRes webplayer.VideoResolveResult
+	resolveVideoErr error
+	streams         []webplayer.StreamOption
 	streamsErr error
 	lyrics     []lyrics.ResolvedLine
 	credits    webplayer.SongCredits
@@ -25,6 +27,10 @@ type fakePlayerService struct {
 
 func (f *fakePlayerService) Resolve(_ context.Context, _ webplayer.ResolveRequest) (webplayer.ResolveResult, error) {
 	return f.resolveRes, f.resolveErr
+}
+
+func (f *fakePlayerService) ResolveVideo(_ context.Context, _ webplayer.VideoResolveRequest) (webplayer.VideoResolveResult, error) {
+	return f.resolveVideoRes, f.resolveVideoErr
 }
 
 func (f *fakePlayerService) Streams(_ context.Context, _ string) ([]webplayer.StreamOption, error) {
@@ -59,6 +65,13 @@ func TestPlayerRoutes(t *testing.T) {
 			MediaURL: "https://audio-ssl.itunes.apple.com/test.m4a",
 			Keys:     []webplayer.KeyMaterial{{URI: "skd://test", Key: "AAAAAAAAAAAAAAAAAAAAAA==", IV: "AAAAAAAAAAAAAAAAAAAAAA=="}},
 		},
+		resolveVideoRes: webplayer.VideoResolveResult{
+			Protocol: "classic", Flavor: "1080p", Quality: "1080p", Codec: "h264",
+			DurationMS: 198464, FileSize: 135145237,
+			MediaURL:  "https://mvod.itunes.apple.com/test.m4v",
+			Keys:      []webplayer.VideoTrackKey{{Track: "video", Key: "AAAAAAAAAAAAAAAAAAAAAA==", IV: "AAAAAAAAAAAAAAAAAAAAAA=="}},
+			Available: []string{"1080p", "720p"},
+		},
 		streams: []webplayer.StreamOption{
 			{Slot: "hires", Codec: "alac", BitDepth: 24, SampleRate: 96000, Quality: "hires", AudioGroup: "audio-alac-stereo-96000-24"},
 			{Slot: "atmos-binaural", Codec: "aac", BitRate: 256000, Quality: "atmos-binaural", AudioGroup: "audio-stereo-256-binaural"},
@@ -76,6 +89,15 @@ func TestPlayerRoutes(t *testing.T) {
 	var res webplayer.ResolveResult
 	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || res.MediaURL != "https://audio-ssl.itunes.apple.com/test.m4a" || res.Codec != "alac" {
 		t.Fatalf("resolve decode = %+v, err=%v", res, err)
+	}
+
+	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/player/video/resolve", `{"video_id":"1800447875","quality":"1080p"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("video resolve status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var vres webplayer.VideoResolveResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &vres); err != nil || vres.Protocol != "classic" || vres.Quality != "1080p" || vres.MediaURL != "https://mvod.itunes.apple.com/test.m4v" {
+		t.Fatalf("video resolve decode = %+v, err=%v", vres, err)
 	}
 
 	// Server never relays or serves audio bytes: audio/proxy endpoints are absent.

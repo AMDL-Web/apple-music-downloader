@@ -72,6 +72,38 @@ type PlayerResolveResponse struct {
 	Keys             []PlayerKeyMaterial `json:"keys,omitempty"`
 }
 
+// PlayerVideoResolveRequest asks the backend control plane to resolve a
+// catalog music video into a direct Apple CDN Classic stream or preview URL.
+type PlayerVideoResolveRequest struct {
+	VideoID    string `json:"video_id"`
+	Storefront string `json:"storefront,omitempty"`
+	Quality    string `json:"quality,omitempty"`
+	Preview    bool   `json:"preview,omitempty"`
+}
+
+// PlayerVideoTrackKey carries a base64-encoded FairPlay Classic AES-128-CBC
+// key and IV for one MP4 track ("video", "audio", "subtitle").
+type PlayerVideoTrackKey struct {
+	Track string `json:"track"`
+	Key   string `json:"key"`
+	IV    string `json:"iv"`
+}
+
+// PlayerVideoResolveResponse carries a direct Apple CDN Classic video stream
+// (or official preview URL) resolved by the stateless server control plane.
+type PlayerVideoResolveResponse struct {
+	Protocol   string                `json:"protocol"`
+	Flavor     string                `json:"flavor,omitempty"`
+	Quality    string                `json:"quality,omitempty"`
+	Codec      string                `json:"codec,omitempty"`
+	DurationMS int64                 `json:"duration_ms,omitempty"`
+	MediaURL   string                `json:"media_url"`
+	FileSize   int64                 `json:"file_size,omitempty"`
+	Keys       []PlayerVideoTrackKey `json:"keys,omitempty"`
+	PreviewURL string                `json:"preview_url,omitempty"`
+	Available  []string              `json:"available,omitempty"`
+}
+
 // PlayerSongCredits holds resolved catalog links for a song.
 type PlayerSongCredits struct {
 	ArtistID   string `json:"artist_id,omitempty"`
@@ -107,6 +139,13 @@ type PlayerActivityEvent struct {
 func (c *Client) ResolvePlayer(ctx context.Context, req PlayerResolveRequest) (PlayerResolveResponse, error) {
 	var out PlayerResolveResponse
 	err := c.do(ctx, http.MethodPost, "/api/v1/player/resolve", nil, req, &out, http.StatusOK)
+	return out, err
+}
+
+// ResolvePlayerVideo resolves a catalog music video via the server control plane.
+func (c *Client) ResolvePlayerVideo(ctx context.Context, req PlayerVideoResolveRequest) (PlayerVideoResolveResponse, error) {
+	var out PlayerVideoResolveResponse
+	err := c.do(ctx, http.MethodPost, "/api/v1/player/video/resolve", nil, req, &out, http.StatusOK)
 	return out, err
 }
 
