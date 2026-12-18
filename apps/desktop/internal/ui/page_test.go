@@ -341,4 +341,36 @@ func TestQueueFailedWholeAlbumKeepsRunDetailAndStorefront(t *testing.T) {
 	}
 }
 
+func TestRightsRestrictedAlbumTracksShowNonErrorReason(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Settings.HideSidebar = true
+	now := time.Now()
+	j := &store.Job{
+		Job: domain.Job{
+			ID: "job-rights", Type: "album", Status: domain.JobCompleted,
+			Input: "https://music.apple.com/jp/album/1802004324", Storefront: "jp",
+			ResourceKind: domain.ResourceAlbum, ResourceID: "1802004324",
+			Title: "Heaven's Feel Concert", ArtistName: "Yuki Kajiura",
+			TotalItems: 2, CompletedItems: 1, SkippedItems: 1,
+			StartedAt: &now, FinishedAt: &now,
+		},
+		Items: []domain.JobItem{
+			{ID: "i1", Index: 1, AdamID: "1802004325", Title: "overture", Status: domain.ItemCompleted, Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: 20 << 20},
+			{ID: "i2", Index: 2, AdamID: "1802004514", Title: "I beg you[Live]", Artist: "Aimer", Status: domain.ItemUnavailable, StatusMessage: domain.RightsUnavailableMessage},
+		},
+	}
+	openFixture(a, j)
+	tt := stillTester(detailView(a), 1280, 800)
+	for _, want := range []string{"1 / 2 finished · 1 rights restricted", "Rights restricted", "Streaming unavailable here due to rights or region"} {
+		if !tt.HasText(want) {
+			t.Errorf("rights-restricted album page missing %q: %q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Failed") {
+		t.Errorf("rights-restricted album page must not render Failed: %q", tt.Texts())
+	}
+}
+
 func ptrFloat(v float64) *float64 { return &v }

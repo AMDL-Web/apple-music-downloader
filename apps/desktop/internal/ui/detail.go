@@ -22,12 +22,14 @@ import (
 )
 
 type albumProgressSnap struct {
-	album     progress.Album
-	done      int
-	failed    int
-	total     int
-	short     bool
-	resolving bool
+	album            progress.Album
+	done             int
+	failed           int
+	unavailable      int
+	rightsRestricted int
+	total            int
+	short            bool
+	resolving        bool
 }
 
 func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
@@ -36,6 +38,15 @@ func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
 	}
 	a := j.Album()
 	done, failed, total := a.OnDisk, a.Failed, a.Total
+	var unavailable, rightsRestricted int
+	for _, it := range j.Items {
+		if it.Status == domain.ItemUnavailable {
+			unavailable++
+			if store.IsRightsUnavailable(it.StatusMessage) || store.IsRightsUnavailable(it.Error) {
+				rightsRestricted++
+			}
+		}
+	}
 	if total == 0 || len(j.Items) < j.TotalItems {
 		// Before all tracks arrive, draw the bar from job counters + overall
 		// progress so neither the bar nor the total uses a partial subset.
@@ -58,17 +69,20 @@ func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
 		a.Percent = int(math.Round(float64(done) * 100 / float64(total)))
 	}
 	return albumProgressSnap{
-		album:     a,
-		done:      done,
-		failed:    failed,
-		total:     total,
-		short:     j.Status == domain.JobFailed || j.Status == domain.JobCancelled,
-		resolving: total == 0 && (j.Status == domain.JobQueued || j.Status == domain.JobRunning),
+		album:            a,
+		done:             done,
+		failed:           failed,
+		unavailable:      unavailable,
+		rightsRestricted: rightsRestricted,
+		total:            total,
+		short:            j.Status == domain.JobFailed || j.Status == domain.JobCancelled,
+		resolving:        total == 0 && (j.Status == domain.JobQueued || j.Status == domain.JobRunning),
 	}
 }
 
 func albumProgressSnapEqual(a, b albumProgressSnap) bool {
-	if a.done != b.done || a.failed != b.failed || a.total != b.total ||
+	if a.done != b.done || a.failed != b.failed || a.unavailable != b.unavailable ||
+		a.rightsRestricted != b.rightsRestricted || a.total != b.total ||
 		a.short != b.short || a.resolving != b.resolving {
 		return false
 	}
@@ -106,6 +120,12 @@ func albumProgressFn(readJob func() *store.Job, key string, h float32, ink, trac
 		st := snap.Get()
 		if st.failed > 0 {
 			return locales.DetailFinishedCountFailed(st.done, st.total, st.failed)
+		}
+		if st.rightsRestricted > 0 && st.rightsRestricted == st.unavailable {
+			return locales.DetailFinishedCountRightsRestricted(st.done, st.total, st.rightsRestricted)
+		}
+		if st.unavailable > 0 {
+			return locales.DetailFinishedCountNotOffered(st.done, st.total, st.unavailable)
 		}
 		return locales.DetailFinishedCount(st.done, st.total)
 	})
@@ -480,7 +500,7 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 			bg = 1
 		}
 		var tip string
-		if it.Status == domain.ItemFailed {
+		if it.Status == domain.ItemFailed || it.Status == domain.ItemUnavailable {
 			tip = a.trackSubText(&it)
 		}
 		var subCol uint8
@@ -705,6 +725,13 @@ func trackSub(it *domain.JobItem) string {
 		return locales.TrackSubCodecRetry(q, it.Attempt, it.MaxAttempts)
 	case it.FileSize > 0:
 		return q + " · " + format.Bytes(it.FileSize)
+	case it.Status == domain.ItemUnavailable:
+		if store.IsRightsUnavailable(it.StatusMessage) || store.IsRightsUnavailable(it.Error) {
+			return locales.TrackSubRightsRestricted()
+		}
+		if it.StatusMessage != "" {
+			return store.FriendlyDownloadError(it.StatusMessage)
+		}
 	case it.Status == domain.ItemFailed && (it.Error != "" || it.StatusMessage != ""):
 		if msg := store.FriendlyDownloadError(it.Error); msg != "" && msg != it.Error {
 			return msg
@@ -771,7 +798,10 @@ func trackStateDisplay(it *domain.JobItem) trackStateDisp {
 	case domain.ItemSkipped:
 		return trackStateDisp{ic: icCheck, text: locales.TrackStateOnDisk(), col: adaptiveInk.Skip}
 	case domain.ItemUnavailable:
-		return trackStateDisp{ic: icCross, text: locales.TrackStateNotOffered(), col: adaptiveInk.Skip}
+		if store.IsRightsUnavailable(it.StatusMessage) || store.IsRightsUnavailable(it.Error) {
+			return trackStateDisp{ic: icLock, text: locales.TrackStateRightsRestricted(), col: adaptiveInk.Skip}
+		}
+		return trackStateDisp{ic: icMinus, text: locales.TrackStateNotOffered(), col: adaptiveInk.Skip}
 	case domain.ItemFailed:
 		return trackStateDisp{ic: icCross, text: locales.TrackStateFailed(), col: adaptiveInk.Bad}
 	case domain.ItemCancelled:

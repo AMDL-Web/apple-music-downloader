@@ -283,6 +283,12 @@ func TestFriendlyDownloadErrorCoversAllErrorCategories(t *testing.T) {
 			forbid: []string{"HTTP 503"},
 		},
 		{
+			name:   "subPlaybackDispatch 3076 with equals sign maps to rights/streaming message",
+			raw:    "request device m3u8: amcore: subPlaybackDispatch rejected (failureType=3076, m-allowed=false, customerMessage=This song is currently unavailable.)",
+			want:   []string{"Streaming unavailable"},
+			forbid: []string{"subPlaybackDispatch", "3076"},
+		},
+		{
 			name:   "unknown error strips wrapper prefixes, JSON, and long URL path",
 			raw:    `Download failed: select alac media: Get "https://aod.itunes.apple.com/itunes-assets/HLSMusic211/v4/secret/path.m3u8?token=abc": unusual upstream response {"errors":[{"detail":"x"}]}`,
 			want:   []string{"aod.itunes.apple.com", "unusual upstream response"},
@@ -305,5 +311,24 @@ func TestFriendlyDownloadErrorCoversAllErrorCategories(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRightsUnavailableActivityIsInformational(t *testing.T) {
+	t.Parallel()
+	payload, _ := json.Marshal(map[string]any{"index": 15, "message": domain.RightsUnavailableMessage, "reason": domain.EventPhaseRightsUnavailable})
+	j := &Job{Job: domain.Job{ID: "j1"}}
+	line, kind, ok := describe(j, domain.Event{
+		ItemID:  "i15",
+		Type:    domain.EventItemUnavailable,
+		Phase:   domain.EventPhaseRightsUnavailable,
+		Message: domain.RightsUnavailableMessage,
+		Payload: payload,
+	})
+	if !ok || kind != ActivityInfo {
+		t.Fatalf("describe = (%q, %v, %v), want ActivityInfo", line, kind, ok)
+	}
+	if !strings.Contains(line, "rights restricted") {
+		t.Fatalf("activity line = %q, want rights-restricted copy", line)
 	}
 }

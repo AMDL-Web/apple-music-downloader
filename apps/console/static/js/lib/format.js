@@ -370,8 +370,18 @@ function friendlyDownloadError(text) {
   if (lower.includes('database is locked') || lower.includes('sqlite_busy')) {
     return 'Local database is busy — retry shortly';
   }
-  if (lower.includes('track unavailable in region') || lower.includes('failuretype 3076') || lower.includes('failuretype 3077') || lower.includes('failuretype 3046')) {
-    return "This track is unavailable or restricted in the current account's region";
+  if (
+    lower.includes('unavailable for streaming') ||
+    lower.includes('track unavailable in region') ||
+    lower.includes('track unavailable in storefront') ||
+    lower.includes('failuretype 3076') ||
+    lower.includes('failuretype=3076') ||
+    lower.includes('failuretype 3077') ||
+    lower.includes('failuretype=3077') ||
+    lower.includes('failuretype 3046') ||
+    lower.includes('failuretype=3046')
+  ) {
+    return 'Streaming unavailable here due to rights or region';
   }
   const codec = CODEC_NOT_FOUND.exec(text);
   if (codec) {

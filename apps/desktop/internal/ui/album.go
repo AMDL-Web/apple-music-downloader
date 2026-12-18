@@ -819,6 +819,13 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 				break
 			}
 			disp = trackStateDisp{ic: icCheck, text: locales.TrackStateOnDisk(), col: adaptiveInk.OK}
+		case t.State == domain.AudioUnavailable:
+			mode = stateModeWord
+			if t.DurationMS <= 0 {
+				disp = trackStateDisp{ic: icLock, text: locales.TrackStateRightsRestricted(), col: adaptiveInk.Skip}
+			} else {
+				disp = trackStateDisp{ic: icMinus, text: locales.TrackStateNotOffered(), col: adaptiveInk.Skip}
+			}
 		case queued || m.mark == store.MarkActive && waiting(m.item):
 			mode = stateModeWord
 			disp = trackStateDisp{ic: icClock, text: locales.TrackStateWaiting(), col: adaptiveInk.Muted}
@@ -832,7 +839,7 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 		}
 		return trackLineMeta{
 			bgKind:    bg,
-			hoverable: !lit && m.mark == store.MarkNone && m.item == nil && !wait && !queued,
+			hoverable: !lit && m.mark == store.MarkNone && m.item == nil && t.State != domain.AudioUnavailable && !wait && !queued,
 			doneNum:   m.mark == store.MarkDone,
 			subCol:    subCol,
 			stateMode: mode,
@@ -857,8 +864,26 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 		switch it := m.item; {
 		case it != nil && itemWaitActive(it) != nil:
 			return a.trackSubText(it)
+		case it != nil && it.Status == domain.ItemUnavailable:
+			sub := a.trackSubText(it)
+			if sub != "" && t.ArtistName != "" && t.ArtistName != albumArtist {
+				return t.ArtistName + " · " + sub
+			}
+			if sub != "" {
+				return sub
+			}
+			if t.ArtistName != "" && t.ArtistName != albumArtist {
+				return t.ArtistName
+			}
+			return ""
 		case it != nil && (lit || it.Status == domain.ItemFailed || it.Attempt > 1) && a.trackSubText(it) != "":
 			return a.trackSubText(it)
+		case it == nil && t.State == domain.AudioUnavailable && t.DurationMS <= 0:
+			sub := locales.TrackSubRightsRestricted()
+			if t.ArtistName != "" && t.ArtistName != albumArtist {
+				return t.ArtistName + " · " + sub
+			}
+			return sub
 		case t.ArtistName != "" && t.ArtistName != albumArtist:
 			return t.ArtistName
 		case it != nil:

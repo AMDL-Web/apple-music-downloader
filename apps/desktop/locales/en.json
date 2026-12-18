@@ -1265,8 +1265,10 @@
     }
   },
   "trackStateNotOffered": "Not offered",
+  "trackStateRightsRestricted": "Rights restricted",
   "trackStateFailed": "Failed",
   "trackStateCancelled": "Cancelled",
+  "trackSubRightsRestricted": "Streaming unavailable here due to rights or region",
   "trackSubRetry": "retry {attempt} of {max}",
   "@trackSubRetry": {
     "placeholders": {
@@ -1315,6 +1317,34 @@
         "type": "int"
       },
       "failed": {
+        "type": "int"
+      }
+    }
+  },
+  "detailFinishedCountRightsRestricted": "{done} / {total} finished · {restricted} rights restricted",
+  "@detailFinishedCountRightsRestricted": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "restricted": {
+        "type": "int"
+      }
+    }
+  },
+  "detailFinishedCountNotOffered": "{done} / {total} finished · {unavailable} not offered",
+  "@detailFinishedCountNotOffered": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "unavailable": {
         "type": "int"
       }
     }
@@ -2860,6 +2890,14 @@
   },
   "activityTrackNotOffered": "{track} is not offered",
   "@activityTrackNotOffered": {
+    "placeholders": {
+      "track": {
+        "type": "String"
+      }
+    }
+  },
+  "activityTrackRightsRestricted": "{track} rights restricted",
+  "@activityTrackRightsRestricted": {
     "placeholders": {
       "track": {
         "type": "String"
