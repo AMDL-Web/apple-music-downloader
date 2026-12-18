@@ -8,16 +8,20 @@ import (
 	"crypto/md5"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/db"
 	"amdl/internal/domain"
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
@@ -26,11 +30,23 @@ import (
 
 type fakeMusicVideoCatalog struct {
 	fakeDownloaderCatalog
-	mv applemusic.Song
+	mv       applemusic.Song
+	byID     map[string]applemusic.Song
+	coverErr error
 }
 
-func (f fakeMusicVideoCatalog) MusicVideo(_ context.Context, _, _ string) (applemusic.Song, error) {
+func (f fakeMusicVideoCatalog) MusicVideo(_ context.Context, _, id string) (applemusic.Song, error) {
+	if s, ok := f.byID[id]; ok {
+		return s, nil
+	}
 	return f.mv, nil
+}
+
+func (f fakeMusicVideoCatalog) FetchCover(_ context.Context, _ []string, _, _ string) ([]byte, error) {
+	if f.coverErr != nil {
+		return nil, f.coverErr
+	}
+	return nil, nil
 }
 
 func makeSyntheticClassicM4VForTest(videoSamples, audioSamples [][]byte, videoKey, audioKey amclassic.TrackKey) []byte {
@@ -142,6 +158,8 @@ func TestProcessMusicVideoSimulate(t *testing.T) {
 	t.Parallel()
 	cfg := config.Default()
 	cfg.Simulate.Enabled = true
+	cfg.Simulate.MinSpeedKBps = 1_000_000
+	cfg.Simulate.MaxSpeedKBps = 2_000_000
 	cfg.Download.DownloadsDir = t.TempDir()
 	cfg.Download.TempDir = t.TempDir()
 
@@ -164,11 +182,15 @@ func TestProcessMusicVideoSimulate(t *testing.T) {
 	if err := d.ProcessJob(t.Context(), job, reporter); err != nil {
 		t.Fatalf("ProcessJob(simulate music-video): %v", err)
 	}
-	if len(reporter.items) != 1 || reporter.items[0].Status != domain.ItemCompleted {
-		t.Fatalf("items = %+v, want 1 completed item", reporter.items)
+	if len(reporter.items) == 0 {
+		t.Fatalf("expected recorded item snapshots")
 	}
-	if !strings.HasSuffix(reporter.items[0].OutputPath, ".m4v") {
-		t.Fatalf("OutputPath = %q, want .m4v suffix", reporter.items[0].OutputPath)
+	final := reporter.items[len(reporter.items)-1]
+	if final.Status != domain.ItemCompleted || final.Kind != string(applemusic.TypeVideo) {
+		t.Fatalf("final item = %+v, want completed music-video", final)
+	}
+	if !strings.HasSuffix(final.OutputPath, ".m4v") {
+		t.Fatalf("OutputPath = %q, want .m4v suffix", final.OutputPath)
 	}
 }
 
@@ -294,6 +316,12 @@ func TestProcessMusicVideoDownloadsDecryptsTagsAndSkipsExisting(t *testing.T) {
 	if tags.Title != mv.Name || tags.Artist != mv.ArtistName {
 		t.Fatalf("written tags = %+v, want title=%q artist=%q", tags, mv.Name, mv.ArtistName)
 	}
+	if tags.MediaType != ammp4.MediaTypeMusicVideo {
+		t.Fatalf("written tags.MediaType = %d, want %d (MediaTypeMusicVideo)", tags.MediaType, ammp4.MediaTypeMusicVideo)
+	}
+	if final.Kind != string(applemusic.TypeVideo) {
+		t.Fatalf("final.Kind = %q, want %q", final.Kind, applemusic.TypeVideo)
+	}
 
 	// Second run with overwrite_existing=false keeps the file and skips.
 	reporter2 := &recordingReporter{}
@@ -304,6 +332,557 @@ func TestProcessMusicVideoDownloadsDecryptsTagsAndSkipsExisting(t *testing.T) {
 	}
 	if len(reporter2.items) == 0 || reporter2.items[len(reporter2.items)-1].Status != domain.ItemSkipped {
 		t.Fatalf("second run items = %+v, want skipped", reporter2.items)
+	}
+	if got := reporter2.items[len(reporter2.items)-1].Codec; got != "h264" {
+		t.Fatalf("adopted music video codec = %q, want h264", got)
+	}
+}
+
+func TestMusicVideoCodecTemplateHonorsOverwriteFalse(t *testing.T) {
+	t.Parallel()
+
+	videoKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x11}, 16), IV: bytes.Repeat([]byte{0x22}, 16)}
+	audioKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x33}, 16), IV: bytes.Repeat([]byte{0x44}, 16)}
+	rawBytes := makeSyntheticClassicM4VForTest(
+		[][]byte{bytes.Repeat([]byte("V123456789012345"), 4)},
+		[][]byte{bytes.Repeat([]byte("A123456789012345"), 4)},
+		videoKey, audioKey,
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "mv.m4v", time.Time{}, bytes.NewReader(rawBytes))
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.OverwriteExisting = false
+	cfg.Download.EmbedCover = false
+	cfg.Download.MusicVideoPathFormat = "music-videos/{ArtistName}/{SongName} [{Codec}]"
+
+	mv := applemusic.Song{ID: "1558533900", Kind: applemusic.TypeVideo, Name: "Hero", ArtistName: "Artist"}
+	existingPath := filepath.Join(cfg.Download.DownloadsDir, "music-videos", "Artist", "Hero [H264].m4v")
+	if err := os.MkdirAll(filepath.Dir(existingPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := []byte("DO-NOT-OVERWRITE-EXISTING-M4V")
+	if err := os.WriteFile(existingPath, sentinel, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+		Title: mv.Name,
+		Assets: []amclassic.ClassicAsset{{
+			Flavor: "1080p", URL: srv.URL + "/mv.m4v", FileSize: int64(len(rawBytes)),
+			FileExtension: "m4v", Kind: "music-video",
+			Sinfs: []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+		}},
+		DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+			return map[string]amclassic.TrackKey{"video": videoKey, "audio": audioKey}, nil
+		},
+	})
+
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeMusicVideoCatalog{mv: mv},
+		wrapper: fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp},
+		http:    srv.Client(),
+	})
+
+	reporter := &recordingReporter{}
+	job := domain.Job{
+		ID:           "job-mv-codec-tpl",
+		Input:        "https://music.apple.com/us/music-video/hero/1558533900",
+		CanonicalKey: "music-video:us:1558533900",
+	}
+	if err := d.ProcessJob(t.Context(), job, reporter); err != nil {
+		t.Fatalf("ProcessJob: %v", err)
+	}
+	final := reporter.items[len(reporter.items)-1]
+	if final.Status != domain.ItemSkipped {
+		t.Fatalf("final status = %q, want skipped_existing", final.Status)
+	}
+	gotBytes, err := os.ReadFile(existingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotBytes, sentinel) {
+		t.Fatalf("existing file was overwritten! got %d bytes instead of sentinel", len(gotBytes))
+	}
+}
+
+func TestMusicVideoSameNameDifferentIDDisambiguatesSequentialAndConcurrent(t *testing.T) {
+	t.Parallel()
+
+	videoKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x11}, 16), IV: bytes.Repeat([]byte{0x22}, 16)}
+	audioKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x33}, 16), IV: bytes.Repeat([]byte{0x44}, 16)}
+	rawBytes := makeSyntheticClassicM4VForTest(
+		[][]byte{bytes.Repeat([]byte("V-COLLIDE-PAYLOAD"), 4)},
+		[][]byte{bytes.Repeat([]byte("A-COLLIDE-PAYLOAD"), 4)},
+		videoKey, audioKey,
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "mv.m4v", time.Time{}, bytes.NewReader(rawBytes))
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.OverwriteExisting = false
+	cfg.Download.EmbedCover = false
+
+	store, err := db.OpenWith(filepath.Join(t.TempDir(), "amdl.db"), db.Options{DownloadsDir: cfg.Download.DownloadsDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mv1 := applemusic.Song{ID: "1558533900", Kind: applemusic.TypeVideo, Name: "Same Name", ArtistName: "Same Artist"}
+	mv2 := applemusic.Song{ID: "1558533901", Kind: applemusic.TypeVideo, Name: "Same Name", ArtistName: "Same Artist"}
+	mv3 := applemusic.Song{ID: "1558533902", Kind: applemusic.TypeVideo, Name: "Concurrent Name", ArtistName: "Same Artist"}
+	mv4 := applemusic.Song{ID: "1558533903", Kind: applemusic.TypeVideo, Name: "Concurrent Name", ArtistName: "Same Artist"}
+
+	disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+		Assets: []amclassic.ClassicAsset{{
+			Flavor: "1080p", URL: srv.URL + "/mv.m4v", FileSize: int64(len(rawBytes)),
+			FileExtension: "m4v", Kind: "music-video",
+			Sinfs: []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+		}},
+		DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+			return map[string]amclassic.TrackKey{"video": videoKey, "audio": audioKey}, nil
+		},
+	})
+
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeMusicVideoCatalog{byID: map[string]applemusic.Song{mv1.ID: mv1, mv2.ID: mv2, mv3.ID: mv3, mv4.ID: mv4}},
+		wrapper: fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp},
+		http:    srv.Client(),
+	})
+	d.SetFilePathOwnerChecker(store)
+
+	// Sequential: mv2 collides with on-disk cnID of mv1 -> gets [1558533901] suffix.
+	rep1, rep2 := &recordingReporter{}, &recordingReporter{}
+	if err := d.ProcessJob(t.Context(), domain.Job{ID: "j1", Input: "https://music.apple.com/us/music-video/x/" + mv1.ID, CanonicalKey: "music-video:us:" + mv1.ID}, rep1); err != nil {
+		t.Fatalf("mv1: %v", err)
+	}
+	if err := d.ProcessJob(t.Context(), domain.Job{ID: "j2", Input: "https://music.apple.com/us/music-video/x/" + mv2.ID, CanonicalKey: "music-video:us:" + mv2.ID}, rep2); err != nil {
+		t.Fatalf("mv2: %v", err)
+	}
+	p1 := rep1.items[len(rep1.items)-1].OutputPath
+	p2 := rep2.items[len(rep2.items)-1].OutputPath
+	if rep1.items[len(rep1.items)-1].Status != domain.ItemCompleted || rep2.items[len(rep2.items)-1].Status != domain.ItemCompleted {
+		t.Fatalf("expected both sequential MVs completed: %+v vs %+v", rep1.items[len(rep1.items)-1], rep2.items[len(rep2.items)-1])
+	}
+	if p1 == p2 || !strings.Contains(p2, "["+mv2.ID+"]") {
+		t.Fatalf("expected disambiguated paths, got p1=%q p2=%q", p1, p2)
+	}
+
+	// Concurrent under -race: mv3 & mv4 race on identical artist/title.
+	rep3, rep4 := &recordingReporter{}, &recordingReporter{}
+	var wg sync.WaitGroup
+	var err3, err4 error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		err3 = d.ProcessJob(t.Context(), domain.Job{ID: "j3", Input: "https://music.apple.com/us/music-video/x/" + mv3.ID, CanonicalKey: "music-video:us:" + mv3.ID}, rep3)
+	}()
+	go func() {
+		defer wg.Done()
+		err4 = d.ProcessJob(t.Context(), domain.Job{ID: "j4", Input: "https://music.apple.com/us/music-video/x/" + mv4.ID, CanonicalKey: "music-video:us:" + mv4.ID}, rep4)
+	}()
+	wg.Wait()
+	if err3 != nil || err4 != nil {
+		t.Fatalf("concurrent MVs failed: err3=%v err4=%v", err3, err4)
+	}
+	p3 := rep3.items[len(rep3.items)-1].OutputPath
+	p4 := rep4.items[len(rep4.items)-1].OutputPath
+	if p3 == p4 {
+		t.Fatalf("concurrent distinct MVs collided on same path %q", p3)
+	}
+}
+
+func TestMusicVideoRespectsGlobalDownloadLimit(t *testing.T) {
+	t.Parallel()
+
+	videoKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x11}, 16), IV: bytes.Repeat([]byte{0x22}, 16)}
+	audioKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x33}, 16), IV: bytes.Repeat([]byte{0x44}, 16)}
+	rawBytes := makeSyntheticClassicM4VForTest(
+		[][]byte{bytes.Repeat([]byte("V-LIMIT-PAYLOAD!"), 4)},
+		[][]byte{bytes.Repeat([]byte("A-LIMIT-PAYLOAD!"), 4)},
+		videoKey, audioKey,
+	)
+
+	var fetchStarted atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetchStarted.Store(true)
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "mv.m4v", time.Time{}, bytes.NewReader(rawBytes))
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.MaxParallelDownloads = 1
+	cfg.Download.EmbedCover = false
+
+	mv := applemusic.Song{ID: "1558533910", Kind: applemusic.TypeVideo, Name: "Bounded", ArtistName: "Artist"}
+	disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+		Assets: []amclassic.ClassicAsset{{
+			Flavor: "1080p", URL: srv.URL + "/mv.m4v", FileSize: int64(len(rawBytes)),
+			FileExtension: "m4v", Kind: "music-video",
+			Sinfs: []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+		}},
+		DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+			return map[string]amclassic.TrackKey{"video": videoKey, "audio": audioKey}, nil
+		},
+	})
+
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeMusicVideoCatalog{mv: mv},
+		wrapper: fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp},
+		http:    srv.Client(),
+	})
+
+	// Hold the single global download permit.
+	release, err := d.downloadLimit.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doneCh := make(chan error, 1)
+	reporter := &recordingReporter{}
+	go func() {
+		doneCh <- d.ProcessJob(t.Context(), domain.Job{
+			ID:           "job-mv-limit",
+			Input:        "https://music.apple.com/us/music-video/bounded/1558533910",
+			CanonicalKey: "music-video:us:1558533910",
+		}, reporter)
+	}()
+
+	time.Sleep(80 * time.Millisecond)
+	if fetchStarted.Load() {
+		release()
+		t.Fatalf("MV download bypassed downloadLimit semaphore!")
+	}
+	release()
+	if err := <-doneCh; err != nil {
+		t.Fatalf("ProcessJob after releasing permit: %v", err)
+	}
+}
+
+func TestMusicVideoFallbackOnHTTP404AndMD5Mismatch(t *testing.T) {
+	t.Parallel()
+
+	videoKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x11}, 16), IV: bytes.Repeat([]byte{0x22}, 16)}
+	audioKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x33}, 16), IV: bytes.Repeat([]byte{0x44}, 16)}
+	rawBytes := makeSyntheticClassicM4VForTest(
+		[][]byte{bytes.Repeat([]byte("V-FALLBACK-DATA!"), 4)},
+		[][]byte{bytes.Repeat([]byte("A-FALLBACK-DATA!"), 4)},
+		videoKey, audioKey,
+	)
+	goodSum := md5.Sum(rawBytes)
+	goodMD5 := hex.EncodeToString(goodSum[:])
+
+	for _, tc := range []struct {
+		name      string
+		bad1080   bool
+		badMD5    bool
+	}{
+		{name: "http_404_on_1080p_falls_back_to_720p", bad1080: true},
+		{name: "md5_mismatch_on_1080p_falls_back_to_720p", badMD5: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/mv-1080p.m4v" && tc.bad1080 {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "video/mp4")
+				http.ServeContent(w, r, "mv.m4v", time.Time{}, bytes.NewReader(rawBytes))
+			}))
+			defer srv.Close()
+
+			cfg := config.Default()
+			cfg.Download.DownloadsDir = t.TempDir()
+			cfg.Download.TempDir = t.TempDir()
+			cfg.Download.MaxAttempts = 1
+			cfg.Download.CheckIntegrity = true
+			cfg.Download.EmbedCover = false
+
+			md51080 := goodMD5
+			if tc.badMD5 {
+				md51080 = "00000000000000000000000000000000"
+			}
+			mv := applemusic.Song{ID: "1558533920", Kind: applemusic.TypeVideo, Name: "Fallback", ArtistName: "Artist"}
+			disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+				Assets: []amclassic.ClassicAsset{
+					{
+						Flavor: "1080p", URL: srv.URL + "/mv-1080p.m4v", FileSize: int64(len(rawBytes)),
+						FileExtension: "m4v", Kind: "music-video", MD5: md51080,
+						Sinfs: []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+					},
+					{
+						Flavor: "720p", URL: srv.URL + "/mv-720p.m4v", FileSize: int64(len(rawBytes)),
+						FileExtension: "m4v", Kind: "music-video", MD5: goodMD5,
+						Sinfs: []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+					},
+				},
+				DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+					return map[string]amclassic.TrackKey{"video": videoKey, "audio": audioKey}, nil
+				},
+			})
+
+			d := newTestDownloader(&Downloader{
+				cfg:     cfg,
+				catalog: fakeMusicVideoCatalog{mv: mv},
+				wrapper: fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp},
+				http:    srv.Client(),
+			})
+			reporter := &recordingReporter{}
+			if err := d.ProcessJob(t.Context(), domain.Job{
+				ID:           "job-" + tc.name,
+				Input:        "https://music.apple.com/us/music-video/fallback/1558533920",
+				CanonicalKey: "music-video:us:1558533920",
+			}, reporter); err != nil {
+				t.Fatalf("ProcessJob(%s): %v", tc.name, err)
+			}
+			final := reporter.items[len(reporter.items)-1]
+			if final.Status != domain.ItemCompleted {
+				t.Fatalf("final status = %q, want completed", final.Status)
+			}
+			var sawFallback bool
+			for _, ev := range reporter.events {
+				if ev.Type == domain.EventCodecFallback {
+					sawFallback = true
+				}
+			}
+			if !sawFallback {
+				t.Fatalf("expected EventCodecFallback on 1080p -> 720p fallback")
+			}
+		})
+	}
+}
+
+func TestMusicVideoRestartRecoveryPreservesCompletedItem(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+
+	mv := applemusic.Song{ID: "1558533930", Kind: applemusic.TypeVideo, Name: "Recovered", ArtistName: "Artist"}
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeMusicVideoCatalog{mv: mv},
+		// classicDispatch intentionally nil: if recovery tries to re-run, it will fail!
+		wrapper: fakeDownloaderWrapper{status: readyWrapper},
+	})
+
+	reporter := &recordingReporter{
+		existing: []domain.JobItem{{
+			ID:         "item-prev",
+			JobID:      "job-mv-recover",
+			AdamID:     mv.ID,
+			Kind:       string(applemusic.TypeVideo),
+			Index:      1,
+			Title:      mv.Name,
+			Status:     domain.ItemCompleted,
+			OutputPath: filepath.Join(cfg.Download.DownloadsDir, "music-videos", "Artist", "Recovered.m4v"),
+		}},
+	}
+	if err := d.ProcessJob(t.Context(), domain.Job{
+		ID:           "job-mv-recover",
+		Input:        "https://music.apple.com/us/music-video/recovered/1558533930",
+		CanonicalKey: "music-video:us:1558533930",
+	}, reporter); err != nil {
+		t.Fatalf("ProcessJob(restart recovery): %v", err)
+	}
+	for _, item := range reporter.items {
+		if item.Status != domain.ItemCompleted {
+			t.Fatalf("recovery mutated item to %q, want preserved ItemCompleted", item.Status)
+		}
+	}
+	if len(reporter.added) != 0 {
+		t.Fatalf("recovery created %d duplicate items, want 0", len(reporter.added))
+	}
+}
+
+func TestMusicVideoProgressBoundedDispatchSyncAndCoverErrorEvent(t *testing.T) {
+	t.Parallel()
+
+	videoKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x11}, 16), IV: bytes.Repeat([]byte{0x22}, 16)}
+	audioKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x33}, 16), IV: bytes.Repeat([]byte{0x44}, 16)}
+	// Build 1000 video samples to verify progressGate coalesces decrypt events.
+	videoSamples := make([][]byte, 1000)
+	for i := range videoSamples {
+		videoSamples[i] = bytes.Repeat([]byte{byte(i)}, 64)
+	}
+	rawBytes := makeSyntheticClassicM4VForTest(videoSamples, [][]byte{bytes.Repeat([]byte("A"), 64)}, videoKey, audioKey)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "mv.m4v", time.Time{}, bytes.NewReader(rawBytes))
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.ProgressEventIntervalMS = 0
+	cfg.Download.MaxAttempts = 1
+	cfg.Download.EmbedCover = true
+
+	// Catalog returns minimal metadata (only ID), dispatch enriches Title/Artist/Artwork.
+	mv := applemusic.Song{ID: "1558533940", Kind: applemusic.TypeVideo, Name: "1558533940"}
+	disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+		Title: "Dispatch Enriched Title",
+		Assets: []amclassic.ClassicAsset{{
+			Flavor: "1080p", URL: srv.URL + "/mv.m4v", FileSize: int64(len(rawBytes)),
+			FileExtension: "m4v", Kind: "music-video",
+			ArtworkURL: "https://example.invalid/cover.jpg",
+			Metadata:   map[string]any{"artistName": "Dispatch Artist", "playlistName": "Dispatch Album"},
+			Sinfs:      []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+		}},
+		DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+			return map[string]amclassic.TrackKey{"video": videoKey, "audio": audioKey}, nil
+		},
+	})
+
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeMusicVideoCatalog{mv: mv, coverErr: errors.New("cdn cover 503")},
+		wrapper: fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp},
+		http:    srv.Client(),
+	})
+
+	reporter := &jobCapturingReporter{recordingReporter: &recordingReporter{}}
+	if err := d.ProcessJob(t.Context(), domain.Job{
+		ID:           "job-mv-bounded",
+		Input:        "https://music.apple.com/us/music-video/x/1558533940",
+		CanonicalKey: "music-video:us:1558533940",
+	}, reporter); err != nil {
+		t.Fatalf("ProcessJob: %v", err)
+	}
+
+	var progressEvents, coverFailEvents int
+	for _, ev := range reporter.events {
+		switch ev.Type {
+		case domain.EventItemProgress:
+			progressEvents++
+		case domain.EventStandaloneCoverFailed:
+			coverFailEvents++
+		}
+	}
+	if progressEvents > 250 {
+		t.Fatalf("progress events = %d for 1000 samples (expected bounded whole-percent gate <= 250)", progressEvents)
+	}
+	if coverFailEvents == 0 {
+		t.Fatalf("expected EventStandaloneCoverFailed when embedded cover fetch failed")
+	}
+	final := reporter.items[len(reporter.items)-1]
+	if final.Title != "Dispatch Enriched Title" || final.Artist != "Dispatch Artist" {
+		t.Fatalf("expected dispatch metadata synced to item, got title=%q artist=%q", final.Title, final.Artist)
+	}
+	if reporter.lastJob.Title != "Dispatch Enriched Title" || reporter.lastJob.ArtistName != "Dispatch Artist" {
+		t.Fatalf("expected dispatch metadata synced to job, got title=%q artist=%q", reporter.lastJob.Title, reporter.lastJob.ArtistName)
+	}
+}
+
+type jobCapturingReporter struct {
+	*recordingReporter
+	lastJob domain.Job
+}
+
+func (r *jobCapturingReporter) SetJob(ctx context.Context, job *domain.Job) error {
+	r.lastJob = *job
+	return r.recordingReporter.SetJob(ctx, job)
+}
+
+func TestEmbeddedMusicVideoInAlbumDownloadsThroughUnifiedPipeline(t *testing.T) {
+	t.Parallel()
+
+	videoKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x11}, 16), IV: bytes.Repeat([]byte{0x22}, 16)}
+	audioKey := amclassic.TrackKey{Key: bytes.Repeat([]byte{0x33}, 16), IV: bytes.Repeat([]byte{0x44}, 16)}
+	rawBytes := makeSyntheticClassicM4VForTest(
+		[][]byte{bytes.Repeat([]byte("V-EMBEDDED-ALBUM"), 4)},
+		[][]byte{bytes.Repeat([]byte("A-EMBEDDED-ALBUM"), 4)},
+		videoKey, audioKey,
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "mv.m4v", time.Time{}, bytes.NewReader(rawBytes))
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.EmbedCover = false
+
+	album := applemusic.Collection{
+		ID:     "alb-mixed",
+		Type:   applemusic.TypeAlbum,
+		Name:   "Mixed Release",
+		Artist: "Band",
+		Tracks: []applemusic.Song{{
+			ID: "mv-embedded-1", Kind: applemusic.TypeVideo,
+			Name: "Bonus Video", ArtistName: "Band", AlbumName: "Mixed Release", AlbumArtist: "Band",
+			DiscNumber: 1, TrackNumber: 1, TrackCount: 1, DiscCount: 1,
+		}},
+	}
+	disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+		Assets: []amclassic.ClassicAsset{{
+			Flavor: "1080p", URL: srv.URL + "/mv.m4v", FileSize: int64(len(rawBytes)),
+			FileExtension: "m4v", Kind: "music-video",
+			Sinfs: []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+		}},
+		DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+			return map[string]amclassic.TrackKey{"video": videoKey, "audio": audioKey}, nil
+		},
+	})
+
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeDownloaderCatalog{album: album},
+		wrapper: fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp},
+		http:    srv.Client(),
+	})
+
+	reporter := &recordingReporter{}
+	if err := d.ProcessJob(t.Context(), domain.Job{
+		ID:           "job-mixed-alb",
+		Input:        "https://music.apple.com/cn/album/mixed-release/alb-mixed",
+		CanonicalKey: "album:cn:alb-mixed",
+	}, reporter); err != nil {
+		t.Fatalf("ProcessJob(album with embedded MV): %v", err)
+	}
+	final := reporter.items[len(reporter.items)-1]
+	if final.Status != domain.ItemCompleted || final.Kind != string(applemusic.TypeVideo) {
+		t.Fatalf("embedded MV item = %+v, want completed music-video", final)
+	}
+	if !strings.HasSuffix(final.OutputPath, ".m4v") {
+		t.Fatalf("embedded MV OutputPath = %q, want .m4v inside album directory", final.OutputPath)
+	}
+	outBytes, err := os.ReadFile(final.OutputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags, err := ammp4.ReadTags(bytes.NewReader(outBytes), int64(len(outBytes)))
+	if err != nil {
+		t.Fatalf("ReadTags: %v", err)
+	}
+	if tags.MediaType != ammp4.MediaTypeMusicVideo {
+		t.Fatalf("embedded MV stik = %d, want %d", tags.MediaType, ammp4.MediaTypeMusicVideo)
 	}
 }
 

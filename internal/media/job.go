@@ -314,18 +314,13 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 			return err
 		}
 		parsed.Storefront = readSF
-		job.Type = string(parsed.Type)
-		job.Storefront = parsed.Storefront
-		if err := reporter.SetJob(ctx, &job); err != nil {
+		d.storefront = readSF
+	} else {
+		// The signed-in accounts may change between submission and execution, so
+		// retain a defensive check even though Submit already validated this storefront.
+		if err := d.validateStorefront(ctx, parsed.Storefront, "the link's storefront"); err != nil {
 			return err
 		}
-		return d.processMusicVideo(ctx, job, parsed, reporter)
-	}
-
-	// The signed-in accounts may change between submission and execution, so
-	// retain a defensive check even though Submit already validated this storefront.
-	if err := d.validateStorefront(ctx, parsed.Storefront, "the link's storefront"); err != nil {
-		return err
 	}
 	job.Type = string(parsed.Type)
 	job.Storefront = parsed.Storefront
@@ -836,7 +831,7 @@ func syncJobItems(ctx context.Context, job domain.Job, tracks []applemusic.Song,
 			continue
 		}
 		items[i] = domain.JobItem{
-			ID: ids.NewID("item"), JobID: job.ID, AdamID: track.ID, Kind: "song", Index: i + 1,
+			ID: ids.NewID("item"), JobID: job.ID, AdamID: track.ID, Kind: string(track.MediaKind()), Index: i + 1,
 			Title: track.Name, Artist: track.ArtistName, Album: track.AlbumName, DurationMS: track.DurationInMillis,
 			ArtworkURL: firstNonEmpty(track.ArtworkURL, track.AlbumArtworkURL), HasLyrics: track.HasLyrics,
 			Status: domain.ItemQueued,

@@ -60,7 +60,7 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 	if !ok {
 		return fmt.Errorf("run %s downloads %s %s, but its reporter keeps no records", job.ID, job.ResourceKind, job.ResourceID)
 	}
-	if job.ResourceKind != domain.ResourceAlbum && job.ResourceKind != domain.ResourcePlaylist {
+	if job.ResourceKind != domain.ResourceAlbum && job.ResourceKind != domain.ResourcePlaylist && job.ResourceKind != domain.ResourceMusicVideo {
 		return fmt.Errorf("run %s: unknown record kind %q", job.ID, job.ResourceKind)
 	}
 	pin, err := record.RecordPin(ctx, job.ResourceKind, job.ResourceID)
@@ -170,23 +170,25 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		stopCoverWarmup = d.prefetchEmbeddedCoversForTracks(ctx, parsed.Type, plannedTracks, resolved.ArtworkURL)
 		defer stopCoverWarmup()
 
-		// Detach cancellation from ctx so a slow standalone cover (such as
-		// saveArtistCover on a degraded CDN edge) can finish in d.background
-		// after all audio tracks complete, while explicit job cancellation or
-		// shutdown still cancels it promptly below. The background timeout only
-		// starts once audio finishes and cover writes detach, so a long album
-		// download never causes the cover deadline to expire mid-run.
-		var coverCtx context.Context
-		coverCtx, cancelCover = context.WithCancelCause(context.WithoutCancel(ctx))
-		defer func() {
-			if !coverDetached {
-				cancelCover(nil)
-			}
-		}()
-		coverDone = make(chan error, 1)
-		go func() {
-			coverDone <- d.saveRecordCovers(coverCtx, job, parsed, resolved, record, reporter, false)
-		}()
+		if parsed.Type != applemusic.TypeVideo {
+			// Detach cancellation from ctx so a slow standalone cover (such as
+			// saveArtistCover on a degraded CDN edge) can finish in d.background
+			// after all audio tracks complete, while explicit job cancellation or
+			// shutdown still cancels it promptly below. The background timeout only
+			// starts once audio finishes and cover writes detach, so a long album
+			// download never causes the cover deadline to expire mid-run.
+			var coverCtx context.Context
+			coverCtx, cancelCover = context.WithCancelCause(context.WithoutCancel(ctx))
+			defer func() {
+				if !coverDetached {
+					cancelCover(nil)
+				}
+			}()
+			coverDone = make(chan error, 1)
+			go func() {
+				coverDone <- d.saveRecordCovers(coverCtx, job, parsed, resolved, record, reporter, false)
+			}()
+		}
 	}
 	stopPrefetch := func() {}
 	if plan.Scope == jobs.ScopeLyrics {
@@ -289,6 +291,49 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 // parsed's storefront. Found nowhere, the record is marked not_in_storefront
 // and the run fails without counting a failure against any slot.
 func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *applemusic.ParsedURL, record jobs.RecordReporter, reporter jobs.Reporter) (resolvedCollection, error) {
+	if parsed.Type == applemusic.TypeVideo {
+		readMV := func(storefront string) (applemusic.Song, error) {
+			return d.resolveMusicVideo(ctx, storefront, parsed.ID)
+		}
+		song, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (applemusic.Song, error) {
+			return readMV(parsed.Storefront)
+		}, func(failure retryFailure) {
+			d.emitRetryEvent(ctx, reporter, job.ID, nil, "resolve_tracks", "", failure)
+		})
+		if err != nil && ctx.Err() == nil && isCatalogNotFound(err) {
+			for _, other := range d.otherStorefronts(parsed.Storefront) {
+				if d.validateStorefront(ctx, other, "another account's storefront") != nil {
+					continue
+				}
+				found, otherErr := readMV(other)
+				if otherErr != nil {
+					continue
+				}
+				if pinErr := record.SetRecordPin(ctx, job.ResourceKind, job.ResourceID, other); pinErr != nil {
+					return resolvedCollection{}, errors.Join(err, pinErr)
+				}
+				logging.FromContext(ctx, d.logger).Info("record found in another account's storefront; pinned there",
+					"from", parsed.Storefront, "to", other)
+				parsed.Storefront, song, err = other, found, nil
+				break
+			}
+		}
+		if err != nil {
+			if ctx.Err() == nil && isCatalogNotFound(err) {
+				if stateErr := record.SetCatalogState(ctx, job.ResourceKind, job.ResourceID, domain.CatalogNotInStorefront); stateErr != nil {
+					return resolvedCollection{}, errors.Join(err, stateErr)
+				}
+			}
+			return resolvedCollection{}, err
+		}
+		if song.ID == "" {
+			song.ID = parsed.ID
+		}
+		if err := record.ApplyMusicVideoRead(ctx, musicVideoRead(song, parsed.Storefront)); err != nil {
+			return resolvedCollection{}, fmt.Errorf("store the read of music video %s: %w", parsed.ID, err)
+		}
+		return musicVideoCollection(song), nil
+	}
 	read := func(storefront string) (applemusic.Collection, error) {
 		if parsed.Type == applemusic.TypeAlbum {
 			return d.catalog.Album(ctx, storefront, parsed.ID)
@@ -513,7 +558,7 @@ func albumRead(album applemusic.Collection, storefront string) db.AlbumRead {
 			read.Album.UPC = t.UPC
 		}
 		read.Tracks = append(read.Tracks, domain.Track{
-			AlbumID: album.ID, SongID: t.ID, DiscNumber: t.DiscNumber, TrackNumber: t.TrackNumber, SongNumber: numbers[i],
+			AlbumID: album.ID, SongID: t.ID, Kind: string(t.MediaKind()), DiscNumber: t.DiscNumber, TrackNumber: t.TrackNumber, SongNumber: numbers[i],
 			Name: t.Name, ArtistName: t.ArtistName, DurationMS: t.DurationInMillis, HasLyrics: t.HasLyrics, ISRC: t.ISRC,
 		})
 	}
@@ -540,11 +585,33 @@ func playlistRead(playlist applemusic.Collection, storefront string) db.Playlist
 		}
 		seen[t.ID] = true
 		read.Tracks = append(read.Tracks, domain.PlaylistTrack{
-			PlaylistID: playlist.ID, SongID: t.ID, Position: i + 1, Name: t.Name, ArtistName: t.ArtistName, AlbumName: t.AlbumName,
+			PlaylistID: playlist.ID, SongID: t.ID, Kind: string(t.MediaKind()), Position: i + 1, Name: t.Name, ArtistName: t.ArtistName, AlbumName: t.AlbumName,
 			DurationMS: t.DurationInMillis, HasLyrics: t.HasLyrics,
 		})
 	}
 	return read
+}
+
+func musicVideoRead(song applemusic.Song, storefront string) db.MusicVideoRead {
+	artworkURL, colors := song.DisplayArtwork()
+	return db.MusicVideoRead{
+		MusicVideo: domain.MusicVideo{
+			ID:            song.ID,
+			Name:          song.Name,
+			ArtistName:    song.ArtistName,
+			ArtistID:      song.ArtistID,
+			ArtistURL:     song.ArtistURL,
+			AlbumName:     song.AlbumName,
+			AlbumID:       song.AlbumID,
+			ReleaseDate:   song.ReleaseDate,
+			Genre:         applemusic.PrimaryGenre(song.GenreNames),
+			DurationMS:    song.DurationInMillis,
+			ISRC:          song.ISRC,
+			ContentRating: song.ContentRating,
+			Artwork:       domain.Artwork{URL: artworkURL, Colors: artworkColors(colors)},
+		},
+		Storefront: storefront,
+	}
 }
 
 func artworkColors(c applemusic.ArtworkColors) domain.ArtworkColors {

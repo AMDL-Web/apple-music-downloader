@@ -92,6 +92,9 @@ func (p *MP4Processor) writeMetadataWithOptions(ctx context.Context, path string
 		Custom:          custom,
 		MultiCustom:     multiCustom,
 	}
+	if song.IsMusicVideo() {
+		tags.MediaType = ammp4.MediaTypeMusicVideo
+	}
 	switch song.ContentRating {
 	case "explicit":
 		tags.Advisory = ammp4.AdvisoryExplicit

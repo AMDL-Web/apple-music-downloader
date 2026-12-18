@@ -122,6 +122,7 @@ type RecordReporter interface {
 	Reporter
 	ApplyAlbumRead(ctx context.Context, read db.AlbumRead) error
 	ApplyPlaylistRead(ctx context.Context, read db.PlaylistRead) error
+	ApplyMusicVideoRead(ctx context.Context, read db.MusicVideoRead) error
 	SetCatalogState(ctx context.Context, kind domain.ResourceKind, id string, state domain.CatalogState) error
 	PlanRun(ctx context.Context, job domain.Job) (Plan, error)
 	ClaimSlot(ctx context.Context, runID string, key domain.FileKey, path string) error
@@ -169,6 +170,13 @@ func (m *Manager) ApplyPlaylistRead(ctx context.Context, read db.PlaylistRead) e
 		read.Now = time.Now().UTC()
 	}
 	return m.store.ApplyPlaylistRead(ctx, read)
+}
+
+func (m *Manager) ApplyMusicVideoRead(ctx context.Context, read db.MusicVideoRead) error {
+	if read.Now.IsZero() {
+		read.Now = time.Now().UTC()
+	}
+	return m.store.ApplyMusicVideoRead(ctx, read)
 }
 
 func (m *Manager) SetCatalogState(ctx context.Context, kind domain.ResourceKind, id string, state domain.CatalogState) error {
@@ -245,8 +253,12 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 			}
 			reused[item.ID] = true
 		} else {
+			kind := slot.Kind
+			if kind == "" {
+				kind = "song"
+			}
 			item := domain.JobItem{
-				ID: ids.NewID("item"), JobID: job.ID, AdamID: f.SongID, Kind: "song", Index: slot.Position,
+				ID: ids.NewID("item"), JobID: job.ID, AdamID: f.SongID, Kind: kind, Index: slot.Position,
 				Title: slot.Name, Artist: slot.ArtistName, DurationMS: slot.DurationMS, Status: domain.ItemQueued,
 				Slot: f.Slot, OwnerKind: f.OwnerKind, OwnerID: f.OwnerID, CreatedAt: now, UpdatedAt: now,
 			}

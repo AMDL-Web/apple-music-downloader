@@ -281,6 +281,8 @@ type stagedFile struct {
 	// (used for Classic .m4p downloads whose upstream 512 KiB leading free box
 	// would otherwise bloat small-cover tracks and cause Mutagen to shift mdat).
 	maxFreePadding int
+	// isVideo marks a Classic .m4v music-video staged file.
+	isVideo bool
 }
 
 type decryptRequest struct {
@@ -408,8 +410,15 @@ func (m realMedia) wantProgressiveFLAC(codec string) bool {
 
 func (m realMedia) stage(em encryptedMedia) (stagedFile, func(), error) {
 	pattern := "flat-*.m4a"
-	if m.wantProgressiveFLAC(em.codec) {
-		pattern = "flat-*.flac"
+	isVideo := false
+	switch strings.ToLower(strings.TrimSpace(em.codec)) {
+	case "m4v", "h264", "hevc":
+		pattern = "flat-*.m4v"
+		isVideo = true
+	default:
+		if m.wantProgressiveFLAC(em.codec) {
+			pattern = "flat-*.flac"
+		}
 	}
 	f, err := os.CreateTemp(m.cfg().Download.TempDir, pattern)
 	if err != nil {
@@ -417,7 +426,7 @@ func (m realMedia) stage(em encryptedMedia) (stagedFile, func(), error) {
 	}
 	path := f.Name()
 	_ = f.Close()
-	return stagedFile{path: path}, func() { _ = os.Remove(path) }, nil
+	return stagedFile{path: path, isVideo: isVideo}, func() { _ = os.Remove(path) }, nil
 }
 
 func (m realMedia) prefetchKeys(ctx context.Context, songID string, keys []string) (bool, error) {
@@ -541,11 +550,15 @@ func (m realMedia) decryptClassic(ctx context.Context, req decryptRequest, hooks
 			hooks.progress(float64(written) / float64(totalSize))
 		}
 	}
+	trackKeys := c.trackKeys
+	if len(trackKeys) == 0 {
+		trackKeys = map[string]amclassic.TrackKey{"audio": c.audioKey}
+	}
 	stats, err := amclassic.DecryptMP4Stream(
 		ctx,
 		req.input,
 		outFile,
-		map[string]amclassic.TrackKey{"audio": c.audioKey},
+		trackKeys,
 		amclassic.DecryptStreamOptions{OnProgress: onProgress},
 	)
 	if err != nil {
@@ -555,7 +568,7 @@ func (m realMedia) decryptClassic(ctx context.Context, req decryptRequest, hooks
 		hooks.afterInput()
 	}
 	var appleLoudness *ammp4.Loudness
-	if stats.TotalBytes > 0 {
+	if !c.isVideo && stats.TotalBytes > 0 {
 		if l, ok := ammp4.ReadLoudnessAt(outFile, int64(stats.TotalBytes)); ok {
 			appleLoudness = &l
 		}
@@ -566,6 +579,9 @@ func (m realMedia) decryptClassic(ctx context.Context, req decryptRequest, hooks
 	}
 	outFile = nil
 
+	if c.isVideo && hooks.outputCodec != nil {
+		hooks.outputCodec(musicVideoCodecFromTracks(stats.TrackCodecs))
+	}
 	if c.sampleRate > 0 && hooks.sampleRate != nil {
 		hooks.sampleRate(c.sampleRate)
 	}
@@ -614,6 +630,26 @@ func (m realMedia) verify(ctx context.Context, staged stagedFile) error {
 }
 
 func (m realMedia) verifyWithSampleRate(ctx context.Context, staged stagedFile, wantSampleRate bool) (int, error) {
+	if staged.isVideo {
+		f, err := os.Open(staged.path)
+		if err != nil {
+			return 0, err
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return 0, err
+		}
+		if _, err := ammp4.ProbeVideoInfo(f, info.Size()); err != nil {
+			return 0, err
+		}
+		if wantSampleRate {
+			if audioInfo, aerr := ammp4.ProbeAudioInfo(f, info.Size()); aerr == nil && audioInfo.SampleRate > 0 {
+				return audioInfo.SampleRate, nil
+			}
+		}
+		return 0, nil
+	}
 	if staged.inlineCheck != nil && staged.inlineCheck.verified {
 		if staged.inlineCheck.err != nil {
 			return 0, staged.inlineCheck.err
