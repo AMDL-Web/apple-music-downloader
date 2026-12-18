@@ -78,8 +78,12 @@ func (a *App) syncedLyrics(travel *ui.Animated, detail func() string) {
 // Reversing the motion keeps the lines already wrapped. Once open, a
 // resize or a track change lays out the whole page immediately.
 func prepareLyricFaces(c *ui.Context, lines []listening.Line, font, width float32, initial int, travel *ui.Animated) ([]lyricFace, func() bool) {
-	const start, end = .06, playerPaneStart - .1
 	const frameBudget = 1500 * time.Microsecond
+	return prepareLyricFacesWithBudget(c, lines, font, width, initial, travel, frameBudget)
+}
+
+func prepareLyricFacesWithBudget(c *ui.Context, lines []listening.Line, font, width float32, initial int, travel *ui.Animated, frameBudget time.Duration) ([]lyricFace, func() bool) {
+	const start, end = .06, playerPaneStart - .1
 	faces := make([]lyricFace, len(lines))
 	if len(lines) == 0 || travel.Peek() >= 1 {
 		for i, line := range lines {
@@ -92,7 +96,6 @@ func prepareLyricFaces(c *ui.Context, lines []listening.Line, font, width float3
 	visLo := max(0, initial-2)
 	visHi := min(len(lines), max(0, initial)+12)
 	goal := 0
-	pumping := false
 	step := func(limit int) {
 		t0 := time.Now()
 		for done < limit {
@@ -109,30 +112,15 @@ func prepareLyricFaces(c *ui.Context, lines []listening.Line, font, width float3
 			ready.Set(true)
 		}
 	}
-	ensurePump := func() {
-		if pumping || done >= len(lines) {
-			return
+	// Register the frame pump on the outer lyricPage owner so ui.Watch
+	// reruns never dispose an active OnFrame callback mid-expansion.
+	pump := ui.OnFrame(func(ui.Frame) bool {
+		if done < goal {
+			step(goal)
 		}
-		pumping = true
-		ui.OnFrame(func(ui.Frame) bool {
-			if done >= len(lines) {
-				pumping = false
-				return false
-			}
-			if done < goal {
-				step(goal)
-			}
-			if done >= len(lines) {
-				pumping = false
-				return false
-			}
-			if done < goal {
-				return true
-			}
-			pumping = false
-			return false
-		})
-	}
+		return done < goal && done < len(lines)
+	})
+	pump.Stop()
 	ui.Watch(func() int {
 		progress := unit((travel.Get() - start) / (end - start))
 		return max(goal, int(progress*float32(len(lines))))
@@ -142,8 +130,8 @@ func prepareLyricFaces(c *ui.Context, lines []listening.Line, font, width float3
 		}
 		if done < goal {
 			step(goal)
-			if done < goal {
-				ensurePump()
+			if done < goal && done < len(lines) {
+				pump.Start()
 			}
 		}
 	})
