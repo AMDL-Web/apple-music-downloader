@@ -81,16 +81,14 @@ func prepareLyricFaces(c *ui.Context, lines []listening.Line, font, width float3
 	const start, end = .06, playerPaneStart - .1
 	const frameBudget = 1500 * time.Microsecond
 	faces := make([]lyricFace, len(lines))
-	done := 0
-	ready := ui.NewSignal(false)
 	if len(lines) == 0 || travel.Peek() >= 1 {
 		for i, line := range lines {
 			faces[i] = shapeLyric(line, font, width)
 		}
-		done = len(lines)
-		ready.Set(true)
-		return faces, ready.Get
+		return faces, func() bool { return true }
 	}
+	done := 0
+	ready := ui.NewSignal(false)
 	visLo := max(0, initial-2)
 	visHi := min(len(lines), max(0, initial)+12)
 	goal := 0
