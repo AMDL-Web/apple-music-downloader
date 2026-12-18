@@ -273,7 +273,7 @@ func (p *Playback) transportIcon(size float32, ink s.Color) {
 			return icPlayerPause
 		}
 		return icPlayerPlay
-	}).Style(s.FontSize(size), s.TextColor(ink),
+	}).Style(s.FontSize(size), s.TextColor(ink), transportHover(),
 		ui.LivePose(func() s.Transform { return s.Transform{Scale: lerp(.32, 1, amount())} }),
 		ui.LiveOpacity(func() float32 { return lerp(.36, 1, amount()) }))
 }
@@ -293,28 +293,30 @@ func skipKey(key, label string, edge, size float32, ink s.Color, direction float
 		press()
 	}).Label(label)
 	b.Children(func() {
-		t := func() float32 { v := steps.Get(); return v - float32(int(v)) }
-		inset := (edge - size) / 2
-		for i := -1; i <= 1; i++ {
-			scale := func() float32 {
-				switch i {
-				case -1:
-					return smoothstep(.18, 1, t())
-				case 1:
-					return 1 - smoothstep(0, .72, t())
-				default:
-					return 1
-				}
-			}
-			ui.Icon(ic).Style(s.Position(s.Absolute), s.Left(inset), s.Top(inset), s.FontSize(size), s.TextColor(ink),
-				ui.LiveOpacity(scale), ui.LivePose(func() s.Transform {
-					k, x := scale(), t()-.5
-					if i != 0 {
-						x = float32(i) * (1 - .5*k)
+		ui.Box().Style(s.Width(edge), s.Height(edge), transportHover()).Children(func() {
+			t := func() float32 { v := steps.Get(); return v - float32(int(v)) }
+			inset := (edge - size) / 2
+			for i := -1; i <= 1; i++ {
+				scale := func() float32 {
+					switch i {
+					case -1:
+						return smoothstep(.18, 1, t())
+					case 1:
+						return 1 - smoothstep(0, .72, t())
+					default:
+						return 1
 					}
-					return s.Transform{X: direction * size * .46 * x, Scale: max(.01, k)}
-				}))
-		}
+				}
+				ui.Icon(ic).Style(s.Position(s.Absolute), s.Left(inset), s.Top(inset), s.FontSize(size), s.TextColor(ink),
+					ui.LiveOpacity(scale), ui.LivePose(func() s.Transform {
+						k, x := scale(), t()-.5
+						if i != 0 {
+							x = float32(i) * (1 - .5*k)
+						}
+						return s.Transform{X: direction * size * .46 * x, Scale: max(.01, k)}
+					}))
+			}
+		})
 	})
 	return b
 }

@@ -63,20 +63,12 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
         if (len > 0) {
           this.chunks.push({ planes: m.planes, length: len, srcRate: rate });
           this.bufferedSec += len / rate;
-          if (this.starved && this.playing) {
-            this.starved = false;
-            this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec, ctxTime: currentTime });
-          }
         }
       } else if (m.type === "play") {
         this.startAtTime = 0;
         this.playing = true;
         this.ended = false;
         this.fadeTarget = 1;
-        if (this.chunks.length > 0 && !this.started) {
-          this.started = true;
-          this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec, ctxTime: currentTime });
-        }
       } else if (m.type === "cue") {
         const seekSec = typeof m.seekSec === "number" && Number.isFinite(m.seekSec) ? m.seekSec : this.playedSec;
         if (seekSec > this.playedSec) {
@@ -87,6 +79,7 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
         }
         this.ended = false;
         this.starved = false;
+        this.started = false;
         if (m.play) {
           this.startAtTime = typeof m.startAtTime === "number" && Number.isFinite(m.startAtTime) ? m.startAtTime : 0;
           this.playing = true;
@@ -101,6 +94,8 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
       } else if (m.type === "pause") {
         this.startAtTime = 0;
         this.fadeTarget = 0;
+        this.started = false;
+        this.starved = false;
       } else if (m.type === "eos") {
         this.eos = true;
       } else if (m.type === "reset") {
@@ -230,14 +225,21 @@ class AmdlPcmProcessor extends AudioWorkletProcessor {
     const endCtxTime = currentTime + (startOffset + produced) / sampleRate;
     if (produced > 0) {
       this.playedSec += produced / sampleRate;
-      if (!this.started) {
+      // A pause still renders its fade-out. Acknowledge each start, resume
+      // or refill only when the processor actually outputs playback audio.
+      if (this.fadeTarget > 0 && (!this.started || this.starved)) {
+        this.starved = false;
         this.started = true;
         this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec, ctxTime: endCtxTime });
       }
     }
 
     if (this.chunks.length === 0 && this.playing) {
-      if (this.eos && !this.ended) {
+      if (this.fadeTarget === 0) {
+        // A fade that ran out of samples must not consume the next refill.
+        this.fadeGain = 0;
+        this.playing = false;
+      } else if (this.eos && !this.ended) {
         this.ended = true;
         this.playing = false;
         this.port.postMessage({ type: "ended", playedSec: this.playedSec, bufferedSec: 0, ctxTime: endCtxTime });

@@ -53,8 +53,16 @@ func transportButton(key string, size float32, click func()) ui.Element {
 }
 
 func transportKey(key string, size float32, click func()) ui.Element {
-	return transportButton(key, size, click).Style(s.Pressed(s.Opacity(.64)), ui.Animate(&ui.Transition{
+	return transportButton(key, size, click).Group().Style(s.Pressed(s.Opacity(.64)), ui.Animate(&ui.Transition{
 		Animation: ctxSlowed(ui.Current(), ui.Animation{Duration: 85 * time.Millisecond, Ease: ui.EaseOut}), Opacity: true, Colors: true,
+	}))
+}
+
+// Scale the glyph, not the pointer target. The two skip triangles share
+// one origin so they stay together while the pointer enters and leaves.
+func transportHover() s.Attr {
+	return s.Of(s.GroupHover(s.Scale(1.08)), ui.Animate(&ui.Transition{
+		Animation: ctxSlowed(ui.Current(), ui.Animation{Duration: 145 * time.Millisecond, Ease: ui.EaseOut}), Pose: true,
 	}))
 }
 
@@ -92,7 +100,7 @@ func (p *Playback) transport(large bool, gap float32) {
 		b := transportKey(k, 36, press).Label(label).Checked(on)
 		b.Style(s.Radius(11), s.When(on, s.Background(deckWhite.Alpha(.24))))
 		b.Children(func() {
-			ui.Icon(ic).Style(s.FontSize(18), s.TextColor(deckMuted), s.When(on, s.TextColor(deckWhite)))
+			ui.Icon(ic).Style(s.FontSize(18), s.TextColor(deckMuted), s.When(on, s.TextColor(deckWhite)), transportHover())
 		})
 	}
 	row.Children(func() {

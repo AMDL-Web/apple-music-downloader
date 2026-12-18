@@ -444,7 +444,7 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 				a.pushWebPlayerStatus(false)
 				return
 			}
-			a.activateResolved(s, res, 0, autoplay)
+			a.activateResolved(s, res, 0, s.wantPlaying)
 			a.schedulePrefetch(s)
 		})
 	}()
@@ -730,6 +730,9 @@ func (a *App) handleAudioEvent(ev audioEvent) {
 	case audioEvtLoadedMeta:
 		a.pushWebPlayerStatus(false)
 	case audioEvtPlaying:
+		if !s.wantPlaying {
+			return // A pause can overtake the worklet's queued acknowledgement.
+		}
 		s.loading = false
 		s.playing = true
 		s.ended = false
