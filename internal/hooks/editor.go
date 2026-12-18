@@ -75,16 +75,19 @@ func (e *InvalidError) Unwrap() error { return e.Err }
 // entry's value; a new entry starts from none, and from NewEvents when Events
 // is nil.
 type WebhookPatch struct {
-	Enabled     *bool
-	Events      *[]string
-	NewEvents   []string
-	Preset      *string
-	JobTypes    *[]string
-	MaxAttempts *int
-	Method      *string
-	URL         *string
-	Headers     *map[string]string
-	Body        *string
+	Enabled        *bool
+	Events         *[]string
+	NewEvents      []string
+	Preset         *string
+	JobTypes       *[]string
+	SkipEmpty      *bool
+	NewSkipEmpty   bool
+	TimeoutSeconds *int
+	MaxAttempts    *int
+	Method         *string
+	URL            *string
+	Headers        *map[string]string
+	Body           *string
 }
 
 func (p WebhookPatch) apply(e *Entry) {
@@ -97,6 +100,12 @@ func (p WebhookPatch) apply(e *Entry) {
 	}
 	if p.JobTypes != nil {
 		e.JobTypes = append([]string{}, (*p.JobTypes)...)
+	}
+	if p.SkipEmpty != nil {
+		e.SkipEmpty = *p.SkipEmpty
+	}
+	if p.TimeoutSeconds != nil {
+		e.TimeoutSeconds = *p.TimeoutSeconds
 	}
 	if p.MaxAttempts != nil {
 		e.MaxAttempts = *p.MaxAttempts
@@ -180,8 +189,13 @@ func (ed *Editor) PutWebhook(name string, p WebhookPatch) (ListedEntry, error) {
 	entry := Entry{Name: name, Type: typeWebhook}
 	if idx >= 0 {
 		entry = webhooks[idx]
-	} else if p.Events == nil {
-		entry.Events = append([]string{}, p.NewEvents...)
+	} else {
+		if p.Events == nil {
+			entry.Events = append([]string{}, p.NewEvents...)
+		}
+		if p.SkipEmpty == nil {
+			entry.SkipEmpty = p.NewSkipEmpty
+		}
 	}
 	p.apply(&entry)
 	entry.Name = name
@@ -253,7 +267,7 @@ func (ed *Editor) Test(ctx context.Context, name string) error {
 		return ErrNotFound
 	}
 	entry := webhooks[idx]
-	ctx, cancel := context.WithTimeout(ctx, hookTimeout)
+	ctx, cancel := context.WithTimeout(ctx, entry.Timeout())
 	defer cancel()
 	return ed.d.runnerFor(entry).Run(ctx, entry, samplePayload(entry))
 }

@@ -58,7 +58,7 @@ func (b *Backend) putHook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	preset, newEvents := "", []string(nil)
+	preset, newEvents, newSkipEmpty := "", []string(nil), false
 	if req.Preset != "" {
 		p, ok := hookpreset.Find(req.Preset)
 		if !ok {
@@ -71,7 +71,7 @@ func (b *Backend) putHook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Method, req.URL, req.Headers = built.Method, built.URL, &built.Headers
-		preset, newEvents = p.ID, p.Events
+		preset, newEvents, newSkipEmpty = p.ID, p.Events, p.SkipEmpty
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -85,6 +85,7 @@ func (b *Backend) putHook(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		e.Events = newEvents
+		e.SkipEmpty = newSkipEmpty
 	}
 	switch {
 	case preset != "":
@@ -100,6 +101,12 @@ func (b *Backend) putHook(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.JobTypes != nil {
 		e.JobTypes = *req.JobTypes
+	}
+	if req.SkipEmpty != nil {
+		e.SkipEmpty = *req.SkipEmpty
+	}
+	if req.TimeoutSeconds != nil {
+		e.TimeoutSeconds = *req.TimeoutSeconds
 	}
 	if req.MaxAttempts != nil {
 		e.MaxAttempts = max(1, *req.MaxAttempts)

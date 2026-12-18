@@ -46,8 +46,11 @@ type Preset struct {
 	Kind Kind   `json:"kind"`
 	// Events are the events a new hook of the preset runs on.
 	Events []string `json:"events"`
-	Fields []Field  `json:"fields"`
-	build  func(v map[string]string) (Request, error)
+	// SkipEmpty is the default skip_empty flag for a new hook of the preset
+	// (library refresh presets default true so all-skipped jobs do not scan).
+	SkipEmpty bool    `json:"skip_empty,omitempty"`
+	Fields    []Field `json:"fields"`
+	build     func(v map[string]string) (Request, error)
 }
 
 // Request is the webhook request a preset builds; Body empty sends the JSON
@@ -172,7 +175,7 @@ var All = []Preset{
 			return Request{Method: http.MethodPost, URL: "https://api.telegram.org/bot" + v["token"] + "/sendMessage",
 				Headers: map[string]string{}, Body: body}, nil
 		}},
-	{ID: "plex", Name: "Plex", Kind: Library, Events: finished,
+	{ID: "plex", Name: "Plex", Kind: Library, Events: finished, SkipEmpty: true,
 		Fields: []Field{
 			server("http://192.168.1.10:32400", ""),
 			{Key: "token", Label: "Plex token", Secret: true},
@@ -182,7 +185,7 @@ var All = []Preset{
 			return Request{Method: http.MethodGet, URL: joinURL(v["server"], "/library/sections/all/refresh"),
 				Headers: map[string]string{"X-Plex-Token": v["token"]}}, nil
 		}},
-	{ID: "jellyfin", Name: "Jellyfin", Kind: Library, Events: finished,
+	{ID: "jellyfin", Name: "Jellyfin", Kind: Library, Events: finished, SkipEmpty: true,
 		Fields: []Field{
 			server("http://192.168.1.10:8096", ""),
 			{Key: "key", Label: "API key", Secret: true},
@@ -196,7 +199,7 @@ var All = []Preset{
 			return Request{Method: http.MethodPost, URL: joinURL(v["server"], "/Library/Refresh"),
 				Headers: map[string]string{"Authorization": `MediaBrowser Token="` + v["key"] + `"`}}, nil
 		}},
-	{ID: "emby", Name: "Emby", Kind: Library, Events: finished,
+	{ID: "emby", Name: "Emby", Kind: Library, Events: finished, SkipEmpty: true,
 		Fields: []Field{
 			server("http://192.168.1.10:8096", ""),
 			{Key: "key", Label: "API key", Secret: true},
@@ -206,7 +209,7 @@ var All = []Preset{
 			return Request{Method: http.MethodPost, URL: joinURL(v["server"], "/emby/Library/Refresh"),
 				Headers: map[string]string{"X-Emby-Token": v["key"]}}, nil
 		}},
-	{ID: "navidrome", Name: "Navidrome", Kind: Library, Events: finished,
+	{ID: "navidrome", Name: "Navidrome", Kind: Library, Events: finished, SkipEmpty: true,
 		Fields: []Field{
 			server("http://192.168.1.10:4533", ""),
 			{Key: "username", Label: "Admin username", Placeholder: "admin"},

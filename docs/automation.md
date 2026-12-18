@@ -21,16 +21,23 @@ and ignores them (SQLite is authoritative); if an `exec` entry in `hooks.yaml` s
 in SQLite, the `exec` entry wins and the duplicate webhook is skipped with an error log.
 
 The one top-level key is `enabled` (default `false`), the master switch: when off, no entry
-runs regardless of its own flag. Every attempt is cut off after 30 seconds, and at most two
-hook executions run at once across all jobs and entries; neither limit is a key.
+runs regardless of its own flag. Webhook and `exec` hooks run in separate concurrency pools
+(at most 2 webhooks and 2 `exec` commands at once, each with a bounded waiting queue so a
+slow local script never starves lightweight webhooks). Each attempt defaults to 30 seconds
+and can be overridden per entry with `timeout_seconds` (`1..120` for webhooks, `1..3600` for
+`exec`). Multiple matching `exec` hooks run concurrently without ordering guarantees; chain
+ordered steps in one script (see [hook-recipes.md](hook-recipes.md)).
 
 Each entry in `entries` needs a unique `name`, a `type` (`webhook` or `exec`), and at least
 one event from `job_queued`, `job_finished`, `job_failed`, `job_cancelled`. `job_types`
 filters by `song`, `album`, `playlist`, `artist`, `station`; empty or omitted matches all.
+Set `skip_empty: true` to ignore `job_finished` runs that have zero completed items (every
+track skipped); library refresh presets default `skip_empty` to `true`, while notify, custom,
+and `exec` entries default to `false`.
 A job is one run of a record, so its type is the record's kind, `album` or `playlist`, or
 `station`; `song` also matches the runs of an album whose tracks were added one by one,
 and `artist` the runs an artist link started.
-Every entry whose `enabled`, `events` and `job_types` all match runs, within that limit of two.
+Every entry whose `enabled`, `events` and `job_types` all match runs, within its pool limit.
 
 - `job_queued` fires right after creation, before any track is resolved — the payload has
   no `items`, and `total_items` is 0. Every download of a record is a new job, so it fires
@@ -61,10 +68,13 @@ body: '{"chat_id": "123456", "text": {{json (printf "%s · %v of %v tracks" (or 
 
 `preset` names the service a webhook was built for through the hooks API
 (`GET /api/v1/hooks/presets` lists them); clients show it, and the request stays in the
-other keys. `max_attempts` counts the first try, and retries wait one second between attempts.
+other keys. `max_attempts` counts the first try (max 10), and retries wait one second between attempts.
 
-**Exec entries** run `command` through `sh -c` with the JSON payload on stdin, optionally
-in `workdir`. The command inherits the backend's environment (`PATH`, `HOME`, `TZ`, …)
+**Exec entries** run `command` through `sh -c` on Unix with the JSON payload on stdin, optionally
+in `workdir`. On timeout or shutdown on Unix, AMDL sends `SIGTERM` to the command's process group
+first and waits briefly before escalating to `SIGKILL`. See [hook-recipes.md](hook-recipes.md) for
+verified MusicBrainz `RELEASETYPE`, `beets`, and `rclone` scripts. The command inherits the backend's
+environment (`PATH`, `HOME`, `TZ`, …)
 **without** any `AMDL_*` variable: those are the backend's own settings, and one left
 over from an older install may hold a secret. Pass what a script needs explicitly. These
 variables are set instead:
@@ -82,10 +92,12 @@ AMDL_SKIPPED_ITEMS    tracks already at their path, or not offered in the asked 
 AMDL_FAILED_ITEMS     failed tracks
 AMDL_CANCELLED_ITEMS  tracks cancelled before they finished
 AMDL_OUTPUT_PATHS     newline-separated absolute output paths
+AMDL_OUTPUT_DIRS      newline-separated unique, sorted absolute directories of completed items
 AMDL_JOB_TRIGGER      manual | library_sync | artist | retry | reset | import_1x
 AMDL_JOB_WILL_RETRY   true when a failed job's tracks all wait for an automatic retry
 AMDL_RESOURCE_KIND    album | playlist, empty for a station
 AMDL_RESOURCE_ID      the record's catalog id, empty for a station
+AMDL_ALBUM_UPC        album UPC barcode when known, empty otherwise
 ```
 
 A failing exec hook records the last 4 KiB of its stderr in its `hook_failed` event.
@@ -123,18 +135,37 @@ record as it stands when the hook fires, absent for a station:
     "kind": "album",
     "id": "1463409338",
     "name": "Album Name",
+    "artist_name": "Artist Name",
+    "artist_id": "12345",
+    "release_date": "2026-04-12",
+    "genre": "Electronic",
+    "upc": "00602557123456",
+    "artwork_url": "https://is1-ssl.mzstatic.com/...",
     "state": "complete",
     "tracks_done": 12,
     "tracks_wanted": 12
   },
+  "output_dirs": [
+    "/app/data/downloads/library/Artist Name/Album Name"
+  ],
   "items": [
     {
       "id": "item_1",
+      "adam_id": "1463409340",
+      "isrc": "USRC17607839",
+      "disc_number": 1,
+      "track_number": 1,
+      "duration_ms": 215000,
       "title": "Song 1",
       "artist": "Artist Name",
       "album": "Album Name",
       "status": "completed",
       "codec": "alac",
+      "bit_depth": 24,
+      "sample_rate": 96000,
+      "file_size": 45123456,
+      "lyrics_status": "fetched",
+      "slot": "main",
       "output_path": "/app/data/downloads/library/Artist Name/Album Name/01. Song 1.m4a"
     }
   ]

@@ -26,12 +26,19 @@ type Config struct {
 	Entries []Entry `yaml:"entries"`
 }
 
-// hookTimeout bounds every attempt of every hook, and maxConcurrent bounds the
-// hook executions running at once across all jobs and entries. They are fixed
-// rather than configurable: one install serves one user.
+// defaultHookTimeout is used when an entry omits timeout_seconds (or sets 0).
+// maxWebhookTimeout and maxExecTimeout bound per-attempt timeouts; webhook and
+// exec hooks run in separate concurrency pools so slow local commands never
+// starve lightweight notifications or media-server refreshes.
 const (
-	hookTimeout   = 30 * time.Second
-	maxConcurrent = 2
+	hookTimeout        = 30 * time.Second
+	maxWebhookTimeout  = 120 * time.Second
+	maxExecTimeout     = 3600 * time.Second
+	maxAttemptsLimit   = 10
+	maxConcurrent      = 2
+	maxWebhookQueued   = 64
+	maxExecQueued      = 32
+	maxSatRecordActive = 4
 )
 
 // Hook entry types. validate and Dispatcher.runnerFor switch over the same two.
@@ -47,19 +54,29 @@ const (
 // service a webhook was built for, for clients to show; the request is in the
 // other keys. omitempty keeps the entries Editor writes to the keys they set.
 type Entry struct {
-	Name        string            `yaml:"name" json:"name"`
-	Enabled     *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	Type        string            `yaml:"type" json:"type"`
-	Preset      string            `yaml:"preset,omitempty" json:"preset,omitempty"`
-	Events      []string          `yaml:"events,flow" json:"events"`
-	JobTypes    []string          `yaml:"job_types,omitempty,flow" json:"job_types,omitempty"`
-	URL         string            `yaml:"url,omitempty" json:"url,omitempty"`
-	Method      string            `yaml:"method,omitempty" json:"method,omitempty"`
-	Headers     map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
-	Body        string            `yaml:"body,omitempty" json:"body,omitempty"`
-	MaxAttempts int               `yaml:"max_attempts,omitempty" json:"max_attempts,omitempty"`
-	Command     string            `yaml:"command,omitempty" json:"command,omitempty"`
-	Workdir     string            `yaml:"workdir,omitempty" json:"workdir,omitempty"`
+	Name           string            `yaml:"name" json:"name"`
+	Enabled        *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Type           string            `yaml:"type" json:"type"`
+	Preset         string            `yaml:"preset,omitempty" json:"preset,omitempty"`
+	Events         []string          `yaml:"events,flow" json:"events"`
+	JobTypes       []string          `yaml:"job_types,omitempty,flow" json:"job_types,omitempty"`
+	SkipEmpty      bool              `yaml:"skip_empty,omitempty" json:"skip_empty,omitempty"`
+	TimeoutSeconds int               `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
+	URL            string            `yaml:"url,omitempty" json:"url,omitempty"`
+	Method         string            `yaml:"method,omitempty" json:"method,omitempty"`
+	Headers        map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Body           string            `yaml:"body,omitempty" json:"body,omitempty"`
+	MaxAttempts    int               `yaml:"max_attempts,omitempty" json:"max_attempts,omitempty"`
+	Command        string            `yaml:"command,omitempty" json:"command,omitempty"`
+	Workdir        string            `yaml:"workdir,omitempty" json:"workdir,omitempty"`
+}
+
+// Timeout returns the per-attempt timeout for e, defaulting to 30s when unset.
+func (e Entry) Timeout() time.Duration {
+	if e.TimeoutSeconds > 0 {
+		return time.Duration(e.TimeoutSeconds) * time.Second
+	}
+	return hookTimeout
 }
 
 // SplitEntries separates read-only exec hooks from webhook hooks while
@@ -169,8 +186,8 @@ func LoadConfig(path string) (Config, error) {
 func ParseConfig(raw []byte) (Config, error) {
 	cfg := Default()
 	if removed := removedKeys(raw); len(removed) > 0 {
-		return cfg, fmt.Errorf("removed hooks key(s) %s; every hook now gets the payload and runs with a fixed %s timeout and at most %d hooks at once, see %s",
-			strings.Join(removed, ", "), hookTimeout, maxConcurrent, config.UpgradeGuide)
+		return cfg, fmt.Errorf("removed hooks key(s) %s; every hook now gets the payload, concurrency is fixed at %d per pool, and timeout_seconds is configured per entry, see %s",
+			strings.Join(removed, ", "), maxConcurrent, config.UpgradeGuide)
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(raw))
 	decoder.KnownFields(true)
@@ -207,10 +224,8 @@ func removedKeys(raw []byte) []string {
 		if name, ok := entry["name"].(string); ok && name != "" {
 			label = fmt.Sprintf("entries[%q]", name)
 		}
-		for _, key := range []string{"send_payload", "timeout_seconds"} {
-			if _, ok := entry[key]; ok {
-				removed = append(removed, label+"."+key)
-			}
+		if _, ok := entry["send_payload"]; ok {
+			removed = append(removed, label+".send_payload")
 		}
 	}
 	return removed
@@ -273,8 +288,17 @@ func (c Config) validate() error {
 				return fmt.Errorf("%s: unsupported job type %q, must be one of %s", label, jt, strings.Join(sortedKeys(allowedJobTypes), ", "))
 			}
 		}
+		if e.TimeoutSeconds < 0 {
+			return fmt.Errorf("%s: timeout_seconds must be >= 0", label)
+		}
+		if e.MaxAttempts > maxAttemptsLimit {
+			return fmt.Errorf("%s: max_attempts must be at most %d", label, maxAttemptsLimit)
+		}
 		switch e.Type {
 		case typeWebhook:
+			if time.Duration(e.TimeoutSeconds)*time.Second > maxWebhookTimeout {
+				return fmt.Errorf("%s: timeout_seconds for webhook must be at most %d", label, int(maxWebhookTimeout/time.Second))
+			}
 			if strings.TrimSpace(e.URL) == "" {
 				return fmt.Errorf("%s: url is required for type webhook", label)
 			}
@@ -296,6 +320,9 @@ func (c Config) validate() error {
 				return fmt.Errorf("%s: unknown preset %q", label, e.Preset)
 			}
 		case typeExec:
+			if time.Duration(e.TimeoutSeconds)*time.Second > maxExecTimeout {
+				return fmt.Errorf("%s: timeout_seconds for exec must be at most %d", label, int(maxExecTimeout/time.Second))
+			}
 			if strings.TrimSpace(e.Command) == "" {
 				return fmt.Errorf("%s: command is required for type exec", label)
 			}
@@ -303,9 +330,8 @@ func (c Config) validate() error {
 				return fmt.Errorf("%s: method, body and preset are for type webhook", label)
 			}
 		}
-		// max_attempts is not validated here: values <= 0 (including
-		// negatives) behave as a single attempt, matching the documented
-		// semantics and download.max_attempts.
+		// Non-positive max_attempts (<= 0) behaves as a single attempt,
+		// matching the documented semantics and download.max_attempts.
 	}
 	return nil
 }

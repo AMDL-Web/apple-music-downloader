@@ -199,15 +199,19 @@ type DownloadList struct {
 
 // DownloadDetail is the DownloadDetail schema.
 type DownloadDetail struct {
-	Job         domain.Job         `json:"job"`
-	Items       []domain.JobItem   `json:"items"`
-	Hooks       []domain.HookState `json:"hooks"`
-	EventCursor int64              `json:"event_cursor"`
+	Job          domain.Job         `json:"job"`
+	Items        []domain.JobItem   `json:"items"`
+	Hooks        []domain.HookState `json:"hooks"`
+	HooksPending bool               `json:"hooks_pending,omitempty"`
+	EventCursor  int64              `json:"event_cursor"`
 }
 
 // HooksRunning reports whether a post-download hook of the job is still
-// running, which can outlast the job's terminal status.
+// queued or running, which can outlast the job's terminal status.
 func (d DownloadDetail) HooksRunning() bool {
+	if d.HooksPending {
+		return true
+	}
 	for _, h := range d.Hooks {
 		if h.Status == "running" {
 			return true
@@ -374,41 +378,46 @@ type Hooks struct {
 // HookEntry is the HookEntry schema. Method, Origin, HeaderNames and
 // MaxAttempts are a webhook's; a command hook has none.
 type HookEntry struct {
-	Name        string   `json:"name"`
-	Enabled     bool     `json:"enabled"`
-	Type        string   `json:"type"`
-	Events      []string `json:"events"`
-	JobTypes    []string `json:"job_types"`
-	Preset      string   `json:"preset,omitempty"`
-	Method      string   `json:"method,omitempty"`
-	Origin      string   `json:"origin,omitempty"`
-	HeaderNames []string `json:"header_names,omitempty"`
-	MaxAttempts int      `json:"max_attempts,omitempty"`
+	Name           string   `json:"name"`
+	Enabled        bool     `json:"enabled"`
+	Type           string   `json:"type"`
+	Events         []string `json:"events"`
+	JobTypes       []string `json:"job_types"`
+	SkipEmpty      bool     `json:"skip_empty,omitempty"`
+	TimeoutSeconds int      `json:"timeout_seconds,omitempty"`
+	Preset         string   `json:"preset,omitempty"`
+	Method         string   `json:"method,omitempty"`
+	Origin         string   `json:"origin,omitempty"`
+	HeaderNames    []string `json:"header_names,omitempty"`
+	MaxAttempts    int      `json:"max_attempts,omitempty"`
 }
 
 // HookWrite is the WebhookWrite schema: a field left nil, or empty where it
 // is not a pointer, keeps the entry's value. Preset and Values build the
 // request in place of Method, URL, Headers and Body.
 type HookWrite struct {
-	Preset      string             `json:"preset,omitempty"`
-	Values      map[string]string  `json:"values,omitempty"`
-	Enabled     *bool              `json:"enabled,omitempty"`
-	Events      []string           `json:"events,omitempty"`
-	JobTypes    *[]string          `json:"job_types,omitempty"`
-	MaxAttempts *int               `json:"max_attempts,omitempty"`
-	Method      string             `json:"method,omitempty"`
-	URL         string             `json:"url,omitempty"`
-	Headers     *map[string]string `json:"headers,omitempty"`
-	Body        *string            `json:"body,omitempty"`
+	Preset         string             `json:"preset,omitempty"`
+	Values         map[string]string  `json:"values,omitempty"`
+	Enabled        *bool              `json:"enabled,omitempty"`
+	Events         []string           `json:"events,omitempty"`
+	JobTypes       *[]string          `json:"job_types,omitempty"`
+	SkipEmpty      *bool              `json:"skip_empty,omitempty"`
+	TimeoutSeconds *int               `json:"timeout_seconds,omitempty"`
+	MaxAttempts    *int               `json:"max_attempts,omitempty"`
+	Method         string             `json:"method,omitempty"`
+	URL            string             `json:"url,omitempty"`
+	Headers        *map[string]string `json:"headers,omitempty"`
+	Body           *string            `json:"body,omitempty"`
 }
 
 // HookPreset is the HookPreset schema: a service a webhook can be built for.
 type HookPreset struct {
-	ID     string      `json:"id"`
-	Name   string      `json:"name"`
-	Kind   string      `json:"kind"`
-	Events []string    `json:"events"`
-	Fields []HookField `json:"fields"`
+	ID        string      `json:"id"`
+	Name      string      `json:"name"`
+	Kind      string      `json:"kind"`
+	Events    []string    `json:"events"`
+	SkipEmpty bool        `json:"skip_empty,omitempty"`
+	Fields    []HookField `json:"fields"`
 }
 
 // HookField is the HookPresetField schema.

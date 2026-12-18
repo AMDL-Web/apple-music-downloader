@@ -109,3 +109,106 @@ func TestExecHookDoesNotInheritBackendVariables(t *testing.T) {
 		t.Fatalf("hook environment check failed: %v", err)
 	}
 }
+
+// TestExecHookGracefulSIGTERMAllowsCleanup verifies that a cancelled/timed-out
+// script receives SIGTERM first and has a grace window to finish atomic cleanup
+// before SIGKILL is sent.
+func TestExecHookGracefulSIGTERMAllowsCleanup(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	readyFile := filepath.Join(dir, "ready")
+	cleanedFile := filepath.Join(dir, "cleaned")
+
+	cmd := "trap 'echo cleaned > " + cleanedFile + "; exit 0' TERM; echo ready > " + readyFile + "; while true; do sleep 0.05; done"
+	entry := Entry{Name: "graceful", Type: "exec", Events: []string{"job_finished"}, Command: cmd}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- (&execRunner{}).Run(ctx, entry, Payload{Event: "job_finished"})
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(readyFile); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := os.Stat(readyFile); err != nil {
+		t.Fatalf("script never reached ready state")
+	}
+
+	cancel()
+	err := <-done
+	if err == nil {
+		t.Fatal("Run returned nil after context cancellation, want cancellation error")
+	}
+	if raw, readErr := os.ReadFile(cleanedFile); readErr != nil || strings.TrimSpace(string(raw)) != "cleaned" {
+		t.Fatalf("cleanup marker = %q (err=%v), want SIGTERM trap to write 'cleaned'", string(raw), readErr)
+	}
+}
+
+// TestExecHookEscalatesToSIGKILLWhenGrandchildIgnoresSIGTERM covers both
+// Astra's Unix edge cases: a grandchild that ignores SIGTERM while holding
+// stderr open (killed after grace) and a grandchild that ignores SIGTERM after
+// closing stdio pipes (reaped immediately when the shell exits).
+func TestExecHookEscalatesToSIGKILLWhenGrandchildIgnoresSIGTERM(t *testing.T) {
+	origGrace := execGracePeriod
+	execGracePeriod = 250 * time.Millisecond
+	t.Cleanup(func() { execGracePeriod = origGrace })
+
+	t.Run("grandchild holds stderr pipe open", func(t *testing.T) {
+		dir := t.TempDir()
+		pidFile := filepath.Join(dir, "child.pid")
+		// Grandchild traps TERM and keeps stderr open; shell exits on TERM.
+		cmd := `(trap '' TERM; sleep 30) & echo $! > ` + pidFile + `; sleep 30`
+		entry := Entry{Name: "pipe-holder", Type: "exec", Events: []string{"job_finished"}, Command: cmd}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+
+		start := time.Now()
+		err := (&execRunner{}).Run(ctx, entry, Payload{Event: "job_finished"})
+		if err == nil {
+			t.Fatal("Run returned nil, want timeout error")
+		}
+		if elapsed := time.Since(start); elapsed > 4*time.Second {
+			t.Fatalf("Run took %s, expected SIGKILL escalation shortly after grace period", elapsed)
+		}
+		pid := readPIDFile(t, pidFile)
+		assertPIDDead(t, pid)
+	})
+
+	t.Run("grandchild closed stdio pipes and ignores TERM", func(t *testing.T) {
+		dir := t.TempDir()
+		pidFile := filepath.Join(dir, "detached.pid")
+		cmd := `(trap '' TERM; exec </dev/null >/dev/null 2>&1; sleep 30) & echo $! > ` + pidFile + `; sleep 30`
+		entry := Entry{Name: "detached", Type: "exec", Events: []string{"job_finished"}, Command: cmd}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+
+		err := (&execRunner{}).Run(ctx, entry, Payload{Event: "job_finished"})
+		if err == nil {
+			t.Fatal("Run returned nil, want timeout error")
+		}
+		pid := readPIDFile(t, pidFile)
+		assertPIDDead(t, pid)
+	})
+}
+
+func assertPIDDead(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); err == syscall.ESRCH {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	t.Fatalf("pid %d still alive after hook cancellation", pid)
+}
