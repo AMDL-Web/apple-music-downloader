@@ -508,6 +508,21 @@ func (a *App) ready() {
 		a.handleActivate(hasVisibleWindows, a.ShowWindow)
 	})
 	a.updatePlayer()
+	if a.view != nil && a.view.Player != nil && a.win != nil {
+		p := a.view.Player
+		p.Fullscreen.Set(a.win.IsFullScreen())
+		p.ToggleFullscreen = func() {
+			if a.win != nil {
+				a.win.ToggleFullScreen()
+			}
+		}
+		a.win.OnEnterFullScreen(func() {
+			a.postNoSync(func() { p.Fullscreen.Set(true) })
+		})
+		a.win.OnLeaveFullScreen(func() {
+			a.postNoSync(func() { p.Fullscreen.Set(false) })
+		})
+	}
 	if !a.pendingUpgrade {
 		a.connect()
 	}

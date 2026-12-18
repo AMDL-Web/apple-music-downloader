@@ -547,8 +547,8 @@ func (a *App) switchVideoQuality(quality string) {
 	if vs == nil || mq == nil || quality == "" {
 		return
 	}
-	var pos time.Duration
-	if vs.player != nil {
+	pos := vs.pendingSeek
+	if vs.player != nil && (vs.pendingSeek == 0 || vs.seekApplied) {
 		pos = vs.player.Position()
 	}
 	a.startVideoTrack(mq, vs.track, vs.displayIndex, quality, pos)

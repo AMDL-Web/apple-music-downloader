@@ -58,6 +58,8 @@ type Playback struct {
 	VideoQuality                                       *ui.Signal[string]
 	VideoQualities                                     *ui.Signal[[]string]
 	SwitchVideoQuality                                 func(string)
+	Fullscreen                                         *ui.Signal[bool]
+	ToggleFullscreen                                   func()
 }
 
 func NewPlayback(installed bool) *Playback {
@@ -74,6 +76,7 @@ func NewPlayback(installed bool) *Playback {
 		Video:          ui.NewSignalFunc[*ui.VideoPlayer](nil, nil),
 		VideoQuality:   ui.NewSignal(""),
 		VideoQualities: ui.NewSignalFunc([]string(nil), slices.Equal),
+		Fullscreen:     ui.NewSignal(false),
 	}
 }
 

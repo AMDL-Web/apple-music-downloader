@@ -245,3 +245,9 @@ func PlayerUpdating() string {
 func PlayerRetryUpdate() string {
 	return pickLang("Update failed. Retry to resume playback.", "播放器更新失败，重试成功后可继续播放。", "播放器更新失敗，請重試以繼續播放。", "更新できませんでした。再生するには再試行してください。")
 }
+func PlayerFullscreen() string {
+	return pickLang("Fullscreen", "全屏", "全螢幕", "フルスクリーン")
+}
+func PlayerExitFullscreen() string {
+	return pickLang("Exit fullscreen", "退出全屏", "結束全螢幕", "フルスクリーンを終了")
+}

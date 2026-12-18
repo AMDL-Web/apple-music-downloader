@@ -105,10 +105,11 @@ type webMSEController struct {
 	nextIdx   int
 	seqNum    uint32
 	eosCalled bool
-	seekGen   uint64
-	seekReq   *mseSeekRequest
-	posSec    float64
-	onError   func(error)
+	seekGen     uint64
+	seekReq     *mseSeekRequest
+	posSec      float64
+	onInitReady func()
+	onError     func(error)
 }
 
 type mseSeekRequest struct {
@@ -153,7 +154,7 @@ func supportsBrowserMSE(videoMIME, audioMIME string) bool {
 	return supported
 }
 
-func newWebMSEController(parent context.Context, seg *amclassic.FMP4Segmenter, startPos time.Duration, onError func(error)) (*webMSEController, string, error) {
+func newWebMSEController(parent context.Context, seg *amclassic.FMP4Segmenter, startPos time.Duration, onInitReady func(), onError func(error)) (*webMSEController, string, error) {
 	msCtor := js.Global().Get("MediaSource")
 	if msCtor.IsUndefined() || msCtor.IsNull() {
 		return nil, "", errors.New("MediaSource unavailable")
@@ -170,17 +171,18 @@ func newWebMSEController(parent context.Context, seg *amclassic.FMP4Segmenter, s
 	}
 	ctx, cancel := context.WithCancel(parent)
 	c := &webMSEController{
-		ctx:      ctx,
-		cancel:   cancel,
-		seg:      seg,
-		ms:       ms,
-		objURL:   objURL,
-		openCh:   make(chan struct{}),
-		pumpWake: make(chan struct{}, 1),
-		nextIdx:  seg.SegmentIndexForTime(startPos),
-		seqNum:   1,
-		posSec:   startPos.Seconds(),
-		onError:  onError,
+		ctx:         ctx,
+		cancel:      cancel,
+		seg:         seg,
+		ms:          ms,
+		objURL:      objURL,
+		openCh:      make(chan struct{}),
+		pumpWake:    make(chan struct{}, 1),
+		nextIdx:     seg.SegmentIndexForTime(startPos),
+		seqNum:      1,
+		posSec:      startPos.Seconds(),
+		onInitReady: onInitReady,
+		onError:     onError,
 	}
 	c.openFn = js.FuncOf(func(js.Value, []js.Value) any {
 		c.openOnce.Do(func() { close(c.openCh) })
@@ -272,6 +274,9 @@ func (c *webMSEController) run() {
 			c.onError(err)
 		}
 		return
+	}
+	if c.ctx.Err() == nil && c.onInitReady != nil {
+		c.onInitReady()
 	}
 
 	for {
@@ -781,7 +786,18 @@ func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality s
 
 			var openURL string
 			if useMSE && seg != nil {
-				ctrl, objURL, merr := newWebMSEController(vctx, seg, resumePos, func(err error) {
+				onInitReady := func() {
+					a.postNoSync(func() {
+						if a.player.session != s || s.video != wvp || a.quitting || wvp.vp == nil {
+							return
+						}
+						if wvp.pendingPos > 0 && !wvp.seekDone {
+							wvp.seekDone = true
+							wvp.vp.Seek(wvp.pendingPos)
+						}
+					})
+				}
+				ctrl, objURL, merr := newWebMSEController(vctx, seg, resumePos, onInitReady, func(err error) {
 					a.postNoSync(func() {
 						if a.player.session != s || s.video != wvp || a.quitting {
 							return
@@ -839,14 +855,11 @@ func (a *App) pollWebVideo(s *webSession) {
 		s.loading = false
 		s.playing = false
 	}
-	if wvp.pendingPos > 0 && !wvp.seekDone && vp.Ready() {
+	if wvp.pendingPos > 0 && !wvp.seekDone && (vp.Ready() || vp.Duration() > 0) {
 		wvp.seekDone = true
 		vp.Seek(wvp.pendingPos)
-		if wvp.mse != nil {
-			wvp.mse.seek(wvp.pendingPos)
-		}
 	}
-	if wvp.mse != nil {
+	if wvp.mse != nil && (wvp.pendingPos == 0 || wvp.seekDone) {
 		wvp.mse.updatePosition(vp.Position())
 	}
 	if vp.Ended() && !wvp.endedSent && s.failure == "" {
@@ -896,8 +909,8 @@ func (a *App) switchVideoQuality(quality string) {
 	if s == nil || s.video == nil || quality == "" {
 		return
 	}
-	var pos time.Duration
-	if s.video.vp != nil {
+	pos := s.video.pendingPos
+	if s.video.vp != nil && (s.video.pendingPos == 0 || s.video.seekDone) {
 		pos = s.video.vp.Position()
 	}
 	a.startWebVideoTrack(s, s.video.track, quality, pos, s.wantPlaying)

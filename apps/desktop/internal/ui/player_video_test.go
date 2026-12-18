@@ -43,6 +43,11 @@ func TestMusicVideoPlaybackWithoutAudioAddonAndCinemaStage(t *testing.T) {
 		creditsCalls.Add(1)
 		return tr
 	}
+	var fsToggled int
+	p.ToggleFullscreen = func() {
+		fsToggled++
+		p.Fullscreen.Set(!p.Fullscreen.Peek())
+	}
 	p.Send = func(string, float64) {}
 
 	tt := ui.NewTester(a.View, 1280, 800)
@@ -95,6 +100,15 @@ func TestMusicVideoPlaybackWithoutAudioAddonAndCinemaStage(t *testing.T) {
 	tt.Frame()
 	if switchedQuality != "720p" {
 		t.Fatalf("switchedQuality = %q, want 720p", switchedQuality)
+	}
+
+	// Click fullscreen button and verify state toggles.
+	if err := tt.Click(locales.PlayerFullscreen()); err != nil {
+		t.Fatalf("failed to click fullscreen button: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if fsToggled != 1 || !p.Fullscreen.Peek() {
+		t.Fatalf("fullscreen toggle = (%d, %v), want (1, true)", fsToggled, p.Fullscreen.Peek())
 	}
 
 	// Collapse to sidebar mini player and confirm title remains visible.
