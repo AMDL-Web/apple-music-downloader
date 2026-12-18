@@ -583,7 +583,7 @@ func inputSchema(c capability.Capability) map[string]any {
 var paramDescriptions = map[string]string{
 	"job_id":                        "The job's id, job_<32 hex>.",
 	"url":                           "One Apple Music link, such as the url of a search hit.",
-	"search_catalog.types":          "The groups to search: any of songs, albums, playlists, artists; default all four.",
+	"search_catalog.types":          "The groups to search: any of songs, albums, playlists, artists, music-videos; default all five.",
 	"search_catalog.storefront":     storefrontRef,
 	"list_artist_albums.storefront": storefrontRef,
 	"get_album.storefront":          storefrontRef,
@@ -654,7 +654,7 @@ var (
 
 var customSchemas = map[string]map[string]any{
 	"start_download": obj(map[string]any{
-		"urls":            withDescription(strs, "Apple Music links: songs, albums, playlists, stations or artists, such as the url of a search hit."),
+		"urls":            withDescription(strs, "Apple Music links: songs, albums, playlists, stations, artists or music videos, such as the url of a search hit."),
 		"include":         withDescription(map[string]any{"type": "string", "enum": []string{"all", "albums", "singles", "live", "compilations", "appears_on", "raw"}}, "For an artist link, which Apple Music shelf to download: all (default, the four primary shelves excluding appears_on), albums, singles, live, compilations, appears_on, or raw (Apple's unfiltered /artists/{id}/albums list including alternate editions and guest credits)."),
 		"codec_priority":  withDescription(strs, "Codec order for this download, such as [\"alac\",\"aac\"]; omit for the server's setting."),
 		"codec_fallback":  withDescription(toggle, "Fall back to the next codec when one is unavailable; omit for the server's setting."),

@@ -38,7 +38,7 @@ func TestSearchMapsTheRecordedResponse(t *testing.T) {
 		t.Fatalf("path = %q", req.Path)
 	}
 	q := req.Query()
-	if q.Get("term") != "Taylor Swift" || q.Get("types") != "songs,albums,playlists,artists" || q.Get("limit") != "2" || q.Get("l") != "zh-Hans_CN" || q.Has("offset") || q.Has("extend") {
+	if q.Get("term") != "Taylor Swift" || q.Get("types") != "songs,albums,playlists,artists,music-videos" || q.Get("limit") != "2" || q.Get("l") != "zh-Hans_CN" || q.Has("offset") || q.Has("extend") {
 		t.Fatalf("query = %v", q)
 	}
 	// A song hit's album places it in the library, and song/album artist

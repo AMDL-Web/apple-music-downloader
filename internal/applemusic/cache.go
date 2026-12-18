@@ -217,6 +217,13 @@ func cloneSearchResults(r SearchResults) SearchResults {
 		}
 		r.Artists = artists
 	}
+	if len(r.MusicVideos) > 0 {
+		mvs := make([]Song, len(r.MusicVideos))
+		for i, mv := range r.MusicVideos {
+			mvs[i] = cloneSong(mv)
+		}
+		r.MusicVideos = mvs
+	}
 	if r.NextOffset != nil {
 		next := make(map[SearchType]int, len(r.NextOffset))
 		for k, v := range r.NextOffset {

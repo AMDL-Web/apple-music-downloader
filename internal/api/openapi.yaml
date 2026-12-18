@@ -5320,7 +5320,7 @@ components:
           description: An empty array means the entry matches every job type.
           items:
             type: string
-            enum: [song, album, playlist, artist, station]
+            enum: [song, album, playlist, artist, station, music-video]
         preset:
           type: string
           description: Webhook entries only, absent when its request was written by hand; the id of the preset (GET /hooks/presets) it was built from.
@@ -5376,7 +5376,7 @@ components:
           description: An empty array matches every job type.
           items:
             type: string
-            enum: [song, album, playlist, artist, station]
+            enum: [song, album, playlist, artist, station, music-video]
         max_attempts:
           type: integer
           description: Total attempts including the first; 0 or less behaves as 1.
@@ -7880,6 +7880,8 @@ components:
           $ref: '#/components/schemas/SearchPlaylistGroup'
         artists:
           $ref: '#/components/schemas/SearchArtistGroup'
+        music_videos:
+          $ref: '#/components/schemas/SearchMusicVideoGroup'
     SearchSongGroup:
       type: object
       required: [items]
@@ -7928,6 +7930,34 @@ components:
         next_offset:
           type: integer
           description: The offset of the next page; absent on the last page.
+    SearchMusicVideoGroup:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchMusicVideo'
+          description: The page's hits; empty when there are none.
+        next_offset:
+          type: integer
+          description: The offset of the next page; absent on the last page.
+    SearchMusicVideo:
+      allOf:
+        - $ref: '#/components/schemas/SearchHit'
+        - type: object
+          properties:
+            type:
+              type: string
+              enum: [music-video]
+            artist_name: {type: string}
+            artist_id: {type: string}
+            album_name: {type: string}
+            album_id: {type: string}
+            release_date: {type: string}
+            genre: {type: string}
+            duration_ms: {type: integer}
+            content_rating: {type: string}
     SearchHit:
       type: object
       required: [id, type, name, url]
@@ -7941,7 +7971,7 @@ components:
           description: Apple Music catalog id.
         type:
           type: string
-          enum: [song, album, playlist, artist]
+          enum: [song, album, playlist, artist, music-video]
         name:
           type: string
         url:

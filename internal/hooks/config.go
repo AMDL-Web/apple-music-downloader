@@ -226,7 +226,7 @@ var allowedEvents = map[string]struct{}{
 }
 
 var allowedJobTypes = map[string]struct{}{
-	"song": {}, "album": {}, "playlist": {}, "artist": {}, "station": {},
+	"song": {}, "album": {}, "playlist": {}, "artist": {}, "station": {}, "music-video": {},
 }
 
 func (c Config) validate() error {
