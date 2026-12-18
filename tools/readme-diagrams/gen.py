@@ -157,9 +157,9 @@ def track():
     s = SVG(1020, 1620,
             "How amdl downloads one track",
             "Statechart of one track: resolving metadata, standalone covers, and T=0ms cover prefetch; then for each codec in "
-            "download.quality_priority, followed by aac-lc when codec_alternative is on, a fetch phase "
-            "(choose the web enhancedHls manifest, the in-process amcore-hiro-go device manifest via subPlaybackDispatch for Hi-Res ALAC when "
-            "alac_max_sample_rate is above 48 kHz or sets no ceiling, or webplayback for aac-lc; claim "
+            "download.quality_priority (first only if codec_alternative is off), a fetch phase "
+            "(use catalog or device Enhanced HLS, WebPlayback only for HE-AAC, "
+            "or a Classic asset for aac-classic; claim "
             "the output path; fetch the embedded cover and lyrics once per track; download encrypted "
             "segments via adaptive 4-stream Range requests with non-destructive tail hedging) and a "
             "decrypt phase (decrypt in-process with amcore-hiro-go/fairplay hardware AES, stream straight into the pure-Go "
@@ -178,19 +178,19 @@ def track():
     s.edge(f"M {MX} 174 L {MX} {A['top'] - 1}")
 
     # regions
-    s.group(36, 296, 790, 1170, "For each codec: quality_priority, then aac-lc")
+    s.group(36, 296, 790, 1170, "For each configured codec in quality_priority")
     s.group(270, 356, 545, 474, "Fetch phase, retries shared across codecs")
     s.group(270, 898, 545, 550, "Decrypt & mux phase, max_attempts tries")
 
-    B = s.node(MX, 406, "Choosing a manifest", "check")
+    B = s.node(MX, 406, "Choosing a source", "check")
     s.edge(curve(MX, A['bottom'], MX, B['top'] - 1), "metadata resolved", (MX, 274))
 
-    C1 = s.node(402, 516, "web enhancedHls\nfrom amp-api", "check", w=150)
-    C2 = s.node(MX, 516, "device manifest\nsubPlayback", "check", w=150)
-    C3 = s.node(718, 516, "webplayback\nplay.* / direct", "check", w=150)
-    s.edge(curve(MX - 40, B['bottom'], C1['cx'], C1['top'] - 1), "other codecs", (452, 474))
-    s.edge(curve(MX, B['bottom'], C2['cx'], C2['top'] - 1), "Hi-Res ALAC,\ncap >48 kHz\nor no cap", (MX, 474))
-    s.edge(curve(MX + 40, B['bottom'], C3['cx'], C3['top'] - 1), "aac-lc", (668, 474))
+    C1 = s.node(402, 516, "Enhanced HLS\ncatalog / device", "check", w=150)
+    C2 = s.node(MX, 516, "WebPlayback\nlegacy HLS", "check", w=150)
+    C3 = s.node(718, 516, "Classic AAC\n.m4p asset", "check", w=150)
+    s.edge(curve(MX - 40, B['bottom'], C1['cx'], C1['top'] - 1), "HLS codecs", (452, 474))
+    s.edge(curve(MX, B['bottom'], C2['cx'], C2['top'] - 1), "HE-AAC\nfallback only", (MX, 474))
+    s.edge(curve(MX + 40, B['bottom'], C3['cx'], C3['top'] - 1), "aac-classic", (668, 474))
 
     D = s.node(MX, 626, "Claiming the output path", "check")
     for c, x in ((C1, MX - 50), (C2, MX), (C3, MX + 50)):
@@ -251,7 +251,7 @@ def architecture():
             "the HTTP API feeds the job queue backed by SQLite Schema v15, dispatches 7 built-in webhook presets or exec "
             "hooks, and runs each track through adaptive 4-stream Range downloads with tail hedging, "
             "in-process amcore-hiro-go Apple Music provisioning, FairPlay key acquisition, Hi-Res device manifests, and hardware AES-128-CBC decryption across all 6 desktop and server platforms (up to 10 accounts with in-app Apple ID and 2FA login), "
-            "followed by a pure-Go streaming progressive M4A muxer with inline packet verification (ALAC Rice, Atmos CRC-16, AAC) and zero-copy faststart "
+            "followed by a pure-Go streaming progressive M4A muxer and optional lossless ALAC-to-FLAC encoder with inline packet verification (ALAC Rice, Atmos CRC-16, AAC) and zero-copy faststart "
             "head-moov tagging with 16 KiB free padding. Direct HTTPS connects to Apple Auth and FairPlay endpoints alongside amp-api, play hosts, and Apple Media CDN.")
     s.heading = "amdl — one pure-Go engine, four surfaces"
     s.legend(24, 54, 1212, [
@@ -265,7 +265,7 @@ def architecture():
     # --- Left column: 4 client surfaces + webhook targets -----------------
     s.group(24, 112, 224, 326, "4 client surfaces")
     s.node(136, 154, "Desktop App\nmacOS · Win · Linux", "start", w=196)
-    s.node(136, 220, "Web Console\n/console/ · 419 KiB gz", "start", w=196)
+    s.node(136, 220, "Web Console\n/console/ · 476 KiB gz", "start", w=196)
     s.node(136, 286, "CLI & 20 Hz TUI\nJSON · interactive", "start", w=196)
     s.node(136, 352, "MCP (4 tools / 68 ops)\n& external scripts", "start", w=196)
 
@@ -278,9 +278,9 @@ def architecture():
     JOBS = s.node(732, 158, "Job Queue & Sync\ninternal/jobs", "check", w=196)
     DB = s.node(450, 290, "SQLite (Schema v15)\nrecords · runs · events", "wrote", w=196)
     PIPE = s.node(732, 266, "Fetch & FairPlay\namcore-hiro-go in-proc\n4-stream Range · hw AES", "draw", w=196)
-    MUX = s.node(732, 392, "Pure-Go Prog. M4A\nALAC · Atmos · AAC\nfaststart · 0-copy tag", "check", w=196)
+    MUX = s.node(732, 392, "Pure-Go Prog. M4A\nALAC · FLAC · Atmos\nfaststart · 0-copy tag", "check", w=196)
     HOOKS = s.node(450, 506, "Job Hooks\ninternal/hooks", "check", w=196)
-    DD = s.node(732, 514, "downloads_dir\nfaststart .m4a · lyrics", "wrote", w=196)
+    DD = s.node(732, 514, "downloads_dir\n.m4a / .flac · lyrics", "wrote", w=196)
 
     # Left <-> Center edges (gap x=248..336)
     s.edge(f"M 248 {API['cy']} L {API['left'] - 1} {API['cy']}", "/api/v1\nREST + SSE", (292, API['cy']))
@@ -304,8 +304,8 @@ def architecture():
     s.node(1114, 260, "FairPlay & Playback\nsubPlayback · /music/fps", "publish", w=216)
 
     s.group(992, 356, 244, 234, "Apple Catalog & CDN")
-    AMP = s.node(1114, 400, "amp-api & play.*\ncatalog · lyrics · AAC-LC", "publish", w=216)
-    CDN = s.node(1114, 496, "Apple Media CDN\nencrypted HLS segments", "publish", w=216)
+    AMP = s.node(1114, 400, "amp-api & play.*\ncatalog · lyrics · HE-AAC", "publish", w=216)
+    CDN = s.node(1114, 496, "Apple Media CDN\nHLS and Classic assets", "publish", w=216)
 
     # Right -> Center edges (gap x=850..992 is 142px wide, centered at x=921)
     s.edge(hcurve(992, 224, PIPE['right'] + 1, PIPE['cy'] - 14),
@@ -313,7 +313,7 @@ def architecture():
     s.edge(hcurve(992, AMP['cy'], PIPE['right'] + 1, PIPE['cy'] + 6),
            "catalog, lyrics\nwebplayback", (921, 368))
     s.edge(hcurve(992, CDN['cy'], PIPE['right'] + 1, PIPE['cy'] + 22),
-           "encrypted\nHLS media", (921, 466))
+           "encrypted\nmedia", (921, 466))
     return s.render()
 
 

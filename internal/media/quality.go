@@ -58,7 +58,7 @@ type QualityTrack struct {
 	Qualities []QualityOption `json:"qualities"`
 }
 
-// QualityService answers quality queries from the master playlists, without
+// QualityService answers quality queries from HLS and Classic assets, without
 // downloading media.
 type QualityService struct {
 	downloader *Downloader
@@ -135,15 +135,12 @@ func (d *Downloader) queryTrackQualities(ctx context.Context, parsed applemusic.
 
 func (d *Downloader) querySongQualities(ctx context.Context, storefront string, song applemusic.Song) ([]QualityOption, error) {
 	opts := d.enhancedOptions(storefront, song, "")
-	variants, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) ([]hls.AudioVariant, error) {
+	set, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (*playback.EnhancedVariants, error) {
 		set, err := playback.ResolveEnhancedVariants(ctx, opts)
 		if errors.Is(err, playback.ErrNoEnhancedHLS) {
-			return nil, nil // No source is an empty inventory, not a failed probe.
+			return &playback.EnhancedVariants{}, nil // Still probe Classic below.
 		}
-		if err != nil {
-			return nil, err
-		}
-		return set.Variants, nil
+		return set, err
 	}, nil)
 	if err != nil {
 		return nil, err
@@ -165,7 +162,13 @@ func (d *Downloader) querySongQualities(ctx context.Context, storefront string, 
 			qualities = append(qualities, classicOpt)
 			continue
 		}
-		selected, err := hls.SelectAudioVariant(variants, spec.id, limits)
+		// Legacy playlists can contain both AAC and HE-AAC, but the AAC
+		// download option promises an Enhanced HLS rendition.
+		if set.Source == "webplayback" && spec.id != hls.CodecHE {
+			qualities = append(qualities, option)
+			continue
+		}
+		selected, err := hls.SelectAudioVariant(set.Variants, spec.id, limits)
 		if err != nil {
 			if errors.Is(err, hls.ErrCodecNotFound) {
 				qualities = append(qualities, option)

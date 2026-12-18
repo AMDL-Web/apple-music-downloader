@@ -112,9 +112,7 @@ func TestProcessTrackRefreshesHasLyricsFromCatalogSong(t *testing.T) {
 }
 
 // aacLCRunConfig takes a track through the real backend to one AAC-LC attempt
-// into an empty downloads directory. The test binary stands in for ffmpeg,
-// which only has to be found: nothing runs it before the fake wrapper's
-// webPlaybackErr stops the attempt.
+// into an empty downloads directory.
 func aacLCRunConfig(t *testing.T) config.Config {
 	t.Helper()
 	cfg := config.Default()
@@ -127,15 +125,6 @@ func aacLCRunConfig(t *testing.T) config.Config {
 	cfg.Download.TempDir = t.TempDir()
 	return cfg
 }
-
-// errStopAtWebPlayback ends an AAC-LC attempt once its cover and lyrics are
-// in. It is not retryable, so no retry backoff follows it.
-var errStopAtWebPlayback error = stopAtWebPlayback{}
-
-type stopAtWebPlayback struct{}
-
-func (stopAtWebPlayback) Error() string      { return "stop at webplayback" }
-func (stopAtWebPlayback) NonRetryable() bool { return true }
 
 // realEnrichMedia runs real cover and lyrics fetches (against the Downloader's
 // catalog and wrapper) while simulating the audio transfer, decryption and
@@ -690,6 +679,7 @@ func TestEnrichCancellationAndFailureDrainCleanly(t *testing.T) {
 				HasLyrics: true, ArtworkURL: "https://example.com/{w}x{h}bb.jpg",
 			}
 			var coverCanceled, lyricsCanceled atomic.Bool
+			manifestErr := errors.New("device manifest failed")
 			d := newTestDownloader(&Downloader{
 				cfg: cfg,
 				catalog: fakeDownloaderCatalog{
@@ -701,7 +691,7 @@ func TestEnrichCancellationAndFailureDrainCleanly(t *testing.T) {
 					},
 				},
 				wrapper: fakeDownloaderWrapper{
-					m3u8Err: errStopAtWebPlayback,
+					m3u8Err: manifestErr,
 					lyricsHook: func(ctx context.Context, _ wrapper.LyricsRequestOptions) (string, error) {
 						<-ctx.Done()
 						lyricsCanceled.Store(true)
@@ -712,8 +702,8 @@ func TestEnrichCancellationAndFailureDrainCleanly(t *testing.T) {
 			reporter := &recordingReporter{}
 			err := d.processTrack(context.Background(), domain.Job{ID: "job-1"}, domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"},
 				applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter)
-			if !errors.Is(err, errStopAtWebPlayback) {
-				t.Fatalf("err = %v, want errStopAtWebPlayback", err)
+			if !errors.Is(err, manifestErr) {
+				t.Fatalf("err = %v, want %v", err, manifestErr)
 			}
 			// If either goroutine leaked, synctest.Test would fail here.
 			_ = coverCanceled.Load()

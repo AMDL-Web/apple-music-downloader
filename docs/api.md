@@ -989,16 +989,17 @@ curl -X POST http://localhost:18080/api/v1/quality \
   -d '{"url":"https://music.apple.com/cn/album/1580904295"}'
 ```
 
-Reports the codecs and audio quality a song, album, playlist, artist or station URL
-currently declares in its master playlist, without creating a job. It reuses the download
+Reports the available codecs and audio quality for a song, album, playlist, artist
+or station URL without creating a job. It reuses the download
 path's region validation, collection resolution, metadata refresh, retries, concurrency
-scheduling, HLS source selection and codec/ALAC filtering rules. A song the catalog lists
-no Enhanced HLS master for reports every quality with `available: false`. Apple's 404 for
+scheduling, HLS source selection and codec/ALAC filtering rules. Only Enhanced HLS
+can supply `aac`. Without it, `he` may still be available through WebPlayback and
+`aac-classic` through a separate Classic asset lookup. Apple's 404 for
 the link's id or a track's is `404 catalog_not_found`; any other failure of the lookup,
 including a URL it cannot parse, is `502 upstream_error`.
 
-The success path reads one master playlist per track occurrence and summarises every
-quality from it; on failure it re-acquires the source per `download.max_attempts`. It does
+The probe shares one HLS inventory across codecs per track occurrence; on failure
+it re-acquires the source per `download.max_attempts`. It does
 not read individual media playlists, verify media segments or enter encrypted media
 transfer. Region validation requires a signed-in account serving the URL's storefront.
 
