@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +37,11 @@ func TestMusicVideoPlaybackWithoutAudioAddonAndCinemaStage(t *testing.T) {
 	p.SwitchVideoQuality = func(q string) {
 		switchedQuality = q
 		p.VideoQuality.Set(q)
+	}
+	var creditsCalls atomic.Int32
+	p.SongCredits = func(_ context.Context, tr listening.Track) listening.Track {
+		creditsCalls.Add(1)
+		return tr
 	}
 	p.Send = func(string, float64) {}
 
@@ -69,6 +76,9 @@ func TestMusicVideoPlaybackWithoutAudioAddonAndCinemaStage(t *testing.T) {
 	}
 	if !p.expanded.Peek() {
 		t.Fatalf("expected MV playback to expand to video stage")
+	}
+	if got := creditsCalls.Load(); got != 0 {
+		t.Fatalf("SongCredits called %d times for music video, want 0", got)
 	}
 	if _, ok := tt.Find(locales.PlayerVideoQuality()); !ok {
 		t.Fatalf("expected video quality selector button in cinema stage; texts=%v", tt.Texts())

@@ -97,7 +97,8 @@ type webMSEController struct {
 	audioSB   js.Value
 	openCh    chan struct{}
 	openOnce  sync.Once
-	funcs     []js.Func
+	openFn    js.Func
+	hasOpenFn bool
 	pumpWake  chan struct{}
 	mu        sync.Mutex
 	closed    bool
@@ -115,18 +116,41 @@ type mseSeekRequest struct {
 	target time.Duration
 }
 
+func jsTry(fn func()) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if e, ok := r.(error); ok {
+				err = e
+			} else {
+				err = fmt.Errorf("js error: %v", r)
+			}
+		}
+	}()
+	fn()
+	return nil
+}
+
 func supportsBrowserMSE(videoMIME, audioMIME string) bool {
 	msCtor := js.Global().Get("MediaSource")
 	if msCtor.IsUndefined() || msCtor.IsNull() {
 		return false
 	}
-	if videoMIME == "" || !msCtor.Call("isTypeSupported", videoMIME).Bool() {
+	if videoMIME == "" {
 		return false
 	}
-	if audioMIME != "" && !msCtor.Call("isTypeSupported", audioMIME).Bool() {
+	var supported bool
+	if err := jsTry(func() {
+		if !msCtor.Call("isTypeSupported", videoMIME).Bool() {
+			return
+		}
+		if audioMIME != "" && !msCtor.Call("isTypeSupported", audioMIME).Bool() {
+			return
+		}
+		supported = true
+	}); err != nil {
 		return false
 	}
-	return true
+	return supported
 }
 
 func newWebMSEController(parent context.Context, seg *amclassic.FMP4Segmenter, startPos time.Duration, onError func(error)) (*webMSEController, string, error) {
@@ -134,8 +158,16 @@ func newWebMSEController(parent context.Context, seg *amclassic.FMP4Segmenter, s
 	if msCtor.IsUndefined() || msCtor.IsNull() {
 		return nil, "", errors.New("MediaSource unavailable")
 	}
-	ms := msCtor.New()
-	objURL := js.Global().Get("URL").Call("createObjectURL", ms).String()
+	var (
+		ms     js.Value
+		objURL string
+	)
+	if err := jsTry(func() {
+		ms = msCtor.New()
+		objURL = js.Global().Get("URL").Call("createObjectURL", ms).String()
+	}); err != nil {
+		return nil, "", fmt.Errorf("create MediaSource: %w", err)
+	}
 	ctx, cancel := context.WithCancel(parent)
 	c := &webMSEController{
 		ctx:      ctx,
@@ -150,12 +182,17 @@ func newWebMSEController(parent context.Context, seg *amclassic.FMP4Segmenter, s
 		posSec:   startPos.Seconds(),
 		onError:  onError,
 	}
-	openFn := js.FuncOf(func(js.Value, []js.Value) any {
+	c.openFn = js.FuncOf(func(js.Value, []js.Value) any {
 		c.openOnce.Do(func() { close(c.openCh) })
 		return nil
 	})
-	c.funcs = append(c.funcs, openFn)
-	ms.Call("addEventListener", "sourceopen", openFn)
+	c.hasOpenFn = true
+	if err := jsTry(func() {
+		ms.Call("addEventListener", "sourceopen", c.openFn)
+	}); err != nil {
+		c.close()
+		return nil, "", fmt.Errorf("listen sourceopen: %w", err)
+	}
 
 	go c.run()
 	return c, objURL, nil
@@ -168,18 +205,27 @@ func (c *webMSEController) close() {
 		return
 	}
 	c.closed = true
+	objURL := c.objURL
+	c.objURL = ""
+	hasOpenFn := c.hasOpenFn
+	c.hasOpenFn = false
 	c.mu.Unlock()
 
 	c.cancel()
 	c.wake()
-	if c.objURL != "" {
-		js.Global().Get("URL").Call("revokeObjectURL", c.objURL)
-		c.objURL = ""
+	if hasOpenFn {
+		_ = jsTry(func() {
+			if !c.ms.IsUndefined() && !c.ms.IsNull() {
+				c.ms.Call("removeEventListener", "sourceopen", c.openFn)
+			}
+		})
+		c.openFn.Release()
 	}
-	for _, fn := range c.funcs {
-		fn.Release()
+	if objURL != "" {
+		_ = jsTry(func() {
+			js.Global().Get("URL").Call("revokeObjectURL", objURL)
+		})
 	}
-	c.funcs = nil
 }
 
 func (c *webMSEController) wake() {
@@ -206,6 +252,16 @@ func (c *webMSEController) seek(target time.Duration) {
 }
 
 func (c *webMSEController) run() {
+	defer func() {
+		if r := recover(); r != nil && c.ctx.Err() == nil && c.onError != nil {
+			if err, ok := r.(error); ok {
+				c.onError(err)
+			} else {
+				c.onError(fmt.Errorf("MSE runtime panic: %v", r))
+			}
+		}
+	}()
+
 	select {
 	case <-c.ctx.Done():
 		return
@@ -328,6 +384,14 @@ func (c *webMSEController) run() {
 			c.nextIdx = nextIdx + 1
 		}
 		c.mu.Unlock()
+
+		// Yield a tick to the browser event loop so UI painting stays smooth
+		// when consecutive segments are served from cache.
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-time.After(time.Millisecond):
+		}
 	}
 }
 
@@ -335,18 +399,32 @@ func (c *webMSEController) initSourceBuffers() error {
 	if c.ctx.Err() != nil {
 		return c.ctx.Err()
 	}
-	if d := c.seg.Duration().Seconds(); d > 0 {
-		c.ms.Set("duration", d)
+	// Create all SourceBuffers BEFORE appending any initialization segment.
+	// In Chromium MSE, appending the first init segment locks the MediaSource
+	// track topology and causes subsequent addSourceBuffer calls to throw
+	// QuotaExceededError.
+	if err := jsTry(func() {
+		c.videoSB = c.ms.Call("addSourceBuffer", c.seg.VideoMIMEType())
+		if c.seg.HasAudio() {
+			c.audioSB = c.ms.Call("addSourceBuffer", c.seg.AudioMIMEType())
+		}
+	}); err != nil {
+		return fmt.Errorf("addSourceBuffer: %w", err)
 	}
-	c.videoSB = c.ms.Call("addSourceBuffer", c.seg.VideoMIMEType())
 	if err := appendBufferWait(c.ctx, c.videoSB, c.seg.VideoInit()); err != nil {
 		return fmt.Errorf("append video init: %w", err)
 	}
 	if c.seg.HasAudio() {
-		c.audioSB = c.ms.Call("addSourceBuffer", c.seg.AudioMIMEType())
 		if err := appendBufferWait(c.ctx, c.audioSB, c.seg.AudioInit()); err != nil {
 			return fmt.Errorf("append audio init: %w", err)
 		}
+	}
+	if d := c.seg.Duration().Seconds(); d > 0 {
+		_ = jsTry(func() {
+			if c.ms.Get("readyState").String() == "open" {
+				c.ms.Set("duration", d)
+			}
+		})
 	}
 	return nil
 }
@@ -355,17 +433,21 @@ func (c *webMSEController) isTimeBuffered(sec float64) bool {
 	if c.videoSB.IsUndefined() || c.videoSB.IsNull() {
 		return false
 	}
-	br := c.videoSB.Get("buffered")
-	if br.IsUndefined() || br.IsNull() {
-		return false
-	}
-	n := br.Get("length").Int()
-	for i := 0; i < n; i++ {
-		if sec >= br.Call("start", i).Float()-0.1 && sec <= br.Call("end", i).Float()-0.25 {
-			return true
+	var buffered bool
+	_ = jsTry(func() {
+		br := c.videoSB.Get("buffered")
+		if br.IsUndefined() || br.IsNull() {
+			return
 		}
-	}
-	return false
+		n := br.Get("length").Int()
+		for i := 0; i < n; i++ {
+			if sec >= br.Call("start", i).Float()-0.1 && sec <= br.Call("end", i).Float()-0.25 {
+				buffered = true
+				return
+			}
+		}
+	})
+	return buffered
 }
 
 func (c *webMSEController) clearBuffers() {
@@ -373,19 +455,27 @@ func (c *webMSEController) clearBuffers() {
 		if sb.IsUndefined() || sb.IsNull() {
 			return
 		}
-		if c.ms.Get("readyState").String() != "open" {
-			return
-		}
-		if sb.Get("updating").Bool() {
-			sb.Call("abort")
-		}
-		br := sb.Get("buffered")
-		if br.IsUndefined() || br.IsNull() || br.Get("length").Int() == 0 {
-			return
-		}
-		start := br.Call("start", 0).Float()
-		end := br.Call("end", br.Get("length").Int()-1).Float()
-		if end > start {
+		var (
+			start, end float64
+			hasRange   bool
+		)
+		_ = jsTry(func() {
+			state := c.ms.Get("readyState").String()
+			if state != "open" && state != "ended" {
+				return
+			}
+			if state == "open" && sb.Get("updating").Bool() {
+				sb.Call("abort")
+			}
+			br := sb.Get("buffered")
+			if br.IsUndefined() || br.IsNull() || br.Get("length").Int() == 0 {
+				return
+			}
+			start = br.Call("start", 0).Float()
+			end = br.Call("end", br.Get("length").Int()-1).Float()
+			hasRange = end > start
+		})
+		if hasRange {
 			_ = removeRangeWait(c.ctx, sb, start, end)
 		}
 	}
@@ -399,15 +489,26 @@ func (c *webMSEController) evictOld(curPos float64) {
 		return
 	}
 	evictOne := func(sb js.Value) {
-		if sb.IsUndefined() || sb.IsNull() || c.ms.Get("readyState").String() != "open" {
+		if sb.IsUndefined() || sb.IsNull() {
 			return
 		}
-		br := sb.Get("buffered")
-		if br.IsUndefined() || br.IsNull() || br.Get("length").Int() == 0 {
-			return
-		}
-		start := br.Call("start", 0).Float()
-		if cutoff > start+1 {
+		var (
+			start    float64
+			hasRange bool
+		)
+		_ = jsTry(func() {
+			state := c.ms.Get("readyState").String()
+			if state != "open" && state != "ended" {
+				return
+			}
+			br := sb.Get("buffered")
+			if br.IsUndefined() || br.IsNull() || br.Get("length").Int() == 0 {
+				return
+			}
+			start = br.Call("start", 0).Float()
+			hasRange = cutoff > start+1
+		})
+		if hasRange {
 			_ = removeRangeWait(c.ctx, sb, start, cutoff)
 		}
 	}
@@ -416,14 +517,28 @@ func (c *webMSEController) evictOld(curPos float64) {
 }
 
 func (c *webMSEController) endOfStream() {
-	if c.ms.IsUndefined() || c.ms.IsNull() || c.ms.Get("readyState").String() != "open" {
+	if c.ms.IsUndefined() || c.ms.IsNull() {
 		return
 	}
-	c.ms.Call("endOfStream")
+	if !c.videoSB.IsUndefined() && !c.videoSB.IsNull() {
+		_ = waitSourceBufferIdle(c.ctx, c.videoSB)
+	}
+	if !c.audioSB.IsUndefined() && !c.audioSB.IsNull() {
+		_ = waitSourceBufferIdle(c.ctx, c.audioSB)
+	}
+	_ = jsTry(func() {
+		if c.ms.Get("readyState").String() == "open" {
+			c.ms.Call("endOfStream")
+		}
+	})
 }
 
 func waitSourceBufferIdle(ctx context.Context, sb js.Value) error {
-	if !sb.Get("updating").Bool() {
+	var updating bool
+	if err := jsTry(func() { updating = sb.Get("updating").Bool() }); err != nil {
+		return err
+	}
+	if !updating {
 		return nil
 	}
 	done := make(chan struct{}, 1)
@@ -435,12 +550,18 @@ func waitSourceBufferIdle(ctx context.Context, sb js.Value) error {
 		}
 		return nil
 	})
-	sb.Call("addEventListener", "updateend", fn)
+	if err := jsTry(func() { sb.Call("addEventListener", "updateend", fn) }); err != nil {
+		fn.Release()
+		return err
+	}
 	defer func() {
-		sb.Call("removeEventListener", "updateend", fn)
+		_ = jsTry(func() { sb.Call("removeEventListener", "updateend", fn) })
 		fn.Release()
 	}()
-	if !sb.Get("updating").Bool() {
+	if err := jsTry(func() { updating = sb.Get("updating").Bool() }); err != nil {
+		return err
+	}
+	if !updating {
 		return nil
 	}
 	select {
@@ -474,18 +595,30 @@ func appendBufferWait(ctx context.Context, sb js.Value, data []byte) error {
 		}
 		return nil
 	})
-	sb.Call("addEventListener", "updateend", onEnd)
-	sb.Call("addEventListener", "error", onErr)
+	if err := jsTry(func() {
+		sb.Call("addEventListener", "updateend", onEnd)
+		sb.Call("addEventListener", "error", onErr)
+	}); err != nil {
+		onEnd.Release()
+		onErr.Release()
+		return err
+	}
 	defer func() {
-		sb.Call("removeEventListener", "updateend", onEnd)
-		sb.Call("removeEventListener", "error", onErr)
+		_ = jsTry(func() {
+			sb.Call("removeEventListener", "updateend", onEnd)
+			sb.Call("removeEventListener", "error", onErr)
+		})
 		onEnd.Release()
 		onErr.Release()
 	}()
 
-	arr := js.Global().Get("Uint8Array").New(len(data))
-	js.CopyBytesToJS(arr, data)
-	sb.Call("appendBuffer", arr)
+	if err := jsTry(func() {
+		arr := js.Global().Get("Uint8Array").New(len(data))
+		js.CopyBytesToJS(arr, data)
+		sb.Call("appendBuffer", arr)
+	}); err != nil {
+		return err
+	}
 
 	select {
 	case <-ctx.Done():
@@ -511,12 +644,17 @@ func removeRangeWait(ctx context.Context, sb js.Value, start, end float64) error
 		}
 		return nil
 	})
-	sb.Call("addEventListener", "updateend", onEnd)
+	if err := jsTry(func() { sb.Call("addEventListener", "updateend", onEnd) }); err != nil {
+		onEnd.Release()
+		return err
+	}
 	defer func() {
-		sb.Call("removeEventListener", "updateend", onEnd)
+		_ = jsTry(func() { sb.Call("removeEventListener", "updateend", onEnd) })
 		onEnd.Release()
 	}()
-	sb.Call("remove", start, end)
+	if err := jsTry(func() { sb.Call("remove", start, end) }); err != nil {
+		return err
+	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
