@@ -66,11 +66,7 @@ func runFake(mode string) {
 			rw.WriteHeader(503)
 		}
 	})
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
-	}
+	ln := fakeListener(addr)
 	go func() { _ = http.Serve(ln, mux) }()
 	time.Sleep(700 * time.Millisecond)
 	switch mode {
@@ -108,15 +104,8 @@ func runGate(t *testing.T, mode string) (string, error) {
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The cases run in parallel: a port the system handed out keeps them from
-	// drawing the same random one.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
-	ln.Close()
 	cmd := exec.Command("bash", "legacy-guest.sh", cand, work)
+	port := fakePort(t, cmd)
 	cmd.Env = append(os.Environ(), "UPGRADECHECK_FAKE="+mode, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "LEGACY_WAIT=2", "LEGACY_PORT="+port)
 	cmd.WaitDelay = 5 * time.Second
 	timer := time.AfterFunc(90*time.Second, func() { _ = cmd.Process.Kill() })
@@ -272,24 +261,50 @@ func runUpgradeFake(mode string) {
 		_, _ = fmt.Fprintf(rw, `{"enabled":true,"entries":[{"name":%q}]}`, name)
 	})
 
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
-	}
+	ln := fakeListener(addr)
 	go func() { _ = http.Serve(ln, mux) }()
 	time.Sleep(time.Minute)
 }
 
-func freePort(t *testing.T) string {
+// Keep the socket bound through the shell and across fake backend restarts.
+// Closing it after choosing a port lets a parallel case claim the same port
+// and even answer the health check for a backend that failed to start.
+func fakePort(t *testing.T, cmd *exec.Cmd) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
-	ln.Close()
-	return port
+	defer ln.Close()
+	if runtime.GOOS != "windows" { // os/exec.ExtraFiles is Unix-only.
+		file, err := ln.File()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { file.Close() })
+		cmd.ExtraFiles = append(cmd.ExtraFiles, file)
+	}
+	return strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+}
+
+func fakeListener(addr string) net.Listener {
+	if runtime.GOOS == "windows" {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		return ln
+	}
+	// The fake candidates run sequentially, including the legacy guest.
+	file := os.NewFile(3, "upgradecheck")
+	ln, err := net.FileListener(file)
+	file.Close()
+	if err != nil || ln.Addr().String() != addr {
+		fmt.Printf("expected inherited listener for %s: %v\n", addr, err)
+		os.Exit(1)
+	}
+	return ln
 }
 
 func TestUpgradeCheckConfigBackupSemantics(t *testing.T) {
@@ -351,11 +366,12 @@ func TestUpgradeCheckConfigBackupSemantics(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd := exec.Command("bash", "run.sh", tc.prev, newBin)
+			port := fakePort(t, cmd)
 			cmd.Env = append(os.Environ(),
 				"UPGRADECHECK_OLD_BIN="+oldBin,
 				"UPGRADECHECK_WORK_DIR="+work,
-				"UPGRADECHECK_PORT="+freePort(t),
-				"LEGACY_PORT="+freePort(t),
+				"UPGRADECHECK_PORT="+port,
+				"LEGACY_PORT="+port,
 				"LEGACY_WAIT=1",
 			)
 			cmd.WaitDelay = 5 * time.Second
