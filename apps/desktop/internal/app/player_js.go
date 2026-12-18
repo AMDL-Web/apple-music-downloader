@@ -18,6 +18,19 @@ import (
 	"amdl/internal/client"
 )
 
+const (
+	// seamlessSwapFadeSec is the short linear crossfade window for in-track
+	// codec switches. Correlated renditions of the same song sum linearly to
+	// unity gain without a 3 dB bump, while masking codec phase/loudness steps.
+	seamlessSwapFadeSec = 0.035
+	// seamlessSwapLeadSec gives the AudioWorklet render thread generous
+	// headroom to receive the cue message strictly before AudioContext tSwap,
+	// even under main-thread UI/GC activity.
+	seamlessSwapLeadSec   = 0.080
+	atmosStageLookbackSec = 0.25
+	atmosStageHeadroomSec = 0.55
+)
+
 type webActivityItem struct {
 	client *client.Client
 	ev     client.PlayerActivityEvent

@@ -176,14 +176,6 @@ func clampUnit(v float64) float64 {
 }
 
 const (
-	// seamlessSwapFadeSec is the short linear crossfade window for in-track
-	// codec switches. Correlated renditions of the same song sum linearly to
-	// unity gain without a 3 dB bump, while masking codec phase/loudness steps.
-	seamlessSwapFadeSec = 0.035
-	// seamlessSwapLeadSec gives the AudioWorklet render thread generous
-	// headroom to receive the cue message strictly before AudioContext tSwap,
-	// even under main-thread UI/GC activity.
-	seamlessSwapLeadSec = 0.080
 	// seamlessMinHeadroomSec is the minimum pre-decoded PCM required beyond
 	// the scheduled swap timestamp before notifying the UI loop to swap.
 	seamlessMinHeadroomSec = 0.35
@@ -274,8 +266,6 @@ func isAtmosQualitySlot(slot string) bool {
 const (
 	previewSampleRate     = 4000
 	previewMaxDurationSec = 10
-	atmosStageLookbackSec = 0.25
-	atmosStageHeadroomSec = 0.55
 	atmosMaxAlignLagSec   = 0.18
 	atmosMinAlignCorr     = 0.45
 )
@@ -293,20 +283,6 @@ func (p *pcmTimelinePreview) reset(baseSec float64) {
 	p.startSec = max(0, baseSec)
 	p.samples = p.samples[:0]
 	p.accum = 0
-}
-
-func (p *pcmTimelinePreview) appendDecimated(samples []float32) {
-	if len(samples) == 0 {
-		return
-	}
-	p.samples = append(p.samples, samples...)
-	maxLen := previewSampleRate * previewMaxDurationSec
-	if len(p.samples) > maxLen {
-		drop := len(p.samples) - maxLen
-		copy(p.samples, p.samples[drop:])
-		p.samples = p.samples[:maxLen]
-		p.startSec += float64(drop) / previewSampleRate
-	}
 }
 
 // appendPlanar downsamples planar float32 PCM at srcRate to 4 kHz mono with

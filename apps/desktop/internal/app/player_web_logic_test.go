@@ -1,10 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"net/http"
 	"testing"
+
+	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 
 	"amdl/apps/desktop/internal/playeripc"
 	"amdl/internal/client"
@@ -150,6 +153,23 @@ func TestEditListAndTfdtExactSkip(t *testing.T) {
 	if got := aacDecoderOutputDelaySamples("mp4a.40.2", 48000, 48000); got != 0 {
 		t.Fatalf("AAC-LC extra delay = %d, want 0", got)
 	}
+	// Verify initBytesEditMediaTimeSec parses a real fMP4 moov/trak/edts/elst.
+	init := mp4ff.CreateEmptyInit()
+	trak := mp4ff.CreateEmptyTrak(1, 48000, "soun", "und")
+	edts := &mp4ff.EdtsBox{}
+	edts.AddChild(&mp4ff.ElstBox{Entries: []mp4ff.ElstEntry{{SegmentDuration: 0, MediaTime: 2112, MediaRateInteger: 1}}})
+	trak.AddChild(edts)
+	init.Moov.AddChild(trak)
+	var initBuf bytes.Buffer
+	if err := init.Encode(&initBuf); err != nil {
+		t.Fatalf("encode init: %v", err)
+	}
+	if got := initBytesEditMediaTimeSec(initBuf.Bytes()); math.Abs(got-aacElst) > 1e-6 {
+		t.Fatalf("initBytesEditMediaTimeSec = %v, want %v", got, aacElst)
+	}
+	if !isAtmosQualitySlot(playeripc.SlotAtmosBinaural) || !isAtmosQualitySlot(playeripc.SlotAtmosDownmix) || isAtmosQualitySlot(playeripc.SlotHiRes) {
+		t.Fatal("isAtmosQualitySlot classified slots unexpectedly")
+	}
 	// Segment boundary step-back prevents #EXTINF rounding from starting past startSec.
 	segs := []client.PlayerSegment{{DurationMS: 14997}, {DurationMS: 14997}, {DurationMS: 14997}}
 	idx, _ := findSegmentForTimeWithEdit(segs, 14.960, aacElst) // decodeTarget = 15.004 (<50ms into seg 1)
@@ -197,6 +217,13 @@ func TestEstimateMasterOffsetDetectsPositiveAndNegativeAtmosShift(t *testing.T) 
 	delta, corr, ok := estimateMasterOffset(fromStereo, toAtmos, 19.82, atmosMaxAlignLagSec)
 	if !ok || corr < 0.9 || math.Abs(delta-0.06806) > 0.001 {
 		t.Fatalf("stereo->atmos offset = %.5fs (corr=%.3f ok=%v), want +0.06806s", delta, corr, ok)
+	}
+
+	// Shifting Atmos onto the unified timeline brings subsequent alignment to ~0.
+	toAtmos.shiftTimeline(-delta)
+	deltaZero, corrZero, okZero := estimateMasterOffset(fromStereo, toAtmos, 19.82, atmosMaxAlignLagSec)
+	if !okZero || corrZero < 0.9 || math.Abs(deltaZero) > 0.001 {
+		t.Fatalf("post-shift offset = %.5fs (corr=%.3f ok=%v), want ~0", deltaZero, corrZero, okZero)
 	}
 
 	// Reverse (Atmos -> Stereo): Stereo is 68.06 ms earlier (-0.06806s).

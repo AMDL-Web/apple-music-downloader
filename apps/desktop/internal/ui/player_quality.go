@@ -385,9 +385,6 @@ func deckPopoverBackground(coverBg string) s.Color {
 
 func (a *App) qualityBadge() {
 	p := a.Player
-	if p.qualityMenu != nil && p.qualityMenu.Peek() == "" && a.Settings.QualityMenu != "" {
-		p.qualityMenu.Set(a.Settings.QualityMenu)
-	}
 	open := ui.NewSignal(false)
 	moreMode := ui.NewSignal(false)
 	ui.Watch(p.expanded.Get, func(expanded, _ bool) {
