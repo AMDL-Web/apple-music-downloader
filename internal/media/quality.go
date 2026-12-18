@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"amdl/internal/applemusic"
-	"amdl/internal/jobs"
 	"amdl/internal/logging"
 	"amdl/internal/wrapper"
 	amcore "github.com/SyngUp/amcore-hiro-go"
@@ -41,6 +40,8 @@ type QualityOption struct {
 	BitDepth    int    `json:"bit_depth,omitempty"`
 	SampleRate  int    `json:"sample_rate,omitempty"`
 	Bitrate     int    `json:"bitrate,omitempty"`
+	Resolution  string `json:"resolution,omitempty"`
+	FileSize    int64  `json:"file_size,omitempty"`
 	Description string `json:"description,omitempty"`
 }
 
@@ -82,11 +83,11 @@ func (s *QualityService) QueryQuality(ctx context.Context, req QualityRequest) (
 	if err != nil {
 		return QualityResult{}, err
 	}
-	if applemusic.URLType(validated.Type) == applemusic.TypeVideo {
-		return QualityResult{}, &jobs.RequestError{Code: "unsupported_input", Message: "music-video audio quality query is not implemented"}
-	}
 	parsed := applemusic.ParsedURL{
 		Raw: req.URL, Storefront: validated.Storefront, Type: applemusic.URLType(validated.Type), ID: validated.ID,
+	}
+	if parsed.Type == applemusic.TypeVideo {
+		return downloader.queryMusicVideoQuality(ctx, parsed)
 	}
 	resolved, _, err := retryValue(ctx, downloader.cfg.Download.MaxAttempts, retryBackoff, func(int) (resolvedCollection, error) {
 		return downloader.resolveCollection(ctx, parsed, false)
@@ -264,4 +265,93 @@ func qualityDescription(option QualityOption) string {
 		parts = append(parts, fmt.Sprintf("%d kbps", option.Bitrate/1000))
 	}
 	return strings.Join(parts, " | ")
+}
+
+type musicVideoQualitySpec struct {
+	id         string
+	label      string
+	resolution string
+}
+
+var musicVideoQualitySpecs = []musicVideoQualitySpec{
+	{id: "1080p", label: "1080p HD", resolution: "1920x1080"},
+	{id: "720p", label: "720p HD", resolution: "1280x720"},
+	{id: "480p", label: "480p SD", resolution: "720x480"},
+	{id: "sd", label: "SD", resolution: "640x480"},
+}
+
+func (d *Downloader) queryMusicVideoQuality(ctx context.Context, parsed applemusic.ParsedURL) (QualityResult, error) {
+	storefront := parsed.Storefront
+	if !d.cfg.Simulate.Enabled && !d.tokens.Serves(storefront) {
+		if account, err := d.AccountStorefront(ctx); err == nil && account != "" {
+			storefront = account
+		}
+	}
+
+	song := applemusic.Song{ID: parsed.ID, Name: parsed.ID}
+	if mc, ok := d.catalog.(musicVideoCatalog); ok {
+		mv, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (applemusic.Song, error) {
+			return mc.MusicVideo(ctx, storefront, parsed.ID)
+		}, nil)
+		if err != nil {
+			return QualityResult{}, fmt.Errorf("resolve metadata for music video %s: %w", parsed.ID, err)
+		}
+		song = mv
+	}
+
+	byTier := make(map[string]amclassic.ClassicAsset, len(musicVideoQualitySpecs))
+	if resolver, ok := d.wrapper.(classicDispatchResolver); ok && d.wrapper != nil {
+		disp, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (*amcore.ClassicDispatch, error) {
+			return resolver.ClassicDispatch(amcore.WithRegion(ctx, storefront), parsed.ID)
+		}, nil)
+		if err != nil && !errors.Is(err, amcore.ErrNoClassicAssets) && !errors.Is(err, wrapper.ErrUnavailable) && !errors.Is(err, wrapper.ErrNoToken) {
+			return QualityResult{}, fmt.Errorf("dispatch music video %s: %w", parsed.ID, err)
+		}
+		if disp != nil {
+			for _, asset := range disp.Assets {
+				if !asset.IsVideo() || strings.TrimSpace(asset.URL) == "" || len(asset.Sinfs) == 0 {
+					continue
+				}
+				tier := musicVideoQualityLabel(asset.Flavor)
+				if prev, exists := byTier[tier]; !exists || asset.FileSize > prev.FileSize {
+					byTier[tier] = asset
+				}
+				song = enrichMusicVideoFromAsset(song, disp.Title, asset)
+			}
+		}
+	}
+
+	options := make([]QualityOption, 0, len(musicVideoQualitySpecs))
+	for _, spec := range musicVideoQualitySpecs {
+		opt := QualityOption{
+			ID:         spec.id,
+			Label:      spec.label,
+			Codec:      "H.264",
+			Resolution: spec.resolution,
+		}
+		if asset, ok := byTier[spec.id]; ok {
+			opt.Available = true
+			opt.CodecID = classicCodecID(asset)
+			opt.FileSize = asset.FileSize
+			opt.SampleRate = asset.SampleRate()
+			opt.Bitrate = asset.BitRate()
+			if asset.FileSize > 0 {
+				opt.Description = fmt.Sprintf("%s | %.1f MB", spec.resolution, float64(asset.FileSize)/(1024*1024))
+			} else {
+				opt.Description = spec.resolution
+			}
+		}
+		options = append(options, opt)
+	}
+
+	return QualityResult{
+		Input:      parsed.Raw,
+		Storefront: storefront,
+		Type:       string(parsed.Type),
+		AdamID:     parsed.ID,
+		Tracks: []QualityTrack{{
+			Song:      qualitySong(song),
+			Qualities: options,
+		}},
+	}, nil
 }

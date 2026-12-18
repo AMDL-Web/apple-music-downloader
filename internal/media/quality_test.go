@@ -22,6 +22,7 @@ import (
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 )
 
 const qualityTestMediaPlaylist = `#EXTM3U
@@ -609,15 +610,58 @@ func TestQualityQueryCollectionUsesWebFastPathForNonHiResTracks(t *testing.T) {
 	}
 }
 
+func TestQualityQueryReportsMusicVideoTiers(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.MaxAttempts = 1
+	disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+		Title: "Night Run",
+		Assets: []amclassic.ClassicAsset{
+			{
+				Flavor:        "1080p",
+				URL:           "https://cdn.example/1080p.m4v",
+				FileSize:      120 << 20,
+				FileExtension: "m4v",
+				Kind:          "music-video",
+				Sinfs:         []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+			},
+			{
+				Flavor:        "480p",
+				URL:           "https://cdn.example/480p.m4v",
+				FileSize:      45 << 20,
+				FileExtension: "m4v",
+				Kind:          "music-video",
+				Sinfs:         []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+			},
+		},
+	})
+	catalog := fakeMusicVideoCatalog{mv: applemusic.Song{ID: "1800448689", Name: "Night Run", ArtistName: "YOASOBI"}}
+	service := newTestQualityService(cfg, catalog, fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp})
+	res, err := service.QueryQuality(t.Context(), QualityRequest{URL: "https://music.apple.com/cn/music-video/night-run/1800448689"})
+	if err != nil {
+		t.Fatalf("QueryQuality(music-video): %v", err)
+	}
+	if res.Type != "music-video" || len(res.Tracks) != 1 || len(res.Tracks[0].Qualities) != 4 {
+		t.Fatalf("unexpected music-video quality result: %+v", res)
+	}
+	qs := res.Tracks[0].Qualities
+	if qs[0].ID != "1080p" || !qs[0].Available || qs[0].FileSize != 120<<20 || qs[0].Resolution != "1920x1080" {
+		t.Fatalf("1080p tier = %+v", qs[0])
+	}
+	if qs[1].ID != "720p" || qs[1].Available {
+		t.Fatalf("720p tier = %+v, want unavailable", qs[1])
+	}
+	if qs[2].ID != "480p" || !qs[2].Available || qs[2].FileSize != 45<<20 {
+		t.Fatalf("480p tier = %+v", qs[2])
+	}
+}
+
 func TestQualityQueryRejectsUnsupportedAndEmptyCollections(t *testing.T) {
 	t.Parallel()
 	catalog := newCollectionQualityCatalog("https://example.invalid", nil)
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
 	service := newTestQualityService(cfg, catalog, fakeDownloaderWrapper{status: readyWrapper})
-	if _, err := service.QueryQuality(context.Background(), QualityRequest{URL: "https://music.apple.com/cn/music-video/example/mv.1"}); err == nil || !strings.Contains(err.Error(), "not implemented") {
-		t.Fatalf("music-video error = %v", err)
-	}
 	catalog.albums["empty"] = applemusic.Collection{ID: "empty"}
 	if _, err := service.QueryQuality(context.Background(), QualityRequest{URL: "https://music.apple.com/cn/album/example/empty"}); err == nil || !strings.Contains(err.Error(), "no downloadable songs") {
 		t.Fatalf("empty album error = %v", err)

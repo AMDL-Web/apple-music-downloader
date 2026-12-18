@@ -7624,7 +7624,6 @@ components:
       enum:
         - invalid_url
         - invalid_configuration
-        - unsupported_input
         - catalog_not_found
         - decryptor_unavailable
         - duplicate_in_request
@@ -7675,7 +7674,7 @@ components:
       properties:
         id:
           type: string
-          enum: [aac, aac-classic, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, alac, ec3, ac3]
+          enum: [aac, aac-classic, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, alac, ec3, ac3, 1080p, 720p, 480p, sd]
         label: {type: string}
         available:
           type: boolean
@@ -7690,6 +7689,13 @@ components:
         bitrate:
           type: integer
           description: bits per second.
+        resolution:
+          type: string
+          description: Video dimensions (e.g. 1920x1080) for music-video quality tiers.
+        file_size:
+          type: integer
+          format: int64
+          description: Advertised asset size in bytes when known (e.g. Classic music videos).
         description: {type: string}
     QualityTrack:
       type: object
@@ -7699,9 +7705,9 @@ components:
           $ref: '#/components/schemas/QualitySong'
         qualities:
           type: array
-          description: Every quality slot in the backend's fixed codec order, including entries with available=false.
-          minItems: 6
-          maxItems: 6
+          description: Every quality slot in the backend's fixed codec or video tier order, including entries with available=false.
+          minItems: 4
+          maxItems: 16
           items:
             $ref: '#/components/schemas/QualityOption'
     QualityResponse:
@@ -7713,7 +7719,7 @@ components:
         storefront: {type: string}
         type:
           type: string
-          enum: [song, album, playlist, artist, station]
+          enum: [song, album, playlist, artist, station, music-video]
         adam_id:
           type: string
           description: Parsed Adam ID of the input song or collection.
