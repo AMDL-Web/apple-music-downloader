@@ -672,6 +672,19 @@ func (a *App) selectField(f *configField, off func() bool) {
 	}
 	computeCur := func() string {
 		v := a.configVal(f.key)
+		if f.section == "music_video" {
+			_ = a.sig.revDRM.Get()
+			if !a.Store.DRM.Capabilities.HasEnabled {
+				switch f.key {
+				case "download.music_video_codec":
+					return "h264"
+				case "download.music_video_dynamic_range":
+					return "sdr"
+				case "download.music_video_audio":
+					return "aac"
+				}
+			}
+		}
 		for _, o := range f.options {
 			if o.matches(v) {
 				return valueText(o.value)

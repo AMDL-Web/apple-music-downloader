@@ -122,12 +122,19 @@ func TestMusicVideoSettingsRenderAndLocaleSingleLine(t *testing.T) {
 			if _, ok := tt.Find("EXPRESSLUCK M53"); !ok {
 				t.Fatalf("locale %s: missing imported credential row", tag)
 			}
-			// Disabling all keys updates capabilities and keeps section rendered without panicking.
+			// Disabling all keys updates capabilities, keeps saved config intact,
+			// and shows effective Classic fallbacks (H.264 / SDR / AAC) in disabled controls.
 			a.Store.SetDRMOrder(nil)
 			a.Sync()
 			tt.Frame()
 			if a.Store.DRM.Capabilities.HasEnabled {
 				t.Fatalf("expected HasEnabled=false after disabling all keys")
+			}
+			if _, ok := tt.Find(locales.FieldOptMVH264()); !ok {
+				t.Fatalf("locale %s: expected disabled codec control to display H.264 fallback", tag)
+			}
+			if _, ok := tt.Find(locales.FieldOptMVRangeSDR()); !ok {
+				t.Fatalf("locale %s: expected disabled dynamic range control to display SDR fallback", tag)
 			}
 		})
 	}

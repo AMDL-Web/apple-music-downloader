@@ -232,6 +232,15 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
     return f;
   };
 
+  const effectiveDisplayValue = (f) => {
+    if (!hasKey) {
+      if (f.key === 'download.music_video_codec') return 'h264';
+      if (f.key === 'download.music_video_dynamic_range') return 'sdr';
+      if (f.key === 'download.music_video_audio') return 'aac';
+    }
+    return form.valueOf(f.key);
+  };
+
   const isFieldOff = (f) => {
     if (fieldDisabled(f.key, form.valueOf)) return true;
     if (!hasKey && (f.key === 'download.music_video_codec' || f.key === 'download.music_video_dynamic_range' || f.key === 'download.music_video_audio')) {
@@ -299,7 +308,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
                 return html`<${SettingsField}
                   key=${f.key}
                   field=${f}
-                  value=${form.valueOf(f.key)}
+                  value=${effectiveDisplayValue(f)}
                   changed=${form.dirtyKeys.includes(f.key)}
                   error=${form.errors[f.key]}
                   warning=${form.warnings[f.key]}
