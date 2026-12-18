@@ -120,13 +120,14 @@ var (
 // transition's transparent frames to rasterize those labels. Ready pages
 // (including a back navigation) bypass this work entirely.
 func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) func() appleStageKey {
-	if !a.BrowserConsole && runtime.GOOS != "js" {
+	web := a.BrowserConsole || runtime.GOOS == "js"
+	if !web && !a.PageMotion {
 		return stage
 	}
 	c := ui.Current()
 	shown := ui.NewSignal(appleStageKey{})
 	ui.Watch(stage, func(next, prev appleStageKey) {
-		if prev.state != "reading" || next.state != "list" || prev.kind != next.kind || prev.account != next.account || c.WindowHidden().Peek() {
+		if (!web && (!a.PageMotion || c.Preferences().ReduceMotion)) || prev.state != "reading" || next.state != "list" || prev.kind != next.kind || prev.account != next.account || c.WindowHidden().Peek() {
 			shown.Set(next)
 			return
 		}
@@ -138,25 +139,57 @@ func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) f
 		query := filter()
 		items := filterAppleItems(a.Store.Library.Apple.Items, query)
 		height := c.Size().Peek().Height
+		width := a.pageWidth()
+		// Song labels are first measured without a width.
+		size := float32(0)
+		cols := 1
+		n := 1 + int(height/appleSongRowHeight)
+		if next.kind != "songs" {
+			w := width - 2*libraryPadX
+			size = tileSize(w, 0)
+			cols = min(maxAppleGridCols, tileColumns(w))
+			n = (1 + int(height/(size+appleGridRowChrome))) * cols
+		}
+		n = min(n, len(items))
+		visible := items[:n]
+		// Fractional columns use different subpixel glyphs. Each batch
+		// must continue at the same column the list would paint.
+		grid := appleLabelGrid{
+			kind: next.kind, count: n, columns: cols, size: size,
+			left: c.Size().Peek().Width - width + libraryPadX,
+		}
+		if grid.kind == "songs" {
+			grid.left += 40 + 12 // cover and gap in appleRow
+		}
+		changed := func() bool {
+			return c.WindowHidden().Peek() || st.Y() != 0 || st.Scrolling() || filter() != query || a.pageWidth() != width || c.Size().Peek().Height != height
+		}
+		if !web {
+			// The native list can mount immediately. Fill the atlas a few
+			// labels at a time during the existing transparent part of entry.
+			shown.Set(next)
+			until := c.Now().Add(a.tune.scaleDuration(stageSwitchEnterTransition.Animation.Delay))
+			ui.OnFrame(func(f ui.Frame) bool {
+				if !f.Now.Before(until) || changed() {
+					visible = nil
+					return false
+				}
+				visible = grid.warm(c, visible, true)
+				return len(visible) > 0
+			})
+			return
+		}
 		if next.kind == "songs" {
-			// The single-line song labels are first measured without a width.
-			rows := min(len(items), 1+int(height/appleSongRowHeight))
-			warmAppleLabels(c, next.kind, items[:rows], 0, false)
+			grid.warm(c, visible, false)
 			shown.Set(next)
 			return
 		}
-		width := a.pageWidth()
-		w := width - 2*libraryPadX
-		cols, size := min(maxAppleGridCols, tileColumns(w)), tileSize(w, 0)
-		rows := 1 + int(height/(size+appleGridRowChrome))
-		n := min(len(items), rows*cols)
 		if n <= 9 {
 			shown.Set(next)
 			return
 		}
 		// Queue the visible covers before shaping. Their loaders already bound
 		// concurrency and cancel pending work when all the holds go away.
-		visible := items[:n]
 		px := a.tileArtPixels(c, size)
 		var holds []func()
 		for _, it := range visible {
@@ -171,7 +204,7 @@ func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) f
 			holds = nil
 		}
 		ui.OnCleanup(release)
-		pending := warmAppleLabels(c, next.kind, visible, size, false)
+		pending := grid.warm(c, visible, false)
 		// A small grid can finish shaping in layout on the next frame.
 		if n <= 30 {
 			pending = nil
@@ -187,12 +220,12 @@ func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) f
 				}
 			}()
 			// A changed viewport or query takes precedence over speculative work.
-			if c.WindowHidden().Peek() || st.Y() != 0 || st.Scrolling() || filter() != query || a.pageWidth() != width || c.Size().Peek().Height != height {
+			if changed() {
 				shown.Set(next)
 				return false
 			}
 			if len(pending) > 0 {
-				pending = warmAppleLabels(c, next.kind, pending, size, false)
+				pending = grid.warm(c, pending, false)
 				return true
 			}
 			if shown.Peek() != next {
@@ -209,38 +242,50 @@ func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) f
 			if !a.PageMotion || !f.Now.Before(until) {
 				return false
 			}
-			visible = warmAppleLabels(c, next.kind, visible, size, true)
+			visible = grid.warm(c, visible, true)
 			return len(visible) > 0
 		})
 	})
 	return shown.Get
 }
 
+type appleLabelGrid struct {
+	kind           string
+	count, columns int
+	left, size     float32
+}
+
 // Keep the same text, wrapping width and colours as the mounted tile.
 // Limiting work by both time and count also bounds bursts of cache hits.
-func warmAppleLabels(c *ui.Context, kind string, items []domain.AppleLibraryItem, size float32, raster bool) []domain.AppleLibraryItem {
+func (g appleLabelGrid) warm(c *ui.Context, items []domain.AppleLibraryItem, raster bool) []domain.AppleLibraryItem {
+	budget := 6 * time.Millisecond
+	if runtime.GOOS != "js" && raster {
+		budget = 2500 * time.Microsecond
+	}
 	start := time.Now()
 	for range min(20, len(items)) {
+		column := (g.count - len(items)) % g.columns
+		x := g.left + float32(column)*(g.size+tileGap)
 		it := items[0]
 		items = items[1:]
 		var name, sub string
 		title := appleTileTitle
-		if kind == "songs" {
+		if g.kind == "songs" {
 			title, name, sub = appleSongTitle, it.Name, appleSongSubtitle(it)
 		} else {
-			name, sub = appleTileMeta(kind, it)
+			name, sub = appleTileMeta(g.kind, it)
 		}
-		text := c.ShapeText(name, title, size)
+		text := c.ShapeText(name, title, g.size)
 		if raster {
-			c.PrepareText(text, adaptiveInk.Fg)
+			c.PrepareTextAt(text, x, adaptiveInk.Fg)
 		}
 		if sub != "" {
-			text := c.ShapeText(sub, appleTileSubtitle, size)
+			text := c.ShapeText(sub, appleTileSubtitle, g.size)
 			if raster {
-				c.PrepareText(text, adaptiveInk.Muted)
+				c.PrepareTextAt(text, x, adaptiveInk.Muted)
 			}
 		}
-		if time.Since(start) >= 6*time.Millisecond {
+		if time.Since(start) >= budget {
 			break
 		}
 	}
