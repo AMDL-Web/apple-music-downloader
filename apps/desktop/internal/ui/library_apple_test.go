@@ -1063,11 +1063,19 @@ func TestBrowserTileTracksDisplayAndZoom(t *testing.T) {
 	check(384)
 }
 
-// Only a cold read of a wide grid needs to spread Canvas text work out.
+// Even a laptop viewport can spend a frame measuring cold Canvas text.
 // Switching away during that work must cancel it, and a ready page must
 // come back in the same frame without a second loading state.
 func TestColdBrowserGridYieldsWithoutDelayingReturns(t *testing.T) {
 	t.Parallel()
+	for _, size := range [][2]int{{1280, 800}, {2560, 1440}} {
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			testGridReturn(t, size[0], size[1])
+		})
+	}
+}
+
+func testGridReturn(t *testing.T, w, h int) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.BrowserConsole = true
@@ -1085,7 +1093,7 @@ func TestColdBrowserGridYieldsWithoutDelayingReturns(t *testing.T) {
 	tt := ui.NewTester(func() {
 		a.ensureSignals()
 		shown = a.appleGridStage(stage.Get, func() string { return "" })
-	}, 2560, 1440)
+	}, float32(w), float32(h))
 	defer tt.Close()
 	stage.Set(grid)
 	tt.Frame()

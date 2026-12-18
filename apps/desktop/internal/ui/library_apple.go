@@ -204,11 +204,10 @@ func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) f
 			holds = nil
 		}
 		ui.OnCleanup(release)
-		pending := grid.warm(c, visible, false)
-		// A small grid can finish shaping in layout on the next frame.
-		if n <= 30 {
-			pending = nil
-		}
+		// OnFrame can run in the same frame as the response. Start shaping
+		// there so we never stack two batches or mount a cold grid on top
+		// of the first batch.
+		pending := visible
 		var until time.Time
 		ui.OnFrame(func(f ui.Frame) (again bool) {
 			defer func() {
@@ -226,6 +225,10 @@ func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) f
 			}
 			if len(pending) > 0 {
 				pending = grid.warm(c, pending, false)
+				// A small grid can finish in layout on the next frame.
+				if n <= 30 {
+					pending = nil
+				}
 				return true
 			}
 			if shown.Peek() != next {
