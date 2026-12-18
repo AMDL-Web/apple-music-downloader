@@ -171,6 +171,8 @@ func MediaKind(kind string) string {
 		return KindArtist()
 	case "station":
 		return KindStation()
+	case "music-video":
+		return LinkMusicVideo()
 	}
 	return kind
 }

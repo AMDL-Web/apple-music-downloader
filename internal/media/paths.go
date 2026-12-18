@@ -95,6 +95,10 @@ func outputPathWithRulesAndAlbumCount(cfg config.Config, rules *outputrule.Pipel
 		song = applyOutputToSongForPathsWithAlbumCount(rules, song, albumTrackCount)
 	}
 	outCodec, ext := outputCodecAndExt(cfg.Download, codec)
+	if collectionType == applemusic.TypeVideo {
+		outCodec = codec
+		ext = ".m4v"
+	}
 	ctx := pathTemplateContext{
 		song:            song,
 		collectionIndex: collectionIndex,
@@ -131,6 +135,8 @@ func pathPattern(cfg config.Config, collectionType applemusic.URLType) string {
 		return cfg.Download.PlaylistPathFormat
 	case applemusic.TypeStation:
 		return cfg.Download.StationPathFormat
+	case applemusic.TypeVideo:
+		return cfg.Download.MusicVideoPathFormat
 	default:
 		return cfg.Download.LibraryPathFormat
 	}
@@ -139,7 +145,7 @@ func pathPattern(cfg config.Config, collectionType applemusic.URLType) string {
 // inLibrary reports whether collectionType's tracks land in the library
 // (download.library_path_format) rather than in a collection's own folder.
 func inLibrary(collectionType applemusic.URLType) bool {
-	return collectionType != applemusic.TypePlaylist && collectionType != applemusic.TypeStation
+	return collectionType != applemusic.TypePlaylist && collectionType != applemusic.TypeStation && collectionType != applemusic.TypeVideo
 }
 
 func formatPattern(pattern string, ctx pathTemplateContext) string {

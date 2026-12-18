@@ -257,10 +257,6 @@ func (d *Downloader) validateRequest(ctx context.Context, url string) (jobs.Vali
 		}
 		return jobs.ValidationResult{}, &jobs.RequestError{Code: "invalid_url", Message: err.Error(), Cause: err}
 	}
-	if parsed.Type == applemusic.TypeVideo {
-		message := fmt.Sprintf("%s download is not implemented", parsed.Type)
-		return jobs.ValidationResult{}, &jobs.RequestError{Code: "unsupported_input", Message: message}
-	}
 	if storefront, which, ok := d.requestStorefront(ctx, parsed.Type, parsed.Storefront); ok {
 		if err := d.validateStorefront(ctx, storefront, which); err != nil {
 			return jobs.ValidationResult{}, err

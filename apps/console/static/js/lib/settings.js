@@ -618,6 +618,8 @@ export const NOT_EDITED = {
   'wrapper.timeout_seconds': 'remote wrapper HTTP timeout in seconds (set in config.yaml)',
   'catalog.token_cache_ttl_hours': 'internal developer token cache TTL (set in config.yaml)',
   'download.flac_compression_level': 'FLAC encoder effort level 0-8 (defaults to 5; set in config.yaml or API)',
+  'download.music_video_path_format': 'music video output path template (set in config.yaml or API)',
+  'download.music_video_quality': 'preferred Classic music video quality tier (set in config.yaml or API)',
   'download.progress_event_interval_ms': 'internal SSE progress throttling interval (set in config.yaml)',
   'logging.access_log': 'server ops HTTP access log toggle (set in config.yaml)',
   'logging.console': 'server ops stdout log toggle (set in config.yaml)',

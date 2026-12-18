@@ -18,8 +18,8 @@ export const LOOKUP_CONCURRENCY = 4;
 /** Previews kept per tab, oldest dropped first. */
 export const LOOKUP_CACHE_MAX = 200;
 
-/** Link kinds the lookup route previews (music videos are refused before any read). */
-export const PREVIEW_KINDS = ['album', 'song', 'playlist', 'artist', 'station'];
+/** Link kinds the lookup route previews. */
+export const PREVIEW_KINDS = ['album', 'song', 'playlist', 'artist', 'station', 'music-video'];
 
 /**
  * A lookup queue. `lookup(url, signal)` returns a promise of the

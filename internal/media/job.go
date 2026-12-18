@@ -302,7 +302,24 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		return err
 	}
 	if parsed.Type == applemusic.TypeVideo {
-		return fmt.Errorf("%s download is not implemented", parsed.Type)
+		readSF := parsed.Storefront
+		which := "the link's storefront"
+		if !d.cfg.Simulate.Enabled && !d.tokens.Serves(parsed.Storefront) {
+			if account, aerr := d.AccountStorefront(ctx); aerr == nil && account != "" {
+				readSF = account
+				which = "the account storefront"
+			}
+		}
+		if err := d.validateStorefront(ctx, readSF, which); err != nil {
+			return err
+		}
+		parsed.Storefront = readSF
+		job.Type = string(parsed.Type)
+		job.Storefront = parsed.Storefront
+		if err := reporter.SetJob(ctx, &job); err != nil {
+			return err
+		}
+		return d.processMusicVideo(ctx, job, parsed, reporter)
 	}
 
 	// The signed-in accounts may change between submission and execution, so

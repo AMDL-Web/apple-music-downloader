@@ -191,6 +191,7 @@ type DownloadConfig struct {
 	LibraryPathFormat    string   `yaml:"library_path_format" json:"library_path_format"`
 	PlaylistPathFormat   string   `yaml:"playlist_path_format" json:"playlist_path_format"`
 	StationPathFormat    string   `yaml:"station_path_format" json:"station_path_format"`
+	MusicVideoPathFormat string   `yaml:"music_video_path_format" json:"music_video_path_format"`
 	DiscFolderFormat     string   `yaml:"disc_folder_format" json:"disc_folder_format"`
 	DisabledTags         []string `yaml:"disabled_tags" json:"disabled_tags"`
 	ArtistSeparator      string   `yaml:"artist_separator" json:"artist_separator"`
@@ -251,6 +252,9 @@ type DownloadConfig struct {
 	// RadioDurationSeconds bounds how many seconds of audio a live radio
 	// station recording captures (1..3600). Default: 30.
 	RadioDurationSeconds int `yaml:"radio_duration_seconds" json:"radio_duration_seconds"`
+	// MusicVideoQuality selects the preferred Classic music video tier
+	// ("best", "1080p", "720p", "480p", or "sd"). Default: "best".
+	MusicVideoQuality string `yaml:"music_video_quality" json:"music_video_quality"`
 }
 
 // EffectiveEmbedCoverSize returns the resolution used for embedded track
@@ -301,6 +305,13 @@ const (
 	// ReplayGainAlbum writes track and album ReplayGain 2.0 tags for stereo
 	// album downloads (and track tags for non-album downloads).
 	ReplayGainAlbum = "album"
+
+	// Music video quality tiers accepted by download.music_video_quality.
+	MusicVideoQualityBest  = "best"
+	MusicVideoQuality1080p = "1080p"
+	MusicVideoQuality720p  = "720p"
+	MusicVideoQuality480p  = "480p"
+	MusicVideoQualitySD    = "sd"
 )
 
 const (
@@ -377,6 +388,7 @@ func Default() Config {
 			LibraryPathFormat:       "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}",
 			PlaylistPathFormat:      "playlists/{PlaylistName}/{SongNumber:02d}. {SongName}",
 			StationPathFormat:       "stations/{StationName}/{SongNumber:02d}. {SongName}",
+			MusicVideoPathFormat:    "music-videos/{ArtistName}/{SongName}",
 			DiscFolderFormat:        "",
 			ArtistSeparator:         "",
 			TempDir:                 "data/tmp", CoverSize: "5000x5000", CoverFormat: "jpg",
@@ -393,6 +405,7 @@ func Default() Config {
 			ReplayGain:           ReplayGainOff,
 			MediaCDNIP:           "",
 			RadioDurationSeconds: 30,
+			MusicVideoQuality:    MusicVideoQualityBest,
 		},
 		Simulate: SimulateConfig{Enabled: false, MinSpeedKBps: 512, MaxSpeedKBps: 4096},
 		// Off by default: this is the one feature that creates download jobs

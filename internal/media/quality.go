@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/jobs"
 	"amdl/internal/logging"
 	"amdl/internal/wrapper"
 	amcore "github.com/SyngUp/amcore-hiro-go"
@@ -80,6 +81,9 @@ func (s *QualityService) QueryQuality(ctx context.Context, req QualityRequest) (
 	validated, err := downloader.validateRequest(ctx, strings.TrimSpace(req.URL))
 	if err != nil {
 		return QualityResult{}, err
+	}
+	if applemusic.URLType(validated.Type) == applemusic.TypeVideo {
+		return QualityResult{}, &jobs.RequestError{Code: "unsupported_input", Message: "music-video audio quality query is not implemented"}
 	}
 	parsed := applemusic.ParsedURL{
 		Raw: req.URL, Storefront: validated.Storefront, Type: applemusic.URLType(validated.Type), ID: validated.ID,

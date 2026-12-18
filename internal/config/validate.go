@@ -243,6 +243,7 @@ func (c Config) Validate() error {
 		{"download.library_path_format", c.Download.LibraryPathFormat},
 		{"download.playlist_path_format", c.Download.PlaylistPathFormat},
 		{"download.station_path_format", c.Download.StationPathFormat},
+		{"download.music_video_path_format", c.Download.MusicVideoPathFormat},
 	} {
 		if strings.TrimSpace(format.value) == "" {
 			return fmt.Errorf("%s cannot be empty", format.key)
@@ -298,6 +299,12 @@ func (c Config) Validate() error {
 	}
 	if c.Download.RadioDurationSeconds < 0 || c.Download.RadioDurationSeconds > 3600 {
 		return fmt.Errorf("download.radio_duration_seconds must be between 0 and 3600")
+	}
+	switch c.Download.MusicVideoQuality {
+	case MusicVideoQualityBest, MusicVideoQuality1080p, MusicVideoQuality720p, MusicVideoQuality480p, MusicVideoQualitySD:
+	default:
+		return fmt.Errorf("download.music_video_quality must be %s, %s, %s, %s, or %s",
+			MusicVideoQualityBest, MusicVideoQuality1080p, MusicVideoQuality720p, MusicVideoQuality480p, MusicVideoQualitySD)
 	}
 	if _, ok := NormalizeCoverSize(c.Download.CoverSize); !ok {
 		return fmt.Errorf("download.cover_size must be a positive pixel size (for example 5000 or 5000x5000)")

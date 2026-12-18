@@ -2508,7 +2508,7 @@ paths:
         not read individual media playlists, does not verify media segments, and
         never enters the encrypted media transfer. The region check requires an
         active Apple Music account (or configured remote wrapper) to be ready
-        and the URL's storefront to be among the served regions. music-video is not supported. A song for which the
+        and the URL's storefront to be among the served regions. A song for which the
         catalog lists no Enhanced HLS master reports every quality with
         available=false. Apple answering 404 for the link's id, or for a track's,
         is 404 catalog_not_found; any other failure after the url field is
@@ -6672,6 +6672,7 @@ components:
                 "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}".
             playlist_path_format: {type: string}
             station_path_format: {type: string}
+            music_video_path_format: {type: string}
             disc_folder_format:
               type: string
               description: >-
@@ -6840,6 +6841,11 @@ components:
               description: >-
                 Seconds of audio captured when downloading a live Apple Music radio
                 station. 0 defaults to 30 seconds; maximum is 3600 seconds.
+            music_video_quality:
+              type: string
+              enum: [best, 1080p, 720p, 480p, sd]
+              description: >-
+                Preferred Classic music video quality tier (default "best").
             check_integrity: {type: boolean}
             alac_escape_repair:
               type: string
@@ -7741,7 +7747,7 @@ components:
         type:
           type: string
           enum: [song, album, playlist, artist, station, music-video]
-          description: music-video only appears in details.link; the backend does not download music videos.
+          description: Resource type parsed from the Apple Music link.
         storefront:
           type: string
           description: Two-letter storefront from the link path.
@@ -7768,7 +7774,7 @@ components:
           properties:
             type:
               type: string
-              enum: [song, album, playlist, artist, station]
+              enum: [song, album, playlist, artist, station, music-video]
             title:
               type: string
               description: Song, album, playlist, station or artist name.
@@ -8819,7 +8825,7 @@ components:
           type: string
         type:
           type: string
-          enum: [song, album, playlist, artist, station]
+          enum: [song, album, playlist, artist, station, music-video]
         storefront:
           type: string
         title:
