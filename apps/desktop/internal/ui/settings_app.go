@@ -287,6 +287,10 @@ func (a *App) appearanceSettings() {
 	a.themeEditorSection()
 	// Animated artwork lookups belong to the connected server.
 	ui.Show(a.settingsBackendAvailable, func() { a.sectionFields("appearance") })
+	a.set.opening.afterGroup("appearance", a.appearancePreferences)
+}
+
+func (a *App) appearancePreferences() {
 	settingsGroup("preferences", func() {
 		a.languageSettingRow()
 		a.fontSettingRow()

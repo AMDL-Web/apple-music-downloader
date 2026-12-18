@@ -353,11 +353,17 @@ func (a *App) orderField(f *configField, locked func() bool) {
 		})
 		// Each option stays mounted for the life of the field so drags and
 		// keyboard focus stay intact across reorders.
-		for _, opt := range f.options {
-			v := valueText(opt.value)
-			lbl := opt.Label()
-			a.codecRow(f, box, lbl, v, locked, curLists, savedLists, scheduleLandClear)
+		rows := func(options []option) {
+			for _, opt := range options {
+				v := valueText(opt.value)
+				lbl := opt.Label()
+				a.codecRow(f, box, lbl, v, locked, curLists, savedLists, scheduleLandClear)
+			}
 		}
+		// Add the two halves of an offscreen list on separate frames.
+		middle := (len(f.options) + 1) / 2
+		rows(f.options[:middle])
+		a.set.opening.afterGroup(f.section, func() { rows(f.options[middle:]) })
 		// Where the dragged codec goes, drawn over its own row, which only
 		// its copy shows.
 		ui.Show(func() bool {

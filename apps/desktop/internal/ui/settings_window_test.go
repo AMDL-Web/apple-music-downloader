@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 )
 
 func settingsWindowApp() *App {
@@ -348,5 +349,83 @@ func TestSettingsResizeDuringOpen(t *testing.T) {
 			t.Errorf("height %g shifted or dropped the active section", height)
 		}
 		tt.Close()
+	}
+}
+
+// An index click can arrive between the first and last offscreen card.
+// Fill in the rest of that section before revealing it and keep the same
+// controls mounted throughout.
+func TestSettingsOpenPartiallyBuiltSection(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.BrowserConsole = true
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	a.GoSettings("")
+	tt.Frame()
+	for i := 0; i < 18 && !a.set.secEls["files"].Valid(); i++ {
+		tt.Frame()
+	}
+	section := a.set.secEls["quality"]
+	if !section.Valid() {
+		t.Fatal("missing quality section")
+	}
+	first := section.LayoutBounds()
+	if first.Y < 800 {
+		t.Fatal("quality section unexpectedly visible")
+	}
+	a.showSection("quality")
+	tt.Frame()
+	filled := section.LayoutBounds()
+	if first.H >= filled.H {
+		t.Fatal("all offscreen field groups mounted together")
+	}
+	tt.Advance(time.Second)
+	if final := section.LayoutBounds(); section != a.set.secEls["quality"] || final.H != filled.H || final.Y < a.set.areaTop || final.Y >= 800 {
+		t.Fatalf("section moved or changed extent after reveal: %v -> %v", filled, final)
+	}
+}
+
+// Status and configuration arrive independently. A sync account can make a
+// section grow after the whole form has opened, above the pinned editor.
+func TestSettingsPinTracksLateAccountsBeforePaint(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.GoSettings("files")
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(time.Second)
+	editor := a.set.secEls["files"]
+	sync := a.set.secEls["library_sync"]
+	before := editor.LayoutBounds()
+	if a.set.opening != nil || before.Y < a.set.areaTop || before.Y >= 800 {
+		t.Fatalf("editor did not settle at the top: %v", before)
+	}
+	accounts := &client.LibrarySync{Accounts: []client.LibrarySyncAccount{{AccountID: "first"}}}
+	for _, status := range []*client.LibrarySync{accounts, nil} {
+		h := sync.LayoutBounds().H
+		a.Store.Server.Sync = status
+		a.Sync()
+		tt.Frame()
+		if sync.LayoutBounds().H == h {
+			t.Fatal("sync rows did not change")
+		}
+		if got := editor.LayoutBounds(); got != before {
+			t.Fatalf("pinned editor moved for one frame: %v -> %v", before, got)
+		}
+	}
+
+	// A real gesture on the very frame that updates the rows takes over.
+	st := a.scrollState("settings")
+	y := st.Y()
+	a.Store.Server.Sync = accounts
+	a.Sync()
+	tt.Wheel(ui.Point{X: 850, Y: 440}, 0, 90, true, 0)
+	tt.Frame()
+	if st.Y() != y+90 {
+		t.Fatalf("late status reclaimed the scroll: %g -> %g", y, st.Y())
 	}
 }

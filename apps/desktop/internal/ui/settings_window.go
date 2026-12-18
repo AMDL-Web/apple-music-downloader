@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -35,6 +36,8 @@ type settingsWindow struct {
 	wheel, touched   bool
 	lastWheel, goal  float32
 	crossing         bool
+	pending          []*ui.Signal[bool]
+	pendingSection   ui.Element
 }
 
 func (a *App) openSettingsWindow(sc scrollViewport, available func() bool) *settingsWindow {
@@ -85,6 +88,7 @@ func (a *App) openSettingsWindow(sc scrollViewport, available func() bool) *sett
 		}
 	}
 	m := &settingsWindow{app: a, sc: sc, st: st, anchor: anchor, order: order, span: ui.NewSignal(initial)}
+	sc.OnScroll(m.scroll)
 	if m.complete(initial) {
 		return m
 	}
@@ -99,7 +103,6 @@ func (a *App) openSettingsWindow(sc scrollViewport, available func() bool) *sett
 		// Don't flash a moving thumb when the index reveals a deep link.
 		sc.FractionalScroll().Scrollbars(false)
 	}
-	sc.OnScroll(m.scroll)
 	first := true
 	ui.OnFrame(func(ui.Frame) bool {
 		// OnFrame also runs on the frame that builds the page.
@@ -108,6 +111,7 @@ func (a *App) openSettingsWindow(sc scrollViewport, available func() bool) *sett
 			return true
 		}
 		if !available() {
+			m.revealGroups(true)
 			m.span.Set(settingsSpan{end: len(order)})
 			return false
 		}
@@ -124,10 +128,13 @@ func (m *settingsWindow) complete(r settingsSpan) bool { return r.start == 0 && 
 // Consecutive wheel notches accumulate. Reversing cancels their momentum.
 func (m *settingsWindow) scroll(ev ui.ScrollEvent) bool {
 	f := &m.app.set
-	if f.opening != m || ev.DY == 0 || ev.Mods&ui.Shift != 0 && ev.DX == 0 {
+	if ev.DY == 0 || ev.Mods&ui.Shift != 0 && ev.DX == 0 {
 		return false
 	}
 	f.pinSet, f.gliding, f.glidePending = false, false, false
+	if f.opening != m {
+		return false
+	}
 	m.touched = true
 	m.sc.Scrollbars(true)
 	r, y := m.span.Peek(), m.st.Y()
@@ -151,8 +158,51 @@ func (m *settingsWindow) scroll(ev ui.ScrollEvent) bool {
 	return m.crossing
 }
 
+// On the web a whole section's editors and text measurements can take
+// longer than one frame. Split only the section being appended beyond
+// an already filled viewport. Never defer a deep link or a scroll.
+func (m *settingsWindow) canStageGroup(id string) bool {
+	if m == nil || !m.landed || m.touched || m.app.set.gliding {
+		return false
+	}
+	if runtime.GOOS != "js" && !m.app.BrowserConsole {
+		return false
+	}
+	r := m.span.Peek()
+	return !m.complete(r) && r.end == m.order[id]+1
+}
+
+// Each group is mounted once and keeps its controls, focus and draft.
+func (m *settingsWindow) afterGroup(id string, build func()) {
+	if !m.canStageGroup(id) {
+		build()
+		return
+	}
+	ready := ui.NewSignal(false)
+	m.pending = append(m.pending, ready)
+	m.pendingSection = m.app.set.secEls[id]
+	ui.Show(ready.Get, build)
+}
+
+func (m *settingsWindow) revealGroups(all bool) {
+	for len(m.pending) > 0 {
+		m.pending[0].Set(true)
+		m.pending = m.pending[1:]
+		if !all {
+			return
+		}
+	}
+}
+
 func (m *settingsWindow) extend() bool {
 	f, r := &m.app.set, m.span.Peek()
+	if len(m.pending) > 0 {
+		direct := m.touched || f.gliding || f.pinSet && f.pin != m.anchor.first
+		m.revealGroups(direct)
+		if !direct {
+			return true
+		}
+	}
 	if m.complete(r) {
 		return false
 	}
@@ -225,6 +275,23 @@ func (*settingsWindow) ContentSize() (float32, float32) { return 1, 1 }
 func (m *settingsWindow) Place(_, h float32) {
 	f := &m.app.set
 	if m.passes > 0 && f.opening != m {
+		// Late status can resize a section above a settled pin. Apply the
+		// correction before painting. followSections runs one frame later.
+		if !f.pinSet || f.gliding || f.pinPending || f.pinY < 0 || m.st.Scrolling() {
+			return
+		}
+		area, here := m.sc.LayoutBounds(), m.marker.LayoutBounds()
+		if math.Abs(float64(area.Y+settingsPinRoom-here.Y-f.pinY)) > .5 {
+			return
+		}
+		if target := f.secEls[f.pin]; target.Valid() {
+			maxY := max(0, h+settingsPinRoom+settingsBottomRoom-area.H)
+			y := max(0, min(target.LayoutBounds().Y-here.Y+f.pinOff, maxY))
+			if math.Abs(float64(y-f.pinY)) > .5 {
+				m.st.ScrollTo(0, y)
+				f.pinY, f.pinMax, f.pinPending = y, maxY, true
+			}
+		}
 		return
 	}
 	target := f.secEls[m.anchor.first]
@@ -247,6 +314,12 @@ func (m *settingsWindow) Place(_, h float32) {
 	dest := y
 	if m.crossing {
 		dest = m.goal + (top - m.top)
+	}
+	// Resizing or a large gesture may move a queued section into view.
+	// Mount the remaining controls in this layout pass, before it paints.
+	if len(m.pending) > 0 && m.pendingSection.LayoutBounds().Y < area.Y+area.H+1 {
+		m.revealGroups(true)
+		return
 	}
 	m.passes++
 	// If many short sections fit, measure them in pairs. Leave room
