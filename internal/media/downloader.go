@@ -13,6 +13,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/drm"
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 	"amdl/internal/outputrule"
@@ -44,6 +45,8 @@ type Downloader struct {
 	// leaves all of them to the wrapper.
 	playback playbackClient
 	wrapper  Wrapper
+	drmStore *drm.Store
+	drmLive  drm.LiveProvider
 	http     *http.Client
 	routes   *mediaRoutes
 	mp4      *MP4Processor

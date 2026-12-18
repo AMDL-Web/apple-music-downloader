@@ -320,6 +320,7 @@ func ApplyDBEntries(base Config, entries map[string]json.RawMessage) (Config, []
 	clampDownloadLimits(&base.Download)
 	base.Download.QualityPriority = normalizeLegacyQualityPriority(base.Download.QualityPriority)
 	normalizeCoverSizes(&base.Download)
+	normalizeMusicVideoOptions(&base.Download)
 	return base, ignored, nil
 }
 
@@ -353,6 +354,7 @@ func ApplyOverrideEntries(base Config, entries map[string]json.RawMessage) (Conf
 	}
 	base.Download.QualityPriority = normalizeLegacyQualityPriority(base.Download.QualityPriority)
 	normalizeCoverSizes(&base.Download)
+	normalizeMusicVideoOptions(&base.Download)
 	return base, nil
 }
 
@@ -363,6 +365,7 @@ func ClampLimits(cfg *Config) {
 	clampDownloadLimits(&cfg.Download)
 	cfg.Download.QualityPriority = normalizeLegacyQualityPriority(cfg.Download.QualityPriority)
 	normalizeCoverSizes(&cfg.Download)
+	normalizeMusicVideoOptions(&cfg.Download)
 }
 
 // CopyKeys copies only the keys accepted by keep from source into target.

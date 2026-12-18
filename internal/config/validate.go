@@ -56,6 +56,36 @@ func normalizeCoverSizes(d *DownloadConfig) {
 	}
 }
 
+func normalizeMusicVideoOptions(d *DownloadConfig) {
+	q := strings.ToLower(strings.TrimSpace(d.MusicVideoQuality))
+	switch q {
+	case "":
+		d.MusicVideoQuality = MusicVideoQualityBest
+	case "4k":
+		d.MusicVideoQuality = MusicVideoQuality2160p
+	default:
+		d.MusicVideoQuality = q
+	}
+	c := strings.ToLower(strings.TrimSpace(d.MusicVideoCodec))
+	if c == "" {
+		d.MusicVideoCodec = MusicVideoCodecHEVC
+	} else {
+		d.MusicVideoCodec = c
+	}
+	dr := strings.ToLower(strings.TrimSpace(d.MusicVideoDynamicRange))
+	if dr == "" {
+		d.MusicVideoDynamicRange = MusicVideoRangeHDR
+	} else {
+		d.MusicVideoDynamicRange = dr
+	}
+	a := strings.ToLower(strings.TrimSpace(d.MusicVideoAudio))
+	if a == "" {
+		d.MusicVideoAudio = MusicVideoAudioAAC
+	} else {
+		d.MusicVideoAudio = a
+	}
+}
+
 // formatSpecPattern finds "{Name:spec}" tokens in a path template. The path
 // builder (internal/media) applies ":02d" numeric padding and bounded date
 // layouts on {ReleaseDate} (YYYY, YY, MM, DD with -, ., _, or space
@@ -298,6 +328,26 @@ func (c Config) Validate() error {
 	}
 	if c.Download.RadioDurationSeconds < 0 || c.Download.RadioDurationSeconds > 3600 {
 		return fmt.Errorf("download.radio_duration_seconds must be between 0 and 3600")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Download.MusicVideoQuality)) {
+	case "", MusicVideoQualityBest, MusicVideoQuality2160p, "4k", MusicVideoQuality1080p, MusicVideoQuality720p, MusicVideoQuality480p, MusicVideoQualitySD:
+	default:
+		return fmt.Errorf("download.music_video_quality must be best, 2160p, 1080p, 720p, 480p, or sd")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Download.MusicVideoCodec)) {
+	case "", MusicVideoCodecHEVC, MusicVideoCodecH264:
+	default:
+		return fmt.Errorf("download.music_video_codec must be hevc or h264")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Download.MusicVideoDynamicRange)) {
+	case "", MusicVideoRangeHDR, MusicVideoRangeDV, MusicVideoRangeSDR:
+	default:
+		return fmt.Errorf("download.music_video_dynamic_range must be hdr, dv, or sdr")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Download.MusicVideoAudio)) {
+	case "", MusicVideoAudioAAC, MusicVideoAudioAtmos, MusicVideoAudioAC3:
+	default:
+		return fmt.Errorf("download.music_video_audio must be aac, atmos, or ac3")
 	}
 	if _, ok := NormalizeCoverSize(c.Download.CoverSize); !ok {
 		return fmt.Errorf("download.cover_size must be a positive pixel size (for example 5000 or 5000x5000)")

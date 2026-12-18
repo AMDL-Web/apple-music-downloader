@@ -63,6 +63,10 @@ const (
 	CodeQualityPresent ErrorCode = "quality_present"
 	// CodeCheckRunning: POST /library/check while a check runs.
 	CodeCheckRunning ErrorCode = "check_running"
+	// CodeDRMDuplicate: imported DRM credential already exists in the pool.
+	CodeDRMDuplicate ErrorCode = "drm_credential_duplicate"
+	// CodeDRMLimitReached: the DRM credential pool already holds 10 entries.
+	CodeDRMLimitReached ErrorCode = "drm_credential_limit_reached"
 	// 413
 	CodeRequestTooLarge ErrorCode = "request_too_large"
 	// 422

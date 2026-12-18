@@ -80,6 +80,9 @@ type Deps struct {
 	// Themes persists synced custom themes and uploaded wallpaper assets
 	// (/api/v1/themes*). Optional: nil answers 503 feature_unavailable.
 	Themes ThemesService
+	// DRM manages imported PlayReady (.prd) and Widevine (.wvd) device
+	// credentials (/api/v1/drm/credentials*). Optional: nil answers 503.
+	DRM DRMService
 	// AccountStorefront is the default account's storefront
 	// (internal/media#Downloader.AccountStorefront): POST /lookup reads a
 	// song, album or playlist whose storefront no account serves there, as
@@ -120,6 +123,7 @@ type Server struct {
 	upgrades          UpgradeService
 	player            PlayerService
 	themes            ThemesService
+	drm               DRMService
 	// now is the clock of GET /system uptime and the GET /stats window and
 	// cache; nil means time.Now.
 	now        func() time.Time
@@ -181,6 +185,7 @@ func New(deps Deps) (*Server, error) {
 		upgrades:        deps.Upgrades,
 		player:          deps.Player,
 		themes:          deps.Themes,
+		drm:             deps.DRM,
 		storageProbeSem: make(chan struct{}, 1),
 		mediaCDNOpt:     newMediaCDNOptimizer(),
 		mediaCDNAuto:    newMediaCDNAuto(),
@@ -240,6 +245,12 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/themes/assets/{asset_id}", h(s.getThemeAsset)},
 		{http.MethodPut, "/api/v1/themes/{id}", h(s.putTheme)},
 		{http.MethodDelete, "/api/v1/themes/{id}", h(s.deleteTheme)},
+		{http.MethodGet, "/api/v1/drm/credentials", h(s.listDRMCredentials)},
+		{http.MethodPost, "/api/v1/drm/credentials", h(s.importDRMCredential)},
+		{http.MethodPut, "/api/v1/drm/credentials/order", h(s.reorderDRMCredentials)},
+		{http.MethodPost, "/api/v1/drm/credentials/verify", h(s.verifyAllDRMCredentials)},
+		{http.MethodPost, "/api/v1/drm/credentials/{id}/verify", h(s.verifyDRMCredential)},
+		{http.MethodDelete, "/api/v1/drm/credentials/{id}", h(s.deleteDRMCredential)},
 		{http.MethodGet, "/api/v1/stats", h(s.stats)},
 		{http.MethodGet, "/api/v1/logs", h(s.listLogs)},
 		{http.MethodGet, "/api/v1/logs/stream", h(s.streamLogs)},
