@@ -17,6 +17,8 @@ func normalizeVideoQuality(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "best", "highest", "auto":
 		return "best"
+	case "2160p", "2160", "4k":
+		return "2160p"
 	case "1080p", "1080", "fhd":
 		return "1080p"
 	case "720p", "720", "hdmv", "hd":
@@ -62,9 +64,8 @@ func (s *Service) resolveVideoPreview(ctx context.Context, storefront, videoID s
 	return strings.TrimSpace(u), nil
 }
 
-// ResolveVideo resolves a catalog music video into a direct Apple CDN Classic
-// stream (URL + file size + per-track FairPlay Classic AES-128-CBC keys) or an
-// official cleartext preview URL. It never relays or serves video bytes.
+// ResolveVideo prefers enhanced HLS for capable clients, then Classic.
+// A specific 4K request can never be satisfied by a Classic asset.
 func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (VideoResolveResult, error) {
 	videoID := normalizeSongID(req.VideoID)
 	if !ampapi.IsCatalogID(videoID) {
@@ -72,19 +73,6 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 	}
 	storefront := strings.ToLower(strings.TrimSpace(req.Storefront))
 	quality := normalizeVideoQuality(req.Quality)
-
-	tryPreview := func() (VideoResolveResult, bool) {
-		previewURL, err := s.resolveVideoPreview(ctx, storefront, videoID)
-		if err != nil || previewURL == "" {
-			return VideoResolveResult{}, false
-		}
-		return VideoResolveResult{
-			Protocol:   "preview",
-			Quality:    "preview",
-			MediaURL:   previewURL,
-			PreviewURL: previewURL,
-		}, true
-	}
 
 	if req.Preview {
 		previewURL, err := s.resolveVideoPreview(ctx, storefront, videoID)
@@ -107,7 +95,85 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 		dispatchCtx = amcore.WithRegion(ctx, storefront)
 	}
 
-	disp, err := s.dispatchClassicVideo(dispatchCtx, videoID)
+	var enhanced VideoResolveResult
+	if req.Enhanced && s.cfg.EnhancedVideo != nil {
+		req.VideoID, req.Storefront, req.Quality = videoID, storefront, quality
+		res, err := s.cfg.EnhancedVideo(dispatchCtx, req)
+		enhanced = res
+		if err == nil {
+			// A 4K HLS master may jump straight to SD. Fill real gaps from
+			// Classic rather than dropping 1080p/720p from the switcher.
+			if len(res.Available) == 0 || (slices.Contains(res.Available, "1080p") && slices.Contains(res.Available, "720p") && slices.Contains(res.Available, "480p")) {
+				return res, nil
+			}
+			classic, classicErr := s.resolveClassicVideo(dispatchCtx, storefront, videoID, "best", res.QualityLimit, false)
+			if ctx.Err() != nil {
+				return VideoResolveResult{}, ctx.Err()
+			}
+			if classicErr != nil {
+				return res, nil
+			}
+			return combineVideoTiers(res, classic, quality), nil
+		}
+		if ctx.Err() != nil {
+			return VideoResolveResult{}, ctx.Err()
+		}
+		if quality == "2160p" {
+			classified := classifyOnlineError(err)
+			switch Category(classified) {
+			case "network", "rateLimited", "account":
+				return VideoResolveResult{}, classified
+			}
+			return VideoResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: err}
+		}
+	}
+	if quality == "2160p" {
+		return VideoResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable}
+	}
+
+	res, err := s.resolveClassicVideo(dispatchCtx, storefront, videoID, quality, enhanced.QualityLimit, true)
+	if err == nil && res.Protocol == "classic" && len(enhanced.Available) > 0 {
+		res = combineVideoTiers(enhanced, res, quality)
+	}
+	return res, err
+}
+
+var videoTiers = []string{"2160p", "1080p", "720p", "480p"}
+
+func combineVideoTiers(enhanced, classic VideoResolveResult, quality string) VideoResolveResult {
+	var available []string
+	for _, q := range videoTiers {
+		if slices.Contains(enhanced.Available, q) || slices.Contains(classic.Available, q) {
+			available = append(available, q)
+		}
+	}
+	chosen := enhanced
+	rank := slices.Index(videoTiers, classic.Quality)
+	if enhanced.Protocol != "hls" || (quality == "best" && rank >= 0 && rank < slices.Index(videoTiers, enhanced.Quality)) {
+		chosen = classic
+	}
+	chosen.Available = available
+	return chosen
+}
+
+func (s *Service) resolveClassicVideo(ctx context.Context, storefront, videoID, quality, limit string, allowPreview bool) (VideoResolveResult, error) {
+	tryPreview := func() (VideoResolveResult, bool) {
+		if !allowPreview {
+			return VideoResolveResult{}, false
+		}
+		previewURL, err := s.resolveVideoPreview(ctx, storefront, videoID)
+		if err != nil || previewURL == "" {
+			return VideoResolveResult{}, false
+		}
+		return VideoResolveResult{
+			Protocol:   "preview",
+			Quality:    "preview",
+			MediaURL:   previewURL,
+			PreviewURL: previewURL,
+		}, true
+	}
+
+	disp, err := s.dispatchClassicVideo(ctx, videoID)
 	if err != nil {
 		classified := classifyOnlineError(err)
 		if errors.Is(err, amcore.ErrNoClassicAssets) {
@@ -135,7 +201,11 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 	}
 
 	var videos []amclassic.ClassicAsset
+	capRank := slices.Index(videoTiers, normalizeVideoQuality(limit))
 	for _, a := range disp.Assets {
+		if capRank > 0 && slices.Index(videoTiers, classicVideoQualityTier(a.Flavor)) < capRank {
+			continue
+		}
 		if a.IsVideo() && strings.TrimSpace(a.URL) != "" && len(a.Sinfs) > 0 {
 			videos = append(videos, a)
 		}

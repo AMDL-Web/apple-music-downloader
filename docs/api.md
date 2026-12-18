@@ -1297,6 +1297,7 @@ enabled on a server instance, every route below returns
 | Method & path | Purpose |
 | --- | --- |
 | `POST /api/v1/player/resolve` | Resolve a catalog `song_id` into a direct Apple Music HLS manifest + FairPlay key material (`media_url`, `init_range`, `segments`, `keys`) for direct client-to-CDN fetching and local decryption. Respects `slot` (exact per-track rendition override), `level`, `policy`, `atmos`, `ahead`, and `refresh`. The server acts strictly as a stateless control plane and never serves or relays audio bytes. |
+| `POST /api/v1/player/video/resolve` | Resolve `video_id` with optional `storefront` and `quality`. Set `enhanced: true` for split-track HLS (`hls.video`, `hls.audio`), optionally restricting codecs with `avc_only` and `aac_only`. Clients fetch each track's init and segments directly from the CDN. Classic and official previews use `media_url`; `preview: true` skips full playback. Explicit `2160p` never falls back to Classic. Do not cache or log the response. |
 | `GET /api/v1/player/songs/{song_id}/streams` | List the concrete playable online audio renditions advertised by Apple Music for `song_id` (excluding standalone `ec-3`/`ac-3`). |
 | `GET /api/v1/player/songs/{song_id}/lyrics` | Return parsed timed lyrics (`?lang=` optional), preferring adjacent local `.ttml` / `.lrc` files before falling back to the catalog. |
 | `GET /api/v1/player/songs/{song_id}/credits` | Resolve clickable catalog artist and album links for a song (`?storefront=` optional). |

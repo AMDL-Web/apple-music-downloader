@@ -34,6 +34,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/drm"
+	"amdl/internal/mvstream"
 )
 
 func testPBVarint(v uint64) []byte {
@@ -609,6 +610,27 @@ audio-seg1.m4s
 	if err != nil || !bytes.Equal(rawOut, afterOut) {
 		t.Fatalf("expected existing .mp4 preserved untouched on overwrite_existing=false (calls %d->%d)", beforeCalls, len(live.licenseCalls))
 	}
+
+	// The same policy and credential failover must work without the file
+	// pipeline, including independent audio selection and random access.
+	req := mvstream.Request{VideoID: mv.ID, Quality: "2160p", Enhanced: true}
+	res, err := d.ResolveHLSVideo(t.Context(), req, cfg.Download)
+	if err != nil || res.HLS == nil || res.Quality != "2160p" || res.HLS.Audio.Codec != "ec-3" ||
+		!bytes.Equal(res.HLS.Video.Key, videoCK) || !bytes.Equal(res.HLS.Audio.Key, audioCK) {
+		t.Fatalf("resolve enhanced video: quality %q, err %v", res.Quality, err)
+	}
+	reader, err := mvstream.Open(t.Context(), srv.Client(), res.HLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reader.Video.Read(t.Context(), 1); err != nil || !bytes.Equal(got, videoFrag2) {
+		t.Fatalf("direct second fragment: got %d bytes, err %v", len(got), err)
+	}
+	req.AVCOnly = true
+	beforeCalls = len(live.licenseCalls)
+	if _, err := d.ResolveHLSVideo(t.Context(), req, cfg.Download); err == nil || len(live.licenseCalls) != beforeCalls {
+		t.Fatal("must exclude 4K HEVC before license acquisition on AVC-only hosts")
+	}
 }
 
 func TestProcessMusicVideoHLSAllKeysFailFallsBackToClassic(t *testing.T) {
@@ -763,7 +785,7 @@ func TestInheritPlaylistQuery(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		if got := inheritPlaylistQuery(pl, tc.resource); got != tc.want {
+		if got := mvstream.ResourceURL(pl, tc.resource); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}

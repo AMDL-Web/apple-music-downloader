@@ -14,6 +14,7 @@ import (
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/playeripc"
+	"amdl/internal/mvstream"
 )
 
 type mixedQueue struct {
@@ -41,20 +42,21 @@ func (m *mixedQueue) orderSlice() []int {
 }
 
 type videoSession struct {
-	id           uint64
-	track        listening.Track
-	displayIndex int
-	ctx          context.Context
-	cancel       context.CancelFunc
-	stopLoopback func()
-	player       *ui.VideoPlayer
-	tickStop     chan struct{}
-	wantPlaying  bool
-	pendingSeek  time.Duration
-	seekApplied  bool
-	endedHandled bool
-	resolved     listening.ResolvedVideo
-	failure      string
+	id               uint64
+	track            listening.Track
+	displayIndex     int
+	ctx              context.Context
+	cancel           context.CancelFunc
+	stopLoopback     func()
+	player           *ui.VideoPlayer
+	tickStop         chan struct{}
+	wantPlaying      bool
+	pendingSeek      time.Duration
+	seekApplied      bool
+	endedHandled     bool
+	resolved         listening.ResolvedVideo
+	requestedQuality string
+	failure          string
 }
 
 func (v *videoSession) close() {
@@ -176,6 +178,10 @@ func (a *App) startMixedDisplayIndex(mq *mixedQueue, displayIndex int, quality s
 }
 
 func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay bool) {
+	a.startVideoSource(mq, track, displayIndex, quality, resumePos, autoplay, true)
+}
+
+func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay, enhanced bool) {
 	sameTrack := a.player.video != nil && a.player.video.track.ID == track.ID && quality != ""
 	if sameTrack {
 		a.player.video.close()
@@ -195,13 +201,14 @@ func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayInde
 	ctx, cancel := context.WithCancel(context.Background())
 	a.player.sequence++
 	vs := &videoSession{
-		id:           a.player.sequence,
-		track:        track,
-		displayIndex: displayIndex,
-		ctx:          ctx,
-		cancel:       cancel,
-		wantPlaying:  autoplay,
-		pendingSeek:  resumePos,
+		id:               a.player.sequence,
+		track:            track,
+		displayIndex:     displayIndex,
+		ctx:              ctx,
+		cancel:           cancel,
+		wantPlaying:      autoplay,
+		pendingSeek:      resumePos,
+		requestedQuality: quality,
 	}
 	a.player.video = vs
 
@@ -219,7 +226,7 @@ func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayInde
 	})
 
 	go func() {
-		resolved, err := lib.ResolveVideo(ctx, track.Storefront, track.ID, quality, false)
+		resolved, err := lib.ResolveVideo(ctx, mvstream.Request{Storefront: track.Storefront, VideoID: track.ID, Quality: quality, Enhanced: enhanced})
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				return
@@ -250,8 +257,12 @@ func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayInde
 			openPath = resolved.LocalPath
 		case "preview":
 			openURL = resolved.MediaURL
-		case "classic":
-			u, stop, lerr := listening.StartClassicVideoLoopback(ctx, resolved)
+		case "classic", "hls":
+			start := listening.StartClassicVideoLoopback
+			if resolved.Protocol == "hls" {
+				start = listening.StartHLSVideoLoopback
+			}
+			u, stop, lerr := start(ctx, resolved)
 			if lerr != nil {
 				if errors.Is(lerr, context.Canceled) {
 					return
@@ -260,8 +271,12 @@ func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayInde
 					if a.player.video != vs || a.quitting {
 						return
 					}
+					vs.resolved = resolved
+					if a.retryClassicVideo(vs, mq) {
+						return
+					}
 					vs.failure = "play"
-					a.log.Warn("classic video loopback failed", "video", track.ID, "error", lerr)
+					a.log.Warn("video loopback failed", "video", track.ID, "protocol", resolved.Protocol)
 					a.pushVideoStatus(vs, mq)
 				})
 				return
@@ -303,6 +318,9 @@ func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayInde
 					stopLoopback()
 					vs.stopLoopback = nil
 				}
+				if a.retryClassicVideo(vs, mq) {
+					return
+				}
 				vs.failure = "play"
 				a.log.Warn("video open failed", "video", track.ID, "protocol", resolved.Protocol, "error", oerr)
 				a.pushVideoStatus(vs, mq)
@@ -321,6 +339,21 @@ func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayInde
 			a.pushVideoStatus(vs, mq)
 		})
 	}()
+}
+
+// Some system decoders accept the HLS URL but fail asynchronously on
+// HEVC, HDR or multichannel audio. Restart once without HLS, preserving
+// the latest play/pause intent and seek position.
+func (a *App) retryClassicVideo(vs *videoSession, mq *mixedQueue) bool {
+	if vs.resolved.Protocol != "hls" || vs.requestedQuality == "2160p" {
+		return false
+	}
+	pos := vs.pendingSeek
+	if vs.player != nil && (pos == 0 || vs.seekApplied) {
+		pos = vs.player.Position()
+	}
+	a.startVideoSource(mq, vs.track, vs.displayIndex, vs.requestedQuality, pos, vs.wantPlaying, false)
+	return true
 }
 
 func (a *App) startVideoTicker(vs *videoSession, mq *mixedQueue) {
@@ -351,6 +384,9 @@ func (a *App) pollVideoSession(vs *videoSession, mq *mixedQueue) {
 		return
 	}
 	if err := vp.Err(); err != nil && vs.failure == "" {
+		if a.retryClassicVideo(vs, mq) {
+			return
+		}
 		vs.failure = "play"
 		a.log.Warn("video playback error", "video", vs.track.ID, "error", err)
 	}

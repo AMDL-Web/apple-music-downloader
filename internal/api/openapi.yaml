@@ -173,7 +173,7 @@ paths:
   /api/v1/player/video/resolve:
     post:
       tags: [Player]
-      summary: Resolve a catalog music video into a direct Apple CDN Classic stream or preview URL
+      summary: Resolve a catalog music video into enhanced HLS, Classic MP4 or a preview
       operationId: resolvePlayerVideo
       requestBody:
         required: true
@@ -183,7 +183,7 @@ paths:
               $ref: '#/components/schemas/PlayerVideoResolveRequest'
       responses:
         '200':
-          description: Resolved direct Apple CDN Classic video stream or official preview URL.
+          description: Direct CDN playback plan. Never cache the response or log signed URLs or key material.
           content:
             application/json:
               schema:
@@ -10533,8 +10533,45 @@ components:
           type: string
         quality:
           type: string
+          description: "best (default), 2160p (4k), 1080p, 720p or 480p."
         preview:
           type: boolean
+          description: Request only the official preview, bypassing both full playback paths.
+        enhanced:
+          type: boolean
+          description: Opt in to independent HLS video and audio tracks.
+        avc_only:
+          type: boolean
+          description: Limit enhanced playback to AVC video.
+        aac_only:
+          type: boolean
+          description: Limit enhanced playback to AAC audio.
+    PlayerVideoPiece:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+        range:
+          $ref: '#/components/schemas/PlayerByteRange'
+        duration:
+          type: number
+          description: Seconds, omitted on initialization segments.
+    PlayerVideoRendition:
+      type: object
+      required: [codec, init, segments]
+      properties:
+        codec:
+          type: string
+        key:
+          type: string
+          format: byte
+        init:
+          $ref: '#/components/schemas/PlayerVideoPiece'
+        segments:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerVideoPiece'
     PlayerVideoTrackKey:
       type: object
       required: [track, key, iv]
@@ -10547,11 +10584,22 @@ components:
           type: string
     PlayerVideoResolveResponse:
       type: object
-      required: [protocol, media_url]
+      required: [protocol]
       properties:
         protocol:
           type: string
-          enum: [classic, preview]
+          enum: [hls, classic, preview]
+        hls:
+          type: object
+          description: Present instead of media_url for enhanced HLS.
+          required: [video, audio, bandwidth]
+          properties:
+            video:
+              $ref: '#/components/schemas/PlayerVideoRendition'
+            audio:
+              $ref: '#/components/schemas/PlayerVideoRendition'
+            bandwidth:
+              type: integer
         flavor:
           type: string
         quality:

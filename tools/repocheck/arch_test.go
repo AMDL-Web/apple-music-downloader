@@ -82,9 +82,10 @@ func TestPackageImportBoundaries(t *testing.T) {
 		"amdl/internal/fontpack":   nil,
 		"amdl/internal/themes":     nil,
 		"amdl/internal/drm":        nil,
+		"amdl/internal/mvstream":   nil,
 		"amdl/internal/domain":     {"amdl/internal/config"},
 		"amdl/internal/events":     {"amdl/internal/domain"},
-		"amdl/internal/client":     {"amdl/internal/config", "amdl/internal/domain", "amdl/internal/drm", "amdl/internal/fontpack", "amdl/internal/outputrule", "amdl/internal/themes"},
+		"amdl/internal/client":     {"amdl/internal/config", "amdl/internal/domain", "amdl/internal/drm", "amdl/internal/fontpack", "amdl/internal/mvstream", "amdl/internal/outputrule", "amdl/internal/themes"},
 	}
 	for pkg, allow := range allowedInternal {
 		imps, ok := imports[pkg]

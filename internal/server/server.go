@@ -60,7 +60,7 @@ type LocalLibrary struct {
 	Pool                 *wrapper.Client
 	Song                 func(context.Context, string, string) (ampapi.Song, error)
 	SongMotion           func(context.Context, string, string) (string, error)
-	MusicVideoPreview    func(context.Context, string, string) (string, error)
+	ResolveVideo         func(context.Context, webplayer.VideoResolveRequest) (webplayer.VideoResolveResult, error)
 	Hints                *playback.HintStore
 	NewPlaybackTransport func() *cdnhttp.EdgeTransport
 }
@@ -486,7 +486,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 			}
 			return songMotionFn(ctx, storefront, id)
 		},
-		MusicVideoPreview:    mvPreviewFn,
+		MusicVideoPreview: mvPreviewFn,
+		EnhancedVideo: func(ctx context.Context, req webplayer.VideoResolveRequest) (webplayer.VideoResolveResult, error) {
+			return downloader.ResolveHLSVideo(ctx, req, cfgStore.Get().Download)
+		},
 		Hints:                hints,
 		NewPlaybackTransport: downloader.NewPlaybackTransport,
 		Logger:               logSystem.Logger.With("component", "http"),
@@ -575,8 +578,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if opts.AttachLocal != nil {
 		detach = opts.AttachLocal(LocalLibrary{
 			Store: store, Pool: wrapperClient, Song: catalog.SongMetadata, SongMotion: apiServer.SongMotion,
-			MusicVideoPreview: mvPreviewFn,
-			Hints:             hints, NewPlaybackTransport: downloader.NewPlaybackTransport,
+			ResolveVideo: webPlayer.ResolveVideo,
+			Hints:        hints, NewPlaybackTransport: downloader.NewPlaybackTransport,
 		})
 	}
 	serveErr := make(chan error, 1)

@@ -1,6 +1,10 @@
 package webplayer
 
-import "errors"
+import (
+	"errors"
+
+	"amdl/internal/mvstream"
+)
 
 // ErrInvalidSongID reports an empty or malformed song identifier.
 var ErrInvalidSongID = errors.New("webplayer: invalid song id")
@@ -89,39 +93,9 @@ type ResolveResult struct {
 	Keys             []KeyMaterial `json:"keys,omitempty"`
 }
 
-// VideoResolveRequest asks the server control plane to resolve a catalog music
-// video into a direct Apple CDN Classic stream (URL + size + FairPlay Classic
-// per-track keys) or an official preview URL.
-type VideoResolveRequest struct {
-	VideoID    string `json:"video_id"`
-	Storefront string `json:"storefront,omitempty"`
-	Quality    string `json:"quality,omitempty"` // "best", "1080p", "720p", "480p", "sd"
-	Preview    bool   `json:"preview,omitempty"`
-}
-
-// VideoTrackKey carries a base64-encoded AES-128-CBC key and IV for one
-// Classic MP4 track ("video", "audio", "subtitle").
-type VideoTrackKey struct {
-	Track string `json:"track"`
-	Key   string `json:"key"`
-	IV    string `json:"iv"`
-}
-
-// VideoResolveResult describes a direct Apple CDN video stream resolved by the
-// stateless control plane. Clients fetch video bytes directly from Apple CDN
-// and decrypt locally; the server never relays or serves video bytes.
-type VideoResolveResult struct {
-	Protocol   string          `json:"protocol"` // "classic" or "preview"
-	Flavor     string          `json:"flavor,omitempty"`
-	Quality    string          `json:"quality,omitempty"`
-	Codec      string          `json:"codec,omitempty"`
-	DurationMS int64           `json:"duration_ms,omitempty"`
-	MediaURL   string          `json:"media_url"`
-	FileSize   int64           `json:"file_size,omitempty"`
-	Keys       []VideoTrackKey `json:"keys,omitempty"`
-	PreviewURL string          `json:"preview_url,omitempty"`
-	Available  []string        `json:"available,omitempty"`
-}
+type VideoResolveRequest = mvstream.Request
+type VideoResolveResult = mvstream.Result
+type VideoTrackKey = mvstream.ClassicKey
 
 // SongCredits carries clickable artist/album catalog links for Now Playing.
 type SongCredits struct {

@@ -67,6 +67,7 @@ func (s *Server) resolvePlayer(w http.ResponseWriter, r *http.Request) {
 		writeErrorDetails(w, http.StatusBadGateway, CodeUpstreamError, "play", map[string]any{"category": "play"})
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, res)
 }
 

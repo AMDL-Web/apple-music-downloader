@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
+
+	"amdl/internal/mvstream"
 )
 
 // PlayerResolveRequest asks the backend control plane to resolve a catalog song
@@ -72,37 +74,9 @@ type PlayerResolveResponse struct {
 	Keys             []PlayerKeyMaterial `json:"keys,omitempty"`
 }
 
-// PlayerVideoResolveRequest asks the backend control plane to resolve a
-// catalog music video into a direct Apple CDN Classic stream or preview URL.
-type PlayerVideoResolveRequest struct {
-	VideoID    string `json:"video_id"`
-	Storefront string `json:"storefront,omitempty"`
-	Quality    string `json:"quality,omitempty"`
-	Preview    bool   `json:"preview,omitempty"`
-}
-
-// PlayerVideoTrackKey carries a base64-encoded FairPlay Classic AES-128-CBC
-// key and IV for one MP4 track ("video", "audio", "subtitle").
-type PlayerVideoTrackKey struct {
-	Track string `json:"track"`
-	Key   string `json:"key"`
-	IV    string `json:"iv"`
-}
-
-// PlayerVideoResolveResponse carries a direct Apple CDN Classic video stream
-// (or official preview URL) resolved by the stateless server control plane.
-type PlayerVideoResolveResponse struct {
-	Protocol   string                `json:"protocol"`
-	Flavor     string                `json:"flavor,omitempty"`
-	Quality    string                `json:"quality,omitempty"`
-	Codec      string                `json:"codec,omitempty"`
-	DurationMS int64                 `json:"duration_ms,omitempty"`
-	MediaURL   string                `json:"media_url"`
-	FileSize   int64                 `json:"file_size,omitempty"`
-	Keys       []PlayerVideoTrackKey `json:"keys,omitempty"`
-	PreviewURL string                `json:"preview_url,omitempty"`
-	Available  []string              `json:"available,omitempty"`
-}
+type PlayerVideoResolveRequest = mvstream.Request
+type PlayerVideoResolveResponse = mvstream.Result
+type PlayerVideoTrackKey = mvstream.ClassicKey
 
 // PlayerSongCredits holds resolved catalog links for a song.
 type PlayerSongCredits struct {
@@ -146,6 +120,17 @@ func (c *Client) ResolvePlayer(ctx context.Context, req PlayerResolveRequest) (P
 func (c *Client) ResolvePlayerVideo(ctx context.Context, req PlayerVideoResolveRequest) (PlayerVideoResolveResponse, error) {
 	var out PlayerVideoResolveResponse
 	err := c.do(ctx, http.MethodPost, "/api/v1/player/video/resolve", nil, req, &out, http.StatusOK)
+	// Older backends reject unknown JSON fields before dispatch. Retry the
+	// Classic contract only for that case, not for account or network errors.
+	if e, ok := err.(*APIError); ok && req.Enhanced && e.Status == http.StatusBadRequest &&
+		strings.Contains(e.Message, `unknown field "enhanced"`) {
+		switch strings.ToLower(strings.TrimSpace(req.Quality)) {
+		case "4k", "2160", "2160p":
+			return out, &APIError{Status: http.StatusNotAcceptable, Code: "feature_unavailable", Message: "quality"}
+		}
+		req.Enhanced, req.AVCOnly, req.AACOnly = false, false, false
+		err = c.do(ctx, http.MethodPost, "/api/v1/player/video/resolve", nil, req, &out, http.StatusOK)
+	}
 	return out, err
 }
 
