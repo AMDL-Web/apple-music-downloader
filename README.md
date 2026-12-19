@@ -37,9 +37,9 @@ Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups direc
 </p>
 
 <p align="center">
-  <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL Desktop full-screen lossless player playing 24-bit/96 kHz ALAC audio with cover-colored luminous backdrop, word-synced lyrics, and transport controls">
+  <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL Desktop playing YOASOBI’s アイドル in 24-bit/96 kHz ALAC, with word-synced lyrics beside the cover and controls for volume and the play queue">
   <br>
-  <sub>Built-in lossless player with word-synced lyrics and a backdrop that matches the cover art.</sub>
+  <sub>The lossless player is built into AMDL Desktop. Select the quality badge to switch streams for the current song.</sub>
 </p>
 
 ## Why it's so fast

@@ -170,8 +170,9 @@ Select the artwork on a song search result to play it. On an album,
 playlist or download job, select **Play all** to start with the first
 playable track. To start further down the list, hover a track number and
 select **Play**. The controls sit at the bottom of the sidebar, or in
-the title bar when the sidebar is hidden. Drag the volume slider to adjust
-the level as you listen.
+the title bar when the sidebar is hidden. In the sidebar, select the speaker
+to adjust the volume or **Play Queue** to jump to another song without
+leaving the current page.
 
 Select the current song to expand the player. Move the pointer inside the
 window to reveal the corner controls. They fade when the pointer leaves
@@ -187,9 +188,10 @@ music continues. Links use Apple Music catalog IDs in the song’s storefront.
 When an ID is unavailable, the name stays plain text. Use **Space** or the
 system media keys to control playback and **Esc** to return to browsing.
 The badge below the timeline shows the playing file’s bit depth and sample
-rate for ALAC and FLAC, or the encoded bitrate for AAC when available. Select the badge
-to see the quality details or open **Audio Quality Settings**. The download
-icon appears only in the details for a copy from your library.
+rate for ALAC and FLAC, or the encoded bitrate for AAC when available. Select
+the badge to switch between available streams or a downloaded copy for this
+song without changing your streaming defaults. Use **More codecs** to choose
+which options appear in the menu and in what order.
 
 **Settings › Playback** separates playback preferences from download settings.
 

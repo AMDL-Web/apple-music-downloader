@@ -37,9 +37,9 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL 桌面应用全屏无损播放器界面：展示 24-bit/96 kHz ALAC 播放、封面流光背景与逐字同步歌词">
+  <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL 桌面端以 24-bit/96 kHz ALAC 播放 YOASOBI 的《アイドル》，封面右侧显示逐字同步歌词，右上角可调音量，右下角可打开播放队列">
   <br>
-  <sub>内置无损播放器，支持逐字同步歌词和随封面变色的流光背景。</sub>
+  <sub>桌面端已内置无损播放器。点击进度条下方的标签，可单独切换当前歌曲的音质。</sub>
 </p>
 
 ## 为什么这么快
