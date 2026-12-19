@@ -404,7 +404,15 @@ func (a *App) flightCopies() {
 								return 1
 							}),
 						).Children(func() {
-							copyEl := src0.build().Style(
+							var copyEl ui.Element
+							if part == partArtist {
+								// Inline links resolve the window accent outside the queue's
+								// theme, overriding the flight color. Only fly the byline.
+								copyEl = ui.Text(tk.text).Style(style.SingleLine(true), style.Ellipsis("…"))
+							} else {
+								copyEl = src0.build()
+							}
+							copyEl.Style(
 								style.Position(style.Absolute),
 								style.Left(func() style.Length {
 									return style.Offset(anchor().X - origin().X)
