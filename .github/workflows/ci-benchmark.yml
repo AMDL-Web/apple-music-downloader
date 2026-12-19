@@ -1,0 +1,136 @@
+name: CI benchmark
+run-name: Benchmark ${{ inputs.suite }} at ${{ github.sha }}
+
+# One paired experiment per dispatch, not a full CI matrix. Never write to the
+# repository cache (even a benchmark-only prefix would compete for its quota).
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Compare restore-only vs modules only (+ split vet for plain or Playwright image for console)
+        type: choice
+        required: true
+        default: plain
+        options: [plain, cover, upgrade, console]
+
+permissions:
+  contents: read
+
+env:
+  GOMAXPROCS: '4'
+  SUITE: ${{ inputs.suite }}
+
+jobs:
+  host:
+    name: ${{ inputs.suite }} / ${{ matrix.mode }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(inputs.suite == 'plain' && '["current","module","slim"]' || '["current","module"]') }}
+    env:
+      MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/ffmpeg
+        if: inputs.suite == 'cover'
+        with:
+          phase: start
+      - name: Go setup
+        id: go
+        uses: ./.github/actions/go
+        with:
+          name: ${{ inputs.suite == 'cover' && 'cover' || 'plain' }}
+          scope: ${{ inputs.suite == 'cover' && 'cover' || 'plain' }}
+          save: 'false'
+          build-cache: ${{ matrix.mode == 'current' }}
+          extra-cache-paths: ${{ inputs.suite == 'plain' && matrix.mode == 'current' && '~/.cache/staticcheck' || '' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - uses: ./.github/actions/ffmpeg
+        if: inputs.suite == 'cover'
+        with:
+          phase: wait
+          save: 'false'
+      - name: Install test dependencies
+        if: inputs.suite == 'console'
+        working-directory: apps/console/e2e
+        run: npm ci --fetch-retries=2 --fetch-retry-maxtimeout=15000 --fetch-timeout=60000
+      - name: Install Chromium
+        if: inputs.suite == 'console'
+        working-directory: apps/console/e2e
+        run: npx playwright install --with-deps chromium
+      - name: First run
+        env:
+          MODULE_KEY: ${{ steps.go.outputs.restored-module-key }}
+          BUILD_KEY: ${{ steps.go.outputs.restored-build-key }}
+          GH_TOKEN: ${{ inputs.suite == 'upgrade' && github.token || '' }}
+        run: node .github/scripts/ci-benchmark.mjs first
+      - name: Warm repeat
+        env:
+          GH_TOKEN: ${{ inputs.suite == 'upgrade' && github.token || '' }}
+        run: node .github/scripts/ci-benchmark.mjs warm
+
+  # Pair both modes to distinguish Go cache from browser startup costs.
+  # Include the image pull in wall time, not just the steps inside the container.
+  image:
+    if: inputs.suite == 'console'
+    name: console / ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [image, image-module]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      options: --ipc=host
+    env:
+      MODE: ${{ matrix.mode }}
+      HOME: /root
+      GOMODCACHE: /home/runner/go/pkg/mod
+      GOCACHE: /home/runner/.cache/go-build
+    steps:
+      - uses: actions/checkout@v7
+      - name: Go setup
+        id: go
+        uses: ./.github/actions/go
+        with:
+          name: plain
+          scope: plain
+          save: 'false'
+          build-cache: ${{ matrix.mode == 'image' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Install test dependencies
+        working-directory: apps/console/e2e
+        run: npm ci --fetch-retries=2 --fetch-retry-maxtimeout=15000 --fetch-timeout=60000
+      - name: First run
+        env:
+          MODULE_KEY: ${{ steps.go.outputs.restored-module-key }}
+          BUILD_KEY: ${{ steps.go.outputs.restored-build-key }}
+        run: node .github/scripts/ci-benchmark.mjs first
+      - name: Warm repeat
+        run: node .github/scripts/ci-benchmark.mjs warm
+
+  report:
+    needs: [host, image]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare job and step times, including runner setup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" |
+            node .github/scripts/ci-benchmark.mjs report >> "$GITHUB_STEP_SUMMARY"
