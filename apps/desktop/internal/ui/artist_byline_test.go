@@ -13,6 +13,20 @@ import (
 	"amdl/internal/domain"
 )
 
+func waitForArtistLink(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		tt.Frame()
+		if _, ok := tt.AccessByRole(ui.RoleLink, label); ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("queue did not expose artist link %q", label)
+		}
+	}
+}
+
 func TestHeroArtistLinksUseIndividualCatalogIDs(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -58,16 +72,7 @@ func TestHeroArtistLinksUseIndividualCatalogIDs(t *testing.T) {
 				t.Fatalf("separator opened %s", got)
 			}
 			if tc.status != "" {
-				deadline := time.Now().Add(2 * time.Second)
-				for {
-					tt.Frame()
-					if _, ok := tt.AccessByRole(ui.RoleLink, "Open A & B"); ok {
-						break
-					}
-					if time.Now().After(deadline) {
-						t.Fatal("queue did not expose artist links")
-					}
-				}
+				waitForArtistLink(t, tt, "Open A & B")
 			}
 			if after, _ := tt.Find(by); after != r {
 				t.Fatalf("links shifted byline: %v -> %v", r, after)
