@@ -9,6 +9,35 @@ import (
 	"amdl/apps/desktop/internal/listening"
 )
 
+func TestPlaybackQueueKeepsCurrentNumberWhenToggling(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	p := NewPlayback()
+	a := &App{Player: p}
+	p.Begin([]listening.Track{{ID: "11", Title: "First"}, {ID: "22", Title: "Second"}}, listening.Start{})
+	var sent string
+	p.Send = func(cmd string, _ float64) { sent = cmd }
+	tt := stillTester(a.playerQueue, 480, 360)
+	defer tt.Close()
+	tt.Frame()
+	number, ok := tt.Find("2")
+	if !ok {
+		t.Fatal("missing second row number")
+	}
+	tt.MoveTo(number.Center())
+	for _, cmd := range []string{"pause", "resume"} {
+		p.Update(listening.Status{ID: "22", Index: 1, Playing: cmd == "pause"})
+		tt.Frame()
+		if got, ok := tt.Find("2"); !ok || got != number {
+			t.Fatalf("before %s: row number moved or disappeared: %v, want %v", cmd, got, number)
+		}
+		tt.ClickAt(number.Center())
+		if sent != cmd {
+			t.Fatalf("click on current number sent %q, want %q", sent, cmd)
+		}
+	}
+}
+
 func TestPlaybackQueueJumpAndRetry(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

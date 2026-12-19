@@ -231,10 +231,3 @@ func (p *Playback) artistOrError() string {
 		return locales.PlayerFailed()
 	}
 }
-
-func (p *Playback) playIcon() *ui.SVG {
-	if p.playing.Get() {
-		return icPlayerPause
-	}
-	return icPlayerPlay
-}

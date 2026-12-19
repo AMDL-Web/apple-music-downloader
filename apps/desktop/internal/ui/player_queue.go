@@ -69,10 +69,15 @@ func (a *App) playerQueue() {
 			})
 			rows := ui.List(list, func(e entry) entry { return e }, func(e entry, _ ui.ListRow) {
 				active := func() bool { return e.index == index.Get() }
-				b := ui.ButtonBase().Key(fmt.Sprint("up-next-", e.index)).Label(e.track.Title).Style(
+				// Only the current occurrence gets a backdrop. Hover lifts the ink
+				// without suggesting a second selection or replacing the number.
+				ink := func(rest s.Color) s.Attr {
+					return s.Of(s.TextColor(rest), s.GroupHover(s.TextColor(deckWhite)), s.When(active, s.TextColor(deckWhite)))
+				}
+				b := ui.ButtonBase().Key(fmt.Sprint("up-next-", e.index)).Label(e.track.Title).Group().Style(
 					s.Height(pitch), s.Width(s.Fill), s.Gap(12), s.Padding(0, 16), s.Justify(s.Start), s.Align(s.Center),
-					s.Radius(radiusControl), s.Hover(s.Background(deckWash)), s.Cursor(s.CursorPointer),
-					s.When(active, s.Background(deckWhite.Alpha(.18))))
+					s.Radius(14), s.Cursor(s.CursorPointer), s.Pressed(s.Opacity(.7)),
+					s.When(active, s.Background(deckWash)))
 				b.OnClick(func() {
 					if active() {
 						p.toggle()
@@ -81,24 +86,20 @@ func (a *App) playerQueue() {
 					}
 				})
 				b.Children(func() {
-					ui.Box().Style(s.Width(26), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-						ui.Show(active, func() {
-							ui.Icon(p.playIcon).Style(s.FontSize(font), s.TextColor(deckWhite))
-						}, func() {
-							mono(strconv.Itoa(e.index+1), font*.8).Style(s.TextColor(deckMuted))
-						})
+					ui.Box().Style(s.Width(26), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						mono(strconv.Itoa(e.index+1), font*.8).Style(ink(deckMuted))
 					})
 					if layout.artwork {
 						a.playerCover(e.track, pitch-14)
 					}
 					ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(3)).Children(func() {
-						ui.Text(e.track.Title).Style(s.FontSize(font), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(deckWhite))
+						ui.Text(e.track.Title).Style(s.FontSize(font), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"), ink(deckWhite.Alpha(.86)))
 						if layout.artists {
 							ui.Text(e.track.Artist).Style(s.FontSize(font*.84), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(deckMuted))
 						}
 					})
 					if e.track.Duration > 0 {
-						mono(format.Duration(e.track.Duration), font*.8).Style(s.TextColor(deckMuted))
+						mono(format.Duration(e.track.Duration), font*.8).Style(ink(deckMuted))
 					}
 				})
 			}).EstimatedRowHeight(pitch)
