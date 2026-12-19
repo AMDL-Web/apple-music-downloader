@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +14,13 @@ test('UI cover splits one real binary without losing JSON failures or expanding 
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const cwd = join(root, 'apps/desktop/internal/ui');
   mkdirSync(cwd, { recursive: true });
+  const data = join(root, 'data');
+  mkdirSync(data);
   writeFileSync(join(root, 'go.mod'), 'module fixture\n');
+  writeFileSync(join(cwd, 'ui.go'), `package ui
+func album() int { return 1 }
+func queue() int { return 2 }
+`);
   writeFileSync(join(cwd, 'ui_test.go'), `package ui
 import ("os"; "strings"; "testing")
 func probe(t *testing.T) {
@@ -24,13 +30,15 @@ func probe(t *testing.T) {
         t.Run("nested", func(t *testing.T) { t.Error("failed") })
     }
 }
-func TestAlbum(t *testing.T) { probe(t) }
-func TestQueue(t *testing.T) { probe(t) }
+func TestAlbum(t *testing.T) { album(); probe(t) }
+func TestQueue(t *testing.T) { queue(); probe(t) }
 `);
   const wrapper = fileURLToPath(new URL('./cover-ui.sh', import.meta.url));
+  const env = { ...process.env, GOWORK: 'off' };
   function run(fail, crash = '', ...args) {
-    const r = spawnSync('go', ['test', '-count=1', '-json', `-exec=sh "${wrapper}"`, ...args, '.'], {
-      cwd, encoding: 'utf8', env: { ...process.env, GOWORK: 'off', FAIL_TESTS: fail, CRASH: crash },
+    const r = spawnSync('go', ['test', '-count=1', '-json', '-covermode=set', `-exec=sh "${wrapper}"`,
+      ...args, '.', '-args', `-test.gocoverdir=${data}`], {
+      cwd, encoding: 'utf8', env: { ...env, FAIL_TESTS: fail, CRASH: crash },
     });
     assert.equal(r.status, fail || crash ? 1 : 0, r.stderr || r.stdout);
     return { ...parseGoTestJson(r.stdout, r.stderr), pids: r.stdout.match(/pid=\d+/g) };
@@ -39,6 +47,8 @@ func TestQueue(t *testing.T) { probe(t) }
   const { pids } = run('');
   assert.equal(pids.length, 2);
   assert.equal(new Set(pids).size, 2);
+  // Each child covers only one function. Only the merged data can reach 100%.
+  assert.match(execFileSync('go', ['tool', 'covdata', 'percent', `-i=${data}`], { cwd, env, encoding: 'utf8' }), /100\.0%/);
   for (const failed of [[names[0]], [names[1]], names]) {
     assert.deepEqual(run(failed.join(',')).rerunPlan.map(r => r.tests), [failed]);
   }
