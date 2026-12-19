@@ -182,7 +182,7 @@ Runtime settings and webhooks live in SQLite (`amdl.db`) with optional partial o
 
 ## Contributing
 
-Requires Go (version in [`go.mod`](go.mod)) and Node.js 26 for script tests (`ffmpeg` is only used by optional test-only golden reference checks in `internal/media`). Run `make dev` for a no-login simulate backend on `127.0.0.1:18080`, `make verify-changed` for routine scoped edits (`make verify` for full local verification), and `make check` for the full CI gate. Submit pull requests from feature branches with DCO sign-off (`git commit -s`); see [CONTRIBUTING.md](CONTRIBUTING.md).
+Requires Go (version in [`go.mod`](go.mod)) and Node.js 26 for script tests (`ffmpeg` is only used by optional test-only golden reference checks in `internal/media`). Run `make dev` for a no-login simulate backend on `127.0.0.1:18080`, `make verify-changed` for routine scoped edits (`make verify` for full local verification), and `make check` for the local equivalent of the core CI jobs. Submit pull requests from feature branches with DCO sign-off (`git commit -s`); see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits & License
 

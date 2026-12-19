@@ -258,6 +258,85 @@ func (a *App) deckVideo() func() *ui.VideoPlayer {
 	return ui.NewMemo(func() *ui.VideoPlayer { return a.motionPlayer(master.Get()) }).Get
 }
 
+var modeMotion = ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.CubicBezier(.28, .04, .21, 1)}
+
+// The glass circle reflects playback state, not hover. Keep it centered
+// on the fixed hit target while only the glyph moves.
+func modeKey(key string, on func() bool, press func(), glyph func(*ui.Animated)) ui.Element {
+	c := ui.Current()
+	selected := ui.NewAnimated(pick[float32](ui.Untrack(on), 1, 0), modeMotion)
+	ui.Watch(on, func(active, _ bool) {
+		selected.Animate(pick[float32](active, 1, 0), controlMotion(c, key, modeMotion))
+	})
+	b := transportKey(key, 36, press).Checked(on)
+	b.Children(func() {
+		ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+			s.Radius(radiusFull), deckGlass, ui.LiveOpacity(selected.Get))
+		// Keep hover and motion on the same SVG. Scaling a layer of moving
+		// children would resample it twice until their last frame.
+		ui.Box().Style(s.Width(18), s.Height(18),
+			s.TextColor(func() s.Color { return deckWhite.Alpha(lerp(.76, 1, selected.Get())) })).
+			Children(func() { glyph(selected) })
+	})
+	return b
+}
+
+func (p *Playback) shuffleKey() {
+	on := func() bool { return p.State.Get().Shuffle }
+	modeKey("shuffle", on, func() { p.Send("shuffle", onValue(!p.State.Peek().Shuffle)) }, func(selected *ui.Animated) {
+		// Separate the two paths briefly, then interlock them again.
+		for i, ic := range []*ui.SVG{icShuffleDown, icShuffleUp} {
+			ui.Icon(ic).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(18), transportHover(),
+				ui.LivePose(func() s.Transform {
+					t := selected.Get()
+					return s.Transform{X: float32(1-2*i) * 6 * t * (1 - t)}
+				}))
+		}
+	}).Label(locales.PlayerShuffle())
+}
+
+func (p *Playback) repeatKey() {
+	c := ui.Current()
+	repeat := func() int { return p.State.Get().Repeat }
+	one := func() bool { return repeat() == 1 }
+	// The arrows are symmetric every half turn. Retarget from the current
+	// angle on rapid cycles, without replacing the focused button or rotating 1.
+	turns := ui.NewAnimated(0, modeMotion)
+	ui.Watch(repeat, func(_, _ int) {
+		turns.Animate(turns.Target()+1, controlMotion(c, "Repeat", modeMotion))
+	})
+	modeKey("repeat", func() bool { return repeat() != 0 }, func() {
+		p.Send("repeat", float64((p.State.Peek().Repeat+2)%3))
+	}, func(selected *ui.Animated) {
+		mark := ui.AnimateTo(func() float32 { return pick[float32](one(), 1, 0) }, ctxSlowed(c, modeMotion))
+		arrows := ui.Box().Style(s.Width(18), s.Height(18), transportHover())
+		arrows.Draw(func(paint *ui.Painter, r ui.Rect) {
+			drawRepeat(paint, r, turns.Peek(), deckWhite.Alpha(lerp(.76, 1, selected.Peek())))
+		})
+		ui.Effect(func() { _ = turns.Get(); _ = selected.Get(); arrows.Repaint() })
+		ui.Icon(icRepeatOne).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(18), transportHover(),
+			ui.LiveOpacity(mark.Get), ui.LivePose(func() s.Transform { return s.Transform{Scale: lerp(.5, 1, mark.Get())} }))
+	}).Label(func() string { return pick(one(), locales.PlayerRepeatOne(), locales.PlayerRepeat()) })
+}
+
+// Rotate the path before rasterizing. A rotated bitmap changes sharpness
+// when the last frame switches back to an axis-aligned icon.
+func drawRepeat(p *ui.Painter, r ui.Rect, turns float32, ink s.Color) {
+	sin, cos := math.Sincos(math.Pi * float64(turns-float32(int(turns))))
+	center, scale := r.Center(), r.W/16
+	var path ui.Path
+	for _, k := range []float32{scale, -scale} {
+		at := func(x, y float32) (float32, float32) {
+			return center.X + k*(x*float32(cos)-y*float32(sin)), center.Y + k*(x*float32(sin)+y*float32(cos))
+		}
+		cx, cy := at(-6, -4)
+		x, y := at(-4, -4)
+		path.MoveTo(at(-6, 0)).LineTo(at(-6, -2)).QuadTo(cx, cy, x, y).LineTo(at(5, -4))
+		path.MoveTo(at(3, -6)).LineTo(at(5, -4)).LineTo(at(3, -2))
+	}
+	p.StrokePath(&path, 1.6*scale, ink)
+}
+
 // Exchange the glyph at its smallest point. A reversal follows the current
 // scale, and buffering alone never changes the transport's play intent.
 func (p *Playback) transportIcon(size float32, ink s.Color) {

@@ -1245,8 +1245,18 @@ test('workflows: issue-intake and do-not-merge guard upstream job results and bu
   assert.match(relPublishBlock, /client-id:\s*Iv23liSmKTDKh0bxIfzB/);
   assert.match(relPublishBlock, /private-key:\s*\$\{\{\s*secrets\.BOT_PRIVATE_KEY\s*\}\}/);
   assert.match(relPublishBlock, /permission-contents:\s*write/);
-  assert.match(relPublishBlock, /GH_TOKEN:\s*\$\{\{\s*steps\.app\.outputs\.token\s*\}\}/);
-  assert.doesNotMatch(relPublishBlock, /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
+  // Read-only Actions queries use the workflow token. Every step writing
+  // release state must mint/use the app identity, never the workflow token.
+  const steps = relPublishBlock.split(/\n      - /);
+  const recheck = steps.findIndex(step => step.includes('resolve-release-gates.mjs --publish'));
+  const upload = steps.findIndex(step => step.includes('gh release upload'));
+  const publish = steps.findIndex(step => step.includes('--draft=false'));
+  assert.ok(upload > 0 && recheck > upload && publish > recheck);
+  assert.match(steps[recheck], /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
+  for (const step of steps.filter(s => s.includes('gh release '))) {
+    assert.match(step, /GH_TOKEN:\s*\$\{\{\s*steps\.app\.outputs\.token\s*\}\}/);
+    assert.doesNotMatch(step, /github\.token/);
+  }
 
   const relPackagingBlock = releaseYml.slice(relPackagingIdx, relDockerIdx);
   assert.match(relPackagingBlock, /user\.name='lyjw131\[bot\]'/);

@@ -1201,8 +1201,8 @@ func appleTileMeta(kind string, it domain.AppleLibraryItem) (name, sub string) {
 
 // appleTile is an Apple album or playlist as home's tiles show one: its
 // cover large, which opens an album's page or a library-only playlist's
-// tracks, its title on up to two lines, its artist or curator, and its one
-// control in the cover's corner (appleControl).
+// tracks, its title on up to two lines, its artist or curator, and separate
+// play and download controls in the cover's lower corners.
 func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, size func() float32) {
 	c := ui.Current()
 	it := ui.Untrack(curItem)
@@ -1210,7 +1210,7 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 	initSize := ui.Untrack(size)
 	sizePx := func() style.Length { return style.Px(size()) }
 	ui.Column().Key(it.ID).Style(style.Width(sizePx), style.Gap(10)).Children(func() {
-		art := ui.Box().Key("art").Style(style.Width(sizePx), style.Height(sizePx))
+		art := ui.Box().Key("art").Group().Style(style.Width(sizePx), style.Height(sizePx))
 		art.OnHover(func(in bool) { hover.Set(in) })
 		art.Children(func() {
 			open := ui.ButtonBase().Key("open").Style(
@@ -1261,6 +1261,7 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 					})
 				})
 			})
+			a.appleTilePlay(kind, curItem)
 			a.appleControl(kind, curItem, hover.Get)
 		})
 		ui.Column().Style(style.Gap(3)).Children(func() {
@@ -1309,11 +1310,24 @@ func (a *App) appleLibraryAccount() string {
 // whole through its catalog link as its hit's, one only the library has
 // (appleLibraryOnly) song by song.
 func (a *App) openApplePlaylist(it domain.AppleLibraryItem) {
-	h, ok := a.appleHit("playlists", it)
-	if !ok {
-		h = client.SearchHit{Type: "playlist", ID: it.ID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL, TrackCount: it.TrackCount}
+	a.openAlbumFrom(a.applePage("playlists", it))
+}
+
+// Opening and playing a library playlist must both use its library copy,
+// even when the catalog has a playlist with the same name.
+func (a *App) applePage(kind string, it domain.AppleLibraryItem) (client.SearchHit, store.PageSource) {
+	h, ok := a.appleHit(kind, it)
+	if kind == "playlists" {
+		if !ok {
+			h = client.SearchHit{Type: "playlist", ID: it.ID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL, TrackCount: it.TrackCount}
+		}
+		return h, store.PageSource{Playlist: it.ID, Account: a.appleLibraryAccount(), Version: it.VersionHash}
 	}
-	a.openAlbumFrom(h, store.PageSource{Playlist: it.ID, Account: a.appleLibraryAccount(), Version: it.VersionHash})
+	if !ok {
+		h = client.SearchHit{Type: "album", ID: it.CatalogID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL,
+			Resource: a.Store.RecordMark(domain.ResourceAlbum, it.CatalogID)}
+	}
+	return h, store.PageSource{Account: a.appleLibraryAccount()}
 }
 
 // appleHit is the search hit an Apple album or playlist with a catalog page
@@ -1349,12 +1363,7 @@ func (a *App) appleFrom(kind string, it domain.AppleLibraryItem) string {
 // of a search tile would, so that the page offers its download; an album
 // without a catalog link opens without one.
 func (a *App) openAppleAlbum(it domain.AppleLibraryItem) {
-	h, ok := a.appleHit("albums", it)
-	if !ok {
-		h = client.SearchHit{Type: "album", ID: it.CatalogID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL,
-			Resource: a.Store.RecordMark(domain.ResourceAlbum, it.CatalogID)}
-	}
-	a.openAlbumFrom(h, store.PageSource{Account: a.appleLibraryAccount()})
+	a.openAlbumFrom(a.applePage("albums", it))
 	a.fromLibraryAlbum = true
 	a.Sync()
 }
@@ -1577,7 +1586,7 @@ func appleSongSubtitle(cur domain.AppleLibraryItem) string {
 func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 	it := ui.Untrack(curItem)
 	subFn := func() string { return appleSongSubtitle(curItem()) }
-	ui.Row().Key(it.ID).Style(
+	ui.Row().Key(it.ID).Group().Style(
 		style.Padding(8, libraryPadX), style.Gap(12), style.Align(style.Center),
 		style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0),
 	).Children(func() {
@@ -1598,6 +1607,7 @@ func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 					ui.Icon(icNote).Style(style.FontSize(14), style.TextColor(adaptiveInk.Faint))
 				})
 			})
+			a.appleSongPlay(curItem)
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string { return curItem().Name }).Style(appleSongTitle)

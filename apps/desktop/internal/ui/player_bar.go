@@ -14,10 +14,12 @@ var (
 	icPlayerPause = icon(`<g fill="currentColor" stroke="none"><rect x="3" y="2" width="3.7" height="12" rx="1.1"/><rect x="9.3" y="2" width="3.7" height="12" rx="1.1"/></g>`)
 	icSkipRight   = fluent("M5.4 5.18q0-1.85 1.55-.92l7.56 4.83q1.35.91 0 1.82l-7.56 4.83q-1.55.93-1.55-.92Z")
 	icSkipLeft    = fluent("M14.6 5.18q0-1.85-1.55-.92L5.49 9.09q-1.35.91 0 1.82l7.56 4.83q1.55.93 1.55-.92Z")
-	icShuffle     = icon(`<path d="M2 4h1.5c3 0 5 8 8 8H14m-2-2 2 2-2 2M2 12h1.5c1 0 1.7-.8 2.5-2m4-4c.8-1.3 1.5-2 2-2h2m-2-2 2 2-2 2"/>`)
-	icRepeat      = icon(`<path d="M2 8V6a2 2 0 0 1 2-2h9m-2-2 2 2-2 2M14 8v2a2 2 0 0 1-2 2H3m2-2-2 2 2 2"/>`)
-	icVolume      = icon(`<path d="M2 6h2l4-3v10l-4-3H2zM11 6q1.5 2 0 4m2-6q3 4 0 8"/>`)
-	icMuted       = icon(`<path d="M2 6h2l4-3v10l-4-3H2zM11 6l3 4m0-4-3 4"/>`)
+	icShuffleDown = icon(`<path d="M2 4h1.5c3 0 5 8 8 8H14m-2-2 2 2-2 2"/>`)
+	icShuffleUp   = icon(`<path d="M2 12h1.5c1 0 1.7-.8 2.5-2m4-4c.8-1.3 1.5-2 2-2h2m-2-2 2 2-2 2"/>`)
+	icSpeaker     = icon(`<path d="M2 6h2l4-3v10l-4-3H2z"/>`)
+	icWaveNear    = icon(`<path d="M11 6q1.5 2 0 4"/>`)
+	icWaveFar     = icon(`<path d="M13 4q3 4 0 8"/>`)
+	icMuteMark    = icon(`<path d="M11 6l3 4m0-4-3 4"/>`)
 )
 
 func (a *App) playerExpanded() bool {
@@ -29,13 +31,15 @@ func (a *App) playerCover(t listening.Track, size float32) {
 		Placeholder: adaptiveInk.Track, Size: size, Radius: min(size/8, 14), Color: 1, Border: lightCoverBorder()}.Show()
 }
 
-func playerButton(key, label string, glyph *ui.SVG, selected func() bool, click func()) ui.Element {
-	b := ui.ButtonBase().Key("player-" + key).Label(label).Style(stMoreBtn).OnClick(click)
+const (
+	miniButtonSize  = 28
+	miniTitleHeight = 20
+)
+
+func playerButton(key, label string, glyph *ui.SVG, click func()) ui.Element {
+	b := transportKey(key, miniButtonSize, click).Label(label).Style(s.TextColor(adaptiveInk.Muted))
 	b.Children(func() {
-		i := ui.Icon(glyph).Style(s.FontSize(16), s.TextColor(adaptiveInk.Muted))
-		if selected != nil {
-			i.Style(s.When(selected, s.TextColor(adaptiveInk.Accent)))
-		}
+		ui.Icon(glyph).Style(s.FontSize(16), playerToolHover(glyph))
 	})
 	return b
 }
@@ -50,11 +54,6 @@ func (p *Playback) space() {
 
 func (p *Playback) active() bool { return p.Current().ID != "" }
 
-func (p *Playback) openQueue() {
-	p.pane.Set(queuePane)
-	p.expanded.Set(true)
-}
-
 // The player grows up into the spacer. A download already in progress
 // and the connection card below it keep their hit targets.
 func (a *App) playerSlot() {
@@ -66,20 +65,54 @@ func (a *App) playerSlot() {
 		ui.Column().Key("player-mini").OnShortcut(0, ui.KeySpace, p.space).Style(s.Padding(0, 0, 8, 0), a.fadePresence()).Children(func() {
 			card := ui.Column().Style(s.Padding(8, 6, 6, 6), s.Radius(radiusControl), s.Background(adaptiveInk.Wash))
 			card.Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.PaddingStart(3), s.Gap(2)).Group().Children(func() {
+				ui.Row().Style(s.Align(s.Start), s.PaddingStart(3), s.Gap(2)).Group().Children(func() {
 					a.playerIdentity(38)
-					playerButton("stop", locales.PlayerStop(), icCross, nil, func() { p.Send("stop", 0) }).
-						Style(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)))
+					// Center the full close target on the title line, above Queue.
+					playerButton("stop", locales.PlayerStop(), icCross, func() { p.Send("stop", 0) }).
+						Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)))
 				})
 				ui.Row().Style(s.Width(s.Fill)).Children(func() { p.playerSlider(miniTimeline) })
 				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
-					p.volumePopover(card)
-					p.transport(false, 6)
-					playerButton("queue", locales.PlayerQueue(), icQueue, nil, p.openQueue)
+					a.miniControls(card)
 				})
 			})
 		})
 	})
+}
+
+// Both tools share one layer anchored to the card so switching tools doesn't
+// dismiss the first click or change the expanded player's selected pane.
+func (a *App) miniControls(card ui.Element) {
+	p := a.Player
+	open, queue := ui.NewSignal(false), ui.NewSignal(false)
+	toggle := func(showQueue bool) func() {
+		return func() {
+			if open.Peek() && queue.Peek() == showQueue {
+				open.Set(false)
+				return
+			}
+			queue.Set(showQueue)
+			open.Set(true)
+		}
+	}
+	transportKey("speaker", miniButtonSize, toggle(false)).Label(locales.PlayerVolume()).
+		Style(s.TextColor(adaptiveInk.Muted), s.When(func() bool { return open.Get() && !queue.Get() }, s.TextColor(adaptiveInk.Accent))).
+		Children(func() { p.volumeIcon(16) })
+	p.transport(false, 6)
+	playerButton("queue", locales.PlayerQueue(), icQueue, toggle(true)).
+		Style(s.When(func() bool { return open.Get() && queue.Get() }, s.TextColor(adaptiveInk.Accent)))
+	ui.Watch(p.expanded.Get, func(expanded, _ bool) {
+		if expanded {
+			open.Set(false)
+		}
+	})
+	ui.PopoverBase(card, open, func(panel ui.Element) {
+		ui.Show(queue.Get, a.miniQueue, func() {
+			ui.Column().Style(s.Padding(7, 6), s.Background(adaptiveInk.Wash), s.Radius(radiusControl)).Children(func() {
+				p.volumeRow(false)
+			})
+		})
+	}, ui.Placement{Side: ui.SideTop, Offset: 6, MatchWidth: true})
 }
 
 const (
@@ -205,7 +238,7 @@ func (a *App) playerIdentity(size float32) {
 		s.Radius(radiusControl), s.Hover(s.Opacity(.8))).OnClick(func() { p.expanded.Set(true) }).Children(func() {
 		a.miniCover(size)
 		ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-			ui.Text(func() string { return p.Current().Title }).Style(s.Height(20), s.FontSize(13), s.FontWeight(600), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Text(func() string { return p.Current().Title }).Style(s.Height(miniTitleHeight), s.FontSize(13), s.FontWeight(600), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"))
 			ui.Text(p.artistOrError).Style(s.Height(18), s.FontSize(11.5), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(adaptiveInk.Muted),
 				s.When(p.failed, s.TextColor(adaptiveInk.Bad)))
 		})
@@ -225,11 +258,4 @@ func (p *Playback) artistOrError() string {
 	default:
 		return locales.PlayerFailed()
 	}
-}
-
-func (p *Playback) playIcon() *ui.SVG {
-	if p.playing.Get() {
-		return icPlayerPause
-	}
-	return icPlayerPlay
 }

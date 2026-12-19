@@ -145,6 +145,7 @@ func TestItemPayloadExposesALACDamageWhenPresent(t *testing.T) {
 
 func TestItemPayloadAuthoritativeMetadataAndEnv(t *testing.T) {
 	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "Artist", "Album")
 	fb := &domain.CodecFallback{RequestedCodec: "alac", ActualCodec: "aac", Reason: "unavailable", IsDowngrade: true}
 	items, dirs := itemPayloads([]domain.JobItem{
 		{
@@ -153,13 +154,13 @@ func TestItemPayloadAuthoritativeMetadataAndEnv(t *testing.T) {
 			Status: domain.ItemCompleted, Codec: "aac",
 			BitDepth: 16, SampleRate: 44100, Bitrate: 256000, FileSize: 7123456,
 			LyricsStatus: domain.LyricsFetched, Slot: "main",
-			OutputPath:    "/music/Artist/Album/01. Track 1.m4a",
+			OutputPath:    filepath.Join(dir, "01. Track 1.m4a"),
 			CodecFallback: fb,
 		},
 		{
 			ID: "item_2", AdamID: "999999",
 			Title: "Track 2", Status: domain.ItemCompleted, Codec: "alac",
-			OutputPath: "/music/Artist/Album/02. Track 2.m4a",
+			OutputPath: filepath.Join(dir, "02. Track 2.m4a"),
 		},
 	}, map[string]TrackMeta{
 		"123456": {ISRC: "USRC17607839", DiscNumber: 1, TrackNumber: 3},
@@ -181,8 +182,8 @@ func TestItemPayloadAuthoritativeMetadataAndEnv(t *testing.T) {
 	if items[1].ISRC != "" || items[1].DiscNumber != 0 || items[1].TrackNumber != 0 {
 		t.Fatalf("track without TrackMeta should omit ISRC/disc/track: %+v", items[1])
 	}
-	if len(dirs) != 1 || dirs[0] != "/music/Artist/Album" {
-		t.Fatalf("output dirs = %v, want [/music/Artist/Album]", dirs)
+	if len(dirs) != 1 || dirs[0] != dir {
+		t.Fatalf("output dirs = %v, want [%s]", dirs, dir)
 	}
 
 	env := buildEnv(Payload{
@@ -197,8 +198,8 @@ func TestItemPayloadAuthoritativeMetadataAndEnv(t *testing.T) {
 			envMap[k] = v
 		}
 	}
-	if envMap["AMDL_OUTPUT_DIRS"] != "/music/Artist/Album" {
-		t.Errorf("AMDL_OUTPUT_DIRS = %q, want /music/Artist/Album", envMap["AMDL_OUTPUT_DIRS"])
+	if envMap["AMDL_OUTPUT_DIRS"] != dir {
+		t.Errorf("AMDL_OUTPUT_DIRS = %q, want %q", envMap["AMDL_OUTPUT_DIRS"], dir)
 	}
 	if envMap["AMDL_ALBUM_UPC"] != "00602557000001" {
 		t.Errorf("AMDL_ALBUM_UPC = %q, want 00602557000001", envMap["AMDL_ALBUM_UPC"])

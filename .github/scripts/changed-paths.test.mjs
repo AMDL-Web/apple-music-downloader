@@ -1,6 +1,33 @@
 import assert from 'node:assert/strict';
+import { globSync, readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { test } from 'node:test';
 import { classify } from './changed-paths.mjs';
+
+test('a potentially truncated API response cannot downgrade the gate', () => {
+  const files = Array.from({ length: 3000 }, (_, i) => `docs/${i}.md`);
+  for (const [event, limit] of [['push', 300], ['pull_request', 3000]]) {
+    assert.equal(classify(files.slice(0, limit - 1), event).go, false);
+    assert.deepEqual(classify(files.slice(0, limit), event), classify([]));
+  }
+});
+
+test('Windows-only tests are selected by both the path rule and the native test command', async () => {
+  const { windowsTests } = await import('./windows-tests.mjs');
+  const cwd = new URL('../../', import.meta.url);
+  for (const file of globSync('{apps,internal,tools}/**/*_test.go', { cwd, exclude: ['**/node_modules/**', '**/testdata/**'] })) {
+    const path = file.replaceAll('\\', '/');
+    const source = readFileSync(new URL(path, cwd), 'utf8');
+    if (!/_windows(?:_\w+)?_test\.go$/.test(path) && !/^\/\/go:build windows\b/m.test(source)) continue;
+    const pkg = dirname(path);
+    assert.equal(classify([path]).windows_os, true, path);
+    assert.equal(classify([`${pkg}/shared.go`]).windows_os, true, pkg);
+    assert.ok(Object.hasOwn(windowsTests, pkg), `missing Windows package ${pkg}`);
+    for (const [, name] of source.matchAll(/^func (Test\w+)\(/gm)) {
+      assert.match(name, new RegExp(windowsTests[pkg]), path);
+    }
+  }
+});
 
 test('the console browser tests run for the console, the API spec and the CI files', () => {
   for (const f of ['apps/console/static/css/queue.css', 'apps/console/e2e/queue.spec.mjs',
@@ -21,7 +48,8 @@ test('an unknown change list runs every job', () => {
 
 test('the windows OS boundary tests run only for Windows/OS-boundary paths', () => {
   for (const f of ['internal/media/rename_windows.go', 'internal/media/rename.go',
-    'internal/sysproc/execfile.go', 'internal/local/lock.go',
+    'internal/sysproc/execfile.go', 'internal/local/lock.go', 'internal/hooks/dispatcher.go',
+    'internal/hooks/testdata/input.json', 'apps/amdl/internal/service/testdata/service.conf',
     'internal/api/storage_info.go', 'internal/api/storage_probe.go', 'apps/amdl/internal/service/service.go',
     'go.mod', '.github/workflows/ci.yml']) {
     assert.equal(classify([f]).windows_os, true, f);

@@ -39,7 +39,7 @@ fit a Go open-source backend with English docs.
 | Single-main trunk workflow with gated feature-branch PRs | [CONTRIBUTING.md](../CONTRIBUTING.md#branches), [AGENTS.md](../AGENTS.md) | adopted | Retired the legacy `dev` branch; releases are cut explicitly via `workflow_dispatch`. |
 | Automated PR review rules | [REVIEW.md](../REVIEW.md) | adopted | Defines contract red lines, CI-covered exclusions, and incremental re-review rules for Devin Review and other bots. |
 | `do-not-merge` label guard workflow | `.github/workflows/do-not-merge.yml` | adopted | Keeps temporary or experimental PRs targeting `main` from accidental merges. |
-| One named gate shared by CI and local runs | `Makefile` | adapted | `make check` instead of a shell runner; CI calls each target as its own step. |
+| One named gate shared by CI and local runs | `Makefile` | adapted | `make check` shares `ci-checks` with CI; coverage and race run alongside it. |
 | Docker build before a release can tag | `.github/workflows/ci.yml` | adopted | Single-arch build without push. |
 | Contract drift test derived from the real router | internal/api route/OpenAPI parity test | adopted | Lands separately in internal/api. |
 | Verify Action with receipts, verifier and judge models | none | not adopting | Heavy for a Go repo whose CI already runs path-scoped unit, race, E2E, upgrade, and light checks on every PR. |

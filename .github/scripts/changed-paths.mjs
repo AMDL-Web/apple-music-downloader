@@ -8,6 +8,7 @@
 //   gh api ... --jq '.files[].filename' | node .github/scripts/changed-paths.mjs
 import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { windowsTests } from './windows-tests.mjs';
 
 // What a change to only these needs no Go build, vet, test, race, release build,
 // image or upgrade check: documentation and agent rules (the repository checks in
@@ -32,9 +33,8 @@ export const light = [
 
 // The jobs. `any` runs a job when a changed path matches one of its patterns;
 // `unless` when a changed path matches none (so a change to only light files
-// skips it). The guest boot runs for the code that builds the QEMU command and
-// every internal package it imports (tools/repocheck checks the list against
-// `go list -deps`), the pin, and its own files. The console's browser tests
+// skips it). Windows covers shared code in native test packages as well as
+// Windows-specific files. The console's browser tests
 // run for the console (apps/console includes them and their server), the API
 // spec, the demo backend they run against and the packages it is built on,
 // and the CI files.
@@ -42,14 +42,12 @@ export const rules = {
   go: { unless: light },
   windows_os: {
     any: [
-      /(^|\/).*_windows(_test)?\.go$/,
-      /^internal\/media\/(rename|output_finalize|output_locks)/,
-      /^internal\/(sysproc|local)\//,
-      /^internal\/api\/(diskspace|storage_info|storage_probe)/,
-      /^apps\/amdl\/internal\/service\//,
+      /(^|\/).*_windows(_\w+)?\.go$/,
+      ...Object.keys(windowsTests).map((pkg) => new RegExp(`^${pkg}/`)),
       /^go\.(mod|sum)$/,
       /^\.github\/workflows\/ci\.yml$/,
       /^\.github\/scripts\/changed-paths\./,
+      /^\.github\/scripts\/windows-tests\./,
     ],
   },
   console: {
@@ -65,8 +63,12 @@ export const rules = {
 };
 
 // classify returns, per job, whether any of files matches its rules.
-export function classify(files) {
+export function classify(files, event) {
+  // Compare only returns files on page 1 (300 max); PR files page to 3000.
+  // Renames may count twice, which can only cause extra checks.
+  const limit = event === 'push' ? 300 : 3000;
   const known = files.map((f) => f.trim()).filter(Boolean);
+  if (known.length >= limit) known.length = 0;
   const hit = (res) => (f) => res.some((re) => re.test(f));
   return Object.fromEntries(Object.entries(rules).map(([job, rule]) => [job,
     known.length === 0 || (rule.any ? known.some(hit(rule.any)) : known.some((f) => !hit(rule.unless)(f)))]));
@@ -75,7 +77,8 @@ export function classify(files) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
-  const out = Object.entries(classify(input.split('\n'))).map(([job, on]) => `${job}=${on}`).join('\n') + '\n';
+  const out = Object.entries(classify(input.split('\n'), process.env.GITHUB_EVENT_NAME))
+    .map(([job, on]) => `${job}=${on}`).join('\n') + '\n';
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, out);
   process.stdout.write(out);
 }
