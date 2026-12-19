@@ -1,40 +1,62 @@
 package api
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
+	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
 	"github.com/SyngUp/amcore-hiro-go/schedule"
 
 	"amdl/internal/client"
+	"amdl/internal/playerrpc"
 	"amdl/internal/webplayer"
 )
 
 type fakePlayerService struct {
-	resolveRes webplayer.ResolveResult
+	resolveRes playerrpc.ResolveResult
 	resolveErr error
-	streams    []webplayer.StreamOption
+	streams    []stereo.Stream
 	streamsErr error
 	lyrics     []lyrics.ResolvedLine
 	onRequest  func(context.Context)
-	credits    webplayer.SongCredits
+	credits    playerrpc.SongCredits
 	motion     string
-	activities []webplayer.ActivityEvent
+	activities []playerrpc.ActivityEvent
 	revoked    bool
 }
 
-func (f *fakePlayerService) Resolve(ctx context.Context, _ webplayer.ResolveRequest) (webplayer.ResolveResult, error) {
+func TestPlayerRESTEndpointsRetired(t *testing.T) {
+	t.Parallel()
+	routes := newServer(t, Deps{Player: &fakePlayerService{}}).Routes()
+	for _, old := range []struct{ method, path string }{
+		{"POST", "resolve"}, {"POST", "activity"}, {"DELETE", "activity"},
+		{"GET", "songs/123/streams"}, {"GET", "songs/123/lyrics"},
+		{"GET", "songs/123/credits"}, {"GET", "songs/123/motion"},
+		{"GET", "audio/tok123"}, {"GET", "proxy/tok123"},
+	} {
+		path := "/api/v1/player/" + old.path
+		rec := requestJSON(t, routes, old.method, path, `{}`)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s %s = %d, want 404", old.method, path, rec.Code)
+		}
+	}
+}
+
+func (f *fakePlayerService) Resolve(ctx context.Context, _ playerrpc.ResolveRequest) (playerrpc.ResolveResult, error) {
 	if f.onRequest != nil {
 		f.onRequest(ctx)
 	}
 	return f.resolveRes, f.resolveErr
 }
 
-func (f *fakePlayerService) Streams(_ context.Context, _ string) ([]webplayer.StreamOption, error) {
+func (f *fakePlayerService) Streams(_ context.Context, _ string) ([]stereo.Stream, error) {
 	return f.streams, f.streamsErr
 }
 
@@ -63,7 +85,7 @@ func TestPlayerPreservesPrefetchBudgetAcrossHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []budget{{true, 0}, {false, 3}} {
-		if _, err := c.ResolvePlayer(t.Context(), client.PlayerResolveRequest{SongID: "12345", Ahead: want.background}); err != nil {
+		if _, err := c.Player().Resolve(t.Context(), playerrpc.ResolveRequest{SongID: "12345", Ahead: want.background}); err != nil {
 			t.Fatal(err)
 		}
 		if b := <-got; b != want {
@@ -73,7 +95,7 @@ func TestPlayerPreservesPrefetchBudgetAcrossHTTP(t *testing.T) {
 		if want.background {
 			ctx = schedule.WithPrefetch(ctx)
 		}
-		if _, err := c.PlayerLyrics(ctx, "12345", "ja"); err != nil {
+		if _, err := c.Player().Lyrics(ctx, "12345", "ja"); err != nil {
 			t.Fatal(err)
 		}
 		if b := <-got; b != want {
@@ -82,7 +104,7 @@ func TestPlayerPreservesPrefetchBudgetAcrossHTTP(t *testing.T) {
 	}
 }
 
-func (f *fakePlayerService) SongCredits(_ context.Context, _, _ string) (webplayer.SongCredits, error) {
+func (f *fakePlayerService) SongCredits(_ context.Context, _, _ string) (playerrpc.SongCredits, error) {
 	return f.credits, nil
 }
 
@@ -90,103 +112,132 @@ func (f *fakePlayerService) SongMotion(_ context.Context, _, _ string) (string, 
 	return f.motion, nil
 }
 
-func (f *fakePlayerService) RecordActivity(e webplayer.ActivityEvent) {
+func (f *fakePlayerService) RecordActivity(_ context.Context, e playerrpc.ActivityEvent) error {
 	f.activities = append(f.activities, e)
+	return nil
 }
 
-func (f *fakePlayerService) RevokeActivity() {
+func (f *fakePlayerService) RevokeActivity(context.Context) error {
 	f.revoked = true
+	return nil
 }
 
-func TestPlayerRoutes(t *testing.T) {
+// Exercise the actual typed client against the registered mux under a reverse
+// proxy prefix. Check outgoing calls as well as replies against OpenAPI.
+func TestPlayerRPC(t *testing.T) {
 	t.Parallel()
 	fake := &fakePlayerService{
-		resolveRes: webplayer.ResolveResult{
-			ContentType: "audio/mp4", Codec: "alac", BitDepth: 24, SampleRate: 96000,
-			MediaURL: "https://audio-ssl.itunes.apple.com/test.m4a",
-			Keys:     []webplayer.KeyMaterial{{URI: "skd://test", Key: "AAAAAAAAAAAAAAAAAAAAAA==", IV: "AAAAAAAAAAAAAAAAAAAAAA=="}},
+		resolveRes: playerrpc.ResolveResult{
+			Codec: "alac", BitDepth: 24, SampleRate: 96000, BitRate: 1720000,
+			InitRange: &playerrpc.ByteRange{Length: 120},
+			Segments:  []playerrpc.Segment{{Offset: 120, DurationMS: 2000}},
 		},
-		streams: []webplayer.StreamOption{
-			{Slot: "hires", Codec: "alac", BitDepth: 24, SampleRate: 96000, Quality: "hires", AudioGroup: "audio-alac-stereo-96000-24"},
-			{Slot: "atmos-binaural", Codec: "aac", BitRate: 256000, Quality: "atmos-binaural", AudioGroup: "audio-stereo-256-binaural"},
-		},
-		lyrics:  []lyrics.ResolvedLine{{Text: "Hello"}},
-		credits: webplayer.SongCredits{ArtistID: "11", AlbumID: "22", ArtistName: "A", AlbumName: "B"},
-		motion:  "https://example.com/master.m4a",
+		streams: []stereo.Stream{{Slot: "hires", Codec: "alac", BitDepth: 24, SampleRate: 96000}},
+		lyrics:  []lyrics.ResolvedLine{{Text: "Hello", Sung: true}},
+		credits: playerrpc.SongCredits{ArtistID: "11", AlbumID: "22"},
+		motion:  "https://example.com/master.m3u8",
 	}
+	routes := contract.Middleware(t, newServer(t, Deps{Player: fake}).Routes())
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := contract.ValidateSchema("PlayerCall", body); err != nil {
+			t.Error(err)
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		routes.ServeHTTP(w, r)
+	})
+	srv := httptest.NewServer(http.StripPrefix("/nas", handler))
+	defer srv.Close()
+	c, err := client.NewAtBase(srv.URL + "/nas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.Player()
+	ctx := t.Context()
+	if res, err := p.Resolve(ctx, playerrpc.ResolveRequest{SongID: "123", Slot: "hires", Refresh: true}); err != nil ||
+		res.BitRate != 1720000 || len(res.Segments) != 1 || res.InitRange == nil || res.InitRange.Length != res.Segments[0].Offset {
+		t.Fatalf("resolve response lost rendition or range metadata: %v", err)
+	}
+	if streams, err := p.Streams(ctx, "123"); err != nil || !slices.Equal(streams, fake.streams) {
+		t.Fatalf("streams = %+v, err=%v", streams, err)
+	}
+	if lines, err := p.Lyrics(ctx, "123", "ja"); err != nil || len(lines) != 1 || !lines[0].Sung || lines[0].Text != "Hello" {
+		t.Fatalf("lyrics = %+v, err=%v", lines, err)
+	}
+	if cr, err := p.SongCredits(ctx, "JP", "123"); err != nil || cr != fake.credits {
+		t.Fatalf("credits = %+v, err=%v", cr, err)
+	}
+	if motion, err := p.SongMotion(ctx, "jp", "123"); err != nil || motion != fake.motion {
+		t.Fatalf("motion = %q, err=%v", motion, err)
+	}
+	if err := p.RecordActivity(ctx, playerrpc.ActivityEvent{Kind: "start", SongID: "123"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RevokeActivity(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	if len(fake.activities) != 1 || fake.activities[0].Container != nil || !fake.revoked {
+		t.Fatalf("activity = %+v, revoke = %v", fake.activities, fake.revoked)
+	}
+}
+
+func TestPlayerRPCValidation(t *testing.T) {
+	t.Parallel()
+	fake := &fakePlayerService{}
 	routes := newServer(t, Deps{Player: fake}).Routes()
-
-	rec := requestJSON(t, routes, http.MethodPost, "/api/v1/player/resolve", `{"song_id":"12345"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("resolve status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var res webplayer.ResolveResult
-	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || res.MediaURL != "https://audio-ssl.itunes.apple.com/test.m4a" || res.Codec != "alac" {
-		t.Fatalf("resolve decode = %+v, err=%v", res, err)
-	}
-
-	// Server never relays or serves audio bytes: audio/proxy endpoints are absent.
-	for _, removed := range []string{"/api/v1/player/audio/tok123", "/api/v1/player/proxy/tok123"} {
-		rec = requestJSON(t, routes, http.MethodGet, removed, "")
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("removed endpoint %s status = %d, want 404", removed, rec.Code)
+	for _, bad := range []string{
+		`{"method":"other","params":{}}`,
+		`{"method":"revokeActivity"}`,
+		`{"method":"revokeActivity","params":null}`,
+		`{"method":"revokeActivity","params":{"song_id":"123"}}`,
+		`{"method":"revokeActivity","params":{},"unknown":true}`,
+		`{"method":"revokeActivity","params":{}} {}`,
+		`{"method":"streams","params":{"song_id":"123","lang":"ja"}}`,
+		`{"method":"lyrics","params":{"song_id":"abc"}}`,
+		`{"method":"credits","params":{"song_id":"123","storefront":"wrong"}}`,
+		`{"method":"recordActivity","params":{"kind":"other","song_id":"123"}}`,
+		`{"method":"recordActivity","params":{"kind":"start","song_id":"123","container":{"kind":"bogus"}}}`,
+	} {
+		if rec := requestJSON(t, routes, http.MethodPost, playerrpc.Path, bad); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s returned %d, want 400", bad, rec.Code)
 		}
 	}
+	if len(fake.activities) != 0 || fake.revoked {
+		t.Fatal("invalid call reached the activity sink")
+	}
+	for _, container := range []string{`{"kind":" playlist ","id":" p.1 ","catalog_id":"pl.2","version":"v1"}`, `{"kind":""}`} {
+		body := `{"method":"recordActivity","params":{"kind":"start","song_id":"123","container":` + container + `}}`
+		if rec := requestJSON(t, routes, http.MethodPost, playerrpc.Path, body); rec.Code != http.StatusOK {
+			t.Fatal(rec.Body.String())
+		}
+	}
+	want := playerrpc.ActivityContainer{Kind: "playlist", ID: "p.1", CatalogID: "pl.2", Version: "v1"}
+	if len(fake.activities) != 2 || fake.activities[0].Container == nil || *fake.activities[0].Container != want || fake.activities[1].Container != nil {
+		t.Fatalf("container normalization: %+v", fake.activities)
+	}
+}
 
-	rec = requestJSON(t, routes, http.MethodGet, "/api/v1/player/songs/12345/streams", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("streams status = %d: %s", rec.Code, rec.Body.String())
+func TestPlayerRPCErrorCategory(t *testing.T) {
+	t.Parallel()
+	upstream := &webplayer.ResolveError{Category: "rateLimited", Status: http.StatusTooManyRequests, Err: errors.New("private upstream details")}
+	fake := &fakePlayerService{streamsErr: upstream, resolveErr: upstream}
+	srv := newHTTPServer(t, newServer(t, Deps{Player: fake}).Routes())
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var streamsOut struct {
-		Streams []webplayer.StreamOption `json:"streams"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &streamsOut); err != nil || len(streamsOut.Streams) != 2 || streamsOut.Streams[0].Slot != "hires" || streamsOut.Streams[1].Slot != "atmos-binaural" {
-		t.Fatalf("streams decode = %+v, err=%v", streamsOut, err)
-	}
-
-	rec = requestJSON(t, routes, http.MethodGet, "/api/v1/player/songs/12345/lyrics?lang=ja", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("lyrics status = %d: %s", rec.Code, rec.Body.String())
-	}
-
-	rec = requestJSON(t, routes, http.MethodGet, "/api/v1/player/songs/12345/credits?storefront=jp", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("credits status = %d: %s", rec.Code, rec.Body.String())
-	}
-
-	rec = requestJSON(t, routes, http.MethodGet, "/api/v1/player/songs/12345/motion?storefront=jp", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("motion status = %d: %s", rec.Code, rec.Body.String())
-	}
-
-	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/player/activity", `{"kind":"start","song_id":"12345"}`)
-	if rec.Code != http.StatusNoContent || len(fake.activities) != 1 || fake.activities[0].Container != nil {
-		t.Fatalf("activity post status=%d activities=%+v", rec.Code, fake.activities)
-	}
-
-	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/player/activity",
-		`{"kind":"start","song_id":"12345","container":{"kind":"playlist","id":"p.1","catalog_id":"pl.2","version":"v1"}}`)
-	if rec.Code != http.StatusNoContent || len(fake.activities) != 2 || fake.activities[1].Container == nil {
-		t.Fatalf("activity container post status=%d activities=%+v", rec.Code, fake.activities)
-	}
-	if got := *fake.activities[1].Container; got != (webplayer.ActivityContainer{Kind: "playlist", ID: "p.1", CatalogID: "pl.2", Version: "v1"}) {
-		t.Fatalf("activity container = %+v", got)
-	}
-
-	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/player/activity",
-		`{"kind":"start","song_id":"12345","container":{"kind":""}}`)
-	if rec.Code != http.StatusNoContent || len(fake.activities) != 3 || fake.activities[2].Container != nil {
-		t.Fatalf("empty container kind status=%d activities=%+v", rec.Code, fake.activities)
-	}
-
-	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/player/activity",
-		`{"kind":"start","song_id":"12345","container":{"kind":"bogus"}}`)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("invalid container kind status=%d, want 400", rec.Code)
-	}
-
-	rec = requestJSON(t, routes, http.MethodDelete, "/api/v1/player/activity", "")
-	if rec.Code != http.StatusNoContent || !fake.revoked {
-		t.Fatalf("activity delete status=%d revoked=%v", rec.Code, fake.revoked)
+	_, resolveErr := c.Player().Resolve(t.Context(), playerrpc.ResolveRequest{SongID: "123"})
+	_, streamsErr := c.Player().Streams(t.Context(), "123")
+	for _, err := range []error{resolveErr, streamsErr} {
+		var apiErr *client.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != 429 || apiErr.Code != string(CodeUpstreamRateLimited) ||
+			apiErr.Message != "rateLimited" || string(apiErr.Details) != `{"category":"rateLimited"}` {
+			t.Fatalf("incorrect or unredacted RPC error: %+v", apiErr)
+		}
 	}
 }

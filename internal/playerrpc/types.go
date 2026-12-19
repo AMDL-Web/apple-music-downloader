@@ -1,31 +1,4 @@
-package webplayer
-
-import (
-	"errors"
-
-	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
-)
-
-// ErrInvalidSongID reports an empty or malformed song identifier.
-var ErrInvalidSongID = errors.New("webplayer: invalid song id")
-
-// ResolveError wraps a playback resolution failure with an HTTP status and a
-// normalized category ("account", "quality", "network", "play") matching the
-// desktop player's failure taxonomy.
-type ResolveError struct {
-	Category string
-	Status   int
-	Err      error
-}
-
-func (e *ResolveError) Error() string {
-	if e.Err != nil {
-		return e.Err.Error()
-	}
-	return "webplayer: " + e.Category
-}
-
-func (e *ResolveError) Unwrap() error { return e.Err }
+package playerrpc
 
 // ResolveRequest asks the server control plane to resolve a catalog song into a
 // direct Apple CDN HLS manifest and FairPlay content keys.
@@ -39,9 +12,20 @@ type ResolveRequest struct {
 	Refresh bool   `json:"refresh,omitempty"`
 }
 
-// StreamOption describes one concrete playable online audio rendition advertised
-// by Apple Music for a song. Signed URLs are never exposed.
-type StreamOption = stereo.Stream
+type SongRequest struct {
+	SongID string `json:"song_id"`
+}
+
+type LyricsRequest struct {
+	SongID   string `json:"song_id"`
+	Language string `json:"lang,omitempty"`
+	Ahead    bool   `json:"ahead,omitempty"`
+}
+
+type CatalogRequest struct {
+	SongID     string `json:"song_id"`
+	Storefront string `json:"storefront,omitempty"`
+}
 
 // ByteRange is an inclusive start offset and byte length within a media resource.
 type ByteRange struct {

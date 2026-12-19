@@ -5,11 +5,12 @@ import (
 	"net/http"
 
 	"github.com/SyngUp/amcore-hiro-go/playback"
+	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
 )
 
 // Streams returns the concrete playable online audio streams advertised by
 // Apple Music for songID without fetching media playlists or FairPlay keys.
-func (s *Service) Streams(ctx context.Context, songID string) ([]StreamOption, error) {
+func (s *Service) Streams(ctx context.Context, songID string) ([]stereo.Stream, error) {
 	songID = normalizeSongID(songID)
 	if songID == "" {
 		return nil, ErrInvalidSongID

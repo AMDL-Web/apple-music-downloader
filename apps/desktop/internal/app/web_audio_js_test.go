@@ -4,7 +4,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"math"
+	"net/http"
 	"sync/atomic"
 	"syscall/js"
 	"testing"
@@ -15,7 +17,15 @@ import (
 	"amdl/apps/desktop/internal/listening"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/internal/client"
+	"amdl/internal/playerrpc"
 )
+
+type browserPlayerTransport func(*http.Request) (*http.Response, error)
+
+func (f browserPlayerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	defer r.Body.Close()
+	return f(r)
+}
 
 func TestBrowserLyricsReadyAtShuffledSelection(t *testing.T) {
 	t.Parallel()
@@ -24,14 +34,23 @@ func TestBrowserLyricsReadyAtShuffledSelection(t *testing.T) {
 	s := &webSession{activeLoaded: true, queue: []listening.Track{{ID: "1", Duration: time.Minute}, {ID: "2"}, {ID: "3"}}}
 	s.order.Order = []int{0, 2, 1}
 	s.ctx = t.Context()
-	requests := make(chan client.PlayerResolveRequest, 2)
+	requests := make(chan playerrpc.ResolveRequest, 2)
 	stopped := make(chan struct{}, 2)
-	s.resolve = func(ctx context.Context, req client.PlayerResolveRequest) (client.PlayerResolveResponse, error) {
-		requests <- req
-		<-ctx.Done()
+	c, err := client.NewWith("https://example.test", browserPlayerTransport(func(r *http.Request) (*http.Response, error) {
+		var call playerrpc.Request[playerrpc.ResolveRequest]
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil || r.URL.Path != playerrpc.Path ||
+			r.Method != http.MethodPost || call.Method != "resolve" {
+			t.Errorf("unexpected Wasm resolve RPC: %s %s, err=%v", r.URL.Path, call.Method, err)
+		}
+		requests <- call.Params
+		<-r.Context().Done()
 		stopped <- struct{}{}
-		return client.PlayerResolveResponse{}, ctx.Err()
+		return nil, r.Context().Err()
+	}))
+	if err != nil {
+		t.Fatal(err)
 	}
+	s.rpc = c.Player()
 	a.player.session = s
 	slot := &audioSlot{mode: slotModePCM, playedSec: 20, bufferedSec: 9}
 	a.player.engine = &webAudioEngine{slots: [2]*audioSlot{slot, nil}}

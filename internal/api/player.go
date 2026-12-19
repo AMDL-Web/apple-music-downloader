@@ -1,230 +1,182 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
+	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
 	"github.com/SyngUp/amcore-hiro-go/schedule"
 
+	"amdl/internal/playerrpc"
 	"amdl/internal/webplayer"
 )
 
-// PlayerService backs the /api/v1/player/* stateless control-plane routes for
-// Wasm and remote desktop playback.
-type PlayerService interface {
-	Resolve(ctx context.Context, req webplayer.ResolveRequest) (webplayer.ResolveResult, error)
-	Streams(ctx context.Context, songID string) ([]webplayer.StreamOption, error)
-	Lyrics(ctx context.Context, songID, language string) ([]lyrics.ResolvedLine, error)
-	SongCredits(ctx context.Context, storefront, songID string) (webplayer.SongCredits, error)
-	SongMotion(ctx context.Context, storefront, songID string) (string, error)
-	RecordActivity(e webplayer.ActivityEvent)
-	RevokeActivity()
-}
+type playerCall func(*Server, context.Context, json.RawMessage) (any, error)
+type invalidPlayerParams struct{ error }
 
-func (s *Server) requirePlayer(w http.ResponseWriter) bool {
-	if s.player == nil {
-		writeError(w, http.StatusServiceUnavailable, CodeFeatureUnavailable, "browser playback is not enabled on this server")
-		return false
+// The outer decoder has already bounded the body and consumed exactly one
+// value. Decode its params strictly against the selected method, not a union
+// of all fields that any method might understand.
+func bindPlayer[P, R any](calls map[string]playerCall, method playerrpc.Method[P, R], invoke func(*Server, context.Context, P) (R, error)) {
+	calls[string(method)] = func(s *Server, ctx context.Context, raw json.RawMessage) (any, error) {
+		var params P
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.DisallowUnknownFields()
+		if err := d.Decode(&params); err != nil {
+			return nil, invalidPlayerParams{errors.New(describeJSONError(err))}
+		}
+		result, err := invoke(s, ctx, params)
+		return playerrpc.Reply[R]{Method: string(method), Result: result}, err
 	}
-	return true
 }
 
-// Restore the caller's scheduling class across the HTTP boundary.
-func playerRequestContext(r *http.Request, ahead bool) context.Context {
+var playerCalls = newPlayerCalls()
+
+func newPlayerCalls() map[string]playerCall {
+	calls := make(map[string]playerCall)
+	bindPlayer(calls, playerrpc.Resolve, func(s *Server, ctx context.Context, p playerrpc.ResolveRequest) (playerrpc.ResolveResult, error) {
+		if !catalogIDPattern.MatchString(p.SongID) {
+			return playerrpc.ResolveResult{}, webplayer.ErrInvalidSongID
+		}
+		return s.player.Resolve(playerRequestContext(ctx, p.Ahead), p)
+	})
+	bindPlayer(calls, playerrpc.Streams, func(s *Server, ctx context.Context, p playerrpc.SongRequest) ([]stereo.Stream, error) {
+		if !catalogIDPattern.MatchString(p.SongID) {
+			return nil, webplayer.ErrInvalidSongID
+		}
+		streams, err := s.player.Streams(ctx, p.SongID)
+		if streams == nil {
+			streams = []stereo.Stream{}
+		}
+		return streams, err
+	})
+	bindPlayer(calls, playerrpc.Lyrics, func(s *Server, ctx context.Context, p playerrpc.LyricsRequest) ([]lyrics.ResolvedLine, error) {
+		if !catalogIDPattern.MatchString(p.SongID) {
+			return nil, webplayer.ErrInvalidSongID
+		}
+		lines, err := s.player.Lyrics(playerRequestContext(ctx, p.Ahead), p.SongID, strings.TrimSpace(p.Language))
+		if lines == nil {
+			lines = []lyrics.ResolvedLine{}
+		}
+		return lines, err
+	})
+	bindPlayer(calls, playerrpc.Credits, catalogCall(playerrpc.Service.SongCredits))
+	bindPlayer(calls, playerrpc.Motion, catalogCall(playerrpc.Service.SongMotion))
+	bindPlayer(calls, playerrpc.RecordActivity, func(s *Server, ctx context.Context, e playerrpc.ActivityEvent) (struct{}, error) {
+		if err := validatePlayerActivity(&e); err != nil {
+			return struct{}{}, invalidPlayerParams{err}
+		}
+		return struct{}{}, s.player.RecordActivity(ctx, e)
+	})
+	bindPlayer(calls, playerrpc.RevokeActivity, func(s *Server, ctx context.Context, _ struct{}) (struct{}, error) {
+		return struct{}{}, s.player.RevokeActivity(ctx)
+	})
+	return calls
+}
+
+func catalogCall[R any](call func(playerrpc.Service, context.Context, string, string) (R, error)) func(*Server, context.Context, playerrpc.CatalogRequest) (R, error) {
+	return func(s *Server, ctx context.Context, p playerrpc.CatalogRequest) (R, error) {
+		var zero R
+		if !catalogIDPattern.MatchString(p.SongID) {
+			return zero, webplayer.ErrInvalidSongID
+		}
+		storefront, err := s.resolveStorefront(p.Storefront)
+		if err != nil {
+			return zero, invalidPlayerParams{err}
+		}
+		return call(s.player, ctx, storefront, p.SongID)
+	}
+}
+
+func playerRequestContext(ctx context.Context, ahead bool) context.Context {
 	if ahead {
-		return schedule.WithPrefetch(r.Context())
+		return schedule.WithPrefetch(ctx)
 	}
-	return r.Context()
+	return ctx
 }
 
-func (s *Server) resolvePlayer(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePlayer(w) {
+func (s *Server) playerRPC(w http.ResponseWriter, r *http.Request) {
+	if s.player == nil {
+		writeError(w, http.StatusServiceUnavailable, CodeFeatureUnavailable, "playback is not enabled on this server")
 		return
 	}
-	var req webplayer.ResolveRequest
+	var req playerrpc.Request[json.RawMessage]
 	if !decodeJSONBody(w, r, &req, true) {
 		return
 	}
-	res, err := s.player.Resolve(playerRequestContext(r, req.Ahead), req)
+	call := playerCalls[req.Method]
+	if call == nil {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "unknown player method")
+		return
+	}
+	if len(req.Params) == 0 || req.Params[0] != '{' {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "params must be an object")
+		return
+	}
+	reply, err := call(s, r.Context(), req.Params)
 	if err != nil {
-		if errors.Is(err, webplayer.ErrInvalidSongID) {
-			writeError(w, http.StatusBadRequest, CodeInvalidRequest, "song_id must be an Apple Music catalog id")
-			return
+		writePlayerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, reply)
+}
+
+func writePlayerError(w http.ResponseWriter, err error) {
+	var invalid invalidPlayerParams
+	if errors.As(err, &invalid) {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, invalid.Error())
+		return
+	}
+	if errors.Is(err, webplayer.ErrInvalidSongID) {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "song_id must be an Apple Music catalog id")
+		return
+	}
+	status, category := http.StatusBadGateway, "play"
+	var re *webplayer.ResolveError
+	if errors.As(err, &re) {
+		category = re.Category
+		if re.Status != 0 {
+			status = re.Status
 		}
-		var re *webplayer.ResolveError
-		if errors.As(err, &re) {
-			status := re.Status
-			if status == 0 {
-				status = http.StatusBadGateway
-			}
-			code := CodeUpstreamError
-			switch re.Category {
-			case "account":
-				code = CodeAuthenticationFailed
-			case "rateLimited":
-				code = CodeUpstreamRateLimited
-			case "quality", "unavailable":
-				code = CodeFeatureUnavailable
-			}
-			writeErrorDetails(w, status, code, re.Category, map[string]any{"category": re.Category})
-			return
-		}
-		writeErrorDetails(w, http.StatusBadGateway, CodeUpstreamError, "play", map[string]any{"category": "play"})
-		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	code := CodeUpstreamError
+	switch category {
+	case "account":
+		code = CodeAuthenticationFailed
+	case "rateLimited":
+		code = CodeUpstreamRateLimited
+	case "quality", "unavailable":
+		code = CodeFeatureUnavailable
+	}
+	writeErrorDetails(w, status, code, category, map[string]any{"category": category})
 }
 
-func (s *Server) playerStreams(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePlayer(w) {
-		return
+func validatePlayerActivity(e *playerrpc.ActivityEvent) error {
+	if !catalogIDPattern.MatchString(e.SongID) {
+		return errors.New("song_id must be an Apple Music catalog id (digits)")
 	}
-	songID := r.PathValue("song_id")
-	if !catalogIDPattern.MatchString(songID) {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "song_id must be an Apple Music catalog id (digits)")
-		return
-	}
-	streams, err := s.player.Streams(r.Context(), songID)
-	if err != nil {
-		var re *webplayer.ResolveError
-		if errors.As(err, &re) {
-			status := re.Status
-			if status == 0 {
-				status = http.StatusBadGateway
-			}
-			code := CodeUpstreamError
-			switch re.Category {
-			case "account":
-				code = CodeAuthenticationFailed
-			case "rateLimited":
-				code = CodeUpstreamRateLimited
-			case "quality", "unavailable":
-				code = CodeFeatureUnavailable
-			}
-			writeErrorDetails(w, status, code, re.Category, map[string]any{"category": re.Category})
-			return
-		}
-		writeErrorDetails(w, http.StatusBadGateway, CodeUpstreamError, "play", map[string]any{"category": "play"})
-		return
-	}
-	if streams == nil {
-		streams = []webplayer.StreamOption{}
-	}
-	writeJSON(w, http.StatusOK, struct {
-		Streams []webplayer.StreamOption `json:"streams"`
-	}{Streams: streams})
-}
-
-func (s *Server) playerLyrics(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePlayer(w) {
-		return
-	}
-	songID := r.PathValue("song_id")
-	if !catalogIDPattern.MatchString(songID) {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "song_id must be an Apple Music catalog id (digits)")
-		return
-	}
-	lang := strings.TrimSpace(r.URL.Query().Get("lang"))
-	ctx := playerRequestContext(r, r.URL.Query().Get("ahead") == "1")
-	lines, err := s.player.Lyrics(ctx, songID, lang)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, CodeUpstreamError, "failed to load lyrics")
-		return
-	}
-	writeJSON(w, http.StatusOK, struct {
-		Lines []lyrics.ResolvedLine `json:"lines"`
-	}{Lines: lines})
-}
-
-func (s *Server) playerSongCredits(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePlayer(w) {
-		return
-	}
-	songID := r.PathValue("song_id")
-	if !catalogIDPattern.MatchString(songID) {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "song_id must be an Apple Music catalog id (digits)")
-		return
-	}
-	storefront, err := s.browseStorefront(r.URL.Query())
-	if err != nil {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
-		return
-	}
-	credits, err := s.player.SongCredits(r.Context(), storefront, songID)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, CodeUpstreamError, "failed to resolve song credits")
-		return
-	}
-	writeJSON(w, http.StatusOK, credits)
-}
-
-func (s *Server) playerSongMotion(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePlayer(w) {
-		return
-	}
-	songID := r.PathValue("song_id")
-	if !catalogIDPattern.MatchString(songID) {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "song_id must be an Apple Music catalog id (digits)")
-		return
-	}
-	storefront, err := s.browseStorefront(r.URL.Query())
-	if err != nil {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
-		return
-	}
-	master, err := s.player.SongMotion(r.Context(), storefront, songID)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, CodeUpstreamError, "failed to resolve motion artwork")
-		return
-	}
-	writeJSON(w, http.StatusOK, struct {
-		MotionArtworkURL string `json:"motion_artwork_url,omitempty"`
-	}{MotionArtworkURL: master})
-}
-
-func (s *Server) recordPlayerActivity(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePlayer(w) {
-		return
-	}
-	var ev webplayer.ActivityEvent
-	if !decodeJSONBody(w, r, &ev, true) {
-		return
-	}
-	if !catalogIDPattern.MatchString(ev.SongID) {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "song_id must be an Apple Music catalog id (digits)")
-		return
-	}
-	switch ev.Kind {
+	switch e.Kind {
 	case "start", "end", "seek":
 	default:
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "kind must be start, end, or seek")
-		return
+		return errors.New("kind must be start, end, or seek")
 	}
-	if ev.Container != nil {
-		ev.Container.Kind = strings.TrimSpace(ev.Container.Kind)
-		ev.Container.ID = strings.TrimSpace(ev.Container.ID)
-		ev.Container.CatalogID = strings.TrimSpace(ev.Container.CatalogID)
-		ev.Container.Version = strings.TrimSpace(ev.Container.Version)
-		switch ev.Container.Kind {
+	if c := e.Container; c != nil {
+		c.Kind = strings.TrimSpace(c.Kind)
+		c.ID = strings.TrimSpace(c.ID)
+		c.CatalogID = strings.TrimSpace(c.CatalogID)
+		c.Version = strings.TrimSpace(c.Version)
+		switch c.Kind {
 		case "":
-			ev.Container = nil
+			e.Container = nil
 		case "album", "playlist", "station", "artist":
 		default:
-			writeError(w, http.StatusBadRequest, CodeInvalidRequest, "container.kind must be album, playlist, station, or artist")
-			return
+			return errors.New("container.kind must be album, playlist, station, or artist")
 		}
 	}
-	s.player.RecordActivity(ev)
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) revokePlayerActivity(w http.ResponseWriter, _ *http.Request) {
-	if !s.requirePlayer(w) {
-		return
-	}
-	s.player.RevokeActivity()
-	w.WriteHeader(http.StatusNoContent)
+	return nil
 }

@@ -1291,19 +1291,25 @@ never claims `false`, since a hit may sit past the cap.
 
 ## Player
 
-The `/api/v1/player/*` routes form the thin playback control plane backing
-desktop **Remote server** mode and the browser Beta WASM console (`/wasm/`).
-They are registered in [`internal/api/openapi.yaml`](../internal/api/openapi.yaml)
-and intentionally omitted from CLI and MCP capabilities. When playback is not
-enabled on a server instance, every route below returns
-`503 feature_unavailable`.
+Remote desktop and the Wasm console use **POST `/api/v1/rpc/player`**. Send
+one JSON object per call, for example
+`{"method":"lyrics","params":{"song_id":"12345","lang":"ja"}}`. A successful
+call returns HTTP 200 with the same `method` and its typed `result`. Failures use
+the usual HTTP status and [error envelope](#errors), not a successful RPC
+reply. An unavailable player returns `503 feature_unavailable`.
 
-| Method & path | Purpose |
-| --- | --- |
-| `POST /api/v1/player/resolve` | Resolve a catalog `song_id` into a direct Apple Music HLS manifest + FairPlay key material (`media_url`, `init_range`, `segments`, `keys`) for direct client-to-CDN fetching and local decryption. Respects `slot` (exact per-track rendition override), `level`, `policy`, `atmos`, `ahead`, and `refresh`. The server acts strictly as a stateless control plane and never serves or relays audio bytes. |
-| `GET /api/v1/player/songs/{song_id}/streams` | List the concrete playable online audio renditions advertised by Apple Music for `song_id` (excluding standalone `ec-3`/`ac-3`). |
-| `GET /api/v1/player/songs/{song_id}/lyrics` | Return parsed timed lyrics (`?lang=` optional), preferring adjacent local `.ttml` / `.lrc` files before falling back to the catalog. |
-| `GET /api/v1/player/songs/{song_id}/credits` | Resolve clickable catalog artist and album links for a song (`?storefront=` optional). |
-| `GET /api/v1/player/songs/{song_id}/motion` | Resolve the animated cover HLS master URL for a song (`?storefront=` optional). |
-| `POST /api/v1/player/activity` | Record an opt-in Apple Music listening history event (`kind`: `start`, `end`, or `seek`). |
-| `DELETE /api/v1/player/activity` | Revoke queued listening history reports when the user turns off listening history. |
+| Method | Parameters | Result |
+| --- | --- | --- |
+| `resolve` | `song_id`, optional `slot`, `level`, `policy`, `atmos`, `ahead`, `refresh` | Playback manifest and rendition metadata |
+| `streams` | `song_id` | Array of playable renditions |
+| `lyrics` | `song_id`, optional `lang`, `ahead` | Array of resolved lines, local sidecars first |
+| `credits` | `song_id`, optional `storefront` | Artist and album links |
+| `motion` | `song_id`, optional `storefront` | Motion artwork URL or an empty string |
+| `recordActivity` | Opt-in history event (`start`, `end`, or `seek`) | `{}` |
+| `revokeActivity` | `{}` | `{}` after canceling queued and in-flight reports |
+
+`ahead: true` marks speculative work as background with no extra retries.
+The [RPC contract](../internal/playerrpc) is shared by both clients and the
+backend; [OpenAPI](../internal/api/openapi.yaml) documents the wire shapes.
+The old per-operation routes are gone. There is no fallback transport or
+audio relay, and the RPC is not exposed through the CLI or MCP.

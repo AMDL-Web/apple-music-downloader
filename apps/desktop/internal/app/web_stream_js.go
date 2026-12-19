@@ -19,7 +19,7 @@ import (
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/pcm"
 
-	"amdl/internal/client"
+	"amdl/internal/playerrpc"
 )
 
 const (
@@ -123,7 +123,7 @@ func fetchBrowserBytes(ctx context.Context, rawURL, rangeHeader string) ([]byte,
 // HLS segment from startSegIdx onward into amcore-hiro-go/mp4.DecryptFragments.
 type directSegmentReader struct {
 	ctx       context.Context
-	res       client.PlayerResolveResponse
+	res       playerrpc.ResolveResult
 	initBytes []byte
 	nextSeg   int
 	cur       []byte
@@ -169,7 +169,7 @@ func (r *directSegmentReader) Read(p []byte) (int, error) {
 
 type directStreamCallbacks struct {
 	onLoudness    func(gainDB, peak float64)
-	onRefreshKeys func(ctx context.Context) ([]client.PlayerKeyMaterial, error)
+	onRefreshKeys func(ctx context.Context) ([]playerrpc.KeyMaterial, error)
 }
 
 // streamDirectTrack fetches encrypted HLS init + segments directly from Apple
@@ -181,7 +181,7 @@ func streamDirectTrack(
 	engine *webAudioEngine,
 	slot int,
 	gen uint64,
-	res client.PlayerResolveResponse,
+	res playerrpc.ResolveResult,
 	startSec float64,
 	cb directStreamCallbacks,
 ) error {
@@ -218,7 +218,7 @@ func streamDirectTrack(
 
 	// 3. Build FairPlay key source from resolved 16-byte Key/IV list.
 	var keyMu sync.Mutex
-	keyMaterials := append([]client.PlayerKeyMaterial(nil), res.Keys...)
+	keyMaterials := append([]playerrpc.KeyMaterial(nil), res.Keys...)
 	keyOf := func(desc int, fresh bool) (ammp4.SampleDecrypter, error) {
 		if fresh && cb.onRefreshKeys != nil {
 			refreshed, rerr := cb.onRefreshKeys(ctx)

@@ -12,6 +12,8 @@ import (
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
 	"github.com/SyngUp/amcore-hiro-go/hls"
+
+	"amdl/internal/playerrpc"
 )
 
 func TestResolveRequiresOnlinePlaybackAccount(t *testing.T) {
@@ -19,10 +21,10 @@ func TestResolveRequiresOnlinePlaybackAccount(t *testing.T) {
 	svc := New(Config{})
 	defer svc.Close()
 
-	if _, err := svc.Resolve(t.Context(), ResolveRequest{SongID: "invalid/id"}); !errors.Is(err, ErrInvalidSongID) {
+	if _, err := svc.Resolve(t.Context(), playerrpc.ResolveRequest{SongID: "invalid/id"}); !errors.Is(err, ErrInvalidSongID) {
 		t.Fatalf("invalid song id err = %v, want ErrInvalidSongID", err)
 	}
-	_, err := svc.Resolve(t.Context(), ResolveRequest{SongID: "123456"})
+	_, err := svc.Resolve(t.Context(), playerrpc.ResolveRequest{SongID: "123456"})
 	var re *ResolveError
 	if !errors.As(err, &re) || re.Category != "account" || re.Status != http.StatusForbidden {
 		t.Fatalf("no-account Resolve err = %v, want 403 account ResolveError", err)
@@ -68,15 +70,15 @@ func TestWebplayerHistoryForwardsContainer(t *testing.T) {
 		DeveloperToken: tok,
 		Storefront:     func(context.Context) (string, error) { return "jp", nil },
 	})
-	ch := make(chan ActivityEvent, 4)
-	ch <- ActivityEvent{
+	ch := make(chan playerrpc.ActivityEvent, 4)
+	ch <- playerrpc.ActivityEvent{
 		Kind: "start", SongID: "1858184301", DurationMS: 200000,
-		Container: &ActivityContainer{Kind: "album", ID: "1858184006"},
+		Container: &playerrpc.ActivityContainer{Kind: "album", ID: "1858184006"},
 	}
-	ch <- ActivityEvent{Kind: "end", SongID: "1858184301", PositionMS: 60000, DurationMS: 200000, Reason: activity.EndNaturalEnd}
-	ch <- ActivityEvent{
+	ch <- playerrpc.ActivityEvent{Kind: "end", SongID: "1858184301", PositionMS: 60000, DurationMS: 200000, Reason: activity.EndNaturalEnd}
+	ch <- playerrpc.ActivityEvent{
 		Kind: "start", SongID: "1878677327", DurationMS: 180000,
-		Container: &ActivityContainer{Kind: "playlist", ID: "p.2", CatalogID: "pl.3", Version: "v1"},
+		Container: &playerrpc.ActivityContainer{Kind: "playlist", ID: "p.2", CatalogID: "pl.3", Version: "v1"},
 	}
 	close(ch)
 	activity.Forward(r, ch, historyEvent)

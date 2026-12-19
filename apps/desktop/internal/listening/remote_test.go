@@ -17,6 +17,7 @@ import (
 
 	"amdl/apps/desktop/internal/playeripc"
 	"amdl/internal/client"
+	"amdl/internal/playerrpc"
 )
 
 func TestRemoteBridgeResolvesDirectOnly(t *testing.T) {
@@ -37,15 +38,20 @@ func TestRemoteBridgeResolvesDirectOnly(t *testing.T) {
 
 	// Mock remote amdl serve stateless control plane.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/player/resolve":
-			var req client.PlayerResolveRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Errorf("decode resolve req: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(client.PlayerResolveResponse{
+		if r.Method != http.MethodPost || r.URL.Path != playerrpc.Path {
+			proxyHits.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var req playerrpc.Request[playerrpc.ResolveRequest]
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Method != "resolve" ||
+			req.Params.SongID != "1542953977" || req.Params.Level != "hires" || !req.Params.Ahead {
+			t.Errorf("unexpected resolve request: %+v, err=%v", req, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(playerrpc.Reply[playerrpc.ResolveResult]{
+			Method: req.Method, Result: playerrpc.ResolveResult{
 				ContentType: "audio/mp4",
 				Codec:       "alac",
 				BitDepth:    24,
@@ -53,12 +59,9 @@ func TestRemoteBridgeResolvesDirectOnly(t *testing.T) {
 				DurationMS:  252000,
 				Quality:     "hires",
 				MediaURL:    cdn.URL + "/track.m4a",
-				InitRange:   &client.PlayerByteRange{Offset: 0, Length: 8},
-			})
-		default:
-			proxyHits.Add(1)
-			w.WriteHeader(http.StatusNotFound)
-		}
+				InitRange:   &playerrpc.ByteRange{Offset: 0, Length: 8},
+			},
+		})
 	}))
 	defer srv.Close()
 
@@ -68,7 +71,7 @@ func TestRemoteBridgeResolvesDirectOnly(t *testing.T) {
 	}
 	rb := &remoteBridge{
 		allowed:    map[string]bool{"1542953977": true},
-		client:     c,
+		player:     c.Player(),
 		directHTTP: cdn.Client(),
 	}
 	base, stop, err := rb.listen(t.Context())
@@ -77,7 +80,7 @@ func TestRemoteBridgeResolvesDirectOnly(t *testing.T) {
 	}
 	defer stop()
 
-	resp, err := http.Get(base + "/resolve/1542953977?level=hires")
+	resp, err := http.Get(base + "/resolve/1542953977?level=hires&ahead=1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,26 +108,20 @@ func TestRemoteActivityForwardsContainerInOrderAndDrainsOnExit(t *testing.T) {
 	t.Parallel()
 	var (
 		mu     sync.Mutex
-		posted []client.PlayerActivityEvent
+		posted []playerrpc.ActivityEvent
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/player/activity":
-			if r.Method == http.MethodPost {
-				var ev client.PlayerActivityEvent
-				if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
-					t.Errorf("decode activity: %v", err)
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				mu.Lock()
-				posted = append(posted, ev)
-				mu.Unlock()
-			}
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			w.WriteHeader(http.StatusNotFound)
+		var req playerrpc.Request[playerrpc.ActivityEvent]
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || r.Method != http.MethodPost ||
+			r.URL.Path != playerrpc.Path || req.Method != "recordActivity" {
+			t.Errorf("unexpected history request: %s %s, err=%v", r.URL.Path, req.Method, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		}
+		mu.Lock()
+		posted = append(posted, req.Params)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(playerrpc.Reply[struct{}]{Method: req.Method})
 	}))
 	defer srv.Close()
 
@@ -168,11 +165,68 @@ func TestRemoteActivityForwardsContainerInOrderAndDrainsOnExit(t *testing.T) {
 	if posted[0].Kind != "start" || posted[1].Kind != "seek" || posted[2].Kind != "end" {
 		t.Fatalf("unexpected remote activity order: %+v", posted)
 	}
-	wantC := client.PlayerActivityContainer{Kind: "album", ID: "1858184006"}
+	wantC := playerrpc.ActivityContainer{Kind: "album", ID: "1858184006"}
 	if posted[0].Container == nil || *posted[0].Container != wantC {
 		t.Fatalf("start container = %+v, want %+v", posted[0].Container, wantC)
 	}
 	if posted[1].Container != nil || posted[2].Container != nil {
 		t.Fatalf("non-start events should omit container: %+v", posted)
+	}
+}
+
+func TestRemoteOptOutCancelsInFlightAndRevokesSeparately(t *testing.T) {
+	t.Parallel()
+	started, canceled, revoked := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	abort := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var call playerrpc.Request[playerrpc.ActivityEvent]
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+			t.Error(err)
+			return
+		}
+		switch call.Method {
+		case "recordActivity":
+			if call.Params.Kind != "start" {
+				t.Errorf("queued %s escaped opt-out", call.Params.Kind)
+				return
+			}
+			close(started)
+			select {
+			case <-r.Context().Done():
+				close(canceled)
+			case <-abort:
+			}
+		case "revokeActivity":
+			_ = json.NewEncoder(w).Encode(playerrpc.Reply[struct{}]{Method: call.Method})
+			close(revoked)
+		default:
+			t.Errorf("unexpected method %q", call.Method)
+		}
+	}))
+	defer srv.Close()
+	defer close(abort)
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lib Library
+	detach := lib.AttachRemote(c)
+	defer detach()
+	lib.SetListeningHistory(true)
+	rb := lib.remote
+	lib.recordRemoteActivity(rb, playeripc.Activity{Kind: "start", ID: "123"})
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("history RPC did not start")
+	}
+	lib.recordRemoteActivity(rb, playeripc.Activity{Kind: "seek", ID: "123"})
+	lib.SetListeningHistory(false)
+	for name, done := range map[string]chan struct{}{"cancel": canceled, "revoke": revoked} {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for %s", name)
+		}
 	}
 }

@@ -142,222 +142,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /api/v1/player/resolve:
+  /api/v1/rpc/player:
     post:
       tags: [Player]
-      summary: Resolve a catalog song into a browser-playable audio stream
-      operationId: resolvePlayerTrack
+      summary: Call one playback control method from Wasm or remote desktop
+      operationId: callPlayer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PlayerResolveRequest'
+              $ref: '#/components/schemas/PlayerCall'
       responses:
         '200':
-          description: Resolved audio stream and format metadata.
+          description: The requested method and its result. No audio is served.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PlayerResolveResponse'
+                $ref: '#/components/schemas/PlayerReply'
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PlayerError'
         '406':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/PlayerError'
+        '413':
+          $ref: '#/components/responses/JSONBodyTooLarge'
+        '429':
+          $ref: '#/components/responses/PlayerError'
         '502':
-          $ref: '#/components/responses/Error'
+          $ref: '#/components/responses/BadGateway'
         '503':
-          $ref: '#/components/responses/Error'
-  /api/v1/player/songs/{song_id}/streams:
-    get:
-      tags: [Player]
-      summary: List concrete playable online audio streams for a catalog song
-      operationId: getPlayerStreams
-      parameters:
-        - name: song_id
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Playable online audio renditions advertised for the song.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [streams]
-                properties:
-                  streams:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/PlayerStreamOption'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Error'
-        '406':
-          $ref: '#/components/responses/Error'
-        '502':
-          $ref: '#/components/responses/Error'
-        '503':
-          $ref: '#/components/responses/Error'
-  /api/v1/player/songs/{song_id}/lyrics:
-    get:
-      tags: [Player]
-      summary: Read parsed lyrics for a catalog song (local sidecar first, then catalog)
-      operationId: getPlayerLyrics
-      parameters:
-        - name: ahead
-          in: query
-          description: Use background priority without retries for next-track lookahead.
-          schema:
-            type: string
-            enum: ['1']
-        - name: song_id
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: lang
-          in: query
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Resolved lyrics lines.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [lines]
-                properties:
-                  lines:
-                    type: array
-                    items:
-                      type: object
-                      additionalProperties: true
-        '400':
-          $ref: '#/components/responses/BadRequest'
-  /api/v1/player/songs/{song_id}/credits:
-    get:
-      tags: [Player]
-      summary: Resolve artist and album links for a catalog song
-      operationId: getPlayerSongCredits
-      parameters:
-        - name: song_id
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: storefront
-          in: query
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Resolved song credits.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  artist_id:
-                    type: string
-                  album_id:
-                    type: string
-                  artist_name:
-                    type: string
-                  album_name:
-                    type: string
-        '400':
-          $ref: '#/components/responses/BadRequest'
-  /api/v1/player/songs/{song_id}/motion:
-    get:
-      tags: [Player]
-      summary: Resolve animated cover HLS master URL for a catalog song
-      operationId: getPlayerSongMotion
-      parameters:
-        - name: song_id
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: storefront
-          in: query
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Motion artwork master URL if available.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  motion_artwork_url:
-                    type: string
-        '400':
-          $ref: '#/components/responses/BadRequest'
-  /api/v1/player/activity:
-    post:
-      tags: [Player]
-      summary: Record an opt-in Apple Music listening history event
-      operationId: recordPlayerActivity
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [kind, song_id]
-              properties:
-                kind:
-                  type: string
-                  enum: [start, end, seek]
-                song_id:
-                  type: string
-                position_ms:
-                  type: integer
-                from_ms:
-                  type: integer
-                duration_ms:
-                  type: integer
-                resumed:
-                  type: boolean
-                reason:
-                  type: integer
-                shuffle:
-                  type: boolean
-                repeat:
-                  type: integer
-                container:
-                  type: object
-                  description: Optional Apple Music playback container (album, playlist, station, or artist).
-                  properties:
-                    kind:
-                      type: string
-                      enum: [album, playlist, station, artist]
-                    id:
-                      type: string
-                    catalog_id:
-                      type: string
-                    version:
-                      type: string
-      responses:
-        '204':
-          description: Activity event accepted.
-        '400':
-          $ref: '#/components/responses/BadRequest'
-    delete:
-      tags: [Player]
-      summary: Revoke queued listening history reports when the user opts out
-      operationId: revokePlayerActivity
-      responses:
-        '204':
-          description: Pending listening history revoked.
+          $ref: '#/components/responses/PlayerError'
   /api/v1/system/wasm:
     get:
       tags: [System]
@@ -4581,6 +4397,12 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     InvalidScope:
       description: invalid_json, invalid_request or invalid_scope; the body names no valid scope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PlayerError:
+      description: Playback disabled, account or quality unavailable, rate limited, or upstream unreachable. Resolution failures include details.category.
       content:
         application/json:
           schema:
@@ -10324,8 +10146,129 @@ components:
           format: int64
         error:
           type: string
+    PlayerCall:
+      type: object
+      required: [method, params]
+      oneOf:
+        - additionalProperties: false
+          properties:
+            method: {const: resolve}
+            params: {$ref: '#/components/schemas/PlayerResolveRequest'}
+        - additionalProperties: false
+          properties:
+            method: {const: streams}
+            params: {$ref: '#/components/schemas/PlayerSongRequest'}
+        - additionalProperties: false
+          properties:
+            method: {const: lyrics}
+            params: {$ref: '#/components/schemas/PlayerLyricsRequest'}
+        - additionalProperties: false
+          properties:
+            method: {const: credits}
+            params: {$ref: '#/components/schemas/PlayerCatalogRequest'}
+        - additionalProperties: false
+          properties:
+            method: {const: motion}
+            params: {$ref: '#/components/schemas/PlayerCatalogRequest'}
+        - additionalProperties: false
+          properties:
+            method: {const: recordActivity}
+            params: {$ref: '#/components/schemas/PlayerActivity'}
+        - additionalProperties: false
+          properties:
+            method: {const: revokeActivity}
+            params: {$ref: '#/components/schemas/PlayerEmpty'}
+    PlayerReply:
+      type: object
+      required: [method, result]
+      oneOf:
+        - additionalProperties: false
+          properties:
+            method: {const: resolve}
+            result: {$ref: '#/components/schemas/PlayerResolveResponse'}
+        - additionalProperties: false
+          properties:
+            method: {const: streams}
+            result: {type: array, items: {$ref: '#/components/schemas/PlayerStreamOption'}}
+        - additionalProperties: false
+          properties:
+            method: {const: lyrics}
+            result: {type: array, items: {type: object, additionalProperties: true}}
+        - additionalProperties: false
+          properties:
+            method: {const: credits}
+            result: {$ref: '#/components/schemas/PlayerCredits'}
+        - additionalProperties: false
+          properties:
+            method: {const: motion}
+            result: {type: string}
+        - additionalProperties: false
+          properties:
+            method: {const: recordActivity}
+            result: {$ref: '#/components/schemas/PlayerEmpty'}
+        - additionalProperties: false
+          properties:
+            method: {const: revokeActivity}
+            result: {$ref: '#/components/schemas/PlayerEmpty'}
+    PlayerEmpty:
+      type: object
+      additionalProperties: false
+    PlayerSongRequest:
+      type: object
+      additionalProperties: false
+      required: [song_id]
+      properties:
+        song_id: {type: string}
+    PlayerLyricsRequest:
+      type: object
+      additionalProperties: false
+      required: [song_id]
+      properties:
+        song_id: {type: string}
+        lang: {type: string}
+        ahead:
+          type: boolean
+          description: Speculative lookup uses background priority and no extra retries.
+    PlayerCatalogRequest:
+      type: object
+      additionalProperties: false
+      required: [song_id]
+      properties:
+        song_id: {type: string}
+        storefront: {type: string}
+    PlayerCredits:
+      type: object
+      additionalProperties: false
+      properties:
+        artist_id: {type: string}
+        album_id: {type: string}
+        artist_name: {type: string}
+        album_name: {type: string}
+    PlayerActivity:
+      type: object
+      additionalProperties: false
+      required: [kind, song_id]
+      properties:
+        kind: {type: string, enum: [start, end, seek]}
+        song_id: {type: string}
+        position_ms: {type: integer}
+        from_ms: {type: integer}
+        duration_ms: {type: integer}
+        resumed: {type: boolean}
+        reason: {type: integer}
+        shuffle: {type: boolean}
+        repeat: {type: integer}
+        container:
+          type: object
+          additionalProperties: false
+          properties:
+            kind: {type: string, enum: [album, playlist, station, artist]}
+            id: {type: string}
+            catalog_id: {type: string}
+            version: {type: string}
     PlayerResolveRequest:
       type: object
+      additionalProperties: false
       required: [song_id]
       properties:
         song_id:

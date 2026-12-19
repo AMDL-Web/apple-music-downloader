@@ -25,10 +25,12 @@ import (
 
 	"amdl/apps/desktop/internal/playeripc"
 	"amdl/internal/client"
+	"amdl/internal/playerrpc"
 )
 
 type remoteBinding struct {
-	client     *client.Client
+	player     playerrpc.Service
+	scope      string
 	ctx        context.Context
 	cancel     context.CancelFunc
 	users      sync.WaitGroup
@@ -43,7 +45,8 @@ type remoteBinding struct {
 func (l *Library) AttachRemote(c *client.Client) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	rb := &remoteBinding{
-		client:     c,
+		player:     c.Player(),
+		scope:      "remote:" + strings.TrimRight(c.Base(), "/") + "/",
 		ctx:        ctx,
 		cancel:     cancel,
 		directHTTP: &http.Client{Timeout: 0},
@@ -76,44 +79,16 @@ func (l *Library) acquireRemote() *remoteBinding {
 	return l.remote
 }
 
-func (l *Library) songCreditsRemote(parent context.Context, rb *remoteBinding, t Track) Track {
-	if rb.client == nil || !ampapi.IsCatalogID(t.ID) {
-		return t
+// A catalog request ends on either caller cancellation or backend detach.
+// Release the acquired binding after the request stops using it.
+func (rb *remoteBinding) catalogRequest(parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(rb.ctx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+		rb.users.Done()
 	}
-	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
-	defer cancel()
-	defer context.AfterFunc(rb.ctx, cancel)()
-	cr, err := rb.client.PlayerSongCredits(ctx, t.Storefront, t.ID)
-	if err != nil {
-		return t
-	}
-	if !ampapi.IsCatalogID(t.ArtistID) && ampapi.IsCatalogID(cr.ArtistID) {
-		t.ArtistID = cr.ArtistID
-	}
-	if !ampapi.IsCatalogID(t.AlbumID) && ampapi.IsCatalogID(cr.AlbumID) {
-		t.AlbumID = cr.AlbumID
-	}
-	if t.Artist == "" && cr.ArtistName != "" {
-		t.Artist = cr.ArtistName
-	}
-	if t.Album == "" && cr.AlbumName != "" {
-		t.Album = cr.AlbumName
-	}
-	return t
-}
-
-func (l *Library) songMotionRemote(parent context.Context, rb *remoteBinding, storefront, id string) string {
-	if rb.client == nil || !ampapi.IsCatalogID(id) {
-		return ""
-	}
-	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
-	defer cancel()
-	defer context.AfterFunc(rb.ctx, cancel)()
-	master, err := rb.client.PlayerSongMotion(ctx, storefront, id)
-	if err != nil {
-		return ""
-	}
-	return master
 }
 
 func (l *Library) playRemote(parent context.Context, rb *remoteBinding, path string, start Start, commands Controls, report func(Status), lines func(string, []Line)) error {
@@ -131,7 +106,7 @@ func (l *Library) playRemote(parent context.Context, rb *remoteBinding, path str
 	p := &remoteBridge{
 		log:        l.Log,
 		allowed:    allowed,
-		client:     rb.client,
+		player:     rb.player,
 		directHTTP: rb.directHTTP,
 	}
 	base, closeBridge, err := p.listen(ctx)
@@ -141,11 +116,11 @@ func (l *Library) playRemote(parent context.Context, rb *remoteBinding, path str
 	defer closeBridge()
 
 	start.Base = base
-	start.Scope = "remote:" + strings.TrimRight(rb.client.BaseURL(), "/") + "/"
+	start.Scope = rb.scope
 	start.Files = nil
 	start.FileBitrates = nil
 
-	follow, wait := followLyrics(ctx, allowed, commands.LyricLanguage, lyrics.NewRemoteQueue, rb.client.PlayerLyrics, lines)
+	follow, wait := followLyrics(ctx, allowed, commands.LyricLanguage, lyrics.NewRemoteQueue, rb.player.Lyrics, lines)
 	defer func() { cancel(); wait() }()
 
 	return execute(ctx, path, start, commands, func(st Status) {
@@ -167,7 +142,7 @@ func (l *Library) playRemote(parent context.Context, rb *remoteBinding, path str
 func (l *Library) recordRemoteActivity(rb *remoteBinding, e playeripc.Activity) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.history == nil || l.history.draining || l.remote != rb || rb.client == nil || rb.ctx.Err() != nil {
+	if l.history == nil || l.history.draining || l.remote != rb || rb.ctx.Err() != nil {
 		return
 	}
 	if l.history.remote != rb {
@@ -195,43 +170,13 @@ func (l *Library) startRemoteHistoryLocked(rb *remoteBinding) {
 	rb.users.Go(func() {
 		defer close(h.done)
 		defer cancel()
-		runRemoteHistory(ctx, h.events, rb.client)
+		ForwardRemoteHistory(ctx, h.events, rb.player)
 		l.mu.Lock()
 		if l.history == h && !h.draining {
 			l.history = &playHistory{}
 		}
 		l.mu.Unlock()
 	})
-}
-
-func runRemoteHistory(ctx context.Context, events <-chan playeripc.Activity, c *client.Client) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case e, ok := <-events:
-			if ctx.Err() != nil || !ok {
-				return
-			}
-			ev := client.PlayerActivityEvent{
-				Kind:       e.Kind,
-				SongID:     e.ID,
-				PositionMS: e.Position.Milliseconds(),
-				FromMS:     e.From.Milliseconds(),
-				DurationMS: e.Duration.Milliseconds(),
-				Resumed:    e.Resumed,
-				Reason:     e.Reason,
-				Shuffle:    e.Shuffle,
-				Repeat:     e.Repeat,
-			}
-			if e.Kind == "start" {
-				ev.Container = RemoteContainer(e.Origin)
-			}
-			reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			_ = c.RecordPlayerActivity(reqCtx, ev)
-			cancel()
-		}
-	}
 }
 
 // remoteBridge exposes the exact same 127.0.0.1 /resolve/{id} and /audio/{id}
@@ -241,9 +186,9 @@ func runRemoteHistory(ctx context.Context, events <-chan playeripc.Activity, c *
 type remoteBridge struct {
 	log        *slog.Logger
 	allowed    map[string]bool
-	client     *client.Client
+	player     playerrpc.Service
 	directHTTP *http.Client
-	streams    sync.Map // streamKey -> client.PlayerResolveResponse
+	streams    sync.Map // streamKey -> playerrpc.ResolveResult
 }
 
 func (p *remoteBridge) listen(ctx context.Context) (string, func(), error) {
@@ -277,7 +222,7 @@ func (p *remoteBridge) resolve(w http.ResponseWriter, r *http.Request) {
 	}
 	stPref := playeripc.ReadStream(r.URL.Query())
 	key := streamKey{id, stPref}
-	req := client.PlayerResolveRequest{
+	req := playerrpc.ResolveRequest{
 		SongID:  id,
 		Level:   stPref.Level,
 		Policy:  stPref.Policy,
@@ -285,7 +230,7 @@ func (p *remoteBridge) resolve(w http.ResponseWriter, r *http.Request) {
 		Ahead:   r.URL.Query().Has("ahead"),
 		Refresh: r.URL.Query().Has("refresh"),
 	}
-	res, err := p.client.ResolvePlayer(r.Context(), req)
+	res, err := p.player.Resolve(r.Context(), req)
 	if err != nil {
 		if apiErr, ok := err.(*client.APIError); ok && apiErr.Status == http.StatusNotAcceptable {
 			w.WriteHeader(http.StatusNotAcceptable)
@@ -312,7 +257,7 @@ func (p *remoteBridge) resolve(w http.ResponseWriter, r *http.Request) {
 		Codec:            res.Codec,
 		SampleRate:       res.SampleRate,
 		BitDepth:         res.BitDepth,
-		BitRate:          res.Bitrate,
+		BitRate:          res.BitRate,
 		Duration:         time.Duration(res.DurationMS) * time.Millisecond,
 		Atmos:            playeripc.IsAtmos(res.Quality),
 		Quality:          res.Quality,
@@ -324,7 +269,7 @@ func (p *remoteBridge) resolve(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(meta)
 }
 
-func (p *remoteBridge) probeDirectLoudness(ctx context.Context, res client.PlayerResolveResponse) (ammp4.Loudness, bool) {
+func (p *remoteBridge) probeDirectLoudness(ctx context.Context, res playerrpc.ResolveResult) (ammp4.Loudness, bool) {
 	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	end := int64(65535)
@@ -378,7 +323,7 @@ func (p *remoteBridge) audio(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	res := value.(client.PlayerResolveResponse)
+	res := value.(playerrpc.ResolveResult)
 
 	// Direct Apple CDN stream: fetch encrypted fMP4 directly on this desktop's
 	// network and decrypt locally in-process using the FairPlay Key/IV from the
@@ -394,10 +339,10 @@ func (p *remoteBridge) audio(w http.ResponseWriter, r *http.Request) {
 	defer closeBody()
 
 	var keyMu sync.Mutex
-	keyMaterials := append([]client.PlayerKeyMaterial(nil), res.Keys...)
+	keyMaterials := append([]playerrpc.KeyMaterial(nil), res.Keys...)
 	keyOf := func(desc int, fresh bool) (ammp4.SampleDecrypter, error) {
 		if fresh {
-			refreshed, rerr := p.client.ResolvePlayer(r.Context(), client.PlayerResolveRequest{
+			refreshed, rerr := p.player.Resolve(r.Context(), playerrpc.ResolveRequest{
 				SongID:  id,
 				Level:   stPref.Level,
 				Policy:  stPref.Policy,
@@ -453,7 +398,7 @@ func (p *remoteBridge) audio(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *remoteBridge) openDirectEncryptedReader(ctx context.Context, res client.PlayerResolveResponse) (io.Reader, func(), error) {
+func (p *remoteBridge) openDirectEncryptedReader(ctx context.Context, res playerrpc.ResolveResult) (io.Reader, func(), error) {
 	// Standard single-file Apple Music VOD fMP4: one direct GET to MediaURL
 	// streams init + every encrypted fragment sequentially.
 	singleFile := res.MediaURL != ""

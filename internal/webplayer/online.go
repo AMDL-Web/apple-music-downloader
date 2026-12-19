@@ -16,6 +16,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/internal/browsernet"
+	"amdl/internal/playerrpc"
 )
 
 type onlineSource struct {
@@ -155,7 +156,7 @@ func (s *Service) audioHints(owner *playbackOwner, songID string) playback.Audio
 	return hints
 }
 
-func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songID string, req ResolveRequest) (ResolveResult, error) {
+func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songID string, req playerrpc.ResolveRequest) (playerrpc.ResolveResult, error) {
 	hints := s.audioHints(owner, songID)
 	if req.Refresh {
 		owner.account.InvalidateM3U8(ctx, songID)
@@ -166,7 +167,7 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songI
 	}
 	chosen, selection, err := quality.Select(ctx, hints, owner.streamOptions(songID))
 	if err != nil {
-		return ResolveResult{}, classifyOnlineError(err)
+		return playerrpc.ResolveResult{}, classifyOnlineError(err)
 	}
 
 	// Acquire FairPlay AES-128 content keys in parallel for the selected stream.
@@ -176,23 +177,23 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songI
 	}
 	keys, err := fetchFairPlayKeys(ctx, owner.account, songID, keyURIs, req.Refresh)
 	if err != nil {
-		return ResolveResult{}, classifyOnlineError(err)
+		return playerrpc.ResolveResult{}, classifyOnlineError(err)
 	}
 
 	mediaURL := chosen.Media.MediaURI
-	var initRange *ByteRange
+	var initRange *playerrpc.ByteRange
 	if chosen.Media.MapRange != nil && chosen.Media.MapRange.Length > 0 {
-		initRange = &ByteRange{
+		initRange = &playerrpc.ByteRange{
 			Offset: chosen.Media.MapRange.Offset,
 			Length: chosen.Media.MapRange.Length,
 		}
 	} else if chosen.Media.HeadLen > 0 {
-		initRange = &ByteRange{Offset: 0, Length: int64(chosen.Media.HeadLen)}
+		initRange = &playerrpc.ByteRange{Offset: 0, Length: int64(chosen.Media.HeadLen)}
 	}
 
-	segs := make([]Segment, 0, len(chosen.Media.Segments))
+	segs := make([]playerrpc.Segment, 0, len(chosen.Media.Segments))
 	for _, seg := range chosen.Media.Segments {
-		item := Segment{
+		item := playerrpc.Segment{
 			DurationMS: int64(math.Round(seg.Duration * 1000)),
 			KeyURI:     seg.KeyURI,
 		}
@@ -206,7 +207,7 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songI
 		segs = append(segs, item)
 	}
 
-	return ResolveResult{
+	return playerrpc.ResolveResult{
 		ContentType:      "audio/mp4",
 		Codec:            selection.Codec,
 		BitDepth:         selection.BitDepth,
@@ -223,11 +224,11 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songI
 	}, nil
 }
 
-func fetchFairPlayKeys(ctx context.Context, account *amcore.PlaybackAccount, songID string, uris []string, refresh bool) ([]KeyMaterial, error) {
+func fetchFairPlayKeys(ctx context.Context, account *amcore.PlaybackAccount, songID string, uris []string, refresh bool) ([]playerrpc.KeyMaterial, error) {
 	if len(uris) == 0 {
 		return nil, nil
 	}
-	out := make([]KeyMaterial, len(uris))
+	out := make([]playerrpc.KeyMaterial, len(uris))
 	errs := make([]error, len(uris))
 	var wg sync.WaitGroup
 	for i, uri := range uris {
@@ -242,7 +243,7 @@ func fetchFairPlayKeys(ctx context.Context, account *amcore.PlaybackAccount, son
 				errs[idx] = err
 				return
 			}
-			out[idx] = KeyMaterial{
+			out[idx] = playerrpc.KeyMaterial{
 				URI: keyURI,
 				Key: base64.StdEncoding.EncodeToString(k.KeyBytes()),
 				IV:  base64.StdEncoding.EncodeToString(k.IVBytes()),

@@ -78,8 +78,9 @@ func (l *Library) acquire() *binding {
 // catalog coalesces this metadata read with the optional artwork lookup.
 func (l *Library) SongCredits(parent context.Context, t Track) Track {
 	if rb := l.acquireRemote(); rb != nil {
-		defer rb.users.Done()
-		return l.songCreditsRemote(parent, rb, t)
+		ctx, release := rb.catalogRequest(parent)
+		defer release()
+		return RemoteSongCredits(ctx, rb.player, t)
 	}
 	b := l.acquire()
 	if b == nil {
@@ -121,8 +122,9 @@ func (l *Library) SongCredits(parent context.Context, t Track) Track {
 // An unavailable video must leave playback and the still cover untouched.
 func (l *Library) SongMotion(parent context.Context, storefront, id string) string {
 	if rb := l.acquireRemote(); rb != nil {
-		defer rb.users.Done()
-		return l.songMotionRemote(parent, rb, storefront, id)
+		ctx, release := rb.catalogRequest(parent)
+		defer release()
+		return RemoteSongMotion(ctx, rb.player, storefront, id)
 	}
 	b := l.acquire()
 	if b == nil {

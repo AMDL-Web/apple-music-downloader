@@ -6,7 +6,6 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
 
 	"amdl/apps/desktop/internal/playeripc"
-	"amdl/internal/client"
 )
 
 const DefaultVolume = 0.65
@@ -37,24 +36,3 @@ type (
 	Status  = playeripc.Status
 	Command = playeripc.Command
 )
-
-// RemoteContainer converts a playback origin into the wire container sent to
-// POST /api/v1/player/activity, returning nil for containerless plays.
-func RemoteContainer(o Origin) *client.PlayerActivityContainer {
-	switch o.Kind {
-	case OriginAlbum, OriginStation:
-		if o.ID == "" {
-			return nil
-		}
-		return &client.PlayerActivityContainer{Kind: o.Kind, ID: o.ID}
-	case OriginPlaylist:
-		if o.ID == "" && o.CatalogID == "" {
-			return nil
-		}
-		return &client.PlayerActivityContainer{Kind: o.Kind, ID: o.ID, CatalogID: o.CatalogID, Version: o.Version}
-	case OriginArtist:
-		return &client.PlayerActivityContainer{Kind: o.Kind, ID: o.ID}
-	default:
-		return nil
-	}
-}

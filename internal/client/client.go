@@ -1,4 +1,4 @@
-// Package client talks to an amdl backend over its REST and SSE API
+// Package client talks to an amdl backend over its REST, playback RPC and SSE API
 // (internal/api/openapi.yaml): typed requests, one SSE connection with a
 // silence watchdog, and followers that keep a job list or one job current
 // across disconnects. Every Go client of the backend shares it: the amdl CLI,

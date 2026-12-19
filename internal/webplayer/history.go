@@ -7,12 +7,13 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/activity"
 
 	"amdl/internal/browsernet"
+	"amdl/internal/playerrpc"
 )
 
 type playHistory struct {
 	owner  *playbackOwner
 	cancel context.CancelFunc
-	events chan ActivityEvent
+	events chan playerrpc.ActivityEvent
 	done   chan struct{}
 }
 
@@ -25,30 +26,34 @@ func (s *Service) stopHistoryLocked() {
 
 // RevokeActivity cancels any queued or in-flight listening history reports
 // immediately when the browser user disables Listening History.
-func (s *Service) RevokeActivity() {
+func (s *Service) RevokeActivity(_ context.Context) error {
 	s.histMu.Lock()
 	defer s.histMu.Unlock()
 	s.stopHistoryLocked()
+	return nil
 }
 
 // RecordActivity queues a discrete listening history event for the currently
 // bound Apple Music playback account.
-func (s *Service) RecordActivity(e ActivityEvent) {
+func (s *Service) RecordActivity(ctx context.Context, e playerrpc.ActivityEvent) error {
 	if e.SongID == "" {
-		return
+		return ErrInvalidSongID
 	}
 	owner, err := s.selectAccount()
-	if err != nil || owner == nil || owner.ctx.Err() != nil {
-		return
+	if err != nil || owner == nil {
+		return err
 	}
 	s.histMu.Lock()
 	defer s.histMu.Unlock()
-	if s.ctx.Err() != nil {
-		return
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.ctx.Err() != nil || owner.ctx.Err() != nil {
+		return context.Canceled
 	}
 	if s.history == nil || s.history.owner != owner {
 		if e.Kind != "start" {
-			return
+			return nil
 		}
 		s.stopHistoryLocked()
 		s.startHistoryLocked(owner)
@@ -61,6 +66,7 @@ func (s *Service) RecordActivity(e ActivityEvent) {
 			s.cfg.Logger.Warn("webplayer history unavailable", "stage", "busy")
 		}
 	}
+	return nil
 }
 
 func (s *Service) startHistoryLocked(owner *playbackOwner) {
@@ -68,7 +74,7 @@ func (s *Service) startHistoryLocked(owner *playbackOwner) {
 	h := &playHistory{
 		owner:  owner,
 		cancel: cancel,
-		events: make(chan ActivityEvent, 32),
+		events: make(chan playerrpc.ActivityEvent, 32),
 		done:   make(chan struct{}),
 	}
 	s.history = h
@@ -84,7 +90,7 @@ func (s *Service) startHistoryLocked(owner *playbackOwner) {
 	}()
 }
 
-func historyEvent(e ActivityEvent) activity.Event {
+func historyEvent(e playerrpc.ActivityEvent) activity.Event {
 	var origin activity.Origin
 	if e.Container != nil {
 		origin = activity.Origin(*e.Container)

@@ -207,9 +207,6 @@ icon appears only in the details for a copy from your library.
   open it. On macOS, matching the device sample rate to the song can
   briefly interrupt other audio.
 - New queues use gapless playback or a 3, 6 or 9 second crossfade.
-- In **Remote server** mode and the browser Beta WASM console, choose whether
-  playback prefers direct Apple Music streaming or downloads stored on the
-  server (with automatic fallback between the two).
 - The streaming cache defaults to 512 MiB in the native desktop player. Clearing
   it leaves downloaded songs intact. If a song is playing, AMDL removes the
   active session’s lookup files when that queue closes.
@@ -231,12 +228,10 @@ Linux requires a GStreamer AAC decoder such as the libav plugin for AAC playback
 Lyrics prefer adjacent `.ttml` or `.lrc` files, then the catalog.
 
 For **Remote server** mode and the browser Beta WASM console (`/wasm/`),
-`amdl serve` exposes the `/api/v1/player/*` control-plane routes (see
-[docs/api.md](api.md#player)) for stream resolution, Range-enabled serving of
-completed local downloads, lyrics, song credits, motion artwork, and opt-in
-listening history. Online audio bytes are fetched directly from Apple’s CDN and
-decrypted on the client; `amdl serve` relays upstream audio only through an
-allowlisted fallback proxy when a direct CDN fetch fails. Playback is not
+`amdl serve` exposes a single [playback RPC](api.md#player). Update the
+server, remote desktop client and hosted Wasm bundle together: older clients
+cannot play against the new server or vice versa. Audio travels directly from
+Apple’s CDN to the client, never through `amdl serve`. Playback is not
 available in the Preact `/console/`, CLI, or demo.
 
 For an isolated development build, install the component manually:

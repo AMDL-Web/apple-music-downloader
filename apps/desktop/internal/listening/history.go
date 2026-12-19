@@ -4,7 +4,6 @@ package listening
 
 import (
 	"context"
-	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
 
@@ -31,12 +30,8 @@ func (l *Library) SetListeningHistory(on bool) {
 		l.history = &playHistory{}
 	}
 	l.mu.Unlock()
-	if !on && rb != nil && rb.client != nil {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = rb.client.RevokePlayerActivity(ctx)
-		}()
+	if !on && rb != nil {
+		go RevokeRemoteHistory(rb.player)
 	}
 }
 
