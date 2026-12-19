@@ -1381,11 +1381,12 @@ func (a *App) regionRow() {
 // enter the active tab's results grid.
 func (a *App) groupPills(q *store.Search) {
 	groups := append([]string{""}, store.SearchGroups...)
-	names := make([]string, len(groups))
+	names := make([]func() string, len(groups))
 	for i, g := range groups {
-		names[i] = locales.SearchOverview()
+		names[i] = locales.SearchOverview
 		if g != "" {
-			names[i] = groupTitle(g)
+			name := groupTitle(g)
+			names[i] = func() string { return name }
 		}
 	}
 	sel := ui.NewSignal(max(slices.Index(groups, q.Focus), 0))
@@ -1411,11 +1412,8 @@ func (a *App) groupPills(q *store.Search) {
 		}
 	})
 
-	parts := ui.SegmentedBase(sel)
-	track := parts.Group.Key("tabs").Style(
-		style.Height(groupRow), style.Padding(3), style.Gap(4),
-		style.Radius(radiusFull), style.Background(adaptiveInk.Wash), style.Align(style.Center),
-	).FocusGroup(ui.Horizontal).Ref(&a.tabsTrack)
+	track, segs := buildSegments("tabs", sel, names, nil, nil, nil, segmentSlide)
+	track.FocusGroup(ui.Horizontal).Ref(&a.tabsTrack)
 	track.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
 	track.OnShortcut(0, ui.KeyDown, func() { a.enterResults(false) })
 	track.OnShortcut(0, ui.KeyEnter, func() { a.enterResults(false) })
@@ -1424,99 +1422,29 @@ func (a *App) groupPills(q *store.Search) {
 		a.Sync()
 	})
 
-	segs := make([]ui.Element, len(names))
-	pillX := ui.NewAnimated(0, segmentSlide)
-	pillW := ui.NewAnimated(0, segmentSlide)
-	var pillY, pillH float32
-	pillReady := ui.NewSignal(false)
-
-	selIdx := ui.NewSelector(sel)
-	track.Children(func() {
-		for i, name := range names {
-			idx := i
-			isSel := func() bool { return selIdx.Is(idx) }
-			seg := parts.Segment().Style(
-				style.Height(groupRow-6), style.Padding(0, 12), style.Radius(radiusFull),
-				style.Align(style.Center), style.Cursor(style.CursorPointer),
-				style.When(func() bool { return isSel() && !pillReady.Get() }, style.Background(adaptiveInk.Pill)),
-				style.When(func() bool { return !isSel() }, style.Hover(style.Background(adaptiveInk.Track))),
-			)
-			seg.OnPress(func(down bool) {
-				if down {
-					a.tabsKeyed = false
-					a.Sync()
-				}
-			})
-			focusRingWhen(seg, radiusFull, func() bool {
-				_ = a.sig.revSearch.Get()
-				_ = a.sig.revArtist.Get()
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revRecords.Get()
-				_ = a.sig.revServer.Get()
-				_ = a.sig.revSearchUI.Get()
-				return isSel() && seg.Focused() && !seg.FocusVisible() && a.tabsKeyed
-			})
-			segs[idx] = seg
-			targetInk := func() style.Color {
-				if isSel() {
-					return adaptiveInk.PillInk
-				}
-				return adaptiveInk.Muted
+	for idx, seg := range segs {
+		seg.OnPress(func(down bool) {
+			if down {
+				a.tabsKeyed = false
+				a.Sync()
 			}
-			ink := ui.NewAnimatedColor(ui.Untrack(targetInk), segmentSlide)
-			ui.Watch(targetInk, func(col, _ style.Color) {
-				ink.Animate(col, a.tune.slowed(segmentSlide))
-			})
-			seg.Children(func() {
-				ui.Text(name).Style(
-					style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"),
-					style.TextColor(ink.Get), style.SingleLine(true), style.TextAlign(style.Center),
-				)
-			})
-		}
-	})
-
-	if idx := sel.Peek(); idx >= 0 && idx < len(segs) {
-		a.activeTab = segs[idx]
+		})
+		focusRingWhen(seg, radiusFull, func() bool {
+			_ = a.sig.revSearch.Get()
+			_ = a.sig.revArtist.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
+			_ = a.sig.revServer.Get()
+			_ = a.sig.revSearchUI.Get()
+			return sel.Get() == idx && seg.Focused() && !seg.FocusVisible() && a.tabsKeyed
+		})
 	}
 
-	trackSize := track.Size()
-	ui.Watch(func() [2]float32 {
-		idx := sel.Get()
-		_ = trackSize.Get()
-		if idx < 0 || idx >= len(segs) {
-			return [2]float32{}
-		}
-		at := track.LayoutBounds()
-		chosen := segs[idx].LayoutBounds()
-		if chosen.W <= 0 || at.W <= 0 {
-			return [2]float32{}
-		}
-		pillY, pillH = chosen.Y-at.Y, chosen.H
-		return [2]float32{chosen.X - at.X, chosen.W}
-	}, func(v, _ [2]float32) {
-		if v[1] <= 0 {
-			return
-		}
-		if !pillReady.Peek() {
-			pillReady.Set(true)
-			pillX.Jump(v[0])
-			pillW.Jump(v[1])
-		} else {
-			anim := a.tune.slowed(segmentSlide)
-			pillX.Animate(v[0], anim)
-			pillW.Animate(v[1], anim)
-		}
-	})
-
 	ui.Effect(func() {
-		_ = pillX.Get()
-		_ = pillW.Get()
 		idx := sel.Get()
 		if idx >= 0 && idx < len(segs) {
 			a.activeTab = segs[idx]
 		}
-		track.Repaint()
 	})
 
 	ui.Effect(func() {
@@ -1534,14 +1462,6 @@ func (a *App) groupPills(q *store.Search) {
 				a.activeTab.Focus()
 			}
 		}
-	})
-
-	track.Draw(func(p *ui.Painter, r ui.Rect) {
-		if !pillReady.Peek() {
-			// The selected segment owns the background until its size is known.
-			return
-		}
-		p.Fill(ui.Rect{X: r.X + pillX.Peek(), Y: r.Y + pillY, W: pillW.Peek(), H: pillH}, adaptiveInk.Pill, radiusFull)
 	})
 }
 

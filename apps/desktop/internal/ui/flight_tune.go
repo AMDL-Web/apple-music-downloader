@@ -120,26 +120,31 @@ func (r *motionRecorder) frac() float32 {
 	return unit(float32(r.currentAt()) / float32(r.duration))
 }
 
-var ctxTunes sync.Map // map[*ui.Context]*motionTune
+var ctxTunes sync.Map // map[*ui.Context]*App
 
-func bindContextTune(c *ui.Context, t *motionTune) {
-	if c == nil || t == nil {
+func bindContextTune(c *ui.Context, a *App) {
+	if c == nil || a == nil {
 		return
 	}
-	ctxTunes.Store(c, t)
+	ctxTunes.Store(c, a)
 	ui.OnCleanup(func() {
 		ctxTunes.Delete(c)
 	})
 }
 
 func ctxSlowed(c *ui.Context, anim ui.Animation) ui.Animation {
-	if c == nil {
-		return anim
-	}
+	return controlMotion(c, "", anim)
+}
+
+// A control can be part of a longer recording (e.g. a search tab also
+// moves the results). Never truncate that clip for the shorter gesture.
+func controlMotion(c *ui.Context, label string, anim ui.Animation) ui.Animation {
 	if v, ok := ctxTunes.Load(c); ok {
-		if t, ok := v.(*motionTune); ok {
-			return t.slowed(anim)
+		a := v.(*App)
+		if label != "" && a.tune.open && !a.tune.rec.isRecording() {
+			a.beginMotionCapture(label, anim.Duration)
 		}
+		return a.tune.slowed(anim)
 	}
 	return anim
 }

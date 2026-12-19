@@ -2,7 +2,6 @@ package ui
 
 import (
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/egoist/mygo/style"
@@ -394,13 +393,8 @@ func segmentedRoom(key string, selected *ui.Signal[int], labels, room []string, 
 	return segmentedTips(key, selected, labels, room, colors, nil)
 }
 
-// segmentSlide is how the fill goes from the segment left to the one
-// chosen, and the labels' colors with it.
-var segmentSlide = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0.05}}
-
 // segmentedTips is segmentedRoom with a tooltip on each segment that has
-// one in tips. The fill is painted on the track, under the labels, and
-// slides to the chosen segment's box; a segment not laid out yet fills itself.
+// one in tips.
 // It returns the track and the currently selected segment.
 func segmentedTips(key string, selected *ui.Signal[int], labels, room []string, colors map[int]style.Color, tips []string) (track, active ui.Element) {
 	return segmentedWithMotion(key, selected, labels, room, colors, tips, segmentSlide)
@@ -434,19 +428,21 @@ func segmentedRoomFn(key string, selected *ui.Signal[int], labels, room []func()
 }
 
 func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func() string, colors func(int) style.Color, tips []string, motion ui.Animation) (track, active ui.Element) {
-	c := ui.Current()
+	track, segs := buildSegments(key, selected, labels, room, colors, tips, motion)
+	if i := selected.Peek(); i >= 0 && i < len(segs) {
+		active = segs[i]
+	}
+	return track, active
+}
+
+func buildSegments(key string, selected *ui.Signal[int], labels, room []func() string, colors func(int) style.Color, tips []string, motion ui.Animation) (ui.Element, []ui.Element) {
 	parts := ui.SegmentedBase(selected)
-	track = parts.Group.Key(key).Style(
+	track := parts.Group.Key(key).Style(
 		style.Height(groupRow), style.Padding(3), style.Gap(4),
 		style.Radius(radiusFull), style.Background(adaptiveInk.Wash), style.Align(style.Center),
 	)
 	segs := make([]ui.Element, len(labels))
-	var pillX, pillW *ui.Animated
-	var pillY, pillH float32
-	pillReady := ui.NewSignal(false)
-	xAnim := ui.NewAnimated(0, motion)
-	wAnim := ui.NewAnimated(0, motion)
-	pillX, pillW = xAnim, wAnim
+	still := segmentSelection(track, selected, segs, labels, motion)
 
 	selIdx := ui.NewSelector(selected)
 	track.Children(func() {
@@ -457,18 +453,15 @@ func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func()
 			seg := parts.Segment().Style(
 				style.Height(groupRow-6), style.Padding(0, 12), style.Radius(radiusFull),
 				style.Align(style.Center), style.Cursor(style.CursorPointer),
-				style.When(func() bool { return isSel() && !pillReady.Get() }, style.Background(adaptiveInk.Pill)),
+				style.When(func() bool { return isSel() && still() }, style.Background(adaptiveInk.Pill)),
 				style.When(func() bool { return !isSel() }, style.Hover(style.Background(adaptiveInk.Track))),
 			)
 			segs[idx] = seg
 			if idx < len(tips) && tips[idx] != "" {
 				seg.Tooltip(tips[idx])
 			}
-			if idx == selected.Peek() {
-				active = seg
-			}
 			targetInk := func() style.Color {
-				if isSel() {
+				if isSel() && still() {
 					return adaptiveInk.PillInk
 				}
 				if colors != nil {
@@ -478,69 +471,22 @@ func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func()
 				}
 				return adaptiveInk.Muted
 			}
-			ink := ui.NewAnimatedColor(ui.Untrack(targetInk), motion)
-			ui.Watch(targetInk, func(col, _ style.Color) {
-				ink.Animate(col, ctxSlowed(c, motion))
-			})
 			// Each segment keeps the width of its widest label.
 			seg.Children(func() {
 				if idx >= len(room) || room[idx] == nil {
-					ui.Text(labelFn).Style(segmentLabel, style.TextColor(ink.Get))
+					ui.Text(labelFn).Style(segmentLabel, style.TextColor(targetInk))
 					return
 				}
 				roomFn := room[idx]
 				ui.Box().Children(func() {
 					ui.Text(roomFn).Style(segmentLabel, style.Invisible(true))
-					ui.Text(labelFn).Style(segmentLabel, style.TextColor(ink.Get), style.TextAlign(style.Center), style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0))
+					ui.Text(labelFn).Style(segmentLabel, style.TextColor(targetInk), style.TextAlign(style.Center), style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0))
 				})
 			})
 		}
 	})
 
-	trackSize := track.Size()
-	ui.Watch(func() [2]float32 {
-		sel := selected.Get()
-		_ = trackSize.Get()
-		if sel < 0 || sel >= len(segs) {
-			return [2]float32{}
-		}
-		at := track.LayoutBounds()
-		chosen := segs[sel].LayoutBounds()
-		if chosen.W <= 0 || at.W <= 0 {
-			return [2]float32{}
-		}
-		pillY, pillH = chosen.Y-at.Y, chosen.H
-		return [2]float32{chosen.X - at.X, chosen.W}
-	}, func(v, _ [2]float32) {
-		if v[1] <= 0 {
-			return
-		}
-		if !pillReady.Peek() {
-			pillReady.Set(true)
-			pillX.Jump(v[0])
-			pillW.Jump(v[1])
-		} else {
-			anim := ctxSlowed(c, motion)
-			pillX.Animate(v[0], anim)
-			pillW.Animate(v[1], anim)
-		}
-	})
-
-	ui.Effect(func() {
-		_ = pillX.Get()
-		_ = pillW.Get()
-		_ = selected.Get()
-		track.Repaint()
-	})
-
-	track.Draw(func(p *ui.Painter, r ui.Rect) {
-		if !pillReady.Peek() {
-			// The selected segment owns the background until its size is known.
-			return
-		}
-		p.Fill(ui.Rect{X: r.X + pillX.Peek(), Y: r.Y + pillY, W: pillW.Peek(), H: pillH}, adaptiveInk.Pill, radiusFull)
-	})
-	return track, active
+	return track, segs
 }
 
 func pick[T any](cond bool, t, f T) T {
@@ -601,33 +547,29 @@ func (a *App) paintRowHover(row ui.Element, col style.Color, leftInset func() fl
 
 const switchWidth = 34
 
-// controlSlide keeps the track, thumb and settings selection pill in sync.
-var controlSlide = ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.EaseInOut}
-
 // toggle is a switch in the design's look.
 func toggle(key string, on *ui.Signal[bool], name string) ui.Element {
-	// Move the thumb in paint space. Animating Left forces layout and
-	// rounds the slowing thumb to whole pixels before its final step.
-	trackCol := ui.AnimateColorTo(func() style.Color {
-		if on.Get() {
-			return adaptiveInk.Accent
-		}
-		return adaptiveInk.Track
-	}, controlSlide)
-	knobX := ui.AnimateTo(func() float32 {
-		return pick[float32](on.Get(), 14, 0)
-	}, controlSlide)
+	c := ui.Current()
+	phase := ui.NewAnimated(pick[float32](on.Peek(), 1, 0), controlSlide)
+	ui.Watch(on.Get, func(next, _ bool) {
+		phase.Animate(pick[float32](next, 1, 0), controlMotion(c, "Switch", controlSlide))
+	})
 	sw := ui.SwitchBase(on).Key(key).Label(name).Style(
 		style.Width(switchWidth), style.Height(20), style.Radius(radiusFull),
-		style.Background(trackCol.Get), style.Cursor(style.CursorPointer),
+		style.Cursor(style.CursorPointer),
 	)
-	sw.Children(func() {
-		ui.Box().Style(
-			style.Width(16), style.Height(16),
-			style.Radius(radiusFull), style.Background(style.RGB(255, 255, 255)),
-			style.Position(style.Absolute), style.Top(2),
-			style.Left(2), style.X(knobX.Get),
-		)
+	ui.Effect(func() {
+		_ = phase.Get()
+		sw.Repaint()
+	})
+	sw.Draw(func(p *ui.Painter, r ui.Rect) {
+		t := phase.Peek()
+		th := p.Theme()
+		p.Fill(r, th.Resolve(adaptiveInk.Track).Mix(th.Resolve(adaptiveInk.Accent), t), radiusFull)
+		// The colored rail fills under a stretching bead, never moving
+		// the switch's hit box or arranging the settings row.
+		left, right := liquidSpan(2, 18, 16, 32, t, 14)
+		p.Fill(ui.Rect{X: r.X + left, Y: r.Y + 2, W: right - left, H: 16}, style.RGB(255, 255, 255), radiusFull)
 	})
 	return sw
 }
