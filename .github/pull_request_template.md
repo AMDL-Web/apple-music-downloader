@@ -1,3 +1,5 @@
+<!-- Remove inapplicable sections and items. Check only what applies or passed. Report relevant skips and failures below. -->
+
 ## Summary & Behavior Changes
 
 <!-- One sentence on what this PR does and why, followed by concrete Before -> After behavior changes and any intentional non-goals. Link the issue (`Fixes #...`). -->
@@ -14,16 +16,59 @@
 
 ## UI / Visual Evidence
 
-<!-- Required whenever this PR changes `apps/console`, `apps/desktop`, `apps/site`, or any user-visible UI (including backend-driven catalogs such as `internal/hookpreset`). Embed before/after or key-state screenshots directly here (or in a PR comment). Delete this section if there are no UI changes. -->
+<!-- Embed real-data before/after or key-state screenshots here in the PR body, including for backend-driven UI changes. For internal changes in UI paths, replace this section with the no-visual-change comment described in AGENTS.md. -->
+
+- [ ] Real-data screenshots embedded below
+- [ ] Motion and transitions verified
+- [ ] Layout verified across locales
+- [ ] Platform-specific behavior verified
 
 ## Contract & Risk Impact
 
-<!-- List ONLY affected contracts (API/OpenAPI, config keys, DB migration, output paths/filenames, external mirrors, breaking changes). Write `None` if unaffected. -->
+<!-- Select all affected areas or None. Describe compatibility and migration steps where relevant. -->
 
-- None
+- [ ] API / OpenAPI
+- [ ] Configuration
+- [ ] Database / migrations
+- [ ] Media / metadata
+- [ ] Output paths / filenames
+- [ ] External mirrors
+- [ ] Breaking changes
+- [ ] None
+
+**Impact details**:
 
 ## Verification & Review Focus
 
-- **Verified**: <!-- Exact commands run (`make verify`, `make console-e2e`, `make node-test`, etc.) and outcomes. If touching Apple Music catalog/metadata semantics, note the native Apple API endpoints/fields checked and live samples verified (or why a local heuristic/deviation was chosen). -->
-- **Not verified**: <!-- Anything that could not be tested locally and why -->
-- **Review focus**: <!-- 1–3 files, invariants, or edge cases reviewers should inspect first -->
+### Local Verification
+
+- [ ] `make verify-changed`
+- [ ] `make verify`
+- [ ] GPU checks passed (automatic or `make verify-gpu`)
+- [ ] Additional targeted tests passed
+
+- **Additional checks**: <!-- Exact commands and results. For Apple Music catalog or metadata changes, include authoritative endpoints, fields and live samples checked. -->
+- **Skipped or failed checks**: <!-- What and why, including unavailable devices. -->
+
+### Regression Coverage
+
+<!-- Bug fixes only. Name the test and the failure it caught. -->
+
+- [ ] Reproduced the failure before the fix
+- [ ] Added or updated a regression test
+- [ ] Confirmed the test passed after the fix
+
+**Test case**:
+
+### Platform Verification
+
+<!-- For platform-specific changes, mark only platforms where the affected behavior was exercised at runtime. Cross-compilation alone does not count. -->
+
+- [ ] Linux
+- [ ] Windows
+- [ ] macOS
+- [ ] Web / Wasm
+
+### Review Focus
+
+<!-- Point reviewers to 1–3 files, invariants or edge cases. -->
