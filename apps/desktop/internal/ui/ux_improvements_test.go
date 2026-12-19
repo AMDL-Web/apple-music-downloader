@@ -165,7 +165,8 @@ func TestAlbumPageArtistJumpDistinguishesSameNameArtistsByID(t *testing.T) {
 	a.Store.Search.Album.Album = client.Album{
 		Storefront: "us", ID: "1538286722", Title: "LEO-NiNE", ArtistName: "LiSA",
 		ArtistID: "573943518", ArtistURL: "https://music.apple.com/us/artist/lisa/573943518",
-		Tracks: []client.AlbumTrack{{ID: "t1", TrackNumber: 1, Name: "Gurenge", ArtistName: "LiSA"}},
+		ArtistCredits: []client.ArtistCredit{{ID: lisa.ID, Name: lisa.Name}},
+		Tracks:        []client.AlbumTrack{{ID: "t1", TrackNumber: 1, Name: "Gurenge", ArtistName: "LiSA"}},
 	}
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.Frame()

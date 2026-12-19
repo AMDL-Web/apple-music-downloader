@@ -6,8 +6,6 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-
-	"amdl/apps/desktop/locales"
 )
 
 // heroLayout is the head of the album screen: the cover's side, the
@@ -134,8 +132,7 @@ func (l heroLayout) titleSize(c *ui.Context, title, artist string) (float32, str
 // title bar (pageActions).
 type heroSpec struct {
 	kicker, title string
-	artist        string
-	onArtist      func()
+	byline        artistByline
 	quality       string
 	hi            bool
 	hints         []string
@@ -176,10 +173,6 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 		wrapped string
 		size    float32
 	}
-	type artistKey struct {
-		name string
-		link bool
-	}
 	type qualityKey struct {
 		text string
 		hi   bool
@@ -199,7 +192,7 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 				ui.DynamicOn(func() titleKey {
 					h := spec()
 					l := layoutFn()
-					size, wrapped := l.titleSize(a.uiCtx(), h.title, h.artist)
+					size, wrapped := l.titleSize(a.uiCtx(), h.title, h.byline.text)
 					return titleKey{raw: h.title, wrapped: wrapped, size: size}
 				}, func(tk titleKey) {
 					titleEl := display(tk.wrapped, tk.size).Key("title:"+tk.raw).Style(style.TextColor(titleCol), style.MaxLines(2), style.Ellipsis("…"))
@@ -207,54 +200,16 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 					a.flyText(titleEl, partTitle, displaySpan(tk.raw, tk.size), titleCol, roomFn)
 				})
 				ui.Row().Style(style.Gap(10), style.Align(style.Center), style.Wrap(true), style.MinWidth(0)).Children(func() {
-					ui.DynamicOn(func() artistKey {
-						h := spec()
-						return artistKey{name: h.artist, link: h.onArtist != nil}
-					}, func(ak artistKey) {
-						if ak.name == "" {
+					ui.DynamicOn(func() string { return spec().byline.text }, func(name string) {
+						if name == "" {
 							return
 						}
-						if ak.link {
-							c := ui.Current()
-							artistHot := ui.NewSignal(false)
-							artistCol := func() style.Color {
-								t := titleCol()
-								if artistHot.Get() {
-									return t
-								}
-								return mixResolvedFor(c, t, metaCol(), 0.4, a.isDark(c))
-							}
-							btn := ui.ButtonBase().Key("artist-btn").Style(
-								style.Radius(radiusInner), style.Cursor(style.CursorPointer),
-								style.Shrink(1), style.MinWidth(0), style.MaxWidth(maxWidthFn),
-							).Label(locales.TileOpenItem(ak.name)).Tooltip(locales.TileOpenItem(ak.name))
-							btn.OnHover(func(in bool) { artistHot.Set(in) })
-							btn.OnClick(func() {
-								if fn := ui.Untrack(spec).onArtist; fn != nil {
-									fn()
-								}
-							})
-							btn.Children(func() {
-								artistEl := ui.Text(ak.name).Key("artist:"+ak.name).Style(
-									style.FontSize(heroArtist),
-									style.TextColor(artistCol),
-									style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0),
-								)
-								a.restFadeTransition(artistEl)
-								a.flyText(artistEl, partArtist, ui.Span{Text: ak.name, Style: style.FontSize(heroArtist)}, artistCol, roomFn)
-							})
-						} else {
-							c := ui.Current()
-							artistCol := func() style.Color { return mixResolvedFor(c, titleCol(), metaCol(), 0.4, a.isDark(c)) }
-							artistEl := ui.Text(ak.name).Key("artist:"+ak.name).Style(
-								style.FontSize(heroArtist),
-								style.TextColor(artistCol),
-								style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0),
-								style.MaxWidth(maxWidthFn),
-							)
-							a.restFadeTransition(artistEl)
-							a.flyText(artistEl, partArtist, ui.Span{Text: ak.name, Style: style.FontSize(heroArtist)}, artistCol, roomFn)
-						}
+						c := ui.Current()
+						artistCol := func() style.Color { return mixResolvedFor(c, titleCol(), metaCol(), 0.4, a.isDark(c)) }
+						artistEl := a.artistText(func() artistByline { return spec().byline }, artistCol).
+							Key("artist:"+name).Style(style.FontSize(heroArtist), style.MaxWidth(maxWidthFn))
+						a.restFadeTransition(artistEl)
+						a.flyText(artistEl, partArtist, ui.Span{Text: name, Style: style.FontSize(heroArtist)}, artistCol, roomFn)
 					})
 					row := ui.Row().Key("tags").Style(style.Gap(10), style.Align(style.Center))
 					a.restFadeTransition(row)

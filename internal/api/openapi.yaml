@@ -7925,6 +7925,15 @@ components:
             catalog.album_track_url_mode decided: with song it equals id
             (type song); with album the job downloads the whole album (type
             album) and this names the track the link pointed at.
+    ArtistCredits:
+      type: array
+      description: Named artists in catalog relationship order. An empty id has no link target.
+      items:
+        type: object
+        required: [id, name]
+        properties:
+          id: {type: string}
+          name: {type: string}
     LookupResponse:
       description: >-
         The parsed link plus the catalog metadata a job row shows once it
@@ -7948,6 +7957,8 @@ components:
             artist_id:
               type: string
               description: Primary Apple Music catalog artist id, when the catalog reports one. Absent for playlists, stations and compilations without an artist id.
+            artist_credits:
+              $ref: '#/components/schemas/ArtistCredits'
             artist_url:
               type: string
               description: That artist's own music.apple.com page, when the catalog reports one. Absent for playlists and stations.
@@ -8284,6 +8295,8 @@ components:
         artist_id:
           type: string
           description: Primary Apple Music catalog artist id, when the catalog reports one.
+        artist_credits:
+          $ref: '#/components/schemas/ArtistCredits'
         artist_url:
           type: string
           description: The artist's own music.apple.com page, when the catalog reports one.
