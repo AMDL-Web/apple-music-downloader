@@ -109,6 +109,23 @@ libraries download again, and the desktop stills are rewritten with
 The API in `internal/api/openapi.yaml`, config keys, the DB schema and output paths
 are contracts.
 
+### Test examples
+
+| I need to test… | Start here | Pattern to reuse |
+| --- | --- | --- |
+| A concurrency limit | [TestSingleSongRunsFillDownloadWindow](internal/jobs/admission_test.go) | Park workers on a channel, count distinct entrants, then release them. |
+| A timer racing a flush | [TestTUIBatcherFlushWaitsForInFlightTimerDelivery](apps/amdl/internal/tui/batcher_test.go) | `synctest.Test` + a barrier inside delivery. |
+| Timeout and shutdown order | [TestShutdownStepsMovePastStuckSteps](internal/server/shutdown_test.go) | Block selected steps on cancellation; measure their exact virtual time. |
+| A real download with a completion event | [TestInstallServeAndUninstall](internal/fontpack/manager_test.go) | `httptest` + `t.TempDir()` + the final `OnChange` snapshot. |
+| A real install with only a status getter | [TestOnDemandInstallAndVersionMismatch](internal/wasmconsole/manager_test.go) | `testwait.Until` returns the terminal snapshot and reports stalled progress. |
+| A backend update after an optimistic UI change | [TestTheKeyboardAndMenuMoveAQueuedJob](apps/desktop/internal/ui/queueorder_test.go) | Wait for persisted order, then lay out the next frame. |
+| A drag animation | [TestQueuedJobDragPreservesGrabAndLandsWithoutDoubleOffset](apps/desktop/internal/ui/queueorder_test.go) | `ui.NewTester` + `tt.Advance` + geometry at release. |
+| A live browser feed | [a submitted job runs to done while Activity watches](apps/console/e2e/tests/download.spec.mjs) | Advance the demo with `world.step` and observe the same row. |
+
+```sh
+go test -race -shuffle=on -count=20 -run '^TestSingleSongRunsFillDownloadWindow$' ./internal/jobs
+```
+
 ## Pull requests
 
 Fill in [the template](.github/pull_request_template.md): what and why, contract
