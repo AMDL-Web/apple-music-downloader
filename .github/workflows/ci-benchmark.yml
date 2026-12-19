@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON(inputs.suite == 'plain' && '["current","module","slim"]' || '["current","module"]') }}
+        mode: ${{ fromJSON(inputs.suite == 'plain' && '["build","module","slim"]' || '["build","module"]') }}
     env:
       MODE: ${{ matrix.mode }}
     steps:
@@ -44,8 +44,8 @@ jobs:
           name: ${{ inputs.suite == 'cover' && 'cover' || 'plain' }}
           scope: ${{ inputs.suite == 'cover' && 'cover' || 'plain' }}
           save: 'false'
-          build-cache: ${{ matrix.mode == 'current' }}
-          extra-cache-paths: ${{ inputs.suite == 'plain' && matrix.mode == 'current' && '~/.cache/staticcheck' || '' }}
+          build-cache: ${{ matrix.mode == 'build' }}
+          extra-cache-paths: ${{ inputs.suite == 'plain' && matrix.mode == 'build' && '~/.cache/staticcheck' || '' }}
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
@@ -82,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [image, image-module]
+        mode: [image-build, image-module]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     container:
@@ -102,7 +102,7 @@ jobs:
           name: plain
           scope: plain
           save: 'false'
-          build-cache: ${{ matrix.mode == 'image' }}
+          build-cache: ${{ matrix.mode == 'image-build' }}
       - uses: actions/setup-node@v7
         with:
           node-version: '26'

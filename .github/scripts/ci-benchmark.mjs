@@ -69,7 +69,7 @@ export function report(jobs, suite, sha) {
     lines.push(`| ${values.join(' | ')} |`);
   }
   lines.push('', 'Compare **Start → first done** (includes setup, restores and image pull). Job total also includes the repeat and teardown, not queue time.',
-    'Current/image restore read-only; see job summaries for matched keys and misses. Module/image-module/slim start build-cold. Slim discards cross-vet objects each pass.',
+    'Build/image-build restore the Go build cache read-only; see job summaries for matched keys and misses. Module/image-module/slim start build-cold. Slim discards cross-vet objects each pass.',
     'Local warm repeats the workload without downloading caches, reinstalling browsers or starting another VM. No cache upload is measured.');
   return lines.join('\n');
 }
