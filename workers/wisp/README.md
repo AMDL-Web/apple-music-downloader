@@ -1,11 +1,11 @@
 # amdl-wisp-relay (`wisp.amdl.dev`)
 
-Source code for the zero-knowledge [Wisp v1](https://github.com/MercuryWorkshop/wisp-protocol) TCP relay used by AMDL's browser app (Wasm) and `amdl-extension` for Apple control-plane endpoints (`*.apple.com:443`) that cannot be reached directly from browser `fetch()` due to CORS, forbidden headers, or Apple's private GSA root CAs.
+Source code for the zero-knowledge [Wisp v1](https://github.com/MercuryWorkshop/wisp-protocol) TCP relay used by AMDL's browser app (Wasm) and `amdl-extension` for Apple control-plane endpoints that cannot be reached directly from browser `fetch()` due to CORS, forbidden headers, or Apple's private GSA root CAs.
 
 ## Security & Privacy Model
 
 - **Zero-knowledge TLS tunnel**: The browser establishes TLS 1.2/1.3 end-to-end inside WebAssembly (`crypto/tls` + Apple Root CAs) or `amcore-hiro-ts/net`. This Worker forwards raw encrypted TCP bytes over `cloudflare:sockets` and never terminates TLS, so it cannot read Apple IDs, passwords, 2FA codes, cookies, tokens, or FairPlay keys.
-- **Strict destination allowlist**: Outbound TCP connections are restricted exclusively to `*.apple.com:443` (artwork/media CDN domains such as `*.mzstatic.com` are rejected).
+- **Strict destination allowlist**: Outbound TCP is limited to `*.apple.com:443` and `s.mzstatic.com:443`. The latter serves the Store sign-in certificate (`/sap/setupCert.plist`). The relay cannot inspect HTTPS paths; no other `mzstatic.com` hosts are allowed.
 - **Control-plane only**: Audio CDN segments, album covers, and motion artwork fetch directly from the browser via CORS `fetch()` without consuming relay bandwidth.
 - **Abuse limits**: 24 concurrent streams per WebSocket, token-bucket connect rate limiting (30 burst, 5/s refill), and 120 s idle stream timeout.
 
