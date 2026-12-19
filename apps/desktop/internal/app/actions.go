@@ -54,12 +54,14 @@ func (a *App) ApplySettings(s mode.Settings) {
 		if shouldPersistBrowserNotify(prev.Notify, s.Notify, shell.BrowserNotificationPermission()) {
 			saveBrowserNotify(s.Notify)
 		}
-		if s.AudioPreferences != prev.AudioPreferences || s.LyricDetail != prev.LyricDetail || s.QualityMenu != prev.QualityMenu {
-			saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(s.AudioPreferences, s.LyricDetail, s.QualityMenu, a.playerVolume()))
-		}
 		if s.ReleaseDateFull != prev.ReleaseDateFull {
 			saveBrowserReleaseDateFull(s.ReleaseDateFull)
 		}
+	}
+	// Browser standalone also has a data directory, but restores player
+	// preferences from the same browser storage as remote mode.
+	if s.AudioPreferences != prev.AudioPreferences || s.LyricDetail != prev.LyricDetail || s.QualityMenu != prev.QualityMenu {
+		a.persistPlayerPrefs()
 	}
 	if a.updater != nil && (s.AutoCheckUpdates != prev.AutoCheckUpdates ||
 		s.AutoDownloadUpdates != prev.AutoDownloadUpdates ||

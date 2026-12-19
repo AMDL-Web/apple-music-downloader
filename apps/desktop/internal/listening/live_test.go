@@ -12,12 +12,12 @@ import (
 	"amdl/internal/local"
 )
 
-// Opt-in native smoke: a freshly built component and an isolated copy of
+// Opt-in native smoke: the embedded player and an isolated copy of
 // an existing subscription. No login, provisioning, or library writes.
 func TestLivePlayer(t *testing.T) {
-	exe, account, id := os.Getenv("AMDL_PLAYER_EXE"), os.Getenv("AMDL_PLAYER_ACCOUNT"), os.Getenv("AMDL_PLAYER_SONG")
-	if exe == "" || account == "" || id == "" {
-		t.Skip("set AMDL_PLAYER_EXE, AMDL_PLAYER_ACCOUNT and AMDL_PLAYER_SONG for real output")
+	account, id := os.Getenv("AMDL_PLAYER_ACCOUNT"), os.Getenv("AMDL_PLAYER_SONG")
+	if account == "" || id == "" {
+		t.Skip("set AMDL_PLAYER_ACCOUNT and AMDL_PLAYER_SONG for real output")
 	}
 	dir := t.TempDir()
 	dirs := local.Dirs{Data: filepath.Join(dir, "data"), Cache: filepath.Join(dir, "cache"), Music: filepath.Join(dir, "music")}
@@ -45,7 +45,7 @@ func TestLivePlayer(t *testing.T) {
 	commands := make(chan Command, 4)
 	step := 0
 	lyrics := make(chan int, 1)
-	err = lib.Play(ctx, exe, Start{IDs: []string{id}, Cache: filepath.Join(dir, "audio"), Volume: 0.01}, Controls{Commands: commands}, func(st Status) {
+	err = lib.Play(ctx, Start{IDs: []string{id}, Cache: filepath.Join(dir, "audio"), Volume: 0.01}, Controls{Commands: commands}, func(st Status) {
 		if st.Failure != "" {
 			t.Errorf("play: %s", st.Failure)
 			cancel()

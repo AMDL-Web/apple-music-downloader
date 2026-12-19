@@ -32,7 +32,10 @@ persist under `./data/db/` alongside the SQLite database.
 > `POST /api/v1/system/wasm/install`) downloads the version-matched
 > `amdl-wasm_<version>.tar.gz` and `SHA256SUMS` from GitHub Releases (requires outbound
 > HTTPS access to GitHub from the container) and persists the verified bundle under
-> `./data/db/wasm/` across restarts and upgrades.
+> `./data/db/wasm/` across restarts and upgrades. The bundle includes the same
+> [playback engine](install.md#built-in-playback) as Desktop. Both remote clients
+> use [POST `/api/v1/rpc/player`](api.md#player) and stream audio directly from
+> Apple’s CDN. The desktop app can connect without installing the WASM bundle.
 
 Image tags follow the release version **without the leading `v`** — stable `v2.6.3`
 publishes `2.6.3`, `2.6`, and `latest`; prereleases/RCs such as `v2.6.3-rc.1` publish

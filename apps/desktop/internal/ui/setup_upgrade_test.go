@@ -622,14 +622,13 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 			}
 		}
 
-		// Continue advances to Stage 4: Settings, defaults & add-ons.
+		// Continue advances to Stage 4: Final Setup.
 		if err := tt.Click("Continue"); err != nil {
 			t.Fatalf("Rules & AI -> Final Setup: %v", err)
 		}
 		tt.Frame()
 		for _, want := range []string{
 			"Stage 4 of 4 · Final Setup",
-			"Settings, defaults & add-ons",
 			"Artist separator moved to Processing rules",
 			"Open rules",
 			"ALACBROKEN marker",
@@ -637,7 +636,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 			"Open AMDL",
 		} {
 			if !tt.HasText(want) {
-				t.Fatalf("stage 4 (Settings & Add-ons) missing %q in %q", want, tt.Texts())
+				t.Fatalf("stage 4 (Final Setup) missing %q in %q", want, tt.Texts())
 			}
 		}
 		if tt.HasText("Skip guide") {
@@ -711,7 +710,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		if a.currentUpgradeStage() != upgradeStageWelcome || !tt.HasText("More in AMDL 2.6") {
 			t.Fatalf("expected What's New stage after moving running Faststart to background, stage=%q texts=%q", a.currentUpgradeStage(), tt.Texts())
 		}
-		// Continue enters Rules & AI, and native Skip this step jumps directly to Settings & Add-ons.
+		// Continue enters Rules & AI, and native Skip this step jumps directly to Final Setup.
 		if err := tt.Click("Continue"); err != nil {
 			t.Fatalf("click Continue on What's New: %v", err)
 		}
@@ -879,15 +878,6 @@ func TestWelcome26ChangesAndALACBrokenToggle(t *testing.T) {
 	a, until := threadApp(t, s, c, nil)
 	act := a.Act.(*fakeActions)
 	a.AppVersion = "v2.6.0"
-	var playerInstallCalls int
-	a.Player = NewPlayback(false)
-	a.Player.Available.Set(true)
-	a.Player.Manage = func(remove bool) {
-		if !remove {
-			playerInstallCalls++
-			a.Player.Busy.Set(true)
-		}
-	}
 
 	// Upgrading from 2.5 skips the old Faststart wizard and lands directly on 2.6 highlights.
 	a.OpenReleaseWelcome(true, true)
@@ -1062,29 +1052,6 @@ func TestWelcome26ChangesAndALACBrokenToggle(t *testing.T) {
 		t.Fatal("expected ALACBROKEN to report enabled after toggling back on")
 	}
 
-	// Optional player add-on row invokes Player.Manage(false) without shifting button width.
-	installBtnBefore, ok := tt.Find("Install player")
-	if !ok {
-		t.Fatalf("missing Install player button on stage 3: %q", tt.Texts())
-	}
-	if err := tt.Click("Install player"); err != nil {
-		t.Fatalf("click Install player: %v", err)
-	}
-	tt.Frame()
-	if playerInstallCalls != 1 || !tt.HasText("Working…") {
-		t.Fatalf("expected player install start and Working… state, calls=%d texts=%q", playerInstallCalls, tt.Texts())
-	}
-	workingBtn, ok := tt.Find("Working…")
-	if !ok || workingBtn.W != installBtnBefore.W || workingBtn.Y != installBtnBefore.Y {
-		t.Fatalf("player install button shifted geometry: before=%+v after=%+v", installBtnBefore, workingBtn)
-	}
-	a.Player.Busy.Set(false)
-	a.Player.Installed.Set(true)
-	tt.Frame()
-	if !tt.HasText("Installed") {
-		t.Fatalf("expected Installed state after player finishes installing: %q", tt.Texts())
-	}
-
 	// Stepping back traverses Stage 2 Step 2 (AI) -> Stage 2 Step 1 (Rules), and Skip this step jumps back to Stage 3.
 	if err := tt.Click("Back"); err != nil {
 		t.Fatalf("step back to AI prompt: %v", err)
@@ -1101,11 +1068,11 @@ func TestWelcome26ChangesAndALACBrokenToggle(t *testing.T) {
 		t.Fatalf("expected rules playground step after second Back: %q", tt.Texts())
 	}
 	if err := tt.Click("Skip this step"); err != nil {
-		t.Fatalf("skip Rules & AI stage to Settings & Add-ons: %v", err)
+		t.Fatalf("skip Rules & AI stage to Final Setup: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Settings, defaults & add-ons") {
-		t.Fatalf("expected Settings & Add-ons stage after Skip this step: %q", tt.Texts())
+	if a.currentUpgradeStage() != upgradeStageChanges {
+		t.Fatalf("expected Final Setup after Skip this step, got %q", a.currentUpgradeStage())
 	}
 
 	// Locked download.disabled_tags prevents clicks from sending PUTs.

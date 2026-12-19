@@ -539,7 +539,17 @@ jobs:
           fi
 
           for os_dir in $DESKTOP_ARTIFACT_DIRS; do
-            cp "staged/$os_dir/packages/"* upload/packages/
+            for pkg in "staged/$os_dir/packages/"*; do
+              case "${pkg##*/}" in
+                amdl-desktop-*.dmg|amdl-desktop-setup-*.exe|amdl-desktop_*_*.deb|amdl-desktop-*.tar.gz|amdl-desktop-*.delta)
+                  cp "$pkg" upload/packages/
+                  ;;
+                *)
+                  echo "::error::unexpected desktop package $pkg"
+                  exit 1
+                  ;;
+              esac
+            done
             if [ -d "staged/$os_dir/manifests" ]; then
               for m in "staged/$os_dir/manifests/"*.json; do
                 if [ -f "$m" ]; then cp "$m" upload/manifests/; fi
@@ -553,25 +563,10 @@ jobs:
           test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-setup-*.exe' | wc -l)" -eq "$EXPECTED_EXE"
           test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*-linux-*.tar.gz' | wc -l)" -eq "$EXPECTED_LINUX_TGZ"
           test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop_*_*.deb' | wc -l)" -eq "$EXPECTED_LINUX_DEB"
-          # One standalone player per target, even without signed updates.
           read -ra targets <<< "$DESKTOP_UPDATE_TARGETS"
-          test "$(find upload/packages -maxdepth 1 -name 'amdl-player-*' | wc -l)" -eq "${#targets[@]}"
           for target in "${targets[@]}"; do
             os="${target%-*}"
             arch="${target#*-}"
-            stem="upload/packages/amdl-player-$VERSION-$target"
-            ext=
-            if [ "$os" = windows ]; then ext=.exe; fi
-            players=("$stem"-*"$ext")
-            if [ "${#players[@]}" -ne 1 ] || [ ! -s "${players[0]}" ]; then
-              echo "::error::expected one standalone player for $target"
-              exit 1
-            fi
-            digest=$(shasum -a 256 "${players[0]}")
-            if [ "${players[0]}" != "$stem-${digest%% *}$ext" ]; then
-              echo "::error::player checksum does not match the packaged asset for $target"
-              exit 1
-            fi
             case "$os" in
               darwin)
                 test "$(find upload/packages -maxdepth 1 -name "amdl-desktop-*-${arch}.dmg" | wc -l)" -eq 1

@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -84,6 +85,38 @@ func TestRoutesMatchSpec(t *testing.T) {
 	for _, op := range spec {
 		if _, found := slices.BinarySearch(table, op); !found {
 			t.Errorf("openapi.yaml operation %s has no route", op)
+		}
+	}
+}
+
+// The route table can only see one RPC endpoint. Check its individual
+// methods in both directions too, including methods removed from the mux.
+func TestPlayerRPCMethodsMatchSpec(t *testing.T) {
+	t.Parallel()
+	type variant struct {
+		Properties map[string]struct {
+			Const string `yaml:"const"`
+		} `yaml:"properties"`
+	}
+	var spec struct {
+		Components struct {
+			Schemas map[string]struct {
+				OneOf []variant `yaml:"oneOf"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(OpenAPI, &spec); err != nil {
+		t.Fatal(err)
+	}
+	registered := slices.Sorted(maps.Keys(playerCalls))
+	for _, name := range []string{"PlayerCall", "PlayerReply"} {
+		var documented []string
+		for _, v := range spec.Components.Schemas[name].OneOf {
+			documented = append(documented, v.Properties["method"].Const)
+		}
+		slices.Sort(documented)
+		if !slices.Equal(registered, documented) {
+			t.Errorf("%s methods %v differ from registered RPCs %v", name, documented, registered)
 		}
 	}
 }

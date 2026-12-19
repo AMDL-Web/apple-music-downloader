@@ -176,15 +176,7 @@ func (b *binding) session(ctx context.Context, a *playbackOwner, bypassDisk bool
 	return *target, nil
 }
 
-// ReleasePlayer drains any session before uninstall removes its cache.
-func (l *Library) ReleasePlayer() {
-	if b := l.acquire(); b != nil {
-		defer b.users.Done()
-		b.online.close()
-	}
-}
-
-// ClearResolverCache runs between queues, after the child has closed. An
+// ClearResolverCache runs between queues, after the player has closed. An
 // SDK session must stop publishing plans before its files can be removed.
 func (l *Library) ClearResolverCache(cache string) error {
 	if b := l.acquire(); b != nil {

@@ -155,19 +155,11 @@ and open the release page to upgrade through the package manager.
 CLI reads `apps/desktop/mygo.config.ts` with; disk images are made on macOS only, and the
 Windows installer where NSIS is installed.
 
-### Optional desktop player
+### Built-in playback
 
-The desktop player is optional. In **This computer** or **Remote server** mode, choose
-**Settings › Playback › Install player**. Once installed, the player updates
-automatically when you launch a new version of AMDL. If you leave it
-uninstalled, AMDL skips the download. In the browser Beta WASM console (`/wasm/`),
-playback is built in and needs no separate install.
-
-AMDL verifies the player against the SHA-256 embedded in the desktop app
-before replacing or launching it. If the download fails, the old file stays
-in place and playback remains unavailable until the matching version is
-ready. Retry with **Update player** in Settings. **Uninstall** stops playback
-and clears the player cache. Your downloads stay in your library.
+The player ships and updates with the desktop app in both **This computer** and
+**Remote server** modes. The [optional Beta WASM console](deployment.md) at
+`/wasm/` uses the same playback engine in your browser.
 
 Select the artwork on a song search result to play it. On an album,
 playlist or download job, select **Play all** to start with the first
@@ -207,9 +199,6 @@ icon appears only in the details for a copy from your library.
   open it. On macOS, matching the device sample rate to the song can
   briefly interrupt other audio.
 - New queues use gapless playback or a 3, 6 or 9 second crossfade.
-- In **Remote server** mode and the browser Beta WASM console, choose whether
-  playback prefers direct Apple Music streaming or downloads stored on the
-  server (with automatic fallback between the two).
 - The streaming cache defaults to 512 MiB in the native desktop player. Clearing
   it leaves downloaded songs intact. If a song is playing, AMDL removes the
   active session’s lookup files when that queue closes.
@@ -220,9 +209,9 @@ For troubleshooting, the desktop diagnostics export includes playback
 state changes, media commands and failure categories in `desktop.log`.
 Player events omit track titles, catalog IDs, file paths and stream URLs.
 
-Completed ALAC, FLAC, and AAC downloads play without signing in. If no playable copy is
-available (such as Atmos-only downloads), playback uses an eligible Apple Music
-subscription and a separate cache for each account.
+In **This computer** mode, completed ALAC, FLAC, and AAC downloads play without
+signing in. If no playable copy is available (such as Atmos-only downloads),
+playback uses an eligible Apple Music subscription and a separate cache for each account.
 AMDL reuses the audio information that browsing already returned. It
 starts a streaming session only when playback needs it and follows the
 same media CDN selection as downloads. Changing the active account,
@@ -230,23 +219,12 @@ signing out or restarting the backend closes the session.
 Linux requires a GStreamer AAC decoder such as the libav plugin for AAC playback.
 Lyrics prefer adjacent `.ttml` or `.lrc` files, then the catalog.
 
-For **Remote server** mode and the browser Beta WASM console (`/wasm/`),
-`amdl serve` exposes the `/api/v1/player/*` control-plane routes (see
-[docs/api.md](api.md#player)) for stream resolution, Range-enabled serving of
-completed local downloads, lyrics, song credits, motion artwork, and opt-in
-listening history. Online audio bytes are fetched directly from Apple’s CDN and
-decrypted on the client; `amdl serve` relays upstream audio only through an
-allowlisted fallback proxy when a direct CDN fetch fails. Playback is not
-available in the Preact `/console/`, CLI, or demo.
-
-For an isolated development build, install the component manually:
-
-```sh
-d=$(mktemp -d)
-mkdir -p -m 700 "$d/data/player"
-make desktop-player PLAYER_OUT="$d/data/player/amdl-player$(go env GOEXE)"
-go run ./apps/desktop -data "$d"
-```
+In **Remote server** mode and the Beta WASM console, the client uses
+[POST `/api/v1/rpc/player`](api.md#player) to request stream information and
+lyrics from `amdl serve`. Audio streams directly from Apple’s CDN to the client,
+not from the server’s download folder. Keep the server, desktop app and hosted
+Wasm bundle on matching versions. Playback is not available in the Preact
+`/console/`, CLI, or demo.
 
 <a id="try-it-without-a-wrapper"></a>
 

@@ -1,4 +1,4 @@
-// Package api is the HTTP layer of amdl: the REST and SSE handlers under
+// Package api is the HTTP layer of amdl: the REST, playback RPC and SSE handlers under
 // /api/v1 and the web console mounted at /console/ (with / redirecting
 // there). New builds a Server from Deps; (*Server).Routes returns
 // the handler to serve. New refuses a Deps with a required service missing.

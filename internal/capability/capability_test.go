@@ -7,6 +7,7 @@ import (
 )
 
 func TestEveryOperationIsExposed(t *testing.T) {
+	t.Parallel()
 	ops, err := Operations()
 	if err != nil {
 		t.Fatal(err)
@@ -21,6 +22,13 @@ func TestEveryOperationIsExposed(t *testing.T) {
 				t.Errorf("%s calls %s, which openapi.yaml does not have", c.ID(), id)
 			}
 			used[id] = true
+		}
+	}
+	for id := range NotExposed {
+		if _, ok := ops[id]; !ok {
+			t.Errorf("NotExposed lists %s, which openapi.yaml does not have", id)
+		} else if used[id] {
+			t.Errorf("%s is exposed by a capability; remove it from NotExposed", id)
 		}
 	}
 	for id := range ops {

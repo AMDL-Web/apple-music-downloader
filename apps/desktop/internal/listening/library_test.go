@@ -9,29 +9,24 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
-	"github.com/SyngUp/amcore-hiro-go/amsdk"
+	"github.com/SyngUp/amcore-hiro-go/lyrics"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
-	"amdl/apps/desktop/internal/playeripc"
 	"amdl/internal/server"
 )
 
 func TestLyricsResumeAfterFailedSkip(t *testing.T) {
 	t.Parallel()
-	var workers sync.WaitGroup
 	var seen []string
-	follow := followLyrics(t.Context(), &workers, nil, "", func(context.Context, string) (string, error) {
-		return "[00:01.00]line", nil
+	follow, wait := followLyrics(t.Context(), nil, "", lyrics.NewQueue, func(context.Context, string, string) ([]Line, error) {
+		return []Line{{Text: "line"}}, nil
 	}, func(id string, lines []Line) {
 		if len(lines) > 0 {
 			seen = append(seen, id)
@@ -39,81 +34,69 @@ func TestLyricsResumeAfterFailedSkip(t *testing.T) {
 	})
 	for _, st := range []Status{{ID: "1"}, {ID: "1", Playing: true}, {ID: "2", Loading: true}, {ID: "2", Failure: "play"}, {ID: "1"}} {
 		follow(st)
-		workers.Wait()
+		wait()
 	}
 	if !reflect.DeepEqual(seen, []string{"1", "1"}) {
 		t.Fatalf("expected lyrics again after failed skip, got %v", seen)
 	}
 }
 
-func TestBridgeRestrictsRoutesAndQueue(t *testing.T) {
+func TestLyricsFollowOnlyAdmittedQueueEntries(t *testing.T) {
 	t.Parallel()
+	var reads atomic.Int32
+	var seen []string
+	follow, wait := followLyrics(t.Context(), map[string]bool{"1": true, "3": true}, "ja", lyrics.NewRemoteQueue, func(_ context.Context, id, lang string) ([]Line, error) {
+		reads.Add(1)
+		return []Line{{Text: id + lang}}, nil
+	}, func(id string, got []Line) { seen = append(seen, id+":"+got[0].Text) })
+	follow(Status{ID: "1", PrefetchID: "2"})
+	wait()
+	if reads.Load() != 1 {
+		t.Fatal("unlisted successor reached the library")
+	}
+	follow(Status{ID: "1", PrefetchID: "3"})
+	wait()
+	if reads.Load() != 2 || !reflect.DeepEqual(seen, []string{"1:1ja"}) {
+		t.Fatalf("premature lyrics: %v", seen)
+	}
+	follow(Status{ID: "3", Loading: true})
+	if !reflect.DeepEqual(seen, []string{"1:1ja", "3:3ja"}) {
+		t.Fatalf("warm answer missed selection: %v", seen)
+	}
+}
+
+func TestBoundSessionRestrictsQueueAndRefresh(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	var calls atomic.Int32
-	p := bridge{
-		allowed: map[string]bool{"123": true},
-		session: func() (*amsdk.Session, error) {
-			calls.Add(1)
-			return nil, errors.New("offline")
-		},
+	offline := errors.New("offline")
+	s := &boundSession{ctx: ctx, allowed: map[string]bool{"123": true}, resolve: func(_ context.Context, req playback.Request, refresh bool) (*playback.Stream, error) {
+		if (calls.Add(1) == 2) != refresh {
+			t.Error("invalidation escaped its rendition or was lost")
+		}
+		return nil, offline
+	}}
+	if _, err := s.Resolve(ctx, playback.Request{ID: "456"}); err == nil || calls.Load() != 0 {
+		t.Fatal("unlisted song reached session")
 	}
-	base, closeBridge, err := p.listen(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeBridge()
-	client := http.Client{Timeout: 3 * time.Second}
-	root := base[:strings.LastIndexByte(base, '/')]
-	for _, endpoint := range []string{root + "/resolve/123", base + "/token", base + "/accounts", base + "/resolve/456", base + "/audio/123", base + "/audio/456"} {
-		res, err := client.Get(endpoint)
-		if err != nil {
+	req := playback.Request{ID: "123", Quality: "high"}
+	s.Invalidate(req)
+	for _, r := range []playback.Request{{ID: "123", Quality: "hires"}, req, req} {
+		if _, err := s.Resolve(ctx, r); !errors.Is(err, offline) {
 			t.Fatal(err)
 		}
-		res.Body.Close()
-		if res.StatusCode != http.StatusNotFound || calls.Load() != 0 {
-			t.Fatal("an unauthorized request reached the session")
-		}
 	}
-	res, err := client.Get(base + "/resolve/123")
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != http.StatusServiceUnavailable || calls.Load() != 1 {
-		t.Fatalf("authorized request: %s; session calls: %d", res.Status, calls.Load())
+	cancel()
+	if _, err := s.Resolve(t.Context(), req); err == nil || calls.Load() != 3 || s.Ready() {
+		t.Fatal("detached session still usable")
 	}
 }
 
-func TestLocalSidecarBeforeCatalog(t *testing.T) {
-	t.Parallel()
-	name := filepath.Join(t.TempDir(), "album.01")
-	paths := []string{name + ".m4a"}
-	catalog := func(context.Context, string) (string, error) { return "[00:00.50]online", nil }
-	if err := os.WriteFile(name+".lrc", []byte("[ar:artist]\n[00:02.00][00:01.25]<00:01.25>local\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := readLyrics(t.Context(), "123", paths, "", catalog); !reflect.DeepEqual(got, []Line{{At: 1250 * time.Millisecond, Text: "local"}, {At: 2 * time.Second, Text: "local"}}) {
-		t.Fatalf("local sidecar: %v", got)
-	}
-	if err := os.Remove(name + ".lrc"); err != nil {
-		t.Fatal(err)
-	}
-	if got := readLyrics(t.Context(), "123", paths, "", catalog); !reflect.DeepEqual(got, []Line{{At: 500 * time.Millisecond, Text: "online"}}) {
-		t.Fatalf("catalog fallback: %v", got)
-	}
-}
-
-func TestEnhancedSidecarKeepsOnlyRealWordTimes(t *testing.T) {
-	t.Parallel()
-	lines := parseLyrics("[00:01.00]<00:01.00>星<00:01.27>空<00:02.10>\n[00:03.00]夜\n[00:04.00]<00:04.00>空<00:04.25>港", "")
-	if len(lines) != 3 || !lines[0].Sung || len(lines[0].Words) != 2 || lines[0].Words[1].Start != 1270*time.Millisecond || lines[0].End != 2100*time.Millisecond || lines[1].Sung || lines[2].Sung {
-		t.Fatalf("sidecar timing: %+v", lines)
-	}
-}
-
-func TestBridgeLogsFailureClassOnly(t *testing.T) {
+func TestSessionLogsFailureClassOnly(t *testing.T) {
 	t.Parallel()
 	var log strings.Builder
-	b := bridge{log: slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	b := boundSession{log: slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))}
 	b.failure("audio", context.Canceled)
 	if log.Len() != 0 {
 		t.Fatalf("regular cancellation recorded as a failure: %s", log.String())
@@ -157,17 +140,6 @@ func TestPlayerMotionReadStopsWithEmbeddedBackend(t *testing.T) {
 	}
 }
 
-func TestPlainCatalogLyricsRemainReadableWithoutTiming(t *testing.T) {
-	t.Parallel()
-	catalog := func(context.Context, string) (string, error) {
-		return "\ufeff First line \r\n\r\n  Second line\n", nil
-	}
-	got := readLyrics(t.Context(), "123", nil, "", catalog)
-	if !reflect.DeepEqual(got, []Line{{Text: "First line"}, {Text: "Second line"}}) {
-		t.Fatalf("plain catalog lyrics: %+v", got)
-	}
-}
-
 func TestSongCreditsRequireExactTrackAndKeepKnownIDs(t *testing.T) {
 	t.Parallel()
 	var lib Library
@@ -196,7 +168,7 @@ func TestSongCreditsRequireExactTrackAndKeepKnownIDs(t *testing.T) {
 
 // A partial response's first fragment can end well below net/http's 4 KiB
 // buffer. The decoder must receive it while the next fragment is pending.
-func TestBridgeFlushesShortAudioBeforeUpstreamContinues(t *testing.T) {
+func TestBoundStreamPreservesRangeAndShortAudio(t *testing.T) {
 	t.Parallel()
 	const part = "first fragment"
 	next := make(chan struct{})
@@ -216,21 +188,10 @@ func TestBridgeFlushesShortAudioBeforeUpstreamContinues(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	p := bridge{session: func() (*amsdk.Session, error) { return nil, errors.New("resolver changed") }}
-	p.streams.Store(streamKey{"123", playeripc.Stream{}.Normalized()}, resolvedStream{&playback.Stream{URL: upstream.URL}, upstream.Client()})
-	base, stop, err := p.listen(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
+	st := bindStream(&playback.Stream{URL: upstream.URL}, upstream.Client())
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/audio/123", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Range", "bytes=1-")
-	res, err := http.DefaultClient.Do(req)
+	res, err := st.Open(ctx, http.Header{"Range": {"bytes=1-"}})
 	if err != nil {
 		t.Fatalf("no audio while upstream waited: %v", err)
 	}

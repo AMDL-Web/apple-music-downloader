@@ -20,6 +20,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/internal/db"
+	"amdl/internal/playerrpc"
 	"amdl/internal/wrapper"
 )
 
@@ -65,7 +66,7 @@ func (s *Service) Close() {
 		s.unsub()
 	}
 	s.cancel()
-	s.RevokeActivity()
+	_ = s.RevokeActivity(s.ctx)
 	s.online.close()
 }
 
@@ -83,49 +84,29 @@ func normalizeSongID(raw string) string {
 	return id
 }
 
-func normalizeLevel(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "efficient", "high", "lossless", "hires":
-		return strings.ToLower(strings.TrimSpace(raw))
+func normalizePolicyMode(raw string) playback.QualityMode {
+	switch mode := playback.QualityMode(strings.ToLower(strings.TrimSpace(raw))); mode {
+	case playback.Strict, playback.PreferStability:
+		return mode
 	default:
-		return "hires"
-	}
-}
-
-func normalizeAtmos(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "headphones", "speakers":
-		return strings.ToLower(strings.TrimSpace(raw))
-	default:
-		return ""
-	}
-}
-
-func normalizePolicyMode(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "strict":
-		return "strict"
-	case "stable":
-		return "stable"
-	default:
-		return ""
+		return playback.PreferQuality
 	}
 }
 
 // Resolve resolves an Apple Music catalog song into a direct Apple CDN HLS
 // stream manifest and FairPlay keys for client-side fetching and decryption.
-func (s *Service) Resolve(ctx context.Context, req ResolveRequest) (ResolveResult, error) {
+func (s *Service) Resolve(ctx context.Context, req playerrpc.ResolveRequest) (playerrpc.ResolveResult, error) {
 	songID := normalizeSongID(req.SongID)
 	if songID == "" {
-		return ResolveResult{}, ErrInvalidSongID
+		return playerrpc.ResolveResult{}, ErrInvalidSongID
 	}
 
 	owner, err := s.selectAccount()
 	if err != nil {
-		return ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusServiceUnavailable, Err: err}
+		return playerrpc.ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusServiceUnavailable, Err: err}
 	}
 	if owner == nil {
-		return ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusForbidden}
+		return playerrpc.ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusForbidden}
 	}
 	return s.resolveOnline(ctx, owner, songID, req)
 }
@@ -147,11 +128,22 @@ func (s *Service) Lyrics(ctx context.Context, songID, language string) ([]lyrics
 	if s.cfg.Pool != nil {
 		if mgr := s.cfg.Pool.Manager(); mgr != nil {
 			fallback = func(callCtx context.Context, id string) (string, error) {
-				return mgr.Lyrics(callCtx, id, amcore.LyricsOptions{Language: language, Script: ampapi.DefaultLyricsScript})
+				owner, err := s.selectAccount()
+				if err != nil || owner == nil {
+					return "", err
+				}
+				ctx, cancel := context.WithCancel(amcore.WithAccount(callCtx, owner.scope.AccountID))
+				defer cancel()
+				defer context.AfterFunc(owner.ctx, cancel)()
+				return mgr.Lyrics(ctx, id, amcore.LyricsOptions{Language: language, Script: ampapi.DefaultLyricsScript})
 			}
 		}
 	}
-	lines := readLyrics(ctx, songID, localPaths, language, fallback)
+	lines, err := lyrics.ReadPlayback(ctx, songID, localPaths, language, fallback)
+	// Preserve the existing optional-lyrics response on catalog misses.
+	if err != nil && ctx.Err() == nil && s.cfg.Logger != nil {
+		s.cfg.Logger.Debug("player lyrics unavailable", "song", songID)
+	}
 	if lines == nil {
 		lines = []lyrics.ResolvedLine{}
 	}
@@ -159,23 +151,23 @@ func (s *Service) Lyrics(ctx context.Context, songID, language string) ([]lyrics
 }
 
 // SongCredits resolves artist and album catalog links for songID.
-func (s *Service) SongCredits(ctx context.Context, storefront, songID string) (SongCredits, error) {
+func (s *Service) SongCredits(ctx context.Context, storefront, songID string) (playerrpc.SongCredits, error) {
 	songID = normalizeSongID(songID)
 	if songID == "" {
-		return SongCredits{}, ErrInvalidSongID
+		return playerrpc.SongCredits{}, ErrInvalidSongID
 	}
 	if s.cfg.Song == nil {
-		return SongCredits{}, nil
+		return playerrpc.SongCredits{}, nil
 	}
 	song, err := s.cfg.Song(ctx, storefront, songID)
 	if err != nil {
-		return SongCredits{}, err
+		return playerrpc.SongCredits{}, err
 	}
 	artistID := song.ArtistID
 	if !ampapi.IsCatalogID(artistID) {
 		artistID = ampapi.ArtistIDFromURL(song.ArtistURL)
 	}
-	return SongCredits{
+	return playerrpc.SongCredits{
 		ArtistID:   artistID,
 		AlbumID:    song.AlbumID,
 		ArtistName: song.ArtistName,
@@ -206,7 +198,7 @@ func classifyOnlineError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	if isCandidateMissingErr(err) {
+	if errors.Is(err, playback.ErrNoEnhancedHLS) {
 		return &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: err}
 	}
 	diag := playback.Diagnose(err)

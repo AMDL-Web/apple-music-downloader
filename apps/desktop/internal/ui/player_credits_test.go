@@ -42,7 +42,7 @@ func TestNowPlayingCreditsOpenExactCatalogPagesInSongStorefront(t *testing.T) {
 		},
 	})
 	a.Store.Search.Term = "previous search"
-	p := NewPlayback(true)
+	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
 	// The same name belongs to more than one artist. Never reuse the last search hit.
@@ -87,7 +87,7 @@ func TestNowPlayingRejectsLateSongCredits(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(true)
+	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
 	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"motion_artwork_enabled": false}}

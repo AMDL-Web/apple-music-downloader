@@ -11,7 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
@@ -128,9 +128,9 @@ func placeQualityCodec(on, off []string, item string, y float32) ([]string, []st
 	}
 	if inUse {
 		nextOn := slices.Insert(on, at, item)
-		return nextOn, playeripc.UnusedQualitySlots(nextOn)
+		return nextOn, playerstate.UnusedQualitySlots(nextOn)
 	}
-	return on, playeripc.UnusedQualitySlots(on)
+	return on, playerstate.UnusedQualitySlots(on)
 }
 
 func (d *qualityOrderDrag) settle(now time.Time, on, off []string, px, py float32) {
@@ -147,11 +147,11 @@ func (d *qualityOrderDrag) settle(now time.Time, on, off []string, px, py float3
 // so 24/48 is still Lossless even when Hi-Res is the preferred quality.
 func qualityTitle(q qualityKey, level string) string {
 	switch {
-	case playeripc.IsLosslessCodec(q.codec) && q.rate > 48000:
+	case playerstate.IsLosslessCodec(q.codec) && q.rate > 48000:
 		return locales.PlayerHiRes()
-	case playeripc.IsLosslessCodec(q.codec):
+	case playerstate.IsLosslessCodec(q.codec):
 		return locales.PlayerLossless()
-	case playeripc.IsAtmos(level):
+	case playerstate.IsAtmos(level):
 		return "Dolby Atmos"
 	case level == "high":
 		return locales.PlayerHigh()
@@ -164,30 +164,30 @@ func qualityTitle(q qualityKey, level string) string {
 
 func qualitySlotLabel(slot string) string {
 	switch slot {
-	case playeripc.SlotLocal:
+	case playerstate.SlotLocal:
 		return locales.PlayerLocal()
-	case playeripc.SlotHiRes:
+	case playerstate.SlotHiRes:
 		return locales.PlayerHiRes()
-	case playeripc.SlotLossless:
+	case playerstate.SlotLossless:
 		return locales.PlayerLossless()
-	case playeripc.SlotAtmosBinaural:
+	case playerstate.SlotAtmosBinaural:
 		return locales.PlayerAtmosHeadphones()
-	case playeripc.SlotAtmosDownmix:
+	case playerstate.SlotAtmosDownmix:
 		return locales.PlayerAtmosSpeakers()
-	case playeripc.SlotHigh:
+	case playerstate.SlotHigh:
 		return locales.PlayerHigh()
-	case playeripc.SlotEfficient:
+	case playerstate.SlotEfficient:
 		return locales.PlayerEfficient()
 	default:
 		return locales.PlayerAudioQuality()
 	}
 }
 
-func formatTrackStreamSpec(st playeripc.TrackStream) string {
+func formatTrackStreamSpec(st playerstate.TrackStream) string {
 	if st.Codec == "" {
 		return ""
 	}
-	if st.Slot == playeripc.SlotEfficient {
+	if st.Slot == playerstate.SlotEfficient {
 		if st.BitRate > 0 {
 			return "HE-AAC " + format.Number(float64(st.BitRate)/1000, 0) + " kbps"
 		}
@@ -206,12 +206,12 @@ func playbackQualitySpec(codec string, depth, rate, bitrate int) (string, bool) 
 	return text, gold
 }
 
-func currentStatusStream(st listening.Status) (playeripc.TrackStream, bool) {
-	slot := playeripc.SlotOfStatus(st)
+func currentStatusStream(st listening.Status) (playerstate.TrackStream, bool) {
+	slot := playerstate.SlotOfStatus(st)
 	if slot == "" || st.Codec == "" {
-		return playeripc.TrackStream{}, false
+		return playerstate.TrackStream{}, false
 	}
-	return playeripc.TrackStream{
+	return playerstate.TrackStream{
 		Slot:       slot,
 		LocalIndex: st.Signal.LocalIndex,
 		Codec:      st.Codec,
@@ -229,12 +229,12 @@ func (a *App) savedQualityMenuLists() (on, off []string) {
 			raw = v
 		}
 	}
-	on = playeripc.NormalizeQualityMenu(raw)
-	return on, playeripc.UnusedQualitySlots(on)
+	on = playerstate.NormalizeQualityMenu(raw)
+	return on, playerstate.UnusedQualitySlots(on)
 }
 
 func (a *App) saveQualityMenu(on []string) {
-	encoded := playeripc.EncodeQualityMenu(on)
+	encoded := playerstate.EncodeQualityMenu(on)
 	next := a.Settings
 	next.QualityMenu = encoded
 	a.set.draft.QualityMenu = encoded
@@ -358,15 +358,15 @@ func (a *App) ensureTrackStreams(songID string) {
 // effectiveTrackStreams returns the real playable streams for the active song,
 // ensuring the currently playing rendition is always represented even while
 // the full manifest inventory is still loading.
-func (p *Playback) effectiveTrackStreams(st listening.Status) []playeripc.TrackStream {
-	var list []playeripc.TrackStream
+func (p *Playback) effectiveTrackStreams(st listening.Status) []playerstate.TrackStream {
+	var list []playerstate.TrackStream
 	if p.streamsSong == st.ID {
 		list = p.streamsSig.Get()
 	}
 	cur, hasCur := currentStatusStream(st)
 	if len(list) == 0 {
 		if hasCur {
-			return []playeripc.TrackStream{cur}
+			return []playerstate.TrackStream{cur}
 		}
 		return nil
 	}
@@ -374,11 +374,11 @@ func (p *Playback) effectiveTrackStreams(st listening.Status) []playeripc.TrackS
 		return list
 	}
 	for _, item := range list {
-		if item.Slot == cur.Slot && (cur.Slot != playeripc.SlotLocal || item.LocalIndex == cur.LocalIndex) {
+		if item.Slot == cur.Slot && (cur.Slot != playerstate.SlotLocal || item.LocalIndex == cur.LocalIndex) {
 			return list
 		}
 	}
-	return append([]playeripc.TrackStream{cur}, list...)
+	return append([]playerstate.TrackStream{cur}, list...)
 }
 
 func deckPopoverBackground(coverBg string) s.Color {
@@ -493,7 +493,7 @@ func (a *App) qualityOuterMenu(openMore func()) {
 			rate:       st.Signal.SampleRate,
 			bitrate:    st.Signal.Bitrate,
 			quality:    st.Signal.Quality,
-			pinnedKey:  playeripc.EncodeQualityMenu(on),
+			pinnedKey:  playerstate.EncodeQualityMenu(on),
 			switching:  p.SwitchingStream.Get(),
 			loading:    p.streamsLoading.Get(),
 			streamsLen: len(streams),
@@ -503,16 +503,16 @@ func (a *App) qualityOuterMenu(openMore func()) {
 	ui.DynamicOn(keyFn, func(ok outerKey) {
 		st := p.State.Peek()
 		streams := p.effectiveTrackStreams(st)
-		pinned := playeripc.NormalizeQualityMenu(ok.pinnedKey)
-		activeSlot := playeripc.SlotOfStatus(st)
+		pinned := playerstate.NormalizeQualityMenu(ok.pinnedKey)
+		activeSlot := playerstate.SlotOfStatus(st)
 		activeLocal := st.Signal.LocalIndex
 
 		// Project user's pinned slot order onto the streams actually available
 		// on this song. Multiple local copies expand in place under SlotLocal.
-		var outer []playeripc.TrackStream
-		added := func(it playeripc.TrackStream) bool {
+		var outer []playerstate.TrackStream
+		added := func(it playerstate.TrackStream) bool {
 			for _, x := range outer {
-				if x.Slot == it.Slot && (it.Slot != playeripc.SlotLocal || x.LocalIndex == it.LocalIndex) {
+				if x.Slot == it.Slot && (it.Slot != playerstate.SlotLocal || x.LocalIndex == it.LocalIndex) {
 					return true
 				}
 			}
@@ -530,7 +530,7 @@ func (a *App) qualityOuterMenu(openMore func()) {
 		if cur, hasCur := currentStatusStream(st); hasCur && !added(cur) {
 			matched := cur
 			for _, it := range streams {
-				if it.Slot == cur.Slot && (cur.Slot != playeripc.SlotLocal || it.LocalIndex == cur.LocalIndex) {
+				if it.Slot == cur.Slot && (cur.Slot != playerstate.SlotLocal || it.LocalIndex == cur.LocalIndex) {
 					matched = it
 					break
 				}
@@ -548,12 +548,12 @@ func (a *App) qualityOuterMenu(openMore func()) {
 		ui.Column().Style(s.MinWidth(256), s.Gap(2)).Children(func() {
 			for _, item := range outer {
 				it := item
-				isActive := it.Slot == activeSlot && (it.Slot != playeripc.SlotLocal || it.LocalIndex == activeLocal)
-				isSwitching := ok.switching != "" && ok.switching == it.Slot && (it.Slot != playeripc.SlotLocal || !isActive)
+				isActive := it.Slot == activeSlot && (it.Slot != playerstate.SlotLocal || it.LocalIndex == activeLocal)
+				isSwitching := ok.switching != "" && ok.switching == it.Slot && (it.Slot != playerstate.SlotLocal || !isActive)
 				label := qualitySlotLabel(it.Slot)
 				spec := formatTrackStreamSpec(it)
 				rowKey := "player-stream-" + it.Slot
-				if it.Slot == playeripc.SlotLocal {
+				if it.Slot == playerstate.SlotLocal {
 					rowKey += "-" + strconv.Itoa(it.LocalIndex)
 				}
 				btn := ui.ButtonBase().Key(rowKey).Label(label).Style(
@@ -564,14 +564,14 @@ func (a *App) qualityOuterMenu(openMore func()) {
 					if isActive || p.SwitchStream == nil {
 						return
 					}
-					p.SwitchStream(playeripc.StreamSwitch{
+					p.SwitchStream(playerstate.StreamSwitch{
 						Slot:       it.Slot,
 						LocalIndex: it.LocalIndex,
 						AudioGroup: it.AudioGroup,
 					})
 				})
 				btn.Children(func() {
-					if it.Slot == playeripc.SlotLocal {
+					if it.Slot == playerstate.SlotLocal {
 						ui.Icon(icDownloaded).Style(s.FontSize(13), s.TextColor(deckWhite.Alpha(.85)), s.NoShrink(true))
 					}
 					ui.Text(label).Style(s.TextColor(deckWhite), s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true))
@@ -712,7 +712,7 @@ func (a *App) qualityMoreEditor(goBack func()) {
 					s.Radius(radiusControl), s.BorderWidth(1), s.BorderStyle(s.Dashed), s.BorderColor(deckWhite.Alpha(.18)),
 				).PassThrough(true)
 			})
-			for _, slot := range playeripc.AllStreamSlots {
+			for _, slot := range playerstate.AllStreamSlots {
 				a.qualityCodecRow(box, slot, curLists)
 			}
 			ui.Show(func() bool {
@@ -739,7 +739,7 @@ func (a *App) qualityMoreEditor(goBack func()) {
 	})
 }
 
-func (a *App) streamForSlot(slot string) (playeripc.TrackStream, bool) {
+func (a *App) streamForSlot(slot string) (playerstate.TrackStream, bool) {
 	p := a.Player
 	st := p.State.Get()
 	for _, it := range p.effectiveTrackStreams(st) {
@@ -747,7 +747,7 @@ func (a *App) streamForSlot(slot string) (playeripc.TrackStream, bool) {
 			return it, true
 		}
 	}
-	return playeripc.TrackStream{}, false
+	return playerstate.TrackStream{}, false
 }
 
 func (a *App) qualityCodecRow(box ui.Element, slot string, curLists func() ([]string, []string)) {
@@ -862,9 +862,9 @@ func (a *App) qualityCodecRow(box ui.Element, slot string, curLists func() ([]st
 			}
 			if wasTap && p.SwitchStream != nil {
 				if st, ok := a.streamForSlot(slot); ok {
-					activeSlot := playeripc.SlotOfStatus(p.State.Peek())
+					activeSlot := playerstate.SlotOfStatus(p.State.Peek())
 					if st.Slot != activeSlot {
-						p.SwitchStream(playeripc.StreamSwitch{
+						p.SwitchStream(playerstate.StreamSwitch{
 							Slot:       st.Slot,
 							LocalIndex: st.LocalIndex,
 							AudioGroup: st.AudioGroup,
@@ -938,8 +938,8 @@ func (a *App) qualityCodecRow(box ui.Element, slot string, curLists func() ([]st
 			s.TextColor(qAccent), s.Width(13), s.NoShrink(true),
 		)
 		avail := func() bool { _, ok := a.streamForSlot(slot); return ok }
-		playing := func() bool { return playeripc.SlotOfStatus(p.State.Get()) == slot }
-		if slot == playeripc.SlotLocal {
+		playing := func() bool { return playerstate.SlotOfStatus(p.State.Get()) == slot }
+		if slot == playerstate.SlotLocal {
 			ui.Icon(icDownloaded).Style(
 				s.FontSize(12), s.NoShrink(true),
 				s.TextColor(func() s.Color {

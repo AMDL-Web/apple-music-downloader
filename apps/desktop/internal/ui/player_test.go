@@ -23,11 +23,11 @@ import (
 	"amdl/internal/domain"
 )
 
-func TestPlaybackRequiresComponentAndOwnedLibrary(t *testing.T) {
+func TestPlaybackFollowsBackendAvailability(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, albums := searchApp(t)
-	p := NewPlayback(false)
+	p := NewPlayback()
 	a.Player = p
 	var queue []listening.Track
 	p.Play = func(tracks []listening.Track, start listening.Start) {
@@ -58,12 +58,13 @@ func TestPlaybackRequiresComponentAndOwnedLibrary(t *testing.T) {
 		t.Fatalf("missing album: %v", tt.Texts())
 	}
 	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
-	for _, state := range []struct{ installed, available bool }{{false, true}, {true, false}, {true, true}} {
-		p.Installed.Set(state.installed)
-		p.Available.Set(state.available)
+	for _, available := range []bool{false, true, false, true} {
+		p.Available.Set(available)
 		tt.Frame()
-		if _, ok := tt.Find(locales.PlayerPlay()); ok != (state.installed && state.available) {
-			t.Fatalf("play visible=%v for %+v", ok, state)
+		for _, label := range []string{locales.PlayerPlay(), locales.PlayerPlayAll()} {
+			if _, ok := tt.Find(label); ok != available {
+				t.Fatalf("%q visible=%v with backend available=%v", label, ok, available)
+			}
 		}
 		if after, ok := tt.Find("First track"); !ok || after != r {
 			t.Fatalf("adding the control shifted the title: %v -> %v", r, after)
@@ -117,7 +118,7 @@ func TestPlaybackPreservesBrowserGeometry(t *testing.T) {
 	a.Store.Server.Accounts = []client.Account{{Enabled: true, AppleLibrary: true}}
 	a.Store.Upgrades.Tools = []client.UpgradeTool{{State: client.UpgradeStateRunning}}
 	a.Updater = &updater.Updater{State: updater.PhaseReadyToRestart, Installed: "2.5.4"}
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	a.Store.ApplySnapshot(client.DownloadList{
@@ -180,7 +181,7 @@ func TestPlaybackStopFadesInPlaceAboveConnection(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen, a.PageMotion = ScreenHome, true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Begin([]listening.Track{{ID: "101", Title: "Song", Artist: "Artist"}}, listening.Start{})
 	p.Update(listening.Status{ID: "101", Playing: true, Duration: time.Minute})
@@ -215,7 +216,7 @@ func TestPlaybackHoverKeepsControlsNamedWithoutTooltips(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "101", Title: "Song", Artist: "Artist"}}, listening.Start{})
@@ -249,7 +250,7 @@ func TestNowPlayingEdgesFollowPointerActivity(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "101", Title: "Song"}}, listening.Start{})
@@ -330,7 +331,7 @@ func TestNowPlayingBlocksInputToTheCoveredWindow(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenHome
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "101", Title: "Track"}}, listening.Start{})
@@ -376,7 +377,7 @@ func TestNowPlayingBlocksInputToTheCoveredWindow(t *testing.T) {
 func TestPauseDuringPlaybackStartup(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	var sends []string
 	p.Send = func(cmd string, _ float64) { sends = append(sends, cmd) }
 	p.Begin([]listening.Track{{ID: "101"}, {ID: "102"}}, listening.Start{})
@@ -405,8 +406,7 @@ func TestPlaybackSearchCoverPreservesSongDetails(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(false)
-	p.Available.Set(true)
+	p := NewPlayback()
 	a.Player = p
 	h := client.SearchHit{Type: "song", ID: "101", Name: "An unusually long song name", ArtistName: "Artist", ArtistID: "223", AlbumName: "Album",
 		AlbumID: "337", URL: "https://music.apple.com/jp/song/title/101"}
@@ -424,7 +424,7 @@ func TestPlaybackSearchCoverPreservesSongDetails(t *testing.T) {
 	if !ok {
 		t.Fatalf("no song result: %v", tt.Texts())
 	}
-	p.Installed.Set(true)
+	p.Available.Set(true)
 	tt.Frame()
 	if after, ok := tt.Find(open); !ok || before != after {
 		t.Errorf("adding playback displaced search details: %v -> %v", before, after)
@@ -445,7 +445,7 @@ func TestPlaybackSearchGlyphFollowsSleeveWithoutDimmingArtwork(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen, a.PageMotion, a.Theme = ScreenHome, true, "dark"
-	p := NewPlayback(true)
+	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
 	h := client.SearchHit{Type: "song", ID: "101", Name: "First", ArtworkBgColor: "d98f24"}
@@ -471,7 +471,7 @@ func TestPlaybackSearchGlyphFollowsSleeveWithoutDimmingArtwork(t *testing.T) {
 		t.Fatalf("play target moved with the sleeve: %v -> %v", target, moved)
 	}
 	withPlayer := cloneRGBA(tt.Image())
-	p.Installed.Set(false)
+	p.Available.Set(false)
 	tt.Advance(time.Second)
 	// Only a small patch around the glyph should change, left of the
 	// stationary target's center as the sleeve slides away from the disc.
@@ -493,7 +493,7 @@ func TestPlaybackDragSeeksOnceAndOnlyWithinTheSameSelection(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Begin([]listening.Track{{ID: "101"}, {ID: "102"}}, listening.Start{})
 	st := listening.Status{ID: "101", Playing: true, Duration: 100 * time.Second}
@@ -545,7 +545,7 @@ func TestPlaybackDragSeeksOnceAndOnlyWithinTheSameSelection(t *testing.T) {
 func TestTransportAnimatesGlyphsInsideFixedTargets(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	p.Begin([]listening.Track{{ID: "1"}, {ID: "2"}}, listening.Start{})
 	var commands []string
 	p.Send = func(cmd string, _ float64) { commands = append(commands, cmd) }
@@ -617,7 +617,7 @@ func TestPlaybackControlsStayPutAndSpaceDoesNotRepeatSkip(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.PageMotion = true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	var sends []string
 	p.Send = func(cmd string, _ float64) { sends = append(sends, cmd) }
@@ -684,7 +684,7 @@ func TestNowPlayingQueuePositionAndEmptyLyrics(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenHome
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	q := make([]listening.Track, 40)
 	for i := range q {
@@ -723,7 +723,7 @@ func TestNowPlayingQueuePositionAndEmptyLyrics(t *testing.T) {
 func TestPlaybackVolumeDragAppliesBeforeRelease(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	p.Begin([]listening.Track{{ID: "101"}}, listening.Start{Volume: .9})
 	var sent []float64
 	p.Send = func(action string, v float64) {
@@ -762,7 +762,7 @@ func TestPlaybackPlayAllUsesVisibleTrackOrder(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, hits := searchApp(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	var got []listening.Track
 	var selected listening.Start
@@ -782,7 +782,7 @@ func TestPlaybackPlayAllUsesVisibleTrackOrder(t *testing.T) {
 	a.Sync()
 	tt.Frame()
 	if _, ok := tt.Find(locales.PlayerPlayAll()); ok {
-		t.Fatal("remote library has a playback action")
+		t.Fatal("playback action available before backend connection")
 	}
 	p.Available.Set(true)
 	p.State.Set(listening.Status{Shuffle: true, Repeat: 1})
@@ -832,7 +832,7 @@ func TestPlaybackPlaylistChangesArtworkWithTheSong(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := searchApp(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Play = p.Begin
 	page := &a.Store.Search.Album
@@ -863,7 +863,7 @@ func TestPlaybackCoverLeavesMiniWithoutFlashingAtDestination(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen, a.PageMotion = ScreenHome, true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "1", Title: "Track"}}, listening.Start{})
@@ -907,7 +907,7 @@ func TestPlaybackPaneFadesWithTheReturningCover(t *testing.T) {
 	capture := func(pane playerPane) (*image.RGBA, *image.RGBA) {
 		a, _ := newTestApp(remoteSettings())
 		a.Screen, a.PageMotion = ScreenHome, true
-		p := NewPlayback(true)
+		p := NewPlayback()
 		a.Player = p
 		p.Available.Set(true)
 		p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{})
@@ -942,7 +942,7 @@ func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen, a.PageMotion = ScreenHome, true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "1", Title: "Song"}, {ID: "2", Title: "Next song"}}, listening.Start{})
@@ -1061,7 +1061,7 @@ func TestPlaybackSkipsCoveredPageAndRestoresOnStop(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen, a.PageMotion = ScreenHome, true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "1", Title: "First"}}, listening.Start{})
@@ -1169,7 +1169,7 @@ func TestTitleBarPlayerStaysCenteredAcrossAlbumTransitions(t *testing.T) {
 	a.PageMotion = true
 	a.Settings.HideSidebar = true
 	a.Screen = ScreenQueue
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	var action string
@@ -1343,7 +1343,7 @@ func TestTitleBarSidebarToggleKeepsBackClearAndPlayerLevel(t *testing.T) {
 		ID: "1857845141", Title: "Suisei", ArtistName: "Hoshimachi Suisei", Storefront: "jp", TrackCount: 1,
 		Tracks: []client.AlbumTrack{{ID: "1857845142", TrackNumber: 1, Name: "Suisei", DurationMS: 225000}},
 	}
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "t1", Title: "Chatter Chatter", Artist: "Houshou Marine & Hoshimachi Suisei"}}, listening.Start{})
@@ -1440,7 +1440,7 @@ func TestPlaybackQueueOriginsMatchRingo(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := searchApp(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
 	var gotQ []listening.Track
@@ -1544,7 +1544,7 @@ func TestTrackPlayButtonCenteredWithoutBox(t *testing.T) {
 	ui.TakeTurn(t)
 	a, albums := searchApp(t)
 	a.Theme = "dark"
-	p := NewPlayback(true)
+	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
 	playedIdx := -1
@@ -1633,7 +1633,7 @@ func TestRightsRestrictedTracksDisablePlaybackAndSkipQueue(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Settings.HideSidebar = true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
 	var played []listening.Track

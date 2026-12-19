@@ -1,5 +1,3 @@
-//go:build !js
-
 package ui
 
 import (
@@ -14,7 +12,7 @@ import (
 func TestPlaybackQueueJumpAndRetry(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	q := []listening.Track{{ID: "11"}, {ID: "22"}, {ID: "33"}}
 	p.Play = p.Begin
 	var sent listening.Command
@@ -34,17 +32,20 @@ func TestPlaybackQueueJumpAndRetry(t *testing.T) {
 	if sent.Action != "previous" {
 		t.Fatalf("cannot return to previous song: %v", sent)
 	}
-	p.Update(listening.Status{ID: "22", Index: 1, Failure: "component"})
-	p.Resume()
-	if !slices.Equal(p.order.Peek(), q) || p.Current().ID != "22" || !p.State.Peek().Loading || !p.HasNext() {
-		t.Fatalf("restart lost queue or cursor: %v, %+v", p.order.Peek(), p.State.Peek())
+	for _, failure := range []string{"session", "account"} {
+		sent = listening.Command{}
+		p.Update(listening.Status{ID: "22", Index: 1, Failure: failure})
+		p.Resume()
+		if sent.Action != "" || !slices.Equal(p.order.Peek(), q) || p.Current().ID != "22" || !p.State.Peek().Loading || !p.HasNext() {
+			t.Fatalf("retry after %s: command=%v queue=%v status=%+v", failure, sent, p.order.Peek(), p.State.Peek())
+		}
 	}
 }
 
 func TestPlaybackQueueKeepsRepeatedTrackMetadata(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	q := []listening.Track{{ID: "11", Title: "First occurrence"}, {ID: "22"}, {ID: "11", Title: "Another occurrence"}}
 	p.Begin(q, listening.Start{})
 	p.Update(listening.Status{ID: "11", Order: []int{0, 1, 2}, Playing: true})

@@ -1,33 +1,29 @@
-//go:build !js
-
-package main
+package listening
 
 import (
-	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
 
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 )
 
-// The SDK delivers ordered activity off the mixer thread. Share the status
-// pipe with the control loop without ever giving the component a login.
+// The SDK delivers ordered activity off the mixer thread. Serialize it
+// with control-loop updates, including the last stop during Player.Close.
 type playerOutput struct {
 	mu      sync.Mutex
-	enc     *json.Encoder
-	cancel  func()
+	report  func(Status)
 	plan    atomic.Pointer[playOrder]
 	history bool
 	active  string // start accepted while history was enabled
 }
 
-func (o *playerOutput) write(st playeripc.Status) error {
+func (o *playerOutput) write(st Status) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.enc.Encode(st)
+	o.report(st)
 }
 
 func (o *playerOutput) setHistory(enabled bool) {
@@ -39,7 +35,7 @@ func (o *playerOutput) setHistory(enabled bool) {
 	}
 }
 
-func (o *playerOutput) send(e playeripc.Activity) {
+func (o *playerOutput) send(e playerstate.Activity) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if !o.history {
@@ -53,21 +49,19 @@ func (o *playerOutput) send(e playeripc.Activity) {
 	} else if e.Kind == "end" {
 		o.active = ""
 	}
-	if err := o.enc.Encode(playeripc.Status{Activity: &e}); err != nil {
-		o.cancel()
-	}
+	o.report(Status{Activity: &e})
 }
 
 func (o *playerOutput) Start(song activity.Song, pos time.Duration, resumed bool) {
 	// AMDL owns the shuffle order. The SDK sees the already reordered queue.
-	o.send(playeripc.Activity{Kind: "start", ID: song.ID, Position: pos, Duration: song.Duration,
+	o.send(playerstate.Activity{Kind: "start", ID: song.ID, Position: pos, Duration: song.Duration,
 		Resumed: resumed, Repeat: song.Mode.Repeat, Shuffle: o.plan.Load().shuffle})
 }
 
 func (o *playerOutput) End(id string, pos time.Duration, reason int, duration time.Duration) {
-	o.send(playeripc.Activity{Kind: "end", ID: id, Position: pos, Duration: duration, Reason: reason})
+	o.send(playerstate.Activity{Kind: "end", ID: id, Position: pos, Duration: duration, Reason: reason})
 }
 
 func (o *playerOutput) Seek(id string, from, to, duration time.Duration) {
-	o.send(playeripc.Activity{Kind: "seek", ID: id, From: from, Position: to, Duration: duration})
+	o.send(playerstate.Activity{Kind: "seek", ID: id, From: from, Position: to, Duration: duration})
 }
