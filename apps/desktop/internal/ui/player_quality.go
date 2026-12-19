@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"math"
+	"runtime"
 	"slices"
 	"strconv"
 	"time"
@@ -101,7 +102,7 @@ func (b qOrderBlocks) top(inUse bool, i int) float32 {
 	return y
 }
 
-func placeQualityCodec(on, off []string, item string, y float32) ([]string, []string) {
+func (a *App) placeQualityCodec(on, off []string, item string, y float32) ([]string, []string) {
 	other := func(v string) bool { return v == item }
 	on, off = slices.DeleteFunc(slices.Clone(on), other), slices.DeleteFunc(slices.Clone(off), other)
 	best, inUse, at := math.Inf(1), true, len(on)
@@ -127,10 +128,9 @@ func placeQualityCodec(on, off []string, item string, y float32) ([]string, []st
 		try(false, i)
 	}
 	if inUse {
-		nextOn := slices.Insert(on, at, item)
-		return nextOn, playerstate.UnusedQualitySlots(nextOn)
+		on = slices.Insert(on, at, item)
 	}
-	return on, playerstate.UnusedQualitySlots(on)
+	return on, a.qualitySlots(playerstate.UnusedQualitySlots(on))
 }
 
 func (d *qualityOrderDrag) settle(now time.Time, on, off []string, px, py float32) {
@@ -222,6 +222,17 @@ func currentStatusStream(st listening.Status) (playerstate.TrackStream, bool) {
 	}, true
 }
 
+// Browser playback only offers streams. Keep the local slot out of both
+// blocks, including their numbering and drag targets, without mutating defaults.
+func (a *App) qualitySlots(slots []string) []string {
+	if a.BrowserConsole || runtime.GOOS == "js" {
+		if i := slices.Index(slots, playerstate.SlotLocal); i >= 0 {
+			return slices.Concat(slots[:i], slots[i+1:])
+		}
+	}
+	return slots
+}
+
 func (a *App) savedQualityMenuLists() (on, off []string) {
 	raw := a.Settings.QualityMenu
 	if a.Player != nil && a.Player.qualityMenu != nil {
@@ -229,8 +240,11 @@ func (a *App) savedQualityMenuLists() (on, off []string) {
 			raw = v
 		}
 	}
-	on = playerstate.NormalizeQualityMenu(raw)
-	return on, playerstate.UnusedQualitySlots(on)
+	on = a.qualitySlots(playerstate.NormalizeQualityMenu(raw))
+	if len(on) == 0 { // An older browser could pin only the local slot.
+		on = a.qualitySlots(playerstate.DefaultQualityMenuSlots)
+	}
+	return on, a.qualitySlots(playerstate.UnusedQualitySlots(on))
 }
 
 func (a *App) saveQualityMenu(on []string) {
@@ -698,7 +712,7 @@ func (a *App) qualityMoreEditor(goBack func()) {
 			d.setDragAt(at)
 			origin := box.Bounds()
 			py := at.Y - origin.Y
-			nextOn, nextOff := placeQualityCodec(d.on, d.off, d.item, py-d.grabY+qOrderRow/2)
+			nextOn, nextOff := a.placeQualityCodec(d.on, d.off, d.item, py-d.grabY+qOrderRow/2)
 			if !slices.Equal(nextOn, d.on) || !slices.Equal(nextOff, d.off) {
 				d.on, d.off = nextOn, nextOff
 				d.bump()
@@ -713,7 +727,7 @@ func (a *App) qualityMoreEditor(goBack func()) {
 			d.setDragAt(at)
 			origin := box.Bounds()
 			px, py := at.X-origin.X, at.Y-origin.Y
-			d.on, d.off = placeQualityCodec(d.on, d.off, item, py-d.grabY+qOrderRow/2)
+			d.on, d.off = a.placeQualityCodec(d.on, d.off, item, py-d.grabY+qOrderRow/2)
 			on, off := d.on, d.off
 			d.settle(c.Now(), on, off, px, py)
 			a.scheduleQualityLandClear(c)
@@ -742,7 +756,7 @@ func (a *App) qualityMoreEditor(goBack func()) {
 					s.Radius(radiusControl), s.BorderWidth(1), s.BorderStyle(s.Dashed), s.BorderColor(deckWhite.Alpha(.18)),
 				).PassThrough(true)
 			})
-			for _, slot := range playerstate.AllStreamSlots {
+			for _, slot := range a.qualitySlots(playerstate.AllStreamSlots) {
 				a.qualityCodecRow(box, slot, curLists)
 			}
 			ui.Show(func() bool {
