@@ -95,6 +95,11 @@ runner. Compare with `make cover COVER_EXEC=` to check the unsplit baseline.
 Use the merged `build/cover/coverage.out` for coverage, not an individual
 process's percentage. `make test` and targeted retries stay unsplit.
 
+With a local GPU and `motion-lint`, `make verify` and visual edits under
+`make verify-changed` also check five transitions and four static gradients.
+`make verify-gpu` requires the local setup instead of skipping it. CI needs
+no GPU; its CPU probes still check every sampled frame.
+
 ## Tests
 
 | Layer | Where | Notes |
@@ -128,10 +133,13 @@ are contracts.
 | A real install with only a status getter | [TestOnDemandInstallAndVersionMismatch](internal/wasmconsole/manager_test.go) | `testwait.Until` returns the terminal snapshot and reports stalled progress. |
 | A backend update after an optimistic UI change | [TestTheKeyboardAndMenuMoveAQueuedJob](apps/desktop/internal/ui/queueorder_test.go) | Wait for persisted order, then lay out the next frame. |
 | A drag animation | [TestQueuedJobDragPreservesGrabAndLandsWithoutDoubleOffset](apps/desktop/internal/ui/queueorder_test.go) | `ui.NewTester` + `tt.Advance` + geometry at release. |
+| A one-frame flash | [TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass](apps/desktop/internal/ui/custom_theme_test.go) | `testPixel` / `testRegion` in device pixels; compare against the full frame with `AMDL_VERIFY_UI_REGIONS=1`. |
+| A whole GPU transition | [TestGPUMotion](apps/desktop/internal/app/gpu_motion_test.go) | Check the trigger, motion and landing in a scene-specific region; inject a bad frame to test the detector. |
 | A live browser feed | [a submitted job runs to done while Activity watches](apps/console/e2e/tests/download.spec.mjs) | Advance the demo with `world.step` and observe the same row. |
 
 ```sh
 go test -race -shuffle=on -count=20 -run '^TestSingleSongRunsFillDownloadWindow$' ./internal/jobs
+AMDL_VERIFY_UI_REGIONS=1 go test -count=1 ./apps/desktop/internal/ui
 ```
 
 ## Pull requests

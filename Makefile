@@ -167,7 +167,13 @@ i18n-check: ## Check desktop i18n catalogs for missing keys and placeholder mism
 
 # The developer subset omits packaging, the browser build and the vulnerability scan.
 COMMON_CHECKS = vet i18n-check lint
-verify: fmt-check $(COMMON_CHECKS) test node-test ## Format, vet, i18n check, staticcheck, the Go tests and the Node tests
+verify: fmt-check $(COMMON_CHECKS) test node-test ## Run local checks, including GPU tests when available
+	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu-auto
+
+.PHONY: verify-gpu
+verify-gpu: ## Require hardware GPU motion tests and spatial banding checks
+	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu
+
 .PHONY: ci-go-checks
 ci-go-checks: fmt-check build $(COMMON_CHECKS) tui-web vuln
 ci-checks: ci-go-checks node-test ## Full checks excluding Go test and race
