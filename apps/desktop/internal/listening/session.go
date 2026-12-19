@@ -240,6 +240,10 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 	var failure error
 	var switchFailure string
 	lastSongID := ""
+	// The engine checks the activation under its lock, even if a handoff
+	// happens between this status post and the next pointer event.
+	var target *playerstate.SeekTarget
+	engine := p.Engine()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -252,7 +256,15 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 			src.override.Store(nil)
 		}
 		lastSongID = s.Song.CatalogID
+		if token := s.Token; token == 0 {
+			target = nil
+		} else if target == nil || target.Token != token {
+			target = &playerstate.SeekTarget{Token: token, Prepare: func(pos time.Duration) {
+				engine.PrepareSeek(token, pos)
+			}}
+		}
 		st := Status{
+			SeekTarget:  target,
 			SelectionID: selectionID,
 			PrefetchID:  s.PrefetchID,
 			ID:          s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing, Loading: s.Loading || s.Starved,
@@ -348,7 +360,11 @@ func control(p *player.Player, c Command) error {
 	case "resume":
 		return p.Resume()
 	case "seek":
-		return p.Seek(time.Duration(c.Value * float64(time.Second)))
+		err := p.SeekFor(c.SeekToken, time.Duration(c.Value*float64(time.Second)))
+		if c.SeekToken != 0 && errors.Is(err, context.Canceled) {
+			return nil // release from a retired activation
+		}
+		return err
 	case "volume":
 		p.Engine().SetVolume(c.Value)
 	}

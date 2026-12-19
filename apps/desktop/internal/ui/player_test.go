@@ -16,6 +16,7 @@ import (
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
@@ -667,6 +668,10 @@ func TestPlaybackDragSeeksOnceAndOnlyWithinTheSameSelection(t *testing.T) {
 	a.Player = p
 	p.Begin([]listening.Track{{ID: "101"}, {ID: "102"}}, listening.Start{})
 	st := listening.Status{ID: "101", Playing: true, Duration: 100 * time.Second}
+	var hints []time.Duration
+	st.SeekTarget = &playerstate.SeekTarget{Token: 1, Prepare: func(pos time.Duration) {
+		hints = append(hints, pos)
+	}}
 	p.Update(st)
 	var seeks []float64
 	p.Send = func(cmd string, v float64) {
@@ -689,14 +694,35 @@ func TestPlaybackDragSeeksOnceAndOnlyWithinTheSameSelection(t *testing.T) {
 		tt.Frame()
 	}
 	drag()
-	if len(seeks) != 0 {
-		t.Fatalf("seek sent while dragging: %v", seeks)
+	if len(seeks) != 0 || len(hints) < 2 || hints[0] < 0 || hints[0] >= 10*time.Second {
+		t.Fatalf("drag should only prepare the pointer positions: hints=%v seeks=%v", hints, seeks)
 	}
+	prepared := hints[len(hints)-1]
 	tt.ReleaseButton(r.Center(), 0)
-	if len(seeks) != 1 || seeks[0] < 49 || seeks[0] > 51 {
-		t.Fatalf("decoder ticks displaced the thumb: %v", seeks)
+	if len(seeks) != 1 || seeks[0] < 49 || seeks[0] > 51 || prepared != time.Duration(seeks[0]*float64(time.Second)) || hints[len(hints)-1] != prepared {
+		t.Fatalf("release must leave the prepared target for Seek: hints=%v seeks=%v", hints, seeks)
 	}
 
+	drag()
+	tt.CancelPress()
+	if len(seeks) != 1 || hints[len(hints)-1] >= 0 {
+		t.Fatalf("canceled drag: hints=%v seeks=%v", hints, seeks)
+	}
+
+	drag()
+	// The same song can restart at the same index before the pointer lifts.
+	st.SeekTarget = &playerstate.SeekTarget{Token: 2, Prepare: func(time.Duration) {
+		t.Error("an earlier drag reached the new activation")
+	}}
+	p.Update(st)
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: r.X + 20, Y: r.Center().Y})
+	tt.ReleaseButton(r.Center(), 0)
+	if len(seeks) != 1 || hints[len(hints)-1] >= 0 {
+		t.Fatalf("superseded drag: hints=%v seeks=%v", hints, seeks)
+	}
+	st.SeekTarget = nil
+	p.Update(st)
 	drag()
 	p.Update(listening.Status{ID: "102", Index: 1, Loading: true})
 	tt.Frame()
