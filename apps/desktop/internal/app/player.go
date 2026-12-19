@@ -242,6 +242,12 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	if start.Origin == (listening.Origin{}) {
 		start.Origin = queue[index].Origin
 	}
+	if start.Account == "" {
+		start.Account = queue[index].Account
+	}
+	if start.Storefront == "" {
+		start.Storefront = queue[index].Storefront
+	}
 	p.SwitchingStream.Set("")
 	p.Begin(queue, start)
 	if err := unlockPlayer(); err != nil {

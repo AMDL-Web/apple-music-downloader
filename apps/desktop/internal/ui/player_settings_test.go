@@ -181,7 +181,7 @@ func testPlaybackQualityPicker(t *testing.T) {
 	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
-	p.TrackStreams = func(_ context.Context, songID string) ([]playerstate.TrackStream, error) {
+	p.TrackStreams = func(_ context.Context, _ listening.Track) ([]playerstate.TrackStream, error) {
 		return []playerstate.TrackStream{
 			{Slot: playerstate.SlotLocal, LocalIndex: 0, Codec: "flac", BitDepth: 24, SampleRate: 96000, Quality: "local"},
 			{Slot: playerstate.SlotHiRes, Codec: "alac", BitDepth: 24, SampleRate: 96000, Quality: "hires"},
@@ -265,7 +265,7 @@ func testPlaybackQualityPicker(t *testing.T) {
 	// Pin only Hi-Res + Atmos, then switch to an AAC-only track: outer menu
 	// must still show the active High Quality stream as fallback.
 	a.saveQualityMenu([]string{playerstate.SlotHiRes, playerstate.SlotAtmosBinaural})
-	p.TrackStreams = func(_ context.Context, _ string) ([]playerstate.TrackStream, error) {
+	p.TrackStreams = func(_ context.Context, _ listening.Track) ([]playerstate.TrackStream, error) {
 		return []playerstate.TrackStream{
 			{Slot: playerstate.SlotHigh, Codec: "aac", BitRate: 256000, Quality: "high"},
 			{Slot: playerstate.SlotEfficient, Codec: "aac", BitRate: 64000, Quality: "efficient"},

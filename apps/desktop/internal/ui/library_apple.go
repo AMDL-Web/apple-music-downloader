@@ -1295,6 +1295,16 @@ func (a *App) appleOpen(kind string, it domain.AppleLibraryItem) func() {
 	return nil
 }
 
+func (a *App) appleLibraryAccount() string {
+	if acct := strings.TrimSpace(a.Store.Library.AppleAccount); acct != "" {
+		return acct
+	}
+	if entry := a.Store.Library.AppleEntry(); entry != nil {
+		return strings.TrimSpace(entry.AccountID)
+	}
+	return ""
+}
+
 // openApplePlaylist opens a playlist of the Apple library on its page, its
 // songs read from the library copy: a playlist the catalog has downloads
 // whole through its catalog link as its hit's, one only the library has
@@ -1311,13 +1321,13 @@ func (a *App) applePage(kind string, it domain.AppleLibraryItem) (client.SearchH
 		if !ok {
 			h = client.SearchHit{Type: "playlist", ID: it.ID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL, TrackCount: it.TrackCount}
 		}
-		return h, store.PageSource{Playlist: it.ID, Account: a.Store.Library.AppleAccount, Version: it.VersionHash}
+		return h, store.PageSource{Playlist: it.ID, Account: a.appleLibraryAccount(), Version: it.VersionHash}
 	}
 	if !ok {
 		h = client.SearchHit{Type: "album", ID: it.CatalogID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL,
 			Resource: a.Store.RecordMark(domain.ResourceAlbum, it.CatalogID)}
 	}
-	return h, store.PageSource{}
+	return h, store.PageSource{Account: a.appleLibraryAccount()}
 }
 
 // appleHit is the search hit an Apple album or playlist with a catalog page
@@ -1353,8 +1363,7 @@ func (a *App) appleFrom(kind string, it domain.AppleLibraryItem) string {
 // of a search tile would, so that the page offers its download; an album
 // without a catalog link opens without one.
 func (a *App) openAppleAlbum(it domain.AppleLibraryItem) {
-	h, _ := a.applePage("albums", it)
-	a.OpenAlbum(h)
+	a.openAlbumFrom(a.applePage("albums", it))
 	a.fromLibraryAlbum = true
 	a.Sync()
 }

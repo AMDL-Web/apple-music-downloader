@@ -3,23 +3,29 @@ package playerrpc
 // ResolveRequest asks the server control plane to resolve a catalog song into a
 // direct Apple CDN HLS manifest and FairPlay content keys.
 type ResolveRequest struct {
-	SongID  string `json:"song_id"`
-	Slot    string `json:"slot,omitempty"`
-	Level   string `json:"level,omitempty"`
-	Policy  string `json:"policy,omitempty"`
-	Atmos   string `json:"atmos,omitempty"`
-	Ahead   bool   `json:"ahead,omitempty"`
-	Refresh bool   `json:"refresh,omitempty"`
+	SongID     string `json:"song_id"`
+	Account    string `json:"account,omitempty"`
+	Storefront string `json:"storefront,omitempty"`
+	Slot       string `json:"slot,omitempty"`
+	Level      string `json:"level,omitempty"`
+	Policy     string `json:"policy,omitempty"`
+	Atmos      string `json:"atmos,omitempty"`
+	Ahead      bool   `json:"ahead,omitempty"`
+	Refresh    bool   `json:"refresh,omitempty"`
 }
 
 type SongRequest struct {
-	SongID string `json:"song_id"`
+	SongID     string `json:"song_id"`
+	Account    string `json:"account,omitempty"`
+	Storefront string `json:"storefront,omitempty"`
 }
 
 type LyricsRequest struct {
-	SongID   string `json:"song_id"`
-	Language string `json:"lang,omitempty"`
-	Ahead    bool   `json:"ahead,omitempty"`
+	SongID     string `json:"song_id"`
+	Account    string `json:"account,omitempty"`
+	Storefront string `json:"storefront,omitempty"`
+	Language   string `json:"lang,omitempty"`
+	Ahead      bool   `json:"ahead,omitempty"`
 }
 
 type CatalogRequest struct {
@@ -92,6 +98,8 @@ type ActivityContainer struct {
 type ActivityEvent struct {
 	Kind       string             `json:"kind"` // "start", "end", "seek"
 	SongID     string             `json:"song_id"`
+	Account    string             `json:"account,omitempty"`
+	Storefront string             `json:"storefront,omitempty"`
 	PositionMS int64              `json:"position_ms"`
 	FromMS     int64              `json:"from_ms,omitempty"`
 	DurationMS int64              `json:"duration_ms,omitempty"`

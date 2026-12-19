@@ -304,25 +304,40 @@ func (a *App) bindQualityOrderRoot(root ui.Element) {
 	})
 }
 
-func (a *App) ensureTrackStreams(songID string) {
+func trackStreamsKey(t listening.Track, fallbackID string) string {
+	id := t.ID
+	if id == "" {
+		id = fallbackID
+	}
+	if id == "" {
+		return ""
+	}
+	if t.ID != id {
+		return id
+	}
+	return t.Account + "\x00" + t.Storefront + "\x00" + id
+}
+
+func (a *App) ensureTrackStreams(t listening.Track) {
 	p := a.Player
-	if p == nil || songID == "" {
+	key := trackStreamsKey(t, t.ID)
+	if p == nil || key == "" {
 		return
 	}
-	if cached, ok := p.streamsCache[songID]; ok {
-		p.streamsSong = songID
+	if cached, ok := p.streamsCache[key]; ok {
+		p.streamsSong = key
 		p.streamsSig.Set(cached)
 		p.streamsLoading.Set(false)
 		return
 	}
-	if p.streamsSong == songID && p.streamsLoading.Peek() {
+	if p.streamsSong == key && p.streamsLoading.Peek() {
 		return
 	}
 	if p.streamsCancel != nil {
 		p.streamsCancel()
 		p.streamsCancel = nil
 	}
-	p.streamsSong = songID
+	p.streamsSong = key
 	p.streamsSig.Set(nil)
 	fetch := p.TrackStreams
 	if fetch == nil {
@@ -335,12 +350,12 @@ func (a *App) ensureTrackStreams(songID string) {
 	p.streamsCancel = cancel
 	go func() {
 		defer cancel()
-		streams, err := fetch(ctx, songID)
+		streams, err := fetch(ctx, t)
 		if ctx.Err() != nil {
 			return
 		}
 		c.Post(func() {
-			if p.streamsSong != songID {
+			if p.streamsSong != key {
 				return
 			}
 			p.streamsLoading.Set(false)
@@ -348,7 +363,7 @@ func (a *App) ensureTrackStreams(songID string) {
 				if len(p.streamsCache) > 64 {
 					clear(p.streamsCache)
 				}
-				p.streamsCache[songID] = streams
+				p.streamsCache[key] = streams
 				p.streamsSig.Set(streams)
 			}
 		})
@@ -360,7 +375,7 @@ func (a *App) ensureTrackStreams(songID string) {
 // the full manifest inventory is still loading.
 func (p *Playback) effectiveTrackStreams(st listening.Status) []playerstate.TrackStream {
 	var list []playerstate.TrackStream
-	if p.streamsSong == st.ID {
+	if p.streamsSong == trackStreamsKey(p.current.Peek(), st.ID) {
 		list = p.streamsSig.Get()
 	}
 	cur, hasCur := currentStatusStream(st)
@@ -399,7 +414,7 @@ func (a *App) qualityBadge() {
 			moreMode.Set(false)
 		}
 	})
-	ui.Watch(func() string { return p.State.Get().ID }, func(nextID, prevID string) {
+	ui.Watch(func() string { return trackStreamsKey(p.Current(), p.State.Get().ID) }, func(nextID, prevID string) {
 		if nextID != prevID {
 			open.Set(false)
 			moreMode.Set(false)
@@ -415,8 +430,10 @@ func (a *App) qualityBadge() {
 			moreMode.Set(false)
 			return
 		}
-		if id := p.State.Peek().ID; id != "" {
-			a.ensureTrackStreams(id)
+		if cur := p.current.Peek(); cur.ID != "" {
+			a.ensureTrackStreams(cur)
+		} else if id := p.State.Peek().ID; id != "" {
+			a.ensureTrackStreams(listening.Track{ID: id})
 		}
 	})
 

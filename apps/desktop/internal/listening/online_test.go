@@ -251,3 +251,63 @@ func TestOnlineCacheOptOutDuringQueue(t *testing.T) {
 		t.Fatal("cache cleanup must close both resolvers without revoking the account")
 	}
 }
+
+func TestOnlineSessionFollowsStorefrontAndAccount(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	wrappertest.SeedAccount(t, dir, "cn-default", "cn@example.test", "143465-1,31", "10001", "")
+	wrappertest.SeedAccount(t, dir, "jp-library", "jp@example.test", "143462-1,31", "10002", "")
+	pool, err := wrapper.Open(dir, wrapper.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	pool.SetAccountOrder([]string{"cn-default", "jp-library"})
+
+	l := &Library{}
+	detach := sync.OnceFunc(l.Attach(server.LocalLibrary{Pool: pool, Hints: playback.NewHintStore()}))
+	t.Cleanup(detach)
+	b := l.b
+
+	// Default CN is active first.
+	cnOwner, err := b.selectAccount(Start{Cache: t.TempDir()})
+	if err != nil || cnOwner == nil || cnOwner.scope.AccountID != "cn-default" {
+		t.Fatalf("default owner = %+v, err=%v", cnOwner, err)
+	}
+
+	// Playing a JP album selects the JP account without disabling CN.
+	jpStart := Start{Cache: t.TempDir(), Storefront: "jp"}
+	jpOwner, err := b.selectAccount(jpStart)
+	if err != nil || jpOwner == nil || jpOwner.scope.AccountID != "jp-library" || jpOwner.scope.Storefront != "jp" {
+		t.Fatalf("jp owner = %+v, err=%v", jpOwner, err)
+	}
+	jpSess, err := b.session(t.Context(), jpOwner, false)
+	if err != nil || !jpSess.Ready() {
+		t.Fatalf("jp session = %v, err=%v", jpSess, err)
+	}
+
+	// Unrelated scheduling changes on CN do not revoke an active JP playback owner.
+	pool.SetSchedulingExcluded([]string{"cn-default"})
+	if jpOwner.ctx.Err() != nil || !jpSess.Ready() {
+		t.Fatal("disabling unrelated cn account interrupted jp playback")
+	}
+	pool.SetSchedulingExcluded(nil)
+	if jpOwner.ctx.Err() != nil || !jpSess.Ready() {
+		t.Fatal("re-enabling cn default account interrupted jp playback")
+	}
+
+	// Stream inventory lookup for the active JP track reuses the JP account without closing jpSess.
+	streamAcct, streamSF, _, err := b.selectStreamAccount(Track{ID: "123456", Storefront: "jp"})
+	if err != nil || streamAcct != jpOwner.account || streamSF != "jp" {
+		t.Fatalf("stream account = %v (%q), err=%v", streamAcct, streamSF, err)
+	}
+	if !jpSess.Ready() {
+		t.Fatal("selectStreamAccount closed the active playback session")
+	}
+
+	// Disabling the JP account itself immediately revokes the JP owner.
+	pool.SetSchedulingExcluded([]string{"jp-library"})
+	if jpOwner.ctx.Err() == nil || jpSess.Ready() {
+		t.Fatal("disabling jp account left jp playback alive")
+	}
+}

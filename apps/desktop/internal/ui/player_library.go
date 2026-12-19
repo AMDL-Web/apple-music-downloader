@@ -33,7 +33,7 @@ func (a *App) appleSongPlay(item func() domain.AppleLibraryItem) {
 			ArtistName: it.ArtistName, AlbumName: it.AlbumName, ArtworkURL: it.ArtworkURL, DurationMS: it.DurationMS,
 		}
 		ui.Show(func() bool { return a.canPlaySong(h) }, func() {
-			libraryPlayButton(locales.PlayerPlay()).Description(h.Name).OnClick(func() { a.playSong(h) }).
+			libraryPlayButton(locales.PlayerPlay()).Description(h.Name).OnClick(func() { a.playSong(h, a.appleLibraryAccount()) }).
 				Style(s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Radius(radiusInner),
 					s.Background(s.RGBA(0, 0, 0, .35))).Children(func() {
 				ui.Icon(icPlayerPlay).Style(s.FontSize(17), s.TextColor(deckWhite))

@@ -21,8 +21,9 @@ import (
 // retain an SDK session, tied to a particular login, across queue changes.
 type onlineSource struct {
 	sync.Mutex
-	owner *playbackOwner
-	retry *time.Timer
+	owner  *playbackOwner
+	target playbackTarget
+	retry  *time.Timer
 }
 
 type playbackOwner struct {
@@ -80,15 +81,18 @@ func (b *binding) recheck() {
 	b.online.Lock()
 	defer b.online.Unlock()
 	if b.online.owner != nil {
-		b.selectionLocked()
+		b.selectionLocked(b.online.target)
 	}
 }
 
-func (b *binding) selectionLocked() string {
+func (b *binding) selectionLocked(target playbackTarget) string {
 	s := &b.online
-	id, retry := b.Pool.LocalPlaybackAccount()
+	id, retry := b.Pool.LocalPlaybackAccountFor(target.account, target.storefront)
 	if a := s.owner; a != nil && (a.ctx.Err() != nil || a.scope.AccountID != id) {
 		s.revokeLocked()
+	}
+	if s.owner != nil {
+		s.target = target
 	}
 	if s.retry != nil {
 		s.retry.Stop()
@@ -111,7 +115,8 @@ func (b *binding) selectAccount(start Start) (*playbackOwner, error) {
 	if start.Cache != "" && start.CacheBytes() > 0 {
 		dir = filepath.Join(start.Cache, "resolver")
 	}
-	id := b.selectionLocked()
+	target := normalizeTarget(start.Account, start.Storefront)
+	id := b.selectionLocked(target)
 	if a := s.owner; a != nil && a.dir != dir {
 		if err := a.closeSessions(); err != nil {
 			return nil, err
@@ -130,17 +135,50 @@ func (b *binding) selectAccount(start Start) (*playbackOwner, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(account.Lifetime())
+	s.target = target
 	s.owner = &playbackOwner{
 		ctx: ctx, cancel: cancel, account: account, dir: dir,
 		scope: playback.Scope{AccountID: id, Storefront: info.Region},
 	}
 	context.AfterFunc(ctx, b.recheck)
 	// A login can be replaced between selection and BindPlayback.
-	b.selectionLocked()
+	b.selectionLocked(target)
 	if s.owner == nil {
 		return nil, amsdk.ErrStaleAccount
 	}
 	return s.owner, nil
+}
+
+// selectStreamAccount resolves a PlaybackAccount for stream-inventory lookups
+// without closing or disturbing an active playback queue's session.
+func (b *binding) selectStreamAccount(t Track) (*amcore.PlaybackAccount, string, *cdnhttp.EdgeTransport, error) {
+	s := &b.online
+	s.Lock()
+	defer s.Unlock()
+	if err := b.ctx.Err(); err != nil {
+		return nil, "", nil, err
+	}
+	target := normalizeTarget(t.Account, t.Storefront)
+	id, _ := b.Pool.LocalPlaybackAccountFor(target.account, target.storefront)
+	if id == "" {
+		return nil, "", nil, nil
+	}
+	if a := s.owner; a != nil && a.ctx.Err() == nil && a.scope.AccountID == id {
+		return a.account, a.scope.Storefront, a.edge, nil
+	}
+	mgr := b.Pool.Manager()
+	if mgr == nil {
+		return nil, "", nil, nil
+	}
+	account, err := mgr.BindPlayback(id)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	info, err := account.Info()
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return account, info.Region, nil, nil
 }
 
 // Only resolving an online track needs the SDK session. A live opt-out

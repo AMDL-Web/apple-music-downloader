@@ -10219,12 +10219,16 @@ components:
       required: [song_id]
       properties:
         song_id: {type: string}
+        account: {type: string}
+        storefront: {type: string}
     PlayerLyricsRequest:
       type: object
       additionalProperties: false
       required: [song_id]
       properties:
         song_id: {type: string}
+        account: {type: string}
+        storefront: {type: string}
         lang: {type: string}
         ahead:
           type: boolean
@@ -10251,6 +10255,8 @@ components:
       properties:
         kind: {type: string, enum: [start, end, seek]}
         song_id: {type: string}
+        account: {type: string}
+        storefront: {type: string}
         position_ms: {type: integer}
         from_ms: {type: integer}
         duration_ms: {type: integer}
@@ -10272,6 +10278,10 @@ components:
       required: [song_id]
       properties:
         song_id:
+          type: string
+        account:
+          type: string
+        storefront:
           type: string
         slot:
           type: string

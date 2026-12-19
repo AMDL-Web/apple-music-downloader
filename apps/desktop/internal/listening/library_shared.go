@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -13,7 +14,20 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/apps/desktop/internal/playerstate"
+	"amdl/internal/playerrpc"
 )
+
+type playbackTarget struct {
+	account    string
+	storefront string
+}
+
+func normalizeTarget(account, storefront string) playbackTarget {
+	return playbackTarget{
+		account:    strings.TrimSpace(account),
+		storefront: strings.ToLower(strings.TrimSpace(storefront)),
+	}
+}
 
 // Library binds a queue to one backend. The backend outlives the queue;
 // replacing it revokes all outstanding playback and catalog operations.
@@ -47,16 +61,16 @@ func (l *Library) SongMotion(parent context.Context, storefront, id string) stri
 	return l.localSongMotion(parent, storefront, id)
 }
 
-// TrackStreams returns the concrete playable streams for songID: in standalone
+// TrackStreams returns the concrete playable streams for t: in standalone
 // mode, playable local downloads on disk followed by the song's live Apple
 // Music HLS variants; in remote mode, the remote server's online stream list.
-func (l *Library) TrackStreams(parent context.Context, songID string) ([]playerstate.TrackStream, error) {
+func (l *Library) TrackStreams(parent context.Context, t Track) ([]playerstate.TrackStream, error) {
 	if rb := l.acquireRemote(); rb != nil {
 		ctx, release := rb.catalogRequest(parent)
 		defer release()
-		return RemoteStreams(ctx, rb.player, songID)
+		return RemoteStreams(ctx, rb.player, t)
 	}
-	return l.localTrackStreams(parent, songID)
+	return l.localTrackStreams(parent, t)
 }
 
 // Play blocks off the UI thread until stop, sign-out, backend shutdown or
@@ -83,9 +97,23 @@ func (l *Library) Play(parent context.Context, start Start, commands Controls, r
 		if err := waitOutput(ctx); err != nil {
 			return err
 		}
-		session.ctx, session.scope, session.resolve = rb.ctx, playback.Scope{AccountID: rb.scope}, rb.resolve
-		session.lookup, session.newQueue = rb.player.Lyrics, lyrics.NewRemoteQueue
-		session.record = func(e playerstate.Activity) { l.recordRemoteActivity(rb, e) }
+		target := normalizeTarget(start.Account, start.Storefront)
+		session.ctx = rb.ctx
+		session.scope = playback.Scope{AccountID: rb.scope, Storefront: target.storefront}
+		session.resolve = func(ctx context.Context, req playback.Request, refresh bool) (*playback.Stream, error) {
+			return rb.resolve(ctx, target, req, refresh)
+		}
+		session.lookup = func(ctx context.Context, songID, language string) ([]Line, error) {
+			return rb.player.Lyrics(ctx, playerrpc.LyricsRequest{
+				SongID: songID, Account: target.account, Storefront: target.storefront, Language: language,
+			})
+		}
+		session.newQueue = lyrics.NewRemoteQueue
+		session.record = func(e playerstate.Activity) {
+			e.Account = target.account
+			e.Storefront = target.storefront
+			l.recordRemoteActivity(rb, e)
+		}
 	} else {
 		release, err := l.bindLocal(ctx, cancel, session, unique, &start, commands)
 		if err != nil {

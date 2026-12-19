@@ -77,6 +77,9 @@ func TestAppleLibraryPlaysWithoutOpeningDetails(t *testing.T) {
 				t.Fatalf("play opened a page or failed: screen=%v notice=%v", a.Screen, a.Store.Notice)
 			}
 			track := p.Current()
+			if account := a.appleLibraryAccount(); account == "" || track.Account != account {
+				t.Fatalf("direct %s playback account = %q, library = %q", kind, track.Account, account)
+			}
 			switch kind {
 			case "albums":
 				if track.Origin.Kind != listening.OriginAlbum || track.AlbumID != item.CatalogID || len(p.original) != item.TrackCount {

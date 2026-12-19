@@ -40,7 +40,7 @@ type Playback struct {
 	Play                       func([]listening.Track, listening.Start)
 	SongCredits                func(context.Context, listening.Track) listening.Track
 	SongMotion                 func(ctx context.Context, storefront, songID string) string
-	TrackStreams               func(ctx context.Context, songID string) ([]playerstate.TrackStream, error)
+	TrackStreams               func(ctx context.Context, t listening.Track) ([]playerstate.TrackStream, error)
 	SwitchStream               func(playerstate.StreamSwitch)
 	SwitchingStream            *ui.Signal[string]
 	badgeQuality               *ui.Signal[qualityKey]
@@ -173,7 +173,10 @@ func (p *Playback) Previous() {
 func (p *Playback) play(q []listening.Track, index int) {
 	if index >= 0 && index < len(q) {
 		st := p.State.Peek()
-		p.Play(q, listening.Start{Index: index, Shuffle: st.Shuffle, Repeat: st.Repeat, Origin: q[index].Origin})
+		p.Play(q, listening.Start{
+			Index: index, Shuffle: st.Shuffle, Repeat: st.Repeat,
+			Origin: q[index].Origin, Account: q[index].Account, Storefront: q[index].Storefront,
+		})
 	}
 }
 
@@ -181,7 +184,10 @@ func (p *Playback) play(q []listening.Track, index int) {
 // song in a different queue. Repeat All still applies to the new list.
 func (p *Playback) playAll(q []listening.Track, index int) {
 	if index >= 0 && index < len(q) {
-		start := listening.Start{Index: index, Origin: q[index].Origin}
+		start := listening.Start{
+			Index: index, Origin: q[index].Origin,
+			Account: q[index].Account, Storefront: q[index].Storefront,
+		}
 		if p.State.Peek().Repeat == 2 {
 			start.Repeat = 2
 		}
@@ -409,7 +415,8 @@ func (a *App) pageQueue(page *store.AlbumPage, index int, byAdam map[string]*dom
 			q = append(q, listening.Track{
 				Entry: albumEntry(page.ID, i), ID: t.ID, Title: t.Name, Artist: firstNonEmptyStr(t.ArtistName, album.artist),
 				Album: firstNonEmptyStr(t.AlbumName, album.title), Cover: art, Background: color, Motion: album.motion,
-				Storefront: firstNonEmptyStr(store.LinkStorefront(t.URL), sf), AlbumID: songAlbumID(albumID, t.ID, t.URL), ArtistID: artistID,
+				Storefront: firstNonEmptyStr(store.LinkStorefront(t.URL), sf), Account: page.From.Account,
+				AlbumID: songAlbumID(albumID, t.ID, t.URL), ArtistID: artistID,
 				Duration: time.Duration(t.DurationMS) * time.Millisecond, Origin: origin,
 			})
 		}
@@ -471,10 +478,11 @@ func (a *App) canPlaySong(h client.SearchHit) bool {
 	return r == nil || r.SongState != domain.AudioUnavailable || h.DurationMS > 0
 }
 
-func (a *App) playSong(h client.SearchHit) {
+func (a *App) playSong(h client.SearchHit, account string) {
 	t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
-		Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Storefront: firstNonEmptyStr(store.LinkStorefront(h.URL), a.Store.SearchRegion()),
-		Duration: time.Duration(h.DurationMS) * time.Millisecond}
+		Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Account: account,
+		Storefront: firstNonEmptyStr(a.Store.PlaybackStorefront(h.URL, account), a.Store.SearchRegion()),
+		Duration:   time.Duration(h.DurationMS) * time.Millisecond}
 	t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
 	a.Player.play([]listening.Track{t}, 0)
 }
@@ -484,7 +492,7 @@ func (a *App) playerSearch(h client.SearchHit, sleeve func() s.Transform) {
 		return
 	}
 	ui.Show(func() bool { return a.canPlaySong(h) }, func() {
-		a.playerEntry(h.ID, "", sleeve, func() { a.playSong(h) })
+		a.playerEntry(h.ID, "", sleeve, func() { a.playSong(h, "") })
 	})
 }
 

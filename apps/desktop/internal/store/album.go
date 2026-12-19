@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -82,7 +83,7 @@ func (s *Store) OpenAlbum(h client.SearchHit) { s.OpenAlbumFrom(h, PageSource{})
 // OpenAlbumFrom is OpenAlbum reading the songs from from.
 func (s *Store) OpenAlbumFrom(h client.SearchHit, from PageSource) {
 	p := &s.Search.Album
-	sf := LinkStorefront(h.URL)
+	sf := s.PlaybackStorefront(h.URL, from.Account)
 	key := s.albumCacheKey(h, sf, from)
 	same := p.ID == h.ID && p.key == key && p.From == from
 	e, cached := p.cache.get(key)
@@ -122,6 +123,34 @@ func (s *Store) OpenAlbumFrom(h client.SearchHit, from PageSource) {
 		p.cache.drop(key)
 	}
 	s.readAlbum(false)
+}
+
+// PlaybackStorefront uses the library account when an item has no catalog link.
+func (s *Store) PlaybackStorefront(url, id string) string {
+	if sf := LinkStorefront(url); sf != "" {
+		return sf
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	for _, a := range s.Server.Accounts {
+		if strings.EqualFold(a.ID, id) {
+			if r := strings.ToLower(strings.TrimSpace(a.Region)); r != "" {
+				return r
+			}
+		}
+	}
+	if s.Library.AppleSync != nil {
+		for _, a := range s.Library.AppleSync.Accounts {
+			if strings.EqualFold(a.AccountID, id) {
+				if r := strings.ToLower(strings.TrimSpace(a.Region)); r != "" {
+					return r
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func (p *AlbumPage) stopRead() {
@@ -260,7 +289,7 @@ func (s *Store) ReadPlaybackPage(h client.SearchHit, from PageSource, done func(
 		s.setNotice(locales.StoreNotConnected(), true)
 		return nil
 	}
-	p := &AlbumPage{ID: h.ID, Hit: h, Storefront: LinkStorefront(h.URL), From: from}
+	p := &AlbumPage{ID: h.ID, Hit: h, Storefront: s.PlaybackStorefront(h.URL, from.Account), From: from}
 	read := s.pageRead(p)
 	ctx, cancel := context.WithCancel(s.ctx)
 	go func() {

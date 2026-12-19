@@ -52,13 +52,16 @@ func RemoteSongMotion(parent context.Context, player playerrpc.Service, storefro
 }
 
 // RemoteStreams maps the shared SDK renditions to the host's picker entries.
-func RemoteStreams(parent context.Context, player playerrpc.Service, songID string) ([]playerstate.TrackStream, error) {
-	if !ampapi.IsCatalogID(songID) {
+func RemoteStreams(parent context.Context, player playerrpc.Service, t Track) ([]playerstate.TrackStream, error) {
+	if !ampapi.IsCatalogID(t.ID) {
 		return nil, nil
 	}
+	target := normalizeTarget(t.Account, t.Storefront)
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
-	opts, err := player.Streams(ctx, songID)
+	opts, err := player.Streams(ctx, playerrpc.SongRequest{
+		SongID: t.ID, Account: target.account, Storefront: target.storefront,
+	})
 	if err != nil {
 		return nil, err
 	}

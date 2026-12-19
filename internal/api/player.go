@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
 	"github.com/SyngUp/amcore-hiro-go/schedule"
 
+	"amdl/internal/applemusic"
 	"amdl/internal/playerrpc"
 	"amdl/internal/webplayer"
 )
@@ -43,13 +45,25 @@ func newPlayerCalls() map[string]playerCall {
 		if !catalogIDPattern.MatchString(p.SongID) {
 			return playerrpc.ResolveResult{}, webplayer.ErrInvalidSongID
 		}
+		sf, err := normalizeOptionalStorefront(p.Storefront)
+		if err != nil {
+			return playerrpc.ResolveResult{}, invalidPlayerParams{err}
+		}
+		p.Account = strings.TrimSpace(p.Account)
+		p.Storefront = sf
 		return s.player.Resolve(playerRequestContext(ctx, p.Ahead), p)
 	})
 	bindPlayer(calls, playerrpc.Streams, func(s *Server, ctx context.Context, p playerrpc.SongRequest) ([]stereo.Stream, error) {
 		if !catalogIDPattern.MatchString(p.SongID) {
 			return nil, webplayer.ErrInvalidSongID
 		}
-		streams, err := s.player.Streams(ctx, p.SongID)
+		sf, err := normalizeOptionalStorefront(p.Storefront)
+		if err != nil {
+			return nil, invalidPlayerParams{err}
+		}
+		p.Account = strings.TrimSpace(p.Account)
+		p.Storefront = sf
+		streams, err := s.player.Streams(ctx, p)
 		if streams == nil {
 			streams = []stereo.Stream{}
 		}
@@ -59,7 +73,14 @@ func newPlayerCalls() map[string]playerCall {
 		if !catalogIDPattern.MatchString(p.SongID) {
 			return nil, webplayer.ErrInvalidSongID
 		}
-		lines, err := s.player.Lyrics(playerRequestContext(ctx, p.Ahead), p.SongID, strings.TrimSpace(p.Language))
+		sf, err := normalizeOptionalStorefront(p.Storefront)
+		if err != nil {
+			return nil, invalidPlayerParams{err}
+		}
+		p.Account = strings.TrimSpace(p.Account)
+		p.Storefront = sf
+		p.Language = strings.TrimSpace(p.Language)
+		lines, err := s.player.Lyrics(playerRequestContext(ctx, p.Ahead), p)
 		if lines == nil {
 			lines = []lyrics.ResolvedLine{}
 		}
@@ -156,10 +177,27 @@ func writePlayerError(w http.ResponseWriter, err error) {
 	writeErrorDetails(w, status, code, category, map[string]any{"category": category})
 }
 
+func normalizeOptionalStorefront(raw string) (string, error) {
+	sf := strings.ToLower(strings.TrimSpace(raw))
+	if sf == "" {
+		return "", nil
+	}
+	if !applemusic.ValidStorefront(sf) {
+		return "", fmt.Errorf("storefront must be a two-letter Apple Music storefront code such as us or jp, got %q", sf)
+	}
+	return sf, nil
+}
+
 func validatePlayerActivity(e *playerrpc.ActivityEvent) error {
 	if !catalogIDPattern.MatchString(e.SongID) {
 		return errors.New("song_id must be an Apple Music catalog id (digits)")
 	}
+	sf, err := normalizeOptionalStorefront(e.Storefront)
+	if err != nil {
+		return err
+	}
+	e.Account = strings.TrimSpace(e.Account)
+	e.Storefront = sf
 	switch e.Kind {
 	case "start", "end", "seek":
 	default:
