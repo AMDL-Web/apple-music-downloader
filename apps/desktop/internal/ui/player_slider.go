@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
@@ -88,8 +89,26 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 	}
 	at := ui.NewSignal(ui.Untrack(read))
 	var dragging bool
-	var song string
-	var index int
+	type selection struct {
+		song   string
+		index  int
+		id     uint64
+		target *playerstate.SeekTarget
+	}
+	current := func() selection {
+		st := p.State.Peek()
+		return selection{st.ID, st.Index, st.SelectionID, st.SeekTarget}
+	}
+	var drag selection
+	cancel := func() {
+		if drag.target != nil {
+			drag.target.Prepare(-1)
+		}
+		drag = selection{}
+	}
+	if seek {
+		ui.OnCleanup(cancel)
+	}
 	update := func() {
 		v := at.Peek()
 		if seek {
@@ -140,8 +159,9 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 		switch e.Kind {
 		case ui.PointerPress:
 			if e.Button == 0 {
-				st := p.State.Peek()
-				song, index = st.ID, st.Index
+				if seek {
+					drag = current()
+				}
 				dragging = true
 				down.Set(true)
 			}
@@ -151,9 +171,11 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 			}
 			st := p.State.Peek()
 			if seek {
-				if e.Kind == ui.PointerRelease && song == st.ID && index == st.Index {
+				if e.Kind == ui.PointerRelease && drag == current() && st.Duration > 0 {
+					drag = selection{}
 					update()
 				} else {
+					cancel()
 					at.Set(read())
 				}
 			}
@@ -164,13 +186,17 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 	track.OnChange(func() {
 		if !seek || !dragging {
 			update()
+		} else if drag.target != nil && drag == current() {
+			drag.target.Prepare(time.Duration(at.Peek() * float64(time.Second)))
 		}
 	})
-	ui.Watch(read, func(now, _ float64) {
+	ui.WatchFunc(read, func(now, _ float64) {
 		if !dragging {
 			at.Set(now)
+		} else if seek && drag != current() {
+			cancel()
 		}
-	})
+	}, nil)
 	track.Draw(func(paint *ui.Painter, r ui.Rect) {
 		k := touch.Peek()
 		if track.FocusVisible() {

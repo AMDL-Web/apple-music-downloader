@@ -30,6 +30,7 @@ type Command struct {
 	Action       string
 	Value        float64
 	SelectionID  uint64 // acknowledge manual jumps independently of song IDs
+	SeekToken    uint64 // discard a queued seek if playback has advanced
 	Preferences  *AudioPreferences
 	StreamSwitch *StreamSwitch
 	SwitchID     uint64
@@ -64,8 +65,16 @@ type Activity struct {
 	Origin                   Origin
 }
 
+// SeekTarget belongs to one local engine activation. Drag hints bypass the
+// transport queue and never produce a status or a listening event.
+type SeekTarget struct {
+	Token   uint64
+	Prepare func(time.Duration)
+}
+
 type Status struct {
 	Activity          *Activity // sent alone, in playback order
+	SeekTarget        *SeekTarget
 	SelectionID       uint64
 	ID                string
 	Index             int

@@ -71,6 +71,29 @@ func TestQueueClickPrecedesDecoderAndRetiresWithPage(t *testing.T) {
 	}
 }
 
+func TestSeekReleaseKeepsActivationOrCancelsWhenBusy(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := &App{view: &appui.App{}, log: slog.New(slog.DiscardHandler)}
+	a.initPlayer()
+	p := a.view.Player
+	s := &session{commands: make(chan listening.Command, 1)}
+	a.player.session = s
+	var hints []time.Duration
+	target := &playerstate.SeekTarget{Token: 7, Prepare: func(pos time.Duration) {
+		hints = append(hints, pos)
+	}}
+	p.Update(listening.Status{ID: "1", Duration: time.Minute, SeekTarget: target})
+	p.Send("seek", 12)
+	if len(hints) != 0 || len(s.commands) != 1 {
+		t.Fatal("accepted seek canceled its own hint or missed the transport queue")
+	}
+	p.Send("seek", 20)
+	if cmd := <-s.commands; cmd.SeekToken != 7 || cmd.Value != 12 || len(hints) != 1 || hints[0] >= 0 {
+		t.Fatalf("busy queue must keep the first seek and withdraw the second hint: cmd=%+v hints=%v", cmd, hints)
+	}
+}
+
 func TestNewPlaybackReplacesAudioBeforeWaitingForTeardown(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

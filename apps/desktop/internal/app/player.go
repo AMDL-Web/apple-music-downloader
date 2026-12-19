@@ -195,7 +195,13 @@ func (a *App) sendPlayer(action string, value float64) {
 	if s := a.player.session; s != nil {
 		p := a.view.Player
 		cmd := listening.Command{Action: action, Value: value}
+		var seek *playerstate.SeekTarget
 		switch action {
+		case "seek":
+			seek = p.State.Peek().SeekTarget
+			if seek != nil {
+				cmd.SeekToken = seek.Token
+			}
 		case "resume", "playAt", "next", "previous":
 			if err := unlockPlayer(); err != nil {
 				a.failPlayback(err)
@@ -223,6 +229,9 @@ func (a *App) sendPlayer(action string, value float64) {
 				}
 			}
 		default:
+			if seek != nil {
+				seek.Prepare(-1)
+			}
 			a.log.Warn("player busy", "action", action)
 		}
 	}
@@ -371,6 +380,7 @@ func (a *App) failPlayback(err error) {
 	p.SwitchingStream.Set("")
 	a.log.Warn("player session failed", "queue", a.player.sequence, "reason", playerError(err))
 	st := p.State.Peek()
+	st.SeekTarget = nil
 	st.Playing, st.Loading, st.Switching, st.Failure = false, false, false, "session"
 	p.Update(st)
 	if a.player.off != nil {
