@@ -115,17 +115,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout repository
+        uses: actions/checkout@v7
       # The sandbox and test-runner fixtures use Go, not the app's module graph.
-      - uses: actions/setup-go@v7
+      - name: Set up Go
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: false
-      - uses: actions/setup-node@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: '26'
           package-manager-cache: false
-      - run: make node-test
+      - name: Script tests
+        run: make node-test
 
   # Every Go test (`make test`: unit, integration and the amdl end-to-end
   # scripts) with a coverage summary on the run page (display only: no
