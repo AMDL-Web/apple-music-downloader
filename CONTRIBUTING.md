@@ -70,6 +70,11 @@ detector (`make race`) as parallel jobs, and the console's browser tests
 (`make console-e2e`) as a job of their own. `make help` lists the narrower targets, and
 `make dev` starts the API in simulate mode on `127.0.0.1:18080`, which needs no wrapper.
 
+For desktop playback use `make desktop` or `go run -tags=noheaac ./apps/desktop`.
+The tag disables the player's extra Wasm decoder, not HE-AAC itself: MyGo handles
+HE-AAC through the platform. The extra decoder's JIT cannot run in a hardened
+macOS build. The browser build targets select MyGo's WebCodecs path as well.
+
 The [CI workflow](.github/workflows/ci.yml) also checks release files, Docker and
 upgrades on full runs. It selects Windows and browser tests by changed path
 on PRs. Every `main` push runs browser tests; every full push also tests Windows.

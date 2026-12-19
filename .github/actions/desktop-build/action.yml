@@ -345,6 +345,13 @@ runs:
               hdiutil attach -nobrowse -readonly -mountpoint "$WORK/mnt" "$dmg" >/dev/null
               app="$WORK/mnt/AMDL.app"
               codesign --verify --deep --strict --verbose=2 "$app"
+              # A valid signature alone doesn't exercise HE-AAC. The old
+              # decoder was killed on its first JIT instruction at playback.
+              go version -m "$app/Contents/MacOS/AMDL" > "$WORK/modules"
+              if grep -Fq 'github.com/tetratelabs/wazero' "$WORK/modules"; then
+                echo "::error::$dmg unexpectedly links the HE-AAC Wasm runtime"
+                exit 1
+              fi
               if [ "$MACOS_SIGNED" = "true" ]; then
                 codesign --verify --verbose=2 "$dmg"
                 spctl -a -vv -t exec "$app"

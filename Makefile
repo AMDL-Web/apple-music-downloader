@@ -270,7 +270,9 @@ dist-check: ## Build and render the release files as a release does, for a made-
 # writes apps/desktop/build/<os>-<arch>/. Disk images need macOS and the
 # Windows installer NSIS; elsewhere the CLI skips them with a note.
 DESKTOP_PLATFORMS ?= $(shell $(GO) env GOOS)/$(shell $(GO) env GOARCH)
-DESKTOP_MYGO = cd apps/desktop && DESKTOP_VERSION=$(patsubst v%,%,$(VERSION)) MYGO_LDFLAGS="$(LDFLAGS)" $(GO) tool mygo build
+# Disable only the player's extra Wasm codec registration. MyGo handles
+# HE-AAC through the platform decoder, including in hardened macOS apps.
+DESKTOP_MYGO = cd apps/desktop && GOFLAGS="$${GOFLAGS:+$$GOFLAGS }-tags=noheaac" DESKTOP_VERSION=$(patsubst v%,%,$(VERSION)) MYGO_LDFLAGS="$(LDFLAGS)" $(GO) tool mygo build
 
 desktop: ## Package the desktop app for DESKTOP_PLATFORMS (default: this machine) into apps/desktop/build/
 	@rm -rf apps/desktop/resources/windows-*
