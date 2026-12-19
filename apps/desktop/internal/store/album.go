@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -83,6 +84,9 @@ func (s *Store) OpenAlbum(h client.SearchHit) { s.OpenAlbumFrom(h, PageSource{})
 func (s *Store) OpenAlbumFrom(h client.SearchHit, from PageSource) {
 	p := &s.Search.Album
 	sf := LinkStorefront(h.URL)
+	if sf == "" && from.Account != "" {
+		sf = s.accountRegion(from.Account)
+	}
 	key := s.albumCacheKey(h, sf, from)
 	same := p.ID == h.ID && p.key == key && p.From == from
 	e, cached := p.cache.get(key)
@@ -122,6 +126,30 @@ func (s *Store) OpenAlbumFrom(h client.SearchHit, from PageSource) {
 		p.cache.drop(key)
 	}
 	s.readAlbum(false)
+}
+
+func (s *Store) accountRegion(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	for _, a := range s.Server.Accounts {
+		if strings.EqualFold(a.ID, id) {
+			if r := strings.ToLower(strings.TrimSpace(a.Region)); r != "" {
+				return r
+			}
+		}
+	}
+	if s.Library.AppleSync != nil {
+		for _, a := range s.Library.AppleSync.Accounts {
+			if strings.EqualFold(a.AccountID, id) {
+				if r := strings.ToLower(strings.TrimSpace(a.Region)); r != "" {
+					return r
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func (p *AlbumPage) stopRead() {

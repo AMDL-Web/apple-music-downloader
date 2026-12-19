@@ -1708,3 +1708,54 @@ func TestRightsRestrictedTracksDisablePlaybackAndSkipQueue(t *testing.T) {
 		t.Fatalf("firstPlayable on all-restricted album = (%d, %q), want (-1, \"\")", idx, item)
 	}
 }
+
+func TestLibraryAlbumAndPlaylistPlaybackCarryAccountAndStorefront(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := searchApp(t)
+	a.Store.Server.Accounts = []client.Account{
+		{ID: "cn-default", Region: "cn", Default: true, Enabled: true},
+		{ID: "jp-library", Region: "jp", Enabled: true},
+	}
+	a.Store.Library.AppleAccount = "jp-library"
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	var gotQ []listening.Track
+	var gotStart listening.Start
+	p.Play = func(q []listening.Track, s listening.Start) {
+		gotQ, gotStart = q, s
+		p.Begin(q, s)
+	}
+
+	// Opening an album from the JP library carries both Account and Storefront into Play.
+	a.openAppleAlbum(domain.AppleLibraryItem{
+		ID: "l.jp1", CatalogID: "1802004324", Name: "JP Only Album",
+		URL: "https://music.apple.com/jp/album/jp-only/1802004324",
+	})
+	page := &a.Store.Search.Album
+	page.Status = store.SearchReady
+	page.Album = client.Album{
+		ID: "1802004324", Title: "JP Only Album", Storefront: "jp",
+		Tracks: []client.AlbumTrack{{ID: "1802004325", Name: "JP Track", URL: "https://music.apple.com/jp/song/1802004325"}},
+	}
+	a.playAlbum(0)
+	if gotStart.Account != "jp-library" || gotStart.Storefront != "jp" {
+		t.Fatalf("library album start = %+v, want account=jp-library storefront=jp", gotStart)
+	}
+	if len(gotQ) != 1 || gotQ[0].Account != "jp-library" || gotQ[0].Storefront != "jp" {
+		t.Fatalf("library album queue = %+v", gotQ)
+	}
+
+	// Opening a URL-less library playlist from the JP library still resolves storefront to jp.
+	a.openApplePlaylist(domain.AppleLibraryItem{ID: "p.fav", Name: "Favourite Songs"})
+	page.Status = store.SearchReady
+	page.Album = client.Album{
+		ID: "p.fav", Title: "Favourite Songs",
+		Tracks: []client.AlbumTrack{{ID: "1802004325", Name: "JP Track"}},
+	}
+	a.playAlbum(0)
+	if gotStart.Account != "jp-library" || gotStart.Storefront != "jp" {
+		t.Fatalf("library playlist start = %+v, want account=jp-library storefront=jp", gotStart)
+	}
+}

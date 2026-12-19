@@ -21,8 +21,7 @@ import (
 
 type onlineSource struct {
 	sync.Mutex
-	owner *playbackOwner
-	retry *time.Timer
+	owners map[string]*playbackOwner
 }
 
 type playbackOwner struct {
@@ -37,51 +36,39 @@ type playbackOwner struct {
 func (s *onlineSource) close() {
 	s.Lock()
 	defer s.Unlock()
-	s.revokeLocked()
+	for id := range s.owners {
+		s.revokeOwnerLocked(id)
+	}
 }
 
-func (s *onlineSource) revokeLocked() {
-	if s.retry != nil {
-		s.retry.Stop()
-		s.retry = nil
+func (s *onlineSource) revokeOwnerLocked(id string) {
+	old := s.owners[id]
+	if old == nil {
+		return
 	}
-	if old := s.owner; old != nil {
-		s.owner = nil
-		old.cancel()
-		if old.edge != nil {
-			old.edge.CloseIdleConnections()
-		}
+	delete(s.owners, id)
+	old.cancel()
+	if old.edge != nil {
+		old.edge.CloseIdleConnections()
 	}
 }
 
 func (s *Service) recheckAccount() {
-	s.online.Lock()
-	defer s.online.Unlock()
-	if s.online.owner != nil {
-		s.selectionLocked()
-	}
-}
-
-func (s *Service) selectionLocked() string {
 	if s.cfg.Pool == nil {
-		return ""
+		return
 	}
 	o := &s.online
-	id, retry := s.cfg.Pool.LocalPlaybackAccount()
-	if a := o.owner; a != nil && (a.ctx.Err() != nil || a.scope.AccountID != id) {
-		o.revokeLocked()
+	o.Lock()
+	defer o.Unlock()
+	for id, owner := range o.owners {
+		got, _ := s.cfg.Pool.LocalPlaybackAccountFor(id, "")
+		if owner.ctx.Err() != nil || got != id {
+			o.revokeOwnerLocked(id)
+		}
 	}
-	if o.retry != nil {
-		o.retry.Stop()
-		o.retry = nil
-	}
-	if !retry.IsZero() && o.owner != nil {
-		o.retry = time.AfterFunc(time.Until(retry), s.recheckAccount)
-	}
-	return id
 }
 
-func (s *Service) selectAccount() (*playbackOwner, error) {
+func (s *Service) selectAccount(account, storefront string) (*playbackOwner, error) {
 	if s.cfg.Pool == nil {
 		return nil, nil
 	}
@@ -91,23 +78,29 @@ func (s *Service) selectAccount() (*playbackOwner, error) {
 	if err := s.ctx.Err(); err != nil {
 		return nil, err
 	}
-	id := s.selectionLocked()
-	if o.owner != nil || id == "" {
-		return o.owner, nil
+	id, _ := s.cfg.Pool.LocalPlaybackAccountFor(account, storefront)
+	if id == "" {
+		return nil, nil
+	}
+	if owner := o.owners[id]; owner != nil {
+		if owner.ctx.Err() == nil {
+			return owner, nil
+		}
+		o.revokeOwnerLocked(id)
 	}
 	mgr := s.cfg.Pool.Manager()
 	if mgr == nil {
 		return nil, nil
 	}
-	account, err := mgr.BindPlayback(id)
+	bound, err := mgr.BindPlayback(id)
 	if err != nil {
 		return nil, err
 	}
-	info, err := account.Info()
+	info, err := bound.Info()
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(account.Lifetime())
+	ctx, cancel := context.WithCancel(bound.Lifetime())
 	var edge *cdnhttp.EdgeTransport
 	hc := &http.Client{Timeout: 30 * time.Second}
 	if ct := browsernet.ControlTransport(8); ct != nil {
@@ -116,20 +109,24 @@ func (s *Service) selectAccount() (*playbackOwner, error) {
 		edge = s.cfg.NewPlaybackTransport()
 		hc.Transport = edge
 	}
-	o.owner = &playbackOwner{
+	owner := &playbackOwner{
 		ctx:        ctx,
 		cancel:     cancel,
-		account:    account,
+		account:    bound,
 		edge:       edge,
 		httpClient: hc,
 		scope:      playback.Scope{AccountID: id, Storefront: info.Region},
 	}
+	if o.owners == nil {
+		o.owners = map[string]*playbackOwner{}
+	}
+	o.owners[id] = owner
 	context.AfterFunc(ctx, s.recheckAccount)
-	s.selectionLocked()
-	if o.owner == nil {
+	if got, _ := s.cfg.Pool.LocalPlaybackAccountFor(id, ""); got != id || owner.ctx.Err() != nil {
+		o.revokeOwnerLocked(id)
 		return nil, errors.New("webplayer: playback account changed")
 	}
-	return o.owner, nil
+	return owner, nil
 }
 
 func (owner *playbackOwner) streamOptions(songID string) playback.EnhancedSelectOptions {

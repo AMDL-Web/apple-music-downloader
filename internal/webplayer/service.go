@@ -101,7 +101,7 @@ func (s *Service) Resolve(ctx context.Context, req playerrpc.ResolveRequest) (pl
 		return playerrpc.ResolveResult{}, ErrInvalidSongID
 	}
 
-	owner, err := s.selectAccount()
+	owner, err := s.selectAccount(req.Account, req.Storefront)
 	if err != nil {
 		return playerrpc.ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusServiceUnavailable, Err: err}
 	}
@@ -111,13 +111,14 @@ func (s *Service) Resolve(ctx context.Context, req playerrpc.ResolveRequest) (pl
 	return s.resolveOnline(ctx, owner, songID, req)
 }
 
-// Lyrics returns parsed synced/plain lyrics for songID, checking local
+// Lyrics returns parsed synced/plain lyrics for req.SongID, checking local
 // sidecars first before falling back to Apple Music.
-func (s *Service) Lyrics(ctx context.Context, songID, language string) ([]lyrics.ResolvedLine, error) {
-	songID = normalizeSongID(songID)
+func (s *Service) Lyrics(ctx context.Context, req playerrpc.LyricsRequest) ([]lyrics.ResolvedLine, error) {
+	songID := normalizeSongID(req.SongID)
 	if songID == "" {
 		return nil, ErrInvalidSongID
 	}
+	language := strings.TrimSpace(req.Language)
 	var localPaths []string
 	if s.cfg.Store != nil {
 		if files, _, err := s.cfg.Store.CompletedPaths(ctx, []string{songID}); err == nil {
@@ -128,7 +129,7 @@ func (s *Service) Lyrics(ctx context.Context, songID, language string) ([]lyrics
 	if s.cfg.Pool != nil {
 		if mgr := s.cfg.Pool.Manager(); mgr != nil {
 			fallback = func(callCtx context.Context, id string) (string, error) {
-				owner, err := s.selectAccount()
+				owner, err := s.selectAccount(req.Account, req.Storefront)
 				if err != nil || owner == nil {
 					return "", err
 				}

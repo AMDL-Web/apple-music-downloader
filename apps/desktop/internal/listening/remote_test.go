@@ -3,6 +3,7 @@
 package listening
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -44,7 +45,8 @@ func TestRemoteSessionResolvesDirectOnly(t *testing.T) {
 		}
 		var req playerrpc.Request[playerrpc.ResolveRequest]
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Method != "resolve" ||
-			req.Params.SongID != "1542953977" || req.Params.Level != "hires" || !req.Params.Ahead {
+			req.Params.SongID != "1542953977" || req.Params.Account != "jp-acct" || req.Params.Storefront != "jp" ||
+			req.Params.Level != "hires" || !req.Params.Ahead {
 			t.Errorf("unexpected resolve request: %+v, err=%v", req, err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -69,7 +71,13 @@ func TestRemoteSessionResolvesDirectOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	rb := &remoteBinding{ctx: t.Context(), player: c.Player(), directHTTP: cdn.Client()}
-	session := &boundSession{ctx: rb.ctx, allowed: map[string]bool{"1542953977": true}, resolve: rb.resolve}
+	target := normalizeTarget("jp-acct", "JP")
+	session := &boundSession{
+		ctx: rb.ctx, allowed: map[string]bool{"1542953977": true},
+		resolve: func(ctx context.Context, req playback.Request, refresh bool) (*playback.Stream, error) {
+			return rb.resolve(ctx, target, req, refresh)
+		},
+	}
 	st, err := session.Resolve(t.Context(), playback.Request{ID: "1542953977", Quality: "hires", Ahead: true})
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +133,7 @@ func TestRemoteActivityForwardsContainerInOrderAndDrainsOnExit(t *testing.T) {
 	// Orphan seek before any start is ignored.
 	l.recordRemoteActivity(rb, playerstate.Activity{Kind: "seek", ID: "123", From: time.Second, Position: 5 * time.Second})
 	l.recordRemoteActivity(rb, playerstate.Activity{
-		Kind: "start", ID: "123", Duration: time.Minute,
+		Kind: "start", ID: "123", Account: "jp-acct", Storefront: "jp", Duration: time.Minute,
 		Origin: Origin{Kind: OriginAlbum, ID: "1858184006"},
 	})
 	l.recordRemoteActivity(rb, playerstate.Activity{
@@ -150,8 +158,8 @@ func TestRemoteActivityForwardsContainerInOrderAndDrainsOnExit(t *testing.T) {
 		t.Fatalf("unexpected remote activity order: %+v", posted)
 	}
 	wantC := playerrpc.ActivityContainer{Kind: "album", ID: "1858184006"}
-	if posted[0].Container == nil || *posted[0].Container != wantC {
-		t.Fatalf("start container = %+v, want %+v", posted[0].Container, wantC)
+	if posted[0].Container == nil || *posted[0].Container != wantC || posted[0].Account != "jp-acct" || posted[0].Storefront != "jp" {
+		t.Fatalf("start payload = %+v, want container %+v account=jp-acct storefront=jp", posted[0], wantC)
 	}
 	if posted[1].Container != nil || posted[2].Container != nil {
 		t.Fatalf("non-start events should omit container: %+v", posted)

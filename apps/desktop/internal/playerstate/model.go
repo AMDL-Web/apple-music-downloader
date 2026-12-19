@@ -19,9 +19,11 @@ type Start struct {
 	Cache        string
 	Volume       float64
 	AudioPreferences
-	Shuffle bool
-	Repeat  int
-	Origin  Origin
+	Shuffle    bool
+	Repeat     int
+	Origin     Origin
+	Account    string
+	Storefront string
 }
 
 type Command struct {
@@ -54,6 +56,7 @@ type Signal struct {
 // Only the host can associate it with a signed-in account.
 type Activity struct {
 	Kind, ID                 string
+	Account, Storefront      string
 	Position, From, Duration time.Duration
 	Reason, Repeat           int
 	Shuffle, Resumed         bool

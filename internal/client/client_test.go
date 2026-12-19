@@ -19,6 +19,7 @@ import (
 	"amdl/internal/api"
 	"amdl/internal/api/openapitest"
 	"amdl/internal/domain"
+	"amdl/internal/playerrpc"
 )
 
 // contract is the backend's openapi.yaml. Every fake backend below runs behind
@@ -185,7 +186,7 @@ func TestPlayerRPCRejectsMismatchedRepliesWithoutFallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.Player().Lyrics(t.Context(), "123", "ja"); err == nil || calls != 1 {
+		if _, err := c.Player().Lyrics(t.Context(), playerrpc.LyricsRequest{SongID: "123", Language: "ja"}); err == nil || calls != 1 {
 			t.Errorf("reply %s: got %v after %d calls, want failure without fallback", body, err, calls)
 		}
 	}

@@ -15,7 +15,7 @@ type localLibrary struct{}
 
 func (*Library) localSongCredits(_ context.Context, t Track) Track      { return t }
 func (*Library) localSongMotion(context.Context, string, string) string { return "" }
-func (*Library) localTrackStreams(context.Context, string) ([]playerstate.TrackStream, error) {
+func (*Library) localTrackStreams(context.Context, Track) ([]playerstate.TrackStream, error) {
 	return nil, nil
 }
 func (*Library) bindLocal(context.Context, context.CancelFunc, *boundSession, []string, *Start, Controls) (func(), error) {

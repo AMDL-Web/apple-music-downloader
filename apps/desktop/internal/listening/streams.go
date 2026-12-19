@@ -30,7 +30,8 @@ func playableLocalCodec(raw string) (string, bool) {
 	}
 }
 
-func (l *Library) localTrackStreams(parent context.Context, songID string) ([]playerstate.TrackStream, error) {
+func (l *Library) localTrackStreams(parent context.Context, t Track) ([]playerstate.TrackStream, error) {
+	songID := t.ID
 	if !ampapi.IsCatalogID(songID) {
 		return nil, nil
 	}
@@ -69,18 +70,18 @@ func (l *Library) localTrackStreams(parent context.Context, songID string) ([]pl
 		}
 	}
 
-	owner, err := b.selectAccount(Start{})
-	if err != nil || owner == nil {
+	account, storefront, edge, err := b.selectStreamAccount(t)
+	if err != nil || account == nil {
 		return out, nil
 	}
 
 	var hints playback.AudioHints
 	if b.Hints != nil {
-		hints, _ = b.Hints.Lookup(owner.scope.Storefront, songID)
+		hints, _ = b.Hints.Lookup(storefront, songID)
 	}
 	hc := &http.Client{Timeout: 15 * time.Second}
-	if owner.edge != nil {
-		hc.Transport = owner.edge
+	if edge != nil {
+		hc.Transport = edge
 	} else if b.NewPlaybackTransport != nil {
 		hc.Transport = b.NewPlaybackTransport()
 	}
@@ -89,13 +90,13 @@ func (l *Library) localTrackStreams(parent context.Context, songID string) ([]pl
 		SongID:     songID,
 		HTTPClient: hc,
 		DeviceManifest: func(callCtx context.Context) (string, error) {
-			return owner.account.M3U8(callCtx, songID)
+			return account.M3U8(callCtx, songID)
 		},
 		InvalidateDeviceManifest: func(callCtx context.Context) {
-			owner.account.InvalidateM3U8(callCtx, songID)
+			account.InvalidateM3U8(callCtx, songID)
 		},
 		WebPlaybackFallback: func(callCtx context.Context) ([]hls.AudioVariant, error) {
-			return owner.account.WebPlaybackVariants(callCtx, songID)
+			return account.WebPlaybackVariants(callCtx, songID)
 		},
 	})
 	if err != nil {

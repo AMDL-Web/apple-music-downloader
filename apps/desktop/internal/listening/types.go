@@ -23,6 +23,7 @@ type Track struct {
 	ID, Title, Artist, Album, Cover string
 	Background, Motion              string
 	ArtistID, AlbumID, Storefront   string
+	Account                         string
 	Duration                        time.Duration
 	Origin                          Origin
 }

@@ -91,9 +91,12 @@ func (rb *remoteBinding) forward(ctx context.Context, _ *Library, events <-chan 
 	ForwardRemoteHistory(ctx, events, rb.player)
 }
 
-func (p *remoteBinding) resolve(ctx context.Context, r playback.Request, refresh bool) (*playback.Stream, error) {
+func (p *remoteBinding) resolve(ctx context.Context, target playbackTarget, r playback.Request, refresh bool) (*playback.Stream, error) {
 	level, atmos := playback.SplitAsk(r.Quality)
-	req := playerrpc.ResolveRequest{SongID: r.ID, Level: level, Atmos: atmos, Policy: string(r.Policy.Mode), Ahead: r.Ahead, Refresh: refresh}
+	req := playerrpc.ResolveRequest{
+		SongID: r.ID, Account: target.account, Storefront: target.storefront,
+		Level: level, Atmos: atmos, Policy: string(r.Policy.Mode), Ahead: r.Ahead, Refresh: refresh,
+	}
 	if r.Policy.Mode == playback.Strict && playerstate.IsPlayableOnlineSlot(r.Quality) {
 		req.Slot = r.Quality
 	}

@@ -14,6 +14,8 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/hls"
 
 	"amdl/internal/playerrpc"
+	"amdl/internal/wrapper"
+	"amdl/internal/wrapper/wrappertest"
 )
 
 func TestResolveRequiresOnlinePlaybackAccount(t *testing.T) {
@@ -102,5 +104,49 @@ func TestWebplayerHistoryForwardsContainer(t *testing.T) {
 		!reflect.DeepEqual(events[2]["container-ids"], wantPL) ||
 		events[2]["feature-name"] != activity.DefaultFeature {
 		t.Fatalf("library playlist payload = %+v", events[2])
+	}
+}
+
+func TestSelectAccountMatchesStorefrontAndAccount(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	wrappertest.SeedAccount(t, dir, "cn-main", "cn@example.test", "143465-1,31", "10001", "")
+	wrappertest.SeedAccount(t, dir, "jp-main", "jp@example.test", "143462-1,31", "10002", "")
+	pool, err := wrapper.Open(dir, wrapper.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	pool.SetAccountOrder([]string{"cn-main", "jp-main"})
+
+	svc := New(Config{Pool: pool})
+	defer svc.Close()
+
+	def, err := svc.selectAccount("", "")
+	if err != nil || def == nil || def.scope.AccountID != "cn-main" || def.scope.Storefront != "cn" {
+		t.Fatalf("default owner = %+v, err=%v", def, err)
+	}
+	jp, err := svc.selectAccount("", "jp")
+	if err != nil || jp == nil || jp.scope.AccountID != "jp-main" || jp.scope.Storefront != "jp" {
+		t.Fatalf("jp storefront owner = %+v, err=%v", jp, err)
+	}
+	if def.ctx.Err() != nil {
+		t.Fatal("selecting jp owner should not revoke an already-bound cn owner")
+	}
+	if again, err := svc.selectAccount("jp-main", "jp"); err != nil || again != jp {
+		t.Fatalf("reusing jp owner = %+v, err=%v", again, err)
+	}
+	// Disabling JP revokes only the JP owner; CN stays valid.
+	pool.SetSchedulingExcluded([]string{"jp-main"})
+	if jp.ctx.Err() == nil {
+		t.Fatal("disabled jp owner remained active")
+	}
+	if def.ctx.Err() != nil {
+		t.Fatal("disabling jp revoked unrelated cn owner")
+	}
+	// With JP disabled, a JP request falls back to CN rather than returning the disabled JP account.
+	fallback, err := svc.selectAccount("", "jp")
+	if err != nil || fallback != def {
+		t.Fatalf("disabled jp fallback = %+v, err=%v", fallback, err)
 	}
 }

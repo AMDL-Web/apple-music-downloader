@@ -20,10 +20,13 @@ import (
 )
 
 type fakePlayerService struct {
+	resolveReq playerrpc.ResolveRequest
 	resolveRes playerrpc.ResolveResult
 	resolveErr error
+	streamsReq playerrpc.SongRequest
 	streams    []stereo.Stream
 	streamsErr error
+	lyricsReq  playerrpc.LyricsRequest
 	lyrics     []lyrics.ResolvedLine
 	onRequest  func(context.Context)
 	credits    playerrpc.SongCredits
@@ -49,18 +52,21 @@ func TestPlayerRESTEndpointsRetired(t *testing.T) {
 	}
 }
 
-func (f *fakePlayerService) Resolve(ctx context.Context, _ playerrpc.ResolveRequest) (playerrpc.ResolveResult, error) {
+func (f *fakePlayerService) Resolve(ctx context.Context, req playerrpc.ResolveRequest) (playerrpc.ResolveResult, error) {
+	f.resolveReq = req
 	if f.onRequest != nil {
 		f.onRequest(ctx)
 	}
 	return f.resolveRes, f.resolveErr
 }
 
-func (f *fakePlayerService) Streams(_ context.Context, _ string) ([]stereo.Stream, error) {
+func (f *fakePlayerService) Streams(_ context.Context, req playerrpc.SongRequest) ([]stereo.Stream, error) {
+	f.streamsReq = req
 	return f.streams, f.streamsErr
 }
 
-func (f *fakePlayerService) Lyrics(ctx context.Context, _, _ string) ([]lyrics.ResolvedLine, error) {
+func (f *fakePlayerService) Lyrics(ctx context.Context, req playerrpc.LyricsRequest) ([]lyrics.ResolvedLine, error) {
+	f.lyricsReq = req
 	if f.onRequest != nil {
 		f.onRequest(ctx)
 	}
@@ -95,7 +101,7 @@ func TestPlayerPreservesPrefetchBudgetAcrossHTTP(t *testing.T) {
 		if want.background {
 			ctx = schedule.WithPrefetch(ctx)
 		}
-		if _, err := c.Player().Lyrics(ctx, "12345", "ja"); err != nil {
+		if _, err := c.Player().Lyrics(ctx, playerrpc.LyricsRequest{SongID: "12345", Language: "ja"}); err != nil {
 			t.Fatal(err)
 		}
 		if b := <-got; b != want {
@@ -158,15 +164,24 @@ func TestPlayerRPC(t *testing.T) {
 	}
 	p := c.Player()
 	ctx := t.Context()
-	if res, err := p.Resolve(ctx, playerrpc.ResolveRequest{SongID: "123", Slot: "hires", Refresh: true}); err != nil ||
+	if res, err := p.Resolve(ctx, playerrpc.ResolveRequest{SongID: "123", Account: "jp-acct", Storefront: "JP", Slot: "hires", Refresh: true}); err != nil ||
 		res.BitRate != 1720000 || len(res.Segments) != 1 || res.InitRange == nil || res.InitRange.Length != res.Segments[0].Offset {
 		t.Fatalf("resolve response lost rendition or range metadata: %v", err)
 	}
-	if streams, err := p.Streams(ctx, "123"); err != nil || !slices.Equal(streams, fake.streams) {
+	if fake.resolveReq.Account != "jp-acct" || fake.resolveReq.Storefront != "jp" {
+		t.Fatalf("resolve target = %+v, want account=jp-acct storefront=jp", fake.resolveReq)
+	}
+	if streams, err := p.Streams(ctx, playerrpc.SongRequest{SongID: "123", Account: "jp-acct", Storefront: "JP"}); err != nil || !slices.Equal(streams, fake.streams) {
 		t.Fatalf("streams = %+v, err=%v", streams, err)
 	}
-	if lines, err := p.Lyrics(ctx, "123", "ja"); err != nil || len(lines) != 1 || !lines[0].Sung || lines[0].Text != "Hello" {
+	if fake.streamsReq.Account != "jp-acct" || fake.streamsReq.Storefront != "jp" {
+		t.Fatalf("streams target = %+v, want account=jp-acct storefront=jp", fake.streamsReq)
+	}
+	if lines, err := p.Lyrics(ctx, playerrpc.LyricsRequest{SongID: "123", Account: "jp-acct", Storefront: "JP", Language: "ja"}); err != nil || len(lines) != 1 || !lines[0].Sung || lines[0].Text != "Hello" {
 		t.Fatalf("lyrics = %+v, err=%v", lines, err)
+	}
+	if fake.lyricsReq.Account != "jp-acct" || fake.lyricsReq.Storefront != "jp" {
+		t.Fatalf("lyrics target = %+v, want account=jp-acct storefront=jp", fake.lyricsReq)
 	}
 	if cr, err := p.SongCredits(ctx, "JP", "123"); err != nil || cr != fake.credits {
 		t.Fatalf("credits = %+v, err=%v", cr, err)
@@ -174,14 +189,14 @@ func TestPlayerRPC(t *testing.T) {
 	if motion, err := p.SongMotion(ctx, "jp", "123"); err != nil || motion != fake.motion {
 		t.Fatalf("motion = %q, err=%v", motion, err)
 	}
-	if err := p.RecordActivity(ctx, playerrpc.ActivityEvent{Kind: "start", SongID: "123"}); err != nil {
+	if err := p.RecordActivity(ctx, playerrpc.ActivityEvent{Kind: "start", SongID: "123", Account: "jp-acct", Storefront: "JP"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.RevokeActivity(ctx); err != nil {
 		t.Fatal(err)
 	}
 	srv.Close()
-	if len(fake.activities) != 1 || fake.activities[0].Container != nil || !fake.revoked {
+	if len(fake.activities) != 1 || fake.activities[0].Container != nil || fake.activities[0].Account != "jp-acct" || fake.activities[0].Storefront != "jp" || !fake.revoked {
 		t.Fatalf("activity = %+v, revoke = %v", fake.activities, fake.revoked)
 	}
 }
@@ -197,10 +212,14 @@ func TestPlayerRPCValidation(t *testing.T) {
 		`{"method":"revokeActivity","params":{"song_id":"123"}}`,
 		`{"method":"revokeActivity","params":{},"unknown":true}`,
 		`{"method":"revokeActivity","params":{}} {}`,
+		`{"method":"resolve","params":{"song_id":"123","storefront":"wrong"}}`,
 		`{"method":"streams","params":{"song_id":"123","lang":"ja"}}`,
+		`{"method":"streams","params":{"song_id":"123","storefront":"wrong"}}`,
 		`{"method":"lyrics","params":{"song_id":"abc"}}`,
+		`{"method":"lyrics","params":{"song_id":"123","storefront":"wrong"}}`,
 		`{"method":"credits","params":{"song_id":"123","storefront":"wrong"}}`,
 		`{"method":"recordActivity","params":{"kind":"other","song_id":"123"}}`,
+		`{"method":"recordActivity","params":{"kind":"start","song_id":"123","storefront":"wrong"}}`,
 		`{"method":"recordActivity","params":{"kind":"start","song_id":"123","container":{"kind":"bogus"}}}`,
 	} {
 		if rec := requestJSON(t, routes, http.MethodPost, playerrpc.Path, bad); rec.Code != http.StatusBadRequest {
@@ -232,7 +251,7 @@ func TestPlayerRPCErrorCategory(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, resolveErr := c.Player().Resolve(t.Context(), playerrpc.ResolveRequest{SongID: "123"})
-	_, streamsErr := c.Player().Streams(t.Context(), "123")
+	_, streamsErr := c.Player().Streams(t.Context(), playerrpc.SongRequest{SongID: "123"})
 	for _, err := range []error{resolveErr, streamsErr} {
 		var apiErr *client.APIError
 		if !errors.As(err, &apiErr) || apiErr.Status != 429 || apiErr.Code != string(CodeUpstreamRateLimited) ||

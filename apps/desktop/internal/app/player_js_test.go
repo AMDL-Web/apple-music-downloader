@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/playerstate"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/internal/client"
@@ -45,7 +46,7 @@ func TestBrowserPlayerRebindAndQuitDoNotWaitForRPC(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			_, _ = p.TrackStreams(t.Context(), "123")
+			_, _ = p.TrackStreams(t.Context(), listening.Track{ID: "123"})
 		}()
 		select {
 		case <-started:

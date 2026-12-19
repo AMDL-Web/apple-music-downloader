@@ -16,8 +16,8 @@ const Path = "/api/v1/rpc/player"
 // Service is implemented by both the backend and the typed remote client.
 type Service interface {
 	Resolve(context.Context, ResolveRequest) (ResolveResult, error)
-	Streams(context.Context, string) ([]stereo.Stream, error)
-	Lyrics(context.Context, string, string) ([]lyrics.ResolvedLine, error)
+	Streams(context.Context, SongRequest) ([]stereo.Stream, error)
+	Lyrics(context.Context, LyricsRequest) ([]lyrics.ResolvedLine, error)
 	SongCredits(context.Context, string, string) (SongCredits, error)
 	SongMotion(context.Context, string, string) (string, error)
 	RecordActivity(context.Context, ActivityEvent) error
@@ -70,15 +70,16 @@ func (c Client) Resolve(ctx context.Context, req ResolveRequest) (ResolveResult,
 	return Resolve.call(ctx, c, req)
 }
 
-func (c Client) Streams(ctx context.Context, songID string) ([]stereo.Stream, error) {
-	return Streams.call(ctx, c, SongRequest{SongID: songID})
+func (c Client) Streams(ctx context.Context, req SongRequest) ([]stereo.Stream, error) {
+	return Streams.call(ctx, c, req)
 }
 
-func (c Client) Lyrics(ctx context.Context, songID, language string) ([]lyrics.ResolvedLine, error) {
-	priority, ok := schedule.PriorityFromContext(ctx)
-	return Lyrics.call(ctx, c, LyricsRequest{
-		SongID: songID, Language: language, Ahead: ok && priority == schedule.BackgroundPriority,
-	})
+func (c Client) Lyrics(ctx context.Context, req LyricsRequest) ([]lyrics.ResolvedLine, error) {
+	if !req.Ahead {
+		priority, ok := schedule.PriorityFromContext(ctx)
+		req.Ahead = ok && priority == schedule.BackgroundPriority
+	}
+	return Lyrics.call(ctx, c, req)
 }
 
 func (c Client) SongCredits(ctx context.Context, storefront, songID string) (SongCredits, error) {

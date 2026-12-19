@@ -22,8 +22,9 @@ func ForwardRemoteHistory(ctx context.Context, events <-chan playerstate.Activit
 				return
 			}
 			ev := playerrpc.ActivityEvent{
-				Kind: e.Kind, SongID: e.ID, PositionMS: e.Position.Milliseconds(),
-				FromMS: e.From.Milliseconds(), DurationMS: e.Duration.Milliseconds(),
+				Kind: e.Kind, SongID: e.ID, Account: e.Account, Storefront: e.Storefront,
+				PositionMS: e.Position.Milliseconds(),
+				FromMS:     e.From.Milliseconds(), DurationMS: e.Duration.Milliseconds(),
 				Resumed: e.Resumed, Reason: e.Reason, Shuffle: e.Shuffle, Repeat: e.Repeat,
 			}
 			if e.Kind == "start" {

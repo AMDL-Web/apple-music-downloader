@@ -728,21 +728,68 @@ func (c *Client) playbackChanged() {
 // LocalPlaybackAccount selects the first eligible native login and returns
 // the earliest time a higher-priority account can become eligible again.
 func (c *Client) LocalPlaybackAccount() (string, time.Time) {
+	return c.LocalPlaybackAccountFor("", "")
+}
+
+// LocalPlaybackAccountFor selects the best eligible native login for an
+// optional preferred account ID and/or storefront, falling back to the
+// highest-priority eligible login when no matching account is available.
+// It also returns the earliest time a higher-priority preferred account can
+// recover from a temporary device-limit cooldown.
+func (c *Client) LocalPlaybackAccountFor(account, storefront string) (string, time.Time) {
+	if c == nil {
+		return "", time.Time{}
+	}
+	ordered := c.orderedLocalAccounts()
+	if len(ordered) == 0 {
+		return "", time.Time{}
+	}
+	now := c.now()
+	acct := strings.TrimSpace(account)
+	sf := strings.ToLower(strings.TrimSpace(storefront))
+	if sf == "" && acct != "" {
+		for _, a := range ordered {
+			if strings.EqualFold(a.ID, acct) {
+				sf = strings.ToLower(strings.TrimSpace(a.Region))
+				break
+			}
+		}
+	}
+
 	var retry time.Time
-	if c != nil {
-		now := c.now()
-		for _, a := range c.orderedLocalAccounts() {
-			if !a.Ready || c.isSchedulingExcluded(a.ID) {
+	noteRetry := func(until time.Time) {
+		if !until.IsZero() && (retry.IsZero() || until.Before(retry)) {
+			retry = until
+		}
+	}
+	pick := func(match func(amcore.AccountInfo) bool) (string, bool) {
+		for _, a := range ordered {
+			if !a.Ready || c.isSchedulingExcluded(a.ID) || !match(a) {
 				continue
 			}
 			state := c.health.State(a.ID)
 			if !state.Degraded(now) {
-				return a.ID, retry
+				return a.ID, true
 			}
-			if !state.SessionExpired && (retry.IsZero() || state.DeviceLimitUntil.Before(retry)) {
-				retry = state.DeviceLimitUntil
+			if !state.SessionExpired {
+				noteRetry(state.DeviceLimitUntil)
 			}
 		}
+		return "", false
+	}
+
+	if acct != "" {
+		if id, ok := pick(func(a amcore.AccountInfo) bool { return strings.EqualFold(a.ID, acct) }); ok {
+			return id, retry
+		}
+	}
+	if sf != "" {
+		if id, ok := pick(func(a amcore.AccountInfo) bool { return strings.EqualFold(a.Region, sf) }); ok {
+			return id, retry
+		}
+	}
+	if id, ok := pick(func(amcore.AccountInfo) bool { return true }); ok {
+		return id, retry
 	}
 	return "", time.Time{}
 }
