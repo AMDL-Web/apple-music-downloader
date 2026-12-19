@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -57,11 +58,11 @@ func TestAppleEndpointsClassifyRetries(t *testing.T) {
 	for _, endpoint := range endpoints {
 		for _, status := range statuses {
 			t.Run(fmt.Sprintf("%s %d", endpoint.name, status.code), func(t *testing.T) {
-				var hits int
+				var hosts []string
 				client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
 					switch req.URL.Path {
 					case endpoint.path:
-						hits++
+						hosts = append(hosts, req.URL.Host)
 						resp := jsonResponse(status.code, `{"errors":[]}`)
 						if status.retryAfter != "" {
 							resp.Header.Set("Retry-After", status.retryAfter)
@@ -77,8 +78,16 @@ func TestAppleEndpointsClassifyRetries(t *testing.T) {
 				if err == nil {
 					t.Fatal("expected an error")
 				}
-				if hits != 1 {
-					t.Fatalf("requests to %s = %d, want 1", endpoint.path, hits)
+				wantHits := 1
+				if strings.HasPrefix(endpoint.path, "/v1/catalog/") && status.code != http.StatusNotFound {
+					// Public catalog GET tries amp-api-edge first and falls back once to amp-api on 403/503.
+					wantHits = 2
+				}
+				if len(hosts) != wantHits {
+					t.Fatalf("requests to %s = %v (%d), want %d", endpoint.path, hosts, len(hosts), wantHits)
+				}
+				if wantHits == 2 && (hosts[0] != "amp-api-edge.music.apple.com" || hosts[1] != "amp-api.music.apple.com") {
+					t.Fatalf("fallback host order for %s = %v, want [amp-api-edge.music.apple.com amp-api.music.apple.com]", endpoint.path, hosts)
 				}
 				var marker interface{ NonRetryable() bool }
 				if !errors.As(err, &marker) {

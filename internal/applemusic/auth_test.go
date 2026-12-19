@@ -94,8 +94,9 @@ func TestGetWithUserTokenRetriesOnce401ThenSucceeds(t *testing.T) {
 			return jsonResponse(http.StatusNotFound, "unexpected: "+req.URL.String())
 		}
 		catalogCalls++
-		authHeaders = append(authHeaders, req.Header.Get("Authorization"))
-		if catalogCalls == 1 {
+		auth := req.Header.Get("Authorization")
+		authHeaders = append(authHeaders, auth)
+		if auth == "Bearer "+testWebToken {
 			return jsonResponse(http.StatusUnauthorized, `{"errors":[{"status":"401"}]}`)
 		}
 		return jsonResponse(http.StatusOK, `{"data":[{"id":"song-1","type":"songs","attributes":{"name":"Song","artistName":"Artist","albumName":"Album"},"relationships":{}}]}`)
@@ -108,11 +109,11 @@ func TestGetWithUserTokenRetriesOnce401ThenSucceeds(t *testing.T) {
 	if song.ID != "song-1" {
 		t.Fatalf("song = %+v", song)
 	}
-	if catalogCalls != 2 {
-		t.Fatalf("catalog calls = %d, want 2 (401 then retry)", catalogCalls)
+	if catalogCalls != 3 {
+		t.Fatalf("catalog calls = %d, want 3 (edge 401, primary 401, then refresh retry)", catalogCalls)
 	}
-	if len(authHeaders) != 2 || authHeaders[0] != "Bearer "+testWebToken || authHeaders[0] == authHeaders[1] {
-		t.Fatalf("auth headers = %#v, want the cached token then a different re-minted token", authHeaders)
+	if len(authHeaders) != 3 || authHeaders[0] != "Bearer "+testWebToken || authHeaders[1] != "Bearer "+testWebToken || authHeaders[2] == authHeaders[0] {
+		t.Fatalf("auth headers = %#v, want stale token on edge+primary then a different re-minted token", authHeaders)
 	}
 }
 
@@ -133,8 +134,8 @@ func TestGetWithUserTokenReturnsErrorAfterSingleRetryOn401Twice(t *testing.T) {
 	if _, err := client.SongMetadata(context.Background(), "cn", "song-1"); err == nil {
 		t.Fatal("expected error after repeated 401")
 	}
-	if catalogCalls != 2 {
-		t.Fatalf("catalog calls = %d, want 2 (one retry, no infinite loop)", catalogCalls)
+	if catalogCalls != 3 {
+		t.Fatalf("catalog calls = %d, want 3 (edge 401, primary 401, one refresh retry)", catalogCalls)
 	}
 }
 

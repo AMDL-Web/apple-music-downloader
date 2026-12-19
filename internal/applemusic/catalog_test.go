@@ -31,7 +31,7 @@ func TestCatalogAdaptiveGate(t *testing.T) {
 		var throttleFirst atomic.Bool
 		throttleFirst.Store(true)
 		client.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Hostname() == "amp-api.music.apple.com" && throttleFirst.CompareAndSwap(true, false) {
+			if (req.URL.Hostname() == "amp-api-edge.music.apple.com" || req.URL.Hostname() == "amp-api.music.apple.com") && throttleFirst.CompareAndSwap(true, false) {
 				resp := jsonResponse(http.StatusTooManyRequests, `{"message":"too many requests"}`)
 				resp.Request = req
 				return resp, nil

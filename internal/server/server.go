@@ -292,6 +292,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Gate:                   catalog.RequestGate(),
 		DeveloperTokenProvider: catalog.WebTokenProvider(),
 		TokenTTL:               cfg.Catalog.TokenTTL(),
+		EdgeAPIBase:            ampapi.DefaultEdgeAPIBase,
 	})
 	wrapperClient, err := wrapper.Open(accountsDir, wrapper.OpenOptions{
 		KeyCacheDir: keysDir,

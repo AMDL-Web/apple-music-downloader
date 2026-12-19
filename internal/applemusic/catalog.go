@@ -127,6 +127,7 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 		Gate:                   gate,
 		RetryDelay:             func(h http.Header) time.Duration { return c.retryDelay(h) },
 		DeveloperTokenProvider: options.devTokenProvider,
+		EdgeAPIBase:            ampapi.DefaultEdgeAPIBase,
 	})
 	return c
 }
