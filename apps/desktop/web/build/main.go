@@ -87,8 +87,7 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 		ldflags += " " + extra
 	}
 
-	// Keep MyGo's WebCodecs decoder instead of interpreting a second Wasm module.
-	buildTags := "mygo_nodownload,mygo_noinspector,amdl_wasm_nodemo,noheaac"
+	buildTags := "mygo_nodownload,mygo_noinspector,amdl_wasm_nodemo"
 	if standaloneApp {
 		buildTags += ",amdl_browser_app"
 	}
