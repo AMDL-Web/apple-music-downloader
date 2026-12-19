@@ -281,6 +281,39 @@ func testPlaybackQualityPicker(t *testing.T) {
 	}
 }
 
+func TestBrowserQualityMenuOnlyOffersStreams(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.BrowserConsole = true
+	a.Player = NewPlayback()
+	tt := stillTester(func() { a.qualityMoreEditor(func() {}) }, 360, 400)
+	defer tt.Close()
+	tt.Frame()
+	if _, ok := tt.Find(locales.PlayerLocal()); ok {
+		t.Error("downloaded files appeared in the browser codec editor")
+	}
+	if err := tt.Click(locales.PlayerMoveToMore(locales.PlayerHiRes())); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	saved := playerstate.NormalizeQualityMenu(a.Player.qualityMenu.Peek())
+	if saved[0] != playerstate.SlotLossless || slices.Contains(saved, playerstate.SlotLocal) {
+		t.Fatalf("unexpected browser pins after unpinning Hi-Res: %v", saved)
+	}
+	on, off := a.savedQualityMenuLists()
+	on, off = a.placeQualityCodec(on, off, playerstate.SlotHiRes, qOrderRow/2)
+	if on[0] != playerstate.SlotHiRes || slices.Contains(off, playerstate.SlotLocal) {
+		t.Fatalf("dragging Hi-Res back left a local drop target: %v / %v", on, off)
+	}
+	// Older browser preferences could pin just the local slot.
+	a.Player.qualityMenu.Set(playerstate.SlotLocal)
+	on, off = a.savedQualityMenuLists()
+	if len(on) == 0 || on[0] != playerstate.SlotHiRes || slices.Contains(off, playerstate.SlotLocal) {
+		t.Fatalf("local-only preferences did not recover streaming defaults: %v / %v", on, off)
+	}
+}
+
 func TestPlaybackControlsStaySteadyUntilNextQualityArrives(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
