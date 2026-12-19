@@ -63,7 +63,7 @@ export function splitGoTestArgs(testArgs) {
   return { initialArgs, preArgs, postArgs };
 }
 
-const NON_RETRYABLE_DIAGNOSTIC_RE = /(?:WARNING:\s*DATA RACE|panic:\s*test timed out|fatal error:|SIGQUIT:|SIGSEGV:|SIGABRT:)/;
+const NON_RETRYABLE_DIAGNOSTIC_RE = /(?:WARNING:\s*DATA RACE|panic:|fatal error:|SIGQUIT:|SIGSEGV:|SIGABRT:)/;
 
 export function parseGoTestJson(stdoutText, stderrText = '') {
   const failedPackages = new Set();

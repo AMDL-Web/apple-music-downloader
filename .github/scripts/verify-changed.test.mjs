@@ -106,7 +106,10 @@ test('capability edits also run apps/site tests because site validates MCP tools
 test('global build/gate files and unknown change sets fall back to full make verify', () => {
   assert.equal(planVerification(['go.mod'], SAMPLE_GRAPH, { resolveGlob }).mode, 'full');
   assert.equal(planVerification(['Makefile'], SAMPLE_GRAPH, { resolveGlob }).mode, 'full');
-  assert.equal(planVerification(['.github/scripts/verify-changed.mjs'], SAMPLE_GRAPH, { resolveGlob }).mode, 'full');
+  for (const file of ['scripts/verify-changed.mjs', 'scripts/ci-gate.mjs', 'scripts/windows-tests.mjs',
+    'scripts/resolve-release-gates.mjs', 'workflows/release.yml', 'actions/go/action.yml']) {
+    assert.equal(planVerification([`.github/${file}`], SAMPLE_GRAPH, { resolveGlob }).mode, 'full', file);
+  }
   assert.equal(planVerification([], SAMPLE_GRAPH, { resolveGlob, unknownChanges: true }).mode, 'full');
   assert.equal(planVerification(['docs/guide.md'], SAMPLE_GRAPH, { resolveGlob, forceFull: true }).mode, 'full');
   assert.equal(planVerification([], SAMPLE_GRAPH, { resolveGlob }).mode, 'noop');

@@ -55,19 +55,37 @@ committer.
 
 ## Checks
 
-Run the same gate CI runs before you push:
+Run the core CI checks locally before you push:
 
 ```sh
 make check
 ```
 
-It runs, in order: `gofmt` check, build, vet, staticcheck, `i18n-check`, `tui-web`,
-tests, the race detector, `govulncheck` and the Node script tests. `make verify-changed` is the fast
+It runs `make ci-checks` (format, build, vet, `i18n-check`, staticcheck, `tui-web`,
+`govulncheck` and Node tests), Go tests and the race detector. `make verify-changed` is the fast
 change-scoped subset to run for routine edits before committing (`make verify` runs the full local
 subset when upgrading dependencies or changing build/CI gates). CI runs the tests with a coverage summary (`make cover`) and the race
 detector (`make race`) as parallel jobs, and the console's browser tests
 (`make console-e2e`) as a job of their own. `make help` lists the narrower targets, and
 `make dev` starts the API in simulate mode on `127.0.0.1:18080`, which needs no wrapper.
+
+The [CI workflow](.github/workflows/ci.yml) also checks release files, Docker and
+upgrades on full runs. It selects Windows and browser tests by changed path
+on PRs. Every `main` push runs browser tests; every full push also tests Windows.
+Unknown or capped file lists run everything.
+Register Windows-only tests in [the native test plan](.github/scripts/windows-tests.mjs);
+the same plan selects shared Go code for native testing.
+
+- **CI health** (daily or manual on `main`) ranks Go tests recovered by a PR
+  rerun or main's single targeted retry over 7 and 30 days. Check the scan counts
+  before comparing reports. Recovery is not proof of a false alarm. Panics,
+  data races and incomplete runs must not be retried as ordinary assertions.
+- **CI benchmark** (manual) compares `plain`, `cover`, `upgrade` or `console`
+  at one commit. Compare start-to-first-completion, not just test time. Check
+  matched keys for misses; the repeat uses the same VM, not another cache
+  download. The split-vet experiment discards cross-target objects. Console
+  pairs native Chromium and the Playwright container with and without the Go
+  build cache. Experiments read existing caches without publishing new ones.
 
 ## Tests
 
@@ -105,18 +123,18 @@ and record the tool versions, results and any untested cases.
 Maintainers cut releases from `main` by running the `Release` workflow manually
 (`workflow_dispatch`) with an explicit `vX.Y.Z` (or `vX.Y.Z-rc.N`) version:
 
-- **Stable releases (`vX.Y.Z`)**: reuse CI when `github.sha` already has a
-  completed full GitHub Actions CI pass (`Build and test`, `Build and checks`,
-  `Tests`, and all 4 `Race detector` shards) with zero failures (otherwise run
-  the full parallel CI gate, including after light-only commits or when
-  `run_gates=true`), cross-build CLI and desktop packages from `github.sha`,
+- **Stable releases (`vX.Y.Z`)**: reuse a completed full `main` push CI run
+  on the exact release SHA, or call the full CI workflow alongside packaging
+  (also after light-only changes or with `run_gates=true`). Recheck that SHA
+  before publication. Failed, cancelled, unknown or still-pending push CI
+  blocks publication. `run_gates=false` does not bypass this rule. Cross-build CLI and desktop packages from `github.sha`,
   verify every staged binary and signed update manifest on a draft release
   before publishing atomically, and publish the multi-arch image to GHCR.
-- **Prereleases / RCs (`vX.Y.Z-rc.N`)**: fast-track directly from `main` with no
+- **Prereleases / RCs (`vX.Y.Z-rc.N`)**: dispatch directly from `main` with no
   prep PR required (no need to bump `internal/api/openapi.yaml` unless the API
-  changed). By default (`auto`), RCs skip duplicate CI gates (relying on `main`'s
-  `Build and test` protection) and skip Docker image publishing; pass
-  `run_gates=true` or `publish_docker=true` to opt in for a specific RC.
+  changed). By default RCs use the same CI policy and skip Docker publication.
+  Only an explicit `run_gates=false` allows an RC with light, pending or absent
+  push CI; known failures still block it. Set `publish_docker=true` to opt in.
 
 Release notes are written bilingually (English and Simplified Chinese) at
 `.github/release-notes/<version>.md` (see `.github/release-notes/README.md`).

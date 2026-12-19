@@ -73,6 +73,28 @@ func backendQueue(t *testing.T, a *App) []string {
 	return ids
 }
 
+// Queued() is optimistic, and the backend can show a move before either
+// the feed or the response reaches the UI. Wait for the actual queue_order
+// values before acting on the same row again.
+func waitForQueueMove(t *testing.T, a *App, run func(func() bool), want []string) {
+	t.Helper()
+	run(func() bool {
+		for i := 1; i < len(want); i++ {
+			prev, next := a.Store.Job(want[i-1]).QueueOrder, a.Store.Job(want[i]).QueueOrder
+			if prev == nil || next == nil || *prev >= *next {
+				return false
+			}
+		}
+		return true
+	})
+	if got := backendQueue(t, a); !slices.Equal(got, want) {
+		t.Fatalf("backend queue %v, want %v", got, want)
+	}
+	if got := queuedIDs(a); !slices.Equal(got, want) {
+		t.Fatalf("after the move, Up next shows %v, want %v", got, want)
+	}
+}
+
 func TestAQueuedJobDragsToRunFirst(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -94,15 +116,7 @@ func TestAQueuedJobDragsToRunFirst(t *testing.T) {
 	if got := queuedIDs(a); !slices.Equal(got, want) || a.qd.item != "" {
 		t.Errorf("let go, Up next shows %v, dragging %q", got, a.qd.item)
 	}
-	run(func() bool { return slices.Equal(backendQueue(t, a), want) })
-	// The answer and the feed leave it there.
-	run(func() bool {
-		j := a.Store.Job(last.ID)
-		return j.QueueOrder != nil && *j.QueueOrder < *a.Store.Job(before[0]).QueueOrder
-	})
-	if got := queuedIDs(a); !slices.Equal(got, want) {
-		t.Errorf("after the answer, Up next shows %v", got)
-	}
+	waitForQueueMove(t, a, run, want)
 }
 
 func TestAQueueDragGivenUpMovesNothing(t *testing.T) {
@@ -147,7 +161,7 @@ func TestTheKeyboardAndMenuMoveAQueuedJob(t *testing.T) {
 	if got := queuedIDs(a); !slices.Equal(got, want) {
 		t.Errorf("Alt+Up shows %v, want %v", got, want)
 	}
-	run(func() bool { return slices.Equal(backendQueue(t, a), want) })
+	waitForQueueMove(t, a, run, want)
 	tt.Frame()
 	if !tt.Focused(second) {
 		t.Errorf("the job lost the focus as it moved")
@@ -157,7 +171,8 @@ func TestTheKeyboardAndMenuMoveAQueuedJob(t *testing.T) {
 	if got := queuedIDs(a); !slices.Equal(got, want) {
 		t.Errorf("Alt+End shows %v, want %v", got, want)
 	}
-	run(func() bool { return slices.Equal(backendQueue(t, a), want) })
+	waitForQueueMove(t, a, run, want)
+	tt.Frame()
 	if err := tt.RightClick(second); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +180,7 @@ func TestTheKeyboardAndMenuMoveAQueuedJob(t *testing.T) {
 		t.Fatalf("%v in %q", err, tt.Menu())
 	}
 	want = []string{before[1], before[0], before[2]}
-	run(func() bool { return slices.Equal(backendQueue(t, a), want) })
+	waitForQueueMove(t, a, run, want)
 }
 
 func TestAMoveTheQueueOutranRollsBack(t *testing.T) {
