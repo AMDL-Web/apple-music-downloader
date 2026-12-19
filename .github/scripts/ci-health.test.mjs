@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { collect, github, render } from './ci-health.mjs';
+
+const now = Date.parse('2026-12-19T00:00:00Z');
+const repo = 'owner/repo';
+const run = (id, conclusion, run_attempt = 1, days = 1) => ({
+  id, conclusion, run_attempt, created_at: new Date(now - days * 86400000).toISOString(),
+  check_suite_node_id: `suite-${id}`,
+});
+const job = (id, conclusion, run_attempt, name = 'Tests', step = 'Test') => ({
+  id, conclusion, run_attempt, name, steps: [{ name: step, number: 7, conclusion }],
+});
+const logs = `2026-12-17T15:01:02.0000000Z --- FAIL: TestQueue (10.01s)
+    --- FAIL: TestQueue/secret (1.00s)
+FAIL
+FAIL\tamdl/internal/api\t10.032s
+--- FAIL: TestTwo (0.01s)
+FAIL\tamdl/apps/amdl\t0.02s
+::warning::secret
+--- FAIL: TestBad|secret (0.01s)
+FAIL\tamdl/apps/amdl\t0.03s`;
+
+function fixture({ pr = [], main = [], jobs = {}, suites = [], log = logs }) {
+  const requests = [];
+  const api = github(repo, 'test-token', async (url, options) => {
+    requests.push(url);
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith('/ci.yml/runs')) {
+      const list = searchParams.get('event') === 'push' ? main : pr;
+      const offset = (Number(searchParams.get('page')) - 1) * 100;
+      return Response.json({ total_count: list.length, workflow_runs: list.slice(offset, offset + 100) });
+    }
+    if (pathname === '/graphql') return Response.json({ data: { nodes: suites } });
+    const id = pathname.match(/\/runs\/(\d+)\/jobs$/)?.[1];
+    if (id && jobs[id]) return Response.json({ total_count: jobs[id].length, jobs: jobs[id] });
+    if (pathname.endsWith('/steps/7/logs')) {
+      return Response.redirect('https://example.com/signed-url');
+    }
+    if (url === 'https://example.com/signed-url' && !options.headers?.Authorization) {
+      return new Response(log);
+    }
+    return new Response('secret', { status: 404 });
+  });
+  return { api, requests };
+}
+
+test('rank only failed Go jobs that later passed in the same green PR run', async () => {
+  const { api, requests } = fixture({
+    pr: [run(1, 'success', 3), run(2, 'failure', 2), run(3, 'cancelled', 2),
+      run(4, 'success', 2), run(5, 'success', 2), run(6, 'success', 2)],
+    jobs: {
+      1: [job(11, 'failure', 1), job(12, 'failure', 2), job(13, 'success', 3)],
+      2: [job(21, 'success', 1), job(22, 'failure', 2)],
+      4: [job(41, 'failure', 1), job(42, 'success', 2, 'Different job')],
+      5: [job(51, 'failure', 1, 'Tests', 'Set up Go'), job(52, 'success', 2)],
+      6: [job(61, 'cancelled', 1), job(62, 'success', 2)],
+    },
+  });
+  const result = await collect(api, now);
+  const summary = render(result, repo);
+  assert.match(summary, /`amdl\/internal\/api:TestQueue` \| 1 \| 0 \| 1 /);
+  assert.match(summary, /`amdl\/apps\/amdl:TestTwo`/);
+  assert.doesNotMatch(summary, /secret|TestBad|::warning/);
+  assert.equal(requests.filter(url => url.endsWith('/logs')).length, 3);
+  assert.equal(requests.some(url => url.includes('/runs/3/')), false);
+  assert.match(summary, /PR rerun \| 2 \| 1 \| 0 \| 0 /);
+  assert.match(summary, /Still red \| 1 \| 0 \| 0 \| 0 /);
+});
+
+test('main warnings: parse package groups, deduplicate matrix jobs per run, split rolling windows', async () => {
+  const annotation = {
+    annotationLevel: 'WARNING', title: 'Flaky test on main',
+    message: 'Reran flaky test(s) passed: amdl/internal/api:TestQueue,TestTwo, amdl/apps/amdl:TestScript',
+  };
+  const nodes = [annotation, { ...annotation, title: 'secret' }, { ...annotation, message: 'secret' }];
+  const check = { name: 'Race detector (api 2/2)', annotations: { totalCount: 3, nodes } };
+  const { api, requests } = fixture({
+    main: [run(7, 'success'), run(8, 'success', 1, 8)],
+    suites: [7, 8].map(id => ({ id: `suite-${id}`, checkRuns: { totalCount: 2, nodes: [check, check] } })),
+  });
+  const summary = render(await collect(api, now), repo);
+  for (const name of ['TestQueue', 'TestTwo', 'TestScript']) {
+    assert.ok(summary.includes(`${name}\` | 0 | 1 | 0 `));
+    assert.ok(summary.includes(`${name}\` | 0 | 2 | 0 `));
+  }
+  assert.doesNotMatch(summary, /secret/);
+  assert.equal(requests.filter(url => url.endsWith('/graphql')).length, 1);
+});
+
+test('a main retry can recover while another job stays red; incomplete annotation lists are partial', async () => {
+  const nodes = [{
+    annotationLevel: 'WARNING', title: 'Flaky test on main',
+    message: 'Reran flaky test(s) passed: amdl/internal/api:TestQueue',
+  }];
+  const check = { name: 'Tests', annotations: { totalCount: 11, nodes } };
+  const { api } = fixture({
+    main: [run(7, 'failure')],
+    suites: [{ id: 'suite-7', checkRuns: { totalCount: 1, nodes: [check] } }],
+    jobs: { 7: [job(71, 'failure', 1, 'Race detector (api 1/2)')] },
+    log: `--- initial failure output: amdl/internal/api ---
+--- FAIL: TestQueue (1.00s)
+FAIL
+[go-test-rerun] rerun still failed in amdl/internal/api: TestQueue`,
+  });
+  const summary = render(await collect(api, now), repo);
+  assert.match(summary, /`amdl\/internal\/api:TestQueue` \| 0 \| 1 \| 1 /);
+  assert.match(summary, /partial/i);
+});
+
+test('leave a rate-limit reserve and do not leak API errors', async () => {
+  const api = github(repo, 'test-token', async () =>
+    new Response('secret', { status: 500, headers: { 'x-ratelimit-remaining': '95' } }));
+  const summary = render(await collect(api, now), repo);
+  assert.equal(api.calls, 1);
+  assert.match(summary, /partial/i);
+  assert.doesNotMatch(summary, /secret|test-token/);
+});
+
+test('bound the run list, surface missing data, never rank diagnostics or truncated logs', async () => {
+  for (const log of [logs + '\nWARNING: DATA RACE', logs + 'x'.repeat(1024 * 1024)]) {
+    const { api, requests } = fixture({
+      pr: [run(1, 'success', 2), ...Array.from({ length: 1000 }, (_, i) => run(i + 2, 'success'))],
+      main: [run(1002, 'success')], suites: [null],
+      jobs: { 1: [job(11, 'failure', 1), job(12, 'success', 2)] }, log,
+    });
+    const summary = render(await collect(api, now), repo);
+    assert.doesNotMatch(summary, /TestQueue|secret/);
+    assert.match(summary, /1000\/1001/);
+    assert.match(summary, /0\/1 main/);
+    assert.match(summary, /partial/i);
+    assert.equal(requests.filter(url => url.includes('event=pull_request')).length, 10);
+  }
+});
