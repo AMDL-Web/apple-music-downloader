@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -68,9 +69,12 @@ func (a *App) appleTilePlay(kind string, item func() domain.AppleLibraryItem) {
 	})
 }
 
-// CancelPendingPlay prevents a late track list from overriding a newer
-// selection, a transport command or a disconnected player.
-func (p *Playback) CancelPendingPlay() {
+func (p *Playback) cancelPage() {
+	p.resumePage = nil
+	p.cancelRead()
+}
+
+func (p *Playback) cancelRead() {
 	if p.cancelPlayRead != nil {
 		p.cancelPlayRead()
 		p.cancelPlayRead = nil
@@ -79,22 +83,37 @@ func (p *Playback) CancelPendingPlay() {
 
 func (a *App) playApplePage(h client.SearchHit, from store.PageSource) {
 	p := a.Player
-	p.CancelPendingPlay()
-	// Browsers need the audio unlock on the gesture stack, before the read.
-	if p.Unlock != nil {
-		if err := p.Unlock(); err != nil {
+	st := p.State.Peek()
+	// Interrupt the old output and unlock browser audio on the gesture
+	// stack. The collection is display-only: never pass its ID as a song.
+	if p.PreparePage != nil {
+		volume, err := p.PreparePage()
+		if err != nil {
+			p.Clear()
 			a.Store.PlaybackError(err.Error())
 			a.SyncStore()
 			return
 		}
+		st.Volume = volume
 	}
+	preview := listening.Track{Title: h.Name, Artist: h.ArtistName, Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Account: from.Account}
+	p.SwitchingStream.Set("")
+	p.Begin([]listening.Track{preview}, listening.Start{Volume: st.Volume, Repeat: st.Repeat, Shuffle: st.Shuffle})
 	account := a.Store.Library.AppleAccount
+	p.resumePage = func() {
+		if p.Enabled() && account == a.Store.Library.AppleAccount {
+			a.playApplePage(h, from)
+		} else {
+			p.Clear()
+		}
+	}
 	p.cancelPlayRead = a.Store.ReadPlaybackPage(h, from, func(page *store.AlbumPage, err error) {
-		p.CancelPendingPlay()
 		if !p.Enabled() || account != a.Store.Library.AppleAccount {
+			p.Clear()
 			return
 		}
 		if err != nil {
+			p.Clear()
 			a.Store.PlaybackError(err.Error())
 			return
 		}
@@ -102,12 +121,14 @@ func (a *App) playApplePage(h client.SearchHit, from store.PageSource) {
 		// the first playable entry after filtering, not necessarily track 1.
 		q, _ := a.pageQueue(page, 0, nil)
 		if len(q) == 0 {
+			p.Clear()
 			a.Store.PlaybackError(locales.PlayerNoPlayableSongs())
 			return
 		}
 		p.playAll(q, 0)
 	})
 	if p.cancelPlayRead == nil {
+		p.Clear()
 		a.SyncStore()
 	}
 }

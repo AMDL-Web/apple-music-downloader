@@ -92,3 +92,42 @@ func TestStatusOrderIsIndependentOfQueue(t *testing.T) {
 		}
 	}
 }
+
+func TestManualSelectionAcknowledgedBeforeResolution(t *testing.T) {
+	t.Parallel()
+	start := Start{IDs: []string{"11", "22", "11"}}
+	s := fixtureSession("", start.IDs...)
+	s.resolve = func(ctx context.Context, _ playback.Request, _ bool) (*playback.Stream, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	r := runQueue(t, s, start)
+	timeout := time.After(3 * time.Second)
+	for _, tc := range []struct {
+		cmd   Command
+		index int
+	}{
+		{Command{Action: "playAt", Value: 2, SelectionID: 1}, 2},
+		{Command{Action: "previous", SelectionID: 2}, 1},
+		{Command{Action: "next", SelectionID: 3}, 2},
+	} {
+		r.commands <- tc.cmd
+		for {
+			select {
+			case st, ok := <-r.status:
+				if !ok || st.Failure != "" {
+					t.Fatalf("unexpected exit or failure: %+v", st)
+				}
+				if st.SelectionID != tc.cmd.SelectionID {
+					continue
+				}
+				if !st.Loading || st.Index != tc.index || st.ID != start.IDs[tc.index] {
+					t.Fatalf("%s acknowledged the wrong selection: %+v", tc.cmd.Action, st)
+				}
+			case <-timeout:
+				t.Fatalf("%s blocked on resolution", tc.cmd.Action)
+			}
+			break
+		}
+	}
+}

@@ -32,7 +32,7 @@ func (a *App) playerExpanded() bool {
 }
 
 func (a *App) playerCover(t listening.Track, size float32) {
-	widgets.Cover{ArtTemplate: t.Cover, ArtPx: max(76, int(size*2)), HoldArt: a.holdArt, ArtKey: artKey,
+	widgets.Cover{ArtTemplate: t.Cover, ArtPx: max(76, int(size*2)), Image: a.Art.Preview(t.Cover), HoldArt: a.holdArt, ArtKey: artKey,
 		Placeholder: adaptiveInk.Track, Size: size, Radius: min(size/8, 14), Color: 1, Border: lightCoverBorder()}.Show()
 }
 
@@ -57,7 +57,7 @@ func (p *Playback) space() {
 	}
 }
 
-func (p *Playback) active() bool { return p.Current().ID != "" }
+func (p *Playback) active() bool { return p.Current().ID != "" || p.State.Get().Loading }
 
 func miniCard() ui.Element {
 	return ui.Column().Style(s.Radius(radiusControl), s.Background(adaptiveInk.Wash))

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/queue"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -35,8 +36,10 @@ type Playback struct {
 	beforeMute                 float64
 	order                      *ui.Signal[[]listening.Track]
 	original                   []listening.Track
+	slots                      []int
 	cancelPlayRead             context.CancelFunc
-	Unlock                     func() error
+	resumePage                 func()
+	PreparePage                func() (float64, error)
 	Play                       func([]listening.Track, listening.Start)
 	SongCredits                func(context.Context, listening.Track) listening.Track
 	SongMotion                 func(ctx context.Context, storefront, songID string) string
@@ -79,12 +82,42 @@ func (p *Playback) Playing() bool            { return p.playing.Get() }
 func (p *Playback) Current() listening.Track { return p.current.Get() }
 
 func (p *Playback) Begin(q []listening.Track, start listening.Start) {
-	p.CancelPendingPlay()
+	p.cancelPage()
 	p.original = q
+	p.slots = nil
 	p.order.Set(q)
 	p.Lines.Set(nil)
 	p.playing.Set(true)
-	p.Update(listening.Status{ID: q[start.Index].ID, Index: start.Index, Loading: true, Volume: start.Volume, Shuffle: start.Shuffle, Repeat: start.Repeat})
+	p.applyStatus(listening.Status{ID: q[start.Index].ID, Index: start.Index, Loading: true, Volume: start.Volume, Shuffle: start.Shuffle, Repeat: start.Repeat})
+}
+
+// PreviewSelection runs only after the host accepts a jump. Use the SDK's
+// display order, including repeated occurrences and repeat-all boundaries.
+func (p *Playback) PreviewSelection(cmd listening.Command) {
+	st := p.State.Peek()
+	q := p.order.Peek()
+	i := int(cmd.Value)
+	if cmd.Action != "playAt" {
+		plan := queue.Order{Order: p.slots, Repeat: st.Repeat}
+		if len(plan.Order) != len(q) {
+			plan.Reorder(len(q), st.Index, false)
+		}
+		delta := 1
+		if cmd.Action == "previous" {
+			delta = -1
+		}
+		i = plan.Step(st.Index, delta)
+	}
+	if i < 0 || i >= len(q) {
+		// Previous on the first track seeks rather than changing songs.
+		st.SelectionID = cmd.SelectionID
+		p.State.Set(st)
+		return
+	}
+	p.playing.Set(true)
+	p.SwitchingStream.Set("")
+	p.applyStatus(listening.Status{SelectionID: cmd.SelectionID, ID: q[i].ID, Index: i, Loading: true,
+		Volume: st.Volume, Shuffle: st.Shuffle, Repeat: st.Repeat})
 }
 
 func (p *Playback) Update(st listening.Status) {
@@ -93,6 +126,22 @@ func (p *Playback) Update(st listening.Status) {
 		p.Inspecting.Set(false)
 		st.Details = nil
 	}
+	if st.Order != nil {
+		p.slots = st.Order
+		q := p.original
+		if st.Shuffle {
+			q = shuffledTracks(q, st.Order)
+		}
+		p.order.Set(q)
+	}
+	// A queued tick can carry a one-shot order or inspection result, but
+	// must not paint an earlier selection over a second, faster click.
+	if st.SelectionID == p.State.Peek().SelectionID {
+		p.applyStatus(st)
+	}
+}
+
+func (p *Playback) applyStatus(st listening.Status) {
 	prev := p.State.Peek()
 	if st.ID != prev.ID {
 		p.Lines.Set(nil)
@@ -106,14 +155,7 @@ func (p *Playback) Update(st listening.Status) {
 	} else {
 		p.playing.Set(st.Playing && st.Failure == "")
 	}
-	if st.Order != nil {
-		q := p.original
-		if st.Shuffle {
-			q = shuffledTracks(q, st.Order)
-		}
-		p.order.Set(q)
-		st.Order = nil
-	}
+	st.Order = nil
 	var track listening.Track
 	if q := p.order.Peek(); st.Index >= 0 && st.Index < len(q) && q[st.Index].ID == st.ID {
 		track = q[st.Index]
@@ -144,8 +186,9 @@ func shuffledTracks(original []listening.Track, order []int) []listening.Track {
 }
 
 func (p *Playback) Clear() {
-	p.CancelPendingPlay()
+	p.cancelPage()
 	p.original = nil
+	p.slots = nil
 	p.order.Set(nil)
 	p.expanded.Set(false)
 	p.pane.Set(lyricsPane)
@@ -158,12 +201,12 @@ func (p *Playback) Clear() {
 	clear(p.streamsCache)
 	p.streamsSig.Set(nil)
 	p.streamsLoading.Set(false)
-	p.Update(listening.Status{})
+	p.applyStatus(listening.Status{})
 }
 
 func (p *Playback) HasNext() bool {
 	st := p.State.Get()
-	return st.Repeat == 2 || st.Index+1 < len(p.order.Get())
+	return st.ID != "" && (st.Repeat == 2 || st.Index+1 < len(p.order.Get()))
 }
 
 func (p *Playback) Previous() {
@@ -208,6 +251,12 @@ func (p *Playback) playFrom(i int) {
 }
 
 func (p *Playback) Resume() {
+	if p.resumePage != nil {
+		if !p.playing.Peek() {
+			p.resumePage()
+		}
+		return
+	}
 	st := p.State.Peek()
 	if st.Failure != "" {
 		p.playFrom(st.Index)
@@ -220,6 +269,11 @@ func (p *Playback) Resume() {
 }
 
 func (p *Playback) Pause() {
+	if p.resumePage != nil {
+		p.cancelRead()
+		p.playing.Set(false)
+		return
+	}
 	if p.State.Peek().Loading {
 		p.playing.Set(false)
 	}

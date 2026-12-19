@@ -305,7 +305,7 @@ func (s *Store) ReadPlaybackPage(h client.SearchHit, from PageSource, done func(
 	return cancel
 }
 
-// PlaybackError reports an unsuccessful start without interrupting the current song.
+// PlaybackError reports an unsuccessful start before a queue is available.
 func (s *Store) PlaybackError(message string) { s.setNotice(message, true) }
 
 // pageRead is the read of the page's songs: the album's, the playlist's,
