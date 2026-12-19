@@ -10,13 +10,13 @@ function timing(name, start, end, conclusion = 'success') {
 
 test('image comparison charges startup to the first run, but not warm repeat or teardown', () => {
   const jobs = [
-    { ...timing('console / image', 2, 100), steps: [
+    { ...timing('console / image-build', 2, 100), steps: [
       timing('Initialize containers', 3, 23),
       timing('Go setup', 24, 34),
       timing('First run', 40, 70),
       timing('Warm repeat', 71, 91),
     ] },
-    { ...timing('console / current', 5, 90), steps: [
+    { ...timing('console / build', 5, 90), steps: [
       timing('Go setup', 6, 16),
       timing('Install Chromium', 20, 33),
       timing('First run', 35, 65),
@@ -26,8 +26,8 @@ test('image comparison charges startup to the first run, but not warm repeat or 
   ];
   const rows = report(jobs, 'console', 'abc').split('\n').filter(line => line.startsWith('| console'));
   assert.deepEqual(rows, [
-    '| console / image | success | 10.0 | 20.0 | 30.0 | 68.0 | 20.0 | 98.0 |',
-    '| console / current | success | 10.0 | 13.0 | 30.0 | 60.0 | 20.0 | 85.0 |',
+    '| console / image-build | success | 10.0 | 20.0 | 30.0 | 68.0 | 20.0 | 98.0 |',
+    '| console / build | success | 10.0 | 13.0 | 30.0 | 60.0 | 20.0 | 85.0 |',
   ]);
 });
 
@@ -37,7 +37,7 @@ test('failed runs cannot look like fast samples; skipped jobs are not measuremen
       timing('First run', 10, 19, 'failure'),
       timing('Warm repeat', 19, 19, 'skipped'),
     ] },
-    timing('console / image', 0, 0, 'skipped'),
+    timing('console / image-build', 0, 0, 'skipped'),
   ];
   assert.match(report(jobs, 'cover', 'abc'), /cover \/ module \| failure \| — \| — \| — \| — \| — \| 15\.0/);
   assert.throws(() => report(jobs, 'console', 'abc'), /No benchmark jobs/);
