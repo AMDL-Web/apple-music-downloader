@@ -89,13 +89,17 @@ func TestPlaybackFollowsBackendAvailability(t *testing.T) {
 	if command.Action != "seek" || command.Value < 49 || command.Value > 51 {
 		t.Fatalf("seek halfway: %v", command)
 	}
-	if err := tt.Click(locales.PlayerQueue()); err != nil || !p.expanded.Peek() {
+	if err := tt.Click(locales.PlayerQueue()); err != nil || p.expanded.Peek() {
 		t.Fatalf("open queue: %v", err)
 	}
 	tt.Frame()
+	if r, ok := tt.Find("Second track"); !ok || r.X >= sidebarWidth || r.Y >= seek.Y {
+		t.Fatalf("queue did not open above the mini player: %v", r)
+	}
 	tt.Key(0, ui.KeyEscape)
-	if p.expanded.Peek() || a.Screen != ScreenAlbum {
-		t.Fatal("Escape should collapse, not leave the album")
+	tt.Frame()
+	if r, ok := tt.Find("Second track"); !ok || r.X < sidebarWidth || p.expanded.Peek() || a.Screen != ScreenAlbum {
+		t.Fatal("Escape should dismiss the queue, not leave the album")
 	}
 	p.Clear()
 	tt.Frame()
@@ -105,6 +109,88 @@ func TestPlaybackFollowsBackendAvailability(t *testing.T) {
 	a.playAlbum(2)
 	if len(queue) != 2 || p.Current().ID != "102" || p.State.Peek().Index != 1 {
 		t.Fatalf("starting after an unavailable track lost the beginning: %v, %+v", queue, p.State.Peek())
+	}
+}
+
+func TestMiniPlayerQueuePopover(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	a.Player = p
+	q := make([]listening.Track, 40)
+	for i := range q {
+		q[i] = listening.Track{ID: "11", Title: fmt.Sprintf("Occurrence %d", i+1)}
+	}
+	p.Begin(q, listening.Start{Index: 37})
+	p.Update(listening.Status{ID: "11", Index: 37, Playing: true, Volume: .6})
+	var sent listening.Command
+	p.Send = func(cmd string, value float64) { sent = listening.Command{Action: cmd, Value: value} }
+	tt := stillTester(a.View, 1280, 560)
+	defer tt.Close()
+	tt.Frame()
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return r
+	}
+	queue, speaker, seek := find(locales.PlayerQueue()), find(locales.PlayerVolume()), find(locales.PlayerSeek())
+	click := func(r ui.Rect) {
+		tt.ClickAt(r.Center())
+		tt.Frame()
+		tt.Frame()
+	}
+	click(queue)
+	next := find(q[38].Title)
+	if p.expanded.Peek() || p.pane.Peek() != lyricsPane || next.X+next.W > sidebarWidth || next.Y >= seek.Y || find(locales.PlayerSeek()) != seek {
+		t.Fatalf("queue jumped out of the sidebar or moved its anchor: %v, %v", next, queue)
+	}
+	// At the end of the queue only the top edge has more tracks beyond it.
+	first, last := find("36"), find("40")
+	plain := tt.Image()
+	a.EdgeFades = true
+	a.Sync()
+	tt.Frame()
+	faded := tt.Image()
+	// Allow rounding when the shader composites the otherwise opaque bottom row.
+	if top, bottom := rectMeanAbsDiff(plain, faded, first), rectMeanAbsDiff(plain, faded, last); top < 2 || bottom > 1 {
+		t.Fatalf("queue should fade only the edge with more tracks: top %.2f, bottom %.2f", top, bottom)
+	}
+	click(next)
+	if sent.Action != "playAt" || sent.Value != 38 {
+		t.Fatalf("jump to repeated song: %v", sent)
+	}
+	p.Update(listening.Status{ID: "11", Index: 38, Playing: true, Volume: .6})
+	tt.Frame()
+	click(find("39"))
+	if sent.Action != "pause" {
+		t.Fatalf("current row: %v", sent)
+	}
+	click(speaker)
+	find(locales.PlayerMute())
+	if _, ok := tt.Find("39"); ok {
+		t.Fatal("volume and queue both open")
+	}
+	click(queue)
+	find("39")
+	if _, ok := tt.Find(locales.PlayerMute()); ok {
+		t.Fatal("volume survived switching back to the queue")
+	}
+	click(queue)
+	if _, ok := tt.Find("39"); ok {
+		t.Fatal("second click did not close the queue")
+	}
+	click(queue)
+	tt.Scroll(next.Center(), 0, -2000)
+	tt.Advance(time.Second)
+	find(q[0].Title)
+	tt.ClickAt(ui.Point{X: 600, Y: 300})
+	tt.Frame()
+	if _, ok := tt.Find(q[0].Title); ok {
+		t.Fatal("outside click did not dismiss the queue")
 	}
 }
 
@@ -610,6 +696,76 @@ func TestTransportAnimatesGlyphsInsideFixedTargets(t *testing.T) {
 	if !slices.Equal(commands, []string{"next", "next", "pause", "resume"}) || regionDiffPixels(rest, tt.Image(), toggle) != 0 {
 		t.Errorf("transport did not return to its playing state: %v", commands)
 	}
+
+	shuffle, repeat := find(locales.PlayerShuffle()), find(locales.PlayerRepeat())
+	p.Send = func(cmd string, value float64) {
+		st := p.State.Peek()
+		switch cmd {
+		case "shuffle":
+			st.Shuffle = value != 0
+		case "repeat":
+			st.Repeat = int(value)
+		default:
+			t.Fatal(cmd)
+		}
+		p.Update(st)
+	}
+	check := func(r ui.Rect, label string) {
+		t.Helper()
+		tt.MoveTo(r.Center())
+		tt.Advance(250 * time.Millisecond)
+		before := tt.Image()
+		tt.ClickAt(r.Center())
+		tt.Advance(100 * time.Millisecond)
+		mid := tt.Image()
+		tt.Advance(300 * time.Millisecond)
+		if find(label) != r || regionDiffPixels(before, mid, r) == 0 || regionDiffPixels(mid, tt.Image(), r) == 0 {
+			t.Errorf("%s didn't animate inside its original target", label)
+		}
+	}
+	check(shuffle, locales.PlayerShuffle())
+	check(repeat, locales.PlayerRepeat())
+	check(repeat, locales.PlayerRepeatOne())
+	check(repeat, locales.PlayerRepeat())
+}
+
+func TestMiniPlayerHoverOnlyMovesGlyphs(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	a.Player = p
+	p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{Volume: .6})
+	tt := ui.NewTester(a.View, 1120, 720)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+	for _, name := range []string{locales.PlayerStop(), locales.PlayerVolume(), locales.PlayerQueue()} {
+		// Hover the title first so the close icon is already visible.
+		if err := tt.Hover(locales.PlayerNow()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+		r, ok := tt.Find(name)
+		if !ok {
+			t.Fatal(name)
+		}
+		if name == locales.PlayerStop() {
+			title, titleOK := tt.Find("Song")
+			queue, queueOK := tt.Find(locales.PlayerQueue())
+			if !titleOK || !queueOK || r.Center().Y != title.Center().Y || r.Center().X != queue.Center().X {
+				t.Errorf("close target %v should center on title %v and queue %v", r, title, queue)
+			}
+		}
+		before := tt.Image()
+		tt.MoveTo(r.Center())
+		tt.Advance(45 * time.Millisecond)
+		mid := tt.Image()
+		edge := ui.Rect{X: r.X + 6, Y: r.Y + 2, W: r.W - 12, H: 1}
+		if regionDiffPixels(before, mid, r) == 0 || regionDiffPixels(before, mid, edge) != 0 {
+			t.Errorf("%s hover should animate the glyph without a backdrop", name)
+		}
+	}
 }
 
 func TestPlaybackControlsStayPutAndSpaceDoesNotRepeatSkip(t *testing.T) {
@@ -966,9 +1122,18 @@ func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
 		}
 		return r
 	}
+	checkEdges := func() {
+		t.Helper()
+		cover, seek := find(locales.AlbumArtworkLabel()), find(locales.PlayerSeek())
+		shuffle, repeat := find(locales.PlayerShuffle()), find(locales.PlayerRepeat())
+		if seek.X != cover.X || seek.W != cover.W || shuffle.X != cover.X || abs32((repeat.X+repeat.W)-(cover.X+cover.W)) > .01 {
+			t.Errorf("deck edges differ: cover %v, seek %v, shuffle %v, repeat %v", cover, seek, shuffle, repeat)
+		}
+	}
 	checkCenter := func(w float32) {
 		t.Helper()
 		tt.Advance(time.Second)
+		checkEdges()
 		for _, name := range []string{locales.AlbumArtworkLabel(), locales.PlayerPause(), locales.PlayerSeek()} {
 			if x := find(name).Center().X; x < w/2-.51 || x > w/2+.51 {
 				t.Fatalf("%s at %.1f instead of %.1f", name, x, w/2)
@@ -982,6 +1147,7 @@ func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
 	}
 	click(locales.PlayerNow())
 	tt.Advance(time.Second)
+	checkEdges()
 	left := find(locales.AlbumArtworkLabel())
 	click(locales.PlayerLyrics())
 	tt.Advance(120 * time.Millisecond)
@@ -997,6 +1163,8 @@ func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
 	}
 	click(locales.PlayerQueue())
 	checkCenter(1280)
+	tt.Resize(820, 560)
+	checkCenter(820)
 	tt.Resize(1040, 690)
 	checkCenter(1040)
 	if err := tt.Hover(locales.PlayerCollapse()); err != nil {

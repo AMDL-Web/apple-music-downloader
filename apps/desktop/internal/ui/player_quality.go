@@ -438,7 +438,20 @@ func (a *App) qualityBadge() {
 			Style(s.Height(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Pressed(s.Scale(.97)), ui.Animate(deckTouch))
 		trigger.Children(func() {
 			ui.DynamicOn(badgeInfo.Get, func(b badge) {
-				tag(b.text, b.gold, deckWhite)
+				ui.Row().Style(stTagBase).Children(func() {
+					if !b.gold {
+						tagText(b.text, deckMuted)
+						return
+					}
+					ui.Box().Children(func() {
+						tagText(b.text, s.Hex("#efc579"))
+						tagText(b.text, s.Hex("#fff4d1")).AccessHidden(true).PassThrough(true).
+							Style(s.Position(s.Absolute), s.Left(0), s.Top(0)).
+							Mask(ui.Mask{Image: ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
+								{At: 0, Color: s.Transparent}, {At: .55, Color: deckWhite}, {At: 1, Color: s.Transparent},
+							}}})
+					})
+				})
 			})
 		})
 		ui.PopoverBase(trigger, open, func(panel ui.Element) {
