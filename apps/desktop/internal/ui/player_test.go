@@ -664,6 +664,13 @@ func TestMiniPlayerHoverOnlyMovesGlyphs(t *testing.T) {
 		if !ok {
 			t.Fatal(name)
 		}
+		if name == locales.PlayerStop() {
+			title, titleOK := tt.Find("Song")
+			queue, queueOK := tt.Find(locales.PlayerQueue())
+			if !titleOK || !queueOK || r.Center().Y != title.Center().Y || r.Center().X != queue.Center().X {
+				t.Errorf("close target %v should center on title %v and queue %v", r, title, queue)
+			}
+		}
 		before := tt.Image()
 		tt.MoveTo(r.Center())
 		tt.Advance(45 * time.Millisecond)
