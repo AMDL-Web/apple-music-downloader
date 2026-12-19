@@ -966,9 +966,18 @@ func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
 		}
 		return r
 	}
+	checkEdges := func() {
+		t.Helper()
+		cover, seek := find(locales.AlbumArtworkLabel()), find(locales.PlayerSeek())
+		shuffle, repeat := find(locales.PlayerShuffle()), find(locales.PlayerRepeat())
+		if seek.X != cover.X || seek.W != cover.W || shuffle.X != cover.X || abs32((repeat.X+repeat.W)-(cover.X+cover.W)) > .01 {
+			t.Errorf("deck edges differ: cover %v, seek %v, shuffle %v, repeat %v", cover, seek, shuffle, repeat)
+		}
+	}
 	checkCenter := func(w float32) {
 		t.Helper()
 		tt.Advance(time.Second)
+		checkEdges()
 		for _, name := range []string{locales.AlbumArtworkLabel(), locales.PlayerPause(), locales.PlayerSeek()} {
 			if x := find(name).Center().X; x < w/2-.51 || x > w/2+.51 {
 				t.Fatalf("%s at %.1f instead of %.1f", name, x, w/2)
@@ -982,6 +991,7 @@ func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
 	}
 	click(locales.PlayerNow())
 	tt.Advance(time.Second)
+	checkEdges()
 	left := find(locales.AlbumArtworkLabel())
 	click(locales.PlayerLyrics())
 	tt.Advance(120 * time.Millisecond)
@@ -997,6 +1007,8 @@ func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
 	}
 	click(locales.PlayerQueue())
 	checkCenter(1280)
+	tt.Resize(820, 560)
+	checkCenter(820)
 	tt.Resize(1040, 690)
 	checkCenter(1040)
 	if err := tt.Hover(locales.PlayerCollapse()); err != nil {

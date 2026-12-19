@@ -132,8 +132,14 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 	if !seek {
 		opts.Step = 1
 	}
+	// SliderBase maps pointer positions inside the padding. Keep that range
+	// identical to the painted rail, edge to edge under the artwork.
+	inset := float32(5)
+	if kind == fullTimeline {
+		inset = 0
+	}
 	track := ui.SliderBase(at, 0, limit, opts).Key("player-"+key).Label(label).Value(display).
-		Style(s.Grow(1), s.MinWidth(0), s.Height(20), s.Padding(0, 5), s.Cursor(s.CursorPointer)).
+		Style(s.Grow(1), s.MinWidth(0), s.Height(20), s.Padding(0, inset), s.Cursor(s.CursorPointer)).
 		Disabled(func() bool { return limit() <= 0 })
 	hover, down := ui.NewSignal(false), ui.NewSignal(false)
 	track.OnHover(hover.Set)
@@ -193,7 +199,7 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 			ink, unfilled = deckWhite.Alpha(.9), deckWhite.Alpha(.28)
 		}
 		h += 3 * k
-		bar := ui.Rect{X: r.X + 5, Y: r.Y + (r.H-h)/2, W: max(0, r.W-10), H: h}
+		bar := ui.Rect{X: r.X + inset, Y: r.Y + (r.H-h)/2, W: max(0, r.W-2*inset), H: h}
 		paint.Fill(bar, unfilled, h/2)
 		if maxV := limit(); maxV > 0 {
 			bar.W *= unit(float32(at.Peek() / maxV))

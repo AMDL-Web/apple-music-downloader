@@ -184,7 +184,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		ui.Box().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Column().Style(s.Position(s.Absolute), s.Left(left), s.Top(0), s.Bottom(0), s.Width(width), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				artwork = a.deckCover(cover, travel)
-				el := ui.Column().Style(s.Width(s.Fill), s.MarginTop(func() float32 { return min(32, width()*.07) }))
+				el := ui.Column().Style(s.Width(cover), s.MarginTop(func() float32 { return min(32, width()*.07) }))
 				deckPart(el, travel, .78, 26).Children(func() { a.playingDeck(width) })
 			})
 			// Both panes share the same track. Sliding it must not re-wrap
