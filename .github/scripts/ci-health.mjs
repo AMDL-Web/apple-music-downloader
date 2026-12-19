@@ -1,5 +1,6 @@
 // Read CI metadata, not PR checkouts or artifacts. Only failed Go steps need logs.
 import { appendFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const day = 86400000;
 const goJob = /^(?:Tests|Race detector(?: \([a-z0-9 /]+\))?)$/i;
@@ -19,10 +20,10 @@ const query = `query($ids: [ID!]!) {
   } }
 }`;
 
-export function github(repo, token, request = fetch) {
+export function github(repo, token, request = fetch, pause = delay) {
   const api = { calls: 0, errors: 0, stopped: false };
   const deadline = Date.now() + 10 * 60000;
-  api.read = async (path, ids) => {
+  api.read = async (path, ids, retry = true) => {
     if (api.stopped || api.calls >= 300 || Date.now() > deadline) {
       api.stopped = true;
       return null;
@@ -38,7 +39,15 @@ export function github(repo, token, request = fetch) {
         redirect: 'manual', signal,
       });
       const left = res.headers.get('x-ratelimit-remaining');
-      if ((left !== null && Number(left) < 100) || [403, 429].includes(res.status)) api.stopped = true;
+      if (left !== null && Number(left) < 100) api.stopped = true;
+      if ([403, 429].includes(res.status)) {
+        const wait = Number(res.headers.get('retry-after') || 60) * 1000;
+        if (!api.stopped && retry && wait > 0 && Date.now() + wait < deadline) {
+          await pause(wait);
+          return api.read(path, ids, false);
+        }
+        api.stopped = true;
+      }
       if (path.endsWith('/logs') && res.status === 302) {
         // The signed HTTPS URL comes only from GitHub. Never forward the token.
         const location = res.headers.get('location');
@@ -177,13 +186,15 @@ export async function collect(api, now = Date.now()) {
   }
   const all = [...runs.values()].sort((a, b) => b.time - a.time);
   const main = all.filter(r => r.main && (r.red || r.conclusion === 'success'));
+  // Interleave REST and GraphQL budgets fairly. A secondary limit near
+  // the end of a month of annotations must not erase every PR recovery.
+  for (const run of all.filter(r => r.rerun)) await readFailures(api, run);
   for (let i = 0; i < main.length; i += 25) {
     const batch = main.slice(i, i + 25);
     const data = await api.read('graphql', batch.map(r => r.suite));
     for (const r of batch) readWarnings(r, data?.data.nodes.find(s => s?.id === r.suite));
   }
   // Spend the bounded request budget on recoveries before unresolved reds.
-  for (const run of all.filter(r => r.rerun)) await readFailures(api, run);
   for (const run of all.filter(r => r.red)) await readFailures(api, run);
   return { all, now, coverage, api };
 }

@@ -117,6 +117,16 @@ test('leave a rate-limit reserve and do not leak API errors', async () => {
   assert.doesNotMatch(summary, /secret|test-token/);
 });
 
+test('a secondary limit honors Retry-After once and stops on a second refusal', async () => {
+  const waits = [];
+  const api = github(repo, 'test-token', async () =>
+    new Response('', { status: 429, headers: { 'retry-after': '17' } }), ms => waits.push(ms));
+  await collect(api, now);
+  assert.deepEqual(waits, [17000]);
+  assert.equal(api.calls, 2);
+  assert.equal(api.stopped, true);
+});
+
 test('bound the run list, surface missing data, never rank diagnostics or truncated logs', async () => {
   for (const log of [logs + '\nWARNING: DATA RACE', logs + 'x'.repeat(1024 * 1024)]) {
     const { api, requests } = fixture({
