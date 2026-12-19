@@ -7,14 +7,14 @@ const goJob = /^(?:Tests|Race detector(?: \([a-z0-9 /]+\))?)$/i;
 const pkg = /^amdl(?:\/[A-Za-z0-9_-]+)+$/;
 const test = /^Test[A-Za-z0-9_]{0,180}$/;
 
-// Batch main check suites instead of fetching every green job's annotations.
-const query = `query($ids: [ID!]!) {
+// First-pass PR timings need only the check metadata, not annotations or logs.
+const query = `query($ids: [ID!]!, $warnings: Boolean!) {
   nodes(ids: $ids) { ... on CheckSuite {
     id
     checkRuns(first: 30, filterBy: { checkType: ALL }) {
       totalCount nodes {
-        name
-        annotations(first: 10) { totalCount nodes { annotationLevel title message } }
+        name conclusion startedAt completedAt
+        annotations(first: 10) @include(if: $warnings) { totalCount nodes { annotationLevel title message } }
       }
     }
   } }
@@ -35,7 +35,7 @@ export function github(repo, token, request = fetch, pause = delay) {
       const res = await request(url, {
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         method: ids ? 'POST' : 'GET',
-        body: ids ? JSON.stringify({ query, variables: { ids } }) : undefined,
+        body: ids ? JSON.stringify({ query, variables: { ids, warnings: path === 'main' } }) : undefined,
         redirect: 'manual', signal,
       });
       const left = res.headers.get('x-ratelimit-remaining');
@@ -157,6 +157,41 @@ export function isSetupFailure(name = '') {
   return /^(?:Checkout repository|Set up |Initialize containers|Retry Docker Buildx |Install test-only |Wait for test-only )/.test(name);
 }
 
+const raceGroups = ['api', 'other'];
+
+function readRace(run, checks) {
+  if (!checks || checks.totalCount !== checks.nodes.length) return;
+  const jobs = checks.nodes.filter(j => j.name.startsWith('Race detector'));
+  if (jobs.every(j => j.conclusion === 'SKIPPED') &&
+      (jobs.length || checks.nodes.some(j => j.name === 'Light checks' && j.conclusion === 'SUCCESS'))) {
+    run.race = null; // Light CI; distinguish it from missing or partial data.
+    return;
+  }
+  if (jobs.length !== 4) return;
+  const pairs = {};
+  for (const group of raceGroups) {
+    pairs[group] = [1, 2].map(i => {
+      const job = jobs.find(j => j.name === `Race detector (${group} ${i}/2)`);
+      if (job?.conclusion !== 'SUCCESS') return NaN;
+      return (Date.parse(job.completedAt) - Date.parse(job.startedAt)) / 1000;
+    });
+    if (!pairs[group].every(s => s > 0)) return;
+  }
+  run.race = pairs;
+}
+
+async function readSuites(api, runs, source) {
+  for (let i = 0; i < runs.length && !api.stopped; i += 25) {
+    const batch = runs.slice(i, i + 25);
+    const data = await api.read(source, batch.map(r => r.suite));
+    for (const run of batch) {
+      const suite = data?.data.nodes.find(s => s?.id === run.suite);
+      if (run.main) readWarnings(run, suite);
+      if (run.conclusion === 'success' && run.run_attempt === 1) readRace(run, suite?.checkRuns);
+    }
+  }
+}
+
 export async function collect(api, now = Date.now()) {
   const runs = new Map();
   const coverage = [];
@@ -189,14 +224,40 @@ export async function collect(api, now = Date.now()) {
   // Interleave REST and GraphQL budgets fairly. A secondary limit near
   // the end of a month of annotations must not erase every PR recovery.
   for (const run of all.filter(r => r.rerun)) await readFailures(api, run);
-  for (let i = 0; i < main.length; i += 25) {
-    const batch = main.slice(i, i + 25);
-    const data = await api.read('graphql', batch.map(r => r.suite));
-    for (const r of batch) readWarnings(r, data?.data.nodes.find(s => s?.id === r.suite));
-  }
+  await readSuites(api, main, 'main');
   // Spend the bounded request budget on recoveries before unresolved reds.
   for (const run of all.filter(r => r.red)) await readFailures(api, run);
+  // Optional PR timings must never crowd out the existing failure scan.
+  await readSuites(api, all.filter(r => !r.main && r.conclusion === 'success' && r.run_attempt === 1), 'pr');
   return { all, now, coverage, api };
+}
+
+function percentiles(values) {
+  values.sort((a, b) => a - b);
+  const at = p => values[Math.ceil(values.length * p) - 1];
+  return `${at(0.5)} / ${at(0.95)}`;
+}
+
+function raceSummary(runs) {
+  const eligible = runs.filter(r => r.conclusion === 'success' && r.run_attempt === 1);
+  const incomplete = eligible.filter(r => r.race === undefined).length;
+  const lines = ['', '### Race shard balance', '',
+    `Green first attempts, job seconds including setup (nearest-rank P50 / P95). ${incomplete} incomplete; skipped matrices excluded.`,
+    '', '| Group | Runs | Shard 1 | Shard 2 | Absolute gap | Slower 1 / 2 (ties excluded) |',
+    '|---|---:|---:|---:|---:|---:|'];
+  for (const main of [false, true]) {
+    const complete = eligible.filter(r => r.main === main && r.race);
+    if (!complete.length) continue;
+    for (const group of raceGroups) {
+      const pairs = complete.map(r => r.race[group]);
+      const first = percentiles(pairs.map(([a]) => a));
+      const second = percentiles(pairs.map(([, b]) => b));
+      const gap = percentiles(pairs.map(([a, b]) => Math.abs(a - b)));
+      const slower = `${pairs.filter(([a, b]) => a > b).length} / ${pairs.filter(([a, b]) => a < b).length}`;
+      lines.push(`| ${main ? 'main' : 'PR'} · ${group} | ${pairs.length} | ${first} | ${second} | ${gap} | ${slower} |`);
+    }
+  }
+  return lines;
 }
 
 export function render({ all, now, coverage, api }, repo) {
@@ -249,6 +310,7 @@ export function render({ all, now, coverage, api }, repo) {
     for (const { name, pr, main, red, example } of rows.slice(0, 20)) {
       lines.push(`| \`${name}\` | ${pr} | ${main} | ${red} | [run](https://github.com/${repo}/actions/runs/${example}) |`);
     }
+    lines.push(...raceSummary(runs));
   }
   return lines.join('\n') + '\n';
 }

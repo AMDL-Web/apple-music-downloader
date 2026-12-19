@@ -81,6 +81,10 @@ the same plan selects shared Go code for native testing.
   rerun or main's single targeted retry over 7 and 30 days. Check the scan counts
   before comparing reports. Recovery is not proof of a false alarm. Panics,
   data races and incomplete runs must not be retried as ordinary assertions.
+  The same report compares each pair of race shards on green first attempts,
+  separately for PRs and main. A persistent gap in one direction is a reason
+  to check package timings before tuning `.github/scripts/race-packages.mjs`;
+  job times include setup and package tests can overlap.
 - **CI benchmark** (manual) compares `plain`, `cover`, `upgrade` or `console`
   at one commit. Compare start-to-first-completion, not just test time. Check
   matched keys for misses; the repeat uses the same VM, not another cache

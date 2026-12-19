@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: '26'
           package-manager-cache: false
-      - name: Rank flaky Go tests
+      - name: Report flaky Go tests and race shard balance
         env:
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/ci-health.mjs

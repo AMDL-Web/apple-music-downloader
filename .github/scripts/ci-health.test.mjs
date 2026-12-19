@@ -108,6 +108,38 @@ FAIL
   assert.match(summary, /partial/i);
 });
 
+test('race timings compare complete first attempts, by event and window, without job or log requests', async () => {
+  function suite(id, seconds) {
+    const nodes = seconds.map((s, i) => ({
+      name: `Race detector (${i < 2 ? 'api' : 'other'} ${1 + i % 2}/2)`,
+      startedAt: new Date(now - s * 1000).toISOString(), completedAt: new Date(now).toISOString(),
+      conclusion: 'SUCCESS', annotations: { totalCount: 0, nodes: [] },
+    }));
+    return { id: `suite-${id}`, checkRuns: { totalCount: nodes.length, nodes } };
+  }
+  const skipped = suite(3, [0, 0, 0, 0]);
+  for (const node of skipped.checkRuns.nodes) node.conclusion = 'SKIPPED';
+  const duplicate = suite(4, [1, 2, 3, 4]);
+  duplicate.checkRuns.nodes[3].name = duplicate.checkRuns.nodes[2].name;
+  const { api, requests } = fixture({
+    pr: [run(1, 'success'), run(2, 'success', 1, 9), run(3, 'success'), run(4, 'success'),
+      run(5, 'success'), run(6, 'success'), run(7, 'success', 2), run(9, 'success')],
+    main: [run(8, 'success')],
+    suites: [suite(1, [20, 10, 90, 150]), suite(2, [10, 40, 200, 110]), skipped, duplicate,
+      suite(5, [10, 20, 30]), suite(6, [10, 20, 30, -1]), suite(7, [999, 999, 999, 999]),
+      suite(8, [50, 50, 100, 101]), suite(9, [])],
+    jobs: { 7: [] },
+  });
+  const summary = render(await collect(api, now), repo);
+  const [, week, month] = summary.split(/## Last \d+ days/);
+  assert.match(week, /PR · other \| 1 \| 90 \/ 90 \| 150 \/ 150 \| 60 \/ 60 \| 0 \/ 1/);
+  assert.match(month, /PR · other \| 2 \| 90 \/ 200 \| 110 \/ 150 \| 60 \/ 90 \| 1 \/ 1/);
+  assert.match(week, /main · api \| 1 \| 50 \/ 50 \| 50 \/ 50 \| 0 \/ 0 \| 0 \/ 0/);
+  assert.match(week, /4 incomplete/);
+  assert.equal(requests.filter(url => url.includes('/jobs')).length, 1); // Existing PR rerun only.
+  assert.equal(requests.filter(url => url.endsWith('/graphql')).length, 2);
+});
+
 test('leave a rate-limit reserve and do not leak API errors', async () => {
   const api = github(repo, 'test-token', async () =>
     new Response('secret', { status: 500, headers: { 'x-ratelimit-remaining': '95' } }));

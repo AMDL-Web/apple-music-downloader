@@ -3,12 +3,15 @@
 package main
 
 import (
+	"debug/buildinfo"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"runtime/debug"
+	"slices"
 	"testing"
 )
 
@@ -169,9 +172,23 @@ func TestDesktopBinaryMultiCallCLI(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	build := exec.Command("go", "build", "-o", bin, ".")
+	// Instrument the CLI subprocess too and reuse the parent test's build cache.
+	args := []string{"build"}
+	if desktopTestRaceEnabled {
+		args = append(args, "-race")
+	}
+	build := exec.Command("go", append(args, "-o", bin, ".")...)
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build desktop failed: %v\n%s", err, out)
+	}
+	if desktopTestRaceEnabled {
+		info, err := buildinfo.ReadFile(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(info.Settings, debug.BuildSetting{Key: "-race", Value: "true"}) {
+			t.Fatal("desktop CLI subprocess was built without race instrumentation")
+		}
 	}
 
 	// 1. Explicit --cli mode returns JSON version without touching GUI.
