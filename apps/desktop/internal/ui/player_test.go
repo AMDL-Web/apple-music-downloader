@@ -159,12 +159,33 @@ func TestMiniPlayerQueuePopover(t *testing.T) {
 	if top, bottom := rectMeanAbsDiff(plain, faded, first), rectMeanAbsDiff(plain, faded, last); top < 2 || bottom > 1 {
 		t.Fatalf("queue should fade only the edge with more tracks: top %.2f, bottom %.2f", top, bottom)
 	}
+	// The left inset is clear of the row and of the player's seek rail.
+	x := int(next.X) - 3
+	if panel, card := faded.At(x, int(next.Center().Y)), faded.At(x, int(seek.Center().Y)); panel != card {
+		t.Errorf("mini queue and player surfaces differ: %v vs %v", panel, card)
+	}
+	// Only the playing row should stand out, even after the tooltip delay.
+	tt.MoveTo(next.Center())
+	tt.Advance(time.Second)
+	hover := tt.Image()
+	if regionDiffPixels(faded, hover, next) != 0 || regionDiffPixels(faded, hover, find(q[37].Title)) != 0 {
+		t.Error("hovering a queue row changed its ink or covered the current song")
+	}
 	click(next)
 	if sent.Action != "playAt" || sent.Value != 38 {
 		t.Fatalf("jump to repeated song: %v", sent)
 	}
 	p.Update(listening.Status{ID: "11", Index: 38, Playing: true, Volume: .6})
 	tt.Frame()
+	// A track change should recolor the text, not paint the row behind it.
+	changed := tt.Image()
+	if regionDiffPixels(hover, changed, find("39")) == 0 {
+		t.Error("the new current song number did not change color")
+	}
+	x, y := int(next.X)+3, int(next.Center().Y)
+	if hover.At(x, y) != changed.At(x, y) {
+		t.Error("the current song gained a separate background")
+	}
 	click(find("39"))
 	if sent.Action != "pause" {
 		t.Fatalf("current row: %v", sent)
@@ -625,6 +646,63 @@ func TestPlaybackDragSeeksOnceAndOnlyWithinTheSameSelection(t *testing.T) {
 	tt.ClickAt(r.Center())
 	if len(seeks) != 2 || seeks[1] < 29 || seeks[1] > 31 {
 		t.Fatalf("slider stayed captured after track change: %v", seeks)
+	}
+}
+
+func TestNextAtQueueEndKeepsBothArrows(t *testing.T) {
+	t.Parallel()
+	for _, large := range []bool{false, true} {
+		t.Run(fmt.Sprintf("large=%t", large), func(t *testing.T) {
+			t.Parallel()
+			checkNextAtQueueEnd(t, large)
+		})
+	}
+}
+
+func checkNextAtQueueEnd(t *testing.T, large bool) {
+	ui.TakeTurn(t)
+	p := NewPlayback()
+	p.Begin([]listening.Track{{ID: "1"}}, listening.Start{})
+	p.Send = func(cmd string, _ float64) { t.Errorf("disabled Next sent %q", cmd) }
+	tt := stillTester(func() {
+		applyTheme(&DarkTokens)
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(0, 0, 0))).Children(func() {
+			p.transport(large, 0)
+		})
+	}, 400, 80)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.Frame()
+	next, ok := tt.Find(locales.PlayerNext())
+	if !ok {
+		t.Fatal("missing Next at the end of the queue")
+	}
+	dim := tt.Image()
+	tt.ClickAt(next.Center())
+	p.Update(listening.Status{ID: "1", Repeat: 2})
+	tt.Advance(time.Second)
+	lit := tt.Image()
+	// The two triangles must dim as one shape, including where their tips meet.
+	r := image.Rect(int(2*next.X), int(2*next.Y), int(2*(next.X+next.W)), int(2*(next.Y+next.H)))
+	interior := int(dim.RGBAAt(r.Min.X+r.Dx()/4, r.Min.Y+r.Dy()/2).R)
+	for _, left := range []int{r.Min.X, r.Min.X + r.Dx()/2} {
+		var on, off int
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			for x := left; x < left+r.Dx()/2; x++ {
+				l, d := lit.RGBAAt(x, y).R, dim.RGBAAt(x, y).R
+				if int(d) > interior+2 {
+					t.Fatalf("Next has a bright seam at (%d,%d): %d vs interior %d", x, y, d, interior)
+				}
+				if l == 0 && d > 5 || l > 200 && d == 0 {
+					t.Fatalf("Next changed shape at (%d,%d): enabled=%d disabled=%d", x, y, l, d)
+				}
+				on += int(l)
+				off += int(d)
+			}
+		}
+		if on == 0 || off*4 < on || off*2 > on {
+			t.Fatalf("Next arrow at x=%d missing or incorrectly dimmed: enabled=%d disabled=%d", left, on, off)
+		}
 	}
 }
 

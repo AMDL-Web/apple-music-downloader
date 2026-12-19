@@ -9,10 +9,15 @@ import (
 	"amdl/apps/desktop/locales"
 )
 
+// The resting pair has the same 0.46 em spacing as the animated arrows.
+// One nonzero fill keeps their overlapping tips at the same opacity.
+const skipRightPath = " 5.18q0-1.85 1.55-.92l7.56 4.83q1.35.91 0 1.82l-7.56 4.83q-1.55.93-1.55-.92Z"
+
 var (
 	icPlayerPlay  = fluent("M4.25 3.64c0-1.17 1.27-1.9 2.28-1.31l10.8 6.36c1 .59 1 2.03 0 2.62l-10.8 6.36c-1.01.59-2.28-.14-2.28-1.31Z")
 	icPlayerPause = icon(`<g fill="currentColor" stroke="none"><rect x="3" y="2" width="3.7" height="12" rx="1.1"/><rect x="9.3" y="2" width="3.7" height="12" rx="1.1"/></g>`)
-	icSkipRight   = fluent("M5.4 5.18q0-1.85 1.55-.92l7.56 4.83q1.35.91 0 1.82l-7.56 4.83q-1.55.93-1.55-.92Z")
+	icSkipRight   = fluent("M5.4" + skipRightPath)
+	icNext        = fluent("M.8" + skipRightPath + "M10" + skipRightPath)
 	icSkipLeft    = fluent("M14.6 5.18q0-1.85-1.55-.92L5.49 9.09q-1.35.91 0 1.82l7.56 4.83q1.55.93 1.55-.92Z")
 	icShuffleDown = icon(`<path d="M2 4h1.5c3 0 5 8 8 8H14m-2-2 2 2-2 2"/>`)
 	icShuffleUp   = icon(`<path d="M2 12h1.5c1 0 1.7-.8 2.5-2m4-4c.8-1.3 1.5-2 2-2h2m-2-2 2 2-2 2"/>`)
@@ -54,16 +59,20 @@ func (p *Playback) space() {
 
 func (p *Playback) active() bool { return p.Current().ID != "" }
 
+func miniCard() ui.Element {
+	return ui.Column().Style(s.Radius(radiusControl), s.Background(adaptiveInk.Wash))
+}
+
 // The player grows up into the spacer. A download already in progress
 // and the connection card below it keep their hit targets.
-func (a *App) playerSlot() {
+func (a *App) playerSlot(gap ui.Element) {
 	p := a.Player
 	if p == nil {
 		return
 	}
 	ui.Show(p.active, func() {
 		ui.Column().Key("player-mini").OnShortcut(0, ui.KeySpace, p.space).Style(s.Padding(0, 0, 8, 0), a.fadePresence()).Children(func() {
-			card := ui.Column().Style(s.Padding(8, 6, 6, 6), s.Radius(radiusControl), s.Background(adaptiveInk.Wash))
+			card := miniCard().Style(s.Padding(8, 6, 6, 6))
 			card.Children(func() {
 				ui.Row().Style(s.Align(s.Start), s.PaddingStart(3), s.Gap(2)).Group().Children(func() {
 					a.playerIdentity(38)
@@ -73,7 +82,7 @@ func (a *App) playerSlot() {
 				})
 				ui.Row().Style(s.Width(s.Fill)).Children(func() { p.playerSlider(miniTimeline) })
 				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
-					a.miniControls(card)
+					a.miniControls(card, gap)
 				})
 			})
 		})
@@ -82,7 +91,7 @@ func (a *App) playerSlot() {
 
 // Both tools share one layer anchored to the card so switching tools doesn't
 // dismiss the first click or change the expanded player's selected pane.
-func (a *App) miniControls(card ui.Element) {
+func (a *App) miniControls(card, gap ui.Element) {
 	p := a.Player
 	open, queue := ui.NewSignal(false), ui.NewSignal(false)
 	toggle := func(showQueue bool) func() {
@@ -106,13 +115,30 @@ func (a *App) miniControls(card ui.Element) {
 			open.Set(false)
 		}
 	})
+	const offset, volumePad = 6, 7
+	space := gap.Size()
 	ui.PopoverBase(card, open, func(panel ui.Element) {
+		// Only back the wash with solid sidebar paint when the tool would
+		// otherwise show navigation text through it on a short window.
+		ctx := ui.Current()
+		panel.Style(s.Radius(radiusControl), s.Background(func() s.Color {
+			height := float32(miniButtonSize + 2*volumePad)
+			if queue.Get() {
+				height = p.miniQueueHeight()
+			}
+			if space.Get().Height >= height+offset {
+				return s.Transparent
+			}
+			bg := ctx.Theme().Resolve(adaptiveInk.SidebarBg)
+			bg.A = 255
+			return bg
+		}))
 		ui.Show(queue.Get, a.miniQueue, func() {
-			ui.Column().Style(s.Padding(7, 6), s.Background(adaptiveInk.Wash), s.Radius(radiusControl)).Children(func() {
+			miniCard().Style(s.Padding(volumePad, 6)).Children(func() {
 				p.volumeRow(false)
 			})
 		})
-	}, ui.Placement{Side: ui.SideTop, Offset: 6, MatchWidth: true})
+	}, ui.Placement{Side: ui.SideTop, Offset: offset, MatchWidth: true})
 }
 
 const (

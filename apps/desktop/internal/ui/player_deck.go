@@ -114,7 +114,7 @@ func (p *Playback) transport(large bool, gap float32) {
 		if large {
 			p.shuffleKey()
 		}
-		skipKey("previous", locales.PlayerPrevious(), edge, skip, ink, -1, p.Previous)
+		p.skipKey("previous", locales.PlayerPrevious(), edge, skip, ink, -1, p.Previous)
 		label := func() string {
 			if p.Playing() {
 				return locales.PlayerPause()
@@ -125,8 +125,7 @@ func (p *Playback) transport(large bool, gap float32) {
 		b.Children(func() {
 			p.transportIcon(main, ink)
 		})
-		end := func() bool { return !p.HasNext() }
-		skipKey("next", locales.PlayerNext(), edge, skip, ink, 1, func() { p.Send("next", 0) }).Disabled(end).Style(s.When(end, s.Opacity(.32)))
+		p.skipKey("next", locales.PlayerNext(), edge, skip, ink, 1, func() { p.Send("next", 0) })
 		if large {
 			p.repeatKey()
 		}

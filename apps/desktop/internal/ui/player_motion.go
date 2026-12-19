@@ -359,7 +359,7 @@ func (p *Playback) transportIcon(size float32, ink s.Color) {
 
 // A click advances one triangle. The leading tip shrinks away as the
 // trailing one takes its place and a new tip grows from the other edge.
-func skipKey(key, label string, edge, size float32, ink s.Color, direction float32, press func()) ui.Element {
+func (p *Playback) skipKey(key, label string, edge, size float32, ink s.Color, direction float32, press func()) {
 	ic := icSkipRight
 	if direction < 0 {
 		ic = icSkipLeft
@@ -371,33 +371,43 @@ func skipKey(key, label string, edge, size float32, ink s.Color, direction float
 		steps.Set(steps.Target() + 1)
 		press()
 	}).Label(label)
+	end := func() bool { return direction > 0 && !p.HasNext() }
+	if direction > 0 {
+		b.Disabled(end).DimDisabled(false)
+	}
 	b.Children(func() {
 		ui.Box().Style(s.Width(edge), s.Height(edge), transportHover()).Children(func() {
 			t := func() float32 { v := steps.Get(); return v - float32(int(v)) }
 			inset := (edge - size) / 2
-			for i := -1; i <= 1; i++ {
-				scale := func() float32 {
-					switch i {
-					case -1:
-						return smoothstep(.18, 1, t())
-					case 1:
-						return 1 - smoothstep(0, .72, t())
-					default:
-						return 1
-					}
-				}
-				ui.Icon(ic).Style(s.Position(s.Absolute), s.Left(inset), s.Top(inset), s.FontSize(size), s.TextColor(ink),
-					ui.LiveOpacity(scale), ui.LivePose(func() s.Transform {
-						k, x := scale(), t()-.5
-						if i != 0 {
-							x = float32(i) * (1 - .5*k)
+			glyph := s.Of(s.Position(s.Absolute), s.Left(inset), s.Top(inset), s.FontSize(size))
+			// Finish the last skip, then tint one silhouette. Two translucent
+			// arrows brighten the join; fading the button adds a group layer.
+			ui.Show(func() bool { return end() && steps.Settled() }, func() {
+				ui.Icon(icNext).Style(glyph, s.TextColor(ink.Alpha(.32)))
+			}, func() {
+				for i := -1; i <= 1; i++ {
+					scale := func() float32 {
+						switch i {
+						case -1:
+							return smoothstep(.18, 1, t())
+						case 1:
+							return 1 - smoothstep(0, .72, t())
+						default:
+							return 1
 						}
-						return s.Transform{X: direction * size * .46 * x, Scale: max(.01, k)}
-					}))
-			}
+					}
+					ui.Icon(ic).Style(glyph, s.TextColor(ink),
+						ui.LiveOpacity(scale), ui.LivePose(func() s.Transform {
+							k, x := scale(), t()-.5
+							if i != 0 {
+								x = float32(i) * (1 - .5*k)
+							}
+							return s.Transform{X: direction * size * .46 * x, Scale: max(.01, k)}
+						}))
+				}
+			})
 		})
 	})
-	return b
 }
 
 func (a *App) deckCover(width func() float32, progress *ui.Animated) func() ui.Rect {
