@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import {
   FOOTER_MARKER,
@@ -127,15 +130,22 @@ test('renderReleaseNotes places English and Chinese download sections inside cur
   assert.equal(rerendered, rendered);
 });
 
-test('renderReleaseNotes appends standalone separated footer to auto-generated single-language notes', () => {
-  const rendered = renderReleaseNotes({
+test('RCs generate a changelog even with workflow notes or a matching notes file', (t) => {
+  const notesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-notes-'));
+  t.after(() => fs.rmSync(notesDir, { recursive: true, force: true }));
+  const opts = {
     version: 'v2.6.1-rc.1',
-    prerelease: true,
+    baseTag: 'v2.6.0',
     docker: false,
-    notesText: '# v2.6.1-rc.1\n\n## Fixes\n\n- **desktop**: polish layout (#501)',
-    notesDir: '/nonexistent-notes-dir',
-    repo: 'AMDL-Web/apple-music-downloader',
-  });
+    notesDir,
+    commits: [{ message: 'fix(desktop): polish layout (#501)', author: 'Alice' }],
+  };
+  const rendered = renderReleaseNotes(opts);
+  assert.match(rendered, /compare\/v2\.6\.0\.\.\.v2\.6\.1-rc\.1/);
+  assert.match(rendered, /## Fixes\n\n- \*\*desktop\*\*: polish layout \(#501\)/);
+  assert.equal(renderReleaseNotes({ ...opts, notesText: 'Manual summary' }), rendered);
+  fs.writeFileSync(path.join(notesDir, `${opts.version}.md`), 'Curated notes');
+  assert.equal(renderReleaseNotes(opts), rendered);
 
   assert.match(rendered, /<!-- amdl-downloads-footer -->\n---\n\n## Packages & Install\n/);
   assert.match(rendered, /\n---\n\n## 安装包与说明\n/);

@@ -117,8 +117,10 @@ Maintainers cut releases from `main` by running the `Release` workflow manually
   changed). By default (`auto`), RCs skip duplicate CI gates (relying on `main`'s
   `Build and test` protection) and skip Docker image publishing; pass
   `run_gates=true` or `publish_docker=true` to opt in for a specific RC.
+  RCs always generate the changelog from the commit range. Leave `notes` blank
+  and skip the versioned release notes file.
 
-Release notes are written bilingually (English and Simplified Chinese) at
+Stable release notes are written bilingually (English and Simplified Chinese) at
 `.github/release-notes/<version>.md` (see `.github/release-notes/README.md`).
 `.github/scripts/render-release-notes.mjs` uses that file when it is non-empty,
 falls back to an optional `notes` workflow input or

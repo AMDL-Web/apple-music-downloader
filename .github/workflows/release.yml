@@ -57,7 +57,7 @@ on:
           - 'true'
           - 'false'
       notes:
-        description: 'Optional release notes override when .github/release-notes/<version>.md does not exist'
+        description: 'Optional fallback when no release notes file exists. Leave blank for RCs, which always generate a changelog.'
         required: false
         type: string
         default: ''

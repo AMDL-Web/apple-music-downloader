@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Renders the final GitHub Release body in a single pass during
 // release.yml's prepare job:
-//   1. Uses .github/release-notes/<version>.md when present and non-empty,
-//      else uses an explicit --notes override when provided,
-//      else falls back to generate-changelog.js for the commit range.
+//   1. RCs always use generate-changelog.js for the commit range. Other
+//      releases prefer a non-empty .github/release-notes/<version>.md,
+//      then --notes, then the generated changelog.
 //   2. Injects cleanly separated English and Simplified Chinese Packages &
 //      Install sections (skipped if already present): inside `## English` and
 //      `## 简体中文` when both headings exist, or appended as standalone
@@ -277,16 +277,15 @@ function renderReleaseNotes({
   notesDir = '.github/release-notes',
   commits = null,
 }) {
-  const notesPath = path.join(notesDir, `${version}.md`);
   let body = '';
   let fromRepoFile = false;
-  if (fs.existsSync(notesPath)) {
-    body = fs.readFileSync(notesPath, 'utf8').trim();
-    fromRepoFile = Boolean(body);
-  }
-
-  if (!body && notesText && notesText.trim()) {
-    body = notesText.trim();
+  if (!/^v\d+\.\d+\.\d+-rc\.\d+$/.test(version)) {
+    const notesPath = path.join(notesDir, `${version}.md`);
+    if (fs.existsSync(notesPath)) {
+      body = fs.readFileSync(notesPath, 'utf8').trim();
+      fromRepoFile = Boolean(body);
+    }
+    if (!body && notesText) body = notesText.trim();
   }
 
   if (!body) {
