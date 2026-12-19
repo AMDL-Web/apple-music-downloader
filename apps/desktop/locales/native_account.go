@@ -1130,10 +1130,10 @@ func UpgradeWelcomeFactPlayerTitle() string {
 
 func UpgradeWelcomeFactPlayerBody() string {
 	return pickLang(
-		"Listen directly in the desktop app or WebAssembly console, even over a remote connection.",
-		"桌面端和 WebAssembly 控制台均内置播放器，远程连接时也能直接收听。",
-		"桌面版和 WebAssembly 主控台均內建播放器，遠端連線時也能直接聆聽。",
-		"デスクトップ版と WebAssembly コンソールの内蔵プレーヤーはリモート接続にも対応。",
+		"Built into Desktop and the WASM console, even in remote mode.",
+		"桌面端和 WASM 控制台均内置播放器，支持远程连接。",
+		"桌面版和 WASM 主控台均內建播放器，支援遠端連線。",
+		"デスクトップ版と WASM コンソールに内蔵。リモート接続にも対応。",
 	)
 }
 
