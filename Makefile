@@ -106,10 +106,12 @@ COVER_DIR = build/cover
 COVER_PROFILE = $(COVER_DIR)/coverage.out
 GO_TEST_RERUN ?= 0
 GO_TEST = $(if $(filter-out 0,$(GO_TEST_RERUN)),node .github/scripts/go-test-rerun.mjs --rerun-fails=$(GO_TEST_RERUN) -- $(GO) test,$(GO) test)
+# Set COVER_EXEC= for the single-process UI baseline.
+COVER_EXEC ?= -exec='sh "$(CURDIR)/.github/scripts/cover-ui.sh"'
 
 cover: ## Run the Go tests with coverage across packages and print a summary
 	@rm -rf build/cover && mkdir -p build/cover/data
-	$(GO_TEST) -cover -covermode=set -coverpkg=./... ./... -args -test.gocoverdir=$(CURDIR)/$(COVER_DIR)/data
+	$(GO_TEST) $(COVER_EXEC) -cover -covermode=set -coverpkg=./... ./... -args "-test.gocoverdir=$(CURDIR)/$(COVER_DIR)/data"
 	$(GO) tool covdata textfmt -i=$(COVER_DIR)/data -o=$(COVER_PROFILE)
 	@summary="$$(sh .github/scripts/cover-summary.sh $(COVER_PROFILE))" \
 		&& echo "$$summary" \
