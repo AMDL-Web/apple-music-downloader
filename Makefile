@@ -1,5 +1,4 @@
-# Developer entry points. `make check` is the same gate CI runs
-# (.github/workflows/ci.yml calls these targets step by step).
+# Local and hosted checks share ci-checks. CI runs cover and race in parallel.
 # Written for GNU Make 3.81, the version macOS ships.
 
 .DEFAULT_GOAL := help
@@ -28,7 +27,7 @@ DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
 DOCKER_IMAGE ?= amdl-backend:dev
 
-.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web wasm-console desktop-web-app test test-short cover race lint vuln node-test verify verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
+.PHONY: help build run dev fmt fmt-check vet vet-native vet-cross ci-checks i18n-check tui-web wasm-console desktop-web-app test test-short cover race lint vuln node-test verify verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-13s %s\n", $$1, $$2 }'
@@ -65,20 +64,21 @@ fmt-check: ## Fail if any Go file is not gofmt-formatted
 		exit 1; \
 	fi
 
-vet: ## go vet every package, cross-OS (windows/darwin) backend packages, the desktop browser build, and MyGo vet
-	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-	($(GO) vet $(GO_BUILD_FLAGS) ./... >"$$tmp/1.log" 2>&1) & p1=$$!; \
-	(GOOS=windows $(GO) vet $(GO_BUILD_FLAGS) ./internal/... ./apps/amdl/... >"$$tmp/2.log" 2>&1) & p2=$$!; \
-	(GOOS=darwin $(GO) vet $(GO_BUILD_FLAGS) ./internal/... ./apps/amdl/... >"$$tmp/3.log" 2>&1) & p3=$$!; \
-	(GOOS=js GOARCH=wasm $(GO) vet $(GO_BUILD_FLAGS) ./apps/desktop/... >"$$tmp/4.log" 2>&1) & p4=$$!; \
-	($(GO) tool mygo vet ./apps/desktop >"$$tmp/5.log" 2>&1) & p5=$$!; \
-	rc=0; \
-	for i in 1 2 3 4 5; do \
-		eval "pid=\$$p$$i"; \
-		if ! wait "$$pid"; then rc=1; fi; \
-		if [ -s "$$tmp/$$i.log" ]; then cat "$$tmp/$$i.log" >&2; fi; \
-	done; \
-	exit $$rc
+vet: ## Check native code and cross-OS/wasm targets in parallel
+	+@$(MAKE) --no-print-directory -j5 vet-native vet-cross
+
+.PHONY: vet-host vet-mygo vet-windows vet-darwin vet-wasm
+vet-native: vet-host vet-mygo
+vet-cross: vet-windows vet-darwin vet-wasm
+
+vet-host:
+	$(GO) vet $(GO_BUILD_FLAGS) ./...
+vet-mygo:
+	$(GO) tool mygo vet ./apps/desktop
+vet-windows vet-darwin:
+	GOOS=$(@:vet-%=%) $(GO) vet $(GO_BUILD_FLAGS) ./internal/... ./apps/amdl/...
+vet-wasm:
+	GOOS=js GOARCH=wasm $(GO) vet $(GO_BUILD_FLAGS) ./apps/desktop/...
 
 tui-web: ## Build the terminal interface's browser demo into apps/amdl/build/web/
 	$(GO) run ./apps/amdl/web/build -out apps/amdl/build/web -ldflags "-s -w $(LDFLAGS)"
@@ -163,8 +163,10 @@ node-test: ## Run the Node tests for release tooling, the guard hook, console JS
 i18n-check: ## Check desktop i18n catalogs for missing keys and placeholder mismatches
 	cd apps/desktop && $(GO) tool mygo i18n check
 
-# The quick local gate: what to run before a commit.
-verify: fmt-check vet i18n-check lint test node-test ## Format, vet, i18n check, staticcheck, the Go tests and the Node tests
+# The developer subset omits packaging, the browser build and the vulnerability scan.
+COMMON_CHECKS = vet i18n-check lint
+verify: fmt-check $(COMMON_CHECKS) test node-test ## Format, vet, i18n check, staticcheck, the Go tests and the Node tests
+ci-checks: fmt-check build $(COMMON_CHECKS) tui-web vuln node-test ## Full checks excluding Go test and race
 
 # Change-scoped local gate for ordinary edits: inspects changed files against
 # VERIFY_BASE (default: origin/main) plus the working tree and runs only the
@@ -176,7 +178,7 @@ verify-changed: ## Run only the verify checks affected by changes relative to or
 	GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" STATICCHECK_VERSION="$(STATICCHECK_VERSION)" \
 		node .github/scripts/verify-changed.mjs $(if $(VERIFY_BASE),--base "$(VERIFY_BASE)",)
 
-check: fmt-check build vet i18n-check lint tui-web test race vuln node-test ## The CI gate: everything above, in CI's order (CI runs test and race as parallel jobs)
+check: ci-checks test race ## Local counterpart to the three parallel core CI jobs
 
 # The console's browser tests (apps/console/e2e/README.md): Playwright against
 # the real embedded console and the in-memory demo backend. Needs Node.js and
