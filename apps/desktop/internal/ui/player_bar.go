@@ -54,16 +54,20 @@ func (p *Playback) space() {
 
 func (p *Playback) active() bool { return p.Current().ID != "" }
 
+func miniCard() ui.Element {
+	return ui.Column().Style(s.Radius(radiusControl), s.Background(adaptiveInk.Wash))
+}
+
 // The player grows up into the spacer. A download already in progress
 // and the connection card below it keep their hit targets.
-func (a *App) playerSlot() {
+func (a *App) playerSlot(gap ui.Element) {
 	p := a.Player
 	if p == nil {
 		return
 	}
 	ui.Show(p.active, func() {
 		ui.Column().Key("player-mini").OnShortcut(0, ui.KeySpace, p.space).Style(s.Padding(0, 0, 8, 0), a.fadePresence()).Children(func() {
-			card := ui.Column().Style(s.Padding(8, 6, 6, 6), s.Radius(radiusControl), s.Background(adaptiveInk.Wash))
+			card := miniCard().Style(s.Padding(8, 6, 6, 6))
 			card.Children(func() {
 				ui.Row().Style(s.Align(s.Start), s.PaddingStart(3), s.Gap(2)).Group().Children(func() {
 					a.playerIdentity(38)
@@ -73,7 +77,7 @@ func (a *App) playerSlot() {
 				})
 				ui.Row().Style(s.Width(s.Fill)).Children(func() { p.playerSlider(miniTimeline) })
 				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
-					a.miniControls(card)
+					a.miniControls(card, gap)
 				})
 			})
 		})
@@ -82,7 +86,7 @@ func (a *App) playerSlot() {
 
 // Both tools share one layer anchored to the card so switching tools doesn't
 // dismiss the first click or change the expanded player's selected pane.
-func (a *App) miniControls(card ui.Element) {
+func (a *App) miniControls(card, gap ui.Element) {
 	p := a.Player
 	open, queue := ui.NewSignal(false), ui.NewSignal(false)
 	toggle := func(showQueue bool) func() {
@@ -106,13 +110,30 @@ func (a *App) miniControls(card ui.Element) {
 			open.Set(false)
 		}
 	})
+	const offset, volumePad = 6, 7
+	space := gap.Size()
 	ui.PopoverBase(card, open, func(panel ui.Element) {
+		// Only back the wash with solid sidebar paint when the tool would
+		// otherwise show navigation text through it on a short window.
+		ctx := ui.Current()
+		panel.Style(s.Radius(radiusControl), s.Background(func() s.Color {
+			height := float32(miniButtonSize + 2*volumePad)
+			if queue.Get() {
+				height = p.miniQueueHeight()
+			}
+			if space.Get().Height >= height+offset {
+				return s.Transparent
+			}
+			bg := ctx.Theme().Resolve(adaptiveInk.SidebarBg)
+			bg.A = 255
+			return bg
+		}))
 		ui.Show(queue.Get, a.miniQueue, func() {
-			ui.Column().Style(s.Padding(7, 6), s.Background(adaptiveInk.Wash), s.Radius(radiusControl)).Children(func() {
+			miniCard().Style(s.Padding(volumePad, 6)).Children(func() {
 				p.volumeRow(false)
 			})
 		})
-	}, ui.Placement{Side: ui.SideTop, Offset: 6, MatchWidth: true})
+	}, ui.Placement{Side: ui.SideTop, Offset: offset, MatchWidth: true})
 }
 
 const (

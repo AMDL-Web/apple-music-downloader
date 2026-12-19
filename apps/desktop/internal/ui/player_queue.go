@@ -46,30 +46,28 @@ func (p *Playback) queueRows(pitch float32, index func() int, draw func(ui.Eleme
 	return rows.Style(s.Grow(1), s.MinHeight(0)).Element
 }
 
-func (a *App) miniQueue() {
-	p := a.Player
+const miniQueuePitch, miniQueueInset = 32, 6
+
+func (p *Playback) miniQueueHeight() float32 {
 	// Centering the current song needs an odd number of rows to avoid
 	// clipping half a title at both ends.
-	const pitch, visible, inset = 32, 5, 6
-	// Use an opaque surface: on short windows the list covers navigation.
-	ui.Column().Key("player-mini-queue").Label(locales.PlayerQueue()).Style(
-		s.Padding(inset-1), s.Radius(radiusControl), s.Background(adaptiveInk.Raise),
-		s.BorderWidth(1), s.BorderColor(adaptiveInk.Line), s.MinHeight(0), s.Shrink(1),
-		s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, .16)}),
-		s.Height(func() s.Length { return s.Px(2*inset + pitch*float32(min(visible, len(p.order.Get())))) }),
+	return 2*miniQueueInset + miniQueuePitch*float32(min(5, len(p.order.Get())))
+}
+
+func (a *App) miniQueue() {
+	p := a.Player
+	miniCard().Key("player-mini-queue").Label(locales.PlayerQueue()).Style(
+		s.Padding(miniQueueInset), s.MinHeight(0), s.Shrink(1),
+		s.Height(func() s.Length { return s.Px(p.miniQueueHeight()) }),
 	).Children(func() {
 		index := ui.NewMemo(func() int { return p.State.Get().Index })
 		numberWidth := ui.NewMemo(func() s.Length {
 			return s.Px(7 * float32(max(2, len(strconv.Itoa(len(p.order.Get()))))))
 		})
-		rows := p.queueRows(pitch, index.Get, func(b ui.Element, e queueEntry, active func() bool) {
-			title := e.track.Title
-			if e.track.Artist != "" {
-				title += " — " + e.track.Artist
-			}
-			b.Tooltip(title).Style(s.Padding(0, 7), s.Gap(6), s.Radius(radiusInner),
+		rows := p.queueRows(miniQueuePitch, index.Get, func(b ui.Element, e queueEntry, active func() bool) {
+			b.Description(e.track.Artist).Style(s.Padding(0, 7), s.Gap(6), s.Radius(radiusInner),
 				s.When(active, s.Background(adaptiveInk.AccentSoft))).Children(func() {
-				ink := s.Of(s.GroupHover(s.TextColor(adaptiveInk.Accent)), s.When(active, s.TextColor(adaptiveInk.Accent)))
+				ink := s.When(active, s.TextColor(adaptiveInk.Accent))
 				mono(strconv.Itoa(e.index+1), 11).Style(s.Width(numberWidth.Get), s.TextAlign(s.Center), s.NoShrink(true), s.TextColor(adaptiveInk.Muted), ink)
 				ui.Text(e.track.Title).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 					s.FontSize(12), s.FontWeight(550), s.TextColor(adaptiveInk.Fg), ink)

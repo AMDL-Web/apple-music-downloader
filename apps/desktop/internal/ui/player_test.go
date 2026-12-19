@@ -159,6 +159,18 @@ func TestMiniPlayerQueuePopover(t *testing.T) {
 	if top, bottom := rectMeanAbsDiff(plain, faded, first), rectMeanAbsDiff(plain, faded, last); top < 2 || bottom > 1 {
 		t.Fatalf("queue should fade only the edge with more tracks: top %.2f, bottom %.2f", top, bottom)
 	}
+	// The left inset is clear of the row and of the player's seek rail.
+	x := int(next.X) - 3
+	if panel, card := faded.At(x, int(next.Center().Y)), faded.At(x, int(seek.Center().Y)); panel != card {
+		t.Errorf("mini queue and player surfaces differ: %v vs %v", panel, card)
+	}
+	// Only the playing row should stand out, even after the tooltip delay.
+	tt.MoveTo(next.Center())
+	tt.Advance(time.Second)
+	hover := tt.Image()
+	if regionDiffPixels(faded, hover, next) != 0 || regionDiffPixels(faded, hover, find(q[37].Title)) != 0 {
+		t.Error("hovering a queue row changed its ink or covered the current song")
+	}
 	click(next)
 	if sent.Action != "playAt" || sent.Value != 38 {
 		t.Fatalf("jump to repeated song: %v", sent)
