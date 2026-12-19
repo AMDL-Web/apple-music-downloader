@@ -35,6 +35,9 @@ type Playback struct {
 	beforeMute                 float64
 	order                      *ui.Signal[[]listening.Track]
 	original                   []listening.Track
+	pendingPlay                *ui.Signal[listening.Origin]
+	cancelPlayRead             context.CancelFunc
+	Unlock                     func() error
 	Play                       func([]listening.Track, listening.Start)
 	SongCredits                func(context.Context, listening.Track) listening.Track
 	SongMotion                 func(ctx context.Context, storefront, songID string) string
@@ -57,7 +60,7 @@ type Playback struct {
 
 func NewPlayback() *Playback {
 	return &Playback{
-		Available:  ui.NewSignal(false),
+		Available: ui.NewSignal(false), pendingPlay: ui.NewSignal(listening.Origin{}),
 		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playerstate.Details](nil),
 		State: ui.NewSignalFunc(listening.Status{}, nil), current: ui.NewSignal(listening.Track{}),
 		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane),
@@ -77,6 +80,7 @@ func (p *Playback) Playing() bool            { return p.playing.Get() }
 func (p *Playback) Current() listening.Track { return p.current.Get() }
 
 func (p *Playback) Begin(q []listening.Track, start listening.Start) {
+	p.CancelPendingPlay()
 	p.original = q
 	p.order.Set(q)
 	p.Lines.Set(nil)
@@ -141,6 +145,7 @@ func shuffledTracks(original []listening.Track, order []int) []listening.Track {
 }
 
 func (p *Playback) Clear() {
+	p.CancelPendingPlay()
 	p.original = nil
 	p.order.Set(nil)
 	p.expanded.Set(false)
@@ -369,7 +374,10 @@ func jobOrigin(j *store.Job) listening.Origin {
 }
 
 func (a *App) albumQueue(index int) ([]listening.Track, int) {
-	page := &a.Store.Search.Album
+	return a.pageQueue(&a.Store.Search.Album, index, a.detailItemsByAdamID())
+}
+
+func (a *App) pageQueue(page *store.AlbumPage, index int, byAdam map[string]*domain.JobItem) ([]listening.Track, int) {
 	tracks := page.Album.Tracks
 	if index < 0 || index >= len(tracks) {
 		return nil, -1
@@ -384,7 +392,6 @@ func (a *App) albumQueue(index int) ([]listening.Track, int) {
 		album.title, album.artist, album.motion = "", "", ""
 		albumID = ""
 	}
-	byAdam := a.detailItemsByAdamID()
 	q := make([]listening.Track, 0, len(tracks))
 	start := -1
 	for i, t := range tracks {
@@ -456,7 +463,7 @@ func songAlbumID(album, song, rawURL string) string {
 	return ""
 }
 
-func (a *App) playerSearch(h client.SearchHit, sleeve func() s.Transform) {
+func (a *App) playerSong(h client.SearchHit, sleeve func() s.Transform, placement s.Attr) {
 	if a.Player == nil || !ampapi.IsCatalogID(h.ID) {
 		return
 	}
@@ -477,7 +484,7 @@ func (a *App) playerSearch(h client.SearchHit, sleeve func() s.Transform) {
 				Duration: time.Duration(h.DurationMS) * time.Millisecond}
 			t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
 			a.Player.play([]listening.Track{t}, 0)
-		})
+		}).Style(placement)
 	})
 }
 
@@ -502,7 +509,7 @@ func (a *App) playerNumber(number ui.Element, id string, index int, item string,
 	ui.Show(canPlay, func() { a.playerEntry(id, entry, nil, play) })
 }
 
-func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func()) {
+func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func()) ui.Element {
 	p := a.Player
 	current := func() bool { return p.Current().ID == id && (entry == "" || p.Current().Entry == entry) }
 	playing := func() bool { return current() && p.playing.Get() }
@@ -519,10 +526,6 @@ func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func
 		b.Style(s.Width(trackControl), s.Height(trackControl),
 			s.Left(trackPadX+(trackNumber-trackControl)*.5), s.Top(trackPadY+(trackNamesHeight-trackControl)*.5))
 		iconSize = 14
-	} else {
-		const size = songHeight - 2*padTile
-		// The row centers the cover vertically inside its one-DIP border.
-		b.Style(s.Left(padTile), s.Top(padTile-1), s.Width(size), s.Height(size), s.Radius(radiusControl))
 	}
 	label := func() string {
 		if playing() {
@@ -573,4 +576,5 @@ func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func
 		}
 		follow(ui.Icon(icon).Style(s.FontSize(iconSize), s.TextColor(iconColor)))
 	})
+	return b
 }

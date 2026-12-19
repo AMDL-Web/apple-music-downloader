@@ -1051,7 +1051,10 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 			})
 		})
 
-		a.playerSearch(h, sleeve)
+		// The row centers the cover vertically inside its one-DIP border.
+		const size = songHeight - 2*padTile
+		a.playerSong(h, sleeve, mygostyle.Of(mygostyle.Left(padTile), mygostyle.Top(padTile-1),
+			mygostyle.Width(size), mygostyle.Height(size), mygostyle.Radius(radiusControl)))
 		songState := func() (mark store.MarkState, job string, wait, startingOn bool) {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revJobStatus.Get()

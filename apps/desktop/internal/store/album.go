@@ -246,17 +246,42 @@ func (s *Store) readAlbum(background bool) {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	p.cancel = cancel
-	read, gen, id, storefront := s.pageRead(), p.gen, p.ID, p.Storefront
+	read, gen, id, storefront := s.pageRead(p), p.gen, p.ID, p.Storefront
 	go func() {
 		a, err := read(ctx, id, storefront)
 		s.postIf(ctx, func() { s.applyAlbum(gen, id, a, err) })
 	}()
 }
 
+// ReadPlaybackPage reads the same tracks as opening a collection, without
+// replacing the visible page, its pending read or its navigation history.
+func (s *Store) ReadPlaybackPage(h client.SearchHit, from PageSource, done func(*AlbumPage, error)) context.CancelFunc {
+	if s.client == nil {
+		s.setNotice(locales.StoreNotConnected(), true)
+		return nil
+	}
+	p := &AlbumPage{ID: h.ID, Hit: h, Storefront: LinkStorefront(h.URL), From: from}
+	read := s.pageRead(p)
+	ctx, cancel := context.WithCancel(s.ctx)
+	go func() {
+		album, err := read(ctx, p.ID, p.Storefront)
+		s.postIf(ctx, func() {
+			defer cancel()
+			if err == nil {
+				p.Album, p.Status = album, SearchReady
+			}
+			done(p, err)
+		})
+	}()
+	return cancel
+}
+
+// PlaybackError reports an unsuccessful start without interrupting the current song.
+func (s *Store) PlaybackError(message string) { s.setNotice(message, true) }
+
 // pageRead is the read of the page's songs: the album's, the playlist's,
 // or a playlist's in the Apple library copy.
-func (s *Store) pageRead() func(ctx context.Context, id, storefront string) (client.Album, error) {
-	p := &s.Search.Album
+func (s *Store) pageRead(p *AlbumPage) func(ctx context.Context, id, storefront string) (client.Album, error) {
 	if from := p.From; from.Playlist != "" {
 		c, h := s.client, p.Hit
 		return func(ctx context.Context, _, _ string) (client.Album, error) {
