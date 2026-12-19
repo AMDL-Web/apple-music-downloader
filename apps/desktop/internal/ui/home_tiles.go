@@ -1021,17 +1021,19 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 		})
 		openBtn.Children(func() {
 			coverBorder := lightCoverBorder()
+			palette := hitPalette(h)
 			cover := widgets.Cover{
 				ArtTemplate: h.ArtworkURL,
 				ArtPx:       96,
 				HoldArt:     a.holdArt,
 				ArtKey:      artKey,
-				Placeholder: hitPalette(h).Bg,
+				Placeholder: palette.Bg,
 				Size:        songHeight - 2*padTile,
 				Radius:      radiusControl,
 				Color:       1,
 				Border:      coverBorder,
 			}.Show()
+			a.recordSlip(card, cover, palette)
 			a.inScreen(ScreenHome, func() {
 				a.flySourceCover(cover, "song:"+hk, radiusControl, 1, 0, 0, coverBorder)
 			})
