@@ -62,7 +62,8 @@ make check
 ```
 
 It runs `make ci-checks` (format, build, vet, `i18n-check`, staticcheck, `tui-web`,
-`govulncheck` and Node tests), Go tests and the race detector. `make verify-changed` is the fast
+`govulncheck` and Node tests), Go tests and the race detector. Full CI runs
+`make ci-go-checks` and `make node-test` in parallel. `make verify-changed` is the fast
 change-scoped subset to run for routine edits before committing (`make verify` runs the full local
 subset when upgrading dependencies or changing build/CI gates). CI runs the tests with a coverage summary (`make cover`) and the race
 detector (`make race`) as parallel jobs, and the console's browser tests
@@ -86,6 +87,13 @@ the same plan selects shared Go code for native testing.
   download. The split-vet experiment discards cross-target objects. Console
   pairs native Chromium and the Playwright container with and without the Go
   build cache. Experiments read existing caches without publishing new ones.
+  The first `plain` and `cover` writers each UTC week start clean; PRs can
+  still restore older archives until the new ones are available.
+
+`make cover` runs the desktop UI test binary in two processes on the same
+runner. Compare with `make cover COVER_EXEC=` to check the unsplit baseline.
+Use the merged `build/cover/coverage.out` for coverage, not an individual
+process's percentage. `make test` and targeted retries stay unsplit.
 
 ## Tests
 
