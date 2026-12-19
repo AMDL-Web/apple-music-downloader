@@ -177,6 +177,15 @@ func TestMiniPlayerQueuePopover(t *testing.T) {
 	}
 	p.Update(listening.Status{ID: "11", Index: 38, Playing: true, Volume: .6})
 	tt.Frame()
+	// A track change should recolor the text, not paint the row behind it.
+	changed := tt.Image()
+	if regionDiffPixels(hover, changed, find("39")) == 0 {
+		t.Error("the new current song number did not change color")
+	}
+	x, y := int(next.X)+3, int(next.Center().Y)
+	if hover.At(x, y) != changed.At(x, y) {
+		t.Error("the current song gained a separate background")
+	}
 	click(find("39"))
 	if sent.Action != "pause" {
 		t.Fatalf("current row: %v", sent)

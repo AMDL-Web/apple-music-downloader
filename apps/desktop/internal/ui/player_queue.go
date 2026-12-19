@@ -65,8 +65,7 @@ func (a *App) miniQueue() {
 			return s.Px(7 * float32(max(2, len(strconv.Itoa(len(p.order.Get()))))))
 		})
 		rows := p.queueRows(miniQueuePitch, index.Get, func(b ui.Element, e queueEntry, active func() bool) {
-			b.Description(e.track.Artist).Style(s.Padding(0, 7), s.Gap(6), s.Radius(radiusInner),
-				s.When(active, s.Background(adaptiveInk.AccentSoft))).Children(func() {
+			b.Description(e.track.Artist).Style(s.Padding(0, 7), s.Gap(6), s.Radius(radiusInner)).Children(func() {
 				ink := s.When(active, s.TextColor(adaptiveInk.Accent))
 				mono(strconv.Itoa(e.index+1), 11).Style(s.Width(numberWidth.Get), s.TextAlign(s.Center), s.NoShrink(true), s.TextColor(adaptiveInk.Muted), ink)
 				ui.Text(e.track.Title).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
