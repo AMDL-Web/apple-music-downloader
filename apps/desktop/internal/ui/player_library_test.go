@@ -138,11 +138,12 @@ func TestLibraryPlayReadCannotReplaceNewerSelection(t *testing.T) {
 	p.play([]listening.Track{{ID: "10", Title: "Old"}}, 0)
 	p.Update(listening.Status{ID: "10", Playing: true, Position: time.Minute, Repeat: 2, Volume: .4})
 	p.Lines.Set([]listening.Line{{}})
-	h := client.SearchHit{Type: "album", ID: "123", Name: "New", ArtworkURL: "new.jpg"}
-	a.playApplePage(h, store.PageSource{})
+	item := domain.AppleLibraryItem{CatalogID: "123", Name: "New - EP", ArtworkURL: "new.jpg"}
+	title, _ := appleTileMeta("albums", item)
+	a.playApplePage(a.applePage("albums", item))
 	if st := p.State.Peek(); !st.Loading || st.Position != 0 || st.Volume != .4 || st.Repeat != 2 ||
-		p.Current().Title != h.Name || p.Current().Cover != h.ArtworkURL || len(p.Lines.Peek()) != 0 {
-		t.Fatalf("old playback still visible while waiting for the album: %+v, %+v", p.Current(), st)
+		p.Current().Title != title || p.Current().Cover != item.ArtworkURL || len(p.Lines.Peek()) != 0 {
+		t.Fatalf("expected tile %q while waiting for the album: %+v, %+v", title, p.Current(), st)
 	}
 	select {
 	case <-started:
@@ -180,9 +181,12 @@ func TestLibraryPlaylistPlayUsesAccountCopyAndSkipsUnplayable(t *testing.T) {
 	p.Available.Set(true)
 	p.Play = p.Begin
 	a.Store.Library.AppleAccount = "first"
-	h, from := a.applePage("playlists", domain.AppleLibraryItem{ID: "p.mix", CatalogID: "pl.mix", URL: "https://music.apple.com/us/playlist/pl.mix", VersionHash: "v1"})
+	h, from := a.applePage("playlists", domain.AppleLibraryItem{ID: "p.mix", Name: "Mix - Single", CatalogID: "pl.mix", URL: "https://music.apple.com/us/playlist/pl.mix", VersionHash: "v1"})
 	want := listening.Origin{Kind: listening.OriginPlaylist, ID: "p.mix", CatalogID: "pl.mix", Version: "v1"}
 	a.playApplePage(h, from)
+	if p.Current().Title != h.Name {
+		t.Fatalf("playlist title was treated as an album: %q", p.Current().Title)
+	}
 	run(func() bool { return p.cancelPlayRead == nil })
 	if p.Current().Origin != want || len(p.original) != 2 || p.original[0].Entry == p.original[1].Entry || p.Current().Title != "First" {
 		t.Fatalf("playlist: %+v, notice: %v", p.original, a.Store.Notice)
@@ -202,13 +206,16 @@ func TestLibraryPlayCanPauseResumeAndStopBeforeDelivery(t *testing.T) {
 	a.Player = p
 	p.Available.Set(true)
 	p.Play = p.Begin
-	h := client.SearchHit{Type: "album", ID: "123", Name: "Collection", ArtworkURL: "cover"}
+	h := client.SearchHit{Type: "album", ID: "123", Name: "Collection - Single", ArtworkURL: "cover"}
 	a.playApplePage(h, store.PageSource{})
 	p.toggle()
 	if p.Playing() || p.cancelPlayRead != nil || p.Current().Cover != h.ArtworkURL {
 		t.Fatal("pending pause should keep the selection but cancel its start")
 	}
 	p.toggle()
+	if p.Current().Title != "Collection" {
+		t.Fatalf("resumed preview restored the raw album title: %q", p.Current().Title)
+	}
 	run(func() bool { return p.cancelPlayRead == nil })
 	if p.Current().ID != "42" || !p.Playing() {
 		t.Fatal("resume did not resolve the selected album")

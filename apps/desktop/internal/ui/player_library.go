@@ -55,7 +55,10 @@ func (a *App) appleTilePlay(kind string, item func() domain.AppleLibraryItem) {
 		it := item()
 		return kind == "albums" && ampapi.IsCatalogID(it.CatalogID) || kind == "playlists" && it.ID != ""
 	}, func() {
-		b := libraryPlayButton(locales.PlayerPlayAll()).Description(func() string { return item().Name }).
+		b := libraryPlayButton(locales.PlayerPlayAll()).Description(func() string {
+			name, _ := appleTileMeta(kind, item())
+			return name
+		}).
 			Style(s.Left(8), s.Bottom(8), s.Width(tileControlSize), s.Height(tileControlSize), s.Radius(radiusFull))
 		b.OnClick(func() {
 			if p.Enabled() {
@@ -96,7 +99,7 @@ func (a *App) playApplePage(h client.SearchHit, from store.PageSource) {
 		}
 		st.Volume = volume
 	}
-	preview := listening.Track{Title: h.Name, Artist: h.ArtistName, Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Account: from.Account}
+	preview := listening.Track{Title: hitName(h), Artist: h.ArtistName, Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Account: from.Account}
 	p.SwitchingStream.Set("")
 	p.Begin([]listening.Track{preview}, listening.Start{Volume: st.Volume, Repeat: st.Repeat, Shuffle: st.Shuffle})
 	account := a.Store.Library.AppleAccount
