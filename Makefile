@@ -166,7 +166,9 @@ i18n-check: ## Check desktop i18n catalogs for missing keys and placeholder mism
 # The developer subset omits packaging, the browser build and the vulnerability scan.
 COMMON_CHECKS = vet i18n-check lint
 verify: fmt-check $(COMMON_CHECKS) test node-test ## Format, vet, i18n check, staticcheck, the Go tests and the Node tests
-ci-checks: fmt-check build $(COMMON_CHECKS) tui-web vuln node-test ## Full checks excluding Go test and race
+.PHONY: ci-go-checks
+ci-go-checks: fmt-check build $(COMMON_CHECKS) tui-web vuln
+ci-checks: ci-go-checks node-test ## Full checks excluding Go test and race
 
 # Change-scoped local gate for ordinary edits: inspects changed files against
 # VERIFY_BASE (default: origin/main) plus the working tree and runs only the
@@ -178,7 +180,7 @@ verify-changed: ## Run only the verify checks affected by changes relative to or
 	GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" STATICCHECK_VERSION="$(STATICCHECK_VERSION)" \
 		node .github/scripts/verify-changed.mjs $(if $(VERIFY_BASE),--base "$(VERIFY_BASE)",)
 
-check: ci-checks test race ## Local counterpart to the three parallel core CI jobs
+check: ci-checks test race ## Local counterpart to the parallel core CI jobs
 
 # The console's browser tests (apps/console/e2e/README.md): Playwright against
 # the real embedded console and the in-memory demo backend. Needs Node.js and

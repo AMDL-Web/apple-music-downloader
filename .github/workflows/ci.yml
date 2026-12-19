@@ -3,7 +3,7 @@ name: CI
 # Build, test and scan every push to main and every pull request. Setup steps
 # install the toolchain README.md lists (Go, Node.js, plus test-only ffmpeg for
 # internal/media golden reference parity). CI substitutes cover for test, running it
-# and the race shards alongside ci-checks. The
+# and the race shards alongside ci-go-checks and node-test. The
 # console's browser tests (`make console-e2e`) run as their own job in the
 # Playwright image.
 #
@@ -85,9 +85,7 @@ jobs:
           [ -n "$files" ] || echo "the changed paths are unknown; every optional job runs"
           printf '%s\n' "$files" | node .github/scripts/changed-paths.mjs
 
-  # Formatting, the build, vet, staticcheck, the browser build of the terminal
-  # interface, the vulnerability scan and the script tests: everything in
-  # `make check` but the tests, which run in the test and race jobs.
+  # Split make ci-checks across two independent runners on full builds.
   unit:
     name: Build and checks
     needs: changes
@@ -107,13 +105,27 @@ jobs:
           scope: plain
           extra-cache-paths: ~/.cache/staticcheck
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
+      - name: Core checks
+        run: make ci-go-checks
+
+  scripts:
+    name: Script tests
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # The sandbox and test-runner fixtures use Go, not the app's module graph.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@v7
         with:
           node-version: '26'
-
-      - name: Core checks
-        run: make ci-checks
+          package-manager-cache: false
+      - run: make node-test
 
   # Every Go test (`make test`: unit, integration and the amdl end-to-end
   # scripts) with a coverage summary on the run page (display only: no
@@ -313,7 +325,7 @@ jobs:
   # as passing to branch protection.
   build-and-test:
     name: Build and test
-    needs: [changes, unit, test, light, console-e2e, dist, upgrade, docker, windows-os]
+    needs: [changes, unit, scripts, test, light, console-e2e, dist, upgrade, docker, windows-os]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 5

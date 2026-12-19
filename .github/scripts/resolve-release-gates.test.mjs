@@ -26,6 +26,7 @@ test('reuse is scoped to one full main CI push run, not same-named jobs from oth
     assert.notEqual(inspect(jobs).state, 'full');
   }
   assert.notEqual(inspect(full.filter(j => j.name !== 'Upgrade check')).state, 'full');
+  assert.notEqual(inspect(full.filter(j => j.name !== 'Script tests')).state, 'full');
   assert.notEqual(inspect(full.filter(j => j.name !== 'Windows OS tests')).state, 'full');
   assert.notEqual(inspect(full.map(j => j.name === 'Windows OS tests' ? { ...j, conclusion: 'skipped' } : j)).state, 'full');
   assert.equal(inspectPush('example/repo', sha, () => { throw Error('outage'); }).state, 'unknown');

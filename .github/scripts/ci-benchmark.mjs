@@ -27,7 +27,7 @@ function run(phase) {
     if (SUITE === 'console') {
       execFileSync('npm', ['test'], { ...options, cwd: 'apps/console/e2e' });
     } else {
-      const target = { plain: 'ci-checks', cover: 'cover', upgrade: 'upgradecheck' }[SUITE];
+      const target = { plain: 'ci-go-checks', cover: 'cover', upgrade: 'upgradecheck' }[SUITE];
       if (!target) throw new Error(`Unknown suite: ${SUITE}`);
       if (cross) options.env = { ...process.env, BENCH_CROSS: cross };
       execFileSync('make', cross ? [splitVet, target] : [target], options);
