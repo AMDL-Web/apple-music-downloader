@@ -85,6 +85,56 @@ func TestVideoHandoffRejectsStaleFramesAndFollowsTransport(t *testing.T) {
 	}
 }
 
+func TestHLSHandoffLearnsStartupBeforeWarmCorrection(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	now := time.Now()
+	var first videoHandoff
+	target := first.primeHLS(now, 5*time.Second, 0, 0)
+	first.align(now.Add(150*ms), 5150*ms, target, true)
+	if first.hlsStartup != 0 {
+		t.Fatal("a seek target is not a decoded picture")
+	}
+	// The silent decoder starts moving 500 ms after open, despite a
+	// cached loopback. It is already behind when we see the first frame.
+	seek, _, ready := first.align(now.Add(550*ms), 5550*ms, target+50*ms, true)
+	if ready || seek <= 5550*ms {
+		t.Fatal("late picture did not trigger a correction")
+	}
+	first.align(now.Add(610*ms), 5610*ms, seek+45*ms, true)
+	var second videoHandoff
+	target = second.primeHLS(now, 9*time.Second, 0, first.hlsStartup)
+	seek, hold, ready := second.align(now.Add(550*ms), 9550*ms, target+50*ms, true)
+	if !ready || hold || seek >= 0 {
+		t.Fatalf("repeated the miss with the same startup delay: learned %v", first.hlsStartup)
+	}
+}
+
+func TestPrimedHandoffWaitsForMotionNotFixedDelay(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	now := time.Now()
+	var h videoHandoff
+	target := h.prime(now, 5*time.Second, 300*ms)
+	still := target + 60*ms
+	if _, hold, _ := h.align(now.Add(250*ms), 5250*ms, still, true); !hold {
+		t.Fatal("expected a hold while the live source catches up")
+	}
+	if _, hold, ready := h.align(now.Add(360*ms), still, still, true); hold || ready {
+		t.Fatal("must resume before handing off")
+	}
+	frozen := h
+	if _, _, ready := frozen.align(now.Add(440*ms), still+18*ms, still, true); ready {
+		t.Fatal("a stalled decoder was published just because time passed")
+	}
+	if seek, hold, ready := h.align(now.Add(385*ms), still+25*ms, still+60*ms, true); seek >= 0 || hold || ready {
+		t.Fatal("a transient jump while resuming triggered another correction")
+	}
+	if _, _, ready := h.align(now.Add(400*ms), still+40*ms, still+40*ms, true); !ready {
+		t.Fatal("aligned moving clocks paid an unnecessary fixed wait")
+	}
+}
+
 func TestVideoSwitchRetriesOnlyOneContinuousStall(t *testing.T) {
 	t.Parallel()
 	now := time.Now()

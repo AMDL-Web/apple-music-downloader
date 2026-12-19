@@ -67,6 +67,7 @@ type videoSession struct {
 	seeks                        int
 	resuming                     bool
 	handoff                      videoHandoff
+	hlsStartup                   time.Duration
 	// The detached, audible source survives online quality changes. Never
 	// chain sessions: a replacement takes ownership of this one source.
 	audio *videoSession
@@ -336,7 +337,7 @@ func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayInd
 					}
 					old := a.player.video
 					if old.player != nil && old.wantPlaying && old.player.Playing() && !old.player.Buffering() {
-						vs.primeVideoSwitch(vs.opened, old.sound().player.Position())
+						vs.primeVideoSwitch(vs.opened, old.sound())
 					}
 				}
 				a.view.Player.NextVideo.Set(vs.player)
@@ -348,16 +349,21 @@ func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayInd
 	}()
 }
 
-func (v *videoSession) primeVideoSwitch(now time.Time, live time.Duration) {
-	// Budget for CDN setup, not unrelated time spent resolving.
-	lead := min(480*time.Millisecond, 300*time.Millisecond+v.loopbackAt.Sub(v.resolvedAt))
-	if v.resolved.Protocol == "classic" {
-		lead = 550 * time.Millisecond
-		if v.resolved.Quality == "480p" {
-			lead = 400 * time.Millisecond
+func (v *videoSession) primeVideoSwitch(now time.Time, clock *videoSession) {
+	live := clock.player.Position()
+	setup := v.loopbackAt.Sub(v.resolvedAt)
+	if v.resolved.Protocol == "hls" {
+		v.player.Seek(v.handoff.primeHLS(now, live, setup, clock.hlsStartup))
+	} else {
+		lead := min(480*time.Millisecond, 300*time.Millisecond+setup)
+		if v.resolved.Protocol == "classic" {
+			lead = 550 * time.Millisecond
+			if v.resolved.Quality == "480p" {
+				lead = 400 * time.Millisecond
+			}
 		}
+		v.player.Seek(v.handoff.prime(now, live, lead))
 	}
-	v.player.Seek(v.handoff.prime(now, live, lead))
 	v.seeks++
 }
 
@@ -400,7 +406,7 @@ func (a *App) startVideoTicker(vs *videoSession, mq *mixedQueue) {
 	vs.tickStop = stop
 	interval := 150 * time.Millisecond
 	if a.player.nextVideo == vs {
-		interval = 12 * time.Millisecond
+		interval = videoSwitchTick
 	}
 	go func() {
 		ticker := time.NewTicker(interval)
@@ -858,7 +864,7 @@ func (a *App) pollVideoSwitch(next *videoSession, mq *mixedQueue) {
 		next.player = replacement
 		next.handoff = videoHandoff{}
 		replacement.SetVolume(0)
-		next.primeVideoSwitch(time.Now(), old.sound().player.Position())
+		next.primeVideoSwitch(time.Now(), old.sound())
 		a.view.Player.NextVideo.Set(replacement)
 		return
 	}
@@ -915,10 +921,11 @@ func (a *App) commitVideoSwitch(mq *mixedQueue, keepSound bool) {
 	next.stopTicks()
 	next.retryURL = ""
 	if !next.switchStart.IsZero() {
+		now := time.Now()
 		a.log.Debug("video handoff", "video", next.track.ID, "protocol", next.resolved.Protocol, "quality", next.resolved.Quality, "resume", next.resuming,
 			"resolve_ms", next.resolvedAt.Sub(next.switchStart).Milliseconds(), "loopback_ms", next.loopbackAt.Sub(next.resolvedAt).Milliseconds(),
 			"open_ms", next.opened.Sub(next.switchStart).Milliseconds(), "ready_ms", next.readyAt.Sub(next.switchStart).Milliseconds(),
-			"seeks", next.seeks, "total_ms", time.Since(next.switchStart).Milliseconds())
+			"align_ms", now.Sub(next.readyAt).Milliseconds(), "seeks", next.seeks, "total_ms", now.Sub(next.switchStart).Milliseconds())
 	}
 	next.displayIndex, next.wantPlaying = old.displayIndex, old.wantPlaying
 	if !next.wantPlaying {
@@ -930,6 +937,9 @@ func (a *App) commitVideoSwitch(mq *mixedQueue, keepSound bool) {
 		// MyGo keeps unmuted native audio playing after the last Video
 		// detaches. Don't restart its device queue or reset its volume.
 		next.audio = old.sound()
+		if sample := next.handoff.hlsStartup; sample > 0 {
+			next.audio.hlsStartup = sample
+		}
 		next.audio.stopTicks()
 		old.audio = nil
 	}
