@@ -440,6 +440,55 @@ func TestPlaybackSearchCoverPreservesSongDetails(t *testing.T) {
 	}
 }
 
+func TestPlaybackSearchGlyphFollowsSleeveWithoutDimmingArtwork(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.PageMotion, a.Theme = ScreenHome, true, "dark"
+	p := NewPlayback(true)
+	p.Available.Set(true)
+	a.Player = p
+	h := client.SearchHit{Type: "song", ID: "101", Name: "First", ArtworkBgColor: "d98f24"}
+	tt := ui.NewTester(func() {
+		a.ensureSignals()
+		c := ui.Current()
+		a.syncTheme(c)
+		ui.OnCleanup(func() { a.forgetTheme(c) })
+		a.songCard(h, func() client.SearchHit { return h }, h.ID, func() float32 { return 320 }, false, false)
+	}, 340, 100)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.SetDark(true)
+	tt.MoveTo(ui.Point{X: 330, Y: 90})
+	tt.Advance(time.Second)
+	target, ok := tt.Find(locales.PlayerPlay())
+	if !ok {
+		t.Fatal("missing play target")
+	}
+	tt.MoveTo(ui.Point{X: 120, Y: target.Center().Y})
+	tt.Advance(time.Second)
+	if moved, ok := tt.Find(locales.PlayerPlay()); !ok || moved != target {
+		t.Fatalf("play target moved with the sleeve: %v -> %v", target, moved)
+	}
+	withPlayer := cloneRGBA(tt.Image())
+	p.Installed.Set(false)
+	tt.Advance(time.Second)
+	// Only a small patch around the glyph should change, left of the
+	// stationary target's center as the sleeve slides away from the disc.
+	without := tt.Image()
+	var changed image.Rectangle
+	for y := int(target.Y); y < int(target.Y+target.H); y++ {
+		for x := int(target.X); x < int(target.X+target.W); x++ {
+			if withPlayer.RGBAAt(x, y) != without.RGBAAt(x, y) {
+				changed = changed.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	if changed.Empty() || max(changed.Dx(), changed.Dy()) > int(target.W*2/3) || changed.Min.X+changed.Max.X >= int(2*target.Center().X) {
+		t.Fatalf("expected only the shifted glyph and its shadow, got %v in %v", changed, target)
+	}
+}
+
 func TestPlaybackDragSeeksOnceAndOnlyWithinTheSameSelection(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
