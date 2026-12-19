@@ -387,6 +387,7 @@ func skipKey(key, label string, edge, size float32, ink s.Color, direction float
 					}
 				}
 				ui.Icon(ic).Style(s.Position(s.Absolute), s.Left(inset), s.Top(inset), s.FontSize(size), s.TextColor(ink),
+					s.Disabled(s.TextColor(ink.Alpha(.32))),
 					ui.LiveOpacity(scale), ui.LivePose(func() s.Transform {
 						k, x := scale(), t()-.5
 						if i != 0 {

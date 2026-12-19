@@ -125,8 +125,10 @@ func (p *Playback) transport(large bool, gap float32) {
 		b.Children(func() {
 			p.transportIcon(main, ink)
 		})
-		end := func() bool { return !p.HasNext() }
-		skipKey("next", locales.PlayerNext(), edge, skip, ink, 1, func() { p.Send("next", 0) }).Disabled(end).Style(s.When(end, s.Opacity(.32)))
+		// Tint the arrows directly. Dimming the whole animated group adds an
+		// offscreen layer and compounds the button's automatic disabled dim.
+		skipKey("next", locales.PlayerNext(), edge, skip, ink, 1, func() { p.Send("next", 0) }).
+			Disabled(func() bool { return !p.HasNext() }).DimDisabled(false)
 		if large {
 			p.repeatKey()
 		}
