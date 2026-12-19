@@ -3,6 +3,7 @@ package listening
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -63,6 +64,18 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 	var starts sync.WaitGroup
 	defer starts.Wait()
 	defer p.Close()
+	// These outputs cannot flush the SDK's playback-sized buffer on a
+	// manual cut. Use its interactive buffer instead of draining ~250 ms
+	// of the previous song after the UI has switched.
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+		audio.SetLatency(audio.LatencyInteractive)
+	}
+	// Pause requests an immediate device flush where supported. Close alone
+	// stops mixing but can leave buffered audio playing. Don't wait behind a
+	// device probe or cache inspection, and finish the flush before Close.
+	interrupt := sync.OnceFunc(func() { p.Engine().Pause() })
+	defer context.AfterFunc(ctx, interrupt)()
+	defer interrupt()
 	// The SDK's shared route survives Player.Close. Honor an explicit return
 	// to the system default even if the previous queue used a named device.
 	unavailable := !selectOutput(ctx, p.Engine(), prefs.DeviceID)
@@ -109,6 +122,7 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 	}
 	playAt(q.indexOf(start.Index), nil)
 	orderChanged := true
+	var selectionID uint64
 	var details *playerstate.Details
 	var switchID uint64
 	var switched <-chan error
@@ -180,10 +194,13 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 			})
 		case "playAt":
 			if i := int(c.Value); i >= 0 && i < len(q.order) {
+				selectionID = c.SelectionID
+				p.Engine().Pause()
 				retireSwitch()
 				playAt(i, nil)
 			}
 		case "next", "previous":
+			selectionID = c.SelectionID
 			delta, skip := 1, p.Next
 			if c.Action == "previous" {
 				delta, skip = -1, p.Previous
@@ -195,6 +212,7 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 				}
 				return nil
 			}
+			p.Engine().Pause()
 			retireSwitch()
 			// Prefer native skips: Next can claim an in-flight prefetch.
 			if target != index && q.step(s.Index, delta) == q.slot(target) {
@@ -235,8 +253,9 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 		}
 		lastSongID = s.Song.CatalogID
 		st := Status{
-			PrefetchID: s.PrefetchID,
-			ID:         s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing, Loading: s.Loading || s.Starved,
+			SelectionID: selectionID,
+			PrefetchID:  s.PrefetchID,
+			ID:          s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing, Loading: s.Loading || s.Starved,
 			Ended: s.Ended, Position: s.Position, Duration: s.Duration, Volume: s.Volume,
 			Shuffle: q.shuffle, Repeat: int(s.Repeat),
 			Details: details, DeviceUnavailable: unavailable,

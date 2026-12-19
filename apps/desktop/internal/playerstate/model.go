@@ -29,6 +29,7 @@ type Start struct {
 type Command struct {
 	Action       string
 	Value        float64
+	SelectionID  uint64 // acknowledge manual jumps independently of song IDs
 	Preferences  *AudioPreferences
 	StreamSwitch *StreamSwitch
 	SwitchID     uint64
@@ -65,6 +66,7 @@ type Activity struct {
 
 type Status struct {
 	Activity          *Activity // sent alone, in playback order
+	SelectionID       uint64
 	ID                string
 	Index             int
 	Order             []int  // original queue indices, sent only on changes

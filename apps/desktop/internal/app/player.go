@@ -66,7 +66,7 @@ func (a *App) initPlayer() {
 	p.Configure = a.configurePlayer
 	p.Inspect = a.inspectPlayer
 	p.Play = a.play
-	p.Unlock = unlockPlayer
+	p.PreparePage = a.preparePlaybackPage
 	p.Send = a.sendPlayer
 	p.SwitchStream = a.switchPlayerStream
 	a.view.Player = p
@@ -136,6 +136,18 @@ func (a *App) disconnectPlayer() <-chan struct{} {
 }
 
 func (a *App) stopPlayback() {
+	a.retirePlayback()
+	a.view.Player.Clear()
+}
+
+// The selected collection has artwork but no songs yet. Retire the old
+// session now, without unmounting the player or waiting for teardown.
+func (a *App) preparePlaybackPage() (float64, error) {
+	a.retirePlayback()
+	return a.playerVolume(), unlockPlayer()
+}
+
+func (a *App) retirePlayback() {
 	a.endInspection()
 	if a.player.session != nil {
 		a.log.Debug("player stop", "queue", a.player.sequence)
@@ -147,14 +159,9 @@ func (a *App) stopPlayback() {
 		a.player.off = nil
 		mygo.NowPlaying.Clear()
 	}
-	a.view.Player.Clear()
 }
 
 func (a *App) sendPlayer(action string, value float64) {
-	switch action {
-	case "pause", "resume", "next", "previous", "playAt":
-		a.view.Player.CancelPendingPlay()
-	}
 	if action == "stop" {
 		a.stopPlayback()
 		return
@@ -165,6 +172,11 @@ func (a *App) sendPlayer(action string, value float64) {
 		a.persistPlayerPrefs()
 		s := a.player.session
 		if s == nil {
+			p := a.view.Player
+			if st := p.State.Peek(); st.Loading && st.ID == "" {
+				st.Volume = value
+				p.State.Set(st)
+			}
 			return
 		}
 		// Only the UI writes this one-slot channel. Replace a pending
@@ -181,15 +193,27 @@ func (a *App) sendPlayer(action string, value float64) {
 		return
 	}
 	if s := a.player.session; s != nil {
+		p := a.view.Player
+		cmd := listening.Command{Action: action, Value: value}
 		switch action {
 		case "resume", "playAt", "next", "previous":
 			if err := unlockPlayer(); err != nil {
 				a.failPlayback(err)
 				return
 			}
+			if action != "resume" {
+				cmd.SelectionID = p.State.Peek().SelectionID + 1
+			}
 		}
 		select {
-		case s.commands <- listening.Command{Action: action, Value: value}:
+		case s.commands <- cmd:
+			if cmd.SelectionID != 0 {
+				before := p.State.Peek()
+				p.PreviewSelection(cmd)
+				if a.player.off != nil {
+					updateMedia(p, before, p.State.Peek())
+				}
+			}
 			a.log.Debug("player command", "queue", a.player.sequence, "action", action, "value", value)
 			// While opening a track, the decoder can only report Loading.
 			// Mirror the requested transport state for a second media key.
@@ -312,7 +336,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 					p.SwitchingStream.Set("")
 				}
 				p.Update(st)
-				if a.player.off != nil {
+				if a.player.off != nil && st.SelectionID == before.SelectionID {
 					updateMedia(p, before, st)
 				}
 			})

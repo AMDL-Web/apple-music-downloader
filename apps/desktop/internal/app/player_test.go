@@ -18,6 +18,90 @@ import (
 	appui "amdl/apps/desktop/internal/ui"
 )
 
+func TestQueueClickPrecedesDecoderAndRetiresWithPage(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := &App{view: &appui.App{}, log: slog.New(slog.DiscardHandler)}
+	a.initPlayer()
+	p := a.view.Player
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := &session{cancel: cancel, commands: make(chan listening.Command, 2), done: make(chan struct{})}
+	a.player.session, a.player.lastDone = s, s.done
+	tracks := []listening.Track{{ID: "1", Cover: "a"}, {ID: "2", Cover: "b"}, {ID: "1", Cover: "c"}}
+	p.Begin(tracks, listening.Start{})
+	old := listening.Status{ID: "1", Playing: true, Position: time.Minute}
+	p.Update(old)
+	for _, i := range []int{1, 2} {
+		p.Send("playAt", float64(i))
+		if p.Current() != tracks[i] || !p.State.Peek().Loading || p.State.Peek().Position != 0 {
+			t.Fatalf("waiting for the decoder to select occurrence %d: %+v", i, p.Current())
+		}
+	}
+	p.Update(old)
+	if p.Current() != tracks[2] {
+		t.Fatal("a queued tick restored the previous occurrence")
+	}
+	first, last := <-s.commands, <-s.commands
+	p.Update(listening.Status{SelectionID: first.SelectionID, ID: "2", Index: 1, Playing: true})
+	if p.Current() != tracks[2] {
+		t.Fatal("a superseded jump's reply replaced the last click")
+	}
+	p.Update(listening.Status{SelectionID: last.SelectionID, ID: "1", Index: 2, Playing: true, Repeat: 2})
+	if p.State.Peek().Loading || !p.Playing() {
+		t.Fatal("the selected occurrence did not accept its own decoder result")
+	}
+	a.mediaCommand(mygo.MediaNext, 0)
+	if p.Current() != tracks[0] {
+		t.Fatal("media next did not immediately wrap to the first occurrence")
+	}
+	a.mediaCommand(mygo.MediaPrevious, 0)
+	if p.Current() != tracks[2] {
+		t.Fatal("media previous did not immediately wrap back")
+	}
+	p.Send("playAt", 1)
+	if p.Current() != tracks[2] {
+		t.Fatal("a rejected jump changed the cover while the command queue was full")
+	}
+	if _, err := p.PreparePage(); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() == nil || a.player.session != nil || a.player.lastDone != s.done {
+		t.Fatal("page read must cancel and unbind the old session, retaining only its teardown barrier")
+	}
+}
+
+func TestNewPlaybackReplacesAudioBeforeWaitingForTeardown(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := &App{view: &appui.App{}, headless: newHeadlessLoop(1, 1, 1), log: slog.New(slog.DiscardHandler)}
+	a.initPlayer()
+	a.bindPlayer(&listening.Library{}, nil, false)
+	p := a.view.Player
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	old := &session{cancel: cancel, done: make(chan struct{})}
+	a.player.session, a.player.lastDone = old, old.done
+	p.Begin([]listening.Track{{ID: "1", Cover: "old"}}, listening.Start{})
+	p.Update(listening.Status{ID: "1", Playing: true, Position: time.Minute})
+	for _, cover := range []string{"second", "third"} {
+		p.Play([]listening.Track{{ID: "2", Cover: cover}}, listening.Start{})
+		if ctx.Err() == nil || p.Current().Cover != cover || !p.State.Peek().Loading || p.State.Peek().Position != 0 {
+			t.Errorf("new selection waited behind teardown: %+v", p.Current())
+		}
+	}
+	p.Send("stop", 0)
+	close(old.done)
+	select {
+	case <-a.player.lastDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("superseded starts did not retire")
+	}
+	if p.Current().ID != "" || len(a.headless.queue) != 0 {
+		t.Fatal("stopped start published after teardown")
+	}
+}
+
 func TestPlayerRetryAfterSessionExit(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

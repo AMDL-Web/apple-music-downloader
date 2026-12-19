@@ -72,7 +72,10 @@ func TestAppleLibraryPlaysWithoutOpeningDetails(t *testing.T) {
 				t.Fatal("hover did not reveal the play button")
 			}
 			tt.ClickAt(play.Center())
-			run(func() bool { return p.active() || a.Store.Notice.Error })
+			if !p.active() || p.Current().Cover != item.ArtworkURL || !p.State.Peek().Loading {
+				t.Fatalf("click did not select %s before network delivery: %+v", item.Name, p.Current())
+			}
+			run(func() bool { return starts > 0 || a.Store.Notice.Error })
 			if !p.active() || a.Screen != ScreenLibrary || a.Store.Search.Album.ID != "" {
 				t.Fatalf("play opened a page or failed: screen=%v notice=%v", a.Screen, a.Store.Notice)
 			}
@@ -132,7 +135,15 @@ func TestLibraryPlayReadCannotReplaceNewerSelection(t *testing.T) {
 	a.Player = p
 	p.Available.Set(true)
 	p.Play = p.Begin
-	a.playApplePage(client.SearchHit{Type: "album", ID: "123"}, store.PageSource{})
+	p.play([]listening.Track{{ID: "10", Title: "Old"}}, 0)
+	p.Update(listening.Status{ID: "10", Playing: true, Position: time.Minute, Repeat: 2, Volume: .4})
+	p.Lines.Set([]listening.Line{{}})
+	h := client.SearchHit{Type: "album", ID: "123", Name: "New", ArtworkURL: "new.jpg"}
+	a.playApplePage(h, store.PageSource{})
+	if st := p.State.Peek(); !st.Loading || st.Position != 0 || st.Volume != .4 || st.Repeat != 2 ||
+		p.Current().Title != h.Name || p.Current().Cover != h.ArtworkURL || len(p.Lines.Peek()) != 0 {
+		t.Fatalf("old playback still visible while waiting for the album: %+v, %+v", p.Current(), st)
+	}
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
@@ -172,13 +183,50 @@ func TestLibraryPlaylistPlayUsesAccountCopyAndSkipsUnplayable(t *testing.T) {
 	h, from := a.applePage("playlists", domain.AppleLibraryItem{ID: "p.mix", CatalogID: "pl.mix", URL: "https://music.apple.com/us/playlist/pl.mix", VersionHash: "v1"})
 	want := listening.Origin{Kind: listening.OriginPlaylist, ID: "p.mix", CatalogID: "pl.mix", Version: "v1"}
 	a.playApplePage(h, from)
-	run(func() bool { return p.active() || a.Store.Notice.Error })
+	run(func() bool { return p.cancelPlayRead == nil })
 	if p.Current().Origin != want || len(p.original) != 2 || p.original[0].Entry == p.original[1].Entry || p.Current().Title != "First" {
 		t.Fatalf("playlist: %+v, notice: %v", p.original, a.Store.Notice)
 	}
 }
 
-func TestEmptyLibraryPlayKeepsCurrentSong(t *testing.T) {
+func TestLibraryPlayCanPauseResumeAndStopBeforeDelivery(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/albums/123": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.Album{Tracks: []client.AlbumTrack{{ID: "42", Name: "First"}}})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+	p := NewPlayback()
+	a.Player = p
+	p.Available.Set(true)
+	p.Play = p.Begin
+	h := client.SearchHit{Type: "album", ID: "123", Name: "Collection", ArtworkURL: "cover"}
+	a.playApplePage(h, store.PageSource{})
+	p.toggle()
+	if p.Playing() || p.cancelPlayRead != nil || p.Current().Cover != h.ArtworkURL {
+		t.Fatal("pending pause should keep the selection but cancel its start")
+	}
+	p.toggle()
+	run(func() bool { return p.cancelPlayRead == nil })
+	if p.Current().ID != "42" || !p.Playing() {
+		t.Fatal("resume did not resolve the selected album")
+	}
+	a.playApplePage(h, store.PageSource{})
+	p.Clear()
+	if p.active() || p.resumePage != nil || p.cancelPlayRead != nil {
+		t.Fatal("stop left a deferred start behind")
+	}
+	a.playApplePage(h, store.PageSource{})
+	a.Store.Library.AppleAccount = "another"
+	run(func() bool { return p.cancelPlayRead == nil })
+	if p.active() {
+		t.Fatal("old account's read survived switching accounts")
+	}
+}
+
+func TestEmptyLibraryPlayDoesNotRevivePreviousSong(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, run := demoOver(t, map[string]http.HandlerFunc{
@@ -196,7 +244,7 @@ func TestEmptyLibraryPlayKeepsCurrentSong(t *testing.T) {
 	p.play([]listening.Track{{ID: "456"}}, 0)
 	a.playApplePage(client.SearchHit{Type: "album", ID: "123"}, store.PageSource{})
 	run(func() bool { return p.cancelPlayRead == nil })
-	if p.Current().ID != "456" || !a.Store.Notice.Error {
-		t.Fatalf("empty album replaced playback or failed silently: %+v, %+v", p.Current(), a.Store.Notice)
+	if p.active() || p.Playing() || p.State.Peek().Loading || !a.Store.Notice.Error {
+		t.Fatalf("empty album left playback active or failed silently: %+v, %+v", p.Current(), a.Store.Notice)
 	}
 }

@@ -513,16 +513,18 @@ func TestPlaybackSearchCoverPreservesSongDetails(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
+	a.Art = nil
 	p := NewPlayback()
 	a.Player = p
 	h := client.SearchHit{Type: "song", ID: "101", Name: "An unusually long song name", ArtistName: "Artist", ArtistID: "223", AlbumName: "Album",
-		AlbumID: "337", URL: "https://music.apple.com/jp/song/title/101"}
+		AlbumID: "337", URL: "https://music.apple.com/jp/song/title/101", ArtworkURL: "song-art"}
 	a.Store.SetOmniText("song")
 	a.Store.WantSearch("song")
 	a.Store.Search.Result = &client.SearchResult{Songs: &client.HitGroup{Items: []client.SearchHit{h}}}
 	a.Store.Search.Status = store.SearchReady
-	var started listening.Track
-	p.Play = func(q []listening.Track, start listening.Start) { started = q[start.Index] }
+	p.Play = p.Begin
+	p.Begin([]listening.Track{{ID: "99", Cover: "old"}}, listening.Start{})
+	p.Update(listening.Status{ID: "99", Playing: true, Position: time.Minute})
 	tt := stillTester(a.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
@@ -542,8 +544,69 @@ func TestPlaybackSearchCoverPreservesSongDetails(t *testing.T) {
 		t.Errorf("cover and hover target are misaligned: %v, %v", before, btn)
 	}
 	tt.ClickAt(cover)
+	started := p.Current()
+	if st := p.State.Peek(); !st.Loading || st.Position != 0 || started.Cover != h.ArtworkURL {
+		t.Fatalf("search click retained the previous track: %+v, %+v", started, st)
+	}
 	if started.ID != h.ID || started.ArtistID != h.ArtistID || started.AlbumID != h.AlbumID || started.Storefront != "jp" {
 		t.Fatalf("search lost the song’s catalog relationships: %+v", started)
+	}
+}
+
+func TestPlaybackDetailActionsSelectBeforeDecoder(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"album", "playlist", "job"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			ui.TakeTurn(t)
+			a, hits := searchApp(t)
+			a.Art = nil
+			p := NewPlayback()
+			p.Available.Set(true)
+			p.Play = p.Begin
+			a.Player = p
+			if kind == "job" {
+				j := detailFixture(time.Now())
+				j.Items[0].AdamID, j.Items[0].ArtworkURL = "101", "first"
+				j.Items[1].AdamID, j.Items[1].ArtworkURL = "102", "second"
+				openFixture(a, j)
+			} else {
+				h := hits[0]
+				h.Type = kind
+				a.OpenAlbum(h)
+				page := &a.Store.Search.Album
+				page.Status = store.SearchReady
+				page.Album = client.Album{ID: page.ID, Title: h.Name, TrackCount: 2, DiscCount: 1, Tracks: []client.AlbumTrack{
+					{ID: "101", DiscNumber: 1, TrackNumber: 1, Name: "One", ArtworkURL: "first"},
+					{ID: "102", DiscNumber: 1, TrackNumber: 2, Name: "Two", ArtworkURL: "second"},
+				}}
+				a.Sync()
+			}
+			p.Begin([]listening.Track{{ID: "99", Cover: "old"}}, listening.Start{})
+			p.Update(listening.Status{ID: "99", Playing: true, Position: time.Minute})
+			tt := stillTester(a.View, 1280, 800)
+			defer tt.Close()
+			tt.Advance(time.Second)
+			check := func(id, art string) {
+				t.Helper()
+				if st := p.State.Peek(); !st.Loading || st.Position != 0 || p.Current().ID != id || p.Current().Cover != art {
+					t.Fatalf("wanted %s immediately, got %+v, %+v", id, p.Current(), st)
+				}
+			}
+			if err := tt.Click(locales.PlayerPlayAll()); err != nil {
+				t.Fatal(err)
+			}
+			check("101", "first")
+			p.Update(listening.Status{ID: "101", Playing: true, Position: time.Minute})
+			tt.Frame()
+			number, ok := tt.Find("2")
+			if !ok {
+				t.Fatal("missing track number")
+			}
+			tt.MoveTo(number.Center())
+			tt.ClickAt(number.Center())
+			check("102", "second")
+		})
 	}
 }
 
@@ -911,6 +974,59 @@ func TestPlaybackControlsStayPutAndSpaceDoesNotRepeatSkip(t *testing.T) {
 	tt.Advance(sidebarSlide)
 	volume, _ := tt.Find(locales.PlayerVolume())
 	assertWithinWindow(t, volume, "volume in a wide window", 1920, 900)
+}
+
+func TestPlaybackTransportSelectsBeforeTickAndResumesInPlace(t *testing.T) {
+	t.Parallel()
+	for _, layout := range []string{"sidebar", "title", "expanded"} {
+		t.Run(layout, func(t *testing.T) {
+			t.Parallel()
+			ui.TakeTurn(t)
+			a, _ := newTestApp(remoteSettings())
+			a.Settings.HideSidebar = layout == "title"
+			a.Art = nil
+			p := NewPlayback()
+			a.Player = p
+			p.Begin([]listening.Track{{ID: "1", Cover: "first"}, {ID: "2", Cover: "second"}}, listening.Start{})
+			p.expanded.Set(layout == "expanded")
+			var sent string
+			p.Send = func(action string, value float64) {
+				sent = action
+				if action == "next" || action == "previous" {
+					p.PreviewSelection(listening.Command{Action: action, Value: value, SelectionID: p.State.Peek().SelectionID + 1})
+				}
+			}
+			tt := stillTester(a.View, 1280, 800)
+			defer tt.Close()
+			tt.Advance(time.Second)
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+			}
+			click(locales.PlayerNext())
+			if p.Current().Cover != "second" || !p.State.Peek().Loading {
+				t.Fatal("next waited for a tick")
+			}
+			click(locales.PlayerPrevious())
+			if p.Current().Cover != "first" || !p.State.Peek().Loading {
+				t.Fatal("previous waited for a tick")
+			}
+			p.Update(listening.Status{ID: "1", SelectionID: p.State.Peek().SelectionID, Position: time.Minute})
+			tt.Frame()
+			click(locales.PlayerPlay())
+			if sent != "resume" || p.State.Peek().Position != time.Minute {
+				t.Fatal("play restarted a paused song")
+			}
+			sent = ""
+			tt.Key(0, ui.KeySpace)
+			if sent != "resume" || p.State.Peek().Position != time.Minute {
+				t.Fatal("space did not resume in place")
+			}
+		})
+	}
 }
 
 func TestNowPlayingQueuePositionAndEmptyLyrics(t *testing.T) {
