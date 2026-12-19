@@ -174,7 +174,9 @@ Maintainers cut releases from `main` by running the `Release` workflow manually
   Only an explicit `run_gates=false` allows an RC with light, pending or absent
   push CI; known failures still block it.
 
-Release notes are written bilingually (English and Simplified Chinese) at
+Release candidates default to the generated changelog. Leave `notes` unset:
+it replaces the log, not just its introduction. For stable releases and
+explicitly curated RCs, write bilingual notes (English and Simplified Chinese) at
 `.github/release-notes/<version>.md` (see `.github/release-notes/README.md`).
 `.github/scripts/render-release-notes.mjs` uses that file when it is non-empty,
 falls back to an optional `notes` workflow input or
