@@ -46,7 +46,7 @@ var (
 	searchSwitchOut = ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}
 	searchSwitchIn  = ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Delay: 55 * time.Millisecond}
 	searchSlideIn   = ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut, Delay: 55 * time.Millisecond}
-	switchGlide     = segmentSlide
+	switchGlide     = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0.05}}
 
 	// searchExitBlur is the dissolved state for departing layers, headings,
 	// and cards (fade out + progressive blur). Entering layers stay crisp

@@ -51,7 +51,7 @@ func (a *App) View() {
 	}
 	c := ui.Current()
 	a.attachCtx(c)
-	bindContextTune(c, &a.tune)
+	bindContextTune(c, a)
 	widgets.BindMotionScaler(c, a.tune.slowed)
 	a.syncTextsLocale()
 	winSize := c.Size()
