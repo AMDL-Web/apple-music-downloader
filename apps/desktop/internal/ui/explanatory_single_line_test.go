@@ -299,11 +299,9 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			tt.Frame()
 			assertOneLine(tt, "faststart-done-sub", locales.UpgradeGuideDoneSubtitle(), 13.5, 1.55)
 
-			// 1c. Release Welcome three-stage pipeline (Highlights -> skippable Rules & AI -> Settings & Add-ons).
+			// 1c. Release Welcome three-stage pipeline (Highlights -> skippable Rules & AI -> Final Setup).
 			a.AppVersion = "v2.6.0"
 			a.Settings.DismissUpgrade(client.UpgradeToolFaststartM4A)
-			a.Player = NewPlayback(false)
-			a.Player.Available.Set(true)
 			a.OpenReleaseWelcome(false, true)
 			tt.Frame()
 			for _, f := range welcomeHighlightFacts() {
@@ -328,20 +326,6 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			tt.Frame()
 			assertOneLine(tt, "welcome-artist-sep", locales.UpgradeWelcomeArtistSepBody(), 13, 1.55)
 			assertOneLine(tt, "welcome-alac-broken-body", locales.UpgradeWelcomeALACBrokenBody(), 13, 1.55)
-			assertOneLine(tt, "welcome-player-default", locales.UpgradeWelcomePlayerBody(), 13, 1.55)
-			a.Player.Busy.Set(true)
-			tt.Frame()
-			assertOneLine(tt, "welcome-player-busy", locales.UpgradeWelcomePlayerInstallingBody(), 13, 1.55)
-			a.Player.Busy.Set(false)
-			a.Player.Installed.Set(true)
-			tt.Frame()
-			assertOneLine(tt, "welcome-player-installed", locales.UpgradeWelcomePlayerInstalledBody(), 13, 1.55)
-			a.Player.Installed.Set(false)
-			a.Player.InstallError.Set(true)
-			tt.Frame()
-			assertOneLine(tt, "welcome-player-err", locales.UpgradeWelcomePlayerErrBody(), 13, 1.55)
-			a.Player.InstallError.Set(false)
-			tt.Frame()
 			assertOneLine(tt, "tag-space-note", locales.UpgradeTagNotice(), 13, 1.55)
 
 			// 1d. Legacy Wrapper upgrade wizard: Steps 1, 2.

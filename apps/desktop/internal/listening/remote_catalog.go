@@ -7,7 +7,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
 
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/internal/playerrpc"
 )
 
@@ -52,7 +52,7 @@ func RemoteSongMotion(parent context.Context, player playerrpc.Service, storefro
 }
 
 // RemoteStreams maps the shared SDK renditions to the host's picker entries.
-func RemoteStreams(parent context.Context, player playerrpc.Service, songID string) ([]playeripc.TrackStream, error) {
+func RemoteStreams(parent context.Context, player playerrpc.Service, songID string) ([]playerstate.TrackStream, error) {
 	if !ampapi.IsCatalogID(songID) {
 		return nil, nil
 	}
@@ -62,15 +62,15 @@ func RemoteStreams(parent context.Context, player playerrpc.Service, songID stri
 	if err != nil {
 		return nil, err
 	}
-	out := make([]playeripc.TrackStream, 0, len(opts))
+	out := make([]playerstate.TrackStream, 0, len(opts))
 	for _, o := range opts {
 		out = append(out, onlineTrackStream(o))
 	}
 	return out, nil
 }
 
-func onlineTrackStream(o stereo.Stream) playeripc.TrackStream {
-	return playeripc.TrackStream{
+func onlineTrackStream(o stereo.Stream) playerstate.TrackStream {
+	return playerstate.TrackStream{
 		Slot: o.Slot, Codec: o.Codec, Quality: o.Quality, AudioGroup: o.AudioGroup,
 		BitDepth: o.BitDepth, SampleRate: o.SampleRate, BitRate: o.BitRate,
 	}

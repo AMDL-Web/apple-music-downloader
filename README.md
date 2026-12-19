@@ -33,13 +33,13 @@ Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups direc
     <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL Desktop App showing a completed 40-track 24-bit/48 kHz ALAC soundtrack download (1.1 GB in 5 seconds) with Play all, active sidebar mini-player, per-track status, 2-account load-balancing activity log, and adaptive dark and light themes">
   </picture>
   <br>
-  <sub>Measured on a 2 Gbps link with 2-account cross-region load balancing (JP 22 · CN 20 requests, 4.68 s total), with the optional sidebar mini-player active.</sub>
+  <sub>Measured on a 2 Gbps link with 2-account cross-region load balancing (JP 22 · CN 20 requests, 4.68 s total), with the sidebar mini-player active.</sub>
 </p>
 
 <p align="center">
   <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL Desktop full-screen lossless player playing 24-bit/96 kHz ALAC audio with cover-colored luminous backdrop, word-synced lyrics, and transport controls">
   <br>
-  <sub>Optional lossless player (not downloaded by default) with word-synced lyrics, cover-colored backdrop, and ALAC / FLAC / AAC playback across desktop, remote mode, and <code>/wasm/</code>.</sub>
+  <sub>Built-in lossless player with word-synced lyrics and a backdrop that matches the cover art.</sub>
 </p>
 
 ## Why it's so fast
@@ -61,7 +61,7 @@ Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups direc
 ## Other highlights
 
 - **Full-fidelity audio, optional FLAC, artwork & lyrics:** Lossless ALAC (up to 24-bit/192 kHz), built-in pure-Go lossless ALAC → FLAC conversion (`download.lossless_format: "flac"` + opt-in library migration wizard, zero `ffmpeg`), Dolby Atmos (`ec3` / `ac3`), Classic AAC (`aac-classic`) & AAC fallback, up to 5000px static & motion artwork, and word-synced `.lrc` / `.ttml` lyrics (with translations and romanization).
-- **Optional lossless player, AI-assisted processing rules & custom themes:** Opt-in playback across native desktop (`amdl-player` core, not downloaded by default), desktop remote mode, and optional `/wasm/` console (not downloaded by default; pure-Go direct Apple CDN streaming with synced lyrics); visual/JSON processing rules with presets, real-library preview, localized AI prompt/error-fix export, pre-save CLI/HTTP/MCP validation, and rule bundles; custom themes, 16-bit blurred wallpapers, and one-click `amdl` CLI installation from Desktop.
+- **Built-in lossless playback, AI-assisted processing rules & custom themes:** The desktop app (local or remote) and the optional `/wasm/` console share the same Go playback engine and stream directly from Apple’s CDN. Other features include visual/JSON processing rules with presets, real-library preview, localized AI prompt/error-fix export, pre-save CLI/HTTP/MCP validation, and rule bundles; custom themes, 16-bit blurred wallpapers, and one-click `amdl` CLI installation from Desktop.
 - **In-process multi-account native engine:** Built directly on [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) across macOS, Windows, and Linux (`amd64` / `arm64`) — sign in directly with Apple ID + 2FA with zero external wrapper daemon, QEMU, Docker, or Linux user namespaces.
 - **Hands-free automation & diagnostics:** Automated Apple Music library sync, 10 built-in webhook presets (**Plex**, **Jellyfin**, **Emby**, **Navidrome**, **ntfy**, **Bark**, **Telegram**, **Discord**, **Slack**, **Gotify**) with debouncing, system alerts, and custom exec hooks, plus an always-on Flight Recorder with one-click sanitized diagnostic ZIP export.
 
@@ -73,7 +73,7 @@ Every surface talks to the same Go core (`internal/`) over `/api/v1` REST and Se
 
 | Surface | Directory | What you get | Guide |
 | --- | --- | --- | --- |
-| **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), macOS Developer ID signed & notarized, optional lossless player, custom themes & wallpapers, one-click CLI install, standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
+| **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), macOS Developer ID signed & notarized, built-in lossless player, custom themes & wallpapers, one-click CLI install, standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
 | **Web Console** | `apps/console` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`476 KiB` pre-compressed gzip), plus optional on-demand Beta WASM UI at `/wasm/` with pure-Go playback | [Deployment](docs/deployment.md) |
 | **CLI & TUI** | `apps/amdl` | JSON-first CLI for scripts (`amdl cli search "<task>"`), 20 Hz interactive terminal UI (`amdl`), login background service (`amdl service install`) | [CLI & TUI](docs/cli.md) |
 | **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 71 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
@@ -84,7 +84,7 @@ You need an active Apple Music subscription. Pick whichever setup fits your mach
 
 ### 1. Desktop app (recommended for macOS / Windows)
 
-Playback is [an optional desktop component](docs/install.md#optional-desktop-player) (choose **Settings › Playback › Install player** in local or remote mode; built into the browser WASM console). Once installed, it updates with AMDL. It plays downloaded ALAC, FLAC, and AAC tracks offline and streams the rest with your subscription.
+The [built-in player](docs/install.md#built-in-playback) works in both local and remote modes. Select a song’s artwork to play it, or choose **Play all** on an album. In local mode you can play downloaded ALAC, FLAC, and AAC tracks offline. Streaming requires an Apple Music subscription.
 
 Click a download badge above to grab the package for your platform from [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) (macOS `.dmg` / Windows `setup.exe` / Windows portable `.tar.gz`). macOS builds (Apple Silicon and Intel) are signed with an Apple Developer ID certificate and notarized by Apple, so they open directly and stay current via Ed25519-verified in-app auto-updates (Windows installers are not signed yet; choose *More info › Run anyway* on SmartScreen). On first launch, sign straight into your Apple Music account in-app — no external wrapper, Docker, QEMU, or `ffmpeg` needed. See [docs/install.md](docs/install.md#the-desktop-app).
 

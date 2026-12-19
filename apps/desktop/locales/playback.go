@@ -1,25 +1,6 @@
 package locales
 
 func PlayerTitle() string { return pickLang("Playback", "播放", "播放", "再生") }
-func PlayerInstall() string {
-	return pickLang("Install player", "安装播放器", "安裝播放器", "プレーヤーを追加")
-}
-func PlayerUpdate() string {
-	return pickLang("Update player", "更新播放器", "更新播放器", "プレーヤーを更新")
-}
-func PlayerRemove() string { return pickLang("Uninstall", "卸载", "解除安裝", "削除") }
-func PlayerBusy() string {
-	return pickLang("Working…", "处理中…", "處理中…", "処理中…")
-}
-func PlayerInstallError() string {
-	return pickLang("Couldn’t change the installation. Try again.", "操作失败，请重试。", "操作失敗，請重試。", "処理に失敗しました。もう一度お試しください。")
-}
-func PlayerHelp() string {
-	return pickLang("Play downloads first, then stream with your subscription.", "优先播放已下载的歌曲，其余使用订阅在线播放。", "優先播放已下載的歌曲，其餘使用訂閱串流播放。", "ダウンロード済みの曲を優先し、他の曲はサブスクリプションで再生します。")
-}
-func PlayerLocalOnly() string {
-	return pickLang("Connect to a library to enable playback.", "连接到资料库后即可启用播放。", "連線到資料庫後即可啟用播放。", "ライブラリに接続すると再生を利用できます。")
-}
 func PlayerSoundCheck() string {
 	return pickLang("Sound Check", "音量平衡", "音量平衡", "音量を自動調整")
 }
@@ -70,9 +51,6 @@ func PlayerFailed() string {
 }
 func PlayerAccount() string {
 	return pickLang("Sign in to stream", "登录后可在线播放", "登入後即可線上播放", "サインインして再生")
-}
-func PlayerReinstall() string {
-	return pickLang("Reinstall the player in Settings", "请在设置中重新安装播放器", "請在設定中重新安裝播放器", "設定でプレーヤーを再インストール")
 }
 func PlayerAudioQuality() string {
 	return pickLang("Audio Quality", "音频质量", "音訊品質", "音質")
@@ -226,13 +204,4 @@ func PlayerCacheHelp() string {
 }
 func PlayerCacheError() string {
 	return pickLang("Couldn’t access the cache. Try again.", "无法读写缓存，请重试。", "無法存取快取，請再試一次。", "キャッシュにアクセスできません。もう一度お試しください。")
-}
-func PlayerFollowsApp() string {
-	return pickLang("The player updates automatically with AMDL.", "播放器随 AMDL 自动更新。", "播放器隨 AMDL 自動更新。", "プレーヤーは AMDL と一緒に自動更新されます。")
-}
-func PlayerUpdating() string {
-	return pickLang("Updating the player for this version of AMDL…", "正在更新与当前 AMDL 版本匹配的播放器…", "正在更新與目前 AMDL 版本相符的播放器…", "このバージョンの AMDL 用にプレーヤーを更新中…")
-}
-func PlayerRetryUpdate() string {
-	return pickLang("Update failed. Retry to resume playback.", "播放器更新失败，重试成功后可继续播放。", "播放器更新失敗，請重試以繼續播放。", "更新できませんでした。再生するには再試行してください。")
 }

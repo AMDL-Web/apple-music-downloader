@@ -220,8 +220,6 @@ func (p *Playback) artistOrError() string {
 		return locales.PlayerUnavailable()
 	case "account":
 		return locales.PlayerAccount()
-	case "version", "component":
-		return locales.PlayerReinstall()
 	case "":
 		return p.Current().Artist
 	default:

@@ -19,6 +19,3 @@ func saveBrowserFont(string)                {}
 func loadBrowserPlexFonts(func(string))     {}
 func resetBrowserPlexFonts()                {}
 func switchToClassicConsole()               {}
-func (a *App) playerVolume() float64        { return a.player.volume }
-func (a *App) setInitialPlayerVolume(float64) {
-}

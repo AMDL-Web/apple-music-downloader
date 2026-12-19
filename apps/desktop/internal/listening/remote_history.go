@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/internal/playerrpc"
 )
 
@@ -12,7 +12,7 @@ const historyTimeout = 5 * time.Second
 
 // ForwardRemoteHistory sends committed events in order for both the browser
 // and native remote player. Closing events drains; opt-out cancels the RPC.
-func ForwardRemoteHistory(ctx context.Context, events <-chan playeripc.Activity, player playerrpc.Service) {
+func ForwardRemoteHistory(ctx context.Context, events <-chan playerstate.Activity, player playerrpc.Service) {
 	for {
 		select {
 		case <-ctx.Done():

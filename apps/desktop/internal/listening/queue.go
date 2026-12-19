@@ -1,6 +1,4 @@
-//go:build !js
-
-package main
+package listening
 
 import (
 	"slices"
@@ -20,8 +18,12 @@ type playOrder struct {
 	repeat  player.RepeatMode
 }
 
-// Slices are replaced, not edited, once published to the SDK's WithNext.
-func (q playOrder) snapshot() *playOrder { return &q }
+// The SDK may still be using this plan when the control loop reorders.
+func (q playOrder) snapshot() *playOrder {
+	q.order = slices.Clone(q.order)
+	q.slots.Order = slices.Clone(q.slots.Order)
+	return &q
+}
 
 func (q playOrder) plan() queue.Order {
 	return queue.Order{Order: q.order, Shuffle: q.shuffle, Repeat: int(q.repeat)}

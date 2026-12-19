@@ -15,7 +15,7 @@ import (
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
 
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 )
 
 func TestListeningHistoryConsentAndAccountLifetime(t *testing.T) {
@@ -25,8 +25,8 @@ func TestListeningHistoryConsentAndAccountLifetime(t *testing.T) {
 	if err != nil || owner == nil {
 		t.Fatalf("choose account: %v", err)
 	}
-	start := playeripc.Activity{Kind: "start", ID: "123"}
-	seek := playeripc.Activity{Kind: "seek", ID: "123"}
+	start := playerstate.Activity{Kind: "start", ID: "123"}
+	seek := playerstate.Activity{Kind: "seek", ID: "123"}
 	l.record(b, owner, start)
 	if l.history != nil {
 		t.Fatal("history enabled by default")
@@ -41,7 +41,7 @@ func TestListeningHistoryConsentAndAccountLifetime(t *testing.T) {
 	// interrupted sequence, leaving the status pipe free.
 	ctx, cancel := context.WithCancel(owner.ctx)
 	defer cancel()
-	h := &playHistory{owner: owner, cancel: cancel, events: make(chan playeripc.Activity, 1), done: make(chan struct{})}
+	h := &playHistory{owner: owner, cancel: cancel, events: make(chan playerstate.Activity, 1), done: make(chan struct{})}
 	l.history = h
 	l.record(b, owner, start)
 	l.record(b, owner, seek)
@@ -104,15 +104,15 @@ func TestHistoryExitDrainsAfterPlayerClose(t *testing.T) {
 	b := &binding{}
 	owner := &playbackOwner{ctx: t.Context()}
 	r := activity.NewWithContext(ctx, activity.Config{Endpoint: srv.URL, MediaUserToken: offlineProvider, DeveloperToken: offlineProvider})
-	h := &playHistory{owner: owner, cancel: cancel, events: make(chan playeripc.Activity, 3), done: make(chan struct{})}
-	l := Library{b: b, history: h}
+	h := &playHistory{owner: owner, cancel: cancel, events: make(chan playerstate.Activity, 3), done: make(chan struct{})}
+	l := Library{localLibrary: localLibrary{b: b}, history: h}
 	go func() { defer close(h.done); activity.Forward(r, h.events, historyEvent) }()
-	l.record(b, owner, playeripc.Activity{Kind: "start", ID: "123", Duration: time.Minute})
-	l.record(b, owner, playeripc.Activity{Kind: "seek", ID: "123", From: time.Second, Position: 5 * time.Second})
+	l.record(b, owner, playerstate.Activity{Kind: "start", ID: "123", Duration: time.Minute})
+	l.record(b, owner, playerstate.Activity{Kind: "seek", ID: "123", From: time.Second, Position: 5 * time.Second})
 	playerDone := make(chan struct{})
 	go func() {
 		defer close(playerDone)
-		l.record(b, owner, playeripc.Activity{Kind: "end", ID: "123", Position: 10 * time.Second, Reason: activity.EndExited})
+		l.record(b, owner, playerstate.Activity{Kind: "end", ID: "123", Position: 10 * time.Second, Reason: activity.EndExited})
 	}()
 	l.FinishHistory(t.Context(), playerDone)
 	if posts.Load() != 4 || ctx.Err() == nil {
@@ -120,9 +120,9 @@ func TestHistoryExitDrainsAfterPlayerClose(t *testing.T) {
 	}
 }
 
-func TestHistoryForwardsIPCOrigin(t *testing.T) {
+func TestHistoryForwardsOrigin(t *testing.T) {
 	t.Parallel()
-	// Check the IPC origin through the real reporter.
+	// Check the queue origin through the real reporter.
 	var (
 		mu     sync.Mutex
 		posted []map[string]any
@@ -149,12 +149,12 @@ func TestHistoryForwardsIPCOrigin(t *testing.T) {
 		Endpoint: srv.URL, MediaUserToken: offlineProvider, DeveloperToken: offlineProvider,
 		Storefront: func(context.Context) (string, error) { return "cn", nil },
 	})
-	events := make(chan playeripc.Activity, 2)
-	events <- playeripc.Activity{
+	events := make(chan playerstate.Activity, 2)
+	events <- playerstate.Activity{
 		Kind: "start", ID: "1858184301", Duration: time.Minute,
 		Origin: Origin{Kind: OriginAlbum, ID: "1858184006"},
 	}
-	events <- playeripc.Activity{Kind: "end", ID: "1858184301", Position: 30 * time.Second, Duration: time.Minute, Reason: activity.EndNaturalEnd}
+	events <- playerstate.Activity{Kind: "end", ID: "1858184301", Position: 30 * time.Second, Duration: time.Minute, Reason: activity.EndNaturalEnd}
 	close(events)
 	activity.Forward(r, events, historyEvent)
 

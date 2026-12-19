@@ -24,3 +24,6 @@ func ControlOrDefaultRoundTripper() http.RoundTripper { return http.DefaultTrans
 
 // MediaRoundTripper returns nil on native platforms.
 func MediaRoundTripper() http.RoundTripper { return nil }
+
+// DirectMediaTransport uses the default HTTP client on native platforms.
+func DirectMediaTransport() http.RoundTripper { return nil }

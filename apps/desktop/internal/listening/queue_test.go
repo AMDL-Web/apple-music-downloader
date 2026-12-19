@@ -1,101 +1,66 @@
-//go:build !js
-
-package main
+package listening
 
 import (
-	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
+	"context"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/player"
 
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 )
 
-// Exercise the actual pipe and SDK, without an account or output device.
+// Exercise the command channels and SDK without an account or output device.
 func TestSkipBlockedStart(t *testing.T) {
 	t.Parallel()
-	type request struct {
-		path   string
-		stream playeripc.Stream
+	var resolving atomic.Int32
+	requests := make(chan playback.Request, 16)
+	start := Start{IDs: []string{"11", "22", "33"}}
+	session := fixtureSession("fixture", start.IDs...)
+	session.resolve = func(ctx context.Context, req playback.Request, _ bool) (*playback.Stream, error) {
+		resolving.Add(1)
+		defer resolving.Add(-1)
+		requests <- req
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
-	requests := make(chan request, 16)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests <- request{r.URL.Path, playeripc.ReadStream(r.URL.Query())}
-		<-r.Context().Done()
-	}))
-	defer server.Close()
-	in, send := io.Pipe()
-	receive, out := io.Pipe()
-	done := make(chan error, 1)
-	go func() {
-		done <- run(in, out)
-		out.Close()
-	}()
-	defer func() {
-		send.Close()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	}()
-	status := make(chan playeripc.Status, 32)
-	go func() {
-		defer close(status)
-		dec := json.NewDecoder(receive)
-		for {
-			var st playeripc.Status
-			if dec.Decode(&st) != nil {
-				return
-			}
-			status <- st
-		}
-	}()
-	enc := json.NewEncoder(send)
-	if err := enc.Encode(playeripc.Start{IDs: []string{"11", "22", "33"}, Base: server.URL, Cache: t.TempDir()}); err != nil {
-		t.Fatal(err)
-	}
-	want := func(id string, stream playeripc.Stream) {
+	r := runQueue(t, session, start)
+	want := func(id string, stream playerstate.Stream) {
 		t.Helper()
+		quality, policy := stream.Rendition()
 		select {
 		case got := <-requests:
-			if got.path != "/resolve/"+id || got.stream != stream {
+			if got.ID != id || got.Quality != quality || got.Policy != policy || got.Ahead {
 				t.Fatalf("got %+v, want song %s with %+v", got, id, stream)
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatalf("blocked waiting for song %s", id)
 		}
 	}
-	want("11", playeripc.Stream{Level: "hires"})
+	want("11", playerstate.Stream{Level: "hires"})
 	// Changing the profile must not restart the blocked selection. The
 	// very next song must carry the new tier, fallback policy and mix.
-	prefs := playeripc.AudioPreferences{Stream: playeripc.Stream{Level: "lossless", Policy: "strict", Atmos: "headphones"}}
-	if err := enc.Encode(playeripc.Command{Action: "preferences", Preferences: &prefs}); err != nil {
-		t.Fatal(err)
-	}
-	if err := enc.Encode(playeripc.Command{Action: "next"}); err != nil {
-		t.Fatal(err)
-	}
+	prefs := playerstate.AudioPreferences{Stream: playerstate.Stream{Level: "lossless", Policy: "strict", Atmos: "headphones"}}
+	r.preferences <- prefs
+	r.commands <- Command{Action: "next"}
 	want("22", prefs.Stream)
-	// Requests for superseded selections may never reach HTTP. The reported
+	// Superseded selections may never reach the resolver. The reported
 	// occurrences, however, must follow the commands even in a burst.
-	for _, command := range []playeripc.Command{
+	for _, command := range []Command{
 		{Action: "next"}, {Action: "previous"}, {Action: "previous"},
 		{Action: "playAt", Value: 2}, {Action: "repeat", Value: 2}, {Action: "next"},
 	} {
-		if err := enc.Encode(command); err != nil {
-			t.Fatal(err)
-		}
+		r.commands <- command
 	}
 	var got []int
 	wantOrder := []int{0, 1, 2, 1, 0, 2, 0}
 	timeout := time.After(2 * time.Second)
 	for len(got) < len(wantOrder) {
 		select {
-		case st, ok := <-status:
+		case st, ok := <-r.status:
 			if !ok || st.Failure != "" {
 				t.Fatalf("unexpected failure: %+v", st)
 			}
@@ -108,6 +73,10 @@ func TestSkipBlockedStart(t *testing.T) {
 	}
 	if !slices.Equal(got, wantOrder) {
 		t.Fatalf("selections %v, want %v", got, wantOrder)
+	}
+	r.stop(t)
+	if n := resolving.Load(); n != 0 {
+		t.Fatalf("%d starts outlived the queue", n)
 	}
 }
 
@@ -130,6 +99,11 @@ func TestQueueSuccessorAfterJump(t *testing.T) {
 	}
 	q.repeat = player.RepeatOff
 	published := q.snapshot()
+	q.order[0], q.slots.Order[0] = -1, -1
+	if published.order[0] != 0 || published.index(0) != 2 {
+		t.Fatal("SDK snapshot shared a mutable queue slice")
+	}
+	q.slots.Order[0] = 2
 	q.reorder(len(ids), 2, true)
 	if q.index(0) != 0 || q.index(q.next(0)) != 1 {
 		t.Fatal("shuffle should keep the decoder and replan its successor")

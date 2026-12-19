@@ -114,6 +114,23 @@ Concurrency pools and Hi-Res manifest rules are in
 [Configuration](configuration.md#catalog-tokens-and-the-hi-res-manifest); the earlier
 1.x→2.0 migration history is in [Upgrading to 2.0](upgrading-to-2.0.md#wrapper).
 
+### 2.2 Playback
+
+The native desktop app (local and remote modes) and the optional `/wasm/`
+console use the same `amcore-hiro-go/player` SDK for the playback queue and
+audio engine. It runs in the desktop process or in the browser. The host
+connects the UI and audio output directly to the SDK, with no player subprocess,
+IPC or loopback media server. The SDK owns the clock, prefetch, decoding,
+resampling and transitions. The browser adapter unlocks Web Audio on a user
+gesture and streams stereo PCM to the SDK’s bundled AudioWorklet. No browser
+queue predicts the next song independently.
+
+With the embedded backend, Desktop can open completed downloads directly from
+disk and resolve streams in process. When connected to `amdl serve`, Desktop
+and the Wasm console use [POST `/api/v1/rpc/player`](api.md#player) for stream
+resolution, metadata and opt-in listening history. The client fetches audio
+directly from Apple’s CDN; `amdl serve` does not relay it.
+
 ## 3. HTTP API conventions
 
 All JSON endpoints live under `/api/v1`; 2.0 keeps that prefix and sets the spec's

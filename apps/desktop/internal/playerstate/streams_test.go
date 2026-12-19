@@ -1,4 +1,4 @@
-package playeripc
+package playerstate
 
 import (
 	"slices"

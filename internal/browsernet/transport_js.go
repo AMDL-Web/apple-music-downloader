@@ -3,17 +3,14 @@
 package browsernet
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall/js"
 	"time"
 
 	// Embed the Mozilla root certificate bundle so Go's crypto/tls can verify
@@ -109,8 +106,12 @@ func MediaRoundTripper() http.RoundTripper {
 	if !Enabled() {
 		return nil
 	}
-	return &browserMediaRT{}
+	return DirectMediaTransport()
 }
+
+// DirectMediaTransport uses streaming Fetch for both browser products, even
+// when the standalone app routes API traffic through a control transport.
+func DirectMediaTransport() http.RoundTripper { return &browserMediaRT{} }
 
 type browserMediaRT struct{}
 
@@ -119,7 +120,7 @@ func (rt *browserMediaRT) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, errors.New("browsernet: nil request")
 	}
 	if !canDirectCORSFetch(req) {
-		return nil, fmt.Errorf("browsernet: direct media fetch refuses authenticated or non-GET/HEAD request (%s %s)", req.Method, req.URL.Redacted())
+		return nil, errors.New("browsernet: direct media fetch requires unauthenticated GET or HEAD")
 	}
 	return directBrowserFetch(req)
 }
@@ -134,124 +135,37 @@ func canDirectCORSFetch(req *http.Request) bool {
 	return true
 }
 
+// A zero-value Transport uses the streaming Fetch path on js/wasm. Pass
+// only the media range, never API headers or credentials. In particular,
+// do not materialize a whole track in JS before returning its first bytes.
 func directBrowserFetch(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	ac := js.Global().Get("AbortController").New()
-	stopAbort := context.AfterFunc(ctx, func() {
-		defer func() { _ = recover() }()
-		ac.Call("abort")
-	})
-	defer stopAbort()
-
-	opts := js.Global().Get("Object").New()
-	opts.Set("method", req.Method)
-	opts.Set("mode", "cors")
-	opts.Set("credentials", "omit")
-	opts.Set("signal", ac.Get("signal"))
+	r := req.Clone(ctx)
+	r.Header = make(http.Header)
+	r.Header.Set("js.fetch:mode", "cors")
+	r.Header.Set("js.fetch:credentials", "omit")
 	if rng := req.Header.Get("Range"); rng != "" {
-		hdrs := js.Global().Get("Object").New()
-		hdrs.Set("Range", rng)
-		opts.Set("headers", hdrs)
+		r.Header.Set("Range", rng)
 	}
-
-	type fetchOut struct {
-		status     int
-		statusText string
-		headers    http.Header
-		body       []byte
-		err        error
+	res, err := new(http.Transport).RoundTrip(r)
+	if err != nil {
+		return nil, err
 	}
-	ch := make(chan fetchOut, 1)
-
-	p := js.Global().Call("fetch", req.URL.String(), opts)
-	var onResp, onRespErr, onBuf, onBufErr js.Func
-	onResp = js.FuncOf(func(_ js.Value, args []js.Value) any {
-		defer onResp.Release()
-		defer onRespErr.Release()
-		if len(args) == 0 || args[0].IsUndefined() || args[0].IsNull() {
-			ch <- fetchOut{err: errors.New("empty fetch response")}
-			return nil
-		}
-		resp := args[0]
-		status := resp.Get("status").Int()
-		statusText := resp.Get("statusText").String()
-		hdr := make(http.Header)
-		jsHdr := resp.Get("headers")
-		for _, k := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
-			v := jsHdr.Call("get", k)
-			if !v.IsNull() && !v.IsUndefined() && v.String() != "" {
-				hdr.Set(k, v.String())
-			}
-		}
-		if req.Method == http.MethodHead {
-			ch <- fetchOut{status: status, statusText: statusText, headers: hdr}
-			return nil
-		}
-		ab := resp.Call("arrayBuffer")
-		onBuf = js.FuncOf(func(_ js.Value, bargs []js.Value) any {
-			defer onBuf.Release()
-			defer onBufErr.Release()
-			if len(bargs) == 0 || bargs[0].IsUndefined() || bargs[0].IsNull() {
-				ch <- fetchOut{err: errors.New("empty arrayBuffer")}
-				return nil
-			}
-			u8 := js.Global().Get("Uint8Array").New(bargs[0])
-			buf := make([]byte, u8.Get("byteLength").Int())
-			js.CopyBytesToGo(buf, u8)
-			ch <- fetchOut{status: status, statusText: statusText, headers: hdr, body: buf}
-			return nil
-		})
-		onBufErr = js.FuncOf(func(_ js.Value, eargs []js.Value) any {
-			defer onBuf.Release()
-			defer onBufErr.Release()
-			msg := "arrayBuffer failed"
-			if len(eargs) > 0 && !eargs[0].IsUndefined() && !eargs[0].IsNull() {
-				msg = eargs[0].Call("toString").String()
-			}
-			ch <- fetchOut{err: errors.New(msg)}
-			return nil
-		})
-		ab.Call("then", onBuf, onBufErr)
-		return nil
-	})
-	onRespErr = js.FuncOf(func(_ js.Value, eargs []js.Value) any {
-		defer onResp.Release()
-		defer onRespErr.Release()
-		msg := "fetch failed"
-		if len(eargs) > 0 && !eargs[0].IsUndefined() && !eargs[0].IsNull() {
-			msg = eargs[0].Call("toString").String()
-		}
-		ch <- fetchOut{err: errors.New(msg)}
-		return nil
-	})
-	p.Call("then", onResp, onRespErr)
-
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case out := <-ch:
-		if out.err != nil {
-			return nil, out.err
-		}
-		statusLine := fmt.Sprintf("%d", out.status)
-		if out.statusText != "" {
-			statusLine += " " + out.statusText
-		} else if t := http.StatusText(out.status); t != "" {
-			statusLine += " " + t
-		}
-		return &http.Response{
-			Status:        statusLine,
-			StatusCode:    out.status,
-			Proto:         "HTTP/1.1",
-			ProtoMajor:    1,
-			ProtoMinor:    1,
-			Header:        out.headers,
-			Body:          io.NopCloser(bytes.NewReader(out.body)),
-			ContentLength: int64(len(out.body)),
-			Request:       req,
-		}, nil
-	}
+	// Go cancels Fetch on context cancellation until headers arrive. After
+	// headers, close the reader too, including a pending Read on a stalled CDN.
+	body := res.Body
+	closeBody := sync.OnceValue(body.Close)
+	stop := context.AfterFunc(ctx, func() { _ = closeBody() })
+	res.Body = &mediaBody{Reader: body, close: func() error { stop(); return closeBody() }}
+	return res, nil
 }
+
+type mediaBody struct {
+	io.Reader
+	close func() error
+}
+
+func (b *mediaBody) Close() error { return b.close() }

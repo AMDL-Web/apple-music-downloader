@@ -1,5 +1,3 @@
-//go:build !js
-
 package app
 
 import (
@@ -8,13 +6,32 @@ import (
 	"time"
 
 	"amdl/apps/desktop/internal/listening"
-	"amdl/apps/desktop/internal/playerinstall"
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 )
+
+func (a *App) playerCache() string {
+	if a.view.Player.HideCache || a.dirs.Cache == "" {
+		return ""
+	}
+	return filepath.Join(a.dirs.Cache, "player")
+}
+
+// Restrict only the engine snapshot. A saved device or cache preference
+// still belongs to the user when the current host cannot use it.
+func (a *App) playerPreferences(prefs playerstate.AudioPreferences) playerstate.AudioPreferences {
+	if a.view.Player.HideCache {
+		prefs.CacheMiB = -1
+	}
+	if a.view.Player.HideOutputDevice {
+		prefs.DeviceID = ""
+	}
+	return prefs.Normalized()
+}
 
 // Configuration is a snapshot: a slow player may skip intermediate presets
 // but must apply the last choice, without filling the transport command FIFO.
-func (a *App) configurePlayer(prefs playeripc.AudioPreferences) {
+func (a *App) configurePlayer(prefs playerstate.AudioPreferences) {
+	prefs = a.playerPreferences(prefs)
 	if lib := a.player.library; lib != nil {
 		lib.SetListeningHistory(prefs.ListeningHistory)
 	}
@@ -23,7 +40,7 @@ func (a *App) configurePlayer(prefs playeripc.AudioPreferences) {
 		case <-s.preferences:
 		default:
 		}
-		if prefs.CacheBytes() == 0 {
+		if !a.view.Player.HideCache && prefs.CacheBytes() == 0 {
 			s.clearResolver.Store(true)
 		}
 		s.preferences <- prefs
@@ -32,7 +49,7 @@ func (a *App) configurePlayer(prefs playeripc.AudioPreferences) {
 
 func (a *App) inspectPlayer(action string) {
 	p := a.view.Player
-	if !p.Installed.Peek() || p.Busy.Peek() || a.quitting {
+	if a.quitting || p.HideCache && (action != "inspect" || p.HideOutputDevice) {
 		return
 	}
 	if s := a.player.session; s != nil {
@@ -50,13 +67,12 @@ func (a *App) inspectPlayer(action string) {
 			p.Inspecting.Set(true)
 		default:
 			a.log.Warn("player busy", "action", action)
-			p.Details.Set(&playeripc.Details{DeviceError: true, CacheError: true})
+			p.Details.Set(&playerstate.Details{DeviceError: true, CacheError: true})
 		}
 		return
 	}
-	// Serialize maintenance with queue startup and removal (on Windows an
-	// open component cannot be replaced). A replaced probe cannot overwrite
-	// the next request's result or revive the previous player.
+	// Serialize maintenance with queue startup. A replaced probe cannot
+	// overwrite the next request's result or revive the previous player.
 	if a.player.inspectCancel != nil {
 		if action == "inspect" {
 			return
@@ -68,8 +84,8 @@ func (a *App) inspectPlayer(action string) {
 	wait, done := a.player.lastDone, make(chan struct{})
 	a.player.lastDone = done
 	p.Inspecting.Set(true)
-	data, cache := a.dirs.Data, filepath.Join(a.dirs.Cache, "player")
-	lib, prefs := a.player.library, a.settings.AudioPreferences
+	cache := a.playerCache()
+	lib, prefs := a.player.library, a.playerPreferences(a.settings.AudioPreferences)
 	go func() {
 		defer cancel()
 		defer close(done)
@@ -79,17 +95,13 @@ func (a *App) inspectPlayer(action string) {
 		if ctx.Err() == context.Canceled {
 			return
 		}
-		var details *playeripc.Details
-		err := listening.ErrIncompatible
-		if playerinstall.Installed(data) {
-			details, err = listening.Inspect(ctx, playerinstall.Path(data), cache, action, prefs)
-			if action == "clear" || action == "limit" && prefs.CacheBytes() == 0 {
-				if clearErr := lib.ClearResolverCache(cache); clearErr != nil {
-					if details != nil {
-						details.CacheError = true
-					}
-					a.log.Warn("clear playback metadata", "reason", playerError(clearErr))
+		details, err := listening.Inspect(ctx, cache, action, prefs)
+		if cache != "" && (action == "clear" || action == "limit" && prefs.CacheBytes() == 0) {
+			if clearErr := lib.ClearResolverCache(cache); clearErr != nil {
+				if details != nil {
+					details.CacheError = true
 				}
+				a.log.Warn("clear playback metadata", "reason", playerError(clearErr))
 			}
 		}
 		a.postNoSync(func() {
@@ -100,7 +112,7 @@ func (a *App) inspectPlayer(action string) {
 			p.Inspecting.Set(false)
 			if err != nil {
 				a.log.Warn("player settings", "action", action, "reason", playerError(err))
-				details = &playeripc.Details{DeviceError: true, CacheError: true}
+				details = &playerstate.Details{DeviceError: true, CacheError: true}
 			}
 			p.Details.Set(details)
 		})

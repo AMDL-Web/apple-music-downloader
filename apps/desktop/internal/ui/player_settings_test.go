@@ -1,5 +1,3 @@
-//go:build !js
-
 package ui
 
 import (
@@ -7,13 +5,14 @@ import (
 	"math"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/apps/desktop/locales"
 )
 
@@ -25,14 +24,13 @@ func TestPlaybackSettingsPreserveConnectionDraftAndApplyToPlayer(t *testing.T) {
 	a, act := newTestApp(prefs)
 	a.Act = applyingActions{fakeActions: act, app: a}
 	a.Screen = ScreenSettings
-	p := NewPlayback(false)
+	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
-	var live playeripc.AudioPreferences
-	p.Configure = func(prefs playeripc.AudioPreferences) { live = prefs }
+	var live playerstate.AudioPreferences
+	p.Configure = func(prefs playerstate.AudioPreferences) { live = prefs }
 	var requests []string
 	p.Inspect = func(action string) { requests = append(requests, action) }
-	p.Manage = func(remove bool) { p.Installed.Set(!remove) }
 	tt := stillTester(a.View, 1280, 920)
 	defer tt.Close()
 	tt.Frame()
@@ -43,19 +41,17 @@ func TestPlaybackSettingsPreserveConnectionDraftAndApplyToPlayer(t *testing.T) {
 		}
 		tt.Advance(300 * time.Millisecond)
 	}
-	click(locales.PlayerTitle())
-	if _, ok := tt.Find(locales.PlayerStreamQuality()); ok || len(requests) != 0 {
-		t.Fatal("uninstalled player exposed settings or launched the component")
+	if len(requests) != 0 {
+		t.Fatalf("queried devices before opening playback settings: %v", requests)
 	}
-	click(locales.PlayerInstall())
+	click(locales.PlayerTitle())
 	if len(requests) != 1 || requests[0] != "inspect" {
-		t.Fatalf("expected device and cache query after install, got %v", requests)
+		t.Fatalf("expected one device and cache query on opening playback settings, got %v", requests)
 	}
-	click(locales.PlayerTitle())
 	a.set.draft.RemoteURL = "http://pending.invalid"
 	before, ok := tt.Find(locales.PlayerTransition())
 	if !ok {
-		t.Fatal("installed player settings did not mount")
+		t.Fatal("playback settings did not mount")
 	}
 	click(locales.PlayerStreamQuality())
 	click(locales.PlayerLossless())
@@ -77,7 +73,7 @@ func TestPlaybackSettingsPreserveConnectionDraftAndApplyToPlayer(t *testing.T) {
 	// the new route and refrain from inspecting again on each response.
 	count := len(requests)
 	click(locales.PlayerOutput())
-	p.Details.Set(&playeripc.Details{Devices: []playeripc.Device{{ID: "out-1", Name: "Desk"}}, CacheBytes: 3000})
+	p.Details.Set(&playerstate.Details{Devices: []playerstate.Device{{ID: "out-1", Name: "Desk"}}, CacheBytes: 3000})
 	tt.Frame()
 	if len(requests) != count+1 || requests[count] != "inspect" {
 		t.Fatalf("opening the output picker: %v", requests)
@@ -101,17 +97,13 @@ func TestPlaybackSettingsPreserveConnectionDraftAndApplyToPlayer(t *testing.T) {
 	if after, _ := tt.Find(locales.PlayerTransition()); before != after {
 		t.Fatalf("settings shifted: %v -> %v", before, after)
 	}
-	click(locales.PlayerRemove())
-	if _, ok := tt.Find(locales.PlayerTransition()); ok {
-		t.Fatal("uninstall left the controls active")
-	}
 }
 
 func TestPlaybackQualityFollowsDecoderWithoutShiftingTimeline(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Begin([]listening.Track{{ID: "1", Title: "First"}, {ID: "2", Title: "Next"}}, listening.Start{})
 	p.expanded.Set(true)
@@ -128,7 +120,7 @@ func TestPlaybackQualityFollowsDecoderWithoutShiftingTimeline(t *testing.T) {
 	}
 	bar := find(locales.PlayerSeek())
 	st := listening.Status{ID: "1", Local: true, Codec: "alac", Duration: 4 * time.Minute, Position: 10 * time.Second,
-		Signal: playeripc.Signal{BitDepth: 24, SampleRate: 96000, MixerRate: 48000, HardwareRate: 44100}}
+		Signal: playerstate.Signal{BitDepth: 24, SampleRate: 96000, MixerRate: 48000, HardwareRate: 44100}}
 	p.Update(st)
 	tt.Frame()
 	q := find("ALAC 24-bit · 96 kHz")
@@ -144,7 +136,7 @@ func TestPlaybackQualityFollowsDecoderWithoutShiftingTimeline(t *testing.T) {
 		t.Fatalf("downloaded stream not in the popover above the timeline: %v", row)
 	}
 	st.ID, st.Index, st.Local, st.Codec = "2", 1, false, "aac"
-	st.Signal = playeripc.Signal{Bitrate: 256000, SampleRate: 44100, Quality: "high", Fallback: "unavailable"}
+	st.Signal = playerstate.Signal{Bitrate: 256000, SampleRate: 44100, Quality: "high", Fallback: "unavailable"}
 	p.Update(st)
 	tt.Frame()
 	q2 := find("AAC 256 kbps")
@@ -178,27 +170,31 @@ func TestPlaybackQualityFollowsDecoderWithoutShiftingTimeline(t *testing.T) {
 func TestPlaybackQualityPickerSwitchesStreamsAndCustomizesMoreCodecs(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
+	synctest.Test(t, testPlaybackQualityPicker)
+}
+
+func testPlaybackQualityPicker(t *testing.T) {
 	prefs := mode.DefaultSettings()
 	prefs.Mode = mode.Standalone
 	a, act := newTestApp(prefs)
 	a.Act = applyingActions{fakeActions: act, app: a}
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
-	p.TrackStreams = func(_ context.Context, songID string) ([]playeripc.TrackStream, error) {
-		return []playeripc.TrackStream{
-			{Slot: playeripc.SlotLocal, LocalIndex: 0, Codec: "flac", BitDepth: 24, SampleRate: 96000, Quality: "local"},
-			{Slot: playeripc.SlotHiRes, Codec: "alac", BitDepth: 24, SampleRate: 96000, Quality: "hires"},
-			{Slot: playeripc.SlotLossless, Codec: "alac", BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
-			{Slot: playeripc.SlotAtmosBinaural, Codec: "aac", BitRate: 256000, Quality: "atmos-binaural"},
-			{Slot: playeripc.SlotHigh, Codec: "aac", BitRate: 256000, Quality: "high"},
-			{Slot: playeripc.SlotEfficient, Codec: "aac", BitRate: 64000, Quality: "efficient"},
+	p.TrackStreams = func(_ context.Context, songID string) ([]playerstate.TrackStream, error) {
+		return []playerstate.TrackStream{
+			{Slot: playerstate.SlotLocal, LocalIndex: 0, Codec: "flac", BitDepth: 24, SampleRate: 96000, Quality: "local"},
+			{Slot: playerstate.SlotHiRes, Codec: "alac", BitDepth: 24, SampleRate: 96000, Quality: "hires"},
+			{Slot: playerstate.SlotLossless, Codec: "alac", BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+			{Slot: playerstate.SlotAtmosBinaural, Codec: "aac", BitRate: 256000, Quality: "atmos-binaural"},
+			{Slot: playerstate.SlotHigh, Codec: "aac", BitRate: 256000, Quality: "high"},
+			{Slot: playerstate.SlotEfficient, Codec: "aac", BitRate: 64000, Quality: "efficient"},
 		}, nil
 	}
-	var switched []playeripc.StreamSwitch
-	p.SwitchStream = func(sw playeripc.StreamSwitch) { switched = append(switched, sw) }
+	var switched []playerstate.StreamSwitch
+	p.SwitchStream = func(sw playerstate.StreamSwitch) { switched = append(switched, sw) }
 	p.Begin([]listening.Track{{ID: "1", Title: "Song"}, {ID: "2", Title: "Old Song"}}, listening.Start{})
-	p.Update(listening.Status{ID: "1", Playing: true, Local: true, Codec: "flac", Position: time.Minute, Signal: playeripc.Signal{BitDepth: 24, SampleRate: 96000, Quality: "local"}})
+	p.Update(listening.Status{ID: "1", Playing: true, Local: true, Codec: "flac", Position: time.Minute, Signal: playerstate.Signal{BitDepth: 24, SampleRate: 96000, Quality: "local"}})
 	p.Send = func(command string, _ float64) { t.Fatalf("unexpected transport command %s", command) }
 	p.expanded.Set(true)
 	tt := stillTester(a.View, 1280, 840)
@@ -213,7 +209,8 @@ func TestPlaybackQualityPickerSwitchesStreamsAndCustomizesMoreCodecs(t *testing.
 	}
 	const quality = "FLAC 24-bit · 96 kHz"
 	click(quality)
-	tt.Advance(100 * time.Millisecond)
+	// Advancing the animation clock does not schedule the stream query on Wasm.
+	synctest.Wait()
 	tt.Frame()
 	// Default outer menu includes Local, Hi-Res, Lossless, Atmos Headphones, High;
 	// Data Saver stays tucked in "More codecs".
@@ -228,7 +225,7 @@ func TestPlaybackQualityPickerSwitchesStreamsAndCustomizesMoreCodecs(t *testing.
 	}
 	// Clicking an available stream switches immediately without stopping playback.
 	click(locales.PlayerAtmosHeadphones())
-	if len(switched) != 1 || switched[0].Slot != playeripc.SlotAtmosBinaural {
+	if len(switched) != 1 || switched[0].Slot != playerstate.SlotAtmosBinaural {
 		t.Fatalf("switched = %+v, want atmos-binaural", switched)
 	}
 	// Escape dismisses only the quality popover, keeping Now Playing expanded.
@@ -245,7 +242,7 @@ func TestPlaybackQualityPickerSwitchesStreamsAndCustomizesMoreCodecs(t *testing.
 	}
 	click(locales.PlayerPinToMenu(locales.PlayerEfficient()))
 	tt.Advance(400 * time.Millisecond)
-	if !slices.Contains(playeripc.NormalizeQualityMenu(a.Settings.QualityMenu), playeripc.SlotEfficient) {
+	if !slices.Contains(playerstate.NormalizeQualityMenu(a.Settings.QualityMenu), playerstate.SlotEfficient) {
 		t.Fatalf("QualityMenu did not persist Data Saver: %q", a.Settings.QualityMenu)
 	}
 	// Return to outer menu and verify Data Saver is now shown directly.
@@ -262,22 +259,22 @@ func TestPlaybackQualityPickerSwitchesStreamsAndCustomizesMoreCodecs(t *testing.
 	}
 	tt.Key(ui.Alt, ui.KeyUp)
 	tt.Frame()
-	if got := playeripc.NormalizeQualityMenu(a.Settings.QualityMenu); got[len(got)-2] != playeripc.SlotEfficient {
+	if got := playerstate.NormalizeQualityMenu(a.Settings.QualityMenu); got[len(got)-2] != playerstate.SlotEfficient {
 		t.Fatalf("Alt+Up did not move Data Saver up: %v", got)
 	}
 	// Pin only Hi-Res + Atmos, then switch to an AAC-only track: outer menu
 	// must still show the active High Quality stream as fallback.
-	a.saveQualityMenu([]string{playeripc.SlotHiRes, playeripc.SlotAtmosBinaural})
-	p.TrackStreams = func(_ context.Context, _ string) ([]playeripc.TrackStream, error) {
-		return []playeripc.TrackStream{
-			{Slot: playeripc.SlotHigh, Codec: "aac", BitRate: 256000, Quality: "high"},
-			{Slot: playeripc.SlotEfficient, Codec: "aac", BitRate: 64000, Quality: "efficient"},
+	a.saveQualityMenu([]string{playerstate.SlotHiRes, playerstate.SlotAtmosBinaural})
+	p.TrackStreams = func(_ context.Context, _ string) ([]playerstate.TrackStream, error) {
+		return []playerstate.TrackStream{
+			{Slot: playerstate.SlotHigh, Codec: "aac", BitRate: 256000, Quality: "high"},
+			{Slot: playerstate.SlotEfficient, Codec: "aac", BitRate: 64000, Quality: "efficient"},
 		}, nil
 	}
-	p.Update(listening.Status{ID: "2", Index: 1, Playing: true, Codec: "aac", Signal: playeripc.Signal{Bitrate: 256000, Quality: "high"}})
+	p.Update(listening.Status{ID: "2", Index: 1, Playing: true, Codec: "aac", Signal: playerstate.Signal{Bitrate: 256000, Quality: "high"}})
 	tt.Frame()
 	click("AAC 256 kbps")
-	tt.Advance(100 * time.Millisecond)
+	synctest.Wait()
 	tt.Frame()
 	if _, ok := tt.Find(locales.PlayerHigh()); !ok {
 		t.Fatal("outer menu omitted currently playing stream when song lacks all pinned slots")
@@ -288,7 +285,7 @@ func TestPlaybackControlsStaySteadyUntilNextQualityArrives(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	q := []listening.Track{{ID: "1"}, {ID: "2"}, {ID: "3"}}
 	p.Begin(q, listening.Start{})
@@ -296,7 +293,7 @@ func TestPlaybackControlsStaySteadyUntilNextQualityArrives(t *testing.T) {
 	tt := stillTester(a.View, 1120, 720)
 	defer tt.Close()
 	tt.SetScale(1)
-	signal := playeripc.Signal{BitDepth: 24, SampleRate: 48000}
+	signal := playerstate.Signal{BitDepth: 24, SampleRate: 48000}
 	p.Update(listening.Status{ID: "1", Playing: true, Codec: "alac", Signal: signal})
 	tt.Advance(time.Second)
 	const quality = "ALAC 24-bit · 48 kHz"
@@ -325,7 +322,7 @@ func TestPlaybackControlsStaySteadyUntilNextQualityArrives(t *testing.T) {
 			t.Errorf("quality badge flickered during transition to song %s", st.ID)
 		}
 	}
-	p.Update(listening.Status{ID: "3", Index: 2, Playing: true, Codec: "aac", Signal: playeripc.Signal{Bitrate: 256000}})
+	p.Update(listening.Status{ID: "3", Index: 2, Playing: true, Codec: "aac", Signal: playerstate.Signal{Bitrate: 256000}})
 	tt.Frame()
 	if _, ok := tt.Find("AAC 256 kbps"); !ok {
 		t.Fatal("new stream did not replace the previous quality")
@@ -350,7 +347,7 @@ func TestNowPlayingLyricChoiceFollowsSongWithoutSeeking(t *testing.T) {
 	ui.TakeTurn(t)
 	a, act := newTestApp(remoteSettings())
 	a.Act = applyingActions{fakeActions: act, app: a}
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{})
@@ -412,7 +409,7 @@ func TestPlaybackQualityFadesContentWithGlass(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.PageMotion = true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{})
@@ -458,17 +455,18 @@ func TestPlaybackQualityFadesContentWithGlass(t *testing.T) {
 	}
 }
 
-func TestBrowserPlaybackSettingsHideInstallAndUnsupportedOutput(t *testing.T) {
+func TestBrowserPlaybackSettingsHideDesktopCacheAndUnsupportedOutput(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	prefs := remoteSettings()
-	a, _ := newTestApp(prefs)
+	a, act := newTestApp(prefs)
 	a.BrowserConsole = true
 	a.Screen = ScreenSettings
-	p := NewPlayback(true)
-	p.HideInstall = true
+	p := NewPlayback()
 	p.HideOutputDevice = true
 	p.HideCache = true
+	var live playerstate.AudioPreferences
+	p.Configure = func(prefs playerstate.AudioPreferences) { live = prefs }
 	p.RemoteSource.Set(true)
 	p.Available.Set(true)
 	a.Player = p
@@ -485,14 +483,17 @@ func TestBrowserPlaybackSettingsHideInstallAndUnsupportedOutput(t *testing.T) {
 	if _, ok := tt.Find(locales.PlayerTransition()); !ok {
 		t.Fatal("browser playback settings missing track transitions")
 	}
-	if _, ok := tt.Find(locales.PlayerRemove()); ok {
-		t.Fatal("browser playback settings must hide desktop uninstall control")
-	}
 	if _, ok := tt.Find(locales.PlayerOutput()); ok {
 		t.Fatal("browser playback settings must hide output picker when setSinkId is unsupported")
 	}
 	if _, ok := tt.Find(locales.PlayerCache()); ok {
-		t.Fatal("browser playback settings must hide server cache row when HideCache is set")
+		t.Fatal("browser playback settings must hide the desktop disk cache")
+	}
+	if err := tt.Click(locales.PlayerHistory()); err != nil {
+		t.Fatal(err)
+	}
+	if act.applied == nil || live.ListeningHistory == prefs.ListeningHistory || act.applied.AudioPreferences != live {
+		t.Fatalf("browser history change did not reach playback and settings: live=%+v saved=%+v", live, act.applied)
 	}
 }
 

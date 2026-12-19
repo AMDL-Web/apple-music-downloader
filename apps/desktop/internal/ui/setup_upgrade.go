@@ -461,92 +461,6 @@ func (a *App) finishWelcomeToSettings(section string) {
 	a.GoSettings(section)
 }
 
-func (a *App) showWelcomePlayerOption() bool {
-	return a.Player != nil && !a.Player.HideInstall
-}
-
-func (a *App) setupWelcomePlayerRow() {
-	p := a.Player
-	ui.Row().Key("welcome-player-row").Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).Children(func() {
-		ui.Box().Style(
-			style.Width(34), style.Height(34), style.Radius(10), style.NoShrink(true),
-			style.Background(func() style.Color {
-				if p.Installed.Get() {
-					return adaptiveInk.OKSoft
-				}
-				return adaptiveInk.AccentSoft
-			}),
-			style.Align(style.Center), style.Justify(style.Center),
-			style.Margin(1, 0, 0, 0),
-		).Children(func() {
-			ui.Icon(icNote).Style(style.FontSize(16), style.TextColor(func() style.Color {
-				if p.Installed.Get() {
-					return adaptiveInk.OK
-				}
-				return adaptiveInk.Accent
-			}))
-		})
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
-				ui.Text(locales.UpgradeWelcomePlayerTitle()).Style(
-					style.FontSize(14), style.FontWeight(600), style.TextColor(adaptiveInk.Fg),
-					style.Grow(1), style.Shrink(1), style.MinWidth(0),
-				)
-				type playerBtnState struct {
-					busy, installed, outdated, available bool
-				}
-				ui.DynamicOn(func() playerBtnState {
-					return playerBtnState{p.Busy.Get(), p.Installed.Get(), p.Outdated.Get(), p.Available.Get()}
-				}, func(st playerBtnState) {
-					lbl := locales.PlayerInstall()
-					ic := icDown
-					disabled := st.busy || (!st.outdated && !st.available)
-					switch {
-					case st.busy:
-						lbl = locales.PlayerBusy()
-						ic = icSync
-					case st.installed:
-						lbl = locales.UpgradeWelcomePlayerInstalled()
-						ic = icCheck
-						disabled = true
-					case st.outdated:
-						lbl = locales.PlayerUpdate()
-					}
-					buttonRooms(buttonPlain, lbl, ic, disabled,
-						locales.PlayerInstall(), locales.PlayerBusy(), locales.PlayerUpdate(), locales.UpgradeWelcomePlayerInstalled(),
-					).Key("welcome-player-install-btn").Style(
-						style.Height(24), style.Padding(0, 10), style.NoShrink(true),
-					).OnClick(func() {
-						if p.Manage != nil {
-							p.Manage(false)
-						}
-					})
-				})
-			})
-			ui.Text(func() string {
-				switch {
-				case p.InstallError.Get():
-					return locales.UpgradeWelcomePlayerErrBody()
-				case p.Busy.Get():
-					return locales.UpgradeWelcomePlayerInstallingBody()
-				case p.Installed.Get():
-					return locales.UpgradeWelcomePlayerInstalledBody()
-				default:
-					return locales.UpgradeWelcomePlayerBody()
-				}
-			}).Style(
-				style.FontSize(13), style.LineHeight(1.55),
-				style.TextColor(func() style.Color {
-					if p.InstallError.Get() {
-						return adaptiveInk.Bad
-					}
-					return adaptiveInk.Muted
-				}),
-			)
-		})
-	})
-}
-
 func (a *App) welcomeOpenRulesButton(key string, compact bool) {
 	h := float32(30)
 	padX := float32(12)
@@ -801,13 +715,12 @@ func (a *App) setupWelcomePipelineStage() {
 		idx    int
 		step   int
 		notice bool
-		player bool
 	}
 	ui.Box().Style(style.Width(style.Fill), style.Height(welcomeStageBodyHeight), style.Justify(style.Center)).Children(func() {
 		ui.DynamicOn(func() welcomeKey {
 			_ = a.sig.revSetup.Get()
 			_ = a.sig.revServer.Get()
-			return welcomeKey{a.currentUpgradeStage(), f.upgradeStageIdx, f.upgradeStep, a.showTagPaddingNotice(), a.showWelcomePlayerOption()}
+			return welcomeKey{a.currentUpgradeStage(), f.upgradeStageIdx, f.upgradeStep, a.showTagPaddingNotice()}
 		}, func(key welcomeKey) {
 			kicker := a.upgradeStageKicker()
 			switch key.stage {
@@ -846,11 +759,7 @@ func (a *App) setupWelcomePipelineStage() {
 				return
 			}
 
-			rowGap := float32(16)
-			if key.notice && key.player {
-				rowGap = 11
-			}
-			ui.Column().Key("welcome-changes-stage").Style(style.Width(style.Fill), style.Gap(rowGap)).Children(func() {
+			ui.Column().Key("welcome-changes-stage").Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
 				upgradePipelineHeader(false, kicker, locales.UpgradeWelcomeChangesTitle(), "")
 
 				ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).Children(func() {
@@ -933,11 +842,6 @@ func (a *App) setupWelcomePipelineStage() {
 						}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), style.PaddingStart(50), a.revealMotion())
 					})
 				})
-
-				if key.player {
-					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
-					a.setupWelcomePlayerRow()
-				}
 
 				if key.notice {
 					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))

@@ -13,7 +13,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 )
 
 func playableLocalCodec(raw string) (string, bool) {
@@ -30,15 +30,7 @@ func playableLocalCodec(raw string) (string, bool) {
 	}
 }
 
-// TrackStreams returns the concrete playable streams for songID: in standalone
-// mode, playable local downloads on disk followed by the song's live Apple
-// Music HLS variants; in remote mode, the remote server's online stream list.
-func (l *Library) TrackStreams(parent context.Context, songID string) ([]playeripc.TrackStream, error) {
-	if rb := l.acquireRemote(); rb != nil {
-		ctx, release := rb.catalogRequest(parent)
-		defer release()
-		return RemoteStreams(ctx, rb.player, songID)
-	}
+func (l *Library) localTrackStreams(parent context.Context, songID string) ([]playerstate.TrackStream, error) {
 	if !ampapi.IsCatalogID(songID) {
 		return nil, nil
 	}
@@ -52,7 +44,7 @@ func (l *Library) TrackStreams(parent context.Context, songID string) ([]playeri
 	defer cancel()
 	defer context.AfterFunc(b.ctx, cancel)()
 
-	var out []playeripc.TrackStream
+	var out []playerstate.TrackStream
 	if b.Store != nil {
 		if files, err := b.Store.CompletedSongFiles(ctx, songID); err == nil {
 			for i, f := range files {
@@ -64,14 +56,14 @@ func (l *Library) TrackStreams(parent context.Context, songID string) ([]playeri
 				if !ok {
 					continue
 				}
-				out = append(out, playeripc.TrackStream{
-					Slot:       playeripc.SlotLocal,
+				out = append(out, playerstate.TrackStream{
+					Slot:       playerstate.SlotLocal,
 					LocalIndex: i,
 					Codec:      codec,
 					BitDepth:   f.BitDepth,
 					SampleRate: f.SampleRate,
 					BitRate:    f.Bitrate,
-					Quality:    playeripc.SlotLocal,
+					Quality:    playerstate.SlotLocal,
 				})
 			}
 		}

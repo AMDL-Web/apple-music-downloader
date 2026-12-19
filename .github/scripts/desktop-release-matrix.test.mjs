@@ -1,5 +1,4 @@
 import test from 'node:test';
-import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -270,9 +269,7 @@ function extractReleaseStageScript() {
     .join('\n');
 }
 
-const playerDigest = createHash('sha256').update('player').digest('hex');
-
-function populateStagedAssets(rootDir, version, plan) {
+function populateStagedAssets(rootDir, version, plan, signedUpdates = true) {
   const ver = version.replace(/^v/, '');
   const debVer = ver.replace('-', '~');
   const cliDir = path.join(rootDir, 'staged', 'cli-dist');
@@ -295,26 +292,32 @@ function populateStagedAssets(rootDir, version, plan) {
   for (const arch of plan.targets.darwin) {
     const dir = path.join(rootDir, 'staged', `desktop-macOS-${arch}`);
     fs.mkdirSync(path.join(dir, 'packages'), { recursive: true });
-    fs.mkdirSync(path.join(dir, 'manifests'), { recursive: true });
     const dmg = `amdl-desktop-${ver}-${arch}.dmg`;
-    const arc = `amdl-desktop-${ver}-darwin-${arch}.tar.gz`;
-    fs.writeFileSync(path.join(dir, 'packages', `amdl-player-${version}-darwin-${arch}-${playerDigest}`), 'player');
     fs.writeFileSync(path.join(dir, 'packages', dmg), 'dmg');
+    if (!signedUpdates) continue;
+    fs.mkdirSync(path.join(dir, 'manifests'), { recursive: true });
+    const arc = `amdl-desktop-${ver}-darwin-${arch}.tar.gz`;
     fs.writeFileSync(path.join(dir, 'packages', arc), 'arc');
+    const update = { version: ver, signature: 'sig', url: `https://example.invalid/${arc}` };
+    if (!plan.prerelease) {
+      const delta = `amdl-desktop-2.5.3-to-${ver}-darwin-${arch}.delta`;
+      fs.writeFileSync(path.join(dir, 'packages', delta), 'patch');
+      update.deltas = [{ url: `https://example.invalid/${delta}` }];
+    }
     fs.writeFileSync(
       path.join(dir, 'manifests', `update-darwin-${arch}.json`),
-      JSON.stringify({ version: ver, signature: 'sig', url: `https://example.invalid/${arc}` }),
+      JSON.stringify(update),
     );
   }
 
   for (const arch of plan.targets.windows) {
     const winDir = path.join(rootDir, 'staged', `desktop-Windows-${arch}`);
     fs.mkdirSync(path.join(winDir, 'packages'), { recursive: true });
-    fs.mkdirSync(path.join(winDir, 'manifests'), { recursive: true });
     const exe = `amdl-desktop-setup-${ver}-${arch}.exe`;
-    const arc = `amdl-desktop-${ver}-windows-${arch}.tar.gz`;
-    fs.writeFileSync(path.join(winDir, 'packages', `amdl-player-${version}-windows-${arch}-${playerDigest}.exe`), 'player');
     fs.writeFileSync(path.join(winDir, 'packages', exe), 'exe');
+    if (!signedUpdates) continue;
+    fs.mkdirSync(path.join(winDir, 'manifests'), { recursive: true });
+    const arc = `amdl-desktop-${ver}-windows-${arch}.tar.gz`;
     fs.writeFileSync(path.join(winDir, 'packages', arc), 'arc');
     fs.writeFileSync(
       path.join(winDir, 'manifests', `update-windows-${arch}.json`),
@@ -325,12 +328,12 @@ function populateStagedAssets(rootDir, version, plan) {
   for (const arch of plan.targets.linux) {
     const linDir = path.join(rootDir, 'staged', `desktop-Linux-${arch}`);
     fs.mkdirSync(path.join(linDir, 'packages'), { recursive: true });
-    fs.mkdirSync(path.join(linDir, 'manifests'), { recursive: true });
     const tgz = `amdl-desktop-${ver}-linux-${arch}.tar.gz`;
     const deb = `amdl-desktop_${debVer}_${arch}.deb`;
-    fs.writeFileSync(path.join(linDir, 'packages', `amdl-player-${version}-linux-${arch}-${playerDigest}`), 'player');
     fs.writeFileSync(path.join(linDir, 'packages', tgz), 'tgz');
     fs.writeFileSync(path.join(linDir, 'packages', deb), 'deb');
+    if (!signedUpdates) continue;
+    fs.mkdirSync(path.join(linDir, 'manifests'), { recursive: true });
     fs.writeFileSync(
       path.join(linDir, 'manifests', `update-linux-${arch}.json`),
       JSON.stringify({ version: ver, signature: 'sig', url: `https://example.invalid/${tgz}` }),
@@ -358,20 +361,26 @@ function runStageScript(rootDir, version, plan, signedUpdates = true) {
   });
 }
 
-test('release staging requires exactly the standalone players for this tag and matrix, even without updates', () => {
+test('without signed updates, staging accepts just the installers and CLI/WASM but rejects an unexpected binary or wrong arch', () => {
   const version = 'v2.5.4-rc.1';
   const plan = resolveDesktopReleasePlan(version);
-  for (const variant of ['wrong-tag', 'empty', 'wrong-digest', 'extra-arch']) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-stage-player-'));
+  for (const variant of ['ok', 'extra-binary', 'wrong-arch']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-stage-unsigned-'));
     try {
-      populateStagedAssets(dir, version, plan);
+      populateStagedAssets(dir, version, plan, false);
       const packages = path.join(dir, 'staged', 'desktop-Windows-amd64', 'packages');
-      const playerPath = (tag, arch) => path.join(packages, `amdl-player-${tag}-windows-${arch}-${playerDigest}.exe`);
-      const player = playerPath(version, 'amd64');
-      if (variant === 'wrong-tag') fs.renameSync(player, playerPath('v2.5.4', 'amd64'));
-      if (variant === 'empty') fs.truncateSync(player);
-      if (variant === 'wrong-digest') fs.appendFileSync(player, 'resigned');
-      if (variant === 'extra-arch') fs.copyFileSync(player, playerPath(version, 'arm64'));
+      if (variant === 'ok') {
+        runStageScript(dir, version, plan, false);
+        const staged = fs.readdirSync(path.join(dir, 'upload', 'packages'));
+        assert.equal(staged.length, 14); // 10 CLI/WASM files + DMG, EXE, DEB and Linux tarball
+        assert.ok(staged.includes(`amdl-wasm_${version}.tar.gz`));
+        continue;
+      }
+      if (variant === 'extra-binary') fs.writeFileSync(path.join(packages, 'extra.exe'), 'extra');
+      if (variant === 'wrong-arch') {
+        const [exe] = fs.readdirSync(packages);
+        fs.renameSync(path.join(packages, exe), path.join(packages, exe.replace('amd64', 'arm64')));
+      }
       assert.throws(() => runStageScript(dir, version, plan, false), variant);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -417,6 +426,9 @@ test('release.yml publish stage step accepts full 6-platform assets for stable a
     try {
       populateStagedAssets(okDir, version, plan);
       runStageScript(okDir, version, plan);
+      if (!plan.prerelease) {
+        assert.ok(fs.existsSync(path.join(okDir, 'upload', 'packages', 'amdl-desktop-2.5.3-to-2.5.4-darwin-arm64.delta')));
+      }
       const manifests = fs.readdirSync(path.join(okDir, 'upload', 'manifests')).sort();
       assert.deepEqual(manifests, [
         'update-darwin-amd64.json',

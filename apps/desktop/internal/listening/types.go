@@ -5,7 +5,7 @@ import (
 
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
 
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 )
 
 const DefaultVolume = 0.65
@@ -31,8 +31,8 @@ type Track struct {
 type Line = lyrics.ResolvedLine
 
 type (
-	Origin  = playeripc.Origin
-	Start   = playeripc.Start
-	Status  = playeripc.Status
-	Command = playeripc.Command
+	Origin  = playerstate.Origin
+	Start   = playerstate.Start
+	Status  = playerstate.Status
+	Command = playerstate.Command
 )

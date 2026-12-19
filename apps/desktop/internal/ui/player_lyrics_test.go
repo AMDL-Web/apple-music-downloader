@@ -20,7 +20,7 @@ func TestLyricWaitFadesAtTheRowAnchorAndHandsOff(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player, a.PageMotion = p, true
 	p.pane.Set(lyricsPane)
 	tt := ui.NewTester(func() {
@@ -80,7 +80,7 @@ func TestNowPlayingLyricsBoundLayersAndKeepSeekTargets(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	lines := make([]listening.Line, 160)
 	for i := range lines {
@@ -220,7 +220,7 @@ func TestNowPlayingHiDPILyricSeek(t *testing.T) {
 		a, _ := newTestApp(remoteSettings())
 		a.Screen = ScreenHome
 		a.Settings.LyricDetail = "translation"
-		p := NewPlayback(true)
+		p := NewPlayback()
 		a.Player = p
 		p.Available.Set(true)
 		p.Begin([]listening.Track{{ID: "101", Title: "Title"}}, listening.Start{})
@@ -260,7 +260,7 @@ func TestNowPlayingLyricDetailReflowsInPlace(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.PageMotion = true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	const current = 63
 	lines := make([]listening.Line, 90)
@@ -320,7 +320,7 @@ func TestPlaybackPaneReopensAtBrowsedVerse(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen, a.PageMotion = ScreenHome, true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{})
@@ -362,7 +362,7 @@ func TestNowPlayingLyricDetailKeepsSungPixelsStill(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.PageMotion = true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	const current = 23
 	lines := make([]listening.Line, 36)
@@ -427,7 +427,7 @@ func TestPlaybackPaneSwitchSeparatesSharpEdges(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.PageMotion = true
-	a.Player = NewPlayback(true)
+	a.Player = NewPlayback()
 	tt := ui.NewTester(func() {
 		ui.Box().Style(s.Width(80), s.Height(60), s.Background(s.RGB(0, 0, 0))).Children(func() {
 			for i, kind := range []playerPane{lyricsPane, queuePane} {
@@ -463,7 +463,7 @@ func TestNowPlayingLyricTranslationHasStableAnchor(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.PageMotion = true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	const current = 23
 	lines := make([]listening.Line, 74)

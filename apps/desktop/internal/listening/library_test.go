@@ -16,11 +16,9 @@ import (
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
-	"github.com/SyngUp/amcore-hiro-go/amsdk"
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
-	"amdl/apps/desktop/internal/playeripc"
 	"amdl/internal/server"
 )
 
@@ -67,47 +65,38 @@ func TestLyricsFollowOnlyAdmittedQueueEntries(t *testing.T) {
 	}
 }
 
-func TestBridgeRestrictsRoutesAndQueue(t *testing.T) {
+func TestBoundSessionRestrictsQueueAndRefresh(t *testing.T) {
 	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	var calls atomic.Int32
-	p := bridge{
-		allowed: map[string]bool{"123": true},
-		session: func() (*amsdk.Session, error) {
-			calls.Add(1)
-			return nil, errors.New("offline")
-		},
+	offline := errors.New("offline")
+	s := &boundSession{ctx: ctx, allowed: map[string]bool{"123": true}, resolve: func(_ context.Context, req playback.Request, refresh bool) (*playback.Stream, error) {
+		if (calls.Add(1) == 2) != refresh {
+			t.Error("invalidation escaped its rendition or was lost")
+		}
+		return nil, offline
+	}}
+	if _, err := s.Resolve(ctx, playback.Request{ID: "456"}); err == nil || calls.Load() != 0 {
+		t.Fatal("unlisted song reached session")
 	}
-	base, closeBridge, err := p.listen(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeBridge()
-	client := http.Client{Timeout: 3 * time.Second}
-	root := base[:strings.LastIndexByte(base, '/')]
-	for _, endpoint := range []string{root + "/resolve/123", base + "/token", base + "/accounts", base + "/resolve/456", base + "/audio/123", base + "/audio/456"} {
-		res, err := client.Get(endpoint)
-		if err != nil {
+	req := playback.Request{ID: "123", Quality: "high"}
+	s.Invalidate(req)
+	for _, r := range []playback.Request{{ID: "123", Quality: "hires"}, req, req} {
+		if _, err := s.Resolve(ctx, r); !errors.Is(err, offline) {
 			t.Fatal(err)
 		}
-		res.Body.Close()
-		if res.StatusCode != http.StatusNotFound || calls.Load() != 0 {
-			t.Fatal("an unauthorized request reached the session")
-		}
 	}
-	res, err := client.Get(base + "/resolve/123")
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != http.StatusServiceUnavailable || calls.Load() != 1 {
-		t.Fatalf("authorized request: %s; session calls: %d", res.Status, calls.Load())
+	cancel()
+	if _, err := s.Resolve(t.Context(), req); err == nil || calls.Load() != 3 || s.Ready() {
+		t.Fatal("detached session still usable")
 	}
 }
 
-func TestBridgeLogsFailureClassOnly(t *testing.T) {
+func TestSessionLogsFailureClassOnly(t *testing.T) {
 	t.Parallel()
 	var log strings.Builder
-	b := bridge{log: slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	b := boundSession{log: slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))}
 	b.failure("audio", context.Canceled)
 	if log.Len() != 0 {
 		t.Fatalf("regular cancellation recorded as a failure: %s", log.String())
@@ -179,7 +168,7 @@ func TestSongCreditsRequireExactTrackAndKeepKnownIDs(t *testing.T) {
 
 // A partial response's first fragment can end well below net/http's 4 KiB
 // buffer. The decoder must receive it while the next fragment is pending.
-func TestBridgeFlushesShortAudioBeforeUpstreamContinues(t *testing.T) {
+func TestBoundStreamPreservesRangeAndShortAudio(t *testing.T) {
 	t.Parallel()
 	const part = "first fragment"
 	next := make(chan struct{})
@@ -199,21 +188,10 @@ func TestBridgeFlushesShortAudioBeforeUpstreamContinues(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	p := bridge{session: func() (*amsdk.Session, error) { return nil, errors.New("resolver changed") }}
-	p.streams.Store(streamKey{"123", playeripc.Stream{}.Normalized()}, resolvedStream{&playback.Stream{URL: upstream.URL}, upstream.Client()})
-	base, stop, err := p.listen(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
+	st := bindStream(&playback.Stream{URL: upstream.URL}, upstream.Client())
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/audio/123", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Range", "bytes=1-")
-	res, err := http.DefaultClient.Do(req)
+	res, err := st.Open(ctx, http.Header{"Range": {"bytes=1-"}})
 	if err != nil {
 		t.Fatalf("no audio while upstream waited: %v", err)
 	}

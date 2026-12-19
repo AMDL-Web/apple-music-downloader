@@ -4,7 +4,6 @@ package listening
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -15,12 +14,12 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/activity"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/internal/client"
 	"amdl/internal/playerrpc"
 )
 
-func TestRemoteBridgeResolvesDirectOnly(t *testing.T) {
+func TestRemoteSessionResolvesDirectOnly(t *testing.T) {
 	t.Parallel()
 	var (
 		directHits atomic.Int32
@@ -69,29 +68,14 @@ func TestRemoteBridgeResolvesDirectOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rb := &remoteBridge{
-		allowed:    map[string]bool{"1542953977": true},
-		player:     c.Player(),
-		directHTTP: cdn.Client(),
-	}
-	base, stop, err := rb.listen(t.Context())
+	rb := &remoteBinding{ctx: t.Context(), player: c.Player(), directHTTP: cdn.Client()}
+	session := &boundSession{ctx: rb.ctx, allowed: map[string]bool{"1542953977": true}, resolve: rb.resolve}
+	st, err := session.Resolve(t.Context(), playback.Request{ID: "1542953977", Quality: "hires", Ahead: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stop()
-
-	resp, err := http.Get(base + "/resolve/1542953977?level=hires&ahead=1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("resolve status = %d: %s", resp.StatusCode, string(body))
-	}
-	var st playback.Stream
-	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
-		t.Fatal(err)
+	if st.URL != "" || st.Open == nil {
+		t.Fatal("remote player must not publish a URL")
 	}
 	if st.Type != "m4a" || st.Codec != "alac" || st.SampleRate != 96000 || st.BitDepth != 24 || st.Quality != "hires" {
 		t.Fatalf("unexpected playback.Stream: %+v", st)
@@ -139,19 +123,19 @@ func TestRemoteActivityForwardsContainerInOrderAndDrainsOnExit(t *testing.T) {
 	l.mu.Unlock()
 
 	// Orphan seek before any start is ignored.
-	l.recordRemoteActivity(rb, playeripc.Activity{Kind: "seek", ID: "123", From: time.Second, Position: 5 * time.Second})
-	l.recordRemoteActivity(rb, playeripc.Activity{
+	l.recordRemoteActivity(rb, playerstate.Activity{Kind: "seek", ID: "123", From: time.Second, Position: 5 * time.Second})
+	l.recordRemoteActivity(rb, playerstate.Activity{
 		Kind: "start", ID: "123", Duration: time.Minute,
 		Origin: Origin{Kind: OriginAlbum, ID: "1858184006"},
 	})
-	l.recordRemoteActivity(rb, playeripc.Activity{
+	l.recordRemoteActivity(rb, playerstate.Activity{
 		Kind: "seek", ID: "123", From: time.Second, Position: 5 * time.Second, Duration: time.Minute,
 		Origin: Origin{Kind: OriginAlbum, ID: "1858184006"},
 	})
 	playerDone := make(chan struct{})
 	go func() {
 		defer close(playerDone)
-		l.recordRemoteActivity(rb, playeripc.Activity{
+		l.recordRemoteActivity(rb, playerstate.Activity{
 			Kind: "end", ID: "123", Position: 10 * time.Second, Duration: time.Minute, Reason: activity.EndExited,
 		})
 	}()
@@ -214,13 +198,13 @@ func TestRemoteOptOutCancelsInFlightAndRevokesSeparately(t *testing.T) {
 	defer detach()
 	lib.SetListeningHistory(true)
 	rb := lib.remote
-	lib.recordRemoteActivity(rb, playeripc.Activity{Kind: "start", ID: "123"})
+	lib.recordRemoteActivity(rb, playerstate.Activity{Kind: "start", ID: "123"})
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
 		t.Fatal("history RPC did not start")
 	}
-	lib.recordRemoteActivity(rb, playeripc.Activity{Kind: "seek", ID: "123"})
+	lib.recordRemoteActivity(rb, playerstate.Activity{Kind: "seek", ID: "123"})
 	lib.SetListeningHistory(false)
 	for name, done := range map[string]chan struct{}{"cancel": canceled, "revoke": revoked} {
 		select {

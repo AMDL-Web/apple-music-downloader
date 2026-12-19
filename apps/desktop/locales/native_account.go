@@ -1130,10 +1130,10 @@ func UpgradeWelcomeFactPlayerTitle() string {
 
 func UpgradeWelcomeFactPlayerBody() string {
 	return pickLang(
-		"Optional player core (not downloaded by default) for desktop, remote, and web.",
-		"播放核心可选且默认不下载，启用后支持桌面、远程与网页端收听。",
-		"播放核心可選且預設不下載，啟用後支援桌面、遠端與網頁端收聽。",
-		"再生コアは任意導入で既定は未ダウンロード。有効化すると各環境で聴けます。",
+		"Listen directly in the desktop app or WebAssembly console, even over a remote connection.",
+		"桌面端和 WebAssembly 控制台均内置播放器，远程连接时也能直接收听。",
+		"桌面版和 WebAssembly 主控台均內建播放器，遠端連線時也能直接聆聽。",
+		"デスクトップ版と WebAssembly コンソールの内蔵プレーヤーはリモート接続にも対応。",
 	)
 }
 
@@ -1351,10 +1351,10 @@ func UpgradeWelcomeAIFactBody() string {
 
 func UpgradeWelcomeChangesTitle() string {
 	return pickLang(
-		"Settings, defaults & add-ons",
-		"设置迁移与可选组件",
-		"設定遷移與可選元件",
-		"設定の移行と追加機能",
+		"Settings and defaults",
+		"设置迁移与默认值",
+		"設定遷移與預設值",
+		"設定の移行と既定値",
 	)
 }
 
@@ -1392,53 +1392,4 @@ func UpgradeWelcomeALACBrokenBody() string {
 		"僅蘋果來源音訊損壞時寫入，正常歌曲不寫；可在「音質 › 檔案驗證」隨時調整。",
 		"破損音源のみ記録。後から「音質 › ファイル検証」で変更できます。",
 	)
-}
-
-func UpgradeWelcomePlayerTitle() string {
-	return pickLang(
-		"Lossless player add-on",
-		"无损播放器组件",
-		"無損播放器元件",
-		"ロスレス再生コンポーネント",
-	)
-}
-
-func UpgradeWelcomePlayerBody() string {
-	return pickLang(
-		"Not downloaded by default; install to play local or Apple Music tracks.",
-		"默认不下载；按需安装后即可直接收听本地与 Apple Music 曲目。",
-		"預設不下載；按需安裝後即可直接收聽本機與 Apple Music 曲目。",
-		"既定では未導入。導入するとローカルや Apple Music を直接再生できます。",
-	)
-}
-
-func UpgradeWelcomePlayerInstallingBody() string {
-	return pickLang(
-		"Downloading and verifying in the background; you can enter AMDL now.",
-		"正在后台下载并校验播放器组件，无需等待可直接进入 AMDL。",
-		"正在背景下載並校驗播放器元件，無需等待可直接進入 AMDL。",
-		"バックグラウンドで導入・検証中。完了を待たずに AMDL へ入れます。",
-	)
-}
-
-func UpgradeWelcomePlayerInstalledBody() string {
-	return pickLang(
-		"Installed and ready to play from albums, playlists, and your library.",
-		"已安装就绪，可在专辑、歌单与本地曲库直接点击播放。",
-		"已安裝就緒，可在專輯、歌單與本機曲庫直接點擊播放。",
-		"導入済みです。アルバムやライブラリからすぐ再生できます。",
-	)
-}
-
-func UpgradeWelcomePlayerErrBody() string {
-	return pickLang(
-		"Download failed. Retry here or install later in Settings › Playback.",
-		"下载失败，可在此重试或稍后在设置的「播放」中安装。",
-		"下載失敗，可在此重試或稍後在設定的「播放」中安裝。",
-		"導入に失敗しました。再試行するか設定の「再生」から導入できます。",
-	)
-}
-
-func UpgradeWelcomePlayerInstalled() string {
-	return pickLang("Installed", "已安装", "已安裝", "導入済み")
 }
