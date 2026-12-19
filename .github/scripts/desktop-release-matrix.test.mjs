@@ -252,22 +252,48 @@ test('desktop.yml and release.yml wire desktop-release-matrix outputs consistent
   );
 });
 
-function extractReleaseStageScript() {
+function extractReleaseScript(stepName) {
   const releaseYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8');
-  const stepMarker = '- name: Stage and verify all release assets';
-  const start = releaseYml.indexOf(stepMarker);
-  assert.ok(start > 0, 'Stage and verify all release assets step not found in release.yml');
+  const start = releaseYml.indexOf(`- name: ${stepName}`);
+  assert.ok(start > 0, `${stepName} step not found in release.yml`);
   const runIdx = releaseYml.indexOf('        run: |\n', start);
-  assert.ok(runIdx > start, 'run block not found in Stage and verify all release assets');
+  assert.ok(runIdx > start, `run block not found in ${stepName}`);
   const bodyStart = runIdx + '        run: |\n'.length;
   const nextStepIdx = releaseYml.indexOf('\n      - name: ', bodyStart);
-  assert.ok(nextStepIdx > bodyStart, 'next step marker not found after Stage and verify all release assets');
+  assert.ok(nextStepIdx > bodyStart, `next step marker not found after ${stepName}`);
   return releaseYml
     .slice(bodyStart, nextStepIdx)
     .split('\n')
     .map((line) => (line.startsWith('          ') ? line.slice(10) : line))
     .join('\n');
 }
+
+test('release.yml publishes Docker by default without expanding the RC desktop matrix', (t) => {
+  const script = extractReleaseScript('Resolve version and release track');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-release-meta-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const rc = 'v2.6.4-rc.1';
+  for (const [version, docker, draft, expected] of [
+    [rc, 'auto', false, true],
+    [rc, '', false, true],
+    [rc, 'false', false, false],
+    [rc, 'true', true, false],
+    ['v2.6.4', 'false', false, true],
+    ['v2.6.4', 'auto', true, false],
+  ]) {
+    const output = path.join(dir, `${version}-${docker}-${draft}`);
+    execFileSync('bash', ['-c', script], {
+      env: {
+        ...process.env, GITHUB_OUTPUT: output, SOURCE_SHA: 'a'.repeat(40),
+        INPUT_VERSION: version, INPUT_PUBLISH_DOCKER: docker,
+        INPUT_DRAFT: String(draft), INPUT_FULL_DESKTOP_MATRIX: 'auto',
+      },
+    });
+    const meta = fs.readFileSync(output, 'utf8').split('\n');
+    assert.ok(meta.includes(`publish_docker=${expected}`), path.basename(output));
+    assert.ok(meta.includes(`full_desktop_matrix=${version !== rc}`), path.basename(output));
+  }
+});
 
 function populateStagedAssets(rootDir, version, plan, signedUpdates = true) {
   const ver = version.replace(/^v/, '');
@@ -342,7 +368,7 @@ function populateStagedAssets(rootDir, version, plan, signedUpdates = true) {
 }
 
 function runStageScript(rootDir, version, plan, signedUpdates = true) {
-  const script = extractReleaseStageScript();
+  const script = extractReleaseScript('Stage and verify all release assets');
   execFileSync('bash', ['-c', script], {
     cwd: rootDir,
     env: {

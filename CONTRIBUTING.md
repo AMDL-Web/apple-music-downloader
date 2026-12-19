@@ -165,9 +165,10 @@ Maintainers cut releases from `main` by running the `Release` workflow manually
   before publishing atomically, and publish the multi-arch image to GHCR.
 - **Prereleases / RCs (`vX.Y.Z-rc.N`)**: dispatch directly from `main` with no
   prep PR required (no need to bump `internal/api/openapi.yaml` unless the API
-  changed). By default RCs use the same CI policy and skip Docker publication.
+  changed). By default RCs use the same CI policy and publish a versioned
+  Docker image without moving `latest`. Set `publish_docker=false` to skip it.
   Only an explicit `run_gates=false` allows an RC with light, pending or absent
-  push CI; known failures still block it. Set `publish_docker=true` to opt in.
+  push CI; known failures still block it.
 
 Release notes are written bilingually (English and Simplified Chinese) at
 `.github/release-notes/<version>.md` (see `.github/release-notes/README.md`).
