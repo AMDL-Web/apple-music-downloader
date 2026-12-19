@@ -134,9 +134,11 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 	winW := max(float32(900), float32(math.Round(float64(w42)*0.80+700)))
 
 	tt := ui.NewTester(a.View, winW, 800)
+	defer tt.Close()
 	tt.SetScale(scale)
 	tt.SetDark(true)
 	if locale != "" {
+		defer tt.SetLocale("") // The catalog override outlives the tester.
 		tt.SetLocale(locale)
 	}
 	for range 6 {
