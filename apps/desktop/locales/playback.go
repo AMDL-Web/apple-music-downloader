@@ -7,6 +7,9 @@ func PlayerSoundCheck() string {
 func PlayerPlayAll() string {
 	return pickLang("Play all", "播放全部", "播放全部", "すべて再生")
 }
+func PlayerNoPlayableSongs() string {
+	return pickLang("No playable songs", "没有可播放的歌曲", "沒有可播放的歌曲", "再生できる曲がありません")
+}
 func PlayerPlay() string  { return pickLang("Play", "播放", "播放", "再生") }
 func PlayerPause() string { return pickLang("Pause", "暂停", "暫停", "一時停止") }
 func PlayerStop() string {

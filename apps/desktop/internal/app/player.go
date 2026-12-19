@@ -66,6 +66,7 @@ func (a *App) initPlayer() {
 	p.Configure = a.configurePlayer
 	p.Inspect = a.inspectPlayer
 	p.Play = a.play
+	p.Unlock = unlockPlayer
 	p.Send = a.sendPlayer
 	p.SwitchStream = a.switchPlayerStream
 	a.view.Player = p
@@ -150,6 +151,10 @@ func (a *App) stopPlayback() {
 }
 
 func (a *App) sendPlayer(action string, value float64) {
+	switch action {
+	case "pause", "resume", "next", "previous", "playAt":
+		a.view.Player.CancelPendingPlay()
+	}
 	if action == "stop" {
 		a.stopPlayback()
 		return

@@ -35,6 +35,8 @@ type Playback struct {
 	beforeMute                 float64
 	order                      *ui.Signal[[]listening.Track]
 	original                   []listening.Track
+	cancelPlayRead             context.CancelFunc
+	Unlock                     func() error
 	Play                       func([]listening.Track, listening.Start)
 	SongCredits                func(context.Context, listening.Track) listening.Track
 	SongMotion                 func(ctx context.Context, storefront, songID string) string
@@ -77,6 +79,7 @@ func (p *Playback) Playing() bool            { return p.playing.Get() }
 func (p *Playback) Current() listening.Track { return p.current.Get() }
 
 func (p *Playback) Begin(q []listening.Track, start listening.Start) {
+	p.CancelPendingPlay()
 	p.original = q
 	p.order.Set(q)
 	p.Lines.Set(nil)
@@ -141,6 +144,7 @@ func shuffledTracks(original []listening.Track, order []int) []listening.Track {
 }
 
 func (p *Playback) Clear() {
+	p.CancelPendingPlay()
 	p.original = nil
 	p.order.Set(nil)
 	p.expanded.Set(false)
@@ -369,7 +373,10 @@ func jobOrigin(j *store.Job) listening.Origin {
 }
 
 func (a *App) albumQueue(index int) ([]listening.Track, int) {
-	page := &a.Store.Search.Album
+	return a.pageQueue(&a.Store.Search.Album, index, a.detailItemsByAdamID())
+}
+
+func (a *App) pageQueue(page *store.AlbumPage, index int, byAdam map[string]*domain.JobItem) ([]listening.Track, int) {
 	tracks := page.Album.Tracks
 	if index < 0 || index >= len(tracks) {
 		return nil, -1
@@ -384,7 +391,6 @@ func (a *App) albumQueue(index int) ([]listening.Track, int) {
 		album.title, album.artist, album.motion = "", "", ""
 		albumID = ""
 	}
-	byAdam := a.detailItemsByAdamID()
 	q := make([]listening.Track, 0, len(tracks))
 	start := -1
 	for i, t := range tracks {
@@ -456,28 +462,29 @@ func songAlbumID(album, song, rawURL string) string {
 	return ""
 }
 
+func (a *App) canPlaySong(h client.SearchHit) bool {
+	if !a.Player.Enabled() || !ampapi.IsCatalogID(h.ID) {
+		return false
+	}
+	_ = a.sig.revRecords.Get()
+	r := a.Store.HitRecord(h)
+	return r == nil || r.SongState != domain.AudioUnavailable || h.DurationMS > 0
+}
+
+func (a *App) playSong(h client.SearchHit) {
+	t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
+		Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Storefront: firstNonEmptyStr(store.LinkStorefront(h.URL), a.Store.SearchRegion()),
+		Duration: time.Duration(h.DurationMS) * time.Millisecond}
+	t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
+	a.Player.play([]listening.Track{t}, 0)
+}
+
 func (a *App) playerSearch(h client.SearchHit, sleeve func() s.Transform) {
-	if a.Player == nil || !ampapi.IsCatalogID(h.ID) {
+	if a.Player == nil {
 		return
 	}
-	canPlay := func() bool {
-		if !a.Player.Enabled() {
-			return false
-		}
-		_ = a.sig.revRecords.Get()
-		if r := a.Store.HitRecord(h); r != nil && r.SongState == domain.AudioUnavailable && h.DurationMS <= 0 {
-			return false
-		}
-		return true
-	}
-	ui.Show(canPlay, func() {
-		a.playerEntry(h.ID, "", sleeve, func() {
-			t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
-				Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Storefront: firstNonEmptyStr(store.LinkStorefront(h.URL), a.Store.SearchRegion()),
-				Duration: time.Duration(h.DurationMS) * time.Millisecond}
-			t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
-			a.Player.play([]listening.Track{t}, 0)
-		})
+	ui.Show(func() bool { return a.canPlaySong(h) }, func() {
+		a.playerEntry(h.ID, "", sleeve, func() { a.playSong(h) })
 	})
 }
 
