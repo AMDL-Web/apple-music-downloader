@@ -17,6 +17,8 @@ type Collection = ampapi.Collection
 // Artist holds catalog artist metadata.
 type Artist = ampapi.Artist
 
+type ArtistCredit = ampapi.ArtistCredit
+
 // ArtistAlbums holds a catalog artist and all pages of their albums.
 type ArtistAlbums = ampapi.ArtistAlbums
 

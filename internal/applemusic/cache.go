@@ -1,6 +1,7 @@
 package applemusic
 
 import (
+	"slices"
 	"time"
 
 	"amdl/internal/limits"
@@ -55,6 +56,9 @@ func songCacheBytes(v any) int64 {
 	for _, a := range s.Artists {
 		n += 16 + len(a)
 	}
+	for _, a := range s.ArtistCredits {
+		n += 32 + len(a.ID) + len(a.Name)
+	}
 	for _, a := range s.AlbumArtists {
 		n += 16 + len(a)
 	}
@@ -77,6 +81,9 @@ func collectionCacheBytes(v any) int64 {
 		len(col.ContentRating) + len(col.URL) + len(col.ReleaseKind))
 	for _, a := range col.Artists {
 		n += int64(16 + len(a))
+	}
+	for _, a := range col.ArtistCredits {
+		n += int64(32 + len(a.ID) + len(a.Name))
 	}
 	for _, g := range col.GenreNames {
 		n += int64(16 + len(g))
@@ -163,6 +170,7 @@ func cloneStrings(in []string) []string {
 
 func cloneSong(s Song) Song {
 	s.Artists = cloneStrings(s.Artists)
+	s.ArtistCredits = slices.Clone(s.ArtistCredits)
 	s.GenreNames = cloneStrings(s.GenreNames)
 	s.AlbumArtists = cloneStrings(s.AlbumArtists)
 	s.AudioTraits = cloneStrings(s.AudioTraits)
@@ -171,6 +179,7 @@ func cloneSong(s Song) Song {
 
 func cloneCollection(c Collection) Collection {
 	c.Artists = cloneStrings(c.Artists)
+	c.ArtistCredits = slices.Clone(c.ArtistCredits)
 	c.GenreNames = cloneStrings(c.GenreNames)
 	c.AudioTraits = cloneStrings(c.AudioTraits)
 	if len(c.Tracks) > 0 {

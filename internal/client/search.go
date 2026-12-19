@@ -165,6 +165,8 @@ type Album struct {
 	ContentRating      string   `json:"content_rating,omitempty"`
 	AppleDigitalMaster bool     `json:"apple_digital_master,omitempty"`
 	AudioTraits        []string `json:"audio_traits,omitempty"`
+	// ArtistCredits keep each name paired with its own catalog id.
+	ArtistCredits []ArtistCredit `json:"artist_credits,omitempty"`
 	// MotionArtwork* are the album's animated cover and its own palette, as
 	// on a job; empty when it has none or the backend could not read it.
 	MotionArtworkURL        string `json:"motion_artwork_url,omitempty"`

@@ -97,7 +97,7 @@ func TestLongArtistHeroTagsStayFullAndPageClampsArtist(t *testing.T) {
 	}
 
 	// Album page clamps long artist within content right padding (1280 - heroPad)
-	// whether the artist is a clickable ButtonBase (onArtist != nil) or plain Text.
+	// whether the artist is a link or plain text.
 	for _, clickable := range []bool{true, false} {
 		name := "plain_artist"
 		if clickable {
@@ -117,6 +117,7 @@ func TestLongArtistHeroTagsStayFullAndPageClampsArtist(t *testing.T) {
 			}
 			if clickable {
 				a.Store.Search.Album.Album.ArtistID = "1700000001"
+				a.Store.Search.Album.Album.ArtistCredits = []client.ArtistCredit{{ID: "1700000001", Name: longHeroArtist}}
 			}
 
 			tt := stillTester(a.View, 1280, 800)
@@ -172,6 +173,7 @@ func checkLongArtistFlight(t *testing.T, width, scale float32) {
 	a.Store.Search.Album.Album = client.Album{
 		ID: "1888043999", Title: longHeroTitle, ArtistName: longHeroArtist,
 		ArtistID: "1700000001", Storefront: "cn", TrackCount: 8, DiscCount: 1,
+		ArtistCredits: []client.ArtistCredit{{ID: "1700000001", Name: "B KOMACHI RUBY(CV: YURIE IGOMA)"}, {ID: "1700000002", Name: "ARIMA KANA(CV: MEGUMI HAN)"}, {ID: "1700000003", Name: "MEMCHO (CV: RUMI OKUBO)"}},
 	}
 
 	tt.Frame()
