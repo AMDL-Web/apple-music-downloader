@@ -12,10 +12,10 @@ for arg do
   esac
 done
 
-# MyGo serializes frames per process. A-C includes the expensive custom
-# wallpaper sweep. Go applies the same matcher in opposite directions, so
+# MyGo serializes frames per process. A-N takes about half the UI time
+# with regional probes. Go applies the matcher in opposite directions, so
 # even new tests, subtests, fuzz seeds and examples are covered exactly once.
-group='^Test[A-C]'
+group='^Test[A-N]'
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 "$@" -test.run="$group" >"$tmp/run" 2>&1 &

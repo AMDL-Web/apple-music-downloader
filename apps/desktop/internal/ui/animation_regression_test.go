@@ -60,6 +60,11 @@ func findRedBoundingBox(img *image.RGBA, x0, x1, y0, y1 int) (ui.Rect, bool) {
 	}, true
 }
 
+func redInRegion(t *testing.T, tt *ui.Tester, x0, x1, y0, y1 int) int {
+	t.Helper()
+	return countRedPixels(testRegion(t, tt, image.Rect(x0, y0, x1, y1)), x0, x1, y0, y1)
+}
+
 func countRedPixels(img *image.RGBA, x0, x1, y0, y1 int) int {
 	b := img.Bounds()
 	x0 = max(x0, b.Min.X)
@@ -347,7 +352,7 @@ func TestArtistAvatarFlightHidesSourceTile(t *testing.T) {
 			sampleY0 := int(curY + curH + 6)
 			sampleY1 := int(srcBox.Y + srcBox.H - 6)
 			if sampleX1 > sampleX0+4 && sampleY1 > sampleY0+4 {
-				if red := countRedPixels(tt.Image(), sampleX0, sampleX1, sampleY0, sampleY1); red > 0 {
+				if red := redInRegion(t, tt, sampleX0, sampleX1, sampleY0, sampleY1); red > 0 {
 					t.Fatalf("artist open mid-flight (q=%.3f, resultsOp=%.2f): found %d red pixels from unhidden source avatar in [%d,%d)x[%d,%d)",
 						f.q, f.resultsOpacity(), red, sampleX0, sampleX1, sampleY0, sampleY1)
 				}
@@ -384,7 +389,7 @@ func TestArtistAvatarFlightHidesSourceTile(t *testing.T) {
 			sampleY0 := int(curY + curH + 6)
 			sampleY1 := int(srcBox.Y + srcBox.H - 6)
 			if sampleX1 > sampleX0+4 && sampleY1 > sampleY0+4 {
-				if red := countRedPixels(tt.Image(), sampleX0, sampleX1, sampleY0, sampleY1); red > 0 {
+				if red := redInRegion(t, tt, sampleX0, sampleX1, sampleY0, sampleY1); red > 0 {
 					t.Fatalf("artist close mid-flight (q=%.3f, resultsOp=%.2f): found %d red pixels from unhidden source avatar in [%d,%d)x[%d,%d)",
 						f.q, f.resultsOpacity(), red, sampleX0, sampleX1, sampleY0, sampleY1)
 				}
@@ -787,7 +792,7 @@ func TestQueueHeroCloseFlightHasNoGhostWallAndMorphsFromFrameZero(t *testing.T) 
 		}
 		if a.fly.moving && a.fly.main.W > 0 {
 			mx, my := int(a.fly.main.X), int(a.fly.main.Y)
-			if red := countRedPixels(tt.Image(), mx, mx+45, my, my+45); red > 0 {
+			if red := redInRegion(t, tt, mx, mx+45, my, my+45); red > 0 {
 				t.Fatalf("step %d (q=%.3f): found %d red pixels from rogue top-left wall cover in [%d,%d)x[%d,%d)",
 					step, a.fly.q, red, mx, mx+45, my, my+45)
 			}
@@ -858,7 +863,7 @@ func TestQueueHeroOpenFlightRecentWallHasNoOneFrameBlink(t *testing.T) {
 	}
 	x0, y0 := int(wallBox.X+4), int(wallBox.Y+4)
 	x1, y1 := int(wallBox.X+wallBox.W-4), int(wallBox.Y+wallBox.H+wallDrop)
-	if red := countRedPixels(tt.Image(), x0, x1, y0, y1); red == 0 {
+	if red := redInRegion(t, tt, x0, x1, y0, y1); red == 0 {
 		t.Fatalf("expected visible red recent-wall cover before open in [%d,%d)x[%d,%d)", x0, x1, y0, y1)
 	}
 
@@ -877,7 +882,7 @@ func TestQueueHeroOpenFlightRecentWallHasNoOneFrameBlink(t *testing.T) {
 				frame, a.fly.q, len(a.fly.wall))
 		}
 		if a.fly.q < 0.15 {
-			if red := countRedPixels(tt.Image(), x0, x1, y0, y1); red == 0 {
+			if red := redInRegion(t, tt, x0, x1, y0, y1); red == 0 {
 				t.Fatalf("frame %d (ready=%v q=%.3f wall=%d): recent-wall cover blinked blank in [%d,%d)x[%d,%d)",
 					frame, a.fly.ready, a.fly.q, len(a.fly.wall), x0, x1, y0, y1)
 			}
@@ -959,7 +964,7 @@ func TestQueueHeroCloseFlightKeepsRecentCoversVisibleWithReduceMotion(t *testing
 			}
 			x0, y0 := int(wallBox.X+4), int(wallBox.Y+4)
 			x1, y1 := int(wallBox.X+wallBox.W-4), int(wallBox.Y+wallBox.H-4)
-			if red := countRedPixels(tt.Image(), x0, x1, y0, y1); red == 0 {
+			if red := redInRegion(t, tt, x0, x1, y0, y1); red == 0 {
 				t.Fatalf("recent wall cover vanished during Reduce Motion close fade (q=%.3f) in [%d,%d)x[%d,%d)",
 					a.fly.q, x0, x1, y0, y1)
 			}

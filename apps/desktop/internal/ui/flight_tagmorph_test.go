@@ -33,6 +33,8 @@ func TestTagSpanMatchesTagTextFont(t *testing.T) {
 			tt := stillTester(func() {
 				got = tagSpan("ALAC 24/96")
 			}, 120, 40)
+			defer tt.Close()
+			defer tt.SetLocale("")
 			tt.SetLocale(tc.locale)
 			tt.Frame()
 			resolved := style.Resolve(got.Style)
