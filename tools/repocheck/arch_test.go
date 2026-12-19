@@ -32,7 +32,7 @@ func TestProductPlaybackBoundaries(t *testing.T) {
 		}
 		for _, pkg := range deps {
 			if strings.HasSuffix(pkg, "/internal/playerinstall") || target.browser && pkg == "amdl/internal/db" ||
-				!target.player && (strings.HasPrefix(pkg, "github.com/tphakala/go-aac") || strings.HasPrefix(pkg, "github.com/tetratelabs/wazero")) {
+				strings.HasPrefix(pkg, "github.com/tetratelabs/wazero") || !target.player && strings.HasPrefix(pkg, "github.com/tphakala/go-aac") {
 				t.Errorf("%s (browser=%t) imports %s", target.pkg, target.browser, pkg)
 			}
 		}

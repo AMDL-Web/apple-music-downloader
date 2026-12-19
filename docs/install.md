@@ -112,6 +112,11 @@ package is versioned with its suffix after a `~`, as
   so they open directly without clearing quarantine attributes.
 - **Windows** installers are not signed yet; SmartScreen says it protected the PC —
   choose More info, then Run anyway.
+- **Linux** AAC playback (including Data Saver) needs GStreamer with an AAC decoder.
+  Install `gstreamer1.0-plugins-base` and `gstreamer1.0-libav` on Debian/Ubuntu,
+  or `gst-plugins-base` and `gst-libav` on Arch.
+- **Browser** Data Saver playback needs a secure context (HTTPS or localhost)
+  and a browser with AAC support in WebCodecs.
 
 On its first launch the app asks where downloads run: a remote AMDL server on your
 network, or this computer (standalone mode). In standalone mode the app runs the full
