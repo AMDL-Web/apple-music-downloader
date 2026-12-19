@@ -651,13 +651,23 @@ func TestPlaybackDragSeeksOnceAndOnlyWithinTheSameSelection(t *testing.T) {
 
 func TestNextAtQueueEndKeepsBothArrows(t *testing.T) {
 	t.Parallel()
+	for _, large := range []bool{false, true} {
+		t.Run(fmt.Sprintf("large=%t", large), func(t *testing.T) {
+			t.Parallel()
+			checkNextAtQueueEnd(t, large)
+		})
+	}
+}
+
+func checkNextAtQueueEnd(t *testing.T, large bool) {
 	ui.TakeTurn(t)
 	p := NewPlayback()
 	p.Begin([]listening.Track{{ID: "1"}}, listening.Start{})
 	p.Send = func(cmd string, _ float64) { t.Errorf("disabled Next sent %q", cmd) }
 	tt := stillTester(func() {
+		applyTheme(&DarkTokens)
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(0, 0, 0))).Children(func() {
-			p.transport(true, 0)
+			p.transport(large, 0)
 		})
 	}, 400, 80)
 	defer tt.Close()
@@ -672,15 +682,18 @@ func TestNextAtQueueEndKeepsBothArrows(t *testing.T) {
 	p.Update(listening.Status{ID: "1", Repeat: 2})
 	tt.Advance(time.Second)
 	lit := tt.Image()
-	// Both triangles must keep their silhouette and dim only once. Measure
-	// each half separately so the small overlap at the tips doesn't dominate.
+	// The two triangles must dim as one shape, including where their tips meet.
 	r := image.Rect(int(2*next.X), int(2*next.Y), int(2*(next.X+next.W)), int(2*(next.Y+next.H)))
+	interior := int(dim.RGBAAt(r.Min.X+r.Dx()/4, r.Min.Y+r.Dy()/2).R)
 	for _, left := range []int{r.Min.X, r.Min.X + r.Dx()/2} {
 		var on, off int
 		for y := r.Min.Y; y < r.Max.Y; y++ {
 			for x := left; x < left+r.Dx()/2; x++ {
 				l, d := lit.RGBAAt(x, y).R, dim.RGBAAt(x, y).R
-				if l == 0 && d > 5 || l == 255 && d == 0 {
+				if int(d) > interior+2 {
+					t.Fatalf("Next has a bright seam at (%d,%d): %d vs interior %d", x, y, d, interior)
+				}
+				if l == 0 && d > 5 || l > 200 && d == 0 {
 					t.Fatalf("Next changed shape at (%d,%d): enabled=%d disabled=%d", x, y, l, d)
 				}
 				on += int(l)
