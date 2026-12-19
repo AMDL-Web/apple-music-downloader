@@ -22,9 +22,14 @@ func TestAppleLibraryPlaysWithoutOpeningDetails(t *testing.T) {
 			t.Parallel()
 			ui.TakeTurn(t)
 			a, run := demoApp(t)
+			a.Art = nil // Keep async cover loads out of button pixel comparisons.
 			p := NewPlayback()
 			a.Player = p
-			p.Play = p.Begin
+			starts := 0
+			p.Play = func(q []listening.Track, start listening.Start) {
+				starts++
+				p.Begin(q, start)
+			}
 			var command string
 			p.Send = func(action string, _ float64) { command = action }
 			run(func() bool { return a.Store.Loaded })
@@ -56,6 +61,16 @@ func TestAppleLibraryPlaysWithoutOpeningDetails(t *testing.T) {
 					t.Fatalf("play is not in the lower-left corner: %v on %v", play, cover)
 				}
 			}
+			away := ui.Point{X: 10, Y: 400}
+			tt.MoveTo(away)
+			tt.Advance(300 * time.Millisecond)
+			rest := tt.Image()
+			tt.MoveTo(play.Center())
+			tt.Advance(300 * time.Millisecond)
+			hover := tt.Image()
+			if regionDiffPixels(rest, hover, play) == 0 {
+				t.Fatal("hover did not reveal the play button")
+			}
 			tt.ClickAt(play.Center())
 			run(func() bool { return p.active() || a.Store.Notice.Error })
 			if !p.active() || a.Screen != ScreenLibrary || a.Store.Search.Album.ID != "" {
@@ -76,10 +91,23 @@ func TestAppleLibraryPlaysWithoutOpeningDetails(t *testing.T) {
 					t.Fatalf("song: %+v", track)
 				}
 			}
-			tt.Frame()
-			tt.ClickAt(play.Center())
-			if command != "pause" {
-				t.Fatalf("click on playing item: %q", command)
+			for i, playing := range []bool{true, false} {
+				p.Update(listening.Status{ID: track.ID, Playing: playing, Position: time.Minute})
+				tt.MoveTo(away)
+				tt.Advance(300 * time.Millisecond)
+				if regionDiffPixels(rest, tt.Image(), play) != 0 {
+					t.Error("library play control lingered after the pointer left")
+				}
+				tt.MoveTo(play.Center())
+				tt.Advance(300 * time.Millisecond)
+				if regionDiffPixels(hover, tt.Image(), play) != 0 {
+					t.Error("playback state changed the library play glyph")
+				}
+				tt.ClickAt(play.Center())
+				run(func() bool { return starts == i+2 || command != "" || a.Store.Notice.Error })
+				if command != "" || starts != i+2 || p.State.Peek().Position != 0 {
+					t.Fatalf("expected a fresh start, got starts=%d command=%q", starts, command)
+				}
 			}
 		})
 	}
@@ -113,7 +141,7 @@ func TestLibraryPlayReadCannotReplaceNewerSelection(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("new song did not cancel the outstanding read")
 	}
-	if p.Current().ID != "456" || p.pendingPlay.Peek().ID != "" {
+	if p.Current().ID != "456" || p.cancelPlayRead != nil {
 		t.Fatal("new selection lost to the old album")
 	}
 }
@@ -164,7 +192,7 @@ func TestEmptyLibraryPlayKeepsCurrentSong(t *testing.T) {
 	p.Play = p.Begin
 	p.play([]listening.Track{{ID: "456"}}, 0)
 	a.playApplePage(client.SearchHit{Type: "album", ID: "123"}, store.PageSource{})
-	run(func() bool { return p.pendingPlay.Peek().ID == "" })
+	run(func() bool { return p.cancelPlayRead == nil })
 	if p.Current().ID != "456" || !a.Store.Notice.Error {
 		t.Fatalf("empty album replaced playback or failed silently: %+v, %+v", p.Current(), a.Store.Notice)
 	}

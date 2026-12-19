@@ -7,23 +7,38 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
 
+// Library buttons start playback, never control the current session. Only
+// keyboard focus should keep them visible once the pointer leaves.
+func libraryPlayButton(label string) ui.Element {
+	return ui.ButtonBase().Key("library-play").Label(label).Style(
+		s.Position(s.Absolute), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)),
+		ui.Animate(&ui.Transition{Animation: ctxSlowed(ui.Current(), ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}), Opacity: true}),
+	)
+}
+
 func (a *App) appleSongPlay(item func() domain.AppleLibraryItem) {
 	if a.Player == nil {
 		return
 	}
 	ui.DynamicOn(item, func(it domain.AppleLibraryItem) {
-		a.playerSong(client.SearchHit{
+		h := client.SearchHit{
 			Type: "song", ID: it.CatalogID, Name: it.Name, URL: it.URL, Resource: it.Resource,
 			ArtistName: it.ArtistName, AlbumName: it.AlbumName, ArtworkURL: it.ArtworkURL, DurationMS: it.DurationMS,
-		}, nil, s.Of(s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Radius(radiusInner),
-			s.Background(s.RGBA(0, 0, 0, .35))))
+		}
+		ui.Show(func() bool { return a.canPlaySong(h) }, func() {
+			libraryPlayButton(locales.PlayerPlay()).Description(h.Name).OnClick(func() { a.playSong(h) }).
+				Style(s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Radius(radiusInner),
+					s.Background(s.RGBA(0, 0, 0, .35))).Children(func() {
+				ui.Icon(icPlayerPlay).Style(s.FontSize(17), s.TextColor(deckWhite))
+			})
+		})
 	})
 }
 
@@ -39,55 +54,16 @@ func (a *App) appleTilePlay(kind string, item func() domain.AppleLibraryItem) {
 		it := item()
 		return kind == "albums" && ampapi.IsCatalogID(it.CatalogID) || kind == "playlists" && it.ID != ""
 	}, func() {
-		origin := ui.NewMemo(func() listening.Origin {
-			h, from := a.applePage(kind, item())
-			return albumPageOrigin(&store.AlbumPage{ID: h.ID, Hit: h, From: from})
-		})
-		pending := func() bool { return p.pendingPlay.Get() == origin.Get() }
-		current := func() bool { return p.Current().Origin == origin.Get() }
-		playing := func() bool { return current() && p.Playing() }
-		b := ui.ButtonBase().Key("library-play").Label(func() string {
-			switch {
-			case pending():
-				return locales.ActionCancel()
-			case playing():
-				return locales.PlayerPause()
-			case current():
-				return locales.PlayerPlay()
-			}
-			return locales.PlayerPlayAll()
-		}).Description(func() string { return item().Name }).Style(
-			s.Position(s.Absolute), s.Left(8), s.Bottom(8), s.Width(tileControlSize), s.Height(tileControlSize),
-			s.Radius(radiusFull), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-			s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)),
-			s.When(func() bool { return pending() || current() }, s.Opacity(1)),
-			ui.Animate(&ui.Transition{Animation: ctxSlowed(ui.Current(), ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}), Opacity: true}),
-		)
-		markLook{glass: true, interactive: true}.style(b)
+		b := libraryPlayButton(locales.PlayerPlayAll()).Description(func() string { return item().Name }).
+			Style(s.Left(8), s.Bottom(8), s.Width(tileControlSize), s.Height(tileControlSize), s.Radius(radiusFull))
 		b.OnClick(func() {
-			switch {
-			case !p.Enabled():
-				return
-			case pending():
-				p.CancelPendingPlay()
-			case current():
-				p.toggle()
-			default:
-				h, from := a.applePage(kind, item())
-				a.playApplePage(h, from)
+			if p.Enabled() {
+				a.playApplePage(a.applePage(kind, item()))
 			}
 		})
+		markLook{glass: true, interactive: true}.style(b)
 		b.Children(func() {
-			ui.Show(pending, func() {
-				ui.Spinner().Style(s.FontSize(15), s.TextColor(adaptiveInk.Fg))
-			}, func() {
-				ui.Icon(func() *ui.SVG {
-					if playing() {
-						return icPlayerPause
-					}
-					return icPlayerPlay
-				}).Style(s.FontSize(16), s.TextColor(adaptiveInk.Fg))
-			})
+			ui.Icon(icPlayerPlay).Style(s.FontSize(16), s.TextColor(adaptiveInk.Fg))
 		})
 	})
 }
@@ -98,7 +74,6 @@ func (p *Playback) CancelPendingPlay() {
 	if p.cancelPlayRead != nil {
 		p.cancelPlayRead()
 		p.cancelPlayRead = nil
-		p.pendingPlay.Set(listening.Origin{})
 	}
 }
 
@@ -132,9 +107,7 @@ func (a *App) playApplePage(h client.SearchHit, from store.PageSource) {
 		}
 		p.playAll(q, 0)
 	})
-	if p.cancelPlayRead != nil {
-		p.pendingPlay.Set(albumPageOrigin(&store.AlbumPage{ID: h.ID, Hit: h, From: from}))
-	} else {
+	if p.cancelPlayRead == nil {
 		a.SyncStore()
 	}
 }

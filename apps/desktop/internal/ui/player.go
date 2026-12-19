@@ -35,7 +35,6 @@ type Playback struct {
 	beforeMute                 float64
 	order                      *ui.Signal[[]listening.Track]
 	original                   []listening.Track
-	pendingPlay                *ui.Signal[listening.Origin]
 	cancelPlayRead             context.CancelFunc
 	Unlock                     func() error
 	Play                       func([]listening.Track, listening.Start)
@@ -60,7 +59,7 @@ type Playback struct {
 
 func NewPlayback() *Playback {
 	return &Playback{
-		Available: ui.NewSignal(false), pendingPlay: ui.NewSignal(listening.Origin{}),
+		Available:  ui.NewSignal(false),
 		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playerstate.Details](nil),
 		State: ui.NewSignalFunc(listening.Status{}, nil), current: ui.NewSignal(listening.Track{}),
 		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane),
@@ -463,28 +462,29 @@ func songAlbumID(album, song, rawURL string) string {
 	return ""
 }
 
-func (a *App) playerSong(h client.SearchHit, sleeve func() s.Transform, placement s.Attr) {
-	if a.Player == nil || !ampapi.IsCatalogID(h.ID) {
+func (a *App) canPlaySong(h client.SearchHit) bool {
+	if !a.Player.Enabled() || !ampapi.IsCatalogID(h.ID) {
+		return false
+	}
+	_ = a.sig.revRecords.Get()
+	r := a.Store.HitRecord(h)
+	return r == nil || r.SongState != domain.AudioUnavailable || h.DurationMS > 0
+}
+
+func (a *App) playSong(h client.SearchHit) {
+	t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
+		Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Storefront: firstNonEmptyStr(store.LinkStorefront(h.URL), a.Store.SearchRegion()),
+		Duration: time.Duration(h.DurationMS) * time.Millisecond}
+	t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
+	a.Player.play([]listening.Track{t}, 0)
+}
+
+func (a *App) playerSearch(h client.SearchHit, sleeve func() s.Transform) {
+	if a.Player == nil {
 		return
 	}
-	canPlay := func() bool {
-		if !a.Player.Enabled() {
-			return false
-		}
-		_ = a.sig.revRecords.Get()
-		if r := a.Store.HitRecord(h); r != nil && r.SongState == domain.AudioUnavailable && h.DurationMS <= 0 {
-			return false
-		}
-		return true
-	}
-	ui.Show(canPlay, func() {
-		a.playerEntry(h.ID, "", sleeve, func() {
-			t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
-				Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Storefront: firstNonEmptyStr(store.LinkStorefront(h.URL), a.Store.SearchRegion()),
-				Duration: time.Duration(h.DurationMS) * time.Millisecond}
-			t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
-			a.Player.play([]listening.Track{t}, 0)
-		}).Style(placement)
+	ui.Show(func() bool { return a.canPlaySong(h) }, func() {
+		a.playerEntry(h.ID, "", sleeve, func() { a.playSong(h) })
 	})
 }
 
@@ -509,7 +509,7 @@ func (a *App) playerNumber(number ui.Element, id string, index int, item string,
 	ui.Show(canPlay, func() { a.playerEntry(id, entry, nil, play) })
 }
 
-func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func()) ui.Element {
+func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func()) {
 	p := a.Player
 	current := func() bool { return p.Current().ID == id && (entry == "" || p.Current().Entry == entry) }
 	playing := func() bool { return current() && p.playing.Get() }
@@ -526,6 +526,10 @@ func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func
 		b.Style(s.Width(trackControl), s.Height(trackControl),
 			s.Left(trackPadX+(trackNumber-trackControl)*.5), s.Top(trackPadY+(trackNamesHeight-trackControl)*.5))
 		iconSize = 14
+	} else {
+		const size = songHeight - 2*padTile
+		// The row centers the cover vertically inside its one-DIP border.
+		b.Style(s.Left(padTile), s.Top(padTile-1), s.Width(size), s.Height(size), s.Radius(radiusControl))
 	}
 	label := func() string {
 		if playing() {
@@ -576,5 +580,4 @@ func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func
 		}
 		follow(ui.Icon(icon).Style(s.FontSize(iconSize), s.TextColor(iconColor)))
 	})
-	return b
 }
