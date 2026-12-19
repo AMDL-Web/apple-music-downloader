@@ -458,7 +458,7 @@ func songAlbumID(album, song, rawURL string) string {
 	return ""
 }
 
-func (a *App) playerSearch(h client.SearchHit) {
+func (a *App) playerSearch(h client.SearchHit, sleeve func() s.Transform) {
 	if a.Player == nil || !ampapi.IsCatalogID(h.ID) {
 		return
 	}
@@ -473,7 +473,7 @@ func (a *App) playerSearch(h client.SearchHit) {
 		return true
 	}
 	ui.Show(canPlay, func() {
-		a.playerEntry(h.ID, "", func() {
+		a.playerEntry(h.ID, "", sleeve, func() {
 			t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
 				Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Storefront: firstNonEmptyStr(store.LinkStorefront(h.URL), a.Store.SearchRegion()),
 				Duration: time.Duration(h.DurationMS) * time.Millisecond}
@@ -501,10 +501,10 @@ func (a *App) playerNumber(number ui.Element, id string, index int, item string,
 	canPlay := func() bool { return p.Enabled() && (playable == nil || playable()) }
 	number.Style(s.When(canPlay, s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0))),
 		s.When(func() bool { return canPlay() && p.Current().ID == id && p.Current().Entry == entry }, s.Opacity(0)))
-	ui.Show(canPlay, func() { a.playerEntry(id, entry, play) })
+	ui.Show(canPlay, func() { a.playerEntry(id, entry, nil, play) })
 }
 
-func (a *App) playerEntry(id, entry string, play func()) {
+func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func()) {
 	p := a.Player
 	current := func() bool { return p.Current().ID == id && (entry == "" || p.Current().Entry == entry) }
 	playing := func() bool { return current() && p.playing.Get() }
@@ -524,8 +524,7 @@ func (a *App) playerEntry(id, entry string, play func()) {
 	} else {
 		const size = songHeight - 2*padTile
 		// The row centers the cover vertically inside its one-DIP border.
-		b.Style(s.Left(padTile), s.Top(padTile-1), s.Width(size), s.Height(size), s.Radius(radiusControl),
-			s.Background(s.RGBA(0, 0, 0, .48)), s.Hover(s.Background(s.RGBA(0, 0, 0, .60))))
+		b.Style(s.Left(padTile), s.Top(padTile-1), s.Width(size), s.Height(size), s.Radius(radiusControl))
 	}
 	label := func() string {
 		if playing() {
@@ -553,11 +552,27 @@ func (a *App) playerEntry(id, entry string, play func()) {
 		return adaptiveInk.Muted
 	}
 	b.Children(func() {
-		ui.Icon(func() *ui.SVG {
+		icon := func() *ui.SVG {
 			if playing() {
 				return icPlayerPause
 			}
 			return icPlayerPlay
-		}).Style(s.FontSize(iconSize), s.TextColor(iconColor))
+		}
+		// Keep the glyph upright and the hit target fixed while the sleeve tilts.
+		follow := func(el ui.Element) {
+			if sleeve != nil {
+				el.Style(ui.LivePose(func() s.Transform { return s.Transform{X: sleeve().X} }))
+			}
+		}
+		if entry == "" {
+			// Shadow the glyph, not the artwork or the exposed vinyl.
+			shadow := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0),
+				s.Top(1), s.Bottom(-1), s.Align(s.Center), s.Justify(s.Center)).Blur(1.65)
+			shadow.Children(func() {
+				ui.Icon(icon).Style(s.FontSize(iconSize+2), s.TextColor(s.RGBA(0, 0, 0, .85)))
+			})
+			follow(shadow)
+		}
+		follow(ui.Icon(icon).Style(s.FontSize(iconSize), s.TextColor(iconColor)))
 	})
 }

@@ -8,10 +8,10 @@ import (
 )
 
 // recordSlip draws a little vinyl behind the sleeve without moving the
-// title or either action. The record turns only as it slides, not on a loop.
-func (a *App) recordSlip(card, cover ui.Element, palette Palette) {
+// title or either action. The playback glyph follows only the sleeve's X.
+func (a *App) recordSlip(card ui.Element, palette Palette) func() style.Transform {
 	if !a.PageMotion {
-		return
+		return nil
 	}
 	c := ui.Current()
 	hover := ui.NewSignal(false)
@@ -40,10 +40,6 @@ func (a *App) recordSlip(card, cover ui.Element, palette Palette) {
 		}
 		phase.Animate(pick[float32](on, 1, 0), a.tune.slowed(anim))
 	})
-	cover.Style(ui.LivePose(func() style.Transform {
-		t := phase.Get()
-		return style.Transform{X: -5 * t, Scale: 1 - .13*t, Rotate: -9 * t}
-	}))
 	ui.Effect(func() {
 		_ = phase.Get()
 		card.Repaint()
@@ -66,6 +62,10 @@ func (a *App) recordSlip(card, cover ui.Element, palette Palette) {
 			p.Border(ring, style.RGBA(240, 242, 255, .24), .52, radiusFull)
 		}
 	})
+	return func() style.Transform {
+		t := phase.Get()
+		return style.Transform{X: -5 * t, Scale: 1 - .13*t, Rotate: -9 * t}
+	}
 }
 
 var vinylStops = []ui.GradientStop{
