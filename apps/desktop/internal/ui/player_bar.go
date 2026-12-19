@@ -14,10 +14,12 @@ var (
 	icPlayerPause = icon(`<g fill="currentColor" stroke="none"><rect x="3" y="2" width="3.7" height="12" rx="1.1"/><rect x="9.3" y="2" width="3.7" height="12" rx="1.1"/></g>`)
 	icSkipRight   = fluent("M5.4 5.18q0-1.85 1.55-.92l7.56 4.83q1.35.91 0 1.82l-7.56 4.83q-1.55.93-1.55-.92Z")
 	icSkipLeft    = fluent("M14.6 5.18q0-1.85-1.55-.92L5.49 9.09q-1.35.91 0 1.82l7.56 4.83q1.55.93 1.55-.92Z")
-	icShuffle     = icon(`<path d="M2 4h1.5c3 0 5 8 8 8H14m-2-2 2 2-2 2M2 12h1.5c1 0 1.7-.8 2.5-2m4-4c.8-1.3 1.5-2 2-2h2m-2-2 2 2-2 2"/>`)
-	icRepeat      = icon(`<path d="M2 8V6a2 2 0 0 1 2-2h9m-2-2 2 2-2 2M14 8v2a2 2 0 0 1-2 2H3m2-2-2 2 2 2"/>`)
-	icVolume      = icon(`<path d="M2 6h2l4-3v10l-4-3H2zM11 6q1.5 2 0 4m2-6q3 4 0 8"/>`)
-	icMuted       = icon(`<path d="M2 6h2l4-3v10l-4-3H2zM11 6l3 4m0-4-3 4"/>`)
+	icShuffleDown = icon(`<path d="M2 4h1.5c3 0 5 8 8 8H14m-2-2 2 2-2 2"/>`)
+	icShuffleUp   = icon(`<path d="M2 12h1.5c1 0 1.7-.8 2.5-2m4-4c.8-1.3 1.5-2 2-2h2m-2-2 2 2-2 2"/>`)
+	icSpeaker     = icon(`<path d="M2 6h2l4-3v10l-4-3H2z"/>`)
+	icWaveNear    = icon(`<path d="M11 6q1.5 2 0 4"/>`)
+	icWaveFar     = icon(`<path d="M13 4q3 4 0 8"/>`)
+	icMuteMark    = icon(`<path d="M11 6l3 4m0-4-3 4"/>`)
 )
 
 func (a *App) playerExpanded() bool {
@@ -29,13 +31,10 @@ func (a *App) playerCover(t listening.Track, size float32) {
 		Placeholder: adaptiveInk.Track, Size: size, Radius: min(size/8, 14), Color: 1, Border: lightCoverBorder()}.Show()
 }
 
-func playerButton(key, label string, glyph *ui.SVG, selected func() bool, click func()) ui.Element {
-	b := ui.ButtonBase().Key("player-" + key).Label(label).Style(stMoreBtn).OnClick(click)
+func playerButton(key, label string, glyph *ui.SVG, click func()) ui.Element {
+	b := transportKey(key, 28, click).Label(label).Style(s.TextColor(adaptiveInk.Muted))
 	b.Children(func() {
-		i := ui.Icon(glyph).Style(s.FontSize(16), s.TextColor(adaptiveInk.Muted))
-		if selected != nil {
-			i.Style(s.When(selected, s.TextColor(adaptiveInk.Accent)))
-		}
+		ui.Icon(glyph).Style(s.FontSize(16), playerToolHover(glyph))
 	})
 	return b
 }
@@ -68,14 +67,14 @@ func (a *App) playerSlot() {
 			card.Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.PaddingStart(3), s.Gap(2)).Group().Children(func() {
 					a.playerIdentity(38)
-					playerButton("stop", locales.PlayerStop(), icCross, nil, func() { p.Send("stop", 0) }).
+					playerButton("stop", locales.PlayerStop(), icCross, func() { p.Send("stop", 0) }).
 						Style(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)))
 				})
 				ui.Row().Style(s.Width(s.Fill)).Children(func() { p.playerSlider(miniTimeline) })
 				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
 					p.volumePopover(card)
 					p.transport(false, 6)
-					playerButton("queue", locales.PlayerQueue(), icQueue, nil, p.openQueue)
+					playerButton("queue", locales.PlayerQueue(), icQueue, p.openQueue)
 				})
 			})
 		})

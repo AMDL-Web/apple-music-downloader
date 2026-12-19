@@ -13,8 +13,9 @@ var (
 	deckWhite    = s.RGB(255, 255, 255)
 	deckMuted    = deckWhite.Alpha(.76)
 	deckWash     = deckWhite.Alpha(.12)
+	deckGlass    = s.Of(s.Background(deckWash), s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.14)))
 	deckTouch    = &ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Pose: true}
-	icRepeatOne  = icon(`<path d="M2 8V6a2 2 0 0 1 2-2h9m-2-2 2 2-2 2M14 8v2a2 2 0 0 1-2 2H3m2-2-2 2 2 2M7 7l1-1v4"/>`)
+	icRepeatOne  = icon(`<path d="M7 7l1-1v4"/>`)
 	icWords      = icon(`<path d="M4 2.5h8q2 0 2 2V10q0 2-2 2H7l-3.5 2v-2Q2 12 2 10V4.5q0-2 2-2Z"/><path stroke-width="1.8" d="M6.25 6 5.5 8.2M10.5 6l-.75 2.2"/>`)
 	icDownloaded = icon(`<circle cx="8" cy="8" r="6.4"/><path d="M8 4.7v6.4M5.3 8.5 8 11.2l2.7-2.7"/>`)
 )
@@ -42,28 +43,43 @@ const deckButton = 32
 const deckCapsule = deckButton + 6
 
 func glassRow() ui.Element {
-	return ui.Row().Style(s.Align(s.Center), s.Height(deckCapsule), s.Radius(deckCapsule/2), s.Padding(2),
-		s.Background(deckWash), s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.14)))
+	return ui.Row().Style(s.Align(s.Center), s.Height(deckCapsule), s.Radius(deckCapsule/2), s.Padding(2), deckGlass)
 }
 
-func transportButton(key string, size float32, click func()) ui.Element {
-	return ui.ButtonBase().Key("player-"+key).OnClick(click).Style(
+func transportTarget(b ui.Element, size float32) ui.Element {
+	return b.Group().Style(
 		s.Width(size), s.Height(size), s.NoShrink(true), s.Radius(size/2), s.Justify(s.Center), s.Align(s.Center),
-		s.Cursor(s.CursorPointer))
+		s.Cursor(s.CursorPointer), s.Pressed(s.Opacity(.64)), ui.Animate(&ui.Transition{
+			Animation: ctxSlowed(ui.Current(), ui.Animation{Duration: 85 * time.Millisecond, Ease: ui.EaseOut}), Opacity: true, Colors: true,
+		}))
 }
 
 func transportKey(key string, size float32, click func()) ui.Element {
-	return transportButton(key, size, click).Group().Style(s.Pressed(s.Opacity(.64)), ui.Animate(&ui.Transition{
-		Animation: ctxSlowed(ui.Current(), ui.Animation{Duration: 85 * time.Millisecond, Ease: ui.EaseOut}), Opacity: true, Colors: true,
-	}))
+	return transportTarget(ui.ButtonBase().Key("player-"+key).OnClick(click), size)
 }
 
 // Scale the glyph, not the pointer target. The two skip triangles share
 // one origin so they stay together while the pointer enters and leaves.
 func transportHover() s.Attr {
-	return s.Of(s.GroupHover(s.Scale(1.08)), ui.Animate(&ui.Transition{
-		Animation: ctxSlowed(ui.Current(), ui.Animation{Duration: 145 * time.Millisecond, Ease: ui.EaseOut}), Pose: true,
+	return glyphHover(145*time.Millisecond, s.Scale(1.08))
+}
+
+func glyphHover(duration time.Duration, pose ...s.Attr) s.Attr {
+	return s.Of(s.GroupHover(pose...), ui.Animate(&ui.Transition{
+		Animation: ctxSlowed(ui.Current(), ui.Animation{Duration: duration, Ease: ui.EaseOut}), Pose: true,
 	}))
+}
+
+func playerToolHover(ic *ui.SVG) s.Attr {
+	switch ic {
+	case icCross:
+		return glyphHover(230*time.Millisecond, s.Rotate(90), s.Scale(1.08))
+	case icQueue:
+		return glyphHover(180*time.Millisecond, s.ScaleY(1.2))
+	case icChevron:
+		return glyphHover(180*time.Millisecond, s.Y(1.5))
+	}
+	return transportHover()
 }
 
 func deckTool(key, label string, ic *ui.SVG, selected func() bool, click func()) ui.Element {
@@ -78,11 +94,9 @@ func styleDeckTool(b ui.Element, ic *ui.SVG, selected func() bool) ui.Element {
 	if selected == nil {
 		selected = func() bool { return false }
 	}
-	b.Style(s.Width(deckButton), s.Height(deckButton), s.NoShrink(true), s.Radius(deckButton/2), s.Justify(s.Center), s.Align(s.Center),
-		s.Cursor(s.CursorPointer), s.When(func() bool { return !selected() }, s.Hover(s.Background(deckWash))),
-		s.Pressed(s.Scale(.87)), s.When(selected, s.Background(deckWhite.Alpha(.93))), ui.Animate(deckTouch))
+	transportTarget(b, deckButton).Style(s.When(selected, s.Background(deckWhite.Alpha(.93))))
 	b.Children(func() {
-		ui.Icon(ic).Style(s.FontSize(18), s.TextColor(deckWhite), s.When(selected, s.TextColor(s.Hex("#222636"))))
+		ui.Icon(ic).Style(s.FontSize(18), s.TextColor(deckWhite), s.When(selected, s.TextColor(s.Hex("#222636"))), playerToolHover(ic))
 	})
 	return b
 }
@@ -96,16 +110,9 @@ func (p *Playback) transport(large bool, gap float32) {
 		ink = deckWhite
 		row.Style(s.Width(s.Fill), s.Justify(s.SpaceBetween))
 	}
-	mode := func(k, label string, ic *ui.SVG, on func() bool, press func()) {
-		b := transportKey(k, 36, press).Label(label).Checked(on)
-		b.Style(s.Radius(11), s.When(on, s.Background(deckWhite.Alpha(.24))))
-		b.Children(func() {
-			ui.Icon(ic).Style(s.FontSize(18), s.TextColor(deckMuted), s.When(on, s.TextColor(deckWhite)), transportHover())
-		})
-	}
 	row.Children(func() {
 		if large {
-			mode("shuffle", locales.PlayerShuffle(), icShuffle, func() bool { return p.State.Get().Shuffle }, func() { p.Send("shuffle", onValue(!p.State.Peek().Shuffle)) })
+			p.shuffleKey()
 		}
 		skipKey("previous", locales.PlayerPrevious(), edge, skip, ink, -1, p.Previous)
 		label := func() string {
@@ -121,13 +128,7 @@ func (p *Playback) transport(large bool, gap float32) {
 		end := func() bool { return !p.HasNext() }
 		skipKey("next", locales.PlayerNext(), edge, skip, ink, 1, func() { p.Send("next", 0) }).Disabled(end).Style(s.When(end, s.Opacity(.32)))
 		if large {
-			ui.DynamicOn(func() bool { return p.State.Get().Repeat == 1 }, func(one bool) {
-				ic, label := icRepeat, locales.PlayerRepeat()
-				if one {
-					ic, label = icRepeatOne, locales.PlayerRepeatOne()
-				}
-				mode("repeat", label, ic, func() bool { return p.State.Get().Repeat != 0 }, func() { p.Send("repeat", float64((p.State.Peek().Repeat+2)%3)) })
-			})
+			p.repeatKey()
 		}
 	})
 }

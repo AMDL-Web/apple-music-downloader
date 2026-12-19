@@ -12,20 +12,24 @@ import (
 	"amdl/internal/format"
 )
 
-func (p *Playback) volumeIcon() *ui.SVG {
-	if p.State.Get().Volume == 0 {
-		return icMuted
-	}
-	return icVolume
+func (p *Playback) volumeIcon(size float32) {
+	ui.Box().Style(s.Width(size), s.Height(size)).Children(func() {
+		layer := s.Of(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(size))
+		ui.Icon(icSpeaker).Style(layer)
+		ui.Show(func() bool { return p.State.Get().Volume == 0 }, func() {
+			ui.Icon(icMuteMark).Style(layer, glyphHover(160*time.Millisecond, s.X(1)))
+		}, func() {
+			ui.Icon(icWaveNear).Style(layer, glyphHover(145*time.Millisecond, s.X(.75)))
+			ui.Icon(icWaveFar).Style(layer, glyphHover(190*time.Millisecond, s.X(1.75)))
+		})
+	})
 }
 
 func (p *Playback) volumePopover(card ui.Element) {
 	open := ui.NewSignal(false)
-	b := ui.ButtonBase().Key("player-speaker").Label(locales.PlayerVolume()).
-		Style(stMoreBtn, s.When(open.Get, s.Background(adaptiveInk.Track))).OnClick(func() { open.Set(!open.Peek()) })
-	b.Children(func() {
-		ui.Icon(p.volumeIcon).Style(s.FontSize(15), s.TextColor(adaptiveInk.Muted))
-	})
+	transportKey("speaker", 28, func() { open.Set(!open.Peek()) }).Label(locales.PlayerVolume()).
+		Style(s.TextColor(adaptiveInk.Muted), s.When(open.Get, s.TextColor(adaptiveInk.Accent))).
+		Children(func() { p.volumeIcon(16) })
 	ui.Watch(p.expanded.Get, func(expanded, _ bool) {
 		if expanded {
 			open.Set(false)
@@ -49,7 +53,7 @@ func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 		if full {
 			color, control = deckWhite, deckVolume
 		}
-		mute = transportButton("mute", 28, func() {
+		mute = transportKey("mute", 28, func() {
 			if v := p.State.Peek().Volume; v > 0 {
 				p.beforeMute = v
 				p.Send("volume", 0)
@@ -60,11 +64,7 @@ func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 				}
 				p.Send("volume", v)
 			}
-		}).Label(label).Style(
-			s.Hover(s.Background(color.Alpha(.1))), s.Pressed(s.Scale(.87), s.Background(color.Alpha(.17))), ui.Animate(deckTouch),
-		).Children(func() {
-			ui.Icon(p.volumeIcon).Style(s.FontSize(17), s.TextColor(color))
-		})
+		}).Label(label).Style(s.TextColor(color)).Children(func() { p.volumeIcon(17) })
 		volume, _, _ = p.playerSlider(control)
 	})
 	return mute, volume
@@ -144,11 +144,14 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 	hover, down := ui.NewSignal(false), ui.NewSignal(false)
 	track.OnHover(hover.Set)
 	touch := ui.AnimateTo(func() float32 {
-		if down.Get() || hover.Get() {
+		if down.Get() {
+			return 2
+		}
+		if hover.Get() {
 			return 1
 		}
 		return 0
-	}, ui.Animation{Duration: 135 * time.Millisecond, Ease: ui.EaseOut})
+	}, ctxSlowed(ui.Current(), ui.Animation{Duration: 145 * time.Millisecond, Ease: ui.EaseOut}))
 	track.OnPointer(func(e ui.PointerEvent) {
 		switch e.Kind {
 		case ui.PointerPress:
@@ -187,27 +190,36 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 	track.Draw(func(paint *ui.Painter, r ui.Rect) {
 		k := touch.Peek()
 		if track.FocusVisible() {
-			k = 1
+			k = max(k, 1)
 		}
-		h, ink, unfilled := float32(4), adaptiveInk.Fg, adaptiveInk.Fg.Alpha(.18)
+		h, ink, unfilled := float32(4), adaptiveInk.Fg, adaptiveInk.Fg.Alpha(.18+.04*k)
 		switch kind {
 		case miniTimeline:
-			h, ink = 2.5, adaptiveInk.Accent
-		case fullTimeline:
-			h, ink, unfilled = 5.5, deckWhite.Alpha(.82+.18*k), deckWhite.Alpha(.24)
-		case deckVolume:
-			ink, unfilled = deckWhite.Alpha(.9), deckWhite.Alpha(.28)
-		}
-		h += 3 * k
-		bar := ui.Rect{X: r.X + inset, Y: r.Y + (r.H-h)/2, W: max(0, r.W-2*inset), H: h}
-		paint.Fill(bar, unfilled, h/2)
-		if maxV := limit(); maxV > 0 {
-			bar.W *= unit(float32(at.Peek() / maxV))
-			paint.Fill(bar, ink, h/2)
-			if k > 0 {
-				thumb := h + 5*k
-				paint.Fill(ui.Rect{X: bar.X + bar.W - thumb/2, Y: r.Y + (r.H-thumb)/2, W: thumb, H: thumb}, ink, thumb/2)
+			h, ink = 3, adaptiveInk.Accent
+		case fullTimeline, deckVolume:
+			if kind == fullTimeline {
+				h = 6
 			}
+			ink, unfilled = deckWhite.Alpha(.9+.1*min(1, k)), deckWhite.Alpha(.26+.04*k)
+		}
+		// Grow a single capsule around the centerline. Clip the played part
+		// at the exact pointer position, even within either rounded end.
+		h += 2 * k
+		r.X += inset
+		r.W = max(0, r.W-2*inset)
+		if r.W < h {
+			return
+		}
+		// Fill snaps both edges to pixels, which makes a two-DIP height
+		// change jump. A round stroke keeps fractional coverage as it grows.
+		var rail ui.Path
+		y := r.Center().Y
+		rail.MoveTo(r.X+h/2, y).LineTo(r.X+r.W-h/2, y)
+		paint.StrokePath(&rail, h, unfilled)
+		if maxV := limit(); maxV > 0 {
+			played := r
+			played.W *= unit(float32(at.Peek() / maxV))
+			paint.Clip(played, 0, func() { paint.StrokePath(&rail, h, ink) })
 		}
 	})
 	ui.Effect(func() { _ = at.Get(); _ = limit(); _ = touch.Get(); track.Repaint() })

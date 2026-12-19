@@ -610,6 +610,69 @@ func TestTransportAnimatesGlyphsInsideFixedTargets(t *testing.T) {
 	if !slices.Equal(commands, []string{"next", "next", "pause", "resume"}) || regionDiffPixels(rest, tt.Image(), toggle) != 0 {
 		t.Errorf("transport did not return to its playing state: %v", commands)
 	}
+
+	shuffle, repeat := find(locales.PlayerShuffle()), find(locales.PlayerRepeat())
+	p.Send = func(cmd string, value float64) {
+		st := p.State.Peek()
+		switch cmd {
+		case "shuffle":
+			st.Shuffle = value != 0
+		case "repeat":
+			st.Repeat = int(value)
+		default:
+			t.Fatal(cmd)
+		}
+		p.Update(st)
+	}
+	check := func(r ui.Rect, label string) {
+		t.Helper()
+		tt.MoveTo(r.Center())
+		tt.Advance(250 * time.Millisecond)
+		before := tt.Image()
+		tt.ClickAt(r.Center())
+		tt.Advance(100 * time.Millisecond)
+		mid := tt.Image()
+		tt.Advance(300 * time.Millisecond)
+		if find(label) != r || regionDiffPixels(before, mid, r) == 0 || regionDiffPixels(mid, tt.Image(), r) == 0 {
+			t.Errorf("%s didn't animate inside its original target", label)
+		}
+	}
+	check(shuffle, locales.PlayerShuffle())
+	check(repeat, locales.PlayerRepeat())
+	check(repeat, locales.PlayerRepeatOne())
+	check(repeat, locales.PlayerRepeat())
+}
+
+func TestMiniPlayerHoverOnlyMovesGlyphs(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	a.Player = p
+	p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{Volume: .6})
+	tt := ui.NewTester(a.View, 1120, 720)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+	for _, name := range []string{locales.PlayerStop(), locales.PlayerVolume(), locales.PlayerQueue()} {
+		// Hover the title first so the close icon is already visible.
+		if err := tt.Hover(locales.PlayerNow()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+		r, ok := tt.Find(name)
+		if !ok {
+			t.Fatal(name)
+		}
+		before := tt.Image()
+		tt.MoveTo(r.Center())
+		tt.Advance(45 * time.Millisecond)
+		mid := tt.Image()
+		edge := ui.Rect{X: r.X + 6, Y: r.Y + 2, W: r.W - 12, H: 1}
+		if regionDiffPixels(before, mid, r) == 0 || regionDiffPixels(before, mid, edge) != 0 {
+			t.Errorf("%s hover should animate the glyph without a backdrop", name)
+		}
+	}
 }
 
 func TestPlaybackControlsStayPutAndSpaceDoesNotRepeatSkip(t *testing.T) {
