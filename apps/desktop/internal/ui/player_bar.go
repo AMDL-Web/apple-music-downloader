@@ -54,11 +54,6 @@ func (p *Playback) space() {
 
 func (p *Playback) active() bool { return p.Current().ID != "" }
 
-func (p *Playback) openQueue() {
-	p.pane.Set(queuePane)
-	p.expanded.Set(true)
-}
-
 // The player grows up into the spacer. A download already in progress
 // and the connection card below it keep their hit targets.
 func (a *App) playerSlot() {
@@ -78,13 +73,46 @@ func (a *App) playerSlot() {
 				})
 				ui.Row().Style(s.Width(s.Fill)).Children(func() { p.playerSlider(miniTimeline) })
 				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
-					p.volumePopover(card)
-					p.transport(false, 6)
-					playerButton("queue", locales.PlayerQueue(), icQueue, p.openQueue)
+					a.miniControls(card)
 				})
 			})
 		})
 	})
+}
+
+// Both tools share one layer anchored to the card so switching tools doesn't
+// dismiss the first click or change the expanded player's selected pane.
+func (a *App) miniControls(card ui.Element) {
+	p := a.Player
+	open, queue := ui.NewSignal(false), ui.NewSignal(false)
+	toggle := func(showQueue bool) func() {
+		return func() {
+			if open.Peek() && queue.Peek() == showQueue {
+				open.Set(false)
+				return
+			}
+			queue.Set(showQueue)
+			open.Set(true)
+		}
+	}
+	transportKey("speaker", miniButtonSize, toggle(false)).Label(locales.PlayerVolume()).
+		Style(s.TextColor(adaptiveInk.Muted), s.When(func() bool { return open.Get() && !queue.Get() }, s.TextColor(adaptiveInk.Accent))).
+		Children(func() { p.volumeIcon(16) })
+	p.transport(false, 6)
+	playerButton("queue", locales.PlayerQueue(), icQueue, toggle(true)).
+		Style(s.When(func() bool { return open.Get() && queue.Get() }, s.TextColor(adaptiveInk.Accent)))
+	ui.Watch(p.expanded.Get, func(expanded, _ bool) {
+		if expanded {
+			open.Set(false)
+		}
+	})
+	ui.PopoverBase(card, open, func(panel ui.Element) {
+		ui.Show(queue.Get, a.miniQueue, func() {
+			ui.Column().Style(s.Padding(7, 6), s.Background(adaptiveInk.Wash), s.Radius(radiusControl)).Children(func() {
+				p.volumeRow(false)
+			})
+		})
+	}, ui.Placement{Side: ui.SideTop, Offset: 6, MatchWidth: true})
 }
 
 const (

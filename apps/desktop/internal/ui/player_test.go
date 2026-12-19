@@ -89,13 +89,17 @@ func TestPlaybackFollowsBackendAvailability(t *testing.T) {
 	if command.Action != "seek" || command.Value < 49 || command.Value > 51 {
 		t.Fatalf("seek halfway: %v", command)
 	}
-	if err := tt.Click(locales.PlayerQueue()); err != nil || !p.expanded.Peek() {
+	if err := tt.Click(locales.PlayerQueue()); err != nil || p.expanded.Peek() {
 		t.Fatalf("open queue: %v", err)
 	}
 	tt.Frame()
+	if r, ok := tt.Find("Second track"); !ok || r.X >= sidebarWidth || r.Y >= seek.Y {
+		t.Fatalf("queue did not open above the mini player: %v", r)
+	}
 	tt.Key(0, ui.KeyEscape)
-	if p.expanded.Peek() || a.Screen != ScreenAlbum {
-		t.Fatal("Escape should collapse, not leave the album")
+	tt.Frame()
+	if r, ok := tt.Find("Second track"); !ok || r.X < sidebarWidth || p.expanded.Peek() || a.Screen != ScreenAlbum {
+		t.Fatal("Escape should dismiss the queue, not leave the album")
 	}
 	p.Clear()
 	tt.Frame()
@@ -105,6 +109,88 @@ func TestPlaybackFollowsBackendAvailability(t *testing.T) {
 	a.playAlbum(2)
 	if len(queue) != 2 || p.Current().ID != "102" || p.State.Peek().Index != 1 {
 		t.Fatalf("starting after an unavailable track lost the beginning: %v, %+v", queue, p.State.Peek())
+	}
+}
+
+func TestMiniPlayerQueuePopover(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	a.Player = p
+	q := make([]listening.Track, 40)
+	for i := range q {
+		q[i] = listening.Track{ID: "11", Title: fmt.Sprintf("Occurrence %d", i+1)}
+	}
+	p.Begin(q, listening.Start{Index: 37})
+	p.Update(listening.Status{ID: "11", Index: 37, Playing: true, Volume: .6})
+	var sent listening.Command
+	p.Send = func(cmd string, value float64) { sent = listening.Command{Action: cmd, Value: value} }
+	tt := stillTester(a.View, 1280, 560)
+	defer tt.Close()
+	tt.Frame()
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return r
+	}
+	queue, speaker, seek := find(locales.PlayerQueue()), find(locales.PlayerVolume()), find(locales.PlayerSeek())
+	click := func(r ui.Rect) {
+		tt.ClickAt(r.Center())
+		tt.Frame()
+		tt.Frame()
+	}
+	click(queue)
+	next := find(q[38].Title)
+	if p.expanded.Peek() || p.pane.Peek() != lyricsPane || next.X+next.W > sidebarWidth || next.Y >= seek.Y || find(locales.PlayerSeek()) != seek {
+		t.Fatalf("queue jumped out of the sidebar or moved its anchor: %v, %v", next, queue)
+	}
+	// At the end of the queue only the top edge has more tracks beyond it.
+	first, last := find("36"), find("40")
+	plain := tt.Image()
+	a.EdgeFades = true
+	a.Sync()
+	tt.Frame()
+	faded := tt.Image()
+	// Allow rounding when the shader composites the otherwise opaque bottom row.
+	if top, bottom := rectMeanAbsDiff(plain, faded, first), rectMeanAbsDiff(plain, faded, last); top < 2 || bottom > 1 {
+		t.Fatalf("queue should fade only the edge with more tracks: top %.2f, bottom %.2f", top, bottom)
+	}
+	click(next)
+	if sent.Action != "playAt" || sent.Value != 38 {
+		t.Fatalf("jump to repeated song: %v", sent)
+	}
+	p.Update(listening.Status{ID: "11", Index: 38, Playing: true, Volume: .6})
+	tt.Frame()
+	click(find("39"))
+	if sent.Action != "pause" {
+		t.Fatalf("current row: %v", sent)
+	}
+	click(speaker)
+	find(locales.PlayerMute())
+	if _, ok := tt.Find("39"); ok {
+		t.Fatal("volume and queue both open")
+	}
+	click(queue)
+	find("39")
+	if _, ok := tt.Find(locales.PlayerMute()); ok {
+		t.Fatal("volume survived switching back to the queue")
+	}
+	click(queue)
+	if _, ok := tt.Find("39"); ok {
+		t.Fatal("second click did not close the queue")
+	}
+	click(queue)
+	tt.Scroll(next.Center(), 0, -2000)
+	tt.Advance(time.Second)
+	find(q[0].Title)
+	tt.ClickAt(ui.Point{X: 600, Y: 300})
+	tt.Frame()
+	if _, ok := tt.Find(q[0].Title); ok {
+		t.Fatal("outside click did not dismiss the queue")
 	}
 }
 

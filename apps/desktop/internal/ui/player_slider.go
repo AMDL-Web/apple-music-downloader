@@ -25,22 +25,6 @@ func (p *Playback) volumeIcon(size float32) {
 	})
 }
 
-func (p *Playback) volumePopover(card ui.Element) {
-	open := ui.NewSignal(false)
-	transportKey("speaker", 28, func() { open.Set(!open.Peek()) }).Label(locales.PlayerVolume()).
-		Style(s.TextColor(adaptiveInk.Muted), s.When(open.Get, s.TextColor(adaptiveInk.Accent))).
-		Children(func() { p.volumeIcon(16) })
-	ui.Watch(p.expanded.Get, func(expanded, _ bool) {
-		if expanded {
-			open.Set(false)
-		}
-	})
-	ui.PopoverBase(card, open, func(panel ui.Element) {
-		panel.Style(s.Padding(7, 6), s.Background(adaptiveInk.Wash), s.Radius(radiusControl))
-		p.volumeRow(false)
-	}, ui.Placement{Side: ui.SideTop, Offset: 6, MatchWidth: true})
-}
-
 func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 		label := func() string {
