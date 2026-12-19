@@ -5,6 +5,7 @@ package listening
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -93,6 +94,31 @@ func TestRemoteSessionResolvesDirectOnly(t *testing.T) {
 	}
 	if proxyHits.Load() != 0 {
 		t.Fatalf("expected 0 extra server hits, got %d", proxyHits.Load())
+	}
+}
+
+func TestRemoteMediaReusesProbeOnlyForSingleFileIndex(t *testing.T) {
+	t.Parallel()
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "bytes=0-7" {
+			t.Errorf("unexpected request: %s", r.Header.Get("Range"))
+		}
+		w.Header().Set("Content-Range", "bytes 0-7/88")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, "ftypisom")
+	}))
+	defer cdn.Close()
+	rb := &remoteBinding{directHTTP: cdn.Client()}
+	res := playerrpc.ResolveResult{MediaURL: cdn.URL, InitRange: &playerrpc.ByteRange{Length: 8},
+		Segments: []playerrpc.Segment{{Offset: 8, Length: 40, DurationSeconds: 14.933333, DurationMS: 14933}, {Offset: 48, Length: 40, DurationMS: 15000}}}
+	media := rb.probeDirectMedia(t.Context(), res)
+	if len(media.Segments) != 2 || media.Segments[0].Duration != 14.933333 || media.Segments[1].Duration != 15 || string(media.Init.Data) != "ftypisom" {
+		t.Fatal("lost full-precision or legacy timing, or the reusable init")
+	}
+	res.Segments[1].URI = cdn.URL + "/other"
+	media = rb.probeDirectMedia(t.Context(), res)
+	if len(media.Segments) != 0 || len(media.Init.Data) == 0 {
+		t.Fatal("multi-file probe must retain only Sound Check data")
 	}
 }
 
