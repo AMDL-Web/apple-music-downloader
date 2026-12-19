@@ -6,7 +6,7 @@ name: Release
 # Stable and RC both reuse a completed full push CI on this exact SHA or
 # call the same workflow in parallel with packaging. Revalidate just before
 # publishing. Only an RC with run_gates=false can fast-track pending CI.
-# RC defaults to the short desktop matrix and no Docker publication.
+# RC defaults to the short desktop matrix and a versioned Docker image.
 on:
   workflow_dispatch:
     inputs:
@@ -28,7 +28,7 @@ on:
           - 'true'
           - 'false'
       publish_docker:
-        description: 'Build and push multi-arch Docker image (auto: always true for stable, false for prerelease/RC)'
+        description: 'Publish multi-arch Docker image (auto: stable and RC; false: skip for prereleases only)'
         required: false
         type: choice
         default: auto
@@ -106,15 +106,13 @@ jobs:
             *) PRERELEASE=false ;;
           esac
 
-          if [ "$PRERELEASE" = "false" ]; then
-            if [ "$INPUT_PUBLISH_DOCKER" = "false" ]; then
+          PUBLISH_DOCKER=true
+          if [ "$INPUT_PUBLISH_DOCKER" = "false" ]; then
+            if [ "$PRERELEASE" = "true" ]; then
+              PUBLISH_DOCKER=false
+            else
               echo "::notice::Stable releases always publish the Docker image; ignoring publish_docker=false."
             fi
-            PUBLISH_DOCKER=true
-          elif [ "$INPUT_PUBLISH_DOCKER" = "true" ]; then
-            PUBLISH_DOCKER=true
-          else
-            PUBLISH_DOCKER=false
           fi
 
           if [ "$PRERELEASE" = "false" ]; then
@@ -630,9 +628,9 @@ jobs:
           publish AMDL-Web/scoop-bucket out/amdl.json bucket/amdl.json
 
   # Build and push the multi-arch image to GHCR once the release is published
-  # (always on for stable releases; opt-in via publish_docker=true for RCs).
+  # (always on for stable releases; RCs can opt out with publish_docker=false).
   # Use !cancelled() + explicit needs results so intentionally skipped RC gates
-  # upstream of publish do not transitively skip an opted-in Docker build.
+  # upstream of publish do not transitively skip the Docker build.
   docker:
     name: Publish Docker image
     needs: [prepare, publish]

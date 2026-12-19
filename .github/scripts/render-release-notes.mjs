@@ -7,9 +7,8 @@
 //   2. Injects cleanly separated English and Simplified Chinese Packages &
 //      Install sections (skipped if already present): inside `## English` and
 //      `## 简体中文` when both headings exist, or appended as standalone
-//      sections at the bottom otherwise. When --docker false is passed (for
-//      example RC fast-track releases that skip Docker publishing), the Docker
-//      image row is omitted.
+//      sections at the bottom otherwise. Omit the image row when --docker
+//      false is passed (drafts or prereleases that opt out).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

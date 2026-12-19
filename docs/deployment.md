@@ -508,10 +508,10 @@ Releases are cut from `main` by running the `Release` workflow manually
   by default (`run_gates=auto`, `publish_docker=auto`, `full_desktop_matrix=auto`),
   they use the stable CI policy. Only an explicit `run_gates=false` permits
   fast-tracking light, missing or pending push CI; it does not override failures.
-  RCs skip Docker image publishing (opt in with
-  `publish_docker=true`, or trigger `Docker Publish` manually
-  against the tag), and desktop delta patch generation (`updates.deltas = 0` in
-  `apps/desktop/mygo.config.ts`), and narrow desktop packaging to
+  RCs publish a versioned Docker image by default without moving `latest`
+  or the major.minor tag. Set `publish_docker=false` to skip the image.
+  RCs skip desktop delta patch generation (`updates.deltas = 0` in
+  `apps/desktop/mygo.config.ts`) and narrow desktop packaging to
   `linux/amd64`, `windows/amd64`, and `darwin/arm64` (opt in to the full
   6-platform desktop matrix with `full_desktop_matrix=true`; full signed update
   archives and `update-<os>-<arch>.json` manifests for the built targets are still
@@ -533,8 +533,10 @@ back to generating a changelog from commits via
 `.github/scripts/generate-changelog.js`. In every case,
 `render-release-notes.mjs` injects cleanly separated English and Simplified Chinese packages & install sections (inside `## English` / `## 简体中文` for curated bilingual notes, or at the bottom otherwise, omitting the Docker image row when `publish_docker` is disabled).
 
-`Docker Publish` builds linux/amd64 + linux/arm64 for `deploy/server/Dockerfile` and pushes
-to `ghcr.io/amdl-web/apple-music-downloader` with tags `{version}`, `{major}.{minor}`
+`Docker Publish` packages the release's linux/amd64 and linux/arm64 CLI binaries
+using `deploy/server/Dockerfile.prebuilt`. Standalone runs build from source
+using `deploy/server/Dockerfile`. Stable releases push to
+`ghcr.io/amdl-web/apple-music-downloader` with tags `{version}`, `{major}.{minor}`
 and, conditionally, `latest` — plus the backwards-compatible `{version}-allinone`,
 `{major}.{minor}-allinone`, and `latest-allinone` aliases pointing to the same pure-Go
 multi-arch image. It can also be dispatched manually against an existing tag
