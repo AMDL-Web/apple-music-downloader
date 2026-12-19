@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"amdl/internal/mvstream"
@@ -41,7 +43,7 @@ video/index.m3u8
 	// Bound memory and outstanding CDN requests even if the host issues
 	// speculative requests during a rapid sequence of seeks.
 	slots := make(chan struct{}, 4)
-	serveTrack := func(name string, track mvstream.Track, src *mvstream.TrackReader) {
+	serveTrack := func(name string, track mvstream.Track, src *mvstream.TrackReader, window *videoPreroll) {
 		root := "/" + name + "/"
 		servePlaylist(root+"index.m3u8", vodPlaylist(track))
 		mux.HandleFunc("GET "+root+"init.mp4", func(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +68,7 @@ video/index.m3u8
 			if ctx.Err() != nil {
 				return
 			}
-			data, err := src.Read(r.Context(), i)
+			data, err := window.read(r.Context(), i, src.Read)
 			if err != nil {
 				http.Error(w, "media segment unavailable", http.StatusBadGateway)
 				return
@@ -75,9 +77,75 @@ video/index.m3u8
 			http.ServeContent(w, r, n+".m4s", time.Time{}, bytes.NewReader(data))
 		})
 	}
-	serveTrack("video", p.Video, reader.Video)
-	serveTrack("audio", p.Audio, reader.Audio)
-	return startVideoLoopback(ctx, mux, "master.m3u8")
+	video, audio := &videoPreroll{budget: 12 << 20}, &videoPreroll{budget: 2 << 20}
+	serveTrack("video", p.Video, reader.Video, video)
+	serveTrack("audio", p.Audio, reader.Audio, audio)
+	url, stop, err := startVideoLoopback(ctx, mux, "master.m3u8")
+	if err != nil {
+		return "", nil, err
+	}
+	// Release even if the engine stops requesting fragments while paused.
+	expire := func() { video.expire(); audio.expire() }
+	timer := time.AfterFunc(8*time.Second, expire)
+	return url, func() { timer.Stop(); expire(); stop() }, nil
+}
+
+// Native engines can request the same fragments again when an early seek
+// lands. Keep only completed responses, private to this track and decoder.
+// Don't couple concurrent requests: canceling a speculative read must not
+// abort the seek that replaces it.
+type videoPreroll struct {
+	mu           sync.Mutex
+	expired      bool
+	budget, used int
+	parts        []prerollPart
+}
+
+type prerollPart struct {
+	index int
+	data  []byte
+}
+
+func (w *videoPreroll) expire() {
+	w.mu.Lock()
+	w.expired = true
+	w.parts = nil
+	w.used = 0
+	w.mu.Unlock()
+}
+
+func (w *videoPreroll) read(ctx context.Context, i int, fetch func(context.Context, int) ([]byte, error)) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	w.mu.Lock()
+	if w.expired {
+		w.mu.Unlock()
+		return fetch(ctx, i)
+	}
+	for _, part := range w.parts {
+		if part.index == i {
+			w.mu.Unlock()
+			return part.data, nil
+		}
+	}
+	w.mu.Unlock()
+	data, err := fetch(ctx, i)
+	if err != nil || len(data) == 0 || cap(data) > w.budget || ctx.Err() != nil {
+		return data, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.expired || slices.ContainsFunc(w.parts, func(p prerollPart) bool { return p.index == i }) {
+		return data, nil
+	}
+	for len(w.parts) >= 8 || w.used+cap(data) > w.budget {
+		w.used -= cap(w.parts[0].data)
+		w.parts = slices.Delete(w.parts, 0, 1)
+	}
+	w.parts = append(w.parts, prerollPart{i, data})
+	w.used += cap(data)
+	return data, nil
 }
 
 func vodPlaylist(track mvstream.Track) string {

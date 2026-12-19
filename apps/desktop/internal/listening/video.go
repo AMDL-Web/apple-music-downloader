@@ -38,6 +38,7 @@ type ResolvedVideo struct {
 	Available  []string
 	HLS        *mvstream.Plan
 	Startup    *mvstream.Startup
+	CanResume  func() bool
 	HTTPClient *http.Client
 }
 
@@ -158,8 +159,17 @@ func (l *Library) ResolveVideo(parent context.Context, req mvstream.Request) (Re
 	if b.ResolveVideo == nil {
 		return ResolvedVideo{}, &VideoError{Category: "play", Err: errors.New("video resolver unavailable")}
 	}
+	var canResume func() bool
+	if b.CaptureVideoPolicy != nil && !req.Preview {
+		rev, valid := b.videoRevision.Load(), b.CaptureVideoPolicy()
+		canResume = func() bool { return b.ctx.Err() == nil && rev == b.videoRevision.Load() && valid() }
+	}
 	res, err := b.ResolveVideo(ctx, req)
-	return mapVideoResult(res, http.DefaultClient, err)
+	rv, err := mapVideoResult(res, http.DefaultClient, err)
+	if err == nil && (rv.Protocol == "hls" || rv.Protocol == "classic") {
+		rv.CanResume = canResume
+	}
+	return rv, err
 }
 
 func mapVideoResult(res mvstream.Result, hc *http.Client, err error) (ResolvedVideo, error) {

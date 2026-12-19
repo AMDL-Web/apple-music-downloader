@@ -77,6 +77,7 @@ func (a *playbackOwner) closeSessions() error {
 
 // Refresh eligibility without binding a replacement. Only Play may do that.
 func (b *binding) recheck() {
+	b.videoRevision.Add(1)
 	b.online.Lock()
 	defer b.online.Unlock()
 	if b.online.owner != nil {

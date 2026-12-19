@@ -150,7 +150,7 @@ func measureNativeSwitch(t *testing.T, lib *listening.Library, id string, enhanc
 	a.loadVideoChoices()
 	wait(func() bool { return !p.VideoChoicesLoading.Peek() })
 	t.Logf("BENCH menu %dms", time.Since(start).Milliseconds())
-	var samples, opened, reused []int64
+	var samples, opened, resumed, reused []int64
 	for i := range 10 {
 		target := src.Available[len(src.Available)-1]
 		if i%2 != 0 {
@@ -160,12 +160,16 @@ func measureNativeSwitch(t *testing.T, lib *listening.Library, id string, enhanc
 			}
 		}
 		old := a.player.video
+		if os.Getenv("AMDL_PLAYER_COLD") != "" {
+			a.dropStandbyVideo()
+		}
 		start = time.Now()
 		a.switchVideoQuality(target)
 		// Switching back to the source that stayed alive as the audio clock
 		// publishes synchronously without opening a new stream.
 		reuse := a.player.video != old && a.player.nextVideo == nil
 		var open, ready time.Duration
+		reportAt := 2 * time.Second
 		wait(func() bool {
 			if vp := p.NextVideo.Peek(); vp != nil {
 				if open == 0 {
@@ -173,6 +177,12 @@ func measureNativeSwitch(t *testing.T, lib *listening.Library, id string, enhanc
 				}
 				if ready == 0 && vp.Ready() && !vp.Buffering() {
 					ready = time.Since(start)
+				}
+				if next := a.player.nextVideo; next != nil && time.Since(start) >= reportAt {
+					t.Logf("BENCH pending %s elapsed=%v live=%v next=%v target=%v playing=%t buffering=%t hold=%t seeks=%d",
+						target, time.Since(start), old.sound().player.Position(), vp.Position(), next.handoff.target,
+						vp.Playing(), vp.Buffering(), next.handoff.waiting, next.seeks)
+					reportAt += 2 * time.Second
 				}
 			}
 			return a.player.video != old && p.Video.Peek() == a.player.video.player && p.Video.Peek().Ready() && !p.VideoSwitching.Peek()
@@ -186,18 +196,34 @@ func measureNativeSwitch(t *testing.T, lib *listening.Library, id string, enhanc
 			t.Fatalf("BENCH switch protocol %s, want %s", got.Protocol, wantProtocol)
 		}
 		mode := "open"
-		opened = append(opened, total)
 		if reuse {
 			mode = "reuse"
 			reused = append(reused, total)
-			opened = opened[:len(opened)-1]
+		} else if a.player.video.resuming {
+			mode = "resume"
+			resumed = append(resumed, total)
+		} else {
+			opened = append(opened, total)
 		}
-		t.Logf("BENCH %s %s mode=%s open=%d ready=%d total=%dms seeks=%d", got.Protocol, target, mode, open.Milliseconds(), ready.Milliseconds(), total, a.player.video.seeks)
+		var resolve, loopback time.Duration
+		var seeks int
+		if !reuse {
+			v := a.player.video
+			seeks = v.seeks
+			resolve = v.resolvedAt.Sub(v.switchStart)
+			loopback = v.loopbackAt.Sub(v.resolvedAt)
+		}
+		t.Logf("BENCH %s %s mode=%s resolve=%d loopback=%d open=%d ready=%d total=%dms seeks=%d", got.Protocol, target, mode, resolve.Milliseconds(), loopback.Milliseconds(), open.Milliseconds(), ready.Milliseconds(), total, seeks)
 		samples = append(samples, total)
 	}
-	for _, list := range [][]int64{samples, opened, reused} {
-		slices.Sort(list)
+	for _, g := range []struct {
+		name  string
+		times []int64
+	}{{"all", samples}, {"open", opened}, {"resume", resumed}, {"reuse", reused}} {
+		if len(g.times) == 0 {
+			continue
+		}
+		slices.Sort(g.times)
+		t.Logf("BENCH %s n=%d p50=%d p95=%dms", g.name, len(g.times), nearestRank(g.times, 50), nearestRank(g.times, 95))
 	}
-	t.Logf("BENCH all p50=%d p95=%dms open p50=%d p95=%dms reuse p50=%d p95=%dms",
-		nearestRank(samples, 50), nearestRank(samples, 95), nearestRank(opened, 50), nearestRank(opened, 95), nearestRank(reused, 50), nearestRank(reused, 95))
 }

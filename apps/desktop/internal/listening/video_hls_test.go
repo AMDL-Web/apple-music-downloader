@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,31 @@ import (
 	"amdl/internal/mvstream"
 )
 
+func TestPrerollBudgetAndExpiry(t *testing.T) {
+	t.Parallel()
+	window := &videoPreroll{budget: 2}
+	var reads [5]int
+	fetch := func(_ context.Context, i int) ([]byte, error) {
+		reads[i]++
+		switch i {
+		case 3:
+			return make([]byte, 1, 3), nil
+		case 4:
+			// Expiry races with completion of an already admitted request.
+			window.expire()
+		}
+		return []byte{byte(i)}, nil
+	}
+	for _, i := range []int{0, 1, 1, 3, 3, 2, 1, 0, 4, 4, 0} {
+		if _, err := window.read(t.Context(), i, fetch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if reads != [5]int{3, 1, 1, 2, 2} || len(window.parts) != 0 {
+		t.Fatalf("unexpected fetches %v; retained %d parts", reads, len(window.parts))
+	}
+}
+
 func TestHLSLoopbackSeekAndStop(t *testing.T) {
 	t.Parallel()
 	var init bytes.Buffer
@@ -27,11 +53,13 @@ func TestHLSLoopbackSeekAndStop(t *testing.T) {
 	}
 	const limit = 4
 	started := make(chan struct{}, limit+2)
+	var reads atomic.Int32
 	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/init":
 			_, _ = w.Write(init.Bytes())
 		case "/last":
+			reads.Add(1)
 			_, _ = w.Write([]byte("last"))
 		case "/blocked":
 			started <- struct{}{}
@@ -75,6 +103,12 @@ func TestHLSLoopbackSeekAndStop(t *testing.T) {
 	pl, err := hls.ParseEncryptedMediaPlaylist(get(v.URI), v.URI)
 	if err != nil || !pl.EndList || len(pl.Segments) != 2 || pl.Duration != 8.25 || get(pl.Segments[1].URI) != "last" {
 		t.Fatalf("seekable VOD: %v", err)
+	}
+	if get(pl.Segments[1].URI) != "last" || reads.Load() != 1 {
+		t.Fatal("preroll seek fetched the same video segment twice")
+	}
+	if get(base+"audio/1.m4s") != "last" || reads.Load() != 2 {
+		t.Fatal("video bytes reused for audio")
 	}
 	var wg sync.WaitGroup
 	for range limit + 2 {

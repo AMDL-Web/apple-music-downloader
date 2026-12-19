@@ -170,6 +170,43 @@ func TestResolveVideoRemotePreviewAndClassicMapping(t *testing.T) {
 	}
 }
 
+func TestNativeVideoResumeRequiresSameBindingAccountAndPolicy(t *testing.T) {
+	t.Parallel()
+	policy := 0
+	var lib Library
+	detach := lib.Attach(server.LocalLibrary{
+		CaptureVideoPolicy: func() func() bool {
+			atOpen := policy
+			return func() bool { return policy == atOpen }
+		},
+		ResolveVideo: func(context.Context, mvstream.Request) (mvstream.Result, error) {
+			return mvstream.Result{Protocol: "hls", Quality: "480p"}, nil
+		},
+	})
+	open := func() func() bool {
+		v, err := lib.ResolveVideo(t.Context(), mvstream.Request{VideoID: "42", Quality: "480p"})
+		if err != nil || v.CanResume == nil || !v.CanResume() {
+			t.Fatalf("new stream not resumable: %v", err)
+		}
+		return v.CanResume
+	}
+	valid := open()
+	policy++
+	if valid() {
+		t.Fatal("reused after a policy change")
+	}
+	valid = open()
+	lib.b.recheck()
+	if valid() {
+		t.Fatal("reused after an account change")
+	}
+	valid = open()
+	detach()
+	if valid() {
+		t.Fatal("reused after backend shutdown")
+	}
+}
+
 func TestLocalVideoResolutionUsesSharedControlPlane(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

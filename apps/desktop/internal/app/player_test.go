@@ -85,12 +85,117 @@ func TestVideoHandoffRejectsStaleFramesAndFollowsTransport(t *testing.T) {
 	}
 }
 
+func TestVideoSwitchRetriesOnlyOneContinuousStall(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	next := &videoSession{retryURL: "loopback"}
+	poll := func(s int, advancing bool, pos time.Duration) string {
+		return next.stalledSource(now.Add(time.Duration(s)*time.Second), advancing, pos)
+	}
+	if poll(0, true, 0) != "" || poll(4, true, 0) != "" {
+		t.Fatal("initial load mistaken for a stalled seek")
+	}
+	next.readyAt = now.Add(5 * time.Second)
+	if poll(6, true, 0) != "" || poll(7, false, 0) != "" || poll(9, true, 0) != "" || poll(11, true, time.Second) != "" {
+		t.Fatal("pause or clock progress counted as a stall")
+	}
+	next.handoff.waiting = true
+	if poll(14, true, time.Second) != "" {
+		t.Fatal("intentional alignment hold mistaken for a stalled seek")
+	}
+	next.handoff.waiting = false
+	if poll(15, true, time.Second) != "" || poll(18, true, time.Second) != "loopback" || poll(21, true, time.Second) != "" {
+		t.Fatal("stalled seek must replace the decoder exactly once")
+	}
+}
+
+func TestLateFirstPictureDoesNotRepeatColdStartBudget(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	var h videoHandoff
+	target := h.prime(now, 5*time.Second, 550*time.Millisecond)
+	live := 5800 * time.Millisecond
+	seek, _, ready := h.align(now.Add(800*time.Millisecond), live, target+60*time.Millisecond, true)
+	if ready || seek <= live || seek-live >= target-5*time.Second {
+		t.Fatalf("warm correction after slow startup: seek=%v, live=%v", seek, live)
+	}
+	// A second miss really is a slow seek; allow more headroom.
+	again, _, _ := h.align(now.Add(1400*time.Millisecond), 6400*time.Millisecond, seek+60*time.Millisecond, true)
+	if again-6400*time.Millisecond <= seek-live {
+		t.Fatalf("did not back off after a second miss: %v", again)
+	}
+}
+
 type testVideoFrames struct{}
 
 func (testVideoFrames) Next() (ui.VideoFrame, error) {
 	return ui.VideoFrame{Image: image.NewGray(image.Rect(0, 0, 4, 4)), Duration: time.Second}, nil
 }
 func (testVideoFrames) Rewind() error { return nil }
+
+func TestStandbyVideoOwnership(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	p := appui.NewPlayback(false)
+	a := &App{log: slog.Default(), view: &appui.App{Player: p}, headless: newHeadlessLoop(640, 360, 1)}
+	track := listening.Track{ID: "42", IsVideo: true}
+	p.Begin([]listening.Track{track}, listening.Start{})
+	a.player.mixed = &mixedQueue{tracks: []listening.Track{track}}
+	defer a.stopVideoSessionOnly()
+	policy := true
+	source := func(q string) *videoSession {
+		vp, err := ui.NewVideoPlayer(testVideoFrames{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		vp.SetVolume(0)
+		ctx, cancel := context.WithCancel(t.Context())
+		v := &videoSession{ctx: ctx, cancel: cancel, track: track, player: vp, wantPlaying: true,
+			resolved: listening.ResolvedVideo{Protocol: "hls", Quality: q, CanResume: func() bool { return policy }}}
+		t.Cleanup(v.close)
+		return v
+	}
+	original := source("1080p")
+	a.player.video = original
+	park := func() *videoSession {
+		t.Helper()
+		v := source("480p")
+		a.player.nextVideo = v
+		a.commitVideoSwitch(a.player.mixed, true)
+		a.switchVideoQuality("1080p")
+		if a.player.standbyVideo != v || v.tickStop != nil || v.player.Playing() || v.audio != nil || a.player.video != original {
+			t.Fatal("silent decoder not parked independently")
+		}
+		return v
+	}
+	v := park()
+	a.switchVideoQuality("480p")
+	if a.player.nextVideo != v || a.player.standbyVideo != nil || !v.player.Playing() || v.player.Volume() != 0 || !p.VideoSwitching.Peek() {
+		t.Fatal("resume skipped silent preroll")
+	}
+	a.switchVideoQuality("1080p")
+	if v.ctx.Err() == nil || original.ctx.Err() != nil || p.VideoSwitching.Peek() {
+		t.Fatal("cancellation retired the wrong player")
+	}
+	v = park()
+	v.deadline = time.Now().Add(-time.Second)
+	a.pollVideoSession(original, a.player.mixed)
+	if v.ctx.Err() == nil || a.player.standbyVideo != nil {
+		t.Fatal("expired standby leaked")
+	}
+	v = park()
+	policy = false
+	a.switchVideoQuality("480p")
+	if v.ctx.Err() == nil || a.player.nextVideo != nil {
+		t.Fatal("stale policy was reused")
+	}
+	policy = true
+	v = park()
+	a.handleMixedCommand("pause", 0)
+	if v.ctx.Err() == nil || a.player.standbyVideo != nil {
+		t.Fatal("transport discontinuity retained standby")
+	}
+}
 
 func TestVideoQualityKeepsOneAudioClockUntilTransportChange(t *testing.T) {
 	t.Parallel()

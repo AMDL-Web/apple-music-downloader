@@ -5,10 +5,18 @@ import "time"
 type videoHandoff struct {
 	started      time.Time
 	target, lead time.Duration
+	cold         bool
 	waiting      bool
 	resumed      time.Time
 	fade         time.Time
 	mix          float64
+}
+
+// prime queues the first seek before a native decoder has prerolled.
+// Opening the container can be much slower than a subsequent seek.
+func (h *videoHandoff) prime(now time.Time, live, lead time.Duration) time.Duration {
+	h.started, h.target, h.lead, h.cold = now, live+lead, lead, true
+	return h.target
 }
 
 // Ready stays true across seeks. Run the silent decoder through preroll
@@ -48,10 +56,17 @@ func (h *videoHandoff) align(now time.Time, live, next time.Duration, advancing 
 	}
 	h.started, h.waiting, h.resumed = now, false, time.Time{}
 	if advancing {
-		h.lead = min(2*time.Second, max(200*time.Millisecond, 2*h.lead))
+		if h.cold {
+			// Do not double the entire startup latency on the first miss.
+			// The decoder is running now. Back off only on subsequent misses.
+			h.lead = 260 * time.Millisecond
+		} else {
+			h.lead = min(2*time.Second, max(200*time.Millisecond, 2*h.lead))
+		}
 		h.target = live + h.lead
 	} else {
 		h.target = max(0, live-75*time.Millisecond)
 	}
+	h.cold = false
 	return h.target, false, false
 }

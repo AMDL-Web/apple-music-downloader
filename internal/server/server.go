@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -56,11 +57,14 @@ import (
 // LocalLibrary borrows the embedded backend's services. None of these
 // capabilities adds a route to the HTTP service.
 type LocalLibrary struct {
-	Store                *db.Store
-	Pool                 *wrapper.Client
-	Song                 func(context.Context, string, string) (ampapi.Song, error)
-	SongMotion           func(context.Context, string, string) (string, error)
-	ResolveVideo         func(context.Context, webplayer.VideoResolveRequest) (webplayer.VideoResolveResult, error)
+	Store        *db.Store
+	Pool         *wrapper.Client
+	Song         func(context.Context, string, string) (ampapi.Song, error)
+	SongMotion   func(context.Context, string, string) (string, error)
+	ResolveVideo func(context.Context, webplayer.VideoResolveRequest) (webplayer.VideoResolveResult, error)
+	// CaptureVideoPolicy returns a guard for a briefly paused native decoder.
+	// Reopen normally after a device or MV preference change.
+	CaptureVideoPolicy   func() func() bool
 	Hints                *playback.HintStore
 	NewPlaybackTransport func() *cdnhttp.EdgeTransport
 }
@@ -610,10 +614,18 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	var detach func()
 	if opts.AttachLocal != nil {
+		videoPrefs := func() [4]string {
+			d := cfgStore.Get().Download
+			return [4]string{d.MusicVideoQuality, d.MusicVideoCodec, d.MusicVideoAudio, d.MusicVideoDynamicRange}
+		}
 		detach = opts.AttachLocal(LocalLibrary{
 			Store: store, Pool: wrapperClient, Song: catalog.SongMetadata, SongMotion: apiServer.SongMotion,
 			ResolveVideo: webPlayer.ResolveVideo,
-			Hints:        hints, NewPlaybackTransport: downloader.NewPlaybackTransport,
+			CaptureVideoPolicy: func() func() bool {
+				prefs, devices := videoPrefs(), drmStore.Snapshot().Credentials
+				return func() bool { return prefs == videoPrefs() && slices.Equal(devices, drmStore.Snapshot().Credentials) }
+			},
+			Hints: hints, NewPlaybackTransport: downloader.NewPlaybackTransport,
 		})
 	}
 	serveErr := make(chan error, 1)

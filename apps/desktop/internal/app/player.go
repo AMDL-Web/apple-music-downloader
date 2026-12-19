@@ -27,6 +27,7 @@ type playerHost struct {
 	session       *session
 	video         *videoSession
 	nextVideo     *videoSession
+	standbyVideo  *videoSession
 	videoWindow   *mygo.Window
 	mixed         *mixedQueue
 	lastDone      <-chan struct{} // stop is asynchronous, including before an uninstall
