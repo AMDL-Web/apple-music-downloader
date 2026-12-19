@@ -3,9 +3,19 @@ import test from 'node:test';
 
 import {
   buildPackageGraph,
+  needsWaitExample,
   parseGoListJson,
   planVerification,
 } from './verify-changed.mjs';
+
+test('wait examples target new sleeps, not old calls, comments or virtual clock ticks', () => {
+  const sleep = '\ttime.Sleep(10 * time.Millisecond)';
+  assert.ok(needsWaitExample(sleep));
+  assert.ok(needsWaitExample(`func TestNew() {\n${sleep}\n}`, sleep));
+  assert.ok(!needsWaitExample(sleep, 'checkStatus()'));
+  assert.ok(!needsWaitExample(`// ${sleep}`));
+  assert.ok(!needsWaitExample(`import "testing/synctest"\n${sleep}`, sleep));
+});
 
 const SAMPLE_GRAPH = buildPackageGraph([
   { ImportPath: 'amdl/internal/media', Imports: [], TestGoFiles: ['enhanced_test.go'] },

@@ -37,7 +37,7 @@ const (
 	hookCancelTimeout = 10 * time.Second
 )
 
-// shutdownTimeouts are the per-step bounds of shutdownSteps; tests shrink them.
+// shutdownTimeouts are the per-step bounds of shutdownSteps.
 type shutdownTimeouts struct {
 	httpDrain, httpHandlerExit, backgroundStop, jobShutdown, downloaderWait, hookDrain, hookCancel time.Duration
 }

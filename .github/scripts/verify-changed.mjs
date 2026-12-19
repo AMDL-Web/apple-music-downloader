@@ -13,7 +13,7 @@
 //   node .github/scripts/verify-changed.mjs [--base <ref>] [--dry-run] [--all]
 //   node .github/scripts/verify-changed.mjs --files a.go,b.md --dry-run
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, globSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, globSync, lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -411,9 +411,33 @@ function collectChangedFiles(baseRef) {
     const unstaged = gitLines(['diff', '--name-only']);
     const staged = gitLines(['diff', '--name-only', '--cached']);
     const untracked = gitLines(['ls-files', '--others', '--exclude-standard']);
-    return { unknown: false, base, files: normalizeFiles([...committed, ...unstaged, ...staged, ...untracked]) };
+    return { unknown: false, base, untracked, files: normalizeFiles([...committed, ...unstaged, ...staged, ...untracked]) };
   } catch {
     return { unknown: true, base, files: [] };
+  }
+}
+
+// A local hint, not a lint rule. Prefer silence for mixed virtual-clock files.
+export function needsWaitExample(source, additions = source) {
+  return !/"testing\/synctest"/.test(source) && /^[ \t]*time\.Sleep\s*\(/m.test(additions);
+}
+
+function suggestWaitExample({ base, files, untracked }) {
+  try {
+    for (const file of files) {
+      if (!file.endsWith('_test.go') || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+      const source = readFileSync(file, 'utf8');
+      if (!needsWaitExample(source)) continue;
+      if (!untracked.includes(file)) {
+        const added = gitLines(['diff', '--merge-base', base, '--no-color', '--no-ext-diff', '-U0', '--', file])
+          .filter(line => line.startsWith('+')).map(line => line.slice(1)).join('\n');
+        if (!needsWaitExample(source, added)) continue;
+      }
+      console.warn(`Tip: new time.Sleep in ${file}. Waiting for state? See CONTRIBUTING.md#test-examples (channels, virtual time, testwait.Until).`);
+      return;
+    }
+  } catch (err) {
+    console.warn(`Test example hint unavailable: ${err.message}`);
   }
 }
 
@@ -626,6 +650,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(JSON.stringify(plan, null, 2));
     process.exit(0);
   }
+  if (changed.untracked) suggestWaitExample(changed);
   const code = await runPlan(plan);
   process.exit(code);
 }

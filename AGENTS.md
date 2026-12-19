@@ -13,6 +13,7 @@
 
 ## Testing & Regression Prevention
 
+- **Writing a test?** Start from the [closest working example](CONTRIBUTING.md#test-examples) (concurrency, timers, installation, desktop or browser).
 - **No `amcore-hiro-go` test duplication**: protocol, FairPlay/Widevine DRM, HLS, lyrics, account/store provisioning, fMP4 repair, `playback`, `player`, and `activity` tests live in `amcore-hiro-go`; thin adapters here (`internal/wrapper`, `internal/media`, `internal/webplayer`, `apps/desktop/internal/listening`) test only amdl field translation, host/RPC glue, error mapping, and context forwarding.
 - **No low-signal boilerplate tests**: do not add pure UI-copy assertions, constant/struct-literal mirrors, mock-echo plumbing, or brittle micro-allocation (`AllocsPerRun`) tests.
 - **Single-line, non-redundant explanatory UI copy**: every explanatory text in `apps/desktop` and `apps/console` (subtitles, diagram captions, impact/fact bodies, setting help lines, inline warnings, dialog explanations) must stay concise, avoid repeating its own title or adjacent steps/controls, and fit on **one line** at standard desktop width (`1280` DIP) across all 4 locales (`en`, `zh-Hans`, `zh-Hant`, `ja`), enforced by `TestExplanatoryTextSingleLine` in `apps/desktop/internal/ui/explanatory_single_line_test.go`.

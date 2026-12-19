@@ -55,7 +55,9 @@ func queuedIDs(a *App) []string {
 // job, newest first, whatever the query asks).
 func backendQueue(t *testing.T, a *App) []string {
 	t.Helper()
-	l, err := a.Store.Client().Downloads(context.Background(), client.ListQuery{Limit: 100})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	l, err := a.Store.Client().Downloads(ctx, client.ListQuery{Limit: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,23 +75,22 @@ func backendQueue(t *testing.T, a *App) []string {
 	return ids
 }
 
-// Queued() is optimistic, and the backend can show a move before either
-// the feed or the response reaches the UI. Wait for the actual queue_order
-// values before acting on the same row again.
+// The keyboard/menu test moves the same job first → last → first. A late
+// feed update for the first move can match the final order before the final
+// request arrives. Require both observations in the same UI-thread turn.
 func waitForQueueMove(t *testing.T, a *App, run func(func() bool), want []string) {
 	t.Helper()
 	run(func() bool {
-		for i := 1; i < len(want); i++ {
-			prev, next := a.Store.Job(want[i-1]).QueueOrder, a.Store.Job(want[i]).QueueOrder
-			if prev == nil || next == nil || *prev >= *next {
+		var prev *int64
+		for _, id := range want {
+			j := a.Store.Job(id)
+			if j == nil || j.QueueOrder == nil || (prev != nil && *prev >= *j.QueueOrder) {
 				return false
 			}
+			prev = j.QueueOrder
 		}
-		return true
+		return slices.Equal(backendQueue(t, a), want)
 	})
-	if got := backendQueue(t, a); !slices.Equal(got, want) {
-		t.Fatalf("backend queue %v, want %v", got, want)
-	}
 	if got := queuedIDs(a); !slices.Equal(got, want) {
 		t.Fatalf("after the move, Up next shows %v, want %v", got, want)
 	}
@@ -180,6 +181,9 @@ func TestTheKeyboardAndMenuMoveAQueuedJob(t *testing.T) {
 		t.Fatalf("%v in %q", err, tt.Menu())
 	}
 	want = []string{before[1], before[0], before[2]}
+	if got := queuedIDs(a); !slices.Equal(got, want) {
+		t.Fatalf("Run next shows %v, want %v", got, want)
+	}
 	waitForQueueMove(t, a, run, want)
 }
 

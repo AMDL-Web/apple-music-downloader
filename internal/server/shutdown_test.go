@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -107,12 +108,13 @@ func TestShutdownStepsRunInOrder(t *testing.T) {
 // for once more after being cancelled.
 func TestShutdownStepsMovePastStuckSteps(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testShutdownStepsMovePastStuckSteps)
+}
+
+func testShutdownStepsMovePastStuckSteps(t *testing.T) {
 	rec := &stepRecorder{}
-	short := shutdownTimeouts{
-		httpDrain: 20 * time.Millisecond, httpHandlerExit: 20 * time.Millisecond, backgroundStop: 20 * time.Millisecond,
-		jobShutdown: 20 * time.Millisecond, downloaderWait: 20 * time.Millisecond, hookDrain: 20 * time.Millisecond, hookCancel: 20 * time.Millisecond,
-	}
-	steps := newFakeShutdown(rec, short)
+	budget := defaultShutdownTimeouts
+	steps := newFakeShutdown(rec, budget)
 	steps.http = fakeHTTP{fakeStep{rec: rec, name: "http.Shutdown", block: true}}
 	steps.waitHTTPHandlers = fakeStep{rec: rec, name: "wait HTTP handlers", block: true}.call
 	steps.jobs = fakeJobs{fakeStep{rec: rec, name: "jobs.Shutdown", block: true}}
@@ -121,15 +123,11 @@ func TestShutdownStepsMovePastStuckSteps(t *testing.T) {
 		wait:     fakeStep{rec: rec, name: "hooks.Wait", err: errors.New("still running")},
 	}
 
-	done := make(chan struct{})
-	go func() {
-		steps.run()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("shutdown did not finish with every step bounded")
+	start := time.Now()
+	steps.run()
+	blocked := budget.httpDrain + budget.httpHandlerExit + budget.jobShutdown + budget.hookDrain
+	if elapsed := time.Since(start); elapsed != blocked {
+		t.Fatalf("shutdown spent %v, want %v on blocked steps; order: %q", elapsed, blocked, rec.got())
 	}
 	want := []string{
 		"http.Shutdown", "cancel HTTP base context", "wait HTTP handlers",
