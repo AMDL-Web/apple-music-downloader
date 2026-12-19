@@ -191,8 +191,9 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songI
 	segs := make([]playerrpc.Segment, 0, len(chosen.Media.Segments))
 	for _, seg := range chosen.Media.Segments {
 		item := playerrpc.Segment{
-			DurationMS: int64(math.Round(seg.Duration * 1000)),
-			KeyURI:     seg.KeyURI,
+			DurationMS:      int64(math.Round(seg.Duration * 1000)),
+			DurationSeconds: seg.Duration,
+			KeyURI:          seg.KeyURI,
 		}
 		if seg.URI != "" && seg.URI != mediaURL {
 			item.URI = seg.URI

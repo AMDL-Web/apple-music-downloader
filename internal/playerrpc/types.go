@@ -41,11 +41,12 @@ type ByteRange struct {
 
 // Segment describes one HLS media segment for direct client CDN fetching.
 type Segment struct {
-	URI        string `json:"uri,omitempty"` // omitted when identical to ResolveResult.MediaURL
-	Offset     int64  `json:"offset,omitempty"`
-	Length     int64  `json:"length,omitempty"`
-	DurationMS int64  `json:"duration_ms"`
-	KeyURI     string `json:"key_uri,omitempty"`
+	URI             string  `json:"uri,omitempty"` // omitted when identical to ResolveResult.MediaURL
+	Offset          int64   `json:"offset,omitempty"`
+	Length          int64   `json:"length,omitempty"`
+	DurationMS      int64   `json:"duration_ms"`
+	DurationSeconds float64 `json:"duration_seconds,omitempty"` // unrounded EXTINF for cumulative seek offsets
+	KeyURI          string  `json:"key_uri,omitempty"`
 }
 
 // KeyMaterial carries a FairPlay AES-128-CBC content key and IV (base64-encoded

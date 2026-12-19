@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp/stream"
 	"github.com/SyngUp/amcore-hiro-go/fairplay"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/playback"
@@ -109,10 +110,12 @@ func (p *remoteBinding) resolve(ctx context.Context, target playbackTarget, r pl
 		return nil, err
 	}
 
-	// Probe Apple loudness directly from Apple CDN init bytes for Sound Check.
+	// Reuse the Sound Check probe as the init range for indexed playback.
 	var loudness *ammp4.Loudness
+	var media stream.IndexedMedia
 	if res.MediaURL != "" {
-		if l, ok := p.probeDirectLoudness(ctx, res); ok {
+		media = p.probeDirectMedia(ctx, res)
+		if l, ok := ammp4.ReadLoudness(media.Init.Data); ok {
 			loudness = &l
 		}
 	}
@@ -130,6 +133,13 @@ func (p *remoteBinding) resolve(ctx context.Context, target playbackTarget, r pl
 		FallbackReason:   playback.FallbackReason(res.FallbackReason),
 		Loudness:         loudness,
 	}
+	media.Transform = func(ctx context.Context, w io.Writer, body io.Reader) error {
+		return p.writeAudio(ctx, w, body, req, res)
+	}
+	if open := media.OpenStream(); open != nil {
+		meta.Open = open
+		return &meta, nil
+	}
 	meta.Open = func(ctx context.Context, _ http.Header) (*http.Response, error) {
 		ctx, cancel := context.WithCancel(ctx)
 		pr, pw := io.Pipe()
@@ -137,7 +147,12 @@ func (p *remoteBinding) resolve(ctx context.Context, target playbackTarget, r pl
 		go func() {
 			defer cancel()
 			defer stop()
-			_ = pw.CloseWithError(p.writeAudio(ctx, pw, req, res))
+			body, closeBody, err := p.openDirectEncryptedReader(ctx, res)
+			if err == nil {
+				defer closeBody()
+				err = media.Transform(ctx, pw, body)
+			}
+			_ = pw.CloseWithError(err)
 		}()
 		return &http.Response{StatusCode: http.StatusOK, Body: &streamReader{pr, cancel}, ContentLength: -1}, nil
 	}
@@ -151,7 +166,7 @@ type streamReader struct {
 
 func (r *streamReader) Close() error { r.cancel(); return r.PipeReader.Close() }
 
-func (p *remoteBinding) probeDirectLoudness(ctx context.Context, res playerrpc.ResolveResult) (ammp4.Loudness, bool) {
+func (p *remoteBinding) probeDirectMedia(ctx context.Context, res playerrpc.ResolveResult) stream.IndexedMedia {
 	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	end := int64(65535)
@@ -165,17 +180,30 @@ func (p *remoteBinding) probeDirectLoudness(ctx context.Context, res playerrpc.R
 	rng := fmt.Sprintf("bytes=%d-%d", start, end)
 	resp, err := p.openUpstream(probeCtx, res.MediaURL, rng)
 	if err != nil {
-		return ammp4.Loudness{}, false
+		return stream.IndexedMedia{}
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ammp4.Loudness{}, false
-	}
 	head, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 	if err != nil || len(head) == 0 {
-		return ammp4.Loudness{}, false
+		return stream.IndexedMedia{}
 	}
-	return ammp4.ReadLoudness(head)
+	media := stream.IndexedMedia{Init: stream.Prefix{Data: head}}
+	prefix := stream.ResponsePrefix(resp, head)
+	if prefix == nil || start != 0 || res.InitRange == nil || int64(len(head)) != res.InitRange.Length {
+		return media
+	}
+	media.URL, media.Client, media.Init = res.MediaURL, p.directHTTP, *prefix
+	for _, seg := range res.Segments {
+		if seg.URI != "" && seg.URI != res.MediaURL {
+			return stream.IndexedMedia{Init: *prefix}
+		}
+		duration := seg.DurationSeconds
+		if duration == 0 {
+			duration = float64(seg.DurationMS) / 1000
+		}
+		media.Segments = append(media.Segments, stream.MediaSegment{Offset: seg.Offset, Length: seg.Length, Duration: duration})
+	}
+	return media
 }
 
 func (p *remoteBinding) openUpstream(ctx context.Context, targetURL, rangeHeader string) (*http.Response, error) {
@@ -197,13 +225,7 @@ func (p *remoteBinding) openUpstream(ctx context.Context, targetURL, rangeHeader
 	return resp, nil
 }
 
-func (p *remoteBinding) writeAudio(ctx context.Context, w io.Writer, req playerrpc.ResolveRequest, res playerrpc.ResolveResult) error {
-	body, closeBody, err := p.openDirectEncryptedReader(ctx, res)
-	if err != nil {
-		return err
-	}
-	defer closeBody()
-
+func (p *remoteBinding) writeAudio(ctx context.Context, w io.Writer, body io.Reader, req playerrpc.ResolveRequest, res playerrpc.ResolveResult) error {
 	var keyMu sync.Mutex
 	keyMaterials := append([]playerrpc.KeyMaterial(nil), res.Keys...)
 	keyOf := func(desc int, fresh bool) (ammp4.SampleDecrypter, error) {
@@ -246,6 +268,7 @@ func (p *remoteBinding) writeAudio(ctx context.Context, w io.Writer, req playerr
 
 	return ammp4.DecryptStream(ctx, body, w, keyOf, ammp4.StreamOptions{
 		Mode:            ammp4.OutputRefragment,
+		OnFlush:         func() {}, // publish each fragment to the pipe immediately
 		DurationSeconds: float64(res.DurationMS) / 1000.0,
 		Check:           ammp4.PlausibilityChecker(res.Codec),
 		ALACRepair:      ammp4.ALACRepairConceal,
@@ -253,8 +276,8 @@ func (p *remoteBinding) writeAudio(ctx context.Context, w io.Writer, req playerr
 }
 
 func (p *remoteBinding) openDirectEncryptedReader(ctx context.Context, res playerrpc.ResolveResult) (io.Reader, func(), error) {
-	// Standard single-file Apple Music VOD fMP4: one direct GET to MediaURL
-	// streams init + every encrypted fragment sequentially.
+	// Even without an index, share the native range scheduler and its
+	// plain-GET fallback when CORS hides the Content-Range header.
 	singleFile := res.MediaURL != ""
 	if singleFile {
 		for _, seg := range res.Segments {
@@ -265,11 +288,11 @@ func (p *remoteBinding) openDirectEncryptedReader(ctx context.Context, res playe
 		}
 	}
 	if singleFile {
-		resp, err := p.openUpstream(ctx, res.MediaURL, "")
+		body, _, err := stream.Open(ctx, p.directHTTP, res.MediaURL, "", nil)
 		if err != nil {
 			return nil, func() {}, err
 		}
-		return resp.Body, func() { _ = resp.Body.Close() }, nil
+		return body, func() { _ = body.Close() }, nil
 	}
 
 	// Multi-URI HLS playlist: concatenate init + each segment sequentially.
