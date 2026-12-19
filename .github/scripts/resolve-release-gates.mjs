@@ -11,7 +11,7 @@ export const fullChecks = [
   'Build and test', 'Changed paths', 'Build and checks', 'Tests',
   'Race detector (api 1/2)', 'Race detector (api 2/2)',
   'Race detector (other 1/2)', 'Race detector (other 2/2)',
-  'Release files', 'Upgrade check', 'Docker build', 'Console browser tests',
+  'Release files', 'Upgrade check', 'Docker build', 'Console browser tests', 'Windows OS tests',
 ];
 
 function get(path) {
@@ -35,11 +35,16 @@ export function inspectPush(repo, sha, read = get) {
     const jobs = data.jobs;
     if (jobs.length !== data.total_count || jobs.some(j => j.run_id !== run.id || j.head_sha !== sha)) return unknown;
 
-    const failures = jobs.filter(j => j.conclusion === 'failure' && j.name !== 'Build and test');
+    // Prefer the underlying failure when the aggregate also failed. A job
+    // can already be red while the enclosing run is still in progress.
+    const blocked = jobs.filter(j => j.conclusion && !['skipped', 'success'].includes(j.conclusion));
+    const failures = blocked.filter(j => j.name !== 'Build and test');
     if (failures.length) {
+      if (failures.every(j => j.conclusion === 'cancelled')) return { state: 'cancelled' };
       const infra = failures.every(j => j.steps?.some(s => s.conclusion === 'failure' && isSetupFailure(s.name)));
       return { state: infra ? 'infrastructure' : 'failed', jobs: failures.map(j => j.name) };
     }
+    if (blocked.length) return { state: 'failed', jobs: ['Build and test'] };
     if (run.status !== 'completed') return { state: 'pending' };
     if (run.conclusion !== 'success') return { state: run.conclusion === 'cancelled' ? 'cancelled' : 'failed' };
     if (jobs.some(j => j.status !== 'completed' || !['skipped', 'success'].includes(j.conclusion))) return unknown;
@@ -47,8 +52,7 @@ export function inspectPush(repo, sha, read = get) {
     const passed = name => jobs.some(j => j.name === name && j.conclusion === 'success');
     if (!passed('Build and test')) return unknown;
     if (passed('Light checks')) return { state: 'light' };
-    // The aggregate independently validates that Windows was allowed to skip.
-    if (fullChecks.every(passed) && jobs.some(j => j.name === 'Windows OS tests')) return { state: 'full' };
+    if (fullChecks.every(passed)) return { state: 'full' };
     return unknown;
   } catch {
     return unknown;
@@ -58,6 +62,9 @@ export function inspectPush(repo, sha, read = get) {
 const fastRC = opts => opts.prerelease && opts.mode === 'false';
 
 export function planRelease(ci, opts) {
+  if (!['full', 'light', 'missing', 'pending'].includes(ci.state)) {
+    throw new Error(`Release blocked for ${opts.sha}: push CI ${ci.state} ${ci.jobs?.join(', ') ?? ''}; resolve push CI before packaging`);
+  }
   if (fastRC(opts)) return false;
   return opts.mode === 'true' || ci.state !== 'full';
 }
@@ -80,13 +87,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const inspect = () => inspectPush(process.env.GITHUB_REPOSITORY, opts.sha);
   let ci = inspect();
   console.log(`Push CI at ${opts.sha}: ${ci.state}; mode=${opts.mode}, fast RC=${fastRC(opts)}`);
-  if (process.argv[2] === '--publish') {
-    // Allow an overlapping main push to finish, and transient reads to recover.
-    for (let i = 0; i < 12 && ((ci.state === 'pending' && !fastRC(opts)) || (ci.state === 'unknown' && i < 2)); i++) {
-      await delay(15000);
-      ci = inspect();
-      console.log(`Push CI: ${ci.state}`);
-    }
+  const publish = process.argv[2] === '--publish';
+  // Retry transient reads at both checkpoints. Only wait on running jobs
+  // at publication; packaging can already start in parallel.
+  for (let i = 0; i < 12; i++) {
+    const waitForPush = publish && ci.state === 'pending' && !fastRC(opts);
+    if (!waitForPush && !(ci.state === 'unknown' && i < 2)) break;
+    await delay(15000);
+    ci = inspect();
+    console.log(`Push CI: ${ci.state}`);
+  }
+  if (publish) {
     requireRelease(ci, opts);
   } else {
     const output = `run_gates=${planRelease(ci, opts)}\n`;

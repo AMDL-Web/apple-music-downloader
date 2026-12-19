@@ -6,7 +6,7 @@ import { inspectPush, planRelease, requireRelease, fullChecks } from './resolve-
 const sha = 'a'.repeat(40);
 const push = { id: 32, event: 'push', head_branch: 'main', head_sha: sha, status: 'completed', conclusion: 'success' };
 const success = name => ({ name, run_id: push.id, head_sha: sha, status: 'completed', conclusion: 'success' });
-const full = [...fullChecks, 'Windows OS tests'].map(success);
+const full = fullChecks.map(success);
 
 function inspect(jobs, run = push) {
   return inspectPush('example/repo', sha, path => {
@@ -27,7 +27,7 @@ test('reuse is scoped to one full main CI push run, not same-named jobs from oth
   }
   assert.notEqual(inspect(full.filter(j => j.name !== 'Upgrade check')).state, 'full');
   assert.notEqual(inspect(full.filter(j => j.name !== 'Windows OS tests')).state, 'full');
-  assert.equal(inspect(full.map(j => j.name === 'Windows OS tests' ? { ...j, conclusion: 'skipped' } : j)).state, 'full');
+  assert.notEqual(inspect(full.map(j => j.name === 'Windows OS tests' ? { ...j, conclusion: 'skipped' } : j)).state, 'full');
   assert.equal(inspectPush('example/repo', sha, () => { throw Error('outage'); }).state, 'unknown');
 });
 
@@ -40,6 +40,18 @@ test('light or missing CI requires a full independent pass for stable and automa
       assert.equal(planRelease(ci, opts), true);
       assert.throws(() => requireRelease(ci, { ...opts, passedSHA: 'wrong' }));
       requireRelease(ci, { ...opts, passedSHA: sha });
+    }
+  }
+});
+
+test('a known block fails preparation before spending the packaging and CI budget', () => {
+  for (const state of ['unknown', 'failed', 'infrastructure', 'cancelled']) {
+    for (const mode of ['auto', 'true', 'false']) {
+      for (const prerelease of [false, true]) {
+        const opts = { sha, mode, prerelease, passedSHA: sha };
+        assert.throws(() => planRelease({ state }, opts), new RegExp(state));
+        assert.throws(() => requireRelease({ state }, opts), new RegExp(state));
+      }
     }
   }
 });
@@ -74,6 +86,14 @@ test('a failed child is not hidden by an in-progress aggregate; bootstrap differ
     const ci = inspect([job], pending);
     assert.equal(ci.state, state);
     assert.throws(() => requireRelease(ci, { sha, mode: 'auto', prerelease: true }));
+  }
+});
+
+test('even fast RC cannot ignore a known non-pass while push CI is finishing', () => {
+  const pending = { ...push, status: 'in_progress', conclusion: null };
+  for (const [name, conclusion] of [['Build and test', 'failure'], ['Tests', 'timed_out'], ['Docker build', 'cancelled']]) {
+    const ci = inspect([{ ...success(name), conclusion }], pending);
+    assert.throws(() => requireRelease(ci, { sha, mode: 'false', prerelease: true }), name);
   }
 });
 

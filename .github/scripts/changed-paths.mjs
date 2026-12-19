@@ -43,7 +43,7 @@ export const rules = {
   windows_os: {
     any: [
       /(^|\/).*_windows(_\w+)?\.go$/,
-      ...Object.keys(windowsTests).map((pkg) => new RegExp(`^${pkg}/[^/]+\\.go$`)),
+      ...Object.keys(windowsTests).map((pkg) => new RegExp(`^${pkg}/`)),
       /^go\.(mod|sum)$/,
       /^\.github\/workflows\/ci\.yml$/,
       /^\.github\/scripts\/changed-paths\./,

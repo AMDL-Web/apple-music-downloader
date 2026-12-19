@@ -12,7 +12,7 @@ export function requireCI(needs, event) {
   const required = {
     changes: true, unit: full, test: full, dist: full, upgrade: full, docker: full, light: !full,
     'console-e2e': event !== 'pull_request' || outputs.console === 'true',
-    'windows-os': release || outputs.windows_os === 'true',
+    'windows-os': (event !== 'pull_request' && full) || outputs.windows_os === 'true',
   };
   if (release && !full) throw new Error('Release requires full CI');
   for (const key of new Set([...Object.keys(required), ...Object.keys(needs)])) {

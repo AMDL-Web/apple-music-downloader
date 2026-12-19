@@ -494,7 +494,9 @@ Releases are cut from `main` by running the `Release` workflow manually
 
 - **Stable releases** reuse completed full push CI on the exact commit on
   `main`, or call the same full CI workflow alongside packaging (including
-  after light-only changes or with `run_gates=true`). A final check after
+  after light-only changes or with `run_gates=true`). Full push CI includes
+  native Windows tests. Failed, cancelled or unverifiable CI stops the
+  release before packaging. A final check after
   draft uploads blocks publication for failed, cancelled, unknown or still
   pending push CI. Resolve the underlying CI failure and retry the release
   with the same version and SHA to reuse a matching draft. Stable releases

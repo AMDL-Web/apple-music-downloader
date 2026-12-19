@@ -71,7 +71,8 @@ detector (`make race`) as parallel jobs, and the console's browser tests
 
 The [CI workflow](.github/workflows/ci.yml) also checks release files, Docker and
 upgrades on full runs. It selects Windows and browser tests by changed path
-(browser tests always run on `main`). Unknown or capped file lists run everything.
+on PRs. Every `main` push runs browser tests; every full push also tests Windows.
+Unknown or capped file lists run everything.
 Register Windows-only tests in [the native test plan](.github/scripts/windows-tests.mjs);
 the same plan selects shared Go code for native testing.
 

@@ -15,6 +15,9 @@ test('only planned skips are accepted; a main push always needs the browser', ()
   requireCI(results(false, false, false), 'pull_request');
   requireCI(results(true, false, false), 'pull_request');
   requireCI(results(true, true, true), 'workflow_dispatch');
+  requireCI(results(false, true, false), 'push');
+  requireCI(results(true, true, true), 'push');
+  assert.throws(() => requireCI(results(true, true, false), 'push'), /windows-os/);
   assert.throws(() => requireCI(results(false, false, false), 'push'), /console-e2e/);
   assert.throws(() => requireCI(results(true, false, false), 'workflow_dispatch'));
   for (const key of ['changes', 'windows-os', 'console-e2e', 'test', 'unit', 'dist', 'upgrade', 'docker']) {
