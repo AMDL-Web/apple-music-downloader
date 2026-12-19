@@ -1,35 +1,30 @@
-//go:build !js
-
 package app
 
 import (
 	"context"
-	"errors"
-	"os"
-	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 
 	"amdl/apps/desktop/internal/listening"
-	"amdl/apps/desktop/internal/playerinstall"
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
 
 type playerHost struct {
-	sequence      uint64
-	library       *listening.Library
-	detachRemote  func()
-	session       *session
-	lastDone      <-chan struct{} // stop is asynchronous, including before an uninstall
-	installCancel context.CancelFunc
-	inspectCancel context.CancelFunc
-	off           func()
-	volume        float64
+	sequence         uint64
+	library          *listening.Library
+	detachRemote     func()
+	session          *session
+	lastDone         <-chan struct{} // serialize queue and idle inspection lifetimes
+	inspectCancel    context.CancelFunc
+	off              func()
+	volume           float64
+	hasInitialVolume bool
 }
 
 type session struct {
@@ -37,20 +32,37 @@ type session struct {
 	done          chan struct{}
 	commands      chan listening.Command
 	volume        chan float64
-	preferences   chan playeripc.AudioPreferences
+	preferences   chan playerstate.AudioPreferences
 	lastVolumeLog time.Time
 	switchID      uint64
 	clearResolver atomic.Bool
 }
 
+func (a *App) playerVolume() float64 {
+	if !a.player.hasInitialVolume {
+		return listening.DefaultVolume
+	}
+	return a.player.volume
+}
+
+func (a *App) setPlayerVolume(v float64) {
+	a.player.volume = clampUnit(v)
+	a.player.hasInitialVolume = true
+}
+
+func (a *App) persistPlayerPrefs() {
+	if runtime.GOOS == "js" && a.demo == nil {
+		saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, a.settings.QualityMenu, a.playerVolume()))
+	}
+}
+
 func (a *App) initPlayer() {
-	if a.demo != nil || a.dirs.Data == "" || a.dirs.Cache == "" {
+	if a.demo != nil {
 		return
 	}
-	a.player.volume = listening.DefaultVolume
-	p := appui.NewPlayback(playerinstall.Installed(a.dirs.Data))
-	p.Outdated.Set(!p.Installed.Peek() && playerinstall.Present(a.dirs.Data))
-	p.Manage = a.managePlayer
+	p := appui.NewPlayback()
+	p.HideCache = runtime.GOOS == "js"
+	p.HideOutputDevice = !playerOutputSelectable()
 	p.Configure = a.configurePlayer
 	p.Inspect = a.inspectPlayer
 	p.Play = a.play
@@ -59,50 +71,67 @@ func (a *App) initPlayer() {
 	a.view.Player = p
 }
 
-// Run once after the window is ready, independently of library connections.
-// Reconnecting during playback must never trigger a replacement or a restart.
-func (a *App) updatePlayer() {
-	p := a.view.Player
-	if p != nil && p.Outdated.Peek() && a.opts.Shots == "" && playerinstall.CanUpdate() && a.player.session == nil {
-		a.managePlayer(false)
-	}
-}
-
 func (a *App) attachRemotePlayer(c *client.Client, showSourceChoice bool) {
 	if a.view == nil || a.view.Player == nil || a.demo != nil || c == nil {
 		return
 	}
-	if a.player.detachRemote != nil {
-		a.player.detachRemote()
-		a.player.detachRemote = nil
-	}
 	lib := &listening.Library{Log: a.log}
-	a.player.detachRemote = lib.AttachRemote(c)
-	a.player.library = lib
-	a.view.Player.RemoteSource.Set(showSourceChoice)
-	a.view.Player.Available.Set(true)
+	a.bindPlayer(lib, lib.AttachRemote(c), showSourceChoice)
 }
 
-func (a *App) disconnectPlayer() {
+func (a *App) bindPlayer(lib *listening.Library, detach func(), showSourceChoice bool) {
+	if a.player.library != nil {
+		a.disconnectPlayer()
+	}
+	a.player.library, a.player.detachRemote = lib, detach
+	p := a.view.Player
+	p.SongMotion = lib.SongMotion
+	p.SongCredits = lib.SongCredits
+	p.TrackStreams = lib.TrackStreams
+	p.RemoteSource.Set(showSourceChoice)
+	p.Available.Set(true)
+}
+
+// Cut off the old UI immediately. The browser needs its JS event loop to
+// settle RPCs and audio promises, so only native callers can wait in place.
+func (a *App) disconnectPlayer() <-chan struct{} {
 	if a.view == nil || a.view.Player == nil {
-		return
+		return nil
 	}
-	if a.quitting && a.player.installCancel != nil {
-		a.player.installCancel()
-	}
-	a.view.Player.Available.Set(false)
-	a.view.Player.RemoteSource.Set(false)
+	p := a.view.Player
+	p.Available.Set(false)
+	p.RemoteSource.Set(false)
 	a.stopPlayback()
-	if lib := a.player.library; a.quitting && lib != nil && a.settings.ListeningHistory {
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-		lib.FinishHistory(ctx, a.player.lastDone)
-		cancel()
+	p.SongMotion, p.SongCredits, p.TrackStreams = nil, nil, nil
+	lib, detach, wait := a.player.library, a.player.detachRemote, a.player.lastDone
+	a.player.library, a.player.detachRemote = nil, nil
+	quit, history := a.quitting, a.settings.ListeningHistory
+	if !quit && detach == nil {
+		return nil
 	}
-	if a.player.detachRemote != nil {
-		a.player.detachRemote()
-		a.player.detachRemote = nil
+	release := func() {
+		if quit && history && lib != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			lib.FinishHistory(ctx, wait)
+			cancel()
+		}
+		if detach != nil {
+			detach()
+		}
+		if quit {
+			closePlayerOutput(wait)
+		}
 	}
-	a.player.library = nil
+	if runtime.GOOS != "js" {
+		release()
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		release()
+	}()
+	return done
 }
 
 func (a *App) stopPlayback() {
@@ -120,66 +149,15 @@ func (a *App) stopPlayback() {
 	a.view.Player.Clear()
 }
 
-func (a *App) managePlayer(remove bool) {
-	p := a.view.Player
-	update := p.Outdated.Peek() && !remove
-	if p.Busy.Peek() || !remove && !update && !p.Available.Peek() {
-		return
-	}
-	wait := a.player.lastDone
-	a.stopPlayback()
-	p.Details.Set(nil)
-	p.Busy.Set(true)
-	p.InstallError.Set(false)
-	ctx, cancel := context.WithCancel(context.Background())
-	a.player.installCancel = cancel
-	lib := a.player.library
-	data, cache := a.dirs.Data, filepath.Join(a.dirs.Cache, "player")
-	go func() {
-		defer cancel()
-		var err error
-		if wait != nil {
-			<-wait // Windows cannot replace or remove a running executable.
-		}
-		if remove {
-			if err = playerinstall.Remove(data); err == nil {
-				if lib != nil {
-					lib.ReleasePlayer()
-				}
-				err = os.RemoveAll(cache)
-			}
-		} else if update {
-			err = playerinstall.Update(ctx, data)
-		} else {
-			err = playerinstall.Install(ctx, data)
-		}
-		installed := playerinstall.Installed(data)
-		outdated := !installed && playerinstall.Present(data)
-		a.postNoSync(func() {
-			if a.quitting {
-				return
-			}
-			a.player.installCancel = nil
-			p.Installed.Set(installed)
-			p.Outdated.Set(outdated)
-			p.Busy.Set(false)
-			p.InstallError.Set(err != nil)
-			if err != nil {
-				a.log.Warn("change player installation", "remove", remove, "reason", playerError(err))
-			} else {
-				a.log.Debug("player installation", "installed", installed)
-			}
-		})
-	}()
-}
-
 func (a *App) sendPlayer(action string, value float64) {
 	if action == "stop" {
 		a.stopPlayback()
 		return
 	}
 	if action == "volume" {
-		a.player.volume = value
+		a.setPlayerVolume(value)
+		value = a.player.volume
+		a.persistPlayerPrefs()
 		s := a.player.session
 		if s == nil {
 			return
@@ -198,6 +176,13 @@ func (a *App) sendPlayer(action string, value float64) {
 		return
 	}
 	if s := a.player.session; s != nil {
+		switch action {
+		case "resume", "playAt", "next", "previous":
+			if err := unlockPlayer(); err != nil {
+				a.failPlayback(err)
+				return
+			}
+		}
 		select {
 		case s.commands <- listening.Command{Action: action, Value: value}:
 			a.log.Debug("player command", "queue", a.player.sequence, "action", action, "value", value)
@@ -214,8 +199,8 @@ func (a *App) sendPlayer(action string, value float64) {
 	}
 }
 
-func (a *App) switchPlayerStream(target playeripc.StreamSwitch) {
-	if !playeripc.IsKnownStreamSlot(target.Slot) {
+func (a *App) switchPlayerStream(target playerstate.StreamSwitch) {
+	if !playerstate.IsKnownStreamSlot(target.Slot) {
 		return
 	}
 	s := a.player.session
@@ -244,34 +229,42 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	wait := a.player.lastDone
 	if old := a.player.session; old != nil {
 		old.cancel()
+		a.player.session = nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s := &session{cancel: cancel, done: make(chan struct{}), commands: make(chan listening.Command, 16), volume: make(chan float64, 1), preferences: make(chan playeripc.AudioPreferences, 1)}
 	a.player.sequence++
-	a.player.session = s
-	a.player.lastDone = s.done
-	start.Cache, start.Volume = filepath.Join(a.dirs.Cache, "player"), a.player.volume
-	start.AudioPreferences = a.settings.AudioPreferences.Normalized()
+	start.Cache, start.Volume = a.playerCache(), a.playerVolume()
+	start.AudioPreferences = a.playerPreferences(a.settings.AudioPreferences)
 	if start.Origin == (listening.Origin{}) {
 		start.Origin = queue[index].Origin
 	}
-	lib.SetListeningHistory(start.ListeningHistory)
-	for _, t := range queue {
-		start.IDs = append(start.IDs, t.ID)
-	}
-	p.SongMotion = lib.SongMotion
-	p.SongCredits = lib.SongCredits
-	p.TrackStreams = lib.TrackStreams
+	p.SwitchingStream.Set("")
 	p.Begin(queue, start)
+	if err := unlockPlayer(); err != nil {
+		a.failPlayback(err)
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &session{
+		cancel: cancel, done: make(chan struct{}),
+		commands:    make(chan listening.Command, 16),
+		volume:      make(chan float64, 1),
+		preferences: make(chan playerstate.AudioPreferences, 1),
+	}
+	a.player.session = s
+	a.player.lastDone = s.done
+	lib.SetListeningHistory(start.ListeningHistory)
+	start.IDs = make([]string, len(queue))
+	for i, t := range queue {
+		start.IDs[i] = t.ID
+	}
 	a.log.Debug("player start", "queue", a.player.sequence, "count", len(queue), "index", index, "shuffle", start.Shuffle, "repeat", start.Repeat, "match_rate", start.MatchRate, "sound_check", start.SoundCheck,
 		"quality", start.Stream.Level, "policy", start.Stream.Policy, "atmos", start.Stream.Atmos, "crossfade", start.CrossfadeSeconds)
 	language := locales.Current()
-	data := a.dirs.Data
 	if a.player.off == nil && a.headless == nil && a.preview == nil {
 		a.player.off = mygo.NowPlaying.OnCommand(a.mediaCommand)
 	}
 	if a.player.off != nil {
-		// Bind the new queue before waiting on the old process, account
+		// Bind the new queue before waiting on the old session, account
 		// lookup or decoder. A key pressed now belongs to the new track.
 		updateMedia(p, listening.Status{}, p.State.Peek())
 	}
@@ -291,22 +284,11 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 				}
 			})
 		}
-		if !playerinstall.Installed(data) {
-			outdated := playerinstall.Present(data)
-			post(func() {
-				a.log.Warn("player unavailable", "outdated", outdated)
-				a.stopPlayback()
-				p.Installed.Set(false)
-				p.Outdated.Set(outdated)
-				p.InstallError.Set(true)
-			})
-			return
-		}
 		controls := listening.Controls{
 			Commands: s.commands, Volume: s.volume, Preferences: s.preferences, LyricLanguage: language,
 			BypassResolverCache: s.clearResolver.Load,
 		}
-		err := lib.Play(ctx, playerinstall.Path(data), start, controls, func(st listening.Status) {
+		err := lib.Play(ctx, start, controls, func(st listening.Status) {
 			post(func() {
 				before := p.State.Peek()
 				a.logPlayback(before, st)
@@ -314,7 +296,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 					if st.SwitchFailure != "" {
 						a.log.Warn("player switch failed", "reason", playerFailureClass(st.SwitchFailure))
 					} else {
-						a.log.Debug("player switch complete", "slot", playeripc.SlotOfStatus(st), "position_ms", st.Position.Milliseconds())
+						a.log.Debug("player switch complete", "slot", playerstate.SlotOfStatus(st), "position_ms", st.Position.Milliseconds())
 					}
 					p.SwitchingStream.Set("")
 				}
@@ -332,30 +314,33 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 			})
 		})
 		// A live clear must not invalidate the stream that is still playing.
-		if s.clearResolver.Load() {
+		if start.Cache != "" && s.clearResolver.Load() {
 			if clearErr := lib.ClearResolverCache(start.Cache); clearErr != nil {
 				a.log.Warn("clear playback metadata", "reason", playerError(clearErr))
 			}
 		}
-		post(func() {
-			if errors.Is(err, context.Canceled) {
-				a.stopPlayback()
-				return
-			}
-			a.player.session = nil
-			p.Inspecting.Set(false)
-			a.log.Warn("player session failed", "queue", a.player.sequence, "reason", playerError(err))
-			st := p.State.Peek()
-			st.Playing, st.Loading, st.Failure = false, false, "component"
-			if errors.Is(err, listening.ErrIncompatible) {
-				st.Failure = "version"
-			}
-			p.Update(st)
-			if a.player.off != nil {
-				mygo.NowPlaying.Clear()
-			}
-		})
+		post(func() { a.failPlayback(err) })
 	}()
+}
+
+// Stop and replacement already unbind the session before cancellation.
+// If a still-current session exits, retry must open a new one: there is no
+// live command receiver left for an ordinary track-level playAt.
+func (a *App) failPlayback(err error) {
+	if s := a.player.session; s != nil {
+		s.cancel()
+		a.player.session = nil
+	}
+	p := a.view.Player
+	p.Inspecting.Set(false)
+	p.SwitchingStream.Set("")
+	a.log.Warn("player session failed", "queue", a.player.sequence, "reason", playerError(err))
+	st := p.State.Peek()
+	st.Playing, st.Loading, st.Switching, st.Failure = false, false, false, "session"
+	p.Update(st)
+	if a.player.off != nil {
+		mygo.NowPlaying.Clear()
+	}
 }
 
 func (a *App) hasActivePlayerSession() bool {

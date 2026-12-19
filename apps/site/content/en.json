@@ -181,7 +181,7 @@
     "more": "Also built in:",
     "desktop": {
       "tab": "Desktop app",
-      "caption": "Native 4-language app with Ed25519 auto-updates, opt-in lossless player, custom themes & wallpapers, processing rules, one-click CLI, and 384 MiB tray release.",
+      "caption": "Native 4-language app with Ed25519 auto-updates, lossless playback, custom themes & wallpapers, processing rules, one-click CLI, and 384 MiB tray release.",
       "doc": "Read desktop guide",
       "label": "Desktop app album page showing Glass Weather mid-download with five of twelve tracks saved and the target library folder path."
     },

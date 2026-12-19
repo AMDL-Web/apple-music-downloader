@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,14 +14,62 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 	appui "amdl/apps/desktop/internal/ui"
 )
+
+func TestPlayerRetryAfterSessionExit(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := &App{view: &appui.App{}, headless: newHeadlessLoop(1, 1, 1), log: slog.New(slog.DiscardHandler)}
+	a.setPlayerVolume(.42)
+	a.initPlayer()
+	// The library lost its backend before Play could acquire it. Use the
+	// real Play return path, but dispatch its UI callback under test control.
+	a.bindPlayer(&listening.Library{}, nil, false)
+	p := a.view.Player
+	awaitExit := func() func() {
+		t.Helper()
+		select {
+		case <-a.player.lastDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("session did not exit")
+		}
+		select {
+		case task := <-a.headless.queue:
+			return task.fn
+		default:
+			t.Fatal("no exit notification")
+			return nil
+		}
+	}
+	tracks := []listening.Track{{ID: "11", Entry: "a"}, {ID: "11", Entry: "b"}, {ID: "22"}}
+	p.Play(tracks, listening.Start{Index: 1})
+	p.SwitchStream(playerstate.StreamSwitch{Slot: playerstate.SlotHiRes})
+	p.Inspect("inspect")
+	first := a.player.session
+	report := awaitExit()
+	report()
+	if a.player.session != nil || p.State.Peek().Failure == "" || p.SwitchingStream.Peek() != "" || p.Inspecting.Peek() {
+		t.Fatal("failed session left live controls or a pending operation")
+	}
+	p.Resume()
+	if a.player.session == nil || a.player.session == first || !p.State.Peek().Loading ||
+		p.Current() != tracks[1] || !p.HasNext() || p.State.Peek().Volume != .42 {
+		t.Fatalf("retry did not reopen the selected occurrence: %+v", p.State.Peek())
+	}
+	late := awaitExit()
+	p.Send("stop", 0)
+	late()
+	if p.State.Peek().Failure != "" || p.Current().ID != "" {
+		t.Fatal("stale session exit revived a stopped queue")
+	}
+}
 
 // This test publishes to the process-wide Now Playing module.
 func TestNowPlayingLastTrackGainsNextWithoutMoving(t *testing.T) {
 	defer mygo.NowPlaying.Clear()
-	p := appui.NewPlayback(true)
+	p := appui.NewPlayback()
 	p.Begin([]listening.Track{{ID: "1", Title: "One"}, {ID: "2", Title: "Two"}}, listening.Start{Index: 1})
 	st := listening.Status{ID: "2", Index: 1, Duration: time.Minute, Playing: true}
 	before := p.State.Peek()
@@ -43,7 +92,7 @@ func TestPlaybackCommandsSurviveDiagnosticsExport(t *testing.T) {
 	ui.TakeTurn(t)
 	path := filepath.Join(t.TempDir(), "desktop.jsonl")
 	logs := newClientLogging(path)
-	a := &App{clientLogs: logs, log: logs.Logger, view: &appui.App{Player: appui.NewPlayback(true)}}
+	a := &App{clientLogs: logs, log: logs.Logger, view: &appui.App{Player: appui.NewPlayback()}}
 	_, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	a.player.session = &session{commands: make(chan listening.Command, 8), volume: make(chan float64, 1), cancel: cancel}
@@ -91,14 +140,14 @@ func TestPlayerVolumeDragCannotStarveTransport(t *testing.T) {
 	ui.TakeTurn(t)
 	logs := newClientLogging(filepath.Join(t.TempDir(), "desktop.jsonl"))
 	defer logs.Close()
-	p := appui.NewPlayback(true)
+	p := appui.NewPlayback()
 	a := &App{view: &appui.App{Player: p}, log: logs.Logger}
-	s := &session{commands: make(chan listening.Command, 1), volume: make(chan float64, 1), preferences: make(chan playeripc.AudioPreferences, 1)}
+	s := &session{commands: make(chan listening.Command, 1), volume: make(chan float64, 1), preferences: make(chan playerstate.AudioPreferences, 1)}
 	a.player.session = s
 	p.Begin([]listening.Track{{ID: "1"}}, listening.Start{})
 	for i := range 101 {
 		a.sendPlayer("volume", float64(i)/100)
-		a.configurePlayer(playeripc.AudioPreferences{SoundCheck: i == 100})
+		a.configurePlayer(playerstate.AudioPreferences{SoundCheck: i == 100})
 		if i == 50 {
 			a.mediaCommand(mygo.MediaNext, 0)
 		}
@@ -134,7 +183,7 @@ func TestRemoteToggleDuringLoad(t *testing.T) {
 	defer mygo.NowPlaying.Clear()
 	logs := newClientLogging(filepath.Join(t.TempDir(), "desktop.jsonl"))
 	defer logs.Close()
-	p := appui.NewPlayback(true)
+	p := appui.NewPlayback()
 	a := &App{view: &appui.App{Player: p}, log: logs.Logger}
 	a.player.session = &session{commands: make(chan listening.Command, 2)}
 	a.player.off = mygo.NowPlaying.OnCommand(a.mediaCommand)

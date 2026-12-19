@@ -170,7 +170,7 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 			}
 			a.store.Connect(c)
 			a.store.AutoRestart = true
-			a.onRemoteConnected()
+			a.attachRemotePlayer(c, true)
 		})
 		if !posted && own != nil {
 			own.stop()

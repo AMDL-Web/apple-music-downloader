@@ -1,4 +1,6 @@
-package playeripc
+package playerstate
+
+import "github.com/SyngUp/amcore-hiro-go/playback"
 
 // AudioPreferences is kept comparable so a settings change can update the
 // active player without resetting the queue. A missing stream level selects
@@ -54,22 +56,15 @@ func (p AudioPreferences) CacheBytes() int64 {
 }
 
 // IsAtmos reports whether quality names one of Apple Music's stereo Dolby Atmos
-// renderings ("atmos-binaural" or "atmos-downmix"). Kept dependency-free so
-// js/wasm UI code does not pull the heavy server-side playback package.
+// renderings.
 func IsAtmos(quality string) bool {
-	return quality == "atmos-binaural" || quality == "atmos-downmix"
+	return quality == SlotAtmosBinaural || quality == SlotAtmosDownmix
 }
 
-// AtmosMix returns "headphones" or "speakers" for an Atmos quality or ask string.
+// AtmosMix returns the mix used by a stereo rendition.
 func AtmosMix(quality string) string {
-	switch quality {
-	case "atmos-binaural", "atmos-headphones":
-		return "headphones"
-	case "atmos-downmix", "atmos-speakers":
-		return "speakers"
-	default:
-		return ""
-	}
+	_, mix := playback.SplitAsk(quality)
+	return mix
 }
 
 // IsLosslessCodec reports whether codec is an Apple Music lossless codec.

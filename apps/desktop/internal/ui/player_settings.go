@@ -11,79 +11,31 @@ import (
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
 
-func (a *App) playerInstallation() {
-	p := a.Player
-	ui.Row().Style(s.Height(settingsRowHeight), s.Gap(12), s.Align(s.Center)).Children(func() {
-		ui.Text(func() string {
-			switch {
-			case p.Outdated.Get() && p.Busy.Get():
-				return locales.PlayerUpdating()
-			case p.Outdated.Get():
-				return locales.PlayerRetryUpdate()
-			case p.InstallError.Get():
-				return locales.PlayerInstallError()
-			case !p.Available.Get():
-				return locales.PlayerLocalOnly()
-			case p.Installed.Get():
-				return locales.PlayerFollowsApp()
-			default:
-				return locales.PlayerHelp()
-			}
-		}).Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.FontSize(13),
-			s.TextColor(adaptiveInk.Muted), s.When(p.InstallError.Get, s.TextColor(adaptiveInk.Bad)))
-		ui.Show(p.Outdated.Get, func() {
-			button(buttonPlain, locales.PlayerRemove(), nil).Disabled(p.Busy.Get).OnClick(func() { p.Manage(true) })
-		})
-		type action struct{ busy, remove, update, available bool }
-		ui.DynamicOn(func() action {
-			return action{p.Busy.Get(), p.Installed.Get(), p.Outdated.Get(), p.Available.Get()}
-		}, func(act action) {
-			label := locales.PlayerInstall()
-			switch {
-			case act.busy:
-				label = locales.PlayerBusy()
-			case act.remove:
-				label = locales.PlayerRemove()
-			case act.update:
-				label = locales.PlayerUpdate()
-			}
-			buttonRooms(buttonPlain, label, nil, act.busy || !act.remove && !act.update && !act.available,
-				locales.PlayerInstall(), locales.PlayerRemove(), locales.PlayerBusy(), locales.PlayerUpdate()).
-				Key("player-install").OnClick(func() { p.Manage(act.remove) })
-		})
-	})
-}
-
 func (a *App) playerSettings() {
 	p := a.Player
-	ui.Show(p.Installed.Get, func() {
-		ui.Effect(func() {
-			if a.set.pageSig.Get() == "playback" && p.Inspect != nil {
-				p.Inspect("inspect")
-			}
-		})
-		ui.Column().Style(s.Gap(14), a.revealMotion()).Children(func() {
-			ui.Column().Style(s.Gap(8)).Children(func() {
-				settingsHeading(locales.SettingsPlaybackStream())
-				a.streamSettings()
-			})
-			ui.Column().Style(s.Gap(8)).Children(func() {
-				settingsHeading(locales.SettingsPlaybackOutput())
-				a.playerOutputSettings()
-			})
-			if !p.HideCache {
-				a.playbackCache()
-			}
-		})
+	ui.Effect(func() {
+		if a.set.pageSig.Get() == "playback" && p.Inspect != nil {
+			p.Inspect("inspect")
+		}
 	})
-	if !p.HideInstall {
-		settingsGroup("player-installation", a.playerInstallation)
-	}
+	ui.Column().Style(s.Gap(14), a.revealMotion()).Children(func() {
+		ui.Column().Style(s.Gap(8)).Children(func() {
+			settingsHeading(locales.SettingsPlaybackStream())
+			a.streamSettings()
+		})
+		ui.Column().Style(s.Gap(8)).Children(func() {
+			settingsHeading(locales.SettingsPlaybackOutput())
+			a.playerOutputSettings()
+		})
+		if !p.HideCache {
+			a.playbackCache()
+		}
+	})
 }
 
 // Keep unrelated connection edits in the draft. Playback settings take
@@ -247,8 +199,8 @@ func signalLabel(st listening.Status) string {
 	} else if path.Fallback != "" {
 		label = locales.PlayerFallback()
 	}
-	if playeripc.IsAtmos(path.Quality) {
-		if playeripc.AtmosMix(path.Quality) == "headphones" {
+	if playerstate.IsAtmos(path.Quality) {
+		if playerstate.AtmosMix(path.Quality) == "headphones" {
 			label += " · Atmos (" + locales.PlayerHeadphones() + ")"
 		} else {
 			label += " · Atmos (" + locales.PlayerSpeakers() + ")"

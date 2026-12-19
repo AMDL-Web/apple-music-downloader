@@ -28,7 +28,7 @@ DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
 DOCKER_IMAGE ?= amdl-backend:dev
 
-.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web wasm-console desktop-web-app test test-short cover race lint vuln node-test verify verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-player desktop-web site
+.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web wasm-console desktop-web-app test test-short cover race lint vuln node-test verify verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-13s %s\n", $$1, $$2 }'
@@ -258,9 +258,7 @@ dist-check: ## Build and render the release files as a release does, for a made-
 # writes apps/desktop/build/<os>-<arch>/. Disk images need macOS and the
 # Windows installer NSIS; elsewhere the CLI skips them with a note.
 DESKTOP_PLATFORMS ?= $(shell $(GO) env GOOS)/$(shell $(GO) env GOARCH)
-# Only the checksums, never the optional executables, go into the signed app.
-DESKTOP_LDFLAGS = $(LDFLAGS) $(if $(PLAYER_PINS),-X amdl/apps/desktop/internal/playerinstall.releasePins=$(PLAYER_PINS))
-DESKTOP_MYGO = cd apps/desktop && DESKTOP_VERSION=$(patsubst v%,%,$(VERSION)) MYGO_LDFLAGS="$(DESKTOP_LDFLAGS)" $(GO) tool mygo build
+DESKTOP_MYGO = cd apps/desktop && DESKTOP_VERSION=$(patsubst v%,%,$(VERSION)) MYGO_LDFLAGS="$(LDFLAGS)" $(GO) tool mygo build
 
 desktop: ## Package the desktop app for DESKTOP_PLATFORMS (default: this machine) into apps/desktop/build/
 	@rm -rf apps/desktop/resources/windows-*
@@ -276,13 +274,6 @@ desktop: ## Package the desktop app for DESKTOP_PLATFORMS (default: this machine
 		esac; \
 	done
 	$(DESKTOP_MYGO) -platform $(DESKTOP_PLATFORMS)
-
-# For an isolated dev install: d=$(mktemp -d); mkdir -p -m 700 "$d/data/player"
-# make desktop-player PLAYER_OUT="$d/data/player/amdl-player$(go env GOEXE)"
-# go run ./apps/desktop -data "$d"
-PLAYER_OUT ?= bin/amdl-player$(shell $(GO) env GOEXE)
-desktop-player: ## Build the standalone native player for GOOS/GOARCH into PLAYER_OUT (default: bin/)
-	umask 077; CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w $(LDFLAGS) $(if $(filter windows,$(shell $(GO) env GOOS)),-H=windowsgui)" -o "$(PLAYER_OUT)" ./apps/desktop/player-addon
 
 desktop-web: ## Build the desktop app's browser demo into apps/desktop/build/web/
 	$(DESKTOP_MYGO) -platform web

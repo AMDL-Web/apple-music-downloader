@@ -11,8 +11,49 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/listening"
+	appui "amdl/apps/desktop/internal/ui"
 	"amdl/internal/local"
 )
+
+// Quit closes the page's shared audio output. Both the player's final RPC
+// and the in-page backend shutdown may depend on another JS event.
+func TestBrowserQuitDrainsPlayerBeforeStoppingBackend(t *testing.T) {
+	ui.TakeTurn(t)
+	a := &App{view: &appui.App{}}
+	a.initPlayer()
+	a.settings.ListeningHistory = true
+	a.bindPlayer(&listening.Library{}, nil, true)
+	drained := make(chan struct{})
+	a.player.lastDone = drained
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a.backend = &ownBackend{cancel: cancel, done: make(chan struct{})}
+	defer close(a.backend.done)
+	returned := make(chan struct{})
+	go func() {
+		a.quit()
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		close(drained)
+		t.Fatal("quit waited on the browser callback stack")
+	}
+	if ctx.Err() != nil {
+		close(drained)
+		t.Fatal("backend stopped before the player drained")
+	}
+	close(drained)
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("backend was not stopped after player shutdown")
+	}
+}
 
 // The request can start in a frame handler. SQLite must not run until
 // the browser has regained control even once.

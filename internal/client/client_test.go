@@ -171,6 +171,26 @@ func TestNewWithSendsThroughItsTransport(t *testing.T) {
 	}
 }
 
+func TestPlayerRPCRejectsMismatchedRepliesWithoutFallback(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`{"lines":[]}`, `{"method":"streams","result":[]}`, `{"method":"lyrics","result":null}`} {
+		calls := 0
+		c, err := NewWith("demo", roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			defer r.Body.Close()
+			rec := httptest.NewRecorder()
+			_, _ = rec.WriteString(body)
+			return rec.Result(), nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Player().Lyrics(t.Context(), "123", "ja"); err == nil || calls != 1 {
+			t.Errorf("reply %s: got %v after %d calls, want failure without fallback", body, err, calls)
+		}
+	}
+}
+
 func TestNewTransportBrowserUsesFetchContract(t *testing.T) {
 	t.Parallel()
 	browser := newTransport("js")

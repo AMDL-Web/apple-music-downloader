@@ -23,7 +23,7 @@ func TestPlaybackCoverShadowFadesWithoutSteps(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen, a.NoMotion = ScreenHome, true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "101", Background: "#413b4c"}}, listening.Start{})
@@ -85,7 +85,7 @@ func TestPlaybackDeckShowsAlbumVideoInBothLayouts(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Motion.Seed(master, 2*pageCover, video)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Play = p.Begin
@@ -144,7 +144,7 @@ func TestPlaybackMotionFollowsOnlyVisibleSong(t *testing.T) {
 	a.Screen = ScreenHome
 	a.Motion = motion.New(func(fn func()) { fn() }, t.TempDir(), nil)
 	defer a.Motion.Close()
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	type request struct {

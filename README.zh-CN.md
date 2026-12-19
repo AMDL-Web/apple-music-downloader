@@ -33,13 +33,13 @@
     <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL 桌面应用深浅色自适应界面预览：展示 5 秒完成 1.1 GB 40 首 24-bit/48 kHz ALAC 原声带实测下载结果、左下角迷你播放器、逐曲状态与双账号负载均衡活动日志">
   </picture>
   <br>
-  <sub>测试环境：2 Gbps 带宽，双账号跨区负载均衡（JP 22 · CN 20 次请求，总耗时 4.68 秒），左下角展示可选迷你播放条。</sub>
+  <sub>测试环境：2 Gbps 带宽，双账号跨区负载均衡（JP 22 · CN 20 次请求，总耗时 4.68 秒），左下角展示迷你播放条。</sub>
 </p>
 
 <p align="center">
   <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL 桌面应用全屏无损播放器界面：展示 24-bit/96 kHz ALAC 播放、封面流光背景与逐字同步歌词">
   <br>
-  <sub>可选无损播放器（默认不下载）：支持逐字同步歌词、封面流光背景与 ALAC / FLAC / AAC 播放，覆盖桌面端、远程模式与 <code>/wasm/</code>。</sub>
+  <sub>内置无损播放器，支持逐字同步歌词和随封面变色的流光背景。</sub>
 </p>
 
 ## 为什么这么快
@@ -61,7 +61,7 @@
 ## 其它亮点
 
 - **全规格音频、内置 FLAC、封面与歌词：** 支持无损 ALAC（最高 24-bit/192 kHz）、零 `ffmpeg` 的内置纯 Go 无损 ALAC → FLAC 转换（`download.lossless_format: "flac"` 与按需存量曲库迁移向导）、Dolby Atmos（`ec3` / `ac3`）、Classic AAC（`aac-classic`）与 AAC 兜底，支持最高 5000px 静态与动态封面，以及逐字同步的 `.lrc` / `.ttml` 歌词（含翻译与罗马音）。
-- **可选无损播放器、AI 辅助处理规则引擎与自定义主题：** 播放核心（`amdl-player`）与 `/wasm/` 控制台均为可选按需组件、默认不下载，按需开启后支持桌面、远程与 Wasm 纯 Go 直连 CDN 无损播放；内置可视/JSON 双模处理规则引擎、预设、真实曲库预览、多语言 AI 起草/修错提示词、CLI/HTTP/MCP 保存前校验与规则包导入导出；支持自定义主题、16-bit 封面氛围模糊壁纸及桌面端一键安装 `amdl` CLI。
+- **内置无损播放器、AI 辅助处理规则引擎与自定义主题：** 桌面端的本机模式、远程模式和按需安装的 `/wasm/` 控制台共用同一套 Go 播放引擎，在线播放时直连 Apple CDN；内置可视/JSON 双模处理规则引擎、预设、真实曲库预览、多语言 AI 起草/修错提示词、CLI/HTTP/MCP 保存前校验与规则包导入导出；支持自定义主题、16-bit 封面氛围模糊壁纸及桌面端一键安装 `amdl` CLI。
 - **纯 Go 进程内多账号引擎：** 基于 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在 macOS、Windows 与 Linux（`amd64` / `arm64`）全平台原生运行，直接用 Apple ID + 双重认证登录，无需外部 wrapper 进程、QEMU、Docker 或 Linux user namespaces。
 - **全自动资料库同步、钩子与诊断导出：** 支持 Apple Music 资料库自动同步、10 套常用 Webhook 预设（**Plex**、**Jellyfin**、**Emby**、**Navidrome**、**ntfy**、**Bark**、**Telegram**、**Discord**、**Slack**、**Gotify**，含防抖与系统告警）及自定义命令钩子，以及常驻飞行记录仪与一键脱敏诊断 ZIP 包导出。
 
@@ -73,7 +73,7 @@
 
 | 形态 | 目录 | 特性 | 文档 |
 | --- | --- | --- | --- |
-| **桌面应用** | `apps/desktop` | 原生 macOS / Windows / Linux 客户端（英 / 简 / 繁 / 日），macOS 已获 Apple Developer ID 签名与公证，支持可选无损播放器、自定义主题与壁纸、一键安装 CLI、单机或远程连接、托盘面板与 Ed25519 校验自动更新 | [桌面应用](docs/install.md#the-desktop-app) |
+| **桌面应用** | `apps/desktop` | 原生 macOS / Windows / Linux 客户端（英 / 简 / 繁 / 日），macOS 已获 Apple Developer ID 签名与公证，内置无损播放器，支持自定义主题与壁纸、一键安装 CLI、单机或远程连接、托盘面板与 Ed25519 校验自动更新 | [桌面应用](docs/install.md#the-desktop-app) |
 | **网页控制台** | `apps/console` | 内嵌于 `amdl serve` 的免构建 Preact 前端（`/console/`，预压缩 gzip 仅 `476 KiB`），另提供按需安装的桌面级 Beta WASM 控制台（`/wasm/`，含纯 Go 播放器） | [部署指南](docs/deployment.md) |
 | **CLI 与 TUI** | `apps/amdl` | 面向脚本的 JSON 优先命令行（`amdl cli search "<任务>"`）、20 Hz 交互式终端界面（`amdl`）与开机后台服务（`amdl service install`） | [CLI 与 TUI](docs/cli.md) |
 | **REST / SSE API 与 MCP** | `internal/api` | 版本化 `/api/v1` REST + SSE（[OpenAPI](internal/api/openapi.yaml)），以及暴露 **4 个渐进式 MCP 工具**覆盖 71 项能力的 `amdl mcp` | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
@@ -84,7 +84,7 @@
 
 ### 1. 桌面应用（推荐 macOS / Windows 用户）
 
-播放器是[桌面端可选组件](docs/install.md#optional-desktop-player)（本机与远程模式均可在「设置 › 播放」中安装或卸载；浏览器 WASM 控制台内置播放能力）。安装后会随 AMDL 自动更新，支持离线播放已下载的 ALAC、FLAC 与 AAC 曲目，其余歌曲可通过 Apple Music 订阅在线播放。
+本机与远程模式均可直接使用[内置播放器](docs/install.md#built-in-playback)。点击歌曲封面即可播放，也可以在专辑页选择「播放全部」。本机模式支持离线播放已下载的 ALAC、FLAC 与 AAC 曲目，在线播放需要 Apple Music 订阅。
 
 点击顶部对应平台徽章前往 [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) 下载安装包（macOS `.dmg` / Windows `setup.exe` / Windows 便携版 `.tar.gz`）。macOS 安装包（Apple Silicon / Intel）已使用 Apple Developer ID 签名并经 Apple 公证，开箱即可直接打开并支持 Ed25519 校验的应用内自动更新（Windows 安装包暂未代码签名，若触发 SmartScreen 提示请选择「更多信息 › 仍要运行」）。首次启动即可直接在应用内登录 Apple Music 账号——无需外部 wrapper、Docker、QEMU 或 `ffmpeg`。详见 [docs/install.md](docs/install.md#the-desktop-app)。
 

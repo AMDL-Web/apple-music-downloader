@@ -11,7 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -21,58 +21,56 @@ import (
 // Playback lives on the UI thread. Player ticks update only the transport;
 // track lists subscribe to the selected song and play/pause, not position.
 type Playback struct {
-	Installed, Outdated, Available, Busy, InstallError *ui.Signal[bool]
-	Inspecting                                         *ui.Signal[bool]
-	Details                                            *ui.Signal[*playeripc.Details]
-	Inspect                                            func(string)
-	Configure                                          func(playeripc.AudioPreferences)
-	State                                              *ui.Signal[listening.Status]
-	Lines                                              *ui.Signal[[]listening.Line]
-	current                                            *ui.Signal[listening.Track]
-	playing, expanded, present                         *ui.Signal[bool]
-	pane                                               *ui.Signal[playerPane]
-	origin                                             ui.Element
-	beforeMute                                         float64
-	order                                              *ui.Signal[[]listening.Track]
-	original                                           []listening.Track
-	Play                                               func([]listening.Track, listening.Start)
-	SongCredits                                        func(context.Context, listening.Track) listening.Track
-	SongMotion                                         func(ctx context.Context, storefront, songID string) string
-	TrackStreams                                       func(ctx context.Context, songID string) ([]playeripc.TrackStream, error)
-	SwitchStream                                       func(playeripc.StreamSwitch)
-	SwitchingStream                                    *ui.Signal[string]
-	badgeQuality                                       *ui.Signal[qualityKey]
-	qualityMenu                                        *ui.Signal[string]
-	streamsCache                                       map[string][]playeripc.TrackStream
-	streamsSig                                         *ui.Signal[[]playeripc.TrackStream]
-	streamsLoading                                     *ui.Signal[bool]
-	streamsSong                                        string
-	streamsCancel                                      context.CancelFunc
-	qualityOrder                                       qualityOrderDrag
-	Send                                               func(string, float64)
-	Manage                                             func(remove bool)
-	HideInstall                                        bool
-	HideOutputDevice                                   bool
-	HideCache                                          bool
-	RemoteSource                                       *ui.Signal[bool]
+	Available                  *ui.Signal[bool]
+	Inspecting                 *ui.Signal[bool]
+	Details                    *ui.Signal[*playerstate.Details]
+	Inspect                    func(string)
+	Configure                  func(playerstate.AudioPreferences)
+	State                      *ui.Signal[listening.Status]
+	Lines                      *ui.Signal[[]listening.Line]
+	current                    *ui.Signal[listening.Track]
+	playing, expanded, present *ui.Signal[bool]
+	pane                       *ui.Signal[playerPane]
+	origin                     ui.Element
+	beforeMute                 float64
+	order                      *ui.Signal[[]listening.Track]
+	original                   []listening.Track
+	Play                       func([]listening.Track, listening.Start)
+	SongCredits                func(context.Context, listening.Track) listening.Track
+	SongMotion                 func(ctx context.Context, storefront, songID string) string
+	TrackStreams               func(ctx context.Context, songID string) ([]playerstate.TrackStream, error)
+	SwitchStream               func(playerstate.StreamSwitch)
+	SwitchingStream            *ui.Signal[string]
+	badgeQuality               *ui.Signal[qualityKey]
+	qualityMenu                *ui.Signal[string]
+	streamsCache               map[string][]playerstate.TrackStream
+	streamsSig                 *ui.Signal[[]playerstate.TrackStream]
+	streamsLoading             *ui.Signal[bool]
+	streamsSong                string
+	streamsCancel              context.CancelFunc
+	qualityOrder               qualityOrderDrag
+	Send                       func(string, float64)
+	HideOutputDevice           bool
+	HideCache                  bool
+	RemoteSource               *ui.Signal[bool]
 }
 
-func NewPlayback(installed bool) *Playback {
+func NewPlayback() *Playback {
 	return &Playback{
-		Installed: ui.NewSignal(installed), Outdated: ui.NewSignal(false), Available: ui.NewSignal(false), Busy: ui.NewSignal(false), InstallError: ui.NewSignal(false),
-		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playeripc.Details](nil),
+		Available:  ui.NewSignal(false),
+		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playerstate.Details](nil),
 		State: ui.NewSignalFunc(listening.Status{}, nil), current: ui.NewSignal(listening.Track{}),
 		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane),
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 		RemoteSource: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
 		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""),
-		streamsCache:   map[string][]playeripc.TrackStream{},
-		streamsSig:     ui.NewSignalFunc([]playeripc.TrackStream(nil), nil),
+		streamsCache:   map[string][]playerstate.TrackStream{},
+		streamsSig:     ui.NewSignalFunc([]playerstate.TrackStream(nil), nil),
 		streamsLoading: ui.NewSignal(false),
 	}
 }
 
-func (p *Playback) Enabled() bool { return p.Installed.Get() && p.Available.Get() && !p.Busy.Get() }
+func (p *Playback) Enabled() bool { return p.Available.Get() }
 
 // Playing includes the pending transport intent during a track change.
 func (p *Playback) Playing() bool            { return p.playing.Get() }
@@ -190,8 +188,8 @@ func (p *Playback) playAll(q []listening.Track, index int) {
 func (p *Playback) playFrom(i int) {
 	if q := p.order.Peek(); i >= 0 && i < len(q) {
 		switch p.State.Peek().Failure {
-		case "account", "component", "version":
-			// The old process or its account binding cannot be reused.
+		case "account", "session":
+			// A closed session or stale account binding cannot accept playAt.
 			p.play(q, i)
 		default:
 			p.Send("playAt", float64(i))

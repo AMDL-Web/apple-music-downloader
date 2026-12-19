@@ -10,7 +10,7 @@ func TestPlayerBackdropFollowsPlayback(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.playing.Set(true)
 	tt := ui.NewTester(func() {

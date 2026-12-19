@@ -19,7 +19,7 @@ func TestSettingsRowSurfacesAndSwitchAlignment(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	a.Player = NewPlayback(true)
+	a.Player = NewPlayback()
 	a.Store.Server.Read = time.Now()
 	a.Store.Config.Values = map[string]any{"download": map[string]any{"overwrite_existing": true}}
 	a.GoSettings("files")
