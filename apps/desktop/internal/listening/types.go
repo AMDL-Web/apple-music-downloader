@@ -26,6 +26,9 @@ type Track struct {
 	Account                         string
 	Duration                        time.Duration
 	Origin                          Origin
+	// StreamOverride is a user-selected rendition for this queue occurrence.
+	// The zero value deliberately means "use the global playback default".
+	StreamOverride playerstate.StreamSwitch
 }
 
 // Line retains the SDK's timing provenance (Sung) and syllables.

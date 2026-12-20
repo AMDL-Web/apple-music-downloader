@@ -9,6 +9,8 @@ import (
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/queue"
+
+	"amdl/apps/desktop/internal/playerstate"
 )
 
 const SnapshotVersion = 1
@@ -35,20 +37,21 @@ type Snapshot struct {
 
 // SavedTrack is the JSON representation of a Track inside Snapshot.
 type SavedTrack struct {
-	Entry      string `json:"entry,omitempty"`
-	ID         string `json:"id"`
-	Title      string `json:"title,omitempty"`
-	Artist     string `json:"artist,omitempty"`
-	Album      string `json:"album,omitempty"`
-	Cover      string `json:"cover,omitempty"`
-	Background string `json:"bg,omitempty"`
-	Motion     string `json:"motion,omitempty"`
-	ArtistID   string `json:"artist_id,omitempty"`
-	AlbumID    string `json:"album_id,omitempty"`
-	Storefront string `json:"sf,omitempty"`
-	Account    string `json:"account,omitempty"`
-	DurationMS int64  `json:"dur_ms,omitempty"`
-	Origin     Origin `json:"origin,omitzero"`
+	Entry          string                   `json:"entry,omitempty"`
+	ID             string                   `json:"id"`
+	Title          string                   `json:"title,omitempty"`
+	Artist         string                   `json:"artist,omitempty"`
+	Album          string                   `json:"album,omitempty"`
+	Cover          string                   `json:"cover,omitempty"`
+	Background     string                   `json:"bg,omitempty"`
+	Motion         string                   `json:"motion,omitempty"`
+	ArtistID       string                   `json:"artist_id,omitempty"`
+	AlbumID        string                   `json:"album_id,omitempty"`
+	Storefront     string                   `json:"sf,omitempty"`
+	Account        string                   `json:"account,omitempty"`
+	DurationMS     int64                    `json:"dur_ms,omitempty"`
+	Origin         Origin                   `json:"origin,omitzero"`
+	StreamOverride playerstate.StreamSwitch `json:"stream_override,omitzero"`
 }
 
 // ValidOrder reports whether order is a permutation of 0..n-1.
@@ -148,17 +151,18 @@ func BuildSnapshot(original []Track, order []int, displayIndex int, st Status, b
 	snap.Tracks = make([]SavedTrack, len(filtered))
 	for i, t := range filtered {
 		stTrack := SavedTrack{
-			Entry:      t.Entry,
-			ID:         t.ID,
-			Title:      t.Title,
-			Artist:     t.Artist,
-			Album:      t.Album,
-			Cover:      t.Cover,
-			Background: t.Background,
-			Motion:     t.Motion,
-			ArtistID:   t.ArtistID,
-			AlbumID:    t.AlbumID,
-			DurationMS: max(0, t.Duration.Milliseconds()),
+			Entry:          t.Entry,
+			ID:             t.ID,
+			Title:          t.Title,
+			Artist:         t.Artist,
+			Album:          t.Album,
+			Cover:          t.Cover,
+			Background:     t.Background,
+			Motion:         t.Motion,
+			ArtistID:       t.ArtistID,
+			AlbumID:        t.AlbumID,
+			DurationMS:     max(0, t.Duration.Milliseconds()),
+			StreamOverride: t.StreamOverride,
 		}
 		if t.Storefront != snap.Storefront {
 			stTrack.Storefront = t.Storefront
@@ -238,20 +242,21 @@ func (s Snapshot) Normalized() (tracks []Track, order []int, index int, st Statu
 		}
 		remap[i] = len(tracks)
 		tracks = append(tracks, Track{
-			Entry:      raw.Entry,
-			ID:         raw.ID,
-			Title:      raw.Title,
-			Artist:     raw.Artist,
-			Album:      raw.Album,
-			Cover:      raw.Cover,
-			Background: raw.Background,
-			Motion:     raw.Motion,
-			ArtistID:   raw.ArtistID,
-			AlbumID:    raw.AlbumID,
-			Storefront: sf,
-			Account:    acc,
-			Duration:   time.Duration(max(0, raw.DurationMS)) * time.Millisecond,
-			Origin:     orig,
+			Entry:          raw.Entry,
+			ID:             raw.ID,
+			Title:          raw.Title,
+			Artist:         raw.Artist,
+			Album:          raw.Album,
+			Cover:          raw.Cover,
+			Background:     raw.Background,
+			Motion:         raw.Motion,
+			ArtistID:       raw.ArtistID,
+			AlbumID:        raw.AlbumID,
+			Storefront:     sf,
+			Account:        acc,
+			Duration:       time.Duration(max(0, raw.DurationMS)) * time.Millisecond,
+			Origin:         orig,
+			StreamOverride: raw.StreamOverride,
 		})
 	}
 	n := len(tracks)

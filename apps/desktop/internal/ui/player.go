@@ -178,6 +178,50 @@ func (p *Playback) Snapshot(volume float64) listening.Snapshot {
 	return listening.BuildSnapshot(p.original, p.slots, st.Index, st, p.beforeMute, paneName(p.pane.Peek()))
 }
 
+// RememberStream makes an in-player rendition choice explicit for the active
+// queue occurrence. It is intentionally separate from AudioPreferences:
+// settings define the default for untouched tracks, while a manual choice
+// wins for this track on repeat and after queue restoration.
+func (p *Playback) RememberStream(target playerstate.StreamSwitch) bool {
+	if !playerstate.IsKnownStreamSlot(target.Slot) {
+		return false
+	}
+	st := p.State.Peek()
+	if st.ID == "" || st.Index < 0 || st.Index >= len(p.order.Peek()) {
+		return false
+	}
+	occ := st.Index
+	if listening.ValidOrder(p.slots, len(p.original)) {
+		occ = p.slots[st.Index]
+	}
+	if occ < 0 || occ >= len(p.original) || p.original[occ].ID != st.ID {
+		return false
+	}
+	p.original[occ].StreamOverride = target
+	display := slices.Clone(p.order.Peek())
+	display[st.Index].StreamOverride = target
+	p.order.Set(display)
+	return true
+}
+
+func streamOverridesForTracks(tracks []listening.Track) map[int]playerstate.StreamSwitch {
+	var overrides map[int]playerstate.StreamSwitch
+	for i, track := range tracks {
+		if !playerstate.IsKnownStreamSlot(track.StreamOverride.Slot) {
+			continue
+		}
+		if overrides == nil {
+			overrides = make(map[int]playerstate.StreamSwitch)
+		}
+		overrides[i] = track.StreamOverride
+	}
+	return overrides
+}
+
+func (p *Playback) StreamOverrides() map[int]playerstate.StreamSwitch {
+	return streamOverridesForTracks(p.original)
+}
+
 // DormantStart builds the queue and Start parameters needed to materialize a
 // live playback session from a restored dormant queue at displayIndex and pos.
 func (p *Playback) DormantStart(displayIndex int, pos time.Duration) ([]listening.Track, listening.Start, bool) {
@@ -199,13 +243,14 @@ func (p *Playback) DormantStart(displayIndex int, pos time.Duration) ([]listenin
 	occ := order[displayIndex]
 	t := q[occ]
 	start := listening.Start{
-		Index:      occ,
-		Shuffle:    st.Shuffle,
-		Repeat:     st.Repeat,
-		Position:   max(0, pos),
-		Origin:     t.Origin,
-		Account:    t.Account,
-		Storefront: t.Storefront,
+		Index:           occ,
+		Shuffle:         st.Shuffle,
+		Repeat:          st.Repeat,
+		StreamOverrides: p.StreamOverrides(),
+		Position:        max(0, pos),
+		Origin:          t.Origin,
+		Account:         t.Account,
+		Storefront:      t.Storefront,
 	}
 	if st.Shuffle {
 		start.Order = slices.Clone(order)
