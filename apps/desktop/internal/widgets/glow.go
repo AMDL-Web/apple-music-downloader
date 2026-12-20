@@ -158,11 +158,12 @@ func (b *backdropPaint) drawGlowOverBackdrop() func(*ui.Painter, ui.Rect) {
 var feather = MustCompileBackdrop(`package main
 
 var Ground vec4
+var Strength float
 
 func Fragment(dst vec4, pos vec2) vec4 {
 	t := clamp(pos.y/rectSize().y, 0, 1)
 	// Smootherstep has zero slope and curvature at both joins.
-	a := t*t*t*(t*(6*t-15)+10)
+	a := t*t*t*(t*(6*t-15)+10) * Strength
 	bg := backdropAt(pos)
 	if bg.a < 1 {
 		return finishBackdrop(Ground*a, dst.xy)
@@ -171,11 +172,30 @@ func Fragment(dst vec4, pos vec2) vec4 {
 }
 `)
 
+var (
+	featherGround   = feather.Uniform("Ground")
+	featherStrength = feather.Uniform("Strength")
+)
+
 // GroundFeather draws a vertical fade into an opaque ground, anchored to
 // the current box even while its height changes.
 func GroundFeather(ground s.Color) func(*ui.Painter, ui.Rect) {
-	v := feather.NewValues().Color(feather.Uniform("Ground"), ground)
+	return GroundFeatherAlpha(ground, nil)
+}
+
+// GroundFeatherAlpha draws GroundFeather scaled by alpha() in [0, 1],
+// allowing the mask to dissolve smoothly alongside a collapsing header.
+func GroundFeatherAlpha(ground s.Color, alpha func() float32) func(*ui.Painter, ui.Rect) {
+	v := feather.NewValues().Color(featherGround, ground).Float(featherStrength, 1)
 	return func(p *ui.Painter, r ui.Rect) {
+		strength := float32(1)
+		if alpha != nil {
+			strength = max(0, min(alpha(), 1))
+			if strength <= 0.001 {
+				return
+			}
+		}
+		v.Float(featherStrength, strength)
 		feather.Draw(p, r, shader.Options{Values: v})
 	}
 }

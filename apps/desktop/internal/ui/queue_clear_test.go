@@ -440,3 +440,142 @@ func TestQueueEmptyTabBelowHeroHasNoBackdropCutSeam(t *testing.T) {
 		prev = cur
 	}
 }
+
+// TestHomeToEmptyQueueHasNoTopBarBackdropSeam reproduces the sharp horizontal
+// seam at the titleBar bottom (y=52) when switching from a lit Home screen
+// (e.g. search results with an album palette) to an empty Queue screen.
+// Without a hero showcase, queue-stage must stay transparent so the fading
+// backdrop dissolves smoothly across the full 560-DIP height instead of being
+// clipped below the 52-DIP title bar.
+func TestHomeToEmptyQueueHasNoTopBarBackdropSeam(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		name string
+		dark bool
+		bg   string
+	}{
+		{name: "dark", dark: true, bg: "d8dce4"},
+		{name: "light", dark: false, bg: "2868d8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(remoteSettings())
+			if tc.dark {
+				a.Theme = "dark"
+			} else {
+				a.Theme = "light"
+			}
+			a.PageMotion = true
+			a.FlatBackdrop = false
+			a.Screen = ScreenHome
+			a.Store.Loaded = true
+			a.Store.SetOmniText("mygo")
+			a.Store.WantSearch("mygo")
+			a.Store.Search.Status = store.SearchReady
+			a.Store.Search.Result = &client.SearchResult{
+				Albums: &client.HitGroup{Items: []client.SearchHit{{
+					ID: "a1", Type: "album", Name: "Album One",
+					ArtistName: "Artist", ArtworkBgColor: tc.bg,
+				}}},
+			}
+			a.Sync()
+
+			tt := ui.NewTester(a.View, 1280, 800)
+			tt.SetScale(1)
+			tt.SetDark(tc.dark)
+			t.Cleanup(tt.Close)
+			for range 12 {
+				tt.Advance(20 * time.Millisecond)
+			}
+
+			a.Go(ScreenQueue)
+			a.Sync()
+
+			// Sample across the 52-DIP titleBar -> empty queue-stage boundary
+			// throughout the backdrop fade-out. Adjacent vertical pixels must
+			// follow the smooth Gaussian disc without a hard horizontal step.
+			for frame := range 25 {
+				tt.Advance(16 * time.Millisecond)
+				img := tt.Image()
+				for _, x := range []int{400, 620} {
+					above := img.RGBAAt(x, 49)
+					below := img.RGBAAt(x, 55)
+					step := max(absInt(int(above.R)-int(below.R)),
+						max(absInt(int(above.G)-int(below.G)), absInt(int(above.B)-int(below.B))))
+					if step > 3 {
+						t.Fatalf("frame %d (%s) at x=%d: sharp horizontal seam across titleBar/queue-stage boundary (y=49 rgb=%d,%d,%d vs y=55 rgb=%d,%d,%d, step=%d)",
+							frame, tc.name, x, above.R, above.G, above.B, below.R, below.G, below.B, step)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestQueueClearAllHasNoTitleBarBackdropSeam verifies that clearing all items
+// from a hero-lit Queue screen dissolves the header Ground mask in lockstep
+// with the collapsing header so no hard horizontal seam appears at y=52 while
+// the hero backdrop finishes fading out.
+func TestQueueClearAllHasNoTitleBarBackdropSeam(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = false
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabAll)
+
+	now := time.Now()
+	t1 := now.Add(-1 * time.Minute)
+	j1 := domain.Job{
+		ID: "j1", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "a1",
+		Title: "Album One", ArtistName: "Artist", Storefront: "jp",
+		ArtworkBgColor: "2868d8", TotalItems: 8, CompletedItems: 8,
+		CreatedAt: t1, UpdatedAt: t1, FinishedAt: &t1,
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+		Downloads:    []domain.Job{j1},
+	})
+	rec1 := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a1"}, Name: "Album One", By: "Artist", ResolvedAt: true, ActivityAt: t1}
+	rec1.State, rec1.TracksDone, rec1.TracksWanted = domain.RecordComplete, 8, 8
+	a.Store.SeedQueue([]store.Record{rec1})
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	t.Cleanup(tt.Close)
+	for range 15 {
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	// Clear All -> header collapses (220ms) while backdrop eases out (~450ms).
+	a.Store.ApplySnapshot(client.DownloadList{})
+	a.Store.SeedQueue(nil)
+	a.Sync()
+
+	for frame := range 35 {
+		tt.Advance(16 * time.Millisecond)
+		img := tt.Image()
+		// x=1020 is an open background column clear of latestHero's cover and
+		// copy; once the header finishes collapsing (frame >= 15, ~240ms),
+		// x=400 is also bare background over the fading backdrop.
+		xs := []int{1020}
+		if frame >= 15 {
+			xs = append(xs, 400)
+		}
+		for _, x := range xs {
+			above := img.RGBAAt(x, 49)
+			below := img.RGBAAt(x, 55)
+			step := max(absInt(int(above.R)-int(below.R)),
+				max(absInt(int(above.G)-int(below.G)), absInt(int(above.B)-int(below.B))))
+			if step > 3 {
+				t.Fatalf("frame %d at x=%d: sharp seam at y=52 during Clear All (y=49 rgb=%d,%d,%d vs y=55 rgb=%d,%d,%d, step=%d)",
+					frame, x, above.R, above.G, above.B, below.R, below.G, below.B, step)
+			}
+		}
+	}
+}
