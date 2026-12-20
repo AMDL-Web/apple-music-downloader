@@ -274,7 +274,7 @@ type App struct {
 	// focusField asks home to put the keyboard in its field as it builds
 	// it, in the view that does: a render beside the window binds the
 	// field too, which an unaddressed Handle.Focus refuses.
-	focusField bool
+	focusField            bool
 	set                   settingsForm
 	mobileSettingsPending string
 	su                    setupForm

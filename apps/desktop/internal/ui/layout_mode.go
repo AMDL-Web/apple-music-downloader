@@ -447,7 +447,7 @@ func (a *App) mobileHeaderBar(key, backLabel, title string, onBack func(), right
 		style.BorderColor(adaptiveInk.Line),
 		style.BorderWidth(0, 0, 1, 0),
 	).Children(func() {
-		back := button(buttonGhost, backLabel, icBack).Key(key + "-back").Style(
+		back := button(buttonGhost, backLabel, icBack).Key(key+"-back").Style(
 			style.Height(36), style.NoShrink(true),
 		)
 		back.OnClick(onBack)

@@ -801,7 +801,7 @@ func (st *spatialStageState) paint(paint *ui.Painter, r ui.Rect) {
 		// Keep 3D studio monitors and floating sound objects strictly below the
 		// 60px top glass bar so foreground objects never collide with top pills.
 		topClear, bottomClear := float32(64), float32(0)
-		if w := ui.Current().Size().Get().Width; w < 700 {
+		if r.W < 700 {
 			// nowPlaying applies the platform safe-area padding to the stage
 			// parent, so the canvas rect already excludes those insets here.
 			topClear = 64

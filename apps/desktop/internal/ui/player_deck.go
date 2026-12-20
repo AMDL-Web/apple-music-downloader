@@ -504,7 +504,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 					}
 					ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
 						artwork = a.deckCover(coverSize, travel, func() bool { return true })
-						ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center)).Children(func() { a.playingDeck(coverSize) })
+						ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Start)).Children(func() { a.playingDeck(coverSize) })
 					})
 				})
 				ui.Show(func() bool { return !isSpatial() }, portraitDock)

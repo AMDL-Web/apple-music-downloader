@@ -418,6 +418,14 @@ func (a *App) findSettingsPage(sec string) (settingsPage, settingsNavGroup, bool
 
 func (a *App) mobileSettings(width func() float32, available func() bool) {
 	a.watchSettingsPolling()
+	ui.Watch(a.mobileSettingsSection, func(sec, _ string) {
+		if sec == "" {
+			return
+		}
+		if page, _, ok := a.findSettingsPage(sec); ok && a.set.pageSig != nil && a.set.pageSig.Peek() != page.id {
+			a.set.pageSig.Set(page.id)
+		}
+	})
 	ui.DynamicOn(a.mobileSettingsSection, func(sec string) {
 		if sec == "" {
 			a.mobileSettingsIndex(available)
@@ -427,10 +435,6 @@ func (a *App) mobileSettings(width func() float32, available func() bool) {
 		if !ok {
 			a.mobileSettingsIndex(available)
 			return
-		}
-		// Keep pageSig aligned so sections like playback run their Inspect effect.
-		if a.set.pageSig != nil && a.set.pageSig.Peek() != page.id {
-			a.set.pageSig.Set(page.id)
 		}
 		a.mobileSettingsDetail(sec, page, group.backend, width, available)
 	})
@@ -647,7 +651,7 @@ func (a *App) mobileSettingsNavRow(p settingsPage) {
 		target = "status"
 	}
 	title := p.label()
-	it := ui.ButtonBase().Key("mobile-nav-" + target).Label(title).Style(
+	it := ui.ButtonBase().Key("mobile-nav-"+target).Label(title).Style(
 		style.Width(style.Fill), style.MinHeight(46), style.Padding(0, 14), style.Gap(12),
 		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
 		style.Hover(style.Background(adaptiveInk.Track)),

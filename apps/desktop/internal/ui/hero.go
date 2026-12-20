@@ -412,7 +412,7 @@ func (a *App) collectionHeroMobile(hcLive *heroColorsLive, spec func() heroSpec,
 				if kicker == "" {
 					return
 				}
-				label(kicker).Key("kicker:" + kicker).Style(style.TextColor(labelCol), style.TextAlign(style.Center))
+				label(kicker).Key("kicker:"+kicker).Style(style.TextColor(labelCol), style.TextAlign(style.Center))
 			})
 			ui.DynamicOn(func() string {
 				return spec().title
