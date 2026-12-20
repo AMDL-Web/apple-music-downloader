@@ -14,9 +14,9 @@ import (
 
 func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 	ui.TakeTurn(t)
-	prevMode := lyricBlurModeForTest
-	lyricBlurModeForTest = lyricBlurPrebaked
-	t.Cleanup(func() { lyricBlurModeForTest = prevMode })
+	prevForce := lyricForcePrebakedForTest
+	lyricForcePrebakedForTest = true
+	t.Cleanup(func() { lyricForcePrebakedForTest = prevForce })
 
 	line := listening.Line{
 		At:          0,
@@ -115,6 +115,21 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 		t.Fatalf("unexpected extra bake on steady translation frame: bakes=%d", rb.bakes)
 	}
 
+	// 3b. Changing HiDPI scale (1x -> 2x) rebakes near tier at native 2x Retina
+	// resolution and caches it across steady frames.
+	tt.SetScale(2)
+	tt.Frame()
+	if rb.bakes != 3 {
+		t.Fatalf("expected rebake on display scale change 1x->2x, got bakes=%d", rb.bakes)
+	}
+	if w1, _ := rb.blur1.Size(); w1 < rb.key.wDIP*2 {
+		t.Fatalf("expected 2x near-tier canvas width >= %d, got %d", rb.key.wDIP*2, w1)
+	}
+	tt.Frame()
+	if rb.bakes != 3 {
+		t.Fatalf("unexpected extra bake on steady 2x frame: bakes=%d", rb.bakes)
+	}
+
 	// 4. Active syllable halo also bakes exactly once across advancing timestamps.
 	haloTT := ui.NewTester(func() {
 		ui.Box().Style(s.Width(w), s.Height(h)).Draw(func(p *ui.Painter, r ui.Rect) {
@@ -139,9 +154,9 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 		t.Fatalf("halo rebaked on second frame: haloBakes=%d", rb.haloBakes)
 	}
 
-	// 5. On pure CPU software fallback (lyricBlurAuto + !paint.Accelerated()),
-	// paintDepth degrades cleanly to crisp text with zero shader bakes.
-	lyricBlurModeForTest = lyricBlurAuto
+	// 5. On pure CPU software fallback (!paint.Accelerated()), paintDepth
+	// degrades cleanly to crisp text with zero shader bakes.
+	lyricForcePrebakedForTest = false
 	cpuRB := &lyricRowBlur{}
 	cpuTT := ui.NewTester(func() {
 		ui.Box().Style(s.Width(w), s.Height(h)).Draw(func(p *ui.Painter, r ui.Rect) {
