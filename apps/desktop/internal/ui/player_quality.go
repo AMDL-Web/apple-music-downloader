@@ -347,6 +347,56 @@ func trackStreamsKey(t listening.Track, fallbackID string) string {
 	return t.Account + "\x00" + t.Storefront + "\x00" + id
 }
 
+func (a *App) syncTrackStreams(t listening.Track, probe bool) {
+	p := a.Player
+	if p == nil {
+		return
+	}
+	key := trackStreamsKey(t, t.ID)
+	if key == "" {
+		if p.streamsCancel != nil {
+			p.streamsCancel()
+			p.streamsCancel = nil
+		}
+		p.streamsSong = ""
+		p.streamsSig.Set(nil)
+		p.streamsLoading.Set(false)
+		p.streamsResolved.Set("")
+		p.streamsFailed.Set("")
+		return
+	}
+	if cached, ok := p.streamsCache[key]; ok {
+		if p.streamsSong == key && p.streamsResolved.Peek() == key {
+			return
+		}
+		if p.streamsCancel != nil && p.streamsSong != key {
+			p.streamsCancel()
+			p.streamsCancel = nil
+		}
+		p.streamsSong = key
+		p.streamsSig.Set(cached)
+		p.streamsLoading.Set(false)
+		p.streamsFailed.Set("")
+		p.streamsResolved.Set(key)
+		return
+	}
+	if !probe {
+		if p.streamsSong != key {
+			if p.streamsCancel != nil {
+				p.streamsCancel()
+				p.streamsCancel = nil
+			}
+			p.streamsSong = key
+			p.streamsSig.Set(nil)
+			p.streamsLoading.Set(false)
+			p.streamsResolved.Set("")
+			p.streamsFailed.Set("")
+		}
+		return
+	}
+	a.ensureTrackStreams(t)
+}
+
 func (a *App) ensureTrackStreams(t listening.Track) {
 	p := a.Player
 	key := trackStreamsKey(t, t.ID)
@@ -354,9 +404,18 @@ func (a *App) ensureTrackStreams(t listening.Track) {
 		return
 	}
 	if cached, ok := p.streamsCache[key]; ok {
+		if p.streamsSong == key && p.streamsResolved.Peek() == key {
+			return
+		}
+		if p.streamsCancel != nil && p.streamsSong != key {
+			p.streamsCancel()
+			p.streamsCancel = nil
+		}
 		p.streamsSong = key
 		p.streamsSig.Set(cached)
 		p.streamsLoading.Set(false)
+		p.streamsFailed.Set("")
+		p.streamsResolved.Set(key)
 		return
 	}
 	if p.streamsSong == key && p.streamsLoading.Peek() {
@@ -368,9 +427,12 @@ func (a *App) ensureTrackStreams(t listening.Track) {
 	}
 	p.streamsSong = key
 	p.streamsSig.Set(nil)
+	p.streamsResolved.Set("")
+	p.streamsFailed.Set("")
 	fetch := p.TrackStreams
 	if fetch == nil {
 		p.streamsLoading.Set(false)
+		p.streamsFailed.Set(key)
 		return
 	}
 	p.streamsLoading.Set(true)
@@ -388,13 +450,20 @@ func (a *App) ensureTrackStreams(t listening.Track) {
 				return
 			}
 			p.streamsLoading.Set(false)
-			if err == nil && streams != nil {
+			if err == nil {
+				if streams == nil {
+					streams = []playerstate.TrackStream{}
+				}
 				if len(p.streamsCache) > 64 {
 					clear(p.streamsCache)
 				}
 				p.streamsCache[key] = streams
 				p.streamsSig.Set(streams)
+				p.streamsFailed.Set("")
+				p.streamsResolved.Set(key)
+				return
 			}
+			p.streamsFailed.Set(key)
 		})
 	}()
 }
@@ -444,11 +513,6 @@ func (a *App) qualityBadge() {
 		if nextID != prevID {
 			open.Set(false)
 			moreMode.Set(false)
-			if p.streamsCancel != nil {
-				p.streamsCancel()
-				p.streamsCancel = nil
-			}
-			p.streamsLoading.Set(false)
 		}
 	})
 	ui.Watch(open.Get, func(isOpen, _ bool) {

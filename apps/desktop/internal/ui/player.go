@@ -32,6 +32,7 @@ type Playback struct {
 	current                    *ui.Signal[listening.Track]
 	playing, expanded, present *ui.Signal[bool]
 	pane                       *ui.Signal[playerPane]
+	lastDeckPane               playerPane
 	origin                     ui.Element
 	beforeMute                 float64
 	preferredStream            playerstate.StreamSwitch
@@ -52,6 +53,8 @@ type Playback struct {
 	streamsCache               map[string][]playerstate.TrackStream
 	streamsSig                 *ui.Signal[[]playerstate.TrackStream]
 	streamsLoading             *ui.Signal[bool]
+	streamsResolved            *ui.Signal[string]
+	streamsFailed              *ui.Signal[string]
 	streamsSong                string
 	streamsCancel              context.CancelFunc
 	qualityOrder               qualityOrderDrag
@@ -68,13 +71,15 @@ func NewPlayback() *Playback {
 		Available:  ui.NewSignal(false),
 		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playerstate.Details](nil),
 		State: ui.NewSignalFunc(listening.Status{}, nil), current: ui.NewSignal(listening.Track{}),
-		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane),
+		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), lastDeckPane: lyricsPane,
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 		RemoteSource: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
 		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""),
-		streamsCache:   map[string][]playerstate.TrackStream{},
-		streamsSig:     ui.NewSignalFunc([]playerstate.TrackStream(nil), nil),
-		streamsLoading: ui.NewSignal(false),
+		streamsCache:    map[string][]playerstate.TrackStream{},
+		streamsSig:      ui.NewSignalFunc([]playerstate.TrackStream(nil), nil),
+		streamsLoading:  ui.NewSignal(false),
+		streamsResolved: ui.NewSignal(""),
+		streamsFailed:   ui.NewSignal(""),
 	}
 }
 
@@ -154,6 +159,9 @@ func (p *Playback) Restore(snap listening.Snapshot) bool {
 	}
 	if pane, ok := parsePaneName(snap.Pane); ok {
 		p.pane.Set(pane)
+		if pane != spatialPane {
+			p.lastDeckPane = pane
+		}
 	}
 	tracks, order, _, st, ok := snap.Normalized()
 	if !ok {
@@ -457,6 +465,7 @@ func (p *Playback) Clear() {
 	p.order.Set(nil)
 	p.expanded.Set(false)
 	p.pane.Set(lyricsPane)
+	p.lastDeckPane = lyricsPane
 	p.SwitchingStream.Set("")
 	if p.streamsCancel != nil {
 		p.streamsCancel()
@@ -466,6 +475,8 @@ func (p *Playback) Clear() {
 	clear(p.streamsCache)
 	p.streamsSig.Set(nil)
 	p.streamsLoading.Set(false)
+	p.streamsResolved.Set("")
+	p.streamsFailed.Set("")
 	p.applyStatus(listening.Status{})
 }
 
@@ -737,6 +748,7 @@ func (a *App) pageQueue(page *store.AlbumPage, index int, byAdam map[string]*dom
 				Storefront: firstNonEmptyStr(store.LinkStorefront(t.URL), sf), Account: page.From.Account,
 				AlbumID: songAlbumID(albumID, t.ID, t.URL), ArtistID: artistID,
 				Duration: time.Duration(t.DurationMS) * time.Millisecond, Origin: origin,
+				Atmos: listening.AtmosHintFromTraits(t.AudioTraits),
 			})
 		}
 	}
@@ -801,7 +813,8 @@ func (a *App) playSong(h client.SearchHit, account string) {
 	t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
 		Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Account: account,
 		Storefront: firstNonEmptyStr(a.Store.PlaybackStorefront(h.URL, account), a.Store.SearchRegion()),
-		Duration:   time.Duration(h.DurationMS) * time.Millisecond}
+		Duration:   time.Duration(h.DurationMS) * time.Millisecond,
+		Atmos:      listening.AtmosHintFromTraits(h.AudioTraits)}
 	t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
 	a.Player.play([]listening.Track{t}, 0)
 }
