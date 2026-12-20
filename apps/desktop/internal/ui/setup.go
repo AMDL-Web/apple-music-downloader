@@ -51,9 +51,9 @@ type setupForm struct {
 	// into signing in with their own Apple ID from the setup ready screen.
 	forceSignIn bool
 	rwAddr      string
-	rwToken           string
-	rwSaving          bool
-	rwErr             string
+	rwToken     string
+	rwSaving    bool
+	rwErr       string
 
 	// upgrade holds pre-2.4 local wrapper leftovers when the one-time v2.3 ->
 	// v2.4 migration guide is shown before starting the embedded backend.
