@@ -482,7 +482,7 @@ func (a *App) flightQ(_ ui.Element) {
 	f.still = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 
 	initQ := f.q
-	if a.Screen == ScreenAlbum && (!a.PageMotion || f.instant) {
+	if a.Screen == ScreenAlbum && (!a.PageMotion || f.instant || a.isPhoneNow()) {
 		initQ = 1
 	} else if a.Screen != ScreenAlbum && !f.moving && f.q == 0 {
 		initQ = 0
@@ -567,7 +567,7 @@ func (a *App) syncFlight(now time.Time) {
 		}
 	}
 
-	if !a.PageMotion || f.instant {
+	if !a.PageMotion || f.instant || a.isPhoneNow() {
 		target := float32(0)
 		if inPage {
 			target = 1
@@ -751,7 +751,7 @@ func (a *App) stepFlight(now time.Time) bool {
 	switch {
 	case waitingClose:
 		f.fadeFrom, f.fadeTo = f.q, f.q
-	case !a.PageMotion || f.instant:
+	case !a.PageMotion || f.instant || a.isPhoneNow():
 		f.instant = false
 		f.closeWait = 0
 		f.anim.Jump(target)

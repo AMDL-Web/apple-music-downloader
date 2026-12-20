@@ -201,7 +201,13 @@ func albumProgressFn(readJob func() *store.Job, key string, h float32, ink, trac
 			ui.Show(resolvingMemo.Get, func() {
 				metaText(locales.DetailResolvingTracks(), size).Style(s.TextColor(text), s.SingleLine(true))
 			}, func() {
-				metaTextFn(finishedText.Get, size).Style(s.TextColor(text), s.SingleLine(true), s.NoShrink(true))
+				metaTextFn(finishedText.Get, size).Style(
+					s.TextColor(text),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+					s.Shrink(1),
+					s.MinWidth(0),
+				)
 				ui.Show(hasWait.Get, func() {
 					metaTextFn(func() string {
 						if w := waitText.Get(); w != "" {
@@ -373,17 +379,17 @@ const (
 	trackPadY  = 11 - trackInset
 )
 
-// pageWidth is the width of the page beside the sidebar.
+// pageWidth is the width of the page beside the sidebar when pushed open.
 func (a *App) pageWidth() float32 {
 	c := a.uiCtx()
 	w := c.Size().Get().Width
 	if a.sig.ready {
-		if a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup {
+		if a.sidebarPushOpen() {
 			w -= sidebarWidth
 		}
 		return w
 	}
-	if a.SidebarShown() {
+	if a.SidebarShown() && w >= tabletOverlayBreakpoint {
 		w -= sidebarWidth
 	}
 	return w
@@ -957,6 +963,221 @@ func (a *App) activity(jobID string, width func() float32) {
 			return a.BrowserFiles == nil && j != nil && savedDir(j) != ""
 		}, func() {
 			ui.Column().Style(s.Gap(4), s.Padding(10, 0, 0, 0), s.BorderColor(adaptiveInk.Line), s.BorderWidth(1, 0, 0, 0)).Children(func() {
+				label(locales.DetailSavedTo())
+				ui.Text(func() string {
+					_ = a.jobRev(jobID)
+					j := curJob()
+					if j == nil {
+						return ""
+					}
+					return savedDir(j)
+				}).Style(s.Font(MonoFont), s.FontSize(11), s.TextColor(adaptiveInk.Muted))
+			})
+		})
+	})
+}
+
+// mobileStageBar renders a slim 3 DIP inline progress bar underneath a track
+// title on narrow phone screens.
+func mobileStageBar(itemFn func() *domain.JobItem, accent func() s.Color) {
+	widgets.ShowStageBar("bar-mobile", func() widgets.StageBar {
+		it := itemFn()
+		if it == nil {
+			return widgets.StageBar{}
+		}
+		col := accent()
+		if itemWaitActive(it) != nil {
+			col = adaptiveInk.Warn
+		}
+		return widgets.StageBar{
+			Stages:        progress.ItemStages(*it),
+			Color:         col,
+			Track:         adaptiveInk.Track,
+			Running:       itemRunning(it),
+			Indeterminate: progress.Indeterminate(*it),
+			Failed:        it.Status == domain.ItemFailed,
+			Bad:           adaptiveInk.Bad,
+			Finished:      true,
+			Done:          adaptiveInk.Fg.Alpha(0.85),
+			Height:        3,
+		}
+	})
+}
+
+// trackRowMobile renders one job item row for phone Album Detail inside the
+// unified vertical ScrollView.
+func (a *App) trackRowMobile(initial domain.JobItem, accent func() s.Color) {
+	itemID := initial.ID
+	findItem := func() (jobID string, it domain.JobItem) {
+		j := a.Store.Detail()
+		if j == nil {
+			return "", initial
+		}
+		items := a.Store.JobItems(j.ID)
+		for i := range items {
+			if items[i].ID == itemID {
+				return j.ID, items[i]
+			}
+		}
+		return j.ID, initial
+	}
+	subSelf := func() domain.JobItem {
+		_ = a.sig.revJobStatus.Get()
+		jobID, it := findItem()
+		if jobID != "" {
+			_ = a.itemRev(jobID, itemID)
+		}
+		return it
+	}
+	ui.Column().Key(itemID).Style(
+		s.Width(s.Fill),
+		s.Padding(trackInset, 0, trackInset, 0),
+		s.BorderColor(adaptiveInk.Line),
+		s.BorderWidth(0, 0, 1, 0),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Gap(10),
+			s.Padding(trackPadY, 4),
+			s.Align(s.Center),
+			s.Radius(radiusControl),
+			s.Background(func() s.Color {
+				it := subSelf()
+				if itemWaitActive(&it) != nil {
+					return adaptiveInk.WarnSoft.Alpha(0.55)
+				}
+				if trackLit(&it) {
+					return adaptiveInk.AccentSoft.Alpha(0.45)
+				}
+				return s.Transparent
+			}),
+		).Children(func() {
+			n := monoFn(func() string {
+				return fmt.Sprint(subSelf().Index)
+			}, 12).Style(s.TextColor(adaptiveInk.Faint), s.Width(trackNumberMobile), s.NoShrink(true), s.TextAlign(s.Center))
+			a.playerNumber(n, initial.AdamID, -1, itemID, func() bool {
+				it := subSelf()
+				return !jobItemRightsRestricted(&it)
+			})
+			ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MinHeight(trackNamesHeight), s.Gap(3), s.Justify(s.Center)).Children(func() {
+				ui.Text(func() string { return subSelf().Title }).Style(
+					s.FontSize(13.5), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"),
+					s.TextColor(func() s.Color {
+						it := subSelf()
+						if jobItemRightsRestricted(&it) {
+							return adaptiveInk.Muted
+						}
+						return adaptiveInk.Fg
+					}),
+				)
+				subText := func() string {
+					_ = a.sig.etaTick.Get()
+					it := subSelf()
+					return a.trackSubText(&it)
+				}
+				ui.Show(func() bool { return subText() != "" }, func() {
+					metaTextFn(subText, 11).Style(
+						s.TextColor(func() s.Color {
+							it := subSelf()
+							if itemWaitActive(&it) != nil {
+								return adaptiveInk.Warn
+							}
+							if it.Status == domain.ItemFailed {
+								return adaptiveInk.Bad
+							}
+							return adaptiveInk.Muted
+						}),
+						s.SingleLine(true), s.Ellipsis("…"),
+					)
+				})
+				ui.Show(func() bool {
+					it := subSelf()
+					return itemRunning(&it)
+				}, func() {
+					mobileStageBar(func() *domain.JobItem {
+						it := subSelf()
+						return &it
+					}, accent)
+				})
+			})
+			ui.Row().Style(s.NoShrink(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+				dur := func() string { return a.songLength(subSelf().DurationMS) }
+				ui.Show(func() bool { return dur() != "" }, func() {
+					monoFn(dur, 11.5).Style(s.TextColor(adaptiveInk.Muted), s.NoShrink(true))
+				})
+				disp := func() trackStateDisp {
+					it := subSelf()
+					return trackStateDisplay(&it)
+				}
+				ui.Box().Style(s.Width(20), s.Height(trackControl), s.Align(s.Center), s.Justify(s.Center)).
+					Tooltip(func() string { return disp().text }).
+					Children(func() {
+						ui.Icon(func() *ui.SVG { return disp().ic }).Style(
+							s.FontSize(13.5),
+							s.TextColor(func() s.Color { return disp().col }),
+						)
+					})
+			})
+		})
+	})
+}
+
+// activityMobile renders full-width job activity entries inline inside the
+// unified phone vertical ScrollView ("album-mobile").
+func (a *App) activityMobile(jobID string) {
+	curJob := func() *store.Job {
+		if j := a.Store.Detail(); j != nil && j.ID == jobID {
+			return j
+		}
+		return a.Store.Job(jobID)
+	}
+	items := ui.NewMemoFunc(func() []activityEntry {
+		_ = a.sig.revActivity.Get()
+		_ = a.jobRev(jobID)
+		j := curJob()
+		if j == nil {
+			return nil
+		}
+		n := len(j.Activity)
+		out := make([]activityEntry, n)
+		for i, ev := range j.Activity {
+			ek := ev.ID()
+			if ek == 0 {
+				ek = -int64(n - i)
+			}
+			out[i] = activityEntry{key: ek, ev: ev}
+		}
+		return out
+	}, func(a, b []activityEntry) bool {
+		return slices.EqualFunc(a, b, func(x, y activityEntry) bool {
+			return x.key == y.key && x.ev.Kind == y.ev.Kind && x.ev.Text == y.ev.Text && x.ev.At.Equal(y.ev.At)
+		})
+	})
+
+	ui.Column().Key("activity-mobile").Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.For(items.Get, func(e activityEntry) int64 { return e.key }, func(e activityEntry) {
+			ev := e.ev
+			ui.Row().Key(e.key).Style(
+				s.Width(s.Fill), s.Padding(8, 0), s.Gap(10), s.Align(s.Start),
+				s.BorderColor(adaptiveInk.Line), s.BorderWidth(0, 0, 1, 0),
+			).Children(func() {
+				mono(format.Seconds(ev.At), 11).Style(s.TextColor(adaptiveInk.Faint), s.Width(58), s.NoShrink(true))
+				col := adaptiveInk.Fg
+				switch ev.Kind {
+				case store.ActivityWarn:
+					col = adaptiveInk.Warn
+				case store.ActivityFailed:
+					col = adaptiveInk.Bad
+				}
+				ui.Text(ev.Text).Style(s.FontSize(12.5), s.LineHeight(1.38), s.TextColor(col), s.Grow(1), s.Shrink(1), s.MinWidth(0))
+			})
+		})
+		ui.Show(func() bool {
+			_ = a.jobRev(jobID)
+			j := curJob()
+			return a.BrowserFiles == nil && j != nil && savedDir(j) != ""
+		}, func() {
+			ui.Column().Style(s.Gap(4), s.Padding(12, 0, 0, 0)).Children(func() {
 				label(locales.DetailSavedTo())
 				ui.Text(func() string {
 					_ = a.jobRev(jobID)

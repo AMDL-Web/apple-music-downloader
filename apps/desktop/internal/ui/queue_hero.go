@@ -24,8 +24,11 @@ func (a *App) hero(initial *store.Job, compact bool) {
 		}
 		return initial
 	}
+	phone := ui.Untrack(a.isPhone)
 	size := float32(heroCover)
-	if compact {
+	if phone {
+		size = heroCoverPhone
+	} else if compact {
 		size = heroCoverBarred
 	}
 	c := ui.Current()
@@ -35,9 +38,13 @@ func (a *App) hero(initial *store.Job, compact bool) {
 		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)
 		return heroColorsFor(jobPalette(j, hasVideo), a.rawTokens(c))
 	})
+	padTop, padX, padBot, gap := float32(18), float32(28), float32(24), float32(28)
+	if phone {
+		padTop, padX, padBot, gap = 14, 16, 16, 14
+	}
 	// The words line up with the cover at its top and its bottom: the names
 	// at the top, the bar at the bottom, the percent and the buttons as well.
-	ui.Row().Style(s.Padding(18, 28, 24, 28), s.Gap(28), s.Align(s.Stretch)).Children(func() {
+	ui.Row().Style(s.Padding(padTop, padX, padBot, padX), s.Gap(gap), s.Align(s.Stretch)).Children(func() {
 		a.heroCover(curJob, size, compact, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.revJobStatus.Get()
@@ -202,6 +209,8 @@ func (a *App) hero(initial *store.Job, compact bool) {
 const (
 	heroCover, heroCoverCompact = 196, 88
 	heroCoverBarred             = 132
+	heroCoverPhone              = 96
+	heroCoverLatestPhone        = 80
 	heroTitle, heroTitleCompact = 42, 24
 	heroBy                      = 15
 )
@@ -305,7 +314,7 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 			return displaySpan(curJob().Name(), size)
 		}, from, partTitle, hc.title.Get, lines)
 	})
-	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+	renderArtist := func() {
 		a.inScreen(ScreenQueue, func() {
 			byline := a.jobByline(curJob)
 			// Resolve the inline link color at paint time. Binding animated
@@ -320,7 +329,18 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 				}, from, partArtist, hc.meta.Get, 1)
 			})
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+	}
+	renderTags := func(wrap bool) {
+		tagGap := float32(10)
+		attrs := []s.Attr{s.Align(s.Center)}
+		if wrap {
+			tagGap = 6
+			attrs = append(attrs, s.Wrap(true), s.MaxWidth(s.Fill))
+		} else {
+			attrs = append(attrs, s.NoShrink(true))
+		}
+		attrs = append(attrs, s.Gap(tagGap))
+		ui.Row().Style(attrs...).Children(func() {
 			type heroTagsKey struct {
 				quality, tracks, alac, fb string
 				fbWarn                    bool
@@ -367,7 +387,7 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 				}
 				n := a.heroTrackCount(j)
 				if n > 0 {
-					trail := ui.Row().Key("hero-tags-trail").Style(s.Gap(10), s.Align(s.Center), s.NoShrink(true))
+					trail := ui.Row().Key("hero-tags-trail").Style(s.Gap(tagGap), s.Align(s.Center), s.NoShrink(true))
 					a.flyHeroTrailTags(trail, from)
 					trail.Children(func() {
 						// The page has no place for it: it rides beside the
@@ -376,6 +396,21 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 					})
 				}
 			})
+		})
+	}
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		if phone {
+			// Give the artist its own full-width line above wrapped badges so
+			// codec/count pills never crush the artist name on narrow phones.
+			ui.Column().Style(s.Gap(6), s.MinWidth(0), s.Width(s.Fill)).Children(func() {
+				renderArtist()
+				renderTags(true)
+			})
+			return
+		}
+		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+			renderArtist()
+			renderTags(false)
 		})
 	})
 }

@@ -657,11 +657,19 @@ func (a *App) tunePanel() {
 			ui.DynamicOn(func() bool {
 				_ = a.sig.revTune.Get()
 				return t.minimized
-			}, func(min bool) {
-				if min {
+			}, func(minimized bool) {
+				if minimized {
 					pill := ui.ButtonBase().Key("motion-debugger-pill").Label("Expand motion debugger").Style(
 						style.Attach(style.AnchorBottomRight, style.AnchorBottomRight),
-						style.Right(16), style.Bottom(16), style.Height(30),
+						style.Dynamic(func() style.Attr {
+							right := float32(16)
+							if a.isPhone() {
+								right = 12
+							}
+							bottom := max(float32(16), a.overlayBottomInset()+12)
+							return style.Of(style.Right(right), style.Bottom(bottom))
+						}),
+						style.Height(30),
 						style.Padding(0, 12), style.Gap(7), style.Radius(radiusFull),
 						style.Align(style.Center), style.Cursor(style.CursorPointer),
 						style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
@@ -696,7 +704,19 @@ func (a *App) tunePanel() {
 
 				ui.Column().Key("motion-debugger").Style(
 					style.Attach(style.AnchorBottomRight, style.AnchorBottomRight),
-					style.Right(16), style.Bottom(16), style.Width(tunePanelWidth),
+					style.Dynamic(func() style.Attr {
+						winW := a.winWidth()
+						w := float32(tunePanelWidth)
+						if winW > 0 {
+							w = max(float32(180), min(w, winW-24))
+						}
+						right := float32(16)
+						if a.isPhone() {
+							right = 12
+						}
+						bottom := max(float32(16), a.overlayBottomInset()+12)
+						return style.Of(style.Right(right), style.Bottom(bottom), style.Width(w))
+					}),
 					style.Padding(12), style.Gap(10), style.Radius(radiusCard),
 					style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 					style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.34)}),
@@ -852,17 +872,26 @@ func msFloat(d time.Duration) float64 {
 func (a *App) motionScrubTrack() {
 	r := &a.tune.rec
 	const (
-		w     = float32(tuneScrubTrackW)
 		thumb = float32(12)
 		pad   = thumb / 2
-		span  = w - thumb
 	)
+	trackW := ui.NewSignal(float32(tuneScrubTrackW))
+	spanFn := func() float32 {
+		return max(1, trackW.Get()-thumb)
+	}
 	track := ui.Box().Key("motion-scrubber").Style(
-		style.Width(w), style.Height(20),
+		style.Width(style.Fill), style.Height(20),
 		style.Cursor(style.CursorPointer),
 	)
+	trackSize := track.Size()
+	ui.Watch(trackSize.Get, func(sz, _ ui.Size) {
+		if sz.Width > 0 {
+			trackW.Set(sz.Width)
+		}
+	})
 	dragging := false
 	setAt := func(x float32) {
+		span := max(1, trackW.Peek()-thumb)
 		a.scrubMotionToFrac((x - pad) / span)
 	}
 	track.OnPointer(func(ev ui.PointerEvent) {
@@ -900,7 +929,7 @@ func (a *App) motionScrubTrack() {
 		ui.Box().Style(
 			style.Position(style.Absolute), style.Left(pad),
 			style.Top(8), style.Height(4), style.Radius(2),
-			style.Width(func() style.Length { return style.Px(frac() * span) }),
+			style.Width(func() style.Length { return style.Px(frac() * spanFn()) }),
 			style.Background(func() style.Color {
 				_ = a.sig.revTune.Get()
 				if r.isRecording() {
@@ -912,7 +941,7 @@ func (a *App) motionScrubTrack() {
 		ui.Show(hasData, func() {
 			ui.Box().Style(
 				style.Position(style.Absolute),
-				style.Left(func() style.Length { return style.Offset(frac() * span) }),
+				style.Left(func() style.Length { return style.Offset(frac() * spanFn()) }),
 				style.Top(4), style.Width(thumb), style.Height(thumb),
 				style.Radius(pad), style.Background(adaptiveInk.Fg),
 				style.Shadow(style.BoxShadow{Y: 1, Blur: 3, Color: style.RGBA(0, 0, 0, 0.35)}),

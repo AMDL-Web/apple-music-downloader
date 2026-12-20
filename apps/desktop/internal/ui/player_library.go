@@ -15,8 +15,15 @@ import (
 )
 
 // Library buttons start playback, never control the current session. Only
-// keyboard focus should keep them visible once the pointer leaves.
-func libraryPlayButton(label string) ui.Element {
+// keyboard focus should keep them visible once the pointer leaves on desktop;
+// touch screens keep them subtly visible so playback stays discoverable.
+func libraryPlayButton(label string, touch bool) ui.Element {
+	if touch {
+		return ui.ButtonBase().Key("library-play").Label(label).Style(
+			s.Position(s.Absolute), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Opacity(0.88),
+		)
+	}
 	return ui.ButtonBase().Key("library-play").Label(label).Style(
 		s.Position(s.Absolute), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)),
@@ -34,7 +41,7 @@ func (a *App) appleSongPlay(item func() domain.AppleLibraryItem) {
 			ArtistName: it.ArtistName, AlbumName: it.AlbumName, ArtworkURL: it.ArtworkURL, DurationMS: it.DurationMS,
 		}
 		ui.Show(func() bool { return a.canPlaySong(h) }, func() {
-			libraryPlayButton(locales.PlayerPlay()).Description(h.Name).OnClick(func() { a.playSong(h, a.appleLibraryAccount()) }).
+			libraryPlayButton(locales.PlayerPlay(), a.isTouch()).Description(h.Name).OnClick(func() { a.playSong(h, a.appleLibraryAccount()) }).
 				Style(s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Radius(radiusInner),
 					s.Background(s.RGBA(0, 0, 0, .35))).Children(func() {
 				ui.Icon(icPlayerPlay).Style(s.FontSize(17), s.TextColor(deckWhite))
@@ -55,7 +62,7 @@ func (a *App) appleTilePlay(kind string, item func() domain.AppleLibraryItem) {
 		it := item()
 		return kind == "albums" && ampapi.IsCatalogID(it.CatalogID) || kind == "playlists" && it.ID != ""
 	}, func() {
-		b := libraryPlayButton(locales.PlayerPlayAll()).Description(func() string {
+		b := libraryPlayButton(locales.PlayerPlayAll(), a.isTouch()).Description(func() string {
 			name, _ := appleTileMeta(kind, item())
 			return name
 		}).

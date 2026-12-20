@@ -75,7 +75,13 @@ func (a *App) clearMenuButton(compact func() bool) {
 			}
 		}
 		b := ui.ButtonBase().Key("queue-clear").Style(
-			s.Height(30), s.Padding(0, 10, 0, 10), s.Gap(5), s.Radius(radiusControl),
+			s.Dynamic(func() s.Attr {
+				if a.isPhone() {
+					return s.Of(s.Height(32), s.Padding(0, 8, 0, 8))
+				}
+				return s.Of(s.Height(30), s.Padding(0, 10, 0, 10))
+			}),
+			s.Gap(5), s.Radius(radiusControl),
 			s.Align(s.Center), s.Justify(s.Center),
 			s.Background(adaptiveInk.Raise), s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),
 			s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),
@@ -171,12 +177,12 @@ func (a *App) clearDialog() {
 
 		if ask.kind == clearKindQueue && ask.running > 0 && counts.Queued+counts.Pending > 0 {
 			ui.Row().Style(s.Padding(8, 10), s.Gap(10), s.Radius(radiusControl), s.Background(adaptiveInk.Wash), s.Align(s.Center)).Children(func() {
-				ui.Text(locales.QueueClearIncludeRunning(ask.running)).Style(s.FontSize(12.5), s.TextColor(adaptiveInk.Fg), s.Grow(1))
+				ui.Text(locales.QueueClearIncludeRunning(ask.running)).Style(s.FontSize(12.5), s.TextColor(adaptiveInk.Fg), s.Grow(1), s.Shrink(1), s.MinWidth(0))
 				toggle("clear-include-running", includeSig, locales.QueueClearIncludeRunning(ask.running))
 			})
 		}
 
-		ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(6, 0, 0, 0)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Justify(s.End), s.Padding(6, 0, 0, 0)).Children(func() {
 			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				a.clearOpen = false
 				a.clearAsk = nil
