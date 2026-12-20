@@ -596,6 +596,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("player-slow-mini", locales.PlayerSlowConnection(), 148, 11.5, 1.5)
 			assertOneLineInBox("player-slow-deck", locales.PlayerSlowBuffering(), 240, 12.5, 1.4)
 			assertOneLineInBox("player-lyric-size-help", locales.PlayerLyricSizeHelp(), 430, 12, 1.45)
+			assertOneLineInBox("player-lyric-size-hint", locales.PlayerLyricSizeHint(), 640, 12, 1.45)
 		})
 	}
 }

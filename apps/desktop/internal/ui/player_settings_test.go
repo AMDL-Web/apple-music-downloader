@@ -88,12 +88,34 @@ func TestPlaybackSettingsPreserveConnectionDraftAndApplyToPlayer(t *testing.T) {
 	click("Desk")
 	click(locales.PlayerCache())
 	click("2 GiB")
-	click(locales.PlayerLyricSize())
+	// Choose a lyric size preset from the combo menu, then enter a custom
+	// percentage and confirm out-of-range values show a hint without saving.
+	comboBtn := comboPart(t, tt, ui.RolePopUpButton, locales.PlayerLyricSize())
+	tt.ClickAt(comboBtn.Bounds.Center())
+	tt.Advance(200 * time.Millisecond)
 	click(locales.PlayerLyricSizeLarge())
+	if a.Settings.LyricSize != mode.LyricSizeLarge {
+		t.Fatalf("preset lyric size not applied: %q", a.Settings.LyricSize)
+	}
+	comboInput := comboPart(t, tt, ui.RoleComboBox, locales.PlayerLyricSize())
+	tt.ClickAt(comboInput.Bounds.Center())
+	tt.Frame()
+	tt.Type("30")
+	tt.Key(0, ui.KeyEnter)
+	tt.Advance(200 * time.Millisecond)
+	if !tt.HasText(locales.PlayerLyricSizeHint()) || a.Settings.LyricSize != mode.LyricSizeLarge {
+		t.Fatalf("invalid lyric size did not show hint or overwrote value: %q", a.Settings.LyricSize)
+	}
+	tt.Type("108")
+	tt.Key(0, ui.KeyEnter)
+	tt.Advance(200 * time.Millisecond)
+	if tt.HasText(locales.PlayerLyricSizeHint()) {
+		t.Fatal("valid custom lyric size did not clear hint")
+	}
 	if live.DeviceID != "out-1" || live.Stream.Level != "lossless" || live.Stream.Policy != "strict" || live.SoundCheck || live.CacheBytes() != 2<<30 {
 		t.Fatalf("changes did not reach audio: %+v", live)
 	}
-	if act.applied == nil || act.applied.AudioPreferences != live || a.set.draft.AudioPreferences != live || act.applied.LyricSize != mode.LyricSizeLarge || a.set.draft.LyricSize != mode.LyricSizeLarge || act.applied.RemoteURL != "" || a.set.draft.RemoteURL != "http://pending.invalid" {
+	if act.applied == nil || act.applied.AudioPreferences != live || a.set.draft.AudioPreferences != live || act.applied.LyricSize != "108" || a.set.draft.LyricSize != "108" || act.applied.RemoteURL != "" || a.set.draft.RemoteURL != "http://pending.invalid" {
 		t.Fatalf("settings and pending edits diverged: saved=%+v draft=%+v", act.applied, a.set.draft)
 	}
 	if after, _ := tt.Find(locales.PlayerTransition()); before != after {

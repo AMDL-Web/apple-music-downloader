@@ -142,16 +142,7 @@ func (a *App) lyricWait(c *ui.Context) func() float32 {
 }
 
 func lyricSizeScale(raw string) float32 {
-	switch mode.NormalizeLyricSize(raw) {
-	case mode.LyricSizeSmall:
-		return 0.85
-	case mode.LyricSizeLarge:
-		return 1.15
-	case mode.LyricSizeExtraLarge:
-		return 1.30
-	default:
-		return 1
-	}
+	return float32(mode.LyricSizePercent(raw)) / 100
 }
 
 func (a *App) lyricSizeScale() float32 {
@@ -169,7 +160,7 @@ func lyricMetrics(size ui.Size, scale float32) (font, padX, padY, anchor float32
 		scale = 1
 	}
 	base := min(48, max(24, min(size.Width*.064, size.Height*.052)))
-	font = max(18, min(base*scale, size.Width*.16))
+	font = max(14, min(base*scale, size.Width*.22))
 	return font, font * .4, font * .58, size.Height * .37
 }
 

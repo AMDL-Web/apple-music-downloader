@@ -601,12 +601,13 @@ func TestLyricMetricsAndLiveSizeScaling(t *testing.T) {
 		}
 		return r
 	}
-	rSmall := rowHeight(mode.LyricSizeSmall)
+	rSmall := rowHeight("60")
 	rStd := rowHeight(mode.LyricSizeStandard)
+	rCustom := rowHeight("108")
 	rLarge := rowHeight(mode.LyricSizeLarge)
-	rXL := rowHeight(mode.LyricSizeExtraLarge)
-	if !(rSmall.H < rStd.H && rStd.H < rLarge.H && rLarge.H < rXL.H) {
-		t.Fatalf("expected strictly increasing row heights across lyric sizes: small=%.1f std=%.1f large=%.1f xl=%.1f", rSmall.H, rStd.H, rLarge.H, rXL.H)
+	rXL := rowHeight("160")
+	if !(rSmall.H < rStd.H && rStd.H < rCustom.H && rCustom.H < rLarge.H && rLarge.H < rXL.H) {
+		t.Fatalf("expected strictly increasing row heights across lyric sizes: 60%%=%.1f 100%%=%.1f 108%%=%.1f 115%%=%.1f 160%%=%.1f", rSmall.H, rStd.H, rCustom.H, rLarge.H, rXL.H)
 	}
 	if reconfigured != 0 {
 		t.Fatalf("changing LyricSize unexpectedly triggered audio Configure %d times", reconfigured)

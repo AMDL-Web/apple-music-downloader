@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"amdl/apps/desktop/internal/playerstate"
@@ -48,8 +49,9 @@ type Settings struct {
 	// Preferences for the separately installed native audio component.
 	playerstate.AudioPreferences
 	LyricDetail string `json:"player_lyric_detail,omitempty"`
-	// LyricSize stores the relative lyric font-size preset ("", "small",
-	// "large", "xlarge") where "" is the standard Apple Music scale.
+	// LyricSize stores the relative lyric font-size percentage as a decimal
+	// string in [LyricSizeMin, LyricSizeMax] (e.g. "85", "108", "130"), or ""
+	// for the standard 100% size.
 	LyricSize string `json:"player_lyric_size,omitempty"`
 	// QualityMenu stores comma-separated pinned stream slots for the player
 	// quality popover in display order (kept as a comparable string so Settings
@@ -242,27 +244,65 @@ func (l *LegacyWrapper) HasAnything() bool {
 	return l.WrapperAddress != "" || l.HasWrapperDir || len(l.Accounts) > 0
 }
 
-// Relative lyric font-size presets stored in Settings.LyricSize.
+// Lyric font-size percentage bounds and presets stored in Settings.LyricSize.
+// Empty string ("") represents the standard 100% size.
 const (
-	LyricSizeSmall      = "small"
+	LyricSizeMin        = 50
+	LyricSizeMax        = 200
+	LyricSizeDefaultPct = 100
+	LyricSizeSmall      = "85"
 	LyricSizeStandard   = ""
-	LyricSizeLarge      = "large"
-	LyricSizeExtraLarge = "xlarge"
+	LyricSizeLarge      = "115"
+	LyricSizeExtraLarge = "130"
 )
 
+// ParseLyricSize parses a user-entered or persisted lyric size percentage
+// (50-200, optional trailing "%" or full-width "％", or empty for default 100%).
+// It also accepts legacy named presets ("small", "standard", "large", "xlarge").
+func ParseLyricSize(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimRight(s, "%％ \t")
+	switch strings.ToLower(s) {
+	case "", "standard", "default":
+		return LyricSizeStandard, true
+	case "small":
+		return LyricSizeSmall, true
+	case "large":
+		return LyricSizeLarge, true
+	case "xlarge":
+		return LyricSizeExtraLarge, true
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < LyricSizeMin || n > LyricSizeMax {
+		return "", false
+	}
+	if n == LyricSizeDefaultPct {
+		return LyricSizeStandard, true
+	}
+	return strconv.Itoa(n), true
+}
+
 // NormalizeLyricSize maps any persisted or user-supplied lyric size value to a
-// canonical preset, falling back to LyricSizeStandard ("").
+// canonical percentage string, falling back to LyricSizeStandard ("").
 func NormalizeLyricSize(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case LyricSizeSmall:
-		return LyricSizeSmall
-	case LyricSizeLarge:
-		return LyricSizeLarge
-	case LyricSizeExtraLarge:
-		return LyricSizeExtraLarge
-	default:
+	v, ok := ParseLyricSize(raw)
+	if !ok {
 		return LyricSizeStandard
 	}
+	return v
+}
+
+// LyricSizePercent returns the canonical integer percentage (50-200) for raw.
+func LyricSizePercent(raw string) int {
+	v := NormalizeLyricSize(raw)
+	if v == "" {
+		return LyricSizeDefaultPct
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < LyricSizeMin || n > LyricSizeMax {
+		return LyricSizeDefaultPct
+	}
+	return n
 }
 
 // DefaultSettings are a first launch's settings.
