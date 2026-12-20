@@ -19,6 +19,12 @@ const (
 	spatialFloorZ    = float32(-1.12)      // acoustic floor plane below ear level (meters)
 	spatialTrailLen  = 36
 	spatialTrailBand = 8
+
+	// First-person HUD clearances keep directional cues out of the compass and
+	// the persistent bottom transport/ribbon without adding another panel.
+	spatialFPTopClear    = float32(104)
+	spatialFPBottomClear = float32(108)
+	spatialFPEdgeInset   = float32(28)
 )
 
 // AMDL's own spatial palette: harmonizes with albumLight, frosted deckGlass,
@@ -225,6 +231,54 @@ func (c spatialCamera) project(p vec3) (sx, sy, depth, scale float32, ok bool) {
 	sx = c.rect.X + c.rect.W*0.5 + cx*scale
 	sy = c.rect.Y + c.rect.H*0.5 - cy*scale
 	return sx, sy, cz, scale, true
+}
+
+// spatialFirstPersonEdgeMarker projects an object to the nearest edge of the
+// first-person playfield when it is behind the camera or outside the visible
+// safe rectangle. The returned direction points from screen center toward the
+// marker, which lets the painter draw a small inward-facing chevron.
+func spatialFirstPersonEdgeMarker(r ui.Rect, cam spatialCamera, pos vec3) (ui.Point, float32, float32, bool) {
+	safe := ui.Rect{
+		X: r.X + spatialFPEdgeInset,
+		Y: r.Y + spatialFPTopClear,
+		W: max(0, r.W-2*spatialFPEdgeInset),
+		H: max(0, r.H-spatialFPTopClear-spatialFPBottomClear),
+	}
+	if safe.W < 32 || safe.H < 32 {
+		return ui.Point{}, 0, 0, false
+	}
+
+	sx, sy, depth, _, projected := cam.project(pos)
+	if projected && sx >= safe.X && sx <= safe.X+safe.W && sy >= safe.Y && sy <= safe.Y+safe.H {
+		return ui.Point{}, 0, 0, false
+	}
+
+	d := pos.sub(cam.eye)
+	dx := d.dot(cam.right)
+	dy := -d.dot(cam.up)
+	if math.Hypot(float64(dx), float64(dy)) < 0.01 {
+		// A source directly behind the listener has no screen-plane component.
+		// Put it at the bottom edge, matching the back half of the compass.
+		if depth < 0.14 {
+			dy = 1
+		} else {
+			return ui.Point{}, 0, 0, false
+		}
+	}
+	length := float32(math.Hypot(float64(dx), float64(dy)))
+	dx, dy = dx/length, dy/length
+
+	halfW, halfH := safe.W/2, safe.H/2
+	tx, ty := float32(math.Inf(1)), float32(math.Inf(1))
+	if abs := float32(math.Abs(float64(dx))); abs > 0.001 {
+		tx = halfW / abs
+	}
+	if abs := float32(math.Abs(float64(dy))); abs > 0.001 {
+		ty = halfH / abs
+	}
+	t := min(tx, ty)
+	cx, cy := safe.X+halfW, safe.Y+halfH
+	return ui.Point{X: cx + dx*t, Y: cy + dy*t}, dx, dy, true
 }
 
 type spatialHitOrb struct {
@@ -695,6 +749,7 @@ func (st *spatialStageState) paint(paint *ui.Painter, r ui.Rect) {
 			st.paintCardinalMarkers(paint, cam)
 		}
 		if fpv {
+			st.paintFirstPersonEdgeIndicators(paint, r, cam)
 			st.paintFirstPersonHUD(paint, r)
 		}
 	})
@@ -1496,6 +1551,7 @@ func (st *spatialStageState) paintFirstPersonHUD(paint *ui.Painter, r ui.Rect) {
 		topY := r.Y + 72
 		leftX := cx - stripW/2
 		paint.Fill(ui.Rect{X: leftX, Y: topY + 15.5, W: stripW, H: 1}, s.RGBA(255, 255, 255, 0.18), 0.5)
+		st.paintFirstPersonCompassDots(paint, cx, topY, stripW)
 
 		// Pure-GPU rotated diamond heading caret.
 		paint.Transform(ui.Rotation(45).Then(ui.Translation(cx, topY+12)), func() {
@@ -1547,6 +1603,113 @@ func (st *spatialStageState) paintFirstPersonHUD(paint *ui.Painter, r ui.Rect) {
 	}
 	paint.Border(ui.Rect{X: cx - rad, Y: cy - rad, W: 2 * rad, H: 2 * rad}, col, 1.35, rad)
 	paint.Fill(ui.Rect{X: cx - 1.5, Y: cy - 1.5, W: 3, H: 3}, col, 1.5)
+}
+
+// paintFirstPersonCompassDots adds restrained object-color activity dots to
+// the existing azimuth strip. It only claims horizontal directions currently
+// represented by the strip; objects outside that 180° view are left to the
+// edge indicators so the compass never implies a false front-facing position.
+func (st *spatialStageState) paintFirstPersonCompassDots(paint *ui.Painter, cx, topY, stripW float32) {
+	if !st.hasSnap {
+		return
+	}
+	listener := vec3{st.walkX * spatialMixRadius, st.walkY * spatialMixRadius, 0}
+	mix := st.mixSig.Peek()
+	for i := 0; i < min(st.lastSnap.Objects, spatial.MaxObjects); i++ {
+		obj := st.lastSnap.Object[i]
+		anim := &st.orbs[i]
+		if !obj.Active || obj.IsLFE || obj.Bed != "" || !obj.Audible ||
+			anim.level < 0.04 || !mix.Audible(i) || (mix.Muted(i) && !mix.Soloed(i)) {
+			continue
+		}
+		pos := anim.pos
+		if !anim.initialized {
+			pos = vec3{obj.X * spatialMixRadius, obj.Y * spatialMixRadius, obj.Z * spatialMixRadius}
+		}
+		dx, dy := pos.x-listener.x, pos.y-listener.y
+		if math.Hypot(float64(dx), float64(dy)) < 0.01 {
+			continue
+		}
+		bearing := math.Atan2(float64(dx), float64(dy))*180/math.Pi - st.yaw
+		diff := math.Mod(bearing+540, 360) - 180
+		if math.Abs(diff) > 90 {
+			continue
+		}
+		x := cx + float32(diff/90)*(stripW/2)
+		y := topY + 15.5
+		hue := spatialHue(i, obj.IsLFE)
+		level := clamp32(anim.level, 0, 1)
+		haloR := 6 + level*8
+		st.stops3[0] = ui.GradientStop{At: 0, Color: hslColor(hue, 0.64, 0.78, 0.38+level*0.22)}
+		st.stops3[1] = ui.GradientStop{At: 0.55, Color: hslColor(hue, 0.64, 0.66, 0.14+level*0.08)}
+		st.stops3[2] = ui.GradientStop{At: 1, Color: hslColor(hue, 0.64, 0.58, 0)}
+		paint.FillRadialGradient(ui.Rect{X: x - haloR, Y: y - haloR, W: 2 * haloR, H: 2 * haloR}, ui.RadialGradient{
+			Center: ui.Point{X: 0.5, Y: 0.5},
+			Radius: haloR,
+			Stops:  st.stops3[:],
+		}, haloR)
+		dotR := 2.2 + level*1.7
+		paint.Fill(ui.Rect{X: x - dotR, Y: y - dotR, W: 2 * dotR, H: 2 * dotR},
+			hslColor(hue, 0.64, 0.82, 0.72+level*0.24), dotR)
+	}
+}
+
+// paintFirstPersonEdgeIndicators keeps active moving objects findable after
+// they leave the first-person frustum. The marker is intentionally an edge
+// halo plus a short inward chevron, not a permanent label or a second panel.
+func (st *spatialStageState) paintFirstPersonEdgeIndicators(paint *ui.Painter, r ui.Rect, cam spatialCamera) {
+	if !st.hasSnap {
+		return
+	}
+	mix := st.mixSig.Peek()
+	for i := 0; i < min(st.lastSnap.Objects, spatial.MaxObjects); i++ {
+		obj := st.lastSnap.Object[i]
+		anim := &st.orbs[i]
+		if !obj.Active || obj.IsLFE || obj.Bed != "" || !obj.Audible ||
+			anim.level < 0.04 || !mix.Audible(i) || (mix.Muted(i) && !mix.Soloed(i)) {
+			continue
+		}
+		pos := anim.pos
+		if !anim.initialized {
+			pos = vec3{obj.X * spatialMixRadius, obj.Y * spatialMixRadius, obj.Z * spatialMixRadius}
+		}
+		point, dirX, dirY, ok := spatialFirstPersonEdgeMarker(r, cam, pos)
+		if !ok {
+			continue
+		}
+		level := clamp32(anim.level, 0, 1)
+		hue := spatialHue(i, obj.IsLFE)
+		col := hslColor(hue, 0.64, 0.78, 0.68+level*0.24)
+		haloR := 16 + level*18
+		st.stops3[0] = ui.GradientStop{At: 0, Color: col.Alpha(0.30 + level*0.18)}
+		st.stops3[1] = ui.GradientStop{At: 0.48, Color: col.Alpha(0.12 + level*0.08)}
+		st.stops3[2] = ui.GradientStop{At: 1, Color: col.Alpha(0)}
+		paint.FillRadialGradient(ui.Rect{X: point.X - haloR, Y: point.Y - haloR, W: 2 * haloR, H: 2 * haloR}, ui.RadialGradient{
+			Center: ui.Point{X: 0.5, Y: 0.5},
+			Radius: haloR,
+			Stops:  st.stops3[:],
+		}, haloR)
+
+		coreR := 4.5 + level*2.8
+		paint.Border(ui.Rect{X: point.X - coreR, Y: point.Y - coreR, W: 2 * coreR, H: 2 * coreR},
+			col, 1.15, coreR)
+		paint.Fill(ui.Rect{X: point.X - 1.6, Y: point.Y - 1.6, W: 3.2, H: 3.2},
+			s.RGBA(255, 255, 255, 0.90), 1.6)
+
+		// The line points back into the playfield; the two short wings make the
+		// direction legible even when the marker sits on a busy album backdrop.
+		innerX, innerY := point.X-dirX*15, point.Y-dirY*15
+		st.paintSeg(paint, point.X, point.Y, innerX, innerY, 1.3, col.Alpha(0.78))
+		sideX, sideY := -dirY, dirX
+		st.paintSeg(paint,
+			innerX+sideX*4.5, innerY+sideY*4.5,
+			point.X-dirX*2+sideX*0.8, point.Y-dirY*2+sideY*0.8,
+			1.2, col.Alpha(0.74))
+		st.paintSeg(paint,
+			innerX-sideX*4.5, innerY-sideY*4.5,
+			point.X-dirX*2-sideX*0.8, point.Y-dirY*2-sideY*0.8,
+			1.2, col.Alpha(0.74))
+	}
 }
 
 // paintPolySeg draws a butt-joined chord for smooth high-subdivision circles
