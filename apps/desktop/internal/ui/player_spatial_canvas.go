@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 	"math"
-	"runtime"
 	"slices"
 	"strconv"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/player/spatial"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/apps/desktop/locales"
 )
@@ -319,7 +319,6 @@ type spatialDomeKey struct {
 	yaw         float64
 	pitch       float64
 	roll        float64
-	focus       float64
 }
 
 type spatialStageState struct {
@@ -378,6 +377,8 @@ type spatialStageState struct {
 	textCacheScale float32
 	domeCanvas     *ui.Canvas
 	domeKey        spatialDomeKey
+	domeVals       *shader.Values
+	gimbalVals     *shader.Values
 
 	// Zero-allocation reusable closure state for GPU-rotated line segments.
 	segPainter *ui.Painter
@@ -788,16 +789,28 @@ func (st *spatialStageState) paint(paint *ui.Painter, r ui.Rect) {
 	cam := buildSpatialCamera(r, fpv, st.camAz, st.camPitch, st.camDist, st.fpvZoom, listener, orient)
 
 	paint.Clip(r, 0, func() {
-		interactive := st.dragging || st.tour.Peek() || st.walkKeys[0] || st.walkKeys[1] || st.walkKeys[2] || st.walkKeys[3]
-		if interactive {
-			// Camera motion should never rebuild the full-viewport dome FBO.
-			// Draw a reduced ring set directly, then let the settled path bake
-			// the full static dome back into the retained canvas.
-			st.paintAcousticDome(paint, cam, 1)
+		if paint.Accelerated() {
+			// GPU path: render all dome rings, hemispherical meridian ribs,
+			// live LFE floor ripples, and directional Focus range arcs
+			// analytically in a single fragment pass (exact pure circles at
+			// any zoom, drag/tour cadence, or HiDPI scale with zero dome FBO).
+			if !fpv {
+				st.paintFocusFieldGlow(paint, cam, listener, orient, float32(st.focus.Peek()))
+			}
+			st.paintAcousticDomeShader(paint, r, cam, listener, orient, fpv)
+			st.paintAcousticDomeLines(paint, cam, 1)
+			if !fpv {
+				st.paintFocusFieldRays(paint, cam, listener, orient, float32(st.focus.Peek()))
+			}
 		} else {
+			// Software fallback (headless tests / non-accelerated surfaces):
+			// retain full-subdivision rings without interactive decimation.
 			st.paintAcousticDomeCached(paint, r, fpv, listener, orient)
+			st.paintLFERipples(paint, cam, listener)
+			if !fpv {
+				st.paintFocusField(paint, cam, listener, orient, float32(st.focus.Peek()))
+			}
 		}
-		st.paintLFERipples(paint, cam, listener)
 		// Keep 3D studio monitors and floating sound objects strictly below the
 		// 60px top glass bar so foreground objects never collide with top pills.
 		stageClip := ui.Rect{X: r.X, Y: r.Y + 64, W: r.W, H: max(0, r.H-64)}
@@ -814,18 +827,15 @@ func (st *spatialStageState) paint(paint *ui.Painter, r ui.Rect) {
 	})
 }
 
-// paintAcousticDomeCached renders the ~374-segment static acoustic dome into
-// an offscreen GPU Canvas whenever the viewport size or camera changes, turning
-// all steady-state frames into a single textured quad blit.
+// paintAcousticDomeCached renders the high-subdivision static acoustic dome
+// into an offscreen Canvas on software/headless renderers whenever the
+// viewport size or camera changes, turning steady-state frames into a single
+// textured blit. Accelerated GPU renderers bypass this FBO completely via
+// spatialDomeShader.
 func (st *spatialStageState) paintAcousticDomeCached(paint *ui.Painter, r ui.Rect, fpv bool, listener vec3, orient spatial.Orientation) {
 	sc := paint.Scale()
 	if sc <= 0 {
 		sc = 1
-	}
-	// On WebGL/Wasm, cap the static hairline dome FBO at 1.5x so 2x Retina
-	// viewports cut offscreen FBO allocation and fill work by ~44%.
-	if runtime.GOOS == "js" && sc > 1.5 {
-		sc = 1.5
 	}
 	wPx := max(1, int(math.Round(float64(r.W*sc))))
 	hPx := max(1, int(math.Round(float64(r.H*sc))))
@@ -840,7 +850,6 @@ func (st *spatialStageState) paintAcousticDomeCached(paint *ui.Painter, r ui.Rec
 		fpvZoom:     st.fpvZoom,
 		walkX:       st.walkX,
 		walkY:       st.walkY,
-		focus:       st.focus.Peek(),
 	}
 	if fpv {
 		key.yaw, key.pitch, key.roll = orient.Yaw, orient.Pitch, orient.Roll
@@ -853,9 +862,6 @@ func (st *spatialStageState) paintAcousticDomeCached(paint *ui.Painter, r ui.Rec
 		pxCam := buildSpatialCamera(pxRect, fpv, st.camAz, st.camPitch, st.camDist, st.fpvZoom, listener, orient)
 		st.domeCanvas.Draw(paint, func(cp *ui.Painter) {
 			st.paintAcousticDome(cp, pxCam, sc)
-			if !fpv {
-				st.paintFocusField(cp, pxCam, listener, orient, float32(st.focus.Peek()))
-			}
 		})
 		st.domeKey = key
 		if st.cache != nil {
@@ -866,19 +872,39 @@ func (st *spatialStageState) paintAcousticDomeCached(paint *ui.Painter, r ui.Rec
 	paint.Image(st.domeCanvas.Bitmap(), r, ui.FillBox)
 }
 
-// paintAcousticDome draws AMDL's signature architectural acoustic polar stage
-// using 100% pure-GPU rotated quads (zero CPU path rasterization / glyph atlas
-// thrashing on WebAssembly) with true radial degree ticks and smooth dome ribs.
-func (st *spatialStageState) paintAcousticDome(paint *ui.Painter, cam spatialCamera, strokeScale float32) {
-	interactive := st.dragging || st.tour.Peek() || st.walkKeys[0] || st.walkKeys[1] || st.walkKeys[2] || st.walkKeys[3]
-	segments := func(n int) int {
-		if interactive {
-			return max(24, n/2)
+// paintAcousticDomeLines draws the straight architectural landmarks on the
+// floor plane: 24 radial degree ticks along the studio speaker ring and the
+// orthogonal floor cross-axes. Shared by both GPU shader and software paths.
+func (st *spatialStageState) paintAcousticDomeLines(paint *ui.Painter, cam spatialCamera, strokeScale float32) {
+	// True radial polar degree ticks along the studio speaker ring (every 15°).
+	for i := range 24 {
+		a := float64(i) * math.Pi / 12
+		ca, sa := float32(math.Cos(a)), float32(math.Sin(a))
+		major := i%6 == 0
+		inner := spatialSpeakerRadius - 0.11
+		outer := spatialSpeakerRadius + 0.11
+		col := s.RGBA(255, 255, 255, 0.16)
+		if major {
+			inner = spatialSpeakerRadius - 0.18
+			outer = spatialSpeakerRadius + 0.18
+			col = s.RGBA(255, 255, 255, 0.28)
 		}
-		return n
+		if i == 6 { // +Y Front
+			col = spatialGold.Alpha(0.80)
+		}
+		st.paintLine3D(paint, cam, vec3{ca * inner, sa * inner, spatialFloorZ}, vec3{ca * outer, sa * outer, spatialFloorZ}, 1.1*strokeScale, col)
 	}
+
+	// Soft orthogonal cross-axis guidelines on floor.
+	axisCol := s.RGBA(255, 255, 255, 0.065)
+	st.paintLine3D(paint, cam, vec3{-3.25, 0, spatialFloorZ}, vec3{3.25, 0, spatialFloorZ}, strokeScale, axisCol)
+	st.paintLine3D(paint, cam, vec3{0, -3.25, spatialFloorZ}, vec3{0, 3.25, spatialFloorZ}, strokeScale, axisCol)
+}
+
+// paintAcousticDome draws AMDL's signature architectural acoustic polar stage
+// for the software fallback path using high-subdivision rotated quads.
+func (st *spatialStageState) paintAcousticDome(paint *ui.Painter, cam spatialCamera, strokeScale float32) {
 	drawHorizontalCircle := func(rad, z, width float32, col s.Color, segs int, dashed bool) {
-		segs = segments(segs)
 		w := width * strokeScale
 		var prevX, prevY float32
 		var hasPrev bool
@@ -903,47 +929,24 @@ func (st *spatialStageState) paintAcousticDome(paint *ui.Painter, cam spatialCam
 	}
 
 	// Concentric polar floor rings aligned to mix sphere & studio speaker perimeter.
-	// Subdivisions keep chord sagitta < 0.35 px (visually exact ellipses) while
-	// minimizing first-frame WebGL quad count inside domeCanvas.
-	drawHorizontalCircle(1.05, spatialFloorZ, 1.0, s.RGBA(255, 255, 255, 0.08), 56, false)
-	drawHorizontalCircle(spatialMixRadius, spatialFloorZ, 1.0, s.RGBA(255, 255, 255, 0.12), 64, false)
-	drawHorizontalCircle(spatialSpeakerRadius, spatialFloorZ, 1.25, s.RGBA(255, 255, 255, 0.22), 72, false)
-	drawHorizontalCircle(3.25, spatialFloorZ, 0.9, s.RGBA(255, 255, 255, 0.075), 72, false)
+	// High subdivision keeps chord sagitta < 0.1 px (visually exact ellipses).
+	drawHorizontalCircle(1.05, spatialFloorZ, 1.0, s.RGBA(255, 255, 255, 0.08), 96, false)
+	drawHorizontalCircle(spatialMixRadius, spatialFloorZ, 1.0, s.RGBA(255, 255, 255, 0.12), 120, false)
+	drawHorizontalCircle(spatialSpeakerRadius, spatialFloorZ, 1.25, s.RGBA(255, 255, 255, 0.22), 128, false)
+	drawHorizontalCircle(3.25, spatialFloorZ, 0.9, s.RGBA(255, 255, 255, 0.075), 144, false)
 
-	// True radial polar degree ticks along the studio speaker ring (every 15°).
-	for i := range 24 {
-		a := float64(i) * math.Pi / 12
-		ca, sa := float32(math.Cos(a)), float32(math.Sin(a))
-		major := i%6 == 0
-		inner := spatialSpeakerRadius - 0.11
-		outer := spatialSpeakerRadius + 0.11
-		col := s.RGBA(255, 255, 255, 0.16)
-		if major {
-			inner = spatialSpeakerRadius - 0.18
-			outer = spatialSpeakerRadius + 0.18
-			col = s.RGBA(255, 255, 255, 0.28)
-		}
-		if i == 6 { // +Y Front
-			col = spatialGold.Alpha(0.80)
-		}
-		st.paintLine3D(paint, cam, vec3{ca * inner, sa * inner, spatialFloorZ}, vec3{ca * outer, sa * outer, spatialFloorZ}, 1.1*strokeScale, col)
-	}
-
-	// Soft orthogonal cross-axis guidelines on floor.
-	axisCol := s.RGBA(255, 255, 255, 0.065)
-	st.paintLine3D(paint, cam, vec3{-3.25, 0, spatialFloorZ}, vec3{3.25, 0, spatialFloorZ}, strokeScale, axisCol)
-	st.paintLine3D(paint, cam, vec3{0, -3.25, spatialFloorZ}, vec3{0, 3.25, spatialFloorZ}, strokeScale, axisCol)
+	st.paintAcousticDomeLines(paint, cam, strokeScale)
 
 	// Elevated acoustic dome: ear-level speaker horizon ring, overhead coaxial
 	// dashed ring, and two graceful hemispherical meridian ribs meeting overhead.
 	m := spatialSpeakerRadius
-	drawHorizontalCircle(m, 0, 1.0, s.RGBA(255, 255, 255, 0.13), 64, false)
-	drawHorizontalCircle(spatialCeilingRadius, spatialCeilingZ, 1.0, s.RGBA(255, 255, 255, 0.13), 56, true)
+	drawHorizontalCircle(m, 0, 1.0, s.RGBA(255, 255, 255, 0.13), 128, false)
+	drawHorizontalCircle(spatialCeilingRadius, spatialCeilingZ, 1.0, s.RGBA(255, 255, 255, 0.13), 96, true)
 
 	// Hemispherical meridian arcs (Left-Right and Front-Back) on the true
 	// speaker sphere of radius m so 45° elevation height pods sit right on the dome.
 	drawMeridian := func(dir vec3, col s.Color) {
-		arcSegs := segments(48)
+		const arcSegs = 72
 		var prevX, prevY float32
 		var hasPrev bool
 		for i := range arcSegs + 1 {
@@ -996,7 +999,7 @@ func (st *spatialStageState) paintLFERipples(paint *ui.Painter, cam spatialCamer
 	if lfe < 0.01 {
 		return
 	}
-	const segs = 40
+	const segs = 80
 	drawRing := func(rad, width, alpha float32) {
 		col := spatialGold.Alpha(clamp32(alpha, 0, 1))
 		var prevX, prevY float32
@@ -1022,28 +1025,27 @@ func (st *spatialStageState) paintLFERipples(paint *ui.Painter, cam spatialCamer
 	}
 }
 
-func (st *spatialStageState) paintFocusField(paint *ui.Painter, cam spatialCamera, listener vec3, orient spatial.Orientation, focus float32) {
+func focusFieldParams(orient spatial.Orientation, focus float32) (flatFwd, flatRight vec3, length float32, halfAngle float64, tint s.Color) {
 	right, fwd, _ := listenerBasis(orient)
-	flatFwd := vec3{fwd.x, fwd.y, 0}.norm()
+	flatFwd = vec3{fwd.x, fwd.y, 0}.norm()
 	if flatFwd == (vec3{}) {
 		flatFwd = vec3{0, 1, 0}
 	}
-	flatRight := vec3{right.x, right.y, 0}.norm()
+	flatRight = vec3{right.x, right.y, 0}.norm()
 	if flatRight == (vec3{}) {
 		flatRight = vec3{1, 0, 0}
 	}
-	length := 1.65 + focus*1.60
-	halfAngle := float64(0.48 - focus*0.22)
-	ox, oy, _, _, ok := cam.project(listener)
-	if !ok {
-		return
-	}
-
-	tint := spatialIce
+	length = 1.65 + focus*1.60
+	halfAngle = float64(0.48 - focus*0.22)
+	tint = spatialIce
 	if focus > 0.05 {
 		tint = spatialIce.Mix(spatialGold, clamp32(focus*0.78, 0, 0.78))
 	}
-	// Pure-GPU directional listening glow + architectural acoustic beam boundaries.
+	return flatFwd, flatRight, length, halfAngle, tint
+}
+
+func (st *spatialStageState) paintFocusFieldGlow(paint *ui.Painter, cam spatialCamera, listener vec3, orient spatial.Orientation, focus float32) {
+	flatFwd, _, length, _, tint := focusFieldParams(orient, focus)
 	midPt := listener.add(flatFwd.mul(length * 0.48))
 	if mx, my, _, mscale, mok := cam.project(midPt); mok {
 		beamR := clamp32(length*0.44*mscale, 24, 170)
@@ -1057,6 +1059,14 @@ func (st *spatialStageState) paintFocusField(paint *ui.Painter, cam spatialCamer
 			Stops:  st.stops3[:],
 		}, beamR)
 	}
+}
+
+func (st *spatialStageState) paintFocusFieldRays(paint *ui.Painter, cam spatialCamera, listener vec3, orient spatial.Orientation, focus float32) {
+	flatFwd, flatRight, length, halfAngle, tint := focusFieldParams(orient, focus)
+	ox, oy, _, _, ok := cam.project(listener)
+	if !ok {
+		return
+	}
 	rayAlpha := float32(0.14) + focus*0.44
 	for _, sign := range [2]float64{-1, 1} {
 		a := sign * halfAngle
@@ -1066,7 +1076,17 @@ func (st *spatialStageState) paintFocusField(paint *ui.Painter, cam spatialCamer
 			st.paintSeg(paint, ox, oy, tx, ty, 1.0+focus*0.35, tint.Alpha(rayAlpha))
 		}
 	}
-	// Concentric directional range arcs when Focus is active.
+}
+
+func (st *spatialStageState) paintFocusField(paint *ui.Painter, cam spatialCamera, listener vec3, orient spatial.Orientation, focus float32) {
+	flatFwd, flatRight, length, halfAngle, tint := focusFieldParams(orient, focus)
+	if _, _, _, _, ok := cam.project(listener); !ok {
+		return
+	}
+	st.paintFocusFieldGlow(paint, cam, listener, orient, focus)
+	st.paintFocusFieldRays(paint, cam, listener, orient, focus)
+	// Concentric directional range arcs when Focus is active (software path;
+	// GPU path renders these analytically inside spatialDomeShader).
 	arcCount := 1
 	if focus > 0.15 {
 		arcCount = 3
@@ -1075,7 +1095,7 @@ func (st *spatialStageState) paintFocusField(paint *ui.Painter, cam spatialCamer
 		frac := float32(k+1) / float32(arcCount)
 		rad := length * (0.42 + 0.58*frac)
 		arcAlpha := (0.10 + focus*0.34) * (1.1 - 0.55*frac)
-		const steps = 36
+		const steps = 48
 		var prevX, prevY float32
 		var hasPrev bool
 		for i := range steps + 1 {
@@ -1281,9 +1301,13 @@ func (st *spatialStageState) paintListenerGimbal(paint *ui.Painter, cam spatialC
 	coreR := clamp32(0.24*scale, 6, 30)
 	const ringR = float32(0.40)
 
-	// Paint back/front half of the tilted 3D azimuth gimbal ring using GPU chords.
+	// Paint back/front half of the tilted 3D azimuth gimbal ring.
 	drawGimbalHalf := func(back bool) {
-		const segs = 36
+		if paint.Accelerated() {
+			st.paintGimbalHalfShader(paint, cam, listener, up, sx, sy, depth, scale, ringR, back)
+			return
+		}
+		const segs = 64
 		col := s.RGBA(255, 255, 255, 0.34)
 		if back {
 			col = s.RGBA(255, 255, 255, 0.16)
