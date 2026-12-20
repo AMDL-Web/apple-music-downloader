@@ -445,6 +445,7 @@
       database: demo && demo.database ? demo.database : "",
       cacheName: demo && demo.cacheName ? demo.cacheName : "",
       backendCacheKey: demo && demo.backendCacheKey ? demo.backendCacheKey : "",
+      seedConfig: demo && demo.seedConfig ? JSON.stringify(demo.seedConfig) : "",
       dirHandle: dir.handle || null,
       dirState: dir.state,
       dirSupported: dirSupported,

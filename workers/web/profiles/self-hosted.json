@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "mode": "self-hosted",
+  "title": "AMDL Web",
+  "origin": "",
+  "zone": "",
+  "bucket": "amdl-web-builds",
+  "repoUrl": "https://github.com/AMDL-Web/apple-music-downloader",
+  "onboarding": "none",
+  "channels": ["stable"],
+  "wisp": {
+    "enabled": true,
+    "url": "same-origin",
+    "allowedHosts": ["*.apple.com", "s.mzstatic.com"],
+    "allowedOrigins": ["same-origin"]
+  },
+  "seedConfig": null
+}

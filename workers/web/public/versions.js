@@ -1,8 +1,8 @@
-export const channels = ["main"];
+export const channels = ["stable", "rc", "main"];
 export const title = b => b.channel === "main" ? `main · ${b.commit.slice(0, 8)}` : b.version;
 
-export function visibleBuilds(builds) {
-  const allowed = new Set(channels);
+export function visibleBuilds(builds, allowedChannels = channels) {
+  const allowed = new Set(allowedChannels);
   return builds.filter(b => allowed.has(b.channel));
 }
 

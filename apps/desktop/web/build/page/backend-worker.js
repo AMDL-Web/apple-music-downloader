@@ -157,6 +157,7 @@
     go.env = {};
     var wisp = cfg.wisp || (DEFAULT_WISP_URL !== "{{WISP_URL}}" ? DEFAULT_WISP_URL : "");
     if (wisp) go.env.BROWSER_WISP_URL = wisp;
+    if (cfg.seedConfig) go.env.BROWSER_SEED_CONFIG = cfg.seedConfig;
 
     var fsReady = self.__amdlFS && self.__amdlFS.ready ? self.__amdlFS.ready : Promise.resolve();
     var results = await Promise.all([fsReady, loadBackendWasm(go, activeCacheName, activeCacheKey)]);

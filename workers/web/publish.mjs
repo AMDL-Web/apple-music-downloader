@@ -3,26 +3,27 @@
 // actively purging Cloudflare edge cache completes publication or revocation.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { brotliDecompressSync } from "node:zlib";
+import { loadInstanceConfig } from "./config.mjs";
 import { renderStaticPages } from "./page.mjs";
 import { locales } from "./public/strings.js";
 
-const bucket = "amdl-demo-builds";
 const indexKey = "v1/index.json";
 const pagePrefix = "v1/pages/";
-const defaultZone = process.env.AMDL_DEMO_ZONE || "amdl.dev";
-const defaultOrigin = (process.env.AMDL_DEMO_ORIGIN || "https://demo.amdl.dev").replace(/\/+$/, "");
 const purgeBatchSize = 30; // Cloudflare purge_cache files limit per request
 const mainLimit = 2;
 const grace = 7 * 24 * 60 * 60 * 1000;
-const tag = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/;
+const tagPattern = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/;
 const idPattern = /^[a-f0-9]{16,64}$/;
-const usage = `Usage: node workers/demo/publish.mjs
+const releaseAssetPattern = /^amdl-(?:web|browser-wasm).*\.(?:tar\.gz|tgz)$/i;
+const defaultReleaseRepo = "AMDL-Web/apple-music-downloader";
+const usage = `Usage: node workers/web/publish.mjs [--profile <self-hosted|demo> | --config <file>]
   check|publish <main|rc|stable> <bundle-dir>
+  publish-release <latest|vX.Y.Z|vX.Y.Z-rc.N> [--repo <owner/repo>]
   revoke|restore <id>
   render
   cleanup [--apply]`;
@@ -37,7 +38,7 @@ function timestamp(value) {
 }
 
 function validateMetadata({ channel, version, commit, date }) {
-  const match = typeof version === "string" && tag.exec(version);
+  const match = typeof version === "string" && tagPattern.exec(version);
   const valid = channel === "main" ? version === "main" : match && channel === (match[4] ? "rc" : "stable");
   requireValid(valid, "Invalid channel/version");
   requireValid(typeof commit === "string" && /^[a-f0-9]{40}$/.test(commit), "Expected a full commit SHA");
@@ -119,7 +120,7 @@ function bundle(channel, dir) {
 }
 
 function validateIndex(index) {
-  requireValid(index?.schema === 1 && Array.isArray(index.builds), "Invalid demo index");
+  requireValid(index?.schema === 1 && Array.isArray(index.builds), "Invalid web index");
   const ids = new Set();
   for (const b of index.builds) {
     validateMetadata(b);
@@ -130,7 +131,7 @@ function validateIndex(index) {
       && Array.isArray(b.files) && b.files.includes("index.html")
       && b.files.every(f => typeof f === "string" && /^(?:index\.html|[\w.-]+\.(?:js|css|png|wasm\.br))$/.test(f))
       && wasmCount >= 1 && wasmCount <= 2
-      && new Set(b.files).size === b.files.length, "Invalid demo index entry");
+      && new Set(b.files).size === b.files.length, "Invalid web index entry");
     ids.add(b.id);
   }
   return index;
@@ -171,37 +172,40 @@ function execCF(spawn, args) {
   return result;
 }
 
-function r2(spawn, action, key, file) {
+function r2(spawn, bucket, action, key, file) {
   const args = ["r2", "objects", action, key, "--bucket-name", bucket];
   if (action === "put") args.push("--file", file);
   if (action === "delete") args.push("--force");
   const result = execCF(spawn, args);
   if (result.status === 0) return result.stdout;
-  // cf reports missing objects on stderr. A generic 404 (e.g. missing bucket)
-  // or unreadable index must never bootstrap an empty archive.
   if (action !== "put" && result.status === 1 && missingObject(result.stderr || "")) return null;
   throw new Error(`cf ${action} ${key} failed: ${result.stderr || result.signal || result.status}`);
 }
 
-export function pagePurgeURLs(origin = defaultOrigin) {
+export function pagePurgeURLs(origin) {
+  if (!origin) return [];
+  const base = origin.replace(/\/+$/, "");
   return [
-    ...locales.map(lang => `${origin}/_pages/${lang}.html`),
-    `${origin}/`,
-    `${origin}/index.html`,
+    ...locales.map(lang => `${base}/_pages/${lang}.html`),
+    `${base}/`,
+    `${base}/index.html`,
   ];
 }
 
-export function buildPurgeURLs(build, origin = defaultOrigin) {
+export function buildPurgeURLs(build, origin) {
+  if (!origin) return [];
+  const base = origin.replace(/\/+$/, "");
   const urls = [];
   for (const stored of build.files) {
-    urls.push(`${origin}/_objects/${build.id}/${stored}`);
+    urls.push(`${base}/_objects/${build.id}/${stored}`);
     const publicName = stored.endsWith(".wasm.br") ? stored.slice(0, -3) : stored;
-    urls.push(`${origin}/build/${build.id}/${publicName}`);
+    urls.push(`${base}/build/${build.id}/${publicName}`);
   }
   return urls;
 }
 
-function purgeCache(spawn, urls, zone = defaultZone) {
+function purgeCache(spawn, urls, zone) {
+  if (!zone) return;
   const unique = [...new Set(urls)];
   if (!unique.length) return;
   for (let i = 0; i < unique.length; i += purgeBatchSize) {
@@ -213,7 +217,109 @@ function purgeCache(spawn, urls, zone = defaultZone) {
   }
 }
 
-export function run(args, spawn = spawnSync, now) {
+export function parseCLIOptions(rawArgs) {
+  let profile = "";
+  let configPath = "";
+  let repo = defaultReleaseRepo;
+  const positionals = [];
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i];
+    if (arg === "--profile") {
+      requireValid(i + 1 < rawArgs.length, "Missing value for --profile");
+      profile = rawArgs[++i];
+    } else if (arg === "--config") {
+      requireValid(i + 1 < rawArgs.length, "Missing value for --config");
+      configPath = rawArgs[++i];
+    } else if (arg === "--repo") {
+      requireValid(i + 1 < rawArgs.length, "Missing value for --repo");
+      repo = rawArgs[++i];
+    } else {
+      positionals.push(arg);
+    }
+  }
+  return { profile, configPath, repo, positionals };
+}
+
+export function parseSHA256Sums(text) {
+  const map = new Map();
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const m = /^([a-f0-9]{64})\s+\*?(.+)$/i.exec(line.trim());
+    if (m) map.set(m[2].trim(), m[1].toLowerCase());
+  }
+  return map;
+}
+
+function locateManifestDir(rootDir) {
+  const entries = readdirSync(rootDir);
+  if (entries.includes("manifest.json")) return rootDir;
+  for (const name of entries) {
+    const full = join(rootDir, name);
+    if (statSync(full).isDirectory() && readdirSync(full).includes("manifest.json")) {
+      return full;
+    }
+  }
+  throw new Error("Extracted release archive does not contain manifest.json");
+}
+
+export async function publishRelease(tagArg, { repo = defaultReleaseRepo, instance, spawn = spawnSync, fetchFn = fetch, now } = {}) {
+  requireValid(typeof tagArg === "string" && (tagArg === "latest" || tagPattern.test(tagArg)), `Invalid release tag: ${tagArg}`);
+  requireValid(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo), `Invalid GitHub repo: ${repo}`);
+
+  const apiURL = tagArg === "latest"
+    ? `https://api.github.com/repos/${repo}/releases/latest`
+    : `https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tagArg)}`;
+  const headers = { Accept: "application/vnd.github+json", "User-Agent": "amdl-web-publish" };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+
+  const relRes = await fetchFn(apiURL, { headers });
+  requireValid(relRes.ok, `GitHub Release fetch failed: HTTP ${relRes.status}`);
+  const rel = await relRes.json();
+  const relTag = String(rel.tag_name || "");
+  const match = tagPattern.exec(relTag);
+  requireValid(Boolean(match), `Unsupported release tag: ${relTag}`);
+  const channel = match[4] ? "rc" : "stable";
+
+  const assets = Array.isArray(rel.assets) ? rel.assets : [];
+  const bundleAsset = assets.find(a => typeof a.name === "string" && releaseAssetPattern.test(a.name));
+  requireValid(Boolean(bundleAsset?.browser_download_url), `Release ${relTag} has no pre-built browser WASM archive asset`);
+
+  const sumsAsset = assets.find(a => a.name === "SHA256SUMS" && a.browser_download_url);
+  let expectedHash = "";
+  if (sumsAsset) {
+    const sumsRes = await fetchFn(sumsAsset.browser_download_url, { headers });
+    requireValid(sumsRes.ok, `Failed to download SHA256SUMS: HTTP ${sumsRes.status}`);
+    const sums = parseSHA256Sums(await sumsRes.text());
+    expectedHash = sums.get(bundleAsset.name) || "";
+    requireValid(Boolean(expectedHash), `SHA256SUMS missing entry for ${bundleAsset.name}`);
+  }
+
+  const archiveRes = await fetchFn(bundleAsset.browser_download_url, { headers });
+  requireValid(archiveRes.ok, `Failed to download ${bundleAsset.name}: HTTP ${archiveRes.status}`);
+  const archiveBytes = Buffer.from(await archiveRes.arrayBuffer());
+  if (expectedHash) {
+    const gotHash = sha(archiveBytes);
+    requireValid(gotHash === expectedHash, `SHA-256 mismatch for ${bundleAsset.name}: got ${gotHash}, want ${expectedHash}`);
+  }
+
+  const temp = mkdtempSync(join(tmpdir(), "amdl-web-rel-"));
+  try {
+    const archivePath = join(temp, bundleAsset.name);
+    const extractDir = join(temp, "bundle");
+    writeFileSync(archivePath, archiveBytes);
+    const mkdirRes = spawn("mkdir", ["-p", extractDir], { encoding: "utf8" });
+    requireValid(mkdirRes.status === 0, "Failed to prepare extraction directory");
+    const tarRes = spawn("tar", ["-xzf", archivePath, "-C", extractDir], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    requireValid(tarRes.status === 0, `Failed to extract ${bundleAsset.name}: ${tarRes.stderr || tarRes.status}`);
+    const bundleDir = locateManifestDir(extractDir);
+    return run(["publish", channel, bundleDir], spawn, now, instance);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+export function run(rawArgs, spawn = spawnSync, now, instanceOverride) {
+  const { profile, configPath, positionals: args } = parseCLIOptions(rawArgs);
+  const instance = instanceOverride || loadInstanceConfig({ profile: profile || "demo", configPath });
   const [command, target, dir] = args;
   const publishing = ["check", "publish"].includes(command);
   const cleanup = command === "cleanup";
@@ -225,7 +331,7 @@ export function run(args, spawn = spawnSync, now) {
 
   const local = publishing && bundle(target, dir);
   if (command === "check") return local.build;
-  const raw = r2(spawn, "get", indexKey);
+  const raw = r2(spawn, instance.bucket, "get", indexKey);
   const index = raw === null ? { schema: 1, builds: [] } : validateIndex(JSON.parse(raw));
   const { builds } = index;
   const existing = builds.find(b => b.id === (publishing ? local.build.id : target));
@@ -236,31 +342,30 @@ export function run(args, spawn = spawnSync, now) {
 
   if (rendering) {
     const live = builds.filter(b => !b.retiredAt);
-    const pages = renderStaticPages(live);
-    const temp = mkdtempSync(join(tmpdir(), "amdl-demo-"));
+    const pages = renderStaticPages(live, instance);
+    const temp = mkdtempSync(join(tmpdir(), "amdl-web-"));
     try {
       const file = join(temp, "page.html");
       for (const [lang, html] of pages) {
         writeFileSync(file, html);
-        r2(spawn, "put", `${pagePrefix}${lang}.html`, file);
+        r2(spawn, instance.bucket, "put", `${pagePrefix}${lang}.html`, file);
       }
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
-    purgeCache(spawn, pagePurgeURLs());
-    return { rendered: [...pages.keys()] };
+    purgeCache(spawn, pagePurgeURLs(instance.origin), instance.zone);
+    return { rendered: [...pages.keys()], profile: instance.mode };
   }
 
   if (cleanup) {
     const stale = builds.filter(expired);
     result = { apply: target === "--apply", ids: stale.map(b => b.id) };
     if (!result.apply || !stale.length) return result;
-    // Leave expired entries intact on failure so a retry knows exactly what to delete.
     for (const b of stale) {
-      for (const name of b.files) r2(spawn, "delete", `v1/${b.id}/${name}`);
+      for (const name of b.files) r2(spawn, instance.bucket, "delete", `v1/${b.id}/${name}`);
     }
     index.builds = builds.filter(b => !expired(b));
-    purgeTargets = stale.flatMap(b => buildPurgeURLs(b));
+    purgeTargets = stale.flatMap(b => buildPurgeURLs(b, instance.origin));
   } else if (command === "publish") {
     if (existing) {
       const same = existing.channel === target && existing.version === local.build.version
@@ -269,14 +374,13 @@ export function run(args, spawn = spawnSync, now) {
       return existing;
     }
     result = local.build;
-    purgeTargets = pagePurgeURLs();
+    purgeTargets = pagePurgeURLs(instance.origin);
   } else if (command === "revoke") {
     requireValid(existing, "Unknown build ID");
     result = existing;
-    // Delete R2 objects directly first; index update fails safely if deletion errors.
-    for (const name of existing.files) r2(spawn, "delete", `v1/${existing.id}/${name}`);
+    for (const name of existing.files) r2(spawn, instance.bucket, "delete", `v1/${existing.id}/${name}`);
     index.builds = builds.filter(b => b.id !== existing.id);
-    purgeTargets = [...buildPurgeURLs(existing), ...pagePurgeURLs()];
+    purgeTargets = [...buildPurgeURLs(existing, instance.origin), ...pagePurgeURLs(instance.origin)];
   } else {
     requireValid(existing, "Unknown build ID");
     result = existing;
@@ -285,43 +389,49 @@ export function run(args, spawn = spawnSync, now) {
     delete existing.retiredAt;
     index.builds = activate(builds, existing, date.toISOString());
     requireValid(!existing.retiredAt, "Build is outside the active window");
-    purgeTargets = pagePurgeURLs();
+    purgeTargets = pagePurgeURLs(instance.origin);
   }
 
-  // Upload the validated bytes, not paths that may have changed during the run.
-  const temp = mkdtempSync(join(tmpdir(), "amdl-demo-"));
+  const temp = mkdtempSync(join(tmpdir(), "amdl-web-"));
   try {
     const file = join(temp, "object");
     if (publishing) {
       for (const [name, data] of local.assets) {
         writeFileSync(file, data);
-        r2(spawn, "put", `v1/${result.id}/${name}`, file);
+        r2(spawn, instance.bucket, "put", `v1/${result.id}/${name}`, file);
       }
-      // Start grace at the index switch, not before a potentially slow upload.
       index.builds = activate(builds, result, (now ?? new Date()).toISOString());
     }
     writeFileSync(file, JSON.stringify(index));
-    r2(spawn, "put", indexKey, file);
+    r2(spawn, instance.bucket, "put", indexKey, file);
     if (!cleanup) {
       const live = index.builds.filter(b => !b.retiredAt);
-      for (const [lang, html] of renderStaticPages(live)) {
+      for (const [lang, html] of renderStaticPages(live, instance)) {
         writeFileSync(file, html);
-        r2(spawn, "put", `${pagePrefix}${lang}.html`, file);
+        r2(spawn, instance.bucket, "put", `${pagePrefix}${lang}.html`, file);
       }
     }
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
 
-  purgeCache(spawn, purgeTargets);
+  purgeCache(spawn, purgeTargets, instance.zone);
   return result;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try {
-    console.log(JSON.stringify(run(process.argv.slice(2))));
-  } catch (err) {
+  (async () => {
+    const rawArgs = process.argv.slice(2);
+    const { profile, configPath, repo, positionals } = parseCLIOptions(rawArgs);
+    if (positionals[0] === "publish-release") {
+      requireValid(positionals.length === 2, usage);
+      const instance = loadInstanceConfig({ profile: profile || "self-hosted", configPath });
+      console.log(JSON.stringify(await publishRelease(positionals[1], { repo, instance })));
+      return;
+    }
+    console.log(JSON.stringify(run(rawArgs)));
+  })().catch(err => {
     console.error(err.message);
     process.exitCode = 1;
-  }
+  });
 }

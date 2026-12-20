@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { loadInstanceConfig } from "./config.mjs";
 import { renderStaticPages } from "./page.mjs";
 import { serveBuild } from "./router.mjs";
 import { relay, selectBuild } from "./public/versions.js";
@@ -70,7 +72,8 @@ test("pre-generated static HTML uses long edge cache without Vary in cache entry
     { id: prevId, channel: "main", version: "main", commit: "abcdef12" + "0".repeat(32), date: "2026-12-19T02:00:00Z", bytes: 19000000, files: ["index.html", "amdl-app.333333333333.wasm.br"] },
     { id: stableId, channel: "stable", version: "v2.6.4", commit: "99999999" + "0".repeat(32), date: "2026-12-10T02:00:00Z", bytes: 19010000, files: ["index.html", "amdl-app.444444444444.wasm.br"] },
   ];
-  const pages = renderStaticPages(builds);
+  const demoInstance = loadInstanceConfig({ profile: "demo" });
+  const pages = renderStaticPages(builds, demoInstance);
   const cache = new Map();
   let pageReads = 0;
   const bucket = {
@@ -103,13 +106,30 @@ test("pre-generated static HTML uses long edge cache without Vary in cache entry
   assert.match(firstHTML, /<html lang="zh-Hans">/);
   assert.match(firstHTML, /<script src="\/preboot\.js"><\/script>/);
   assert.match(firstHTML, /步骤 1 \/ 4 · 概览/);
+  assert.match(firstHTML, /id="github-link" class="btn-ghost" href="https:\/\/github\.com\/AMDL-Web\/apple-music-downloader"/);
+  assert.match(firstHTML, /前往 GitHub/);
   assert.match(firstHTML, /12345678/);
-  assert.doesNotMatch(firstHTML, /v2\.6\.4/);
-  assert.match(firstHTML, /21\.77 MB/);
+  assert.match(firstHTML, /v2\.6\.4/);
+  assert.match(firstHTML, /19\.01 MB/);
   assert.match(firstHTML, /零 Cookie/);
   assert.equal((firstHTML.match(/<section class="slide/g) || []).length, 4);
   assert.match(firstHTML, /id="start" class="btn-primary" hidden disabled>/);
   assert.equal((firstHTML.match(/disabled aria-disabled="true"/g) || []).length, 3);
+
+  // Self-hosted profile renders single-step launch without 4-step walkthrough dots.
+  const selfHosted = loadInstanceConfig({ profile: "self-hosted" });
+  const shPages = renderStaticPages(builds, selfHosted);
+  const shHTML = shPages.get("zh-Hans");
+  assert.equal((shHTML.match(/<section class="slide/g) || []).length, 1);
+  assert.match(shHTML, /<title>AMDL Web<\/title>/);
+  assert.match(shHTML, /id="github-link"/);
+  assert.match(shHTML, /v2\.6\.4/);
+  assert.doesNotMatch(shHTML, /12345678/);
+
+  // Anti-banding SVG feTurbulence dithering overlay exists in stylesheet.
+  const css = readFileSync(new URL("./public/demo.css", import.meta.url), "utf8");
+  assert.match(css, /#welcome::before/);
+  assert.match(css, /feTurbulence/);
 
   // 2) Second hit for zh-CN hits edge cache with 0 extra R2 reads.
   const second = await get("/?welcome", { "Accept-Language": "zh-CN", Cookie: "unrelated=1" });
@@ -124,12 +144,14 @@ test("pre-generated static HTML uses long edge cache without Vary in cache entry
   assert.match(enHTML, /Zero cookies/);
   assert.equal(pageReads, 2);
 
-  // 4) /versions.json filters to main channel and marks split bundles.
+  // 4) /versions.json orders stable > rc > main and marks split bundles.
   const list = await (await get("/versions.json")).json();
-  assert.equal(list.length, 2);
-  assert.equal(list[0].id, latestId);
-  assert.equal(list[0].split, true);
-  assert.equal(list[1].split, false);
+  assert.equal(list.length, 3);
+  assert.equal(list[0].id, stableId);
+  assert.equal(list[1].id, latestId);
+  assert.equal(list[1].split, true);
+  assert.equal(list[2].id, prevId);
+  assert.equal(list[2].split, false);
 });
 
 test("explicit version links do not silently start another build", () => {

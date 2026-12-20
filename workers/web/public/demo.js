@@ -13,6 +13,16 @@ const form = $("launcher");
 const query = new URLSearchParams(location.search);
 let builds = [], active = null, last = {}, running = false, updatePrompt = false;
 let slideIndex = 0, maxReached = 0, totalSlides = 4;
+let pageTitle = "AMDL Web", defaultWispSetting = "same-origin", seedConfig = null;
+
+function resolveDefaultWisp() {
+  if (!defaultWispSetting) return "";
+  if (defaultWispSetting === "same-origin") {
+    const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+    return `${scheme}//${location.host}/wisp/`;
+  }
+  return defaultWispSetting;
+}
 
 try {
   last = JSON.parse(localStorage.getItem(storageKey)) || {};
@@ -61,6 +71,8 @@ function syncLaunchButton() {
   const startBtn = $("start");
   const nextBtn = $("next-slide");
   const prevBtn = $("prev-slide");
+  const githubLink = $("github-link");
+  if (githubLink) githubLink.hidden = slideIndex !== 0;
   if (prevBtn) prevBtn.hidden = slideIndex === 0;
   if (nextBtn) nextBtn.hidden = onFinal;
   if (startBtn) {
@@ -334,17 +346,19 @@ async function bootApp(database) {
   document.head.prepend(base);
   document.head.append(...shell.head.querySelectorAll("meta[name^=amdl-],style,link"));
   document.body.append(...shell.body.children);
-  const wisp = last.wisp || "";
+  const customWisp = last.wisp || "";
+  const wisp = customWisp || resolveDefaultWisp();
   window.__amdlDemo = {
     wisp, database, loadWasm, failed,
     cacheName,
     backendCacheKey: b.split ? backendCacheKey(b) : "",
+    seedConfig,
     current: b.id, apply, clear, welcome: () => leave("/?welcome"),
     versions: builds.map(v => ({
       id: v.id,
       label: title(v) + (v.id === b.id ? "" : ` · ${(v.bytes / 1e6).toFixed(2)} MB`),
     })),
-    label: `${title(b)} · ${t(wisp ? "wisp" : "default")}`,
+    label: `${title(b)} · ${t(customWisp ? "wisp" : "default")}`,
   };
   const meter = new MutationObserver(() => {
     const fill = $("boot-fill")?.style.transform.match(/scaleX\(([\d.]+)\)/);
@@ -361,8 +375,8 @@ async function bootApp(database) {
     boot.disconnect();
     meter.disconnect();
     $("welcome").hidden = true;
-    document.title = `${title(b)} · AMDL Demo`;
-    save({ id: b.id, wisp });
+    document.title = `${title(b)} · ${pageTitle}`;
+    save({ id: b.id, wisp: customWisp });
   });
   boot.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-mygo-pending"] });
   for (const script of scripts) {
@@ -419,6 +433,9 @@ form.onsubmit = event => {
 
 async function init() {
   const state = readStaticState();
+  if (state?.title) pageTitle = state.title;
+  if (state && typeof state.wispUrl === "string") defaultWispSetting = state.wispUrl;
+  if (state && state.seedConfig && typeof state.seedConfig === "object") seedConfig = state.seedConfig;
   builds = state?.builds?.length ? state.builds : await versions();
   let clearDB, start;
   try {

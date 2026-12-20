@@ -12,7 +12,17 @@ const strings = {
   tabDeploy: ["部署与启动", "部署與啟動", "デプロイと起動", "Hosting & launch"],
   prev: ["上一步", "上一步", "戻る", "Back"],
   next: ["下一步", "下一步", "次へ", "Continue"],
-  pagerLabel: ["Demo 引导步骤", "Demo 引導步驟", "デモ案内ステップ", "Demo onboarding steps"],
+  github: ["前往 GitHub", "前往 GitHub", "GitHub へ", "GitHub"],
+  pagerLabel: ["引导步骤", "引導步驟", "案内ステップ", "Onboarding steps"],
+
+  // Self-hosted single-step launch
+  selfHostedTitle: ["AMDL Web", "AMDL Web", "AMDL Web", "AMDL Web"],
+  selfHostedLead: [
+    "浏览器内运行完整 AMDL 桌面端，账号、设置与任务记录全部保留在本地。",
+    "瀏覽器內運行完整 AMDL 桌面端，帳號、設定與任務紀錄全部保留在本機。",
+    "ブラウザ内で AMDL をそのまま起動します。アカウントや設定はローカルに保存されます。",
+    "Run the full AMDL desktop client in your browser with local-only data.",
+  ],
 
   // Page 1 · Overview
   title: ["在浏览器里体验 AMDL", "在瀏覽器裡體驗 AMDL", "ブラウザで AMDL を試す", "Try AMDL in your browser"],
@@ -57,7 +67,7 @@ const strings = {
   diagUI: ["前端 UI", "前端 UI", "UI", "UI"],
   diagWorker: ["Worker 后端", "Worker 後端", "Worker バックエンド", "Worker backend"],
   diagLocalStore: ["IndexedDB / 磁盘", "IndexedDB / 磁碟", "IndexedDB / 端末", "IndexedDB / Disk"],
-  diagSiteBadge: ["演示站点 · demo.amdl.dev", "演示站點 · demo.amdl.dev", "デモサイト · demo.amdl.dev", "Demo host · demo.amdl.dev"],
+  diagSiteBadge: ["托管站点 · %", "託管站點 · %", "配信サイト · %", "Host · %"],
   diagSiteTag: ["仅分发静态程序包", "僅分發靜態程式包", "静的配信のみ", "Static assets only"],
   diagWorkers: ["Cloudflare Workers", "Cloudflare Workers", "Cloudflare Workers", "Cloudflare Workers"],
   diagBundle: ["不可变 WASM 构建包", "不可變 WASM 建置包", "不変 WASM ビルド", "Immutable WASM bundle"],
@@ -94,7 +104,7 @@ const strings = {
   diagControlBadge: ["控制面 · 端到端 TLS 密文", "控制面 · 端對端 TLS 密文", "制御面 · E2E TLS 暗号文", "Control plane · E2E TLS"],
   diagControlTag: ["中继不可解密", "中繼無法解密", "復号不可", "Blind forward"],
   diagWasmBackend: ["WASM 后端", "WASM 後端", "WASM バックエンド", "WASM backend"],
-  diagRelayNode: ["wisp.amdl.dev", "wisp.amdl.dev", "wisp.amdl.dev", "wisp.amdl.dev"],
+  diagRelayNode: ["同源 /wisp/", "同源 /wisp/", "同一オリジン /wisp/", "Same-origin /wisp/"],
   diagApple: ["Apple API :443", "Apple API :443", "Apple API :443", "Apple API :443"],
   diagMediaBadge: ["媒体面 · 浏览器 HTTPS 直连", "媒體面 · 瀏覽器 HTTPS 直連", "メディア面 · HTTPS 直接接続", "Media plane · Direct HTTPS"],
   diagMediaTag: ["绕过中继", "繞過中繼", "リレー経由なし", "Bypasses relay"],
@@ -116,10 +126,10 @@ const strings = {
   ],
   relayTitle3: ["白名单与自建中继", "白名單與自建中繼", "宛先制限と自前リレー", "Allowlist & custom relay"],
   relayBody3: [
-    "出口仅放行 *.apple.com 与 s.mzstatic.com，支持在设置中换用自建 wss://。",
-    "出口僅放行 *.apple.com 與 s.mzstatic.com，支援在設定中換用自建 wss://。",
-    "宛先は *.apple.com と s.mzstatic.com のみ。設定で自前 wss:// に切替可能です。",
-    "Outbound allows only *.apple.com and s.mzstatic.com, or your own wss:// relay.",
+    "出口仅放行白名单域名（默认 %），支持在设置中换用自建 wss://。",
+    "出口僅放行白名單網域（預設 %），支援在設定中換用自建 wss://。",
+    "宛先は許可リスト（既定 %）のみ。設定で自前 wss:// に切替可能です。",
+    "Outbound allows only allowlisted hosts (default %), or your own wss:// relay.",
   ],
 
   // Page 4 · Hosting & launch
@@ -132,10 +142,10 @@ const strings = {
   ],
   depTitle1: ["Cloudflare 边缘托管", "Cloudflare 邊緣託管", "Cloudflare エッジ配信", "Cloudflare edge hosting"],
   depBody1: [
-    "demo.amdl.dev 仅发静态包，wisp.amdl.dev 纯内存转发，均无 Apple 代理接口。",
-    "demo.amdl.dev 僅發靜態包，wisp.amdl.dev 純記憶體轉發，均無 Apple 代理介面。",
-    "demo.amdl.dev は静的配信、wisp.amdl.dev は純転送のみで Apple 代理はありません。",
-    "demo.amdl.dev serves static builds; wisp.amdl.dev forwards blindly without proxy.",
+    "仅分发静态包与无状态同源 /wisp/ 密文转发，无任何 Apple 代理接口。",
+    "僅分發靜態包與無狀態同源 /wisp/ 密文轉發，無任何 Apple 代理介面。",
+    "静的配信とステートレスな同一オリジン /wisp/ 転送のみで Apple 代理はありません。",
+    "Serves static builds and stateless /wisp/ forwarding with zero Apple proxy.",
   ],
   depTitle2: ["远程解密默认关闭", "遠端解密預設關閉", "リモート復号は既定オフ", "Remote wrapper off by default"],
   depBody2: [
@@ -146,7 +156,7 @@ const strings = {
   ],
   linkRepo: ["主仓库源码", "主儲存庫原始碼", "リポジトリ", "Repository"],
   linkWisp: ["Wisp 中继源码", "Wisp 中繼原始碼", "Wisp リレー", "Wisp relay"],
-  linkDemo: ["Demo 站点源码", "Demo 站點原始碼", "Demo サイト", "Demo site"],
+  linkDemo: ["边缘模板源码", "邊緣模板原始碼", "エッジテンプレート", "Edge template"],
 
   // Build picker & launcher states
   choose: ["选择版本", "選擇版本", "バージョンを選択", "Choose a version"],
@@ -166,7 +176,7 @@ const strings = {
   failed: ["无法启动，请重试或选择其他版本。", "無法啟動，請重試或選擇其他版本。", "起動できません。再試行するか別のバージョンを選択してください。", "Could not start. Retry or choose another build."],
   retry: ["重试", "重試", "再試行", "Retry"],
   wisp: ["自定义 Wisp", "自訂 Wisp", "カスタム Wisp", "Custom Wisp"],
-  default: ["公用 Wisp", "公用 Wisp", "共用 Wisp", "Public Wisp"],
+  default: ["内置 Wisp", "內建 Wisp", "内蔵 Wisp", "Built-in Wisp"],
   confirm: ["删除所有版本共用的账号、设置和任务记录？已导出的文件会保留。", "刪除所有版本共用的帳號、設定和任務記錄？已匯出的檔案會保留。", "全バージョン共通のアカウント、設定、履歴を削除しますか？保存済みのファイルは残ります。", "Delete accounts, settings and history shared by all builds? Exported files are kept."],
   blocked: ["请先关闭正在运行 AMDL 的其他标签页，再重试。", "請先關閉正在執行 AMDL 的其他分頁，再重試。", "AMDL を実行中の他のタブを閉じてから再試行してください。", "Close the other AMDL tab and try again."],
 };

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { brotliCompressSync } from "node:zlib";
-import { run } from "./publish.mjs";
+import { loadInstanceConfig } from "./config.mjs";
+import { publishRelease, run } from "./publish.mjs";
 
 const key = "v1/index.json";
 const day = 86400000;
@@ -105,7 +107,7 @@ test("check is offline; publication uploads validated assets, index, static page
   calls.length = 0;
   purges.length = 0;
   const rendered = cli(["render"]);
-  assert.deepEqual(rendered, { rendered: ["zh-Hans", "zh-Hant", "ja", "en"] });
+  assert.deepEqual(rendered, { rendered: ["zh-Hans", "zh-Hant", "ja", "en"], profile: "demo" });
   assert.equal(calls.filter(([a]) => a === "put").length, 4);
   assert.ok(purges.includes("https://demo.amdl.dev/_pages/en.html"));
 });
@@ -226,7 +228,7 @@ test("cleanup is explicit, preserves the full grace period, and retries after pa
   const corrupted = builds();
   corrupted.at(-1).files.push("../index.json");
   objects.set(key, JSON.stringify({ schema: 1, builds: corrupted }));
-  assert.throws(() => cli(["cleanup", "--apply"], at(28)), /Invalid demo index/);
+  assert.throws(() => cli(["cleanup", "--apply"], at(28)), /Invalid web index/);
   assert.deepEqual(calls.at(-1), ["get", key]);
 });
 
@@ -284,4 +286,66 @@ test("split UI + backend worker bundle validates both WASM modules and sums Brot
   assert.ok(published.files.includes(workerName));
   assert.ok(published.files.includes(m.browser_fs_file));
   assert.equal(builds().length, 1);
+});
+
+test("publishRelease verifies SHA256SUMS, extracts archive, and publishes to self-hosted profile without zone purge", async t => {
+  const { dir } = fixture(t, { version: "v2.7.0", revision: 30 });
+  const tarDir = mkdtempSync(join(tmpdir(), "web-rel-tar-"));
+  t.after(() => rmSync(tarDir, { recursive: true, force: true }));
+  const archiveName = "amdl-web-v2.7.0.tar.gz";
+  const archivePath = join(tarDir, archiveName);
+  const tarRes = spawnSync("tar", ["-czf", archivePath, "-C", dir, "."], { encoding: "utf8" });
+  assert.equal(tarRes.status, 0);
+  const archiveBytes = readFileSync(archivePath);
+  const goodHash = sha(archiveBytes);
+
+  const selfHosted = loadInstanceConfig({ profile: "self-hosted" });
+  const objects = new Map();
+  let purgeCalls = 0;
+  function mockSpawn(bin, args, opts) {
+    if (bin !== "cf") return spawnSync(bin, args, opts);
+    if (args[0] === "cache") {
+      purgeCalls++;
+      return { status: 0, stdout: "{}" };
+    }
+    const [, , action, path, , bucketArg, , file] = args;
+    assert.equal(bucketArg, "amdl-web-builds");
+    if (action === "get") {
+      if (!objects.has(path)) return { status: 1, stderr: "[10007] The specified key does not exist.\n404 Not Found" };
+      return { status: 0, stdout: objects.get(path).toString() };
+    }
+    if (action === "put") objects.set(path, readFileSync(file));
+    return { status: 0 };
+  }
+
+  const makeFetch = sumsText => async url => {
+    if (url.endsWith("/releases/latest")) {
+      return Response.json({
+        tag_name: "v2.7.0",
+        assets: [
+          { name: archiveName, browser_download_url: "https://example.test/archive.tar.gz" },
+          { name: "SHA256SUMS", browser_download_url: "https://example.test/SHA256SUMS" },
+        ],
+      });
+    }
+    if (url.endsWith("/SHA256SUMS")) return new Response(sumsText, { status: 200 });
+    if (url.endsWith("/archive.tar.gz")) return new Response(archiveBytes, { status: 200 });
+    return new Response("not found", { status: 404 });
+  };
+
+  await assert.rejects(
+    publishRelease("latest", { instance: selfHosted, spawn: mockSpawn, fetchFn: makeFetch(`${"0".repeat(64)}  ${archiveName}\n`), now: at(30) }),
+    /SHA-256 mismatch/,
+  );
+
+  const build = await publishRelease("latest", {
+    instance: selfHosted,
+    spawn: mockSpawn,
+    fetchFn: makeFetch(`${goodHash}  ${archiveName}\n`),
+    now: at(30),
+  });
+  assert.equal(build.channel, "stable");
+  assert.equal(build.version, "v2.7.0");
+  assert.equal(purgeCalls, 0, "self-hosted profile with empty zone skips zone purge cleanly");
+  assert.match(objects.get("v1/pages/zh-Hans.html").toString(), /<title>AMDL Web<\/title>/);
 });

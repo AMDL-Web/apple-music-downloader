@@ -1,17 +1,18 @@
-import { DurableObject } from "cloudflare:workers";
+import { connect } from "cloudflare:sockets";
 import { serveBuild, unavailable } from "./router.mjs";
-
-// Preserve the previously deployed namespace until explicitly retired.
-// No binding, calls, routes or storage access.
-export class CatalogBudget extends DurableObject {}
+import { WISP_PATHS, handleWisp } from "./wisp.mjs";
 
 export default {
   async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (WISP_PATHS.has(url.pathname)) {
+      return handleWisp(request, env, { connect });
+    }
     if (!["GET", "HEAD"].includes(request.method)) return unavailable(405);
     try {
       return await serveBuild(request, env.BUILDS, caches.default, ctx);
     } catch (error) {
-      console.error("Demo asset unavailable", error.name, error.message);
+      console.error("Web asset unavailable", error.name, error.message);
       return unavailable(502);
     }
   },

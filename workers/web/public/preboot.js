@@ -11,11 +11,13 @@
   if (location.search) return;
 
   var latestId = "";
+  var onboarding = "privacy";
   try {
     var el = document.getElementById("demo-state");
     if (el && el.textContent) {
       var state = JSON.parse(el.textContent);
       latestId = state && state.latestId ? String(state.latestId) : "";
+      if (state && typeof state.onboarding === "string") onboarding = state.onboarding;
     }
   } catch (_) {}
 
@@ -34,7 +36,7 @@
 
   if (launchId || (latestId && lastId && lastId === latestId)) {
     document.documentElement.dataset.demoBoot = "auto";
-  } else if (latestId && lastId && lastId !== latestId) {
+  } else if (latestId && lastId && lastId !== latestId && onboarding === "privacy") {
     document.documentElement.dataset.demoBoot = "update";
   }
 })();

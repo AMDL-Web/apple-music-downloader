@@ -1,0 +1,200 @@
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+export const DEFAULT_ALLOWED_HOSTS = Object.freeze(["*.apple.com", "s.mzstatic.com"]);
+export const DEFAULT_ALLOWED_ORIGINS = Object.freeze(["same-origin"]);
+export const ALL_CHANNELS = Object.freeze(["stable", "rc", "main"]);
+
+// Keys that are host-bound, secret, or process-local and must never enter
+// public static seedConfig payloads served to browsers.
+const BLOCKED_SEED_SECTIONS = new Set(["server", "database", "wrapper", "simulate", "logging", "tools"]);
+const BLOCKED_SEED_KEYS = new Set([
+  "catalog.proxy",
+  "download.downloads_dir",
+  "download.temp_dir",
+  "download.media_cdn_ip",
+]);
+const ALLOWED_SEED_SECTIONS = new Set(["catalog", "download", "library_sync", "apple_library"]);
+
+function fail(message) {
+  throw new Error(message);
+}
+
+export function validateHostRule(raw) {
+  if (typeof raw !== "string") fail(`Invalid Wisp host rule: ${String(raw)}`);
+  const rule = raw.trim().toLowerCase();
+  if (!rule || rule.length > 253 || /[\s/@:]/.test(rule)) {
+    fail(`Invalid Wisp host rule: ${raw}`);
+  }
+  if (rule === "*" || rule === "*.") {
+    fail(`Wildcard Wisp host rule must specify a parent domain: ${raw}`);
+  }
+  if (rule.startsWith("*.")) {
+    const base = rule.slice(2);
+    if (!base || base.includes("*") || base.startsWith(".") || base.endsWith(".") || !base.includes(".")) {
+      fail(`Invalid Wisp wildcard host rule: ${raw}`);
+    }
+    return rule;
+  }
+  if (rule.includes("*") || rule.startsWith(".") || rule.endsWith(".")) {
+    fail(`Invalid Wisp host rule: ${raw}`);
+  }
+  return rule;
+}
+
+export function validateOriginRule(raw) {
+  if (typeof raw !== "string") fail(`Invalid Wisp origin rule: ${String(raw)}`);
+  const rule = raw.trim();
+  if (!rule) fail("Empty Wisp origin rule");
+  if (rule === "same-origin" || rule === "*") return rule;
+  let parsed;
+  try {
+    parsed = new URL(rule);
+  } catch {
+    fail(`Invalid Wisp origin URL: ${raw}`);
+  }
+  if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.pathname !== "/" || parsed.search || parsed.hash) {
+    fail(`Wisp origin must be scheme://host[:port]: ${raw}`);
+  }
+  return parsed.origin;
+}
+
+export function validateSeedConfig(seed) {
+  if (seed === null || seed === undefined) return null;
+  if (typeof seed !== "object" || Array.isArray(seed)) {
+    fail("seedConfig must be an object or null");
+  }
+  if (seed.schema !== 1 || !seed.config || typeof seed.config !== "object" || Array.isArray(seed.config)) {
+    fail('seedConfig must follow portable export envelope: { "schema": 1, "config": { ... } }');
+  }
+  const rejected = [];
+  const cleaned = {};
+  for (const [section, body] of Object.entries(seed.config)) {
+    if (BLOCKED_SEED_SECTIONS.has(section) || !ALLOWED_SEED_SECTIONS.has(section)) {
+      rejected.push(section);
+      continue;
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      fail(`seedConfig.config.${section} must be an object`);
+    }
+    const sectionOut = {};
+    for (const [leaf, val] of Object.entries(body)) {
+      const dotted = `${section}.${leaf}`;
+      if (BLOCKED_SEED_KEYS.has(dotted)) {
+        rejected.push(dotted);
+        continue;
+      }
+      sectionOut[leaf] = val;
+    }
+    if (Object.keys(sectionOut).length > 0) {
+      cleaned[section] = sectionOut;
+    }
+  }
+  if (rejected.length > 0) {
+    fail(`seedConfig contains disallowed non-portable or secret keys: ${rejected.join(", ")}`);
+  }
+  return { schema: 1, config: cleaned };
+}
+
+export function validateInstanceConfig(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    fail("Instance config must be a JSON object");
+  }
+  if (raw.schema !== 1) fail(`Unsupported instance config schema: ${raw.schema}`);
+  const mode = raw.mode === "demo" ? "demo" : (raw.mode === "self-hosted" ? "self-hosted" : fail(`Invalid mode: ${raw.mode}`));
+  const title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : (mode === "demo" ? "AMDL Demo" : "AMDL Web");
+  const onboarding = raw.onboarding === "privacy" ? "privacy" : (raw.onboarding === "none" ? "none" : fail(`Invalid onboarding mode: ${raw.onboarding}`));
+  const bucket = typeof raw.bucket === "string" && raw.bucket.trim() ? raw.bucket.trim() : fail("Instance config requires bucket");
+  const zone = typeof raw.zone === "string" ? raw.zone.trim() : "";
+  let origin = typeof raw.origin === "string" ? raw.origin.trim().replace(/\/+$/, "") : "";
+  if (origin) {
+    let parsed;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      fail(`Invalid origin URL: ${origin}`);
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      fail(`Origin must use http or https: ${origin}`);
+    }
+    origin = parsed.origin;
+  }
+  let repoUrl = typeof raw.repoUrl === "string" ? raw.repoUrl.trim() : "";
+  if (repoUrl) {
+    let parsed;
+    try {
+      parsed = new URL(repoUrl);
+    } catch {
+      fail(`Invalid repoUrl: ${repoUrl}`);
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      fail(`repoUrl must use http or https: ${repoUrl}`);
+    }
+  }
+  const rawChannels = Array.isArray(raw.channels) && raw.channels.length ? raw.channels : ["stable"];
+  const channels = [];
+  for (const ch of rawChannels) {
+    if (!ALL_CHANNELS.includes(ch)) fail(`Unknown channel: ${ch}`);
+    if (!channels.includes(ch)) channels.push(ch);
+  }
+
+  const wispRaw = raw.wisp && typeof raw.wisp === "object" ? raw.wisp : {};
+  const wispEnabled = wispRaw.enabled !== false;
+  const wispUrlRaw = typeof wispRaw.url === "string" ? wispRaw.url.trim() : (wispEnabled ? "same-origin" : "");
+  let wispUrl = wispUrlRaw;
+  if (wispUrl && wispUrl !== "same-origin") {
+    let parsed;
+    try {
+      parsed = new URL(wispUrl);
+    } catch {
+      fail(`Invalid wisp.url: ${wispUrl}`);
+    }
+    if (parsed.protocol !== "wss:" && parsed.protocol !== "ws:") {
+      fail(`wisp.url must use wss:// or ws:// or "same-origin": ${wispUrl}`);
+    }
+    wispUrl = parsed.href;
+  }
+  const allowedHosts = (Array.isArray(wispRaw.allowedHosts) ? wispRaw.allowedHosts : DEFAULT_ALLOWED_HOSTS).map(validateHostRule);
+  const allowedOrigins = (Array.isArray(wispRaw.allowedOrigins) ? wispRaw.allowedOrigins : DEFAULT_ALLOWED_ORIGINS).map(validateOriginRule);
+  const seedConfig = validateSeedConfig(raw.seedConfig ?? null);
+
+  return {
+    schema: 1,
+    mode,
+    title,
+    origin,
+    zone,
+    bucket,
+    repoUrl,
+    onboarding,
+    channels,
+    wisp: {
+      enabled: wispEnabled,
+      url: wispUrl,
+      allowedHosts,
+      allowedOrigins,
+    },
+    seedConfig,
+  };
+}
+
+export function loadInstanceConfig({ profile = "", configPath = "" } = {}) {
+  const chosenPath = configPath || process.env.AMDL_WEB_CONFIG || "";
+  let file;
+  if (chosenPath) {
+    file = resolve(chosenPath);
+  } else {
+    const name = profile || process.env.AMDL_WEB_PROFILE || "self-hosted";
+    if (!/^[a-z0-9-]+$/.test(name)) fail(`Invalid profile name: ${name}`);
+    file = join(here, "profiles", `${name}.json`);
+  }
+  const parsed = JSON.parse(readFileSync(file, "utf8"));
+  const cfg = validateInstanceConfig(parsed);
+  // Allow environment overrides for CI/maintenance without mutating profile JSON.
+  if (process.env.AMDL_WEB_BUCKET) cfg.bucket = process.env.AMDL_WEB_BUCKET.trim();
+  if (process.env.AMDL_WEB_ZONE) cfg.zone = process.env.AMDL_WEB_ZONE.trim();
+  if (process.env.AMDL_WEB_ORIGIN) cfg.origin = process.env.AMDL_WEB_ORIGIN.trim().replace(/\/+$/, "");
+  return cfg;
+}
