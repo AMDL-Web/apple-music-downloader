@@ -35,15 +35,17 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 	opSig := ui.NewSignal(float32(1))
 	transSig := ui.NewSignal(float32(0))
 
-	const w, h = 540, 140
+	const w, h = 540, 150
 	tt := ui.NewTester(func() {
 		if face.layout == nil {
 			face = shapeLyric(line, 34, 480)
 		}
 		box := ui.Box().Style(s.Width(w), s.Height(h)).Draw(func(p *ui.Painter, r ui.Rect) {
 			p.Fill(r, s.Hex("#000000"), 0)
-			textRect := ui.Rect{X: 30, Y: 30, W: 480, H: face.layout.Height}
-			rb.paintDepth(p, textRect, face, lyricMix{translation: transSig.Peek()}, sigmaSig.Peek(), opSig.Peek())
+			m := lyricMix{translation: transSig.Peek()}
+			// Simulate live animated row container height during 300ms translation expand.
+			textRect := ui.Rect{X: 30, Y: 24, W: 480, H: face.height(m)}
+			rb.paintDepth(p, textRect, face, m, sigmaSig.Peek(), opSig.Peek())
 		})
 		ui.Effect(func() {
 			_ = sigmaSig.Get()
@@ -68,15 +70,15 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 	// 1. Sharp text at sigma=0 triggers zero bakes.
 	tt.Frame()
 	sharpImg := tt.Image()
-	if rb.bakes != 0 {
-		t.Fatalf("expected 0 bakes at sigma=0, got %d", rb.bakes)
+	if rb.main.bakes != 0 {
+		t.Fatalf("expected 0 bakes at sigma=0, got %d", rb.main.bakes)
 	}
 	if got := litPixels(sharpImg, 20); got < 100 {
 		t.Fatalf("expected visible sharp glyph pixels, got %d", got)
 	}
 
-	// 2. Animating across all 3 blur tiers (d=1..5) bakes the 3 Gaussian
-	// canvases exactly once and spreads ink smoothly without blank frames.
+	// 2. Animating across all 3 blur tiers (d=1..5) bakes the main pyramid
+	// exactly once and spreads ink smoothly without blank frames.
 	var prevSpread int
 	for _, tc := range []struct {
 		sigma float32
@@ -91,8 +93,8 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 		opSig.Set(tc.op)
 		tt.Frame()
 		img := tt.Image()
-		if rb.bakes != 1 {
-			t.Fatalf("at sigma=%.1f expected exactly 1 bake, got %d", tc.sigma, rb.bakes)
+		if rb.main.bakes != 1 {
+			t.Fatalf("at sigma=%.1f expected exactly 1 main bake, got %d", tc.sigma, rb.main.bakes)
 		}
 		spread := litPixels(img, 8)
 		if spread < 100 {
@@ -104,37 +106,62 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 		prevSpread = spread
 	}
 
-	// 3. Toggling translation visibility invalidates the cache key and rebakes once.
-	transSig.Set(1)
-	tt.Frame()
-	if rb.bakes != 2 {
-		t.Fatalf("expected rebake when translation visibility toggled, got bakes=%d", rb.bakes)
+	// 3. Animating translation expansion 0 -> 1 with live animated container
+	// height must NEVER rebake the main pyramid, bakes the extra pyramid once
+	// when weight crosses 0.5, and fades the secondary line in smoothly.
+	regionLumaSum := func(img *image.RGBA, y0, y1 int) int64 {
+		var sum int64
+		for y := y0; y < y1 && y < img.Bounds().Dy(); y++ {
+			for x := 0; x < img.Bounds().Dx(); x++ {
+				sum += int64(img.RGBAAt(x, y).R)
+			}
+		}
+		return sum
 	}
+	extraTop := int(24 + face.layout.Height + face.font*.08)
+	for _, weight := range []float32{0.15, 0.35, 0.50} {
+		transSig.Set(weight)
+		tt.Frame()
+		if rb.main.bakes != 1 || rb.extra.bakes != 0 {
+			t.Fatalf("at weight=%.2f expected main=1 extra=0 bakes, got main=%d extra=%d", weight, rb.main.bakes, rb.extra.bakes)
+		}
+	}
+	transSig.Set(0.65)
 	tt.Frame()
-	if rb.bakes != 2 {
-		t.Fatalf("unexpected extra bake on steady translation frame: bakes=%d", rb.bakes)
+	if rb.main.bakes != 1 || rb.extra.bakes != 1 {
+		t.Fatalf("at weight=0.65 expected main=1 extra=1 bakes, got main=%d extra=%d", rb.main.bakes, rb.extra.bakes)
+	}
+	midExtraLuma := regionLumaSum(tt.Image(), extraTop, h)
+	transSig.Set(1.0)
+	tt.Frame()
+	if rb.main.bakes != 1 || rb.extra.bakes != 1 {
+		t.Fatalf("at weight=1.0 expected main=1 extra=1 bakes, got main=%d extra=%d", rb.main.bakes, rb.extra.bakes)
+	}
+	fullExtraLuma := regionLumaSum(tt.Image(), extraTop, h)
+	if fullExtraLuma <= midExtraLuma {
+		t.Fatalf("expected smooth translation fade-in (luma at 1.0 > luma at 0.65), got %d <= %d", fullExtraLuma, midExtraLuma)
 	}
 
 	// 3b. Changing HiDPI scale (1x -> 2x) rebakes near tier at native 2x Retina
 	// resolution and caches it across steady frames.
 	tt.SetScale(2)
 	tt.Frame()
-	if rb.bakes != 3 {
-		t.Fatalf("expected rebake on display scale change 1x->2x, got bakes=%d", rb.bakes)
+	if rb.main.bakes != 2 {
+		t.Fatalf("expected rebake on display scale change 1x->2x, got main bakes=%d", rb.main.bakes)
 	}
-	if w1, _ := rb.blur1.Size(); w1 < rb.key.wDIP*2 {
-		t.Fatalf("expected 2x near-tier canvas width >= %d, got %d", rb.key.wDIP*2, w1)
+	if w1, _ := rb.main.blur1.Size(); w1 < rb.main.key.wDIP*2 {
+		t.Fatalf("expected 2x near-tier canvas width >= %d, got %d", rb.main.key.wDIP*2, w1)
 	}
 	tt.Frame()
-	if rb.bakes != 3 {
-		t.Fatalf("unexpected extra bake on steady 2x frame: bakes=%d", rb.bakes)
+	if rb.main.bakes != 2 {
+		t.Fatalf("unexpected extra bake on steady 2x frame: main bakes=%d", rb.main.bakes)
 	}
 
 	// 4. Active syllable halo also bakes exactly once across advancing timestamps.
 	haloTT := ui.NewTester(func() {
 		ui.Box().Style(s.Width(w), s.Height(h)).Draw(func(p *ui.Painter, r ui.Rect) {
 			p.Fill(r, s.Hex("#000000"), 0)
-			textRect := ui.Rect{X: 30, Y: 30, W: 480, H: face.layout.Height}
+			textRect := ui.Rect{X: 30, Y: 24, W: 480, H: face.layout.Height}
 			rb.ensureHalo(p, face, textRect.W)
 			face.paint(p, textRect, 750*time.Millisecond, 1, 1, true, rb)
 		})
@@ -161,15 +188,15 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 	cpuTT := ui.NewTester(func() {
 		ui.Box().Style(s.Width(w), s.Height(h)).Draw(func(p *ui.Painter, r ui.Rect) {
 			p.Fill(r, s.Hex("#000000"), 0)
-			textRect := ui.Rect{X: 30, Y: 30, W: 480, H: face.layout.Height}
+			textRect := ui.Rect{X: 30, Y: 24, W: 480, H: face.layout.Height}
 			cpuRB.paintDepth(p, textRect, face, lyricMix{}, 2.5, 0.7)
 		})
 	}, w, h)
 	defer cpuTT.Close()
 	cpuTT.SetScale(1)
 	cpuTT.Frame()
-	if cpuRB.bakes != 0 {
-		t.Fatalf("expected 0 shader bakes on unaccelerated CPU painter, got %d", cpuRB.bakes)
+	if cpuRB.main.bakes != 0 || cpuRB.extra.bakes != 0 {
+		t.Fatalf("expected 0 shader bakes on unaccelerated CPU painter, got main=%d extra=%d", cpuRB.main.bakes, cpuRB.extra.bakes)
 	}
 	if got := litPixels(cpuTT.Image(), 20); got < 100 {
 		t.Fatalf("expected crisp fallback text on unaccelerated CPU painter, got %d", got)

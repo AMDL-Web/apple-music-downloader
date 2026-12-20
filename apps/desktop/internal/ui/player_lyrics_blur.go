@@ -154,17 +154,13 @@ var (
 
 type lyricBlurKey struct {
 	wDIP, hDIP int
-	scaleQ     int // quantized display scale * 4 (4 = 1x, 6 = 1.5x, 8 = 2x)
-	showPron   bool
-	showTrans  bool
+	scaleQ     int   // quantized display scale * 4 (4 = 1x, 6 = 1.5x, 8 = 2x)
+	tag        uint8 // 0 = main line, 1 = pronunciation, 2 = translation
 }
 
-// lyricRowBlur holds three pre-baked true-Gaussian depth tiers (near at native
-// HiDPI scale up to 2x for Retina-crisp d=1 roll-off, mid at 1x, far at 0.5x)
-// plus an optional pre-baked 0.5x active syllable halo for a mounted lyric row.
-// Shared across Desktop (Vulkan/Metal/D3D11) and Wasm (WebGL2) so lyrics render
-// with zero per-frame blur FBO passes everywhere.
-type lyricRowBlur struct {
+// lyricBlurPyramid holds three pre-baked true-Gaussian depth tiers for a single
+// text layout (near at native HiDPI scale up to 2x, mid at 1x, far at 0.5x).
+type lyricBlurPyramid struct {
 	key       lyricBlurKey
 	pad       float32
 	sigma1    float32
@@ -175,7 +171,17 @@ type lyricRowBlur struct {
 	blur3     *ui.Canvas
 	blendVals *shader.Values
 	bakes     int // diagnostic counter for regression tests
+}
 
+// lyricRowBlur keeps independent pre-baked Gaussian pyramids for the main lyric
+// line and optional secondary line (pronunciation/translation), plus an
+// optional pre-baked 0.5x active syllable halo. Separating the pyramids ensures
+// toggling translation/pronunciation never invalidates the main line cache and
+// lets non-active secondary lines fade in smoothly across the 300ms transition
+// with zero per-frame rebakes.
+type lyricRowBlur struct {
+	main      lyricBlurPyramid
+	extra     lyricBlurPyramid
 	haloBaked bool
 	haloPad   float32
 	haloSigma float32
@@ -193,23 +199,24 @@ func lyricBlurSigmas(font float32) (sigma1, sigma2, sigma3 float32) {
 	return sigma1, sigma2, sigma3
 }
 
-func (rb *lyricRowBlur) ensureDepth(paint *ui.Painter, f lyricFace, contentW, contentH float32, m lyricMix) {
-	sigma1, sigma2, sigma3 := lyricBlurSigmas(f.font)
+func (py *lyricBlurPyramid) ensure(paint *ui.Painter, layout *ui.TextLayout, font float32, tag uint8) {
+	sigma1, sigma2, sigma3 := lyricBlurSigmas(font)
 	pad := float32(math.Ceil(float64(3.2 * sigma3)))
-	showPron := f.pronunciation != nil && m.pronunciation > 0.5
-	showTrans := f.translation != nil && m.translation > 0.5
-	wDIP := max(1, int(math.Ceil(float64(contentW+2*pad))))
-	hDIP := max(1, int(math.Ceil(float64(contentH+2*pad))))
+	// Size strictly from the text layout's own intrinsic bounds (never from the
+	// animated row container height) so 300ms translation/pronunciation height
+	// transitions never invalidate or rebake cached Gaussian canvases.
+	wDIP := max(1, int(math.Ceil(float64(layout.Width+2*pad))))
+	hDIP := max(1, int(math.Ceil(float64(layout.Height+2*pad))))
 	scaleQ := int(math.Round(float64(clamp32(paint.Scale(), 1, 2) * 4)))
 	if scaleQ < 4 {
 		scaleQ = 4
 	}
-	key := lyricBlurKey{wDIP: wDIP, hDIP: hDIP, scaleQ: scaleQ, showPron: showPron, showTrans: showTrans}
-	if rb.blur1 != nil && rb.blur2 != nil && rb.blur3 != nil && rb.key == key {
+	key := lyricBlurKey{wDIP: wDIP, hDIP: hDIP, scaleQ: scaleQ, tag: tag}
+	if py.blur1 != nil && py.blur2 != nil && py.blur3 != nil && py.key == key {
 		return
 	}
 
-	// Render sharp row text once at native HiDPI scale (up to 2x) so glyphs
+	// Render sharp text once at native HiDPI scale (up to 2x) so glyphs
 	// rasterize at full Retina sharpness inside the transient source canvas.
 	nearScale := float32(scaleQ) / 4
 	srcW := max(1, int(math.Ceil(float64(float32(wDIP)*nearScale))))
@@ -220,14 +227,7 @@ func (rb *lyricRowBlur) ensureDepth(paint *ui.Painter, f lyricFace, contentW, co
 	src := ui.NewCanvas(srcW, srcH)
 	src.Draw(paint, func(cp *ui.Painter) {
 		cp.Transform(ui.Scaling(sx, sy), func() {
-			cp.Text(f.layout, pad, pad, deckWhite)
-			extraY := pad + f.layout.Height + f.font*.08
-			if showPron {
-				cp.Text(f.pronunciation, pad, extraY, deckWhite.Alpha(.78))
-			}
-			if showTrans {
-				cp.Text(f.translation, pad, extraY, deckWhite.Alpha(.78))
-			}
+			cp.Text(layout, pad, pad, deckWhite)
 		})
 	})
 
@@ -254,15 +254,62 @@ func (rb *lyricRowBlur) ensureDepth(paint *ui.Painter, f lyricFace, contentW, co
 	halfW := max(1, (wDIP+1)/2)
 	halfH := max(1, (hDIP+1)/2)
 	sigmaDelta := float32(math.Sqrt(float64(max(0, sigma3*sigma3-sigma2*sigma2))))
-	rb.blur1 = bakeFrom(src.Bitmap(), srcW, srcH, sigma1*sx, sigma1*sy)
-	rb.blur2 = bakeFrom(src.Bitmap(), wDIP, hDIP, sigma2, sigma2)
-	rb.blur3 = bakeFrom(rb.blur2.Bitmap(), halfW, halfH, sigmaDelta*(float32(halfW)/float32(wDIP)), sigmaDelta*(float32(halfH)/float32(hDIP)))
-	rb.key = key
-	rb.pad = pad
-	rb.sigma1 = sigma1
-	rb.sigma2 = sigma2
-	rb.sigma3 = sigma3
-	rb.bakes++
+	py.blur1 = bakeFrom(src.Bitmap(), srcW, srcH, sigma1*sx, sigma1*sy)
+	py.blur2 = bakeFrom(src.Bitmap(), wDIP, hDIP, sigma2, sigma2)
+	py.blur3 = bakeFrom(py.blur2.Bitmap(), halfW, halfH, sigmaDelta*(float32(halfW)/float32(wDIP)), sigmaDelta*(float32(halfH)/float32(hDIP)))
+	py.key = key
+	py.pad = pad
+	py.sigma1 = sigma1
+	py.sigma2 = sigma2
+	py.sigma3 = sigma3
+	py.bakes++
+}
+
+func (py *lyricBlurPyramid) paint(paint *ui.Painter, x, y float32, layout *ui.TextLayout, font, sigma, alpha float32, tag uint8) {
+	if layout == nil || alpha <= 0.004 {
+		return
+	}
+	py.ensure(paint, layout, font, tag)
+
+	dst := ui.Rect{X: x - py.pad, Y: y - py.pad, W: float32(py.key.wDIP), H: float32(py.key.hDIP)}
+	if py.blendVals == nil {
+		py.blendVals = lyricBlurBlendShader.NewValues()
+	}
+
+	switch {
+	case sigma < py.sigma1:
+		// Concave ramp matches soft d=1 focus roll-off while preserving a
+		// smooth continuous transition from sigma=0 when a line becomes active.
+		t := float32(math.Sqrt(float64(clamp32(sigma/py.sigma1, 0, 1))))
+		if rem := (1 - t) * alpha; rem > 0.004 {
+			paint.Text(layout, x, y, deckWhite.Alpha(rem))
+		}
+		py.blendVals.Float(lbbWeight0, t*alpha).Float(lbbWeight1, 0)
+		lyricBlurBlendShader.Draw(paint, dst, shader.Options{
+			Values: py.blendVals,
+			Images: [4]*ui.Bitmap{py.blur1.Bitmap()},
+		})
+	case sigma < py.sigma2:
+		t := clamp32((sigma-py.sigma1)/(py.sigma2-py.sigma1), 0, 1)
+		py.blendVals.Float(lbbWeight0, (1-t)*alpha).Float(lbbWeight1, t*alpha)
+		lyricBlurBlendShader.Draw(paint, dst, shader.Options{
+			Values: py.blendVals,
+			Images: [4]*ui.Bitmap{py.blur1.Bitmap(), py.blur2.Bitmap()},
+		})
+	case sigma < py.sigma3:
+		t := clamp32((sigma-py.sigma2)/(py.sigma3-py.sigma2), 0, 1)
+		py.blendVals.Float(lbbWeight0, (1-t)*alpha).Float(lbbWeight1, t*alpha)
+		lyricBlurBlendShader.Draw(paint, dst, shader.Options{
+			Values: py.blendVals,
+			Images: [4]*ui.Bitmap{py.blur2.Bitmap(), py.blur3.Bitmap()},
+		})
+	default:
+		py.blendVals.Float(lbbWeight0, 0).Float(lbbWeight1, alpha)
+		lyricBlurBlendShader.Draw(paint, dst, shader.Options{
+			Values: py.blendVals,
+			Images: [4]*ui.Bitmap{nil, py.blur3.Bitmap()},
+		})
+	}
 }
 
 // paintDepth renders an inactive lyric row with true pre-baked Gaussian blur
@@ -276,55 +323,14 @@ func (rb *lyricRowBlur) paintDepth(paint *ui.Painter, r ui.Rect, f lyricFace, m 
 		paintSharpLyricRow(paint, r, f, m, rowOpacity)
 		return
 	}
-	contentW := max(r.W, f.layout.Width)
-	contentH := max(r.H, f.layout.Height)
+	extraY := r.Y + f.layout.Height + f.font*.08
 	if f.pronunciation != nil && m.pronunciation > 0.5 {
-		contentW = max(contentW, f.pronunciation.Width)
-		contentH = max(contentH, f.layout.Height+f.font*.08+f.pronunciation.Height)
+		rb.extra.paint(paint, r.X, extraY, f.pronunciation, f.font, sigma, .78*(2*m.pronunciation-1)*rowOpacity, 1)
 	}
 	if f.translation != nil && m.translation > 0.5 {
-		contentW = max(contentW, f.translation.Width)
-		contentH = max(contentH, f.layout.Height+f.font*.08+f.translation.Height)
+		rb.extra.paint(paint, r.X, extraY, f.translation, f.font, sigma, .78*(2*m.translation-1)*rowOpacity, 2)
 	}
-	rb.ensureDepth(paint, f, contentW, contentH, m)
-
-	dst := ui.Rect{X: r.X - rb.pad, Y: r.Y - rb.pad, W: float32(rb.key.wDIP), H: float32(rb.key.hDIP)}
-	if rb.blendVals == nil {
-		rb.blendVals = lyricBlurBlendShader.NewValues()
-	}
-
-	switch {
-	case sigma < rb.sigma1:
-		// Concave ramp matches soft d=1 focus roll-off while preserving a
-		// smooth continuous transition from sigma=0 when a line becomes active.
-		t := float32(math.Sqrt(float64(clamp32(sigma/rb.sigma1, 0, 1))))
-		paintSharpLyricRow(paint, r, f, m, (1-t)*rowOpacity)
-		rb.blendVals.Float(lbbWeight0, t*rowOpacity).Float(lbbWeight1, 0)
-		lyricBlurBlendShader.Draw(paint, dst, shader.Options{
-			Values: rb.blendVals,
-			Images: [4]*ui.Bitmap{rb.blur1.Bitmap()},
-		})
-	case sigma < rb.sigma2:
-		t := clamp32((sigma-rb.sigma1)/(rb.sigma2-rb.sigma1), 0, 1)
-		rb.blendVals.Float(lbbWeight0, (1-t)*rowOpacity).Float(lbbWeight1, t*rowOpacity)
-		lyricBlurBlendShader.Draw(paint, dst, shader.Options{
-			Values: rb.blendVals,
-			Images: [4]*ui.Bitmap{rb.blur1.Bitmap(), rb.blur2.Bitmap()},
-		})
-	case sigma < rb.sigma3:
-		t := clamp32((sigma-rb.sigma2)/(rb.sigma3-rb.sigma2), 0, 1)
-		rb.blendVals.Float(lbbWeight0, (1-t)*rowOpacity).Float(lbbWeight1, t*rowOpacity)
-		lyricBlurBlendShader.Draw(paint, dst, shader.Options{
-			Values: rb.blendVals,
-			Images: [4]*ui.Bitmap{rb.blur2.Bitmap(), rb.blur3.Bitmap()},
-		})
-	default:
-		rb.blendVals.Float(lbbWeight0, 0).Float(lbbWeight1, rowOpacity)
-		lyricBlurBlendShader.Draw(paint, dst, shader.Options{
-			Values: rb.blendVals,
-			Images: [4]*ui.Bitmap{nil, rb.blur3.Bitmap()},
-		})
-	}
+	rb.main.paint(paint, r.X, r.Y, f.layout, f.font, sigma, rowOpacity, 0)
 }
 
 func paintSharpLyricRow(paint *ui.Painter, r ui.Rect, f lyricFace, m lyricMix, alpha float32) {
