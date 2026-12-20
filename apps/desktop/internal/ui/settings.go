@@ -682,9 +682,6 @@ func (f *settingsForm) refreshBounds(area, contentEl ui.Element) {
 	view := area.Bounds()
 	f.areaTop = view.Y
 	contentTop := contentEl.Bounds().Y
-	top := f.areaTop + settingsPinRoom - contentTop
-	nearest, furthest := float32(-1), float32(-math.MaxFloat32)
-	bottom := view.Y + view.H
 	for id, el := range f.secEls {
 		if !el.Valid() {
 			delete(f.tops, id)
@@ -695,14 +692,24 @@ func (f *settingsForm) refreshBounds(area, contentEl ui.Element) {
 			// settingsPinRoom below area's top), so f.tops[id] is directly the
 			// scroll Y that pins section id at settingsPinRoom.
 			f.tops[id] = b.Y - contentTop
-			if b.Y+b.H > view.Y && b.Y < bottom && b.Y > furthest {
-				furthest = b.Y
-				f.resume.last = id
-			}
-			if start := f.tops[id]; start <= top && start > nearest {
-				nearest = start
-				f.resume.first, f.resume.offset = id, top-start
-			}
+		} else {
+			delete(f.tops, id)
+		}
+	}
+}
+
+// Remember the visible range from content-relative measurements. Scroll
+// events never need to walk the element tree for window coordinates.
+func (f *settingsForm) rememberViewport(y, height float32) {
+	nearest, furthest := float32(-1), float32(-math.MaxFloat32)
+	for id, start := range f.tops {
+		if start <= y && start > nearest {
+			nearest = start
+			f.resume.first, f.resume.offset = id, y-start
+		}
+		if start+settingsPinRoom < y+height && start > furthest {
+			furthest = start
+			f.resume.last = id
 		}
 	}
 }
@@ -719,25 +726,32 @@ func (a *App) followSections(area, contentEl ui.Element) {
 	areaSize := area.Size()
 	contentSize := contentEl.Size()
 	ui.WatchFunc(func() struct{} {
-		_ = a.sig.screen.Get()
 		_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
-		_ = st.Y()
-		_ = st.MaxY()
-		_ = st.Scrolling()
 		_ = areaSize.Get()
 		_ = contentSize.Get()
 		for _, sz := range f.secSizes {
 			_ = sz.Get()
 		}
+		return struct{}{}
+	}, func(_, _ struct{}) {
+		f.refreshBounds(area, contentEl)
+		bumpSignal(f.followTick)
+	}, nil)
+
+	ui.WatchFunc(func() struct{} {
+		_ = a.sig.screen.Get()
+		_ = a.sig.appRuntime.Get()
+		_ = st.Y()
+		_ = st.MaxY()
+		_ = st.Scrolling()
 		_ = f.followTick.Get()
 		return struct{}{}
 	}, func(_, _ struct{}) {
 		if a.sig.screen.Peek() != ScreenSettings {
 			return
 		}
-		f.refreshBounds(area, contentEl)
 		yNow, maxY, scrolling := st.Y(), st.MaxY(), st.Scrolling()
+		f.rememberViewport(yNow, areaSize.Peek().Height)
 		down := a.Store.Server.Read.IsZero() && a.isUnreachable()
 		full := !down && !a.Store.Server.Read.IsZero()
 		if f.laid && full != f.full && f.page != "" && !f.pinSet {

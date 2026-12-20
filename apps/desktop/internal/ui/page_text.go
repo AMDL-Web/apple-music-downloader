@@ -342,9 +342,6 @@ func (a *App) pageLabels(c *ui.Context) []pageLabel {
 			if slices.Contains(statusBoardOrder, p.id) {
 				labels = append(labels, pageLabel{p.label(), card, fg})
 			}
-			if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
-				continue
-			}
 			switch p.id {
 			case "account", "library_sync", "quality":
 				labels = append(labels, pageLabel{p.label(), heading(20), fg})
@@ -361,6 +358,15 @@ func (a *App) pageLabels(c *ui.Context) []pageLabel {
 			}
 		}
 	}
+	// Exercise Latin, Han and Kana fallback faces in the same idle slices.
+	labels = append(labels,
+		pageLabel{locales.SearchGroupAlbums() + " 曲アA", heading(20), fg},
+		pageLabel{locales.SearchGroupSongs(), segmentLabel, fg},
+		pageLabel{locales.BrowserFilesTitle() + " 存アA", single(13, 600), fg},
+		pageLabel{locales.SettingsNavRules() + " 規アA", heading(20), fg},
+		pageLabel{locales.PlayerSpatial() + " 音アA", deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialFront(), s.Of(s.FontSize(11.5), s.FontWeight(650)), deckWhite},
+	)
 	// Seed Player queue & lyric faces after Settings nav/first-screen labels
 	// so early Settings entry stays warm while Player resolves during idle.
 	labels = append(labels,

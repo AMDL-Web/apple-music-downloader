@@ -38,6 +38,12 @@ func segmentSelection(track ui.Element, selected *ui.Signal[int], segs []ui.Elem
 	c := ui.Current()
 	phase := ui.NewAnimated(1, motion)
 	var from ui.Rect
+	type segmentLayout struct {
+		label, locale string
+		scale         float32
+		layout        *ui.TextLayout
+	}
+	layouts := make([]segmentLayout, len(segs))
 	local := func(i int) ui.Rect {
 		if i < 0 || i >= len(segs) {
 			return ui.Rect{}
@@ -87,7 +93,13 @@ func segmentSelection(track ui.Element, selected *ui.Signal[int], segs []ui.Elem
 				b.X += at.X - parent.X
 				b.Y += at.Y - parent.Y
 				if !r.Intersect(b).Empty() {
-					l := p.ShapeText(labels[i](), segmentLabel, 0)
+					label, locale, scale := labels[i](), c.Locale(), p.Scale()
+					cached := &layouts[i]
+					if cached.layout == nil || cached.label != label || cached.locale != locale || cached.scale != scale {
+						cached.label, cached.locale, cached.scale = label, locale, scale
+						cached.layout = p.ShapeText(label, segmentLabel, 0)
+					}
+					l := cached.layout
 					p.Text(l, b.X+(b.W-l.Width)/2, b.Y+(b.H-l.Height)/2, adaptiveInk.PillInk)
 				}
 			}

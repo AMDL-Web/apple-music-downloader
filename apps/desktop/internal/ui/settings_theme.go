@@ -664,22 +664,23 @@ func (a *App) themeStudio(c *ui.Context) {
 				notifyDraft()
 			})
 
+			// Compile once per draft revision. Both the readout and its color
+			// depend on the same token set.
+			contrast := ui.NewMemo(func() float64 {
+				_ = a.sig.revThemeDraft.Get()
+				tok := CompileTokens(&ed.draft, ed.previewSide != "light", c.Preferences().Accent)
+				return Contrast(tok.Fg, tok.Ground)
+			})
 			// Live WCAG contrast readout for Fg on Ground.
 			ui.Text(func() string {
-				_ = a.sig.revThemeDraft.Get()
-				dark := ed.previewSide != "light"
-				tok := CompileTokens(&ed.draft, dark, c.Preferences().Accent)
-				ratio := Contrast(tok.Fg, tok.Ground)
+				ratio := contrast.Get()
 				rStr := fmt.Sprintf("%.1f", ratio)
 				if ratio >= 4.5 {
 					return locales.SettingsThemeContrastOK(rStr)
 				}
 				return locales.SettingsThemeContrastLow(rStr)
 			}).Style(style.FontSize(11.5), style.FontWeight(600), style.SingleLine(true), style.TextColor(func() style.Color {
-				_ = a.sig.revThemeDraft.Get()
-				dark := ed.previewSide != "light"
-				tok := CompileTokens(&ed.draft, dark, c.Preferences().Accent)
-				if Contrast(tok.Fg, tok.Ground) >= 4.5 {
+				if contrast.Get() >= 4.5 {
 					return adaptiveInk.OK
 				}
 				return adaptiveInk.Warn
@@ -985,7 +986,9 @@ func (a *App) chooseAndUploadWallpaper(c *ui.Context) {
 			if a.wallpapers == nil {
 				a.wallpapers = newWallpaperCache()
 			}
-			_, _ = a.wallpapers.putBytes(a.Store.ThemeAssetURL(meta.AssetID), data)
+			a.wallpapers.getEntryFromBytes(a.Store.ThemeAssetURL(meta.AssetID), data, ThemeBackgroundBlur(&ed.draft) <= 0, func() {
+				c.Post(func() { bumpSignal(a.sig.revWallpaper) })
+			})
 			bumpSignal(a.sig.revThemeDraft)
 			bumpSignal(a.sig.revWallpaper)
 		})

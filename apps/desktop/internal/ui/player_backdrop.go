@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"runtime"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -110,10 +109,7 @@ func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split, cover
 				phase += float32(dt.Seconds())
 			}
 			last = now
-			if runtime.GOOS == "js" {
-				// Slow ambient flow (Time*0.21) looks identical at 30 fps while
-				// preventing 120 Hz ProMotion displays from saturating the single
-				// WebAssembly main thread with full-screen shader passes.
+			if paint.Accelerated() {
 				paint.AnimationFrameRate(30)
 			} else {
 				paint.AnimationFrame()
@@ -183,7 +179,8 @@ func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split, cover
 		layer.Repaint()
 	})
 	ui.Effect(func() {
-		moving = p.Playing() && !hidden.Get() && !a.NoMotion
+		// Spatial keeps the album colors behind its transparent canvas but needs no drift.
+		moving = p.Playing() && !hidden.Get() && !a.NoMotion && (p.pane.Get() != spatialPane || coverShadow() > 0)
 		last = time.Time{}
 		layer.Repaint()
 	})

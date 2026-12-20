@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"math"
+	"runtime"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -114,8 +115,11 @@ func (a *App) deckPane(kind playerPane, split func() float32, content func()) {
 			t := float64(1 - fade.Get())
 			return 4.5*t*t*t + 1.5*math.Sqrt(t)
 		}
-		pane := ui.Column().Hidden(hidden).IgnoreInput(off).AccessHidden(off).Blur(blur).
+		pane := ui.Column().Hidden(hidden).IgnoreInput(off).AccessHidden(off).
 			Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0), s.Justify(s.Center), ui.LiveOpacity(opacity))
+		if runtime.GOOS != "js" {
+			pane.Blur(blur)
+		}
 		if kind == queuePane {
 			// Keep the same grayscale glyphs at rest as during blending.
 			// Otherwise Windows switches to ClearType on the last frame.
@@ -127,8 +131,15 @@ func (a *App) deckPane(kind playerPane, split func() float32, content func()) {
 
 func deckPart(el ui.Element, progress *ui.Animated, start, rise float32) ui.Element {
 	shown := func() float32 { return unit((progress.Get() - start) / (1 - start)) }
-	return el.Style(s.Opacity(shown), s.Y(func() float32 { return (1 - shown()) * rise })).
-		Blur(func() float64 { return float64((1 - shown()) * 4) })
+	el.Style(s.Opacity(shown), s.Y(func() float32 { return (1 - shown()) * rise }))
+	return deckPartBlur(el, shown)
+}
+
+func deckPartBlur(el ui.Element, shown func() float32) ui.Element {
+	if runtime.GOOS != "js" {
+		el.Blur(func() float64 { return float64((1 - shown()) * 4) })
+	}
+	return el
 }
 
 // Fade only the two edge rows. LiveOpacity multiplies the opening transition
@@ -286,8 +297,8 @@ func modeKey(key string, on func() bool, press func(), glyph func(*ui.Animated))
 }
 
 func (p *Playback) shuffleKey() {
-	on := func() bool { return p.State.Get().Shuffle }
-	modeKey("shuffle", on, func() { p.Send("shuffle", onValue(!p.State.Peek().Shuffle)) }, func(selected *ui.Animated) {
+	on := func() bool { return p.status.Get().Shuffle }
+	modeKey("shuffle", on, func() { p.Send("shuffle", onValue(!p.status.Peek().Shuffle)) }, func(selected *ui.Animated) {
 		// Separate the two paths briefly, then interlock them again.
 		for i, ic := range []*ui.SVG{icShuffleDown, icShuffleUp} {
 			ui.Icon(ic).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(18), transportHover(),
@@ -301,7 +312,7 @@ func (p *Playback) shuffleKey() {
 
 func (p *Playback) repeatKey() {
 	c := ui.Current()
-	repeat := func() int { return p.State.Get().Repeat }
+	repeat := func() int { return p.status.Get().Repeat }
 	one := func() bool { return repeat() == 1 }
 	// The arrows are symmetric every half turn. Retarget from the current
 	// angle on rapid cycles, without replacing the focused button or rotating 1.
@@ -310,7 +321,7 @@ func (p *Playback) repeatKey() {
 		turns.Animate(turns.Target()+1, controlMotion(c, "Repeat", modeMotion))
 	})
 	modeKey("repeat", func() bool { return repeat() != 0 }, func() {
-		p.Send("repeat", float64((p.State.Peek().Repeat+2)%3))
+		p.Send("repeat", float64((p.status.Peek().Repeat+2)%3))
 	}, func(selected *ui.Animated) {
 		mark := ui.AnimateTo(func() float32 { return pick[float32](one(), 1, 0) }, ctxSlowed(c, modeMotion))
 		arrows := ui.Box().Style(s.Width(18), s.Height(18), transportHover())

@@ -234,7 +234,7 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 		ui.Row().Style(style.Gap(12), style.Grow(1), style.Align(style.Center)).Children(func() {
 			displayFn(func() string { return healthMemo.Get().word }, 30).TooltipTruncated().Style(
 				style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
-			planetFn(func() style.Color { return healthMemo.Get().glow })
+			a.planetFn(func() style.Color { return healthMemo.Get().glow })
 		})
 		cardFootFn(func() string { return healthMemo.Get().foot })
 	})
@@ -243,12 +243,12 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 // planetFn is the health card's glowing sphere, lit from the top left in
 // glowFn()'s color. It breathes slowly unless the system asks for less motion,
 // responding live to ReduceMotion preference changes.
-func planetFn(glowFn func() style.Color) {
+func (a *App) planetFn(glowFn func() style.Color) {
 	c := ui.Current()
 	deep := style.Hex("#05104b")
 	inset := style.BoxShadow{Spread: 1, Color: style.RGBA(255, 255, 255, 0.08), Inset: true}
 	ui.DynamicOn(func() bool {
-		return c.Preferences().ReduceMotion
+		return c.Preferences().ReduceMotion || a.sig.screen.Get() != ScreenSettings || a.playerExpanded() || a.scrollState("settings").Y() >= 320
 	}, func(reduced bool) {
 		var breathAnim *ui.Animated
 		if !reduced {
@@ -286,9 +286,18 @@ func planetFn(glowFn func() style.Color) {
 			ui.Box().Style(attrs...).Children(func() {
 				ui.Box().Style(
 					style.Width(22), style.Height(19), style.Radius(radiusFull),
-					style.Background(style.RGBA(255, 255, 255, 0.55)),
 					style.Position(style.Absolute), style.Left(10), style.Top(7),
-				).Blur(6)
+				).Draw(func(paint *ui.Painter, r ui.Rect) {
+					// A radial gradient keeps the reflection on the main pass. Blur
+					// would allocate a transient FBO on every breathing tick.
+					paint.FillRadialGradient(r, ui.RadialGradient{
+						Center: ui.Point{X: .5, Y: .5}, Radius: r.W / 2,
+						Stops: []ui.GradientStop{
+							{Color: style.RGBA(255, 255, 255, .55), At: 0},
+							{Color: style.RGBA(255, 255, 255, 0), At: 1},
+						},
+					}, r.H/2)
+				})
 			})
 		})
 	})

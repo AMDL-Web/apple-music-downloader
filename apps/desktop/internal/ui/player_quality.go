@@ -509,7 +509,7 @@ func (a *App) qualityBadge() {
 			moreMode.Set(false)
 		}
 	})
-	ui.Watch(func() string { return trackStreamsKey(p.Current(), p.State.Get().ID) }, func(nextID, prevID string) {
+	ui.Watch(func() string { return trackStreamsKey(p.Current(), p.status.Get().ID) }, func(nextID, prevID string) {
 		if nextID != prevID {
 			open.Set(false)
 			moreMode.Set(false)
@@ -522,7 +522,7 @@ func (a *App) qualityBadge() {
 		}
 		if cur := p.current.Peek(); cur.ID != "" {
 			a.ensureTrackStreams(cur)
-		} else if id := p.State.Peek().ID; id != "" {
+		} else if id := p.status.Peek().ID; id != "" {
 			a.ensureTrackStreams(listening.Track{ID: id})
 		}
 	})
@@ -533,7 +533,7 @@ func (a *App) qualityBadge() {
 	}
 	badgeInfo := ui.NewMemo(func() badge {
 		q := p.badgeQuality.Get()
-		if q.codec == "" && p.State.Get().Failure == "quality" {
+		if q.codec == "" && p.status.Get().Failure == "quality" {
 			return badge{text: locales.PlayerAudioQuality()}
 		}
 		text, gold := playbackQualitySpec(q.codec, q.depth, q.rate, q.bitrate)
@@ -570,7 +570,8 @@ func (a *App) qualityBadge() {
 				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
 				a.fadeMotion(fadeExit),
-			).Material(deckPopoverGlass)
+			)
+			deckPopoverSurface(card)
 			card.Children(func() {
 				ui.Show(moreMode.Get, func() {
 					a.qualityMoreEditor(func() { moreMode.Set(false) })
@@ -599,7 +600,7 @@ func (a *App) qualityOuterMenu(openMore func()) {
 		streamsLen int
 	}
 	keyFn := func() outerKey {
-		st := p.State.Get()
+		st := p.status.Get()
 		on, _ := a.savedQualityMenuLists()
 		streams := p.effectiveTrackStreams(st)
 		return outerKey{
@@ -619,7 +620,7 @@ func (a *App) qualityOuterMenu(openMore func()) {
 	}
 
 	ui.DynamicOn(keyFn, func(ok outerKey) {
-		st := p.State.Peek()
+		st := p.status.Peek()
 		streams := p.effectiveTrackStreams(st)
 		pinned := playerstate.NormalizeQualityMenu(ok.pinnedKey)
 		activeSlot := playerstate.SlotOfStatus(st)
@@ -859,7 +860,7 @@ func (a *App) qualityMoreEditor(goBack func()) {
 
 func (a *App) streamForSlot(slot string) (playerstate.TrackStream, bool) {
 	p := a.Player
-	st := p.State.Get()
+	st := p.status.Get()
 	for _, it := range p.effectiveTrackStreams(st) {
 		if it.Slot == slot {
 			return it, true
@@ -980,7 +981,7 @@ func (a *App) qualityCodecRow(box ui.Element, slot string, curLists func() ([]st
 			}
 			if wasTap && p.SwitchStream != nil {
 				if st, ok := a.streamForSlot(slot); ok {
-					activeSlot := playerstate.SlotOfStatus(p.State.Peek())
+					activeSlot := playerstate.SlotOfStatus(p.status.Peek())
 					if st.Slot != activeSlot {
 						p.SwitchStream(playerstate.StreamSwitch{
 							Slot:       st.Slot,
@@ -1056,7 +1057,7 @@ func (a *App) qualityCodecRow(box ui.Element, slot string, curLists func() ([]st
 			s.TextColor(qAccent), s.Width(13), s.NoShrink(true),
 		)
 		avail := func() bool { _, ok := a.streamForSlot(slot); return ok }
-		playing := func() bool { return playerstate.SlotOfStatus(p.State.Get()) == slot }
+		playing := func() bool { return playerstate.SlotOfStatus(p.status.Get()) == slot }
 		if slot == playerstate.SlotLocal {
 			ui.Icon(icDownloaded).Style(
 				s.FontSize(12), s.NoShrink(true),
@@ -1192,7 +1193,7 @@ func (a *App) qualityCodecDragGhost() {
 					pt := d.dragAt.Get()
 					return s.Transform{X: pt.X - d.grabX, Y: pt.Y - d.grabY}
 				}),
-			).Material(deckPopoverGlass).Children(func() {
+			).Style(s.Background(s.RGBA(16, 19, 28, .92))).Children(func() {
 				ui.Text(func() string {
 					_, use, i := pos()
 					if !use {
@@ -1220,4 +1221,14 @@ func (a *App) qualityCodecDragGhost() {
 			})
 		})
 	})
+}
+
+// The popovers already have a hairline border. WebGL uses a translucent
+// fill to avoid copying and blurring the animated framebuffer on every tick.
+func deckPopoverSurface(el ui.Element) {
+	if runtime.GOOS == "js" {
+		el.Style(s.Background(s.RGBA(16, 19, 28, .88)))
+	} else {
+		el.Material(deckPopoverGlass)
+	}
 }

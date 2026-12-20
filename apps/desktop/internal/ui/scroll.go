@@ -241,6 +241,7 @@ func (a *App) fadeEdges(sc ui.Element, st *ui.ScrollState) {
 func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, cards bool) func(float32, float32) {
 	c := ui.Current()
 	var masked bool
+	var lastHeight float32
 	var glass func() bool
 	if cards {
 		glass = ui.NewMemo(a.wallpaperCards).Get
@@ -259,41 +260,35 @@ func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, cards bool) func(f
 			if maxY-y > 1 {
 				bottom = min(scrollFade, scrollFadeRamp*(maxY-y))
 			}
-			if top > 0 || bottom > 0 {
-				fx = edgeFade
-			}
 		}
-		if glass != nil && glass() {
+		if glass != nil && glass() && !c.PreparingGPU() {
 			fx = wallpaperGlass
 		}
-		// During device preparation the CPU would interpret ColorEffect
-		// across the entire viewport. Fade only the edges with a vertical
-		// mask, then restore the usual compositing on the first GPU frame.
-		if fx != nil && c.PreparingGPU() {
-			h := sc.Size().Get().Height
-			if cards && h == 0 {
-				// The first layout can place the scroll edges before
-				// Size has published its first height.
+		// Ordinary fades keep child paint reuse. Only translucent wallpaper
+		// cards need the full floating-point backdrop composite.
+		var h float32
+		if fx == nil && (top > 0 || bottom > 0) {
+			h = sc.Size().Get().Height
+			if h <= 0 {
 				h = sc.LayoutBounds().H
 			}
-			if h > 0 && (top > 0 || bottom > 0) {
-				sc.Mask(scrollEdgeMask(h, top, bottom))
-				masked = true
-				return
-			}
-			fx = nil
 		}
-		if masked {
+		if fx == active && top == lastTop && bottom == lastBottom && h == lastHeight {
+			return
+		}
+		lastTop, lastBottom, lastHeight = top, bottom, h
+		if h > 0 {
+			sc.Mask(scrollEdgeMask(h, top, bottom))
+			masked = true
+		} else if masked {
 			sc.Mask()
 			masked = false
 		}
-		if fx == active && top == lastTop && bottom == lastBottom {
-			return
-		}
-		lastTop, lastBottom = top, bottom
 		if fx == nil {
-			active, values = nil, nil
-			sc.Effect(nil)
+			if active != nil {
+				active, values = nil, nil
+				sc.Effect(nil)
+			}
 			return
 		}
 		switched := fx != active

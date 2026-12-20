@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"context"
 	"image"
-	"image/color"
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
 	"math"
 	"net/http"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -27,16 +25,15 @@ import (
 )
 
 const (
-	wallpaperMaxSide      = 2560
-	wallpaperMaxBytes     = themes.MaxAssetBytes
-	wallpaperCacheKeep    = 16
-	wallpaperSmallSide    = 256
-	wallpaperSyncRawLimit = 256 << 10
+	wallpaperMaxSide   = 2560
+	wallpaperMaxBytes  = themes.MaxAssetBytes
+	wallpaperCacheKeep = 16
+	wallpaperSmallSide = 256
 )
 
 var (
 	// wallpaperCrossfade blends smoothly between consecutive Album Glass covers
-	// (or custom wallpapers) in full float32.
+	// (or custom wallpapers) by compositing two static dithered layers.
 	wallpaperCrossfade = ui.Animation{Duration: 460 * time.Millisecond, Ease: ui.EaseInOut}
 	// wallpaperReveal gently fades in the first wallpaper bitmap after async decode.
 	wallpaperReveal = ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.EaseOut}
@@ -107,6 +104,7 @@ type wallpaperEntry struct {
 	fullInflight bool
 	blurred      map[int]*blur16Pair // keyed by int(math.Round(blur * 2))
 	blurKeys     []int
+	blurReady    func() // latest UI invalidation while one radius is being built
 	err          string
 	loaded       bool
 }
@@ -148,7 +146,7 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 	wc.mu.Lock()
 	if ent, ok := wc.entries[key]; ok {
 		wc.mu.Unlock()
-		if needFull && ent.bmp == nil && len(ent.raw) > 0 {
+		if needFull {
 			wc.ensureFull(ent, onReady)
 		}
 		return ent, ent.err
@@ -176,7 +174,7 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 	return nil, ""
 }
 
-func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull, syncDecode bool, onReady func()) *wallpaperEntry {
+func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull bool, onReady func()) *wallpaperEntry {
 	key = strings.TrimSpace(key)
 	if key == "" || len(raw) == 0 {
 		return nil
@@ -184,7 +182,7 @@ func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull, sy
 	wc.mu.Lock()
 	if ent, ok := wc.entries[key]; ok && wc.hasImageLocked(ent) {
 		wc.mu.Unlock()
-		if needFull && ent.bmp == nil && len(ent.raw) > 0 {
+		if needFull {
 			wc.ensureFull(ent, onReady)
 		}
 		return ent
@@ -192,21 +190,6 @@ func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull, sy
 	if wc.inflight[key] {
 		wc.mu.Unlock()
 		return nil
-	}
-	if syncDecode {
-		wc.mu.Unlock()
-		ent, err := decodeWallpaperEntry(raw, needFull)
-		if err != nil {
-			return nil
-		}
-		wc.mu.Lock()
-		if existing, ok := wc.entries[key]; ok && wc.hasImageLocked(existing) {
-			wc.mu.Unlock()
-			return existing
-		}
-		wc.putLocked(key, ent)
-		wc.mu.Unlock()
-		return ent
 	}
 	wc.inflight[key] = true
 	wc.mu.Unlock()
@@ -290,17 +273,45 @@ func (wc *wallpaperCache) putBytes(key string, raw []byte) (*ui.Bitmap, error) {
 	return ent.bmp, nil
 }
 
+func wallpaperBlurKey(blur float32) int {
+	if blur <= 0 {
+		return 0
+	}
+	return max(1, int(blur*2+.5))
+}
+
+// Coalesce slider input: one worker per image. Its completion invalidates
+// the live layer, which will request only the latest radius if it changed.
+func (wc *wallpaperCache) requestBlur(ent *wallpaperEntry, blur float32, onReady func()) *blur16Pair {
+	if ent == nil || len(ent.small) == 0 {
+		return nil
+	}
+	wc.mu.Lock()
+	defer wc.mu.Unlock()
+	if p := ent.blurred[wallpaperBlurKey(blur)]; p != nil {
+		return p
+	}
+	if ent.blurReady == nil {
+		go func() {
+			wc.blurPair(ent, blur)
+			wc.mu.Lock()
+			done := ent.blurReady
+			ent.blurReady = nil
+			wc.mu.Unlock()
+			if done != nil {
+				done()
+			}
+		}()
+	}
+	ent.blurReady = onReady
+	return nil
+}
+
 func (wc *wallpaperCache) blurPair(ent *wallpaperEntry, blur float32) *blur16Pair {
 	if ent == nil || len(ent.small) == 0 || ent.sw <= 0 || ent.sh <= 0 {
 		return nil
 	}
-	bkey := 0
-	if blur > 0 {
-		bkey = int(math.Round(float64(blur) * 2))
-		if bkey < 1 {
-			bkey = 1
-		}
-	}
+	bkey := wallpaperBlurKey(blur)
 	wc.mu.Lock()
 	if p := ent.blurred[bkey]; p != nil {
 		wc.mu.Unlock()
@@ -485,7 +496,7 @@ func buildBlur16(src []float32, w, h int, blurDIP float32) *blur16Pair {
 		if v >= 1 {
 			return 255, 255
 		}
-		q := uint16(math.Round(float64(v) * 65535.0))
+		q := uint16(float64(v)*65535.0 + .5)
 		return uint8(q >> 8), uint8(q & 0xff)
 	}
 	if blurDIP <= 0.05 {
@@ -497,8 +508,10 @@ func buildBlur16(src []float32, w, h int, blurDIP float32) *blur16Pair {
 				rh, rl := pack(src[o])
 				ghb, gl := pack(src[o+1])
 				bh, bl := pack(src[o+2])
-				hiImg.SetRGBA(x, y, color.RGBA{R: rh, G: ghb, B: bh, A: 255})
-				loImg.SetRGBA(x, y, color.RGBA{R: rl, G: gl, B: bl, A: 255})
+				i := (y*w + x) * 4
+				hi, lo := hiImg.Pix[i:i+4], loImg.Pix[i:i+4]
+				hi[0], hi[1], hi[2], hi[3] = rh, ghb, bh, 255
+				lo[0], lo[1], lo[2], lo[3] = rl, gl, bl, 255
 			}
 		}
 		return &blur16Pair{hi: ui.NewBitmap(hiImg), lo: ui.NewBitmap(loImg)}
@@ -598,8 +611,10 @@ func buildBlur16(src []float32, w, h int, blurDIP float32) *blur16Pair {
 			rh, rl := pack(r)
 			ghb, gl := pack(g)
 			bh, bl := pack(b)
-			hiImg.SetRGBA(x, y, color.RGBA{R: rh, G: ghb, B: bh, A: 255})
-			loImg.SetRGBA(x, y, color.RGBA{R: rl, G: gl, B: bl, A: 255})
+			i := (y*gw + x) * 4
+			hi, lo := hiImg.Pix[i:i+4], loImg.Pix[i:i+4]
+			hi[0], hi[1], hi[2], hi[3] = rh, ghb, bh, 255
+			lo[0], lo[1], lo[2], lo[3] = rl, gl, bl, 255
 		}
 	}
 	return &blur16Pair{
@@ -788,7 +803,7 @@ func (a *App) wallpaperLayer() {
 			releasePrevHold()
 		})
 
-		present := func(id wallID, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
+		showReady := func(id wallID, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
 			if img == nil && ent != nil {
 				img = a.wallpapers.entryImage(ent)
 			}
@@ -859,6 +874,40 @@ func (a *App) wallpaperLayer() {
 			fadeAnim.Jump(0)
 			fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
 		}
+
+		// Hold the outgoing cover until the incoming thumbnail is ready,
+		// including on a reduced-motion switch. A later selection supersedes it.
+		type pendingCover struct {
+			id      wallID
+			img     ui.ImageSource
+			ent     *wallpaperEntry
+			initial bool
+		}
+		pending := ui.NewSignal[*pendingCover](nil)
+		blurRev := ui.NewSignal(uint64(0))
+		blurDone := func() { c.Post(func() { bumpSignal(blurRev) }) }
+		present := func(id wallID, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
+			pending.Set(&pendingCover{id, img, ent, initial})
+		}
+		ui.Effect(func() {
+			req := pending.Get()
+			if req == nil {
+				return
+			}
+			target := targetMemo.Get()
+			if req.id.mode != target.mode || req.id.key != target.key {
+				return
+			}
+			blur := blurMemo.Get()
+			if req.ent != nil && len(req.ent.small) > 0 && (blur > 0 || req.img == nil) {
+				_ = blurRev.Get()
+				if a.wallpapers.requestBlur(req.ent, blur, blurDone) == nil {
+					return
+				}
+			}
+			pending.Set(nil)
+			showReady(req.id, req.img, req.ent, req.initial)
+		})
 
 		ui.Watch(fadeAnim.Settled, func(settled, _ bool) {
 			if settled && fadeAnim.Peek() >= 0.999 {
@@ -939,11 +988,8 @@ func (a *App) wallpaperLayer() {
 				decodedFromRaw := false
 				if artCache != nil {
 					if raw, ok := artCache.PeekBytes(tpl); ok {
-						syncDecode := runtime.GOOS != "js" && len(raw) <= wallpaperSyncRawLimit
-						ent = a.wallpapers.getEntryFromBytes(cacheKey, raw, false, syncDecode, onAlbumReady)
-						if ent != nil || !syncDecode {
-							decodedFromRaw = true
-						}
+						ent = a.wallpapers.getEntryFromBytes(cacheKey, raw, false, onAlbumReady)
+						decodedFromRaw = true
 					}
 				}
 				if !decodedFromRaw {
@@ -1071,7 +1117,6 @@ func (a *App) wallpaperLayer() {
 			// finishes lazy decoding after dragging blur down to 0.
 			return blurMemo.Get() > 0 || currImgSig.Get() == nil
 		})
-		blur16Values := wallpaperBlur16Shader.NewValues()
 
 		ui.Box().Key("wallpaper-layer").Style(
 			style.Position(style.Absolute),
@@ -1111,55 +1156,41 @@ func (a *App) wallpaperLayer() {
 					})
 				})
 			}, func() {
-				// True 16-bit blurred wallpaper + float32 crossfade + veil + IGN dither.
-				// Cached so static frames pay zero shader cost while repainting on every
-				// blur, veil, cover, or crossfade update.
-				canvas := ui.Box().Key("wallpaper-blur16").Style(
-					style.Position(style.Absolute),
-					style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-				).Cache()
-				ui.Effect(func() {
-					_ = blurMemo.Get()
-					_ = veilMemo.Get()
-					_ = currEntSig.Get()
-					_ = prevEntSig.Get()
-					_ = fadeAnim.Get()
-					// Cache() marks dirtyPaint so the cached bitmap re-renders;
-					// Repaint() alone only marks dirtyRedraw on a Cache() node.
-					canvas.Cache()
-					canvas.Repaint()
-				})
-				canvas.Draw(func(p *ui.Painter, r ui.Rect) {
-					blur := blurMemo.Peek()
-					veil := veilMemo.Peek()
-					currPair := a.wallpapers.blurPair(currEntSig.Peek(), blur)
-					if currPair == nil {
-						return
+				// Keep opacity outside each cache: advancing the fade composites a
+				// quad without invalidating either dithered shader result.
+				layer := func(key string, source *ui.Signal[*wallpaperEntry], current bool) {
+					canvas := ui.Box().Key(key).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
+					if current {
+						canvas.Style(ui.LiveOpacity(fadeAnim))
 					}
-					fade := fadeAnim.Peek()
-					var prevPair *blur16Pair
-					if pe := prevEntSig.Peek(); pe != nil && fade < 0.999 {
-						prevPair = a.wallpapers.blurPair(pe, blur)
-					}
-					hasPrev := float32(0)
-					imgs := [4]*ui.Bitmap{currPair.hi, currPair.lo, currPair.hi, currPair.lo}
-					currMap := coverTexMap(r, currPair.hi)
-					prevMap := currMap
-					if prevPair != nil {
-						hasPrev = 1
-						imgs[0], imgs[1] = prevPair.hi, prevPair.lo
-						prevMap = coverTexMap(r, prevPair.hi)
-					}
-					blur16Values.Color(wallpaperBlur16Veil, veil).
-						Float(wallpaperBlur16Fade, fade).
-						Float(wallpaperBlur16HasPrev, hasPrev).
-						Vec4(wallpaperBlur16PrevMap, prevMap[0], prevMap[1], prevMap[2], prevMap[3]).
-						Vec4(wallpaperBlur16CurrMap, currMap[0], currMap[1], currMap[2], currMap[3])
-					wallpaperBlur16Shader.Draw(p, r, shader.Options{
-						Values: blur16Values,
-						Images: imgs,
+					values := wallpaperBlur16Shader.NewValues().Float(wallpaperBlur16Fade, 1)
+					var pair *blur16Pair
+					var veil style.Color
+					ui.Effect(func() {
+						_ = blurRev.Get()
+						ent := source.Get()
+						next := a.wallpapers.requestBlur(ent, blurMemo.Get(), blurDone)
+						if next == nil && ent != nil {
+							return
+						}
+						tint := veilMemo.Get()
+						if next != pair || tint != veil {
+							pair, veil = next, tint
+							canvas.Cache()
+							canvas.Repaint()
+						}
 					})
-				})
+					canvas.Draw(func(p *ui.Painter, r ui.Rect) {
+						if pair == nil {
+							return
+						}
+						m := coverTexMap(r, pair.hi)
+						values.Color(wallpaperBlur16Veil, veil).Vec4(wallpaperBlur16CurrMap, m[0], m[1], m[2], m[3])
+						wallpaperBlur16Shader.Draw(p, r, shader.Options{Values: values, Images: [4]*ui.Bitmap{pair.hi, pair.lo, pair.hi, pair.lo}})
+					})
+				}
+				ui.Show(func() bool { return prevEntSig.Get() != nil }, func() { layer("wallpaper-blur16-prev", prevEntSig, false) })
+				layer("wallpaper-blur16", currEntSig, true)
 			})
 		})
 	})

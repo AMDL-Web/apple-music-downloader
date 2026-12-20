@@ -57,7 +57,7 @@ func (p *Playback) space() {
 	}
 }
 
-func (p *Playback) active() bool { return p.Current().ID != "" || p.State.Get().Loading }
+func (p *Playback) active() bool { return p.Current().ID != "" || p.status.Get().Loading }
 
 func miniCard() ui.Element {
 	return ui.Column().Style(s.Radius(radiusControl), s.Background(adaptiveInk.Wash))
@@ -272,10 +272,10 @@ func (a *App) playerIdentity(size float32) {
 	})
 }
 
-func (p *Playback) failed() bool { return p.State.Get().Failure != "" }
+func (p *Playback) failed() bool { return p.status.Get().Failure != "" }
 
 func (p *Playback) artistOrError() string {
-	switch p.State.Get().Failure {
+	switch p.status.Get().Failure {
 	case "quality":
 		return locales.PlayerUnavailable()
 	case "account":

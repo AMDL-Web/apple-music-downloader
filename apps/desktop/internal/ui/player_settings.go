@@ -169,7 +169,7 @@ func (a *App) playerOutputSettings() {
 func (a *App) outputDevice() {
 	p := a.Player
 	settingsRow(locales.PlayerOutput(), func() string {
-		st := p.State.Get()
+		st := p.status.Get()
 		if st.DeviceUnavailable {
 			return locales.PlayerOutputError()
 		}
