@@ -329,6 +329,64 @@ func (c *Client) ExportLogs(ctx context.Context, query url.Values) (data []byte,
 	return raw, filename, resp.Header.Get("Content-Type"), nil
 }
 
+// ExportConfig calls GET /api/v1/config/export and returns the formatted
+// portable JSON bytes and suggested filename from Content-Disposition (default
+// "amdl-config.json").
+func (c *Client) ExportConfig(ctx context.Context) (data []byte, filename string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url("/api/v1/config/export", nil), nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.api.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", decodeAPIError(resp.StatusCode, raw)
+	}
+	filename = "amdl-config.json"
+	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
+		if _, params, perr := mime.ParseMediaType(cd); perr == nil && params["filename"] != "" {
+			filename = params["filename"]
+		}
+	}
+	return raw, filename, nil
+}
+
+// ImportConfig sends a portable configuration JSON document verbatim to
+// POST /api/v1/config/import and decodes the merged result.
+func (c *Client) ImportConfig(ctx context.Context, raw []byte) (ConfigImportResult, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url("/api/v1/config/import", nil), bytes.NewReader(raw))
+	if err != nil {
+		return ConfigImportResult{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.api.Do(req)
+	if err != nil {
+		return ConfigImportResult{}, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return ConfigImportResult{}, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ConfigImportResult{}, decodeAPIError(resp.StatusCode, body)
+	}
+	var out ConfigImportResult
+	if err := json.Unmarshal(body, &out); err != nil {
+		return ConfigImportResult{}, fmt.Errorf("POST /api/v1/config/import: decode response: %w", err)
+	}
+	return out, nil
+}
+
 // Health reads GET /api/v1/health. A degraded backend answers 503 with the
 // same body, which is returned without an error.
 func (c *Client) Health(ctx context.Context) (Health, error) {

@@ -926,6 +926,82 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/v1/config/export:
+    get:
+      tags: [System]
+      summary: Export portable configuration preferences as JSON
+      description: >-
+        Returns a versioned JSON envelope containing only portable user
+        preference keys from catalog, download, library_sync, and
+        apple_library. Machine-local paths (downloads_dir, temp_dir,
+        database.path), host network/proxy endpoints (server.listen,
+        catalog.proxy, download.media_cdn_ip), remote wrapper credentials,
+        logging, and simulation settings are excluded.
+      operationId: exportConfig
+      responses:
+        '200':
+          description: Formatted portable configuration JSON attachment.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortableConfigExport'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/config/import:
+    post:
+      tags: [System]
+      summary: Import portable configuration preferences from JSON
+      description: >-
+        Validates a versioned portable configuration JSON envelope (schema 1),
+        rejects unknown or non-portable keys (400), atomically merges unlocked
+        portable keys onto the saved configuration (skipping keys locked by
+        config.yaml, environment variables, or CLI flags), validates the full
+        resulting configuration, persists it, and triggers hot-reload
+        invalidations.
+      operationId: importConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PortableConfigExport'
+      responses:
+        '200':
+          description: Updated configuration along with applied and skipped locked keys.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigImportResponse'
+        '400':
+          description: >-
+            invalid_json or invalid_request: malformed JSON, unsupported schema
+            version, invalid leaf type, or unknown/non-portable keys (error.details.keys
+            lists rejected keys).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: request_too_large when the request body exceeds 256 KiB.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: invalid_config when the merged or persisted configuration fails validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /api/v1/config/reload:
     post:
       tags: [System]
@@ -7701,6 +7777,62 @@ components:
             configuration file could not be used (unreadable or failing
             validation); config is then the previous, still active
             configuration.
+    PortableConfigExport:
+      type: object
+      required: [schema, config]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+          description: Portable configuration envelope schema version (currently 1).
+        config:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties: true
+          description: >-
+            Portable preference sections (catalog, download, library_sync,
+            apple_library), excluding local paths, proxies, remote wrapper
+            credentials, logging, and simulation settings.
+    ConfigImportResponse:
+      type: object
+      required: [config, persisted, pending_restart, applied_keys, skipped_locked_keys]
+      properties:
+        config:
+          $ref: '#/components/schemas/RuntimeConfig'
+        pending_restart:
+          type: array
+          items:
+            type: string
+        persisted:
+          type: boolean
+        media_cdn_status:
+          type: object
+          required: [state, effective_value]
+          properties:
+            state:
+              type: string
+              enum: [pending, testing, ready, standby, unavailable, offline, simulated]
+            effective_value:
+              type: string
+            measured_at:
+              type: string
+              format: date-time
+        locked_keys:
+          type: object
+          additionalProperties:
+            type: string
+            enum: [file, env, cli]
+        applied_keys:
+          type: array
+          items:
+            type: string
+          description: Portable dotted keys whose saved values changed during import.
+        skipped_locked_keys:
+          type: array
+          items:
+            type: string
+          description: Portable dotted keys present in the import that were skipped because they are locked by config.yaml, env, or CLI overrides.
     SubmitResult:
       type: object
       required: [url, status]

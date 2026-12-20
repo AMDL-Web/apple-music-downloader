@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 
 	"amdl/internal/config"
+	"amdl/internal/domain"
 	"amdl/internal/logging"
 )
 
@@ -725,5 +727,208 @@ func TestUpdateConfigWrapperTokenPlaintextEmbeddedReplaceAndToggle(t *testing.T)
 	}
 	if vr := decodeWrapper(resume.Body.Bytes()); !vr.Config.Wrapper.Enabled || vr.Config.Wrapper.Address != "https://wrapper4.example.com" || vr.Config.Wrapper.Token != "explicit-token" {
 		t.Fatalf("resumed wrapper = %+v, want enabled=true with preserved credentials", vr.Config.Wrapper)
+	}
+}
+
+func TestPortableConfigExportAndImport(t *testing.T) {
+	t.Parallel()
+
+	// Source server with secrets, host paths, and custom portable preferences.
+	srcCfg := config.Default()
+	srcCfg.Wrapper.Address = "https://relay.internal:8443"
+	srcCfg.Wrapper.Token = "secret-wrapper-token"
+	srcCfg.Catalog.Proxy = "socks5://user:pass@127.0.0.1:1080"
+	srcCfg.Catalog.DefaultStorefront = "jp"
+	srcCfg.Catalog.Language = "ja-JP"
+	srcCfg.Download.DownloadsDir = "/mnt/source/music"
+	srcCfg.Download.TempDir = "/mnt/source/tmp"
+	srcCfg.Download.MediaCDNIP = "17.253.144.10"
+	srcCfg.Download.LosslessFormat = config.LosslessFormatFLAC
+	srcCfg.Download.FLACCompressionLevel = 7
+	srcCfg.Download.ReplayGain = config.ReplayGainTrack
+	srcCfg.LibrarySync.Enabled = true
+	srcCfg.LibrarySync.IntervalMinutes = 20
+	srcCfg.AppleLibrary.SyncIntervalMinutes = 45
+
+	srcServer := newServer(t, Deps{Config: config.NewStore(srcCfg)})
+	srcRoutes := srcServer.Routes()
+
+	expRec := requestJSON(t, srcRoutes, http.MethodGet, "/api/v1/config/export", "")
+	if expRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/config/export = %d %s", expRec.Code, expRec.Body.String())
+	}
+	if cd := expRec.Header().Get("Content-Disposition"); cd != `attachment; filename="amdl-config.json"` {
+		t.Fatalf("Content-Disposition = %q", cd)
+	}
+	if cc := expRec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("Cache-Control = %q", cc)
+	}
+	expBody := expRec.Body.String()
+	for _, secret := range []string{"secret-wrapper-token", "relay.internal", "socks5://", "/mnt/source/music", "/mnt/source/tmp", "17.253.144.10"} {
+		if strings.Contains(expBody, secret) {
+			t.Fatalf("export leaked %q:\n%s", secret, expBody)
+		}
+	}
+
+	// Destination server with SQLite persistence and one env-locked portable key.
+	dstDeps := fillDeps(t, Deps{})
+	dstBase := config.Default()
+	dstBase.Download.DownloadsDir = "/mnt/dest/music"
+	dstBase.Download.TempDir = "/mnt/dest/tmp"
+	dstBase.Wrapper.Token = "dest-token"
+	dstLive := dstBase.Clone()
+	dstLive.Download.LosslessFormat = config.LosslessFormatALAC
+	dstStore := config.NewLayeredStore(dstLive, config.LayeredStoreOptions{
+		Backend:    dstDeps.Store,
+		DBBaseline: dstBase,
+		EnvOverrides: map[string]json.RawMessage{
+			"download.lossless_format": json.RawMessage(`"alac"`),
+		},
+	})
+	dstDeps.Config = dstStore
+	dstServer := newServer(t, dstDeps)
+	dstRoutes := dstServer.Routes()
+
+	beforeCfgRev := dstDeps.Hub.StateRev(domain.StateConfig)
+	beforeSyncRev := dstDeps.Hub.StateRev(domain.StateLibrarySync)
+
+	impRec := requestJSON(t, dstRoutes, http.MethodPost, "/api/v1/config/import", expBody)
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/config/import = %d %s", impRec.Code, impRec.Body.String())
+	}
+	var impResp struct {
+		Config            map[string]any    `json:"config"`
+		Persisted         bool              `json:"persisted"`
+		PendingRestart    []string          `json:"pending_restart"`
+		LockedKeys        map[string]string `json:"locked_keys"`
+		AppliedKeys       []string          `json:"applied_keys"`
+		SkippedLockedKeys []string          `json:"skipped_locked_keys"`
+	}
+	if err := json.Unmarshal(impRec.Body.Bytes(), &impResp); err != nil {
+		t.Fatalf("decode import response: %v", err)
+	}
+	if !impResp.Persisted {
+		t.Fatalf("persisted = false, want true")
+	}
+	if impResp.LockedKeys["download.lossless_format"] != config.LockEnv {
+		t.Fatalf("locked_keys = %v, want download.lossless_format=env", impResp.LockedKeys)
+	}
+	if !slices.Equal(impResp.SkippedLockedKeys, []string{"download.lossless_format"}) {
+		t.Fatalf("skipped_locked_keys = %v, want [download.lossless_format]", impResp.SkippedLockedKeys)
+	}
+	for _, wantApplied := range []string{
+		"catalog.default_storefront",
+		"catalog.language",
+		"download.flac_compression_level",
+		"download.replaygain",
+		"library_sync.enabled",
+		"library_sync.interval_minutes",
+		"apple_library.sync_interval_minutes",
+	} {
+		if !slices.Contains(impResp.AppliedKeys, wantApplied) {
+			t.Errorf("applied_keys = %v, missing %q", impResp.AppliedKeys, wantApplied)
+		}
+	}
+	if !slices.Contains(impResp.PendingRestart, "catalog.language") {
+		t.Errorf("pending_restart = %v, want catalog.language", impResp.PendingRestart)
+	}
+
+	// Verify live runtime keys applied immediately while host paths & locked key stayed intact.
+	live := dstStore.Get()
+	if live.Catalog.DefaultStorefront != "jp" || live.Download.FLACCompressionLevel != 7 || live.Download.ReplayGain != config.ReplayGainTrack || !live.LibrarySync.Enabled {
+		t.Fatalf("live config missing imported runtime values: %+v", live)
+	}
+	if live.Download.LosslessFormat != config.LosslessFormatALAC {
+		t.Fatalf("locked lossless_format = %q, want alac", live.Download.LosslessFormat)
+	}
+	if live.Download.DownloadsDir != "/mnt/dest/music" || live.Download.TempDir != "/mnt/dest/tmp" || live.Wrapper.Token != "dest-token" {
+		t.Fatalf("destination local fields changed: %+v", live)
+	}
+
+	// Verify invalidation revisions advanced for config and library_sync.
+	if dstDeps.Hub.StateRev(domain.StateConfig) <= beforeCfgRev {
+		t.Fatalf("StateRev(config) did not advance after portable config import")
+	}
+	if dstDeps.Hub.StateRev(domain.StateLibrarySync) <= beforeSyncRev {
+		t.Fatalf("StateRev(library_sync) did not advance after portable config import")
+	}
+
+	// Re-importing the exact same document should be a clean no-op with empty applied_keys.
+	impAgain := requestJSON(t, dstRoutes, http.MethodPost, "/api/v1/config/import", expBody)
+	if impAgain.Code != http.StatusOK {
+		t.Fatalf("re-import = %d %s", impAgain.Code, impAgain.Body.String())
+	}
+	var againResp struct {
+		AppliedKeys       []string `json:"applied_keys"`
+		SkippedLockedKeys []string `json:"skipped_locked_keys"`
+	}
+	if err := json.Unmarshal(impAgain.Body.Bytes(), &againResp); err != nil {
+		t.Fatalf("decode re-import response: %v", err)
+	}
+	if len(againResp.AppliedKeys) != 0 {
+		t.Fatalf("re-import applied_keys = %v, want []", againResp.AppliedKeys)
+	}
+	if !slices.Equal(againResp.SkippedLockedKeys, []string{"download.lossless_format"}) {
+		t.Fatalf("re-import skipped_locked_keys = %v", againResp.SkippedLockedKeys)
+	}
+}
+
+func TestPortableConfigImportErrors(t *testing.T) {
+	t.Parallel()
+
+	s := newServer(t, Deps{Config: config.NewStore(config.Default())})
+	routes := s.Routes()
+
+	cases := []struct {
+		name       string
+		body       string
+		wantStatus int
+		wantCode   ErrorCode
+		wantSub    string
+	}{
+		{
+			name:       "malformed json",
+			body:       `{"schema":1`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   CodeInvalidJSON,
+		},
+		{
+			name:       "wrong schema",
+			body:       `{"schema":99,"config":{}}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   CodeInvalidRequest,
+			wantSub:    "schema version 99",
+		},
+		{
+			name:       "non-portable secret and path keys",
+			body:       `{"schema":1,"config":{"wrapper":{"token":"abc"},"download":{"downloads_dir":"/tmp/x"},"catalog":{"proxy":"socks5://127.0.0.1:1080"}}}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   CodeInvalidRequest,
+			wantSub:    "wrapper.token",
+		},
+		{
+			name:       "unknown key",
+			body:       `{"schema":1,"config":{"download":{"unknown_flag":true}}}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   CodeInvalidRequest,
+			wantSub:    "download.unknown_flag",
+		},
+		{
+			name:       "validation failure returns 422",
+			body:       `{"schema":1,"config":{"download":{"lossless_format":"wav"}}}`,
+			wantStatus: http.StatusUnprocessableEntity,
+			wantCode:   CodeInvalidConfig,
+			wantSub:    "lossless_format",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := requestJSON(t, routes, http.MethodPost, "/api/v1/config/import", tc.body)
+			assertErrorCode(t, rec, tc.wantStatus, tc.wantCode)
+			if tc.wantSub != "" && !strings.Contains(rec.Body.String(), tc.wantSub) {
+				t.Fatalf("body = %s, want substring %q", rec.Body.String(), tc.wantSub)
+			}
+		})
 	}
 }

@@ -123,6 +123,10 @@ func redactedConfigView(cfg config.Config) (map[string]any, error) {
 // writeConfigResponse answers GET, PUT and POST /config/reload alike: the
 // ConfigResponse schema for cfg, the configuration as saved.
 func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, reloadErr error) {
+	s.writeConfigResponseExtra(w, cfg, reloadErr, nil)
+}
+
+func (s *Server) writeConfigResponseExtra(w http.ResponseWriter, cfg config.Config, reloadErr error, extra map[string]any) {
 	view, err := configView(cfg)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "render config: "+err.Error())
@@ -142,7 +146,114 @@ func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, r
 	if reloadErr != nil {
 		resp["reload_error"] = reloadErr.Error()
 	}
+	for k, v := range extra {
+		resp[k] = v
+	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// exportConfig returns the versioned portable preferences JSON document
+// (excluding machine-local paths, host proxies, remote wrapper credentials,
+// logging, and simulation settings) as a downloadable JSON file.
+func (s *Server) exportConfig(w http.ResponseWriter, r *http.Request) {
+	raw, err := config.MarshalPortableExport(s.savedConfig())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, CodeInternalError, "export portable config: "+err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="amdl-config.json"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+// importConfig strictly validates a versioned portable config document,
+// rejects unknown or non-portable keys (400), atomically merges unlocked
+// portable keys onto the saved configuration (skipping keys locked by
+// config.yaml, env, or CLI flags), validates the merged config, persists it,
+// and triggers hot-reload invalidations.
+func (s *Server) importConfig(w http.ResponseWriter, r *http.Request) {
+	var body json.RawMessage
+	if !decodeJSONBodyLimit(w, r, &body, false, config.MaxPortableExportBytes) {
+		return
+	}
+	portable, _, err := config.ParsePortableExport(body)
+	if err != nil {
+		var rejectErr *config.PortableRejectError
+		if errors.As(err, &rejectErr) {
+			writeErrorDetails(w, http.StatusBadRequest, CodeInvalidRequest, rejectErr.Error(), map[string]any{"keys": rejectErr.Keys})
+			return
+		}
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
+		return
+	}
+
+	var reject func(http.ResponseWriter)
+	var appliedKeys []string
+	var skippedLockedKeys []string
+	mutated := false
+	updated, err := s.cfg.UpdateAndSaveWithLocks(func(current config.Config, lockedMap map[string]string) (config.Config, error) {
+		mutated = true
+		merged, applied, skipped, err := config.ApplyPortable(current, portable, func(key string) bool {
+			_, isLocked := lockedMap[key]
+			return isLocked
+		})
+		if err != nil {
+			reject = func(w http.ResponseWriter) {
+				var rejectErr *config.PortableRejectError
+				if errors.As(err, &rejectErr) {
+					writeErrorDetails(w, http.StatusBadRequest, CodeInvalidRequest, rejectErr.Error(), map[string]any{"keys": rejectErr.Keys})
+					return
+				}
+				writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
+			}
+			return config.Config{}, err
+		}
+		if err := merged.Validate(); err != nil {
+			reject = func(w http.ResponseWriter) {
+				writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, err.Error())
+			}
+			return config.Config{}, err
+		}
+		appliedKeys = applied
+		skippedLockedKeys = skipped
+		return merged, nil
+	})
+	switch {
+	case reject != nil:
+		reject(w)
+		return
+	case errors.Is(err, config.ErrInvalidPersistedConfig):
+		writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, err.Error())
+		return
+	case err != nil && !mutated && !isFileAccessError(err):
+		writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, "the config file no longer validates; fix it, then retry: "+err.Error())
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, CodeInternalError, "persist config: "+err.Error())
+		return
+	}
+
+	s.configureMediaCDNAuto()
+	if len(appliedKeys) > 0 {
+		logging.FromContext(r.Context(), s.logger).Debug("portable config imported",
+			"applied_keys", appliedKeys,
+			"skipped_locked_keys", skippedLockedKeys,
+			"pending_restart", s.pendingRestart(updated),
+		)
+		s.invalidateConfigDomains(appliedKeys, false)
+	}
+	if appliedKeys == nil {
+		appliedKeys = []string{}
+	}
+	if skippedLockedKeys == nil {
+		skippedLockedKeys = []string{}
+	}
+	s.writeConfigResponseExtra(w, updated, nil, map[string]any{
+		"applied_keys":        appliedKeys,
+		"skipped_locked_keys": skippedLockedKeys,
+	})
 }
 
 // updateConfig merges the request body onto the saved config: omitted fields

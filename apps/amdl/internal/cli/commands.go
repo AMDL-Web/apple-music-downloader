@@ -30,6 +30,8 @@ func custom() map[string]func(fs *flag.FlagSet) func(e *env, args []string) erro
 		"logs export":         logsExportCmd,
 		"config get":          configGetCmd,
 		"config set":          configSetCmd,
+		"config export":       configExportCmd,
+		"config import":       configImportCmd,
 		"system test-network": systemTestNetworkCmd,
 		"accounts set":        accountsSetCmd,
 		"wrapper logout":      wrapperLogoutCmd,
