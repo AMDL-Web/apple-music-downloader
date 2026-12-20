@@ -108,6 +108,7 @@ type VideoPiece struct {
 type VideoTrack struct {
 	Codec    string       `json:"codec"`
 	Key      []byte       `json:"key,omitempty"`
+	IV       []byte       `json:"iv,omitempty"`
 	Init     VideoPiece   `json:"init"`
 	Segments []VideoPiece `json:"segments"`
 }

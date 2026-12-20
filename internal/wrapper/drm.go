@@ -60,6 +60,16 @@ func (c *Client) AcquireDRMLicense(ctx context.Context, adamID, keySystem, keyUR
 	return c.mgr.AcquireDRMLicense(ctx, adamID, keySystem, keyURI, challenge)
 }
 
+// AcquireFairPlayMusicVideoKey acquires and unwraps a built-in FairPlay content
+// key (including out-of-band ContentIV when present) for an enhanced-HLS music
+// video track using an active signed-in local account.
+func (c *Client) AcquireFairPlayMusicVideoKey(ctx context.Context, adamID, keyURI string, opts amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error) {
+	if c == nil || c.mgr == nil {
+		return nil, errors.New("wrapper: in-process Apple Music engine unavailable")
+	}
+	return c.mgr.AcquireFairPlayMusicVideoKey(ctx, adamID, keyURI, opts)
+}
+
 // HTTPClient returns an HTTP client suitable for fetching Apple HLS manifests
 // during read-only DRM verification and MV downloads.
 func (c *Client) HTTPClient() *http.Client {

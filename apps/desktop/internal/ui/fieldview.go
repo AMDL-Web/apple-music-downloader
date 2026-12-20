@@ -151,13 +151,8 @@ func (a *App) fieldOff(f *configField) bool {
 		on, _ := a.configVal("library_sync.enabled").(bool)
 		return !on
 	case "download.music_video_codec":
-		return !a.Store.DRM.Capabilities.HasEnabled || a.mvEffectiveQuality() == "2160p"
-	case "download.music_video_audio":
-		return !a.Store.DRM.Capabilities.HasEnabled
+		return a.mvEffectiveQuality() == "2160p"
 	case "download.music_video_dynamic_range":
-		if !a.Store.DRM.Capabilities.HasEnabled {
-			return true
-		}
 		return a.mvEffectiveCodec() == "h264"
 	}
 	return false
@@ -681,14 +676,6 @@ func (a *App) selectField(f *configField, off func() bool) {
 				return a.mvEffectiveQuality()
 			case "download.music_video_codec":
 				return a.mvEffectiveCodec()
-			case "download.music_video_dynamic_range":
-				if !a.Store.DRM.Capabilities.HasEnabled {
-					return "sdr"
-				}
-			case "download.music_video_audio":
-				if !a.Store.DRM.Capabilities.HasEnabled {
-					return "aac"
-				}
 			}
 		}
 		for _, o := range f.options {

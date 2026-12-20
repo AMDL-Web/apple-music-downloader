@@ -10808,6 +10808,9 @@ components:
         key:
           type: string
           format: byte
+        iv:
+          type: string
+          format: byte
         init:
           $ref: '#/components/schemas/PlayerVideoPiece'
         segments:

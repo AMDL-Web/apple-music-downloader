@@ -1463,7 +1463,7 @@
   "fieldGroupDRMKeys": "高画质密钥",
   "fieldMVQualityLabel": "最高分辨率",
   "fieldMVQualityHelp": "选取不超过上限的最高可用清晰度。",
-  "fieldMVQualityHelpNoKey": "未导入密钥时最高 1080p H.264，导入密钥可解锁 4K 与 HEVC。",
+  "fieldMVQualityHelpNoKey": "内置下载最高 1080p，导入 SL3000 或 L1 密钥可解锁 4K。",
   "fieldMVQualityHelpNo4K": "当前密钥最高 1080p，导入 SL3000 或 L1 密钥可解锁 4K。",
   "fieldOptMV2160p": "4K (2160p)",
   "fieldMVNeeds4KKey": "需 4K 密钥",

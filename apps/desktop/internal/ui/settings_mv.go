@@ -175,8 +175,9 @@ func (a *App) cancelDRMDragAt(c *ui.Context, item string, at ui.Point) {
 }
 
 // musicVideoSettings renders the Settings -> Music videos section: video
-// quality controls (dimming HEVC/HDR/Atmos and 4K until compatible keys are
-// enabled) followed by the unified PlayReady/Widevine credential pool.
+// quality controls (built-in FairPlay unlocks 1080p HEVC/HDR/multi-audio; 4K
+// requires an enabled SL3000/L1 key) followed by the unified PlayReady/Widevine
+// credential pool.
 func (a *App) musicVideoSettings() {
 	a.ensureSignals()
 	cf := &a.Store.Config
@@ -234,9 +235,6 @@ func (a *App) mvQualityGroup() {
 			a.settingsChildren(func() bool {
 				_ = a.sig.revConfig.Get()
 				_ = a.sig.revDRM.Get()
-				if !a.Store.DRM.Capabilities.HasEnabled {
-					return false
-				}
 				return a.mvEffectiveCodec() != "h264"
 			}, func() {
 				a.mvFieldRow(rField, true, a.mvRangeHelp)
@@ -273,9 +271,6 @@ func (a *App) mvEffectiveQuality() string {
 }
 
 func (a *App) mvEffectiveCodec() string {
-	if !a.Store.DRM.Capabilities.HasEnabled {
-		return "h264"
-	}
 	if a.mvEffectiveQuality() == "2160p" {
 		return "hevc"
 	}
@@ -301,9 +296,6 @@ func (a *App) mvQualityHelp() (string, bool) {
 func (a *App) mvCodecHelp() (string, bool) {
 	_ = a.sig.revConfig.Get()
 	_ = a.sig.revDRM.Get()
-	if !a.Store.DRM.Capabilities.HasEnabled {
-		return locales.FieldMVCodecHelpNoKey(), false
-	}
 	if a.mvEffectiveQuality() == "2160p" {
 		return locales.FieldMVCodecHelp4K(), false
 	}
@@ -316,9 +308,6 @@ func (a *App) mvCodecHelp() (string, bool) {
 func (a *App) mvRangeHelp() (string, bool) {
 	_ = a.sig.revConfig.Get()
 	_ = a.sig.revDRM.Get()
-	if !a.Store.DRM.Capabilities.HasEnabled {
-		return locales.FieldMVRangeHelpNoKey(), false
-	}
 	switch strings.ToLower(valueText(a.configVal("download.music_video_dynamic_range"))) {
 	case "dv":
 		return locales.FieldMVRangeHelpDV(), false
@@ -332,9 +321,6 @@ func (a *App) mvRangeHelp() (string, bool) {
 func (a *App) mvAudioHelp() (string, bool) {
 	_ = a.sig.revConfig.Get()
 	_ = a.sig.revDRM.Get()
-	if !a.Store.DRM.Capabilities.HasEnabled {
-		return locales.FieldMVAudioHelpNoKey(), false
-	}
 	switch strings.ToLower(strings.TrimSpace(valueText(a.configVal("download.music_video_audio")))) {
 	case "atmos":
 		return locales.FieldMVAudioHelpAtmos(), false

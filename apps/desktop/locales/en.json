@@ -4061,7 +4061,7 @@
   "fieldGroupDRMKeys": "High-quality keys",
   "fieldMVQualityLabel": "Max resolution",
   "fieldMVQualityHelp": "Picks the highest tier up to this cap.",
-  "fieldMVQualityHelpNoKey": "Built-in downloads cap at 1080p H.264; import a key for 4K/HEVC.",
+  "fieldMVQualityHelpNoKey": "Built-in downloads cap at 1080p; import an SL3000 or L1 key for 4K.",
   "fieldMVQualityHelpNo4K": "Current keys cap at 1080p; import an SL3000 or L1 key for 4K.",
   "fieldOptMV2160p": "4K (2160p)",
   "fieldMVNeeds4KKey": "4K key",

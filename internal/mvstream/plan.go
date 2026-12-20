@@ -30,7 +30,11 @@ func piece(playlist, uri string, br *hls.ByteRange, duration float64) Piece {
 }
 
 func NewTrack(url, codec string, pl hls.EncryptedMediaPlaylist, key []byte) (Track, error) {
-	t := Track{Codec: codec, Key: key, Init: piece(url, pl.InitURI, pl.InitRange, 0)}
+	return NewTrackWithIV(url, codec, pl, key, nil)
+}
+
+func NewTrackWithIV(url, codec string, pl hls.EncryptedMediaPlaylist, key, iv []byte) (Track, error) {
+	t := Track{Codec: codec, Key: key, IV: iv, Init: piece(url, pl.InitURI, pl.InitRange, 0)}
 	for _, s := range pl.Segments {
 		if s.Discontinuity || (s.MapURI != "" && s.MapURI != pl.InitURI) ||
 			(s.MapRange != nil && (pl.InitRange == nil || *s.MapRange != *pl.InitRange)) {

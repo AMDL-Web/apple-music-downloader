@@ -248,9 +248,8 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
     }
     return q;
   };
-  const codecLockedToHEVC = hasKey && effectiveQuality() === '2160p';
+  const codecLockedToHEVC = can4K && effectiveQuality() === '2160p';
   const effectiveCodec = () => {
-    if (!hasKey) return 'h264';
     if (codecLockedToHEVC) return 'hevc';
     return String(form.valueOf('download.music_video_codec') || 'hevc').trim().toLowerCase() === 'h264' ? 'h264' : 'hevc';
   };
@@ -258,7 +257,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   const decorateField = (f) => {
     if (f.key === 'download.music_video_quality') {
       const help = !hasKey
-        ? 'Built-in downloads cap at 1080p H.264; import a key for 4K/HEVC.'
+        ? 'Built-in downloads cap at 1080p; import an SL3000 or L1 key for 4K.'
         : !can4K
           ? 'Current keys cap at 1080p; import an SL3000 or L1 key for 4K.'
           : f.help;
@@ -268,9 +267,6 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
       return { ...f, help, options };
     }
     if (f.key === 'download.music_video_codec') {
-      if (!hasKey) {
-        return { ...f, help: 'Built-in downloads use H.264; import a key to unlock HEVC.' };
-      }
       if (codecLockedToHEVC) {
         return { ...f, help: '4K streams use HEVC only; lower Max resolution for H.264.' };
       }
@@ -282,13 +278,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
             : 'Higher efficiency and HDR support; falls back to H.264 when unavailable.',
       };
     }
-    if (f.key === 'download.music_video_dynamic_range' && !hasKey) {
-      return { ...f, help: 'Built-in downloads are SDR only; import a key for HDR.' };
-    }
     if (f.key === 'download.music_video_audio') {
-      if (!hasKey) {
-        return { ...f, help: 'Built-in downloads use stereo AAC; import a key for Atmos.' };
-      }
       const audioVal = String(form.valueOf('download.music_video_audio') || 'aac').trim().toLowerCase();
       return {
         ...f,
@@ -306,22 +296,15 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   const effectiveDisplayValue = (f) => {
     if (f.key === 'download.music_video_quality') return effectiveQuality();
     if (f.key === 'download.music_video_codec') return effectiveCodec();
-    if (!hasKey) {
-      if (f.key === 'download.music_video_dynamic_range') return 'sdr';
-      if (f.key === 'download.music_video_audio') return 'aac';
-    }
     return form.valueOf(f.key);
   };
 
   const isFieldOff = (f) => {
     if (f.key === 'download.music_video_codec') {
-      return !hasKey || codecLockedToHEVC;
+      return codecLockedToHEVC;
     }
     if (f.key === 'download.music_video_dynamic_range') {
-      return !hasKey || effectiveCodec() === 'h264';
-    }
-    if (f.key === 'download.music_video_audio') {
-      return !hasKey;
+      return effectiveCodec() === 'h264';
     }
     return fieldDisabled(f.key, form.valueOf);
   };
@@ -385,7 +368,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
           ? html`<${SkeletonRows} n=${4} kind="line" />`
           : html`<div class="field-list">
               ${qualityFields.map((raw) => {
-                if (raw.key === 'download.music_video_dynamic_range' && (!hasKey || effectiveCodec() === 'h264')) {
+                if (raw.key === 'download.music_video_dynamic_range' && effectiveCodec() === 'h264') {
                   return null;
                 }
                 const f = decorateField(raw);

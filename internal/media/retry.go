@@ -8,6 +8,7 @@ import (
 
 	"amdl/internal/wrapper"
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 type retryFailure struct {
@@ -31,7 +32,9 @@ type retryDelayHint interface {
 // Retrying the same phase or falling back to a lower codec cannot recover from
 // these and would only waste bandwidth or overwrite the original error.
 func isAccountFatalError(err error) bool {
-	return errors.Is(err, wrapper.ErrDeviceLimitReached) || errors.Is(err, wrapper.ErrSessionExpired)
+	return errors.Is(err, wrapper.ErrDeviceLimitReached) ||
+		errors.Is(err, wrapper.ErrSessionExpired) ||
+		ampapi.IsUserTokenRejected(err)
 }
 
 func isNonRetryableError(err error) bool {

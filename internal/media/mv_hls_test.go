@@ -27,6 +27,7 @@ import (
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
+	"github.com/SyngUp/amcore-hiro-go/fairplay"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/widevine"
@@ -1234,4 +1235,293 @@ func TestProcessMusicVideoClassicRespectsMaxQualityCap(t *testing.T) {
 			t.Fatal("Classic downloader requested 1080p asset despite 720p per-job override cap")
 		}
 	})
+}
+
+type fakeFairPlayDRMLiveProvider struct {
+	fakeDRMLiveProvider
+	keyServerURL string
+	keyCertURL   string
+	fpCalls      []string
+	onFairPlay   func(ctx context.Context, adamID, keyURI string, opts amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error)
+}
+
+func (f *fakeFairPlayDRMLiveProvider) WebPlaybackMusicVideo(_ context.Context, _ string) (ampapi.WebPlaybackVideo, error) {
+	return ampapi.WebPlaybackVideo{
+		HLSPlaylistURL: f.masterURL,
+		KeyServerURL:   f.keyServerURL,
+		KeyCertURL:     f.keyCertURL,
+	}, nil
+}
+
+func (f *fakeFairPlayDRMLiveProvider) AcquireFairPlayMusicVideoKey(ctx context.Context, adamID, keyURI string, opts amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error) {
+	f.mu.Lock()
+	f.fpCalls = append(f.fpCalls, keyURI)
+	f.mu.Unlock()
+	return f.onFairPlay(ctx, adamID, keyURI, opts)
+}
+
+// testBuildCBCSVideoFMP4 wraps a synthetic HEVC fMP4 init segment in a CBCS
+// sinf/tenc box (with zero constant IV in tenc) and AES-128-CBC encrypts the
+// single video sample with key+outOfBandIV so decryption succeeds only when
+// NewSampleDecrypterWithIV overrides tenc's constant IV with outOfBandIV.
+func testBuildCBCSVideoFMP4(t *testing.T, width, height uint32, plainSample, key, outOfBandIV []byte) (initSeg, fragSeg []byte) {
+	t.Helper()
+	if len(plainSample)%16 != 0 {
+		t.Fatalf("plainSample len %d must be multiple of 16", len(plainSample))
+	}
+	blk, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatalf("aes.NewCipher: %v", err)
+	}
+	cipherSample := make([]byte, len(plainSample))
+	cipher.NewCBCEncrypter(blk, outOfBandIV).CryptBlocks(cipherSample, plainSample)
+
+	box := func(typ string, body []byte) []byte {
+		out := make([]byte, 8+len(body))
+		binary.BigEndian.PutUint32(out[0:4], uint32(len(out)))
+		copy(out[4:8], typ)
+		copy(out[8:], body)
+		return out
+	}
+
+	ftyp := box("ftyp", []byte("isom\x00\x00\x00\x00isomiso2mp42"))
+	mvhd := make([]byte, 100)
+	binary.BigEndian.PutUint32(mvhd[12:16], 1000)
+	binary.BigEndian.PutUint32(mvhd[16:20], 1000)
+	binary.BigEndian.PutUint32(mvhd[20:24], 0x00010000)
+	binary.BigEndian.PutUint16(mvhd[24:26], 0x0100)
+	binary.BigEndian.PutUint32(mvhd[36:40], 0x00010000)
+	binary.BigEndian.PutUint32(mvhd[52:56], 0x00010000)
+	binary.BigEndian.PutUint32(mvhd[68:72], 0x40000000)
+	binary.BigEndian.PutUint32(mvhd[96:100], 2)
+
+	tkhd := make([]byte, 84)
+	tkhd[3] = 0x03
+	binary.BigEndian.PutUint32(tkhd[12:16], 1)
+	binary.BigEndian.PutUint32(tkhd[20:24], 1000)
+	binary.BigEndian.PutUint32(tkhd[40:44], 0x00010000)
+	binary.BigEndian.PutUint32(tkhd[56:60], 0x00010000)
+	binary.BigEndian.PutUint32(tkhd[72:76], 0x40000000)
+	binary.BigEndian.PutUint32(tkhd[76:80], width<<16)
+	binary.BigEndian.PutUint32(tkhd[80:84], height<<16)
+
+	mdhd := make([]byte, 24)
+	binary.BigEndian.PutUint32(mdhd[12:16], 24000)
+	binary.BigEndian.PutUint32(mdhd[16:20], 24000)
+	hdlr := make([]byte, 25)
+	copy(hdlr[8:12], "vide")
+
+	// tenc v1: isProtected=1, perSampleIVSize=0, constantIVSize=16 (all zeros in init)
+	tenc := make([]byte, 4+1+1+1+1+16+1+16)
+	tenc[0] = 1 // version 1
+	tenc[5] = 0 // full-sample CBC (0:0)
+	tenc[6] = 1 // default_isProtected = 1
+	tenc[7] = 0 // default_Per_Sample_IV_Size = 0
+	// bytes 8..23 = KID (zeros)
+	tenc[24] = 16 // default_constant_IV_size = 16
+	// bytes 25..40 = wrong/zero constant IV (real IV must come out-of-band)
+
+	schm := make([]byte, 12)
+	copy(schm[4:8], "cbcs")
+	binary.BigEndian.PutUint32(schm[8:12], 0x00010000)
+	sinf := box("sinf", bytes.Join([][]byte{
+		box("frma", []byte("hvc1")),
+		box("schm", schm),
+		box("schi", box("tenc", tenc)),
+	}, nil))
+
+	entryBody := make([]byte, 78)
+	binary.BigEndian.PutUint16(entryBody[6:8], 1)
+	binary.BigEndian.PutUint16(entryBody[24:26], uint16(width))
+	binary.BigEndian.PutUint16(entryBody[26:28], uint16(height))
+	binary.BigEndian.PutUint32(entryBody[28:32], 0x00480000)
+	binary.BigEndian.PutUint32(entryBody[32:36], 0x00480000)
+	binary.BigEndian.PutUint16(entryBody[40:42], 1)
+	binary.BigEndian.PutUint16(entryBody[74:76], 0x0018)
+	binary.BigEndian.PutUint16(entryBody[76:78], 0xFFFF)
+	entryBody = append(entryBody, sinf...)
+	entry := box("encv", entryBody)
+
+	stsdP := make([]byte, 8+len(entry))
+	binary.BigEndian.PutUint32(stsdP[4:8], 1)
+	copy(stsdP[8:], entry)
+	emptyTable := make([]byte, 8)
+	stbl := box("stbl", bytes.Join([][]byte{
+		box("stsd", stsdP),
+		box("stts", emptyTable),
+		box("stsc", emptyTable),
+		box("stsz", make([]byte, 12)),
+		box("stco", emptyTable),
+	}, nil))
+	drefP := make([]byte, 8)
+	binary.BigEndian.PutUint32(drefP[4:8], 1)
+	dinf := box("dinf", box("dref", append(drefP, box("url ", []byte{0, 0, 0, 1})...)))
+	minf := box("minf", bytes.Join([][]byte{box("vmhd", make([]byte, 12)), dinf, stbl}, nil))
+	mdia := box("mdia", bytes.Join([][]byte{box("mdhd", mdhd), box("hdlr", hdlr), minf}, nil))
+	trak := box("trak", bytes.Join([][]byte{box("tkhd", tkhd), mdia}, nil))
+	trex := make([]byte, 24)
+	binary.BigEndian.PutUint32(trex[4:8], 1)
+	binary.BigEndian.PutUint32(trex[8:12], 1)
+	binary.BigEndian.PutUint32(trex[12:16], 24000)
+	moov := box("moov", bytes.Join([][]byte{box("mvhd", mvhd), trak, box("mvex", box("trex", trex))}, nil))
+
+	return bytes.Join([][]byte{ftyp, moov}, nil), testBuildSyntheticFMP4Fragment(1, 0, 24000, cipherSample)
+}
+
+func TestBuiltInFairPlayHLSMusicVideoWithoutExternalKeys(t *testing.T) {
+	t.Parallel()
+
+	videoKey := bytes.Repeat([]byte{0x41}, 16)
+	videoIV := bytes.Repeat([]byte{0x52}, 16)
+	audioKey := bytes.Repeat([]byte{0x63}, 16)
+	audioIV := bytes.Repeat([]byte{0x74}, 16)
+
+	plainVideo := bytes.Repeat([]byte("FAIRPLAY-HEVC108"), 4) // 64 bytes
+	videoInit, videoFrag := testBuildCBCSVideoFMP4(t, 1920, 1080, plainVideo, videoKey, videoIV)
+	audioInit, audioFrag := testBuildSyntheticFMP4("soun", "mp4a", 48000, 0, 0, bytes.Repeat([]byte("FAIRPLAY-AUDIO16"), 2))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/master.m3u8":
+			fmt.Fprint(w, strings.Join([]string{
+				"#EXTM3U",
+				`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-aac-256",NAME="AAC",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"`,
+				`#EXT-X-STREAM-INF:BANDWIDTH=21000000,RESOLUTION=3840x2160,CODECS="hvc1.2.4.L150.B0,mp4a.40.2",VIDEO-RANGE=PQ,HDCP-LEVEL=TYPE-1,ALLOWED-CPC="com.apple.streamingkeydelivery:AppleMain",AUDIO="audio-aac-256"`,
+				"video-4k.m3u8",
+				`#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080,CODECS="hvc1.2.4.L120.B0,mp4a.40.2",VIDEO-RANGE=PQ,HDCP-LEVEL=TYPE-0,ALLOWED-CPC="com.apple.streamingkeydelivery:AppleBaseline",AUDIO="audio-aac-256"`,
+				"video-1080p.m3u8",
+			}, "\n"))
+		case "/video-1080p.m3u8":
+			fmt.Fprint(w, strings.Join([]string{
+				"#EXTM3U",
+				"#EXT-X-TARGETDURATION:6",
+				`#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://mv-video-key",KEYFORMAT="com.apple.streamingkeydelivery",KEYFORMATVERSIONS="1"`,
+				`#EXT-X-MAP:URI="video-init.mp4"`,
+				"#EXTINF:1.0,",
+				"video-seg1.m4s",
+				"#EXT-X-ENDLIST",
+			}, "\n"))
+		case "/audio.m3u8":
+			fmt.Fprint(w, strings.Join([]string{
+				"#EXTM3U",
+				"#EXT-X-TARGETDURATION:6",
+				`#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://mv-audio-key",KEYFORMAT="com.apple.streamingkeydelivery",KEYFORMATVERSIONS="1"`,
+				`#EXT-X-MAP:URI="audio-init.mp4"`,
+				"#EXTINF:1.0,",
+				"audio-seg1.m4s",
+				"#EXT-X-ENDLIST",
+			}, "\n"))
+		case "/video-init.mp4":
+			_, _ = w.Write(videoInit)
+		case "/video-seg1.m4s":
+			_, _ = w.Write(videoFrag)
+		case "/audio-init.mp4":
+			_, _ = w.Write(audioInit)
+		case "/audio-seg1.m4s":
+			_, _ = w.Write(audioFrag)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	const wantKeyServer = "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense"
+	const wantCertURL = "https://itunes.apple.com/WebObjects/MZPlay.woa/wa/fpsCert"
+
+	live := &fakeFairPlayDRMLiveProvider{
+		fakeDRMLiveProvider: fakeDRMLiveProvider{masterURL: srv.URL + "/master.m3u8", hc: srv.Client()},
+		keyServerURL:        wantKeyServer,
+		keyCertURL:          wantCertURL,
+		onFairPlay: func(_ context.Context, adamID, keyURI string, opts amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error) {
+			if adamID != "1802871614" {
+				t.Errorf("adamID = %q, want 1802871614", adamID)
+			}
+			if opts.KeyServerURL != wantKeyServer || opts.KeyCertURL != wantCertURL {
+				t.Errorf("fairplay opts = %+v, want server=%q cert=%q", opts, wantKeyServer, wantCertURL)
+			}
+			switch keyURI {
+			case "skd://mv-video-key":
+				k, err := fairplay.NewKey(videoKey, videoIV)
+				if err != nil {
+					return nil, err
+				}
+				return &amcore.KeyMaterial{Key: k, KeyURI: keyURI, ContentIV: videoIV, Extended: true}, nil
+			case "skd://mv-audio-key":
+				k, err := fairplay.NewKey(audioKey, audioIV)
+				if err != nil {
+					return nil, err
+				}
+				return &amcore.KeyMaterial{Key: k, KeyURI: keyURI, ContentIV: audioIV}, nil
+			default:
+				return nil, fmt.Errorf("unexpected fairplay keyURI %q", keyURI)
+			}
+		},
+	}
+
+	drmStore, err := drm.NewStore(filepath.Join(t.TempDir(), "drm"), nil)
+	if err != nil {
+		t.Fatalf("drm.NewStore: %v", err)
+	}
+	cfg := config.Default()
+	cfg.Download.MusicVideoQuality = "2160p" // 4K must stay gated without SL3000/L1 key
+	cfg.Download.MusicVideoCodec = config.MusicVideoCodecHEVC
+	cfg.Download.MusicVideoDynamicRange = config.MusicVideoRangeHDR
+	cfg.Download.MusicVideoAudio = config.MusicVideoAudioAAC
+
+	d := newTestDownloader(&Downloader{cfg: cfg, http: srv.Client()})
+	d.SetDRM(drmStore, live)
+
+	// 1) DownloadHLSMusicVideo succeeds at 1080p HEVC HDR without any external key,
+	//    and decrypts CBCS video using the out-of-band ContentIV.
+	outPath := filepath.Join(t.TempDir(), "fairplay-1080p.mp4")
+	res, err := d.DownloadHLSMusicVideo(t.Context(), "1802871614", outPath, nil, cfg.Download)
+	if err != nil {
+		t.Fatalf("DownloadHLSMusicVideo(fairplay): %v", err)
+	}
+	if res.Width != 1920 || res.Height != 1080 || res.DRMKind != drm.Kind("fairplay") || res.CredentialID != "" {
+		t.Fatalf("unexpected FairPlay MV result: %+v", res)
+	}
+	muxed, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read muxed mp4: %v", err)
+	}
+	if !bytes.Contains(muxed, plainVideo) {
+		t.Fatalf("decrypted muxed MP4 does not contain expected plaintext video sample (ContentIV was not applied)")
+	}
+
+	// 2) ResolveHLSVideo + mvstream.Open decrypts via VideoTrack.IV and keeps 2160p gated.
+	resolved, err := d.ResolveHLSVideo(mvstream.WithCatalog(t.Context(), &mvstream.Catalog{}), mvstream.Request{
+		VideoID:  "1802871614",
+		Quality:  "best",
+		Enhanced: true,
+	}, cfg.Download)
+	if err != nil {
+		t.Fatalf("ResolveHLSVideo(fairplay best): %v", err)
+	}
+	if resolved.Protocol != "hls" || resolved.Quality != "1080p" || resolved.Codec != "hevc" || resolved.HLS == nil {
+		t.Fatalf("unexpected resolved FairPlay HLS plan: %+v", resolved)
+	}
+	if !bytes.Equal(resolved.HLS.Video.IV, videoIV) {
+		t.Fatalf("resolved video IV = %x, want %x", resolved.HLS.Video.IV, videoIV)
+	}
+	reader, err := mvstream.Open(t.Context(), srv.Client(), resolved.HLS)
+	if err != nil {
+		t.Fatalf("mvstream.Open(fairplay): %v", err)
+	}
+	vFrag, _, err := reader.ReadSegmentPair(t.Context(), 0, 0)
+	if err != nil {
+		t.Fatalf("ReadSegmentPair(0): %v", err)
+	}
+	if !bytes.Contains(vFrag, plainVideo) {
+		t.Fatalf("decrypted playback segment does not contain plaintext video sample")
+	}
+
+	// 3) Explicit 2160p request stays rejected without an SL3000/L1 key.
+	if _, err := d.ResolveHLSVideo(mvstream.WithCatalog(t.Context(), &mvstream.Catalog{}), mvstream.Request{
+		VideoID:  "1802871614",
+		Quality:  "2160p",
+		Enhanced: true,
+	}, cfg.Download); err == nil {
+		t.Fatalf("expected 2160p request without 4K hardware key to fail")
+	}
 }

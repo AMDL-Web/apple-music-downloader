@@ -43,6 +43,38 @@ type HLSMusicVideoResult struct {
 	DRMKind      drm.Kind
 }
 
+type fairPlayMVKeyProvider interface {
+	AcquireFairPlayMusicVideoKey(ctx context.Context, adamID, keyURI string, opts amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error)
+}
+
+func (d *Downloader) fairPlayProvider() (fairPlayMVKeyProvider, bool) {
+	if d == nil || d.drmLive == nil {
+		return nil, false
+	}
+	fp, ok := d.drmLive.(fairPlayMVKeyProvider)
+	if !ok || !d.drmLive.HasReadyAccount() {
+		return nil, false
+	}
+	return fp, true
+}
+
+func (d *Downloader) builtInFairPlayAvailable() bool {
+	_, ok := d.fairPlayProvider()
+	return ok
+}
+
+func fairPlayKeyAndIV(km *amcore.KeyMaterial) (key, iv []byte) {
+	if km == nil || km.Key == nil {
+		return nil, nil
+	}
+	key = km.Key.KeyBytes()
+	iv = km.Key.IVBytes()
+	if len(iv) == 0 && len(km.ContentIV) > 0 {
+		iv = append([]byte(nil), km.ContentIV...)
+	}
+	return key, iv
+}
+
 // SetDRM attaches the DRM credential pool and live license provider to d.
 func (d *Downloader) SetDRM(store *drm.Store, live drm.LiveProvider) {
 	if d == nil {
@@ -70,12 +102,13 @@ func (d *Downloader) DownloadHLSMusicVideo(
 	cfg config.DownloadConfig,
 ) (*HLSMusicVideoResult, error) {
 	devs, caps := d.activeDRMDevices()
-	if !caps.HasEnabled {
+	allowFairPlay := d.builtInFairPlayAvailable()
+	if !caps.HasEnabled && !allowFairPlay {
 		return nil, ErrNoDRMCredentials
 	}
 
 	hc := d.hlsHTTPClient()
-	master, ordered, err := d.mvMaster(ctx, adamID, cfg, caps, nil)
+	master, ordered, err := d.mvMaster(ctx, adamID, cfg, caps, allowFairPlay, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -90,8 +123,8 @@ func (d *Downloader) DownloadHLSMusicVideo(
 			lastErr = err
 			continue
 		}
-		videoPL, videoKey, usedDev := pair.video, pair.videoKey, pair.device
-		audioRend, audioPL, audioKey := pair.rendition, pair.audio, pair.audioKey
+		videoPL, videoKey, videoIV, usedDev := pair.video, pair.videoKey, pair.videoIV, pair.device
+		audioRend, audioPL, audioKey, audioIV := pair.rendition, pair.audio, pair.audioKey, pair.audioIV
 		tmpDir, err := os.MkdirTemp(filepath.Dir(outPath), ".amdl-mv-*")
 		if err != nil {
 			return nil, fmt.Errorf("media: create mv temp dir: %w", err)
@@ -100,11 +133,11 @@ func (d *Downloader) DownloadHLSMusicVideo(
 
 		videoDecPath := filepath.Join(tmpDir, "video.mp4")
 		audioDecPath := filepath.Join(tmpDir, "audio.mp4")
-		if err := downloadAndDecryptHLSStream(ctx, hc, variant.URI, videoPL, videoKey, videoDecPath, nil); err != nil {
+		if err := downloadAndDecryptHLSStream(ctx, hc, variant.URI, videoPL, videoKey, videoIV, videoDecPath, nil); err != nil {
 			lastErr = fmt.Errorf("video track: %w", err)
 			continue
 		}
-		if err := downloadAndDecryptHLSStream(ctx, hc, audioRend.URI, audioPL, audioKey, audioDecPath, nil); err != nil {
+		if err := downloadAndDecryptHLSStream(ctx, hc, audioRend.URI, audioPL, audioKey, audioIV, audioDecPath, nil); err != nil {
 			lastErr = fmt.Errorf("audio track: %w", err)
 			continue
 		}
@@ -123,6 +156,10 @@ func (d *Downloader) DownloadHLSMusicVideo(
 		}
 
 		d.recordMVDownload(ctx, adamID, usedDev.Credential, variant)
+		drmKind := usedDev.Credential.Kind
+		if drmKind == "" && pair.fairPlay {
+			drmKind = drm.Kind("fairplay")
+		}
 		return &HLSMusicVideoResult{
 			Width:        variant.Width,
 			Height:       variant.Height,
@@ -131,7 +168,7 @@ func (d *Downloader) DownloadHLSMusicVideo(
 			VideoRange:   variant.VideoRange,
 			AudioCodec:   audioRend.GroupID,
 			CredentialID: usedDev.Credential.ID,
-			DRMKind:      usedDev.Credential.Kind,
+			DRMKind:      drmKind,
 		}, nil
 	}
 
@@ -142,6 +179,9 @@ func (d *Downloader) DownloadHLSMusicVideo(
 }
 
 func (d *Downloader) recordMVDownload(ctx context.Context, adamID string, cred drm.Credential, variant hls.VideoVariant) {
+	if d == nil || d.drmStore == nil || cred.ID == "" {
+		return
+	}
 	// A bookkeeping failure cannot undo an already committed file.
 	err := d.drmStore.RecordDownload(cred, amcore.RegionFromContext(ctx), adamID, variant.EffectiveHeight())
 	if err != nil && !errors.Is(err, drm.ErrNotFound) {
@@ -171,29 +211,79 @@ func acquireAudioKey(
 	pl hls.EncryptedMediaPlaylist,
 	preferred drm.LoadedDevice,
 	all []drm.LoadedDevice,
-) ([]byte, error) {
+	fpOpts amcore.FairPlayMusicVideoKeyOptions,
+	preferFairPlay bool,
+) ([]byte, []byte, error) {
 	if len(pl.Keys) == 0 {
-		return nil, nil
+		return nil, nil, nil
+	}
+	tryFairPlay := func() ([]byte, []byte, error) {
+		fp, ok := live.(fairPlayMVKeyProvider)
+		if !ok || live == nil || !live.HasReadyAccount() {
+			return nil, nil, nil
+		}
+		fpKey, ok := pl.KeyFor(hls.FairPlayKeyFormat)
+		if !ok || strings.TrimSpace(fpKey.URI) == "" {
+			return nil, nil, nil
+		}
+		km, err := fp.AcquireFairPlayMusicVideoKey(ctx, adamID, fpKey.URI, fpOpts)
+		if err != nil {
+			return nil, nil, err
+		}
+		key, iv := fairPlayKeyAndIV(km)
+		if len(key) == 0 {
+			return nil, nil, errors.New("fairplay returned empty audio key material")
+		}
+		return key, iv, nil
+	}
+	var lastErr error
+	if preferFairPlay {
+		k, iv, err := tryFairPlay()
+		if err == nil && len(k) > 0 {
+			return k, iv, nil
+		}
+		if err != nil {
+			if ctx.Err() != nil || isAccountFatalError(err) {
+				return nil, nil, err
+			}
+			lastErr = err
+		}
 	}
 	tryOrder := make([]drm.LoadedDevice, 0, len(all)+1)
-	tryOrder = append(tryOrder, preferred)
+	if preferred.Credential.ID != "" {
+		tryOrder = append(tryOrder, preferred)
+	}
 	for _, d := range all {
 		if d.Credential.ID != preferred.Credential.ID {
 			tryOrder = append(tryOrder, d)
 		}
 	}
-	var lastErr error
 	for _, dev := range tryOrder {
 		k, err := drm.AcquireContentKey(ctx, live, adamID, pl, dev)
 		if err == nil && len(k) > 0 {
-			return k, nil
+			return k, nil, nil
+		}
+		if ctx.Err() != nil || isAccountFatalError(err) {
+			return nil, nil, err
 		}
 		lastErr = err
+	}
+	if !preferFairPlay {
+		k, iv, err := tryFairPlay()
+		if err == nil && len(k) > 0 {
+			return k, iv, nil
+		}
+		if err != nil {
+			if ctx.Err() != nil || isAccountFatalError(err) {
+				return nil, nil, err
+			}
+			lastErr = err
+		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no compatible DRM credential for audio rendition")
 	}
-	return nil, lastErr
+	return nil, nil, lastErr
 }
 
 // hlsSegmentPrefetch bounds concurrent HLS segment fetches per stream so
@@ -213,6 +303,7 @@ func downloadAndDecryptHLSStream(
 	playlistURL string,
 	pl hls.EncryptedMediaPlaylist,
 	key []byte,
+	contentIV []byte,
 	dstPath string,
 	onProgress func(doneSegs, totalSegs int, totalBytes int64),
 ) error {
@@ -379,7 +470,7 @@ func downloadAndDecryptHLSStream(
 	if len(key) == 0 || encInfo.Scheme == "" {
 		_, runErr = io.Copy(outFile, pr)
 	} else {
-		dec, derr := ammp4.NewSampleDecrypter(encInfo, key)
+		dec, derr := ammp4.NewSampleDecrypterWithIV(encInfo, key, contentIV)
 		if derr != nil {
 			runErr = derr
 		} else {
@@ -485,19 +576,20 @@ func (d *Downloader) activeDRMDevices() ([]drm.LoadedDevice, drm.Capabilities) {
 }
 
 type hlsVideoSource struct {
-	master  *hls.MasterPlaylist
+	master  mvstream.MasterData
 	devices []drm.LoadedDevice
 }
 
 func (r *trackRun) hlsVideoCandidates(ctx context.Context, set publishStage) (hlsVideoSource, []musicVideoCandidate, error) {
 	d := r.d
 	devs, caps := d.activeDRMDevices()
-	if !caps.HasEnabled {
+	allowFairPlay := d.builtInFairPlayAvailable()
+	if !caps.HasEnabled && !allowFairPlay {
 		return hlsVideoSource{}, nil, nil
 	}
 	set(domain.ItemResolving, "Selecting HLS music video stream", nil)
 	start := time.Now()
-	master, ordered, err := d.mvMaster(amcore.WithRegion(ctx, r.target.storefront), r.song.ID, d.cfg.Download, caps, nil)
+	master, ordered, err := d.mvMaster(amcore.WithRegion(ctx, r.target.storefront), r.song.ID, d.cfg.Download, caps, allowFairPlay, nil)
 	r.timings.selectStream += time.Since(start)
 	if err != nil {
 		return hlsVideoSource{}, nil, err
@@ -526,8 +618,12 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		}
 		return false, err
 	}
-	videoPL, videoKey, usedDev := pair.video, pair.videoKey, pair.device
-	audioRend, audioPL, audioKey := pair.rendition, pair.audio, pair.audioKey
+	videoPL, videoKey, videoIV, usedDev := pair.video, pair.videoKey, pair.videoIV, pair.device
+	audioRend, audioPL, audioKey, audioIV := pair.rendition, pair.audio, pair.audioKey, pair.audioIV
+	drmLabel := string(usedDev.Credential.Kind)
+	if drmLabel == "" && pair.fairPlay {
+		drmLabel = "fairplay"
+	}
 	qualityLabel := hlsMusicVideoQualityLabel(variant, audioRend)
 	item.Codec = outCodec
 	item.BitDepth, item.SampleRate, item.Bitrate = 0, 0, variant.Bandwidth
@@ -545,7 +641,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		Phase:  tier,
 		Payload: domain.MarshalEventPayload(*item, map[string]any{
 			"codec_id": variant.Codecs, "bitrate": variant.Bandwidth,
-			"quality": qualityLabel, "drm": string(usedDev.Credential.Kind),
+			"quality": qualityLabel, "drm": drmLabel,
 		}),
 	})
 
@@ -603,7 +699,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		startDownload(p)
 	})
 	var videoBytes int64
-	streamErr := downloadAndDecryptHLSStream(ctx, hc, variant.URI, videoPL, videoKey, videoDecPath, func(doneSegs, totalSegs int, totalBytes int64) {
+	streamErr := downloadAndDecryptHLSStream(ctx, hc, variant.URI, videoPL, videoKey, videoIV, videoDecPath, func(doneSegs, totalSegs int, totalBytes int64) {
 		videoBytes = totalBytes
 		frac := 0.0
 		if totalSegs > 0 {
@@ -615,7 +711,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		})
 	})
 	if streamErr == nil {
-		streamErr = downloadAndDecryptHLSStream(ctx, hc, audioRend.URI, audioPL, audioKey, audioDecPath, func(doneSegs, totalSegs int, totalBytes int64) {
+		streamErr = downloadAndDecryptHLSStream(ctx, hc, audioRend.URI, audioPL, audioKey, audioIV, audioDecPath, func(doneSegs, totalSegs int, totalBytes int64) {
 			frac := 0.90
 			if totalSegs > 0 {
 				frac = 0.90 + 0.10*float64(doneSegs)/float64(totalSegs)
@@ -732,7 +828,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 			Message: item.StatusMessage,
 			Payload: domain.MarshalEventPayload(*item, map[string]any{
 				"codec": outCodec, "quality": qualityLabel,
-				"drm": string(usedDev.Credential.Kind),
+				"drm": drmLabel,
 			}),
 		}
 	})
@@ -755,6 +851,10 @@ func fetchHLSText(ctx context.Context, hc *http.Client, rawURL string) (string, 
 //   - "sdr" strictly excludes HDR and Dolby Vision variants.
 //   - 2160p (4K) variants must use HEVC (hvc1/hev1/dvh1/dvhe).
 func selectMVVideoVariants(variants []hls.VideoVariant, cfg config.DownloadConfig, caps drm.Capabilities) ([]hls.VideoVariant, error) {
+	return selectMVVideoVariantsWithFairPlay(variants, cfg, caps, false)
+}
+
+func selectMVVideoVariantsWithFairPlay(variants []hls.VideoVariant, cfg config.DownloadConfig, caps drm.Capabilities, allowFairPlay bool) ([]hls.VideoVariant, error) {
 	codecPolicy := hls.VideoCodecPolicy(cfg.MusicVideoCodec)
 	qNorm := strings.ToLower(strings.TrimSpace(cfg.MusicVideoQuality))
 	if caps.Can4K && (qNorm == "" || qNorm == "best" || qNorm == "4k" || qNorm == "2160p") {
@@ -765,6 +865,7 @@ func selectMVVideoVariants(variants []hls.VideoVariant, cfg config.DownloadConfi
 		Codec:                codecPolicy,
 		DynamicRange:         hls.VideoDynamicRange(cfg.MusicVideoDynamicRange),
 		Allow4K:              caps.Can4K,
+		AllowFairPlay:        allowFairPlay,
 		AllowPlayReadySL2000: caps.HasPlayReady,
 		AllowWidevineL3:      caps.HasWidevine,
 		AllowPlayReadySL3000: caps.CanPlayReady4K,

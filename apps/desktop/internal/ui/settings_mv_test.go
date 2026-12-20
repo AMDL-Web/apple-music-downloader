@@ -25,21 +25,35 @@ func TestMusicVideoFieldOffTracksDRMCapabilities(t *testing.T) {
 	rangeF := fieldDef("download.music_video_dynamic_range")
 	audioF := fieldDef("download.music_video_audio")
 
-	// 1. No external DRM keys -> codec, dynamic range, and audio are greyed out.
+	// 1. No external DRM keys -> built-in FairPlay unlocks 1080p HEVC/HDR/audio,
+	// while Max resolution caps at 1080p (Can4K=false).
 	a.Store.DRM.Credentials = nil
 	a.Store.DRM.Capabilities = drm.ComputeCapabilities(nil)
-	if !a.fieldOff(codecF) || !a.fieldOff(rangeF) || !a.fieldOff(audioF) {
-		t.Fatalf("expected codec/range/audio disabled without keys; got codec=%v range=%v audio=%v",
+	if a.mvEffectiveQuality() != "1080p" {
+		t.Fatalf("expected effective quality 1080p without 4K key; got %q", a.mvEffectiveQuality())
+	}
+	if a.fieldOff(codecF) || a.fieldOff(rangeF) || a.fieldOff(audioF) {
+		t.Fatalf("built-in FairPlay should keep codec/range/audio enabled without keys; got codec=%v range=%v audio=%v",
 			a.fieldOff(codecF), a.fieldOff(rangeF), a.fieldOff(audioF))
 	}
 
-	// 2. Rejected key only -> still greyed out.
+	// 2. Rejected key only -> still caps at 1080p while built-in HEVC/HDR/audio stay enabled.
 	rej := []drm.Credential{{ID: "k1", Kind: drm.KindWidevine, Enabled: true, Status: drm.StatusRejected, MaxQuality: drm.Quality2160p}}
 	a.Store.DRM.Credentials = rej
 	a.Store.DRM.Capabilities = drm.ComputeCapabilities(rej)
-	if !a.fieldOff(codecF) || !a.fieldOff(rangeF) || !a.fieldOff(audioF) {
-		t.Fatalf("rejected key should keep advanced MV controls disabled")
+	if a.mvEffectiveQuality() != "1080p" || a.fieldOff(codecF) || a.fieldOff(rangeF) || a.fieldOff(audioF) {
+		t.Fatalf("rejected key should cap at 1080p while keeping built-in MV controls enabled")
 	}
+
+	// Selecting H.264 without external keys disables Dynamic Range.
+	a.Store.Config.Values["download"].(map[string]any)["music_video_codec"] = "h264"
+	a.Sync()
+	if a.fieldOff(codecF) || !a.fieldOff(rangeF) || a.fieldOff(audioF) {
+		t.Fatalf("H.264 should disable Dynamic Range only; got codec=%v range=%v audio=%v",
+			a.fieldOff(codecF), a.fieldOff(rangeF), a.fieldOff(audioF))
+	}
+	a.Store.Config.Values["download"].(map[string]any)["music_video_codec"] = "hevc"
+	a.Sync()
 
 	// 3. Enabled 1080p key (L3) -> codec, range (under HEVC), audio unlock, while Can4K stays false.
 	l3 := []drm.Credential{{ID: "k2", Kind: drm.KindWidevine, Enabled: true, Status: drm.StatusVerified, MaxQuality: drm.Quality1080p}}
@@ -139,7 +153,7 @@ func TestMusicVideoSettingsRenderAndLocaleSingleLine(t *testing.T) {
 				t.Fatalf("locale %s: missing imported credential row", tag)
 			}
 			// Disabling/removing the active 4K key snaps Max resolution back to
-			// 1080p HD, displays H.264 fallback, and collapses Dynamic Range.
+			// 1080p HD while built-in FairPlay keeps HEVC and Dynamic Range active.
 			a.Store.SetDRMOrder(nil)
 			a.Sync()
 			tt.Frame()
@@ -149,11 +163,18 @@ func TestMusicVideoSettingsRenderAndLocaleSingleLine(t *testing.T) {
 			if _, ok := tt.Find("1080p HD"); !ok {
 				t.Fatalf("locale %s: expected Max resolution to snap back to 1080p HD without a 4K key", tag)
 			}
-			if _, ok := tt.Find(locales.FieldOptMVH264()); !ok {
-				t.Fatalf("locale %s: expected disabled codec control to display H.264 fallback", tag)
+			if _, ok := tt.Find(locales.FieldOptMVHEVC()); !ok {
+				t.Fatalf("locale %s: expected codec control to keep HEVC via built-in FairPlay", tag)
 			}
+			if _, ok := tt.Find(locales.FieldMVRangeLabel()); !ok {
+				t.Fatalf("locale %s: expected Dynamic Range child to remain visible under HEVC", tag)
+			}
+			// Switching codec to H.264 collapses Dynamic Range even without keys.
+			a.Store.Config.Values["download"].(map[string]any)["music_video_codec"] = "h264"
+			a.Sync()
+			tt.Frame()
 			if _, ok := tt.Find(locales.FieldMVRangeLabel()); ok {
-				t.Fatalf("locale %s: expected Dynamic Range child to stay collapsed when codec falls back to H.264", tag)
+				t.Fatalf("locale %s: expected Dynamic Range child to collapse when codec is H.264", tag)
 			}
 		})
 	}

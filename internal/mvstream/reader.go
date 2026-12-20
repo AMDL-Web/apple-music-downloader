@@ -90,7 +90,7 @@ func openTrack(ctx context.Context, hc *http.Client, t Track, cache *Startup) (*
 	}
 	r := &TrackReader{http: hc, track: t, raw: raw, init: raw}
 	if enc := mp4.InspectInitEncryption(init); enc.Scheme != "" {
-		r.dec, err = mp4.NewSampleDecrypter(enc, t.Key)
+		r.dec, err = mp4.NewSampleDecrypterWithIV(enc, t.Key, t.IV)
 		if err != nil {
 			return nil, err
 		}

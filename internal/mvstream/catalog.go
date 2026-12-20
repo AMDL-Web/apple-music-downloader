@@ -7,10 +7,18 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/hls"
 )
 
+// MasterData holds the parsed HLS master playlist alongside its public Apple
+// license server and FairPlay certificate URLs from webPlayback.
+type MasterData struct {
+	Playlist     *hls.MasterPlaylist
+	KeyServerURL string
+	KeyCertURL   string
+}
+
 // Catalog belongs to one playback selection, not the HTTP client. Only
 // immutable manifests are shared. Never store a device, key or media here.
 type Catalog struct {
-	Master Manifest[*hls.MasterPlaylist]
+	Master Manifest[MasterData]
 	Audio  Manifest[hls.EncryptedMediaPlaylist]
 }
 
