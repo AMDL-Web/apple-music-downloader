@@ -122,6 +122,9 @@ export function validateInstanceConfig(raw) {
     }
     origin = parsed.origin;
   }
+  if (Boolean(origin) !== Boolean(zone)) {
+    fail("Instance config must set both origin and zone together for edge cache purge");
+  }
   let repoUrl = typeof raw.repoUrl === "string" ? raw.repoUrl.trim() : "";
   if (repoUrl) {
     let parsed;
@@ -143,9 +146,12 @@ export function validateInstanceConfig(raw) {
 
   const wispRaw = raw.wisp && typeof raw.wisp === "object" ? raw.wisp : {};
   const wispEnabled = wispRaw.enabled !== false;
-  const wispUrlRaw = typeof wispRaw.url === "string" ? wispRaw.url.trim() : (wispEnabled ? "same-origin" : "");
-  let wispUrl = wispUrlRaw;
-  if (wispUrl && wispUrl !== "same-origin") {
+  const wispUrlRaw = typeof wispRaw.url === "string" ? wispRaw.url.trim() : (wispEnabled ? "same-origin" : "disabled");
+  let wispUrl = wispUrlRaw || (wispEnabled ? "same-origin" : "disabled");
+  if (!wispEnabled && wispUrl === "same-origin") {
+    fail('wisp.url cannot be "same-origin" when wisp.enabled is false');
+  }
+  if (wispUrl !== "same-origin" && wispUrl !== "disabled") {
     let parsed;
     try {
       parsed = new URL(wispUrl);
@@ -153,7 +159,7 @@ export function validateInstanceConfig(raw) {
       fail(`Invalid wisp.url: ${wispUrl}`);
     }
     if (parsed.protocol !== "wss:" && parsed.protocol !== "ws:") {
-      fail(`wisp.url must use wss:// or ws:// or "same-origin": ${wispUrl}`);
+      fail(`wisp.url must use wss://, ws://, "same-origin", or "disabled": ${wispUrl}`);
     }
     wispUrl = parsed.href;
   }
@@ -192,10 +198,11 @@ export function loadInstanceConfig({ profile = "", configPath = "" } = {}) {
     file = join(here, "profiles", `${name}.json`);
   }
   const parsed = JSON.parse(readFileSync(file, "utf8"));
-  const cfg = validateInstanceConfig(parsed);
-  // Allow environment overrides for CI/maintenance without mutating profile JSON.
-  if (process.env.AMDL_WEB_BUCKET) cfg.bucket = process.env.AMDL_WEB_BUCKET.trim();
-  if (process.env.AMDL_WEB_ZONE) cfg.zone = process.env.AMDL_WEB_ZONE.trim();
-  if (process.env.AMDL_WEB_ORIGIN) cfg.origin = process.env.AMDL_WEB_ORIGIN.trim().replace(/\/+$/, "");
-  return cfg;
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    // Allow environment overrides for CI/maintenance without mutating profile JSON.
+    if (process.env.AMDL_WEB_BUCKET) parsed.bucket = process.env.AMDL_WEB_BUCKET.trim();
+    if (process.env.AMDL_WEB_ZONE) parsed.zone = process.env.AMDL_WEB_ZONE.trim();
+    if (process.env.AMDL_WEB_ORIGIN) parsed.origin = process.env.AMDL_WEB_ORIGIN.trim();
+  }
+  return validateInstanceConfig(parsed);
 }

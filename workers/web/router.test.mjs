@@ -87,12 +87,12 @@ test("pre-generated static HTML uses long edge cache without Vary in cache entry
       return null;
     },
   };
-  const get = (path, headers) => serveBuild(request(path, headers), bucket, {
+  const get = (path, headers, options = { pageCacheTTL: 31536000 }) => serveBuild(request(path, headers), bucket, {
     match: key => cache.get(key)?.clone(),
     put: async (key, res) => cache.set(key, res),
-  }, { waitUntil() {} });
+  }, { waitUntil() {} }, options);
 
-  // 1) zh-CN serves pre-generated zh-Hans static page; edge entry has long TTL and no Vary so exact URL purge works.
+  // 1) zh-CN serves pre-generated zh-Hans static page; edge entry has long TTL when active purge is configured.
   const first = await get("/", { "Accept-Language": "zh-CN,zh;q=0.9" });
   assert.equal(first.status, 200);
   assert.equal(first.headers.get("Cache-Control"), "public, max-age=0, must-revalidate");
@@ -152,6 +152,15 @@ test("pre-generated static HTML uses long edge cache without Vary in cache entry
   assert.equal(list[1].split, true);
   assert.equal(list[2].id, prevId);
   assert.equal(list[2].split, false);
+
+  // 5) Without explicit pageCacheTTL (self-hosted without zone purge), homepage edge cache defaults to 60s.
+  const shCache = new Map();
+  const shRes = await serveBuild(request("/", { "Accept-Language": "en-US" }), bucket, {
+    match: key => shCache.get(key)?.clone(),
+    put: async (key, res) => shCache.set(key, res),
+  }, { waitUntil() {} });
+  assert.equal(shRes.status, 200);
+  assert.equal(shCache.get("https://demo.amdl.dev/_pages/en.html").headers.get("Cache-Control"), "public, max-age=60");
 });
 
 test("explicit version links do not silently start another build", () => {

@@ -48,7 +48,10 @@ function serializeBuilds(liveBuilds) {
   }));
 }
 
-export async function serveBuild(request, bucket, cache, ctx) {
+export async function serveBuild(request, bucket, cache, ctx, options = {}) {
+  const pageCacheTTL = Number.isInteger(options.pageCacheTTL) && options.pageCacheTTL > 0
+    ? options.pageCacheTTL
+    : 60;
   const url = new URL(request.url);
   if (url.pathname === "/" || url.pathname === "/index.html") {
     const lang = pickLocaleTag(request.headers.get("Accept-Language") || "");
@@ -62,7 +65,7 @@ export async function serveBuild(request, bucket, cache, ctx) {
       // Store without Vary in caches.default so exact-URL Zone Purge matches cleanly.
       const storeHeaders = new Headers({
         "Content-Type": "text/html; charset=utf-8",
-        "Cache-Control": "public, max-age=31536000",
+        "Cache-Control": `public, max-age=${pageCacheTTL}`,
       });
       if (asset.httpEtag) storeHeaders.set("ETag", asset.httpEtag);
       cached = new Response(asset.body, { headers: storeHeaders });

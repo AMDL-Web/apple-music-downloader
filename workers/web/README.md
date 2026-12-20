@@ -8,10 +8,10 @@ Built-in profiles:
 
 ## Architecture
 
-- **Static edge assets + R2**: Pre-generated locale HTML pages (`v1/pages/<lang>.html`) and immutable WASM bundles (`v1/<id>/*`) are cached long-term on Cloudflare edge and actively purged on publish, revoke, restore, or re-render.
-- **Built-in `/wisp/` relay**: Zero-knowledge stateless TCP-over-WebSocket relay running in the same Worker, enforcing configurable destination host allowlist (TCP 443 only; default `*.apple.com,s.mzstatic.com`) and `Origin` allowlist (default `same-origin`).
-- **Two-layer instance configuration**:
-  1. **Shell / deployment config** (`profiles/*.json` or custom `--config <file>`): site title, onboarding mode (`none` | `privacy`), channels, `repoUrl`, R2 bucket, optional custom domain/zone purge, and Wisp allowlists.
+- **Static edge assets + R2**: Pre-generated locale HTML pages (`v1/pages/<lang>.html`) and immutable WASM bundles (`v1/<id>/*`) are served from R2 with Cloudflare edge caching. When both `origin` and `zone` are configured, pages cache for 1 year (`PAGE_CACHE_TTL=31536000`) and are actively purged on publish, revoke, restore, or re-render; otherwise (e.g. `workers.dev` without zone purge) pages default to a 60-second edge TTL (`PAGE_CACHE_TTL=60`) so subsequent publishes propagate automatically.
+- **Built-in `/wisp/` relay**: Zero-knowledge stateless TCP-over-WebSocket relay running in the same Worker, enforcing configurable destination host allowlist (TCP 443 only; default `*.apple.com,s.mzstatic.com`) and `Origin` allowlist (default `same-origin`). Setting `wisp.enabled: false` disables the Worker endpoint and passes `"disabled"` to the browser runtime without falling back to any public relay.
+- **Single shared instance configuration**: Both Worker deployment (`cloudflare.config.ts`) and publishing (`publish.mjs`) load the exact same profile or JSON file (`AMDL_WEB_PROFILE` / `AMDL_WEB_CONFIG`), split into two layers:
+  1. **Shell / deployment config**: site title, onboarding mode (`none` | `privacy`), channels, `repoUrl`, R2 bucket, optional custom `origin` + `zone` pair, and Wisp settings (`enabled`, `url`, `allowedHosts`, `allowedOrigins`).
   2. **App seed config** (`seedConfig`): optional AMDL portable config export (`{ "schema": 1, "config": { ... } }`) injected into the shell and applied once on fresh browser DB initialization. Secrets and machine-local keys (`server.*`, `database.*`, `wrapper.*`, `catalog.proxy`, `download.downloads_dir`, `download.temp_dir`, `download.media_cdn_ip`, `logging.*`, `simulate.*`) are rejected at validation time.
 
 ## Quickstart (Self-Hosting)
@@ -20,24 +20,19 @@ Built-in profiles:
    ```bash
    cf r2 buckets create amdl-web-builds
    ```
-2. Deploy the Worker (customize via environment variables or edit `cloudflare.config.ts`):
+2. Copy `profiles/self-hosted.json` to `my-instance.json` and customize as needed (set both `origin` and `zone` together for custom-domain active cache purge; append custom remote wrapper hostnames to `wisp.allowedHosts` to route them through the same-origin relay).
+3. Deploy the Worker using that instance config (or built-in `AMDL_WEB_PROFILE=self-hosted`):
    ```bash
    cd workers/web
-   AMDL_WEB_WORKER=my-amdl \
-   AMDL_WEB_BUCKET=amdl-web-builds \
-   AMDL_WEB_DOMAIN=amdl.example.com \
-   WISP_ALLOWED_HOSTS="*.apple.com,s.mzstatic.com" \
-   WISP_ALLOWED_ORIGINS="same-origin" \
-   npm run deploy
+   AMDL_WEB_CONFIG=./my-instance.json npm run deploy
    ```
-   To route a custom remote wrapper through the same-origin relay (bypassing browser CORS), append its hostname to `WISP_ALLOWED_HOSTS` (e.g. `"*.apple.com,s.mzstatic.com,wm.example.com"`).
-3. Publish a pre-built dual-WASM bundle from GitHub Releases (no local Go toolchain required):
+4. Publish a pre-built dual-WASM bundle from GitHub Releases (no local Go toolchain required):
    ```bash
-   node workers/web/publish.mjs --profile self-hosted publish-release latest
+   node workers/web/publish.mjs --config workers/web/my-instance.json publish-release latest
    ```
    Or publish a locally compiled `-mode app -brotli` bundle:
    ```bash
-   node workers/web/publish.mjs --config my-instance.json publish stable ./dist-app
+   node workers/web/publish.mjs --config workers/web/my-instance.json publish stable ./dist-app
    ```
 
 ## Maintenance Commands

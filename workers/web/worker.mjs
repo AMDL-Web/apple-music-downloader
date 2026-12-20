@@ -10,7 +10,10 @@ export default {
     }
     if (!["GET", "HEAD"].includes(request.method)) return unavailable(405);
     try {
-      return await serveBuild(request, env.BUILDS, caches.default, ctx);
+      const ttl = Number(env.PAGE_CACHE_TTL);
+      return await serveBuild(request, env.BUILDS, caches.default, ctx, {
+        pageCacheTTL: Number.isFinite(ttl) && ttl > 0 ? Math.floor(ttl) : 60,
+      });
     } catch (error) {
       console.error("Web asset unavailable", error.name, error.message);
       return unavailable(502);

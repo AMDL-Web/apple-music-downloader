@@ -22,7 +22,7 @@ let slideIndex = 0, maxReached = 0, totalSlides = 4;
 let pageTitle = "AMDL Web", defaultWispSetting = "same-origin", seedConfig = null;
 
 function resolveDefaultWisp() {
-  if (!defaultWispSetting) return "";
+  if (!defaultWispSetting || defaultWispSetting === "disabled") return "disabled";
   if (defaultWispSetting === "same-origin") {
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
     return `${scheme}//${location.host}/wisp/`;
@@ -364,7 +364,7 @@ async function bootApp(database) {
       id: v.id,
       label: title(v) + (v.id === b.id ? "" : ` · ${(v.bytes / 1e6).toFixed(2)} MB`),
     })),
-    label: `${title(b)} · ${t(customWisp ? "wisp" : "default")}`,
+    label: `${title(b)} · ${t(customWisp ? "wisp" : (wisp === "disabled" ? "wispOff" : "default"))}`,
   };
   const meter = new MutationObserver(() => {
     const fill = $("boot-fill")?.style.transform.match(/scaleX\(([\d.]+)\)/);

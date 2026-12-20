@@ -75,3 +75,33 @@ test("seedConfig accepts portable preferences and rejects secrets or host-bound 
   assert.deepEqual(custom.wisp.allowedHosts, ["*.apple.com", "s.mzstatic.com", "wm.example.com"]);
   assert.equal(custom.seedConfig.config.catalog.default_storefront, "jp");
 });
+
+test("origin and zone must be paired; disabled Wisp normalizes to explicit disabled sentinel", () => {
+  const base = {
+    schema: 1,
+    mode: "self-hosted",
+    title: "My AMDL",
+    bucket: "my-bucket",
+    onboarding: "none",
+    channels: ["stable"],
+  };
+  assert.throws(() => validateInstanceConfig({ ...base, origin: "https://amdl.example.com" }), /both origin and zone/);
+  assert.throws(() => validateInstanceConfig({ ...base, zone: "example.com" }), /both origin and zone/);
+
+  const paired = validateInstanceConfig({ ...base, origin: "https://amdl.example.com/", zone: "example.com" });
+  assert.equal(paired.origin, "https://amdl.example.com");
+  assert.equal(paired.zone, "example.com");
+
+  const wispOff = validateInstanceConfig({ ...base, wisp: { enabled: false } });
+  assert.equal(wispOff.wisp.enabled, false);
+  assert.equal(wispOff.wisp.url, "disabled");
+
+  const wispOffEmpty = validateInstanceConfig({ ...base, wisp: { enabled: false, url: "" } });
+  assert.equal(wispOffEmpty.wisp.url, "disabled");
+
+  const wispExternal = validateInstanceConfig({ ...base, wisp: { enabled: false, url: "wss://relay.example.com/wisp/" } });
+  assert.equal(wispExternal.wisp.enabled, false);
+  assert.equal(wispExternal.wisp.url, "wss://relay.example.com/wisp/");
+
+  assert.throws(() => validateInstanceConfig({ ...base, wisp: { enabled: false, url: "same-origin" } }), /cannot be "same-origin"/);
+});

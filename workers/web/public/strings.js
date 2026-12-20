@@ -177,6 +177,7 @@ const strings = {
   retry: ["重试", "重試", "再試行", "Retry"],
   wisp: ["自定义 Wisp", "自訂 Wisp", "カスタム Wisp", "Custom Wisp"],
   default: ["内置 Wisp", "內建 Wisp", "内蔵 Wisp", "Built-in Wisp"],
+  wispOff: ["无 Wisp", "無 Wisp", "Wisp なし", "No Wisp"],
   confirm: ["删除所有版本共用的账号、设置和任务记录？已导出的文件会保留。", "刪除所有版本共用的帳號、設定和任務記錄？已匯出的檔案會保留。", "全バージョン共通のアカウント、設定、履歴を削除しますか？保存済みのファイルは残ります。", "Delete accounts, settings and history shared by all builds? Exported files are kept."],
   blocked: ["请先关闭正在运行 AMDL 的其他标签页，再重试。", "請先關閉正在執行 AMDL 的其他分頁，再重試。", "AMDL を実行中の他のタブを閉じてから再試行してください。", "Close the other AMDL tab and try again."],
 };

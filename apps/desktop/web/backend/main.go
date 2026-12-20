@@ -51,8 +51,12 @@ func main() {
 		return nil
 	}))
 
-	browsernet.SetWispURL(os.Getenv("BROWSER_WISP_URL"))
-	browsernet.SetEnabled(true)
+	if rawWisp := strings.TrimSpace(os.Getenv("BROWSER_WISP_URL")); strings.EqualFold(rawWisp, "disabled") {
+		browsernet.SetEnabled(false)
+	} else {
+		browsernet.SetWispURL(rawWisp)
+		browsernet.SetEnabled(true)
+	}
 	go b.runServer()
 	select {}
 }

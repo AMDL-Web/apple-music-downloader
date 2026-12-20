@@ -75,8 +75,12 @@ func browserDemoSettings() *appui.BrowserDemo {
 		}
 		return ""
 	}
+	wisp := str(host, "wisp")
+	if strings.EqualFold(wisp, "disabled") {
+		wisp = ""
+	}
 	d := &appui.BrowserDemo{
-		Label: str(host, "label"), Current: str(host, "current"), Wisp: str(host, "wisp"),
+		Label: str(host, "label"), Current: str(host, "current"), Wisp: wisp,
 		Apply:   func(id, wisp string) bool { return host.Call("apply", id, wisp).Truthy() },
 		Welcome: func() { host.Call("welcome") },
 		Clear:   func() { host.Call("clear") },
