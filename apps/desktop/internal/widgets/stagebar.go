@@ -132,13 +132,13 @@ func ShowStageBar(key any, read func() StageBar) ui.Element {
 // stageDraw is a StageBar's drawing state, retained with its element so that
 // painting allocates no closure.
 type stageDraw struct {
-	b       StageBar
-	h, gap  float32
-	anims   [progress.StageCount]*ui.Animated
-	fill    [progress.StageCount]float32
-	current progress.Stage
-	reduce  bool
-	phase   stripePhase
+	b          StageBar
+	h, gap     float32
+	anims      [progress.StageCount]*ui.Animated
+	fill       [progress.StageCount]float32
+	current    progress.Stage
+	reduce     bool
+	phase      stripePhase
 	p          *ui.Painter
 	seg        ui.Rect
 	fillW      float32

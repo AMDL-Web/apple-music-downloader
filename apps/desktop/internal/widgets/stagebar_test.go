@@ -286,7 +286,7 @@ func TestStageStripeShaderMatchesDiagonalGeometry(t *testing.T) {
 	tt5 := render(5.0)
 	defer tt5.Close()
 	img5 := tt5.Image()
-	litShifted := img5.RGBAAt(29, 0) // x+y-5 = 25.0 (now inside stripe)
+	litShifted := img5.RGBAAt(29, 0)  // x+y-5 = 25.0 (now inside stripe)
 	darkShifted := img5.RGBAAt(24, 0) // x+y-5 = 20.0 (now inside gap)
 	if litShifted != litA {
 		t.Fatalf("shifted stripe pixel (29,0)=%v != unshifted (24,0)=%v", litShifted, litA)
