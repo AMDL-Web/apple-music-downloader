@@ -104,8 +104,13 @@ func (p *remoteBinding) resolve(ctx context.Context, target playbackTarget, r pl
 	res, err := p.player.Resolve(ctx, req)
 	if err != nil {
 		var apiErr *client.APIError
-		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotAcceptable {
-			return nil, playback.ErrQualityUnavailable
+		if errors.As(err, &apiErr) {
+			switch apiErr.Status {
+			case http.StatusNotAcceptable:
+				return nil, playback.ErrQualityUnavailable
+			case http.StatusForbidden:
+				return nil, errNoAccount
+			}
 		}
 		return nil, err
 	}

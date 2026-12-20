@@ -29,7 +29,6 @@ import (
 	"amdl/internal/limits"
 	"amdl/internal/wrapper"
 	amcore "github.com/SyngUp/amcore-hiro-go"
-	amhls "github.com/SyngUp/amcore-hiro-go/hls"
 )
 
 // newTestDownloader builds a Downloader through NewDownloaderFrom from the
@@ -407,10 +406,8 @@ type fakeDownloaderWrapper struct {
 	// and cancellation tests).
 	lyricsHook func(context.Context, wrapper.LyricsRequestOptions) (string, error)
 
-	webPlaybackVariants    []amhls.AudioVariant
-	webPlaybackVariantsErr error
-	classicDispatch        *amcore.ClassicDispatch
-	classicDispatchErr     error
+	classicDispatch    *amcore.ClassicDispatch
+	classicDispatchErr error
 
 	// keys, when set, answers PrefetchKeys (needed false) and PrepareKeys
 	// (needed true).
@@ -458,11 +455,6 @@ func (f fakeDownloaderWrapper) Lyrics(ctx context.Context, _ string, opts wrappe
 		return f.lyricsFor(opts)
 	}
 	return f.lyrics, f.lyricsErr
-}
-
-func (f fakeDownloaderWrapper) WebPlaybackVariants(_ context.Context, id string) ([]amhls.AudioVariant, error) {
-	f.calls.add("wrapper webPlaybackVariants " + id)
-	return f.webPlaybackVariants, f.webPlaybackVariantsErr
 }
 
 func (f fakeDownloaderWrapper) ClassicDispatch(_ context.Context, id string) (*amcore.ClassicDispatch, error) {

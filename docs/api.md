@@ -992,9 +992,9 @@ curl -X POST http://localhost:18080/api/v1/quality \
 Reports the available codecs and audio quality for a song, album, playlist, artist
 or station URL without creating a job. It reuses the download
 path's region validation, collection resolution, metadata refresh, retries, concurrency
-scheduling, HLS source selection and codec/ALAC filtering rules. Only Enhanced HLS
-can supply `aac`. Without it, `he` may still be available through WebPlayback and
-`aac-classic` through a separate Classic asset lookup. Apple's 404 for
+scheduling, HLS source selection and codec/ALAC filtering rules. Enhanced HLS
+supplies streaming codecs (`alac`, `ec3`, `ac3`, `aac`, `he`, etc.), while
+`aac-classic` uses a separate Classic asset lookup when Enhanced HLS is absent. Apple's 404 for
 the link's id or a track's is `404 catalog_not_found`; any other failure of the lookup,
 including a URL it cannot parse, is `502 upstream_error`.
 

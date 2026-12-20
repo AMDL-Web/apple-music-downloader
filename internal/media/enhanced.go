@@ -115,15 +115,6 @@ func (d *Downloader) enhancedOptions(storefront string, song applemusic.Song, co
 		opts.InvalidateDeviceManifest = func(ictx context.Context) {
 			d.wrapper.InvalidateM3U8(amcore.WithRegion(ictx, storefront), song.ID)
 		}
-		// Only HE-AAC can use legacy WebPlayback. An empty codec inventories
-		// all qualities; querySongQualities applies the same restriction.
-		if codec == "" || codec == amhls.CodecHE {
-			if wp, ok := d.wrapper.(webPlaybackVariantResolver); ok {
-				opts.WebPlaybackFallback = func(wctx context.Context) ([]amhls.AudioVariant, error) {
-					return wp.WebPlaybackVariants(amcore.WithRegion(wctx, storefront), song.ID)
-				}
-			}
-		}
 	}
 	return opts
 }
@@ -137,13 +128,12 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 	}
 	opts := d.enhancedOptions(storefront, song, codec)
 	if d.cfg.Simulate.Enabled {
-		// Simulation reads real playlists but never needs WebPlayback or a
-		// signed-in device when a catalog URL is available.
+		// Simulation reads real playlists without requiring a signed-in device
+		// when a catalog URL is available.
 		if opts.EnhancedHLS != "" {
 			opts.DeviceManifest = nil
 		}
 		opts.InvalidateDeviceManifest = nil
-		opts.WebPlaybackFallback = nil
 	}
 	sel, err := playback.SelectEnhancedStream(ctx, opts)
 	if err != nil {
@@ -173,10 +163,6 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 		SampleRate: sel.Variant.SampleRate,
 		Bandwidth:  sel.Variant.Bandwidth,
 	}, nil
-}
-
-type webPlaybackVariantResolver interface {
-	WebPlaybackVariants(context.Context, string) ([]amhls.AudioVariant, error)
 }
 
 type classicDispatchResolver interface {

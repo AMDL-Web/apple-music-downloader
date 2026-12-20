@@ -22,7 +22,6 @@ import (
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
 	amcore "github.com/SyngUp/amcore-hiro-go"
-	"github.com/SyngUp/amcore-hiro-go/hls"
 )
 
 const qualityTestMediaPlaylist = `#EXTM3U
@@ -218,37 +217,14 @@ func TestQualityQuerySplitAACMasters(t *testing.T) {
 				t.Errorf("split master availability = %v, want AAC 256 and HE 64", available)
 			}
 			if !slices.Equal(hits.list(), []string{"/catalog", "/device"}) ||
-				calls.count("wrapper m3u8 1") != 1 || len(calls.with("wrapper webPlaybackVariants ")) != 0 {
-				t.Errorf("expected one lookup per master and no media or WebPlayback: hits=%v calls=%v", hits.list(), calls.list())
+				calls.count("wrapper m3u8 1") != 1 {
+				t.Errorf("expected one lookup per master and no media fetches: hits=%v calls=%v", hits.list(), calls.list())
 			}
 		})
 	}
 }
 
-func TestQualityQueryMissingHEKeepsEnhancedAAC(t *testing.T) {
-	t.Parallel()
-	hits, calls := &callLog{}, &callLog{}
-	srv := hlsServer(t, map[string]string{"/catalog": qualityTestMaster}, hits)
-	d := newTestDownloader(&Downloader{cfg: config.Default(), http: srv.Client(),
-		wrapper: fakeDownloaderWrapper{calls: calls, m3u8Err: amcore.ErrNoHLSPlaylist, webPlaybackVariants: []hls.AudioVariant{
-			{Audio: "audio-stereo-192", Bandwidth: 192000, URI: srv.URL + "/aac"},
-			{Audio: "audio-HE-stereo-64", Bandwidth: 64000, URI: srv.URL + "/he"},
-		}}})
-	got, err := d.querySongQualities(t.Context(), "jp", applemusic.Song{ID: "1", EnhancedHLS: srv.URL + "/catalog"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rates := map[string]int{}
-	for _, q := range got {
-		rates[q.ID] = q.Bitrate
-	}
-	if rates["aac"] != 256000 || rates["he"] != 64000 || calls.count("wrapper webPlaybackVariants 1") != 1 ||
-		!slices.Equal(hits.list(), []string{"/catalog"}) {
-		t.Fatalf("rates=%v calls=%v hits=%v", rates, calls.list(), hits.list())
-	}
-}
-
-func TestQualityQueryLegacyHEDoesNotHideCatalogFailure(t *testing.T) {
+func TestQualityQueryCatalogFailureRetriesCleanly(t *testing.T) {
 	t.Parallel()
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -265,7 +241,6 @@ func TestQualityQueryLegacyHEDoesNotHideCatalogFailure(t *testing.T) {
 		calls := &callLog{}
 		d := newTestDownloader(&Downloader{cfg: cfg, http: bubbleClient(), wrapper: fakeDownloaderWrapper{
 			calls: calls, m3u8Err: amcore.ErrNoHLSPlaylist,
-			webPlaybackVariants: []hls.AudioVariant{{Audio: "audio-HE-stereo-64", Bandwidth: 64000, URI: srv.URL + "/he"}},
 		}})
 		got, err := d.querySongQualities(t.Context(), "jp", applemusic.Song{ID: "1", EnhancedHLS: srv.URL})
 		if err != nil {

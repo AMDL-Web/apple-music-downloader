@@ -101,7 +101,7 @@ func (s *Service) Resolve(ctx context.Context, req playerrpc.ResolveRequest) (pl
 		return playerrpc.ResolveResult{}, ErrInvalidSongID
 	}
 
-	owner, err := s.selectAccount(req.Account, req.Storefront)
+	owner, err := s.selectAccount(ctx, req.Account, req.Storefront)
 	if err != nil {
 		return playerrpc.ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusServiceUnavailable, Err: err}
 	}
@@ -127,17 +127,15 @@ func (s *Service) Lyrics(ctx context.Context, req playerrpc.LyricsRequest) ([]ly
 	}
 	var fallback func(context.Context, string) (string, error)
 	if s.cfg.Pool != nil {
-		if mgr := s.cfg.Pool.Manager(); mgr != nil {
-			fallback = func(callCtx context.Context, id string) (string, error) {
-				owner, err := s.selectAccount(req.Account, req.Storefront)
-				if err != nil || owner == nil {
-					return "", err
-				}
-				ctx, cancel := context.WithCancel(amcore.WithAccount(callCtx, owner.scope.AccountID))
-				defer cancel()
-				defer context.AfterFunc(owner.ctx, cancel)()
-				return mgr.Lyrics(ctx, id, amcore.LyricsOptions{Language: language, Script: ampapi.DefaultLyricsScript})
+		fallback = func(callCtx context.Context, id string) (string, error) {
+			owner, err := s.selectAccount(callCtx, req.Account, req.Storefront)
+			if err != nil || owner == nil {
+				return "", err
 			}
+			ctx, cancel := context.WithCancel(callCtx)
+			defer cancel()
+			defer context.AfterFunc(owner.ctx, cancel)()
+			return owner.binding.Lyrics(ctx, id, amcore.LyricsOptions{Language: language, Script: ampapi.DefaultLyricsScript})
 		}
 	}
 	lines, err := lyrics.ReadPlayback(ctx, songID, localPaths, language, fallback)
@@ -206,7 +204,7 @@ func classifyOnlineError(err error) error {
 	category := "play"
 	status := http.StatusBadGateway
 	switch diag.Code {
-	case "account", "auth", "subscription", "session":
+	case "account", "auth", "subscription", "session", "signIn", "setup":
 		category = "account"
 		status = http.StatusForbidden
 	case "quality", "unavailable":
@@ -219,7 +217,7 @@ func classifyOnlineError(err error) error {
 		category = "network"
 		status = http.StatusServiceUnavailable
 	default:
-		if cat := amcore.ErrorCategory(err); cat == "auth" || cat == "subscription" {
+		if cat := amcore.ErrorCategory(err); cat == amcore.ErrorCategorySignIn || cat == amcore.ErrorCategorySetup {
 			category = "account"
 			status = http.StatusForbidden
 		}
