@@ -66,6 +66,7 @@ type Playback struct {
 	streamsSong                string
 	streamsCancel              context.CancelFunc
 	qualityOrder               qualityOrderDrag
+	revealedDownloaded         map[string][]string
 	Send                       func(string, float64)
 	OnPaneChange               func(string)
 	OnExpand                   func()

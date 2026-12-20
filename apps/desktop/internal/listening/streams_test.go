@@ -2,7 +2,11 @@
 
 package listening
 
-import "testing"
+import (
+	"testing"
+
+	"amdl/apps/desktop/internal/playerstate"
+)
 
 func TestPlayableLocalCodecAcceptsDolbyAtmos(t *testing.T) {
 	t.Parallel()
@@ -16,5 +20,18 @@ func TestPlayableLocalCodecAcceptsDolbyAtmos(t *testing.T) {
 	}
 	if _, ok := playableLocalCodec("xhe"); ok {
 		t.Fatal("xhe should remain unsupported")
+	}
+	for raw, want := range map[string]string{
+		"aac-binaural": playerstate.SlotAtmosBinaural,
+		"he-binaural":  playerstate.SlotAtmosBinaural,
+		"aac-downmix":  playerstate.SlotAtmosDownmix,
+		"he-downmix":   playerstate.SlotAtmosDownmix,
+		"he":           playerstate.SlotEfficient,
+		"he-aac":       playerstate.SlotEfficient,
+		"alac":         playerstate.SlotLocal,
+	} {
+		if got := localStreamQuality(raw); got != want {
+			t.Fatalf("localStreamQuality(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }

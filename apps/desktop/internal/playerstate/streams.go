@@ -118,3 +118,33 @@ func SlotOfStatus(st Status) string {
 	}
 	return stereo.SlotForSignal(st.Signal.Quality, st.Codec, st.Signal.SampleRate, st.Signal.Bitrate)
 }
+
+// CorrespondingOnlineSlot returns the online stream slot that matches a local
+// download, or "" when the download has no unambiguous online equivalent.
+func CorrespondingOnlineSlot(st TrackStream) string {
+	if st.Slot != SlotLocal {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(st.Codec)) {
+	case "ac3", "ac-3":
+		return ""
+	case "ec3", "ec-3":
+		return SlotAtmosEC3
+	case "alac", "flac":
+		if st.SampleRate <= 0 {
+			return ""
+		}
+		return stereo.SlotForSignal("", st.Codec, st.SampleRate, st.BitRate)
+	case "aac":
+		switch st.Quality {
+		case SlotAtmosBinaural, SlotAtmosDownmix, SlotEfficient, SlotHigh:
+			return st.Quality
+		}
+		if st.BitRate <= 0 {
+			return ""
+		}
+		return stereo.SlotForSignal("", st.Codec, st.SampleRate, st.BitRate)
+	default:
+		return ""
+	}
+}
