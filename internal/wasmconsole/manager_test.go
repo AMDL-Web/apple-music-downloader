@@ -185,6 +185,67 @@ func TestHandlerServesGzipAndFallbackAndCSP(t *testing.T) {
 	}
 }
 
+func TestCustomDirHotReloadsManifestOnRebuild(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	// 1. Start against an initially empty --wasm-dir, then populate later.
+	mgr := NewManager(Options{Version: "dev", CustomDir: dir})
+	defer mgr.Close()
+	h := http.StripPrefix("/wasm", mgr.Handler())
+	if mgr.Ready() {
+		t.Fatal("expected Ready() = false for empty custom dir")
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/wasm/", nil))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("empty custom dir GET /wasm/ = %d, want 302", rec.Code)
+	}
+
+	rawV1 := append([]byte{0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00}, bytes.Repeat([]byte("version-one!"), 64)...)
+	m1 := writeFakeBundle(t, dir, "dev", rawV1)
+	if !mgr.Ready() {
+		t.Fatal("expected Ready() = true once bundle is written")
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/wasm/"+m1.WASMFile, nil))
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), rawV1) {
+		t.Fatalf("GET v1 wasm = %d len=%d, want 200 len=%d", rec.Code, rec.Body.Len(), len(rawV1))
+	}
+
+	// Capture manifest mtime so we also exercise the same-mtime/same-size fallback path.
+	manifestPath := filepath.Join(dir, ManifestName)
+	v1Info, err := os.Stat(manifestPath)
+	if err != nil {
+		t.Fatalf("stat v1 manifest: %v", err)
+	}
+
+	// 2. Rebuild in-place with new content hash and remove the old .wasm.gz.
+	if err := os.Remove(filepath.Join(dir, m1.WASMGzipFile)); err != nil {
+		t.Fatalf("remove v1 wasm.gz: %v", err)
+	}
+	rawV2 := append([]byte{0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00}, bytes.Repeat([]byte("version-two!"), 64)...)
+	m2 := writeFakeBundle(t, dir, "dev", rawV2)
+	if m2.WASMFile == m1.WASMFile {
+		t.Fatal("expected different hashed wasm filename for v2")
+	}
+	if err := os.Chtimes(manifestPath, v1Info.ModTime(), v1Info.ModTime()); err != nil {
+		t.Fatalf("reset v2 manifest mtime: %v", err)
+	}
+
+	// New hashed .wasm must serve 200 without restarting Manager; old hash returns 404.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/wasm/"+m2.WASMFile, nil))
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), rawV2) {
+		t.Fatalf("GET v2 wasm after in-place rebuild = %d len=%d, want 200 len=%d", rec.Code, rec.Body.Len(), len(rawV2))
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/wasm/"+m1.WASMFile, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET stale v1 wasm = %d, want 404", rec.Code)
+	}
+}
+
 func TestOnDemandInstallAndVersionMismatch(t *testing.T) {
 	t.Parallel()
 	const ver = "v2.6.0"
