@@ -47,7 +47,10 @@ type setupForm struct {
 	// wrapper (wrapper-lite, native-lite, or multi-region relay) instead of
 	// signing into a local Apple ID.
 	remoteWrapperMode bool
-	rwAddr            string
+	// forceSignIn lets a user whose remote wrapper is already connected opt
+	// into signing in with their own Apple ID from the setup ready screen.
+	forceSignIn bool
+	rwAddr      string
 	rwToken           string
 	rwSaving          bool
 	rwErr             string
@@ -465,10 +468,11 @@ func setupFootnoteLink(key, label string, onClick func()) {
 func (a *App) setupModeFootnote() {
 	f := &a.su
 	type footKey struct {
-		mode          mode.Kind
-		kind          setupAccountKind
-		remoteWrapper bool
-		pipeline      bool
+		mode            mode.Kind
+		kind            setupAccountKind
+		remoteWrapper   bool
+		remoteOnlyReady bool
+		pipeline        bool
 	}
 	ui.DynamicOn(func() footKey {
 		_ = a.sig.revSetup.Get()
@@ -480,10 +484,15 @@ func (a *App) setupModeFootnote() {
 		if f.mode != mode.Remote {
 			kind = a.setupAccountMode()
 		}
+		w := a.Store.Server.Wrapper
+		remoteOnlyReady := kind == setupAccountReady &&
+			len(a.Store.Server.Accounts) == 0 &&
+			w != nil && w.Remote != nil && w.Remote.Active && w.Remote.Ready
 		return footKey{
-			mode:          f.mode,
-			kind:          kind,
-			remoteWrapper: kind == setupAccountCredentials && f.remoteWrapperMode,
+			mode:            f.mode,
+			kind:            kind,
+			remoteWrapper:   kind == setupAccountCredentials && f.remoteWrapperMode,
+			remoteOnlyReady: remoteOnlyReady,
 		}
 	}, func(fk footKey) {
 		if fk.pipeline || (fk.mode == mode.Remote && a.Demo) {
@@ -502,6 +511,17 @@ func (a *App) setupModeFootnote() {
 				},
 			})
 		} else {
+			if fk.remoteOnlyReady {
+				items = append(items, setupFootItem{
+					key:   "setup-signin-own-apple-id",
+					label: locales.SetupSignInOwnAppleIDLink(),
+					onClick: func() {
+						f.forceSignIn = true
+						f.remoteWrapperMode = false
+						a.Sync()
+					},
+				})
+			}
 			if fk.kind == setupAccountCredentials || fk.kind == setupAccountCode {
 				items = append(items, setupFootItem{
 					key:   "setup-finish-later",
@@ -546,6 +566,9 @@ func (a *App) setupModeFootnote() {
 					},
 				})
 			}
+		}
+		if len(items) == 0 {
+			return
 		}
 		ui.Row().Style(
 			style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center),

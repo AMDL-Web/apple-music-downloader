@@ -159,6 +159,67 @@ func TestBrowserSelfHostedBrandingAndFirstRunSetup(t *testing.T) {
 	}
 }
 
+func TestBrowserPresetWrapperFirstSetupAvoidsLoginFlashAndOffersSignIn(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	setupDone := false
+	a.MarkBrowserSetupDone = func() { setupDone = true }
+	a.BrowserDemo = &BrowserDemo{
+		SelfHosted:    false,
+		HasWrapperURL: true,
+		Label:         "Stable · v2.6.5",
+		Current:       "channel:stable",
+		Versions:      []BrowserDemoVersion{{"channel:stable", "Stable · v2.6.5"}},
+		Welcome:       func() {},
+		Clear:         func() {},
+	}
+	a.BrowserFiles = &BrowserFiles{
+		Watch: func(func(BrowserFileStatus)) (BrowserFileStatus, func()) {
+			return BrowserFileStatus{Supported: true}, func() {}
+		},
+	}
+
+	// 1) Before backend reports wrapper readiness, preset wrapperUrl shows checking card (no Apple ID form flash).
+	a.OpenFirstSetup()
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	if tt.HasText(locales.ActionLogIn()) {
+		t.Fatalf("preset wrapper setup should not flash login form while checking: %q", tt.Texts())
+	}
+
+	// 2) Once remote wrapper reports ready, shows Ready summary + big Open AMDL button + quiet own Apple ID link.
+	a.Store.Server.Wrapper = &client.WrapperStatus{
+		Ready: true, LoggedIn: true, LoginSupported: true, Regions: []string{"us", "jp"},
+		Remote: &client.RemoteWrapperStatus{
+			Configured: true, Active: true, Address: "https://wrapper-demo.amdl.dev",
+			Ready: true, Regions: []string{"us", "jp"},
+		},
+	}
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText(locales.ActionOpenAMDL()) || !tt.HasText(locales.SetupSignInOwnAppleIDLink()) {
+		t.Fatalf("expected Open AMDL CTA and own Apple ID link: %q", tt.Texts())
+	}
+
+	// 3) Clicking own Apple ID link reveals Apple ID sign-in form; Finish later still completes setup.
+	if err := tt.Click(locales.SetupSignInOwnAppleIDLink()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(locales.ActionLogIn()) {
+		t.Fatalf("expected Apple ID sign-in form after clicking own Apple ID link: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.SetupFinishLater()); err != nil {
+		t.Fatal(err)
+	}
+	if !setupDone || a.Screen != ScreenHome {
+		t.Fatalf("expected Finish later to mark setup done and enter Home: setupDone=%v screen=%v", setupDone, a.Screen)
+	}
+}
+
 func TestSidebarBatchKeepsCompletedAlbumsUntilIdle(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

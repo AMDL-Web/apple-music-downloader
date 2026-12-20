@@ -29,6 +29,7 @@ type BrowserDemoUpdate struct{ ID, Version, Label string }
 
 type BrowserDemo struct {
 	SelfHosted           bool
+	HasWrapperURL        bool
 	Label, Current, Wisp string
 	Versions             []BrowserDemoVersion
 	AvailableUpdate      func() *BrowserDemoUpdate

@@ -198,26 +198,26 @@ func TestShouldShowBrowserFirstSetup(t *testing.T) {
 	cases := []struct {
 		name              string
 		browserStandalone bool
-		selfHosted        bool
+		hasBrowserHost    bool
 		demo              bool
 		shots             string
 		setupDone         bool
 		want              bool
 	}{
-		{name: "fresh self-hosted browser app opens setup", browserStandalone: true, selfHosted: true, want: true},
-		{name: "completed self-hosted browser app skips setup", browserStandalone: true, selfHosted: true, setupDone: true, want: false},
-		{name: "official hosted demo skips setup", browserStandalone: true, selfHosted: false, want: false},
-		{name: "in-memory demo skips setup", browserStandalone: true, selfHosted: true, demo: true, want: false},
-		{name: "headless shots skip setup", browserStandalone: true, selfHosted: true, shots: "/tmp/out", want: false},
-		{name: "non-standalone build skips browser setup", browserStandalone: false, selfHosted: true, want: false},
+		{name: "fresh browser standalone host opens setup", browserStandalone: true, hasBrowserHost: true, want: true},
+		{name: "completed browser standalone host skips setup", browserStandalone: true, hasBrowserHost: true, setupDone: true, want: false},
+		{name: "missing browser host skips setup", browserStandalone: true, hasBrowserHost: false, want: false},
+		{name: "in-memory demo skips setup", browserStandalone: true, hasBrowserHost: true, demo: true, want: false},
+		{name: "headless shots skip setup", browserStandalone: true, hasBrowserHost: true, shots: "/tmp/out", want: false},
+		{name: "non-standalone build skips browser setup", browserStandalone: false, hasBrowserHost: true, want: false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := shouldShowBrowserFirstSetup(tc.browserStandalone, tc.selfHosted, tc.demo, tc.shots, tc.setupDone); got != tc.want {
+			if got := shouldShowBrowserFirstSetup(tc.browserStandalone, tc.hasBrowserHost, tc.demo, tc.shots, tc.setupDone); got != tc.want {
 				t.Fatalf("shouldShowBrowserFirstSetup(%v, %v, %v, %q, %v) = %v, want %v",
-					tc.browserStandalone, tc.selfHosted, tc.demo, tc.shots, tc.setupDone, got, tc.want)
+					tc.browserStandalone, tc.hasBrowserHost, tc.demo, tc.shots, tc.setupDone, got, tc.want)
 			}
 		})
 	}

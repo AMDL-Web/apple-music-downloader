@@ -81,8 +81,9 @@ func browserDemoSettings(onUpdate func()) *appui.BrowserDemo {
 		wisp = ""
 	}
 	d := &appui.BrowserDemo{
-		SelfHosted: strings.EqualFold(str(host, "mode"), "self-hosted"),
-		Label:      str(host, "label"), Current: str(host, "current"), Wisp: wisp,
+		SelfHosted:    strings.EqualFold(str(host, "mode"), "self-hosted"),
+		HasWrapperURL: str(host, "wrapperUrl") != "",
+		Label:         str(host, "label"), Current: str(host, "current"), Wisp: wisp,
 		AvailableUpdate: func() *appui.BrowserDemoUpdate {
 			u := host.Get("availableUpdate")
 			if u.Type() != js.TypeObject {

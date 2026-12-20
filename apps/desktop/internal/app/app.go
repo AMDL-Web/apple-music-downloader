@@ -389,7 +389,7 @@ func (a *App) applyInitialScreen() {
 		}
 		if shouldShowBrowserFirstSetup(
 			a.opts.BrowserStandalone,
-			a.view.BrowserDemo != nil && a.view.BrowserDemo.SelfHosted,
+			a.view.BrowserDemo != nil,
 			a.demo != nil,
 			a.opts.Shots,
 			loadBrowserSetupDone(),

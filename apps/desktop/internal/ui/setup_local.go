@@ -126,6 +126,8 @@ func (a *App) setupLocal() {
 			}
 		case kind == setupAccountCredentials && f.remoteWrapperMode:
 			title, sub = locales.SetupRemoteWrapperTitle(), locales.SetupRemoteWrapperSubtitle()
+		case (kind == setupAccountStarting || kind == setupAccountChecking) && a.BrowserDemo != nil && a.BrowserDemo.HasWrapperURL:
+			// Keep neutral welcome copy while probing a pre-filled remote wrapper.
 		case kind == setupAccountCredentials || kind == setupAccountCode || kind == setupAccountStarting || kind == setupAccountChecking || kind == setupAccountStartErr:
 			title, sub = locales.SetupSignInTitle(), locales.SetupSignInSubtitle()
 		}
@@ -215,22 +217,25 @@ func (a *App) setupAccountMode() setupAccountKind {
 	applied := a.Settings.Mode == mode.Standalone
 	w := a.Store.Server.Wrapper
 	l := &a.Store.Login
+	hasPresetWrapper := a.BrowserDemo != nil && a.BrowserDemo.HasWrapperURL
 	switch {
 	case !applied:
 		return setupAccountUnchecked
 	case a.Act.StartErr() != "":
 		return setupAccountStartErr
-	case w != nil && w.Ready && w.LoggedIn:
-		return setupAccountReady
 	case l.LoginID != "":
 		return setupAccountCode
+	case a.su.forceSignIn && len(a.Store.Server.Accounts) == 0:
+		return setupAccountCredentials
+	case w != nil && w.Ready && w.LoggedIn:
+		return setupAccountReady
 	case a.Act.Starting():
-		if a.su.first {
+		if a.su.first && !hasPresetWrapper {
 			return setupAccountCredentials
 		}
 		return setupAccountStarting
 	case w == nil || !w.Ready:
-		if a.su.first {
+		if a.su.first && !hasPresetWrapper {
 			return setupAccountCredentials
 		}
 		return setupAccountChecking
@@ -245,11 +250,19 @@ func (a *App) accountSummaryRow(kind setupAccountKind) {
 	case setupAccountUnchecked:
 		setupInfoRow("account", icPerson, adaptiveInk.AccentSoft, adaptiveInk.Accent, title, locales.SetupStartAccountHint(), false, nil)
 	case setupAccountStarting:
-		setupInfoRow("account", icPerson, adaptiveInk.Wash, adaptiveInk.Muted, title, locales.SetupStartingAMDL(), false, func() {
+		rowIc, rowTitle := icPerson, title
+		if a.BrowserDemo != nil && a.BrowserDemo.HasWrapperURL {
+			rowIc, rowTitle = icServer, locales.FieldGroupRemoteWrapper()
+		}
+		setupInfoRow("account", rowIc, adaptiveInk.Wash, adaptiveInk.Muted, rowTitle, locales.SetupStartingAMDL(), false, func() {
 			ui.Spinner().Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
 		})
 	case setupAccountChecking:
-		setupInfoRow("account", icPerson, adaptiveInk.Wash, adaptiveInk.Muted, title, locales.SetupStartingAMDL(), false, func() {
+		rowIc, rowTitle := icPerson, title
+		if a.BrowserDemo != nil && a.BrowserDemo.HasWrapperURL {
+			rowIc, rowTitle = icServer, locales.FieldGroupRemoteWrapper()
+		}
+		setupInfoRow("account", rowIc, adaptiveInk.Wash, adaptiveInk.Muted, rowTitle, locales.SetupStartingAMDL(), false, func() {
 			ui.Spinner().Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
 		})
 	case setupAccountStartErr:

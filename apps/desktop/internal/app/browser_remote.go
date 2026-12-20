@@ -107,12 +107,13 @@ func shouldShowWASMWelcome(browserConsole, demo bool, shots, seenVersion, curren
 	return !isWASMWelcomeSeen(seenVersion, currentVersion)
 }
 
-// shouldShowBrowserFirstSetup reports whether a self-hosted standalone browser
-// session should open on the first-run Apple ID + downloads folder setup flow.
-// Hosted demo.amdl.dev (selfHosted=false) skips setup so visitors can explore
-// immediately with its pre-filled demo wrapper proxy.
-func shouldShowBrowserFirstSetup(browserStandalone, selfHosted, demo bool, shots string, setupDone bool) bool {
-	return browserStandalone && selfHosted && !demo && shots == "" && !setupDone
+// shouldShowBrowserFirstSetup reports whether a standalone browser session
+// (either self-hosted or hosted demo.amdl.dev) should open on the first-run
+// setup flow. Instances with a pre-filled wrapperUrl resolve straight to the
+// ready summary card ("Open AMDL" + downloads folder), while instances without
+// one land on Apple ID sign-in + downloads folder.
+func shouldShowBrowserFirstSetup(browserStandalone, hasBrowserHost, demo bool, shots string, setupDone bool) bool {
+	return browserStandalone && hasBrowserHost && !demo && shots == "" && !setupDone
 }
 
 // ResolveBrowserOptions applies browser-specific defaults to opts. In a
