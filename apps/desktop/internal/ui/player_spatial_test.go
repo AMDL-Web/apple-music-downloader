@@ -21,7 +21,9 @@ import (
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/playerstate"
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 )
 
 func sampleSpatialSnapshot(mix spatial.ObjectMix, tuning spatial.Tuning, orient spatial.Orientation, opts spatial.BinauralOptions) spatial.SceneSnapshot {
@@ -644,5 +646,278 @@ func TestSpatialCollapseKeepsMiniCoverContinuous(t *testing.T) {
 	if !p.expanded.Peek() || p.pane.Peek() != spatialPane || p.present.Peek() {
 		t.Fatalf("unexpected state after re-expand into spatial: expanded=%v pane=%v present=%v",
 			p.expanded.Peek(), p.pane.Peek(), p.present.Peek())
+	}
+}
+
+func TestPlayerSpatialButtonVisibilityTracksAtmosAvailability(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	synctest.Test(t, func(t *testing.T) {
+		prefs := mode.DefaultSettings()
+		prefs.Mode = mode.Standalone
+		a, act := newTestApp(prefs)
+		a.Act = applyingActions{fakeActions: act, app: a}
+		p := NewPlayback()
+		a.Player = p
+		p.Available.Set(true)
+
+		var probed []string
+		gate := make(chan struct{})
+		streamsByID := map[string][]playerstate.TrackStream{
+			"atmos-offline": {
+				{Slot: playerstate.SlotLocal, LocalIndex: 0, Codec: "alac", BitDepth: 24, SampleRate: 48000, Quality: playerstate.SlotLocal},
+			},
+			"unknown-local-ec3": {
+				{Slot: playerstate.SlotLocal, LocalIndex: 0, Codec: "alac", BitDepth: 24, SampleRate: 48000, Quality: playerstate.SlotLocal},
+				{Slot: playerstate.SlotLocal, LocalIndex: 1, Codec: "ec3", SampleRate: 48000, BitRate: 768000, Quality: playerstate.SlotLocal},
+			},
+			"unknown-stereo": {
+				{Slot: playerstate.SlotLossless, Codec: "alac", BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+			},
+		}
+		p.TrackStreams = func(ctx context.Context, tr listening.Track) ([]playerstate.TrackStream, error) {
+			probed = append(probed, tr.ID)
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return streamsByID[tr.ID], nil
+		}
+		var switched []playerstate.StreamSwitch
+		p.SwitchStream = func(sw playerstate.StreamSwitch) { switched = append(switched, sw) }
+
+		queue := []listening.Track{
+			{ID: "stereo-known", Title: "Stereo Track", Atmos: listening.AtmosAbsent},
+			{ID: "atmos-offline", Title: "Atmos Trait Offline", Atmos: listening.AtmosAvailable},
+			{ID: "unknown-local-ec3", Title: "Local EC3 Track", Atmos: listening.AtmosUnknown},
+			{ID: "unknown-stereo", Title: "Unknown Stereo", Atmos: listening.AtmosUnknown},
+		}
+		p.Begin(queue, listening.Start{Index: 0})
+		p.Update(listening.Status{
+			ID: "stereo-known", Index: 0, Playing: true, Codec: "alac",
+			Signal: playerstate.Signal{BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+		})
+		p.expanded.Set(true)
+
+		tt := stillTester(a.View, 1280, 800)
+		defer tt.Close()
+		tt.Advance(200 * time.Millisecond)
+		tt.MoveTo(ui.Point{X: 640, Y: 400})
+		tt.Advance(250 * time.Millisecond)
+
+		// 1. Known stereo-only track: button stays hidden and skips TrackStreams probe.
+		if _, ok := tt.Find(locales.PlayerSpatial()); ok {
+			t.Fatal("expected Spatial button hidden for stereo-only track with AtmosAbsent")
+		}
+		if len(probed) != 0 {
+			t.Fatalf("expected 0 TrackStreams probes for AtmosAbsent track, got %v", probed)
+		}
+		lyricsRect, okL := tt.Find(locales.PlayerLyrics())
+		queueRect, okQ := tt.Find(locales.PlayerQueue())
+		if !okL || !okQ {
+			t.Fatalf("missing Lyrics/Queue buttons: okL=%v okQ=%v", okL, okQ)
+		}
+
+		// 2. Track with AtmosAvailable trait: button appears on frame 0 before probe resolves.
+		p.Update(listening.Status{
+			ID: "atmos-offline", Index: 1, Playing: true, Codec: "alac",
+			Signal: playerstate.Signal{BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+		})
+		tt.Frame()
+		if _, ok := tt.Find(locales.PlayerSpatial()); !ok {
+			t.Fatal("expected Spatial button visible immediately on frame 0 for AtmosAvailable track")
+		}
+		if gotL, _ := tt.Find(locales.PlayerLyrics()); gotL != lyricsRect {
+			t.Fatalf("Lyrics button shifted when Spatial button appeared: %v -> %v", lyricsRect, gotL)
+		}
+		if gotQ, _ := tt.Find(locales.PlayerQueue()); gotQ != queueRect {
+			t.Fatalf("Queue button shifted when Spatial button appeared: %v -> %v", queueRect, gotQ)
+		}
+
+		// Once background probe confirms no EC-3 stream (e.g. offline local ALAC only),
+		// the button hides cleanly while Lyrics/Queue remain anchored.
+		close(gate)
+		synctest.Wait()
+		tt.Frame()
+		if _, ok := tt.Find(locales.PlayerSpatial()); ok {
+			t.Fatal("expected Spatial button hidden once stream inventory confirmed no EC-3")
+		}
+		if gotL, _ := tt.Find(locales.PlayerLyrics()); gotL != lyricsRect {
+			t.Fatalf("Lyrics button shifted when Spatial button hid: %v -> %v", lyricsRect, gotL)
+		}
+
+		// 3. Unknown-trait track with a downloaded local EC-3 file: hidden while probing,
+		// then appears once resolved and auto-switches to the local EC-3 index on entry.
+		gate = make(chan struct{})
+		p.Update(listening.Status{
+			ID: "unknown-local-ec3", Index: 2, Playing: true, Codec: "alac", Local: true,
+			Signal: playerstate.Signal{LocalIndex: 0, BitDepth: 24, SampleRate: 48000, Quality: playerstate.SlotLocal},
+		})
+		tt.Frame()
+		if _, ok := tt.Find(locales.PlayerSpatial()); ok {
+			t.Fatal("expected Spatial button hidden while probing unknown-trait track")
+		}
+		close(gate)
+		synctest.Wait()
+		tt.Frame()
+		if _, ok := tt.Find(locales.PlayerSpatial()); !ok {
+			t.Fatal("expected Spatial button visible after discovering local EC-3 download")
+		}
+
+		// Enter Spatial Stage from Queue pane so we can verify auto-exit restores Queue.
+		if err := tt.Click(locales.PlayerQueue()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if p.pane.Peek() != queuePane {
+			t.Fatalf("pane = %v, want queuePane", p.pane.Peek())
+		}
+		if err := tt.Click(locales.PlayerSpatial()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if len(switched) != 1 || switched[0].Slot != playerstate.SlotLocal || switched[0].LocalIndex != 1 {
+			t.Fatalf("auto-switched = %+v, want local EC-3 index 1", switched)
+		}
+
+		// 4. Skipping inside Spatial Stage to an unknown-trait track must stay in
+		// Spatial Stage while probing, then auto-exit back to Queue once confirmed stereo-only.
+		gate = make(chan struct{})
+		p.Update(listening.Status{
+			ID: "unknown-stereo", Index: 3, Playing: true, Codec: "alac",
+			Signal: playerstate.Signal{BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+		})
+		tt.Frame()
+		if p.pane.Peek() != spatialPane {
+			t.Fatalf("prematurely exited Spatial Stage while probing next track: pane=%v", p.pane.Peek())
+		}
+		if _, ok := tt.Find(locales.PlayerSpatial()); !ok {
+			t.Fatal("Spatial button disappeared prematurely while probing inside Spatial Stage")
+		}
+		close(gate)
+		synctest.Wait()
+		tt.Frame()
+		if p.pane.Peek() != queuePane {
+			t.Fatalf("expected auto-exit back to queuePane after confirming no EC-3, got %v", p.pane.Peek())
+		}
+		if _, ok := tt.Find(locales.PlayerSpatial()); ok {
+			t.Fatal("expected Spatial button hidden after confirming unknown-stereo has no EC-3")
+		}
+
+		// 5. Skipping inside Spatial Stage directly to an AtmosAbsent track exits immediately.
+		p.Update(listening.Status{
+			ID: "unknown-local-ec3", Index: 2, Playing: true, Codec: "ec3", Local: true,
+			Signal: playerstate.Signal{LocalIndex: 1, SampleRate: 48000, Bitrate: 768000, Quality: playerstate.SlotLocal},
+		})
+		tt.Frame()
+		if err := tt.Click(locales.PlayerSpatial()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if p.pane.Peek() != spatialPane {
+			t.Fatalf("pane = %v, want spatialPane", p.pane.Peek())
+		}
+		p.Update(listening.Status{
+			ID: "stereo-known", Index: 0, Playing: true, Codec: "alac",
+			Signal: playerstate.Signal{BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+		})
+		tt.Frame()
+		if p.pane.Peek() != queuePane {
+			t.Fatalf("expected immediate auto-exit to queuePane for AtmosAbsent track, got %v", p.pane.Peek())
+		}
+	})
+}
+
+func TestPlayerSpatialButtonRevealZeroJitterAndTrackTraitsPropagation(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	prefs := mode.DefaultSettings()
+	prefs.Mode = mode.Standalone
+	a, act := newTestApp(prefs)
+	a.Act = applyingActions{fakeActions: act, app: a}
+	a.PageMotion = true
+	p := NewPlayback()
+	a.Player = p
+	p.Available.Set(true)
+
+	// Verify album pageQueue carries track-level AudioTraits without inheriting album-level Atmos.
+	page := &store.AlbumPage{
+		ID:     "alb-1",
+		Status: store.SearchReady,
+		Album: client.Album{
+			ID:          "alb-1",
+			Title:       "Mixed Album",
+			AudioTraits: []string{"atmos", "lossless"},
+			Tracks: []client.AlbumTrack{
+				{ID: "1001", Name: "Stereo Cut", AudioTraits: []string{"lossless", "lossy-stereo"}},
+				{ID: "1002", Name: "Atmos Cut", AudioTraits: []string{"atmos", "lossless", "spatial"}},
+				{ID: "1003", Name: "Untagged Cut"},
+			},
+		},
+	}
+	q, start := a.pageQueue(page, 0, nil)
+	if start != 0 || len(q) != 3 {
+		t.Fatalf("pageQueue = len=%d start=%d", len(q), start)
+	}
+	if q[0].Atmos != listening.AtmosAbsent || q[1].Atmos != listening.AtmosAvailable || q[2].Atmos != listening.AtmosUnknown {
+		t.Fatalf("pageQueue Atmos hints = [%v %v %v], want [Absent Available Unknown]", q[0].Atmos, q[1].Atmos, q[2].Atmos)
+	}
+
+	p.Begin(q, listening.Start{Index: 0})
+	p.Update(listening.Status{
+		ID: "1001", Index: 0, Playing: true, Codec: "alac",
+		Signal: playerstate.Signal{BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+	})
+	p.expanded.Set(true)
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.Advance(600 * time.Millisecond)
+	tt.MoveTo(ui.Point{X: 640, Y: 400})
+	tt.Advance(250 * time.Millisecond)
+
+	baseL, okL := tt.Find(locales.PlayerLyrics())
+	baseQ, okQ := tt.Find(locales.PlayerQueue())
+	if !okL || !okQ {
+		t.Fatalf("missing baseline Lyrics/Queue: okL=%v okQ=%v", okL, okQ)
+	}
+
+	// Switch to Atmos track and verify Lyrics & Queue never shift even 0.1px during the 220ms reveal.
+	p.Update(listening.Status{
+		ID: "1002", Index: 1, Playing: true, Codec: "alac",
+		Signal: playerstate.Signal{BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+	})
+	for i := range 20 {
+		tt.Frame()
+		if rL, ok := tt.Find(locales.PlayerLyrics()); !ok || rL != baseL {
+			t.Fatalf("reveal frame %d: Lyrics shifted %v -> %v", i, baseL, rL)
+		}
+		if rQ, ok := tt.Find(locales.PlayerQueue()); !ok || rQ != baseQ {
+			t.Fatalf("reveal frame %d: Queue shifted %v -> %v", i, baseQ, rQ)
+		}
+	}
+	if _, ok := tt.Find(locales.PlayerSpatial()); !ok {
+		t.Fatal("expected Spatial button visible after reveal")
+	}
+
+	// Switch back to stereo-only track and verify Lyrics & Queue stay pixel-locked during collapse.
+	p.Update(listening.Status{
+		ID: "1001", Index: 0, Playing: true, Codec: "alac",
+		Signal: playerstate.Signal{BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+	})
+	for i := range 20 {
+		tt.Frame()
+		if rL, ok := tt.Find(locales.PlayerLyrics()); !ok || rL != baseL {
+			t.Fatalf("collapse frame %d: Lyrics shifted %v -> %v", i, baseL, rL)
+		}
+		if rQ, ok := tt.Find(locales.PlayerQueue()); !ok || rQ != baseQ {
+			t.Fatalf("collapse frame %d: Queue shifted %v -> %v", i, baseQ, rQ)
+		}
+	}
+	if _, ok := tt.Find(locales.PlayerSpatial()); ok {
+		t.Fatal("expected Spatial button hidden after collapse")
 	}
 }

@@ -40,7 +40,45 @@ func (a *App) isSpatialEC3Active() bool {
 	if a.Player == nil {
 		return false
 	}
+	return isSpatialEC3Status(a.Player.State.Get())
+}
+
+func atmosEC3TargetFromStreams(streams []playerstate.TrackStream) (playerstate.StreamSwitch, bool) {
+	for _, item := range streams {
+		if item.Slot == playerstate.SlotAtmosEC3 ||
+			(item.Slot == playerstate.SlotLocal && playerstate.IsSpatialEC3(item.Quality, item.Codec)) {
+			return playerstate.StreamSwitch{
+				Slot:       item.Slot,
+				LocalIndex: item.LocalIndex,
+				AudioGroup: item.AudioGroup,
+			}, true
+		}
+	}
+	return playerstate.StreamSwitch{}, false
+}
+
+func (a *App) atmosEC3Target() (playerstate.StreamSwitch, bool) {
+	if a.Player == nil {
+		return playerstate.StreamSwitch{}, false
+	}
 	st := a.Player.State.Get()
+	return atmosEC3TargetFromStreams(a.Player.effectiveTrackStreams(st))
+}
+
+func (a *App) hasAtmosEC3Stream() bool {
+	_, ok := a.atmosEC3Target()
+	return ok
+}
+
+type spatialAvailability uint8
+
+const (
+	spatialUnavailable spatialAvailability = iota
+	spatialProbing
+	spatialAvailable
+)
+
+func isSpatialEC3Status(st listening.Status) bool {
 	if playerstate.IsSpatialEC3(st.Signal.Quality, st.Codec) {
 		return true
 	}
@@ -52,17 +90,90 @@ func (a *App) isSpatialEC3Active() bool {
 	return false
 }
 
-func (a *App) hasAtmosEC3Stream() bool {
-	if a.Player == nil {
-		return false
+func (a *App) evaluateSpatialAvailability(cur listening.Track, st listening.Status, streams []playerstate.TrackStream, resolved, failed string, loading bool) spatialAvailability {
+	p := a.Player
+	if p == nil {
+		return spatialUnavailable
 	}
-	st := a.Player.State.Get()
-	for _, item := range a.Player.effectiveTrackStreams(st) {
-		if item.Slot == playerstate.SlotAtmosEC3 {
-			return true
+	if isSpatialEC3Status(st) {
+		return spatialAvailable
+	}
+	key := trackStreamsKey(cur, st.ID)
+	if key == "" {
+		return spatialUnavailable
+	}
+	if _, ok := atmosEC3TargetFromStreams(streams); ok {
+		return spatialAvailable
+	}
+	if resolved == key {
+		return spatialUnavailable
+	}
+	hint := listening.AtmosUnknown
+	if cur.ID == st.ID || st.ID == "" {
+		hint = cur.Atmos
+	}
+	switch hint {
+	case listening.AtmosAvailable:
+		return spatialAvailable
+	case listening.AtmosAbsent:
+		return spatialUnavailable
+	default:
+		if st.Loading || loading || (p.TrackStreams != nil && failed != key) {
+			return spatialProbing
+		}
+		return spatialUnavailable
+	}
+}
+
+// spatialAvailability combines frame-0 catalog track traits with authoritative
+// stream inventory (including downloaded local EC-3 files) to decide whether
+// the active track can enter the interactive Dolby Atmos 3D stage.
+func (a *App) spatialAvailability() spatialAvailability {
+	p := a.Player
+	if p == nil {
+		return spatialUnavailable
+	}
+	st := p.State.Get()
+	return a.evaluateSpatialAvailability(
+		p.Current(),
+		st,
+		p.effectiveTrackStreams(st),
+		p.streamsResolved.Get(),
+		p.streamsFailed.Get(),
+		p.streamsLoading.Get(),
+	)
+}
+
+func (a *App) spatialAvailabilityPeek() spatialAvailability {
+	p := a.Player
+	if p == nil {
+		return spatialUnavailable
+	}
+	st := p.State.Peek()
+	var list []playerstate.TrackStream
+	if p.streamsSong == trackStreamsKey(p.current.Peek(), st.ID) {
+		list = p.streamsSig.Peek()
+	}
+	if cur, hasCur := currentStatusStream(st); hasCur {
+		found := false
+		for _, item := range list {
+			if item.Slot == cur.Slot && (cur.Slot != playerstate.SlotLocal || item.LocalIndex == cur.LocalIndex) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			list = append([]playerstate.TrackStream{cur}, list...)
 		}
 	}
-	return false
+	return a.evaluateSpatialAvailability(
+		p.current.Peek(),
+		st,
+		list,
+		p.streamsResolved.Peek(),
+		p.streamsFailed.Peek(),
+		p.streamsLoading.Peek(),
+	)
 }
 
 // spatialStage renders AMDL's native interactive Dolby Atmos 3D acoustic dome,
@@ -272,14 +383,14 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			stage.walkKeys = [4]bool{}
 		}
 	})
-	// Automatically switch to the native Dolby Atmos EC-3 stream when entering
-	// the Spatial Stage on a stereo track that offers one, so the user doesn't
-	// have to click a second confirmation button.
+	// Automatically switch to the native Dolby Atmos EC-3 stream (local or
+	// online) when entering the Spatial Stage on a stereo track that offers
+	// one, so the user doesn't have to click a second confirmation button.
 	ui.Effect(func() {
 		active := p.pane.Get() == spatialPane && p.expanded.Get()
 		id := p.State.Get().ID
 		isEC3 := ec3Active()
-		canAtmos := hasAtmos()
+		target, canAtmos := a.atmosEC3Target()
 		switching := p.SwitchingStream.Get()
 		if !active || id == "" || isEC3 || !canAtmos || switching != "" || p.SwitchStream == nil {
 			return
@@ -288,7 +399,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			return
 		}
 		autoSwitchedID = id
-		p.SwitchStream(playerstate.StreamSwitch{Slot: playerstate.SlotAtmosEC3})
+		p.SwitchStream(target)
 	})
 	ui.Watch(a.spatialControlLive, func(ctrl, _ *playerstate.SpatialControl) {
 		active := p.pane.Peek() == spatialPane && p.expanded.Peek()
@@ -297,20 +408,23 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			syncFromCtrl(ctrl)
 		}
 	})
-	ui.Watch(func() string { return p.State.Get().ID }, func(nextID, prevID string) {
-		if nextID != prevID {
-			autoSwitchedID = ""
-			stage.resetTrails()
-			stage.mixSig.Set(spatial.ObjectMix{})
-			stage.hasSnap = false
-			stage.sceneActive.Set(false)
-			stage.objCount.Set(0)
-			if p.pane.Peek() == spatialPane && nextID != "" {
-				if cur := p.current.Peek(); cur.ID != "" {
-					a.ensureTrackStreams(cur)
-				} else {
-					a.ensureTrackStreams(listening.Track{ID: nextID})
-				}
+	lastSongID := p.State.Peek().ID
+	ui.Watch(func() string { return p.State.Get().ID }, func(nextID, _ string) {
+		if nextID == lastSongID {
+			return
+		}
+		lastSongID = nextID
+		autoSwitchedID = ""
+		stage.resetTrails()
+		stage.mixSig.Set(spatial.ObjectMix{})
+		stage.hasSnap = false
+		stage.sceneActive.Set(false)
+		stage.objCount.Set(0)
+		if p.pane.Peek() == spatialPane && nextID != "" {
+			if cur := p.current.Peek(); cur.ID != "" {
+				a.ensureTrackStreams(cur)
+			} else {
+				a.ensureTrackStreams(listening.Track{ID: nextID})
 			}
 		}
 	})
@@ -733,7 +847,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 
 func (a *App) spatialNonEC3Prompt(hasAtmos func() bool) {
 	p := a.Player
-	switching := func() bool { return p.SwitchingStream.Get() == playerstate.SlotAtmosEC3 }
+	switching := func() bool { return p.SwitchingStream.Get() != "" }
 	ui.Column().Style(s.Align(s.Center), s.Gap(14), s.Padding(0, 32)).Children(func() {
 		ui.Icon(icSpatial).Style(s.FontSize(34), s.TextColor(spatialGold.Alpha(0.88)))
 		ui.Text(func() string {
@@ -749,8 +863,11 @@ func (a *App) spatialNonEC3Prompt(hasAtmos func() bool) {
 			btn := ui.ButtonBase().Key("spatial-switch-atmos").Label(locales.PlayerSpatialSwitchAction()).
 				Disabled(switching).
 				OnClick(func() {
-					if p.SwitchStream != nil {
-						p.SwitchStream(playerstate.StreamSwitch{Slot: playerstate.SlotAtmosEC3})
+					if p.SwitchStream == nil {
+						return
+					}
+					if target, ok := a.atmosEC3Target(); ok {
+						p.SwitchStream(target)
 					}
 				}).
 				Style(
