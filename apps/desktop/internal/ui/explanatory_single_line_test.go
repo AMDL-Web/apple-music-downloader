@@ -590,6 +590,10 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			} {
 				assertOneLineInBox(name, txt, 430, 12, 1.45)
 			}
+
+			// --- 9. Player Slow-Connection Notice ---
+			assertOneLineInBox("player-slow-mini", locales.PlayerSlowConnection(), 148, 11.5, 1.5)
+			assertOneLineInBox("player-slow-deck", locales.PlayerSlowBuffering(), 240, 12.5, 1.4)
 		})
 	}
 }

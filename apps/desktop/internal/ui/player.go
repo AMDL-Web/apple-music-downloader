@@ -64,7 +64,13 @@ type Playback struct {
 	HideOutputDevice           bool
 	HideCache                  bool
 	RemoteSource               *ui.Signal[bool]
+	slowConnection             *ui.Signal[bool]
 }
+
+const (
+	slowOpenDelay     = 4 * time.Second
+	slowRebufferDelay = 2500 * time.Millisecond
+)
 
 func NewPlayback() *Playback {
 	return &Playback{
@@ -73,7 +79,7 @@ func NewPlayback() *Playback {
 		State: ui.NewSignalFunc(listening.Status{}, nil), current: ui.NewSignal(listening.Track{}),
 		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), lastDeckPane: lyricsPane,
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
-		RemoteSource: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
+		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
 		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""),
 		streamsCache:    map[string][]playerstate.TrackStream{},
 		streamsSig:      ui.NewSignalFunc([]playerstate.TrackStream(nil), nil),
@@ -110,6 +116,7 @@ func (p *Playback) Begin(q []listening.Track, start listening.Start) {
 		p.Lines.Set(nil)
 	}
 	p.playing.Set(true)
+	p.clearSlowConnection()
 	var dur, pos time.Duration
 	if start.Position > 0 {
 		pos = start.Position
@@ -178,6 +185,7 @@ func (p *Playback) Restore(snap listening.Snapshot) bool {
 	p.Lines.Set(nil)
 	p.SwitchingStream.Set("")
 	p.playing.Set(false)
+	p.clearSlowConnection()
 	p.applyStatus(st)
 	return true
 }
@@ -385,6 +393,7 @@ func (p *Playback) PreviewSelection(cmd listening.Command) {
 	}
 	p.playing.Set(true)
 	p.SwitchingStream.Set("")
+	p.clearSlowConnection()
 	p.applyStatus(listening.Status{SelectionID: cmd.SelectionID, ID: q[i].ID, Index: i, Loading: true,
 		Volume: st.Volume, Shuffle: st.Shuffle, Repeat: st.Repeat})
 }
@@ -477,7 +486,95 @@ func (p *Playback) Clear() {
 	p.streamsLoading.Set(false)
 	p.streamsResolved.Set("")
 	p.streamsFailed.Set("")
+	p.clearSlowConnection()
 	p.applyStatus(listening.Status{})
+}
+
+func (p *Playback) slow() bool {
+	return p != nil && p.slowConnection != nil && p.slowConnection.Get() && !p.failed()
+}
+
+func (p *Playback) clearSlowConnection() {
+	if p != nil && p.slowConnection != nil && p.slowConnection.Peek() {
+		p.slowConnection.Set(false)
+	}
+}
+
+// watchSlowPlayback arms a UI-thread timer while an online track remains in
+// initial loading or mid-playback buffering, clearing it immediately once
+// playback resumes, fails, switches tracks, or unmounts.
+func (a *App) watchSlowPlayback() {
+	p := a.Player
+	if p == nil || p.slowConnection == nil {
+		return
+	}
+	c := ui.Current()
+	type slowKey struct {
+		id       string
+		index    int
+		loading  bool
+		rebuffer bool
+		local    bool
+		failed   bool
+		intent   bool
+	}
+	read := func() slowKey {
+		st := p.State.Get()
+		return slowKey{
+			id:       st.ID,
+			index:    st.Index,
+			loading:  st.Loading,
+			rebuffer: st.Loading && st.Playing,
+			local:    st.Local,
+			failed:   st.Failure != "",
+			intent:   p.playing.Get(),
+		}
+	}
+	var cancel func()
+	var gen uint64
+	stop := func() {
+		gen++
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+	}
+	apply := func(k slowKey, trackChanged bool) {
+		want := k.loading && !k.local && !k.failed && k.intent
+		if !want {
+			stop()
+			p.clearSlowConnection()
+			return
+		}
+		if trackChanged {
+			stop()
+			p.clearSlowConnection()
+		} else if p.slowConnection.Peek() {
+			return
+		}
+		stop()
+		delay := slowOpenDelay
+		if k.rebuffer {
+			delay = slowRebufferDelay
+		}
+		myGen := gen
+		cancel = c.After(delay, func() {
+			if gen == myGen {
+				cancel = nil
+				p.slowConnection.Set(true)
+			}
+		})
+	}
+	ui.Watch(read, func(next, prev slowKey) {
+		apply(next, next.id != prev.id || next.index != prev.index)
+	})
+	if cur := ui.Untrack(read); cur.loading && !cur.local && !cur.failed && cur.intent && !p.slowConnection.Peek() {
+		apply(cur, false)
+	}
+	ui.OnCleanup(func() {
+		stop()
+		p.clearSlowConnection()
+	})
 }
 
 func (p *Playback) HasNext() bool {

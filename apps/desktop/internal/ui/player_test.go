@@ -2147,3 +2147,139 @@ func TestLibraryAlbumAndPlaylistPlaybackCarryAccountAndStorefront(t *testing.T) 
 		t.Fatalf("library playlist start = %+v, want account=jp-library storefront=jp", gotStart)
 	}
 }
+
+func TestPlayerSlowConnectionNoticeAndGeometryStability(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(mode.DefaultSettings())
+	a.PageMotion = true
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	track := listening.Track{ID: "6817668876", Title: "Sakihokore", Artist: "YOASOBI", Album: "Sakihokore - Single", Duration: 247 * time.Second}
+	p.Begin([]listening.Track{track}, listening.Start{Volume: 0.65})
+	tt.Frame()
+
+	// Normal startup below threshold must not show the slow notice.
+	tt.Advance(2 * time.Second)
+	tt.Frame()
+	if tt.HasText(locales.PlayerSlowConnection()) {
+		t.Fatal("slow notice appeared prematurely during normal startup")
+	}
+
+	// Capture mini-player geometry before slow notice appears.
+	miniTitleBefore, ok := tt.Find(track.Title)
+	if !ok {
+		t.Fatalf("missing mini title: %v", tt.Texts())
+	}
+
+	// Staying in initial loading past slowOpenDelay triggers mini-player notice with 0px shift.
+	tt.Advance(2500 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText(locales.PlayerSlowConnection()) {
+		t.Fatalf("expected mini slow-connection notice after %v, texts=%v", slowOpenDelay, tt.Texts())
+	}
+	miniTitleAfter, _ := tt.Find(track.Title)
+	if miniTitleBefore != miniTitleAfter {
+		t.Fatalf("mini title shifted on slow notice: before=%+v after=%+v", miniTitleBefore, miniTitleAfter)
+	}
+
+	// Entering active playback clears the notice immediately.
+	playing := listening.Status{
+		ID: track.ID, Index: 0, Playing: true, Loading: false, Local: false,
+		Codec: "alac", Position: 5 * time.Second, Duration: track.Duration, Volume: 0.65,
+		Signal: playerstate.Signal{Quality: "hires", BitDepth: 24, SampleRate: 96000},
+	}
+	p.Update(playing)
+	tt.Frame()
+	if tt.HasText(locales.PlayerSlowConnection()) {
+		t.Fatal("slow notice did not clear when playback resumed")
+	}
+
+	// Expand Now Playing deck and record geometry before mid-playback rebuffer.
+	p.expanded.Set(true)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	baseU, baseW, baseSt, baseSW := len(tt.Untracked()), len(tt.OwnedWrites()), len(tt.StaticEffects()), len(tt.StoreWrites())
+	assertNoNewDiag := func(stage string) {
+		t.Helper()
+		if u := tt.Untracked(); len(u) > baseU {
+			t.Errorf("[%s] new Untracked diagnostics: %v", stage, u[baseU:])
+		}
+		if w := tt.OwnedWrites(); len(w) > baseW {
+			t.Errorf("[%s] new OwnedWrites diagnostics: %v", stage, w[baseW:])
+		}
+		if st := tt.StaticEffects(); len(st) > baseSt {
+			t.Errorf("[%s] new StaticEffects diagnostics: %v", stage, st[baseSt:])
+		}
+		if sw := tt.StoreWrites(); len(sw) > baseSW {
+			t.Errorf("[%s] new StoreWrites diagnostics: %v", stage, sw[baseSW:])
+		}
+	}
+	deckTitleBefore, ok := tt.Find(track.Title)
+	if !ok {
+		t.Fatalf("missing deck title: %v", tt.Texts())
+	}
+	badgeBefore, ok := tt.Find("ALAC 24-bit · 96 kHz")
+	if !ok {
+		t.Fatalf("missing quality badge before rebuffer: %v", tt.Texts())
+	}
+
+	// Mid-playback starvation triggers at slowRebufferDelay (2.5s) and keeps
+	// cover/title/quality badge geometry strictly locked (0px shift).
+	starved := playing
+	starved.Loading = true
+	p.Update(starved)
+	tt.Advance(1500 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText(locales.PlayerSlowBuffering()) {
+		t.Fatal("rebuffer notice appeared before slowRebufferDelay")
+	}
+	tt.Advance(1500 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText(locales.PlayerSlowBuffering()) {
+		t.Fatalf("expected expanded deck slow notice after %v, texts=%v", slowRebufferDelay, tt.Texts())
+	}
+	// Let reveal transition settle and verify zero geometry shift.
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	deckTitleAfter, _ := tt.Find(track.Title)
+	badgeAfter, ok := tt.Find("ALAC 24-bit · 96 kHz")
+	if !ok {
+		t.Fatal("quality badge disappeared during slow-connection notice")
+	}
+	if deckTitleBefore != deckTitleAfter {
+		t.Fatalf("deck title shifted during slow notice: before=%+v after=%+v", deckTitleBefore, deckTitleAfter)
+	}
+	if badgeBefore != badgeAfter {
+		t.Fatalf("quality badge shifted during slow notice: before=%+v after=%+v", badgeBefore, badgeAfter)
+	}
+
+	// Local playback must never show slow-connection notices.
+	localLoading := starved
+	localLoading.Local = true
+	p.Update(localLoading)
+	tt.Advance(5 * time.Second)
+	tt.Frame()
+	if tt.HasText(locales.PlayerSlowBuffering()) || tt.HasText(locales.PlayerSlowConnection()) {
+		t.Fatal("local track must not trigger slow-connection notice")
+	}
+
+	// Failure must take precedence over slow-connection notice.
+	p.Update(starved)
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	failed := starved
+	failed.Failure = "network"
+	failed.Loading = false
+	p.Update(failed)
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText(locales.PlayerSlowBuffering()) {
+		t.Fatal("slow notice lingered after playback failed")
+	}
+	assertNoNewDiag("slow-connection-lifecycle")
+}

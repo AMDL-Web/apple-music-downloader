@@ -28,6 +28,7 @@ func (a *App) playerOverlay(page ui.Element) {
 	covered := ui.NewSignal(false)
 	page.Style(s.When(covered.Get, s.Opacity(0)))
 	ui.Show(func() bool { return p.active() && a.sig.screen.Get() != ScreenSetup }, func() {
+		a.watchSlowPlayback()
 		ui.Shortcut(0, ui.KeySpace, p.space)
 		travel := ui.NewAnimated(0, ui.Animation{})
 		ui.Watch(p.expanded.Get, func(open, _ bool) {

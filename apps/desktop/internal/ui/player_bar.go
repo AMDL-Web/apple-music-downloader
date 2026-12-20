@@ -266,6 +266,7 @@ func (a *App) playerIdentity(size float32) {
 		ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
 			ui.Text(func() string { return p.Current().Title }).Style(s.Height(miniTitleHeight), s.FontSize(13), s.FontWeight(600), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"))
 			ui.Text(p.artistOrError).Style(s.Height(18), s.FontSize(11.5), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(adaptiveInk.Muted),
+				s.When(p.slow, s.TextColor(adaptiveInk.Warn)),
 				s.When(p.failed, s.TextColor(adaptiveInk.Bad)))
 		})
 	})
@@ -280,6 +281,9 @@ func (p *Playback) artistOrError() string {
 	case "account":
 		return locales.PlayerAccount()
 	case "":
+		if p.slow() {
+			return locales.PlayerSlowConnection()
+		}
 		return p.Current().Artist
 	default:
 		return locales.PlayerFailed()

@@ -487,4 +487,30 @@ func (a *App) playingDeck(width func() float32) {
 		monoFn(remaining, 12).Style(clock, s.TextAlign(s.End))
 	})
 	ui.Box().Style(s.MarginTop(12), s.Width(s.Fill)).Children(func() { p.transport(true, 0) })
+	a.deckSlowNotice()
+}
+
+// deckSlowNotice anchors a frameless, single-line buffering hint below the
+// transport controls via a zero-height flow anchor so showing or hiding it
+// never shifts the centered cover, timeline, quality badge, or controls.
+func (a *App) deckSlowNotice() {
+	p := a.Player
+	slowReveal := a.deckReveal(p.slow, 220*time.Millisecond, revealEase)
+	gone := func() bool { return !p.slow() && slowReveal() == 0 }
+	ui.Box().Style(s.Width(s.Fill), s.Height(0)).PassThrough(true).Children(func() {
+		ui.Row().Key("player-slow-notice").
+			Hidden(gone).IgnoreInput(true).AccessHidden(gone).
+			Style(
+				s.Position(s.Absolute), s.Top(14), s.Left(0), s.Right(0), s.Height(20),
+				s.Align(s.Center), s.Justify(s.Center), s.Gap(7),
+				ui.LiveOpacity(slowReveal),
+				ui.LivePose(func() s.Transform { return s.Transform{Y: (1 - slowReveal()) * 4} }),
+			).Children(func() {
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(s.Hex("#f3b75e")))
+			ui.Text(locales.PlayerSlowBuffering).Style(
+				s.FontSize(12.5), s.FontWeight(500), s.LineHeight(1.4),
+				s.SingleLine(true), s.Ellipsis("…"), s.TextColor(s.Hex("#ffe3b3")),
+			)
+		})
+	})
 }
