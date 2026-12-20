@@ -57,6 +57,12 @@ export function buildConfig(
   const macosNotaryProfile = env.MACOS_NOTARY_PROFILE?.trim() || "";
   const macosNotaryKeychain = env.NOTARY_KEYCHAIN?.trim() || "";
   const macosConfig = {
+    infoPlist: {
+      // Required by macOS TCC for CoreMotion CMHeadphoneMotionManager; without
+      // it headtrack.Tracker.Start refuses to start (and TCC would SIGABRT).
+      NSMotionUsageDescription:
+        "AMDL uses headphone motion sensors for Spatial Audio head tracking.",
+    },
     ...(macosSigningIdentity ? { signingIdentity: macosSigningIdentity } : {}),
     ...(macosNotaryProfile
       ? {
@@ -91,7 +97,7 @@ export function buildConfig(
           },
         }
       : {}),
-    ...(Object.keys(macosConfig).length > 0 ? { macos: macosConfig } : {}),
+    macos: macosConfig,
     linux: {
       comment: "Download music from Apple Music",
       categories: ["AudioVideo", "Audio"],
