@@ -91,43 +91,6 @@ var (
 	lbbWeight1 = lyricBlurBlendShader.Uniform("Weight1")
 )
 
-// lyricHaloSpanShader draws one glowing sung syllable from the row's
-// pre-baked 0.5x Gaussian halo canvas, softly feathering the active span box
-// so adjacent unsung syllables do not leak into the bloom.
-var lyricHaloSpanShader = widgets.MustPrepareShader(`package main
-
-var SpanOrigin vec2 // quad origin in halo-canvas DIP coordinates
-var HaloSize vec2   // full halo-canvas extent in DIPs
-var BoxMin vec2     // active syllable box min in quad-local DIPs
-var BoxMax vec2     // active syllable box max in quad-local DIPs
-var Feather float   // soft bloom falloff width in DIPs
-var Glow float      // scalar glow intensity
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	uv := (SpanOrigin + pos) / HaloSize
-	if uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 {
-		return vec4(0.0)
-	}
-	c := image0Sample(uv * image0Size())
-	if c.a <= 0.0005 {
-		return vec4(0.0)
-	}
-	f := max(Feather, 1.0)
-	wx := smoothstep(-f, f*0.35, pos.x-BoxMin.x) * smoothstep(-f, f*0.35, BoxMax.x-pos.x)
-	wy := smoothstep(-f, f*0.35, pos.y-BoxMin.y) * smoothstep(-f, f*0.35, BoxMax.y-pos.y)
-	return c * (Glow * wx * wy)
-}
-`)
-
-var (
-	lhsSpanOrigin = lyricHaloSpanShader.Uniform("SpanOrigin")
-	lhsHaloSize   = lyricHaloSpanShader.Uniform("HaloSize")
-	lhsBoxMin     = lyricHaloSpanShader.Uniform("BoxMin")
-	lhsBoxMax     = lyricHaloSpanShader.Uniform("BoxMax")
-	lhsFeather    = lyricHaloSpanShader.Uniform("Feather")
-	lhsGlow       = lyricHaloSpanShader.Uniform("Glow")
-)
-
 // lyricSkeletonBarShader draws a single softly blurred skeleton pill bar
 // analytically (zero offscreen blur FBO) for the loading placeholder.
 var lyricSkeletonBarShader = widgets.MustPrepareShader(`package main
@@ -184,22 +147,15 @@ type lyricBlurPyramid struct {
 }
 
 // lyricRowBlur keeps independent pre-baked Gaussian pyramids for the main lyric
-// line and optional secondary line (pronunciation/translation), plus an
-// optional pre-baked 0.5x active syllable halo. Separating the pyramids ensures
-// toggling translation/pronunciation never invalidates the main line cache and
-// lets non-active secondary lines fade in smoothly across the 300ms transition
-// with zero per-frame rebakes.
+// line and optional secondary line (pronunciation/translation) of inactive rows
+// on Wasm. Separating the pyramids ensures toggling translation/pronunciation
+// never invalidates the main line cache and lets non-active secondary lines
+// fade in smoothly across the 300ms transition with zero per-frame rebakes.
+// The single active row's sung-syllable halo stays on native Element.Blur so
+// sharp glyphs are clipped before blurring for an exact letter-hugging glow.
 type lyricRowBlur struct {
-	main      lyricBlurPyramid
-	extra     lyricBlurPyramid
-	haloBaked bool
-	haloPad   float32
-	haloSigma float32
-	haloW     float32
-	haloH     float32
-	halo      *ui.Canvas
-	haloVals  *shader.Values
-	haloBakes int
+	main  lyricBlurPyramid
+	extra lyricBlurPyramid
 }
 
 func lyricBlurSigmas(font float32) (sigma1, sigma2, sigma3 float32) {
@@ -348,76 +304,6 @@ func paintSharpLyricRow(paint *ui.Painter, r ui.Rect, f lyricFace, m lyricMix, a
 	drawExtra(f.pronunciation, m.pronunciation)
 	drawExtra(f.translation, m.translation)
 	paint.Text(f.layout, r.X, r.Y, deckWhite.Alpha(alpha))
-}
-
-func (rb *lyricRowBlur) ensureHalo(paint *ui.Painter, f lyricFace, contentW float32) {
-	if !usePrebakedLyricShader(paint) {
-		return
-	}
-	sigma := max(2.0, f.font*.18)
-	pad := float32(math.Ceil(float64(3.0 * sigma)))
-	srcW := max(1, int(math.Ceil(float64(max(contentW, f.layout.Width)+2*pad))))
-	srcH := max(1, int(math.Ceil(float64(f.layout.Height+2*pad))))
-	if rb.haloBaked && rb.halo != nil && rb.haloW == float32(srcW) && rb.haloH == float32(srcH) {
-		return
-	}
-
-	// Render 1x sharp main line once, then downsample+blur at 0.5x (Nyquist-exact
-	// for sigma ~6.5 DIP and 16x fewer pixels than 2x Retina).
-	src := ui.NewCanvas(srcW, srcH)
-	src.Draw(paint, func(cp *ui.Painter) {
-		cp.Text(f.layout, pad, pad, deckWhite)
-	})
-	dstW := max(1, (srcW+1)/2)
-	dstH := max(1, (srcH+1)/2)
-	dstRect := ui.Rect{W: float32(dstW), H: float32(dstH)}
-	sigmaDst := sigma * (float32(dstW) / float32(srcW))
-
-	tmp := ui.NewCanvas(dstW, dstH)
-	vH := lyricGaussPassShader.NewValues().Vec2(lgDir, 1, 0).Float(lgSigma, sigmaDst)
-	tmp.Draw(paint, func(cp *ui.Painter) {
-		lyricGaussPassShader.Draw(cp, dstRect, shader.Options{Values: vH, Images: [4]*ui.Bitmap{src.Bitmap()}})
-	})
-	out := ui.NewCanvas(dstW, dstH)
-	vV := lyricGaussPassShader.NewValues().Vec2(lgDir, 0, 1).Float(lgSigma, sigmaDst)
-	out.Draw(paint, func(cp *ui.Painter) {
-		lyricGaussPassShader.Draw(cp, dstRect, shader.Options{Values: vV, Images: [4]*ui.Bitmap{tmp.Bitmap()}})
-	})
-
-	rb.halo = out
-	rb.haloPad = pad
-	rb.haloSigma = sigma
-	rb.haloW = float32(srcW)
-	rb.haloH = float32(srcH)
-	rb.haloBaked = true
-	rb.haloBakes++
-}
-
-func (rb *lyricRowBlur) paintHaloSpan(paint *ui.Painter, r ui.Rect, span ui.Rect, glow float32) {
-	if !rb.haloBaked || rb.halo == nil || glow <= 0.002 || span.W <= 0.5 || span.H <= 0.5 || !usePrebakedLyricShader(paint) {
-		return
-	}
-	pad := rb.haloPad
-	quad := ui.Rect{
-		X: r.X + span.X - pad,
-		Y: r.Y + span.Y - pad,
-		W: span.W + 2*pad,
-		H: span.H + 2*pad,
-	}
-	if rb.haloVals == nil {
-		rb.haloVals = lyricHaloSpanShader.NewValues()
-	}
-	rb.haloVals.
-		Vec2(lhsSpanOrigin, span.X, span.Y).
-		Vec2(lhsHaloSize, rb.haloW, rb.haloH).
-		Vec2(lhsBoxMin, pad, pad).
-		Vec2(lhsBoxMax, pad+span.W, pad+span.H).
-		Float(lhsFeather, rb.haloSigma*1.4).
-		Float(lhsGlow, glow)
-	lyricHaloSpanShader.Draw(paint, quad, shader.Options{
-		Values: rb.haloVals,
-		Images: [4]*ui.Bitmap{rb.halo.Bitmap()},
-	})
 }
 
 func paintSoftSkeletonBar(paint *ui.Painter, vals **shader.Values, bar ui.Rect, sigma float32, col s.Color) {

@@ -636,12 +636,13 @@ func shapeLyric(line listening.Line, font, width float32) lyricFace {
 }
 
 func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha, soft *ui.Animated, rowOpacity func() float32, mix *ui.Memo[lyricMix], rowBlur *lyricRowBlur) {
-	if len(f.spans) > 0 && (useNativeLyricBlur() || rowBlur != nil) {
+	// Only one lyric row is active at a time (gated by ui.Show(on, ...)), so
+	// clipping sharp glyphs into a single native Blur layer stays lightweight
+	// on WebGL2 too and preserves the exact letter-hugging glow silhouette.
+	if len(f.spans) > 0 {
 		ui.Show(on, func() {
 			row := ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0))
-			if rowBlur == nil {
-				row.Blur(float64(f.font * .18))
-			}
+			row.Blur(float64(f.font * .18))
 			row.Children(func() {
 				halo := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(paint *ui.Painter, r ui.Rect) {
 					if paint.ReduceMotion() {
@@ -655,10 +656,7 @@ func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha, s
 						}
 					}
 					pos := clock.position(paint.Now())
-					if rowBlur != nil {
-						rowBlur.ensureHalo(paint, f, r.W)
-					}
-					f.paint(paint, r, pos, 1, op, true, rowBlur)
+					f.paint(paint, r, pos, 1, op, true)
 					if clock.st.Playing && !clock.st.Loading && pos < f.spans[len(f.spans)-1].end+350*time.Millisecond {
 						paint.AnimationFrame()
 					}
@@ -707,7 +705,7 @@ func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha, s
 		}
 		// Compensate for the row's fade so unsung syllables never flash
 		// darker during the first frame of a change of focus.
-		f.paint(paint, r, pos, min(1, .51/max(.01, alpha.Peek())), op, false, nil)
+		f.paint(paint, r, pos, min(1, .51/max(.01, alpha.Peek())), op, false)
 		if clock.st.Playing && !clock.st.Loading && pos < f.spans[len(f.spans)-1].end+300*time.Millisecond {
 			paint.AnimationFrame()
 		}
@@ -747,7 +745,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 // before the first lyric reaches its highlighted syllable.
 func init() { syllableLight.PrepareGlyphs() }
 
-func (f lyricFace) paint(p *ui.Painter, r ui.Rect, now time.Duration, rest, rowOpacity float32, halo bool, rowBlur *lyricRowBlur) {
+func (f lyricFace) paint(p *ui.Painter, r ui.Rect, now time.Duration, rest, rowOpacity float32, halo bool) {
 	for i := 0; i < len(f.spans); i++ {
 		w := f.spans[i]
 		box := w.box
@@ -774,10 +772,6 @@ func (f lyricFace) paint(p *ui.Painter, r ui.Rect, now time.Duration, rest, rowO
 			if halo {
 				fade := 1 - unit(float32(now-w.end)/float32(350*time.Millisecond))
 				glow := (.38 + .25*strength) * fade * unit(4*u) * rowOpacity
-				if rowBlur != nil {
-					rowBlur.paintHaloSpan(p, r, ui.Rect{X: w.box.X, Y: w.box.Y, W: w.box.W * u, H: w.box.H}, glow)
-					return
-				}
 				box.W *= u
 				p.Clip(box, 0, func() { p.Text(f.layout, r.X, r.Y, deckWhite.Alpha(glow)) })
 				return
