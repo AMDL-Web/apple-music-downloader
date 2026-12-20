@@ -57,6 +57,12 @@ func PlayerFailed() string {
 func PlayerAccount() string {
 	return pickLang("Sign in to stream", "登录后可在线播放", "登入後即可線上播放", "サインインして再生")
 }
+func PlayerSlowConnection() string {
+	return pickLang("Slow connection", "连接较慢", "連線較慢", "接続が遅い")
+}
+func PlayerSlowBuffering() string {
+	return pickLang("Slow connection, buffering", "当前连接较慢，正在缓冲", "目前連線較慢，正在緩衝", "接続が遅いためバッファ中")
+}
 func PlayerAudioQuality() string {
 	return pickLang("Audio Quality", "音频质量", "音訊品質", "音質")
 }
