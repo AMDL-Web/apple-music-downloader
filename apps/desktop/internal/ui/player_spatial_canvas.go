@@ -379,6 +379,8 @@ type spatialStageState struct {
 	domeKey        spatialDomeKey
 	domeVals       *shader.Values
 	gimbalVals     *shader.Values
+	lineRects      []ui.Rect
+	lineData       []float32
 
 	// Zero-allocation reusable closure state for GPU-rotated line segments.
 	segPainter *ui.Painter
@@ -429,6 +431,8 @@ func newSpatialStageState(cache *spatialStageCache) *spatialStageState {
 		hits:          make([]spatialHitOrb, 0, spatial.MaxObjects),
 		drawItems:     make([]spatialDrawItem, 0, spatial.MaxObjects+13),
 		calloutIdx:    make([]int, 0, 4),
+		lineRects:     make([]ui.Rect, 0, 32),
+		lineData:      make([]float32, 0, 32*spatialSegStride),
 		cache:         cache,
 	}
 	if cache != nil {
@@ -798,7 +802,8 @@ func (st *spatialStageState) paint(paint *ui.Painter, r ui.Rect) {
 				st.paintFocusFieldGlow(paint, cam, listener, orient, float32(st.focus.Peek()))
 			}
 			st.paintAcousticDomeShader(paint, r, cam, listener, orient, fpv)
-			st.paintAcousticDomeLines(paint, cam, 1)
+			st.paintAcousticDomeTicks(paint, cam, 1)
+			st.flushSegs(paint)
 			if !fpv {
 				st.paintFocusFieldRays(paint, cam, listener, orient, float32(st.focus.Peek()))
 			}
@@ -872,11 +877,9 @@ func (st *spatialStageState) paintAcousticDomeCached(paint *ui.Painter, r ui.Rec
 	paint.Image(st.domeCanvas.Bitmap(), r, ui.FillBox)
 }
 
-// paintAcousticDomeLines draws the straight architectural landmarks on the
-// floor plane: 24 radial degree ticks along the studio speaker ring and the
-// orthogonal floor cross-axes. Shared by both GPU shader and software paths.
-func (st *spatialStageState) paintAcousticDomeLines(paint *ui.Painter, cam spatialCamera, strokeScale float32) {
-	// True radial polar degree ticks along the studio speaker ring (every 15°).
+// paintAcousticDomeTicks queues the 24 radial polar degree ticks along the
+// studio speaker ring on the floor plane (batched via DrawInstances on GPU).
+func (st *spatialStageState) paintAcousticDomeTicks(paint *ui.Painter, cam spatialCamera, strokeScale float32) {
 	for i := range 24 {
 		a := float64(i) * math.Pi / 12
 		ca, sa := float32(math.Cos(a)), float32(math.Sin(a))
@@ -892,8 +895,18 @@ func (st *spatialStageState) paintAcousticDomeLines(paint *ui.Painter, cam spati
 		if i == 6 { // +Y Front
 			col = spatialGold.Alpha(0.80)
 		}
-		st.paintLine3D(paint, cam, vec3{ca * inner, sa * inner, spatialFloorZ}, vec3{ca * outer, sa * outer, spatialFloorZ}, 1.1*strokeScale, col)
+		if x0, y0, x1, y1, ok := clipSegment3D(cam, vec3{ca * inner, sa * inner, spatialFloorZ}, vec3{ca * outer, sa * outer, spatialFloorZ}); ok {
+			st.queueSeg(paint, x0, y0, x1, y1, 1.1*strokeScale, col)
+		}
 	}
+}
+
+// paintAcousticDomeLines draws both the radial ticks and the orthogonal floor
+// cross-axes for the software fallback path (GPU renders floor axes inside
+// spatialDomeShader).
+func (st *spatialStageState) paintAcousticDomeLines(paint *ui.Painter, cam spatialCamera, strokeScale float32) {
+	st.paintAcousticDomeTicks(paint, cam, strokeScale)
+	st.flushSegs(paint)
 
 	// Soft orthogonal cross-axis guidelines on floor.
 	axisCol := s.RGBA(255, 255, 255, 0.065)
@@ -1382,8 +1395,9 @@ func (st *spatialStageState) paintListenerGimbal(paint *ui.Painter, cam spatialC
 			lx, ly, _, _, ok2 := cam.project(leftWing)
 			rx, ry, _, _, ok3 := cam.project(rightWing)
 			if ok1 && ok2 && ok3 {
-				st.paintSeg(paint, lx, ly, tx, ty, 2.2, spatialGold)
-				st.paintSeg(paint, rx, ry, tx, ty, 2.2, spatialGold)
+				st.queueSeg(paint, lx, ly, tx, ty, 2.2, spatialGold)
+				st.queueSeg(paint, rx, ry, tx, ty, 2.2, spatialGold)
+				st.flushSegs(paint)
 				paint.Fill(ui.Rect{X: tx - 2.5, Y: ty - 2.5, W: 5, H: 5}, spatialGold, 2.5)
 			}
 		case "zenith":
@@ -1642,16 +1656,17 @@ func (st *spatialStageState) paintTrail(paint *ui.Painter, cam spatialCamera, an
 		if hasPrev {
 			frac := float32(i) / float32(n-1)
 			col := hslColor(hue, 0.62, 0.74, 0.30*frac*frac)
-			st.paintSeg(paint, prevX, prevY, sx, sy, 1.0+0.6*frac, col)
+			st.queueSeg(paint, prevX, prevY, sx, sy, 1.0+0.6*frac, col)
 		}
 		prevX, prevY, hasPrev = sx, sy, true
 	}
 	if hasPrev {
 		p := anim.trail[(oldest+n-1)%spatialTrailLen]
 		if sx, sy, _, _, ok := cam.project(p); ok {
-			st.paintSeg(paint, prevX, prevY, sx, sy, 1.6, hslColor(hue, 0.62, 0.76, 0.30))
+			st.queueSeg(paint, prevX, prevY, sx, sy, 1.6, hslColor(hue, 0.62, 0.76, 0.30))
 		}
 	}
+	st.flushSegs(paint)
 }
 
 func (st *spatialStageState) paintFirstPersonHUD(paint *ui.Painter, r ui.Rect) {
@@ -1810,17 +1825,18 @@ func (st *spatialStageState) paintFirstPersonEdgeIndicators(paint *ui.Painter, r
 		// The line points back into the playfield; the two short wings make the
 		// direction legible even when the marker sits on a busy album backdrop.
 		innerX, innerY := point.X-dirX*15, point.Y-dirY*15
-		st.paintSeg(paint, point.X, point.Y, innerX, innerY, 1.3, col.Alpha(0.78))
+		st.queueSeg(paint, point.X, point.Y, innerX, innerY, 1.3, col.Alpha(0.78))
 		sideX, sideY := -dirY, dirX
-		st.paintSeg(paint,
+		st.queueSeg(paint,
 			innerX+sideX*4.5, innerY+sideY*4.5,
 			point.X-dirX*2+sideX*0.8, point.Y-dirY*2+sideY*0.8,
 			1.2, col.Alpha(0.74))
-		st.paintSeg(paint,
+		st.queueSeg(paint,
 			innerX-sideX*4.5, innerY-sideY*4.5,
 			point.X-dirX*2-sideX*0.8, point.Y-dirY*2-sideY*0.8,
 			1.2, col.Alpha(0.74))
 	}
+	st.flushSegs(paint)
 }
 
 // paintPolySeg draws a butt-joined chord for smooth high-subdivision circles
