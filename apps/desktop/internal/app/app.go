@@ -829,10 +829,15 @@ func (a *App) postUpdater(fn func()) {
 }
 
 func (a *App) afterStoreDomainChange() {
+	const shellDomains = store.DirtySummary | store.DirtyJobStatus | store.DirtyJobs
+	var syncShell bool
+	if a.shell != nil && a.store != nil {
+		syncShell = a.store.DirtyMask()&shellDomains != 0
+	}
 	if a.view != nil {
 		a.view.SyncStore()
 	}
-	if a.shell != nil {
+	if syncShell {
 		a.shell.Sync(a.store.Summary())
 	}
 }

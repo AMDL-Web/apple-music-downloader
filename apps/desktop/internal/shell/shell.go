@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -31,6 +32,7 @@ const (
 
 	maxPendingNotifications = 32
 	maxTrackedClickJobs     = 512
+	traySyncInterval        = 250 * time.Millisecond
 )
 
 type notifyRequest struct {
@@ -89,10 +91,20 @@ type Shell struct {
 	clickOrder     []string
 	browser        browserNotifyState
 
-	shownTitle  string
-	shownTip    string
-	shownLocale string
-	shownBadge  int
+	nowFunc     func() time.Time
+	setTrayText func(title, tip string)
+	setBadge    func(int)
+
+	shownTitle    string
+	shownTip      string
+	shownLocale   string
+	shownBadge    int
+	shownRunning  int
+	shownQueued   int
+	shownNowID    string
+	shownNowState string
+	shownTracks   int
+	lastTraySync  time.Time
 }
 
 // New makes the tray icon. Without a tray (a Linux desktop missing
@@ -155,7 +167,15 @@ func newShell(opts Options, goos string) *Shell {
 		goos:       goos,
 		shownBadge: -1,
 		clickJobs:  map[string]string{},
+		nowFunc:    time.Now,
 	}
+}
+
+func (s *Shell) now() time.Time {
+	if s.nowFunc != nil {
+		return s.nowFunc()
+	}
+	return time.Now()
 }
 
 func (s *Shell) buildMenu() *mygo.Menu {
@@ -184,21 +204,56 @@ func (s *Shell) Sync(sum store.Summary) {
 	s.syncAwake(sum.Running > 0 && s.opts.KeepAwake())
 	if badge := sum.Running; badge != s.shownBadge {
 		s.shownBadge = badge
-		mygo.App.SetBadgeCount(badge)
+		if s.setBadge != nil {
+			s.setBadge(badge)
+		} else {
+			mygo.App.SetBadgeCount(badge)
+		}
 	}
-	if s.tray == nil {
+	if s.tray == nil && s.setTrayText == nil {
 		return
 	}
 	// The title follows the album the "downloading now" card shows; the tooltip
 	// sums up every running job.
 	title := ""
+	var nowID, nowState string
 	if sum.Now != nil {
 		title = fmt.Sprintf("%d%%", sum.Now.Percent())
+		nowID = sum.Now.ID
+		nowState = string(sum.Now.Status)
 	}
 	tip := toolTip(sum)
 	loc := locales.Current()
-	if title != s.shownTitle || tip != s.shownTip || loc != s.shownLocale {
-		s.shownTitle, s.shownTip, s.shownLocale = title, tip, loc
+	if title == s.shownTitle && tip == s.shownTip && loc == s.shownLocale {
+		s.shownRunning = sum.Running
+		s.shownQueued = sum.Queued
+		s.shownNowID = nowID
+		s.shownNowState = nowState
+		s.shownTracks = sum.TracksTotal
+		return
+	}
+	structural := s.lastTraySync.IsZero() ||
+		loc != s.shownLocale ||
+		(s.shownRunning == 0) != (sum.Running == 0) ||
+		sum.Running != s.shownRunning ||
+		sum.Queued != s.shownQueued ||
+		nowID != s.shownNowID ||
+		nowState != s.shownNowState ||
+		sum.TracksTotal != s.shownTracks
+	now := s.now()
+	if !structural && now.Sub(s.lastTraySync) < traySyncInterval {
+		return
+	}
+	s.shownTitle, s.shownTip, s.shownLocale = title, tip, loc
+	s.shownRunning = sum.Running
+	s.shownQueued = sum.Queued
+	s.shownNowID = nowID
+	s.shownNowState = nowState
+	s.shownTracks = sum.TracksTotal
+	s.lastTraySync = now
+	if s.setTrayText != nil {
+		s.setTrayText(title, tip)
+	} else {
 		// The menu bar keeps digits the same width, so the item only grows
 		// when the number gains a digit.
 		s.tray.SetTitle(title)

@@ -7,9 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"time"
+
+	"amdl/internal/browserturn"
 )
+
+const sseBrowserYieldBudget = 4 * time.Millisecond
 
 // Event is one Server-Sent Event.
 type Event struct {
@@ -42,6 +47,13 @@ type StreamResult struct {
 // c.Watchdog (ErrWatchdog). A 204 answer, which the per-job stream sends once
 // a finished job has nothing left to deliver, returns Status 204 and no error.
 func (c *Client) Stream(ctx context.Context, path, cursor string, open func(), fn func(Event)) (StreamResult, error) {
+	if runtime.GOOS == "js" {
+		return c.streamWithYield(ctx, path, cursor, open, fn, sseBrowserYieldBudget, browserturn.Yield)
+	}
+	return c.streamWithYield(ctx, path, cursor, open, fn, 0, nil)
+}
+
+func (c *Client) streamWithYield(ctx context.Context, path, cursor string, open func(), fn func(Event), yieldBudget time.Duration, yield func(context.Context)) (StreamResult, error) {
 	res := StreamResult{LastID: cursor}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -85,6 +97,10 @@ func (c *Client) Stream(ctx context.Context, path, cursor string, open func(), f
 	var ev Event
 	var data strings.Builder
 	hasData := false
+	var lastYield time.Time
+	if yield != nil && yieldBudget > 0 {
+		lastYield = time.Now()
+	}
 	for sc.Scan() {
 		timer.Reset(watchdog)
 		line := strings.TrimSuffix(sc.Text(), "\r")
@@ -96,6 +112,13 @@ func (c *Client) Stream(ctx context.Context, path, cursor string, open func(), f
 				}
 				res.Events++
 				fn(ev)
+				if yield != nil && yieldBudget > 0 && time.Since(lastYield) >= yieldBudget {
+					yield(ctx)
+					if ctx.Err() != nil {
+						return res, streamErr(ctx, nil)
+					}
+					lastYield = time.Now()
+				}
 			}
 			ev, hasData = Event{}, false
 			data.Reset()

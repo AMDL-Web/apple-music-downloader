@@ -446,3 +446,84 @@ func TestIsAndroidChromiumUA(t *testing.T) {
 		}
 	}
 }
+
+func TestShellSyncThrottlesProgressAndFlushesTransitions(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	type update struct {
+		title string
+		tip   string
+	}
+	var updates []update
+	s := newShell(Options{KeepAwake: func() bool { return false }}, "darwin")
+	s.nowFunc = func() time.Time { return now }
+	s.setBadge = func(int) {}
+	s.setTrayText = func(title, tip string) {
+		updates = append(updates, update{title: title, tip: tip})
+	}
+
+	makeSum := func(running, queued, done, total int, id string, status domain.JobStatus, progress float64) store.Summary {
+		var j *store.Job
+		if id != "" {
+			prog := progress
+			j = &store.Job{
+				Job: domain.Job{
+					ID:         id,
+					Status:     status,
+					TotalItems: total,
+					Progress:   &prog,
+				},
+			}
+		}
+		return store.Summary{
+			Running:     running,
+			Queued:      queued,
+			TracksDone:  done,
+			TracksTotal: total,
+			Now:         j,
+		}
+	}
+
+	// First running update flushes immediately.
+	s.Sync(makeSum(1, 0, 0, 10, "j1", domain.JobRunning, 0.10))
+	if len(updates) != 1 || updates[0].title != "10%" {
+		t.Fatalf("initial sync = %+v", updates)
+	}
+
+	// Progress-only updates within 250ms are throttled.
+	now = now.Add(33 * time.Millisecond)
+	s.Sync(makeSum(1, 0, 0, 10, "j1", domain.JobRunning, 0.20))
+	now = now.Add(100 * time.Millisecond)
+	s.Sync(makeSum(1, 0, 1, 10, "j1", domain.JobRunning, 0.30))
+	if len(updates) != 1 {
+		t.Fatalf("progress ticks leaked past throttle: %+v", updates)
+	}
+
+	// Once 250ms elapses, progress update flushes.
+	now = now.Add(120 * time.Millisecond)
+	s.Sync(makeSum(1, 0, 1, 10, "j1", domain.JobRunning, 0.40))
+	if len(updates) != 2 || updates[1].title != "40%" {
+		t.Fatalf("post-interval sync = %+v", updates)
+	}
+
+	// Active job switch flushes immediately even inside the 250ms window.
+	now = now.Add(10 * time.Millisecond)
+	s.Sync(makeSum(1, 0, 1, 10, "j2", domain.JobRunning, 0.05))
+	if len(updates) != 3 || updates[2].title != "5%" {
+		t.Fatalf("active job switch did not flush immediately: %+v", updates)
+	}
+
+	// Queued count change flushes immediately.
+	now = now.Add(10 * time.Millisecond)
+	s.Sync(makeSum(1, 2, 1, 10, "j2", domain.JobRunning, 0.08))
+	if len(updates) != 4 || updates[3].title != "8%" {
+		t.Fatalf("queued count change did not flush immediately: %+v", updates)
+	}
+
+	// Running -> 0 transition flushes immediately.
+	now = now.Add(10 * time.Millisecond)
+	s.Sync(makeSum(0, 0, 0, 0, "", "", 0))
+	if len(updates) != 5 || updates[4].title != "" || updates[4].tip != "AMDL" {
+		t.Fatalf("idle transition did not flush immediately: %+v", updates)
+	}
+}

@@ -68,9 +68,18 @@ func (a *App) setPlayerVolume(v float64) {
 }
 
 func (a *App) persistPlayerPrefs() {
-	if runtime.GOOS == "js" && a.demo == nil {
-		saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, a.settings.QualityMenu, a.playerVolume()))
+	if runtime.GOOS != "js" || a.demo != nil {
+		return
 	}
+	s := &a.player.state
+	s.mu.Lock()
+	if s.prefsTimer != nil {
+		s.prefsTimer.Stop()
+		s.prefsTimer = nil
+	}
+	s.prefsDirty = false
+	s.mu.Unlock()
+	saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, a.settings.QualityMenu, a.playerVolume()))
 }
 
 func (a *App) initPlayer() {
@@ -199,7 +208,7 @@ func (a *App) sendPlayer(action string, value float64) {
 	if action == "volume" {
 		a.setPlayerVolume(value)
 		value = a.player.volume
-		a.persistPlayerPrefs()
+		a.scheduleBrowserPlayerPrefsSave()
 		s := a.player.session
 		if s == nil {
 			if a.view != nil && a.view.Player != nil {
