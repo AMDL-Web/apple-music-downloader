@@ -555,6 +555,11 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 		run = s.LastRun(r.Ref)
 	}
 	if run != nil {
+		if files := a.BrowserFiles; files != nil && files.RetryZip != nil {
+			if retry := files.RetryZip(run.ID); retry != nil {
+				m.Item(locales.BrowserFilesZip()).OnClick(retry)
+			}
+		}
 		if dir := a.revealDir(run); dir != "" {
 			m.Item(revealLabel()).OnClick(func() {
 				a.Act.Reveal(dir)

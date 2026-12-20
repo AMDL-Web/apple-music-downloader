@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
+import test from "node:test";
+import { renderStaticPages } from "./page.mjs";
+import { serveBuild } from "./router.mjs";
+import { relay, selectBuild } from "./public/versions.js";
+import { profileDatabase } from "./public/profile.js";
+
+test("a new bundle reopens the last profile even after the old build retires", () => {
+  const values = new Map();
+  const storage = { getItem: k => values.get(k), setItem: (k, v) => values.set(k, v) };
+  const old = "a".repeat(64);
+  assert.equal(profileDatabase(storage, old), `amdl-demo-${old}`);
+  assert.equal(profileDatabase(storage, "b".repeat(64)), `amdl-demo-${old}`);
+  assert.equal(profileDatabase(storage), `amdl-demo-${old}`);
+  values.clear();
+  assert.equal(profileDatabase(storage), "amdl-demo-shared");
+  assert.equal(profileDatabase(storage, old), "amdl-demo-shared");
+});
+
+const request = (path, headers = {}) => new Request("https://demo.amdl.dev" + path, { headers });
+
+test("non-asset routes never access the bucket or the edge cache", async () => {
+  for (const path of ["/catalog/v1/storefronts", "/wisp/", "/v1/index.json", "/api/v1/"]) {
+    assert.equal((await serveBuild(request(path))).status, 404);
+  }
+});
+
+test("build assets serve directly from R2 + edge cache without reading v1/index.json, and 404 once deleted and purged", async () => {
+  const id = "a".repeat(64);
+  const raw = Buffer.from("wasm payload");
+  const cache = new Map();
+  let exists = true;
+  let reads = 0;
+  const bucket = {
+    async get(key) {
+      assert.notEqual(key, "v1/index.json", "build asset requests must not read v1/index.json");
+      assert.equal(key, `v1/${id}/app.wasm.br`);
+      reads++;
+      if (!exists) return null;
+      return { body: brotliCompressSync(raw), httpEtag: '"one"' };
+    },
+  };
+  const get = path => serveBuild(request(path), bucket, {
+    match: key => cache.get(key)?.clone(),
+    put: async (key, res) => cache.set(key, res),
+  }, { waitUntil() {} });
+  const path = `/build/${id}/app.wasm`;
+  assert.equal((await get(path + ".br")).status, 404);
+  for (const suffix of ["", "?again"]) {
+    const res = await get(path + suffix);
+    assert.equal(res.headers.get("Content-Encoding"), "br");
+    assert.equal(res.headers.get("Content-Type"), "application/wasm");
+    assert.deepEqual(brotliDecompressSync(await res.arrayBuffer()), raw);
+  }
+  assert.equal(reads, 1);
+
+  // Simulate revoke: delete R2 object + purge edge cache key.
+  exists = false;
+  cache.delete(`https://demo.amdl.dev/_objects/${id}/app.wasm.br`);
+  assert.equal((await get(path)).status, 404);
+});
+
+test("pre-generated static HTML uses long edge cache without Vary in cache entry and zero cookies", async () => {
+  const latestId = "a".repeat(64);
+  const prevId = "b".repeat(64);
+  const stableId = "c".repeat(64);
+  const builds = [
+    { id: latestId, channel: "main", version: "main", commit: "12345678" + "0".repeat(32), date: "2026-12-20T02:00:00Z", bytes: 21770000, files: ["index.html", "amdl-app.111111111111.wasm.br", "amdl-backend.222222222222.wasm.br"] },
+    { id: prevId, channel: "main", version: "main", commit: "abcdef12" + "0".repeat(32), date: "2026-12-19T02:00:00Z", bytes: 19000000, files: ["index.html", "amdl-app.333333333333.wasm.br"] },
+    { id: stableId, channel: "stable", version: "v2.6.4", commit: "99999999" + "0".repeat(32), date: "2026-12-10T02:00:00Z", bytes: 19010000, files: ["index.html", "amdl-app.444444444444.wasm.br"] },
+  ];
+  const pages = renderStaticPages(builds);
+  const cache = new Map();
+  let pageReads = 0;
+  const bucket = {
+    async get(key) {
+      if (key === "v1/index.json") return Response.json({ schema: 1, builds });
+      const m = /^v1\/pages\/([a-zA-Z-]+)\.html$/.exec(key);
+      if (m && pages.has(m[1])) {
+        pageReads++;
+        return { body: pages.get(m[1]), httpEtag: `"page-${m[1]}"` };
+      }
+      return null;
+    },
+  };
+  const get = (path, headers) => serveBuild(request(path, headers), bucket, {
+    match: key => cache.get(key)?.clone(),
+    put: async (key, res) => cache.set(key, res),
+  }, { waitUntil() {} });
+
+  // 1) zh-CN serves pre-generated zh-Hans static page; edge entry has long TTL and no Vary so exact URL purge works.
+  const first = await get("/", { "Accept-Language": "zh-CN,zh;q=0.9" });
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("Cache-Control"), "public, max-age=0, must-revalidate");
+  assert.equal(first.headers.get("Vary"), "Accept-Language");
+  assert.equal(first.headers.get("X-Demo-Cache"), "MISS");
+  assert.match(first.headers.get("Content-Security-Policy"), /worker-src 'self' blob:/);
+  const stored = cache.get("https://demo.amdl.dev/_pages/zh-Hans.html");
+  assert.equal(stored.headers.get("Cache-Control"), "public, max-age=31536000");
+  assert.equal(stored.headers.get("Vary"), null);
+  const firstHTML = await first.text();
+  assert.match(firstHTML, /<html lang="zh-Hans">/);
+  assert.match(firstHTML, /<script src="\/preboot\.js"><\/script>/);
+  assert.match(firstHTML, /步骤 1 \/ 4 · 概览/);
+  assert.match(firstHTML, /12345678/);
+  assert.doesNotMatch(firstHTML, /v2\.6\.4/);
+  assert.match(firstHTML, /21\.77 MB/);
+  assert.match(firstHTML, /零 Cookie/);
+  assert.equal((firstHTML.match(/<section class="slide/g) || []).length, 4);
+  assert.match(firstHTML, /id="start" class="btn-primary" hidden disabled>/);
+  assert.equal((firstHTML.match(/disabled aria-disabled="true"/g) || []).length, 3);
+
+  // 2) Second hit for zh-CN hits edge cache with 0 extra R2 reads.
+  const second = await get("/?welcome", { "Accept-Language": "zh-CN", Cookie: "unrelated=1" });
+  assert.equal(second.status, 200);
+  assert.equal(second.headers.get("X-Demo-Cache"), "HIT");
+  assert.equal(pageReads, 1);
+
+  // 3) en-US serves pre-generated English static page.
+  const en = await get("/", { "Accept-Language": "en-US" });
+  const enHTML = await en.text();
+  assert.match(enHTML, /<html lang="en">/);
+  assert.match(enHTML, /Zero cookies/);
+  assert.equal(pageReads, 2);
+
+  // 4) /versions.json filters to main channel and marks split bundles.
+  const list = await (await get("/versions.json")).json();
+  assert.equal(list.length, 2);
+  assert.equal(list[0].id, latestId);
+  assert.equal(list[0].split, true);
+  assert.equal(list[1].split, false);
+});
+
+test("explicit version links do not silently start another build", () => {
+  const main1 = { channel: "main", version: "main", id: "main1", commit: "aaaabbbb" };
+  const main2 = { channel: "main", version: "main", id: "main2", commit: "aaaabbbc" };
+  const pick = q => selectBuild([main1, main2], new URLSearchParams(q), main2.id);
+  assert.equal(pick("channel=main"), main1);
+  assert.equal(pick("commit=aaaabbbc"), main2);
+  for (const q of ["version=v2.6.1", "commit=aaaabbb", "channel=stable&channel=main"]) {
+    assert.ok(!pick(q));
+  }
+});
+
+test("empty relay selects the built-in Wisp, custom overrides require secure WebSockets", () => {
+  assert.equal(relay("  "), "");
+  assert.equal(relay("wss://example.org/wisp/"), "wss://example.org/wisp/");
+  for (const value of ["ws://example.org", "https://example.org", "wss://user@example.org/", "wss://example.org/#hash"]) {
+    assert.throws(() => relay(value));
+  }
+});

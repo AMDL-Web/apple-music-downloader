@@ -8377,6 +8377,162 @@ func (msgs Messages) FieldTempDirLabel() string {
 	return Catalog.Format(msgs.locale, "fieldTempDirLabel", nil)
 }
 
+// BrowserFilesTitle says "Save downloads"
+// in the language the app shows.
+func BrowserFilesTitle() string {
+	return Catalog.Say("browserFilesTitle", nil)
+}
+
+// BrowserFilesTitle says "Save downloads"
+// in the language of msgs.
+func (msgs Messages) BrowserFilesTitle() string {
+	return Catalog.Format(msgs.locale, "browserFilesTitle", nil)
+}
+
+// BrowserFilesCount says "{count, plural, one {# file} other {# files}}"
+// in the language the app shows.
+func BrowserFilesCount(count int) string {
+	return Catalog.Say("browserFilesCount", map[string]any{"count": count})
+}
+
+// BrowserFilesCount says "{count, plural, one {# file} other {# files}}"
+// in the language of msgs.
+func (msgs Messages) BrowserFilesCount(count int) string {
+	return Catalog.Format(msgs.locale, "browserFilesCount", map[string]any{"count": count})
+}
+
+// BrowserFilesHint says "Without a folder, each finished job downloads as a ZIP."
+// in the language the app shows.
+func BrowserFilesHint() string {
+	return Catalog.Say("browserFilesHint", nil)
+}
+
+// BrowserFilesHint says "Without a folder, each finished job downloads as a ZIP."
+// in the language of msgs.
+func (msgs Messages) BrowserFilesHint() string {
+	return Catalog.Format(msgs.locale, "browserFilesHint", nil)
+}
+
+// BrowserFilesZipOnly says "This browser automatically downloads a ZIP per finished job."
+// in the language the app shows.
+func BrowserFilesZipOnly() string {
+	return Catalog.Say("browserFilesZipOnly", nil)
+}
+
+// BrowserFilesZipOnly says "This browser automatically downloads a ZIP per finished job."
+// in the language of msgs.
+func (msgs Messages) BrowserFilesZipOnly() string {
+	return Catalog.Format(msgs.locale, "browserFilesZipOnly", nil)
+}
+
+// BrowserFilesPrompt says "Automatic ZIP downloads until you allow access to {folder}"
+// in the language the app shows.
+func BrowserFilesPrompt(folder string) string {
+	return Catalog.Say("browserFilesPrompt", map[string]any{"folder": folder})
+}
+
+// BrowserFilesPrompt says "Automatic ZIP downloads until you allow access to {folder}"
+// in the language of msgs.
+func (msgs Messages) BrowserFilesPrompt(folder string) string {
+	return Catalog.Format(msgs.locale, "browserFilesPrompt", map[string]any{"folder": folder})
+}
+
+// BrowserFilesWriting says "Saving to {folder}"
+// in the language the app shows.
+func BrowserFilesWriting(folder string) string {
+	return Catalog.Say("browserFilesWriting", map[string]any{"folder": folder})
+}
+
+// BrowserFilesWriting says "Saving to {folder}"
+// in the language of msgs.
+func (msgs Messages) BrowserFilesWriting(folder string) string {
+	return Catalog.Format(msgs.locale, "browserFilesWriting", map[string]any{"folder": folder})
+}
+
+// BrowserFilesWriteFailed says "Couldn’t write to {folder}"
+// in the language the app shows.
+func BrowserFilesWriteFailed(folder string) string {
+	return Catalog.Say("browserFilesWriteFailed", map[string]any{"folder": folder})
+}
+
+// BrowserFilesWriteFailed says "Couldn’t write to {folder}"
+// in the language of msgs.
+func (msgs Messages) BrowserFilesWriteFailed(folder string) string {
+	return Catalog.Format(msgs.locale, "browserFilesWriteFailed", map[string]any{"folder": folder})
+}
+
+// BrowserFilesFailed says "Couldn’t save downloads. Try again."
+// in the language the app shows.
+func BrowserFilesFailed() string {
+	return Catalog.Say("browserFilesFailed", nil)
+}
+
+// BrowserFilesFailed says "Couldn’t save downloads. Try again."
+// in the language of msgs.
+func (msgs Messages) BrowserFilesFailed() string {
+	return Catalog.Format(msgs.locale, "browserFilesFailed", nil)
+}
+
+// BrowserFilesUnavailable says "Browser storage is unavailable."
+// in the language the app shows.
+func BrowserFilesUnavailable() string {
+	return Catalog.Say("browserFilesUnavailable", nil)
+}
+
+// BrowserFilesUnavailable says "Browser storage is unavailable."
+// in the language of msgs.
+func (msgs Messages) BrowserFilesUnavailable() string {
+	return Catalog.Format(msgs.locale, "browserFilesUnavailable", nil)
+}
+
+// BrowserFilesZip says "Save ZIP"
+// in the language the app shows.
+func BrowserFilesZip() string {
+	return Catalog.Say("browserFilesZip", nil)
+}
+
+// BrowserFilesZip says "Save ZIP"
+// in the language of msgs.
+func (msgs Messages) BrowserFilesZip() string {
+	return Catalog.Format(msgs.locale, "browserFilesZip", nil)
+}
+
+// BrowserFilesResume says "Allow"
+// in the language the app shows.
+func BrowserFilesResume() string {
+	return Catalog.Say("browserFilesResume", nil)
+}
+
+// BrowserFilesResume says "Allow"
+// in the language of msgs.
+func (msgs Messages) BrowserFilesResume() string {
+	return Catalog.Format(msgs.locale, "browserFilesResume", nil)
+}
+
+// BrowserFilesChoose says "Choose folder"
+// in the language the app shows.
+func BrowserFilesChoose() string {
+	return Catalog.Say("browserFilesChoose", nil)
+}
+
+// BrowserFilesChoose says "Choose folder"
+// in the language of msgs.
+func (msgs Messages) BrowserFilesChoose() string {
+	return Catalog.Format(msgs.locale, "browserFilesChoose", nil)
+}
+
+// BrowserFilesForget says "Unselect"
+// in the language the app shows.
+func BrowserFilesForget() string {
+	return Catalog.Say("browserFilesForget", nil)
+}
+
+// BrowserFilesForget says "Unselect"
+// in the language of msgs.
+func (msgs Messages) BrowserFilesForget() string {
+	return Catalog.Format(msgs.locale, "browserFilesForget", nil)
+}
+
 // FieldOverwriteLabel says "Overwrite existing files"
 // in the language the app shows.
 func FieldOverwriteLabel() string {
@@ -15227,6 +15383,102 @@ func SidebarClassicConsole() string {
 // in the language of msgs.
 func (msgs Messages) SidebarClassicConsole() string {
 	return Catalog.Format(msgs.locale, "sidebarClassicConsole", nil)
+}
+
+// SidebarDemoMode says "Demo mode"
+// in the language the app shows.
+func SidebarDemoMode() string {
+	return Catalog.Say("sidebarDemoMode", nil)
+}
+
+// SidebarDemoMode says "Demo mode"
+// in the language of msgs.
+func (msgs Messages) SidebarDemoMode() string {
+	return Catalog.Format(msgs.locale, "sidebarDemoMode", nil)
+}
+
+// DemoVersion says "Version"
+// in the language the app shows.
+func DemoVersion() string {
+	return Catalog.Say("demoVersion", nil)
+}
+
+// DemoVersion says "Version"
+// in the language of msgs.
+func (msgs Messages) DemoVersion() string {
+	return Catalog.Format(msgs.locale, "demoVersion", nil)
+}
+
+// DemoWisp says "Custom Wisp"
+// in the language the app shows.
+func DemoWisp() string {
+	return Catalog.Say("demoWisp", nil)
+}
+
+// DemoWisp says "Custom Wisp"
+// in the language of msgs.
+func (msgs Messages) DemoWisp() string {
+	return Catalog.Format(msgs.locale, "demoWisp", nil)
+}
+
+// DemoWispHelp says "Leave blank to use the public Wisp."
+// in the language the app shows.
+func DemoWispHelp() string {
+	return Catalog.Say("demoWispHelp", nil)
+}
+
+// DemoWispHelp says "Leave blank to use the public Wisp."
+// in the language of msgs.
+func (msgs Messages) DemoWispHelp() string {
+	return Catalog.Format(msgs.locale, "demoWispHelp", nil)
+}
+
+// DemoSaveError says "Check the wss:// address and browser storage."
+// in the language the app shows.
+func DemoSaveError() string {
+	return Catalog.Say("demoSaveError", nil)
+}
+
+// DemoSaveError says "Check the wss:// address and browser storage."
+// in the language of msgs.
+func (msgs Messages) DemoSaveError() string {
+	return Catalog.Format(msgs.locale, "demoSaveError", nil)
+}
+
+// DemoWelcome says "Welcome page"
+// in the language the app shows.
+func DemoWelcome() string {
+	return Catalog.Say("demoWelcome", nil)
+}
+
+// DemoWelcome says "Welcome page"
+// in the language of msgs.
+func (msgs Messages) DemoWelcome() string {
+	return Catalog.Format(msgs.locale, "demoWelcome", nil)
+}
+
+// DemoClear says "Clear shared data"
+// in the language the app shows.
+func DemoClear() string {
+	return Catalog.Say("demoClear", nil)
+}
+
+// DemoClear says "Clear shared data"
+// in the language of msgs.
+func (msgs Messages) DemoClear() string {
+	return Catalog.Format(msgs.locale, "demoClear", nil)
+}
+
+// DemoApply says "Apply & reload"
+// in the language the app shows.
+func DemoApply() string {
+	return Catalog.Say("demoApply", nil)
+}
+
+// DemoApply says "Apply & reload"
+// in the language of msgs.
+func (msgs Messages) DemoApply() string {
+	return Catalog.Format(msgs.locale, "demoApply", nil)
 }
 
 // SettingsWebConsoleTitle says "Web console"

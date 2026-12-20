@@ -1,0 +1,505 @@
+import { relay, selectBuild, title } from "./versions.js";
+import { profileDatabase } from "./profile.js";
+import { t } from "./strings.js";
+
+const $ = id => document.getElementById(id);
+const storageKey = "amdl:demo:v1";
+const path = b => `/build/${b.id}/`;
+const profileLock = "amdl:demo:sqlite";
+const cacheName = "amdl-demo-v1";
+const cacheKey = b => `${location.origin}/_wasm/${b.id}`;
+const backendCacheKey = b => `${location.origin}/_wasm/${b.id}/backend`;
+const form = $("launcher");
+const query = new URLSearchParams(location.search);
+let builds = [], active = null, last = {}, running = false, updatePrompt = false;
+let slideIndex = 0, maxReached = 0, totalSlides = 4;
+
+try {
+  last = JSON.parse(localStorage.getItem(storageKey)) || {};
+  last.wisp = relay(last.wisp || "");
+} catch { last = {}; }
+
+function save(value) {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(value));
+    last = value;
+    return true;
+  } catch (error) {
+    console.warn("Demo preferences unavailable", error);
+    return false;
+  }
+}
+
+function readStaticState() {
+  const el = $("demo-state");
+  if (!el || !el.textContent) return null;
+  try {
+    return JSON.parse(el.textContent);
+  } catch {
+    return null;
+  }
+}
+
+async function versions() {
+  const res = await fetch("/versions.json", { cache: "no-store" });
+  if (!res.ok) throw Error(`Version list: HTTP ${res.status}`);
+  const list = await res.json();
+  if (!list.length) throw Error("No available builds");
+  return list;
+}
+
+function bindRadios() {
+  for (const input of form.querySelectorAll('input[name="build"]')) {
+    const build = builds.find(b => b.id === input.value);
+    if (!build) continue;
+    input.onchange = () => choose(build);
+  }
+}
+
+function syncLaunchButton() {
+  const onFinal = slideIndex === totalSlides - 1;
+  const startBtn = $("start");
+  const nextBtn = $("next-slide");
+  const prevBtn = $("prev-slide");
+  if (prevBtn) prevBtn.hidden = slideIndex === 0;
+  if (nextBtn) nextBtn.hidden = onFinal;
+  if (startBtn) {
+    startBtn.hidden = !onFinal;
+    startBtn.disabled = !onFinal || !active || running;
+  }
+}
+
+const MYGO_EASE_OUT = "cubic-bezier(0.33, 1, 0.68, 1)"; // 1 - (1 - t)^3
+const MYGO_SWITCH_OUT_MS = 140;
+const MYGO_SWITCH_IN_DELAY_MS = 55;
+const MYGO_SWITCH_IN_MS = 180;
+const MYGO_SWITCH_OFFSET_PX = 14;
+const MYGO_SWITCH_BLUR_PX = 6;
+const slideAnims = new WeakMap();
+
+function stopSlideAnim(el) {
+  const anim = slideAnims.get(el);
+  if (anim) {
+    anim.cancel();
+    slideAnims.delete(el);
+  }
+  el.classList.remove("is-exiting");
+}
+
+function renderPagerUI(prevIdx, animate = false) {
+  const slides = [...form.querySelectorAll(".slide")];
+  const dots = [...form.querySelectorAll(".dot")];
+  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const shouldAnimate = animate && !reduced && prevIdx !== slideIndex && prevIdx >= 0 && prevIdx < slides.length;
+  const dir = slideIndex > prevIdx ? 1 : -1;
+
+  slides.forEach((el, i) => {
+    stopSlideAnim(el);
+    const current = i === slideIndex;
+    el.classList.toggle("is-active", current);
+    el.setAttribute("aria-hidden", current ? "false" : "true");
+    if (current) el.removeAttribute("inert");
+    else el.setAttribute("inert", "");
+  });
+
+  if (shouldAnimate && typeof slides[slideIndex].animate === "function") {
+    const outEl = slides[prevIdx];
+    const inEl = slides[slideIndex];
+    // Outgoing layer: 140ms EaseOut fade + progressive blur (6px) + shift -dir*14px.
+    outEl.classList.add("is-exiting");
+    const outAnim = outEl.animate([
+      { opacity: 1, filter: "blur(0px)", transform: "translateX(0px)" },
+      { opacity: 0, filter: `blur(${MYGO_SWITCH_BLUR_PX}px)`, transform: `translateX(${-dir * MYGO_SWITCH_OFFSET_PX}px)` },
+    ], {
+      duration: MYGO_SWITCH_OUT_MS,
+      easing: MYGO_EASE_OUT,
+      fill: "forwards",
+    });
+    slideAnims.set(outEl, outAnim);
+    outAnim.onfinish = () => {
+      if (slideAnims.get(outEl) === outAnim) {
+        outEl.classList.remove("is-exiting");
+        outAnim.cancel();
+        slideAnims.delete(outEl);
+      }
+    };
+
+    // Incoming layer: wait 55ms, then enter crisp (zero blur) over 180ms EaseOut from +dir*14px.
+    const inAnim = inEl.animate([
+      { opacity: 0, transform: `translateX(${dir * MYGO_SWITCH_OFFSET_PX}px)` },
+      { opacity: 1, transform: "translateX(0px)" },
+    ], {
+      duration: MYGO_SWITCH_IN_MS,
+      delay: MYGO_SWITCH_IN_DELAY_MS,
+      easing: MYGO_EASE_OUT,
+      fill: "backwards",
+    });
+    slideAnims.set(inEl, inAnim);
+    inAnim.onfinish = () => {
+      if (slideAnims.get(inEl) === inAnim) slideAnims.delete(inEl);
+    };
+  }
+
+  dots.forEach((dot, i) => {
+    const isActive = i === slideIndex;
+    const isRead = i <= maxReached && !isActive;
+    const isLocked = i > maxReached;
+    dot.classList.toggle("is-active", isActive);
+    dot.classList.toggle("is-read", isRead);
+    dot.setAttribute("aria-current", isActive ? "step" : "false");
+    dot.disabled = isLocked;
+    if (isLocked) dot.setAttribute("aria-disabled", "true");
+    else dot.removeAttribute("aria-disabled");
+  });
+  syncLaunchButton();
+}
+
+function goTo(target) {
+  const clamped = Math.max(0, Math.min(totalSlides - 1, target));
+  // Non-skippable invariant: cannot jump past maxReached.
+  if (clamped > maxReached || clamped === slideIndex) return;
+  const prev = slideIndex;
+  slideIndex = clamped;
+  renderPagerUI(prev, true);
+}
+
+function advanceOne() {
+  if (slideIndex >= totalSlides - 1) return;
+  const next = slideIndex + 1;
+  if (next > maxReached) maxReached = next;
+  goTo(next);
+}
+
+function unlockToFinal() {
+  const prev = slideIndex;
+  maxReached = totalSlides - 1;
+  slideIndex = totalSlides - 1;
+  renderPagerUI(prev);
+}
+
+function bindPager() {
+  const slides = [...form.querySelectorAll(".slide")];
+  const dots = [...form.querySelectorAll(".dot")];
+  const prevBtn = $("prev-slide");
+  const nextBtn = $("next-slide");
+  if (!slides.length) return;
+  totalSlides = slides.length;
+  slideIndex = 0;
+  maxReached = 0;
+  renderPagerUI(0);
+
+  prevBtn?.addEventListener("click", () => goTo(slideIndex - 1));
+  nextBtn?.addEventListener("click", () => advanceOne());
+  dots.forEach((dot, i) => dot.addEventListener("click", () => goTo(i)));
+  document.addEventListener("keydown", event => {
+    if ($("welcome").hidden || running) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const tag = event.target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      advanceOne();
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      goTo(slideIndex - 1);
+    }
+  });
+}
+
+async function cached(b) {
+  try {
+    const cache = await caches.open(cacheName);
+    const uiHit = await cache.match(cacheKey(b));
+    if (!uiHit) return null;
+    if (b.split) {
+      const workerHit = await cache.match(backendCacheKey(b));
+      if (!workerHit) return null;
+    }
+    return uiHit;
+  } catch { return null; }
+}
+
+async function deleteBuildCache(id) {
+  if (!id) return;
+  try {
+    const cache = await caches.open(cacheName);
+    await Promise.all([
+      cache.delete(`${location.origin}/_wasm/${id}`),
+      cache.delete(`${location.origin}/_wasm/${id}/backend`),
+    ]);
+  } catch (error) {
+    console.warn("WASM cache cleanup unavailable", error);
+  }
+}
+
+async function choose(b) {
+  active = b;
+  syncLaunchButton();
+  if (!b) {
+    $("status").textContent = t("missing");
+    return null;
+  }
+  const hit = await cached(b);
+  if (active !== b || running) return hit;
+  if (updatePrompt && b === builds[0]) {
+    const detail = hit ? t("cached") : `${(b.bytes / 1e6).toFixed(2)} MB`;
+    $("status").textContent = `${t("update", title(b))} · ${detail}`;
+    $("start").lastElementChild.textContent = t("updateStart");
+    $("start").firstElementChild.hidden = !!hit;
+    syncLaunchButton();
+    return hit;
+  }
+  if (hit) {
+    $("status").textContent = t("cached");
+    $("start").lastElementChild.textContent = t("open");
+    $("start").firstElementChild.hidden = true;
+    syncLaunchButton();
+    return hit;
+  }
+  $("status").textContent = t("size", (b.bytes / 1e6).toFixed(2));
+  $("start").lastElementChild.textContent = t("start");
+  $("start").firstElementChild.hidden = false;
+  syncLaunchButton();
+  return null;
+}
+
+async function loadWasm(file) {
+  const cache = await caches.open(cacheName).catch(() => null);
+  const hit = cache ? await cache.match(cacheKey(active)).catch(() => null) : null;
+  if (hit) return hit;
+  $("status").textContent = t("download");
+  const res = await fetch(file);
+  if (!res.ok) throw Error(`WASM: HTTP ${res.status}`);
+  // Cache the module separately from the shell. Never auto-start on a
+  // preference alone: eviction must bring back the size/consent screen.
+  if (cache) {
+    const copy = res.clone();
+    cache.put(cacheKey(active), copy).catch(error => console.warn("WASM cache unavailable", error));
+  }
+  return res;
+}
+
+function failed(error) {
+  console.error("AMDL Demo", error);
+  running = false;
+  delete document.documentElement.dataset.demoBoot;
+  unlockToFinal();
+  $("welcome").hidden = false;
+  $("progress").hidden = true;
+  $("status").textContent = t("failed");
+  $("start").disabled = false;
+  $("start").lastElementChild.textContent = t("retry");
+  $("start").onclick = event => { event.preventDefault(); location.replace("/?welcome"); };
+  if (active) deleteBuildCache(active.id);
+}
+
+async function launch() {
+  if (running || !active) return;
+  running = true;
+  // SQLite lives in memory between IDB flushes. Two writers would silently
+  // replace each other's changes, even if each IDB transaction is atomic.
+  return navigator.locks.request(profileLock, { ifAvailable: true }, async lock => {
+    if (!lock) {
+      running = false;
+      delete document.documentElement.dataset.demoBoot;
+      unlockToFinal();
+      $("welcome").hidden = false;
+      $("status").textContent = t("blocked");
+      return;
+    }
+    await bootApp(profileDatabase(localStorage, last.id));
+    // Keep the lock until the document is destroyed, not just until boot.
+    await new Promise(() => {});
+  });
+}
+
+async function bootApp(database) {
+  const b = active;
+  form.querySelectorAll("input, button").forEach(el => { el.disabled = true; });
+  $("status").textContent = t("loading");
+  if (!$("welcome").hidden) {
+    $("progress").hidden = false;
+  }
+  $("start").lastElementChild.textContent = t("loading");
+  const response = await fetch(path(b) + "index.html");
+  if (!response.ok) throw Error(`Shell: HTTP ${response.status}`);
+  const shell = new DOMParser().parseFromString(await response.text(), "text/html");
+  const scripts = [...shell.scripts];
+  for (const s of scripts) s.remove();
+  // The standalone app must never interpret shared URLs as remote, Wisp or
+  // demo flags. Only locally edited settings may opt in to a relay.
+  history.replaceState(null, "", "/");
+  const base = document.createElement("base");
+  base.href = path(b);
+  document.head.prepend(base);
+  document.head.append(...shell.head.querySelectorAll("meta[name^=amdl-],style,link"));
+  document.body.append(...shell.body.children);
+  const wisp = last.wisp || "";
+  window.__amdlDemo = {
+    wisp, database, loadWasm, failed,
+    cacheName,
+    backendCacheKey: b.split ? backendCacheKey(b) : "",
+    current: b.id, apply, clear, welcome: () => leave("/?welcome"),
+    versions: builds.map(v => ({
+      id: v.id,
+      label: title(v) + (v.id === b.id ? "" : ` · ${(v.bytes / 1e6).toFixed(2)} MB`),
+    })),
+    label: `${title(b)} · ${t(wisp ? "wisp" : "default")}`,
+  };
+  const meter = new MutationObserver(() => {
+    const fill = $("boot-fill")?.style.transform.match(/scaleX\(([\d.]+)\)/);
+    if (fill) {
+      $("progress").value = Number(fill[1]);
+      $("status").textContent = Number(fill[1]) < 1 ? `${t("download")} · ${Math.floor(Number(fill[1]) * 100)}%` : t("loading");
+    }
+  });
+  if ($("boot-fill")) {
+    meter.observe($("boot-fill"), { attributes: true, attributeFilter: ["style"] });
+  }
+  const boot = new MutationObserver(() => {
+    if (!document.querySelector("body > .mygo-window:not([data-mygo-pending])")) return;
+    boot.disconnect();
+    meter.disconnect();
+    $("welcome").hidden = true;
+    document.title = `${title(b)} · AMDL Demo`;
+    save({ id: b.id, wisp });
+  });
+  boot.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-mygo-pending"] });
+  for (const script of scripts) {
+    await new Promise((resolve, reject) => {
+      const node = document.createElement("script");
+      node.onload = resolve;
+      node.onerror = () => reject(Error(script.getAttribute("src")));
+      node.src = script.getAttribute("src");
+      document.body.append(node);
+    });
+  }
+}
+
+async function leave(url) {
+  try {
+    await window.__amdlFS?.flush();
+    window.__amdlBackendBridge?.close();
+    location.replace(url);
+  } catch (error) {
+    console.error("Demo storage flush failed", error);
+    sessionStorage.removeItem("amdl:launch");
+    sessionStorage.removeItem("amdl:clear");
+    alert(t("failed"));
+  }
+}
+
+function apply(id, value) {
+  if (!builds.some(b => b.id === id)) return false;
+  try {
+    const wisp = relay(value);
+    sessionStorage.setItem("amdl:launch", id);
+    if (!save({ id, wisp })) {
+      sessionStorage.removeItem("amdl:launch");
+      return false;
+    }
+  } catch { return false; }
+  leave("/");
+  return true;
+}
+
+function clear() {
+  if (!confirm(t("confirm"))) return;
+  try { sessionStorage.setItem("amdl:clear", window.__amdlDemo.database); }
+  catch { alert(t("failed")); return; }
+  leave("/?welcome");
+}
+
+form.onsubmit = event => {
+  event.preventDefault();
+  // Non-skippable guard: never allow launching before reaching the final slide.
+  if (slideIndex < totalSlides - 1 || maxReached < totalSlides - 1) return;
+  launch().catch(failed);
+};
+
+async function init() {
+  const state = readStaticState();
+  builds = state?.builds?.length ? state.builds : await versions();
+  let clearDB, start;
+  try {
+    clearDB = sessionStorage.getItem("amdl:clear");
+    start = sessionStorage.getItem("amdl:launch");
+    sessionStorage.removeItem("amdl:clear");
+    sessionStorage.removeItem("amdl:launch");
+  } catch { /* First visits work without persistent storage. */ }
+  if (clearDB && clearDB === profileDatabase(localStorage, last.id)) {
+    await navigator.locks.request(profileLock, { ifAvailable: true }, async lock => {
+      if (!lock) { alert(t("blocked")); return; }
+      await new Promise((resolve, reject) => {
+        const req = indexedDB.deleteDatabase(clearDB);
+        req.onsuccess = resolve;
+        req.onerror = () => reject(req.error);
+        req.onblocked = () => { $("status").textContent = t("blocked"); };
+      });
+      await deleteBuildCache(last.id);
+      save({ wisp: last.wisp });
+    });
+  }
+
+  bindRadios();
+  bindPager();
+  const latest = builds[0] || null;
+  const knownId = last.id || "";
+  const isWelcomeQuery = query.has("welcome");
+  const hasVersionQuery = ["channel", "version", "commit"].some(k => query.has(k));
+  updatePrompt = !!(knownId && latest && knownId !== latest.id);
+
+  if (hasVersionQuery) {
+    active = selectBuild(builds, query, knownId) || null;
+  } else {
+    active = latest;
+  }
+  if (start) {
+    const target = builds.find(b => b.id === start);
+    if (target) active = target;
+  }
+
+  // Sync checked radio with selected build (e.g. explicit ?commit=... or settings switch).
+  if (active) {
+    const radio = form.querySelector(`input[name="build"][value="${active.id}"]`);
+    if (radio) {
+      radio.checked = true;
+      const older = $("older");
+      if (older && older.contains(radio)) $("history").open = true;
+    }
+  }
+
+  if (!active || running) {
+    if (!isWelcomeQuery) unlockToFinal();
+    delete document.documentElement.dataset.demoBoot;
+    $("welcome").hidden = false;
+    await choose(active);
+    return;
+  }
+
+  // Explicit settings switch: enter immediately without showing welcome page.
+  if (start === active.id && !query.size) {
+    $("welcome").hidden = true;
+    return launch();
+  }
+
+  const hit = await cached(active);
+
+  // Returning visitor on latest build: auto-enter directly without showing welcome.
+  // If browser evicted WASM cache, reveal page 4 for download consent (they already read onboarding).
+  const canAutoEnter = !query.size && !updatePrompt && knownId === active.id;
+  if (canAutoEnter && hit) {
+    $("welcome").hidden = true;
+    return launch();
+  }
+  if ((canAutoEnter && !hit) || (updatePrompt && !isWelcomeQuery)) {
+    unlockToFinal();
+  }
+
+  // Reveal welcome screen (first visit, update available, cache evicted, or ?welcome).
+  await choose(active);
+  delete document.documentElement.dataset.demoBoot;
+  $("welcome").hidden = false;
+}
+
+init().catch(failed);

@@ -112,6 +112,10 @@ type settingsForm struct {
 	pageSig       *ui.Signal[string]
 	themeSig      *ui.Signal[int]
 	remoteURLSig  *ui.Signal[string]
+	demoVersion   *ui.Signal[string]
+	demoWisp      *ui.Signal[string]
+	demoSaveError *ui.Signal[bool]
+	browserFiles  *ui.Signal[BrowserFileStatus]
 	syncGuideOpen *ui.Signal[bool]
 	followTick    *ui.Signal[uint64]
 	secEls        map[string]ui.Element
@@ -329,6 +333,9 @@ func (a *App) settings() {
 	}
 	f.ensureSignals()
 
+	if a.BrowserFiles != nil && a.BrowserFiles.Watch != nil {
+		f.browserFiles = a.BrowserFiles.watchStatus()
+	}
 	width := a.settingsWidth
 	available := ui.NewMemo(a.settingsBackendAvailable)
 	var area, contentEl ui.Element
@@ -371,7 +378,25 @@ func settingsGroups(available func() bool, build func(settingsNavGroup)) {
 }
 
 func (a *App) showSettingsPage(p settingsPage) bool {
+	if a.BrowserFiles != nil {
+		// The in-page backend has no listener, native proxy/CDN routing,
+		// external processes, disk migrations or desktop updater.
+		switch p.id {
+		case "server", "network", "hooks", "migrations", "updates":
+			return false
+		case "connection":
+			return a.BrowserDemo != nil
+		}
+	}
 	return !(a.BrowserConsole && p.id == "updates" || p.id == "playback" && a.Player == nil)
+}
+
+// Keep the connection anchor for deep links and staged settings layout.
+func (a *App) settingsPageForHost(p settingsPage) settingsPage {
+	if a.BrowserDemo != nil && p.id == "connection" {
+		p.label, p.icon = locales.SidebarDemoMode, icSliders
+	}
+	return p
 }
 
 func (a *App) settingsNavigation(available func() bool) {
@@ -402,7 +427,7 @@ func (a *App) settingsNavigation(available func() bool) {
 					}
 					for _, p := range group.pages {
 						if a.showSettingsPage(p) {
-							a.settingsNavItem(pageSel, navExtent, idle.Get, p)
+							a.settingsNavItem(pageSel, navExtent, idle.Get, a.settingsPageForHost(p))
 						}
 					}
 				})
@@ -561,7 +586,7 @@ func (a *App) settingsSections(width func() float32, available func() bool, sc s
 			if !a.showSettingsPage(page) {
 				continue
 			}
-			mount(page, func() {
+			mount(a.settingsPageForHost(page), func() {
 				switch page.id {
 				case "":
 					ui.Show(available, func() { a.statusBoard(width) }, a.settingsUnavailable)
@@ -636,7 +661,7 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 		ui.Row().Style(style.Height(settingsHeadingHeight), style.Gap(10), style.Align(style.Center)).Children(func() {
 			ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
 			display(p.label(), 20).Role(ui.RoleHeading).Level(1).Style(style.SingleLine(true))
-			if p.id == "connection" && !a.BrowserConsole {
+			if p.id == "connection" && !a.BrowserConsole && a.BrowserDemo == nil {
 				ui.Show(func() bool {
 					_ = a.sig.appRuntime.Get()
 					return a.Settings.Mode != ""

@@ -170,6 +170,10 @@ type App struct {
 	// SwitchToClassicConsole switches a BrowserConsole session back to
 	// ../console/ and updates the server preference cookie.
 	SwitchToClassicConsole func()
+	// The public standalone browser host runs a real backend, unlike Demo.
+	BrowserDemo *BrowserDemo
+	// BrowserFiles replaces host path editors only for in-browser backends.
+	BrowserFiles *BrowserFiles
 	// MarkWASMWelcomeSeen records the current AMDL version in this browser's
 	// localStorage once the user dismisses the first-time WASM console welcome.
 	MarkWASMWelcomeSeen func(version string)

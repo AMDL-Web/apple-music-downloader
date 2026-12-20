@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"syscall/js"
+
+	appui "amdl/apps/desktop/internal/ui"
 )
 
 const (
@@ -53,6 +55,45 @@ func browserRemoteURL() string {
 		loc.Get("origin").String(),
 		os.Getenv("AMDL_WASM_CONSOLE") == "1",
 	)
+}
+
+// The public standalone host selects a build and route before starting Wasm.
+// Both stay fixed until reload; no JS reads are needed during rendering.
+func browserDemoSettings() *appui.BrowserDemo {
+	host := js.Global().Get("__amdlDemo")
+	if host.Type() != js.TypeObject || host.Get("apply").Type() != js.TypeFunction ||
+		host.Get("welcome").Type() != js.TypeFunction || host.Get("clear").Type() != js.TypeFunction {
+		return nil
+	}
+	versions := host.Get("versions")
+	if !js.Global().Get("Array").Call("isArray", versions).Bool() {
+		return nil
+	}
+	str := func(obj js.Value, key string) string {
+		if v := obj.Get(key); v.Type() == js.TypeString {
+			return strings.TrimSpace(v.String())
+		}
+		return ""
+	}
+	d := &appui.BrowserDemo{
+		Label: str(host, "label"), Current: str(host, "current"), Wisp: str(host, "wisp"),
+		Apply:   func(id, wisp string) bool { return host.Call("apply", id, wisp).Truthy() },
+		Welcome: func() { host.Call("welcome") },
+		Clear:   func() { host.Call("clear") },
+	}
+	for i := range versions.Length() {
+		v := versions.Index(i)
+		if v.Type() != js.TypeObject {
+			continue
+		}
+		if id := str(v, "id"); id != "" {
+			d.Versions = append(d.Versions, appui.BrowserDemoVersion{ID: id, Label: str(v, "label")})
+		}
+	}
+	if d.Current == "" || len(d.Versions) == 0 {
+		return nil
+	}
+	return d
 }
 
 func loadBrowserTheme() string {
