@@ -4,6 +4,7 @@ package app
 
 import (
 	"net/http"
+	"syscall/js"
 	"testing"
 	"time"
 
@@ -102,4 +103,61 @@ func TestBrowserPlayerOutputWithoutDiskCache(t *testing.T) {
 	if (<-s.preferences).DeviceID != "" {
 		t.Fatal("tried to select a sink on a host without device selection")
 	}
+}
+
+func TestBrowserPlayerStatePersistsAcrossRefresh(t *testing.T) {
+	ui.TakeTurn(t)
+	clearStorage := func() {
+		defer func() { _ = recover() }()
+		if st := js.Global().Get("localStorage"); !st.IsUndefined() && !st.IsNull() {
+			st.Call("removeItem", browserPlayerStateKey)
+		}
+	}
+	clearStorage()
+	t.Cleanup(clearStorage)
+
+	c, err := client.NewWith("https://example.test", browserPlayerTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a1 := &App{view: &appui.App{}}
+	a1.initPlayer()
+	a1.attachRemotePlayer(c, true)
+	p1 := a1.view.Player
+	tracks := []listening.Track{
+		{ID: "101", Title: "Alpha", Duration: 3 * time.Minute},
+		{ID: "202", Title: "Beta", Duration: 4 * time.Minute},
+	}
+	p1.Begin(tracks, listening.Start{Index: 0, Volume: 0.65, Repeat: 2})
+	p1.Update(listening.Status{
+		ID: "202", Index: 1, Playing: true,
+		Position: 42 * time.Second, Duration: 4 * time.Minute,
+		Volume: 0.4, Repeat: 2,
+	})
+	a1.setPlayerVolume(0.4)
+	a1.syncPlayerSnapshot(false)
+	// Simulate browser refresh: pagehide flushes immediately without waiting for throttle.
+	a1.flushPlayerStateNow()
+	a1.stopPlayerStateTimers()
+
+	a2 := &App{view: &appui.App{}}
+	a2.initPlayer()
+	a2.attachRemotePlayer(c, true)
+	p2 := a2.view.Player
+	if st := p2.State.Peek(); p2.Current().ID != "202" || p2.Playing() || st.Position < 42*time.Second ||
+		st.Volume != 0.4 || st.Repeat != 2 {
+		t.Fatalf("browser refresh lost player state: track=%+v status=%+v", p2.Current(), st)
+	}
+	p2.Send("stop", 0)
+	a2.stopPlayerStateTimers()
+
+	a3 := &App{view: &appui.App{}}
+	a3.initPlayer()
+	a3.attachRemotePlayer(c, true)
+	if a3.view.Player.Current().ID != "" || a3.playerVolume() != 0.4 {
+		t.Fatalf("after stop on refresh: track=%+v vol=%v", a3.view.Player.Current(), a3.playerVolume())
+	}
+	a3.stopPlayerStateTimers()
 }
