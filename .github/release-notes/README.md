@@ -1,15 +1,30 @@
 # Release Notes Guide
 
-Curated release notes live in `.github/release-notes/<version>.md` (for example `v2.2.0-rc.1.md`).
+Curated release notes live in `.github/release-notes/<version>.md` (for example `v2.6.6.md`).
 When that file is non-empty, `.github/scripts/render-release-notes.mjs` publishes it as the GitHub Release body and injects separate English (**Packages & Install**) and Simplified Chinese (**安装包与说明**) sections automatically (placed inside `## English` / `## 简体中文` when both headings exist, or appended cleanly separated at the bottom otherwise).
+
+## Triggering a release (default: auto-release)
+
+When authorized to cut a release, default to `.github/workflows/auto-release.yml` instead of manually dispatching `release.yml`:
+
+- **Direct commit or Release PR**: land a maintainer commit on `main` whose first line matches `release: vX.Y.Z` (or `release: vX.Y.Z-rc.N`), or merge a PR with that exact title (both Squash and Merge commits are supported).
+- **Prep vs release**: keep prep-only commits/PRs prefixed with `docs(release): ...` so they never trigger a release early.
+- **Notes policy guard**: stable auto-releases **require** a non-empty `.github/release-notes/<version>.md`; RC auto-releases **forbid** one (so the generated changelog is never accidentally replaced).
+- **Optional trailers** (commit body or PR description; commit body overrides PR description):
+  - `Release-Draft: true|false`
+  - `Release-Base: vX.Y.Z`
+  - `Release-Docker: auto|true|false`
+  - `Release-Full-Matrix: auto|true|false`
+  - `Release-Gates: auto|true|false`
+- **Manual fallback**: `gh workflow run release.yml --ref main ...` remains available for explicitly curated RCs, one-off `notes` overrides, or manual re-runs.
 
 ## Release candidates
 
 Use the generated changelog by default. Both a non-empty version file and
 the workflow's `notes` input **replace** it. A request to publish an RC is
-not a request to write a summary. Use either override only when the maintainer
-opts into curated notes. For a summary **plus** a changelog, include the
-generated entries in the curated body.
+not a request to write a summary. Use manual `workflow_dispatch` only when
+the maintainer explicitly opts into curated RC notes. For a summary **plus**
+a changelog, include the generated entries in the curated body.
 
 From the exact source checkout with tags fetched, set `version` and `base`
 to the intended RC and previous release tag. For the default RC matrix and
@@ -22,19 +37,22 @@ if [[ -s ".github/release-notes/$version.md" || -n "${notes:-}" ]]; then
   echo "A notes override would replace the generated RC changelog." >&2
   exit 1
 fi
-dispatch=(workflow run release.yml --ref main -f "version=$version" -f "base_tag=$base")
 expected=$(node .github/scripts/render-release-notes.mjs --version "$version" \
   --base "$base" --prerelease true --docker true --full-desktop-matrix false)
 printf '%s\n' "$expected"
 ```
 
-Check the categories and entries. Only when authorized to release, dispatch
-the prepared arguments without adding a `notes` input:
+Check the categories and entries. Only when authorized to release, trigger
+`auto-release.yml` with a signed release commit on `main` (add optional
+`Release-*` trailers only when overriding defaults):
 
 ```bash
 test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)"
-gh "${dispatch[@]}"
+git commit --allow-empty -s -m "release: $version" -m "Release-Base: $base"
+git push origin HEAD:main
 ```
+
+(Manual fallback if needed: `gh workflow run release.yml --ref main -f "version=$version" -f "base_tag=$base"`.)
 
 After publication, compare the public body, not just the artifacts, from the
 same shell and checkout:

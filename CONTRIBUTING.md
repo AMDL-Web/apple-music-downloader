@@ -157,9 +157,9 @@ follow [REVIEW.md](REVIEW.md); resolve every review thread before merging.
 Before a major upgrade, run the [media compatibility checklist](docs/media-compatibility.md)
 and record the tool versions, results and any untested cases.
 
-Maintainers cut releases from `main` by running the `Release` workflow manually
-(`workflow_dispatch`) with an explicit `vX.Y.Z` (or `vX.Y.Z-rc.N`) version:
+Maintainers cut releases from `main` by default via **auto-release** (`.github/workflows/auto-release.yml` -> `release.yml`), or manually via `workflow_dispatch` as a fallback:
 
+- **Default trigger**: push a maintainer commit to `main` whose first line is `release: vX.Y.Z` (or `release: vX.Y.Z-rc.N`), or merge a Release PR with that exact title (Squash or Merge commit). Optional trailers (`Release-Draft`, `Release-Base`, `Release-Docker`, `Release-Full-Matrix`, `Release-Gates`) are accepted in the commit body or PR description. Stable auto-releases require a non-empty `.github/release-notes/<version>.md`; RC auto-releases forbid one. Keep prep-only commits prefixed with `docs(release): ...`.
 - **Stable releases (`vX.Y.Z`)**: reuse a completed full `main` push CI run
   on the exact release SHA, or call the full CI workflow alongside packaging
   (also after light-only changes or with `run_gates=true`). Recheck that SHA
@@ -167,11 +167,11 @@ Maintainers cut releases from `main` by running the `Release` workflow manually
   blocks publication. `run_gates=false` does not bypass this rule. Cross-build CLI and desktop packages from `github.sha`,
   verify every staged binary and signed update manifest on a draft release
   before publishing atomically, and publish the multi-arch image to GHCR.
-- **Prereleases / RCs (`vX.Y.Z-rc.N`)**: dispatch directly from `main` with no
+- **Prereleases / RCs (`vX.Y.Z-rc.N`)**: push `release: vX.Y.Z-rc.N` directly to `main` (or merge a matching PR) with no
   prep PR required (no need to bump `internal/api/openapi.yaml` unless the API
   changed). By default RCs use the same CI policy and publish a versioned
-  Docker image without moving `latest`. Set `publish_docker=false` to skip it.
-  Only an explicit `run_gates=false` allows an RC with light, pending or absent
+  Docker image without moving `latest`. Set `Release-Docker: false` (or `publish_docker=false` on manual dispatch) to skip it.
+  Only an explicit `Release-Gates: false` / `run_gates=false` allows an RC with light, pending or absent
   push CI; known failures still block it.
 
 Release candidates default to the generated changelog. Leave `notes` unset:
