@@ -88,6 +88,7 @@ func (a *App) initPlayer() {
 	p.Send = a.sendPlayer
 	p.SwitchStream = a.switchPlayerStream
 	p.SwitchVideoQuality = a.switchVideoQuality
+	p.SwitchVideoAudio = a.switchVideoAudio
 	p.LoadVideoChoices = a.loadVideoChoices
 	p.ToggleVideoWindow = a.toggleVideoWindow
 	p.OnPaneChange = func(string) { a.syncPlayerSnapshot(true) }

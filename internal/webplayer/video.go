@@ -30,23 +30,26 @@ type videoCatalog struct {
 	video, region, account string
 	expires                time.Time
 	current                *mvstream.Catalog
+	keys                   *mvstream.KeyCache
 }
 
 func (c *videoCatalog) clear() {
 	c.mu.Lock()
 	c.current = nil
+	c.keys = nil
 	c.mu.Unlock()
 }
 
-func (c *videoCatalog) get(video, region, account string, now time.Time) *mvstream.Catalog {
+func (c *videoCatalog) get(video, region, account string, now time.Time) (*mvstream.Catalog, *mvstream.KeyCache) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.current == nil || c.video != video || c.region != region || c.account != account || !now.Before(c.expires) {
 		c.video, c.region, c.account = video, region, account
 		c.expires = now.Add(2 * time.Minute)
 		c.current = &mvstream.Catalog{}
+		c.keys = &mvstream.KeyCache{}
 	}
-	return c.current
+	return c.current, c.keys
 }
 
 func normalizeVideoQuality(raw string) string {
@@ -147,7 +150,8 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 	var enhanced VideoResolveResult
 	if !explicitClassic && req.Enhanced && s.cfg.EnhancedVideo != nil {
 		req.VideoID, req.Account, req.Storefront, req.Quality, req.StreamID = videoID, account, storefront, quality, streamID
-		hlsCtx := mvstream.WithCatalog(dispatchCtx, s.video.get(videoID, storefront, account, time.Now()))
+		cat, keys := s.video.get(videoID, storefront, account, time.Now())
+		hlsCtx := mvstream.WithKeyCache(mvstream.WithCatalog(dispatchCtx, cat), keys)
 		res, err := s.cfg.EnhancedVideo(hlsCtx, req)
 		enhanced = res
 		if ctx.Err() != nil {

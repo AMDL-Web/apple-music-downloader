@@ -60,7 +60,7 @@ type mvPair struct {
 
 // mvRenditions is shared with downloads. A failed variant must not leave a
 // video key or device selection behind for the next candidate.
-func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstream.MasterData, v hls.VideoVariant, devices []drm.LoadedDevice, audio string, catalog *mvstream.Catalog) (mvPair, error) {
+func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstream.MasterData, v hls.VideoVariant, devices []drm.LoadedDevice, audio, audioGroup string, catalog *mvstream.Catalog) (mvPair, error) {
 	fetch := func(uri string) (hls.EncryptedMediaPlaylist, error) {
 		body, err := fetchHLSText(ctx, d.hlsHTTPClient(), uri)
 		if err != nil {
@@ -68,7 +68,21 @@ func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstrea
 		}
 		return hls.ParseEncryptedMediaPlaylist(body, uri)
 	}
-	r, ok := hls.SelectMVAudioRendition(master.Playlist, v, hls.VideoAudioPolicy(audio))
+	var (
+		r  hls.MediaRendition
+		ok bool
+	)
+	if ag := strings.TrimSpace(audioGroup); ag != "" {
+		for _, cand := range master.Playlist.AudioRenditions("") {
+			if strings.EqualFold(strings.TrimSpace(cand.GroupID), ag) && strings.TrimSpace(cand.URI) != "" {
+				r, ok = cand, true
+				break
+			}
+		}
+	}
+	if !ok {
+		r, ok = hls.SelectMVAudioRendition(master.Playlist, v, hls.VideoAudioPolicy(audio))
+	}
 	if !ok || r.URI == "" {
 		return mvPair{}, errors.New("mv master playlist has no audio rendition")
 	}
@@ -93,17 +107,35 @@ func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstrea
 	if err != nil {
 		return mvPair{}, err
 	}
-	for _, dev := range compatibleDevicesForVariant(devices, v, p.video) {
-		p.videoKey, err = drm.AcquireContentKey(ctx, d.drmLive, id, p.video, dev)
-		if err == nil && len(p.videoKey) > 0 {
-			p.device = dev
-			break
+	keyCache := mvstream.KeyCacheFromContext(ctx)
+	compat := compatibleDevicesForVariant(devices, v, p.video)
+	// Prefer a compatible device whose key is already warm in the session
+	// cache so failover credentials don't pay a failing primary roundtrip on
+	// every quality switch.
+	if keyCache != nil {
+		for _, dev := range compat {
+			if ck := contentKeyCacheID(dev, p.video); ck != "" {
+				if cached, ok := keyCache.Peek(ck); ok && len(cached.Key) > 0 {
+					p.videoKey = cached.Key
+					p.device = dev
+					break
+				}
+			}
 		}
-		if ctx.Err() != nil || isAccountFatalError(err) {
-			return mvPair{}, err
-		}
-		if d.drmStore != nil {
-			d.drmStore.RecheckAfterRefusal(dev.Credential, err)
+	}
+	if len(p.videoKey) == 0 {
+		for _, dev := range compat {
+			p.videoKey, err = acquireContentKeyCached(ctx, d.drmLive, id, p.video, dev, keyCache)
+			if err == nil && len(p.videoKey) > 0 {
+				p.device = dev
+				break
+			}
+			if ctx.Err() != nil || isAccountFatalError(err) {
+				return mvPair{}, err
+			}
+			if d.drmStore != nil {
+				d.drmStore.RecheckAfterRefusal(dev.Credential, err)
+			}
 		}
 	}
 	fpOpts := amcore.FairPlayMusicVideoKeyOptions{
@@ -114,17 +146,12 @@ func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstrea
 	if len(p.videoKey) == 0 {
 		if fp, ok := d.fairPlayProvider(); ok && v.AllowsDRM(hls.FairPlayKeyFormat, false) {
 			if fpKey, hasFP := p.video.KeyFor(hls.FairPlayKeyFormat); hasFP && strings.TrimSpace(fpKey.URI) != "" {
-				km, fpErr := fp.AcquireFairPlayMusicVideoKey(ctx, id, fpKey.URI, fpOpts)
+				k, iv, fpErr := acquireFairPlayKeyCached(ctx, fp, id, fpKey.URI, fpOpts, keyCache)
 				if fpErr == nil {
-					k, iv := fairPlayKeyAndIV(km)
-					if len(k) > 0 {
-						p.videoKey, p.videoIV = k, iv
-						p.fairPlay = true
-						videoFPKeyURI = strings.TrimSpace(fpKey.URI)
-						err = nil
-					} else {
-						err = errors.New("fairplay returned empty video key material")
-					}
+					p.videoKey, p.videoIV = k, iv
+					p.fairPlay = true
+					videoFPKeyURI = strings.TrimSpace(fpKey.URI)
+					err = nil
 				} else {
 					if ctx.Err() != nil || isAccountFatalError(fpErr) {
 						return mvPair{}, fpErr
@@ -345,6 +372,81 @@ func rawHLSStreamOptions(master *hls.MasterPlaylist, caps drm.Capabilities, allo
 	return out
 }
 
+func rawHLSAudioOptions(master *hls.MasterPlaylist, aacOnly bool) []mvstream.AudioOption {
+	if master == nil {
+		return nil
+	}
+	groupCodec := make(map[string]string)
+	for _, v := range master.Variants {
+		if v.Audio == "" || groupCodec[v.Audio] != "" {
+			continue
+		}
+		_, ac := mvCodecs(master, v, v.Audio)
+		if ac != "" {
+			groupCodec[v.Audio] = ac
+		}
+	}
+	type bestRend struct {
+		rank    int
+		bitrate int
+		opt     mvstream.AudioOption
+	}
+	byFamily := make(map[string]bestRend)
+	for _, r := range master.AudioRenditions("") {
+		if strings.TrimSpace(r.URI) == "" || strings.TrimSpace(r.GroupID) == "" || r.IsSpatialDownmix() {
+			continue
+		}
+		codec := groupCodec[r.GroupID]
+		low := strings.ToLower(codec + " " + r.GroupID + " " + r.Name)
+		var family, label, codecShort string
+		var rank int
+		switch {
+		case strings.Contains(low, "ec-3") || strings.Contains(low, "ec+3") || strings.Contains(low, "atmos"):
+			if aacOnly {
+				continue
+			}
+			family, label, codecShort, rank = "atmos", "Dolby Atmos", "EC-3", 0
+		case strings.Contains(low, "ac-3") || strings.Contains(low, "ac3"):
+			if aacOnly {
+				continue
+			}
+			family, label, codecShort, rank = "ac3", "Dolby Digital 5.1", "AC-3", 1
+		default:
+			family, label, codecShort, rank = "aac", "Stereo AAC", "AAC", 2
+		}
+		br := r.BitrateHint()
+		spec := codecShort
+		if br > 0 {
+			spec = fmt.Sprintf("%s · %dk", codecShort, br)
+		}
+		cand := bestRend{
+			rank:    rank,
+			bitrate: br,
+			opt: mvstream.AudioOption{
+				GroupID:  r.GroupID,
+				Label:    label,
+				Spec:     spec,
+				Codec:    codec,
+				Channels: r.Channels,
+				Bitrate:  br,
+			},
+		}
+		if cur, exists := byFamily[family]; !exists || cand.bitrate > cur.bitrate {
+			byFamily[family] = cand
+		}
+	}
+	list := make([]bestRend, 0, len(byFamily))
+	for _, v := range byFamily {
+		list = append(list, v)
+	}
+	slices.SortStableFunc(list, func(a, b bestRend) int { return a.rank - b.rank })
+	out := make([]mvstream.AudioOption, len(list))
+	for i, it := range list {
+		out[i] = it.opt
+	}
+	return out
+}
+
 // ResolveHLSVideo resolves manifests only. Native and Wasm clients open
 // initialization and media segments directly, on demand.
 func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, cfg config.DownloadConfig) (mvstream.Result, error) {
@@ -365,6 +467,7 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 		return mvstream.Result{QualityLimit: cfg.MusicVideoQuality}, err
 	}
 	rawStreams := rawHLSStreamOptions(master.Playlist, caps, allowFairPlay, req.AVCOnly, req.AACOnly, cfg.MusicVideoAudio)
+	audioTracks := rawHLSAudioOptions(master.Playlist, req.AACOnly)
 
 	var available []string
 	var candidates []hls.VideoVariant
@@ -383,7 +486,7 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 	} else {
 		ordered, oerr := selectMVVideoVariantsWithFairPlay(master.Playlist.Variants, cfg, caps, allowFairPlay)
 		if oerr != nil && (!req.DiscoverOnly || len(rawStreams) == 0) {
-			return mvstream.Result{QualityLimit: cfg.MusicVideoQuality, Streams: rawStreams}, oerr
+			return mvstream.Result{QualityLimit: cfg.MusicVideoQuality, Streams: rawStreams, AudioTracks: audioTracks}, oerr
 		}
 		seen := make(map[string]bool)
 		for _, v := range ordered {
@@ -409,10 +512,10 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 		}
 	}
 	if req.DiscoverOnly && (len(available) > 0 || len(rawStreams) > 0) {
-		return mvstream.Result{Protocol: "hls", Available: available, Streams: rawStreams}, nil
+		return mvstream.Result{Protocol: "hls", Available: available, Streams: rawStreams, AudioTracks: audioTracks}, nil
 	}
 	if len(candidates) == 0 {
-		return mvstream.Result{Available: available, Streams: rawStreams, QualityLimit: cfg.MusicVideoQuality}, hls.ErrNoVariants
+		return mvstream.Result{Available: available, Streams: rawStreams, AudioTracks: audioTracks, QualityLimit: cfg.MusicVideoQuality}, hls.ErrNoVariants
 	}
 	var devs []drm.LoadedDevice
 	if d.drmStore != nil {
@@ -423,7 +526,7 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 		if err := ctx.Err(); err != nil {
 			return mvstream.Result{}, err
 		}
-		p, err := d.mvRenditions(ctx, req.VideoID, master, v, devs, cfg.MusicVideoAudio, catalog)
+		p, err := d.mvRenditions(ctx, req.VideoID, master, v, devs, cfg.MusicVideoAudio, req.AudioGroup, catalog)
 		if err != nil {
 			if ctx.Err() != nil || isAccountFatalError(err) {
 				return mvstream.Result{}, err
@@ -446,12 +549,12 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 			continue
 		}
 		return mvstream.Result{
-			Protocol: "hls", Quality: playbackTier(v), StreamID: "hls:" + v.URI, Codec: hlsVideoCodecLabel(vc), QualityLimit: cfg.MusicVideoQuality,
-			DurationMS: mvstream.TrackDuration(video).Milliseconds(), Available: available, Streams: rawStreams,
+			Protocol: "hls", Quality: playbackTier(v), StreamID: "hls:" + v.URI, AudioGroup: p.rendition.GroupID, Codec: hlsVideoCodecLabel(vc), QualityLimit: cfg.MusicVideoQuality,
+			DurationMS: mvstream.TrackDuration(video).Milliseconds(), Available: available, Streams: rawStreams, AudioTracks: audioTracks,
 			HLS: &mvstream.Plan{Video: video, Audio: audio, Bandwidth: v.Bandwidth},
 		}, nil
 	}
-	return mvstream.Result{Available: available, Streams: rawStreams, QualityLimit: cfg.MusicVideoQuality}, lastErr
+	return mvstream.Result{Available: available, Streams: rawStreams, AudioTracks: audioTracks, QualityLimit: cfg.MusicVideoQuality}, lastErr
 }
 
 func playbackTier(v hls.VideoVariant) string {

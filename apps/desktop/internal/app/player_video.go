@@ -45,6 +45,7 @@ type videoSession struct {
 	resolved                     listening.ResolvedVideo
 	requestedQuality             string
 	requestedStreamID            string
+	requestedAudioGroup          string
 	failure                      string
 	deadline                     time.Time
 	switchStart, opened, readyAt time.Time
@@ -111,6 +112,8 @@ func (a *App) stopVideoSessionOnly() {
 		a.view.Player.VideoQualities.Set(nil)
 		a.view.Player.VideoStreamID.Set("")
 		a.view.Player.VideoStreams.Set(nil)
+		a.view.Player.VideoAudioGroup.Set("")
+		a.view.Player.VideoAudioTracks.Set(nil)
 		a.view.Player.VideoChoicesLoading.Set(false)
 		a.view.Player.VideoSwitchFailed.Set(false)
 	}
@@ -129,10 +132,18 @@ func splitVideoTarget(target string) (quality, streamID string) {
 
 func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay bool) {
 	switching := quality != "" && a.player.video != nil && a.player.video.track.ID == track.ID
-	a.startVideoSource(mq, track, displayIndex, quality, resumePos, autoplay, true, switching)
+	var audioGroup string
+	if switching && a.player.video != nil {
+		audioGroup = a.player.video.resolved.AudioGroup
+	}
+	a.startVideoSourceWithAudio(mq, track, displayIndex, quality, audioGroup, resumePos, autoplay, true, switching)
 }
 
 func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay, enhanced, switching bool) {
+	a.startVideoSourceWithAudio(mq, track, displayIndex, quality, "", resumePos, autoplay, enhanced, switching)
+}
+
+func (a *App) startVideoSourceWithAudio(mq *mixedQueue, track listening.Track, displayIndex int, quality, audioGroup string, resumePos time.Duration, autoplay, enhanced, switching bool) {
 	lib := a.player.library
 	if lib == nil || a.view == nil || a.view.Player == nil {
 		return
@@ -148,15 +159,16 @@ func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayInd
 	ctx, cancel := context.WithCancel(context.Background())
 	a.player.sequence++
 	vs := &videoSession{
-		id:                a.player.sequence,
-		track:             track,
-		displayIndex:      displayIndex,
-		ctx:               ctx,
-		cancel:            cancel,
-		wantPlaying:       autoplay,
-		pendingSeek:       resumePos,
-		requestedQuality:  reqQuality,
-		requestedStreamID: reqStreamID,
+		id:                  a.player.sequence,
+		track:               track,
+		displayIndex:        displayIndex,
+		ctx:                 ctx,
+		cancel:              cancel,
+		wantPlaying:         autoplay,
+		pendingSeek:         resumePos,
+		requestedQuality:    reqQuality,
+		requestedStreamID:   reqStreamID,
+		requestedAudioGroup: strings.TrimSpace(audioGroup),
 	}
 	if switching {
 		a.beginVideoSwitch(vs)
@@ -177,17 +189,38 @@ func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayInd
 	}
 
 	var startup *mvstream.Startup
-	if switching {
+	var switchStartAt time.Duration
+	if switching && a.player.video != nil {
 		startup = a.player.video.resolved.Startup
+		if cur := a.player.video.sound(); cur != nil && cur.player != nil {
+			live := cur.player.Position()
+			if live > 2*time.Second {
+				if a.player.video.wantPlaying && cur.player.Playing() && !cur.player.Buffering() {
+					switchStartAt = live + 550*time.Millisecond
+				} else {
+					switchStartAt = live
+				}
+			}
+		}
 	}
 	if startup == nil {
 		startup = &mvstream.Startup{}
 	}
 	go func() {
-		resolved, err := lib.ResolveVideo(ctx, mvstream.Request{Storefront: track.Storefront, VideoID: track.ID, Quality: reqQuality, StreamID: reqStreamID, Enhanced: enhanced})
+		resolved, err := lib.ResolveVideo(ctx, mvstream.Request{
+			Storefront: track.Storefront,
+			VideoID:    track.ID,
+			Quality:    reqQuality,
+			StreamID:   reqStreamID,
+			AudioGroup: vs.requestedAudioGroup,
+			Enhanced:   enhanced,
+		})
 		resolvedAt := time.Now()
 		if resolved.Protocol == "hls" || resolved.Protocol == "classic" {
 			resolved.Startup = startup
+		}
+		if err == nil && resolved.Protocol == "hls" && switchStartAt > 0 {
+			resolved.StartAt = switchStartAt
 		}
 		var stopLoopback func()
 		openURL := resolved.MediaURL
@@ -345,11 +378,15 @@ func (a *App) publishVideo(vs *videoSession, mq *mixedQueue) {
 	p.Video.Set(vs.player)
 	p.VideoQuality.Set(vs.resolved.Quality)
 	p.VideoStreamID.Set(vs.resolved.StreamID)
+	p.VideoAudioGroup.Set(vs.resolved.AudioGroup)
 	if len(vs.resolved.Available) > 0 {
 		p.VideoQualities.Set(vs.resolved.Available)
 	}
 	if len(vs.resolved.Streams) > 0 {
 		p.VideoStreams.Set(mergeVideoStreams(p.VideoStreams.Peek(), vs.resolved.Streams))
+	}
+	if len(vs.resolved.AudioTracks) > 0 {
+		p.VideoAudioTracks.Set(vs.resolved.AudioTracks)
 	}
 	p.VideoChoicesLoading.Set(false)
 	a.startVideoTicker(vs, mq)
@@ -551,7 +588,7 @@ func (a *App) loadVideoChoices() {
 	}
 	p.VideoChoicesLoading.Set(true)
 	go func() {
-		choices, streams, err := lib.VideoStreamChoices(vs.ctx, vs.track, vs.resolved)
+		choices, streams, audioTracks, err := lib.VideoStreamChoices(vs.ctx, vs.track, vs.resolved)
 		a.postNoSync(func() {
 			if a.player.video != vs || a.quitting {
 				return
@@ -566,8 +603,29 @@ func (a *App) loadVideoChoices() {
 			if len(streams) > 0 {
 				p.VideoStreams.Set(streams)
 			}
+			if len(audioTracks) > 0 {
+				p.VideoAudioTracks.Set(audioTracks)
+			}
 		})
 	}()
+}
+
+func (a *App) switchVideoAudio(audioGroup string) {
+	vs := a.player.video
+	mq := a.player.mixed
+	ag := strings.TrimSpace(audioGroup)
+	if vs == nil || mq == nil || ag == "" || vs.resolved.Protocol != "hls" {
+		return
+	}
+	if strings.EqualFold(vs.resolved.AudioGroup, ag) {
+		a.cancelVideoSwitch()
+		return
+	}
+	target := vs.resolved.StreamID
+	if target == "" {
+		target = vs.resolved.Quality
+	}
+	a.startVideoSourceWithAudio(mq, vs.track, vs.displayIndex, target, ag, 0, vs.wantPlaying, true, true)
 }
 
 func (a *App) switchVideoQuality(quality string) {
@@ -641,6 +699,9 @@ func (a *App) beginVideoSwitch(v *videoSession) {
 	if v.requestedStreamID != "" {
 		p.VideoStreamID.Set(v.requestedStreamID)
 	}
+	if v.requestedAudioGroup != "" {
+		p.VideoAudioGroup.Set(v.requestedAudioGroup)
+	}
 	p.VideoSwitching.Set(true)
 	p.VideoSwitchFailed.Set(false)
 }
@@ -685,6 +746,7 @@ func (a *App) cancelVideoSwitch() {
 		}
 		a.view.Player.VideoQuality.Set(a.player.video.resolved.Quality)
 		a.view.Player.VideoStreamID.Set(a.player.video.resolved.StreamID)
+		a.view.Player.VideoAudioGroup.Set(a.player.video.resolved.AudioGroup)
 		a.view.Player.NextVideo.Set(nil)
 		a.view.Player.VideoSwitching.Set(false)
 		next.close()
@@ -789,14 +851,26 @@ func (a *App) pollVideoSwitch(next *videoSession, mq *mixedQueue) {
 	h := &next.handoff
 	if next.readyAt.IsZero() {
 		next.readyAt = now
-		// On macOS/Windows, pre-Ready seeks can be dropped, so prime the first
-		// HLS/Classic seek with full startup lead right as Ready() fires.
+		// On macOS/Windows, pre-Ready seeks can be dropped. If #EXT-X-START
+		// already landed the decoder near the live clock, let align() accept or
+		// briefly hold without issuing a redundant seek; otherwise prime now.
 		if runtime.GOOS != "linux" && h.started.IsZero() && next.resolved.Protocol != "local" && advancing {
-			next.primeVideoSwitch(now, old.sound())
-			if !vp.Playing() {
-				vp.Play()
+			live := old.sound().player.Position()
+			if next.resolved.StartAt > 0 && position >= live-150*time.Millisecond && position <= live+1500*time.Millisecond {
+				h.hls = next.resolved.Protocol == "hls"
+				h.started = now
+				h.target = max(0, position-40*time.Millisecond)
+				h.lead = max(300*time.Millisecond, position-live)
+				if !vp.Playing() {
+					vp.Play()
+				}
+			} else {
+				next.primeVideoSwitch(now, old.sound())
+				if !vp.Playing() {
+					vp.Play()
+				}
+				return
 			}
-			return
 		}
 	}
 	seek, hold, ready := h.align(now, old.sound().player.Position(), position, advancing)
@@ -821,7 +895,10 @@ func (a *App) pollVideoSwitch(next *videoSession, mq *mixedQueue) {
 			a.startVideoTrack(mq, old.track, old.displayIndex, next.requestedQuality, 0, old.wantPlaying)
 			return
 		}
-		keepSound := advancing && old.resolved.Protocol != "local" && next.resolved.Protocol != "local"
+		// When changing audio tracks on HLS, always crossfade to the new audio
+		// rather than keeping the old audio player pinned.
+		audioChanged := next.requestedAudioGroup != "" && !strings.EqualFold(old.resolved.AudioGroup, next.resolved.AudioGroup)
+		keepSound := advancing && !audioChanged && old.resolved.Protocol != "local" && next.resolved.Protocol != "local"
 		if advancing && !keepSound {
 			if h.fade.IsZero() {
 				h.fade = now

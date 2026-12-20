@@ -26,13 +26,24 @@ func StartHLSVideoLoopback(ctx context.Context, resolved ResolvedVideo) (string,
 	if err != nil {
 		return "", nil, err
 	}
+	var startSec float64
+	if total := reader.Duration(); resolved.StartAt > 2*time.Second && total > 2*time.Second {
+		clamped := min(resolved.StartAt, total-time.Second)
+		if clamped > 2*time.Second {
+			startSec = clamped.Seconds()
+		}
+	}
 	mux := http.NewServeMux()
+	var startTag string
+	if startSec > 0 {
+		startTag = fmt.Sprintf("#EXT-X-START:TIME-OFFSET=%.3f,PRECISE=YES\n", startSec)
+	}
 	master := fmt.Sprintf(`#EXTM3U
 #EXT-X-VERSION:7
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Default",DEFAULT=YES,AUTOSELECT=YES,URI="audio/index.m3u8"
+%s#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Default",DEFAULT=YES,AUTOSELECT=YES,URI="audio/index.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=%d,CODECS="%s,%s",AUDIO="audio"
 video/index.m3u8
-`, max(1, p.Bandwidth), p.Video.Codec, p.Audio.Codec)
+`, startTag, max(1, p.Bandwidth), p.Video.Codec, p.Audio.Codec)
 	servePlaylist := func(route, body string) {
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
@@ -43,9 +54,26 @@ video/index.m3u8
 	// Bound memory and outstanding CDN requests even if the host issues
 	// speculative requests during a rapid sequence of seeks.
 	slots := make(chan struct{}, 4)
+	guardedRead := func(src *mvstream.TrackReader) func(context.Context, int) ([]byte, error) {
+		return func(rctx context.Context, i int) ([]byte, error) {
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			case <-rctx.Done():
+				return nil, rctx.Err()
+			}
+			// A slot may be released while the parent cancellation is
+			// still propagating to the individual HTTP requests.
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return src.Read(rctx, i)
+		}
+	}
 	serveTrack := func(name string, track mvstream.Track, src *mvstream.TrackReader, window *videoPreroll) {
 		root := "/" + name + "/"
-		servePlaylist(root+"index.m3u8", vodPlaylist(track))
+		read := guardedRead(src)
+		servePlaylist(root+"index.m3u8", vodPlaylist(track, startSec))
 		mux.HandleFunc("GET "+root+"init.mp4", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", name+"/mp4")
 			http.ServeContent(w, r, "init.mp4", time.Time{}, bytes.NewReader(src.Init()))
@@ -57,18 +85,7 @@ video/index.m3u8
 				http.NotFound(w, r)
 				return
 			}
-			select {
-			case slots <- struct{}{}:
-				defer func() { <-slots }()
-			case <-r.Context().Done():
-				return
-			}
-			// A slot may be released while the parent cancellation is
-			// still propagating to the individual HTTP requests.
-			if ctx.Err() != nil {
-				return
-			}
-			data, err := window.read(r.Context(), i, src.Read)
+			data, err := window.read(r.Context(), i, read)
 			if err != nil {
 				http.Error(w, "media segment unavailable", http.StatusBadGateway)
 				return
@@ -77,12 +94,29 @@ video/index.m3u8
 			http.ServeContent(w, r, n+".m4s", time.Time{}, bytes.NewReader(data))
 		})
 	}
-	video, audio := &videoPreroll{budget: 12 << 20}, &videoPreroll{budget: 2 << 20}
+	video, audio := &videoPreroll{budget: 16 << 20}, &videoPreroll{budget: 2 << 20}
 	serveTrack("video", p.Video, reader.Video, video)
 	serveTrack("audio", p.Audio, reader.Audio, audio)
 	url, stop, err := startVideoLoopback(ctx, mux, "master.m3u8")
 	if err != nil {
 		return "", nil, err
+	}
+	// When switching mid-playback, prefetch the target video & audio segment
+	// immediately while the native decoder parses the master playlist and init
+	// segments, so AVPlayer hits decrypted memory instead of waiting on CDN.
+	if startSec > 0 {
+		prefetch := func(track mvstream.Track, src *mvstream.TrackReader, window *videoPreroll) {
+			idx := trackSegmentAt(track, startSec)
+			if idx < 0 || idx >= len(track.Segments) {
+				return
+			}
+			read := guardedRead(src)
+			go func() {
+				_, _ = window.read(ctx, idx, read)
+			}()
+		}
+		prefetch(p.Video, reader.Video, video)
+		prefetch(p.Audio, reader.Audio, audio)
 	}
 	// Release even if the engine stops requesting fragments while paused.
 	expire := func() { video.expire(); audio.expire() }
@@ -90,20 +124,41 @@ video/index.m3u8
 	return url, func() { timer.Stop(); expire(); stop() }, nil
 }
 
+func trackSegmentAt(track mvstream.Track, sec float64) int {
+	if len(track.Segments) == 0 || sec <= 0 {
+		return 0
+	}
+	var elapsed float64
+	for i, seg := range track.Segments {
+		next := elapsed + seg.Duration
+		if sec < next {
+			return i
+		}
+		elapsed = next
+	}
+	return len(track.Segments) - 1
+}
+
 // Native engines can request the same fragments again when an early seek
-// lands. Keep only completed responses, private to this track and decoder.
-// Don't couple concurrent requests: canceling a speculative read must not
-// abort the seek that replaces it.
+// lands, or immediately after a background switch prefetch starts. Deduplicate
+// concurrent fetches without coupling caller cancellations.
 type videoPreroll struct {
 	mu           sync.Mutex
 	expired      bool
 	budget, used int
 	parts        []prerollPart
+	inflight     map[int]*prerollFlight
 }
 
 type prerollPart struct {
 	index int
 	data  []byte
+}
+
+type prerollFlight struct {
+	done chan struct{}
+	data []byte
+	err  error
 }
 
 func (w *videoPreroll) expire() {
@@ -129,32 +184,57 @@ func (w *videoPreroll) read(ctx context.Context, i int, fetch func(context.Conte
 			return part.data, nil
 		}
 	}
+	if f := w.inflight[i]; f != nil {
+		w.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-f.done:
+			if f.err == nil && len(f.data) > 0 {
+				return f.data, nil
+			}
+			// Previous flight failed or was canceled; retry on our own context.
+			return fetch(ctx, i)
+		}
+	}
+	if w.inflight == nil {
+		w.inflight = make(map[int]*prerollFlight)
+	}
+	flight := &prerollFlight{done: make(chan struct{})}
+	w.inflight[i] = flight
 	w.mu.Unlock()
+
 	data, err := fetch(ctx, i)
-	if err != nil || len(data) == 0 || cap(data) > w.budget || ctx.Err() != nil {
-		return data, err
-	}
+	flight.data, flight.err = data, err
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.expired || slices.ContainsFunc(w.parts, func(p prerollPart) bool { return p.index == i }) {
-		return data, nil
+	if w.inflight[i] == flight {
+		delete(w.inflight, i)
 	}
-	for len(w.parts) >= 8 || w.used+cap(data) > w.budget {
-		w.used -= cap(w.parts[0].data)
-		w.parts = slices.Delete(w.parts, 0, 1)
+	close(flight.done)
+	if err == nil && len(data) > 0 && cap(data) <= w.budget && ctx.Err() == nil && !w.expired &&
+		!slices.ContainsFunc(w.parts, func(p prerollPart) bool { return p.index == i }) {
+		for len(w.parts) >= 8 || w.used+cap(data) > w.budget {
+			w.used -= cap(w.parts[0].data)
+			w.parts = slices.Delete(w.parts, 0, 1)
+		}
+		w.parts = append(w.parts, prerollPart{i, data})
+		w.used += cap(data)
 	}
-	w.parts = append(w.parts, prerollPart{i, data})
-	w.used += cap(data)
-	return data, nil
+	w.mu.Unlock()
+	return data, err
 }
 
-func vodPlaylist(track mvstream.Track) string {
+func vodPlaylist(track mvstream.Track, startSec float64) string {
 	var longest float64
 	for _, s := range track.Segments {
 		longest = max(longest, s.Duration)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%.0f\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"init.mp4\"\n", math.Ceil(longest))
+	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%.0f\n#EXT-X-PLAYLIST-TYPE:VOD\n", math.Ceil(longest))
+	if startSec > 0 {
+		fmt.Fprintf(&b, "#EXT-X-START:TIME-OFFSET=%.3f,PRECISE=YES\n", startSec)
+	}
+	b.WriteString("#EXT-X-MAP:URI=\"init.mp4\"\n")
 	for i, s := range track.Segments {
 		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%d.m4s\n", s.Duration, i)
 	}

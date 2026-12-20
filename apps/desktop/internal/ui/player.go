@@ -72,9 +72,12 @@ type Playback struct {
 	VideoQualities                    *ui.Signal[[]string]
 	VideoStreamID                     *ui.Signal[string]
 	VideoStreams                      *ui.Signal[[]playerrpc.VideoStreamOption]
+	VideoAudioGroup                   *ui.Signal[string]
+	VideoAudioTracks                  *ui.Signal[[]playerrpc.VideoAudioOption]
 	VideoChoicesLoading               *ui.Signal[bool]
 	LoadVideoChoices                  func()
 	SwitchVideoQuality                func(string)
+	SwitchVideoAudio                  func(string)
 	Fullscreen                        *ui.Signal[bool]
 	ToggleFullscreen                  func()
 }
@@ -100,6 +103,8 @@ func NewPlayback() *Playback {
 		VideoQualities:      ui.NewSignalFunc([]string(nil), slices.Equal),
 		VideoStreamID:       ui.NewSignal(""),
 		VideoStreams:        ui.NewSignalFunc([]playerrpc.VideoStreamOption(nil), slices.Equal),
+		VideoAudioGroup:     ui.NewSignal(""),
+		VideoAudioTracks:    ui.NewSignalFunc([]playerrpc.VideoAudioOption(nil), slices.Equal),
 		VideoChoicesLoading: ui.NewSignal(false),
 		Fullscreen:          ui.NewSignal(false),
 	}
@@ -509,6 +514,8 @@ func (p *Playback) Clear() {
 	p.VideoQualities.Set(nil)
 	p.VideoStreamID.Set("")
 	p.VideoStreams.Set(nil)
+	p.VideoAudioGroup.Set("")
+	p.VideoAudioTracks.Set(nil)
 	p.VideoChoicesLoading.Set(false)
 	p.applyStatus(listening.Status{})
 }

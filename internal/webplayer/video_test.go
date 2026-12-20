@@ -193,9 +193,10 @@ func TestVideoCatalogScope(t *testing.T) {
 	t.Parallel()
 	var c videoCatalog
 	now := time.Now()
-	one := c.get("1", "jp", "A", now)
-	if c.get("1", "jp", "A", now.Add(time.Second)) != one {
-		t.Fatal("warm title lost")
+	one, keysOne := c.get("1", "jp", "A", now)
+	got, gotKeys := c.get("1", "jp", "A", now.Add(time.Second))
+	if got != one || gotKeys != keysOne {
+		t.Fatal("warm title or key cache lost")
 	}
 	for _, change := range []struct {
 		id, sf, account string
@@ -203,10 +204,10 @@ func TestVideoCatalogScope(t *testing.T) {
 	}{
 		{"2", "jp", "A", now}, {"2", "us", "A", now}, {"2", "us", "B", now}, {"2", "us", "B", now.Add(3 * time.Minute)},
 	} {
-		next := c.get(change.id, change.sf, change.account, change.when)
-		if next == one {
+		next, nextKeys := c.get(change.id, change.sf, change.account, change.when)
+		if next == one || nextKeys == keysOne {
 			t.Fatalf("reused after %+v", change)
 		}
-		one = next
+		one, keysOne = next, nextKeys
 	}
 }

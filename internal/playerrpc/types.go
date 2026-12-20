@@ -84,6 +84,7 @@ type VideoResolveRequest struct {
 	Storefront   string `json:"storefront,omitempty"`
 	Quality      string `json:"quality,omitempty"`
 	StreamID     string `json:"stream_id,omitempty"`
+	AudioGroup   string `json:"audio_group,omitempty"`
 	Preview      bool   `json:"preview,omitempty"`
 	Enhanced     bool   `json:"enhanced,omitempty"`
 	AVCOnly      bool   `json:"avc_only,omitempty"`
@@ -140,21 +141,34 @@ type VideoStreamOption struct {
 	DRM        string  `json:"drm,omitempty"`
 }
 
+// VideoAudioOption describes one independent HLS audio rendition offered by a
+// music video's master playlist (e.g. Dolby Atmos, Dolby Digital 5.1, Stereo AAC).
+type VideoAudioOption struct {
+	GroupID  string `json:"group_id"`
+	Label    string `json:"label"`
+	Spec     string `json:"spec,omitempty"`
+	Codec    string `json:"codec,omitempty"`
+	Channels string `json:"channels,omitempty"`
+	Bitrate  int    `json:"bitrate,omitempty"`
+}
+
 // VideoResolveResult describes a resolved direct-CDN music video playback plan.
 type VideoResolveResult struct {
-	Protocol   string              `json:"protocol"`
-	Flavor     string              `json:"flavor,omitempty"`
-	Quality    string              `json:"quality,omitempty"`
-	StreamID   string              `json:"stream_id,omitempty"`
-	Codec      string              `json:"codec,omitempty"`
-	DurationMS int64               `json:"duration_ms,omitempty"`
-	MediaURL   string              `json:"media_url,omitempty"`
-	FileSize   int64               `json:"file_size,omitempty"`
-	Keys       []VideoClassicKey   `json:"keys,omitempty"`
-	PreviewURL string              `json:"preview_url,omitempty"`
-	Available  []string            `json:"available,omitempty"`
-	Streams    []VideoStreamOption `json:"streams,omitempty"`
-	HLS        *VideoPlan          `json:"hls,omitempty"`
+	Protocol    string              `json:"protocol"`
+	Flavor      string              `json:"flavor,omitempty"`
+	Quality     string              `json:"quality,omitempty"`
+	StreamID    string              `json:"stream_id,omitempty"`
+	AudioGroup  string              `json:"audio_group,omitempty"`
+	Codec       string              `json:"codec,omitempty"`
+	DurationMS  int64               `json:"duration_ms,omitempty"`
+	MediaURL    string              `json:"media_url,omitempty"`
+	FileSize    int64               `json:"file_size,omitempty"`
+	Keys        []VideoClassicKey   `json:"keys,omitempty"`
+	PreviewURL  string              `json:"preview_url,omitempty"`
+	Available   []string            `json:"available,omitempty"`
+	Streams     []VideoStreamOption `json:"streams,omitempty"`
+	AudioTracks []VideoAudioOption  `json:"audio_tracks,omitempty"`
+	HLS         *VideoPlan          `json:"hls,omitempty"`
 	// Internal server-side cap for Classic fallback; never serialized over RPC.
 	QualityLimit string `json:"-"`
 }

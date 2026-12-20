@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
+	"amdl/internal/playerrpc"
 )
 
 type wideVideoFrame struct{ image.Image }
@@ -317,5 +319,129 @@ func TestStandaloneVideoDetailHeroHasBottomLeftPlayButton(t *testing.T) {
 	}
 	if !p.expanded.Peek() {
 		t.Fatalf("expected hero play button to open video cinema stage")
+	}
+}
+
+func TestPartitionVideoStreamsSeparatesDynamicRangeAndCodec(t *testing.T) {
+	t.Parallel()
+	streams := []playerrpc.VideoStreamOption{
+		{ID: "local", Protocol: "local", Quality: "local", Label: "Local"},
+		{ID: "hls:4k-hdr-hi", Protocol: "hls", Quality: "2160p", Width: 3840, Height: 2160, VideoCodec: "hvc1.2.4.L150.B0", VideoRange: "PQ", Bandwidth: 24_000_000},
+		{ID: "hls:4k-hdr-lo", Protocol: "hls", Quality: "2160p", Width: 3840, Height: 2160, VideoCodec: "hvc1.2.4.L150.B0", VideoRange: "PQ", Bandwidth: 16_000_000},
+		{ID: "hls:4k-sdr-hi", Protocol: "hls", Quality: "2160p", Width: 3840, Height: 2160, VideoCodec: "hvc1.1.6.L150.90", VideoRange: "SDR", Bandwidth: 20_000_000},
+		{ID: "hls:1080-hevc-hdr", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "hvc1.2.4.L120.B0", VideoRange: "PQ", Bandwidth: 12_000_000},
+		{ID: "hls:1080-avc-hi", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "avc1.640028", VideoRange: "SDR", Bandwidth: 10_000_000},
+		{ID: "hls:1080-avc-lo", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "avc1.640028", VideoRange: "SDR", Bandwidth: 6_000_000},
+		{ID: "classic:1080", Protocol: "classic", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "avc1", Bandwidth: 9_000_000},
+	}
+
+	primary, extra := partitionVideoStreams(streams, "hls:4k-hdr-hi")
+	gotPrimary := make([]string, 0, len(primary))
+	for _, s := range primary {
+		gotPrimary = append(gotPrimary, s.ID)
+	}
+	wantPrimary := []string{"local", "hls:4k-hdr-hi", "hls:4k-sdr-hi", "hls:1080-hevc-hdr", "hls:1080-avc-hi", "classic:1080"}
+	if strings.Join(gotPrimary, ",") != strings.Join(wantPrimary, ",") {
+		t.Fatalf("primary = %v, want %v", gotPrimary, wantPrimary)
+	}
+	if len(extra) != 2 || extra[0].ID != "hls:4k-hdr-lo" || extra[1].ID != "hls:1080-avc-lo" {
+		t.Fatalf("extra = %+v, want [hls:4k-hdr-lo, hls:1080-avc-lo]", extra)
+	}
+
+	// Selecting a lower-bitrate non-primary stream promotes it into primary so the active row is always visible.
+	primary2, extra2 := partitionVideoStreams(streams, "hls:1080-avc-lo")
+	var sawActive bool
+	for _, s := range primary2 {
+		if s.ID == "hls:1080-avc-lo" {
+			sawActive = true
+		}
+	}
+	if !sawActive || len(extra2) != 1 || extra2[0].ID != "hls:4k-hdr-lo" {
+		t.Fatalf("active secondary stream not promoted: primary=%+v extra=%+v", primary2, extra2)
+	}
+}
+
+func TestVideoQualityPopoverMoreSubviewAudioTracksAndEscape(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+
+	var switchedStream, switchedAudio string
+	p.SwitchVideoQuality = func(sel string) { switchedStream = sel }
+	p.SwitchVideoAudio = func(group string) { switchedAudio = group }
+	p.Send = func(string, float64) {}
+
+	track := listening.Track{ID: "1875787678", Title: "HDR MV", Artist: "Artist", Duration: 3 * time.Minute, IsVideo: true}
+	p.Begin([]listening.Track{track}, listening.Start{Index: 0})
+	p.expanded.Set(true)
+	p.VideoQuality.Set("1080p")
+	p.VideoStreamID.Set("hls:1080-hdr-hi")
+	p.VideoStreams.Set([]playerrpc.VideoStreamOption{
+		{ID: "hls:1080-hdr-hi", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "hvc1.2.4.L120.B0", VideoRange: "PQ", Bandwidth: 12_000_000},
+		{ID: "hls:1080-hdr-lo", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "hvc1.2.4.L120.B0", VideoRange: "PQ", Bandwidth: 7_500_000},
+		{ID: "hls:1080-sdr-hi", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "avc1.640028", VideoRange: "SDR", Bandwidth: 9_000_000},
+	})
+	p.VideoAudioGroup.Set("audio-atmos")
+	p.VideoAudioTracks.Set([]playerrpc.VideoAudioOption{
+		{GroupID: "audio-atmos", Label: "Dolby Atmos", Spec: "768 kbps"},
+		{GroupID: "audio-stereo", Label: "AAC", Spec: "256 kbps"},
+	})
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	for range 25 {
+		tt.Frame()
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	// Open Liquid Glass quality popover.
+	if err := tt.Click(locales.PlayerVideoQuality()); err != nil {
+		t.Fatalf("click quality badge: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Dolby Atmos"); !ok {
+		t.Fatalf("expected orthogonal HLS audio track row in outer menu; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("AAC"); err != nil {
+		t.Fatalf("click AAC audio track: %v", err)
+	}
+	tt.Frame()
+	if switchedAudio != "audio-stereo" {
+		t.Fatalf("switchedAudio = %q, want audio-stereo", switchedAudio)
+	}
+
+	// Re-open, navigate to "More" subview, and select secondary stream.
+	if err := tt.Click(locales.PlayerVideoQuality()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.PlayerMoreCodecs()); err != nil {
+		t.Fatalf("click More subview: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("1920×1080 · HEVC · 7.5M"); err != nil {
+		t.Fatalf("click secondary stream in More subview: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if switchedStream != "hls:1080-hdr-lo" {
+		t.Fatalf("switchedStream = %q, want hls:1080-hdr-lo", switchedStream)
+	}
+
+	// Escape while popover is open must close only the popover and keep player expanded.
+	if err := tt.Click(locales.PlayerVideoQuality()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	for range 15 {
+		tt.Frame()
+		tt.Advance(20 * time.Millisecond)
+	}
+	if !p.expanded.Peek() {
+		t.Fatal("Escape collapsed the video player instead of only dismissing the open quality popover")
 	}
 }

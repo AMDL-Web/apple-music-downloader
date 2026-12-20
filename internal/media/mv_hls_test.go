@@ -621,8 +621,8 @@ audio-seg1.m4s
 	}
 
 	// The same policy and credential failover must work without the file
-	// pipeline, including independent audio selection and random access.
-	catCtx := mvstream.WithCatalog(t.Context(), &mvstream.Catalog{})
+	// pipeline, including independent audio selection, key caching, and random access.
+	catCtx := mvstream.WithKeyCache(mvstream.WithCatalog(t.Context(), &mvstream.Catalog{}), &mvstream.KeyCache{})
 	req := mvstream.Request{VideoID: mv.ID, Quality: "best", Enhanced: true, DiscoverOnly: true}
 	beforeCalls = len(live.licenseCalls)
 	masters.Store(0)
@@ -631,14 +631,24 @@ audio-seg1.m4s
 	if err != nil || menu.HLS != nil || len(menu.Available) == 0 || len(live.licenseCalls) != beforeCalls || audios.Load() != 0 {
 		t.Fatalf("menu prepared streams: %v %v", menu.Available, err)
 	}
+	if len(menu.AudioTracks) == 0 {
+		t.Fatalf("expected menu to advertise HLS audio tracks, got none")
+	}
 	req.DiscoverOnly, req.Quality = false, "2160p"
 	res, err := d.ResolveHLSVideo(catCtx, req, cfg.Download)
 	if err != nil || res.HLS == nil || res.Quality != "2160p" || res.HLS.Audio.Codec != "ec-3" ||
 		!bytes.Equal(res.HLS.Video.Key, videoCK) || !bytes.Equal(res.HLS.Audio.Key, audioCK) {
 		t.Fatalf("resolve enhanced video: quality %q, err %v", res.Quality, err)
 	}
+	if res.AudioGroup == "" || len(res.AudioTracks) == 0 {
+		t.Fatalf("expected AudioGroup & AudioTracks populated, got group=%q tracks=%+v", res.AudioGroup, res.AudioTracks)
+	}
+	callsAfterFirst := len(live.licenseCalls)
 	if _, err := d.ResolveHLSVideo(catCtx, req, cfg.Download); err != nil || masters.Load() != 1 || audios.Load() != 1 {
 		t.Fatalf("repeated selection: masters=%d audio=%d err=%v", masters.Load(), audios.Load(), err)
+	}
+	if len(live.licenseCalls) != callsAfterFirst {
+		t.Fatalf("key cache did not reuse licenses: before=%d after=%d", callsAfterFirst, len(live.licenseCalls))
 	}
 	reader, err := mvstream.Open(t.Context(), srv.Client(), res.HLS)
 	if err != nil {

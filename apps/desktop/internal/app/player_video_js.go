@@ -861,6 +861,8 @@ func (a *App) stopVideoSessionOnly() {
 		a.view.Player.VideoQualities.Set(nil)
 		a.view.Player.VideoStreamID.Set("")
 		a.view.Player.VideoStreams.Set(nil)
+		a.view.Player.VideoAudioGroup.Set("")
+		a.view.Player.VideoAudioTracks.Set(nil)
 		a.view.Player.VideoChoicesLoading.Set(false)
 	}
 }
@@ -1323,9 +1325,13 @@ func (a *App) publishWebVideo(mq *mixedQueue, w *webVideoPlayer) {
 	p.Video.Set(w.vp)
 	p.VideoQuality.Set(w.resolved.Quality)
 	p.VideoStreamID.Set(w.resolved.StreamID)
+	p.VideoAudioGroup.Set(w.resolved.AudioGroup)
 	p.VideoQualities.Set(w.resolved.Available)
 	if len(w.resolved.Streams) > 0 {
 		p.VideoStreams.Set(w.resolved.Streams)
+	}
+	if len(w.resolved.AudioTracks) > 0 {
+		p.VideoAudioTracks.Set(w.resolved.AudioTracks)
 	}
 	p.NextVideo.Set(nil)
 	p.VideoSwitching.Set(false)
@@ -1445,3 +1451,5 @@ func (a *App) switchVideoQuality(quality string) {
 	}
 	a.startVideoTrack(mq, wvp.track, wvp.displayIndex, quality, pos, a.player.videoWantPlaying)
 }
+
+func (a *App) switchVideoAudio(string) {}

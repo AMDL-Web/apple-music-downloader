@@ -10909,6 +10909,9 @@ components:
         stream_id:
           type: string
           description: Optional exact raw stream identifier returned in streams[].id (e.g. hls:<uri> or classic:<flavor>).
+        audio_group:
+          type: string
+          description: Optional HLS audio GROUP-ID returned in audio_tracks[].group_id.
         preview:
           type: boolean
           description: Request only the official preview, bypassing both full playback paths.
@@ -10995,6 +10998,22 @@ components:
           type: string
         drm:
           type: string
+    PlayerVideoAudioOption:
+      type: object
+      required: [group_id, label]
+      properties:
+        group_id:
+          type: string
+        label:
+          type: string
+        spec:
+          type: string
+        codec:
+          type: string
+        channels:
+          type: string
+        bitrate:
+          type: integer
     PlayerVideoResolveResponse:
       type: object
       required: [protocol]
@@ -11018,6 +11037,8 @@ components:
         quality:
           type: string
         stream_id:
+          type: string
+        audio_group:
           type: string
         codec:
           type: string
@@ -11043,6 +11064,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PlayerVideoStreamOption'
+        audio_tracks:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerVideoAudioOption'
     ThemeColors:
       type: object
       required: [ground, surface, fg, muted, accent]

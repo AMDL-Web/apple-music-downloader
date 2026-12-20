@@ -27,22 +27,25 @@ import (
 
 // ResolvedVideo is a local file, enhanced HLS, Classic MP4 or preview.
 type ResolvedVideo struct {
-	Protocol   string // "local", "hls", "classic", "preview"
-	LocalPath  string
-	Flavor     string
-	Quality    string // "local", "2160p", "1080p", "720p", "480p", "sd", "preview"
-	StreamID   string // exact stream identifier ("local", "hls:<uri>", "classic:<flavor>")
-	Codec      string
-	Duration   time.Duration
-	MediaURL   string
-	FileSize   int64
-	Keys       map[string]amclassic.TrackKey
-	Available  []string
-	Streams    []mvstream.StreamOption
-	HLS        *mvstream.Plan
-	Startup    *mvstream.Startup
-	CanResume  func() bool
-	HTTPClient *http.Client
+	Protocol    string // "local", "hls", "classic", "preview"
+	LocalPath   string
+	Flavor      string
+	Quality     string // "local", "2160p", "1080p", "720p", "480p", "sd", "preview"
+	StreamID    string // exact stream identifier ("local", "hls:<uri>", "classic:<flavor>")
+	AudioGroup  string // active HLS audio GROUP-ID when Protocol == "hls"
+	Codec       string
+	Duration    time.Duration
+	StartAt     time.Duration // optional mid-stream switch start hint (#EXT-X-START + prefetch)
+	MediaURL    string
+	FileSize    int64
+	Keys        map[string]amclassic.TrackKey
+	Available   []string
+	Streams     []mvstream.StreamOption
+	AudioTracks []mvstream.AudioOption
+	HLS         *mvstream.Plan
+	Startup     *mvstream.Startup
+	CanResume   func() bool
+	HTTPClient  *http.Client
 }
 
 // VideoError categorizes video playback resolution failures into the desktop
@@ -136,10 +139,11 @@ func (l *Library) VideoChoices(parent context.Context, track Track, current Reso
 }
 
 // VideoStreamChoices probes every obtainable raw stream (local file + raw
-// HLS variants + raw Classic assets) when the stream picker opens.
-func (l *Library) VideoStreamChoices(parent context.Context, track Track, current ResolvedVideo) ([]string, []mvstream.StreamOption, error) {
+// HLS variants + raw Classic assets) and available HLS audio renditions when
+// the stream picker opens.
+func (l *Library) VideoStreamChoices(parent context.Context, track Track, current ResolvedVideo) ([]string, []mvstream.StreamOption, []mvstream.AudioOption, error) {
 	if current.Protocol == "preview" {
-		return current.Available, current.Streams, nil
+		return current.Available, current.Streams, current.AudioTracks, nil
 	}
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
@@ -153,7 +157,7 @@ func (l *Library) VideoStreamChoices(parent context.Context, track Track, curren
 		defer rb.users.Done()
 		defer context.AfterFunc(rb.ctx, cancel)()
 		if rb.player == nil {
-			return current.Available, current.Streams, nil
+			return current.Available, current.Streams, current.AudioTracks, nil
 		}
 		res, err = rb.player.ResolveVideo(ctx, mvstream.Request{
 			Storefront:   track.Storefront,
@@ -164,7 +168,7 @@ func (l *Library) VideoStreamChoices(parent context.Context, track Track, curren
 	} else {
 		b := l.acquire()
 		if b == nil {
-			return current.Available, current.Streams, nil
+			return current.Available, current.Streams, current.AudioTracks, nil
 		}
 		defer b.users.Done()
 		defer context.AfterFunc(b.ctx, cancel)()
@@ -184,6 +188,7 @@ func (l *Library) VideoStreamChoices(parent context.Context, track Track, curren
 
 	var tiers []string
 	var streams []mvstream.StreamOption
+	var audioTracks []mvstream.AudioOption
 	if localOpt != nil {
 		tiers = append(tiers, "local")
 		streams = append(streams, *localOpt)
@@ -204,6 +209,7 @@ func (l *Library) VideoStreamChoices(parent context.Context, track Track, curren
 				streams = append(streams, s)
 			}
 		}
+		audioTracks = res.AudioTracks
 	}
 	if len(tiers) == 0 {
 		tiers = current.Available
@@ -211,7 +217,10 @@ func (l *Library) VideoStreamChoices(parent context.Context, track Track, curren
 	if len(streams) == 0 {
 		streams = current.Streams
 	}
-	return tiers, streams, err
+	if len(audioTracks) == 0 {
+		audioTracks = current.AudioTracks
+	}
+	return tiers, streams, audioTracks, err
 }
 
 // ResolveVideo prefers local files before consulting the same control plane
@@ -301,19 +310,21 @@ func mapVideoResult(res mvstream.Result, hc *http.Client, err error) (ResolvedVi
 	}
 
 	return ResolvedVideo{
-		Protocol:   res.Protocol,
-		Flavor:     res.Flavor,
-		Quality:    res.Quality,
-		StreamID:   res.StreamID,
-		Codec:      res.Codec,
-		Duration:   time.Duration(res.DurationMS) * time.Millisecond,
-		MediaURL:   res.MediaURL,
-		FileSize:   res.FileSize,
-		Keys:       keys,
-		Available:  res.Available,
-		Streams:    res.Streams,
-		HTTPClient: hc,
-		HLS:        res.HLS,
+		Protocol:    res.Protocol,
+		Flavor:      res.Flavor,
+		Quality:     res.Quality,
+		StreamID:    res.StreamID,
+		AudioGroup:  res.AudioGroup,
+		Codec:       res.Codec,
+		Duration:    time.Duration(res.DurationMS) * time.Millisecond,
+		MediaURL:    res.MediaURL,
+		FileSize:    res.FileSize,
+		Keys:        keys,
+		Available:   res.Available,
+		Streams:     res.Streams,
+		AudioTracks: res.AudioTracks,
+		HTTPClient:  hc,
+		HLS:         res.HLS,
 	}, nil
 }
 

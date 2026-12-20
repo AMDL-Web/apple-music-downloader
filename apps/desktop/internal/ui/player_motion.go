@@ -291,9 +291,9 @@ func modeKey(key string, on func() bool, press func(), glyph func(*ui.Animated))
 	return b
 }
 
-func (p *Playback) shuffleKey() {
+func (p *Playback) shuffleKey() ui.Element {
 	on := func() bool { return p.State.Get().Shuffle }
-	modeKey("shuffle", on, func() { p.Send("shuffle", onValue(!p.State.Peek().Shuffle)) }, func(selected *ui.Animated) {
+	return modeKey("shuffle", on, func() { p.Send("shuffle", onValue(!p.State.Peek().Shuffle)) }, func(selected *ui.Animated) {
 		// Separate the two paths briefly, then interlock them again.
 		for i, ic := range []*ui.SVG{icShuffleDown, icShuffleUp} {
 			ui.Icon(ic).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(18), transportHover(),
@@ -305,7 +305,7 @@ func (p *Playback) shuffleKey() {
 	}).Label(locales.PlayerShuffle())
 }
 
-func (p *Playback) repeatKey() {
+func (p *Playback) repeatKey() ui.Element {
 	c := ui.Current()
 	repeat := func() int { return p.State.Get().Repeat }
 	one := func() bool { return repeat() == 1 }
@@ -315,7 +315,7 @@ func (p *Playback) repeatKey() {
 	ui.Watch(repeat, func(_, _ int) {
 		turns.Animate(turns.Target()+1, controlMotion(c, "Repeat", modeMotion))
 	})
-	modeKey("repeat", func() bool { return repeat() != 0 }, func() {
+	return modeKey("repeat", func() bool { return repeat() != 0 }, func() {
 		p.Send("repeat", float64((p.State.Peek().Repeat+2)%3))
 	}, func(selected *ui.Animated) {
 		mark := ui.AnimateTo(func() float32 { return pick[float32](one(), 1, 0) }, ctxSlowed(c, modeMotion))
@@ -369,7 +369,7 @@ func (p *Playback) transportIcon(size float32, ink s.Color) {
 
 // A click advances one triangle. The leading tip shrinks away as the
 // trailing one takes its place and a new tip grows from the other edge.
-func (p *Playback) skipKey(key, label string, edge, size float32, ink s.Color, direction float32, press func()) {
+func (p *Playback) skipKey(key, label string, edge, size float32, ink s.Color, direction float32, press func()) ui.Element {
 	ic := icSkipRight
 	if direction < 0 {
 		ic = icSkipLeft
@@ -418,6 +418,7 @@ func (p *Playback) skipKey(key, label string, edge, size float32, ink s.Color, d
 			})
 		})
 	})
+	return b
 }
 
 func (a *App) deckCover(width func() float32, progress *ui.Animated, visible func() bool) func() ui.Rect {

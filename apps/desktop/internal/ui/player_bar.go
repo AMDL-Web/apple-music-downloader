@@ -80,7 +80,8 @@ func (a *App) playerSlot(gap ui.Element) {
 					}).Style(
 						s.Width(s.Fill), s.AspectRatio(p.videoAspect), s.MaxHeight(220), s.MarginBottom(6),
 						s.Radius(radiusControl-2), s.Overflow(s.Clip),
-						s.Background(s.Hex("#0B0D12")), s.Cursor(s.CursorPointer),
+						s.Background(s.Hex("#0B0D12")), s.BorderWidth(1), s.BorderColor(lightCoverBorder()),
+						s.Cursor(s.CursorPointer),
 						s.Align(s.Center), s.Justify(s.Center),
 						s.When(p.present.Get, s.Opacity(0)),
 					)

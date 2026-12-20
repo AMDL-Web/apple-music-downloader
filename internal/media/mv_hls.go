@@ -115,7 +115,7 @@ func (d *Downloader) DownloadHLSMusicVideo(
 
 	var lastErr error
 	for _, variant := range ordered {
-		pair, err := d.mvRenditions(ctx, adamID, master, variant, devs, cfg.MusicVideoAudio, nil)
+		pair, err := d.mvRenditions(ctx, adamID, master, variant, devs, cfg.MusicVideoAudio, "", nil)
 		if err != nil {
 			if ctx.Err() != nil || isAccountFatalError(err) {
 				return nil, err
@@ -204,6 +204,62 @@ func compatibleDevicesForVariant(devs []drm.LoadedDevice, v hls.VideoVariant, pl
 	return out
 }
 
+func contentKeyCacheID(dev drm.LoadedDevice, pl hls.EncryptedMediaPlaylist) string {
+	format := dev.Credential.Kind.KeyFormat()
+	dk, ok := pl.KeyFor(format)
+	if !ok {
+		return ""
+	}
+	return "drm:" + dev.Credential.ID + ":" + format + ":" + strings.TrimSpace(dk.URI)
+}
+
+// acquireContentKeyCached reuses an already-unwrapped external DRM key for
+// the same (keyFormat, keyURI, credentialID) during the active playback session.
+func acquireContentKeyCached(
+	ctx context.Context,
+	live drm.LiveProvider,
+	adamID string,
+	pl hls.EncryptedMediaPlaylist,
+	dev drm.LoadedDevice,
+	cache *mvstream.KeyCache,
+) ([]byte, error) {
+	ck := contentKeyCacheID(dev, pl)
+	if ck == "" {
+		return drm.AcquireContentKey(ctx, live, adamID, pl, dev)
+	}
+	res, err := cache.Load(ctx, ck, func() (mvstream.CachedKey, error) {
+		k, err := drm.AcquireContentKey(ctx, live, adamID, pl, dev)
+		if err != nil {
+			return mvstream.CachedKey{}, err
+		}
+		return mvstream.CachedKey{Key: k}, nil
+	})
+	return res.Key, err
+}
+
+func acquireFairPlayKeyCached(
+	ctx context.Context,
+	fp fairPlayMVKeyProvider,
+	adamID, keyURI string,
+	opts amcore.FairPlayMusicVideoKeyOptions,
+	cache *mvstream.KeyCache,
+) ([]byte, []byte, error) {
+	uri := strings.TrimSpace(keyURI)
+	ck := "fp:" + uri
+	res, err := cache.Load(ctx, ck, func() (mvstream.CachedKey, error) {
+		km, err := fp.AcquireFairPlayMusicVideoKey(ctx, adamID, uri, opts)
+		if err != nil {
+			return mvstream.CachedKey{}, err
+		}
+		k, iv := fairPlayKeyAndIV(km)
+		if len(k) == 0 {
+			return mvstream.CachedKey{}, errors.New("fairplay returned empty key material")
+		}
+		return mvstream.CachedKey{Key: k, IV: iv}, nil
+	})
+	return res.Key, res.IV, err
+}
+
 func acquireAudioKey(
 	ctx context.Context,
 	live drm.LiveProvider,
@@ -217,6 +273,7 @@ func acquireAudioKey(
 	if len(pl.Keys) == 0 {
 		return nil, nil, nil
 	}
+	keyCache := mvstream.KeyCacheFromContext(ctx)
 	tryFairPlay := func() ([]byte, []byte, error) {
 		fp, ok := live.(fairPlayMVKeyProvider)
 		if !ok || live == nil || !live.HasReadyAccount() {
@@ -226,15 +283,7 @@ func acquireAudioKey(
 		if !ok || strings.TrimSpace(fpKey.URI) == "" {
 			return nil, nil, nil
 		}
-		km, err := fp.AcquireFairPlayMusicVideoKey(ctx, adamID, fpKey.URI, fpOpts)
-		if err != nil {
-			return nil, nil, err
-		}
-		key, iv := fairPlayKeyAndIV(km)
-		if len(key) == 0 {
-			return nil, nil, errors.New("fairplay returned empty audio key material")
-		}
-		return key, iv, nil
+		return acquireFairPlayKeyCached(ctx, fp, adamID, fpKey.URI, fpOpts, keyCache)
 	}
 	var lastErr error
 	if preferFairPlay {
@@ -259,7 +308,7 @@ func acquireAudioKey(
 		}
 	}
 	for _, dev := range tryOrder {
-		k, err := drm.AcquireContentKey(ctx, live, adamID, pl, dev)
+		k, err := acquireContentKeyCached(ctx, live, adamID, pl, dev, keyCache)
 		if err == nil && len(k) > 0 {
 			return k, nil, nil
 		}
@@ -611,7 +660,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	tier := hlsVideoTierLabel(variant.EffectiveHeight())
 	outCodec := hlsVideoCodecLabel(variant.Codecs)
 
-	pair, err := d.mvRenditions(liveCtx, r.song.ID, source.master, variant, source.devices, d.cfg.Download.MusicVideoAudio, nil)
+	pair, err := d.mvRenditions(liveCtx, r.song.ID, source.master, variant, source.devices, d.cfg.Download.MusicVideoAudio, "", nil)
 	if err != nil {
 		if ctx.Err() != nil || isAccountFatalError(err) {
 			return true, err
