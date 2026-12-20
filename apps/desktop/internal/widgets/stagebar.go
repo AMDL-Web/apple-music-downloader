@@ -251,6 +251,23 @@ func (d *stageDraw) fillSeg() {
 }
 
 func paintStripedFill(p *ui.Painter, vals **shader.Values, r ui.Rect, base style.Color, shift float32) {
+	if p.Accelerated() {
+		paintStripedFillShader(p, vals, r, base, shift)
+		return
+	}
+	// Software/CPU renderers run fragment shaders in MyGo's Go interpreter
+	// (~15x slower than direct raster paths); use native CPU path bands there.
+	p.Fill(r, base, 0)
+	p.Clip(r, 0, func() {
+		var path ui.Path
+		for x := r.X - r.H - stripePeriod + shift; x < r.X+r.W+r.H; x += stripePeriod {
+			path.Reset().MoveTo(x, r.Y+r.H).LineTo(x+4, r.Y+r.H).LineTo(x+4+r.H, r.Y).LineTo(x+r.H, r.Y).Close()
+			p.FillPath(&path, stripeInk)
+		}
+	})
+}
+
+func paintStripedFillShader(p *ui.Painter, vals **shader.Values, r ui.Rect, base style.Color, shift float32) {
 	if *vals == nil {
 		*vals = stageStripeShader.NewValues()
 	}
