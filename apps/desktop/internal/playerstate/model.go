@@ -16,14 +16,18 @@ type Origin struct {
 }
 
 type Start struct {
-	IDs          []string
-	Index        int
-	Order        []int         // optional display order (occurrence indices); nil rebuilds from Shuffle
-	Position     time.Duration // optional initial resume position for the starting track
-	Files        map[string][]string
-	FileBitrates map[string]int // encoded bits per second, by completed file
-	Cache        string
-	Volume       float64
+	IDs   []string
+	Index int
+	Order []int // optional display order (occurrence indices); nil rebuilds from Shuffle
+	// StreamOverrides stores explicit in-player stream choices by queue
+	// occurrence. An absent entry means that AudioPreferences.Stream remains
+	// the default for that occurrence.
+	StreamOverrides map[int]StreamSwitch
+	Position        time.Duration // optional initial resume position for the starting track
+	Files           map[string][]string
+	FileBitrates    map[string]int // encoded bits per second, by completed file
+	Cache           string
+	Volume          float64
 	AudioPreferences
 	Shuffle    bool
 	Repeat     int

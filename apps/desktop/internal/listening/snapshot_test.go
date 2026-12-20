@@ -5,13 +5,16 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"amdl/apps/desktop/internal/playerstate"
 )
 
 func TestSnapshotRoundTripPreservesShuffledOrderAndMetadata(t *testing.T) {
 	t.Parallel()
 	origin := Origin{Kind: OriginPlaylist, ID: "p.123", CatalogID: "pl.123", Version: "v1"}
 	tracks := []Track{
-		{Entry: "row-0", ID: "101", Title: "First", Artist: "A", Album: "Alb", Cover: "c1", Storefront: "jp", Account: "acc1", Duration: 3 * time.Minute, Origin: origin},
+		{Entry: "row-0", ID: "101", Title: "First", Artist: "A", Album: "Alb", Cover: "c1", Storefront: "jp", Account: "acc1", Duration: 3 * time.Minute, Origin: origin,
+			StreamOverride: playerstate.StreamSwitch{Slot: playerstate.SlotAtmosEC3}},
 		{Entry: "row-1", ID: "202", Title: "Second", Artist: "B", Album: "Alb", Cover: "c2", Storefront: "jp", Account: "acc1", Duration: 4 * time.Minute, Origin: origin},
 		{Entry: "row-2", ID: "101", Title: "First (Live)", Artist: "A", Album: "Live", Cover: "c3", Storefront: "us", Account: "acc2", Duration: 5 * time.Minute, Origin: Origin{Kind: OriginAlbum, ID: "999"}},
 	}

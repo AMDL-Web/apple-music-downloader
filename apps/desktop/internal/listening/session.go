@@ -126,7 +126,13 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 		player.WithActivity(sink),
 		player.WithQualityFor(func(song amsdk.Song) (string, playback.QualityPolicy) {
 			if ov := src.override.Load(); ov != nil && ov.song == song.CatalogID && playerstate.IsPlayableOnlineSlot(ov.sw.Slot) {
-				return ov.sw.Slot, playback.QualityPolicy{Mode: playback.Strict}
+				if ov.strict {
+					return ov.sw.Slot, playback.QualityPolicy{Mode: playback.Strict}
+				}
+				return ov.sw.Slot, playback.QualityPolicy{Mode: playback.QualityMode(prefs.Stream.Policy)}
+			}
+			if ov := src.preference.Load(); ov != nil && playerstate.IsPlayableOnlineSlot(ov.sw.Slot) {
+				return ov.sw.Slot, playback.QualityPolicy{Mode: playback.QualityMode(prefs.Stream.Policy)}
 			}
 			return stream.Load().(playerstate.Stream).Rendition()
 		}),
@@ -218,9 +224,43 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 	}
 	q := playOrder{repeat: player.RepeatMode(start.Repeat)}
 	q.restore(len(start.IDs), start.Index, start.Shuffle, start.Order)
+	overrides := make(map[int]playerstate.StreamSwitch, len(start.StreamOverrides))
+	for occurrence, target := range start.StreamOverrides {
+		if occurrence >= 0 && occurrence < len(start.IDs) && playerstate.IsKnownStreamSlot(target.Slot) {
+			overrides[occurrence] = target
+		}
+	}
+	var inherited *playerstate.StreamSwitch
+	overrideFor := func(index int) *streamOverride {
+		if index < 0 || index >= len(q.order) {
+			return nil
+		}
+		occurrence := q.order[index]
+		target, ok := overrides[occurrence]
+		strict := true
+		if !ok && inherited != nil {
+			target, ok = *inherited, true
+			strict = false
+		}
+		if !ok {
+			return nil
+		}
+		return &streamOverride{song: start.IDs[occurrence], sw: target, strict: strict}
+	}
 	playAt := func(index int, position time.Duration, override *streamOverride) {
 		p.Stop()
+		if override == nil {
+			override = overrideFor(index)
+		}
 		src.override.Store(override)
+		if override != nil {
+			target := override.sw
+			inherited = &target
+			src.preference.Store(&streamOverride{sw: target})
+		} else {
+			inherited = nil
+			src.preference.Store(nil)
+		}
 		songs := q.rotate(start.IDs, index)
 		output.plan.Store(q.snapshot())
 		open(-1, func(ctx context.Context) error { return p.PlayAt(ctx, position, songs...) })
@@ -232,12 +272,15 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 	var switchID uint64
 	var switched <-chan error
 	var cancelSwitch context.CancelFunc
+	var pendingOverride *playerstate.StreamSwitch
+	var pendingOccurrence int
 	retireSwitch := func() {
 		if cancelSwitch != nil {
 			cancelSwitch()
 			cancelSwitch = nil
 		}
 		switched = nil
+		pendingOverride = nil
 	}
 	defer retireSwitch()
 	applyPreferences := func(next playerstate.AudioPreferences) error {
@@ -290,9 +333,11 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 			retireSwitch()
 			switchID = c.SwitchID
 			target := *c.StreamSwitch
+			occurrence := q.order[index]
 			if s.Token == 0 || s.Failed {
 				// Only a failed or not-yet-open selection has no live voice.
-				playAt(index, 0, &streamOverride{song: s.Song.CatalogID, sw: target})
+				overrides[occurrence] = target
+				playAt(index, 0, &streamOverride{song: s.Song.CatalogID, sw: target, strict: true})
 				return nil
 			}
 			quality, policy := prefs.Stream.Rendition()
@@ -303,6 +348,8 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 			stage, cancel := context.WithTimeout(ctx, 45*time.Second)
 			result := make(chan error, 1)
 			switched, cancelSwitch = result, cancel
+			pendingOverride = &target
+			pendingOccurrence = occurrence
 			starts.Go(func() {
 				defer cancel()
 				result <- p.SwitchRendition(stage, s.Token, r)
@@ -330,8 +377,10 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 			p.Engine().Pause()
 			retireSwitch()
 			// Prefer native skips: Next can claim an in-flight prefetch.
-			if target != index && q.step(s.Index, delta) == q.slot(target) {
+			if target != index && overrideFor(target) == nil && q.step(s.Index, delta) == q.slot(target) {
 				src.override.Store(nil)
+				inherited = nil
+				src.preference.Store(nil)
 				open(s.Index, skip)
 			} else {
 				playAt(target, 0, nil)
@@ -434,6 +483,14 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 			}
 			p.Engine().SetVolume(v)
 		case err := <-switched:
+			if err == nil && pendingOverride != nil {
+				overrides[pendingOccurrence] = *pendingOverride
+				src.override.Store(&streamOverride{song: s.Song.CatalogID, sw: *pendingOverride})
+				target := *pendingOverride
+				inherited = &target
+				src.preference.Store(&streamOverride{sw: *pendingOverride})
+				_ = p.SetRepeat(q.repeat) // refresh a prefetched successor with the inherited quality
+			}
 			retireSwitch()
 			if err != nil && !errors.Is(err, context.Canceled) {
 				switchFailure = playbackFailure(err)

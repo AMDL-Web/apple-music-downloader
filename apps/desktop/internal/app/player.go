@@ -40,6 +40,20 @@ type session struct {
 	clearResolver atomic.Bool
 }
 
+func streamOverridesForTracks(tracks []listening.Track) map[int]playerstate.StreamSwitch {
+	var overrides map[int]playerstate.StreamSwitch
+	for i, track := range tracks {
+		if !playerstate.IsKnownStreamSlot(track.StreamOverride.Slot) {
+			continue
+		}
+		if overrides == nil {
+			overrides = make(map[int]playerstate.StreamSwitch)
+		}
+		overrides[i] = track.StreamOverride
+	}
+	return overrides
+}
+
 func (a *App) playerVolume() float64 {
 	if !a.player.hasInitialVolume {
 		return listening.DefaultVolume
@@ -387,6 +401,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	a.player.sequence++
 	start.Cache, start.Volume = a.playerCache(), a.playerVolume()
 	start.AudioPreferences = a.playerPreferences(a.settings.AudioPreferences)
+	start.StreamOverrides = streamOverridesForTracks(queue)
 	if start.Origin == (listening.Origin{}) {
 		start.Origin = queue[index].Origin
 	}
@@ -457,6 +472,11 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 						a.log.Warn("player switch failed", "reason", playerFailureClass(st.SwitchFailure))
 					} else {
 						a.log.Debug("player switch complete", "slot", playerstate.SlotOfStatus(st), "position_ms", st.Position.Milliseconds())
+						if slot := playerstate.SlotOfStatus(st); slot != "" {
+							if p.RememberStream(playerstate.StreamSwitch{Slot: slot, LocalIndex: st.Signal.LocalIndex}) {
+								a.syncPlayerSnapshot(true)
+							}
+						}
 					}
 					p.SwitchingStream.Set("")
 				}

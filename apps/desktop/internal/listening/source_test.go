@@ -88,6 +88,33 @@ func TestPrepareDownloadedSongOffline(t *testing.T) {
 	}
 }
 
+func TestSourceSessionPreferenceCarriesToFollowingSongs(t *testing.T) {
+	t.Parallel()
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg required to generate a local M4A")
+	}
+	dir := t.TempDir()
+	song := filepath.Join(dir, "song.m4a")
+	if out, err := exec.CommandContext(t.Context(), ffmpeg, "-nostdin", "-loglevel", "error",
+		"-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "1", "-c:a", "alac", song).CombinedOutput(); err != nil {
+		t.Fatalf("generate M4A: %v: %s", err, out)
+	}
+	src := newSource(fixtureSession("", "123", "456"), Start{
+		Cache: t.TempDir(), Files: map[string][]string{"123": {song}, "456": {song}},
+	})
+	src.preference.Store(&streamOverride{sw: playerstate.StreamSwitch{Slot: playerstate.SlotAtmosEC3}})
+	if _, _, ok := src.Lookup("456", "atmos-ec3"); ok {
+		t.Fatal("inherited online quality did not bypass the following song's local file")
+	}
+	src.preference.Store(&streamOverride{sw: playerstate.StreamSwitch{Slot: playerstate.SlotLocal}})
+	dl, _, ok := src.Lookup("456", "hires")
+	if !ok {
+		t.Fatal("inherited local quality did not apply to the following song")
+	}
+	dl.Close()
+}
+
 func TestPrepareDownloadedFLACOffline(t *testing.T) {
 	t.Parallel()
 	ffmpeg, err := exec.LookPath("ffmpeg")
