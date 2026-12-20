@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
+	"amdl/internal/playerrpc"
 )
 
 var (
@@ -34,6 +35,49 @@ func videoQualityBadgeLabel(q string) string {
 		}
 		return "MV"
 	}
+}
+
+func videoStreamTriggerLabel(quality, streamID string, streams []playerrpc.VideoStreamOption) (string, bool) {
+	if streamID != "" {
+		for _, opt := range streams {
+			if opt.ID == streamID {
+				q := strings.ToLower(strings.TrimSpace(opt.Quality))
+				gold := q == "2160p" || q == "4k"
+				switch opt.Protocol {
+				case "local":
+					return locales.PlayerLocal(), false
+				case "classic":
+					if opt.Quality != "" {
+						return "Classic " + videoQualityBadgeLabel(opt.Quality), false
+					}
+					return "Classic", false
+				case "hls":
+					if opt.Height > 0 {
+						return "HLS " + videoQualityBadgeLabel(opt.Quality), gold
+					}
+					return "HLS", gold
+				}
+			}
+		}
+	}
+	q := strings.ToLower(strings.TrimSpace(quality))
+	return videoQualityBadgeLabel(quality), q == "2160p" || q == "4k"
+}
+
+func videoStreamsKey(streams []playerrpc.VideoStreamOption) string {
+	if len(streams) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, opt := range streams {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(opt.ID)
+		b.WriteByte('\t')
+		b.WriteString(opt.Label)
+	}
+	return b.String()
 }
 
 func (p *Playback) videoAspect() float32 {
@@ -331,7 +375,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 				// Right zone: quality pill, queue, PiP, fullscreen.
 				ui.Row().Style(s.Width(func() s.Length { return s.Px(sideZoneWidth()) }), s.NoShrink(true), s.Align(s.Center), s.Justify(s.End), s.Gap(2)).Children(func() {
 					ui.Show(func() bool {
-						return p.VideoQuality.Get() != "" || len(p.VideoQualities.Get()) > 0
+						return p.VideoQuality.Get() != "" || p.VideoStreamID.Get() != "" || len(p.VideoStreams.Get()) > 0 || len(p.VideoQualities.Get()) > 0
 					}, func() {
 						type qualityTag struct {
 							label string
@@ -352,12 +396,8 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 							ui.Animate(deckTouch),
 						).Children(func() {
 							ui.DynamicOn(func() qualityTag {
-								raw := p.VideoQuality.Get()
-								q := strings.ToLower(strings.TrimSpace(raw))
-								return qualityTag{
-									label: videoQualityBadgeLabel(raw),
-									gold:  q == "2160p" || q == "4k",
-								}
+								lbl, gold := videoStreamTriggerLabel(p.VideoQuality.Get(), p.VideoStreamID.Get(), p.VideoStreams.Get())
+								return qualityTag{label: lbl, gold: gold}
 							}, func(qt qualityTag) {
 								ui.Box().Style(s.When(p.VideoSwitching.Get, s.Opacity(.48))).Children(func() {
 									if !qt.gold {
@@ -412,8 +452,11 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		})
 	})
 
-	// Upward quality tier popover anchored above the floating capsule's quality button.
-	ui.Show(func() bool { return qualityOpen.Get() && len(p.VideoQualities.Get()) > 0 }, func() {
+	// Upward stream/quality popover anchored above the floating capsule's button.
+	ui.Show(func() bool {
+		return qualityOpen.Get() && (len(p.VideoStreams.Get()) > 0 || len(p.VideoQualities.Get()) > 0)
+	}, func() {
+		hasRaw := func() bool { return len(p.VideoStreams.Get()) > 0 }
 		ui.Column().Key("player-video-quality-menu").Style(
 			s.Position(s.Absolute),
 			s.Bottom(112),
@@ -421,50 +464,107 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 				dw := drawerW() * split()
 				stageW := c.Size().Get().Width - dw
 				capW := capsuleWidth()
+				if hasRaw() {
+					return s.Px(dw + max(24, (stageW-capW)/2) + 24)
+				}
 				return s.Px(dw + max(24, (stageW-capW)/2) + 114)
 			}),
-			s.MinWidth(114), s.Padding(6), s.Gap(2), s.Radius(12),
+			s.MinWidth(func() s.Length {
+				if hasRaw() {
+					return s.Px(380)
+				}
+				return s.Px(114)
+			}),
+			s.MaxWidth(640),
+			s.MaxHeight(360),
+			s.Padding(6), s.Gap(2), s.Radius(12),
 			s.Background(s.Hex("#141720").Alpha(0.95)),
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(0.14)),
 			s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: -4, Color: s.RGBA(0, 0, 0, 0.52)}),
 		).Children(func() {
-			ui.DynamicOn(func() string { return strings.Join(p.VideoQualities.Get(), ",") }, func(joined string) {
-				if joined == "" {
-					return
-				}
-				tiers := strings.Split(joined, ",")
-				for i, tier := range tiers {
-					if i == 1 && tiers[0] == "local" {
-						ui.Text(locales.PlayerOnline()).Style(s.Padding(4, 12), s.FontSize(11), s.TextColor(deckMuted))
-					}
-					t := tier
-					selected := func() bool { return strings.EqualFold(p.VideoQuality.Get(), t) }
-					ui.ButtonBase().Key("video-tier-"+t).Label(videoQualityBadgeLabel(t)).OnClick(func() {
-						qualityOpen.Set(false)
-						if p.SwitchVideoQuality != nil && (!selected() || p.VideoSwitching.Peek()) {
-							p.SwitchVideoQuality(t)
-						}
-					}).Style(
-						s.Width(s.Fill), s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(8),
-						s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(deckWash)),
-						s.When(selected, s.Background(deckWhite.Alpha(0.18))),
-					).Children(func() {
-						ui.Text(videoQualityBadgeLabel(t)).Style(
-							s.FontSize(12.5), s.FontWeight(600), s.TextColor(deckWhite), s.SingleLine(true),
-						)
-					})
-				}
-				if joined == "local" {
-					ui.Row().Style(s.Height(30), s.Align(s.Center), s.Padding(0, 12), s.Gap(6)).Children(func() {
-						ui.Show(p.VideoChoicesLoading.Get, func() {
-							ui.Text(locales.PlayerOnline()).Style(s.FontSize(12), s.TextColor(deckMuted))
-							ui.Spinner().Style(s.FontSize(12), s.TextColor(deckMuted))
-						}, func() {
-							ui.Text(locales.PlayerVideoUnavailable()).Style(s.FontSize(12), s.TextColor(deckMuted))
+			ui.Show(hasRaw, func() {
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(320)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						ui.DynamicOn(func() string { return videoStreamsKey(p.VideoStreams.Get()) }, func(sig string) {
+							if sig == "" {
+								return
+							}
+							streams := p.VideoStreams.Peek()
+							for _, opt := range streams {
+								item := opt
+								selected := func() bool {
+									cur := p.VideoStreamID.Get()
+									if cur != "" {
+										return cur == item.ID
+									}
+									return strings.EqualFold(p.VideoQuality.Get(), item.Quality)
+								}
+								ui.ButtonBase().Key("video-stream-"+item.ID).Label(item.Label).OnClick(func() {
+									qualityOpen.Set(false)
+									if p.SwitchVideoQuality != nil && (!selected() || p.VideoSwitching.Peek()) {
+										p.SwitchVideoQuality(item.ID)
+									}
+								}).Style(
+									s.Width(s.Fill), s.Height(28), s.Padding(0, 10, 0, 10), s.Radius(7),
+									s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(deckWash)),
+									s.When(selected, s.Background(deckWhite.Alpha(0.18))),
+								).Children(func() {
+									ui.Text(item.Label).TooltipTruncated().Style(
+										s.Font(MonoFont), s.FontSize(11.5), s.FontFeatures("tnum"),
+										s.TextColor(deckWhite), s.SingleLine(true), s.Ellipsis("…"),
+										s.Grow(1), s.Shrink(1), s.MinWidth(0),
+									)
+								})
+							}
 						})
 					})
-				}
+				})
+				ui.Show(p.VideoChoicesLoading.Get, func() {
+					ui.Row().Style(s.Height(26), s.Align(s.Center), s.Padding(0, 10), s.Gap(6)).Children(func() {
+						ui.Text(locales.PlayerOnline()).Style(s.FontSize(11.5), s.TextColor(deckMuted))
+						ui.Spinner().Style(s.FontSize(11.5), s.TextColor(deckMuted))
+					})
+				})
+			}, func() {
+				ui.DynamicOn(func() string { return strings.Join(p.VideoQualities.Get(), ",") }, func(joined string) {
+					if joined == "" {
+						return
+					}
+					tiers := strings.Split(joined, ",")
+					for i, tier := range tiers {
+						if i == 1 && tiers[0] == "local" {
+							ui.Text(locales.PlayerOnline()).Style(s.Padding(4, 12), s.FontSize(11), s.TextColor(deckMuted))
+						}
+						t := tier
+						selected := func() bool { return strings.EqualFold(p.VideoQuality.Get(), t) }
+						ui.ButtonBase().Key("video-tier-"+t).Label(videoQualityBadgeLabel(t)).OnClick(func() {
+							qualityOpen.Set(false)
+							if p.SwitchVideoQuality != nil && (!selected() || p.VideoSwitching.Peek()) {
+								p.SwitchVideoQuality(t)
+							}
+						}).Style(
+							s.Width(s.Fill), s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(8),
+							s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(deckWash)),
+							s.When(selected, s.Background(deckWhite.Alpha(0.18))),
+						).Children(func() {
+							ui.Text(videoQualityBadgeLabel(t)).Style(
+								s.FontSize(12.5), s.FontWeight(600), s.TextColor(deckWhite), s.SingleLine(true),
+							)
+						})
+					}
+					if joined == "local" {
+						ui.Row().Style(s.Height(30), s.Align(s.Center), s.Padding(0, 12), s.Gap(6)).Children(func() {
+							ui.Show(p.VideoChoicesLoading.Get, func() {
+								ui.Text(locales.PlayerOnline()).Style(s.FontSize(12), s.TextColor(deckMuted))
+								ui.Spinner().Style(s.FontSize(12), s.TextColor(deckMuted))
+							}, func() {
+								ui.Text(locales.PlayerVideoUnavailable()).Style(s.FontSize(12), s.TextColor(deckMuted))
+							})
+						})
+					}
+				})
 			})
 		})
 	})

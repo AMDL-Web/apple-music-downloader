@@ -10773,6 +10773,9 @@ components:
         quality:
           type: string
           description: "best (default), 2160p (4k), 1080p, 720p or 480p."
+        stream_id:
+          type: string
+          description: Optional exact raw stream identifier returned in streams[].id (e.g. hls:<uri> or classic:<flavor>).
         preview:
           type: boolean
           description: Request only the official preview, bypassing both full playback paths.
@@ -10827,6 +10830,38 @@ components:
           type: string
         iv:
           type: string
+    PlayerVideoStreamOption:
+      type: object
+      required: [id, protocol, label]
+      properties:
+        id:
+          type: string
+        protocol:
+          type: string
+        label:
+          type: string
+        quality:
+          type: string
+        width:
+          type: integer
+        height:
+          type: integer
+        frame_rate:
+          type: number
+        video_codec:
+          type: string
+        audio_codec:
+          type: string
+        video_range:
+          type: string
+        bandwidth:
+          type: integer
+        hdcp:
+          type: string
+        allowed_cpc:
+          type: string
+        drm:
+          type: string
     PlayerVideoResolveResponse:
       type: object
       required: [protocol]
@@ -10849,6 +10884,8 @@ components:
           type: string
         quality:
           type: string
+        stream_id:
+          type: string
         codec:
           type: string
         duration_ms:
@@ -10869,6 +10906,10 @@ components:
           type: array
           items:
             type: string
+        streams:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerVideoStreamOption'
     ThemeColors:
       type: object
       required: [ground, surface, fg, muted, accent]

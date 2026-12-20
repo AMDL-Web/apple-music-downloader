@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -30,12 +31,14 @@ type ResolvedVideo struct {
 	LocalPath  string
 	Flavor     string
 	Quality    string // "local", "2160p", "1080p", "720p", "480p", "sd", "preview"
+	StreamID   string // exact stream identifier ("local", "hls:<uri>", "classic:<flavor>")
 	Codec      string
 	Duration   time.Duration
 	MediaURL   string
 	FileSize   int64
 	Keys       map[string]amclassic.TrackKey
 	Available  []string
+	Streams    []mvstream.StreamOption
 	HLS        *mvstream.Plan
 	Startup    *mvstream.Startup
 	CanResume  func() bool
@@ -69,9 +72,16 @@ func (b *binding) localVideo(ctx context.Context, id string) (ResolvedVideo, err
 				return ResolvedVideo{
 					Protocol:  "local",
 					Quality:   "local",
+					StreamID:  "local",
 					LocalPath: path,
 					FileSize:  info.Size(),
 					Available: []string{"local"},
+					Streams: []mvstream.StreamOption{{
+						ID:       "local",
+						Protocol: "local",
+						Label:    "Local · " + filepath.Base(path),
+						Quality:  "local",
+					}},
 				}, nil
 			}
 		}
@@ -125,6 +135,85 @@ func (l *Library) VideoChoices(parent context.Context, track Track, current Reso
 	return current.Available, nil
 }
 
+// VideoStreamChoices probes every obtainable raw stream (local file + raw
+// HLS variants + raw Classic assets) when the stream picker opens.
+func (l *Library) VideoStreamChoices(parent context.Context, track Track, current ResolvedVideo) ([]string, []mvstream.StreamOption, error) {
+	if current.Protocol == "preview" {
+		return current.Available, current.Streams, nil
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+
+	var (
+		localOpt *mvstream.StreamOption
+		res      mvstream.Result
+		err      error
+	)
+	if rb := l.acquireRemote(); rb != nil {
+		defer rb.users.Done()
+		defer context.AfterFunc(rb.ctx, cancel)()
+		if rb.player == nil {
+			return current.Available, current.Streams, nil
+		}
+		res, err = rb.player.ResolveVideo(ctx, mvstream.Request{
+			Storefront:   track.Storefront,
+			VideoID:      track.ID,
+			Enhanced:     true,
+			DiscoverOnly: true,
+		})
+	} else {
+		b := l.acquire()
+		if b == nil {
+			return current.Available, current.Streams, nil
+		}
+		defer b.users.Done()
+		defer context.AfterFunc(b.ctx, cancel)()
+		if lv, lerr := b.localVideo(ctx, track.ID); lerr == nil && len(lv.Streams) > 0 {
+			opt := lv.Streams[0]
+			localOpt = &opt
+		}
+		if b.ResolveVideo != nil {
+			res, err = b.ResolveVideo(ctx, mvstream.Request{
+				Storefront:   track.Storefront,
+				VideoID:      track.ID,
+				Enhanced:     true,
+				DiscoverOnly: true,
+			})
+		}
+	}
+
+	var tiers []string
+	var streams []mvstream.StreamOption
+	if localOpt != nil {
+		tiers = append(tiers, "local")
+		streams = append(streams, *localOpt)
+	}
+	if err == nil {
+		for _, q := range res.Available {
+			if q != "" && !slices.Contains(tiers, q) {
+				tiers = append(tiers, q)
+			}
+		}
+		seenID := make(map[string]bool, len(streams)+len(res.Streams))
+		for _, s := range streams {
+			seenID[s.ID] = true
+		}
+		for _, s := range res.Streams {
+			if s.ID != "" && !seenID[s.ID] {
+				seenID[s.ID] = true
+				streams = append(streams, s)
+			}
+		}
+	}
+	if len(tiers) == 0 {
+		tiers = current.Available
+	}
+	if len(streams) == 0 {
+		streams = current.Streams
+	}
+	return tiers, streams, err
+}
+
 // ResolveVideo prefers local files before consulting the same control plane
 // used by remote desktop and browser players.
 func (l *Library) ResolveVideo(parent context.Context, req mvstream.Request) (ResolvedVideo, error) {
@@ -149,9 +238,10 @@ func (l *Library) ResolveVideo(parent context.Context, req mvstream.Request) (Re
 
 	defer context.AfterFunc(b.ctx, cancel)()
 
-	// Prefer an already-downloaded local file when no specific online tier is requested.
-	if !req.Preview && (quality == "" || quality == "best" || quality == "local") {
-		if rv, err := b.localVideo(ctx, videoID); err == nil || quality == "local" {
+	// Prefer an already-downloaded local file when explicitly requested or when no specific online tier/stream is requested.
+	streamID := strings.TrimSpace(req.StreamID)
+	if !req.Preview && (streamID == "local" || (streamID == "" && (quality == "" || quality == "best" || quality == "local"))) {
+		if rv, err := b.localVideo(ctx, videoID); err == nil || quality == "local" || streamID == "local" {
 			return rv, err
 		}
 	}
@@ -214,12 +304,14 @@ func mapVideoResult(res mvstream.Result, hc *http.Client, err error) (ResolvedVi
 		Protocol:   res.Protocol,
 		Flavor:     res.Flavor,
 		Quality:    res.Quality,
+		StreamID:   res.StreamID,
 		Codec:      res.Codec,
 		Duration:   time.Duration(res.DurationMS) * time.Millisecond,
 		MediaURL:   res.MediaURL,
 		FileSize:   res.FileSize,
 		Keys:       keys,
 		Available:  res.Available,
+		Streams:    res.Streams,
 		HTTPClient: hc,
 		HLS:        res.HLS,
 	}, nil

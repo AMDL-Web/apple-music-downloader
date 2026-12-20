@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -43,6 +44,7 @@ type videoSession struct {
 	endedHandled                 bool
 	resolved                     listening.ResolvedVideo
 	requestedQuality             string
+	requestedStreamID            string
 	failure                      string
 	deadline                     time.Time
 	switchStart, opened, readyAt time.Time
@@ -107,9 +109,22 @@ func (a *App) stopVideoSessionOnly() {
 		a.view.Player.Video.Set(nil)
 		a.view.Player.VideoQuality.Set("")
 		a.view.Player.VideoQualities.Set(nil)
+		a.view.Player.VideoStreamID.Set("")
+		a.view.Player.VideoStreams.Set(nil)
 		a.view.Player.VideoChoicesLoading.Set(false)
 		a.view.Player.VideoSwitchFailed.Set(false)
 	}
+}
+
+func splitVideoTarget(target string) (quality, streamID string) {
+	t := strings.TrimSpace(target)
+	if t == "local" {
+		return "local", "local"
+	}
+	if strings.HasPrefix(t, "hls:") || strings.HasPrefix(t, "classic:") {
+		return "", t
+	}
+	return t, ""
 }
 
 func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay bool) {
@@ -122,6 +137,7 @@ func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayInd
 	if lib == nil || a.view == nil || a.view.Player == nil {
 		return
 	}
+	reqQuality, reqStreamID := splitVideoTarget(quality)
 	if switching {
 		a.cancelVideoSwitch()
 		a.dropStandbyVideo()
@@ -132,14 +148,15 @@ func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayInd
 	ctx, cancel := context.WithCancel(context.Background())
 	a.player.sequence++
 	vs := &videoSession{
-		id:               a.player.sequence,
-		track:            track,
-		displayIndex:     displayIndex,
-		ctx:              ctx,
-		cancel:           cancel,
-		wantPlaying:      autoplay,
-		pendingSeek:      resumePos,
-		requestedQuality: quality,
+		id:                a.player.sequence,
+		track:             track,
+		displayIndex:      displayIndex,
+		ctx:               ctx,
+		cancel:            cancel,
+		wantPlaying:       autoplay,
+		pendingSeek:       resumePos,
+		requestedQuality:  reqQuality,
+		requestedStreamID: reqStreamID,
 	}
 	if switching {
 		a.beginVideoSwitch(vs)
@@ -167,7 +184,7 @@ func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayInd
 		startup = &mvstream.Startup{}
 	}
 	go func() {
-		resolved, err := lib.ResolveVideo(ctx, mvstream.Request{Storefront: track.Storefront, VideoID: track.ID, Quality: quality, Enhanced: enhanced})
+		resolved, err := lib.ResolveVideo(ctx, mvstream.Request{Storefront: track.Storefront, VideoID: track.ID, Quality: reqQuality, StreamID: reqStreamID, Enhanced: enhanced})
 		resolvedAt := time.Now()
 		if resolved.Protocol == "hls" || resolved.Protocol == "classic" {
 			resolved.Startup = startup
@@ -274,7 +291,7 @@ func (v *videoSession) primeVideoSwitch(now time.Time, clock *videoSession) {
 // HEVC, HDR or multichannel audio. Restart once without HLS, preserving
 // the latest play/pause intent and seek position.
 func (a *App) retryClassicVideo(vs *videoSession, mq *mixedQueue) bool {
-	if vs.resolved.Protocol != "hls" || vs.requestedQuality == "2160p" {
+	if vs.resolved.Protocol != "hls" || vs.requestedQuality == "2160p" || vs.requestedStreamID != "" {
 		return false
 	}
 	isSwitch := a.player.nextVideo == vs
@@ -284,6 +301,35 @@ func (a *App) retryClassicVideo(vs *videoSession, mq *mixedQueue) bool {
 	}
 	a.startVideoSource(mq, vs.track, vs.displayIndex, vs.requestedQuality, pos, vs.wantPlaying, false, isSwitch)
 	return true
+}
+
+func mergeVideoStreams(existing, incoming []mvstream.StreamOption) []mvstream.StreamOption {
+	if len(incoming) == 0 {
+		return existing
+	}
+	if len(existing) <= len(incoming) {
+		// Preserve any already-discovered local/classic entries not in incoming.
+		seen := make(map[string]bool, len(incoming))
+		for _, s := range incoming {
+			seen[s.ID] = true
+		}
+		out := make([]mvstream.StreamOption, 0, len(existing)+len(incoming))
+		for _, s := range existing {
+			if s.Protocol == "local" && !seen[s.ID] {
+				out = append(out, s)
+				seen[s.ID] = true
+			}
+		}
+		out = append(out, incoming...)
+		for _, s := range existing {
+			if s.Protocol != "local" && !seen[s.ID] {
+				out = append(out, s)
+				seen[s.ID] = true
+			}
+		}
+		return out
+	}
+	return existing
 }
 
 func (a *App) publishVideo(vs *videoSession, mq *mixedQueue) {
@@ -298,7 +344,13 @@ func (a *App) publishVideo(vs *videoSession, mq *mixedQueue) {
 	}
 	p.Video.Set(vs.player)
 	p.VideoQuality.Set(vs.resolved.Quality)
-	p.VideoQualities.Set(vs.resolved.Available)
+	p.VideoStreamID.Set(vs.resolved.StreamID)
+	if len(vs.resolved.Available) > 0 {
+		p.VideoQualities.Set(vs.resolved.Available)
+	}
+	if len(vs.resolved.Streams) > 0 {
+		p.VideoStreams.Set(mergeVideoStreams(p.VideoStreams.Peek(), vs.resolved.Streams))
+	}
 	p.VideoChoicesLoading.Set(false)
 	a.startVideoTicker(vs, mq)
 	a.pushVideoStatus(vs, mq)
@@ -499,7 +551,7 @@ func (a *App) loadVideoChoices() {
 	}
 	p.VideoChoicesLoading.Set(true)
 	go func() {
-		choices, err := lib.VideoChoices(vs.ctx, vs.track, vs.resolved)
+		choices, streams, err := lib.VideoStreamChoices(vs.ctx, vs.track, vs.resolved)
 		a.postNoSync(func() {
 			if a.player.video != vs || a.quitting {
 				return
@@ -508,7 +560,12 @@ func (a *App) loadVideoChoices() {
 			if err != nil {
 				a.log.Warn("video sources unavailable", "video", vs.track.ID, "error", err)
 			}
-			p.VideoQualities.Set(choices)
+			if len(choices) > 0 {
+				p.VideoQualities.Set(choices)
+			}
+			if len(streams) > 0 {
+				p.VideoStreams.Set(streams)
+			}
 		})
 	}()
 }
@@ -519,10 +576,16 @@ func (a *App) switchVideoQuality(quality string) {
 	if vs == nil || mq == nil || quality == "" {
 		return
 	}
-	if pending := a.player.nextVideo; pending != nil && pending.requestedQuality == quality {
-		return
+	reqQuality, reqStreamID := splitVideoTarget(quality)
+	if pending := a.player.nextVideo; pending != nil {
+		if reqStreamID != "" && pending.requestedStreamID == reqStreamID {
+			return
+		}
+		if reqStreamID == "" && pending.requestedStreamID == "" && pending.requestedQuality == reqQuality {
+			return
+		}
 	}
-	if vs.resolved.Quality == quality {
+	if (reqStreamID != "" && vs.resolved.StreamID == reqStreamID) || (reqStreamID == "" && vs.resolved.Quality == reqQuality) {
 		a.cancelVideoSwitch()
 		return
 	}
@@ -531,7 +594,13 @@ func (a *App) switchVideoQuality(quality string) {
 	}
 	// The original online source is still decoding as the audio clock.
 	// Switching back needs no network request, seek, or audio handoff.
-	if audio := vs.audio; audio != nil && vs.player != nil && audio.resolved.Quality == quality && audio.resolved.Protocol == vs.resolved.Protocol &&
+	sameAudio := func(audio *videoSession) bool {
+		if reqStreamID != "" {
+			return audio.resolved.StreamID == reqStreamID
+		}
+		return audio.resolved.Quality == reqQuality && audio.resolved.Protocol == vs.resolved.Protocol
+	}
+	if audio := vs.audio; audio != nil && vs.player != nil && sameAudio(audio) &&
 		(audio.resolved.CanResume == nil || audio.resolved.CanResume()) &&
 		vs.wantPlaying && audio.player != nil && audio.player.Playing() && audio.player.Ready() && !audio.player.Buffering() &&
 		audio.player.Err() == nil && (audio.player.Position()-vs.player.Position()).Abs() <= 24*time.Millisecond {
@@ -566,7 +635,12 @@ func (a *App) beginVideoSwitch(v *videoSession) {
 	v.deadline = v.switchStart.Add(30 * time.Second)
 	a.player.nextVideo = v
 	p := a.view.Player
-	p.VideoQuality.Set(v.requestedQuality)
+	if v.requestedQuality != "" {
+		p.VideoQuality.Set(v.requestedQuality)
+	}
+	if v.requestedStreamID != "" {
+		p.VideoStreamID.Set(v.requestedStreamID)
+	}
 	p.VideoSwitching.Set(true)
 	p.VideoSwitchFailed.Set(false)
 }
@@ -577,14 +651,17 @@ func (a *App) resumeStandbyVideo(old *videoSession, mq *mixedQueue, quality stri
 		return false
 	}
 	a.player.standbyVideo = nil
-	if v.track.ID != old.track.ID || v.track.Storefront != old.track.Storefront || v.resolved.Quality != quality ||
+	reqQuality, reqStreamID := splitVideoTarget(quality)
+	matched := (reqStreamID != "" && v.resolved.StreamID == reqStreamID) || (reqStreamID == "" && v.resolved.Quality == reqQuality)
+	if v.track.ID != old.track.ID || v.track.Storefront != old.track.Storefront || !matched ||
 		!old.wantPlaying || old.player == nil || !old.player.Playing() || old.player.Buffering() ||
 		time.Now().After(v.deadline) || v.ctx.Err() != nil || !v.resolved.CanResume() {
 		v.close()
 		return false
 	}
 	a.cancelVideoSwitch()
-	v.requestedQuality = quality
+	v.requestedQuality = reqQuality
+	v.requestedStreamID = reqStreamID
 	v.resuming = true
 	v.handoff = videoHandoff{}
 	v.readyAt = time.Time{}
@@ -607,6 +684,7 @@ func (a *App) cancelVideoSwitch() {
 			a.setVideoMix(a.player.video)
 		}
 		a.view.Player.VideoQuality.Set(a.player.video.resolved.Quality)
+		a.view.Player.VideoStreamID.Set(a.player.video.resolved.StreamID)
 		a.view.Player.NextVideo.Set(nil)
 		a.view.Player.VideoSwitching.Set(false)
 		next.close()
@@ -711,6 +789,15 @@ func (a *App) pollVideoSwitch(next *videoSession, mq *mixedQueue) {
 	h := &next.handoff
 	if next.readyAt.IsZero() {
 		next.readyAt = now
+		// On macOS/Windows, pre-Ready seeks can be dropped, so prime the first
+		// HLS/Classic seek with full startup lead right as Ready() fires.
+		if runtime.GOOS != "linux" && h.started.IsZero() && next.resolved.Protocol != "local" && advancing {
+			next.primeVideoSwitch(now, old.sound())
+			if !vp.Playing() {
+				vp.Play()
+			}
+			return
+		}
 	}
 	seek, hold, ready := h.align(now, old.sound().player.Position(), position, advancing)
 	if !ready && h.mix > 0 {
@@ -755,7 +842,7 @@ func (a *App) commitVideoSwitch(mq *mixedQueue, keepSound bool) {
 	next.retryURL = ""
 	if !next.switchStart.IsZero() {
 		now := time.Now()
-		a.log.Debug("video handoff", "video", next.track.ID, "protocol", next.resolved.Protocol, "quality", next.resolved.Quality, "resume", next.resuming,
+		a.log.Info("video handoff", "video", next.track.ID, "protocol", next.resolved.Protocol, "quality", next.resolved.Quality, "stream_id", next.resolved.StreamID, "resume", next.resuming,
 			"resolve_ms", next.resolvedAt.Sub(next.switchStart).Milliseconds(), "loopback_ms", next.loopbackAt.Sub(next.resolvedAt).Milliseconds(),
 			"open_ms", next.opened.Sub(next.switchStart).Milliseconds(), "ready_ms", next.readyAt.Sub(next.switchStart).Milliseconds(),
 			"align_ms", now.Sub(next.readyAt).Milliseconds(), "seeks", next.seeks, "total_ms", now.Sub(next.switchStart).Milliseconds())

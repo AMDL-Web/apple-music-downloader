@@ -1524,4 +1524,23 @@ func TestBuiltInFairPlayHLSMusicVideoWithoutExternalKeys(t *testing.T) {
 	}, cfg.Download); err == nil {
 		t.Fatalf("expected 2160p request without 4K hardware key to fail")
 	}
+
+	// 4) Raw stream discovery lists the obtainable 1080p stream with StreamID,
+	//    and selecting it by exact StreamID resolves directly.
+	disc, err := d.ResolveHLSVideo(mvstream.WithCatalog(t.Context(), &mvstream.Catalog{}), mvstream.Request{
+		VideoID:      "1802871614",
+		Enhanced:     true,
+		DiscoverOnly: true,
+	}, cfg.Download)
+	if err != nil || len(disc.Streams) != 1 || !strings.HasPrefix(disc.Streams[0].ID, "hls:") {
+		t.Fatalf("DiscoverOnly streams = (%+v, %v), want 1 FairPlay 1080p raw stream", disc.Streams, err)
+	}
+	exact, err := d.ResolveHLSVideo(mvstream.WithCatalog(t.Context(), &mvstream.Catalog{}), mvstream.Request{
+		VideoID:  "1802871614",
+		StreamID: disc.Streams[0].ID,
+		Enhanced: true,
+	}, cfg.Download)
+	if err != nil || exact.StreamID != disc.Streams[0].ID || exact.Protocol != "hls" {
+		t.Fatalf("exact StreamID resolve = (%+v, %v)", exact, err)
+	}
 }

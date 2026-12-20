@@ -17,6 +17,7 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
+	"amdl/internal/playerrpc"
 )
 
 // Playback lives on the UI thread. Player ticks update only the transport;
@@ -66,6 +67,8 @@ type Playback struct {
 	ToggleVideoWindow                 func()
 	VideoQuality                      *ui.Signal[string]
 	VideoQualities                    *ui.Signal[[]string]
+	VideoStreamID                     *ui.Signal[string]
+	VideoStreams                      *ui.Signal[[]playerrpc.VideoStreamOption]
 	VideoChoicesLoading               *ui.Signal[bool]
 	LoadVideoChoices                  func()
 	SwitchVideoQuality                func(string)
@@ -92,6 +95,8 @@ func NewPlayback() *Playback {
 		VideoFloating:       ui.NewSignal(false),
 		VideoQuality:        ui.NewSignal(""),
 		VideoQualities:      ui.NewSignalFunc([]string(nil), slices.Equal),
+		VideoStreamID:       ui.NewSignal(""),
+		VideoStreams:        ui.NewSignalFunc([]playerrpc.VideoStreamOption(nil), slices.Equal),
 		VideoChoicesLoading: ui.NewSignal(false),
 		Fullscreen:          ui.NewSignal(false),
 	}
@@ -237,6 +242,8 @@ func (p *Playback) Clear() {
 	p.VideoSwitchFailed.Set(false)
 	p.VideoQuality.Set("")
 	p.VideoQualities.Set(nil)
+	p.VideoStreamID.Set("")
+	p.VideoStreams.Set(nil)
 	p.VideoChoicesLoading.Set(false)
 	p.applyStatus(listening.Status{})
 }

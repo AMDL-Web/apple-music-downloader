@@ -15,6 +15,7 @@ import (
 
 type Request = playerrpc.VideoResolveRequest
 type ClassicKey = playerrpc.VideoClassicKey
+type StreamOption = playerrpc.VideoStreamOption
 type Result = playerrpc.VideoResolveResult
 type Plan = playerrpc.VideoPlan
 type Track = playerrpc.VideoTrack

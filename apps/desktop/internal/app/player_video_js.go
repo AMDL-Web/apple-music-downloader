@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"syscall/js"
 	"time"
@@ -858,6 +859,8 @@ func (a *App) stopVideoSessionOnly() {
 		a.view.Player.VideoSwitchFailed.Set(false)
 		a.view.Player.VideoQuality.Set("")
 		a.view.Player.VideoQualities.Set(nil)
+		a.view.Player.VideoStreamID.Set("")
+		a.view.Player.VideoStreams.Set(nil)
 		a.view.Player.VideoChoicesLoading.Set(false)
 	}
 }
@@ -978,8 +981,12 @@ func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayInde
 }
 
 func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay, enhanced bool) {
+	reqQuality, reqStreamID := quality, ""
+	if strings.HasPrefix(quality, "hls:") || strings.HasPrefix(quality, "classic:") {
+		reqQuality, reqStreamID = "", quality
+	}
 	sameTrack := a.player.webVideo != nil && a.player.webVideo.track.ID == track.ID && quality != ""
-	var prevQuality string
+	var prevQuality, prevStreamID string
 	var prevVideo *webVideoPlayer
 	if sameTrack {
 		if a.player.videoCancel != nil {
@@ -989,7 +996,13 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 		prevVideo = a.player.webVideo
 		if a.view != nil && a.view.Player != nil {
 			prevQuality = prevVideo.resolved.Quality
-			a.view.Player.VideoQuality.Set(quality)
+			prevStreamID = prevVideo.resolved.StreamID
+			if reqQuality != "" {
+				a.view.Player.VideoQuality.Set(reqQuality)
+			}
+			if reqStreamID != "" {
+				a.view.Player.VideoStreamID.Set(reqStreamID)
+			}
 			a.view.Player.VideoSwitching.Set(true)
 			a.view.Player.VideoSwitchFailed.Set(false)
 		}
@@ -1029,6 +1042,9 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 			if prevQuality != "" && a.view != nil && a.view.Player != nil {
 				a.view.Player.VideoQuality.Set(prevQuality)
 			}
+			if a.view != nil && a.view.Player != nil {
+				a.view.Player.VideoStreamID.Set(prevStreamID)
+			}
 			a.player.videoLoading = false
 			if prevVideo.vp != nil && a.player.videoWantPlaying {
 				prevVideo.vp.Play()
@@ -1049,7 +1065,7 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 	rpc := c.Player()
 	go func() {
 		req := playerrpc.VideoResolveRequest{
-			VideoID: track.ID, Account: track.Account, Storefront: track.Storefront, Quality: quality,
+			VideoID: track.ID, Account: track.Account, Storefront: track.Storefront, Quality: reqQuality, StreamID: reqStreamID,
 			Enhanced: enhanced && supportsBrowserMSE(`video/mp4; codecs="avc1.640028"`, `audio/mp4; codecs="mp4a.40.2"`),
 		}
 		if req.Enhanced {
@@ -1306,7 +1322,11 @@ func (a *App) publishWebVideo(mq *mixedQueue, w *webVideoPlayer) {
 	p := a.view.Player
 	p.Video.Set(w.vp)
 	p.VideoQuality.Set(w.resolved.Quality)
+	p.VideoStreamID.Set(w.resolved.StreamID)
 	p.VideoQualities.Set(w.resolved.Available)
+	if len(w.resolved.Streams) > 0 {
+		p.VideoStreams.Set(w.resolved.Streams)
+	}
 	p.NextVideo.Set(nil)
 	p.VideoSwitching.Set(false)
 	old.close()
@@ -1406,13 +1426,15 @@ func (a *App) switchVideoQuality(quality string) {
 	if wvp == nil || mq == nil || quality == "" {
 		return
 	}
-	if wvp.resolved.Quality == quality {
+	same := wvp.resolved.Quality == quality || (wvp.resolved.StreamID != "" && wvp.resolved.StreamID == quality)
+	if same {
 		if a.player.videoCancel != nil {
 			a.player.videoCancel()
 			a.player.videoCancel = nil
 			a.player.videoSeq++
 			wvp.seq = a.player.videoSeq
-			a.view.Player.VideoQuality.Set(quality)
+			a.view.Player.VideoQuality.Set(wvp.resolved.Quality)
+			a.view.Player.VideoStreamID.Set(wvp.resolved.StreamID)
 			a.view.Player.VideoSwitching.Set(false)
 		}
 		return

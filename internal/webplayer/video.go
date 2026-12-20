@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -139,18 +140,28 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 		dispatchCtx = amcore.WithAccount(dispatchCtx, account)
 	}
 
+	streamID := strings.TrimSpace(req.StreamID)
+	wantClassicFlavor, explicitClassic := strings.CutPrefix(streamID, "classic:")
+	explicitHLS := strings.HasPrefix(streamID, "hls:")
+
 	var enhanced VideoResolveResult
-	if req.Enhanced && s.cfg.EnhancedVideo != nil {
-		req.VideoID, req.Account, req.Storefront, req.Quality = videoID, account, storefront, quality
+	if !explicitClassic && req.Enhanced && s.cfg.EnhancedVideo != nil {
+		req.VideoID, req.Account, req.Storefront, req.Quality, req.StreamID = videoID, account, storefront, quality, streamID
 		hlsCtx := mvstream.WithCatalog(dispatchCtx, s.video.get(videoID, storefront, account, time.Now()))
 		res, err := s.cfg.EnhancedVideo(hlsCtx, req)
 		enhanced = res
 		if ctx.Err() != nil {
 			return VideoResolveResult{}, ctx.Err()
 		}
-		// A sparse HLS ladder is still authoritative. Never issue a second
-		// dispatch just to fill gaps or compete with a working rendition.
+		// A sparse HLS ladder is still authoritative for normal playback.
+		// During explicit menu discovery (DiscoverOnly), also surface raw
+		// Classic assets when available so debugging lists every stream.
 		if err == nil {
+			if req.DiscoverOnly && (s.cfg.ClassicDispatch != nil || s.cfg.Pool != nil) {
+				if cRes, cerr := s.resolveClassicVideo(dispatchCtx, storefront, videoID, "best", "", "", true); cerr == nil && len(cRes.Streams) > 0 {
+					res.Streams = append(res.Streams, cRes.Streams...)
+				}
+			}
 			return res, nil
 		}
 		classified := classifyOnlineError(err)
@@ -158,35 +169,74 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 		case "rateLimited", "account":
 			return VideoResolveResult{}, classified
 		case "network":
-			if quality == "2160p" {
+			if quality == "2160p" || explicitHLS {
 				return VideoResolveResult{}, classified
 			}
 		}
-		if quality == "2160p" {
+		if quality == "2160p" || explicitHLS {
 			return VideoResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: err}
 		}
 	}
-	if quality == "2160p" {
+	if !explicitClassic && quality == "2160p" {
 		return VideoResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable}
 	}
 
-	res, err := s.resolveClassicVideo(dispatchCtx, storefront, videoID, quality, enhanced.QualityLimit, req.DiscoverOnly)
-	if err == nil && res.Protocol == "classic" && len(enhanced.Available) > 0 {
-		// Preserve already discovered HLS choices after explicit fallback.
-		var tiers []string
-		for _, tier := range videoTiers {
-			if slices.Contains(enhanced.Available, tier) || slices.Contains(res.Available, tier) {
-				tiers = append(tiers, tier)
+	res, err := s.resolveClassicVideo(dispatchCtx, storefront, videoID, quality, enhanced.QualityLimit, wantClassicFlavor, req.DiscoverOnly)
+	if err == nil && res.Protocol == "classic" {
+		if len(enhanced.Available) > 0 {
+			// Preserve already discovered HLS choices after explicit fallback.
+			var tiers []string
+			for _, tier := range videoTiers {
+				if slices.Contains(enhanced.Available, tier) || slices.Contains(res.Available, tier) {
+					tiers = append(tiers, tier)
+				}
 			}
+			res.Available = tiers
 		}
-		res.Available = tiers
+		if len(enhanced.Streams) > 0 {
+			res.Streams = append(append([]playerrpc.VideoStreamOption(nil), enhanced.Streams...), res.Streams...)
+		}
 	}
 	return res, err
 }
 
 var videoTiers = []string{"2160p", "1080p", "720p", "480p"}
 
-func (s *Service) resolveClassicVideo(ctx context.Context, storefront, videoID, quality, limit string, discoverOnly bool) (VideoResolveResult, error) {
+func classicStreamOptions(assets []amclassic.ClassicAsset) []playerrpc.VideoStreamOption {
+	out := make([]playerrpc.VideoStreamOption, 0, len(assets))
+	seen := make(map[string]bool)
+	for _, a := range assets {
+		flavor := strings.TrimSpace(a.Flavor)
+		key := strings.ToLower(flavor)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		tier := classicVideoQualityTier(flavor)
+		parts := []string{"Classic", flavor}
+		if tier != "" && !strings.EqualFold(tier, flavor) {
+			parts = append(parts, tier)
+		}
+		parts = append(parts, "avc1")
+		if bps := a.BitRate(); bps >= 1_000_000 {
+			parts = append(parts, fmt.Sprintf("%.1fM", float64(bps)/1_000_000))
+		} else if bps >= 1_000 {
+			parts = append(parts, fmt.Sprintf("%dk", bps/1_000))
+		}
+		out = append(out, playerrpc.VideoStreamOption{
+			ID:         "classic:" + key,
+			Protocol:   "classic",
+			Label:      strings.Join(parts, " · "),
+			Quality:    tier,
+			VideoCodec: "avc1",
+			Bandwidth:  a.BitRate(),
+			DRM:        "classic",
+		})
+	}
+	return out
+}
+
+func (s *Service) resolveClassicVideo(ctx context.Context, storefront, videoID, quality, limit, wantFlavor string, discoverOnly bool) (VideoResolveResult, error) {
 	tryPreview := func() (VideoResolveResult, bool) {
 		if discoverOnly {
 			return VideoResolveResult{}, false
@@ -233,7 +283,7 @@ func (s *Service) resolveClassicVideo(ctx context.Context, storefront, videoID, 
 	var videos []amclassic.ClassicAsset
 	capRank := slices.Index(videoTiers, normalizeVideoQuality(limit))
 	for _, a := range disp.Assets {
-		if capRank > 0 && slices.Index(videoTiers, classicVideoQualityTier(a.Flavor)) < capRank {
+		if wantFlavor == "" && !discoverOnly && capRank > 0 && slices.Index(videoTiers, classicVideoQualityTier(a.Flavor)) < capRank {
 			continue
 		}
 		if a.IsVideo() && strings.TrimSpace(a.URL) != "" && len(a.Sinfs) > 0 {
@@ -241,7 +291,7 @@ func (s *Service) resolveClassicVideo(ctx context.Context, storefront, videoID, 
 		}
 	}
 	if len(videos) == 0 {
-		if quality == "best" {
+		if quality == "best" && wantFlavor == "" {
 			if res, ok := tryPreview(); ok {
 				return res, nil
 			}
@@ -254,7 +304,7 @@ func (s *Service) resolveClassicVideo(ctx context.Context, storefront, videoID, 
 		return VideoResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: err}
 	}
 
-	// Build available quality list in canonical high-to-low order.
+	// Build available quality list and raw Classic stream options in canonical high-to-low order.
 	bestOrder, _ := amclassic.OrderClassicAssets(videos, "best", true)
 	available := make([]string, 0, len(bestOrder))
 	for _, a := range bestOrder {
@@ -263,11 +313,19 @@ func (s *Service) resolveClassicVideo(ctx context.Context, storefront, videoID, 
 			available = append(available, tier)
 		}
 	}
+	streams := classicStreamOptions(bestOrder)
 
 	if discoverOnly {
-		return VideoResolveResult{Protocol: "classic", Available: available}, nil
+		return VideoResolveResult{Protocol: "classic", Available: available, Streams: streams}, nil
 	}
-	if quality != "best" {
+	if wantFlavor != "" {
+		ordered = slices.DeleteFunc(bestOrder, func(a amclassic.ClassicAsset) bool {
+			return !strings.EqualFold(strings.TrimSpace(a.Flavor), wantFlavor)
+		})
+		if len(ordered) == 0 {
+			return VideoResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable}
+		}
+	} else if quality != "best" {
 		ordered = slices.DeleteFunc(ordered, func(a amclassic.ClassicAsset) bool { return classicVideoQualityTier(a.Flavor) != quality })
 		if len(ordered) == 0 {
 			return VideoResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable}
@@ -314,11 +372,13 @@ func (s *Service) resolveClassicVideo(ctx context.Context, storefront, videoID, 
 		Protocol:   "classic",
 		Flavor:     chosen.Flavor,
 		Quality:    classicVideoQualityTier(chosen.Flavor),
+		StreamID:   "classic:" + strings.ToLower(strings.TrimSpace(chosen.Flavor)),
 		Codec:      "h264",
 		DurationMS: int64(chosen.DurationMS()),
 		MediaURL:   chosen.URL,
 		FileSize:   chosen.FileSize,
 		Keys:       keys,
 		Available:  available,
+		Streams:    streams,
 	}, nil
 }

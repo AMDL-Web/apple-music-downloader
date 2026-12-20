@@ -15,11 +15,11 @@ import (
 	"amdl/internal/mvstream"
 )
 
-func (d *Downloader) mvMaster(ctx context.Context, id string, cfg config.DownloadConfig, caps drm.Capabilities, allowFairPlay bool, catalog *mvstream.Catalog) (mvstream.MasterData, []hls.VideoVariant, error) {
+func (d *Downloader) loadMVMaster(ctx context.Context, id string, catalog *mvstream.Catalog) (mvstream.MasterData, error) {
 	if catalog == nil {
 		catalog = &mvstream.Catalog{}
 	}
-	master, err := catalog.Master.Load(ctx, id, func() (mvstream.MasterData, error) {
+	return catalog.Master.Load(ctx, id, func() (mvstream.MasterData, error) {
 		vid, err := d.drmLive.WebPlaybackMusicVideo(ctx, id)
 		if err != nil {
 			return mvstream.MasterData{}, fmt.Errorf("mv webPlayback %s: %w", id, err)
@@ -38,6 +38,10 @@ func (d *Downloader) mvMaster(ctx context.Context, id string, cfg config.Downloa
 			KeyCertURL:   vid.KeyCertURL,
 		}, nil
 	})
+}
+
+func (d *Downloader) mvMaster(ctx context.Context, id string, cfg config.DownloadConfig, caps drm.Capabilities, allowFairPlay bool, catalog *mvstream.Catalog) (mvstream.MasterData, []hls.VideoVariant, error) {
+	master, err := d.loadMVMaster(ctx, id, catalog)
 	if err != nil {
 		return mvstream.MasterData{}, nil, err
 	}
@@ -181,6 +185,166 @@ func mvCodecs(master *hls.MasterPlaylist, v hls.VideoVariant, audioGroup string)
 	return video, ""
 }
 
+func variantDRMTags(v hls.VideoVariant, caps drm.Capabilities, allowFairPlay bool) []string {
+	var tags []string
+	if caps.HasPlayReady && (v.EffectiveHeight() <= 1080 || caps.CanPlayReady4K) && v.AllowsDRM(hls.PlayReadyKeyFormat, caps.CanPlayReady4K) {
+		tags = append(tags, "PR")
+	}
+	if caps.HasWidevine && (v.EffectiveHeight() <= 1080 || caps.CanWidevine4K) && v.AllowsDRM(hls.WidevineKeyFormat, caps.CanWidevine4K) {
+		tags = append(tags, "WV")
+	}
+	if allowFairPlay && v.EffectiveHeight() <= 1080 && v.AllowsDRM(hls.FairPlayKeyFormat, false) {
+		tags = append(tags, "FP")
+	}
+	return tags
+}
+
+func formatBitrateShort(bps int) string {
+	switch {
+	case bps >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(bps)/1_000_000)
+	case bps >= 1_000:
+		return fmt.Sprintf("%dk", bps/1_000)
+	default:
+		return ""
+	}
+}
+
+func formatFPS(fps float64) string {
+	if fps <= 0 {
+		return ""
+	}
+	if float64(int(fps+0.5)) == fps || (fps-float64(int(fps)) < 0.05) {
+		return fmt.Sprintf("%.0ffps", fps)
+	}
+	return fmt.Sprintf("%.2ffps", fps)
+}
+
+func shortCodecToken(tok string) string {
+	family, _, _ := strings.Cut(strings.TrimSpace(tok), ".")
+	if family != "" {
+		return family
+	}
+	return strings.TrimSpace(tok)
+}
+
+func rawHLSStreamLabel(v hls.VideoVariant, vc, ac string, drmTags []string) string {
+	parts := []string{"HLS"}
+	if v.Width > 0 && v.Height > 0 {
+		parts = append(parts, fmt.Sprintf("%d×%d", v.Width, v.Height))
+	} else {
+		parts = append(parts, playbackTier(v))
+	}
+	if c := shortCodecToken(vc); c != "" {
+		parts = append(parts, c)
+	}
+	switch {
+	case v.IsDolbyVision():
+		parts = append(parts, "DV")
+	case strings.TrimSpace(v.VideoRange) != "":
+		parts = append(parts, strings.ToUpper(strings.TrimSpace(v.VideoRange)))
+	}
+	if fps := formatFPS(v.FrameRate); fps != "" {
+		parts = append(parts, fps)
+	}
+	if br := formatBitrateShort(v.Bandwidth); br != "" {
+		parts = append(parts, br)
+	}
+	if a := shortCodecToken(ac); a != "" {
+		parts = append(parts, a)
+	}
+	if hdcp := strings.TrimSpace(v.HDCP); hdcp != "" && !strings.EqualFold(hdcp, "NONE") {
+		parts = append(parts, hdcp)
+	}
+	label := strings.Join(parts, " · ")
+	if len(drmTags) > 0 {
+		label += " [" + strings.Join(drmTags, "/") + "]"
+	}
+	return label
+}
+
+func rawHLSStreamOptions(master *hls.MasterPlaylist, caps drm.Capabilities, allowFairPlay, avcOnly, aacOnly bool, audioPolicy string) []mvstream.StreamOption {
+	if master == nil {
+		return nil
+	}
+	if aacOnly {
+		audioPolicy = config.MusicVideoAudioAAC
+	}
+	type item struct {
+		v   hls.VideoVariant
+		opt mvstream.StreamOption
+	}
+	seen := make(map[string]bool)
+	items := make([]item, 0, len(master.Variants))
+	for _, v := range master.Variants {
+		if !v.IsVideo() || strings.TrimSpace(v.URI) == "" || seen[v.URI] {
+			continue
+		}
+		if avcOnly && !v.IsAVC() {
+			continue
+		}
+		drmTags := variantDRMTags(v, caps, allowFairPlay)
+		if len(drmTags) == 0 {
+			continue
+		}
+		audioGroup := v.Audio
+		if r, ok := hls.SelectMVAudioRendition(master, v, hls.VideoAudioPolicy(audioPolicy)); ok && r.GroupID != "" {
+			audioGroup = r.GroupID
+		}
+		vc, ac := mvCodecs(master, v, audioGroup)
+		if aacOnly && ac != "" && !strings.HasPrefix(ac, "mp4a") {
+			continue
+		}
+		seen[v.URI] = true
+		vr := strings.TrimSpace(v.VideoRange)
+		if v.IsDolbyVision() {
+			vr = "DV"
+		}
+		items = append(items, item{
+			v: v,
+			opt: mvstream.StreamOption{
+				ID:         "hls:" + v.URI,
+				Protocol:   "hls",
+				Label:      rawHLSStreamLabel(v, vc, ac, drmTags),
+				Quality:    playbackTier(v),
+				Width:      v.Width,
+				Height:     v.Height,
+				FrameRate:  v.FrameRate,
+				VideoCodec: vc,
+				AudioCodec: ac,
+				VideoRange: vr,
+				Bandwidth:  v.Bandwidth,
+				HDCP:       v.HDCP,
+				AllowedCPC: v.AllowedCPC,
+				DRM:        strings.Join(drmTags, "/"),
+			},
+		})
+	}
+	slices.SortStableFunc(items, func(a, b item) int {
+		if ah, bh := a.v.EffectiveHeight(), b.v.EffectiveHeight(); ah != bh {
+			return bh - ah
+		}
+		if a.v.Width != b.v.Width {
+			return b.v.Width - a.v.Width
+		}
+		if a.v.Bandwidth != b.v.Bandwidth {
+			return b.v.Bandwidth - a.v.Bandwidth
+		}
+		if a.v.IsHEVC() != b.v.IsHEVC() {
+			if a.v.IsHEVC() {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.v.URI, b.v.URI)
+	})
+	out := make([]mvstream.StreamOption, len(items))
+	for i, it := range items {
+		out[i] = it.opt
+	}
+	return out
+}
+
 // ResolveHLSVideo resolves manifests only. Native and Wasm clients open
 // initialization and media segments directly, on demand.
 func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, cfg config.DownloadConfig) (mvstream.Result, error) {
@@ -196,32 +360,59 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 		cfg.MusicVideoAudio = config.MusicVideoAudioAAC
 	}
 	catalog := mvstream.CatalogFromContext(ctx)
-	master, ordered, err := d.mvMaster(ctx, req.VideoID, cfg, caps, allowFairPlay, catalog)
+	master, err := d.loadMVMaster(ctx, req.VideoID, catalog)
 	if err != nil {
 		return mvstream.Result{QualityLimit: cfg.MusicVideoQuality}, err
 	}
+	rawStreams := rawHLSStreamOptions(master.Playlist, caps, allowFairPlay, req.AVCOnly, req.AACOnly, cfg.MusicVideoAudio)
+
 	var available []string
 	var candidates []hls.VideoVariant
-	seen := make(map[string]bool)
-	for _, v := range ordered {
-		if req.AVCOnly && !v.IsAVC() {
-			continue
+	if wantURI, isExact := strings.CutPrefix(strings.TrimSpace(req.StreamID), "hls:"); isExact {
+		for _, s := range rawStreams {
+			if s.Quality != "" && !slices.Contains(available, s.Quality) {
+				available = append(available, s.Quality)
+			}
 		}
-		tier := playbackTier(v)
-		if !slices.Contains(available, tier) {
-			available = append(available, tier)
+		for _, v := range master.Playlist.Variants {
+			if v.URI == wantURI {
+				candidates = append(candidates, v)
+				break
+			}
 		}
-		// The same video URI is often repeated for several audio groups.
-		if !seen[v.URI] && (req.Quality == "best" || req.Quality == tier) {
-			candidates = append(candidates, v)
-			seen[v.URI] = true
+	} else {
+		ordered, oerr := selectMVVideoVariantsWithFairPlay(master.Playlist.Variants, cfg, caps, allowFairPlay)
+		if oerr != nil && (!req.DiscoverOnly || len(rawStreams) == 0) {
+			return mvstream.Result{QualityLimit: cfg.MusicVideoQuality, Streams: rawStreams}, oerr
+		}
+		seen := make(map[string]bool)
+		for _, v := range ordered {
+			if req.AVCOnly && !v.IsAVC() {
+				continue
+			}
+			tier := playbackTier(v)
+			if !slices.Contains(available, tier) {
+				available = append(available, tier)
+			}
+			// The same video URI is often repeated for several audio groups.
+			if !seen[v.URI] && (req.Quality == "best" || req.Quality == tier) {
+				candidates = append(candidates, v)
+				seen[v.URI] = true
+			}
+		}
+		if len(available) == 0 {
+			for _, s := range rawStreams {
+				if s.Quality != "" && !slices.Contains(available, s.Quality) {
+					available = append(available, s.Quality)
+				}
+			}
 		}
 	}
-	if req.DiscoverOnly && len(available) > 0 {
-		return mvstream.Result{Protocol: "hls", Available: available}, nil
+	if req.DiscoverOnly && (len(available) > 0 || len(rawStreams) > 0) {
+		return mvstream.Result{Protocol: "hls", Available: available, Streams: rawStreams}, nil
 	}
 	if len(candidates) == 0 {
-		return mvstream.Result{Available: available, QualityLimit: cfg.MusicVideoQuality}, hls.ErrNoVariants
+		return mvstream.Result{Available: available, Streams: rawStreams, QualityLimit: cfg.MusicVideoQuality}, hls.ErrNoVariants
 	}
 	var devs []drm.LoadedDevice
 	if d.drmStore != nil {
@@ -255,12 +446,12 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 			continue
 		}
 		return mvstream.Result{
-			Protocol: "hls", Quality: playbackTier(v), Codec: hlsVideoCodecLabel(vc), QualityLimit: cfg.MusicVideoQuality,
-			DurationMS: mvstream.TrackDuration(video).Milliseconds(), Available: available,
+			Protocol: "hls", Quality: playbackTier(v), StreamID: "hls:" + v.URI, Codec: hlsVideoCodecLabel(vc), QualityLimit: cfg.MusicVideoQuality,
+			DurationMS: mvstream.TrackDuration(video).Milliseconds(), Available: available, Streams: rawStreams,
 			HLS: &mvstream.Plan{Video: video, Audio: audio, Bandwidth: v.Bandwidth},
 		}, nil
 	}
-	return mvstream.Result{Available: available, QualityLimit: cfg.MusicVideoQuality}, lastErr
+	return mvstream.Result{Available: available, Streams: rawStreams, QualityLimit: cfg.MusicVideoQuality}, lastErr
 }
 
 func playbackTier(v hls.VideoVariant) string {
