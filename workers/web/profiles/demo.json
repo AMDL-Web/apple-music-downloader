@@ -12,6 +12,7 @@
   "lowPressure": false,
   "wrapperUrl": "https://wrapper-demo.amdl.dev",
   "defaultTheme": "album-glass",
+  "defaultAtmos": "ec3",
   "wisp": {
     "enabled": true,
     "url": "same-origin",

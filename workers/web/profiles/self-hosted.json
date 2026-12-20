@@ -12,6 +12,7 @@
   "lowPressure": false,
   "wrapperUrl": "",
   "defaultTheme": "album-glass",
+  "defaultAtmos": "",
   "wisp": {
     "enabled": true,
     "url": "same-origin",

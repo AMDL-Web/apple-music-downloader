@@ -31,6 +31,7 @@ Because Cloudflare's `cf` Deploy button skips setup-page variable prompts, your 
 | `AMDL_CHANNELS` | `stable` | Comma-separated update channels to follow (`stable`, `rc`, `main` — e.g. `stable,rc` or `stable,rc,main`). `rc` automatically resolves to the higher of `stable` and `rc`. |
 | `AMDL_TITLE` | `AMDL` | Browser tab `<title>` and launcher heading. |
 | `AMDL_DEFAULT_THEME` | `album-glass` | Initial built-in theme preset before the user picks one (`default`, `apple-music`, `album-glass`, `oled`, `warm-vinyl`). |
+| `AMDL_DEFAULT_ATMOS` | `""` | Initial Dolby Atmos playback mode before the user saves playback preferences (`""`/`off`, `ec3`, `headphones`, `speakers`). |
 | `AMDL_UPSTREAM_ORIGIN` | `https://demo.amdl.dev` | Upstream AMDL build origin (`http(s)://host`, no path). Set to `""` only when using your own bound `BUILDS` R2 bucket. |
 | `AMDL_WRAPPER_URL` | `""` | Optional credential-free `http(s)://` URL of a remote decryption wrapper seeded once on fresh browser DB init. |
 | `AMDL_REPO_URL` | `""` | Optional repository URL to display a GitHub link button on the launcher. |

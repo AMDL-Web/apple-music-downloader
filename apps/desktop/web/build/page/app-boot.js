@@ -485,6 +485,9 @@
     if (typeof window.__amdlDemo.defaultTheme === "string" && window.__amdlDemo.defaultTheme) {
       go.env.BROWSER_DEFAULT_THEME = window.__amdlDemo.defaultTheme;
     }
+    if (typeof window.__amdlDemo.defaultAtmos === "string" && window.__amdlDemo.defaultAtmos) {
+      go.env.BROWSER_DEFAULT_ATMOS = window.__amdlDemo.defaultAtmos;
+    }
   } else if (defaultWispURL && defaultWispURL !== "{{WISP_URL}}") {
     go.env.BROWSER_WISP_URL = defaultWispURL;
   }

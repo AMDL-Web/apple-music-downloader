@@ -5,6 +5,7 @@
 
 const VALID_CHANNELS = new Set(["stable", "rc", "main"]);
 const VALID_THEMES = new Set(["default", "apple-music", "album-glass", "oled", "warm-vinyl"]);
+const VALID_ATMOS = new Set(["", "ec3", "headphones", "speakers"]);
 
 function parseOrigin(raw) {
   const value = String(raw || "").trim().replace(/\/+$/, "");
@@ -103,6 +104,14 @@ export function applyRuntimeEnvOverrides(baseInstance, env = {}) {
     if (VALID_THEMES.has(theme)) {
       next.defaultTheme = theme;
       changed.push(["theme", theme]);
+    }
+  }
+  if (typeof env.AMDL_DEFAULT_ATMOS === "string") {
+    let atmos = env.AMDL_DEFAULT_ATMOS.trim().toLowerCase();
+    if (atmos === "off") atmos = "";
+    if (VALID_ATMOS.has(atmos)) {
+      next.defaultAtmos = atmos;
+      changed.push(["atmos", atmos]);
     }
   }
   if (typeof env.AMDL_ONBOARDING === "string" && env.AMDL_ONBOARDING.trim()) {

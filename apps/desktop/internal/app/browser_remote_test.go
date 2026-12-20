@@ -159,6 +159,25 @@ func TestLoadBrowserRemoteSkipsDiskAndWelcome(t *testing.T) {
 	}
 }
 
+func TestLoadBrowserRemoteAppliesDefaultAtmos(t *testing.T) {
+	t.Setenv("BROWSER_DEFAULT_ATMOS", "EC3")
+	a := &App{
+		opts:    Options{BrowserStandalone: true},
+		updater: updater.New(func(func()) {}, updater.DemoDeps("2.6.0")),
+	}
+	defer a.updater.Close()
+	a.loadBrowserRemote()
+	if got := a.settings.AudioPreferences.Stream.Atmos; got != "ec3" {
+		t.Fatalf("default browser Atmos = %q, want ec3", got)
+	}
+
+	t.Setenv("BROWSER_DEFAULT_ATMOS", "invalid")
+	a.loadBrowserRemote()
+	if got := a.settings.AudioPreferences.Stream.Atmos; got != "" {
+		t.Fatalf("invalid browser Atmos = %q, want empty", got)
+	}
+}
+
 func TestShouldShowWASMWelcome(t *testing.T) {
 	t.Parallel()
 

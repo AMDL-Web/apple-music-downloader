@@ -118,6 +118,7 @@ test("Worker renders 4-locale HTML from v1/index.json, caches without Vary, and 
   assert.match(firstHTML, /"lowPressure":false/);
   assert.match(firstHTML, /"wrapperUrl":"https:\/\/wrapper-demo\.amdl\.dev"/);
   assert.match(firstHTML, /"defaultTheme":"album-glass"/);
+  assert.match(firstHTML, /"defaultAtmos":"ec3"/);
   assert.match(firstHTML, /"channels":\["stable","rc","main"\]/);
   assert.match(firstHTML, /"max_parallel_downloads":3/);
   assert.equal((firstHTML.match(/<section class="slide/g) || []).length, 4);
@@ -130,6 +131,7 @@ test("Worker renders 4-locale HTML from v1/index.json, caches without Vary, and 
   const shHTML = shPages.get("zh-Hans");
   assert.equal((shHTML.match(/<section class="slide/g) || []).length, 1);
   assert.match(shHTML, /<title>AMDL<\/title>/);
+  assert.match(shHTML, /"defaultAtmos":""/);
   assert.doesNotMatch(shHTML, /id="github-link"/);
   assert.doesNotMatch(shHTML, /demo\.amdl\.dev/);
   assert.match(shHTML, /v2\.6\.4/);

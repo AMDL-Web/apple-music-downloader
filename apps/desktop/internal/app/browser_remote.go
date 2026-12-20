@@ -29,6 +29,8 @@ func (a *App) loadBrowserRemote() {
 		a.settings.LyricDetail = lyricDetail
 		a.settings.QualityMenu = qualityMenu
 		a.setPlayerVolume(vol)
+	} else if atmos := defaultBrowserAtmos(os.Getenv("BROWSER_DEFAULT_ATMOS")); atmos != "" {
+		a.settings.AudioPreferences.Stream.Atmos = atmos
 	}
 	a.settings.ReleaseDateFull = loadBrowserReleaseDateFull()
 	if a.opts.BrowserStandalone {
@@ -44,6 +46,18 @@ func (a *App) loadBrowserRemote() {
 	}
 	a.settings.V24UpgradeDismissed = true
 	a.settings.MarkReleaseWelcomeSeen(a.currentReleaseVersion())
+}
+
+// defaultBrowserAtmos validates the optional initial Dolby Atmos playback mode
+// injected by a browser host (such as demo.amdl.dev) before the user saves any
+// playback preferences in localStorage.
+func defaultBrowserAtmos(raw string) string {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "ec3", "headphones", "speakers":
+		return v
+	default:
+		return ""
+	}
 }
 
 // resolveBrowserNotify reconciles the browser's HTML5 Notification permission

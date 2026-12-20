@@ -7,6 +7,7 @@ export const DEFAULT_ALLOWED_HOSTS = Object.freeze(["*.apple.com", "s.mzstatic.c
 export const DEFAULT_ALLOWED_ORIGINS = Object.freeze(["same-origin"]);
 export const ALL_CHANNELS = Object.freeze(["stable", "rc", "main"]);
 export const BUILTIN_THEMES = Object.freeze(["default", "apple-music", "album-glass", "oled", "warm-vinyl"]);
+export const ATMOS_MODES = Object.freeze(["ec3", "headphones", "speakers"]);
 export const DEFAULT_UPDATE_CHECK_INTERVALS = Object.freeze({ stable: 7200, rc: 1800, main: 900 });
 
 // Keys that are host-bound, secret, or process-local and must never enter
@@ -201,6 +202,10 @@ export function validateInstanceConfig(raw) {
   if (defaultTheme && !BUILTIN_THEMES.includes(defaultTheme)) {
     fail(`Unknown defaultTheme: ${defaultTheme}`);
   }
+  const defaultAtmos = typeof raw.defaultAtmos === "string" ? raw.defaultAtmos.trim().toLowerCase() : "";
+  if (defaultAtmos && !ATMOS_MODES.includes(defaultAtmos)) {
+    fail(`Unknown defaultAtmos: ${defaultAtmos}`);
+  }
   const updateCheckIntervals = { ...DEFAULT_UPDATE_CHECK_INTERVALS };
   if (raw.updateCheckIntervals !== undefined && raw.updateCheckIntervals !== null) {
     if (typeof raw.updateCheckIntervals !== "object" || Array.isArray(raw.updateCheckIntervals)) {
@@ -230,6 +235,7 @@ export function validateInstanceConfig(raw) {
     lowPressure,
     wrapperUrl,
     defaultTheme,
+    defaultAtmos,
     updateCheckIntervals,
     wisp: {
       enabled: wispEnabled,
