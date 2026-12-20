@@ -25,6 +25,7 @@ func TestSnapshotRoundTripPreservesShuffledOrderAndMetadata(t *testing.T) {
 		Volume: 0.42, Shuffle: true, Repeat: 2,
 	}
 	snap := BuildSnapshot(tracks, order, 1, st, 0.7, "queue")
+	snap.PreferredStream = playerstate.StreamSwitch{Slot: playerstate.SlotAtmosEC3}
 	if snap.Origin != origin || snap.Account != "acc1" || snap.Storefront != "jp" {
 		t.Fatalf("top-level deduplication = (%+v, %q, %q)", snap.Origin, snap.Account, snap.Storefront)
 	}
@@ -60,6 +61,9 @@ func TestSnapshotRoundTripPreservesShuffledOrderAndMetadata(t *testing.T) {
 	}
 	if decoded.BeforeMute != 0.7 || decoded.Pane != "queue" {
 		t.Fatalf("pane/beforeMute = %q / %v", decoded.Pane, decoded.BeforeMute)
+	}
+	if decoded.PreferredStream.Slot != playerstate.SlotAtmosEC3 {
+		t.Fatalf("preferred stream = %+v, want Atmos EC-3", decoded.PreferredStream)
 	}
 }
 

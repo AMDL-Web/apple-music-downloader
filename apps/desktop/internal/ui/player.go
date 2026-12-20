@@ -34,6 +34,7 @@ type Playback struct {
 	pane                       *ui.Signal[playerPane]
 	origin                     ui.Element
 	beforeMute                 float64
+	preferredStream            playerstate.StreamSwitch
 	order                      *ui.Signal[[]listening.Track]
 	original                   []listening.Track
 	slots                      []int
@@ -87,6 +88,7 @@ func (p *Playback) Begin(q []listening.Track, start listening.Start) {
 	p.cancelPage()
 	p.original = q
 	p.slots = nil
+	p.preferredStream = start.PreferredStream
 	display := q
 	index := start.Index
 	if listening.ValidOrder(start.Order, len(q)) {
@@ -159,6 +161,7 @@ func (p *Playback) Restore(snap listening.Snapshot) bool {
 	}
 	p.original = tracks
 	p.slots = order
+	p.preferredStream = snap.PreferredStream
 	display := tracks
 	if st.Shuffle {
 		display = shuffledTracks(tracks, order)
@@ -175,7 +178,11 @@ func (p *Playback) Restore(snap listening.Snapshot) bool {
 func (p *Playback) Snapshot(volume float64) listening.Snapshot {
 	st := p.State.Peek()
 	st.Volume = volume
-	return listening.BuildSnapshot(p.original, p.slots, st.Index, st, p.beforeMute, paneName(p.pane.Peek()))
+	snap := listening.BuildSnapshot(p.original, p.slots, st.Index, st, p.beforeMute, paneName(p.pane.Peek()))
+	if playerstate.IsKnownStreamSlot(p.preferredStream.Slot) {
+		snap.PreferredStream = p.preferredStream
+	}
+	return snap
 }
 
 // RememberStream makes an in-player rendition choice explicit for the active
@@ -198,6 +205,7 @@ func (p *Playback) RememberStream(target playerstate.StreamSwitch) bool {
 		return false
 	}
 	p.original[occ].StreamOverride = target
+	p.preferredStream = target
 	display := slices.Clone(p.order.Peek())
 	display[st.Index].StreamOverride = target
 	p.order.Set(display)
@@ -247,6 +255,7 @@ func (p *Playback) DormantStart(displayIndex int, pos time.Duration) ([]listenin
 		Shuffle:         st.Shuffle,
 		Repeat:          st.Repeat,
 		StreamOverrides: p.StreamOverrides(),
+		PreferredStream: p.preferredStream,
 		Position:        max(0, pos),
 		Origin:          t.Origin,
 		Account:         t.Account,
@@ -444,6 +453,7 @@ func (p *Playback) Clear() {
 	p.cancelPage()
 	p.original = nil
 	p.slots = nil
+	p.preferredStream = playerstate.StreamSwitch{}
 	p.order.Set(nil)
 	p.expanded.Set(false)
 	p.pane.Set(lyricsPane)

@@ -26,6 +26,28 @@ func effectiveSpatialLayout(prefs playerstate.AudioPreferences) spatial.Layout {
 	return prefs.Spatial.Layout()
 }
 
+// streamOverrideForQueue applies the queue preference without turning a
+// per-track fallback into a new preference. The queue preference wins over
+// legacy per-track overrides; a track-specific choice is used only when no
+// queue preference was saved.
+func streamOverrideForQueue(index int, order []int, ids []string, overrides map[int]playerstate.StreamSwitch, preferred *playerstate.StreamSwitch) *streamOverride {
+	if index < 0 || index >= len(order) {
+		return nil
+	}
+	occurrence := order[index]
+	if occurrence < 0 || occurrence >= len(ids) {
+		return nil
+	}
+	if preferred != nil {
+		return &streamOverride{song: ids[occurrence], sw: *preferred}
+	}
+	target, ok := overrides[occurrence]
+	if ok {
+		return &streamOverride{song: ids[occurrence], sw: target, strict: true}
+	}
+	return nil
+}
+
 type sessionHeadTracker struct {
 	engine  *player.Engine
 	mu      sync.Mutex
@@ -230,22 +252,13 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 			overrides[occurrence] = target
 		}
 	}
-	var inherited *playerstate.StreamSwitch
+	var preferred *playerstate.StreamSwitch
+	if playerstate.IsKnownStreamSlot(start.PreferredStream.Slot) {
+		target := start.PreferredStream
+		preferred = &target
+	}
 	overrideFor := func(index int) *streamOverride {
-		if index < 0 || index >= len(q.order) {
-			return nil
-		}
-		occurrence := q.order[index]
-		target, ok := overrides[occurrence]
-		strict := true
-		if !ok && inherited != nil {
-			target, ok = *inherited, true
-			strict = false
-		}
-		if !ok {
-			return nil
-		}
-		return &streamOverride{song: start.IDs[occurrence], sw: target, strict: strict}
+		return streamOverrideForQueue(index, q.order, start.IDs, overrides, preferred)
 	}
 	playAt := func(index int, position time.Duration, override *streamOverride) {
 		p.Stop()
@@ -255,10 +268,10 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 		src.override.Store(override)
 		if override != nil {
 			target := override.sw
-			inherited = &target
+			preferred = &target
 			src.preference.Store(&streamOverride{sw: target})
 		} else {
-			inherited = nil
+			preferred = nil
 			src.preference.Store(nil)
 		}
 		songs := q.rotate(start.IDs, index)
@@ -379,7 +392,7 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 			// Prefer native skips: Next can claim an in-flight prefetch.
 			if target != index && overrideFor(target) == nil && q.step(s.Index, delta) == q.slot(target) {
 				src.override.Store(nil)
-				inherited = nil
+				preferred = nil
 				src.preference.Store(nil)
 				open(s.Index, skip)
 			} else {
@@ -487,7 +500,7 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 				overrides[pendingOccurrence] = *pendingOverride
 				src.override.Store(&streamOverride{song: s.Song.CatalogID, sw: *pendingOverride})
 				target := *pendingOverride
-				inherited = &target
+				preferred = &target
 				src.preference.Store(&streamOverride{sw: *pendingOverride})
 				_ = p.SetRepeat(q.repeat) // refresh a prefetched successor with the inherited quality
 			}
