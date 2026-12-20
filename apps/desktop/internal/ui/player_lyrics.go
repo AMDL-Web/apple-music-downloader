@@ -104,13 +104,7 @@ func (a *App) lyricWait(c *ui.Context) func() float32 {
 		}
 	})
 	ui.Show(func() bool { return wait.Get() > 0 }, func() {
-		blur := func() float64 {
-			if runtime.GOOS == "js" {
-				return 0
-			}
-			return float64(soft.Get())
-		}
-		ui.Box().PassThrough(true).Blur(blur).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+		skeleton := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
 			ui.LiveOpacity(wait.Get)).Draw(func(paint *ui.Painter, r ui.Rect) {
 			if r.W < 50 || r.H < 50 {
 				return
@@ -127,6 +121,9 @@ func (a *App) lyricWait(c *ui.Context) func() float32 {
 				paint.Fill(bar, deckWhite.Alpha(.20-.035*float32(i)), h/2)
 			}
 		})
+		if runtime.GOOS != "js" {
+			skeleton.Blur(func() float64 { return float64(soft.Get()) })
+		}
 	})
 	return wait.Get
 }
