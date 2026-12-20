@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadInstanceConfig, validateHostRule, validateInstanceConfig, validateOriginRule, validateSeedConfig } from "./config.mjs";
+import { applyRuntimeEnvOverrides } from "./runtime-config.mjs";
 
 test("built-in self-hosted and demo profiles load with expected defaults", () => {
   const selfHosted = loadInstanceConfig({ profile: "self-hosted" });
   assert.equal(selfHosted.mode, "self-hosted");
+  assert.equal(selfHosted.title, "AMDL");
+  assert.equal(selfHosted.bucket, "");
+  assert.equal(selfHosted.upstreamOrigin, "https://demo.amdl.dev");
+  assert.equal(selfHosted.repoUrl, "");
   assert.equal(selfHosted.onboarding, "none");
   assert.deepEqual(selfHosted.channels, ["stable"]);
   assert.equal(selfHosted.wisp.enabled, true);
@@ -21,6 +26,7 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(demo.origin, "https://demo.amdl.dev");
   assert.equal(demo.zone, "amdl.dev");
   assert.equal(demo.bucket, "amdl-demo-builds");
+  assert.equal(demo.upstreamOrigin, "");
   assert.deepEqual(demo.channels, ["stable", "rc", "main"]);
   assert.equal(demo.wisp.url, "same-origin");
   assert.equal(demo.lowPressure, false);
@@ -131,4 +137,51 @@ test("origin and zone must be paired; disabled Wisp normalizes to explicit disab
   assert.deepEqual(withIntervals.updateCheckIntervals, { stable: 3600, rc: 1800, main: 300 });
   assert.throws(() => validateInstanceConfig({ ...base, updateCheckIntervals: { main: 30 } }), />= 60 seconds/);
   assert.throws(() => validateInstanceConfig({ ...base, updateCheckIntervals: { beta: 300 } }), /Unknown updateCheckIntervals channel/);
+
+  assert.throws(() => validateInstanceConfig({ ...base, bucket: "", upstreamOrigin: "" }), /requires bucket or upstreamOrigin/);
+  assert.throws(() => validateInstanceConfig({ ...base, bucket: "", upstreamOrigin: "https://demo.amdl.dev/path" }), /origin without path/);
+  const upstreamOnly = validateInstanceConfig({ ...base, bucket: "", upstreamOrigin: "https://demo.amdl.dev/" });
+  assert.equal(upstreamOnly.bucket, "");
+  assert.equal(upstreamOnly.upstreamOrigin, "https://demo.amdl.dev");
+});
+
+test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp safely", () => {
+  const base = loadInstanceConfig({ profile: "self-hosted" });
+  const unchanged = applyRuntimeEnvOverrides(base, {});
+  assert.equal(unchanged.overrideRev, "");
+  assert.deepEqual(unchanged.instance.channels, ["stable"]);
+
+  const overridden = applyRuntimeEnvOverrides(base, {
+    AMDL_TITLE: "My Music",
+    AMDL_CHANNELS: "stable, rc, invalid, rc",
+    AMDL_DEFAULT_THEME: "oled",
+    AMDL_UPSTREAM_ORIGIN: "https://mirror.example.com/",
+    AMDL_WRAPPER_URL: "https://wrapper.example.com/",
+    AMDL_LOW_PRESSURE: "true",
+    WISP_ENABLED: "false",
+    WISP_ALLOWED_HOSTS: "*.apple.com, wrapper.example.com",
+  });
+  assert.match(overridden.overrideRev, /^[a-f0-9]{8}$/);
+  assert.equal(overridden.instance.title, "My Music");
+  assert.deepEqual(overridden.instance.channels, ["stable", "rc"]);
+  assert.equal(overridden.instance.defaultTheme, "oled");
+  assert.equal(overridden.instance.upstreamOrigin, "https://mirror.example.com");
+  assert.equal(overridden.instance.wrapperUrl, "https://wrapper.example.com");
+  assert.equal(overridden.instance.lowPressure, true);
+  assert.equal(overridden.instance.wisp.enabled, false);
+  assert.equal(overridden.instance.wisp.url, "disabled");
+  assert.deepEqual(overridden.instance.wisp.allowedHosts, ["*.apple.com", "wrapper.example.com"]);
+
+  // Invalid dashboard overrides are ignored rather than crashing requests.
+  const bad = applyRuntimeEnvOverrides(base, {
+    AMDL_DEFAULT_THEME: "nonexistent",
+    AMDL_UPSTREAM_ORIGIN: "ftp://bad.example.com",
+    AMDL_WRAPPER_URL: "https://user:pass@wrapper.example.com",
+    WISP_URL: "https://not-ws.example.com",
+  });
+  assert.equal(bad.overrideRev, "");
+  assert.equal(bad.instance.defaultTheme, "album-glass");
+  assert.equal(bad.instance.upstreamOrigin, "https://demo.amdl.dev");
+  assert.equal(bad.instance.wrapperUrl, "");
+  assert.equal(bad.instance.wisp.url, "same-origin");
 });

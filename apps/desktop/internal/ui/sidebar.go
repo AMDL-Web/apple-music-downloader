@@ -424,7 +424,7 @@ func (a *App) updateSlot() {
 }
 
 func (a *App) browserDemoCard() {
-	title := locales.SidebarDemoMode()
+	title := a.BrowserDemo.title()
 	card := ui.ButtonBase().Key("browser-demo").Label(title).Style(
 		style.Height(50), style.Padding(0, 10), style.Gap(10), style.Radius(radiusControl),
 		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),

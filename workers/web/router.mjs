@@ -9,6 +9,10 @@ const types = {
   wasm: "application/wasm",
 };
 
+const UPSTREAM_INDEX_TTL = 60;
+const BUILD_ID_RE = /^[a-f0-9]{16,64}$/;
+const VALID_CHANNELS = new Set(["stable", "rc", "main"]);
+
 function pickLocaleTag(raw) {
   if (!raw || typeof raw !== "string") return "en";
   for (const part of raw.split(",")) {
@@ -19,6 +23,39 @@ function pickLocaleTag(raw) {
     if (tag.startsWith("en")) return "en";
   }
   return "en";
+}
+
+function fnv1aHex(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
+function normalizeUpstreamBuilds(list) {
+  if (!Array.isArray(list)) return null;
+  const live = [];
+  for (const b of list) {
+    if (!b || typeof b !== "object") continue;
+    if (typeof b.id !== "string" || !BUILD_ID_RE.test(b.id)) continue;
+    if (!VALID_CHANNELS.has(b.channel)) continue;
+    if (typeof b.version !== "string" || !b.version) continue;
+    if (typeof b.commit !== "string" || !/^[a-f0-9]{7,40}$/i.test(b.commit)) continue;
+    if (typeof b.date !== "string" || !Number.isFinite(Date.parse(b.date))) continue;
+    if (!Number.isSafeInteger(b.bytes) || b.bytes <= 0) continue;
+    live.push({
+      id: b.id,
+      channel: b.channel,
+      version: b.version,
+      commit: b.commit,
+      date: b.date,
+      bytes: b.bytes,
+      split: Boolean(b.split),
+    });
+  }
+  return live;
 }
 
 export const pageHeaders = {
@@ -37,14 +74,51 @@ export const pageHeaders = {
 export const unavailable = (status = 404) =>
   new Response(null, { status, headers: { "Cache-Control": "no-store" } });
 
-async function readLiveIndex(bucket) {
-  const obj = await bucket.get("v1/index.json");
-  if (!obj) return null;
-  const parsed = await obj.json();
-  if (parsed?.schema !== 1 || !Array.isArray(parsed.builds)) return null;
-  const live = parsed.builds.filter(b => !b.retiredAt);
-  const rawEtag = typeof obj.httpEtag === "string" ? obj.httpEtag.replace(/^W\//, "").replace(/^"|"$/g, "") : "";
-  return { live, rawEtag };
+async function readLiveIndex(bucket, { upstreamOrigin = "", fetchFn = fetch, cache, requestOrigin = "", ctx } = {}) {
+  if (bucket) {
+    const obj = await bucket.get("v1/index.json");
+    if (!obj) return null;
+    const parsed = await obj.json();
+    if (parsed?.schema !== 1 || !Array.isArray(parsed.builds)) return null;
+    const live = parsed.builds.filter(b => !b.retiredAt);
+    const rawEtag = typeof obj.httpEtag === "string" ? obj.httpEtag.replace(/^W\//, "").replace(/^"|"$/g, "") : "";
+    return { live, rawEtag };
+  }
+  if (!upstreamOrigin) return null;
+
+  const base = upstreamOrigin.replace(/\/+$/, "");
+  const cacheKey = cache && requestOrigin ? `${requestOrigin}/_upstream/versions.json` : "";
+  let cachedText = "";
+  if (cacheKey) {
+    const hit = await cache.match(cacheKey);
+    if (hit) cachedText = await hit.text();
+  }
+  if (!cachedText) {
+    const res = await fetchFn(`${base}/versions.json`, {
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return null;
+    cachedText = await res.text();
+    if (cacheKey) {
+      const store = new Response(cachedText, {
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": `public, max-age=${UPSTREAM_INDEX_TTL}`,
+        },
+      });
+      if (ctx?.waitUntil) ctx.waitUntil(cache.put(cacheKey, store));
+      else await cache.put(cacheKey, store);
+    }
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(cachedText);
+  } catch {
+    return null;
+  }
+  const live = normalizeUpstreamBuilds(parsed);
+  if (!live) return null;
+  return { live, rawEtag: `up-${fnv1aHex(cachedText)}` };
 }
 
 export async function serveBuild(request, bucket, cache, ctx, options = {}) {
@@ -53,7 +127,12 @@ export async function serveBuild(request, bucket, cache, ctx, options = {}) {
     : 60;
   const instance = options.instance;
   const templateRev = typeof options.templateRev === "string" ? options.templateRev.trim() : "";
+  const upstreamOrigin = typeof options.upstreamOrigin === "string"
+    ? options.upstreamOrigin.trim().replace(/\/+$/, "")
+    : (typeof instance?.upstreamOrigin === "string" ? instance.upstreamOrigin.trim().replace(/\/+$/, "") : "");
+  const fetchFn = options.fetchFn || fetch;
   const url = new URL(request.url);
+
   if (url.pathname === "/" || url.pathname === "/index.html") {
     const lang = pickLocaleTag(request.headers.get("Accept-Language") || "");
     const localeIndex = Math.max(0, locales.indexOf(lang));
@@ -65,7 +144,7 @@ export async function serveBuild(request, bucket, cache, ctx, options = {}) {
     }
     const cacheStatus = cached ? "HIT" : "MISS";
     if (!cached) {
-      const idx = await readLiveIndex(bucket);
+      const idx = await readLiveIndex(bucket, { upstreamOrigin, fetchFn, cache, requestOrigin: url.origin, ctx });
       if (!idx) return unavailable(503);
       const html = renderStaticPage(localeIndex, idx.live, instance);
       // Store without Vary in caches.default so exact-URL Zone Purge matches cleanly.
@@ -87,7 +166,7 @@ export async function serveBuild(request, bucket, cache, ctx, options = {}) {
   }
 
   if (url.pathname === "/versions.json") {
-    const idx = await readLiveIndex(bucket);
+    const idx = await readLiveIndex(bucket, { upstreamOrigin, fetchFn, cache, requestOrigin: url.origin, ctx });
     if (!idx) return unavailable(503);
     return Response.json(serializeBuilds(idx.live, instance?.channels), { headers: { "Cache-Control": "no-store" } });
   }
@@ -95,8 +174,10 @@ export async function serveBuild(request, bucket, cache, ctx, options = {}) {
   const path = /^\/build\/([a-f0-9]{16,64})\/([a-zA-Z0-9_.-]+)$/.exec(url.pathname);
   if (!path) return unavailable();
   const [, id, file] = path;
-  const ext = file.split(".").pop();
-  if (!Object.hasOwn(types, ext)) return unavailable();
+  if (file.includes("..") || file.startsWith(".")) return unavailable();
+  const isRawWasmBr = file.endsWith(".wasm.br");
+  const ext = isRawWasmBr ? "wasm.br" : file.split(".").pop();
+  if (!isRawWasmBr && !Object.hasOwn(types, ext)) return unavailable();
   const stored = ext === "wasm" ? file + ".br" : file;
 
   // Store the compressed representation as opaque bytes without Vary.
@@ -105,21 +186,54 @@ export async function serveBuild(request, bucket, cache, ctx, options = {}) {
   let response = await cache.match(key);
   const cacheStatus = response ? "HIT" : "MISS";
   if (!response) {
-    const asset = await bucket.get(`v1/${id}/${stored}`);
-    if (!asset) return unavailable();
-    const headers = {
-      "Content-Type": "application/octet-stream",
-      "X-Content-Type-Options": "nosniff",
-      "Cache-Control": "public, max-age=31536000, immutable, no-transform",
-      "Cross-Origin-Resource-Policy": "same-origin",
-      ETag: asset.httpEtag,
-    };
-    response = new Response(asset.body, { headers });
-    ctx.waitUntil(cache.put(key, response.clone()));
+    if (bucket) {
+      const asset = await bucket.get(`v1/${id}/${stored}`);
+      if (!asset) return unavailable();
+      const headers = {
+        "Content-Type": "application/octet-stream",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "public, max-age=31536000, immutable, no-transform",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        ETag: asset.httpEtag,
+      };
+      if (ext === "wasm" || isRawWasmBr) headers["X-Stored-Encoding"] = "br";
+      response = new Response(asset.body, { headers });
+      ctx.waitUntil(cache.put(key, response.clone()));
+    } else if (upstreamOrigin) {
+      let storedEncoding = (ext === "wasm" || isRawWasmBr) ? "br" : "";
+      let upstreamRes = await fetchFn(`${upstreamOrigin}/build/${id}/${stored}`);
+      if (ext === "wasm" && upstreamRes.status === 404) {
+        // Fallback for older upstream deployments that only serve /build/<id>/<file>.wasm.
+        upstreamRes = await fetchFn(`${upstreamOrigin}/build/${id}/${file}`);
+        storedEncoding = "identity";
+      }
+      if (!upstreamRes.ok) {
+        return unavailable(upstreamRes.status === 404 ? 404 : 502);
+      }
+      const headers = {
+        "Content-Type": "application/octet-stream",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "public, max-age=31536000, immutable, no-transform",
+        "Cross-Origin-Resource-Policy": "same-origin",
+      };
+      const upstreamEtag = upstreamRes.headers.get("ETag");
+      if (upstreamEtag) headers.ETag = upstreamEtag;
+      if (storedEncoding) headers["X-Stored-Encoding"] = storedEncoding;
+      response = new Response(upstreamRes.body, { headers });
+      ctx.waitUntil(cache.put(key, response.clone()));
+    } else {
+      return unavailable(503);
+    }
   }
   const headers = new Headers(response.headers);
-  headers.set("Content-Type", types[ext]);
+  const storedEncoding = headers.get("X-Stored-Encoding") || (ext === "wasm" ? "br" : "");
+  headers.delete("X-Stored-Encoding");
+  headers.set("Content-Type", isRawWasmBr ? "application/octet-stream" : types[ext]);
   headers.set("X-Demo-Cache", cacheStatus);
-  if (ext === "wasm") headers.set("Content-Encoding", "br");
-  return new Response(request.method === "HEAD" ? null : response.body, { headers, encodeBody: "manual" });
+  const useManualBrotli = ext === "wasm" && storedEncoding === "br";
+  if (useManualBrotli) {
+    headers.set("Content-Encoding", "br");
+    return new Response(request.method === "HEAD" ? null : response.body, { headers, encodeBody: "manual" });
+  }
+  return new Response(request.method === "HEAD" ? null : response.body, { headers });
 }

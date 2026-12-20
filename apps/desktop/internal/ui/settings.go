@@ -394,7 +394,7 @@ func (a *App) showSettingsPage(p settingsPage) bool {
 // Keep the connection anchor for deep links and staged settings layout.
 func (a *App) settingsPageForHost(p settingsPage) settingsPage {
 	if a.BrowserDemo != nil && p.id == "connection" {
-		p.label, p.icon = locales.SidebarDemoMode, icSliders
+		p.label, p.icon = a.BrowserDemo.title, icSliders
 	}
 	return p
 }

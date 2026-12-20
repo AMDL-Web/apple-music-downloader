@@ -160,9 +160,9 @@ export function serializeBuilds(liveBuilds, allowedChannels = allChannels) {
   const heads = channelHeads(visible, channelOrder);
   const headIds = new Set(heads.map(b => b.id));
   const older = visible.filter(b => !headIds.has(b.id));
-  return [...heads, ...older].map(({ id, channel, version, commit, date, bytes, files }) => ({
+  return [...heads, ...older].map(({ id, channel, version, commit, date, bytes, files, split }) => ({
     id, channel, version, commit, date, bytes,
-    split: Array.isArray(files) && files.filter(f => f.endsWith(".wasm.br")).length > 1,
+    split: typeof split === "boolean" ? split : (Array.isArray(files) && files.filter(f => f.endsWith(".wasm.br")).length > 1),
   }));
 }
 

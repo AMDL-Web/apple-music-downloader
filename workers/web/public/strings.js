@@ -16,12 +16,12 @@ const strings = {
   pagerLabel: ["引导步骤", "引導步驟", "案内ステップ", "Onboarding steps"],
 
   // Self-hosted single-step launch
-  selfHostedTitle: ["AMDL Web", "AMDL Web", "AMDL Web", "AMDL Web"],
+  selfHostedTitle: ["AMDL", "AMDL", "AMDL", "AMDL"],
   selfHostedLead: [
-    "浏览器内运行完整 AMDL 桌面端，账号、设置与任务记录全部保留在本地。",
-    "瀏覽器內運行完整 AMDL 桌面端，帳號、設定與任務紀錄全部保留在本機。",
-    "ブラウザ内で AMDL をそのまま起動します。アカウントや設定はローカルに保存されます。",
-    "Run the full AMDL desktop client in your browser with local-only data.",
+    "在浏览器中运行 AMDL，账号、设置与任务记录全部留在本地。",
+    "在瀏覽器中運行 AMDL，帳號、設定與任務紀錄全部留在本機。",
+    "ブラウザで AMDL を起動します。アカウントや設定はローカルに保存されます。",
+    "Run AMDL directly in your browser with local-only data.",
   ],
 
   // Page 1 · Overview
@@ -186,6 +186,7 @@ const strings = {
   default: ["内置 Wisp", "內建 Wisp", "内蔵 Wisp", "Built-in Wisp"],
   wispOff: ["无 Wisp", "無 Wisp", "Wisp なし", "No Wisp"],
   confirm: ["删除所有版本共用的账号、设置和任务记录？已导出的文件会保留。", "刪除所有版本共用的帳號、設定和任務記錄？已匯出的檔案會保留。", "全バージョン共通のアカウント、設定、履歴を削除しますか？保存済みのファイルは残ります。", "Delete accounts, settings and history shared by all builds? Exported files are kept."],
+  confirmSelfHosted: ["清除此浏览器中保存的账号、设置和任务记录？已导出的文件会保留。", "清除此瀏覽器中儲存的帳號、設定和任務紀錄？已匯出的檔案會保留。", "このブラウザに保存されたアカウント、設定、履歴を消去しますか？保存済みのファイルは残ります。", "Clear accounts, settings and history stored in this browser? Exported files are kept."],
   blocked: ["请先关闭正在运行 AMDL 的其他标签页，再重试。", "請先關閉正在執行 AMDL 的其他分頁，再重試。", "AMDL を実行中の他のタブを閉じてから再試行してください。", "Close the other AMDL tab and try again."],
 };
 
