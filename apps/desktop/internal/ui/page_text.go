@@ -401,11 +401,17 @@ func (a *App) pageLabels(c *ui.Context) []pageLabel {
 					labels = append(labels, pageLabel{f.Label(), s.Of(s.FontSize(13), s.FontWeight(600)), fg}, pageLabel{f.Help(), stRowSub, muted})
 				}
 			case "files":
-				if c.Size().Peek().Height >= 950 {
+				if c.Size().Peek().Height >= 950 || runtime.GOOS == "js" {
 					labels = append(labels, pageLabel{p.label(), heading(20), fg})
 					for _, f := range fieldsOf(p.id) {
 						labels = append(labels, pageLabel{f.Label(), s.Of(s.FontSize(13), s.FontWeight(600)), fg}, pageLabel{f.Help(), stRowSub, muted})
 					}
+				}
+			default:
+				if runtime.GOOS == "js" {
+					// Prewarm lower Settings section headings on Canvas2D so
+					// scrolling past the first viewport never hits cold CJK faces.
+					labels = append(labels, pageLabel{p.label(), heading(20), fg})
 				}
 			}
 		}
@@ -468,9 +474,11 @@ func (a *App) pageLabels(c *ui.Context) []pageLabel {
 			)
 		}
 	}
-	if runtime.GOOS == "linux" {
-		// Resolve Pango's fallback faces (including Album Detail & Kana) inside
-		// the budgeted preparePageLabels loop rather than a competing goroutine.
+	if runtime.GOOS == "linux" || runtime.GOOS == "js" {
+		// Resolve Pango / Canvas2D fallback faces (including Album Detail,
+		// Settings mono/section labels, and Kana) inside the budgeted
+		// preparePageLabels loop rather than paying cold shaping during scroll
+		// or flight opening frames.
 		const seed = "0123456789 Aアあ"
 		labels = append(labels,
 			pageLabel{digits, displayStyle(heroTitle), fg},

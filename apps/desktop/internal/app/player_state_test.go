@@ -77,8 +77,12 @@ func TestPlayerStatePersistsAcrossRestartAndResumesAtSavedPosition(t *testing.T)
 		t.Fatal("restore must stay dormant without opening a live playback session")
 	}
 	st := p2.State.Peek()
+	// flushPlayerStateNow advances playing position by min(time.Since(at), 500ms)
+	// on quit, so allow up to 500ms of wall-clock drift while waiting for the
+	// async writer goroutine to drain under CI load.
 	if p2.Current().ID != "202" || p2.Playing() || st.Loading || st.Index != 1 ||
-		st.Position != 75*time.Second || st.Duration != 4*time.Minute ||
+		st.Position < 75*time.Second || st.Position > 75*time.Second+500*time.Millisecond ||
+		st.Duration != 4*time.Minute ||
 		st.Volume != 0.35 || !st.Shuffle || st.Repeat != 2 {
 		t.Fatalf("restored dormant state = track:%+v status:%+v", p2.Current(), st)
 	}

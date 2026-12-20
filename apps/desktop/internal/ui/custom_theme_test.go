@@ -404,9 +404,12 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	waitWallKey("album:" + rowJob.ArtworkURL)
 	drainArt()
 	tt.Frame()
+	// Sample every 32ms (~2 display frames) across the 460ms EaseInOut crossfade
+	// so phase offsets from async blur completion cannot straddle the steep
+	// midpoint on adjacent 80ms samples.
 	sawMidBlend := false
-	for range 7 {
-		tt.Advance(80 * time.Millisecond)
+	for range 18 {
+		tt.Advance(32 * time.Millisecond)
 		px := tt.Image().RGBAAt(sampleX, sampleY)
 		if px.R > 35 && px.B > 35 {
 			diff := int(px.R) - int(px.B)

@@ -321,16 +321,18 @@ func (a *App) growUnder(el ui.Element) {
 		}
 		return 1
 	}))
-	el.Blur(func() float64 {
-		_ = a.sig.fly.Get()
-		if runtime.GOOS == "js" || !f.growing() {
+	if runtime.GOOS != "js" {
+		el.Blur(func() float64 {
+			_ = a.sig.fly.Get()
+			if !f.growing() {
+				return 0
+			}
+			if t := unit(f.q); a.tune.Blur > 0 && t > 0 {
+				return float64(a.tune.Blur * t)
+			}
 			return 0
-		}
-		if t := unit(f.q); a.tune.Blur > 0 && t > 0 {
-			return float64(a.tune.Blur * t)
-		}
-		return 0
-	})
+		})
+	}
 }
 
 // growDim dims the screen under the growing page.

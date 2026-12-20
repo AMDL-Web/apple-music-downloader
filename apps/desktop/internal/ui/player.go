@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"strconv"
 	"time"
@@ -1029,10 +1030,18 @@ func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func
 		}
 		if entry == "" {
 			// Shadow the glyph, not the artwork or the exposed vinyl.
+			// On js/wasm skip Blur(1.65) so cover hovers/sleeve tilts never
+			// allocate per-icon WebGL2 blur FBOs.
 			shadow := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0),
-				s.Top(1), s.Bottom(-1), s.Align(s.Center), s.Justify(s.Center)).Blur(1.65)
+				s.Top(1), s.Bottom(-1), s.Align(s.Center), s.Justify(s.Center))
+			shadowAlpha := float32(0.85)
+			if runtime.GOOS != "js" {
+				shadow.Blur(1.65)
+			} else {
+				shadowAlpha = 0.45
+			}
 			shadow.Children(func() {
-				ui.Icon(icon).Style(s.FontSize(iconSize+2), s.TextColor(s.RGBA(0, 0, 0, .85)))
+				ui.Icon(icon).Style(s.FontSize(iconSize+2), s.TextColor(s.RGBA(0, 0, 0, shadowAlpha)))
 			})
 			follow(shadow)
 		}

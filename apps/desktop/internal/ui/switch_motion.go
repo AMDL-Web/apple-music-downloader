@@ -241,7 +241,7 @@ func (a *App) hitBlurOutStyle() style.Attr {
 }
 
 func (a *App) stageBlurOutMotion(stageExiting *ui.Signal[bool]) style.Attr {
-	if !a.PageMotion || stageExiting == nil {
+	if !a.PageMotion || stageExiting == nil || searchSwitchBlur <= 0 {
 		return style.Attr{}
 	}
 	return style.Dynamic(func() style.Attr {

@@ -1662,7 +1662,7 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key(key).TrackScroll(st)
 		a.bindScrollbar(listEl)
 		a.watchScroll(key, st)
-		a.fadeEdges(listEl, st)
+		a.fadeEdgesSolid(key, listEl, st, func() style.Color { return adaptiveInk.Ground }, nil)
 		a.inScreen(ScreenQueue, func() { a.noteView(listEl) })
 		a.bindQueueDrop(listEl)
 		// The next page is read as the end of the list comes near.

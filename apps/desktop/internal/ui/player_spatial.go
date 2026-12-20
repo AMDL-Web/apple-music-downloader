@@ -595,10 +595,13 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 		// LivePose, LiveOpacity, and Blur live directly on canvas (not on a
 		// parent wrapper) so MyGo paints the fading canvas into its layer once
 		// and glides it as a single GPU quad blit per frame.
-		canvas := ui.Box().Key("spatial-canvas").Focusable().Blur(canvasBlur).Style(
+		canvas := ui.Box().Key("spatial-canvas").Focusable().Style(
 			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 			s.Cursor(s.CursorGrab), ui.LivePose(stagePose), ui.LiveOpacity(canvasOpacity),
 		)
+		if runtime.GOOS != "js" {
+			canvas.Blur(canvasBlur)
+		}
 		stage.canvasEl = canvas
 		canvas.Draw(func(paint *ui.Painter, r ui.Rect) {
 			ctrl := a.spatialControl()
@@ -814,11 +817,15 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 					},
 				}, 0)
 			})
-			ui.Box().Key("spatial-prompt-overlay").PassThrough(ec3Active).IgnoreInput(ec3Active).AccessHidden(ec3Active).
-				Blur(promptBlur).Style(
-				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-				s.Align(s.Center), s.Justify(s.Center), ui.LiveOpacity(promptOpacity),
-			).Children(func() {
+			promptOverlay := ui.Box().Key("spatial-prompt-overlay").PassThrough(ec3Active).IgnoreInput(ec3Active).AccessHidden(ec3Active).
+				Style(
+					s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+					s.Align(s.Center), s.Justify(s.Center), ui.LiveOpacity(promptOpacity),
+				)
+			if runtime.GOOS != "js" {
+				promptOverlay.Blur(promptBlur)
+			}
+			promptOverlay.Children(func() {
 				a.spatialNonEC3Prompt(ec3Active, hasAtmos)
 			})
 		})

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"runtime"
 	"strings"
 	"time"
 
@@ -1223,21 +1224,24 @@ func (a *App) flyPage(el ui.Element, part flightPart, text string, size float32)
 				return style.Transform{}
 			}
 		}),
-	).Blur(func() float64 {
-		_ = a.sig.fly.Get()
-		if !f.moving || f.still || f.grow {
-			return 0
-		}
-		var op float32 = 1
-		switch f.paired[part] {
-		case unpaired:
-			from := f.partsFrom()
-			op = unit((f.q - from) / (1 - from))
-		case crosses:
-			op = unit((f.q - f.partsFrom()) / 0.45)
-		}
-		return flightBlurRadius(op)
-	})
+	)
+	if runtime.GOOS != "js" {
+		el.Blur(func() float64 {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.still || f.grow {
+				return 0
+			}
+			var op float32 = 1
+			switch f.paired[part] {
+			case unpaired:
+				from := f.partsFrom()
+				op = unit((f.q - from) / (1 - from))
+			case crosses:
+				op = unit((f.q - f.partsFrom()) / 0.45)
+			}
+			return flightBlurRadius(op)
+		})
+	}
 	return rest
 }
 
@@ -1266,14 +1270,17 @@ func (a *App) flyCoverSlot(el ui.Element) {
 		}
 		from := f.partsFrom()
 		return unit((f.q - from) / (1 - from))
-	})).Blur(func() float64 {
-		_ = a.sig.fly.Get()
-		if !f.moving || f.paired[partCover] == flies || f.growing() || f.still || f.grow {
-			return 0
-		}
-		from := f.partsFrom()
-		return flightBlurRadius(unit((f.q - from) / (1 - from)))
-	})
+	}))
+	if runtime.GOOS != "js" {
+		el.Blur(func() float64 {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.paired[partCover] == flies || f.growing() || f.still || f.grow {
+				return 0
+			}
+			from := f.partsFrom()
+			return flightBlurRadius(unit((f.q - from) / (1 - from)))
+		})
+	}
 }
 
 // flyCover is the album page's cover's tone, dim, shadow, hairline border,

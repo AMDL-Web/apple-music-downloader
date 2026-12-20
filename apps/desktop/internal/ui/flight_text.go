@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"runtime"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -287,15 +288,18 @@ func (a *App) flyLabel(el ui.Element, text string, colorFn func() style.Color) {
 			}
 			return style.Transform{Y: flightRise * (1 - f.travel())}
 		}),
-	).Blur(func() float64 {
-		_ = a.sig.fly.Get()
-		if !f.moving || f.paired[partKicker] == swaps || f.growing() || f.still || f.grow {
-			return 0
-		}
-		from := f.partsFrom()
-		op := unit((f.q - from) / (1 - from))
-		return flightBlurRadius(op)
-	})
+	)
+	if runtime.GOOS != "js" {
+		el.Blur(func() float64 {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.paired[partKicker] == swaps || f.growing() || f.still || f.grow {
+				return 0
+			}
+			from := f.partsFrom()
+			op := unit((f.q - from) / (1 - from))
+			return flightBlurRadius(op)
+		})
+	}
 }
 
 // tagFlies reports whether the album page's quality tag flies, as one box,
@@ -351,15 +355,18 @@ func (a *App) flyTags(row ui.Element, tagFn func() (ui.Element, string, bool), f
 			}
 			return style.Transform{}
 		}),
-	).Blur(func() float64 {
-		_ = a.sig.fly.Get()
-		if !f.moving || f.paired[partTag] == morphs || f.growing() || f.still || f.grow {
-			return 0
-		}
-		from := f.partsFrom()
-		op := unit((f.q - from) / (1 - from))
-		return flightBlurRadius(op)
-	})
+	)
+	if runtime.GOOS != "js" {
+		row.Blur(func() float64 {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.paired[partTag] == morphs || f.growing() || f.still || f.grow {
+				return 0
+			}
+			from := f.partsFrom()
+			op := unit((f.q - from) / (1 - from))
+			return flightBlurRadius(op)
+		})
+	}
 }
 
 // flyPill pairs a trailing status pill on the album page (partALAC or
@@ -517,19 +524,22 @@ func (a *App) flyText(el ui.Element, part flightPart, span ui.Span, colorFn func
 				return style.Transform{}
 			}
 		}),
-	).Blur(func() float64 {
-		_ = a.sig.fly.Get()
-		if !f.moving || f.still || f.grow {
-			return 0
-		}
-		var op float32 = 1
-		switch f.paired[part] {
-		case unpaired:
-			from := f.partsFrom()
-			op = unit((f.q - from) / (1 - from))
-		case crosses:
-			op = unit((f.q - f.partsFrom()) / 0.45)
-		}
-		return flightBlurRadius(op)
-	})
+	)
+	if runtime.GOOS != "js" {
+		el.Blur(func() float64 {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.still || f.grow {
+				return 0
+			}
+			var op float32 = 1
+			switch f.paired[part] {
+			case unpaired:
+				from := f.partsFrom()
+				op = unit((f.q - from) / (1 - from))
+			case crosses:
+				op = unit((f.q - f.partsFrom()) / 0.45)
+			}
+			return flightBlurRadius(op)
+		})
+	}
 }
