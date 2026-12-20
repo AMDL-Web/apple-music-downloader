@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/apps/desktop/locales"
 )
 
@@ -110,6 +111,7 @@ func TestPlaybackRestoreDormantUIAndPane(t *testing.T) {
 		ID: "11", Index: 1, Position: 75 * time.Second, Duration: 3 * time.Minute,
 		Volume: 0.4, Shuffle: true, Repeat: 2,
 	}, 0.8, "queue")
+	snap.PreferredStream = playerstate.StreamSwitch{Slot: playerstate.SlotAtmosEC3}
 	if !p.Restore(snap) {
 		t.Fatal("Restore returned false for valid queue")
 	}
@@ -127,7 +129,8 @@ func TestPlaybackRestoreDormantUIAndPane(t *testing.T) {
 	}
 	p.Lines.Set([]listening.Line{{Text: "Keep me"}})
 	q, start, ok := p.DormantStart(1, 75*time.Second)
-	if !ok || start.Index != 0 || !slices.Equal(start.Order, []int{2, 0, 1}) || start.Position != 75*time.Second {
+	if !ok || start.Index != 0 || !slices.Equal(start.Order, []int{2, 0, 1}) ||
+		start.Position != 75*time.Second || start.PreferredStream.Slot != playerstate.SlotAtmosEC3 {
 		t.Fatalf("DormantStart = ok:%v start:%+v", ok, start)
 	}
 	p.Begin(q, start)

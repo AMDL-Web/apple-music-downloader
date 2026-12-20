@@ -19,20 +19,21 @@ const SnapshotVersion = 1
 // browser refreshes. It never stores signed stream URLs, DRM keys, or local
 // file paths—only catalog/queue metadata, playback position, and user controls.
 type Snapshot struct {
-	Version    int          `json:"version"`
-	Volume     *float64     `json:"volume,omitempty"`
-	BeforeMute float64      `json:"before_mute,omitempty"`
-	Pane       string       `json:"pane,omitempty"`
-	Tracks     []SavedTrack `json:"tracks,omitempty"`
-	Order      []int        `json:"order,omitempty"`
-	Index      int          `json:"index,omitempty"`
-	Shuffle    bool         `json:"shuffle,omitempty"`
-	Repeat     int          `json:"repeat,omitempty"`
-	PositionMS int64        `json:"position_ms,omitempty"`
-	DurationMS int64        `json:"duration_ms,omitempty"`
-	Origin     Origin       `json:"origin,omitzero"`
-	Account    string       `json:"account,omitempty"`
-	Storefront string       `json:"storefront,omitempty"`
+	Version         int                      `json:"version"`
+	Volume          *float64                 `json:"volume,omitempty"`
+	BeforeMute      float64                  `json:"before_mute,omitempty"`
+	Pane            string                   `json:"pane,omitempty"`
+	Tracks          []SavedTrack             `json:"tracks,omitempty"`
+	Order           []int                    `json:"order,omitempty"`
+	Index           int                      `json:"index,omitempty"`
+	Shuffle         bool                     `json:"shuffle,omitempty"`
+	Repeat          int                      `json:"repeat,omitempty"`
+	PositionMS      int64                    `json:"position_ms,omitempty"`
+	DurationMS      int64                    `json:"duration_ms,omitempty"`
+	Origin          Origin                   `json:"origin,omitzero"`
+	Account         string                   `json:"account,omitempty"`
+	Storefront      string                   `json:"storefront,omitempty"`
+	PreferredStream playerstate.StreamSwitch `json:"stream_preference,omitzero"`
 }
 
 // SavedTrack is the JSON representation of a Track inside Snapshot.

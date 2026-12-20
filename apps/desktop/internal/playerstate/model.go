@@ -23,6 +23,9 @@ type Start struct {
 	// occurrence. An absent entry means that AudioPreferences.Stream remains
 	// the default for that occurrence.
 	StreamOverrides map[int]StreamSwitch
+	// PreferredStream is the queue-level quality preference selected in-player.
+	// It is separate from the settings default and survives restore.
+	PreferredStream StreamSwitch
 	Position        time.Duration // optional initial resume position for the starting track
 	Files           map[string][]string
 	FileBitrates    map[string]int // encoded bits per second, by completed file

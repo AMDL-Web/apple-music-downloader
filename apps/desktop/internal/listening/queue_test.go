@@ -118,3 +118,27 @@ func TestQueueSuccessorAfterJump(t *testing.T) {
 		t.Fatal("unshuffle should restore original occurrence after a jump")
 	}
 }
+
+func TestQueueQualityPreferenceReturnsAfterUnavailableTrack(t *testing.T) {
+	t.Parallel()
+	ids := []string{"1", "2", "3"}
+	order := []int{0, 1, 2}
+	preferred := playerstate.StreamSwitch{Slot: playerstate.SlotAtmosEC3}
+	legacyOverride := map[int]playerstate.StreamSwitch{
+		1: {Slot: playerstate.SlotHigh},
+	}
+
+	first := streamOverrideForQueue(0, order, ids, nil, &preferred)
+	second := streamOverrideForQueue(1, order, ids, legacyOverride, &preferred)
+	third := streamOverrideForQueue(2, order, ids, nil, &preferred)
+	for name, got := range map[string]*streamOverride{"first": first, "second": second, "third": third} {
+		if got == nil || got.sw != preferred || got.strict {
+			t.Fatalf("%s override = %+v, want non-strict queue preference %+v", name, got, preferred)
+		}
+	}
+	// The resolver may fall back for song 2, but that result is not written
+	// back to preferred; song 3 must still receive the Atmos preference.
+	if third.sw != preferred {
+		t.Fatalf("queue preference changed after track fallback: %+v", third.sw)
+	}
+}
