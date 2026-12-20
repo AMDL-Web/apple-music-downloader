@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
@@ -262,6 +263,178 @@ func (a *App) savedQualityMenuLists() (on, off []string) {
 	return on, a.qualitySlots(playerstate.UnusedQualitySlots(on))
 }
 
+func downloadedOnlineSlots(cur playerstate.TrackStream, hasCur bool, streams []playerstate.TrackStream) map[string]bool {
+	var matched map[string]bool
+	add := func(it playerstate.TrackStream) {
+		if it.Slot != playerstate.SlotLocal {
+			return
+		}
+		if slot := playerstate.CorrespondingOnlineSlot(it); slot != "" {
+			if matched == nil {
+				matched = map[string]bool{}
+			}
+			matched[slot] = true
+		}
+	}
+	for _, it := range streams {
+		add(it)
+	}
+	if hasCur {
+		add(cur)
+	}
+	return matched
+}
+
+func (p *Playback) isDownloadedSlotRevealed(trackKey, slot string) bool {
+	return p != nil && slices.Contains(p.revealedDownloaded[trackKey], slot)
+}
+
+func (p *Playback) setDownloadedSlotRevealed(trackKey, slot string, reveal bool) {
+	if p == nil || trackKey == "" || slot == "" {
+		return
+	}
+	if p.revealedDownloaded == nil {
+		if !reveal {
+			return
+		}
+		p.revealedDownloaded = map[string][]string{}
+	}
+	list := p.revealedDownloaded[trackKey]
+	if reveal {
+		if !slices.Contains(list, slot) {
+			p.revealedDownloaded[trackKey] = append(list, slot)
+		}
+		return
+	}
+	next := slices.DeleteFunc(slices.Clone(list), func(x string) bool { return x == slot })
+	if len(next) == 0 {
+		delete(p.revealedDownloaded, trackKey)
+	} else {
+		p.revealedDownloaded[trackKey] = next
+	}
+}
+
+func (p *Playback) revealedKey(trackKey string) string {
+	if p == nil || trackKey == "" {
+		return ""
+	}
+	list := p.revealedDownloaded[trackKey]
+	if len(list) == 0 {
+		return ""
+	}
+	var out []string
+	for _, slot := range playerstate.AllStreamSlots {
+		if slices.Contains(list, slot) {
+			out = append(out, slot)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+func downloadedSlotsKey(matched map[string]bool) string {
+	if len(matched) == 0 {
+		return ""
+	}
+	var out []string
+	for _, slot := range playerstate.AllStreamSlots {
+		if matched[slot] {
+			out = append(out, slot)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+// filterDownloadedFromOuter drops online slots already covered by a visible
+// local download unless the user explicitly revealed them for this track.
+func (p *Playback) filterDownloadedFromOuter(trackKey string, pinned []string, localVisible bool, downloaded map[string]bool) []string {
+	if !localVisible || len(downloaded) == 0 {
+		return pinned
+	}
+	var out []string
+	for _, slot := range pinned {
+		if downloaded[slot] && !p.isDownloadedSlotRevealed(trackKey, slot) {
+			continue
+		}
+		out = append(out, slot)
+	}
+	if len(out) == 0 {
+		return pinned
+	}
+	return out
+}
+
+func mergeSavedQualityMenu(savedOn, nextOn []string, keep func(slot string) bool) []string {
+	merged := slices.Clone(nextOn)
+	for i, slot := range savedOn {
+		if !keep(slot) || slices.Contains(merged, slot) {
+			continue
+		}
+		at := len(merged)
+		for _, after := range savedOn[i+1:] {
+			if j := slices.Index(merged, after); j >= 0 {
+				at = j
+				break
+			}
+		}
+		merged = slices.Insert(merged, at, slot)
+	}
+	return merged
+}
+
+func (a *App) effectiveQualityMenuLists() (on, off []string, trackKey string, downloaded map[string]bool) {
+	savedOn, _ := a.savedQualityMenuLists()
+	p := a.Player
+	if p == nil {
+		return savedOn, a.qualitySlots(playerstate.UnusedQualitySlots(savedOn)), "", nil
+	}
+	st := p.status.Get()
+	trackKey = trackStreamsKey(p.Current(), st.ID)
+	cur, hasCur := currentStatusStream(st)
+	streams := p.effectiveTrackStreams(st)
+	downloaded = downloadedOnlineSlots(cur, hasCur, streams)
+	localVisible := slices.Contains(savedOn, playerstate.SlotLocal)
+	on = p.filterDownloadedFromOuter(trackKey, savedOn, localVisible, downloaded)
+	off = a.qualitySlots(playerstate.UnusedQualitySlots(on))
+	return on, off, trackKey, downloaded
+}
+
+func (a *App) applyQualityMenuEdit(trackKey string, prevOn, nextOn []string, downloaded map[string]bool, touchedSlot string) {
+	p := a.Player
+	savedOn, _ := a.savedQualityMenuLists()
+	localInPrev := slices.Contains(prevOn, playerstate.SlotLocal)
+	localInNext := slices.Contains(nextOn, playerstate.SlotLocal)
+	keep := func(slot string) bool {
+		if !downloaded[slot] {
+			return false
+		}
+		if slot == touchedSlot && localInNext && slices.Contains(prevOn, slot) && !slices.Contains(nextOn, slot) {
+			// Hiding a revealed downloaded slot only affects this track so the
+			// global default stays intact for non-downloaded songs.
+			return true
+		}
+		return localInPrev && !slices.Contains(prevOn, slot)
+	}
+	if p != nil && len(downloaded) > 0 {
+		if touchedSlot != "" && downloaded[touchedSlot] && localInNext {
+			switch {
+			case !slices.Contains(prevOn, touchedSlot) && slices.Contains(nextOn, touchedSlot):
+				p.setDownloadedSlotRevealed(trackKey, touchedSlot, true)
+			case slices.Contains(prevOn, touchedSlot) && !slices.Contains(nextOn, touchedSlot):
+				p.setDownloadedSlotRevealed(trackKey, touchedSlot, false)
+			}
+		} else if !localInNext && localInPrev {
+			// Hiding the local copy restores matching online slots automatically.
+			nextOn = mergeSavedQualityMenu(savedOn, nextOn, func(slot string) bool {
+				return downloaded[slot] && !slices.Contains(prevOn, slot)
+			})
+		}
+	}
+	savedNext := mergeSavedQualityMenu(savedOn, nextOn, keep)
+	if !slices.Equal(savedNext, savedOn) {
+		a.saveQualityMenu(savedNext)
+	}
+}
+
 func (a *App) saveQualityMenu(on []string) {
 	encoded := playerstate.EncodeQualityMenu(on)
 	next := a.Settings
@@ -308,7 +481,7 @@ func (a *App) cancelQualityDragAt(c *ui.Context, item string, at ui.Point) {
 	d.setDragAt(at)
 	origin := d.box.Bounds()
 	px, py := at.X-origin.X, at.Y-origin.Y
-	on, off := a.savedQualityMenuLists()
+	on, off, _, _ := a.effectiveQualityMenuLists()
 	d.settle(c.Now(), on, off, px, py)
 	a.scheduleQualityLandClear(c)
 	d.bump()
@@ -542,21 +715,29 @@ func (a *App) qualityBadge() {
 	badgeLabel := func() string { return badgeInfo.Get().text }
 	ui.Show(func() bool { return badgeLabel() != "" }, func() {
 		trigger := ui.ButtonBase().Key("player-quality").Label(badgeLabel).OnClick(func() { open.Set(!open.Peek()) }).
-			Style(s.Height(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Pressed(s.Scale(.97)), ui.Animate(deckTouch))
+			Group().
+			Style(s.Height(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
 		trigger.Children(func() {
-			ui.DynamicOn(badgeInfo.Get, func(b badge) {
-				ui.Row().Style(stTagBase).Children(func() {
-					if !b.gold {
-						tagText(b.text, deckMuted)
-						return
-					}
-					ui.Box().Children(func() {
-						tagText(b.text, s.Hex("#efc579"))
-						tagText(b.text, s.Hex("#fff4d1")).AccessHidden(true).PassThrough(true).
-							Style(s.Position(s.Absolute), s.Left(0), s.Top(0)).
-							Mask(ui.Mask{Image: ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
-								{At: 0, Color: s.Transparent}, {At: .55, Color: deckWhite}, {At: 1, Color: s.Transparent},
-							}}})
+			// Scale the inner visual wrapper so PopoverBase's anchor (trigger)
+			// keeps untransformed bounds during press/release and never bobs.
+			ui.Box().Style(
+				s.Align(s.Center), s.Justify(s.Center),
+				s.GroupPressed(s.Scale(.97)), ui.Animate(deckTouch),
+			).Children(func() {
+				ui.DynamicOn(badgeInfo.Get, func(b badge) {
+					ui.Row().Style(stTagBase).Children(func() {
+						if !b.gold {
+							tagText(b.text, deckMuted)
+							return
+						}
+						ui.Box().Children(func() {
+							tagText(b.text, s.Hex("#efc579"))
+							tagText(b.text, s.Hex("#fff4d1")).AccessHidden(true).PassThrough(true).
+								Style(s.Position(s.Absolute), s.Left(0), s.Top(0)).
+								Mask(ui.Mask{Image: ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
+									{At: 0, Color: s.Transparent}, {At: .55, Color: deckWhite}, {At: 1, Color: s.Transparent},
+								}}})
+						})
 					})
 				})
 			})
@@ -585,44 +766,58 @@ func (a *App) qualityBadge() {
 
 func (a *App) qualityOuterMenu(openMore func()) {
 	p := a.Player
+	p.qualityOrder.ensureSignals()
 	type outerKey struct {
-		id         string
-		codec      string
-		local      bool
-		localIndex int
-		depth      int
-		rate       int
-		bitrate    int
-		quality    string
-		pinnedKey  string
-		switching  string
-		loading    bool
-		streamsLen int
+		id            string
+		codec         string
+		local         bool
+		localIndex    int
+		depth         int
+		rate          int
+		bitrate       int
+		quality       string
+		pinnedKey     string
+		downloadedKey string
+		revealedKey   string
+		switching     string
+		loading       bool
+		streamsLen    int
 	}
 	keyFn := func() outerKey {
+		_ = p.qualityOrder.rev.Get()
 		st := p.status.Get()
 		on, _ := a.savedQualityMenuLists()
+		trackKey := trackStreamsKey(p.Current(), st.ID)
+		cur, hasCur := currentStatusStream(st)
 		streams := p.effectiveTrackStreams(st)
+		downloaded := downloadedOnlineSlots(cur, hasCur, streams)
 		return outerKey{
-			id:         st.ID,
-			codec:      st.Codec,
-			local:      st.Local,
-			localIndex: st.Signal.LocalIndex,
-			depth:      st.Signal.BitDepth,
-			rate:       st.Signal.SampleRate,
-			bitrate:    st.Signal.Bitrate,
-			quality:    st.Signal.Quality,
-			pinnedKey:  playerstate.EncodeQualityMenu(on),
-			switching:  p.SwitchingStream.Get(),
-			loading:    p.streamsLoading.Get(),
-			streamsLen: len(streams),
+			id:            st.ID,
+			codec:         st.Codec,
+			local:         st.Local,
+			localIndex:    st.Signal.LocalIndex,
+			depth:         st.Signal.BitDepth,
+			rate:          st.Signal.SampleRate,
+			bitrate:       st.Signal.Bitrate,
+			quality:       st.Signal.Quality,
+			pinnedKey:     playerstate.EncodeQualityMenu(on),
+			downloadedKey: downloadedSlotsKey(downloaded),
+			revealedKey:   p.revealedKey(trackKey),
+			switching:     p.SwitchingStream.Get(),
+			loading:       p.streamsLoading.Get(),
+			streamsLen:    len(streams),
 		}
 	}
 
 	ui.DynamicOn(keyFn, func(ok outerKey) {
 		st := p.status.Peek()
+		trackKey := trackStreamsKey(p.current.Peek(), st.ID)
+		cur, hasCur := currentStatusStream(st)
 		streams := p.effectiveTrackStreams(st)
 		pinned := playerstate.NormalizeQualityMenu(ok.pinnedKey)
+		downloaded := downloadedOnlineSlots(cur, hasCur, streams)
+		localVisible := slices.Contains(pinned, playerstate.SlotLocal) || (hasCur && cur.Slot == playerstate.SlotLocal)
+		pinned = p.filterDownloadedFromOuter(trackKey, pinned, localVisible, downloaded)
 		activeSlot := playerstate.SlotOfStatus(st)
 		activeLocal := st.Signal.LocalIndex
 
@@ -646,7 +841,7 @@ func (a *App) qualityOuterMenu(openMore func()) {
 		}
 		// Always keep the currently playing rendition visible so an unpinned
 		// choice or a track lacking all pinned slots never yields an empty menu.
-		if cur, hasCur := currentStatusStream(st); hasCur && !added(cur) {
+		if hasCur && !added(cur) {
 			matched := cur
 			for _, it := range streams {
 				if it.Slot == cur.Slot && (cur.Slot != playerstate.SlotLocal || it.LocalIndex == cur.LocalIndex) {
@@ -743,7 +938,8 @@ func (a *App) qualityMoreEditor(goBack func()) {
 		if d.item != "" {
 			return d.on, d.off
 		}
-		return a.savedQualityMenuLists()
+		on, off, _, _ = a.effectiveQualityMenuLists()
+		return on, off
 	}
 	blocks := func() qOrderBlocks {
 		on, off := curLists()
@@ -806,10 +1002,8 @@ func (a *App) qualityMoreEditor(goBack func()) {
 			on, off := d.on, d.off
 			d.settle(c.Now(), on, off, px, py)
 			a.scheduleQualityLandClear(c)
-			saved, _ := a.savedQualityMenuLists()
-			if !slices.Equal(on, saved) {
-				a.saveQualityMenu(on)
-			}
+			prevOn, _, trackKey, downloaded := a.effectiveQualityMenuLists()
+			a.applyQualityMenuEdit(trackKey, prevOn, on, downloaded, item)
 			d.bump()
 		})
 
@@ -996,7 +1190,7 @@ func (a *App) qualityCodecRow(box ui.Element, slot string, curLists func() ([]st
 	row.OnDragging(func(dragging bool) {
 		switch {
 		case dragging && d.item == "":
-			on, off := a.savedQualityMenuLists()
+			on, off, _, _ := a.effectiveQualityMenuLists()
 			d.item, d.on, d.off, d.landed = slot, slices.Clone(on), slices.Clone(off), ""
 			d.dragRow = row
 			rb := row.Bounds()
@@ -1018,7 +1212,7 @@ func (a *App) qualityCodecRow(box ui.Element, slot string, curLists func() ([]st
 		case !dragging && d.item == slot:
 			origin := box.Bounds()
 			px, py := d.lastAt.X-origin.X, d.lastAt.Y-origin.Y
-			on, off := a.savedQualityMenuLists()
+			on, off, _, _ := a.effectiveQualityMenuLists()
 			d.settle(c.Now(), on, off, px, py)
 			a.scheduleQualityLandClear(c)
 			d.bump()
@@ -1036,9 +1230,9 @@ func (a *App) qualityCodecRow(box ui.Element, slot string, curLists func() ([]st
 			if d.item != "" {
 				return
 			}
-			on, off := a.savedQualityMenuLists()
+			on, off, trackKey, downloaded := a.effectiveQualityMenuLists()
 			if next, _, ok := moveCodec(on, off, slot, by, 1); ok {
-				a.saveQualityMenu(next)
+				a.applyQualityMenuEdit(trackKey, on, next, downloaded, slot)
 				d.bump()
 			}
 		})
@@ -1137,12 +1331,13 @@ func (a *App) qualityCodecRow(box ui.Element, slot string, curLists func() ([]st
 				return
 			}
 			use, _, on, _ := pos()
+			prevOn, _, trackKey, downloaded := a.effectiveQualityMenuLists()
 			if use {
 				next := slices.DeleteFunc(slices.Clone(on), func(x string) bool { return x == slot })
-				a.saveQualityMenu(next)
+				a.applyQualityMenuEdit(trackKey, prevOn, next, downloaded, slot)
 			} else {
 				next := append(slices.Clone(on), slot)
-				a.saveQualityMenu(next)
+				a.applyQualityMenuEdit(trackKey, prevOn, next, downloaded, slot)
 			}
 			d.bump()
 		})

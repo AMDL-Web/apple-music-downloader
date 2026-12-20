@@ -56,6 +56,34 @@ func TestSlotOfStatus(t *testing.T) {
 	}
 }
 
+func TestCorrespondingOnlineSlot(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		st   TrackStream
+		want string
+	}{
+		{TrackStream{Slot: SlotLocal, Codec: "alac", BitDepth: 24, SampleRate: 48000, Quality: SlotLocal}, SlotLossless},
+		{TrackStream{Slot: SlotLocal, Codec: "alac", BitDepth: 24, SampleRate: 96000, Quality: SlotLocal}, SlotHiRes},
+		{TrackStream{Slot: SlotLocal, Codec: "flac", BitDepth: 24, SampleRate: 96000, Quality: SlotLocal}, SlotHiRes},
+		{TrackStream{Slot: SlotLocal, Codec: "flac", BitDepth: 16, SampleRate: 44100, Quality: SlotLocal}, SlotLossless},
+		{TrackStream{Slot: SlotLocal, Codec: "alac", Quality: SlotLocal}, ""},
+		{TrackStream{Slot: SlotLocal, Codec: "ec3", SampleRate: 48000, BitRate: 768000, Quality: SlotLocal}, SlotAtmosEC3},
+		{TrackStream{Slot: SlotLocal, Codec: "ac3", SampleRate: 48000, BitRate: 384000, Quality: SlotLocal}, ""},
+		{TrackStream{Slot: SlotLocal, Codec: "aac", BitRate: 256000, Quality: SlotLocal}, SlotHigh},
+		{TrackStream{Slot: SlotLocal, Codec: "aac", BitRate: 64000, Quality: SlotLocal}, SlotEfficient},
+		{TrackStream{Slot: SlotLocal, Codec: "aac", BitRate: 256000, Quality: SlotAtmosBinaural}, SlotAtmosBinaural},
+		{TrackStream{Slot: SlotLocal, Codec: "aac", BitRate: 256000, Quality: SlotAtmosDownmix}, SlotAtmosDownmix},
+		{TrackStream{Slot: SlotLocal, Codec: "aac", Quality: SlotEfficient}, SlotEfficient},
+		{TrackStream{Slot: SlotLocal, Codec: "aac", Quality: SlotLocal}, ""},
+		{TrackStream{Slot: SlotLossless, Codec: "alac", BitDepth: 24, SampleRate: 48000, Quality: SlotLossless}, ""},
+	}
+	for _, tc := range cases {
+		if got := CorrespondingOnlineSlot(tc.st); got != tc.want {
+			t.Errorf("CorrespondingOnlineSlot(%+v) = %q, want %q", tc.st, got, tc.want)
+		}
+	}
+}
+
 func TestSpatialPreferencesAndEC3Helpers(t *testing.T) {
 	t.Parallel()
 	def := (SpatialPreferences{}).Normalized()
