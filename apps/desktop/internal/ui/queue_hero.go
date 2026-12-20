@@ -56,7 +56,7 @@ func (a *App) hero(initial *store.Job, compact bool) {
 					Size:        size,
 					Radius:      radiusCover,
 					Color:       1,
-					Shadow:      1,
+					Shadow:      0,
 					Video:       video,
 					HoldVideo:   a.holdMotion,
 				}
@@ -481,37 +481,22 @@ func (a *App) heroCover(curJob func() *store.Job, size float32, compact bool, sh
 		s.Hover(s.Scale(1.02)),
 		ui.Animate(&ui.Transition{Pose: true, Animation: ui.Snappy}),
 	)
+	a.queueHeroCoverEl = b
+	coverSize := b.Size()
+	ui.Watch(coverSize.Get, func(_, _ ui.Size) {
+		bumpSignal(a.sig.revHeroShadow)
+	})
+	ui.OnCleanup(func() {
+		if a.queueHeroCoverEl == b {
+			a.queueHeroCoverEl = ui.Element{}
+			bumpSignal(a.sig.revHeroShadow)
+		}
+	})
 	b.OnClick(func() {
 		a.openingFrom(from)
 		a.OpenJob(jobID)
 	})
 	b.Children(func() {
-		// While ScreenAlbum flies to/from a single-job hero without recentWall,
-		// keep the resting cover shadow behind queue-toolbar (matching rest
-		// paint order) as ScreenAlbum's flying cover hands its shadow back, so
-		// the bright active tab pill never darkens and flashes on unmount.
-		ui.Box().Key("hero-cover-shadow").PassThrough(true).Style(
-			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-			s.Radius(radiusCover),
-			s.Shadow(func() []s.BoxShadow {
-				_ = a.sig.fly.Get()
-				_ = a.sig.revThemes.Get()
-				_ = a.sig.revThemeDraft.Get()
-				f := &a.fly
-				if !f.moving || f.still || !f.ready || f.from != from || f.paired[partCover] != flies {
-					return nil
-				}
-				active, over := f.queueToolbarShadowHandoff(ThemeHasWallpaper(a.activeThemeDef()))
-				if !active {
-					return nil
-				}
-				k := 1 - over
-				if k <= 0.001 {
-					return nil
-				}
-				return []s.BoxShadow{{Y: k * size / 8, Blur: k * size / 3, Color: s.RGBA(0, 0, 0, 0.45*k)}}
-			}),
-		)
 		a.inScreen(ScreenQueue, func() {
 			a.flySourceCoverFn(show(), from, radiusCover, nil, nil, func() float32 { return 1 }, func() bool {
 				return !compact && a.motionActive(curJob().MotionArtworkURL)

@@ -167,12 +167,21 @@ func (a *App) wallpaperScrimSurface(el ui.Element) {
 	})
 }
 
-// dialogBase wraps ui.DialogBase so every modal scrim and translucent dialog
-// panel composites against wallpaper themes in float before dithering.
+// dialogBase wraps ui.DialogBase so every modal scrim, panel shadow, and
+// translucent dialog card composites in float before dithering.
 func (a *App) dialogBase(open *ui.Signal[bool], fn func(back, panel ui.Element)) {
 	ui.DialogBase(open, func(back, panel ui.Element) {
 		back.Style(s.Background(s.RGBA(0, 0, 0, 0.45)))
 		a.wallpaperScrimSurface(back)
+		widgets.BindSoftShadowFor(back, panel, func() widgets.SoftShadow {
+			return widgets.SoftShadow{
+				OffsetY: 18,
+				Blur:    48,
+				Radius:  radiusCard,
+				Color:   s.RGBA(0, 0, 0, 0.4),
+				Ground:  s.Transparent,
+			}
+		})
 		fn(back, panel)
 	})
 }

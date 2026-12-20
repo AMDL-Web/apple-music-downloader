@@ -603,7 +603,7 @@ async function verifyGPU(required) {
   const outDir = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-banding-'));
   const r = await runCommand('gpu-banding', 'bash', [
     'scripts/ui-preview.sh', '--demo', '--data', path.join(outDir, 'data'),
-    '--scenes', 'banding', '--frames', '1', '--trigger', '0',
+    '--scenes', 'banding', '--frames', '1', '--trigger', '0', '--scale', '2',
     '--renderer', 'gpu', '--no-player', '--lint', '--out', outDir,
   ], { capture: true });
   if (r.code !== 0) {
@@ -612,7 +612,7 @@ async function verifyGPU(required) {
     return 1;
   }
   rmSync(outDir, { recursive: true, force: true });
-  console.log(`  ok gpu-banding (4 GPU scenes, ${(r.ms / 1000).toFixed(2)}s)`);
+  console.log(`  ok gpu-banding (8 GPU scenes @2x, ${(r.ms / 1000).toFixed(2)}s)`);
   return 0;
 }
 
