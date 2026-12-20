@@ -153,15 +153,19 @@ func (s *Service) audioHints(owner *playbackOwner, songID string) playback.Audio
 	return hints
 }
 
+func streamRequest(req playerrpc.ResolveRequest) playback.StreamRequest {
+	return playback.StreamRequest{
+		Level: req.Level, Atmos: req.Atmos, Mode: normalizePolicyMode(req.Policy), Slot: req.Slot,
+	}
+}
+
 func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songID string, req playerrpc.ResolveRequest) (playerrpc.ResolveResult, error) {
 	hints := s.audioHints(owner, songID)
 	if req.Refresh {
 		owner.account.InvalidateM3U8(ctx, songID)
 	}
 
-	quality := playback.StereoRequest{
-		Level: req.Level, Atmos: req.Atmos, Mode: normalizePolicyMode(req.Policy), Slot: req.Slot,
-	}
+	quality := streamRequest(req)
 	chosen, selection, err := quality.Select(ctx, hints, owner.streamOptions(songID))
 	if err != nil {
 		return playerrpc.ResolveResult{}, classifyOnlineError(err)

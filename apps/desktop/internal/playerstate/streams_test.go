@@ -3,6 +3,9 @@ package playerstate
 import (
 	"slices"
 	"testing"
+
+	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
+	"github.com/SyngUp/amcore-hiro-go/player/spatial"
 )
 
 func TestQualityMenuNormalizationAndUnused(t *testing.T) {
@@ -22,9 +25,12 @@ func TestQualityMenuNormalizationAndUnused(t *testing.T) {
 		t.Fatalf("encoded = %q", enc)
 	}
 	unused := UnusedQualitySlots(got)
-	wantUnused := []string{SlotLossless, SlotAtmosDownmix, SlotHigh, SlotEfficient}
+	wantUnused := []string{SlotLossless, SlotAtmosEC3, SlotAtmosDownmix, SlotHigh, SlotEfficient}
 	if !slices.Equal(unused, wantUnused) {
 		t.Fatalf("unused = %v, want %v", unused, wantUnused)
+	}
+	if !slices.Equal(DefaultQualityMenuSlots, []string{SlotLocal, SlotHiRes, SlotLossless, SlotAtmosEC3, SlotHigh}) {
+		t.Fatalf("DefaultQualityMenuSlots = %v", DefaultQualityMenuSlots)
 	}
 }
 
@@ -36,6 +42,7 @@ func TestSlotOfStatus(t *testing.T) {
 	}{
 		{Status{Local: true, Codec: "flac", Signal: Signal{BitDepth: 24, SampleRate: 96000}}, SlotLocal},
 		{Status{Codec: "alac", Signal: Signal{BitDepth: 24, SampleRate: 96000, Quality: "hires"}}, SlotHiRes},
+		{Status{Codec: "ec3", Signal: Signal{Quality: "atmos-ec3", SampleRate: 48000, Bitrate: 768000}}, SlotAtmosEC3},
 		{Status{Codec: "aac", Signal: Signal{Quality: "atmos-downmix", Bitrate: 256000}}, SlotAtmosDownmix},
 		{Status{Codec: "aac", Signal: Signal{Bitrate: 64000}}, SlotEfficient},
 	}
@@ -43,5 +50,40 @@ func TestSlotOfStatus(t *testing.T) {
 		if got := SlotOfStatus(tc.st); got != tc.want {
 			t.Fatalf("SlotOfStatus(%+v) = %q, want %q", tc.st, got, tc.want)
 		}
+	}
+	if got := stereo.SlotForSignal("atmos-ec3", "ec3", 48000, 768000); got != SlotAtmosEC3 {
+		t.Fatalf("SlotForSignal(atmos-ec3, ec3) = %q, want %q", got, SlotAtmosEC3)
+	}
+}
+
+func TestSpatialPreferencesAndEC3Helpers(t *testing.T) {
+	t.Parallel()
+	def := (SpatialPreferences{}).Normalized()
+	if def.Output != "binaural" || def.Head != spatial.DefaultHeadModel || def.Room != "" || def.Dynamics {
+		t.Fatalf("default SpatialPreferences = %+v", def)
+	}
+	if def.Layout() != spatial.Binaural {
+		t.Fatalf("default Layout = %q, want %q", def.Layout(), spatial.Binaural)
+	}
+	bad := (SpatialPreferences{Output: "quad", Head: "Z99", Room: "cave", Dynamics: true}).Normalized()
+	if bad.Output != "binaural" || bad.Head != spatial.DefaultHeadModel || bad.Room != "" || !bad.Dynamics {
+		t.Fatalf("sanitized SpatialPreferences = %+v", bad)
+	}
+	valid := (SpatialPreferences{Output: "7.1.4", Head: "ku100", Room: "mid", Dynamics: true}).Normalized()
+	if valid.Layout() != spatial.Surround714 || valid.Head != "D1" || valid.Room != "mid" || !valid.Dynamics {
+		t.Fatalf("valid SpatialPreferences = %+v", valid)
+	}
+	bopt := valid.BinauralOptions()
+	if bopt.Head != "D1" || bopt.Room != spatial.RoomMid || !bopt.Dynamics {
+		t.Fatalf("BinauralOptions = %+v", bopt)
+	}
+	if got := (Stream{Level: "high", Atmos: "ec3"}).Normalized(); got.Atmos != "ec3" {
+		t.Fatalf("Stream.Normalized(ec3) = %+v", got)
+	}
+	if !IsAtmos(SlotAtmosEC3) || !IsAtmos(SlotAtmosBinaural) || !IsAtmos(SlotAtmosDownmix) || IsAtmos(SlotHiRes) {
+		t.Fatal("IsAtmos classification mismatch")
+	}
+	if !IsSpatialEC3(SlotAtmosEC3, "") || !IsSpatialEC3("", "ec3") || !IsSpatialEC3("", "ec-3") || IsSpatialEC3(SlotAtmosBinaural, "aac") {
+		t.Fatal("IsSpatialEC3 classification mismatch")
 	}
 }
