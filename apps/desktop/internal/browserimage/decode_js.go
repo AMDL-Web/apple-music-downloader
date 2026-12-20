@@ -52,6 +52,17 @@ func catchException(err *error) {
 
 // Decode waits for a browser promise. Call it from a worker goroutine, never
 // a synchronous JS event handler (which would keep the promise from running).
+func jsInt(obj js.Value, prop string) int {
+	if obj.Type() != js.TypeObject {
+		return 0
+	}
+	v := obj.Get(prop)
+	if v.Type() != js.TypeNumber {
+		return 0
+	}
+	return v.Int()
+}
+
 func Decode(raw []byte, maxSide int) (_ *Bitmap, err error) {
 	defer catchException(&err)
 	g := js.Global()
@@ -85,12 +96,12 @@ func Decode(raw []byte, maxSide int) (_ *Bitmap, err error) {
 		b := &Bitmap{
 			value:         bm,
 			opaque:        opaque,
-			width:         reply.Get("width").Int(),
-			height:        reply.Get("height").Int(),
+			width:         jsInt(reply, "width"),
+			height:        jsInt(reply, "height"),
 			premultiplied: reply.Get("premultiplied").Truthy(),
 		}
-		if b.width <= 0 || b.height <= 0 {
-			b.width, b.height = bm.Get("width").Int(), bm.Get("height").Int()
+		if (b.width <= 0 || b.height <= 0) && bm.Truthy() {
+			b.width, b.height = jsInt(bm, "width"), jsInt(bm, "height")
 		}
 		if px := reply.Get("pixels"); px.Truthy() {
 			b.pixels = px
@@ -101,8 +112,8 @@ func Decode(raw []byte, maxSide int) (_ *Bitmap, err error) {
 		if pp := reply.Get("previewPixels"); pp.Truthy() {
 			b.previewPixels = pp
 		}
-		b.previewW = reply.Get("previewWidth").Int()
-		b.previewH = reply.Get("previewHeight").Int()
+		b.previewW = jsInt(reply, "previewWidth")
+		b.previewH = jsInt(reply, "previewHeight")
 		return b, nil
 	}
 	type result struct {

@@ -147,6 +147,9 @@ func prepareLyricFaces(c *ui.Context, lines []listening.Line, font, width float3
 func prepareLyricFacesWithBudget(c *ui.Context, lines []listening.Line, font, width float32, initial int, travel *ui.Animated, frameBudget time.Duration) ([]lyricFace, func() bool) {
 	const start, end = .06, playerPaneStart - .1
 	faces := make([]lyricFace, len(lines))
+	if len(lines) == 0 {
+		return faces, func() bool { return true }
+	}
 	done := 0
 	ready := ui.NewSignal(false)
 	visLo := max(0, initial-2)
