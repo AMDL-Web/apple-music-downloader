@@ -16,6 +16,7 @@ const (
 	browserFontKey            = "amdl:wasm:font"
 	browserNotifyKey          = "amdl:wasm:notify"
 	browserWelcomeVerKey      = "amdl:wasm:welcomeSeenVersion"
+	browserSetupDoneKey       = "amdl:wasm:setupDone"
 	browserPlayerPrefsKey     = "amdl:wasm:playerPrefs"
 	browserReleaseDateFullKey = "amdl:wasm:releaseDateFull"
 	consolePrefCookie         = "amdl_console"
@@ -80,7 +81,8 @@ func browserDemoSettings(onUpdate func()) *appui.BrowserDemo {
 		wisp = ""
 	}
 	d := &appui.BrowserDemo{
-		Label: str(host, "label"), Current: str(host, "current"), Wisp: wisp,
+		SelfHosted: strings.EqualFold(str(host, "mode"), "self-hosted"),
+		Label:      str(host, "label"), Current: str(host, "current"), Wisp: wisp,
 		AvailableUpdate: func() *appui.BrowserDemoUpdate {
 			u := host.Get("availableUpdate")
 			if u.Type() != js.TypeObject {
@@ -217,6 +219,25 @@ func saveBrowserWASMWelcomeVersion(version string) {
 		return
 	}
 	storage.Call("setItem", browserWelcomeVerKey, v)
+}
+
+func loadBrowserSetupDone() bool {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return false
+	}
+	v := storage.Call("getItem", browserSetupDoneKey)
+	return v.Type() == js.TypeString && v.String() == "1"
+}
+
+func saveBrowserSetupDone() {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return
+	}
+	storage.Call("setItem", browserSetupDoneKey, "1")
 }
 
 func loadBrowserPlayerPrefs() string {

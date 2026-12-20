@@ -15,6 +15,8 @@ func loadBrowserNotify() (bool, bool)       { return false, false }
 func saveBrowserNotify(bool)                {}
 func loadBrowserWASMWelcomeVersion() string { return "" }
 func saveBrowserWASMWelcomeVersion(string)  {}
+func loadBrowserSetupDone() bool            { return false }
+func saveBrowserSetupDone()                 {}
 func loadBrowserPlayerPrefs() string        { return "" }
 func saveBrowserPlayerPrefs(string)         {}
 func loadBrowserReleaseDateFull() bool      { return false }

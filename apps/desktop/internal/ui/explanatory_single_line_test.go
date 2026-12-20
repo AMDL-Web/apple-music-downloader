@@ -479,6 +479,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"storage-move-dl":             locales.StorageMoveToDownloadsBody(),
 				"storage-untested":            locales.StorageUntestedBody(),
 				"settings-wasm-beta":          locales.SettingsWebConsoleBetaHelp(),
+				"settings-webapp-wisp":        locales.WebAppWispHelp(),
 				"settings-notify-web-granted": locales.SettingsNotifyWebGrantedHelp(),
 				"settings-notify-web-prompt":  locales.SettingsNotifyWebPromptHelp(),
 				"settings-notify-web-denied":  locales.SettingsNotifyWebDeniedHelp(),

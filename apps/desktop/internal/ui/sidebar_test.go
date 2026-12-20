@@ -89,6 +89,76 @@ func TestBrowserDemoSidebarUpdatePromptOpensSettingsAndInstalls(t *testing.T) {
 	}
 }
 
+func TestBrowserSelfHostedBrandingAndFirstRunSetup(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	setupDone := false
+	picked := false
+	a.MarkBrowserSetupDone = func() { setupDone = true }
+	a.BrowserDemo = &BrowserDemo{
+		SelfHosted: true,
+		Label:      "Stable · v2.6.5",
+		Current:    "channel:stable",
+		Versions:   []BrowserDemoVersion{{"channel:stable", "Stable · v2.6.5"}},
+		Welcome:    func() {},
+		Clear:      func() {},
+		Apply:      func(string, string) bool { return true },
+	}
+	a.BrowserFiles = &BrowserFiles{
+		Watch: func(func(BrowserFileStatus)) (BrowserFileStatus, func()) {
+			return BrowserFileStatus{Supported: true}, func() {}
+		},
+		Pick: func(done func(error)) {
+			picked = true
+			if done != nil {
+				done(nil)
+			}
+		},
+	}
+
+	// 1) Self-hosted first-run setup shows Apple ID sign-in and browser downloads folder, without remote AMDL server switch.
+	a.OpenFirstSetup()
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	if !tt.HasText(locales.SetupDownloads()) || !tt.HasText(locales.BrowserFilesChoose()) {
+		t.Fatalf("expected browser downloads folder picker in setup: %q", tt.Texts())
+	}
+	if tt.HasText(locales.SetupUseRemoteLink()) {
+		t.Fatalf("self-hosted browser setup should hide remote AMDL server link: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.BrowserFilesChoose()); err != nil {
+		t.Fatal(err)
+	}
+	if !picked {
+		t.Fatal("expected BrowserFiles.Pick to run from setup folder card")
+	}
+	if err := tt.Click(locales.SetupFinishLater()); err != nil {
+		t.Fatal(err)
+	}
+	if !setupDone || a.Screen != ScreenHome {
+		t.Fatalf("after Finish later: setupDone=%v screen=%v", setupDone, a.Screen)
+	}
+
+	// 2) Sidebar and Settings show production Web App labels instead of Demo Mode.
+	tt.Frame()
+	if !tt.HasText(locales.SidebarWebApp()) || tt.HasText(locales.SidebarDemoMode()) {
+		t.Fatalf("expected Web app sidebar label without Demo mode: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.SidebarWebApp()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(locales.WebAppWispHelp()) || !tt.HasText(locales.WebAppLauncher()) || !tt.HasText(locales.WebAppClear()) {
+		t.Fatalf("expected self-hosted Web App settings copy: %q", tt.Texts())
+	}
+	if tt.HasText(locales.DemoWispHelp()) || tt.HasText(locales.SidebarDemoMode()) {
+		t.Fatalf("unexpected demo copy in self-hosted settings: %q", tt.Texts())
+	}
+}
+
 func TestSidebarBatchKeepsCompletedAlbumsUntilIdle(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

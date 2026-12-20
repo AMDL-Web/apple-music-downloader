@@ -280,6 +280,7 @@ func (a *App) initView() error {
 	if a.opts.BrowserStandalone {
 		a.view.BrowserDemo = browserDemoSettings(func() { a.postUpdater(func() {}) })
 		a.view.BrowserFiles = browserFileSettings()
+		a.view.MarkBrowserSetupDone = saveBrowserSetupDone
 	}
 	if a.opts.BrowserConsole || (runtime.GOOS == "js" && a.demo == nil) {
 		a.view.NotifyPermission = shell.BrowserNotificationPermission
@@ -384,6 +385,16 @@ func (a *App) applyInitialScreen() {
 			} else {
 				a.view.FocusField()
 			}
+			break
+		}
+		if shouldShowBrowserFirstSetup(
+			a.opts.BrowserStandalone,
+			a.view.BrowserDemo != nil && a.view.BrowserDemo.SelfHosted,
+			a.demo != nil,
+			a.opts.Shots,
+			loadBrowserSetupDone(),
+		) {
+			a.view.OpenFirstSetup()
 			break
 		}
 		var legacy *mode.LegacyWrapper

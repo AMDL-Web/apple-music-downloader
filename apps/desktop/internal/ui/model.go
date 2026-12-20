@@ -177,6 +177,9 @@ type App struct {
 	// MarkWASMWelcomeSeen records the current AMDL version in this browser's
 	// localStorage once the user dismisses the first-time WASM console welcome.
 	MarkWASMWelcomeSeen func(version string)
+	// MarkBrowserSetupDone records in localStorage that the self-hosted
+	// standalone browser app completed or skipped its first-run setup screen.
+	MarkBrowserSetupDone func()
 	// NotifyPermission reports the browser's HTML5 notification capability and
 	// permission state (nil on native desktop builds).
 	NotifyPermission func() shell.NotifyPermission

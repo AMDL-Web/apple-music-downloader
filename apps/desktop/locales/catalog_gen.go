@@ -15397,13 +15397,13 @@ func (msgs Messages) SidebarDemoMode() string {
 	return Catalog.Format(msgs.locale, "sidebarDemoMode", nil)
 }
 
-// DemoVersion says "Version"
+// DemoVersion says "Update channel"
 // in the language the app shows.
 func DemoVersion() string {
 	return Catalog.Say("demoVersion", nil)
 }
 
-// DemoVersion says "Version"
+// DemoVersion says "Update channel"
 // in the language of msgs.
 func (msgs Messages) DemoVersion() string {
 	return Catalog.Format(msgs.locale, "demoVersion", nil)
@@ -15479,6 +15479,54 @@ func DemoApply() string {
 // in the language of msgs.
 func (msgs Messages) DemoApply() string {
 	return Catalog.Format(msgs.locale, "demoApply", nil)
+}
+
+// SidebarWebApp says "Web app"
+// in the language the app shows.
+func SidebarWebApp() string {
+	return Catalog.Say("sidebarWebApp", nil)
+}
+
+// SidebarWebApp says "Web app"
+// in the language of msgs.
+func (msgs Messages) SidebarWebApp() string {
+	return Catalog.Format(msgs.locale, "sidebarWebApp", nil)
+}
+
+// WebAppWispHelp says "Leave blank to use the built-in Wisp relay."
+// in the language the app shows.
+func WebAppWispHelp() string {
+	return Catalog.Say("webAppWispHelp", nil)
+}
+
+// WebAppWispHelp says "Leave blank to use the built-in Wisp relay."
+// in the language of msgs.
+func (msgs Messages) WebAppWispHelp() string {
+	return Catalog.Format(msgs.locale, "webAppWispHelp", nil)
+}
+
+// WebAppLauncher says "Launcher"
+// in the language the app shows.
+func WebAppLauncher() string {
+	return Catalog.Say("webAppLauncher", nil)
+}
+
+// WebAppLauncher says "Launcher"
+// in the language of msgs.
+func (msgs Messages) WebAppLauncher() string {
+	return Catalog.Format(msgs.locale, "webAppLauncher", nil)
+}
+
+// WebAppClear says "Clear local data"
+// in the language the app shows.
+func WebAppClear() string {
+	return Catalog.Say("webAppClear", nil)
+}
+
+// WebAppClear says "Clear local data"
+// in the language of msgs.
+func (msgs Messages) WebAppClear() string {
+	return Catalog.Format(msgs.locale, "webAppClear", nil)
 }
 
 // SettingsWebConsoleTitle says "Web console"

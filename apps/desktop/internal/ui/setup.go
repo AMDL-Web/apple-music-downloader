@@ -196,6 +196,24 @@ func (a *App) OpenSetup(m mode.Kind) {
 	a.Sync()
 }
 
+// OpenFirstSetup shows the first-launch standalone setup flow (Apple ID sign-in
+// and downloads folder) even when Settings.Mode is already Standalone, such as
+// a self-hosted standalone browser app on its first visit.
+func (a *App) OpenFirstSetup() {
+	a.OpenSetup(mode.Standalone)
+	a.su.first = true
+	a.Sync()
+}
+
+// finishFirstSetup leaves the first-run setup screen for Home and marks
+// browser standalone first-run setup complete when applicable.
+func (a *App) finishFirstSetup() {
+	if a.MarkBrowserSetupDone != nil {
+		a.MarkBrowserSetupDone()
+	}
+	a.Go(ScreenHome)
+}
+
 // closeSetup leaves the setup screen for where it was opened from, or home.
 func (a *App) closeSetup() {
 	back := a.su.back
@@ -489,7 +507,7 @@ func (a *App) setupModeFootnote() {
 					key:   "setup-finish-later",
 					label: locales.SetupFinishLater(),
 					onClick: func() {
-						a.Go(ScreenHome)
+						a.finishFirstSetup()
 					},
 				})
 			}
@@ -516,16 +534,18 @@ func (a *App) setupModeFootnote() {
 					})
 				}
 			}
-			items = append(items, setupFootItem{
-				key:   "setup-switch-" + string(mode.Remote),
-				label: locales.SetupUseRemoteLink(),
-				onClick: func() {
-					if f.mode != mode.Remote {
-						f.mode = mode.Remote
-						a.Sync()
-					}
-				},
-			})
+			if a.BrowserDemo == nil {
+				items = append(items, setupFootItem{
+					key:   "setup-switch-" + string(mode.Remote),
+					label: locales.SetupUseRemoteLink(),
+					onClick: func() {
+						if f.mode != mode.Remote {
+							f.mode = mode.Remote
+							a.Sync()
+						}
+					},
+				})
+			}
 		}
 		ui.Row().Style(
 			style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center),
