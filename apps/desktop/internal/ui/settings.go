@@ -932,6 +932,12 @@ func (a *App) navMark(page string) (*ui.SVG, style.Color) {
 			return icDown, adaptiveInk.Accent
 		}
 	}
+	if page == "connection" && a.BrowserDemo != nil && a.BrowserDemo.AvailableUpdate != nil {
+		_ = a.sig.revUpdater.Get()
+		if upd := a.BrowserDemo.AvailableUpdate(); upd != nil && upd.Version != "" {
+			return icDown, adaptiveInk.Accent
+		}
+	}
 	_ = a.sig.revConfig.Get()
 	for key := range a.Store.Config.Failed {
 		for i := range configFields {

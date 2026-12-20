@@ -7,6 +7,7 @@ export const DEFAULT_ALLOWED_HOSTS = Object.freeze(["*.apple.com", "s.mzstatic.c
 export const DEFAULT_ALLOWED_ORIGINS = Object.freeze(["same-origin"]);
 export const ALL_CHANNELS = Object.freeze(["stable", "rc", "main"]);
 export const BUILTIN_THEMES = Object.freeze(["default", "apple-music", "album-glass", "oled", "warm-vinyl"]);
+export const DEFAULT_UPDATE_CHECK_INTERVALS = Object.freeze({ stable: 7200, rc: 1800, main: 900 });
 
 // Keys that are host-bound, secret, or process-local and must never enter
 // public static seedConfig payloads served to browsers.
@@ -184,6 +185,19 @@ export function validateInstanceConfig(raw) {
   if (defaultTheme && !BUILTIN_THEMES.includes(defaultTheme)) {
     fail(`Unknown defaultTheme: ${defaultTheme}`);
   }
+  const updateCheckIntervals = { ...DEFAULT_UPDATE_CHECK_INTERVALS };
+  if (raw.updateCheckIntervals !== undefined && raw.updateCheckIntervals !== null) {
+    if (typeof raw.updateCheckIntervals !== "object" || Array.isArray(raw.updateCheckIntervals)) {
+      fail("updateCheckIntervals must be an object mapping channel to seconds");
+    }
+    for (const [ch, sec] of Object.entries(raw.updateCheckIntervals)) {
+      if (!ALL_CHANNELS.includes(ch)) fail(`Unknown updateCheckIntervals channel: ${ch}`);
+      if (!Number.isInteger(sec) || sec < 60) {
+        fail(`updateCheckIntervals.${ch} must be an integer >= 60 seconds: ${sec}`);
+      }
+      updateCheckIntervals[ch] = sec;
+    }
+  }
   const seedConfig = validateSeedConfig(raw.seedConfig ?? null);
 
   return {
@@ -199,6 +213,7 @@ export function validateInstanceConfig(raw) {
     lowPressure,
     wrapperUrl,
     defaultTheme,
+    updateCheckIntervals,
     wisp: {
       enabled: wispEnabled,
       url: wispUrl,

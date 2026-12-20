@@ -4,8 +4,8 @@ package app
 
 import appui "amdl/apps/desktop/internal/ui"
 
-func browserDemoSettings() *appui.BrowserDemo  { return nil }
-func browserFileSettings() *appui.BrowserFiles { return nil }
+func browserDemoSettings(func()) *appui.BrowserDemo { return nil }
+func browserFileSettings() *appui.BrowserFiles      { return nil }
 
 func browserRemoteURL() string              { return "" }
 func browserDemoRequested() bool            { return false }

@@ -1,4 +1,4 @@
-import { channelOptions, channels as defaultChannels, relay, resolveChannel, selectBuild, title } from "./versions.js";
+import { channelOptions, channels as defaultChannels, checkIntervalMs, relay, resolveChannel, selectBuild, title } from "./versions.js";
 import { profileDatabase } from "./profile.js";
 import { t } from "./strings.js";
 
@@ -22,6 +22,9 @@ let slideIndex = 0, maxReached = 0, totalSlides = 4;
 let pageTitle = "AMDL Web", defaultWispSetting = "same-origin", seedConfig = null;
 let configuredChannels = [...defaultChannels];
 let lowPressure = false, wrapperUrl = "", defaultTheme = "";
+let updateCheckIntervals = null;
+let availableUpdate = null, updateWatcherStarted = false, lastCheckAt = 0, checkingUpdate = false;
+const updateListeners = new Set();
 
 function resolveDefaultWisp() {
   if (!defaultWispSetting || defaultWispSetting === "disabled") return "disabled";
@@ -360,16 +363,18 @@ async function bootApp(database) {
   const customWisp = last.wisp || "";
   const wisp = customWisp || resolveDefaultWisp();
   const chanPrefix = "channel:";
-  const channelEntries = channelOptions(builds, configuredChannels).map(({ channel, build }) => ({
-    id: `${chanPrefix}${channel}`,
-    label: `${t(channel)} · ${title(build)}` + (build.id === b.id ? "" : ` · ${(build.bytes / 1e6).toFixed(2)} MB`),
-  }));
   const currentOption = activeChannel && configuredChannels.includes(activeChannel)
     ? `${chanPrefix}${activeChannel}`
     : b.id;
-  const versionChoices = currentOption === b.id
-    ? [{ id: b.id, label: title(b) }, ...channelEntries]
-    : channelEntries;
+  const buildVersionChoices = () => {
+    const channelEntries = channelOptions(builds, configuredChannels).map(({ channel, build }) => ({
+      id: `${chanPrefix}${channel}`,
+      label: `${t(channel)} · ${title(build)}` + (build.id === b.id ? "" : ` · ${(build.bytes / 1e6).toFixed(2)} MB`),
+    }));
+    return currentOption === b.id
+      ? [{ id: b.id, label: title(b) }, ...channelEntries]
+      : channelEntries;
+  };
   const wispNote = customWisp ? t("wisp") : (wisp === "disabled" ? t("wispOff") : t("default"));
   const sidebarLabel = activeChannel
     ? `${t(activeChannel)} · ${title(b)}` + (customWisp || wisp === "disabled" ? ` · ${wispNote}` : "")
@@ -383,8 +388,69 @@ async function bootApp(database) {
     wrapperUrl,
     defaultTheme,
     current: currentOption, apply, clear, welcome: () => leave("/?welcome"),
-    versions: versionChoices,
+    versions: buildVersionChoices(),
+    availableUpdate,
+    onUpdate(fn) {
+      if (typeof fn !== "function") return () => {};
+      updateListeners.add(fn);
+      if (availableUpdate) queueMicrotask(() => { try { fn(availableUpdate); } catch {} });
+      return () => { updateListeners.delete(fn); };
+    },
+    installUpdate() {
+      if (!availableUpdate || !activeChannel) return false;
+      return apply(`${chanPrefix}${activeChannel}`, customWisp);
+    },
     label: sidebarLabel,
+  };
+  const notifyUpdate = () => {
+    if (window.__amdlDemo) {
+      window.__amdlDemo.availableUpdate = availableUpdate;
+      window.__amdlDemo.versions = buildVersionChoices();
+    }
+    for (const fn of updateListeners) {
+      try { fn(availableUpdate); } catch {}
+    }
+  };
+  const checkForUpdate = async () => {
+    if (checkingUpdate || !activeChannel || !configuredChannels.includes(activeChannel)) return;
+    checkingUpdate = true;
+    lastCheckAt = Date.now();
+    try {
+      const latestList = await versions();
+      builds = latestList;
+      const next = resolveChannel(builds, activeChannel, configuredChannels);
+      const nextUpdate = next && next.id !== b.id
+        ? { id: next.id, version: title(next), label: `${title(next)} · ${(next.bytes / 1e6).toFixed(2)} MB` }
+        : null;
+      const changed = (availableUpdate?.id || "") !== (nextUpdate?.id || "");
+      availableUpdate = nextUpdate;
+      if (changed) notifyUpdate();
+    } catch (error) {
+      console.warn("Background update check failed", error);
+    } finally {
+      checkingUpdate = false;
+    }
+  };
+  const startUpdateWatcher = () => {
+    if (updateWatcherStarted) return;
+    const intervalMs = checkIntervalMs(activeChannel, updateCheckIntervals);
+    if (!intervalMs) return;
+    updateWatcherStarted = true;
+    // Quiet startup check once the UI settles, then periodic per-channel checks
+    // while the tab is visible (plus catch-up when returning to a background tab).
+    setTimeout(() => {
+      if (document.visibilityState === "visible") checkForUpdate();
+    }, 5000);
+    setInterval(() => {
+      if (document.visibilityState === "visible" && Date.now() - lastCheckAt >= intervalMs) {
+        checkForUpdate();
+      }
+    }, Math.min(intervalMs, 60_000));
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && Date.now() - lastCheckAt >= intervalMs) {
+        checkForUpdate();
+      }
+    });
   };
   const meter = new MutationObserver(() => {
     const fill = $("boot-fill")?.style.transform.match(/scaleX\(([\d.]+)\)/);
@@ -403,6 +469,7 @@ async function bootApp(database) {
     $("welcome").hidden = true;
     document.title = `${title(b)} · ${pageTitle}`;
     save({ channel: activeChannel, id: b.id, wisp: customWisp });
+    startUpdateWatcher();
   });
   boot.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-mygo-pending"] });
   for (const script of scripts) {
@@ -483,8 +550,10 @@ async function init() {
   if (state && typeof state.lowPressure === "boolean") lowPressure = state.lowPressure;
   if (state && typeof state.wrapperUrl === "string") wrapperUrl = state.wrapperUrl;
   if (state && typeof state.defaultTheme === "string") defaultTheme = state.defaultTheme;
+  if (state && state.updateCheckIntervals && typeof state.updateCheckIntervals === "object") {
+    updateCheckIntervals = state.updateCheckIntervals;
+  }
   if (state && state.seedConfig && typeof state.seedConfig === "object") seedConfig = state.seedConfig;
-  builds = state?.builds?.length ? state.builds : await versions();
   let clearDB, start;
   try {
     clearDB = sessionStorage.getItem("amdl:clear");
@@ -492,6 +561,9 @@ async function init() {
     sessionStorage.removeItem("amdl:clear");
     sessionStorage.removeItem("amdl:launch");
   } catch { /* First visits work without persistent storage. */ }
+  // Explicit update/channel relaunches always consult live /versions.json so
+  // short-TTL self-hosted SSR pages never bounce the user back to the old build.
+  builds = (!start && state?.builds?.length) ? state.builds : await versions();
   if (clearDB && clearDB === profileDatabase(localStorage, last.id)) {
     await navigator.locks.request(profileLock, { ifAvailable: true }, async lock => {
       if (!lock) { alert(t("blocked")); return; }

@@ -125,4 +125,9 @@ test("origin and zone must be paired; disabled Wisp normalizes to explicit disab
   }
   assert.equal(validateInstanceConfig({ ...base, defaultTheme: "oled" }).defaultTheme, "oled");
   assert.throws(() => validateInstanceConfig({ ...base, defaultTheme: "nonexistent" }), /Unknown defaultTheme/);
+
+  const withIntervals = validateInstanceConfig({ ...base, updateCheckIntervals: { main: 300, stable: 3600 } });
+  assert.deepEqual(withIntervals.updateCheckIntervals, { stable: 3600, rc: 1800, main: 300 });
+  assert.throws(() => validateInstanceConfig({ ...base, updateCheckIntervals: { main: 30 } }), />= 60 seconds/);
+  assert.throws(() => validateInstanceConfig({ ...base, updateCheckIntervals: { beta: 300 } }), /Unknown updateCheckIntervals channel/);
 });

@@ -25,9 +25,13 @@ import (
 
 type BrowserDemoVersion struct{ ID, Label string }
 
+type BrowserDemoUpdate struct{ ID, Version, Label string }
+
 type BrowserDemo struct {
 	Label, Current, Wisp string
 	Versions             []BrowserDemoVersion
+	AvailableUpdate      func() *BrowserDemoUpdate
+	InstallUpdate        func() bool
 	Apply                func(id, wisp string) bool
 	Welcome, Clear       func()
 }
@@ -45,6 +49,38 @@ func (a *App) demoSettings(d *BrowserDemo) {
 	}
 	edited := func() { f.demoSaveError.Set(false) }
 	settingsGroup("browser-demo-settings", func() {
+		if d.AvailableUpdate != nil {
+			ui.Show(func() bool {
+				_ = a.sig.revUpdater.Get()
+				upd := d.AvailableUpdate()
+				return upd != nil && upd.Version != ""
+			}, func() {
+				ui.Column().Key("demo-update-wrap").Style(a.revealMotion()).Children(func() {
+					ui.DynamicOn(func() BrowserDemoUpdate {
+						_ = a.sig.revUpdater.Get()
+						if upd := d.AvailableUpdate(); upd != nil {
+							return *upd
+						}
+						return BrowserDemoUpdate{}
+					}, func(upd BrowserDemoUpdate) {
+						if upd.Version == "" {
+							return
+						}
+						help := upd.Label
+						if help == "" {
+							help = upd.Version
+						}
+						settingsRow(locales.SidebarUpdateAvailable(), func() string { return help }, func() {
+							button(buttonPrimary, locales.UpdatesInstall(), nil).OnClick(func() {
+								if d.InstallUpdate != nil {
+									f.demoSaveError.Set(!d.InstallUpdate())
+								}
+							})
+						})
+					})
+				})
+			})
+		}
 		settingsRow(locales.DemoVersion(), nil, func() {
 			settingsSelect("demo-version", locales.DemoVersion(), 250, f.demoVersion, choices).OnChange(edited)
 		})

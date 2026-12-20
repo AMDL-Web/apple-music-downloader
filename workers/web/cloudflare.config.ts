@@ -33,6 +33,7 @@ const runtimeConfig = {
   lowPressure: cfg.lowPressure,
   wrapperUrl: cfg.wrapperUrl,
   defaultTheme: cfg.defaultTheme,
+  updateCheckIntervals: cfg.updateCheckIntervals,
   wisp: cfg.wisp,
   seedConfig: cfg.seedConfig,
 };

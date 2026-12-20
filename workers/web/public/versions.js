@@ -1,5 +1,16 @@
 export const channels = ["stable", "rc", "main"];
+export const DEFAULT_CHECK_INTERVAL_SECONDS = Object.freeze({ stable: 7200, rc: 1800, main: 900 });
 export const title = b => b.channel === "main" ? `main · ${b.commit.slice(0, 8)}` : b.version;
+
+// Return the background update-check interval in milliseconds for an active
+// update channel (0 for pinned historical builds with no tracked channel).
+export function checkIntervalMs(channel, overrides) {
+  if (!channels.includes(channel)) return 0;
+  const raw = overrides && Number.isInteger(overrides[channel]) && overrides[channel] >= 60
+    ? overrides[channel]
+    : DEFAULT_CHECK_INTERVAL_SECONDS[channel];
+  return raw * 1000;
+}
 
 const tagRe = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/;
 

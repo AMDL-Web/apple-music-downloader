@@ -12,6 +12,7 @@ const DEFAULT_INSTANCE = Object.freeze({
   lowPressure: false,
   wrapperUrl: "",
   defaultTheme: "album-glass",
+  updateCheckIntervals: { stable: 7200, rc: 1800, main: 900 },
   wisp: {
     enabled: true,
     url: "same-origin",
@@ -325,6 +326,7 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
     lowPressure: !!cfg.lowPressure,
     wrapperUrl: cfg.wrapperUrl || "",
     defaultTheme: cfg.defaultTheme || "",
+    updateCheckIntervals: cfg.updateCheckIntervals || DEFAULT_INSTANCE.updateCheckIntervals,
     seedConfig: cfg.seedConfig || null,
   };
 

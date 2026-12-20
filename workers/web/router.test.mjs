@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { loadInstanceConfig } from "./config.mjs";
 import { renderStaticPages } from "./page.mjs";
 import { serveBuild } from "./router.mjs";
-import { channelHeads, channelOptions, compareSemverTag, relay, resolveChannel, selectBuild } from "./public/versions.js";
+import { channelHeads, channelOptions, checkIntervalMs, compareSemverTag, relay, resolveChannel, selectBuild } from "./public/versions.js";
 import { profileDatabase } from "./public/profile.js";
 
 test("a new bundle reopens the last profile even after the old build retires", () => {
@@ -254,4 +254,11 @@ test("RC channel is shown in primary choices only when strictly ahead of latest 
     channelOptions([stable, oldRC, mainBuild], ["stable"]).map(o => [o.channel, o.build.version]),
     [["stable", "v2.6.4"]],
   );
+
+  // 5) Per-channel background update check intervals.
+  assert.equal(checkIntervalMs("main"), 900_000);
+  assert.equal(checkIntervalMs("rc"), 1_800_000);
+  assert.equal(checkIntervalMs("stable"), 7_200_000);
+  assert.equal(checkIntervalMs(""), 0);
+  assert.equal(checkIntervalMs("main", { main: 300 }), 300_000);
 });
