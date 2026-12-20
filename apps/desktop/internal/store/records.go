@@ -113,7 +113,23 @@ func (s *Store) putMark(mark domain.ResourceMark) {
 	}
 	s.markRecordDirty(ref)
 	s.markDirty(DirtyLibrary)
-	s.bumpJobs()
+	progressOnly := had &&
+		old.Kind == mark.Kind &&
+		old.ID == mark.ID &&
+		old.State == mark.State &&
+		old.TracksWanted == mark.TracksWanted &&
+		old.WithheldCount == mark.WithheldCount &&
+		old.WantedAll == mark.WantedAll &&
+		old.ActiveJobID == mark.ActiveJobID &&
+		old.Paused == mark.Paused &&
+		old.SongState == mark.SongState
+	if progressOnly {
+		// Pure counter updates (TracksDone) do not alter Finished/Queued/Now/QueueRows
+		// membership or sort order, so keep structural job caches hot.
+		s.bumpJobProgress()
+	} else {
+		s.bumpJobs()
+	}
 	if ref.Kind == domain.ResourceAlbum || ref.Kind == domain.ResourcePlaylist {
 		s.albumMoved(ref)
 	}

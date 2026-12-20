@@ -997,15 +997,11 @@ func (a *App) queueScreen(_ bool) {
 			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.revNowHandoff.Get()
 			_ = a.sig.revQueue.Get()
-			_ = a.sig.revRecords.Get()
-			if a.effectiveNowJob() != nil || len(s.Jobs) > 0 {
+			if a.effectiveNowJob() != nil || len(s.Jobs) > 0 || s.Counts.Total > 0 || len(s.Queue.Adds) > 0 {
 				return true
 			}
 			counts := s.QueueClearCounts()
 			if counts.Queued > 0 || counts.Running > 0 || counts.Pending > 0 || counts.Done > 0 || counts.Failed > 0 || counts.History > 0 {
-				return true
-			}
-			if len(s.Queue.Adds) > 0 {
 				return true
 			}
 			for _, t := range []store.Tab{store.TabAll, store.TabDone, store.TabFailed} {
@@ -1219,7 +1215,6 @@ func (a *App) queueScreen(_ bool) {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revNowHandoff.Get()
 				_ = a.sig.revQueue.Get()
-				_ = a.sig.revRecords.Get()
 				tab := store.Tab(a.sig.tab.Get())
 				hasLatest := a.effectiveNowJob() == nil && len(s.Finished()) > 0
 				st := a.queueTabSnapshot(tab, hasLatest).state
@@ -1807,6 +1802,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 			// is as wide as its words.
 			ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
 				ui.DynamicOn(func() store.Phase {
+					_ = a.jobRev(jobID)
 					_ = a.sig.revJobStatus.Get()
 					return curJob().Phase()
 				}, func(_ store.Phase) {

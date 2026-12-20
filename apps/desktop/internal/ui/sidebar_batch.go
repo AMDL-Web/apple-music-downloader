@@ -33,9 +33,12 @@ func (a *App) batchCard(read func() store.Batch, live func() bool) {
 	progress := ui.NewMemo(func() float64 {
 		if live() {
 			_ = a.sig.revJobs.Get()
-			last = a.Store.BatchProgress()
+			last = math.Round(a.Store.BatchProgress()*500) / 500
 		}
 		return last // Don't flash 0% as the empty queue slides out.
+	})
+	pct := ui.NewMemo(func() int {
+		return min(99, int(math.Round(progress.Get()*100)))
 	})
 	card := nowButton()
 	card.OnClick(func() {
@@ -57,7 +60,7 @@ func (a *App) batchCard(read func() store.Batch, live func() bool) {
 					return locales.SidebarAlbumsRunning(b.Running)
 				}).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"), style.FontSize(12), style.FontWeight(600), style.FontFeatures("tnum"))
 				ui.Text(func() string {
-					return fmt.Sprintf("%d%%", min(99, int(math.Round(progress.Get()*100))))
+					return fmt.Sprintf("%d%%", pct.Get())
 				}).Style(style.NoShrink(true), style.FontSize(12), style.FontWeight(600), style.FontFeatures("tnum"))
 			})
 			ui.Text(func() string { return batchCaption(read()) }).Style(

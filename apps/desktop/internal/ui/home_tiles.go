@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -97,20 +98,37 @@ type keyedHitKey struct {
 	url string
 }
 
-func (a *App) keyedHitKeys(hits []client.SearchHit) []keyedHitKey {
+type indexedHit struct {
+	hit client.SearchHit
+	idx int
+}
+
+type indexedHits struct {
+	keys  []keyedHitKey
+	byKey map[string]indexedHit
+}
+
+// indexHits builds the deduplicated key slice and an O(1) lookup map once per
+// rowHits update instead of reallocating and scanning per tile (O(N^2)).
+func (a *App) indexHits(hits []client.SearchHit) indexedHits {
 	n := len(hits)
-	out := make([]keyedHitKey, n)
+	if n == 0 {
+		return indexedHits{}
+	}
+	keys := make([]keyedHitKey, n)
+	byKey := make(map[string]indexedHit, n)
 	seen := make(map[string]int, n)
 	for i, h := range hits {
 		hk := a.hitKey(h)
+		k := hk
 		if c := seen[hk]; c > 0 {
-			out[i] = keyedHitKey{key: fmt.Sprintf("%s#%d", hk, c), url: h.URL}
-		} else {
-			out[i] = keyedHitKey{key: hk, url: h.URL}
+			k = fmt.Sprintf("%s#%d", hk, c)
 		}
 		seen[hk]++
+		keys[i] = keyedHitKey{key: k, url: h.URL}
+		byKey[k] = indexedHit{hit: h, idx: i}
 	}
-	return out
+	return indexedHits{keys: keys, byKey: byKey}
 }
 
 func sliceHits(all []client.SearchHit, start, end int) []client.SearchHit {
@@ -124,27 +142,6 @@ func sliceHits(all []client.SearchHit, start, end int) []client.SearchHit {
 		return nil
 	}
 	return all[start:end]
-}
-
-func (a *App) hitByKey(hits []client.SearchHit, target string) (client.SearchHit, bool) {
-	h, _, ok := a.hitIndexByKey(hits, target)
-	return h, ok
-}
-
-func (a *App) hitIndexByKey(hits []client.SearchHit, target string) (client.SearchHit, int, bool) {
-	seen := make(map[string]int, len(hits))
-	for i, h := range hits {
-		hk := a.hitKey(h)
-		k := hk
-		if n := seen[hk]; n > 0 {
-			k = fmt.Sprintf("%s#%d", hk, n)
-		}
-		seen[hk]++
-		if k == target {
-			return h, i, true
-		}
-	}
-	return client.SearchHit{}, -1, false
 }
 
 // tileGrid lays hits out as tiles of their covers, rows filling width.
@@ -204,15 +201,20 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 			rowAttrs = append(rowAttrs, extraAttr)
 		}
 		ui.Row().Key(rowKey).Style(rowAttrs...).Children(func() {
-			ui.For(func() []keyedHitKey {
-				return a.keyedHitKeys(rowHits())
-			}, func(it keyedHitKey) string {
+			rowIdx := ui.NewMemoFunc(func() indexedHits {
+				return a.indexHits(rowHits())
+			}, func(_, _ indexedHits) bool { return false })
+			rowKeys := ui.NewMemoFunc(func() []keyedHitKey {
+				return rowIdx.Get().keys
+			}, slices.Equal)
+			ui.For(rowKeys.Get, func(it keyedHitKey) string {
 				return key + ":" + it.key + "\x00" + it.url
 			}, func(it keyedHitKey) {
-				if h, idx, ok := a.hitIndexByKey(ui.Untrack(rowHits), it.key); ok {
+				if ih, ok := ui.Untrack(rowIdx.Get).byKey[it.key]; ok {
+					h, idx := ih.hit, ih.idx
 					liveHit := func() client.SearchHit {
-						if cur, ok := a.hitByKey(rowHits(), it.key); ok {
-							return cur
+						if cur, ok := rowIdx.Get().byKey[it.key]; ok {
+							return cur.hit
 						}
 						return h
 					}
@@ -878,15 +880,20 @@ func (a *App) songGrid(hits func() []client.SearchHit, skelCount func() int, wid
 			rowAttrs = append(rowAttrs, extraAttr)
 		}
 		ui.Row().Key(rowKey).Style(rowAttrs...).Children(func() {
-			ui.For(func() []keyedHitKey {
-				return a.keyedHitKeys(rowHits())
-			}, func(it keyedHitKey) string {
+			rowIdx := ui.NewMemoFunc(func() indexedHits {
+				return a.indexHits(rowHits())
+			}, func(_, _ indexedHits) bool { return false })
+			rowKeys := ui.NewMemoFunc(func() []keyedHitKey {
+				return rowIdx.Get().keys
+			}, slices.Equal)
+			ui.For(rowKeys.Get, func(it keyedHitKey) string {
 				return "songs:" + it.key + "\x00" + it.url
 			}, func(it keyedHitKey) {
-				if h, ok := a.hitByKey(ui.Untrack(rowHits), it.key); ok {
+				if ih, ok := ui.Untrack(rowIdx.Get).byKey[it.key]; ok {
+					h := ih.hit
 					liveHit := func() client.SearchHit {
-						if cur, ok := a.hitByKey(rowHits(), it.key); ok {
-							return cur
+						if cur, ok := rowIdx.Get().byKey[it.key]; ok {
+							return cur.hit
 						}
 						return h
 					}
