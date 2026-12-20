@@ -192,7 +192,7 @@ export function savedWarnings(base, draft = {}) {
 }
 
 const FLAC_PNG_WARNING =
-  'FLAC caps embedded covers at 16 MiB; large PNGs are skipped.';
+  'FLAC caps embedded covers at 16 MiB; oversized covers are skipped.';
 
 function effectiveEmbedCoverFormat(valueOf) {
   const embedFmt = valueOf('download.embed_cover_format');
@@ -201,9 +201,10 @@ function effectiveEmbedCoverFormat(valueOf) {
 
 function flacPngConflict(valueOf) {
   if (typeof valueOf !== 'function') return false;
+  const fmt = effectiveEmbedCoverFormat(valueOf);
   return (
     valueOf('download.lossless_format') === 'flac' &&
-    effectiveEmbedCoverFormat(valueOf) === 'png' &&
+    (fmt === 'png' || fmt === 'jpg-100') &&
     valueOf('download.embed_cover') !== false
   );
 }
@@ -272,6 +273,24 @@ export function splitReloadError(message) {
   const text = String(message || '').trim();
   const m = /^[a-z ]*?\s*((?:\/|[A-Za-z]:[\\/]).*?\.ya?ml): (.+)$/is.exec(text);
   return m ? { reason: m[2], file: m[1] } : { reason: text, file: '' };
+}
+
+/**
+ * Concise single-line outcome summary for POST /api/v1/config/import.
+ */
+export function portableImportSummary(res) {
+  const applied = Array.isArray(res && res.applied_keys) ? res.applied_keys.length : 0;
+  const skipped = Array.isArray(res && res.skipped_locked_keys) ? res.skipped_locked_keys.length : 0;
+  if (applied > 0 && skipped > 0) {
+    return { role: 'warning', text: `Imported ${applied}, skipped ${skipped} locked` };
+  }
+  if (applied > 0) {
+    return { role: 'success', text: `Imported ${applied === 1 ? '1 setting' : `${applied} settings`}` };
+  }
+  if (skipped > 0) {
+    return { role: 'warning', text: `Skipped ${skipped === 1 ? '1 locked setting' : `${skipped} locked settings`}` };
+  }
+  return { role: 'success', text: 'Settings already match' };
 }
 
 /** What the leave and discard dialogs say was changed: "You changed Tries per file and Cover size." */

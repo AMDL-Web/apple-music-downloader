@@ -137,7 +137,7 @@ download:
   # - alac: Apple Lossless Audio Codec
   # - aac: Enhanced HLS AAC only; list aac-classic separately for older releases
   # - aac-classic: Classic non-fragmented AAC (.m4p, up to 256 kbps)
-  # - he: High-Efficiency AAC (HE-AAC), including legacy WebPlayback variants
+  # - he: High-Efficiency AAC (HE-AAC)
   # - xhe: Extended High-Efficiency AAC (xHE-AAC / USAC)
   # - aac-binaural: binaural AAC
   # - aac-downmix: Dolby downmix AAC
@@ -319,22 +319,23 @@ download:
   # task: failed/recoverable tasks retain them for retry, while completed, cancelled,
   # and deleted tasks remove them.
   temp_dir: "data/tmp"
-  # string: cover artwork size in pixels, either a single positive integer (for example "5000" or 2000,
-  # normalized to "{N}x{N}") or "{width}x{height}" (for example "5000x5000", "3000x3000", "1400x1400";
+  # string: cover artwork size, either "original" (or "0x0ss", requesting Apple's source-size 0x0ss
+  # rendition without resizing or cropping), a single positive integer (for example "5000" or 2000,
+  # normalized to "{N}x{N}"), or "{width}x{height}" (for example "5000x5000", "3000x3000", "1400x1400";
   # X, ×, or * separators and optional spaces are also accepted). Any other value is rejected. If Apple
   # cannot serve that size, the standard sizes 5000x5000, 3000x3000, 1400x1400, 600x600 and 300x300 are
   # tried in turn.
   cover_size: "5000x5000"
-  # enum: jpg, jpeg, png.
+  # enum: jpg, jpg-100 (4:4:4 Q100 JPEG, saved as .jpg), jpeg, png.
   cover_format: "jpg"
   # bool: true embeds track cover art into the MP4/FLAC metadata; false skips embedded cover art.
   embed_cover: true
-  # string: optional pixel resolution override for embedded track artwork, as a single positive integer
-  # (for example "1400" or 600) or "{width}x{height}" (for example "1400x1400"). Empty inherits cover_size.
-  # Standalone covers always use cover_size.
+  # string: optional resolution override for embedded track artwork: "original" (or "0x0ss"), a single
+  # positive integer (for example "1400" or 600), or "{width}x{height}" (for example "1400x1400"). Empty
+  # inherits cover_size. Standalone covers always use cover_size.
   embed_cover_size: ""
-  # enum: "", jpg, jpeg, png. Optional format override for embedded track artwork (for example "jpg"
-  # for FLAC tracks while saving standalone covers as "png"). Empty inherits cover_format.
+  # enum: "", jpg, jpg-100, jpeg, png. Optional format override for embedded track artwork (for example "jpg"
+  # for FLAC tracks while saving standalone covers as "png" or "jpg-100"). Empty inherits cover_format.
   embed_cover_format: ""
   # bool: true saves standalone album cover files for album downloads; false skips them.
   # The cover is written into the deepest directory segment of the task's path template

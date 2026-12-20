@@ -20,6 +20,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 	"amdl/internal/fontpack"
 	"amdl/internal/themes"
 )
@@ -85,6 +86,14 @@ type Actions interface {
 	// js/wasm), calling done on the UI thread with the saved path or filename,
 	// or an error message (both empty if cancelled).
 	ExportDiagnostics(done func(path, err string))
+	// ExportPortableConfig downloads portable preferences JSON from the backend
+	// and saves it on the client (native save dialog or browser download).
+	// Both arguments are empty when the user cancels.
+	ExportPortableConfig(done func(savedName, errText string))
+	// ImportPortableConfig picks a portable preferences JSON file on the client
+	// and posts it to POST /api/v1/config/import, updating the store snapshot.
+	// cancelled is true when the user dismisses the file picker.
+	ImportPortableConfig(done func(res client.ConfigImportResult, cancelled bool, errText string))
 	// OpenURL opens a web page in the browser.
 	OpenURL(url string)
 	// ChosenLocale returns the explicit locale chosen by the user, or "" while

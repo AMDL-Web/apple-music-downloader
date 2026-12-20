@@ -17,7 +17,7 @@ func (s *Service) Streams(ctx context.Context, req playerrpc.SongRequest) ([]ste
 	if songID == "" {
 		return nil, ErrInvalidSongID
 	}
-	owner, err := s.selectAccount(req.Account, req.Storefront)
+	owner, storefront, err := s.selectAccount(ctx, req.Account, req.Storefront)
 	if err != nil {
 		return nil, &ResolveError{Category: "account", Status: http.StatusServiceUnavailable, Err: err}
 	}
@@ -25,7 +25,7 @@ func (s *Service) Streams(ctx context.Context, req playerrpc.SongRequest) ([]ste
 		return nil, &ResolveError{Category: "account", Status: http.StatusForbidden}
 	}
 
-	streams, err := playback.ResolveStereoStreams(ctx, s.audioHints(owner, songID), owner.streamOptions(songID))
+	streams, err := playback.ResolveStreams(ctx, s.audioHints(storefront, songID), owner.binding.StreamOptions(songID, owner.httpClient))
 	if err != nil {
 		return nil, classifyOnlineError(err)
 	}

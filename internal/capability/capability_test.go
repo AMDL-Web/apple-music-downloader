@@ -61,7 +61,7 @@ func TestNamesAreUnique(t *testing.T) {
 
 func TestPositionalArgsExist(t *testing.T) {
 	// Arguments that a command assembles itself rather than passing through.
-	assembled := map[string]bool{"urls": true, "keys": true, "changes": true}
+	assembled := map[string]bool{"urls": true, "keys": true, "changes": true, "path": true}
 	for _, c := range All {
 		if len(c.Ops) == 0 {
 			continue

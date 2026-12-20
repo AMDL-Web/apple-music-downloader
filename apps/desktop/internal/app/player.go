@@ -24,9 +24,11 @@ type playerHost struct {
 	videoHost
 	lastDone         <-chan struct{} // serialize queue and idle inspection lifetimes
 	inspectCancel    context.CancelFunc
+	lyricsCancel     context.CancelFunc
 	off              func()
 	volume           float64
 	hasInitialVolume bool
+	state            playerStateStore
 }
 
 type session struct {
@@ -38,6 +40,20 @@ type session struct {
 	lastVolumeLog time.Time
 	switchID      uint64
 	clearResolver atomic.Bool
+}
+
+func streamOverridesForTracks(tracks []listening.Track) map[int]playerstate.StreamSwitch {
+	var overrides map[int]playerstate.StreamSwitch
+	for i, track := range tracks {
+		if !playerstate.IsKnownStreamSlot(track.StreamOverride.Slot) {
+			continue
+		}
+		if overrides == nil {
+			overrides = make(map[int]playerstate.StreamSwitch)
+		}
+		overrides[i] = track.StreamOverride
+	}
+	return overrides
 }
 
 func (a *App) playerVolume() float64 {
@@ -74,7 +90,10 @@ func (a *App) initPlayer() {
 	p.SwitchVideoQuality = a.switchVideoQuality
 	p.LoadVideoChoices = a.loadVideoChoices
 	p.ToggleVideoWindow = a.toggleVideoWindow
+	p.OnPaneChange = func(string) { a.syncPlayerSnapshot(true) }
+	p.OnExpand = a.loadDormantLyrics
 	a.view.Player = p
+	a.loadInitialPlayerState()
 }
 
 func (a *App) attachRemotePlayer(c *client.Client, showSourceChoice bool) {
@@ -96,6 +115,7 @@ func (a *App) bindPlayer(lib *listening.Library, detach func(), showSourceChoice
 	p.TrackStreams = lib.TrackStreams
 	p.RemoteSource.Set(showSourceChoice)
 	p.Available.Set(true)
+	a.restorePlayerIfReady()
 }
 
 // Cut off the old UI immediately. The browser needs its JS event loop to
@@ -105,6 +125,13 @@ func (a *App) disconnectPlayer() <-chan struct{} {
 		return nil
 	}
 	p := a.view.Player
+	if p.Current().ID != "" || a.player.session != nil {
+		a.syncPlayerSnapshot(true)
+	}
+	if a.quitting {
+		a.stopPlayerStateTimers()
+		a.flushPlayerStateNow()
+	}
 	p.Available.Set(false)
 	p.RemoteSource.Set(false)
 	a.stopPlayback()
@@ -154,6 +181,7 @@ func (a *App) preparePlaybackPage() (float64, error) {
 
 func (a *App) retirePlayback() {
 	a.endInspection()
+	a.cancelDormantLyrics()
 	a.stopAudioSessionOnly()
 	a.stopVideoSessionOnly()
 	a.player.mixed = nil
@@ -167,6 +195,7 @@ func (a *App) retirePlayback() {
 func (a *App) sendPlayer(action string, value float64) {
 	if action == "stop" {
 		a.stopPlayback()
+		a.syncPlayerSnapshot(true)
 		return
 	}
 	if a.handleMixedCommand(action, value) {
@@ -178,13 +207,13 @@ func (a *App) sendPlayer(action string, value float64) {
 		a.persistPlayerPrefs()
 		s := a.player.session
 		if s == nil {
-			p := a.view.Player
-			if st := p.State.Peek(); st.Loading && st.ID == "" {
-				st.Volume = value
-				p.State.Set(st)
+			if a.view != nil && a.view.Player != nil {
+				a.view.Player.DormantVolume(value)
 			}
+			a.scheduleVolumeStateSave()
 			return
 		}
+		a.scheduleVolumeStateSave()
 		// Only the UI writes this one-slot channel. Replace a pending
 		// level instead of filling the FIFO reserved for transport keys.
 		select {
@@ -225,6 +254,10 @@ func (a *App) sendPlayer(action string, value float64) {
 				if a.player.off != nil {
 					updateMedia(p, before, p.State.Peek())
 				}
+				a.syncPlayerSnapshot(true)
+			}
+			if action == "seek" {
+				a.syncPlayerSeekSnapshot(value)
 			}
 			a.log.Debug("player command", "queue", a.player.sequence, "action", action, "value", value)
 			// While opening a track, the decoder can only report Loading.
@@ -240,7 +273,102 @@ func (a *App) sendPlayer(action string, value float64) {
 			}
 			a.log.Warn("player busy", "action", action)
 		}
+		return
 	}
+	a.sendDormantPlayer(action, value)
+}
+
+func (a *App) sendDormantPlayer(action string, value float64) {
+	if a.view == nil || a.view.Player == nil {
+		return
+	}
+	p := a.view.Player
+	st := p.State.Peek()
+	if p.Current().ID == "" || st.Loading {
+		return
+	}
+	switch action {
+	case "resume":
+		a.materializeDormant(st.Index, st.Position)
+	case "playAt":
+		a.materializeDormant(int(value), 0)
+	case "next", "previous":
+		delta := 1
+		if action == "previous" {
+			delta = -1
+		}
+		if target := p.DormantStep(delta); target >= 0 {
+			a.materializeDormant(target, 0)
+		} else if delta < 0 && p.DormantSeek(0) {
+			a.syncPlayerSnapshot(true)
+		}
+	case "seek":
+		if p.DormantSeek(value) {
+			a.syncPlayerSnapshot(true)
+		}
+	case "shuffle":
+		if p.DormantShuffle(value != 0) {
+			a.syncPlayerSnapshot(true)
+		}
+	case "repeat":
+		if p.DormantRepeat(int(value)) {
+			a.syncPlayerSnapshot(true)
+		}
+	}
+}
+
+func (a *App) materializeDormant(displayIndex int, pos time.Duration) {
+	if a.view == nil || a.view.Player == nil || a.player.library == nil || !a.view.Player.Enabled() || a.quitting {
+		return
+	}
+	q, start, ok := a.view.Player.DormantStart(displayIndex, pos)
+	if !ok {
+		return
+	}
+	a.play(q, start)
+}
+
+func (a *App) cancelDormantLyrics() {
+	if a.player.lyricsCancel != nil {
+		a.player.lyricsCancel()
+		a.player.lyricsCancel = nil
+	}
+}
+
+func (a *App) loadDormantLyrics() {
+	if a.quitting || a.player.session != nil || a.player.library == nil || a.view == nil || a.view.Player == nil {
+		return
+	}
+	p := a.view.Player
+	if p.Lines.Peek() != nil {
+		return
+	}
+	t := p.Current()
+	if t.ID == "" {
+		return
+	}
+	a.cancelDormantLyrics()
+	ctx, cancel := context.WithCancel(context.Background())
+	a.player.lyricsCancel = cancel
+	lib, lang := a.player.library, locales.Current()
+	go func() {
+		defer cancel()
+		lines, err := lib.SongLyrics(ctx, t, lang)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil || lines == nil {
+			lines = []listening.Line{}
+		}
+		a.postNoSync(func() {
+			if a.quitting || a.player.session != nil || a.view == nil || a.view.Player != p {
+				return
+			}
+			if p.Current().ID == t.ID && p.Lines.Peek() == nil {
+				p.Lines.Set(lines)
+			}
+		})
+	}()
 }
 
 func (a *App) switchPlayerStream(target playerstate.StreamSwitch) {
@@ -277,6 +405,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 		return
 	}
 	a.endInspection()
+	a.cancelDormantLyrics()
 	a.stopVideoSessionOnly()
 	a.player.mixed = nil
 	wait := a.player.lastDone
@@ -287,6 +416,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	a.player.sequence++
 	start.Cache, start.Volume = a.playerCache(), a.playerVolume()
 	start.AudioPreferences = a.playerPreferences(a.settings.AudioPreferences)
+	start.StreamOverrides = streamOverridesForTracks(queue)
 	if start.Origin == (listening.Origin{}) {
 		start.Origin = queue[index].Origin
 	}
@@ -298,6 +428,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	}
 	p.SwitchingStream.Set("")
 	p.Begin(queue, start)
+	a.syncPlayerSnapshot(true)
 	if err := unlockPlayer(); err != nil {
 		a.failPlayback(err)
 		return
@@ -356,6 +487,11 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 						a.log.Warn("player switch failed", "reason", playerFailureClass(st.SwitchFailure))
 					} else {
 						a.log.Debug("player switch complete", "slot", playerstate.SlotOfStatus(st), "position_ms", st.Position.Milliseconds())
+						if slot := playerstate.SlotOfStatus(st); slot != "" {
+							if p.RememberStream(playerstate.StreamSwitch{Slot: slot, LocalIndex: st.Signal.LocalIndex}) {
+								a.syncPlayerSnapshot(true)
+							}
+						}
 					}
 					p.SwitchingStream.Set("")
 				}
@@ -363,6 +499,11 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 				if a.player.off != nil && st.SelectionID == before.SelectionID {
 					updateMedia(p, before, st)
 				}
+				discrete := before.ID != st.ID || before.Index != st.Index ||
+					before.Playing != st.Playing || before.Shuffle != st.Shuffle ||
+					before.Repeat != st.Repeat || before.Ended != st.Ended ||
+					st.Order != nil
+				a.syncPlayerSnapshot(discrete)
 			})
 		}, func(id string, lines []listening.Line) {
 			post(func() {

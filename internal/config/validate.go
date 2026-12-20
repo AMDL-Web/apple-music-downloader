@@ -21,21 +21,28 @@ var catalogLanguagePattern = regexp.MustCompile(`^[A-Za-z]{2,3}([-_][A-Za-z0-9]+
 // U+FEFF) so Go validation matches the OpenAPI and Web Console patterns.
 const coverSizeSpace = `[\s\v\p{Z}\x{feff}]`
 
+// coverSizeOriginalPattern matches Apple's source-size rendition aliases
+// ("original" or "0x0ss", case-insensitive) with optional surrounding spaces.
 // coverSizeSinglePattern matches a single positive pixel dimension (square
 // shorthand, e.g. "5000") and coverSizePairPattern matches "{width}x{height}"
 // with flexible separators (x, X, ×, *) and optional spaces. NormalizeCoverSize
-// rewrites every accepted spelling into the lowercase "{width}x{height}" form
-// Apple's artwork URL template requires.
+// rewrites every accepted spelling into either "original" or lowercase
+// "{width}x{height}".
 var (
-	coverSizeSinglePattern = regexp.MustCompile(`^` + coverSizeSpace + `*([1-9][0-9]*)` + coverSizeSpace + `*$`)
-	coverSizePairPattern   = regexp.MustCompile(`^` + coverSizeSpace + `*([1-9][0-9]*)` + coverSizeSpace + `*[xX×*]` + coverSizeSpace + `*([1-9][0-9]*)` + coverSizeSpace + `*$`)
+	coverSizeOriginalPattern = regexp.MustCompile(`(?i)^` + coverSizeSpace + `*(?:original|0x0ss)` + coverSizeSpace + `*$`)
+	coverSizeSinglePattern   = regexp.MustCompile(`^` + coverSizeSpace + `*([1-9][0-9]*)` + coverSizeSpace + `*$`)
+	coverSizePairPattern     = regexp.MustCompile(`^` + coverSizeSpace + `*([1-9][0-9]*)` + coverSizeSpace + `*[xX×*]` + coverSizeSpace + `*([1-9][0-9]*)` + coverSizeSpace + `*$`)
 )
 
-// NormalizeCoverSize parses a cover size specification (either a single
-// positive integer such as "5000" for a square cover, or a width/height pair
-// separated by x, X, ×, or * with optional spaces) and returns the canonical
-// lowercase "{width}x{height}" form required by Apple's artwork URLs.
+// NormalizeCoverSize parses a cover size specification ("original" / "0x0ss"
+// for Apple's source-size 0x0ss rendition, a single positive integer such as
+// "5000" for a square cover, or a width/height pair separated by x, X, ×, or *
+// with optional spaces) and returns the canonical value ("original" or
+// lowercase "{width}x{height}").
 func NormalizeCoverSize(raw string) (string, bool) {
+	if coverSizeOriginalPattern.MatchString(raw) {
+		return CoverSizeOriginal, true
+	}
 	if m := coverSizeSinglePattern.FindStringSubmatch(raw); m != nil {
 		return m[1] + "x" + m[1], true
 	}
@@ -349,22 +356,22 @@ func (c Config) Validate() error {
 		return fmt.Errorf("download.music_video_audio must be aac, atmos, or ac3")
 	}
 	if _, ok := NormalizeCoverSize(c.Download.CoverSize); !ok {
-		return fmt.Errorf("download.cover_size must be a positive pixel size (for example 5000 or 5000x5000)")
+		return fmt.Errorf("download.cover_size must be %q or a positive pixel size (for example 5000 or 5000x5000)", CoverSizeOriginal)
 	}
 	switch c.Download.CoverFormat {
-	case "jpg", "jpeg", "png":
+	case "jpg", CoverFormatJPG100, "jpeg", "png":
 	default:
-		return fmt.Errorf("download.cover_format must be jpg, jpeg, or png")
+		return fmt.Errorf("download.cover_format must be jpg, jpg-100, jpeg, or png")
 	}
 	if c.Download.EmbedCoverSize != "" {
 		if _, ok := NormalizeCoverSize(c.Download.EmbedCoverSize); !ok {
-			return fmt.Errorf("download.embed_cover_size must be empty (follow cover_size) or a positive pixel size (for example 1400 or 1400x1400)")
+			return fmt.Errorf("download.embed_cover_size must be empty (follow cover_size), %q, or a positive pixel size (for example 1400 or 1400x1400)", CoverSizeOriginal)
 		}
 	}
 	switch c.Download.EmbedCoverFormat {
-	case "", "jpg", "jpeg", "png":
+	case "", "jpg", CoverFormatJPG100, "jpeg", "png":
 	default:
-		return fmt.Errorf("download.embed_cover_format must be empty (follow cover_format), jpg, jpeg, or png")
+		return fmt.Errorf("download.embed_cover_format must be empty (follow cover_format), jpg, jpg-100, jpeg, or png")
 	}
 	for i, variant := range c.Download.MotionCoverFiles {
 		if variant != "square" && variant != "tall" {

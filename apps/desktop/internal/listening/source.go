@@ -19,8 +19,9 @@ const localQuality = "local"
 var errNoAccount = errors.New("no active subscription account")
 
 type streamOverride struct {
-	song string
-	sw   playerstate.StreamSwitch
+	song   string
+	sw     playerstate.StreamSwitch
+	strict bool
 }
 
 // source leaves resolution and account lifetime to the bound session.
@@ -32,6 +33,9 @@ type source struct {
 	fileBitrates map[string]int
 	bitrates     sync.Map // bitrateKey -> encoded bits/s, scoped to this queue
 	override     atomic.Pointer[streamOverride]
+	// preference is the transient quality selected for this playback session.
+	// It never changes AudioPreferences and is cleared when a new session starts.
+	preference atomic.Pointer[streamOverride]
 }
 
 func newSource(session player.Session, start Start) *source {
@@ -62,7 +66,16 @@ func (s *source) Download(ctx context.Context, id, ask string, info *player.Stre
 }
 
 func (s *source) Lookup(id, ask string) (*player.Download, *player.StreamInfo, bool) {
-	return s.lookup(id, ask, s.override.Load())
+	song := id[strings.LastIndexByte(id, '/')+1:]
+	ov := s.override.Load()
+	if ov == nil || ov.song != song {
+		if pref := s.preference.Load(); pref != nil {
+			copy := *pref
+			copy.song = song
+			ov = &copy
+		}
+	}
+	return s.lookup(id, ask, ov)
 }
 
 // Each staging request has its own selection. A superseding switch or

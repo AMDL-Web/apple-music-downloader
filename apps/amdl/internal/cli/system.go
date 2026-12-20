@@ -6,8 +6,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -176,6 +178,103 @@ func configSetCmd(*flag.FlagSet) func(e *env, args []string) error {
 				pending = []string{}
 			}
 			return e.out.result(map[string]any{"config": set, "persisted": resp.Persisted, "pending_restart": pending})
+		})
+	}
+}
+
+func configExportCmd(fs *flag.FlagSet) func(e *env, args []string) error {
+	var outPath string
+	fs.StringVar(&outPath, "out", "", "destination file path (default: stdout)")
+	fs.StringVar(&outPath, "o", "", "shorthand for --out")
+	return func(e *env, args []string) error {
+		if len(args) > 0 {
+			return usageErr("usage: amdl config export [--out <path>]")
+		}
+		data, _, err := e.c.ExportConfig(e.ctx)
+		if err != nil {
+			return err
+		}
+		if outPath == "" || outPath == "-" {
+			_, err = e.Stdout.Write(data)
+			return err
+		}
+		if dir := filepath.Dir(outPath); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
+		}
+		if err := os.WriteFile(outPath, data, 0o600); err != nil {
+			return err
+		}
+		abs, _ := filepath.Abs(outPath)
+		if abs == "" {
+			abs = outPath
+		}
+		return e.out.result(map[string]any{
+			"path":  abs,
+			"bytes": len(data),
+		})
+	}
+}
+
+func configImportCmd(*flag.FlagSet) func(e *env, args []string) error {
+	return func(e *env, args []string) error {
+		if len(args) != 1 {
+			return usageErr("usage: amdl config import <path|->")
+		}
+		var raw []byte
+		var err error
+		if args[0] == "-" {
+			raw, err = io.ReadAll(io.LimitReader(e.Stdin, config.MaxPortableExportBytes+1))
+			if err != nil {
+				return err
+			}
+		} else {
+			f, openErr := os.Open(args[0])
+			if openErr != nil {
+				return &cliError{Code: "file_not_found", exit: exitInput, Message: openErr.Error()}
+			}
+			defer f.Close()
+			raw, err = io.ReadAll(io.LimitReader(f, config.MaxPortableExportBytes+1))
+			if err != nil {
+				return err
+			}
+		}
+		if len(raw) > config.MaxPortableExportBytes {
+			return usageErr("portable config exceeds %d bytes", config.MaxPortableExportBytes)
+		}
+		if e.dry {
+			var parsed any
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				return usageErr("invalid JSON: %v", err)
+			}
+			return e.out.result(map[string]any{
+				"method": http.MethodPost,
+				"url":    e.c.Base() + "/api/v1/config/import",
+				"body":   parsed,
+			})
+		}
+		res, err := e.c.ImportConfig(e.ctx, raw)
+		if err != nil {
+			return err
+		}
+		applied := res.AppliedKeys
+		if applied == nil {
+			applied = []string{}
+		}
+		skipped := res.SkippedLockedKeys
+		if skipped == nil {
+			skipped = []string{}
+		}
+		pending := res.PendingRestart
+		if pending == nil {
+			pending = []string{}
+		}
+		return e.out.result(map[string]any{
+			"applied_keys":        applied,
+			"skipped_locked_keys": skipped,
+			"pending_restart":     pending,
+			"persisted":           res.Persisted,
 		})
 	}
 }

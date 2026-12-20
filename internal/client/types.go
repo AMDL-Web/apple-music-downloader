@@ -649,3 +649,22 @@ type ClearDownloadsResult struct {
 	RemovedPending int `json:"removed_pending"`
 	SkippedActive  int `json:"skipped_active"`
 }
+
+// MediaCDNRouteStatus is the runtime media_cdn_status object returned with
+// configuration responses when download.media_cdn_auto is enabled.
+type MediaCDNRouteStatus struct {
+	State          string `json:"state"`
+	EffectiveValue string `json:"effective_value"`
+}
+
+// ConfigImportResult is the ConfigImportResponse schema returned by
+// POST /api/v1/config/import.
+type ConfigImportResult struct {
+	Config            map[string]any       `json:"config"`
+	Persisted         bool                 `json:"persisted"`
+	PendingRestart    []string             `json:"pending_restart"`
+	LockedKeys        map[string]string    `json:"locked_keys,omitempty"`
+	MediaCDNStatus    *MediaCDNRouteStatus `json:"media_cdn_status,omitempty"`
+	AppliedKeys       []string             `json:"applied_keys"`
+	SkippedLockedKeys []string             `json:"skipped_locked_keys"`
+}

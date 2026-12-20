@@ -28,6 +28,30 @@ for (const entry of ["boot.js", "app-boot.js"]) {
     };
     const frames = new Map();
     let serial = 0;
+    const isApp = entry === "app-boot.js";
+    class FakePort {
+      start() {}
+      close() {}
+      postMessage(msg) { this._peer?.onmessage?.({ data: msg }); }
+    }
+    class FakeChannel {
+      constructor() {
+        this.port1 = new FakePort();
+        this.port2 = new FakePort();
+        this.port1._peer = this.port2;
+        this.port2._peer = this.port1;
+      }
+    }
+    class FakeWorker {
+      constructor(url) { this.url = url; }
+      postMessage(msg) {
+        if (msg.type === "connect" && msg.port) {
+          msg.port.postMessage({ type: "backend-progress", loaded: 8, total: 8, done: true });
+          msg.port.postMessage({ type: "backend-ready" });
+        }
+      }
+      terminate() {}
+    }
     const page = {
       Go: class { run(instance) { ready.resolve(instance); } },
       fetch: async () => response,
@@ -35,27 +59,33 @@ for (const entry of ["boot.js", "app-boot.js"]) {
       document: {
         getElementById: (id) => elements[id],
         querySelector: (s) => {
+          if (s.includes("amdl-backend-wasm-size")) return isApp ? { getAttribute: () => "8" } : null;
+          if (s.includes("amdl-backend-worker")) return isApp ? { getAttribute: () => "backend-worker.js" } : null;
           if (s.includes("amdl-wasm-size")) return { getAttribute: () => String(wasm.length) };
           if (s.includes("amdl-wasm")) return { getAttribute: () => "bundle.wasm" };
           return null;
         },
       },
+      Worker: isApp ? FakeWorker : undefined,
+      MessageChannel: isApp ? FakeChannel : undefined,
       requestAnimationFrame: (fn) => { frames.set(++serial, fn); return serial; },
       cancelAnimationFrame: (id) => frames.delete(id),
-      ReadableStream, TransformStream, WebAssembly, Response, Headers,
+      ReadableStream, TransformStream, WebAssembly, Response, Headers, URL,
     };
     // The build prepends the shared stream reader to each entry point.
     vm.runInNewContext(source("load-wasm.js") + "\n" + source(entry), page);
     for (const byte of wasm.slice(0, 4)) await writer.write(Uint8Array.of(byte));
     await setImmediate();
-    assert.equal(updates.length, 0);
-    assert.equal(frames.size, 1);
+    if (!isApp) {
+      assert.equal(updates.length, 0);
+      assert.equal(frames.size, 1);
+    }
     for (const [id, fn] of frames) {
       frames.delete(id);
       fn();
     }
-    assert.equal(updates.length, 1);
-    assert.equal(fill.style.transform, "scaleX(0.5)");
+    assert.ok(updates.length >= 1);
+    assert.equal(fill.style.transform, isApp ? "scaleX(0.75)" : "scaleX(0.5)");
     await writer.write(wasm.slice(4));
     await writer.close();
     assert.ok((await ready.promise) instanceof WebAssembly.Instance);
@@ -63,6 +93,24 @@ for (const entry of ["boot.js", "app-boot.js"]) {
     assert.equal(fill.style.transform, "scaleX(1)");
   });
 }
+
+test("app-boot.js reports an explicit error when Dedicated Workers are unavailable", () => {
+  let errorText = "";
+  const page = {
+    window: {},
+    document: {
+      getElementById: (id) => id === "boot-error" ? { set textContent(v) { errorText = v; } } : null,
+      querySelector: (s) => {
+        if (s.includes("amdl-backend-worker")) return { getAttribute: () => "backend-worker.js" };
+        if (s.includes("amdl-wasm")) return { getAttribute: () => "bundle.wasm" };
+        return null;
+      },
+    },
+  };
+  vm.runInNewContext(source("load-wasm.js") + "\n" + source("app-boot.js"), page);
+  assert.match(errorText, /Dedicated Workers/i);
+  assert.equal(page.window.__amdlBackendBridge, undefined);
+});
 
 // Startup must hand the live instance straight to Go, even if posting the
 // module is unsupported, blocked by policy or the worker never replies.

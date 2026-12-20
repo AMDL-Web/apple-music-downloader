@@ -156,7 +156,12 @@ func (a *App) sectionFields(id string) {
 					})
 				default:
 					if g == "Library" {
-						settingsHelp(locales.FieldGroupSyncHint)
+						settingsHelp(func() string {
+							if a.localAccountMissing() {
+								return locales.SettingsRequiresLocalAccount()
+							}
+							return locales.FieldGroupSyncHint()
+						})
 					}
 					settingsGroup("fields-"+g, func() {
 						if id == "quality" && g == "" {
@@ -907,12 +912,14 @@ func (a *App) logExportRow() {
 	})
 }
 
-// configFile is Server's Configuration storage group: whether changes are
-// saved in amdl.db, any active config.yaml override path, and reloading.
+// configFile is Server's Configuration group: portable preference export and
+// import (available in both standalone and remote modes), plus config.yaml
+// storage status and reload when connected to a remote server.
 func (a *App) configFile() {
 	cf := &a.Store.Config
 	type configFileKey struct {
 		hasValues  bool
+		showReload bool
 		persisted  bool
 		configPath string
 		wait       bool
@@ -922,7 +929,7 @@ func (a *App) configFile() {
 		_ = a.sig.revConfig.Get()
 		_ = a.sig.revServer.Get()
 		_ = a.sig.appRuntime.Get()
-		if a.Settings.Mode == mode.Standalone || cf.Values == nil {
+		if cf.Values == nil {
 			return configFileKey{}
 		}
 		cfgPath := ""
@@ -931,6 +938,7 @@ func (a *App) configFile() {
 		}
 		return configFileKey{
 			hasValues:  true,
+			showReload: a.Settings.Mode != mode.Standalone,
 			persisted:  cf.Persisted,
 			configPath: cfgPath,
 			wait:       a.waited(cf.Reloading, cf.ReloadSince),
@@ -942,36 +950,170 @@ func (a *App) configFile() {
 		}
 		ui.Column().Style(style.Gap(8)).Children(func() {
 			settingsHeading(locales.SettingsConfigFile())
-			settingsCard().Children(func() {
-				ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
-						ui.Text(locales.SettingsReloadFromFile()).Style(style.FontSize(13), style.FontWeight(600))
-						switch {
-						case !ck.persisted:
-							ui.Text(locales.SettingsNoConfigFile()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
-						case ck.configPath != "":
-							ui.Text(locales.SettingsSavedInDB()+" · "+ck.configPath).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
-						default:
-							ui.Text(locales.SettingsSavedInDB()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+			settingsGroup("config-file", func() {
+				a.portableConfigRow()
+				if ck.showReload {
+					ui.Column().Key("config-reload-row").Children(func() {
+						ui.Row().Style(style.Gap(12), style.MinHeight(settingsHelpHeight), style.Align(style.Center)).Children(func() {
+							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+								ui.Text(locales.SettingsReloadFromFile()).Style(style.FontSize(13), style.FontWeight(600))
+								var sub string
+								switch {
+								case !ck.persisted:
+									sub = locales.SettingsNoConfigFile()
+								case ck.configPath != "":
+									sub = locales.SettingsSavedInDB() + " · " + ck.configPath
+								default:
+									sub = locales.SettingsSavedInDB()
+								}
+								ui.Text(sub).Tooltip(sub).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+							})
+							text := locales.ActionReload()
+							if ck.wait {
+								text = locales.ActionReloading()
+							}
+							buttonRooms(buttonPlain, text, nil, ck.wait, locales.ActionReload(), locales.ActionReloading()).Style(style.NoShrink(true)).OnClick(func() {
+								if !cf.Reloading {
+									a.Store.ReloadConfig()
+									a.Sync()
+								}
+							})
+						})
+						if ck.reloadErr != "" {
+							ui.Row().Style(style.Padding(0, 0, 12, 0), a.revealMotion()).Children(func() {
+								ui.Text(locales.SettingsConfigNotUsed(ck.reloadErr)).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
+							})
 						}
 					})
-					text := locales.ActionReload()
-					if ck.wait {
-						text = locales.ActionReloading()
-					}
-					buttonRooms(buttonPlain, text, nil, ck.wait, locales.ActionReload(), locales.ActionReloading()).OnClick(func() {
-						if !cf.Reloading {
-							a.Store.ReloadConfig()
-							a.Sync()
-						}
-					})
-				})
-				if ck.reloadErr != "" {
-					ui.Text(locales.SettingsConfigNotUsed(ck.reloadErr)).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
 				}
 			})
 		})
 	})
+}
+
+const (
+	cfgToneNone = 0
+	cfgToneOK   = 1
+	cfgToneWarn = 2
+	cfgToneBad  = 3
+)
+
+func (a *App) portableConfigRow() {
+	f := &a.set
+	type portableKey struct {
+		exportWait bool
+		importWait bool
+		busy       bool
+		feedback   string
+		tone       int
+	}
+	ui.DynamicOn(func() portableKey {
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
+		return portableKey{
+			exportWait: a.waited(f.cfgExporting, f.cfgExportSince),
+			importWait: a.waited(f.cfgImporting, f.cfgImportSince),
+			busy:       f.cfgExporting || f.cfgImporting,
+			feedback:   f.cfgFeedback,
+			tone:       f.cfgFeedbackTone,
+		}
+	}, func(pk portableKey) {
+		sub := locales.SettingsPortableConfigHelp()
+		subColor := adaptiveInk.Muted
+		if pk.feedback != "" {
+			sub = pk.feedback
+			switch pk.tone {
+			case cfgToneOK:
+				subColor = adaptiveInk.OK
+			case cfgToneWarn:
+				subColor = adaptiveInk.Warn
+			case cfgToneBad:
+				subColor = adaptiveInk.Bad
+			}
+		}
+		ui.Row().Key("portable-config-row").Style(style.Gap(12), style.MinHeight(settingsHelpHeight), style.Align(style.Center)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+				ui.Text(locales.SettingsPortableConfigTitle()).Style(style.FontSize(13), style.FontWeight(600))
+				ui.Text(sub).Tooltip(sub).Style(
+					style.FontSize(12), style.TextColor(subColor),
+					style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"),
+				)
+			})
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				expLabel := locales.ActionExportConfig()
+				if pk.exportWait {
+					expLabel = locales.ActionExportingConfig()
+				}
+				buttonRooms(buttonPlain, expLabel, nil, pk.exportWait, locales.ActionExportConfig(), locales.ActionExportingConfig()).
+					Disabled(pk.busy || a.Act == nil).
+					OnClick(func() {
+						if f.cfgExporting || f.cfgImporting || a.Act == nil {
+							return
+						}
+						f.cfgExporting = true
+						f.cfgExportSince = a.uiCtx().Now()
+						f.cfgFeedback = ""
+						f.cfgFeedbackTone = cfgToneNone
+						a.Sync()
+						a.Act.ExportPortableConfig(func(savedName, errText string) {
+							f.cfgExporting = false
+							switch {
+							case errText != "":
+								f.cfgFeedback = errText
+								f.cfgFeedbackTone = cfgToneBad
+							case savedName != "":
+								f.cfgFeedback = locales.SettingsConfigExported(savedName)
+								f.cfgFeedbackTone = cfgToneOK
+							}
+							a.Sync()
+						})
+					})
+
+				impLabel := locales.ActionImportConfig()
+				if pk.importWait {
+					impLabel = locales.ActionImportingConfig()
+				}
+				buttonRooms(buttonPlain, impLabel, nil, pk.importWait, locales.ActionImportConfig(), locales.ActionImportingConfig()).
+					Disabled(pk.busy || a.Act == nil).
+					OnClick(func() {
+						if f.cfgExporting || f.cfgImporting || a.Act == nil {
+							return
+						}
+						f.cfgImporting = true
+						f.cfgImportSince = a.uiCtx().Now()
+						f.cfgFeedback = ""
+						f.cfgFeedbackTone = cfgToneNone
+						a.Sync()
+						a.Act.ImportPortableConfig(func(res client.ConfigImportResult, cancelled bool, errText string) {
+							f.cfgImporting = false
+							switch {
+							case errText != "":
+								f.cfgFeedback = errText
+								f.cfgFeedbackTone = cfgToneBad
+							case !cancelled:
+								f.cfgFeedback, f.cfgFeedbackTone = formatPortableImportFeedback(res)
+							}
+							a.Sync()
+						})
+					})
+			})
+		})
+	})
+}
+
+func formatPortableImportFeedback(res client.ConfigImportResult) (string, int) {
+	applied := len(res.AppliedKeys)
+	skipped := len(res.SkippedLockedKeys)
+	switch {
+	case applied > 0 && skipped > 0:
+		return locales.SettingsConfigImportedSkipped(applied, skipped), cfgToneWarn
+	case applied > 0:
+		return locales.SettingsConfigImported(applied), cfgToneOK
+	case skipped > 0:
+		return locales.SettingsConfigImportedOnlySkipped(skipped), cfgToneWarn
+	default:
+		return locales.SettingsConfigImportedUnchanged(), cfgToneOK
+	}
 }
 
 // logsCard is the backend's errors of the last day, by hour.

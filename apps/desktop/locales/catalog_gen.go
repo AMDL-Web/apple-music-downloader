@@ -8725,6 +8725,18 @@ func (msgs Messages) FieldOptSameAsCover() string {
 	return Catalog.Format(msgs.locale, "fieldOptSameAsCover", nil)
 }
 
+// FieldOptCoverSizeOriginal says "Original"
+// in the language the app shows.
+func FieldOptCoverSizeOriginal() string {
+	return Catalog.Say("fieldOptCoverSizeOriginal", nil)
+}
+
+// FieldOptCoverSizeOriginal says "Original"
+// in the language of msgs.
+func (msgs Messages) FieldOptCoverSizeOriginal() string {
+	return Catalog.Format(msgs.locale, "fieldOptCoverSizeOriginal", nil)
+}
+
 // FieldSaveAlbumCoverLabel says "Album cover"
 // in the language the app shows.
 func FieldSaveAlbumCoverLabel() string {
@@ -14473,13 +14485,13 @@ func (msgs Messages) FieldOptLosslessFLAC() string {
 	return Catalog.Format(msgs.locale, "fieldOptLosslessFLAC", nil)
 }
 
-// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; large PNGs are skipped."
+// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; oversized covers are skipped."
 // in the language the app shows.
 func FieldFLACPNGWarning() string {
 	return Catalog.Say("fieldFLACPNGWarning", nil)
 }
 
-// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; large PNGs are skipped."
+// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; oversized covers are skipped."
 // in the language of msgs.
 func (msgs Messages) FieldFLACPNGWarning() string {
 	return Catalog.Format(msgs.locale, "fieldFLACPNGWarning", nil)
@@ -17581,13 +17593,13 @@ func (msgs Messages) FieldMVQualityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldMVQualityHelp", nil)
 }
 
-// FieldMVQualityHelpNoKey says "Built-in downloads cap at 1080p H.264; import a key for 4K/HEVC."
+// FieldMVQualityHelpNoKey says "Built-in downloads cap at 1080p; import an SL3000 or L1 key for 4K."
 // in the language the app shows.
 func FieldMVQualityHelpNoKey() string {
 	return Catalog.Say("fieldMVQualityHelpNoKey", nil)
 }
 
-// FieldMVQualityHelpNoKey says "Built-in downloads cap at 1080p H.264; import a key for 4K/HEVC."
+// FieldMVQualityHelpNoKey says "Built-in downloads cap at 1080p; import an SL3000 or L1 key for 4K."
 // in the language of msgs.
 func (msgs Messages) FieldMVQualityHelpNoKey() string {
 	return Catalog.Format(msgs.locale, "fieldMVQualityHelpNoKey", nil)
@@ -18155,4 +18167,184 @@ func DrmActionRemove(name string) string {
 // in the language of msgs.
 func (msgs Messages) DrmActionRemove(name string) string {
 	return Catalog.Format(msgs.locale, "drmActionRemove", map[string]any{"name": name})
+}
+
+// SettingsRequiresLocalAccount says "Requires a local account."
+// in the language the app shows.
+func SettingsRequiresLocalAccount() string {
+	return Catalog.Say("settingsRequiresLocalAccount", nil)
+}
+
+// SettingsRequiresLocalAccount says "Requires a local account."
+// in the language of msgs.
+func (msgs Messages) SettingsRequiresLocalAccount() string {
+	return Catalog.Format(msgs.locale, "settingsRequiresLocalAccount", nil)
+}
+
+// FieldLocalAccountOnly says "Local account only"
+// in the language the app shows.
+func FieldLocalAccountOnly() string {
+	return Catalog.Say("fieldLocalAccountOnly", nil)
+}
+
+// FieldLocalAccountOnly says "Local account only"
+// in the language of msgs.
+func (msgs Messages) FieldLocalAccountOnly() string {
+	return Catalog.Format(msgs.locale, "fieldLocalAccountOnly", nil)
+}
+
+// SettingsPortableConfigTitle says "Portable configuration"
+// in the language the app shows.
+func SettingsPortableConfigTitle() string {
+	return Catalog.Say("settingsPortableConfigTitle", nil)
+}
+
+// SettingsPortableConfigTitle says "Portable configuration"
+// in the language of msgs.
+func (msgs Messages) SettingsPortableConfigTitle() string {
+	return Catalog.Format(msgs.locale, "settingsPortableConfigTitle", nil)
+}
+
+// SettingsPortableConfigHelp says "Transfers preferences without local paths or credentials"
+// in the language the app shows.
+func SettingsPortableConfigHelp() string {
+	return Catalog.Say("settingsPortableConfigHelp", nil)
+}
+
+// SettingsPortableConfigHelp says "Transfers preferences without local paths or credentials"
+// in the language of msgs.
+func (msgs Messages) SettingsPortableConfigHelp() string {
+	return Catalog.Format(msgs.locale, "settingsPortableConfigHelp", nil)
+}
+
+// ActionExportConfig says "Export"
+// in the language the app shows.
+func ActionExportConfig() string {
+	return Catalog.Say("actionExportConfig", nil)
+}
+
+// ActionExportConfig says "Export"
+// in the language of msgs.
+func (msgs Messages) ActionExportConfig() string {
+	return Catalog.Format(msgs.locale, "actionExportConfig", nil)
+}
+
+// ActionExportingConfig says "Exporting…"
+// in the language the app shows.
+func ActionExportingConfig() string {
+	return Catalog.Say("actionExportingConfig", nil)
+}
+
+// ActionExportingConfig says "Exporting…"
+// in the language of msgs.
+func (msgs Messages) ActionExportingConfig() string {
+	return Catalog.Format(msgs.locale, "actionExportingConfig", nil)
+}
+
+// ActionImportConfig says "Import"
+// in the language the app shows.
+func ActionImportConfig() string {
+	return Catalog.Say("actionImportConfig", nil)
+}
+
+// ActionImportConfig says "Import"
+// in the language of msgs.
+func (msgs Messages) ActionImportConfig() string {
+	return Catalog.Format(msgs.locale, "actionImportConfig", nil)
+}
+
+// ActionImportingConfig says "Importing…"
+// in the language the app shows.
+func ActionImportingConfig() string {
+	return Catalog.Say("actionImportingConfig", nil)
+}
+
+// ActionImportingConfig says "Importing…"
+// in the language of msgs.
+func (msgs Messages) ActionImportingConfig() string {
+	return Catalog.Format(msgs.locale, "actionImportingConfig", nil)
+}
+
+// DialogExportConfig says "Export configuration"
+// in the language the app shows.
+func DialogExportConfig() string {
+	return Catalog.Say("dialogExportConfig", nil)
+}
+
+// DialogExportConfig says "Export configuration"
+// in the language of msgs.
+func (msgs Messages) DialogExportConfig() string {
+	return Catalog.Format(msgs.locale, "dialogExportConfig", nil)
+}
+
+// DialogImportConfig says "Import configuration"
+// in the language the app shows.
+func DialogImportConfig() string {
+	return Catalog.Say("dialogImportConfig", nil)
+}
+
+// DialogImportConfig says "Import configuration"
+// in the language of msgs.
+func (msgs Messages) DialogImportConfig() string {
+	return Catalog.Format(msgs.locale, "dialogImportConfig", nil)
+}
+
+// SettingsConfigExported says "Exported {name}"
+// in the language the app shows.
+func SettingsConfigExported(name string) string {
+	return Catalog.Say("settingsConfigExported", map[string]any{"name": name})
+}
+
+// SettingsConfigExported says "Exported {name}"
+// in the language of msgs.
+func (msgs Messages) SettingsConfigExported(name string) string {
+	return Catalog.Format(msgs.locale, "settingsConfigExported", map[string]any{"name": name})
+}
+
+// SettingsConfigImported says "Imported {count, plural, one {# setting} other {# settings}}"
+// in the language the app shows.
+func SettingsConfigImported(count int) string {
+	return Catalog.Say("settingsConfigImported", map[string]any{"count": count})
+}
+
+// SettingsConfigImported says "Imported {count, plural, one {# setting} other {# settings}}"
+// in the language of msgs.
+func (msgs Messages) SettingsConfigImported(count int) string {
+	return Catalog.Format(msgs.locale, "settingsConfigImported", map[string]any{"count": count})
+}
+
+// SettingsConfigImportedSkipped says "Imported {count}, skipped {skipped} locked"
+// in the language the app shows.
+func SettingsConfigImportedSkipped(count int, skipped int) string {
+	return Catalog.Say("settingsConfigImportedSkipped", map[string]any{"count": count, "skipped": skipped})
+}
+
+// SettingsConfigImportedSkipped says "Imported {count}, skipped {skipped} locked"
+// in the language of msgs.
+func (msgs Messages) SettingsConfigImportedSkipped(count int, skipped int) string {
+	return Catalog.Format(msgs.locale, "settingsConfigImportedSkipped", map[string]any{"count": count, "skipped": skipped})
+}
+
+// SettingsConfigImportedOnlySkipped says "Skipped {skipped, plural, one {# locked setting} other {# locked settings}}"
+// in the language the app shows.
+func SettingsConfigImportedOnlySkipped(skipped int) string {
+	return Catalog.Say("settingsConfigImportedOnlySkipped", map[string]any{"skipped": skipped})
+}
+
+// SettingsConfigImportedOnlySkipped says "Skipped {skipped, plural, one {# locked setting} other {# locked settings}}"
+// in the language of msgs.
+func (msgs Messages) SettingsConfigImportedOnlySkipped(skipped int) string {
+	return Catalog.Format(msgs.locale, "settingsConfigImportedOnlySkipped", map[string]any{"skipped": skipped})
+}
+
+// SettingsConfigImportedUnchanged says "Settings already match"
+// in the language the app shows.
+func SettingsConfigImportedUnchanged() string {
+	return Catalog.Say("settingsConfigImportedUnchanged", nil)
+}
+
+// SettingsConfigImportedUnchanged says "Settings already match"
+// in the language of msgs.
+func (msgs Messages) SettingsConfigImportedUnchanged() string {
+	return Catalog.Format(msgs.locale, "settingsConfigImportedUnchanged", nil)
 }

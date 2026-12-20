@@ -9,15 +9,16 @@ import (
 )
 
 type browserPlayerPrefsPayload struct {
-	SoundCheck       bool               `json:"sound_check"`
-	ListeningHistory bool               `json:"listening_history,omitempty"`
-	Stream           playerstate.Stream `json:"stream,omitzero"`
-	CrossfadeSeconds int                `json:"crossfade_seconds,omitempty"`
-	CacheMiB         int                `json:"cache_mib,omitempty"`
-	DeviceID         string             `json:"device_id,omitempty"`
-	LyricDetail      string             `json:"lyric_detail,omitempty"`
-	QualityMenu      string             `json:"quality_menu,omitempty"`
-	Volume           *float64           `json:"volume"`
+	SoundCheck       bool                           `json:"sound_check"`
+	ListeningHistory bool                           `json:"listening_history,omitempty"`
+	Stream           playerstate.Stream             `json:"stream,omitzero"`
+	Spatial          playerstate.SpatialPreferences `json:"spatial,omitzero"`
+	CrossfadeSeconds int                            `json:"crossfade_seconds,omitempty"`
+	CacheMiB         int                            `json:"cache_mib,omitempty"`
+	DeviceID         string                         `json:"device_id,omitempty"`
+	LyricDetail      string                         `json:"lyric_detail,omitempty"`
+	QualityMenu      string                         `json:"quality_menu,omitempty"`
+	Volume           *float64                       `json:"volume"`
 }
 
 func encodeBrowserPlayerPrefs(prefs playerstate.AudioPreferences, lyricDetail, qualityMenu string, volume float64) string {
@@ -27,6 +28,7 @@ func encodeBrowserPlayerPrefs(prefs playerstate.AudioPreferences, lyricDetail, q
 		SoundCheck:       p.SoundCheck,
 		ListeningHistory: p.ListeningHistory,
 		Stream:           p.Stream,
+		Spatial:          p.Spatial,
 		CrossfadeSeconds: p.CrossfadeSeconds,
 		CacheMiB:         p.CacheMiB,
 		DeviceID:         p.DeviceID,
@@ -41,7 +43,9 @@ func encodeBrowserPlayerPrefs(prefs playerstate.AudioPreferences, lyricDetail, q
 }
 
 func decodeBrowserPlayerPrefs(raw string) (playerstate.AudioPreferences, string, string, float64, bool) {
-	var p browserPlayerPrefsPayload
+	p := browserPlayerPrefsPayload{
+		Spatial: playerstate.SpatialPreferences{Dynamics: true},
+	}
 	if err := json.Unmarshal([]byte(raw), &p); err != nil {
 		return playerstate.AudioPreferences{}, "", "", 0, false
 	}
@@ -49,6 +53,7 @@ func decodeBrowserPlayerPrefs(raw string) (playerstate.AudioPreferences, string,
 		SoundCheck:       p.SoundCheck,
 		ListeningHistory: p.ListeningHistory,
 		Stream:           p.Stream,
+		Spatial:          p.Spatial,
 		CrossfadeSeconds: p.CrossfadeSeconds,
 		CacheMiB:         p.CacheMiB,
 		DeviceID:         p.DeviceID,

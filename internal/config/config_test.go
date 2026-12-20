@@ -444,7 +444,7 @@ func TestNormalizeCoverSizeOnLoadAndOverrides(t *testing.T) {
 
 func TestValidateAndResolveEmbedCoverOverrides(t *testing.T) {
 	t.Parallel()
-	for _, size := range []string{"", "5000x5000", "1400x1400", "600x600", "1200x800", "1400", "1400×1400", "1400 X 1400"} {
+	for _, size := range []string{"", "original", "Original", "0x0ss", "5000x5000", "1400x1400", "600x600", "1200x800", "1400", "1400×1400", "1400 X 1400"} {
 		cfg := Default()
 		cfg.Download.EmbedCoverSize = size
 		if err := cfg.Validate(); err != nil {
@@ -458,7 +458,7 @@ func TestValidateAndResolveEmbedCoverOverrides(t *testing.T) {
 			t.Errorf("Validate() with embed_cover_size %q = %v, want download.embed_cover_size error", size, err)
 		}
 	}
-	for _, format := range []string{"", "jpg", "jpeg", "png"} {
+	for _, format := range []string{"", "jpg", "jpg-100", "jpeg", "png"} {
 		cfg := Default()
 		cfg.Download.EmbedCoverFormat = format
 		if err := cfg.Validate(); err != nil {

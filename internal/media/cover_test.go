@@ -405,6 +405,9 @@ func TestStandaloneCoverPlacement(t *testing.T) {
 		{name: "playlist cover", format: "jpg", playlist: "playlists/Mix", want: map[string]string{
 			"playlists/Mix/cover.jpg": "playlist-art jpg",
 		}},
+		{name: "jpg-100 saves as .jpg", format: config.CoverFormatJPG100, playlist: "playlists/Mix", want: map[string]string{
+			"playlists/Mix/cover.jpg": "playlist-art jpg-100",
+		}},
 		{name: "playlist cover reset replaces", format: "png", playlist: "playlists/Mix", replace: true,
 			existing: map[string]string{"playlists/Mix/cover.png": "old"},
 			want:     map[string]string{"playlists/Mix/cover.png": "playlist-art png"}},

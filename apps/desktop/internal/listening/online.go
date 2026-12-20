@@ -10,11 +10,12 @@ import (
 	"sync"
 	"time"
 
-	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/amhelper"
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	"github.com/SyngUp/amcore-hiro-go/playback"
+
+	"amdl/internal/wrapper"
 )
 
 // The queue owns its loopback capability. Only the embedded backend can
@@ -29,9 +30,8 @@ type onlineSource struct {
 type playbackOwner struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
-	scope     playback.Scope
+	binding   *wrapper.PlaybackBinding
 	dir       string
-	account   *amcore.PlaybackAccount
 	session   *amsdk.Session
 	transient *amsdk.Session // new resolutions after a live clear or opt-out
 	edge      *cdnhttp.EdgeTransport
@@ -86,11 +86,15 @@ func (b *binding) recheck() {
 	}
 }
 
-func (b *binding) selectionLocked(target playbackTarget) string {
+func (b *binding) selectionLocked(target playbackTarget) wrapper.PlaybackSelection {
 	s := &b.online
-	id, retry := b.Pool.LocalPlaybackAccountFor(target.account, target.storefront)
-	if a := s.owner; a != nil && (a.ctx.Err() != nil || a.scope.AccountID != id) {
-		s.revokeLocked()
+	sel := b.Pool.SelectPlayback(target.account, target.storefront)
+	if a := s.owner; a != nil {
+		stale := a.ctx.Err() != nil || !a.binding.Matches(sel) ||
+			(sel.Storefront != "" && a.binding.Scope().Storefront != sel.Storefront)
+		if stale {
+			s.revokeLocked()
+		}
 	}
 	if s.owner != nil {
 		s.target = target
@@ -99,13 +103,16 @@ func (b *binding) selectionLocked(target playbackTarget) string {
 		s.retry.Stop()
 		s.retry = nil
 	}
-	if !retry.IsZero() && s.owner != nil {
-		s.retry = time.AfterFunc(time.Until(retry), b.recheck)
+	if !sel.Retry.IsZero() && s.owner != nil {
+		s.retry = time.AfterFunc(time.Until(sel.Retry), b.recheck)
 	}
-	return id
+	return sel
 }
 
-func (b *binding) selectAccount(start Start) (*playbackOwner, error) {
+func (b *binding) selectAccount(ctx context.Context, start Start) (*playbackOwner, error) {
+	target := normalizeTarget(start.Account, start.Storefront)
+	b.Pool.PreparePlayback(ctx, target.account, target.storefront)
+
 	s := &b.online
 	s.Lock()
 	defer s.Unlock()
@@ -116,33 +123,33 @@ func (b *binding) selectAccount(start Start) (*playbackOwner, error) {
 	if start.Cache != "" && start.CacheBytes() > 0 {
 		dir = filepath.Join(start.Cache, "resolver")
 	}
-	target := normalizeTarget(start.Account, start.Storefront)
-	id := b.selectionLocked(target)
+	sel := b.selectionLocked(target)
 	if a := s.owner; a != nil && a.dir != dir {
 		if err := a.closeSessions(); err != nil {
 			return nil, err
 		}
 		a.dir = dir
 	}
-	if s.owner != nil || id == "" {
+	if s.owner != nil {
 		return s.owner, nil
 	}
-	account, err := b.Pool.Manager().BindPlayback(id)
-	if err != nil {
+	if !sel.Valid() {
+		return nil, nil
+	}
+	bound, err := b.Pool.BindSelection(sel)
+	if err != nil || bound == nil {
 		return nil, err
 	}
-	info, err := account.Info()
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithCancel(account.Lifetime())
+	ownerCtx, cancel := context.WithCancel(bound.Lifetime())
 	s.target = target
 	s.owner = &playbackOwner{
-		ctx: ctx, cancel: cancel, account: account, dir: dir,
-		scope: playback.Scope{AccountID: id, Storefront: info.Region},
+		ctx:     ownerCtx,
+		cancel:  cancel,
+		binding: bound,
+		dir:     dir,
 	}
-	context.AfterFunc(ctx, b.recheck)
-	// A login can be replaced between selection and BindPlayback.
+	context.AfterFunc(ownerCtx, b.recheck)
+	// A login or remote wrapper can be replaced between selection and binding.
 	b.selectionLocked(target)
 	if s.owner == nil {
 		return nil, amsdk.ErrStaleAccount
@@ -150,36 +157,30 @@ func (b *binding) selectAccount(start Start) (*playbackOwner, error) {
 	return s.owner, nil
 }
 
-// selectStreamAccount resolves a PlaybackAccount for stream-inventory lookups
-// without closing or disturbing an active playback queue's session.
-func (b *binding) selectStreamAccount(t Track) (*amcore.PlaybackAccount, string, *cdnhttp.EdgeTransport, error) {
+// selectStreamBinding resolves a local or remote playback binding for
+// stream-inventory lookups without closing or disturbing an active playback queue.
+func (b *binding) selectStreamBinding(ctx context.Context, t Track) (*wrapper.PlaybackBinding, *cdnhttp.EdgeTransport, error) {
+	target := normalizeTarget(t.Account, t.Storefront)
+	b.Pool.PreparePlayback(ctx, target.account, target.storefront)
+
 	s := &b.online
 	s.Lock()
 	defer s.Unlock()
 	if err := b.ctx.Err(); err != nil {
-		return nil, "", nil, err
+		return nil, nil, err
 	}
-	target := normalizeTarget(t.Account, t.Storefront)
-	id, _ := b.Pool.LocalPlaybackAccountFor(target.account, target.storefront)
-	if id == "" {
-		return nil, "", nil, nil
+	sel := b.Pool.SelectPlayback(target.account, target.storefront)
+	if !sel.Valid() {
+		return nil, nil, nil
 	}
-	if a := s.owner; a != nil && a.ctx.Err() == nil && a.scope.AccountID == id {
-		return a.account, a.scope.Storefront, a.edge, nil
+	if a := s.owner; a != nil && a.ctx.Err() == nil && a.binding.Matches(sel) {
+		return a.binding, a.edge, nil
 	}
-	mgr := b.Pool.Manager()
-	if mgr == nil {
-		return nil, "", nil, nil
-	}
-	account, err := mgr.BindPlayback(id)
+	bound, err := b.Pool.BindSelection(sel)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, nil, err
 	}
-	info, err := account.Info()
-	if err != nil {
-		return nil, "", nil, err
-	}
-	return account, info.Region, nil, nil
+	return bound, nil, nil
 }
 
 // Only resolving an online track needs the SDK session. A live opt-out
@@ -204,8 +205,8 @@ func (b *binding) session(ctx context.Context, a *playbackOwner, bypassDisk bool
 			a.edge = b.NewPlaybackTransport()
 		}
 		sess, err := amsdk.NewSession(amsdk.SessionConfig{
-			Playback: playback.Config{Scope: a.scope, API: b.Pool.Manager().AMPClient(), Hints: b.Hints, CacheDir: dir},
-			Helper:   amhelper.Config{Engine: a.account, Cache: dir, CDNTransport: a.edge},
+			Playback: playback.Config{Scope: a.binding.Scope(), API: b.Pool.Manager().AMPClient(), Hints: b.Hints, CacheDir: dir},
+			Helper:   amhelper.Config{Engine: a.binding.FairPlayEngine(), Cache: dir, CDNTransport: a.edge},
 		})
 		if err != nil {
 			return nil, err

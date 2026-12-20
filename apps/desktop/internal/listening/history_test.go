@@ -21,7 +21,7 @@ import (
 func TestListeningHistoryConsentAndAccountLifetime(t *testing.T) {
 	t.Parallel()
 	l, b, _, opened := offlineLibrary(t)
-	owner, err := b.selectAccount(Start{})
+	owner, err := b.selectAccount(t.Context(), Start{})
 	if err != nil || owner == nil {
 		t.Fatalf("choose account: %v", err)
 	}

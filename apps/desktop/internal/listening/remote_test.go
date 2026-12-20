@@ -248,3 +248,22 @@ func TestRemoteOptOutCancelsInFlightAndRevokesSeparately(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteResolveForbiddenMapsToAccountFailure(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"no active account"}`))
+	}))
+	defer srv.Close()
+
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rb := &remoteBinding{ctx: t.Context(), player: c.Player(), directHTTP: srv.Client()}
+	_, err = rb.resolve(t.Context(), normalizeTarget("", "jp"), playback.Request{ID: "123456"}, false)
+	if got := playbackFailure(err); got != "account" {
+		t.Fatalf("playbackFailure(403) = %q, want account (err=%v)", got, err)
+	}
+}

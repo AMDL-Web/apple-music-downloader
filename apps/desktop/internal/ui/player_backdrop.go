@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"runtime"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -74,7 +75,7 @@ type albumSample struct {
 // Keep the same threshold on the return trip and during reversals.
 const deckOpaqueAt = .72
 
-func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split func() float32, artwork func() ui.Rect) {
+func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split, coverShadow func() float32, artwork func() ui.Rect) {
 	c, p := ui.Current(), a.Player
 	hidden := c.WindowHidden()
 	var last time.Time
@@ -109,11 +110,22 @@ func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split func()
 				phase += float32(dt.Seconds())
 			}
 			last = now
-			paint.AnimationFrame()
+			if runtime.GOOS == "js" {
+				// Slow ambient flow (Time*0.21) looks identical at 30 fps while
+				// preventing 120 Hz ProMotion displays from saturating the single
+				// WebAssembly main thread with full-screen shader passes.
+				paint.AnimationFrameRate(30)
+			} else {
+				paint.AnimationFrame()
+			}
 		}
 		v.Color(oldColor, from.color).Color(newColor, to.color).Float(clock, phase).Float(mix, blend.Peek())
 		// Match Cover.Shadow's vertical offset, blur (2 sigma) and opacity.
-		box, strength := artwork(), .6*unit(travel.Peek())
+		// Fade the shadow out completely when the cover layer is hidden (e.g.
+		// inside the full-stage Spatial view) so play/pause scale changes never
+		// cast a moving ghost shadow behind the 3D dome.
+		box := artwork()
+		strength := .6 * unit(travel.Peek()) * unit(coverShadow())
 		center := box.Center()
 		v.Vec2(view, r.W, r.H).Vec4(shadow, center.X-r.X, center.Y-r.Y+box.W*strength/8, box.W/2, strength)
 		opts := shader.Options{Values: v, Images: [4]*ui.Bitmap{prev.Bitmap(), cur.Bitmap()}}
@@ -166,6 +178,7 @@ func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split func()
 		_ = blend.Get()
 		// A paused player can still move its cover or switch panes.
 		_ = split()
+		_ = coverShadow()
 		_ = artwork()
 		layer.Repaint()
 	})

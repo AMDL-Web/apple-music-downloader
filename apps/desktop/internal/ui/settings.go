@@ -85,6 +85,13 @@ type settingsForm struct {
 	exportErr        string
 	exportCopiedPath string
 	exportCopiedAt   time.Time
+	// Portable configuration export/import state in Settings -> Server.
+	cfgExporting    bool
+	cfgExportSince  time.Time
+	cfgImporting    bool
+	cfgImportSince  time.Time
+	cfgFeedback     string
+	cfgFeedbackTone int // 0=none, 1=ok, 2=warn, 3=bad
 	// Desktop-bundled `amdl` CLI install state in Settings -> Appearance.
 	cliBusy       bool
 	cliBusyAction string

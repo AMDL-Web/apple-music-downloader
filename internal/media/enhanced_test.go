@@ -401,70 +401,30 @@ alac192/media.m3u8
 	}
 }
 
-func TestWebPlaybackOnlySuppliesHEForDownloadsAndQuality(t *testing.T) {
+func TestEnhancedCodecsRequireEnhancedHLS(t *testing.T) {
 	t.Parallel()
-	const afsKey = "skd://itunes.apple.com/afs_1436643507_31"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/cbcp256.m3u8":
-			_, _ = w.Write([]byte("#EXTM3U\n" +
-				"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"" + afsKey + "\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n" +
-				"#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4.0,\nseg0.m4s\n"))
-		case "/cbcp64.m3u8":
-			_, _ = w.Write([]byte("#EXTM3U\n" +
-				"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"" + afsKey + "\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n" +
-				"#EXT-X-MAP:URI=\"init-he.mp4\"\n#EXTINF:4.0,\nseg0.m4s\n"))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	variants := []amhls.AudioVariant{
-		{Audio: "audio-stereo-192", Codecs: "mp4a.40.2", Bandwidth: 192000, SampleRate: 44100, URI: srv.URL + "/cbcp256.m3u8"},
-		{Audio: "audio-HE-stereo-56", Codecs: "mp4a.40.5", Bandwidth: 56000, SampleRate: 44100, URI: srv.URL + "/cbcp64.m3u8"},
-	}
-	calls := &callLog{}
 	d := newTestDownloader(&Downloader{
-		cfg:  config.Default(),
-		http: srv.Client(),
+		cfg: config.Default(),
 		wrapper: fakeDownloaderWrapper{
-			status:              readyWrapper,
-			m3u8Err:             amcore.ErrNoHLSPlaylist,
-			webPlaybackVariants: variants,
-			calls:               calls,
+			status:  readyWrapper,
+			m3u8Err: amcore.ErrNoHLSPlaylist,
 		},
 	})
-	song := applemusic.Song{ID: "1436643507", Name: "Legacy AAC"}
+	song := applemusic.Song{ID: "1436643507", Name: "Classic Only"}
 
-	// Even a playable legacy AAC variant must not satisfy an Enhanced HLS request.
-	for _, codec := range []string{"alac", "aac"} {
+	for _, codec := range []string{"alac", "aac", "he"} {
 		if _, err := d.selectEnhancedStream(t.Context(), "jp", song, codec); !errors.Is(err, applemusic.ErrNoEnhancedHLS) {
 			t.Errorf("selectEnhancedStream(%s) err = %v, want ErrNoEnhancedHLS", codec, err)
 		}
 	}
-	if got := calls.with("wrapper webPlaybackVariants "); len(got) != 0 {
-		t.Errorf("unexpected legacy lookups for alac/aac: %v", got)
-	}
-
-	infoHE, err := d.selectEnhancedStream(t.Context(), "jp", song, "he")
-	if err != nil {
-		t.Fatalf("selectEnhancedStream(he): %v", err)
-	}
-	if infoHE.CodecID != "audio-HE-stereo-56" || !slices.Equal(infoHE.Keys, []string{afsKey}) {
-		t.Fatalf("unexpected HE info: %+v", infoHE)
-	}
-
 	opts, err := d.querySongQualities(t.Context(), "jp", song)
 	if err != nil {
 		t.Fatalf("querySongQualities: %v", err)
 	}
-	avail := map[string]bool{}
 	for _, opt := range opts {
-		avail[opt.ID] = opt.Available
-	}
-	if avail["aac"] || !avail["he"] || avail["alac"] {
-		t.Fatalf("unexpected quality availability: %+v", avail)
+		if opt.Available {
+			t.Errorf("unexpected available codec without Enhanced HLS or Classic: %+v", opt)
+		}
 	}
 }
 

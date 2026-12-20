@@ -1,5 +1,7 @@
 package locales
 
+import "fmt"
+
 func PlayerTitle() string { return pickLang("Playback", "播放", "播放", "再生") }
 func PlayerSoundCheck() string {
 	return pickLang("Sound Check", "音量平衡", "音量平衡", "音量を自動調整")
@@ -82,6 +84,9 @@ func PlayerHiddenInMore() string {
 func PlayerNotAvailableOnTrack() string {
 	return pickLang("Not available", "此曲暂无", "此曲暫無", "対象外")
 }
+func PlayerAtmosSpatial() string {
+	return pickLang("Dolby Atmos · Spatial", "Dolby Atmos · 空间音频", "Dolby Atmos · 空間音訊", "Dolby Atmos・空間オーディオ")
+}
 func PlayerAtmosHeadphones() string {
 	return pickLang("Dolby Atmos · Headphones", "Dolby Atmos · 耳机", "Dolby Atmos · 耳機", "Dolby Atmos・ヘッドフォン")
 }
@@ -149,7 +154,112 @@ func PlayerSpeakers() string {
 	return pickLang("Speakers", "扬声器", "揚聲器", "スピーカー")
 }
 func PlayerAtmosHelp() string {
-	return pickLang("When available, use the stereo AAC mix for your listening setup.", "开启后，支持的歌曲使用对应的立体声 AAC 混音。", "開啟後，支援的歌曲會以對應的立體聲 AAC 混音播放。", "対応する曲を、選んだ機器向けのステレオ AAC で再生します。")
+	return pickLang("Use Dolby Atmos when available, with native 3D rendering or stereo mix.", "优先播放 Dolby Atmos，可选原生 3D 渲染或立体声混音。", "優先播放 Dolby Atmos，可選原生 3D 渲染或立體聲混音。", "対応曲で Dolby Atmos（ネイティブ3Dまたはステレオ）を再生します。")
+}
+func PlayerSpatial() string {
+	return pickLang("Spatial Stage", "全景声舞台", "全景聲舞台", "空間ステージ")
+}
+func PlayerSpatialMode() string {
+	return pickLang("Spatial (EC-3)", "原生空间 (EC-3)", "原生空間 (EC-3)", "空間 (EC-3)")
+}
+func PlayerSpatialOutput() string {
+	return pickLang("Spatial output", "空间声道输出", "空間聲道輸出", "空間オーディオ出力")
+}
+func PlayerSpatialOutputHelp() string {
+	return pickLang("Output layout for Dolby Atmos (EC-3). Binaural works with any headphones.", "Dolby Atmos (EC-3) 输出布局，双耳模式支持任意耳机。", "Dolby Atmos (EC-3) 輸出配置，雙耳模式支援任意耳機。", "Dolby Atmos (EC-3) の出力構成。バイノーラルは任意のヘッドフォンに対応。")
+}
+func PlayerBinaural() string {
+	return pickLang("Binaural", "耳机双耳", "耳機雙耳", "バイノーラル")
+}
+func PlayerSpatialOrbit() string {
+	return pickLang("Orbit", "轨道", "軌道", "オービット")
+}
+func PlayerSpatialFirstPerson() string {
+	return pickLang("First person", "第一人称", "第一人稱", "一人称")
+}
+func PlayerSpatialTour() string {
+	return pickLang("Tour", "环游", "環遊", "ツアー")
+}
+func PlayerSpatialWalk() string {
+	return pickLang("Walk", "漫步", "漫步", "移動")
+}
+func PlayerSpatialFocus() string {
+	return pickLang("Focus", "聚焦", "聚焦", "フォーカス")
+}
+func PlayerSpatialHeight() string {
+	return pickLang("Height", "高度", "高度", "高さ")
+}
+func PlayerSpatialReset() string {
+	return pickLang("Reset", "重置", "重設", "リセット")
+}
+func PlayerSpatialRestoreAll() string {
+	return pickLang("Restore all", "恢复全部", "恢復全部", "すべて戻す")
+}
+func PlayerSpatialMuteAll() string {
+	return pickLang("Mute all", "关闭全部", "關閉全部", "すべてオフ")
+}
+func PlayerSpatialRoom() string {
+	return pickLang("Room", "空间", "空間", "空間")
+}
+func PlayerSpatialRoomDry() string {
+	return pickLang("Dry", "干声", "乾聲", "ドライ")
+}
+func PlayerSpatialRoomNear() string {
+	return pickLang("Near", "近场", "近場", "近")
+}
+func PlayerSpatialRoomMid() string {
+	return pickLang("Mid", "中场", "中場", "中")
+}
+func PlayerSpatialRoomFar() string {
+	return pickLang("Far", "远场", "遠場", "遠")
+}
+func PlayerSpatialDynamics() string {
+	return pickLang("Dynamics", "动态响度", "動態響度", "ダイナミクス")
+}
+func PlayerSpatialHeadModel() string {
+	return pickLang("Head model", "人头模型", "人頭模型", "頭部モデル")
+}
+func PlayerSpatialHeadTrack() string {
+	return pickLang("Head tracking", "头部追踪", "頭部追蹤", "ヘッドトラッキング")
+}
+func PlayerSpatialControls() string {
+	return pickLang("Spatial controls", "声场调校", "聲場調校", "音場コントロール")
+}
+func PlayerSpatialFront() string {
+	return pickLang("FRONT", "正前", "正前", "前方")
+}
+func PlayerSpatialBack() string {
+	return pickLang("BACK", "后方", "後方", "後方")
+}
+func PlayerSpatialLeft() string {
+	return pickLang("LEFT", "左侧", "左側", "左")
+}
+func PlayerSpatialRight() string {
+	return pickLang("RIGHT", "右侧", "右側", "右")
+}
+func PlayerSpatialSwitchPrompt() string {
+	return pickLang("Switch this track to Dolby Atmos (EC-3) for live 3D object audio.", "将此曲切换至 Dolby Atmos (EC-3)，开启实时 3D 对象声场。", "將此曲切換至 Dolby Atmos (EC-3)，開啟即時 3D 物件聲場。", "Dolby Atmos (EC-3) に切り替えるとリアルタイム 3D 音場を体験できます。")
+}
+func PlayerSpatialSwitchAction() string {
+	return pickLang("Switch to Dolby Atmos", "切换至 Dolby Atmos", "切換至 Dolby Atmos", "Dolby Atmos に切り替え")
+}
+func PlayerSpatialUnavailable() string {
+	return pickLang("This track has no Dolby Atmos (EC-3) stream.", "此曲暂未提供 Dolby Atmos (EC-3) 音轨。", "此曲暫未提供 Dolby Atmos (EC-3) 音軌。", "この曲には Dolby Atmos (EC-3) 音源がありません。")
+}
+func PlayerSpatialLoading() string {
+	return pickLang("Checking Dolby Atmos streams…", "正在检测 Dolby Atmos 音轨…", "正在偵測 Dolby Atmos 音軌…", "Dolby Atmos 音源を確認中…")
+}
+func PlayerSpatialHint() string {
+	return pickLang("Drag to turn · Right-drag to orbit · Click orb to solo · Alt-click to mute · WASD to walk", "左键转头 · 右键旋转视角 · 点击光球独奏 · Alt 点击静音 · WASD 漫步", "左鍵轉頭 · 右鍵旋轉視角 · 點擊光球獨奏 · Alt 點擊靜音 · WASD 漫步", "ドラッグで向き・右ドラッグで旋回・クリックでソロ・Altでミュート・WASDで移動")
+}
+func PlayerSpatialSolo() string {
+	return pickLang("Solo", "独奏", "獨奏", "ソロ")
+}
+func PlayerSpatialMute() string {
+	return pickLang("Mute", "静音", "靜音", "ミュート")
+}
+func PlayerSpatialObjectLabel(n int) string {
+	return pickLang(fmt.Sprintf("Obj %d", n), fmt.Sprintf("对象 %d", n), fmt.Sprintf("物件 %d", n), fmt.Sprintf("Obj %d", n))
 }
 func PlayerOutput() string {
 	return pickLang("Audio output", "输出设备", "輸出裝置", "出力デバイス")

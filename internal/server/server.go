@@ -122,6 +122,9 @@ type Options struct {
 	// Requests sent to that handler share the server's base context, EndStreams
 	// hook, and graceful drain budget with TCP requests.
 	OnHandler func(http.Handler)
+	// OnCompleted delivers a committed job to the embedded host, never on
+	// history reads or SSE replay.
+	OnCompleted func(domain.Job, []domain.JobItem)
 	// InProcOnly skips opening a TCP listener and serves requests exclusively
 	// through OnHandler (used by the standalone browser Wasm app).
 	InProcOnly  bool
@@ -319,6 +322,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	qualityService := media.NewQualityService(downloader)
 	manager := jobs.NewManager(store, hub, downloader, cfg.Download.MaxRunningJobs, logSystem.Logger.With("component", "jobs"))
 	manager.SetDownloadWindow(downloader.DownloadWindow)
+	manager.SetOnCompleted(opts.OnCompleted)
 	hookDispatcher := hooks.NewDispatcher(boot.hooksCfg, manager.Event, logSystem.Logger.With("component", "hooks"))
 	manager.SetHooks(hookDispatcher)
 	manager.SetConfig(cfgStore.Get)

@@ -36,7 +36,7 @@ func TestSwitchStreamPreservesTransport(t *testing.T) {
 	allow := make(chan struct{})
 	session := fixtureSession("fixture", "123")
 	session.resolve = func(ctx context.Context, req playback.Request, _ bool) (*playback.Stream, error) {
-		if req.ID != "123" || req.Policy.Mode != playback.Strict {
+		if req.ID != "123" || (!req.Ahead && req.Policy.Mode != playback.Strict) {
 			t.Errorf("unexpected switch request: %+v", req)
 		}
 		switch req.Quality {
@@ -119,6 +119,19 @@ func TestSwitchStreamPreservesTransport(t *testing.T) {
 	if !switched.Playing || switched.Position < 11*time.Second {
 		t.Fatalf("playing switch restarted: %+v", switched)
 	}
+
+	r.commands <- Command{Action: "repeat", Value: 1}
+	wait(func(st Status) bool { return st.Repeat == 1 })
+	r.commands <- Command{Action: "seek", Value: 29}
+	wait(func(st Status) bool { return st.Position >= 29*time.Second })
+	replayed := wait(func(st Status) bool {
+		return st.ID == "123" && !st.Loading && !st.Switching && st.Codec == "flac" && st.Position < time.Second
+	})
+	if !replayed.Playing {
+		t.Fatalf("repeat-one dropped the explicit rendition: %+v", replayed)
+	}
+	r.commands <- Command{Action: "seek", Value: 12}
+	wait(func(st Status) bool { return st.Position >= 12*time.Second })
 
 	r.commands <- Command{Action: "pause"}
 	paused := wait(func(st Status) bool { return !st.Playing && !st.Loading })

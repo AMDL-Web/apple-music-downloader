@@ -13,6 +13,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/config"
 )
 
 // fieldEdit is what Settings remembers about the fields between frames.
@@ -123,12 +124,46 @@ func strs(v any) []string {
 	return out
 }
 
+// computeLocalAccountMissing reports whether the backend has answered
+// wrapper/account state and currently has no signed-in local Apple account
+// (signed out or using a decrypt-only remote wrapper).
+func (a *App) computeLocalAccountMissing() bool {
+	if a.Store == nil {
+		return false
+	}
+	sv := &a.Store.Server
+	if sv.Wrapper == nil {
+		return false
+	}
+	if len(sv.Accounts) > 0 {
+		return false
+	}
+	if sv.Accounts != nil {
+		return true
+	}
+	remoteActive := sv.Wrapper.Remote != nil && sv.Wrapper.Remote.Active
+	return !sv.Wrapper.LoggedIn || remoteActive
+}
+
+// localAccountMissing subscribes to the root-owned noLocalAccount signal so
+// unrelated Server polls (errors, active workers, stats) do not wake Settings
+// field bindings and child scope disposals never orphan the subscription.
+func (a *App) localAccountMissing() bool {
+	a.ensureSignals()
+	return a.sig.noLocalAccount.Get()
+}
+
 // fieldOff reports when a prerequisite is missing. A dependent group hides
 // its children together, while standalone controls stay visible and dim.
 func (a *App) fieldOff(f *configField) bool {
 	if f.kind == fieldALACBroken || f.key == "download.alac_escape_repair" {
 		on, _ := a.configVal("download.check_integrity").(bool)
 		return !on
+	}
+	if f.section == "library_sync" || f.key == "download.radio_duration_seconds" {
+		if a.localAccountMissing() {
+			return true
+		}
 	}
 	switch f.key {
 	case "download.alac_max_sample_rate", "download.alac_max_bit_depth", "download.lossless_format":
@@ -316,6 +351,13 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 				} else if f.helpValFn != nil {
 					helpFn := func() string { return f.helpValFn(a.configVal(f.key)) }
 					settingsHelp(helpFn)
+				} else if f.key == "library_sync.enabled" || f.key == "download.radio_duration_seconds" {
+					settingsHelp(func() string {
+						if a.localAccountMissing() {
+							return locales.SettingsRequiresLocalAccount()
+						}
+						return f.Help()
+					})
 				} else if help != "" {
 					settingsHelp(func() string { return help })
 				}
@@ -382,7 +424,7 @@ func (a *App) flacPNGWarningBanner(fieldKey string) {
 		if effectiveFmt == "" {
 			effectiveFmt = valueText(a.configVal("download.cover_format"))
 		}
-		if !strings.EqualFold(effectiveFmt, "png") {
+		if !strings.EqualFold(effectiveFmt, "png") && !strings.EqualFold(effectiveFmt, config.CoverFormatJPG100) {
 			return false
 		}
 		if embed, ok := a.configVal("download.embed_cover").(bool); ok && !embed {

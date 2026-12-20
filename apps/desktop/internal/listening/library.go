@@ -121,6 +121,33 @@ func (l *Library) localSongMotion(parent context.Context, storefront, id string)
 	return master
 }
 
+func (l *Library) localSongLyrics(parent context.Context, t Track, language string) ([]Line, error) {
+	b := l.acquire()
+	if b == nil {
+		return nil, nil
+	}
+	defer b.users.Done()
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	defer context.AfterFunc(b.ctx, cancel)()
+	var paths []string
+	if b.Store != nil {
+		if files, _, err := b.Store.CompletedPaths(ctx, []string{t.ID}); err == nil {
+			paths = files[t.ID]
+		}
+	}
+	var catalog func(context.Context, string) (string, error)
+	if b.Pool != nil {
+		target := normalizeTarget(t.Account, t.Storefront)
+		if binding, _, err := b.Pool.BindPlayback(ctx, target.account, target.storefront); err == nil && binding != nil {
+			catalog = func(ctx context.Context, song string) (string, error) {
+				return binding.Lyrics(ctx, song, amcore.LyricsOptions{Language: language, Script: ampapi.DefaultLyricsScript})
+			}
+		}
+	}
+	return lyrics.ReadPlayback(ctx, t.ID, paths, language, catalog)
+}
+
 // Keep the exact SDK client selected at resolve time, including a transient
 // session selected while clearing the resolver cache.
 func bindStream(st *playback.Stream, client *http.Client) *playback.Stream {
@@ -161,7 +188,7 @@ func (l *Library) bindLocal(ctx context.Context, cancel context.CancelFunc, sess
 	}
 	start.Files, start.FileBitrates = files, rates
 	var catalog func(context.Context, string) (string, error)
-	owner, err := b.selectAccount(*start)
+	owner, err := b.selectAccount(ctx, *start)
 	if err != nil {
 		release()
 		return nil, err
@@ -169,8 +196,10 @@ func (l *Library) bindLocal(ctx context.Context, cancel context.CancelFunc, sess
 	session.ctx = b.ctx
 	if owner != nil {
 		stopOwner = context.AfterFunc(owner.ctx, cancel)
-		session.record = func(e playerstate.Activity) { l.record(b, owner, e) }
-		session.ctx, session.scope = owner.ctx, owner.scope
+		if owner.binding.SupportsActivity() {
+			session.record = func(e playerstate.Activity) { l.record(b, owner, e) }
+		}
+		session.ctx, session.scope = owner.ctx, owner.binding.Scope()
 		session.resolve = func(ctx context.Context, req playback.Request, refresh bool) (*playback.Stream, error) {
 			s, err := b.session(ctx, owner, commands.BypassResolverCache != nil && commands.BypassResolverCache())
 			if err != nil {
@@ -186,7 +215,7 @@ func (l *Library) bindLocal(ctx context.Context, cancel context.CancelFunc, sess
 			return bindStream(st, s.HTTPClient()), nil
 		}
 		catalog = func(ctx context.Context, song string) (string, error) {
-			return b.Pool.Manager().Lyrics(amcore.WithAccount(ctx, owner.scope.AccountID), song, amcore.LyricsOptions{Language: commands.LyricLanguage, Script: ampapi.DefaultLyricsScript})
+			return owner.binding.Lyrics(ctx, song, amcore.LyricsOptions{Language: commands.LyricLanguage, Script: ampapi.DefaultLyricsScript})
 		}
 	}
 	session.newQueue = lyrics.NewQueue

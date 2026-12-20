@@ -486,6 +486,9 @@ func (a *App) codecRow(
 				if d.item == v {
 					return 0
 				}
+				if v == "aac-classic" && a.localAccountMissing() {
+					return 0.5
+				}
 				if use, i, _, _ := pos(); use && i > 0 && a.configVal("download.codec_alternative") == false {
 					return 0.5
 				}
@@ -594,6 +597,14 @@ func (a *App) codecRow(
 			}),
 			s.Grow(1), s.Shrink(1), s.SingleLine(true), s.Ellipsis("…"),
 		)
+		if v == "aac-classic" {
+			ui.Show(a.localAccountMissing, func() {
+				ui.Text(locales.FieldLocalAccountOnly()).Tooltip(locales.SettingsRequiresLocalAccount()).Style(
+					s.FontSize(11.5), s.TextColor(adaptiveInk.Faint),
+					s.SingleLine(true), s.NoShrink(true),
+				)
+			})
+		}
 		ui.Show(func() bool {
 			use, _, on, _ := pos()
 			return use && len(on) > 1

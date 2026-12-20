@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lyricsFileSwitch, lyricsExtrasMode, lyricsExtrasList } from '../static/js/lib/lyrics-settings.js';
-import { FIELDS, FIELD_KEYS, FIELD_GROUP_LABELS, NOT_EDITED, BY_KEY, fieldByKey, fieldDisabled, valueLabel } from '../static/js/lib/settings.js';
+import { FIELDS, FIELD_KEYS, FIELD_GROUP_LABELS, NOT_EDITED, BY_KEY, fieldByKey, fieldDisabled, localAccountMissing, valueLabel } from '../static/js/lib/settings.js';
 import { SETTINGS_SECTIONS, SETTINGS_GROUPS, sectionById, groupById } from '../static/js/lib/settings-sections.js';
 import { paletteItems } from '../static/js/lib/palette.js';
 import {
@@ -23,6 +23,7 @@ import {
   crossFieldWarningAction,
   diffConfig,
   splitReloadError,
+  portableImportSummary,
   firstErrorKey,
   rangeError,
   createCustomSelectState,
@@ -246,6 +247,9 @@ test('validateDraft blocks unsendable numbers and warns on odd values', () => {
     ['0x0', true],
     ['05000x5000', true],
     ['5000x0', true],
+    ['original', false],
+    ['Original', false],
+    ['0x0ss', false],
     ['5000x5000', false],
     ['1400x1400', false],
     ['2000', false],
@@ -444,6 +448,8 @@ test('FLAC lossless format requires alac, warns on PNG cover, and previews .flac
   assert.ok(warn['download.lossless_format'] && warn['download.embed_cover_format']);
   assert.deepEqual(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'png', 'download.embed_cover_format': 'jpg', 'download.embed_cover': true })), {});
   assert.ok(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg', 'download.embed_cover_format': 'png', 'download.embed_cover': true }))['download.embed_cover_format']);
+  assert.ok(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg-100', 'download.embed_cover_format': '', 'download.embed_cover': true }))['download.embed_cover_format']);
+  assert.ok(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg', 'download.embed_cover_format': 'jpg-100', 'download.embed_cover': true }))['download.embed_cover_format']);
   assert.deepEqual(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg', 'download.embed_cover': true })), {});
   assert.deepEqual(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'png', 'download.embed_cover': false })), {});
 
@@ -493,12 +499,17 @@ test('cover_size presets use N px labels and normalize shorthand in draft and pa
   const cover = fieldByKey('download.cover_size');
   assert.deepEqual(
     cover.options.map((o) => o.label),
-    ['5000 px', '3000 px', '1400 px', '600 px', '300 px'],
+    ['Original', '5000 px', '3000 px', '1400 px', '600 px', '300 px'],
   );
   const embed = fieldByKey('download.embed_cover_size');
   assert.deepEqual(
     embed.options.map((o) => o.label),
-    ['Use default', '5000 px', '3000 px', '1400 px', '600 px', '300 px'],
+    ['Use default', 'Original', '5000 px', '3000 px', '1400 px', '600 px', '300 px'],
+  );
+  const fmt = fieldByKey('download.cover_format');
+  assert.deepEqual(
+    fmt.options.map((o) => o.value),
+    ['jpg', 'jpg-100', 'jpeg', 'png'],
   );
 
   const base = flattenConfig({ download: { cover_size: '2000x2000', embed_cover_size: '' } });
@@ -506,8 +517,8 @@ test('cover_size presets use N px labels and normalize shorthand in draft and pa
   assert.deepEqual(pruneCleanDraft(base, { 'download.cover_size': '2000' }), {});
   assert.deepEqual(changedKeys(base, { 'download.cover_size': '3000' }), ['download.cover_size']);
   assert.deepEqual(
-    buildPatch(base, { 'download.cover_size': '3000', 'download.embed_cover_size': '1400 × 1400' }),
-    { download: { cover_size: '3000x3000', embed_cover_size: '1400x1400' } },
+    buildPatch(base, { 'download.cover_size': '0x0ss', 'download.embed_cover_size': '1400 × 1400' }),
+    { download: { cover_size: 'original', embed_cover_size: '1400x1400' } },
   );
 });
 
@@ -776,4 +787,61 @@ test('music_video_dynamic_range stays enabled at 4K even if saved codec was h264
     false,
     '1080p with HEVC enables dynamic range',
   );
+});
+
+test('localAccountMissing and fieldDisabled gate local-account-only fields in remote-only mode', () => {
+  assert.equal(localAccountMissing({}), false);
+  assert.equal(
+    localAccountMissing({
+      wrapper: { data: { logged_in: true, remote: { active: true, ready: true } } },
+      accounts: { data: { accounts: [] } },
+    }),
+    true,
+  );
+  assert.equal(
+    localAccountMissing({
+      wrapper: { data: { logged_in: true, remote: { active: true, ready: true } } },
+      accounts: { data: { accounts: [{ id: 'jp-main' }] } },
+    }),
+    false,
+  );
+  const v = (k) => (k === 'library_sync.enabled' ? true : undefined);
+  for (const key of [
+    'library_sync.enabled',
+    'library_sync.interval_minutes',
+    'apple_library.sync_interval_minutes',
+    'apple_library.full_sync_hours',
+    'download.radio_duration_seconds',
+  ]) {
+    assert.equal(fieldDisabled(key, v, { noLocalAccount: true }), true, key);
+    assert.equal(fieldDisabled(key, v, { noLocalAccount: false }), false, key);
+  }
+  assert.equal(fieldDisabled('download.quality_priority', v, { noLocalAccount: true }), false);
+});
+
+test('portableImportSummary formats applied, skipped locked, and unchanged outcomes', () => {
+  assert.deepEqual(portableImportSummary({ applied_keys: ['download.lossless_format'], skipped_locked_keys: [] }), {
+    role: 'success',
+    text: 'Imported 1 setting',
+  });
+  assert.deepEqual(portableImportSummary({ applied_keys: ['a', 'b'], skipped_locked_keys: [] }), {
+    role: 'success',
+    text: 'Imported 2 settings',
+  });
+  assert.deepEqual(portableImportSummary({ applied_keys: ['a', 'b'], skipped_locked_keys: ['c'] }), {
+    role: 'warning',
+    text: 'Imported 2, skipped 1 locked',
+  });
+  assert.deepEqual(portableImportSummary({ applied_keys: [], skipped_locked_keys: ['c'] }), {
+    role: 'warning',
+    text: 'Skipped 1 locked setting',
+  });
+  assert.deepEqual(portableImportSummary({ applied_keys: [], skipped_locked_keys: ['c', 'd'] }), {
+    role: 'warning',
+    text: 'Skipped 2 locked settings',
+  });
+  assert.deepEqual(portableImportSummary({ applied_keys: [], skipped_locked_keys: [] }), {
+    role: 'success',
+    text: 'Settings already match',
+  });
 });

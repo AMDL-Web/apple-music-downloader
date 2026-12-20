@@ -958,6 +958,26 @@ func TestSettingsFLACMigrationPromptAndCoverSwitch(t *testing.T) {
 	if tt.HasText("Use JPEG") {
 		t.Fatalf("FLAC+PNG warning should clear after switching embedded cover format to jpg: %q", tt.Texts())
 	}
+	// FLAC + jpg-100 also triggers the 16 MiB warning and clears on Use JPEG.
+	setAndWait("download.embed_cover_format", "")
+	setAndWait("download.cover_format", "jpg-100")
+	tt.Advance(300 * time.Millisecond)
+	if !tt.HasText("Use JPEG") {
+		t.Fatalf("expected FLAC+jpg-100 warning to appear: %q", tt.Texts())
+	}
+	if err := tt.Click("Use JPEG"); err != nil {
+		t.Fatalf("click Use JPEG for jpg-100: %v", err)
+	}
+	tt.Frame()
+	until(func() bool {
+		return len(a.Store.Config.Saving) == 0 &&
+			valueText(a.Store.Config.Value("download.embed_cover_format")) == "jpg"
+	})
+	tt.Frame()
+	if got := valueText(a.Store.Config.Value("download.cover_format")); got != "jpg-100" {
+		t.Fatalf("download.cover_format = %q, want jpg-100 preserved", got)
+	}
+	setAndWait("download.cover_format", "png")
 	if !tt.HasText("Open migration guide") {
 		t.Fatalf("migration prompt should remain visible after switching cover format: %q", tt.Texts())
 	}
@@ -1802,6 +1822,17 @@ func TestSettingsCoverRowsFollowOutputs(t *testing.T) {
 		}
 		last = sw
 	}
+	tt.ClickAt(control(ui.RolePopUpButton, locales.FieldCoverSizeLabel()).Center())
+	tt.Frame()
+	change(locales.FieldOptCoverSizeOriginal(), "download.cover_size", "original")
+	if node, ok := tt.AccessByRole(ui.RoleComboBox, locales.FieldCoverSizeLabel()); !ok || node.Value != locales.FieldOptCoverSizeOriginal() {
+		t.Fatalf("original cover_size display = %+v (ok=%v), want %q", node, ok, locales.FieldOptCoverSizeOriginal())
+	}
+	if err := tt.Click(locales.FieldCoverFormatLabel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	change("JPEG 100% (.jpg)", "download.cover_format", "jpg-100")
 	if err := tt.Click(locales.FieldEmbedCoverFormatLabel()); err != nil {
 		t.Fatal(err)
 	}
@@ -1886,5 +1917,81 @@ func TestSettingsEditablePresetRestoresLabelAndDraft(t *testing.T) {
 			t.Fatalf("%s: Escape did not restore %q in place: %+v", tc.key, original.Value, got)
 		}
 		tt.Close()
+	}
+}
+
+func TestLocalAccountGatingInRemoteOnlyMode(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	a.Store.Config.Values = map[string]any{
+		"download": map[string]any{
+			"quality_priority":       []any{"alac", "aac", "aac-classic"},
+			"radio_duration_seconds": float64(30),
+		},
+		"library_sync":  map[string]any{"enabled": false, "interval_minutes": float64(15)},
+		"apple_library": map[string]any{"sync_interval_minutes": float64(30), "full_sync_hours": float64(24)},
+	}
+	// Mount Settings before wrapper/account status arrives (real async startup
+	// order): initial frame must not freeze gating at false once Wrapper lands.
+	a.GoSettings("playback")
+	tt := stillTester(a.View, 1280, 5600)
+	defer tt.Close()
+	tt.Frame()
+
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Accounts = []client.Account{}
+	a.Store.Server.Wrapper = &client.WrapperStatus{
+		Ready:    true,
+		LoggedIn: true,
+		Remote:   &client.RemoteWrapperStatus{Configured: true, Active: true, Ready: true, Regions: []string{"jp"}},
+	}
+	a.Sync()
+	tt.Frame()
+
+	byKey := map[string]*configField{}
+	for i := range configFields {
+		byKey[configFields[i].key] = &configFields[i]
+	}
+	for _, key := range []string{
+		"library_sync.enabled",
+		"library_sync.interval_minutes",
+		"apple_library.sync_interval_minutes",
+		"apple_library.full_sync_hours",
+		"download.radio_duration_seconds",
+	} {
+		if !a.fieldOff(byKey[key]) {
+			t.Fatalf("%s: expected disabled in remote-only mode", key)
+		}
+	}
+	hist, ok := tt.AccessByRole(ui.RoleSwitch, locales.PlayerHistory())
+	if !ok || !hist.Disabled {
+		t.Fatalf("player history switch = %+v (ok=%v), want disabled", hist, ok)
+	}
+	if !tt.HasText(locales.SettingsRequiresLocalAccount()) {
+		t.Fatalf("missing local-account requirement copy %q", locales.SettingsRequiresLocalAccount())
+	}
+	if !tt.HasText(locales.FieldLocalAccountOnly()) {
+		t.Fatalf("missing AAC Classic local-account-only caption %q", locales.FieldLocalAccountOnly())
+	}
+
+	// Once a local Apple account signs in, all four surfaces unlock in place.
+	a.Store.Server.Accounts = []client.Account{{ID: "jp-main", Region: "jp"}}
+	a.sig.revServer.Set(a.sig.revServer.Peek() + 1)
+	a.Sync()
+	tt.Frame()
+
+	if a.fieldOff(byKey["library_sync.enabled"]) || a.fieldOff(byKey["download.radio_duration_seconds"]) {
+		t.Fatal("expected library_sync and radio_duration to unlock once a local account is signed in")
+	}
+	hist, ok = tt.AccessByRole(ui.RoleSwitch, locales.PlayerHistory())
+	if !ok || hist.Disabled {
+		t.Fatalf("player history switch after local login = %+v (ok=%v), want enabled", hist, ok)
+	}
+	if tt.HasText(locales.FieldLocalAccountOnly()) {
+		t.Fatal("AAC Classic local-account-only caption remained visible after local login")
 	}
 }

@@ -85,6 +85,7 @@ export function ListEditor({ field, id, value, described, onChange }) {
   const noun = field.addNoun || 'item';
   const row = (v, i, list) => {
     const inUse = list === 'used';
+    const opt = option(v);
     const name = label(v);
     const last = inUse && committed.used.length <= min && committed.used.includes(v);
     const where = inUse ? `${name}, ${i + 1} of ${used.length}` : `${name}, not used`;
@@ -92,7 +93,8 @@ export function ListEditor({ field, id, value, described, onChange }) {
       key=${v}
       class="list-item"
       data-item=${v}
-      title=${option(v).hint || v}
+      data-dim=${opt.dim ? '' : undefined}
+      title=${opt.hint || v}
       data-fixed=${fixed(v) ? '' : undefined}
       tabindex="0"
       aria-label=${where}
@@ -102,7 +104,7 @@ export function ListEditor({ field, id, value, described, onChange }) {
       ...${sort.row(v)}
     >
       <span class="list-rank num" aria-hidden="true">${inUse ? i + 1 : ''}</span>
-      <span class="list-label" aria-hidden="true">${name.replace(/-/g, NB_HYPHEN)}</span>
+      <span class="list-label" aria-hidden="true">${name.replace(/-/g, NB_HYPHEN)}${opt.note ? html`<span class="list-note">${opt.note}</span>` : null}</span>
       ${inUse
         ? html`<${Button}
             variant="ghost"

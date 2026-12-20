@@ -246,7 +246,7 @@ func (d *Downloader) ensureStandaloneCover(ctx context.Context, path string, res
 
 func standaloneCoverExt(format string) (string, error) {
 	switch format {
-	case "jpg", "jpeg":
+	case "jpg", "jpg-100", "jpeg":
 		return "jpg", nil
 	case "png":
 		return "png", nil

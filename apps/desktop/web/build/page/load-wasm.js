@@ -1,11 +1,11 @@
 // The console and the standalone app both instantiate the download as it
 // streams. Keep the byte count out of the DOM until a frame can show it.
-async function loadAMDLWasm(go, wasmFile, rawSize) {
+async function loadAMDLWasm(go, wasmFile, rawSize, onProgress) {
   const response = await fetch(wasmFile);
   if (!response.ok) throw new Error("HTTP " + response.status + " loading " + wasmFile);
 
-  const fill = document.getElementById("boot-fill");
-  const detail = document.getElementById("boot-detail");
+  const fill = onProgress ? null : document.getElementById("boot-fill");
+  const detail = onProgress ? null : document.getElementById("boot-detail");
   const headers = new Headers(response.headers);
   // Fetch exposes decoded bytes, while Content-Length may be compressed.
   if (headers.has("Content-Encoding")) {
@@ -20,6 +20,10 @@ async function loadAMDLWasm(go, wasmFile, rawSize) {
   }
   function progress() {
     frame = null;
+    if (onProgress) {
+      onProgress(loaded, total, false);
+      return;
+    }
     if (fill && total > 0) fill.style.transform = "scaleX(" + Math.min(1, loaded / total) + ")";
     if (detail) detail.textContent = formatMB(loaded) + (total > 0 ? " / " + formatMB(total) : "");
   }
@@ -38,6 +42,10 @@ async function loadAMDLWasm(go, wasmFile, rawSize) {
       },
       flush() {
         cancelProgress();
+        if (onProgress) {
+          onProgress(Math.max(loaded, total), total, true);
+          return;
+        }
         if (fill) fill.style.transform = "scaleX(1)";
         if (detail) detail.textContent = "Starting…";
       },

@@ -243,7 +243,10 @@ func (l *LegacyWrapper) HasAnything() bool {
 func DefaultSettings() Settings {
 	return Settings{
 		KeepAwake: true, Notify: true, Theme: "system", AutoCheckUpdates: true,
-		AudioPreferences: playerstate.AudioPreferences{SoundCheck: true},
+		AudioPreferences: playerstate.AudioPreferences{
+			SoundCheck: true,
+			Spatial:    playerstate.SpatialPreferences{Dynamics: true},
+		},
 	}
 }
 

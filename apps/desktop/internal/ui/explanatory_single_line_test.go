@@ -361,7 +361,8 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			// --- 2. Settings screens (Migrations + all configField helps) ---
 			sa, _ := newTestApp(remoteSettings())
 			sa.Store.Server.Read = time.Now()
-			sa.Store.Server.Wrapper = &client.WrapperStatus{}
+			sa.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true}
+			sa.Store.Server.Accounts = []client.Account{{ID: "a1", Region: "jp"}}
 			sa.Store.Upgrades.Loaded = true
 			sa.Store.Upgrades.Tools = append([]client.UpgradeTool(nil), a.Store.Upgrades.Tools...)
 			sa.Store.Upgrades.Tools[1].State = client.UpgradeStateIdle
@@ -406,6 +407,8 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLine(stt, "settings-flac-migrate-count", locales.FieldFLACMigratePromptCount(588), 12, 1.45)
 
 			assertOneLine(stt, "settings-library-intervals", locales.FieldGroupSyncHint(), 12, 1.45)
+			assertOneLineInBox("settings-requires-local-account", locales.SettingsRequiresLocalAccount(), 420, 11.5, 1.45)
+			assertOneLineInBox("settings-local-account-only", locales.FieldLocalAccountOnly(), 240, 11.5, 1.45)
 
 			origTools := sa.Store.Upgrades.Tools
 			sa.Store.Upgrades.Tools = []client.UpgradeTool{{ID: client.UpgradeToolALACToFLAC, State: client.UpgradeStateIdle}}
@@ -572,6 +575,20 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"cli-missing-stub":  locales.SettingsCLIMissingStub(),
 			} {
 				assertOneLineInBox(name, txt, 580, 11.5, 1.45)
+			}
+
+			// --- 8. Settings -> Server Portable Config Copy ---
+			// Inside a ~680px settings card minus two side-by-side plain buttons,
+			// the left text column has at least ~430px across all 4 locales.
+			for name, txt := range map[string]string{
+				"portable-config-help":         locales.SettingsPortableConfigHelp(),
+				"portable-config-exported":     locales.SettingsConfigExported("amdl-config.json"),
+				"portable-config-imported":     locales.SettingsConfigImported(12),
+				"portable-config-imp-skipped":  locales.SettingsConfigImportedSkipped(6, 2),
+				"portable-config-only-skipped": locales.SettingsConfigImportedOnlySkipped(2),
+				"portable-config-unchanged":    locales.SettingsConfigImportedUnchanged(),
+			} {
+				assertOneLineInBox(name, txt, 430, 12, 1.45)
 			}
 		})
 	}

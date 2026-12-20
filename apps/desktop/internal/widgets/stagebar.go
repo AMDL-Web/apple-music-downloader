@@ -37,9 +37,9 @@ type StageBar struct {
 	Height, Gap float32
 }
 
-// stageAnimation eases segment fills, so a retry that sends a track back to
-// resolving visibly retreats instead of jumping.
-var stageAnimation = ui.Smooth
+// stageAnimation glides segment fills linearly across the default 500ms
+// progress-event cadence instead of sprinting and braking on each tick.
+var stageAnimation = ui.Animation{Duration: 500 * time.Millisecond, Ease: ui.Linear}
 
 // Show builds the bar. key separates the fill animations of bars built from
 // the same call site, such as the rows of a list.

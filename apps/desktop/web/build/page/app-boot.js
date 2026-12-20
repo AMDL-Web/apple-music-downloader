@@ -1,116 +1,473 @@
 (function () {
   var wasmMeta = document.querySelector('meta[name="amdl-wasm"]');
   var sizeMeta = document.querySelector('meta[name="amdl-wasm-size"]');
+  var backendWorkerMeta = document.querySelector('meta[name="amdl-backend-worker"]');
+  var backendSizeMeta = document.querySelector('meta[name="amdl-backend-wasm-size"]');
   var wispMeta = document.querySelector('meta[name="amdl-wisp-url"]');
+
   var wasmFile = wasmMeta ? wasmMeta.getAttribute("content") : "";
   var rawSize = sizeMeta ? parseInt(sizeMeta.getAttribute("content") || "0", 10) : 0;
+  var backendWorkerFile = backendWorkerMeta ? backendWorkerMeta.getAttribute("content") : "";
+  var backendRawSize = backendSizeMeta ? parseInt(backendSizeMeta.getAttribute("content") || "0", 10) : 0;
   var defaultWispURL = wispMeta ? wispMeta.getAttribute("content") || "" : "";
 
+  var fillEl = document.getElementById("boot-fill");
   var detailEl = document.getElementById("boot-detail");
   var errorEl = document.getElementById("boot-error");
   var trackEl = document.getElementById("boot-track");
   var titleEl = document.getElementById("boot-title");
-  var dockEl = document.getElementById("fs-dock");
-  var statusEl = document.getElementById("fs-status");
-  var pickBtn = document.getElementById("fs-pick");
-  var exportBtn = document.getElementById("fs-export");
 
+  var failedShown = false;
   function showError(err) {
+    if (failedShown) return;
+    failedShown = true;
+    var msg = String(err && err.message ? err.message : err);
+    window.__amdlBackendError = msg;
     if (titleEl) titleEl.textContent = "Could not start AMDL";
     if (trackEl) trackEl.hidden = true;
     if (detailEl) detailEl.textContent = "";
-    var spinner = document.querySelector(".spinner");
+    var spinner = document.querySelector && document.querySelector(".spinner");
     if (spinner) spinner.style.display = "none";
     if (errorEl) {
       errorEl.hidden = false;
-      errorEl.textContent = String(err && err.message ? err.message : err);
+      errorEl.textContent = msg;
     }
   }
 
-  function syncDock(snap) {
-    if (!dockEl || !snap) return;
-    var showPick = snap.dirSupported;
-    var showExport = snap.musicFileCount > 0 && snap.dirState !== "granted";
-    var showStatus = snap.dirState === "granted" && snap.dirName;
-
-    if (!showPick && !showExport) {
-      dockEl.hidden = true;
-      return;
-    }
-    dockEl.hidden = false;
-
-    if (statusEl) {
-      if (showStatus) {
-        statusEl.hidden = false;
-        statusEl.textContent = "Folder: " + snap.dirName;
-      } else {
-        statusEl.hidden = true;
-      }
-    }
-
-    if (pickBtn) {
-      pickBtn.hidden = !showPick;
-      if (snap.dirState === "prompt" && snap.dirName) {
-        pickBtn.textContent = "Resume " + snap.dirName;
-      } else if (snap.dirState === "granted") {
-        pickBtn.textContent = "Change folder";
-      } else {
-        pickBtn.textContent = "Music folder…";
-      }
-    }
-
-    if (exportBtn) {
-      exportBtn.hidden = !showExport;
-      if (snap.musicFileCount === 1) {
-        exportBtn.textContent = "Save 1 file";
-      } else if (snap.musicFileCount > 1) {
-        exportBtn.textContent = "Export " + snap.musicFileCount + " files (.zip)";
-      }
-    }
-  }
-
-  if (window.__amdlFS) {
-    window.__amdlFS.onChange(syncDock);
-    if (pickBtn) {
-      pickBtn.addEventListener("click", function () {
-        var st = window.__amdlFS.getStatus();
-        var op = st.dirState === "prompt"
-          ? window.__amdlFS.resumeMusicDirectory()
-          : window.__amdlFS.pickMusicDirectory();
-        op.catch(function (err) {
-          if (err && err.name === "AbortError") return;
-          console.warn("[amdl-browser-fs]", err);
-        });
-      });
-    }
-    if (exportBtn) {
-      exportBtn.addEventListener("click", function () {
-        window.__amdlFS.exportMusicZip("AMDL-Music.zip");
-      });
-    }
-  }
-
-  if (!wasmFile) {
+  if (!wasmFile || !backendWorkerFile) {
     showError("Missing WASM bundle metadata.");
     return;
   }
-
-  var fsReady = window.__amdlFS && window.__amdlFS.ready ? window.__amdlFS.ready : Promise.resolve();
-
-  var go = new Go();
-  go.env = {};
-  if (defaultWispURL && defaultWispURL !== "{{WISP_URL}}") {
-    go.env.BROWSER_WISP_URL = defaultWispURL;
+  if (typeof Worker !== "function" || typeof MessageChannel !== "function") {
+    showError("This browser does not support Dedicated Workers required by AMDL.");
+    return;
   }
 
-  Promise.all([fsReady, loadAMDLWasm(go, wasmFile, rawSize)])
+  // ---- Combined UI + Backend Worker download progress ----
+  var uiLoaded = 0;
+  var uiTotal = rawSize;
+  var uiDone = false;
+  var workerLoaded = 0;
+  var workerTotal = backendRawSize;
+  var workerDone = false;
+  var progressFrame = null;
+
+  function formatMB(bytes) {
+    return (bytes / 1048576).toFixed(1) + " MB";
+  }
+
+  function paintProgress() {
+    progressFrame = null;
+    var total = (uiTotal || 0) + (workerTotal || 0);
+    var loaded = Math.min(uiLoaded, uiTotal || uiLoaded) + Math.min(workerLoaded, workerTotal || workerLoaded);
+    if (fillEl && total > 0) {
+      fillEl.style.transform = "scaleX(" + Math.min(1, loaded / total) + ")";
+    }
+    if (detailEl) {
+      if (uiDone && workerDone) {
+        detailEl.textContent = "Starting…";
+      } else {
+        detailEl.textContent = formatMB(loaded) + (total > 0 ? " / " + formatMB(total) : "");
+      }
+    }
+  }
+
+  function scheduleProgress(immediate) {
+    if (immediate) {
+      if (progressFrame !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(progressFrame);
+        progressFrame = null;
+      }
+      paintProgress();
+      return;
+    }
+    if (progressFrame !== null) return;
+    if (typeof requestAnimationFrame === "function") {
+      progressFrame = requestAnimationFrame(paintProgress);
+    } else {
+      paintProgress();
+    }
+  }
+
+  // ---- Resolve Wisp URL (query > localStorage > built-in default) ----
+  function resolveWispURL() {
+    try {
+      var search = typeof location !== "undefined" && location.search ? location.search : "";
+      if (search) {
+        var u = new URLSearchParams(search).get("wisp");
+        if (u && u.trim()) return u.trim();
+      }
+    } catch (_) {}
+    try {
+      var saved = typeof localStorage !== "undefined" ? localStorage.getItem("amdl:wasm:wispURL") : "";
+      if (saved && saved.trim()) return saved.trim();
+    } catch (_) {}
+    if (defaultWispURL && defaultWispURL !== "{{WISP_URL}}") return defaultWispURL;
+    return "";
+  }
+
+  // ---- Short-lived IndexedDB meta helper (musicDirHandle only; never held open) ----
+  var IDB_NAME = "amdl-browser-app-fs";
+  var STORE_FILES = "files";
+  var STORE_META = "meta";
+  var META_MUSIC_DIR_HANDLE = "musicDirHandle";
+  var dirSupported = typeof window.showDirectoryPicker === "function";
+  var musicDirHandle = null;
+
+  function withMetaDB(mode, fn) {
+    if (typeof indexedDB === "undefined") return Promise.resolve(null);
+    return new Promise(function (resolve, reject) {
+      try {
+        var req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = function () {
+          var db = req.result;
+          if (!db.objectStoreNames.contains(STORE_FILES)) db.createObjectStore(STORE_FILES);
+          if (!db.objectStoreNames.contains(STORE_META)) db.createObjectStore(STORE_META);
+        };
+        req.onerror = function () { reject(req.error); };
+        req.onsuccess = function () {
+          var db = req.result;
+          var done = function () { try { db.close(); } catch (_) {} };
+          Promise.resolve(fn(db)).then(
+            function (val) { done(); resolve(val); },
+            function (err) { done(); reject(err); }
+          );
+        };
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  function loadSavedDirectory() {
+    if (!dirSupported) return Promise.resolve({ handle: null, state: "unsupported" });
+    return withMetaDB("readonly", function (db) {
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(STORE_META, "readonly");
+          var req = tx.objectStore(STORE_META).get(META_MUSIC_DIR_HANDLE);
+          req.onsuccess = function () { resolve(req.result || null); };
+          req.onerror = function () { resolve(null); };
+        } catch (_) { resolve(null); }
+      });
+    }).then(function (handle) {
+      if (!handle) return { handle: null, state: "none" };
+      musicDirHandle = handle;
+      if (typeof handle.queryPermission === "function") {
+        return handle.queryPermission({ mode: "readwrite" }).then(
+          function (perm) { return { handle: handle, state: perm === "granted" ? "granted" : "prompt" }; },
+          function () { return { handle: handle, state: "prompt" }; }
+        );
+      }
+      return { handle: handle, state: "prompt" };
+    }).catch(function () {
+      return { handle: null, state: "none" };
+    });
+  }
+
+  function saveDirectoryHandle(handle) {
+    return withMetaDB("readwrite", function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(STORE_META, "readwrite");
+        tx.oncomplete = resolve;
+        tx.onabort = function () { reject(tx.error || new Error("Failed to save folder choice")); };
+        var store = tx.objectStore(STORE_META);
+        if (handle) store.put(handle, META_MUSIC_DIR_HANDLE);
+        else store.delete(META_MUSIC_DIR_HANDLE);
+      });
+    });
+  }
+
+  // ---- Window-side __amdlFS proxy + __amdlBackendBridge ----
+  var fsListeners = new Set();
+  var jobZipIds = new Set();
+  var fsStatus = {
+    dirSupported: dirSupported,
+    dirState: dirSupported ? "none" : "unsupported",
+    dirName: "",
+    pendingWrites: 0,
+    mirrorError: "",
+    zipError: "",
+    musicFileCount: 0,
+    musicFiles: [],
+    jobZipIds: [],
+  };
+  var flushSeq = 0;
+  var pendingFlushes = new Map();
+
+  function updateFSStatus(next) {
+    if (!next || typeof next !== "object") return;
+    fsStatus = next;
+    jobZipIds = new Set(Array.isArray(next.jobZipIds) ? next.jobZipIds : []);
+    fsListeners.forEach(function (fn) {
+      try { fn(fsStatus); } catch (_) {}
+    });
+  }
+
+  function triggerWindowDownload(blob, filename) {
+    if (typeof document === "undefined" || typeof URL === "undefined" || !blob) return;
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = filename || "AMDL.zip";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () {
+      if (a.parentNode) a.parentNode.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 1000);
+  }
+
+  var worker = null;
+  var port = null;
+  var workerReady = false;
+  var workerFatal = null;
+  var nextReqId = 1;
+  var inflight = new Map();
+  var pendingPosts = [];
+
+  var resolveBackendReady, rejectBackendReady;
+  var backendReadyPromise = new Promise(function (resolve, reject) {
+    resolveBackendReady = resolve;
+    rejectBackendReady = reject;
+  });
+
+  function sendToWorker(msg) {
+    if (port) {
+      port.postMessage(msg);
+    } else {
+      pendingPosts.push(msg);
+    }
+  }
+
+  function failWorker(err) {
+    var message = String(err && err.message ? err.message : err);
+    if (!workerFatal) workerFatal = new Error(message);
+    rejectBackendReady(workerFatal);
+    inflight.forEach(function (entry) {
+      try { entry.onError(message); } catch (_) {}
+    });
+    inflight.clear();
+    pendingFlushes.forEach(function (entry) { entry.reject(workerFatal); });
+    pendingFlushes.clear();
+    showError(workerFatal);
+  }
+
+  function handleWorkerMessage(msg) {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "backend-progress") {
+      workerLoaded = msg.loaded || 0;
+      if (msg.total) workerTotal = msg.total;
+      if (msg.done) workerDone = true;
+      scheduleProgress(!!msg.done);
+      return;
+    }
+    if (msg.type === "backend-ready") {
+      workerDone = true;
+      workerReady = true;
+      resolveBackendReady();
+      return;
+    }
+    if (msg.type === "fatal") {
+      failWorker(msg.error || "Backend worker failed");
+      return;
+    }
+    if (msg.type === "fs-status") {
+      updateFSStatus(msg.status);
+      return;
+    }
+    if (msg.type === "fs-zip-ready") {
+      triggerWindowDownload(msg.blob, msg.filename);
+      return;
+    }
+    if (msg.type === "fs-flush-done") {
+      var pending = pendingFlushes.get(msg.seq);
+      if (pending) {
+        pendingFlushes.delete(msg.seq);
+        if (msg.error) pending.reject(new Error(msg.error));
+        else pending.resolve();
+      }
+      return;
+    }
+    var req = inflight.get(msg.id);
+    if (!req) return;
+    if (msg.type === "response") {
+      req.onHead(msg.status, JSON.stringify(msg.headers || {}));
+    } else if (msg.type === "chunk") {
+      req.onChunk(msg.data);
+    } else if (msg.type === "end") {
+      inflight.delete(msg.id);
+      req.onDone();
+    } else if (msg.type === "error") {
+      inflight.delete(msg.id);
+      req.onError(msg.error || "Worker request failed");
+    }
+  }
+
+  window.__amdlBackendBridge = {
+    request: function (raw, onHead, onChunk, onDone, onError) {
+      if (workerFatal) {
+        onError(workerFatal.message);
+        return function () {};
+      }
+      var parsed = JSON.parse(raw);
+      var id = String(nextReqId++);
+      inflight.set(id, { onHead: onHead, onChunk: onChunk, onDone: onDone, onError: onError });
+      sendToWorker({
+        type: "request",
+        id: id,
+        method: parsed.method,
+        url: parsed.url,
+        path: parsed.path,
+        headers: parsed.headers || {},
+        body: parsed.body || null,
+      });
+      return function () {
+        if (inflight.delete(id)) {
+          sendToWorker({ type: "cancel", id: id });
+        }
+      };
+    },
+    close: function () {
+      if (port) {
+        try { port.close(); } catch (_) {}
+        port = null;
+      }
+      if (worker) {
+        try { worker.terminate(); } catch (_) {}
+        worker = null;
+      }
+    },
+  };
+
+  window.__amdlFS = {
+    ready: backendReadyPromise,
+    getStatus: function () { return fsStatus; },
+    onChange: function (fn) {
+      fsListeners.add(fn);
+      return function () { fsListeners.delete(fn); };
+    },
+    pickMusicDirectory: async function () {
+      if (!dirSupported) {
+        throw new Error("Local directory writing requires a Chromium desktop browser");
+      }
+      var handle = await window.showDirectoryPicker({ id: "amdl-music", mode: "readwrite" });
+      await saveDirectoryHandle(handle);
+      musicDirHandle = handle;
+      updateFSStatus(Object.assign({}, fsStatus, { dirState: "granted", dirName: handle.name || "" }));
+      sendToWorker({ type: "fs-set-dir", handle: handle, state: "granted", supported: true });
+      return fsStatus;
+    },
+    resumeMusicDirectory: async function () {
+      if (!musicDirHandle || typeof musicDirHandle.requestPermission !== "function") {
+        return window.__amdlFS.pickMusicDirectory();
+      }
+      var perm = await musicDirHandle.requestPermission({ mode: "readwrite" });
+      var state = perm === "granted" ? "granted" : "prompt";
+      updateFSStatus(Object.assign({}, fsStatus, { dirState: state, dirName: musicDirHandle.name || "" }));
+      sendToWorker({ type: "fs-set-dir", handle: musicDirHandle, state: state, supported: true });
+      return fsStatus;
+    },
+    forgetMusicDirectory: async function () {
+      await saveDirectoryHandle(null);
+      musicDirHandle = null;
+      updateFSStatus(Object.assign({}, fsStatus, { dirState: "none", dirName: "", mirrorError: "" }));
+      sendToWorker({ type: "fs-set-dir", handle: null, state: "none", supported: dirSupported });
+      return fsStatus;
+    },
+    hasJobZip: function (id) { return jobZipIds.has(id); },
+    downloadJob: function (id) { sendToWorker({ type: "fs-download-job", id: id }); },
+    flush: function () {
+      if (workerFatal) return Promise.reject(workerFatal);
+      if (!workerReady && !worker) return Promise.resolve();
+      var seq = ++flushSeq;
+      return new Promise(function (resolve, reject) {
+        pendingFlushes.set(seq, { resolve: resolve, reject: reject });
+        sendToWorker({ type: "fs-flush", seq: seq });
+      });
+    },
+  };
+
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("pagehide", function () {
+      sendToWorker({ type: "fs-save-bg" });
+    });
+  }
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "hidden") {
+        sendToWorker({ type: "fs-save-bg" });
+      }
+    });
+  }
+
+  // Start Dedicated Worker immediately (resolving saved folder handle first).
+  var workerURL = backendWorkerFile;
+  try {
+    if (typeof document.baseURI === "string" && document.baseURI) {
+      workerURL = new URL(backendWorkerFile, document.baseURI).href;
+    }
+  } catch (_) {}
+
+  try {
+    worker = new Worker(workerURL);
+    worker.onerror = function (ev) {
+      failWorker((ev && ev.message) || "Backend worker error");
+    };
+    worker.onmessage = function (ev) { handleWorkerMessage(ev && ev.data); };
+  } catch (err) {
+    failWorker(err);
+    return;
+  }
+
+  loadSavedDirectory().then(function (dir) {
+    if (!worker || workerFatal) return;
+    fsStatus = Object.assign({}, fsStatus, {
+      dirState: dir.state,
+      dirName: dir.handle ? (dir.handle.name || "") : "",
+    });
+    var channel = new MessageChannel();
+    port = channel.port1;
+    port.onmessage = function (ev) { handleWorkerMessage(ev && ev.data); };
+    port.start();
+    worker.postMessage({
+      type: "connect",
+      port: channel.port2,
+      wisp: resolveWispURL(),
+      dirHandle: dir.handle || null,
+      dirState: dir.state,
+      dirSupported: dirSupported,
+    }, [channel.port2]);
+    var queued = pendingPosts;
+    pendingPosts = [];
+    for (var i = 0; i < queued.length; i++) {
+      port.postMessage(queued[i]);
+    }
+  }).catch(failWorker);
+
+  // Download & instantiate UI WASM in parallel with the Backend Worker.
+  var go = new Go();
+  go.env = {};
+  var wisp = resolveWispURL();
+  if (wisp) {
+    go.env.BROWSER_WISP_URL = wisp;
+  }
+
+  var uiPromise = loadAMDLWasm(go, wasmFile, rawSize, function (loaded, total, done) {
+    uiLoaded = loaded;
+    if (total) uiTotal = total;
+    if (done) uiDone = true;
+    scheduleProgress(!!done);
+  });
+
+  Promise.all([backendReadyPromise, uiPromise])
     .then(function (results) {
-      if (window.__amdlFS) {
-        syncDock(window.__amdlFS.getStatus());
+      if (progressFrame !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(progressFrame);
+        progressFrame = null;
       }
-      if (rawSize > 0 && detailEl) {
-        detailEl.textContent = "";
-      }
+      if (detailEl) detailEl.textContent = "";
       return runAMDL(go, results[1]);
     })
     .catch(showError);

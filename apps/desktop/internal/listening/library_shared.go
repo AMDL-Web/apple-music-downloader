@@ -73,6 +73,20 @@ func (l *Library) TrackStreams(parent context.Context, t Track) ([]playerstate.T
 	return l.localTrackStreams(parent, t)
 }
 
+// SongLyrics fetches lyrics for a single track without starting a playback
+// session, used when expanding a restored paused track.
+func (l *Library) SongLyrics(parent context.Context, t Track, language string) ([]Line, error) {
+	if !ampapi.IsCatalogID(t.ID) {
+		return nil, nil
+	}
+	if rb := l.acquireRemote(); rb != nil {
+		ctx, release := rb.catalogRequest(parent)
+		defer release()
+		return RemoteSongLyrics(ctx, rb.player, t, language)
+	}
+	return l.localSongLyrics(parent, t, language)
+}
+
 // Play blocks off the UI thread until stop, sign-out, backend shutdown or
 // app exit. A queue of local songs needs neither a login nor a helper.
 func (l *Library) Play(parent context.Context, start Start, commands Controls, report func(Status), lines func(string, []Line)) error {

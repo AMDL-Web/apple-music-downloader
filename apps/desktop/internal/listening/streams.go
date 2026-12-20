@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
-	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/apps/desktop/internal/playerstate"
@@ -22,10 +21,14 @@ func playableLocalCodec(raw string) (string, bool) {
 		return "alac", true
 	case "flac":
 		return "flac", true
+	case "ec3", "ec-3":
+		return "ec3", true
+	case "ac3", "ac-3":
+		return "ac3", true
 	case "aac", "aac-lc", "aac-classic", "he", "he-aac", "aac-binaural", "aac-downmix", "he-binaural", "he-downmix":
 		return "aac", true
 	default:
-		// Standalone EC-3 / AC-3 / xHE are not decoded by the player yet.
+		// xHE is not decoded by the player yet.
 		return "", false
 	}
 }
@@ -70,14 +73,14 @@ func (l *Library) localTrackStreams(parent context.Context, t Track) ([]playerst
 		}
 	}
 
-	account, storefront, edge, err := b.selectStreamAccount(t)
-	if err != nil || account == nil {
+	binding, edge, err := b.selectStreamBinding(ctx, t)
+	if err != nil || binding == nil {
 		return out, nil
 	}
 
 	var hints playback.AudioHints
 	if b.Hints != nil {
-		hints, _ = b.Hints.Lookup(storefront, songID)
+		hints, _ = b.Hints.Lookup(binding.StorefrontFor(t.Storefront), songID)
 	}
 	hc := &http.Client{Timeout: 15 * time.Second}
 	if edge != nil {
@@ -86,19 +89,7 @@ func (l *Library) localTrackStreams(parent context.Context, t Track) ([]playerst
 		hc.Transport = b.NewPlaybackTransport()
 	}
 
-	streams, err := playback.ResolveStereoStreams(ctx, hints, playback.EnhancedSelectOptions{
-		SongID:     songID,
-		HTTPClient: hc,
-		DeviceManifest: func(callCtx context.Context) (string, error) {
-			return account.M3U8(callCtx, songID)
-		},
-		InvalidateDeviceManifest: func(callCtx context.Context) {
-			account.InvalidateM3U8(callCtx, songID)
-		},
-		WebPlaybackFallback: func(callCtx context.Context) ([]hls.AudioVariant, error) {
-			return account.WebPlaybackVariants(callCtx, songID)
-		},
-	})
+	streams, err := playback.ResolveStreams(ctx, hints, binding.StreamOptions(songID, hc))
 	if err != nil {
 		if len(out) > 0 {
 			return out, nil

@@ -186,12 +186,84 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 
 	var browserFSBytes []byte
 	var browserFSFile string
+	var backendRawWASM []byte
+	var backendWASMFile string
+	var backendWASMGzipFile string
+	var backendWASMGzipBytes []byte
+	var backendWASMBrotliFile string
+	var backendWASMBrotliBytes []byte
+	var backendWASMSumHex string
+	var backendWorkerBytes []byte
+	var backendWorkerFile string
 	if standaloneApp {
 		browserFSBytes, err = pageAssets.ReadFile("page/browser-fs.js")
 		if err != nil {
 			return err
 		}
 		browserFSFile = hashedName("browser-fs", ".js", browserFSBytes)
+
+		backendWASMPath := filepath.Join(tmpDir, "backend.wasm")
+		backendLDFlags := "-s " + ldflags
+		bcmd := exec.Command("go", "build",
+			"-trimpath", "-ldflags", backendLDFlags,
+			"-o", backendWASMPath, "./apps/desktop/web/backend",
+		)
+		bcmd.Dir = root
+		bcmd.Stdout = os.Stdout
+		bcmd.Stderr = os.Stderr
+		bcmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0")
+		if err := bcmd.Run(); err != nil {
+			return fmt.Errorf("compile apps/desktop/web/backend for js/wasm: %w", err)
+		}
+		backendRawWASM, err = os.ReadFile(backendWASMPath)
+		if err != nil {
+			return err
+		}
+		bSum := sha256.Sum256(backendRawWASM)
+		backendWASMSumHex = hex.EncodeToString(bSum[:])
+		backendWASMFile = "amdl-backend." + backendWASMSumHex[:12] + ".wasm"
+		backendWASMGzipFile = backendWASMFile + ".gz"
+
+		var bgz bytes.Buffer
+		bzw, err := gzip.NewWriterLevel(&bgz, gzip.BestCompression)
+		if err != nil {
+			return err
+		}
+		if _, err := bzw.Write(backendRawWASM); err != nil {
+			_ = bzw.Close()
+			return err
+		}
+		if err := bzw.Close(); err != nil {
+			return err
+		}
+		backendWASMGzipBytes = bgz.Bytes()
+
+		if withBrotli {
+			if brBin, err := exec.LookPath("brotli"); err == nil {
+				bbrCmd := exec.Command(brBin, "-q", "9", "-c")
+				bbrCmd.Stdin = bytes.NewReader(backendRawWASM)
+				out, err := bbrCmd.Output()
+				if err != nil {
+					return fmt.Errorf("brotli compress backend wasm: %w", err)
+				}
+				backendWASMBrotliFile = backendWASMFile + ".br"
+				backendWASMBrotliBytes = out
+			}
+		}
+
+		workerTmpl, err := pageAssets.ReadFile("page/backend-worker.js")
+		if err != nil {
+			return err
+		}
+		workerRepl := strings.NewReplacer(
+			"{{BROWSER_FS_FILE}}", browserFSFile,
+			"{{LOADER_FILE}}", loaderFile,
+			"{{BACKEND_WASM_FILE}}", backendWASMFile,
+			"{{BACKEND_WASM_RAW_BYTES}}", strconv.Itoa(len(backendRawWASM)),
+			"{{WISP_URL}}", strings.TrimSpace(wispURL),
+		)
+		backendWorkerBytes = []byte(workerRepl.Replace(string(workerTmpl)))
+		backendWorkerFile = hashedName("backend-worker", ".js", backendWorkerBytes)
 	}
 
 	bootCSSBytes, err := pageAssets.ReadFile("page/boot.css")
@@ -222,6 +294,9 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	repl := strings.NewReplacer(
 		"{{WASM_FILE}}", wasmFile,
 		"{{WASM_RAW_BYTES}}", strconv.Itoa(len(rawWASM)),
+		"{{BACKEND_WORKER_FILE}}", backendWorkerFile,
+		"{{BACKEND_WASM_FILE}}", backendWASMFile,
+		"{{BACKEND_WASM_RAW_BYTES}}", strconv.Itoa(len(backendRawWASM)),
 		"{{ICON_FILE}}", iconFile,
 		"{{BOOT_CSS_FILE}}", bootCSSFile,
 		"{{LOADER_FILE}}", loaderFile,
@@ -234,23 +309,30 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	indexBytes := []byte(repl.Replace(string(indexTmpl)))
 
 	manifest := wasmconsole.Manifest{
-		SchemaVersion:     wasmconsole.SchemaVersion,
-		Version:           version,
-		Commit:            commit,
-		BuildDate:         buildDate,
-		WASMFile:          wasmFile,
-		WASMGzipFile:      wasmGzipFile,
-		WASMBrotli:        brFile,
-		WASMSha256:        wasmSumHex,
-		WASMRawBytes:      int64(len(rawWASM)),
-		WASMGzipBytes:     int64(len(gzBytes)),
-		LoaderFile:        loaderFile,
-		BootJSFile:        bootJSFile,
-		BootCSSFile:       bootCSSFile,
-		BrowserFSFile:     browserFSFile,
-		ArtworkWorkerFile: artworkWorkerFile,
-		WorkletJSFile:     workletJSFile,
-		IconFile:          iconFile,
+		SchemaVersion:        wasmconsole.SchemaVersion,
+		Version:              version,
+		Commit:               commit,
+		BuildDate:            buildDate,
+		WASMFile:             wasmFile,
+		WASMGzipFile:         wasmGzipFile,
+		WASMBrotli:           brFile,
+		WASMSha256:           wasmSumHex,
+		WASMRawBytes:         int64(len(rawWASM)),
+		WASMGzipBytes:        int64(len(gzBytes)),
+		LoaderFile:           loaderFile,
+		BootJSFile:           bootJSFile,
+		BootCSSFile:          bootCSSFile,
+		BrowserFSFile:        browserFSFile,
+		BackendWorkerFile:    backendWorkerFile,
+		BackendWASMFile:      backendWASMFile,
+		BackendWASMGzipFile:  backendWASMGzipFile,
+		BackendWASMBrotli:    backendWASMBrotliFile,
+		BackendWASMSha256:    backendWASMSumHex,
+		BackendWASMRawBytes:  int64(len(backendRawWASM)),
+		BackendWASMGzipBytes: int64(len(backendWASMGzipBytes)),
+		ArtworkWorkerFile:    artworkWorkerFile,
+		WorkletJSFile:        workletJSFile,
+		IconFile:             iconFile,
 	}
 	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -274,6 +356,12 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 		// serve the raw .wasm directly with on-the-fly CDN compression.
 		files[wasmFile] = rawWASM
 		files[browserFSFile] = browserFSBytes
+		files[backendWorkerFile] = backendWorkerBytes
+		files[backendWASMFile] = backendRawWASM
+		files[backendWASMGzipFile] = backendWASMGzipBytes
+		if backendWASMBrotliFile != "" {
+			files[backendWASMBrotliFile] = backendWASMBrotliBytes
+		}
 	}
 	if brFile != "" {
 		files[brFile] = brBytes
@@ -354,6 +442,18 @@ func verifyOwnedOutputDir(outDir string) error {
 	}
 	if manifest.BrowserFSFile != "" {
 		known[manifest.BrowserFSFile] = true
+	}
+	if manifest.BackendWorkerFile != "" {
+		known[manifest.BackendWorkerFile] = true
+	}
+	if manifest.BackendWASMFile != "" {
+		known[manifest.BackendWASMFile] = true
+	}
+	if manifest.BackendWASMGzipFile != "" {
+		known[manifest.BackendWASMGzipFile] = true
+	}
+	if manifest.BackendWASMBrotli != "" {
+		known[manifest.BackendWASMBrotli] = true
 	}
 	if manifest.ArtworkWorkerFile != "" {
 		known[manifest.ArtworkWorkerFile] = true

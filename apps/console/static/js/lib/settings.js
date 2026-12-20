@@ -21,6 +21,7 @@ export function normalizeCoverSize(raw) {
   if (typeof raw !== 'string') return '';
   const s = raw.trim();
   if (!s) return '';
+  if (/^(?:original|0x0ss)$/i.test(s)) return 'original';
   if (/^[1-9][0-9]*$/.test(s)) return `${s}x${s}`;
   const m = /^([1-9][0-9]*)\s*[xX×*]\s*([1-9][0-9]*)$/.exec(s);
   return m ? `${m[1]}x${m[2]}` : '';
@@ -33,10 +34,11 @@ export function formatCoverSizeCustom(raw) {
   return m && m[1] === m[2] ? m[1] : raw;
 }
 
-/** Formats a saved cover size for summaries: "5000 px" for square, "1200 × 800 px" for rectangular. */
+/** Formats a saved cover size for summaries: "Original", "5000 px" for square, "1200 × 800 px" for rectangular. */
 export function formatCoverSizeLabel(raw) {
   if (typeof raw !== 'string' || !raw) return '';
   const norm = normalizeCoverSize(raw) || raw;
+  if (norm === 'original') return 'Original';
   const m = /^([1-9][0-9]*)x([1-9][0-9]*)$/.exec(norm);
   if (!m) return raw;
   return m[1] === m[2] ? `${m[1]} px` : `${m[1]} × ${m[2]} px`;
@@ -357,6 +359,7 @@ export const FIELDS = [
     defaultValue: '5000x5000',
     // The sizes config.example.yaml documents; Custom… takes any other.
     options: [
+      { value: 'original', label: 'Original' },
       { value: '5000x5000', label: '5000 px' },
       { value: '3000x3000', label: '3000 px' },
       { value: '1400x1400', label: '1400 px' },
@@ -366,8 +369,8 @@ export const FIELDS = [
     custom: true,
     customPlaceholder: 'Pixels, e.g. 2000 or 1200x800',
     // The backend's rule (internal/config Validate / NormalizeCoverSize).
-    pattern: '^\\s*[1-9][0-9]*(\\s*[xX×*]\\s*[1-9][0-9]*)?\\s*$',
-    patternHint: 'Enter pixels above 0, for example 3000 or 1200x800.',
+    pattern: '^\\s*([Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]|0[xX]0[sS][sS]|[1-9][0-9]*(\\s*[xX×*]\\s*[1-9][0-9]*)?)\\s*$',
+    patternHint: 'Enter original, 0x0ss, or pixels above 0 (e.g. 3000 or 1200x800).',
     normalize: normalizeCoverSize,
     formatCustom: formatCoverSizeCustom,
   },
@@ -380,6 +383,7 @@ export const FIELDS = [
     defaultValue: 'jpg',
     options: [
       { value: 'jpg', label: 'JPEG (.jpg)' },
+      { value: 'jpg-100', label: 'JPEG 100% (.jpg)' },
       { value: 'jpeg', label: 'JPEG (.jpeg)' },
       { value: 'png', label: 'PNG (.png)' },
     ],
@@ -394,6 +398,7 @@ export const FIELDS = [
     defaultValue: '',
     options: [
       { value: '', label: 'Use default' },
+      { value: 'original', label: 'Original' },
       { value: '5000x5000', label: '5000 px' },
       { value: '3000x3000', label: '3000 px' },
       { value: '1400x1400', label: '1400 px' },
@@ -402,8 +407,8 @@ export const FIELDS = [
     ],
     custom: true,
     customPlaceholder: 'Pixels, e.g. 1400 or 1200x800',
-    pattern: '^\\s*[1-9][0-9]*(\\s*[xX×*]\\s*[1-9][0-9]*)?\\s*$',
-    patternHint: 'Enter pixels above 0, for example 1400 or 1200x800.',
+    pattern: '^\\s*([Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]|0[xX]0[sS][sS]|[1-9][0-9]*(\\s*[xX×*]\\s*[1-9][0-9]*)?)\\s*$',
+    patternHint: 'Enter original, 0x0ss, or pixels above 0 (e.g. 1400 or 1200x800).',
     normalize: normalizeCoverSize,
     formatCustom: formatCoverSizeCustom,
   },
@@ -417,6 +422,7 @@ export const FIELDS = [
     options: [
       { value: '', label: 'Use default' },
       { value: 'jpg', label: 'JPEG (.jpg)' },
+      { value: 'jpg-100', label: 'JPEG 100% (.jpg)' },
       { value: 'jpeg', label: 'JPEG (.jpeg)' },
       { value: 'png', label: 'PNG (.png)' },
     ],
@@ -733,8 +739,27 @@ const REQUIRES = {
   },
 };
 
+const LOCAL_ACCOUNT_ONLY_KEYS = new Set([
+  'library_sync.enabled',
+  'library_sync.interval_minutes',
+  'apple_library.sync_interval_minutes',
+  'apple_library.full_sync_hours',
+  'download.radio_duration_seconds',
+]);
+
+/** True once wrapper/account state has loaded and no local Apple account is signed in. */
+export function localAccountMissing(st) {
+  const wrapper = st && st.wrapper && st.wrapper.data;
+  if (!wrapper) return false;
+  const accounts = st && st.accounts && st.accounts.data && st.accounts.data.accounts;
+  if (Array.isArray(accounts)) return accounts.length === 0;
+  return !wrapper.logged_in || Boolean(wrapper.remote && wrapper.remote.active);
+}
+
 /** Whether the field of `key` takes no input under the values `valueOf` gives (the draft over the base). */
-export const fieldDisabled = (key, valueOf) => Object.hasOwn(REQUIRES, key) && !REQUIRES[key](valueOf);
+export const fieldDisabled = (key, valueOf, opts = {}) =>
+  (Boolean(opts && opts.noLocalAccount) && LOCAL_ACCOUNT_ONLY_KEYS.has(key)) ||
+  (Object.hasOwn(REQUIRES, key) && !REQUIRES[key](valueOf));
 export const sectionFields = (id) => FIELDS.filter((f) => f.section === id);
 
 /** A value as the page words it: On/Off, an option's label, a list of labels, a number with its unit. */

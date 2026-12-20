@@ -2,6 +2,7 @@ package webplayer
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,7 +13,10 @@ import (
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
 	"github.com/SyngUp/amcore-hiro-go/hls"
+	"github.com/SyngUp/amcore-hiro-go/playback"
+	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
 
+	"amdl/internal/config"
 	"amdl/internal/playerrpc"
 	"amdl/internal/wrapper"
 	"amdl/internal/wrapper/wrappertest"
@@ -107,6 +111,19 @@ func TestWebplayerHistoryForwardsContainer(t *testing.T) {
 	}
 }
 
+func TestStreamRequestForwardsAtmosEC3(t *testing.T) {
+	t.Parallel()
+	req := streamRequest(playerrpc.ResolveRequest{
+		Level: "high", Atmos: "ec3", Policy: "strict", Slot: stereo.AtmosEC3,
+	})
+	if req.Atmos != playback.AtmosEC3 || req.Slot != stereo.AtmosEC3 || req.Mode != playback.Strict || req.Level != "high" {
+		t.Fatalf("streamRequest = %+v", req)
+	}
+	if def := streamRequest(playerrpc.ResolveRequest{}); def.Mode != playback.PreferQuality {
+		t.Fatalf("default policy = %q, want %q", def.Mode, playback.PreferQuality)
+	}
+}
+
 func TestSelectAccountMatchesStorefrontAndAccount(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -122,19 +139,19 @@ func TestSelectAccountMatchesStorefrontAndAccount(t *testing.T) {
 	svc := New(Config{Pool: pool})
 	defer svc.Close()
 
-	def, err := svc.selectAccount("", "")
-	if err != nil || def == nil || def.scope.AccountID != "cn-main" || def.scope.Storefront != "cn" {
-		t.Fatalf("default owner = %+v, err=%v", def, err)
+	def, defSF, err := svc.selectAccount(t.Context(), "", "")
+	if err != nil || def == nil || def.binding.Scope().AccountID != "cn-main" || defSF != "cn" {
+		t.Fatalf("default owner = %+v sf=%q, err=%v", def, defSF, err)
 	}
-	jp, err := svc.selectAccount("", "jp")
-	if err != nil || jp == nil || jp.scope.AccountID != "jp-main" || jp.scope.Storefront != "jp" {
-		t.Fatalf("jp storefront owner = %+v, err=%v", jp, err)
+	jp, jpSF, err := svc.selectAccount(t.Context(), "", "jp")
+	if err != nil || jp == nil || jp.binding.Scope().AccountID != "jp-main" || jpSF != "jp" {
+		t.Fatalf("jp storefront owner = %+v sf=%q, err=%v", jp, jpSF, err)
 	}
 	if def.ctx.Err() != nil {
 		t.Fatal("selecting jp owner should not revoke an already-bound cn owner")
 	}
-	if again, err := svc.selectAccount("jp-main", "jp"); err != nil || again != jp {
-		t.Fatalf("reusing jp owner = %+v, err=%v", again, err)
+	if again, againSF, err := svc.selectAccount(t.Context(), "jp-main", "jp"); err != nil || again != jp || againSF != "jp" {
+		t.Fatalf("reusing jp owner = %+v sf=%q, err=%v", again, againSF, err)
 	}
 	// Disabling JP revokes only the JP owner; CN stays valid.
 	pool.SetSchedulingExcluded([]string{"jp-main"})
@@ -145,8 +162,190 @@ func TestSelectAccountMatchesStorefrontAndAccount(t *testing.T) {
 		t.Fatal("disabling jp revoked unrelated cn owner")
 	}
 	// With JP disabled, a JP request falls back to CN rather than returning the disabled JP account.
-	fallback, err := svc.selectAccount("", "jp")
-	if err != nil || fallback != def {
-		t.Fatalf("disabled jp fallback = %+v, err=%v", fallback, err)
+	fallback, fallbackSF, err := svc.selectAccount(t.Context(), "", "jp")
+	if err != nil || fallback != def || fallbackSF != "cn" {
+		t.Fatalf("disabled jp fallback = %+v sf=%q, err=%v", fallback, fallbackSF, err)
+	}
+}
+
+func TestRemoteWrapperResolveStreamsLyricsAndRevocation(t *testing.T) {
+	t.Parallel()
+	aesKey := base64.RawStdEncoding.EncodeToString([]byte("0123456789abcdef"))
+	aesIV := base64.RawStdEncoding.EncodeToString([]byte("fedcba9876543210"))
+
+	var cdnURL string
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/master.m3u8":
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			_, _ = w.Write([]byte(`#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-alac-stereo-44100-16",NAME="Stereo",DEFAULT=YES,AUTOSELECT=YES,URI="` + cdnURL + `/media.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS="alac",AUDIO="audio-alac-stereo-44100-16"
+` + cdnURL + `/media.m3u8
+`))
+		case "/media.m3u8":
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			_, _ = w.Write([]byte(`#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:4
+#EXT-X-MAP:URI="` + cdnURL + `/track.m4a",BYTERANGE="128@0"
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://itunes.apple.com/P000000000/s1/e1",KEYFORMAT="com.apple.streamingkeydelivery"
+#EXTINF:4.0,
+#EXT-X-BYTERANGE:1024@128
+` + cdnURL + `/track.m4a
+#EXT-X-ENDLIST
+`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cdn.Close()
+	cdnURL = cdn.URL
+
+	rw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/m3u8":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{"m3u8": cdnURL + "/master.m3u8"},
+			})
+		case "/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{"arch": "aes128cbc", "key": aesKey, "iv": aesIV},
+			})
+		case "/lyrics":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{"lyrics": `<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="0.000s" end="2.000s">Hello remote</p></div></body></tt>`},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer rw.Close()
+
+	pool, err := wrapper.Open(t.TempDir(), wrapper.OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: rw.URL},
+	})
+	if err != nil {
+		t.Fatalf("wrapper.Open: %v", err)
+	}
+	defer pool.Close()
+
+	svc := New(Config{Pool: pool})
+	defer svc.Close()
+
+	res, err := svc.Resolve(t.Context(), playerrpc.ResolveRequest{SongID: "123456", Storefront: "jp", Level: "lossless"})
+	if err != nil {
+		t.Fatalf("Resolve via remote wrapper failed: %v", err)
+	}
+	if res.Codec != "alac" || res.MediaURL != cdnURL+"/track.m4a" || len(res.Keys) != 1 {
+		t.Fatalf("unexpected ResolveResult: %+v", res)
+	}
+
+	streams, err := svc.Streams(t.Context(), playerrpc.SongRequest{SongID: "123456", Storefront: "jp"})
+	if err != nil || len(streams) == 0 {
+		t.Fatalf("Streams via remote wrapper = %+v, err=%v", streams, err)
+	}
+
+	lines, err := svc.Lyrics(t.Context(), playerrpc.LyricsRequest{SongID: "123456", Storefront: "jp"})
+	if err != nil || len(lines) != 1 || lines[0].Text != "Hello remote" {
+		t.Fatalf("Lyrics via remote wrapper = %+v, err=%v", lines, err)
+	}
+
+	if err := svc.RecordActivity(t.Context(), playerrpc.ActivityEvent{Kind: "start", SongID: "123456", Storefront: "jp"}); err != nil {
+		t.Fatalf("RecordActivity with remote wrapper should be a no-op, got %v", err)
+	}
+
+	if err := pool.ConfigureRemote(config.WrapperConfig{Enabled: false, Address: rw.URL}); err != nil {
+		t.Fatalf("ConfigureRemote disable: %v", err)
+	}
+	_, err = svc.Resolve(t.Context(), playerrpc.ResolveRequest{SongID: "123456", Storefront: "jp"})
+	var re *ResolveError
+	if !errors.As(err, &re) || re.Category != "account" || re.Status != http.StatusForbidden {
+		t.Fatalf("Resolve after remote disable = %v, want 403 account", err)
+	}
+}
+
+func TestHybridSelectAccountRoutesCoveredStorefrontToRemote(t *testing.T) {
+	t.Parallel()
+	rw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0, "msg": "SUCCESS",
+			"data": map[string]any{"ready": true, "regions": []string{"jp"}},
+		})
+	}))
+	defer rw.Close()
+
+	dir := t.TempDir()
+	wrappertest.SeedAccount(t, dir, "cn-main", "cn@example.test", "143465-1,31", "10001", "")
+	pool, err := wrapper.Open(dir, wrapper.OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: rw.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	svc := New(Config{Pool: pool})
+	defer svc.Close()
+
+	cnOwner, cnSF, err := svc.selectAccount(t.Context(), "", "cn")
+	if err != nil || cnOwner == nil || cnOwner.binding.IsRemote() || cnOwner.binding.Scope().AccountID != "cn-main" || cnSF != "cn" {
+		t.Fatalf("cn owner = %+v sf=%q, err=%v", cnOwner, cnSF, err)
+	}
+	jpOwner, jpSF, err := svc.selectAccount(t.Context(), "", "jp")
+	if err != nil || jpOwner == nil || !jpOwner.binding.IsRemote() || jpSF != "jp" {
+		t.Fatalf("jp owner = %+v sf=%q, err=%v", jpOwner, jpSF, err)
+	}
+	if cnOwner.ctx.Err() != nil {
+		t.Fatal("selecting remote jp owner revoked local cn owner")
+	}
+}
+
+func TestRemoteDefaultStorefrontDoesNotInheritPriorExplicitRequest(t *testing.T) {
+	t.Parallel()
+	rw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0, "msg": "SUCCESS",
+			"data": map[string]any{"ready": true, "regions": []string{"us", "jp"}},
+		})
+	}))
+	defer rw.Close()
+
+	pool, err := wrapper.Open(t.TempDir(), wrapper.OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: rw.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Status(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := New(Config{Pool: pool})
+	defer svc.Close()
+
+	jpOwner, jpSF, err := svc.selectAccount(t.Context(), "", "jp")
+	if err != nil || jpOwner == nil || jpSF != "jp" {
+		t.Fatalf("jp owner = %+v sf=%q, err=%v", jpOwner, jpSF, err)
+	}
+	defOwner, defSF, err := svc.selectAccount(t.Context(), "", "")
+	if err != nil || defOwner != jpOwner || defSF != "us" {
+		t.Fatalf("default owner = %+v (same=%v) sf=%q, want reused remote owner with sf=us, err=%v", defOwner, defOwner == jpOwner, defSF, err)
 	}
 }

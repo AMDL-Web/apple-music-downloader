@@ -101,26 +101,27 @@ type appSignals struct {
 	batch *ui.Store[struct{}]
 
 	// Domain revision signals driven by Store.TakeDirty() in SyncStore().
-	revJobs      *ui.Signal[uint64]
-	revJobStatus *ui.Signal[uint64]
-	revQueue     *ui.Signal[uint64]
-	revRecords   *ui.Signal[uint64]
-	revSummary   *ui.Signal[uint64]
-	revConn      *ui.Signal[uint64]
-	revSearch    *ui.Signal[uint64]
-	revArtist    *ui.Signal[uint64]
-	revAlbum     *ui.Signal[uint64]
-	revOmni      *ui.Signal[uint64]
-	revLibrary   *ui.Signal[uint64]
-	revServer    *ui.Signal[uint64]
-	revConfig    *ui.Signal[uint64]
-	revLogin     *ui.Signal[uint64]
-	revHooks     *ui.Signal[uint64]
-	revRules     *ui.Signal[uint64]
-	revNotice    *ui.Signal[uint64]
-	revActivity  *ui.Signal[uint64]
-	revThemes    *ui.Signal[uint64]
-	revDRM       *ui.Signal[uint64]
+	revJobs        *ui.Signal[uint64]
+	revJobStatus   *ui.Signal[uint64]
+	revQueue       *ui.Signal[uint64]
+	revRecords     *ui.Signal[uint64]
+	revSummary     *ui.Signal[uint64]
+	revConn        *ui.Signal[uint64]
+	revSearch      *ui.Signal[uint64]
+	revArtist      *ui.Signal[uint64]
+	revAlbum       *ui.Signal[uint64]
+	revOmni        *ui.Signal[uint64]
+	revLibrary     *ui.Signal[uint64]
+	revServer      *ui.Signal[uint64]
+	noLocalAccount *ui.Signal[bool]
+	revConfig      *ui.Signal[uint64]
+	revLogin       *ui.Signal[uint64]
+	revHooks       *ui.Signal[uint64]
+	revRules       *ui.Signal[uint64]
+	revNotice      *ui.Signal[uint64]
+	revActivity    *ui.Signal[uint64]
+	revThemes      *ui.Signal[uint64]
+	revDRM         *ui.Signal[uint64]
 
 	// Non-store domain revisions: Setup, Updater, and scoped per-feature UI
 	// form/drag revisions (each read only by its own feature subtree).
@@ -238,6 +239,7 @@ func (a *App) ensureSignals() {
 	a.sig.revOmni = ui.NewSignal(uint64(1))
 	a.sig.revLibrary = ui.NewSignal(uint64(1))
 	a.sig.revServer = ui.NewSignal(uint64(1))
+	a.sig.noLocalAccount = ui.NewSignal(a.computeLocalAccountMissing())
 	a.sig.revConfig = ui.NewSignal(uint64(1))
 	a.sig.revLogin = ui.NewSignal(uint64(1))
 	a.sig.revHooks = ui.NewSignal(uint64(1))
@@ -641,6 +643,7 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		}
 		if mask&store.DirtyServer != 0 {
 			bumpSignal(a.sig.revServer)
+			a.sig.noLocalAccount.Set(a.computeLocalAccountMissing())
 		}
 		if mask&store.DirtyConfig != 0 {
 			bumpSignal(a.sig.revConfig)

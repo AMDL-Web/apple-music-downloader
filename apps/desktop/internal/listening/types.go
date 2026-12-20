@@ -28,6 +28,9 @@ type Track struct {
 	Origin                          Origin
 	IsVideo                         bool
 	PreviewURL                      string
+	// StreamOverride is a user-selected rendition for this queue occurrence.
+	// The zero value deliberately means "use the global playback default".
+	StreamOverride playerstate.StreamSwitch
 }
 
 // Line retains the SDK's timing provenance (Sung) and syllables.

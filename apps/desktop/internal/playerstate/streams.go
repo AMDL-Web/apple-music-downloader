@@ -8,12 +8,11 @@ import (
 )
 
 // Canonical playback stream slots ordered for menu display and customization.
-// EC-3 / AC-3 are intentionally omitted until standalone multichannel decoding
-// is wired into the player.
 const (
 	SlotLocal         = "local"
 	SlotHiRes         = stereo.HiRes
 	SlotLossless      = stereo.Lossless
+	SlotAtmosEC3      = stereo.AtmosEC3
 	SlotAtmosBinaural = stereo.AtmosBinaural
 	SlotAtmosDownmix  = stereo.AtmosDownmix
 	SlotHigh          = stereo.High
@@ -21,7 +20,7 @@ const (
 )
 
 // AllStreamSlots lists every supported playable stream slot in canonical order.
-var AllStreamSlots = append([]string{SlotLocal}, stereo.Slots()...)
+var AllStreamSlots = append([]string{SlotLocal}, stereo.SpatialSlots()...)
 
 // DefaultQualityMenuSlots is the default set of encodings shown in the outer
 // player quality popover; the remaining slots start tucked under "More codecs".
@@ -29,7 +28,7 @@ var DefaultQualityMenuSlots = []string{
 	SlotLocal,
 	SlotHiRes,
 	SlotLossless,
-	SlotAtmosBinaural,
+	SlotAtmosEC3,
 	SlotHigh,
 }
 
