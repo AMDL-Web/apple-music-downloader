@@ -13,6 +13,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/apps/desktop/locales"
 )
 
@@ -33,7 +35,9 @@ func TestLyricWaitFadesAtTheRowAnchorAndHandsOff(t *testing.T) {
 	tt.Frame()
 	// Sample beyond the short lyric, on its first baseline and far from
 	// the old spinner. The wait must neither flash nor jump to full opacity.
-	ink := func() uint8 { return tt.Image().RGBAAt(180, 272).R }
+	font, _, padY, anchor := lyricMetrics(ui.Size{Width: 490, Height: 660}, 1)
+	sampleY := int(anchor + (font*1.32+2*padY)/2)
+	ink := func() uint8 { return tt.Image().RGBAAt(180, sampleY).R }
 	blank := ink()
 	tt.Advance(statusDelay / 2)
 	if ink() != blank {
@@ -537,5 +541,74 @@ func TestPrepareLyricFacesResumesPumpAcrossProgressUpdates(t *testing.T) {
 			}
 		}
 		t.Fatalf("prepareLyricFaces stalled with ready=false (%d/%d lines shaped)", shaped, len(lines))
+	}
+}
+
+func TestLyricMetricsAndLiveSizeScaling(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// Reference 1381x834 window lyric pane (587x714 DIP) matches Apple Music's
+	// ~37 DIP glyph size and generous row pitch, while large/xlarge presets
+	// still scale cleanly on fullscreen viewports above the 48 DIP base cap.
+	stdFont, padX, padY, _ := lyricMetrics(ui.Size{Width: 587, Height: 714}, lyricSizeScale(mode.LyricSizeStandard))
+	if stdFont < 36.5 || stdFont > 38.0 {
+		t.Fatalf("standard lyric font at 587x714 = %.2f, want ~37.1 DIP", stdFont)
+	}
+	if padY <= padX {
+		t.Fatalf("expected vertical lyric padding > horizontal padding, got padX=%.2f padY=%.2f", padX, padY)
+	}
+	fullStd, _, _, _ := lyricMetrics(ui.Size{Width: 768, Height: 960}, lyricSizeScale(mode.LyricSizeStandard))
+	fullLarge, _, _, _ := lyricMetrics(ui.Size{Width: 768, Height: 960}, lyricSizeScale(mode.LyricSizeLarge))
+	fullXL, _, _, _ := lyricMetrics(ui.Size{Width: 768, Height: 960}, lyricSizeScale(mode.LyricSizeExtraLarge))
+	if !(fullStd < fullLarge && fullLarge < fullXL) {
+		t.Fatalf("fullscreen lyric presets did not scale strictly upward: std=%.1f large=%.1f xlarge=%.1f", fullStd, fullLarge, fullXL)
+	}
+
+	// Switching LyricSize through changePlayback resizes live lyrics immediately
+	// without losing the active verse anchor or invoking audio reconfiguration.
+	a, act := newTestApp(remoteSettings())
+	a.Act = applyingActions{fakeActions: act, app: a}
+	p := NewPlayback()
+	reconfigured := 0
+	p.Configure = func(playerstate.AudioPreferences) { reconfigured++ }
+	a.Player = p
+	lines := []listening.Line{
+		{Text: "Line 0", At: time.Second},
+		{Text: "Line 1", At: 3 * time.Second},
+		{Text: "Line 2", At: 5 * time.Second},
+	}
+	p.Update(listening.Status{ID: "1", Position: 3 * time.Second, Duration: time.Minute})
+	p.Lines.Set(lines)
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.syncedLyrics(ui.NewAnimated(1, ui.Animation{}), func() string { return "" })
+		})
+	}, 587, 714)
+	defer tt.Close()
+	tt.Frame()
+
+	rowHeight := func(preset string) ui.Rect {
+		t.Helper()
+		a.changePlayback(func(s *mode.Settings) { s.LyricSize = preset })
+		tt.Frame()
+		r, ok := tt.Find("Line 1")
+		if !ok {
+			t.Fatalf("active line missing for preset %q", preset)
+		}
+		if abs32(r.Y-714*.37) > 3 {
+			t.Fatalf("preset %q displaced active line anchor: %v", preset, r)
+		}
+		return r
+	}
+	rSmall := rowHeight(mode.LyricSizeSmall)
+	rStd := rowHeight(mode.LyricSizeStandard)
+	rLarge := rowHeight(mode.LyricSizeLarge)
+	rXL := rowHeight(mode.LyricSizeExtraLarge)
+	if !(rSmall.H < rStd.H && rStd.H < rLarge.H && rLarge.H < rXL.H) {
+		t.Fatalf("expected strictly increasing row heights across lyric sizes: small=%.1f std=%.1f large=%.1f xl=%.1f", rSmall.H, rStd.H, rLarge.H, rXL.H)
+	}
+	if reconfigured != 0 {
+		t.Fatalf("changing LyricSize unexpectedly triggered audio Configure %d times", reconfigured)
 	}
 }

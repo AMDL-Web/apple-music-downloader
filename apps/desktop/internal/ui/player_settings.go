@@ -32,6 +32,10 @@ func (a *App) playerSettings() {
 			settingsHeading(locales.SettingsPlaybackOutput())
 			a.playerOutputSettings()
 		})
+		ui.Column().Style(s.Gap(8)).Children(func() {
+			settingsHeading(locales.PlayerLyrics())
+			a.playerLyricsSettings()
+		})
 		if !p.HideCache {
 			a.playbackCache()
 		}
@@ -44,9 +48,14 @@ func (a *App) changePlayback(edit func(*mode.Settings)) {
 	next := a.Settings
 	edit(&next)
 	previous := a.Settings.AudioPreferences
+	prevLyricSize := a.Settings.LyricSize
 	a.set.draft.AudioPreferences = next.AudioPreferences
+	a.set.draft.LyricSize = next.LyricSize
 	a.Act.ApplySettings(next)
 	p := a.Player
+	if next.LyricSize != prevLyricSize && p != nil && p.lyricSizeRev != nil {
+		bumpSignal(p.lyricSizeRev)
+	}
 	if next.AudioPreferences != previous && p.Configure != nil {
 		p.Configure(next.AudioPreferences)
 	}
@@ -163,6 +172,19 @@ func (a *App) playerOutputSettings() {
 			a.playbackSwitch("rate", locales.PlayerRateTitle(), locales.PlayerRateHelp, prefs.MatchRate,
 				func(s *mode.Settings, v bool) { s.MatchRate = v })
 		}
+	})
+}
+
+func (a *App) playerLyricsSettings() {
+	settingsGroup("playback-lyrics", func() {
+		settingsRow(locales.PlayerLyricSize(), locales.PlayerLyricSizeHelp, func() {
+			a.playbackChoice("lyric-size", locales.PlayerLyricSize(), mode.NormalizeLyricSize(a.Settings.LyricSize), []settingsChoice{
+				{mode.LyricSizeSmall, locales.PlayerLyricSizeSmall()},
+				{mode.LyricSizeStandard, locales.PlayerLyricSizeStandard()},
+				{mode.LyricSizeLarge, locales.PlayerLyricSizeLarge()},
+				{mode.LyricSizeExtraLarge, locales.PlayerLyricSizeExtraLarge()},
+			}, func(s *mode.Settings, v string) { s.LyricSize = mode.NormalizeLyricSize(v) })
+		})
 	})
 }
 

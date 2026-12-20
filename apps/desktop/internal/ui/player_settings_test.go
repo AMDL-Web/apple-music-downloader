@@ -88,10 +88,12 @@ func TestPlaybackSettingsPreserveConnectionDraftAndApplyToPlayer(t *testing.T) {
 	click("Desk")
 	click(locales.PlayerCache())
 	click("2 GiB")
+	click(locales.PlayerLyricSize())
+	click(locales.PlayerLyricSizeLarge())
 	if live.DeviceID != "out-1" || live.Stream.Level != "lossless" || live.Stream.Policy != "strict" || live.SoundCheck || live.CacheBytes() != 2<<30 {
 		t.Fatalf("changes did not reach audio: %+v", live)
 	}
-	if act.applied == nil || act.applied.AudioPreferences != live || a.set.draft.AudioPreferences != live || act.applied.RemoteURL != "" || a.set.draft.RemoteURL != "http://pending.invalid" {
+	if act.applied == nil || act.applied.AudioPreferences != live || a.set.draft.AudioPreferences != live || act.applied.LyricSize != mode.LyricSizeLarge || a.set.draft.LyricSize != mode.LyricSizeLarge || act.applied.RemoteURL != "" || a.set.draft.RemoteURL != "http://pending.invalid" {
 		t.Fatalf("settings and pending edits diverged: saved=%+v draft=%+v", act.applied, a.set.draft)
 	}
 	if after, _ := tt.Find(locales.PlayerTransition()); before != after {
@@ -516,6 +518,9 @@ func TestBrowserPlaybackSettingsHideDesktopCacheAndUnsupportedOutput(t *testing.
 	}
 	if _, ok := tt.Find(locales.PlayerTransition()); !ok {
 		t.Fatal("browser playback settings missing track transitions")
+	}
+	if _, ok := tt.Find(locales.PlayerLyricSize()); !ok {
+		t.Fatal("browser playback settings missing lyric text size")
 	}
 	if _, ok := tt.Find(locales.PlayerOutput()); ok {
 		t.Fatal("browser playback settings must hide output picker when setSinkId is unsupported")

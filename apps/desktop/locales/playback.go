@@ -309,6 +309,24 @@ func PlayerRateHelp() string {
 func PlayerLyricDetail() string {
 	return pickLang("Second lyric line", "歌词副行", "歌詞副行", "歌詞の補助表示")
 }
+func PlayerLyricSize() string {
+	return pickLang("Lyric text size", "歌词字号", "歌詞字號", "歌詞の文字サイズ")
+}
+func PlayerLyricSizeHelp() string {
+	return pickLang("Scale player lyrics proportionally; applies immediately.", "按比例缩放播放器歌词，修改后立即生效。", "依比例縮放播放器歌詞，修改後立即生效。", "プレーヤーの歌詞サイズを比率で調整し、即座に反映します。")
+}
+func PlayerLyricSizeSmall() string {
+	return pickLang("Small", "较小", "較小", "小")
+}
+func PlayerLyricSizeStandard() string {
+	return pickLang("Standard", "标准", "標準", "標準")
+}
+func PlayerLyricSizeLarge() string {
+	return pickLang("Large", "较大", "較大", "大")
+}
+func PlayerLyricSizeExtraLarge() string {
+	return pickLang("Extra Large", "特大", "特大", "特大")
+}
 func PlayerTranslation() string {
 	return pickLang("Translation", "翻译", "翻譯", "翻訳")
 }

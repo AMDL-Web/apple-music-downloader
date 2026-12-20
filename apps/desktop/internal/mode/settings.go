@@ -48,6 +48,9 @@ type Settings struct {
 	// Preferences for the separately installed native audio component.
 	playerstate.AudioPreferences
 	LyricDetail string `json:"player_lyric_detail,omitempty"`
+	// LyricSize stores the relative lyric font-size preset ("", "small",
+	// "large", "xlarge") where "" is the standard Apple Music scale.
+	LyricSize string `json:"player_lyric_size,omitempty"`
 	// QualityMenu stores comma-separated pinned stream slots for the player
 	// quality popover in display order (kept as a comparable string so Settings
 	// stays comparable).
@@ -239,6 +242,29 @@ func (l *LegacyWrapper) HasAnything() bool {
 	return l.WrapperAddress != "" || l.HasWrapperDir || len(l.Accounts) > 0
 }
 
+// Relative lyric font-size presets stored in Settings.LyricSize.
+const (
+	LyricSizeSmall      = "small"
+	LyricSizeStandard   = ""
+	LyricSizeLarge      = "large"
+	LyricSizeExtraLarge = "xlarge"
+)
+
+// NormalizeLyricSize maps any persisted or user-supplied lyric size value to a
+// canonical preset, falling back to LyricSizeStandard ("").
+func NormalizeLyricSize(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case LyricSizeSmall:
+		return LyricSizeSmall
+	case LyricSizeLarge:
+		return LyricSizeLarge
+	case LyricSizeExtraLarge:
+		return LyricSizeExtraLarge
+	default:
+		return LyricSizeStandard
+	}
+}
+
 // DefaultSettings are a first launch's settings.
 func DefaultSettings() Settings {
 	return Settings{
@@ -266,6 +292,7 @@ func LoadSettings(dir string) (Settings, error) {
 	if s.LyricDetail != "translation" && s.LyricDetail != "pronunciation" {
 		s.LyricDetail = ""
 	}
+	s.LyricSize = NormalizeLyricSize(s.LyricSize)
 	if strings.TrimSpace(s.QualityMenu) != "" {
 		s.QualityMenu = playerstate.EncodeQualityMenu(playerstate.NormalizeQualityMenu(s.QualityMenu))
 	}

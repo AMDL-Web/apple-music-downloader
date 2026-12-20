@@ -28,7 +28,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	s.ListeningHistory = true
 	s.Stream.Level, s.Stream.Atmos, s.Stream.Policy = "lossless", "headphones", "strict"
 	s.DeviceID, s.CrossfadeSeconds = "external", 6
-	s.CacheMiB, s.LyricDetail = -1, "translation"
+	s.CacheMiB, s.LyricDetail, s.LyricSize = -1, "translation", LyricSizeLarge
 	s.ReleaseDateFull = true
 	if err := SaveSettings(dir, s); err != nil {
 		t.Fatal(err)
@@ -36,6 +36,9 @@ func TestSettingsRoundTrip(t *testing.T) {
 	got, err := LoadSettings(dir)
 	if err != nil || got != s {
 		t.Fatalf("got %+v, %v", got, err)
+	}
+	if NormalizeLyricSize("bogus") != LyricSizeStandard || NormalizeLyricSize(" XLARGE ") != LyricSizeExtraLarge {
+		t.Fatalf("NormalizeLyricSize failed")
 	}
 }
 
