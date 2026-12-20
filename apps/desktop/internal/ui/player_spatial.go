@@ -10,6 +10,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/player/spatial"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
@@ -1225,6 +1226,7 @@ func spatialPopoverSlider(key, label string, val *ui.Signal[float64], minV, maxV
 			}
 			return 0
 		}, ctxSlowed(ui.Current(), ui.Animation{Duration: 145 * time.Millisecond, Ease: ui.EaseOut}))
+		var sliderVals *shader.Values
 		track.Draw(func(paint *ui.Painter, r ui.Rect) {
 			k := touch.Peek()
 			if track.FocusVisible() {
@@ -1233,21 +1235,8 @@ func spatialPopoverSlider(key, label string, val *ui.Signal[float64], minV, maxV
 			h := float32(4) + 2*k
 			r.X += inset
 			r.W = max(0, r.W-2*inset)
-			if r.W < h {
-				return
-			}
-			var rail ui.Path
-			y := r.Center().Y
-			rail.MoveTo(r.X+h/2, y).LineTo(r.X+r.W-h/2, y)
-			paint.StrokePath(&rail, h, deckWhite.Alpha(.26+.04*k))
 			frac := clamp32(float32((val.Peek()-minV)/(maxV-minV)), 0, 1)
-			if frac > 0 {
-				filled := r
-				filled.W *= frac
-				paint.Clip(filled, 0, func() {
-					paint.StrokePath(&rail, h, deckWhite.Alpha(.90+.10*min(1, k)))
-				})
-			}
+			paintCapsuleSlider(paint, &sliderVals, r, h, frac, deckWhite.Alpha(.26+.04*k), deckWhite.Alpha(.90+.10*min(1, k)))
 		})
 		ui.Effect(func() { _ = val.Get(); _ = touch.Get(); track.Repaint() })
 		ui.Text(func() string { return formatVal(val.Get()) }).Style(
