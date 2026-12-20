@@ -71,19 +71,19 @@ func (b browserRangeSource) ReadRange(ctx context.Context, offset, length int64)
 }
 
 type webVideoPlayer struct {
-	startup    *mvstream.Startup
-	seq        uint64
-	ctx        context.Context
-	cancel     context.CancelFunc
+	startup      *mvstream.Startup
+	seq          uint64
+	ctx          context.Context
+	cancel       context.CancelFunc
 	track        listening.Track
 	displayIndex int
 	resolved     playerrpc.VideoResolveResult
 	quality      string
-	vp         *ui.VideoPlayer
-	mse        *webMSEController // nil when playing cleartext preview URL
-	pendingPos time.Duration
-	seekDone   bool
-	endedSent  bool
+	vp           *ui.VideoPlayer
+	mse          *webMSEController // nil when playing cleartext preview URL
+	pendingPos   time.Duration
+	seekDone     bool
+	endedSent    bool
 }
 
 func (w *webVideoPlayer) close() {

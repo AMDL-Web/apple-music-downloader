@@ -22,55 +22,55 @@ import (
 // Playback lives on the UI thread. Player ticks update only the transport;
 // track lists subscribe to the selected song and play/pause, not position.
 type Playback struct {
-	Available                          *ui.Signal[bool]
-	Inspecting                         *ui.Signal[bool]
-	Details                            *ui.Signal[*playerstate.Details]
-	Inspect                            func(string)
-	Configure                          func(playerstate.AudioPreferences)
-	State                              *ui.Signal[listening.Status]
-	Lines                              *ui.Signal[[]listening.Line]
-	current                            *ui.Signal[listening.Track]
-	playing, expanded, present         *ui.Signal[bool]
-	pane                               *ui.Signal[playerPane]
-	origin                             ui.Element
-	videoOrigin                        ui.Element
-	beforeMute                         float64
-	order                              *ui.Signal[[]listening.Track]
-	original                           []listening.Track
-	slots                              []int
-	cancelPlayRead                     context.CancelFunc
-	resumePage                         func()
-	PreparePage                        func() (float64, error)
-	Play                               func([]listening.Track, listening.Start)
-	SongCredits                        func(context.Context, listening.Track) listening.Track
-	SongMotion                         func(ctx context.Context, storefront, songID string) string
-	TrackStreams                       func(ctx context.Context, t listening.Track) ([]playerstate.TrackStream, error)
-	SwitchStream                       func(playerstate.StreamSwitch)
-	SwitchingStream                    *ui.Signal[string]
-	badgeQuality                       *ui.Signal[qualityKey]
-	qualityMenu                        *ui.Signal[string]
-	streamsCache                       map[string][]playerstate.TrackStream
-	streamsSig                         *ui.Signal[[]playerstate.TrackStream]
-	streamsLoading                     *ui.Signal[bool]
-	streamsSong                        string
-	streamsCancel                      context.CancelFunc
-	qualityOrder                       qualityOrderDrag
-	Send                               func(string, float64)
-	HideOutputDevice                   bool
-	HideCache                          bool
-	RemoteSource                       *ui.Signal[bool]
-	Video                              *ui.Signal[*ui.VideoPlayer]
-	NextVideo                          *ui.Signal[*ui.VideoPlayer]
-	VideoSwitching, VideoSwitchFailed  *ui.Signal[bool]
-	VideoFloating                      *ui.Signal[bool]
-	ToggleVideoWindow                  func()
-	VideoQuality                       *ui.Signal[string]
-	VideoQualities                     *ui.Signal[[]string]
-	VideoChoicesLoading                *ui.Signal[bool]
-	LoadVideoChoices                   func()
-	SwitchVideoQuality                 func(string)
-	Fullscreen                         *ui.Signal[bool]
-	ToggleFullscreen                   func()
+	Available                         *ui.Signal[bool]
+	Inspecting                        *ui.Signal[bool]
+	Details                           *ui.Signal[*playerstate.Details]
+	Inspect                           func(string)
+	Configure                         func(playerstate.AudioPreferences)
+	State                             *ui.Signal[listening.Status]
+	Lines                             *ui.Signal[[]listening.Line]
+	current                           *ui.Signal[listening.Track]
+	playing, expanded, present        *ui.Signal[bool]
+	pane                              *ui.Signal[playerPane]
+	origin                            ui.Element
+	videoOrigin                       ui.Element
+	beforeMute                        float64
+	order                             *ui.Signal[[]listening.Track]
+	original                          []listening.Track
+	slots                             []int
+	cancelPlayRead                    context.CancelFunc
+	resumePage                        func()
+	PreparePage                       func() (float64, error)
+	Play                              func([]listening.Track, listening.Start)
+	SongCredits                       func(context.Context, listening.Track) listening.Track
+	SongMotion                        func(ctx context.Context, storefront, songID string) string
+	TrackStreams                      func(ctx context.Context, t listening.Track) ([]playerstate.TrackStream, error)
+	SwitchStream                      func(playerstate.StreamSwitch)
+	SwitchingStream                   *ui.Signal[string]
+	badgeQuality                      *ui.Signal[qualityKey]
+	qualityMenu                       *ui.Signal[string]
+	streamsCache                      map[string][]playerstate.TrackStream
+	streamsSig                        *ui.Signal[[]playerstate.TrackStream]
+	streamsLoading                    *ui.Signal[bool]
+	streamsSong                       string
+	streamsCancel                     context.CancelFunc
+	qualityOrder                      qualityOrderDrag
+	Send                              func(string, float64)
+	HideOutputDevice                  bool
+	HideCache                         bool
+	RemoteSource                      *ui.Signal[bool]
+	Video                             *ui.Signal[*ui.VideoPlayer]
+	NextVideo                         *ui.Signal[*ui.VideoPlayer]
+	VideoSwitching, VideoSwitchFailed *ui.Signal[bool]
+	VideoFloating                     *ui.Signal[bool]
+	ToggleVideoWindow                 func()
+	VideoQuality                      *ui.Signal[string]
+	VideoQualities                    *ui.Signal[[]string]
+	VideoChoicesLoading               *ui.Signal[bool]
+	LoadVideoChoices                  func()
+	SwitchVideoQuality                func(string)
+	Fullscreen                        *ui.Signal[bool]
+	ToggleFullscreen                  func()
 }
 
 func NewPlayback() *Playback {

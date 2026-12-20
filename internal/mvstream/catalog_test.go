@@ -39,7 +39,7 @@ func TestStartupOnlyReusesCompleteMatchingResponses(t *testing.T) {
 	var cache Startup
 	calls := 0
 	read := func(url string, offset, length int64) byte {
-		b, err := cache.Read(t.Context(), url, ByteRange{offset, length}, func() ([]byte, error) {
+		b, err := cache.Read(t.Context(), url, ByteRange{Offset: offset, Length: length}, func() ([]byte, error) {
 			calls++
 			return []byte{byte(calls)}, nil
 		})

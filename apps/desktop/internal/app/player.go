@@ -16,11 +16,11 @@ import (
 )
 
 type playerHost struct {
-	sequence         uint64
-	library          *listening.Library
-	detachRemote     func()
-	session          *session
-	mixed            *mixedQueue
+	sequence     uint64
+	library      *listening.Library
+	detachRemote func()
+	session      *session
+	mixed        *mixedQueue
 	videoHost
 	lastDone         <-chan struct{} // serialize queue and idle inspection lifetimes
 	inspectCancel    context.CancelFunc

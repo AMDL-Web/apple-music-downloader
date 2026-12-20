@@ -333,9 +333,9 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 					ui.Show(func() bool {
 						return p.VideoQuality.Get() != "" || len(p.VideoQualities.Get()) > 0
 					}, func() {
-						is4K := func() bool {
-							q := strings.ToLower(strings.TrimSpace(p.VideoQuality.Get()))
-							return q == "2160p" || q == "4k"
+						type qualityTag struct {
+							label string
+							gold  bool
 						}
 						ui.ButtonBase().Key("player-video-quality").Label(locales.PlayerVideoQuality()).OnClick(func() {
 							p.VideoSwitchFailed.Set(false)
@@ -351,14 +351,21 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 							s.Pressed(s.Scale(.97)),
 							ui.Animate(deckTouch),
 						).Children(func() {
-							ui.DynamicOn(func() string { return videoQualityBadgeLabel(p.VideoQuality.Get()) }, func(label string) {
+							ui.DynamicOn(func() qualityTag {
+								raw := p.VideoQuality.Get()
+								q := strings.ToLower(strings.TrimSpace(raw))
+								return qualityTag{
+									label: videoQualityBadgeLabel(raw),
+									gold:  q == "2160p" || q == "4k",
+								}
+							}, func(qt qualityTag) {
 								ui.Box().Style(s.When(p.VideoSwitching.Get, s.Opacity(.48))).Children(func() {
-									if !is4K() {
-										tagText(label, deckMuted)
+									if !qt.gold {
+										tagText(qt.label, deckMuted)
 										return
 									}
-									tagText(label, s.Hex("#efc579"))
-									tagText(label, s.Hex("#fff4d1")).AccessHidden(true).PassThrough(true).
+									tagText(qt.label, s.Hex("#efc579"))
+									tagText(qt.label, s.Hex("#fff4d1")).AccessHidden(true).PassThrough(true).
 										Style(s.Position(s.Absolute), s.Left(0), s.Top(0)).
 										Mask(ui.Mask{Image: ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
 											{At: 0, Color: s.Transparent}, {At: .55, Color: deckWhite}, {At: 1, Color: s.Transparent},
