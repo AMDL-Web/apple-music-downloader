@@ -119,6 +119,7 @@ func (h *sessionHeadTracker) close() {
 // and settings, so slider drags cannot fill the media key queue.
 type Controls struct {
 	BypassResolverCache func() bool // checked before each online resolution
+	NoPrefetch          bool        // disable speculative next-track audio and lyrics lookahead
 	LyricLanguage       string      // catalog and sidecar lyrics
 	Commands            <-chan Command
 	Volume              <-chan float64
@@ -145,7 +146,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		sink = output
 		output.setHistory(prefs.ListeningHistory)
 	}
-	p, err := player.New(src,
+	playerOpts := []player.Option{
 		player.WithActivity(sink),
 		player.WithRetry(2, func(ev player.RetryEvent) {
 			if log == nil {
@@ -173,14 +174,19 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			}
 			return stream.Load().(playerstate.Stream).Rendition()
 		}),
-		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds)*time.Second),
+		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds) * time.Second),
 		player.WithNext(func(i int, _ []amsdk.Song) int { return output.plan.Load().next(i) }),
 		player.WithEngineOptions(
 			player.WithAudioStore(src),
 			player.WithFades(),
 			player.WithSpatialOutput(effectiveSpatialLayout(prefs)),
 			player.WithBinauralOptions(prefs.Spatial.BinauralOptions()),
-		))
+		),
+	}
+	if commands.NoPrefetch {
+		playerOpts = append(playerOpts, player.WithoutPrefetch())
+	}
+	p, err := player.New(src, playerOpts...)
 	if err != nil {
 		return err
 	}

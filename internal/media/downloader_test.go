@@ -86,3 +86,15 @@ func TestValidateRequestResolvesISRC(t *testing.T) {
 		}
 	}
 }
+
+func TestDownloaderLowPressureTrackLookahead(t *testing.T) {
+	t.Parallel()
+	d := newTestDownloader(&Downloader{cfg: config.Default()})
+	if got := d.trackLookaheadLimit(); got < 8 {
+		t.Fatalf("default trackLookaheadLimit = %d, want >= 8", got)
+	}
+	d.SetLowPressure(true)
+	if got := d.trackLookaheadLimit(); got != 1 {
+		t.Fatalf("low-pressure trackLookaheadLimit = %d, want 1", got)
+	}
+}

@@ -8,6 +8,8 @@
   "repoUrl": "https://github.com/AMDL-Web/apple-music-downloader",
   "onboarding": "privacy",
   "channels": ["stable", "rc", "main"],
+  "lowPressure": true,
+  "wrapperUrl": "https://wrapper-demo.amdl.dev",
   "wisp": {
     "enabled": true,
     "url": "same-origin",

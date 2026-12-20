@@ -30,6 +30,8 @@ const runtimeConfig = {
   repoUrl: cfg.repoUrl,
   onboarding: cfg.onboarding,
   channels: cfg.channels,
+  lowPressure: cfg.lowPressure,
+  wrapperUrl: cfg.wrapperUrl,
   wisp: cfg.wisp,
   seedConfig: cfg.seedConfig,
 };

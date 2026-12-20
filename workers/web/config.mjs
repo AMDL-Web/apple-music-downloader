@@ -165,6 +165,20 @@ export function validateInstanceConfig(raw) {
   }
   const allowedHosts = (Array.isArray(wispRaw.allowedHosts) ? wispRaw.allowedHosts : DEFAULT_ALLOWED_HOSTS).map(validateHostRule);
   const allowedOrigins = (Array.isArray(wispRaw.allowedOrigins) ? wispRaw.allowedOrigins : DEFAULT_ALLOWED_ORIGINS).map(validateOriginRule);
+  const lowPressure = raw.lowPressure === true;
+  let wrapperUrl = typeof raw.wrapperUrl === "string" ? raw.wrapperUrl.trim().replace(/\/+$/, "") : "";
+  if (wrapperUrl) {
+    let parsed;
+    try {
+      parsed = new URL(wrapperUrl);
+    } catch {
+      fail(`Invalid wrapperUrl: ${wrapperUrl}`);
+    }
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password || parsed.search || parsed.hash) {
+      fail(`wrapperUrl must be a credential-free http(s) URL without query or hash: ${wrapperUrl}`);
+    }
+    wrapperUrl = parsed.href.replace(/\/+$/, "");
+  }
   const seedConfig = validateSeedConfig(raw.seedConfig ?? null);
 
   return {
@@ -177,6 +191,8 @@ export function validateInstanceConfig(raw) {
     repoUrl,
     onboarding,
     channels,
+    lowPressure,
+    wrapperUrl,
     wisp: {
       enabled: wispEnabled,
       url: wispUrl,

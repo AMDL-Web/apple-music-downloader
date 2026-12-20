@@ -90,6 +90,9 @@ type Options struct {
 	// never creates config.yaml or hooks.yaml and migrates legacy client files
 	// into amdl.db.
 	LocalMode bool
+	// LowPressure bounds speculative download track lookahead and remote wrapper
+	// data concurrency to 1 for shared or rate-limited hosted deployments.
+	LowPressure bool
 	// LocalDownloadsDir and LocalTempDir are first-start defaults in LocalMode.
 	LocalDownloadsDir string
 	LocalTempDir      string
@@ -301,12 +304,17 @@ func Run(ctx context.Context, opts Options) (err error) {
 		DeveloperTokenProvider: catalog.WebTokenProvider(),
 		TokenTTL:               cfg.Catalog.TokenTTL(),
 	})
+	maxRemoteParallel := 0
+	if opts.LowPressure {
+		maxRemoteParallel = 1
+	}
 	wrapperClient, err := wrapper.Open(accountsDir, wrapper.OpenOptions{
-		KeyCacheDir: keysDir,
-		MigrateFrom: strings.TrimSpace(opts.LegacyAccountsDir),
-		HTTPClient:  nativeHTTP,
-		AMPClient:   sharedAMP,
-		Wrapper:     cfg.Wrapper,
+		KeyCacheDir:       keysDir,
+		MigrateFrom:       strings.TrimSpace(opts.LegacyAccountsDir),
+		HTTPClient:        nativeHTTP,
+		AMPClient:         sharedAMP,
+		Wrapper:           cfg.Wrapper,
+		MaxRemoteParallel: maxRemoteParallel,
 	})
 	if err != nil {
 		return fmt.Errorf("open native Apple Music engine: %w", err)
@@ -318,6 +326,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Logger: logSystem.Logger.With("component", "usertoken"),
 	})
 	downloader := media.NewDownloader(cfgStore, tokens, catalog, wrapperClient, logSystem.Logger.With("component", "media"))
+	if opts.LowPressure {
+		downloader.SetLowPressure(true)
+	}
 	qualityService := media.NewQualityService(downloader)
 	manager := jobs.NewManager(store, hub, downloader, cfg.Download.MaxRunningJobs, logSystem.Logger.With("component", "jobs"))
 	manager.SetDownloadWindow(downloader.DownloadWindow)

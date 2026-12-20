@@ -64,6 +64,9 @@ type Downloader struct {
 	// disableStreamOverlap forces serial download-then-decrypt (used by parity
 	// tests; production defaults to overlapped live decryption).
 	disableStreamOverlap bool
+	// lowPressure caps speculative track lookahead to 1 for shared or
+	// rate-limited hosted deployments.
+	lowPressure bool
 	// lyricsTokens remembers recently validated media-user-tokens across jobs
 	// so genuine lyrics 404s avoid falling back to the native engine twice.
 	lyricsTokens *lyricsTokenState
@@ -233,10 +236,19 @@ func (d *Downloader) withConfig(cfg config.Config) *Downloader {
 	return &clone
 }
 
+// SetLowPressure enables conservative single-track download lookahead for
+// shared or rate-limited hosted deployments. Call before starting jobs.
+func (d *Downloader) SetLowPressure(on bool) {
+	d.lowPressure = on
+}
+
 // trackLookaheadLimit bounds how many track goroutines one job runs at once so
 // large playlists do not spawn hundreds of goroutines pinning covers and
 // queuing metadata requests far ahead of the download/decrypt pools.
 func (d *Downloader) trackLookaheadLimit() int {
+	if d.lowPressure {
+		return 1
+	}
 	return max(d.cfg.Download.MaxParallelDownloads+config.MaxParallelDecrypts+4, 8)
 }
 

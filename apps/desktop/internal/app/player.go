@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -463,6 +464,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 		controls := listening.Controls{
 			Commands: s.commands, Volume: s.volume, Preferences: s.preferences, LyricLanguage: language,
 			BypassResolverCache: s.clearResolver.Load,
+			NoPrefetch:          os.Getenv("BROWSER_LOW_PRESSURE") == "1",
 		}
 		err := lib.Play(ctx, start, controls, func(st listening.Status) {
 			post(func() {
