@@ -92,7 +92,7 @@ func (a *App) playerQueue() {
 	c := ui.Current()
 	index := ui.NewMemo(func() int { return p.status.Get().Index })
 	ui.DynamicOn(func() playbackQueueLayout {
-		r := playbackQueueLayout{compact: c.Size().Get().Height < 720}
+		r := playbackQueueLayout{compact: c.Size().Get().Height < 720 || c.Size().Get().Width < 500}
 		q := p.order.Get()
 		for i, t := range q {
 			if i == 0 {
@@ -108,6 +108,9 @@ func (a *App) playerQueue() {
 		font, pitch := float32(17), float32(56)
 		if layout.compact {
 			font, pitch = 14, 43
+		}
+		if c.Size().Get().Width < 500 {
+			font, pitch = 13, 40
 		}
 		if layout.artwork || layout.artists {
 			pitch += 12

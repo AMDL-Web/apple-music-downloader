@@ -78,7 +78,7 @@ func (a *App) playerSlot(gap ui.Element) {
 					a.playerIdentity(38)
 					// Center the full close target on the title line, above Queue.
 					playerButton("stop", locales.PlayerStop(), icCross, func() { p.Send("stop", 0) }).
-						Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)))
+						Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)), s.When(a.isTouch, s.Opacity(.82)))
 				})
 				ui.Row().Style(s.Width(s.Fill)).Children(func() { p.playerSlider(miniTimeline) })
 				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
@@ -219,7 +219,14 @@ func (a *App) playerTitleSlot(sidebar func() bool, tc *titleClearance) {
 		s.Top(0), s.Left(0), s.Right(0),
 		s.Height(func() s.Length { return s.Px(max(52, bar.Get().Height)) }),
 	).PassThrough(true).Children(func() {
-		ui.Show(func() bool { return p.active() && !sidebar() && !a.isPhone() }, func() {
+		ui.Show(func() bool {
+			if !p.active() || sidebar() || a.isPhone() {
+				return false
+			}
+			// Below this width the title slot cannot keep identity and transport
+			// controls legible. Let the title bar remain entirely uncluttered.
+			return winSize.Get().Width-(toggleRight(bar.Get())+titlePlayerGap)-bar.Get().Right-captionGap >= 120
+		}, func() {
 			init := ui.Untrack(target.Get)
 			animX := ui.NewAnimated(init.x, ui.Animation{})
 			animW := ui.NewAnimated(init.w, ui.Animation{})

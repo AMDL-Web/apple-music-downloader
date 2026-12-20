@@ -566,6 +566,7 @@ func (a *App) qualityBadge() {
 			// keeps just the children with an exit, so fade the whole card there.
 			panel.Style(a.fadeMotion(fadeEnter))
 			card := ui.Column().Key("player-quality-popover").Style(
+				s.MaxWidth(func() s.Length { return s.Px(max(120, ui.Current().Size().Get().Width-24)) }),
 				s.Padding(5), s.Gap(2), s.Radius(15),
 				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
@@ -664,7 +665,10 @@ func (a *App) qualityOuterMenu(openMore func()) {
 			}
 		}
 
-		ui.Column().Style(s.MinWidth(256), s.Gap(2)).Children(func() {
+		ui.Column().Style(s.MinWidth(256), s.MaxWidth(func() s.Length {
+			w := ui.Current().Size().Get().Width
+			return s.Px(max(120, w-24))
+		}), s.Gap(2)).Children(func() {
 			for _, item := range outer {
 				it := item
 				isActive := it.Slot == activeSlot && (it.Slot != playerstate.SlotLocal || it.LocalIndex == activeLocal)
@@ -764,7 +768,10 @@ func (a *App) qualityMoreEditor(goBack func()) {
 
 	boxH := ui.AnimateTo(func() float32 { return blocks().height() }, orderMotion)
 
-	ui.Column().Key("player-more-codecs-view").Style(s.Width(316), s.Gap(4)).Children(func() {
+	ui.Column().Key("player-more-codecs-view").Style(s.Width(316), s.MaxWidth(func() s.Length {
+		w := c.Size().Get().Width
+		return s.Px(max(120, min(316, w-24)))
+	}), s.Gap(4)).Children(func() {
 		ui.Row().Style(s.Height(28), s.Padding(0, 2), s.Align(s.Center)).Children(func() {
 			back := ui.ButtonBase().Key("player-more-codecs-back").Label(locales.PlayerMoreCodecs()).OnClick(goBack).Style(
 				s.Height(26), s.Padding(0, 8, 0, 4), s.Gap(4), s.Radius(8), s.Align(s.Center),

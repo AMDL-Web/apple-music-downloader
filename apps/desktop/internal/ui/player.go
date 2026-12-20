@@ -972,7 +972,8 @@ func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func
 	current := func() bool { return p.Current().ID == id && (entry == "" || p.Current().Entry == entry) }
 	playing := func() bool { return current() && p.playing.Get() }
 	b := ui.ButtonBase().Key("play-"+id).Style(s.Position(s.Absolute), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(current, s.Opacity(1)))
+		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)),
+		s.When(a.isTouch, s.Opacity(.86)), s.When(current, s.Opacity(1)))
 	var hovered *ui.Signal[bool]
 	iconSize := float32(17)
 	if entry != "" {
