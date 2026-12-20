@@ -1448,5 +1448,7 @@
   "ruleBundleChainTests": "串联测试",
   "ruleImportedCount": "已导入 {count} 条规则",
   "ruleDuplicateEntry": "操作 {index} 存在重复键：{key}",
-  "ruleListJSONOnly": "含分号或首尾空格，请在 JSON 模式编辑"
+  "ruleListJSONOnly": "含分号或首尾空格，请在 JSON 模式编辑",
+  "settingsRequiresLocalAccount": "需要登录本地账号。",
+  "fieldLocalAccountOnly": "仅本地账号"
 }

@@ -8,7 +8,7 @@ import { html, useEffect, useRef, useState } from '../ui/preact.js';
 import { probeStorage, putConfig } from '../api.js';
 import { invalidateStatus } from '../ui/system-status.js';
 import { lyricsFileSwitch, lyricsExtrasMode, lyricsExtrasList } from '../lib/lyrics-settings.js';
-import { FIELD_GROUP_LABELS, sectionFields, fieldDisabled, fieldByKey } from '../lib/settings.js';
+import { FIELD_GROUP_LABELS, sectionFields, fieldDisabled, fieldByKey, localAccountMissing } from '../lib/settings.js';
 import { crossFieldWarningAction } from '../lib/settings-draft.js';
 import { SETTINGS_GROUPS } from '../lib/settings-sections.js';
 import { bytes, absTime } from '../lib/format.js';
@@ -45,7 +45,7 @@ export const groupDomId = (id) => `settings-group-${id}`;
  * errors, warnings, setValue, revert, showKeys. `after` maps a key to a
  * line under its row.
  */
-function FieldRows({ fields, form, after = {}, layout = '' }) {
+function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = false }) {
   if (fields.length === 0) return null;
   return html`<div class=${`field-list ${layout}`}>
     ${fields.map((f) => {
@@ -55,10 +55,22 @@ function FieldRows({ fields, form, after = {}, layout = '' }) {
         (f.key === 'download.lossless_format' || f.key === 'download.embed_cover_format') &&
         Boolean(form.warnings[f.key]) &&
         typeof form.dismissFlacPngWarning === 'function';
+      let field = f;
+      if (f.key === 'download.media_cdn_auto' && form.valueOf(f.key) && form.mediaCDNStatus) {
+        field = { ...f, help: mediaCDNHelp(form.mediaCDNStatus) };
+      } else if (noLocalAccount && (f.key === 'library_sync.enabled' || f.key === 'download.radio_duration_seconds')) {
+        field = { ...f, help: 'Requires a local account.' };
+      } else if (noLocalAccount && f.key === 'download.quality_priority' && Array.isArray(f.options)) {
+        field = {
+          ...f,
+          options: f.options.map((o) =>
+            o.value === 'aac-classic' ? { ...o, dim: true, note: 'Local account only', hint: 'Requires a local account.' } : o,
+          ),
+        };
+      }
       return html`<${SettingsField}
         key=${f.key}
-        field=${f.key === 'download.media_cdn_auto' && form.valueOf(f.key) && form.mediaCDNStatus
-          ? { ...f, help: mediaCDNHelp(form.mediaCDNStatus) } : f}
+        field=${field}
         value=${form.valueOf(f.key)}
         probeToken=${f.probeTarget === 'remote_wrapper' ? form.valueOf('wrapper.token') : undefined}
         losslessFormat=${f.type === 'template' ? form.valueOf('download.lossless_format') : undefined}
@@ -69,7 +81,7 @@ function FieldRows({ fields, form, after = {}, layout = '' }) {
         onDismissWarning=${canDismissWarn ? form.dismissFlacPngWarning : null}
         showKeys=${form.showKeys}
         lockedBy=${lockedBy}
-        disabled=${fieldDisabled(f.key, form.valueOf) || Boolean(lockedBy)}
+        disabled=${fieldDisabled(f.key, form.valueOf, { noLocalAccount }) || Boolean(lockedBy)}
         after=${after[f.key]}
         onChange=${(v) => form.setValue(f.key, v)}
         onRevert=${() => form.revert(f.key)}
@@ -329,6 +341,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
         : html`<${ErrorNote} title="Couldn't load the settings" error=${cfg.error} onRetry=${onRetry} />`;
   // Until the configuration answers, each list of rows holds a skeleton line
   // per field; a failed read says so once, in place of the first list.
+  const missingLocal = localAccountMissing(st);
   let told = false;
   const fieldRows = (list, after, layout) => {
     if (failed) {
@@ -337,7 +350,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
       return failed;
     }
     if (!cfg.loaded) return list.length ? html`<${SkeletonRows} n=${Math.min(list.length, 6)} kind="line" />` : null;
-    return html`<${FieldRows} fields=${list} form=${form} after=${after} layout=${layout} />`;
+    return html`<${FieldRows} fields=${list} form=${form} after=${after} layout=${layout} noLocalAccount=${missingLocal} />`;
   };
 
   const members = (group) => fields.filter((f) => f.group === group);
@@ -421,7 +434,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
     case 'library_sync':
       return html`${block('automatic')}
         <${SyncAccountLines} sync=${st.librarySync && st.librarySync.data} /><${SyncResetAction} sync=${st.librarySync && st.librarySync.data} disabled=${offline} />
-        ${block('updates', 'setting-columns', {}, html`<p class="field-help">Set either interval to 0 to stop that schedule.</p>`)}`;
+        ${block('updates', 'setting-columns', {}, html`<p class="field-help">${missingLocal ? 'Requires a local account.' : 'Set either interval to 0 to stop that schedule.'}</p>`)}`;
     case 'hooks': {
       return html`<${FactRows} section="hooks" system=${sys} pending=${sysPending} showKeys=${form.showKeys} />
         <${HooksPanel} hooks=${st.hooks && st.hooks.data} outcomes=${st.stats && st.stats.data ? st.stats.data.hooks : []} now=${now} offline=${offline} />`;

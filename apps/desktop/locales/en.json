@@ -4039,5 +4039,7 @@
       }
     }
   },
-  "ruleListJSONOnly": "Contains semicolons or edge spaces — edit in JSON mode"
+  "ruleListJSONOnly": "Contains semicolons or edge spaces — edit in JSON mode",
+  "settingsRequiresLocalAccount": "Requires a local account.",
+  "fieldLocalAccountOnly": "Local account only"
 }

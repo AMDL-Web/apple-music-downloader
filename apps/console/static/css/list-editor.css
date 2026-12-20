@@ -94,6 +94,16 @@
   line-height: var(--lh-14);
 }
 
+.list-item[data-dim] {
+  opacity: 0.5;
+}
+
+.list-note {
+  margin-left: var(--s-2);
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+
 .list-grip {
   display: flex;
   color: var(--text-secondary);

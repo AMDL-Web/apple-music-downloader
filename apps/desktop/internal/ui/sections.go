@@ -153,7 +153,12 @@ func (a *App) sectionFields(id string) {
 					})
 				default:
 					if g == "Library" {
-						settingsHelp(locales.FieldGroupSyncHint)
+						settingsHelp(func() string {
+							if a.localAccountMissing() {
+								return locales.SettingsRequiresLocalAccount()
+							}
+							return locales.FieldGroupSyncHint()
+						})
 					}
 					settingsGroup("fields-"+g, func() {
 						if id == "quality" && g == "" {

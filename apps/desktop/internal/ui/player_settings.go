@@ -63,11 +63,13 @@ func (a *App) playbackChoice(key, title, current string, choices []settingsChoic
 }
 
 func (a *App) playbackSwitch(key, title string, help func() string, initial bool, edit func(*mode.Settings, bool)) {
-	settingsRow(title, help, func() {
-		on := ui.NewSignal(initial)
-		toggle("player-"+key, on, title).OnChange(func() {
-			a.changePlayback(func(next *mode.Settings) { edit(next, on.Peek()) })
-		})
+	a.playbackSwitchDisabled(key, title, help, initial, nil, edit)
+}
+
+func (a *App) playbackSwitchDisabled(key, title string, help func() string, initial bool, disabled func() bool, edit func(*mode.Settings, bool)) {
+	on := ui.NewSignal(initial)
+	settingsSwitchDynamic("player-"+key, on, title, help, disabled).OnChange(func() {
+		a.changePlayback(func(next *mode.Settings) { edit(next, on.Peek()) })
 	})
 }
 
@@ -131,7 +133,12 @@ func (a *App) streamSettings() {
 				})
 			})
 		}
-		a.playbackSwitch("history", locales.PlayerHistory(), locales.PlayerHistoryHelp, a.Settings.ListeningHistory,
+		a.playbackSwitchDisabled("history", locales.PlayerHistory(), func() string {
+			if a.localAccountMissing() {
+				return locales.SettingsRequiresLocalAccount()
+			}
+			return locales.PlayerHistoryHelp()
+		}, a.Settings.ListeningHistory, a.localAccountMissing,
 			func(s *mode.Settings, v bool) { s.ListeningHistory = v })
 	})
 }
