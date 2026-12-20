@@ -199,6 +199,7 @@ func (l *Library) bindLocal(ctx context.Context, cancel context.CancelFunc, sess
 		}
 		session.ctx, session.scope = owner.ctx, owner.binding.Scope()
 		session.resolve = func(ctx context.Context, req playback.Request, refresh bool) (*playback.Stream, error) {
+			started := time.Now()
 			s, err := b.session(ctx, owner, commands.BypassResolverCache != nil && commands.BypassResolverCache())
 			if err != nil {
 				return nil, err
@@ -209,6 +210,21 @@ func (l *Library) bindLocal(ctx context.Context, cancel context.CancelFunc, sess
 			st, err := s.Resolve(ctx, req)
 			if err != nil {
 				return nil, err
+			}
+			if l.Log != nil {
+				l.Log.Debug("player resolve",
+					"mode", "local",
+					"resolve_ms", time.Since(started).Milliseconds(),
+					"quality", sanitizeEnum(st.Quality),
+					"requested_quality", sanitizeEnum(st.RequestedQuality),
+					"fallback", sanitizeEnum(string(st.FallbackReason)),
+					"codec", sanitizeEnum(st.Codec),
+					"sample_rate", st.SampleRate,
+					"bit_depth", st.BitDepth,
+					"bitrate", st.BitRate,
+					"ahead", req.Ahead,
+					"refresh", refresh,
+				)
 			}
 			return bindStream(st, s.HTTPClient()), nil
 		}

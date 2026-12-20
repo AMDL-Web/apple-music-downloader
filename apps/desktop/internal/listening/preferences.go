@@ -63,6 +63,7 @@ func (src *source) signal(path player.SignalPath) playerstate.Signal {
 		BitDepth: path.Decoded.BitDepth, SampleRate: path.Decoded.SampleRate,
 		Quality: path.Quality, Fallback: string(path.FallbackReason),
 		SpatialLayout: string(path.Decoded.Spatial), HeadTracking: path.HeadTracking,
+		Cached: path.Cached,
 	}
 	if rest, ok := strings.CutPrefix(path.Quality, localQuality+"/"); ok {
 		s.Quality = localQuality

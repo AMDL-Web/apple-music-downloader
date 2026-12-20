@@ -3,6 +3,7 @@ package listening
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"runtime"
 	"slices"
 	"sync"
@@ -126,7 +127,7 @@ type Controls struct {
 
 // execute borrows the bound session. Keep it valid through Close so the
 // SDK can deliver the last stop before the host retires this queue.
-func execute(ctx context.Context, session player.Session, start Start, commands Controls, report func(Status)) error {
+func execute(ctx context.Context, session player.Session, log *slog.Logger, start Start, commands Controls, report func(Status)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -146,6 +147,20 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 	}
 	p, err := player.New(src,
 		player.WithActivity(sink),
+		player.WithRetry(2, func(ev player.RetryEvent) {
+			if log == nil {
+				return
+			}
+			log.Warn("player transfer retry",
+				"attempt", ev.Attempt,
+				"offset_bytes", ev.Offset,
+				"reason", ev.Cause.Code,
+				"status", ev.Cause.Status,
+				"retryable", ev.Cause.Retryable,
+				"refresh", ev.Refresh,
+				"delay_ms", ev.Delay.Milliseconds(),
+			)
+		}),
 		player.WithQualityFor(func(song amsdk.Song) (string, playback.QualityPolicy) {
 			if ov := src.override.Load(); ov != nil && ov.song == song.CatalogID && playerstate.IsPlayableOnlineSlot(ov.sw.Slot) {
 				if ov.strict {
@@ -440,12 +455,14 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 				engine.PrepareSeek(token, pos)
 			}}
 		}
+		buffered, _ := p.Engine().Downloaded()
 		st := Status{
 			SeekTarget:  target,
 			Spatial:     spatialCtrl,
 			SelectionID: selectionID,
 			PrefetchID:  s.PrefetchID,
-			ID:          s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing, Loading: s.Loading || s.Starved,
+			ID:          s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing,
+			Loading: s.Loading || s.Starved, Starved: s.Starved, Buffered: buffered,
 			Ended: s.Ended, Position: s.Position, Duration: s.Duration, Volume: s.Volume,
 			Shuffle: q.shuffle, Repeat: int(s.Repeat),
 			Details: details, DeviceUnavailable: unavailable,

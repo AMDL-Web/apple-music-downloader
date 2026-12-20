@@ -138,7 +138,7 @@ func (l *Library) Play(parent context.Context, start Start, commands Controls, r
 
 	follow, wait := followLyrics(ctx, session.allowed, commands.LyricLanguage, session.newQueue, session.lookup, lines)
 	defer func() { cancel(); wait() }()
-	return execute(ctx, session, start, commands, func(st Status) {
+	return execute(ctx, session, l.Log, start, commands, func(st Status) {
 		if e := st.Activity; e != nil {
 			if session.record != nil && session.allowed[e.ID] {
 				ev := *e

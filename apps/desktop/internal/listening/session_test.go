@@ -41,7 +41,7 @@ func runQueue(t *testing.T, session player.Session, start Start) *runningQueue {
 	}
 	go func() {
 		controls := Controls{Commands: r.commands, Preferences: r.preferences, Volume: r.volume}
-		r.err = execute(ctx, session, start, controls, func(st Status) { r.status <- st })
+		r.err = execute(ctx, session, nil, start, controls, func(st Status) { r.status <- st })
 		close(r.status)
 	}()
 	t.Cleanup(func() {

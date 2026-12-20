@@ -242,6 +242,52 @@ func TestPlaybackCommandsSurviveDiagnosticsExport(t *testing.T) {
 	}
 }
 
+func TestPlaybackLogDistinguishesBufferingAndSanitizesFormat(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	logs := newClientLogging("")
+	defer logs.Close()
+	a := &App{clientLogs: logs, log: logs.Logger}
+
+	opening := listening.Status{ID: "987654321", Loading: true}
+	playing := listening.Status{
+		ID: "987654321", Playing: true, Codec: "alac", Buffered: 0.12,
+		Signal: playerstate.Signal{Quality: "hires", Fallback: "unavailable", SampleRate: 96000, BitDepth: 24, Cached: false},
+	}
+	starved := playing
+	starved.Loading = true
+	starved.Starved = true
+	starved.Signal.Quality = "https://secret.example/bad"
+	starved.Signal.Fallback = "secret-reason"
+
+	a.logPlayback(listening.Status{}, opening)
+	a.logPlayback(opening, playing)
+	a.logPlayback(playing, starved)
+
+	trace := a.formatDesktopLog("")
+	for _, want := range []string{
+		"state=loading",
+		"state=playing",
+		"state=buffering",
+		"quality=hires",
+		"fallback=unavailable",
+		"sample_rate=96000",
+		"bit_depth=24",
+		"buffered_pct=12",
+		"quality=other",
+		"fallback=other",
+	} {
+		if !strings.Contains(trace, want) {
+			t.Errorf("missing %q in desktop.log:\n%s", want, trace)
+		}
+	}
+	for _, secret := range []string{"987654321", "secret.example", "secret-reason"} {
+		if strings.Contains(trace, secret) {
+			t.Fatalf("leaked %q in desktop.log:\n%s", secret, trace)
+		}
+	}
+}
+
 func TestPlayerVolumeDragCannotStarveTransport(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
