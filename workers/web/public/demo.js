@@ -20,6 +20,7 @@ const query = new URLSearchParams(location.search);
 let builds = [], active = null, last = {}, running = false, updatePrompt = false;
 let slideIndex = 0, maxReached = 0, totalSlides = 4;
 let pageTitle = "AMDL Web", defaultWispSetting = "same-origin", seedConfig = null;
+let lowPressure = false, wrapperUrl = "";
 
 function resolveDefaultWisp() {
   if (!defaultWispSetting || defaultWispSetting === "disabled") return "disabled";
@@ -359,6 +360,8 @@ async function bootApp(database) {
     cacheName,
     backendCacheKey: b.split ? backendCacheKey(b) : "",
     seedConfig,
+    lowPressure,
+    wrapperUrl,
     current: b.id, apply, clear, welcome: () => leave("/?welcome"),
     versions: builds.map(v => ({
       id: v.id,
@@ -441,6 +444,8 @@ async function init() {
   const state = readStaticState();
   if (state?.title) pageTitle = state.title;
   if (state && typeof state.wispUrl === "string") defaultWispSetting = state.wispUrl;
+  if (state && typeof state.lowPressure === "boolean") lowPressure = state.lowPressure;
+  if (state && typeof state.wrapperUrl === "string") wrapperUrl = state.wrapperUrl;
   if (state && state.seedConfig && typeof state.seedConfig === "object") seedConfig = state.seedConfig;
   builds = state?.builds?.length ? state.builds : await versions();
   let clearDB, start;

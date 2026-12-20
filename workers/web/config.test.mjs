@@ -9,6 +9,8 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.deepEqual(selfHosted.channels, ["stable"]);
   assert.equal(selfHosted.wisp.enabled, true);
   assert.equal(selfHosted.wisp.url, "same-origin");
+  assert.equal(selfHosted.lowPressure, false);
+  assert.equal(selfHosted.wrapperUrl, "");
   assert.deepEqual(selfHosted.wisp.allowedHosts, ["*.apple.com", "s.mzstatic.com"]);
   assert.deepEqual(selfHosted.wisp.allowedOrigins, ["same-origin"]);
 
@@ -20,6 +22,8 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(demo.bucket, "amdl-demo-builds");
   assert.deepEqual(demo.channels, ["stable", "rc", "main"]);
   assert.equal(demo.wisp.url, "same-origin");
+  assert.equal(demo.lowPressure, true);
+  assert.equal(demo.wrapperUrl, "https://wrapper-demo.amdl.dev");
 });
 
 test("Wisp host and origin rules accept valid patterns and reject dangerous wildcards", () => {
@@ -104,4 +108,17 @@ test("origin and zone must be paired; disabled Wisp normalizes to explicit disab
   assert.equal(wispExternal.wisp.url, "wss://relay.example.com/wisp/");
 
   assert.throws(() => validateInstanceConfig({ ...base, wisp: { enabled: false, url: "same-origin" } }), /cannot be "same-origin"/);
+
+  const withWrapper = validateInstanceConfig({ ...base, lowPressure: true, wrapperUrl: "https://wrapper-demo.amdl.dev/" });
+  assert.equal(withWrapper.lowPressure, true);
+  assert.equal(withWrapper.wrapperUrl, "https://wrapper-demo.amdl.dev");
+  for (const bad of [
+    "https://secret@wrapper.example.com",
+    "https://user:pass@wrapper.example.com",
+    "wss://wrapper.example.com",
+    "https://wrapper.example.com/?token=abc",
+    "https://wrapper.example.com/#frag",
+  ]) {
+    assert.throws(() => validateInstanceConfig({ ...base, wrapperUrl: bad }), /credential-free http\(s\) URL/);
+  }
 });

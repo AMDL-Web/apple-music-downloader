@@ -446,6 +446,8 @@
       cacheName: demo && demo.cacheName ? demo.cacheName : "",
       backendCacheKey: demo && demo.backendCacheKey ? demo.backendCacheKey : "",
       seedConfig: demo && demo.seedConfig ? JSON.stringify(demo.seedConfig) : "",
+      lowPressure: !!(demo && demo.lowPressure),
+      wrapperUrl: demo && typeof demo.wrapperUrl === "string" ? demo.wrapperUrl : "",
       dirHandle: dir.handle || null,
       dirState: dir.state,
       dirSupported: dirSupported,
@@ -463,6 +465,9 @@
   if (window.__amdlDemo) {
     go.env.BROWSER_DEMO = "1";
     go.env.BROWSER_WISP_URL = window.__amdlDemo.wisp || "";
+    if (window.__amdlDemo.lowPressure) {
+      go.env.BROWSER_LOW_PRESSURE = "1";
+    }
   } else if (defaultWispURL && defaultWispURL !== "{{WISP_URL}}") {
     go.env.BROWSER_WISP_URL = defaultWispURL;
   }

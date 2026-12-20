@@ -9,6 +9,8 @@ const DEFAULT_INSTANCE = Object.freeze({
   repoUrl: "https://github.com/AMDL-Web/apple-music-downloader",
   onboarding: "privacy",
   channels: ["stable", "rc", "main"],
+  lowPressure: false,
+  wrapperUrl: "",
   wisp: {
     enabled: true,
     url: "same-origin",
@@ -202,8 +204,14 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
   const buildSectionHTML = renderBuildSection(headRows, olderRows, historyHidden, statusText, t);
   const githubHTML = renderGithubLink(cfg.repoUrl, t);
   const allowlistSummary = (cfg.wisp.allowedHosts || DEFAULT_INSTANCE.wisp.allowedHosts).join(", ");
-  const isPrivacyWalkthrough = cfg.onboarding === "privacy";
+  const wrapperHost = (() => {
+    if (!cfg.wrapperUrl) return "";
+    try { return new URL(cfg.wrapperUrl).host; } catch { return ""; }
+  })();
+  const dep2Title = wrapperHost ? t("depTitle2Proxy") : t("depTitle2");
+  const dep2Body = wrapperHost ? t("depBody2Proxy", wrapperHost) : t("depBody2");
 
+  const isPrivacyWalkthrough = cfg.onboarding === "privacy";
   const tabs = isPrivacyWalkthrough
     ? [t("tabOverview"), t("tabPrivacy"), t("tabRelay"), t("tabDeploy")]
     : [t("tabDeploy")];
@@ -281,7 +289,7 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
           </header>
           <div class="fact-list">
             ${renderFact("globe", "accent", t("depTitle1"), t("depBody1"))}
-            ${renderFact("server", "muted", t("depTitle2"), t("depBody2"))}
+            ${renderFact("server", "muted", dep2Title, dep2Body)}
           </div>
           ${cfg.repoUrl ? `<nav class="source-links" aria-label="Source code">
             <a href="${escapeHTML(repoBase)}" target="_blank" rel="noopener noreferrer">${escapeHTML(t("linkRepo"))}</a>
@@ -311,6 +319,8 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
     mode: cfg.mode,
     onboarding: cfg.onboarding,
     wispUrl: cfg.wisp.url,
+    lowPressure: !!cfg.lowPressure,
+    wrapperUrl: cfg.wrapperUrl || "",
     seedConfig: cfg.seedConfig || null,
   };
 

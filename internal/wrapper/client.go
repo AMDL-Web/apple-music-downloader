@@ -162,6 +162,7 @@ type Client struct {
 	remoteRegionsKnown bool
 	remoteProbeAt      time.Time
 	oldRemotes         []*amwrapper.Client
+	maxRemoteParallel  int
 
 	// Test seams (nil in production, where calls go to c.mgr / time.Now).
 	localAccountsFn         func() []amcore.AccountInfo
@@ -418,11 +419,12 @@ func (c *Client) observeError(ctx context.Context, selector string, err error) {
 // OpenOptions configures Open for the in-process native Apple Music engine and
 // optional remote wrapper compatibility backend.
 type OpenOptions struct {
-	KeyCacheDir string
-	MigrateFrom string
-	HTTPClient  *http.Client
-	AMPClient   *ampapi.Client
-	Wrapper     config.WrapperConfig
+	KeyCacheDir       string
+	MigrateFrom       string
+	HTTPClient        *http.Client
+	AMPClient         *ampapi.Client
+	Wrapper           config.WrapperConfig
+	MaxRemoteParallel int
 }
 
 // PlaybackRouteObserver receives pooled playback routing events (same-region
@@ -510,7 +512,7 @@ func Open(stateDir string, opts OpenOptions) (*Client, error) {
 	if opts.MigrateFrom != "" {
 		migrateLegacyHiroAccounts(opts.MigrateFrom, stateDir)
 	}
-	c := &Client{}
+	c := &Client{maxRemoteParallel: opts.MaxRemoteParallel}
 	mgr, err := amcore.Open(stateDir, amcore.ManagerOptions{
 		KeyCacheDir:     opts.KeyCacheDir,
 		HTTPClient:      opts.HTTPClient,
@@ -554,11 +556,15 @@ func (c *Client) ConfigureRemote(cfg config.WrapperConfig) error {
 		if c.mgr != nil {
 			ks = c.mgr.KeyStore()
 		}
+		dataLimit := config.MaxParallelWrapperRequests
+		if c.maxRemoteParallel > 0 {
+			dataLimit = c.maxRemoteParallel
+		}
 		rc, err := amwrapper.NewClient(amwrapper.Config{
 			Address:   norm.Address,
 			Token:     norm.Token,
 			Timeout:   norm.Timeout(),
-			DataLimit: config.MaxParallelWrapperRequests,
+			DataLimit: dataLimit,
 			KeyStore:  ks,
 		})
 		if err != nil {

@@ -154,6 +154,13 @@ const strings = {
     "設定で Wrapper の URL と鍵を入力した場合のみ有効になり、ブラウザから直結します。",
     "Only active if you configure your own Wrapper URL and token, connected directly.",
   ],
+  depTitle2Proxy: ["共享演示解密代理", "共享示範解密代理", "共有デモ用復号プロキシ", "Shared demo decrypt proxy"],
+  depBody2Proxy: [
+    "默认预填限流演示代理（%），不经过账号密钥，可随时在设置中关闭或替换。",
+    "預設預填限流示範代理（%），不經帳號金鑰，可隨時在設定中關閉或替換。",
+    "レート制限付きデモ代理（%）を既定設定。設定でいつでも無効化・変更できます。",
+    "Pre-filled with rate-limited proxy (%) so you can try playback; disable or swap anytime.",
+  ],
   linkRepo: ["主仓库源码", "主儲存庫原始碼", "リポジトリ", "Repository"],
   linkWisp: ["Wisp 中继源码", "Wisp 中繼原始碼", "Wisp リレー", "Wisp relay"],
   linkDemo: ["边缘模板源码", "邊緣模板原始碼", "エッジテンプレート", "Edge template"],

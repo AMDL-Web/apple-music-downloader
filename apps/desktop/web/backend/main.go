@@ -90,18 +90,32 @@ func (b *bridge) runServer() {
 		}
 	}
 
+	lowPressure := os.Getenv("BROWSER_LOW_PRESSURE") == "1"
+	parallelDownloads := "2"
+	if lowPressure {
+		parallelDownloads = "1"
+	}
+	initSeeds := []config.Seed{
+		{Key: "download.max_running_jobs", Value: "1"},
+		{Key: "download.max_parallel_downloads", Value: parallelDownloads},
+	}
+	if wrapperURL := strings.TrimSpace(os.Getenv("BROWSER_WRAPPER_URL")); wrapperURL != "" {
+		initSeeds = append(initSeeds,
+			config.Seed{Key: "wrapper.enabled", Value: "true"},
+			config.Seed{Key: "wrapper.address", Value: wrapperURL},
+		)
+	}
+
 	var readyOnce sync.Once
 	for {
 		err := server.Run(ctx, server.Options{
-			LocalMode:  true,
-			InProcOnly: true,
-			// Keep one job with two overlapping transfers on first launch;
-			// optional hosted portable seedConfig overlays these on fresh DB
-			// init, and saved user choices always win on subsequent startups.
-			Init: []config.Seed{
-				{Key: "download.max_running_jobs", Value: "1"},
-				{Key: "download.max_parallel_downloads", Value: "2"},
-			},
+			LocalMode:   true,
+			InProcOnly:  true,
+			LowPressure: lowPressure,
+			// Keep one job with bounded transfers on first launch; optional
+			// hosted portable seedConfig overlays these on fresh DB init, and
+			// saved user choices always win on subsequent startups.
+			Init:              initSeeds,
 			SeedPortableJSON:  []byte(strings.TrimSpace(os.Getenv("BROWSER_SEED_CONFIG"))),
 			DatabasePath:      path.Join(dataDir, "amdl.db"),
 			LocalDownloadsDir: musicDir,
