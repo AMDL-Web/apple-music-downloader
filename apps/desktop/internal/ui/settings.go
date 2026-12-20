@@ -657,6 +657,14 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 			delete(f.tops, p.id)
 		}
 	})
+	if p.id != "" && p.id != "connection" {
+		// Clip non-edge sections with a square hardware scissor so off-screen
+		// sections cache O(1) ink bounds and skip painting during scroll.
+		// NoShrink prevents flex-shrink rounding triggered by non-visible
+		// overflow. Leave Status board (planet outer glow) and Connection
+		// (edge-aligned mode cards and "Setup checks" focus rings) unclipped.
+		sec.Style(style.Overflow(style.Clip), style.NoShrink(true))
+	}
 	sec.Children(func() {
 		ui.Row().Style(style.Height(settingsHeadingHeight), style.Gap(10), style.Align(style.Center)).Children(func() {
 			ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
