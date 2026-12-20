@@ -232,6 +232,40 @@ test("artwork worker multiplexes pooled requests with transferable RGBA pixels a
   assert.ok(px[0] >= 63 && px[0] <= 65, "expected premultiplied channel");
 });
 
+test("artwork worker closes bitmap and preview when postMessage transfer throws", async () => {
+  const blob = new Blob(["test"]);
+  let bitmapClosed = 0;
+  let previewClosed = 0;
+  const bitmap = { width: 256, height: 256, close() { bitmapClosed++; } };
+  const preview = { width: 128, height: 128, close() { previewClosed++; } };
+  const replies = [];
+  let first = true;
+  const self = {
+    postMessage(value, transfer) {
+      if (first) {
+        first = false;
+        throw new Error("DataCloneError");
+      }
+      replies.push({ value, transfer });
+    },
+  };
+  vm.runInNewContext(source("artwork-worker.js"), {
+    self, WebAssembly: undefined, OffscreenCanvas: undefined,
+    async createImageBitmap(input) {
+      if (input === blob) return bitmap;
+      if (input === bitmap) return preview;
+      throw new Error("unexpected input");
+    },
+  });
+  await self.onmessage({ data: { id: 9, blob, options: {}, previewMaxSide: 128, opaque: false } });
+  assert.equal(bitmapClosed, 1);
+  assert.equal(previewClosed, 1);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].value.id, 9);
+  assert.equal(replies[0].value.bitmap, null);
+  assert.equal(replies[0].transfer, undefined);
+});
+
 test("app-boot.js transfers binary request bodies without base64 JSON encoding", async () => {
   const posted = [];
   class FakePort {

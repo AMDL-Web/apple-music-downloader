@@ -7,11 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"runtime"
 	"strings"
 	"time"
-
-	"amdl/internal/browserturn"
 )
 
 const sseBrowserYieldBudget = 4 * time.Millisecond
@@ -47,8 +44,8 @@ type StreamResult struct {
 // c.Watchdog (ErrWatchdog). A 204 answer, which the per-job stream sends once
 // a finished job has nothing left to deliver, returns Status 204 and no error.
 func (c *Client) Stream(ctx context.Context, path, cursor string, open func(), fn func(Event)) (StreamResult, error) {
-	if runtime.GOOS == "js" {
-		return c.streamWithYield(ctx, path, cursor, open, fn, sseBrowserYieldBudget, browserturn.Yield)
+	if c.StreamYield != nil {
+		return c.streamWithYield(ctx, path, cursor, open, fn, sseBrowserYieldBudget, c.StreamYield)
 	}
 	return c.streamWithYield(ctx, path, cursor, open, fn, 0, nil)
 }

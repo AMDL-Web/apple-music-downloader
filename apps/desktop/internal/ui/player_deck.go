@@ -218,7 +218,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		}
 		ui.Watch(func() streamProbeKey {
 			cur := p.Current()
-			st := p.State.Get()
+			st := p.status.Get()
 			return streamProbeKey{
 				expanded: p.expanded.Get(),
 				key:      trackStreamsKey(cur, st.ID),

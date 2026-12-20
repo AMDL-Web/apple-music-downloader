@@ -33,7 +33,7 @@ const (
 
 var (
 	// wallpaperCrossfade blends smoothly between consecutive Album Glass covers
-	// (or custom wallpapers) by compositing two static dithered layers.
+	// (or custom wallpapers) in full float32.
 	wallpaperCrossfade = ui.Animation{Duration: 460 * time.Millisecond, Ease: ui.EaseInOut}
 	// wallpaperReveal gently fades in the first wallpaper bitmap after async decode.
 	wallpaperReveal = ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.EaseOut}
@@ -889,19 +889,30 @@ func (a *App) wallpaperLayer() {
 		present := func(id wallID, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
 			pending.Set(&pendingCover{id, img, ent, initial})
 		}
-		ui.Effect(func() {
+		type readyKey struct {
+			req    *pendingCover
+			target wallTarget
+			blur   float32
+			rev    uint64
+		}
+		ui.Watch(func() readyKey {
 			req := pending.Get()
 			if req == nil {
+				return readyKey{}
+			}
+			return readyKey{
+				req:    req,
+				target: targetMemo.Get(),
+				blur:   blurMemo.Get(),
+				rev:    blurRev.Get(),
+			}
+		}, func(next, _ readyKey) {
+			req := next.req
+			if req == nil || req.id.mode != next.target.mode || req.id.key != next.target.key {
 				return
 			}
-			target := targetMemo.Get()
-			if req.id.mode != target.mode || req.id.key != target.key {
-				return
-			}
-			blur := blurMemo.Get()
-			if req.ent != nil && len(req.ent.small) > 0 && (blur > 0 || req.img == nil) {
-				_ = blurRev.Get()
-				if a.wallpapers.requestBlur(req.ent, blur, blurDone) == nil {
+			if req.ent != nil && len(req.ent.small) > 0 && (next.blur > 0 || req.img == nil) {
+				if a.wallpapers.requestBlur(req.ent, next.blur, blurDone) == nil {
 					return
 				}
 			}
@@ -1156,19 +1167,45 @@ func (a *App) wallpaperLayer() {
 					})
 				})
 			}, func() {
-				// Keep opacity outside each cache: advancing the fade composites a
-				// quad without invalidating either dithered shader result.
-				layer := func(key string, source *ui.Signal[*wallpaperEntry], current bool) {
-					canvas := ui.Box().Key(key).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
-					if current {
-						canvas.Style(ui.LiveOpacity(fadeAnim))
+				// True 16-bit blurred wallpaper + float32 crossfade/reveal + veil + IGN
+				// dither. Draw directly to the main pass while fading so every fade
+				// step stays float32-dithered without reallocating a cache FBO per frame;
+				// switch to a cached static layer once settled so steady frames pay zero
+				// shader cost.
+				fadeSettled := ui.NewMemo(func() bool {
+					return fadeAnim.Settled() && fadeAnim.Peek() >= 0.999
+				})
+				drawBlur16 := func(p *ui.Painter, r ui.Rect, values *shader.Values, currPair, prevPair *blur16Pair, veil style.Color, fade float32) {
+					if currPair == nil {
+						return
 					}
-					values := wallpaperBlur16Shader.NewValues().Float(wallpaperBlur16Fade, 1)
+					hasPrev := float32(0)
+					imgs := [4]*ui.Bitmap{currPair.hi, currPair.lo, currPair.hi, currPair.lo}
+					currMap := coverTexMap(r, currPair.hi)
+					prevMap := currMap
+					if prevPair != nil && fade < 0.999 {
+						hasPrev = 1
+						imgs[0], imgs[1] = prevPair.hi, prevPair.lo
+						prevMap = coverTexMap(r, prevPair.hi)
+					}
+					values.Color(wallpaperBlur16Veil, veil).
+						Float(wallpaperBlur16Fade, fade).
+						Float(wallpaperBlur16HasPrev, hasPrev).
+						Vec4(wallpaperBlur16PrevMap, prevMap[0], prevMap[1], prevMap[2], prevMap[3]).
+						Vec4(wallpaperBlur16CurrMap, currMap[0], currMap[1], currMap[2], currMap[3])
+					wallpaperBlur16Shader.Draw(p, r, shader.Options{Values: values, Images: imgs})
+				}
+				ui.Show(fadeSettled.Get, func() {
+					canvas := ui.Box().Key("wallpaper-blur16").Style(
+						style.Position(style.Absolute),
+						style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+					).Cache()
+					values := wallpaperBlur16Shader.NewValues()
 					var pair *blur16Pair
 					var veil style.Color
 					ui.Effect(func() {
 						_ = blurRev.Get()
-						ent := source.Get()
+						ent := currEntSig.Get()
 						next := a.wallpapers.requestBlur(ent, blurMemo.Get(), blurDone)
 						if next == nil && ent != nil {
 							return
@@ -1181,16 +1218,35 @@ func (a *App) wallpaperLayer() {
 						}
 					})
 					canvas.Draw(func(p *ui.Painter, r ui.Rect) {
-						if pair == nil {
-							return
-						}
-						m := coverTexMap(r, pair.hi)
-						values.Color(wallpaperBlur16Veil, veil).Vec4(wallpaperBlur16CurrMap, m[0], m[1], m[2], m[3])
-						wallpaperBlur16Shader.Draw(p, r, shader.Options{Values: values, Images: [4]*ui.Bitmap{pair.hi, pair.lo, pair.hi, pair.lo}})
+						drawBlur16(p, r, values, pair, nil, veil, 1)
 					})
-				}
-				ui.Show(func() bool { return prevEntSig.Get() != nil }, func() { layer("wallpaper-blur16-prev", prevEntSig, false) })
-				layer("wallpaper-blur16", currEntSig, true)
+				}, func() {
+					canvas := ui.Box().Key("wallpaper-blur16-fade").Style(
+						style.Position(style.Absolute),
+						style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+					)
+					values := wallpaperBlur16Shader.NewValues()
+					var currPair, prevPair *blur16Pair
+					var veil style.Color
+					ui.Effect(func() {
+						_ = blurRev.Get()
+						blur := blurMemo.Get()
+						ce := currEntSig.Get()
+						if next := a.wallpapers.requestBlur(ce, blur, blurDone); next != nil || ce == nil {
+							currPair = next
+						}
+						pe := prevEntSig.Get()
+						if nextPrev := a.wallpapers.requestBlur(pe, blur, blurDone); nextPrev != nil || pe == nil {
+							prevPair = nextPrev
+						}
+						veil = veilMemo.Get()
+						_ = fadeAnim.Get()
+						canvas.Repaint()
+					})
+					canvas.Draw(func(p *ui.Painter, r ui.Rect) {
+						drawBlur16(p, r, values, currPair, prevPair, veil, fadeAnim.Peek())
+					})
+				})
 			})
 		})
 	})

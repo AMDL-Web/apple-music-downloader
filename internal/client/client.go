@@ -46,6 +46,10 @@ type Client struct {
 	// RetryMin and RetryMax bound the backoff of the followers between
 	// failed attempts: 1 s doubling up to 30 s unless set.
 	RetryMin, RetryMax time.Duration
+	// StreamYield, when non-nil, is called periodically while scanning an SSE
+	// stream so single-threaded hosts (such as js/wasm) can yield between
+	// bursts without blocking animation frames.
+	StreamYield func(context.Context)
 }
 
 // New returns a client for the backend at base, such as

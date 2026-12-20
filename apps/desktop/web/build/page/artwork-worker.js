@@ -68,8 +68,10 @@ self.onmessage = async ({ data }) => {
   }
   const { id, blob, options, previewMaxSide, opaque } = data || {};
   const hasId = id !== undefined && id !== null;
+  let bitmap = null;
+  let preview = null;
   try {
-    const bitmap = await createImageBitmap(blob, options);
+    bitmap = await createImageBitmap(blob, options);
     if (!hasId) {
       self.postMessage(bitmap, [bitmap]);
       return;
@@ -109,7 +111,7 @@ self.onmessage = async ({ data }) => {
         const previewOpts = w >= h
           ? { resizeWidth: previewMaxSide, resizeQuality: "high" }
           : { resizeHeight: previewMaxSide, resizeQuality: "high" };
-        const preview = await createImageBitmap(bitmap, previewOpts);
+        preview = await createImageBitmap(bitmap, previewOpts);
         reply.preview = preview;
         reply.previewWidth = preview.width || pw;
         reply.previewHeight = preview.height || ph;
@@ -120,6 +122,8 @@ self.onmessage = async ({ data }) => {
     }
     self.postMessage(reply, transfer);
   } catch {
+    try { preview?.close?.(); } catch {}
+    try { bitmap?.close?.(); } catch {}
     self.postMessage(hasId ? { id, bitmap: null } : null);
   }
 };

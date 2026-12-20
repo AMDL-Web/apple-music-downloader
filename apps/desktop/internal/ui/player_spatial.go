@@ -642,8 +642,10 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			now := paint.Now()
 			mixNow := stage.mixSig.Peek()
 			hovNow := stage.hovered.Peek()
-			hoverChanged := hovNow != stage.lastChipHover
-			forceChips := mixNow != stage.lastChipMix || hoverChanged
+			prevHover := stage.lastChipHover
+			hoverChanged := hovNow != prevHover
+			mixChanged := mixNow != stage.lastChipMix
+			forceChips := mixChanged || hoverChanged
 			needAnim := stage.needsAnimation(playing)
 			if !fading && (forceChips || (needAnim && now.Sub(stage.lastChipPush) >= 50*time.Millisecond)) {
 				stage.lastChipPush = now
@@ -657,8 +659,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 					if stage.hasSnap && i < stage.lastSnap.Objects && stage.lastSnap.Object[i].IsLFE {
 						lvl = stage.lfeLevel
 					}
-					if (hoverChanged && (i == hovNow || i == stage.lastChipHover)) ||
-						(!hoverChanged && (mixNow != stage.lastChipMix || math.Abs(float64(lvl-stage.lastChipLevels[i])) >= 0.025)) {
+					if spatialChipNeedsRepaint(i, hovNow, prevHover, hoverChanged, mixChanged, lvl, stage.lastChipLevels[i]) {
 						stage.lastChipLevels[i] = lvl
 						stage.chipEls[i].Repaint()
 					}
@@ -973,7 +974,8 @@ func (a *App) spatialNonEC3Prompt(ec3Active, hasAtmos func() bool) {
 			s.Height(42), s.Padding(0, 18), s.Radius(21),
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.RGBA(0, 0, 0, 0.36)}),
-		).Material(deckPopoverGlass)
+		)
+		deckPopoverSurface(pill)
 		pill.Children(func() {
 			ui.Icon(icSpatial).Style(s.FontSize(17), s.TextColor(spatialGold))
 			ui.Text(promptText).Style(s.FontSize(13.5), s.FontWeight(550), s.TextColor(deckWhite.Alpha(0.92)), s.SingleLine(true))
@@ -985,7 +987,8 @@ func (a *App) spatialNonEC3Prompt(ec3Active, hasAtmos func() bool) {
 			s.Padding(20, 26), s.Radius(18),
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.38)}),
-		).Material(deckPopoverGlass)
+		)
+		deckPopoverSurface(card)
 		card.Children(func() {
 			ui.Icon(icSpatial).Style(s.FontSize(26), s.TextColor(spatialGold.Alpha(0.94)))
 			ui.Text(promptText).Style(s.FontSize(13.5), s.FontWeight(550), s.TextColor(deckWhite.Alpha(0.92)), s.SingleLine(true))
@@ -1121,6 +1124,16 @@ func (a *App) spatialTuningPopover(stage *spatialStageState, open *ui.Signal[boo
 			)
 		})
 	}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 68, EdgeMargin: 16})
+}
+
+func spatialChipNeedsRepaint(i, hovNow, prevHover int, hoverChanged, mixChanged bool, lvl, prevLvl float32) bool {
+	if mixChanged {
+		return true
+	}
+	if hoverChanged && (i == hovNow || i == prevHover) {
+		return true
+	}
+	return math.Abs(float64(lvl-prevLvl)) >= 0.025
 }
 
 func spatialObjectsMask(count int) uint16 {

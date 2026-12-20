@@ -540,7 +540,7 @@ func (a *App) watchSlowPlayback() {
 		intent   bool
 	}
 	read := func() slowKey {
-		st := p.State.Get()
+		st := p.status.Get()
 		return slowKey{
 			id:       st.ID,
 			index:    st.Index,

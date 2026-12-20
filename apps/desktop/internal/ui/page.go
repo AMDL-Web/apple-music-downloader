@@ -768,10 +768,6 @@ func (c *figWidthCache) fitsRegion(name string, size, colW float32) bool {
 	return fits
 }
 
-func (a *App) pageFigures(l heroLayout, p *store.AlbumPage, j *store.Job, f albumFacts) []figure {
-	return a.pageFiguresWith(l, p, j, f, nil)
-}
-
 func (a *App) pageFiguresWith(l heroLayout, p *store.AlbumPage, j *store.Job, f albumFacts, wc *figWidthCache) []figure {
 	c := a.uiCtx()
 	s := a.Store
@@ -1078,16 +1074,12 @@ func (a *App) ToggleReleaseDateFormat() {
 	a.Sync()
 }
 
-// releaseFigure formats an album's release date as its four-digit year (YYYY)
+// releaseFigureWith formats an album's release date as its four-digit year (YYYY)
 // by default, expanding to dot-separated YYYY.MM.DD (or YYYY.MM when day is
 // absent) once toggled on while it fits the column. Only dates carrying
 // month/day detail that fit the current column act as toggles: collapsed years
 // show the full date directly on hover, expanded dates prompt to show year
 // only, and narrow fallbacks degrade cleanly to YYYY with a full-date tooltip.
-func (a *App) releaseFigure(l heroLayout, raw string) figure {
-	return a.releaseFigureWith(l, raw, nil)
-}
-
 func (a *App) releaseFigureWith(l heroLayout, raw string, wc *figWidthCache) figure {
 	full, year := releaseDateForms(raw)
 	if year == "" {
@@ -1122,13 +1114,9 @@ func (a *App) releaseFigureWith(l heroLayout, raw string, wc *figWidthCache) fig
 	}
 }
 
-// regionFigure is the Region figure for storefront sf: its name where the
+// regionFigureWith is the Region figure for storefront sf: its name where the
 // name fits its column at the figure's size, else its code in capitals, and
 // "—" for none; never an ellipsis.
-func (a *App) regionFigure(l heroLayout, sf string) figure {
-	return a.regionFigureWith(l, sf, nil)
-}
-
 func (a *App) regionFigureWith(l heroLayout, sf string, wc *figWidthCache) figure {
 	if sf == "" {
 		return figure{name: locales.AlbumFigureRegion(), value: "—"}
