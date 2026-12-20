@@ -1448,5 +1448,7 @@
   "ruleBundleChainTests": "連鎖テスト",
   "ruleImportedCount": "{count} 件のルールを読み込みました",
   "ruleDuplicateEntry": "操作 {index} に重複キーがあります: {key}",
-  "ruleListJSONOnly": "セミコロンや前後空白を含むため JSON で編集"
+  "ruleListJSONOnly": "セミコロンや前後空白を含むため JSON で編集",
+  "settingsRequiresLocalAccount": "ローカルアカウントが必要です。",
+  "fieldLocalAccountOnly": "ローカルアカウント限定"
 }

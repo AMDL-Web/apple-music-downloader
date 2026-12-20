@@ -46,7 +46,7 @@ func ShowAlbumBar(key any, read func() AlbumBar) ui.Element {
 		d.h = 6
 	}
 	d.liveAnim = ui.NewAnimated(float32(b0.Album.Live), stageAnimation)
-	d.doneAnim = ui.NewAnimated(float32(b0.Album.Done), stageAnimation)
+	d.doneAnim = ui.NewAnimated(float32(b0.Album.Done), ui.Smooth)
 	d.live = float32(b0.Album.Live)
 	d.done = float32(b0.Album.Done)
 	heightSig := ui.NewSignal(d.h)

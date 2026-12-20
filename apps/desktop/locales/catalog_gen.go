@@ -17412,3 +17412,27 @@ func RuleListJSONOnly() string {
 func (msgs Messages) RuleListJSONOnly() string {
 	return Catalog.Format(msgs.locale, "ruleListJSONOnly", nil)
 }
+
+// SettingsRequiresLocalAccount says "Requires a local account."
+// in the language the app shows.
+func SettingsRequiresLocalAccount() string {
+	return Catalog.Say("settingsRequiresLocalAccount", nil)
+}
+
+// SettingsRequiresLocalAccount says "Requires a local account."
+// in the language of msgs.
+func (msgs Messages) SettingsRequiresLocalAccount() string {
+	return Catalog.Format(msgs.locale, "settingsRequiresLocalAccount", nil)
+}
+
+// FieldLocalAccountOnly says "Local account only"
+// in the language the app shows.
+func FieldLocalAccountOnly() string {
+	return Catalog.Say("fieldLocalAccountOnly", nil)
+}
+
+// FieldLocalAccountOnly says "Local account only"
+// in the language of msgs.
+func (msgs Messages) FieldLocalAccountOnly() string {
+	return Catalog.Format(msgs.locale, "fieldLocalAccountOnly", nil)
+}

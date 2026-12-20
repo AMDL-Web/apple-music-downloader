@@ -1919,3 +1919,79 @@ func TestSettingsEditablePresetRestoresLabelAndDraft(t *testing.T) {
 		tt.Close()
 	}
 }
+
+func TestLocalAccountGatingInRemoteOnlyMode(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	a.Store.Config.Values = map[string]any{
+		"download": map[string]any{
+			"quality_priority":       []any{"alac", "aac", "aac-classic"},
+			"radio_duration_seconds": float64(30),
+		},
+		"library_sync":  map[string]any{"enabled": false, "interval_minutes": float64(15)},
+		"apple_library": map[string]any{"sync_interval_minutes": float64(30), "full_sync_hours": float64(24)},
+	}
+	// Mount Settings before wrapper/account status arrives (real async startup
+	// order): initial frame must not freeze gating at false once Wrapper lands.
+	a.GoSettings("playback")
+	tt := stillTester(a.View, 1280, 5600)
+	defer tt.Close()
+	tt.Frame()
+
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Accounts = []client.Account{}
+	a.Store.Server.Wrapper = &client.WrapperStatus{
+		Ready:    true,
+		LoggedIn: true,
+		Remote:   &client.RemoteWrapperStatus{Configured: true, Active: true, Ready: true, Regions: []string{"jp"}},
+	}
+	a.Sync()
+	tt.Frame()
+
+	byKey := map[string]*configField{}
+	for i := range configFields {
+		byKey[configFields[i].key] = &configFields[i]
+	}
+	for _, key := range []string{
+		"library_sync.enabled",
+		"library_sync.interval_minutes",
+		"apple_library.sync_interval_minutes",
+		"apple_library.full_sync_hours",
+		"download.radio_duration_seconds",
+	} {
+		if !a.fieldOff(byKey[key]) {
+			t.Fatalf("%s: expected disabled in remote-only mode", key)
+		}
+	}
+	hist, ok := tt.AccessByRole(ui.RoleSwitch, locales.PlayerHistory())
+	if !ok || !hist.Disabled {
+		t.Fatalf("player history switch = %+v (ok=%v), want disabled", hist, ok)
+	}
+	if !tt.HasText(locales.SettingsRequiresLocalAccount()) {
+		t.Fatalf("missing local-account requirement copy %q", locales.SettingsRequiresLocalAccount())
+	}
+	if !tt.HasText(locales.FieldLocalAccountOnly()) {
+		t.Fatalf("missing AAC Classic local-account-only caption %q", locales.FieldLocalAccountOnly())
+	}
+
+	// Once a local Apple account signs in, all four surfaces unlock in place.
+	a.Store.Server.Accounts = []client.Account{{ID: "jp-main", Region: "jp"}}
+	a.sig.revServer.Set(a.sig.revServer.Peek() + 1)
+	a.Sync()
+	tt.Frame()
+
+	if a.fieldOff(byKey["library_sync.enabled"]) || a.fieldOff(byKey["download.radio_duration_seconds"]) {
+		t.Fatal("expected library_sync and radio_duration to unlock once a local account is signed in")
+	}
+	hist, ok = tt.AccessByRole(ui.RoleSwitch, locales.PlayerHistory())
+	if !ok || hist.Disabled {
+		t.Fatalf("player history switch after local login = %+v (ok=%v), want enabled", hist, ok)
+	}
+	if tt.HasText(locales.FieldLocalAccountOnly()) {
+		t.Fatal("AAC Classic local-account-only caption remained visible after local login")
+	}
+}

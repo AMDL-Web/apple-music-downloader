@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lyricsFileSwitch, lyricsExtrasMode, lyricsExtrasList } from '../static/js/lib/lyrics-settings.js';
-import { FIELDS, FIELD_KEYS, FIELD_GROUP_LABELS, NOT_EDITED, BY_KEY, fieldByKey, fieldDisabled, valueLabel } from '../static/js/lib/settings.js';
+import { FIELDS, FIELD_KEYS, FIELD_GROUP_LABELS, NOT_EDITED, BY_KEY, fieldByKey, fieldDisabled, localAccountMissing, valueLabel } from '../static/js/lib/settings.js';
 import { SETTINGS_SECTIONS, SETTINGS_GROUPS, sectionById, groupById } from '../static/js/lib/settings-sections.js';
 import { paletteItems } from '../static/js/lib/palette.js';
 import {
@@ -765,4 +765,34 @@ test('in-flight save preserves new keystrokes equal to the stale base and keeps 
   const typedAfterExternal = syncFocused(false);
   assert.equal(typedAfterExternal.typing, true, 'fresh input after external update must survive blur');
   assert.equal(typedAfterExternal.displayValue, '50001');
+});
+
+test('localAccountMissing and fieldDisabled gate local-account-only fields in remote-only mode', () => {
+  assert.equal(localAccountMissing({}), false);
+  assert.equal(
+    localAccountMissing({
+      wrapper: { data: { logged_in: true, remote: { active: true, ready: true } } },
+      accounts: { data: { accounts: [] } },
+    }),
+    true,
+  );
+  assert.equal(
+    localAccountMissing({
+      wrapper: { data: { logged_in: true, remote: { active: true, ready: true } } },
+      accounts: { data: { accounts: [{ id: 'jp-main' }] } },
+    }),
+    false,
+  );
+  const v = (k) => (k === 'library_sync.enabled' ? true : undefined);
+  for (const key of [
+    'library_sync.enabled',
+    'library_sync.interval_minutes',
+    'apple_library.sync_interval_minutes',
+    'apple_library.full_sync_hours',
+    'download.radio_duration_seconds',
+  ]) {
+    assert.equal(fieldDisabled(key, v, { noLocalAccount: true }), true, key);
+    assert.equal(fieldDisabled(key, v, { noLocalAccount: false }), false, key);
+  }
+  assert.equal(fieldDisabled('download.quality_priority', v, { noLocalAccount: true }), false);
 });

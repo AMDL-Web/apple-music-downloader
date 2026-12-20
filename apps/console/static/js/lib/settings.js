@@ -681,8 +681,27 @@ const REQUIRES = {
   'download.lyrics_file_extras': savesLRC,
 };
 
+const LOCAL_ACCOUNT_ONLY_KEYS = new Set([
+  'library_sync.enabled',
+  'library_sync.interval_minutes',
+  'apple_library.sync_interval_minutes',
+  'apple_library.full_sync_hours',
+  'download.radio_duration_seconds',
+]);
+
+/** True once wrapper/account state has loaded and no local Apple account is signed in. */
+export function localAccountMissing(st) {
+  const wrapper = st && st.wrapper && st.wrapper.data;
+  if (!wrapper) return false;
+  const accounts = st && st.accounts && st.accounts.data && st.accounts.data.accounts;
+  if (Array.isArray(accounts)) return accounts.length === 0;
+  return !wrapper.logged_in || Boolean(wrapper.remote && wrapper.remote.active);
+}
+
 /** Whether the field of `key` takes no input under the values `valueOf` gives (the draft over the base). */
-export const fieldDisabled = (key, valueOf) => Object.hasOwn(REQUIRES, key) && !REQUIRES[key](valueOf);
+export const fieldDisabled = (key, valueOf, opts = {}) =>
+  (Boolean(opts && opts.noLocalAccount) && LOCAL_ACCOUNT_ONLY_KEYS.has(key)) ||
+  (Object.hasOwn(REQUIRES, key) && !REQUIRES[key](valueOf));
 export const sectionFields = (id) => FIELDS.filter((f) => f.section === id);
 
 /** A value as the page words it: On/Off, an option's label, a list of labels, a number with its unit. */
