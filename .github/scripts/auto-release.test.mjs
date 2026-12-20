@@ -35,6 +35,7 @@ test('parseReleaseSubject strictly matches stable, RC, and squash PR suffix only
 test('parseTrailers supports all five overrides, ignores fenced code & HTML comments, and rejects invalid values', () => {
   const body = [
     '<!-- Release-Draft: true -->',
+    '<!<!---->-- Release-Docker: true -->',
     '```',
     'Release-Docker: false',
     'Release-Base: v0.0.1',
@@ -48,6 +49,8 @@ test('parseTrailers supports all five overrides, ignores fenced code & HTML comm
     'Release-Full-Matrix: true',
     'Release-Gates: false',
     'Release-Draft: true',
+    '<!-- unclosed comment',
+    'Release-Draft: false',
     'Signed-off-by: Yangjunwei Liang <153256373+LYJW131@users.noreply.github.com>',
   ].join('\n');
 

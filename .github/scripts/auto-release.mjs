@@ -35,10 +35,32 @@ export function parseAllowedActors(raw) {
   return new Set(list.map((s) => s.toLowerCase()));
 }
 
+function stripHtmlComments(text) {
+  let current = String(text || '');
+  while (current.includes('<!--')) {
+    let next = '';
+    let i = 0;
+    while (i < current.length) {
+      const start = current.indexOf('<!--', i);
+      if (start === -1) {
+        next += current.slice(i);
+        break;
+      }
+      next += current.slice(i, start);
+      const end = current.indexOf('-->', start + 4);
+      if (end === -1) break;
+      i = end + 3;
+    }
+    if (next.length >= current.length) break;
+    current = next;
+  }
+  return current;
+}
+
 function stripNonTrailerMarkdown(text) {
   // Remove HTML comments and fenced code blocks so examples or templates in PR
   // descriptions cannot accidentally flip release flags.
-  const withoutComments = String(text || '').replace(/<!--[\s\S]*?-->/g, '');
+  const withoutComments = stripHtmlComments(text);
   const lines = withoutComments.split(/\r?\n/);
   const kept = [];
   let fence = null;
