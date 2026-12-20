@@ -362,6 +362,10 @@ runs:
                 echo "::error::$dmg unexpectedly bundles ffmpeg"
                 exit 1
               fi
+              if ! plutil -extract NSMotionUsageDescription raw -o - "$app/Contents/Info.plist" 2>/dev/null | grep -q '[^[:space:]]'; then
+                echo "::error::$dmg is missing NSMotionUsageDescription in Info.plist"
+                exit 1
+              fi
               hdiutil detach "$WORK/mnt" >/dev/null
               rmdir "$WORK/mnt"
               if [ "$SIGNED_UPDATES" = "true" ]; then

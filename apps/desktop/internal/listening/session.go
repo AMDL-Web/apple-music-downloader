@@ -66,6 +66,7 @@ func streamOverrideForQueue(index int, order []int, ids []string, overrides map[
 
 type sessionHeadTracker struct {
 	engine  *player.Engine
+	log     *slog.Logger
 	mu      sync.Mutex
 	tracker *headtrack.Tracker
 	closed  bool
@@ -77,22 +78,34 @@ func (h *sessionHeadTracker) setEnabled(on bool) error {
 	if !on {
 		err := h.engine.SetHeadTracker(nil)
 		h.stopLocked()
+		if err != nil && h.log != nil {
+			h.log.Warn("head tracking toggle failed", "enabled", false, "err", err)
+		}
 		return err
 	}
 	if h.closed {
 		return context.Canceled
 	}
 	if !headtrack.Supported() {
+		if h.log != nil {
+			h.log.Warn("head tracking toggle failed", "enabled", true, "err", headtrack.ErrUnsupported)
+		}
 		return headtrack.ErrUnsupported
 	}
 	if h.tracker == nil {
 		h.tracker = headtrack.New()
 	}
 	if err := h.tracker.Start(); err != nil {
+		if h.log != nil {
+			h.log.Warn("head tracking toggle failed", "enabled", true, "err", err)
+		}
 		return err
 	}
 	if err := h.engine.SetHeadTracker(h.tracker); err != nil {
 		h.tracker.Stop()
+		if h.log != nil {
+			h.log.Warn("head tracking toggle failed", "enabled", true, "err", err)
+		}
 		return err
 	}
 	return nil
@@ -207,7 +220,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		return err
 	}
 	engine := p.Engine()
-	ht := &sessionHeadTracker{engine: engine}
+	ht := &sessionHeadTracker{engine: engine, log: log}
 	spatialCtrl := &playerstate.SpatialControl{
 		Scene:          engine.SpatialScene,
 		SetInteractive: engine.SetSpatialInteractive,
