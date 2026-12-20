@@ -167,10 +167,22 @@ func (a *App) wallpaperScrimSurface(el ui.Element) {
 }
 
 // dialogBase wraps ui.DialogBase so every modal scrim and translucent dialog
-// panel composites against wallpaper themes in float before dithering.
+// panel composites against wallpaper themes in float before dithering and
+// stays clamped inside narrow/mobile viewports and safe areas.
 func (a *App) dialogBase(open *ui.Signal[bool], fn func(back, panel ui.Element)) {
 	ui.DialogBase(open, func(back, panel ui.Element) {
-		back.Style(s.Background(s.RGBA(0, 0, 0, 0.45)))
+		back.Style(
+			s.Background(s.RGBA(0, 0, 0, 0.45)),
+			s.Dynamic(func() s.Attr {
+				pad := float32(24)
+				if a.isPhone() {
+					pad = 12
+				}
+				sa := a.effectiveSafeArea()
+				return s.Padding(pad+sa.Top, pad+sa.Right, pad+sa.Bottom, pad+sa.Left)
+			}),
+		)
+		panel.Style(s.MaxWidth(s.Percent(100)), s.MaxHeight(s.Percent(92)))
 		a.wallpaperScrimSurface(back)
 		fn(back, panel)
 	})

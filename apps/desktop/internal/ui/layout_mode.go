@@ -1,0 +1,486 @@
+package ui
+
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
+)
+
+// Responsive layout breakpoints and mobile chrome geometry, in DIPs.
+const (
+	// phoneBreakpoint is the window width below which the app switches to its
+	// dedicated single-column mobile shell (bottom tab bar, floating mini
+	// player, stacked album hero, settings drill-down).
+	phoneBreakpoint float32 = 640
+	// tabletOverlayBreakpoint is the width below which the sidebar renders as
+	// an overlay drawer with a scrim instead of pushing main content. At and
+	// above 820 DIP the classic desktop shell stays intact.
+	tabletOverlayBreakpoint float32 = 820
+
+	// Mobile chrome dimensions, in DIPs.
+	mobileTabBarHeight    float32 = 56
+	mobilePlayerBarHeight float32 = 54
+	mobilePlayerBarGap    float32 = 8
+	mobileTopBarHeight    float32 = 48
+)
+
+// LayoutMode classifies the current window width into three adaptive tiers.
+type LayoutMode int
+
+const (
+	LayoutDesktop LayoutMode = iota
+	LayoutTablet
+	LayoutPhone
+)
+
+// layoutModeFor returns the layout tier for a measured window width in DIPs.
+// Unmeasured (<= 0) defaults to LayoutDesktop so initial mount matches the
+// standard desktop path until the first layout measurement arrives.
+func layoutModeFor(w float32) LayoutMode {
+	switch {
+	case w > 0 && w < phoneBreakpoint:
+		return LayoutPhone
+	case w >= phoneBreakpoint && w < tabletOverlayBreakpoint:
+		return LayoutTablet
+	default:
+		return LayoutDesktop
+	}
+}
+
+// winWidth returns the reactive window width in DIPs when mounted, falling
+// back to the last recorded App.winW.
+func (a *App) winWidth() float32 {
+	if a.sig.ready {
+		if c := a.uiCtx(); c != nil {
+			if w := c.Size().Get().Width; w > 0 {
+				return w
+			}
+		}
+	}
+	return a.winW
+}
+
+// winHeight returns the reactive window height in DIPs when mounted.
+func (a *App) winHeight() float32 {
+	if a.sig.ready {
+		if c := a.uiCtx(); c != nil {
+			if h := c.Size().Get().Height; h > 0 {
+				return h
+			}
+		}
+	}
+	return 0
+}
+
+func (a *App) layoutMode() LayoutMode { return layoutModeFor(a.winWidth()) }
+func (a *App) isPhone() bool          { return a.layoutMode() == LayoutPhone }
+func (a *App) isTablet() bool         { return a.layoutMode() == LayoutTablet }
+func (a *App) isDesktop() bool        { return a.layoutMode() == LayoutDesktop }
+
+// isTouch reports whether hover-only affordances should yield to touch-first
+// controls (always visible primary actions, hidden desktop shortcut hints).
+func (a *App) isTouch() bool {
+	if a.isPhone() {
+		return true
+	}
+	if a.sig.ready {
+		if c := a.uiCtx(); c != nil {
+			return !c.Preferences().Hover()
+		}
+	}
+	return false
+}
+
+// contentPadX returns the horizontal page gutter in DIPs for the active width.
+func (a *App) contentPadX() float32 {
+	switch {
+	case a.isPhone():
+		return 16
+	case a.isCompact():
+		return 20
+	default:
+		return 32
+	}
+}
+
+// SetWebSafeArea updates safe-area and unshrunk virtual-keyboard insets
+// measured from browser CSS env(safe-area-inset-*) and visualViewport.
+func (a *App) SetWebSafeArea(in ui.Insets) {
+	a.ensureSignals()
+	a.sig.webSafeArea.Set(in)
+}
+
+func (a *App) webSafeArea() ui.Insets {
+	if !a.sig.ready || a.sig.webSafeArea == nil {
+		return ui.Insets{}
+	}
+	return a.sig.webSafeArea.Get()
+}
+
+// effectiveSafeArea returns the active platform + browser safe-area insets in
+// window coordinates (used by full-window ui.Overlay / ui.DialogBase layers).
+func (a *App) effectiveSafeArea() ui.Insets {
+	var plat ui.Insets
+	if a.sig.ready {
+		if c := a.uiCtx(); c != nil {
+			plat = c.SafeArea().Get()
+		}
+	}
+	web := a.webSafeArea()
+	return ui.Insets{
+		Top:    max(plat.Top, web.Top),
+		Right:  max(plat.Right, web.Right),
+		Bottom: max(plat.Bottom, web.Bottom),
+		Left:   max(plat.Left, web.Left),
+	}
+}
+
+// unappliedSafeArea returns only the portion of webSafeArea not already
+// applied as root padding by MyGo's Context.SafeArea(). On native/Tester
+// where SetInsets pads e.root, this is zero so insets are never double-counted.
+func (a *App) unappliedSafeArea() ui.Insets {
+	var plat ui.Insets
+	if a.sig.ready {
+		if c := a.uiCtx(); c != nil {
+			plat = c.SafeArea().Get()
+		}
+	}
+	web := a.webSafeArea()
+	return ui.Insets{
+		Top:    max(0, web.Top-plat.Top),
+		Right:  max(0, web.Right-plat.Right),
+		Bottom: max(0, web.Bottom-plat.Bottom),
+		Left:   max(0, web.Left-plat.Left),
+	}
+}
+
+// sidebarPushOpen reports whether the desktop push sidebar is open and takes
+// horizontal layout space from main.
+func (a *App) sidebarPushOpen() bool {
+	if !a.isDesktop() {
+		return false
+	}
+	if a.sig.ready && a.sig.screen.Get() == ScreenSetup {
+		return false
+	}
+	return a.sidebarOpen()
+}
+
+// sidebarDrawerOpen reports whether the tablet overlay sidebar drawer is open.
+func (a *App) sidebarDrawerOpen() bool {
+	if !a.isTablet() || !a.sig.ready {
+		return false
+	}
+	if a.sig.screen.Get() == ScreenSetup {
+		return false
+	}
+	return a.sig.drawerOpen.Get()
+}
+
+func (a *App) closeSidebarDrawer() {
+	if a.sig.ready && a.sig.drawerOpen != nil && a.sig.drawerOpen.Peek() {
+		a.sig.drawerOpen.Set(false)
+	}
+}
+
+func (a *App) sidebarToggleAction() {
+	switch a.layoutMode() {
+	case LayoutPhone:
+		// Phone uses the bottom tab bar instead of a sidebar.
+		return
+	case LayoutTablet:
+		a.ensureSignals()
+		a.sig.drawerOpen.Set(!a.sig.drawerOpen.Peek())
+	default:
+		a.ToggleSidebar()
+	}
+}
+
+// titlePlayerAllowed reports whether the centered title-bar mini player may
+// mount. Phone always uses the floating bottom mini player instead.
+func (a *App) titlePlayerAllowed() bool {
+	return !a.isPhone() && !a.sidebarPushOpen() && !a.sidebarDrawerOpen()
+}
+
+// mobileTabBarShown reports whether the dedicated phone bottom tab bar is
+// rendered in flow at the bottom of the shell.
+func (a *App) mobileTabBarShown() bool {
+	if !a.isPhone() {
+		return false
+	}
+	if a.sig.ready {
+		return a.sig.screen.Get() != ScreenSetup
+	}
+	return a.Screen != ScreenSetup
+}
+
+// mobilePlayerVisible reports whether the floating bottom mini-player pill is
+// rendered above the phone tab bar.
+func (a *App) mobilePlayerVisible() bool {
+	return a.mobileTabBarShown() && a.Player != nil && a.Player.active()
+}
+
+// pageBottomInset returns the extra bottom clearance needed inside page scroll
+// containers and page-relative docks/bars (e.g. Home link dock, Settings
+// restart bar) to stay clear of the floating mobile mini player. Because
+// mobileTabBar sits in flow beneath page, its height is NOT double-counted here.
+func (a *App) pageBottomInset() float32 {
+	if a.mobilePlayerVisible() {
+		return mobilePlayerBarHeight + 2*mobilePlayerBarGap
+	}
+	return 0
+}
+
+// overlayBottomInset returns the bottom offset in window coordinates for
+// full-window ui.Overlay elements (toast, tunePanel) so they clear safe areas,
+// the phone bottom tab bar, and the floating mini player without colliding.
+func (a *App) overlayBottomInset() float32 {
+	base := a.effectiveSafeArea().Bottom
+	if a.playerExpanded() {
+		return base + 68
+	}
+	if a.mobileTabBarShown() {
+		base += mobileTabBarHeight
+		if a.mobilePlayerVisible() {
+			base += mobilePlayerBarHeight + mobilePlayerBarGap
+		}
+	}
+	return base
+}
+
+// mobileSettingsSection returns the active phone Settings drill-down category
+// ("" shows the Settings category index).
+func (a *App) mobileSettingsSection() string {
+	if !a.sig.ready || a.sig.mobileSettingsSection == nil {
+		return ""
+	}
+	return a.sig.mobileSettingsSection.Get()
+}
+
+func (a *App) setMobileSettingsSection(sec string) {
+	a.ensureSignals()
+	a.sig.mobileSettingsSection.Set(sec)
+}
+
+// albumMobilePane returns the active lower tab on phone Album Detail
+// (0 = Tracks, 1 = Activity).
+func (a *App) albumMobilePane() int {
+	if !a.sig.ready || a.sig.albumMobilePane == nil {
+		return 0
+	}
+	return a.sig.albumMobilePane.Get()
+}
+
+func (a *App) setAlbumMobilePane(pane int) {
+	a.ensureSignals()
+	a.sig.albumMobilePane.Set(pane)
+}
+
+// mobileTabBar renders the dedicated narrow-screen bottom navigation bar
+// (Home, Queue with active count badge, Library when enabled, Settings with
+// connection/update attention indicator).
+func (a *App) mobileTabBar() {
+	ui.Show(a.mobileTabBarShown, func() {
+		navSel := ui.NewSelector(ui.NewMemo(func() Screen {
+			_ = a.sig.screen.Get()
+			return a.navScreen()
+		}))
+		bar := ui.Row().Key("mobile-tab-bar").Style(
+			style.Width(style.Fill),
+			style.Dynamic(func() style.Attr {
+				sb := a.unappliedSafeArea().Bottom
+				return style.Of(
+					style.Height(mobileTabBarHeight+sb),
+					style.Padding(4, 6, 4+sb, 6),
+				)
+			}),
+			style.Gap(2),
+			style.Align(style.Stretch),
+			style.BorderColor(adaptiveInk.Line),
+			style.BorderWidth(1, 0, 0, 0),
+			style.Background(adaptiveInk.SidebarBg),
+		)
+		a.glassSurface(bar)
+		bar.Children(func() {
+			a.mobileTabItem(navSel, ScreenHome, icHome, "mobile-tab-home", locales.NavHome(), nil, nil)
+			a.mobileTabItem(navSel, ScreenQueue, icQueue, "mobile-tab-queue", locales.NavQueue(), func() string {
+				_ = a.sig.revJobStatus.Get()
+				return countText(a.Store.Count(store.TabActive))
+			}, nil)
+			ui.Show(func() bool {
+				_ = a.sig.revServer.Get()
+				return a.Store != nil && a.Store.AppleLibraryOn()
+			}, func() {
+				a.mobileTabItem(navSel, ScreenLibrary, icShelf, "mobile-tab-library", locales.NavLibrary(), nil, nil)
+			})
+			a.mobileTabItem(navSel, ScreenSettings, icSettings, "mobile-tab-settings", locales.NavSettings(), nil, func() (style.Color, bool) {
+				_ = a.sig.revConn.Get()
+				_ = a.sig.revServer.Get()
+				_ = a.sig.revUpdater.Get()
+				_ = a.sig.appRuntime.Get()
+				if st := a.serverState(); st.tone != toneOK {
+					return st.fg, true
+				}
+				if u := a.Updater; u != nil && u.HasPrompt() {
+					return adaptiveInk.Accent, true
+				}
+				if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {
+					if upd := d.AvailableUpdate(); upd != nil && upd.Version != "" {
+						return adaptiveInk.Accent, true
+					}
+				}
+				return style.Color{}, false
+			})
+		})
+	})
+}
+
+func (a *App) mobileTabItem(
+	navSel *ui.Selector[Screen],
+	target Screen,
+	ic *ui.SVG,
+	key, name string,
+	badge func() string,
+	dot func() (style.Color, bool),
+) {
+	isOn := func() bool { return navSel.Is(target) }
+	btn := ui.ButtonBase().Key(key).Label(name).Style(
+		style.Grow(1), style.Basis(0), style.MinWidth(0),
+		style.MinHeight(44),
+		style.Radius(radiusControl),
+		style.Align(style.Center), style.Justify(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+	)
+	btn.OnClick(func() {
+		if target == ScreenSettings {
+			a.setMobileSettingsSection("")
+		}
+		if a.Screen == ScreenAlbum || a.Screen != target {
+			a.Go(target)
+		}
+	})
+	btn.Children(func() {
+		ui.Column().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(3)).Children(func() {
+			ui.Box().Style(style.Width(26), style.Height(22), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(ic).Style(style.FontSize(18), style.TextColor(func() style.Color {
+					if isOn() {
+						return adaptiveInk.Accent
+					}
+					return adaptiveInk.Muted
+				}))
+				if badge != nil {
+					ui.Show(func() bool { return badge() != "" }, func() {
+						ui.Box().Style(
+							style.Position(style.Absolute), style.Top(-3), style.Right(-8),
+							style.MinWidth(15), style.Height(15), style.Padding(0, 4),
+							style.Radius(radiusFull), style.Background(adaptiveInk.Accent),
+							style.Align(style.Center), style.Justify(style.Center),
+						).Children(func() {
+							ui.Text(badge).Style(
+								style.FontSize(9.5), style.FontWeight(700),
+								style.FontFeatures("tnum"), style.SingleLine(true),
+								style.TextColor(adaptiveInk.AccentInk),
+							)
+						})
+					})
+				}
+				if dot != nil {
+					ui.Show(func() bool {
+						_, ok := dot()
+						return ok
+					}, func() {
+						ui.Box().Style(
+							style.Position(style.Absolute), style.Top(-1), style.Right(-2),
+							style.Width(7), style.Height(7), style.Radius(radiusFull),
+							style.Background(func() style.Color {
+								col, _ := dot()
+								return col
+							}),
+							style.BorderWidth(1.5), style.BorderColor(adaptiveInk.SidebarBg),
+						)
+					})
+				}
+			})
+			ui.Text(name).Style(
+				style.FontSize(10.5),
+				style.FontWeight(550),
+				style.SingleLine(true),
+				style.Ellipsis("…"),
+				style.TextColor(func() style.Color {
+					if isOn() {
+						return adaptiveInk.Accent
+					}
+					return adaptiveInk.Muted
+				}),
+			)
+		})
+	})
+}
+
+// mobileHeaderBar renders a compact 48 DIP top navigation strip with a back
+// button, centered/leading title, and optional trailing actions for mobile
+// sub-views (e.g. Settings category detail).
+func (a *App) mobileHeaderBar(key, backLabel, title string, onBack func(), right func()) {
+	ui.Row().Key(key).Style(
+		style.Width(style.Fill),
+		style.Height(mobileTopBarHeight),
+		style.Padding(0, 12, 0, 8),
+		style.Gap(8),
+		style.Align(style.Center),
+		style.BorderColor(adaptiveInk.Line),
+		style.BorderWidth(0, 0, 1, 0),
+	).Children(func() {
+		back := button(buttonGhost, backLabel, icBack).Key(key + "-back").Style(
+			style.Height(36), style.NoShrink(true),
+		)
+		back.OnClick(onBack)
+		ui.Text(title).Style(
+			style.FontSize(15), style.FontWeight(650),
+			style.Grow(1), style.Shrink(1), style.MinWidth(0),
+			style.SingleLine(true), style.Ellipsis("…"),
+			style.TextColor(adaptiveInk.Fg),
+		)
+		if right != nil {
+			right()
+		}
+	})
+}
+
+// sidebarDrawer renders the tablet overlay sidebar (640 <= winW < 820) over
+// main content with a tap-to-dismiss scrim so opening navigation never crushes
+// the active page.
+func (a *App) sidebarDrawer(vib ui.Reader[bool], drawer *ui.Animated) {
+	ui.Show(func() bool { return a.isTablet() && drawer.Get() >= 0.5 }, func() {
+		progress := func() float32 {
+			return min(1, max(0, drawer.Get()/sidebarWidth))
+		}
+		ui.Box().Key("sidebar-drawer-layer").Style(
+			style.Position(style.Absolute),
+			style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+		).Children(func() {
+			scrim := ui.ButtonBase().Key("sidebar-drawer-scrim").Label(locales.SidebarHide()).Style(
+				style.Position(style.Absolute),
+				style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+				style.Background(func() style.Color {
+					return style.RGBA(0, 0, 0, 0.36*progress())
+				}),
+			)
+			scrim.OnClick(a.closeSidebarDrawer)
+
+			panel := ui.Column().Key("sidebar-drawer").Style(
+				style.Position(style.Absolute),
+				style.Top(0), style.Bottom(0),
+				style.Left(func() style.Length { return style.Px(drawer.Get() - sidebarWidth) }),
+				style.Width(sidebarWidth),
+				style.Overflow(style.Clip),
+				style.Shadow(style.BoxShadow{X: 8, Y: 0, Blur: 28, Spread: 0, Color: style.RGBA(0, 0, 0, 0.32)}),
+			)
+			panel.Children(func() {
+				a.sidebarContent(vib, true)
+			})
+		})
+	})
+}

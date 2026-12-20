@@ -219,7 +219,7 @@ func (a *App) playerTitleSlot(sidebar func() bool, tc *titleClearance) {
 		s.Top(0), s.Left(0), s.Right(0),
 		s.Height(func() s.Length { return s.Px(max(52, bar.Get().Height)) }),
 	).PassThrough(true).Children(func() {
-		ui.Show(func() bool { return p.active() && !sidebar() }, func() {
+		ui.Show(func() bool { return p.active() && !sidebar() && !a.isPhone() }, func() {
 			init := ui.Untrack(target.Get)
 			animX := ui.NewAnimated(init.x, ui.Animation{})
 			animW := ui.NewAnimated(init.w, ui.Animation{})
@@ -288,4 +288,80 @@ func (p *Playback) artistOrError() string {
 	default:
 		return locales.PlayerFailed()
 	}
+}
+
+// mobilePlayerBar floats a compact, thumb-friendly mini player pill above the
+// phone bottom tab bar. It mounts only in LayoutPhone while playback is active
+// and shares the same player-origin cover slot so tapping expands seamlessly
+// into the fullscreen player.
+func (a *App) mobilePlayerBar() {
+	p := a.Player
+	if p == nil {
+		return
+	}
+	ui.Show(a.mobilePlayerVisible, func() {
+		bar := ui.Column().Key("mobile-player-bar").OnShortcut(0, ui.KeySpace, p.space).Style(
+			s.Position(s.Absolute),
+			s.Left(10), s.Right(10),
+			s.Dynamic(func() s.Attr {
+				sb := a.unappliedSafeArea().Bottom
+				return s.Bottom(mobileTabBarHeight + sb + mobilePlayerBarGap)
+			}),
+			s.Height(mobilePlayerBarHeight),
+			s.Radius(radiusCard),
+			s.Overflow(s.Clip),
+			s.Background(adaptiveInk.Raise),
+			s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),
+			s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: s.RGBA(0, 0, 0, 0.28)}),
+		)
+		a.glassSurface(bar)
+		bar.Children(func() {
+			ui.Row().Style(
+				s.Grow(1), s.MinHeight(0),
+				s.Padding(0, 8, 0, 8), s.Gap(8), s.Align(s.Center),
+			).Children(func() {
+				a.playerIdentity(38)
+				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+					toggle := transportKey("mobile-toggle", 36, p.toggle).Label(func() string {
+						if p.status.Get().Playing {
+							return locales.PlayerPause()
+						}
+						return locales.PlayerPlay()
+					}).Style(s.TextColor(adaptiveInk.Fg))
+					toggle.Children(func() {
+						ui.Icon(func() *ui.SVG {
+							if p.status.Get().Playing {
+								return icPlayerPause
+							}
+							return icPlayerPlay
+						}).Style(s.FontSize(17))
+					})
+					next := transportKey("mobile-next", 34, func() { p.Send("next", 0) }).Label(locales.PlayerNext()).Style(s.TextColor(adaptiveInk.Muted))
+					next.Children(func() {
+						ui.Icon(icSkipRight).Style(s.FontSize(16))
+					})
+				})
+			})
+			// Subtle hairline progress indicator across the bottom edge.
+			ui.Box().Style(s.Width(s.Fill), s.Height(2), s.Background(adaptiveInk.Track)).Children(func() {
+				ui.Box().Style(
+					s.Height(2),
+					s.Width(func() s.Length {
+						st := p.status.Get()
+						if st.Duration <= 0 {
+							return s.Percent(0)
+						}
+						frac := float32(st.Position) / float32(st.Duration)
+						if frac < 0 {
+							frac = 0
+						} else if frac > 1 {
+							frac = 1
+						}
+						return s.Percent(frac * 100)
+					}),
+					s.Background(adaptiveInk.Accent),
+				)
+			})
+		})
+	})
 }

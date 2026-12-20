@@ -96,8 +96,8 @@ func TestRunValidatesHeadlessFlags(t *testing.T) {
 	if err := Run(Options{Headless: true, Shots: t.TempDir(), Scale: 0, ScaleSet: true}); err == nil {
 		t.Fatal("expected error for explicit -scale 0")
 	}
-	if err := Run(Options{Shots: t.TempDir(), Size: "640x480"}); err == nil {
-		t.Fatal("expected error for headed -size below window minimum 820x560")
+	if err := Run(Options{Shots: t.TempDir(), Size: "320x240"}); err == nil {
+		t.Fatal("expected error for headed -size below window minimum 360x480")
 	}
 	if err := Run(Options{Only: "queue"}); err == nil {
 		t.Fatal("expected error when -only is set without -shots")

@@ -393,6 +393,19 @@ func segmentedRoom(key string, selected *ui.Signal[int], labels, room []string, 
 	return segmentedTips(key, selected, labels, room, colors, nil)
 }
 
+// scrollXStrip wraps wide horizontal pill/tab groups in a horizontal scroll
+// container with an invisible scrollbar so narrow viewports never clip or
+// overflow sibling toolbars.
+func scrollXStrip(key string, children func()) ui.Element {
+	sc := ui.Box().Key(key).Style(
+		style.Overflow(style.ScrollX),
+		style.MinWidth(0),
+		style.Shrink(1),
+	).ScrollbarStyle(ui.ScrollbarStyle{Thumb: style.Transparent, ThumbWidth: 0})
+	sc.Children(children)
+	return sc
+}
+
 // segmentedTips is segmentedRoom with a tooltip on each segment that has
 // one in tips.
 // It returns the track and the currently selected segment.

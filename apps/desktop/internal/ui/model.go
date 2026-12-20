@@ -275,8 +275,9 @@ type App struct {
 	// it, in the view that does: a render beside the window binds the
 	// field too, which an unaddressed Handle.Focus refuses.
 	focusField bool
-	set        settingsForm
-	su         setupForm
+	set                   settingsForm
+	mobileSettingsPending string
+	su                    setupForm
 	// searchSel is the HitKey of the hit the search acts on; searchReveal
 	// scrolls it into view once, after the keyboard moved it. searchKeyed
 	// is set while the keys chose it, which rings it: one chosen otherwise,
@@ -503,6 +504,7 @@ func (a *App) goScreen(s Screen, focusHome bool) {
 }
 
 func (a *App) enterScreenNow(s Screen, focusHome bool) {
+	a.closeSidebarDrawer()
 	if s != ScreenAlbum {
 		a.Store.CloseDetail()
 	}
@@ -515,7 +517,7 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	if s != ScreenLibrary {
 		a.Store.CloseLibrary()
 	}
-	if s == ScreenHome && focusHome {
+	if s == ScreenHome && focusHome && !a.isTouch() {
 		a.requestFieldFocus()
 	} else if s == ScreenHome {
 		a.focusField = false
@@ -531,6 +533,7 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 // push shows s, which Back leaves for the screen shown now. Setup is left
 // behind: Back never returns to it.
 func (a *App) push(s Screen) {
+	a.closeSidebarDrawer()
 	a.cancelSettingsWarm()
 	if a.Screen == ScreenHome && s != ScreenHome {
 		a.artistFly.snap()
@@ -582,7 +585,9 @@ func (a *App) Back() {
 		if a.Screen == ScreenAlbum {
 			a.revealAlbum()
 		}
-		a.requestFieldFocus()
+		if !a.isTouch() {
+			a.requestFieldFocus()
+		}
 	}
 	a.Screen = to
 	a.Sync()
