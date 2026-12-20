@@ -451,6 +451,7 @@ func TestSpatialExplanatoryTextsSingleLineAllLocales(t *testing.T) {
 			}{
 				{"atmos-help", locales.PlayerAtmosHelp(), 640, 12},
 				{"spatial-output-help", locales.PlayerSpatialOutputHelp(), 640, 12},
+				{"spatial-loading", locales.PlayerSpatialLoading(), 900, 14},
 				{"spatial-switch-prompt", locales.PlayerSpatialSwitchPrompt(), 900, 14},
 				{"spatial-unavailable", locales.PlayerSpatialUnavailable(), 900, 14},
 				{"spatial-hint", locales.PlayerSpatialHint(), 1200, 11},
@@ -920,4 +921,113 @@ func TestPlayerSpatialButtonRevealZeroJitterAndTrackTraitsPropagation(t *testing
 	if _, ok := tt.Find(locales.PlayerSpatial()); ok {
 		t.Fatal("expected Spatial button hidden after collapse")
 	}
+}
+
+func TestPlayerSpatialNonEC3PromptGlassSeparationAndZeroShiftExit(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	synctest.Test(t, func(t *testing.T) {
+		prefs := mode.DefaultSettings()
+		prefs.Mode = mode.Standalone
+		a, act := newTestApp(prefs)
+		a.Act = applyingActions{fakeActions: act, app: a}
+		a.PageMotion = true
+		p := NewPlayback()
+		a.Player = p
+		p.Available.Set(true)
+
+		gate := make(chan struct{})
+		p.TrackStreams = func(ctx context.Context, _ listening.Track) ([]playerstate.TrackStream, error) {
+			select {
+			case <-gate:
+				return []playerstate.TrackStream{
+					{Slot: playerstate.SlotLossless, Codec: "alac", BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+					{Slot: playerstate.SlotAtmosEC3, Codec: "ec3", SampleRate: 48000, BitRate: 768000, Quality: "atmos-ec3"},
+				}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		p.Begin([]listening.Track{{
+			ID:     "song-prompt-1",
+			Title:  "Track",
+			Artist: "Artist",
+			Atmos:  listening.AtmosAvailable,
+		}}, listening.Start{})
+		p.Update(listening.Status{
+			ID:      "song-prompt-1",
+			Playing: true,
+			Codec:   "alac",
+			Signal:  playerstate.Signal{BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+		})
+		p.pane.Set(spatialPane)
+		p.expanded.Set(true)
+
+		tt := ui.NewTesterWith(a.View, 1280, 800, ui.TesterOptions{Dark: true})
+		defer tt.Close()
+		tt.SetScale(2)
+		tt.Advance(450 * time.Millisecond)
+
+		// 1. Loading state mounts the centered frosted glass pill (no switch card).
+		pillRect, ok := tt.Find(locales.PlayerSpatialLoading())
+		if !ok {
+			t.Fatal("expected loading prompt text inside frosted glass pill")
+		}
+		if _, ok := tt.Find(locales.PlayerSpatialSwitchAction()); ok {
+			t.Fatal("unexpected switch button while stream probe is still loading")
+		}
+
+		// 2. When EC-3 becomes active, the exiting pill must stay pixel-locked
+		// (0px vertical jump despite the 16-channel ribbon mounting below) and
+		// never morph into the manual switch card during fade-out.
+		ctrl := &playerstate.SpatialControl{
+			Scene: func() (spatial.SceneSnapshot, bool) {
+				return sampleSpatialSnapshot(spatial.ObjectMix{}, spatial.Tuning{HeightScale: 1}, spatial.Orientation{}, spatial.BinauralOptions{Head: "D2", Dynamics: true}), true
+			},
+			Binaural: func() spatial.BinauralOptions { return spatial.BinauralOptions{Head: "D2", Dynamics: true} },
+		}
+		close(gate)
+		p.Update(listening.Status{
+			ID:      "song-prompt-1",
+			Playing: true,
+			Codec:   "ec3",
+			Signal:  playerstate.Signal{SampleRate: 48000, Bitrate: 768000, Quality: playerstate.SlotAtmosEC3, SpatialLayout: "binaural"},
+			Spatial: ctrl,
+		})
+		synctest.Wait()
+		for i := range 12 {
+			tt.Advance(16 * time.Millisecond)
+			if _, ok := tt.Find(locales.PlayerSpatialSwitchAction()); ok {
+				t.Fatalf("frame %d: manual switch button flashed during EC-3 exit fade", i)
+			}
+			if r, ok := tt.Find(locales.PlayerSpatialLoading()); ok && r != pillRect {
+				t.Fatalf("frame %d: exiting prompt shifted %v -> %v", i, pillRect, r)
+			}
+		}
+
+		// 3. After the 260ms exit finishes, the non-EC-3 prompt is completely unmounted.
+		tt.Advance(250 * time.Millisecond)
+		if _, ok := tt.Find(locales.PlayerSpatialLoading()); ok {
+			t.Fatal("expected loading prompt unmounted after EC-3 transition settled")
+		}
+		if _, ok := tt.Find(locales.PlayerSpatialSwitchAction()); ok {
+			t.Fatal("expected switch action absent once EC-3 is active")
+		}
+
+		// 4. Returning to a non-EC-3 stream with an Atmos rendition (and no auto-switch
+		// handler) mounts the frosted glass switch card with the CTA button.
+		p.Update(listening.Status{
+			ID:      "song-prompt-1",
+			Playing: true,
+			Codec:   "alac",
+			Signal:  playerstate.Signal{BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+		})
+		tt.Advance(350 * time.Millisecond)
+		if _, ok := tt.Find(locales.PlayerSpatialSwitchPrompt()); !ok {
+			t.Fatal("expected manual switch prompt text inside glass card")
+		}
+		if _, ok := tt.Find(locales.PlayerSpatialSwitchAction()); !ok {
+			t.Fatal("expected manual switch CTA button inside glass card")
+		}
+	})
 }
