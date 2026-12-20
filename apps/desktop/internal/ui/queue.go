@@ -1029,23 +1029,46 @@ func (a *App) queueScreen(_ bool) {
 				a.sig.tab.Set(int(store.TabAll))
 			}
 		})
+		initMask := float32(0)
+		if ui.Untrack(hasShowcase) {
+			initMask = 1
+		}
+		groundMask := ui.NewAnimated(initMask, ui.Animation{Duration: revealOutDuration, Ease: revealEase})
+		ui.Watch(hasShowcase, func(show, _ bool) {
+			target := float32(0)
+			dur := revealOutDuration
+			if show {
+				target = 1
+				dur = revealInDuration
+			}
+			if !a.PageMotion || c.Preferences().ReduceMotion {
+				groundMask.Jump(target)
+				return
+			}
+			groundMask.Animate(target, a.tune.slowed(ui.Animation{Duration: dur, Ease: revealEase}))
+		})
 		// Keep queue-header as a non-collapsing wrapper so header-ground-feather
-		// stays full-opacity and anchored to queue-stage's exact top edge on
-		// every frame — including mid-collapse on Clear All — while the single
-		// inner queue-header-body collapses showcase + toolbar together as one
-		// unit (zero double-slicing and zero sharp blue-to-ground line).
+		// stays anchored to queue-stage's exact top edge on every frame —
+		// including mid-collapse on Clear All — while groundMask dissolves both
+		// header-ground-feather and queue-stage's Ground mask in lockstep with
+		// the showcase so an empty or hero-less Queue never slices an outgoing
+		// backdrop at the title bar bottom.
 		ui.Column().Key("queue-header").Children(func() {
 			ui.Show(func() bool {
 				_ = a.sig.revThemes.Get()
 				_ = a.sig.revThemeDraft.Get()
-				return !c.PreparingGPU() && !ThemeHasWallpaper(a.activeThemeDef())
+				return !c.PreparingGPU() && !ThemeHasWallpaper(a.activeThemeDef()) && groundMask.Get() > 0.001
 			}, func() {
-				ui.Box().Key("header-ground-feather").Style(
+				featherEl := ui.Box().Key("header-ground-feather").Style(
 					style.Position(style.Absolute),
 					style.Left(0), style.Right(0), style.Bottom(0),
 					style.Height(queueGroundFeatherH),
 					style.MaxHeight(style.Percent(100)),
-				).PassThrough(true).Draw(widgets.GroundFeather(adaptiveInk.Ground))
+				).PassThrough(true).Draw(widgets.GroundFeatherAlpha(adaptiveInk.Ground, groundMask.Peek))
+				ui.Effect(func() {
+					_ = groundMask.Get()
+					featherEl.Repaint()
+				})
 			})
 
 			ui.Show(hasQueueContent, func() {
@@ -1183,16 +1206,25 @@ func (a *App) queueScreen(_ bool) {
 		})
 
 		qf := &a.qf
-		// Paint opaque Ground on the whole stage (not just queueList) so empty
-		// and failed filter tabs under an active hero backdrop never let the
-		// 560-DIP backdrop glow pop back out below the Queue bar's opaque bottom.
+		// Paint Ground on queue-stage only while a hero showcase (or its
+		// collapsing transition) is active so empty and failed filter tabs under
+		// a hero backdrop never leak the 560-DIP glow below the Queue toolbar,
+		// while an empty or hero-less Queue stays transparent so outgoing Home
+		// or Album backdrops fade smoothly across the full column.
 		stage := ui.Box().Key("queue-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip), style.Background(func() style.Color {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
 			if ThemeHasWallpaper(a.activeThemeDef()) {
 				return style.Transparent
 			}
-			return adaptiveInk.Ground
+			m := groundMask.Get()
+			if m <= 0.001 {
+				return style.Transparent
+			}
+			if m >= 0.999 {
+				return adaptiveInk.Ground
+			}
+			return adaptiveInk.Ground.Alpha(m)
 		}))
 		// Subtab <-> Subtab switches share the directional blur-out + 55 ms
 		// delayed crisp slide-in stage transition (like Search & Library);
@@ -1428,16 +1460,9 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 		return out
 	}, slices.Equal)
 
-	// The list fades under the bar above it (fadeEdges), over the ground,
-	// not the backdrop behind the page.
-	area := ui.Box().Key("queue-area-"+key).Style(style.Grow(1), style.MinHeight(0), style.Background(func() style.Color {
-		_ = a.sig.revThemes.Get()
-		_ = a.sig.revThemeDraft.Get()
-		if ThemeHasWallpaper(a.activeThemeDef()) {
-			return style.Transparent
-		}
-		return adaptiveInk.Ground
-	}))
+	// The list fades under the bar above it (fadeEdges), letting queue-stage's
+	// ground mask (or transparent pass-through when unlit) own the backdrop cut.
+	area := ui.Box().Key("queue-area-"+key).Style(style.Grow(1), style.MinHeight(0))
 	qf.listGen = stageGen
 	qf.listArea = area
 	qf.listScroll = st
