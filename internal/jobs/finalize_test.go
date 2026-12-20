@@ -701,6 +701,14 @@ func TestRunDecidesTerminalStatusFromStoreCounters(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := dbtest.Open(t)
 			manager := NewManager(store, events.NewHub(), itemsProcessor{statuses: tc.statuses}, 1, slog.Default())
+			var deliveries atomic.Int32
+			manager.SetOnCompleted(func(job domain.Job, items []domain.JobItem) {
+				deliveries.Add(1)
+				stored, err := store.GetJob(context.Background(), job.ID)
+				if err != nil || stored.Status != domain.JobCompleted || len(items) != len(tc.statuses) {
+					t.Errorf("delivery before job and items committed: %s, %d items, %v", stored.Status, len(items), err)
+				}
+			})
 			ctx, stop := context.WithCancel(context.Background())
 			defer func() {
 				stop()
@@ -714,6 +722,9 @@ func TestRunDecidesTerminalStatusFromStoreCounters(t *testing.T) {
 				t.Fatalf("submit = %+v", resp)
 			}
 			got := waitTerminal(t, manager, resp.Results[0].Job.ID)
+			if n := deliveries.Load(); (n == 1) != (tc.wantStatus == domain.JobCompleted) || n > 1 {
+				t.Fatalf("delivery count for %s: %d", tc.wantStatus, n)
+			}
 			if got.Status != tc.wantStatus || got.TotalItems != len(tc.statuses) ||
 				got.CompletedItems != tc.completed || got.SkippedItems != tc.skipped || got.FailedItems != tc.failed || got.CancelledItems != 0 {
 				t.Fatalf("job = status %s total %d completed %d skipped %d failed %d cancelled %d, want %s %d %d %d %d 0",

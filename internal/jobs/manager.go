@@ -49,8 +49,9 @@ type Manager struct {
 	pausedSlots    map[string]int
 	// capacity is how many submitted or retried jobs may wait for a worker
 	// (queueCapacity; tests lower it).
-	capacity int
-	hooks    *hooks.Dispatcher
+	capacity    int
+	hooks       *hooks.Dispatcher
+	onCompleted func(domain.Job, []domain.JobItem)
 	// active counts jobs currently in ProcessJob. It gates the post-job memory
 	// scavenge so only the last-finishing job of a busy burst triggers it (see
 	// run).
@@ -194,6 +195,12 @@ func (m *Manager) AttachLiveNotices(items []domain.JobItem) {
 func (m *Manager) SetHooks(d *hooks.Dispatcher) {
 	m.hooks = d
 	d.OnIdle(m.wakeStreams)
+}
+
+// SetOnCompleted installs an embedded host's delivery callback before Start.
+// The callback must enqueue its work, not block the job worker on delivery.
+func (m *Manager) SetOnCompleted(fn func(domain.Job, []domain.JobItem)) {
+	m.onCompleted = fn
 }
 
 // wakeStreams tells the job's event streams that it may have nothing left

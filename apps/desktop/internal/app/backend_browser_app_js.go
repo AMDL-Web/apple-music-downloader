@@ -4,62 +4,20 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall/js"
 
 	"amdl/apps/desktop/internal/mode"
-	"amdl/internal/browsernet"
-	"amdl/internal/browserturn"
 	"amdl/internal/client"
-	"amdl/internal/local"
-	"amdl/internal/server"
 )
 
-const (
-	browserInProcBaseURL = "http://amdl.browser"
-	browserWispURLKey    = "amdl:wasm:wispURL"
-)
-
-func browserWispURL() string {
-	loc := js.Global().Get("location")
-	if !loc.IsUndefined() && !loc.IsNull() {
-		raw := strings.TrimPrefix(strings.TrimSpace(loc.Get("search").String()), "?")
-		if raw != "" {
-			if q, err := url.ParseQuery(raw); err == nil {
-				if u := strings.TrimSpace(q.Get("wisp")); u != "" {
-					return u
-				}
-			}
-		}
-	}
-	if u := loadBrowserWispURL(); u != "" {
-		return u
-	}
-	if u := strings.TrimSpace(os.Getenv("BROWSER_WISP_URL")); u != "" {
-		return u
-	}
-	return ""
-}
-
-func loadBrowserWispURL() string {
-	defer func() { _ = recover() }()
-	storage := js.Global().Get("localStorage")
-	if storage.IsUndefined() || storage.IsNull() {
-		return ""
-	}
-	v := storage.Call("getItem", browserWispURLKey)
-	if v.Type() != js.TypeString {
-		return ""
-	}
-	return strings.TrimSpace(v.String())
-}
+const browserInProcBaseURL = "http://amdl.browser"
 
 type standaloneBackend struct {
 	backend *ownBackend
@@ -67,46 +25,8 @@ type standaloneBackend struct {
 
 type ownBackend struct {
 	base      string
-	transport *local.InProcTransport
-	cancel    context.CancelFunc
-	done      chan struct{}
+	transport *workerHTTPTransport
 	stopOnce  sync.Once
-}
-
-// browserTransport lets a browser task finish before a local JSON
-// read runs SQLite and encodes its result. Starting a Go goroutine alone
-// would run all that work inside the same input or animation callback.
-// Writes, streams and the remote client keep their normal scheduling.
-type browserTransport struct {
-	*local.InProcTransport
-	pageSlot chan struct{}
-}
-
-func newBrowserTransport(t *local.InProcTransport) browserTransport {
-	return browserTransport{InProcTransport: t, pageSlot: make(chan struct{}, 1)}
-}
-
-func (b browserTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Method == http.MethodGet && r.Header.Get("Accept") == "application/json" {
-		// A batch of SQLite pages can schedule all its timers together and
-		// run back to back before the next paint. Schedule the next page
-		// after the previous one has reached response headers. Keep first
-		// pages, status reads and network-backed searches independent.
-		path := r.URL.Path
-		library := strings.HasPrefix(path, "/api/v1/apple-library/") || strings.HasPrefix(path, "/api/v1/library/")
-		if library && r.URL.Query().Has("offset") {
-			select {
-			case b.pageSlot <- struct{}{}:
-				defer func() { <-b.pageSlot }()
-			case <-r.Context().Done():
-				return b.InProcTransport.RoundTrip(r)
-			}
-		}
-		browserturn.Yield(r.Context())
-	}
-	// InProcTransport checks cancellation and closes the body before
-	// it starts the handler, including when cancelled during the wait.
-	return b.InProcTransport.RoundTrip(r)
 }
 
 func (b *ownBackend) stop() {
@@ -114,41 +34,19 @@ func (b *ownBackend) stop() {
 		return
 	}
 	b.stopOnce.Do(func() {
-		if b.cancel != nil {
-			b.cancel()
-		}
-		if b.done != nil {
-			<-b.done
+		if b.transport != nil {
+			_ = b.transport.Close()
 		}
 	})
 }
 
 func (a *App) startLocal(gen int, old *ownBackend) {
 	a.starting = true
-	dirs := a.dirs
-	if dirs.Data == "" {
-		dirs.Data = "/amdl/data"
-	}
-	if dirs.Music == "" {
-		dirs.Music = "/amdl/music"
-	}
-	if dirs.Cache == "" {
-		dirs.Cache = "/amdl/cache"
-	}
-	tempDir := "/amdl/temp"
-
-	wispURL := browserWispURL()
-	browsernet.SetWispURL(wispURL)
-	browsernet.SetEnabled(true)
-
 	go func() {
 		if old != nil {
 			old.stop()
 		}
-		// Don't open SQLite in the same browser task that mounted
-		// the window and started compiling its WebGL programs.
-		browserturn.Yield(context.Background())
-		own, err := startBrowserBackend(dirs.Data, dirs.Music, tempDir)
+		own, err := startBrowserWorkerBackend()
 		posted := a.tryPost(func() {
 			if gen != a.gen || a.quitting {
 				if own != nil {
@@ -159,11 +57,11 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 			a.starting = false
 			if err != nil {
 				a.startErr = err.Error()
-				a.log.Error("browser embedded backend did not start", "error", err)
+				a.log.Error("browser worker backend did not start", "error", err)
 				return
 			}
 			a.backend, a.startErr = own, ""
-			c, cerr := client.NewWith(own.base, newBrowserTransport(own.transport))
+			c, cerr := client.NewWith(own.base, own.transport)
 			if cerr != nil {
 				a.startErr = cerr.Error()
 				return
@@ -178,62 +76,304 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 	}()
 }
 
-func startBrowserBackend(dataDir, musicDir, tempDir string) (*ownBackend, error) {
-	for _, dir := range []string{dataDir, musicDir, tempDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, fmt.Errorf("create browser dir %s: %w", dir, err)
+type workerRequest struct {
+	Method  string              `json:"method"`
+	URL     string              `json:"url"`
+	Path    string              `json:"path"`
+	Headers map[string][]string `json:"headers,omitempty"`
+	Body    []byte              `json:"body,omitempty"`
+}
+
+type workerHead struct {
+	status  int
+	headers http.Header
+	err     error
+}
+
+type workerRoundTrip struct {
+	pr          *io.PipeReader
+	pw          *io.PipeWriter
+	head        chan workerHead
+	notify      chan struct{}
+	mu          sync.Mutex
+	chunks      [][]byte
+	eof         bool
+	streamErr   error
+	canceled    bool
+	cancelOnce  sync.Once
+	releaseOnce sync.Once
+	cancelJS    js.Value
+	onHead      js.Func
+	onChunk     js.Func
+	onDone      js.Func
+	onError     js.Func
+	stopCtx     func() bool
+}
+
+func (s *workerRoundTrip) signal() {
+	select {
+	case s.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (s *workerRoundTrip) release() {
+	s.releaseOnce.Do(func() {
+		s.onHead.Release()
+		s.onChunk.Release()
+		s.onDone.Release()
+		s.onError.Release()
+	})
+}
+
+// drain copies queued Worker chunks into the response pipe in strict FIFO
+// order and closes the pipe only after all queued chunks have been delivered.
+func (s *workerRoundTrip) drain() {
+	for {
+		s.mu.Lock()
+		for len(s.chunks) == 0 && !s.eof && s.streamErr == nil && !s.canceled {
+			s.mu.Unlock()
+			<-s.notify
+			s.mu.Lock()
 		}
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	tr := local.NewInProcTransport()
-	ready := make(chan error, 1)
-	var readyOnce sync.Once
-	signalReady := func(err error) {
-		readyOnce.Do(func() { ready <- err })
-	}
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			err := server.Run(ctx, server.Options{
-				LocalMode:         true,
-				InProcOnly:        true,
-				DatabasePath:      filepath.Join(dataDir, "amdl.db"),
-				LocalDownloadsDir: musicDir,
-				LocalTempDir:      tempDir,
-				LogOutput:         os.Stdout,
-				OnHandler: func(h http.Handler) {
-					tr.Set(h)
-					if h != nil {
-						signalReady(nil)
-					}
-				},
-			})
-			if errors.Is(err, server.ErrRestart) && ctx.Err() == nil {
-				continue
-			}
-			if err != nil && !errors.Is(err, context.Canceled) {
-				signalReady(err)
-			} else {
-				signalReady(ctx.Err())
-			}
+		if s.canceled {
+			s.chunks = nil
+			s.mu.Unlock()
+			_ = s.pw.CloseWithError(context.Canceled)
 			return
 		}
-	}()
+		if len(s.chunks) > 0 {
+			chunk := s.chunks[0]
+			s.chunks[0] = nil
+			s.chunks = s.chunks[1:]
+			s.mu.Unlock()
+			if _, err := s.pw.Write(chunk); err != nil {
+				return
+			}
+			continue
+		}
+		err := s.streamErr
+		s.mu.Unlock()
+		if err != nil {
+			_ = s.pw.CloseWithError(err)
+		} else {
+			_ = s.pw.Close()
+		}
+		return
+	}
+}
 
-	if err := <-ready; err != nil {
-		cancel()
-		<-done
-		return nil, err
+type workerResponseBody struct {
+	*io.PipeReader
+	closeOnce sync.Once
+	closeFn   func()
+}
+
+func (b *workerResponseBody) Close() error {
+	b.closeOnce.Do(func() {
+		_ = b.PipeReader.Close()
+		if b.closeFn != nil {
+			b.closeFn()
+		}
+	})
+	return nil
+}
+
+type workerHTTPTransport struct {
+	bridge js.Value
+	mu     sync.Mutex
+	closed bool
+}
+
+func startBrowserWorkerBackend() (*ownBackend, error) {
+	if errVal := js.Global().Get("__amdlBackendError"); errVal.Type() == js.TypeString {
+		if msg := strings.TrimSpace(errVal.String()); msg != "" {
+			return nil, errors.New(msg)
+		}
+	}
+	bridge := js.Global().Get("__amdlBackendBridge")
+	if bridge.IsUndefined() || bridge.IsNull() || bridge.Get("request").Type() != js.TypeFunction {
+		return nil, errors.New("Dedicated Worker backend bridge is unavailable")
 	}
 	return &ownBackend{
 		base:      browserInProcBaseURL,
-		transport: tr,
-		cancel:    cancel,
-		done:      done,
+		transport: &workerHTTPTransport{bridge: bridge},
 	}, nil
+}
+
+func (t *workerHTTPTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r == nil || r.URL == nil {
+		return nil, errors.New("browser worker: nil request")
+	}
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil, errors.New("browser worker: closed")
+	}
+	t.mu.Unlock()
+
+	reader := io.Reader(http.NoBody)
+	if r.Body != nil {
+		reader = r.Body
+	}
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	if r.Body != nil {
+		_ = r.Body.Close()
+	}
+	raw, err := json.Marshal(workerRequest{
+		Method:  r.Method,
+		URL:     r.URL.String(),
+		Path:    r.URL.RequestURI(),
+		Headers: r.Header,
+		Body:    body,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	pr, pw := io.Pipe()
+	state := &workerRoundTrip{
+		pr:     pr,
+		pw:     pw,
+		head:   make(chan workerHead, 1),
+		notify: make(chan struct{}, 1),
+	}
+	go state.drain()
+
+	state.onHead = js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) < 2 {
+			select {
+			case state.head <- workerHead{err: errors.New("browser worker: malformed response headers")}:
+			default:
+			}
+			return nil
+		}
+		var values map[string][]string
+		if err := json.Unmarshal([]byte(args[1].String()), &values); err != nil {
+			select {
+			case state.head <- workerHead{err: err}:
+			default:
+			}
+			return nil
+		}
+		h := make(http.Header, len(values))
+		for key, items := range values {
+			for _, item := range items {
+				h.Add(key, item)
+			}
+		}
+		select {
+		case state.head <- workerHead{status: args[0].Int(), headers: h}:
+		default:
+		}
+		return nil
+	})
+	state.onChunk = js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) == 0 {
+			return nil
+		}
+		u8 := js.Global().Get("Uint8Array").New(args[0])
+		buf := make([]byte, u8.Length())
+		js.CopyBytesToGo(buf, u8)
+		state.mu.Lock()
+		if !state.canceled && !state.eof && state.streamErr == nil {
+			state.chunks = append(state.chunks, buf)
+		}
+		state.mu.Unlock()
+		state.signal()
+		return nil
+	})
+	state.onDone = js.FuncOf(func(_ js.Value, _ []js.Value) any {
+		state.mu.Lock()
+		state.eof = true
+		state.mu.Unlock()
+		state.signal()
+		state.release()
+		return nil
+	})
+	state.onError = js.FuncOf(func(_ js.Value, args []js.Value) any {
+		message := "browser worker request failed"
+		if len(args) > 0 && args[0].Type() == js.TypeString {
+			message = args[0].String()
+		}
+		reqErr := errors.New(message)
+		select {
+		case state.head <- workerHead{err: reqErr}:
+		default:
+		}
+		state.mu.Lock()
+		if state.streamErr == nil {
+			state.streamErr = reqErr
+		}
+		state.mu.Unlock()
+		state.signal()
+		state.release()
+		return nil
+	})
+	state.cancelJS = t.bridge.Call("request", string(raw), state.onHead, state.onChunk, state.onDone, state.onError)
+
+	select {
+	case head := <-state.head:
+		if head.err != nil {
+			t.cancel(state)
+			return nil, head.err
+		}
+		state.stopCtx = context.AfterFunc(r.Context(), func() {
+			t.cancel(state)
+		})
+		return &http.Response{
+			Status:        fmt.Sprintf("%d %s", head.status, http.StatusText(head.status)),
+			StatusCode:    head.status,
+			Proto:         "HTTP/1.1",
+			ProtoMajor:    1,
+			ProtoMinor:    1,
+			Header:        head.headers,
+			ContentLength: -1,
+			Request:       r,
+			Body: &workerResponseBody{PipeReader: pr, closeFn: func() {
+				if state.stopCtx != nil {
+					state.stopCtx()
+				}
+				t.cancel(state)
+			}},
+		}, nil
+	case <-r.Context().Done():
+		t.cancel(state)
+		return nil, r.Context().Err()
+	}
+}
+
+func (t *workerHTTPTransport) cancel(state *workerRoundTrip) {
+	state.cancelOnce.Do(func() {
+		state.mu.Lock()
+		state.canceled = true
+		state.mu.Unlock()
+		state.signal()
+		if !state.cancelJS.IsUndefined() && !state.cancelJS.IsNull() && state.cancelJS.Type() == js.TypeFunction {
+			state.cancelJS.Invoke()
+		}
+		_ = state.pr.CloseWithError(context.Canceled)
+		_ = state.pw.CloseWithError(context.Canceled)
+		state.release()
+	})
+}
+
+func (t *workerHTTPTransport) Close() error {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil
+	}
+	t.closed = true
+	t.mu.Unlock()
+	closeFn := t.bridge.Get("close")
+	if closeFn.Type() == js.TypeFunction {
+		closeFn.Invoke()
+	}
+	return nil
 }
 
 func (a *App) stopBackend(r *ownBackend) {
