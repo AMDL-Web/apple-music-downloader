@@ -3,10 +3,16 @@ package browsernet
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -193,5 +199,133 @@ func TestWispBoundsRejectOversizedHostAndPayload(t *testing.T) {
 	s := &wispSession{ws: &fakeWispServer{}}
 	if err := s.sendFrame(wispPacketData, 1, make([]byte, wispMaxFramePayload+1)); err == nil {
 		t.Fatal("sendFrame accepted oversized payload, want error")
+	}
+}
+
+func TestWispClientDialTLSRetriesHalfOpenSession(t *testing.T) {
+	t.Parallel()
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer tlsSrv.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(tlsSrv.Certificate())
+	tlsAddr := strings.TrimPrefix(tlsSrv.URL, "https://")
+
+	var wsDials atomic.Int32
+	var firstConnStreams atomic.Int32
+
+	bridgeStream := func(srv *fakeWispServer, streamID uint32, targetAddr string) net.Conn {
+		raw, err := net.Dial("tcp", targetAddr)
+		if err != nil {
+			srv.sendToClient(wispPacketClose, streamID, []byte{wispCloseUnreachable})
+			return nil
+		}
+		go func() {
+			defer raw.Close()
+			buf := make([]byte, 8192)
+			for {
+				n, rerr := raw.Read(buf)
+				if n > 0 {
+					srv.sendToClient(wispPacketData, streamID, buf[:n])
+				}
+				if rerr != nil {
+					srv.sendToClient(wispPacketClose, streamID, []byte{wispCloseVoluntary})
+					return
+				}
+			}
+		}()
+		return raw
+	}
+
+	client := NewWispClient(
+		func() string { return "wss://wisp.test/wisp/" },
+		func(_ context.Context, _ string, onMsg func([]byte), onClose func(error)) (WSConn, error) {
+			dialNum := wsDials.Add(1)
+			var (
+				mu     sync.Mutex
+				upConn = map[uint32]net.Conn{}
+			)
+			var srv *fakeWispServer
+			srv = &fakeWispServer{
+				onClient: onMsg,
+				onClose:  onClose,
+				onFrame: func(typ byte, streamID uint32, payload []byte, _ func(byte, uint32, []byte)) {
+					switch typ {
+					case wispPacketConnect:
+						// First WebSocket works for stream 1, then silently dies when reused for stream 2
+						// (modeling an edge isolate eviction of an idle WebSocket).
+						if dialNum == 1 && firstConnStreams.Add(1) == 2 {
+							go srv.Close()
+							return
+						}
+						if raw := bridgeStream(srv, streamID, tlsAddr); raw != nil {
+							mu.Lock()
+							upConn[streamID] = raw
+							mu.Unlock()
+						}
+					case wispPacketData:
+						mu.Lock()
+						raw := upConn[streamID]
+						mu.Unlock()
+						if raw != nil {
+							_, _ = raw.Write(payload)
+						}
+					case wispPacketClose:
+						mu.Lock()
+						raw := upConn[streamID]
+						delete(upConn, streamID)
+						mu.Unlock()
+						if raw != nil {
+							_ = raw.Close()
+						}
+					}
+				},
+			}
+			go func() {
+				var c [4]byte
+				binary.LittleEndian.PutUint32(c[:], 32)
+				srv.sendToClient(wispPacketContinue, 0, c[:])
+			}()
+			return srv, nil
+		},
+	)
+	client.idleDelay = 5 * time.Second
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	baseTLS := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+
+	// Stream 1 warms and caches WebSocket session #1.
+	c1, err := client.DialTLSContext(ctx, "tcp", tlsAddr, baseTLS)
+	if err != nil {
+		t.Fatalf("first DialTLSContext: %v", err)
+	}
+	_ = c1.Close()
+	if got := wsDials.Load(); got != 1 {
+		t.Fatalf("wsDials after first dial = %d, want 1", got)
+	}
+
+	// Stream 2 reuses session #1, hits half-open closure during TLS handshake,
+	// and must transparently reconnect on session #2 and succeed.
+	c2, err := client.DialTLSContext(ctx, "tcp", tlsAddr, baseTLS)
+	if err != nil {
+		t.Fatalf("second DialTLSContext after half-open session: %v", err)
+	}
+	_ = c2.Close()
+	if got := wsDials.Load(); got != 2 {
+		t.Fatalf("wsDials after half-open retry = %d, want 2", got)
+	}
+
+	// Real certificate verification errors on a live session must not trigger a retry.
+	badTLS := &tls.Config{RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS12}
+	if _, err := client.DialTLSContext(ctx, "tcp", tlsAddr, badTLS); err == nil {
+		t.Fatal("expected certificate verification error")
+	}
+	if got := wsDials.Load(); got != 2 {
+		t.Fatalf("wsDials after cert error = %d, want 2 (no retry)", got)
 	}
 }

@@ -247,7 +247,7 @@ func (d *Downloader) SetLowPressure(on bool) {
 // queuing metadata requests far ahead of the download/decrypt pools.
 func (d *Downloader) trackLookaheadLimit() int {
 	if d.lowPressure {
-		return 1
+		return max(d.cfg.Download.MaxParallelDownloads, 1)
 	}
 	return max(d.cfg.Download.MaxParallelDownloads+config.MaxParallelDecrypts+4, 8)
 }
