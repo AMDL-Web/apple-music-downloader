@@ -1554,3 +1554,178 @@ func TestBuiltInFairPlayHLSMusicVideoWithoutExternalKeys(t *testing.T) {
 		t.Fatalf("exact StreamID resolve = (%+v, %v)", exact, err)
 	}
 }
+
+func TestDetectContiguousSingleFileHLSAndHeadPadding(t *testing.T) {
+	t.Parallel()
+	plURL := "https://mvod.itunes.apple.com/path/video.m3u8?accessKey=tok"
+	segURL := "https://mvod.itunes.apple.com/path/video.mp4"
+	contiguous := hls.EncryptedMediaPlaylist{
+		InitURI:   segURL,
+		InitRange: &hls.ByteRange{Offset: 0, Length: 1024},
+		Segments: []hls.Segment{
+			{URI: segURL, ByteRange: &hls.ByteRange{Offset: 1024, Length: 10 << 20}},
+			{URI: segURL, ByteRange: &hls.ByteRange{Offset: 1024 + (10 << 20), Length: 10 << 20}},
+		},
+	}
+	spec, ok := detectContiguousSingleFileHLS(plURL, contiguous, defaultMinSegmentedBytes)
+	if !ok || spec.initLen != 1024 || spec.totalSize != 1024+(20<<20) || !strings.Contains(spec.url, "accessKey=tok") {
+		t.Fatalf("contiguous single-file detection = (%+v, %v)", spec, ok)
+	}
+	// Below threshold falls back to in-memory byte-range path.
+	if _, ok := detectContiguousSingleFileHLS(plURL, contiguous, 32<<20); ok {
+		t.Fatal("expected below-threshold byte-range playlist to stay on multi-segment path")
+	}
+	// Gap between init and first segment rejects contiguous fast path.
+	gapped := contiguous
+	gapped.Segments = []hls.Segment{{URI: segURL, ByteRange: &hls.ByteRange{Offset: 2048, Length: 20 << 20}}}
+	if _, ok := detectContiguousSingleFileHLS(plURL, gapped, defaultMinSegmentedBytes); ok {
+		t.Fatal("expected gapped byte-range playlist to be rejected")
+	}
+	// Single whole-file segment with no separate init URI always matches.
+	whole := hls.EncryptedMediaPlaylist{
+		Segments: []hls.Segment{{URI: segURL}},
+	}
+	spec, ok = detectContiguousSingleFileHLS(plURL, whole, defaultMinSegmentedBytes)
+	if !ok || spec.initLen != 0 || spec.totalSize != 0 || !strings.Contains(spec.url, "video.mp4?accessKey=tok") {
+		t.Fatalf("whole-file single segment detection = (%+v, %v)", spec, ok)
+	}
+
+	if got := hlsMuxHeadPadding(false, 500<<10); got != 32<<10 {
+		t.Fatalf("hlsMuxHeadPadding(false) = %d, want 32 KiB", got)
+	}
+	if got := hlsMuxHeadPadding(true, 500<<10); got != (500<<10)+(64<<10) {
+		t.Fatalf("hlsMuxHeadPadding(true, 500KiB) = %d, want 564 KiB", got)
+	}
+	if got := hlsMuxHeadPadding(true, 100<<20); got != 64<<20 {
+		t.Fatalf("hlsMuxHeadPadding clamp = %d, want 64 MiB", got)
+	}
+}
+
+func TestHLSSegmentRetrySingleFileAndCoverInPlace(t *testing.T) {
+	t.Parallel()
+	videoInit, videoFrag1 := testBuildSyntheticFMP4("vide", "hvc1", 24000, 3840, 2160, bytes.Repeat([]byte("VID-SEG1-DATA"), 4))
+	videoFrag2 := testBuildSyntheticFMP4Fragment(2, 24000, 24000, bytes.Repeat([]byte("VID-SEG2-DATA"), 4))
+	audioInit, audioFrag := testBuildSyntheticFMP4("soun", "mp4a", 48000, 0, 0, bytes.Repeat([]byte("AUD-SEG1-DATA"), 4))
+	var videoCK []byte
+
+	// 1) Multi-segment retry recovers from transient 503 on attempt 1 for seg2.
+	var seg2Attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v-init.mp4":
+			_, _ = w.Write(videoInit)
+		case "/v-1.m4s":
+			_, _ = w.Write(videoFrag1)
+		case "/v-2.m4s":
+			if seg2Attempts.Add(1) == 1 {
+				http.Error(w, "edge blip", http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write(videoFrag2)
+		case "/combined.mp4":
+			combined := append(append(append([]byte(nil), videoInit...), videoFrag1...), videoFrag2...)
+			http.ServeContent(w, r, "combined.mp4", time.Time{}, bytes.NewReader(combined))
+		case "/a-init.mp4":
+			_, _ = w.Write(audioInit)
+		case "/a-1.m4s":
+			_, _ = w.Write(audioFrag)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	d := newTestDownloader(&Downloader{
+		cfg:  config.Default(),
+		http: srv.Client(),
+	})
+
+	tmpDir := t.TempDir()
+	multiVideoPath := filepath.Join(tmpDir, "multi-video.mp4")
+	audioPath := filepath.Join(tmpDir, "audio.mp4")
+	videoPL := hls.EncryptedMediaPlaylist{
+		InitURI: srv.URL + "/v-init.mp4",
+		Segments: []hls.Segment{
+			{URI: srv.URL + "/v-1.m4s", Duration: 1},
+			{URI: srv.URL + "/v-2.m4s", Duration: 1},
+		},
+	}
+	audioPL := hls.EncryptedMediaPlaylist{
+		InitURI:  srv.URL + "/a-init.mp4",
+		Segments: []hls.Segment{{URI: srv.URL + "/a-1.m4s", Duration: 1}},
+	}
+
+	var lastFrac float64
+	var progressCalls atomic.Int32
+	if err := d.downloadHLSAVPair(
+		t.Context(),
+		srv.URL+"/video.m3u8", videoPL, videoCK, nil, multiVideoPath,
+		srv.URL+"/audio.m3u8", audioPL, nil, nil, audioPath,
+		func(frac float64, _ int64) {
+			lastFrac = frac
+			progressCalls.Add(1)
+		},
+	); err != nil {
+		t.Fatalf("downloadHLSAVPair with transient 503 failed: %v", err)
+	}
+	if seg2Attempts.Load() != 2 {
+		t.Fatalf("seg2 attempts = %d, want 2 (1 transient 503 + 1 retry)", seg2Attempts.Load())
+	}
+	if progressCalls.Load() == 0 || lastFrac <= 0 {
+		t.Fatalf("expected progress callbacks, got calls=%d lastFrac=%f", progressCalls.Load(), lastFrac)
+	}
+
+	// 2) Single-file segmented fast path produces byte-identical decrypted video.
+	singleVideoPath := filepath.Join(tmpDir, "single-video.mp4")
+	spec := hlsSingleFileSpec{
+		url:       srv.URL + "/combined.mp4",
+		initLen:   int64(len(videoInit)),
+		totalSize: int64(len(videoInit) + len(videoFrag1) + len(videoFrag2)),
+	}
+	if err := d.downloadAndDecryptSingleFileHLS(t.Context(), spec, videoCK, nil, singleVideoPath, nil); err != nil {
+		t.Fatalf("downloadAndDecryptSingleFileHLS: %v", err)
+	}
+	multiBytes, err := os.ReadFile(multiVideoPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	singleBytes, err := os.ReadFile(singleVideoPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(multiBytes, singleBytes) {
+		t.Fatalf("single-file decrypted output (%d bytes) differs from multi-segment output (%d bytes)", len(singleBytes), len(multiBytes))
+	}
+
+	// 3) Mux with cover-sized HeadPadding so WriteTags commits a 180 KiB cover in-place
+	//    without moving mdat (zero full-file mdat copy).
+	muxedPath := filepath.Join(tmpDir, "muxed.mp4")
+	bigCover := bytes.Repeat([]byte{0xFF, 0xD8, 0xFF, 0xE0}, 45<<10) // 180 KiB
+	if _, err := ammp4.MuxInterleavedMP4File(t.Context(), singleVideoPath, audioPath, muxedPath, ammp4.InterleavedMuxOptions{
+		MajorBrand:  "mp42",
+		HeadPadding: hlsMuxHeadPadding(true, len(bigCover)),
+	}); err != nil {
+		t.Fatalf("MuxInterleavedMP4File: %v", err)
+	}
+	beforeSize := mustStatSize(t, muxedPath)
+	if err := ammp4.WriteTags(t.Context(), muxedPath, ammp4.TrackTags{
+		MediaType: ammp4.MediaTypeMusicVideo,
+		Title:     "HeadPadding Test",
+		Pictures:  []ammp4.TrackPicture{{Data: bigCover, Format: ammp4.ImageJPEG}},
+	}, ammp4.TagWriteOptions{}); err != nil {
+		t.Fatalf("WriteTags(180KiB cover): %v", err)
+	}
+	afterSize := mustStatSize(t, muxedPath)
+	if afterSize != beforeSize {
+		t.Fatalf("WriteTags rewrote file size (%d -> %d); HeadPadding was not sufficient for in-place tagging", beforeSize, afterSize)
+	}
+}
+
+func mustStatSize(t *testing.T, path string) int64 {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Size()
+}

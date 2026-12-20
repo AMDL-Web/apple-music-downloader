@@ -529,8 +529,14 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 	}
 	defer cleanupStaged()
 	if selected.info.Classic != nil {
-		staged.maxFreePadding = 24 << 10
 		staged.isVideo = selected.info.Classic.isVideo
+		// Only trim oversized Apple leading free boxes on small audio files.
+		// Classic .m4v music videos are 100–300+ MiB, so rewriting the entire
+		// mdat just to reclaim ~300 KiB of leading free padding would double
+		// disk I/O during tagging for <0.2% size savings.
+		if !selected.info.Classic.isVideo {
+			staged.maxFreePadding = 24 << 10
+		}
 	}
 
 	// Wait for the keys before taking a decrypt slot, so a track counts as

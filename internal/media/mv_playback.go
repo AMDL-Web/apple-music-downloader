@@ -15,6 +15,13 @@ import (
 	"amdl/internal/mvstream"
 )
 
+func (d *Downloader) fetchMVPlaylistText(ctx context.Context, rawURL string) (string, error) {
+	if d != nil && d.routes != nil && !d.cfg.Simulate.Enabled {
+		return d.fetchAudioPlaylistText(ctx, rawURL)
+	}
+	return fetchHLSText(ctx, d.hlsHTTPClient(), rawURL)
+}
+
 func (d *Downloader) loadMVMaster(ctx context.Context, id string, catalog *mvstream.Catalog) (mvstream.MasterData, error) {
 	if catalog == nil {
 		catalog = &mvstream.Catalog{}
@@ -24,7 +31,7 @@ func (d *Downloader) loadMVMaster(ctx context.Context, id string, catalog *mvstr
 		if err != nil {
 			return mvstream.MasterData{}, fmt.Errorf("mv webPlayback %s: %w", id, err)
 		}
-		body, err := fetchHLSText(ctx, d.hlsHTTPClient(), vid.HLSPlaylistURL)
+		body, err := d.fetchMVPlaylistText(ctx, vid.HLSPlaylistURL)
 		if err != nil {
 			return mvstream.MasterData{}, fmt.Errorf("mv master playlist: %w", err)
 		}
@@ -62,7 +69,7 @@ type mvPair struct {
 // video key or device selection behind for the next candidate.
 func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstream.MasterData, v hls.VideoVariant, devices []drm.LoadedDevice, audio, audioGroup string, catalog *mvstream.Catalog) (mvPair, error) {
 	fetch := func(uri string) (hls.EncryptedMediaPlaylist, error) {
-		body, err := fetchHLSText(ctx, d.hlsHTTPClient(), uri)
+		body, err := d.fetchMVPlaylistText(ctx, uri)
 		if err != nil {
 			return hls.EncryptedMediaPlaylist{}, err
 		}

@@ -1,19 +1,23 @@
 package media
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 
@@ -107,15 +111,15 @@ func (d *Downloader) DownloadHLSMusicVideo(
 		return nil, ErrNoDRMCredentials
 	}
 
-	hc := d.hlsHTTPClient()
-	master, ordered, err := d.mvMaster(ctx, adamID, cfg, caps, allowFairPlay, nil)
+	dlCatalog := &mvstream.Catalog{}
+	master, ordered, err := d.mvMaster(ctx, adamID, cfg, caps, allowFairPlay, dlCatalog)
 	if err != nil {
 		return nil, err
 	}
 
 	var lastErr error
 	for _, variant := range ordered {
-		pair, err := d.mvRenditions(ctx, adamID, master, variant, devs, cfg.MusicVideoAudio, "", nil)
+		pair, err := d.mvRenditions(ctx, adamID, master, variant, devs, cfg.MusicVideoAudio, "", dlCatalog)
 		if err != nil {
 			if ctx.Err() != nil || isAccountFatalError(err) {
 				return nil, err
@@ -133,18 +137,25 @@ func (d *Downloader) DownloadHLSMusicVideo(
 
 		videoDecPath := filepath.Join(tmpDir, "video.mp4")
 		audioDecPath := filepath.Join(tmpDir, "audio.mp4")
-		if err := downloadAndDecryptHLSStream(ctx, hc, variant.URI, videoPL, videoKey, videoIV, videoDecPath, nil); err != nil {
-			lastErr = fmt.Errorf("video track: %w", err)
-			continue
-		}
-		if err := downloadAndDecryptHLSStream(ctx, hc, audioRend.URI, audioPL, audioKey, audioIV, audioDecPath, nil); err != nil {
-			lastErr = fmt.Errorf("audio track: %w", err)
+		if err := d.downloadHLSAVPair(
+			ctx,
+			variant.URI, videoPL, videoKey, videoIV, videoDecPath,
+			audioRend.URI, audioPL, audioKey, audioIV, audioDecPath,
+			nil,
+		); err != nil {
+			lastErr = err
 			continue
 		}
 
+		var coverBytes int
+		if tags != nil {
+			for _, pic := range tags.Pictures {
+				coverBytes += len(pic.Data)
+			}
+		}
 		muxOpts := ammp4.InterleavedMuxOptions{
 			MajorBrand:  "mp42",
-			HeadPadding: 32 << 10,
+			HeadPadding: hlsMuxHeadPadding(coverBytes > 0, coverBytes),
 		}
 		if _, err := ammp4.MuxInterleavedMP4File(ctx, videoDecPath, audioDecPath, outPath, muxOpts); err != nil {
 			return nil, fmt.Errorf("media: mux interleaved mv: %w", err)
@@ -335,44 +346,655 @@ func acquireAudioKey(
 	return nil, nil, lastErr
 }
 
-// hlsSegmentPrefetch bounds concurrent HLS segment fetches per stream so
-// large 4K music videos saturate CDN edges without single-connection
-// throttling while keeping peak scratch disk usage small.
-const hlsSegmentPrefetch = 4
+// hlsSegmentPrefetch bounds concurrent active HTTP segment fetches per
+// multi-segment HLS stream; hlsSegmentLookahead bounds how many prefetched
+// segments may sit ahead of the in-order decrypt consumer.
+const (
+	hlsSegmentPrefetch    = 6
+	hlsSegmentLookahead   = 8
+	hlsSegmentMaxAttempts = 3
+	hlsInMemMaxSegBytes   = 8 << 20
+	hlsProgressStepBytes  = 256 << 10
+)
 
-type hlsSegmentResult struct {
-	path string
-	size int64
-	err  error
+// hlsMuxHeadPadding reserves enough leading free space before mdat so
+// ammp4.WriteTags can commit metadata + embedded cover art in-place via
+// Fast Path 1 instead of copying the entire 200 MiB–1.5 GiB video payload.
+func hlsMuxHeadPadding(embedCover bool, coverBytes int) uint64 {
+	const base = uint64(32 << 10)
+	if !embedCover || coverBytes <= 0 {
+		return base
+	}
+	want := uint64(coverBytes) + (64 << 10)
+	const maxPad = uint64(64 << 20)
+	if want > maxPad {
+		return maxPad
+	}
+	return want
 }
 
-func downloadAndDecryptHLSStream(
+type hlsSingleFileSpec struct {
+	url       string
+	initLen   int64
+	totalSize int64
+}
+
+// detectContiguousSingleFileHLS reports whether pl is backed by one URL whose
+// init + segments cover a single contiguous prefix starting at byte 0 (Apple's
+// standard single-file byte-range fMP4 layout) or a single whole-file segment.
+// Such streams can use cdnhttp.SegmentedDownloader for parallel Range chunking,
+// dual-channel tail hedging, stall timeouts, and overlapped live decryption.
+func detectContiguousSingleFileHLS(playlistURL string, pl hls.EncryptedMediaPlaylist, minByteRangeTotal int64) (hlsSingleFileSpec, bool) {
+	if len(pl.Segments) == 0 {
+		return hlsSingleFileSpec{}, false
+	}
+	if pl.InitURI == "" {
+		if len(pl.Segments) == 1 && (pl.Segments[0].ByteRange == nil || pl.Segments[0].ByteRange.Length <= 0) {
+			return hlsSingleFileSpec{
+				url: mvstream.ResourceURL(playlistURL, pl.Segments[0].URI),
+			}, true
+		}
+		return hlsSingleFileSpec{}, false
+	}
+	if pl.InitRange == nil || pl.InitRange.Offset != 0 || pl.InitRange.Length <= 0 {
+		return hlsSingleFileSpec{}, false
+	}
+	baseURL := mvstream.ResourceURL(playlistURL, pl.InitURI)
+	cursor := pl.InitRange.Length
+	for _, seg := range pl.Segments {
+		if mvstream.ResourceURL(playlistURL, seg.URI) != baseURL {
+			return hlsSingleFileSpec{}, false
+		}
+		if seg.ByteRange == nil || seg.ByteRange.Length <= 0 || seg.ByteRange.Offset != cursor {
+			return hlsSingleFileSpec{}, false
+		}
+		cursor += seg.ByteRange.Length
+	}
+	if minByteRangeTotal > 0 && cursor < minByteRangeTotal {
+		return hlsSingleFileSpec{}, false
+	}
+	return hlsSingleFileSpec{
+		url:       baseURL,
+		initLen:   pl.InitRange.Length,
+		totalSize: cursor,
+	}, true
+}
+
+func estimateHLSStreamBytes(pl hls.EncryptedMediaPlaylist) int64 {
+	var total int64
+	if pl.InitRange != nil && pl.InitRange.Length > 0 {
+		total += pl.InitRange.Length
+	}
+	for _, seg := range pl.Segments {
+		if seg.ByteRange == nil || seg.ByteRange.Length <= 0 {
+			return 0
+		}
+		total += seg.ByteRange.Length
+	}
+	return total
+}
+
+func (d *Downloader) beginHLSStreamTransfer(uri string) (*http.Client, func(cdnhttp.DownloadResult, error)) {
+	if d != nil && d.routes != nil && !d.cfg.Simulate.Enabled {
+		return d.beginMediaTransfer(uri)
+	}
+	return d.hlsHTTPClient(), nil
+}
+
+func (d *Downloader) downloadHLSAVPair(
 	ctx context.Context,
-	hc *http.Client,
+	videoPlaylistURL string,
+	videoPL hls.EncryptedMediaPlaylist,
+	videoKey, videoIV []byte,
+	videoDst string,
+	audioPlaylistURL string,
+	audioPL hls.EncryptedMediaPlaylist,
+	audioKey, audioIV []byte,
+	audioDst string,
+	onProgress func(frac float64, doneBytes int64),
+) error {
+	dlCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var videoDone, audioDone atomic.Int64
+	var videoTotal, audioTotal atomic.Int64
+	videoTotal.Store(estimateHLSStreamBytes(videoPL))
+	audioTotal.Store(estimateHLSStreamBytes(audioPL))
+	var videoSegFrac, audioSegFrac atomic.Uint64
+
+	var reportMu sync.Mutex
+	report := func() {
+		if onProgress == nil {
+			return
+		}
+		reportMu.Lock()
+		defer reportMu.Unlock()
+		vDone, aDone := videoDone.Load(), audioDone.Load()
+		vTot, aTot := videoTotal.Load(), audioTotal.Load()
+		var frac float64
+		if vTot > 0 && aTot > 0 {
+			frac = float64(vDone+aDone) / float64(vTot+aTot)
+		} else {
+			vf := float64(videoSegFrac.Load()) / 10000.0
+			af := float64(audioSegFrac.Load()) / 10000.0
+			frac = 0.90*vf + 0.10*af
+		}
+		onProgress(clampFrac(frac), vDone+aDone)
+	}
+
+	var videoErr, audioErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		videoErr = d.downloadAndDecryptHLSStream(dlCtx, videoPlaylistURL, videoPL, videoKey, videoIV, videoDst, func(done, total int64, segFrac float64) {
+			videoDone.Store(done)
+			if total > 0 {
+				videoTotal.Store(total)
+			}
+			videoSegFrac.Store(uint64(clampFrac(segFrac) * 10000))
+			report()
+		})
+		if videoErr != nil {
+			cancel()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		audioErr = d.downloadAndDecryptHLSStream(dlCtx, audioPlaylistURL, audioPL, audioKey, audioIV, audioDst, func(done, total int64, segFrac float64) {
+			audioDone.Store(done)
+			if total > 0 {
+				audioTotal.Store(total)
+			}
+			audioSegFrac.Store(uint64(clampFrac(segFrac) * 10000))
+			report()
+		})
+		if audioErr != nil {
+			cancel()
+		}
+	}()
+	wg.Wait()
+	if videoErr != nil {
+		return fmt.Errorf("video track: %w", videoErr)
+	}
+	if audioErr != nil {
+		return fmt.Errorf("audio track: %w", audioErr)
+	}
+	return nil
+}
+
+func (d *Downloader) downloadAndDecryptHLSStream(
+	ctx context.Context,
 	playlistURL string,
 	pl hls.EncryptedMediaPlaylist,
 	key []byte,
 	contentIV []byte,
 	dstPath string,
-	onProgress func(doneSegs, totalSegs int, totalBytes int64),
+	onProgress func(doneBytes, totalBytes int64, segFrac float64),
+) error {
+	if spec, ok := detectContiguousSingleFileHLS(playlistURL, pl, defaultMinSegmentedBytes); ok {
+		return d.downloadAndDecryptSingleFileHLS(ctx, spec, key, contentIV, dstPath, onProgress)
+	}
+	return d.downloadAndDecryptMultiSegmentHLS(ctx, playlistURL, pl, key, contentIV, dstPath, onProgress)
+}
+
+func decryptHLSReaderToFile(
+	ctx context.Context,
+	r io.Reader,
+	initLen int64,
+	key []byte,
+	contentIV []byte,
+	dstPath string,
+) error {
+	var initBytes []byte
+	var encInfo ammp4.InitEncryption
+	if initLen > 0 {
+		initBytes = make([]byte, initLen)
+		if _, err := io.ReadFull(r, initBytes); err != nil {
+			return fmt.Errorf("read init segment: %w", err)
+		}
+		initSeg, _, err := ammp4.ReadInitSegment(bytes.NewReader(initBytes), 0)
+		if err != nil {
+			return fmt.Errorf("parse init segment: %w", err)
+		}
+		encInfo = ammp4.InspectInitEncryption(initSeg)
+	} else {
+		var initBuf bytes.Buffer
+		initSeg, _, err := ammp4.ReadInitSegment(io.TeeReader(r, &initBuf), 0)
+		if err != nil {
+			return fmt.Errorf("parse init segment: %w", err)
+		}
+		encInfo = ammp4.InspectInitEncryption(initSeg)
+		initBytes = initBuf.Bytes()
+	}
+	src := io.MultiReader(bytes.NewReader(initBytes), r)
+
+	outFile, err := os.Create(dstPath)
+	if err != nil {
+		return err
+	}
+	bw := bufio.NewWriterSize(outFile, transferBufferBytes)
+	var runErr error
+	if len(key) == 0 || encInfo.Scheme == "" {
+		_, runErr = io.Copy(bw, src)
+	} else {
+		dec, derr := ammp4.NewSampleDecrypterWithIV(encInfo, key, contentIV)
+		if derr != nil {
+			runErr = derr
+		} else {
+			keyOf := func(_ int, _ bool) (ammp4.SampleDecrypter, error) {
+				return dec, nil
+			}
+			runErr = ammp4.DecryptStream(ctx, src, bw, keyOf, ammp4.StreamOptions{})
+		}
+	}
+	if runErr != nil {
+		_ = outFile.Close()
+		return runErr
+	}
+	if err := bw.Flush(); err != nil {
+		_ = outFile.Close()
+		return err
+	}
+	return outFile.Close()
+}
+
+func (d *Downloader) downloadAndDecryptSingleFileHLS(
+	ctx context.Context,
+	spec hlsSingleFileSpec,
+	key []byte,
+	contentIV []byte,
+	dstPath string,
+	onProgress func(doneBytes, totalBytes int64, segFrac float64),
+) error {
+	client, finish := d.beginHLSStreamTransfer(spec.url)
+	var pool *segmentPool
+	if d != nil {
+		pool = d.segmentPool
+	}
+	segCfg := defaultSegmentConfig(pool)
+	if d != nil {
+		segCfg.logger = logging.FromContext(ctx, d.logger)
+	}
+	dl := cdnhttp.NewSegmentedDownloader(segCfg.toSegmentedOptions(client, mediaStallTimeout))
+
+	rawPath := dstPath + ".raw.part"
+	metaPath := rawPath + ".meta"
+	defer func() {
+		_ = os.Remove(rawPath)
+		_ = os.Remove(metaPath)
+	}()
+
+	var gate *bandwidthGate
+	if pool != nil {
+		gate = pool.controller()
+	}
+	var progress transferProgress
+	if onProgress != nil {
+		progress = func(done, total int64) {
+			effTotal := total
+			if spec.totalSize > 0 {
+				effTotal = spec.totalSize
+				if done > effTotal {
+					done = effTotal
+				}
+			}
+			var frac float64
+			if effTotal > 0 {
+				frac = float64(done) / float64(effTotal)
+			}
+			onProgress(done, effTotal, frac)
+		}
+	}
+	var res cdnhttp.DownloadResult
+	var dlErr error
+	if gate != nil {
+		gate.begin()
+		defer func() {
+			retries := res.ChunkRetries
+			stalled := errors.Is(dlErr, errTransferStalled)
+			if ctx.Err() != nil {
+				retries = 0
+				stalled = false
+			}
+			gate.end(retries, stalled)
+		}()
+		progress = gate.progress(progress)
+	}
+
+	var (
+		liveMu      sync.Mutex
+		liveWG      sync.WaitGroup
+		liveStarted bool
+		liveErr     error
+		liveCancel  context.CancelFunc
+		liveStream  *cdnhttp.CheckpointStream
+	)
+	stopLive := func(abortErr error) {
+		liveMu.Lock()
+		c := liveCancel
+		st := liveStream
+		liveMu.Unlock()
+		if st != nil && abortErr != nil {
+			st.Abort(abortErr)
+		}
+		if c != nil {
+			c()
+		}
+		liveWG.Wait()
+	}
+
+	dlOpts := cdnhttp.DownloadOptions{
+		MetaPath:   metaPath,
+		OnProgress: cdnhttp.ProgressFunc(progress),
+		OnStreamReady: func(stream *cdnhttp.CheckpointStream) {
+			if d != nil && d.disableStreamOverlap {
+				return
+			}
+			if total := stream.TotalBytes(); total > 0 && total < minLiveDecryptBytes {
+				return
+			}
+			stopLive(context.Canceled)
+			liveCtx, cancel := context.WithCancel(ctx)
+			reader, rerr := stream.OpenReader(liveCtx, nil, nil)
+			if rerr != nil {
+				cancel()
+				return
+			}
+			liveMu.Lock()
+			liveStarted = true
+			liveErr = nil
+			liveCancel = cancel
+			liveStream = stream
+			liveMu.Unlock()
+			liveWG.Add(1)
+			go func() {
+				defer liveWG.Done()
+				defer cancel()
+				defer reader.Close()
+				var src io.Reader = reader
+				if spec.totalSize > 0 {
+					src = io.LimitReader(reader, spec.totalSize)
+				}
+				err := decryptHLSReaderToFile(liveCtx, src, spec.initLen, key, contentIV, dstPath)
+				liveMu.Lock()
+				liveErr = err
+				liveMu.Unlock()
+			}()
+		},
+	}
+
+	res, dlErr = dl.DownloadToFile(ctx, spec.url, rawPath, dlOpts)
+	if finish != nil {
+		if ctx.Err() != nil {
+			finish(res, context.Canceled)
+		} else {
+			finish(res, dlErr)
+		}
+	}
+	if dlErr != nil {
+		stopLive(dlErr)
+		return dlErr
+	}
+	if liveStarted {
+		liveWG.Wait()
+		liveMu.Lock()
+		err := liveErr
+		liveMu.Unlock()
+		if err != nil {
+			return err
+		}
+		if onProgress != nil {
+			tot := spec.totalSize
+			if tot <= 0 {
+				tot = res.Written
+			}
+			onProgress(tot, tot, 1)
+		}
+		return nil
+	}
+
+	f, err := os.Open(rawPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var src io.Reader = f
+	if spec.totalSize > 0 {
+		src = io.LimitReader(f, spec.totalSize)
+	}
+	if err := decryptHLSReaderToFile(ctx, src, spec.initLen, key, contentIV, dstPath); err != nil {
+		return err
+	}
+	if onProgress != nil {
+		tot := spec.totalSize
+		if tot <= 0 {
+			tot = res.Written
+		}
+		onProgress(tot, tot, 1)
+	}
+	return nil
+}
+
+type hlsSegmentResult struct {
+	data    []byte
+	release func()
+	path    string
+	size    int64
+	err     error
+}
+
+func isRetryableHLSSegmentErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, errTransferStalled) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
+		return true
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "HTTP 400"), strings.Contains(msg, "HTTP 401"),
+		strings.Contains(msg, "HTTP 403"), strings.Contains(msg, "HTTP 404"),
+		strings.Contains(msg, "HTTP 410"):
+		return false
+	case strings.Contains(msg, "HTTP 429"), strings.Contains(msg, "HTTP 5"),
+		strings.Contains(msg, "incomplete "), strings.Contains(msg, "connection reset"),
+		strings.Contains(msg, "broken pipe"):
+		return true
+	}
+	return false
+}
+
+type stallResetWriter struct {
+	w          io.Writer
+	timer      *time.Timer
+	timeout    time.Duration
+	lastReset  time.Time
+	onBytes    func(int64)
+	pendingOut int64
+}
+
+func (s *stallResetWriter) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	if n > 0 {
+		if s.timer != nil && s.timeout > 0 {
+			now := time.Now()
+			if now.Sub(s.lastReset) >= 250*time.Millisecond {
+				s.timer.Reset(s.timeout)
+				s.lastReset = now
+			}
+		}
+		if s.onBytes != nil {
+			s.pendingOut += int64(n)
+			if s.pendingOut >= hlsProgressStepBytes {
+				s.onBytes(s.pendingOut)
+				s.pendingOut = 0
+			}
+		}
+	}
+	return n, err
+}
+
+func (s *stallResetWriter) flushPending() {
+	if s.onBytes != nil && s.pendingOut > 0 {
+		s.onBytes(s.pendingOut)
+		s.pendingOut = 0
+	}
+}
+
+func streamHLSSegmentWithRetry(
+	ctx context.Context,
+	hc *http.Client,
+	segURL string,
+	br *hls.ByteRange,
+	stallTimeout time.Duration,
+	onBytes func(int64),
+	openDst func() (io.Writer, func(commit bool) error, error),
+) (int64, error) {
+	var lastErr error
+	for attempt := range hlsSegmentMaxAttempts {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if attempt > 0 {
+			backoff := time.Duration(attempt) * 200 * time.Millisecond
+			timer := time.NewTimer(backoff)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return 0, ctx.Err()
+			}
+		}
+		dst, finishDst, err := openDst()
+		if err != nil {
+			return 0, err
+		}
+		baseCtx := ctx
+		if attempt > 0 {
+			baseCtx = cdnhttp.WithHedgeDial(ctx, "")
+		}
+		attemptCtx, cancelAttempt := context.WithCancelCause(baseCtx)
+		var stallTimer *time.Timer
+		if stallTimeout > 0 {
+			stallTimer = time.AfterFunc(stallTimeout, func() {
+				cancelAttempt(errTransferStalled)
+			})
+		}
+		cw := &countingWriter{w: dst}
+		sw := &stallResetWriter{
+			w:         cw,
+			timer:     stallTimer,
+			timeout:   stallTimeout,
+			lastReset: time.Now(),
+			onBytes:   onBytes,
+		}
+		serr := mvstream.Stream(attemptCtx, hc, segURL, br, sw)
+		if stallTimer != nil {
+			stallTimer.Stop()
+		}
+		cause := context.Cause(attemptCtx)
+		cancelAttempt(nil)
+		if serr != nil && errors.Is(cause, errTransferStalled) && ctx.Err() == nil {
+			serr = errTransferStalled
+		}
+		if serr == nil {
+			sw.flushPending()
+			if ferr := finishDst(true); ferr != nil {
+				return 0, ferr
+			}
+			return cw.n, nil
+		}
+		_ = finishDst(false)
+		// Roll back any reported bytes from this failed attempt.
+		if onBytes != nil && cw.n > 0 {
+			sw.flushPending()
+			onBytes(-cw.n)
+		}
+		lastErr = serr
+		if !isRetryableHLSSegmentErr(serr) || ctx.Err() != nil {
+			return 0, serr
+		}
+	}
+	return 0, lastErr
+}
+
+func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
+	ctx context.Context,
+	playlistURL string,
+	pl hls.EncryptedMediaPlaylist,
+	key []byte,
+	contentIV []byte,
+	dstPath string,
+	onProgress func(doneBytes, totalBytes int64, segFrac float64),
 ) error {
 	initURL := mvstream.ResourceURL(playlistURL, pl.InitURI)
-	initBytes, err := mvstream.Fetch(ctx, hc, initURL, pl.InitRange)
-	if err != nil {
-		return fmt.Errorf("fetch init segment: %w", err)
+	routeURI := initURL
+	if routeURI == "" && len(pl.Segments) > 0 {
+		routeURI = mvstream.ResourceURL(playlistURL, pl.Segments[0].URI)
+	}
+	hc, finishRoute := d.beginHLSStreamTransfer(routeURI)
+	var downloadedBytes atomic.Int64
+	var completedSegs atomic.Int64
+	estTotal := estimateHLSStreamBytes(pl)
+	totalSegs := len(pl.Segments)
+	reportBytes := func(delta int64) {
+		n := downloadedBytes.Add(delta)
+		if n < 0 {
+			n = 0
+		}
+		if onProgress != nil {
+			var segFrac float64
+			if totalSegs > 0 {
+				segFrac = float64(completedSegs.Load()) / float64(totalSegs)
+			}
+			onProgress(n, estTotal, segFrac)
+		}
+	}
+
+	var initBytes []byte
+	var initErr error
+	if pl.InitURI != "" {
+		var initBuf bytes.Buffer
+		_, initErr = streamHLSSegmentWithRetry(ctx, hc, initURL, pl.InitRange, mediaStallTimeout, nil, func() (io.Writer, func(bool) error, error) {
+			initBuf.Reset()
+			return &initBuf, func(bool) error { return nil }, nil
+		})
+		initBytes = initBuf.Bytes()
+	}
+	if initErr != nil {
+		if finishRoute != nil {
+			finishRoute(cdnhttp.DownloadResult{}, initErr)
+		}
+		return fmt.Errorf("fetch init segment: %w", initErr)
 	}
 	initSeg, _, err := ammp4.ReadInitSegment(bytes.NewReader(initBytes), 0)
 	if err != nil {
+		if finishRoute != nil {
+			finishRoute(cdnhttp.DownloadResult{}, err)
+		}
 		return fmt.Errorf("parse init segment: %w", err)
 	}
 	encInfo := ammp4.InspectInitEncryption(initSeg)
+	reportBytes(int64(len(initBytes)))
+
+	var memBudget *cdnhttp.ByteBudget
+	if d != nil && d.segmentPool != nil {
+		memBudget = d.segmentPool.memBudget
+	}
 
 	fetchCtx, cancelFetch := context.WithCancel(ctx)
 	defer cancelFetch()
 
 	segDir := filepath.Dir(dstPath)
 	segPrefix := filepath.Base(dstPath)
-	totalSegs := len(pl.Segments)
 
 	pr, pw := io.Pipe()
 	var feederWG sync.WaitGroup
@@ -384,26 +1006,27 @@ func downloadAndDecryptHLSStream(
 			_ = pw.CloseWithError(werr)
 			return
 		}
-		var streamedBytes int64 = int64(len(initBytes))
 		if totalSegs <= 1 {
 			for i, seg := range pl.Segments {
 				segURL := mvstream.ResourceURL(playlistURL, seg.URI)
-				cw := &countingWriter{w: pw}
-				if err := mvstream.Stream(fetchCtx, hc, segURL, seg.ByteRange, cw); err != nil {
-					_ = pw.CloseWithError(err)
+				_, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, seg.ByteRange, mediaStallTimeout, reportBytes, func() (io.Writer, func(bool) error, error) {
+					return pw, func(bool) error { return nil }, nil
+				})
+				if serr != nil {
+					_ = pw.CloseWithError(serr)
 					return
 				}
-				streamedBytes += cw.n
-				if onProgress != nil {
-					onProgress(i+1, totalSegs, streamedBytes)
-				}
+				completedSegs.Store(int64(i + 1))
+				reportBytes(0)
 			}
 			return
 		}
 
-		// Bounded in-order segment prefetch to disk so memory stays flat
-		// while up to hlsSegmentPrefetch segments download in parallel.
-		window := make(chan struct{}, hlsSegmentPrefetch)
+		// Decouple active HTTP concurrency (netSem) from bounded in-order
+		// lookahead (lookahead) so slow pipe draining never starves network
+		// fetches, while keeping peak memory/scratch usage strictly bounded.
+		netSem := make(chan struct{}, hlsSegmentPrefetch)
+		lookahead := make(chan struct{}, hlsSegmentLookahead)
 		slots := make([]chan hlsSegmentResult, totalSegs)
 		for i := range slots {
 			slots[i] = make(chan hlsSegmentResult, 1)
@@ -415,41 +1038,88 @@ func downloadAndDecryptHLSStream(
 			defer workerWG.Done()
 			for i, seg := range pl.Segments {
 				select {
-				case window <- struct{}{}:
+				case lookahead <- struct{}{}:
 				case <-fetchCtx.Done():
+					return
+				}
+				select {
+				case netSem <- struct{}{}:
+				case <-fetchCtx.Done():
+					<-lookahead
 					return
 				}
 				workerWG.Add(1)
 				go func(idx int, s hls.Segment) {
 					defer workerWG.Done()
-					segPath := filepath.Join(segDir, fmt.Sprintf("%s.seg%05d.part", segPrefix, idx))
+					defer func() { <-netSem }()
 					segURL := mvstream.ResourceURL(playlistURL, s.URI)
-					f, ferr := os.Create(segPath)
-					if ferr != nil {
-						slots[idx] <- hlsSegmentResult{err: ferr}
+
+					// Fast path: keep small/medium segments in bounded RAM to
+					// avoid per-segment temp file creation and disk amplification.
+					var memReserve int64
+					if s.ByteRange != nil && s.ByteRange.Length > 0 && s.ByteRange.Length <= hlsInMemMaxSegBytes {
+						memReserve = s.ByteRange.Length
+					}
+					var memRelease func()
+					if memReserve > 0 {
+						if memBudget == nil {
+							memRelease = func() {}
+						} else if granted, ok := memBudget.TryAcquire(memReserve); ok {
+							memRelease = func() { memBudget.Release(granted) }
+						}
+					}
+					if memRelease != nil {
+						var buf bytes.Buffer
+						buf.Grow(int(memReserve))
+						n, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, s.ByteRange, mediaStallTimeout, reportBytes, func() (io.Writer, func(bool) error, error) {
+							buf.Reset()
+							return &buf, func(bool) error { return nil }, nil
+						})
+						if serr != nil {
+							memRelease()
+							slots[idx] <- hlsSegmentResult{err: serr}
+							return
+						}
+						slots[idx] <- hlsSegmentResult{data: buf.Bytes(), release: memRelease, size: n}
 						return
 					}
-					cw := &countingWriter{w: f}
-					serr := mvstream.Stream(fetchCtx, hc, segURL, s.ByteRange, cw)
-					cerr := f.Close()
+
+					// Spill path for huge 4K segments or tight memory budget:
+					// write through a 256 KiB bufio.Writer.
+					segPath := filepath.Join(segDir, fmt.Sprintf("%s.seg%05d.part", segPrefix, idx))
+					n, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, s.ByteRange, mediaStallTimeout, reportBytes, func() (io.Writer, func(bool) error, error) {
+						f, ferr := os.Create(segPath)
+						if ferr != nil {
+							return nil, nil, ferr
+						}
+						bw := bufio.NewWriterSize(f, transferBufferBytes)
+						return bw, func(commit bool) error {
+							var flushErr error
+							if commit {
+								flushErr = bw.Flush()
+							}
+							closeErr := f.Close()
+							if !commit || flushErr != nil || closeErr != nil {
+								_ = os.Remove(segPath)
+							}
+							if flushErr != nil {
+								return flushErr
+							}
+							return closeErr
+						}, nil
+					})
 					if serr != nil {
 						_ = os.Remove(segPath)
 						slots[idx] <- hlsSegmentResult{err: serr}
 						return
 					}
-					if cerr != nil {
-						_ = os.Remove(segPath)
-						slots[idx] <- hlsSegmentResult{err: cerr}
-						return
-					}
-					slots[idx] <- hlsSegmentResult{path: segPath, size: cw.n}
+					slots[idx] <- hlsSegmentResult{path: segPath, size: n}
 				}(i, seg)
 			}
 		}()
 
 		defer func() {
 			cancelFetch()
-			// Drain window tokens so any blocked dispatcher exits promptly.
 			done := make(chan struct{})
 			go func() {
 				workerWG.Wait()
@@ -461,6 +1131,9 @@ func downloadAndDecryptHLSStream(
 					for _, ch := range slots {
 						select {
 						case res := <-ch:
+							if res.release != nil {
+								res.release()
+							}
 							if res.path != "" {
 								_ = os.Remove(res.path)
 							}
@@ -468,7 +1141,7 @@ func downloadAndDecryptHLSStream(
 						}
 					}
 					return
-				case <-window:
+				case <-lookahead:
 				}
 			}
 		}()
@@ -481,28 +1154,35 @@ func downloadAndDecryptHLSStream(
 				_ = pw.CloseWithError(fetchCtx.Err())
 				return
 			}
-			<-window
+			<-lookahead
 			if res.err != nil {
 				_ = pw.CloseWithError(res.err)
 				return
 			}
-			f, oerr := os.Open(res.path)
-			if oerr != nil {
+			if res.release != nil {
+				_, werr := pw.Write(res.data)
+				res.release()
+				if werr != nil {
+					_ = pw.CloseWithError(werr)
+					return
+				}
+			} else {
+				f, oerr := os.Open(res.path)
+				if oerr != nil {
+					_ = os.Remove(res.path)
+					_ = pw.CloseWithError(oerr)
+					return
+				}
+				_, cerr := io.CopyBuffer(pw, f, make([]byte, transferBufferBytes))
+				_ = f.Close()
 				_ = os.Remove(res.path)
-				_ = pw.CloseWithError(oerr)
-				return
+				if cerr != nil {
+					_ = pw.CloseWithError(cerr)
+					return
+				}
 			}
-			_, cerr := io.Copy(pw, f)
-			_ = f.Close()
-			_ = os.Remove(res.path)
-			if cerr != nil {
-				_ = pw.CloseWithError(cerr)
-				return
-			}
-			streamedBytes += res.size
-			if onProgress != nil {
-				onProgress(i+1, totalSegs, streamedBytes)
-			}
+			completedSegs.Store(int64(i + 1))
+			reportBytes(0)
 		}
 	}()
 
@@ -511,13 +1191,16 @@ func downloadAndDecryptHLSStream(
 		cancelFetch()
 		_ = pr.Close()
 		feederWG.Wait()
+		if finishRoute != nil {
+			finishRoute(cdnhttp.DownloadResult{}, err)
+		}
 		return err
 	}
-	defer outFile.Close()
+	bw := bufio.NewWriterSize(outFile, transferBufferBytes)
 
 	var runErr error
 	if len(key) == 0 || encInfo.Scheme == "" {
-		_, runErr = io.Copy(outFile, pr)
+		_, runErr = io.Copy(bw, pr)
 	} else {
 		dec, derr := ammp4.NewSampleDecrypterWithIV(encInfo, key, contentIV)
 		if derr != nil {
@@ -526,16 +1209,29 @@ func downloadAndDecryptHLSStream(
 			keyOf := func(_ int, _ bool) (ammp4.SampleDecrypter, error) {
 				return dec, nil
 			}
-			runErr = ammp4.DecryptStream(ctx, pr, outFile, keyOf, ammp4.StreamOptions{})
+			runErr = ammp4.DecryptStream(ctx, pr, bw, keyOf, ammp4.StreamOptions{})
 		}
 	}
 	cancelFetch()
 	_ = pr.Close()
 	feederWG.Wait()
-	if runErr != nil {
-		return runErr
+	if runErr == nil {
+		runErr = bw.Flush()
 	}
-	return outFile.Sync()
+	closeErr := outFile.Close()
+	if runErr == nil {
+		runErr = closeErr
+	}
+	if finishRoute != nil {
+		written := downloadedBytes.Load()
+		dlRes := cdnhttp.DownloadResult{Written: written, Total: written}
+		if ctx.Err() != nil {
+			finishRoute(dlRes, context.Canceled)
+		} else {
+			finishRoute(dlRes, runErr)
+		}
+	}
+	return runErr
 }
 
 type countingWriter struct {
@@ -627,6 +1323,7 @@ func (d *Downloader) activeDRMDevices() ([]drm.LoadedDevice, drm.Capabilities) {
 type hlsVideoSource struct {
 	master  mvstream.MasterData
 	devices []drm.LoadedDevice
+	catalog *mvstream.Catalog
 }
 
 func (r *trackRun) hlsVideoCandidates(ctx context.Context, set publishStage) (hlsVideoSource, []musicVideoCandidate, error) {
@@ -638,7 +1335,8 @@ func (r *trackRun) hlsVideoCandidates(ctx context.Context, set publishStage) (hl
 	}
 	set(domain.ItemResolving, "Selecting HLS music video stream", nil)
 	start := time.Now()
-	master, ordered, err := d.mvMaster(amcore.WithRegion(ctx, r.target.storefront), r.song.ID, d.cfg.Download, caps, allowFairPlay, nil)
+	cat := &mvstream.Catalog{}
+	master, ordered, err := d.mvMaster(amcore.WithRegion(ctx, r.target.storefront), r.song.ID, d.cfg.Download, caps, allowFairPlay, cat)
 	r.timings.selectStream += time.Since(start)
 	if err != nil {
 		return hlsVideoSource{}, nil, err
@@ -648,7 +1346,7 @@ func (r *trackRun) hlsVideoCandidates(ctx context.Context, set publishStage) (hl
 		v := &ordered[i]
 		candidates = append(candidates, musicVideoCandidate{variant: v, qualityLabel: hlsVideoTierLabel(v.EffectiveHeight())})
 	}
-	return hlsVideoSource{master, devs}, candidates, nil
+	return hlsVideoSource{master: master, devices: devs, catalog: cat}, candidates, nil
 }
 
 // tryHLSVariant returns handled on completion, adoption or a terminal error.
@@ -656,11 +1354,10 @@ func (r *trackRun) hlsVideoCandidates(ctx context.Context, set publishStage) (hl
 func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source hlsVideoSource, variant hls.VideoVariant, requestedTier, prevTier string, lastErr error) (handled bool, err error) {
 	d, item := r.d, &r.item
 	liveCtx := amcore.WithRegion(ctx, r.target.storefront)
-	hc := d.hlsHTTPClient()
 	tier := hlsVideoTierLabel(variant.EffectiveHeight())
 	outCodec := hlsVideoCodecLabel(variant.Codecs)
 
-	pair, err := d.mvRenditions(liveCtx, r.song.ID, source.master, variant, source.devices, d.cfg.Download.MusicVideoAudio, "", nil)
+	pair, err := d.mvRenditions(liveCtx, r.song.ID, source.master, variant, source.devices, d.cfg.Download.MusicVideoAudio, "", source.catalog)
 	if err != nil {
 		if ctx.Err() != nil || isAccountFatalError(err) {
 			return true, err
@@ -747,30 +1444,17 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		markResolved(p)
 		startDownload(p)
 	})
-	var videoBytes int64
-	streamErr := downloadAndDecryptHLSStream(ctx, hc, variant.URI, videoPL, videoKey, videoIV, videoDecPath, func(doneSegs, totalSegs int, totalBytes int64) {
-		videoBytes = totalBytes
-		frac := 0.0
-		if totalSegs > 0 {
-			frac = 0.90 * float64(doneSegs) / float64(totalSegs)
-		}
-		set(domain.ItemDownloading, fmt.Sprintf("Downloading HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
-			p.Download = frac
-			p.DownloadBytes = totalBytes
-		})
-	})
-	if streamErr == nil {
-		streamErr = downloadAndDecryptHLSStream(ctx, hc, audioRend.URI, audioPL, audioKey, audioIV, audioDecPath, func(doneSegs, totalSegs int, totalBytes int64) {
-			frac := 0.90
-			if totalSegs > 0 {
-				frac = 0.90 + 0.10*float64(doneSegs)/float64(totalSegs)
-			}
+	streamErr := d.downloadHLSAVPair(
+		ctx,
+		variant.URI, videoPL, videoKey, videoIV, videoDecPath,
+		audioRend.URI, audioPL, audioKey, audioIV, audioDecPath,
+		func(frac float64, doneBytes int64) {
 			set(domain.ItemDownloading, fmt.Sprintf("Downloading HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
 				p.Download = frac
-				p.DownloadBytes = videoBytes + totalBytes
+				p.DownloadBytes = doneBytes
 			})
-		})
-	}
+		},
+	)
 	r.timings.download += time.Since(dlStart)
 	releaseDL()
 	if streamErr != nil {
@@ -782,6 +1466,16 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		return false, streamErr
 	}
 
+	// Enrichment started concurrently before download; await cover now so
+	// MuxInterleavedMP4File reserves exact HeadPadding for in-place WriteTags
+	// (avoiding a full 200 MiB–1.5 GiB mdat copy during tagging).
+	_, cover, enrichErr := r.awaitEnrich(ctx)
+	if enrichErr != nil {
+		_ = os.RemoveAll(tmpDir)
+		r.output.release()
+		return true, enrichErr
+	}
+
 	set(domain.ItemDecrypting, fmt.Sprintf("Muxing HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
 		p.Download = 1
 		startDecrypt(p)
@@ -789,7 +1483,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	muxStart := time.Now()
 	muxOpts := ammp4.InterleavedMuxOptions{
 		MajorBrand:  "mp42",
-		HeadPadding: 32 << 10,
+		HeadPadding: hlsMuxHeadPadding(d.cfg.Download.EmbedCover, len(cover)),
 	}
 	if _, err := ammp4.MuxInterleavedMP4File(ctx, videoDecPath, audioDecPath, stagedMP4, muxOpts); err != nil {
 		_ = os.RemoveAll(tmpDir)
@@ -800,13 +1494,6 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		return false, fmt.Errorf("mux interleaved mv: %w", err)
 	}
 	r.timings.decrypt += time.Since(muxStart)
-
-	_, cover, enrichErr := r.awaitEnrich(ctx)
-	if enrichErr != nil {
-		_ = os.RemoveAll(tmpDir)
-		r.output.release()
-		return true, enrichErr
-	}
 
 	set(domain.ItemTagging, "Writing music video metadata", func(p *domain.ItemProgress) {
 		p.Decrypt = 1

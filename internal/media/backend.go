@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -554,15 +555,19 @@ func (m realMedia) decryptClassic(ctx context.Context, req decryptRequest, hooks
 	if len(trackKeys) == 0 {
 		trackKeys = map[string]amclassic.TrackKey{"audio": c.audioKey}
 	}
+	bw := bufio.NewWriterSize(outFile, transferBufferBytes)
 	stats, err := amclassic.DecryptMP4Stream(
 		ctx,
 		req.input,
-		outFile,
+		bw,
 		trackKeys,
 		amclassic.DecryptStreamOptions{OnProgress: onProgress},
 	)
 	if err != nil {
 		return fmt.Errorf("decrypt classic media: %w", err)
+	}
+	if err := bw.Flush(); err != nil {
+		return fmt.Errorf("flush staged classic media: %w", err)
 	}
 	if hooks.afterInput != nil {
 		hooks.afterInput()
