@@ -17,6 +17,7 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(selfHosted.lowPressure, false);
   assert.equal(selfHosted.wrapperUrl, "");
   assert.equal(selfHosted.defaultTheme, "album-glass");
+  assert.equal(selfHosted.defaultAtmos, "");
   assert.deepEqual(selfHosted.wisp.allowedHosts, ["*.apple.com", "s.mzstatic.com"]);
   assert.deepEqual(selfHosted.wisp.allowedOrigins, ["same-origin"]);
 
@@ -32,6 +33,7 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(demo.lowPressure, false);
   assert.equal(demo.wrapperUrl, "https://wrapper-demo.amdl.dev");
   assert.equal(demo.defaultTheme, "album-glass");
+  assert.equal(demo.defaultAtmos, "ec3");
   assert.equal(demo.seedConfig?.config?.download?.max_parallel_downloads, 3);
 });
 
@@ -132,6 +134,9 @@ test("origin and zone must be paired; disabled Wisp normalizes to explicit disab
   }
   assert.equal(validateInstanceConfig({ ...base, defaultTheme: "oled" }).defaultTheme, "oled");
   assert.throws(() => validateInstanceConfig({ ...base, defaultTheme: "nonexistent" }), /Unknown defaultTheme/);
+  assert.equal(validateInstanceConfig({ ...base, defaultAtmos: "EC3" }).defaultAtmos, "ec3");
+  assert.equal(validateInstanceConfig({ ...base, defaultAtmos: "" }).defaultAtmos, "");
+  assert.throws(() => validateInstanceConfig({ ...base, defaultAtmos: "dolby" }), /Unknown defaultAtmos/);
 
   const withIntervals = validateInstanceConfig({ ...base, updateCheckIntervals: { main: 300, stable: 3600 } });
   assert.deepEqual(withIntervals.updateCheckIntervals, { stable: 3600, rc: 1800, main: 300 });
@@ -155,6 +160,7 @@ test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp
     AMDL_TITLE: "My Music",
     AMDL_CHANNELS: "stable, rc, invalid, rc",
     AMDL_DEFAULT_THEME: "oled",
+    AMDL_DEFAULT_ATMOS: "ec3",
     AMDL_UPSTREAM_ORIGIN: "https://mirror.example.com/",
     AMDL_WRAPPER_URL: "https://wrapper.example.com/",
     AMDL_LOW_PRESSURE: "true",
@@ -165,6 +171,7 @@ test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp
   assert.equal(overridden.instance.title, "My Music");
   assert.deepEqual(overridden.instance.channels, ["stable", "rc"]);
   assert.equal(overridden.instance.defaultTheme, "oled");
+  assert.equal(overridden.instance.defaultAtmos, "ec3");
   assert.equal(overridden.instance.upstreamOrigin, "https://mirror.example.com");
   assert.equal(overridden.instance.wrapperUrl, "https://wrapper.example.com");
   assert.equal(overridden.instance.lowPressure, true);
@@ -175,12 +182,14 @@ test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp
   // Invalid dashboard overrides are ignored rather than crashing requests.
   const bad = applyRuntimeEnvOverrides(base, {
     AMDL_DEFAULT_THEME: "nonexistent",
+    AMDL_DEFAULT_ATMOS: "bogus",
     AMDL_UPSTREAM_ORIGIN: "ftp://bad.example.com",
     AMDL_WRAPPER_URL: "https://user:pass@wrapper.example.com",
     WISP_URL: "https://not-ws.example.com",
   });
   assert.equal(bad.overrideRev, "");
   assert.equal(bad.instance.defaultTheme, "album-glass");
+  assert.equal(bad.instance.defaultAtmos, "");
   assert.equal(bad.instance.upstreamOrigin, "https://demo.amdl.dev");
   assert.equal(bad.instance.wrapperUrl, "");
   assert.equal(bad.instance.wisp.url, "same-origin");

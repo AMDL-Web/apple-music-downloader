@@ -27,6 +27,21 @@ func effectiveSpatialLayout(prefs playerstate.AudioPreferences) spatial.Layout {
 	return prefs.Spatial.Layout()
 }
 
+// renditionForSlot resolves a non-strict stream slot against the user's
+// configured playback stream. Standalone Atmos slots ("atmos-ec3",
+// "atmos-binaural", "atmos-downmix") keep the user's stereo fallback tier
+// (e.g. "hires+ec3") instead of collapsing to playback.SplitAsk's default
+// "high" (AAC-256) fallback when a following track lacks Dolby Atmos.
+func renditionForSlot(base playerstate.Stream, slot string) (string, playback.QualityPolicy) {
+	base = base.Normalized()
+	ask := slot
+	if playerstate.IsAtmos(slot) {
+		_, atmos := playback.SplitAsk(slot)
+		ask = playback.Ask(base.Level, atmos)
+	}
+	return ask, playback.QualityPolicy{Mode: playback.QualityMode(base.Policy)}
+}
+
 // streamOverrideForQueue applies the queue preference without turning a
 // per-track fallback into a new preference. The queue preference wins over
 // legacy per-track overrides; a track-specific choice is used only when no
@@ -163,16 +178,17 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			)
 		}),
 		player.WithQualityFor(func(song amsdk.Song) (string, playback.QualityPolicy) {
+			cur := stream.Load().(playerstate.Stream)
 			if ov := src.override.Load(); ov != nil && ov.song == song.CatalogID && playerstate.IsPlayableOnlineSlot(ov.sw.Slot) {
 				if ov.strict {
 					return ov.sw.Slot, playback.QualityPolicy{Mode: playback.Strict}
 				}
-				return ov.sw.Slot, playback.QualityPolicy{Mode: playback.QualityMode(prefs.Stream.Policy)}
+				return renditionForSlot(cur, ov.sw.Slot)
 			}
 			if ov := src.preference.Load(); ov != nil && playerstate.IsPlayableOnlineSlot(ov.sw.Slot) {
-				return ov.sw.Slot, playback.QualityPolicy{Mode: playback.QualityMode(prefs.Stream.Policy)}
+				return renditionForSlot(cur, ov.sw.Slot)
 			}
-			return stream.Load().(playerstate.Stream).Rendition()
+			return cur.Rendition()
 		}),
 		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds) * time.Second),
 		player.WithNext(func(i int, _ []amsdk.Song) int { return output.plan.Load().next(i) }),

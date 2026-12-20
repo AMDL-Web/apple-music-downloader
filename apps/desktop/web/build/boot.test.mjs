@@ -315,3 +315,57 @@ test("app-boot.js transfers binary request bodies without base64 JSON encoding",
   assert.equal(reqMsg.transfer.length, 1);
   assert.equal(reqMsg.transfer[0], payload.buffer);
 });
+
+test("app-boot.js forwards defaultTheme and defaultAtmos from __amdlDemo into UI Go env", async () => {
+  let capturedEnv;
+  class FakePort {
+    start() {}
+    close() {}
+    postMessage() {}
+  }
+  class FakeChannel {
+    constructor() {
+      this.port1 = new FakePort();
+      this.port2 = new FakePort();
+    }
+  }
+  class FakeWorker {
+    postMessage() {}
+    terminate() {}
+  }
+  const page = {
+    Go: class {
+      constructor() {
+        this.env = {};
+        capturedEnv = this;
+      }
+      run() { return Promise.resolve(); }
+    },
+    fetch: async () => new Response(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)),
+    window: {
+      __amdlDemo: {
+        wisp: "wss://demo.amdl.dev/wisp/",
+        defaultTheme: "album-glass",
+        defaultAtmos: "ec3",
+        loadWasm: async () => new Response(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)),
+      },
+    },
+    document: {
+      getElementById: () => null,
+      querySelector: (s) => {
+        if (s.includes("amdl-backend-wasm-size")) return { getAttribute: () => "8" };
+        if (s.includes("amdl-backend-worker")) return { getAttribute: () => "backend-worker.js" };
+        if (s.includes("amdl-wasm-size")) return { getAttribute: () => "8" };
+        if (s.includes("amdl-wasm")) return { getAttribute: () => "bundle.wasm" };
+        return null;
+      },
+    },
+    Worker: FakeWorker,
+    MessageChannel: FakeChannel,
+    Uint8Array, ReadableStream, TransformStream, WebAssembly, Response, Headers, URL,
+  };
+  vm.runInNewContext(source("load-wasm.js") + "\n" + source("app-boot.js"), page);
+  await setImmediate();
+  assert.equal(capturedEnv.env.BROWSER_DEFAULT_THEME, "album-glass");
+  assert.equal(capturedEnv.env.BROWSER_DEFAULT_ATMOS, "ec3");
+});

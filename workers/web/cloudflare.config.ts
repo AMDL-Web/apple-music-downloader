@@ -34,6 +34,7 @@ const runtimeConfig = {
   lowPressure: cfg.lowPressure,
   wrapperUrl: cfg.wrapperUrl,
   defaultTheme: cfg.defaultTheme,
+  defaultAtmos: cfg.defaultAtmos,
   updateCheckIntervals: cfg.updateCheckIntervals,
   wisp: cfg.wisp,
   seedConfig: cfg.seedConfig,
