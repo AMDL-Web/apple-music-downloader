@@ -10,6 +10,7 @@
   "channels": ["stable", "rc", "main"],
   "lowPressure": false,
   "wrapperUrl": "https://wrapper-demo.amdl.dev",
+  "defaultTheme": "album-glass",
   "wisp": {
     "enabled": true,
     "url": "same-origin",

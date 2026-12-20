@@ -459,6 +459,7 @@
       seedConfig: demo && demo.seedConfig ? JSON.stringify(demo.seedConfig) : "",
       lowPressure: !!(demo && demo.lowPressure),
       wrapperUrl: demo && typeof demo.wrapperUrl === "string" ? demo.wrapperUrl : "",
+      defaultTheme: demo && typeof demo.defaultTheme === "string" ? demo.defaultTheme : "",
       dirHandle: dir.handle || null,
       dirState: dir.state,
       dirSupported: dirSupported,
@@ -480,6 +481,9 @@
     go.env.BROWSER_WISP_URL = window.__amdlDemo.wisp || "";
     if (window.__amdlDemo.lowPressure) {
       go.env.BROWSER_LOW_PRESSURE = "1";
+    }
+    if (typeof window.__amdlDemo.defaultTheme === "string" && window.__amdlDemo.defaultTheme) {
+      go.env.BROWSER_DEFAULT_THEME = window.__amdlDemo.defaultTheme;
     }
   } else if (defaultWispURL && defaultWispURL !== "{{WISP_URL}}") {
     go.env.BROWSER_WISP_URL = defaultWispURL;

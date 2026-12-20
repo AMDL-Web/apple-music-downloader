@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { loadInstanceConfig } from "./config.mjs";
 import { renderStaticPages } from "./page.mjs";
 import { serveBuild } from "./router.mjs";
-import { channelHeads, compareSemverTag, relay, selectBuild } from "./public/versions.js";
+import { channelHeads, channelOptions, checkIntervalMs, compareSemverTag, relay, resolveChannel, selectBuild } from "./public/versions.js";
 import { profileDatabase } from "./public/profile.js";
 
 test("a new bundle reopens the last profile even after the old build retires", () => {
@@ -113,6 +113,8 @@ test("Worker renders 4-locale HTML from v1/index.json, caches without Vary, and 
   assert.match(firstHTML, /wrapper-demo\.amdl\.dev/);
   assert.match(firstHTML, /"lowPressure":false/);
   assert.match(firstHTML, /"wrapperUrl":"https:\/\/wrapper-demo\.amdl\.dev"/);
+  assert.match(firstHTML, /"defaultTheme":"album-glass"/);
+  assert.match(firstHTML, /"channels":\["stable","rc","main"\]/);
   assert.match(firstHTML, /"max_parallel_downloads":3/);
   assert.equal((firstHTML.match(/<section class="slide/g) || []).length, 4);
   assert.match(firstHTML, /id="start" class="btn-primary" hidden disabled>/);
@@ -232,4 +234,32 @@ test("RC channel is shown in primary choices only when strictly ahead of latest 
 
   // 3) No stable published yet: RC is promoted to top-level choices.
   assert.deepEqual(channelHeads([oldRC, mainBuild]).map(b => b.channel), ["rc", "main"]);
+
+  // 4) Update channels: RC channel tracks max semver across stable and rc (follows newer stable).
+  assert.equal(resolveChannel([stable, oldRC, mainBuild], "stable").id, stable.id);
+  assert.equal(resolveChannel([stable, oldRC, mainBuild], "rc").id, stable.id);
+  assert.equal(resolveChannel([stable, oldRC, mainBuild], "main").id, mainBuild.id);
+  assert.equal(selectBuild([stable, oldRC, mainBuild], new URLSearchParams("channel=rc")).id, stable.id);
+
+  assert.equal(resolveChannel([stable, oldRC, aheadRC, mainBuild], "rc").id, aheadRC.id);
+  assert.equal(selectBuild([stable, oldRC, aheadRC, mainBuild], new URLSearchParams("channel=rc")).id, aheadRC.id);
+
+  const newerStable = mk("e".repeat(64), "stable", "v2.6.5", "2026-12-20T12:00:00Z");
+  assert.equal(resolveChannel([stable, oldRC, aheadRC, newerStable, mainBuild], "rc").id, newerStable.id);
+
+  assert.deepEqual(
+    channelOptions([stable, oldRC, mainBuild], ["stable", "rc", "main"]).map(o => [o.channel, o.build.version]),
+    [["stable", "v2.6.4"], ["rc", "v2.6.4"], ["main", "main"]],
+  );
+  assert.deepEqual(
+    channelOptions([stable, oldRC, mainBuild], ["stable"]).map(o => [o.channel, o.build.version]),
+    [["stable", "v2.6.4"]],
+  );
+
+  // 5) Per-channel background update check intervals.
+  assert.equal(checkIntervalMs("main"), 900_000);
+  assert.equal(checkIntervalMs("rc"), 1_800_000);
+  assert.equal(checkIntervalMs("stable"), 7_200_000);
+  assert.equal(checkIntervalMs(""), 0);
+  assert.equal(checkIntervalMs("main", { main: 300 }), 300_000);
 });

@@ -1281,7 +1281,7 @@
   "upgradeFLACSyncOnlySub": "FLAC 変換済み {count} 件の DB パスを同期可能",
   "sidebarClassicConsole": "従来の Web コンソール",
   "sidebarDemoMode": "デモモード",
-  "demoVersion": "バージョン",
+  "demoVersion": "更新チャンネル",
   "demoWisp": "カスタム Wisp",
   "demoWispHelp": "空欄で共用 Wisp を使用します。",
   "demoSaveError": "wss:// のアドレスとブラウザの保存設定を確認してください。",

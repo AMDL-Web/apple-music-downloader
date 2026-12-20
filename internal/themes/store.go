@@ -31,21 +31,34 @@ const (
 // background assets. When dir is empty (NewMemoryStore), state lives purely in
 // memory (for demo mode and unit tests).
 type Store struct {
-	mu        sync.RWMutex
-	dir       string
-	active    Selection
-	themes    map[string]Theme
-	memAssets map[string][]byte
-	now       func() time.Time
+	mu             sync.RWMutex
+	dir            string
+	defaultThemeID string
+	active         Selection
+	themes         map[string]Theme
+	memAssets      map[string][]byte
+	now            func() time.Time
 }
 
 // NewStore opens or initializes a file-backed theme store rooted at dir.
 func NewStore(dir string) (*Store, error) {
+	return NewStoreWithDefault(dir, "default")
+}
+
+// NewStoreWithDefault opens or initializes a file-backed theme store rooted at
+// dir, falling back to defaultThemeID (when it names a built-in preset) before
+// the user saves an explicit theme selection.
+func NewStoreWithDefault(dir, defaultThemeID string) (*Store, error) {
+	def := strings.TrimSpace(defaultThemeID)
+	if !IsBuiltin(def) {
+		def = "default"
+	}
 	s := &Store{
-		dir:    dir,
-		active: Selection{ThemeID: "default"},
-		themes: map[string]Theme{},
-		now:    time.Now,
+		dir:            dir,
+		defaultThemeID: def,
+		active:         Selection{ThemeID: def},
+		themes:         map[string]Theme{},
+		now:            time.Now,
 	}
 	if err := s.load(); err != nil {
 		return nil, err
@@ -112,9 +125,16 @@ func (s *Store) existsLocked(id string) bool {
 	return ok
 }
 
+func (s *Store) fallbackThemeID() string {
+	if IsBuiltin(s.defaultThemeID) {
+		return s.defaultThemeID
+	}
+	return "default"
+}
+
 func (s *Store) normalizeSelectionLocked() {
 	if s.active.ThemeID == "" || !s.existsLocked(s.active.ThemeID) {
-		s.active.ThemeID = "default"
+		s.active.ThemeID = s.fallbackThemeID()
 	}
 	if s.active.LightThemeID != "" && !s.existsLocked(s.active.LightThemeID) {
 		s.active.LightThemeID = ""

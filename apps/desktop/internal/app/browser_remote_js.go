@@ -59,7 +59,7 @@ func browserRemoteURL() string {
 
 // The public standalone host selects a build and route before starting Wasm.
 // Both stay fixed until reload; no JS reads are needed during rendering.
-func browserDemoSettings() *appui.BrowserDemo {
+func browserDemoSettings(onUpdate func()) *appui.BrowserDemo {
 	host := js.Global().Get("__amdlDemo")
 	if host.Type() != js.TypeObject || host.Get("apply").Type() != js.TypeFunction ||
 		host.Get("welcome").Type() != js.TypeFunction || host.Get("clear").Type() != js.TypeFunction {
@@ -81,9 +81,37 @@ func browserDemoSettings() *appui.BrowserDemo {
 	}
 	d := &appui.BrowserDemo{
 		Label: str(host, "label"), Current: str(host, "current"), Wisp: wisp,
+		AvailableUpdate: func() *appui.BrowserDemoUpdate {
+			u := host.Get("availableUpdate")
+			if u.Type() != js.TypeObject {
+				return nil
+			}
+			ver := str(u, "version")
+			if ver == "" {
+				return nil
+			}
+			return &appui.BrowserDemoUpdate{
+				ID:      str(u, "id"),
+				Version: ver,
+				Label:   str(u, "label"),
+			}
+		},
+		InstallUpdate: func() bool {
+			if host.Get("installUpdate").Type() != js.TypeFunction {
+				return false
+			}
+			return host.Call("installUpdate").Truthy()
+		},
 		Apply:   func(id, wisp string) bool { return host.Call("apply", id, wisp).Truthy() },
 		Welcome: func() { host.Call("welcome") },
 		Clear:   func() { host.Call("clear") },
+	}
+	if onUpdate != nil && host.Get("onUpdate").Type() == js.TypeFunction {
+		cb := js.FuncOf(func(js.Value, []js.Value) any {
+			onUpdate()
+			return nil
+		})
+		host.Call("onUpdate", cb)
 	}
 	for i := range versions.Length() {
 		v := versions.Index(i)

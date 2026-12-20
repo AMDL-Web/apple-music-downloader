@@ -93,6 +93,9 @@ type Options struct {
 	// LowPressure bounds speculative download track lookahead and remote wrapper
 	// data concurrency to 1 for shared or rate-limited hosted deployments.
 	LowPressure bool
+	// DefaultTheme optionally overrides the built-in theme preset used before
+	// the user persists an explicit theme choice (for example "album-glass").
+	DefaultTheme string
 	// LocalDownloadsDir and LocalTempDir are first-start defaults in LocalMode.
 	LocalDownloadsDir string
 	LocalTempDir      string
@@ -527,7 +530,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	})
 	defer webPlayer.Close()
 	themesDir := filepath.Join(filepath.Dir(cfg.Database.Path), "themes")
-	themesStore, err := themes.NewStore(themesDir)
+	themesStore, err := themes.NewStoreWithDefault(themesDir, opts.DefaultTheme)
 	if err != nil {
 		return fmt.Errorf("open themes store: %w", err)
 	}

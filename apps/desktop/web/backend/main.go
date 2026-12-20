@@ -109,9 +109,10 @@ func (b *bridge) runServer() {
 	var readyOnce sync.Once
 	for {
 		err := server.Run(ctx, server.Options{
-			LocalMode:   true,
-			InProcOnly:  true,
-			LowPressure: lowPressure,
+			LocalMode:    true,
+			InProcOnly:   true,
+			LowPressure:  lowPressure,
+			DefaultTheme: strings.TrimSpace(os.Getenv("BROWSER_DEFAULT_THEME")),
 			// Keep one job with bounded transfers on first launch; optional
 			// hosted portable seedConfig overlays these on fresh DB init, and
 			// saved user choices always win on subsequent startups.

@@ -47,6 +47,48 @@ func TestBrowserDemoSidebarKeepsAppSettings(t *testing.T) {
 	}
 }
 
+func TestBrowserDemoSidebarUpdatePromptOpensSettingsAndInstalls(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	var avail *BrowserDemoUpdate
+	installed := false
+	a.BrowserDemo = &BrowserDemo{
+		Label: "正式版 · v2.6.5", Current: "channel:stable",
+		Versions:        []BrowserDemoVersion{{"channel:stable", "正式版 · v2.6.5"}},
+		AvailableUpdate: func() *BrowserDemoUpdate { return avail },
+		InstallUpdate:   func() bool { installed = true; return true },
+		Welcome:         func() {}, Clear: func() {},
+	}
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	if tt.HasText(locales.SidebarUpdateAvailable()) {
+		t.Fatalf("update card shown before update exists: %q", tt.Texts())
+	}
+
+	avail = &BrowserDemoUpdate{ID: "new-id", Version: "v2.6.6", Label: "v2.6.6 · 22.57 MB"}
+	a.SyncUpdater()
+	tt.Frame()
+	if !tt.HasText(locales.SidebarUpdateAvailable()) || !tt.HasText("v2.6.6") {
+		t.Fatalf("missing demo sidebar update prompt: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.SidebarUpdateAvailable()); err != nil {
+		t.Fatal(err)
+	}
+	if a.Screen != ScreenSettings || a.set.page != "connection" {
+		t.Fatalf("update prompt click: screen=%v page=%s", a.Screen, a.set.page)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.UpdatesInstall()); err != nil {
+		t.Fatal(err)
+	}
+	if !installed {
+		t.Fatal("expected InstallUpdate callback to run")
+	}
+}
+
 func TestSidebarBatchKeepsCompletedAlbumsUntilIdle(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

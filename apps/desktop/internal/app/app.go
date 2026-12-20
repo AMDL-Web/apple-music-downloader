@@ -278,7 +278,7 @@ func (a *App) initView() error {
 		a.view.MarkWASMWelcomeSeen = saveBrowserWASMWelcomeVersion
 	}
 	if a.opts.BrowserStandalone {
-		a.view.BrowserDemo = browserDemoSettings()
+		a.view.BrowserDemo = browserDemoSettings(func() { a.postUpdater(func() {}) })
 		a.view.BrowserFiles = browserFileSettings()
 	}
 	if a.opts.BrowserConsole || (runtime.GOOS == "js" && a.demo == nil) {

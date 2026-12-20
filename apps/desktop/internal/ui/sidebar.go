@@ -351,21 +351,26 @@ func (a *App) updateSlot() {
 	type updateKey struct {
 		title string
 		sub   string
+		demo  bool
 	}
 	readKey := func() (updateKey, bool) {
 		_ = a.sig.revUpdater.Get()
-		u := a.Updater
-		if u == nil || !u.HasPrompt() {
-			return updateKey{}, false
+		if u := a.Updater; u != nil && u.HasPrompt() {
+			title, sub := locales.SidebarUpdateAvailable(), ""
+			if u.State == updater.PhaseReadyToRestart {
+				title = locales.SidebarUpdateReady()
+				sub = locales.SidebarRestartForVersion(u.Installed)
+			} else if u.Available != nil {
+				sub = "v" + u.Available.Version
+			}
+			return updateKey{title: title, sub: sub}, true
 		}
-		title, sub := locales.SidebarUpdateAvailable(), ""
-		if u.State == updater.PhaseReadyToRestart {
-			title = locales.SidebarUpdateReady()
-			sub = locales.SidebarRestartForVersion(u.Installed)
-		} else if u.Available != nil {
-			sub = "v" + u.Available.Version
+		if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {
+			if upd := d.AvailableUpdate(); upd != nil && upd.Version != "" {
+				return updateKey{title: locales.SidebarUpdateAvailable(), sub: upd.Version, demo: true}, true
+			}
 		}
-		return updateKey{title: title, sub: sub}, true
+		return updateKey{}, false
 	}
 	ui.Show(func() bool {
 		_, ok := readKey()
@@ -391,7 +396,11 @@ func (a *App) updateSlot() {
 				card := ui.ButtonBase().Key("update-prompt").Style(style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
 				paintSideFill(card, adaptiveInk.AccentSoft, adaptiveInk.Track)
 				card.OnClick(func() {
-					a.GoSettings("updates")
+					if uk.demo {
+						a.GoSettings("connection")
+					} else {
+						a.GoSettings("updates")
+					}
 				})
 				card.OnHover(func(in bool) {
 					if in {
