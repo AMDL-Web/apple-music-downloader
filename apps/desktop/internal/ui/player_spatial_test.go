@@ -294,6 +294,40 @@ func TestSpatialSpeakerLayoutsAndAiming(t *testing.T) {
 	}
 }
 
+func TestSpatialFirstPersonEdgeMarkerDirections(t *testing.T) {
+	t.Parallel()
+	r := ui.Rect{X: 20, Y: 10, W: 1200, H: 760}
+	cam := buildSpatialCamera(r, true, 0, 0, 0, 1, vec3{}, spatial.Orientation{})
+
+	if _, _, _, ok := spatialFirstPersonEdgeMarker(r, cam, vec3{0, 1, 0}); ok {
+		t.Fatal("front-center object should stay in the first-person playfield")
+	}
+
+	right, dx, dy, ok := spatialFirstPersonEdgeMarker(r, cam, vec3{6, 1, 0})
+	if !ok {
+		t.Fatal("right-side object should receive an edge marker")
+	}
+	if right.X < r.X+r.W-spatialFPEdgeInset-0.1 || math.Abs(float64(dy)) > 0.01 || dx <= 0 {
+		t.Fatalf("right marker = point=%+v dir=(%.3f, %.3f), want right edge", right, dx, dy)
+	}
+
+	back, dx, dy, ok := spatialFirstPersonEdgeMarker(r, cam, vec3{0, -1, 0})
+	if !ok {
+		t.Fatal("rear object should receive an edge marker")
+	}
+	if back.Y < r.Y+r.H-spatialFPBottomClear-0.1 || math.Abs(float64(dx)) > 0.01 || dy <= 0 {
+		t.Fatalf("back marker = point=%+v dir=(%.3f, %.3f), want bottom edge", back, dx, dy)
+	}
+
+	above, dx, dy, ok := spatialFirstPersonEdgeMarker(r, cam, vec3{0, 1, 6})
+	if !ok {
+		t.Fatal("overhead object should receive an edge marker")
+	}
+	if above.Y > r.Y+spatialFPTopClear+0.1 || math.Abs(float64(dx)) > 0.01 || dy >= 0 {
+		t.Fatalf("overhead marker = point=%+v dir=(%.3f, %.3f), want top edge", above, dx, dy)
+	}
+}
+
 func TestSpatialDynamicObjectSilentOnsetAndPauseTrails(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
