@@ -1061,3 +1061,210 @@ func TestSpatialChipRepaintOnHoverLeaveAndMixChange(t *testing.T) {
 		t.Fatal("level delta >= 0.025 should repaint chip")
 	}
 }
+
+func maxLumaNear(img *image.RGBA, fx, fy float32, radius int) (maxR, maxG, maxB uint8) {
+	b := img.Bounds()
+	cx := int(math.Round(float64(fx)))
+	cy := int(math.Round(float64(fy)))
+	for dy := -radius; dy <= radius; dy++ {
+		for dx := -radius; dx <= radius; dx++ {
+			x, y := cx+dx, cy+dy
+			if x < b.Min.X || x >= b.Max.X || y < b.Min.Y || y >= b.Max.Y {
+				continue
+			}
+			c := img.RGBAAt(x, y)
+			if c.R > maxR {
+				maxR = c.R
+			}
+			if c.G > maxG {
+				maxG = c.G
+			}
+			if c.B > maxB {
+				maxB = c.B
+			}
+		}
+	}
+	return maxR, maxG, maxB
+}
+
+func TestSpatialAnalyticDomeAndGimbalShaders(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	const w, h = 480, 320
+	st := newSpatialStageState(nil)
+	st.focus.Set(0.70)
+	st.lfeLevel = 0.65
+	orient := spatial.Orientation{Yaw: 20, Pitch: 15, Roll: 10}
+	listener := vec3{0, 0, 0}
+
+	renderShader := func(camAz, camPitch, camDist float32, fpv bool, includeGimbal bool) (*image.RGBA, spatialCamera) {
+		st.camAz, st.camPitch, st.camDist = camAz, camPitch, camDist
+		st.firstPerson.Set(fpv)
+		rect := ui.Rect{W: w, H: h}
+		cam := buildSpatialCamera(rect, fpv, camAz, camPitch, camDist, st.fpvZoom, listener, orient)
+		view := func() {
+			ui.Box().Style(style.Width(w), style.Height(h)).Draw(func(p *ui.Painter, r ui.Rect) {
+				p.Fill(r, style.Hex("#000000"), 0)
+				st.paintAcousticDomeShader(p, r, cam, listener, orient, fpv)
+				if includeGimbal {
+					sx, sy, depth, scale, ok := cam.project(listener)
+					if ok {
+						_, _, up := listenerBasis(orient)
+						st.paintGimbalHalfShader(p, cam, listener, up, sx, sy, depth, scale, 0.40, true)
+						st.paintGimbalHalfShader(p, cam, listener, up, sx, sy, depth, scale, 0.40, false)
+					}
+				}
+			})
+		}
+		tt := ui.NewTester(view, w, h)
+		defer tt.Close()
+		tt.Frame()
+		return tt.Image(), cam
+	}
+
+	// 1. Default orbit view (camAz=0 tests dead edge-on Front-Back meridian x=0).
+	img, cam := renderShader(0, 0.52, 9.3, false, true)
+
+	// Every sample around the studio speaker floor circle must land within 1 px
+	// of an illuminated ring pixel (zero polygon chord sagitta or gaps).
+	for i := range 72 {
+		a := float64(i)*2*math.Pi/72 + 0.017
+		p := vec3{float32(math.Cos(a)) * spatialSpeakerRadius, float32(math.Sin(a)) * spatialSpeakerRadius, spatialFloorZ}
+		sx, sy, _, _, ok := cam.project(p)
+		if !ok {
+			continue
+		}
+		r, _, _ := maxLumaNear(img, sx, sy, 1)
+		if r < 25 {
+			t.Fatalf("floor speaker ring gap at angle %.1f° (%.1f, %.1f): maxR=%d", a*180/math.Pi, sx, sy, r)
+		}
+	}
+
+	// Ear-level horizon ring must also be continuous around 360°.
+	for i := range 60 {
+		a := float64(i)*2*math.Pi/60 + 0.023
+		p := vec3{float32(math.Cos(a)) * spatialSpeakerRadius, float32(math.Sin(a)) * spatialSpeakerRadius, 0}
+		sx, sy, _, _, ok := cam.project(p)
+		if !ok {
+			continue
+		}
+		r, _, _ := maxLumaNear(img, sx, sy, 1)
+		if r < 14 {
+			t.Fatalf("ear-level ring gap at angle %.1f° (%.1f, %.1f): maxR=%d", a*180/math.Pi, sx, sy, r)
+		}
+	}
+
+	// Dead edge-on Front-Back meridian (x=0 at camAz=0) must remain visible at apex.
+	if sx, sy, _, _, ok := cam.project(vec3{0, 0, spatialSpeakerRadius}); ok {
+		r, _, _ := maxLumaNear(img, sx, sy, 1)
+		if r < 10 {
+			t.Fatalf("edge-on front-back meridian missing at apex (%.1f, %.1f): maxR=%d", sx, sy, r)
+		}
+	}
+
+	// Overhead ceiling ring must have both illuminated dashes and dark gaps.
+	var ceilLit, ceilDark int
+	for i := range 192 {
+		a := float64(i) * 2 * math.Pi / 192
+		p := vec3{float32(math.Cos(a)) * spatialCeilingRadius, float32(math.Sin(a)) * spatialCeilingRadius, spatialCeilingZ}
+		sx, sy, _, _, ok := cam.project(p)
+		if !ok {
+			continue
+		}
+		// Sample exact pixel center to distinguish dash vs gap.
+		c := img.RGBAAt(int(math.Round(float64(sx))), int(math.Round(float64(sy))))
+		if c.R >= 14 {
+			ceilLit++
+		} else if c.R <= 5 {
+			ceilDark++
+		}
+	}
+	if ceilLit < 20 || ceilDark < 20 {
+		t.Fatalf("overhead dashed ring missing dash/gap contrast: lit=%d dark=%d", ceilLit, ceilDark)
+	}
+
+	// LFE gold floor ripple must produce warm champagne-gold pixels (R > B).
+	lfeRad := float32(0.56 + st.lfeLevel*0.85)
+	goldHits := 0
+	for i := range 24 {
+		a := float64(i) * 2 * math.Pi / 24
+		p := vec3{float32(math.Cos(a)) * lfeRad, float32(math.Sin(a)) * lfeRad, spatialFloorZ + 0.01}
+		sx, sy, _, _, ok := cam.project(p)
+		if !ok {
+			continue
+		}
+		r, _, b := maxLumaNear(img, sx, sy, 1)
+		if r > 40 && int(r)-int(b) >= 15 {
+			goldHits++
+		}
+	}
+	if goldHits < 20 {
+		t.Fatalf("expected gold LFE ripple hits >= 20/24, got %d", goldHits)
+	}
+
+	// Listener gimbal ring (tilted 3D azimuth ring) must be continuous around 360°.
+	right, fwd, _ := listenerBasis(orient)
+	for i := range 36 {
+		a := float64(i)*2*math.Pi/36 + 0.05
+		p := listener.add(right.mul(float32(math.Cos(a)) * 0.40)).add(fwd.mul(float32(math.Sin(a)) * 0.40))
+		sx, sy, _, _, ok := cam.project(p)
+		if !ok {
+			continue
+		}
+		r, _, _ := maxLumaNear(img, sx, sy, 1)
+		if r < 20 {
+			t.Fatalf("gimbal ring gap at angle %.1f° (%.1f, %.1f): maxR=%d", a*180/math.Pi, sx, sy, r)
+		}
+	}
+
+	// 2. Oblique zoomed view + camera crossing z=0 plane (ear-level edge-on).
+	eyeZeroPitch := float32(math.Asin(0.36 / 6.0))
+	imgEdge, camEdge := renderShader(0.55, eyeZeroPitch, 6.0, false, false)
+	if sx, sy, _, _, ok := camEdge.project(vec3{0, spatialSpeakerRadius, 0}); ok {
+		r, _, _ := maxLumaNear(imgEdge, sx, sy, 1)
+		if r < 14 {
+			t.Fatalf("edge-on ear-level ring missing at Eye.z==0 (%.1f, %.1f): maxR=%d", sx, sy, r)
+		}
+	}
+}
+
+func TestSpatialInteractiveDragDoesNotDecimateRingsOrDropFocus(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	const w, h = 640, 400
+	render := func(interactive bool) *image.RGBA {
+		st := newSpatialStageState(nil)
+		st.focus.Set(0.75)
+		st.lfeLevel = 0.60
+		st.camAz = 0.35
+		st.camPitch = 0.46
+		st.camDist = 7.2
+		st.yaw = 24
+		st.dragging = interactive
+		st.tour.Set(interactive)
+		view := func() {
+			ui.Box().Style(style.Width(w), style.Height(h)).Draw(func(p *ui.Painter, r ui.Rect) {
+				p.Fill(r, style.Hex("#080c16"), 0)
+				st.paint(p, r)
+			})
+		}
+		tt := ui.NewTester(view, w, h)
+		defer tt.Close()
+		tt.Frame()
+		return tt.Image()
+	}
+
+	idle := render(false)
+	active := render(true)
+	if !bytes.Equal(idle.Pix, active.Pix) {
+		var diff int
+		for i := 0; i < len(idle.Pix); i += 4 {
+			if idle.Pix[i] != active.Pix[i] || idle.Pix[i+1] != active.Pix[i+1] || idle.Pix[i+2] != active.Pix[i+2] {
+				diff++
+			}
+		}
+		t.Fatalf("interactive drag/tour changed %d pixels vs idle (rings decimated or focus dropped)", diff)
+	}
+}
