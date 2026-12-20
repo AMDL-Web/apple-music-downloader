@@ -920,7 +920,6 @@ func (a *App) ruleDialog() {
 			style.Padding(padCard+4), style.Gap(16),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
 			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		isPicking := func() bool {
 			_ = a.sig.revRules.Get()

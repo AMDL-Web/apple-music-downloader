@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/format"
@@ -270,33 +271,45 @@ func (a *App) planetFn(glowFn func() style.Color) {
 					{Color: mid, At: 0.75},
 					{Color: deep, At: 1},
 				}}),
-				style.Shadow(func() []style.BoxShadow {
-					b := float32(0.5)
-					if breathAnim != nil {
-						b = breathAnim.Get()
-					}
-					return []style.BoxShadow{
-						{Blur: 22 + 12*b, Color: glow.Alpha(0.25 + 0.15*b)},
-						inset,
-					}
-				}),
+				style.Shadow(inset),
 				style.BorderWidth(1), style.BorderColor(adaptiveInk.CoverBorder),
 			}
-			// The light's reflection, high on the left.
-			ui.Box().Style(attrs...).Children(func() {
-				ui.Box().Style(
-					style.Width(22), style.Height(19), style.Radius(radiusFull),
-					style.Position(style.Absolute), style.Left(10), style.Top(7),
-				).Draw(func(paint *ui.Painter, r ui.Rect) {
-					// A radial gradient keeps the reflection on the main pass. Blur
-					// would allocate a transient FBO on every breathing tick.
-					paint.FillRadialGradient(r, ui.RadialGradient{
-						Center: ui.Point{X: .5, Y: .5}, Radius: r.W / 2,
-						Stops: []ui.GradientStop{
-							{Color: style.RGBA(255, 255, 255, .55), At: 0},
-							{Color: style.RGBA(255, 255, 255, 0), At: 1},
-						},
-					}, r.H/2)
+			// Wrap the orb so its breathing ambient halo composites in float32
+			// with IGN dithering over the live card surface (preserving hover
+			// fill, borders, and wallpaper glass).
+			ui.Box().Style(style.Width(58), style.Height(58), style.NoShrink(true)).Children(func() {
+				haloFor := func(b float32) widgets.SoftShadow {
+					return widgets.SoftShadow{
+						Blur:   22 + 12*b,
+						Radius: 29,
+						Color:  glow.Alpha(0.25 + 0.15*b),
+						Ground: style.Transparent,
+						Pad:    64,
+					}
+				}
+				if breathAnim != nil {
+					widgets.ShowSoftShadow(func() widgets.SoftShadow {
+						return haloFor(breathAnim.Get())
+					})
+				} else {
+					widgets.ShowSoftShadowStatic(haloFor(0.5))
+				}
+				// The light's reflection, high on the left.
+				ui.Box().Style(attrs...).Children(func() {
+					ui.Box().Style(
+						style.Width(22), style.Height(19), style.Radius(radiusFull),
+						style.Position(style.Absolute), style.Left(10), style.Top(7),
+					).Draw(func(paint *ui.Painter, r ui.Rect) {
+						// A radial gradient keeps the reflection on the main pass. Blur
+						// would allocate a transient FBO on every breathing tick.
+						paint.FillRadialGradient(r, ui.RadialGradient{
+							Center: ui.Point{X: .5, Y: .5}, Radius: r.W / 2,
+							Stops: []ui.GradientStop{
+								{Color: style.RGBA(255, 255, 255, .55), At: 0},
+								{Color: style.RGBA(255, 255, 255, 0), At: 1},
+							},
+						}, r.H/2)
+					})
 				})
 			})
 		})

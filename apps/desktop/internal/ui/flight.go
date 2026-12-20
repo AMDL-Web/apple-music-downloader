@@ -1252,9 +1252,14 @@ func (a *App) flyCoverSlot(el ui.Element) {
 	a.ensureSignals()
 	f := &a.fly
 	f.coverEl = el
+	elSize := el.Size()
+	ui.Watch(elSize.Get, func(_, _ ui.Size) {
+		bumpSignal(a.sig.revHeroShadow)
+	})
 	ui.OnCleanup(func() {
 		if f.coverEl == el {
 			f.coverEl = ui.Element{}
+			bumpSignal(a.sig.revHeroShadow)
 		}
 	})
 	el.Style(ui.LiveOpacity(func() float32 {

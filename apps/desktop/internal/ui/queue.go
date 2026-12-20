@@ -148,11 +148,16 @@ func (a *App) heroJob() *store.Job {
 // to the page's, over the whole column at once.
 func (a *App) backdrop() {
 	c := ui.Current()
+	a.mainBackdropShadow.Fn = func(host ui.Rect) widgets.BackdropShadow {
+		return a.heroCoverBackdropShadow(host, false)
+	}
 	widgets.ShowBackdrop(func() widgets.Backdrop {
 		sc := a.sig.screen.Get()
-		_ = a.sig.fly.Get()
+		flyRev := a.sig.fly.Get()
 		_ = a.sig.revThemes.Get()
 		_ = a.sig.revThemeDraft.Get()
+		heroRev := a.sig.revHeroShadow.Get()
+		_ = a.sig.mainSize.Get()
 		switch sc {
 		case ScreenHome:
 			_ = a.sig.revOmni.Get()
@@ -202,9 +207,132 @@ func (a *App) backdrop() {
 			// growSurface owns the settled Album backdrop over wallpaper.
 			b = paletteBackdrop(rk, Palette{}, false)
 		}
+		if a.hasHeroCoverShadow(sc, false) {
+			b.Shadow = &a.mainBackdropShadow
+			b.ShadowRev = heroRev
+			if a.fly.moving {
+				b.ShadowRev = heroRev*1315423911 ^ flyRev + 1
+			}
+			if b.ShadowRev == 0 {
+				b.ShadowRev = 1
+			}
+		}
 		b.Flat = a.FlatBackdrop
 		return b
 	})
+}
+
+func (a *App) hasHeroCoverShadow(sc Screen, forGrow bool) bool {
+	if forGrow {
+		return a.fly.coverEl.Valid()
+	}
+	f := &a.fly
+	if f.grow && (sc == ScreenAlbum || f.moving) {
+		// growSurface owns Album's shadow; keep Queue's shadow underneath only
+		// while flying over Queue.
+		return f.moving && f.under == ScreenQueue && a.queueHeroCoverEl.Valid()
+	}
+	if f.moving {
+		return f.coverEl.Valid() || (f.under == ScreenQueue && a.queueHeroCoverEl.Valid())
+	}
+	switch sc {
+	case ScreenQueue:
+		return a.queueHeroCoverEl.Valid()
+	case ScreenAlbum:
+		return f.coverEl.Valid()
+	default:
+		return false
+	}
+}
+
+func (a *App) heroCoverBackdropShadow(host ui.Rect, forGrow bool) widgets.BackdropShadow {
+	f := &a.fly
+	var box ui.Rect
+	var k, rad float32
+
+	fromAlbumCover := func() bool {
+		if !f.coverEl.Valid() {
+			return false
+		}
+		sb := f.coverEl.Bounds()
+		if sb.W <= 0 || sb.H <= 0 {
+			return false
+		}
+		if !f.moving || f.still {
+			box, k, rad = sb, 1, radiusCover
+			return true
+		}
+		if f.paired[partCover] == flies {
+			p := a.placeCover(f.coverEl)
+			if p.Scale <= 0 {
+				return false
+			}
+			box = ui.Rect{X: sb.X + p.X, Y: sb.Y + p.Y, W: sb.W * p.Scale, H: sb.H * p.Scale}
+			rad = p.Radius
+			if f.src[partCover].ok {
+				k = lerp(f.src[partCover].shadow, 1, unit(f.lead()))
+			} else {
+				k = 1
+			}
+			return k > 0.001
+		}
+		// Unpaired cover fade-in/out: follow the cover slot's opacity.
+		box, rad = sb, radiusCover
+		if f.lostAt > 0 && !f.grow {
+			k = unit(f.q / f.lostAt)
+		} else if f.growing() {
+			k = a.lateShown()
+		} else {
+			from := f.partsFrom()
+			k = unit((f.q - from) / (1 - from))
+		}
+		return k > 0.001
+	}
+
+	fromQueueCover := func() bool {
+		if !a.queueHeroCoverEl.Valid() {
+			return false
+		}
+		qb := a.queueHeroCoverEl.Bounds()
+		if qb.W <= 0 || qb.H <= 0 {
+			return false
+		}
+		box, k, rad = qb, 1, radiusCover
+		return true
+	}
+
+	ok := false
+	if forGrow {
+		ok = fromAlbumCover()
+	} else if f.grow && (a.Screen == ScreenAlbum || f.moving) {
+		if f.moving && f.under == ScreenQueue {
+			ok = fromQueueCover()
+		}
+	} else if f.moving {
+		ok = fromAlbumCover()
+		if !ok && f.under == ScreenQueue {
+			ok = fromQueueCover()
+			if ok {
+				k *= f.underShown()
+			}
+		}
+	} else if a.Screen == ScreenAlbum {
+		ok = fromAlbumCover()
+	} else if a.Screen == ScreenQueue {
+		ok = fromQueueCover()
+	}
+	if !ok || k <= 0.001 {
+		return widgets.BackdropShadow{}
+	}
+	box.X -= host.X
+	box.Y -= host.Y
+	return widgets.BackdropShadow{
+		Rect:    box,
+		Radius:  rad,
+		OffsetY: k * box.W / 8,
+		Blur:    k * box.W / 3,
+		Color:   style.RGBA(0, 0, 0, 0.45*k),
+	}
 }
 
 // screenBackdrop is the light of what s shows. The queue's reaches past
@@ -255,6 +383,9 @@ func paletteBackdrop(k *Tokens, pal Palette, home bool) widgets.Backdrop {
 	ground := k.Ground
 	if k.HasWallpaper {
 		ground = k.Ground.Alpha(0)
+		// On wallpaper themes the lower panel is translucent, so extend Album's
+		// backdrop band to backdropReach so the 248-DIP cover shadow never clips.
+		height = backdropReach
 	}
 	b := widgets.Backdrop{Ground: ground, Strength: strength, Height: height}
 	if k.BackdropMode == "off" {
@@ -1954,7 +2085,6 @@ func (a *App) deleteDialog() {
 		panel.Key("delete").Style(
 			style.Width(440), style.Padding(padCard), style.Gap(12), style.Radius(radiusCard),
 			style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.Text(locales.QueueDeleteTitle(clip(j.Name(), 48))).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
 		ui.Text(locales.QueueDeleteBody()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))

@@ -142,12 +142,16 @@ func collectFlightPrefixes(node ast.Node, file string, out map[string]string) {
 }
 
 // TestDesktopDialogsAndBlurBandingGate is a lightweight zero-render CI gate
-// preventing two recurring 8-bit wallpaper banding regressions:
+// preventing recurring 8-bit banding regressions in desktop UI:
 //  1. Opening modal dialogs directly via ui.Dialog / ui.DialogBase / ui.DialogFor
 //     / ui.Sheet instead of App.dialogBase (which attaches float wallpaperGlass
-//     compositing to the 45% scrim and translucent panel).
+//     compositing and a float32 dithered panel shadow).
 //  2. Calling BackdropBlur in desktop UI code (runs on an 8-bit intermediate FBO
 //     and collapses slow dark wallpaper gradients into visible Mach bands).
+//  3. Using large-blur native style.BoxShadow (Blur >= 36 DIP) or non-zero
+//     widgets.Cover.Shadow in desktop UI (undithered 8-bit hardware alpha
+//     blending produces concentric Mach rings over dark smooth backdrops; use
+//     widgets.BackdropShadow or widgets.ShowSoftShadow instead).
 func TestDesktopDialogsAndBlurBandingGate(t *testing.T) {
 	t.Parallel()
 	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
@@ -168,27 +172,86 @@ func TestDesktopDialogsAndBlurBandingGate(t *testing.T) {
 			t.Fatalf("parse %s: %v", path, err)
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			pos := fset.Position(call.Pos())
-			if sel.Sel.Name == "BackdropBlur" {
-				t.Errorf("%s:%d calls BackdropBlur (8-bit FBO causes wallpaper Mach banding; use wallpaperBlur16Shader or wallpaperGlass)", name, pos.Line)
-			}
-			if name != "scroll.go" {
-				if id, ok := sel.X.(*ast.Ident); ok && id.Name == "ui" {
-					switch sel.Sel.Name {
-					case "Dialog", "DialogBase", "DialogFor", "Sheet":
-						t.Errorf("%s:%d calls ui.%s directly; use a.dialogBase so modal scrims and panels composite in float over wallpaper themes", name, pos.Line, sel.Sel.Name)
+			switch node := n.(type) {
+			case *ast.CallExpr:
+				sel, ok := node.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				pos := fset.Position(node.Pos())
+				if sel.Sel.Name == "BackdropBlur" {
+					t.Errorf("%s:%d calls BackdropBlur (8-bit FBO causes wallpaper Mach banding; use wallpaperBlur16Shader or wallpaperGlass)", name, pos.Line)
+				}
+				if name != "scroll.go" {
+					if id, ok := sel.X.(*ast.Ident); ok && id.Name == "ui" {
+						switch sel.Sel.Name {
+						case "Dialog", "DialogBase", "DialogFor", "Sheet":
+							t.Errorf("%s:%d calls ui.%s directly; use a.dialogBase so modal scrims and panels composite in float over wallpaper themes", name, pos.Line, sel.Sel.Name)
+						}
+					}
+				}
+			case *ast.CompositeLit:
+				sel, ok := node.Type.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				pos := fset.Position(node.Pos())
+				switch sel.Sel.Name {
+				case "BoxShadow":
+					var inset bool
+					var blurExpr ast.Expr
+					for _, elt := range node.Elts {
+						kv, ok := elt.(*ast.KeyValueExpr)
+						if !ok {
+							continue
+						}
+						key, ok := kv.Key.(*ast.Ident)
+						if !ok {
+							continue
+						}
+						switch key.Name {
+						case "Inset":
+							if id, ok := kv.Value.(*ast.Ident); ok && id.Name == "true" {
+								inset = true
+							}
+						case "Blur":
+							blurExpr = kv.Value
+						}
+					}
+					if !inset && blurExpr != nil {
+						if blur, ok := numericLiteral(blurExpr); ok && blur >= 36 {
+							t.Errorf("%s:%d uses large native BoxShadow (Blur=%.0f >= 36 DIP) which causes 8-bit staircase banding on dark smooth surfaces; use widgets.BackdropShadow or widgets.ShowSoftShadow", name, pos.Line, blur)
+						}
+					}
+				case "Cover":
+					for _, elt := range node.Elts {
+						kv, ok := elt.(*ast.KeyValueExpr)
+						if !ok {
+							continue
+						}
+						key, ok := kv.Key.(*ast.Ident)
+						if !ok || key.Name != "Shadow" {
+							continue
+						}
+						if val, ok := numericLiteral(kv.Value); !ok || val != 0 {
+							t.Errorf("%s:%d sets non-zero widgets.Cover.Shadow (uses undithered 8-bit BoxShadow); route Hero cover shadows through widgets.Backdrop.Shadow", name, pos.Line)
+						}
 					}
 				}
 			}
 			return true
 		})
 	}
+}
+
+func numericLiteral(expr ast.Expr) (float64, bool) {
+	lit, ok := expr.(*ast.BasicLit)
+	if !ok || (lit.Kind != token.INT && lit.Kind != token.FLOAT) {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(lit.Value, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }

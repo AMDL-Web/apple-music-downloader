@@ -88,6 +88,7 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		{"ui/wallpaper.go", "MustCompileBackdrop"}:       1, // wallpaperDim (sharp wallpaper veil on wallpaper themes only)
 		{"widgets/glow.go", "MustCompileBackdrop"}:       2, // glowOverBackdrop & feather (wallpaper ambient glow)
 		{"widgets/prism_glow.go", "MustCompileBackdrop"}: 1, // setup wizard prism backdrop (one-time onboarding)
+		{"widgets/shadow.go", "MustCompileBackdrop"}:     1, // softShadowBackdrop (wallpaper/radial-glow only; solid themes use 0-FBO softShadowSolid)
 	}
 
 	dirs := []struct {

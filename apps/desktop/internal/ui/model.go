@@ -19,6 +19,7 @@ import (
 	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/fontpack"
@@ -228,6 +229,11 @@ type App struct {
 	copiedAt         time.Time
 	// fly is the album page's way in and out.
 	fly flight
+	// queueHeroCoverEl tracks the mounted Queue hero cover so Backdrop can
+	// composite its soft drop shadow in float32 before dithering (0-FBO).
+	queueHeroCoverEl   ui.Element
+	mainBackdropShadow widgets.BackdropShadowSource
+	growBackdropShadow widgets.BackdropShadowSource
 	// tune is how the album page grows, which the tuning panel changes.
 	tune motionTune
 	// Tab is the queue's filter, and tabShown the one its list last read for.
