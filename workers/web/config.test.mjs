@@ -72,6 +72,6 @@ test("seedConfig accepts portable preferences and rejects secrets or host-bound 
     wisp: { enabled: true, url: "same-origin", allowedHosts: ["*.apple.com", "s.mzstatic.com", "wm.example.com"], allowedOrigins: ["same-origin"] },
     seedConfig: ok,
   });
-  assert.equal(custom.wisp.allowedHosts.includes("wm.example.com"), true);
+  assert.deepEqual(custom.wisp.allowedHosts, ["*.apple.com", "s.mzstatic.com", "wm.example.com"]);
   assert.equal(custom.seedConfig.config.catalog.default_storefront, "jp");
 });

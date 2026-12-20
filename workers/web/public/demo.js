@@ -4,7 +4,13 @@ import { t } from "./strings.js";
 
 const $ = id => document.getElementById(id);
 const storageKey = "amdl:demo:v1";
-const path = b => `/build/${b.id}/`;
+const buildIdPattern = /^[a-f0-9]{16,64}$/;
+function safeBuildId(b) {
+  const raw = String(b?.id || "");
+  if (!buildIdPattern.test(raw)) throw Error("Invalid build ID");
+  return raw.replace(/[^a-f0-9]/g, "");
+}
+const path = b => `/build/${safeBuildId(b)}/`;
 const profileLock = "amdl:demo:sqlite";
 const cacheName = "amdl-demo-v1";
 const cacheKey = b => `${location.origin}/_wasm/${b.id}`;

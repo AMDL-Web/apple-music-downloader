@@ -91,8 +91,9 @@ test("check is offline; publication uploads validated assets, index, static page
   assert.equal(putKeys.indexOf(key), build.files.length);
   assert.deepEqual(putKeys.slice(-4), ["v1/pages/zh-Hans.html", "v1/pages/zh-Hant.html", "v1/pages/ja.html", "v1/pages/en.html"]);
   assert.equal(calls.at(-1)[0], "purge");
-  assert.ok(purges.includes("https://demo.amdl.dev/_pages/zh-Hans.html"));
-  assert.ok(purges.includes("https://demo.amdl.dev/"));
+  const purgeSet = new Set(purges);
+  assert.ok(purgeSet.has("https://demo.amdl.dev/_pages/zh-Hans.html"));
+  assert.ok(purgeSet.has("https://demo.amdl.dev/"));
   assert.deepEqual(JSON.parse(objects.get(key)), { schema: 1, builds: [build] });
   const expected = Object.values(m).filter(s => /\.(js|css|png|br)$/.test(s));
   assert.deepEqual(build.files, ["index.html", ...expected].sort());
@@ -109,7 +110,7 @@ test("check is offline; publication uploads validated assets, index, static page
   const rendered = cli(["render"]);
   assert.deepEqual(rendered, { rendered: ["zh-Hans", "zh-Hant", "ja", "en"], profile: "demo" });
   assert.equal(calls.filter(([a]) => a === "put").length, 4);
-  assert.ok(purges.includes("https://demo.amdl.dev/_pages/en.html"));
+  assert.ok(new Set(purges).has("https://demo.amdl.dev/_pages/en.html"));
 });
 
 test("bad metadata, path, hash, Wasm or Brotli fail before contacting R2", t => {
@@ -182,7 +183,7 @@ test("out-of-order main keeps two by commit time; revoke deletes R2 objects, upd
   assert.ok(![...objects.keys()].some(p => p.startsWith(`v1/${newest.id}/`)));
   assert.ok(purges.includes(`https://demo.amdl.dev/_objects/${newest.id}/index.html`));
   assert.ok(purges.includes(`https://demo.amdl.dev/build/${newest.id}/index.html`));
-  assert.ok(purges.includes("https://demo.amdl.dev/_pages/zh-Hans.html"));
+  assert.ok(new Set(purges).has("https://demo.amdl.dev/_pages/zh-Hans.html"));
   assert.doesNotMatch(objects.get("v1/pages/zh-Hans.html").toString(), new RegExp(newest.id));
   assert.throws(() => cli(["restore", newest.id]), /Unknown build ID/);
 
