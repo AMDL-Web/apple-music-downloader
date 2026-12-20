@@ -275,6 +275,24 @@ export function splitReloadError(message) {
   return m ? { reason: m[2], file: m[1] } : { reason: text, file: '' };
 }
 
+/**
+ * Concise single-line outcome summary for POST /api/v1/config/import.
+ */
+export function portableImportSummary(res) {
+  const applied = Array.isArray(res && res.applied_keys) ? res.applied_keys.length : 0;
+  const skipped = Array.isArray(res && res.skipped_locked_keys) ? res.skipped_locked_keys.length : 0;
+  if (applied > 0 && skipped > 0) {
+    return { role: 'warning', text: `Imported ${applied}, skipped ${skipped} locked` };
+  }
+  if (applied > 0) {
+    return { role: 'success', text: `Imported ${applied === 1 ? '1 setting' : `${applied} settings`}` };
+  }
+  if (skipped > 0) {
+    return { role: 'warning', text: `Skipped ${skipped === 1 ? '1 locked setting' : `${skipped} locked settings`}` };
+  }
+  return { role: 'success', text: 'Settings already match' };
+}
+
 /** What the leave and discard dialogs say was changed: "You changed Tries per file and Cover size." */
 export function changedSentence(keys) {
   return `You changed ${labelList(keys, 3)}.`;

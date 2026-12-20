@@ -602,3 +602,52 @@ func TestFollowJobRefetchesSnapshotOnResolvedInput(t *testing.T) {
 		t.Fatalf("stream cursors = %v, want %s", streamCursors, want)
 	}
 }
+
+func TestExportAndImportConfig(t *testing.T) {
+	t.Parallel()
+	const payload = "{\n  \"schema\": 1,\n  \"config\": {\n    \"download\": {\n      \"lossless_format\": \"flac\"\n    }\n  }\n}\n"
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/config/export":
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="amdl-config.json"`)
+			_, _ = w.Write([]byte(payload))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/config/import":
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatalf("read body: %v", err)
+			}
+			if string(raw) != payload {
+				t.Fatalf("import body = %q, want verbatim payload", string(raw))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(ConfigImportResult{
+				Config:            map[string]any{"download": map[string]any{"lossless_format": "flac"}},
+				Persisted:         true,
+				PendingRestart:    []string{},
+				AppliedKeys:       []string{"download.lossless_format"},
+				SkippedLockedKeys: []string{"catalog.language"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	ctx := context.Background()
+	raw, filename, err := c.ExportConfig(ctx)
+	if err != nil {
+		t.Fatalf("ExportConfig: %v", err)
+	}
+	if filename != "amdl-config.json" || string(raw) != payload {
+		t.Fatalf("ExportConfig = (%q, %q)", filename, string(raw))
+	}
+
+	res, err := c.ImportConfig(ctx, raw)
+	if err != nil {
+		t.Fatalf("ImportConfig: %v", err)
+	}
+	if !res.Persisted || len(res.AppliedKeys) != 1 || res.AppliedKeys[0] != "download.lossless_format" ||
+		len(res.SkippedLockedKeys) != 1 || res.SkippedLockedKeys[0] != "catalog.language" {
+		t.Fatalf("ImportConfig result = %+v", res)
+	}
+}

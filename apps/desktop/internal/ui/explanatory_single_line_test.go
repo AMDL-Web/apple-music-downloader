@@ -576,6 +576,20 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			} {
 				assertOneLineInBox(name, txt, 580, 11.5, 1.45)
 			}
+
+			// --- 8. Settings -> Server Portable Config Copy ---
+			// Inside a ~680px settings card minus two side-by-side plain buttons,
+			// the left text column has at least ~430px across all 4 locales.
+			for name, txt := range map[string]string{
+				"portable-config-help":         locales.SettingsPortableConfigHelp(),
+				"portable-config-exported":     locales.SettingsConfigExported("amdl-config.json"),
+				"portable-config-imported":     locales.SettingsConfigImported(12),
+				"portable-config-imp-skipped":  locales.SettingsConfigImportedSkipped(6, 2),
+				"portable-config-only-skipped": locales.SettingsConfigImportedOnlySkipped(2),
+				"portable-config-unchanged":    locales.SettingsConfigImportedUnchanged(),
+			} {
+				assertOneLineInBox(name, txt, 430, 12, 1.45)
+			}
 		})
 	}
 }

@@ -662,6 +662,42 @@
   line-height: var(--lh-14);
 }
 
+.settings-actions-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.settings-actions-title {
+  color: var(--text-primary);
+  font-size: var(--fs-14);
+  font-weight: 500;
+  line-height: var(--lh-14);
+}
+
+.settings-actions-sub {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+  line-height: var(--lh-13);
+}
+
+.settings-actions-sub[data-role] {
+  color: var(--role-text, var(--role));
+}
+
+.settings-actions-buttons {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-shrink: 0;
+}
+
 .settings-panel[data-panel="config-file"] {
   display: flex;
   flex-direction: column;

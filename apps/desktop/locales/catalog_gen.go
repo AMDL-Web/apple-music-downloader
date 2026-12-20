@@ -17436,3 +17436,159 @@ func FieldLocalAccountOnly() string {
 func (msgs Messages) FieldLocalAccountOnly() string {
 	return Catalog.Format(msgs.locale, "fieldLocalAccountOnly", nil)
 }
+
+// SettingsPortableConfigTitle says "Portable configuration"
+// in the language the app shows.
+func SettingsPortableConfigTitle() string {
+	return Catalog.Say("settingsPortableConfigTitle", nil)
+}
+
+// SettingsPortableConfigTitle says "Portable configuration"
+// in the language of msgs.
+func (msgs Messages) SettingsPortableConfigTitle() string {
+	return Catalog.Format(msgs.locale, "settingsPortableConfigTitle", nil)
+}
+
+// SettingsPortableConfigHelp says "Transfers preferences without local paths or credentials"
+// in the language the app shows.
+func SettingsPortableConfigHelp() string {
+	return Catalog.Say("settingsPortableConfigHelp", nil)
+}
+
+// SettingsPortableConfigHelp says "Transfers preferences without local paths or credentials"
+// in the language of msgs.
+func (msgs Messages) SettingsPortableConfigHelp() string {
+	return Catalog.Format(msgs.locale, "settingsPortableConfigHelp", nil)
+}
+
+// ActionExportConfig says "Export"
+// in the language the app shows.
+func ActionExportConfig() string {
+	return Catalog.Say("actionExportConfig", nil)
+}
+
+// ActionExportConfig says "Export"
+// in the language of msgs.
+func (msgs Messages) ActionExportConfig() string {
+	return Catalog.Format(msgs.locale, "actionExportConfig", nil)
+}
+
+// ActionExportingConfig says "Exporting…"
+// in the language the app shows.
+func ActionExportingConfig() string {
+	return Catalog.Say("actionExportingConfig", nil)
+}
+
+// ActionExportingConfig says "Exporting…"
+// in the language of msgs.
+func (msgs Messages) ActionExportingConfig() string {
+	return Catalog.Format(msgs.locale, "actionExportingConfig", nil)
+}
+
+// ActionImportConfig says "Import"
+// in the language the app shows.
+func ActionImportConfig() string {
+	return Catalog.Say("actionImportConfig", nil)
+}
+
+// ActionImportConfig says "Import"
+// in the language of msgs.
+func (msgs Messages) ActionImportConfig() string {
+	return Catalog.Format(msgs.locale, "actionImportConfig", nil)
+}
+
+// ActionImportingConfig says "Importing…"
+// in the language the app shows.
+func ActionImportingConfig() string {
+	return Catalog.Say("actionImportingConfig", nil)
+}
+
+// ActionImportingConfig says "Importing…"
+// in the language of msgs.
+func (msgs Messages) ActionImportingConfig() string {
+	return Catalog.Format(msgs.locale, "actionImportingConfig", nil)
+}
+
+// DialogExportConfig says "Export configuration"
+// in the language the app shows.
+func DialogExportConfig() string {
+	return Catalog.Say("dialogExportConfig", nil)
+}
+
+// DialogExportConfig says "Export configuration"
+// in the language of msgs.
+func (msgs Messages) DialogExportConfig() string {
+	return Catalog.Format(msgs.locale, "dialogExportConfig", nil)
+}
+
+// DialogImportConfig says "Import configuration"
+// in the language the app shows.
+func DialogImportConfig() string {
+	return Catalog.Say("dialogImportConfig", nil)
+}
+
+// DialogImportConfig says "Import configuration"
+// in the language of msgs.
+func (msgs Messages) DialogImportConfig() string {
+	return Catalog.Format(msgs.locale, "dialogImportConfig", nil)
+}
+
+// SettingsConfigExported says "Exported {name}"
+// in the language the app shows.
+func SettingsConfigExported(name string) string {
+	return Catalog.Say("settingsConfigExported", map[string]any{"name": name})
+}
+
+// SettingsConfigExported says "Exported {name}"
+// in the language of msgs.
+func (msgs Messages) SettingsConfigExported(name string) string {
+	return Catalog.Format(msgs.locale, "settingsConfigExported", map[string]any{"name": name})
+}
+
+// SettingsConfigImported says "Imported {count, plural, one {# setting} other {# settings}}"
+// in the language the app shows.
+func SettingsConfigImported(count int) string {
+	return Catalog.Say("settingsConfigImported", map[string]any{"count": count})
+}
+
+// SettingsConfigImported says "Imported {count, plural, one {# setting} other {# settings}}"
+// in the language of msgs.
+func (msgs Messages) SettingsConfigImported(count int) string {
+	return Catalog.Format(msgs.locale, "settingsConfigImported", map[string]any{"count": count})
+}
+
+// SettingsConfigImportedSkipped says "Imported {count}, skipped {skipped} locked"
+// in the language the app shows.
+func SettingsConfigImportedSkipped(count int, skipped int) string {
+	return Catalog.Say("settingsConfigImportedSkipped", map[string]any{"count": count, "skipped": skipped})
+}
+
+// SettingsConfigImportedSkipped says "Imported {count}, skipped {skipped} locked"
+// in the language of msgs.
+func (msgs Messages) SettingsConfigImportedSkipped(count int, skipped int) string {
+	return Catalog.Format(msgs.locale, "settingsConfigImportedSkipped", map[string]any{"count": count, "skipped": skipped})
+}
+
+// SettingsConfigImportedOnlySkipped says "Skipped {skipped, plural, one {# locked setting} other {# locked settings}}"
+// in the language the app shows.
+func SettingsConfigImportedOnlySkipped(skipped int) string {
+	return Catalog.Say("settingsConfigImportedOnlySkipped", map[string]any{"skipped": skipped})
+}
+
+// SettingsConfigImportedOnlySkipped says "Skipped {skipped, plural, one {# locked setting} other {# locked settings}}"
+// in the language of msgs.
+func (msgs Messages) SettingsConfigImportedOnlySkipped(skipped int) string {
+	return Catalog.Format(msgs.locale, "settingsConfigImportedOnlySkipped", map[string]any{"skipped": skipped})
+}
+
+// SettingsConfigImportedUnchanged says "Settings already match"
+// in the language the app shows.
+func SettingsConfigImportedUnchanged() string {
+	return Catalog.Say("settingsConfigImportedUnchanged", nil)
+}
+
+// SettingsConfigImportedUnchanged says "Settings already match"
+// in the language of msgs.
+func (msgs Messages) SettingsConfigImportedUnchanged() string {
+	return Catalog.Format(msgs.locale, "settingsConfigImportedUnchanged", nil)
+}

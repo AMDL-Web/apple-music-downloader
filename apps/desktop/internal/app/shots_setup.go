@@ -33,19 +33,21 @@ func (shotActions) ClipboardText() string                            { return ""
 func (shotActions) ChooseFolder(string, func(string))                {}
 func (shotActions) ExportRuleJSON(string, string, func(bool, error)) {}
 
-func (shotActions) ExportDiagnostics(func(string, string)) {}
-func (shotActions) ShowWindow()                            {}
-func (shotActions) FitPanel(float32)                       {}
-func (s shotActions) Starting() bool                       { return s.starting }
-func (s shotActions) StartErr() string                     { return s.startErr }
-func (shotActions) Shared() string                         { return "" }
-func (shotActions) Reconnect()                             {}
-func (shotActions) ChooseFile(string, func(string))        {}
-func (shotActions) OpenURL(string)                         {}
-func (shotActions) ChosenLocale() string                   { return "" }
-func (shotActions) SetLocale(string)                       {}
-func (shotActions) ClearLegacyWrapper(func(string))        {}
-func (shotActions) SkipLegacyWrapper()                     {}
+func (shotActions) ExportDiagnostics(func(string, string))                             {}
+func (shotActions) ExportPortableConfig(func(string, string))                          {}
+func (shotActions) ImportPortableConfig(func(client.ConfigImportResult, bool, string)) {}
+func (shotActions) ShowWindow()                                                        {}
+func (shotActions) FitPanel(float32)                                                   {}
+func (s shotActions) Starting() bool                                                   { return s.starting }
+func (s shotActions) StartErr() string                                                 { return s.startErr }
+func (shotActions) Shared() string                                                     { return "" }
+func (shotActions) Reconnect()                                                         {}
+func (shotActions) ChooseFile(string, func(string))                                    {}
+func (shotActions) OpenURL(string)                                                     {}
+func (shotActions) ChosenLocale() string                                               { return "" }
+func (shotActions) SetLocale(string)                                                   {}
+func (shotActions) ClearLegacyWrapper(func(string))                                    {}
+func (shotActions) SkipLegacyWrapper()                                                 {}
 func (shotActions) CLIStatus() cliinstall.Status {
 	return cliinstall.Status{State: cliinstall.StateNotInstalled}
 }
