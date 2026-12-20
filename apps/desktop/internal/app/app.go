@@ -508,7 +508,6 @@ func (a *App) ready() {
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
 		a.handleActivate(hasVisibleWindows, a.ShowWindow)
 	})
-	a.updatePlayer()
 	if a.view != nil && a.view.Player != nil && a.win != nil {
 		p := a.view.Player
 		p.Fullscreen.Set(a.win.IsFullScreen())
@@ -965,7 +964,7 @@ func (a *App) connect() {
 			return
 		}
 		a.store.Connect(c)
-		a.onRemoteConnected()
+		a.attachRemotePlayer(c, true)
 		a.onFontPackConnected()
 	case mode.Standalone:
 		a.startLocal(gen, old)
@@ -981,7 +980,7 @@ func (a *App) quit() {
 		return
 	}
 	a.quitting = true
-	a.disconnectPlayer()
+	playerDone := a.disconnectPlayer()
 	a.closeFontPack()
 	if a.quitCh != nil {
 		close(a.quitCh)
@@ -1003,7 +1002,19 @@ func (a *App) quit() {
 	if a.backend != nil {
 		// The backend saves its state and stops its workers; unfinished
 		// jobs resume on the next launch.
-		a.stopBackend(a.backend)
+		if runtime.GOOS == "js" {
+			// Let the final history RPC finish before the in-page server
+			// stops. Both may need another turn of the browser event loop.
+			backend := a.backend
+			go func() {
+				if playerDone != nil {
+					<-playerDone
+				}
+				a.stopBackend(backend)
+			}()
+		} else {
+			a.stopBackend(a.backend)
+		}
 	}
 	if a.clientLogs != nil {
 		_ = a.clientLogs.Close()

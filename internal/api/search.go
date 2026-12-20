@@ -475,7 +475,11 @@ func parseSearchTypes(q url.Values) ([]applemusic.SearchType, error) {
 // browseStorefront reads the storefront parameter, defaulting to
 // defaultStorefront.
 func (s *Server) browseStorefront(q url.Values) (string, error) {
-	storefront := strings.ToLower(strings.TrimSpace(q.Get("storefront")))
+	return s.resolveStorefront(q.Get("storefront"))
+}
+
+func (s *Server) resolveStorefront(raw string) (string, error) {
+	storefront := strings.ToLower(strings.TrimSpace(raw))
 	if storefront == "" {
 		storefront = s.defaultStorefront(s.currentConfig())
 	}

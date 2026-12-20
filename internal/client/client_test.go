@@ -19,6 +19,7 @@ import (
 	"amdl/internal/api"
 	"amdl/internal/api/openapitest"
 	"amdl/internal/domain"
+	"amdl/internal/playerrpc"
 )
 
 // contract is the backend's openapi.yaml. Every fake backend below runs behind
@@ -168,6 +169,26 @@ func TestNewWithSendsThroughItsTransport(t *testing.T) {
 	}
 	if strings.Join(paths, " ") != "demo/api/v1/health demo/api/v1/health" {
 		t.Errorf("requests %q", paths)
+	}
+}
+
+func TestPlayerRPCRejectsMismatchedRepliesWithoutFallback(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`{"lines":[]}`, `{"method":"streams","result":[]}`, `{"method":"lyrics","result":null}`} {
+		calls := 0
+		c, err := NewWith("demo", roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			defer r.Body.Close()
+			rec := httptest.NewRecorder()
+			_, _ = rec.WriteString(body)
+			return rec.Result(), nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Player().Lyrics(t.Context(), playerrpc.LyricsRequest{SongID: "123", Language: "ja"}); err == nil || calls != 1 {
+			t.Errorf("reply %s: got %v after %d calls, want failure without fallback", body, err, calls)
+		}
 	}
 }
 

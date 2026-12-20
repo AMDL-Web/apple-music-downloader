@@ -11,19 +11,46 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/motion"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
+
+func TestPlaybackMiniUsesTilePixelsOnFirstFrame(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	th := testkit.NewThread(t)
+	a.Art = artwork.NewWith(th.Post, staticArtRT{encodeSolidPNG(t, color.RGBA{R: 240, G: 20, B: 30, A: 255})})
+	const cover = "https://art.test/album/{w}x{h}bb.png"
+	tile, release := a.Art.Hold(cover, 400)
+	defer release()
+	th.Until(func() bool { return tile.Peek() != nil })
+	p := NewPlayback()
+	a.Player = p
+	p.Begin([]listening.Track{{ID: "1"}}, listening.Start{})
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	p.Begin([]listening.Track{{ID: "2", Cover: cover}}, listening.Start{})
+	// Don't deliver the separate mini artwork request or advance animations.
+	tt.Frame()
+	center := p.origin.Bounds().Center()
+	if px := tt.Image().RGBAAt(int(center.X), int(center.Y)); px.R < 200 || px.B > 60 {
+		t.Fatalf("first mini frame didn't reuse the tile: %v", px)
+	}
+}
 
 func TestPlaybackCoverShadowFadesWithoutSteps(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen, a.NoMotion = ScreenHome, true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "101", Background: "#413b4c"}}, listening.Start{})
@@ -85,7 +112,7 @@ func TestPlaybackDeckShowsAlbumVideoInBothLayouts(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Motion.Seed(master, 2*pageCover, video)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Play = p.Begin
@@ -144,7 +171,7 @@ func TestPlaybackMotionFollowsOnlyVisibleSong(t *testing.T) {
 	a.Screen = ScreenHome
 	a.Motion = motion.New(func(fn func()) { fn() }, t.TempDir(), nil)
 	defer a.Motion.Close()
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	type request struct {

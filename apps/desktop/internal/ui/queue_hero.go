@@ -316,14 +316,18 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 	})
 	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 		a.inScreen(ScreenQueue, func() {
-			a.flySourceTextFn(func() ui.Element {
-				return ui.Text(func() string {
-					_ = a.sig.revJobStatus.Get()
-					return curJob().By()
-				}).Style(s.FontSize(heroBy), s.TextColor(hc.meta.Get), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
-			}, func() ui.Span {
-				return ui.Span{Text: curJob().By(), Style: s.FontSize(heroBy)}
-			}, from, partArtist, hc.meta.Get, 1)
+			byline := a.jobByline(curJob)
+			// Resolve the inline link color at paint time. Binding animated
+			// palette values per run invalidates shaping on each color change.
+			c := ui.Current()
+			ui.Themed(func() *ui.Theme { return c.Theme().WithAccent(hc.meta.Get()) }).
+				Style(s.Background(s.Transparent), s.Shrink(1), s.MinWidth(0)).Children(func() {
+				a.flySourceTextFn(func() ui.Element {
+					return a.artistText(byline, func() s.Color { return s.Palette.Accent }).Style(s.FontSize(heroBy))
+				}, func() ui.Span {
+					return ui.Span{Text: byline().text, Style: s.FontSize(heroBy)}
+				}, from, partArtist, hc.meta.Get, 1)
+			})
 		})
 		if curJob().IsMusicVideo() {
 			trail := metaTextFn(func() string {

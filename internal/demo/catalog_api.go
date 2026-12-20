@@ -25,7 +25,8 @@ func (b *Backend) lookup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l := client.Lookup{Input: body.URL, Type: "album", Storefront: "us", ID: a.id, Title: a.title, ArtistName: a.artist.name,
-		ArtistID: a.artist.id, ArtistURL: a.artist.url(), ArtworkURL: a.artwork(), ArtworkBgColor: a.bg, ArtworkTextColor1: a.fg,
+		ArtistCredits: []client.ArtistCredit{{ID: a.artist.id, Name: a.artist.name}},
+		ArtistID:      a.artist.id, ArtistURL: a.artist.url(), ArtworkURL: a.artwork(), ArtworkBgColor: a.bg, ArtworkTextColor1: a.fg,
 		ArtworkTextColor2: "ffffff", ReleaseDate: a.releaseDate(), Genre: a.artist.genre, TrackCount: len(a.tracks),
 		AudioTraits: a.traits()}
 	b.mu.Lock()

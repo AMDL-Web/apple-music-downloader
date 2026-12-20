@@ -1,5 +1,3 @@
-//go:build !js
-
 package ui
 
 import (
@@ -11,10 +9,39 @@ import (
 	"amdl/apps/desktop/internal/listening"
 )
 
+func TestPlaybackQueueKeepsCurrentNumberWhenToggling(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	p := NewPlayback()
+	a := &App{Player: p}
+	p.Begin([]listening.Track{{ID: "11", Title: "First"}, {ID: "22", Title: "Second"}}, listening.Start{})
+	var sent string
+	p.Send = func(cmd string, _ float64) { sent = cmd }
+	tt := stillTester(a.playerQueue, 480, 360)
+	defer tt.Close()
+	tt.Frame()
+	number, ok := tt.Find("2")
+	if !ok {
+		t.Fatal("missing second row number")
+	}
+	tt.MoveTo(number.Center())
+	for _, cmd := range []string{"pause", "resume"} {
+		p.Update(listening.Status{ID: "22", Index: 1, Playing: cmd == "pause"})
+		tt.Frame()
+		if got, ok := tt.Find("2"); !ok || got != number {
+			t.Fatalf("before %s: row number moved or disappeared: %v, want %v", cmd, got, number)
+		}
+		tt.ClickAt(number.Center())
+		if sent != cmd {
+			t.Fatalf("click on current number sent %q, want %q", sent, cmd)
+		}
+	}
+}
+
 func TestPlaybackQueueJumpAndRetry(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	q := []listening.Track{{ID: "11"}, {ID: "22"}, {ID: "33"}}
 	p.Play = p.Begin
 	var sent listening.Command
@@ -34,17 +61,20 @@ func TestPlaybackQueueJumpAndRetry(t *testing.T) {
 	if sent.Action != "previous" {
 		t.Fatalf("cannot return to previous song: %v", sent)
 	}
-	p.Update(listening.Status{ID: "22", Index: 1, Failure: "component"})
-	p.Resume()
-	if !slices.Equal(p.order.Peek(), q) || p.Current().ID != "22" || !p.State.Peek().Loading || !p.HasNext() {
-		t.Fatalf("restart lost queue or cursor: %v, %+v", p.order.Peek(), p.State.Peek())
+	for _, failure := range []string{"session", "account"} {
+		sent = listening.Command{}
+		p.Update(listening.Status{ID: "22", Index: 1, Failure: failure})
+		p.Resume()
+		if sent.Action != "" || !slices.Equal(p.order.Peek(), q) || p.Current().ID != "22" || !p.State.Peek().Loading || !p.HasNext() {
+			t.Fatalf("retry after %s: command=%v queue=%v status=%+v", failure, sent, p.order.Peek(), p.State.Peek())
+		}
 	}
 }
 
 func TestPlaybackQueueKeepsRepeatedTrackMetadata(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	q := []listening.Track{{ID: "11", Title: "First occurrence"}, {ID: "22"}, {ID: "11", Title: "Another occurrence"}}
 	p.Begin(q, listening.Start{})
 	p.Update(listening.Status{ID: "11", Order: []int{0, 1, 2}, Playing: true})

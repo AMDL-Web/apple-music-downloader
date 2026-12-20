@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"amdl/internal/testwait"
 )
 
 func writeFakeBundle(t *testing.T, dir, version string, rawWASM []byte) Manifest {
@@ -230,17 +232,9 @@ func TestOnDemandInstallAndVersionMismatch(t *testing.T) {
 	if _, err := mgr.StartInstall(context.Background()); err != nil {
 		t.Fatalf("StartInstall: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		st = mgr.Status()
-		if st.State == StateReady {
-			break
-		}
-		if st.State == StateError {
-			t.Fatalf("install failed: %s", st.Error)
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+	st = testwait.Until(t, 5*time.Second, "Wasm bundle installation", mgr.Status, func(s Status) bool {
+		return s.State != StateDownloading
+	})
 	if st.State != StateReady || st.InstalledVersion != ver {
 		t.Fatalf("final status = %+v, want ready (%s)", st, ver)
 	}

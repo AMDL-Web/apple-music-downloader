@@ -3,6 +3,7 @@
 package listening
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,11 +16,12 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/activity"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/internal/client"
+	"amdl/internal/playerrpc"
 )
 
-func TestRemoteBridgeResolvesDirectOnly(t *testing.T) {
+func TestRemoteSessionResolvesDirectOnly(t *testing.T) {
 	t.Parallel()
 	var (
 		directHits atomic.Int32
@@ -37,15 +39,21 @@ func TestRemoteBridgeResolvesDirectOnly(t *testing.T) {
 
 	// Mock remote amdl serve stateless control plane.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/player/resolve":
-			var req client.PlayerResolveRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Errorf("decode resolve req: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(client.PlayerResolveResponse{
+		if r.Method != http.MethodPost || r.URL.Path != playerrpc.Path {
+			proxyHits.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var req playerrpc.Request[playerrpc.ResolveRequest]
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Method != "resolve" ||
+			req.Params.SongID != "1542953977" || req.Params.Account != "jp-acct" || req.Params.Storefront != "jp" ||
+			req.Params.Level != "hires" || !req.Params.Ahead {
+			t.Errorf("unexpected resolve request: %+v, err=%v", req, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(playerrpc.Reply[playerrpc.ResolveResult]{
+			Method: req.Method, Result: playerrpc.ResolveResult{
 				ContentType: "audio/mp4",
 				Codec:       "alac",
 				BitDepth:    24,
@@ -53,12 +61,9 @@ func TestRemoteBridgeResolvesDirectOnly(t *testing.T) {
 				DurationMS:  252000,
 				Quality:     "hires",
 				MediaURL:    cdn.URL + "/track.m4a",
-				InitRange:   &client.PlayerByteRange{Offset: 0, Length: 8},
-			})
-		default:
-			proxyHits.Add(1)
-			w.WriteHeader(http.StatusNotFound)
-		}
+				InitRange:   &playerrpc.ByteRange{Offset: 0, Length: 8},
+			},
+		})
 	}))
 	defer srv.Close()
 
@@ -66,29 +71,20 @@ func TestRemoteBridgeResolvesDirectOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rb := &remoteBridge{
-		allowed:    map[string]bool{"1542953977": true},
-		client:     c,
-		directHTTP: cdn.Client(),
+	rb := &remoteBinding{ctx: t.Context(), player: c.Player(), directHTTP: cdn.Client()}
+	target := normalizeTarget("jp-acct", "JP")
+	session := &boundSession{
+		ctx: rb.ctx, allowed: map[string]bool{"1542953977": true},
+		resolve: func(ctx context.Context, req playback.Request, refresh bool) (*playback.Stream, error) {
+			return rb.resolve(ctx, target, req, refresh)
+		},
 	}
-	base, stop, err := rb.listen(t.Context())
+	st, err := session.Resolve(t.Context(), playback.Request{ID: "1542953977", Quality: "hires", Ahead: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stop()
-
-	resp, err := http.Get(base + "/resolve/1542953977?level=hires")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("resolve status = %d: %s", resp.StatusCode, string(body))
-	}
-	var st playback.Stream
-	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
-		t.Fatal(err)
+	if st.URL != "" || st.Open == nil {
+		t.Fatal("remote player must not publish a URL")
 	}
 	if st.Type != "m4a" || st.Codec != "alac" || st.SampleRate != 96000 || st.BitDepth != 24 || st.Quality != "hires" {
 		t.Fatalf("unexpected playback.Stream: %+v", st)
@@ -101,30 +97,49 @@ func TestRemoteBridgeResolvesDirectOnly(t *testing.T) {
 	}
 }
 
+func TestRemoteMediaReusesProbeOnlyForSingleFileIndex(t *testing.T) {
+	t.Parallel()
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "bytes=0-7" {
+			t.Errorf("unexpected request: %s", r.Header.Get("Range"))
+		}
+		w.Header().Set("Content-Range", "bytes 0-7/88")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, "ftypisom")
+	}))
+	defer cdn.Close()
+	rb := &remoteBinding{directHTTP: cdn.Client()}
+	res := playerrpc.ResolveResult{MediaURL: cdn.URL, InitRange: &playerrpc.ByteRange{Length: 8},
+		Segments: []playerrpc.Segment{{Offset: 8, Length: 40, DurationSeconds: 14.933333, DurationMS: 14933}, {Offset: 48, Length: 40, DurationMS: 15000}}}
+	media := rb.probeDirectMedia(t.Context(), res)
+	if len(media.Segments) != 2 || media.Segments[0].Duration != 14.933333 || media.Segments[1].Duration != 15 || string(media.Init.Data) != "ftypisom" {
+		t.Fatal("lost full-precision or legacy timing, or the reusable init")
+	}
+	res.Segments[1].URI = cdn.URL + "/other"
+	media = rb.probeDirectMedia(t.Context(), res)
+	if len(media.Segments) != 0 || len(media.Init.Data) == 0 {
+		t.Fatal("multi-file probe must retain only Sound Check data")
+	}
+}
+
 func TestRemoteActivityForwardsContainerInOrderAndDrainsOnExit(t *testing.T) {
 	t.Parallel()
 	var (
 		mu     sync.Mutex
-		posted []client.PlayerActivityEvent
+		posted []playerrpc.ActivityEvent
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/player/activity":
-			if r.Method == http.MethodPost {
-				var ev client.PlayerActivityEvent
-				if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
-					t.Errorf("decode activity: %v", err)
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				mu.Lock()
-				posted = append(posted, ev)
-				mu.Unlock()
-			}
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			w.WriteHeader(http.StatusNotFound)
+		var req playerrpc.Request[playerrpc.ActivityEvent]
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || r.Method != http.MethodPost ||
+			r.URL.Path != playerrpc.Path || req.Method != "recordActivity" {
+			t.Errorf("unexpected history request: %s %s, err=%v", r.URL.Path, req.Method, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		}
+		mu.Lock()
+		posted = append(posted, req.Params)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(playerrpc.Reply[struct{}]{Method: req.Method})
 	}))
 	defer srv.Close()
 
@@ -142,19 +157,19 @@ func TestRemoteActivityForwardsContainerInOrderAndDrainsOnExit(t *testing.T) {
 	l.mu.Unlock()
 
 	// Orphan seek before any start is ignored.
-	l.recordRemoteActivity(rb, playeripc.Activity{Kind: "seek", ID: "123", From: time.Second, Position: 5 * time.Second})
-	l.recordRemoteActivity(rb, playeripc.Activity{
-		Kind: "start", ID: "123", Duration: time.Minute,
+	l.recordRemoteActivity(rb, playerstate.Activity{Kind: "seek", ID: "123", From: time.Second, Position: 5 * time.Second})
+	l.recordRemoteActivity(rb, playerstate.Activity{
+		Kind: "start", ID: "123", Account: "jp-acct", Storefront: "jp", Duration: time.Minute,
 		Origin: Origin{Kind: OriginAlbum, ID: "1858184006"},
 	})
-	l.recordRemoteActivity(rb, playeripc.Activity{
+	l.recordRemoteActivity(rb, playerstate.Activity{
 		Kind: "seek", ID: "123", From: time.Second, Position: 5 * time.Second, Duration: time.Minute,
 		Origin: Origin{Kind: OriginAlbum, ID: "1858184006"},
 	})
 	playerDone := make(chan struct{})
 	go func() {
 		defer close(playerDone)
-		l.recordRemoteActivity(rb, playeripc.Activity{
+		l.recordRemoteActivity(rb, playerstate.Activity{
 			Kind: "end", ID: "123", Position: 10 * time.Second, Duration: time.Minute, Reason: activity.EndExited,
 		})
 	}()
@@ -168,11 +183,68 @@ func TestRemoteActivityForwardsContainerInOrderAndDrainsOnExit(t *testing.T) {
 	if posted[0].Kind != "start" || posted[1].Kind != "seek" || posted[2].Kind != "end" {
 		t.Fatalf("unexpected remote activity order: %+v", posted)
 	}
-	wantC := client.PlayerActivityContainer{Kind: "album", ID: "1858184006"}
-	if posted[0].Container == nil || *posted[0].Container != wantC {
-		t.Fatalf("start container = %+v, want %+v", posted[0].Container, wantC)
+	wantC := playerrpc.ActivityContainer{Kind: "album", ID: "1858184006"}
+	if posted[0].Container == nil || *posted[0].Container != wantC || posted[0].Account != "jp-acct" || posted[0].Storefront != "jp" {
+		t.Fatalf("start payload = %+v, want container %+v account=jp-acct storefront=jp", posted[0], wantC)
 	}
 	if posted[1].Container != nil || posted[2].Container != nil {
 		t.Fatalf("non-start events should omit container: %+v", posted)
+	}
+}
+
+func TestRemoteOptOutCancelsInFlightAndRevokesSeparately(t *testing.T) {
+	t.Parallel()
+	started, canceled, revoked := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	abort := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var call playerrpc.Request[playerrpc.ActivityEvent]
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+			t.Error(err)
+			return
+		}
+		switch call.Method {
+		case "recordActivity":
+			if call.Params.Kind != "start" {
+				t.Errorf("queued %s escaped opt-out", call.Params.Kind)
+				return
+			}
+			close(started)
+			select {
+			case <-r.Context().Done():
+				close(canceled)
+			case <-abort:
+			}
+		case "revokeActivity":
+			_ = json.NewEncoder(w).Encode(playerrpc.Reply[struct{}]{Method: call.Method})
+			close(revoked)
+		default:
+			t.Errorf("unexpected method %q", call.Method)
+		}
+	}))
+	defer srv.Close()
+	defer close(abort)
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lib Library
+	detach := lib.AttachRemote(c)
+	defer detach()
+	lib.SetListeningHistory(true)
+	rb := lib.remote
+	lib.recordRemoteActivity(rb, playerstate.Activity{Kind: "start", ID: "123"})
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("history RPC did not start")
+	}
+	lib.recordRemoteActivity(rb, playerstate.Activity{Kind: "seek", ID: "123"})
+	lib.SetListeningHistory(false)
+	for name, done := range map[string]chan struct{}{"cancel": canceled, "revoke": revoked} {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for %s", name)
+		}
 	}
 }

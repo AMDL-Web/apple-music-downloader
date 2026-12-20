@@ -16,7 +16,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import {
+  COMPLEX_GEMINI_MODEL,
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_PI_SIMPLE_MODEL,
   MAX_CLARIFYING_QUESTIONS,
   MAX_HIDE_SPAM_COMMENTS_PER_RUN,
   MAX_PI_TIMEOUT_MIN,
@@ -1368,7 +1370,7 @@ async function runAnalyzeCli() {
       'session-out-dir': { type: 'string', required: true },
       'pi-sdk-dir': { type: 'string', default: process.env.PI_SDK_DIR ?? '' },
       provider: { type: 'string', default: process.env.PI_PROVIDER || 'google-vertex' },
-      model: { type: 'string', default: process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL },
+      model: { type: 'string', default: process.env.GEMINI_MODEL || DEFAULT_PI_SIMPLE_MODEL },
       thinking: { type: 'string', default: process.env.PI_THINKING || 'medium' },
     },
   });
@@ -1950,6 +1952,8 @@ async function runAnalyzeCli() {
 
     let candidate = sanitizeOutcome(submittedRaw);
 
+    const vertexAuditModel = values.model === COMPLEX_GEMINI_MODEL ? COMPLEX_GEMINI_MODEL : DEFAULT_GEMINI_MODEL;
+
     if (candidate && (candidate.kind === 'reply' || candidate.kind === 'handoff')) {
       const filtered = await applyClarifyingQuestionFilter({
         candidate,
@@ -1964,7 +1968,7 @@ async function runAnalyzeCli() {
         fallbackGcpProjectId,
         fallbackGcpLocation,
         preferFallbackVertex: vertexFailover.usingFallback,
-        model: values.model,
+        model: vertexAuditModel,
       });
       candidate = filtered.candidate;
       questionFilterLog = filtered.questionFilter;
@@ -1973,7 +1977,7 @@ async function runAnalyzeCli() {
           .map((d) => `${d.index}:${d.keep ? 'keep' : 'drop'}(${d.code})`)
           .join(',');
         console.log(
-          `[question-filter] model=${values.model} evaluated=${questionFilterLog.evaluated} proposed=${questionFilterLog.proposedCount} kept=${questionFilterLog.keptCount} dropped=${questionFilterLog.droppedCount} fallback=${questionFilterLog.fallbackKeptAll} decisions=${decisionSummary || 'none'}`,
+          `[question-filter] model=${vertexAuditModel} evaluated=${questionFilterLog.evaluated} proposed=${questionFilterLog.proposedCount} kept=${questionFilterLog.keptCount} dropped=${questionFilterLog.droppedCount} fallback=${questionFilterLog.fallbackKeptAll} decisions=${decisionSummary || 'none'}`,
         );
       }
 
@@ -1996,7 +2000,7 @@ async function runAnalyzeCli() {
         fallbackGcpProjectId,
         fallbackGcpLocation,
         preferFallbackVertex: vertexFailover.usingFallback,
-        model: values.model,
+        model: vertexAuditModel,
       });
       console.log(`[outbound-guard] attempt=1 ok=${guardAuditLog.ok} stage=${guardAuditLog.stage} codes=${JSON.stringify(guardAuditLog.reasonCodes)}`);
 
@@ -2042,7 +2046,7 @@ async function runAnalyzeCli() {
             fallbackGcpProjectId,
             fallbackGcpLocation,
             preferFallbackVertex: vertexFailover.usingFallback,
-            model: values.model,
+            model: vertexAuditModel,
           });
           candidate = revisedFiltered.candidate;
           questionFilterLog = revisedFiltered.questionFilter;
@@ -2051,7 +2055,7 @@ async function runAnalyzeCli() {
               .map((d) => `${d.index}:${d.keep ? 'keep' : 'drop'}(${d.code})`)
               .join(',');
             console.log(
-              `[question-filter] attempt=2 model=${values.model} evaluated=${questionFilterLog.evaluated} proposed=${questionFilterLog.proposedCount} kept=${questionFilterLog.keptCount} dropped=${questionFilterLog.droppedCount} fallback=${questionFilterLog.fallbackKeptAll} decisions=${decisionSummary || 'none'}`,
+              `[question-filter] attempt=2 model=${vertexAuditModel} evaluated=${questionFilterLog.evaluated} proposed=${questionFilterLog.proposedCount} kept=${questionFilterLog.keptCount} dropped=${questionFilterLog.droppedCount} fallback=${questionFilterLog.fallbackKeptAll} decisions=${decisionSummary || 'none'}`,
             );
           }
           guardAuditLog = await enforceOutcomeAudit({
@@ -2072,7 +2076,7 @@ async function runAnalyzeCli() {
             fallbackGcpProjectId,
             fallbackGcpLocation,
             preferFallbackVertex: vertexFailover.usingFallback,
-            model: values.model,
+            model: vertexAuditModel,
           });
           console.log(`[outbound-guard] attempt=2 ok=${guardAuditLog.ok} stage=${guardAuditLog.stage} codes=${JSON.stringify(guardAuditLog.reasonCodes)}`);
         }

@@ -20,44 +20,10 @@ import (
 	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/mvstream"
+	"amdl/internal/playerrpc"
 	"amdl/internal/server"
 	"amdl/internal/webplayer"
 )
-
-func TestRemoteVideoRetriesClassicOnLegacyBackend(t *testing.T) {
-	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			VideoID string `json:"video_id"`
-			Quality string `json:"quality"`
-		}
-		dec := json.NewDecoder(r.Body)
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "invalid_request", "message": err.Error()}})
-			return
-		}
-		if req.VideoID != "1800447875" || req.Quality != "720p" {
-			t.Errorf("legacy request changed: %+v", req)
-		}
-		_, _ = w.Write([]byte(`{"protocol":"classic","quality":"720p"}`))
-	}))
-	defer srv.Close()
-	c, err := client.New(srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := client.PlayerVideoResolveRequest{VideoID: "1800447875", Quality: "720p", Enhanced: true, AVCOnly: true, AACOnly: true}
-	res, err := c.ResolvePlayerVideo(t.Context(), req)
-	if err != nil || res.Protocol != "classic" {
-		t.Fatalf("legacy negotiation: %s %v", res.Protocol, err)
-	}
-	req.Quality = "2160p"
-	if _, err := c.ResolvePlayerVideo(t.Context(), req); err == nil {
-		t.Fatal("legacy backend cannot satisfy explicit UHD")
-	}
-}
 
 func TestVideoChoicesRefreshDownloadedSource(t *testing.T) {
 	t.Parallel()
@@ -125,12 +91,17 @@ func TestResolveVideoRemotePreviewAndClassicMapping(t *testing.T) {
 	t.Parallel()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/player/video/resolve" {
+		if r.URL.Path != playerrpc.Path {
 			http.NotFound(w, r)
 			return
 		}
+		var call playerrpc.Request[playerrpc.VideoResolveRequest]
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil || call.Method != string(playerrpc.ResolveVideo) {
+			http.Error(w, "bad rpc call", http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
+		_, _ = w.Write([]byte(`{"method":"resolveVideo","result":{
 			"protocol":"classic",
 			"flavor":"1080p",
 			"quality":"1080p",
@@ -143,7 +114,7 @@ func TestResolveVideoRemotePreviewAndClassicMapping(t *testing.T) {
 				{"track":"audio","key":"MzMzMzMzMzMzMzMzMzMzMw==","iv":"RERERERERERERERERERERA=="}
 			],
 			"available":["1080p","720p"]
-		}`))
+		}}`))
 	}))
 	defer srv.Close()
 
@@ -155,7 +126,7 @@ func TestResolveVideoRemotePreviewAndClassicMapping(t *testing.T) {
 	detach := lib.AttachRemote(c)
 	defer detach()
 
-	rv, err := lib.ResolveVideo(context.Background(), client.PlayerVideoResolveRequest{Storefront: "jp", VideoID: "1800447875", Quality: "1080p", Enhanced: true})
+	rv, err := lib.ResolveVideo(context.Background(), mvstream.Request{Storefront: "jp", VideoID: "1800447875", Quality: "1080p", Enhanced: true})
 	if err != nil {
 		t.Fatalf("ResolveVideo remote: %v", err)
 	}
@@ -225,7 +196,7 @@ func TestLocalVideoResolutionUsesSharedControlPlane(t *testing.T) {
 		})
 		lib := &Library{}
 		detach := lib.Attach(server.LocalLibrary{ResolveVideo: svc.ResolveVideo})
-		_, err := lib.ResolveVideo(t.Context(), client.PlayerVideoResolveRequest{Storefront: "jp", VideoID: "1800447875", Quality: "1080p", Enhanced: true})
+		_, err := lib.ResolveVideo(t.Context(), mvstream.Request{Storefront: "jp", VideoID: "1800447875", Quality: "1080p", Enhanced: true})
 		detach()
 		svc.Close()
 		var ve *VideoError

@@ -7,9 +7,8 @@
 //   2. Injects cleanly separated English and Simplified Chinese Packages &
 //      Install sections (skipped if already present): inside `## English` and
 //      `## 简体中文` when both headings exist, or appended as standalone
-//      sections at the bottom otherwise. When --docker false is passed (for
-//      example RC fast-track releases that skip Docker publishing), the Docker
-//      image row is omitted.
+//      sections at the bottom otherwise. Omit the image row when --docker
+//      false is passed (drafts or prereleases that opt out).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,7 +113,7 @@ function renderDownloadsSection(locale, {
     }
 
     const notes = [
-      '- **可选播放器：** 桌面端默认不带播放器，请在「设置」中按需安装 `amdl-player-*`，无需单独运行。',
+      '- **播放：** 桌面端本机与远程模式均内置播放器。按需安装的 `/wasm/` 控制台使用同一套播放引擎。',
     ];
     if (narrowRc) {
       notes.push('- **RC 范围：** Intel macOS（`amd64`）以及 Windows / Linux `arm64` 桌面安装包仅在正式版提供。');
@@ -154,7 +153,7 @@ function renderDownloadsSection(locale, {
   }
 
   const notes = [
-    '- **Optional player:** Desktop does not bundle a player; install `amdl-player-*` from **Settings** (do not run it directly).',
+    '- **Playback:** Built into Desktop in both local and remote modes. The optional `/wasm/` console uses the same engine.',
   ];
   if (narrowRc) {
     notes.push('- **RC scope:** Intel macOS (`amd64`) and `arm64` Windows/Linux desktop packages are built for stable releases only.');

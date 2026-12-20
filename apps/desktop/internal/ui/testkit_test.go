@@ -2,11 +2,15 @@ package ui
 
 import (
 	"flag"
+	"image"
+	"image/color"
 	"net/http"
 	"os"
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/mode"
@@ -15,6 +19,37 @@ import (
 	"amdl/internal/client"
 	"amdl/internal/demo"
 )
+
+func testPixel(t *testing.T, tt *ui.Tester, x, y int) color.RGBA {
+	t.Helper()
+	img := testRegion(t, tt, image.Rect(x-8, y-8, x+8, y+8))
+	if !image.Pt(x, y).In(img.Bounds()) {
+		t.Fatalf("probe (%d,%d) outside the frame", x, y)
+	}
+	return img.RGBAAt(x, y)
+}
+
+// testRegion keeps window pixel coordinates. Check a new probe against
+// the full render of the same frame with AMDL_VERIFY_UI_REGIONS=1.
+func testRegion(t *testing.T, tt *ui.Tester, rect image.Rectangle) *image.RGBA {
+	t.Helper()
+	got := tt.ImageRegion(rect)
+	if os.Getenv("AMDL_VERIFY_UI_REGIONS") == "1" {
+		full := tt.Image()
+		want := rect.Intersect(full.Bounds())
+		if got.Bounds() != want {
+			t.Fatalf("region bounds %v, want %v", got.Bounds(), want)
+		}
+		for p := want.Min; p.Y < want.Max.Y; p.Y++ {
+			for p.X = want.Min.X; p.X < want.Max.X; p.X++ {
+				if a, b := got.RGBAAt(p.X, p.Y), full.RGBAAt(p.X, p.Y); a != b {
+					t.Fatalf("region at %v: %v, full frame: %v", p, a, b)
+				}
+			}
+		}
+	}
+	return got
+}
 
 // TestMain caps default parallel UI tests on high-core Linux machines to
 // avoid Pango/Cairo text-shaping contention under heavy concurrency (and

@@ -73,14 +73,14 @@ func OpenWithStartup(ctx context.Context, hc *http.Client, p *Plan, cache *Start
 }
 
 func openTrack(ctx context.Context, hc *http.Client, t Track, cache *Startup) (*TrackReader, error) {
-	if err := t.validate(); err != nil {
+	if err := validateTrack(t); err != nil {
 		return nil, err
 	}
 	var span ByteRange
 	if t.Init.Range != nil {
 		span = *t.Init.Range
 	}
-	raw, err := cache.Read(ctx, t.Init.URL, span, func() ([]byte, error) { return t.Init.fetch(ctx, hc) })
+	raw, err := cache.Read(ctx, t.Init.URL, span, func() ([]byte, error) { return fetchPiece(ctx, hc, t.Init) })
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +113,7 @@ func (r *TrackReader) Read(ctx context.Context, i int) ([]byte, error) {
 		return nil, errors.New("mv: invalid segment index")
 	}
 	s := r.track.Segments[i]
-	data, err := s.fetch(ctx, r.http)
+	data, err := fetchPiece(ctx, r.http, s)
 	if err != nil || r.dec == nil {
 		return data, err
 	}
@@ -135,7 +135,7 @@ func (r *TrackReader) Read(ctx context.Context, i int) ([]byte, error) {
 
 // Playback buffers one complete fragment at a time, unlike streaming
 // downloads. Fail a broken or oversized segment instead of buffering a movie.
-func (p Piece) fetch(ctx context.Context, hc *http.Client) ([]byte, error) {
+func fetchPiece(ctx context.Context, hc *http.Client, p Piece) ([]byte, error) {
 	const limit = 64 << 20
 	var br *hls.ByteRange
 	if p.Range != nil {
@@ -177,7 +177,7 @@ func mergeTimeline(v, a Track) []entry {
 	return out
 }
 
-func (r *Reader) Duration() time.Duration { return r.Video.track.Duration() }
+func (r *Reader) Duration() time.Duration { return TrackDuration(r.Video.track) }
 func (r *Reader) HasAudio() bool          { return true }
 func (r *Reader) VideoMIMEType() string   { return `video/mp4; codecs="` + r.Video.track.Codec + `"` }
 func (r *Reader) AudioMIMEType() string   { return `audio/mp4; codecs="` + r.Audio.track.Codec + `"` }

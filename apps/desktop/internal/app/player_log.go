@@ -1,11 +1,8 @@
-//go:build !js
-
 package app
 
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 
 	"amdl/apps/desktop/internal/listening"
@@ -30,7 +27,7 @@ func (a *App) logPlayback(before, st listening.Status) {
 	case st.Playing:
 		state = "playing"
 	}
-	// Only known wire values may pass through, even from a mismatched add-on.
+	// Only known codec names may pass through.
 	codec := st.Codec
 	switch codec {
 	case "", "alac", "aac", "mp4a", "flac", "ec-3":
@@ -47,7 +44,7 @@ func (a *App) logPlayback(before, st listening.Status) {
 
 func playerFailureClass(reason string) string {
 	switch reason {
-	case "account", "play", "version", "component", "device", "format", "stream_changed", "queue",
+	case "account", "play", "session", "device", "format", "stream_changed", "queue",
 		"network", "timeout", "unavailable", "quality", "rateLimited":
 		return reason
 	default:
@@ -55,12 +52,11 @@ func playerFailureClass(reason string) string {
 	}
 }
 
-// Component and installation errors can contain private paths or stream
-// capabilities. Log a class, never the original error.
+// Errors can contain private paths or stream URLs. Log only a class.
 func playerError(err error) string {
 	switch {
-	case errors.Is(err, listening.ErrIncompatible):
-		return "protocol"
+	case err == nil:
+		return "unexpected_exit"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case errors.Is(err, context.Canceled):
@@ -69,10 +65,6 @@ func playerError(err error) string {
 		return "missing"
 	case errors.Is(err, os.ErrPermission):
 		return "permission"
-	case errors.Is(err, io.ErrUnexpectedEOF):
-		return "unexpected_exit"
-	case errors.Is(err, io.ErrClosedPipe):
-		return "pipe_closed"
 	default:
 		return "other"
 	}

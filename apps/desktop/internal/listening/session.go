@@ -1,0 +1,372 @@
+package listening
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/SyngUp/amcore-hiro-go/amsdk"
+	"github.com/SyngUp/amcore-hiro-go/playback"
+	"github.com/SyngUp/amcore-hiro-go/player"
+	"github.com/SyngUp/amcore-hiro-go/player/audio"
+
+	"amdl/apps/desktop/internal/playerstate"
+)
+
+// Controls keeps transport commands independent from the latest volume
+// and settings, so slider drags cannot fill the media key queue.
+type Controls struct {
+	BypassResolverCache func() bool // checked before each online resolution
+	LyricLanguage       string      // catalog and sidecar lyrics
+	Commands            <-chan Command
+	Volume              <-chan float64
+	Preferences         <-chan playerstate.AudioPreferences
+}
+
+// execute borrows the bound session. Keep it valid through Close so the
+// SDK can deliver the last stop before the host retires this queue.
+func execute(ctx context.Context, session player.Session, start Start, commands Controls, report func(Status)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if start.Index < 0 || start.Index >= len(start.IDs) {
+		return player.ErrQueueBoundary
+	}
+	prefs := start.AudioPreferences.Normalized()
+	src := newSource(session, start)
+	// PrepareSong may run concurrently for the current song and a prefetch.
+	var stream atomic.Value
+	stream.Store(prefs.Stream)
+	output := &playerOutput{report: report}
+	var sink player.Activity
+	if session.Scope().AccountID != "" {
+		sink = output
+		output.setHistory(prefs.ListeningHistory)
+	}
+	p, err := player.New(src,
+		player.WithActivity(sink),
+		player.WithQualityFor(func(song amsdk.Song) (string, playback.QualityPolicy) {
+			if ov := src.override.Load(); ov != nil && ov.song == song.CatalogID && playerstate.IsPlayableOnlineSlot(ov.sw.Slot) {
+				return ov.sw.Slot, playback.QualityPolicy{Mode: playback.Strict}
+			}
+			return stream.Load().(playerstate.Stream).Rendition()
+		}),
+		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds)*time.Second),
+		player.WithNext(func(i int, _ []amsdk.Song) int { return output.plan.Load().next(i) }),
+		player.WithEngineOptions(player.WithAudioStore(src), player.WithFades()))
+	if err != nil {
+		return err
+	}
+	var starts sync.WaitGroup
+	defer starts.Wait()
+	defer p.Close()
+	// These outputs cannot flush the SDK's playback-sized buffer on a
+	// manual cut. Use its interactive buffer instead of draining ~250 ms
+	// of the previous song after the UI has switched.
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+		audio.SetLatency(audio.LatencyInteractive)
+	}
+	// Pause requests an immediate device flush where supported. Close alone
+	// stops mixing but can leave buffered audio playing. Don't wait behind a
+	// device probe or cache inspection, and finish the flush before Close.
+	interrupt := sync.OnceFunc(func() { p.Engine().Pause() })
+	defer context.AfterFunc(ctx, interrupt)()
+	defer interrupt()
+	// The SDK's shared route survives Player.Close. Honor an explicit return
+	// to the system default even if the previous queue used a named device.
+	unavailable := !selectOutput(ctx, p.Engine(), prefs.DeviceID)
+	if unavailable && prefs.DeviceID != "" {
+		selectOutput(ctx, p.Engine(), "")
+	}
+	p.Engine().Configure(prefs.SoundCheck, prefs.MatchRate)
+	p.Engine().SetVolume(start.Volume)
+	if err := p.SetRepeat(player.RepeatMode(start.Repeat)); err != nil {
+		return err
+	}
+	// Serialize selection, not resolution. Once State reflects the selection,
+	// the SDK can supersede that start (including a blocked prefetch claim).
+	// Only State owns playback errors; a retired start may return much later.
+	open := func(before int, fn func(context.Context) error) {
+		done := make(chan struct{})
+		starts.Go(func() {
+			defer close(done)
+			open, cancel := context.WithTimeout(ctx, 45*time.Second)
+			defer cancel()
+			_ = fn(open)
+		})
+		for p.State().Index == before {
+			select {
+			case <-ctx.Done():
+				return
+			case <-done:
+				return
+			case _, ok := <-p.Changes():
+				if !ok {
+					return
+				}
+			}
+		}
+	}
+	q := playOrder{repeat: player.RepeatMode(start.Repeat)}
+	q.reorder(len(start.IDs), start.Index, start.Shuffle)
+	playAt := func(index int, override *streamOverride) {
+		p.Stop()
+		src.override.Store(override)
+		songs := q.rotate(start.IDs, index)
+		output.plan.Store(q.snapshot())
+		open(-1, func(ctx context.Context) error { return p.Play(ctx, songs...) })
+	}
+	playAt(q.indexOf(start.Index), nil)
+	orderChanged := true
+	var selectionID uint64
+	var details *playerstate.Details
+	var switchID uint64
+	var switched <-chan error
+	var cancelSwitch context.CancelFunc
+	retireSwitch := func() {
+		if cancelSwitch != nil {
+			cancelSwitch()
+			cancelSwitch = nil
+		}
+		switched = nil
+	}
+	defer retireSwitch()
+	applyPreferences := func(next playerstate.AudioPreferences) error {
+		next = next.Normalized()
+		output.setHistory(next.ListeningHistory)
+		old := prefs
+		if old.SoundCheck != next.SoundCheck || old.MatchRate != next.MatchRate {
+			p.Engine().Configure(next.SoundCheck, next.MatchRate)
+		}
+		if old.DeviceID != next.DeviceID {
+			unavailable = !selectOutput(ctx, p.Engine(), next.DeviceID)
+		}
+		if old.CacheMiB != next.CacheMiB {
+			details = inspect(ctx, src.Cache, "limit", next.CacheBytes())
+		}
+		prefs = next
+		if old.Stream != next.Stream {
+			stream.Store(next.Stream)
+			return p.SetRepeat(q.repeat) // replace the prefetch, keep current audio
+		}
+		return nil
+	}
+	command := func(c Command) error {
+		s := p.State()
+		if s.Index < 0 {
+			return nil
+		}
+		index := q.index(s.Index)
+		switch c.Action {
+		case "inspect", "clear":
+			details = inspect(ctx, src.Cache, c.Action, prefs.CacheBytes())
+		case "preferences":
+			if c.Preferences != nil {
+				return applyPreferences(*c.Preferences)
+			}
+		case "switchStream":
+			if c.StreamSwitch == nil || !playerstate.IsKnownStreamSlot(c.StreamSwitch.Slot) {
+				return nil
+			}
+			retireSwitch()
+			switchID = c.SwitchID
+			target := *c.StreamSwitch
+			if s.Token == 0 || s.Failed {
+				// Only a failed or not-yet-open selection has no live voice.
+				playAt(index, &streamOverride{song: s.Song.CatalogID, sw: target})
+				return nil
+			}
+			quality, policy := prefs.Stream.Rendition()
+			if playerstate.IsPlayableOnlineSlot(target.Slot) {
+				quality, policy = target.Slot, playback.QualityPolicy{Mode: playback.Strict}
+			}
+			r := player.Rendition{Quality: quality, Policy: policy, Store: &selectedStore{src, target}}
+			stage, cancel := context.WithTimeout(ctx, 45*time.Second)
+			result := make(chan error, 1)
+			switched, cancelSwitch = result, cancel
+			starts.Go(func() {
+				defer cancel()
+				result <- p.SwitchRendition(stage, s.Token, r)
+			})
+		case "playAt":
+			if i := int(c.Value); i >= 0 && i < len(q.order) {
+				selectionID = c.SelectionID
+				p.Engine().Pause()
+				retireSwitch()
+				playAt(i, nil)
+			}
+		case "next", "previous":
+			selectionID = c.SelectionID
+			delta, skip := 1, p.Next
+			if c.Action == "previous" {
+				delta, skip = -1, p.Previous
+			}
+			target := q.step(index, delta)
+			if target < 0 {
+				if delta < 0 && !s.Loading && !s.Failed {
+					return p.Seek(0)
+				}
+				return nil
+			}
+			p.Engine().Pause()
+			retireSwitch()
+			// Prefer native skips: Next can claim an in-flight prefetch.
+			if target != index && q.step(s.Index, delta) == q.slot(target) {
+				src.override.Store(nil)
+				open(s.Index, skip)
+			} else {
+				playAt(target, nil)
+			}
+		case "shuffle", "repeat":
+			if c.Action == "shuffle" {
+				q.reorder(len(start.IDs), q.order[index], c.Value != 0)
+				orderChanged = true
+			} else {
+				q.repeat = player.RepeatMode(c.Value)
+			}
+			output.plan.Store(q.snapshot())
+			return p.SetRepeat(q.repeat) // replan the ahead slot
+		default:
+			return control(p, c)
+		}
+		return nil
+	}
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	var failure error
+	var switchFailure string
+	lastSongID := ""
+	// The engine checks the activation under its lock, even if a handoff
+	// happens between this status post and the next pointer event.
+	var target *playerstate.SeekTarget
+	engine := p.Engine()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s := p.State()
+		if s.Index < 0 {
+			return s.Err
+		}
+		if lastSongID != "" && s.Song.CatalogID != lastSongID {
+			src.override.Store(nil)
+		}
+		lastSongID = s.Song.CatalogID
+		if token := s.Token; token == 0 {
+			target = nil
+		} else if target == nil || target.Token != token {
+			target = &playerstate.SeekTarget{Token: token, Prepare: func(pos time.Duration) {
+				engine.PrepareSeek(token, pos)
+			}}
+		}
+		st := Status{
+			SeekTarget:  target,
+			SelectionID: selectionID,
+			PrefetchID:  s.PrefetchID,
+			ID:          s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing, Loading: s.Loading || s.Starved,
+			Ended: s.Ended, Position: s.Position, Duration: s.Duration, Volume: s.Volume,
+			Shuffle: q.shuffle, Repeat: int(s.Repeat),
+			Details: details, DeviceUnavailable: unavailable,
+			SwitchID: switchID, Switching: switched != nil || switchID != 0 && s.Loading, SwitchFailure: switchFailure,
+		}
+		details = nil
+		if s.Failed || failure != nil {
+			st.Failure = playbackFailure(errors.Join(s.Err, failure))
+		}
+		path := p.Engine().SignalPath()
+		if path.TrackID == st.ID {
+			st.Codec, st.Signal = path.Decoded.Codec, src.signal(path)
+			st.Local = st.Signal.Quality == localQuality
+		}
+		if orderChanged {
+			st.Order = slices.Clone(q.order)
+			orderChanged = false
+		}
+		output.write(st)
+		failure = nil
+		switchFailure = ""
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case c, ok := <-commands.Commands:
+			if !ok {
+				return ctx.Err()
+			}
+			// If both channels were ready, a skip still needs the latest
+			// quality. Flush at most one snapshot to avoid starving keys.
+			select {
+			case next, ok := <-commands.Preferences:
+				if !ok {
+					return ctx.Err()
+				}
+				failure = applyPreferences(next)
+			default:
+			}
+			failure = errors.Join(failure, command(c))
+		case next, ok := <-commands.Preferences:
+			if !ok {
+				return ctx.Err()
+			}
+			failure = applyPreferences(next)
+		case v, ok := <-commands.Volume:
+			if !ok {
+				return ctx.Err()
+			}
+			p.Engine().SetVolume(v)
+		case err := <-switched:
+			retireSwitch()
+			if err != nil && !errors.Is(err, context.Canceled) {
+				switchFailure = playbackFailure(err)
+			}
+		case _, ok := <-p.Changes():
+			if !ok {
+				return p.State().Err
+			}
+		case <-tick.C:
+		}
+	}
+}
+
+// Only report closed categories to the UI. Errors can contain
+// file paths or private URLs, including in wrapped decoder failures.
+func playbackFailure(err error) string {
+	switch {
+	case errors.Is(err, errNoAccount):
+		return "account"
+	case errors.Is(err, audio.ErrDevice), errors.Is(err, audio.ErrExclusive):
+		return "device"
+	case errors.Is(err, audio.ErrFormat):
+		return "format"
+	case errors.Is(err, player.ErrStreamChanged):
+		return "stream_changed"
+	case errors.Is(err, player.ErrQueueBoundary):
+		return "queue"
+	}
+	switch d := playback.Diagnose(err); d.Code {
+	case "network", "timeout", "unavailable", "quality", "rateLimited":
+		return d.Code
+	}
+	return "play"
+}
+
+func control(p *player.Player, c Command) error {
+	switch c.Action {
+	case "pause":
+		return p.Pause()
+	case "resume":
+		return p.Resume()
+	case "seek":
+		err := p.SeekFor(c.SeekToken, time.Duration(c.Value*float64(time.Second)))
+		if c.SeekToken != 0 && errors.Is(err, context.Canceled) {
+			return nil // release from a retired activation
+		}
+		return err
+	case "volume":
+		p.Engine().SetVolume(c.Value)
+	}
+	return nil
+}

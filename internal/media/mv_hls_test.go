@@ -621,21 +621,22 @@ audio-seg1.m4s
 
 	// The same policy and credential failover must work without the file
 	// pipeline, including independent audio selection and random access.
-	req := mvstream.Request{VideoID: mv.ID, Quality: "best", Enhanced: true, Catalog: &mvstream.Catalog{}, DiscoverOnly: true}
+	catCtx := mvstream.WithCatalog(t.Context(), &mvstream.Catalog{})
+	req := mvstream.Request{VideoID: mv.ID, Quality: "best", Enhanced: true, DiscoverOnly: true}
 	beforeCalls = len(live.licenseCalls)
 	masters.Store(0)
 	audios.Store(0)
-	menu, err := d.ResolveHLSVideo(t.Context(), req, cfg.Download)
+	menu, err := d.ResolveHLSVideo(catCtx, req, cfg.Download)
 	if err != nil || menu.HLS != nil || len(menu.Available) == 0 || len(live.licenseCalls) != beforeCalls || audios.Load() != 0 {
 		t.Fatalf("menu prepared streams: %v %v", menu.Available, err)
 	}
 	req.DiscoverOnly, req.Quality = false, "2160p"
-	res, err := d.ResolveHLSVideo(t.Context(), req, cfg.Download)
+	res, err := d.ResolveHLSVideo(catCtx, req, cfg.Download)
 	if err != nil || res.HLS == nil || res.Quality != "2160p" || res.HLS.Audio.Codec != "ec-3" ||
 		!bytes.Equal(res.HLS.Video.Key, videoCK) || !bytes.Equal(res.HLS.Audio.Key, audioCK) {
 		t.Fatalf("resolve enhanced video: quality %q, err %v", res.Quality, err)
 	}
-	if _, err := d.ResolveHLSVideo(t.Context(), req, cfg.Download); err != nil || masters.Load() != 1 || audios.Load() != 1 {
+	if _, err := d.ResolveHLSVideo(catCtx, req, cfg.Download); err != nil || masters.Load() != 1 || audios.Load() != 1 {
 		t.Fatalf("repeated selection: masters=%d audio=%d err=%v", masters.Load(), audios.Load(), err)
 	}
 	reader, err := mvstream.Open(t.Context(), srv.Client(), res.HLS)
@@ -647,7 +648,7 @@ audio-seg1.m4s
 	}
 	req.AVCOnly = true
 	beforeCalls = len(live.licenseCalls)
-	if _, err := d.ResolveHLSVideo(t.Context(), req, cfg.Download); err == nil || len(live.licenseCalls) != beforeCalls {
+	if _, err := d.ResolveHLSVideo(catCtx, req, cfg.Download); err == nil || len(live.licenseCalls) != beforeCalls {
 		t.Fatal("must exclude 4K HEVC before license acquisition on AVC-only hosts")
 	}
 }

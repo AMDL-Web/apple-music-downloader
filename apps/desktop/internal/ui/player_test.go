@@ -7,6 +7,7 @@ import (
 	"image"
 	"math"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
@@ -22,11 +24,11 @@ import (
 	"amdl/internal/domain"
 )
 
-func TestPlaybackRequiresComponentAndOwnedLibrary(t *testing.T) {
+func TestPlaybackFollowsBackendAvailability(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, albums := searchApp(t)
-	p := NewPlayback(false)
+	p := NewPlayback()
 	a.Player = p
 	var queue []listening.Track
 	p.Play = func(tracks []listening.Track, start listening.Start) {
@@ -57,12 +59,13 @@ func TestPlaybackRequiresComponentAndOwnedLibrary(t *testing.T) {
 		t.Fatalf("missing album: %v", tt.Texts())
 	}
 	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
-	for _, state := range []struct{ installed, available bool }{{false, true}, {true, false}, {true, true}} {
-		p.Installed.Set(state.installed)
-		p.Available.Set(state.available)
+	for _, available := range []bool{false, true, false, true} {
+		p.Available.Set(available)
 		tt.Frame()
-		if _, ok := tt.Find(locales.PlayerPlay()); ok != (state.installed && state.available) {
-			t.Fatalf("play visible=%v for %+v", ok, state)
+		for _, label := range []string{locales.PlayerPlay(), locales.PlayerPlayAll()} {
+			if _, ok := tt.Find(label); ok != available {
+				t.Fatalf("%q visible=%v with backend available=%v", label, ok, available)
+			}
 		}
 		if after, ok := tt.Find("First track"); !ok || after != r {
 			t.Fatalf("adding the control shifted the title: %v -> %v", r, after)
@@ -87,13 +90,17 @@ func TestPlaybackRequiresComponentAndOwnedLibrary(t *testing.T) {
 	if command.Action != "seek" || command.Value < 49 || command.Value > 51 {
 		t.Fatalf("seek halfway: %v", command)
 	}
-	if err := tt.Click(locales.PlayerQueue()); err != nil || !p.expanded.Peek() {
+	if err := tt.Click(locales.PlayerQueue()); err != nil || p.expanded.Peek() {
 		t.Fatalf("open queue: %v", err)
 	}
 	tt.Frame()
+	if r, ok := tt.Find("Second track"); !ok || r.X >= sidebarWidth || r.Y >= seek.Y {
+		t.Fatalf("queue did not open above the mini player: %v", r)
+	}
 	tt.Key(0, ui.KeyEscape)
-	if p.expanded.Peek() || a.Screen != ScreenAlbum {
-		t.Fatal("Escape should collapse, not leave the album")
+	tt.Frame()
+	if r, ok := tt.Find("Second track"); !ok || r.X < sidebarWidth || p.expanded.Peek() || a.Screen != ScreenAlbum {
+		t.Fatal("Escape should dismiss the queue, not leave the album")
 	}
 	p.Clear()
 	tt.Frame()
@@ -103,6 +110,109 @@ func TestPlaybackRequiresComponentAndOwnedLibrary(t *testing.T) {
 	a.playAlbum(2)
 	if len(queue) != 2 || p.Current().ID != "102" || p.State.Peek().Index != 1 {
 		t.Fatalf("starting after an unavailable track lost the beginning: %v, %+v", queue, p.State.Peek())
+	}
+}
+
+func TestMiniPlayerQueuePopover(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	a.Player = p
+	q := make([]listening.Track, 40)
+	for i := range q {
+		q[i] = listening.Track{ID: "11", Title: fmt.Sprintf("Occurrence %d", i+1)}
+	}
+	p.Begin(q, listening.Start{Index: 37})
+	p.Update(listening.Status{ID: "11", Index: 37, Playing: true, Volume: .6})
+	var sent listening.Command
+	p.Send = func(cmd string, value float64) { sent = listening.Command{Action: cmd, Value: value} }
+	tt := stillTester(a.View, 1280, 560)
+	defer tt.Close()
+	tt.Frame()
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return r
+	}
+	queue, speaker, seek := find(locales.PlayerQueue()), find(locales.PlayerVolume()), find(locales.PlayerSeek())
+	click := func(r ui.Rect) {
+		tt.ClickAt(r.Center())
+		tt.Frame()
+		tt.Frame()
+	}
+	click(queue)
+	next := find(q[38].Title)
+	if p.expanded.Peek() || p.pane.Peek() != lyricsPane || next.X+next.W > sidebarWidth || next.Y >= seek.Y || find(locales.PlayerSeek()) != seek {
+		t.Fatalf("queue jumped out of the sidebar or moved its anchor: %v, %v", next, queue)
+	}
+	// At the end of the queue only the top edge has more tracks beyond it.
+	first, last := find("36"), find("40")
+	plain := tt.Image()
+	a.EdgeFades = true
+	a.Sync()
+	tt.Frame()
+	faded := tt.Image()
+	// Allow rounding when the shader composites the otherwise opaque bottom row.
+	if top, bottom := rectMeanAbsDiff(plain, faded, first), rectMeanAbsDiff(plain, faded, last); top < 2 || bottom > 1 {
+		t.Fatalf("queue should fade only the edge with more tracks: top %.2f, bottom %.2f", top, bottom)
+	}
+	// The left inset is clear of the row and of the player's seek rail.
+	x := int(next.X) - 3
+	if panel, card := faded.At(x, int(next.Center().Y)), faded.At(x, int(seek.Center().Y)); panel != card {
+		t.Errorf("mini queue and player surfaces differ: %v vs %v", panel, card)
+	}
+	// Only the playing row should stand out, even after the tooltip delay.
+	tt.MoveTo(next.Center())
+	tt.Advance(time.Second)
+	hover := tt.Image()
+	if regionDiffPixels(faded, hover, next) != 0 || regionDiffPixels(faded, hover, find(q[37].Title)) != 0 {
+		t.Error("hovering a queue row changed its ink or covered the current song")
+	}
+	click(next)
+	if sent.Action != "playAt" || sent.Value != 38 {
+		t.Fatalf("jump to repeated song: %v", sent)
+	}
+	p.Update(listening.Status{ID: "11", Index: 38, Playing: true, Volume: .6})
+	tt.Frame()
+	// A track change should recolor the text, not paint the row behind it.
+	changed := tt.Image()
+	if regionDiffPixels(hover, changed, find("39")) == 0 {
+		t.Error("the new current song number did not change color")
+	}
+	x, y := int(next.X)+3, int(next.Center().Y)
+	if hover.At(x, y) != changed.At(x, y) {
+		t.Error("the current song gained a separate background")
+	}
+	click(find("39"))
+	if sent.Action != "pause" {
+		t.Fatalf("current row: %v", sent)
+	}
+	click(speaker)
+	find(locales.PlayerMute())
+	if _, ok := tt.Find("39"); ok {
+		t.Fatal("volume and queue both open")
+	}
+	click(queue)
+	find("39")
+	if _, ok := tt.Find(locales.PlayerMute()); ok {
+		t.Fatal("volume survived switching back to the queue")
+	}
+	click(queue)
+	if _, ok := tt.Find("39"); ok {
+		t.Fatal("second click did not close the queue")
+	}
+	click(queue)
+	tt.Scroll(next.Center(), 0, -2000)
+	tt.Advance(time.Second)
+	find(q[0].Title)
+	tt.ClickAt(ui.Point{X: 600, Y: 300})
+	tt.Frame()
+	if _, ok := tt.Find(q[0].Title); ok {
+		t.Fatal("outside click did not dismiss the queue")
 	}
 }
 
@@ -116,7 +226,7 @@ func TestPlaybackPreservesBrowserGeometry(t *testing.T) {
 	a.Store.Server.Accounts = []client.Account{{Enabled: true, AppleLibrary: true}}
 	a.Store.Upgrades.Tools = []client.UpgradeTool{{State: client.UpgradeStateRunning}}
 	a.Updater = &updater.Updater{State: updater.PhaseReadyToRestart, Installed: "2.5.4"}
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	a.Store.ApplySnapshot(client.DownloadList{
@@ -174,11 +284,47 @@ func TestPlaybackPreservesBrowserGeometry(t *testing.T) {
 	}
 }
 
+func TestPlaybackStopFadesInPlaceAboveConnection(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.PageMotion = ScreenHome, true
+	p := NewPlayback()
+	a.Player = p
+	p.Begin([]listening.Track{{ID: "101", Title: "Song", Artist: "Artist"}}, listening.Start{})
+	p.Update(listening.Status{ID: "101", Playing: true, Duration: time.Minute})
+	tt := ui.NewTester(a.View, 1120, 720)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+	player, ok := tt.Find(locales.PlayerNow())
+	if !ok {
+		t.Fatal("missing mini player")
+	}
+	server, ok := tt.Find(locales.SidebarConnectionSettings())
+	if !ok {
+		t.Fatal("missing connection card")
+	}
+	// Exiting elements leave hit testing before they stop painting.
+	before := tt.Image()
+	p.Clear()
+	tt.Advance(revealOutDuration / 4)
+	during := tt.Image()
+	tt.Advance(revealOutDuration)
+	after := tt.Image()
+	if n := regionDiffPixels(before, during, server); n != 0 {
+		t.Errorf("player exit changed %d pixels on the connection card", n)
+	}
+	if regionDiffPixels(before, during, player) == 0 || regionDiffPixels(during, after, player) == 0 {
+		t.Error("expected a partial fade at the original player position")
+	}
+}
+
 func TestPlaybackHoverKeepsControlsNamedWithoutTooltips(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "101", Title: "Song", Artist: "Artist"}}, listening.Start{})
@@ -212,7 +358,7 @@ func TestNowPlayingEdgesFollowPointerActivity(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "101", Title: "Song"}}, listening.Start{})
@@ -293,7 +439,7 @@ func TestNowPlayingBlocksInputToTheCoveredWindow(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenHome
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "101", Title: "Track"}}, listening.Start{})
@@ -339,7 +485,7 @@ func TestNowPlayingBlocksInputToTheCoveredWindow(t *testing.T) {
 func TestPauseDuringPlaybackStartup(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	var sends []string
 	p.Send = func(cmd string, _ float64) { sends = append(sends, cmd) }
 	p.Begin([]listening.Track{{ID: "101"}, {ID: "102"}}, listening.Start{})
@@ -368,17 +514,18 @@ func TestPlaybackSearchCoverPreservesSongDetails(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(false)
-	p.Available.Set(true)
+	a.Art = nil
+	p := NewPlayback()
 	a.Player = p
 	h := client.SearchHit{Type: "song", ID: "101", Name: "An unusually long song name", ArtistName: "Artist", ArtistID: "223", AlbumName: "Album",
-		AlbumID: "337", URL: "https://music.apple.com/jp/song/title/101"}
+		AlbumID: "337", URL: "https://music.apple.com/jp/song/title/101", ArtworkURL: "song-art"}
 	a.Store.SetOmniText("song")
 	a.Store.WantSearch("song")
 	a.Store.Search.Result = &client.SearchResult{Songs: &client.HitGroup{Items: []client.SearchHit{h}}}
 	a.Store.Search.Status = store.SearchReady
-	var started listening.Track
-	p.Play = func(q []listening.Track, start listening.Start) { started = q[start.Index] }
+	p.Play = p.Begin
+	p.Begin([]listening.Track{{ID: "99", Cover: "old"}}, listening.Start{})
+	p.Update(listening.Status{ID: "99", Playing: true, Position: time.Minute})
 	tt := stillTester(a.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
@@ -387,7 +534,7 @@ func TestPlaybackSearchCoverPreservesSongDetails(t *testing.T) {
 	if !ok {
 		t.Fatalf("no song result: %v", tt.Texts())
 	}
-	p.Installed.Set(true)
+	p.Available.Set(true)
 	tt.Frame()
 	if after, ok := tt.Find(open); !ok || before != after {
 		t.Errorf("adding playback displaced search details: %v -> %v", before, after)
@@ -398,8 +545,118 @@ func TestPlaybackSearchCoverPreservesSongDetails(t *testing.T) {
 		t.Errorf("cover and hover target are misaligned: %v, %v", before, btn)
 	}
 	tt.ClickAt(cover)
+	started := p.Current()
+	if st := p.State.Peek(); !st.Loading || st.Position != 0 || started.Cover != h.ArtworkURL {
+		t.Fatalf("search click retained the previous track: %+v, %+v", started, st)
+	}
 	if started.ID != h.ID || started.ArtistID != h.ArtistID || started.AlbumID != h.AlbumID || started.Storefront != "jp" {
 		t.Fatalf("search lost the song’s catalog relationships: %+v", started)
+	}
+}
+
+func TestPlaybackDetailActionsSelectBeforeDecoder(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"album", "playlist", "job"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			ui.TakeTurn(t)
+			a, hits := searchApp(t)
+			a.Art = nil
+			p := NewPlayback()
+			p.Available.Set(true)
+			p.Play = p.Begin
+			a.Player = p
+			if kind == "job" {
+				j := detailFixture(time.Now())
+				j.Items[0].AdamID, j.Items[0].ArtworkURL = "101", "first"
+				j.Items[1].AdamID, j.Items[1].ArtworkURL = "102", "second"
+				openFixture(a, j)
+			} else {
+				h := hits[0]
+				h.Type = kind
+				a.OpenAlbum(h)
+				page := &a.Store.Search.Album
+				page.Status = store.SearchReady
+				page.Album = client.Album{ID: page.ID, Title: h.Name, TrackCount: 2, DiscCount: 1, Tracks: []client.AlbumTrack{
+					{ID: "101", DiscNumber: 1, TrackNumber: 1, Name: "One", ArtworkURL: "first"},
+					{ID: "102", DiscNumber: 1, TrackNumber: 2, Name: "Two", ArtworkURL: "second"},
+				}}
+				a.Sync()
+			}
+			p.Begin([]listening.Track{{ID: "99", Cover: "old"}}, listening.Start{})
+			p.Update(listening.Status{ID: "99", Playing: true, Position: time.Minute})
+			tt := stillTester(a.View, 1280, 800)
+			defer tt.Close()
+			tt.Advance(time.Second)
+			check := func(id, art string) {
+				t.Helper()
+				if st := p.State.Peek(); !st.Loading || st.Position != 0 || p.Current().ID != id || p.Current().Cover != art {
+					t.Fatalf("wanted %s immediately, got %+v, %+v", id, p.Current(), st)
+				}
+			}
+			if err := tt.Click(locales.PlayerPlayAll()); err != nil {
+				t.Fatal(err)
+			}
+			check("101", "first")
+			p.Update(listening.Status{ID: "101", Playing: true, Position: time.Minute})
+			tt.Frame()
+			number, ok := tt.Find("2")
+			if !ok {
+				t.Fatal("missing track number")
+			}
+			tt.MoveTo(number.Center())
+			tt.ClickAt(number.Center())
+			check("102", "second")
+		})
+	}
+}
+
+func TestPlaybackSearchGlyphFollowsSleeveWithoutDimmingArtwork(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.PageMotion, a.Theme = ScreenHome, true, "dark"
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	h := client.SearchHit{Type: "song", ID: "101", Name: "First", ArtworkBgColor: "d98f24"}
+	tt := ui.NewTester(func() {
+		a.ensureSignals()
+		c := ui.Current()
+		a.syncTheme(c)
+		ui.OnCleanup(func() { a.forgetTheme(c) })
+		a.songCard(h, func() client.SearchHit { return h }, h.ID, func() float32 { return 320 }, false, false)
+	}, 340, 100)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.SetDark(true)
+	tt.MoveTo(ui.Point{X: 330, Y: 90})
+	tt.Advance(time.Second)
+	target, ok := tt.Find(locales.PlayerPlay())
+	if !ok {
+		t.Fatal("missing play target")
+	}
+	tt.MoveTo(ui.Point{X: 120, Y: target.Center().Y})
+	tt.Advance(time.Second)
+	if moved, ok := tt.Find(locales.PlayerPlay()); !ok || moved != target {
+		t.Fatalf("play target moved with the sleeve: %v -> %v", target, moved)
+	}
+	withPlayer := cloneRGBA(tt.Image())
+	p.Available.Set(false)
+	tt.Advance(time.Second)
+	// Only a small patch around the glyph should change, left of the
+	// stationary target's center as the sleeve slides away from the disc.
+	without := tt.Image()
+	var changed image.Rectangle
+	for y := int(target.Y); y < int(target.Y+target.H); y++ {
+		for x := int(target.X); x < int(target.X+target.W); x++ {
+			if withPlayer.RGBAAt(x, y) != without.RGBAAt(x, y) {
+				changed = changed.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	if changed.Empty() || max(changed.Dx(), changed.Dy()) > int(target.W*2/3) || changed.Min.X+changed.Max.X >= int(2*target.Center().X) {
+		t.Fatalf("expected only the shifted glyph and its shadow, got %v in %v", changed, target)
 	}
 }
 
@@ -407,10 +664,14 @@ func TestPlaybackDragSeeksOnceAndOnlyWithinTheSameSelection(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Begin([]listening.Track{{ID: "101"}, {ID: "102"}}, listening.Start{})
 	st := listening.Status{ID: "101", Playing: true, Duration: 100 * time.Second}
+	var hints []time.Duration
+	st.SeekTarget = &playerstate.SeekTarget{Token: 1, Prepare: func(pos time.Duration) {
+		hints = append(hints, pos)
+	}}
 	p.Update(st)
 	var seeks []float64
 	p.Send = func(cmd string, v float64) {
@@ -433,14 +694,35 @@ func TestPlaybackDragSeeksOnceAndOnlyWithinTheSameSelection(t *testing.T) {
 		tt.Frame()
 	}
 	drag()
-	if len(seeks) != 0 {
-		t.Fatalf("seek sent while dragging: %v", seeks)
+	if len(seeks) != 0 || len(hints) < 2 || hints[0] < 0 || hints[0] >= 10*time.Second {
+		t.Fatalf("drag should only prepare the pointer positions: hints=%v seeks=%v", hints, seeks)
 	}
+	prepared := hints[len(hints)-1]
 	tt.ReleaseButton(r.Center(), 0)
-	if len(seeks) != 1 || seeks[0] < 49 || seeks[0] > 51 {
-		t.Fatalf("decoder ticks displaced the thumb: %v", seeks)
+	if len(seeks) != 1 || seeks[0] < 49 || seeks[0] > 51 || prepared != time.Duration(seeks[0]*float64(time.Second)) || hints[len(hints)-1] != prepared {
+		t.Fatalf("release must leave the prepared target for Seek: hints=%v seeks=%v", hints, seeks)
 	}
 
+	drag()
+	tt.CancelPress()
+	if len(seeks) != 1 || hints[len(hints)-1] >= 0 {
+		t.Fatalf("canceled drag: hints=%v seeks=%v", hints, seeks)
+	}
+
+	drag()
+	// The same song can restart at the same index before the pointer lifts.
+	st.SeekTarget = &playerstate.SeekTarget{Token: 2, Prepare: func(time.Duration) {
+		t.Error("an earlier drag reached the new activation")
+	}}
+	p.Update(st)
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: r.X + 20, Y: r.Center().Y})
+	tt.ReleaseButton(r.Center(), 0)
+	if len(seeks) != 1 || hints[len(hints)-1] >= 0 {
+		t.Fatalf("superseded drag: hints=%v seeks=%v", hints, seeks)
+	}
+	st.SeekTarget = nil
+	p.Update(st)
 	drag()
 	p.Update(listening.Status{ID: "102", Index: 1, Loading: true})
 	tt.Frame()
@@ -456,12 +738,209 @@ func TestPlaybackDragSeeksOnceAndOnlyWithinTheSameSelection(t *testing.T) {
 	}
 }
 
+func TestNextAtQueueEndKeepsBothArrows(t *testing.T) {
+	t.Parallel()
+	for _, large := range []bool{false, true} {
+		t.Run(fmt.Sprintf("large=%t", large), func(t *testing.T) {
+			t.Parallel()
+			checkNextAtQueueEnd(t, large)
+		})
+	}
+}
+
+func checkNextAtQueueEnd(t *testing.T, large bool) {
+	ui.TakeTurn(t)
+	p := NewPlayback()
+	p.Begin([]listening.Track{{ID: "1"}}, listening.Start{})
+	p.Send = func(cmd string, _ float64) { t.Errorf("disabled Next sent %q", cmd) }
+	tt := stillTester(func() {
+		applyTheme(&DarkTokens)
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(0, 0, 0))).Children(func() {
+			p.transport(large, 0)
+		})
+	}, 400, 80)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.Frame()
+	next, ok := tt.Find(locales.PlayerNext())
+	if !ok {
+		t.Fatal("missing Next at the end of the queue")
+	}
+	dim := tt.Image()
+	tt.ClickAt(next.Center())
+	p.Update(listening.Status{ID: "1", Repeat: 2})
+	tt.Advance(time.Second)
+	lit := tt.Image()
+	// The two triangles must dim as one shape, including where their tips meet.
+	r := image.Rect(int(2*next.X), int(2*next.Y), int(2*(next.X+next.W)), int(2*(next.Y+next.H)))
+	interior := int(dim.RGBAAt(r.Min.X+r.Dx()/4, r.Min.Y+r.Dy()/2).R)
+	for _, left := range []int{r.Min.X, r.Min.X + r.Dx()/2} {
+		var on, off int
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			for x := left; x < left+r.Dx()/2; x++ {
+				l, d := lit.RGBAAt(x, y).R, dim.RGBAAt(x, y).R
+				if int(d) > interior+2 {
+					t.Fatalf("Next has a bright seam at (%d,%d): %d vs interior %d", x, y, d, interior)
+				}
+				if l == 0 && d > 5 || l > 200 && d == 0 {
+					t.Fatalf("Next changed shape at (%d,%d): enabled=%d disabled=%d", x, y, l, d)
+				}
+				on += int(l)
+				off += int(d)
+			}
+		}
+		if on == 0 || off*4 < on || off*2 > on {
+			t.Fatalf("Next arrow at x=%d missing or incorrectly dimmed: enabled=%d disabled=%d", left, on, off)
+		}
+	}
+}
+
+func TestTransportAnimatesGlyphsInsideFixedTargets(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	p := NewPlayback()
+	p.Begin([]listening.Track{{ID: "1"}, {ID: "2"}}, listening.Start{})
+	var commands []string
+	p.Send = func(cmd string, _ float64) { commands = append(commands, cmd) }
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#242424"))).Children(func() {
+			p.transport(true, 0)
+		})
+	}, 400, 80)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Frame()
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return r
+	}
+	next, toggle := find(locales.PlayerNext()), find(locales.PlayerPause())
+	rest := tt.Image()
+	tt.MoveTo(next.Center())
+	tt.Advance(200 * time.Millisecond)
+	hover := tt.Image()
+	top := ui.Rect{X: next.X, Y: next.Y, W: next.W, H: 6}
+	if regionDiffPixels(rest, hover, next) == 0 || regionDiffPixels(rest, hover, top) != 0 || find(locales.PlayerNext()) != next {
+		t.Error("hover should enlarge the glyph without painting a backdrop or resizing the target")
+	}
+	tt.ClickAt(next.Center())
+	tt.Advance(70 * time.Millisecond)
+	if regionDiffPixels(hover, tt.Image(), next) == 0 || find(locales.PlayerNext()) != next {
+		t.Error("Next should animate inside its original target")
+	}
+	tt.ClickAt(next.Center())
+	tt.Advance(400 * time.Millisecond)
+	if regionDiffPixels(hover, tt.Image(), next) != 0 {
+		t.Error("repeated skips did not restore both arrows")
+	}
+	tt.MoveTo(toggle.Center())
+	tt.Advance(200 * time.Millisecond)
+	hoverPause := tt.Image()
+	if regionDiffPixels(rest, hoverPause, toggle) == 0 || regionDiffPixels(rest, hoverPause, next) != 0 {
+		t.Error("hover did not follow the pointer from Next to Pause")
+	}
+	tt.ClickAt(toggle.Center())
+	tt.Advance(55 * time.Millisecond)
+	middle := tt.Image()
+	if find(locales.PlayerPlay()) != toggle {
+		t.Error("pause changed the hit target")
+	}
+	tt.Advance(400 * time.Millisecond)
+	if regionDiffPixels(middle, hoverPause, toggle) == 0 || regionDiffPixels(middle, tt.Image(), toggle) == 0 {
+		t.Error("pause jumped between static icons")
+	}
+	tt.ClickAt(toggle.Center())
+	tt.Advance(400 * time.Millisecond)
+	if regionDiffPixels(hoverPause, tt.Image(), toggle) != 0 {
+		t.Error("resume did not restore the hovered pause glyph")
+	}
+	tt.MoveTo(ui.Point{X: 1, Y: 79})
+	tt.Advance(200 * time.Millisecond)
+	if !slices.Equal(commands, []string{"next", "next", "pause", "resume"}) || regionDiffPixels(rest, tt.Image(), toggle) != 0 {
+		t.Errorf("transport did not return to its playing state: %v", commands)
+	}
+
+	shuffle, repeat := find(locales.PlayerShuffle()), find(locales.PlayerRepeat())
+	p.Send = func(cmd string, value float64) {
+		st := p.State.Peek()
+		switch cmd {
+		case "shuffle":
+			st.Shuffle = value != 0
+		case "repeat":
+			st.Repeat = int(value)
+		default:
+			t.Fatal(cmd)
+		}
+		p.Update(st)
+	}
+	check := func(r ui.Rect, label string) {
+		t.Helper()
+		tt.MoveTo(r.Center())
+		tt.Advance(250 * time.Millisecond)
+		before := tt.Image()
+		tt.ClickAt(r.Center())
+		tt.Advance(100 * time.Millisecond)
+		mid := tt.Image()
+		tt.Advance(300 * time.Millisecond)
+		if find(label) != r || regionDiffPixels(before, mid, r) == 0 || regionDiffPixels(mid, tt.Image(), r) == 0 {
+			t.Errorf("%s didn't animate inside its original target", label)
+		}
+	}
+	check(shuffle, locales.PlayerShuffle())
+	check(repeat, locales.PlayerRepeat())
+	check(repeat, locales.PlayerRepeatOne())
+	check(repeat, locales.PlayerRepeat())
+}
+
+func TestMiniPlayerHoverOnlyMovesGlyphs(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	a.Player = p
+	p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{Volume: .6})
+	tt := ui.NewTester(a.View, 1120, 720)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+	for _, name := range []string{locales.PlayerStop(), locales.PlayerVolume(), locales.PlayerQueue()} {
+		// Hover the title first so the close icon is already visible.
+		if err := tt.Hover(locales.PlayerNow()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+		r, ok := tt.Find(name)
+		if !ok {
+			t.Fatal(name)
+		}
+		if name == locales.PlayerStop() {
+			title, titleOK := tt.Find("Song")
+			queue, queueOK := tt.Find(locales.PlayerQueue())
+			if !titleOK || !queueOK || r.Center().Y != title.Center().Y || r.Center().X != queue.Center().X {
+				t.Errorf("close target %v should center on title %v and queue %v", r, title, queue)
+			}
+		}
+		before := tt.Image()
+		tt.MoveTo(r.Center())
+		tt.Advance(45 * time.Millisecond)
+		mid := tt.Image()
+		edge := ui.Rect{X: r.X + 6, Y: r.Y + 2, W: r.W - 12, H: 1}
+		if regionDiffPixels(before, mid, r) == 0 || regionDiffPixels(before, mid, edge) != 0 {
+			t.Errorf("%s hover should animate the glyph without a backdrop", name)
+		}
+	}
+}
+
 func TestPlaybackControlsStayPutAndSpaceDoesNotRepeatSkip(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.PageMotion = true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	var sends []string
 	p.Send = func(cmd string, _ float64) { sends = append(sends, cmd) }
@@ -523,12 +1002,65 @@ func TestPlaybackControlsStayPutAndSpaceDoesNotRepeatSkip(t *testing.T) {
 	assertWithinWindow(t, volume, "volume in a wide window", 1920, 900)
 }
 
+func TestPlaybackTransportSelectsBeforeTickAndResumesInPlace(t *testing.T) {
+	t.Parallel()
+	for _, layout := range []string{"sidebar", "title", "expanded"} {
+		t.Run(layout, func(t *testing.T) {
+			t.Parallel()
+			ui.TakeTurn(t)
+			a, _ := newTestApp(remoteSettings())
+			a.Settings.HideSidebar = layout == "title"
+			a.Art = nil
+			p := NewPlayback()
+			a.Player = p
+			p.Begin([]listening.Track{{ID: "1", Cover: "first"}, {ID: "2", Cover: "second"}}, listening.Start{})
+			p.expanded.Set(layout == "expanded")
+			var sent string
+			p.Send = func(action string, value float64) {
+				sent = action
+				if action == "next" || action == "previous" {
+					p.PreviewSelection(listening.Command{Action: action, Value: value, SelectionID: p.State.Peek().SelectionID + 1})
+				}
+			}
+			tt := stillTester(a.View, 1280, 800)
+			defer tt.Close()
+			tt.Advance(time.Second)
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+			}
+			click(locales.PlayerNext())
+			if p.Current().Cover != "second" || !p.State.Peek().Loading {
+				t.Fatal("next waited for a tick")
+			}
+			click(locales.PlayerPrevious())
+			if p.Current().Cover != "first" || !p.State.Peek().Loading {
+				t.Fatal("previous waited for a tick")
+			}
+			p.Update(listening.Status{ID: "1", SelectionID: p.State.Peek().SelectionID, Position: time.Minute})
+			tt.Frame()
+			click(locales.PlayerPlay())
+			if sent != "resume" || p.State.Peek().Position != time.Minute {
+				t.Fatal("play restarted a paused song")
+			}
+			sent = ""
+			tt.Key(0, ui.KeySpace)
+			if sent != "resume" || p.State.Peek().Position != time.Minute {
+				t.Fatal("space did not resume in place")
+			}
+		})
+	}
+}
+
 func TestNowPlayingQueuePositionAndEmptyLyrics(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenHome
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	q := make([]listening.Track, 40)
 	for i := range q {
@@ -567,7 +1099,7 @@ func TestNowPlayingQueuePositionAndEmptyLyrics(t *testing.T) {
 func TestPlaybackVolumeDragAppliesBeforeRelease(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	p.Begin([]listening.Track{{ID: "101"}}, listening.Start{Volume: .9})
 	var sent []float64
 	p.Send = func(action string, v float64) {
@@ -606,7 +1138,7 @@ func TestPlaybackPlayAllUsesVisibleTrackOrder(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, hits := searchApp(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	var got []listening.Track
 	var selected listening.Start
@@ -626,7 +1158,7 @@ func TestPlaybackPlayAllUsesVisibleTrackOrder(t *testing.T) {
 	a.Sync()
 	tt.Frame()
 	if _, ok := tt.Find(locales.PlayerPlayAll()); ok {
-		t.Fatal("remote library has a playback action")
+		t.Fatal("playback action available before backend connection")
 	}
 	p.Available.Set(true)
 	p.State.Set(listening.Status{Shuffle: true, Repeat: 1})
@@ -676,7 +1208,7 @@ func TestPlaybackPlaylistChangesArtworkWithTheSong(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := searchApp(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Play = p.Begin
 	page := &a.Store.Search.Album
@@ -707,7 +1239,7 @@ func TestPlaybackCoverLeavesMiniWithoutFlashingAtDestination(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen, a.PageMotion = ScreenHome, true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "1", Title: "Track"}}, listening.Start{})
@@ -751,7 +1283,7 @@ func TestPlaybackPaneFadesWithTheReturningCover(t *testing.T) {
 	capture := func(pane playerPane) (*image.RGBA, *image.RGBA) {
 		a, _ := newTestApp(remoteSettings())
 		a.Screen, a.PageMotion = ScreenHome, true
-		p := NewPlayback(true)
+		p := NewPlayback()
 		a.Player = p
 		p.Available.Set(true)
 		p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{})
@@ -786,7 +1318,7 @@ func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen, a.PageMotion = ScreenHome, true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "1", Title: "Song"}, {ID: "2", Title: "Next song"}}, listening.Start{})
@@ -810,9 +1342,18 @@ func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
 		}
 		return r
 	}
+	checkEdges := func() {
+		t.Helper()
+		cover, seek := find(locales.AlbumArtworkLabel()), find(locales.PlayerSeek())
+		shuffle, repeat := find(locales.PlayerShuffle()), find(locales.PlayerRepeat())
+		if seek.X != cover.X || seek.W != cover.W || shuffle.X != cover.X || abs32((repeat.X+repeat.W)-(cover.X+cover.W)) > .01 {
+			t.Errorf("deck edges differ: cover %v, seek %v, shuffle %v, repeat %v", cover, seek, shuffle, repeat)
+		}
+	}
 	checkCenter := func(w float32) {
 		t.Helper()
 		tt.Advance(time.Second)
+		checkEdges()
 		for _, name := range []string{locales.AlbumArtworkLabel(), locales.PlayerPause(), locales.PlayerSeek()} {
 			if x := find(name).Center().X; x < w/2-.51 || x > w/2+.51 {
 				t.Fatalf("%s at %.1f instead of %.1f", name, x, w/2)
@@ -826,6 +1367,7 @@ func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
 	}
 	click(locales.PlayerNow())
 	tt.Advance(time.Second)
+	checkEdges()
 	left := find(locales.AlbumArtworkLabel())
 	click(locales.PlayerLyrics())
 	tt.Advance(120 * time.Millisecond)
@@ -841,6 +1383,8 @@ func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
 	}
 	click(locales.PlayerQueue())
 	checkCenter(1280)
+	tt.Resize(820, 560)
+	checkCenter(820)
 	tt.Resize(1040, 690)
 	checkCenter(1040)
 	if err := tt.Hover(locales.PlayerCollapse()); err != nil {
@@ -893,7 +1437,7 @@ func TestPlaybackSkipsCoveredPageAndRestoresOnStop(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen, a.PageMotion = ScreenHome, true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "1", Title: "First"}}, listening.Start{})
@@ -1001,7 +1545,7 @@ func TestTitleBarPlayerStaysCenteredAcrossAlbumTransitions(t *testing.T) {
 	a.PageMotion = true
 	a.Settings.HideSidebar = true
 	a.Screen = ScreenQueue
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	var action string
@@ -1175,7 +1719,7 @@ func TestTitleBarSidebarToggleKeepsBackClearAndPlayerLevel(t *testing.T) {
 		ID: "1857845141", Title: "Suisei", ArtistName: "Hoshimachi Suisei", Storefront: "jp", TrackCount: 1,
 		Tracks: []client.AlbumTrack{{ID: "1857845142", TrackNumber: 1, Name: "Suisei", DurationMS: 225000}},
 	}
-	p := NewPlayback(true)
+	p := NewPlayback()
 	a.Player = p
 	p.Available.Set(true)
 	p.Begin([]listening.Track{{ID: "t1", Title: "Chatter Chatter", Artist: "Houshou Marine & Hoshimachi Suisei"}}, listening.Start{})
@@ -1272,7 +1816,7 @@ func TestPlaybackQueueOriginsMatchRingo(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := searchApp(t)
-	p := NewPlayback(true)
+	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
 	var gotQ []listening.Track
@@ -1376,7 +1920,7 @@ func TestTrackPlayButtonCenteredWithoutBox(t *testing.T) {
 	ui.TakeTurn(t)
 	a, albums := searchApp(t)
 	a.Theme = "dark"
-	p := NewPlayback(true)
+	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
 	playedIdx := -1
@@ -1465,7 +2009,7 @@ func TestRightsRestrictedTracksDisablePlaybackAndSkipQueue(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Settings.HideSidebar = true
-	p := NewPlayback(true)
+	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
 	var played []listening.Track
@@ -1550,5 +2094,56 @@ func TestRightsRestrictedTracksDisablePlaybackAndSkipQueue(t *testing.T) {
 	}
 	if idx, item := a.firstPlayable(); idx != -1 || item != "" {
 		t.Fatalf("firstPlayable on all-restricted album = (%d, %q), want (-1, \"\")", idx, item)
+	}
+}
+
+func TestLibraryAlbumAndPlaylistPlaybackCarryAccountAndStorefront(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := searchApp(t)
+	a.Store.Server.Accounts = []client.Account{
+		{ID: "cn-default", Region: "cn", Default: true, Enabled: true},
+		{ID: "jp-library", Region: "jp", Enabled: true},
+	}
+	a.Store.Library.AppleAccount = "jp-library"
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	var gotQ []listening.Track
+	var gotStart listening.Start
+	p.Play = func(q []listening.Track, s listening.Start) {
+		gotQ, gotStart = q, s
+		p.Begin(q, s)
+	}
+
+	// Opening an album from the JP library carries both Account and Storefront into Play.
+	a.openAppleAlbum(domain.AppleLibraryItem{
+		ID: "l.jp1", CatalogID: "1802004324", Name: "JP Only Album",
+		URL: "https://music.apple.com/jp/album/jp-only/1802004324",
+	})
+	page := &a.Store.Search.Album
+	page.Status = store.SearchReady
+	page.Album = client.Album{
+		ID: "1802004324", Title: "JP Only Album", Storefront: "jp",
+		Tracks: []client.AlbumTrack{{ID: "1802004325", Name: "JP Track", URL: "https://music.apple.com/jp/song/1802004325"}},
+	}
+	a.playAlbum(0)
+	if gotStart.Account != "jp-library" || gotStart.Storefront != "jp" {
+		t.Fatalf("library album start = %+v, want account=jp-library storefront=jp", gotStart)
+	}
+	if len(gotQ) != 1 || gotQ[0].Account != "jp-library" || gotQ[0].Storefront != "jp" {
+		t.Fatalf("library album queue = %+v", gotQ)
+	}
+
+	// Opening a URL-less library playlist from the JP library still resolves storefront to jp.
+	a.openApplePlaylist(domain.AppleLibraryItem{ID: "p.fav", Name: "Favourite Songs"})
+	page.Status = store.SearchReady
+	page.Album = client.Album{
+		ID: "p.fav", Title: "Favourite Songs",
+		Tracks: []client.AlbumTrack{{ID: "1802004325", Name: "JP Track"}},
+	}
+	a.playAlbum(0)
+	if gotStart.Account != "jp-library" || gotStart.Storefront != "jp" {
+		t.Fatalf("library playlist start = %+v, want account=jp-library storefront=jp", gotStart)
 	}
 }

@@ -19,8 +19,7 @@ func TestMusicVideosPlayableAcrossAlbumJobAndSearch(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, albums := searchApp(t)
-	p := NewPlayback(false)
-	p.Installed.Set(true)
+	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
 
@@ -44,8 +43,7 @@ func TestMusicVideosPlayableAcrossAlbumJobAndSearch(t *testing.T) {
 		t.Fatalf("albumQueue(1) = (%+v, %d), want mixed [MV, Audio] with start 1", q, start)
 	}
 
-	// 2. Standalone music-video job exposes a playable video item even when audio add-on is not installed.
-	p.Installed.Set(false)
+	// 2. Standalone music-video job exposes a playable video item.
 	a.Store.CloseAlbum()
 	mvJob := domain.Job{
 		ID:           "job_mv1",

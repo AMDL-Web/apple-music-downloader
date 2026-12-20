@@ -35,6 +35,8 @@ type albumResponse struct {
 	ContentRating      string   `json:"content_rating,omitempty"`
 	AppleDigitalMaster bool     `json:"apple_digital_master,omitempty"`
 	AudioTraits        []string `json:"audio_traits,omitempty"`
+	// ArtistCredits keep each name paired with its own catalog id.
+	ArtistCredits []applemusic.ArtistCredit `json:"artist_credits,omitempty"`
 	// MotionArtwork* are the album's animated cover and its palette, with the
 	// names and meaning of the Job fields of the same name, read alongside
 	// the album (albumMotion): absent when it has none or the read did not
@@ -178,7 +180,8 @@ func newAlbumResponse(storefront, id string, album applemusic.Collection) albumR
 	resp := albumResponse{
 		Storefront: storefront, ID: id, URL: hitURL(applemusic.TypeAlbum, storefront, id, album.URL),
 		Title: album.Name, ArtistName: album.Artist, ArtistID: cmp.Or(album.ArtistID, applemusic.ArtistIDFromURL(album.ArtistURL)), ArtistURL: album.ArtistURL,
-		ArtworkURL: album.ArtworkURL, ArtworkBgColor: album.ArtworkColors.BgColor,
+		ArtistCredits: album.ArtistCredits,
+		ArtworkURL:    album.ArtworkURL, ArtworkBgColor: album.ArtworkColors.BgColor,
 		ArtworkTextColor1: album.ArtworkColors.TextColor1, ArtworkTextColor2: album.ArtworkColors.TextColor2,
 		ArtworkTextColor3: album.ArtworkColors.TextColor3, ArtworkTextColor4: album.ArtworkColors.TextColor4,
 		ReleaseDate: album.ReleaseDate, Genre: applemusic.PrimaryGenre(album.GenreNames),

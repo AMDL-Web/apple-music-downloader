@@ -3,21 +3,10 @@ name: Release
 # Cut a release manually via workflow_dispatch from main (or a chosen ref) with
 # an explicit version (e.g. "v2.2.0" or "v2.2.0-rc.3").
 #
-# Tracks:
-#   - Stable (vX.Y.Z): reuses CI when the exact commit already has a completed
-#     full GitHub Actions CI suite pass (Build and test, Build and checks,
-#     Tests, and all 4 Race detector shards) with zero failures (or runs the
-#     full parallel CI gate otherwise, including after light-only commits or
-#     when run_gates=true), builds CLI + desktop packages concurrently, verifies
-#     all artifacts on a Draft release before publishing atomically, and pushes
-#     the multi-arch Docker image (+ tap/bucket when enabled).
-#   - Prerelease / RC (vX.Y.Z-rc.N): fast-tracks by default — skips duplicate
-#     CI gates (when Build and test passed, or on branch-protected main with no
-#     failed check), skips Docker image publishing unless requested via
-#     workflow_dispatch inputs, narrows desktop packaging to linux/amd64,
-#     windows/amd64, and darwin/arm64, and skips desktop delta patch generation
-#     (`updates.deltas = 0` in mygo.config.ts; full signed archives and update
-#     manifests for those targets are still attached).
+# Stable and RC both reuse a completed full push CI on this exact SHA or
+# call the same workflow in parallel with packaging. Revalidate just before
+# publishing. Only an RC with run_gates=false can fast-track pending CI.
+# RC defaults to the short desktop matrix and a versioned Docker image.
 on:
   workflow_dispatch:
     inputs:
@@ -30,7 +19,7 @@ on:
         required: false
         type: string
       run_gates:
-        description: 'Run CI gates during release (auto: reuse passed Build and test on exact SHA for stable; fast-track prerelease/RC)'
+        description: 'CI on this commit (auto: reuse full green or run; true: run; false: allow pending/missing only on RC)'
         required: false
         type: choice
         default: auto
@@ -39,7 +28,7 @@ on:
           - 'true'
           - 'false'
       publish_docker:
-        description: 'Build and push multi-arch Docker image (auto: always true for stable, false for prerelease/RC)'
+        description: 'Publish multi-arch Docker image (auto: stable and RC; false: skip for prereleases only)'
         required: false
         type: choice
         default: auto
@@ -77,7 +66,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      checks: read
+      actions: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
@@ -88,8 +77,6 @@ jobs:
       commit: ${{ steps.meta.outputs.commit }}
       build_date: ${{ steps.meta.outputs.build_date }}
       base_tag: ${{ steps.base.outputs.base_tag }}
-      heavy_runner: ${{ steps.runner.outputs.heavy_runner }}
-      use_blacksmith: ${{ steps.runner.outputs.use_blacksmith }}
       desktop_artifact_dirs: ${{ steps.desktop_plan.outputs.artifact_dirs }}
       desktop_update_targets: ${{ steps.desktop_plan.outputs.update_targets }}
       desktop_expected_dmg: ${{ steps.desktop_plan.outputs.expected_dmg }}
@@ -119,15 +106,13 @@ jobs:
             *) PRERELEASE=false ;;
           esac
 
-          if [ "$PRERELEASE" = "false" ]; then
-            if [ "$INPUT_PUBLISH_DOCKER" = "false" ]; then
+          PUBLISH_DOCKER=true
+          if [ "$INPUT_PUBLISH_DOCKER" = "false" ]; then
+            if [ "$PRERELEASE" = "true" ]; then
+              PUBLISH_DOCKER=false
+            else
               echo "::notice::Stable releases always publish the Docker image; ignoring publish_docker=false."
             fi
-            PUBLISH_DOCKER=true
-          elif [ "$INPUT_PUBLISH_DOCKER" = "true" ]; then
-            PUBLISH_DOCKER=true
-          else
-            PUBLISH_DOCKER=false
           fi
 
           if [ "$PRERELEASE" = "false" ]; then
@@ -184,11 +169,8 @@ jobs:
         id: gates
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          GITHUB_REF_FULL: ${{ github.ref }}
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
-          SOURCE_SHA: ${{ github.sha }}
         run: node .github/scripts/resolve-release-gates.mjs
 
       - name: Resolve desktop release matrix
@@ -197,15 +179,6 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           FULL_DESKTOP_MATRIX: ${{ steps.meta.outputs.full_desktop_matrix }}
         run: node .github/scripts/desktop-release-matrix.mjs
-
-      - name: Select heavy Linux runner
-        id: runner
-        uses: ./.github/actions/runner-select
-        with:
-          enabled: ${{ vars.BLACKSMITH_ENABLED }}
-          budget-minutes: ${{ vars.BLACKSMITH_BUDGET_MINUTES }}
-          org: ${{ github.repository_owner }}
-          org-token: ${{ secrets.BLACKSMITH_ORG_TOKEN }}
 
       - name: Resolve base tag and verify new commits
         id: base
@@ -276,142 +249,12 @@ jobs:
           path: release-notes.md
           if-no-files-found: error
 
-  gate-unit:
-    name: Gate · Build and checks
+  gates:
     needs: prepare
     if: needs.prepare.outputs.run_gates == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-
-      - name: Set up Go
-        uses: ./.github/actions/go
-        with:
-          name: plain
-          scope: plain
-          save: 'false'
-          extra-cache-paths: ~/.cache/staticcheck
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '26'
-
-      - name: Check formatting
-        run: make fmt-check
-
-      - name: Build
-        run: make build
-
-      - name: Vet
-        run: make vet
-
-      - name: Staticcheck
-        run: make lint
-
-      - name: Terminal interface browser build
-        run: make tui-web
-
-      - name: Vulnerability scan
-        run: make vuln
-
-      - name: Script tests
-        run: make node-test
-
-  gate-test:
-    name: Gate · Tests
-    needs: prepare
-    if: needs.prepare.outputs.run_gates == 'true'
-    runs-on: ${{ needs.prepare.outputs.heavy_runner }}
-    timeout-minutes: 25
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-
-      - name: Install test-only ffmpeg oracle
-        uses: ./.github/actions/ffmpeg
-        with:
-          phase: start
-
-      - name: Set up Go
-        uses: ./.github/actions/go
-        with:
-          name: cover
-          scope: cover
-          save: 'false'
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '26'
-
-      - name: Wait for test-only ffmpeg oracle
-        uses: ./.github/actions/ffmpeg
-        with:
-          phase: wait
-          save: 'false'
-
-      - name: Test
-        run: make test
-
-  gate-race:
-    name: Gate · Race detector (${{ matrix.name }})
-    needs: prepare
-    if: needs.prepare.outputs.run_gates == 'true'
-    runs-on: ${{ matrix.heavy && needs.prepare.outputs.heavy_runner || 'ubuntu-latest' }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: 'api 1/2', shard: 'api:1/2', cache_scope: race, heavy: true }
-          - { name: 'api 2/2', shard: 'api:2/2', cache_scope: race, heavy: true }
-          - { name: 'other 1/2', shard: 'other:1/2', cache_scope: race, heavy: false }
-          - { name: 'other 2/2', shard: 'other:2/2', cache_scope: race, heavy: false }
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-
-      - name: Install test-only ffmpeg oracle
-        if: ${{ !startsWith(matrix.shard, 'api:') }}
-        uses: ./.github/actions/ffmpeg
-        with:
-          phase: start
-
-      - name: Set up Go
-        uses: ./.github/actions/go
-        with:
-          name: race
-          scope: ${{ matrix.cache_scope }}
-          save: 'false'
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '26'
-
-      - name: Wait for test-only ffmpeg oracle
-        if: ${{ !startsWith(matrix.shard, 'api:') }}
-        uses: ./.github/actions/ffmpeg
-        with:
-          phase: wait
-          save: 'false'
-
-      - name: Race detector
-        env:
-          RACE_SHARD: ${{ matrix.shard }}
-        run: make race RACE_SHARD="$RACE_SHARD"
+    uses: ./.github/workflows/ci.yml
+    secrets:
+      BLACKSMITH_ORG_TOKEN: ${{ secrets.BLACKSMITH_ORG_TOKEN }}
 
   # Cross-compile the amdl CLI/server binaries in parallel with desktop builds
   # (and gates when enabled), reusing CI's warm `dist` build cache.
@@ -486,25 +329,32 @@ jobs:
   # succeeds.
   publish:
     name: Verify and publish GitHub Release
-    needs: [prepare, gate-unit, gate-test, gate-race, binaries, desktop]
+    needs: [prepare, gates, binaries, desktop]
     if: >-
       ${{
         !cancelled() &&
         needs.prepare.result == 'success' &&
         needs.binaries.result == 'success' &&
         needs.desktop.result == 'success' &&
-        (needs.gate-unit.result == 'success' || (needs.gate-unit.result == 'skipped' && needs.prepare.outputs.run_gates == 'false')) &&
-        (needs.gate-test.result == 'success' || (needs.gate-test.result == 'skipped' && needs.prepare.outputs.run_gates == 'false')) &&
-        (needs.gate-race.result == 'success' || (needs.gate-race.result == 'skipped' && needs.prepare.outputs.run_gates == 'false'))
+        ((needs.prepare.outputs.run_gates == 'true' && needs.gates.result == 'success' && needs.gates.outputs.passed_sha == github.sha) ||
+         (needs.prepare.outputs.run_gates == 'false' && needs.gates.result == 'skipped'))
       }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
+      actions: read
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Download release artifacts
         uses: actions/download-artifact@v8
         with:
+          pattern: '!*.dockerbuild'
           path: staged
 
       - name: Stage and verify all release assets
@@ -539,7 +389,17 @@ jobs:
           fi
 
           for os_dir in $DESKTOP_ARTIFACT_DIRS; do
-            cp "staged/$os_dir/packages/"* upload/packages/
+            for pkg in "staged/$os_dir/packages/"*; do
+              case "${pkg##*/}" in
+                amdl-desktop-*.dmg|amdl-desktop-setup-*.exe|amdl-desktop_*_*.deb|amdl-desktop-*.tar.gz|amdl-desktop-*.delta)
+                  cp "$pkg" upload/packages/
+                  ;;
+                *)
+                  echo "::error::unexpected desktop package $pkg"
+                  exit 1
+                  ;;
+              esac
+            done
             if [ -d "staged/$os_dir/manifests" ]; then
               for m in "staged/$os_dir/manifests/"*.json; do
                 if [ -f "$m" ]; then cp "$m" upload/manifests/; fi
@@ -553,25 +413,10 @@ jobs:
           test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-setup-*.exe' | wc -l)" -eq "$EXPECTED_EXE"
           test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*-linux-*.tar.gz' | wc -l)" -eq "$EXPECTED_LINUX_TGZ"
           test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop_*_*.deb' | wc -l)" -eq "$EXPECTED_LINUX_DEB"
-          # One standalone player per target, even without signed updates.
           read -ra targets <<< "$DESKTOP_UPDATE_TARGETS"
-          test "$(find upload/packages -maxdepth 1 -name 'amdl-player-*' | wc -l)" -eq "${#targets[@]}"
           for target in "${targets[@]}"; do
             os="${target%-*}"
             arch="${target#*-}"
-            stem="upload/packages/amdl-player-$VERSION-$target"
-            ext=
-            if [ "$os" = windows ]; then ext=.exe; fi
-            players=("$stem"-*"$ext")
-            if [ "${#players[@]}" -ne 1 ] || [ ! -s "${players[0]}" ]; then
-              echo "::error::expected one standalone player for $target"
-              exit 1
-            fi
-            digest=$(shasum -a 256 "${players[0]}")
-            if [ "${players[0]}" != "$stem-${digest%% *}$ext" ]; then
-              echo "::error::player checksum does not match the packaged asset for $target"
-              exit 1
-            fi
             case "$os" in
               darwin)
                 test "$(find upload/packages -maxdepth 1 -name "amdl-desktop-*-${arch}.dmg" | wc -l)" -eq 1
@@ -643,7 +488,7 @@ jobs:
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
           permission-contents: write
 
-      - name: Create draft, upload assets, and publish atomically
+      - name: Create draft and verify uploaded assets
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
@@ -708,7 +553,22 @@ jobs:
             exit 1
           fi
 
-          # Publish atomically once every asset is verified, unless draft=true.
+      - name: Revalidate CI for the exact release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
+          PASSED_SHA: ${{ needs.gates.outputs.passed_sha }}
+        run: node .github/scripts/resolve-release-gates.mjs --publish
+
+      - name: Publish verified draft
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
+        run: |
           if [ "$DRAFT" = "true" ]; then
             echo "Keeping $VERSION as a Draft release (draft=true)."
           elif [ "$PRERELEASE" = "true" ]; then
@@ -768,9 +628,9 @@ jobs:
           publish AMDL-Web/scoop-bucket out/amdl.json bucket/amdl.json
 
   # Build and push the multi-arch image to GHCR once the release is published
-  # (always on for stable releases; opt-in via publish_docker=true for RCs).
+  # (always on for stable releases; RCs can opt out with publish_docker=false).
   # Use !cancelled() + explicit needs results so intentionally skipped RC gates
-  # upstream of publish do not transitively skip an opted-in Docker build.
+  # upstream of publish do not transitively skip the Docker build.
   docker:
     name: Publish Docker image
     needs: [prepare, publish]

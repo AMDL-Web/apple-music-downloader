@@ -257,54 +257,7 @@ runs:
         args=(VERSION="$VERSION" DESKTOP_PLATFORMS="$PLATFORMS")
         if [ -n "$COMMIT" ]; then args+=(COMMIT="$COMMIT"); fi
         if [ -n "$BUILD_DATE" ]; then args+=(BUILD_DATE="$BUILD_DATE"); fi
-
-        # A manual rebuild checks out the requested tag after loading this
-        # action. Older tags have neither a player nor the make target.
-        if [ ! -d apps/desktop/player-addon ]; then
-          make desktop "${args[@]}"
-          mkdir -p apps/desktop/out
-          touch apps/desktop/out/legacy-no-player
-          exit 0
-        fi
-
-        # Keep players outside MyGo's inputs. Pin the final bytes (after
-        # codesign) in the desktop binary, covered by the signed updater.
-        mkdir -p apps/desktop/out/players
-        pins=
-        for plat in $(printf '%s' "$PLATFORMS" | tr ',' ' '); do
-          os=${plat%/*}
-          arch=${plat#*/}
-          deps=$(GOOS="$os" GOARCH="$arch" go list -deps ./apps/desktop ./apps/amdl)
-          if grep -Eq '^github\.com/SyngUp/amcore-hiro-go/player(/|$)' <<< "$deps"; then
-            echo "::error::a default $plat binary depends on the optional player"
-            exit 1
-          fi
-          stem="amdl-player-$VERSION-$os-$arch"
-          ext=
-          if [ "$os" = windows ]; then ext=.exe; fi
-          name="$stem$ext"
-          player="apps/desktop/out/players/$name"
-          make desktop-player "${args[@]}" GOOS="$os" GOARCH="$arch" PLAYER_OUT="$player"
-          if [ "$os" = darwin ] && [ -n "$MACOS_SIGNING_IDENTITY" ]; then
-            codesign --force --sign "$MACOS_SIGNING_IDENTITY" --options runtime --timestamp "$player"
-            codesign --verify --strict --verbose=2 "$player"
-            # The ZIP is only for notarytool. A standalone Mach-O gets
-            # an online ticket, but cannot have a ticket stapled to it.
-            ditto -c -k --keepParent "$player" "$player.zip"
-            xcrun notarytool submit "$player.zip" --keychain-profile "$MACOS_NOTARY_PROFILE" \
-              --keychain "$NOTARY_KEYCHAIN" --wait --output-format json |
-              node -e 'const result = JSON.parse(require("node:fs").readFileSync(0)); console.log(result); if (result.status !== "Accepted") process.exit(1)'
-            rm "$player.zip"
-          fi
-          test -s "$player"
-          digest=$(shasum -a 256 "$player")
-          digest=${digest%% *}
-          # Pin the final bytes by target and keep the public name immutable
-          # across rebuilds of the same tag, including new codesign timestamps.
-          mv "$player" "apps/desktop/out/players/$stem-$digest$ext"
-          pins="${pins:+$pins,}$name=$digest"
-        done
-        make desktop "${args[@]}" PLAYER_PINS="${pins:?missing player checksums}"
+        make desktop "${args[@]}"
 
     - name: Collect the packages
       shell: bash
@@ -326,10 +279,6 @@ runs:
         if [ "$n" -ne "$COUNT" ]; then
           echo "::error::$n packages, want $COUNT"
           exit 1
-        fi
-        if [ ! -f ../out/legacy-no-player ]; then
-          mv ../out/players/* ../out/packages/
-          rmdir ../out/players
         fi
         if [ "$SIGNED_UPDATES" = "true" ]; then
           for plat in $(printf '%s' "$PLATFORMS" | tr ',' ' '); do
@@ -396,6 +345,13 @@ runs:
               hdiutil attach -nobrowse -readonly -mountpoint "$WORK/mnt" "$dmg" >/dev/null
               app="$WORK/mnt/AMDL.app"
               codesign --verify --deep --strict --verbose=2 "$app"
+              # A valid signature alone doesn't exercise HE-AAC. The old
+              # decoder was killed on its first JIT instruction at playback.
+              go version -m "$app/Contents/MacOS/AMDL" > "$WORK/modules"
+              if grep -Fq 'github.com/tetratelabs/wazero' "$WORK/modules"; then
+                echo "::error::$dmg unexpectedly links the HE-AAC Wasm runtime"
+                exit 1
+              fi
               if [ "$MACOS_SIGNED" = "true" ]; then
                 codesign --verify --verbose=2 "$dmg"
                 spctl -a -vv -t exec "$app"
@@ -404,10 +360,6 @@ runs:
               fi
               if [ -e "$app/Contents/Resources/bin/ffmpeg" ]; then
                 echo "::error::$dmg unexpectedly bundles ffmpeg"
-                exit 1
-              fi
-              if [ -n "$(find "$app" -name 'amdl-player*')" ]; then
-                echo "::error::$dmg unexpectedly bundles the player"
                 exit 1
               fi
               hdiutil detach "$WORK/mnt" >/dev/null
@@ -426,8 +378,8 @@ runs:
               test -f "$tgz"
               test -f "$deb"
               listing=$(dpkg-deb -c "$deb")
-              if grep -q '/amdl-player' <<< "$listing"; then
-                echo "::error::$deb unexpectedly bundles the player"
+              if grep -q '/bin/ffmpeg$' <<< "$listing"; then
+                echo "::error::$deb unexpectedly bundles ffmpeg"
                 exit 1
               fi
             done
@@ -439,11 +391,11 @@ runs:
               exe=$(find apps/desktop/out/packages -maxdepth 1 -name "*-setup-*-${arch}.exe" | head -n 1)
               test -f "$exe"
               listing=$("$sevenz" l -slt "$exe" | tr "\\\\" '/')
-              if grep -Eq 'bin/ffmpeg\.exe|amdl-player' <<< "$listing"; then
-                echo "::error::$exe unexpectedly bundles ffmpeg or the player"
+              if grep -Fq 'bin/ffmpeg.exe' <<< "$listing"; then
+                echo "::error::$exe unexpectedly bundles ffmpeg"
                 exit 1
               fi
-              if ! "$sevenz" l -slt "$exe" | tr '\\' '/' | grep -Fq "bin/amdl.exe"; then
+              if ! grep -Fq 'bin/amdl.exe' <<< "$listing"; then
                 echo "::error::$exe is missing bundled Windows CLI stub bin/amdl.exe"
                 exit 1
               fi
@@ -462,8 +414,8 @@ runs:
         for archive in apps/desktop/out/packages/*.tar.gz; do
           if [ ! -f "$archive" ]; then continue; fi
           listing=$(tar -tzf "$archive")
-          if grep -Eq '/bin/ffmpeg$|(^|/)amdl-player' <<< "$listing"; then
-            echo "::error::$archive unexpectedly bundles ffmpeg or the player"
+          if grep -q '/bin/ffmpeg$' <<< "$listing"; then
+            echo "::error::$archive unexpectedly bundles ffmpeg"
             exit 1
           fi
         done

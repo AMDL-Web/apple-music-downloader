@@ -367,8 +367,8 @@ marks it missing. Each download of a record is a run, which the API calls a job:
 
 | Route | What it does |
 | --- | --- |
-| `GET /library/albums`, `GET /library/playlists`, `GET /library/music-videos` | List records: `state` (`none`, `partial`, `complete`), `flag` (`failed`, `given_up`, `missing`, `waiting`, `paused`, `unresolved`), `source`, `q`, `sort` (`added`, `name`, `artist`, `release`, `activity`), `limit` (max 500), `offset` |
-| `GET /library/albums/{id}`, `GET /library/playlists/{id}`, `GET /library/music-videos/{id}` | One record with `sources`, `in_apple_library`, `last_checked_at` and `tracks`, each with its `files` |
+| `GET /library/albums`, `GET /library/playlists` | List records: `state` (`none`, `partial`, `complete`), `flag` (`failed`, `given_up`, `missing`, `waiting`, `paused`, `unresolved`), `source`, `q`, `sort` (`added`, `name`, `artist`, `release`, `activity`), `limit` (max 500), `offset` |
+| `GET /library/albums/{id}`, `GET /library/playlists/{id}` | One record with `sources`, `in_apple_library`, `last_checked_at` and `tracks`, each with its `files` |
 | `GET /library/summary` | Records per state and flag, pending adds, the last check |
 | `POST /library/add` | `POST /downloads` plus `codecs` and `now` (`include` works on both) |
 | `POST /library/{kind}/{id}/download` | Queue the record's run now; `{codec}` adds another quality, `{now: true}` puts the run first |
@@ -379,13 +379,7 @@ marks it missing. Each download of a record is a run, which the API calls a job:
 | `GET /library/pending`, `DELETE /library/pending/{id}`, `POST /library/pending/{id}/retry` | Adds waiting for a catalog read |
 | `POST /library/check`, `GET /library/check` | Check the stored files on disk |
 
-`{kind}` is `albums`, `playlists`, or `music-videos`; another value is `404 resource_not_found`.
-
-Music video records include an optional `file` summary of the saved main file
-(`quality_label`, `codec`, `file_size` in bytes and the producing `last_job_id`).
-Missing fields mean unknown,
-not the requested download quality. This also applies to `resource_updated`
-and the `resource` marks on search results and link lookups.
+`{kind}` is `albums` or `playlists`; another value is `404 resource_not_found`.
 
 ```bash
 curl 'http://localhost:18080/api/v1/library/albums?flag=given_up,missing&sort=name'
@@ -817,7 +811,7 @@ media-user-token; the token is never echoed.
 | --- | --- |
 | `url` missing, unknown body field | `400 invalid_request` |
 | Not an Apple Music link the backend parses | `400 invalid_request` |
-| A live radio station | `400 invalid_request`, `details.link` |
+| A music video or a live radio station | `400 invalid_request`, `details.link` |
 | Apple has no resource with the link's id (its 404) | `404 catalog_not_found`, `details.link` |
 | The catalog read fails otherwise | `502 upstream_error`, `details.link` |
 | No answer within 15 seconds | `504 upstream_timeout`, `details.link` |
@@ -853,13 +847,13 @@ curl 'http://localhost:18080/api/v1/search?term=Taylor+Swift&storefront=us&limit
    "url":"https://music.apple.com/us/artist/taylor-swift/159260351","genre":"Pop", …}]}}
 ```
 
-Searches the Apple Music catalog for songs, albums, playlists, artists and music videos, one page per group in
+Searches the Apple Music catalog for songs, albums, playlists and artists, one page per group in
 Apple's relevance order. Nothing is downloaded and no job is created.
 
 | Parameter | Meaning |
 | --- | --- |
 | `term` | Required. Runs of white space count as one space; at most 200 characters. |
-| `types` | A subset of `songs`, `albums`, `playlists`, `artists`, `music-videos`, comma-separated or repeated; default all five. Groups come back in that order whatever order is given. |
+| `types` | A subset of `songs`, `albums`, `playlists`, `artists`, comma-separated or repeated; default all four. Groups come back in that order whatever order is given. |
 | `storefront` | A two-letter storefront code, normally one a logged-in account serves (`GET /accounts` lists their `region`); each hit's `url` carries it. Default `default_storefront` from `GET /system`. |
 | `limit`, `offset` | Hits per group, 1-50 (default 10), and where each group's page starts (default 0). |
 
@@ -1297,20 +1291,26 @@ never claims `false`, since a hit may sit past the cap.
 
 ## Player
 
-The `/api/v1/player/*` routes form the thin playback control plane backing
-desktop **Remote server** mode and the browser Beta WASM console (`/wasm/`).
-They are registered in [`internal/api/openapi.yaml`](../internal/api/openapi.yaml)
-and intentionally omitted from CLI and MCP capabilities. When playback is not
-enabled on a server instance, every route below returns
-`503 feature_unavailable`.
+Remote desktop and the Wasm console use **POST `/api/v1/rpc/player`**. Send
+one JSON object per call, for example
+`{"method":"lyrics","params":{"song_id":"12345","lang":"ja"}}`. A successful
+call returns HTTP 200 with the same `method` and its typed `result`. Failures use
+the usual HTTP status and [error envelope](#errors), not a successful RPC
+reply. An unavailable player returns `503 feature_unavailable`.
 
-| Method & path | Purpose |
-| --- | --- |
-| `POST /api/v1/player/resolve` | Resolve a catalog `song_id` into a direct Apple Music HLS manifest + FairPlay key material (`media_url`, `init_range`, `segments`, `keys`) for direct client-to-CDN fetching and local decryption. Respects `slot` (exact per-track rendition override), `level`, `policy`, `atmos`, `ahead`, and `refresh`. The server acts strictly as a stateless control plane and never serves or relays audio bytes. |
-| `POST /api/v1/player/video/resolve` | Resolve `video_id` with optional `storefront` and `quality`. Set `enhanced: true` for split-track HLS (`hls.video`, `hls.audio`), optionally restricting codecs with `avc_only` and `aac_only`. Clients fetch each track's init and segments directly from the CDN. Classic and official previews use `media_url`; `preview: true` skips full playback. Explicit `2160p` never falls back to Classic. Do not cache or log the response. |
-| `GET /api/v1/player/songs/{song_id}/streams` | List the concrete playable online audio renditions advertised by Apple Music for `song_id` (excluding standalone `ec-3`/`ac-3`). |
-| `GET /api/v1/player/songs/{song_id}/lyrics` | Return parsed timed lyrics (`?lang=` optional), preferring adjacent local `.ttml` / `.lrc` files before falling back to the catalog. |
-| `GET /api/v1/player/songs/{song_id}/credits` | Resolve clickable catalog artist and album links for a song (`?storefront=` optional). |
-| `GET /api/v1/player/songs/{song_id}/motion` | Resolve the animated cover HLS master URL for a song (`?storefront=` optional). |
-| `POST /api/v1/player/activity` | Record an opt-in Apple Music listening history event (`kind`: `start`, `end`, or `seek`). |
-| `DELETE /api/v1/player/activity` | Revoke queued listening history reports when the user turns off listening history. |
+| Method | Parameters | Result |
+| --- | --- | --- |
+| `resolve` | `song_id`, optional `account`, `storefront`, `slot`, `level`, `policy`, `atmos`, `ahead`, `refresh` | Playback manifest and rendition metadata |
+| `resolveVideo` | `video_id`, optional `account`, `storefront`, `quality`, `preview`, `enhanced`, `avc_only`, `aac_only`, `discover_only` | Direct CDN enhanced HLS (`hls.video`/`hls.audio`), Classic MP4, or preview playback plan (explicit `2160p` never falls back to Classic; do not cache or log) |
+| `streams` | `song_id` | Array of playable renditions |
+| `lyrics` | `song_id`, optional `lang`, `ahead` | Array of resolved lines, local sidecars first |
+| `credits` | `song_id`, optional `storefront` | Artist and album links |
+| `motion` | `song_id`, optional `storefront` | Motion artwork URL or an empty string |
+| `recordActivity` | Opt-in history event (`start`, `end`, or `seek`) | `{}` |
+| `revokeActivity` | `{}` | `{}` after canceling queued and in-flight reports |
+
+`ahead: true` marks speculative work as background with no extra retries.
+The [RPC contract](../internal/playerrpc) is shared by both clients and the
+backend; [OpenAPI](../internal/api/openapi.yaml) documents the wire shapes.
+The old per-operation routes are gone. There is no fallback transport or
+audio relay, and the RPC is not exposed through the CLI or MCP.

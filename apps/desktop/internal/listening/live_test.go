@@ -17,12 +17,12 @@ import (
 	"amdl/internal/mvstream"
 )
 
-// Opt-in native smoke: a freshly built component and an isolated copy of
+// Opt-in native smoke: the embedded player and an isolated copy of
 // an existing subscription. No login, provisioning, or library writes.
 func TestLivePlayer(t *testing.T) {
-	exe, account, id := os.Getenv("AMDL_PLAYER_EXE"), os.Getenv("AMDL_PLAYER_ACCOUNT"), os.Getenv("AMDL_PLAYER_SONG")
-	if exe == "" || account == "" || id == "" {
-		t.Skip("set AMDL_PLAYER_EXE, AMDL_PLAYER_ACCOUNT and AMDL_PLAYER_SONG for real output")
+	account, id := os.Getenv("AMDL_PLAYER_ACCOUNT"), os.Getenv("AMDL_PLAYER_SONG")
+	if account == "" || id == "" {
+		t.Skip("set AMDL_PLAYER_ACCOUNT and AMDL_PLAYER_SONG for real output")
 	}
 	dirs := isolatedPlayerDirs(t, account)
 	var lib Library
@@ -36,7 +36,7 @@ func TestLivePlayer(t *testing.T) {
 	commands := make(chan Command, 4)
 	step := 0
 	lyrics := make(chan int, 1)
-	err = lib.Play(ctx, exe, Start{IDs: []string{id}, Cache: filepath.Join(dirs.Cache, "audio"), Volume: 0.01}, Controls{Commands: commands}, func(st Status) {
+	err = lib.Play(ctx, Start{IDs: []string{id}, Cache: filepath.Join(dirs.Cache, "audio"), Volume: 0.01}, Controls{Commands: commands}, func(st Status) {
 		if st.Failure != "" {
 			t.Errorf("play: %s", st.Failure)
 			cancel()
@@ -143,14 +143,14 @@ func TestLiveEnhancedVideo(t *testing.T) {
 	}
 	if len(rv.Available) > 2 {
 		req.Quality = rv.Available[1]
-		mid, err := c.ResolvePlayerVideo(ctx, req)
+		mid, err := c.Player().ResolveVideo(ctx, req)
 		if err != nil || mid.Quality != req.Quality || !slices.Contains(mid.Available, rv.Quality) {
 			t.Fatalf("remote switch: quality=%s tiers=%v err=%v", mid.Quality, mid.Available, err)
 		}
 		t.Logf("remote: %s %s, tiers %v", mid.Protocol, mid.Quality, mid.Available)
 	}
 	req.Quality = rv.Available[len(rv.Available)-1]
-	res, err := c.ResolvePlayerVideo(ctx, req)
+	res, err := c.Player().ResolveVideo(ctx, req)
 	if err != nil || res.HLS == nil || res.Quality != req.Quality || !slices.Contains(res.Available, rv.Quality) {
 		t.Fatalf("remote switch: quality=%s tiers=%v err=%v", res.Quality, res.Available, err)
 	}

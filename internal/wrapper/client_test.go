@@ -722,3 +722,49 @@ func TestPlaybackTracksSelectionAndCooldownWithoutPolling(t *testing.T) {
 		t.Fatalf("disabled: %q %v", id, retry)
 	}
 }
+
+func TestLocalPlaybackAccountForPrefersAccountAndStorefront(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	c := &Client{nowFn: func() time.Time { return now }, localAccountsFn: func() []amcore.AccountInfo {
+		return []amcore.AccountInfo{
+			{ID: "cn-default", Region: "cn", Ready: true},
+			{ID: "jp-main", Region: "jp", Ready: true},
+			{ID: "jp-alt", Region: "jp", Ready: true},
+		}
+	}}
+	c.SetAccountOrder([]string{"cn-default", "jp-main", "jp-alt"})
+
+	// Empty selector keeps default priority order.
+	if got, until := c.LocalPlaybackAccountFor("", ""); got != "cn-default" || !until.IsZero() {
+		t.Fatalf("default: got=%q until=%v, want cn-default", got, until)
+	}
+	// Storefront selects matching region even when another region is default.
+	if got, until := c.LocalPlaybackAccountFor("", "JP"); got != "jp-main" || !until.IsZero() {
+		t.Fatalf("storefront jp: got=%q until=%v, want jp-main", got, until)
+	}
+	// Explicit account selects that account ahead of same-region siblings.
+	if got, until := c.LocalPlaybackAccountFor("jp-alt", "jp"); got != "jp-alt" || !until.IsZero() {
+		t.Fatalf("explicit jp-alt: got=%q until=%v, want jp-alt", got, until)
+	}
+	// Unknown storefront falls back to the default eligible account.
+	if got, until := c.LocalPlaybackAccountFor("", "us"); got != "cn-default" || !until.IsZero() {
+		t.Fatalf("fallback us: got=%q until=%v, want cn-default", got, until)
+	}
+	// Cooldown on preferred account fails over within storefront first and reports retry.
+	c.observeError(t.Context(), "jp-main", amcore.ErrDeviceLimitReached)
+	if got, until := c.LocalPlaybackAccountFor("jp-main", ""); got != "jp-alt" || !until.Equal(now.Add(deviceLimitCooldown)) {
+		t.Fatalf("jp-main cooldown failover: got=%q until=%v, want jp-alt with cooldown", got, until)
+	}
+	// Disabling both JP accounts falls back to CN and never returns a disabled account.
+	c.SetSchedulingExcluded([]string{"jp-main", "jp-alt"})
+	if got, until := c.LocalPlaybackAccountFor("jp-main", "jp"); got != "cn-default" || !until.IsZero() {
+		t.Fatalf("disabled jp fallback: got=%q until=%v, want cn-default", got, until)
+	}
+	// Re-enabling JP after cooldown restores jp-main.
+	c.SetSchedulingExcluded(nil)
+	now = now.Add(deviceLimitCooldown)
+	if got, until := c.LocalPlaybackAccountFor("", "jp"); got != "jp-main" || !until.IsZero() {
+		t.Fatalf("recovered jp: got=%q until=%v, want jp-main", got, until)
+	}
+}

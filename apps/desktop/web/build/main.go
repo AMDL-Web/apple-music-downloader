@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/SyngUp/amcore-hiro-go/player/audio"
 	"github.com/egoist/mygo/wasm"
 
 	"amdl/internal/browsernet"
@@ -205,10 +206,7 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	}
 	artworkWorkerFile := hashedName("artwork-worker", ".js", artworkWorkerBytes)
 
-	workletJSBytes, err := pageAssets.ReadFile("page/pcm-worklet.js")
-	if err != nil {
-		return err
-	}
+	workletJSBytes := []byte(audio.BrowserWorklet())
 	workletJSFile := hashedName("pcm-worklet", ".js", workletJSBytes)
 
 	iconBytes, err := os.ReadFile(filepath.Join(root, "apps", "desktop", "icon.png"))

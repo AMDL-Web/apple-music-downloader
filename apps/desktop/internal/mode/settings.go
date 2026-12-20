@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 )
 
 // Kind names a mode.
@@ -46,7 +46,7 @@ type Settings struct {
 	// default four-digit year (YYYY) to the dot-separated full date (YYYY.MM.DD).
 	ReleaseDateFull bool `json:"release_date_full,omitempty"`
 	// Preferences for the separately installed native audio component.
-	playeripc.AudioPreferences
+	playerstate.AudioPreferences
 	LyricDetail string `json:"player_lyric_detail,omitempty"`
 	// QualityMenu stores comma-separated pinned stream slots for the player
 	// quality popover in display order (kept as a comparable string so Settings
@@ -243,7 +243,7 @@ func (l *LegacyWrapper) HasAnything() bool {
 func DefaultSettings() Settings {
 	return Settings{
 		KeepAwake: true, Notify: true, Theme: "system", AutoCheckUpdates: true,
-		AudioPreferences: playeripc.AudioPreferences{SoundCheck: true},
+		AudioPreferences: playerstate.AudioPreferences{SoundCheck: true},
 	}
 }
 
@@ -264,7 +264,7 @@ func LoadSettings(dir string) (Settings, error) {
 		s.LyricDetail = ""
 	}
 	if strings.TrimSpace(s.QualityMenu) != "" {
-		s.QualityMenu = playeripc.EncodeQualityMenu(playeripc.NormalizeQualityMenu(s.QualityMenu))
+		s.QualityMenu = playerstate.EncodeQualityMenu(playerstate.NormalizeQualityMenu(s.QualityMenu))
 	}
 	return s, err
 }

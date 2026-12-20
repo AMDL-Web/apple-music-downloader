@@ -241,7 +241,8 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	for range 20 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	queueImg := tt.Image()
+	panel := image.Rect(892, 142, 908, 508)
+	queueImg := testRegion(t, tt, panel)
 	qTop := queueImg.RGBAAt(900, 150)
 	qBot := queueImg.RGBAAt(900, 500)
 	if qTop.B < 140 || qBot.B < 180 {
@@ -268,7 +269,7 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	for range 45 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	growImg := tt.Image()
+	growImg := testRegion(t, tt, panel)
 	growTop := growImg.RGBAAt(900, 150)
 	growBot := growImg.RGBAAt(900, 500)
 	if growTop.B < 130 {
@@ -283,7 +284,8 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	for range 45 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	if backPx := tt.Image().RGBAAt(900, 500); backPx.B < 180 {
+	lowerPanel := func() color.RGBA { return testPixel(t, tt, 900, 500) }
+	if backPx := lowerPanel(); backPx.B < 180 {
 		t.Fatalf("Queue after Album(row) Back lost wallpaper: %v", backPx)
 	}
 
@@ -292,14 +294,13 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	a.openingFrom(heroFrom(hero))
 	a.OpenJob(hero.ID)
 	var minHeroBotB uint8 = 255
-	for i := range 45 {
+	for range 45 {
 		tt.Advance(16 * time.Millisecond)
-		if px := tt.Image().RGBAAt(900, 500); px.B < minHeroBotB {
+		if px := lowerPanel(); px.B < minHeroBotB {
 			minHeroBotB = px.B
 		}
-		_ = i
 	}
-	heroSettledBot := tt.Image().RGBAAt(900, 500)
+	heroSettledBot := lowerPanel()
 	if minHeroBotB+15 < heroSettledBot.B {
 		t.Fatalf("Album(hero) lower panel flashed darker mid-flight (min B=%d) than settled (B=%d)", minHeroBotB, heroSettledBot.B)
 	}
@@ -308,7 +309,7 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	}
 	a.Back()
 	tt.Advance(16 * time.Millisecond)
-	backStartBot := tt.Image().RGBAAt(900, 500)
+	backStartBot := lowerPanel()
 	if backStartBot.B+15 < heroSettledBot.B {
 		t.Fatalf("Album(hero) Back frame 0 flashed darker (%v) than settled (%v)", backStartBot, heroSettledBot)
 	}
@@ -1018,15 +1019,14 @@ func TestWallpaperSkeletonPlaceholdersStayTranslucent(t *testing.T) {
 			deadline := time.Now().Add(4 * time.Second)
 			for time.Now().Before(deadline) {
 				tt.Advance(40 * time.Millisecond)
-				px := tt.Image().RGBAAt(260, 40)
+				px := testPixel(t, tt, 260, 40)
 				if int(px.R)-int(px.B) > 60 {
 					break
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
 			tt.Advance(200 * time.Millisecond)
-			img := tt.Image()
-			wallPx := img.RGBAAt(260, 40)
+			wallPx := testPixel(t, tt, 260, 40)
 			wallChroma := int(wallPx.R) - int(wallPx.B)
 			if wallChroma <= 60 {
 				t.Fatalf("red wallpaper failed to load: px=%v", wallPx)
@@ -1036,7 +1036,7 @@ func TestWallpaperSkeletonPlaceholdersStayTranslucent(t *testing.T) {
 			// the 48px cover slot, in the empty right portion of the 1st song card
 			// at x~540, y~600). With opaque/85% Raise, wallChroma would collapse to
 			// < 20% of wallPx; with translucent Wash it stays > 75%.
-			songCardPx := img.RGBAAt(540, 600)
+			songCardPx := testPixel(t, tt, 540, 600)
 			songChroma := int(songCardPx.R) - int(songCardPx.B)
 			if songChroma*100 < wallChroma*70 {
 				t.Fatalf("song skeleton card crushed wallpaper chroma (%s): wall=%v (R-B=%d), songCard=%v (R-B=%d)",
@@ -1050,9 +1050,8 @@ func TestWallpaperSkeletonPlaceholdersStayTranslucent(t *testing.T) {
 			a.GoSettings("quality")
 			a.Sync()
 			tt.Advance(200 * time.Millisecond)
-			setImg := tt.Image()
 			// Right side inside the first Settings loading card (empty padding area).
-			setCardPx := setImg.RGBAAt(980, 220)
+			setCardPx := testPixel(t, tt, 980, 220)
 			setChroma := int(setCardPx.R) - int(setCardPx.B)
 			if setChroma*100 < wallChroma*70 {
 				t.Fatalf("settings loading card crushed wallpaper chroma (%s): wall=%v (R-B=%d), setCard=%v (R-B=%d)",
@@ -1164,7 +1163,7 @@ func TestWallpaperLowerPanelCohesiveOpenCloseCurves(t *testing.T) {
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Advance(40 * time.Millisecond)
-		if tt.Image().RGBAAt(260, 40).B > 120 {
+		if testPixel(t, tt, 260, 40).B > 120 {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -1197,8 +1196,8 @@ func TestWallpaperLowerPanelCohesiveOpenCloseCurves(t *testing.T) {
 		if !ok || lr.H < 250 {
 			continue
 		}
-		im := tt.Image()
 		// Sample empty right side x=1100 near top of lower vs deep inside body.
+		im := testRegion(t, tt, image.Rect(1092, int(lr.Y), 1108, int(lr.Y)+228))
 		topPx := im.RGBAAt(1100, int(lr.Y)+4)
 		bodyPx := im.RGBAAt(1100, int(lr.Y)+220)
 		if int(topPx.B) > int(bodyPx.B)+4 {
@@ -1218,7 +1217,7 @@ func TestWallpaperLowerPanelCohesiveOpenCloseCurves(t *testing.T) {
 	if !ok {
 		t.Fatalf("settled lower panel not found")
 	}
-	settled := tt.Image()
+	settled := testRegion(t, tt, image.Rect(1092, int(lr.Y), 1108, int(lr.Y)+228))
 	topSettled := settled.RGBAAt(1100, int(lr.Y)+6)
 	bodySettled := settled.RGBAAt(1100, int(lr.Y)+220)
 	diff := int(topSettled.B) - int(bodySettled.B)

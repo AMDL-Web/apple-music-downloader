@@ -5,8 +5,7 @@ import (
 
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
 
-	"amdl/apps/desktop/internal/playeripc"
-	"amdl/internal/client"
+	"amdl/apps/desktop/internal/playerstate"
 )
 
 const DefaultVolume = 0.65
@@ -24,6 +23,7 @@ type Track struct {
 	ID, Title, Artist, Album, Cover string
 	Background, Motion              string
 	ArtistID, AlbumID, Storefront   string
+	Account                         string
 	Duration                        time.Duration
 	Origin                          Origin
 	IsVideo                         bool
@@ -34,29 +34,8 @@ type Track struct {
 type Line = lyrics.ResolvedLine
 
 type (
-	Origin  = playeripc.Origin
-	Start   = playeripc.Start
-	Status  = playeripc.Status
-	Command = playeripc.Command
+	Origin  = playerstate.Origin
+	Start   = playerstate.Start
+	Status  = playerstate.Status
+	Command = playerstate.Command
 )
-
-// RemoteContainer converts a playback origin into the wire container sent to
-// POST /api/v1/player/activity, returning nil for containerless plays.
-func RemoteContainer(o Origin) *client.PlayerActivityContainer {
-	switch o.Kind {
-	case OriginAlbum, OriginStation:
-		if o.ID == "" {
-			return nil
-		}
-		return &client.PlayerActivityContainer{Kind: o.Kind, ID: o.ID}
-	case OriginPlaylist:
-		if o.ID == "" && o.CatalogID == "" {
-			return nil
-		}
-		return &client.PlayerActivityContainer{Kind: o.Kind, ID: o.ID, CatalogID: o.CatalogID, Version: o.Version}
-	case OriginArtist:
-		return &client.PlayerActivityContainer{Kind: o.Kind, ID: o.ID}
-	default:
-		return nil
-	}
-}

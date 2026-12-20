@@ -27,6 +27,9 @@ inputs:
       (push to main, workflow_dispatch, schedule); true always saves; false
       restores only (zero post-job upload overhead).
     default: auto
+  build-cache:
+    description: Set to false to skip both restore and save of GOCACHE (modules and extra paths are independent).
+    default: 'true'
   mod-scope:
     description: >-
       Module cache scope. Defaults to root (go.sum); secondary Go modules such
@@ -41,6 +44,14 @@ inputs:
       Optional newline-separated extra directories to cache separately from
       GOCACHE (for example ~/.cache/staticcheck).
     default: ''
+
+outputs:
+  restored-module-key:
+    description: Actual module key matched in restore-only mode, including fallback matches.
+    value: ${{ steps.modules.outputs.cache-matched-key }}
+  restored-build-key:
+    description: Actual build key matched in restore-only mode, including fallback matches.
+    value: ${{ steps.build.outputs.cache-matched-key }}
 
 runs:
   using: composite
@@ -58,12 +69,14 @@ runs:
         SAVE_INPUT: ${{ inputs.save }}
         EVENT_NAME: ${{ github.event_name }}
         MOD_SUM_PATH: ${{ inputs.mod-sum-path }}
+        BUILD_FAMILY: ${{ inputs.name }}
+        BUILD_SCOPE: ${{ inputs.scope || github.job }}
       run: |
         set -eu
         gomodcache=$(go env GOMODCACHE)
         gocache=$(go env GOCACHE)
         goversion=$(go env GOVERSION)
-        day=$(date -u +%Y-%m-%d)
+        read -r day week <<< "$(date -u '+%Y-%m-%d %G-W%V')"
 
         if [ "$SAVE_INPUT" = "true" ]; then
           should_save=true
@@ -88,6 +101,7 @@ runs:
           echo "day=$day"
           echo "mod_hash=$mod_hash"
           echo "should_save=$should_save"
+          bash "$GITHUB_ACTION_PATH/build-keys.sh" "$goversion" "$mod_hash" "$day" "$week" "$should_save"
         } >> "$GITHUB_OUTPUT"
 
     - name: Cache Go modules
@@ -100,6 +114,7 @@ runs:
           go-mod-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.mod-scope }}-
 
     - name: Restore Go modules
+      id: modules
       if: steps.meta.outputs.should_save != 'true'
       uses: actions/cache/restore@v6
       with:
@@ -109,26 +124,21 @@ runs:
           go-mod-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.mod-scope }}-
 
     - name: Cache Go build
-      if: steps.meta.outputs.should_save == 'true'
+      if: inputs.build-cache != 'false' && steps.meta.outputs.should_save == 'true'
       uses: actions/cache@v6
       with:
         path: ${{ steps.meta.outputs.gocache }}
-        key: go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-${{ steps.meta.outputs.day }}
-        restore-keys: |
-          go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-
-          go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-
-          go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-
+        key: ${{ steps.meta.outputs.build_key }}
+        restore-keys: ${{ steps.meta.outputs.build_restore_keys }}
 
     - name: Restore Go build
-      if: steps.meta.outputs.should_save != 'true'
+      id: build
+      if: inputs.build-cache != 'false' && steps.meta.outputs.should_save != 'true'
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.meta.outputs.gocache }}
-        key: go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-${{ steps.meta.outputs.day }}
-        restore-keys: |
-          go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-
-          go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-
-          go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-
+        key: ${{ steps.meta.outputs.build_key }}
+        restore-keys: ${{ steps.meta.outputs.build_restore_keys }}
 
     - name: Cache extra Go tool directories
       if: inputs.extra-cache-paths != '' && steps.meta.outputs.should_save == 'true'

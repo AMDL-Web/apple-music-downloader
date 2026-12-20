@@ -294,3 +294,21 @@ func TestLibraryPlaylistPreservesTrackArt(t *testing.T) {
 		t.Fatalf("playlist flattened track artwork: %+v", a)
 	}
 }
+
+func TestOpenAlbumFromInfersStorefrontFromAccount(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	offlineClient(t, s)
+	s.Server.Accounts = []client.Account{
+		{ID: "cn-default", Region: "cn", Default: true, Enabled: true},
+		{ID: "jp-library", Region: "jp", Enabled: true},
+	}
+	s.OpenAlbumFrom(client.SearchHit{Type: "playlist", ID: "p.fav", Name: "Favourites"}, PageSource{Playlist: "p.fav", Account: "jp-library"})
+	if s.Search.Album.Storefront != "jp" {
+		t.Fatalf("playlist Storefront = %q, want jp", s.Search.Album.Storefront)
+	}
+	s.OpenAlbumFrom(client.SearchHit{Type: "album", ID: "1802004324", Name: "JP Album"}, PageSource{Account: "jp-library"})
+	if s.Search.Album.Storefront != "jp" {
+		t.Fatalf("url-less album Storefront = %q, want jp", s.Search.Album.Storefront)
+	}
+}

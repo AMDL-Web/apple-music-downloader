@@ -28,7 +28,7 @@ func (a *App) loadBrowserRemote() {
 		a.settings.AudioPreferences = prefs
 		a.settings.LyricDetail = lyricDetail
 		a.settings.QualityMenu = qualityMenu
-		a.setInitialPlayerVolume(vol)
+		a.setPlayerVolume(vol)
 	}
 	a.settings.ReleaseDateFull = loadBrowserReleaseDateFull()
 	if a.opts.BrowserStandalone {

@@ -32,11 +32,14 @@ persist under `./data/db/` alongside the SQLite database.
 > `POST /api/v1/system/wasm/install`) downloads the version-matched
 > `amdl-wasm_<version>.tar.gz` and `SHA256SUMS` from GitHub Releases (requires outbound
 > HTTPS access to GitHub from the container) and persists the verified bundle under
-> `./data/db/wasm/` across restarts and upgrades.
+> `./data/db/wasm/` across restarts and upgrades. The bundle includes the same
+> [playback engine](install.md#built-in-playback) as Desktop. Both remote clients
+> use [POST `/api/v1/rpc/player`](api.md#player) and stream audio directly from
+> Apple’s CDN. The desktop app can connect without installing the WASM bundle.
 
-Image tags follow the release version **without the leading `v`** — stable `v2.6.3`
-publishes `2.6.3`, `2.6`, and `latest`; prereleases/RCs such as `v2.6.3-rc.1` publish
-only `:2.6.3-rc.1` (and `:2.6.3-rc.1-allinone`) and never move `:latest`. Pin a version
+Image tags follow the release version **without the leading `v`** — stable `v2.6.4`
+publishes `2.6.4`, `2.6`, and `latest`; prereleases/RCs such as `v2.6.4-rc.1` publish
+only `:2.6.4-rc.1` (and `:2.6.4-rc.1-allinone`) and never move `:latest`. Pin a version
 by replacing `:latest` in the compose file with the exact tag (no `v` prefix).
 
 > Anonymous pulls need the GHCR package to be public. This repository's is. If you fork
@@ -489,20 +492,26 @@ wrapper container, sidecar, QEMU VM, `/dev/kvm`, or Linux user namespaces are ne
 Releases are cut from `main` by running the `Release` workflow manually
 (`workflow_dispatch`) with an explicit version (e.g. `v2.2.0` or `v2.2.0-rc.3`):
 
-- **Stable releases** reuse CI when the exact release commit already has a
-  completed full GitHub Actions CI pass (`Build and test`, `Build and checks`,
-  `Tests`, and all 4 `Race detector` shards) with zero failures (or run the full
-  parallel CI gate with the 4-shard race detector otherwise, including after
-  light-only commits or when `run_gates=true`), run CLI cross-builds and full
+- **Stable releases** reuse completed full push CI on the exact commit on
+  `main`, or call the same full CI workflow alongside packaging (including
+  after light-only changes or with `run_gates=true`). Full push CI includes
+  native Windows tests. Failed, cancelled or unverifiable CI stops the
+  release before packaging. A final check after
+  draft uploads blocks publication for failed, cancelled, unknown or still
+  pending push CI. Resolve the underlying CI failure and retry the release
+  with the same version and SHA to reuse a matching draft. Stable releases
+  always run CLI cross-builds and full
   6-platform desktop packaging from the selected commit, verify all binaries,
   installers, and signed update manifests on a draft release before publishing
   atomically, and then cascade into `Docker Publish`.
-- **Prereleases / RCs** fast-track directly from `main` with no prep PR needed:
+- **Prereleases / RCs** dispatch directly from `main` with no prep PR needed:
   by default (`run_gates=auto`, `publish_docker=auto`, `full_desktop_matrix=auto`),
-  they skip duplicate CI gates, Docker image publishing (opt in with
-  `run_gates=true` or `publish_docker=true`, or trigger `Docker Publish` manually
-  against the tag), and desktop delta patch generation (`updates.deltas = 0` in
-  `apps/desktop/mygo.config.ts`), and narrow desktop packaging to
+  they use the stable CI policy. Only an explicit `run_gates=false` permits
+  fast-tracking light, missing or pending push CI; it does not override failures.
+  RCs publish a versioned Docker image by default without moving `latest`
+  or the major.minor tag. Set `publish_docker=false` to skip the image.
+  RCs skip desktop delta patch generation (`updates.deltas = 0` in
+  `apps/desktop/mygo.config.ts`) and narrow desktop packaging to
   `linux/amd64`, `windows/amd64`, and `darwin/arm64` (opt in to the full
   6-platform desktop matrix with `full_desktop_matrix=true`; full signed update
   archives and `update-<os>-<arch>.json` manifests for the built targets are still
@@ -524,8 +533,10 @@ back to generating a changelog from commits via
 `.github/scripts/generate-changelog.js`. In every case,
 `render-release-notes.mjs` injects cleanly separated English and Simplified Chinese packages & install sections (inside `## English` / `## 简体中文` for curated bilingual notes, or at the bottom otherwise, omitting the Docker image row when `publish_docker` is disabled).
 
-`Docker Publish` builds linux/amd64 + linux/arm64 for `deploy/server/Dockerfile` and pushes
-to `ghcr.io/amdl-web/apple-music-downloader` with tags `{version}`, `{major}.{minor}`
+`Docker Publish` packages the release's linux/amd64 and linux/arm64 CLI binaries
+using `deploy/server/Dockerfile.prebuilt`. Standalone runs build from source
+using `deploy/server/Dockerfile`. Stable releases push to
+`ghcr.io/amdl-web/apple-music-downloader` with tags `{version}`, `{major}.{minor}`
 and, conditionally, `latest` — plus the backwards-compatible `{version}-allinone`,
 `{major}.{minor}-allinone`, and `latest-allinone` aliases pointing to the same pure-Go
 multi-arch image. It can also be dispatched manually against an existing tag

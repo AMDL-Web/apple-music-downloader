@@ -135,10 +135,10 @@ func (l *Library) ResolveVideo(parent context.Context, req mvstream.Request) (Re
 	if rb := l.acquireRemote(); rb != nil {
 		defer rb.users.Done()
 		defer context.AfterFunc(rb.ctx, cancel)()
-		if rb.client == nil {
-			return ResolvedVideo{}, &VideoError{Category: "play", Err: errors.New("remote client unavailable")}
+		if rb.player == nil {
+			return ResolvedVideo{}, &VideoError{Category: "play", Err: errors.New("remote player RPC unavailable")}
 		}
-		res, err := rb.client.ResolvePlayerVideo(ctx, req)
+		res, err := rb.player.ResolveVideo(ctx, req)
 		return mapVideoResult(res, rb.directHTTP, err)
 	}
 	b := l.acquire()

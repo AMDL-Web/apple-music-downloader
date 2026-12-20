@@ -1,4 +1,5 @@
 import { connect } from "cloudflare:sockets";
+import { isAllowed } from "./destination";
 
 const INITIAL_BUFFER_SIZE = 128;
 const MAX_CONCURRENT_STREAMS = 24;
@@ -20,15 +21,7 @@ const CLOSE_UNREACHABLE = 0x42;
 const CLOSE_TIMEOUT = 0x43;
 const CLOSE_BLOCKED = 0x47;
 
-const ALLOWED_SUFFIXES = [".apple.com"];
 const ALLOWED_PATHS = new Set(["/", "/wisp", "/wisp/"]);
-
-function isAllowed(host: string, port: number): boolean {
-	if (port !== 443) return false;
-	const h = host.trim().toLowerCase();
-	if (!h || h.length > 253 || /[\s/@:]/.test(h)) return false;
-	return ALLOWED_SUFFIXES.some((s) => h.endsWith(s));
-}
 
 function packet(type: number, streamId: number, payload: Uint8Array): Uint8Array {
 	const out = new Uint8Array(5 + payload.byteLength);
@@ -143,7 +136,7 @@ export default {
 					payload.byteOffset,
 					payload.byteLength,
 				).getUint16(1, true);
-				const host = new TextDecoder().decode(payload.subarray(3));
+				const host = new TextDecoder().decode(payload.subarray(3)).trim().toLowerCase();
 
 				if (streamType !== STREAM_TYPE_TCP) {
 					safeSend(packet(PACKET_CLOSE, streamId, new Uint8Array([CLOSE_INVALID])));

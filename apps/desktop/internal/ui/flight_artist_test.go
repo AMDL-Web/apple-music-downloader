@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -97,7 +99,7 @@ func TestLongArtistHeroTagsStayFullAndPageClampsArtist(t *testing.T) {
 	}
 
 	// Album page clamps long artist within content right padding (1280 - heroPad)
-	// whether the artist is a clickable ButtonBase (onArtist != nil) or plain Text.
+	// whether the artist is a link or plain text.
 	for _, clickable := range []bool{true, false} {
 		name := "plain_artist"
 		if clickable {
@@ -117,6 +119,7 @@ func TestLongArtistHeroTagsStayFullAndPageClampsArtist(t *testing.T) {
 			}
 			if clickable {
 				a.Store.Search.Album.Album.ArtistID = "1700000001"
+				a.Store.Search.Album.Album.ArtistCredits = []client.ArtistCredit{{ID: "1700000001", Name: longHeroArtist}}
 			}
 
 			tt := stillTester(a.View, 1280, 800)
@@ -172,6 +175,7 @@ func checkLongArtistFlight(t *testing.T, width, scale float32) {
 	a.Store.Search.Album.Album = client.Album{
 		ID: "1888043999", Title: longHeroTitle, ArtistName: longHeroArtist,
 		ArtistID: "1700000001", Storefront: "cn", TrackCount: 8, DiscCount: 1,
+		ArtistCredits: []client.ArtistCredit{{ID: "1700000001", Name: "B KOMACHI RUBY(CV: YURIE IGOMA)"}, {ID: "1700000002", Name: "ARIMA KANA(CV: MEGUMI HAN)"}, {ID: "1700000003", Name: "MEMCHO (CV: RUMI OKUBO)"}},
 	}
 
 	tt.Frame()
@@ -638,8 +642,15 @@ func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T
 		t.Fatalf("mid-flight scale should preserve fractional transform, got %+v", got)
 	}
 
-	// Integration check: Queue Hero -> Album Page -> Back with "MyGO!!!!!".
-	a, _ := newTestApp(remoteSettings())
+	// Exercise a resolved link: plain text alone cannot catch the window
+	// accent overriding the artist's ink when the copy leaves the queue.
+	credits := []client.ArtistCredit{{ID: "1600000002", Name: "MyGO!!!!!"}}
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"POST /api/v1/lookup": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.Lookup{Type: "album", ID: "1700000002", ArtistCredits: credits})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
 	a.Theme = "light"
 	a.PageMotion = true
 	a.FlatBackdrop = true
@@ -660,10 +671,13 @@ func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T
 	a.Store.Job("j-mygo").Items = []domain.JobItem{
 		{ID: "it-1", JobID: "j-mygo", Index: 1, Title: "跡暖空", AdamID: "t-1", Status: domain.ItemCompleted, Codec: "alac", BitDepth: 24, SampleRate: 96000, DurationMS: 220_000},
 	}
+	a.Sync()
 
 	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
 	tt.SetScale(1)
 	tt.SetDark(false)
+	waitForArtistLink(t, tt, "Open MyGO!!!!!")
 	for range 6 {
 		tt.Advance(20 * time.Millisecond)
 	}
@@ -678,7 +692,7 @@ func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T
 	a.Store.Search.Album.Status = store.SearchReady
 	a.Store.Search.Album.Album = client.Album{
 		ID: "1700000002", Title: "跡暖空", ArtistName: "MyGO!!!!!",
-		ArtistID: "1600000002", Storefront: "cn", TrackCount: 5, DiscCount: 1,
+		ArtistID: "1600000002", ArtistCredits: credits, Storefront: "cn", TrackCount: 5, DiscCount: 1,
 	}
 	a.Sync()
 

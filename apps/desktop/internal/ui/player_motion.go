@@ -265,6 +265,158 @@ func (a *App) deckVideo() func() *ui.VideoPlayer {
 	return ui.NewMemo(func() *ui.VideoPlayer { return a.motionPlayer(master.Get()) }).Get
 }
 
+var modeMotion = ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.CubicBezier(.28, .04, .21, 1)}
+
+// The glass circle reflects playback state, not hover. Keep it centered
+// on the fixed hit target while only the glyph moves.
+func modeKey(key string, on func() bool, press func(), glyph func(*ui.Animated)) ui.Element {
+	c := ui.Current()
+	selected := ui.NewAnimated(pick[float32](ui.Untrack(on), 1, 0), modeMotion)
+	ui.Watch(on, func(active, _ bool) {
+		selected.Animate(pick[float32](active, 1, 0), controlMotion(c, key, modeMotion))
+	})
+	b := transportKey(key, 36, press).Checked(on)
+	b.Children(func() {
+		ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+			s.Radius(radiusFull), deckGlass, ui.LiveOpacity(selected.Get))
+		// Keep hover and motion on the same SVG. Scaling a layer of moving
+		// children would resample it twice until their last frame.
+		ui.Box().Style(s.Width(18), s.Height(18),
+			s.TextColor(func() s.Color { return deckWhite.Alpha(lerp(.76, 1, selected.Get())) })).
+			Children(func() { glyph(selected) })
+	})
+	return b
+}
+
+func (p *Playback) shuffleKey() {
+	on := func() bool { return p.State.Get().Shuffle }
+	modeKey("shuffle", on, func() { p.Send("shuffle", onValue(!p.State.Peek().Shuffle)) }, func(selected *ui.Animated) {
+		// Separate the two paths briefly, then interlock them again.
+		for i, ic := range []*ui.SVG{icShuffleDown, icShuffleUp} {
+			ui.Icon(ic).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(18), transportHover(),
+				ui.LivePose(func() s.Transform {
+					t := selected.Get()
+					return s.Transform{X: float32(1-2*i) * 6 * t * (1 - t)}
+				}))
+		}
+	}).Label(locales.PlayerShuffle())
+}
+
+func (p *Playback) repeatKey() {
+	c := ui.Current()
+	repeat := func() int { return p.State.Get().Repeat }
+	one := func() bool { return repeat() == 1 }
+	// The arrows are symmetric every half turn. Retarget from the current
+	// angle on rapid cycles, without replacing the focused button or rotating 1.
+	turns := ui.NewAnimated(0, modeMotion)
+	ui.Watch(repeat, func(_, _ int) {
+		turns.Animate(turns.Target()+1, controlMotion(c, "Repeat", modeMotion))
+	})
+	modeKey("repeat", func() bool { return repeat() != 0 }, func() {
+		p.Send("repeat", float64((p.State.Peek().Repeat+2)%3))
+	}, func(selected *ui.Animated) {
+		mark := ui.AnimateTo(func() float32 { return pick[float32](one(), 1, 0) }, ctxSlowed(c, modeMotion))
+		arrows := ui.Box().Style(s.Width(18), s.Height(18), transportHover())
+		arrows.Draw(func(paint *ui.Painter, r ui.Rect) {
+			drawRepeat(paint, r, turns.Peek(), deckWhite.Alpha(lerp(.76, 1, selected.Peek())))
+		})
+		ui.Effect(func() { _ = turns.Get(); _ = selected.Get(); arrows.Repaint() })
+		ui.Icon(icRepeatOne).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(18), transportHover(),
+			ui.LiveOpacity(mark.Get), ui.LivePose(func() s.Transform { return s.Transform{Scale: lerp(.5, 1, mark.Get())} }))
+	}).Label(func() string { return pick(one(), locales.PlayerRepeatOne(), locales.PlayerRepeat()) })
+}
+
+// Rotate the path before rasterizing. A rotated bitmap changes sharpness
+// when the last frame switches back to an axis-aligned icon.
+func drawRepeat(p *ui.Painter, r ui.Rect, turns float32, ink s.Color) {
+	sin, cos := math.Sincos(math.Pi * float64(turns-float32(int(turns))))
+	center, scale := r.Center(), r.W/16
+	var path ui.Path
+	for _, k := range []float32{scale, -scale} {
+		at := func(x, y float32) (float32, float32) {
+			return center.X + k*(x*float32(cos)-y*float32(sin)), center.Y + k*(x*float32(sin)+y*float32(cos))
+		}
+		cx, cy := at(-6, -4)
+		x, y := at(-4, -4)
+		path.MoveTo(at(-6, 0)).LineTo(at(-6, -2)).QuadTo(cx, cy, x, y).LineTo(at(5, -4))
+		path.MoveTo(at(3, -6)).LineTo(at(5, -4)).LineTo(at(3, -2))
+	}
+	p.StrokePath(&path, 1.6*scale, ink)
+}
+
+// Exchange the glyph at its smallest point. A reversal follows the current
+// scale, and buffering alone never changes the transport's play intent.
+func (p *Playback) transportIcon(size float32, ink s.Color) {
+	phase := ui.AnimateTo(func() float32 {
+		if p.Playing() {
+			return 1
+		}
+		return -1
+	}, ctxSlowed(ui.Current(), ui.Animation{Duration: 290 * time.Millisecond, Ease: ui.CubicBezier(.22, 0, .16, 1)}))
+	amount := func() float32 { v := phase.Get(); return max(v, -v) }
+	ui.Icon(func() *ui.SVG {
+		if phase.Get() > 0 {
+			return icPlayerPause
+		}
+		return icPlayerPlay
+	}).Style(s.FontSize(size), s.TextColor(ink), transportHover(),
+		ui.LivePose(func() s.Transform { return s.Transform{Scale: lerp(.32, 1, amount())} }),
+		ui.LiveOpacity(func() float32 { return lerp(.36, 1, amount()) }))
+}
+
+// A click advances one triangle. The leading tip shrinks away as the
+// trailing one takes its place and a new tip grows from the other edge.
+func (p *Playback) skipKey(key, label string, edge, size float32, ink s.Color, direction float32, press func()) {
+	ic := icSkipRight
+	if direction < 0 {
+		ic = icSkipLeft
+	}
+	steps := ui.NewAnimated(0, ctxSlowed(ui.Current(), ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.CubicBezier(.28, .04, .21, 1)}))
+	b := transportKey(key, edge, func() {
+		// Each integer has the same pose. Retarget from the current
+		// fraction on a fast second click instead of resetting the arrows.
+		steps.Set(steps.Target() + 1)
+		press()
+	}).Label(label)
+	end := func() bool { return direction > 0 && !p.HasNext() }
+	if direction > 0 {
+		b.Disabled(end).DimDisabled(false)
+	}
+	b.Children(func() {
+		ui.Box().Style(s.Width(edge), s.Height(edge), transportHover()).Children(func() {
+			t := func() float32 { v := steps.Get(); return v - float32(int(v)) }
+			inset := (edge - size) / 2
+			glyph := s.Of(s.Position(s.Absolute), s.Left(inset), s.Top(inset), s.FontSize(size))
+			// Finish the last skip, then tint one silhouette. Two translucent
+			// arrows brighten the join; fading the button adds a group layer.
+			ui.Show(func() bool { return end() && steps.Settled() }, func() {
+				ui.Icon(icNext).Style(glyph, s.TextColor(ink.Alpha(.32)))
+			}, func() {
+				for i := -1; i <= 1; i++ {
+					scale := func() float32 {
+						switch i {
+						case -1:
+							return smoothstep(.18, 1, t())
+						case 1:
+							return 1 - smoothstep(0, .72, t())
+						default:
+							return 1
+						}
+					}
+					ui.Icon(ic).Style(glyph, s.TextColor(ink),
+						ui.LiveOpacity(scale), ui.LivePose(func() s.Transform {
+							k, x := scale(), t()-.5
+							if i != 0 {
+								x = float32(i) * (1 - .5*k)
+							}
+							return s.Transform{X: direction * size * .46 * x, Scale: max(.01, k)}
+						}))
+				}
+			})
+		})
+	})
+}
+
 func (a *App) deckCover(width func() float32, progress *ui.Animated) func() ui.Rect {
 	p := a.Player
 	scale := ui.AnimateTo(func() float32 {
@@ -300,7 +452,7 @@ func (a *App) deckCover(width func() float32, progress *ui.Animated) func() ui.R
 	slot := widgets.ShowCover(func() widgets.Cover {
 		t := p.Current()
 		size := width()
-		return widgets.Cover{ArtTemplate: t.Cover, ArtPx: int(size * 2), Image: a.peekArt(t.Cover, 76), ArtKey: artKey, HoldArt: a.holdArt,
+		return widgets.Cover{ArtTemplate: t.Cover, ArtPx: int(size * 2), Image: a.Art.Preview(t.Cover), ArtKey: artKey, HoldArt: a.holdArt,
 			Video: video(), HoldVideo: a.holdMotion, VideoFadeOut: 1 - unit((progress.Get()-.2)/.7),
 			Placeholder: deckMuted.Alpha(.1), Color: 1, Size: size, Radius: 14, Place: place}
 	}).Key("player-artwork").Label(locales.AlbumArtworkLabel())

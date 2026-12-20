@@ -14,6 +14,27 @@ type Catalog struct {
 	Audio  Manifest[hls.EncryptedMediaPlaylist]
 }
 
+type catalogContextKey struct{}
+
+// WithCatalog attaches an in-process manifest catalog to ctx for a single
+// video playback selection.
+func WithCatalog(ctx context.Context, c *Catalog) context.Context {
+	if c == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, catalogContextKey{}, c)
+}
+
+// CatalogFromContext returns the in-process manifest catalog attached via
+// WithCatalog, or nil when none is present.
+func CatalogFromContext(ctx context.Context) *Catalog {
+	if ctx == nil {
+		return nil
+	}
+	c, _ := ctx.Value(catalogContextKey{}).(*Catalog)
+	return c
+}
+
 // Manifest holds one successful result. A canceled leader (for example,
 // a superseded quality choice) must not cancel a newer caller.
 type Manifest[T any] struct {

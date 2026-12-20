@@ -585,6 +585,7 @@ func TestWaitNoticeDisplaysReasonWithZeroHeightShift(t *testing.T) {
 
 func TestPageArtistAllowsMusicVideoJob(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	j := &store.Job{
 		Job: domain.Job{
@@ -595,8 +596,14 @@ func TestPageArtistAllowsMusicVideoJob(t *testing.T) {
 			ArtistURL:  "https://music.apple.com/jp/artist/yoasobi/1490256993",
 		},
 	}
-	hit, sf, ok := a.pageArtist(nil, j, j.ArtistName)
-	if !ok || hit.ID != "1490256993" || hit.Name != "YOASOBI" || sf != "jp" {
-		t.Fatalf("pageArtist(music-video) = (%+v, %q, %v), want artist 1490256993 in jp", hit, sf, ok)
+	var got artistByline
+	tt := ui.NewTester(func() {
+		a.ensureSignals()
+		line := a.jobByline(func() *store.Job { return j })
+		got = line()
+	}, 800, 600)
+	t.Cleanup(tt.Close)
+	if len(got.credits) != 1 || got.credits[0].ID != "1490256993" || got.credits[0].Name != "YOASOBI" || got.storefront != "jp" {
+		t.Fatalf("jobByline(music-video) = %+v, want artist 1490256993 in jp", got)
 	}
 }

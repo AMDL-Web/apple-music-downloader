@@ -17,6 +17,7 @@ import (
 	"amdl/internal/events"
 	"amdl/internal/jobs"
 	"amdl/internal/logging"
+	"amdl/internal/playerrpc"
 	"amdl/internal/usertoken"
 )
 
@@ -75,8 +76,8 @@ type Deps struct {
 	// Upgrades hosts optional post-backend major-upgrade migration tools
 	// (/api/v1/system/upgrades*). Optional: nil answers an empty list.
 	Upgrades UpgradeService
-	// Player serves browser Wasm playback over /api/v1/player/*. Optional.
-	Player PlayerService
+	// Player serves playback RPC for Wasm and remote desktop. Optional.
+	Player playerrpc.Service
 	// Themes persists synced custom themes and uploaded wallpaper assets
 	// (/api/v1/themes*). Optional: nil answers 503 feature_unavailable.
 	Themes ThemesService
@@ -121,7 +122,7 @@ type Server struct {
 	ruleSampleStore   RuleSampleStore
 	restart           func()
 	upgrades          UpgradeService
-	player            PlayerService
+	player            playerrpc.Service
 	themes            ThemesService
 	drm               DRMService
 	// now is the clock of GET /system uptime and the GET /stats window and
@@ -308,14 +309,7 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/artists/{artist_id}/albums", h(s.artistAlbums)},
 		{http.MethodGet, "/api/v1/albums/{album_id}", h(s.getAlbum)},
 		{http.MethodGet, "/api/v1/playlists/{playlist_id}", h(s.getPlaylist)},
-		{http.MethodPost, "/api/v1/player/resolve", h(s.resolvePlayer)},
-		{http.MethodPost, "/api/v1/player/video/resolve", h(s.resolvePlayerVideo)},
-		{http.MethodGet, "/api/v1/player/songs/{song_id}/streams", h(s.playerStreams)},
-		{http.MethodGet, "/api/v1/player/songs/{song_id}/lyrics", h(s.playerLyrics)},
-		{http.MethodGet, "/api/v1/player/songs/{song_id}/credits", h(s.playerSongCredits)},
-		{http.MethodGet, "/api/v1/player/songs/{song_id}/motion", h(s.playerSongMotion)},
-		{http.MethodPost, "/api/v1/player/activity", h(s.recordPlayerActivity)},
-		{http.MethodDelete, "/api/v1/player/activity", h(s.revokePlayerActivity)},
+		{http.MethodPost, playerrpc.Path, h(s.playerRPC)},
 		// Records. The literal segments (summary, add, reset, check, pending)
 		// are more specific than {kind}.
 		{http.MethodGet, "/api/v1/library/summary", h(s.librarySummary)},

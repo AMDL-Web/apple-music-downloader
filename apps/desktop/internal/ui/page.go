@@ -8,7 +8,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -352,6 +351,10 @@ func (a *App) albumScreen(_ float32) {
 			if mk.albumID == "" && mk.jobID == "" {
 				return
 			}
+			var jobLine func() artistByline
+			if mk.albumID == "" {
+				jobLine = a.jobByline(s.Detail)
+			}
 			specFn := func() heroSpec {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revAlbum.Get()
@@ -363,7 +366,11 @@ func (a *App) albumScreen(_ float32) {
 				}
 				pal := a.pagePalette()
 				hc := heroColorsFor(pal, a.rawTokens(c))
-				return a.pageHead(ui.Untrack(layoutFn), p, j, pal, hc, &hcLive)
+				h := a.pageHead(ui.Untrack(layoutFn), p, j, pal, hc, &hcLive)
+				if jobLine != nil {
+					h.byline = jobLine()
+				}
+				return h
 			}
 			coverFn := func(size float32) ui.Element {
 				holdArt, holdMotion, place := a.holdArt, a.holdMotion, a.placeCover
@@ -714,21 +721,19 @@ func (a *App) pageHead(l heroLayout, p *store.AlbumPage, j *store.Job, pal Palet
 	var kind string
 	switch {
 	case album && p.Kind() == domain.ResourcePlaylist:
-		kind, h.title, h.artist = "Playlist", f.title, f.artist
+		kind, h.title, h.byline.text = "Playlist", f.title, f.artist
 	case album:
 		kind, h.title = store.AlbumKind(f.title)
-		h.artist = f.artist
+		h.byline.text = f.artist
+		if p.Status == store.SearchReady {
+			al := p.Album
+			h.byline.storefront = cmp.Or(al.Storefront, p.Storefront, store.LinkStorefront(al.ArtistURL))
+			h.byline = h.byline.withCredits(al.ArtistCredits)
+		}
 	default:
-		kind, h.title, h.artist = j.Kind(), j.Name(), j.By()
+		kind, h.title, h.byline.text = j.Kind(), j.Name(), j.By()
 	}
 	h.kicker = locales.MediaKind(kind)
-	if h.artist != "" && kind != "Playlist" && kind != "Station" {
-		if artistHit, sf, ok := a.pageArtist(p, j, h.artist); ok {
-			h.onArtist = func() {
-				a.openArtistDirect(artistHit, sf)
-			}
-		}
-	}
 	if !album && j.IsMusicVideo() {
 		_ = a.jobRev(j.ID)
 		_, year := releaseDateForms(j.ReleaseDate)
@@ -1427,43 +1432,6 @@ func (a *App) pageURL(p *store.AlbumPage, j *store.Job) string {
 		return p.Album.URL
 	}
 	return ""
-}
-
-// pageArtist resolves the exact Apple Music catalog artist for the open album
-// or job page so clicking the artist opens that artist's page directly by ID
-// instead of running an ambiguous name search (e.g. LiSA vs LISA).
-func (a *App) pageArtist(p *store.AlbumPage, j *store.Job, name string) (client.SearchHit, string, bool) {
-	var id, artistURL, sf string
-	if p != nil && p.ID != "" {
-		if p.Kind() == domain.ResourcePlaylist {
-			return client.SearchHit{}, "", false
-		}
-		if p.Status == store.SearchReady {
-			id = cmp.Or(p.Album.ArtistID, ampapi.ArtistIDFromURL(p.Album.ArtistURL))
-			artistURL = p.Album.ArtistURL
-			sf = p.Album.Storefront
-		}
-		id = cmp.Or(id, p.Hit.ArtistID)
-		sf = cmp.Or(sf, p.Storefront)
-	}
-	if j != nil && j.Type != "playlist" && j.Type != "station" {
-		id = cmp.Or(id, ampapi.ArtistIDFromURL(j.ArtistURL))
-		if id == "" && j.IsMusicVideo() {
-			if r := a.videoRecord(j); r != nil {
-				id, artistURL = r.ArtistID, r.ArtistURL
-			}
-		}
-		if id == "" && j.Type == "artist" {
-			id = ampapi.ArtistIDFromURL(j.Input)
-		}
-		artistURL = cmp.Or(artistURL, j.ArtistURL)
-		sf = cmp.Or(sf, j.Storefront)
-	}
-	if id == "" {
-		return client.SearchHit{}, "", false
-	}
-	sf = cmp.Or(sf, store.LinkStorefront(artistURL))
-	return client.SearchHit{Type: "artist", ID: id, Name: name, URL: artistURL}, sf, true
 }
 
 // openArtistDirect jumps to Home and opens artist h directly by its exact

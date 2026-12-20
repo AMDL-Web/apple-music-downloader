@@ -3,9 +3,19 @@ import test from 'node:test';
 
 import {
   buildPackageGraph,
+  needsWaitExample,
   parseGoListJson,
   planVerification,
 } from './verify-changed.mjs';
+
+test('wait examples target new sleeps, not old calls, comments or virtual clock ticks', () => {
+  const sleep = '\ttime.Sleep(10 * time.Millisecond)';
+  assert.ok(needsWaitExample(sleep));
+  assert.ok(needsWaitExample(`func TestNew() {\n${sleep}\n}`, sleep));
+  assert.ok(!needsWaitExample(sleep, 'checkStatus()'));
+  assert.ok(!needsWaitExample(`// ${sleep}`));
+  assert.ok(!needsWaitExample(`import "testing/synctest"\n${sleep}`, sleep));
+});
 
 const SAMPLE_GRAPH = buildPackageGraph([
   { ImportPath: 'amdl/internal/media', Imports: [], TestGoFiles: ['enhanced_test.go'] },
@@ -85,14 +95,20 @@ test('desktop non-UI edits (updater) skip executing ui/golden while keeping desk
 test('desktop UI, theme, and locale edits execute heavy UI/golden tests and skip backend cross-OS vet', () => {
   for (const file of [
     'apps/desktop/internal/ui/flight_parts.go',
+    'apps/desktop/internal/app/gpu_motion_test.go',
+    'apps/desktop/internal/app/preview.go',
     'apps/desktop/locales/en.json',
     'internal/themes/palette.go',
   ]) {
     const plan = planVerification([file], SAMPLE_GRAPH, { resolveGlob });
     assert.equal(plan.mode, 'scoped', file);
-    assert.equal(plan.gpuBanding, true, file);
-    assert.ok(plan.testRunPkgs.includes('./apps/desktop/internal/ui'), file);
-    assert.ok(plan.testRunPkgs.includes('./apps/desktop/internal/golden'), file);
+    assert.equal(plan.gpuVisual, true, file);
+    if (file.startsWith('apps/desktop/internal/app/')) {
+      assert.ok(plan.testRunPkgs.includes('./apps/desktop/internal/app'), file);
+    } else {
+      assert.ok(plan.testRunPkgs.includes('./apps/desktop/internal/ui'), file);
+      assert.ok(plan.testRunPkgs.includes('./apps/desktop/internal/golden'), file);
+    }
     assert.deepEqual(plan.testCompileOnlyPkgs, [], file);
   }
 });
@@ -106,7 +122,10 @@ test('capability edits also run apps/site tests because site validates MCP tools
 test('global build/gate files and unknown change sets fall back to full make verify', () => {
   assert.equal(planVerification(['go.mod'], SAMPLE_GRAPH, { resolveGlob }).mode, 'full');
   assert.equal(planVerification(['Makefile'], SAMPLE_GRAPH, { resolveGlob }).mode, 'full');
-  assert.equal(planVerification(['.github/scripts/verify-changed.mjs'], SAMPLE_GRAPH, { resolveGlob }).mode, 'full');
+  for (const file of ['scripts/verify-changed.mjs', 'scripts/ci-gate.mjs', 'scripts/windows-tests.mjs',
+    'scripts/resolve-release-gates.mjs', 'workflows/release.yml', 'actions/go/action.yml']) {
+    assert.equal(planVerification([`.github/${file}`], SAMPLE_GRAPH, { resolveGlob }).mode, 'full', file);
+  }
   assert.equal(planVerification([], SAMPLE_GRAPH, { resolveGlob, unknownChanges: true }).mode, 'full');
   assert.equal(planVerification(['docs/guide.md'], SAMPLE_GRAPH, { resolveGlob, forceFull: true }).mode, 'full');
   assert.equal(planVerification([], SAMPLE_GRAPH, { resolveGlob }).mode, 'noop');

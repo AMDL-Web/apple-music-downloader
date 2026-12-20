@@ -31,7 +31,7 @@ func (wideVideoFrame) Rewind() error { return nil }
 func TestFloatingVideoCloseKeepsContrastUnderPointer(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	p := NewPlayback(false)
+	p := NewPlayback()
 	white := image.NewGray(image.Rect(0, 0, 48, 20))
 	draw.Draw(white, white.Bounds(), image.White, image.Point{}, draw.Src)
 	vp, err := ui.NewVideoPlayer(wideVideoFrame{white})
@@ -76,7 +76,7 @@ func TestVideoReturnsToWideMiniPlayer(t *testing.T) {
 	ui.TakeTurn(t)
 	a, _ := searchApp(t)
 	a.PageMotion = true
-	p := NewPlayback(false)
+	p := NewPlayback()
 	a.Player = p
 	frame := image.NewRGBA(image.Rect(0, 0, 48, 20))
 	draw.Draw(frame, frame.Bounds(), image.NewUniform(color.RGBA{0, 255, 0, 255}), image.Point{}, draw.Src)
@@ -151,7 +151,7 @@ func TestMusicVideoPlaybackWithoutAudioAddonAndCinemaStage(t *testing.T) {
 
 	a, albums := searchApp(t)
 	// Installed=false verifies MVs play via MyGo ui/video without the audio add-on.
-	p := NewPlayback(false)
+	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
 
@@ -265,7 +265,7 @@ func TestStandaloneVideoDetailHeroHasBottomLeftPlayButton(t *testing.T) {
 
 	a, _ := newTestApp(remoteSettings())
 	a.Settings.HideSidebar = true
-	p := NewPlayback(false)
+	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
 

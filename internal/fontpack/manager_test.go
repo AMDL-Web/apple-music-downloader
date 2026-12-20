@@ -9,9 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"amdl/internal/testwait"
 )
 
 func testAssets() ([]Asset, map[string][]byte) {
@@ -38,18 +39,6 @@ func testAssets() ([]Asset, map[string][]byte) {
 	}, files
 }
 
-func waitUntil(t *testing.T, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("condition not met before timeout")
-}
-
 func TestInstallServeAndUninstall(t *testing.T) {
 	t.Parallel()
 	assets, files := testAssets()
@@ -65,8 +54,7 @@ func TestInstallServeAndUninstall(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	var mu sync.Mutex
-	var states []State
+	installed := make(chan Status, 1)
 	mgr := NewManager(Options{
 		Format:     FormatWOFF2,
 		ManagedDir: t.TempDir(),
@@ -74,9 +62,13 @@ func TestInstallServeAndUninstall(t *testing.T) {
 		BaseURLs:   []string{srv.URL},
 		HTTPClient: srv.Client(),
 		OnChange: func(st Status) {
-			mu.Lock()
-			states = append(states, st.State)
-			mu.Unlock()
+			if st.State == StateReady || st.State == StateError {
+				select {
+				case installed <- st:
+				default:
+					t.Errorf("duplicate completion: %+v", st)
+				}
+			}
 		},
 	})
 	defer mgr.Close()
@@ -99,11 +91,13 @@ func TestInstallServeAndUninstall(t *testing.T) {
 	if _, err := mgr.StartInstall(context.Background()); err != nil {
 		t.Fatalf("StartInstall 2: %v", err)
 	}
-	waitUntil(t, func() bool { return mgr.Status().State == StateReady })
-
-	st := mgr.Status()
-	if !mgr.Ready() || st.InstalledBytes != st.TotalBytes || st.FilesReady != len(assets) {
-		t.Fatalf("ready status = %+v", st)
+	select {
+	case st := <-installed:
+		if st.State != StateReady || !mgr.Ready() || st.InstalledBytes != st.TotalBytes || st.FilesReady != len(assets) {
+			t.Fatalf("ready status = %+v", st)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no installation completion: %+v", mgr.Status())
 	}
 
 	// LoadFaces returns only font files (excludes LICENSE.txt).
@@ -165,13 +159,6 @@ func TestInstallServeAndUninstall(t *testing.T) {
 	if afterDel.State != StateNotInstalled || mgr.Ready() {
 		t.Fatalf("after Uninstall: %+v", afterDel)
 	}
-
-	mu.Lock()
-	gotStates := append([]State(nil), states...)
-	mu.Unlock()
-	if len(gotStates) == 0 {
-		t.Fatal("expected OnChange callbacks")
-	}
 }
 
 func TestInstallFallsBackToSecondMirrorAndRejectsCorruptSHA(t *testing.T) {
@@ -201,7 +188,10 @@ func TestInstallFallsBackToSecondMirrorAndRejectsCorruptSHA(t *testing.T) {
 	if _, err := mgr.StartInstall(context.Background()); err != nil {
 		t.Fatalf("StartInstall: %v", err)
 	}
-	waitUntil(t, func() bool { return mgr.Status().State == StateReady })
+	finished := func(s Status) bool { return s.State != StateDownloading }
+	if st := testwait.Until(t, 5*time.Second, "mirror fallback", mgr.Status, finished); st.State != StateReady {
+		t.Fatalf("mirror fallback failed: %+v", st)
+	}
 
 	// Now verify a tampered payload (same size, wrong bytes) is rejected.
 	corruptMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -226,9 +216,9 @@ func TestInstallFallsBackToSecondMirrorAndRejectsCorruptSHA(t *testing.T) {
 	if _, err := badMgr.StartInstall(context.Background()); err != nil {
 		t.Fatalf("StartInstall corrupt: %v", err)
 	}
-	waitUntil(t, func() bool { return badMgr.Status().State == StateError })
-	if !strings.Contains(badMgr.Status().Error, "sha256 mismatch") {
-		t.Fatalf("unexpected error = %q", badMgr.Status().Error)
+	st := testwait.Until(t, 5*time.Second, "corrupt pack rejection", badMgr.Status, finished)
+	if st.State != StateError || !strings.Contains(st.Error, "sha256 mismatch") {
+		t.Fatalf("expected sha256 mismatch: %+v", st)
 	}
 	if badMgr.Ready() {
 		t.Fatal("corrupt manager must not become ready")

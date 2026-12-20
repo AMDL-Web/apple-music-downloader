@@ -1,0 +1,26 @@
+package listening
+
+import (
+	"context"
+	"errors"
+
+	"github.com/SyngUp/amcore-hiro-go/player/audio"
+
+	"amdl/apps/desktop/internal/playerstate"
+)
+
+// A browser only has a remote library. Never link the local DB or a
+// filesystem-backed account into the Wasm product.
+type localLibrary struct{}
+
+func (*Library) localSongCredits(_ context.Context, t Track) Track      { return t }
+func (*Library) localSongMotion(context.Context, string, string) string { return "" }
+func (*Library) localTrackStreams(context.Context, Track) ([]playerstate.TrackStream, error) {
+	return nil, nil
+}
+func (*Library) bindLocal(context.Context, context.CancelFunc, *boundSession, []string, *Start, Controls) (func(), error) {
+	return nil, errors.New("library unavailable")
+}
+func (*Library) ClearResolverCache(string) error { return nil }
+
+func waitOutput(ctx context.Context) error { return audio.WaitBrowser(ctx) }

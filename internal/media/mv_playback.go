@@ -151,7 +151,8 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 	if req.AACOnly {
 		cfg.MusicVideoAudio = config.MusicVideoAudioAAC
 	}
-	master, ordered, err := d.mvMaster(ctx, req.VideoID, cfg, caps, req.Catalog)
+	catalog := mvstream.CatalogFromContext(ctx)
+	master, ordered, err := d.mvMaster(ctx, req.VideoID, cfg, caps, catalog)
 	if err != nil {
 		return mvstream.Result{QualityLimit: cfg.MusicVideoQuality}, err
 	}
@@ -184,7 +185,7 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 		if err := ctx.Err(); err != nil {
 			return mvstream.Result{}, err
 		}
-		p, err := d.mvRenditions(ctx, req.VideoID, master, v, devs, cfg.MusicVideoAudio, req.Catalog)
+		p, err := d.mvRenditions(ctx, req.VideoID, master, v, devs, cfg.MusicVideoAudio, catalog)
 		if err != nil {
 			if ctx.Err() != nil || isAccountFatalError(err) {
 				return mvstream.Result{}, err
@@ -208,7 +209,7 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 		}
 		return mvstream.Result{
 			Protocol: "hls", Quality: playbackTier(v), Codec: hlsVideoCodecLabel(vc), QualityLimit: cfg.MusicVideoQuality,
-			DurationMS: video.Duration().Milliseconds(), Available: available,
+			DurationMS: mvstream.TrackDuration(video).Milliseconds(), Available: available,
 			HLS: &mvstream.Plan{Video: video, Audio: audio, Bandwidth: v.Bandwidth},
 		}, nil
 	}

@@ -37,8 +37,9 @@ const takeoverGrace = 20 * time.Second
 // runs, or shared, the one another program on this computer runs that it
 // uses instead.
 type standaloneBackend struct {
-	backend *ownBackend
-	shared  local.Runtime
+	backend     *ownBackend
+	shared      local.Runtime
+	localPlayer *listening.Library
 }
 
 // ownBackend is the backend this app runs, and the log file it writes.
@@ -118,9 +119,8 @@ func startOrAttach(b local.Backend) (*ownBackend, local.Runtime, error) {
 func (a *App) startLocal(gen int, old *ownBackend) {
 	a.starting = true
 	b := a.localBackend()
-	lib := &listening.Library{Log: a.log}
-	b.AttachLocal = lib.Attach
-	a.player.library = lib
+	a.localPlayer = &listening.Library{Log: a.log}
+	b.AttachLocal = a.localPlayer.Attach
 	go func() {
 		if old != nil {
 			a.stopBackend(old)
@@ -170,8 +170,9 @@ func (a *App) useLocal(gen int, b local.Backend, own *ownBackend, shared local.R
 	a.store.AutoRestart = own != nil
 	if a.view != nil && a.view.Player != nil {
 		if own != nil {
-			a.view.Player.RemoteSource.Set(false)
-			a.view.Player.Available.Set(true)
+			// A shared service can disappear while this app is running.
+			// Switch back to the Library passed to the new backend's AttachLocal.
+			a.bindPlayer(a.localPlayer, nil, false)
 		} else {
 			a.attachRemotePlayer(c, false)
 		}
@@ -277,10 +278,4 @@ func (a *App) Shared() string {
 		return ""
 	}
 	return fmt.Sprintf("PID %d · amdl %s", a.shared.PID, a.shared.Version)
-}
-
-func (a *App) onRemoteConnected() {
-	if c := a.store.Client(); c != nil {
-		a.attachRemotePlayer(c, true)
-	}
 }

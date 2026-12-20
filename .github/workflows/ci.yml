@@ -2,10 +2,8 @@ name: CI
 
 # Build, test and scan every push to main and every pull request. Setup steps
 # install the toolchain README.md lists (Go, Node.js, plus test-only ffmpeg for
-# internal/media golden reference parity); each check step
-# then calls one Makefile target, so `make check` locally runs what this
-# workflow runs. Here `make cover` stands for `make test` (the same tests, with
-# a coverage summary), and it and `make race` run as parallel jobs. The
+# internal/media golden reference parity). CI substitutes cover for test, running it
+# and the race shards alongside ci-go-checks and node-test. The
 # console's browser tests (`make console-e2e`) run as their own job in the
 # Playwright image.
 #
@@ -14,6 +12,14 @@ name: CI
 # requires whichever of the two the paths call for.
 
 on:
+  workflow_call:
+    secrets:
+      BLACKSMITH_ORG_TOKEN:
+        required: false
+    outputs:
+      passed_sha:
+        description: Exact commit verified by the full release gate
+        value: ${{ jobs.build-and-test.outputs.passed_sha }}
   push:
     branches: [main]
   pull_request:
@@ -22,7 +28,7 @@ on:
 # Pushes get one group per commit so every commit on main keeps its own
 # verdict; pull requests share a group per ref and cancel superseded runs.
 concurrency:
-  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.sha || github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -69,22 +75,17 @@ jobs:
           HEAD: ${{ github.sha }}
         run: |
           set -u
-          # Both listings page through every file but stop at 3000; a list that
-          # long may be cut short, so it counts as unknown like a failed read.
-          limit=3000
+          # changed-paths.mjs treats both API caps as incomplete listings.
           files=
           if [ -n "$PR" ]; then
             files=$(timeout 120 gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) || files=
-          elif [ -n "$BASE" ] && [ "${BASE#0000000}" = "$BASE" ]; then
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$BASE" ] && [ "${BASE#0000000}" = "$BASE" ]; then
             files=$(timeout 120 gh api --paginate "repos/$REPO/compare/$BASE...$HEAD?per_page=100" --jq '.files[] | .filename, (.previous_filename // empty)' 2>/dev/null) || files=
           fi
-          if [ -n "$files" ] && [ "$(printf '%s\n' "$files" | wc -l)" -ge "$limit" ]; then files=; fi
           [ -n "$files" ] || echo "the changed paths are unknown; every optional job runs"
           printf '%s\n' "$files" | node .github/scripts/changed-paths.mjs
 
-  # Formatting, the build, vet, staticcheck, the browser build of the terminal
-  # interface, the vulnerability scan and the script tests: everything in
-  # `make check` but the tests, which run in the test and race jobs.
+  # Split make ci-checks across two independent runners on full builds.
   unit:
     name: Build and checks
     needs: changes
@@ -104,32 +105,29 @@ jobs:
           scope: plain
           extra-cache-paths: ~/.cache/staticcheck
 
+      - name: Core checks
+        run: make ci-go-checks
+
+  scripts:
+    name: Script tests
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      # The sandbox and test-runner fixtures use Go, not the app's module graph.
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
           node-version: '26'
-
-      - name: Check formatting
-        run: make fmt-check
-
-      - name: Build
-        run: make build
-
-      - name: Vet
-        run: make vet
-
-      - name: Staticcheck
-        run: make lint
-
-      # apps/amdl/web compiles only with the js files apps/amdl/web/build adds
-      # to bubbletea and atotto/clipboard; red after a bump of either means a
-      # shim no longer fits the new release.
-      - name: Terminal interface browser build
-        run: make tui-web
-
-      - name: Vulnerability scan
-        run: make vuln
-
+          package-manager-cache: false
       - name: Script tests
         run: make node-test
 
@@ -217,8 +215,7 @@ jobs:
     # CONSOLE_E2E_SCREENSHOTS: '1' here.
     env:
       HOME: /root
-      # Match the ubuntu-latest host Go cache paths so actions/cache's path-list
-      # version hash matches the shared `plain` cache saved by host jobs.
+      # Match host module paths; keep the existing build cache on Blacksmith.
       GOMODCACHE: /home/runner/go/pkg/mod
       GOCACHE: /home/runner/.cache/go-build
     defaults:
@@ -236,6 +233,9 @@ jobs:
           name: plain
           scope: plain
           save: 'false'
+          # On GitHub runners, building the demo costs less than restoring
+          # the whole cross-platform vet cache. Blacksmith was not measured.
+          build-cache: ${{ needs.changes.outputs.use_blacksmith == 'true' }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -245,7 +245,7 @@ jobs:
           cache-dependency-path: apps/console/e2e/package-lock.json
 
       - name: Install the test dependencies
-        run: npm ci
+        run: npm ci --fetch-retries=2 --fetch-retry-maxtimeout=15000 --fetch-timeout=60000
 
       - name: Browser tests
         run: npm test
@@ -298,13 +298,12 @@ jobs:
       - name: Script tests
         run: make node-test
 
-  # Runs Windows OS-boundary unit tests (cross-drive MoveFileExW rename fallback,
-  # process creation/consoles, file locks, storage topology probing, and service
-  # plumbing) only when a PR touches OS-boundary or *_windows.go files.
+  # Path-select on PRs. A full main push must qualify for release reuse
+  # even when a transitive dependency, not a Windows file, changed.
   windows-os:
     name: Windows OS tests
     needs: changes
-    if: needs.changes.outputs.windows_os == 'true'
+    if: needs.changes.outputs.windows_os == 'true' || (github.event_name != 'pull_request' && needs.changes.outputs.go == 'true')
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -320,14 +319,7 @@ jobs:
           cache: true
 
       - name: Run Windows OS-boundary unit tests
-        shell: bash
-        run: |
-          go test -count=1 ./internal/sysproc ./internal/local ./apps/amdl/internal/service
-          go test -count=1 ./internal/db -run 'Test(InspectRuntimeConfig|ReadOnlySQLiteURI|MigrateFromEveryHistoricalSchemaTo13)'
-          go test -count=1 ./internal/config -run 'Test(LoadEnv|UnreadEnv|IsGeneratedFile|LoadPartial|LayeredStore|EnsureFile)'
-          go test -count=1 ./internal/server -run 'Test(Bootstrap|MigrationE2E)'
-          go test -count=1 ./internal/media -run 'Test.*(Rename|Windows|Finalize|CopyIntoPlace|WriteFileAtomic|OutputLock)'
-          go test -count=1 ./internal/api -run 'Test(EvaluateStorageRelation|StorageProbe)'
+        run: node .github/scripts/windows-tests.mjs
 
   # Branch protection on main requires a check named "Build and test". This job
   # carries that name and fails unless every needed job succeeded, so the
@@ -335,41 +327,27 @@ jobs:
   # without a settings change. `if: always()` makes it run when a needed job
   # failed or was cancelled: a job skipped because a dependency failed reports
   # as passing to branch protection.
-  #
-  # Skips are accepted only where the paths explain them. GATED jobs are
-  # skipped when the changes job says no Go job is needed (go is false) and
-  # must succeed when it is true; light is the reverse; OPTIONAL jobs may always
-  # be skipped. ADVISORY jobs may also fail: a gate that is new, and red on a
-  # defect the code under test still has, stays visible without blocking merges
-  # until the defect is fixed.
   build-and-test:
     name: Build and test
-    needs: [changes, unit, test, light, console-e2e, dist, upgrade, docker, windows-os]
+    needs: [changes, unit, scripts, test, light, console-e2e, dist, upgrade, docker, windows-os]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      passed_sha: ${{ steps.gate.outputs.passed_sha }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts/ci-gate.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Require every needed job to succeed
+        id: gate
         env:
           NEEDS: ${{ toJSON(needs) }}
-          GO: ${{ needs.changes.outputs.go }}
-          GATED: unit test dist upgrade docker
-          LIGHT: light
-          OPTIONAL: console-e2e windows-os
-          ADVISORY: ''
         run: |
-          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "go: $GO"
-          echo "$NEEDS" | jq -e --arg go "$GO" --arg gated "$GATED" --arg light "$LIGHT" --arg optional "$OPTIONAL" --arg advisory "$ADVISORY" '
-            def has($list; $k): ($list | split(" ") | index($k)) != null;
-            ($go == "true" or $go == "false") and
-            (to_entries | all(.[]; .key as $k | .value.result as $r
-              | $r == "success"
-              or ($r == "skipped" and (
-                   (has($gated; $k) and $go == "false")
-                or (has($light; $k) and $go == "true")
-                or has($optional; $k)))
-              or has($advisory; $k)))' > /dev/null
+          node .github/scripts/ci-gate.mjs
+          echo "passed_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
   # The release's binaries job runs during Release, so a broken cross-build or
   # render would fail a release. This builds and renders them for a made-up
@@ -421,6 +399,8 @@ jobs:
           name: plain
           scope: plain
           save: 'false'
+          # A native rebuild was faster than restoring the multi-OS vet cache.
+          build-cache: 'false'
 
       - name: Start the build on the previous release's files
         env:
@@ -432,6 +412,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.go == 'true'
     runs-on: ${{ needs.changes.outputs.heavy_runner }}
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -439,7 +420,10 @@ jobs:
           fetch-depth: 1
 
       - name: Set up Docker Buildx
+        id: buildx
         if: needs.changes.outputs.use_blacksmith != 'true'
+        continue-on-error: true
+        timeout-minutes: 3
         uses: docker/setup-buildx-action@v4
         with:
           # The runner pulls BuildKit before its registry mirrors take effect.
@@ -447,6 +431,12 @@ jobs:
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
+
+      # Retry bootstrap only. Never retry or tolerate a failed image build.
+      - name: Retry Docker Buildx via Docker Hub
+        if: steps.buildx.outcome == 'failure'
+        timeout-minutes: 3
+        uses: docker/setup-buildx-action@v4
 
       # The same build args as docker-publish.yml, so the ldflags path is
       # exercised before a release depends on it.

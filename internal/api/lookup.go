@@ -72,6 +72,8 @@ type lookupResponse struct {
 	AppleDigitalMaster  bool     `json:"apple_digital_master,omitempty"`
 	AudioTraits         []string `json:"audio_traits,omitempty"`
 	NeedsMediaUserToken bool     `json:"needs_media_user_token,omitempty"`
+	// ArtistCredits are the song or album's named artists in catalog order.
+	ArtistCredits []applemusic.ArtistCredit `json:"artist_credits,omitempty"`
 	// Resource is the record holding the link's album, playlist or song;
 	// absent when none does.
 	Resource *domain.ResourceMark `json:"resource,omitempty"`
@@ -241,6 +243,7 @@ func (s *Server) lookupISRCStorefront(ctx context.Context, cfg config.Config, ex
 func songLookupResponse(song applemusic.Song) lookupResponse {
 	var resp lookupResponse
 	resp.Title, resp.ArtistName, resp.ArtistID, resp.ArtistURL, resp.AlbumName, resp.AlbumID = song.Name, song.ArtistName, song.ArtistID, song.ArtistURL, song.AlbumName, song.AlbumID
+	resp.ArtistCredits = song.ArtistCredits
 	if resp.ArtistID == "" {
 		resp.ArtistID = applemusic.ArtistIDFromURL(song.ArtistURL)
 	}
@@ -269,6 +272,7 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL) (
 			return resp, err
 		}
 		resp.Title, resp.ArtistName, resp.ArtistID, resp.ArtistURL = album.Name, album.Artist, album.ArtistID, album.ArtistURL
+		resp.ArtistCredits = album.ArtistCredits
 		if resp.ArtistID == "" {
 			resp.ArtistID = applemusic.ArtistIDFromURL(album.ArtistURL)
 		}

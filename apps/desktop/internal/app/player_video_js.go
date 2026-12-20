@@ -18,10 +18,24 @@ import (
 	"github.com/egoist/mygo/ui/video"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/internal/browsernet"
 	"amdl/internal/client"
 	"amdl/internal/mvstream"
+	"amdl/internal/playerrpc"
 )
+
+type videoHost struct {
+	webVideo         *webVideoPlayer
+	videoCancel      context.CancelFunc
+	videoSeq         uint64
+	videoWantPlaying bool
+	videoLoading     bool
+	videoPlaying     bool
+	videoEnded       bool
+	videoFailure     string
+	videoTickStop    chan struct{}
+}
 
 const (
 	webMSEAheadTargetSec = 16.0 // keep ~4 GOP segments buffered ahead
@@ -61,9 +75,10 @@ type webVideoPlayer struct {
 	seq        uint64
 	ctx        context.Context
 	cancel     context.CancelFunc
-	track      listening.Track
-	resolved   client.PlayerVideoResolveResponse
-	quality    string
+	track        listening.Track
+	displayIndex int
+	resolved     playerrpc.VideoResolveResult
+	quality      string
 	vp         *ui.VideoPlayer
 	mse        *webMSEController // nil when playing cleartext preview URL
 	pendingPos time.Duration
@@ -767,11 +782,75 @@ func removeRangeWait(ctx context.Context, sb js.Value, start, end float64) error
 	}
 }
 
-func (a *App) closeWebVideo(s *webSession) {
-	if s != nil && s.video != nil {
-		s.video.close()
-		s.video = nil
+func webVideoFailureCategory(err error) string {
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.Status {
+		case http.StatusForbidden, http.StatusUnauthorized:
+			return "account"
+		case http.StatusNotAcceptable:
+			return "quality"
+		case http.StatusTooManyRequests:
+			return "rateLimited"
+		case http.StatusServiceUnavailable:
+			return "network"
+		}
 	}
+	return "play"
+}
+
+func (a *App) hasActiveVideoSession() bool {
+	return a.player.webVideo != nil || a.player.videoCancel != nil
+}
+
+func (a *App) toggleVideoWindow() {}
+
+func (a *App) loadVideoChoices() {}
+
+func (a *App) stopWebVideoTicker() {
+	if a.player.videoTickStop != nil {
+		close(a.player.videoTickStop)
+		a.player.videoTickStop = nil
+	}
+}
+
+func (a *App) startWebVideoTicker(seq uint64) {
+	a.stopWebVideoTicker()
+	stop := make(chan struct{})
+	a.player.videoTickStop = stop
+	go func() {
+		tk := time.NewTicker(120 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tk.C:
+				a.postNoSync(func() {
+					if a.player.videoSeq == seq && a.player.webVideo != nil && !a.quitting {
+						a.pollWebVideo(a.player.mixed)
+					}
+				})
+			}
+		}
+	}()
+}
+
+func (a *App) stopVideoSessionOnly() {
+	a.stopWebVideoTicker()
+	if a.player.videoCancel != nil {
+		a.player.videoCancel()
+		a.player.videoCancel = nil
+	}
+	a.player.videoSeq++
+	if a.player.webVideo != nil {
+		a.player.webVideo.close()
+		a.player.webVideo = nil
+	}
+	a.player.videoLoading = false
+	a.player.videoPlaying = false
+	a.player.videoEnded = false
+	a.player.videoFailure = ""
 	if a.view != nil && a.view.Player != nil {
 		a.view.Player.Video.Set(nil)
 		a.view.Player.NextVideo.Set(nil)
@@ -779,23 +858,135 @@ func (a *App) closeWebVideo(s *webSession) {
 		a.view.Player.VideoSwitchFailed.Set(false)
 		a.view.Player.VideoQuality.Set("")
 		a.view.Player.VideoQualities.Set(nil)
+		a.view.Player.VideoChoicesLoading.Set(false)
 	}
 }
 
-func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality string, resumePos time.Duration, autoplay bool) {
-	a.startWebVideoSource(s, track, quality, resumePos, autoplay, true)
+func (a *App) pushWebVideoStatus(mq *mixedQueue) {
+	wvp := a.player.webVideo
+	var track listening.Track
+	displayIndex := 0
+	if wvp != nil {
+		track = wvp.track
+		displayIndex = wvp.displayIndex
+	} else if mq != nil {
+		if cur, ok := mq.current(); ok {
+			track = cur
+		}
+		displayIndex = mq.displayIndex
+	}
+	st := listening.Status{
+		ID:       track.ID,
+		Index:    displayIndex,
+		Volume:   a.playerVolume(),
+		Loading:  a.player.videoLoading,
+		Playing:  a.player.videoPlaying,
+		Ended:    a.player.videoEnded,
+		Failure:  a.player.videoFailure,
+		Duration: track.Duration,
+	}
+	if wvp != nil {
+		st.Codec = wvp.resolved.Codec
+		st.Signal = playerstate.Signal{Quality: wvp.resolved.Quality}
+		if wvp.resolved.DurationMS > 0 {
+			st.Duration = time.Duration(wvp.resolved.DurationMS) * time.Millisecond
+		}
+		if wvp.vp != nil && a.player.videoFailure == "" {
+			if d := wvp.vp.Duration(); d > 0 {
+				st.Duration = d
+			}
+			st.Position = wvp.vp.Position()
+		}
+	}
+	if mq != nil {
+		st.Shuffle = mq.order.Shuffle
+		st.Repeat = mq.order.Repeat
+		st.Order = mq.orderSlice()
+	}
+	a.pushMixedStatus(mq, st)
 }
 
-func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality string, resumePos time.Duration, autoplay, enhanced bool) {
-	sameTrack := s.video != nil && s.video.track.ID == track.ID && quality != ""
+func (a *App) syncVideoMixedOrder(mq *mixedQueue) bool {
+	if !a.hasActiveVideoSession() {
+		return false
+	}
+	if a.player.webVideo != nil {
+		a.player.webVideo.displayIndex = mq.displayIndex
+	}
+	a.pushWebVideoStatus(mq)
+	return true
+}
+
+func (a *App) handleVideoCommand(mq *mixedQueue, action string, value float64) bool {
+	wvp := a.player.webVideo
+	if wvp == nil && a.player.videoCancel == nil {
+		return false
+	}
+	switch action {
+	case "volume":
+		a.setPlayerVolume(value)
+		a.persistPlayerPrefs()
+		vol := a.playerVolume()
+		if wvp != nil && wvp.vp != nil {
+			wvp.vp.SetVolume(vol)
+			wvp.vp.SetMuted(vol <= 0)
+			a.pushWebVideoStatus(mq)
+			return true
+		}
+		return false
+	case "pause":
+		a.player.videoWantPlaying = false
+		if wvp != nil && wvp.vp != nil {
+			wvp.vp.Pause()
+		}
+		a.player.videoPlaying = false
+		a.pushWebVideoStatus(mq)
+		return true
+	case "resume":
+		a.player.videoWantPlaying = true
+		if wvp != nil {
+			wvp.endedSent = false
+			if wvp.vp != nil {
+				wvp.vp.Play()
+			}
+		}
+		a.pushWebVideoStatus(mq)
+		return true
+	case "seek":
+		a.seekWebVideo(mq, value)
+		return true
+	case "previous":
+		if wvp != nil && wvp.vp != nil && wvp.vp.Position() > 3*time.Second {
+			a.seekWebVideo(mq, 0)
+			return true
+		}
+		if mq != nil {
+			if prevIdx := mq.order.Step(mq.displayIndex, -1); prevIdx >= 0 {
+				a.startMixedDisplayIndex(mq, prevIdx, "", 0)
+			} else if wvp != nil && wvp.vp != nil {
+				a.seekWebVideo(mq, 0)
+			}
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay bool) {
+	a.startWebVideoSource(mq, track, displayIndex, quality, resumePos, autoplay, true)
+}
+
+func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay, enhanced bool) {
+	sameTrack := a.player.webVideo != nil && a.player.webVideo.track.ID == track.ID && quality != ""
 	var prevQuality string
 	var prevVideo *webVideoPlayer
 	if sameTrack {
-		if s.trackCancel != nil {
-			s.trackCancel()
-			s.trackCancel = nil
+		if a.player.videoCancel != nil {
+			a.player.videoCancel()
+			a.player.videoCancel = nil
 		}
-		prevVideo = s.video
+		prevVideo = a.player.webVideo
 		if a.view != nil && a.view.Player != nil {
 			prevQuality = prevVideo.resolved.Quality
 			a.view.Player.VideoQuality.Set(quality)
@@ -803,68 +994,69 @@ func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality 
 			a.view.Player.VideoSwitchFailed.Set(false)
 		}
 	} else {
-		a.closeWebVideo(s)
+		a.stopVideoSessionOnly()
 	}
 	c := a.store.Client()
 	if c == nil {
-		s.loading = false
-		s.failure = "play"
-		a.pushWebPlayerStatus(false)
+		a.player.videoLoading = false
+		a.player.videoFailure = "play"
+		a.pushWebVideoStatus(mq)
 		return
 	}
 
-	s.trackSeq++
-	seq := s.trackSeq
-	vctx, vcancel := context.WithCancel(s.ctx)
-	s.trackCancel = vcancel
+	a.player.videoSeq++
+	seq := a.player.videoSeq
+	vctx, vcancel := context.WithCancel(context.Background())
+	a.player.videoCancel = vcancel
 	if !sameTrack {
-		s.loading = true
-		s.playing = false
+		a.player.videoLoading = true
+		a.player.videoPlaying = false
 	}
-	s.ended = false
-	s.failure = ""
-	s.wantPlaying = autoplay
-	a.pushWebPlayerStatus(false)
+	a.player.videoEnded = false
+	a.player.videoFailure = ""
+	a.player.videoWantPlaying = autoplay
+	a.pushWebVideoStatus(mq)
 
 	restoreOnSwitchFailure := func(category string) {
-		if s.trackCancel != nil {
-			s.trackCancel()
+		if a.player.videoCancel != nil {
+			a.player.videoCancel()
 		}
-		s.trackCancel = nil
-		if sameTrack && prevVideo != nil && s.video == prevVideo {
+		a.player.videoCancel = nil
+		if sameTrack && prevVideo != nil && a.player.webVideo == prevVideo {
 			prevVideo.seq = seq
 			a.view.Player.VideoSwitching.Set(false)
 			a.view.Player.VideoSwitchFailed.Set(true)
 			if prevQuality != "" && a.view != nil && a.view.Player != nil {
 				a.view.Player.VideoQuality.Set(prevQuality)
 			}
-			s.loading = false
-			if prevVideo.vp != nil && s.wantPlaying {
+			a.player.videoLoading = false
+			if prevVideo.vp != nil && a.player.videoWantPlaying {
 				prevVideo.vp.Play()
 			}
-			a.pollWebVideo(s)
+			a.pollWebVideo(mq)
 			return
 		}
-		s.loading = false
-		s.playing = false
-		s.failure = category
-		a.pushWebPlayerStatus(false)
+		a.player.videoLoading = false
+		a.player.videoPlaying = false
+		a.player.videoFailure = category
+		a.pushWebVideoStatus(mq)
 	}
 
 	startup := &mvstream.Startup{}
 	if sameTrack && prevVideo.startup != nil {
 		startup = prevVideo.startup
 	}
+	rpc := c.Player()
 	go func() {
-		req := client.PlayerVideoResolveRequest{
-			VideoID: track.ID, Storefront: track.Storefront, Quality: quality,
+		req := playerrpc.VideoResolveRequest{
+			VideoID: track.ID, Account: track.Account, Storefront: track.Storefront, Quality: quality,
 			Enhanced: enhanced && supportsBrowserMSE(`video/mp4; codecs="avc1.640028"`, `audio/mp4; codecs="mp4a.40.2"`),
 		}
 		if req.Enhanced {
 			req.AVCOnly = !supportsBrowserMSE(`video/mp4; codecs="hvc1.1.6.L120.B0"`, "")
 			req.AACOnly = !supportsBrowserMSE(`video/mp4; codecs="avc1.640028"`, `audio/mp4; codecs="ec-3"`)
 		}
-		res, err := c.ResolvePlayerVideo(vctx, req)
+		res, err := rpc.ResolveVideo(vctx, req)
 		var seg videoSegments
 		if err == nil && res.Protocol == "hls" {
 			hc := &http.Client{Transport: browsernet.MediaRoundTripper()}
@@ -876,7 +1068,7 @@ func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality 
 				// An exact profile may be unsupported despite the family
 				// probe. Never give the element an encrypted playlist URL.
 				req.Enhanced, req.AVCOnly, req.AACOnly = false, false, false
-				res, err = c.ResolvePlayerVideo(vctx, req)
+				res, err = rpc.ResolveVideo(vctx, req)
 			} else if err == nil {
 				err = errors.New("unsupported video profile")
 			}
@@ -886,10 +1078,10 @@ func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality 
 				return
 			}
 			a.postNoSync(func() {
-				if a.player.session != s || s.trackSeq != seq || a.quitting {
+				if a.player.mixed != mq || a.player.videoSeq != seq || a.quitting {
 					return
 				}
-				restoreOnSwitchFailure(webPlayerFailureCategory(err))
+				restoreOnSwitchFailure(webVideoFailureCategory(err))
 			})
 			return
 		}
@@ -915,7 +1107,7 @@ func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality 
 					return
 				}
 				a.postNoSync(func() {
-					if a.player.session != s || s.trackSeq != seq || a.quitting {
+					if a.player.mixed != mq || a.player.videoSeq != seq || a.quitting {
 						return
 					}
 					restoreOnSwitchFailure("play")
@@ -931,14 +1123,15 @@ func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality 
 		if res.Protocol != "preview" && !useMSE {
 			if sameTrack {
 				a.postNoSync(func() {
-					if a.player.session == s && s.trackSeq == seq && !a.quitting {
+					if a.player.mixed == mq && a.player.videoSeq == seq && !a.quitting {
 						restoreOnSwitchFailure("quality")
 					}
 				})
 				return
 			}
-			pres, perr := c.ResolvePlayerVideo(vctx, client.PlayerVideoResolveRequest{
+			pres, perr := rpc.ResolveVideo(vctx, playerrpc.VideoResolveRequest{
 				VideoID:    track.ID,
+				Account:    track.Account,
 				Storefront: track.Storefront,
 				Preview:    true,
 			})
@@ -947,7 +1140,7 @@ func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality 
 					return
 				}
 				a.postNoSync(func() {
-					if a.player.session != s || s.trackSeq != seq || a.quitting {
+					if a.player.mixed != mq || a.player.videoSeq != seq || a.quitting {
 						return
 					}
 					restoreOnSwitchFailure("quality")
@@ -959,7 +1152,7 @@ func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality 
 		}
 
 		a.postNoSync(func() {
-			if a.player.session != s || s.trackSeq != seq || a.quitting {
+			if a.player.mixed != mq || a.player.videoSeq != seq || a.quitting {
 				vcancel()
 				return
 			}
@@ -968,14 +1161,15 @@ func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality 
 				targetPos = prevVideo.vp.Position()
 			}
 			wvp := &webVideoPlayer{
-				startup:    startup,
-				seq:        seq,
-				ctx:        vctx,
-				cancel:     vcancel,
-				track:      track,
-				resolved:   res,
-				quality:    quality,
-				pendingPos: targetPos,
+				startup:      startup,
+				seq:          seq,
+				ctx:          vctx,
+				cancel:       vcancel,
+				track:        track,
+				displayIndex: displayIndex,
+				resolved:     res,
+				quality:      quality,
+				pendingPos:   targetPos,
 			}
 
 			failed := func() {
@@ -983,7 +1177,7 @@ func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality 
 					if !sameTrack {
 						vcancel()
 					}
-					a.startWebVideoSource(s, track, quality, targetPos, s.wantPlaying, false)
+					a.startWebVideoSource(mq, track, displayIndex, quality, targetPos, a.player.videoWantPlaying, false)
 					return
 				}
 				restoreOnSwitchFailure("play")
@@ -992,7 +1186,7 @@ func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality 
 			if useMSE && seg != nil {
 				onInitReady := func() {
 					a.postNoSync(func() {
-						if a.player.session != s || s.trackSeq != wvp.seq || vctx.Err() != nil || a.quitting || wvp.vp == nil {
+						if a.player.mixed != mq || a.player.videoSeq != wvp.seq || vctx.Err() != nil || a.quitting || wvp.vp == nil {
 							return
 						}
 						if wvp.pendingPos > 0 && !wvp.seekDone {
@@ -1003,20 +1197,20 @@ func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality 
 				}
 				ctrl, objURL, merr := newWebMSEController(vctx, seg, targetPos, onInitReady, func(err error) {
 					a.postNoSync(func() {
-						if a.player.session != s || vctx.Err() != nil || wvp.seq != s.trackSeq || a.quitting {
+						if a.player.mixed != mq || vctx.Err() != nil || wvp.seq != a.player.videoSeq || a.quitting {
 							return
 						}
-						if s.video != wvp {
+						if a.player.webVideo != wvp {
 							failed()
 							return
 						}
-						if a.retryWebClassic(s, wvp) {
+						if a.retryWebClassic(mq, wvp) {
 							return
 						}
-						s.loading = false
-						s.playing = false
-						s.failure = "play"
-						a.pushWebPlayerStatus(false)
+						a.player.videoLoading = false
+						a.player.videoPlaying = false
+						a.player.videoFailure = "play"
+						a.pushWebVideoStatus(mq)
 					})
 				})
 				if merr != nil {
@@ -1037,27 +1231,27 @@ func (a *App) startWebVideoSource(s *webSession, track listening.Track, quality 
 			}
 			wvp.vp = vp
 			if sameTrack {
-				a.stageWebVideo(s, prevVideo, wvp, failed)
+				a.stageWebVideo(mq, prevVideo, wvp, failed)
 				return
 			}
-			a.publishWebVideo(s, wvp)
+			a.publishWebVideo(mq, wvp)
 		})
 	}()
 }
 
 // Keep the audible element alive until the replacement has actually
 // decoded at the current clock. Only the UI goroutine touches either player.
-func (a *App) stageWebVideo(s *webSession, old, next *webVideoPlayer, failed func()) {
+func (a *App) stageWebVideo(mq *mixedQueue, old, next *webVideoPlayer, failed func()) {
 	p := a.view.Player
 	vp := next.vp
 	vp.SetVolume(0)
 	p.NextVideo.Set(vp)
-	s.trackCancel = func() { p.NextVideo.Set(nil); next.close() }
+	a.player.videoCancel = func() { p.NextVideo.Set(nil); next.close() }
 	deadline := time.Now().Add(30 * time.Second)
 	var h videoHandoff
 	var poll func()
 	poll = func() {
-		if next.ctx.Err() != nil || a.player.session != s || s.trackSeq != next.seq || s.video != old || a.quitting {
+		if next.ctx.Err() != nil || a.player.mixed != mq || a.player.videoSeq != next.seq || a.player.webVideo != old || a.quitting {
 			return
 		}
 		now := time.Now()
@@ -1070,13 +1264,13 @@ func (a *App) stageWebVideo(s *webSession, old, next *webVideoPlayer, failed fun
 			old.mse.updatePosition(pos)
 		}
 		if vp.Ready() && !vp.Buffering() && (next.pendingPos == 0 || next.seekDone) {
-			seek, hold, ready := h.align(now, pos, vp.Position(), s.wantPlaying && old.vp.Playing() && !old.vp.Buffering())
+			seek, hold, ready := h.align(now, pos, vp.Position(), a.player.videoWantPlaying && old.vp.Playing() && !old.vp.Buffering())
 			if ready {
-				if !s.wantPlaying {
+				if !a.player.videoWantPlaying {
 					vp.Pause()
 					vp.Seek(pos)
 				}
-				a.publishWebVideo(s, next)
+				a.publishWebVideo(mq, next)
 				return
 			}
 			if seek >= 0 {
@@ -1096,17 +1290,17 @@ func (a *App) stageWebVideo(s *webSession, old, next *webVideoPlayer, failed fun
 	poll()
 }
 
-func (a *App) publishWebVideo(s *webSession, w *webVideoPlayer) {
-	old := s.video
-	s.video = w
-	s.trackCancel = nil
+func (a *App) publishWebVideo(mq *mixedQueue, w *webVideoPlayer) {
+	old := a.player.webVideo
+	a.player.webVideo = w
+	a.player.videoCancel = nil
 	if old != nil {
 		old.vp.SetVolume(0)
 	}
 	vol := a.playerVolume()
 	w.vp.SetVolume(vol)
 	w.vp.SetMuted(vol <= 0)
-	if !s.wantPlaying {
+	if !a.player.videoWantPlaying {
 		w.vp.Pause()
 	}
 	p := a.view.Player
@@ -1116,12 +1310,13 @@ func (a *App) publishWebVideo(s *webSession, w *webVideoPlayer) {
 	p.NextVideo.Set(nil)
 	p.VideoSwitching.Set(false)
 	old.close()
-	a.pollWebVideo(s)
+	a.startWebVideoTicker(w.seq)
+	a.pollWebVideo(mq)
 }
 
 // isTypeSupported is advisory. A decoder or a CDN fetch can still fail
 // asynchronously after the MediaSource has been attached.
-func (a *App) retryWebClassic(s *webSession, w *webVideoPlayer) bool {
+func (a *App) retryWebClassic(mq *mixedQueue, w *webVideoPlayer) bool {
 	if w.resolved.Protocol != "hls" || w.quality == "2160p" {
 		return false
 	}
@@ -1129,24 +1324,24 @@ func (a *App) retryWebClassic(s *webSession, w *webVideoPlayer) bool {
 	if w.vp != nil && (pos == 0 || w.seekDone) {
 		pos = w.vp.Position()
 	}
-	a.closeWebVideo(s)
-	a.startWebVideoSource(s, w.track, w.quality, pos, s.wantPlaying, false)
+	a.stopVideoSessionOnly()
+	a.startWebVideoSource(mq, w.track, w.displayIndex, w.quality, pos, a.player.videoWantPlaying, false)
 	return true
 }
 
-func (a *App) pollWebVideo(s *webSession) {
-	if s == nil || s.video == nil || s.video.vp == nil || s.video.seq != s.trackSeq {
+func (a *App) pollWebVideo(mq *mixedQueue) {
+	wvp := a.player.webVideo
+	if wvp == nil || wvp.vp == nil || wvp.seq != a.player.videoSeq {
 		return
 	}
-	wvp := s.video
 	vp := wvp.vp
-	if err := vp.Err(); err != nil && s.failure == "" {
-		if a.retryWebClassic(s, wvp) {
+	if err := vp.Err(); err != nil && a.player.videoFailure == "" {
+		if a.retryWebClassic(mq, wvp) {
 			return
 		}
-		s.failure = "play"
-		s.loading = false
-		s.playing = false
+		a.player.videoFailure = "play"
+		a.player.videoLoading = false
+		a.player.videoPlaying = false
 	}
 	if wvp.pendingPos > 0 && !wvp.seekDone && (vp.Ready() || vp.Duration() > 0) {
 		wvp.seekDone = true
@@ -1155,71 +1350,76 @@ func (a *App) pollWebVideo(s *webSession) {
 	if wvp.mse != nil && (wvp.pendingPos == 0 || wvp.seekDone) {
 		wvp.mse.updatePosition(vp.Position())
 	}
-	if vp.Ended() && !wvp.endedSent && s.failure == "" {
+	if vp.Ended() && !wvp.endedSent && a.player.videoFailure == "" {
 		wvp.endedSent = true
-		nextDisplay := s.order.AutoNext(s.displayIndex)
-		if nextDisplay < 0 {
-			s.playing = false
-			s.loading = false
-			s.ended = true
-			a.pushWebPlayerStatus(false)
-			return
-		}
-		if nextDisplay == s.displayIndex {
+		if mq != nil && mq.order.Repeat == 1 {
 			wvp.endedSent = false
-			s.ended = false
-			a.seekWebVideo(s, 0)
-			if s.wantPlaying {
+			a.player.videoEnded = false
+			a.seekWebVideo(mq, 0)
+			if a.player.videoWantPlaying {
 				vp.Play()
 			}
 			return
 		}
-		a.startTrack(s, nextDisplay, true, false)
+		nextDisplay := -1
+		if mq != nil {
+			nextDisplay = mq.order.AutoNext(mq.displayIndex)
+		}
+		if nextDisplay < 0 {
+			a.player.videoPlaying = false
+			a.player.videoLoading = false
+			a.player.videoEnded = true
+			a.pushWebVideoStatus(mq)
+			return
+		}
+		a.startMixedDisplayIndex(mq, nextDisplay, "", 0)
 		return
 	}
-	if s.failure == "" {
-		s.loading = !vp.Ready() || vp.Buffering()
-		s.playing = vp.IsPlaying() && !vp.Ended()
-		s.ended = vp.Ended()
+	if a.player.videoFailure == "" {
+		a.player.videoLoading = !vp.Ready() || vp.Buffering()
+		a.player.videoPlaying = vp.IsPlaying() && !vp.Ended()
+		a.player.videoEnded = vp.Ended()
 	}
-	a.pushWebPlayerStatus(false)
+	a.pushWebVideoStatus(mq)
 }
 
-func (a *App) seekWebVideo(s *webSession, sec float64) {
-	if s == nil || s.video == nil || s.video.vp == nil {
+func (a *App) seekWebVideo(mq *mixedQueue, sec float64) {
+	wvp := a.player.webVideo
+	if wvp == nil || wvp.vp == nil {
 		return
 	}
 	if sec < 0 {
 		sec = 0
 	}
 	target := time.Duration(sec * float64(time.Second))
-	s.video.endedSent = false
-	if s.video.mse != nil {
-		s.video.mse.seek(target)
+	wvp.endedSent = false
+	if wvp.mse != nil {
+		wvp.mse.seek(target)
 	}
-	s.video.vp.Seek(target)
-	a.pushWebPlayerStatus(false)
+	wvp.vp.Seek(target)
+	a.pushWebVideoStatus(mq)
 }
 
 func (a *App) switchVideoQuality(quality string) {
-	s := a.player.session
-	if s == nil || s.video == nil || quality == "" {
+	wvp := a.player.webVideo
+	mq := a.player.mixed
+	if wvp == nil || mq == nil || quality == "" {
 		return
 	}
-	if s.video.resolved.Quality == quality {
-		if s.trackCancel != nil {
-			s.trackCancel()
-			s.trackCancel = nil
-			s.trackSeq++
-			s.video.seq = s.trackSeq
+	if wvp.resolved.Quality == quality {
+		if a.player.videoCancel != nil {
+			a.player.videoCancel()
+			a.player.videoCancel = nil
+			a.player.videoSeq++
+			wvp.seq = a.player.videoSeq
 			a.view.Player.VideoQuality.Set(quality)
 			a.view.Player.VideoSwitching.Set(false)
 		}
 		return
 	}
-	pos := s.video.pendingPos
-	if s.video.vp != nil && (s.video.pendingPos == 0 || s.video.seekDone) {
-		pos = s.video.vp.Position()
+	pos := wvp.pendingPos
+	if wvp.vp != nil && (wvp.pendingPos == 0 || wvp.seekDone) {
+		pos = wvp.vp.Position()
 	}
-	a.startWebVideoTrack(s, s.video.track, quality, pos, s.wantPlaying)
+	a.startVideoTrack(mq, wvp.track, wvp.displayIndex, quality, pos, a.player.videoWantPlaying)
 }

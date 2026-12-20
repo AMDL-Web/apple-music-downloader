@@ -104,16 +104,12 @@ var setupStages = []setupStage{
 		v.AppVersion = "v2.6.0"
 		v.Settings.LastSeenVersion = "2.5"
 		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
-		v.Player = appui.NewPlayback(false)
-		v.Player.Available.Set(true)
 		v.OpenReleaseWelcome(false, true)
 	}},
 	{name: "00b-welcome-2", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, tt *ui.Tester) {
 		v.AppVersion = "v2.6.0"
 		v.Settings.LastSeenVersion = "2.5"
 		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
-		v.Player = appui.NewPlayback(false)
-		v.Player.Available.Set(true)
 		v.OpenReleaseWelcome(false, true)
 		tt.Frame()
 		_ = tt.Click(locales.UpgradeStepNext())
@@ -122,8 +118,6 @@ var setupStages = []setupStage{
 		v.AppVersion = "v2.6.0"
 		v.Settings.LastSeenVersion = "2.5"
 		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
-		v.Player = appui.NewPlayback(false)
-		v.Player.Available.Set(true)
 		v.OpenReleaseWelcome(false, true)
 		tt.Frame()
 		_ = tt.Click(locales.UpgradeStepNext())
@@ -134,8 +128,6 @@ var setupStages = []setupStage{
 		v.AppVersion = "v2.6.0"
 		v.Settings.LastSeenVersion = "2.5"
 		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
-		v.Player = appui.NewPlayback(false)
-		v.Player.Available.Set(true)
 		v.OpenReleaseWelcome(false, true)
 		tt.Frame()
 		_ = tt.Click(locales.UpgradeStepNext())

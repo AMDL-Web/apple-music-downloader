@@ -220,6 +220,12 @@ func (d DownloadDetail) HooksRunning() bool {
 	return false
 }
 
+// ArtistCredit identifies one artist in a catalog byline.
+type ArtistCredit struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 // Lookup is the LookupResponse schema: a parsed link and its catalog
 // metadata, with the Job field names.
 type Lookup struct {
@@ -248,6 +254,8 @@ type Lookup struct {
 	AppleDigitalMaster  bool     `json:"apple_digital_master,omitempty"`
 	AudioTraits         []string `json:"audio_traits,omitempty"`
 	NeedsMediaUserToken bool     `json:"needs_media_user_token,omitempty"`
+	// ArtistCredits are the song or album's named artists in catalog order.
+	ArtistCredits []ArtistCredit `json:"artist_credits,omitempty"`
 	// Resource is the record holding the link's album, playlist or song;
 	// nil when amdl has none.
 	Resource *domain.ResourceMark `json:"resource,omitempty"`

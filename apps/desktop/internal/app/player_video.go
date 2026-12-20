@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"runtime"
-	"slices"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -14,32 +13,19 @@ import (
 	"github.com/egoist/mygo/ui/video"
 
 	"amdl/apps/desktop/internal/listening"
-	"amdl/apps/desktop/internal/playeripc"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/internal/mvstream"
 )
 
-type mixedQueue struct {
-	tracks       []listening.Track
-	order        playeripc.QueueOrder
-	displayIndex int
+type videoHost struct {
+	video        *videoSession
+	nextVideo    *videoSession
+	standbyVideo *videoSession
+	videoWindow  *mygo.Window
 }
 
-func (m *mixedQueue) current() (listening.Track, bool) {
-	if m == nil || m.displayIndex < 0 || m.displayIndex >= len(m.order.Order) {
-		return listening.Track{}, false
-	}
-	origIdx := m.order.Occurrence(m.displayIndex)
-	if origIdx < 0 || origIdx >= len(m.tracks) {
-		return listening.Track{}, false
-	}
-	return m.tracks[origIdx], true
-}
-
-func (m *mixedQueue) orderSlice() []int {
-	if m == nil {
-		return nil
-	}
-	return append([]int(nil), m.order.Order...)
+func (a *App) hasActiveVideoSession() bool {
+	return a.player.video != nil
 }
 
 type videoSession struct {
@@ -108,18 +94,6 @@ func (v *videoSession) close() {
 	}
 }
 
-func queueHasVideo(q []listening.Track) bool {
-	return slices.ContainsFunc(q, func(t listening.Track) bool { return t.IsVideo })
-}
-
-func (a *App) stopAudioSessionOnly() {
-	if a.player.session != nil {
-		a.log.Debug("player stop audio", "queue", a.player.sequence)
-		a.player.session.cancel()
-		a.player.session = nil
-	}
-}
-
 func (a *App) stopVideoSessionOnly() {
 	a.closeVideoWindow()
 	a.dropStandbyVideo()
@@ -136,77 +110,6 @@ func (a *App) stopVideoSessionOnly() {
 		a.view.Player.VideoChoicesLoading.Set(false)
 		a.view.Player.VideoSwitchFailed.Set(false)
 	}
-}
-
-func (a *App) playMixedQueue(queue []listening.Track, start listening.Start) {
-	p := a.view.Player
-	if p == nil || !p.CanPlayVideo() || a.quitting || a.player.library == nil {
-		return
-	}
-	if start.Index < 0 || start.Index >= len(queue) {
-		return
-	}
-	a.endInspection()
-	a.stopAudioSessionOnly()
-	a.stopVideoSessionOnly()
-
-	mq := &mixedQueue{
-		tracks: append([]listening.Track(nil), queue...),
-		order:  playeripc.QueueOrder{Repeat: start.Repeat},
-	}
-	mq.order.Reorder(len(queue), start.Index, start.Shuffle)
-	mq.displayIndex = mq.order.IndexOf(start.Index)
-	if mq.displayIndex < 0 {
-		mq.displayIndex = 0
-	}
-	a.player.mixed = mq
-
-	start.Volume = a.player.volume
-	if start.Origin == (listening.Origin{}) {
-		start.Origin = queue[start.Index].Origin
-	}
-	p.SongMotion = a.player.library.SongMotion
-	p.SongCredits = a.player.library.SongCredits
-	p.TrackStreams = a.player.library.TrackStreams
-	p.Begin(queue, start)
-	if a.player.off == nil && a.headless == nil && a.preview == nil {
-		a.player.off = mygo.NowPlaying.OnCommand(a.mediaCommand)
-	}
-	a.startMixedDisplayIndex(mq, mq.displayIndex, "", 0)
-}
-
-func (a *App) startMixedDisplayIndex(mq *mixedQueue, displayIndex int, quality string, resumePos time.Duration) {
-	if mq == nil || displayIndex < 0 || displayIndex >= len(mq.order.Order) {
-		return
-	}
-	mq.displayIndex = displayIndex
-	track, ok := mq.current()
-	if !ok {
-		return
-	}
-
-	if track.IsVideo {
-		a.stopAudioSessionOnly()
-		a.startVideoTrack(mq, track, displayIndex, quality, resumePos, true)
-		return
-	}
-
-	// Audio song inside a mixed queue.
-	a.stopVideoSessionOnly()
-	p := a.view.Player
-	if !p.Installed.Peek() {
-		a.pushMixedStatus(mq, listening.Status{
-			ID:      track.ID,
-			Index:   displayIndex,
-			Volume:  a.player.volume,
-			Shuffle: mq.order.Shuffle,
-			Repeat:  mq.order.Repeat,
-			Order:   mq.orderSlice(),
-			Failure: "component",
-		})
-		return
-	}
-	a.startSingleAudioInMixed(mq, track, displayIndex)
 }
 
 func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay bool) {
@@ -249,7 +152,7 @@ func (a *App) startVideoSource(mq *mixedQueue, track listening.Track, displayInd
 			Playing:  false,
 			Position: resumePos,
 			Duration: track.Duration,
-			Volume:   a.player.volume,
+			Volume:   a.playerVolume(),
 			Shuffle:  mq.order.Shuffle,
 			Repeat:   mq.order.Repeat,
 			Order:    mq.orderSlice(),
@@ -386,7 +289,7 @@ func (a *App) retryClassicVideo(vs *videoSession, mq *mixedQueue) bool {
 func (a *App) publishVideo(vs *videoSession, mq *mixedQueue) {
 	p := a.view.Player
 	if vs.audio == nil {
-		vs.player.SetVolume(a.player.volume)
+		vs.player.SetVolume(a.playerVolume())
 	}
 	if !vs.wantPlaying {
 		vs.player.Pause()
@@ -460,7 +363,7 @@ func (a *App) pollVideoSession(vs *videoSession, mq *mixedQueue) {
 	}
 	if vp.Ended() && !vs.endedHandled && vs.failure == "" {
 		vs.endedHandled = true
-		if mq != nil && mq.order.Repeat == playeripc.RepeatOne {
+		if mq != nil && mq.order.Repeat == 1 {
 			vs.endedHandled = false
 			vp.Seek(0)
 			vp.Play()
@@ -478,10 +381,10 @@ func (a *App) pushVideoStatus(vs *videoSession, mq *mixedQueue) {
 	st := listening.Status{
 		ID:       vs.track.ID,
 		Index:    vs.displayIndex,
-		Volume:   a.player.volume,
+		Volume:   a.playerVolume(),
 		Failure:  vs.failure,
 		Codec:    vs.resolved.Codec,
-		Signal:   playeripc.Signal{Quality: vs.resolved.Quality},
+		Signal:   playerstate.Signal{Quality: vs.resolved.Quality},
 		Local:    vs.resolved.Protocol == "local",
 		Duration: vs.track.Duration,
 	}
@@ -506,151 +409,80 @@ func (a *App) pushVideoStatus(vs *videoSession, mq *mixedQueue) {
 	a.pushMixedStatus(mq, st)
 }
 
-func (a *App) pushMixedStatus(_ *mixedQueue, st listening.Status) {
-	if a.view == nil || a.view.Player == nil {
-		return
+func (a *App) syncVideoMixedOrder(mq *mixedQueue) bool {
+	vs := a.player.video
+	if vs == nil {
+		return false
 	}
-	before := a.view.Player.State.Peek()
-	a.view.Player.Update(st)
-	if a.player.off != nil {
-		updateMedia(a.view.Player, before, st)
-	}
+	vs.displayIndex = mq.displayIndex
+	a.pushVideoStatus(vs, mq)
+	return true
 }
 
-func (a *App) handleMixedCommand(action string, value float64) bool {
-	mq := a.player.mixed
+func (a *App) handleVideoCommand(mq *mixedQueue, action string, value float64) bool {
 	vs := a.player.video
-	if mq == nil && vs == nil {
+	if vs == nil {
 		return false
 	}
 
 	switch action {
 	case "volume":
-		a.player.volume = value
-		if vs != nil && vs.player != nil {
+		a.setPlayerVolume(value)
+		a.persistPlayerPrefs()
+		if vs.player != nil {
 			a.setVideoMix(vs)
 			a.pushVideoStatus(vs, mq)
 			return true
 		}
-		return false // let audio session handle volume when playing a song inside mixed queue
+		return false
 
 	case "pause":
-		if vs != nil {
-			vs.wantPlaying = false
-			if vs.player != nil {
-				vs.player.Pause()
-				a.unifyVideoAudio(vs)
-			}
-			a.pushVideoStatus(vs, mq)
-			return true
+		vs.wantPlaying = false
+		if vs.player != nil {
+			vs.player.Pause()
+			a.unifyVideoAudio(vs)
 		}
-		return false
+		a.pushVideoStatus(vs, mq)
+		return true
 
 	case "resume":
-		if vs != nil {
-			vs.wantPlaying = true
-			vs.endedHandled = false
-			if vs.player != nil {
-				vs.player.Play()
-			}
-			a.pushVideoStatus(vs, mq)
-			return true
+		vs.wantPlaying = true
+		vs.endedHandled = false
+		if vs.player != nil {
+			vs.player.Play()
 		}
-		return false
+		a.pushVideoStatus(vs, mq)
+		return true
 
 	case "seek":
-		if vs != nil {
-			a.unifyVideoAudio(vs)
-			target := time.Duration(value * float64(time.Second))
-			if target < 0 {
-				target = 0
-			}
-			vs.endedHandled = false
-			if vs.player != nil && vs.player.Ready() {
-				vs.player.Seek(target)
-			} else {
-				vs.pendingSeek = target
-				vs.seekApplied = false
-			}
+		a.unifyVideoAudio(vs)
+		target := time.Duration(value * float64(time.Second))
+		if target < 0 {
+			target = 0
+		}
+		vs.endedHandled = false
+		if vs.player != nil && vs.player.Ready() {
+			vs.player.Seek(target)
+		} else {
+			vs.pendingSeek = target
+			vs.seekApplied = false
+		}
+		a.pushVideoStatus(vs, mq)
+		return true
+
+	case "previous":
+		a.unifyVideoAudio(vs)
+		if vs.player != nil && vs.player.Position() > 3*time.Second {
+			vs.player.Seek(0)
 			a.pushVideoStatus(vs, mq)
 			return true
 		}
-		return false
-
-	case "next":
 		if mq != nil {
-			if nextIdx := mq.order.Step(mq.displayIndex, 1); nextIdx >= 0 {
-				a.startMixedDisplayIndex(mq, nextIdx, "", 0)
-			}
-			return true
-		}
-		return false
-
-	case "previous":
-		if mq != nil {
-			if vs != nil {
-				a.unifyVideoAudio(vs)
-			}
-			if vs != nil && vs.player != nil && vs.player.Position() > 3*time.Second {
-				vs.player.Seek(0)
-				a.pushVideoStatus(vs, mq)
-				return true
-			}
 			if prevIdx := mq.order.Step(mq.displayIndex, -1); prevIdx >= 0 {
 				a.startMixedDisplayIndex(mq, prevIdx, "", 0)
-			} else if vs != nil && vs.player != nil {
+			} else if vs.player != nil {
 				vs.player.Seek(0)
 				a.pushVideoStatus(vs, mq)
-			}
-			return true
-		}
-		return false
-
-	case "playAt":
-		if mq != nil {
-			idx := int(value)
-			if idx >= 0 && idx < len(mq.order.Order) {
-				a.startMixedDisplayIndex(mq, idx, "", 0)
-			}
-			return true
-		}
-		return false
-
-	case "shuffle":
-		if mq != nil {
-			on := value != 0
-			origIdx := mq.order.Occurrence(mq.displayIndex)
-			if origIdx < 0 {
-				origIdx = 0
-			}
-			mq.order.Reorder(len(mq.tracks), origIdx, on)
-			mq.displayIndex = mq.order.IndexOf(origIdx)
-			if mq.displayIndex < 0 {
-				mq.displayIndex = 0
-			}
-			if vs != nil {
-				vs.displayIndex = mq.displayIndex
-				a.pushVideoStatus(vs, mq)
-			} else if a.view != nil && a.view.Player != nil {
-				st := a.view.Player.State.Peek()
-				st.Index = mq.displayIndex
-				st.Shuffle = mq.order.Shuffle
-				st.Order = mq.orderSlice()
-				a.pushMixedStatus(mq, st)
-			}
-			return true
-		}
-		return false
-
-	case "repeat":
-		if mq != nil {
-			mq.order.Repeat = int(value)
-			if vs != nil {
-				a.pushVideoStatus(vs, mq)
-			} else if a.view != nil && a.view.Player != nil {
-				st := a.view.Player.State.Peek()
-				st.Repeat = mq.order.Repeat
-				a.pushMixedStatus(mq, st)
 			}
 			return true
 		}
@@ -801,17 +633,18 @@ func (a *App) unifyVideoAudio(vs *videoSession) {
 		vs.audio = nil
 	}
 	if vs.player != nil {
-		vs.player.SetVolume(a.player.volume)
+		vs.player.SetVolume(a.playerVolume())
 	}
 }
 
 func (a *App) setVideoMix(vs *videoSession) {
 	mix := 0.0
+	vol := a.playerVolume()
 	if n := a.player.nextVideo; n != nil && n.player != nil {
 		mix = n.handoff.mix
-		n.player.SetVolume(a.player.volume * mix)
+		n.player.SetVolume(vol * mix)
 	}
-	vs.sound().player.SetVolume(a.player.volume * (1 - mix))
+	vs.sound().player.SetVolume(vol * (1 - mix))
 }
 
 // GStreamer queues further seeks behind an unfinished one. If the very

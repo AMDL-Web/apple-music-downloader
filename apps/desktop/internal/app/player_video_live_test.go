@@ -88,7 +88,7 @@ func nearestRank(samples []int64, p int) int64 {
 
 func measureNativeSwitch(t *testing.T, lib *listening.Library, id string, enhanced bool) {
 	t.Helper()
-	p := appui.NewPlayback(false)
+	p := appui.NewPlayback()
 	a := &App{log: slog.New(slog.NewTextHandler(io.Discard, nil)), view: &appui.App{Player: p}, headless: newHeadlessLoop(640, 360, 1)}
 	a.player.library = lib
 	track := listening.Track{ID: id, Storefront: "jp", IsVideo: true}

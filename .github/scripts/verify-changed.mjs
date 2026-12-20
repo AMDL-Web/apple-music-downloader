@@ -13,7 +13,7 @@
 //   node .github/scripts/verify-changed.mjs [--base <ref>] [--dry-run] [--all]
 //   node .github/scripts/verify-changed.mjs --files a.go,b.md --dry-run
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, globSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, globSync, lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,6 +47,7 @@ export const HEAVY_UI_RENDER_PKGS = new Set([
 
 const UI_RENDER_TRIGGER_PATTERNS = [
   /^apps\/desktop\/internal\/(ui|golden|widgets|motion|artwork|testkit)\//,
+  /^apps\/desktop\/internal\/app\/(?:preview[^/]*|gpu_motion_test)\.go$/,
   /^apps\/desktop\/locales\//,
   /^apps\/desktop\/internal\/mode\//,
   /^internal\/(themes|demo|fontpack)\//,
@@ -294,7 +295,7 @@ export function planVerification(rawFiles, graph, opts = {}) {
       vetWasm: false,
       mygoVet: false,
       i18nCheck: false,
-      gpuBanding: false,
+      gpuVisual: false,
       lintPkgs: [],
       testRunPkgs: goTestPkgs,
       testCompileOnlyPkgs: [],
@@ -377,7 +378,7 @@ export function planVerification(rawFiles, graph, opts = {}) {
     vetWasm: touchesDesktop,
     mygoVet: touchesDesktop,
     i18nCheck: touchesDesktop,
-    gpuBanding: runHeavyUI,
+    gpuVisual: runHeavyUI,
     lintPkgs: affectedSpecs,
     testRunPkgs: Array.from(testRunSet).sort(),
     testCompileOnlyPkgs: Array.from(testCompileOnlySet).sort(),
@@ -411,9 +412,33 @@ function collectChangedFiles(baseRef) {
     const unstaged = gitLines(['diff', '--name-only']);
     const staged = gitLines(['diff', '--name-only', '--cached']);
     const untracked = gitLines(['ls-files', '--others', '--exclude-standard']);
-    return { unknown: false, base, files: normalizeFiles([...committed, ...unstaged, ...staged, ...untracked]) };
+    return { unknown: false, base, untracked, files: normalizeFiles([...committed, ...unstaged, ...staged, ...untracked]) };
   } catch {
     return { unknown: true, base, files: [] };
+  }
+}
+
+// A local hint, not a lint rule. Prefer silence for mixed virtual-clock files.
+export function needsWaitExample(source, additions = source) {
+  return !/"testing\/synctest"/.test(source) && /^[ \t]*time\.Sleep\s*\(/m.test(additions);
+}
+
+function suggestWaitExample({ base, files, untracked }) {
+  try {
+    for (const file of files) {
+      if (!file.endsWith('_test.go') || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+      const source = readFileSync(file, 'utf8');
+      if (!needsWaitExample(source)) continue;
+      if (!untracked.includes(file)) {
+        const added = gitLines(['diff', '--merge-base', base, '--no-color', '--no-ext-diff', '-U0', '--', file])
+          .filter(line => line.startsWith('+')).map(line => line.slice(1)).join('\n');
+        if (!needsWaitExample(source, added)) continue;
+      }
+      console.warn(`Tip: new time.Sleep in ${file}. Waiting for state? See CONTRIBUTING.md#test-examples (channels, virtual time, testwait.Until).`);
+      return;
+    }
+  } catch (err) {
+    console.warn(`Test example hint unavailable: ${err.message}`);
   }
 }
 
@@ -531,43 +556,7 @@ async function runPlan(plan) {
     console.log(`  ok go test compile-only (${plan.testCompileOnlyPkgs.join(' ')}, ${(r.ms / 1000).toFixed(2)}s)`);
   }
 
-  // 5. Local GPU spatial banding gate for desktop UI/theme edits (when a local
-  // GPU and motion-lint are present; headless CI relies on AST + CPU probes).
-  if (plan.gpuBanding && process.env.AMDL_SKIP_GPU_BANDING !== '1') {
-    const canRun = hasLocalGPUBandingEnv();
-    if (!canRun.ok) {
-      if (process.env.AMDL_GPU_BANDING === '1') {
-        console.error(`FAIL gpu-banding: ${canRun.reason}`);
-        return 1;
-      }
-      console.log(`  skip gpu-banding (${canRun.reason})`);
-    } else {
-      const outDir = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-banding-'));
-      const r = await runCommand(
-        'gpu-banding',
-        'bash',
-        [
-          'scripts/ui-preview.sh',
-          '--demo',
-          '--scenes', 'banding',
-          '--frames', '1',
-          '--trigger', '0',
-          '--renderer', 'gpu',
-          '--no-player',
-          '--lint',
-          '--out', outDir,
-        ],
-        { capture: true },
-      );
-      if (r.code !== 0) {
-        console.error(`FAIL gpu-banding (${(r.ms / 1000).toFixed(2)}s) — artifacts kept at ${outDir}:`);
-        if (r.output.trim()) console.error(r.output.trim());
-        return 1;
-      }
-      rmSync(outDir, { recursive: true, force: true });
-      console.log(`  ok gpu-banding (4 GPU scenes, ${(r.ms / 1000).toFixed(2)}s)`);
-    }
-  }
+  if (plan.gpuVisual && await verifyGPU(false)) return 1;
 
   // 6. Relevant Node tests.
   const existingNode = plan.nodeTestFiles.filter((f) => existsSync(f));
@@ -581,7 +570,53 @@ async function runPlan(plan) {
   return 0;
 }
 
-function hasLocalGPUBandingEnv() {
+// A full local verify and a scoped visual edit use the same gate. CI
+// needs no device; an explicit make verify-gpu must never silently skip.
+async function verifyGPU(required) {
+  if (!required && process.env.AMDL_SKIP_GPU_BANDING === '1') return 0;
+  const canRun = hasLocalGPUEnv();
+  if (!canRun.ok) {
+    if (required || process.env.AMDL_GPU_BANDING === '1') {
+      console.error(`FAIL verify-gpu: ${canRun.reason}`);
+      return 1;
+    }
+    console.log(`  skip verify-gpu (${canRun.reason})`);
+    return 0;
+  }
+
+  const motion = await runCommand('gpu-motion', GO_BIN, [
+    'test', ...GO_BUILD_FLAGS, '-count=1', '-json', '-run', '^TestGPUMotion$', './apps/desktop/internal/app',
+  ], { capture: true, env: { AMDL_GPU_MOTION: '1' } });
+  // A skip or an empty -run selection also exits zero.
+  const passed = motion.output.split('\n').some(line => {
+    if (!line.startsWith('{')) return false;
+    const event = JSON.parse(line);
+    return event.Action === 'pass' && event.Test === 'TestGPUMotion';
+  });
+  if (motion.code !== 0 || !passed) {
+    console.error('FAIL gpu-motion: expected TestGPUMotion to run and pass');
+    console.error(motion.output.trim());
+    return 1;
+  }
+  console.log(`  ok gpu-motion (5 transitions, ${(motion.ms / 1000).toFixed(2)}s)`);
+
+  const outDir = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-banding-'));
+  const r = await runCommand('gpu-banding', 'bash', [
+    'scripts/ui-preview.sh', '--demo', '--data', path.join(outDir, 'data'),
+    '--scenes', 'banding', '--frames', '1', '--trigger', '0',
+    '--renderer', 'gpu', '--no-player', '--lint', '--out', outDir,
+  ], { capture: true });
+  if (r.code !== 0) {
+    console.error(`FAIL gpu-banding (${(r.ms / 1000).toFixed(2)}s) — artifacts kept at ${outDir}:`);
+    if (r.output.trim()) console.error(r.output.trim());
+    return 1;
+  }
+  rmSync(outDir, { recursive: true, force: true });
+  console.log(`  ok gpu-banding (4 GPU scenes, ${(r.ms / 1000).toFixed(2)}s)`);
+  return 0;
+}
+
+function hasLocalGPUEnv() {
   if (process.env.CI) {
     return { ok: false, reason: 'CI environment' };
   }
@@ -613,6 +648,8 @@ function parseCliArgs(argv) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const mode = process.argv[2];
+  if (mode === '--gpu' || mode === '--gpu-auto') process.exit(await verifyGPU(mode === '--gpu'));
   const cli = parseCliArgs(process.argv.slice(2));
   const graph = loadRepoGraph();
   const changed = cli.files !== null
@@ -626,6 +663,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(JSON.stringify(plan, null, 2));
     process.exit(0);
   }
+  if (changed.untracked) suggestWaitExample(changed);
   const code = await runPlan(plan);
   process.exit(code);
 }

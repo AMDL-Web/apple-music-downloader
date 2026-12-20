@@ -15,7 +15,12 @@ import (
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 
 	"amdl/internal/mvstream"
+	"amdl/internal/playerrpc"
 )
+
+type VideoResolveRequest = playerrpc.VideoResolveRequest
+type VideoResolveResult = playerrpc.VideoResolveResult
+type VideoTrackKey = playerrpc.VideoClassicKey
 
 // One current title, with a hard (not sliding) deadline for CDN URLs.
 // Reapply current device capabilities and user policy on every selection.
@@ -122,15 +127,23 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 
 	dispatchCtx := ctx
 	if storefront != "" {
-		dispatchCtx = amcore.WithRegion(ctx, storefront)
+		dispatchCtx = amcore.WithRegion(dispatchCtx, storefront)
+	}
+	account := strings.TrimSpace(req.Account)
+	if s.cfg.Pool != nil {
+		if resolved, _ := s.cfg.Pool.LocalPlaybackAccountFor(account, storefront); resolved != "" {
+			account = resolved
+		}
+	}
+	if account != "" {
+		dispatchCtx = amcore.WithAccount(dispatchCtx, account)
 	}
 
 	var enhanced VideoResolveResult
 	if req.Enhanced && s.cfg.EnhancedVideo != nil {
-		req.VideoID, req.Storefront, req.Quality = videoID, storefront, quality
-		account, _ := s.cfg.Pool.LocalPlaybackAccount()
-		req.Catalog = s.video.get(videoID, storefront, account, time.Now())
-		res, err := s.cfg.EnhancedVideo(dispatchCtx, req)
+		req.VideoID, req.Account, req.Storefront, req.Quality = videoID, account, storefront, quality
+		hlsCtx := mvstream.WithCatalog(dispatchCtx, s.video.get(videoID, storefront, account, time.Now()))
+		res, err := s.cfg.EnhancedVideo(hlsCtx, req)
 		enhanced = res
 		if ctx.Err() != nil {
 			return VideoResolveResult{}, ctx.Err()

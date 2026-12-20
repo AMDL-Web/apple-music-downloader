@@ -94,9 +94,11 @@ func (a *App) sidebar(vib ui.Reader[bool], side *ui.Animated) {
 				})
 				// Let this gap contract at minimum height when a download,
 				// maintenance and an update share the sidebar with the player.
-				ui.Spacer().Style(style.MinHeight(4))
+				gap := ui.Spacer().Style(style.MinHeight(4))
+				// A fading player leaves layout immediately. Keep it relative to
+				// the full sidebar, not the footer that shrinks beneath it.
+				a.playerSlot(gap)
 				ui.Column().Children(func() {
-					a.playerSlot()
 					a.nowSlot()
 					a.upgradeProgressSlot()
 					a.updateSlot()

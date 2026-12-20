@@ -134,6 +134,18 @@ test('runGoTestWithRerun recovers a flaky test with ::warning:: and fails on per
   assert.equal(buildExecs, 1);
 });
 
+test('a named test ending in a panic is a crash, not a retryable assertion', () => {
+  const Package = 'amdl/apps/desktop/internal/ui';
+  const events = [
+    { Action: 'output', Package, Output: 'panic: runtime error: invalid memory address or nil pointer dereference\n' },
+    { Action: 'fail', Package, Test: 'TestTheOverviewKeepsEachGroupToItsRows' },
+    { Action: 'fail', Package },
+  ];
+  const result = parseGoTestJson(events.map(event => JSON.stringify(event)).join('\n'));
+  assert.deepEqual(result.unrerunnablePackages, [Package]);
+  assert.deepEqual(result.rerunPlan, []);
+});
+
 test('runGoTestWithRerun refuses rerun on detected data races even when retry would pass', () => {
   let execCount = 0;
   let err = '';

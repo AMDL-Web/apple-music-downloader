@@ -1,258 +1,104 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { inspectPush, planRelease, requireRelease, fullChecks } from './resolve-release-gates.mjs';
 
-import {
-  FULL_GATE_CHECK_NAMES,
-  GATE_CHECK_NAME,
-  resolveReleaseGates,
-  summarizeGateChecks,
-} from './resolve-release-gates.mjs';
+const sha = 'a'.repeat(40);
+const push = { id: 32, event: 'push', head_branch: 'main', head_sha: sha, status: 'completed', conclusion: 'success' };
+const success = name => ({ name, run_id: push.id, head_sha: sha, status: 'completed', conclusion: 'success' });
+const full = fullChecks.map(success);
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-
-const checkRun = (name, overrides = {}) => ({
-  name,
-  status: 'completed',
-  conclusion: 'success',
-  app: { slug: 'github-actions' },
-  check_suite: { id: 1001 },
-  ...overrides,
-});
-
-const fullSuitePass = (suiteId = 1001) =>
-  FULL_GATE_CHECK_NAMES.map((name) => checkRun(name, { check_suite: { id: suiteId } }));
-
-const lightOnlySuitePass = (suiteId = 1002) => [
-  checkRun(GATE_CHECK_NAME, { check_suite: { id: suiteId } }),
-  checkRun('Light checks', { check_suite: { id: suiteId } }),
-  ...FULL_GATE_CHECK_NAMES.filter((name) => name !== GATE_CHECK_NAME).map((name) =>
-    checkRun(name, { conclusion: 'skipped', check_suite: { id: suiteId } }),
-  ),
-];
-
-test('stable auto reuses gate only when exact commit has a full GitHub Actions CI suite pass', () => {
-  const reuse = resolveReleaseGates({
-    prerelease: false,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: fullSuitePass(),
+function inspect(jobs, run = push) {
+  return inspectPush('example/repo', sha, path => {
+    if (path.includes('/runs?')) return { total_count: 1, workflow_runs: [run] };
+    assert.match(path, /\/runs\/32\/jobs\?filter=latest/);
+    return { total_count: jobs.length, jobs };
   });
-  assert.equal(reuse.runGates, false);
-  assert.equal(reuse.notices.length, 0);
+}
 
-  // A docs-only / release-notes-only commit runs Light checks and skips the full
-  // Go jobs while Build and test still succeeds. Stable releases MUST NOT skip
-  // full tests, race shards, and vuln scan on that SHA.
-  const lightOnly = resolveReleaseGates({
-    prerelease: false,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: lightOnlySuitePass(),
-  });
-  assert.equal(lightOnly.runGates, true);
-  assert.equal(lightOnly.notices.length, 1);
-
-  // Unlike RC, stable on main with only an in-progress or missing check MUST still run gates.
-  const pendingOnMain = resolveReleaseGates({
-    prerelease: false,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: [checkRun(GATE_CHECK_NAME, { status: 'in_progress', conclusion: null })],
-  });
-  assert.equal(pendingOnMain.runGates, true);
-  assert.equal(pendingOnMain.notices.length, 1);
-
-  const missingOnMain = resolveReleaseGates({
-    prerelease: false,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: [],
-  });
-  assert.equal(missingOnMain.runGates, true);
-});
-
-test('stable rejects mismatched suites, missing race shards, non-github-actions checks, failures, and API errors', () => {
-  const missingShard = resolveReleaseGates({
-    prerelease: false,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: fullSuitePass().filter((run) => run.name !== 'Race detector (other 2/2)'),
-  });
-  assert.equal(missingShard.runGates, true);
-
-  const splitAcrossSuites = resolveReleaseGates({
-    prerelease: false,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: fullSuitePass(1001).map((run, idx) =>
-      idx === 0 ? { ...run, check_suite: { id: 2002 } } : run,
-    ),
-  });
-  assert.equal(splitAcrossSuites.runGates, true);
-
-  const thirdPartyPass = resolveReleaseGates({
-    prerelease: false,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: fullSuitePass().map((run) => ({ ...run, app: { slug: 'third-party-bot' } })),
-  });
-  assert.equal(thirdPartyPass.runGates, true);
-
-  const mixedPassAndFail = resolveReleaseGates({
-    prerelease: false,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: [
-      ...fullSuitePass(1001),
-      checkRun('Race detector (other 1/2)', { conclusion: 'failure', check_suite: { id: 1002 } }),
-    ],
-  });
-  assert.equal(mixedPassAndFail.runGates, true);
-
-  const lookupError = resolveReleaseGates({
-    prerelease: false,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    fetchFailed: true,
-  });
-  assert.equal(lookupError.runGates, true);
-  assert.match(lookupError.notices[0], /Could not verify/);
-});
-
-test('stable respects run_gates=true and never blindly skips on run_gates=false', () => {
-  const forced = resolveReleaseGates({
-    prerelease: false,
-    inputRunGates: 'true',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: fullSuitePass(),
-  });
-  assert.equal(forced.runGates, true);
-
-  const falseWithLightOnly = resolveReleaseGates({
-    prerelease: false,
-    inputRunGates: 'false',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: lightOnlySuitePass(),
-  });
-  assert.equal(falseWithLightOnly.runGates, true);
-  assert.match(falseWithLightOnly.notices[0], /treating run_gates=false as auto/);
-
-  const falseWithFullPass = resolveReleaseGates({
-    prerelease: false,
-    inputRunGates: 'false',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: fullSuitePass(),
-  });
-  assert.equal(falseWithFullPass.runGates, false);
-  assert.match(falseWithFullPass.notices[0], /treating run_gates=false as auto/);
-});
-
-test('prerelease/RC preserves fast-track on main and light CI, respects explicit overrides, and fails closed on failure or API error', () => {
-  const rcLightOnly = resolveReleaseGates({
-    prerelease: true,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/feat/docs',
-    sha: '73d80e17',
-    checkRuns: lightOnlySuitePass(),
-  });
-  assert.equal(rcLightOnly.runGates, false);
-
-  const rcMainPending = resolveReleaseGates({
-    prerelease: true,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: [checkRun(GATE_CHECK_NAME, { status: 'in_progress', conclusion: null })],
-  });
-  assert.equal(rcMainPending.runGates, false);
-
-  const rcBranchPending = resolveReleaseGates({
-    prerelease: true,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/feat/test',
-    sha: '73d80e17',
-    checkRuns: [checkRun(GATE_CHECK_NAME, { status: 'in_progress', conclusion: null })],
-  });
-  assert.equal(rcBranchPending.runGates, true);
-
-  const rcMainFailed = resolveReleaseGates({
-    prerelease: true,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: [
-      ...fullSuitePass(1001),
-      checkRun(GATE_CHECK_NAME, { conclusion: 'failure', check_suite: { id: 1002 } }),
-    ],
-  });
-  assert.equal(rcMainFailed.runGates, true);
-
-  const rcFetchFailed = resolveReleaseGates({
-    prerelease: true,
-    inputRunGates: 'auto',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    fetchFailed: true,
-  });
-  assert.equal(rcFetchFailed.runGates, true);
-
-  const rcExplicitFalse = resolveReleaseGates({
-    prerelease: true,
-    inputRunGates: 'false',
-    ref: 'refs/heads/feat/test',
-    sha: '73d80e17',
-    checkRuns: [checkRun(GATE_CHECK_NAME, { conclusion: 'failure' })],
-  });
-  assert.equal(rcExplicitFalse.runGates, false);
-
-  const rcExplicitTrue = resolveReleaseGates({
-    prerelease: true,
-    inputRunGates: 'true',
-    ref: 'refs/heads/main',
-    sha: '73d80e17',
-    checkRuns: fullSuitePass(),
-  });
-  assert.equal(rcExplicitTrue.runGates, true);
-});
-
-test('summarizeGateChecks ignores unrelated checks and counts skipped/neutral as non-failure', () => {
-  const summary = summarizeGateChecks([
-    checkRun('Other check', { conclusion: 'failure' }),
-    ...lightOnlySuitePass(1002),
-    ...fullSuitePass(1001),
-    checkRun('Tests', { status: 'in_progress', conclusion: null, check_suite: { id: 1003 } }),
-  ]);
-  assert.deepEqual(summary, {
-    aggregatePassed: 2,
-    fullSuitesPassed: 1,
-    failed: 0,
-    pending: 1,
-  });
-});
-
-test('FULL_GATE_CHECK_NAMES stays in sync with .github/workflows/ci.yml job names', () => {
-  const ci = readFileSync(resolve(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
-  for (const name of FULL_GATE_CHECK_NAMES) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    assert.match(
-      ci,
-      new RegExp(`name:\\s*'?${escaped}'?(?:,|\\s|$)`),
-      `expected ci.yml to define check "${name}"`,
-    );
+test('reuse is scoped to one full main CI push run, not same-named jobs from other events', () => {
+  assert.equal(inspect(full).state, 'full');
+  for (const delta of [{ head_sha: 'other' }, { event: 'pull_request' }, { head_branch: 'fork' }]) {
+    assert.notEqual(inspect(full, { ...push, ...delta }).state, 'full');
   }
+  for (const delta of [{ run_id: 31 }, { head_sha: 'other' }, { conclusion: 'skipped' }, { status: 'queued' }]) {
+    const jobs = full.map(j => j.name === 'Race detector (other 2/2)' ? { ...j, ...delta } : j);
+    assert.notEqual(inspect(jobs).state, 'full');
+  }
+  assert.notEqual(inspect(full.filter(j => j.name !== 'Upgrade check')).state, 'full');
+  assert.notEqual(inspect(full.filter(j => j.name !== 'Script tests')).state, 'full');
+  assert.notEqual(inspect(full.filter(j => j.name !== 'Windows OS tests')).state, 'full');
+  assert.notEqual(inspect(full.map(j => j.name === 'Windows OS tests' ? { ...j, conclusion: 'skipped' } : j)).state, 'full');
+  assert.equal(inspectPush('example/repo', sha, () => { throw Error('outage'); }).state, 'unknown');
+});
+
+test('light or missing CI requires a full independent pass for stable and automatic RC', () => {
+  const light = inspect([success('Build and test'), success('Light checks')]);
+  const none = inspectPush('example/repo', sha, () => ({ total_count: 0, workflow_runs: [] }));
+  for (const ci of [light, none]) {
+    for (const prerelease of [false, true]) {
+      const opts = { sha, prerelease, mode: 'auto' };
+      assert.equal(planRelease(ci, opts), true);
+      assert.throws(() => requireRelease(ci, { ...opts, passedSHA: 'wrong' }));
+      requireRelease(ci, { ...opts, passedSHA: sha });
+    }
+  }
+});
+
+test('a known block fails preparation before spending the packaging and CI budget', () => {
+  for (const state of ['unknown', 'failed', 'infrastructure', 'cancelled']) {
+    for (const mode of ['auto', 'true', 'false']) {
+      for (const prerelease of [false, true]) {
+        const opts = { sha, mode, prerelease, passedSHA: sha };
+        assert.throws(() => planRelease({ state }, opts), new RegExp(state));
+        assert.throws(() => requireRelease({ state }, opts), new RegExp(state));
+      }
+    }
+  }
+});
+
+test('publishing uses fresh evidence even after a green prepare decision', () => {
+  const green = inspect(full);
+  const pending = inspect(full, { ...push, status: 'in_progress', conclusion: null });
+  const failed = inspect(full.map(j => j.name === 'Docker build' ? { ...j, conclusion: 'failure' } : j));
+  for (const prerelease of [false, true]) {
+    const opts = { sha, prerelease, mode: 'auto' };
+    assert.equal(planRelease(green, opts), false);
+    requireRelease(green, opts);
+    assert.equal(planRelease(green, { ...opts, mode: 'true' }), true);
+    assert.throws(() => requireRelease(green, { ...opts, mode: 'true' }));
+    for (const ci of [pending, failed, { state: 'unknown' }, { state: 'cancelled' }]) {
+      assert.throws(() => requireRelease(ci, { ...opts, passedSHA: sha }));
+    }
+  }
+  const fast = { sha, prerelease: true, mode: 'false' };
+  assert.equal(planRelease(pending, fast), false);
+  requireRelease(pending, fast);
+  assert.throws(() => requireRelease(failed, fast));
+  assert.throws(() => requireRelease(pending, { ...fast, prerelease: false }));
+  assert.equal(planRelease({ state: 'missing' }, { ...fast, prerelease: false }), true);
+});
+
+test('a failed child is not hidden by an in-progress aggregate; bootstrap differs from a failed build', () => {
+  const pending = { ...push, status: 'in_progress', conclusion: null };
+  const docker = { ...success('Docker build'), conclusion: 'failure' };
+  for (const [name, state] of [['Retry Docker Buildx via Docker Hub', 'infrastructure'], ['Build image', 'failed']]) {
+    const job = { ...docker, steps: [{ name, conclusion: 'failure' }] };
+    const ci = inspect([job], pending);
+    assert.equal(ci.state, state);
+    assert.throws(() => requireRelease(ci, { sha, mode: 'auto', prerelease: true }));
+  }
+});
+
+test('even fast RC cannot ignore a known non-pass while push CI is finishing', () => {
+  const pending = { ...push, status: 'in_progress', conclusion: null };
+  for (const [name, conclusion] of [['Build and test', 'failure'], ['Tests', 'timed_out'], ['Docker build', 'cancelled']]) {
+    const ci = inspect([{ ...success(name), conclusion }], pending);
+    assert.throws(() => requireRelease(ci, { sha, mode: 'false', prerelease: true }), name);
+  }
+});
+
+test('the reusable gate and push workflow use the same required checks', () => {
+  const ci = readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8');
+  for (const name of fullChecks) assert.ok(ci.includes('name: ' + name) || ci.includes("name: '" + name + "'"), name);
 });

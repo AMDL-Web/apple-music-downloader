@@ -8,28 +8,32 @@ import (
 	"testing"
 )
 
-func TestDefaultProductsExcludePlayer(t *testing.T) {
+func TestProductPlaybackBoundaries(t *testing.T) {
 	t.Parallel()
-	for _, browser := range []bool{false, true} {
-		args := []string{"list", "-deps", "amdl/apps/desktop"}
-		if !browser {
-			args = append(args, "amdl/apps/amdl")
-		}
-		cmd := exec.CommandContext(t.Context(), "go", args...)
-		if browser {
+	for _, target := range []struct {
+		pkg             string
+		browser, player bool
+	}{
+		{"amdl/apps/desktop", false, true},
+		{"amdl/apps/desktop", true, true},
+		{"amdl/apps/amdl", false, false},
+	} {
+		cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", target.pkg)
+		if target.browser {
 			cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm")
 		}
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("go list: %v\n%s", err, out)
 		}
-		for pkg := range strings.Lines(string(out)) {
-			if strings.HasPrefix(pkg, "github.com/SyngUp/amcore-hiro-go/player") ||
-				strings.HasPrefix(pkg, "github.com/tphakala/go-aac") ||
-				strings.HasPrefix(pkg, "github.com/tetratelabs/wazero") ||
-				browser && strings.Contains(pkg, "/internal/playerinstall") {
-				t.Errorf("default product (browser=%t) imports optional dependency %s", browser, pkg)
-				break
+		deps := strings.Fields(string(out))
+		if slices.Contains(deps, "github.com/SyngUp/amcore-hiro-go/player") != target.player {
+			t.Errorf("%s (browser=%t): want embedded player=%t", target.pkg, target.browser, target.player)
+		}
+		for _, pkg := range deps {
+			if strings.HasSuffix(pkg, "/internal/playerinstall") || target.browser && pkg == "amdl/internal/db" ||
+				strings.HasPrefix(pkg, "github.com/tetratelabs/wazero") || !target.player && strings.HasPrefix(pkg, "github.com/tphakala/go-aac") {
+				t.Errorf("%s (browser=%t) imports %s", target.pkg, target.browser, pkg)
 			}
 		}
 	}
@@ -82,10 +86,11 @@ func TestPackageImportBoundaries(t *testing.T) {
 		"amdl/internal/fontpack":   nil,
 		"amdl/internal/themes":     nil,
 		"amdl/internal/drm":        nil,
-		"amdl/internal/mvstream":   nil,
+		"amdl/internal/playerrpc":  nil,
+		"amdl/internal/mvstream":   {"amdl/internal/playerrpc"},
 		"amdl/internal/domain":     {"amdl/internal/config"},
 		"amdl/internal/events":     {"amdl/internal/domain"},
-		"amdl/internal/client":     {"amdl/internal/config", "amdl/internal/domain", "amdl/internal/drm", "amdl/internal/fontpack", "amdl/internal/mvstream", "amdl/internal/outputrule", "amdl/internal/themes"},
+		"amdl/internal/client":     {"amdl/internal/config", "amdl/internal/domain", "amdl/internal/drm", "amdl/internal/fontpack", "amdl/internal/outputrule", "amdl/internal/playerrpc", "amdl/internal/themes"},
 	}
 	for pkg, allow := range allowedInternal {
 		imps, ok := imports[pkg]

@@ -55,19 +55,54 @@ committer.
 
 ## Checks
 
-Run the same gate CI runs before you push:
+Run the core CI checks locally before you push:
 
 ```sh
 make check
 ```
 
-It runs, in order: `gofmt` check, build, vet, staticcheck, `i18n-check`, `tui-web`,
-tests, the race detector, `govulncheck` and the Node script tests. `make verify-changed` is the fast
+It runs `make ci-checks` (format, build, vet, `i18n-check`, staticcheck, `tui-web`,
+`govulncheck` and Node tests), Go tests and the race detector. Full CI runs
+`make ci-go-checks` and `make node-test` in parallel. `make verify-changed` is the fast
 change-scoped subset to run for routine edits before committing (`make verify` runs the full local
 subset when upgrading dependencies or changing build/CI gates). CI runs the tests with a coverage summary (`make cover`) and the race
 detector (`make race`) as parallel jobs, and the console's browser tests
 (`make console-e2e`) as a job of their own. `make help` lists the narrower targets, and
 `make dev` starts the API in simulate mode on `127.0.0.1:18080`, which needs no wrapper.
+
+The [CI workflow](.github/workflows/ci.yml) also checks release files, Docker and
+upgrades on full runs. It selects Windows and browser tests by changed path
+on PRs. Every `main` push runs browser tests; every full push also tests Windows.
+Unknown or capped file lists run everything.
+Register Windows-only tests in [the native test plan](.github/scripts/windows-tests.mjs);
+the same plan selects shared Go code for native testing.
+
+- **CI health** (daily or manual on `main`) ranks Go tests recovered by a PR
+  rerun or main's single targeted retry over 7 and 30 days. Check the scan counts
+  before comparing reports. Recovery is not proof of a false alarm. Panics,
+  data races and incomplete runs must not be retried as ordinary assertions.
+  The same report compares each pair of race shards on green first attempts,
+  separately for PRs and main. A persistent gap in one direction is a reason
+  to check package timings before tuning `.github/scripts/race-packages.mjs`;
+  job times include setup and package tests can overlap.
+- **CI benchmark** (manual) compares `plain`, `cover`, `upgrade` or `console`
+  at one commit. Compare start-to-first-completion, not just test time. Check
+  matched keys for misses; the repeat uses the same VM, not another cache
+  download. The split-vet experiment discards cross-target objects. Console
+  pairs native Chromium and the Playwright container with and without the Go
+  build cache. Experiments read existing caches without publishing new ones.
+  The first `plain` and `cover` writers each UTC week start clean; PRs can
+  still restore older archives until the new ones are available.
+
+`make cover` runs the desktop UI test binary in two processes on the same
+runner. Compare with `make cover COVER_EXEC=` to check the unsplit baseline.
+Use the merged `build/cover/coverage.out` for coverage, not an individual
+process's percentage. `make test` and targeted retries stay unsplit.
+
+With a local GPU and `motion-lint`, `make verify` and visual edits under
+`make verify-changed` also check five transitions and four static gradients.
+`make verify-gpu` requires the local setup instead of skipping it. CI needs
+no GPU; its CPU probes still check every sampled frame.
 
 ## Tests
 
@@ -91,6 +126,26 @@ libraries download again, and the desktop stills are rewritten with
 The API in `internal/api/openapi.yaml`, config keys, the DB schema and output paths
 are contracts.
 
+### Test examples
+
+| I need to test… | Start here | Pattern to reuse |
+| --- | --- | --- |
+| A concurrency limit | [TestSingleSongRunsFillDownloadWindow](internal/jobs/admission_test.go) | Park workers on a channel, count distinct entrants, then release them. |
+| A timer racing a flush | [TestTUIBatcherFlushWaitsForInFlightTimerDelivery](apps/amdl/internal/tui/batcher_test.go) | `synctest.Test` + a barrier inside delivery. |
+| Timeout and shutdown order | [TestShutdownStepsMovePastStuckSteps](internal/server/shutdown_test.go) | Block selected steps on cancellation; measure their exact virtual time. |
+| A real download with a completion event | [TestInstallServeAndUninstall](internal/fontpack/manager_test.go) | `httptest` + `t.TempDir()` + the final `OnChange` snapshot. |
+| A real install with only a status getter | [TestOnDemandInstallAndVersionMismatch](internal/wasmconsole/manager_test.go) | `testwait.Until` returns the terminal snapshot and reports stalled progress. |
+| A backend update after an optimistic UI change | [TestTheKeyboardAndMenuMoveAQueuedJob](apps/desktop/internal/ui/queueorder_test.go) | Wait for persisted order, then lay out the next frame. |
+| A drag animation | [TestQueuedJobDragPreservesGrabAndLandsWithoutDoubleOffset](apps/desktop/internal/ui/queueorder_test.go) | `ui.NewTester` + `tt.Advance` + geometry at release. |
+| A one-frame flash | [TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass](apps/desktop/internal/ui/custom_theme_test.go) | `testPixel` / `testRegion` in device pixels; compare against the full frame with `AMDL_VERIFY_UI_REGIONS=1`. |
+| A whole GPU transition | [TestGPUMotion](apps/desktop/internal/app/gpu_motion_test.go) | Check the trigger, motion and landing in a scene-specific region; inject a bad frame to test the detector. |
+| A live browser feed | [a submitted job runs to done while Activity watches](apps/console/e2e/tests/download.spec.mjs) | Advance the demo with `world.step` and observe the same row. |
+
+```sh
+go test -race -shuffle=on -count=20 -run '^TestSingleSongRunsFillDownloadWindow$' ./internal/jobs
+AMDL_VERIFY_UI_REGIONS=1 go test -count=1 ./apps/desktop/internal/ui
+```
+
 ## Pull requests
 
 Fill in [the template](.github/pull_request_template.md): what and why, contract
@@ -105,20 +160,23 @@ and record the tool versions, results and any untested cases.
 Maintainers cut releases from `main` by running the `Release` workflow manually
 (`workflow_dispatch`) with an explicit `vX.Y.Z` (or `vX.Y.Z-rc.N`) version:
 
-- **Stable releases (`vX.Y.Z`)**: reuse CI when `github.sha` already has a
-  completed full GitHub Actions CI pass (`Build and test`, `Build and checks`,
-  `Tests`, and all 4 `Race detector` shards) with zero failures (otherwise run
-  the full parallel CI gate, including after light-only commits or when
-  `run_gates=true`), cross-build CLI and desktop packages from `github.sha`,
+- **Stable releases (`vX.Y.Z`)**: reuse a completed full `main` push CI run
+  on the exact release SHA, or call the full CI workflow alongside packaging
+  (also after light-only changes or with `run_gates=true`). Recheck that SHA
+  before publication. Failed, cancelled, unknown or still-pending push CI
+  blocks publication. `run_gates=false` does not bypass this rule. Cross-build CLI and desktop packages from `github.sha`,
   verify every staged binary and signed update manifest on a draft release
   before publishing atomically, and publish the multi-arch image to GHCR.
-- **Prereleases / RCs (`vX.Y.Z-rc.N`)**: fast-track directly from `main` with no
+- **Prereleases / RCs (`vX.Y.Z-rc.N`)**: dispatch directly from `main` with no
   prep PR required (no need to bump `internal/api/openapi.yaml` unless the API
-  changed). By default (`auto`), RCs skip duplicate CI gates (relying on `main`'s
-  `Build and test` protection) and skip Docker image publishing; pass
-  `run_gates=true` or `publish_docker=true` to opt in for a specific RC.
+  changed). By default RCs use the same CI policy and publish a versioned
+  Docker image without moving `latest`. Set `publish_docker=false` to skip it.
+  Only an explicit `run_gates=false` allows an RC with light, pending or absent
+  push CI; known failures still block it.
 
-Release notes are written bilingually (English and Simplified Chinese) at
+Release candidates default to the generated changelog. Leave `notes` unset:
+it replaces the log, not just its introduction. For stable releases and
+explicitly curated RCs, write bilingual notes (English and Simplified Chinese) at
 `.github/release-notes/<version>.md` (see `.github/release-notes/README.md`).
 `.github/scripts/render-release-notes.mjs` uses that file when it is non-empty,
 falls back to an optional `notes` workflow input or

@@ -66,17 +66,17 @@ func (p *Playback) FloatingVideo() {
 				s.Pressed(s.Opacity(1), s.Scale(.94)), s.Cursor(s.CursorPointer),
 				s.Align(s.Center), s.Justify(s.Center), ui.Animate(deckTouch))
 		}
-		closeBtn := control(ui.ButtonBase().Key("player-floating-close").Label(locales.ActionClose()).OnClick(p.ToggleVideoWindow))
+		closeBtn := control(ui.ButtonBase().Key("player-floating-close").Label(locales.ActionClose()).OnClick(p.ToggleVideoWindow)).Group()
 		closeBtn.Style(s.Position(s.Absolute), s.Top(6), s.Left(6), s.Width(36), s.Height(36), s.Radius(18)).
-			Children(func() { ui.Icon(icCross).Style(s.FontSize(18), s.TextColor(deckWhite)) })
+			Children(func() { ui.Icon(icCross).Style(s.FontSize(18), s.TextColor(deckWhite), playerToolHover(icCross)) })
 		play := ui.ButtonBase().Label(func() string {
 			if p.Playing() {
 				return locales.PlayerPause()
 			}
 			return locales.PlayerPlay()
-		}).OnClick(p.toggle).Style(s.Width(42), s.Height(42), s.Radius(21))
+		}).OnClick(p.toggle).Group().Style(s.Width(42), s.Height(42), s.Radius(21))
 		control(play)
-		play.Children(func() { ui.Icon(p.playIcon).Style(s.FontSize(20), s.TextColor(deckWhite)) })
+		play.Children(func() { p.transportIcon(20, deckWhite) })
 	})
 }
 
@@ -333,6 +333,10 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 					ui.Show(func() bool {
 						return p.VideoQuality.Get() != "" || len(p.VideoQualities.Get()) > 0
 					}, func() {
+						is4K := func() bool {
+							q := strings.ToLower(strings.TrimSpace(p.VideoQuality.Get()))
+							return q == "2160p" || q == "4k"
+						}
 						ui.ButtonBase().Key("player-video-quality").Label(locales.PlayerVideoQuality()).OnClick(func() {
 							p.VideoSwitchFailed.Set(false)
 							if !qualityOpen.Peek() && p.LoadVideoChoices != nil {
@@ -340,17 +344,27 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 							}
 							qualityOpen.Set(!qualityOpen.Peek())
 						}).Style(
-							s.MinWidth(54), s.Height(28), s.Padding(0, 9, 0, 9), s.Radius(14),
+							s.MinWidth(44), s.Height(26), s.Padding(0, 6, 0, 6), s.Radius(8),
 							s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-							s.Background(deckWhite.Alpha(0.08)),
-							s.Hover(s.Background(deckWhite.Alpha(0.16))),
-							s.When(qualityOpen.Get, s.Background(deckWhite.Alpha(0.22))),
+							s.Hover(s.Background(deckWhite.Alpha(0.10))),
+							s.When(qualityOpen.Get, s.Background(deckWhite.Alpha(0.16))),
+							s.Pressed(s.Scale(.97)),
 							ui.Animate(deckTouch),
 						).Children(func() {
-							ui.Text(func() string {
-								return videoQualityBadgeLabel(p.VideoQuality.Get())
-							}).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(deckWhite), s.SingleLine(true),
-								s.When(p.VideoSwitching.Get, s.TextColor(deckWhite.Alpha(.48))))
+							ui.DynamicOn(func() string { return videoQualityBadgeLabel(p.VideoQuality.Get()) }, func(label string) {
+								ui.Box().Style(s.When(p.VideoSwitching.Get, s.Opacity(.48))).Children(func() {
+									if !is4K() {
+										tagText(label, deckMuted)
+										return
+									}
+									tagText(label, s.Hex("#efc579"))
+									tagText(label, s.Hex("#fff4d1")).AccessHidden(true).PassThrough(true).
+										Style(s.Position(s.Absolute), s.Left(0), s.Top(0)).
+										Mask(ui.Mask{Image: ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
+											{At: 0, Color: s.Transparent}, {At: .55, Color: deckWhite}, {At: 1, Color: s.Transparent},
+										}}})
+								})
+							})
 						})
 					})
 
@@ -377,18 +391,14 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 						}
 						return locales.PlayerFullscreen()
 					}
-					fsBtn = ui.ButtonBase().Key("player-fullscreen").Label(fsLabel).Checked(fsActive).OnClick(toggleFullscreen).Style(
-						s.Width(deckButton), s.Height(deckButton), s.NoShrink(true), s.Radius(deckButton/2),
-						s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(deckWash)), s.Pressed(s.Scale(.87)), ui.Animate(deckTouch),
-					)
+					fsBtn = transportTarget(ui.ButtonBase().Key("player-fullscreen").Label(fsLabel).Checked(fsActive).OnClick(toggleFullscreen), deckButton)
 					fsBtn.Children(func() {
 						ui.Icon(func() *ui.SVG {
 							if fsActive() {
 								return icFullscreenExit
 							}
 							return icFullscreen
-						}).Style(s.FontSize(17), s.TextColor(deckWhite))
+						}).Style(s.FontSize(17), s.TextColor(deckWhite), transportHover())
 					})
 				})
 			})
@@ -474,55 +484,18 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 }
 
 func (p *Playback) videoCapsuleTransport() {
-	mode := func(k, label string, ic *ui.SVG, on func() bool, press func()) {
-		b := transportKey(k, 30, deckWhite, press).Label(label).Checked(on)
-		b.Style(s.Radius(9), s.When(on, s.Background(deckWhite.Alpha(.20))))
-		b.Children(func() {
-			ui.Icon(ic).Style(s.FontSize(15), s.TextColor(deckMuted), s.When(on, s.TextColor(deckWhite)))
-		})
-	}
-	key := func(k, label string, ic *ui.SVG, press func()) ui.Element {
-		b := transportKey(k, 34, deckWhite, press).Label(label)
-		b.Children(func() { ui.Icon(ic).Style(s.FontSize(19), s.TextColor(deckWhite)) })
-		return b
-	}
-
-	mode("shuffle", locales.PlayerShuffle(), icShuffle,
-		func() bool { return p.State.Get().Shuffle },
-		func() { p.Send("shuffle", onValue(!p.State.Peek().Shuffle)) })
-
-	key("previous", locales.PlayerPrevious(), icPlayerPrev, p.Previous)
-
+	p.shuffleKey()
+	p.skipKey("previous", locales.PlayerPrevious(), 34, 19, deckWhite, -1, p.Previous)
 	playLabel := func() string {
 		if p.Playing() {
 			return locales.PlayerPause()
 		}
 		return locales.PlayerPlay()
 	}
-	playBtn := transportKey("toggle", 38, deckWhite, p.toggle).Label(playLabel).KeyShortcuts(0, ui.KeySpace)
-	playBtn.Style(
-		s.Background(deckWhite.Alpha(0.14)),
-		s.Hover(s.Background(deckWhite.Alpha(0.22))),
-	)
+	playBtn := transportKey("toggle", 40, p.toggle).Label(playLabel).KeyShortcuts(0, ui.KeySpace)
 	playBtn.Children(func() {
-		ui.Show(func() bool { return p.State.Get().Loading && p.Playing() }, func() {
-			ui.Spinner().Style(s.FontSize(18), s.TextColor(deckWhite))
-		}, func() {
-			ui.Icon(p.playIcon).Style(s.FontSize(22), s.TextColor(deckWhite))
-		})
+		p.transportIcon(22, deckWhite)
 	})
-
-	end := func() bool { return !p.HasNext() }
-	key("next", locales.PlayerNext(), icPlayerNext, func() { p.Send("next", 0) }).
-		Disabled(end).Style(s.When(end, s.Opacity(.32)))
-
-	ui.DynamicOn(func() bool { return p.State.Get().Repeat == 1 }, func(one bool) {
-		ic, label := icRepeat, locales.PlayerRepeat()
-		if one {
-			ic, label = icRepeatOne, locales.PlayerRepeatOne()
-		}
-		mode("repeat", label, ic,
-			func() bool { return p.State.Get().Repeat != 0 },
-			func() { p.Send("repeat", float64((p.State.Peek().Repeat+2)%3)) })
-	})
+	p.skipKey("next", locales.PlayerNext(), 34, 19, deckWhite, 1, func() { p.Send("next", 0) })
+	p.repeatKey()
 }

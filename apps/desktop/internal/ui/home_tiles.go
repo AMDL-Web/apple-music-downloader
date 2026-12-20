@@ -1257,6 +1257,8 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 			a.openSongCard(cur, mark, job)
 			a.Sync()
 		})
+		palette := hitPalette(h)
+		sleeve := a.recordSlip(card, palette)
 		openBtn.Children(func() {
 			coverBorder := lightCoverBorder()
 			cover := widgets.Cover{
@@ -1264,12 +1266,15 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 				ArtPx:       96,
 				HoldArt:     a.holdArt,
 				ArtKey:      artKey,
-				Placeholder: hitPalette(h).Bg,
+				Placeholder: palette.Bg,
 				Size:        songHeight - 2*padTile,
 				Radius:      radiusControl,
 				Color:       1,
 				Border:      coverBorder,
 			}.Show()
+			if sleeve != nil {
+				cover.Style(ui.LivePose(sleeve))
+			}
 			a.inScreen(ScreenHome, func() {
 				a.flySourceCover(cover, "song:"+hk, radiusControl, 1, 0, 0, coverBorder)
 			})
@@ -1284,7 +1289,7 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 			})
 		})
 
-		a.playerSearch(h)
+		a.playerSearch(h, sleeve)
 		songState := func() (mark store.MarkState, job string, wait, startingOn bool) {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revJobStatus.Get()

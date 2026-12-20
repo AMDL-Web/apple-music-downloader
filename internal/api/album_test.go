@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"reflect"
 	"testing"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/client"
 	"amdl/internal/config"
 )
 
@@ -28,6 +30,32 @@ func sampleAlbum() *applemusic.Collection {
 				URL: "https://music.apple.com/cn/album/two-discs/1783644603?i=11&l=en-US"},
 			{ID: "10", Name: "Opener", ArtistName: "Some Artist", DiscNumber: 1, TrackNumber: 1, DurationInMillis: 190000},
 		},
+	}
+}
+
+func TestAlbumAndPreviewPreserveIndividualArtistIDs(t *testing.T) {
+	t.Parallel()
+	album := sampleAlbum()
+	album.Artist = "A & B, C"
+	album.ArtistCredits = []applemusic.ArtistCredit{{ID: "42", Name: "A & B"}, {ID: "43", Name: "C"}}
+	s := newLookupServer(t, &fakeCatalog{t: t, album: album}, nil)
+	var detail client.Album
+	var preview client.Lookup
+	for _, req := range []struct {
+		method, path, body string
+		dst                any
+	}{
+		{http.MethodGet, "/api/v1/albums/1783644603?storefront=cn", "", &detail},
+		{http.MethodPost, "/api/v1/lookup", `{"url":"https://music.apple.com/cn/album/1783644603"}`, &preview},
+	} {
+		rec := requestJSON(t, s, req.method, req.path, req.body)
+		if err := json.Unmarshal(rec.Body.Bytes(), req.dst); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("%s: %s (%v)", req.path, rec.Body.String(), err)
+		}
+	}
+	want := []client.ArtistCredit{{ID: "42", Name: "A & B"}, {ID: "43", Name: "C"}}
+	if !reflect.DeepEqual(detail.ArtistCredits, want) || !reflect.DeepEqual(preview.ArtistCredits, want) {
+		t.Fatalf("detail %v, preview %v", detail.ArtistCredits, preview.ArtistCredits)
 	}
 }
 
