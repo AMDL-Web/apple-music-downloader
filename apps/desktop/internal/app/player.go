@@ -79,7 +79,7 @@ func (a *App) persistPlayerPrefs() {
 	}
 	s.prefsDirty = false
 	s.mu.Unlock()
-	saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, a.settings.QualityMenu, a.playerVolume()))
+	saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, a.settings.LyricSize, a.settings.QualityMenu, a.playerVolume()))
 }
 
 func (a *App) initPlayer() {

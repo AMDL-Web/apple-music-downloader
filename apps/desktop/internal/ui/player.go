@@ -58,6 +58,7 @@ type Playback struct {
 	SwitchingStream            *ui.Signal[string]
 	badgeQuality               *ui.Signal[qualityKey]
 	qualityMenu                *ui.Signal[string]
+	lyricSizeRev               *ui.Signal[uint64]
 	streamsCache               map[string][]playerstate.TrackStream
 	streamsSig                 *ui.Signal[[]playerstate.TrackStream]
 	streamsLoading             *ui.Signal[bool]
@@ -66,6 +67,7 @@ type Playback struct {
 	streamsSong                string
 	streamsCancel              context.CancelFunc
 	qualityOrder               qualityOrderDrag
+	revealedDownloaded         map[string][]string
 	Send                       func(string, float64)
 	OnPaneChange               func(string)
 	OnExpand                   func()
@@ -89,7 +91,7 @@ func NewPlayback() *Playback {
 		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), lastDeckPane: lyricsPane,
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
-		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""),
+		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""), lyricSizeRev: ui.NewSignal(uint64(0)),
 		streamsCache:    map[string][]playerstate.TrackStream{},
 		streamsSig:      ui.NewSignalFunc([]playerstate.TrackStream(nil), nil),
 		streamsLoading:  ui.NewSignal(false),

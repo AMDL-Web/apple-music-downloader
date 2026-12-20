@@ -65,4 +65,9 @@ test('buildConfig omits updates block when no updater key is configured and rest
   assert.equal('updates' in cfg, false);
   assert.deepEqual(cfg.linux.formats, ['deb']);
   assert.equal(cfg.windows.installerInclude, 'windows/installer.nsh');
+  assert.equal(
+    typeof cfg.macos?.infoPlist?.NSMotionUsageDescription,
+    'string',
+  );
+  assert.ok(cfg.macos.infoPlist.NSMotionUsageDescription.trim().length > 0);
 });
