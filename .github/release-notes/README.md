@@ -47,6 +47,49 @@ diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual")
 Investigate any difference before reporting success. For an explicitly
 curated release compare against the rendered curated text instead.
 
+## Pre-release and post-publish checks
+
+CI already enforces build, cross-OS/WASM `vet`, `staticcheck`, `govulncheck`,
+tests + `-race`, Console Playwright E2E, Windows OS tests, `make dist-check`,
+and `make upgradecheck` (previous stable + latest RC server/embedded/hooks
+migration). Manual release preparation focuses only on what CI cannot verify:
+
+### Before dispatch
+
+- **Dependencies & breaking notes**: confirm `go.mod` points to published
+  `amcore-hiro-go` and `mygo` versions with no local overrides. When HTTP/RPC
+  routes, config keys, defaults, or compatibility boundaries change, add a top
+  **Before you upgrade / 升级前请注意** section to curated stable notes.
+- **Change-scoped live smoke** (skip on pure UI/docs/packaging RCs):
+  - *Download / media / SDK*: download 1 Hi-Res ALAC track and 1 Dolby Atmos
+    track with an isolated real account and verify full `ffmpeg` decode; also
+    run `AMDL_MEDIA_SAMPLES=<dir> make media-interop` when container layout,
+    tagging, or lyrics changed.
+  - *Built-in player / audio engine*: start one live online track and switch
+    stream quality (including Dolby Atmos probing) without stalls or deadlocks.
+  - *Standalone Web / WASM / Worker / Wisp*: boot the built `amdl-web` bundle
+    locally to confirm dual-WASM worker startup and Wisp connectivity.
+  - *Native codecs, renderer backend, or packaging*:
+    cut an RC first and smoke-test the packaged artifacts on Windows and Linux
+    before publishing stable.
+- **Doc/site version examples**: only sync static docs or `apps/site` version
+  references on minor releases (`v2.x.0`) or when features change; keep generic
+  placeholders (`v2.x.y`) in static examples rather than churning patch numbers.
+
+### After publishing a stable release
+
+Verify all five external delivery channels before closing the release:
+
+1. **GitHub Release**: public (`Latest`), body matches rendered notes, and all
+   expected CLI/WASM/Web archives, 6-platform desktop installers, and signed
+   `update-*.json` manifests are present.
+2. **GHCR Docker images**: versioned and `latest` multi-arch tags published.
+3. **Package managers**: `AMDL-Web/homebrew-tap` and `AMDL-Web/scoop-bucket`
+   updated to the new version.
+4. **Web Demo**: `https://demo.amdl.dev/?version=<version>` serves the new
+   build cleanly.
+5. **Issue callbacks**: `release.yml`'s `issue_release_callback` job succeeded.
+
 ## Writing Style
 
 - **Bilingual by default**: write both **English** (`## English`) and **Simplified Chinese** (`## 简体中文`), separated by `---`, with a top quick-jump & compare bar:

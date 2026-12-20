@@ -37,9 +37,9 @@ persist under `./data/db/` alongside the SQLite database.
 > use [POST `/api/v1/rpc/player`](api.md#player) and stream audio directly from
 > Apple’s CDN. The desktop app can connect without installing the WASM bundle.
 
-Image tags follow the release version **without the leading `v`** — stable `v2.6.4`
-publishes `2.6.4`, `2.6`, and `latest`; prereleases/RCs such as `v2.6.4-rc.1` publish
-only `:2.6.4-rc.1` (and `:2.6.4-rc.1-allinone`) and never move `:latest`. Pin a version
+Image tags follow the release version **without the leading `v`** — stable `v2.x.y`
+publishes `2.x.y`, `2.x`, and `latest`; prereleases/RCs such as `v2.x.y-rc.1` publish
+only `:2.x.y-rc.1` (and `:2.x.y-rc.1-allinone`) and never move `:latest`. Pin a version
 by replacing `:latest` in the compose file with the exact tag (no `v` prefix).
 
 > Anonymous pulls need the GHCR package to be public. This repository's is. If you fork
