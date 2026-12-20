@@ -174,7 +174,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			}
 			return stream.Load().(playerstate.Stream).Rendition()
 		}),
-		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds)*time.Second),
+		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds) * time.Second),
 		player.WithNext(func(i int, _ []amsdk.Song) int { return output.plan.Load().next(i) }),
 		player.WithEngineOptions(
 			player.WithAudioStore(src),
