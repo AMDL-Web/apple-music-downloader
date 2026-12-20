@@ -63,7 +63,7 @@ test("build assets serve directly from R2 + edge cache without reading v1/index.
   assert.equal((await get(path)).status, 404);
 });
 
-test("pre-generated static HTML uses long edge cache without Vary in cache entry and zero cookies", async () => {
+test("Worker renders 4-locale HTML from v1/index.json, caches without Vary, and auto-busts on templateRev change", async () => {
   const latestId = "a".repeat(64);
   const prevId = "b".repeat(64);
   const stableId = "c".repeat(64);
@@ -73,34 +73,32 @@ test("pre-generated static HTML uses long edge cache without Vary in cache entry
     { id: stableId, channel: "stable", version: "v2.6.4", commit: "99999999" + "0".repeat(32), date: "2026-12-10T02:00:00Z", bytes: 19010000, files: ["index.html", "amdl-app.444444444444.wasm.br"] },
   ];
   const demoInstance = loadInstanceConfig({ profile: "demo" });
-  const pages = renderStaticPages(builds, demoInstance);
   const cache = new Map();
-  let pageReads = 0;
+  let indexReads = 0;
   const bucket = {
     async get(key) {
-      if (key === "v1/index.json") return Response.json({ schema: 1, builds });
-      const m = /^v1\/pages\/([a-zA-Z-]+)\.html$/.exec(key);
-      if (m && pages.has(m[1])) {
-        pageReads++;
-        return { body: pages.get(m[1]), httpEtag: `"page-${m[1]}"` };
-      }
-      return null;
+      assert.equal(key, "v1/index.json", "Worker SSR must read only v1/index.json, never v1/pages/*");
+      indexReads++;
+      return { httpEtag: '"idx-1"', json: async () => ({ schema: 1, builds }) };
     },
   };
-  const get = (path, headers, options = { pageCacheTTL: 31536000 }) => serveBuild(request(path, headers), bucket, {
-    match: key => cache.get(key)?.clone(),
-    put: async (key, res) => cache.set(key, res),
-  }, { waitUntil() {} }, options);
+  const get = (path, headers, options = { pageCacheTTL: 31536000, instance: demoInstance, templateRev: "rev1" }) =>
+    serveBuild(request(path, headers), bucket, {
+      match: key => cache.get(key)?.clone(),
+      put: async (key, res) => cache.set(key, res),
+    }, { waitUntil() {} }, options);
 
-  // 1) zh-CN serves pre-generated zh-Hans static page; edge entry has long TTL when active purge is configured.
+  // 1) zh-CN renders zh-Hans page from v1/index.json; edge entry has long TTL, X-Template-Rev, and no Vary.
   const first = await get("/", { "Accept-Language": "zh-CN,zh;q=0.9" });
   assert.equal(first.status, 200);
   assert.equal(first.headers.get("Cache-Control"), "public, max-age=0, must-revalidate");
   assert.equal(first.headers.get("Vary"), "Accept-Language");
   assert.equal(first.headers.get("X-Demo-Cache"), "MISS");
+  assert.equal(first.headers.get("ETag"), '"idx-1-rev1-zh-Hans"');
   assert.match(first.headers.get("Content-Security-Policy"), /worker-src 'self' blob:/);
   const stored = cache.get("https://demo.amdl.dev/_pages/zh-Hans.html");
   assert.equal(stored.headers.get("Cache-Control"), "public, max-age=31536000");
+  assert.equal(stored.headers.get("X-Template-Rev"), "rev1");
   assert.equal(stored.headers.get("Vary"), null);
   const firstHTML = await first.text();
   assert.match(firstHTML, /<html lang="zh-Hans">/);
@@ -135,16 +133,29 @@ test("pre-generated static HTML uses long edge cache without Vary in cache entry
   const second = await get("/?welcome", { "Accept-Language": "zh-CN", Cookie: "unrelated=1" });
   assert.equal(second.status, 200);
   assert.equal(second.headers.get("X-Demo-Cache"), "HIT");
-  assert.equal(pageReads, 1);
+  assert.equal(indexReads, 1);
 
-  // 3) en-US serves pre-generated English static page.
+  // 3) Changing templateRev (simulating a Workers Builds redeploy) immediately re-renders and refreshes cache.
+  const updated = await get("/", { "Accept-Language": "zh-CN" }, {
+    pageCacheTTL: 31536000,
+    instance: { ...demoInstance, title: "AMDL Demo v2" },
+    templateRev: "rev2",
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.headers.get("X-Demo-Cache"), "MISS");
+  assert.equal(updated.headers.get("ETag"), '"idx-1-rev2-zh-Hans"');
+  assert.match(await updated.text(), /<title>AMDL Demo v2<\/title>/);
+  assert.equal(cache.get("https://demo.amdl.dev/_pages/zh-Hans.html").headers.get("X-Template-Rev"), "rev2");
+  assert.equal(indexReads, 2);
+
+  // 4) en-US renders English page from v1/index.json.
   const en = await get("/", { "Accept-Language": "en-US" });
   const enHTML = await en.text();
   assert.match(enHTML, /<html lang="en">/);
   assert.match(enHTML, /Zero cookies/);
-  assert.equal(pageReads, 2);
+  assert.equal(indexReads, 3);
 
-  // 4) /versions.json orders stable > rc > main and marks split bundles.
+  // 5) /versions.json orders stable > rc > main, marks split bundles, and respects instance channels.
   const list = await (await get("/versions.json")).json();
   assert.equal(list.length, 3);
   assert.equal(list[0].id, stableId);
@@ -153,12 +164,15 @@ test("pre-generated static HTML uses long edge cache without Vary in cache entry
   assert.equal(list[2].id, prevId);
   assert.equal(list[2].split, false);
 
-  // 5) Without explicit pageCacheTTL (self-hosted without zone purge), homepage edge cache defaults to 60s.
+  const shList = await (await get("/versions.json", {}, { instance: selfHosted })).json();
+  assert.deepEqual(shList.map(b => b.id), [stableId]);
+
+  // 6) Without explicit pageCacheTTL (self-hosted without zone purge), homepage edge cache defaults to 60s.
   const shCache = new Map();
   const shRes = await serveBuild(request("/", { "Accept-Language": "en-US" }), bucket, {
     match: key => shCache.get(key)?.clone(),
     put: async (key, res) => shCache.set(key, res),
-  }, { waitUntil() {} });
+  }, { waitUntil() {} }, { instance: selfHosted, templateRev: "sh1" });
   assert.equal(shRes.status, 200);
   assert.equal(shCache.get("https://demo.amdl.dev/_pages/en.html").headers.get("Cache-Control"), "public, max-age=60");
 });

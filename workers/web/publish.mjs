@@ -1,6 +1,7 @@
 // Serialize all writers to this bucket (including manual maintenance) with CI.
-// Objects go first; replacing the single index + pre-generated static pages and
-// actively purging Cloudflare edge cache completes publication or revocation.
+// Objects go first; replacing the single index and actively purging Cloudflare
+// edge cache completes publication or revocation. Homepage HTML is rendered by
+// the Worker directly from v1/index.json and cached at the edge.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -9,11 +10,9 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { brotliDecompressSync } from "node:zlib";
 import { loadInstanceConfig } from "./config.mjs";
-import { renderStaticPages } from "./page.mjs";
 import { locales } from "./public/strings.js";
 
 const indexKey = "v1/index.json";
-const pagePrefix = "v1/pages/";
 const purgeBatchSize = 30; // Cloudflare purge_cache files limit per request
 const mainLimit = 2;
 const grace = 7 * 24 * 60 * 60 * 1000;
@@ -25,7 +24,7 @@ const usage = `Usage: node workers/web/publish.mjs [--profile <self-hosted|demo>
   check|publish <main|rc|stable> <bundle-dir>
   publish-release <latest|vX.Y.Z|vX.Y.Z-rc.N> [--repo <owner/repo>]
   revoke|restore <id>
-  render
+  purge
   cleanup [--apply]`;
 
 function requireValid(ok, message) {
@@ -328,11 +327,17 @@ export function run(rawArgs, spawn = spawnSync, now, instanceOverride) {
   const [command, target, dir] = args;
   const publishing = ["check", "publish"].includes(command);
   const cleanup = command === "cleanup";
-  const rendering = command === "render";
+  const purging = command === "purge";
   if (publishing) requireValid(args.length === 3, usage);
   else if (cleanup) requireValid(args.length === 1 || (args.length === 2 && target === "--apply"), usage);
-  else if (rendering) requireValid(args.length === 1, usage);
+  else if (purging) requireValid(args.length === 1, usage);
   else requireValid(["revoke", "restore"].includes(command) && args.length === 2 && idPattern.test(target), usage);
+
+  if (purging) {
+    const urls = pagePurgeURLs(instance.origin);
+    purgeCache(spawn, urls, instance.zone);
+    return { purged: urls, profile: instance.mode };
+  }
 
   const local = publishing && bundle(target, dir);
   if (command === "check") return local.build;
@@ -344,23 +349,6 @@ export function run(rawArgs, spawn = spawnSync, now, instanceOverride) {
   const expired = b => b.retiredAt && date - Date.parse(b.retiredAt) >= grace;
   let result;
   let purgeTargets = [];
-
-  if (rendering) {
-    const live = builds.filter(b => !b.retiredAt);
-    const pages = renderStaticPages(live, instance);
-    const temp = mkdtempSync(join(tmpdir(), "amdl-web-"));
-    try {
-      const file = join(temp, "page.html");
-      for (const [lang, html] of pages) {
-        writeFileSync(file, html);
-        r2(spawn, instance.bucket, "put", `${pagePrefix}${lang}.html`, file);
-      }
-    } finally {
-      rmSync(temp, { recursive: true, force: true });
-    }
-    purgeCache(spawn, pagePurgeURLs(instance.origin), instance.zone);
-    return { rendered: [...pages.keys()], profile: instance.mode };
-  }
 
   if (cleanup) {
     const stale = builds.filter(expired);
@@ -409,13 +397,6 @@ export function run(rawArgs, spawn = spawnSync, now, instanceOverride) {
     }
     writeFileSync(file, JSON.stringify(index));
     r2(spawn, instance.bucket, "put", indexKey, file);
-    if (!cleanup) {
-      const live = index.builds.filter(b => !b.retiredAt);
-      for (const [lang, html] of renderStaticPages(live, instance)) {
-        writeFileSync(file, html);
-        r2(spawn, instance.bucket, "put", `${pagePrefix}${lang}.html`, file);
-      }
-    }
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

@@ -702,7 +702,7 @@ jobs:
             --tag "$VERSION"
 
   # Publish the released standalone dual-WASM bundle (stable or rc) to the
-  # Cloudflare R2 archive backing demo.amdl.dev and refresh its static pages.
+  # Cloudflare R2 archive backing demo.amdl.dev and purge edge-cached pages.
   # Shares the amdl-web-demo-r2 concurrency group with web-demo.yml so all R2
   # writes remain strictly serialized.
   web_demo:
@@ -716,6 +716,8 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      deployments: write
+      statuses: write
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
@@ -759,3 +761,30 @@ jobs:
           tar -xzf "dist/amdl-web_${VERSION}.tar.gz" -C "$extract_dir"
           node workers/web/publish.mjs --profile demo publish "$channel" "$extract_dir"
           node workers/web/publish.mjs --profile demo cleanup --apply
+
+      - name: Record GitHub deployment and commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          head_sha=$(git rev-parse HEAD)
+          deploy_url="https://demo.amdl.dev/?version=${VERSION}"
+          dep_id=$(jq -n \
+            --arg ref "$head_sha" \
+            --arg desc "Publish ${VERSION} web demo build" \
+            '{ref: $ref, environment: "web-demo", auto_merge: false, required_contexts: [], description: $desc}' \
+            | gh api -X POST "repos/${REPO}/deployments" --input - --jq '.id')
+          jq -n \
+            --arg url "$deploy_url" \
+            --arg log "$RUN_URL" \
+            --arg desc "Live on demo.amdl.dev (${VERSION})" \
+            '{state: "success", environment: "web-demo", environment_url: $url, log_url: $log, description: $desc, auto_inactive: true}' \
+            | gh api -X POST "repos/${REPO}/deployments/${dep_id}/statuses" --input - >/dev/null
+          jq -n \
+            --arg url "$deploy_url" \
+            --arg desc "Deployed ${VERSION} build" \
+            '{state: "success", context: "Web Demo / demo.amdl.dev", target_url: $url, description: $desc}' \
+            | gh api -X POST "repos/${REPO}/statuses/${head_sha}" --input - >/dev/null

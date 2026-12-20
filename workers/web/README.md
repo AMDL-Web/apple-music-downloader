@@ -8,7 +8,9 @@ Built-in profiles:
 
 ## Architecture
 
-- **Static edge assets + R2**: Pre-generated locale HTML pages (`v1/pages/<lang>.html`) and immutable WASM bundles (`v1/<id>/*`) are served from R2 with Cloudflare edge caching. When both `origin` and `zone` are configured, pages cache for 1 year (`PAGE_CACHE_TTL=31536000`) and are actively purged on publish, revoke, restore, or re-render; otherwise (e.g. `workers.dev` without zone purge) pages default to a 60-second edge TTL (`PAGE_CACHE_TTL=60`) so subsequent publishes propagate automatically.
+- **Worker-side SSR + R2 WASM archive**: The Worker renders the 4-locale landing pages directly from `v1/index.json` in R2 using its deployed instance config, and caches rendered HTML at Cloudflare edge (`caches.default`) alongside immutable WASM bundles (`v1/<id>/*`).
+  - **Worker redeploys (Workers Builds)** automatically invalidate edge-cached homepage HTML via an injected `TEMPLATE_REV` digest header — zero extra purge API calls required.
+  - **WASM publishes (`publish.mjs`)** write only `v1/<id>/*` and `v1/index.json` to R2. When both `origin` and `zone` are configured, homepage HTML caches for 1 year (`PAGE_CACHE_TTL=31536000`) and `publish.mjs` actively purges edge cache on publish, revoke, or restore; otherwise (e.g. `workers.dev` without zone purge) pages default to a 60-second edge TTL (`PAGE_CACHE_TTL=60`).
 - **Built-in `/wisp/` relay**: Zero-knowledge stateless TCP-over-WebSocket relay running in the same Worker, enforcing configurable destination host allowlist (TCP 443 only; default `*.apple.com,s.mzstatic.com`) and `Origin` allowlist (default `same-origin`). Setting `wisp.enabled: false` disables the Worker endpoint and passes `"disabled"` to the browser runtime without falling back to any public relay.
 - **Single shared instance configuration**: Both Worker deployment (`cloudflare.config.ts`) and publishing (`publish.mjs`) load the exact same profile or JSON file (`AMDL_WEB_PROFILE` / `AMDL_WEB_CONFIG`), split into two layers:
   1. **Shell / deployment config**: site title, onboarding mode (`none` | `privacy`), channels, `repoUrl`, R2 bucket, optional custom `origin` + `zone` pair, and Wisp settings (`enabled`, `url`, `allowedHosts`, `allowedOrigins`).
@@ -41,10 +43,10 @@ Built-in profiles:
 # Verify a local bundle offline
 node workers/web/publish.mjs check main ./dist-app
 
-# Re-render all 4 static locale HTML pages and purge edge cache
-node workers/web/publish.mjs --profile demo render
+# Purge edge-cached landing pages manually (when origin + zone are configured)
+node workers/web/publish.mjs --profile demo purge
 
-# Revoke a build (deletes R2 objects, refreshes static pages, purges edge cache)
+# Revoke a build (deletes R2 objects, updates v1/index.json, purges edge cache)
 node workers/web/publish.mjs --profile demo revoke <build-id>
 
 # Dry-run or apply 7-day grace cleanup of retired main builds
