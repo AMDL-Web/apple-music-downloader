@@ -439,9 +439,16 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 			})
 		}).EstimatedRowHeight(trackRowHeight)
 		listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("album").TrackScroll(st)
+		if a.PageMotion {
+			list.Overscan(0)
+			ui.AfterFrame(func() { list.Overscan(2) })
+		}
 		a.bindScrollbar(listEl)
 		a.watchScroll("album", st)
-		a.fadeEdges(listEl, st)
+		a.fadeEdgesSolid("album", listEl, st, detailGround, func() bool {
+			_ = a.sig.fly.Get()
+			return !a.fly.moving
+		})
 	})
 }
 
@@ -939,9 +946,16 @@ func (a *App) activity(jobID string, width func() float32) {
 				})
 			}).RowStyle(s.Width(s.Fill)).EstimatedRowHeight(36)
 			listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("activity").TrackScroll(st)
+			if a.PageMotion {
+				list.Overscan(0)
+				ui.AfterFrame(func() { list.Overscan(2) })
+			}
 			a.bindScrollbar(listEl)
 			a.watchScroll("activity", st)
-			a.fadeEdges(listEl, st)
+			a.fadeEdgesSolid("activity", listEl, st, detailGround, func() bool {
+				_ = a.sig.fly.Get()
+				return !a.fly.moving
+			})
 		})
 		ui.Show(func() bool {
 			_ = a.jobRev(jobID)

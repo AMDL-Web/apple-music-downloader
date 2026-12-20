@@ -522,9 +522,16 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 			})
 		}).EstimatedRowHeight(trackRowHeight)
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("album").TrackScroll(st)
+		if a.PageMotion {
+			list.Overscan(0)
+			ui.AfterFrame(func() { list.Overscan(2) })
+		}
 		a.bindScrollbar(listEl)
 		a.watchScroll("album", st)
-		a.fadeEdges(listEl, st)
+		a.fadeEdgesSolid("album", listEl, st, detailGround, func() bool {
+			_ = a.sig.fly.Get()
+			return !a.fly.moving
+		})
 	})
 }
 

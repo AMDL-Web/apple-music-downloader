@@ -213,7 +213,16 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 	width := size.Width - 2*pad
 	scroll := ui.NewScrollState()
 	list := ui.ScrollView().FractionalScroll().Key("lyrics").Style(s.Width(s.Fill), s.Height(s.Fill), reveal).TrackScroll(scroll)
-	list.Mask(scrollEdgeMask(size.Height, size.Height*.16, size.Height*.21))
+	fadeValues := edgeFade.NewValues()
+	fadeTop, fadeBottom := edgeFade.Uniform("Top"), edgeFade.Uniform("Bottom")
+	ui.Effect(func() {
+		if c.PreparingGPU() {
+			list.Effect(nil)
+			return
+		}
+		fadeValues.Float(fadeTop, size.Height*.16).Float(fadeBottom, size.Height*.21)
+		list.Effect(edgeFade.Effect(shader.Options{Values: fadeValues}))
+	})
 	clock := lyricClock{p.State.Peek(), c.Now()}
 	initial := lyrics.IndexAt(lines, clock.st.Position)
 	if still {

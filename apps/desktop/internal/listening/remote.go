@@ -324,7 +324,7 @@ func (p *remoteBinding) openUpstream(ctx context.Context, targetURL, rangeHeader
 	return resp, nil
 }
 
-const browserDecryptYieldBudget = 3500 * time.Microsecond
+const browserDecryptYieldBudget = 2500 * time.Microsecond
 
 type turnYielder struct {
 	ctx    context.Context
