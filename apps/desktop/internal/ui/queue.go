@@ -213,7 +213,7 @@ func (a *App) backdrop() {
 // height would cut across.
 func (a *App) screenBackdrop(k *Tokens, s Screen) widgets.Backdrop {
 	b := paletteBackdrop(k, a.screenPalette(s), s == ScreenHome)
-	if s == ScreenQueue {
+	if s == ScreenQueue || (s == ScreenAlbum && a.isPhone()) {
 		b.Height = backdropReach
 	}
 	return b
@@ -1173,7 +1173,7 @@ func (a *App) queueScreen(_ bool) {
 					top.Children(func() {
 						ui.DynamicOn(a.isPhone, func(phone bool) {
 							if phone {
-								ui.Column().Style(style.Width(style.Fill), style.Padding(12, 16, 8, 16), style.Gap(10)).Children(func() {
+								ui.Column().Style(style.Width(style.Fill), style.Padding(16, 16, 10, 16), style.Gap(12)).Children(func() {
 									ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 										display(locales.NavQueue(), 22).Style(style.SingleLine(true))
 										ui.Spacer()

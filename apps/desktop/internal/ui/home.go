@@ -22,10 +22,12 @@ const (
 	fieldMaxLines = 8
 	fieldMaxWidth = 720
 	// mobileFieldHeight / mobileFieldPad / mobileFieldTextY / mobileLinksMaxH
-	// give narrow phone screens a sleeker 50 DIP single-line search bar (with a
-	// 38×38 icon well) and keep pasted multi-link cards visible above the fold.
+	// give narrow phone screens a sleeker 50 DIP single-line search bar whose
+	// 36×36 circular icon well sits equidistant (6 DIP) from top, left, and
+	// bottom inner borders (outer pill R=25, border 1 -> inner R=24, well R=18).
 	mobileFieldHeight = 50
 	mobileFieldPad    = 6
+	mobileFieldRadius = mobileFieldHeight / 2
 	mobileFieldTextY  = 7
 	mobileLinksMaxH   = 120
 	// homeMaxWidth bounds the results; the field is narrower.
@@ -382,11 +384,17 @@ func (a *App) homeField(width func() float32) {
 	}
 
 	shade, deep := adaptiveInk.HomeShadowRest, adaptiveInk.HomeShadowLift
+	boxRadius := func() float32 {
+		if a.isPhone() {
+			return mobileFieldRadius
+		}
+		return radiusCard
+	}
 
 	// Links dragged over the window land here: the field rises to them.
 	lift := ui.Box().Style(
 		style.Width(func() style.Length { return style.Px(width()) }),
-		style.Radius(radiusCard),
+		style.Radius(boxRadius),
 		style.Shadow(func() style.BoxShadow {
 			if over() {
 				return style.BoxShadow{X: 0, Y: 22, Blur: 48, Spread: -10, Color: deep}
@@ -420,7 +428,7 @@ func (a *App) homeField(width func() float32) {
 				}
 				return style.Of(style.Padding(p), style.Gap(gap))
 			}),
-			style.Radius(radiusCard),
+			style.Radius(boxRadius),
 			style.Background(adaptiveInk.Raise),
 			style.Overflow(style.Clip),
 			style.BorderWidth(func() float32 {
@@ -466,11 +474,18 @@ func (a *App) homeField(width func() float32) {
 			}
 			ui.Box().Style(
 				style.Dynamic(func() style.Attr {
-					well := baseFieldH() - 2*fieldPad()
-					return style.Of(style.Width(well), style.Height(well))
+					if a.isPhone() {
+						// Account for the 1 DIP border on top and bottom so the
+						// well has exact equal 6 DIP clearance on top, left,
+						// and bottom with concentric pill/circle curvature.
+						well := mobileFieldHeight - 2*mobileFieldPad - 2
+						return style.Of(style.Width(well), style.Height(well), style.Radius(well/2))
+					}
+					well := fieldHeight - 2*padField
+					return style.Of(style.Width(well), style.Height(well), style.Radius(radiusWell))
 				}),
 				style.NoShrink(true),
-				style.Radius(radiusWell), style.Background(adaptiveInk.Raise2),
+				style.Background(adaptiveInk.Raise2),
 				style.Align(style.Center), style.Justify(style.Center),
 			).Children(func() {
 				ui.Icon(func() *ui.SVG {
@@ -580,7 +595,7 @@ func (a *App) homeField(width func() float32) {
 					style.Width(32), style.Height(32), style.NoShrink(true),
 					style.Dynamic(func() style.Attr {
 						if a.isPhone() {
-							return style.Margin(3, 2, 0, 0)
+							return style.Margin(2, 2, 0, 0)
 						}
 						return style.Margin(8, 8, 0, 0)
 					}),
@@ -626,7 +641,7 @@ func (a *App) homeField(width func() float32) {
 			heightAnim.Animate(target, a.tune.slowed(ui.Animation{Duration: heroGlide, Ease: ui.EaseOut}))
 		})
 
-		focusRingWhen(lift, radiusCard, func() bool {
+		focusRingWhenFn(lift, boxRadius, func() bool {
 			return in.Focused()
 		})
 
@@ -691,17 +706,24 @@ func (a *App) homeField(width func() float32) {
 
 // focusRingWhen paints MyGo's focus ring around el whenever show reports true.
 func focusRingWhen(el ui.Element, radius float32, show func() bool) {
+	focusRingWhenFn(el, func() float32 { return radius }, show)
+}
+
+func focusRingWhenFn(el ui.Element, radius func() float32, show func() bool) {
 	on := false
+	curRadius := ui.Untrack(radius)
 	ui.Effect(func() {
 		next := show()
-		if next != on {
+		nextR := radius()
+		if next != on || nextR != curRadius {
 			on = next
+			curRadius = nextR
 			el.Repaint()
 		}
 	})
 	el.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if on {
-			p.FocusRing(r, radius)
+			p.FocusRing(r, curRadius)
 		}
 	})
 }

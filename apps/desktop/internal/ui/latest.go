@@ -49,7 +49,7 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 	padTop, padX, padBot, gap := float32(18), float32(28), float32(24), float32(28)
 	align := s.End
 	if phone {
-		padTop, padX, padBot, gap = 14, 16, 16, 14
+		padTop, padX, padBot, gap = 20, 16, 18, 14
 		align = s.Center
 	}
 	// Match hero()'s vertical padding (18 top, 24 bottom) so transitioning

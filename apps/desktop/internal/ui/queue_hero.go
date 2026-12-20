@@ -38,17 +38,7 @@ func (a *App) hero(initial *store.Job, compact bool) {
 		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)
 		return heroColorsFor(jobPalette(j, hasVideo), a.rawTokens(c))
 	})
-	padTop, padX, padBot, gap := float32(18), float32(28), float32(24), float32(28)
-	if phone {
-		padTop, padX, padBot, gap = 14, 16, 16, 14
-	}
-	rowAlign := s.Stretch
-	if phone {
-		rowAlign = s.Start
-	}
-	// The words line up with the cover at its top and its bottom: the names
-	// at the top, the bar at the bottom, the percent and the buttons as well.
-	ui.Row().Style(s.Padding(padTop, padX, padBot, padX), s.Gap(gap), s.Align(rowAlign)).Children(func() {
+	renderCover := func() {
 		a.heroCover(curJob, size, compact, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.revJobStatus.Get()
@@ -73,14 +63,108 @@ func (a *App) hero(initial *store.Job, compact bool) {
 				}
 			})
 		})
+	}
+	renderProgress := func(fullWidth bool) {
+		colAttrs := []s.Attr{s.Gap(6), s.Margin(6, 0, 0, 0), s.MaxWidth(600)}
+		if fullWidth {
+			colAttrs = []s.Attr{s.Width(s.Fill), s.Gap(8)}
+		}
+		ui.Column().Style(colAttrs...).Children(func() {
+			widgets.ShowAlbumBar("hero-bar", func() widgets.AlbumBar {
+				_ = a.jobRev(jobID)
+				_ = a.sig.revJobStatus.Get()
+				j := curJob()
+				al, resolving := a.jobAlbum(j)
+				workCol := hcLive.accent.Get()
+				if jobWaitSummary(j, a.uiCtx().Now()) != "" {
+					workCol = adaptiveInk.Warn
+				}
+				return widgets.AlbumBar{
+					Album:     al,
+					Completed: adaptiveInk.OK,
+					Skipped:   adaptiveInk.Skip,
+					Failed:    adaptiveInk.Bad,
+					Cancelled: adaptiveInk.Muted,
+					Working:   workCol,
+					Live:      hcLive.title.Get().Alpha(0.38),
+					Track:     hcLive.title.Get().Alpha(0.16),
+					Resolving: resolving,
+					Still:     a.scrolling(),
+					Height:    10,
+				}
+			})
+			// Single-line caption row (0px height change): append active
+			// slow/timeout summary inline beside finished count with
+			// single-line ellipsis.
+			type progressLine struct {
+				text string
+				warn bool
+			}
+			progMemo := ui.NewMemo(func() progressLine {
+				_ = a.jobRev(jobID)
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.etaTick.Get()
+				j := curJob()
+				return progressLine{
+					text: a.heroProgressText(j),
+					warn: jobWaitSummary(j, a.uiCtx().Now()) != "",
+				}
+			})
+			rateMemo := ui.NewMemo(func() string {
+				_ = a.jobRev(jobID)
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.etaTick.Get()
+				return a.heroRateText(curJob())
+			})
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				metaTextFn(func() string {
+					return progMemo.Get().text
+				}, 11.5).Style(
+					s.TextColor(func() s.Color {
+						if progMemo.Get().warn {
+							return adaptiveInk.Warn
+						}
+						return hcLive.meta.Get()
+					}),
+					s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+				)
+				ui.Spacer()
+				metaTextFn(rateMemo.Get, 11.5).Style(s.TextColor(hcLive.meta.Get), s.SingleLine(true), s.NoShrink(true))
+			})
+		})
+	}
+	if phone {
+		// On phones, pair the cover with title/artist/tags above a full-width
+		// progress band so neither the metadata nor the ETA row feels cramped.
+		ui.Column().Style(s.Width(s.Fill), s.Padding(20, 16, 18, 16), s.Gap(14)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(14), s.Align(s.Center)).Children(func() {
+				renderCover()
+				names := ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(8))
+				namesW := ui.NewSignal(a.heroNamesW[heroNow])
+				namesSize := names.Size()
+				ui.Watch(namesSize.Get, func(sz ui.Size, _ ui.Size) {
+					if sz.Width > 0 {
+						a.heroNamesW[heroNow] = sz.Width
+						namesW.Set(sz.Width)
+					}
+				})
+				names.Children(func() {
+					a.heroNames(curJob, func() string { return "" }, hcLive, compact, namesW)
+				})
+			})
+			renderProgress(true)
+		})
+		return
+	}
+	padTop, padX, padBot, gap := float32(18), float32(28), float32(24), float32(28)
+	// The words line up with the cover at its top and its bottom: the names
+	// at the top, the bar at the bottom, the percent and the buttons as well.
+	ui.Row().Style(s.Padding(padTop, padX, padBot, padX), s.Gap(gap), s.Align(s.Stretch)).Children(func() {
+		renderCover()
 		// A compact cover is as tall as the words beside it need, with room
-		// to spare: they spread over its height. On phone, allow the column to
-		// grow cleanly past the 96px cover so stacked metadata + progress never
-		// overflow into the queue toolbar beneath it.
+		// to spare: they spread over its height.
 		attrs := []s.Attr{s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(10), s.Justify(s.SpaceBetween)}
-		if phone {
-			attrs = append(attrs, s.MinHeight(size))
-		} else if compact {
+		if compact {
 			attrs = append(attrs, s.Height(size))
 		}
 		names := ui.Column().Style(attrs...)
@@ -96,69 +180,7 @@ func (a *App) hero(initial *store.Job, compact bool) {
 			ui.Column().Style(s.Gap(10), s.MinWidth(0)).Children(func() {
 				a.heroNames(curJob, func() string { return "" }, hcLive, compact, namesW)
 			})
-			ui.Column().Style(s.MaxWidth(600), s.Gap(6), s.Margin(6, 0, 0, 0)).Children(func() {
-				widgets.ShowAlbumBar("hero-bar", func() widgets.AlbumBar {
-					_ = a.jobRev(jobID)
-					_ = a.sig.revJobStatus.Get()
-					j := curJob()
-					al, resolving := a.jobAlbum(j)
-					workCol := hcLive.accent.Get()
-					if jobWaitSummary(j, a.uiCtx().Now()) != "" {
-						workCol = adaptiveInk.Warn
-					}
-					return widgets.AlbumBar{
-						Album:     al,
-						Completed: adaptiveInk.OK,
-						Skipped:   adaptiveInk.Skip,
-						Failed:    adaptiveInk.Bad,
-						Cancelled: adaptiveInk.Muted,
-						Working:   workCol,
-						Live:      hcLive.title.Get().Alpha(0.38),
-						Track:     hcLive.title.Get().Alpha(0.16),
-						Resolving: resolving,
-						Still:     a.scrolling(),
-						Height:    10,
-					}
-				})
-				// Single-line caption row (0px height change): append active
-				// slow/timeout summary inline beside finished count with
-				// single-line ellipsis.
-				type progressLine struct {
-					text string
-					warn bool
-				}
-				progMemo := ui.NewMemo(func() progressLine {
-					_ = a.jobRev(jobID)
-					_ = a.sig.revJobStatus.Get()
-					_ = a.sig.etaTick.Get()
-					j := curJob()
-					return progressLine{
-						text: a.heroProgressText(j),
-						warn: jobWaitSummary(j, a.uiCtx().Now()) != "",
-					}
-				})
-				rateMemo := ui.NewMemo(func() string {
-					_ = a.jobRev(jobID)
-					_ = a.sig.revJobStatus.Get()
-					_ = a.sig.etaTick.Get()
-					return a.heroRateText(curJob())
-				})
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					metaTextFn(func() string {
-						return progMemo.Get().text
-					}, 11.5).Style(
-						s.TextColor(func() s.Color {
-							if progMemo.Get().warn {
-								return adaptiveInk.Warn
-							}
-							return hcLive.meta.Get()
-						}),
-						s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
-					)
-					ui.Spacer()
-					metaTextFn(rateMemo.Get, 11.5).Style(s.TextColor(hcLive.meta.Get), s.SingleLine(true), s.NoShrink(true))
-				})
-			})
+			renderProgress(false)
 		})
 		// A narrow page has no room for the percent and the buttons: the
 		// cover opens the page, and the row's menu pauses.
@@ -217,8 +239,8 @@ func (a *App) hero(initial *store.Job, compact bool) {
 const (
 	heroCover, heroCoverCompact = 196, 88
 	heroCoverBarred             = 132
-	heroCoverPhone              = 96
-	heroCoverLatestPhone        = 80
+	heroCoverPhone              = 88
+	heroCoverLatestPhone        = 84
 	heroTitle, heroTitleCompact = 42, 24
 	heroBy                      = 15
 )
