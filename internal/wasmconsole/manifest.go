@@ -23,23 +23,30 @@ const ManifestName = "manifest.json"
 
 // Manifest describes a built WASM console bundle on disk.
 type Manifest struct {
-	SchemaVersion     int    `json:"schema_version"`
-	Version           string `json:"version"`
-	Commit            string `json:"commit,omitempty"`
-	BuildDate         string `json:"build_date,omitempty"`
-	WASMFile          string `json:"wasm_file"`
-	WASMGzipFile      string `json:"wasm_gzip_file"`
-	WASMBrotli        string `json:"wasm_brotli_file,omitempty"`
-	WASMSha256        string `json:"wasm_sha256,omitempty"`
-	WASMRawBytes      int64  `json:"wasm_raw_bytes,omitempty"`
-	WASMGzipBytes     int64  `json:"wasm_gzip_bytes,omitempty"`
-	LoaderFile        string `json:"loader_file"`
-	BootJSFile        string `json:"boot_js_file"`
-	BootCSSFile       string `json:"boot_css_file"`
-	BrowserFSFile     string `json:"browser_fs_file,omitempty"`
-	ArtworkWorkerFile string `json:"artwork_worker_file,omitempty"`
-	WorkletJSFile     string `json:"worklet_js_file,omitempty"`
-	IconFile          string `json:"icon_file,omitempty"`
+	SchemaVersion        int    `json:"schema_version"`
+	Version              string `json:"version"`
+	Commit               string `json:"commit,omitempty"`
+	BuildDate            string `json:"build_date,omitempty"`
+	WASMFile             string `json:"wasm_file"`
+	WASMGzipFile         string `json:"wasm_gzip_file"`
+	WASMBrotli           string `json:"wasm_brotli_file,omitempty"`
+	WASMSha256           string `json:"wasm_sha256,omitempty"`
+	WASMRawBytes         int64  `json:"wasm_raw_bytes,omitempty"`
+	WASMGzipBytes        int64  `json:"wasm_gzip_bytes,omitempty"`
+	LoaderFile           string `json:"loader_file"`
+	BootJSFile           string `json:"boot_js_file"`
+	BootCSSFile          string `json:"boot_css_file"`
+	BrowserFSFile        string `json:"browser_fs_file,omitempty"`
+	BackendWorkerFile    string `json:"backend_worker_file,omitempty"`
+	BackendWASMFile      string `json:"backend_wasm_file,omitempty"`
+	BackendWASMGzipFile  string `json:"backend_wasm_gzip_file,omitempty"`
+	BackendWASMBrotli    string `json:"backend_wasm_brotli_file,omitempty"`
+	BackendWASMSha256    string `json:"backend_wasm_sha256,omitempty"`
+	BackendWASMRawBytes  int64  `json:"backend_wasm_raw_bytes,omitempty"`
+	BackendWASMGzipBytes int64  `json:"backend_wasm_gzip_bytes,omitempty"`
+	ArtworkWorkerFile    string `json:"artwork_worker_file,omitempty"`
+	WorkletJSFile        string `json:"worklet_js_file,omitempty"`
+	IconFile             string `json:"icon_file,omitempty"`
 }
 
 // LoadManifest reads and validates manifest.json from dir, confirming that
@@ -85,6 +92,18 @@ func (m Manifest) Validate(dir string) error {
 	if m.BrowserFSFile != "" && !isSafeAssetName(m.BrowserFSFile) {
 		return fmt.Errorf("invalid browser_fs_file %q", m.BrowserFSFile)
 	}
+	if m.BackendWorkerFile != "" && !isSafeAssetName(m.BackendWorkerFile) {
+		return fmt.Errorf("invalid backend_worker_file %q", m.BackendWorkerFile)
+	}
+	if m.BackendWASMFile != "" && !isSafeAssetName(m.BackendWASMFile) {
+		return fmt.Errorf("invalid backend_wasm_file %q", m.BackendWASMFile)
+	}
+	if m.BackendWASMGzipFile != "" && !isSafeAssetName(m.BackendWASMGzipFile) {
+		return fmt.Errorf("invalid backend_wasm_gzip_file %q", m.BackendWASMGzipFile)
+	}
+	if m.BackendWASMBrotli != "" && !isSafeAssetName(m.BackendWASMBrotli) {
+		return fmt.Errorf("invalid backend_wasm_brotli_file %q", m.BackendWASMBrotli)
+	}
 	if m.ArtworkWorkerFile != "" && !isSafeAssetName(m.ArtworkWorkerFile) {
 		return fmt.Errorf("invalid artwork_worker_file %q", m.ArtworkWorkerFile)
 	}
@@ -100,6 +119,15 @@ func (m Manifest) Validate(dir string) error {
 	files := []string{"index.html", m.WASMGzipFile, m.LoaderFile, m.BootJSFile, m.BootCSSFile}
 	if m.BrowserFSFile != "" {
 		files = append(files, m.BrowserFSFile)
+	}
+	if m.BackendWorkerFile != "" {
+		files = append(files, m.BackendWorkerFile)
+	}
+	if m.BackendWASMGzipFile != "" {
+		files = append(files, m.BackendWASMGzipFile)
+	}
+	if m.BackendWASMBrotli != "" {
+		files = append(files, m.BackendWASMBrotli)
 	}
 	if m.ArtworkWorkerFile != "" {
 		files = append(files, m.ArtworkWorkerFile)

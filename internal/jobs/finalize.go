@@ -459,15 +459,22 @@ func (m *Manager) persistTerminal(ctx context.Context, job domain.Job, eventType
 // terminal status and its event, and never while holding m.mu (Dispatch is
 // non-blocking, but the store read here should not extend the lock).
 func (m *Manager) dispatchHooks(ctx context.Context, job domain.Job) {
-	if hookEvent := hookEventForStatus(job.Status); hookEvent != "" && m.hooks.WouldDispatch(hookEvent, job) {
+	hookEvent := hookEventForStatus(job.Status)
+	dispatch := hookEvent != "" && m.hooks.WouldDispatch(hookEvent, job)
+	deliver := job.Status == domain.JobCompleted && m.onCompleted != nil
+	if dispatch || deliver {
 		items, err := m.store.ListItems(ctx, job.ID)
 		if err != nil {
 			// The hook still fires: its job counters are right, and a
 			// refresh-style hook needs no items. Only the per-item list and
 			// AMDL_OUTPUT_PATHS are missing.
-			m.logger.Error("list items for hook payload; dispatching without items", "job_id", job.ID, "hook_event", hookEvent, "error", err)
+			m.logger.Error("list items for post-download delivery", "job_id", job.ID, "hook_event", hookEvent, "error", err)
+		} else if deliver {
+			m.onCompleted(job, items)
 		}
-		m.hooks.DispatchRun(hookEvent, job, items, m.hookRun(ctx, job, items))
+		if dispatch {
+			m.hooks.DispatchRun(hookEvent, job, items, m.hookRun(ctx, job, items))
+		}
 	}
 }
 

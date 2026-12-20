@@ -7,62 +7,15 @@
     <meta name="referrer" content="no-referrer">
     <meta name="amdl-wasm" content="{{WASM_FILE}}">
     <meta name="amdl-wasm-size" content="{{WASM_RAW_BYTES}}">
+    <meta name="amdl-backend-worker" content="{{BACKEND_WORKER_FILE}}">
+    <meta name="amdl-backend-wasm" content="{{BACKEND_WASM_FILE}}">
+    <meta name="amdl-backend-wasm-size" content="{{BACKEND_WASM_RAW_BYTES}}">
     <meta name="amdl-artwork-worker" content="{{ARTWORK_WORKER_FILE}}">
     <meta name="amdl-pcm-worklet" content="{{WORKLET_JS_FILE}}">
     <meta name="amdl-wisp-url" content="{{WISP_URL}}">
     <title>AMDL — Browser App</title>
     <link rel="icon" href="{{ICON_FILE}}">
     <link rel="stylesheet" href="{{BOOT_CSS_FILE}}">
-    <style>
-      .fs-dock {
-        position: fixed;
-        top: 12px;
-        right: 16px;
-        z-index: 2147483640;
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        padding: 4px 6px;
-        border-radius: 999px;
-        background: color-mix(in srgb, canvas 84%, transparent);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        border: 1px solid color-mix(in srgb, canvastext 14%, transparent);
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
-        font: 500 12px/1 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        color: canvastext;
-      }
-      .fs-dock[hidden] { display: none; }
-      .fs-dock button {
-        appearance: none;
-        border: 0;
-        border-radius: 999px;
-        padding: 6px 10px;
-        background: color-mix(in srgb, canvastext 8%, transparent);
-        color: inherit;
-        font: inherit;
-        cursor: pointer;
-        white-space: nowrap;
-      }
-      .fs-dock button:hover {
-        background: color-mix(in srgb, canvastext 14%, transparent);
-      }
-      .fs-dock button[data-primary="1"] {
-        background: #fa233b;
-        color: #fff;
-      }
-      .fs-dock button[data-primary="1"]:hover {
-        background: #e11d34;
-      }
-      .fs-dock-status {
-        padding: 0 6px;
-        opacity: 0.78;
-        max-width: 180px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-    </style>
   </head>
   <body>
     <div id="boot" class="boot" role="status" aria-live="polite">
@@ -89,12 +42,6 @@
       <p id="boot-detail" class="boot-detail"></p>
       <p id="boot-error" class="boot-error" hidden></p>
     </div>
-    <div id="fs-dock" class="fs-dock" hidden>
-      <span id="fs-status" class="fs-dock-status"></span>
-      <button id="fs-pick" type="button" hidden>Music folder…</button>
-      <button id="fs-export" type="button" data-primary="1" hidden>Save files</button>
-    </div>
-    <script src="{{BROWSER_FS_FILE}}"></script>
     <script src="{{LOADER_FILE}}"></script>
     <script src="{{BOOT_JS_FILE}}"></script>
   </body>

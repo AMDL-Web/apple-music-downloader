@@ -5,7 +5,7 @@
 //   - /amdl/temp/**  -> fast in-memory scratch for decryption/muxing/tagging
 //   - /amdl/music/** -> mirrored directly to a user-chosen local folder via
 //                       showDirectoryPicker() when available, and exportable as
-//                       individual files or uncompressed (Store) ZIP archives.
+//                       uncompressed (Store) ZIP archives.
 (function () {
   "use strict";
 
@@ -38,10 +38,109 @@
 
   // Map<normalizedPath, Node>
   // Node = { type: "dir", ino, mode, atimeMs, mtimeMs, ctimeMs }
-  //      | { type: "file", ino, mode, data: Uint8Array, atimeMs, mtimeMs, ctimeMs }
+  //      | { type: "file", ino, mode, data: FileData, atimeMs, mtimeMs, ctimeMs }
   var nodes = new Map();
   // Map<fd, { path, node, pos, flags }>
   var fds = new Map();
+
+  // A 32 KiB append must not copy the previous contents of an entire track.
+  // Keep the last page small for sidecars, and materialize holes only on read.
+  var PAGE = 256 * 1024;
+  var shared = new WeakSet();
+  class FileData {
+    constructor() {
+      this.pages = [];
+      this.byteLength = 0;
+    }
+
+    write(src, pos) {
+      for (var i = 0; i < src.length;) {
+        var index = Math.floor(pos / PAGE), off = pos % PAGE;
+        var n = Math.min(PAGE - off, src.length - i);
+        var page = this.pages[index];
+        if (!page || page.length < off + n || shared.has(page)) {
+          var cap = Math.max(4096, off + n, page ? page.length * 2 : 0);
+          var next = new Uint8Array(Math.min(PAGE, cap));
+          if (page) next.set(page);
+          page = this.pages[index] = next;
+        }
+        page.set(src.subarray(i, i + n), off);
+        i += n;
+        pos += n;
+      }
+      if (src.length) this.byteLength = Math.max(this.byteLength, pos);
+    }
+
+    read(dst, offset, length, pos) {
+      for (var i = 0; i < length;) {
+        var page = this.pages[Math.floor(pos / PAGE)], off = pos % PAGE;
+        var n = Math.min(PAGE - off, length - i);
+        var available = page ? Math.min(n, Math.max(0, page.length - off)) : 0;
+        if (available) dst.set(page.subarray(off, off + available), offset + i);
+        if (available < n) dst.fill(0, offset + i + available, offset + i + n);
+        i += n;
+        pos += n;
+      }
+    }
+
+    truncate(length) {
+      if (length < this.byteLength) {
+        this.pages.length = Math.ceil(length / PAGE);
+        var last = this.pages.length - 1;
+        if (length % PAGE && this.pages[last]) {
+          this.pages[last] = this.pages[last].slice(0, length % PAGE);
+        }
+      }
+      this.byteLength = length;
+    }
+
+    // In-flight directory writes and ZIP exports must see a stable snapshot.
+    // Only copy an existing page if another write actually touches it.
+    snapshot() {
+      var copy = new FileData();
+      copy.byteLength = this.byteLength;
+      copy.pages = this.pages.slice();
+      copy.pages.forEach(page => shared.add(page));
+      return copy;
+    }
+
+    *chunks() {
+      for (var pos = 0; pos < this.byteLength; pos += PAGE) {
+        var n = Math.min(PAGE, this.byteLength - pos);
+        var page = this.pages[pos / PAGE];
+        if (page && page.length >= n) yield page.subarray(0, n);
+        else {
+          var padded = new Uint8Array(n);
+          if (page) padded.set(page);
+          yield padded;
+        }
+      }
+    }
+
+    bytes() {
+      var dst = new Uint8Array(this.byteLength);
+      this.read(dst, 0, dst.length, 0);
+      return dst;
+    }
+  }
+
+  // Go's fsCall can complete asynchronously. Give input and the audio queue a
+  // browser task during sustained media I/O, not during SQLite transactions.
+  var ioStart = 0, ioBytes = 0;
+  function finishIO(entry, n, callback) {
+    if (typeof window !== "undefined" && typeof performance !== "undefined" &&
+        (isUnder(entry.path, MUSIC_PREFIX) || isUnder(entry.path, "/amdl/temp"))) {
+      var now = performance.now();
+      if (!ioBytes) ioStart = now;
+      ioBytes += n;
+      if (ioBytes >= 65536 && now - ioStart >= 4) {
+        ioBytes = 0;
+        setTimeout(callback, 0, null, n);
+        return;
+      }
+    }
+    callback(null, n);
+  }
 
   function makeErr(code, message) {
     var err = new Error(message || code);
@@ -150,12 +249,22 @@
   var idb = null;
   var dirtyFiles = new Set();
   var deletedFiles = new Set();
-  var flushTimer = null;
+  var persistedJournals = new Set();
+  var fastFlushTimer = null;
+  var dbFlushTimer = null;
+  var dbDeferSince = 0;
+  var pendingTransactions = new Set();
+  var FAST_FLUSH_DELAY_MS = 120;
+  var DB_FLUSH_DELAY_MS = 2500;
+  var JOURNAL_DEFER_MS = 150;
+  var MAX_JOURNAL_DEFER_MS = 5000;
   var musicDirHandle = null;
   var musicDirState = "none"; // "none" | "prompt" | "granted" | "unsupported"
+  var dirSupportedOverride = null;
   var listeners = new Set();
 
   function emitChange() {
+    if (!listeners.size) return;
     var snap = getStatus();
     listeners.forEach(function (fn) {
       try {
@@ -168,7 +277,7 @@
     if (typeof indexedDB === "undefined") {
       return Promise.resolve(null);
     }
-    return new Promise(function (resolve) {
+    return new Promise(function (resolve, reject) {
       try {
         var req = indexedDB.open(IDB_NAME, IDB_VERSION);
         req.onupgradeneeded = function () {
@@ -184,10 +293,10 @@
           resolve(req.result);
         };
         req.onerror = function () {
-          resolve(null);
+          reject(req.error);
         };
-      } catch (_) {
-        resolve(null);
+      } catch (error) {
+        reject(error);
       }
     });
   }
@@ -196,47 +305,52 @@
     return openIDB().then(function (db) {
       idb = db;
       if (!db) {
-        musicDirState = typeof window !== "undefined" && typeof window.showDirectoryPicker === "function" ? "none" : "unsupported";
+        if (dirSupportedOverride === null) {
+          musicDirState = typeof window !== "undefined" && typeof window.showDirectoryPicker === "function" ? "none" : "unsupported";
+        }
         return;
       }
-      var filesPromise = new Promise(function (resolve) {
+      var filesPromise = new Promise(function (resolve, reject) {
         try {
           var tx = db.transaction(STORE_FILES, "readonly");
+          tx.oncomplete = resolve;
+          tx.onabort = () => reject(tx.error || new Error("Failed to load browser storage"));
           var store = tx.objectStore(STORE_FILES);
           var cursorReq = store.openCursor();
           cursorReq.onsuccess = function () {
             var cur = cursorReq.result;
-            if (!cur) {
-              resolve();
-              return;
-            }
+            if (!cur) return;
             var p = normPath(String(cur.key));
             var rec = cur.value;
             if (p && rec && rec.data) {
               ensureDirSync(parentDir(p), 0o755);
               var bytes = rec.data instanceof Uint8Array ? rec.data : new Uint8Array(rec.data);
               var now = rec.mtimeMs || Date.now();
+              var data = new FileData();
+              data.write(bytes, 0);
               nodes.set(p, {
                 type: "file",
                 ino: nextIno++,
                 mode: S_IFREG | ((rec.mode || 0o644) & 0o777),
-                data: bytes,
+                data: data,
                 atimeMs: now,
                 mtimeMs: now,
                 ctimeMs: now,
               });
+              if (isJournalFile(p)) persistedJournals.add(p);
             }
             cur.continue();
           };
-          cursorReq.onerror = function () {
-            resolve();
-          };
-        } catch (_) {
-          resolve();
+        } catch (error) {
+          reject(error);
         }
       });
 
       var metaPromise = new Promise(function (resolve) {
+        if (dirSupportedOverride !== null) {
+          resolve();
+          return;
+        }
         if (typeof window === "undefined" || typeof window.showDirectoryPicker !== "function") {
           musicDirState = "unsupported";
           resolve();
@@ -285,41 +399,132 @@
     });
   }
 
+  function isJournalFile(path) {
+    return path.endsWith("-journal") || path.endsWith("-wal") || path.endsWith("-shm");
+  }
+
+  function isDeferredDataFile(path) {
+    return isJournalFile(path) ||
+      path === DATA_PREFIX + "/amdl.db" ||
+      isUnder(path, DATA_PREFIX + "/logs");
+  }
+
+  function hasOpenJournal() {
+    for (var path of nodes.keys()) {
+      if (isUnder(path, DATA_PREFIX) && isJournalFile(path)) return true;
+    }
+    return false;
+  }
+
   function markPersist(path, deleted) {
     if (!isUnder(path, DATA_PREFIX) || path === DATA_PREFIX) return;
     if (deleted) {
       dirtyFiles.delete(path);
-      deletedFiles.add(path);
+      if (!isJournalFile(path) || persistedJournals.has(path)) {
+        deletedFiles.add(path);
+      } else {
+        deletedFiles.delete(path);
+      }
     } else {
       deletedFiles.delete(path);
       dirtyFiles.add(path);
     }
-    scheduleFlush();
+    scheduleFlush(path);
   }
 
-  function scheduleFlush() {
-    if (!idb || flushTimer !== null) return;
-    flushTimer = setTimeout(function () {
-      flushTimer = null;
-      flushIDB();
-    }, 120);
-  }
-
-  function flushIDB() {
-    if (!idb || (dirtyFiles.size === 0 && deletedFiles.size === 0)) {
-      return Promise.resolve();
+  function scheduleFlush(path) {
+    if (!idb) return;
+    if (path && isDeferredDataFile(path)) {
+      if (dbFlushTimer !== null) return;
+      dbFlushTimer = setTimeout(function () {
+        dbFlushTimer = null;
+        flushDeferredBackground();
+      }, DB_FLUSH_DELAY_MS);
+      return;
     }
-    var toPut = Array.from(dirtyFiles);
-    var toDel = Array.from(deletedFiles);
-    dirtyFiles.clear();
-    deletedFiles.clear();
+    if (fastFlushTimer !== null) return;
+    fastFlushTimer = setTimeout(function () {
+      fastFlushTimer = null;
+      flushIDB({ deferred: false }).catch(error => console.error("AMDL storage write failed", error));
+    }, FAST_FLUSH_DELAY_MS);
+  }
 
-    return new Promise(function (resolve) {
+  function flushDeferredBackground() {
+    if (!idb) return;
+    if (hasOpenJournal()) {
+      var now = Date.now();
+      if (!dbDeferSince) dbDeferSince = now;
+      if (now - dbDeferSince < MAX_JOURNAL_DEFER_MS) {
+        if (dbFlushTimer === null) {
+          dbFlushTimer = setTimeout(function () {
+            dbFlushTimer = null;
+            flushDeferredBackground();
+          }, JOURNAL_DEFER_MS);
+        }
+        return;
+      }
+    }
+    dbDeferSince = 0;
+    flushIDB({ deferred: true, fast: false }).catch(error => console.error("AMDL storage write failed", error));
+  }
+
+  function saveBackground() {
+    if (fastFlushTimer !== null) {
+      clearTimeout(fastFlushTimer);
+      fastFlushTimer = null;
+    }
+    if (dbFlushTimer !== null) {
+      clearTimeout(dbFlushTimer);
+      dbFlushTimer = null;
+    }
+    dbDeferSince = 0;
+    flushIDB().catch(error => console.error("AMDL storage write failed", error));
+  }
+
+  async function flushIDB(opts) {
+    if (!idb) return;
+    var includeFast = !opts || opts.fast !== false;
+    var includeDeferred = !opts || opts.deferred !== false;
+    if (includeFast && includeDeferred) {
+      if (fastFlushTimer !== null) {
+        clearTimeout(fastFlushTimer);
+        fastFlushTimer = null;
+      }
+      if (dbFlushTimer !== null) {
+        clearTimeout(dbFlushTimer);
+        dbFlushTimer = null;
+      }
+      dbDeferSince = 0;
+    }
+    var want = function (p) {
+      return isDeferredDataFile(p) ? includeDeferred : includeFast;
+    };
+    var toPut = [];
+    var toDel = [];
+    for (var p of Array.from(dirtyFiles)) {
+      if (want(p)) {
+        dirtyFiles.delete(p);
+        toPut.push(p);
+      }
+    }
+    for (var d of Array.from(deletedFiles)) {
+      if (want(d)) {
+        deletedFiles.delete(d);
+        toDel.push(d);
+      }
+    }
+    if (!toPut.length && !toDel.length) return Promise.all(pendingTransactions);
+
+    var write = new Promise(function (resolve, reject) {
       try {
         var tx = idb.transaction(STORE_FILES, "readwrite");
+        tx.onabort = () => reject(tx.error || new Error("Failed to save browser storage"));
         var store = tx.objectStore(STORE_FILES);
+        var addedJournals = [];
+        var removedJournals = [];
         for (var i = 0; i < toDel.length; i++) {
           store.delete(toDel[i]);
+          if (isJournalFile(toDel[i])) removedJournals.push(toDel[i]);
         }
         for (var j = 0; j < toPut.length; j++) {
           var p = toPut[j];
@@ -327,32 +532,45 @@
           if (node && node.type === "file") {
             store.put(
               {
-                data: new Uint8Array(node.data),
+                data: node.data.bytes(),
                 mtimeMs: node.mtimeMs,
                 mode: node.mode & 0o777,
               },
               p
             );
+            if (isJournalFile(p)) addedJournals.push(p);
           }
         }
         tx.oncomplete = function () {
+          for (var a = 0; a < addedJournals.length; a++) persistedJournals.add(addedJournals[a]);
+          for (var r = 0; r < removedJournals.length; r++) persistedJournals.delete(removedJournals[r]);
           resolve();
         };
-        tx.onerror = function () {
-          resolve();
-        };
-      } catch (_) {
-        resolve();
+      } catch (error) {
+        if (tx) tx.abort();
+        reject(error);
       }
     });
+    pendingTransactions.add(write);
+    try {
+      await write;
+    } catch (error) {
+      // Preserve the latest operation for a later retry, not the stale snapshot.
+      for (var path of toPut.concat(toDel)) {
+        (nodes.has(path) ? dirtyFiles : deletedFiles).add(path);
+      }
+      throw error;
+    } finally {
+      pendingTransactions.delete(write);
+    }
   }
 
   if (typeof window !== "undefined") {
     window.addEventListener("pagehide", function () {
-      flushIDB();
+      saveBackground();
     });
     document.addEventListener("visibilitychange", function () {
-      if (document.visibilityState === "hidden") flushIDB();
+      if (document.visibilityState === "hidden") saveBackground();
     });
   }
 
@@ -362,38 +580,79 @@
     return clean || "_";
   }
 
-  function mirrorToLocalFolder(path) {
-    if (!isUnder(path, MUSIC_PREFIX) || path === MUSIC_PREFIX) return;
-    var node = nodes.get(path);
-    if (!node || node.type !== "file") return;
-    emitChange();
+  function musicOutput(path, node) {
+    // A Go staging file can be closed and reopened before its final rename.
+    // Never publish it, even on permission recovery or a manual ZIP export.
+    return node && node.type === "file" && !node.writers &&
+      isUnder(path, MUSIC_PREFIX) && path !== MUSIC_PREFIX && !path.endsWith(".part");
+  }
+
+  var mirrors = Promise.resolve();
+  var pendingWrites = 0;
+  var mirrorErrors = new Map();
+
+  async function writeLocal(dir, path, data) {
+    var parts = path.slice(MUSIC_PREFIX.length + 1).split("/").map(sanitizeSegment);
+    for (var i = 0; i < parts.length - 1; i++) {
+      dir = await dir.getDirectoryHandle(parts[i], { create: true });
+    }
+    var handle = await dir.getFileHandle(parts.at(-1), { create: true });
+    var writable = await handle.createWritable();
+    try {
+      for (var chunk of data.chunks()) await writable.write(chunk);
+      await writable.close();
+    } catch (error) {
+      try { await writable.abort(); } catch (_) { /* Already closed. */ }
+      throw error;
+    }
+  }
+
+  function queueMirror(path, node) {
     if (!musicDirHandle || musicDirState !== "granted") return;
-
-    var rel = path.slice(MUSIC_PREFIX.length + 1);
-    var parts = rel.split("/").filter(Boolean);
-    if (parts.length === 0) return;
-
-    var bytes = new Uint8Array(node.data);
-    (async function () {
+    var dir = musicDirHandle;
+    var data = node.data.snapshot();
+    pendingWrites++;
+    // Serial commits prevent an older write closing over a newer replacement.
+    mirrors = mirrors.then(async function () {
       try {
-        var dir = musicDirHandle;
-        for (var i = 0; i < parts.length - 1; i++) {
-          dir = await dir.getDirectoryHandle(sanitizeSegment(parts[i]), { create: true });
-        }
-        var fileHandle = await dir.getFileHandle(sanitizeSegment(parts[parts.length - 1]), { create: true });
-        var writable = await fileHandle.createWritable();
-        await writable.write(bytes);
-        await writable.close();
-      } catch (err) {
-        console.warn("[amdl-browser-fs] local folder mirror failed for", rel, err);
+        await writeLocal(dir, path, data);
+        if (dir === musicDirHandle) mirrorErrors.delete(path);
+      } catch (error) {
+        if (dir === musicDirHandle) mirrorErrors.set(path, error);
+      } finally {
+        if (--pendingWrites === 0) emitChange();
       }
-    })();
+    });
+  }
+
+  function mirrorToLocalFolder(path) {
+    var node = nodes.get(path);
+    if (!musicOutput(path, node)) return;
+    queueMirror(path, node);
+    emitChange();
+  }
+
+  function syncDirectory() {
+    mirrorErrors.clear();
+    nodes.forEach(function (node, path) {
+      if (musicOutput(path, node)) queueMirror(path, node);
+    });
+    emitChange();
+    return getStatus();
+  }
+
+  async function flush() {
+    await flushIDB();
+    while (pendingWrites) await mirrors;
+    await deliveries;
+    if (deliveryErrors.size) throw deliveryErrors.values().next().value;
+    if (mirrorErrors.size) throw mirrorErrors.values().next().value;
   }
 
   function listMusicFiles() {
     var out = [];
     nodes.forEach(function (node, p) {
-      if (node.type === "file" && isUnder(p, MUSIC_PREFIX) && p !== MUSIC_PREFIX) {
+      if (musicOutput(p, node)) {
         out.push({
           path: p,
           relPath: p.slice(MUSIC_PREFIX.length + 1),
@@ -421,25 +680,39 @@
     return tbl;
   })();
 
-  function crc32(bytes) {
-    var c = 0xffffffff;
+  function updateCRC(c, bytes) {
     for (var i = 0; i < bytes.length; i++) {
       c = crcTable[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
     }
-    return (c ^ 0xffffffff) >>> 0;
+    return c;
   }
 
-  function buildStoreZip(entries) {
+  async function buildStoreZip(entries) {
     var encoder = new TextEncoder();
     var localParts = [];
     var centralParts = [];
     var offset = 0;
+    var budget = Date.now();
+    if (entries.length > 65535) throw new Error("Too many files for ZIP32");
 
     for (var i = 0; i < entries.length; i++) {
       var nameBytes = encoder.encode(entries[i].name);
       var data = entries[i].data;
-      var crc = crc32(data);
       var size = data.byteLength;
+      if (nameBytes.length > 65535 || offset + size + 30 + nameBytes.length > 0xffffffff) {
+        throw new Error("Files exceed ZIP32 limits");
+      }
+      var crc = 0xffffffff;
+      var parts = [];
+      for (var chunk of data.chunks()) {
+        crc = updateCRC(crc, chunk);
+        parts.push(new Blob([chunk]));
+        if (Date.now() - budget >= 5) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          budget = Date.now();
+        }
+      }
+      crc = (crc ^ 0xffffffff) >>> 0;
 
       var lh = new Uint8Array(30 + nameBytes.byteLength);
       var ldv = new DataView(lh.buffer);
@@ -456,7 +729,7 @@
       ldv.setUint16(28, 0, true);
       lh.set(nameBytes, 30);
 
-      localParts.push(lh, data);
+      localParts.push(lh, new Blob(parts));
 
       var ch = new Uint8Array(46 + nameBytes.byteLength);
       var cdv = new DataView(ch.buffer);
@@ -498,23 +771,17 @@
     edv.setUint32(16, offset, true);
     edv.setUint16(20, 0, true);
 
-    var total = offset + cdSize + eocd.byteLength;
-    var out = new Uint8Array(total);
-    var pos = 0;
-    for (var a = 0; a < localParts.length; a++) {
-      out.set(localParts[a], pos);
-      pos += localParts[a].byteLength;
-    }
-    for (var b = 0; b < centralParts.length; b++) {
-      out.set(centralParts[b], pos);
-      pos += centralParts[b].byteLength;
-    }
-    out.set(eocd, pos);
-    return out;
+    if (offset + cdSize + eocd.byteLength > 0xffffffff) throw new Error("Files exceed ZIP32 limits");
+    return new Blob(localParts.concat(centralParts, eocd), { type: "application/zip" });
   }
 
-  function triggerDownload(blob, filename) {
-    if (typeof document === "undefined") return;
+  function triggerDownload(blob, filename, jobId) {
+    if (typeof document === "undefined") {
+      if (typeof globalThis.__amdlWorkerPost === "function") {
+        globalThis.__amdlWorkerPost({ type: "fs-zip-ready", id: jobId || "", filename: filename, blob: blob });
+      }
+      return;
+    }
     var url = URL.createObjectURL(blob);
     var a = document.createElement("a");
     a.href = url;
@@ -567,12 +834,7 @@
       var src = buf instanceof Uint8Array ? buf : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
       var pos = entry.flags & O_APPEND ? entry.node.data.byteLength : entry.pos;
       var end = pos + src.byteLength;
-      if (end > entry.node.data.byteLength) {
-        var grown = new Uint8Array(end);
-        grown.set(entry.node.data, 0);
-        entry.node.data = grown;
-      }
-      entry.node.data.set(src, pos);
+      entry.node.data.write(src, pos);
       entry.pos = end;
       entry.node.mtimeMs = Date.now();
       entry.node.ctimeMs = entry.node.mtimeMs;
@@ -591,6 +853,7 @@
         var trunc = (flags & O_TRUNC) !== 0;
         var wantDir = (flags & O_DIRECTORY) !== 0;
 
+        var created = !node;
         if (!node) {
           if (!create) return callback(makeErr("ENOENT", "no such file or directory: " + p));
           var par = parentDir(p);
@@ -602,7 +865,7 @@
             type: "file",
             ino: nextIno++,
             mode: S_IFREG | ((mode || 0o644) & 0o777),
-            data: new Uint8Array(0),
+            data: new FileData(),
             atimeMs: now,
             mtimeMs: now,
             ctimeMs: now,
@@ -616,7 +879,7 @@
             return callback(makeErr("EISDIR", "illegal operation on a directory: " + p));
           }
           if (trunc && node.type === "file") {
-            node.data = new Uint8Array(0);
+            node.data = new FileData();
             node.mtimeMs = Date.now();
             node.ctimeMs = node.mtimeMs;
             markPersist(p, false);
@@ -624,12 +887,15 @@
         }
 
         var fd = nextFd++;
+        var writer = node.type === "file" && !!(flags & (O_WRONLY | O_RDWR));
+        if (writer) node.writers = (node.writers || 0) + 1;
         fds.set(fd, {
           path: p,
           node: node,
           pos: flags & O_APPEND && node.type === "file" ? node.data.byteLength : 0,
           flags: flags,
-          dirty: create || trunc,
+          writer: writer,
+          dirty: created || trunc,
         });
         callback(null, fd);
       } catch (err) {
@@ -642,9 +908,16 @@
       var entry = fds.get(fd);
       if (!entry) return callback(makeErr("EBADF", "bad file descriptor"));
       fds.delete(fd);
-      if (entry.dirty) {
-        markPersist(entry.path, false);
-        mirrorToLocalFolder(entry.path);
+      if (entry.writer) entry.node.writers--;
+      if (nodes.get(entry.path) === entry.node) {
+        if (entry.dirty) {
+          markPersist(entry.path, false);
+          entry.node.pendingClose = true;
+        }
+        if (!entry.node.writers && entry.node.pendingClose) {
+          entry.node.pendingClose = false;
+          mirrorToLocalFolder(entry.path);
+        }
       }
       callback(null);
     },
@@ -660,12 +933,12 @@
         return callback(null, 0);
       }
       var n = Math.min(length, data.byteLength - pos);
-      buffer.set(data.subarray(pos, pos + n), offset);
+      data.read(buffer, offset, n, pos);
       if (position === null || position === undefined) {
         entry.pos = pos + n;
       }
       entry.node.atimeMs = Date.now();
-      callback(null, n);
+      finishIO(entry, n, callback);
     },
 
     write: function (fd, buf, offset, length, position, callback) {
@@ -686,12 +959,7 @@
         pos = entry.pos;
       }
       var end = pos + src.byteLength;
-      if (end > entry.node.data.byteLength) {
-        var grown = new Uint8Array(end);
-        grown.set(entry.node.data, 0);
-        entry.node.data = grown;
-      }
-      entry.node.data.set(src, pos);
+      entry.node.data.write(src, pos);
       if (position === null || position === undefined) {
         entry.pos = end;
       }
@@ -699,7 +967,7 @@
       entry.node.ctimeMs = entry.node.mtimeMs;
       entry.dirty = true;
       markPersist(entry.path, false);
-      callback(null, src.byteLength);
+      finishIO(entry, src.byteLength, callback);
     },
 
     stat: function (rawPath, callback) {
@@ -799,7 +1067,10 @@
       if (node.type === "dir") return callback(makeErr("EISDIR", "is a directory: " + p));
       nodes.delete(p);
       markPersist(p, true);
-      if (isUnder(p, MUSIC_PREFIX)) emitChange();
+      if (isUnder(p, MUSIC_PREFIX) && !p.endsWith(".part")) {
+        mirrorErrors.delete(p);
+        emitChange();
+      }
       callback(null);
     },
 
@@ -826,7 +1097,8 @@
         });
         markPersist(from, true);
         markPersist(to, false);
-        mirrorToLocalFolder(to);
+        if (node.writers) node.pendingClose = true;
+        else mirrorToLocalFolder(to);
         return callback(null);
       }
 
@@ -847,8 +1119,12 @@
       for (var j = 0; j < moves.length; j++) {
         nodes.set(moves[j][1], moves[j][2]);
         markPersist(moves[j][1], false);
-        mirrorToLocalFolder(moves[j][1]);
+        if (moves[j][2].writers) moves[j][2].pendingClose = true;
+        else mirrorToLocalFolder(moves[j][1]);
       }
+      fds.forEach(function (entry) {
+        if (entry.path === from || entry.path.startsWith(prefix)) entry.path = to + entry.path.slice(from.length);
+      });
       callback(null);
     },
 
@@ -857,9 +1133,7 @@
       var node = nodes.get(p);
       if (!node) return callback(makeErr("ENOENT", "no such file: " + p));
       if (node.type !== "file") return callback(makeErr("EISDIR", "is a directory: " + p));
-      var next = new Uint8Array(Math.max(0, length));
-      next.set(node.data.subarray(0, Math.min(node.data.byteLength, next.byteLength)), 0);
-      node.data = next;
+      node.data.truncate(Math.max(0, length));
       node.mtimeMs = Date.now();
       node.ctimeMs = node.mtimeMs;
       markPersist(p, false);
@@ -870,9 +1144,7 @@
       var entry = fds.get(fd);
       if (!entry) return callback(makeErr("EBADF", "bad file descriptor"));
       if (entry.node.type !== "file") return callback(makeErr("EISDIR", "is a directory"));
-      var next = new Uint8Array(Math.max(0, length));
-      next.set(entry.node.data.subarray(0, Math.min(entry.node.data.byteLength, next.byteLength)), 0);
-      entry.node.data = next;
+      entry.node.data.truncate(Math.max(0, length));
       entry.node.mtimeMs = Date.now();
       entry.node.ctimeMs = entry.node.mtimeMs;
       entry.dirty = true;
@@ -885,9 +1157,16 @@
       if (entry && entry.dirty) {
         markPersist(entry.path, false);
       }
-      flushIDB().then(function () {
+      if (!entry || !isUnder(entry.path, DATA_PREFIX)) return callback(null);
+      if (isDeferredDataFile(entry.path)) {
+        // SQLite stays consistent in RAM; persist committed snapshots on the
+        // coalesced timer (and immediately on pagehide/visibilitychange/flush)
+        // instead of blocking every journal+db fsync on IndexedDB.
+        return callback(null);
+      }
+      flushIDB({ deferred: false }).then(function () {
         callback(null);
-      });
+      }, error => callback(makeErr("EIO", String(error))));
     },
 
     chmod: function (rawPath, mode, callback) {
@@ -937,7 +1216,7 @@
         type: "file",
         ino: nextIno++,
         mode: node.mode,
-        data: new Uint8Array(node.data),
+        data: node.data.snapshot(),
         atimeMs: node.atimeMs,
         mtimeMs: node.mtimeMs,
         ctimeMs: Date.now(),
@@ -973,12 +1252,50 @@
   function getStatus() {
     var files = listMusicFiles();
     return {
-      dirSupported: typeof window !== "undefined" && typeof window.showDirectoryPicker === "function",
+      dirSupported: dirSupportedOverride !== null ? dirSupportedOverride : (typeof window !== "undefined" && typeof window.showDirectoryPicker === "function"),
       dirState: musicDirState,
       dirName: musicDirHandle ? musicDirHandle.name : "",
+      pendingWrites: pendingWrites,
+      mirrorError: mirrorErrors.size ? String(mirrorErrors.values().next().value) : "",
+      zipError: deliveryErrors.size ? String(deliveryErrors.values().next().value) : "",
       musicFileCount: files.length,
       musicFiles: files,
+      jobZipIds: Array.from(zipJobs.keys()),
     };
+  }
+
+  function setMusicDirectory(handle, state, supported) {
+    dirSupportedOverride = typeof supported === "boolean" ? supported : !!handle;
+    musicDirHandle = handle || null;
+    musicDirState = state || (dirSupportedOverride ? "none" : "unsupported");
+    if (musicDirHandle && musicDirState === "granted") {
+      return syncDirectory();
+    }
+    mirrorErrors.clear();
+    emitChange();
+    return getStatus();
+  }
+
+  async function rememberDirectory(handle) {
+    if (!idb) return;
+    await new Promise(function (resolve, reject) {
+      var tx = idb.transaction(STORE_META, "readwrite");
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error || new Error("Failed to save folder choice"));
+      var store = tx.objectStore(STORE_META);
+      if (handle) store.put(handle, META_MUSIC_DIR_HANDLE);
+      else store.delete(META_MUSIC_DIR_HANDLE);
+    });
+  }
+
+  async function forgetMusicDirectory() {
+    // Forget only the handle. Never remove files or the rest of the profile.
+    await rememberDirectory(null);
+    musicDirHandle = null;
+    musicDirState = "none";
+    mirrorErrors.clear();
+    emitChange();
+    return getStatus();
   }
 
   async function pickMusicDirectory() {
@@ -986,27 +1303,11 @@
       throw new Error("Local directory writing requires a Chromium desktop browser");
     }
     var handle = await window.showDirectoryPicker({ id: "amdl-music", mode: "readwrite" });
+    await rememberDirectory(handle);
     musicDirHandle = handle;
     musicDirState = "granted";
-    if (idb) {
-      await new Promise(function (resolve) {
-        try {
-          var tx = idb.transaction(STORE_META, "readwrite");
-          tx.objectStore(STORE_META).put(handle, META_MUSIC_DIR_HANDLE);
-          tx.oncomplete = function () { resolve(); };
-          tx.onerror = function () { resolve(); };
-        } catch (_) {
-          resolve();
-        }
-      });
-    }
     // Sync any already-downloaded files in /amdl/music into the newly chosen folder.
-    var existing = listMusicFiles();
-    for (var i = 0; i < existing.length; i++) {
-      mirrorToLocalFolder(existing[i].path);
-    }
-    emitChange();
-    return getStatus();
+    return syncDirectory();
   }
 
   async function resumeMusicDirectory() {
@@ -1016,34 +1317,72 @@
     var perm = await musicDirHandle.requestPermission({ mode: "readwrite" });
     musicDirState = perm === "granted" ? "granted" : "prompt";
     if (musicDirState === "granted") {
-      var existing = listMusicFiles();
-      for (var i = 0; i < existing.length; i++) {
-        mirrorToLocalFolder(existing[i].path);
-      }
+      return syncDirectory();
     }
     emitChange();
     return getStatus();
   }
 
-  function exportMusicZip(zipName) {
-    var files = listMusicFiles();
-    if (files.length === 0) return false;
-    if (files.length === 1) {
-      var single = nodes.get(files[0].path);
-      if (!single) return false;
-      triggerDownload(new Blob([single.data]), baseName(files[0].relPath));
-      return true;
+  // Completion, not closing a file or an idle timer, defines a download.
+  // Keep only path manifests for manual retries if the browser blocks a batch.
+  var deliveries = Promise.resolve();
+  var deliveryErrors = new Map();
+  var zipJobs = new Map();
+
+  function jobFiles(paths) {
+    var outputs = new Set();
+    function add(path) {
+      if (musicOutput(path, nodes.get(path))) outputs.add(path);
     }
-    var entries = [];
-    for (var i = 0; i < files.length; i++) {
-      var node = nodes.get(files[i].path);
-      if (node && node.type === "file") {
-        entries.push({ name: files[i].relPath, data: node.data });
+    for (var raw of paths) {
+      var path = normPath(raw);
+      if (!musicOutput(path, nodes.get(path))) continue;
+      add(path);
+      var stem = path.replace(/\.(m4a|flac)$/i, "");
+      add(stem + ".lrc");
+      add(stem + ".ttml");
+      // Only the app's named companion files, never an entire directory:
+      // multiple jobs can share a parent, or even a flat output template.
+      var dir = parentDir(path);
+      for (var file of ["cover.jpg", "cover.png", "cover.mp4", "cover_tall.mp4"]) add(dir + "/" + file);
+      for (var ext of [".jpg", ".png"]) {
+        add(dir + "/artist" + ext);
+        add(parentDir(dir) + "/artist" + ext);
       }
     }
-    var zipBytes = buildStoreZip(entries);
-    triggerDownload(new Blob([zipBytes], { type: "application/zip" }), zipName || "AMDL-Music.zip");
-    return true;
+    return [...outputs];
+  }
+
+  function downloadJob(id) {
+    var job = zipJobs.get(id);
+    if (!job || job.busy) return;
+    var entries = job.paths.filter(path => musicOutput(path, nodes.get(path))).map(path => ({
+      name: path.slice(MUSIC_PREFIX.length + 1), data: nodes.get(path).data.snapshot(),
+    }));
+    if (!entries.length) return;
+    job.busy = true;
+    deliveries = deliveries.then(async function () {
+      try {
+        triggerDownload(await buildStoreZip(entries), job.name, id);
+        deliveryErrors.delete(id);
+      } catch (error) {
+        deliveryErrors.set(id, error);
+        console.error("AMDL ZIP export failed", error);
+      } finally {
+        job.busy = false;
+        emitChange();
+      }
+    });
+  }
+
+  function finishJob(id, title, paths) {
+    if (zipJobs.has(id) || musicDirState === "granted") return;
+    var outputs = jobFiles(paths);
+    if (!outputs.length) return;
+    var name = sanitizeSegment((title || "AMDL-" + id).trim()).slice(0, 80) + ".zip";
+    zipJobs.set(id, { paths: outputs, name: name });
+    emitChange();
+    downloadJob(id);
   }
 
   var readyPromise = hydrateFromIDB();
@@ -1055,10 +1394,14 @@
       listeners.add(fn);
       return function () { listeners.delete(fn); };
     },
+    setMusicDirectory: setMusicDirectory,
+    saveBackground: saveBackground,
     pickMusicDirectory: pickMusicDirectory,
+    forgetMusicDirectory: forgetMusicDirectory,
     resumeMusicDirectory: resumeMusicDirectory,
-    exportMusicZip: exportMusicZip,
-    flush: flushIDB,
-    _buildStoreZip: buildStoreZip,
+    finishJob: finishJob,
+    hasJobZip: id => zipJobs.has(id),
+    downloadJob: downloadJob,
+    flush: flush,
   };
 })();
