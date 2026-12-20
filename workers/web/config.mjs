@@ -15,6 +15,7 @@ const BLOCKED_SEED_KEYS = new Set([
   "download.downloads_dir",
   "download.temp_dir",
   "download.media_cdn_ip",
+  "download.artist_separator",
 ]);
 const ALLOWED_SEED_SECTIONS = new Set(["catalog", "download", "library_sync", "apple_library"]);
 

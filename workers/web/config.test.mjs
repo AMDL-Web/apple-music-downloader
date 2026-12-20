@@ -56,6 +56,7 @@ test("seedConfig accepts portable preferences and rejects secrets or host-bound 
     { schema: 1, config: { download: { downloads_dir: "/music" } } },
     { schema: 1, config: { download: { temp_dir: "/tmp" } } },
     { schema: 1, config: { download: { media_cdn_ip: "1.2.3.4" } } },
+    { schema: 1, config: { download: { artist_separator: ", " } } },
     { schema: 1, config: { logging: { level: "debug" } } },
   ]) {
     assert.throws(() => validateSeedConfig(bad));

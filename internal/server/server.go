@@ -74,6 +74,11 @@ type Options struct {
 	// Init are values seeded on first start when amdl.db has no saved config
 	// yet (amdl serve --init).
 	Init []config.Seed
+	// SeedPortableJSON optionally seeds a brand-new amdl.db from a schema-v1
+	// portable config export JSON ({"schema":1,"config":{...}}). Only portable
+	// keys are accepted; once the database is initialized, existing settings
+	// are preserved untouched.
+	SeedPortableJSON []byte
 	// Listen overrides server.listen from CLI flags (--listen).
 	Listen string
 	// DatabasePath overrides database.path from CLI flags (--db) or LocalMode.

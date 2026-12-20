@@ -144,6 +144,22 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 			editableSeeds[seed.Key] = encoded
 		}
 	}
+	if len(opts.SeedPortableJSON) > 0 {
+		portable, _, err := config.ParsePortableExport(opts.SeedPortableJSON)
+		if err != nil {
+			return nil, fmt.Errorf("bootstrap portable seed config: %w", err)
+		}
+		for section, body := range portable {
+			secMap, _ := body.(map[string]any)
+			for leaf, val := range secMap {
+				encoded, err := json.Marshal(val)
+				if err != nil {
+					return nil, fmt.Errorf("encode portable seed %s.%s: %w", section, leaf, err)
+				}
+				editableSeeds[section+"."+leaf] = encoded
+			}
+		}
+	}
 
 	// 3. Inspect optional config.yaml if present on disk.
 	var (
