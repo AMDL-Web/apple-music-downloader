@@ -111,10 +111,11 @@ test("Worker renders 4-locale HTML from v1/index.json, caches without Vary, and 
   assert.match(firstHTML, /19\.01 MB/);
   assert.match(firstHTML, /零 Cookie/);
   assert.match(firstHTML, /wrapper-demo\.amdl\.dev/);
-  assert.match(firstHTML, /"lowPressure":true/);
+  assert.match(firstHTML, /"lowPressure":false/);
   assert.match(firstHTML, /"wrapperUrl":"https:\/\/wrapper-demo\.amdl\.dev"/);
   assert.match(firstHTML, /"defaultTheme":"album-glass"/);
   assert.match(firstHTML, /"channels":\["stable","rc","main"\]/);
+  assert.match(firstHTML, /"max_parallel_downloads":3/);
   assert.equal((firstHTML.match(/<section class="slide/g) || []).length, 4);
   assert.match(firstHTML, /id="start" class="btn-primary" hidden disabled>/);
   assert.equal((firstHTML.match(/disabled aria-disabled="true"/g) || []).length, 3);

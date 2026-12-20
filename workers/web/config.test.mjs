@@ -23,9 +23,10 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(demo.bucket, "amdl-demo-builds");
   assert.deepEqual(demo.channels, ["stable", "rc", "main"]);
   assert.equal(demo.wisp.url, "same-origin");
-  assert.equal(demo.lowPressure, true);
+  assert.equal(demo.lowPressure, false);
   assert.equal(demo.wrapperUrl, "https://wrapper-demo.amdl.dev");
   assert.equal(demo.defaultTheme, "album-glass");
+  assert.equal(demo.seedConfig?.config?.download?.max_parallel_downloads, 3);
 });
 
 test("Wisp host and origin rules accept valid patterns and reject dangerous wildcards", () => {

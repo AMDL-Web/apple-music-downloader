@@ -1,4 +1,4 @@
-<!-- Remove inapplicable sections and items. Check only what applies or passed. Report relevant skips and failures below. -->
+<!-- Check only what applies or passed. Always keep "Untested / Skipped" below so reviewers can see what was not exercised. Remove only sections that do not apply (e.g. UI / Visual Evidence for non-UI PRs, Regression Coverage for non-bugfix PRs). -->
 
 ## Summary & Behavior Changes
 
@@ -48,7 +48,6 @@
 - [ ] Additional targeted tests passed
 
 - **Additional checks**: <!-- Exact commands and results. For Apple Music catalog or metadata changes, include authoritative endpoints, fields and live samples checked. -->
-- **Skipped or failed checks**: <!-- What and why, including unavailable devices. -->
 
 ### Regression Coverage
 
@@ -62,12 +61,19 @@
 
 ### Platform Verification
 
-<!-- For platform-specific changes, mark only platforms where the affected behavior was exercised at runtime. Cross-compilation alone does not count. -->
+<!-- For platform-specific changes, mark only platforms where the affected behavior was exercised at runtime. Cross-compilation alone does not count; note any unexercised relevant platforms in Untested / Skipped below. -->
 
 - [ ] Linux
 - [ ] Windows
 - [ ] macOS
 - [ ] Web / Wasm
+
+### Untested / Skipped
+
+<!-- Always keep this section. List any checks, platforms, or edge cases that were skipped, cross-compiled only, or could not be verified due to environment/device limits. Write "None" only if everything relevant ran end-to-end. -->
+
+- **Skipped or failed checks**:
+- **Unexercised platforms / environments**:
 
 ### Review Focus
 
