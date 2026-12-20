@@ -100,43 +100,76 @@ func (a *App) setupFLACReviewMetrics(probe *client.UpgradeProbeSummary) {
 		}
 	}
 
-	ui.Row().Key("flac-review-metrics").Style(
-		style.Width(style.Fill),
-		style.BorderWidth(1, 0, 1, 0), style.BorderColor(adaptiveInk.Line),
-		style.Padding(12, 0), style.Align(style.Center),
-	).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line.Alpha(0.65)}).Children(func() {
-		for i, m := range metrics {
-			padL, padR := float32(14), float32(14)
-			if i == 0 {
-				padL = 0
-			}
-			if i == len(metrics)-1 {
-				padR = 0
-			}
-			grow := float32(1)
-			if i == 0 && m.extra != "" && len(metrics) >= 3 {
-				grow = 1.45
-			}
-			ui.Column().Style(
-				style.Grow(grow), style.Basis(0), style.MinWidth(0),
-				style.Padding(0, padR, 0, padL), style.Gap(3),
-			).Children(func() {
-				ui.Text(m.label).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
-				ui.Row().Style(style.Align(style.Baseline), style.Gap(6)).Children(func() {
-					ui.Text(m.value).Style(
-						metaStyle(14.5), style.FontWeight(600),
-						style.TextColor(m.color),
-						style.SingleLine(true), style.NoShrink(true),
+	renderMetric := func(m flacReviewMetric, padL, padR, grow float32) {
+		ui.Column().Style(
+			style.Grow(grow), style.Basis(0), style.MinWidth(0),
+			style.Padding(0, padR, 0, padL), style.Gap(3),
+		).Children(func() {
+			ui.Text(m.label).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Row().Style(style.Align(style.Baseline), style.Gap(6)).Children(func() {
+				ui.Text(m.value).Style(
+					metaStyle(14.5), style.FontWeight(600),
+					style.TextColor(m.color),
+					style.SingleLine(true), style.NoShrink(true),
+				)
+				if m.extra != "" {
+					ui.Text(m.extra).Style(
+						metaStyle(11.5), style.TextColor(adaptiveInk.Faint),
+						style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1),
 					)
-					if m.extra != "" {
-						ui.Text(m.extra).Style(
-							metaStyle(11.5), style.TextColor(adaptiveInk.Faint),
-							style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1),
-						)
-					}
-				})
+				}
 			})
+		})
+	}
+
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		if phone && len(metrics) > 2 {
+			// Render 2×2 grid on narrow phones instead of 4 cramped columns.
+			ui.Column().Key("flac-review-metrics").Style(
+				style.Width(style.Fill),
+				style.BorderWidth(1, 0, 1, 0), style.BorderColor(adaptiveInk.Line),
+			).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line.Alpha(0.65)}).Children(func() {
+				for rowStart := 0; rowStart < len(metrics); rowStart += 2 {
+					rowEnd := min(rowStart+2, len(metrics))
+					ui.Row().Style(
+						style.Width(style.Fill),
+						style.Padding(10, 0), style.Align(style.Center),
+					).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line.Alpha(0.65)}).Children(func() {
+						for j := rowStart; j < rowEnd; j++ {
+							padL, padR := float32(12), float32(12)
+							if j == rowStart {
+								padL = 0
+							}
+							if j == rowEnd-1 {
+								padR = 0
+							}
+							renderMetric(metrics[j], padL, padR, 1)
+						}
+					})
+				}
+			})
+			return
 		}
+		ui.Row().Key("flac-review-metrics").Style(
+			style.Width(style.Fill),
+			style.BorderWidth(1, 0, 1, 0), style.BorderColor(adaptiveInk.Line),
+			style.Padding(12, 0), style.Align(style.Center),
+		).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line.Alpha(0.65)}).Children(func() {
+			for i, m := range metrics {
+				padL, padR := float32(14), float32(14)
+				if i == 0 {
+					padL = 0
+				}
+				if i == len(metrics)-1 {
+					padR = 0
+				}
+				grow := float32(1)
+				if i == 0 && m.extra != "" && len(metrics) >= 3 {
+					grow = 1.45
+				}
+				renderMetric(m, padL, padR, grow)
+			}
+		})
 	})
 }
 
@@ -213,48 +246,65 @@ func (a *App) setupFLACReviewFindings(probe *client.UpgradeProbeSummary) {
 					ui.Text(lbl).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"))
 				})
 			} else {
-				ui.Row().Style(style.Align(style.Center), style.Gap(16), style.Shrink(1), style.MinWidth(0)).Children(func() {
-					for _, cat := range cats {
-						c := cat
-						lbl, _, _, col, _ := tabMeta(c)
-						isActive := c == active
-						txtCol := adaptiveInk.Muted
-						borderCol := style.Color{}
-						weight := 500
-						if isActive {
-							txtCol = adaptiveInk.Fg
-							if c == flacReviewTabDamaged {
-								txtCol = adaptiveInk.Warn
+				renderTabs := func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(16), style.NoShrink(true)).Children(func() {
+						for _, cat := range cats {
+							c := cat
+							lbl, _, _, col, _ := tabMeta(c)
+							isActive := c == active
+							txtCol := adaptiveInk.Muted
+							borderCol := style.Color{}
+							weight := 500
+							if isActive {
+								txtCol = adaptiveInk.Fg
+								if c == flacReviewTabDamaged {
+									txtCol = adaptiveInk.Warn
+								}
+								borderCol = col
+								if c == flacReviewTabExisting {
+									borderCol = adaptiveInk.Fg
+								}
+								weight = 600
 							}
-							borderCol = col
-							if c == flacReviewTabExisting {
-								borderCol = adaptiveInk.Fg
-							}
-							weight = 600
+							b := ui.ButtonBase().Key("flac-review-tab-"+c).Style(
+								style.Height(28), style.Padding(0, 2), style.Align(style.Center),
+								style.BorderWidth(0, 0, 2, 0), style.BorderColor(borderCol),
+								style.NoShrink(true),
+							).OnClick(func() {
+								if a.su.upgradePreviewTab == c {
+									return
+								}
+								a.su.upgradePreviewTab = c
+								a.Sync()
+							})
+							b.Children(func() {
+								ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(weight), style.TextColor(txtCol), style.SingleLine(true))
+							})
 						}
-						b := ui.ButtonBase().Key("flac-review-tab-"+c).Style(
-							style.Height(28), style.Padding(0, 2), style.Align(style.Center),
-							style.BorderWidth(0, 0, 2, 0), style.BorderColor(borderCol),
-							style.NoShrink(true),
-						).OnClick(func() {
-							if a.su.upgradePreviewTab == c {
-								return
-							}
-							a.su.upgradePreviewTab = c
-							a.Sync()
-						})
-						b.Children(func() {
-							ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(weight), style.TextColor(txtCol), style.SingleLine(true))
-						})
+					})
+				}
+				ui.DynamicOn(a.isPhone, func(phone bool) {
+					if phone {
+						scrollXStrip("flac-review-tabs-scroll", renderTabs).Style(style.Width(style.Fill))
+						return
 					}
+					renderTabs()
 				})
 			}
 		})
 
-		// Fixed-height 1-line explanatory banner (U-02 & U-08).
+		// Fixed-height 1-line explanatory banner on desktop (U-02 & U-08);
+		// flexible height on phone so wrapped text never clips vertically.
 		ui.Row().Key("flac-review-explain-"+active).Style(
-			style.Width(style.Fill), style.Height(34), style.Radius(8),
-			style.Background(activeSoft), style.Padding(0, 12), style.Gap(8), style.Align(style.Center),
+			style.Width(style.Fill),
+			style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(style.MinHeight(34), style.Padding(8, 12))
+				}
+				return style.Of(style.Height(34), style.Padding(0, 12))
+			}),
+			style.Radius(8),
+			style.Background(activeSoft), style.Gap(8), style.Align(style.Center),
 		).Children(func() {
 			ui.Icon(activeIcon).Style(style.FontSize(13), style.TextColor(activeAccent), style.NoShrink(true))
 			ui.Text(activeExplain).Style(

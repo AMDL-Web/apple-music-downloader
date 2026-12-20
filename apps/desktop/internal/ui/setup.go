@@ -271,40 +271,71 @@ func (a *App) setupScreen() {
 					}
 				})
 			})
-			ui.Column().Style(
-				style.Grow(1), style.Width(style.Fill),
-				style.Align(style.Center), style.Justify(style.Center),
-				style.Padding(0, 32, 36, 32),
-			).Children(func() {
-				widthFn := func() style.Length {
+			renderSetupContent := func(padTop, padBottom float32) {
+				widthAttr := style.Dynamic(func() style.Attr {
 					_ = a.sig.revSetup.Get()
+					target := float32(setupWidth)
 					if a.upgradePipelineActive() {
-						return style.Px(setupUpgradeWidth)
+						target = setupUpgradeWidth
 					}
-					return style.Px(setupWidth)
-				}
-				ui.Column().Style(style.Width(widthFn), style.MaxWidth(widthFn), style.Gap(20), style.Align(style.Stretch)).Children(func() {
-					type setupBodyKey struct {
-						mode     mode.Kind
-						pipeline bool
+					if a.isPhone() {
+						return style.Of(style.Width(style.Fill), style.MaxWidth(style.Px(target)))
 					}
-					ui.DynamicOn(func() setupBodyKey {
-						_ = a.sig.revSetup.Get()
-						_ = a.sig.revServer.Get()
-						return setupBodyKey{mode: f.mode, pipeline: a.upgradePipelineActive()}
-					}, func(bk setupBodyKey) {
-						switch {
-						case bk.pipeline:
-							a.setupUpgradePipeline()
-						case bk.mode == mode.Remote:
-							a.setupHero(true, locales.SetupRemoteTitle(), locales.SetupRemoteSubtitle())
-							a.setupRemote()
-						default:
-							a.setupLocal()
-						}
-					})
+					return style.Of(style.Width(target), style.MaxWidth(style.Percent(100)))
 				})
-				a.setupModeFootnote()
+				ui.Column().Style(
+					style.Width(style.Fill),
+					style.Align(style.Center), style.Justify(style.Center),
+					style.Dynamic(func() style.Attr {
+						padX := float32(32)
+						if a.isPhone() {
+							padX = 16
+						}
+						attrs := []style.Attr{style.Padding(padTop, padX, padBottom, padX)}
+						if a.isPhone() || (a.winHeight() > 0 && a.winHeight() < 640) {
+							attrs = append(attrs, style.MinHeight(max(0, a.winHeight()-max(52, bar.Get().Height))))
+						} else {
+							attrs = append(attrs, style.Grow(1))
+						}
+						return style.Of(attrs...)
+					}),
+				).Children(func() {
+					ui.Column().Style(widthAttr, style.Gap(20), style.Align(style.Stretch)).Children(func() {
+						type setupBodyKey struct {
+							mode     mode.Kind
+							pipeline bool
+						}
+						ui.DynamicOn(func() setupBodyKey {
+							_ = a.sig.revSetup.Get()
+							_ = a.sig.revServer.Get()
+							return setupBodyKey{mode: f.mode, pipeline: a.upgradePipelineActive()}
+						}, func(bk setupBodyKey) {
+							switch {
+							case bk.pipeline:
+								a.setupUpgradePipeline()
+							case bk.mode == mode.Remote:
+								a.setupHero(true, locales.SetupRemoteTitle(), locales.SetupRemoteSubtitle())
+								a.setupRemote()
+							default:
+								a.setupLocal()
+							}
+						})
+					})
+					a.setupModeFootnote()
+				})
+			}
+
+			ui.DynamicOn(func() bool {
+				h := a.winHeight()
+				return a.isPhone() || (h > 0 && h < 640)
+			}, func(scrollable bool) {
+				if scrollable {
+					ui.ScrollView().Key("setup-scroll").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+						renderSetupContent(16, 24)
+					})
+					return
+				}
+				renderSetupContent(0, 36)
 			})
 		})
 	})
@@ -417,7 +448,7 @@ func setupInfoRow(key string, ic *ui.SVG, wellBg, icColor style.Color, title, su
 			ui.Icon(ic).Style(style.FontSize(16), style.TextColor(icColor))
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-			ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
+			ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 			if sub != "" {
 				attrs := []style.Attr{style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…")}
 				if monoSub {
@@ -560,7 +591,7 @@ func setupRowFn(key string, st setup.State, title string, statusFn func() string
 		ui.Row().Style(attrs...).Children(func() {
 			setupGlyph(st)
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
+				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 				if statusFn != nil {
 					tAttrs := []style.Attr{style.FontSize(12), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.4)}
 					if mono {
@@ -580,7 +611,16 @@ func setupRowFn(key string, st setup.State, title string, statusFn func() string
 			}
 		})
 		if body != nil {
-			ui.Column().Style(style.Padding(0, 16, 16, 48), style.Gap(10)).Children(body)
+			ui.Column().Style(
+				style.Dynamic(func() style.Attr {
+					padStart := float32(48)
+					if layoutModeFor(ui.Current().Size().Get().Width) == LayoutPhone {
+						padStart = 16
+					}
+					return style.Padding(0, 16, 16, padStart)
+				}),
+				style.Gap(10),
+			).Children(body)
 		}
 	})
 }
