@@ -445,10 +445,7 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 		}
 		a.bindScrollbar(listEl)
 		a.watchScroll("album", st)
-		a.fadeEdgesSolid("album", listEl, st, detailGround, func() bool {
-			_ = a.sig.fly.Get()
-			return !a.fly.moving
-		})
+		a.fadeEdgesSolid("album", listEl, st, detailGround, a.detailEdgeFadeOpacity)
 	})
 }
 
@@ -952,10 +949,7 @@ func (a *App) activity(jobID string, width func() float32) {
 			}
 			a.bindScrollbar(listEl)
 			a.watchScroll("activity", st)
-			a.fadeEdgesSolid("activity", listEl, st, detailGround, func() bool {
-				_ = a.sig.fly.Get()
-				return !a.fly.moving
-			})
+			a.fadeEdgesSolid("activity", listEl, st, detailGround, a.detailEdgeFadeOpacity)
 		})
 		ui.Show(func() bool {
 			_ = a.jobRev(jobID)

@@ -196,3 +196,78 @@ func TestQueueReturnRevealsToolbarOnce(t *testing.T) {
 		t.Fatal("did not cross the two panels")
 	}
 }
+
+// Regression test: returning from a single-job hero detail (no recentWall row
+// separating the hero cover from queue-toolbar) must not let ScreenAlbum's
+// flying cover shadow darken the active All tab pill and flash bright on the
+// final unmount frame.
+func TestQueueSingleHeroReturnDoesNotFlashActiveTabOnLanding(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.PageMotion, a.Theme = ScreenQueue, true, "dark"
+	seedLongArtistJob(a, domain.JobCompleted, true)
+	a.Store.SeedQueue(nil)
+	a.Sync()
+	tt := ui.NewTester(a.View, 1256, 752)
+	defer tt.Close()
+	tt.SetDark(true)
+	tt.Advance(time.Second)
+
+	tab, ok := tt.Find(locales.QueueTabAll())
+	if !ok {
+		t.Fatal("missing queue tabs")
+	}
+	pillTopLuma := func() float64 {
+		img := tt.Image()
+		// Sample the upper portion of the bright active "All" pill directly
+		// beneath the hero cover where its drop shadow used to darken it.
+		x0, x1 := int(tab.X)+4, max(int(tab.X)+5, int(tab.X+tab.W)-4)
+		y0, y1 := int(tab.Y)+1, max(int(tab.Y)+2, int(tab.Y)+6)
+		sum, n := 0.0, 0
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				px := img.RGBAAt(x, y)
+				sum += 0.2126*float64(px.R) + 0.7152*float64(px.G) + 0.0722*float64(px.B)
+				n++
+			}
+		}
+		return sum / float64(max(1, n))
+	}
+
+	rest := pillTopLuma()
+	if rest < 140 {
+		t.Fatalf("expected bright active All pill at rest, got luma %.1f", rest)
+	}
+	a.openingFrom(heroFrom(a.Store.Job("j-oshi")))
+	a.OpenJob("j-oshi")
+	a.Sync()
+	tt.Advance(time.Second)
+	a.Back()
+	a.Sync()
+
+	checkedTail := false
+	for range 60 {
+		tt.Frame()
+		if !a.fly.moving {
+			break
+		}
+		if a.fly.q > 0 && a.fly.q < 0.20 {
+			checkedTail = true
+			got := pillTopLuma()
+			if rest-got > 4 {
+				t.Fatalf("landing frame at q=%.3f darkened active All pill: luma %.1f vs rest %.1f (drop %.1f)", a.fly.q, got, rest, rest-got)
+			}
+		}
+	}
+	if !checkedTail {
+		t.Fatal("never sampled landing frames (0 < q < 0.20)")
+	}
+	if a.fly.moving {
+		t.Fatal("return flight did not settle")
+	}
+	landed := pillTopLuma()
+	if rest-landed > 2 || landed-rest > 2 {
+		t.Fatalf("settled All pill luma %.1f differs from initial rest %.1f", landed, rest)
+	}
+}

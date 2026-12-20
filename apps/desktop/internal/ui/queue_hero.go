@@ -38,7 +38,7 @@ func (a *App) hero(initial *store.Job, compact bool) {
 	// The words line up with the cover at its top and its bottom: the names
 	// at the top, the bar at the bottom, the percent and the buttons as well.
 	ui.Row().Style(s.Padding(18, 28, 24, 28), s.Gap(28), s.Align(s.Stretch)).Children(func() {
-		a.heroCover(curJob, compact, func() ui.Element {
+		a.heroCover(curJob, size, compact, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.revJobStatus.Get()
 				j := curJob()
@@ -469,7 +469,7 @@ func (a *App) heroRateText(j *store.Job) string {
 // button does, lifting a little under the pointer; the cover flies to the
 // album page's. Another job's cover is another element, which takes
 // nothing over from this one, as its motion cover fading out.
-func (a *App) heroCover(curJob func() *store.Job, compact bool, show func() ui.Element) {
+func (a *App) heroCover(curJob func() *store.Job, size float32, compact bool, show func() ui.Element) {
 	j0 := curJob()
 	jobID := j0.ID
 	from := heroFrom(j0)
@@ -486,6 +486,32 @@ func (a *App) heroCover(curJob func() *store.Job, compact bool, show func() ui.E
 		a.OpenJob(jobID)
 	})
 	b.Children(func() {
+		// While ScreenAlbum flies to/from a single-job hero without recentWall,
+		// keep the resting cover shadow behind queue-toolbar (matching rest
+		// paint order) as ScreenAlbum's flying cover hands its shadow back, so
+		// the bright active tab pill never darkens and flashes on unmount.
+		ui.Box().Key("hero-cover-shadow").PassThrough(true).Style(
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+			s.Radius(radiusCover),
+			s.Shadow(func() []s.BoxShadow {
+				_ = a.sig.fly.Get()
+				_ = a.sig.revThemes.Get()
+				_ = a.sig.revThemeDraft.Get()
+				f := &a.fly
+				if !f.moving || f.still || !f.ready || f.from != from || f.paired[partCover] != flies {
+					return nil
+				}
+				active, over := f.queueToolbarShadowHandoff(ThemeHasWallpaper(a.activeThemeDef()))
+				if !active {
+					return nil
+				}
+				k := 1 - over
+				if k <= 0.001 {
+					return nil
+				}
+				return []s.BoxShadow{{Y: k * size / 8, Blur: k * size / 3, Color: s.RGBA(0, 0, 0, 0.45*k)}}
+			}),
+		)
 		a.inScreen(ScreenQueue, func() {
 			a.flySourceCoverFn(show(), from, radiusCover, nil, nil, func() float32 { return 1 }, func() bool {
 				return !compact && a.motionActive(curJob().MotionArtworkURL)
