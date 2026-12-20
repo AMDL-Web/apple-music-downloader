@@ -40,11 +40,11 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		// --- Element.Mask (NEVER use on ScrollView: causes 6-23MB CPU clipTexture!) ---
 		{"ui/player_quality.go", "Element.Mask"}: 1, // tiny gold Hi-Res/Atmos badge text leaf shimmer (single clip -> GPU linear clip, not ScrollView)
 
-		// --- Element.Blur (all non-flight-sibling sites guarded by runtime.GOOS != "js") ---
+		// --- Element.Blur (100% of all 23 sites guarded by runtime.GOOS != "js") ---
 		{"ui/artist_flight.go", "Element.Blur"}:  2, // guarded runtime.GOOS != "js"
-		{"ui/flight.go", "Element.Blur"}:         2, // returns 0 on js via flightBlurRadius (sibling fix/animation-flicker owns flight.go)
+		{"ui/flight.go", "Element.Blur"}:         2, // guarded runtime.GOOS != "js"
 		{"ui/flight_grow.go", "Element.Blur"}:    1, // guarded runtime.GOOS != "js"
-		{"ui/flight_parts.go", "Element.Blur"}:   4, // returns 0 on js via flightBlurRadius (sibling fix/animation-flicker owns flight_parts.go)
+		{"ui/flight_parts.go", "Element.Blur"}:   4, // guarded runtime.GOOS != "js"
 		{"ui/flight_text.go", "Element.Blur"}:    3, // guarded runtime.GOOS != "js"
 		{"ui/hero.go", "Element.Blur"}:           1, // guarded runtime.GOOS != "js"
 		{"ui/player.go", "Element.Blur"}:         1, // guarded runtime.GOOS != "js" (cover play icon shadow)
@@ -66,10 +66,10 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		{"ui/settings.go", "Element.Material"}:       1, // floating pending-restart bar (rare, 1 instance)
 
 		// --- Element.Effect (non-nil offscreen ColorEffect / shader layer) ---
-		{"ui/flight_clip.go", "Element.Effect"}:  1, // coverClip shader during active cover flight only
+		{"ui/flight_clip.go", "Element.Effect"}:   1, // coverClip shader during active cover flight only
 		{"ui/player_lyrics.go", "Element.Effect"}: 1, // lyrics edgeFade over animated albumLight backdrop (not solid ground)
-		{"ui/scroll.go", "Element.Effect"}:       3, // glassSurface (wallpaper only), wallpaperScrimSurface (wallpaper only), scrollEffect (wallpaperGlass or non-solid edgeFade; skipped on js flights)
-		{"widgets/cover.go", "Element.Effect"}:   1, // host-supplied coverClip pass-through
+		{"ui/scroll.go", "Element.Effect"}:        3, // glassSurface (wallpaper only), wallpaperScrimSurface (wallpaper only), scrollEffect (wallpaperGlass or non-solid edgeFade; skipped on js flights)
+		{"widgets/cover.go", "Element.Effect"}:    1, // host-supplied coverClip pass-through
 
 		// --- Element.Cache (retained GPU offscreen bitmap) ---
 		{"ui/player_motion.go", "Element.Cache"}: 1, // queuePane ClearType consistency at rest
@@ -77,10 +77,10 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		{"widgets/backdrop.go", "Element.Cache"}: 2, // static opaque radial glow layer (invalidated only on palette change)
 
 		// --- fadeEdges / scrollArea / scrollPane (non-solid scroll FBO audit) ---
-		{"ui/player_queue.go", "fadeEdges"}:  1, // miniQueue over translucent sidebar card (tiny 180px height)
-		{"ui/home.go", "scrollArea"}:         2, // home-body links/too-long (edgeFade skipped on js flights)
-		{"ui/home_search.go", "scrollArea"}:  2, // home-body search & home-artist (edgeFade skipped on js flights)
-		{"ui/settings.go", "scrollPane"}:     1, // settings uses solidScrollEdgeFade on solid themes, wallpaperGlass on wallpaper themes
+		{"ui/player_queue.go", "fadeEdges"}: 1, // miniQueue over translucent sidebar card (tiny 180px height)
+		{"ui/home.go", "scrollArea"}:        2, // home-body links/too-long (edgeFade skipped on js flights)
+		{"ui/home_search.go", "scrollArea"}: 2, // home-body search & home-artist (edgeFade skipped on js flights)
+		{"ui/settings.go", "scrollPane"}:    1, // settings uses solidScrollEdgeFade on solid themes, wallpaperGlass on wallpaper themes
 
 		// --- MustCompileBackdrop (backdrop-sampling fragment shaders) ---
 		{"ui/player_backdrop.go", "MustCompileBackdrop"}: 1, // albumLight (30fps capped on GPU/Wasm, static in Spatial)

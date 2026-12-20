@@ -140,3 +140,58 @@ func TestSolidDetailScrollEdgeFadeAvoidsEffectDuringFlight(t *testing.T) {
 		t.Fatalf("solid list fell back to offscreen edgeFade ColorEffect during flight: bottom pixel=%v, want bright >=180", px)
 	}
 }
+
+// Switching dark <-> light theme must repaint solidScrollEdgeFade immediately
+// even though adaptiveInk.Ground keeps the same style.Custom token identity.
+func TestSolidScrollEdgeFadeUpdatesOnThemeSwitch(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.EdgeFades = true
+	a.Theme = "dark"
+	st := ui.NewScrollState()
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		a.ensureSignals()
+		ui.Effect(func() {
+			_ = a.sig.theme.Get()
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			a.syncTheme(c)
+		})
+		ui.OnCleanup(func() { a.forgetTheme(c) })
+		ui.Box().Style(s.Width(100), s.Height(100)).Children(func() {
+			listEl := ui.Column().Style(s.Width(100), s.Height(100), s.Overflow(s.Scroll)).TrackScroll(st)
+			listEl.Children(func() {
+				ui.Box().Style(s.Width(100), s.Height(400), s.Background(s.RGB(255, 0, 0)))
+			})
+			a.fadeEdgesSolid("test", listEl, st, func() s.Color { return adaptiveInk.Ground }, nil)
+		})
+	}, 100, 100)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Frame()
+	st.ScrollTo(0, scrollFade)
+	tt.Frame()
+	tt.Frame()
+	darkTop := tt.Image().RGBAAt(50, 0)
+	if darkTop.R > 40 || darkTop.G > 40 || darkTop.B > 50 {
+		t.Fatalf("expected dark ground at top edge, got %v", darkTop)
+	}
+
+	a.Theme = "light"
+	a.syncAppFields()
+	tt.Frame()
+	lightTop := tt.Image().RGBAAt(50, 0)
+	if lightTop.R < 220 || lightTop.G < 220 || lightTop.B < 220 {
+		t.Fatalf("expected light ground after theme switch, got %v (stale dark gradient?)", lightTop)
+	}
+
+	a.Theme = "dark"
+	a.syncAppFields()
+	tt.Frame()
+	darkAgain := tt.Image().RGBAAt(50, 0)
+	if darkAgain.R > 40 || darkAgain.G > 40 || darkAgain.B > 50 {
+		t.Fatalf("expected dark ground after switching back, got %v", darkAgain)
+	}
+}

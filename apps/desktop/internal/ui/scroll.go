@@ -291,8 +291,8 @@ func (a *App) solidScrollEdgeFade(key string, st *ui.ScrollState, ground func() 
 		bottom       float32
 		bg           s.Color
 		lastResolved s.Color
-		lastThemeRev int
-		lastDraftRev int
+		lastThemeRev uint64
+		lastDraftRev uint64
 		lastDark     bool
 		hasGrad      bool
 		topGrad      ui.LinearGradient
@@ -315,7 +315,7 @@ func (a *App) solidScrollEdgeFade(key string, st *ui.ScrollState, ground func() 
 			p.FillGradient(ui.Rect{X: r.X, Y: r.Y + r.H - bottom, W: r.W, H: bottom}, botGrad, 0)
 		}
 	})
-	update := func(y, maxY float32, canShow bool, nextBG s.Color, themeRev, draftRev int, dark bool) {
+	update := func(y, maxY float32, canShow bool, nextBG s.Color, themeRev, draftRev uint64, dark bool) {
 		var nextTop, nextBottom float32
 		if canShow && a.sig.edgeFades.Peek() {
 			if y > 1 {
