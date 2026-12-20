@@ -36,8 +36,10 @@ type Playback struct {
 	current                    *ui.Signal[listening.Track]
 	playing, expanded, present *ui.Signal[bool]
 	pane                       *ui.Signal[playerPane]
+	portraitPane               *ui.Signal[playerPane]
 	lastDeckPane               playerPane
 	origin                     ui.Element
+	origins                    []ui.Element
 	beforeMute                 float64
 	preferredStream            playerstate.StreamSwitch
 	order                      *ui.Signal[[]listening.Track]
@@ -82,7 +84,7 @@ func NewPlayback() *Playback {
 		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playerstate.Details](nil),
 		State:  ui.NewSignalFunc(listening.Status{}, nil),
 		status: ui.NewSignalFunc(listening.Status{}, equalPlaybackStatus), current: ui.NewSignal(listening.Track{}),
-		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), lastDeckPane: lyricsPane,
+		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), portraitPane: ui.NewSignal(closedPane), lastDeckPane: lyricsPane,
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
 		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""),

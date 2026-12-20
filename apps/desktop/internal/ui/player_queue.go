@@ -83,8 +83,8 @@ func (a *App) miniQueue() {
 // An album needs one cover and one artist credit. Mixed queues keep these
 // per track.
 type playbackQueueLayout struct {
-	album                     string
-	artwork, artists, compact bool
+	album                             string
+	artwork, artists, compact, narrow bool
 }
 
 func (a *App) playerQueue() {
@@ -92,7 +92,11 @@ func (a *App) playerQueue() {
 	c := ui.Current()
 	index := ui.NewMemo(func() int { return p.status.Get().Index })
 	ui.DynamicOn(func() playbackQueueLayout {
-		r := playbackQueueLayout{compact: c.Size().Get().Height < 720 || c.Size().Get().Width < 500}
+		sz := c.Size().Get()
+		r := playbackQueueLayout{
+			compact: sz.Height < 720 || sz.Width < 500,
+			narrow:  sz.Width < 500,
+		}
 		q := p.order.Get()
 		for i, t := range q {
 			if i == 0 {
@@ -109,7 +113,7 @@ func (a *App) playerQueue() {
 		if layout.compact {
 			font, pitch = 14, 43
 		}
-		if c.Size().Get().Width < 500 {
+		if layout.narrow {
 			font, pitch = 13, 40
 		}
 		if layout.artwork || layout.artists {

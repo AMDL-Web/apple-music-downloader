@@ -233,14 +233,25 @@ func (a *App) deckEdgeFade(root ui.Element, menuOpen func() bool, controls ...ui
 func (a *App) miniCover(size float32) {
 	p := a.Player
 	box := ui.Box().Key("player-origin").Style(s.Width(size), s.Height(size), s.NoShrink(true), s.When(p.present.Get, s.Opacity(0)))
-	// Keep the first live slot during breakpoint handoffs. A later mounted
-	// surface must not clobber the collapse flight's source bounds.
-	if !p.origin.Valid() {
-		p.origin = box
-	}
+	// Track mounted mini-player origins in a small stack so breakpoint handoffs
+	// (e.g. mobilePlayerBar <-> playerTitleSlot <-> playerSlot in one frame)
+	// always fall back to the remaining live origin on cleanup.
+	p.origins = append(p.origins, box)
+	p.origin = box
 	ui.OnCleanup(func() {
+		out := p.origins[:0]
+		for _, el := range p.origins {
+			if el != box && el.Valid() {
+				out = append(out, el)
+			}
+		}
+		p.origins = out
 		if p.origin == box {
-			p.origin = ui.Element{}
+			if len(p.origins) > 0 {
+				p.origin = p.origins[len(p.origins)-1]
+			} else {
+				p.origin = ui.Element{}
+			}
 		}
 	})
 	box.Children(func() {

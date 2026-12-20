@@ -140,9 +140,12 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 	if kind == fullTimeline {
 		inset = 0
 	}
-	hitHeight := float32(20)
-	if kind == fullTimeline || kind == deckVolume || ui.Current().Size().Get().Width < 700 {
-		hitHeight = 36
+	winSize := ui.Current().Size()
+	hitHeight := func() s.Length {
+		if kind == fullTimeline || kind == deckVolume || winSize.Get().Width < 700 {
+			return s.Px(36)
+		}
+		return s.Px(20)
 	}
 	track := ui.SliderBase(at, 0, limit, opts).Key("player-"+key).Label(label).Value(display).
 		Style(s.Grow(1), s.MinWidth(0), s.Height(hitHeight), s.Padding(0, inset), s.Cursor(s.CursorPointer)).
