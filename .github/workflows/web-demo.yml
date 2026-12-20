@@ -2,7 +2,7 @@ name: Web Demo Publish
 
 # Publish verified main-branch standalone dual-WASM builds to the Cloudflare R2
 # archive backing demo.amdl.dev after CI passes on main, and allow manual
-# re-render / cleanup via workflow_dispatch. Shares the amdl-web-demo-r2
+# edge cache purge / cleanup via workflow_dispatch. Shares the amdl-web-demo-r2
 # concurrency group with release.yml so all writes to the bucket are serialized.
 
 on:
@@ -18,7 +18,7 @@ on:
         default: publish-main
         options:
           - publish-main
-          - render
+          - purge
           - cleanup
 
 concurrency:
@@ -27,6 +27,8 @@ concurrency:
 
 permissions:
   contents: read
+  deployments: write
+  statuses: write
 
 jobs:
   publish:
@@ -97,8 +99,8 @@ jobs:
               node workers/web/publish.mjs --profile demo publish main "$RUNNER_TEMP/amdl-web-main"
               node workers/web/publish.mjs --profile demo cleanup --apply
               ;;
-            render)
-              node workers/web/publish.mjs --profile demo render
+            purge)
+              node workers/web/publish.mjs --profile demo purge
               ;;
             cleanup)
               node workers/web/publish.mjs --profile demo cleanup --apply
@@ -108,3 +110,31 @@ jobs:
               exit 1
               ;;
           esac
+
+      - name: Record GitHub deployment and commit status
+        if: ${{ github.event_name == 'workflow_run' || inputs.action == 'publish-main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          head_sha=$(git rev-parse HEAD)
+          short_sha=${head_sha:0:8}
+          deploy_url="https://demo.amdl.dev/?commit=${short_sha}"
+          dep_id=$(jq -n \
+            --arg ref "$head_sha" \
+            --arg desc "Publish main web demo build (${short_sha})" \
+            '{ref: $ref, environment: "web-demo", auto_merge: false, required_contexts: [], description: $desc}' \
+            | gh api -X POST "repos/${REPO}/deployments" --input - --jq '.id')
+          jq -n \
+            --arg url "$deploy_url" \
+            --arg log "$RUN_URL" \
+            --arg desc "Live on demo.amdl.dev (${short_sha})" \
+            '{state: "success", environment: "web-demo", environment_url: $url, log_url: $log, description: $desc, auto_inactive: true}' \
+            | gh api -X POST "repos/${REPO}/deployments/${dep_id}/statuses" --input - >/dev/null
+          jq -n \
+            --arg url "$deploy_url" \
+            --arg desc "Deployed main build (${short_sha})" \
+            '{state: "success", context: "Web Demo / demo.amdl.dev", target_url: $url, description: $desc}' \
+            | gh api -X POST "repos/${REPO}/statuses/${head_sha}" --input - >/dev/null

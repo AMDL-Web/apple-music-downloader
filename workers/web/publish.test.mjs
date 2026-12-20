@@ -78,7 +78,7 @@ function archive() {
   return { objects, calls, purges, builds, cli, spawn };
 }
 
-test("check is offline; publication uploads validated assets, index, static pages, and purges page cache", t => {
+test("check is offline; publication uploads validated assets and index (no R2 HTML pages), and purges page cache", t => {
   const { dir, m, write } = fixture(t);
   write("extra.js", "unrelated");
   write(`${m.wasm_file}.gz`, "not for demo");
@@ -89,7 +89,8 @@ test("check is offline; publication uploads validated assets, index, static page
   assert.deepEqual(cli(["publish", "main", dir]), build);
   const putKeys = calls.filter(([a]) => a === "put").map(([, k]) => k);
   assert.equal(putKeys.indexOf(key), build.files.length);
-  assert.deepEqual(putKeys.slice(-4), ["v1/pages/zh-Hans.html", "v1/pages/zh-Hant.html", "v1/pages/ja.html", "v1/pages/en.html"]);
+  assert.equal(putKeys.length, build.files.length + 1);
+  assert.ok(!putKeys.some(k => k.startsWith("v1/pages/")));
   assert.equal(calls.at(-1)[0], "purge");
   const purgeSet = new Set(purges);
   assert.ok(purgeSet.has("https://demo.amdl.dev/_pages/zh-Hans.html"));
@@ -97,19 +98,18 @@ test("check is offline; publication uploads validated assets, index, static page
   assert.deepEqual(JSON.parse(objects.get(key)), { schema: 1, builds: [build] });
   const expected = Object.values(m).filter(s => /\.(js|css|png|br)$/.test(s));
   assert.deepEqual(build.files, ["index.html", ...expected].sort());
-  assert.equal(objects.size, build.files.length + 1 + 4);
+  assert.equal(objects.size, build.files.length + 1);
   for (const file of build.files) assert.deepEqual(objects.get(`v1/${build.id}/${file}`), readFileSync(join(dir, file)));
-  assert.match(objects.get("v1/pages/zh-Hans.html").toString(), /<script src="\/preboot\.js"><\/script>/);
   assert.equal(build.bytes, readFileSync(join(dir, m.wasm_brotli_file)).length);
   calls.length = 0;
   cli(["publish", "main", dir]);
   assert.deepEqual(calls, [["get", key]]);
-  // Explicit render refreshes the 4 static locale pages and actively purges them.
+  // Explicit purge clears edge-cached locale pages without touching R2.
   calls.length = 0;
   purges.length = 0;
-  const rendered = cli(["render"]);
-  assert.deepEqual(rendered, { rendered: ["zh-Hans", "zh-Hant", "ja", "en"], profile: "demo" });
-  assert.equal(calls.filter(([a]) => a === "put").length, 4);
+  const purged = cli(["purge"]);
+  assert.equal(purged.profile, "demo");
+  assert.equal(calls.filter(([a]) => a === "put").length, 0);
   assert.ok(new Set(purges).has("https://demo.amdl.dev/_pages/en.html"));
 });
 
@@ -184,11 +184,10 @@ test("out-of-order main keeps two by commit time; revoke deletes R2 objects, upd
   assert.ok(purges.includes(`https://demo.amdl.dev/_objects/${newest.id}/index.html`));
   assert.ok(purges.includes(`https://demo.amdl.dev/build/${newest.id}/index.html`));
   assert.ok(new Set(purges).has("https://demo.amdl.dev/_pages/zh-Hans.html"));
-  assert.doesNotMatch(objects.get("v1/pages/zh-Hans.html").toString(), new RegExp(newest.id));
   assert.throws(() => cli(["restore", newest.id]), /Unknown build ID/);
 
   // Cache purge failures must surface loudly, never be swallowed.
-  assert.throws(() => run(["render"], (bin, args) => {
+  assert.throws(() => run(["purge"], (bin, args) => {
     if (args[0] === "cache" && args[1] === "purge") return { status: 1, stderr: "403 Forbidden: missing cache_purge permission" };
     return spawn(bin, args);
   }), /cf cache purge failed.*403 Forbidden/);
@@ -348,7 +347,7 @@ test("publishRelease verifies SHA256SUMS, extracts archive, and publishes to sel
   assert.equal(build.channel, "stable");
   assert.equal(build.version, "v2.7.0");
   assert.equal(purgeCalls, 0, "self-hosted profile with empty zone skips zone purge cleanly");
-  assert.match(objects.get("v1/pages/zh-Hans.html").toString(), /<title>AMDL Web<\/title>/);
+  assert.ok(!objects.has("v1/pages/zh-Hans.html"), "publishRelease writes only build assets and v1/index.json");
 });
 
 test("lean Brotli-only release archive with 8-char commit SHA validates via Brotli decompression", t => {

@@ -1,20 +1,49 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { bindings, defineConfig } from "cf/config";
 import { loadInstanceConfig } from "./config.mjs";
 import * as entrypoint from "./worker.mjs" with { type: "cf-worker" };
 
+const here = dirname(fileURLToPath(import.meta.url));
+
 // Load the same instance profile/config used by publish.mjs so Worker bindings
-// (R2 bucket, custom domain, Wisp enabled/allowlists, and page edge cache TTL)
-// never drift from published static pages.
+// (R2 bucket, custom domain, Wisp enabled/allowlists, SSR template config, and
+// page edge cache TTL) stay in lockstep.
 const cfg = loadInstanceConfig();
 const name = process.env.AMDL_WEB_WORKER || (cfg.mode === "demo" ? "amdl-demo" : "amdl-web");
 const domain = process.env.AMDL_WEB_DOMAIN || (cfg.origin ? new URL(cfg.origin).host : "");
 const wispEnabled = process.env.WISP_ENABLED ?? String(cfg.wisp.enabled);
 const wispAllowedHosts = process.env.WISP_ALLOWED_HOSTS ?? cfg.wisp.allowedHosts.join(",");
 const wispAllowedOrigins = process.env.WISP_ALLOWED_ORIGINS ?? cfg.wisp.allowedOrigins.join(",");
-// Use 1-year edge caching for pre-generated pages only when active Cloudflare
+// Use 1-year edge caching for Worker-rendered pages only when active Cloudflare
 // Cache Purge is configured (both origin and zone set); otherwise bound to 60s
-// so subsequent publishes propagate cleanly without manual purge.
+// so subsequent WASM publishes propagate cleanly without manual purge.
 const pageCacheTTL = process.env.PAGE_CACHE_TTL ?? (cfg.origin && cfg.zone ? "31536000" : "60");
+
+const runtimeConfig = {
+  schema: cfg.schema,
+  mode: cfg.mode,
+  title: cfg.title,
+  origin: cfg.origin,
+  repoUrl: cfg.repoUrl,
+  onboarding: cfg.onboarding,
+  channels: cfg.channels,
+  wisp: cfg.wisp,
+  seedConfig: cfg.seedConfig,
+};
+const instanceConfigJSON = JSON.stringify(runtimeConfig);
+
+// Deterministic template + config revision so Workers Builds redeploys
+// immediately invalidate cached edge HTML without needing a separate purge API call.
+const templateRev = createHash("sha256")
+  .update(readFileSync(join(here, "page.mjs")))
+  .update(readFileSync(join(here, "public", "strings.js")))
+  .update(readFileSync(join(here, "public", "versions.js")))
+  .update(instanceConfigJSON)
+  .digest("hex")
+  .slice(0, 12);
 
 export default defineConfig({
   worker: {
@@ -24,10 +53,12 @@ export default defineConfig({
     ...(domain ? { domains: [domain], workersDev: false, previewUrls: false } : {}),
     env: {
       BUILDS: bindings.r2({ name: cfg.bucket }),
-      WISP_ENABLED: wispEnabled,
-      WISP_ALLOWED_HOSTS: wispAllowedHosts,
-      WISP_ALLOWED_ORIGINS: wispAllowedOrigins,
-      PAGE_CACHE_TTL: pageCacheTTL,
+      WISP_ENABLED: bindings.text(wispEnabled),
+      WISP_ALLOWED_HOSTS: bindings.text(wispAllowedHosts),
+      WISP_ALLOWED_ORIGINS: bindings.text(wispAllowedOrigins),
+      PAGE_CACHE_TTL: bindings.text(pageCacheTTL),
+      INSTANCE_CONFIG: bindings.text(instanceConfigJSON),
+      TEMPLATE_REV: bindings.text(templateRev),
     },
   },
 });

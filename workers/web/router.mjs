@@ -1,4 +1,5 @@
-import { channelHeads, channels, visibleBuilds } from "./public/versions.js";
+import { renderStaticPage, serializeBuilds } from "./page.mjs";
+import { locales } from "./public/strings.js";
 
 const types = {
   html: "text/plain; charset=utf-8", // The launcher parses this shell, never navigate to it.
@@ -7,8 +8,6 @@ const types = {
   png: "image/png",
   wasm: "application/wasm",
 };
-
-const locales = ["zh-Hans", "zh-Hant", "ja", "en"];
 
 function pickLocaleTag(raw) {
   if (!raw || typeof raw !== "string") return "en";
@@ -24,8 +23,9 @@ function pickLocaleTag(raw) {
 
 export const pageHeaders = {
   "Content-Type": "text/html; charset=utf-8",
-  // Edge cache holds pre-generated pages long-term and is actively purged on
-  // publish/revoke/restore/render; browsers always revalidate cleanly.
+  // Edge cache holds SSR pages per locale and is invalidated both by active
+  // Zone Purge on WASM publish and automatically via X-Template-Rev on Worker
+  // redeploy; browsers always revalidate cleanly.
   "Cache-Control": "public, max-age=0, must-revalidate",
   Vary: "Accept-Language",
   "X-Content-Type-Options": "nosniff",
@@ -37,38 +37,46 @@ export const pageHeaders = {
 export const unavailable = (status = 404) =>
   new Response(null, { status, headers: { "Cache-Control": "no-store" } });
 
-function serializeBuilds(liveBuilds) {
-  const visible = visibleBuilds(liveBuilds);
-  const heads = channelHeads(visible, channels);
-  const headIds = new Set(heads.map(b => b.id));
-  const older = visible.filter(b => !headIds.has(b.id));
-  return [...heads, ...older].map(({ id, channel, version, commit, date, bytes, files }) => ({
-    id, channel, version, commit, date, bytes,
-    split: Array.isArray(files) && files.filter(f => f.endsWith(".wasm.br")).length > 1,
-  }));
+async function readLiveIndex(bucket) {
+  const obj = await bucket.get("v1/index.json");
+  if (!obj) return null;
+  const parsed = await obj.json();
+  if (parsed?.schema !== 1 || !Array.isArray(parsed.builds)) return null;
+  const live = parsed.builds.filter(b => !b.retiredAt);
+  const rawEtag = typeof obj.httpEtag === "string" ? obj.httpEtag.replace(/^W\//, "").replace(/^"|"$/g, "") : "";
+  return { live, rawEtag };
 }
 
 export async function serveBuild(request, bucket, cache, ctx, options = {}) {
   const pageCacheTTL = Number.isInteger(options.pageCacheTTL) && options.pageCacheTTL > 0
     ? options.pageCacheTTL
     : 60;
+  const instance = options.instance;
+  const templateRev = typeof options.templateRev === "string" ? options.templateRev.trim() : "";
   const url = new URL(request.url);
   if (url.pathname === "/" || url.pathname === "/index.html") {
     const lang = pickLocaleTag(request.headers.get("Accept-Language") || "");
-    const safeLang = locales.includes(lang) ? lang : "en";
+    const localeIndex = Math.max(0, locales.indexOf(lang));
+    const safeLang = locales[localeIndex] || "en";
     const cacheKey = `${url.origin}/_pages/${safeLang}.html`;
     let cached = await cache.match(cacheKey);
+    if (cached && templateRev && cached.headers.get("X-Template-Rev") !== templateRev) {
+      cached = null;
+    }
     const cacheStatus = cached ? "HIT" : "MISS";
     if (!cached) {
-      const asset = await bucket.get(`v1/pages/${safeLang}.html`);
-      if (!asset) return unavailable(503);
+      const idx = await readLiveIndex(bucket);
+      if (!idx) return unavailable(503);
+      const html = renderStaticPage(localeIndex, idx.live, instance);
       // Store without Vary in caches.default so exact-URL Zone Purge matches cleanly.
       const storeHeaders = new Headers({
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": `public, max-age=${pageCacheTTL}`,
       });
-      if (asset.httpEtag) storeHeaders.set("ETag", asset.httpEtag);
-      cached = new Response(asset.body, { headers: storeHeaders });
+      if (templateRev) storeHeaders.set("X-Template-Rev", templateRev);
+      const etagParts = [idx.rawEtag, templateRev, safeLang].filter(Boolean);
+      if (etagParts.length) storeHeaders.set("ETag", `"${etagParts.join("-")}"`);
+      cached = new Response(html, { headers: storeHeaders });
       ctx.waitUntil(cache.put(cacheKey, cached.clone()));
     }
     const headers = new Headers(pageHeaders);
@@ -79,12 +87,9 @@ export async function serveBuild(request, bucket, cache, ctx, options = {}) {
   }
 
   if (url.pathname === "/versions.json") {
-    const obj = await bucket.get("v1/index.json");
-    if (!obj) return unavailable(503);
-    const { schema, builds } = await obj.json();
-    if (schema !== 1 || !Array.isArray(builds)) return unavailable(503);
-    const live = builds.filter(b => !b.retiredAt);
-    return Response.json(serializeBuilds(live), { headers: { "Cache-Control": "no-store" } });
+    const idx = await readLiveIndex(bucket);
+    if (!idx) return unavailable(503);
+    return Response.json(serializeBuilds(idx.live, instance?.channels), { headers: { "Cache-Control": "no-store" } });
   }
 
   const path = /^\/build\/([a-f0-9]{16,64})\/([a-zA-Z0-9_.-]+)$/.exec(url.pathname);
