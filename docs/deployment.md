@@ -3,7 +3,9 @@
 > Type: runbook
 
 This page runs amdl in Docker. To install the `amdl` binary and run the backend
-without Docker, see [install.md](install.md).
+without Docker, see [install.md](install.md). To self-host the standalone WebAssembly
+browser app serverlessly for personal use on Cloudflare Workers + R2 (no VPS or NAS
+required), see [workers/web/README.md](../workers/web/README.md).
 
 ## Docker
 

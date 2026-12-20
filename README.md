@@ -23,7 +23,7 @@ Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups direc
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/Windows_x64_Portable-.tar.gz-0369A1?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Portable (.tar.gz)"></a>
 </p>
 <p align="center">
-  <sub>No Docker, QEMU, or FFmpeg required · <a href="#linux-install">Linux CLI install</a> · <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest">All releases &amp; SHA256</a> · <a href="#docker-compose">Docker / NAS</a></sub>
+  <sub>No Docker, QEMU, or FFmpeg required · <a href="#linux-install">Linux CLI install</a> · <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest">All releases &amp; SHA256</a> · <a href="#docker-compose">Docker / NAS</a> · <a href="#cloudflare-web">Cloudflare Web</a></sub>
 </p>
 
 <p align="center">
@@ -75,7 +75,7 @@ Every surface talks to the same Go core (`internal/`) over `/api/v1` REST and Se
 | Surface | Directory | What you get | Guide |
 | --- | --- | --- | --- |
 | **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), macOS Developer ID signed & notarized, built-in lossless player, custom themes & wallpapers, one-click CLI install, standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
-| **Web Console** | `apps/console` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`476 KiB` pre-compressed gzip), plus optional on-demand Beta WASM UI at `/wasm/` with pure-Go playback | [Deployment](docs/deployment.md) |
+| **Web Console & Standalone Web** | `apps/console`, `workers/web` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`476 KiB` pre-compressed gzip), optional on-demand Beta WASM UI at `/wasm/` with pure-Go playback, plus a serverless personal self-hosting template on Cloudflare Workers + R2 | [Deployment](docs/deployment.md) · [Cloudflare Web](#cloudflare-web) |
 | **CLI & TUI** | `apps/amdl` | JSON-first CLI for scripts (`amdl cli search "<task>"`), 20 Hz interactive terminal UI (`amdl`), login background service (`amdl service install`) | [CLI & TUI](docs/cli.md) |
 | **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 71 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
@@ -122,6 +122,41 @@ docker compose up -d
 
 Open `http://localhost:18080/`, go to **Settings › Account**, and sign in directly with your Apple ID (you can also opt into the Beta WASM desktop console at `/wasm/` from the Console banner or Settings). Finished files land in `./data/downloads`. Full Docker, `PUID`/`PGID`, prerelease tag, `/wasm/`, reverse-proxy, and Cloudflare WARP options: [docs/deployment.md](docs/deployment.md).
 
+<a id="cloudflare-web"></a>
+
+### 4. Cloudflare Workers + R2 (personal self-hosted web app)
+
+Deploy your own browser-based AMDL on your personal Cloudflare account (**1 Worker + 1 private R2 bucket**, no VPS/NAS, no Durable Objects, and no local Go toolchain required). Both the desktop UI and pure-Go backend run locally in your browser via WebAssembly:
+
+- **Your data stays in your browser:** Apple ID sessions, FairPlay keys, settings, and download history live only in browser IndexedDB (never sent to Cloudflare). Finished tracks write straight to a local folder you authorize (Chromium File System Access API) or export as per-job ZIPs.
+- **Zero-knowledge built-in relay:** Apple control-plane traffic tunnels end-to-end encrypted TLS through the Worker's stateless same-origin `/wisp/` endpoint (port 443 allowlist only; cannot read credentials or keys), while audio and artwork stream directly from Apple’s CDN.
+
+**Deploy in 5 steps** (requires Node.js and a Cloudflare account with R2 enabled):
+
+```bash
+cd workers/web
+npm ci
+npx cf auth login                                   # or export CLOUDFLARE_API_TOKEN & CLOUDFLARE_ACCOUNT_ID
+npx cf r2 buckets create --name amdl-web-builds     # keep public r2.dev access disabled
+cp profiles/self-hosted.json my-instance.json       # edit for custom domain, channels, theme, or defaults
+AMDL_WEB_CONFIG=./my-instance.json npm run deploy
+PATH="$PWD/node_modules/.bin:$PATH" node publish.mjs --config ./my-instance.json publish-release latest
+```
+
+**Key options in `my-instance.json`** (copied from [`workers/web/profiles/self-hosted.json`](workers/web/profiles/self-hosted.json)):
+
+| Key | Default (`self-hosted`) | Personal self-hosting guidance |
+| --- | --- | --- |
+| `title` / `repoUrl` | `"AMDL Web"` / repo URL | Browser tab/launcher title; set `repoUrl` to `""` to hide the GitHub link. |
+| `bucket` | `"amdl-web-builds"` | Private R2 bucket name storing `v1/index.json` and immutable WASM bundles. |
+| `origin` & `zone` | `""` & `""` | Leave both empty for `*.workers.dev` (60 s edge HTML cache). Set **both** together (e.g. `https://amdl.example.com` + `example.com`) for a custom domain with 1-year edge cache and automatic purge on publish. |
+| `channels` | `["stable"]` | Channels exposed in the launcher and **Settings › Update channel** (`stable`, `rc`, `main`). |
+| `defaultTheme` | `"album-glass"` | Initial theme before you pick one (`default`, `apple-music`, `album-glass`, `oled`, `warm-vinyl`). |
+| `wisp` | `enabled: true`, `url: "same-origin"` | Keep `allowedOrigins: ["same-origin"]` so other sites cannot use your relay; add a custom host to `allowedHosts` if tunneling a remote wrapper, or set `enabled: false` to disable. |
+| `seedConfig` | `null` | Optional portable config export (`{ "schema": 1, "config": { ... } }`) seeded once on fresh browser DB init (`catalog`, `download`, `library_sync`, `apple_library` only; secrets/paths are rejected). |
+
+To upgrade to a new AMDL release later, just re-run the `publish-release latest` command — your browser detects updates automatically in the sidebar without wiping IndexedDB, and no Worker redeploy is needed unless `workers/web` changed. To keep a personal custom-domain instance private, put **Cloudflare Access** in front of it. Full field reference, `seedConfig` examples, env overrides, Cloudflare Workers Builds, and maintenance commands: [workers/web/README.md](workers/web/README.md).
+
 > **Upgrading:** Coming from `1.x`? Back up your SQLite DB and read [docs/upgrading-to-2.0.md](docs/upgrading-to-2.0.md) first.
 
 ## Architecture & verified performance
@@ -165,6 +200,7 @@ Runtime settings and webhooks live in SQLite (`amdl.db`) with optional partial o
 | --- | --- |
 | [docs/install.md](docs/install.md) | Desktop app, binary install scripts, Homebrew / Scoop, in-process account login, background service |
 | [docs/deployment.md](docs/deployment.md) | Docker Compose, single-container NAS/VPS image, Cloudflare WARP `catalog.proxy`, mounts, `PUID`/`PGID`, reverse proxies |
+| [workers/web/README.md](workers/web/README.md) | Personal Cloudflare Workers + R2 web self-hosting template, full instance config guide, Wisp allowlists, `seedConfig`, and release publishing |
 | [docs/configuration.md](docs/configuration.md) | SQLite runtime config (`amdl.db`), optional `config.yaml` overrides, `AMDL_*` env vars, live vs restart keys |
 | [docs/cli.md](docs/cli.md) | `amdl` CLI JSON contracts, exit codes, 20 Hz TUI, and 4-tool progressive-disclosure MCP server |
 | [docs/api.md](docs/api.md) | `/api/v1` curl examples, job overrides, error codes, SSE resumption ([OpenAPI](internal/api/openapi.yaml)) |
