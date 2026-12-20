@@ -1,9 +1,55 @@
 export const channels = ["stable", "rc", "main"];
 export const title = b => b.channel === "main" ? `main · ${b.commit.slice(0, 8)}` : b.version;
 
+const tagRe = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/;
+
+export function compareSemverTag(a, b) {
+  const ma = tagRe.exec(String(a || ""));
+  const mb = tagRe.exec(String(b || ""));
+  if (!ma && !mb) return 0;
+  if (!ma) return -1;
+  if (!mb) return 1;
+  for (let i = 1; i <= 3; i++) {
+    const diff = Number(ma[i]) - Number(mb[i]);
+    if (diff !== 0) return diff;
+  }
+  const aRC = ma[4] ? Number(ma[4]) : null;
+  const bRC = mb[4] ? Number(mb[4]) : null;
+  if (aRC === null && bRC === null) return 0;
+  if (aRC === null) return 1; // stable vX.Y.Z > vX.Y.Z-rc.N
+  if (bRC === null) return -1;
+  return aRC - bRC;
+}
+
 export function visibleBuilds(builds, allowedChannels = channels) {
   const allowed = new Set(allowedChannels);
   return builds.filter(b => allowed.has(b.channel));
+}
+
+// Return the active top-level channel heads in display order.
+// An RC build is promoted as a top-level choice only when it is strictly ahead
+// of the latest stable release (or when no stable build is published yet);
+// older RCs remain accessible under history and explicit ?version= links.
+export function channelHeads(builds, allowedChannels = channels) {
+  const order = Array.isArray(allowedChannels) && allowedChannels.length ? allowedChannels : channels;
+  const visible = visibleBuilds(builds, order);
+  const byChannel = new Map();
+  for (const ch of order) {
+    const group = visible.filter(b => b.channel === ch);
+    if (!group.length) continue;
+    if (ch === "main") {
+      group.sort((a, b) => Date.parse(b.date || 0) - Date.parse(a.date || 0));
+    } else {
+      group.sort((a, b) => compareSemverTag(b.version, a.version));
+    }
+    byChannel.set(ch, group[0]);
+  }
+  const stableHead = byChannel.get("stable") || null;
+  const rcHead = byChannel.get("rc") || null;
+  if (stableHead && rcHead && compareSemverTag(rcHead.version, stableHead.version) <= 0) {
+    byChannel.delete("rc");
+  }
+  return order.map(ch => byChannel.get(ch)).filter(Boolean);
 }
 
 export function selectBuild(builds, query, last) {

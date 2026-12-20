@@ -3,7 +3,7 @@
 // actively purging Cloudflare edge cache completes publication or revocation.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -41,7 +41,7 @@ function validateMetadata({ channel, version, commit, date }) {
   const match = typeof version === "string" && tagPattern.exec(version);
   const valid = channel === "main" ? version === "main" : match && channel === (match[4] ? "rc" : "stable");
   requireValid(valid, "Invalid channel/version");
-  requireValid(typeof commit === "string" && /^[a-f0-9]{40}$/.test(commit), "Expected a full commit SHA");
+  requireValid(typeof commit === "string" && /^[a-f0-9]{7,40}$/.test(commit), "Expected a 7-40 hex commit SHA");
   requireValid(timestamp(date), "Expected an ISO commit date with timezone");
 }
 
@@ -56,19 +56,27 @@ function bundle(channel, dir) {
     return data;
   }
 
+  function verifyWasmPair(rawName, brName, expectedBytes, expectedSha, label) {
+    const br = read(brName);
+    requireValid(Number.isSafeInteger(expectedBytes) && expectedBytes > 0, `${label} raw size invalid`);
+    const wasm = brotliDecompressSync(br, { maxOutputLength: expectedBytes });
+    const digest = sha(wasm);
+    requireValid(wasm.length === expectedBytes && digest === expectedSha
+      && rawName.includes(`.${digest.slice(0, 12)}.`), `${label} size, Brotli, or SHA-256 mismatch`);
+    requireValid(WebAssembly.validate(wasm), `Invalid ${label}`);
+    if (existsSync(join(dir, rawName))) {
+      requireValid(read(rawName).equals(wasm), `${label} raw/Brotli mismatch`);
+    }
+    return br;
+  }
+
   const m = JSON.parse(read("manifest.json"));
   const meta = { channel, version: m.version, commit: m.commit, date: m.build_date };
   validateMetadata(meta);
   requireValid(m.schema_version === 1 && typeof m.wasm_file === "string"
     && /^amdl-app\.[a-f0-9]{12}\.wasm$/.test(m.wasm_file)
     && m.wasm_brotli_file === `${m.wasm_file}.br`, "Expected a -mode app -brotli bundle");
-  const wasm = read(m.wasm_file);
-  const digest = sha(wasm);
-  requireValid(wasm.length === m.wasm_raw_bytes && digest === m.wasm_sha256
-    && m.wasm_file.includes(`.${digest.slice(0, 12)}.`), "Wasm size or SHA-256 mismatch");
-  requireValid(WebAssembly.validate(wasm), "Invalid WebAssembly");
-  const br = read(m.wasm_brotli_file);
-  requireValid(brotliDecompressSync(br, { maxOutputLength: wasm.length }).equals(wasm), "Brotli mismatch");
+  const br = verifyWasmPair(m.wasm_file, m.wasm_brotli_file, m.wasm_raw_bytes, m.wasm_sha256, "WebAssembly");
 
   const html = read("index.html");
   const assets = new Map([["index.html", html], [m.wasm_brotli_file, br]]);
@@ -80,13 +88,10 @@ function bundle(channel, dir) {
     requireValid(typeof m.backend_wasm_file === "string"
       && /^amdl-backend\.[a-f0-9]{12}\.wasm$/.test(m.backend_wasm_file)
       && m.backend_wasm_brotli_file === `${m.backend_wasm_file}.br`, "Invalid backend Wasm manifest fields");
-    const bwasm = read(m.backend_wasm_file);
-    const bdigest = sha(bwasm);
-    requireValid(bwasm.length === m.backend_wasm_raw_bytes && bdigest === m.backend_wasm_sha256
-      && m.backend_wasm_file.includes(`.${bdigest.slice(0, 12)}.`), "Backend Wasm size or SHA-256 mismatch");
-    requireValid(WebAssembly.validate(bwasm), "Invalid backend WebAssembly");
-    backendBr = read(m.backend_wasm_brotli_file);
-    requireValid(brotliDecompressSync(backendBr, { maxOutputLength: bwasm.length }).equals(bwasm), "Backend Brotli mismatch");
+    backendBr = verifyWasmPair(
+      m.backend_wasm_file, m.backend_wasm_brotli_file,
+      m.backend_wasm_raw_bytes, m.backend_wasm_sha256, "backend WebAssembly",
+    );
     assets.set(m.backend_wasm_brotli_file, backendBr);
 
     const wmatch = typeof m.backend_worker_file === "string"

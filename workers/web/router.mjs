@@ -1,4 +1,4 @@
-import { channels, visibleBuilds } from "./public/versions.js";
+import { channelHeads, channels, visibleBuilds } from "./public/versions.js";
 
 const types = {
   html: "text/plain; charset=utf-8", // The launcher parses this shell, never navigate to it.
@@ -39,7 +39,7 @@ export const unavailable = (status = 404) =>
 
 function serializeBuilds(liveBuilds) {
   const visible = visibleBuilds(liveBuilds);
-  const heads = channels.map(c => visible.find(b => b.channel === c)).filter(Boolean);
+  const heads = channelHeads(visible, channels);
   const headIds = new Set(heads.map(b => b.id));
   const older = visible.filter(b => !headIds.has(b.id));
   return [...heads, ...older].map(({ id, channel, version, commit, date, bytes, files }) => ({

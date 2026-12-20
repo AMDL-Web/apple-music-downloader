@@ -145,16 +145,18 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	var brFile string
 	var brBytes []byte
 	if withBrotli {
-		if brBin, err := exec.LookPath("brotli"); err == nil {
-			brCmd := exec.Command(brBin, "-q", "9", "-c")
-			brCmd.Stdin = bytes.NewReader(rawWASM)
-			out, err := brCmd.Output()
-			if err != nil {
-				return fmt.Errorf("brotli compress wasm: %w", err)
-			}
-			brFile = wasmFile + ".br"
-			brBytes = out
+		brBin, err := exec.LookPath("brotli")
+		if err != nil {
+			return fmt.Errorf("brotli CLI not found on PATH (required for -brotli): %w", err)
 		}
+		brCmd := exec.Command(brBin, "-q", "9", "-c")
+		brCmd.Stdin = bytes.NewReader(rawWASM)
+		out, err := brCmd.Output()
+		if err != nil {
+			return fmt.Errorf("brotli compress wasm: %w", err)
+		}
+		brFile = wasmFile + ".br"
+		brBytes = out
 	}
 
 	goroot, err := goEnv("GOROOT")
@@ -239,16 +241,18 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 		backendWASMGzipBytes = bgz.Bytes()
 
 		if withBrotli {
-			if brBin, err := exec.LookPath("brotli"); err == nil {
-				bbrCmd := exec.Command(brBin, "-q", "9", "-c")
-				bbrCmd.Stdin = bytes.NewReader(backendRawWASM)
-				out, err := bbrCmd.Output()
-				if err != nil {
-					return fmt.Errorf("brotli compress backend wasm: %w", err)
-				}
-				backendWASMBrotliFile = backendWASMFile + ".br"
-				backendWASMBrotliBytes = out
+			brBin, err := exec.LookPath("brotli")
+			if err != nil {
+				return fmt.Errorf("brotli CLI not found on PATH (required for -brotli): %w", err)
 			}
+			bbrCmd := exec.Command(brBin, "-q", "9", "-c")
+			bbrCmd.Stdin = bytes.NewReader(backendRawWASM)
+			out, err := bbrCmd.Output()
+			if err != nil {
+				return fmt.Errorf("brotli compress backend wasm: %w", err)
+			}
+			backendWASMBrotliFile = backendWASMFile + ".br"
+			backendWASMBrotliBytes = out
 		}
 
 		workerTmpl, err := pageAssets.ReadFile("page/backend-worker.js")
@@ -375,7 +379,20 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	}
 
 	if archivePath != "" {
-		if err := writeTarGz(archivePath, files); err != nil {
+		archiveFiles := files
+		if standaloneApp && brFile != "" {
+			// Release archives for Cloudflare edge / self-hosted templates serve
+			// pre-compressed .wasm.br directly; omit redundant raw/.gz duplicates
+			// to keep the release tarball lean (~22 MB instead of ~80 MB).
+			archiveFiles = make(map[string][]byte, len(files))
+			for k, v := range files {
+				if k == wasmFile || k == wasmGzipFile || k == backendWASMFile || k == backendWASMGzipFile {
+					continue
+				}
+				archiveFiles[k] = v
+			}
+		}
+		if err := writeTarGz(archivePath, archiveFiles); err != nil {
 			return err
 		}
 	}

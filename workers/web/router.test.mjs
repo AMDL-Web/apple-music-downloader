@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { loadInstanceConfig } from "./config.mjs";
 import { renderStaticPages } from "./page.mjs";
 import { serveBuild } from "./router.mjs";
-import { relay, selectBuild } from "./public/versions.js";
+import { channelHeads, compareSemverTag, relay, selectBuild } from "./public/versions.js";
 import { profileDatabase } from "./public/profile.js";
 
 test("a new bundle reopens the last profile even after the old build retires", () => {
@@ -171,4 +171,38 @@ test("empty relay selects the built-in Wisp, custom overrides require secure Web
   for (const value of ["ws://example.org", "https://example.org", "wss://user@example.org/", "wss://example.org/#hash"]) {
     assert.throws(() => relay(value));
   }
+});
+
+test("RC channel is shown in primary choices only when strictly ahead of latest stable", () => {
+  assert.ok(compareSemverTag("v2.6.5-rc.1", "v2.6.4") > 0);
+  assert.ok(compareSemverTag("v2.6.4", "v2.6.4-rc.3") > 0);
+  assert.ok(compareSemverTag("v2.6.4-rc.3", "v2.6.4-rc.2") > 0);
+
+  const mk = (id, channel, version, date) => ({
+    id, channel, version, commit: "12345678" + "0".repeat(32), date,
+    bytes: 20_000_000, files: ["index.html", "amdl-app.111111111111.wasm.br"],
+  });
+  const stable = mk("a".repeat(64), "stable", "v2.6.4", "2026-12-10T00:00:00Z");
+  const oldRC = mk("b".repeat(64), "rc", "v2.6.4-rc.3", "2026-12-09T00:00:00Z");
+  const aheadRC = mk("c".repeat(64), "rc", "v2.6.5-rc.1", "2026-12-15T00:00:00Z");
+  const mainBuild = mk("d".repeat(64), "main", "main", "2026-12-20T00:00:00Z");
+
+  // 1) RC behind stable (v2.6.4-rc.3 < v2.6.4): omitted from top-level choices, kept in history.
+  assert.deepEqual(channelHeads([stable, oldRC, mainBuild]).map(b => b.channel), ["stable", "main"]);
+  const demo = loadInstanceConfig({ profile: "demo" });
+  const htmlBehind = renderStaticPages([stable, oldRC, mainBuild], demo).get("zh-Hans");
+  const choicesBehind = htmlBehind.match(/<fieldset id="choices">[\s\S]*?<\/fieldset>/)[0];
+  const olderBehind = htmlBehind.match(/<div id="older">[\s\S]*?<\/div>/)[0];
+  assert.match(choicesBehind, /v2\.6\.4/);
+  assert.doesNotMatch(choicesBehind, /v2\.6\.4-rc\.3/);
+  assert.match(olderBehind, /v2\.6\.4-rc\.3/);
+
+  // 2) RC ahead of stable (v2.6.5-rc.1 > v2.6.4): promoted to top-level choices.
+  assert.deepEqual(channelHeads([stable, oldRC, aheadRC, mainBuild]).map(b => b.version), ["v2.6.4", "v2.6.5-rc.1", "main"]);
+  const htmlAhead = renderStaticPages([stable, oldRC, aheadRC, mainBuild], demo).get("zh-Hans");
+  const choicesAhead = htmlAhead.match(/<fieldset id="choices">[\s\S]*?<\/fieldset>/)[0];
+  assert.match(choicesAhead, /v2\.6\.5-rc\.1/);
+
+  // 3) No stable published yet: RC is promoted to top-level choices.
+  assert.deepEqual(channelHeads([oldRC, mainBuild]).map(b => b.channel), ["rc", "main"]);
 });

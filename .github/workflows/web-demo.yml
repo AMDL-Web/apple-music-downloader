@@ -1,0 +1,110 @@
+name: Web Demo Publish
+
+# Publish verified main-branch standalone dual-WASM builds to the Cloudflare R2
+# archive backing demo.amdl.dev after CI passes on main, and allow manual
+# re-render / cleanup via workflow_dispatch. Shares the amdl-web-demo-r2
+# concurrency group with release.yml so all writes to the bucket are serialized.
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Maintenance action to run against the demo R2 archive
+        type: choice
+        default: publish-main
+        options:
+          - publish-main
+          - render
+          - cleanup
+
+concurrency:
+  group: amdl-web-demo-r2
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish main web demo build
+    if: >-
+      vars.WEB_DEMO_PUBLISH == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout verified commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Install Cloudflare CLI (workers/web)
+        run: npm --prefix workers/web ci
+
+      - name: Set up Go
+        if: ${{ github.event_name == 'workflow_run' || inputs.action == 'publish-main' }}
+        uses: ./.github/actions/go
+        with:
+          name: dist
+          scope: dist
+
+      - name: Install brotli
+        if: ${{ github.event_name == 'workflow_run' || inputs.action == 'publish-main' }}
+        run: command -v brotli >/dev/null || (sudo apt-get update -qq && sudo apt-get install -yq --no-install-recommends brotli)
+
+      - name: Build standalone dual-WASM bundle (main)
+        if: ${{ github.event_name == 'workflow_run' || inputs.action == 'publish-main' }}
+        run: |
+          set -eu
+          head_sha=$(git rev-parse HEAD)
+          commit_date=$(git show -s --format=%cI HEAD)
+          out_dir="$RUNNER_TEMP/amdl-web-main"
+          rm -rf "$out_dir"
+          go run ./apps/desktop/web/build \
+            -mode app \
+            -brotli \
+            -out "$out_dir" \
+            -version main \
+            -commit "$head_sha" \
+            -build-date "$commit_date"
+
+      - name: Run demo archive action
+        env:
+          ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'publish-main' }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::WEB_DEMO_PUBLISH is enabled, but CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is missing."
+            exit 1
+          fi
+          export PATH="$PWD/workers/web/node_modules/.bin:$PATH"
+          case "$ACTION" in
+            publish-main)
+              node workers/web/publish.mjs --profile demo publish main "$RUNNER_TEMP/amdl-web-main"
+              node workers/web/publish.mjs --profile demo cleanup --apply
+              ;;
+            render)
+              node workers/web/publish.mjs --profile demo render
+              ;;
+            cleanup)
+              node workers/web/publish.mjs --profile demo cleanup --apply
+              ;;
+            *)
+              echo "::error::Unknown action: $ACTION"
+              exit 1
+              ;;
+          esac

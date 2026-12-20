@@ -1,5 +1,5 @@
 import { locales, translator } from "./public/strings.js";
-import { channels as allChannels, visibleBuilds } from "./public/versions.js";
+import { channelHeads, channels as allChannels, visibleBuilds } from "./public/versions.js";
 
 const DEFAULT_INSTANCE = Object.freeze({
   schema: 1,
@@ -151,8 +151,8 @@ function renderOption(b, active, note, t) {
 
 export function serializeBuilds(liveBuilds, allowedChannels = allChannels) {
   const channelOrder = Array.isArray(allowedChannels) && allowedChannels.length ? allowedChannels : allChannels;
-  const visible = visibleBuilds(liveBuilds).filter(b => channelOrder.includes(b.channel));
-  const heads = channelOrder.map(c => visible.find(b => b.channel === c)).filter(Boolean);
+  const visible = visibleBuilds(liveBuilds, channelOrder);
+  const heads = channelHeads(visible, channelOrder);
   const headIds = new Set(heads.map(b => b.id));
   const older = visible.filter(b => !headIds.has(b.id));
   return [...heads, ...older].map(({ id, channel, version, commit, date, bytes, files }) => ({
@@ -190,7 +190,7 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
   const channelOrder = Array.isArray(cfg.channels) && cfg.channels.length ? cfg.channels : allChannels;
   const builds = serializeBuilds(liveBuilds, channelOrder);
 
-  const heads = channelOrder.map(c => builds.find(b => b.channel === c)).filter(Boolean);
+  const heads = channelHeads(builds, channelOrder);
   const headIds = new Set(heads.map(b => b.id));
   const older = builds.filter(b => !headIds.has(b.id));
   const primary = heads[0] || null;

@@ -281,6 +281,9 @@ jobs:
         with:
           node-version: '26'
 
+      - name: Install brotli for standalone web WASM archive
+        run: command -v brotli >/dev/null || (sudo apt-get update -qq && sudo apt-get install -yq --no-install-recommends brotli)
+
       - name: Build every platform
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -297,7 +300,7 @@ jobs:
         run: |
           set -eu
           ls -la dist
-          test "$(ls dist | wc -l)" -eq 10
+          test "$(ls dist | wc -l)" -eq 11
 
       - name: Upload CLI release files
         uses: actions/upload-artifact@v7
@@ -374,8 +377,8 @@ jobs:
 
           cp staged/cli-dist/* upload/packages/
           cli_count=$(find staged/cli-dist -maxdepth 1 -type f | wc -l)
-          if [ "$cli_count" -ne 10 ]; then
-            echo "::error::expected 10 CLI/WASM release files, got $cli_count"
+          if [ "$cli_count" -ne 11 ]; then
+            echo "::error::expected 11 CLI/WASM/Web release files, got $cli_count"
             exit 1
           fi
 
@@ -697,3 +700,62 @@ jobs:
             --mode release \
             --repo-dir "$GITHUB_WORKSPACE" \
             --tag "$VERSION"
+
+  # Publish the released standalone dual-WASM bundle (stable or rc) to the
+  # Cloudflare R2 archive backing demo.amdl.dev and refresh its static pages.
+  # Shares the amdl-web-demo-r2 concurrency group with web-demo.yml so all R2
+  # writes remain strictly serialized.
+  web_demo:
+    name: Publish web demo build
+    needs: [prepare, publish]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result == 'success' && needs.prepare.outputs.draft != 'true' && vars.WEB_DEMO_PUBLISH == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: amdl-web-demo-r2
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Install Cloudflare CLI (workers/web)
+        run: npm --prefix workers/web ci
+
+      - name: Download prebuilt CLI/Web release artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: cli-dist
+          path: dist
+
+      - name: Publish release bundle to demo R2 and purge edge cache
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::WEB_DEMO_PUBLISH is enabled, but CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is missing."
+            exit 1
+          fi
+          export PATH="$PWD/workers/web/node_modules/.bin:$PATH"
+          channel="stable"
+          if [ "$PRERELEASE" = "true" ]; then
+            channel="rc"
+          fi
+          extract_dir="$RUNNER_TEMP/amdl-web-release"
+          rm -rf "$extract_dir" && mkdir -p "$extract_dir"
+          tar -xzf "dist/amdl-web_${VERSION}.tar.gz" -C "$extract_dir"
+          node workers/web/publish.mjs --profile demo publish "$channel" "$extract_dir"
+          node workers/web/publish.mjs --profile demo cleanup --apply

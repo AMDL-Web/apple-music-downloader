@@ -13,7 +13,7 @@ STATICCHECK_VERSION ?= v0.8.2
 # Package directories, which leaves out dot-directories such as nested
 # worktrees that `gofmt -l .` would descend into.
 GO_DIRS = $(shell $(GO) list -e -f '{{.Dir}}' ./... | sed 's|^$(CURDIR)/||')
-NODE_TESTS = $(wildcard .github/scripts/*.test.mjs .github/scripts/issue-intake/*.test.mjs .claude/hooks/*.test.mjs apps/desktop/*.test.mjs apps/desktop/web/build/*.test.mjs apps/console/jstest/*.test.mjs apps/site/*.test.mjs deploy/install/*.test.mjs deploy/packaging/*.test.mjs)
+NODE_TESTS = $(wildcard .github/scripts/*.test.mjs .github/scripts/issue-intake/*.test.mjs .claude/hooks/*.test.mjs apps/desktop/*.test.mjs apps/desktop/web/build/*.test.mjs apps/console/jstest/*.test.mjs apps/site/*.test.mjs deploy/install/*.test.mjs deploy/packaging/*.test.mjs workers/web/*.test.mjs)
 
 # Build identity stamped into internal/buildinfo (GET /api/v1/system). Each
 # falls back quietly when git or the .git directory is missing, such as in a
@@ -254,11 +254,14 @@ dist: ## Cross-compile amdl for every release platform into dist/, one archive e
 	@echo "dist: amdl-wasm_$(VERSION)"
 	@$(GO) run ./apps/desktop/web/build -out dist/.wasm-stage -archive dist/amdl-wasm_$(VERSION).tar.gz -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"
 	@rm -rf dist/.wasm-stage
+	@echo "dist: amdl-web_$(VERSION)"
+	@$(GO) run ./apps/desktop/web/build -mode app -brotli -out dist/.web-stage -archive dist/amdl-web_$(VERSION).tar.gz -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"
+	@rm -rf dist/.web-stage
 	@cd dist && { sha256sum *.tar.gz *.zip 2>/dev/null || shasum -a 256 *.tar.gz *.zip; } > SHA256SUMS
 
 # What a release attaches: six CLI archives, the Beta WASM console archive,
-# SHA256SUMS, amdl.rb and amdl.json.
-DIST_FILES = 10
+# the standalone browser app dual-WASM archive, SHA256SUMS, amdl.rb and amdl.json.
+DIST_FILES = 11
 
 dist-check: ## Build and render the release files as a release does, for a made-up version, and count them
 	@$(MAKE) --no-print-directory dist VERSION=v0.0.0-ci

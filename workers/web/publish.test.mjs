@@ -349,3 +349,15 @@ test("publishRelease verifies SHA256SUMS, extracts archive, and publishes to sel
   assert.equal(purgeCalls, 0, "self-hosted profile with empty zone skips zone purge cleanly");
   assert.match(objects.get("v1/pages/zh-Hans.html").toString(), /<title>AMDL Web<\/title>/);
 });
+
+test("lean Brotli-only release archive with 8-char commit SHA validates via Brotli decompression", t => {
+  const { dir, m, write } = fixture(t, { version: "v2.7.1", revision: 31 });
+  // Simulate lean amdl-web_<tag>.tar.gz (no raw .wasm on disk, 8-char commit from make dist).
+  rmSync(join(dir, m.wasm_file));
+  write("manifest.json", JSON.stringify({ ...m, commit: m.commit.slice(0, 8) }));
+  const { cli } = archive();
+  const build = cli(["check", "stable", dir]);
+  assert.equal(build.version, "v2.7.1");
+  assert.equal(build.commit, m.commit.slice(0, 8));
+  assert.ok(build.files.includes(m.wasm_brotli_file));
+});
