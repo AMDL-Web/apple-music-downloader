@@ -349,25 +349,28 @@ func (a *App) mobilePlayerBar() {
 					})
 				})
 			})
-			// Subtle hairline progress indicator across the bottom edge.
-			ui.Box().Style(s.Width(s.Fill), s.Height(2), s.Background(adaptiveInk.Track)).Children(func() {
-				ui.Box().Style(
-					s.Height(2),
-					s.Width(func() s.Length {
-						st := p.status.Get()
-						if st.Duration <= 0 {
-							return s.Percent(0)
-						}
-						frac := float32(st.Position) / float32(st.Duration)
-						if frac < 0 {
-							frac = 0
-						} else if frac > 1 {
-							frac = 1
-						}
-						return s.Percent(frac * 100)
-					}),
-					s.Background(adaptiveInk.Accent),
-				)
+			// Subtle hairline progress indicator inset inside the rounded pill corners.
+			ui.Box().Style(s.Width(s.Fill), s.Padding(0, radiusCard, 2, radiusCard)).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Overflow(s.Clip), s.Background(adaptiveInk.Track)).Children(func() {
+					ui.Box().Style(
+						s.Height(2),
+						s.Radius(1),
+						s.Width(func() s.Length {
+							st := p.status.Get()
+							if st.Duration <= 0 {
+								return s.Percent(0)
+							}
+							frac := float32(st.Position) / float32(st.Duration)
+							if frac < 0 {
+								frac = 0
+							} else if frac > 1 {
+								frac = 1
+							}
+							return s.Percent(frac * 100)
+						}),
+						s.Background(adaptiveInk.Accent),
+					)
+				})
 			})
 		})
 	})

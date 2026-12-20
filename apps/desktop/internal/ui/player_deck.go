@@ -449,7 +449,8 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		// mounted for the collapse flight, while giving Lyrics and Queue the
 		// entire usable width instead of a squeezed right-hand column.
 		portraitDock := func() {
-			ui.Row().Style(s.Width(s.Fill), s.Height(56), s.Gap(8), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+			dock := ui.Row().Style(s.Width(s.Fill), s.Height(56), s.Gap(8), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
+			deckPart(dock, travel, .60, 10).Children(func() {
 				ui.Show(func() bool { return portraitActivePane() == lyricsPane }, func() { a.lyricOptions(detail, optionsOpen) })
 				deckTool("portrait-lyrics", locales.PlayerLyrics(), icWords, func() bool { return portraitActivePane() == lyricsPane }, func() { p.togglePortraitPane(lyricsPane) })
 				deckTool("portrait-queue", locales.PlayerQueue(), icQueue, func() bool { return portraitActivePane() == queuePane }, func() { p.togglePortraitPane(queuePane) })
@@ -473,13 +474,15 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			)
 			portrait.Children(func() {
 				ui.Show(func() bool { return !paneOpen() && !isSpatial() }, func() {
-					ui.Row().Style(s.Width(s.Fill), s.Height(44), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					topBar := ui.Row().Style(s.Width(s.Fill), s.Height(44), s.Align(s.Center), s.NoShrink(true))
+					deckPart(topBar, travel, .52, -10).Children(func() {
 						deckTool("portrait-collapse", locales.PlayerCollapse(), icChevron, nil, collapse).KeyShortcuts(0, ui.KeyEscape)
 						ui.Spacer()
 					})
 				})
 				ui.Show(paneOpen, func() {
-					ui.Row().Style(s.Width(s.Fill), s.Height(56), s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					paneHead := ui.Row().Style(s.Width(s.Fill), s.Height(56), s.Gap(8), s.Align(s.Center), s.NoShrink(true))
+					deckPart(paneHead, travel, .52, -10).Children(func() {
 						ui.DynamicOn(func() listening.Track { return p.Current() }, func(cur listening.Track) {
 							a.playerCover(cur, 44)
 						})
@@ -490,7 +493,8 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 						transportKey("portrait-toggle", 36, p.toggle).Label(locales.PlayerPlay()).Children(func() { p.transportIcon(16, deckWhite) })
 						transportKey("portrait-collapse", 40, collapse).Label(locales.PlayerCollapse()).KeyShortcuts(0, ui.KeyEscape).Children(func() { ui.Icon(icChevron).Style(s.FontSize(18)) })
 					})
-					ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+					paneBody := ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+					deckPart(paneBody, travel, .62, 16).Children(func() {
 						a.deckPane(lyricsPane, func() float32 { return 1 }, func() { a.syncedLyrics(travel, detail.Get) })
 						a.deckPane(queuePane, func() float32 { return 1 }, a.playerQueue)
 					})
@@ -503,8 +507,11 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 						return max(160, min(sz.Width-48, availH*.46))
 					}
 					ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
-						artwork = a.deckCover(coverSize, travel, func() bool { return true })
-						ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Start)).Children(func() { a.playingDeck(coverSize) })
+						ui.Box().Style(s.ZIndex(2)).Children(func() {
+							artwork = a.deckCover(coverSize, travel, func() bool { return true })
+						})
+						deckCol := ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Start))
+						deckPart(deckCol, travel, .82, 20).Children(func() { a.playingDeck(coverSize) })
 					})
 				})
 				ui.Show(func() bool { return !isSpatial() }, portraitDock)

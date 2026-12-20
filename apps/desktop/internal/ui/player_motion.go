@@ -115,8 +115,19 @@ func (a *App) deckPane(kind playerPane, split func() float32, content func()) {
 			t := float64(1 - fade.Get())
 			return 4.5*t*t*t + 1.5*math.Sqrt(t)
 		}
+		c := ui.Current()
+		winSize := c.Size()
 		pane := ui.Column().Hidden(hidden).IgnoreInput(off).AccessHidden(off).
-			Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0), s.Justify(s.Center), ui.LiveOpacity(opacity))
+			Style(
+				s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
+				s.Dynamic(func() s.Attr {
+					if kind == queuePane && winSize.Get().Width < 700 {
+						return s.Of(s.Justify(s.Start), s.Padding(8, 0, 0, 0))
+					}
+					return s.Justify(s.Center)
+				}),
+				ui.LiveOpacity(opacity),
+			)
 		if runtime.GOOS != "js" {
 			pane.Blur(blur)
 		}

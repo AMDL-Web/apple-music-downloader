@@ -175,11 +175,15 @@ func (a *App) dialogBase(open *ui.Signal[bool], fn func(back, panel ui.Element))
 			s.Background(s.RGBA(0, 0, 0, 0.45)),
 			s.Dynamic(func() s.Attr {
 				pad := float32(24)
+				bottomExtra := float32(0)
 				if a.isPhone() {
 					pad = 12
+					if a.mobileTabBarShown() {
+						bottomExtra = mobileTabBarHeight
+					}
 				}
 				sa := a.effectiveSafeArea()
-				return s.Padding(pad+sa.Top, pad+sa.Right, pad+sa.Bottom, pad+sa.Left)
+				return s.Padding(pad+sa.Top, pad+sa.Right, pad+sa.Bottom+bottomExtra, pad+sa.Left)
 			}),
 		)
 		panel.Style(s.MaxWidth(s.Percent(100)), s.MaxHeight(s.Percent(92)))
