@@ -220,6 +220,15 @@ func Fragment(dst vec4, pos vec2) vec4 {
 				if c3 > 0.0 {
 					out = blendOver(out, white, c3*0.075)
 				}
+				// Orthogonal floor cross-axis guidelines (-3.25..3.25 on X and Y).
+				gradX := max(sqrt(dPdx.x*dPdx.x+dPdy.x*dPdy.x), 1e-5)
+				gradY := max(sqrt(dPdx.y*dPdx.y+dPdy.y*dPdy.y), 1e-5)
+				covAxisX := strokeCov(abs(p.y)/gradY, 1.0, px) * clamp(0.5+(3.25-abs(p.x))/gradX/px, 0.0, 1.0)
+				covAxisY := strokeCov(abs(p.x)/gradX, 1.0, px) * clamp(0.5+(3.25-abs(p.y))/gradY/px, 0.0, 1.0)
+				covAxis := max(covAxisX, covAxisY)
+				if covAxis > 0.0 {
+					out = blendOver(out, white, covAxis*0.065)
+				}
 			}
 		}
 	} else if floorAbs < 0.032 {
@@ -565,4 +574,88 @@ func (st *spatialStageState) paintGimbalHalfShader(paint *ui.Painter, cam spatia
 		Color(sgRingColor, col)
 
 	spatialGimbalShader.Draw(paint, box, shader.Options{Values: st.gimbalVals})
+}
+
+const spatialSegStride = 9 // ax, ay, bx, by, width, r, g, b, a
+
+// spatialSegShader draws a batch of arbitrarily angled round-capped 2D line
+// segments in a single GPU DrawInstances call (speaker wireframe cube edges,
+// radial floor ticks, orb motion trails, and first-person edge chevrons),
+// eliminating hundreds of per-segment Transform + Fill submissions per frame.
+var spatialSegShader = widgets.MustPrepareShader(`package main
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	a := vec2(instanceData(0), instanceData(1))
+	b := vec2(instanceData(2), instanceData(3))
+	width := instanceData(4)
+	ab := b - a
+	ab2 := dot(ab, ab)
+	t := 0.0
+	if ab2 > 1e-6 {
+		t = clamp(dot(pos-a, ab)/ab2, 0.0, 1.0)
+	}
+	dist := length(pos - (a + ab*t))
+	px := 1.0 / max(pixelScale(), 1.0)
+	hw := max(0.5*width, 0.5*px)
+	thin := min(1.0, width/px)
+	cov := clamp((hw+0.5*px-dist)/px, 0.0, 1.0) * thin
+	alpha := clamp(cov*instanceData(8), 0.0, 1.0)
+	return vec4(vec3(instanceData(5), instanceData(6), instanceData(7))*alpha, alpha)
+}
+`)
+
+func (st *spatialStageState) queueSeg(paint *ui.Painter, x0, y0, x1, y1, width float32, col s.Color) {
+	if !paint.Accelerated() {
+		st.paintSeg(paint, x0, y0, x1, y1, width, col)
+		return
+	}
+	st.appendInstancedSeg(paint, x0, y0, x1, y1, width, col)
+}
+
+func (st *spatialStageState) appendInstancedSeg(paint *ui.Painter, x0, y0, x1, y1, width float32, col s.Color) {
+	dx, dy := x1-x0, y1-y0
+	if dx*dx+dy*dy < 0.25 || width <= 0 || col.A == 0 {
+		return
+	}
+	if len(st.lineRects) >= shader.MaxInstances {
+		st.flushSegs(paint)
+	}
+	sc := paint.Scale()
+	if sc <= 0 {
+		sc = 1
+	}
+	pad := width*0.5 + 1.5/sc + 0.5
+	minX := min(x0, x1) - pad
+	minY := min(y0, y1) - pad
+	maxX := max(x0, x1) + pad
+	maxY := max(y0, y1) + pad
+	// Snap each quad AABB to physical pixels so MyGo's Painter.snap is a
+	// zero-shift no-op and instance-local endpoints stay sub-pixel exact.
+	rx0 := float32(math.Floor(float64(minX*sc))) / sc
+	ry0 := float32(math.Floor(float64(minY*sc))) / sc
+	rx1 := float32(math.Ceil(float64(maxX*sc))) / sc
+	ry1 := float32(math.Ceil(float64(maxY*sc))) / sc
+	if rx1-rx0 <= 0 || ry1-ry0 <= 0 {
+		return
+	}
+	st.lineRects = append(st.lineRects, ui.Rect{X: rx0, Y: ry0, W: rx1 - rx0, H: ry1 - ry0})
+	st.lineData = append(st.lineData,
+		x0-rx0, y0-ry0,
+		x1-rx0, y1-ry0,
+		width,
+		float32(col.R)/255, float32(col.G)/255, float32(col.B)/255, float32(col.A)/255,
+	)
+}
+
+func (st *spatialStageState) flushSegs(paint *ui.Painter) {
+	if len(st.lineRects) == 0 {
+		return
+	}
+	spatialSegShader.DrawInstances(paint, shader.Instances{
+		Rects:  st.lineRects,
+		Data:   st.lineData,
+		Stride: spatialSegStride,
+	}, shader.Options{})
+	st.lineRects = st.lineRects[:0]
+	st.lineData = st.lineData[:0]
 }

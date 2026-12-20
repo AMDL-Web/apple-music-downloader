@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -1266,5 +1267,58 @@ func TestSpatialInteractiveDragDoesNotDecimateRingsOrDropFocus(t *testing.T) {
 			}
 		}
 		t.Fatalf("interactive drag/tour changed %d pixels vs idle (rings decimated or focus dropped)", diff)
+	}
+}
+
+func TestSpatialInstancedSegmentsMatchGeometry(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	for _, scale := range []float32{1, 1.5} {
+		t.Run(fmt.Sprintf("scale=%g", scale), func(t *testing.T) {
+			st := newSpatialStageState(nil)
+			const w, h = 160, 120
+			tt := ui.NewTester(func() {
+				ui.Box().Style(style.Width(w), style.Height(h)).Draw(func(p *ui.Painter, r ui.Rect) {
+					p.Fill(r, style.Hex("#000000"), 0)
+					// Diagonal, horizontal, and vertical wireframe segments in one batch.
+					st.appendInstancedSeg(p, 20.3, 20.7, 110.6, 85.4, 1.5, style.RGBA(240, 246, 255, 0.90))
+					st.appendInstancedSeg(p, 20.3, 95.2, 130.8, 95.2, 1.2, spatialGold.Alpha(0.85))
+					st.appendInstancedSeg(p, 135.5, 15.0, 135.5, 100.0, 1.0, style.RGBA(205, 218, 240, 0.70))
+					st.flushSegs(p)
+				})
+			}, w, h)
+			defer tt.Close()
+			tt.SetScale(scale)
+			tt.Frame()
+			img := tt.Image()
+
+			// Sample along the diagonal segment (in physical pixel coordinates).
+			for i := range 10 {
+				frac := float32(i) / 9.0
+				x := (20.3 + (110.6-20.3)*frac) * scale
+				y := (20.7 + (85.4-20.7)*frac) * scale
+				r, _, _ := maxLumaNear(img, x, y, 1)
+				if r < 140 {
+					t.Fatalf("diagonal instanced segment gap at frac=%.2f (px %.1f,%.1f): maxR=%d", frac, x, y, r)
+				}
+			}
+			// Sample gold horizontal segment and confirm warm gold hue (R > B).
+			gx, gy := 75.0*scale, 95.2*scale
+			r, _, b := maxLumaNear(img, gx, gy, 1)
+			if r < 120 || int(r)-int(b) < 40 {
+				t.Fatalf("gold horizontal instanced segment missing/wrong hue: R=%d B=%d", r, b)
+			}
+			// Sample vertical segment.
+			vx, vy := 135.5*scale, 55.0*scale
+			vr, _, _ := maxLumaNear(img, vx, vy, 1)
+			if vr < 90 {
+				t.Fatalf("vertical instanced segment missing at (%.1f,%.1f): maxR=%d", vx, vy, vr)
+			}
+			// Far outside all segments must remain pure black.
+			if got := img.RGBAAt(int(10*scale), int(110*scale)).R; got != 0 {
+				t.Fatalf("stray ink outside instanced segments: R=%d", got)
+			}
+		})
 	}
 }

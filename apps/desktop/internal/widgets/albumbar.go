@@ -3,6 +3,7 @@ package widgets
 import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/internal/domain"
 	"amdl/internal/progress"
@@ -134,6 +135,7 @@ type albumDraw struct {
 	p             *ui.Painter
 	r, cell       ui.Rect
 	span          float32
+	stripeVals    *shader.Values
 	fn            func(*ui.Painter, ui.Rect)
 	fillFn        func()
 }
@@ -221,8 +223,7 @@ func (d *albumDraw) fillCell() {
 	p, b, r, clip, h := d.p, &d.b, d.r, d.cell, d.h
 	p.Fill(clip, b.Track, 0)
 	if b.Resolving {
-		p.Fill(clip, b.Working.Alpha(0.45), 0)
-		stripes(p, clip, 0, d.phase.shift(p.Now(), d.reduce))
+		paintStripedFill(p, &d.stripeVals, clip, b.Working.Alpha(0.45), d.phase.shift(p.Now(), d.reduce))
 		return
 	}
 	if w := d.span * min(d.live, 1); w > 0 {
