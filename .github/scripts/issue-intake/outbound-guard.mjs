@@ -2,7 +2,7 @@
 // 1. 0ms deterministic hard gate (paused/locked labels, reply budget, secrets,
 //    internal paths/markers, strict URL/Markdown link allowlist, handoff
 //    dossier validation + digest binding).
-// 2. Clean, zero-history Vertex `gemini-4-hydrogen` veto auditor inspecting
+// 2. Clean, zero-history Vertex `gemini-helium` veto auditor inspecting
 //    the EXACT full final payload (zero truncation) and returning fixed
 //    reason codes (no free-text auditor injection back into Pi).
 

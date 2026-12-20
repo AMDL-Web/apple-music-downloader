@@ -177,7 +177,7 @@ jobs:
           GCP_FALLBACK_LOCATION: global
           VERTEX_FALLBACK_ACCESS_TOKEN: ${{ steps.vertex_token_fallback.outputs.access_token }}
           GEMINI_MODEL: gemini-4-neon
-          AUDIT_MODEL: gemini-4-hydrogen
+          AUDIT_MODEL: gemini-helium
           PI_THINKING: medium
           BATCH_TIMEOUT_MIN: "18"
         run: |

@@ -1,9 +1,10 @@
 name: Issue Intake
 
 # Bespoke Layer 0.5 + Layer 1 automated issue intake for AMDL.
-# - Layer 0.5 (`triage`, `gemini-4-hydrogen`) and Layer 1 (`analyze` via Pi SDK +
+# - Layer 0.5 (`triage`, `gemini-helium`) and Layer 1 (`analyze` via Pi SDK +
 #   Vertex `google-vertex/gemini-4-hydrogen` or `google-vertex/gemini-4-neon`
-#   by triage complexity, over keyless GCP WIF OIDC) run with
+#   by triage complexity, with Vertex REST outbound audit on `gemini-helium` /
+#   `gemini-4-neon`, over keyless GCP WIF OIDC) run with
 #   read-only GitHub permissions and zero access to the bot private key or
 #   T3 handoff webhook secret.
 # - Public artifacts NEVER store raw Pi transcripts or raw issue bodies;
@@ -127,7 +128,7 @@ jobs:
           VERTEX_FALLBACK_ACCESS_TOKEN: ${{ steps.gcp_auth_fallback.outputs.access_token }}
           GCP_FALLBACK_PROJECT_ID: ${{ vars.GCP_FALLBACK_PROJECT_ID }}
           GCP_FALLBACK_LOCATION: global
-          GEMINI_MODEL: gemini-4-hydrogen
+          GEMINI_MODEL: gemini-helium
           INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
           DEBOUNCE_SEC: ${{ github.event_name == 'issue_comment' && github.event.action == 'created' && '25' || '0' }}
         run: |
@@ -476,7 +477,7 @@ jobs:
           VERTEX_FALLBACK_ACCESS_TOKEN: ${{ steps.gcp_auth_fallback.outputs.access_token }}
           GCP_FALLBACK_PROJECT_ID: ${{ vars.GCP_FALLBACK_PROJECT_ID }}
           GCP_FALLBACK_LOCATION: global
-          GEMINI_MODEL: gemini-4-hydrogen
+          GEMINI_MODEL: gemini-helium
         run: |
           node .github/scripts/issue-intake/publish.mjs \
             --mode pr-merged \
