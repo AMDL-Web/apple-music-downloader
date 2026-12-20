@@ -42,9 +42,13 @@ func (a *App) hero(initial *store.Job, compact bool) {
 	if phone {
 		padTop, padX, padBot, gap = 14, 16, 16, 14
 	}
+	rowAlign := s.Stretch
+	if phone {
+		rowAlign = s.Start
+	}
 	// The words line up with the cover at its top and its bottom: the names
 	// at the top, the bar at the bottom, the percent and the buttons as well.
-	ui.Row().Style(s.Padding(padTop, padX, padBot, padX), s.Gap(gap), s.Align(s.Stretch)).Children(func() {
+	ui.Row().Style(s.Padding(padTop, padX, padBot, padX), s.Gap(gap), s.Align(rowAlign)).Children(func() {
 		a.heroCover(curJob, size, compact, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.revJobStatus.Get()
@@ -70,9 +74,13 @@ func (a *App) hero(initial *store.Job, compact bool) {
 			})
 		})
 		// A compact cover is as tall as the words beside it need, with room
-		// to spare: they spread over its height.
+		// to spare: they spread over its height. On phone, allow the column to
+		// grow cleanly past the 96px cover so stacked metadata + progress never
+		// overflow into the queue toolbar beneath it.
 		attrs := []s.Attr{s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(10), s.Justify(s.SpaceBetween)}
-		if compact {
+		if phone {
+			attrs = append(attrs, s.MinHeight(size))
+		} else if compact {
 			attrs = append(attrs, s.Height(size))
 		}
 		names := ui.Column().Style(attrs...)

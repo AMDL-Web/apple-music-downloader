@@ -972,38 +972,45 @@ func (a *App) ruleDialog() {
 			_ = a.sig.revRuleForm.Get()
 			return d.picking
 		}
-		ui.Row().Style(style.Height(28), style.NoShrink(true), style.Gap(6), style.Align(style.Center)).Children(func() {
-			ui.Show(func() bool {
-				return !isPicking() && d.editing == ""
-			}, func() {
-				b := ui.ButtonBase().Key("rule-back").Label(locales.ActionBack()).Style(
-					style.Width(28), style.Height(28), style.Radius(radiusControl),
-					style.Align(style.Center), style.Justify(style.Center),
-					style.Cursor(style.CursorPointer),
-					style.Hover(style.Background(adaptiveInk.Track)),
-				)
-				b.OnClick(func() {
-					if d.busy {
-						return
-					}
-					d.picking, d.err, d.notice = true, "", ""
-					a.Sync()
+		ui.Column().Style(style.NoShrink(true), style.Gap(8)).Children(func() {
+			ui.Row().Style(style.MinHeight(28), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Show(func() bool {
+					return !isPicking() && d.editing == ""
+				}, func() {
+					b := ui.ButtonBase().Key("rule-back").Label(locales.ActionBack()).Style(
+						style.Width(28), style.Height(28), style.Radius(radiusControl),
+						style.Align(style.Center), style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(adaptiveInk.Track)),
+					)
+					b.OnClick(func() {
+						if d.busy {
+							return
+						}
+						d.picking, d.err, d.notice = true, "", ""
+						a.Sync()
+					})
+					b.Children(func() {
+						ui.Icon(icBack).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
+					})
 				})
-				b.Children(func() {
-					ui.Icon(icBack).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
+				ui.Text(func() string {
+					_ = a.sig.revRuleForm.Get()
+					if d.editing != "" {
+						return locales.RuleEditing()
+					}
+					if !d.picking && d.jsonMode {
+						return locales.RuleImport()
+					}
+					return locales.RuleAddRule()
+				}).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.Grow(1), style.MinWidth(0))
+				ui.Show(func() bool { return !isPicking() && !a.isPhone() }, func() { a.ruleModeButtons(d) })
+			})
+			ui.Show(func() bool { return !isPicking() && a.isPhone() }, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+					a.ruleModeButtons(d)
 				})
 			})
-			ui.Text(func() string {
-				_ = a.sig.revRuleForm.Get()
-				if d.editing != "" {
-					return locales.RuleEditing()
-				}
-				if !d.picking && d.jsonMode {
-					return locales.RuleImport()
-				}
-				return locales.RuleAddRule()
-			}).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.Grow(1))
-			ui.Show(func() bool { return !isPicking() }, func() { a.ruleModeButtons(d) })
 		})
 
 		validation := ui.NewMemo(func() *ruleValidation {

@@ -561,21 +561,26 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 					renderIdentity(statusFn, true)
 					renderMore()
 				})
-				ui.Box().Style(style.Width(style.Fill), style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(10), subOpacity).Children(func() {
+				ui.Box().Style(
+					style.Width(style.Fill),
+					style.Columns(style.Repeat(2, style.Fr(1))),
+					style.Gap(16),
+					style.Padding(8, 0, 0, 0),
+					style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
+					subOpacity,
+				).Children(func() {
 					ui.Row().Style(
-						style.MinHeight(40), style.Padding(0, 10), style.Gap(8),
-						style.Radius(radiusControl), style.Background(adaptiveInk.Raise2),
+						style.MinHeight(34), style.Gap(8),
 						style.Align(style.Center), style.Justify(style.SpaceBetween), style.MinWidth(0),
 					).Children(func() {
-						ui.Text(locales.AccountLibrarySync()).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+						ui.Text(locales.AccountLibrarySync()).Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 						renderSyncToggle()
 					})
 					ui.Row().Style(
-						style.MinHeight(40), style.Padding(0, 10), style.Gap(8),
-						style.Radius(radiusControl), style.Background(adaptiveInk.Raise2),
+						style.MinHeight(34), style.Gap(8),
 						style.Align(style.Center), style.Justify(style.SpaceBetween), style.MinWidth(0),
 					).Children(func() {
-						ui.Text(locales.AccountAppleLibrary()).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+						ui.Text(locales.AccountAppleLibrary()).Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 						renderAppleToggle()
 					})
 				})
