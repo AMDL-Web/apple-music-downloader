@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"runtime"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -11,8 +12,17 @@ import (
 )
 
 // lyricForcePrebakedForTest lets deterministic CPU unit tests exercise the
-// pre-baked Gaussian shaders even when paint.Accelerated() is false.
+// Wasm pre-baked Gaussian shaders even when paint.Accelerated() is false or on
+// non-js hosts. Zero in production.
 var lyricForcePrebakedForTest bool
+
+func usePrebakedLyricBlur() bool {
+	return runtime.GOOS == "js" || lyricForcePrebakedForTest
+}
+
+func useNativeLyricBlur() bool {
+	return runtime.GOOS != "js" && !lyricForcePrebakedForTest
+}
 
 func usePrebakedLyricShader(paint *ui.Painter) bool {
 	return paint.Accelerated() || lyricForcePrebakedForTest
@@ -154,7 +164,6 @@ var (
 
 type lyricBlurKey struct {
 	wDIP, hDIP int
-	scaleQ     int   // quantized display scale * 4 (4 = 1x, 6 = 1.5x, 8 = 2x)
 	tag        uint8 // 0 = main line, 1 = pronunciation, 2 = translation
 }
 
@@ -166,6 +175,7 @@ type lyricBlurPyramid struct {
 	sigma1    float32
 	sigma2    float32
 	sigma3    float32
+	sharp     *ui.Canvas
 	blur1     *ui.Canvas
 	blur2     *ui.Canvas
 	blur3     *ui.Canvas
@@ -193,7 +203,7 @@ type lyricRowBlur struct {
 }
 
 func lyricBlurSigmas(font float32) (sigma1, sigma2, sigma3 float32) {
-	sigma1 = max(0.48, font*0.014) // ~0.48–0.56 DIP (depth 1, Retina 2x)
+	sigma1 = max(0.36, font*0.011) // ~0.36–0.44 DIP (depth 1, Retina 2x)
 	sigma2 = max(1.30, font*0.042) // ~1.30–1.68 DIP (depth 2–3, 1x)
 	sigma3 = max(2.60, font*0.088) // ~2.60–3.52 DIP (depth 4–5, 0.5x)
 	return sigma1, sigma2, sigma3
@@ -207,28 +217,17 @@ func (py *lyricBlurPyramid) ensure(paint *ui.Painter, layout *ui.TextLayout, fon
 	// transitions never invalidate or rebake cached Gaussian canvases.
 	wDIP := max(1, int(math.Ceil(float64(layout.Width+2*pad))))
 	hDIP := max(1, int(math.Ceil(float64(layout.Height+2*pad))))
-	scaleQ := int(math.Round(float64(clamp32(paint.Scale(), 1, 2) * 4)))
-	if scaleQ < 4 {
-		scaleQ = 4
-	}
-	key := lyricBlurKey{wDIP: wDIP, hDIP: hDIP, scaleQ: scaleQ, tag: tag}
-	if py.blur1 != nil && py.blur2 != nil && py.blur3 != nil && py.key == key {
+	key := lyricBlurKey{wDIP: wDIP, hDIP: hDIP, tag: tag}
+	if py.sharp != nil && py.blur1 != nil && py.blur2 != nil && py.blur3 != nil && py.key == key {
 		return
 	}
 
-	// Render sharp text once at native HiDPI scale (up to 2x) so glyphs
-	// rasterize at full Retina sharpness inside the transient source canvas.
-	nearScale := float32(scaleQ) / 4
-	srcW := max(1, int(math.Ceil(float64(float32(wDIP)*nearScale))))
-	srcH := max(1, int(math.Ceil(float64(float32(hDIP)*nearScale))))
-	sx := float32(srcW) / float32(wDIP)
-	sy := float32(srcH) / float32(hDIP)
-
-	src := ui.NewCanvas(srcW, srcH)
+	// Render sharp text once into a 1x DIP canvas without Transform(Scaling)
+	// (avoids a MyGo Canvas.Draw transformed-glyph drop bug on 2x CJK runs and
+	// keeps Wasm VRAM ~4x smaller per row).
+	src := ui.NewCanvas(wDIP, hDIP)
 	src.Draw(paint, func(cp *ui.Painter) {
-		cp.Transform(ui.Scaling(sx, sy), func() {
-			cp.Text(layout, pad, pad, deckWhite)
-		})
+		cp.Text(layout, pad, pad, deckWhite)
 	})
 
 	bakeFrom := func(in *ui.Bitmap, dstW, dstH int, sigmaX, sigmaY float32) *ui.Canvas {
@@ -247,16 +246,20 @@ func (py *lyricBlurPyramid) ensure(paint *ui.Painter, layout *ui.TextLayout, fon
 	}
 
 	// Pyramid hops stay <=2x each so hardware bilinear filtering is Nyquist-exact:
-	//   blur1: native scale (up to 2x) from src  -> exact d=1 Retina sharpness
-	//   blur2: 1x DIP from src (<=2x hop)        -> exact d=2..3 mid-field blur
-	//   blur3: 0.5x DIP from blur2 (2x hop) using associative Gaussian delta
-	//          sigmaDelta = sqrt(sigma3^2 - sigma2^2) -> exact d=4..5 far blur
+	//   sharp: 1x DIP crisp source canvas -> exact 0..sigma1 linear blend (zero alpha dip)
+	//   blur1: 1x DIP from src            -> d=1 near focus roll-off
+	//   blur2: 0.5x DIP from src          -> d=2..3 mid-field blur (4x fewer pixels)
+	//   blur3: 0.5x DIP from blur2 using associative Gaussian delta
+	//          sigmaDelta = sqrt(sigma3^2 - sigma2^2) -> d=4..5 far blur
 	halfW := max(1, (wDIP+1)/2)
 	halfH := max(1, (hDIP+1)/2)
+	sx := float32(halfW) / float32(wDIP)
+	sy := float32(halfH) / float32(hDIP)
 	sigmaDelta := float32(math.Sqrt(float64(max(0, sigma3*sigma3-sigma2*sigma2))))
-	py.blur1 = bakeFrom(src.Bitmap(), srcW, srcH, sigma1*sx, sigma1*sy)
-	py.blur2 = bakeFrom(src.Bitmap(), wDIP, hDIP, sigma2, sigma2)
-	py.blur3 = bakeFrom(py.blur2.Bitmap(), halfW, halfH, sigmaDelta*(float32(halfW)/float32(wDIP)), sigmaDelta*(float32(halfH)/float32(hDIP)))
+	py.sharp = src
+	py.blur1 = bakeFrom(src.Bitmap(), wDIP, hDIP, sigma1, sigma1)
+	py.blur2 = bakeFrom(src.Bitmap(), halfW, halfH, sigma2*sx, sigma2*sy)
+	py.blur3 = bakeFrom(py.blur2.Bitmap(), halfW, halfH, sigmaDelta*sx, sigmaDelta*sy)
 	py.key = key
 	py.pad = pad
 	py.sigma1 = sigma1
@@ -278,16 +281,14 @@ func (py *lyricBlurPyramid) paint(paint *ui.Painter, x, y float32, layout *ui.Te
 
 	switch {
 	case sigma < py.sigma1:
-		// Concave ramp matches soft d=1 focus roll-off while preserving a
-		// smooth continuous transition from sigma=0 when a line becomes active.
-		t := float32(math.Sqrt(float64(clamp32(sigma/py.sigma1, 0, 1))))
-		if rem := (1 - t) * alpha; rem > 0.004 {
-			paint.Text(layout, x, y, deckWhite.Alpha(rem))
-		}
-		py.blendVals.Float(lbbWeight0, t*alpha).Float(lbbWeight1, 0)
+		// Blend retained 2x sharp canvas and near-tier blur in a single linear
+		// premultiplied shader pass so combined opacity stays exact (1.0*alpha)
+		// across the entire hover/focus transition with zero Porter-Duff dip.
+		t := clamp32(sigma/py.sigma1, 0, 1)
+		py.blendVals.Float(lbbWeight0, (1-t)*alpha).Float(lbbWeight1, t*alpha)
 		lyricBlurBlendShader.Draw(paint, dst, shader.Options{
 			Values: py.blendVals,
-			Images: [4]*ui.Bitmap{py.blur1.Bitmap()},
+			Images: [4]*ui.Bitmap{py.sharp.Bitmap(), py.blur1.Bitmap()},
 		})
 	case sigma < py.sigma2:
 		t := clamp32((sigma-py.sigma1)/(py.sigma2-py.sigma1), 0, 1)
@@ -319,7 +320,7 @@ func (rb *lyricRowBlur) paintDepth(paint *ui.Painter, r ui.Rect, f lyricFace, m 
 	if rowOpacity <= 0.004 {
 		return
 	}
-	if sigma <= 0.05 || !usePrebakedLyricShader(paint) {
+	if sigma <= 0.005 || !usePrebakedLyricShader(paint) {
 		paintSharpLyricRow(paint, r, f, m, rowOpacity)
 		return
 	}

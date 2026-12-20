@@ -578,10 +578,14 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			return op * (1 - 0.32*d)
 		}
 		canvasBlur := func() float64 {
+			b := float64(0)
 			if stageBlur != nil {
-				return stageBlur()
+				b = stageBlur()
 			}
-			return 0
+			if runtime.GOOS != "js" {
+				b += float64(smoothstep(0.0, 0.75, promptDepth())) * 4.5
+			}
+			return b
 		}
 		var promptBlurMix float32
 
@@ -595,11 +599,12 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 		)
 		if runtime.GOOS != "js" {
 			canvas.Blur(canvasBlur)
+		} else {
+			ui.Effect(func() {
+				promptBlurMix = smoothstep(0.0, 0.75, promptDepth())
+				canvas.Repaint()
+			})
 		}
-		ui.Effect(func() {
-			promptBlurMix = smoothstep(0.0, 0.75, promptDepth())
-			canvas.Repaint()
-		})
 		stage.canvasEl = canvas
 		canvas.Draw(func(paint *ui.Painter, r ui.Rect) {
 			ctrl := a.spatialControl()
@@ -630,7 +635,11 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 					}
 				})
 			}
-			stage.paintWithPromptBlur(paint, r, promptBlurMix)
+			if runtime.GOOS == "js" || spatialBlurForceForTest {
+				stage.paintWithPromptBlur(paint, r, promptBlurMix)
+			} else {
+				stage.paint(paint, r)
+			}
 			// While the opacity ramp is active (0 < op < 0.99), keep the
 			// offscreen opacity layer cached across fade frames instead of
 			// dirtying it at 30/60 Hz; live playback resumes immediately once

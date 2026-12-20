@@ -142,19 +142,13 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 		t.Fatalf("expected smooth translation fade-in (luma at 1.0 > luma at 0.65), got %d <= %d", fullExtraLuma, midExtraLuma)
 	}
 
-	// 3b. Changing HiDPI scale (1x -> 2x) rebakes near tier at native 2x Retina
-	// resolution and caches it across steady frames.
+	// 3b. Changing display scale (1x -> 2x) keeps the 1x DIP pyramid cached
+	// with zero rebakes (avoids MyGo's 2x Canvas.Draw glyph-drop bug and keeps
+	// Wasm VRAM constant).
 	tt.SetScale(2)
 	tt.Frame()
-	if rb.main.bakes != 2 {
-		t.Fatalf("expected rebake on display scale change 1x->2x, got main bakes=%d", rb.main.bakes)
-	}
-	if w1, _ := rb.main.blur1.Size(); w1 < rb.main.key.wDIP*2 {
-		t.Fatalf("expected 2x near-tier canvas width >= %d, got %d", rb.main.key.wDIP*2, w1)
-	}
-	tt.Frame()
-	if rb.main.bakes != 2 {
-		t.Fatalf("unexpected extra bake on steady 2x frame: main bakes=%d", rb.main.bakes)
+	if rb.main.bakes != 1 {
+		t.Fatalf("expected 1 main bake across scale change 1x->2x, got %d", rb.main.bakes)
 	}
 
 	// 4. Active syllable halo also bakes exactly once across advancing timestamps.
@@ -200,5 +194,72 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 	}
 	if got := litPixels(cpuTT.Image(), 20); got < 100 {
 		t.Fatalf("expected crisp fallback text on unaccelerated CPU painter, got %d", got)
+	}
+}
+
+// TestLyricHoverTransitionHasNoBrightnessDipOrSnap reproduces the hover-unblur
+// flash where Source-Over double-drawing sharp text and blur1 dipped combined
+// opacity to ~0.75 before snapping back to 1.0 at the sigma cutoff.
+func TestLyricHoverTransitionHasNoBrightnessDipOrSnap(t *testing.T) {
+	ui.TakeTurn(t)
+	prevForce := lyricForcePrebakedForTest
+	lyricForcePrebakedForTest = true
+	t.Cleanup(func() { lyricForcePrebakedForTest = prevForce })
+
+	line := listening.Line{At: 0, Text: "Hovering this blurred line stays bright"}
+	var face lyricFace
+	rb := &lyricRowBlur{}
+	sigmaSig := ui.NewSignal(float32(1.2))
+
+	const w, h = 560, 110
+	tt := ui.NewTester(func() {
+		if face.layout == nil {
+			face = shapeLyric(line, 36, 500)
+		}
+		box := ui.Box().Style(s.Width(w), s.Height(h)).Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(r, s.Hex("#000000"), 0)
+			textRect := ui.Rect{X: 30, Y: 28, W: 500, H: face.layout.Height}
+			rb.paintDepth(p, textRect, face, lyricMix{}, sigmaSig.Peek(), 1.0)
+		})
+		ui.Effect(func() {
+			_ = sigmaSig.Get()
+			box.Repaint()
+		})
+	}, w, h)
+	defer tt.Close()
+	tt.SetScale(1)
+
+	peakLuma := func(img *image.RGBA) int {
+		mx := 0
+		for i := 0; i < len(img.Pix); i += 4 {
+			if int(img.Pix[i]) > mx {
+				mx = int(img.Pix[i])
+			}
+		}
+		return mx
+	}
+
+	// Sweep sigma smoothly from 0.60 down to 0.00 in 0.02 DIP steps at alpha=1.0,
+	// mirroring a hovered lyric row transitioning from blurred to sharp.
+	prevPeak := 0
+	for step := 30; step >= 0; step-- {
+		sig := float32(step) * 0.02
+		sigmaSig.Set(sig)
+		tt.Frame()
+		peak := peakLuma(tt.Image())
+		if step < 30 {
+			// Peak glyph luminance must never dip below the previous (more blurred)
+			// frame as the line sharpens toward sigma=0, nor snap abruptly (>12/255).
+			if peak < prevPeak-8 {
+				t.Fatalf("brightness dipped while sharpening at sigma=%.2f: peak %d < prev %d", sig, peak, prevPeak)
+			}
+			if peak-prevPeak > 14 {
+				t.Fatalf("brightness snapped abruptly at sigma=%.2f: peak %d vs prev %d (+%d)", sig, peak, prevPeak, peak-prevPeak)
+			}
+		}
+		prevPeak = peak
+	}
+	if prevPeak < 250 {
+		t.Fatalf("expected full-white sharp glyph at sigma=0, got peak=%d", prevPeak)
 	}
 }

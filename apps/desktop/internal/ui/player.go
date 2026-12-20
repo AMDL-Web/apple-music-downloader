@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"strconv"
 	"time"
@@ -1032,18 +1033,28 @@ func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func
 		}
 		if entry == "" {
 			// Shadow the glyph, not the artwork or the exposed vinyl.
-			// Pre-bake the 1.65-sigma Gaussian shadow once per (icon, size, scale)
-			// so both Desktop and Wasm render crisp soft shadows with zero
-			// per-frame blur FBOs during hover or sleeve tilts.
-			shadow := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0),
-				s.Top(1), s.Bottom(-1)).Draw(func(paint *ui.Painter, r ui.Rect) {
-				p.paintCoverIconShadow(paint, r, icon(), iconSize+2)
-			})
-			ui.Effect(func() {
-				_ = playing()
-				shadow.Repaint()
-			})
-			follow(shadow)
+			// Desktop uses native hardware Element.Blur(1.65); js/wasm uses a
+			// pre-baked Gaussian canvas cache so cover hovers/sleeve tilts never
+			// allocate per-icon WebGL2 blur FBOs.
+			if runtime.GOOS != "js" {
+				shadow := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0),
+					s.Top(1), s.Bottom(-1), s.Align(s.Center), s.Justify(s.Center))
+				shadow.Blur(1.65)
+				shadow.Children(func() {
+					ui.Icon(icon).Style(s.FontSize(iconSize+2), s.TextColor(s.RGBA(0, 0, 0, 0.85)))
+				})
+				follow(shadow)
+			} else {
+				shadow := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0),
+					s.Top(1), s.Bottom(-1)).Draw(func(paint *ui.Painter, r ui.Rect) {
+					p.paintCoverIconShadow(paint, r, icon(), iconSize+2)
+				})
+				ui.Effect(func() {
+					_ = playing()
+					shadow.Repaint()
+				})
+				follow(shadow)
+			}
 		}
 		follow(ui.Icon(icon).Style(s.FontSize(iconSize), s.TextColor(iconColor)))
 	})
