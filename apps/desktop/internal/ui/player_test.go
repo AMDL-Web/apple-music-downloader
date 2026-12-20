@@ -2289,12 +2289,19 @@ func TestCapsuleSliderShaderGeometryAndSmoothHoverGrowth(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
-	render := func(h, frac float32) *image.RGBA {
+	render := func(useShader bool, h, frac float32) *image.RGBA {
 		var vals *shader.Values
 		tt := ui.NewTester(func() {
 			ui.Box().Style(s.Width(200), s.Height(24)).Draw(func(p *ui.Painter, r ui.Rect) {
 				p.Fill(r, s.Hex("#000000"), 0)
-				paintCapsuleSlider(p, &vals, ui.Rect{X: 10, Y: 0, W: 180, H: 24}, h, frac, s.RGBA(255, 255, 255, 0.25), s.RGBA(255, 255, 255, 0.90))
+				box := ui.Rect{X: 10, Y: 0, W: 180, H: 24}
+				unfilled := s.RGBA(255, 255, 255, 0.25)
+				filled := s.RGBA(255, 255, 255, 0.90)
+				if useShader {
+					paintCapsuleSliderShader(p, &vals, box, h, frac, unfilled, filled)
+				} else {
+					paintCapsuleSlider(p, &vals, box, h, frac, unfilled, filled)
+				}
 			})
 		}, 200, 24)
 		defer tt.Close()
@@ -2303,44 +2310,54 @@ func TestCapsuleSliderShaderGeometryAndSmoothHoverGrowth(t *testing.T) {
 		return tt.Image()
 	}
 
-	// 1. At 50% (cut at x = 10 + 90 = 100), left half is brightly filled, right half
-	// is translucent unfilled track, and outside the capsule is pure black.
-	img50 := render(6, 0.5)
-	left := img50.RGBAAt(50, 12).R
-	right := img50.RGBAAt(150, 12).R
-	outside := img50.RGBAAt(50, 2).R
-	if left < 220 {
-		t.Fatalf("filled left half luma = %d, want >= 220", left)
-	}
-	if right < 50 || right > 80 {
-		t.Fatalf("unfilled right half luma = %d, want ~64", right)
-	}
-	if outside != 0 {
-		t.Fatalf("outside capsule luma = %d, want 0", outside)
-	}
+	for _, tc := range []struct {
+		name      string
+		useShader bool
+	}{
+		{"gpu-shader", true},
+		{"cpu-fallback", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. At 50% (cut at x = 10 + 90 = 100), left half is brightly filled, right half
+			// is translucent unfilled track, and outside the capsule is pure black.
+			img50 := render(tc.useShader, 6, 0.5)
+			left := img50.RGBAAt(50, 12).R
+			right := img50.RGBAAt(150, 12).R
+			outside := img50.RGBAAt(50, 2).R
+			if left < 220 {
+				t.Fatalf("filled left half luma = %d, want >= 220", left)
+			}
+			if right < 50 || right > 80 {
+				t.Fatalf("unfilled right half luma = %d, want ~64", right)
+			}
+			if outside != 0 {
+				t.Fatalf("outside capsule luma = %d, want 0", outside)
+			}
 
-	// 2. At 0%, zero filled pixels appear; at 100%, both ends are filled cleanly.
-	img0 := render(6, 0)
-	if got := img0.RGBAAt(13, 12).R; got > 80 {
-		t.Fatalf("0%% slider left cap luma = %d, want unfilled ~64", got)
-	}
-	img100 := render(6, 1)
-	if got := img100.RGBAAt(186, 12).R; got < 220 {
-		t.Fatalf("100%% slider right cap luma = %d, want filled >= 220", got)
-	}
+			// 2. At 0%, zero filled pixels appear; at 100%, both ends are filled cleanly.
+			img0 := render(tc.useShader, 6, 0)
+			if got := img0.RGBAAt(13, 12).R; got > 80 {
+				t.Fatalf("0%% slider left cap luma = %d, want unfilled ~64", got)
+			}
+			img100 := render(tc.useShader, 6, 1)
+			if got := img100.RGBAAt(186, 12).R; got < 220 {
+				t.Fatalf("100%% slider right cap luma = %d, want filled >= 220", got)
+			}
 
-	// 3. Fractional hover height growth (4.0 -> 4.5 -> 5.0 -> 6.0) increases
-	// vertical edge coverage smoothly without snapping.
-	var prev uint8
-	for _, h := range []float32{4.0, 4.5, 5.0, 6.0} {
-		img := render(h, 1)
-		edge := img.RGBAAt(100, 9).R // y=9.5 is 2.5 DIP above center y=12.0
-		if h > 4.0 && edge < prev {
-			t.Fatalf("hover growth height %.1f regressed edge coverage: %d < %d", h, edge, prev)
-		}
-		prev = edge
-	}
-	if prev < 180 {
-		t.Fatalf("at h=6.0 expected strong coverage at y=9.5, got %d", prev)
+			// 3. Fractional hover height growth (4.0 -> 4.5 -> 5.0 -> 6.0) increases
+			// vertical edge coverage smoothly without snapping.
+			var prev uint8
+			for _, h := range []float32{4.0, 4.5, 5.0, 6.0} {
+				img := render(tc.useShader, h, 1)
+				edge := img.RGBAAt(100, 9).R // y=9.5 is 2.5 DIP above center y=12.0
+				if h > 4.0 && edge < prev {
+					t.Fatalf("hover growth height %.1f regressed edge coverage: %d < %d", h, edge, prev)
+				}
+				prev = edge
+			}
+			if prev < 180 {
+				t.Fatalf("at h=6.0 expected strong coverage at y=9.5, got %d", prev)
+			}
+		})
 	}
 }

@@ -56,6 +56,24 @@ func paintCapsuleSlider(paint *ui.Painter, vals **shader.Values, r ui.Rect, h, f
 	if r.W < h || h <= 0 {
 		return
 	}
+	if paint.Accelerated() {
+		paintCapsuleSliderShader(paint, vals, r, h, frac, unfilled, filled)
+		return
+	}
+	// Software/CPU renderers run fragment shaders in MyGo's Go interpreter
+	// (~17x slower than native CPU strokes); fall back to StrokePath there.
+	var rail ui.Path
+	y := r.Center().Y
+	rail.MoveTo(r.X+h/2, y).LineTo(r.X+r.W-h/2, y)
+	paint.StrokePath(&rail, h, unfilled)
+	if frac > 0 {
+		played := r
+		played.W *= clamp32(frac, 0, 1)
+		paint.Clip(played, 0, func() { paint.StrokePath(&rail, h, filled) })
+	}
+}
+
+func paintCapsuleSliderShader(paint *ui.Painter, vals **shader.Values, r ui.Rect, h, frac float32, unfilled, filled s.Color) {
 	sc := paint.Scale()
 	if sc <= 0 {
 		sc = 1

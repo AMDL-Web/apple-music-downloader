@@ -249,11 +249,15 @@ func TestStageStripeShaderMatchesDiagonalGeometry(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	base := style.RGB(40, 80, 180)
-	render := func(shift float32) *ui.Tester {
+	render := func(useShader bool, shift float32) *ui.Tester {
 		var vals *shader.Values
 		tt := ui.NewTester(func() {
 			ui.Box().Style(style.Width(120), style.Height(12)).Draw(func(p *ui.Painter, r ui.Rect) {
-				paintStripedFill(p, &vals, r, base, shift)
+				if useShader {
+					paintStripedFillShader(p, &vals, r, base, shift)
+				} else {
+					paintStripedFill(p, &vals, r, base, shift)
+				}
 			})
 		}, 120, 12)
 		tt.SetScale(1)
@@ -261,37 +265,44 @@ func TestStageStripeShaderMatchesDiagonalGeometry(t *testing.T) {
 		return tt
 	}
 
-	tt0 := render(0)
-	defer tt0.Close()
-	img0 := tt0.Image()
+	for _, tc := range []struct {
+		name      string
+		useShader bool
+	}{
+		{"gpu-shader", true},
+		{"cpu-fallback", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt0 := render(tc.useShader, 0)
+			defer tt0.Close()
+			img0 := tt0.Image()
 
-	// At shift=0, stripes occupy (x+y) mod 11.3 in [0, 4]: pixel centers (x+0.5, y+0.5)
-	// with u = x+y+1 near 2.0 (mod 11.3) must be noticeably brighter than the base fill,
-	// while u near 7.6 (mod 11.3) must match the unstriped base fill.
-	// Check 45° slant invariance: (x, y) and (x-4, y+4) share the same u = x+y.
-	litA := img0.RGBAAt(24, 0) // x=24.5, y=0.5 -> x+y = 25.0 = 2*11.3 + 2.4 (inside [0,4])
-	litB := img0.RGBAAt(20, 4) // x=20.5, y=4.5 -> x+y = 25.0 (same 45° diagonal)
-	dark := img0.RGBAAt(29, 0) // x=29.5, y=0.5 -> x+y = 30.0 = 2*11.3 + 7.4 (mid-gap)
-	if litA.R <= base.R+40 || litA.G <= base.G+35 {
-		t.Fatalf("expected lit stripe pixel brighter than base %v, got %v", base, litA)
-	}
-	if litA != litB {
-		t.Fatalf("45° slant mismatch: (24,0)=%v != (20,4)=%v", litA, litB)
-	}
-	if dark.R != base.R || dark.G != base.G || dark.B != base.B {
-		t.Fatalf("mid-gap pixel = %v, want exact base %v", dark, base)
-	}
+			// Check 45° slant invariance: (x, y) and (x-4, y+4) share the same u = x+y.
+			litA := img0.RGBAAt(24, 0) // x=24.5, y=0.5 -> x+y = 25.0 = 2*11.3 + 2.4 (inside [0,4])
+			litB := img0.RGBAAt(20, 4) // x=20.5, y=4.5 -> x+y = 25.0 (same 45° diagonal)
+			dark := img0.RGBAAt(29, 0) // x=29.5, y=0.5 -> x+y = 30.0 = 2*11.3 + 7.4 (mid-gap)
+			if litA.R <= base.R+40 || litA.G <= base.G+35 {
+				t.Fatalf("expected lit stripe pixel brighter than base %v, got %v", base, litA)
+			}
+			if litA != litB {
+				t.Fatalf("45° slant mismatch: (24,0)=%v != (20,4)=%v", litA, litB)
+			}
+			if dark.R != base.R || dark.G != base.G || dark.B != base.B {
+				t.Fatalf("mid-gap pixel = %v, want exact base %v", dark, base)
+			}
 
-	// Advancing shift by +5.0 must translate the stripe rightward by +5.0 px.
-	tt5 := render(5.0)
-	defer tt5.Close()
-	img5 := tt5.Image()
-	litShifted := img5.RGBAAt(29, 0)  // x+y-5 = 25.0 (now inside stripe)
-	darkShifted := img5.RGBAAt(24, 0) // x+y-5 = 20.0 (now inside gap)
-	if litShifted != litA {
-		t.Fatalf("shifted stripe pixel (29,0)=%v != unshifted (24,0)=%v", litShifted, litA)
-	}
-	if darkShifted.R != base.R || darkShifted.G != base.G || darkShifted.B != base.B {
-		t.Fatalf("shifted gap pixel (24,0)=%v, want base %v", darkShifted, base)
+			// Advancing shift by +5.0 must translate the stripe rightward by +5.0 px.
+			tt5 := render(tc.useShader, 5.0)
+			defer tt5.Close()
+			img5 := tt5.Image()
+			litShifted := img5.RGBAAt(29, 0)  // x+y-5 = 25.0 (now inside stripe)
+			darkShifted := img5.RGBAAt(24, 0) // x+y-5 = 20.0 (now inside gap)
+			if litShifted != litA {
+				t.Fatalf("shifted stripe pixel (29,0)=%v != unshifted (24,0)=%v", litShifted, litA)
+			}
+			if darkShifted.R != base.R || darkShifted.G != base.G || darkShifted.B != base.B {
+				t.Fatalf("shifted gap pixel (24,0)=%v, want base %v", darkShifted, base)
+			}
+		})
 	}
 }
