@@ -462,3 +462,35 @@ test("Worker mode keeps /amdl/music off IndexedDB, mirrors directly to directory
   assert.deepEqual(written.get("Album/01.m4a"), payload);
   assert.equal(idbPuts.filter(k => k.startsWith("/amdl/music")).length, 0);
 });
+
+test("incremental musicFileCount tracks rename, link, unlink and coalesces onChange emissions", async () => {
+  const { fs, api } = loadBrowserFS();
+  await api.ready;
+  const events = [];
+  api.onChange((snap) => events.push(snap));
+
+  await callAsync(fs.mkdir, "/amdl/music/Album", 0o755);
+  // Perform 3 open/write/close bursts in the same turn so microtask coalescing merges them.
+  for (const name of ["01.m4a", "02.m4a", "03.m4a"]) {
+    let fd;
+    fs.open("/amdl/music/Album/" + name, 66, 0o644, (err, got) => {
+      assert.ifError(err);
+      fd = got;
+    });
+    fs.writeSync(fd, new Uint8Array([1, 2, 3]));
+    fs.close(fd, (err) => assert.ifError(err));
+  }
+  assert.equal(api.getStatus().musicFileCount, 3);
+  await Promise.resolve();
+  assert.equal(events.length, 1);
+  assert.equal(events[0].musicFileCount, 3);
+
+  await callAsync(fs.link, "/amdl/music/Album/01.m4a", "/amdl/music/Album/01-copy.m4a");
+  assert.equal(api.getStatus().musicFileCount, 4);
+  await callAsync(fs.rename, "/amdl/music/Album", "/amdl/music/Renamed");
+  assert.equal(api.getStatus().musicFileCount, 4);
+  await callAsync(fs.unlink, "/amdl/music/Renamed/02.m4a");
+  assert.equal(api.getStatus().musicFileCount, 3);
+  await callAsync(fs.rename, "/amdl/music/Renamed/01.m4a", "/amdl/music/Renamed/03.m4a");
+  assert.equal(api.getStatus().musicFileCount, 2);
+});

@@ -7,6 +7,7 @@ package artwork
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"image"
@@ -126,7 +127,9 @@ type Cache struct {
 	// without hitting disk or re-downloading from the CDN.
 	rawMu    sync.Mutex
 	raw      map[string]rawCover
-	rawOrder []string
+	rawIndex map[rawDigest][]*original
+	rawHead  string
+	rawTail  string
 	rawBytes int
 	// bytes is what the decoded covers of entries take, and keep its bound:
 	// keepBytes but in tests.
@@ -148,15 +151,24 @@ type coverKey struct {
 	px       int
 }
 
+type rawDigest struct {
+	sum [sha256.Size]byte
+	len int
+}
+
 type rawCover struct {
 	*original
 	px       int
 	fallback []int // larger buckets the CDN refused, scoped to this cache entry
+	prev     string
+	next     string
 }
 
 type original struct {
-	data []byte
-	refs int // under rawMu, one per normalized template
+	data    []byte
+	digest  rawDigest
+	indexed bool
+	refs    int // under rawMu, one per normalized template
 }
 
 type entry struct {
@@ -702,7 +714,7 @@ func (c *Cache) PeekBytes(template string) ([]byte, bool) {
 	c.rawMu.Lock()
 	rc, ok := c.raw[k]
 	if ok {
-		touchCover(c.rawOrder, k)
+		c.touchRawOrderLocked(k)
 	}
 	c.rawMu.Unlock()
 	if !ok || len(rc.data) == 0 {
@@ -722,14 +734,67 @@ func rawLimits() (budget, largest int) {
 	return rawKeepBytes, rawMaxBytes
 }
 
-func (c *Cache) dropRaw(key string) {
+func (c *Cache) appendRawOrderLocked(key string, r *rawCover) {
+	r.prev = c.rawTail
+	r.next = ""
+	if c.rawTail != "" {
+		tail := c.raw[c.rawTail]
+		tail.next = key
+		c.raw[c.rawTail] = tail
+	} else {
+		c.rawHead = key
+	}
+	c.rawTail = key
+}
+
+func (c *Cache) unlinkRawOrderLocked(key string, r rawCover) {
+	if r.prev != "" {
+		p := c.raw[r.prev]
+		p.next = r.next
+		c.raw[r.prev] = p
+	} else {
+		c.rawHead = r.next
+	}
+	if r.next != "" {
+		n := c.raw[r.next]
+		n.prev = r.prev
+		c.raw[r.next] = n
+	} else {
+		c.rawTail = r.prev
+	}
+}
+
+func (c *Cache) touchRawOrderLocked(key string) {
+	if c.rawTail == key {
+		return
+	}
 	r := c.raw[key]
+	c.unlinkRawOrderLocked(key, r)
+	c.appendRawOrderLocked(key, &r)
+	c.raw[key] = r
+}
+
+func (c *Cache) dropRaw(key string) {
+	r, ok := c.raw[key]
+	if !ok {
+		return
+	}
+	c.unlinkRawOrderLocked(key, r)
 	delete(c.raw, key)
-	i := slices.Index(c.rawOrder, key)
-	c.rawOrder = slices.Delete(c.rawOrder, i, i+1)
 	r.refs--
 	if r.refs == 0 {
 		c.rawBytes -= cap(r.data)
+		if r.indexed {
+			bucket := c.rawIndex[r.digest]
+			if idx := slices.Index(bucket, r.original); idx >= 0 {
+				bucket = slices.Delete(bucket, idx, idx+1)
+				if len(bucket) == 0 {
+					delete(c.rawIndex, r.digest)
+				} else {
+					c.rawIndex[r.digest] = bucket
+				}
+			}
+		}
 	}
 }
 
@@ -739,6 +804,20 @@ func (c *Cache) putRaw(template string, px int, data []byte) {
 		return
 	}
 	k, size := Key(template, px)
+	// A single uploaded picture can have a signed URL for each song.
+	// Hash outside rawMu and confirm exact body equality only on digest hits.
+	var digest rawDigest
+	indexed := k != template
+	if indexed {
+		c.rawMu.Lock()
+		if prev, ok := c.raw[k]; ok && prev.px >= size {
+			c.touchRawOrderLocked(k)
+			c.rawMu.Unlock()
+			return
+		}
+		c.rawMu.Unlock()
+		digest = rawDigest{sum: sha256.Sum256(data), len: len(data)}
+	}
 	c.rawMu.Lock()
 	defer c.rawMu.Unlock()
 	if c.raw == nil {
@@ -747,31 +826,36 @@ func (c *Cache) putRaw(template string, px int, data []byte) {
 	prev, ok := c.raw[k]
 	if ok {
 		if prev.px >= size {
-			touchCover(c.rawOrder, k)
+			c.touchRawOrderLocked(k)
 			return
 		}
 		c.dropRaw(k)
 	}
-	c.rawOrder = append(c.rawOrder, k)
-	// A single uploaded picture can have a signed URL for each song.
-	// Compare actual bodies, never just their length or path.
 	var src *original
-	if k != template {
-		for _, r := range c.raw {
-			if bytes.Equal(r.data, data) {
-				src = r.original
+	if indexed {
+		for _, cand := range c.rawIndex[digest] {
+			if bytes.Equal(cand.data, data) {
+				src = cand
 				break
 			}
 		}
 	}
 	if src == nil {
-		src = &original{data: data}
+		src = &original{data: data, digest: digest, indexed: indexed}
 		c.rawBytes += cap(data)
+		if indexed {
+			if c.rawIndex == nil {
+				c.rawIndex = map[rawDigest][]*original{}
+			}
+			c.rawIndex[digest] = append(c.rawIndex[digest], src)
+		}
 	}
 	src.refs++
-	c.raw[k] = rawCover{original: src, px: size, fallback: prev.fallback}
-	for c.rawBytes > budget || len(c.rawOrder) > rawMaxEntries {
-		c.dropRaw(c.rawOrder[0])
+	rc := rawCover{original: src, px: size, fallback: prev.fallback}
+	c.appendRawOrderLocked(k, &rc)
+	c.raw[k] = rc
+	for c.rawBytes > budget || len(c.raw) > rawMaxEntries {
+		c.dropRaw(c.rawHead)
 	}
 }
 
@@ -880,7 +964,7 @@ func (c *Cache) cachedOriginal(template string, px int) []byte {
 	defer c.rawMu.Unlock()
 	r, ok := c.raw[k]
 	if ok && (b == 0 || r.px == b || runtime.GOOS == "js" && r.px >= b || slices.Contains(r.fallback, b)) {
-		touchCover(c.rawOrder, k)
+		c.touchRawOrderLocked(k)
 		return r.data
 	}
 	return nil
@@ -1081,12 +1165,18 @@ func (c *Cache) download(ctx context.Context, url string) ([]byte, int, error) {
 	}
 }
 
+const sweepBatchLimit = 8
+
 // sweep forgets covers that failed and are not held or asked for, then releases
 // the covers shown longest ago while the kept ones take more than keep,
 // none that are currently held or that the last Get frame drew.
+// ReleasePixels and eviction work are bounded per UI turn so large sweeps
+// cannot cause frame spikes; remaining work is rescheduled via post.
 func (c *Cache) sweep(now time.Time) {
 	c.swept = now
 	var old []coverKey
+	released := 0
+	hasMore := false
 	for k, e := range c.entries {
 		switch {
 		case e.loading || e.holders > 0:
@@ -1107,26 +1197,43 @@ func (c *Cache) sweep(now time.Time) {
 			// their GPU textures and compressed backing data for fast return.
 			if !e.pixelsReleased {
 				if bm, ok := e.img.(*ui.Bitmap); ok && c.refs[bm] <= 1 {
-					bm.ReleasePixels()
-					e.pixelsReleased = true
+					if released < sweepBatchLimit {
+						bm.ReleasePixels()
+						e.pixelsReleased = true
+						released++
+					} else {
+						hasMore = true
+					}
 				}
 			}
 			old = append(old, k)
 		}
 	}
-	if c.bytes <= c.keep {
-		return
-	}
-	slices.SortFunc(old, func(a, b coverKey) int { return c.entries[a].used.Compare(c.entries[b].used) })
-	for _, k := range old {
-		if c.bytes <= c.keep {
-			break
+	if c.bytes > c.keep {
+		slices.SortFunc(old, func(a, b coverKey) int { return c.entries[a].used.Compare(c.entries[b].used) })
+		evicted := 0
+		for i, k := range old {
+			if c.bytes <= c.keep {
+				break
+			}
+			e := c.entries[k]
+			c.previews.remember(k.template, e)
+			c.forgetCover(e)
+			e.clearRetry()
+			delete(c.entries, k)
+			evicted++
+			if c.bytes > c.keep && evicted >= sweepBatchLimit && i < len(old)-1 {
+				hasMore = true
+				break
+			}
 		}
-		e := c.entries[k]
-		c.previews.remember(k.template, e)
-		c.forgetCover(e)
-		e.clearRetry()
-		delete(c.entries, k)
+	}
+	if hasMore && !c.sweepQueued && !c.paused && c.post != nil {
+		c.sweepQueued = true
+		c.post(func() {
+			c.sweepQueued = false
+			c.sweep(c.now())
+		})
 	}
 }
 
@@ -1201,7 +1308,8 @@ func (c *Cache) ReleaseDecoded() {
 	c.previews = previews{}
 	c.rawMu.Lock()
 	clear(c.raw)
-	c.rawOrder = nil
+	clear(c.rawIndex)
+	c.rawHead, c.rawTail = "", ""
 	c.rawBytes = 0
 	c.rawMu.Unlock()
 }

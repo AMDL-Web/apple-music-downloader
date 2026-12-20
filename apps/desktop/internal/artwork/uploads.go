@@ -3,7 +3,9 @@ package artwork
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"runtime"
+	"slices"
 	"sync"
 	"weak"
 
@@ -15,12 +17,14 @@ import (
 // fetch. Keep a small window of compressed originals, not a second cache
 // of decoded covers. Decode workers can join an in-flight match.
 type uploads struct {
-	mu     sync.Mutex
-	recent []*upload
+	mu       sync.Mutex
+	recent   []*upload
+	byDigest map[rawDigest][]*upload
 }
 
 type upload struct {
 	original []byte
+	digest   rawDigest
 	limit    int
 	ready    chan struct{}
 	// Written by the decoder before closing ready.
@@ -32,13 +36,27 @@ type upload struct {
 func (u *uploads) reset() {
 	u.mu.Lock()
 	u.recent = nil
+	clear(u.byDigest)
 	u.mu.Unlock()
 }
 
+func (u *uploads) removeIndexLocked(target *upload) {
+	bucket := u.byDigest[target.digest]
+	if idx := slices.Index(bucket, target); idx >= 0 {
+		bucket = slices.Delete(bucket, idx, idx+1)
+		if len(bucket) == 0 {
+			delete(u.byDigest, target.digest)
+		} else {
+			u.byDigest[target.digest] = bucket
+		}
+	}
+}
+
 func (u *uploads) find(data []byte, limit int) (*upload, bool) {
+	digest := rawDigest{sum: sha256.Sum256(data), len: len(data)}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	for _, r := range u.recent {
+	for _, r := range u.byDigest[digest] {
 		if r.limit >= limit && bytes.Equal(r.original, data) {
 			select {
 			case <-r.ready:
@@ -60,11 +78,18 @@ func (u *uploads) find(data []byte, limit int) (*upload, bool) {
 		}
 		n++
 	}
-	r := &upload{original: data, limit: limit, ready: make(chan struct{})}
+	r := &upload{original: data, digest: digest, limit: limit, ready: make(chan struct{})}
+	for _, evicted := range u.recent[n:] {
+		u.removeIndexLocked(evicted)
+	}
 	clear(u.recent[n:])
 	u.recent = append(u.recent[:n], nil)
 	copy(u.recent[1:], u.recent[:n])
 	u.recent[0] = r
+	if u.byDigest == nil {
+		u.byDigest = map[rawDigest][]*upload{}
+	}
+	u.byDigest[digest] = append(u.byDigest[digest], r)
 	return r, false
 }
 

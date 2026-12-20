@@ -81,7 +81,18 @@ type workerRequest struct {
 	URL     string              `json:"url"`
 	Path    string              `json:"path"`
 	Headers map[string][]string `json:"headers,omitempty"`
-	Body    []byte              `json:"body,omitempty"`
+}
+
+var (
+	uint8ArrayOnce sync.Once
+	uint8ArrayCtor js.Value
+)
+
+func getUint8ArrayCtor() js.Value {
+	uint8ArrayOnce.Do(func() {
+		uint8ArrayCtor = js.Global().Get("Uint8Array")
+	})
+	return uint8ArrayCtor
 }
 
 type workerHead struct {
@@ -228,10 +239,14 @@ func (t *workerHTTPTransport) RoundTrip(r *http.Request) (*http.Response, error)
 		URL:     r.URL.String(),
 		Path:    r.URL.RequestURI(),
 		Headers: r.Header,
-		Body:    body,
 	})
 	if err != nil {
 		return nil, err
+	}
+	var jsBody js.Value
+	if len(body) > 0 {
+		jsBody = getUint8ArrayCtor().New(len(body))
+		js.CopyBytesToJS(jsBody, body)
 	}
 
 	pr, pw := io.Pipe()
@@ -272,10 +287,14 @@ func (t *workerHTTPTransport) RoundTrip(r *http.Request) (*http.Response, error)
 		return nil
 	})
 	state.onChunk = js.FuncOf(func(_ js.Value, args []js.Value) any {
-		if len(args) == 0 {
+		if len(args) == 0 || !args[0].Truthy() {
 			return nil
 		}
-		u8 := js.Global().Get("Uint8Array").New(args[0])
+		u8 := args[0]
+		ctor := getUint8ArrayCtor()
+		if !u8.InstanceOf(ctor) {
+			u8 = ctor.New(u8)
+		}
 		buf := make([]byte, u8.Length())
 		js.CopyBytesToGo(buf, u8)
 		state.mu.Lock()
@@ -313,7 +332,11 @@ func (t *workerHTTPTransport) RoundTrip(r *http.Request) (*http.Response, error)
 		state.release()
 		return nil
 	})
-	state.cancelJS = t.bridge.Call("request", string(raw), state.onHead, state.onChunk, state.onDone, state.onError)
+	if jsBody.Truthy() {
+		state.cancelJS = t.bridge.Call("request", string(raw), state.onHead, state.onChunk, state.onDone, state.onError, jsBody)
+	} else {
+		state.cancelJS = t.bridge.Call("request", string(raw), state.onHead, state.onChunk, state.onDone, state.onError)
+	}
 
 	select {
 	case head := <-state.head:
