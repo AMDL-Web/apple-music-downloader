@@ -5,11 +5,11 @@ package widgets
 
 import (
 	"math"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/internal/progress"
 )
@@ -139,13 +139,14 @@ type stageDraw struct {
 	current progress.Stage
 	reduce  bool
 	phase   stripePhase
-	p       *ui.Painter
-	seg     ui.Rect
-	fillW   float32
-	fillCol style.Color
-	stripe  bool
-	fn      func(*ui.Painter, ui.Rect)
-	fillFn  func()
+	p          *ui.Painter
+	seg        ui.Rect
+	fillW      float32
+	fillCol    style.Color
+	stripe     bool
+	stripeVals *shader.Values
+	fn         func(*ui.Painter, ui.Rect)
+	fillFn     func()
 }
 
 func newStageDraw() *stageDraw {
@@ -239,13 +240,25 @@ func (d *stageDraw) draw(p *ui.Painter, r ui.Rect) {
 // partial fills never inflate narrow segments to 100%.
 func (d *stageDraw) fillSeg() {
 	done := ui.Rect{X: d.seg.X, Y: d.seg.Y, W: d.fillW, H: d.seg.H}
-	d.p.Fill(done, d.fillCol, 0)
-	if d.stripe {
-		stripes(d.p, done, 0, d.phase.shift(d.p.Now(), d.reduce))
-		if !d.reduce {
-			d.p.AnimationFrame()
-		}
+	if !d.stripe {
+		d.p.Fill(done, d.fillCol, 0)
+		return
 	}
+	paintStripedFill(d.p, &d.stripeVals, done, d.fillCol, d.phase.shift(d.p.Now(), d.reduce))
+	if !d.reduce {
+		d.p.AnimationFrame()
+	}
+}
+
+func paintStripedFill(p *ui.Painter, vals **shader.Values, r ui.Rect, base style.Color, shift float32) {
+	if *vals == nil {
+		*vals = stageStripeShader.NewValues()
+	}
+	(*vals).
+		Color(ssFillColor, base).
+		Color(ssStripeColor, stripeInk).
+		Float(ssShift, shift)
+	stageStripeShader.Draw(p, r, shader.Options{Values: *vals})
 }
 
 // stripePeriod is the distance between two stripes, and stripeInk their
@@ -254,17 +267,38 @@ const stripePeriod = 11.3
 
 var stripeInk = style.RGBA(255, 255, 255, 0.28)
 
-// stripeBands is what fillStripes draws, set by stripes: one path serves
-// every band, the painter flattening it as it fills it, and a func literal
-// capturing the bands' place would be allocated on every frame they move.
-// Drawing is on the UI thread only.
-var stripeBands struct {
-	mu    sync.Mutex
-	p     *ui.Painter
-	r     ui.Rect
-	shift float32
-	path  ui.Path
+// stageStripeShader paints a running stage segment's base fill and moving 45°
+// diagonal stripes in one analytic fragment pass, replacing per-band CPU path
+// rasterization while preserving exact 4 DIP stripe width and 11.3 DIP period.
+var stageStripeShader = MustPrepareShader(`package main
+
+var FillColor vec4
+var StripeColor vec4
+var Shift float
+
+const (
+	ssPeriod = 11.3
+	ssHalfW  = 2.0
+	ssInvRt2 = 0.70710678
+)
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	px := 1.0 / max(pixelScale(), 1.0)
+	du := abs(fract((pos.x+pos.y-Shift-ssHalfW)/ssPeriod+0.5)-0.5) * ssPeriod
+	distDIP := (du - ssHalfW) * ssInvRt2
+	cov := clamp(0.5-distDIP/px, 0.0, 1.0)
+	stripeA := clamp(StripeColor.a*cov, 0.0, 1.0)
+	basePremul := vec4(FillColor.rgb*FillColor.a, FillColor.a)
+	stripePremul := vec4(StripeColor.rgb*stripeA, stripeA)
+	return stripePremul + basePremul*(1.0-stripeA)
 }
+`)
+
+var (
+	ssFillColor   = stageStripeShader.Uniform("FillColor")
+	ssStripeColor = stageStripeShader.Uniform("StripeColor")
+	ssShift       = stageStripeShader.Uniform("Shift")
+)
 
 // stripePhase is how far a bar's stripes have moved: a period a second
 // while they move, held where they are while still, and on from there
@@ -284,23 +318,4 @@ func (s *stripePhase) shift(now time.Time, still bool) float32 {
 	}
 	s.last = now
 	return s.at
-}
-
-// stripes draws the diagonal stripes of a running segment, shift along.
-func stripes(p *ui.Painter, r ui.Rect, radius, shift float32) {
-	s := &stripeBands
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.p, s.r, s.shift = p, r, shift
-	p.Clip(r, radius, fillStripes)
-	s.p = nil
-}
-
-func fillStripes() {
-	s := &stripeBands
-	r := s.r
-	for x := r.X - r.H - stripePeriod + s.shift; x < r.X+r.W+r.H; x += stripePeriod {
-		s.path.Reset().MoveTo(x, r.Y+r.H).LineTo(x+4, r.Y+r.H).LineTo(x+4+r.H, r.Y).LineTo(x+r.H, r.Y).Close()
-		s.p.FillPath(&s.path, stripeInk)
-	}
 }
