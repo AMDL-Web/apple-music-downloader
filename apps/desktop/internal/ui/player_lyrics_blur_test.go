@@ -151,28 +151,40 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 		t.Fatalf("expected 1 main bake across scale change 1x->2x, got %d", rb.main.bakes)
 	}
 
-	// 4. Active syllable halo also bakes exactly once across advancing timestamps.
+	// 4. Active syllable halo clips sharp glyphs into a single native Blur
+	// layer on both Desktop and Wasm so unsung text ahead never leaks into the
+	// bloom and overlapping 350ms tail syllables never double-stack seams.
 	haloTT := ui.NewTester(func() {
-		ui.Box().Style(s.Width(w), s.Height(h)).Draw(func(p *ui.Painter, r ui.Rect) {
-			p.Fill(r, s.Hex("#000000"), 0)
-			textRect := ui.Rect{X: 30, Y: 24, W: 480, H: face.layout.Height}
-			rb.ensureHalo(p, face, textRect.W)
-			face.paint(p, textRect, 750*time.Millisecond, 1, 1, true, rb)
+		ui.Box().Style(s.Width(w), s.Height(h), s.Background(s.Hex("#000000"))).Children(func() {
+			row := ui.Box().Style(s.Position(s.Absolute), s.Left(30), s.Top(24), s.Width(480), s.Height(face.layout.Height))
+			row.Blur(float64(face.font * .18))
+			row.Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+					face.paint(p, r, 750*time.Millisecond, 1, 1, true)
+				})
+			})
 		})
 	}, w, h)
 	defer haloTT.Close()
 	haloTT.SetScale(1)
 	haloTT.Frame()
 	haloImg := haloTT.Image()
-	if rb.haloBakes != 1 {
-		t.Fatalf("expected 1 halo bake, got %d", rb.haloBakes)
-	}
 	if got := litPixels(haloImg, 12); got < 80 {
-		t.Fatalf("expected visible Gaussian syllable halo pixels, got %d", got)
+		t.Fatalf("expected visible native Gaussian syllable halo pixels, got %d", got)
 	}
-	haloTT.Frame()
-	if rb.haloBakes != 1 {
-		t.Fatalf("halo rebaked on second frame: haloBakes=%d", rb.haloBakes)
+	// Far ahead of the 750ms frontier (well into "lights up the stage" starting
+	// at 1100ms), zero unsung-text bloom may appear.
+	var unsungLit int
+	unsungStartX := int(30 + face.spans[2].box.X + 40)
+	for y := 0; y < h; y++ {
+		for x := unsungStartX; x < w; x++ {
+			if haloImg.RGBAAt(x, y).R >= 6 {
+				unsungLit++
+			}
+		}
+	}
+	if unsungLit != 0 {
+		t.Fatalf("expected zero bloom ahead of sung frontier (x>=%d), got %d lit pixels", unsungStartX, unsungLit)
 	}
 
 	// 5. On pure CPU software fallback (!paint.Accelerated()), paintDepth
