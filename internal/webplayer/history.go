@@ -39,7 +39,7 @@ func (s *Service) RecordActivity(ctx context.Context, e playerrpc.ActivityEvent)
 	if e.SongID == "" {
 		return ErrInvalidSongID
 	}
-	owner, err := s.selectAccount(ctx, e.Account, e.Storefront)
+	owner, _, err := s.selectAccount(ctx, e.Account, e.Storefront)
 	if err != nil || owner == nil || !owner.binding.SupportsActivity() {
 		return err
 	}

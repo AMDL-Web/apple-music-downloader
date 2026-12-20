@@ -1323,13 +1323,24 @@ func (c *Client) recordRemoteStatus(rc *amwrapper.Client, st amwrapper.Status, e
 		c.remoteMu.Unlock()
 		return false
 	}
-	prev := append([]string(nil), c.remoteRegions...)
-	c.remoteRegions = nil
-	if err == nil && st.Ready {
-		c.remoteRegions = append([]string(nil), st.Regions...)
-	}
-	c.remoteRegionsKnown = err == nil
 	c.remoteProbeAt = time.Now()
+	if err != nil {
+		// Transient probe errors (for example, a /status timeout) must not wipe
+		// last confirmed storefront coverage and drop active hybrid playback.
+		c.remoteMu.Unlock()
+		return true
+	}
+	prev := append([]string(nil), c.remoteRegions...)
+	if st.Ready {
+		c.remoteRegions = append([]string(nil), st.Regions...)
+		c.remoteRegionsKnown = true
+	} else {
+		// An unready status clears active coverage for new routing decisions,
+		// while keeping remoteRegionsKnown false so lazy hybrid probes retry
+		// after remoteRegionRetryCooldown without an explicit Status() call.
+		c.remoteRegions = nil
+		c.remoteRegionsKnown = false
+	}
 	changed := !slices.Equal(prev, c.remoteRegions)
 	c.remoteMu.Unlock()
 	if changed {

@@ -139,19 +139,19 @@ func TestSelectAccountMatchesStorefrontAndAccount(t *testing.T) {
 	svc := New(Config{Pool: pool})
 	defer svc.Close()
 
-	def, err := svc.selectAccount(t.Context(), "", "")
-	if err != nil || def == nil || def.binding.Scope().AccountID != "cn-main" || def.binding.Scope().Storefront != "cn" {
-		t.Fatalf("default owner = %+v, err=%v", def, err)
+	def, defSF, err := svc.selectAccount(t.Context(), "", "")
+	if err != nil || def == nil || def.binding.Scope().AccountID != "cn-main" || defSF != "cn" {
+		t.Fatalf("default owner = %+v sf=%q, err=%v", def, defSF, err)
 	}
-	jp, err := svc.selectAccount(t.Context(), "", "jp")
-	if err != nil || jp == nil || jp.binding.Scope().AccountID != "jp-main" || jp.binding.Scope().Storefront != "jp" {
-		t.Fatalf("jp storefront owner = %+v, err=%v", jp, err)
+	jp, jpSF, err := svc.selectAccount(t.Context(), "", "jp")
+	if err != nil || jp == nil || jp.binding.Scope().AccountID != "jp-main" || jpSF != "jp" {
+		t.Fatalf("jp storefront owner = %+v sf=%q, err=%v", jp, jpSF, err)
 	}
 	if def.ctx.Err() != nil {
 		t.Fatal("selecting jp owner should not revoke an already-bound cn owner")
 	}
-	if again, err := svc.selectAccount(t.Context(), "jp-main", "jp"); err != nil || again != jp {
-		t.Fatalf("reusing jp owner = %+v, err=%v", again, err)
+	if again, againSF, err := svc.selectAccount(t.Context(), "jp-main", "jp"); err != nil || again != jp || againSF != "jp" {
+		t.Fatalf("reusing jp owner = %+v sf=%q, err=%v", again, againSF, err)
 	}
 	// Disabling JP revokes only the JP owner; CN stays valid.
 	pool.SetSchedulingExcluded([]string{"jp-main"})
@@ -162,9 +162,9 @@ func TestSelectAccountMatchesStorefrontAndAccount(t *testing.T) {
 		t.Fatal("disabling jp revoked unrelated cn owner")
 	}
 	// With JP disabled, a JP request falls back to CN rather than returning the disabled JP account.
-	fallback, err := svc.selectAccount(t.Context(), "", "jp")
-	if err != nil || fallback != def {
-		t.Fatalf("disabled jp fallback = %+v, err=%v", fallback, err)
+	fallback, fallbackSF, err := svc.selectAccount(t.Context(), "", "jp")
+	if err != nil || fallback != def || fallbackSF != "cn" {
+		t.Fatalf("disabled jp fallback = %+v sf=%q, err=%v", fallback, fallbackSF, err)
 	}
 }
 
@@ -298,15 +298,54 @@ func TestHybridSelectAccountRoutesCoveredStorefrontToRemote(t *testing.T) {
 	svc := New(Config{Pool: pool})
 	defer svc.Close()
 
-	cnOwner, err := svc.selectAccount(t.Context(), "", "cn")
-	if err != nil || cnOwner == nil || cnOwner.binding.IsRemote() || cnOwner.binding.Scope().AccountID != "cn-main" {
-		t.Fatalf("cn owner = %+v, err=%v", cnOwner, err)
+	cnOwner, cnSF, err := svc.selectAccount(t.Context(), "", "cn")
+	if err != nil || cnOwner == nil || cnOwner.binding.IsRemote() || cnOwner.binding.Scope().AccountID != "cn-main" || cnSF != "cn" {
+		t.Fatalf("cn owner = %+v sf=%q, err=%v", cnOwner, cnSF, err)
 	}
-	jpOwner, err := svc.selectAccount(t.Context(), "", "jp")
-	if err != nil || jpOwner == nil || !jpOwner.binding.IsRemote() || jpOwner.binding.Scope().Storefront != "jp" {
-		t.Fatalf("jp owner = %+v, err=%v", jpOwner, err)
+	jpOwner, jpSF, err := svc.selectAccount(t.Context(), "", "jp")
+	if err != nil || jpOwner == nil || !jpOwner.binding.IsRemote() || jpSF != "jp" {
+		t.Fatalf("jp owner = %+v sf=%q, err=%v", jpOwner, jpSF, err)
 	}
 	if cnOwner.ctx.Err() != nil {
 		t.Fatal("selecting remote jp owner revoked local cn owner")
+	}
+}
+
+func TestRemoteDefaultStorefrontDoesNotInheritPriorExplicitRequest(t *testing.T) {
+	t.Parallel()
+	rw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0, "msg": "SUCCESS",
+			"data": map[string]any{"ready": true, "regions": []string{"us", "jp"}},
+		})
+	}))
+	defer rw.Close()
+
+	pool, err := wrapper.Open(t.TempDir(), wrapper.OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: rw.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Status(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := New(Config{Pool: pool})
+	defer svc.Close()
+
+	jpOwner, jpSF, err := svc.selectAccount(t.Context(), "", "jp")
+	if err != nil || jpOwner == nil || jpSF != "jp" {
+		t.Fatalf("jp owner = %+v sf=%q, err=%v", jpOwner, jpSF, err)
+	}
+	defOwner, defSF, err := svc.selectAccount(t.Context(), "", "")
+	if err != nil || defOwner != jpOwner || defSF != "us" {
+		t.Fatalf("default owner = %+v (same=%v) sf=%q, want reused remote owner with sf=us, err=%v", defOwner, defOwner == jpOwner, defSF, err)
 	}
 }

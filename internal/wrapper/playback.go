@@ -246,7 +246,9 @@ func (b *PlaybackBinding) Scope() playback.Scope {
 }
 
 // StorefrontFor returns the storefront used for catalog hints: local bindings
-// stay pinned to their account region while remote bindings honor requested.
+// stay pinned to their account region while remote bindings honor requested
+// and fall back to the wrapper's primary region rather than a prior request's
+// explicit storefront.
 func (b *PlaybackBinding) StorefrontFor(requested string) string {
 	if b == nil {
 		return normalizeStorefront(requested)
@@ -254,6 +256,9 @@ func (b *PlaybackBinding) StorefrontFor(requested string) string {
 	if b.remote != nil {
 		if sf := normalizeStorefront(requested); sf != "" {
 			return sf
+		}
+		if b.remoteEng != nil && len(b.remoteEng.regions) > 0 {
+			return b.remoteEng.regions[0]
 		}
 	}
 	return b.scope.Storefront

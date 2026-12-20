@@ -89,9 +89,9 @@ func (s *Service) newOwnerHTTPClient() (*cdnhttp.EdgeTransport, *http.Client) {
 	return edge, hc
 }
 
-func (s *Service) selectAccount(ctx context.Context, account, storefront string) (*playbackOwner, error) {
+func (s *Service) selectAccount(ctx context.Context, account, storefront string) (*playbackOwner, string, error) {
 	if s.cfg.Pool == nil {
-		return nil, nil
+		return nil, "", nil
 	}
 	s.cfg.Pool.PreparePlayback(ctx, account, storefront)
 
@@ -99,21 +99,21 @@ func (s *Service) selectAccount(ctx context.Context, account, storefront string)
 	o.Lock()
 	defer o.Unlock()
 	if err := s.ctx.Err(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	sel := s.cfg.Pool.SelectPlayback(account, storefront)
 	if !sel.Valid() {
-		return nil, nil
+		return nil, "", nil
 	}
 	if owner := o.owners[sel.AccountID]; owner != nil {
 		if owner.ctx.Err() == nil && owner.binding.Matches(sel) {
-			return owner, nil
+			return owner, sel.Storefront, nil
 		}
 		o.revokeOwnerLocked(sel.AccountID)
 	}
 	bound, err := s.cfg.Pool.BindSelection(sel)
 	if err != nil || bound == nil {
-		return nil, err
+		return nil, "", err
 	}
 	ownerCtx, cancel := context.WithCancel(bound.Lifetime())
 	edge, hc := s.newOwnerHTTPClient()
@@ -131,16 +131,16 @@ func (s *Service) selectAccount(ctx context.Context, account, storefront string)
 	context.AfterFunc(ownerCtx, s.recheckAccount)
 	if cur := s.cfg.Pool.SelectPlayback(account, storefront); !bound.Matches(cur) || owner.ctx.Err() != nil {
 		o.revokeOwnerLocked(sel.AccountID)
-		return nil, errors.New("webplayer: playback account changed")
+		return nil, "", errors.New("webplayer: playback account changed")
 	}
-	return owner, nil
+	return owner, sel.Storefront, nil
 }
 
-func (s *Service) audioHints(owner *playbackOwner, storefront, songID string) playback.AudioHints {
+func (s *Service) audioHints(storefront, songID string) playback.AudioHints {
 	if s.cfg.Hints == nil {
 		return playback.AudioHints{}
 	}
-	hints, _ := s.cfg.Hints.Lookup(owner.binding.StorefrontFor(storefront), songID)
+	hints, _ := s.cfg.Hints.Lookup(storefront, songID)
 	return hints
 }
 
@@ -150,8 +150,8 @@ func streamRequest(req playerrpc.ResolveRequest) playback.StreamRequest {
 	}
 }
 
-func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songID string, req playerrpc.ResolveRequest) (playerrpc.ResolveResult, error) {
-	hints := s.audioHints(owner, req.Storefront, songID)
+func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, storefront, songID string, req playerrpc.ResolveRequest) (playerrpc.ResolveResult, error) {
+	hints := s.audioHints(storefront, songID)
 	if req.Refresh {
 		owner.binding.InvalidateM3U8(ctx, songID)
 	}

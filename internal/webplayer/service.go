@@ -101,14 +101,14 @@ func (s *Service) Resolve(ctx context.Context, req playerrpc.ResolveRequest) (pl
 		return playerrpc.ResolveResult{}, ErrInvalidSongID
 	}
 
-	owner, err := s.selectAccount(ctx, req.Account, req.Storefront)
+	owner, storefront, err := s.selectAccount(ctx, req.Account, req.Storefront)
 	if err != nil {
 		return playerrpc.ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusServiceUnavailable, Err: err}
 	}
 	if owner == nil {
 		return playerrpc.ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusForbidden}
 	}
-	return s.resolveOnline(ctx, owner, songID, req)
+	return s.resolveOnline(ctx, owner, storefront, songID, req)
 }
 
 // Lyrics returns parsed synced/plain lyrics for req.SongID, checking local
@@ -128,7 +128,7 @@ func (s *Service) Lyrics(ctx context.Context, req playerrpc.LyricsRequest) ([]ly
 	var fallback func(context.Context, string) (string, error)
 	if s.cfg.Pool != nil {
 		fallback = func(callCtx context.Context, id string) (string, error) {
-			owner, err := s.selectAccount(callCtx, req.Account, req.Storefront)
+			owner, _, err := s.selectAccount(callCtx, req.Account, req.Storefront)
 			if err != nil || owner == nil {
 				return "", err
 			}

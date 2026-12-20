@@ -197,3 +197,119 @@ func TestPlaybackMatchesDownloadHybridRouting(t *testing.T) {
 		t.Fatalf("degraded explicit local-us should not redirect to remote: %+v", sel)
 	}
 }
+
+func TestRemoteStatusErrorPreservesHybridPlaybackCoverage(t *testing.T) {
+	t.Parallel()
+	var failStatus atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status" {
+			http.NotFound(w, r)
+			return
+		}
+		if failStatus.Load() {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0, "msg": "SUCCESS",
+			"data": map[string]any{"ready": true, "regions": []string{"jp"}},
+		})
+	}))
+	defer srv.Close()
+
+	c, err := Open(t.TempDir(), OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: srv.URL},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer c.Close()
+	c.localAccountsFn = func() []amcore.AccountInfo {
+		return []amcore.AccountInfo{{ID: "local-cn", Name: "cn@icloud.com", Region: "cn", Ready: true}}
+	}
+
+	c.PreparePlayback(t.Context(), "", "jp")
+	if sel := c.SelectPlayback("", "jp"); !sel.Remote || sel.Storefront != "jp" {
+		t.Fatalf("initial jp selection = %+v, want remote jp", sel)
+	}
+
+	var changes atomic.Int32
+	c.SetPlaybackChangeHandler(func() { changes.Add(1) })
+
+	// A transient /status failure still reports the remote error in Status(),
+	// but keeps last confirmed coverage so active hybrid playback is not dropped.
+	failStatus.Store(true)
+	st, err := c.Status(t.Context())
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if st.Remote == nil || st.Remote.Error == "" {
+		t.Fatalf("expected remote error to be reported, got %+v", st.Remote)
+	}
+	if changes.Load() != 0 {
+		t.Fatalf("transient status failure fired %d playbackChanged notifications, want 0", changes.Load())
+	}
+	if sel := c.SelectPlayback("", "jp"); !sel.Remote || sel.Storefront != "jp" {
+		t.Fatalf("jp selection after transient status error = %+v, want remote jp preserved", sel)
+	}
+}
+
+func TestPreparePlaybackRetriesAfterUnreadyRemoteStatus(t *testing.T) {
+	t.Parallel()
+	var ready atomic.Bool
+	var statusCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status" {
+			http.NotFound(w, r)
+			return
+		}
+		statusCalls.Add(1)
+		if !ready.Load() {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{"ready": false, "regions": []string{}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0, "msg": "SUCCESS",
+			"data": map[string]any{"ready": true, "regions": []string{"jp"}},
+		})
+	}))
+	defer srv.Close()
+
+	c, err := Open(t.TempDir(), OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: srv.URL},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer c.Close()
+	c.localAccountsFn = func() []amcore.AccountInfo {
+		return []amcore.AccountInfo{{ID: "local-cn", Name: "cn@icloud.com", Region: "cn", Ready: true}}
+	}
+
+	// Startup status reports ready: false.
+	if _, err := c.Status(t.Context()); err != nil {
+		t.Fatalf("initial Status: %v", err)
+	}
+	if sel := c.SelectPlayback("", "jp"); sel.Remote || sel.AccountID != "local-cn" {
+		t.Fatalf("unready jp selection = %+v, want local-cn fallback", sel)
+	}
+
+	// Once remote recovers and cooldown elapses, PreparePlayback reprobes without an explicit Status().
+	ready.Store(true)
+	c.remoteMu.Lock()
+	c.remoteProbeAt = time.Now().Add(-remoteRegionRetryCooldown - time.Second)
+	c.remoteMu.Unlock()
+
+	c.PreparePlayback(t.Context(), "", "jp")
+	if statusCalls.Load() < 2 {
+		t.Fatalf("status calls after recovery = %d, want >= 2", statusCalls.Load())
+	}
+	if sel := c.SelectPlayback("", "jp"); !sel.Remote || sel.Storefront != "jp" {
+		t.Fatalf("recovered jp selection = %+v, want remote jp", sel)
+	}
+}
