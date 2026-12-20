@@ -55,6 +55,8 @@ type Playback struct {
 	streamsCancel              context.CancelFunc
 	qualityOrder               qualityOrderDrag
 	Send                       func(string, float64)
+	OnPaneChange               func(string)
+	OnExpand                   func()
 	HideOutputDevice           bool
 	HideCache                  bool
 	RemoteSource               *ui.Signal[bool]
@@ -85,10 +87,215 @@ func (p *Playback) Begin(q []listening.Track, start listening.Start) {
 	p.cancelPage()
 	p.original = q
 	p.slots = nil
-	p.order.Set(q)
-	p.Lines.Set(nil)
+	display := q
+	index := start.Index
+	if listening.ValidOrder(start.Order, len(q)) {
+		p.slots = slices.Clone(start.Order)
+		if start.Shuffle {
+			display = shuffledTracks(q, p.slots)
+		}
+		if idx := slices.Index(p.slots, start.Index); idx >= 0 {
+			index = idx
+		}
+	}
+	p.order.Set(display)
+	if display[index].ID != p.State.Peek().ID {
+		p.Lines.Set(nil)
+	}
 	p.playing.Set(true)
-	p.applyStatus(listening.Status{ID: q[start.Index].ID, Index: start.Index, Loading: true, Volume: start.Volume, Shuffle: start.Shuffle, Repeat: start.Repeat})
+	var dur, pos time.Duration
+	if start.Position > 0 {
+		pos = start.Position
+		dur = display[index].Duration
+		if dur > 0 && pos > dur {
+			pos = dur
+		}
+	}
+	p.applyStatus(listening.Status{
+		ID: display[index].ID, Index: index, Loading: true,
+		Position: pos, Duration: dur,
+		Volume: start.Volume, Shuffle: start.Shuffle, Repeat: start.Repeat,
+	})
+}
+
+func paneName(pane playerPane) string {
+	switch pane {
+	case queuePane:
+		return "queue"
+	case closedPane:
+		return "closed"
+	default:
+		return "lyrics"
+	}
+}
+
+func parsePaneName(name string) (playerPane, bool) {
+	switch name {
+	case "lyrics":
+		return lyricsPane, true
+	case "queue":
+		return queuePane, true
+	case "closed":
+		return closedPane, true
+	default:
+		return lyricsPane, false
+	}
+}
+
+// Restore loads a persisted player snapshot in a paused, dormant state without
+// opening an audio session or performing network I/O. It reports whether a
+// playable queue was restored.
+func (p *Playback) Restore(snap listening.Snapshot) bool {
+	p.cancelPage()
+	if snap.BeforeMute > 0 {
+		p.beforeMute = snap.BeforeMute
+	}
+	if pane, ok := parsePaneName(snap.Pane); ok {
+		p.pane.Set(pane)
+	}
+	tracks, order, _, st, ok := snap.Normalized()
+	if !ok {
+		return false
+	}
+	p.original = tracks
+	p.slots = order
+	display := tracks
+	if st.Shuffle {
+		display = shuffledTracks(tracks, order)
+	}
+	p.order.Set(display)
+	p.Lines.Set(nil)
+	p.SwitchingStream.Set("")
+	p.playing.Set(false)
+	p.applyStatus(st)
+	return true
+}
+
+// Snapshot captures the current live or dormant playback state for persistence.
+func (p *Playback) Snapshot(volume float64) listening.Snapshot {
+	st := p.State.Peek()
+	st.Volume = volume
+	return listening.BuildSnapshot(p.original, p.slots, st.Index, st, p.beforeMute, paneName(p.pane.Peek()))
+}
+
+// DormantStart builds the queue and Start parameters needed to materialize a
+// live playback session from a restored dormant queue at displayIndex and pos.
+func (p *Playback) DormantStart(displayIndex int, pos time.Duration) ([]listening.Track, listening.Start, bool) {
+	q := p.original
+	if len(q) == 0 {
+		return nil, listening.Start{}, false
+	}
+	st := p.State.Peek()
+	order := p.slots
+	if !listening.ValidOrder(order, len(q)) {
+		order = make([]int, len(q))
+		for i := range order {
+			order[i] = i
+		}
+	}
+	if displayIndex < 0 || displayIndex >= len(order) {
+		return nil, listening.Start{}, false
+	}
+	occ := order[displayIndex]
+	t := q[occ]
+	start := listening.Start{
+		Index:      occ,
+		Shuffle:    st.Shuffle,
+		Repeat:     st.Repeat,
+		Position:   max(0, pos),
+		Origin:     t.Origin,
+		Account:    t.Account,
+		Storefront: t.Storefront,
+	}
+	if st.Shuffle {
+		start.Order = slices.Clone(order)
+	}
+	return slices.Clone(q), start, true
+}
+
+// DormantStep plans a manual Next (+1) or Previous (-1) on a dormant queue.
+func (p *Playback) DormantStep(delta int) int {
+	st := p.State.Peek()
+	q := p.order.Peek()
+	if len(q) == 0 {
+		return -1
+	}
+	plan := queue.Order{Order: p.slots, Shuffle: st.Shuffle, Repeat: st.Repeat}
+	if !listening.ValidOrder(plan.Order, len(q)) {
+		plan.Reorder(len(q), st.Index, false)
+	}
+	return plan.Step(st.Index, delta)
+}
+
+// DormantSeek updates the saved position on a paused dormant track.
+func (p *Playback) DormantSeek(seconds float64) bool {
+	st := p.State.Peek()
+	if st.ID == "" || st.Duration <= 0 {
+		return false
+	}
+	pos := time.Duration(seconds * float64(time.Second))
+	if pos < 0 {
+		pos = 0
+	} else if pos > st.Duration {
+		pos = st.Duration
+	}
+	st.Position = pos
+	st.Ended = false
+	p.State.Set(st)
+	return true
+}
+
+// DormantShuffle toggles shuffle on a dormant queue while keeping the active
+// track occurrence selected.
+func (p *Playback) DormantShuffle(on bool) bool {
+	n := len(p.original)
+	if n == 0 {
+		return false
+	}
+	st := p.State.Peek()
+	occ := st.Index
+	if listening.ValidOrder(p.slots, n) && st.Index >= 0 && st.Index < n {
+		occ = p.slots[st.Index]
+	}
+	if occ < 0 || occ >= n {
+		occ = 0
+	}
+	plan := queue.Order{Repeat: st.Repeat}
+	plan.Reorder(n, occ, on)
+	p.slots = plan.Order
+	display := p.original
+	if on {
+		display = shuffledTracks(p.original, p.slots)
+	}
+	p.order.Set(display)
+	st.Shuffle = on
+	st.Index = plan.IndexOf(occ)
+	if st.Index < 0 {
+		st.Index = 0
+	}
+	p.applyStatus(st)
+	return true
+}
+
+// DormantRepeat updates the repeat mode on a dormant queue.
+func (p *Playback) DormantRepeat(mode int) bool {
+	st := p.State.Peek()
+	if st.ID == "" {
+		return false
+	}
+	st.Repeat = ((mode % 3) + 3) % 3
+	p.State.Set(st)
+	return true
+}
+
+// DormantVolume updates the displayed volume when no live session is active.
+func (p *Playback) DormantVolume(volume float64) {
+	st := p.State.Peek()
+	if st.ID == "" && !st.Loading {
+		return
+	}
+	st.Volume = volume
+	p.State.Set(st)
 }
 
 // PreviewSelection runs only after the host accepts a jump. Use the SDK's
@@ -159,6 +366,9 @@ func (p *Playback) applyStatus(st listening.Status) {
 	var track listening.Track
 	if q := p.order.Peek(); st.Index >= 0 && st.Index < len(q) && q[st.Index].ID == st.ID {
 		track = q[st.Index]
+	}
+	if st.Duration <= 0 && st.Failure == "" && track.Duration > 0 {
+		st.Duration = track.Duration
 	}
 	p.current.Set(track)
 	// The decoder may report a new song before its signal path. Hold only

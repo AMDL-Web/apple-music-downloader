@@ -51,6 +51,19 @@ func RemoteSongMotion(parent context.Context, player playerrpc.Service, storefro
 	return master
 }
 
+// RemoteSongLyrics fetches lyrics for t via the remote player RPC.
+func RemoteSongLyrics(parent context.Context, player playerrpc.Service, t Track, language string) ([]Line, error) {
+	if !ampapi.IsCatalogID(t.ID) {
+		return nil, nil
+	}
+	target := normalizeTarget(t.Account, t.Storefront)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	return player.Lyrics(ctx, playerrpc.LyricsRequest{
+		SongID: t.ID, Account: target.account, Storefront: target.storefront, Language: language,
+	})
+}
+
 // RemoteStreams maps the shared SDK renditions to the host's picker entries.
 func RemoteStreams(parent context.Context, player playerrpc.Service, t Track) ([]playerstate.TrackStream, error) {
 	if !ampapi.IsCatalogID(t.ID) {

@@ -35,6 +35,15 @@ func (q *playOrder) reorder(n, current int, shuffle bool) {
 	q.order, q.shuffle = plan.Order, plan.Shuffle
 }
 
+func (q *playOrder) restore(n, current int, shuffle bool, saved []int) {
+	if ValidOrder(saved, n) {
+		q.order = slices.Clone(saved)
+		q.shuffle = shuffle
+		return
+	}
+	q.reorder(n, current, shuffle)
+}
+
 func (q *playOrder) rotate(ids []string, index int) []amsdk.Song {
 	q.slots.Order = slices.Concat(q.order[index:], q.order[:index])
 	songs := make([]amsdk.Song, len(ids))

@@ -18,6 +18,7 @@ func (*Library) localSongMotion(context.Context, string, string) string { return
 func (*Library) localTrackStreams(context.Context, Track) ([]playerstate.TrackStream, error) {
 	return nil, nil
 }
+func (*Library) localSongLyrics(context.Context, Track, string) ([]Line, error) { return nil, nil }
 func (*Library) bindLocal(context.Context, context.CancelFunc, *boundSession, []string, *Start, Controls) (func(), error) {
 	return nil, errors.New("library unavailable")
 }

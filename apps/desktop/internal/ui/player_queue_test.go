@@ -3,10 +3,12 @@ package ui
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/locales"
 )
 
 func TestPlaybackQueueKeepsCurrentNumberWhenToggling(t *testing.T) {
@@ -89,5 +91,50 @@ func TestPlaybackQueueKeepsRepeatedTrackMetadata(t *testing.T) {
 	p.Update(listening.Status{ID: "11", Index: 2, Order: []int{0, 1, 2}, Playing: true})
 	if p.Current() != q[2] || !slices.Equal(p.order.Peek(), q) {
 		t.Errorf("disabling shuffle lost the original order: %v", p.order.Peek())
+	}
+}
+
+func TestPlaybackRestoreDormantUIAndPane(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	tracks := []listening.Track{
+		{ID: "11", Title: "Alpha", Artist: "Singer", Duration: 3 * time.Minute},
+		{ID: "22", Title: "Beta", Artist: "Singer", Duration: 4 * time.Minute},
+		{ID: "33", Title: "Gamma", Artist: "Singer", Duration: 5 * time.Minute},
+	}
+	snap := listening.BuildSnapshot(tracks, []int{2, 0, 1}, 1, listening.Status{
+		ID: "11", Index: 1, Position: 75 * time.Second, Duration: 3 * time.Minute,
+		Volume: 0.4, Shuffle: true, Repeat: 2,
+	}, 0.8, "queue")
+	if !p.Restore(snap) {
+		t.Fatal("Restore returned false for valid queue")
+	}
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	if _, ok := tt.Find(locales.PlayerPlay()); !ok {
+		t.Fatal("restored dormant player missing Play button")
+	}
+	if _, ok := tt.Find("Alpha"); !ok {
+		t.Fatal("restored dormant player missing track title")
+	}
+	if p.pane.Peek() != queuePane || p.beforeMute != 0.8 {
+		t.Fatalf("pane=%v beforeMute=%v, want queuePane / 0.8", p.pane.Peek(), p.beforeMute)
+	}
+	p.Lines.Set([]listening.Line{{Text: "Keep me"}})
+	q, start, ok := p.DormantStart(1, 75*time.Second)
+	if !ok || start.Index != 0 || !slices.Equal(start.Order, []int{2, 0, 1}) || start.Position != 75*time.Second {
+		t.Fatalf("DormantStart = ok:%v start:%+v", ok, start)
+	}
+	p.Begin(q, start)
+	if st := p.State.Peek(); !st.Loading || st.Position != 75*time.Second || st.Duration != 3*time.Minute || st.Index != 1 {
+		t.Fatalf("Begin from restored start = %+v", st)
+	}
+	if lines := p.Lines.Peek(); len(lines) != 1 || lines[0].Text != "Keep me" {
+		t.Fatalf("Begin cleared already-loaded dormant lyrics for the same track: %+v", lines)
 	}
 }
