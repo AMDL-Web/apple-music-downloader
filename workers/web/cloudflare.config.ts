@@ -24,10 +24,10 @@ export default defineConfig({
     ...(domain ? { domains: [domain], workersDev: false, previewUrls: false } : {}),
     env: {
       BUILDS: bindings.r2({ name: cfg.bucket }),
-      WISP_ENABLED: wispEnabled,
-      WISP_ALLOWED_HOSTS: wispAllowedHosts,
-      WISP_ALLOWED_ORIGINS: wispAllowedOrigins,
-      PAGE_CACHE_TTL: pageCacheTTL,
+      WISP_ENABLED: bindings.text(wispEnabled),
+      WISP_ALLOWED_HOSTS: bindings.text(wispAllowedHosts),
+      WISP_ALLOWED_ORIGINS: bindings.text(wispAllowedOrigins),
+      PAGE_CACHE_TTL: bindings.text(pageCacheTTL),
     },
   },
 });
