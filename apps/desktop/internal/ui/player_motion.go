@@ -81,7 +81,7 @@ func (a *App) deckPane(kind playerPane, split func() float32, content func()) {
 	fade := ui.NewAnimated(0, a.tune.slowed(ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.CubicBezier(.32, .05, .68, .95)}))
 	first := true
 	ui.Watch(p.pane.Get, func(next, _ playerPane) {
-		if next == closedPane {
+		if next == closedPane || next == spatialPane {
 			return
 		}
 		var target float32

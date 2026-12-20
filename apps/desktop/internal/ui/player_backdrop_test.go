@@ -14,7 +14,7 @@ func TestPlayerBackdropFollowsPlayback(t *testing.T) {
 	a.Player = p
 	p.playing.Set(true)
 	tt := ui.NewTester(func() {
-		a.playerBackdrop(ui.Box(), ui.NewAnimated(1, ui.Animation{}), func() float32 { return 1 }, func() ui.Rect { return ui.Rect{X: 20, Y: 10, W: 80, H: 80} })
+		a.playerBackdrop(ui.Box(), ui.NewAnimated(1, ui.Animation{}), func() float32 { return 1 }, func() float32 { return 1 }, func() ui.Rect { return ui.Rect{X: 20, Y: 10, W: 80, H: 80} })
 	}, 280, 160)
 	defer tt.Close()
 	check := func(moving bool) {

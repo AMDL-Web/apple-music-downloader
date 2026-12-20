@@ -111,11 +111,26 @@ func (a *App) streamSettings() {
 				{"", locales.PlayerPreferQuality()}, {"stable", locales.PlayerPreferStable()}, {"strict", locales.PlayerStrict()},
 			}, func(s *mode.Settings, v string) { s.Stream.Policy = v; policy.Set(v) })
 		})
+		atmos := ui.NewSignal(prefs.Atmos)
 		settingsRow("Dolby Atmos", locales.PlayerAtmosHelp, func() {
 			a.playbackChoice("atmos", "Dolby Atmos", prefs.Atmos, []settingsChoice{
-				{"", locales.PlayerOff()}, {"headphones", locales.PlayerHeadphones()}, {"speakers", locales.PlayerSpeakers()},
-			}, func(s *mode.Settings, v string) { s.Stream.Atmos = v })
+				{"", locales.PlayerOff()}, {"ec3", locales.PlayerSpatialMode()}, {"headphones", locales.PlayerHeadphones()}, {"speakers", locales.PlayerSpeakers()},
+			}, func(s *mode.Settings, v string) { s.Stream.Atmos = v; atmos.Set(v) })
 		})
+		if runtime.GOOS != "js" {
+			ui.Show(func() bool { return atmos.Get() == "ec3" }, func() {
+				spatialPrefs := a.Settings.Spatial.Normalized()
+				settingsRow(locales.PlayerSpatialOutput(), locales.PlayerSpatialOutputHelp, func() {
+					a.playbackChoice("spatial-output", locales.PlayerSpatialOutput(), spatialPrefs.Output, []settingsChoice{
+						{"binaural", locales.PlayerBinaural()},
+						{"5.1", "5.1"},
+						{"7.1", "7.1"},
+						{"5.1.2", "5.1.2"},
+						{"7.1.4", "7.1.4"},
+					}, func(s *mode.Settings, v string) { s.Spatial.Output = v })
+				})
+			})
+		}
 		a.playbackSwitch("history", locales.PlayerHistory(), locales.PlayerHistoryHelp, a.Settings.ListeningHistory,
 			func(s *mode.Settings, v bool) { s.ListeningHistory = v })
 	})
@@ -199,7 +214,9 @@ func signalLabel(st listening.Status) string {
 	} else if path.Fallback != "" {
 		label = locales.PlayerFallback()
 	}
-	if playerstate.IsAtmos(path.Quality) {
+	if playerstate.IsSpatialEC3(path.Quality, st.Codec) {
+		label += " · Atmos (" + spatialLayoutLabel(path.SpatialLayout) + ")"
+	} else if playerstate.IsAtmos(path.Quality) {
 		if playerstate.AtmosMix(path.Quality) == "headphones" {
 			label += " · Atmos (" + locales.PlayerHeadphones() + ")"
 		} else {
