@@ -50,6 +50,10 @@ func statusColumns(width float32) int {
 func (a *App) statusBoard(widthFn func() float32) {
 	c := ui.Current()
 	sv := &a.Store.Server
+	order := statusBoardOrder
+	if a.BrowserFiles != nil {
+		order = []string{"account", "quality", "files", "jobs", "library_sync", "logging"}
+	}
 	type boardLayoutKey struct {
 		ready        bool
 		cols         int
@@ -76,7 +80,7 @@ func (a *App) statusBoard(widthFn func() float32) {
 				if !lk.reduceMotion {
 					pulse = ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
 				}
-				for _, id := range statusBoardOrder {
+				for _, id := range order {
 					attrs := []style.Attr{
 						style.Height(statusCardHeight),
 						style.Radius(radiusTile),
@@ -94,7 +98,7 @@ func (a *App) statusBoard(widthFn func() float32) {
 				}
 				return
 			}
-			for _, domainID := range statusBoardOrder {
+			for _, domainID := range order {
 				id := domainID
 				span := statusBoardSpan(id, lk.cols, lk.narrow)
 				el := a.domainCard(id, span)
@@ -117,6 +121,18 @@ func (a *App) domainCard(id string, span int) ui.Element {
 	case "quality":
 		return a.downloadedCard(sv, span)
 	case "files":
+		if a.BrowserFiles != nil {
+			return statusCard("files", span, icDisk, locales.SettingsNavFiles(), func() {}, func() {
+				if s := a.set.browserFiles; s != nil {
+					ui.Text(func() string { return locales.BrowserFilesCount(s.Get().Count) }).
+						Style(style.FontSize(24), style.FontWeight(600), style.SingleLine(true))
+					ui.Spacer()
+					cardFootFn(func() string { return s.Get().help() })
+				} else {
+					cardFoot(locales.BrowserFilesUnavailable())
+				}
+			})
+		}
 		return a.filesCard(sv, span)
 	case "jobs":
 		return a.workersCard(sv, span)

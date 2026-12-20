@@ -102,8 +102,12 @@ func (a *App) sidebar(vib ui.Reader[bool], side *ui.Animated) {
 					a.nowSlot()
 					a.upgradeProgressSlot()
 					a.updateSlot()
-					a.classicConsoleSlot()
-					a.serverCard()
+					if a.BrowserDemo != nil {
+						a.browserDemoCard()
+					} else {
+						a.classicConsoleSlot()
+						a.serverCard()
+					}
 				})
 			})
 		})
@@ -406,6 +410,40 @@ func (a *App) updateSlot() {
 					})
 				})
 			})
+		})
+	})
+}
+
+func (a *App) browserDemoCard() {
+	title := locales.SidebarDemoMode()
+	card := ui.ButtonBase().Key("browser-demo").Label(title).Style(
+		style.Height(50), style.Padding(0, 10), style.Gap(10), style.Radius(radiusControl),
+		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+	)
+	paintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
+	card.OnClick(func() { a.GoSettings("connection") })
+	card.OnHover(func(in bool) {
+		if in {
+			a.warmSettings()
+		}
+	})
+	label := a.BrowserDemo.Label
+	if label != "" {
+		card.Tooltip(label)
+	}
+	card.Children(func() {
+		ui.Box().Style(
+			style.Width(30), style.Height(30), style.Radius(radiusInner),
+			style.Background(adaptiveInk.AccentSoft), style.Align(style.Center), style.Justify(style.Center),
+		).Children(func() {
+			ui.Icon(icSliders).Style(style.FontSize(15), style.TextColor(adaptiveInk.Accent))
+		})
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true))
+			if label != "" {
+				ui.Text(label).Style(style.FontSize(10.5), style.FontFeatures("tnum"),
+					style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+			}
 		})
 	})
 }

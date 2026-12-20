@@ -1220,6 +1220,15 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 			}
 		})
 	case domain.JobCompleted:
+		if files := a.BrowserFiles; files != nil && files.RetryZip != nil {
+			if retry := files.RetryZip(j.ID); retry != nil {
+				button(buttonOnArt, locales.BrowserFilesZip(), nil).OnClick(func() {
+					if live {
+						retry()
+					}
+				})
+			}
+		}
 		if p.ID != "" {
 			again()
 		}

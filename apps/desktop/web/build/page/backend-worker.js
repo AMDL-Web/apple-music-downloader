@@ -9,6 +9,8 @@
   var commandPort = null;
   var commandQueue = [];
   var booted = false;
+  var activeCacheName = "";
+  var activeCacheKey = "";
 
   function post(message, transfer) {
     (commandPort || self).postMessage(message, transfer || []);
@@ -16,6 +18,9 @@
   self.__amdlWorkerPost = post;
 
   function fail(err) {
+    if (activeCacheName && activeCacheKey && typeof caches !== "undefined") {
+      caches.open(activeCacheName).then(function (c) { return c.delete(activeCacheKey); }).catch(function () {});
+    }
     post({ type: "fatal", error: String(err && err.message ? err.message : err) });
   }
 
@@ -80,9 +85,25 @@
 
   self.onmessage = function (event) { dispatch(event && event.data); };
 
-  async function loadBackendWasm(go) {
-    var response = await fetch(BACKEND_WASM_FILE);
-    if (!response.ok) throw new Error("HTTP " + response.status + " loading backend worker");
+  async function fetchBackendResponse(cacheName, cacheKey) {
+    if (cacheName && cacheKey && typeof caches !== "undefined") {
+      try {
+        var cache = await caches.open(cacheName);
+        var hit = await cache.match(cacheKey);
+        if (hit) return hit;
+      } catch (_) {}
+    }
+    var res = await fetch(BACKEND_WASM_FILE);
+    if (!res.ok) throw new Error("HTTP " + res.status + " loading backend worker");
+    if (cacheName && cacheKey && typeof caches !== "undefined") {
+      var copy = res.clone();
+      caches.open(cacheName).then(function (cache) { return cache.put(cacheKey, copy); }).catch(function () {});
+    }
+    return res;
+  }
+
+  async function loadBackendWasm(go, cacheName, cacheKey) {
+    var response = await fetchBackendResponse(cacheName, cacheKey);
     var headers = new Headers(response.headers);
     if (headers.has("Content-Encoding")) {
       headers.delete("Content-Encoding");
@@ -118,6 +139,11 @@
   }
 
   async function boot(cfg) {
+    activeCacheName = cfg.cacheName || "";
+    activeCacheKey = cfg.backendCacheKey || "";
+    if (cfg.database) {
+      self.__amdlDemo = { database: cfg.database };
+    }
     importScripts("{{BROWSER_FS_FILE}}", "{{LOADER_FILE}}");
     if (self.__amdlFS) {
       self.__amdlFS.onChange(function (snap) {
@@ -131,9 +157,10 @@
     go.env = {};
     var wisp = cfg.wisp || (DEFAULT_WISP_URL !== "{{WISP_URL}}" ? DEFAULT_WISP_URL : "");
     if (wisp) go.env.BROWSER_WISP_URL = wisp;
+    if (cfg.seedConfig) go.env.BROWSER_SEED_CONFIG = cfg.seedConfig;
 
     var fsReady = self.__amdlFS && self.__amdlFS.ready ? self.__amdlFS.ready : Promise.resolve();
-    var results = await Promise.all([fsReady, loadBackendWasm(go)]);
+    var results = await Promise.all([fsReady, loadBackendWasm(go, activeCacheName, activeCacheKey)]);
     go.run(results[1].instance).catch(fail);
     setTimeout(flushQueue, 0);
   }

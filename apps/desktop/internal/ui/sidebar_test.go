@@ -8,11 +8,44 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
+
+func TestBrowserDemoSidebarKeepsAppSettings(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	a.BrowserDemo = &BrowserDemo{
+		Label: "main ca6351cc · Wisp", Current: "build",
+		Versions: []BrowserDemoVersion{{"build", "main ca6351cc"}},
+		Welcome:  func() {}, Clear: func() {},
+	}
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	card, ok := tt.Find(locales.SidebarDemoMode())
+	if !ok || !tt.HasText(a.BrowserDemo.Label) || tt.HasText(locales.SidebarThisComputer()) {
+		t.Fatalf("unexpected demo footer: %q", tt.Texts())
+	}
+	a.Store.Conn.Phase = client.Offline
+	a.SyncStore()
+	tt.Frame()
+	if after, ok := tt.Find(locales.SidebarDemoMode()); !ok || after != card {
+		t.Fatalf("connection change moved demo card: %v -> %v", card, after)
+	}
+	if err := tt.Click(locales.SidebarDemoMode()); err != nil {
+		t.Fatal(err)
+	}
+	if a.Screen != ScreenSettings || a.set.page != "connection" {
+		t.Fatalf("demo click: screen=%v page=%s", a.Screen, a.set.page)
+	}
+}
 
 func TestSidebarBatchKeepsCompletedAlbumsUntilIdle(t *testing.T) {
 	t.Parallel()

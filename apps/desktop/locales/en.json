@@ -1949,6 +1949,47 @@
   "fieldOptWholeAlbum": "Download the whole album",
   "fieldDownloadsDirLabel": "Downloads folder",
   "fieldTempDirLabel": "Temporary folder",
+  "browserFilesTitle": "Save downloads",
+  "browserFilesCount": "{count, plural, one {# file} other {# files}}",
+  "@browserFilesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "browserFilesHint": "Without a folder, each finished job downloads as a ZIP.",
+  "browserFilesZipOnly": "This browser automatically downloads a ZIP per finished job.",
+  "browserFilesPrompt": "Automatic ZIP downloads until you allow access to {folder}",
+  "@browserFilesPrompt": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
+  "browserFilesWriting": "Saving to {folder}",
+  "@browserFilesWriting": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
+  "browserFilesWriteFailed": "Couldn’t write to {folder}",
+  "@browserFilesWriteFailed": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
+  "browserFilesFailed": "Couldn’t save downloads. Try again.",
+  "browserFilesUnavailable": "Browser storage is unavailable.",
+  "browserFilesZip": "Save ZIP",
+  "browserFilesResume": "Allow",
+  "browserFilesChoose": "Choose folder",
+  "browserFilesForget": "Unselect",
   "fieldOverwriteLabel": "Overwrite existing files",
   "fieldLibraryPathLabel": "Library",
   "fieldLibraryPathHelp": "'{SongNumber}' counts across discs; '{TrackNumber}' restarts at 1 per disc.",
@@ -3727,6 +3768,14 @@
     }
   },
   "sidebarClassicConsole": "Classic web console",
+  "sidebarDemoMode": "Demo mode",
+  "demoVersion": "Version",
+  "demoWisp": "Custom Wisp",
+  "demoWispHelp": "Leave blank to use the public Wisp.",
+  "demoSaveError": "Check the wss:// address and browser storage.",
+  "demoWelcome": "Welcome page",
+  "demoClear": "Clear shared data",
+  "demoApply": "Apply & reload",
   "settingsWebConsoleTitle": "Web console",
   "settingsWebConsoleBetaHelp": "Running the Beta WebAssembly console in this browser.",
   "actionSwitchClassicConsole": "Switch to classic",

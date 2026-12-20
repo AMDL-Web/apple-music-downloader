@@ -9,7 +9,7 @@
 (function () {
   "use strict";
 
-  var IDB_NAME = "amdl-browser-app-fs";
+  var IDB_NAME = globalThis.__amdlDemo?.database || "amdl-browser-app-fs";
   var IDB_VERSION = 1;
   var STORE_FILES = "files";
   var STORE_META = "meta";
@@ -275,6 +275,7 @@
 
   function openIDB() {
     if (typeof indexedDB === "undefined") {
+      if (globalThis.__amdlDemo) return Promise.reject(new Error("IndexedDB unavailable"));
       return Promise.resolve(null);
     }
     return new Promise(function (resolve, reject) {

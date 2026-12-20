@@ -51,8 +51,12 @@ func main() {
 		return nil
 	}))
 
-	browsernet.SetWispURL(os.Getenv("BROWSER_WISP_URL"))
-	browsernet.SetEnabled(true)
+	if rawWisp := strings.TrimSpace(os.Getenv("BROWSER_WISP_URL")); strings.EqualFold(rawWisp, "disabled") {
+		browsernet.SetEnabled(false)
+	} else {
+		browsernet.SetWispURL(rawWisp)
+		browsernet.SetEnabled(true)
+	}
 	go b.runServer()
 	select {}
 }
@@ -92,11 +96,13 @@ func (b *bridge) runServer() {
 			LocalMode:  true,
 			InProcOnly: true,
 			// Keep one job with two overlapping transfers on first launch;
-			// saved user choices still win on every subsequent startup.
+			// optional hosted portable seedConfig overlays these on fresh DB
+			// init, and saved user choices always win on subsequent startups.
 			Init: []config.Seed{
 				{Key: "download.max_running_jobs", Value: "1"},
 				{Key: "download.max_parallel_downloads", Value: "2"},
 			},
+			SeedPortableJSON:  []byte(strings.TrimSpace(os.Getenv("BROWSER_SEED_CONFIG"))),
 			DatabasePath:      path.Join(dataDir, "amdl.db"),
 			LocalDownloadsDir: musicDir,
 			LocalTempDir:      tempDir,

@@ -1891,7 +1891,7 @@ func (a *App) jobMenu(m *ui.Menu, j *store.Job) { a.rowMenu(m, a.rowRecord(j), j
 // revealDir is the folder of j's tracks on this computer, or "" when they
 // are on another machine or nowhere yet.
 func (a *App) revealDir(j *store.Job) string {
-	if a.Settings.Mode != mode.Standalone {
+	if a.BrowserFiles != nil || a.Settings.Mode != mode.Standalone {
 		return ""
 	}
 	return savedDir(j)

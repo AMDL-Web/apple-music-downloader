@@ -1,0 +1,58 @@
+# AMDL Web — Cloudflare Edge Self-Hosting Template
+
+Deploy the full standalone AMDL browser client on Cloudflare Workers + R2 (**1 Worker + 1 private R2 bucket**, zero Durable Objects, zero server-side Apple API proxy).
+
+Built-in profiles:
+- **`profiles/self-hosted.json`** (default): concise single-step launch, tracks `stable` releases, built-in same-origin `/wisp/` relay.
+- **`profiles/demo.json`**: official `demo.amdl.dev` configuration with 4-step non-skippable privacy & relay walkthrough and `stable` / `rc` / `main` channels, also using built-in same-origin `/wisp/`.
+
+## Architecture
+
+- **Static edge assets + R2**: Pre-generated locale HTML pages (`v1/pages/<lang>.html`) and immutable WASM bundles (`v1/<id>/*`) are served from R2 with Cloudflare edge caching. When both `origin` and `zone` are configured, pages cache for 1 year (`PAGE_CACHE_TTL=31536000`) and are actively purged on publish, revoke, restore, or re-render; otherwise (e.g. `workers.dev` without zone purge) pages default to a 60-second edge TTL (`PAGE_CACHE_TTL=60`) so subsequent publishes propagate automatically.
+- **Built-in `/wisp/` relay**: Zero-knowledge stateless TCP-over-WebSocket relay running in the same Worker, enforcing configurable destination host allowlist (TCP 443 only; default `*.apple.com,s.mzstatic.com`) and `Origin` allowlist (default `same-origin`). Setting `wisp.enabled: false` disables the Worker endpoint and passes `"disabled"` to the browser runtime without falling back to any public relay.
+- **Single shared instance configuration**: Both Worker deployment (`cloudflare.config.ts`) and publishing (`publish.mjs`) load the exact same profile or JSON file (`AMDL_WEB_PROFILE` / `AMDL_WEB_CONFIG`), split into two layers:
+  1. **Shell / deployment config**: site title, onboarding mode (`none` | `privacy`), channels, `repoUrl`, R2 bucket, optional custom `origin` + `zone` pair, and Wisp settings (`enabled`, `url`, `allowedHosts`, `allowedOrigins`).
+  2. **App seed config** (`seedConfig`): optional AMDL portable config export (`{ "schema": 1, "config": { ... } }`) injected into the shell and applied once on fresh browser DB initialization. Secrets and machine-local keys (`server.*`, `database.*`, `wrapper.*`, `catalog.proxy`, `download.downloads_dir`, `download.temp_dir`, `download.media_cdn_ip`, `logging.*`, `simulate.*`) are rejected at validation time.
+
+## Quickstart (Self-Hosting)
+
+1. Create a private R2 bucket (keep public `r2.dev` access disabled):
+   ```bash
+   cf r2 buckets create amdl-web-builds
+   ```
+2. Copy `profiles/self-hosted.json` to `my-instance.json` and customize as needed (set both `origin` and `zone` together for custom-domain active cache purge; append custom remote wrapper hostnames to `wisp.allowedHosts` to route them through the same-origin relay).
+3. Deploy the Worker using that instance config (or built-in `AMDL_WEB_PROFILE=self-hosted`):
+   ```bash
+   cd workers/web
+   AMDL_WEB_CONFIG=./my-instance.json npm run deploy
+   ```
+4. Publish a pre-built dual-WASM bundle from GitHub Releases (no local Go toolchain required):
+   ```bash
+   node workers/web/publish.mjs --config workers/web/my-instance.json publish-release latest
+   ```
+   Or publish a locally compiled `-mode app -brotli` bundle:
+   ```bash
+   node workers/web/publish.mjs --config workers/web/my-instance.json publish stable ./dist-app
+   ```
+
+## Maintenance Commands
+
+```bash
+# Verify a local bundle offline
+node workers/web/publish.mjs check main ./dist-app
+
+# Re-render all 4 static locale HTML pages and purge edge cache
+node workers/web/publish.mjs --profile demo render
+
+# Revoke a build (deletes R2 objects, refreshes static pages, purges edge cache)
+node workers/web/publish.mjs --profile demo revoke <build-id>
+
+# Dry-run or apply 7-day grace cleanup of retired main builds
+node workers/web/publish.mjs --profile demo cleanup [--apply]
+```
+
+## Tests
+
+```bash
+npm --prefix workers/web test
+```

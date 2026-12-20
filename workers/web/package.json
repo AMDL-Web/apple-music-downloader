@@ -1,0 +1,12 @@
+{
+  "name": "amdl-web-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test config.test.mjs wisp.test.mjs router.test.mjs publish.test.mjs",
+    "deploy": "cf deploy"
+  },
+  "devDependencies": {
+    "cf": "^1.2.0"
+  }
+}

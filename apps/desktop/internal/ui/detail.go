@@ -906,7 +906,7 @@ func (a *App) activity(jobID string, width func() float32) {
 		ui.Show(func() bool {
 			_ = a.sig.revJobStatus.Get()
 			j := curJob()
-			return j != nil && savedDir(j) != ""
+			return a.BrowserFiles == nil && j != nil && savedDir(j) != ""
 		}, func() {
 			ui.Column().Style(s.Gap(4), s.Padding(10, 0, 0, 0), s.BorderColor(adaptiveInk.Line), s.BorderWidth(1, 0, 0, 0)).Children(func() {
 				label(locales.DetailSavedTo())

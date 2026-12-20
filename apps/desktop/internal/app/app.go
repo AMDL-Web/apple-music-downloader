@@ -277,6 +277,10 @@ func (a *App) initView() error {
 		a.view.SwitchToClassicConsole = switchToClassicConsole
 		a.view.MarkWASMWelcomeSeen = saveBrowserWASMWelcomeVersion
 	}
+	if a.opts.BrowserStandalone {
+		a.view.BrowserDemo = browserDemoSettings()
+		a.view.BrowserFiles = browserFileSettings()
+	}
 	if a.opts.BrowserConsole || (runtime.GOOS == "js" && a.demo == nil) {
 		a.view.NotifyPermission = shell.BrowserNotificationPermission
 		a.view.RequestNotifyPermission = func(done func(shell.NotifyPermission)) {
