@@ -1,13 +1,50 @@
 name: Release
 
-# Cut a release manually via workflow_dispatch from main (or a chosen ref) with
-# an explicit version (e.g. "v2.2.0" or "v2.2.0-rc.3").
+# Cut a release automatically via auto-release.yml (workflow_call on a
+# maintainer `release: vX.Y.Z` / `release: vX.Y.Z-rc.N` commit or merged PR on
+# main) or manually via workflow_dispatch with an explicit version.
 #
 # Stable and RC both reuse a completed full push CI on this exact SHA or
 # call the same workflow in parallel with packaging. Revalidate just before
 # publishing. Only an RC with run_gates=false can fast-track pending CI.
 # RC defaults to the short desktop matrix and a versioned Docker image.
 on:
+  workflow_call:
+    inputs:
+      version:
+        description: 'Version to release (e.g. v2.2.0 or v2.2.0-rc.3)'
+        required: true
+        type: string
+      base_tag:
+        description: 'Base tag for the changelog (optional; defaults to latest release/tag)'
+        required: false
+        type: string
+        default: ''
+      run_gates:
+        description: 'CI on this commit (auto, true, or false; false allows pending/missing only on RC)'
+        required: false
+        type: string
+        default: auto
+      publish_docker:
+        description: 'Publish multi-arch Docker image (auto, true, or false; false skips prereleases only)'
+        required: false
+        type: string
+        default: auto
+      full_desktop_matrix:
+        description: 'Build full 6-platform desktop matrix (auto, true, or false; stable always builds full)'
+        required: false
+        type: string
+        default: auto
+      notes:
+        description: 'Optional release notes override when .github/release-notes/<version>.md does not exist'
+        required: false
+        type: string
+        default: ''
+      draft:
+        description: 'Keep the GitHub Release as a Draft (skips public publish, Homebrew/Scoop, Docker, and issue callbacks)'
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       version:
@@ -88,10 +125,10 @@ jobs:
       - name: Resolve version and release track
         id: meta
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version }}
-          INPUT_DRAFT: ${{ github.event.inputs.draft }}
-          INPUT_PUBLISH_DOCKER: ${{ github.event.inputs.publish_docker }}
-          INPUT_FULL_DESKTOP_MATRIX: ${{ github.event.inputs.full_desktop_matrix }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PUBLISH_DOCKER: ${{ inputs.publish_docker }}
+          INPUT_FULL_DESKTOP_MATRIX: ${{ inputs.full_desktop_matrix }}
           SOURCE_SHA: ${{ github.sha }}
         run: |
           set -eu
@@ -170,7 +207,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
-          INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
+          INPUT_RUN_GATES: ${{ inputs.run_gates }}
         run: node .github/scripts/resolve-release-gates.mjs
 
       - name: Resolve desktop release matrix
@@ -183,7 +220,7 @@ jobs:
       - name: Resolve base tag and verify new commits
         id: base
         env:
-          INPUT_BASE_TAG: ${{ github.event.inputs.base_tag }}
+          INPUT_BASE_TAG: ${{ inputs.base_tag }}
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -221,7 +258,7 @@ jobs:
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           PUBLISH_DOCKER: ${{ steps.meta.outputs.publish_docker }}
           FULL_DESKTOP_MATRIX: ${{ steps.meta.outputs.full_desktop_matrix }}
-          INPUT_NOTES: ${{ github.event.inputs.notes }}
+          INPUT_NOTES: ${{ inputs.notes }}
           REPO: ${{ github.repository }}
         run: |
           set -eu
@@ -560,7 +597,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-          INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
+          INPUT_RUN_GATES: ${{ inputs.run_gates }}
           PASSED_SHA: ${{ needs.gates.outputs.passed_sha }}
         run: node .github/scripts/resolve-release-gates.mjs --publish
 
