@@ -103,6 +103,13 @@ func (a *App) statusBoard(widthFn func() float32) {
 				span := statusBoardSpan(id, lk.cols, lk.narrow)
 				el := a.domainCard(id, span)
 				el.Style(style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Raise2))).OnClick(func() {
+					if a.isPhone() {
+						target := id
+						if target == "" {
+							target = "status"
+						}
+						a.setMobileSettingsSection(target)
+					}
 					a.showSection(id)
 				})
 			}
@@ -687,7 +694,7 @@ func (a *App) accountCard(sv *store.Server, span int) ui.Element {
 			ui.Column().Style(style.Grow(1), style.Justify(style.Center), style.Gap(6)).Children(func() {
 				display(as.word, 30).TooltipTruncated().Style(style.SingleLine(true), style.Ellipsis("…"))
 				if as.hasWrapper && len(sv.Accounts) > 0 {
-					ui.Row().Style(style.Gap(12)).Children(func() {
+					ui.Row().Style(style.Gap(12), style.Wrap(true)).Children(func() {
 						for _, acc := range sv.Accounts {
 							col := adaptiveInk.Faint
 							if acc.State == client.AccountActive {

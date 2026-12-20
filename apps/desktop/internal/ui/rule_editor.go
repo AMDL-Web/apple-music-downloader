@@ -200,7 +200,12 @@ func syncConditionForOp(c *outputrule.Condition, listText *string, listDirty *bo
 // scroll position. Rebuild the lists only on structural edits.
 func (a *App) ruleForm(d *ruleSheet) {
 	ui.Column().Style(style.Gap(12)).Children(func() {
-		ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Gap(10), style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Gap(6))
+			}
+			return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
+		})).Children(func() {
 			ruleFieldTitle(locales.RuleName())
 			in := field("rule-name", d.nameSig, locales.RuleName(), false)
 			in.OnChange(func() { d.name = d.nameSig.Peek(); a.ruleFormChanged(d) })
@@ -218,11 +223,19 @@ func (a *App) ruleFormChanged(d *ruleSheet) {
 }
 
 func ruleFieldTitle(text string) {
-	ui.Text(text).Style(style.Width(124), style.NoShrink(true), style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+	ui.Text(text).Style(
+		style.Dynamic(func() style.Attr {
+			if phoneLayout() {
+				return style.Of(style.Width(style.Auto))
+			}
+			return style.Of(style.Width(124), style.NoShrink(true))
+		}),
+		style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"),
+	)
 }
 
 func ruleSection(title string, build func()) {
-	ui.Row().Style(style.Gap(8), style.Height(40), style.Align(style.Center), style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line), style.Padding(8, 0, 0, 0)).Children(func() {
+	ui.Row().Style(style.Gap(8), style.MinHeight(40), style.Wrap(true), style.Align(style.Center), style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line), style.Padding(8, 0, 0, 0)).Children(func() {
 		ui.Text(title).Style(style.FontSize(13), style.FontWeight(650), style.Grow(1))
 		build()
 	})
@@ -255,8 +268,8 @@ func (a *App) ruleConditions(d *ruleSheet) {
 		if c.Op != "" && !slices.Contains(ops, c.Op) {
 			ops = append(slices.Clone(allowedOps), c.Op)
 		}
-		ui.Row().Key(key).Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			ruleSelect(key+"-field", locales.RuleFieldTargetField(), c.Field, outputrule.ConditionFields, ruleConditionLabel, func(v string) {
+		renderFieldSel := func(full bool) ui.Element {
+			el := ruleSelect(key+"-field", locales.RuleFieldTargetField(), c.Field, outputrule.ConditionFields, ruleConditionLabel, func(v string) {
 				prevType := outputrule.ConditionFieldTypes[c.Field]
 				nextType := outputrule.ConditionFieldTypes[v]
 				prevOp := c.Op
@@ -267,13 +280,29 @@ func (a *App) ruleConditions(d *ruleSheet) {
 				}
 				syncConditionForOp(c, &d.condListText[i], &d.condListDirty[i], prevType, prevOp, nextType)
 				a.rebuildRule(d)
-			}).Style(style.Width(205), style.NoShrink(true))
-			ruleSelect(key+"-op", locales.RuleFieldMatchMode(), c.Op, ops, ruleConditionLabel, func(v string) {
+			})
+			if full {
+				el.Style(style.Width(style.Fill), style.MinWidth(0))
+			} else {
+				el.Style(style.Width(205), style.NoShrink(true))
+			}
+			return el
+		}
+		renderOpSel := func(full bool) ui.Element {
+			el := ruleSelect(key+"-op", locales.RuleFieldMatchMode(), c.Op, ops, ruleConditionLabel, func(v string) {
 				prevOp := c.Op
 				c.Op = v
 				syncConditionForOp(c, &d.condListText[i], &d.condListDirty[i], fieldType, prevOp, fieldType)
 				a.rebuildRule(d)
-			}).Style(style.Width(152), style.NoShrink(true))
+			})
+			if full {
+				el.Style(style.Grow(1), style.MinWidth(0))
+			} else {
+				el.Style(style.Width(152), style.NoShrink(true))
+			}
+			return el
+		}
+		renderVal := func() {
 			switch {
 			case isNoValueConditionOp(c.Op):
 				ui.Box().Style(style.Grow(1))
@@ -315,11 +344,34 @@ func (a *App) ruleConditions(d *ruleSheet) {
 					a.ruleFormChanged(d)
 				})
 			}
+		}
+		renderRemove := func() {
 			ruleIcon(key+"-remove", fmt.Sprintf("%s · %s %d", locales.ActionRemove(), locales.RuleConditions(), i+1), icMinus, false, func() {
 				d.conditions = slices.Delete(d.conditions, i, i+1)
 				d.condListText = slices.Delete(d.condListText, i, i+1)
 				d.condListDirty = slices.Delete(d.condListDirty, i, i+1)
 				a.rebuildRule(d)
+			})
+		}
+		ui.DynamicOn(a.isPhone, func(phone bool) {
+			if phone {
+				ui.Column().Key(key).Style(style.Width(style.Fill), style.Padding(8), style.Gap(8), style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
+					renderFieldSel(true)
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						renderOpSel(true)
+						renderRemove()
+					})
+					if !isNoValueConditionOp(c.Op) {
+						renderVal()
+					}
+				})
+				return
+			}
+			ui.Row().Key(key).Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+				renderFieldSel(false)
+				renderOpSel(false)
+				renderVal()
+				renderRemove()
 			})
 		})
 	}
@@ -327,7 +379,13 @@ func (a *App) ruleConditions(d *ruleSheet) {
 
 func ruleIcon(key, title string, ic *ui.SVG, disabled bool, fn func()) {
 	ui.ButtonBase().Key(key).Label(title).Tooltip(title).Disabled(disabled).Style(
-		style.Width(26), style.Height(26), style.Radius(radiusControl),
+		style.Dynamic(func() style.Attr {
+			if phoneLayout() {
+				return style.Of(style.Width(32), style.Height(32))
+			}
+			return style.Of(style.Width(26), style.Height(26))
+		}),
+		style.Radius(radiusControl),
 		style.Align(style.Center), style.Justify(style.Center),
 		style.Cursor(pick(disabled, style.CursorDefault, style.CursorPointer)),
 		style.Opacity(pick[float32](disabled, 0.3, 1)), style.Hover(style.Background(adaptiveInk.Track)),
@@ -426,14 +484,24 @@ func (a *App) ruleMapEntries(d *ruleSheet, index int, prefix string) {
 	syncEntries := func() {
 		d.actions[index].Entries = serializeMapEntries(d.actionMeta[index].entries)
 	}
-	ui.Row().Key(prefix+"-entries").Style(style.Gap(10), style.Align(style.Start)).Children(func() {
-		ui.Box().Style(style.Padding(8, 0, 0, 0), style.NoShrink(true)).Children(func() {
+	ui.Row().Key(prefix+"-entries").Style(style.Gap(10), style.Dynamic(func() style.Attr {
+		if a.isPhone() {
+			return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Gap(6))
+		}
+		return style.Of(style.Direction(style.Horizontal), style.Align(style.Start))
+	})).Children(func() {
+		ui.Box().Style(style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Of()
+			}
+			return style.Of(style.Padding(8, 0, 0, 0), style.NoShrink(true))
+		})).Children(func() {
 			ruleFieldTitle(ruleFieldLabel("entries", "Entries"))
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(8)).Children(func() {
 			for j := range rows {
 				rowKey := fmt.Sprintf("%s-entry-%d", prefix, j)
-				ui.Row().Key(rowKey).Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				renderFrom := func() {
 					fromSig := ui.NewSignal(rows[j].From)
 					fromBox, fromIn := fieldBox(rowKey+"-from", fromSig, locales.RuleEntryFrom(), true)
 					fromBox.Style(style.Shrink(1), style.MinWidth(0))
@@ -442,6 +510,8 @@ func (a *App) ruleMapEntries(d *ruleSheet, index int, prefix string) {
 						syncEntries()
 						a.ruleFormChanged(d)
 					})
+				}
+				renderTo := func() {
 					toSig := ui.NewSignal(rows[j].To)
 					toBox, toIn := fieldBox(rowKey+"-to", toSig, locales.RuleEntryTo(), true)
 					toBox.Style(style.Shrink(1), style.MinWidth(0))
@@ -450,7 +520,9 @@ func (a *App) ruleMapEntries(d *ruleSheet, index int, prefix string) {
 						syncEntries()
 						a.ruleFormChanged(d)
 					})
-					disabled := len(rows) == 1 && rows[j].From == "" && rows[j].To == ""
+				}
+				disabled := len(rows) == 1 && rows[j].From == "" && rows[j].To == ""
+				renderRemove := func() {
 					ruleIcon(rowKey+"-remove", fmt.Sprintf("%s · %s %d", locales.ActionRemove(), locales.RuleFieldEntries(), j+1), icMinus, disabled, func() {
 						if disabled {
 							return
@@ -462,6 +534,23 @@ func (a *App) ruleMapEntries(d *ruleSheet, index int, prefix string) {
 						d.actionMeta[index].entries = next
 						syncEntries()
 						a.rebuildRule(d)
+					})
+				}
+				ui.DynamicOn(a.isPhone, func(phone bool) {
+					if phone {
+						ui.Column().Key(rowKey).Style(style.Width(style.Fill), style.Gap(6), style.Padding(8), style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
+							renderFrom()
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+								renderTo()
+								renderRemove()
+							})
+						})
+						return
+					}
+					ui.Row().Key(rowKey).Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						renderFrom()
+						renderTo()
+						renderRemove()
 					})
 				})
 			}
@@ -519,12 +608,17 @@ func (a *App) ruleActionField(d *ruleSheet, index int, prefix string, p client.R
 		}
 		a.ruleFormChanged(d)
 	}
-	row := ui.Row().Key(key+"-row").Style(style.Gap(10), style.Align(style.Center))
+	row := ui.Row().Key(key+"-row").Style(style.Gap(10), style.Dynamic(func() style.Attr {
+		if a.isPhone() {
+			return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Gap(6))
+		}
+		return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
+	}))
 	if f.ShowWhen != nil {
 		if f.Key == "mode" || f.Key == "on_empty" {
 			row.Style(a.revealMotion())
 		} else {
-			row.Style(style.Height(32))
+			row.Style(style.MinHeight(32))
 			if a.PageMotion {
 				c := ui.Current()
 				row.Style(style.Dynamic(func() style.Attr {
@@ -541,12 +635,14 @@ func (a *App) ruleActionField(d *ruleSheet, index int, prefix string, p client.R
 		ruleFieldTitle(title)
 		switch f.Type {
 		case string(outputrule.FieldMultiChoice):
-			for _, tok := range f.Choices {
-				choiceChip(key+"-"+tok, ruleChoiceLabel(f.Key, tok), func() bool {
-					_ = a.sig.revRuleForm.Get()
-					return multiChoiceHas(params[f.Key], tok)
-				}, func() { update(multiChoiceToggle(params[f.Key], f.Choices, tok)) })
-			}
+			ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				for _, tok := range f.Choices {
+					choiceChip(key+"-"+tok, ruleChoiceLabel(f.Key, tok), func() bool {
+						_ = a.sig.revRuleForm.Get()
+						return multiChoiceHas(params[f.Key], tok)
+					}, func() { update(multiChoiceToggle(params[f.Key], f.Choices, tok)) })
+				}
+			})
 		case string(outputrule.FieldChoice):
 			name := func(v string) string { return ruleChoiceLabel(f.Key, v) }
 			if len(f.Choices) <= 4 {
@@ -563,23 +659,25 @@ func (a *App) ruleActionField(d *ruleSheet, index int, prefix string, p client.R
 					}
 				})
 			} else {
-				ruleSelect(key, title, params[f.Key], f.Choices, name, update).Style(style.Grow(1))
+				ruleSelect(key, title, params[f.Key], f.Choices, name, update).Style(style.Grow(1), style.MinWidth(0))
 			}
 		default:
 			v := ui.NewSignal(params[f.Key])
-			box, in := fieldBox(key, v, f.Placeholder, true)
-			box.Style(style.MinWidth(0), style.Shrink(1))
-			in.Label(title)
-			in.OnChange(func() { update(v.Peek()) })
-			if f.Key == "template" {
-				ruleVariables(key, in, d.actions[index])
-			}
-			if p.ID == outputrule.ProcessorJoin && f.Key == "separator" && !d.joinLimitExpanded(index) {
-				button(buttonPlain, locales.RuleLimitItems(), nil).Key(prefix + "-limit-items").OnClick(func() {
-					d.actionMeta[index].joinExpanded = true
-					a.rebuildRule(d)
-				})
-			}
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true), style.Grow(1), style.MinWidth(0)).Children(func() {
+				box, in := fieldBox(key, v, f.Placeholder, true)
+				box.Style(style.MinWidth(120), style.Shrink(1))
+				in.Label(title)
+				in.OnChange(func() { update(v.Peek()) })
+				if f.Key == "template" {
+					ruleVariables(key, in, d.actions[index])
+				}
+				if p.ID == outputrule.ProcessorJoin && f.Key == "separator" && !d.joinLimitExpanded(index) {
+					button(buttonPlain, locales.RuleLimitItems(), nil).Key(prefix + "-limit-items").OnClick(func() {
+						d.actionMeta[index].joinExpanded = true
+						a.rebuildRule(d)
+					})
+				}
+			})
 		}
 	})
 }

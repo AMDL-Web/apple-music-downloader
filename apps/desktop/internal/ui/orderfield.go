@@ -611,7 +611,13 @@ func (a *App) codecRow(
 		}, func() {
 			moveBtn := func(key, lbl string, ic *ui.SVG, by int, disabledFn func() bool) {
 				b := ui.ButtonBase().Key(key).Label(lbl).Tooltip(lbl).Disabled(disabledFn).DimDisabled(false).Style(
-					s.Width(22), s.Height(22), s.Radius(radiusInner),
+					s.Dynamic(func() s.Attr {
+						if a.isTouch() {
+							return s.Of(s.Width(32), s.Height(32))
+						}
+						return s.Of(s.Width(22), s.Height(22))
+					}),
+					s.Radius(radiusInner),
 					s.Align(s.Center), s.Justify(s.Center),
 					ui.LiveOpacity(func() float32 {
 						if disabledFn() {
@@ -661,7 +667,13 @@ func (a *App) codecRow(
 			return locales.FieldOrderEnable(label)
 		}
 		tog := ui.ButtonBase().Key("toggle-"+v).Label(togLabel).Tooltip(togLabel).Disabled(togDisabled).DimDisabled(false).Style(
-			s.Width(22), s.Height(22), s.Radius(radiusInner),
+			s.Dynamic(func() s.Attr {
+				if a.isTouch() {
+					return s.Of(s.Width(32), s.Height(32))
+				}
+				return s.Of(s.Width(22), s.Height(22))
+			}),
+			s.Radius(radiusInner),
 			s.Align(s.Center), s.Justify(s.Center),
 			ui.LiveOpacity(func() float32 {
 				if togDisabled() {

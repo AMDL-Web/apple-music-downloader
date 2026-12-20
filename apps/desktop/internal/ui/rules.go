@@ -474,7 +474,7 @@ func (a *App) rulesList() {
 		ui.Column().Key("rule-section").Style(style.Gap(10)).Children(func() {
 
 			settingsGroup("rule-list", func() {
-				ui.Row().Key("rule-head-row").Style(style.Gap(12), style.Padding(10, 0), style.MinHeight(46), style.Align(style.Center)).Children(func() {
+				ui.Row().Key("rule-head-row").Style(style.Gap(12), style.Padding(10, 0), style.MinHeight(46), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					ui.Text(locales.RuleSectionIntro()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.Grow(1), style.MinWidth(0), style.Shrink(1))
 					ui.Show(func() bool {
 						_ = a.sig.revRules.Get()
@@ -528,15 +528,17 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 	subMemo := item.Select(func(r *ruleSnap) string { return r.Summary })
 	posMemo := item.Select(func(r *ruleSnap) [2]int { return [2]int{r.Index, r.Total} })
 
-	ui.Row().Key("rule-"+ruleID).Style(style.Height(58), style.Gap(12), style.Align(style.Center)).Children(func() {
+	renderIcon := func() {
 		kind := item.Select(func(r *ruleSnap) string { return r.Kind })
 		ui.DynamicOn(kind.Get, func(k string) {
 			ic, tile := ruleLook(k)
-			ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(tile.Alpha(0.16)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Box().Style(style.Width(30), style.Height(30), style.NoShrink(true), style.Radius(radiusInner), style.Background(tile.Alpha(0.16)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 				ui.Icon(ic).Style(style.FontSize(15), style.TextColor(tile))
 			})
 		})
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(120), style.Gap(3)).Children(func() {
+	}
+	renderTitle := func() {
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 			ui.Text(nameMemo.Get).Style(
 				style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"),
 				style.TextColor(func() style.Color {
@@ -550,6 +552,8 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 				metaText(sub, 11).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
 			})
 		})
+	}
+	renderControls := func() {
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			type moveKey struct {
 				idx, total int
@@ -562,9 +566,13 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 				if mk.total <= 1 {
 					return
 				}
+				moveSize := float32(26)
+				if a.isTouch() {
+					moveSize = 32
+				}
 				moveBtn := func(key, aria string, glyph *ui.SVG, disabled bool, delta int) {
 					b := ui.ButtonBase().Key(key).Label(aria).Disabled(disabled).Style(
-						style.Width(26), style.Height(26), style.Radius(radiusControl),
+						style.Width(moveSize), style.Height(moveSize), style.Radius(radiusControl),
 						style.Align(style.Center), style.Justify(style.Center),
 						style.Cursor(pick(disabled, style.CursorDefault, style.CursorPointer)),
 						style.Opacity(pick[float32](disabled, 0.3, 1)),
@@ -609,6 +617,23 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 				}).Label(locales.AccountMoreActionsFor(curName))
 			})
 		})
+	}
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		if phone {
+			ui.Column().Key("rule-"+ruleID).Style(style.Width(style.Fill), style.Padding(12, 0), style.Gap(8)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+					renderIcon()
+					renderTitle()
+				})
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(renderControls)
+			})
+			return
+		}
+		ui.Row().Key("rule-"+ruleID).Style(style.Height(58), style.Gap(12), style.Align(style.Center)).Children(func() {
+			renderIcon()
+			renderTitle()
+			renderControls()
+		})
 	})
 }
 
@@ -636,14 +661,19 @@ var rulePresets = sync.OnceValue(outputrule.Presets)
 
 func (a *App) rulePresetGrid(pickFn func(id string)) {
 	ui.Column().Style(style.Gap(14)).Children(func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
 			button(buttonPlain, locales.RuleCustom(), icPlus).Key("rule-custom").OnClick(func() { pickFn(customRuleChoice) })
 			button(buttonPlain, locales.RuleImport(), nil).Key("rule-import").OnClick(func() { pickFn(importRuleChoice) })
 			ui.Box().Style(style.Grow(1))
 			a.rulePromptButton()
 		})
 		label(locales.RulePresets())
-		ui.Box().Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8)).Children(func() {
+		ui.Box().Style(style.Columns(func() style.TrackList {
+			if a.isPhone() {
+				return style.Repeat(1, style.Fr(1))
+			}
+			return style.Repeat(2, style.Fr(1))
+		}), style.Gap(8)).Children(func() {
 			for _, p := range rulePresets() {
 				title := rulePresetLabel(p)
 				ic, tile := ruleLook(string(outputrule.KindCleanup))
@@ -897,7 +927,6 @@ func (a *App) ruleDialog() {
 		}
 	})
 	a.dialogBase(a.sig.ruleOpen, func(back, panel ui.Element) {
-		back.Style(style.Padding(24))
 		c := ui.Current()
 		d := a.ruleAsk
 		if d == nil {
@@ -916,8 +945,24 @@ func (a *App) ruleDialog() {
 			return !d.picking && c.Size().Get().Width >= 1110
 		}
 		panel.Key("rule-sheet").Style(
-			style.Width(func() style.Length { return style.Px(pick[float32](wide(), 1060, 700)) }), style.MaxWidth(style.Percent(96)), style.MaxHeight(style.Percent(90)),
-			style.Padding(padCard+4), style.Gap(16),
+			style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(
+						style.Width(style.Fill),
+						style.MaxWidth(style.Percent(100)),
+						style.MaxHeight(style.Percent(92)),
+						style.Padding(16),
+						style.Gap(12),
+					)
+				}
+				return style.Of(
+					style.Width(style.Px(pick[float32](wide(), 1060, 700))),
+					style.MaxWidth(style.Percent(96)),
+					style.MaxHeight(style.Percent(90)),
+					style.Padding(padCard+4),
+					style.Gap(16),
+				)
+			}),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
 			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
@@ -988,12 +1033,17 @@ func (a *App) ruleDialog() {
 				if split {
 					ui.Row().Style(style.Align(style.Stretch), style.Gap(20), style.Height(542), style.MinHeight(0), style.Shrink(1)).Children(render)
 				} else {
-					ui.Column().Style(style.Gap(16), style.Height(542), style.MinHeight(0), style.Shrink(1)).Children(render)
+					ui.Column().Style(style.Gap(16), style.MinHeight(0), style.Shrink(1), style.Dynamic(func() style.Attr {
+						if a.isPhone() {
+							return style.Of(style.Grow(1))
+						}
+						return style.Of(style.Height(542))
+					})).Children(render)
 				}
 			})
 		})
 
-		ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
+		ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
 			ui.Show(func() bool { return !isPicking() }, func() {
 				ui.DynamicOn(func() bool { return validation.Get().empty }, func(empty bool) {
 					buttonOff(buttonPlain, locales.RuleCopyJSON(), nil, empty).OnClick(func() {

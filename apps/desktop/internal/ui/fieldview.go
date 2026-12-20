@@ -274,6 +274,7 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 	}
 	off := a.controlOff(f)
 	wide := f.kind == fieldPath || f.kind == fieldTemplate || f.kind == fieldList
+	compactSwitch := f.kind == fieldSwitch || f.kind == fieldALACBroken
 	row := ui.Column().Key(f.key).Style(
 		style.Gap(10), style.Padding(10, 0), style.MinHeight(settingsRowHeight), style.Justify(style.Center),
 	)
@@ -281,12 +282,22 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 		row.Style(style.Padding(8, 0))
 	}
 	row.Children(func() {
-		line := ui.Row().Style(style.Gap(12), style.Align(style.Center))
+		line := ui.Row().Style(style.Gap(12), style.Dynamic(func() style.Attr {
+			if a.isPhone() && !compactSwitch && !wide {
+				return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Gap(8))
+			}
+			return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
+		}))
 		if f.kind == fieldText || f.kind == fieldToken {
 			line.Style(a.settingsInputColumns())
 		}
 		line.Children(func() {
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2), settingsLabelOpacity(off)).Children(func() {
+			ui.Column().Style(style.MinWidth(0), style.Gap(2), settingsLabelOpacity(off), style.Dynamic(func() style.Attr {
+				if a.isPhone() && !compactSwitch && !wide {
+					return style.Of(style.Grow(0), style.Shrink(0), style.Width(style.Fill))
+				}
+				return style.Of(style.Grow(1), style.Shrink(1))
+			})).Children(func() {
 				help := f.Help()
 				renderProbe := func() {
 					type probeRowKey struct {
@@ -334,8 +345,13 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 						})
 					})
 				}
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					label := ui.Text(f.Label()).Style(style.FontSize(13), style.FontWeight(600), style.NoShrink(true))
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					label := ui.Text(f.Label()).Style(style.FontSize(13), style.FontWeight(600), style.Dynamic(func() style.Attr {
+						if a.isPhone() {
+							return style.Of(style.Shrink(1), style.MinWidth(0))
+						}
+						return style.Of(style.NoShrink(true))
+					}))
 					if child {
 						label.Style(childLabel())
 					}
@@ -739,7 +755,12 @@ func (a *App) selectField(f *configField, off func() bool) {
 	}
 	curSig := ui.NewSignal(ui.Untrack(computeCur))
 	ui.Watch(computeCur, func(v, _ string) { curSig.Set(v) })
-	ui.Column().Style(style.Align(style.End)).Children(func() {
+	ui.Column().Style(style.Dynamic(func() style.Attr {
+		if phoneLayout() {
+			return style.Of(style.Width(style.Fill), style.Align(style.Stretch))
+		}
+		return style.Of(style.Align(style.End))
+	})).Children(func() {
 		trigger := settingsSelect(f.key, f.Label(), width, curSig, choices).Disabled(off)
 		trigger.OnChange(func() {
 			chosen := curSig.Peek()
@@ -779,14 +800,7 @@ func (a *App) pathField(f *configField, off func() bool) {
 	savedFn := func() string {
 		return valueText(a.configVal(f.key))
 	}
-	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		in := a.textField(f, savedFn, 0, off, func(s string) {
-			if f.confirm {
-				a.confirmField(f, s)
-				return
-			}
-			a.Store.SetConfig(f.key, s)
-		})
+	renderActions := func(in *ui.TextInputElement) {
 		if f.kind == fieldTemplate {
 			a.templateVariables(f, in, off)
 		}
@@ -912,6 +926,30 @@ func (a *App) pathField(f *configField, off func() bool) {
 				})
 			}
 		})
+	}
+	renderInput := func() *ui.TextInputElement {
+		return a.textField(f, savedFn, 0, off, func(s string) {
+			if f.confirm {
+				a.confirmField(f, s)
+				return
+			}
+			a.Store.SetConfig(f.key, s)
+		})
+	}
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		if phone {
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Stretch), style.Gap(8)).Children(func() {
+				in := renderInput()
+				ui.Row().Style(style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+					renderActions(in)
+				})
+			})
+			return
+		}
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			in := renderInput()
+			renderActions(in)
+		})
 	})
 	if f.key == "download.temp_dir" {
 		a.storageAdviceCard()
@@ -960,7 +998,7 @@ func (a *App) tokenField(f *configField, off func() bool) {
 			a.Sync()
 		}
 	}
-	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 		_, in := fieldBox(f.key, sig, locales.FieldPasteKey(), true)
 		in.Password(func() bool { return !shown.Get() })
 		in.OnChange(func() {
@@ -1017,7 +1055,7 @@ func (f *configField) withOption(items []string, value string, enabled bool) []s
 // once, in the options' order.
 func (a *App) setField(f *configField, off func() bool) {
 	cf := &a.Store.Config
-	ui.Row().Style(style.Gap(6)).Children(func() {
+	ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 		for _, opt := range f.options {
 			o := opt
 			v := valueText(o.value)
@@ -1089,7 +1127,7 @@ func (a *App) confirmDialog() {
 		if pc.detail != "" {
 			mono(pc.detail, 12).Style(style.TextColor(adaptiveInk.Fg), style.MaxLines(3), style.Ellipsis("…"))
 		}
-		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
 			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				pc.open = false
 				if e.confirm == pc {

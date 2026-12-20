@@ -245,17 +245,18 @@ func (a *App) hookRow(item *ui.Store[hookSnap]) {
 			runs:   runs,
 		}
 	})
-	ui.Row().Key("hook-"+entryName).Style(style.Height(58), style.Gap(12), style.Align(style.Center)).Children(func() {
+	renderIcon := func() {
 		presetKind := "custom"
 		if initE.PresetFound {
 			presetKind = initE.PresetKind
 		}
 		ic, tile := hookLook(presetKind, command)
-		ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(tile.Alpha(0.16)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+		ui.Box().Style(style.Width(30), style.Height(30), style.NoShrink(true), style.Radius(radiusInner), style.Background(tile.Alpha(0.16)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			ui.Icon(ic).Style(style.FontSize(15), style.TextColor(tile))
 		})
-		// The name keeps some room; the chips give way first.
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(120), style.Gap(3)).Children(func() {
+	}
+	renderTitle := func() {
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 			ui.Text(entryName).Style(
 				style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"),
 				style.TextColor(func() style.Color {
@@ -273,28 +274,56 @@ func (a *App) hookRow(item *ui.Store[hookSnap]) {
 				metaText(sk.sub, 11).Style(style.TextColor(sk.col), style.SingleLine(true), style.Ellipsis("…"))
 			})
 		})
-		ui.DynamicOn(chipsMemo.Get, func(ck hookChipsKey) {
-			ui.Row().Style(style.Gap(6), style.Shrink(4), style.MinWidth(0)).Children(func() {
-				// One chip for the events, so a narrow row cuts one label.
-				chip(ck.events, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
-				if ck.types != "" {
-					chip(ck.types, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+	}
+	renderControls := func() {
+		if command {
+			ui.Row().Style(style.Gap(5), style.Align(style.Center)).Label(locales.HookEditedInYAML()).Children(func() {
+				ui.Icon(icLock).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
+				mono("hooks.yaml", 11).Style(style.TextColor(adaptiveInk.Faint))
+			})
+			return
+		}
+		a.webhookControls(entryName, item)
+	}
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		if phone {
+			ui.Column().Key("hook-"+entryName).Style(style.Width(style.Fill), style.Padding(12, 0), style.Gap(8)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+					renderIcon()
+					renderTitle()
+				})
+				ui.DynamicOn(chipsMemo.Get, func(ck hookChipsKey) {
+					ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+						chip(ck.events, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+						if ck.types != "" {
+							chip(ck.types, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+						}
+						if ck.runs != "" {
+							mono(ck.runs, 11).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+						}
+					})
+				})
+				ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Justify(style.End)).Children(renderControls)
+			})
+			return
+		}
+		ui.Row().Key("hook-"+entryName).Style(style.Height(58), style.Gap(12), style.Align(style.Center)).Children(func() {
+			renderIcon()
+			renderTitle()
+			ui.DynamicOn(chipsMemo.Get, func(ck hookChipsKey) {
+				ui.Row().Style(style.Gap(6), style.Shrink(4), style.MinWidth(0)).Children(func() {
+					// One chip for the events, so a narrow row cuts one label.
+					chip(ck.events, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+					if ck.types != "" {
+						chip(ck.types, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+					}
+				})
+				if ck.runs != "" {
+					mono(ck.runs, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 				}
 			})
-			if ck.runs != "" {
-				mono(ck.runs, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
-			}
-		})
-		// One width for either kind of row, so the chips end in a line.
-		ui.Row().Style(style.Width(hookControls), style.Gap(10), style.Align(style.Center), style.Justify(style.End)).Children(func() {
-			if command {
-				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Label(locales.HookEditedInYAML()).Children(func() {
-					ui.Icon(icLock).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
-					mono("hooks.yaml", 11).Style(style.TextColor(adaptiveInk.Faint))
-				})
-				return
-			}
-			a.webhookControls(entryName, item)
+			// One width for either kind of row, so the chips end in a line.
+			ui.Row().Style(style.Width(hookControls), style.Gap(10), style.Align(style.Center), style.Justify(style.End)).Children(renderControls)
 		})
 	})
 }
@@ -414,7 +443,12 @@ func (a *App) presetGrid(pick func(id string)) {
 					// split into two columns so a group does not leave a lone
 					// trailing button (e.g. 2+2 instead of 3+1).
 					cols := presetGridCols(countPresets(a.Store.Server.HookPresets, g.kind))
-					ui.Box().Style(style.Columns(style.Repeat(cols, style.Fr(1))), style.Gap(8)).Children(func() {
+					ui.Box().Style(style.Columns(func() style.TrackList {
+						if a.isPhone() || a.settingsWidth() < 500 {
+							return style.Repeat(1, style.Fr(1))
+						}
+						return style.Repeat(cols, style.Fr(1))
+					}), style.Gap(8)).Children(func() {
 						for _, p := range a.Store.Server.HookPresets {
 							if p.Kind != g.kind {
 								continue
@@ -612,7 +646,6 @@ func (a *App) hookDialog() {
 		}
 	})
 	a.dialogBase(a.sig.hookOpen, func(back, panel ui.Element) {
-		back.Style(style.Padding(24))
 		c := ui.Current()
 		d := a.hookAsk
 		if d == nil {
@@ -627,7 +660,12 @@ func (a *App) hookDialog() {
 		})
 		d.ensureSignals()
 		panel.Key("hook-sheet").Style(
-			style.Width(480), style.Padding(padCard+4), style.Gap(18),
+			style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(style.Width(style.Fill), style.Padding(16), style.Gap(14))
+				}
+				return style.Of(style.Width(480), style.Padding(padCard+4), style.Gap(18))
+			}),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
 			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
@@ -669,17 +707,19 @@ func (a *App) hookDialog() {
 				return a.hookSheetTitle(d)
 			}).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 		})
-		ui.DynamicOn(func() hookBodyKey {
-			picking := isPicking()
-			return hookBodyKey{picking: picking, editing: d.editing, preset: d.preset, replace: d.replace}
-		}, func(bk hookBodyKey) {
-			if bk.picking {
-				a.presetGrid(func(id string) { a.choosePreset(d, id) })
-			} else {
-				a.hookForm(d)
-			}
+		ui.ScrollView().Key("hook-sheet-scroll").Style(style.Shrink(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			ui.DynamicOn(func() hookBodyKey {
+				picking := isPicking()
+				return hookBodyKey{picking: picking, editing: d.editing, preset: d.preset, replace: d.replace}
+			}, func(bk hookBodyKey) {
+				if bk.picking {
+					a.presetGrid(func(id string) { a.choosePreset(d, id) })
+				} else {
+					a.hookForm(d)
+				}
+			})
 		})
-		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.NoShrink(true), style.Padding(2, 0, 0, 0)).Children(func() {
 			// The reason a save failed sits beside the buttons, so it
 			// grows nothing.
 			ui.Text(func() string {

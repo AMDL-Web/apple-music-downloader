@@ -38,9 +38,7 @@ func (a *App) migrationSettingsRow(toolID string) {
 		idleIcon = icNote
 	}
 
-	ui.Row().Key("settings-migration-"+toolID).Style(
-		style.MinHeight(60), style.Padding(10, 0), style.Gap(14), style.Align(style.Center),
-	).Children(func() {
+	renderIcon := func() {
 		ui.DynamicOn(func() string {
 			_ = a.sig.revServer.Get()
 			if t := a.upgradeTool(toolID); t != nil {
@@ -74,7 +72,8 @@ func (a *App) migrationSettingsRow(toolID string) {
 				}
 			})
 		})
-
+	}
+	renderText := func(wrap bool) {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
@@ -82,16 +81,17 @@ func (a *App) migrationSettingsRow(toolID string) {
 					return locales.UpgradeTagTitle() + " · " + locales.UpgradeTagOptional()
 				}
 				return title
-			}).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+			}).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(!wrap), style.Ellipsis("…"))
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
 				if t := a.upgradeTool(toolID); toolID == client.UpgradeToolFaststartM4A && t != nil && t.Probe == nil && t.State == client.UpgradeStateIdle && a.supportsTagPadding() && a.alreadyOfferedFaststart() {
 					return locales.UpgradeFaststartCompareNewCaption()
 				}
 				return a.toolSubText(toolID)
-			}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+			}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(!wrap), style.Ellipsis("…"), style.LineHeight(1.4))
 		})
-
+	}
+	renderStat := func() {
 		ui.Show(func() bool {
 			_ = a.sig.revServer.Get()
 			return a.toolStatText(toolID) != ""
@@ -108,7 +108,8 @@ func (a *App) migrationSettingsRow(toolID string) {
 				}),
 			)
 		})
-
+	}
+	renderAction := func() {
 		ui.DynamicOn(func() bool {
 			_ = a.sig.revServer.Get()
 			t := a.upgradeTool(toolID)
@@ -121,6 +122,33 @@ func (a *App) migrationSettingsRow(toolID string) {
 			buttonRoom(buttonPlain, lbl, room, nil, false).Style(style.NoShrink(true)).OnClick(func() {
 				a.OpenUpgradeToolGuide(toolID, false)
 			})
+		})
+	}
+
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		if phone {
+			ui.Column().Key("settings-migration-"+toolID).Style(
+				style.Width(style.Fill), style.Padding(12, 0), style.Gap(10),
+			).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Start)).Children(func() {
+					renderIcon()
+					renderText(true)
+				})
+				ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+					renderStat()
+					ui.Spacer()
+					renderAction()
+				})
+			})
+			return
+		}
+		ui.Row().Key("settings-migration-"+toolID).Style(
+			style.MinHeight(60), style.Padding(10, 0), style.Gap(14), style.Align(style.Center),
+		).Children(func() {
+			renderIcon()
+			renderText(false)
+			renderStat()
+			renderAction()
 		})
 	})
 }

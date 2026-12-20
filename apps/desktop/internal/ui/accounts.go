@@ -160,14 +160,16 @@ func (a *App) accountList(canToggleAdd func() bool) {
 							})
 						})
 					})
-					ui.Spacer()
-					for _, h := range []struct{ title, tip string }{
-						{locales.AccountLibrarySync(), locales.AccountLibrarySyncTip()},
-						{locales.AccountAppleLibrary(), locales.AccountAppleLibraryTip()},
-					} {
-						ui.Text(h.title).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.Width(accountSwitchWidth), style.TextAlign(style.Center), style.SingleLine(true)).Tooltip(h.tip)
-					}
-					ui.Box().Style(style.Width(28), style.Height(28))
+					ui.Show(func() bool { return !a.isPhone() }, func() {
+						ui.Spacer()
+						for _, h := range []struct{ title, tip string }{
+							{locales.AccountLibrarySync(), locales.AccountLibrarySyncTip()},
+							{locales.AccountAppleLibrary(), locales.AccountAppleLibraryTip()},
+						} {
+							ui.Text(h.title).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.Width(accountSwitchWidth), style.TextAlign(style.Center), style.SingleLine(true)).Tooltip(h.tip)
+						}
+						ui.Box().Style(style.Width(28), style.Height(28))
+					})
 				})
 				// Reconcile flat account snapshots into a bounded ui.Store so
 				// toggling LibrarySync/AppleLibrary updates only that row's
@@ -363,22 +365,7 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 	})
 	reloginMemo := item.Select(func(acc *accountSnap) bool { return acc.Enabled && acc.NeedsLogin })
 
-	ui.Row().Key("account-"+id).Style(style.Height(52), style.Gap(12), style.Align(style.Center)).Children(func() {
-		statusFn := func() (dot style.Color, state string, fg style.Color) {
-			st := statusKeyMemo.Get()
-			dot, state, fg = adaptiveInk.OK, locales.AccountStatusActive(), adaptiveInk.Fg
-			switch {
-			case st.state != client.AccountActive:
-				dot, state, fg = adaptiveInk.Faint, locales.AccountStatusMissing(), adaptiveInk.Muted
-			case !st.enabled:
-				dot, state, fg = adaptiveInk.Faint, locales.AccountStatusDisabled(), adaptiveInk.Muted
-			case st.deviceLimitReached:
-				dot, state = adaptiveInk.Warn, locales.AccountStatusDeviceLimit()
-			case st.needsLogin:
-				dot, state = adaptiveInk.Warn, locales.AccountStatusNeedsLogin()
-			}
-			return dot, state, fg
-		}
+	renderStatusDot := func(statusFn func() (style.Color, string, style.Color)) {
 		stateText := func() string {
 			_, st, _ := statusFn()
 			return st
@@ -390,7 +377,9 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 				return dot
 			}),
 		)
-		ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+	}
+	renderIdentity := func(statusFn func() (style.Color, string, style.Color), wrap bool) {
+		ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center), style.Wrap(wrap)).Children(func() {
 			ui.Text(labelMemo.Get).Style(
 				style.FontSize(13), style.FontWeight(600),
 				style.TextColor(func() style.Color {
@@ -457,56 +446,58 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 				})
 			})
 		})
-		subOpacity := ui.LiveOpacity(func() float32 {
-			if subDisabled() {
-				return 0.35
-			}
-			return 1
-		})
-		subCursor := style.Cursor(func() style.CursorShape {
-			if subDisabled() {
-				return style.CursorDefault
-			}
-			return style.CursorPointer
-		})
-		ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center), subOpacity).Children(func() {
-			toggle("sync-"+id, syncSig, locales.AccountLibrarySyncFor(accountSnapLabel(initAcc))).
-				Label(func() string {
-					return locales.AccountLibrarySyncFor(labelMemo.Get())
-				}).
-				Disabled(subDisabled).
-				Style(subCursor).
-				OnChange(func() {
-					if subDisabled() {
-						syncSig.Set(false)
-						return
-					}
-					next := syncSig.Peek()
-					if next && a.shouldGuideAccountLibrarySync(id) {
-						syncSig.Set(false)
-						a.openSyncGuide(syncGuideFromAccount, id)
-						return
-					}
-					s.SetAccountLibrarySync(id, next)
-					a.Sync()
-				})
-		})
-		ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center), subOpacity).Children(func() {
-			toggle("apple-"+id, appleSig, locales.AccountAppleLibraryFor(accountSnapLabel(initAcc))).
-				Label(func() string {
-					return locales.AccountAppleLibraryFor(labelMemo.Get())
-				}).
-				Disabled(subDisabled).
-				Style(subCursor).
-				OnChange(func() {
-					if subDisabled() {
-						appleSig.Set(false)
-						return
-					}
-					s.SetAccountAppleLibrary(id, appleSig.Peek())
-					a.Sync()
-				})
-		})
+	}
+	subOpacity := ui.LiveOpacity(func() float32 {
+		if subDisabled() {
+			return 0.35
+		}
+		return 1
+	})
+	subCursor := style.Cursor(func() style.CursorShape {
+		if subDisabled() {
+			return style.CursorDefault
+		}
+		return style.CursorPointer
+	})
+	renderSyncToggle := func() {
+		toggle("sync-"+id, syncSig, locales.AccountLibrarySyncFor(accountSnapLabel(initAcc))).
+			Label(func() string {
+				return locales.AccountLibrarySyncFor(labelMemo.Get())
+			}).
+			Disabled(subDisabled).
+			Style(subCursor).
+			OnChange(func() {
+				if subDisabled() {
+					syncSig.Set(false)
+					return
+				}
+				next := syncSig.Peek()
+				if next && a.shouldGuideAccountLibrarySync(id) {
+					syncSig.Set(false)
+					a.openSyncGuide(syncGuideFromAccount, id)
+					return
+				}
+				s.SetAccountLibrarySync(id, next)
+				a.Sync()
+			})
+	}
+	renderAppleToggle := func() {
+		toggle("apple-"+id, appleSig, locales.AccountAppleLibraryFor(accountSnapLabel(initAcc))).
+			Label(func() string {
+				return locales.AccountAppleLibraryFor(labelMemo.Get())
+			}).
+			Disabled(subDisabled).
+			Style(subCursor).
+			OnChange(func() {
+				if subDisabled() {
+					appleSig.Set(false)
+					return
+				}
+				s.SetAccountAppleLibrary(id, appleSig.Peek())
+				a.Sync()
+			})
+	}
+	renderMore := func() {
 		moreIconButton("more-"+id, func(m *ui.Menu) {
 			acc := item.Peek()
 			name := accountSnapLabel(acc)
@@ -545,6 +536,58 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 			})
 		}).Label(func() string {
 			return locales.AccountMoreActionsFor(labelMemo.Get())
+		})
+	}
+	statusFn := func() (dot style.Color, state string, fg style.Color) {
+		st := statusKeyMemo.Get()
+		dot, state, fg = adaptiveInk.OK, locales.AccountStatusActive(), adaptiveInk.Fg
+		switch {
+		case st.state != client.AccountActive:
+			dot, state, fg = adaptiveInk.Faint, locales.AccountStatusMissing(), adaptiveInk.Muted
+		case !st.enabled:
+			dot, state, fg = adaptiveInk.Faint, locales.AccountStatusDisabled(), adaptiveInk.Muted
+		case st.deviceLimitReached:
+			dot, state = adaptiveInk.Warn, locales.AccountStatusDeviceLimit()
+		case st.needsLogin:
+			dot, state = adaptiveInk.Warn, locales.AccountStatusNeedsLogin()
+		}
+		return dot, state, fg
+	}
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		if phone {
+			ui.Column().Key("account-"+id).Style(style.Width(style.Fill), style.Padding(12, 0), style.Gap(10)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+					renderStatusDot(statusFn)
+					renderIdentity(statusFn, true)
+					renderMore()
+				})
+				ui.Box().Style(style.Width(style.Fill), style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(10), subOpacity).Children(func() {
+					ui.Row().Style(
+						style.MinHeight(40), style.Padding(0, 10), style.Gap(8),
+						style.Radius(radiusControl), style.Background(adaptiveInk.Raise2),
+						style.Align(style.Center), style.Justify(style.SpaceBetween), style.MinWidth(0),
+					).Children(func() {
+						ui.Text(locales.AccountLibrarySync()).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+						renderSyncToggle()
+					})
+					ui.Row().Style(
+						style.MinHeight(40), style.Padding(0, 10), style.Gap(8),
+						style.Radius(radiusControl), style.Background(adaptiveInk.Raise2),
+						style.Align(style.Center), style.Justify(style.SpaceBetween), style.MinWidth(0),
+					).Children(func() {
+						ui.Text(locales.AccountAppleLibrary()).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+						renderAppleToggle()
+					})
+				})
+			})
+			return
+		}
+		ui.Row().Key("account-"+id).Style(style.Height(52), style.Gap(12), style.Align(style.Center)).Children(func() {
+			renderStatusDot(statusFn)
+			renderIdentity(statusFn, false)
+			ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center), subOpacity).Children(renderSyncToggle)
+			ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center), subOpacity).Children(renderAppleToggle)
+			renderMore()
 		})
 	})
 }
@@ -632,22 +675,36 @@ func (a *App) syncAccounts() {
 		settingsGroup("sync-accounts", func() {
 			for _, entry := range shown {
 				e := entry
-				ui.Row().Key("sync-"+e.AccountID).Style(style.Height(48), style.Gap(12), style.Align(style.Center)).Children(func() {
-					ui.Text(syncLabel(e)).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+				ui.DynamicOn(a.isPhone, func(phone bool) {
 					col := adaptiveInk.Muted
 					if e.LastError != "" {
 						col = adaptiveInk.Bad
 					}
-					ui.Text(syncText(e)).Style(style.FontSize(12), style.TextColor(col), style.Grow(1), style.Basis(0), style.MinWidth(0), style.TextAlign(style.End), style.SingleLine(true), style.Ellipsis("…"))
-					// Every row keeps the button's room, so the lines end in a
-					// column.
 					anchored := e.AnchorSize > 0
-					b := buttonOff(buttonGhost, locales.ActionStartOverEllipsis(), nil, !anchored).Label(locales.AccountStartOverFor(syncLabel(e)))
-					if !anchored {
-						b.Style(style.Invisible(true))
-					} else {
-						b.OnClick(func() { startOver(e) })
+					if phone {
+						ui.Column().Key("sync-"+e.AccountID).Style(style.Width(style.Fill), style.Padding(10, 0), style.Gap(6)).Children(func() {
+							ui.Text(syncLabel(e)).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+							ui.Text(syncText(e)).Style(style.FontSize(12), style.TextColor(col), style.LineHeight(1.4))
+							if anchored {
+								ui.Row().Style(style.Justify(style.End)).Children(func() {
+									button(buttonGhost, locales.ActionStartOverEllipsis(), nil).Label(locales.AccountStartOverFor(syncLabel(e))).OnClick(func() { startOver(e) })
+								})
+							}
+						})
+						return
 					}
+					ui.Row().Key("sync-"+e.AccountID).Style(style.Height(48), style.Gap(12), style.Align(style.Center)).Children(func() {
+						ui.Text(syncLabel(e)).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+						ui.Text(syncText(e)).Style(style.FontSize(12), style.TextColor(col), style.Grow(1), style.Basis(0), style.MinWidth(0), style.TextAlign(style.End), style.SingleLine(true), style.Ellipsis("…"))
+						// Every row keeps the button's room, so the lines end in a
+						// column.
+						b := buttonOff(buttonGhost, locales.ActionStartOverEllipsis(), nil, !anchored).Label(locales.AccountStartOverFor(syncLabel(e)))
+						if !anchored {
+							b.Style(style.Invisible(true))
+						} else {
+							b.OnClick(func() { startOver(e) })
+						}
+					})
 				})
 			}
 		})

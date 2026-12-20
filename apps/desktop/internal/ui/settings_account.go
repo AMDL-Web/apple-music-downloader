@@ -258,7 +258,12 @@ func (a *App) credentials(another bool) {
 	if !another {
 		ui.Text(locales.AccountLoginPrompt()).Style(style.FontSize(13), style.FontWeight(600))
 	}
-	ui.Row().Style(style.Gap(8)).Children(func() {
+	ui.Row().Style(style.Gap(8), style.Dynamic(func() style.Attr {
+		if a.isPhone() {
+			return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Width(style.Fill))
+		}
+		return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
+	})).Children(func() {
 		user := field("apple-id", f.userSig, locales.AccountAppleID(), false)
 		user.OnChange(func() {
 			f.user = f.userSig.Peek()
@@ -275,24 +280,31 @@ func (a *App) credentials(another bool) {
 		// When adding another account inside account-list, the header button
 		// already switched to "Cancel sign-in", so only show the inline Cancel
 		// button for an in-flight slow request on the standalone first-login card.
-		ui.Show(func() bool {
-			return waitFn() && !another
-		}, func() {
-			button(buttonGhost, locales.ActionCancel(), nil).Style(style.Height(32)).OnClick(func() {
-				if l.Busy {
-					a.Store.CancelLogin()
-				}
-				a.Sync()
-			})
-		})
-		ui.DynamicOn(waitFn, func(wait bool) {
-			text := locales.ActionLogIn()
-			if wait {
-				text = locales.ActionLoggingIn()
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Of(style.Justify(style.End))
 			}
-			buttonRooms(buttonPrimary, text, nil, false, locales.ActionLogIn(), locales.ActionLoggingIn()).Disabled(func() bool {
-				return f.userSig.Get() == "" || f.passSig.Get() == "" || waitFn()
-			}).Style(style.Height(32)).OnClick(submit)
+			return style.Of(style.NoShrink(true))
+		})).Children(func() {
+			ui.Show(func() bool {
+				return waitFn() && !another
+			}, func() {
+				button(buttonGhost, locales.ActionCancel(), nil).Style(style.Height(32)).OnClick(func() {
+					if l.Busy {
+						a.Store.CancelLogin()
+					}
+					a.Sync()
+				})
+			})
+			ui.DynamicOn(waitFn, func(wait bool) {
+				text := locales.ActionLogIn()
+				if wait {
+					text = locales.ActionLoggingIn()
+				}
+				buttonRooms(buttonPrimary, text, nil, false, locales.ActionLogIn(), locales.ActionLoggingIn()).Disabled(func() bool {
+					return f.userSig.Get() == "" || f.passSig.Get() == "" || waitFn()
+				}).Style(style.Height(32)).OnClick(submit)
+			})
 		})
 	})
 }
@@ -316,9 +328,14 @@ func (a *App) codeStep() {
 		a.Sync()
 	}
 	ui.Text(locales.AccountCodePrompt()).Style(style.FontSize(13), style.FontWeight(600))
-	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 		box, in := fieldBox("code", f.codeSig, locales.AccountSixDigitCode(), true)
-		box.Style(style.Grow(0), style.Width(160))
+		box.Style(style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Of(style.Grow(1), style.Width(style.Fill), style.MaxWidth(style.Percent(100)), style.MinWidth(120))
+			}
+			return style.Of(style.Grow(0), style.Width(160))
+		}))
 		in.OnChange(func() {
 			f.code = f.codeSig.Peek()
 			a.Sync()
@@ -412,7 +429,7 @@ func (a *App) logoutDialog() {
 				a.Sync()
 			}).OnSubmit(submit)
 		}
-		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
 			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				f.logoutOpen = false
 				f.logoutOpenSig.Set(false)
@@ -479,7 +496,7 @@ func (a *App) deviceSlotsDialog() {
 					})
 				})
 			}
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
 				if ds.ReauthRequired {
 					appleID := ds.AppleID
 					button(buttonPrimary, locales.AccountReauthAction(), nil).OnClick(func() {
@@ -535,11 +552,17 @@ func (a *App) deviceSlotRow(sl client.DeviceSlot, removingGUID string) {
 		meta = append(meta, sl.GUID)
 	}
 	ui.Row().Key("slot-"+sl.GUID).Style(
-		style.Padding(8, 10), style.Gap(10), style.Align(style.Center),
+		style.Padding(8, 10), style.Gap(10),
+		style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch))
+			}
+			return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
+		}),
 		style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 				if sl.IsCurrentDevice {
 					chip(locales.AccountDeviceCurrent(), adaptiveInk.OK).Style(style.NoShrink(true))

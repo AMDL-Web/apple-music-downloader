@@ -90,13 +90,18 @@ func (a *App) demoSettings(d *BrowserDemo) {
 			}
 			return locales.DemoWispHelp()
 		}, func() {
-			ui.Row().Style(style.Width(250)).Children(func() {
+			ui.Row().Style(style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(style.Width(style.Fill))
+				}
+				return style.Of(style.Width(250))
+			})).Children(func() {
 				in := field("demo-wisp", f.demoWisp, "wss://wisp.amdl.dev/wisp/", true)
 				in.Label(locales.DemoWisp())
 				in.OnChange(edited)
 			})
 		})
-		ui.Row().Style(style.Height(settingsRowHeight), style.Align(style.Center), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.MinHeight(settingsRowHeight), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 			button(buttonPlain, locales.DemoWelcome(), nil).OnClick(d.Welcome)
 			button(buttonPlain, locales.DemoClear(), nil).OnClick(d.Clear)
 			ui.Box().Style(style.Grow(1))
@@ -154,14 +159,25 @@ func (a *App) connectionSettings() {
 		return d.Mode
 	}))
 
-	ui.Row().Style(style.Gap(14)).Children(func() {
+	ui.Row().Style(style.Gap(14), style.Dynamic(func() style.Attr {
+		if a.isPhone() {
+			return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Width(style.Fill))
+		}
+		return style.Of(style.Direction(style.Horizontal), style.Align(style.Stretch))
+	})).Children(func() {
 		modeCard := func(m mode.Kind, ic *ui.SVG, title string) {
 			off := a.Demo && m == mode.Standalone
 			isOn := func() bool {
 				return modeSel.Is(m)
 			}
 			attrs := []style.Attr{
-				style.Grow(1), style.Basis(0), style.Padding(padCard), style.Gap(8),
+				style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						return style.Of(style.Width(style.Fill), style.Grow(0), style.Basis(style.Auto))
+					}
+					return style.Of(style.Grow(1), style.Basis(0))
+				}),
+				style.Padding(padCard), style.Gap(8),
 				style.Radius(radiusTile), style.BorderWidth(1.5), style.Background(adaptiveInk.Raise),
 				style.Direction(style.Vertical), style.Align(style.Start), style.Justify(style.Start),
 				style.BorderColor(style.Transparent),
@@ -239,7 +255,12 @@ func (a *App) connectionSettings() {
 					ui.Text(locales.SettingsServerAddress()).Style(style.FontSize(13), style.FontWeight(600))
 					ui.Text(locales.SettingsApplyNote()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
 				})
-				ui.Row().Style(style.Gap(8)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Width(style.Fill))
+					}
+					return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
+				})).Children(func() {
 					in := field("addr-remote", f.remoteURLSig, "https://amdl.example.com", true)
 					in.Label(locales.SettingsServerAddress())
 					in.OnChange(func() {
@@ -247,28 +268,35 @@ func (a *App) connectionSettings() {
 						f.checks = nil
 						a.Sync()
 					})
-					ui.DynamicOn(slowFn, func(slow bool) {
-						text := locales.ActionTestConnection()
-						if slow {
-							text = locales.ActionTesting()
+					ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Dynamic(func() style.Attr {
+						if a.isPhone() {
+							return style.Of(style.Justify(style.End))
 						}
-						buttonRooms(buttonPlain, text, nil, false, locales.ActionTestConnection(), locales.ActionTesting()).Disabled(func() bool {
-							return slowFn() || f.remoteURLSig.Get() == ""
-						}).OnClick(func() {
-							addr := f.remoteURLSig.Peek()
-							if !f.testing && addr != "" {
-								a.runTest(addr, c.Now())
+						return style.Of(style.NoShrink(true))
+					})).Children(func() {
+						ui.DynamicOn(slowFn, func(slow bool) {
+							text := locales.ActionTestConnection()
+							if slow {
+								text = locales.ActionTesting()
 							}
+							buttonRooms(buttonPlain, text, nil, false, locales.ActionTestConnection(), locales.ActionTesting()).Disabled(func() bool {
+								return slowFn() || f.remoteURLSig.Get() == ""
+							}).OnClick(func() {
+								addr := f.remoteURLSig.Peek()
+								if !f.testing && addr != "" {
+									a.runTest(addr, c.Now())
+								}
+							})
 						})
-					})
-					button(buttonPrimary, locales.ActionApply(), nil).Disabled(func() bool {
-						return !changed()
-					}).OnClick(func() {
-						d.RemoteURL = f.remoteURLSig.Peek()
-						next := a.Settings
-						next.RemoteURL = d.RemoteURL
-						a.Act.ApplySettings(next)
-						a.Sync()
+						button(buttonPrimary, locales.ActionApply(), nil).Disabled(func() bool {
+							return !changed()
+						}).OnClick(func() {
+							d.RemoteURL = f.remoteURLSig.Peek()
+							next := a.Settings
+							next.RemoteURL = d.RemoteURL
+							a.Act.ApplySettings(next)
+							a.Sync()
+						})
 					})
 				})
 				ui.Show(func() bool {
@@ -498,7 +526,12 @@ func (a *App) fontSettingRow() {
 			settingsRow(locales.SettingsFontLabel(), func() string {
 				return fontPackHelpCopy(readStatus())
 			}, func() {
-				ui.Row().Style(style.Gap(8), style.MinHeight(32), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.MinHeight(32), style.Align(style.Center), style.Wrap(true), style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						return style.Of(style.Width(style.Fill))
+					}
+					return style.Of(style.NoShrink(true))
+				})).Children(func() {
 					ui.DynamicOn(readKey, func(k fontRowKey) {
 						if k.state == fontpack.StateReady {
 							track := settingsSegments("ui-font", fontSig, []string{locales.SettingsFontSystem(), locales.SettingsFontPlex()})
@@ -724,16 +757,39 @@ func (a *App) cliSettingRow() {
 	ui.Column().Key("cli-install-row").Children(func() {
 		ui.DynamicOn(readKey, func(k cliRowKey) {
 			helpText, warnTone := cliStatusCopy(k.state, k.reason, k.target, k.active, k.pathDir)
-			ui.Row().Style(style.Gap(12), style.MinHeight(settingsHelpHeight), style.Align(style.Center)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+			ui.Row().Style(style.Gap(12), style.MinHeight(settingsHelpHeight), style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Padding(10, 0), style.Gap(8))
+				}
+				return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
+			})).Children(func() {
+				ui.Column().Style(style.MinWidth(0), style.Gap(3), style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						return style.Of(style.Grow(0), style.Shrink(0), style.Width(style.Fill))
+					}
+					return style.Of(style.Grow(1), style.Shrink(1))
+				})).Children(func() {
 					ui.Text(locales.SettingsCLITitle()).Style(style.FontSize(13), style.FontWeight(600))
 					helpColor := adaptiveInk.Muted
 					if warnTone {
 						helpColor = adaptiveInk.Warn
 					}
-					ui.Text(helpText).Tooltip(helpText).Style(style.FontSize(12), style.TextColor(helpColor), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+					ui.Text(helpText).Tooltip(helpText).Style(
+						style.FontSize(12), style.TextColor(helpColor), style.LineHeight(1.45),
+						style.Dynamic(func() style.Attr {
+							if a.isPhone() {
+								return style.Of(style.SingleLine(false))
+							}
+							return style.Of(style.SingleLine(true), style.Ellipsis("…"))
+						}),
+					)
 				})
-				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true), style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						return style.Of(style.Width(style.Fill))
+					}
+					return style.Of(style.NoShrink(true))
+				})).Children(func() {
 					if k.state == cliinstall.StateNeedsPath && k.pathDir != "" {
 						copyLabel := locales.SettingsCLICopyPath()
 						if k.copied {

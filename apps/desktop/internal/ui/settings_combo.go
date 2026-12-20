@@ -78,7 +78,13 @@ func (a *App) editableSelect(f *configField, off func() bool) {
 	}
 	text := ui.NewSignal(ui.Untrack(shown))
 	box := ui.Row().Style(
-		style.Width(settingsChoiceWidth), style.Height(32), style.NoShrink(true),
+		style.Dynamic(func() style.Attr {
+			if phoneLayout() {
+				return style.Of(style.Width(style.Fill), style.MaxWidth(style.Percent(100)), style.MinWidth(0), style.Shrink(1))
+			}
+			return style.Of(style.Width(settingsChoiceWidth), style.NoShrink(true))
+		}),
+		style.Height(32),
 		style.Align(style.Center), style.Radius(radiusControl),
 		style.Background(adaptiveInk.Raise2), style.BorderWidth(1),
 		style.BorderColor(func() style.Color {
@@ -195,7 +201,13 @@ func (a *App) editableSelect(f *configField, off func() bool) {
 		}
 	})
 	sel.Popup(func(panel ui.Element) {
-		settingsSelectPanel(panel, settingsChoiceWidth)
+		panelW := float32(settingsChoiceWidth)
+		if phoneLayout() {
+			if bw := box.LayoutBounds().W; bw > 0 {
+				panelW = bw
+			}
+		}
+		settingsSelectPanel(panel, panelW)
 		// The menu anchors to the arrow inside the one-pixel field border.
 		panel.Style(style.Translate(settingsMenuInset+1, 0))
 		for i, o := range f.options {

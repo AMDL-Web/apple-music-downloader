@@ -260,14 +260,31 @@ func (a *App) playbackCache() {
 			}
 			return format.Bytes(d.CacheBytes) + " · " + locales.PlayerCacheHelp()
 		}, func() {
-			button(buttonPlain, locales.ActionClear(), nil).Key("player-clear").Disabled(func() bool {
-				d := p.Details.Get()
-				return p.Inspecting.Get() || d == nil || d.CacheBytes == 0 && !d.CacheError
-			}).OnClick(func() { p.Inspect("clear") })
+			clearBtn := func() {
+				button(buttonPlain, locales.ActionClear(), nil).Key("player-clear").Disabled(func() bool {
+					d := p.Details.Get()
+					return p.Inspecting.Get() || d == nil || d.CacheBytes == 0 && !d.CacheError
+				}).OnClick(func() { p.Inspect("clear") })
+			}
 			limit := a.Settings.AudioPreferences.Normalized().CacheMiB
-			a.playbackChoice("cache", locales.PlayerCache(), strconv.Itoa(limit), []settingsChoice{
+			choices := []settingsChoice{
 				{"-1", locales.PlayerOff()}, {"512", "512 MiB"}, {"1024", "1 GiB"}, {"2048", "2 GiB"}, {"5120", "5 GiB"}, {"10240", "10 GiB"},
-			}, func(s *mode.Settings, v string) { s.CacheMiB, _ = strconv.Atoi(v) })
+			}
+			ui.DynamicOn(a.isPhone, func(phone bool) {
+				if phone {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+						clearBtn()
+						value := ui.NewSignal(strconv.Itoa(limit))
+						settingsSelect("player-cache", locales.PlayerCache(), -2, value, choices).OnChange(func() {
+							a.changePlayback(func(next *mode.Settings) { next.CacheMiB, _ = strconv.Atoi(value.Peek()) })
+						})
+					})
+					return
+				}
+				clearBtn()
+				a.playbackChoice("cache", locales.PlayerCache(), strconv.Itoa(limit), choices,
+					func(s *mode.Settings, v string) { s.CacheMiB, _ = strconv.Atoi(v) })
+			})
 		})
 	})
 }
