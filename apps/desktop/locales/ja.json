@@ -1450,5 +1450,18 @@
   "ruleDuplicateEntry": "操作 {index} に重複キーがあります: {key}",
   "ruleListJSONOnly": "セミコロンや前後空白を含むため JSON で編集",
   "settingsRequiresLocalAccount": "ローカルアカウントが必要です。",
-  "fieldLocalAccountOnly": "ローカルアカウント限定"
+  "fieldLocalAccountOnly": "ローカルアカウント限定",
+  "settingsPortableConfigTitle": "ポータブル設定",
+  "settingsPortableConfigHelp": "設定を移行します（ローカルパスと認証情報は除外）",
+  "actionExportConfig": "エクスポート",
+  "actionExportingConfig": "エクスポート中…",
+  "actionImportConfig": "インポート",
+  "actionImportingConfig": "インポート中…",
+  "dialogExportConfig": "設定をエクスポート",
+  "dialogImportConfig": "設定をインポート",
+  "settingsConfigExported": "{name} をエクスポートしました",
+  "settingsConfigImported": "{count} 件の設定をインポートしました",
+  "settingsConfigImportedSkipped": "{count} 件インポート（ロック中 {skipped} 件をスキップ）",
+  "settingsConfigImportedOnlySkipped": "ロック中 {skipped} 件をスキップしました",
+  "settingsConfigImportedUnchanged": "設定はすでに一致しています"
 }

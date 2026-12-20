@@ -4041,5 +4041,49 @@
   },
   "ruleListJSONOnly": "Contains semicolons or edge spaces — edit in JSON mode",
   "settingsRequiresLocalAccount": "Requires a local account.",
-  "fieldLocalAccountOnly": "Local account only"
+  "fieldLocalAccountOnly": "Local account only",
+  "settingsPortableConfigTitle": "Portable configuration",
+  "settingsPortableConfigHelp": "Transfers preferences without local paths or credentials",
+  "actionExportConfig": "Export",
+  "actionExportingConfig": "Exporting…",
+  "actionImportConfig": "Import",
+  "actionImportingConfig": "Importing…",
+  "dialogExportConfig": "Export configuration",
+  "dialogImportConfig": "Import configuration",
+  "settingsConfigExported": "Exported {name}",
+  "@settingsConfigExported": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsConfigImported": "Imported {count, plural, one {# setting} other {# settings}}",
+  "@settingsConfigImported": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsConfigImportedSkipped": "Imported {count}, skipped {skipped} locked",
+  "@settingsConfigImportedSkipped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsConfigImportedOnlySkipped": "Skipped {skipped, plural, one {# locked setting} other {# locked settings}}",
+  "@settingsConfigImportedOnlySkipped": {
+    "placeholders": {
+      "skipped": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsConfigImportedUnchanged": "Settings already match"
 }

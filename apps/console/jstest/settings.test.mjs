@@ -23,6 +23,7 @@ import {
   crossFieldWarningAction,
   diffConfig,
   splitReloadError,
+  portableImportSummary,
   firstErrorKey,
   rangeError,
   createCustomSelectState,
@@ -795,4 +796,31 @@ test('localAccountMissing and fieldDisabled gate local-account-only fields in re
     assert.equal(fieldDisabled(key, v, { noLocalAccount: false }), false, key);
   }
   assert.equal(fieldDisabled('download.quality_priority', v, { noLocalAccount: true }), false);
+});
+
+test('portableImportSummary formats applied, skipped locked, and unchanged outcomes', () => {
+  assert.deepEqual(portableImportSummary({ applied_keys: ['download.lossless_format'], skipped_locked_keys: [] }), {
+    role: 'success',
+    text: 'Imported 1 setting',
+  });
+  assert.deepEqual(portableImportSummary({ applied_keys: ['a', 'b'], skipped_locked_keys: [] }), {
+    role: 'success',
+    text: 'Imported 2 settings',
+  });
+  assert.deepEqual(portableImportSummary({ applied_keys: ['a', 'b'], skipped_locked_keys: ['c'] }), {
+    role: 'warning',
+    text: 'Imported 2, skipped 1 locked',
+  });
+  assert.deepEqual(portableImportSummary({ applied_keys: [], skipped_locked_keys: ['c'] }), {
+    role: 'warning',
+    text: 'Skipped 1 locked setting',
+  });
+  assert.deepEqual(portableImportSummary({ applied_keys: [], skipped_locked_keys: ['c', 'd'] }), {
+    role: 'warning',
+    text: 'Skipped 2 locked settings',
+  });
+  assert.deepEqual(portableImportSummary({ applied_keys: [], skipped_locked_keys: [] }), {
+    role: 'success',
+    text: 'Settings already match',
+  });
 });

@@ -1450,5 +1450,18 @@
   "ruleDuplicateEntry": "操作 {index} 存在重复键：{key}",
   "ruleListJSONOnly": "含分号或首尾空格，请在 JSON 模式编辑",
   "settingsRequiresLocalAccount": "需要登录本地账号。",
-  "fieldLocalAccountOnly": "仅本地账号"
+  "fieldLocalAccountOnly": "仅本地账号",
+  "settingsPortableConfigTitle": "便携配置",
+  "settingsPortableConfigHelp": "跨设备转移偏好设置，不含本机路径与凭据",
+  "actionExportConfig": "导出",
+  "actionExportingConfig": "导出中…",
+  "actionImportConfig": "导入",
+  "actionImportingConfig": "导入中…",
+  "dialogExportConfig": "导出配置",
+  "dialogImportConfig": "导入配置",
+  "settingsConfigExported": "已导出 {name}",
+  "settingsConfigImported": "已导入 {count} 项设置",
+  "settingsConfigImportedSkipped": "已导入 {count} 项，跳过 {skipped} 项锁定设置",
+  "settingsConfigImportedOnlySkipped": "已跳过 {skipped} 项锁定设置",
+  "settingsConfigImportedUnchanged": "当前设置已一致"
 }

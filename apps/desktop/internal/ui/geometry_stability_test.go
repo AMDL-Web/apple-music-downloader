@@ -53,6 +53,8 @@ func TestButtonRoomsSymmetricAcrossLocales(t *testing.T) {
 				{"cli-install", []string{locales.SettingsCLIInstall(), locales.SettingsCLIInstalling(), locales.SettingsCLIUninstall(), locales.SettingsCLIUninstalling(), locales.SettingsCLIReplace()}},
 				{"cli-copy-path", []string{locales.SettingsCLICopyPath(), locales.ActionCopied()}},
 				{"font-pack-download", []string{locales.ActionDownload(), locales.SettingsFontDownloading(), locales.ActionRetry()}},
+				{"export-config", []string{locales.ActionExportConfig(), locales.ActionExportingConfig()}},
+				{"import-config", []string{locales.ActionImportConfig(), locales.ActionImportingConfig()}},
 			}
 
 			for _, p := range pairs {
@@ -307,6 +309,56 @@ func TestSettingsStateTransitionHeightStability(t *testing.T) {
 		}
 		if math.Abs(float64(hAfter-hBefore)) > 0.5 {
 			t.Errorf("appleAdd height shifted on button->pill transition: before=%.1f after=%.1f", hBefore, hAfter)
+		}
+	})
+
+	t.Run("portableConfigRow keeps constant height across idle, busy, success, and error states", func(t *testing.T) {
+		a, _ := newTestApp(mode.Settings{})
+		a.ensureSignals()
+		var lastH float32
+		tt := stillTester(func() {
+			box := ui.Column().Style(style.Width(680)).Children(func() {
+				a.portableConfigRow()
+			})
+			ui.Effect(func() {
+				if h := box.Size().Get().Height; h > 0 {
+					lastH = h
+				}
+			})
+		}, 720, 160)
+		tt.Frame()
+		hIdle := lastH
+
+		a.set.cfgFeedback = locales.SettingsConfigExported("amdl-config.json")
+		a.set.cfgFeedbackTone = cfgToneOK
+		a.sig.revSettingsForm.Set(a.sig.revSettingsForm.Peek() + 1)
+		tt.Frame()
+		hExported := lastH
+
+		a.set.cfgFeedback = locales.SettingsConfigImportedSkipped(6, 2)
+		a.set.cfgFeedbackTone = cfgToneWarn
+		a.sig.revSettingsForm.Set(a.sig.revSettingsForm.Peek() + 1)
+		tt.Frame()
+		hImported := lastH
+
+		a.set.cfgFeedback = "non-portable or unknown config keys: wrapper.token, download.downloads_dir"
+		a.set.cfgFeedbackTone = cfgToneBad
+		a.sig.revSettingsForm.Set(a.sig.revSettingsForm.Peek() + 1)
+		tt.Frame()
+		hErr := lastH
+		tt.Close()
+
+		if hIdle <= 0 {
+			t.Fatalf("portableConfigRow height not measured: %.1f", hIdle)
+		}
+		for name, h := range map[string]float32{
+			"exported": hExported,
+			"imported": hImported,
+			"error":    hErr,
+		} {
+			if math.Abs(float64(h-hIdle)) > 0.5 {
+				t.Errorf("portableConfigRow %s height = %.1f, want %.1f (idle)", name, h, hIdle)
+			}
 		}
 	})
 }

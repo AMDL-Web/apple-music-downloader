@@ -651,7 +651,9 @@ func (actions) SetLocale(string)                       {}
 func (actions) ClearLegacyWrapper(func(string))        {}
 func (actions) SkipLegacyWrapper()                     {}
 
-func (actions) ExportRuleJSON(string, string, func(bool, error)) {}
+func (actions) ExportRuleJSON(string, string, func(bool, error))                   {}
+func (actions) ExportPortableConfig(func(string, string))                          {}
+func (actions) ImportPortableConfig(func(client.ConfigImportResult, bool, string)) {}
 func (actions) CLIStatus() cliinstall.Status {
 	return cliinstall.Status{State: cliinstall.StateNotInstalled}
 }

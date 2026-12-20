@@ -56,7 +56,7 @@ export function toApiError(status, body, fallback) {
  * `opts.signal` cancels the call, which then rejects with code "aborted".
  */
 async function request(method, path, query, opts = {}) {
-  const { body: payload, timeoutMs = REQUEST_TIMEOUT_MS, signal } = opts;
+  const { body: payload, rawBody, timeoutMs = REQUEST_TIMEOUT_MS, signal } = opts;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const cancel = () => controller.abort();
@@ -66,7 +66,10 @@ async function request(method, path, query, opts = {}) {
   }
   const headers = { Accept: 'application/json' };
   const init = { method, headers, cache: 'no-store', signal: controller.signal };
-  if (payload !== undefined) {
+  if (rawBody !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    init.body = rawBody;
+  } else if (payload !== undefined) {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(payload);
   }
@@ -107,6 +110,8 @@ export const getHealth = () => request('GET', '/api/v1/health');
 export const getSystem = () => request('GET', '/api/v1/system');
 export const getStats = (days = 14) => request('GET', '/api/v1/stats', { days });
 export const getConfig = () => request('GET', '/api/v1/config');
+export const exportConfig = () => request('GET', '/api/v1/config/export');
+export const importConfig = (raw) => request('POST', '/api/v1/config/import', undefined, { rawBody: raw });
 export const reloadConfig = () => request('POST', '/api/v1/config/reload');
 /** Probes connectivity for a candidate catalog_proxy, media_cdn_ip, or remote_wrapper; resolves to {succeeded, latency_ms, detail?, error?}. */
 export const testNetworkConfig = (target, value, token) => {

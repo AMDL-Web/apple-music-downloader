@@ -1450,5 +1450,18 @@
   "ruleDuplicateEntry": "操作 {index} 存在重複鍵：{key}",
   "ruleListJSONOnly": "含分號或首尾空格，請在 JSON 模式編輯",
   "settingsRequiresLocalAccount": "需要登入本機帳號。",
-  "fieldLocalAccountOnly": "僅本機帳號"
+  "fieldLocalAccountOnly": "僅本機帳號",
+  "settingsPortableConfigTitle": "可攜設定",
+  "settingsPortableConfigHelp": "跨裝置轉移偏好設定，不含本機路徑與憑證",
+  "actionExportConfig": "匯出",
+  "actionExportingConfig": "匯出中…",
+  "actionImportConfig": "匯入",
+  "actionImportingConfig": "匯入中…",
+  "dialogExportConfig": "匯出設定",
+  "dialogImportConfig": "匯入設定",
+  "settingsConfigExported": "已匯出 {name}",
+  "settingsConfigImported": "已匯入 {count} 項設定",
+  "settingsConfigImportedSkipped": "已匯入 {count} 項，略過 {skipped} 項鎖定設定",
+  "settingsConfigImportedOnlySkipped": "已略過 {skipped} 項鎖定設定",
+  "settingsConfigImportedUnchanged": "目前設定已一致"
 }

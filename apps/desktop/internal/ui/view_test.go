@@ -10,6 +10,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
+	"amdl/internal/client"
 	"amdl/internal/fontpack"
 )
 
@@ -22,8 +23,10 @@ type fakeActions struct {
 	// revealed is the last path handed to Reveal.
 	revealed string
 	// exportDiagFn overrides ExportDiagnostics when set.
-	exportDiagFn func(done func(string, string))
-	exportRuleFn func(string, string, func(bool, error))
+	exportDiagFn   func(done func(string, string))
+	exportRuleFn   func(string, string, func(bool, error))
+	exportConfigFn func(done func(string, string))
+	importConfigFn func(done func(client.ConfigImportResult, bool, string))
 	// clipboard is what ClipboardText returns.
 	clipboard string
 	// shown counts ShowWindow calls; onShow runs when ShowWindow is called.
@@ -67,6 +70,18 @@ func (f *fakeActions) ExportRuleJSON(name, data string, done func(bool, error)) 
 func (f *fakeActions) ExportDiagnostics(done func(string, string)) {
 	if f.exportDiagFn != nil {
 		f.exportDiagFn(done)
+	}
+}
+
+func (f *fakeActions) ExportPortableConfig(done func(string, string)) {
+	if f.exportConfigFn != nil {
+		f.exportConfigFn(done)
+	}
+}
+
+func (f *fakeActions) ImportPortableConfig(done func(client.ConfigImportResult, bool, string)) {
+	if f.importConfigFn != nil {
+		f.importConfigFn(done)
 	}
 }
 func (f *fakeActions) ShowWindow() {

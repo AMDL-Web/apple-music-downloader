@@ -781,6 +781,52 @@ func (s *Store) ReloadConfig() {
 	}()
 }
 
+// ImportConfig sends a portable configuration JSON payload to
+// POST /api/v1/config/import, updates the live store snapshot on success, and
+// restarts the embedded backend automatically when restart-class keys changed
+// in AutoRestart mode.
+func (s *Store) ImportConfig(raw []byte, done func(client.ConfigImportResult, error)) {
+	cf := &s.Config
+	if s.client == nil {
+		if done != nil {
+			done(client.ConfigImportResult{}, errors.New("backend is offline"))
+		}
+		return
+	}
+	cf.seq++
+	seq := cf.seq
+	c, ctx := s.client, s.ctx
+	go func() {
+		res, err := c.ImportConfig(ctx, raw)
+		s.postIf(ctx, func() {
+			if err == nil {
+				ans := configAnswer{
+					Config:         res.Config,
+					Persisted:      res.Persisted,
+					PendingRestart: res.PendingRestart,
+					LockedKeys:     res.LockedKeys,
+				}
+				if res.MediaCDNStatus != nil {
+					ans.MediaCDNStatus = MediaCDNStatus{
+						State:          res.MediaCDNStatus.State,
+						EffectiveValue: res.MediaCDNStatus.EffectiveValue,
+					}
+				}
+				cf.acceptWrite(seq, ans)
+				s.markDirty(DirtyConfig)
+				if s.AutoRestart && len(res.PendingRestart) > 0 {
+					s.RestartServer()
+				} else {
+					s.refreshServer()
+				}
+			}
+			if done != nil {
+				done(res, err)
+			}
+		})
+	}()
+}
+
 // RestartServer asks the backend to stop and start again in place (POST
 // /api/v1/system/restart), which applies PendingRestart. The configuration
 // is read again once the backend answers.

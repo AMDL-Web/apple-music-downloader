@@ -1,9 +1,9 @@
 // Settings action blocks that are not config fields: library sync's "Start
 // over from now" and the configuration file (saved to a file, Reload).
 
-import { html, useState } from '../ui/preact.js';
-import { flattenConfig, diffConfig, reloadSummary, splitReloadError } from '../lib/settings-draft.js';
-import { resetLibrarySync, reloadConfig, logExportUrl } from '../api.js';
+import { html, useRef, useState } from '../ui/preact.js';
+import { flattenConfig, diffConfig, reloadSummary, splitReloadError, portableImportSummary } from '../lib/settings-draft.js';
+import { resetLibrarySync, reloadConfig, exportConfig, importConfig, logExportUrl } from '../api.js';
 import { count } from '../lib/format.js';
 import { librarySyncLines } from '../lib/accounts.js';
 import { useApp, Button, LinkButton, Icon, Notice } from '../ui/components.js';
@@ -94,11 +94,60 @@ export function LogExportAction({ disabled }) {
 export function ConfigFilePanel({ persisted, configPath = '', reloadError, dirty, base, onReloaded, disabled }) {
   const app = useApp();
   const [busy, setBusy] = useState(false);
+  const [portableBusy, setPortableBusy] = useState('');
+  const [portableStatus, setPortableStatus] = useState(null);
+  const fileInputRef = useRef(null);
   // What the last Reload did, kept on the page: {role, text} or null.
   const [outcome, setOutcome] = useState(null);
   // Counts the reloads made here, so an unchanged failure is announced again
   // (and the warning is not, when the panel is shown again later).
   const [tries, setTries] = useState(0);
+  const handleExport = async () => {
+    if (portableBusy || disabled) return;
+    setPortableBusy('export');
+    setPortableStatus(null);
+    try {
+      const data = await exportConfig();
+      const text = `${JSON.stringify(data, null, 2)}\n`;
+      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'amdl-config.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      setPortableStatus({ role: 'success', text: 'Exported amdl-config.json' });
+    } catch (e) {
+      setPortableStatus({ role: 'danger', text: e.message || 'Export failed' });
+    } finally {
+      setPortableBusy('');
+    }
+  };
+  const handleImportClick = () => {
+    if (portableBusy || disabled || !fileInputRef.current) return;
+    fileInputRef.current.value = '';
+    fileInputRef.current.click();
+  };
+  const handleFileChange = async (ev) => {
+    const file = ev.target && ev.target.files && ev.target.files[0];
+    if (!file) return;
+    setPortableBusy('import');
+    setPortableStatus(null);
+    try {
+      const raw = await file.text();
+      const res = await importConfig(raw);
+      onReloaded(res);
+      const sum = portableImportSummary(res);
+      setPortableStatus(sum);
+      app.toast({ message: sum.text, role: sum.role === 'warning' ? 'info' : 'success' });
+    } catch (e) {
+      setPortableStatus({ role: 'danger', text: e.message || 'Import failed' });
+    } finally {
+      setPortableBusy('');
+    }
+  };
   const reload = async () => {
     if (busy) return;
     setBusy(true);
@@ -120,6 +169,7 @@ export function ConfigFilePanel({ persisted, configPath = '', reloadError, dirty
       setBusy(false);
     }
   };
+  const portableSub = portableStatus ? portableStatus.text : 'Transfers preferences without local paths or credentials';
   return html`<div class="settings-panel" data-panel="config-file">
     <dl class="fact-list">
       <div class="fact-row" data-fact="persisted" data-role=${persisted ? undefined : 'warning'}>
@@ -130,6 +180,29 @@ export function ConfigFilePanel({ persisted, configPath = '', reloadError, dirty
         </dd>
       </div>
     </dl>
+    <div class="settings-actions" data-action="config-portable">
+      <div class="settings-actions-copy">
+        <span class="settings-actions-title">Portable configuration</span>
+        <span class="settings-actions-sub" data-role=${portableStatus ? portableStatus.role : undefined} title=${portableSub}>${portableSub}</span>
+      </div>
+      <div class="settings-actions-buttons">
+        <input ref=${fileInputRef} type="file" accept=".json,application/json" style="display:none" onChange=${handleFileChange} aria-hidden="true" tabindex="-1" />
+        <${Button}
+          variant="secondary"
+          room=${['Export', 'Exporting…']}
+          onClick=${handleExport}
+          aria-disabled=${portableBusy || disabled ? 'true' : undefined}
+          title=${disabled ? 'Offline' : undefined}
+        >${portableBusy === 'export' ? 'Exporting…' : 'Export'}</${Button}>
+        <${Button}
+          variant="secondary"
+          room=${['Import', 'Importing…']}
+          onClick=${handleImportClick}
+          aria-disabled=${portableBusy || disabled ? 'true' : undefined}
+          title=${disabled ? 'Offline' : undefined}
+        >${portableBusy === 'import' ? 'Importing…' : 'Import'}</${Button}>
+      </div>
+    </div>
     <div class="settings-actions" data-action="config-reload">
       <span class="settings-actions-label">${dirty ? 'Your unsaved changes stay pending' : (configPath || 'amdl.db')}</span>
       <${Button}
