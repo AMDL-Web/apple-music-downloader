@@ -8,10 +8,12 @@ package store
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync"
 	"time"
 
 	"amdl/apps/desktop/locales"
+	"amdl/internal/browserturn"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -363,6 +365,9 @@ func (s *Store) Connect(c *client.Client) {
 	if c == nil {
 		s.ctx, s.cancel = nil, nil
 		return
+	}
+	if runtime.GOOS == "js" && c.StreamYield == nil {
+		c.StreamYield = browserturn.Yield
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	ctx := s.ctx

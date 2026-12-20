@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 
 	"amdl/apps/desktop/internal/playerstate"
 	"amdl/internal/browsernet"
+	"amdl/internal/browserturn"
 	"amdl/internal/client"
 	"amdl/internal/playerrpc"
 )
@@ -322,7 +324,63 @@ func (p *remoteBinding) openUpstream(ctx context.Context, targetURL, rangeHeader
 	return resp, nil
 }
 
+const browserDecryptYieldBudget = 2500 * time.Microsecond
+
+type turnYielder struct {
+	ctx    context.Context
+	budget time.Duration
+	yield  func(context.Context)
+	mu     sync.Mutex
+	last   time.Time
+}
+
+func newTurnYielder(ctx context.Context, budget time.Duration, yield func(context.Context)) *turnYielder {
+	return &turnYielder{
+		ctx:    ctx,
+		budget: budget,
+		yield:  yield,
+		last:   time.Now(),
+	}
+}
+
+func (y *turnYielder) maybeYield() {
+	if y == nil || y.yield == nil || y.budget <= 0 {
+		return
+	}
+	now := time.Now()
+	y.mu.Lock()
+	if now.Sub(y.last) < y.budget {
+		y.mu.Unlock()
+		return
+	}
+	y.last = now
+	y.mu.Unlock()
+	y.yield(y.ctx)
+	y.mu.Lock()
+	if after := time.Now(); after.After(y.last) {
+		y.last = after
+	}
+	y.mu.Unlock()
+}
+
+type yieldingDecrypter struct {
+	inner   ammp4.SampleDecrypter
+	yielder *turnYielder
+}
+
+func (d yieldingDecrypter) DecryptSample(sample []byte, enc ammp4.SampleEncryption) error {
+	err := d.inner.DecryptSample(sample, enc)
+	if err == nil {
+		d.yielder.maybeYield()
+	}
+	return err
+}
+
 func (p *remoteBinding) writeAudio(ctx context.Context, w io.Writer, body io.Reader, req playerrpc.ResolveRequest, res playerrpc.ResolveResult) error {
+	var yielder *turnYielder
+	if runtime.GOOS == "js" {
+		yielder = newTurnYielder(ctx, browserDecryptYieldBudget, browserturn.Yield)
+	}
 	var keyMu sync.Mutex
 	keyMaterials := append([]playerrpc.KeyMaterial(nil), res.Keys...)
 	keyOf := func(desc int, fresh bool) (ammp4.SampleDecrypter, error) {
@@ -360,7 +418,14 @@ func (p *remoteBinding) writeAudio(ctx context.Context, w io.Writer, body io.Rea
 		if err != nil {
 			return nil, err
 		}
-		return ammp4.NewFairPlayDecrypter(fpKey)
+		dec, err := ammp4.NewFairPlayDecrypter(fpKey)
+		if err != nil {
+			return nil, err
+		}
+		if yielder != nil {
+			return yieldingDecrypter{inner: dec, yielder: yielder}, nil
+		}
+		return dec, nil
 	}
 
 	started := time.Now()
@@ -386,6 +451,9 @@ func (p *remoteBinding) writeAudio(ctx context.Context, w io.Writer, body io.Rea
 						"bit_depth", res.BitDepth,
 					)
 				}
+			}
+			if yielder != nil {
+				yielder.maybeYield()
 			}
 		},
 		DurationSeconds: float64(res.DurationMS) / 1000.0,

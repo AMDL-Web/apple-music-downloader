@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/apps/desktop/internal/playerstate"
@@ -287,5 +288,52 @@ func TestRemoteResolveForbiddenMapsToAccountFailure(t *testing.T) {
 	_, err = rb.resolve(t.Context(), normalizeTarget("", "jp"), playback.Request{ID: "123456"}, false)
 	if got := playbackFailure(err); got != "account" {
 		t.Fatalf("playbackFailure(403) = %q, want account (err=%v)", got, err)
+	}
+}
+
+type noopSampleDecrypter struct{ err error }
+
+func (d noopSampleDecrypter) DecryptSample([]byte, ammp4.SampleEncryption) error { return d.err }
+
+func TestTurnYielderAndYieldingDecrypter(t *testing.T) {
+	t.Parallel()
+	var yields atomic.Int32
+	y := newTurnYielder(t.Context(), 5*time.Millisecond, func(context.Context) {
+		yields.Add(1)
+	})
+	dec := yieldingDecrypter{inner: noopSampleDecrypter{}, yielder: y}
+
+	// Within budget: no yield.
+	if err := dec.DecryptSample(nil, ammp4.SampleEncryption{}); err != nil {
+		t.Fatal(err)
+	}
+	if yields.Load() != 0 {
+		t.Fatalf("yielded prematurely: %d", yields.Load())
+	}
+
+	// Once budget elapses: yields exactly once and resets timer.
+	y.mu.Lock()
+	y.last = time.Now().Add(-10 * time.Millisecond)
+	y.mu.Unlock()
+	if err := dec.DecryptSample(nil, ammp4.SampleEncryption{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dec.DecryptSample(nil, ammp4.SampleEncryption{}); err != nil {
+		t.Fatal(err)
+	}
+	if yields.Load() != 1 {
+		t.Fatalf("yields = %d, want 1", yields.Load())
+	}
+
+	// Decryption errors skip yielding.
+	y.mu.Lock()
+	y.last = time.Now().Add(-10 * time.Millisecond)
+	y.mu.Unlock()
+	errDec := yieldingDecrypter{inner: noopSampleDecrypter{err: io.ErrUnexpectedEOF}, yielder: y}
+	if err := errDec.DecryptSample(nil, ammp4.SampleEncryption{}); err != io.ErrUnexpectedEOF {
+		t.Fatalf("err = %v, want io.ErrUnexpectedEOF", err)
+	}
+	if yields.Load() != 1 {
+		t.Fatalf("yielded on error: %d", yields.Load())
 	}
 }

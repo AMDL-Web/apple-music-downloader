@@ -40,8 +40,53 @@
   // Node = { type: "dir", ino, mode, atimeMs, mtimeMs, ctimeMs }
   //      | { type: "file", ino, mode, data: FileData, atimeMs, mtimeMs, ctimeMs }
   var nodes = new Map();
+  // Incremental O(1) indexes kept in sync with nodes via putNode/delNode.
+  var musicFileCount = 0;
+  var openJournals = new Set();
   // Map<fd, { path, node, pos, flags }>
   var fds = new Map();
+
+  function refreshMusicCount(path, node) {
+    if (!node || node.type !== "file") return;
+    var want = !node.writers && isUnder(path, MUSIC_PREFIX) && path !== MUSIC_PREFIX && !path.endsWith(".part");
+    var have = !!node._musicCounted;
+    if (want && !have) {
+      node._musicCounted = true;
+      musicFileCount++;
+    } else if (!want && have) {
+      node._musicCounted = false;
+      musicFileCount--;
+    }
+  }
+
+  function putNode(path, node) {
+    var prev = nodes.get(path);
+    if (prev && prev !== node) {
+      if (prev._musicCounted) {
+        prev._musicCounted = false;
+        musicFileCount--;
+      }
+      openJournals.delete(path);
+    }
+    nodes.set(path, node);
+    if (node.type === "file") {
+      refreshMusicCount(path, node);
+      if (isUnder(path, DATA_PREFIX) && isJournalFile(path)) {
+        openJournals.add(path);
+      }
+    }
+  }
+
+  function delNode(path) {
+    var node = nodes.get(path);
+    if (!node) return;
+    if (node._musicCounted) {
+      node._musicCounted = false;
+      musicFileCount--;
+    }
+    openJournals.delete(path);
+    nodes.delete(path);
+  }
 
   // A 32 KiB append must not copy the previous contents of an entire track.
   // Keep the last page small for sidecars, and materialize holes only on read.
@@ -263,14 +308,22 @@
   var dirSupportedOverride = null;
   var listeners = new Set();
 
+  var emitPending = false;
   function emitChange() {
-    if (!listeners.size) return;
-    var snap = getStatus();
-    listeners.forEach(function (fn) {
-      try {
-        fn(snap);
-      } catch (_) {}
-    });
+    if (!listeners.size || emitPending) return;
+    emitPending = true;
+    var flushEmit = function () {
+      emitPending = false;
+      if (!listeners.size) return;
+      var snap = getSummaryStatus();
+      listeners.forEach(function (fn) {
+        try {
+          fn(snap);
+        } catch (_) {}
+      });
+    };
+    if (typeof queueMicrotask === "function") queueMicrotask(flushEmit);
+    else Promise.resolve().then(flushEmit);
   }
 
   function openIDB() {
@@ -329,7 +382,7 @@
               var now = rec.mtimeMs || Date.now();
               var data = new FileData();
               data.write(bytes, 0);
-              nodes.set(p, {
+              putNode(p, {
                 type: "file",
                 ino: nextIno++,
                 mode: S_IFREG | ((rec.mode || 0o644) & 0o777),
@@ -411,10 +464,7 @@
   }
 
   function hasOpenJournal() {
-    for (var path of nodes.keys()) {
-      if (isUnder(path, DATA_PREFIX) && isJournalFile(path)) return true;
-    }
-    return false;
+    return openJournals.size > 0;
   }
 
   function markPersist(path, deleted) {
@@ -669,23 +719,39 @@
   }
 
   // ---- Minimal uncompressed (Store) ZIP builder (RFC / PKWARE APPNOTE) ----
-  var crcTable = (function () {
-    var tbl = new Uint32Array(256);
+  // Slice-by-4 CRC-32 tables avoid byte-by-byte loops during multi-MB track export.
+  var crcTables = (function () {
+    var t0 = new Uint32Array(256);
+    var t1 = new Uint32Array(256);
+    var t2 = new Uint32Array(256);
+    var t3 = new Uint32Array(256);
     for (var n = 0; n < 256; n++) {
       var c = n;
       for (var k = 0; k < 8; k++) {
         c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
       }
-      tbl[n] = c >>> 0;
+      t0[n] = c >>> 0;
     }
-    return tbl;
+    for (var i = 0; i < 256; i++) {
+      t1[i] = ((t0[i] >>> 8) ^ t0[t0[i] & 0xff]) >>> 0;
+      t2[i] = ((t1[i] >>> 8) ^ t0[t1[i] & 0xff]) >>> 0;
+      t3[i] = ((t2[i] >>> 8) ^ t0[t2[i] & 0xff]) >>> 0;
+    }
+    return [t0, t1, t2, t3];
   })();
 
   function updateCRC(c, bytes) {
-    for (var i = 0; i < bytes.length; i++) {
-      c = crcTable[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    var t0 = crcTables[0], t1 = crcTables[1], t2 = crcTables[2], t3 = crcTables[3];
+    var i = 0;
+    var len = bytes.length;
+    for (; i + 4 <= len; i += 4) {
+      c ^= bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24);
+      c = (t3[c & 0xff] ^ t2[(c >>> 8) & 0xff] ^ t1[(c >>> 16) & 0xff] ^ t0[c >>> 24]) >>> 0;
     }
-    return c;
+    for (; i < len; i++) {
+      c = t0[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    }
+    return c >>> 0;
   }
 
   async function buildStoreZip(entries) {
@@ -707,7 +773,7 @@
       var parts = [];
       for (var chunk of data.chunks()) {
         crc = updateCRC(crc, chunk);
-        parts.push(new Blob([chunk]));
+        parts.push(chunk);
         if (Date.now() - budget >= 5) {
           await new Promise(resolve => setTimeout(resolve, 0));
           budget = Date.now();
@@ -871,7 +937,7 @@
             mtimeMs: now,
             ctimeMs: now,
           };
-          nodes.set(p, node);
+          putNode(p, node);
           markPersist(p, false);
         } else {
           if (create && excl) return callback(makeErr("EEXIST", "file exists: " + p));
@@ -889,7 +955,10 @@
 
         var fd = nextFd++;
         var writer = node.type === "file" && !!(flags & (O_WRONLY | O_RDWR));
-        if (writer) node.writers = (node.writers || 0) + 1;
+        if (writer) {
+          node.writers = (node.writers || 0) + 1;
+          refreshMusicCount(p, node);
+        }
         fds.set(fd, {
           path: p,
           node: node,
@@ -911,6 +980,7 @@
       fds.delete(fd);
       if (entry.writer) entry.node.writers--;
       if (nodes.get(entry.path) === entry.node) {
+        if (entry.writer) refreshMusicCount(entry.path, entry.node);
         if (entry.dirty) {
           markPersist(entry.path, false);
           entry.node.pendingClose = true;
@@ -1066,7 +1136,7 @@
       var node = nodes.get(p);
       if (!node) return callback(makeErr("ENOENT", "no such file: " + p));
       if (node.type === "dir") return callback(makeErr("EISDIR", "is a directory: " + p));
-      nodes.delete(p);
+      delNode(p);
       markPersist(p, true);
       if (isUnder(p, MUSIC_PREFIX) && !p.endsWith(".part")) {
         mirrorErrors.delete(p);
@@ -1091,8 +1161,9 @@
         if (existing && existing.type === "dir") {
           return callback(makeErr("EISDIR", "cannot overwrite directory with file: " + to));
         }
-        nodes.delete(from);
-        nodes.set(to, node);
+        delNode(from);
+        delNode(to);
+        putNode(to, node);
         fds.forEach(function (entry) {
           if (entry.path === from) entry.path = to;
         });
@@ -1114,11 +1185,12 @@
         }
       });
       for (var i = 0; i < moves.length; i++) {
-        nodes.delete(moves[i][0]);
+        delNode(moves[i][0]);
         markPersist(moves[i][0], true);
       }
       for (var j = 0; j < moves.length; j++) {
-        nodes.set(moves[j][1], moves[j][2]);
+        delNode(moves[j][1]);
+        putNode(moves[j][1], moves[j][2]);
         markPersist(moves[j][1], false);
         if (moves[j][2].writers) moves[j][2].pendingClose = true;
         else mirrorToLocalFolder(moves[j][1]);
@@ -1213,7 +1285,7 @@
       if (!node) return callback(makeErr("ENOENT", "no such file: " + from));
       if (node.type !== "file") return callback(makeErr("EPERM", "cannot link directory"));
       if (nodes.has(to)) return callback(makeErr("EEXIST", "file exists: " + to));
-      nodes.set(to, {
+      putNode(to, {
         type: "file",
         ino: nextIno++,
         mode: node.mode,
@@ -1250,8 +1322,7 @@
     };
   }
 
-  function getStatus() {
-    var files = listMusicFiles();
+  function getSummaryStatus() {
     return {
       dirSupported: dirSupportedOverride !== null ? dirSupportedOverride : (typeof window !== "undefined" && typeof window.showDirectoryPicker === "function"),
       dirState: musicDirState,
@@ -1259,10 +1330,16 @@
       pendingWrites: pendingWrites,
       mirrorError: mirrorErrors.size ? String(mirrorErrors.values().next().value) : "",
       zipError: deliveryErrors.size ? String(deliveryErrors.values().next().value) : "",
-      musicFileCount: files.length,
-      musicFiles: files,
+      musicFileCount: musicFileCount,
+      musicFiles: [],
       jobZipIds: Array.from(zipJobs.keys()),
     };
+  }
+
+  function getStatus() {
+    var status = getSummaryStatus();
+    status.musicFiles = listMusicFiles();
+    return status;
   }
 
   function setMusicDirectory(handle, state, supported) {

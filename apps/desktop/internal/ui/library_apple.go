@@ -24,8 +24,6 @@ func (a *App) appleSyncBar(compact func() bool) {
 	s := a.Store
 	ui.Show(func() bool {
 		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
 		if compact() {
 			return false
@@ -42,8 +40,6 @@ func (a *App) appleSyncBar(compact func() bool) {
 		})
 		ui.Text(func() string {
 			_ = a.sig.revLibrary.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
 			_ = a.sig.revLibraryUI.Get()
 			st := s.Library.AppleEntry()
 			if st != nil && st.LastSync != nil && st.LastSync.FinishedAt != nil {
@@ -55,8 +51,6 @@ func (a *App) appleSyncBar(compact func() bool) {
 	a.appleDownloadAllButton()
 	ui.DynamicOn(func() bool {
 		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
 		return s.Library.AppleSyncing()
 	}, func(syncing bool) {
@@ -120,6 +114,10 @@ var (
 // transition's transparent frames to rasterize those labels. Ready pages
 // (including a back navigation) bypass this work entirely.
 func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) func() appleStageKey {
+	return a.appleGridStageWith(stage, filter, nil)
+}
+
+func (a *App) appleGridStageWith(stage func() appleStageKey, filter func() string, filterCache *appleFilterCache) func() appleStageKey {
 	web := a.BrowserConsole || runtime.GOOS == "js"
 	if !a.PageMotion {
 		return stage
@@ -137,7 +135,7 @@ func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) f
 			return
 		}
 		query := filter()
-		items := filterAppleItems(a.Store.Library.Apple.Items, query)
+		items := filterCache.filter(a.sig.revLibrary.Peek(), a.Store.Library.Apple.Items, query)
 		height := c.Size().Peek().Height
 		width := a.pageWidth()
 		// Song labels are first measured without a width.
@@ -391,8 +389,6 @@ func (a *App) appleList() {
 	hidden := c.WindowHidden()
 	syncingSig := ui.NewMemo(func() bool {
 		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
 		return l.AppleSyncing()
 	})
@@ -426,10 +422,9 @@ func (a *App) appleList() {
 		})
 	})
 
+	filterCache := &appleFilterCache{}
 	curFilter := func() string {
 		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
 		if f.filter != lastSyncedFilter {
 			return f.filter
@@ -438,11 +433,9 @@ func (a *App) appleList() {
 	}
 
 	curState := func() string {
-		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
+		rev := a.sig.revLibrary.Get()
 		_ = a.sig.revLibraryUI.Get()
-		items := filterAppleItems(l.Apple.Items, curFilter())
+		items := filterCache.filter(rev, l.Apple.Items, curFilter())
 		st := l.AppleEntry()
 		syncing := st != nil && st.Current != nil
 		switch {
@@ -468,15 +461,11 @@ func (a *App) appleList() {
 		segmented("apple", f.appleSig, []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists()}, nil)
 		ui.Show(func() bool {
 			_ = a.sig.revLibrary.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
 			_ = a.sig.revLibraryUI.Get()
 			return len(l.Apple.Items) > 0
 		}, func() {
 			metaTextFn(func() string {
-				_ = a.sig.revLibrary.Get()
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revRecords.Get()
+				rev := a.sig.revLibrary.Get()
 				_ = a.sig.revLibraryUI.Get()
 				total := max(l.Apple.Total, len(l.Apple.Items))
 				if l.AppleLoadingMore && len(l.Apple.Items) < total {
@@ -484,7 +473,7 @@ func (a *App) appleList() {
 				}
 				count := appleKindCount(l.AppleKind, total)
 				if q := curFilter(); strings.TrimSpace(q) != "" {
-					count = locales.LibraryCountFiltered(len(filterAppleItems(l.Apple.Items, q)), count)
+					count = locales.LibraryCountFiltered(len(filterCache.filter(rev, l.Apple.Items, q)), count)
 				}
 				return count
 			}, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.FontFeatures("tnum"))
@@ -498,8 +487,6 @@ func (a *App) appleList() {
 	// continues in the background (avoids duplicating the centered sync card).
 	ui.Show(func() bool {
 		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
 		return l.AppleSyncing() && len(l.Apple.Items) > 0
 	}, func() {
@@ -520,13 +507,11 @@ func (a *App) appleList() {
 	a.bindSwitchStage(stage, activeSlideDir, true)
 	mounted := false
 	stage.Children(func() {
-		ui.DynamicOn(a.appleGridStage(func() appleStageKey {
+		ui.DynamicOn(a.appleGridStageWith(func() appleStageKey {
 			_ = a.sig.revLibrary.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
 			_ = a.sig.revLibraryUI.Get()
 			return appleStageKey{kind: l.AppleKind, account: l.AppleAccount, state: curState()}
-		}, curFilter), func(sk appleStageKey) {
+		}, curFilter, filterCache), func(sk appleStageKey) {
 			enterMode := stageEnterNone
 			if mounted && sk.state != "reading" {
 				enterMode = stageEnterForDir(activeSlideDir(), true)
@@ -559,10 +544,10 @@ func (a *App) appleList() {
 					})
 				case "list":
 					if sk.kind == "songs" {
-						a.appleSongsFor(sk.account, curFilter)
+						a.appleSongsFor(sk.account, curFilter, filterCache)
 						return
 					}
-					a.appleGridFor(sk.account, sk.kind, curFilter)
+					a.appleGridFor(sk.account, sk.kind, curFilter, filterCache)
 				}
 			})
 		})
@@ -698,8 +683,6 @@ func (a *App) appleSyncingView() {
 	l := &a.Store.Library
 	snap := func() appleSyncProgressSnap {
 		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
 		return appleSyncProgress(l.AppleEntry())
 	}
@@ -729,8 +712,6 @@ func (a *App) appleSyncProgressBanner() {
 	})
 	snap := func() appleSyncProgressSnap {
 		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
 		st := l.AppleEntry()
 		if st != nil && st.Current != nil {
@@ -772,8 +753,6 @@ func (a *App) appleReadingSkeleton(kind string) {
 	l := &a.Store.Library
 	ui.Show(func() bool {
 		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
 		return a.waited(true, l.AppleReadSince)
 	}, func() {
@@ -886,6 +865,59 @@ func appleKindCount(kind string, n int) string {
 	}
 }
 
+type appleLowerEntry struct {
+	name, artist, album string
+}
+
+type appleFilterCache struct {
+	rev     uint64
+	n       int
+	firstID string
+	lastID  string
+	ptr     *domain.AppleLibraryItem
+	entries []appleLowerEntry
+}
+
+func (c *appleFilterCache) ensure(rev uint64, items []domain.AppleLibraryItem) []appleLowerEntry {
+	n := len(items)
+	if n == 0 {
+		return nil
+	}
+	firstID, lastID := items[0].ID, items[n-1].ID
+	ptr := &items[0]
+	if c.rev == rev && c.n == n && c.ptr == ptr && c.firstID == firstID && c.lastID == lastID && len(c.entries) == n {
+		return c.entries
+	}
+	entries := make([]appleLowerEntry, n)
+	for i := range items {
+		entries[i] = appleLowerEntry{
+			name:   strings.ToLower(items[i].Name),
+			artist: strings.ToLower(items[i].ArtistName),
+			album:  strings.ToLower(items[i].AlbumName),
+		}
+	}
+	c.rev, c.n, c.ptr, c.firstID, c.lastID, c.entries = rev, n, ptr, firstID, lastID, entries
+	return entries
+}
+
+func (c *appleFilterCache) filter(rev uint64, items []domain.AppleLibraryItem, q string) []domain.AppleLibraryItem {
+	if c == nil {
+		return filterAppleItems(items, q)
+	}
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return items
+	}
+	entries := c.ensure(rev, items)
+	out := make([]domain.AppleLibraryItem, 0, len(items))
+	for i, e := range entries {
+		if strings.Contains(e.name, q) || strings.Contains(e.artist, q) || strings.Contains(e.album, q) {
+			out = append(out, items[i])
+		}
+	}
+	return out
+}
+
 func filterAppleItems(items []domain.AppleLibraryItem, q string) []domain.AppleLibraryItem {
 	q = strings.ToLower(strings.TrimSpace(q))
 	if q == "" {
@@ -907,8 +939,6 @@ func (a *App) appleFilterField() {
 	f.ensureSignals()
 	phFn := func() string {
 		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
 		switch a.Store.Library.AppleKind {
 		case "albums":
@@ -951,8 +981,6 @@ func (a *App) appleFilterField() {
 			})
 			ui.Show(func() bool {
 				_ = a.sig.revLibrary.Get()
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revRecords.Get()
 				_ = a.sig.revLibraryUI.Get()
 				return f.filterSig.Get() != ""
 			}, func() {
@@ -1004,18 +1032,16 @@ func appleItemIndex(items []domain.AppleLibraryItem, id string) int {
 
 // appleSongsFor is the Apple library's songs for acct, a row each, built as
 // they show.
-func (a *App) appleSongsFor(acct string, curFilter func() string) {
+func (a *App) appleSongsFor(acct string, curFilter func() string, filterCache *appleFilterCache) {
 	key := appleListKey(acct, "songs")
 	st := a.appleListState(acct, "songs")
 	// Memoize the ID list with slice equality so unrelated a.Sync() ticks
 	// (artwork loads, SSE progress, account polls) do not re-trigger ui.List
 	// setItems and wipe its measured row-height cache mid-scroll.
 	ids := ui.NewMemoFunc(func() []string {
-		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
+		rev := a.sig.revLibrary.Get()
 		_ = a.sig.revLibraryUI.Get()
-		items := filterAppleItems(a.Store.Library.Apple.Items, curFilter())
+		items := filterCache.filter(rev, a.Store.Library.Apple.Items, curFilter())
 		ids := make([]string, len(items))
 		for i, it := range items {
 			ids[i] = it.ID
@@ -1084,7 +1110,7 @@ type appleGridRow struct {
 // appleGridFor lays the Apple library's albums or playlists for acct and kind
 // out as home's tiles, rows filling the page. The list builds only the rows in
 // view.
-func (a *App) appleGridFor(acct, kind string, curFilter func() string) {
+func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCache *appleFilterCache) {
 	key := appleListKey(acct, kind)
 	st := a.appleListState(acct, kind)
 
@@ -1103,11 +1129,9 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string) {
 	})
 
 	rows := ui.NewMemoFunc(func() []appleGridRow {
-		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
+		rev := a.sig.revLibrary.Get()
 		_ = a.sig.revLibraryUI.Get()
-		items := filterAppleItems(a.Store.Library.Apple.Items, curFilter())
+		items := filterCache.filter(rev, a.Store.Library.Apple.Items, curFilter())
 		cols := colsMemo.Get()
 		nRows := (len(items) + cols - 1) / cols
 		rows := make([]appleGridRow, 0, nRows)
@@ -1166,8 +1190,6 @@ func (a *App) appleItemReader(id string) func() domain.AppleLibraryItem {
 	last := a.Store.Library.Apple.Items[index]
 	return func() domain.AppleLibraryItem {
 		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
 		// Bindings on the same row share the last offset. Filtering,
 		// reordering and pagination may move it, so verify the ID.
@@ -1389,6 +1411,16 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 	l := &s.Library
 	ui.DynamicOn(func() appleControlKey {
 		it := curItem()
+		if it.CatalogID != "" {
+			rk := domain.ResourceAlbum
+			if kind == "playlists" {
+				rk = domain.ResourcePlaylist
+			}
+			_ = a.recordRev(domain.ResourceRef{Kind: rk, ID: it.CatalogID})
+			if r := s.RecordMark(rk, it.CatalogID); r != nil && r.ActiveJobID != "" {
+				_ = a.jobRev(r.ActiveJobID)
+			}
+		}
 		if h, ok := a.appleHit(kind, it); ok {
 			// The record's own mark, as a search tile's: queued, paused, partly
 			// downloaded (its click adds the rest) or downloaded.
@@ -1500,8 +1532,6 @@ func (a *App) appleAccounts() {
 	l := &a.Store.Library
 	ui.DynamicOn(func() string {
 		_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
 		on := l.AppleAccounts()
 		if len(on) < 2 {
@@ -1627,6 +1657,13 @@ func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 			cur := curItem()
 			if cur.URL == "" {
 				return appleAddKey{name: cur.Name, noURL: true}
+			}
+			if cur.Resource != nil && cur.Resource.ID != "" {
+				ref := domain.ResourceRef{Kind: cur.Resource.Kind, ID: cur.Resource.ID}
+				_ = a.recordRev(ref)
+				if r := a.Store.Latest(cur.Resource); r != nil && r.ActiveJobID != "" {
+					_ = a.jobRev(r.ActiveJobID)
+				}
 			}
 			mark := a.Store.AppleSongMark(cur)
 			if mark != store.MarkNone {

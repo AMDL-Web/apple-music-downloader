@@ -60,7 +60,7 @@ func (a *App) miniQueue() {
 		s.Padding(miniQueueInset), s.MinHeight(0), s.Shrink(1),
 		s.Height(func() s.Length { return s.Px(p.miniQueueHeight()) }),
 	).Children(func() {
-		index := ui.NewMemo(func() int { return p.State.Get().Index })
+		index := ui.NewMemo(func() int { return p.status.Get().Index })
 		numberWidth := ui.NewMemo(func() s.Length {
 			return s.Px(7 * float32(max(2, len(strconv.Itoa(len(p.order.Get()))))))
 		})
@@ -90,7 +90,7 @@ type playbackQueueLayout struct {
 func (a *App) playerQueue() {
 	p := a.Player
 	c := ui.Current()
-	index := ui.NewMemo(func() int { return p.State.Get().Index })
+	index := ui.NewMemo(func() int { return p.status.Get().Index })
 	ui.DynamicOn(func() playbackQueueLayout {
 		r := playbackQueueLayout{compact: c.Size().Get().Height < 720}
 		q := p.order.Get()

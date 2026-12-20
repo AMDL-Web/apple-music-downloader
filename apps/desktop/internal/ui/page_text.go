@@ -25,14 +25,15 @@ type pageLabel struct {
 }
 
 func (a *App) primePageText(c *ui.Context) {
+	var bgDone *atomic.Bool
 	if runtime.GOOS == "linux" {
-		a.primeQueueOnShow(c)
+		bgDone = a.primeQueueOnShow(c)
 	}
 	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "js" {
 		// Early navigation or scrolling can interrupt prewarming on Pango,
 		// Core Text, DirectWrite, and Canvas 2D. Keep the queue cursor across
 		// pauses so prewarming resumes where it left off instead of restarting.
-		state := &pageLabelState{}
+		state := &pageLabelState{bgDone: bgDone}
 		ui.Effect(func() {
 			prepGPU := runtime.GOOS == "linux" && c.PreparingGPU()
 			// While Linux Vulkan is still initializing on Home, warm only the
@@ -53,6 +54,7 @@ func (a *App) primePageText(c *ui.Context) {
 
 type pageLabelState struct {
 	pending     []pageLabel
+	bgDone      *atomic.Bool
 	initialized bool
 	swSeedsDone bool
 	queueDone   bool
@@ -60,23 +62,22 @@ type pageLabelState struct {
 	running     bool
 }
 
-// Under Linux, a click can beat the second frame, while the window
-// still paints in software. Resolve the queue and detail Pango fallback
-// faces once Home is visible, yielding briefly on navigation and stopping
-// as soon as Vulkan is ready so it never contends with preparePageLabels.
-func (a *App) primeQueueOnShow(c *ui.Context) {
+// Under Linux, cold Fontconfig lookups (FcFontSort) can block the UI thread
+// for >15ms on first search or navigation. Warm the compact static list of
+// core Queue, Detail, Home/Search/Omnibox/Tile, and Settings Pango font
+// descriptions in the background (continuing after Vulkan is ready), pausing
+// during screen switches and active scrolling so it never contends with
+// interactive frames on text.System.mu.
+func (a *App) primeQueueOnShow(c *ui.Context) *atomic.Bool {
 	var started bool
-	var stop atomic.Bool
+	var stop, bgDone, scrolling atomic.Bool
 	var pauseUntil atomic.Int64
 	ui.OnCleanup(func() { stop.Store(true) })
 	ui.Effect(func() {
-		if c.WindowHidden().Get() || !c.PreparingGPU() {
+		if c.WindowHidden().Get() {
 			stop.Store(true)
 		}
 	})
-	// Whenever the user switches screens while still in software startup,
-	// pause background priming briefly so the destination mount never waits
-	// on text.System.mu.
 	firstScreen := true
 	ui.Effect(func() {
 		_ = a.sig.screen.Get()
@@ -86,18 +87,28 @@ func (a *App) primeQueueOnShow(c *ui.Context) {
 		}
 		pauseUntil.Store(time.Now().Add(25 * time.Millisecond).UnixNano())
 	})
+	ui.Effect(func() {
+		isScrolling := a.scrolling()
+		scrolling.Store(isScrolling)
+		if isScrolling {
+			pauseUntil.Store(time.Now().Add(25 * time.Millisecond).UnixNano())
+		}
+	})
 	ui.AfterFrame(func() {
 		if started {
 			return
 		}
 		started = true
 		if c.WindowHidden().Peek() {
+			bgDone.Store(true)
 			return
 		}
 		family := c.Theme().Font
-		// Queue faces first, followed by Album Detail faces. The goroutine
-		// yields immediately if a navigation begins.
+		// Queue faces first, followed by Detail, Home/Search/Omnibox/Tile,
+		// and Settings faces (including CJK weight-700 display variants for
+		// Latin UI locales displaying CJK queries such as "迷跡波").
 		attrs := [...]s.Attr{
+			// Queue
 			s.Of(s.FontSize(12.5), s.FontWeight(650)),
 			stPillText,
 			displayStyle(heroTitle),
@@ -109,47 +120,75 @@ func (a *App) primeQueueOnShow(c *ui.Context) {
 			displayStyle(22),
 			s.Of(displayStyle(52), s.FontFeatures("tnum")),
 			displayStyle(20),
+			displayTextStyle(20, true),
 			metaStyle(11),
 			stRowTitle,
-			// Album detail faces
+			// Album detail
 			displayStyle(36),
 			displayStyle(31),
+			displayTextStyle(31, true),
 			s.Of(metaStyle(22), s.FontWeight(600)),
 			metaStyle(12),
 			s.Of(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum")),
 			s.Of(s.FontSize(heroArtist)),
 			s.Of(metaStyle(14)),
+			// Home / Search / Omnibox / Tile / Settings
+			s.Of(s.FontSize(22), s.FontWeight(500)),
+			s.Of(s.FontSize(13.5), s.FontWeight(500)),
+			s.Of(s.FontSize(13), s.FontWeight(600)),
+			s.Of(s.FontSize(13), s.FontWeight(500)),
+			displayStyle(18),
+			displayTextStyle(18, true),
+			displayStyle(26),
+			displayTextStyle(26, true),
+			displayStyle(30),
+			s.Of(s.FontSize(15), s.FontWeight(650)),
+			s.Of(s.FontSize(16), s.FontWeight(650)),
+			s.Of(s.FontSize(11.5), s.FontWeight(600)),
+			s.Of(s.Font(MonoFont), s.FontSize(12)),
 		}
-		var fonts [len(attrs)]ui.Font
-		for i, attr := range attrs {
+		fonts := make([]ui.Font, 0, len(attrs))
+		for _, attr := range attrs {
 			st := s.Resolve(attr)
 			name := st.Font()
 			if name == "" {
 				name = family
 			}
-			fonts[i] = ui.Font{
+			f := ui.Font{
 				Family: name, Size: st.FontSize(),
 				Weight: int(st.FontWeight()), Features: st.FontFeatures(),
 			}
+			if !slices.Contains(fonts, f) {
+				fonts = append(fonts, f)
+			}
 		}
-		sample := locales.NavQueue() + " A0 ア"
+		sample := locales.NavQueue() + " 0123456789 Aa 迷跡波 アあ"
 		go func() {
+			defer bgDone.Store(true)
 			for _, font := range fonts {
 				for {
 					if stop.Load() {
 						return
 					}
+					if scrolling.Load() {
+						time.Sleep(5 * time.Millisecond)
+						continue
+					}
 					rem := pauseUntil.Load() - time.Now().UnixNano()
 					if rem <= 0 {
 						break
 					}
-					time.Sleep(time.Duration(rem))
+					time.Sleep(min(time.Duration(rem), 5*time.Millisecond))
+				}
+				if stop.Load() {
+					return
 				}
 				ui.Shape(sample, font)
 				runtime.Gosched()
 			}
 		}()
 	})
+	return &bgDone
 }
 
 func (a *App) preparePageLabels(c *ui.Context, state *pageLabelState, swOnly bool) {
@@ -167,6 +206,7 @@ func (a *App) preparePageLabels(c *ui.Context, state *pageLabelState, swOnly boo
 	}
 	swBudget := 16
 	deferQueue := 8
+	bgWait := 12
 	ui.OnFrame(func(ui.Frame) (again bool) {
 		defer func() {
 			if !again {
@@ -184,6 +224,14 @@ func (a *App) preparePageLabels(c *ui.Context, state *pageLabelState, swOnly boo
 		}
 		if skipFrames > 0 {
 			skipFrames--
+			return true
+		}
+		// On Linux post-GPU startup, give the background Fontconfig warmer a
+		// bounded head start so preparePageLabels rarely contends on
+		// text.System.mu or hits a cold FcFontSort on the UI thread, while
+		// still draining cleanly under tight synchronous frame loops.
+		if !swOnly && bgWait > 0 && state.bgDone != nil && !state.bgDone.Load() {
+			bgWait--
 			return true
 		}
 		if !state.initialized {
@@ -213,10 +261,14 @@ func (a *App) preparePageLabels(c *ui.Context, state *pageLabelState, swOnly boo
 			budget = 6000 * time.Microsecond
 			maxCount = 16
 		} else if runtime.GOOS == "js" {
-			// Drain Settings & Queue glyph warming cleanly during idle Home
-			// frames while staying well inside a 120Hz frame budget.
-			budget = 2000 * time.Microsecond
-			maxCount = 8
+			// Drain Settings, Queue, and Spatial glyph warming cleanly during
+			// idle frames while staying strictly under 4ms.
+			budget = 1500 * time.Microsecond
+			maxCount = 4
+		} else if runtime.GOOS == "linux" {
+			// Keep post-GPU Linux warming gentle so anim frames stay < 4ms.
+			budget = 800 * time.Microsecond
+			maxCount = 2
 		}
 		for count := 1; ; count++ {
 			if swOnly && swBudget <= 0 {
@@ -342,9 +394,6 @@ func (a *App) pageLabels(c *ui.Context) []pageLabel {
 			if slices.Contains(statusBoardOrder, p.id) {
 				labels = append(labels, pageLabel{p.label(), card, fg})
 			}
-			if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
-				continue
-			}
 			switch p.id {
 			case "account", "library_sync", "quality":
 				labels = append(labels, pageLabel{p.label(), heading(20), fg})
@@ -361,6 +410,35 @@ func (a *App) pageLabels(c *ui.Context) []pageLabel {
 			}
 		}
 	}
+	// Exercise Latin, Han and Kana fallback faces in the same idle slices.
+	labels = append(labels,
+		pageLabel{locales.SearchGroupAlbums() + " 曲アA", heading(20), fg},
+		pageLabel{locales.SearchGroupSongs(), segmentLabel, fg},
+		pageLabel{locales.BrowserFilesTitle() + " 存アA", single(13, 600), fg},
+		pageLabel{locales.SettingsNavRules() + " 規アA", heading(20), fg},
+		pageLabel{locales.PlayerSpatial() + " 音アA", deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialFront(), s.Of(s.FontSize(11.5), s.FontWeight(650)), deckWhite},
+		// Spatial Tuning popover & channel-ribbon seeds (exact player_spatial.go styles).
+		pageLabel{locales.PlayerSpatialControls(), deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialHeadModel(), deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialHeadTrack(), deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialTour(), deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialWalk(), deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialReset(), deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialFocus(), deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialHeight(), deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialRoom(), deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialDynamics(), deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialRoomDry() + locales.PlayerSpatialRoomNear() + locales.PlayerSpatialRoomMid() + locales.PlayerSpatialRoomFar(), deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialOrbit(), deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialFirstPerson(), deckSegLabelSty, deckWhite},
+		pageLabel{locales.PlayerSpatialMuteAll(), s.Of(s.FontSize(11.5), s.FontWeight(600), s.SingleLine(true)), deckMuted},
+		pageLabel{locales.PlayerSpatialRestoreAll(), s.Of(s.FontSize(11.5), s.FontWeight(600), s.SingleLine(true)), deckMuted},
+		pageLabel{"0123456789%×°.", s.Of(s.FontSize(11.5), s.FontFeatures("tnum"), s.SingleLine(true)), deckMuted},
+		pageLabel{"LRCFESB0123456789", s.Of(s.FontSize(10.5), s.FontWeight(650), s.FontFeatures("tnum"), s.SingleLine(true)), deckWhite},
+		pageLabel{"H0123456789", s.Of(s.FontSize(12), s.FontWeight(700), s.FontFeatures("tnum"), s.SingleLine(true)), deckWhite},
+		pageLabel{locales.PlayerSpatialHint(), s.Of(s.FontSize(10.5), s.LineHeight(1.35)), deckMuted},
+	)
 	// Seed Player queue & lyric faces after Settings nav/first-screen labels
 	// so early Settings entry stays warm while Player resolves during idle.
 	labels = append(labels,

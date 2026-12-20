@@ -17,7 +17,7 @@ func (p *Playback) volumeIcon(size float32) {
 	ui.Box().Style(s.Width(size), s.Height(size)).Children(func() {
 		layer := s.Of(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(size))
 		ui.Icon(icSpeaker).Style(layer)
-		ui.Show(func() bool { return p.State.Get().Volume == 0 }, func() {
+		ui.Show(func() bool { return p.status.Get().Volume == 0 }, func() {
 			ui.Icon(icMuteMark).Style(layer, glyphHover(160*time.Millisecond, s.X(1)))
 		}, func() {
 			ui.Icon(icWaveNear).Style(layer, glyphHover(145*time.Millisecond, s.X(.75)))
@@ -29,7 +29,7 @@ func (p *Playback) volumeIcon(size float32) {
 func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 		label := func() string {
-			if p.State.Get().Volume == 0 {
+			if p.status.Get().Volume == 0 {
 				return locales.PlayerUnmute()
 			}
 			return locales.PlayerMute()
@@ -76,16 +76,15 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 	}
 	limit := ui.NewMemo(func() float64 {
 		if seek {
-			return p.State.Get().Duration.Seconds()
+			return p.status.Get().Duration.Seconds()
 		}
 		return 100
 	}).Get
 	read := func() float64 {
-		st := p.State.Get()
 		if seek {
-			return st.Position.Seconds()
+			return p.State.Get().Position.Seconds()
 		}
-		return st.Volume * 100
+		return p.status.Get().Volume * 100
 	}
 	at := ui.NewSignal(ui.Untrack(read))
 	var dragging bool

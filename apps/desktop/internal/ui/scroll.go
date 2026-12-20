@@ -214,7 +214,7 @@ func (a *App) scrollPane(key string, gutter float32, children func(scrollViewpor
 		a.watchScroll(key, st)
 		// The album and activity lists already sit inside one glass panel.
 		cards := key != "album" && key != "activity"
-		edges := a.scrollEffect(sc, st, cards)
+		edges := a.scrollEffect(sc, st, cards, false, nil)
 		if cards {
 			switch key {
 			case "settings":
@@ -235,12 +235,78 @@ func (a *App) scrollPane(key string, gutter float32, children func(scrollViewpor
 // fadeEdges fades the edges of sc, a scroll container scrolled by st, that
 // have more beyond them (edgeFade, with EdgeFades).
 func (a *App) fadeEdges(sc ui.Element, st *ui.ScrollState) {
-	a.scrollEffect(sc, st, false)
+	a.scrollEffect(sc, st, false, false, nil)
 }
 
-func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, cards bool) func(float32, float32) {
+func (a *App) fadeEdgesSolid(key string, sc ui.Element, st *ui.ScrollState, ground func() s.Color, enabled func() bool) {
+	a.scrollEffect(sc, st, false, true, enabled)
+	a.solidScrollEdgeFade(key, st, ground, enabled)
+}
+
+type scrollFadeOverlayKey struct {
+	top, bottom float32
+	ground      s.Color
+	show        bool
+}
+
+// solidScrollEdgeFade paints the edge scrims as two tiny pass-through leaves.
+// Over an opaque ground this is exactly the same premultiplied blend as fading
+// the child layer, while avoiding a full-viewport mask/FBO.
+func (a *App) solidScrollEdgeFade(key string, st *ui.ScrollState, ground func() s.Color, enabled func() bool) {
+	ui.DynamicOn(func() scrollFadeOverlayKey {
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
+		show := !ThemeHasWallpaper(a.activeThemeDef())
+		if enabled != nil {
+			show = show && enabled()
+		}
+		_ = a.sig.edgeFades.Get()
+		y, maxY := float32(0), float32(0)
+		var top, bottom float32
+		if a.sig.edgeFades.Get() {
+			y, maxY = st.Y(), st.MaxY()
+		}
+		if show && y > 1 {
+			top = min(scrollFade, scrollFadeRamp*y)
+		}
+		if show && maxY-y > 1 {
+			bottom = min(scrollFade, scrollFadeRamp*(maxY-y))
+		}
+		if !show {
+			top, bottom = 0, 0
+		}
+		return scrollFadeOverlayKey{top: top, bottom: bottom, ground: ground(), show: show}
+	}, func(k scrollFadeOverlayKey) {
+		if !k.show {
+			return
+		}
+		if k.top > 0 {
+			ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
+				s.Height(s.Px(k.top)), ui.GradientFill(scrollFadeGradient(k.ground, true)))
+		}
+		if k.bottom > 0 {
+			ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0),
+				s.Height(s.Px(k.bottom)), ui.GradientFill(scrollFadeGradient(k.ground, false)))
+		}
+	})
+}
+
+func scrollFadeGradient(bg s.Color, top bool) ui.LinearGradient {
+	stops := make([]ui.GradientStop, 0, 9)
+	for i := 0; i <= 8; i++ {
+		t := float32(i) / 8
+		k := t * t * (3 - 2*t)
+		if top {
+			k = 1 - k
+		}
+		stops = append(stops, ui.GradientStop{At: t, Color: bg.Alpha(k)})
+	}
+	return ui.LinearGradient{Angle: 180, Stops: stops}
+}
+
+func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, cards, solid bool, solidEnabled func() bool) func(float32, float32) {
 	c := ui.Current()
-	var masked bool
+	var lastHeight float32
 	var glass func() bool
 	if cards {
 		glass = ui.NewMemo(a.wallpaperCards).Get
@@ -250,6 +316,7 @@ func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, cards bool) func(f
 	var topUniform, bottomUniform shader.Uniform
 	var lastTop, lastBottom float32
 	paint := func(y, maxY float32) {
+		solidNow := solid && !ThemeHasWallpaper(a.activeThemeDef()) && (solidEnabled == nil || solidEnabled())
 		var fx *shader.Shader
 		var top, bottom float32
 		if a.sig.edgeFades.Peek() {
@@ -259,41 +326,30 @@ func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, cards bool) func(f
 			if maxY-y > 1 {
 				bottom = min(scrollFade, scrollFadeRamp*(maxY-y))
 			}
-			if top > 0 || bottom > 0 {
-				fx = edgeFade
-			}
 		}
-		if glass != nil && glass() {
+		if glass != nil && glass() && !c.PreparingGPU() {
 			fx = wallpaperGlass
+		} else if !c.PreparingGPU() && (top > 0 || bottom > 0) && !solidNow {
+			fx = edgeFade
 		}
-		// During device preparation the CPU would interpret ColorEffect
-		// across the entire viewport. Fade only the edges with a vertical
-		// mask, then restore the usual compositing on the first GPU frame.
-		if fx != nil && c.PreparingGPU() {
-			h := sc.Size().Get().Height
-			if cards && h == 0 {
-				// The first layout can place the scroll edges before
-				// Size has published its first height.
+		// Ordinary fades keep child paint reuse. Only translucent wallpaper
+		// cards need the full floating-point backdrop composite.
+		var h float32
+		if fx == nil && (top > 0 || bottom > 0) {
+			h = sc.Size().Get().Height
+			if h <= 0 {
 				h = sc.LayoutBounds().H
 			}
-			if h > 0 && (top > 0 || bottom > 0) {
-				sc.Mask(scrollEdgeMask(h, top, bottom))
-				masked = true
-				return
-			}
-			fx = nil
 		}
-		if masked {
-			sc.Mask()
-			masked = false
-		}
-		if fx == active && top == lastTop && bottom == lastBottom {
+		if fx == active && top == lastTop && bottom == lastBottom && h == lastHeight {
 			return
 		}
-		lastTop, lastBottom = top, bottom
+		lastTop, lastBottom, lastHeight = top, bottom, h
 		if fx == nil {
-			active, values = nil, nil
-			sc.Effect(nil)
+			if active != nil {
+				active, values = nil, nil
+				sc.Effect(nil)
+			}
 			return
 		}
 		switched := fx != active
@@ -310,6 +366,13 @@ func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, cards bool) func(f
 		}
 	}
 	ui.Effect(func() {
+		if solid {
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			if solidEnabled != nil {
+				_ = solidEnabled()
+			}
+		}
 		if a.sig.edgeFades.Get() {
 			paint(st.Y(), st.MaxY())
 		} else {

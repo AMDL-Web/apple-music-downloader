@@ -26,21 +26,21 @@ func (a *App) spatialControl() *playerstate.SpatialControl {
 	if a.Player == nil {
 		return nil
 	}
-	return a.Player.State.Peek().Spatial
+	return a.Player.status.Peek().Spatial
 }
 
 func (a *App) spatialControlLive() *playerstate.SpatialControl {
 	if a.Player == nil {
 		return nil
 	}
-	return a.Player.State.Get().Spatial
+	return a.Player.status.Get().Spatial
 }
 
 func (a *App) isSpatialEC3Active() bool {
 	if a.Player == nil {
 		return false
 	}
-	return isSpatialEC3Status(a.Player.State.Get())
+	return isSpatialEC3Status(a.Player.status.Get())
 }
 
 func atmosEC3TargetFromStreams(streams []playerstate.TrackStream) (playerstate.StreamSwitch, bool) {
@@ -61,7 +61,7 @@ func (a *App) atmosEC3Target() (playerstate.StreamSwitch, bool) {
 	if a.Player == nil {
 		return playerstate.StreamSwitch{}, false
 	}
-	st := a.Player.State.Get()
+	st := a.Player.status.Get()
 	return atmosEC3TargetFromStreams(a.Player.effectiveTrackStreams(st))
 }
 
@@ -133,7 +133,7 @@ func (a *App) spatialAvailability() spatialAvailability {
 	if p == nil {
 		return spatialUnavailable
 	}
-	st := p.State.Get()
+	st := p.status.Get()
 	return a.evaluateSpatialAvailability(
 		p.Current(),
 		st,
@@ -149,7 +149,7 @@ func (a *App) spatialAvailabilityPeek() spatialAvailability {
 	if p == nil {
 		return spatialUnavailable
 	}
-	st := p.State.Peek()
+	st := p.status.Peek()
 	var list []playerstate.TrackStream
 	if p.streamsSong == trackStreamsKey(p.current.Peek(), st.ID) {
 		list = p.streamsSig.Peek()
@@ -372,7 +372,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			syncFromCtrl(ctrl)
 			if cur := p.current.Peek(); cur.ID != "" {
 				a.ensureTrackStreams(cur)
-			} else if id := p.State.Peek().ID; id != "" {
+			} else if id := p.status.Peek().ID; id != "" {
 				a.ensureTrackStreams(listening.Track{ID: id})
 			}
 		} else {
@@ -388,7 +388,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 	// one, so the user doesn't have to click a second confirmation button.
 	ui.Effect(func() {
 		active := p.pane.Get() == spatialPane && p.expanded.Get()
-		id := p.State.Get().ID
+		id := p.status.Get().ID
 		isEC3 := ec3Active()
 		target, canAtmos := a.atmosEC3Target()
 		switching := p.SwitchingStream.Get()
@@ -408,8 +408,8 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			syncFromCtrl(ctrl)
 		}
 	})
-	lastSongID := p.State.Peek().ID
-	ui.Watch(func() string { return p.State.Get().ID }, func(nextID, _ string) {
+	lastSongID := p.status.Peek().ID
+	ui.Watch(func() string { return p.status.Get().ID }, func(nextID, _ string) {
 		if nextID == lastSongID {
 			return
 		}
@@ -437,7 +437,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 		syncFromCtrl(ctrl)
 		if cur := p.current.Peek(); cur.ID != "" {
 			a.ensureTrackStreams(cur)
-		} else if id := p.State.Peek().ID; id != "" {
+		} else if id := p.status.Peek().ID; id != "" {
 			a.ensureTrackStreams(listening.Track{ID: id})
 		}
 	}
@@ -609,12 +609,25 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			}
 			tracking := ctrl != nil && ctrl.HeadTrackActive != nil && ctrl.HeadTrackActive()
 			if tracking != headTrackOn.Peek() {
-				headTrackOn.Set(tracking)
+				c.Post(func() {
+					if tracking != headTrackOn.Peek() {
+						headTrackOn.Set(tracking)
+					}
+				})
 			}
 			playing := p.Playing()
+			stage.inPaint = true
 			stage.step(paint.Now(), snap, hasSnap, playing, tracking, pushPose, pushTuning)
+			stage.inPaint = false
+			if stage.pendingPose != "" || stage.pendingStatus != "" || stage.pendingObjValid {
+				c.Post(stage.publishPending)
+			}
 			if hasSnap != stage.sceneActive.Peek() {
-				stage.sceneActive.Set(hasSnap)
+				c.Post(func() {
+					if hasSnap != stage.sceneActive.Peek() {
+						stage.sceneActive.Set(hasSnap)
+					}
+				})
 			}
 			stage.paint(paint, r)
 			// While the opacity ramp is active (0 < op < 0.99), keep the
@@ -629,7 +642,10 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			now := paint.Now()
 			mixNow := stage.mixSig.Peek()
 			hovNow := stage.hovered.Peek()
-			forceChips := mixNow != stage.lastChipMix || hovNow != stage.lastChipHover
+			prevHover := stage.lastChipHover
+			hoverChanged := hovNow != prevHover
+			mixChanged := mixNow != stage.lastChipMix
+			forceChips := mixChanged || hoverChanged
 			needAnim := stage.needsAnimation(playing)
 			if !fading && (forceChips || (needAnim && now.Sub(stage.lastChipPush) >= 50*time.Millisecond)) {
 				stage.lastChipPush = now
@@ -643,7 +659,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 					if stage.hasSnap && i < stage.lastSnap.Objects && stage.lastSnap.Object[i].IsLFE {
 						lvl = stage.lfeLevel
 					}
-					if forceChips || math.Abs(float64(lvl-stage.lastChipLevels[i])) >= 0.025 {
+					if spatialChipNeedsRepaint(i, hovNow, prevHover, hoverChanged, mixChanged, lvl, stage.lastChipLevels[i]) {
 						stage.lastChipLevels[i] = lvl
 						stage.chipEls[i].Repaint()
 					}
@@ -814,10 +830,11 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 		// (travel == 1) crossfade cleanly via paneOpacity without vertical drift.
 		spatialEdgeChrome := func(el ui.Element, start, rise float32) ui.Element {
 			shown := func() float32 { return unit((travel.Get() - start) / (1 - start)) }
-			return el.Style(
+			el.Style(
 				ui.LiveOpacity(func() float32 { return shown() * paneOpacity() }),
 				s.Y(func() float32 { return (1 - shown()) * rise }),
-			).Blur(func() float64 { return float64((1 - shown()) * 4) })
+			)
+			return deckPartBlur(el, shown)
 		}
 
 		// 2. Top Floating Bar (Track cover+title+gold Atmos badge + Head Model;
@@ -957,7 +974,8 @@ func (a *App) spatialNonEC3Prompt(ec3Active, hasAtmos func() bool) {
 			s.Height(42), s.Padding(0, 18), s.Radius(21),
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.RGBA(0, 0, 0, 0.36)}),
-		).Material(deckPopoverGlass)
+		)
+		deckPopoverSurface(pill)
 		pill.Children(func() {
 			ui.Icon(icSpatial).Style(s.FontSize(17), s.TextColor(spatialGold))
 			ui.Text(promptText).Style(s.FontSize(13.5), s.FontWeight(550), s.TextColor(deckWhite.Alpha(0.92)), s.SingleLine(true))
@@ -969,7 +987,8 @@ func (a *App) spatialNonEC3Prompt(ec3Active, hasAtmos func() bool) {
 			s.Padding(20, 26), s.Radius(18),
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.38)}),
-		).Material(deckPopoverGlass)
+		)
+		deckPopoverSurface(card)
 		card.Children(func() {
 			ui.Icon(icSpatial).Style(s.FontSize(26), s.TextColor(spatialGold.Alpha(0.94)))
 			ui.Text(promptText).Style(s.FontSize(13.5), s.FontWeight(550), s.TextColor(deckWhite.Alpha(0.92)), s.SingleLine(true))
@@ -1051,7 +1070,8 @@ func (a *App) spatialTuningPopover(stage *spatialStageState, open *ui.Signal[boo
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.34)}),
 			a.fadeMotion(fadeExit),
-		).Material(deckPopoverGlass)
+		)
+		deckPopoverSurface(card)
 		card.Children(func() {
 			// Mode toggles row: Tour + Walk + Reset.
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -1104,6 +1124,16 @@ func (a *App) spatialTuningPopover(stage *spatialStageState, open *ui.Signal[boo
 			)
 		})
 	}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 68, EdgeMargin: 16})
+}
+
+func spatialChipNeedsRepaint(i, hovNow, prevHover int, hoverChanged, mixChanged bool, lvl, prevLvl float32) bool {
+	if mixChanged {
+		return true
+	}
+	if hoverChanged && (i == hovNow || i == prevHover) {
+		return true
+	}
+	return math.Abs(float64(lvl-prevLvl)) >= 0.025
 }
 
 func spatialObjectsMask(count int) uint16 {
@@ -1245,7 +1275,8 @@ func (a *App) spatialHeadModelPicker(headSig *ui.Signal[string], open *ui.Signal
 				s.Width(244), s.MaxHeight(340), s.Padding(5), s.Gap(2), s.Radius(14),
 				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 				s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: s.RGBA(0, 0, 0, 0.34)}),
-			).Material(deckPopoverGlass)
+			)
+			deckPopoverSurface(panel)
 			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(328)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
 					for _, m := range models {

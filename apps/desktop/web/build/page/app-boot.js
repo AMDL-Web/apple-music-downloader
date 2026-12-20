@@ -239,11 +239,12 @@
     rejectBackendReady = reject;
   });
 
-  function sendToWorker(msg) {
+  function sendToWorker(msg, transfer) {
     if (port) {
-      port.postMessage(msg);
+      if (transfer && transfer.length) port.postMessage(msg, transfer);
+      else port.postMessage(msg);
     } else {
-      pendingPosts.push(msg);
+      pendingPosts.push([msg, transfer]);
     }
   }
 
@@ -312,13 +313,23 @@
   }
 
   window.__amdlBackendBridge = {
-    request: function (raw, onHead, onChunk, onDone, onError) {
+    request: function (raw, onHead, onChunk, onDone, onError, body) {
       if (workerFatal) {
         onError(workerFatal.message);
         return function () {};
       }
       var parsed = JSON.parse(raw);
       var id = String(nextReqId++);
+      var transfer = [];
+      var payloadBody = null;
+      if (body && body.byteLength > 0) {
+        payloadBody = body;
+        if (body.buffer && body.byteOffset === 0 && body.byteLength === body.buffer.byteLength) {
+          transfer.push(body.buffer);
+        }
+      } else if (parsed.body) {
+        payloadBody = parsed.body;
+      }
       inflight.set(id, { onHead: onHead, onChunk: onChunk, onDone: onDone, onError: onError });
       sendToWorker({
         type: "request",
@@ -327,8 +338,8 @@
         url: parsed.url,
         path: parsed.path,
         headers: parsed.headers || {},
-        body: parsed.body || null,
-      });
+        body: payloadBody,
+      }, transfer);
       return function () {
         if (inflight.delete(id)) {
           sendToWorker({ type: "cancel", id: id });
@@ -455,7 +466,9 @@
     var queued = pendingPosts;
     pendingPosts = [];
     for (var i = 0; i < queued.length; i++) {
-      port.postMessage(queued[i]);
+      var item = queued[i];
+      if (item[1] && item[1].length) port.postMessage(item[0], item[1]);
+      else port.postMessage(item[0]);
     }
   }).catch(failWorker);
 

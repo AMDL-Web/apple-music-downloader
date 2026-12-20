@@ -186,3 +186,132 @@ test("the artwork worker still decodes without WebAssembly in its own realm", as
   assert.equal(reply.value, bitmap);
   assert.equal(reply.transfer[0], bitmap);
 });
+
+test("artwork worker multiplexes pooled requests with transferable RGBA pixels and preview", async () => {
+  const blob = new Blob(["test"]), options = { resizeWidth: 256 }, bitmap = { width: 256, height: 128 };
+  const replies = [];
+  class FakeOffscreenCanvas {
+    constructor(w, h) { this.width = w; this.height = h; }
+    getContext() {
+      return {
+        imageSmoothingQuality: "",
+        clearRect() {},
+        drawImage(_src, _x, _y, w, h) { this._w = w; this._h = h; },
+        getImageData(_x, _y, w, h) {
+          const data = new Uint8ClampedArray(w * h * 4);
+          data.fill(128);
+          return { data };
+        },
+      };
+    }
+  }
+  const self = { postMessage(value, transfer) { replies.push({ value, transfer }); } };
+  vm.runInNewContext(source("artwork-worker.js"), {
+    self, WebAssembly: undefined, OffscreenCanvas: FakeOffscreenCanvas,
+    Uint8ClampedArray,
+    async createImageBitmap(input) {
+      if (input === blob) return bitmap;
+      throw new Error("unexpected preview decode");
+    },
+  });
+  await self.onmessage({ data: { id: 7, blob, options, previewMaxSide: 128, opaque: false } });
+  assert.equal(replies.length, 1);
+  const { value, transfer } = replies[0];
+  assert.equal(value.id, 7);
+  assert.equal(value.bitmap, bitmap);
+  assert.equal(value.width, 256);
+  assert.equal(value.height, 128);
+  assert.equal(value.premultiplied, true);
+  assert.equal(value.pixels.byteLength, 256 * 128 * 4);
+  assert.equal(value.previewWidth, 128);
+  assert.equal(value.previewHeight, 64);
+  assert.equal(value.previewPixels.byteLength, 128 * 64 * 4);
+  assert.equal(transfer.length, 3);
+  const px = new Uint8ClampedArray(value.pixels);
+  assert.equal(px[3], 128);
+  assert.ok(px[0] >= 63 && px[0] <= 65, "expected premultiplied channel");
+});
+
+test("artwork worker closes bitmap and preview when postMessage transfer throws", async () => {
+  const blob = new Blob(["test"]);
+  let bitmapClosed = 0;
+  let previewClosed = 0;
+  const bitmap = { width: 256, height: 256, close() { bitmapClosed++; } };
+  const preview = { width: 128, height: 128, close() { previewClosed++; } };
+  const replies = [];
+  let first = true;
+  const self = {
+    postMessage(value, transfer) {
+      if (first) {
+        first = false;
+        throw new Error("DataCloneError");
+      }
+      replies.push({ value, transfer });
+    },
+  };
+  vm.runInNewContext(source("artwork-worker.js"), {
+    self, WebAssembly: undefined, OffscreenCanvas: undefined,
+    async createImageBitmap(input) {
+      if (input === blob) return bitmap;
+      if (input === bitmap) return preview;
+      throw new Error("unexpected input");
+    },
+  });
+  await self.onmessage({ data: { id: 9, blob, options: {}, previewMaxSide: 128, opaque: false } });
+  assert.equal(bitmapClosed, 1);
+  assert.equal(previewClosed, 1);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].value.id, 9);
+  assert.equal(replies[0].value.bitmap, null);
+  assert.equal(replies[0].transfer, undefined);
+});
+
+test("app-boot.js transfers binary request bodies without base64 JSON encoding", async () => {
+  const posted = [];
+  class FakePort {
+    start() {}
+    close() {}
+    postMessage(msg, transfer) { posted.push({ msg, transfer }); }
+  }
+  class FakeChannel {
+    constructor() {
+      this.port1 = new FakePort();
+      this.port2 = new FakePort();
+    }
+  }
+  class FakeWorker {
+    postMessage() {}
+    terminate() {}
+  }
+  const page = {
+    Go: class { run() { return Promise.resolve(); } },
+    fetch: async () => new Response(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)),
+    window: {},
+    document: {
+      getElementById: () => null,
+      querySelector: (s) => {
+        if (s.includes("amdl-backend-wasm-size")) return { getAttribute: () => "8" };
+        if (s.includes("amdl-backend-worker")) return { getAttribute: () => "backend-worker.js" };
+        if (s.includes("amdl-wasm-size")) return { getAttribute: () => "8" };
+        if (s.includes("amdl-wasm")) return { getAttribute: () => "bundle.wasm" };
+        return null;
+      },
+    },
+    Worker: FakeWorker,
+    MessageChannel: FakeChannel,
+    Uint8Array, ReadableStream, TransformStream, WebAssembly, Response, Headers, URL,
+  };
+  vm.runInNewContext(source("load-wasm.js") + "\n" + source("app-boot.js"), page);
+  await setImmediate();
+  const payload = Uint8Array.of(10, 20, 30, 40);
+  page.window.__amdlBackendBridge.request(
+    JSON.stringify({ method: "POST", url: "http://amdl.browser/api", path: "/api", headers: {} }),
+    () => {}, () => {}, () => {}, () => {},
+    payload,
+  );
+  const reqMsg = posted.find((p) => p.msg.type === "request");
+  assert.ok(reqMsg);
+  assert.equal(reqMsg.msg.body, payload);
+  assert.equal(reqMsg.transfer.length, 1);
+  assert.equal(reqMsg.transfer[0], payload.buffer);
+});

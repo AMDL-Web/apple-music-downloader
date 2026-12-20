@@ -189,8 +189,7 @@ func (a *App) Panel() {
 			failed int
 		}
 		ui.DynamicOn(func() chipsKey {
-			_ = a.sig.revJobs.Get()
-			_ = a.sig.revSummary.Get()
+			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.etaTick.Get()
 			sum := s.Summary()
 			if sum.Now == nil {
@@ -203,7 +202,7 @@ func (a *App) Panel() {
 			return chipsKey{
 				hasNow: true,
 				speed:  sp,
-				rem:    locales.FormatRemaining(sum.Now.RemainingAt(c.Now())),
+				rem:    locales.FormatRemaining(sum.Now.RemainingAt(c.Now()).Round(time.Second)),
 				qual:   jobQuality(sum.Now),
 				failed: sum.FailedToday,
 			}

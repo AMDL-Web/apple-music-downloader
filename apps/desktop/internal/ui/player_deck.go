@@ -218,7 +218,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		}
 		ui.Watch(func() streamProbeKey {
 			cur := p.Current()
-			st := p.State.Get()
+			st := p.status.Get()
 			return streamProbeKey{
 				expanded: p.expanded.Get(),
 				key:      trackStreamsKey(cur, st.ID),
@@ -397,7 +397,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		// watchers or timers on Lyrics/Queue), while reusing spatialCache
 		// (domeCanvas FBO + shaped label cache) across switches within this
 		// modal session so re-entry needs zero FBO reallocation or redraws.
-		spatialCache := &spatialStageCache{}
+		spatialCache := &p.spatialCache
 		spatialMounted := ui.NewMemo(func() bool { return isSpatial() || spatialPaneOpacity() > 0 })
 		ui.Show(spatialMounted.Get, func() {
 			spatialLayer := ui.Box().

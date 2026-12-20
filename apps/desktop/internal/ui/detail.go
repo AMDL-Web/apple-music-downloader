@@ -32,14 +32,29 @@ type albumProgressSnap struct {
 	resolving        bool
 }
 
-func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
-	if j == nil {
-		return albumProgressSnap{}
+type albumUnavailableCache struct {
+	jobID            string
+	status           domain.JobStatus
+	itemLen          int
+	itemsPtr         *domain.JobItem
+	counters         uint64
+	valid            bool
+	unavailable      int
+	rightsRestricted int
+}
+
+func (c *albumUnavailableCache) counts(j *store.Job) (unavailable, rightsRestricted int) {
+	n := len(j.Items)
+	var ptr *domain.JobItem
+	if n > 0 {
+		ptr = &j.Items[0]
 	}
-	a := j.Album()
-	done, failed, total := a.OnDisk, a.Failed, a.Total
-	var unavailable, rightsRestricted int
-	for _, it := range j.Items {
+	counters := uint64(j.CompletedItems)<<36 ^ uint64(j.SkippedItems)<<24 ^ uint64(j.FailedItems)<<12 ^ uint64(j.CancelledItems)
+	if c != nil && c.valid && c.jobID == j.ID && c.status == j.Status && c.itemLen == n && c.itemsPtr == ptr && c.counters == counters {
+		return c.unavailable, c.rightsRestricted
+	}
+	for i := range j.Items {
+		it := &j.Items[i]
 		if it.Status == domain.ItemUnavailable {
 			unavailable++
 			if store.IsRightsUnavailable(it.StatusMessage) || store.IsRightsUnavailable(it.Error) {
@@ -47,6 +62,30 @@ func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
 			}
 		}
 	}
+	if c != nil {
+		c.jobID = j.ID
+		c.status = j.Status
+		c.itemLen = n
+		c.itemsPtr = ptr
+		c.counters = counters
+		c.valid = true
+		c.unavailable = unavailable
+		c.rightsRestricted = rightsRestricted
+	}
+	return unavailable, rightsRestricted
+}
+
+func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
+	return computeAlbumProgressCached(j, page, nil)
+}
+
+func computeAlbumProgressCached(j *store.Job, page bool, cache *albumUnavailableCache) albumProgressSnap {
+	if j == nil {
+		return albumProgressSnap{}
+	}
+	a := j.Album()
+	done, failed, total := a.OnDisk, a.Failed, a.Total
+	unavailable, rightsRestricted := cache.counts(j)
 	if total == 0 || len(j.Items) < j.TotalItems {
 		// Before all tracks arrive, draw the bar from job counters + overall
 		// progress so neither the bar nor the total uses a partial subset.
@@ -105,8 +144,9 @@ func albumProgressSnapEqual(a, b albumProgressSnap) bool {
 // so live and done fills ease smoothly instead of snapping.
 func albumProgressFn(readJob func() *store.Job, key string, h float32, ink, track, working, text func() s.Color, size float32, page bool) {
 	c := ui.Current()
+	unavailCache := &albumUnavailableCache{}
 	snap := ui.NewMemoFunc(func() albumProgressSnap {
-		return computeAlbumProgress(readJob(), page)
+		return computeAlbumProgressCached(readJob(), page, unavailCache)
 	}, albumProgressSnapEqual)
 	waitText := ui.NewMemo(func() string {
 		j := readJob()
@@ -399,9 +439,16 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 			})
 		}).EstimatedRowHeight(trackRowHeight)
 		listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("album").TrackScroll(st)
+		if a.PageMotion {
+			list.Overscan(0)
+			ui.AfterFrame(func() { list.Overscan(2) })
+		}
 		a.bindScrollbar(listEl)
 		a.watchScroll("album", st)
-		a.fadeEdges(listEl, st)
+		a.fadeEdgesSolid("album", listEl, st, detailGround, func() bool {
+			_ = a.sig.fly.Get()
+			return !a.fly.moving
+		})
 	})
 }
 
@@ -855,7 +902,7 @@ func (a *App) activity(jobID string, width func() float32) {
 	}
 	items := ui.NewMemoFunc(func() []activityEntry {
 		_ = a.sig.revActivity.Get()
-		_ = a.sig.revJobStatus.Get()
+		_ = a.jobRev(jobID)
 		j := curJob()
 		if j == nil {
 			return nil
@@ -899,19 +946,26 @@ func (a *App) activity(jobID string, width func() float32) {
 				})
 			}).RowStyle(s.Width(s.Fill)).EstimatedRowHeight(36)
 			listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("activity").TrackScroll(st)
+			if a.PageMotion {
+				list.Overscan(0)
+				ui.AfterFrame(func() { list.Overscan(2) })
+			}
 			a.bindScrollbar(listEl)
 			a.watchScroll("activity", st)
-			a.fadeEdges(listEl, st)
+			a.fadeEdgesSolid("activity", listEl, st, detailGround, func() bool {
+				_ = a.sig.fly.Get()
+				return !a.fly.moving
+			})
 		})
 		ui.Show(func() bool {
-			_ = a.sig.revJobStatus.Get()
+			_ = a.jobRev(jobID)
 			j := curJob()
 			return a.BrowserFiles == nil && j != nil && savedDir(j) != ""
 		}, func() {
 			ui.Column().Style(s.Gap(4), s.Padding(10, 0, 0, 0), s.BorderColor(adaptiveInk.Line), s.BorderWidth(1, 0, 0, 0)).Children(func() {
 				label(locales.DetailSavedTo())
 				ui.Text(func() string {
-					_ = a.sig.revJobStatus.Get()
+					_ = a.jobRev(jobID)
 					j := curJob()
 					if j == nil {
 						return ""

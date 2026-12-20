@@ -104,7 +104,12 @@ func (a *App) lyricWait(c *ui.Context) func() float32 {
 		}
 	})
 	ui.Show(func() bool { return wait.Get() > 0 }, func() {
-		blur := func() float64 { return float64(soft.Get()) }
+		blur := func() float64 {
+			if runtime.GOOS == "js" {
+				return 0
+			}
+			return float64(soft.Get())
+		}
 		ui.Box().PassThrough(true).Blur(blur).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
 			ui.LiveOpacity(wait.Get)).Draw(func(paint *ui.Painter, r ui.Rect) {
 			if r.W < 50 || r.H < 50 {
@@ -142,10 +147,7 @@ func prepareLyricFaces(c *ui.Context, lines []listening.Line, font, width float3
 func prepareLyricFacesWithBudget(c *ui.Context, lines []listening.Line, font, width float32, initial int, travel *ui.Animated, frameBudget time.Duration) ([]lyricFace, func() bool) {
 	const start, end = .06, playerPaneStart - .1
 	faces := make([]lyricFace, len(lines))
-	if len(lines) == 0 || travel.Peek() >= 1 {
-		for i, line := range lines {
-			faces[i] = shapeLyric(line, font, width)
-		}
+	if len(lines) == 0 {
 		return faces, func() bool { return true }
 	}
 	done := 0
@@ -192,6 +194,15 @@ func prepareLyricFacesWithBudget(c *ui.Context, lines []listening.Line, font, wi
 			}
 		}
 	})
+	// Warm mounts still shape the first viewport immediately, then continue
+	// through the same frame-budgeted pump for the remaining verses.
+	if travel.Peek() >= 1 {
+		goal = len(lines)
+		step(visHi)
+		if done < goal {
+			pump.Start()
+		}
+	}
 	return faces, ready.Get
 }
 
@@ -202,9 +213,16 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 	width := size.Width - 2*pad
 	scroll := ui.NewScrollState()
 	list := ui.ScrollView().FractionalScroll().Key("lyrics").Style(s.Width(s.Fill), s.Height(s.Fill), reveal).TrackScroll(scroll)
-	mask := edgeFade.NewValues()
-	mask.Float(edgeFadeTop, size.Height*.16).Float(edgeFadeBottom, size.Height*.21)
-	list.Effect(edgeFade.Effect(shader.Options{Values: mask}))
+	fadeValues := edgeFade.NewValues()
+	fadeTop, fadeBottom := edgeFade.Uniform("Top"), edgeFade.Uniform("Bottom")
+	ui.Effect(func() {
+		if c.PreparingGPU() {
+			list.Effect(nil)
+			return
+		}
+		fadeValues.Float(fadeTop, size.Height*.16).Float(fadeBottom, size.Height*.21)
+		list.Effect(edgeFade.Effect(shader.Options{Values: fadeValues}))
+	})
 	clock := lyricClock{p.State.Peek(), c.Now()}
 	initial := lyrics.IndexAt(lines, clock.st.Position)
 	if still {
@@ -366,8 +384,11 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 							z := zoom.Get()
 							return s.Transform{Scale: z, Y: rowLag.Get() + (1-z)*(pad+face.layout.Height/2)}
 						})).PassThrough(true).Children(func() {
-						ui.Box().Style(s.Width(width), s.Height(height), ui.LiveOpacity(opacity)).
-							Blur(func() float64 { return float64(soft.Get()) }).PassThrough(true).Children(func() {
+						row := ui.Box().Style(s.Width(width), s.Height(height), ui.LiveOpacity(opacity)).PassThrough(true)
+						if runtime.GOOS != "js" {
+							row.Blur(func() float64 { return math.Round(float64(soft.Get())*2) / 2 })
+						}
+						row.Children(func() {
 							face.show(p, &clock, on, alpha, mix)
 						})
 					})
@@ -602,7 +623,11 @@ func shapeLyric(line listening.Line, font, width float32) lyricFace {
 func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha *ui.Animated, mix *ui.Memo[lyricMix]) {
 	if len(f.spans) > 0 {
 		ui.Show(on, func() {
-			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0)).Blur(float64(f.font * .18)).Children(func() {
+			row := ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0))
+			if runtime.GOOS != "js" {
+				row.Blur(float64(f.font * .18))
+			}
+			row.Children(func() {
 				halo := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(paint *ui.Painter, r ui.Rect) {
 					if paint.ReduceMotion() {
 						return

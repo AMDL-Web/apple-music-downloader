@@ -22,12 +22,16 @@ import (
 // Playback lives on the UI thread. Player ticks update only the transport;
 // track lists subscribe to the selected song and play/pause, not position.
 type Playback struct {
-	Available                  *ui.Signal[bool]
-	Inspecting                 *ui.Signal[bool]
-	Details                    *ui.Signal[*playerstate.Details]
-	Inspect                    func(string)
-	Configure                  func(playerstate.AudioPreferences)
-	State                      *ui.Signal[listening.Status]
+	Available  *ui.Signal[bool]
+	Inspecting *ui.Signal[bool]
+	Details    *ui.Signal[*playerstate.Details]
+	Inspect    func(string)
+	Configure  func(playerstate.AudioPreferences)
+	State      *ui.Signal[listening.Status]
+	// status carries the discrete transport state used by player chrome. State
+	// remains public and includes the decoder's high-frequency position ticks.
+	status                     *ui.Signal[listening.Status]
+	spatialCache               spatialStageCache
 	Lines                      *ui.Signal[[]listening.Line]
 	current                    *ui.Signal[listening.Track]
 	playing, expanded, present *ui.Signal[bool]
@@ -76,7 +80,8 @@ func NewPlayback() *Playback {
 	return &Playback{
 		Available:  ui.NewSignal(false),
 		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playerstate.Details](nil),
-		State: ui.NewSignalFunc(listening.Status{}, nil), current: ui.NewSignal(listening.Track{}),
+		State:  ui.NewSignalFunc(listening.Status{}, nil),
+		status: ui.NewSignalFunc(listening.Status{}, equalPlaybackStatus), current: ui.NewSignal(listening.Track{}),
 		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), lastDeckPane: lyricsPane,
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
@@ -87,6 +92,22 @@ func NewPlayback() *Playback {
 		streamsResolved: ui.NewSignal(""),
 		streamsFailed:   ui.NewSignal(""),
 	}
+}
+
+func equalPlaybackStatus(a, b listening.Status) bool {
+	return a.SelectionID == b.SelectionID && a.ID == b.ID && a.Index == b.Index &&
+		a.Playing == b.Playing && a.Loading == b.Loading && a.Ended == b.Ended &&
+		a.Duration == b.Duration && a.Volume == b.Volume && a.Shuffle == b.Shuffle && a.Repeat == b.Repeat &&
+		a.Failure == b.Failure && a.SwitchID == b.SwitchID && a.Switching == b.Switching &&
+		a.SwitchFailure == b.SwitchFailure && a.Local == b.Local && a.Codec == b.Codec &&
+		a.Signal == b.Signal && a.DeviceUnavailable == b.DeviceUnavailable && a.PrefetchID == b.PrefetchID &&
+		a.Spatial == b.Spatial && a.SeekTarget == b.SeekTarget && a.Activity == b.Activity &&
+		a.Details == b.Details && slices.Equal(a.Order, b.Order)
+}
+
+func (p *Playback) setState(st listening.Status) {
+	p.State.Set(st)
+	p.status.Set(st)
 }
 
 func (p *Playback) Enabled() bool { return p.Available.Get() }
@@ -311,7 +332,7 @@ func (p *Playback) DormantSeek(seconds float64) bool {
 	}
 	st.Position = pos
 	st.Ended = false
-	p.State.Set(st)
+	p.setState(st)
 	return true
 }
 
@@ -354,7 +375,7 @@ func (p *Playback) DormantRepeat(mode int) bool {
 		return false
 	}
 	st.Repeat = ((mode % 3) + 3) % 3
-	p.State.Set(st)
+	p.setState(st)
 	return true
 }
 
@@ -365,7 +386,7 @@ func (p *Playback) DormantVolume(volume float64) {
 		return
 	}
 	st.Volume = volume
-	p.State.Set(st)
+	p.setState(st)
 }
 
 // PreviewSelection runs only after the host accepts a jump. Use the SDK's
@@ -388,7 +409,7 @@ func (p *Playback) PreviewSelection(cmd listening.Command) {
 	if i < 0 || i >= len(q) {
 		// Previous on the first track seeks rather than changing songs.
 		st.SelectionID = cmd.SelectionID
-		p.State.Set(st)
+		p.setState(st)
 		return
 	}
 	p.playing.Set(true)
@@ -447,7 +468,7 @@ func (p *Playback) applyStatus(st listening.Status) {
 	if st.Codec != "" || st.ID == "" || st.Failure != "" {
 		p.badgeQuality.Set(qualityKey{st.Codec, st.Signal.BitDepth, st.Signal.SampleRate, st.Signal.Bitrate})
 	}
-	p.State.Set(st)
+	p.setState(st)
 }
 
 // Keep each occurrence's source row and credits across shuffle, including
@@ -519,7 +540,7 @@ func (a *App) watchSlowPlayback() {
 		intent   bool
 	}
 	read := func() slowKey {
-		st := p.State.Get()
+		st := p.status.Get()
 		return slowKey{
 			id:       st.ID,
 			index:    st.Index,
@@ -578,7 +599,7 @@ func (a *App) watchSlowPlayback() {
 }
 
 func (p *Playback) HasNext() bool {
-	st := p.State.Get()
+	st := p.status.Get()
 	return st.ID != "" && (st.Repeat == 2 || st.Index+1 < len(p.order.Get()))
 }
 
