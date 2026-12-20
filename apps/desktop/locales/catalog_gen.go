@@ -18348,3 +18348,87 @@ func SettingsConfigImportedUnchanged() string {
 func (msgs Messages) SettingsConfigImportedUnchanged() string {
 	return Catalog.Format(msgs.locale, "settingsConfigImportedUnchanged", nil)
 }
+
+// FieldGroupMusicVideoSubtitles says "Subtitles"
+// in the language the app shows.
+func FieldGroupMusicVideoSubtitles() string {
+	return Catalog.Say("fieldGroupMusicVideoSubtitles", nil)
+}
+
+// FieldGroupMusicVideoSubtitles says "Subtitles"
+// in the language of msgs.
+func (msgs Messages) FieldGroupMusicVideoSubtitles() string {
+	return Catalog.Format(msgs.locale, "fieldGroupMusicVideoSubtitles", nil)
+}
+
+// FieldMVEmbedSubtitlesLabel says "Embed subtitles"
+// in the language the app shows.
+func FieldMVEmbedSubtitlesLabel() string {
+	return Catalog.Say("fieldMVEmbedSubtitlesLabel", nil)
+}
+
+// FieldMVEmbedSubtitlesLabel says "Embed subtitles"
+// in the language of msgs.
+func (msgs Messages) FieldMVEmbedSubtitlesLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMVEmbedSubtitlesLabel", nil)
+}
+
+// FieldMVSubtitleFilesLabel says "Subtitle files"
+// in the language the app shows.
+func FieldMVSubtitleFilesLabel() string {
+	return Catalog.Say("fieldMVSubtitleFilesLabel", nil)
+}
+
+// FieldMVSubtitleFilesLabel says "Subtitle files"
+// in the language of msgs.
+func (msgs Messages) FieldMVSubtitleFilesLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMVSubtitleFilesLabel", nil)
+}
+
+// FieldMVSubtitleSRT says "SRT"
+// in the language the app shows.
+func FieldMVSubtitleSRT() string {
+	return Catalog.Say("fieldMVSubtitleSRT", nil)
+}
+
+// FieldMVSubtitleSRT says "SRT"
+// in the language of msgs.
+func (msgs Messages) FieldMVSubtitleSRT() string {
+	return Catalog.Format(msgs.locale, "fieldMVSubtitleSRT", nil)
+}
+
+// FieldMVSubtitleVTT says "WebVTT"
+// in the language the app shows.
+func FieldMVSubtitleVTT() string {
+	return Catalog.Say("fieldMVSubtitleVTT", nil)
+}
+
+// FieldMVSubtitleVTT says "WebVTT"
+// in the language of msgs.
+func (msgs Messages) FieldMVSubtitleVTT() string {
+	return Catalog.Format(msgs.locale, "fieldMVSubtitleVTT", nil)
+}
+
+// PlayerCaptions says "Subtitles"
+// in the language the app shows.
+func PlayerCaptions() string {
+	return Catalog.Say("playerCaptions", nil)
+}
+
+// PlayerCaptions says "Subtitles"
+// in the language of msgs.
+func (msgs Messages) PlayerCaptions() string {
+	return Catalog.Format(msgs.locale, "playerCaptions", nil)
+}
+
+// PlayerCaptionsOff says "Off"
+// in the language the app shows.
+func PlayerCaptionsOff() string {
+	return Catalog.Say("playerCaptionsOff", nil)
+}
+
+// PlayerCaptionsOff says "Off"
+// in the language of msgs.
+func (msgs Messages) PlayerCaptionsOff() string {
+	return Catalog.Format(msgs.locale, "playerCaptionsOff", nil)
+}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/queue"
+	"github.com/SyngUp/amcore-hiro-go/subtitles"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -74,10 +75,14 @@ type Playback struct {
 	VideoStreams                      *ui.Signal[[]playerrpc.VideoStreamOption]
 	VideoAudioGroup                   *ui.Signal[string]
 	VideoAudioTracks                  *ui.Signal[[]playerrpc.VideoAudioOption]
+	VideoSubtitles                    *ui.Signal[[]playerrpc.VideoSubtitleOption]
+	VideoSubtitleID                   *ui.Signal[string]
+	VideoSubtitleCues                 *ui.Signal[[]subtitles.Cue]
 	VideoChoicesLoading               *ui.Signal[bool]
 	LoadVideoChoices                  func()
 	SwitchVideoQuality                func(string)
 	SwitchVideoAudio                  func(string)
+	SelectVideoSubtitle               func(string)
 	Fullscreen                        *ui.Signal[bool]
 	ToggleFullscreen                  func()
 }
@@ -105,6 +110,9 @@ func NewPlayback() *Playback {
 		VideoStreams:        ui.NewSignalFunc([]playerrpc.VideoStreamOption(nil), slices.Equal),
 		VideoAudioGroup:     ui.NewSignal(""),
 		VideoAudioTracks:    ui.NewSignalFunc([]playerrpc.VideoAudioOption(nil), slices.Equal),
+		VideoSubtitles:      ui.NewSignalFunc([]playerrpc.VideoSubtitleOption(nil), slices.Equal),
+		VideoSubtitleID:     ui.NewSignal(""),
+		VideoSubtitleCues:   ui.NewSignalFunc([]subtitles.Cue(nil), nil),
 		VideoChoicesLoading: ui.NewSignal(false),
 		Fullscreen:          ui.NewSignal(false),
 	}
@@ -516,6 +524,9 @@ func (p *Playback) Clear() {
 	p.VideoStreams.Set(nil)
 	p.VideoAudioGroup.Set("")
 	p.VideoAudioTracks.Set(nil)
+	p.VideoSubtitles.Set(nil)
+	p.VideoSubtitleID.Set("")
+	p.VideoSubtitleCues.Set(nil)
 	p.VideoChoicesLoading.Set(false)
 	p.applyStatus(listening.Status{})
 }

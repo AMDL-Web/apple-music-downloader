@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/subtitles"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
@@ -443,5 +444,82 @@ func TestVideoQualityPopoverMoreSubviewAudioTracksAndEscape(t *testing.T) {
 	}
 	if !p.expanded.Peek() {
 		t.Fatal("Escape collapsed the video player instead of only dismissing the open quality popover")
+	}
+}
+
+func TestVideoCaptionsButtonAndOverlay(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+
+	var selectedSub string
+	p.SelectVideoSubtitle = func(id string) {
+		selectedSub = id
+		p.VideoSubtitleID.Set(id)
+	}
+	p.Send = func(string, float64) {}
+
+	track := listening.Track{ID: "1358176127", Title: "Delicate", Artist: "Taylor Swift", Duration: 4 * time.Minute, IsVideo: true}
+	p.Begin([]listening.Track{track}, listening.Start{Index: 0})
+	p.expanded.Set(true)
+	st := p.State.Peek()
+	st.Position = 14 * time.Second
+	p.State.Set(st)
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	for range 20 {
+		tt.Frame()
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	// Single CC track: clicking toggles captions directly and renders matching cue.
+	p.VideoSubtitles.Set([]playerrpc.VideoSubtitleOption{
+		{ID: "cc:CC1", Language: "en", Name: "English (CC)", Kind: subtitles.KindCC},
+	})
+	p.VideoSubtitleCues.Set([]subtitles.Cue{
+		{Start: 13 * time.Second, End: 16 * time.Second, Text: "♪ THIS AIN'T FOR THE BEST ♪"},
+	})
+	tt.Frame()
+
+	if err := tt.Click(locales.PlayerCaptions()); err != nil {
+		t.Fatalf("click captions toggle: %v", err)
+	}
+	tt.Frame()
+	if selectedSub != "cc:CC1" {
+		t.Fatalf("selectedSub = %q, want cc:CC1", selectedSub)
+	}
+	if _, ok := tt.Find("♪ THIS AIN'T FOR THE BEST ♪"); !ok {
+		t.Fatalf("expected active subtitle cue overlay at 14s; texts=%v", tt.Texts())
+	}
+
+	// Outside cue window -> caption disappears cleanly.
+	st.Position = 20 * time.Second
+	p.State.Set(st)
+	tt.Frame()
+	if _, ok := tt.Find("♪ THIS AIN'T FOR THE BEST ♪"); ok {
+		t.Fatal("subtitle cue remained visible past End timestamp")
+	}
+
+	// Multi-track: clicking opens popover and lets user choose Off or second track.
+	p.VideoSubtitles.Set([]playerrpc.VideoSubtitleOption{
+		{ID: "cc:CC1", Language: "en", Name: "English (CC)", Kind: subtitles.KindCC},
+		{ID: "vtt:ja", Language: "ja", Name: "Japanese", Kind: subtitles.KindWebVTT},
+	})
+	tt.Frame()
+	if err := tt.Click(locales.PlayerCaptions()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("Japanese"); err != nil {
+		t.Fatalf("click Japanese subtitle option: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if selectedSub != "vtt:ja" {
+		t.Fatalf("selectedSub = %q, want vtt:ja", selectedSub)
 	}
 }

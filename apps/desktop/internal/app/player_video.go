@@ -5,10 +5,13 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/subtitles"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
@@ -16,6 +19,7 @@ import (
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/playerstate"
 	"amdl/internal/mvstream"
+	"amdl/internal/playerrpc"
 )
 
 type videoHost struct {
@@ -59,7 +63,10 @@ type videoSession struct {
 	hlsStartup                   time.Duration
 	// The detached, audible source survives online quality changes. Never
 	// chain sessions: a replacement takes ownership of this one source.
-	audio *videoSession
+	audio          *videoSession
+	liveCCCues     []subtitles.Cue
+	localSubtitles []subtitles.Track
+	webVTTCache    map[string][]subtitles.Cue
 }
 
 func (v *videoSession) stopTicks() {
@@ -114,6 +121,9 @@ func (a *App) stopVideoSessionOnly() {
 		a.view.Player.VideoStreams.Set(nil)
 		a.view.Player.VideoAudioGroup.Set("")
 		a.view.Player.VideoAudioTracks.Set(nil)
+		a.view.Player.VideoSubtitles.Set(nil)
+		a.view.Player.VideoSubtitleID.Set("")
+		a.view.Player.VideoSubtitleCues.Set(nil)
 		a.view.Player.VideoChoicesLoading.Set(false)
 		a.view.Player.VideoSwitchFailed.Set(false)
 	}
@@ -219,8 +229,24 @@ func (a *App) startVideoSourceWithAudio(mq *mixedQueue, track listening.Track, d
 		if resolved.Protocol == "hls" || resolved.Protocol == "classic" {
 			resolved.Startup = startup
 		}
-		if err == nil && resolved.Protocol == "hls" && switchStartAt > 0 {
-			resolved.StartAt = switchStartAt
+		if err == nil && resolved.Protocol == "hls" {
+			if switchStartAt > 0 {
+				resolved.StartAt = switchStartAt
+			}
+			resolved.OnCaptions = func(cues []subtitles.Cue) {
+				a.postNoSync(func() {
+					if a.quitting || (a.player.video != vs && a.player.nextVideo != vs) {
+						return
+					}
+					vs.liveCCCues = cues
+					if a.player.video == vs && a.view != nil && a.view.Player != nil {
+						activeID := a.view.Player.VideoSubtitleID.Peek()
+						if strings.HasPrefix(activeID, "cc:") {
+							a.view.Player.VideoSubtitleCues.Set(cues)
+						}
+					}
+				})
+			}
 		}
 		var stopLoopback func()
 		openURL := resolved.MediaURL
@@ -387,6 +413,37 @@ func (a *App) publishVideo(vs *videoSession, mq *mixedQueue) {
 	}
 	if len(vs.resolved.AudioTracks) > 0 {
 		p.VideoAudioTracks.Set(vs.resolved.AudioTracks)
+	}
+	if vs.resolved.Protocol == "local" && vs.resolved.LocalPath != "" {
+		a.loadLocalVideoSubtitles(vs)
+	} else {
+		p.VideoSubtitles.Set(vs.resolved.Subtitles)
+		activeSub := p.VideoSubtitleID.Peek()
+		if activeSub != "" {
+			// Preserve active CC/subtitle selection across quality switches on the same MV.
+			matched := false
+			for _, sub := range vs.resolved.Subtitles {
+				if sub.ID == activeSub {
+					matched = true
+					break
+				}
+			}
+			if !matched && len(vs.resolved.Subtitles) > 0 && strings.HasPrefix(activeSub, "cc:") {
+				for _, sub := range vs.resolved.Subtitles {
+					if strings.HasPrefix(sub.ID, "cc:") {
+						activeSub = sub.ID
+						matched = true
+						break
+					}
+				}
+			}
+			if matched {
+				a.selectVideoSubtitle(activeSub)
+			} else {
+				p.VideoSubtitleID.Set("")
+				p.VideoSubtitleCues.Set(nil)
+			}
+		}
 	}
 	p.VideoChoicesLoading.Set(false)
 	a.startVideoTicker(vs, mq)
@@ -945,5 +1002,108 @@ func (a *App) commitVideoSwitch(mq *mixedQueue, keepSound bool) {
 	a.view.Player.VideoSwitching.Set(false)
 	if old != next.audio {
 		old.close()
+	}
+}
+
+func (a *App) loadLocalVideoSubtitles(vs *videoSession) {
+	path := vs.resolved.LocalPath
+	if path == "" {
+		return
+	}
+	go func() {
+		f, err := os.Open(path)
+		if err != nil {
+			return
+		}
+		tracks, err := subtitles.ExtractFromMP4(f)
+		_ = f.Close()
+		if err != nil || len(tracks) == 0 {
+			return
+		}
+		opts := make([]playerrpc.VideoSubtitleOption, 0, len(tracks))
+		for i, tr := range tracks {
+			name := strings.TrimSpace(tr.Name)
+			if name == "" {
+				name = strings.ToUpper(strings.TrimSpace(tr.Language))
+			}
+			if name == "" {
+				name = "Closed Captions"
+			}
+			if tr.Kind == subtitles.KindCLCP || tr.Kind == subtitles.KindCC {
+				if !strings.Contains(strings.ToUpper(name), "CC") {
+					name += " (CC)"
+				}
+			}
+			opts = append(opts, playerrpc.VideoSubtitleOption{
+				ID:       "local:" + strconv.Itoa(i),
+				Language: tr.Language,
+				Name:     name,
+				Kind:     tr.Kind,
+				Forced:   tr.Forced,
+			})
+		}
+		a.postNoSync(func() {
+			if a.quitting || a.player.video != vs || a.view == nil || a.view.Player == nil {
+				return
+			}
+			vs.localSubtitles = tracks
+			a.view.Player.VideoSubtitles.Set(opts)
+			if activeID := a.view.Player.VideoSubtitleID.Peek(); activeID != "" {
+				// Keep captions enabled across source switches (e.g. online -> local).
+				a.selectVideoSubtitle(opts[0].ID)
+			}
+		})
+	}()
+}
+
+func (a *App) selectVideoSubtitle(id string) {
+	if a.view == nil || a.view.Player == nil {
+		return
+	}
+	p := a.view.Player
+	vs := a.player.video
+	id = strings.TrimSpace(id)
+	p.VideoSubtitleID.Set(id)
+	if id == "" || vs == nil {
+		p.VideoSubtitleCues.Set(nil)
+		return
+	}
+	if idxStr, ok := strings.CutPrefix(id, "local:"); ok {
+		if idx, err := strconv.Atoi(idxStr); err == nil && idx >= 0 && idx < len(vs.localSubtitles) {
+			p.VideoSubtitleCues.Set(vs.localSubtitles[idx].Cues)
+			return
+		}
+		p.VideoSubtitleCues.Set(nil)
+		return
+	}
+	if strings.HasPrefix(id, "cc:") {
+		p.VideoSubtitleCues.Set(vs.liveCCCues)
+		return
+	}
+	if uri, ok := strings.CutPrefix(id, "vtt:"); ok && uri != "" {
+		if cached, hit := vs.webVTTCache[uri]; hit {
+			p.VideoSubtitleCues.Set(cached)
+			return
+		}
+		ctx := vs.ctx
+		hc := vs.resolved.HTTPClient
+		go func() {
+			cues, err := listening.FetchWebVTTSubtitles(ctx, hc, uri)
+			if err != nil {
+				return
+			}
+			a.postNoSync(func() {
+				if a.quitting || a.player.video != vs || a.view == nil || a.view.Player == nil {
+					return
+				}
+				if vs.webVTTCache == nil {
+					vs.webVTTCache = make(map[string][]subtitles.Cue)
+				}
+				vs.webVTTCache[uri] = cues
+				if a.view.Player.VideoSubtitleID.Peek() == id {
+					a.view.Player.VideoSubtitleCues.Set(cues)
+				}
+			})
+		}()
 	}
 }

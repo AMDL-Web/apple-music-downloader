@@ -7333,6 +7333,19 @@ components:
               description: >-
                 Preferred audio track muxed into HLS music videos (aac stereo,
                 atmos Dolby Atmos E-AC-3, or ac3 Dolby Digital).
+            music_video_embed_subtitles:
+              type: boolean
+              description: >-
+                Embed decoded closed captions or subtitles as a standard tx3g
+                soft-subtitle track inside downloaded music videos when available.
+            music_video_subtitle_files:
+              type: array
+              items:
+                type: string
+                enum: [srt, vtt]
+              description: >-
+                Optional sidecar subtitle file formats (srt, vtt) written alongside
+                downloaded music videos. Empty disables sidecar files.
             check_integrity: {type: boolean}
             alac_escape_repair:
               type: string
@@ -11014,6 +11027,22 @@ components:
           type: string
         bitrate:
           type: integer
+    PlayerVideoSubtitleOption:
+      type: object
+      required: [id, name, kind]
+      properties:
+        id:
+          type: string
+        language:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+        forced:
+          type: boolean
+        uri:
+          type: string
     PlayerVideoResolveResponse:
       type: object
       required: [protocol]
@@ -11068,6 +11097,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PlayerVideoAudioOption'
+        subtitles:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerVideoSubtitleOption'
     ThemeColors:
       type: object
       required: [ground, surface, fg, muted, accent]

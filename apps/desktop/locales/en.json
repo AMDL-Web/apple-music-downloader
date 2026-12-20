@@ -4169,5 +4169,12 @@
       }
     }
   },
-  "settingsConfigImportedUnchanged": "Settings already match"
+  "settingsConfigImportedUnchanged": "Settings already match",
+  "fieldGroupMusicVideoSubtitles": "Subtitles",
+  "fieldMVEmbedSubtitlesLabel": "Embed subtitles",
+  "fieldMVSubtitleFilesLabel": "Subtitle files",
+  "fieldMVSubtitleSRT": "SRT",
+  "fieldMVSubtitleVTT": "WebVTT",
+  "playerCaptions": "Subtitles",
+  "playerCaptionsOff": "Off"
 }

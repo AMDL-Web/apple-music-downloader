@@ -286,6 +286,26 @@ export const FIELDS = [
       { value: 'ac3', label: 'Dolby Digital first' },
     ],
   },
+  {
+    key: 'download.music_video_embed_subtitles',
+    section: 'music_video',
+    group: 'mv_subtitles',
+    type: 'switch',
+    label: 'Embed subtitles',
+    defaultValue: true,
+  },
+  {
+    key: 'download.music_video_subtitle_files',
+    section: 'music_video',
+    group: 'mv_subtitles',
+    type: 'set',
+    label: 'Subtitle files',
+    defaultValue: [],
+    options: [
+      { value: 'srt', label: 'SRT' },
+      { value: 'vtt', label: 'WebVTT' },
+    ],
+  },
   { key: 'download.music_video_path_format', section: 'music_video', group: 'names', type: 'template', label: 'Music videos', defaultValue: 'music-videos/{ArtistName}/{SongName}' },
   // Storage & files
   {
@@ -694,6 +714,7 @@ export const FIELD_GROUP_LABELS = {
   integrity: 'File verification',
   loudness: 'Loudness',
   video_quality: 'Video quality',
+  mv_subtitles: 'Subtitles',
   folders: 'Folders',
   names: 'File names',
   defaults: 'Static covers',

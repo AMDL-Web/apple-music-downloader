@@ -2,10 +2,12 @@ package ui
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/subtitles"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -14,6 +16,7 @@ import (
 )
 
 var (
+	icCaptions       = icon(`<rect x="1.8" y="3" width="12.4" height="10" rx="1.8"/><path d="M6.9 6.6a1.4 1.4 0 1 0 0 2.8M10.9 6.6a1.4 1.4 0 1 0 0 2.8"/>`)
 	icPiP            = icon(`<rect x="1.8" y="3" width="12.4" height="10" rx="1.6"/><rect x="7.8" y="7.4" width="5.2" height="4.2" rx="0.8" fill="currentColor" stroke="none"/>`)
 	icFullscreen     = icon(`<path d="M2.5 6V3.5a1 1 0 0 1 1-1H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10"/>`)
 	icFullscreenExit = icon(`<path d="M6 2.5V5a1 1 0 0 1-1 1H2.5M10 2.5V5a1 1 0 0 0 1 1h2.5M13.5 10H11a1 1 0 0 0-1 1v2.5M2.5 10H5a1 1 0 0 1 1 1v2.5"/>`)
@@ -293,6 +296,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	bar := c.TitleBar()
 	qualityOpen := ui.NewSignal(false)
 	moreOpen := ui.NewSignal(false)
+	captionsOpen := ui.NewSignal(false)
 	videoOwnedFS := ui.NewSignal(false)
 	var lastFSToggle time.Time
 
@@ -300,17 +304,26 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		if !expanded {
 			qualityOpen.Set(false)
 			moreOpen.Set(false)
+			captionsOpen.Set(false)
 		}
 	})
 	ui.Watch(func() string { return p.Current().ID }, func(nextID, prevID string) {
 		if nextID != prevID {
 			qualityOpen.Set(false)
 			moreOpen.Set(false)
+			captionsOpen.Set(false)
 		}
 	})
 	ui.Watch(qualityOpen.Get, func(open, _ bool) {
-		if !open {
+		if open {
+			captionsOpen.Set(false)
+		} else {
 			moreOpen.Set(false)
+		}
+	})
+	ui.Watch(captionsOpen.Get, func(open, _ bool) {
+		if open {
+			qualityOpen.Set(false)
 		}
 	})
 
@@ -332,6 +345,10 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			qualityOpen.Set(false)
 			return
 		}
+		if captionsOpen.Peek() {
+			captionsOpen.Set(false)
+			return
+		}
 		if videoOwnedFS.Peek() && p.Fullscreen != nil && p.Fullscreen.Peek() && p.ToggleFullscreen != nil {
 			videoOwnedFS.Set(false)
 			p.ToggleFullscreen()
@@ -341,7 +358,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	}
 	root.OverlayShortcut(0, ui.KeyF, toggleFullscreen).OverlayShortcut(0, ui.KeyEscape, exitOrCollapse)
 
-	var back, mute, volume, sliderEl, qualityBtn, queueBtn, pipBtn, fsBtn ui.Element
+	var back, mute, volume, sliderEl, qualityBtn, ccBtn, queueBtn, pipBtn, fsBtn ui.Element
 	var transportBtns []ui.Element
 
 	// Pure dark cinema canvas behind the video frame.
@@ -414,8 +431,9 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			}
 			return locales.PlayerPlay()
 		}).OnClick(func() {
-			if qualityOpen.Peek() {
+			if qualityOpen.Peek() || captionsOpen.Peek() {
 				qualityOpen.Set(false)
+				captionsOpen.Set(false)
 				return
 			}
 			p.toggle()
@@ -558,10 +576,13 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 					transportBtns = p.videoCapsuleTransport()
 				})
 
-				// Right zone: clean 3-icon tool cluster [Queue] [PiP] [Fullscreen].
+				// Right zone: clean tool cluster [CC (when available)] [Queue] [PiP] [Fullscreen].
 				ui.Row().Style(s.Width(func() s.Length { return s.Px(sideZoneWidth()) }), s.NoShrink(true), s.Align(s.Center), s.Justify(s.End), s.Gap(2)).Children(func() {
+					ccBtn = a.videoCaptionsTool(captionsOpen, qualityOpen)
+
 					queueBtn = deckTool("queue", locales.PlayerQueue(), icQueue, queueOpen, func() {
 						qualityOpen.Set(false)
+						captionsOpen.Set(false)
 						p.togglePane(queuePane)
 					})
 
@@ -572,6 +593,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 						}
 						pipBtn = deckTool("pip", locales.PlayerPiP(), icPiP, p.VideoFloating.Get, func() {
 							qualityOpen.Set(false)
+							captionsOpen.Set(false)
 							p.ToggleVideoWindow()
 						}).Disabled(pipDisabled).Style(s.When(pipDisabled, s.Opacity(.35)))
 					}
@@ -597,6 +619,9 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		})
 	})
 
+	// Cinema closed-caption / subtitle overlay above the bottom HUD.
+	a.videoSubtitleOverlay(stageRight)
+
 	// Liquid Glass transient toast when an explicit stream switch fails.
 	ui.Show(p.VideoSwitchFailed.Get, func() {
 		ui.OnCleanup(c.After(3*time.Second, func() { p.VideoSwitchFailed.Set(false) }))
@@ -616,12 +641,15 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	// registering every interactive leaf so focus keeps chrome awake and faded
 	// buttons pass pointer hits cleanly to the video stage.
 	keepChrome := func() bool {
-		return qualityOpen.Get() || queueOpen() || p.VideoSwitching.Get() || !p.Playing() || p.State.Get().Loading
+		return qualityOpen.Get() || captionsOpen.Get() || queueOpen() || p.VideoSwitching.Get() || !p.Playing() || p.State.Get().Loading
 	}
-	controls := make([]ui.Element, 0, 14)
+	controls := make([]ui.Element, 0, 15)
 	controls = append(controls, back, mute, volume, sliderEl, queueBtn, fsBtn)
 	if qualityBtn.Valid() {
 		controls = append(controls, qualityBtn)
+	}
+	if ccBtn.Valid() {
+		controls = append(controls, ccBtn)
 	}
 	if pipBtn.Valid() {
 		controls = append(controls, pipBtn)
@@ -912,4 +940,126 @@ func (p *Playback) videoCapsuleTransport() []ui.Element {
 	next := p.skipKey("next", locales.PlayerNext(), 34, 19, deckWhite, 1, func() { p.Send("next", 0) })
 	rep := p.repeatKey()
 	return []ui.Element{shuf, prev, playBtn, next, rep}
+}
+
+func (a *App) videoCaptionsTool(open, qualityOpen *ui.Signal[bool]) ui.Element {
+	p := a.Player
+	hasSubs := func() bool { return len(p.VideoSubtitles.Get()) > 0 }
+	active := func() bool { return p.VideoSubtitleID.Get() != "" }
+
+	btn := deckTool("captions", locales.PlayerCaptions(), icCaptions, active, func() {
+		qualityOpen.Set(false)
+		subs := p.VideoSubtitles.Peek()
+		if len(subs) == 0 || p.SelectVideoSubtitle == nil {
+			return
+		}
+		if len(subs) == 1 {
+			if p.VideoSubtitleID.Peek() != "" {
+				p.SelectVideoSubtitle("")
+			} else {
+				p.SelectVideoSubtitle(subs[0].ID)
+			}
+			return
+		}
+		open.Set(!open.Peek())
+	}).Hidden(func() bool { return !hasSubs() }).PassThrough(func() bool { return !hasSubs() })
+
+	ui.PopoverBase(btn, open, func(panel ui.Element) {
+		panel.Style(a.fadeMotion(fadeEnter))
+		card := ui.Column().Key("player-video-captions-menu").Style(
+			s.MinWidth(196), s.Padding(5), s.Gap(2), s.Radius(15),
+			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
+			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
+			a.fadeMotion(fadeExit),
+		).Material(deckPopoverGlass)
+		card.Children(func() {
+			type capKey struct {
+				sig    string
+				active string
+			}
+			ui.DynamicOn(func() capKey {
+				subs := p.VideoSubtitles.Get()
+				var b strings.Builder
+				for _, sub := range subs {
+					b.WriteString(sub.ID)
+					b.WriteByte('|')
+				}
+				return capKey{sig: b.String(), active: p.VideoSubtitleID.Get()}
+			}, func(ck capKey) {
+				subs := p.VideoSubtitles.Peek()
+				a.videoStreamRow("video-sub-off", false, locales.PlayerCaptionsOff(), "", ck.active == "", false, func() {
+					open.Set(false)
+					if p.SelectVideoSubtitle != nil {
+						p.SelectVideoSubtitle("")
+					}
+				})
+				for _, opt := range subs {
+					item := opt
+					isAct := ck.active == item.ID
+					spec := strings.ToUpper(strings.TrimSpace(item.Language))
+					a.videoStreamRow("video-sub-"+item.ID, false, item.Name, spec, isAct, false, func() {
+						open.Set(false)
+						if p.SelectVideoSubtitle != nil {
+							p.SelectVideoSubtitle(item.ID)
+						}
+					})
+				}
+			})
+		})
+	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 14, EdgeMargin: 12})
+
+	return btn
+}
+
+func (a *App) videoSubtitleOverlay(stageRight func() s.Length) {
+	p := a.Player
+	activeText := func() string {
+		if p.VideoFloating.Get() || p.VideoSubtitleID.Get() == "" {
+			return ""
+		}
+		cues := p.VideoSubtitleCues.Get()
+		if len(cues) == 0 {
+			return ""
+		}
+		pos := p.State.Get().Position
+		if vp := p.Video.Get(); vp != nil && vp.Ready() {
+			if live := vp.Position(); live > 0 {
+				pos = live
+			}
+		}
+		return activeSubtitleCueText(cues, pos)
+	}
+	ui.Show(func() bool { return activeText() != "" }, func() {
+		ui.Row().Key("player-video-subtitle").Style(
+			s.Position(s.Absolute), s.Left(0), s.Right(stageRight),
+			s.Padding(0, 24), s.Bottom(128), s.Justify(s.Center),
+		).PassThrough(true).Children(func() {
+			ui.Box().Style(
+				s.MaxWidth(640), s.Padding(7, 16), s.Radius(12),
+				s.Background(s.RGBA(8, 10, 16, .74)),
+				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.12)),
+				s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, .38)}),
+			).PassThrough(true).Children(func() {
+				ui.Text(activeText).Style(
+					s.FontSize(17), s.FontWeight(550), s.LineHeight(1.38),
+					s.TextColor(deckWhite), s.TextAlign(s.Center),
+				)
+			})
+		})
+	})
+}
+
+func activeSubtitleCueText(cues []subtitles.Cue, pos time.Duration) string {
+	if len(cues) == 0 {
+		return ""
+	}
+	// Binary search the last cue with Start <= pos.
+	idx := sort.Search(len(cues), func(i int) bool { return cues[i].Start > pos }) - 1
+	if idx < 0 {
+		return ""
+	}
+	if pos < cues[idx].End {
+		return cues[idx].Text
+	}
+	return ""
 }

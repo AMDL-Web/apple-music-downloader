@@ -19,6 +19,7 @@ import (
 	"time"
 
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
+	"github.com/SyngUp/amcore-hiro-go/subtitles"
 
 	"amdl/internal/client"
 	"amdl/internal/mvstream"
@@ -42,6 +43,8 @@ type ResolvedVideo struct {
 	Available   []string
 	Streams     []mvstream.StreamOption
 	AudioTracks []mvstream.AudioOption
+	Subtitles   []mvstream.SubtitleOption
+	OnCaptions  func([]subtitles.Cue)
 	HLS         *mvstream.Plan
 	Startup     *mvstream.Startup
 	CanResume   func() bool
@@ -323,6 +326,7 @@ func mapVideoResult(res mvstream.Result, hc *http.Client, err error) (ResolvedVi
 		Available:   res.Available,
 		Streams:     res.Streams,
 		AudioTracks: res.AudioTracks,
+		Subtitles:   res.Subtitles,
 		HTTPClient:  hc,
 		HLS:         res.HLS,
 	}, nil

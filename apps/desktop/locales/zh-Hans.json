@@ -1526,5 +1526,12 @@
   "settingsConfigImported": "已导入 {count} 项设置",
   "settingsConfigImportedSkipped": "已导入 {count} 项，跳过 {skipped} 项锁定设置",
   "settingsConfigImportedOnlySkipped": "已跳过 {skipped} 项锁定设置",
-  "settingsConfigImportedUnchanged": "当前设置已一致"
+  "settingsConfigImportedUnchanged": "当前设置已一致",
+  "fieldGroupMusicVideoSubtitles": "字幕",
+  "fieldMVEmbedSubtitlesLabel": "内嵌字幕",
+  "fieldMVSubtitleFilesLabel": "外置字幕文件",
+  "fieldMVSubtitleSRT": "SRT",
+  "fieldMVSubtitleVTT": "WebVTT",
+  "playerCaptions": "字幕",
+  "playerCaptionsOff": "关闭"
 }

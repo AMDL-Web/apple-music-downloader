@@ -10,9 +10,11 @@ import (
 	"sort"
 	"time"
 
+	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 	"github.com/SyngUp/amcore-hiro-go/classic"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/mp4"
+	"github.com/SyngUp/amcore-hiro-go/subtitles"
 )
 
 // Reader borrows the playback transport. Only the two initialization
@@ -27,6 +29,7 @@ type TrackReader struct {
 	http      *http.Client
 	track     Track
 	raw, init []byte
+	initSeg   *mp4ff.InitSegment
 	dec       mp4.SampleDecrypter
 }
 
@@ -88,7 +91,7 @@ func openTrack(ctx context.Context, hc *http.Client, t Track, cache *Startup) (*
 	if err != nil {
 		return nil, err
 	}
-	r := &TrackReader{http: hc, track: t, raw: raw, init: raw}
+	r := &TrackReader{http: hc, track: t, raw: raw, init: raw, initSeg: init}
 	if enc := mp4.InspectInitEncryption(init); enc.Scheme != "" {
 		r.dec, err = mp4.NewSampleDecrypterWithIV(enc, t.Key, t.IV)
 		if err != nil {
@@ -107,6 +110,16 @@ func openTrack(ctx context.Context, hc *http.Client, t Track, cache *Startup) (*
 }
 
 func (r *TrackReader) Init() []byte { return r.init }
+
+// ExtractCC1 extracts timestamped CEA-608 CC1 packets from a decrypted media
+// segment using the track's parsed init segment (preferring embedded clcp/c608
+// tracks and falling back to H.264/HEVC SEI payloads).
+func (r *TrackReader) ExtractCC1(decryptedSeg []byte) ([]subtitles.CEA608Packet, error) {
+	if r == nil || r.initSeg == nil || len(decryptedSeg) == 0 {
+		return nil, nil
+	}
+	return subtitles.ExtractFragmentCC1Packets(r.initSeg, decryptedSeg)
+}
 
 func (r *TrackReader) Read(ctx context.Context, i int) ([]byte, error) {
 	if i < 0 || i >= len(r.track.Segments) {

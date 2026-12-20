@@ -938,6 +938,9 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 				removeStagedFileParts(replaceOldPath)
 			}
 		}
+		if !d.cfg.Simulate.Enabled && len(d.cfg.Download.MusicVideoSubtitleFiles) > 0 {
+			extractClassicMVSubtitleSidecars(ctx, outPath, d.cfg.Download.MusicVideoSubtitleFiles, d)
+		}
 
 		outCodec := firstNonEmpty(item.Codec, attemptCodec)
 		outCodecName := strings.ToUpper(outCodec)

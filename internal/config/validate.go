@@ -89,6 +89,9 @@ func normalizeMusicVideoOptions(d *DownloadConfig) {
 	} else {
 		d.MusicVideoAudio = a
 	}
+	for i, f := range d.MusicVideoSubtitleFiles {
+		d.MusicVideoSubtitleFiles[i] = strings.ToLower(strings.TrimSpace(f))
+	}
 }
 
 // formatSpecPattern finds "{Name:spec}" tokens in a path template. The path
@@ -354,6 +357,14 @@ func (c Config) Validate() error {
 	case "", MusicVideoAudioAAC, MusicVideoAudioAtmos, MusicVideoAudioAC3:
 	default:
 		return fmt.Errorf("download.music_video_audio must be aac, atmos, or ac3")
+	}
+	for i, format := range c.Download.MusicVideoSubtitleFiles {
+		if format != "srt" && format != "vtt" {
+			return fmt.Errorf("download.music_video_subtitle_files contains unsupported value %q; use srt or vtt", format)
+		}
+		if slices.Contains(c.Download.MusicVideoSubtitleFiles[:i], format) {
+			return fmt.Errorf("download.music_video_subtitle_files lists %q twice", format)
+		}
 	}
 	if _, ok := NormalizeCoverSize(c.Download.CoverSize); !ok {
 		return fmt.Errorf("download.cover_size must be %q or a positive pixel size (for example 5000 or 5000x5000)", CoverSizeOriginal)

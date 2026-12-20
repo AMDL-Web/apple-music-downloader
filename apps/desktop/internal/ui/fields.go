@@ -122,6 +122,8 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupLoudness()
 	case "VideoQuality":
 		return locales.FieldGroupMusicVideoQuality()
+	case "MVSubtitles":
+		return locales.FieldGroupMusicVideoSubtitles()
 	case "Music videos":
 		return locales.FieldGroupMusicVideos()
 	case "Appearance":
@@ -296,6 +298,12 @@ var configFields = []configField{
 			{value: "aac", labelFn: locales.FieldOptMVAudioAAC},
 			{value: "atmos", labelFn: locales.FieldOptMVAudioAtmos},
 			{value: "ac3", labelFn: locales.FieldOptMVAudioAC3},
+		}},
+	{key: "download.music_video_embed_subtitles", section: "music_video", group: "MVSubtitles", kind: fieldSwitch, labelFn: locales.FieldMVEmbedSubtitlesLabel},
+	{key: "download.music_video_subtitle_files", section: "music_video", group: "MVSubtitles", kind: fieldSet, labelFn: locales.FieldMVSubtitleFilesLabel,
+		options: []option{
+			{value: "srt", labelFn: locales.FieldMVSubtitleSRT},
+			{value: "vtt", labelFn: locales.FieldMVSubtitleVTT},
 		}},
 	{key: "download.music_video_path_format", section: "music_video", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldMusicVideoPathLabel},
 

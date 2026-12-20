@@ -1452,4 +1452,5 @@ func (a *App) switchVideoQuality(quality string) {
 	a.startVideoTrack(mq, wvp.track, wvp.displayIndex, quality, pos, a.player.videoWantPlaying)
 }
 
-func (a *App) switchVideoAudio(string) {}
+func (a *App) switchVideoAudio(string)    {}
+func (a *App) selectVideoSubtitle(string) {}

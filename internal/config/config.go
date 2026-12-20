@@ -32,6 +32,7 @@ func (c Config) Clone() Config {
 	c.Download.MotionCoverFiles = slices.Clone(c.Download.MotionCoverFiles)
 	c.Download.LyricsFiles = slices.Clone(c.Download.LyricsFiles)
 	c.Download.LyricsExtras = slices.Clone(c.Download.LyricsExtras)
+	c.Download.MusicVideoSubtitleFiles = slices.Clone(c.Download.MusicVideoSubtitleFiles)
 	return c
 }
 
@@ -269,6 +270,14 @@ type DownloadConfig struct {
 	// "aac" (default stereo AAC), "atmos" (Dolby Atmos E-AC-3), or "ac3"
 	// (Dolby Digital AC-3). Built-in Classic downloads always use stereo AAC.
 	MusicVideoAudio string `yaml:"music_video_audio" json:"music_video_audio"`
+	// MusicVideoEmbedSubtitles embeds decoded captions/subtitles as a standard
+	// 3GPP/QuickTime soft-subtitle (tx3g) track inside downloaded music videos
+	// when captions or subtitles are available. Default: true.
+	MusicVideoEmbedSubtitles bool `yaml:"music_video_embed_subtitles" json:"music_video_embed_subtitles"`
+	// MusicVideoSubtitleFiles selects optional sidecar subtitle formats written
+	// alongside downloaded music videos: any combination of "srt" and "vtt".
+	// Empty disables sidecar subtitle files.
+	MusicVideoSubtitleFiles []string `yaml:"music_video_subtitle_files" json:"music_video_subtitle_files"`
 }
 
 // EffectiveEmbedCoverSize returns the resolution used for embedded track
@@ -432,15 +441,17 @@ func Default() Config {
 			LyricsFileTiming: "", LyricsFileExtras: "",
 			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24,
 			LosslessFormat: LosslessFormatALAC, FLACCompressionLevel: DefaultFLACCompressionLevel,
-			CheckIntegrity:         true,
-			ALACEscapeRepair:       ALACEscapeRepairEndOnly,
-			ReplayGain:             ReplayGainOff,
-			MediaCDNIP:             "",
-			RadioDurationSeconds:   30,
-			MusicVideoQuality:      MusicVideoQuality2160p,
-			MusicVideoCodec:        MusicVideoCodecHEVC,
-			MusicVideoDynamicRange: MusicVideoRangeHDR,
-			MusicVideoAudio:        MusicVideoAudioAAC,
+			CheckIntegrity:           true,
+			ALACEscapeRepair:         ALACEscapeRepairEndOnly,
+			ReplayGain:               ReplayGainOff,
+			MediaCDNIP:               "",
+			RadioDurationSeconds:     30,
+			MusicVideoQuality:        MusicVideoQuality2160p,
+			MusicVideoCodec:          MusicVideoCodecHEVC,
+			MusicVideoDynamicRange:   MusicVideoRangeHDR,
+			MusicVideoAudio:          MusicVideoAudioAAC,
+			MusicVideoEmbedSubtitles: true,
+			MusicVideoSubtitleFiles:  []string{},
 		},
 		Simulate: SimulateConfig{Enabled: false, MinSpeedKBps: 512, MaxSpeedKBps: 4096},
 		// Off by default: this is the one feature that creates download jobs

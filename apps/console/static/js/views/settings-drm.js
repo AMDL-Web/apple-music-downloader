@@ -357,7 +357,8 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   };
 
   const qualityFields = fields.filter((f) => f.group === 'video_quality');
-  const pathFields = fields.filter((f) => f.group !== 'video_quality');
+  const subtitleFields = fields.filter((f) => f.group === 'mv_subtitles');
+  const pathFields = fields.filter((f) => f.group !== 'video_quality' && f.group !== 'mv_subtitles');
 
   return html`
     <section class="settings-group" aria-labelledby="group-video_quality">
@@ -389,6 +390,34 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
               })}
             </div>`}
     </section>
+
+    ${subtitleFields.length > 0
+      ? html`<section class="settings-group" aria-labelledby="group-mv_subtitles">
+          <h3 class="section-title settings-group-title" id="group-mv_subtitles">${FIELD_GROUP_LABELS.mv_subtitles}</h3>
+          ${failed
+            ? failed
+            : !cfg.loaded
+              ? html`<${SkeletonRows} n=${2} kind="line" />`
+              : html`<div class="field-list">
+                  ${subtitleFields.map((f) => {
+                    const lockedBy = (form.lockedKeys && form.lockedKeys[f.key]) || '';
+                    return html`<${SettingsField}
+                      key=${f.key}
+                      field=${f}
+                      value=${form.valueOf(f.key)}
+                      changed=${form.dirtyKeys.includes(f.key)}
+                      error=${form.errors[f.key]}
+                      warning=${form.warnings[f.key]}
+                      showKeys=${form.showKeys}
+                      lockedBy=${lockedBy}
+                      disabled=${Boolean(lockedBy)}
+                      onChange=${(v) => form.setValue(f.key, v)}
+                      onRevert=${() => form.revert(f.key)}
+                    />`;
+                  })}
+                </div>`}
+        </section>`
+      : null}
 
     <section class="settings-group" aria-labelledby="group-drm-keys">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">

@@ -471,6 +471,12 @@ download:
   # enum: aac, atmos, ac3. Preferred audio track muxed into HLS music videos ("aac" stereo AAC, "atmos" Dolby
   # Atmos E-AC-3, "ac3" Dolby Digital AC-3). Built-in Classic downloads always use stereo AAC. Default: "aac".
   music_video_audio: "aac"
+  # bool: embed decoded closed captions or subtitles as a standard tx3g soft-subtitle track inside
+  # downloaded music videos when available. Default: true.
+  music_video_embed_subtitles: true
+  # list of "srt" / "vtt": write optional sidecar subtitle files alongside downloaded music videos.
+  # Empty disables sidecar files. Default: [].
+  music_video_subtitle_files: []
 
 simulate:
   # All simulate keys are runtime-mutable through PUT /api/v1/config and

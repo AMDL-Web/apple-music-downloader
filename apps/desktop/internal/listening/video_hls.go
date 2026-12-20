@@ -14,6 +14,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/hls"
+	"github.com/SyngUp/amcore-hiro-go/subtitles"
+
 	"amdl/internal/mvstream"
 )
 
@@ -54,7 +57,29 @@ video/index.m3u8
 	// Bound memory and outstanding CDN requests even if the host issues
 	// speculative requests during a rapid sequence of seeks.
 	slots := make(chan struct{}, 4)
-	guardedRead := func(src *mvstream.TrackReader) func(context.Context, int) ([]byte, error) {
+	var ccMu sync.Mutex
+	ccBySeg := make(map[int][]subtitles.CEA608Packet)
+	collectVideoCaptions := func(segIdx int, decrypted []byte) {
+		if resolved.OnCaptions == nil || len(decrypted) == 0 {
+			return
+		}
+		pkts, cerr := reader.Video.ExtractCC1(decrypted)
+		if cerr != nil || len(pkts) == 0 {
+			return
+		}
+		ccMu.Lock()
+		ccBySeg[segIdx] = pkts
+		var all []subtitles.CEA608Packet
+		for _, list := range ccBySeg {
+			all = append(all, list...)
+		}
+		ccMu.Unlock()
+		if cues := subtitles.DecodeCEA608(all); len(cues) > 0 {
+			resolved.OnCaptions(cues)
+		}
+	}
+
+	guardedRead := func(name string, src *mvstream.TrackReader) func(context.Context, int) ([]byte, error) {
 		return func(rctx context.Context, i int) ([]byte, error) {
 			select {
 			case slots <- struct{}{}:
@@ -67,12 +92,16 @@ video/index.m3u8
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return src.Read(rctx, i)
+			data, rerr := src.Read(rctx, i)
+			if rerr == nil && name == "video" {
+				collectVideoCaptions(i, data)
+			}
+			return data, rerr
 		}
 	}
 	serveTrack := func(name string, track mvstream.Track, src *mvstream.TrackReader, window *videoPreroll) {
 		root := "/" + name + "/"
-		read := guardedRead(src)
+		read := guardedRead(name, src)
 		servePlaylist(root+"index.m3u8", vodPlaylist(track, startSec))
 		mux.HandleFunc("GET "+root+"init.mp4", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", name+"/mp4")
@@ -105,18 +134,18 @@ video/index.m3u8
 	// immediately while the native decoder parses the master playlist and init
 	// segments, so AVPlayer hits decrypted memory instead of waiting on CDN.
 	if startSec > 0 {
-		prefetch := func(track mvstream.Track, src *mvstream.TrackReader, window *videoPreroll) {
+		prefetch := func(name string, track mvstream.Track, src *mvstream.TrackReader, window *videoPreroll) {
 			idx := trackSegmentAt(track, startSec)
 			if idx < 0 || idx >= len(track.Segments) {
 				return
 			}
-			read := guardedRead(src)
+			read := guardedRead(name, src)
 			go func() {
 				_, _ = window.read(ctx, idx, read)
 			}()
 		}
-		prefetch(p.Video, reader.Video, video)
-		prefetch(p.Audio, reader.Audio, audio)
+		prefetch("video", p.Video, reader.Video, video)
+		prefetch("audio", p.Audio, reader.Audio, audio)
 	}
 	// Release even if the engine stops requesting fragments while paused.
 	expire := func() { video.expire(); audio.expire() }
@@ -240,4 +269,37 @@ func vodPlaylist(track mvstream.Track, startSec float64) string {
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")
 	return b.String()
+}
+
+// FetchWebVTTSubtitles downloads and merges an HLS WebVTT subtitle rendition
+// (or direct .vtt URL) on demand for interactive playback.
+func FetchWebVTTSubtitles(ctx context.Context, hc *http.Client, playlistURL string) ([]subtitles.Cue, error) {
+	if strings.TrimSpace(playlistURL) == "" {
+		return nil, nil
+	}
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	raw, err := mvstream.Fetch(ctx, hc, playlistURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	body := string(raw)
+	pl, err := hls.ParseEncryptedMediaPlaylist(body, playlistURL)
+	if err != nil {
+		if strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(body, "\uFEFF")), "WEBVTT") {
+			return subtitles.ParseWebVTT(body), nil
+		}
+		return nil, err
+	}
+	segments := make([]string, 0, len(pl.Segments))
+	for _, seg := range pl.Segments {
+		segURL := mvstream.ResourceURL(playlistURL, seg.URI)
+		sb, serr := mvstream.Fetch(ctx, hc, segURL, seg.ByteRange)
+		if serr != nil {
+			return nil, serr
+		}
+		segments = append(segments, string(sb))
+	}
+	return subtitles.MergeWebVTTSegments(segments), nil
 }

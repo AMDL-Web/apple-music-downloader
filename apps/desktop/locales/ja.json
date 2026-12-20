@@ -1526,5 +1526,12 @@
   "settingsConfigImported": "{count} 件の設定をインポートしました",
   "settingsConfigImportedSkipped": "{count} 件インポート（ロック中 {skipped} 件をスキップ）",
   "settingsConfigImportedOnlySkipped": "ロック中 {skipped} 件をスキップしました",
-  "settingsConfigImportedUnchanged": "設定はすでに一致しています"
+  "settingsConfigImportedUnchanged": "設定はすでに一致しています",
+  "fieldGroupMusicVideoSubtitles": "字幕",
+  "fieldMVEmbedSubtitlesLabel": "字幕を埋め込む",
+  "fieldMVSubtitleFilesLabel": "外部字幕ファイル",
+  "fieldMVSubtitleSRT": "SRT",
+  "fieldMVSubtitleVTT": "WebVTT",
+  "playerCaptions": "字幕",
+  "playerCaptionsOff": "オフ"
 }

@@ -9,6 +9,7 @@ import (
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/hls"
+	"github.com/SyngUp/amcore-hiro-go/subtitles"
 
 	"amdl/internal/config"
 	"amdl/internal/drm"
@@ -475,6 +476,7 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 	}
 	rawStreams := rawHLSStreamOptions(master.Playlist, caps, allowFairPlay, req.AVCOnly, req.AACOnly, cfg.MusicVideoAudio)
 	audioTracks := rawHLSAudioOptions(master.Playlist, req.AACOnly)
+	subOpts := rawHLSSubtitleOptions(master.Playlist, "")
 
 	var available []string
 	var candidates []hls.VideoVariant
@@ -519,7 +521,7 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 		}
 	}
 	if req.DiscoverOnly && (len(available) > 0 || len(rawStreams) > 0) {
-		return mvstream.Result{Protocol: "hls", Available: available, Streams: rawStreams, AudioTracks: audioTracks}, nil
+		return mvstream.Result{Protocol: "hls", Available: available, Streams: rawStreams, AudioTracks: audioTracks, Subtitles: subOpts}, nil
 	}
 	if len(candidates) == 0 {
 		return mvstream.Result{Available: available, Streams: rawStreams, AudioTracks: audioTracks, QualityLimit: cfg.MusicVideoQuality}, hls.ErrNoVariants
@@ -555,13 +557,66 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 			lastErr = err
 			continue
 		}
+		varSubOpts := rawHLSSubtitleOptions(master.Playlist, v.ClosedCaptions)
+		if len(varSubOpts) == 0 {
+			varSubOpts = subOpts
+		}
 		return mvstream.Result{
 			Protocol: "hls", Quality: playbackTier(v), StreamID: "hls:" + v.URI, AudioGroup: p.rendition.GroupID, Codec: hlsVideoCodecLabel(vc), QualityLimit: cfg.MusicVideoQuality,
-			DurationMS: mvstream.TrackDuration(video).Milliseconds(), Available: available, Streams: rawStreams, AudioTracks: audioTracks,
+			DurationMS: mvstream.TrackDuration(video).Milliseconds(), Available: available, Streams: rawStreams, AudioTracks: audioTracks, Subtitles: varSubOpts,
 			HLS: &mvstream.Plan{Video: video, Audio: audio, Bandwidth: v.Bandwidth},
 		}, nil
 	}
-	return mvstream.Result{Available: available, Streams: rawStreams, AudioTracks: audioTracks, QualityLimit: cfg.MusicVideoQuality}, lastErr
+	return mvstream.Result{Available: available, Streams: rawStreams, AudioTracks: audioTracks, Subtitles: subOpts, QualityLimit: cfg.MusicVideoQuality}, lastErr
+}
+
+func rawHLSSubtitleOptions(master *hls.MasterPlaylist, ccGroup string) []mvstream.SubtitleOption {
+	if master == nil {
+		return nil
+	}
+	var out []mvstream.SubtitleOption
+	seen := make(map[string]bool)
+	for _, cc := range master.ClosedCaptionRenditions(ccGroup) {
+		id := "cc:" + firstNonEmpty(strings.TrimSpace(cc.InstreamID), "CC1")
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		name := strings.TrimSpace(cc.Name)
+		if name == "" {
+			name = "Closed Captions"
+		}
+		out = append(out, mvstream.SubtitleOption{
+			ID:       id,
+			Language: strings.TrimSpace(cc.Language),
+			Name:     name + " (CC)",
+			Kind:     subtitles.KindCC,
+			Forced:   cc.Forced,
+		})
+	}
+	for _, sub := range master.SubtitleRenditions("") {
+		id := "vtt:" + sub.URI
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		name := strings.TrimSpace(sub.Name)
+		if name == "" {
+			name = strings.ToUpper(strings.TrimSpace(sub.Language))
+		}
+		if name == "" {
+			name = "Subtitles"
+		}
+		out = append(out, mvstream.SubtitleOption{
+			ID:       id,
+			Language: strings.TrimSpace(sub.Language),
+			Name:     name,
+			Kind:     subtitles.KindWebVTT,
+			Forced:   sub.Forced,
+			URI:      sub.URI,
+		})
+	}
+	return out
 }
 
 func playbackTier(v hls.VideoVariant) string {

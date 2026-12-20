@@ -20,6 +20,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
+	"github.com/SyngUp/amcore-hiro-go/subtitles"
 
 	"amdl/internal/config"
 	"amdl/internal/db"
@@ -147,6 +148,11 @@ func (d *Downloader) DownloadHLSMusicVideo(
 			continue
 		}
 
+		var subTracks []subtitles.Track
+		if cfg.MusicVideoEmbedSubtitles || len(cfg.MusicVideoSubtitleFiles) > 0 {
+			subTracks = d.extractMVSubtitles(ctx, master.Playlist, variant, videoDecPath)
+		}
+
 		var coverBytes int
 		if tags != nil {
 			for _, pic := range tags.Pictures {
@@ -157,12 +163,20 @@ func (d *Downloader) DownloadHLSMusicVideo(
 			MajorBrand:  "mp42",
 			HeadPadding: hlsMuxHeadPadding(coverBytes > 0, coverBytes),
 		}
+		if cfg.MusicVideoEmbedSubtitles && len(subTracks) > 0 {
+			muxOpts.Subtitles = toMP4SubtitleInputs(subTracks)
+		}
 		if _, err := ammp4.MuxInterleavedMP4File(ctx, videoDecPath, audioDecPath, outPath, muxOpts); err != nil {
 			return nil, fmt.Errorf("media: mux interleaved mv: %w", err)
 		}
 		if tags != nil {
 			if err := ammp4.WriteTags(ctx, outPath, *tags, ammp4.TagWriteOptions{}); err != nil {
 				return nil, fmt.Errorf("media: tag mv: %w", err)
+			}
+		}
+		if len(cfg.MusicVideoSubtitleFiles) > 0 && len(subTracks) > 0 {
+			if err := writeMVSubtitleSidecars(outPath, subTracks, cfg.MusicVideoSubtitleFiles); err != nil {
+				logging.FromContext(ctx, d.logger).Warn("write MV subtitle sidecars failed", "error", err)
 			}
 		}
 
@@ -350,8 +364,8 @@ func acquireAudioKey(
 // multi-segment HLS stream; hlsSegmentLookahead bounds how many prefetched
 // segments may sit ahead of the in-order decrypt consumer.
 const (
-	hlsSegmentPrefetch    = 6
-	hlsSegmentLookahead   = 8
+	hlsSegmentPrefetch    = 8
+	hlsSegmentLookahead   = 12
 	hlsSegmentMaxAttempts = 3
 	hlsInMemMaxSegBytes   = 8 << 20
 	hlsProgressStepBytes  = 256 << 10
@@ -1054,11 +1068,17 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 					defer func() { <-netSem }()
 					segURL := mvstream.ResourceURL(playlistURL, s.URI)
 
-					// Fast path: keep small/medium segments in bounded RAM to
-					// avoid per-segment temp file creation and disk amplification.
-					var memReserve int64
-					if s.ByteRange != nil && s.ByteRange.Length > 0 && s.ByteRange.Length <= hlsInMemMaxSegBytes {
-						memReserve = s.ByteRange.Length
+					// Fast path: keep small/medium segments (including Apple's
+					// separate .m4s segments with nil ByteRange) in bounded RAM
+					// up to hlsInMemMaxSegBytes, spilling to a 256 KiB buffered
+					// temp file only if a segment exceeds the cap or budget.
+					memReserve := int64(2 << 20)
+					if s.ByteRange != nil && s.ByteRange.Length > 0 {
+						if s.ByteRange.Length <= hlsInMemMaxSegBytes {
+							memReserve = s.ByteRange.Length
+						} else {
+							memReserve = 0
+						}
 					}
 					var memRelease func()
 					if memReserve > 0 {
@@ -1068,16 +1088,57 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 							memRelease = func() { memBudget.Release(granted) }
 						}
 					}
+					segPath := filepath.Join(segDir, fmt.Sprintf("%s.seg%05d.part", segPrefix, idx))
 					if memRelease != nil {
-						var buf bytes.Buffer
-						buf.Grow(int(memReserve))
+						var (
+							buf       bytes.Buffer
+							spilled   bool
+							spillFile *os.File
+							spillBW   *bufio.Writer
+						)
 						n, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, s.ByteRange, mediaStallTimeout, reportBytes, func() (io.Writer, func(bool) error, error) {
 							buf.Reset()
-							return &buf, func(bool) error { return nil }, nil
+							spilled = false
+							spillFile, spillBW = nil, nil
+							sw := &spillableSegWriter{
+								buf:     &buf,
+								limit:   hlsInMemMaxSegBytes,
+								segPath: segPath,
+								onSpill: func(f *os.File, bw *bufio.Writer) {
+									spilled = true
+									spillFile, spillBW = f, bw
+								},
+							}
+							return sw, func(commit bool) error {
+								if !spilled {
+									return nil
+								}
+								var flushErr error
+								if commit && spillBW != nil {
+									flushErr = spillBW.Flush()
+								}
+								var closeErr error
+								if spillFile != nil {
+									closeErr = spillFile.Close()
+								}
+								if !commit || flushErr != nil || closeErr != nil {
+									_ = os.Remove(segPath)
+								}
+								if flushErr != nil {
+									return flushErr
+								}
+								return closeErr
+							}, nil
 						})
 						if serr != nil {
 							memRelease()
+							_ = os.Remove(segPath)
 							slots[idx] <- hlsSegmentResult{err: serr}
+							return
+						}
+						if spilled {
+							memRelease()
+							slots[idx] <- hlsSegmentResult{path: segPath, size: n}
 							return
 						}
 						slots[idx] <- hlsSegmentResult{data: buf.Bytes(), release: memRelease, size: n}
@@ -1086,7 +1147,6 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 
 					// Spill path for huge 4K segments or tight memory budget:
 					// write through a 256 KiB bufio.Writer.
-					segPath := filepath.Join(segDir, fmt.Sprintf("%s.seg%05d.part", segPrefix, idx))
 					n, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, s.ByteRange, mediaStallTimeout, reportBytes, func() (io.Writer, func(bool) error, error) {
 						f, ferr := os.Create(segPath)
 						if ferr != nil {
@@ -1232,6 +1292,41 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 		}
 	}
 	return runErr
+}
+
+type spillableSegWriter struct {
+	buf     *bytes.Buffer
+	limit   int64
+	segPath string
+	onSpill func(*os.File, *bufio.Writer)
+	bw      *bufio.Writer
+}
+
+func (w *spillableSegWriter) Write(p []byte) (int, error) {
+	if w.bw != nil {
+		return w.bw.Write(p)
+	}
+	if int64(w.buf.Len())+int64(len(p)) <= w.limit {
+		return w.buf.Write(p)
+	}
+	f, err := os.Create(w.segPath)
+	if err != nil {
+		return 0, err
+	}
+	bw := bufio.NewWriterSize(f, transferBufferBytes)
+	if w.buf.Len() > 0 {
+		if _, err := bw.Write(w.buf.Bytes()); err != nil {
+			_ = f.Close()
+			_ = os.Remove(w.segPath)
+			return 0, err
+		}
+		w.buf.Reset()
+	}
+	w.bw = bw
+	if w.onSpill != nil {
+		w.onSpill(f, bw)
+	}
+	return bw.Write(p)
 }
 
 type countingWriter struct {
@@ -1476,6 +1571,11 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		return true, enrichErr
 	}
 
+	var subTracks []subtitles.Track
+	if d.cfg.Download.MusicVideoEmbedSubtitles || len(d.cfg.Download.MusicVideoSubtitleFiles) > 0 {
+		subTracks = d.extractMVSubtitles(liveCtx, source.master.Playlist, variant, videoDecPath)
+	}
+
 	set(domain.ItemDecrypting, fmt.Sprintf("Muxing HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
 		p.Download = 1
 		startDecrypt(p)
@@ -1484,6 +1584,9 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	muxOpts := ammp4.InterleavedMuxOptions{
 		MajorBrand:  "mp42",
 		HeadPadding: hlsMuxHeadPadding(d.cfg.Download.EmbedCover, len(cover)),
+	}
+	if d.cfg.Download.MusicVideoEmbedSubtitles && len(subTracks) > 0 {
+		muxOpts.Subtitles = toMP4SubtitleInputs(subTracks)
 	}
 	if _, err := ammp4.MuxInterleavedMP4File(ctx, videoDecPath, audioDecPath, stagedMP4, muxOpts); err != nil {
 		_ = os.RemoveAll(tmpDir)
@@ -1527,6 +1630,11 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	if commitErr != nil {
 		r.output.release()
 		return true, fmt.Errorf("commit hls mv: %w", commitErr)
+	}
+	if len(d.cfg.Download.MusicVideoSubtitleFiles) > 0 && len(subTracks) > 0 {
+		if err := writeMVSubtitleSidecars(outPath, subTracks, d.cfg.Download.MusicVideoSubtitleFiles); err != nil {
+			logging.FromContext(ctx, d.logger).Warn("write MV subtitle sidecars failed", "error", err)
+		}
 	}
 
 	if ainfo, aerr := probeMP4AudioInfo(outPath); aerr == nil && ainfo.SampleRate > 0 {

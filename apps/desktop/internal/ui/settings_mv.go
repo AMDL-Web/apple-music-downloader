@@ -210,6 +210,7 @@ func (a *App) musicVideoSettings() {
 		}
 		a.mvQualityGroup()
 		a.set.opening.afterGroup("music_video", func() {
+			a.mvSubtitlesGroup()
 			a.drmKeyPoolGroup()
 			a.mvFilePathGroup()
 		})
@@ -241,6 +242,25 @@ func (a *App) mvQualityGroup() {
 			})
 			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(adaptiveInk.Line))
 			a.mvFieldRow(aField, false, a.mvAudioHelp)
+		})
+	})
+}
+
+func (a *App) mvSubtitlesGroup() {
+	byKey := fieldsByKey(fieldsOf("music_video"))
+	embedField := byKey["download.music_video_embed_subtitles"]
+	filesField := byKey["download.music_video_subtitle_files"]
+	if embedField == nil || filesField == nil {
+		return
+	}
+	subFields := []*configField{embedField, filesField}
+	ui.Column().Key("group-MVSubtitles").Style(s.Gap(8)).Children(func() {
+		a.groupHeading(fieldGroupLabel("MVSubtitles"), subFields)
+		settingsGroupCard("fields-MVSubtitles").Children(func() {
+			settingsRows(func() {
+				a.fieldRow(embedField)
+				a.fieldRow(filesField)
+			})
 		})
 	})
 }
