@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
 	"strconv"
 	"time"
@@ -310,6 +311,9 @@ type spatialStageState struct {
 	stops3         [3]ui.GradientStop
 	canvasEl       ui.Element
 	chipEls        [spatial.MaxObjects]ui.Element
+	// Cached static offscreen dome & shaped text layouts (optionally shared
+	// across pane toggles via spatialStageCache so re-entry skips FBO rebuilds).
+	cache          *spatialStageCache
 	textCache      map[spatialTextKey]*ui.TextLayout
 	textCacheScale float32
 	domeCanvas     *ui.Canvas
@@ -334,7 +338,16 @@ type spatialStageState struct {
 	lastHoverAt ui.Point
 }
 
-func newSpatialStageState() *spatialStageState {
+// spatialStageCache retains the static dome FBO and shaped text layouts across
+// Spatial <-> Lyrics switches within a single Now Playing modal session.
+type spatialStageCache struct {
+	domeCanvas     *ui.Canvas
+	domeKey        spatialDomeKey
+	textCache      map[spatialTextKey]*ui.TextLayout
+	textCacheScale float32
+}
+
+func newSpatialStageState(cache *spatialStageCache) *spatialStageState {
 	st := &spatialStageState{
 		firstPerson:   ui.NewSignal(false),
 		tour:          ui.NewSignal(false),
@@ -355,7 +368,18 @@ func newSpatialStageState() *spatialStageState {
 		hits:          make([]spatialHitOrb, 0, spatial.MaxObjects),
 		drawItems:     make([]spatialDrawItem, 0, spatial.MaxObjects+13),
 		calloutIdx:    make([]int, 0, 4),
-		textCache:     make(map[spatialTextKey]*ui.TextLayout, 64),
+		cache:         cache,
+	}
+	if cache != nil {
+		if cache.textCache == nil {
+			cache.textCache = make(map[spatialTextKey]*ui.TextLayout, 64)
+		}
+		st.textCache = cache.textCache
+		st.textCacheScale = cache.textCacheScale
+		st.domeCanvas = cache.domeCanvas
+		st.domeKey = cache.domeKey
+	} else {
+		st.textCache = make(map[spatialTextKey]*ui.TextLayout, 64)
 	}
 	st.segDraw = func() {
 		st.segPainter.Fill(st.segRect, st.segCol, st.segRad)
@@ -401,6 +425,9 @@ func (st *spatialStageState) shapeText(paint *ui.Painter, text string, size floa
 	if sc != st.textCacheScale {
 		clear(st.textCache)
 		st.textCacheScale = sc
+		if st.cache != nil {
+			st.cache.textCacheScale = sc
+		}
 	}
 	k := spatialTextKey{
 		text:   text,
@@ -708,6 +735,11 @@ func (st *spatialStageState) paintAcousticDomeCached(paint *ui.Painter, r ui.Rec
 	if sc <= 0 {
 		sc = 1
 	}
+	// On WebGL/Wasm, cap the static hairline dome FBO at 1.5x so 2x Retina
+	// viewports cut offscreen FBO allocation and fill work by ~44%.
+	if runtime.GOOS == "js" && sc > 1.5 {
+		sc = 1.5
+	}
 	wPx := max(1, int(math.Round(float64(r.W*sc))))
 	hPx := max(1, int(math.Round(float64(r.H*sc))))
 	key := spatialDomeKey{
@@ -735,6 +767,10 @@ func (st *spatialStageState) paintAcousticDomeCached(paint *ui.Painter, r ui.Rec
 			st.paintAcousticDome(cp, pxCam, sc)
 		})
 		st.domeKey = key
+		if st.cache != nil {
+			st.cache.domeCanvas = st.domeCanvas
+			st.cache.domeKey = key
+		}
 	}
 	paint.Image(st.domeCanvas.Bitmap(), r, ui.FillBox)
 }
@@ -768,12 +804,12 @@ func (st *spatialStageState) paintAcousticDome(paint *ui.Painter, cam spatialCam
 	}
 
 	// Concentric polar floor rings aligned to mix sphere & studio speaker perimeter.
-	// High subdivision keeps chord sagitta < 0.1 px (visually exact ellipses)
-	// and is cached inside domeCanvas so steady-state frames pay 1 quad blit.
-	drawHorizontalCircle(1.05, spatialFloorZ, 1.0, s.RGBA(255, 255, 255, 0.08), 96, false)
-	drawHorizontalCircle(spatialMixRadius, spatialFloorZ, 1.0, s.RGBA(255, 255, 255, 0.12), 120, false)
-	drawHorizontalCircle(spatialSpeakerRadius, spatialFloorZ, 1.25, s.RGBA(255, 255, 255, 0.22), 128, false)
-	drawHorizontalCircle(3.25, spatialFloorZ, 0.9, s.RGBA(255, 255, 255, 0.075), 144, false)
+	// Subdivisions keep chord sagitta < 0.35 px (visually exact ellipses) while
+	// minimizing first-frame WebGL quad count inside domeCanvas.
+	drawHorizontalCircle(1.05, spatialFloorZ, 1.0, s.RGBA(255, 255, 255, 0.08), 56, false)
+	drawHorizontalCircle(spatialMixRadius, spatialFloorZ, 1.0, s.RGBA(255, 255, 255, 0.12), 64, false)
+	drawHorizontalCircle(spatialSpeakerRadius, spatialFloorZ, 1.25, s.RGBA(255, 255, 255, 0.22), 72, false)
+	drawHorizontalCircle(3.25, spatialFloorZ, 0.9, s.RGBA(255, 255, 255, 0.075), 72, false)
 
 	// True radial polar degree ticks along the studio speaker ring (every 15°).
 	for i := range 24 {
@@ -802,13 +838,13 @@ func (st *spatialStageState) paintAcousticDome(paint *ui.Painter, cam spatialCam
 	// Elevated acoustic dome: ear-level speaker horizon ring, overhead coaxial
 	// dashed ring, and two graceful hemispherical meridian ribs meeting overhead.
 	m := spatialSpeakerRadius
-	drawHorizontalCircle(m, 0, 1.0, s.RGBA(255, 255, 255, 0.13), 128, false)
-	drawHorizontalCircle(spatialCeilingRadius, spatialCeilingZ, 1.0, s.RGBA(255, 255, 255, 0.13), 96, true)
+	drawHorizontalCircle(m, 0, 1.0, s.RGBA(255, 255, 255, 0.13), 64, false)
+	drawHorizontalCircle(spatialCeilingRadius, spatialCeilingZ, 1.0, s.RGBA(255, 255, 255, 0.13), 56, true)
 
 	// Hemispherical meridian arcs (Left-Right and Front-Back) on the true
 	// speaker sphere of radius m so 45° elevation height pods sit right on the dome.
 	drawMeridian := func(dir vec3, col s.Color) {
-		const arcSegs = 72
+		const arcSegs = 48
 		var prevX, prevY float32
 		var hasPrev bool
 		for i := range arcSegs + 1 {

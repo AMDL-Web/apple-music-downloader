@@ -9,10 +9,10 @@ import (
 // binaural headphone rendering. Kept comparable so settings updates never
 // reset the active queue.
 type SpatialPreferences struct {
-	Output   string `json:"output,omitempty"`   // "", "binaural", "5.1", "7.1", "5.1.2", "7.1.4" ("" normalizes to "binaural")
-	Head     string `json:"head,omitempty"`     // SADIE II model ID ("D2", "D1", "H3".."H20"; "" normalizes to "D2")
-	Room     string `json:"room,omitempty"`     // "", "near", "mid", "far" ("" = dry)
-	Dynamics bool   `json:"dynamics,omitempty"` // +3.5 dB makeup & -1.0 dBTP limiter
+	Output   string `json:"output,omitempty"` // "", "binaural", "5.1", "7.1", "5.1.2", "7.1.4" ("" normalizes to "binaural")
+	Head     string `json:"head,omitempty"`   // SADIE II model ID ("D2", "D1", "H3".."H20"; "" normalizes to "D2")
+	Room     string `json:"room,omitempty"`   // "", "near", "mid", "far" ("" = dry)
+	Dynamics bool   `json:"dynamics"`         // +3.5 dB makeup & -1.0 dBTP limiter (default on; persist false for opt-out)
 }
 
 // Normalized returns s with canonical defaults for missing or invalid fields.

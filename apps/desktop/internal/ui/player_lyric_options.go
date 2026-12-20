@@ -59,13 +59,9 @@ func (a *App) lyricOptions(detail *ui.Signal[string], open *ui.Signal[bool]) ui.
 			a.Act.ApplySettings(next)
 		})
 		sel.Popup(func(panel ui.Element) {
-			bg := s.Hex("#292c3b")
-			if tint, err := s.ParseHex(p.Current().Background); err == nil && tint.A == 255 {
-				bg = bg.Mix(tint, .32)
-			}
 			panel.Style(s.MinWidth(148), s.Padding(5), s.Gap(2), s.Radius(15),
-				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)), s.Background(bg.Alpha(.97)),
-				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .22)}))
+				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
+				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)})).Material(deckPopoverGlass)
 			for _, choice := range []settingsChoice{{"", locales.PlayerOff()}, {"pronunciation", locales.PlayerPronunciation()}, {"translation", locales.PlayerTranslation()}} {
 				item := sel.Item(choice.value).Label(choice.label).Disabled(func() bool { return !available(choice.value) })
 				item.Style(s.Height(31), s.Padding(0, 10), s.Align(s.Center), s.Gap(10), s.Radius(10),

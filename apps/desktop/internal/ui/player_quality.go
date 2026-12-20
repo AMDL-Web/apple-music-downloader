@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -424,13 +425,10 @@ func (p *Playback) effectiveTrackStreams(st listening.Status) []playerstate.Trac
 	return append([]playerstate.TrackStream{cur}, list...)
 }
 
-func deckPopoverBackground(coverBg string) s.Color {
-	bg := s.Hex("#292c3b")
-	if tint, err := s.ParseHex(coverBg); err == nil && tint.A == 255 {
-		bg = bg.Mix(tint, .32)
-	}
-	return bg
-}
+// deckPopoverGlass provides AMDL's unified translucent Liquid Glass material
+// for Now Playing and Spatial Stage popovers so they inherit the active cover
+// light or wallpaper theme naturally while blurring text behind them.
+var deckPopoverGlass = glass.Glass{Tint: s.RGBA(12, 14, 20, 0.66)}
 
 func (a *App) qualityBadge() {
 	p := a.Player
@@ -503,14 +501,12 @@ func (a *App) qualityBadge() {
 			// Only the popover root enters on first layout. On dismissal MyGo
 			// keeps just the children with an exit, so fade the whole card there.
 			panel.Style(a.fadeMotion(fadeEnter))
-			cardBg := func() s.Color { return deckPopoverBackground(p.Current().Background) }
 			card := ui.Column().Key("player-quality-popover").Style(
 				s.Padding(5), s.Gap(2), s.Radius(15),
 				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
-				s.Background(cardBg),
-				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .22)}),
+				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
 				a.fadeMotion(fadeExit),
-			)
+			).Material(deckPopoverGlass)
 			card.Children(func() {
 				ui.Show(moreMode.Get, func() {
 					a.qualityMoreEditor(func() { moreMode.Set(false) })
@@ -1116,7 +1112,6 @@ func (a *App) qualityCodecDragGhost() {
 				use, i = where(d.on, d.off, slot)
 				return slot, use, i
 			}
-			cardBg := func() s.Color { return deckPopoverBackground(p.Current().Background).Mix(deckWhite, .08).Alpha(.96) }
 			ui.Row().Key("player-codec-drag-ghost").IgnoreInput(true).Style(
 				s.Position(s.Absolute), s.Top(0), s.Left(0),
 				s.Width(func() s.Length {
@@ -1125,7 +1120,7 @@ func (a *App) qualityCodecDragGhost() {
 				}),
 				s.Height(qOrderRow),
 				s.Padding(0, 8, 0, 10), s.Gap(7), s.Radius(radiusControl),
-				s.Align(s.Center), s.Background(cardBg),
+				s.Align(s.Center),
 				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.22)),
 				s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 28, Color: s.RGBA(0, 0, 0, 0.42)}),
 				s.Opacity(0.92),
@@ -1133,7 +1128,7 @@ func (a *App) qualityCodecDragGhost() {
 					pt := d.dragAt.Get()
 					return s.Transform{X: pt.X - d.grabX, Y: pt.Y - d.grabY}
 				}),
-			).Children(func() {
+			).Material(deckPopoverGlass).Children(func() {
 				ui.Text(func() string {
 					_, use, i := pos()
 					if !use {

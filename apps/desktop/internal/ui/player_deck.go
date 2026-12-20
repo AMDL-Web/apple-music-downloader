@@ -166,7 +166,11 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 				lastDeckSplit.Set(next == lyricsPane || next == queuePane)
 			}
 		})
-		spatialReveal := a.deckReveal(isSpatial, 360*time.Millisecond, ui.CubicBezier(.24, .0, .20, 1))
+		// Match split's exact 440 ms total duration so entering/leaving Spatial
+		// Stage shares the same calm cadence as opening/closing Lyrics or Queue.
+		// Drive spatialReveal linearly and apply per-phase easing below so neither
+		// the outgoing fade nor the incoming glide gets double-eased into a rush.
+		spatialReveal := a.deckReveal(isSpatial, 440*time.Millisecond, ui.Linear)
 		split := a.deckReveal(lastDeckSplit.Get, 440*time.Millisecond, ui.CubicBezier(.32, 0, .28, 1))
 
 		const bottom = 60
@@ -187,55 +191,92 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 
 		// Two-phase sequential horizontal slide (U-03) matching the bottom-right
 		// [Spatial | Lyrics | Queue] switcher order: Spatial lives on the left,
-		// Lyrics/Queue on the right. The outgoing layer glides out and softens
-		// before the incoming layer glides in sharply without scaling. On modal
-		// expand/collapse, spatialLayer dissolves while the backdrop is still
-		// 100% opaque (deckOpaqueAt = 0.72).
+		// Lyrics/Queue on the right. On native GPUs the outgoing layer softens
+		// with Blur as it glides out; on WebGL/Wasm full-viewport animated Blur
+		// forces per-frame FBO resizing and 2-pass blur over millions of pixels,
+		// so Wasm uses a clean sequential opacity + slide handoff instead so
+		// even the very first Lyrics -> Spatial transition stays 60 fps.
 		maxDeckBlur := 8.0
 		maxSpatialBlur := 6.0
+		deckFadeEnd := float32(0.42)
+		spatialFadeStart := float32(0.28)
+		spatialFadeEnd := float32(0.72)
 		if runtime.GOOS == "js" {
-			maxDeckBlur = 5.0
-			maxSpatialBlur = 4.5
+			maxDeckBlur = 0
+			maxSpatialBlur = 0
+			deckFadeEnd = 0.40
+			spatialFadeStart = 0.36
+			spatialFadeEnd = 0.76
 		}
-		const spatialSlide = float32(56)
-		deckOpacity := func() float32 { return 1 - smoothstep(0.0, 0.44, spatialReveal()) }
+		const spatialSlide = float32(72)
+		easeInQuad := func(u float32) float32 { return u * u }
+		easeOutCubic := func(u float32) float32 {
+			inv := 1 - u
+			return 1 - inv*inv*inv
+		}
+		deckOpacity := func() float32 {
+			t := spatialReveal()
+			if isSpatial() {
+				return 1 - smoothstep(0.0, deckFadeEnd, t)
+			}
+			return 1 - smoothstep(1-spatialFadeEnd, 1-spatialFadeStart, t)
+		}
 		deckBlur := func() float64 {
-			if !isSpatial() {
+			if maxDeckBlur <= 0 || !isSpatial() {
 				return 0
 			}
 			t := spatialReveal()
-			if t <= 0 || t >= 0.44 {
+			if t <= 0 || t >= deckFadeEnd {
 				return 0
 			}
-			return maxDeckBlur * float64(smoothstep(0.0, 0.44, t))
+			return maxDeckBlur * float64(smoothstep(0.0, deckFadeEnd, t))
 		}
 		deckPose := func() s.Transform {
 			t := spatialReveal()
 			if t <= 0.001 {
 				return s.Transform{}
 			}
-			k := smoothstep(0.0, 0.44, t)
-			return s.Transform{X: spatialSlide * k}
+			if isSpatial() {
+				u := clamp32(t/deckFadeEnd, 0, 1)
+				return s.Transform{X: spatialSlide * easeInQuad(u)}
+			}
+			span := 1 - spatialFadeStart
+			u := clamp32((span-t)/span, 0, 1)
+			return s.Transform{X: spatialSlide * (1 - easeOutCubic(u))}
 		}
 		travelSpatial := func() float32 { return smoothstep(0.68, 1.0, travel.Get()) }
-		spatialOpacity := func() float32 { return smoothstep(0.48, 0.96, spatialReveal()) * travelSpatial() }
+		spatialPaneOpacity := func() float32 {
+			t := spatialReveal()
+			if isSpatial() {
+				return smoothstep(spatialFadeStart, spatialFadeEnd, t)
+			}
+			return smoothstep(1-deckFadeEnd, 1.0, t)
+		}
+		spatialOpacity := func() float32 {
+			return spatialPaneOpacity() * travelSpatial()
+		}
 		spatialBlur := func() float64 {
-			if isSpatial() || travel.Get() < 0.98 {
+			if maxSpatialBlur <= 0 || isSpatial() || travel.Get() < 0.98 {
 				return 0
 			}
 			t := spatialReveal()
-			if t <= 0.48 || t >= 0.96 {
+			if t <= 1-deckFadeEnd || t >= 1.0 {
 				return 0
 			}
-			return maxSpatialBlur * float64(1-smoothstep(0.48, 0.96, t))
+			return maxSpatialBlur * float64(1-smoothstep(1-deckFadeEnd, 1.0, t))
 		}
 		spatialSlidePose := func() s.Transform {
 			t := spatialReveal()
 			if t >= 0.999 {
 				return s.Transform{}
 			}
-			k := smoothstep(0.48, 0.96, t)
-			return s.Transform{X: -spatialSlide * (1 - k)}
+			if isSpatial() {
+				span := 1 - spatialFadeStart
+				u := clamp32((t-spatialFadeStart)/span, 0, 1)
+				return s.Transform{X: -spatialSlide * (1 - easeOutCubic(u))}
+			}
+			u := clamp32((1-t)/deckFadeEnd, 0, 1)
+			return s.Transform{X: -spatialSlide * easeInQuad(u)}
 		}
 
 		// Regular split cover + lyrics/queue content (shares persistent top/bottom chrome).
@@ -247,7 +288,11 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 				ui.LiveOpacity(deckOpacity), ui.LivePose(deckPose))
 		deckLayer.Children(func() {
 			ui.Column().Style(s.Position(s.Absolute), s.Left(left), s.Top(0), s.Bottom(0), s.Width(width), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				artwork = a.deckCover(cover, travel)
+				// Only hide the sidebar mini-cover (p.present) while this deck
+				// cover actually participates in visual transitions (not hidden
+				// behind spatialPane), preventing an empty slot + single-frame
+				// pop when collapsing directly from Spatial Stage.
+				artwork = a.deckCover(cover, travel, func() bool { return deckOpacity() > 0 && !isSpatial() })
 				el := ui.Column().Style(s.Width(cover), s.MarginTop(func() float32 { return min(32, width()*.07) }))
 				deckPart(el, travel, .78, 26).Children(func() { a.playingDeck(width) })
 			})
@@ -263,19 +308,20 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		})
 
 		// Interactive full-stage Dolby Atmos 3D canvas + acoustic/mixer HUD.
-		// Unmount completely once faded out so returning to Lyrics/Queue leaves
-		// zero hidden reactive watchers, animations, or offscreen GPU canvases.
-		spatialMounted := ui.NewMemo(func() bool { return isSpatial() || spatialOpacity() > 0 })
+		// Unmount reactive stage nodes once faded out (keeping 0 background
+		// watchers or timers on Lyrics/Queue), while reusing spatialCache
+		// (domeCanvas FBO + shaped label cache) across switches within this
+		// modal session so re-entry needs zero FBO reallocation or redraws.
+		spatialCache := &spatialStageCache{}
+		spatialMounted := ui.NewMemo(func() bool { return isSpatial() || spatialPaneOpacity() > 0 })
 		ui.Show(spatialMounted.Get, func() {
 			spatialLayer := ui.Box().
-				Hidden(func() bool { return spatialOpacity() == 0 }).
+				Hidden(func() bool { return spatialPaneOpacity() == 0 }).
 				IgnoreInput(func() bool { return !isSpatial() }).
 				AccessHidden(func() bool { return !isSpatial() }).
-				Blur(spatialBlur).
-				Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-					ui.LiveOpacity(spatialOpacity))
+				Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
 			spatialLayer.Children(func() {
-				a.spatialStage(header, bar, bottom, spatialSlidePose)
+				a.spatialStage(header, bar, bottom, travel, spatialSlidePose, spatialPaneOpacity, spatialOpacity, spatialBlur, spatialCache)
 			})
 		})
 
