@@ -517,7 +517,7 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	if s != ScreenLibrary {
 		a.Store.CloseLibrary()
 	}
-	if s == ScreenHome && focusHome && !a.isTouch() {
+	if s == ScreenHome && focusHome {
 		a.requestFieldFocus()
 	} else if s == ScreenHome {
 		a.focusField = false
@@ -585,7 +585,7 @@ func (a *App) Back() {
 		if a.Screen == ScreenAlbum {
 			a.revealAlbum()
 		}
-		if !a.isTouch() {
+		if !a.isTouchNow() {
 			a.requestFieldFocus()
 		}
 	}

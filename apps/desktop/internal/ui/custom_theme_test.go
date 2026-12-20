@@ -885,7 +885,10 @@ func TestAlbumGlassUncachedAlbumUpdatesBackdropImmediately(t *testing.T) {
 	s.Search.Result = &client.SearchResult{Albums: &client.HitGroup{Items: []client.SearchHit{hitRed, hitBlue}}}
 	a.SyncStore()
 
-	tt := ui.NewTester(a.View, 480, 300)
+	// Use a 640×300 viewport (narrow tablet) so the top title bar remains
+	// clear at (340, 24) for sampling the bare Album Glass backdrop while
+	// keeping CPU shader rendering fast.
+	tt := ui.NewTester(a.View, 640, 300)
 	t.Cleanup(tt.Close)
 	tt.SetScale(1)
 	tt.SetDark(true)

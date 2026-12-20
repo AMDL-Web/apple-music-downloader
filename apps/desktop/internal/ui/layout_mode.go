@@ -50,13 +50,12 @@ func layoutModeFor(w float32) LayoutMode {
 }
 
 // winWidth returns the reactive window width in DIPs when mounted, falling
-// back to the last recorded App.winW.
+// back to the last recorded App.winW. Never panics when called outside a
+// mounted window context.
 func (a *App) winWidth() float32 {
-	if a.sig.ready {
-		if c := a.uiCtx(); c != nil {
-			if w := c.Size().Get().Width; w > 0 {
-				return w
-			}
+	if a.sig.ready && a.sig.ctx != nil {
+		if w := a.sig.ctx.Size().Get().Width; w > 0 {
+			return w
 		}
 	}
 	return a.winW
@@ -64,11 +63,9 @@ func (a *App) winWidth() float32 {
 
 // winHeight returns the reactive window height in DIPs when mounted.
 func (a *App) winHeight() float32 {
-	if a.sig.ready {
-		if c := a.uiCtx(); c != nil {
-			if h := c.Size().Get().Height; h > 0 {
-				return h
-			}
+	if a.sig.ready && a.sig.ctx != nil {
+		if h := a.sig.ctx.Size().Get().Height; h > 0 {
+			return h
 		}
 	}
 	return 0
@@ -79,16 +76,37 @@ func (a *App) isPhone() bool          { return a.layoutMode() == LayoutPhone }
 func (a *App) isTablet() bool         { return a.layoutMode() == LayoutTablet }
 func (a *App) isDesktop() bool        { return a.layoutMode() == LayoutDesktop }
 
+// isPhoneNow reports phone layout without subscribing to reactive signals or
+// calling ui.Current(), safe for imperative helpers and event handlers.
+func (a *App) isPhoneNow() bool {
+	if a.sig.ctx != nil {
+		if w := a.sig.ctx.Size().Peek().Width; w > 0 {
+			return layoutModeFor(w) == LayoutPhone
+		}
+	}
+	return layoutModeFor(a.winW) == LayoutPhone
+}
+
+// isTouchNow is the non-reactive counterpart to isTouch for imperative
+// navigation and pointer/drag handlers.
+func (a *App) isTouchNow() bool {
+	if a.isPhoneNow() {
+		return true
+	}
+	if a.sig.ctx != nil {
+		return !a.sig.ctx.Preferences().Hover()
+	}
+	return false
+}
+
 // isTouch reports whether hover-only affordances should yield to touch-first
 // controls (always visible primary actions, hidden desktop shortcut hints).
 func (a *App) isTouch() bool {
 	if a.isPhone() {
 		return true
 	}
-	if a.sig.ready {
-		if c := a.uiCtx(); c != nil {
-			return !c.Preferences().Hover()
-		}
+	if a.sig.ready && a.sig.ctx != nil {
+		return !a.sig.ctx.Preferences().Hover()
 	}
 	return false
 }
@@ -123,10 +141,8 @@ func (a *App) webSafeArea() ui.Insets {
 // window coordinates (used by full-window ui.Overlay / ui.DialogBase layers).
 func (a *App) effectiveSafeArea() ui.Insets {
 	var plat ui.Insets
-	if a.sig.ready {
-		if c := a.uiCtx(); c != nil {
-			plat = c.SafeArea().Get()
-		}
+	if a.sig.ready && a.sig.ctx != nil {
+		plat = a.sig.ctx.SafeArea().Get()
 	}
 	web := a.webSafeArea()
 	return ui.Insets{
@@ -142,10 +158,8 @@ func (a *App) effectiveSafeArea() ui.Insets {
 // where SetInsets pads e.root, this is zero so insets are never double-counted.
 func (a *App) unappliedSafeArea() ui.Insets {
 	var plat ui.Insets
-	if a.sig.ready {
-		if c := a.uiCtx(); c != nil {
-			plat = c.SafeArea().Get()
-		}
+	if a.sig.ready && a.sig.ctx != nil {
+		plat = a.sig.ctx.SafeArea().Get()
 	}
 	web := a.webSafeArea()
 	return ui.Insets{
@@ -359,7 +373,7 @@ func (a *App) mobileTabItem(
 			a.setMobileSettingsSection("")
 		}
 		if a.Screen == ScreenAlbum || a.Screen != target {
-			a.Go(target)
+			a.goScreen(target, false)
 		}
 	})
 	btn.Children(func() {

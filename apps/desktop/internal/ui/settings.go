@@ -231,17 +231,6 @@ var settingsNav = []settingsNavGroup{
 
 var themeNames = []string{"system", "light", "dark"}
 
-// isPhoneNow reports phone layout without calling ui.Current(), so imperative
-// navigation helpers like GoSettings remain safe before a window mounts.
-func (a *App) isPhoneNow() bool {
-	if a.sig.ctx != nil {
-		if w := a.sig.ctx.Size().Peek().Width; w > 0 {
-			return layoutModeFor(w) == LayoutPhone
-		}
-	}
-	return layoutModeFor(a.winW) == LayoutPhone
-}
-
 // GoSettings opens Settings at page.
 func (a *App) GoSettings(page string) {
 	a.showSection(page)

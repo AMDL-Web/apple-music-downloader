@@ -452,23 +452,25 @@ func updateRowFn(kind updateGlyphKind, title string, statusFn func() string, act
 			}
 		})
 	}
-	if phoneLayout() {
-		ui.Column().Style(style.Width(style.Fill), style.Padding(12, 16), style.Gap(10)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
-				renderGlyph()
-				renderText(true)
+	ui.DynamicOn(phoneLayout, func(phone bool) {
+		if phone {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(12, 16), style.Gap(10)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+					renderGlyph()
+					renderText(true)
+				})
+				if action != nil {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Justify(style.End)).Children(action)
+				}
 			})
+			return
+		}
+		ui.Row().Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
+			renderGlyph()
+			renderText(false)
 			if action != nil {
-				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Justify(style.End)).Children(action)
+				action()
 			}
 		})
-		return
-	}
-	ui.Row().Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
-		renderGlyph()
-		renderText(false)
-		if action != nil {
-			action()
-		}
 	})
 }

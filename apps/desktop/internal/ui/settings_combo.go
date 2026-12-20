@@ -202,7 +202,7 @@ func (a *App) editableSelect(f *configField, off func() bool) {
 	})
 	sel.Popup(func(panel ui.Element) {
 		panelW := float32(settingsChoiceWidth)
-		if phoneLayout() {
+		if ctx != nil && layoutModeFor(ctx.Size().Peek().Width) == LayoutPhone {
 			if bw := box.LayoutBounds().W; bw > 0 {
 				panelW = bw
 			}

@@ -76,30 +76,6 @@ func (a *App) OpenJob(id string) {
 	a.push(ScreenAlbum)
 }
 
-// isPhoneNow reports whether the window is currently in phone mode without
-// subscribing to reactive size signals or panicking when called outside a
-// window build/handler (such as unit tests calling OpenAlbum directly).
-func (a *App) isPhoneNow() bool {
-	if a.sig.ctx != nil {
-		if w := a.sig.ctx.Size().Peek().Width; w > 0 {
-			return layoutModeFor(w) == LayoutPhone
-		}
-	}
-	return layoutModeFor(a.winW) == LayoutPhone
-}
-
-// isTouchNow is the non-reactive counterpart to isTouch for event handlers and
-// drag callbacks that must not subscribe to reactive layout signals.
-func (a *App) isTouchNow() bool {
-	if a.isPhoneNow() {
-		return true
-	}
-	if a.sig.ctx != nil {
-		return !a.sig.ctx.Preferences().Hover()
-	}
-	return false
-}
-
 // openPage notes the album and the download the page opens on: another
 // pair opens at the top of its songs, and a download of the album that
 // starts later takes the page (followAlbumJob).
