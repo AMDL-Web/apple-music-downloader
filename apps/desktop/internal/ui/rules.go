@@ -1050,7 +1050,12 @@ func (a *App) ruleDialog() {
 			})
 		})
 
-		ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
+		ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Wrap(true), style.Align(style.Center), style.BorderColor(adaptiveInk.Line), style.Dynamic(func() style.Attr {
+			if !wide() {
+				return style.Of(style.BorderWidth(1, 0, 0, 0), style.Padding(10, 0, 0, 0))
+			}
+			return style.Padding(2, 0, 0, 0)
+		})).Children(func() {
 			ui.Show(func() bool { return !isPicking() }, func() {
 				ui.DynamicOn(func() bool { return validation.Get().empty }, func(empty bool) {
 					buttonOff(buttonPlain, locales.RuleCopyJSON(), nil, empty).OnClick(func() {
@@ -1258,7 +1263,7 @@ func (a *App) ruleLivePreview(d *ruleSheet, split bool, validate func() *ruleVal
 	if split {
 		pane.Style(style.Padding(6, 0, 0, 18), style.BorderWidth(0, 0, 0, 1), style.Width(388))
 	} else {
-		pane.Style(style.Padding(10, 0, 0, 0), style.BorderWidth(1, 0, 0, 0), style.Height(138))
+		pane.Style(style.Padding(10, 0, 0, 0), style.BorderWidth(1, 0, 0, 0), style.Height(156))
 	}
 	pane.Children(func() {
 		ui.Row().Style(style.Gap(12), style.MinHeight(28), style.Align(style.Center)).Children(func() {
