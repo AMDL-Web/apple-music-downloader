@@ -119,6 +119,35 @@ func (l *Library) localSongMotion(parent context.Context, storefront, id string)
 	return master
 }
 
+func (l *Library) localSongLyrics(parent context.Context, t Track, language string) ([]Line, error) {
+	b := l.acquire()
+	if b == nil {
+		return nil, nil
+	}
+	defer b.users.Done()
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	defer context.AfterFunc(b.ctx, cancel)()
+	var paths []string
+	if b.Store != nil {
+		if files, _, err := b.Store.CompletedPaths(ctx, []string{t.ID}); err == nil {
+			paths = files[t.ID]
+		}
+	}
+	var catalog func(context.Context, string) (string, error)
+	if b.Pool != nil {
+		target := normalizeTarget(t.Account, t.Storefront)
+		if id, _ := b.Pool.LocalPlaybackAccountFor(target.account, target.storefront); id != "" {
+			if mgr := b.Pool.Manager(); mgr != nil {
+				catalog = func(ctx context.Context, song string) (string, error) {
+					return mgr.Lyrics(amcore.WithAccount(ctx, id), song, amcore.LyricsOptions{Language: language, Script: ampapi.DefaultLyricsScript})
+				}
+			}
+		}
+	}
+	return lyrics.ReadPlayback(ctx, t.ID, paths, language, catalog)
+}
+
 // Keep the exact SDK client selected at resolve time, including a transient
 // session selected while clearing the resolver cache.
 func bindStream(st *playback.Stream, client *http.Client) *playback.Stream {

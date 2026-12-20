@@ -217,15 +217,15 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 		}
 	}
 	q := playOrder{repeat: player.RepeatMode(start.Repeat)}
-	q.reorder(len(start.IDs), start.Index, start.Shuffle)
-	playAt := func(index int, override *streamOverride) {
+	q.restore(len(start.IDs), start.Index, start.Shuffle, start.Order)
+	playAt := func(index int, position time.Duration, override *streamOverride) {
 		p.Stop()
 		src.override.Store(override)
 		songs := q.rotate(start.IDs, index)
 		output.plan.Store(q.snapshot())
-		open(-1, func(ctx context.Context) error { return p.Play(ctx, songs...) })
+		open(-1, func(ctx context.Context) error { return p.PlayAt(ctx, position, songs...) })
 	}
-	playAt(q.indexOf(start.Index), nil)
+	playAt(q.indexOf(start.Index), max(0, start.Position), nil)
 	orderChanged := true
 	var selectionID uint64
 	var details *playerstate.Details
@@ -292,7 +292,7 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 			target := *c.StreamSwitch
 			if s.Token == 0 || s.Failed {
 				// Only a failed or not-yet-open selection has no live voice.
-				playAt(index, &streamOverride{song: s.Song.CatalogID, sw: target})
+				playAt(index, 0, &streamOverride{song: s.Song.CatalogID, sw: target})
 				return nil
 			}
 			quality, policy := prefs.Stream.Rendition()
@@ -312,7 +312,7 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 				selectionID = c.SelectionID
 				p.Engine().Pause()
 				retireSwitch()
-				playAt(i, nil)
+				playAt(i, 0, nil)
 			}
 		case "next", "previous":
 			selectionID = c.SelectionID
@@ -334,7 +334,7 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 				src.override.Store(nil)
 				open(s.Index, skip)
 			} else {
-				playAt(target, nil)
+				playAt(target, 0, nil)
 			}
 		case "shuffle", "repeat":
 			if c.Action == "shuffle" {

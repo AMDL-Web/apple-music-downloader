@@ -31,6 +31,9 @@ func (a *App) playerOverlay(page ui.Element) {
 		ui.Shortcut(0, ui.KeySpace, p.space)
 		travel := ui.NewAnimated(0, ui.Animation{})
 		ui.Watch(p.expanded.Get, func(open, _ bool) {
+			if open && p.OnExpand != nil {
+				p.OnExpand()
+			}
 			target, dur, label := float32(0), 390*time.Millisecond, "Player collapse"
 			if open {
 				target, dur, label = 1, 460*time.Millisecond, "Player expand"

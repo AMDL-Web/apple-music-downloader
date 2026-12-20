@@ -42,6 +42,9 @@ func (p *Playback) togglePane(next playerPane) {
 		}
 	}
 	p.pane.Set(next)
+	if p.OnPaneChange != nil {
+		p.OnPaneChange(paneName(next))
+	}
 }
 
 // The one-DIP stroke counts towards the three-DIP inset on every edge.

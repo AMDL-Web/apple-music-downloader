@@ -3,6 +3,7 @@ package listening
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -182,5 +183,75 @@ func TestManualSelectionAcknowledgedBeforeResolution(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+func TestExecuteRestoresSavedOrderAndInitialPosition(t *testing.T) {
+	t.Parallel()
+	start := Start{
+		IDs:      []string{"11", "22", "33"},
+		Index:    1,              // occurrence 1 ("22")
+		Order:    []int{2, 1, 0}, // display order: "33", "22", "11"
+		Shuffle:  true,
+		Repeat:   2,
+		Position: 45 * time.Second,
+	}
+	resolved := make(chan string, 4)
+	s := fixtureSession("", start.IDs...)
+	s.resolve = func(ctx context.Context, req playback.Request, _ bool) (*playback.Stream, error) {
+		resolved <- req.ID
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	r := runQueue(t, s, start)
+	timeout := time.After(3 * time.Second)
+	select {
+	case id := <-resolved:
+		if id != "22" {
+			t.Fatalf("first resolved song = %q, want 22", id)
+		}
+	case <-timeout:
+		t.Fatal("did not start resolving restored song")
+	}
+	select {
+	case st, ok := <-r.status:
+		if !ok || st.Failure != "" {
+			t.Fatalf("unexpected exit or failure: %+v", st)
+		}
+		if st.ID != "22" || st.Index != 1 || !st.Shuffle || st.Repeat != 2 || st.Position != 45*time.Second {
+			t.Fatalf("restored status = %+v", st)
+		}
+		if st.Order != nil && !slices.Equal(st.Order, start.Order) {
+			t.Fatalf("restored order = %v, want %v", st.Order, start.Order)
+		}
+	case <-timeout:
+		t.Fatal("missing restored loading status")
+	}
+	// Advancing follows the restored shuffled order ("11" at display index 2) and starts at 0.
+	r.commands <- Command{Action: "next", SelectionID: 1}
+	select {
+	case id := <-resolved:
+		if id != "11" {
+			t.Fatalf("next resolved song = %q, want 11", id)
+		}
+	case <-timeout:
+		t.Fatal("did not resolve next song in restored order")
+	}
+	for {
+		select {
+		case st, ok := <-r.status:
+			if !ok || st.Failure != "" {
+				t.Fatalf("unexpected exit or failure after next: %+v", st)
+			}
+			if st.SelectionID != 1 {
+				continue
+			}
+			if st.ID != "11" || st.Index != 2 || st.Position != 0 {
+				t.Fatalf("next status = %+v, want song 11 at index 2 position 0", st)
+			}
+		case <-timeout:
+			t.Fatal("missing next status")
+		}
+		break
 	}
 }
