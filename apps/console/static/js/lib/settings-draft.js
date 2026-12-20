@@ -192,7 +192,7 @@ export function savedWarnings(base, draft = {}) {
 }
 
 const FLAC_PNG_WARNING =
-  'FLAC caps embedded covers at 16 MiB; large PNGs are skipped.';
+  'FLAC caps embedded covers at 16 MiB; oversized covers are skipped.';
 
 function effectiveEmbedCoverFormat(valueOf) {
   const embedFmt = valueOf('download.embed_cover_format');
@@ -201,9 +201,10 @@ function effectiveEmbedCoverFormat(valueOf) {
 
 function flacPngConflict(valueOf) {
   if (typeof valueOf !== 'function') return false;
+  const fmt = effectiveEmbedCoverFormat(valueOf);
   return (
     valueOf('download.lossless_format') === 'flac' &&
-    effectiveEmbedCoverFormat(valueOf) === 'png' &&
+    (fmt === 'png' || fmt === 'jpg-100') &&
     valueOf('download.embed_cover') !== false
   );
 }

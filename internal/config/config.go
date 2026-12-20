@@ -272,6 +272,12 @@ func (d DownloadConfig) EffectiveEmbedCoverFormat() string {
 }
 
 const (
+	// CoverSizeOriginal requests Apple's source-size cover rendition (0x0ss)
+	// without resizing or cropping.
+	CoverSizeOriginal = "original"
+	// CoverFormatJPG100 requests Apple's maximum-quality 4:4:4 JPEG (-100.jpg).
+	CoverFormatJPG100 = "jpg-100"
+
 	// LosslessFormatALAC keeps downloaded ALAC streams in their native Apple
 	// Lossless .m4a container (default).
 	LosslessFormatALAC = "alac"

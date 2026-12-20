@@ -63,8 +63,9 @@ const REFRESH = {
 function artworkSummary(base) {
   const size = base['download.cover_size'];
   const fmt = base['download.cover_format'];
+  const fmtLabel = fmt === 'jpg-100' ? 'JPEG 100%' : typeof fmt === 'string' ? fmt.toUpperCase() : '';
   const files = Array.isArray(base['download.lyrics_files']) ? base['download.lyrics_files'] : [];
-  const cover = [formatCoverSizeLabel(size), typeof fmt === 'string' ? fmt.toUpperCase() : ''].filter(Boolean).join(' ');
+  const cover = [formatCoverSizeLabel(size), fmtLabel].filter(Boolean).join(' ');
   return [cover, files.map((f) => String(f).toUpperCase()).join(' + ')].filter(Boolean).join(' · ');
 }
 

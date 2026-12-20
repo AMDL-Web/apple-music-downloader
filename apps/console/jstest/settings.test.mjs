@@ -246,6 +246,9 @@ test('validateDraft blocks unsendable numbers and warns on odd values', () => {
     ['0x0', true],
     ['05000x5000', true],
     ['5000x0', true],
+    ['original', false],
+    ['Original', false],
+    ['0x0ss', false],
     ['5000x5000', false],
     ['1400x1400', false],
     ['2000', false],
@@ -443,6 +446,8 @@ test('FLAC lossless format requires alac, warns on PNG cover, and previews .flac
   assert.ok(warn['download.lossless_format'] && warn['download.embed_cover_format']);
   assert.deepEqual(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'png', 'download.embed_cover_format': 'jpg', 'download.embed_cover': true })), {});
   assert.ok(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg', 'download.embed_cover_format': 'png', 'download.embed_cover': true }))['download.embed_cover_format']);
+  assert.ok(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg-100', 'download.embed_cover_format': '', 'download.embed_cover': true }))['download.embed_cover_format']);
+  assert.ok(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg', 'download.embed_cover_format': 'jpg-100', 'download.embed_cover': true }))['download.embed_cover_format']);
   assert.deepEqual(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg', 'download.embed_cover': true })), {});
   assert.deepEqual(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'png', 'download.embed_cover': false })), {});
 
@@ -492,12 +497,17 @@ test('cover_size presets use N px labels and normalize shorthand in draft and pa
   const cover = fieldByKey('download.cover_size');
   assert.deepEqual(
     cover.options.map((o) => o.label),
-    ['5000 px', '3000 px', '1400 px', '600 px', '300 px'],
+    ['Original', '5000 px', '3000 px', '1400 px', '600 px', '300 px'],
   );
   const embed = fieldByKey('download.embed_cover_size');
   assert.deepEqual(
     embed.options.map((o) => o.label),
-    ['Use default', '5000 px', '3000 px', '1400 px', '600 px', '300 px'],
+    ['Use default', 'Original', '5000 px', '3000 px', '1400 px', '600 px', '300 px'],
+  );
+  const fmt = fieldByKey('download.cover_format');
+  assert.deepEqual(
+    fmt.options.map((o) => o.value),
+    ['jpg', 'jpg-100', 'jpeg', 'png'],
   );
 
   const base = flattenConfig({ download: { cover_size: '2000x2000', embed_cover_size: '' } });
@@ -505,8 +515,8 @@ test('cover_size presets use N px labels and normalize shorthand in draft and pa
   assert.deepEqual(pruneCleanDraft(base, { 'download.cover_size': '2000' }), {});
   assert.deepEqual(changedKeys(base, { 'download.cover_size': '3000' }), ['download.cover_size']);
   assert.deepEqual(
-    buildPatch(base, { 'download.cover_size': '3000', 'download.embed_cover_size': '1400 × 1400' }),
-    { download: { cover_size: '3000x3000', embed_cover_size: '1400x1400' } },
+    buildPatch(base, { 'download.cover_size': '0x0ss', 'download.embed_cover_size': '1400 × 1400' }),
+    { download: { cover_size: 'original', embed_cover_size: '1400x1400' } },
   );
 });
 

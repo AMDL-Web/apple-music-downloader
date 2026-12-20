@@ -9,7 +9,13 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
+	"amdl/internal/config"
 )
+
+func isNamedCoverSize(s string) bool {
+	t := strings.TrimSpace(s)
+	return strings.EqualFold(t, config.CoverSizeOriginal) || strings.EqualFold(t, "0x0ss")
+}
 
 // An empty value is a real preset for some fields (e.g. follow the default).
 // Keep preset identity independent of the translated label and of user text.
@@ -55,6 +61,11 @@ func (a *App) editableSelect(f *configField, off func() bool) {
 			return valueText(refused)
 		}
 		v := saved()
+		if in == nil || !in.Focused() {
+			if i := f.preset(v); i >= 0 && f.options[i].labelFn != nil {
+				return f.options[i].Label()
+			}
+		}
 		if f.formatCustom != nil && v != "" {
 			return f.formatCustom(v)
 		}
@@ -83,7 +94,13 @@ func (a *App) editableSelect(f *configField, off func() bool) {
 			Disabled(off).FocusRing(false).Style(style.MinWidth(0), style.Grow(1), style.Height(30),
 			style.Padding(0, fieldPadX), style.FontSize(12.5), style.Overflow(style.Clip))
 		if unit := f.Unit(); unit != "" {
-			ui.Show(func() bool { return in.Focused() || saved() != "" }, func() {
+			ui.Show(func() bool {
+				if in.Focused() {
+					return !isNamedCoverSize(text.Get())
+				}
+				v := saved()
+				return v != "" && !isNamedCoverSize(v)
+			}, func() {
 				ui.Text(unit).KeepFocus().Disabled(off).OnClick(func() { in.Focus() }).Style(
 					style.Padding(0, fieldUnitGap, 0, 0), style.Cursor(style.CursorText),
 					style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true),
