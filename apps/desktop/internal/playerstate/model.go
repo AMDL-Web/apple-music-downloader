@@ -67,6 +67,7 @@ type Signal struct {
 	Quality, Fallback                             string
 	SpatialLayout                                 string
 	HeadTracking                                  bool
+	Cached                                        bool
 }
 
 // Activity is a discrete SDK playback event, never a progress sample.
@@ -118,6 +119,8 @@ type Status struct {
 	PrefetchID        string // successor admitted by the audio engine
 	Playing           bool
 	Loading           bool
+	Starved           bool
+	Buffered          float64
 	Ended             bool
 	Failure           string
 	SwitchID          uint64

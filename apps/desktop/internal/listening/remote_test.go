@@ -3,11 +3,14 @@
 package listening
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,6 +35,8 @@ func TestRemoteSessionResolvesDirectOnly(t *testing.T) {
 	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		directHits.Add(1)
 		w.Header().Set("Content-Type", "audio/mp4")
+		w.Header().Set("CDN-Server", "KSFTF")
+		w.Header().Set("X-Cache", "HIT KS-CLOUD")
 		w.WriteHeader(http.StatusPartialContent)
 		_, _ = w.Write([]byte("ftypisom"))
 	}))
@@ -71,7 +76,13 @@ func TestRemoteSessionResolvesDirectOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rb := &remoteBinding{ctx: t.Context(), player: c.Player(), directHTTP: cdn.Client()}
+	var logBuf bytes.Buffer
+	rb := &remoteBinding{
+		ctx:        t.Context(),
+		player:     c.Player(),
+		directHTTP: cdn.Client(),
+		log:        slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}
 	target := normalizeTarget("jp-acct", "JP")
 	session := &boundSession{
 		ctx: rb.ctx, allowed: map[string]bool{"1542953977": true},
@@ -94,6 +105,17 @@ func TestRemoteSessionResolvesDirectOnly(t *testing.T) {
 	}
 	if proxyHits.Load() != 0 {
 		t.Fatalf("expected 0 extra server hits, got %d", proxyHits.Load())
+	}
+	logged := logBuf.String()
+	for _, want := range []string{"player resolve", "resolve_ms=", "probe_ms=", "cdn_server=KSFTF", "cache=hit", "sample_rate=96000", "bit_depth=24"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("missing %q in resolve telemetry log: %s", want, logged)
+		}
+	}
+	for _, private := range []string{"1542953977", "track.m4a", cdn.URL} {
+		if strings.Contains(logged, private) {
+			t.Fatalf("leaked private value %q in resolve telemetry log: %s", private, logged)
+		}
 	}
 }
 

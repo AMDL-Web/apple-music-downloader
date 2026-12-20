@@ -432,7 +432,8 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	for i, t := range queue {
 		start.IDs[i] = t.ID
 	}
-	a.log.Debug("player start", "queue", a.player.sequence, "count", len(queue), "index", index, "shuffle", start.Shuffle, "repeat", start.Repeat, "match_rate", start.MatchRate, "sound_check", start.SoundCheck,
+	a.log.Debug("player start", "queue", a.player.sequence, "count", len(queue), "index", index, "start_pos_ms", start.Position.Milliseconds(),
+		"shuffle", start.Shuffle, "repeat", start.Repeat, "match_rate", start.MatchRate, "sound_check", start.SoundCheck,
 		"quality", start.Stream.Level, "policy", start.Stream.Policy, "atmos", start.Stream.Atmos, "crossfade", start.CrossfadeSeconds)
 	language := locales.Current()
 	if a.player.off == nil && a.headless == nil && a.preview == nil {

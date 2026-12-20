@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
@@ -15,6 +16,8 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/schedule"
 
 	"amdl/internal/client"
+	"amdl/internal/config"
+	"amdl/internal/logging"
 	"amdl/internal/playerrpc"
 	"amdl/internal/webplayer"
 )
@@ -258,5 +261,70 @@ func TestPlayerRPCErrorCategory(t *testing.T) {
 			apiErr.Message != "rateLimited" || string(apiErr.Details) != `{"category":"rateLimited"}` {
 			t.Fatalf("incorrect or unredacted RPC error: %+v", apiErr)
 		}
+	}
+}
+
+func TestPlayerRPCDiagnosticLogs(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Logging.Level = "info"
+	cfg.Logging.Console = false
+	sys, err := logging.NewWithOptions(cfg.Logging, logging.Options{FlightCapacity: 64, ErrorCapacity: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sys.Close()
+
+	fake := &fakePlayerService{
+		resolveRes: playerrpc.ResolveResult{
+			Codec: "alac", BitDepth: 24, SampleRate: 96000, BitRate: 3150000,
+			Quality: "hires", RequestedQuality: "atmos-ec3", FallbackReason: "unavailable",
+			MediaURL: "https://aod.itunes.apple.com/secret/track.m4a?token=supersecret",
+			Segments: []playerrpc.Segment{{Offset: 1024, Length: 4096, DurationMS: 14976}},
+		},
+		streamsErr: &webplayer.ResolveError{
+			Category: "network",
+			Status:   http.StatusBadGateway,
+			Err:      errors.New("Get https://aod.itunes.apple.com/m3u8?auth=secret123: context deadline exceeded"),
+		},
+	}
+	routes := newServer(t, Deps{Config: config.NewStore(cfg), Logger: sys.Logger, Logging: sys, Player: fake}).Routes()
+
+	if rec := requestJSON(t, routes, http.MethodPost, playerrpc.Path, `{"method":"resolve","params":{"song_id":"6817668876"}}`); rec.Code != http.StatusOK {
+		t.Fatalf("resolve status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := requestJSON(t, routes, http.MethodPost, playerrpc.Path, `{"method":"streams","params":{"song_id":"6817668876"}}`); rec.Code != http.StatusBadGateway {
+		t.Fatalf("streams status = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	entries := sys.Flight.Snapshot(logging.Filter{})
+	var sawOK, sawFail bool
+	for _, e := range entries {
+		clean := logging.SanitizeEntry(e, "")
+		line := logging.FormatTextLine(clean)
+		for _, secret := range []string{"6817668876", "supersecret", "secret123"} {
+			if strings.Contains(line, secret) {
+				t.Fatalf("leaked %q in flight log: %s", secret, line)
+			}
+		}
+		if e.Message == "player rpc" {
+			sawOK = true
+			for _, want := range []string{"rpc_method=resolve", "quality=hires", "codec=alac", "sample_rate=96000", "bit_depth=24", "segments=1"} {
+				if !strings.Contains(line, want) {
+					t.Errorf("missing %q in %s", want, line)
+				}
+			}
+		}
+		if e.Message == "player rpc failed" {
+			sawFail = true
+			for _, want := range []string{"rpc_method=streams", "status=502", "category=network"} {
+				if !strings.Contains(line, want) {
+					t.Errorf("missing %q in %s", want, line)
+				}
+			}
+		}
+	}
+	if !sawOK || !sawFail {
+		t.Fatalf("expected both player rpc and player rpc failed entries (sawOK=%v sawFail=%v)", sawOK, sawFail)
 	}
 }

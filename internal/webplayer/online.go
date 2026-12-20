@@ -5,8 +5,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"math"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
@@ -156,10 +159,43 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, store
 		owner.binding.InvalidateM3U8(ctx, songID)
 	}
 
+	var peerIP atomic.Pointer[string]
+	tracedCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if info.Conn != nil && info.Conn.RemoteAddr() != nil {
+				host, _, err := net.SplitHostPort(info.Conn.RemoteAddr().String())
+				if err == nil && host != "" {
+					peerIP.Store(&host)
+				}
+			}
+		},
+	})
+	lastPeerIP := func() string {
+		if p := peerIP.Load(); p != nil {
+			return *p
+		}
+		return ""
+	}
+
 	quality := streamRequest(req)
-	chosen, selection, err := quality.Select(ctx, hints, owner.binding.StreamOptions(songID, owner.httpClient))
+	selectStart := time.Now()
+	chosen, selection, err := quality.Select(tracedCtx, hints, owner.binding.StreamOptions(songID, owner.httpClient))
+	selectMS := time.Since(selectStart).Milliseconds()
 	if err != nil {
-		return playerrpc.ResolveResult{}, classifyOnlineError(err)
+		classified := classifyOnlineError(err)
+		if s.cfg.Logger != nil && ctx.Err() == nil {
+			s.cfg.Logger.Debug("player resolve failed",
+				"stage", "select",
+				"select_ms", selectMS,
+				"category", Category(classified),
+				"status", StatusCode(classified),
+				"peer_ip", lastPeerIP(),
+				"ahead", req.Ahead,
+				"refresh", req.Refresh,
+				"error", playback.RedactURLs(err),
+			)
+		}
+		return playerrpc.ResolveResult{}, classified
 	}
 
 	// Acquire FairPlay AES-128 content keys in parallel for the selected stream.
@@ -167,9 +203,45 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, store
 	if len(keyURIs) == 0 {
 		keyURIs = chosen.Media.Keys
 	}
+	keyStart := time.Now()
 	keys, err := fetchFairPlayKeys(ctx, owner.binding, songID, keyURIs, req.Refresh)
+	keyMS := time.Since(keyStart).Milliseconds()
 	if err != nil {
-		return playerrpc.ResolveResult{}, classifyOnlineError(err)
+		classified := classifyOnlineError(err)
+		if s.cfg.Logger != nil && ctx.Err() == nil {
+			s.cfg.Logger.Debug("player resolve failed",
+				"stage", "keys",
+				"select_ms", selectMS,
+				"key_ms", keyMS,
+				"keys", len(keyURIs),
+				"category", Category(classified),
+				"status", StatusCode(classified),
+				"peer_ip", lastPeerIP(),
+				"ahead", req.Ahead,
+				"refresh", req.Refresh,
+				"error", playback.RedactURLs(err),
+			)
+		}
+		return playerrpc.ResolveResult{}, classified
+	}
+
+	if s.cfg.Logger != nil {
+		s.cfg.Logger.Debug("player resolve",
+			"select_ms", selectMS,
+			"key_ms", keyMS,
+			"keys", len(keys),
+			"segments", len(chosen.Media.Segments),
+			"quality", selection.ActualQuality,
+			"requested_quality", selection.RequestedQuality,
+			"fallback", string(selection.FallbackReason),
+			"codec", selection.Codec,
+			"sample_rate", selection.SampleRate,
+			"bit_depth", selection.BitDepth,
+			"bitrate", selection.BitRate,
+			"peer_ip", lastPeerIP(),
+			"ahead", req.Ahead,
+			"refresh", req.Refresh,
+		)
 	}
 
 	mediaURL := chosen.Media.MediaURI

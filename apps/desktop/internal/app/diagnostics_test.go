@@ -153,6 +153,11 @@ func TestBuildDiagnosticBundleMergesBackendAndClientLogs(t *testing.T) {
 	if !strings.Contains(files["desktop.log"], "browser boot complete") {
 		t.Fatalf("desktop.log missing client log: %q", files["desktop.log"])
 	}
+	for _, want := range []string{"# AMDL Client Diagnostics", "# Version:", "# Runtime:", "Mode:", "Output:"} {
+		if !strings.Contains(files["desktop.log"], want) {
+			t.Fatalf("desktop.log missing client header field %q:\n%s", want, files["desktop.log"])
+		}
+	}
 }
 
 func TestBuildDiagnosticBundleFallsBackOnBackendError(t *testing.T) {
