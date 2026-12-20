@@ -75,7 +75,7 @@
 | 形态 | 目录 | 特性 | 文档 |
 | --- | --- | --- | --- |
 | **桌面应用** | `apps/desktop` | 原生 macOS / Windows / Linux 客户端（英 / 简 / 繁 / 日），macOS 已获 Apple Developer ID 签名与公证，内置无损播放器，支持自定义主题与壁纸、一键安装 CLI、单机或远程连接、托盘面板与 Ed25519 校验自动更新 | [桌面应用](docs/install.md#the-desktop-app) |
-| **网页控制台与独立网页版** | `apps/console`、`workers/web` | 内嵌于 `amdl serve` 的免构建 Preact 前端（`/console/`，预压缩 gzip 仅 `476 KiB`）、按需安装的桌面级 Beta WASM 控制台（`/wasm/`，含纯 Go 播放器），以及可部署到个人 Cloudflare Workers + R2 的无服务器独立网页自托管模板 | [部署指南](docs/deployment.md) · [Cloudflare 网页自托管](#cloudflare-web) |
+| **网页控制台与独立网页版** | `apps/console`、`workers/web` | 内嵌于 `amdl serve` 的免构建 Preact 前端（`/console/`，预压缩 gzip 仅 `476 KiB`）、按需安装的桌面级 Beta WASM 控制台（`/wasm/`，含纯 Go 播放器），以及可一键部署到个人 Cloudflare Workers 的独立网页版模板 | [部署指南](docs/deployment.md) · [Cloudflare 网页自托管](#cloudflare-web) |
 | **CLI 与 TUI** | `apps/amdl` | 面向脚本的 JSON 优先命令行（`amdl cli search "<任务>"`）、20 Hz 交互式终端界面（`amdl`）与开机后台服务（`amdl service install`） | [CLI 与 TUI](docs/cli.md) |
 | **REST / SSE API 与 MCP** | `internal/api` | 版本化 `/api/v1` REST + SSE（[OpenAPI](internal/api/openapi.yaml)），以及暴露 **4 个渐进式 MCP 工具**覆盖 71 项能力的 `amdl mcp` | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
@@ -124,38 +124,28 @@ docker compose up -d
 
 <a id="cloudflare-web"></a>
 
-### 4. Cloudflare Workers + R2（个人自托管网页版）
+### 4. Cloudflare Workers（一键部署个人自托管网页版）
 
-面向**个人自用**的无服务器部署模板：只需在自己的 Cloudflare 账号下创建 **1 个 Worker + 1 个私有 R2 存储桶**（无需 VPS/NAS、无需 Durable Objects，也无需本地 Go 环境），即可把完整的 AMDL 桌面端界面与纯 Go 后端以 WebAssembly 形态运行在浏览器中：
+<p>
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/AMDL-Web/apple-music-downloader/tree/main/workers/web"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a>
+</p>
 
-- **业务与隐私留在本地浏览器：** Apple ID 会话、FairPlay 密钥、设置与任务记录仅保存在浏览器 IndexedDB（不上传到 Cloudflare）；成品音轨支持直接写入授权的本地文件夹（Chromium File System Access API）或按任务导出 ZIP。
-- **零知识内嵌同源中继：** Apple 控制面请求通过 Worker 内嵌的无状态同源 `/wisp/` 中继转发端到端 TLS 密文（仅放行 443 端口白名单域名，无法读取账号密码与密钥）；音频与封面仍由浏览器直连 Apple CDN 拉取。
+点击上方按钮即可把完整的 AMDL 网页版一键部署到你自己的 Cloudflare 账号（**无需 VPS、无需 NAS、无需开通 R2，也无需任何本地命令行**），界面与纯 Go 后端全部以 WebAssembly 运行在浏览器中：
 
-**5 步完成部署**（需 Node.js 与已开通 R2 的 Cloudflare 账号）：
+- **完整正式版体验：** 无任何 Demo 演示字样；首次打开像桌面端一样先引导登录 Apple ID 并选择本地下载文件夹（Chromium 系浏览器直写本地目录，其他浏览器按任务自动导出 ZIP），账号、密钥、设置与任务记录全部留在浏览器 IndexedDB。
+- **自动跟随正式版更新：** 默认跟随 AMDL 官方 `stable` 正式版发布节奏（由 Cloudflare 边缘缓存加速），发新版时侧栏自动提示一键更新。你的 Worker 运行完全独立的零知识同源 `/wisp/` 中继（仅放行 443 白名单，音频与封面仍直连 Apple CDN）。
+- **随时在 Cloudflare 控制台改配置：** 想切到预览版通道、修改标题/默认主题或添加自定义 Wisp 白名单，直接在 Worker 的 **Settings › Variables and Secrets** 添加变量即可立即生效：
 
-```bash
-cd workers/web
-npm ci
-npx cf auth login                                   # 或设置 CLOUDFLARE_API_TOKEN 与 CLOUDFLARE_ACCOUNT_ID
-npx cf r2 buckets create --name amdl-web-builds     # 保持关闭 r2.dev 公开访问
-cp profiles/self-hosted.json my-instance.json       # 按需修改自定义域名、更新通道、主题或默认偏好
-AMDL_WEB_CONFIG=./my-instance.json npm run deploy
-PATH="$PWD/node_modules/.bin:$PATH" node publish.mjs --config ./my-instance.json publish-release latest
-```
-
-**个人部署常用配置项（`my-instance.json`，模板见 [`workers/web/profiles/self-hosted.json`](workers/web/profiles/self-hosted.json)）：**
-
-| 配置项 | 默认值（`self-hosted`） | 个人自托管配置说明 |
+| 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `title` / `repoUrl` | `"AMDL Web"` / 仓库地址 | 页面标题与入口页名称；将 `repoUrl` 设为空字符串 `""` 可隐藏 GitHub 链接。 |
-| `bucket` | `"amdl-web-builds"` | 存放 `v1/index.json` 与不可变 WASM 构建包的私有 R2 桶名。 |
-| `origin` 与 `zone` | `""` 与 `""` | 同时留空则使用 `*.workers.dev`（首页边缘缓存 60 秒）；同时填写（如 `https://amdl.example.com` + `example.com`）则绑定自定义域名，开启 1 年边缘缓存并在发布时自动清理缓存。 |
-| `channels` | `["stable"]` | 启动页与应用内 **设置 › 更新通道** 可选通道（支持 `stable`、`rc`、`main`）。 |
-| `defaultTheme` | `"album-glass"` | 首次打开时的默认内置主题（`default`、`apple-music`、`album-glass`、`oled`、`warm-vinyl`），不覆盖用户手动选择。 |
-| `wisp` | `enabled: true`、`url: "same-origin"` | 建议保持 `allowedOrigins: ["same-origin"]` 防止他人盗用中继；若需经同源中继转发自建远程 Wrapper，可把对应域名加入 `allowedHosts`，或设 `enabled: false` 关闭内置中继。 |
-| `seedConfig` | `null` | 可选便携配置（`{ "schema": 1, "config": { ... } }`），仅在浏览器全新初始化数据库时写入一次默认偏好（仅允许 `catalog`、`download`、`library_sync`、`apple_library`，自动拒绝密钥与本机路径）。 |
+| `AMDL_CHANNELS` | `stable` | 要跟随的更新通道，逗号分隔（支持 `stable`、`rc`、`main`，如 `stable,rc`）。 |
+| `AMDL_TITLE` | `AMDL` | 页面标签与启动页标题。 |
+| `AMDL_DEFAULT_THEME` | `album-glass` | 首次打开的默认内置主题（`default`、`apple-music`、`album-glass`、`oled`、`warm-vinyl`）。 |
+| `WISP_ALLOWED_HOSTS` | `*.apple.com,s.mzstatic.com` | 内置 `/wisp/` 中继 443 端口白名单（需转发自建远程 Wrapper 时追加对应域名）。 |
+| `WISP_ENABLED` | `true` | 设为 `false` 可关闭内置 `/wisp/` 端点（`WISP_URL` 可指定外部 `wss://` 中继）。 |
+| `AMDL_WRAPPER_URL` | *（留空）* | 可选无凭据远程 Wrapper 地址，仅在首次初始化浏览器库时预填一次。 |
 
-后续 AMDL 发新版时，只需重新执行最后一条 `publish-release latest` 命令即可完成升级（除非 `workers/web` 模板本身有更新，否则无需重新部署 Worker）；浏览器会在侧栏自动提示更新且保留全部本地账号与设置。如需只允许自己访问，可在自定义域名外层套一层 **Cloudflare Access**。完整字段字典、`seedConfig` 示例、环境变量覆写、Workers Builds 接入与维护命令见 [workers/web/README.md](workers/web/README.md)。
+如需仅限本人访问，可在自定义域名外层套一层 **Cloudflare Access**。完整变量表、`seedConfig` 默认偏好以及完全脱离官方构建源的**私有 R2 自管模式**见 [workers/web/README.md](workers/web/README.md)。
 
 > **升级提示：** 从 `1.x` 升级前请先备份 SQLite 数据库并阅读 [docs/upgrading-to-2.0.md](docs/upgrading-to-2.0.md)。
 
@@ -200,7 +190,7 @@ downloads/
 | --- | --- |
 | [docs/install.md](docs/install.md) | 桌面应用、二进制安装脚本、Homebrew / Scoop、进程内账号登录与后台服务 |
 | [docs/deployment.md](docs/deployment.md) | Docker Compose、单容器 NAS/VPS 部署、Cloudflare WARP 元数据代理（`catalog.proxy`）、目录挂载、`PUID`/`PGID` 与反向代理 |
-| [workers/web/README.md](workers/web/README.md) | 个人自托管 Cloudflare Workers + R2 网页版部署模板、完整配置指南、Wisp 白名单、`seedConfig` 与版本发布维护 |
+| [workers/web/README.md](workers/web/README.md) | 一键部署个人 Cloudflare Workers 网页版模板、控制台变量配置、Cloudflare Access 私有化与可选 R2 自管模式 |
 | [docs/configuration.md](docs/configuration.md) | SQLite 运行时配置（`amdl.db`）、可选 `config.yaml` 局部覆写、`AMDL_*` 环境变量与热更新 / 重启键位 |
 | [docs/cli.md](docs/cli.md) | `amdl` 命令行 JSON 契约、退出码、20 Hz TUI 与 4 工具渐进式 MCP 服务 |
 | [docs/api.md](docs/api.md) | `/api/v1` curl 示例、作业覆盖参数、错误码与 SSE 断线续传（[OpenAPI](internal/api/openapi.yaml)） |
