@@ -20,13 +20,13 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 
 	line := listening.Line{
 		At:          0,
-		Text:        "無敵の笑顔で荒らすメディア",
+		Text:        "Invincible smile lights up the stage",
 		Translation: "Storming the media with an invincible smile",
 		Sung:        true,
 		Words: []lyrics.Word{
-			{Start: 0, End: 500 * time.Millisecond, Text: "無敵の"},
-			{Start: 500 * time.Millisecond, End: 1100 * time.Millisecond, Text: "笑顔で"},
-			{Start: 1100 * time.Millisecond, End: 1800 * time.Millisecond, Text: "荒らすメディア"},
+			{Start: 0, End: 500 * time.Millisecond, Text: "Invincible "},
+			{Start: 500 * time.Millisecond, End: 1100 * time.Millisecond, Text: "smile "},
+			{Start: 1100 * time.Millisecond, End: 1800 * time.Millisecond, Text: "lights up the stage"},
 		},
 	}
 	var face lyricFace
