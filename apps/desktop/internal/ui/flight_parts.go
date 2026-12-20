@@ -117,10 +117,37 @@ func (a *App) flyQueueToolbar(el ui.Element) {
 		_ = a.sig.revThemes.Get()
 		_ = a.sig.revThemeDraft.Get()
 		if f.moving && f.blendQueue(ThemeHasWallpaper(a.activeThemeDef())) {
-			return 1 - smoothstep(.3, .6, f.cross())
+			return 1 - f.queueToolbarHidden()
 		}
 		return 1
 	}))
+}
+
+// queueToolbarHidden returns how much the Queue toolbar has yielded to the
+// album lower panel (0 when the toolbar is fully visible, 1 when hidden).
+func (f *flight) queueToolbarHidden() float32 {
+	if f.out {
+		return smoothstep(0.24, 0.50, f.q)
+	}
+	return smoothstep(0.10, 0.30, f.q)
+}
+
+// queueToolbarShadowHandoff reports whether a Queue hero flight has no
+// recentWall row buffering queue-toolbar below the hero cover, so ScreenAlbum's
+// flying cover drop shadow would otherwise paint over the toolbar (darkening
+// the bright active tab pill until ScreenAlbum unmounts on the final frame).
+// When active, over is the share of the cover shadow owned by ScreenAlbum's
+// flying cover (0 while queue-toolbar is visible, 1 once it has faded away),
+// while 1-over is painted by the resting hero cover's shadow proxy behind
+// queue-toolbar.
+func (f *flight) queueToolbarShadowHandoff(wallpaper bool) (active bool, over float32) {
+	if !f.moving || f.still || f.grow || f.under != ScreenQueue || !strings.HasPrefix(f.from, "hero:") || len(f.wall) > 0 {
+		return false, 1
+	}
+	if wallpaper {
+		return true, smoothstep(0, 0.5, f.cross())
+	}
+	return true, f.queueToolbarHidden()
 }
 
 // tracksEdge reports whether the lower panel should slide from f.edge instead
@@ -140,12 +167,30 @@ func (f *flight) blendQueue(wallpaper bool) bool {
 	return !wallpaper && f.under == ScreenQueue && !f.still && !f.grow
 }
 
-// Let the ground cover most of the queue before the tracks and log enter.
-// A short overlap avoids an empty panel without superimposing legible
-// lists during a reversal, including on the web where blur is disabled.
+func easeOutCubic(e0, e1, x float32) float32 {
+	t := unit((x - e0) / (e1 - e0))
+	u := 1 - t
+	return 1 - u*u*u
+}
+
+func easeInQuart(e0, e1, x float32) float32 {
+	t := unit((x - e0) / (e1 - e0))
+	t2 := t * t
+	return t2 * t2
+}
+
+// Let the ground cover most of the queue before the tracks and log enter, and
+// dissolve smoothly across f.q instead of squeezing both lists into a 1-2 frame
+// slice of f.cross(). Perceptual eases on close keep detail dissolving
+// smoothly over ~6 frames and queue returning over ~5 frames while keeping
+// max(min(queue, detail)) <= 0.18 (no legible read-through on web) and visible
+// ink on every frame (no blank panel dip).
 func (f *flight) groundShown(wallpaper bool) float32 {
 	if f.blendQueue(wallpaper) {
-		return smoothstep(.33, .55, f.cross())
+		if f.out {
+			return easeInQuart(0.19, 0.41, f.q)
+		}
+		return smoothstep(0.05, 0.38, f.q)
 	}
 	return unit(2 * f.cross())
 }
@@ -173,7 +218,10 @@ func (f *flight) rowsShown(wallpaper bool) float32 {
 		return smoothstep(0.32, 0.95, f.q)
 	}
 	if f.blendQueue(wallpaper) {
-		return smoothstep(.445, .62, f.cross())
+		if f.out {
+			return easeOutCubic(0.375, 0.72, f.q)
+		}
+		return smoothstep(0.14, 0.82, f.q)
 	}
 	return smoothstep(.5, 1, f.cross())
 }
@@ -210,15 +258,18 @@ func (a *App) flyRows(el ui.Element) {
 			return f.rowsShown(ThemeHasWallpaper(a.activeThemeDef()))
 		}
 		return 1
-	})).Blur(func() float64 {
-		_ = a.sig.fly.Get()
-		_ = a.sig.revThemes.Get()
-		_ = a.sig.revThemeDraft.Get()
-		if f.moving && !f.growing() && !f.still && !f.grow {
-			return flightBlurRadius(f.rowsShown(ThemeHasWallpaper(a.activeThemeDef())))
-		}
-		return 0
-	})
+	}))
+	if runtime.GOOS != "js" {
+		el.Blur(func() float64 {
+			_ = a.sig.fly.Get()
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			if f.moving && !f.growing() && !f.still && !f.grow {
+				return flightBlurRadius(f.rowsShown(ThemeHasWallpaper(a.activeThemeDef())))
+			}
+			return 0
+		})
+	}
 }
 
 // bandRise is how far the hero's figures and bar rise as they come in and
@@ -253,14 +304,17 @@ func (a *App) flyBand(el ui.Element) {
 			}
 			return style.Transform{}
 		}),
-	).Blur(func() float64 {
-		_ = a.sig.fly.Get()
-		if f.moving && !f.growing() && !f.still && !f.grow {
-			from := f.partsFrom()
-			return flightBlurRadius(unit((f.q - from) / (1 - from)))
-		}
-		return 0
-	})
+	)
+	if runtime.GOOS != "js" {
+		el.Blur(func() float64 {
+			_ = a.sig.fly.Get()
+			if f.moving && !f.growing() && !f.still && !f.grow {
+				from := f.partsFrom()
+				return flightBlurRadius(unit((f.q - from) / (1 - from)))
+			}
+			return 0
+		})
+	}
 }
 
 // flyFade fades el in with the album page, in place, once the screen under
@@ -278,14 +332,17 @@ func (a *App) flyFade(el ui.Element) {
 			return unit((f.q - from) / (1 - from))
 		}
 		return 1
-	})).Blur(func() float64 {
-		_ = a.sig.fly.Get()
-		if f.moving && !f.growing() && !f.still && !f.grow {
-			from := f.partsFrom()
-			return flightBlurRadius(unit((f.q - from) / (1 - from)))
-		}
-		return 0
-	})
+	}))
+	if runtime.GOOS != "js" {
+		el.Blur(func() float64 {
+			_ = a.sig.fly.Get()
+			if f.moving && !f.growing() && !f.still && !f.grow {
+				from := f.partsFrom()
+				return flightBlurRadius(unit((f.q - from) / (1 - from)))
+			}
+			return 0
+		})
+	}
 }
 
 // flyFadeClear fades el in with the album page as flyFade does, but not
@@ -309,15 +366,18 @@ func (a *App) flyFadeClear(el ui.Element) {
 			return unit((f.q - from) / (1 - from))
 		}
 		return 1
-	})).Blur(func() float64 {
-		_ = a.sig.fly.Get()
-		if f.moving && !f.growing() && !f.still && !f.grow {
-			from := f.partsFrom()
-			if !f.out {
-				from = max(from, inCross)
+	}))
+	if runtime.GOOS != "js" {
+		el.Blur(func() float64 {
+			_ = a.sig.fly.Get()
+			if f.moving && !f.growing() && !f.still && !f.grow {
+				from := f.partsFrom()
+				if !f.out {
+					from = max(from, inCross)
+				}
+				return flightBlurRadius(unit((f.q - from) / (1 - from)))
 			}
-			return flightBlurRadius(unit((f.q - from) / (1 - from)))
-		}
-		return 0
-	})
+			return 0
+		})
+	}
 }

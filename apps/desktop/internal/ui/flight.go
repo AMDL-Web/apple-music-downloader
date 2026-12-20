@@ -1296,7 +1296,15 @@ func (a *App) flyCover() (tone, dim, shadow float32, border style.Color, videoFa
 	if !src.hasVideo && f.lostAt == 0 {
 		videoFade = 1 - smoothstep(coverVideoFrom, coverVideoTo, float32(math.Sqrt(float64(t))))
 	}
-	return lerp(src.tone, 1, t), lerp(src.dim, 0, t), lerp(src.shadow, 1, t), border, videoFade, true
+	shadow = lerp(src.shadow, 1, t)
+	if f.under == ScreenQueue {
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
+		if active, over := f.queueToolbarShadowHandoff(ThemeHasWallpaper(a.activeThemeDef())); active {
+			shadow *= over
+		}
+	}
+	return lerp(src.tone, 1, t), lerp(src.dim, 0, t), shadow, border, videoFade, true
 }
 
 func lerp(a, b, k float32) float32 { return a + (b-a)*k }

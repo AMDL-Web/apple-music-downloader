@@ -46,7 +46,7 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 	// Match hero()'s vertical padding (18 top, 24 bottom) so transitioning
 	// between downloading now and latest download shifts nothing below (0px).
 	ui.Row().Style(s.Padding(18, 28, 24, 28), s.Gap(28), s.Align(s.End)).Children(func() {
-		a.heroCover(curJob, compact, func() ui.Element {
+		a.heroCover(curJob, size, compact, func() ui.Element {
 			holdArt, holdMotion := a.holdArt, a.holdMotion
 			return widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.revJobStatus.Get()
