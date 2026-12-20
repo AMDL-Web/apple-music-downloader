@@ -347,6 +347,7 @@ type spatialStageState struct {
 
 	yaw, pitch, roll float64
 	walkX, walkY     float32
+	promptBlur       spatialPromptBlurCache
 	walkKeys         [4]bool // W, A, S, D
 
 	// Live smoothed telemetry state

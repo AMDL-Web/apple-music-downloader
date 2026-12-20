@@ -571,7 +571,7 @@ func (a *App) qualityBadge() {
 				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
 				a.fadeMotion(fadeExit),
 			)
-			deckPopoverSurface(card)
+			a.deckPopoverSurface(card)
 			card.Children(func() {
 				ui.Show(moreMode.Get, func() {
 					a.qualityMoreEditor(func() { moreMode.Set(false) })
@@ -1223,12 +1223,18 @@ func (a *App) qualityCodecDragGhost() {
 	})
 }
 
-// The popovers already have a hairline border. WebGL uses a translucent
-// fill to avoid copying and blurring the animated framebuffer on every tick.
-func deckPopoverSurface(el ui.Element) {
-	if runtime.GOOS == "js" {
+// deckPopoverSurface applies Liquid Glass to Now Playing / Spatial popovers.
+// Desktop uses Element.Material (blurring live content behind the popover);
+// Wasm uses zero-FBO album-light Liquid Glass sampling the active cover aura
+// directly so popovers keep luminous translucent glass without framebuffer copies.
+func (a *App) deckPopoverSurface(el ui.Element) {
+	if deckPopoverGlassModeForTest == deckPopoverGlassFlat {
 		el.Style(s.Background(s.RGBA(16, 19, 28, .88)))
-	} else {
-		el.Material(deckPopoverGlass)
+		return
 	}
+	var mat ui.Material = deckPopoverGlass
+	if useWasmDeckGlass() {
+		mat = &deckWasmGlass{p: a.Player}
+	}
+	el.Material(mat)
 }

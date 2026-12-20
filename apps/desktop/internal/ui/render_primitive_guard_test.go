@@ -40,14 +40,13 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		// --- Element.Mask (NEVER use on ScrollView: causes 6-23MB CPU clipTexture!) ---
 		{"ui/player_quality.go", "Element.Mask"}: 1, // tiny gold Hi-Res/Atmos badge text leaf shimmer (single clip -> GPU linear clip, not ScrollView)
 
-		// --- Element.Blur (100% of all 20 sites guarded by runtime.GOOS != "js") ---
+		// --- Element.Blur (100% of all 19 sites guarded by runtime.GOOS != "js") ---
 		{"ui/artist_flight.go", "Element.Blur"}:  2, // guarded runtime.GOOS != "js"
 		{"ui/flight.go", "Element.Blur"}:         2, // guarded runtime.GOOS != "js"
 		{"ui/flight_grow.go", "Element.Blur"}:    1, // guarded runtime.GOOS != "js"
 		{"ui/flight_parts.go", "Element.Blur"}:   4, // guarded runtime.GOOS != "js"
 		{"ui/flight_text.go", "Element.Blur"}:    3, // guarded runtime.GOOS != "js"
 		{"ui/hero.go", "Element.Blur"}:           1, // guarded runtime.GOOS != "js"
-		{"ui/player.go", "Element.Blur"}:         1, // guarded runtime.GOOS != "js" (cover play icon shadow)
 		{"ui/player_deck.go", "Element.Blur"}:    1, // guarded runtime.GOOS != "js"
 		{"ui/player_motion.go", "Element.Blur"}:  2, // both guarded runtime.GOOS != "js" (pane switch, deckPartBlur)
 		{"ui/player_spatial.go", "Element.Blur"}: 2, // both guarded runtime.GOOS != "js" (canvas, promptOverlay)
