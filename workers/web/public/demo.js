@@ -1,4 +1,4 @@
-import { relay, selectBuild, title } from "./versions.js";
+import { channelOptions, channels as defaultChannels, relay, resolveChannel, selectBuild, title } from "./versions.js";
 import { profileDatabase } from "./profile.js";
 import { t } from "./strings.js";
 
@@ -17,10 +17,11 @@ const cacheKey = b => `${location.origin}/_wasm/${b.id}`;
 const backendCacheKey = b => `${location.origin}/_wasm/${b.id}/backend`;
 const form = $("launcher");
 const query = new URLSearchParams(location.search);
-let builds = [], active = null, last = {}, running = false, updatePrompt = false;
+let builds = [], active = null, activeChannel = "", last = {}, running = false, updatePrompt = false;
 let slideIndex = 0, maxReached = 0, totalSlides = 4;
 let pageTitle = "AMDL Web", defaultWispSetting = "same-origin", seedConfig = null;
-let lowPressure = false, wrapperUrl = "";
+let configuredChannels = [...defaultChannels];
+let lowPressure = false, wrapperUrl = "", defaultTheme = "";
 
 function resolveDefaultWisp() {
   if (!defaultWispSetting || defaultWispSetting === "disabled") return "disabled";
@@ -69,7 +70,10 @@ function bindRadios() {
   for (const input of form.querySelectorAll('input[name="build"]')) {
     const build = builds.find(b => b.id === input.value);
     if (!build) continue;
-    input.onchange = () => choose(build);
+    input.onchange = () => {
+      activeChannel = input.dataset.channel || "";
+      choose(build);
+    };
   }
 }
 
@@ -260,7 +264,7 @@ async function choose(b) {
   }
   const hit = await cached(b);
   if (active !== b || running) return hit;
-  if (updatePrompt && b === builds[0]) {
+  if (updatePrompt && b === expectedLatest()) {
     const detail = hit ? t("cached") : `${(b.bytes / 1e6).toFixed(2)} MB`;
     $("status").textContent = `${t("update", title(b))} · ${detail}`;
     $("start").lastElementChild.textContent = t("updateStart");
@@ -355,6 +359,21 @@ async function bootApp(database) {
   document.body.append(...shell.body.children);
   const customWisp = last.wisp || "";
   const wisp = customWisp || resolveDefaultWisp();
+  const chanPrefix = "channel:";
+  const channelEntries = channelOptions(builds, configuredChannels).map(({ channel, build }) => ({
+    id: `${chanPrefix}${channel}`,
+    label: `${t(channel)} · ${title(build)}` + (build.id === b.id ? "" : ` · ${(build.bytes / 1e6).toFixed(2)} MB`),
+  }));
+  const currentOption = activeChannel && configuredChannels.includes(activeChannel)
+    ? `${chanPrefix}${activeChannel}`
+    : b.id;
+  const versionChoices = currentOption === b.id
+    ? [{ id: b.id, label: title(b) }, ...channelEntries]
+    : channelEntries;
+  const wispNote = customWisp ? t("wisp") : (wisp === "disabled" ? t("wispOff") : t("default"));
+  const sidebarLabel = activeChannel
+    ? `${t(activeChannel)} · ${title(b)}` + (customWisp || wisp === "disabled" ? ` · ${wispNote}` : "")
+    : `${title(b)} · ${wispNote}`;
   window.__amdlDemo = {
     wisp, database, loadWasm, failed,
     cacheName,
@@ -362,12 +381,10 @@ async function bootApp(database) {
     seedConfig,
     lowPressure,
     wrapperUrl,
-    current: b.id, apply, clear, welcome: () => leave("/?welcome"),
-    versions: builds.map(v => ({
-      id: v.id,
-      label: title(v) + (v.id === b.id ? "" : ` · ${(v.bytes / 1e6).toFixed(2)} MB`),
-    })),
-    label: `${title(b)} · ${t(customWisp ? "wisp" : (wisp === "disabled" ? "wispOff" : "default"))}`,
+    defaultTheme,
+    current: currentOption, apply, clear, welcome: () => leave("/?welcome"),
+    versions: versionChoices,
+    label: sidebarLabel,
   };
   const meter = new MutationObserver(() => {
     const fill = $("boot-fill")?.style.transform.match(/scaleX\(([\d.]+)\)/);
@@ -385,7 +402,7 @@ async function bootApp(database) {
     meter.disconnect();
     $("welcome").hidden = true;
     document.title = `${title(b)} · ${pageTitle}`;
-    save({ id: b.id, wisp: customWisp });
+    save({ channel: activeChannel, id: b.id, wisp: customWisp });
   });
   boot.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-mygo-pending"] });
   for (const script of scripts) {
@@ -412,18 +429,36 @@ async function leave(url) {
   }
 }
 
-function apply(id, value) {
-  if (!builds.some(b => b.id === id)) return false;
+function apply(target, value) {
+  let nextChannel = "";
+  let nextBuild = null;
+  if (typeof target === "string" && target.startsWith("channel:")) {
+    const ch = target.slice("channel:".length);
+    if (!configuredChannels.includes(ch)) return false;
+    nextBuild = resolveChannel(builds, ch, configuredChannels);
+    if (!nextBuild) return false;
+    nextChannel = ch;
+  } else {
+    nextBuild = builds.find(b => b.id === target) || null;
+    if (!nextBuild) return false;
+  }
   try {
     const wisp = relay(value);
-    sessionStorage.setItem("amdl:launch", id);
-    if (!save({ id, wisp })) {
+    sessionStorage.setItem("amdl:launch", nextChannel ? `channel:${nextChannel}` : nextBuild.id);
+    if (!save({ channel: nextChannel, id: nextBuild.id, wisp })) {
       sessionStorage.removeItem("amdl:launch");
       return false;
     }
   } catch { return false; }
   leave("/");
   return true;
+}
+
+function expectedLatest() {
+  if (activeChannel && configuredChannels.includes(activeChannel)) {
+    return resolveChannel(builds, activeChannel, configuredChannels) || builds[0] || null;
+  }
+  return builds[0] || null;
 }
 
 function clear() {
@@ -443,9 +478,11 @@ form.onsubmit = event => {
 async function init() {
   const state = readStaticState();
   if (state?.title) pageTitle = state.title;
+  if (state && Array.isArray(state.channels) && state.channels.length) configuredChannels = state.channels;
   if (state && typeof state.wispUrl === "string") defaultWispSetting = state.wispUrl;
   if (state && typeof state.lowPressure === "boolean") lowPressure = state.lowPressure;
   if (state && typeof state.wrapperUrl === "string") wrapperUrl = state.wrapperUrl;
+  if (state && typeof state.defaultTheme === "string") defaultTheme = state.defaultTheme;
   if (state && state.seedConfig && typeof state.seedConfig === "object") seedConfig = state.seedConfig;
   builds = state?.builds?.length ? state.builds : await versions();
   let clearDB, start;
@@ -465,27 +502,59 @@ async function init() {
         req.onblocked = () => { $("status").textContent = t("blocked"); };
       });
       await deleteBuildCache(last.id);
-      save({ wisp: last.wisp });
+      save({ channel: last.channel || "", wisp: last.wisp });
     });
   }
 
   bindRadios();
   bindPager();
-  const latest = builds[0] || null;
   const knownId = last.id || "";
+  const knownBuild = builds.find(b => b.id === knownId) || null;
+  const savedChannel = typeof last.channel === "string"
+    ? (configuredChannels.includes(last.channel) ? last.channel : "")
+    : (knownBuild && configuredChannels.includes(knownBuild.channel) ? knownBuild.channel : configuredChannels[0] || "stable");
   const isWelcomeQuery = query.has("welcome");
   const hasVersionQuery = ["channel", "version", "commit"].some(k => query.has(k));
-  updatePrompt = !!(knownId && latest && knownId !== latest.id);
 
   if (hasVersionQuery) {
-    active = selectBuild(builds, query, knownId) || null;
+    if (query.has("channel") && !query.has("version") && !query.has("commit") && query.getAll("channel").length === 1) {
+      const ch = query.get("channel");
+      activeChannel = configuredChannels.includes(ch) ? ch : "";
+      active = activeChannel ? resolveChannel(builds, activeChannel, configuredChannels) : null;
+    } else {
+      activeChannel = "";
+      active = selectBuild(builds, query, knownId) || null;
+    }
+  } else if (savedChannel) {
+    activeChannel = savedChannel;
+    active = resolveChannel(builds, activeChannel, configuredChannels) || builds[0] || null;
   } else {
-    active = latest;
+    activeChannel = "";
+    active = knownBuild || builds[0] || null;
   }
+
+  let launchTargetMatch = false;
   if (start) {
-    const target = builds.find(b => b.id === start);
-    if (target) active = target;
+    if (start.startsWith("channel:")) {
+      const ch = start.slice("channel:".length);
+      const target = configuredChannels.includes(ch) ? resolveChannel(builds, ch, configuredChannels) : null;
+      if (target) {
+        activeChannel = ch;
+        active = target;
+        launchTargetMatch = true;
+      }
+    } else {
+      const target = builds.find(b => b.id === start);
+      if (target) {
+        activeChannel = "";
+        active = target;
+        launchTargetMatch = true;
+      }
+    }
   }
+
+  const channelLatest = expectedLatest();
+  updatePrompt = !!(knownId && activeChannel && channelLatest && knownId !== channelLatest.id);
 
   // Sync checked radio with selected build (e.g. explicit ?commit=... or settings switch).
   if (active) {
@@ -506,7 +575,7 @@ async function init() {
   }
 
   // Explicit settings switch: enter immediately without showing welcome page.
-  if (start === active.id && !query.size) {
+  if (launchTargetMatch && !query.size) {
     $("welcome").hidden = true;
     return launch();
   }

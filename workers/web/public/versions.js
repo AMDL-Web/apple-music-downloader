@@ -26,6 +26,48 @@ export function visibleBuilds(builds, allowedChannels = channels) {
   return builds.filter(b => allowed.has(b.channel));
 }
 
+function latestInChannel(builds, ch) {
+  const group = builds.filter(b => b.channel === ch);
+  if (!group.length) return null;
+  if (ch === "main") {
+    group.sort((a, b) => Date.parse(b.date || 0) - Date.parse(a.date || 0));
+  } else {
+    group.sort((a, b) => compareSemverTag(b.version, a.version));
+  }
+  return group[0];
+}
+
+// Resolve an update channel to its active build.
+// - "stable" tracks the highest semver stable release.
+// - "rc" tracks the highest semver across both "stable" and "rc" releases, so
+//   a newer stable release automatically supersedes an older RC.
+// - "main" tracks the newest main-branch commit build.
+export function resolveChannel(builds, channel, allowedChannels = channels) {
+  const order = Array.isArray(allowedChannels) && allowedChannels.length ? allowedChannels : channels;
+  if (!order.includes(channel)) return null;
+  const visible = visibleBuilds(builds, order);
+  if (channel === "main") return latestInChannel(visible, "main");
+  if (channel === "stable") return latestInChannel(visible, "stable");
+  if (channel === "rc") {
+    const stableHead = latestInChannel(visible, "stable");
+    const rcHead = latestInChannel(visible, "rc");
+    if (stableHead && rcHead) {
+      return compareSemverTag(rcHead.version, stableHead.version) > 0 ? rcHead : stableHead;
+    }
+    return rcHead || stableHead;
+  }
+  return null;
+}
+
+// Return the selectable update channels in display order with their currently
+// resolved builds (used by Settings -> Update channel).
+export function channelOptions(builds, allowedChannels = channels) {
+  const order = Array.isArray(allowedChannels) && allowedChannels.length ? allowedChannels : channels;
+  return order
+    .map(channel => ({ channel, build: resolveChannel(builds, channel, order) }))
+    .filter(entry => entry.build);
+}
+
 // Return the active top-level channel heads in display order.
 // An RC build is promoted as a top-level choice only when it is strictly ahead
 // of the latest stable release (or when no stable build is published yet);
@@ -35,14 +77,8 @@ export function channelHeads(builds, allowedChannels = channels) {
   const visible = visibleBuilds(builds, order);
   const byChannel = new Map();
   for (const ch of order) {
-    const group = visible.filter(b => b.channel === ch);
-    if (!group.length) continue;
-    if (ch === "main") {
-      group.sort((a, b) => Date.parse(b.date || 0) - Date.parse(a.date || 0));
-    } else {
-      group.sort((a, b) => compareSemverTag(b.version, a.version));
-    }
-    byChannel.set(ch, group[0]);
+    const head = latestInChannel(visible, ch);
+    if (head) byChannel.set(ch, head);
   }
   const stableHead = byChannel.get("stable") || null;
   const rcHead = byChannel.get("rc") || null;
@@ -57,7 +93,7 @@ export function selectBuild(builds, query, last) {
   if (keys.length) {
     if (keys.length !== 1 || query.getAll(keys[0]).length !== 1) return null;
     const key = keys[0], value = query.get(key);
-    if (key === "channel") return builds.find(b => b.channel === value);
+    if (key === "channel") return resolveChannel(builds, value);
     if (key === "version") return builds.find(b => b.channel !== "main" && b.version === value);
     if (!/^[a-f0-9]{7,40}$/i.test(value)) return null;
     const matches = builds.filter(b => b.commit.startsWith(value.toLowerCase()));

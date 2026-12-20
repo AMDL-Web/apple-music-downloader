@@ -32,6 +32,7 @@ const runtimeConfig = {
   channels: cfg.channels,
   lowPressure: cfg.lowPressure,
   wrapperUrl: cfg.wrapperUrl,
+  defaultTheme: cfg.defaultTheme,
   wisp: cfg.wisp,
   seedConfig: cfg.seedConfig,
 };

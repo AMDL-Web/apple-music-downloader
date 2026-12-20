@@ -10,6 +10,7 @@
   "channels": ["stable"],
   "lowPressure": false,
   "wrapperUrl": "",
+  "defaultTheme": "album-glass",
   "wisp": {
     "enabled": true,
     "url": "same-origin",

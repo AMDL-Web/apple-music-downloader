@@ -117,3 +117,37 @@ func TestStoreCRUDAndPersistence(t *testing.T) {
 		t.Fatalf("post-delete snapshot = %+v", snap3)
 	}
 }
+
+func TestNewStoreWithDefaultRespectsPersistedSelection(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	st, err := NewStoreWithDefault(dir, "album-glass")
+	if err != nil {
+		t.Fatalf("NewStoreWithDefault: %v", err)
+	}
+	if got := st.Snapshot().Active.ThemeID; got != "album-glass" {
+		t.Fatalf("fresh default theme = %q, want album-glass", got)
+	}
+
+	// Explicit user switch back to "default" must persist across restarts.
+	if _, err := st.SetActive(Selection{ThemeID: "default"}); err != nil {
+		t.Fatalf("SetActive default: %v", err)
+	}
+	reloaded, err := NewStoreWithDefault(dir, "album-glass")
+	if err != nil {
+		t.Fatalf("reload NewStoreWithDefault: %v", err)
+	}
+	if got := reloaded.Snapshot().Active.ThemeID; got != "default" {
+		t.Fatalf("reloaded theme = %q, want persisted default", got)
+	}
+
+	// Unknown default theme falls back safely to "default".
+	fallback, err := NewStoreWithDefault(t.TempDir(), "not-a-theme")
+	if err != nil {
+		t.Fatalf("NewStoreWithDefault fallback: %v", err)
+	}
+	if got := fallback.Snapshot().Active.ThemeID; got != "default" {
+		t.Fatalf("invalid default theme = %q, want default", got)
+	}
+}

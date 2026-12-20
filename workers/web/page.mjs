@@ -11,6 +11,7 @@ const DEFAULT_INSTANCE = Object.freeze({
   channels: ["stable", "rc", "main"],
   lowPressure: false,
   wrapperUrl: "",
+  defaultTheme: "album-glass",
   wisp: {
     enabled: true,
     url: "same-origin",
@@ -145,10 +146,11 @@ function renderRelayDiagram(t, instance) {
   </div>`;
 }
 
-function renderOption(b, active, note, t) {
+function renderOption(b, active, note, t, trackChannel = "") {
   const checked = active && b.id === active.id ? " checked" : "";
+  const channelAttr = trackChannel ? ` data-channel="${escapeHTML(trackChannel)}"` : "";
   const code = b.version === "main" ? b.commit.slice(0, 8) : b.version;
-  return `<label class="option"><input type="radio" name="build" value="${escapeHTML(b.id)}"${checked}><b>${escapeHTML(t(b.channel))}</b><code>${escapeHTML(code)}</code><small>${escapeHTML(note)}</small></label>`;
+  return `<label class="option"><input type="radio" name="build" value="${escapeHTML(b.id)}"${channelAttr}${checked}><b>${escapeHTML(t(b.channel))}</b><code>${escapeHTML(code)}</code><small>${escapeHTML(note)}</small></label>`;
 }
 
 export function serializeBuilds(liveBuilds, allowedChannels = allChannels) {
@@ -197,8 +199,8 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
   const older = builds.filter(b => !headIds.has(b.id));
   const primary = heads[0] || null;
 
-  const headRows = heads.map(b => renderOption(b, primary, b.channel === "main" ? "main" : b.version, t)).join("");
-  const olderRows = older.map(b => renderOption(b, primary, b.date.slice(0, 10), t)).join("");
+  const headRows = heads.map(b => renderOption(b, primary, b.channel === "main" ? "main" : b.version, t, b.channel)).join("");
+  const olderRows = older.map(b => renderOption(b, primary, b.date.slice(0, 10), t, "")).join("");
   const historyHidden = older.length ? "" : " hidden";
   const statusText = primary ? t("size", (primary.bytes / 1e6).toFixed(2)) : t("missing");
   const buildSectionHTML = renderBuildSection(headRows, olderRows, historyHidden, statusText, t);
@@ -318,9 +320,11 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
     title: cfg.title,
     mode: cfg.mode,
     onboarding: cfg.onboarding,
+    channels: channelOrder,
     wispUrl: cfg.wisp.url,
     lowPressure: !!cfg.lowPressure,
     wrapperUrl: cfg.wrapperUrl || "",
+    defaultTheme: cfg.defaultTheme || "",
     seedConfig: cfg.seedConfig || null,
   };
 

@@ -11,6 +11,7 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(selfHosted.wisp.url, "same-origin");
   assert.equal(selfHosted.lowPressure, false);
   assert.equal(selfHosted.wrapperUrl, "");
+  assert.equal(selfHosted.defaultTheme, "album-glass");
   assert.deepEqual(selfHosted.wisp.allowedHosts, ["*.apple.com", "s.mzstatic.com"]);
   assert.deepEqual(selfHosted.wisp.allowedOrigins, ["same-origin"]);
 
@@ -24,6 +25,7 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(demo.wisp.url, "same-origin");
   assert.equal(demo.lowPressure, true);
   assert.equal(demo.wrapperUrl, "https://wrapper-demo.amdl.dev");
+  assert.equal(demo.defaultTheme, "album-glass");
 });
 
 test("Wisp host and origin rules accept valid patterns and reject dangerous wildcards", () => {
@@ -121,4 +123,6 @@ test("origin and zone must be paired; disabled Wisp normalizes to explicit disab
   ]) {
     assert.throws(() => validateInstanceConfig({ ...base, wrapperUrl: bad }), /credential-free http\(s\) URL/);
   }
+  assert.equal(validateInstanceConfig({ ...base, defaultTheme: "oled" }).defaultTheme, "oled");
+  assert.throws(() => validateInstanceConfig({ ...base, defaultTheme: "nonexistent" }), /Unknown defaultTheme/);
 });
