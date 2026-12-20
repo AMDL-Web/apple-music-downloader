@@ -78,7 +78,7 @@ func (a *App) playerSlot(gap ui.Element) {
 					a.playerIdentity(38)
 					// Center the full close target on the title line, above Queue.
 					playerButton("stop", locales.PlayerStop(), icCross, func() { p.Send("stop", 0) }).
-						Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)))
+						Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)))
 				})
 				ui.Row().Style(s.Width(s.Fill)).Children(func() { p.playerSlider(miniTimeline) })
 				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {

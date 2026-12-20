@@ -56,14 +56,15 @@ func (a *App) playerCredits(line s.Attr) {
 					ui.Text(name).Style(line, size, s.TextColor(deckMuted))
 					return
 				}
-				b := ui.ButtonBase().Key("player-"+key).Role(ui.RoleLink).Label(name).Group().
-					Style(size, s.Cursor(s.CursorPointer)).OnClick(func() {
+				b := ui.ButtonBase().Key("player-"+key).Role(ui.RoleLink).Label(name).
+					Style(size, s.Cursor(s.CursorPointer), s.TextColor(deckMuted),
+						s.Hover(s.TextColor(deckWhite), s.Underline(true)),
+						s.FocusVisible(s.Underline(true))).OnClick(func() {
 					p.expanded.Set(false)
 					open()
 				})
 				b.Children(func() {
-					ui.Text(name).Style(line, s.Shrink(1), s.MinWidth(0), s.TextColor(deckMuted),
-						s.GroupHover(s.TextColor(deckWhite), s.Underline(true)), s.GroupFocusWithin(s.Underline(true)))
+					ui.Text(name).Style(line, s.Shrink(1), s.MinWidth(0))
 				})
 			}
 			link("artist", t.Artist, t.ArtistID, func() {
