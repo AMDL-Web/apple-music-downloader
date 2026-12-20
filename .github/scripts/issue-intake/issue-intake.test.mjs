@@ -4183,3 +4183,227 @@ test('Vertex REST defaults to gemini-helium without temperature while Pi Layer 1
   assert.equal('temperature' in capturedBody.generationConfig, false);
   assert.deepEqual(capturedBody.generationConfig.thinkingConfig, { thinkingLevel: 'LOW' });
 });
+
+test('intake context limits & mid-flight issue edit guard: preserves long issue text and aborts stale pre-reply edits', async () => {
+  // 1. Stage B triage, outbound audit, and clarifying-question judge preserve >3,500-char issue text without 1200/2400 truncation
+  const tailMarker = 'TAIL_DIAGNOSTIC_MARKER_SAIO_SENC_4_BYTES';
+  const longBody = `${'Detail line describing Hi-Res ALAC decryption failure.\n'.repeat(70)}${tailMarker}`;
+  assert.ok(longBody.length > 3500 && longBody.length < 12_000);
+
+  let triagePromptText = '';
+  const triageRes = await runTriage({
+    issueNumber: 587,
+    eventName: 'issues',
+    eventPayload: { action: 'edited', sender: { login: 'qingluo001' } },
+    githubToken: 'tok',
+    vertexAccessToken: 'tok',
+    gcpProjectId: 'proj',
+    debounceSec: 0,
+    sleepImpl: async () => {},
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      if (new URL(u).hostname === 'aiplatform.googleapis.com') {
+        const req = JSON.parse(init.body);
+        triagePromptText = req.contents?.[0]?.parts?.[0]?.text ?? '';
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    { text: JSON.stringify({ verdict: 'proceed', complexity: 'complex', tightenedAudit: false, reason: 'ok' }) },
+                  ],
+                },
+                finishReason: 'STOP',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/comments')) return new Response(JSON.stringify([]), { status: 200 });
+      return new Response(
+        JSON.stringify({
+          number: 587,
+          state: 'open',
+          title: '[Bug]: Hi-Res ALAC saio offset',
+          body: longBody,
+          user: { id: 99, login: 'qingluo001' },
+          labels: [],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(triageRes.verdict, 'proceed');
+  assert.equal(triageRes.complexity, 'complex');
+  assert.ok(triagePromptText.includes(tailMarker), 'Stage B triage must include full issue body past old 1200-char cap');
+
+  let auditPromptText = '';
+  const auditRes = await runModelOutboundAudit({
+    issueNumber: 587,
+    issueTitle: '[Bug]: Hi-Res ALAC saio offset',
+    latestUserText: longBody,
+    kind: 'reply',
+    proposedReply: 'Thanks for the detailed report and patch context.',
+    baseline: { defaultBranch: 'main', headSha: 'abcdef123456', latestReleaseTag: 'v2.6.4', commitsAheadOfRelease: 5 },
+    accessToken: 'tok',
+    projectId: 'proj',
+    sleepImpl: async () => {},
+    fetchImpl: async (_url, init = {}) => {
+      const req = JSON.parse(init.body);
+      auditPromptText = req.contents?.[0]?.parts?.[0]?.text ?? '';
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ approved: true, reasonCodes: [] }) }] }, finishReason: 'STOP' }],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(auditRes.passed, true);
+  assert.ok(auditPromptText.includes(tailMarker), 'Outbound audit must include full latestUserText past old 1200-char cap');
+
+  let judgePromptText = '';
+  const judgeRes = await evaluateClarifyingQuestions({
+    issueNumber: 587,
+    issueTitle: '[Bug]: Hi-Res ALAC saio offset',
+    issueBody: longBody,
+    comments: [],
+    kind: 'reply',
+    language: 'zh',
+    replyMarkdown: '收到反馈，我们正在核对。',
+    clarifyingQuestions: [{ question: '请提供完整日志？', blockingReason: 'need log' }],
+    accessToken: 'tok',
+    projectId: 'proj',
+    sleepImpl: async () => {},
+    fetchImpl: async (_url, init = {}) => {
+      const req = JSON.parse(init.body);
+      judgePromptText = req.contents?.[0]?.parts?.[0]?.text ?? '';
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { text: JSON.stringify({ decisions: [{ index: 0, keep: false, code: 'ALREADY_ANSWERED', reason: 'log already in body' }] }) },
+                ],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(judgeRes.evaluated, true);
+  assert.equal(judgeRes.keptQuestions.length, 0);
+  assert.ok(judgePromptText.includes(tailMarker), 'Clarifying-question judge must include full issueBody past old 2400-char cap');
+
+  // 2. Stale pre-reply issue body/title edit guard in publishIssueOutcome
+  const initialBody = '作者你好，查看日志后看到的真实错误是：';
+  const prepInitial = prepareCommentsForAnalysis({
+    issueTitle: '[Bug]: Hi-Res ALAC',
+    issueBody: initialBody,
+    comments: [],
+    minimizedIds: new Set(),
+    minimizedLookupOk: true,
+  });
+  assert.ok(prepInitial.auditedContentHashes.issueTitleSha256);
+  assert.ok(prepInitial.auditedContentHashes.issueBodySha256);
+
+  const staleReply = '正文似乎被截断了，请补充日志。';
+  const staleDigest = computeAuditPayloadDigest({ kind: 'reply', replyMarkdown: staleReply, handoffDossier: null });
+  let postedCount = 0;
+  let labelWriteCount = 0;
+  const staleRes = await publishIssueOutcome({
+    issueNumber: 587,
+    outcomePayload: {
+      repo: REPO_FULL_NAME,
+      issueNumber: 587,
+      issueTitle: '[Bug]: Hi-Res ALAC',
+      latestHumanCommentId: 0,
+      auditedContentHashes: prepInitial.auditedContentHashes,
+      outcome: { kind: 'reply', language: 'zh', replyMarkdown: staleReply, reason: 'body incomplete' },
+      guardAudit: { ok: true, stage: 'passed', reasonCodes: [], payloadDigest: staleDigest },
+    },
+    token: 'tok',
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      const method = init.method ?? 'GET';
+      if (u.includes('/comments') && method === 'GET') return new Response(JSON.stringify([]), { status: 200 });
+      if (u.includes('/comments') && method === 'POST') {
+        postedCount += 1;
+        return new Response(JSON.stringify({ id: 9999 }), { status: 201 });
+      }
+      if (u.includes('/labels')) {
+        labelWriteCount += 1;
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          number: 587,
+          state: 'open',
+          title: '[Bug]: Hi-Res ALAC',
+          // Author edited body mid-flight while Layer 1 was running
+          body: longBody,
+          html_url: 'https://github.com/AMDL-Web/apple-music-downloader/issues/587',
+          user: { id: 99, login: 'qingluo001' },
+          labels: [],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(staleRes.action, 'aborted_stale_issue_edit');
+  assert.equal(staleRes.reasonCode, 'STALE_ISSUE_EDIT');
+  assert.equal(postedCount, 0);
+  assert.equal(labelWriteCount, 0);
+
+  // Manual dispatch is NOT stranded by the pre-reply edit guard
+  let manualPosted = 0;
+  const manualRes = await publishIssueOutcome({
+    issueNumber: 587,
+    isManualDispatch: true,
+    outcomePayload: {
+      repo: REPO_FULL_NAME,
+      issueNumber: 587,
+      issueTitle: '[Bug]: Hi-Res ALAC',
+      latestHumanCommentId: 0,
+      auditedContentHashes: prepInitial.auditedContentHashes,
+      outcome: { kind: 'reply', language: 'zh', replyMarkdown: staleReply, reason: 'manual rerun' },
+      guardAudit: { ok: true, stage: 'passed', reasonCodes: [], payloadDigest: staleDigest },
+    },
+    token: 'tok',
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      const method = init.method ?? 'GET';
+      if (u.includes('/comments') && method === 'GET') return new Response(JSON.stringify([]), { status: 200 });
+      if (u.includes('/comments') && method === 'POST') {
+        manualPosted += 1;
+        return new Response(JSON.stringify({ id: 10000 }), { status: 201 });
+      }
+      if (u.includes('/labels')) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      return new Response(
+        JSON.stringify({
+          number: 587,
+          state: 'open',
+          title: '[Bug]: Hi-Res ALAC',
+          body: longBody,
+          html_url: 'https://github.com/AMDL-Web/apple-music-downloader/issues/587',
+          user: { id: 99, login: 'qingluo001' },
+          labels: [],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(manualRes.action, 'reply');
+  assert.equal(manualPosted, 1);
+
+  // 3. Workflow contract: listens to issues [opened, edited] and clones SyngUp/amcore-hiro-go
+  const intakeYml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'issue-intake.yml'), 'utf8');
+  assert.match(intakeYml, /issues:\s*\n\s*types:\s*\[opened,\s*edited\]/);
+  assert.ok(intakeYml.includes('SyngUp\\\\/amcore-hiro-go'));
+});

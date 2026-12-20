@@ -13,8 +13,12 @@ import {
   MAX_CLARIFYING_QUESTIONS,
   MAX_PUBLIC_REPLIES,
   MAX_PUBLIC_REPLY_CHARS,
+  OUTBOUND_AUDIT_MAX_USER_TEXT_CHARS,
   PR_PREVIEW_IMAGE_HOSTS,
   PR_PREVIEW_IMAGE_PATH_PREFIX,
+  QUESTION_JUDGE_MAX_COMMENTS_CHARS,
+  QUESTION_JUDGE_MAX_ISSUE_BODY_CHARS,
+  QUESTION_JUDGE_PER_COMMENT_CHARS,
   cleanText,
   cut,
   detectHarm,
@@ -498,7 +502,7 @@ export async function runModelOutboundAudit({
     `Tool-observed paths/tests (program-recorded): ${verifiedToolRefs.length > 0 ? verifiedToolRefs.slice(0, 20).join(', ') : '(none)'}`,
     '',
     'Public issue summary (untrusted):',
-    wrapUntrustedExternalInput(`Title: ${cut(cleanText(issueTitle), 240)}\n\n${cut(cleanText(latestUserText), 1200)}`, {
+    wrapUntrustedExternalInput(`Title: ${cut(cleanText(issueTitle), 240)}\n\n${cut(cleanText(latestUserText), OUTBOUND_AUDIT_MAX_USER_TEXT_CHARS)}`, {
       source: 'outbound-audit-issue',
     }),
     '',
@@ -648,7 +652,7 @@ function excerptHeadTail(raw, maxChars) {
 
 export function formatRecentHumanCommentsForJudge(
   comments = [],
-  { maxTotalChars = 2400, perCommentMaxChars = 900 } = {},
+  { maxTotalChars = QUESTION_JUDGE_MAX_COMMENTS_CHARS, perCommentMaxChars = QUESTION_JUDGE_PER_COMMENT_CHARS } = {},
 ) {
   const human = (Array.isArray(comments) ? comments : []).filter(
     (c) => !isBotActor(c?.user?.login ?? c?.author ?? ''),
@@ -770,15 +774,15 @@ export async function evaluateClarifyingQuestions({
   }
 
   const humanComments = formatRecentHumanCommentsForJudge(comments, {
-    maxTotalChars: 2400,
-    perCommentMaxChars: 900,
+    maxTotalChars: QUESTION_JUDGE_MAX_COMMENTS_CHARS,
+    perCommentMaxChars: QUESTION_JUDGE_PER_COMMENT_CHARS,
   });
 
   const threadText = [
     `Title: ${cut(cleanText(issueTitle), 240)}`,
     '',
     'Issue Body:',
-    excerptHeadTail(issueBody, 2400) || '(empty body)',
+    excerptHeadTail(issueBody, QUESTION_JUDGE_MAX_ISSUE_BODY_CHARS) || '(empty body)',
     ...(humanComments ? ['', 'Human Follow-up Comments:', humanComments] : []),
   ].join('\n');
 

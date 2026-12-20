@@ -31,6 +31,8 @@ import {
   PI_RETRY_MAX_DELAY_MS,
   REPO_FULL_NAME,
   SOFT_PI_TOOL_WARNING,
+  TRUSTED_CONTEXT_AGENTS_MAX_CHARS,
+  TRUSTED_CONTEXT_GLOSSARY_MAX_CHARS,
   buildDeterministicOpId,
   buildHideSpamTarget,
   cleanText,
@@ -521,11 +523,11 @@ function loadTrustedAmdlContext(amdlRoot) {
   const parts = [];
   const agentsPath = path.join(amdlRoot, 'AGENTS.md');
   if (fs.existsSync(agentsPath)) {
-    parts.push(`### AGENTS.md\n${cut(fs.readFileSync(agentsPath, 'utf8'), 3500)}`);
+    parts.push(`### AGENTS.md\n${cut(fs.readFileSync(agentsPath, 'utf8'), TRUSTED_CONTEXT_AGENTS_MAX_CHARS)}`);
   }
   const glossaryPath = path.join(amdlRoot, 'GLOSSARY.md');
   if (fs.existsSync(glossaryPath)) {
-    parts.push(`### GLOSSARY.md (excerpt)\n${cut(fs.readFileSync(glossaryPath, 'utf8'), 2500)}`);
+    parts.push(`### GLOSSARY.md (excerpt)\n${cut(fs.readFileSync(glossaryPath, 'utf8'), TRUSTED_CONTEXT_GLOSSARY_MAX_CHARS)}`);
   }
   return parts.join('\n\n');
 }
@@ -548,8 +550,8 @@ export function buildAmdlSystemPrompt({ amdlRoot, amcoreRoot, baseline, trustedC
     '- If a third-party external comment slipped past triage and is a 100% unambiguous malicious attack (e.g. ClickFix / obfuscated PowerShell or shell RCE command, reverse shell, malware dropper, phishing executable pretending to be a fix), put its numeric comment ID in `maliciousAttackCommentIds` so publish hides it as SPAM; NEVER add normal users, official AMDL/Homebrew/Scoop install commands, off-topic chatter, profanity, or warning comments.',
     '',
     '## AMDL-Specific Domain Rules',
-    `- Release & branch baseline verified on disk: latest formal Release (GitHub \`Latest\`)=${baseline.latestReleaseTag ?? 'none'} (\`main\` is ${baseline.commitsAheadOfRelease ?? 'unknown'} commits ahead)${baseline.latestPrereleaseTag ? `, latest pre-release RC=${baseline.latestPrereleaseTag} (\`main\` is ${baseline.commitsAheadOfPrerelease ?? 'unknown'} commits ahead)` : ''}, \`main\` HEAD=${baseline.headSha.slice(0, 12)}, pinned \`amcore-go\`=${baseline.amcoreVersion ?? 'unknown'}.`,
-    `- AMDL repo root: \`${amdlRoot}\`${amcoreRoot ? `; pinned \`amcore-go\` read-only root: \`${amcoreRoot}\`` : ''}.`,
+    `- Release & branch baseline verified on disk: latest formal Release (GitHub \`Latest\`)=${baseline.latestReleaseTag ?? 'none'} (\`main\` is ${baseline.commitsAheadOfRelease ?? 'unknown'} commits ahead)${baseline.latestPrereleaseTag ? `, latest pre-release RC=${baseline.latestPrereleaseTag} (\`main\` is ${baseline.commitsAheadOfPrerelease ?? 'unknown'} commits ahead)` : ''}, \`main\` HEAD=${baseline.headSha.slice(0, 12)}, pinned \`amcore-hiro-go\`/\`amcore-go\`=${baseline.amcoreVersion ?? 'unknown'}.`,
+    `- AMDL repo root: \`${amdlRoot}\`${amcoreRoot ? `; pinned \`amcore-hiro-go\`/\`amcore-go\` read-only root: \`${amcoreRoot}\`` : ''}.`,
     '- Always distinguish what is shipped in the **latest formal Release (GitHub `Latest` tag)** vs what exists in the **latest pre-release RC** (if any) vs what only exists on `main` (and clearly state when NONE supports a requested feature). When a user reports a bug or behavior on the formal Release (or unspecified version) and `main` is ahead of `Latest`, use `inspect_release_ref` (`mode="diff"` or `mode="read_file"`, `tag="latest"`) to verify whether the behavior in `Latest` differs from RC / `main` instead of assuming `main` matches `Latest`.',
     '- AMDL has 4 product surfaces: `apps/amdl` (CLI + `amdl serve` backend), `apps/console` (Web Console), `apps/desktop` (Desktop app embedding server), `apps/site` (docs site). In public replies, refer to them by user-facing names (CLI / server, Web Console, Desktop app, docs site) instead of repo paths; only ask which surface / OS / version the user uses if that missing detail strictly blocks triage.',
     '- **No auth, on purpose**: per AGENTS.md, AMDL endpoints are intentionally unauthenticated single-user deployments. Explain this design choice calmly in plain user terms if a user asks about login/auth (without citing `AGENTS.md`); do NOT panic-escalate it as a vulnerability.',
@@ -894,6 +896,7 @@ export function prepareCommentsForAnalysis({
     }
   }
   const auditedContentHashes = {
+    issueTitleSha256: sha256Hex(cleanText(issueTitle)),
     issueBodySha256: sha256Hex(cleanText(issueBody)),
     comments: auditedComments,
   };
