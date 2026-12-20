@@ -27,6 +27,7 @@ const runtimeConfig = {
   mode: cfg.mode,
   title: cfg.title,
   origin: cfg.origin,
+  upstreamOrigin: cfg.upstreamOrigin,
   repoUrl: cfg.repoUrl,
   onboarding: cfg.onboarding,
   channels: cfg.channels,
@@ -56,7 +57,7 @@ export default defineConfig({
     compatibilityDate: "2026-11-04",
     ...(domain ? { domains: [domain], workersDev: false, previewUrls: false } : {}),
     env: {
-      BUILDS: bindings.r2({ name: cfg.bucket }),
+      ...(cfg.bucket ? { BUILDS: bindings.r2({ name: cfg.bucket }) } : {}),
       WISP_ENABLED: bindings.text(wispEnabled),
       WISP_ALLOWED_HOSTS: bindings.text(wispAllowedHosts),
       WISP_ALLOWED_ORIGINS: bindings.text(wispAllowedOrigins),

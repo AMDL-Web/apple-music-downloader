@@ -1,5 +1,4 @@
 node_modules/
 .cloudflare/
 .wrangler/
-public/icon.png
 public/player.webp

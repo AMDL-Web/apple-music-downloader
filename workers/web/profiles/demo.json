@@ -5,6 +5,7 @@
   "origin": "https://demo.amdl.dev",
   "zone": "amdl.dev",
   "bucket": "amdl-demo-builds",
+  "upstreamOrigin": "",
   "repoUrl": "https://github.com/AMDL-Web/apple-music-downloader",
   "onboarding": "privacy",
   "channels": ["stable", "rc", "main"],

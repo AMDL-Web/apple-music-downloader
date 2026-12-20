@@ -107,9 +107,25 @@ export function validateInstanceConfig(raw) {
   }
   if (raw.schema !== 1) fail(`Unsupported instance config schema: ${raw.schema}`);
   const mode = raw.mode === "demo" ? "demo" : (raw.mode === "self-hosted" ? "self-hosted" : fail(`Invalid mode: ${raw.mode}`));
-  const title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : (mode === "demo" ? "AMDL Demo" : "AMDL Web");
+  const title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : (mode === "demo" ? "AMDL Demo" : "AMDL");
   const onboarding = raw.onboarding === "privacy" ? "privacy" : (raw.onboarding === "none" ? "none" : fail(`Invalid onboarding mode: ${raw.onboarding}`));
-  const bucket = typeof raw.bucket === "string" && raw.bucket.trim() ? raw.bucket.trim() : fail("Instance config requires bucket");
+  const bucket = typeof raw.bucket === "string" ? raw.bucket.trim() : "";
+  let upstreamOrigin = typeof raw.upstreamOrigin === "string" ? raw.upstreamOrigin.trim().replace(/\/+$/, "") : "";
+  if (upstreamOrigin) {
+    let parsed;
+    try {
+      parsed = new URL(upstreamOrigin);
+    } catch {
+      fail(`Invalid upstreamOrigin URL: ${upstreamOrigin}`);
+    }
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.username || parsed.password) {
+      fail(`upstreamOrigin must be an http(s) origin without path, query, hash, or credentials: ${upstreamOrigin}`);
+    }
+    upstreamOrigin = parsed.origin;
+  }
+  if (!bucket && !upstreamOrigin) {
+    fail("Instance config requires bucket or upstreamOrigin");
+  }
   const zone = typeof raw.zone === "string" ? raw.zone.trim() : "";
   let origin = typeof raw.origin === "string" ? raw.origin.trim().replace(/\/+$/, "") : "";
   if (origin) {
@@ -207,6 +223,7 @@ export function validateInstanceConfig(raw) {
     origin,
     zone,
     bucket,
+    upstreamOrigin,
     repoUrl,
     onboarding,
     channels,
@@ -237,9 +254,10 @@ export function loadInstanceConfig({ profile = "", configPath = "" } = {}) {
   const parsed = JSON.parse(readFileSync(file, "utf8"));
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     // Allow environment overrides for CI/maintenance without mutating profile JSON.
-    if (process.env.AMDL_WEB_BUCKET) parsed.bucket = process.env.AMDL_WEB_BUCKET.trim();
-    if (process.env.AMDL_WEB_ZONE) parsed.zone = process.env.AMDL_WEB_ZONE.trim();
-    if (process.env.AMDL_WEB_ORIGIN) parsed.origin = process.env.AMDL_WEB_ORIGIN.trim();
+    if (process.env.AMDL_WEB_BUCKET !== undefined) parsed.bucket = process.env.AMDL_WEB_BUCKET.trim();
+    if (process.env.AMDL_WEB_UPSTREAM_ORIGIN !== undefined) parsed.upstreamOrigin = process.env.AMDL_WEB_UPSTREAM_ORIGIN.trim();
+    if (process.env.AMDL_WEB_ZONE !== undefined) parsed.zone = process.env.AMDL_WEB_ZONE.trim();
+    if (process.env.AMDL_WEB_ORIGIN !== undefined) parsed.origin = process.env.AMDL_WEB_ORIGIN.trim();
   }
   return validateInstanceConfig(parsed);
 }

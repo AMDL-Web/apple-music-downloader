@@ -204,6 +204,9 @@ export function buildPurgeURLs(build, origin) {
     urls.push(`${base}/_objects/${build.id}/${stored}`);
     const publicName = stored.endsWith(".wasm.br") ? stored.slice(0, -3) : stored;
     urls.push(`${base}/build/${build.id}/${publicName}`);
+    if (stored.endsWith(".wasm.br")) {
+      urls.push(`${base}/build/${build.id}/${stored}`);
+    }
   }
   return urls;
 }
@@ -341,6 +344,7 @@ export function run(rawArgs, spawn = spawnSync, now, instanceOverride) {
 
   const local = publishing && bundle(target, dir);
   if (command === "check") return local.build;
+  requireValid(Boolean(instance.bucket), "Instance config requires bucket for R2 publishing; set bucket in your config or AMDL_WEB_BUCKET");
   const raw = r2(spawn, instance.bucket, "get", indexKey);
   const index = raw === null ? { schema: 1, builds: [] } : validateIndex(JSON.parse(raw));
   const { builds } = index;
