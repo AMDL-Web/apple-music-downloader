@@ -28,7 +28,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	s.ListeningHistory = true
 	s.Stream.Level, s.Stream.Atmos, s.Stream.Policy = "lossless", "headphones", "strict"
 	s.DeviceID, s.CrossfadeSeconds = "external", 6
-	s.CacheMiB, s.LyricDetail = -1, "translation"
+	s.CacheMiB, s.LyricDetail, s.LyricSize = -1, "translation", "125"
 	s.ReleaseDateFull = true
 	if err := SaveSettings(dir, s); err != nil {
 		t.Fatal(err)
@@ -36,6 +36,31 @@ func TestSettingsRoundTrip(t *testing.T) {
 	got, err := LoadSettings(dir)
 	if err != nil || got != s {
 		t.Fatalf("got %+v, %v", got, err)
+	}
+	for _, tc := range []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"", LyricSizeStandard, true},
+		{"100", LyricSizeStandard, true},
+		{"100%", LyricSizeStandard, true},
+		{"50", "50", true},
+		{"200%", "200", true},
+		{" 108％ ", "108", true},
+		{"small", LyricSizeSmall, true},
+		{"xlarge", LyricSizeExtraLarge, true},
+		{"49", "", false},
+		{"201", "", false},
+		{"abc", "", false},
+	} {
+		v, ok := ParseLyricSize(tc.in)
+		if ok != tc.ok || v != tc.want {
+			t.Fatalf("ParseLyricSize(%q) = (%q, %v), want (%q, %v)", tc.in, v, ok, tc.want, tc.ok)
+		}
+	}
+	if LyricSizePercent("108") != 108 || LyricSizePercent("") != 100 || LyricSizePercent("bogus") != 100 {
+		t.Fatalf("LyricSizePercent mismatch")
 	}
 }
 

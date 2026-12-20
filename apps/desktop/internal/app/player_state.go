@@ -18,6 +18,7 @@ const (
 type browserPrefsSnapshot struct {
 	prefs       playerstate.AudioPreferences
 	lyricDetail string
+	lyricSize   string
 	qualityMenu string
 	volume      float64
 }
@@ -321,6 +322,7 @@ func (a *App) scheduleBrowserPlayerPrefsSave() {
 	snap := browserPrefsSnapshot{
 		prefs:       a.settings.AudioPreferences,
 		lyricDetail: a.settings.LyricDetail,
+		lyricSize:   a.settings.LyricSize,
 		qualityMenu: a.settings.QualityMenu,
 		volume:      a.playerVolume(),
 	}
@@ -357,7 +359,7 @@ func (a *App) flushPlayerPrefsNow() {
 		s.prefsTimer = nil
 	}
 	s.mu.Unlock()
-	saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(snap.prefs, snap.lyricDetail, snap.qualityMenu, snap.volume))
+	saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(snap.prefs, snap.lyricDetail, snap.lyricSize, snap.qualityMenu, snap.volume))
 }
 
 func (a *App) flushOnLifecycle() {
@@ -444,7 +446,7 @@ func (a *App) stopPlayerStateTimers() {
 		<-done
 	}
 	if prefsDirty && runtime.GOOS == "js" && a.demo == nil {
-		saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(prefsSnap.prefs, prefsSnap.lyricDetail, prefsSnap.qualityMenu, prefsSnap.volume))
+		saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(prefsSnap.prefs, prefsSnap.lyricDetail, prefsSnap.lyricSize, prefsSnap.qualityMenu, prefsSnap.volume))
 	}
 	s.remove()
 }
