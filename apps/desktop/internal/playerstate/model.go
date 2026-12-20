@@ -1,7 +1,11 @@
 // Package playerstate holds the shared UI and playback session model.
 package playerstate
 
-import "time"
+import (
+	"time"
+
+	"github.com/SyngUp/amcore-hiro-go/player/spatial"
+)
 
 // Origin identifies the Apple Music container a queue or track is played from.
 type Origin struct {
@@ -54,6 +58,8 @@ type Signal struct {
 	BitDepth, SampleRate, MixerRate, HardwareRate int
 	LocalIndex                                    int
 	Quality, Fallback                             string
+	SpatialLayout                                 string
+	HeadTracking                                  bool
 }
 
 // Activity is a discrete SDK playback event, never a progress sample.
@@ -74,9 +80,30 @@ type SeekTarget struct {
 	Prepare func(time.Duration)
 }
 
+// SpatialControl binds the live spatial audio engine to the interactive 3D stage.
+// All callbacks are safe to invoke from the UI thread without queueing behind
+// transport commands.
+type SpatialControl struct {
+	Scene              func() (spatial.SceneSnapshot, bool)
+	SetInteractive     func(bool)
+	SetOrientation     func(spatial.Orientation) error
+	HeadOrientation    func() spatial.Orientation
+	SetObjectMix       func(spatial.ObjectMix)
+	ObjectMix          func() spatial.ObjectMix
+	SetTuning          func(spatial.Tuning) error
+	Tuning             func() spatial.Tuning
+	SetBinaural        func(spatial.BinauralOptions) error
+	Binaural           func() spatial.BinauralOptions
+	HeadTrackSupported func() bool
+	HeadTrackActive    func() bool
+	SetHeadTracking    func(bool) error
+	RecenterHead       func()
+}
+
 type Status struct {
 	Activity          *Activity // sent alone, in playback order
 	SeekTarget        *SeekTarget
+	Spatial           *SpatialControl
 	SelectionID       uint64
 	ID                string
 	Index             int

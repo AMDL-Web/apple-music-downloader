@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"runtime"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -28,12 +29,17 @@ type playerPane uint8
 const (
 	lyricsPane playerPane = iota
 	queuePane
+	spatialPane
 	closedPane
 )
 
 func (p *Playback) togglePane(next playerPane) {
 	if p.pane.Peek() == next {
-		next = closedPane
+		if next == spatialPane {
+			next = lyricsPane
+		} else {
+			next = closedPane
+		}
 	}
 	p.pane.Set(next)
 	if p.OnPaneChange != nil {
@@ -149,19 +155,20 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		// Paint behind the controls, using the cover's layout from this frame.
 		light := ui.Box().Key("player-light")
 		var artwork func() ui.Rect
-		var back, mute, volume, extra, lyrics, queue ui.Element
+		var back, mute, volume, extra, spatialBtn, lyrics, queue ui.Element
 		detail, optionsOpen := ui.NewSignal(a.Settings.LyricDetail), ui.NewSignal(false)
-		head := ui.Row().Style(s.Height(func() s.Length { return s.Px(header()) }),
-			s.PaddingStart(func() float32 { return max(20, bar.Get().Left+captionGap) }),
-			s.PaddingEnd(func() float32 { return max(20, bar.Get().Right+captionGap) }),
-			s.Align(s.Center)).DragWindow()
-		deckPart(head, travel, .48, -10).Children(func() {
-			glassRow().Children(func() {
-				back = deckTool("collapse", locales.PlayerCollapse(), icChevron, nil, collapse).KeyShortcuts(0, ui.KeyEscape)
-			})
-			ui.Spacer()
-			glassRow().Style(s.Width(174), s.Padding(0, 10, 0, 4)).Children(func() { mute, volume = p.volumeRow(true) })
+		isSpatial := func() bool { return p.pane.Get() == spatialPane }
+		// Remember the last non-spatial split state so entering or leaving
+		// Spatial Stage never slides the cover sideways mid-dissolve.
+		lastDeckSplit := ui.NewSignal(p.pane.Peek() == lyricsPane || p.pane.Peek() == queuePane)
+		ui.Watch(p.pane.Get, func(next, _ playerPane) {
+			if next != spatialPane {
+				lastDeckSplit.Set(next == lyricsPane || next == queuePane)
+			}
 		})
+		spatialReveal := a.deckReveal(isSpatial, 360*time.Millisecond, ui.CubicBezier(.24, .0, .20, 1))
+		split := a.deckReveal(lastDeckSplit.Get, 440*time.Millisecond, ui.CubicBezier(.32, 0, .28, 1))
+
 		const bottom = 60
 		margin := func() float32 { w := c.Size().Get().Width; return max(w*.086, (w-1460)/2) }
 		width := func() float32 {
@@ -169,13 +176,6 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			return max(240, min(550, sz.Width*.32, (sz.Height-header()-bottom-115)/1.18))
 		}
 		cover := func() float32 { return min(width()*.94, c.Size().Get().Height-header()-bottom-199) }
-		// Keep the pane at full width until it is gone. Rewrapping lyrics
-		// on every frame would change their position under the fading text.
-		// Move the actual cover slot so collapsing from solo mode still
-		// starts from the correct window coordinates.
-		split := a.deckReveal(func() bool { return p.pane.Get() != closedPane }, 440*time.Millisecond, ui.CubicBezier(.32, 0, .28, 1))
-		// Slide both columns together. A stationary panel would draw its
-		// last lines on top of the cover as the cover crosses the gutter.
 		shift := func() float32 {
 			center := (c.Size().Get().Width - width()) / 2
 			return (center - margin()) * (1 - split())
@@ -184,7 +184,68 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		right := func() s.Length {
 			return s.Px(margin() + width() + min(c.Size().Get().Width*.083, 142))
 		}
-		ui.Box().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+
+		// Two-phase sequential horizontal slide (U-03) matching the bottom-right
+		// [Spatial | Lyrics | Queue] switcher order: Spatial lives on the left,
+		// Lyrics/Queue on the right. The outgoing layer glides out and softens
+		// before the incoming layer glides in sharply without scaling. On modal
+		// expand/collapse, spatialLayer dissolves while the backdrop is still
+		// 100% opaque (deckOpaqueAt = 0.72).
+		maxDeckBlur := 8.0
+		maxSpatialBlur := 6.0
+		if runtime.GOOS == "js" {
+			maxDeckBlur = 5.0
+			maxSpatialBlur = 4.5
+		}
+		const spatialSlide = float32(56)
+		deckOpacity := func() float32 { return 1 - smoothstep(0.0, 0.44, spatialReveal()) }
+		deckBlur := func() float64 {
+			if !isSpatial() {
+				return 0
+			}
+			t := spatialReveal()
+			if t <= 0 || t >= 0.44 {
+				return 0
+			}
+			return maxDeckBlur * float64(smoothstep(0.0, 0.44, t))
+		}
+		deckPose := func() s.Transform {
+			t := spatialReveal()
+			if t <= 0.001 {
+				return s.Transform{}
+			}
+			k := smoothstep(0.0, 0.44, t)
+			return s.Transform{X: spatialSlide * k}
+		}
+		travelSpatial := func() float32 { return smoothstep(0.68, 1.0, travel.Get()) }
+		spatialOpacity := func() float32 { return smoothstep(0.48, 0.96, spatialReveal()) * travelSpatial() }
+		spatialBlur := func() float64 {
+			if isSpatial() || travel.Get() < 0.98 {
+				return 0
+			}
+			t := spatialReveal()
+			if t <= 0.48 || t >= 0.96 {
+				return 0
+			}
+			return maxSpatialBlur * float64(1-smoothstep(0.48, 0.96, t))
+		}
+		spatialSlidePose := func() s.Transform {
+			t := spatialReveal()
+			if t >= 0.999 {
+				return s.Transform{}
+			}
+			k := smoothstep(0.48, 0.96, t)
+			return s.Transform{X: -spatialSlide * (1 - k)}
+		}
+
+		// Regular split cover + lyrics/queue content (shares persistent top/bottom chrome).
+		deckLayer := ui.Box().
+			Hidden(func() bool { return deckOpacity() == 0 }).
+			IgnoreInput(isSpatial).AccessHidden(isSpatial).
+			Blur(deckBlur).
+			Style(s.Position(s.Absolute), s.Top(func() s.Length { return s.Px(header()) }), s.Left(0), s.Right(0), s.Bottom(bottom),
+				ui.LiveOpacity(deckOpacity), ui.LivePose(deckPose))
+		deckLayer.Children(func() {
 			ui.Column().Style(s.Position(s.Absolute), s.Left(left), s.Top(0), s.Bottom(0), s.Width(width), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				artwork = a.deckCover(cover, travel)
 				el := ui.Column().Style(s.Width(cover), s.MarginTop(func() float32 { return min(32, width()*.07) }))
@@ -200,18 +261,58 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 				a.deckPane(queuePane, split, a.playerQueue)
 			})
 		})
-		a.playerBackdrop(light, travel, split, artwork)
-		foot := ui.Row().Style(s.Height(bottom), s.Gap(8), s.PaddingEnd(20), s.Align(s.Center), s.Justify(s.End))
+
+		// Interactive full-stage Dolby Atmos 3D canvas + acoustic/mixer HUD.
+		// Unmount completely once faded out so returning to Lyrics/Queue leaves
+		// zero hidden reactive watchers, animations, or offscreen GPU canvases.
+		spatialMounted := ui.NewMemo(func() bool { return isSpatial() || spatialOpacity() > 0 })
+		ui.Show(spatialMounted.Get, func() {
+			spatialLayer := ui.Box().
+				Hidden(func() bool { return spatialOpacity() == 0 }).
+				IgnoreInput(func() bool { return !isSpatial() }).
+				AccessHidden(func() bool { return !isSpatial() }).
+				Blur(spatialBlur).
+				Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+					ui.LiveOpacity(spatialOpacity))
+			spatialLayer.Children(func() {
+				a.spatialStage(header, bar, bottom, spatialSlidePose)
+			})
+		})
+
+		// Persistent edge chrome (Collapse, Volume, and Spatial/Lyrics/Queue
+		// pane switcher) stays pixel-locked at identical coordinates across all
+		// panes so switching never produces double-vision or vertical shift.
+		head := ui.Row().PassThrough(true).Style(
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
+			s.Height(func() s.Length { return s.Px(header()) }),
+			s.PaddingStart(func() float32 { return max(20, bar.Get().Left+captionGap) }),
+			s.PaddingEnd(func() float32 { return max(20, bar.Get().Right+captionGap) }),
+			s.Align(s.Center),
+		)
+		deckPart(head, travel, .48, -10).Children(func() {
+			glassRow().Children(func() {
+				back = deckTool("collapse", locales.PlayerCollapse(), icChevron, nil, collapse).KeyShortcuts(0, ui.KeyEscape)
+			})
+			ui.Spacer().PassThrough(true)
+			glassRow().Style(s.Width(174), s.Padding(0, 10, 0, 4)).Children(func() { mute, volume = p.volumeRow(true) })
+		})
+		foot := ui.Row().PassThrough(true).Style(
+			s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0),
+			s.Height(bottom), s.Gap(8), s.PaddingEnd(20), s.Align(s.Center), s.Justify(s.End),
+		)
 		deckPart(foot, travel, .6, 10).Children(func() {
 			extra = a.lyricOptions(detail, optionsOpen)
 			glassRow().Style(s.Gap(2)).Children(func() {
+				spatialBtn = deckTool("spatial", locales.PlayerSpatial(), icSpatial, isSpatial, func() { p.togglePane(spatialPane) })
 				lyrics = deckTool("lyrics", locales.PlayerLyrics(), icWords, func() bool { return p.pane.Get() == lyricsPane }, func() { p.togglePane(lyricsPane) })
 				queue = deckTool("queue", locales.PlayerQueue(), icQueue, func() bool { return p.pane.Get() == queuePane }, func() { p.togglePane(queuePane) })
 			})
 		})
-		fade := a.deckEdgeFade(root, optionsOpen.Get, back, mute, volume, extra, lyrics, queue)
+		fade := a.deckEdgeFade(root, func() bool { return optionsOpen.Get() || isSpatial() }, back, mute, volume, extra, spatialBtn, lyrics, queue)
 		head.Style(fade)
 		foot.Style(fade)
+
+		a.playerBackdrop(light, travel, split, deckOpacity, artwork)
 		a.qualityCodecDragGhost()
 	})
 }

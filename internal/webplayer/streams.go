@@ -25,7 +25,7 @@ func (s *Service) Streams(ctx context.Context, req playerrpc.SongRequest) ([]ste
 		return nil, &ResolveError{Category: "account", Status: http.StatusForbidden}
 	}
 
-	streams, err := playback.ResolveStereoStreams(ctx, s.audioHints(owner, songID), owner.streamOptions(songID))
+	streams, err := playback.ResolveStreams(ctx, s.audioHints(owner, songID), owner.streamOptions(songID))
 	if err != nil {
 		return nil, classifyOnlineError(err)
 	}

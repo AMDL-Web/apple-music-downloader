@@ -170,6 +170,8 @@ func qualitySlotLabel(slot string) string {
 		return locales.PlayerHiRes()
 	case playerstate.SlotLossless:
 		return locales.PlayerLossless()
+	case playerstate.SlotAtmosEC3:
+		return locales.PlayerAtmosSpatial()
 	case playerstate.SlotAtmosBinaural:
 		return locales.PlayerAtmosHeadphones()
 	case playerstate.SlotAtmosDownmix:
@@ -187,6 +189,12 @@ func formatTrackStreamSpec(st playerstate.TrackStream) string {
 	if st.Codec == "" {
 		return ""
 	}
+	if st.Slot == playerstate.SlotAtmosEC3 || st.Codec == "ec3" || st.Codec == "ec-3" {
+		if st.BitRate > 0 {
+			return "EC-3 · " + format.Number(float64(st.BitRate)/1000, 0) + " kbps"
+		}
+		return "EC-3 · 48 kHz"
+	}
 	if st.Slot == playerstate.SlotEfficient {
 		if st.BitRate > 0 {
 			return "HE-AAC " + format.Number(float64(st.BitRate)/1000, 0) + " kbps"
@@ -199,6 +207,12 @@ func formatTrackStreamSpec(st playerstate.TrackStream) string {
 
 // Live playback reports measured rates, rounded rather than truncated.
 func playbackQualitySpec(codec string, depth, rate, bitrate int) (string, bool) {
+	if codec == "ec3" || codec == "ec-3" {
+		if bitrate > 0 {
+			return "Dolby Atmos · EC-3 " + format.Number(float64(bitrate)/1000, 0) + " kbps", true
+		}
+		return "Dolby Atmos · EC-3", true
+	}
 	text, gold := qualitySpec(codec, depth, rate, 0)
 	if codec == "aac" && bitrate > 0 {
 		text += " " + format.Number(float64(bitrate)/1000, 0) + " kbps"
@@ -489,7 +503,7 @@ func (a *App) qualityBadge() {
 			// Only the popover root enters on first layout. On dismissal MyGo
 			// keeps just the children with an exit, so fade the whole card there.
 			panel.Style(a.fadeMotion(fadeEnter))
-			cardBg := func() s.Color { return deckPopoverBackground(p.Current().Background).Alpha(.97) }
+			cardBg := func() s.Color { return deckPopoverBackground(p.Current().Background) }
 			card := ui.Column().Key("player-quality-popover").Style(
 				s.Padding(5), s.Gap(2), s.Radius(15),
 				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),

@@ -11,7 +11,8 @@ func TestBrowserPlayerPrefsRoundTrip(t *testing.T) {
 	prefs := playerstate.AudioPreferences{
 		SoundCheck:       false,
 		ListeningHistory: true,
-		Stream:           playerstate.Stream{Level: "lossless", Policy: "stable", Atmos: "headphones"},
+		Stream:           playerstate.Stream{Level: "lossless", Policy: "stable", Atmos: "ec3"},
+		Spatial:          playerstate.SpatialPreferences{Output: "7.1.4", Head: "D1", Room: "mid", Dynamics: true},
 		CrossfadeSeconds: 6,
 		CacheMiB:         1024,
 		DeviceID:         "sink-1",

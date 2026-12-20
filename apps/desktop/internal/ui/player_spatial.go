@@ -1,0 +1,1297 @@
+package ui
+
+import (
+	"fmt"
+	"math"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/SyngUp/amcore-hiro-go/player/spatial"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/playerstate"
+	"amdl/apps/desktop/locales"
+)
+
+var (
+	deckActiveInk   = s.Hex("#222636")
+	deckSegLabelSty = s.Of(s.FontSize(12), s.FontWeight(600), s.SingleLine(true))
+)
+
+func (a *App) spatialControl() *playerstate.SpatialControl {
+	if a.Player == nil {
+		return nil
+	}
+	return a.Player.State.Peek().Spatial
+}
+
+func (a *App) spatialControlLive() *playerstate.SpatialControl {
+	if a.Player == nil {
+		return nil
+	}
+	return a.Player.State.Get().Spatial
+}
+
+func (a *App) isSpatialEC3Active() bool {
+	if a.Player == nil {
+		return false
+	}
+	st := a.Player.State.Get()
+	if playerstate.IsSpatialEC3(st.Signal.Quality, st.Codec) {
+		return true
+	}
+	if st.Spatial != nil && st.Spatial.Scene != nil {
+		if _, ok := st.Spatial.Scene(); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) hasAtmosEC3Stream() bool {
+	if a.Player == nil {
+		return false
+	}
+	st := a.Player.State.Get()
+	for _, item := range a.Player.effectiveTrackStreams(st) {
+		if item.Slot == playerstate.SlotAtmosEC3 {
+			return true
+		}
+	}
+	return false
+}
+
+// spatialStage renders AMDL's native interactive Dolby Atmos 3D acoustic dome,
+// frosted-glass acoustic tuning controls, slim 16-channel spectrum solo ribbon,
+// and calm bottom controls dock. Persistent Collapse, Volume, and Pane Switcher
+// pills remain owned by nowPlaying so they stay pixel-locked across transitions.
+func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bottom float32, stagePose func() s.Transform) {
+	p := a.Player
+	c := ui.Current()
+	hidden := c.WindowHidden()
+	stage := newSpatialStageState()
+	headMenuOpen := ui.NewSignal(false)
+	tuningOpen := ui.NewSignal(false)
+	headTrackOn := ui.NewSignal(false)
+
+	prefs := a.Settings.Spatial.Normalized()
+	headSig := ui.NewSignal(prefs.Head)
+	roomSig := ui.NewSignal(prefs.Room)
+	dynSig := ui.NewSignal(prefs.Dynamics)
+	// Memoize stream-type predicates so playback clock ticks in p.State do not
+	// re-evaluate a dozen UI bindings or copy SceneSnapshot repeatedly.
+	ec3Active := ui.NewMemo(a.isSpatialEC3Active).Get
+	hasAtmos := ui.NewMemo(a.hasAtmosEC3Stream).Get
+
+	syncFromCtrl := func(ctrl *playerstate.SpatialControl) {
+		if ctrl == nil {
+			return
+		}
+		if ctrl.Binaural != nil {
+			b := ctrl.Binaural()
+			if b.Head != "" {
+				headSig.Set(b.Head)
+			}
+			roomSig.Set(string(b.Room))
+			dynSig.Set(b.Dynamics)
+		}
+		if ctrl.ObjectMix != nil {
+			stage.mixSig.Set(ctrl.ObjectMix())
+		}
+		if ctrl.Tuning != nil {
+			t := ctrl.Tuning()
+			stage.walkX, stage.walkY = t.Offset[0], t.Offset[1]
+			if t.HeightScale > 0 {
+				stage.height.Set(float64(t.HeightScale))
+			} else {
+				stage.height.Set(1.0)
+			}
+			stage.focus.Set(float64(t.Focus))
+		}
+		if ctrl.HeadOrientation != nil {
+			o := ctrl.HeadOrientation()
+			stage.yaw, stage.pitch, stage.roll = o.Yaw, o.Pitch, o.Roll
+		}
+		if ctrl.HeadTrackActive != nil {
+			headTrackOn.Set(ctrl.HeadTrackActive())
+		}
+		stage.updatePoseText()
+	}
+
+	applyBinaural := func(head, room string, dyn bool) {
+		headSig.Set(head)
+		roomSig.Set(room)
+		dynSig.Set(dyn)
+		opts := spatial.BinauralOptions{
+			Head:     head,
+			Room:     spatial.BinauralRoom(room),
+			Dynamics: dyn,
+		}
+		if ctrl := a.spatialControl(); ctrl != nil && ctrl.SetBinaural != nil {
+			_ = ctrl.SetBinaural(opts)
+		}
+		a.changePlayback(func(next *mode.Settings) {
+			next.Spatial.Head = head
+			next.Spatial.Room = room
+			next.Spatial.Dynamics = dyn
+		})
+	}
+
+	pushPose := func(o spatial.Orientation) {
+		if ctrl := a.spatialControl(); ctrl != nil && ctrl.SetOrientation != nil {
+			_ = ctrl.SetOrientation(o)
+		}
+		if headTrackOn.Peek() {
+			headTrackOn.Set(false)
+		}
+	}
+
+	pushTuning := func() {
+		t := spatial.Tuning{
+			Offset:      [3]float32{stage.walkX, stage.walkY, 0},
+			HeightScale: float32(stage.height.Peek()),
+			Focus:       float32(stage.focus.Peek()),
+		}
+		if ctrl := a.spatialControl(); ctrl != nil && ctrl.SetTuning != nil {
+			_ = ctrl.SetTuning(t)
+		}
+	}
+
+	applyMix := func(mix spatial.ObjectMix) {
+		stage.mixSig.Set(mix)
+		if ctrl := a.spatialControl(); ctrl != nil && ctrl.SetObjectMix != nil {
+			ctrl.SetObjectMix(mix)
+		}
+	}
+
+	toggleSolo := func(index int) {
+		if index < 0 || index >= spatial.MaxObjects {
+			return
+		}
+		mix := stage.mixSig.Peek()
+		bit := uint16(1) << index
+		if mix.SoloMask&bit != 0 {
+			mix.SoloMask &^= bit
+		} else {
+			mix.SoloMask |= bit
+			mix.MuteMask &^= bit
+		}
+		applyMix(mix)
+	}
+
+	toggleMute := func(index int) {
+		if index < 0 || index >= spatial.MaxObjects {
+			return
+		}
+		mix := stage.mixSig.Peek()
+		bit := uint16(1) << index
+		if mix.MuteMask&bit != 0 {
+			mix.MuteMask &^= bit
+		} else {
+			mix.MuteMask |= bit
+			mix.SoloMask &^= bit
+		}
+		applyMix(mix)
+	}
+
+	resetAllPose := func() {
+		stage.resetView()
+		stage.focus.Set(0)
+		stage.height.Set(1.0)
+		if ctrl := a.spatialControl(); ctrl != nil {
+			if ctrl.HeadTrackActive != nil && ctrl.HeadTrackActive() && ctrl.RecenterHead != nil {
+				ctrl.RecenterHead()
+			} else if ctrl.SetOrientation != nil {
+				_ = ctrl.SetOrientation(spatial.Orientation{})
+			}
+			pushTuning()
+		}
+	}
+
+	var boundCtrl *playerstate.SpatialControl
+	var autoSwitchedID string
+	setInteractive := func(ctrl *playerstate.SpatialControl, active bool) {
+		if boundCtrl != nil && boundCtrl != ctrl && boundCtrl.SetInteractive != nil {
+			boundCtrl.SetInteractive(false)
+		}
+		boundCtrl = ctrl
+		if ctrl != nil && ctrl.SetInteractive != nil {
+			ctrl.SetInteractive(active)
+		}
+	}
+	ui.Watch(func() bool {
+		return p.pane.Get() == spatialPane && p.expanded.Get()
+	}, func(active, _ bool) {
+		ctrl := a.spatialControl()
+		setInteractive(ctrl, active)
+		if active {
+			syncFromCtrl(ctrl)
+			if cur := p.current.Peek(); cur.ID != "" {
+				a.ensureTrackStreams(cur)
+			} else if id := p.State.Peek().ID; id != "" {
+				a.ensureTrackStreams(listening.Track{ID: id})
+			}
+		} else {
+			autoSwitchedID = ""
+			headMenuOpen.Set(false)
+			tuningOpen.Set(false)
+			stage.tour.Set(false)
+			stage.walkKeys = [4]bool{}
+		}
+	})
+	// Automatically switch to the native Dolby Atmos EC-3 stream when entering
+	// the Spatial Stage on a stereo track that offers one, so the user doesn't
+	// have to click a second confirmation button.
+	ui.Effect(func() {
+		active := p.pane.Get() == spatialPane && p.expanded.Get()
+		id := p.State.Get().ID
+		isEC3 := ec3Active()
+		canAtmos := hasAtmos()
+		switching := p.SwitchingStream.Get()
+		if !active || id == "" || isEC3 || !canAtmos || switching != "" || p.SwitchStream == nil {
+			return
+		}
+		if autoSwitchedID == id {
+			return
+		}
+		autoSwitchedID = id
+		p.SwitchStream(playerstate.StreamSwitch{Slot: playerstate.SlotAtmosEC3})
+	})
+	ui.Watch(a.spatialControlLive, func(ctrl, _ *playerstate.SpatialControl) {
+		active := p.pane.Peek() == spatialPane && p.expanded.Peek()
+		setInteractive(ctrl, active)
+		if active {
+			syncFromCtrl(ctrl)
+		}
+	})
+	ui.Watch(func() string { return p.State.Get().ID }, func(nextID, prevID string) {
+		if nextID != prevID {
+			autoSwitchedID = ""
+			stage.resetTrails()
+			stage.mixSig.Set(spatial.ObjectMix{})
+			stage.hasSnap = false
+			stage.sceneActive.Set(false)
+			stage.objCount.Set(0)
+			if p.pane.Peek() == spatialPane && nextID != "" {
+				if cur := p.current.Peek(); cur.ID != "" {
+					a.ensureTrackStreams(cur)
+				} else {
+					a.ensureTrackStreams(listening.Track{ID: nextID})
+				}
+			}
+		}
+	})
+	ui.OnCleanup(func() {
+		setInteractive(nil, false)
+	})
+	if p.pane.Peek() == spatialPane && p.expanded.Peek() {
+		ctrl := a.spatialControl()
+		setInteractive(ctrl, true)
+		syncFromCtrl(ctrl)
+		if cur := p.current.Peek(); cur.ID != "" {
+			a.ensureTrackStreams(cur)
+		} else if id := p.State.Peek().ID; id != "" {
+			a.ensureTrackStreams(listening.Track{ID: id})
+		}
+	}
+
+	root := ui.Column().Key("spatial-stage").Style(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+		s.TextColor(deckWhite),
+	)
+	root.OnKey(func(e ui.KeyEvent) bool {
+		if p.pane.Peek() != spatialPane {
+			return false
+		}
+		key := e.Physical
+		if key == ui.KeyUnknown {
+			key = e.Key
+		}
+		switch key {
+		case ui.KeyW:
+			stage.walkKeys[0] = true
+			if stage.canvasEl.Valid() {
+				stage.canvasEl.Repaint()
+			}
+			return true
+		case ui.KeyA:
+			stage.walkKeys[1] = true
+			if stage.canvasEl.Valid() {
+				stage.canvasEl.Repaint()
+			}
+			return true
+		case ui.KeyS:
+			stage.walkKeys[2] = true
+			if stage.canvasEl.Valid() {
+				stage.canvasEl.Repaint()
+			}
+			return true
+		case ui.KeyD:
+			stage.walkKeys[3] = true
+			if stage.canvasEl.Valid() {
+				stage.canvasEl.Repaint()
+			}
+			return true
+		case ui.KeyV:
+			if !e.Repeat {
+				stage.firstPerson.Set(!stage.firstPerson.Peek())
+			}
+			return true
+		case ui.KeyR:
+			if !e.Repeat {
+				resetAllPose()
+			}
+			return true
+		case ui.KeyLeft:
+			stage.tour.Set(false)
+			stage.yaw = wrapAngleDeg(stage.yaw - 7)
+			pushPose(spatial.Orientation{Yaw: stage.yaw, Pitch: stage.pitch, Roll: stage.roll})
+			stage.updatePoseText()
+			return true
+		case ui.KeyRight:
+			stage.tour.Set(false)
+			stage.yaw = wrapAngleDeg(stage.yaw + 7)
+			pushPose(spatial.Orientation{Yaw: stage.yaw, Pitch: stage.pitch, Roll: stage.roll})
+			stage.updatePoseText()
+			return true
+		case ui.KeyUp:
+			stage.tour.Set(false)
+			stage.pitch = clamp64(stage.pitch+6, -75, 75)
+			pushPose(spatial.Orientation{Yaw: stage.yaw, Pitch: stage.pitch, Roll: stage.roll})
+			stage.updatePoseText()
+			return true
+		case ui.KeyDown:
+			stage.tour.Set(false)
+			stage.pitch = clamp64(stage.pitch-6, -75, 75)
+			pushPose(spatial.Orientation{Yaw: stage.yaw, Pitch: stage.pitch, Roll: stage.roll})
+			stage.updatePoseText()
+			return true
+		}
+		return false
+	}).OnKeyUp(func(e ui.KeyEvent) bool {
+		key := e.Physical
+		if key == ui.KeyUnknown {
+			key = e.Key
+		}
+		switch key {
+		case ui.KeyW:
+			stage.walkKeys[0] = false
+			return true
+		case ui.KeyA:
+			stage.walkKeys[1] = false
+			return true
+		case ui.KeyS:
+			stage.walkKeys[2] = false
+			return true
+		case ui.KeyD:
+			stage.walkKeys[3] = false
+			return true
+		}
+		return false
+	})
+
+	root.Children(func() {
+		// 1. Full-bleed 3D Acoustic Dome Canvas over AMDL's living albumLight.
+		// Slides horizontally with the pane switcher while top/bottom edge chrome
+		// stays pixel-locked beside the persistent Collapse, Volume, and Switcher pills.
+		canvas := ui.Box().Key("spatial-canvas").Focusable().Style(
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+			s.Cursor(s.CursorGrab), ui.LivePose(stagePose),
+		)
+		stage.canvasEl = canvas
+		canvas.Draw(func(paint *ui.Painter, r ui.Rect) {
+			ctrl := a.spatialControl()
+			var snap spatial.SceneSnapshot
+			var hasSnap bool
+			if ctrl != nil && ctrl.Scene != nil {
+				snap, hasSnap = ctrl.Scene()
+			}
+			tracking := ctrl != nil && ctrl.HeadTrackActive != nil && ctrl.HeadTrackActive()
+			if tracking != headTrackOn.Peek() {
+				headTrackOn.Set(tracking)
+			}
+			playing := p.Playing()
+			stage.step(paint.Now(), snap, hasSnap, playing, tracking, pushPose, pushTuning)
+			if hasSnap != stage.sceneActive.Peek() {
+				stage.sceneActive.Set(hasSnap)
+			}
+			stage.paint(paint, r)
+			now := paint.Now()
+			mixNow := stage.mixSig.Peek()
+			hovNow := stage.hovered.Peek()
+			forceChips := mixNow != stage.lastChipMix || hovNow != stage.lastChipHover
+			needAnim := stage.needsAnimation(playing)
+			if forceChips || (needAnim && now.Sub(stage.lastChipPush) >= 50*time.Millisecond) {
+				stage.lastChipPush = now
+				stage.lastChipMix = mixNow
+				stage.lastChipHover = hovNow
+				for i := range stage.chipEls {
+					if !stage.chipEls[i].Valid() {
+						continue
+					}
+					lvl := stage.orbs[i].level
+					if stage.hasSnap && i < stage.lastSnap.Objects && stage.lastSnap.Object[i].IsLFE {
+						lvl = stage.lfeLevel
+					}
+					if forceChips || math.Abs(float64(lvl-stage.lastChipLevels[i])) >= 0.025 {
+						stage.lastChipLevels[i] = lvl
+						stage.chipEls[i].Repaint()
+					}
+				}
+			}
+			if needAnim && p.pane.Peek() == spatialPane && p.expanded.Peek() && !hidden.Peek() && !a.NoMotion {
+				if runtime.GOOS == "js" {
+					// EC-3 JOC access units update at 31.25 Hz (1536/48000 s).
+					// Match passive Wasm rendering to 30 fps (in lockstep with
+					// the 30 fps ambient backdrop) so the single JS/Wasm thread
+					// retains generous headroom for audio & UI clicks, and boost
+					// to 60 fps during active pointer/camera interaction.
+					fps := float32(30)
+					if stage.dragging || stage.tour.Peek() ||
+						stage.walkKeys[0] || stage.walkKeys[1] || stage.walkKeys[2] || stage.walkKeys[3] {
+						fps = 60
+					}
+					paint.AnimationFrameRate(fps)
+				} else {
+					paint.AnimationFrame()
+				}
+			}
+		})
+		// Wake the canvas immediately when playback resumes or any interactive
+		// control changes while idling at 0 fps.
+		ui.Effect(func() {
+			_ = p.Playing()
+			_ = p.pane.Get()
+			_ = p.expanded.Get()
+			_ = ec3Active()
+			_ = stage.tour.Get()
+			_ = stage.firstPerson.Get()
+			_ = stage.focus.Get()
+			_ = stage.height.Get()
+			_ = stage.mixSig.Get()
+			_ = stage.hovered.Get()
+			canvas.Repaint()
+		})
+		canvas.OnPointer(func(e ui.PointerEvent) {
+			switch e.Kind {
+			case ui.PointerMove:
+				stage.lastHoverAt = ui.Point{X: e.X, Y: e.Y}
+				if stage.dragging {
+					dx := e.X - stage.dragLastX
+					dy := e.Y - stage.dragLastY
+					stage.dragLastX, stage.dragLastY = e.X, e.Y
+					if math.Hypot(float64(e.X-stage.dragStartX), float64(e.Y-stage.dragStartY)) > 4 {
+						stage.dragMoved = true
+					}
+					fpv := stage.firstPerson.Peek()
+					orbitDrag := !fpv && (stage.dragButton == 1 || stage.dragShift)
+					if orbitDrag {
+						stage.camAz += dx * 0.0065
+						stage.camPitch = clamp32(stage.camPitch+dy*0.0065, -0.18, 1.45)
+					} else if stage.walk.Peek() && !fpv {
+						yawRad := float64(stage.camAz)
+						sa, ca := float32(math.Sin(yawRad)), float32(math.Cos(yawRad))
+						scale := float32(0.0085) * (stage.camDist / 8.8)
+						stage.walkX = clamp32(stage.walkX+(dx*ca-dy*sa)*scale, -2.2, 2.2)
+						stage.walkY = clamp32(stage.walkY+(-dx*sa-dy*ca)*scale, -2.2, 2.2)
+						pushTuning()
+						stage.updatePoseText()
+					} else {
+						stage.tour.Set(false)
+						sens := 0.34
+						if fpv {
+							sens = 0.24 * float64(stage.fpvZoom)
+						}
+						stage.yaw = wrapAngleDeg(stage.yaw + float64(dx)*sens)
+						stage.pitch = clamp64(stage.pitch-float64(dy)*sens, -75, 75)
+						pushPose(spatial.Orientation{Yaw: stage.yaw, Pitch: stage.pitch, Roll: stage.roll})
+						stage.updatePoseText()
+					}
+					canvas.Repaint()
+					return
+				}
+				hit := stage.hitOrbAt(e.X, e.Y)
+				if hit != stage.hovered.Peek() {
+					stage.hovered.Set(hit)
+					canvas.Repaint()
+				}
+			case ui.PointerPress:
+				canvas.Focus()
+				if e.Clicks >= 2 && e.Button == 0 {
+					resetAllPose()
+					canvas.Repaint()
+					return
+				}
+				stage.dragging = true
+				stage.dragButton = e.Button
+				stage.dragShift = e.Mods&ui.Shift != 0
+				stage.dragStartX, stage.dragStartY = e.X, e.Y
+				stage.dragLastX, stage.dragLastY = e.X, e.Y
+				stage.dragMoved = false
+			case ui.PointerRelease, ui.PointerCancel:
+				wasDrag := stage.dragging
+				moved := stage.dragMoved
+				btn := stage.dragButton
+				stage.dragging = false
+				if wasDrag && !moved {
+					if idx := stage.hitOrbAt(e.X, e.Y); idx >= 0 {
+						if btn == 1 || e.Mods&ui.Alt != 0 {
+							toggleMute(idx)
+						} else {
+							toggleSolo(idx)
+						}
+						canvas.Repaint()
+					}
+				}
+			}
+		}).OnHover(func(in bool) {
+			if !in && !stage.dragging {
+				stage.hovered.Set(-1)
+				canvas.Repaint()
+			}
+		}).OnScroll(func(e ui.ScrollEvent) bool {
+			_, dy := e.Distance()
+			if dy == 0 {
+				return false
+			}
+			if stage.firstPerson.Peek() {
+				stage.fpvZoom = clamp32(stage.fpvZoom+dy*0.0025, 0.60, 1.60)
+			} else {
+				stage.camDist = clamp32(stage.camDist+dy*0.015, 3.2, 22.0)
+			}
+			canvas.Repaint()
+			return true
+		})
+
+		// 2. Top Floating Bar (Track cover+title+gold Atmos badge + Acoustic Glass Bar;
+		// clears nowPlaying's persistent Collapse & Volume pills).
+		ui.Row().Style(
+			s.Height(func() s.Length { return s.Px(header()) }),
+			s.PaddingStart(func() float32 { return max(20, bar.Get().Left+captionGap) + deckCapsule + 12 }),
+			s.PaddingEnd(func() float32 { return max(20, bar.Get().Right+captionGap) + 174 + 10 }),
+			s.Align(s.Center), s.Gap(10),
+		).DragWindow().Children(func() {
+			// Compact cover + song identity anchored cleanly beside Collapse.
+			ui.Row().Style(s.Align(s.Center), s.Gap(9), s.MinWidth(0), s.MaxWidth(300)).Children(func() {
+				ui.Box().Style(s.Width(30), s.Height(30), s.Radius(7), s.Overflow(s.Clip), s.NoShrink(true)).Children(func() {
+					ui.DynamicOn(func() string { return p.Current().Cover }, func(string) {
+						a.playerCover(p.current.Peek(), 30)
+					})
+				})
+				ui.Column().Style(s.MinWidth(0), s.Gap(1)).Children(func() {
+					ui.Text(func() string { return p.Current().Title }).Style(
+						s.FontSize(13), s.FontWeight(650), s.TextColor(deckWhite), s.SingleLine(true), s.Ellipsis("…"),
+					)
+					ui.Text(func() string {
+						if st := stage.statusText.Get(); st != "" && ec3Active() {
+							return st
+						}
+						return p.Current().Artist
+					}).Style(
+						s.FontSize(11), s.FontWeight(550), s.FontFeatures("tnum"), s.SingleLine(true), s.Ellipsis("…"),
+						s.TextColor(deckMuted), s.When(ec3Active, s.TextColor(spatialGold.Alpha(0.92))),
+					)
+				})
+			})
+			ui.Spacer()
+			// Live Binaural Acoustic Bar (all frosted AMDL glass; instant hot-swap!).
+			ui.Show(ec3Active, func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					a.spatialHeadModelPicker(headSig, headMenuOpen, func(head string) {
+						applyBinaural(head, roomSig.Peek(), dynSig.Peek())
+					})
+					spatialRoomSegmented(roomSig, func(room string) {
+						applyBinaural(headSig.Peek(), room, dynSig.Peek())
+					})
+					spatialGlassToggle("spatial-dynamics", locales.PlayerSpatialDynamics(), dynSig.Get, func() {
+						applyBinaural(headSig.Peek(), roomSig.Peek(), !dynSig.Peek())
+					})
+					ui.Show(func() bool {
+						ctrl := a.spatialControlLive()
+						return ctrl != nil && ctrl.HeadTrackSupported != nil && ctrl.HeadTrackSupported()
+					}, func() {
+						spatialGlassToggle("spatial-headtrack", locales.PlayerSpatialHeadTrack(), headTrackOn.Get, func() {
+							ctrl := a.spatialControl()
+							if ctrl == nil || ctrl.SetHeadTracking == nil {
+								return
+							}
+							next := !headTrackOn.Peek()
+							if err := ctrl.SetHeadTracking(next); err == nil {
+								headTrackOn.Set(next)
+								if next {
+									stage.tour.Set(false)
+								}
+							}
+						})
+					})
+				})
+			})
+		})
+
+		// 3. Center Overlay (shown only when current track is NOT playing EC-3 JOC).
+		ui.Box().PassThrough(ec3Active).Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Show(func() bool { return !ec3Active() }, func() {
+				a.spatialNonEC3Prompt(hasAtmos)
+			})
+		})
+
+		// 4. Serene Bottom Dock: Slim 16-Channel Spectrum Solo Ribbon + Calm 60px Controls Row.
+		const paneSwitcherReserve = float32(3*deckButton + 12 + 10)
+		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+			ui.Show(ec3Active, func() {
+				a.spatialSpectrumRibbon(stage, toggleSolo, toggleMute, func() {
+					applyMix(spatial.ObjectMix{})
+				})
+			})
+			ui.Row().Style(
+				s.Width(s.Fill), s.Height(bottom),
+				s.PaddingStart(20), s.PaddingEnd(20+paneSwitcherReserve),
+				s.Align(s.Center), s.Gap(8),
+			).Children(func() {
+				a.spatialMiniTransport()
+				ui.Spacer()
+				ui.Show(ec3Active, func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						spatialViewSegmented(stage.firstPerson)
+						a.spatialTuningPopover(stage, tuningOpen, headTrackOn, pushTuning, resetAllPose)
+						ui.Text(stage.poseText.Get).Style(
+							s.FontSize(11.5), s.TextColor(deckMuted), s.FontFeatures("tnum"),
+							s.MinWidth(74), s.SingleLine(true), s.TextAlign(s.End),
+						)
+					})
+				})
+				ui.Spacer()
+			})
+		})
+	})
+}
+
+func (a *App) spatialNonEC3Prompt(hasAtmos func() bool) {
+	p := a.Player
+	switching := func() bool { return p.SwitchingStream.Get() == playerstate.SlotAtmosEC3 }
+	ui.Column().Style(s.Align(s.Center), s.Gap(14), s.Padding(0, 32)).Children(func() {
+		ui.Icon(icSpatial).Style(s.FontSize(34), s.TextColor(spatialGold.Alpha(0.88)))
+		ui.Text(func() string {
+			if p.streamsLoading.Get() || switching() {
+				return locales.PlayerSpatialLoading()
+			}
+			if hasAtmos() {
+				return locales.PlayerSpatialSwitchPrompt()
+			}
+			return locales.PlayerSpatialUnavailable()
+		}).Style(s.FontSize(14), s.TextColor(deckWhite.Alpha(0.88)), s.SingleLine(true))
+		ui.Show(func() bool { return hasAtmos() && !switching() }, func() {
+			btn := ui.ButtonBase().Key("spatial-switch-atmos").Label(locales.PlayerSpatialSwitchAction()).
+				Disabled(switching).
+				OnClick(func() {
+					if p.SwitchStream != nil {
+						p.SwitchStream(playerstate.StreamSwitch{Slot: playerstate.SlotAtmosEC3})
+					}
+				}).
+				Style(
+					s.Height(34), s.Padding(0, 18), s.Radius(17),
+					s.Background(deckWhite.Alpha(0.94)), s.Align(s.Center), s.Justify(s.Center),
+					s.Cursor(s.CursorPointer), s.Hover(s.Opacity(0.90)), s.Pressed(s.Scale(0.97)),
+					s.Disabled(s.Opacity(0.55)), ui.Animate(deckTouch),
+				)
+			btn.Children(func() {
+				ui.Text(locales.PlayerSpatialSwitchAction()).Style(s.FontSize(13), s.FontWeight(650), s.TextColor(s.Hex("#181d2c")), s.SingleLine(true))
+			})
+		})
+	})
+}
+
+func (a *App) spatialMiniTransport() {
+	p := a.Player
+	glassRow().Style(s.Gap(2)).Children(func() {
+		p.skipKey("spatial-prev", locales.PlayerPrevious(), deckButton, 16, deckWhite, -1, p.Previous)
+		playLabel := func() string {
+			if p.Playing() {
+				return locales.PlayerPause()
+			}
+			return locales.PlayerPlay()
+		}
+		transportKey("spatial-toggle", deckButton, p.toggle).Label(playLabel).Children(func() {
+			p.transportIcon(18, deckWhite)
+		})
+		p.skipKey("spatial-next", locales.PlayerNext(), deckButton, 16, deckWhite, 1, func() { p.Send("next", 0) })
+	})
+}
+
+// spatialTuningPopover consolidates secondary spatial stage controls (Tour,
+// Walk, Focus, Height, Reset, and concise gesture guide) into a single calm
+// frosted-glass AMDL popover so the main stage stays serene and gallery-clean.
+func (a *App) spatialTuningPopover(stage *spatialStageState, open *ui.Signal[bool], headTrackOn *ui.Signal[bool], pushTuning func(), resetAllPose func()) {
+	p := a.Player
+	hasActiveTuning := func() bool {
+		return open.Get() || stage.tour.Get() || stage.walk.Get() || stage.focus.Get() > 0.01 || stage.height.Get() > 1.05
+	}
+	var trigger ui.Element
+	glassRow().Children(func() {
+		trigger = ui.ButtonBase().Key("spatial-tuning").Label(locales.PlayerSpatialControls()).
+			Checked(hasActiveTuning).
+			OnClick(func() { open.Set(!open.Peek()) }).
+			Style(
+				s.Height(deckButton), s.Padding(0, 11), s.Radius(deckButton/2),
+				s.Gap(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.When(hasActiveTuning, s.Background(deckWhite.Alpha(.93))),
+				s.When(func() bool { return !hasActiveTuning() }, s.Hover(s.Background(deckWhite.Alpha(.10)))),
+				s.Pressed(s.Opacity(.72)), ui.Animate(deckTouch),
+			)
+		trigger.Children(func() {
+			ui.Icon(icSliders).Style(
+				s.FontSize(14), s.TextColor(deckWhite),
+				s.When(hasActiveTuning, s.TextColor(deckActiveInk)),
+			)
+			ui.Text(locales.PlayerSpatialControls()).Style(
+				deckSegLabelSty,
+				s.TextColor(deckWhite), s.When(hasActiveTuning, s.TextColor(deckActiveInk)),
+			)
+		})
+	})
+	ui.PopoverBase(trigger, open, func(panel ui.Element) {
+		panel.Style(a.fadeMotion(fadeEnter))
+		cardBg := func() s.Color { return deckPopoverBackground(p.Current().Background) }
+		card := ui.Column().Key("spatial-tuning-popover").Style(
+			s.Width(382), s.Padding(12), s.Gap(10), s.Radius(14),
+			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.16)),
+			s.Background(cardBg),
+			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.36)}),
+			a.fadeMotion(fadeExit),
+		)
+		card.Children(func() {
+			// Mode toggles row: Tour + Walk + Reset.
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				spatialPopoverToggle("spatial-tour", locales.PlayerSpatialTour(), stage.tour.Get, func() {
+					if !headTrackOn.Peek() {
+						stage.tour.Set(!stage.tour.Peek())
+					}
+				})
+				spatialPopoverToggle("spatial-walk", locales.PlayerSpatialWalk(), stage.walk.Get, func() {
+					stage.walk.Set(!stage.walk.Peek())
+				})
+				ui.Spacer()
+				btn := ui.ButtonBase().Key("spatial-reset").Label(locales.PlayerSpatialReset()).OnClick(resetAllPose).Style(
+					s.Height(deckButton), s.Padding(0, 12), s.Radius(deckButton/2),
+					s.Background(deckWash), s.Align(s.Center), s.Justify(s.Center),
+					s.Cursor(s.CursorPointer), s.Hover(s.Background(deckWhite.Alpha(.18))), s.Pressed(s.Opacity(.72)),
+					ui.Animate(deckTouch),
+				)
+				btn.Children(func() {
+					ui.Text(locales.PlayerSpatialReset()).Style(deckSegLabelSty, s.TextColor(deckWhite))
+				})
+			})
+			// Hairline divider.
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(deckWhite.Alpha(.10)))
+			// Focus & Height sliders (matching player_slider.go expanding-capsule style).
+			spatialPopoverSlider("spatial-focus", locales.PlayerSpatialFocus(), stage.focus, 0, 1, 0.05, func(v float64) string {
+				return fmt.Sprintf("%.0f%%", v*100)
+			}, pushTuning)
+			spatialPopoverSlider("spatial-height", locales.PlayerSpatialHeight(), stage.height, 1.0, 3.0, 0.1, func(v float64) string {
+				return fmt.Sprintf("%.1f×", v)
+			}, pushTuning)
+			// Concise single-line gesture footer inside the popover.
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(deckWhite.Alpha(.10)))
+			ui.Text(locales.PlayerSpatialHint()).Style(
+				s.FontSize(10.5), s.TextColor(deckMuted.Alpha(.78)), s.LineHeight(1.35),
+			)
+		})
+	}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 68, EdgeMargin: 16})
+}
+
+func spatialPopoverToggle(key, label string, active func() bool, click func()) {
+	b := ui.ButtonBase().Key(key).Label(label).Checked(active).OnClick(click).Style(
+		s.Height(deckButton), s.Padding(0, 12), s.Radius(deckButton/2),
+		s.Background(deckWash),
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.When(active, s.Background(deckWhite.Alpha(.93))),
+		s.When(func() bool { return !active() }, s.Hover(s.Background(deckWhite.Alpha(.18)))),
+		s.Pressed(s.Opacity(.72)), ui.Animate(deckTouch),
+	)
+	b.Children(func() {
+		ui.Text(label).Style(
+			deckSegLabelSty,
+			s.TextColor(deckWhite), s.When(active, s.TextColor(deckActiveInk)),
+		)
+	})
+}
+
+// spatialPopoverSlider uses AMDL's exact player_slider.go expanding-capsule
+// geometry (round stroke growing smoothly on hover/drag, no separate round knob).
+func spatialPopoverSlider(key, label string, val *ui.Signal[float64], minV, maxV, step float64, formatVal func(float64) string, onChange func()) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Text(label).AccessHidden(true).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(deckWhite.Alpha(.88)), s.Width(44), s.SingleLine(true))
+		const inset = float32(5)
+		track := ui.SliderBase(val, func() float64 { return minV }, func() float64 { return maxV }, ui.SliderOptions{Step: step}).
+			Key(key).Label(label).Value(func() string { return formatVal(val.Get()) }).
+			OnChange(onChange).
+			Style(s.Grow(1), s.MinWidth(120), s.Height(20), s.Padding(0, inset), s.Cursor(s.CursorPointer))
+		hover, down := ui.NewSignal(false), ui.NewSignal(false)
+		track.OnHover(hover.Set)
+		track.OnPointer(func(e ui.PointerEvent) {
+			switch e.Kind {
+			case ui.PointerPress:
+				if e.Button == 0 {
+					down.Set(true)
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				down.Set(false)
+			}
+		})
+		touch := ui.AnimateTo(func() float32 {
+			if down.Get() {
+				return 2
+			}
+			if hover.Get() {
+				return 1
+			}
+			return 0
+		}, ctxSlowed(ui.Current(), ui.Animation{Duration: 145 * time.Millisecond, Ease: ui.EaseOut}))
+		track.Draw(func(paint *ui.Painter, r ui.Rect) {
+			k := touch.Peek()
+			if track.FocusVisible() {
+				k = max(k, 1)
+			}
+			h := float32(4) + 2*k
+			r.X += inset
+			r.W = max(0, r.W-2*inset)
+			if r.W < h {
+				return
+			}
+			var rail ui.Path
+			y := r.Center().Y
+			rail.MoveTo(r.X+h/2, y).LineTo(r.X+r.W-h/2, y)
+			paint.StrokePath(&rail, h, deckWhite.Alpha(.26+.04*k))
+			frac := clamp32(float32((val.Peek()-minV)/(maxV-minV)), 0, 1)
+			if frac > 0 {
+				filled := r
+				filled.W *= frac
+				paint.Clip(filled, 0, func() {
+					paint.StrokePath(&rail, h, deckWhite.Alpha(.90+.10*min(1, k)))
+				})
+			}
+		})
+		ui.Effect(func() { _ = val.Get(); _ = touch.Get(); track.Repaint() })
+		ui.Text(func() string { return formatVal(val.Get()) }).Style(
+			s.FontSize(11.5), s.TextColor(deckMuted), s.FontFeatures("tnum"), s.Width(36), s.TextAlign(s.End), s.SingleLine(true),
+		)
+	})
+}
+
+func (a *App) spatialHeadModelPicker(headSig *ui.Signal[string], open *ui.Signal[bool], onPick func(string)) {
+	p := a.Player
+	models := spatial.HeadModels()
+	glassRow().Children(func() {
+		sel := ui.SelectBaseOpen(headSig, open)
+		trig := sel.Trigger.Key("spatial-head-model").Label(locales.PlayerSpatialHeadModel()).Style(
+			s.Height(deckButton), s.Padding(0, 10), s.Radius(deckButton/2), s.Gap(5),
+			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.When(open.Get, s.Background(deckWhite.Alpha(.18))),
+			s.When(func() bool { return !open.Get() }, s.Hover(s.Background(deckWhite.Alpha(.10)))),
+			ui.Animate(deckTouch),
+		)
+		trig.OnChange(func() {
+			onPick(headSig.Peek())
+		})
+		trig.Children(func() {
+			ui.Icon(icHeadset).Style(s.FontSize(14), s.TextColor(deckMuted))
+			ui.Text(func() string { return headSig.Get() }).Style(
+				deckSegLabelSty, s.TextColor(deckWhite), s.FontFeatures("tnum"), s.MinWidth(24),
+			)
+			ui.Icon(icChevron).Style(s.FontSize(11), s.TextColor(deckMuted))
+		})
+		sel.Popup(func(panel ui.Element) {
+			cardBg := func() s.Color { return deckPopoverBackground(p.Current().Background) }
+			panel.Style(
+				s.Width(244), s.MaxHeight(340), s.Padding(5), s.Gap(2), s.Radius(14),
+				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.16)),
+				s.Background(cardBg),
+				s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: s.RGBA(0, 0, 0, 0.36)}),
+			)
+			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(328)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
+					for _, m := range models {
+						model := m
+						item := sel.Item(model.ID).Label(model.ID+" "+model.Name).Style(
+							s.Height(30), s.Padding(0, 10), s.Radius(9), s.Align(s.Center), s.Gap(8),
+							s.Cursor(s.CursorPointer), s.Hover(s.Background(deckWash)), s.Focused(s.Background(deckWash)),
+						)
+						item.Children(func() {
+							ui.Text(model.ID).Style(s.FontSize(12), s.FontWeight(700), s.TextColor(deckWhite), s.Width(32), s.FontFeatures("tnum"), s.SingleLine(true))
+							ui.Text(model.Name).Style(s.FontSize(12), s.TextColor(deckMuted), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+							ui.Icon(icCheck).Style(s.FontSize(12), s.TextColor(spatialGold), s.When(func() bool { return headSig.Get() != model.ID }, s.Opacity(0)))
+						})
+					}
+				})
+			})
+		}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 8, EdgeMargin: 16})
+	})
+}
+
+// deckSegments renders a glass segmented capsule matching AMDL's exact
+// glassRow (3px uniform inset on every edge, deckButton=32px tall inner pills)
+// plus AMDL's liquid selectionBox sliding indicator & clipped ink wipe.
+func deckSegments(key string, selected *ui.Signal[int], labels []func() string, onPick func(int)) {
+	c := ui.Current()
+	parts := ui.SegmentedBase(selected)
+	track := parts.Group.Key(key).Style(
+		s.Align(s.Center), s.Height(deckCapsule), s.Radius(deckCapsule/2),
+		s.Padding(2), s.Gap(2), deckGlass,
+	)
+	segs := make([]ui.Element, len(labels))
+	phase := ui.NewAnimated(1, controlSlide)
+	var from ui.Rect
+	local := func(i int) ui.Rect {
+		if i < 0 || i >= len(segs) {
+			return ui.Rect{}
+		}
+		r, parent := segs[i].LayoutBounds(), track.LayoutBounds()
+		r.X -= parent.X
+		r.Y -= parent.Y
+		return r
+	}
+	ui.Watch(selected.Get, func(next, prev int) {
+		if onPick != nil && next != prev {
+			onPick(next)
+		}
+		start := local(prev)
+		if phase.Peek() < 1 && !start.Empty() {
+			start = selectionBox(from, start, phase.Peek())
+		}
+		from = start
+		target := local(next)
+		if from.Empty() || target.Empty() || from == target {
+			phase.Jump(1)
+			return
+		}
+		phase.Jump(0)
+		phase.Animate(1, controlMotion(c, "Selection", controlSlide))
+	})
+	ui.Effect(func() {
+		_ = phase.Get()
+		track.Repaint()
+	})
+	track.DrawOver(func(p *ui.Painter, at ui.Rect) {
+		t := phase.Peek()
+		if t >= 1 {
+			return
+		}
+		target := local(selected.Peek())
+		if target.Empty() {
+			return
+		}
+		r := selectionBox(from, target, t)
+		r.X += at.X
+		r.Y += at.Y
+		p.Fill(r, deckWhite.Alpha(.93), r.H/2)
+		parent := track.LayoutBounds()
+		p.Clip(r, r.H/2, func() {
+			for i, seg := range segs {
+				b := seg.LayoutBounds()
+				b.X += at.X - parent.X
+				b.Y += at.Y - parent.Y
+				if !r.Intersect(b).Empty() {
+					l := p.ShapeText(labels[i](), deckSegLabelSty, 0)
+					p.Text(l, b.X+(b.W-l.Width)/2, b.Y+(b.H-l.Height)/2, deckActiveInk)
+				}
+			}
+		})
+	})
+	still := ui.NewMemo(func() bool { return phase.Get() >= 1 }).Get
+	selIdx := ui.NewSelector(selected)
+	track.Children(func() {
+		for i, lFn := range labels {
+			idx := i
+			labelFn := lFn
+			isSel := func() bool { return selIdx.Is(idx) }
+			seg := parts.Segment().Style(
+				s.Height(deckButton), s.Padding(0, 11), s.Radius(deckButton/2),
+				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.When(func() bool { return isSel() && still() }, s.Background(deckWhite.Alpha(.93))),
+				s.When(func() bool { return !isSel() }, s.Hover(s.Background(deckWhite.Alpha(.10)))),
+			)
+			segs[idx] = seg
+			seg.Children(func() {
+				ui.Text(labelFn).Style(
+					deckSegLabelSty,
+					s.TextColor(func() s.Color {
+						if isSel() && still() {
+							return deckActiveInk
+						}
+						return deckWhite
+					}),
+				)
+			})
+		}
+	})
+}
+
+func spatialRoomSegmented(roomSig *ui.Signal[string], onPick func(string)) {
+	ids := []string{
+		string(spatial.RoomDry),
+		string(spatial.RoomNear),
+		string(spatial.RoomMid),
+		string(spatial.RoomFar),
+	}
+	labels := []func() string{
+		locales.PlayerSpatialRoomDry,
+		locales.PlayerSpatialRoomNear,
+		locales.PlayerSpatialRoomMid,
+		locales.PlayerSpatialRoomFar,
+	}
+	indexOf := func(id string) int {
+		for i, v := range ids {
+			if v == id {
+				return i
+			}
+		}
+		return 0
+	}
+	sel := ui.NewSignal(indexOf(roomSig.Peek()))
+	ui.Watch(roomSig.Get, func(id, _ string) {
+		if idx := indexOf(id); idx != sel.Peek() {
+			sel.Set(idx)
+		}
+	})
+	deckSegments("spatial-room", sel, labels, func(idx int) {
+		if idx >= 0 && idx < len(ids) && ids[idx] != roomSig.Peek() {
+			onPick(ids[idx])
+		}
+	})
+}
+
+func spatialViewSegmented(fpv *ui.Signal[bool]) {
+	labels := []func() string{
+		locales.PlayerSpatialOrbit,
+		locales.PlayerSpatialFirstPerson,
+	}
+	indexOf := func(on bool) int {
+		if on {
+			return 1
+		}
+		return 0
+	}
+	sel := ui.NewSignal(indexOf(fpv.Peek()))
+	ui.Watch(fpv.Get, func(on, _ bool) {
+		if idx := indexOf(on); idx != sel.Peek() {
+			sel.Set(idx)
+		}
+	})
+	deckSegments("spatial-view", sel, labels, func(idx int) {
+		want := idx == 1
+		if want != fpv.Peek() {
+			fpv.Set(want)
+		}
+	})
+}
+
+func spatialGlassToggle(key, label string, active func() bool, click func()) {
+	glassRow().Children(func() {
+		b := ui.ButtonBase().Key(key).Label(label).Checked(active).OnClick(click).Style(
+			s.Height(deckButton), s.Padding(0, 11), s.Radius(deckButton/2),
+			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.When(active, s.Background(deckWhite.Alpha(.93))),
+			s.When(func() bool { return !active() }, s.Hover(s.Background(deckWhite.Alpha(.10)))),
+			s.Pressed(s.Opacity(.72)), ui.Animate(deckTouch),
+		)
+		b.Children(func() {
+			ui.Text(label).Style(
+				deckSegLabelSty,
+				s.TextColor(deckWhite), s.When(active, s.TextColor(deckActiveInk)),
+			)
+		})
+	})
+}
+
+// spatialSpectrumRibbon is AMDL's sleek glass 16-channel live acoustic bar
+// matching glassRow's exact 3px uniform inset and deckButton=32px inner height:
+// click any column to Solo, right-click or Alt-click to Mute, hover to spotlight.
+func (a *App) spatialSpectrumRibbon(stage *spatialStageState, toggleSolo, toggleMute func(int), restoreAll func()) {
+	hasMix := func() bool {
+		m := stage.mixSig.Get()
+		return m.SoloMask != 0 || m.MuteMask != 0
+	}
+	ui.Row().Key("spatial-ribbon").Style(
+		s.Width(s.Fill), s.Height(46), s.Justify(s.Center), s.Align(s.Center), s.Gap(8),
+	).Children(func() {
+		bar := glassRow().Style(s.Gap(2))
+		bar.Children(func() {
+			for i := range spatial.MaxObjects {
+				idx := i
+				visible := func() bool {
+					n := stage.objCount.Get()
+					if n <= 0 {
+						return idx < 12
+					}
+					return idx < n
+				}
+				ui.Show(visible, func() {
+					soloOn := func() bool { return stage.mixSig.Get().Soloed(idx) }
+					muteOn := func() bool { return stage.mixSig.Get().Muted(idx) }
+					var suppressNextClick bool
+					colBtn := ui.ButtonBase().Key(fmt.Sprintf("spatial-ch-%d", idx)).
+						Label(fmt.Sprintf("%s %d", locales.PlayerSpatialSolo(), idx+1)).
+						Checked(soloOn).
+						OnPointer(func(e ui.PointerEvent) {
+							if e.Kind == ui.PointerRelease {
+								if e.Button == 1 {
+									toggleMute(idx)
+								} else if e.Mods&ui.Alt != 0 {
+									suppressNextClick = true
+									toggleMute(idx)
+								}
+							}
+						}).
+						OnClick(func() {
+							if suppressNextClick {
+								suppressNextClick = false
+								return
+							}
+							toggleSolo(idx)
+						}).
+						Style(
+							s.Width(deckButton), s.Height(deckButton), s.Radius(deckButton/2),
+							s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
+						)
+					stage.chipEls[idx] = colBtn
+					ui.OnCleanup(func() {
+						if stage.chipEls[idx] == colBtn {
+							stage.chipEls[idx] = ui.Element{}
+						}
+					})
+					colBtn.OnHover(func(in bool) {
+						if in {
+							stage.hovered.Set(idx)
+						} else if stage.hovered.Peek() == idx {
+							stage.hovered.Set(-1)
+						}
+						if stage.canvasEl.Valid() {
+							stage.canvasEl.Repaint()
+						}
+					})
+					colBtn.Draw(func(paint *ui.Painter, r ui.Rect) {
+						var isLFE bool
+						var lvl float32
+						if stage.hasSnap && idx < stage.lastSnap.Objects {
+							obj := stage.lastSnap.Object[idx]
+							isLFE = obj.IsLFE
+							if isLFE {
+								lvl = stage.lfeLevel
+							} else {
+								lvl = stage.orbs[idx].level
+							}
+						}
+						hue := spatialHue(idx, isLFE)
+						mix := stage.mixSig.Peek()
+						audible := mix.Audible(idx)
+						isSolo := mix.Soloed(idx)
+						isMute := mix.Muted(idx)
+						isHov := stage.hovered.Peek() == idx
+
+						if isSolo {
+							paint.Fill(r, spatialGold.Alpha(0.24), r.H/2)
+							paint.Border(r, spatialGold.Alpha(0.88), 1.2, r.H/2)
+						} else if isHov {
+							paint.Fill(r, deckWhite.Alpha(.12), r.H/2)
+						}
+
+						// Rising luminous acoustic level bar clipped inside pill geometry.
+						if lvl > 0.01 {
+							alpha := float32(0.42)
+							if !audible {
+								alpha = 0.10
+							}
+							h := clamp32(lvl, 0, 1) * (r.H - 4)
+							paint.Clip(r, r.H/2, func() {
+								paint.Fill(ui.Rect{X: r.X + 2, Y: r.Y + r.H - 2 - h, W: r.W - 4, H: h},
+									hslColor(hue, 0.64, 0.62, alpha), 6)
+							})
+						}
+
+						// Bottom micro status pip (gold for Solo, dimmed strike dot for Mute).
+						if isSolo {
+							paint.Fill(ui.Rect{X: r.X + r.W/2 - 2.5, Y: r.Y + r.H - 5, W: 5, H: 2.5}, spatialGold, 1.25)
+						} else if isMute {
+							paint.Fill(ui.Rect{X: r.X + r.W/2 - 4, Y: r.Y + r.H - 4.5, W: 8, H: 1.5}, deckWhite.Alpha(0.32), 0.75)
+						}
+					})
+					colBtn.Children(func() {
+						ui.Text(func() string {
+							_ = stage.sceneActive.Get()
+							_ = stage.objCount.Get()
+							if stage.hasSnap && idx < stage.lastSnap.Objects {
+								return spatialChannelTag(stage.lastSnap.Object[idx])
+							}
+							return fmt.Sprintf("%d", idx+1)
+						}).Style(
+							s.FontSize(10.5), s.FontWeight(650), s.FontFeatures("tnum"), s.SingleLine(true),
+							s.TextColor(func() s.Color {
+								_ = stage.sceneActive.Get()
+								_ = stage.objCount.Get()
+								isLFE := stage.hasSnap && idx < stage.lastSnap.Objects && stage.lastSnap.Object[idx].IsLFE
+								if soloOn() {
+									return spatialGoldHi
+								}
+								if muteOn() || !stage.mixSig.Get().Audible(idx) {
+									return deckWhite.Alpha(0.30)
+								}
+								if isLFE {
+									return spatialGold.Alpha(0.95)
+								}
+								return deckWhite.Alpha(0.86)
+							}),
+						)
+					})
+				})
+			}
+			// Inline hairline divider + Restore All button (exact deckButton=32px height & radius).
+			ui.Box().Style(s.Width(1), s.Height(18), s.Margin(0, 4), s.Background(deckWhite.Alpha(.14)))
+			restore := ui.ButtonBase().Key("spatial-restore").Label(locales.PlayerSpatialRestoreAll()).
+				Disabled(func() bool { return !hasMix() }).
+				OnClick(restoreAll).
+				Style(
+					s.Height(deckButton), s.Padding(0, 11), s.Radius(deckButton/2),
+					s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(deckWhite.Alpha(.10))),
+					s.Disabled(s.Opacity(0.32)), ui.Animate(deckTouch),
+				)
+			restore.Children(func() {
+				ui.Text(locales.PlayerSpatialRestoreAll()).Style(
+					s.FontSize(11.5), s.FontWeight(600), s.SingleLine(true),
+					s.TextColor(deckWhite), s.When(hasMix, s.TextColor(spatialGold)),
+				)
+			})
+		})
+	})
+}
+
+func wrapAngleDeg(deg float64) float64 {
+	deg = math.Mod(deg+180, 360)
+	if deg < 0 {
+		deg += 360
+	}
+	return deg - 180
+}
+
+func clamp64(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func spatialLayoutLabel(layout string) string {
+	switch strings.ToLower(strings.TrimSpace(layout)) {
+	case "", string(spatial.Binaural):
+		return locales.PlayerBinaural()
+	default:
+		return layout
+	}
+}

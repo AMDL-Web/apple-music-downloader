@@ -13,9 +13,84 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/player"
 	"github.com/SyngUp/amcore-hiro-go/player/audio"
+	"github.com/SyngUp/amcore-hiro-go/player/headtrack"
+	"github.com/SyngUp/amcore-hiro-go/player/spatial"
 
 	"amdl/apps/desktop/internal/playerstate"
 )
+
+func effectiveSpatialLayout(prefs playerstate.AudioPreferences) spatial.Layout {
+	if runtime.GOOS == "js" {
+		return spatial.Binaural
+	}
+	return prefs.Spatial.Layout()
+}
+
+type sessionHeadTracker struct {
+	engine  *player.Engine
+	mu      sync.Mutex
+	tracker *headtrack.Tracker
+	closed  bool
+}
+
+func (h *sessionHeadTracker) setEnabled(on bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !on {
+		err := h.engine.SetHeadTracker(nil)
+		h.stopLocked()
+		return err
+	}
+	if h.closed {
+		return context.Canceled
+	}
+	if !headtrack.Supported() {
+		return headtrack.ErrUnsupported
+	}
+	if h.tracker == nil {
+		h.tracker = headtrack.New()
+	}
+	if err := h.tracker.Start(); err != nil {
+		return err
+	}
+	if err := h.engine.SetHeadTracker(h.tracker); err != nil {
+		h.tracker.Stop()
+		return err
+	}
+	return nil
+}
+
+func (h *sessionHeadTracker) recenter() {
+	h.mu.Lock()
+	tr := h.tracker
+	h.mu.Unlock()
+	if tr != nil && h.engine.HeadTracking() {
+		tr.Recenter()
+		return
+	}
+	_ = h.engine.SetHeadOrientation(spatial.Orientation{})
+}
+
+func (h *sessionHeadTracker) stop() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stopLocked()
+}
+
+func (h *sessionHeadTracker) stopLocked() {
+	if h.tracker != nil {
+		_ = h.tracker.Close()
+		h.tracker = nil
+	}
+}
+
+func (h *sessionHeadTracker) close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.closed = true
+	_ = h.engine.SetHeadTracker(nil)
+	h.stopLocked()
+}
 
 // Controls keeps transport commands independent from the latest volume
 // and settings, so slider drags cannot fill the media key queue.
@@ -57,13 +132,43 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 		}),
 		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds)*time.Second),
 		player.WithNext(func(i int, _ []amsdk.Song) int { return output.plan.Load().next(i) }),
-		player.WithEngineOptions(player.WithAudioStore(src), player.WithFades()))
+		player.WithEngineOptions(
+			player.WithAudioStore(src),
+			player.WithFades(),
+			player.WithSpatialOutput(effectiveSpatialLayout(prefs)),
+			player.WithBinauralOptions(prefs.Spatial.BinauralOptions()),
+		))
 	if err != nil {
 		return err
+	}
+	engine := p.Engine()
+	ht := &sessionHeadTracker{engine: engine}
+	spatialCtrl := &playerstate.SpatialControl{
+		Scene:          engine.SpatialScene,
+		SetInteractive: engine.SetSpatialInteractive,
+		SetOrientation: func(o spatial.Orientation) error {
+			err := engine.SetHeadOrientation(o)
+			if err == nil {
+				ht.stop()
+			}
+			return err
+		},
+		HeadOrientation:    engine.HeadOrientation,
+		SetObjectMix:       engine.SetSpatialObjectMix,
+		ObjectMix:          engine.SpatialObjectMix,
+		SetTuning:          engine.SetSpatialTuning,
+		Tuning:             engine.SpatialTuning,
+		SetBinaural:        engine.SetBinauralOptions,
+		Binaural:           engine.BinauralOptions,
+		HeadTrackSupported: headtrack.Supported,
+		HeadTrackActive:    engine.HeadTracking,
+		SetHeadTracking:    ht.setEnabled,
+		RecenterHead:       ht.recenter,
 	}
 	var starts sync.WaitGroup
 	defer starts.Wait()
 	defer p.Close()
+	defer ht.close()
 	// These outputs cannot flush the SDK's playback-sized buffer on a
 	// manual cut. Use its interactive buffer instead of draining ~250 ms
 	// of the previous song after the UI has switched.
@@ -148,12 +253,22 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 		if old.CacheMiB != next.CacheMiB {
 			details = inspect(ctx, src.Cache, "limit", next.CacheBytes())
 		}
+		var spatialErr error
+		if old.Spatial != next.Spatial {
+			spatialErr = engine.SetBinauralOptions(next.Spatial.BinauralOptions())
+			if oldLayout, nextLayout := effectiveSpatialLayout(old), effectiveSpatialLayout(next); oldLayout != nextLayout {
+				if nextLayout != spatial.Binaural {
+					ht.stop()
+				}
+				spatialErr = errors.Join(spatialErr, engine.SetSpatialOutput(nextLayout))
+			}
+		}
 		prefs = next
 		if old.Stream != next.Stream {
 			stream.Store(next.Stream)
-			return p.SetRepeat(q.repeat) // replace the prefetch, keep current audio
+			return errors.Join(spatialErr, p.SetRepeat(q.repeat)) // replace the prefetch, keep current audio
 		}
-		return nil
+		return spatialErr
 	}
 	command := func(c Command) error {
 		s := p.State()
@@ -243,7 +358,6 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 	// The engine checks the activation under its lock, even if a handoff
 	// happens between this status post and the next pointer event.
 	var target *playerstate.SeekTarget
-	engine := p.Engine()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -254,6 +368,7 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 		}
 		if lastSongID != "" && s.Song.CatalogID != lastSongID {
 			src.override.Store(nil)
+			engine.SetSpatialObjectMix(spatial.ObjectMix{})
 		}
 		lastSongID = s.Song.CatalogID
 		if token := s.Token; token == 0 {
@@ -265,6 +380,7 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 		}
 		st := Status{
 			SeekTarget:  target,
+			Spatial:     spatialCtrl,
 			SelectionID: selectionID,
 			PrefetchID:  s.PrefetchID,
 			ID:          s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing, Loading: s.Loading || s.Starved,

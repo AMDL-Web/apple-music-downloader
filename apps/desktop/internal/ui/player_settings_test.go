@@ -186,6 +186,7 @@ func testPlaybackQualityPicker(t *testing.T) {
 			{Slot: playerstate.SlotLocal, LocalIndex: 0, Codec: "flac", BitDepth: 24, SampleRate: 96000, Quality: "local"},
 			{Slot: playerstate.SlotHiRes, Codec: "alac", BitDepth: 24, SampleRate: 96000, Quality: "hires"},
 			{Slot: playerstate.SlotLossless, Codec: "alac", BitDepth: 24, SampleRate: 48000, Quality: "lossless"},
+			{Slot: playerstate.SlotAtmosEC3, Codec: "ec3", SampleRate: 48000, BitRate: 768000, Quality: "atmos-ec3"},
 			{Slot: playerstate.SlotAtmosBinaural, Codec: "aac", BitRate: 256000, Quality: "atmos-binaural"},
 			{Slot: playerstate.SlotHigh, Codec: "aac", BitRate: 256000, Quality: "high"},
 			{Slot: playerstate.SlotEfficient, Codec: "aac", BitRate: 64000, Quality: "efficient"},
@@ -212,21 +213,21 @@ func testPlaybackQualityPicker(t *testing.T) {
 	// Advancing the animation clock does not schedule the stream query on Wasm.
 	synctest.Wait()
 	tt.Frame()
-	// Default outer menu includes Local, Hi-Res, Lossless, Atmos Headphones, High;
-	// Data Saver stays tucked in "More codecs".
+	// Default outer menu includes Local, Hi-Res, Lossless, Atmos Spatial (EC-3), High;
+	// Data Saver and stereo AAC Atmos mixes stay tucked in "More codecs".
 	if _, ok := tt.Find(locales.PlayerHiRes()); !ok {
 		t.Fatal("missing Hi-Res in outer menu")
 	}
-	if _, ok := tt.Find(locales.PlayerAtmosHeadphones()); !ok {
-		t.Fatal("missing Atmos Headphones in outer menu")
+	if _, ok := tt.Find(locales.PlayerAtmosSpatial()); !ok {
+		t.Fatal("missing Atmos Spatial in outer menu")
 	}
 	if _, ok := tt.Find(locales.PlayerEfficient()); ok {
 		t.Fatal("Data Saver should start tucked inside More codecs")
 	}
 	// Clicking an available stream switches immediately without stopping playback.
-	click(locales.PlayerAtmosHeadphones())
-	if len(switched) != 1 || switched[0].Slot != playerstate.SlotAtmosBinaural {
-		t.Fatalf("switched = %+v, want atmos-binaural", switched)
+	click(locales.PlayerAtmosSpatial())
+	if len(switched) != 1 || switched[0].Slot != playerstate.SlotAtmosEC3 {
+		t.Fatalf("switched = %+v, want atmos-ec3", switched)
 	}
 	// Escape dismisses only the quality popover, keeping Now Playing expanded.
 	tt.Key(0, ui.KeyEscape)

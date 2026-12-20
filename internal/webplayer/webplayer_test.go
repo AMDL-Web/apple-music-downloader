@@ -12,6 +12,8 @@ import (
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
 	"github.com/SyngUp/amcore-hiro-go/hls"
+	"github.com/SyngUp/amcore-hiro-go/playback"
+	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
 
 	"amdl/internal/playerrpc"
 	"amdl/internal/wrapper"
@@ -104,6 +106,19 @@ func TestWebplayerHistoryForwardsContainer(t *testing.T) {
 		!reflect.DeepEqual(events[2]["container-ids"], wantPL) ||
 		events[2]["feature-name"] != activity.DefaultFeature {
 		t.Fatalf("library playlist payload = %+v", events[2])
+	}
+}
+
+func TestStreamRequestForwardsAtmosEC3(t *testing.T) {
+	t.Parallel()
+	req := streamRequest(playerrpc.ResolveRequest{
+		Level: "high", Atmos: "ec3", Policy: "strict", Slot: stereo.AtmosEC3,
+	})
+	if req.Atmos != playback.AtmosEC3 || req.Slot != stereo.AtmosEC3 || req.Mode != playback.Strict || req.Level != "high" {
+		t.Fatalf("streamRequest = %+v", req)
+	}
+	if def := streamRequest(playerrpc.ResolveRequest{}); def.Mode != playback.PreferQuality {
+		t.Fatalf("default policy = %q, want %q", def.Mode, playback.PreferQuality)
 	}
 }
 

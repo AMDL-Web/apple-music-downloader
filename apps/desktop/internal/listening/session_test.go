@@ -9,6 +9,7 @@ import (
 
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/player"
+	"github.com/SyngUp/amcore-hiro-go/player/spatial"
 
 	"amdl/apps/desktop/internal/playerstate"
 )
@@ -90,6 +91,58 @@ func TestStatusOrderIsIndependentOfQueue(t *testing.T) {
 			}
 		case <-timeout:
 			t.Fatal("missing order, volume update or offline failure")
+		}
+	}
+}
+
+func TestSpatialControlLivePrefsAndTrackReset(t *testing.T) {
+	t.Parallel()
+	start := Start{
+		IDs: []string{"11", "22"},
+		AudioPreferences: playerstate.AudioPreferences{
+			Spatial: playerstate.SpatialPreferences{Output: "binaural", Head: "D2"},
+		},
+	}
+	r := runQueue(t, fixtureSession("", start.IDs...), start)
+	timeout := time.After(3 * time.Second)
+	var ctrl *playerstate.SpatialControl
+	for ctrl == nil {
+		select {
+		case st, ok := <-r.status:
+			if !ok {
+				t.Fatal("queue closed before emitting SpatialControl")
+			}
+			ctrl = st.Spatial
+		case <-timeout:
+			t.Fatal("timed out waiting for SpatialControl")
+		}
+	}
+	mix := spatial.ObjectMix{SoloMask: 1 << 2, MuteMask: 1 << 4}
+	ctrl.SetObjectMix(mix)
+	if got := ctrl.ObjectMix(); got != mix {
+		t.Fatalf("ObjectMix = %+v, want %+v", got, mix)
+	}
+	r.preferences <- playerstate.AudioPreferences{
+		Spatial: playerstate.SpatialPreferences{Output: "7.1.4", Head: "D1", Room: "far", Dynamics: true},
+	}
+	r.commands <- Command{Action: "next", SelectionID: 1}
+	for {
+		select {
+		case st, ok := <-r.status:
+			if !ok {
+				t.Fatal("queue closed before switching track")
+			}
+			if st.SelectionID == 1 && st.ID == "22" {
+				if got := ctrl.ObjectMix(); got != (spatial.ObjectMix{}) {
+					t.Fatalf("ObjectMix leaked across track change: %+v", got)
+				}
+				if b := ctrl.Binaural(); b.Head != "D1" || b.Room != spatial.RoomFar || !b.Dynamics {
+					t.Fatalf("BinauralOptions not hot-swapped: %+v", b)
+				}
+				return
+			}
+		case <-timeout:
+			t.Fatal("timed out waiting for track switch and spatial pref update")
 		}
 	}
 }

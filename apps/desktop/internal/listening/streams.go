@@ -22,10 +22,14 @@ func playableLocalCodec(raw string) (string, bool) {
 		return "alac", true
 	case "flac":
 		return "flac", true
+	case "ec3", "ec-3":
+		return "ec3", true
+	case "ac3", "ac-3":
+		return "ac3", true
 	case "aac", "aac-lc", "aac-classic", "he", "he-aac", "aac-binaural", "aac-downmix", "he-binaural", "he-downmix":
 		return "aac", true
 	default:
-		// Standalone EC-3 / AC-3 / xHE are not decoded by the player yet.
+		// xHE is not decoded by the player yet.
 		return "", false
 	}
 }
@@ -86,7 +90,7 @@ func (l *Library) localTrackStreams(parent context.Context, t Track) ([]playerst
 		hc.Transport = b.NewPlaybackTransport()
 	}
 
-	streams, err := playback.ResolveStereoStreams(ctx, hints, playback.EnhancedSelectOptions{
+	streams, err := playback.ResolveStreams(ctx, hints, playback.EnhancedSelectOptions{
 		SongID:     songID,
 		HTTPClient: hc,
 		DeviceManifest: func(callCtx context.Context) (string, error) {
