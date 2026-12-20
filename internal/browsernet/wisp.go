@@ -5,6 +5,7 @@ package browsernet
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -39,7 +40,7 @@ const (
 	wispMaxFramePayload = wispMaxChunkBytes
 	wispMaxHostBytes    = 253
 	wispDefaultCredits  = 128
-	wispIdleCloseDelay  = 30 * time.Second
+	wispIdleCloseDelay  = 15 * time.Second
 	wispHandshakeTimout = 15 * time.Second
 )
 
@@ -93,48 +94,136 @@ func (c *WispClient) Reset() {
 // DialContext opens a multiplexed TCP stream through the Wisp relay to addr
 // ("host:port") and returns it as a standard net.Conn.
 func (c *WispClient) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	if err := ctx.Err(); err != nil {
+	conn, _, _, err := c.dialStream(ctx, network, addr)
+	return conn, err
+}
+
+// DialTLSContext opens a Wisp TCP stream and completes a client TLS handshake
+// inside Go. If a reused idle WebSocket session turns out to be half-open and
+// drops during the handshake (for example after an edge isolate eviction), it
+// tears down that session and retries once over a fresh WebSocket.
+func (c *WispClient) DialTLSContext(ctx context.Context, network, addr string, baseTLS *tls.Config) (net.Conn, error) {
+	host, _, err := parseWispTarget(network, addr)
+	if err != nil {
 		return nil, err
 	}
+	tlsCfg := cloneWispTLSConfig(baseTLS, host)
+
+	raw, session, reused, err := c.dialStream(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	tlsConn, err := handshakeWispTLS(ctx, raw, tlsCfg)
+	if err == nil {
+		return tlsConn, nil
+	}
+	_ = raw.Close()
+
+	if !reused || ctx.Err() != nil || !shouldRetryHalfOpenTLS(session, err) {
+		return nil, err
+	}
+	// The cached WebSocket died silently while idle; drop it and reconnect once.
+	session.shutdown(err)
+	c.dropSession(session)
+
+	raw2, _, _, err2 := c.dialStream(ctx, network, addr)
+	if err2 != nil {
+		return nil, err2
+	}
+	tlsConn2, err2 := handshakeWispTLS(ctx, raw2, tlsCfg)
+	if err2 != nil {
+		_ = raw2.Close()
+		return nil, err2
+	}
+	return tlsConn2, nil
+}
+
+func cloneWispTLSConfig(base *tls.Config, host string) *tls.Config {
+	var cfg *tls.Config
+	if base != nil {
+		cfg = base.Clone()
+	} else {
+		cfg = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	if cfg.ServerName == "" {
+		cfg.ServerName = host
+	}
+	if len(cfg.NextProtos) == 0 {
+		cfg.NextProtos = []string{"h2", "http/1.1"}
+	}
+	return cfg
+}
+
+func handshakeWispTLS(ctx context.Context, raw net.Conn, cfg *tls.Config) (*tls.Conn, error) {
+	tc := tls.Client(raw, cfg)
+	if err := tc.HandshakeContext(ctx); err != nil {
+		return nil, err
+	}
+	return tc, nil
+}
+
+func shouldRetryHalfOpenTLS(session *wispSession, err error) bool {
+	if err == nil {
+		return false
+	}
+	if session != nil && session.isClosed() {
+		return true
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, errWispSessionClosed)
+}
+
+func parseWispTarget(network, addr string) (string, uint16, error) {
 	switch network {
 	case "tcp", "tcp4", "tcp6", "":
 	default:
-		return nil, fmt.Errorf("wisp: unsupported network %q", network)
+		return "", 0, fmt.Errorf("wisp: unsupported network %q", network)
 	}
 	host, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
-		return nil, fmt.Errorf("wisp: invalid address %q: %w", addr, err)
+		return "", 0, fmt.Errorf("wisp: invalid address %q: %w", addr, err)
 	}
 	portNum, err := strconv.Atoi(portStr)
 	if err != nil || portNum <= 0 || portNum > 65535 {
-		return nil, fmt.Errorf("wisp: invalid port in %q", addr)
+		return "", 0, fmt.Errorf("wisp: invalid port in %q", addr)
 	}
 	host = strings.TrimSpace(host)
 	if host == "" {
-		return nil, fmt.Errorf("wisp: empty host in %q", addr)
+		return "", 0, fmt.Errorf("wisp: empty host in %q", addr)
 	}
 	if len(host) > wispMaxHostBytes {
-		return nil, fmt.Errorf("wisp: host too long in %q", addr)
+		return "", 0, fmt.Errorf("wisp: host too long in %q", addr)
+	}
+	return host, uint16(portNum), nil
+}
+
+func (c *WispClient) dialStream(ctx context.Context, network, addr string) (net.Conn, *wispSession, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, false, err
+	}
+	host, port, err := parseWispTarget(network, addr)
+	if err != nil {
+		return nil, nil, false, err
 	}
 
-	s, err := c.acquireSession(ctx)
+	s, reused, err := c.acquireSession(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, false, err
 	}
-	conn, err := s.openStream(ctx, host, uint16(portNum))
+	conn, err := s.openStream(ctx, host, port)
 	if err != nil {
 		// If the cached WebSocket died mid-race, retry once on a fresh session.
 		if errors.Is(err, errWispSessionClosed) && ctx.Err() == nil {
 			c.dropSession(s)
-			s2, err2 := c.acquireSession(ctx)
+			s2, reused2, err2 := c.acquireSession(ctx)
 			if err2 != nil {
-				return nil, err2
+				return nil, nil, false, err2
 			}
-			return s2.openStream(ctx, host, uint16(portNum))
+			conn2, err2 := s2.openStream(ctx, host, port)
+			return conn2, s2, reused2, err2
 		}
-		return nil, err
+		return nil, nil, false, err
 	}
-	return conn, nil
+	return conn, s, reused, nil
 }
 
 func (c *WispClient) resolveURL() string {
@@ -154,7 +243,7 @@ func (c *WispClient) dropSession(target *wispSession) {
 	c.mu.Unlock()
 }
 
-func (c *WispClient) acquireSession(ctx context.Context) (*wispSession, error) {
+func (c *WispClient) acquireSession(ctx context.Context) (*wispSession, bool, error) {
 	targetURL := c.resolveURL()
 	for {
 		c.mu.Lock()
@@ -162,7 +251,7 @@ func (c *WispClient) acquireSession(ctx context.Context) (*wispSession, error) {
 			if s.url == targetURL && !s.isClosed() {
 				s.cancelIdleTimer()
 				c.mu.Unlock()
-				return s, nil
+				return s, true, nil
 			}
 			c.session = nil
 			go s.shutdown(errors.New("wisp: relay url changed"))
@@ -173,7 +262,7 @@ func (c *WispClient) acquireSession(ctx context.Context) (*wispSession, error) {
 			case <-wait:
 				continue
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, false, ctx.Err()
 			}
 		}
 		wait := make(chan struct{})
@@ -191,9 +280,9 @@ func (c *WispClient) acquireSession(ctx context.Context) (*wispSession, error) {
 		c.mu.Unlock()
 
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return s, nil
+		return s, false, nil
 	}
 }
 

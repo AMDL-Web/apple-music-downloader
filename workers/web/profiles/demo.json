@@ -8,7 +8,7 @@
   "repoUrl": "https://github.com/AMDL-Web/apple-music-downloader",
   "onboarding": "privacy",
   "channels": ["stable", "rc", "main"],
-  "lowPressure": true,
+  "lowPressure": false,
   "wrapperUrl": "https://wrapper-demo.amdl.dev",
   "wisp": {
     "enabled": true,
@@ -16,5 +16,12 @@
     "allowedHosts": ["*.apple.com", "s.mzstatic.com"],
     "allowedOrigins": ["same-origin"]
   },
-  "seedConfig": null
+  "seedConfig": {
+    "schema": 1,
+    "config": {
+      "download": {
+        "max_parallel_downloads": 3
+      }
+    }
+  }
 }
