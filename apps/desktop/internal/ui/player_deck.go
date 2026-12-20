@@ -364,6 +364,13 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			return s.Transform{X: -spatialSlide * easeInQuad(u)}
 		}
 
+		// Keep the top strip draggable across Now Playing without covering
+		// Spatial Stage's own header controls or inheriting head's idle fade.
+		ui.Box().Style(
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
+			s.Height(func() s.Length { return s.Px(header()) }),
+		).DragWindow()
+
 		// Regular split cover + lyrics/queue content (shares persistent top/bottom chrome).
 		deckLayer := ui.Box().
 			Hidden(func() bool { return deckOpacity() == 0 }).

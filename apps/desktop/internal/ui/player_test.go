@@ -483,6 +483,74 @@ func TestNowPlayingBlocksInputToTheCoveredWindow(t *testing.T) {
 	}
 }
 
+func TestNowPlayingTopBarDragsWindow(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenHome
+	p := NewPlayback()
+	a.Player = p
+	p.Available.Set(true)
+	p.Begin([]listening.Track{{ID: "101", Title: "Track"}}, listening.Start{})
+	p.Update(listening.Status{ID: "101", Playing: true, Duration: time.Minute, Volume: .4})
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78})
+	tt.Frame()
+	if err := tt.Click(locales.PlayerNow()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	topMid := ui.Point{X: 560, Y: 26}
+	tt.MoveTo(topMid)
+	tt.Frame()
+
+	for _, tc := range []struct {
+		name string
+		pane playerPane
+	}{
+		{"cover", closedPane},
+		{"lyrics", lyricsPane},
+		{"queue", queuePane},
+	} {
+		p.pane.Set(tc.pane)
+		tt.Frame()
+		if !tt.DragRegionAt(topMid) {
+			t.Fatalf("%s view: top bar at %v is not a window drag region", tc.name, topMid)
+		}
+		if tt.DragRegionAt(ui.Point{X: 560, Y: 200}) {
+			t.Fatalf("%s view: body below top bar unexpectedly drags the window", tc.name)
+		}
+		collapse, ok := tt.Find(locales.PlayerCollapse())
+		if !ok {
+			t.Fatalf("%s view: missing collapse button", tc.name)
+		}
+		if tt.DragRegionAt(collapse.Center()) {
+			t.Fatalf("%s view: visible collapse button became a drag region", tc.name)
+		}
+		vol, ok := tt.Find(locales.PlayerVolume())
+		if !ok {
+			t.Fatalf("%s view: missing volume control", tc.name)
+		}
+		if tt.DragRegionAt(vol.Center()) {
+			t.Fatalf("%s view: visible volume control became a drag region", tc.name)
+		}
+	}
+
+	dragsBefore := tt.WindowDrags()
+	tt.PressButton(topMid, 0, 1)
+	tt.ReleaseButton(topMid, 0)
+	if tt.WindowDrags() != dragsBefore+1 {
+		t.Fatalf("WindowDrags = %d, want %d after pressing empty top bar", tt.WindowDrags(), dragsBefore+1)
+	}
+
+	// Staying idle fades the edge controls out while keeping the top strip draggable.
+	tt.Advance(4 * time.Second)
+	if !tt.DragRegionAt(topMid) {
+		t.Fatal("top bar lost window drag region after edge controls faded out")
+	}
+}
+
 func TestPauseDuringPlaybackStartup(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
