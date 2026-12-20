@@ -538,13 +538,66 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 	})
 
 	root.Children(func() {
+		// Defocus and subtly dim the idle 3D dome while EC-3 is not yet active
+		// so the foreground Liquid Glass prompt remains the sole sharp focal
+		// layer, then fade the prompt out before the dome finishes snapping
+		// back into full sharpness (zero double-sharp overlap).
+		promptDepth := a.deckReveal(func() bool { return !ec3Active() }, 260*time.Millisecond, revealEase)
+		promptVisible := ui.NewMemo(func() bool { return !ec3Active() || promptDepth() > 0.01 }).Get
+		promptPhase := func() float32 { return smoothstep(0.32, 1.0, promptDepth()) }
+		scrimOpacity := func() float32 {
+			op := float32(1)
+			if stageOpacity != nil {
+				op = stageOpacity()
+			}
+			return op * smoothstep(0.0, 0.85, promptDepth())
+		}
+		promptOpacity := func() float32 {
+			op := float32(1)
+			if stageOpacity != nil {
+				op = stageOpacity()
+			}
+			return op * promptPhase()
+		}
+		promptBlur := func() float64 {
+			if runtime.GOOS == "js" {
+				return 0
+			}
+			return float64((1 - promptPhase()) * 4)
+		}
+		canvasOpacity := func() float32 {
+			op := float32(1)
+			if stageOpacity != nil {
+				op = stageOpacity()
+			}
+			d := smoothstep(0.0, 0.85, promptDepth())
+			if d <= 0 {
+				return op
+			}
+			dim := float32(0.32)
+			if runtime.GOOS == "js" {
+				dim = 0.48
+			}
+			return op * (1 - dim*d)
+		}
+		canvasBlur := func() float64 {
+			b := float64(0)
+			if stageBlur != nil {
+				b = stageBlur()
+			}
+			if runtime.GOOS != "js" {
+				b += float64(smoothstep(0.0, 0.75, promptDepth())) * 4.5
+			}
+			return b
+		}
+
 		// 1. Full-bleed 3D Acoustic Dome Canvas over AMDL's living albumLight.
 		// LivePose, LiveOpacity, and Blur live directly on canvas (not on a
 		// parent wrapper) so MyGo paints the fading canvas into its layer once
 		// and glides it as a single GPU quad blit per frame.
-		canvas := ui.Box().Key("spatial-canvas").Focusable().Blur(stageBlur).Style(
+		canvas := ui.Box().Key("spatial-canvas").Focusable().Blur(canvasBlur).Style(
 			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-			s.Cursor(s.CursorGrab), ui.LivePose(stagePose), ui.LiveOpacity(stageOpacity),
+			s.Cursor(s.CursorGrab), ui.LivePose(stagePose), ui.LiveOpacity(canvasOpacity),
 		)
 		stage.canvasEl = canvas
 		canvas.Draw(func(paint *ui.Painter, r ui.Rect) {
@@ -727,6 +780,33 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			return true
 		})
 
+		// Subtle radial depth scrim + stage-centered non-EC-3 prompt (absolute
+		// beneath top/bottom chrome so mounting the 16-channel ribbon never
+		// shifts the exiting glass prompt vertically, and controls stay crisp).
+		ui.Show(promptVisible, func() {
+			ui.Box().Key("spatial-prompt-scrim").PassThrough(true).AccessHidden(true).Style(
+				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+				ui.LiveOpacity(scrimOpacity),
+			).Draw(func(paint *ui.Painter, r ui.Rect) {
+				paint.FillRadialGradient(r, ui.RadialGradient{
+					Center: ui.Point{X: 0.5, Y: 0.5},
+					Radius: max(r.W, r.H) * 0.48,
+					Stops: []ui.GradientStop{
+						{At: 0, Color: s.RGBA(10, 12, 18, 0.24)},
+						{At: 0.65, Color: s.RGBA(10, 12, 18, 0.09)},
+						{At: 1, Color: s.RGBA(10, 12, 18, 0)},
+					},
+				}, 0)
+			})
+			ui.Box().Key("spatial-prompt-overlay").PassThrough(ec3Active).IgnoreInput(ec3Active).AccessHidden(ec3Active).
+				Blur(promptBlur).Style(
+				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+				s.Align(s.Center), s.Justify(s.Center), ui.LiveOpacity(promptOpacity),
+			).Children(func() {
+				a.spatialNonEC3Prompt(ec3Active, hasAtmos)
+			})
+		})
+
 		// spatialEdgeChrome synchronizes Spatial Stage's own top and bottom bars
 		// with nowPlaying's persistent Collapse/Volume (start=.48, rise=-10) and
 		// Pane Switcher (start=.60, rise=+10) so closing or expanding the modal
@@ -803,12 +883,9 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			})
 		})
 
-		// 3. Center Overlay (shown only when current track is NOT playing EC-3 JOC).
-		ui.Box().PassThrough(ec3Active).Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), ui.LiveOpacity(stageOpacity)).Children(func() {
-			ui.Show(func() bool { return !ec3Active() }, func() {
-				a.spatialNonEC3Prompt(hasAtmos)
-			})
-		})
+		// 3. Open middle spacer keeping topChrome and bottomChrome pinned to
+		// the stage edges while allowing clicks to reach the canvas/overlay.
+		ui.Spacer().PassThrough(true)
 
 		// 4. Serene Bottom Dock: Slim 16-Channel Toggle Ribbon + Calm 60px Controls Row
 		// (exits in exact deckPart(.60, +10) lockstep with the persistent Pane Switcher).
@@ -845,21 +922,57 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 	})
 }
 
-func (a *App) spatialNonEC3Prompt(hasAtmos func() bool) {
+func (a *App) spatialNonEC3Prompt(ec3Active, hasAtmos func() bool) {
 	p := a.Player
 	switching := func() bool { return p.SwitchingStream.Get() != "" }
-	ui.Column().Style(s.Align(s.Center), s.Gap(14), s.Padding(0, 32)).Children(func() {
-		ui.Icon(icSpatial).Style(s.FontSize(34), s.TextColor(spatialGold.Alpha(0.88)))
-		ui.Text(func() string {
-			if p.streamsLoading.Get() || switching() {
-				return locales.PlayerSpatialLoading()
-			}
-			if hasAtmos() {
-				return locales.PlayerSpatialSwitchPrompt()
-			}
-			return locales.PlayerSpatialUnavailable()
-		}).Style(s.FontSize(14), s.TextColor(deckWhite.Alpha(0.88)), s.SingleLine(true))
-		ui.Show(func() bool { return hasAtmos() && !switching() }, func() {
+	loading := func() bool { return p.streamsLoading.Get() || switching() }
+	// Freeze shape and text once EC-3 becomes active so the exiting glass
+	// surface fades out cleanly instead of morphing on its final frames.
+	var lastAction bool
+	var lastCopy string
+	showAction := ui.NewMemo(func() bool {
+		if ec3Active() {
+			return lastAction
+		}
+		lastAction = hasAtmos() && !loading()
+		return lastAction
+	}).Get
+	promptText := func() string {
+		if ec3Active() && lastCopy != "" {
+			return lastCopy
+		}
+		switch {
+		case loading():
+			lastCopy = locales.PlayerSpatialLoading()
+		case hasAtmos():
+			lastCopy = locales.PlayerSpatialSwitchPrompt()
+		default:
+			lastCopy = locales.PlayerSpatialUnavailable()
+		}
+		return lastCopy
+	}
+	ui.Show(func() bool { return !showAction() }, func() {
+		pill := ui.Row().Key("spatial-prompt-pill").Style(
+			s.Align(s.Center), s.Justify(s.Center), s.Gap(9),
+			s.Height(42), s.Padding(0, 18), s.Radius(21),
+			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
+			s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.RGBA(0, 0, 0, 0.36)}),
+		).Material(deckPopoverGlass)
+		pill.Children(func() {
+			ui.Icon(icSpatial).Style(s.FontSize(17), s.TextColor(spatialGold))
+			ui.Text(promptText).Style(s.FontSize(13.5), s.FontWeight(550), s.TextColor(deckWhite.Alpha(0.92)), s.SingleLine(true))
+		})
+	})
+	ui.Show(showAction, func() {
+		card := ui.Column().Key("spatial-prompt-card").Style(
+			s.Align(s.Center), s.Gap(12),
+			s.Padding(20, 26), s.Radius(18),
+			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
+			s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.38)}),
+		).Material(deckPopoverGlass)
+		card.Children(func() {
+			ui.Icon(icSpatial).Style(s.FontSize(26), s.TextColor(spatialGold.Alpha(0.94)))
+			ui.Text(promptText).Style(s.FontSize(13.5), s.FontWeight(550), s.TextColor(deckWhite.Alpha(0.92)), s.SingleLine(true))
 			btn := ui.ButtonBase().Key("spatial-switch-atmos").Label(locales.PlayerSpatialSwitchAction()).
 				Disabled(switching).
 				OnClick(func() {
@@ -871,7 +984,7 @@ func (a *App) spatialNonEC3Prompt(hasAtmos func() bool) {
 					}
 				}).
 				Style(
-					s.Height(34), s.Padding(0, 18), s.Radius(17),
+					s.Height(32), s.Padding(0, 16), s.Radius(16),
 					s.Background(deckWhite.Alpha(0.94)), s.Align(s.Center), s.Justify(s.Center),
 					s.Cursor(s.CursorPointer), s.Hover(s.Opacity(0.90)), s.Pressed(s.Scale(0.97)),
 					s.Disabled(s.Opacity(0.55)), ui.Animate(deckTouch),
