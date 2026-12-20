@@ -26,6 +26,10 @@ func TestFormatArtworkURL(t *testing.T) {
 	for _, tt := range []struct{ format, size, want string }{
 		{"jpg", "1400x1400", "https://is1-ssl.mzstatic.com/image/thumb/foo/1400x1400bb.jpg"},
 		{"png", "600x600", "https://is1-ssl.mzstatic.com/image/thumb/foo/600x600bb.png"},
+		{"jpg-100", "5000x5000", "https://is1-ssl.mzstatic.com/image/thumb/foo/5000x5000bb-100.jpg"},
+		{"jpg-100", config.CoverSizeOriginal, "https://is1-ssl.mzstatic.com/image/thumb/foo/0x0ss-100.jpg"},
+		{"png", config.CoverSizeOriginal, "https://is1-ssl.mzstatic.com/image/thumb/foo/0x0ss.png"},
+		{"jpg", config.CoverSizeOriginal, "https://is1-ssl.mzstatic.com/image/thumb/foo/0x0ss.jpg"},
 	} {
 		if got := formatArtworkURL(raw, tt.format, tt.size); got != tt.want {
 			t.Errorf("formatArtworkURL(%q, %q) = %q, want %q", tt.format, tt.size, got, tt.want)
@@ -66,6 +70,8 @@ func TestCoverSizeFallbacksNeverUpgradeAbovePreferred(t *testing.T) {
 		preferred string
 		want      []string
 	}{
+		{"original", []string{"original", "5000x5000", "3000x3000", "1400x1400", "600x600", "300x300"}},
+		{"0x0ss", []string{"original", "5000x5000", "3000x3000", "1400x1400", "600x600", "300x300"}},
 		{"5000x5000", []string{"5000x5000", "3000x3000", "1400x1400", "600x600", "300x300"}},
 		{"1400x1400", []string{"1400x1400", "600x600", "300x300"}},
 		{"1000x1000", []string{"1000x1000", "600x600", "300x300"}},

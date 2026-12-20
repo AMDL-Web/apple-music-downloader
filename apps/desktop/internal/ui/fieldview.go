@@ -13,6 +13,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/config"
 )
 
 // fieldEdit is what Settings remembers about the fields between frames.
@@ -378,7 +379,7 @@ func (a *App) flacPNGWarningBanner(fieldKey string) {
 		if effectiveFmt == "" {
 			effectiveFmt = valueText(a.configVal("download.cover_format"))
 		}
-		if !strings.EqualFold(effectiveFmt, "png") {
+		if !strings.EqualFold(effectiveFmt, "png") && !strings.EqualFold(effectiveFmt, config.CoverFormatJPG100) {
 			return false
 		}
 		if embed, ok := a.configVal("download.embed_cover").(bool); ok && !embed {

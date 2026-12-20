@@ -289,16 +289,23 @@ var configFields = []configField{
 
 	{key: "download.cover_size", section: "lyrics_artwork", group: "Artwork", kind: fieldSelect, labelFn: locales.FieldCoverSizeLabel,
 		options: []option{
+			{value: config.CoverSizeOriginal, labelFn: locales.FieldOptCoverSizeOriginal},
 			{value: "5000x5000", label: "5000 px"}, {value: "3000x3000", label: "3000 px"}, {value: "1400x1400", label: "1400 px"},
 			{value: "600x600", label: "600 px"}, {value: "300x300", label: "300 px"},
 		}, custom: true, normalize: config.NormalizeCoverSize, formatCustom: formatCustomCoverSize, unit: "px",
 		hintFn: locales.FieldCoverSizeHint, placeholder: "2000 / 1200×800"},
 	{key: "download.cover_format", section: "lyrics_artwork", group: "Artwork", kind: fieldSelect, labelFn: locales.FieldCoverFormatLabel,
-		options: []option{{value: "jpg", label: "JPEG (.jpg)"}, {value: "jpeg", label: "JPEG (.jpeg)"}, {value: "png", label: "PNG (.png)"}}},
+		options: []option{
+			{value: "jpg", label: "JPEG (.jpg)"},
+			{value: config.CoverFormatJPG100, label: "JPEG 100% (.jpg)"},
+			{value: "jpeg", label: "JPEG (.jpeg)"},
+			{value: "png", label: "PNG (.png)"},
+		}},
 	{key: "download.embed_cover", section: "lyrics_artwork", group: "Artwork", kind: fieldSwitch, labelFn: locales.FieldEmbedCoverLabel},
 	{key: "download.embed_cover_size", section: "lyrics_artwork", group: "Artwork", kind: fieldSelect, labelFn: locales.FieldEmbedCoverSizeLabel,
 		options: []option{
 			{value: "", labelFn: locales.FieldOptSameAsCover},
+			{value: config.CoverSizeOriginal, labelFn: locales.FieldOptCoverSizeOriginal},
 			{value: "5000x5000", label: "5000 px"}, {value: "3000x3000", label: "3000 px"}, {value: "1400x1400", label: "1400 px"},
 			{value: "600x600", label: "600 px"}, {value: "300x300", label: "300 px"},
 		}, custom: true, normalize: config.NormalizeCoverSize, formatCustom: formatCustomCoverSize, unit: "px",
@@ -306,7 +313,10 @@ var configFields = []configField{
 	{key: "download.embed_cover_format", section: "lyrics_artwork", group: "Artwork", kind: fieldSelect, labelFn: locales.FieldEmbedCoverFormatLabel,
 		options: []option{
 			{value: "", labelFn: locales.FieldOptSameAsCover},
-			{value: "jpg", label: "JPEG (.jpg)"}, {value: "jpeg", label: "JPEG (.jpeg)"}, {value: "png", label: "PNG (.png)"},
+			{value: "jpg", label: "JPEG (.jpg)"},
+			{value: config.CoverFormatJPG100, label: "JPEG 100% (.jpg)"},
+			{value: "jpeg", label: "JPEG (.jpeg)"},
+			{value: "png", label: "PNG (.png)"},
 		}},
 	{key: "download.save_album_cover", section: "lyrics_artwork", group: "CoverFiles", kind: fieldSwitch, labelFn: locales.FieldSaveAlbumCoverLabel},
 	{key: "download.save_artist_cover", section: "lyrics_artwork", group: "CoverFiles", kind: fieldSwitch, labelFn: locales.FieldSaveArtistCoverLabel},

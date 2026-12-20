@@ -8605,6 +8605,18 @@ func (msgs Messages) FieldOptSameAsCover() string {
 	return Catalog.Format(msgs.locale, "fieldOptSameAsCover", nil)
 }
 
+// FieldOptCoverSizeOriginal says "Original"
+// in the language the app shows.
+func FieldOptCoverSizeOriginal() string {
+	return Catalog.Say("fieldOptCoverSizeOriginal", nil)
+}
+
+// FieldOptCoverSizeOriginal says "Original"
+// in the language of msgs.
+func (msgs Messages) FieldOptCoverSizeOriginal() string {
+	return Catalog.Format(msgs.locale, "fieldOptCoverSizeOriginal", nil)
+}
+
 // FieldSaveAlbumCoverLabel says "Album cover"
 // in the language the app shows.
 func FieldSaveAlbumCoverLabel() string {
@@ -14353,13 +14365,13 @@ func (msgs Messages) FieldOptLosslessFLAC() string {
 	return Catalog.Format(msgs.locale, "fieldOptLosslessFLAC", nil)
 }
 
-// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; large PNGs are skipped."
+// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; oversized covers are skipped."
 // in the language the app shows.
 func FieldFLACPNGWarning() string {
 	return Catalog.Say("fieldFLACPNGWarning", nil)
 }
 
-// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; large PNGs are skipped."
+// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; oversized covers are skipped."
 // in the language of msgs.
 func (msgs Messages) FieldFLACPNGWarning() string {
 	return Catalog.Format(msgs.locale, "fieldFLACPNGWarning", nil)

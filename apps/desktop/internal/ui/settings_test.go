@@ -958,6 +958,26 @@ func TestSettingsFLACMigrationPromptAndCoverSwitch(t *testing.T) {
 	if tt.HasText("Use JPEG") {
 		t.Fatalf("FLAC+PNG warning should clear after switching embedded cover format to jpg: %q", tt.Texts())
 	}
+	// FLAC + jpg-100 also triggers the 16 MiB warning and clears on Use JPEG.
+	setAndWait("download.embed_cover_format", "")
+	setAndWait("download.cover_format", "jpg-100")
+	tt.Advance(300 * time.Millisecond)
+	if !tt.HasText("Use JPEG") {
+		t.Fatalf("expected FLAC+jpg-100 warning to appear: %q", tt.Texts())
+	}
+	if err := tt.Click("Use JPEG"); err != nil {
+		t.Fatalf("click Use JPEG for jpg-100: %v", err)
+	}
+	tt.Frame()
+	until(func() bool {
+		return len(a.Store.Config.Saving) == 0 &&
+			valueText(a.Store.Config.Value("download.embed_cover_format")) == "jpg"
+	})
+	tt.Frame()
+	if got := valueText(a.Store.Config.Value("download.cover_format")); got != "jpg-100" {
+		t.Fatalf("download.cover_format = %q, want jpg-100 preserved", got)
+	}
+	setAndWait("download.cover_format", "png")
 	if !tt.HasText("Open migration guide") {
 		t.Fatalf("migration prompt should remain visible after switching cover format: %q", tt.Texts())
 	}
@@ -1802,6 +1822,17 @@ func TestSettingsCoverRowsFollowOutputs(t *testing.T) {
 		}
 		last = sw
 	}
+	tt.ClickAt(control(ui.RolePopUpButton, locales.FieldCoverSizeLabel()).Center())
+	tt.Frame()
+	change(locales.FieldOptCoverSizeOriginal(), "download.cover_size", "original")
+	if node, ok := tt.AccessByRole(ui.RoleComboBox, locales.FieldCoverSizeLabel()); !ok || node.Value != locales.FieldOptCoverSizeOriginal() {
+		t.Fatalf("original cover_size display = %+v (ok=%v), want %q", node, ok, locales.FieldOptCoverSizeOriginal())
+	}
+	if err := tt.Click(locales.FieldCoverFormatLabel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	change("JPEG 100% (.jpg)", "download.cover_format", "jpg-100")
 	if err := tt.Click(locales.FieldEmbedCoverFormatLabel()); err != nil {
 		t.Fatal(err)
 	}
