@@ -17,6 +17,7 @@ import (
 
 	"amdl/internal/browsernet"
 	"amdl/internal/playerrpc"
+	"amdl/internal/wrapper"
 )
 
 type onlineSource struct {
@@ -27,8 +28,7 @@ type onlineSource struct {
 type playbackOwner struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
-	scope      playback.Scope
-	account    *amcore.PlaybackAccount
+	binding    *wrapper.PlaybackBinding
 	edge       *cdnhttp.EdgeTransport
 	httpClient *http.Client
 }
@@ -61,46 +61,23 @@ func (s *Service) recheckAccount() {
 	o.Lock()
 	defer o.Unlock()
 	for id, owner := range o.owners {
-		got, _ := s.cfg.Pool.LocalPlaybackAccountFor(id, "")
-		if owner.ctx.Err() != nil || got != id {
+		if owner.ctx.Err() != nil {
+			o.revokeOwnerLocked(id)
+			continue
+		}
+		var sel wrapper.PlaybackSelection
+		if owner.binding.IsRemote() {
+			sel = s.cfg.Pool.SelectPlayback("", owner.binding.Scope().Storefront)
+		} else {
+			sel = s.cfg.Pool.SelectPlayback(id, "")
+		}
+		if !owner.binding.Matches(sel) {
 			o.revokeOwnerLocked(id)
 		}
 	}
 }
 
-func (s *Service) selectAccount(account, storefront string) (*playbackOwner, error) {
-	if s.cfg.Pool == nil {
-		return nil, nil
-	}
-	o := &s.online
-	o.Lock()
-	defer o.Unlock()
-	if err := s.ctx.Err(); err != nil {
-		return nil, err
-	}
-	id, _ := s.cfg.Pool.LocalPlaybackAccountFor(account, storefront)
-	if id == "" {
-		return nil, nil
-	}
-	if owner := o.owners[id]; owner != nil {
-		if owner.ctx.Err() == nil {
-			return owner, nil
-		}
-		o.revokeOwnerLocked(id)
-	}
-	mgr := s.cfg.Pool.Manager()
-	if mgr == nil {
-		return nil, nil
-	}
-	bound, err := mgr.BindPlayback(id)
-	if err != nil {
-		return nil, err
-	}
-	info, err := bound.Info()
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithCancel(bound.Lifetime())
+func (s *Service) newOwnerHTTPClient() (*cdnhttp.EdgeTransport, *http.Client) {
 	var edge *cdnhttp.EdgeTransport
 	hc := &http.Client{Timeout: 30 * time.Second}
 	if ct := browsernet.ControlTransport(8); ct != nil {
@@ -109,47 +86,61 @@ func (s *Service) selectAccount(account, storefront string) (*playbackOwner, err
 		edge = s.cfg.NewPlaybackTransport()
 		hc.Transport = edge
 	}
+	return edge, hc
+}
+
+func (s *Service) selectAccount(ctx context.Context, account, storefront string) (*playbackOwner, string, error) {
+	if s.cfg.Pool == nil {
+		return nil, "", nil
+	}
+	s.cfg.Pool.PreparePlayback(ctx, account, storefront)
+
+	o := &s.online
+	o.Lock()
+	defer o.Unlock()
+	if err := s.ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	sel := s.cfg.Pool.SelectPlayback(account, storefront)
+	if !sel.Valid() {
+		return nil, "", nil
+	}
+	if owner := o.owners[sel.AccountID]; owner != nil {
+		if owner.ctx.Err() == nil && owner.binding.Matches(sel) {
+			return owner, sel.Storefront, nil
+		}
+		o.revokeOwnerLocked(sel.AccountID)
+	}
+	bound, err := s.cfg.Pool.BindSelection(sel)
+	if err != nil || bound == nil {
+		return nil, "", err
+	}
+	ownerCtx, cancel := context.WithCancel(bound.Lifetime())
+	edge, hc := s.newOwnerHTTPClient()
 	owner := &playbackOwner{
-		ctx:        ctx,
+		ctx:        ownerCtx,
 		cancel:     cancel,
-		account:    bound,
+		binding:    bound,
 		edge:       edge,
 		httpClient: hc,
-		scope:      playback.Scope{AccountID: id, Storefront: info.Region},
 	}
 	if o.owners == nil {
 		o.owners = map[string]*playbackOwner{}
 	}
-	o.owners[id] = owner
-	context.AfterFunc(ctx, s.recheckAccount)
-	if got, _ := s.cfg.Pool.LocalPlaybackAccountFor(id, ""); got != id || owner.ctx.Err() != nil {
-		o.revokeOwnerLocked(id)
-		return nil, errors.New("webplayer: playback account changed")
+	o.owners[sel.AccountID] = owner
+	context.AfterFunc(ownerCtx, s.recheckAccount)
+	if cur := s.cfg.Pool.SelectPlayback(account, storefront); !bound.Matches(cur) || owner.ctx.Err() != nil {
+		o.revokeOwnerLocked(sel.AccountID)
+		return nil, "", errors.New("webplayer: playback account changed")
 	}
-	return owner, nil
+	return owner, sel.Storefront, nil
 }
 
-func (owner *playbackOwner) streamOptions(songID string) playback.EnhancedSelectOptions {
-	return playback.EnhancedSelectOptions{
-		SongID:     songID,
-		HTTPClient: owner.httpClient,
-		DeviceManifest: func(callCtx context.Context) (string, error) {
-			return owner.account.M3U8(callCtx, songID)
-		},
-		InvalidateDeviceManifest: func(callCtx context.Context) {
-			owner.account.InvalidateM3U8(callCtx, songID)
-		},
-		WebPlaybackFallback: func(callCtx context.Context) ([]hls.AudioVariant, error) {
-			return owner.account.WebPlaybackVariants(callCtx, songID)
-		},
-	}
-}
-
-func (s *Service) audioHints(owner *playbackOwner, songID string) playback.AudioHints {
+func (s *Service) audioHints(storefront, songID string) playback.AudioHints {
 	if s.cfg.Hints == nil {
 		return playback.AudioHints{}
 	}
-	hints, _ := s.cfg.Hints.Lookup(owner.scope.Storefront, songID)
+	hints, _ := s.cfg.Hints.Lookup(storefront, songID)
 	return hints
 }
 
@@ -159,14 +150,14 @@ func streamRequest(req playerrpc.ResolveRequest) playback.StreamRequest {
 	}
 }
 
-func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songID string, req playerrpc.ResolveRequest) (playerrpc.ResolveResult, error) {
-	hints := s.audioHints(owner, songID)
+func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, storefront, songID string, req playerrpc.ResolveRequest) (playerrpc.ResolveResult, error) {
+	hints := s.audioHints(storefront, songID)
 	if req.Refresh {
-		owner.account.InvalidateM3U8(ctx, songID)
+		owner.binding.InvalidateM3U8(ctx, songID)
 	}
 
 	quality := streamRequest(req)
-	chosen, selection, err := quality.Select(ctx, hints, owner.streamOptions(songID))
+	chosen, selection, err := quality.Select(ctx, hints, owner.binding.StreamOptions(songID, owner.httpClient))
 	if err != nil {
 		return playerrpc.ResolveResult{}, classifyOnlineError(err)
 	}
@@ -176,7 +167,7 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songI
 	if len(keyURIs) == 0 {
 		keyURIs = chosen.Media.Keys
 	}
-	keys, err := fetchFairPlayKeys(ctx, owner.account, songID, keyURIs, req.Refresh)
+	keys, err := fetchFairPlayKeys(ctx, owner.binding, songID, keyURIs, req.Refresh)
 	if err != nil {
 		return playerrpc.ResolveResult{}, classifyOnlineError(err)
 	}
@@ -226,7 +217,7 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songI
 	}, nil
 }
 
-func fetchFairPlayKeys(ctx context.Context, account *amcore.PlaybackAccount, songID string, uris []string, refresh bool) ([]playerrpc.KeyMaterial, error) {
+func fetchFairPlayKeys(ctx context.Context, binding *wrapper.PlaybackBinding, songID string, uris []string, refresh bool) ([]playerrpc.KeyMaterial, error) {
 	if len(uris) == 0 {
 		return nil, nil
 	}
@@ -238,9 +229,9 @@ func fetchFairPlayKeys(ctx context.Context, account *amcore.PlaybackAccount, son
 		go func(idx int, keyURI string) {
 			defer wg.Done()
 			if refresh {
-				account.InvalidateKey(keyURI)
+				binding.InvalidateKey(keyURI)
 			}
-			k, err := fetchSingleKey(ctx, account, songID, keyURI)
+			k, err := fetchSingleKey(ctx, binding, songID, keyURI)
 			if err != nil {
 				errs[idx] = err
 				return
@@ -261,14 +252,14 @@ func fetchFairPlayKeys(ctx context.Context, account *amcore.PlaybackAccount, son
 	return out, nil
 }
 
-func fetchSingleKey(ctx context.Context, account *amcore.PlaybackAccount, songID, keyURI string) (*fairplay.Key, error) {
+func fetchSingleKey(ctx context.Context, binding *wrapper.PlaybackBinding, songID, keyURI string) (*fairplay.Key, error) {
 	reqAdam := songID
 	if keyURI == hls.PrefetchKey {
 		reqAdam = amcore.PrefetchAdamID
 	}
-	k, err := account.Key(ctx, reqAdam, keyURI)
+	k, err := binding.Key(ctx, reqAdam, keyURI)
 	if err == nil || reqAdam != amcore.PrefetchAdamID || ctx.Err() != nil {
 		return k, err
 	}
-	return account.Key(ctx, songID, keyURI)
+	return binding.Key(ctx, songID, keyURI)
 }

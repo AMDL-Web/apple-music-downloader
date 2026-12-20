@@ -21,11 +21,14 @@ func (l *Library) record(b *binding, owner *playbackOwner, e playerstate.Activit
 func (owner *playbackOwner) forward(ctx context.Context, l *Library, events <-chan playerstate.Activity) {
 	// Session.Reporter shares the streaming lifetime. History needs a
 	// shorter, revocable lifetime even while the same song keeps playing.
-	r := owner.account.Reporter(ctx, nil, func(error) {
+	r := owner.binding.Reporter(ctx, nil, func(error) {
 		if l.Log != nil && ctx.Err() == nil {
 			l.Log.Warn("player history unavailable", "stage", "report")
 		}
 	})
+	if r == nil {
+		return
+	}
 	activity.Forward(r, events, historyEvent)
 }
 

@@ -39,8 +39,8 @@ func (s *Service) RecordActivity(ctx context.Context, e playerrpc.ActivityEvent)
 	if e.SongID == "" {
 		return ErrInvalidSongID
 	}
-	owner, err := s.selectAccount(e.Account, e.Storefront)
-	if err != nil || owner == nil {
+	owner, _, err := s.selectAccount(ctx, e.Account, e.Storefront)
+	if err != nil || owner == nil || !owner.binding.SupportsActivity() {
 		return err
 	}
 	s.histMu.Lock()
@@ -81,11 +81,14 @@ func (s *Service) startHistoryLocked(owner *playbackOwner) {
 	go func() {
 		defer close(h.done)
 		defer cancel()
-		r := owner.account.Reporter(ctx, browsernet.ControlOrDefaultRoundTripper(), func(error) {
+		r := owner.binding.Reporter(ctx, browsernet.ControlOrDefaultRoundTripper(), func(error) {
 			if s.cfg.Logger != nil && ctx.Err() == nil {
 				s.cfg.Logger.Warn("webplayer history unavailable", "stage", "report")
 			}
 		})
+		if r == nil {
+			return
+		}
 		activity.Forward(r, h.events, historyEvent)
 	}()
 }

@@ -181,16 +181,7 @@ func probeVariants(ctx context.Context, opts playback.EnhancedSelectOptions) (ma
 
 func probeVariant(ctx context.Context, opts playback.EnhancedSelectOptions, set *playback.EnhancedVariants, codec string, limits hls.SelectOptions) (hls.AudioVariant, error) {
 	v, err := hls.SelectAudioVariant(set.Variants, codec, limits)
-	if set.Source == "webplayback" {
-		// Legacy HE can succeed after a catalog failure. Resolve AAC against
-		// the cached native sources so that failure still reaches retryValue.
-		if codec == hls.CodecHE {
-			return v, err
-		}
-		if codec != hls.CodecAAC || opts.EnhancedHLS == "" {
-			return hls.AudioVariant{}, hls.ErrCodecNotFound
-		}
-	} else if codec != hls.CodecAAC && codec != hls.CodecHE {
+	if codec != hls.CodecAAC && codec != hls.CodecHE {
 		return v, err
 	}
 	// A device inventory chosen for Hi-Res ALAC is not necessarily the
@@ -200,9 +191,6 @@ func probeVariant(ctx context.Context, opts playback.EnhancedSelectOptions, set 
 		return v, nil
 	}
 	opts.Codec = codec
-	if codec == hls.CodecAAC {
-		opts.WebPlaybackFallback = nil
-	}
 	source, err := playback.ResolveEnhancedVariants(ctx, opts)
 	if err != nil {
 		return hls.AudioVariant{}, err

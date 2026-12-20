@@ -137,7 +137,7 @@ download:
   # - alac: Apple Lossless Audio Codec
   # - aac: Enhanced HLS AAC only; list aac-classic separately for older releases
   # - aac-classic: Classic non-fragmented AAC (.m4p, up to 256 kbps)
-  # - he: High-Efficiency AAC (HE-AAC), including legacy WebPlayback variants
+  # - he: High-Efficiency AAC (HE-AAC)
   # - xhe: Extended High-Efficiency AAC (xHE-AAC / USAC)
   # - aac-binaural: binaural AAC
   # - aac-downmix: Dolby downmix AAC

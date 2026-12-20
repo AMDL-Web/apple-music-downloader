@@ -4,7 +4,10 @@ package listening
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -16,6 +19,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
+	"amdl/internal/config"
 	"amdl/internal/server"
 	"amdl/internal/wrapper"
 	"amdl/internal/wrapper/wrappertest"
@@ -49,8 +53,8 @@ func TestOnlineSessionLivesAcrossQueuesButNotAccountChanges(t *testing.T) {
 	if b.online.owner != nil {
 		t.Fatal("attach bound a login")
 	}
-	owner, err := b.selectAccount(start)
-	if err != nil || owner == nil || owner.scope.AccountID != "first" {
+	owner, err := b.selectAccount(t.Context(), start)
+	if err != nil || owner == nil || owner.binding.Scope().AccountID != "first" {
 		t.Fatalf("first login: %v", err)
 	}
 	if opened.Load() != 0 || owner.session != nil {
@@ -73,7 +77,7 @@ func TestOnlineSessionLivesAcrossQueuesButNotAccountChanges(t *testing.T) {
 		t.Fatalf("opened %d transports", opened.Load())
 	}
 	cancel()
-	again, err := b.selectAccount(start)
+	again, err := b.selectAccount(t.Context(), start)
 	if err != nil || again != owner {
 		t.Fatalf("queue switch discarded the login: %v", err)
 	}
@@ -90,8 +94,8 @@ func TestOnlineSessionLivesAcrossQueuesButNotAccountChanges(t *testing.T) {
 	if opened.Load() != 1 {
 		t.Fatal("rebinding started without a play request")
 	}
-	second, err := b.selectAccount(start)
-	if err != nil || second == nil || second.scope.AccountID != "second" {
+	second, err := b.selectAccount(t.Context(), start)
+	if err != nil || second == nil || second.binding.Scope().AccountID != "second" {
 		t.Fatalf("second login: %v", err)
 	}
 	s, err := b.session(t.Context(), second, false)
@@ -102,7 +106,7 @@ func TestOnlineSessionLivesAcrossQueuesButNotAccountChanges(t *testing.T) {
 	if second.ctx.Err() == nil || s.Ready() {
 		t.Fatal("demoted login retained its session")
 	}
-	restored, err := b.selectAccount(start)
+	restored, err := b.selectAccount(t.Context(), start)
 	if err != nil || restored == nil {
 		t.Fatal(err)
 	}
@@ -121,7 +125,7 @@ func TestOnlineSessionLivesAcrossQueuesButNotAccountChanges(t *testing.T) {
 	if s.Ready() {
 		t.Fatal("signed-out session is still ready")
 	}
-	last, err := b.selectAccount(start)
+	last, err := b.selectAccount(t.Context(), start)
 	if err != nil || last == nil {
 		t.Fatal(err)
 	}
@@ -133,7 +137,7 @@ func TestOnlineSessionLivesAcrossQueuesButNotAccountChanges(t *testing.T) {
 	if s.Ready() || last.ctx.Err() == nil {
 		t.Fatal("backend restart left session open")
 	}
-	if _, err := b.selectAccount(start); !errors.Is(err, context.Canceled) {
+	if _, err := b.selectAccount(t.Context(), start); !errors.Is(err, context.Canceled) {
 		t.Fatalf("detached backend rebound: %v", err)
 	}
 }
@@ -144,7 +148,7 @@ func TestOnlineSessionHonorsDiskOptOutAcrossQueues(t *testing.T) {
 	start := Start{Cache: t.TempDir()}
 	open := func() *amsdk.Session {
 		t.Helper()
-		owner, err := b.selectAccount(start)
+		owner, err := b.selectAccount(t.Context(), start)
 		if err != nil || owner == nil {
 			t.Fatal(err)
 		}
@@ -180,7 +184,7 @@ func TestOnlineSessionHonorsDiskOptOutAcrossQueues(t *testing.T) {
 func TestOnlineDetachFencesFirstOpen(t *testing.T) {
 	t.Parallel()
 	lib, b, detach, _ := offlineLibrary(t)
-	owner, err := b.selectAccount(Start{})
+	owner, err := b.selectAccount(t.Context(), Start{})
 	if err != nil || owner == nil {
 		t.Fatal(err)
 	}
@@ -215,7 +219,7 @@ func TestOnlineCacheOptOutDuringQueue(t *testing.T) {
 	t.Parallel()
 	lib, b, _, opened := offlineLibrary(t)
 	start := Start{Cache: t.TempDir()}
-	owner, err := b.selectAccount(start)
+	owner, err := b.selectAccount(t.Context(), start)
 	if err != nil || owner == nil {
 		t.Fatal(err)
 	}
@@ -270,15 +274,15 @@ func TestOnlineSessionFollowsStorefrontAndAccount(t *testing.T) {
 	b := l.b
 
 	// Default CN is active first.
-	cnOwner, err := b.selectAccount(Start{Cache: t.TempDir()})
-	if err != nil || cnOwner == nil || cnOwner.scope.AccountID != "cn-default" {
+	cnOwner, err := b.selectAccount(t.Context(), Start{Cache: t.TempDir()})
+	if err != nil || cnOwner == nil || cnOwner.binding.Scope().AccountID != "cn-default" {
 		t.Fatalf("default owner = %+v, err=%v", cnOwner, err)
 	}
 
 	// Playing a JP album selects the JP account without disabling CN.
 	jpStart := Start{Cache: t.TempDir(), Storefront: "jp"}
-	jpOwner, err := b.selectAccount(jpStart)
-	if err != nil || jpOwner == nil || jpOwner.scope.AccountID != "jp-library" || jpOwner.scope.Storefront != "jp" {
+	jpOwner, err := b.selectAccount(t.Context(), jpStart)
+	if err != nil || jpOwner == nil || jpOwner.binding.Scope().AccountID != "jp-library" || jpOwner.binding.Scope().Storefront != "jp" {
 		t.Fatalf("jp owner = %+v, err=%v", jpOwner, err)
 	}
 	jpSess, err := b.session(t.Context(), jpOwner, false)
@@ -296,18 +300,100 @@ func TestOnlineSessionFollowsStorefrontAndAccount(t *testing.T) {
 		t.Fatal("re-enabling cn default account interrupted jp playback")
 	}
 
-	// Stream inventory lookup for the active JP track reuses the JP account without closing jpSess.
-	streamAcct, streamSF, _, err := b.selectStreamAccount(Track{ID: "123456", Storefront: "jp"})
-	if err != nil || streamAcct != jpOwner.account || streamSF != "jp" {
-		t.Fatalf("stream account = %v (%q), err=%v", streamAcct, streamSF, err)
+	// Stream inventory lookup for the active JP track reuses the JP binding without closing jpSess.
+	streamBinding, _, err := b.selectStreamBinding(t.Context(), Track{ID: "123456", Storefront: "jp"})
+	if err != nil || streamBinding != jpOwner.binding || streamBinding.Scope().Storefront != "jp" {
+		t.Fatalf("stream binding = %v, err=%v", streamBinding, err)
 	}
 	if !jpSess.Ready() {
-		t.Fatal("selectStreamAccount closed the active playback session")
+		t.Fatal("selectStreamBinding closed the active playback session")
 	}
 
 	// Disabling the JP account itself immediately revokes the JP owner.
 	pool.SetSchedulingExcluded([]string{"jp-library"})
 	if jpOwner.ctx.Err() == nil || jpSess.Ready() {
 		t.Fatal("disabling jp account left jp playback alive")
+	}
+}
+
+func TestRemoteWrapperFallbackAndLocalTakeover(t *testing.T) {
+	t.Parallel()
+	pool, err := wrapper.Open(t.TempDir(), wrapper.OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: "https://remote.example"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	l := &Library{}
+	detach := sync.OnceFunc(l.Attach(server.LocalLibrary{Pool: pool, Hints: playback.NewHintStore()}))
+	t.Cleanup(detach)
+	b := l.b
+
+	remoteOwner, err := b.selectAccount(t.Context(), Start{Cache: t.TempDir(), Storefront: "jp"})
+	if err != nil || remoteOwner == nil || !remoteOwner.binding.IsRemote() || remoteOwner.binding.Scope().Storefront != "jp" {
+		t.Fatalf("remote owner = %+v, err=%v", remoteOwner, err)
+	}
+	if remoteOwner.binding.FairPlayEngine() == nil {
+		t.Fatal("expected non-nil FairPlayEngine for remote binding")
+	}
+	sess, err := b.session(t.Context(), remoteOwner, false)
+	if err != nil || !sess.Ready() {
+		t.Fatalf("remote session = %v, err=%v", sess, err)
+	}
+
+	streamBinding, _, err := b.selectStreamBinding(t.Context(), Track{ID: "123456", Storefront: "jp"})
+	if err != nil || streamBinding != remoteOwner.binding || streamBinding.Scope().Storefront != "jp" {
+		t.Fatalf("remote stream binding = %v, err=%v", streamBinding, err)
+	}
+
+	// Disabling the remote wrapper immediately revokes the owner and session.
+	if err := pool.ConfigureRemote(config.WrapperConfig{Enabled: false, Address: "https://remote.example"}); err != nil {
+		t.Fatal(err)
+	}
+	if remoteOwner.ctx.Err() == nil || sess.Ready() {
+		t.Fatal("disabling remote wrapper left remote playback alive")
+	}
+}
+
+func TestHybridPlaybackRoutesCoveredStorefrontToRemote(t *testing.T) {
+	t.Parallel()
+	rw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0, "msg": "SUCCESS",
+			"data": map[string]any{"ready": true, "regions": []string{"jp"}},
+		})
+	}))
+	defer rw.Close()
+
+	dir := t.TempDir()
+	wrappertest.SeedAccount(t, dir, "cn-default", "cn@example.test", "143465-1,31", "10001", "")
+	pool, err := wrapper.Open(dir, wrapper.OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: rw.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	l := &Library{}
+	detach := sync.OnceFunc(l.Attach(server.LocalLibrary{Pool: pool, Hints: playback.NewHintStore()}))
+	t.Cleanup(detach)
+	b := l.b
+
+	jpOwner, err := b.selectAccount(t.Context(), Start{Cache: t.TempDir(), Storefront: "jp"})
+	if err != nil || jpOwner == nil || !jpOwner.binding.IsRemote() || jpOwner.binding.Scope().Storefront != "jp" {
+		t.Fatalf("hybrid jp owner = %+v, err=%v", jpOwner, err)
+	}
+	cnOwner, err := b.selectAccount(t.Context(), Start{Cache: t.TempDir(), Storefront: "cn"})
+	if err != nil || cnOwner == nil || cnOwner.binding.IsRemote() || cnOwner.binding.Scope().AccountID != "cn-default" {
+		t.Fatalf("hybrid cn owner = %+v, err=%v", cnOwner, err)
 	}
 }

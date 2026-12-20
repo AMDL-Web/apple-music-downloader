@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +24,6 @@ import (
 	"github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/amhelper"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
-	amhls "github.com/SyngUp/amcore-hiro-go/hls"
 	amwrapper "github.com/SyngUp/amcore-hiro-go/wrapper"
 )
 
@@ -156,6 +156,8 @@ type Client struct {
 	remoteProbeMu      sync.Mutex
 	remoteCfg          config.WrapperConfig
 	remote             *amwrapper.Client
+	remoteCtx          context.Context
+	remoteCancel       context.CancelFunc
 	remoteRegions      []string
 	remoteRegionsKnown bool
 	remoteProbeAt      time.Time
@@ -164,7 +166,6 @@ type Client struct {
 	// Test seams (nil in production, where calls go to c.mgr / time.Now).
 	localAccountsFn         func() []amcore.AccountInfo
 	nativeM3U8Fn            func(ctx context.Context, adamID string) (string, error)
-	nativeWebPlaybackFn     func(ctx context.Context, adamID string) ([]amhls.AudioVariant, error)
 	nativeClassicDispatchFn func(ctx context.Context, adamID string) (*amcore.ClassicDispatch, error)
 	nativeKeyFn             func(ctx context.Context, adamID, keyURI string) (SampleDecrypter, error)
 	nativeLyricsFn          func(ctx context.Context, adamID string, opts amcore.LyricsOptions) (string, error)
@@ -566,15 +567,25 @@ func (c *Client) ConfigureRemote(cfg config.WrapperConfig) error {
 		nextRemote = rc
 	}
 	c.remoteMu.Lock()
+	oldCancel := c.remoteCancel
 	if c.remote != nil {
 		c.oldRemotes = append(c.oldRemotes, c.remote)
 	}
 	c.remoteCfg = norm
 	c.remote = nextRemote
+	if nextRemote != nil {
+		c.remoteCtx, c.remoteCancel = context.WithCancel(context.Background())
+	} else {
+		c.remoteCtx, c.remoteCancel = nil, nil
+	}
 	c.remoteRegions = nil
 	c.remoteRegionsKnown = false
 	c.remoteProbeAt = time.Time{}
 	c.remoteMu.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
+	c.playbackChanged()
 	return nil
 }
 
@@ -737,12 +748,26 @@ func (c *Client) LocalPlaybackAccount() (string, time.Time) {
 // It also returns the earliest time a higher-priority preferred account can
 // recover from a temporary device-limit cooldown.
 func (c *Client) LocalPlaybackAccountFor(account, storefront string) (string, time.Time) {
+	exactID, _, anyID, _, retry := c.selectLocalPlayback(account, storefront)
+	if exactID != "" {
+		return exactID, retry
+	}
+	if anyID != "" {
+		return anyID, retry
+	}
+	return "", time.Time{}
+}
+
+// selectLocalPlayback evaluates eligible local Hiro logins in priority order
+// and separates an exact account/storefront match from a generic local fallback
+// so SelectPlayback can apply the same storefront precedence as routeRemote.
+func (c *Client) selectLocalPlayback(account, storefront string) (exactID, exactSF, anyID, anySF string, retry time.Time) {
 	if c == nil {
-		return "", time.Time{}
+		return "", "", "", "", time.Time{}
 	}
 	ordered := c.orderedLocalAccounts()
 	if len(ordered) == 0 {
-		return "", time.Time{}
+		return "", "", "", "", time.Time{}
 	}
 	now := c.now()
 	acct := strings.TrimSpace(account)
@@ -756,42 +781,41 @@ func (c *Client) LocalPlaybackAccountFor(account, storefront string) (string, ti
 		}
 	}
 
-	var retry time.Time
 	noteRetry := func(until time.Time) {
 		if !until.IsZero() && (retry.IsZero() || until.Before(retry)) {
 			retry = until
 		}
 	}
-	pick := func(match func(amcore.AccountInfo) bool) (string, bool) {
+	pick := func(match func(amcore.AccountInfo) bool) (string, string, bool) {
 		for _, a := range ordered {
 			if !a.Ready || c.isSchedulingExcluded(a.ID) || !match(a) {
 				continue
 			}
 			state := c.health.State(a.ID)
 			if !state.Degraded(now) {
-				return a.ID, true
+				return a.ID, strings.ToLower(strings.TrimSpace(a.Region)), true
 			}
 			if !state.SessionExpired {
 				noteRetry(state.DeviceLimitUntil)
 			}
 		}
-		return "", false
+		return "", "", false
 	}
 
 	if acct != "" {
-		if id, ok := pick(func(a amcore.AccountInfo) bool { return strings.EqualFold(a.ID, acct) }); ok {
-			return id, retry
+		if id, reg, ok := pick(func(a amcore.AccountInfo) bool { return strings.EqualFold(a.ID, acct) }); ok {
+			return id, reg, id, reg, retry
 		}
 	}
 	if sf != "" {
-		if id, ok := pick(func(a amcore.AccountInfo) bool { return strings.EqualFold(a.Region, sf) }); ok {
-			return id, retry
+		if id, reg, ok := pick(func(a amcore.AccountInfo) bool { return strings.EqualFold(a.Region, sf) }); ok {
+			return id, reg, id, reg, retry
 		}
 	}
-	if id, ok := pick(func(amcore.AccountInfo) bool { return true }); ok {
-		return id, retry
+	if id, reg, ok := pick(func(amcore.AccountInfo) bool { return true }); ok {
+		return "", "", id, reg, retry
 	}
-	return "", time.Time{}
+	return "", "", "", "", retry
 }
 
 func selectorFromContext(ctx context.Context) (sel string, regionOnly bool) {
@@ -1046,15 +1070,49 @@ func (c *Client) UsesRemoteFor(ctx context.Context) bool {
 	return ok
 }
 
+// routeStorefrontRemote applies the single local-vs-remote storefront routing
+// policy shared by download decryption (routeRemote) and online playback
+// (SelectPlayback / PreparePlayback) using cached remote regions:
+//  1. If a ready local Hiro account covers storefront, stay local.
+//  2. Otherwise, if storefront is valid and the remote wrapper covers it,
+//     route directly to the remote wrapper (bypassing unrelated local accounts).
+//  3. With no exact storefront match, prefer any ready local account if
+//     present, else route to the remote wrapper.
+func (c *Client) routeStorefrontRemote(storefront string) (*amwrapper.Client, bool) {
+	_, rc := c.remoteSnapshot()
+	if rc == nil {
+		return nil, false
+	}
+	sf := strings.ToLower(strings.TrimSpace(storefront))
+	if sf != "" && ampapi.ValidStorefront(sf) {
+		if c.HasReadyLocalAccount(sf) {
+			return nil, false
+		}
+		if c.remoteCovers(sf) {
+			return rc, true
+		}
+	}
+	if c.HasReadyLocalAccount("") {
+		return nil, false
+	}
+	return rc, true
+}
+
+func (c *Client) routeStorefrontRemoteWithProbe(ctx context.Context, storefront string) (*amwrapper.Client, bool) {
+	_, rc := c.remoteSnapshot()
+	if rc == nil {
+		return nil, false
+	}
+	sf := strings.ToLower(strings.TrimSpace(storefront))
+	if sf != "" && ampapi.ValidStorefront(sf) && !c.HasReadyLocalAccount(sf) {
+		c.ensureRemoteRegions(ctx)
+	}
+	return c.routeStorefrontRemote(sf)
+}
+
 // routeRemote picks the remote *amwrapper.Client when ctx should be served by
-// the remote wrapper instead of the local Hiro engine.
-//
-// Explicit local logins never change identity. For storefronts:
-//  1. If a ready local Hiro account covers the requested storefront, use local.
-//  2. Otherwise, if the remote wrapper covers that storefront, route directly
-//     to the remote wrapper (bypassing unrelated local accounts).
-//  3. With no exact storefront match, prefer any ready local account if present,
-//     else route to the remote wrapper.
+// the remote wrapper instead of the local Hiro engine. Explicit local logins
+// never change identity; storefront selectors follow routeStorefrontRemote.
 func (c *Client) routeRemote(ctx context.Context) (*amwrapper.Client, bool) {
 	_, rc := c.remoteSnapshot()
 	if rc == nil {
@@ -1072,18 +1130,9 @@ func (c *Client) routeRemote(ctx context.Context) (*amwrapper.Client, bool) {
 				return nil, false
 			}
 		}
-		if c.HasReadyLocalAccount(sel) {
-			return nil, false
-		}
-		c.ensureRemoteRegions(ctx)
-		if c.remoteCovers(sel) {
-			return rc, true
-		}
+		return c.routeStorefrontRemoteWithProbe(ctx, sel)
 	}
-	if c.HasReadyLocalAccount("") {
-		return nil, false
-	}
-	return rc, true
+	return c.routeStorefrontRemote("")
 }
 
 // Manager returns the underlying *amcore.Manager.
@@ -1109,10 +1158,16 @@ func (c *Client) Close() error {
 	}
 	c.remoteMu.Lock()
 	rc := c.remote
+	oldCancel := c.remoteCancel
 	old := c.oldRemotes
 	c.remote = nil
+	c.remoteCtx = nil
+	c.remoteCancel = nil
 	c.oldRemotes = nil
 	c.remoteMu.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
 	if rc != nil {
 		_ = rc.Close()
 	}
@@ -1264,16 +1319,33 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 // remotes. Neither its regions nor its error cooldown belong to the new one.
 func (c *Client) recordRemoteStatus(rc *amwrapper.Client, st amwrapper.Status, err error) bool {
 	c.remoteMu.Lock()
-	defer c.remoteMu.Unlock()
 	if c.remote != rc {
+		c.remoteMu.Unlock()
 		return false
 	}
-	c.remoteRegions = nil
-	if err == nil && st.Ready {
-		c.remoteRegions = append([]string(nil), st.Regions...)
-	}
-	c.remoteRegionsKnown = err == nil
 	c.remoteProbeAt = time.Now()
+	if err != nil {
+		// Transient probe errors (for example, a /status timeout) must not wipe
+		// last confirmed storefront coverage and drop active hybrid playback.
+		c.remoteMu.Unlock()
+		return true
+	}
+	prev := append([]string(nil), c.remoteRegions...)
+	if st.Ready {
+		c.remoteRegions = append([]string(nil), st.Regions...)
+		c.remoteRegionsKnown = true
+	} else {
+		// An unready status clears active coverage for new routing decisions,
+		// while keeping remoteRegionsKnown false so lazy hybrid probes retry
+		// after remoteRegionRetryCooldown without an explicit Status() call.
+		c.remoteRegions = nil
+		c.remoteRegionsKnown = false
+	}
+	changed := !slices.Equal(prev, c.remoteRegions)
+	c.remoteMu.Unlock()
+	if changed {
+		c.playbackChanged()
+	}
 	return true
 }
 
@@ -1534,37 +1606,6 @@ func (c *Client) M3U8(ctx context.Context, adamID string) (string, error) {
 		return "", mapError(err)
 	}
 	return u, nil
-}
-
-// WebPlaybackVariants returns legacy FairPlay HLS AAC media playlist variants
-// (e.g. 30:cbcp256 / 34:cbcp64) for tracks that lack Enhanced HLS master
-// playlists. Remote-only wrapper routes return nil, nil without masking local
-// account errors in hybrid mode.
-func (c *Client) WebPlaybackVariants(ctx context.Context, adamID string) ([]amhls.AudioVariant, error) {
-	if c == nil {
-		return nil, ErrUnavailable
-	}
-	if c.nativeWebPlaybackFn == nil && c.mgr == nil {
-		return nil, nil
-	}
-	if c.nativeWebPlaybackFn == nil {
-		if _, ok := c.routeRemote(ctx); ok {
-			return nil, nil
-		}
-	}
-	var (
-		variants []amhls.AudioVariant
-		err      error
-	)
-	if c.nativeWebPlaybackFn != nil {
-		variants, err = c.nativeWebPlaybackFn(ctx, adamID)
-	} else {
-		variants, err = c.mgr.WebPlaybackVariants(ctx, adamID)
-	}
-	if err != nil {
-		return nil, mapError(err)
-	}
-	return variants, nil
 }
 
 // ClassicDispatch resolves Classic non-fragmented assets (.m4p/.m4v) and their
