@@ -23,6 +23,9 @@ import {
 } from './analyze.mjs';
 import {
   BOT_LOGIN,
+  COMPLEX_GEMINI_MODEL,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_PI_SIMPLE_MODEL,
   INTAKE_OPT_OUT_OPTION_LABEL,
   INTAKE_OPT_OUT_SECTION_HEADING,
   REDACTED_MALICIOUS_COMMENT_BODY,
@@ -49,6 +52,7 @@ import {
   signHmacSha256,
   summarizeProviderError,
   verifyTrustedSessionArtifact,
+  vertexGenerateContent,
 } from './common.mjs';
 import {
   appendClarifyingQuestions,
@@ -85,7 +89,7 @@ import {
 } from './sandbox-guard.mjs';
 import { validateCaseSummarySchema } from './session-store.mjs';
 import { evaluateReviewGate, isAutoIntakePr } from './review-gate.mjs';
-import { runTriage, verifyDeterministicAttackTargets } from './triage.mjs';
+import { resolveAnalyzeTarget, runTriage, verifyDeterministicAttackTargets } from './triage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
@@ -3683,7 +3687,7 @@ test('clarifyingQuestions: removes 2-question quota, runs same-model relevance j
     issueBody: 'Want PNG saved and JPEG embedded.',
     vertexAccessToken: 'tok',
     gcpProjectId: 'proj',
-    model: 'gemini-4-hydrogen',
+    model: 'gemini-helium',
     fetchImpl: async () =>
       new Response(
         JSON.stringify({
@@ -4142,4 +4146,40 @@ test('release baseline: separates formal Latest release from prerelease RCs, sup
     githubRestImpl: async () => ({ ok: false, status: 404, json: null }),
   });
   assert.equal(errFallback, null);
+});
+
+test('Vertex REST defaults to gemini-helium without temperature while Pi Layer 1 simple target stays on gemini-4-hydrogen', async () => {
+  assert.equal(DEFAULT_GEMINI_MODEL, 'gemini-helium');
+  assert.equal(DEFAULT_PI_SIMPLE_MODEL, 'gemini-4-hydrogen');
+  assert.deepEqual(resolveAnalyzeTarget('simple'), {
+    analyzeModel: 'gemini-4-hydrogen',
+    analyzeThinking: 'medium',
+  });
+  assert.deepEqual(resolveAnalyzeTarget('complex'), {
+    analyzeModel: COMPLEX_GEMINI_MODEL,
+    analyzeThinking: 'medium',
+  });
+
+  let capturedUrl = '';
+  let capturedBody = null;
+  const res = await vertexGenerateContent({
+    accessToken: 'tok',
+    projectId: 'proj',
+    systemPrompt: 'sys',
+    userPrompt: 'usr',
+    fetchImpl: async (url, init) => {
+      capturedUrl = String(url);
+      capturedBody = JSON.parse(init.body);
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: '{"ok":true}' }] }, finishReason: 'STOP' }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.match(capturedUrl, /\/publishers\/google\/models\/gemini-helium:generateContent$/);
+  assert.equal('temperature' in capturedBody.generationConfig, false);
+  assert.deepEqual(capturedBody.generationConfig.thinkingConfig, { thinkingLevel: 'LOW' });
 });

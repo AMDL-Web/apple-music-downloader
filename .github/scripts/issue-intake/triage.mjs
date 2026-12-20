@@ -11,6 +11,7 @@ import { parseArgs } from 'node:util';
 import {
   COMPLEX_GEMINI_MODEL,
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_PI_SIMPLE_MODEL,
   IGNORE_LABELS,
   MAINTAINER_USER_IDS,
   MAX_HOURLY_TRIGGERS,
@@ -53,7 +54,7 @@ export function resolveAnalyzeTarget(complexity) {
   if (complexity === 'complex') {
     return { analyzeModel: COMPLEX_GEMINI_MODEL, analyzeThinking: 'medium' };
   }
-  return { analyzeModel: DEFAULT_GEMINI_MODEL, analyzeThinking: 'medium' };
+  return { analyzeModel: DEFAULT_PI_SIMPLE_MODEL, analyzeThinking: 'medium' };
 }
 
 const VERIFY_BATCH_MAX_COMMENTS = 10;
@@ -731,7 +732,7 @@ export async function runTriage({
     });
   }
 
-  // Stage B: Fast Vertex `gemini-4-hydrogen` semantic safety & relevance screen (~1s)
+  // Stage B: Fast Vertex `gemini-helium` semantic safety & relevance screen (~1s)
   let modelVerdict = 'proceed';
   let tightenedAudit = false;
   let complexity = 'simple';

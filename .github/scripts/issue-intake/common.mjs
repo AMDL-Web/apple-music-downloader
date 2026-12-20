@@ -11,7 +11,13 @@ export const BOT_APP_CLIENT_ID = 'Iv23liSmKTDKh0bxIfzB';
 // Authoritative numeric GitHub user IDs allowed to open automated upstream-watch tracking issues.
 export const MAINTAINER_USER_IDS = new Set([153256373]);
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
+// Layer 1 Pi SDK simple-issue model: @earendil-works/pi-ai (through 1.10.0) lacks
+// google-vertex/gemini-helium in its catalog and its google-shared.js regex
+// (/gemini(?:-live)?-(\d+)/) skips gemini-helium for usesGoogleThinkingLevel and
+// requiresToolCallId. Keep Layer 1 simple-issue Pi runs on gemini-4-hydrogen until
+// upstream pi-ai ships native gemini-helium support.
+export const DEFAULT_PI_SIMPLE_MODEL = 'gemini-4-hydrogen';
 export const COMPLEX_GEMINI_MODEL = 'gemini-4-neon';
 export const VERTEX_AI_GLOBAL_BASE = 'https://aiplatform.googleapis.com/v1';
 
@@ -1111,7 +1117,6 @@ export async function vertexGenerateContent({
     systemInstruction: { parts: [{ text: systemPrompt }] },
     contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
     generationConfig: {
-      temperature: 0,
       maxOutputTokens,
       responseMimeType,
       thinkingConfig: { thinkingLevel },
