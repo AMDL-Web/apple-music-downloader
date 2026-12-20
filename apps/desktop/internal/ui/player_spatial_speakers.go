@@ -69,9 +69,9 @@ func buildSpatialSpeakers(layout spatial.Layout) []spatialSpeakerSpec {
 		rTop  = spatialCeilingRadius
 		zTop  = spatialCeilingZ
 		zSub  = spatialFloorZ + spatialSubFloorOffsetZ
-		szMon = float32(0.46)
-		szTop = float32(0.36)
-		szSub = float32(0.48)
+		szMon = float32(0.38)
+		szTop = float32(0.38)
+		szSub = float32(0.44)
 	)
 	base51 := []spatialSpeakerSpec{
 		{ch: 0, label: "L", pos: speakerPosAz(-30, rEar, 0), kind: speakerMonitor, worldSize: szMon},
@@ -149,15 +149,11 @@ func (st *spatialStageState) paintStudioSpeaker(paint *ui.Painter, cam spatialCa
 	toCam := cam.eye.sub(sp.pos).norm()
 	frontFacing := fwd.dot(toCam) > -0.05
 
-	var halfW, halfD, halfH float32
-	switch sp.kind {
-	case speakerSub:
-		halfW, halfD, halfH = 0.22, 0.20, 0.17
-	case speakerCeiling:
-		halfW, halfD, halfH = 0.15, 0.16, 0.13
-	default:
-		halfW, halfD, halfH = 0.15, 0.14, 0.23
+	halfExtent := float32(0.16)
+	if sp.kind == speakerSub {
+		halfExtent = 0.19
 	}
+	halfW, halfD, halfH := halfExtent, halfExtent, halfExtent
 
 	// Reactive acoustic tint (cool sapphire-ice shifting toward champagne gold when driven).
 	accent := spatialIce
@@ -284,39 +280,19 @@ func (st *spatialStageState) paintStudioSpeaker(paint *ui.Painter, cam spatialCa
 			}
 		}
 
-		// Front acoustic driver emblem projected onto the actual front baffle plane.
+		// Unified single centered acoustic driver aperture on the front baffle.
 		if frontFacing {
 			baffleCenter := sp.pos.add(fwd.mul(halfD))
-			if sp.kind == speakerMonitor {
-				wooferPos := baffleCenter.sub(up.mul(halfH * 0.28))
-				tweeterPos := baffleCenter.add(up.mul(halfH * 0.42))
-				if wx, wy, _, wscale, wok := cam.project(wooferPos); wok {
-					wr := clamp32(0.088*wscale, 2.8, 12)
-					ringCol := accent.Alpha((0.46 + level*0.50) * depthAlpha)
-					paint.Fill(ui.Rect{X: wx - wr, Y: wy - wr, W: 2 * wr, H: 2 * wr},
-						s.RGBA(8, 11, 18, 0.78*depthAlpha), wr)
-					paint.Border(ui.Rect{X: wx - wr, Y: wy - wr, W: 2 * wr, H: 2 * wr}, ringCol, 1.25, wr)
-					dotR := max(1.3, wr*0.30)
-					paint.Fill(ui.Rect{X: wx - dotR, Y: wy - dotR, W: 2 * dotR, H: 2 * dotR},
-						accent.Alpha((0.55+level*0.45)*depthAlpha), dotR)
+			if wx, wy, _, wscale, wok := cam.project(baffleCenter); wok {
+				radWorld := float32(0.092)
+				if sp.kind == speakerSub {
+					radWorld = 0.115
 				}
-				if tx, ty, _, tscale, tok := cam.project(tweeterPos); tok {
-					tr := clamp32(0.036*tscale, 1.5, 5)
-					paint.Border(ui.Rect{X: tx - tr, Y: ty - tr, W: 2 * tr, H: 2 * tr},
-						s.RGBA(235, 242, 255, (0.45+level*0.35)*depthAlpha), 1.0, tr)
-				}
-			} else {
-				if wx, wy, _, wscale, wok := cam.project(baffleCenter); wok {
-					radWorld := float32(0.095)
-					if sp.kind == speakerSub {
-						radWorld = 0.135
-					}
-					wr := clamp32(radWorld*wscale, 3.5, 16)
-					paint.Fill(ui.Rect{X: wx - wr, Y: wy - wr, W: 2 * wr, H: 2 * wr},
-						s.RGBA(8, 11, 18, 0.78*depthAlpha), wr)
-					paint.Border(ui.Rect{X: wx - wr, Y: wy - wr, W: 2 * wr, H: 2 * wr},
-						accent.Alpha((0.52+level*0.46)*depthAlpha), 1.35, wr)
-				}
+				wr := clamp32(radWorld*wscale, 3.5, 16)
+				paint.Fill(ui.Rect{X: wx - wr, Y: wy - wr, W: 2 * wr, H: 2 * wr},
+					s.RGBA(8, 11, 18, 0.78*depthAlpha), wr)
+				paint.Border(ui.Rect{X: wx - wr, Y: wy - wr, W: 2 * wr, H: 2 * wr},
+					accent.Alpha((0.52+level*0.46)*depthAlpha), 1.35, wr)
 			}
 		}
 

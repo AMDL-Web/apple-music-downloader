@@ -183,6 +183,12 @@ func PlayerSpatialReset() string {
 func PlayerSpatialRestoreAll() string {
 	return pickLang("Restore all", "恢复全部", "恢復全部", "すべて戻す")
 }
+func PlayerSpatialMuteAll() string {
+	return pickLang("Mute all", "关闭全部", "關閉全部", "すべてオフ")
+}
+func PlayerSpatialRoom() string {
+	return pickLang("Room", "空间", "空間", "空間")
+}
 func PlayerSpatialRoomDry() string {
 	return pickLang("Dry", "干声", "乾聲", "ドライ")
 }

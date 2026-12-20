@@ -1,9 +1,14 @@
 package ui
 
 import (
+	"bytes"
 	"context"
-	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
 	"math"
+	"net/http"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,6 +17,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/playerstate"
@@ -74,7 +80,7 @@ func TestPlayerSpatialStageInteractiveControlsAndLifecycle(t *testing.T) {
 		curMix           spatial.ObjectMix
 		curTuning        = spatial.Tuning{HeightScale: 1}
 		curOrient        spatial.Orientation
-		curBinaural      = spatial.BinauralOptions{Head: "D2", Room: spatial.RoomDry, Dynamics: false}
+		curBinaural      = spatial.BinauralOptions{Head: "D2", Room: spatial.RoomDry, Dynamics: true}
 		headTrackOn      bool
 		recentered       int
 	)
@@ -141,38 +147,44 @@ func TestPlayerSpatialStageInteractiveControlsAndLifecycle(t *testing.T) {
 	if len(interactiveCalls) == 0 || !interactiveCalls[len(interactiveCalls)-1] {
 		t.Fatalf("expected SetInteractive(true) when entering Spatial Stage, calls=%v", interactiveCalls)
 	}
+	if !a.Settings.Spatial.Dynamics {
+		t.Fatal("expected Dynamics enabled by default in DefaultSettings")
+	}
 
-	// Solo via slim spectrum ribbon click, then Restore all.
-	if err := tt.Click(fmt.Sprintf("%s 5", locales.PlayerSpatialSolo())); err != nil {
-		t.Fatalf("click solo 5: %v", err)
+	// Bulk toggle starts as Mute All when every object is audible, then flips to Restore All.
+	if err := tt.Click(locales.PlayerSpatialMuteAll()); err != nil {
+		t.Fatalf("click mute all: %v", err)
 	}
 	tt.Frame()
-	if !curMix.Soloed(4) {
-		t.Fatalf("expected object 4 soloed, mix=%+v", curMix)
+	if curMix.MuteMask != 0xff || curMix.SoloMask != 0 {
+		t.Fatalf("expected Mute all to mute all 8 objects, got %+v", curMix)
 	}
 	if err := tt.Click(locales.PlayerSpatialRestoreAll()); err != nil {
-		t.Fatalf("click restore all: %v", err)
+		t.Fatalf("click restore all after mute all: %v", err)
 	}
 	tt.Frame()
 	if curMix != (spatial.ObjectMix{}) {
 		t.Fatalf("expected Restore all to clear mix, got %+v", curMix)
 	}
 
-	// Live hot-swap Room (Mid), Dynamics, and Head Tracking.
-	if err := tt.Click(locales.PlayerSpatialRoomMid()); err != nil {
-		t.Fatalf("click room mid: %v", err)
+	// Clicking a channel on the bottom ribbon toggles that object's ON/OFF mute state
+	// (leaving 3D orb clicks to Solo/focus).
+	if err := tt.Click(locales.PlayerSpatialObjectLabel(5)); err != nil {
+		t.Fatalf("click channel 5: %v", err)
 	}
 	tt.Frame()
-	if curBinaural.Room != spatial.RoomMid || a.Settings.Spatial.Room != "mid" {
-		t.Fatalf("room hot-swap failed: engine=%q settings=%q", curBinaural.Room, a.Settings.Spatial.Room)
+	if !curMix.Muted(4) || curMix.SoloMask != 0 {
+		t.Fatalf("expected channel 5 ribbon click to mute object 4 without soloing, mix=%+v", curMix)
 	}
-	if err := tt.Click(locales.PlayerSpatialDynamics()); err != nil {
-		t.Fatalf("click dynamics: %v", err)
+	if err := tt.Click(locales.PlayerSpatialObjectLabel(5)); err != nil {
+		t.Fatalf("click channel 5 again to unmute: %v", err)
 	}
 	tt.Frame()
-	if !curBinaural.Dynamics || !a.Settings.Spatial.Dynamics {
-		t.Fatalf("dynamics hot-swap failed: engine=%v settings=%v", curBinaural.Dynamics, a.Settings.Spatial.Dynamics)
+	if curMix != (spatial.ObjectMix{}) {
+		t.Fatalf("expected second ribbon click to unmute object 4, mix=%+v", curMix)
 	}
+
+	// Head Tracking stays on the top bar when supported.
 	if err := tt.Click(locales.PlayerSpatialHeadTrack()); err != nil {
 		t.Fatalf("click head tracking: %v", err)
 	}
@@ -181,11 +193,25 @@ func TestPlayerSpatialStageInteractiveControlsAndLifecycle(t *testing.T) {
 		t.Fatal("expected head tracking to activate")
 	}
 
-	// Open Spatial Controls frosted popover, drag Focus slider, and Reset.
+	// Open Spatial Controls Liquid Glass popover: Room, Dynamics, Focus slider, and Reset live inside.
 	if err := tt.Click(locales.PlayerSpatialControls()); err != nil {
 		t.Fatalf("open spatial controls popover: %v", err)
 	}
 	tt.Advance(250 * time.Millisecond)
+	if err := tt.Click(locales.PlayerSpatialRoomMid()); err != nil {
+		t.Fatalf("click room mid inside popover: %v", err)
+	}
+	tt.Frame()
+	if curBinaural.Room != spatial.RoomMid || a.Settings.Spatial.Room != "mid" {
+		t.Fatalf("room hot-swap failed: engine=%q settings=%q", curBinaural.Room, a.Settings.Spatial.Room)
+	}
+	if err := tt.Click(locales.PlayerSpatialDynamics()); err != nil {
+		t.Fatalf("toggle dynamics off inside popover: %v", err)
+	}
+	tt.Frame()
+	if curBinaural.Dynamics || a.Settings.Spatial.Dynamics {
+		t.Fatalf("dynamics hot-swap off failed: engine=%v settings=%v", curBinaural.Dynamics, a.Settings.Spatial.Dynamics)
+	}
 	focusLabel, ok := tt.Find(locales.PlayerSpatialFocus())
 	if !ok {
 		t.Fatal("missing Focus slider inside spatial controls popover")
@@ -271,7 +297,7 @@ func TestSpatialSpeakerLayoutsAndAiming(t *testing.T) {
 func TestSpatialDynamicObjectSilentOnsetAndPauseTrails(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	st := newSpatialStageState()
+	st := newSpatialStageState(nil)
 	now := time.Unix(1000, 0)
 
 	// Priming/silent frame: dynamic object 1 carries raw OAMD (0,0,0) -> (-1,+1,0)
@@ -413,5 +439,176 @@ func TestSpatialExplanatoryTextsSingleLineAllLocales(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSpatialCollapseKeepsMiniCoverContinuous(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// Encode a solid vivid-green cover so the sidebar mini-cover slot is
+	// unambiguously distinguishable from the dark-slate placeholder background.
+	coverImg := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := range 64 {
+		for x := range 64 {
+			coverImg.SetRGBA(x, y, color.RGBA{R: 16, G: 230, B: 64, A: 255})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, coverImg); err != nil {
+		t.Fatal(err)
+	}
+	coverPNG := pngBuf.Bytes()
+
+	prefs := mode.DefaultSettings()
+	prefs.Mode = mode.Standalone
+	a, _ := newTestApp(prefs)
+	a.Theme = "dark"
+	a.PageMotion = true
+	artPost := make(chan func(), 16)
+	a.Art = artwork.NewWith(func(fn func()) {
+		select {
+		case artPost <- fn:
+		default:
+		}
+	}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"image/png"}},
+			Body:       io.NopCloser(bytes.NewReader(coverPNG)),
+		}, nil
+	}))
+
+	p := NewPlayback()
+	a.Player = p
+	p.Available.Set(true)
+	ctrl := &playerstate.SpatialControl{
+		Scene: func() (spatial.SceneSnapshot, bool) {
+			return sampleSpatialSnapshot(spatial.ObjectMix{}, spatial.Tuning{HeightScale: 1}, spatial.Orientation{}, spatial.BinauralOptions{Head: "D2", Dynamics: true}), true
+		},
+		Binaural: func() spatial.BinauralOptions { return spatial.BinauralOptions{Head: "D2", Dynamics: true} },
+	}
+	p.Begin([]listening.Track{{
+		ID:         "atmos-collapse-1",
+		Title:      "Orbit",
+		Artist:     "SyngUp",
+		Cover:      "https://example.test/cover/{w}x{h}.png",
+		Background: "#102038",
+	}}, listening.Start{})
+	p.Update(listening.Status{
+		ID:       "atmos-collapse-1",
+		Playing:  true,
+		Codec:    "ec3",
+		Position: 2 * time.Second,
+		Duration: 30 * time.Second,
+		Signal:   playerstate.Signal{SampleRate: 48000, Bitrate: 768000, Quality: playerstate.SlotAtmosEC3, SpatialLayout: "binaural"},
+		Spatial:  ctrl,
+	})
+
+	tt := ui.NewTesterWith(a.View, 1120, 720, ui.TesterOptions{Dark: true})
+	defer tt.Close()
+	for range 8 {
+		time.Sleep(10 * time.Millisecond)
+		for {
+			select {
+			case fn := <-artPost:
+				fn()
+			default:
+				goto drained
+			}
+		}
+	drained:
+		tt.Frame()
+	}
+	tt.Advance(200 * time.Millisecond)
+
+	// Record the mini-cover bounds at rest and verify green artwork is rendered.
+	if !p.origin.Valid() {
+		t.Fatal("missing sidebar mini-cover origin")
+	}
+	origin := p.origin.Bounds()
+	meanGreenExcess := func(img *image.RGBA, r ui.Rect) float64 {
+		var sum float64
+		var n int
+		x0, y0 := max(0, int(r.X)+2), max(0, int(r.Y)+2)
+		x1, y1 := min(img.Bounds().Dx(), int(r.X+r.W)-2), min(img.Bounds().Dy(), int(r.Y+r.H)-2)
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				px := img.RGBAAt(x, y)
+				if diff := int(px.G) - int(px.R); diff > 0 {
+					sum += float64(diff)
+				}
+				n++
+			}
+		}
+		if n == 0 {
+			return 0
+		}
+		return sum / float64(n)
+	}
+	baseGreen := meanGreenExcess(tt.Image(), origin)
+	if baseGreen < 150 {
+		t.Fatalf("expected vivid green mini cover at rest, got mean G-R=%.1f in %+v", baseGreen, origin)
+	}
+
+	// Expand into regular Lyrics deck: deckCover owns the visual slot (p.present = true).
+	if err := tt.Click(locales.PlayerNow()); err != nil {
+		t.Fatalf("expand player: %v", err)
+	}
+	tt.Advance(550 * time.Millisecond)
+	if !p.present.Peek() {
+		t.Fatal("expected p.present=true while regular deck cover is visible")
+	}
+
+	// Switch to Spatial Stage: deckCover is hidden behind spatialPane, so p.present must clear.
+	tt.MoveTo(ui.Point{X: 560, Y: 360})
+	tt.Advance(250 * time.Millisecond)
+	if err := tt.Click(locales.PlayerSpatial()); err != nil {
+		t.Fatalf("enter spatial stage: %v", err)
+	}
+	tt.Advance(500 * time.Millisecond)
+	if p.present.Peek() {
+		t.Fatal("expected p.present=false once deckCover is hidden in Spatial Stage")
+	}
+
+	// Collapse directly from Spatial Stage and sample every 16ms frame.
+	// Once the backdrop fades below opaque, the mini cover must fade back in
+	// smoothly (multiple intermediate luminance steps) with no empty gap
+	// followed by a single-frame 0 -> 100% hard pop.
+	if err := tt.Click(locales.PlayerCollapse()); err != nil {
+		t.Fatalf("collapse from spatial stage: %v", err)
+	}
+	var prevGreen float64
+	var maxJump float64
+	var midSteps int
+	for i := range 32 {
+		tt.Frame()
+		if p.present.Peek() {
+			t.Fatalf("frame %d: p.present must stay false during collapse from Spatial Stage", i)
+		}
+		g := meanGreenExcess(tt.Image(), origin)
+		if g > baseGreen*0.10 && g < baseGreen*0.88 {
+			midSteps++
+		}
+		if g-prevGreen > maxJump {
+			maxJump = g - prevGreen
+		}
+		prevGreen = g
+	}
+	if prevGreen < baseGreen*0.92 {
+		t.Fatalf("mini cover did not recover after collapse: got %.1f, want ~%.1f", prevGreen, baseGreen)
+	}
+	if midSteps < 3 || maxJump > baseGreen*0.55 {
+		t.Fatalf("mini cover hard-popped instead of fading smoothly (midSteps=%d, maxJump=%.1f, baseGreen=%.1f)", midSteps, maxJump, baseGreen)
+	}
+
+	// Re-expand directly into Spatial Stage: p.present stays false and Spatial Stage mounts cleanly.
+	if err := tt.Click(locales.PlayerNow()); err != nil {
+		t.Fatalf("re-expand directly into spatial stage: %v", err)
+	}
+	tt.Advance(550 * time.Millisecond)
+	if !p.expanded.Peek() || p.pane.Peek() != spatialPane || p.present.Peek() {
+		t.Fatalf("unexpected state after re-expand into spatial: expanded=%v pane=%v present=%v",
+			p.expanded.Peek(), p.pane.Peek(), p.present.Peek())
 	}
 }

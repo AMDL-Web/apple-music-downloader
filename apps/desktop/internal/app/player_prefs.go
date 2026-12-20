@@ -43,7 +43,9 @@ func encodeBrowserPlayerPrefs(prefs playerstate.AudioPreferences, lyricDetail, q
 }
 
 func decodeBrowserPlayerPrefs(raw string) (playerstate.AudioPreferences, string, string, float64, bool) {
-	var p browserPlayerPrefsPayload
+	p := browserPlayerPrefsPayload{
+		Spatial: playerstate.SpatialPreferences{Dynamics: true},
+	}
 	if err := json.Unmarshal([]byte(raw), &p); err != nil {
 		return playerstate.AudioPreferences{}, "", "", 0, false
 	}

@@ -413,7 +413,7 @@ func (p *Playback) skipKey(key, label string, edge, size float32, ink s.Color, d
 	})
 }
 
-func (a *App) deckCover(width func() float32, progress *ui.Animated) func() ui.Rect {
+func (a *App) deckCover(width func() float32, progress *ui.Animated, visible func() bool) func() ui.Rect {
 	p := a.Player
 	scale := ui.AnimateTo(func() float32 {
 		if p.Playing() {
@@ -453,7 +453,9 @@ func (a *App) deckCover(width func() float32, progress *ui.Animated) func() ui.R
 			Placeholder: deckMuted.Alpha(.1), Color: 1, Size: size, Radius: 14, Place: place}
 	}).Key("player-artwork").Label(locales.AlbumArtworkLabel())
 	ready := slot.Size()
-	ui.Watch(func() bool { return ready.Get().Width > 0 && progress.Get() > 0 }, func(visible, _ bool) { p.present.Set(visible) })
+	ui.Watch(func() bool {
+		return ready.Get().Width > 0 && progress.Get() > 0 && (visible == nil || visible())
+	}, func(shown, _ bool) { p.present.Set(shown) })
 	return func() ui.Rect {
 		box, pose := slot.LayoutBounds(), place(slot)
 		return ui.Rect{X: box.X + pose.X, Y: box.Y + pose.Y, W: box.W * pose.Scale, H: box.H * pose.Scale}
