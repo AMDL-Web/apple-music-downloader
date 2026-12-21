@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"amdl/apps/desktop/internal/testkit"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -375,7 +376,7 @@ func TestOversizedPhotoStaysUpright(t *testing.T) {
 	}, 60, 120)
 	defer tt.Close()
 	tt.Frame()
-	got := tt.Image()
+	got := testkit.RenderImage(t, tt)
 	if got.RGBAAt(48, 24).R < 200 || got.RGBAAt(12, 96).B < 200 {
 		t.Fatal("lost the EXIF rotation when downsizing the cover")
 	}

@@ -665,23 +665,23 @@ async function runPlan(plan) {
   return 0;
 }
 
-// A full local verify and a scoped visual edit use the same gate. CI
-// needs no device; an explicit make verify-gpu must never silently skip.
+// A full local verify and a scoped visual edit use the same strict hardware
+// GPU gate (no silent CPU fallback or silent skip). Cloud CI explicitly sets
+// AMDL_SKIP_GPU_TESTS=1; local runs fail loudly when no hardware GPU is found.
 async function verifyGPU(required) {
-  if (!required && process.env.AMDL_SKIP_GPU_BANDING === '1') return 0;
+  if (!required && (process.env.AMDL_SKIP_GPU_TESTS === '1' || process.env.AMDL_SKIP_GPU_BANDING === '1')) {
+    console.log('  skip verify-gpu (explicitly skipped via AMDL_SKIP_GPU_TESTS=1)');
+    return 0;
+  }
   const canRun = hasLocalGPUEnv();
   if (!canRun.ok) {
-    if (required || process.env.AMDL_GPU_BANDING === '1') {
-      console.error(`FAIL verify-gpu: ${canRun.reason}`);
-      return 1;
-    }
-    console.log(`  skip verify-gpu (${canRun.reason})`);
-    return 0;
+    console.error(`FAIL verify-gpu: hardware GPU required (${canRun.reason})`);
+    return 1;
   }
 
   const motion = await runCommand('gpu-motion', GO_BIN, [
     'test', ...GO_BUILD_FLAGS, '-count=1', '-json', '-run', '^TestGPUMotion$', './apps/desktop/internal/app',
-  ], { capture: true, env: { AMDL_GPU_MOTION: '1' } });
+  ], { capture: true });
   // A skip or an empty -run selection also exits zero.
   const passed = motion.output.split('\n').some(line => {
     if (!line.startsWith('{')) return false;
@@ -713,9 +713,6 @@ async function verifyGPU(required) {
 }
 
 function hasLocalGPUEnv() {
-  if (process.env.CI) {
-    return { ok: false, reason: 'CI environment' };
-  }
   if (!existsSync('scripts/ui-preview.sh')) {
     return { ok: false, reason: 'scripts/ui-preview.sh missing' };
   }
