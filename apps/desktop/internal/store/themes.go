@@ -128,13 +128,14 @@ func (s *Store) SaveCustomTheme(t themes.Theme, activate bool, done func(themes.
 		return
 	}
 	c, ctx := s.client, s.ctx
+	baseSel := s.Themes.Active
 	s.Themes.Saving = true
 	s.Themes.Err = ""
 	s.markDirty(DirtyThemes)
 	go func() {
 		saved, err := c.PutTheme(ctx, t.ID, t)
 		if err == nil && activate {
-			sel := s.Themes.Active
+			sel := baseSel
 			sel.ThemeID = saved.ID
 			if nextSel, selErr := c.SetActiveTheme(ctx, sel); selErr == nil {
 				sel = nextSel
