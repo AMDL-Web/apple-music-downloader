@@ -258,7 +258,7 @@ func TestDownloadDetailExposesItemQualityLabelAndRecordTrackExposesEmbeddedMVArt
 	if err := s.store.MarkFileDone(ctx, domain.FileKey{
 		OwnerKind: domain.ResourceAlbum, OwnerID: "alb-mv", SongID: "mv1", Slot: domain.SlotMain,
 	}, db.FileOutcome{
-		Path: cfg.Download.DownloadsDir + "/Artist/Mixed Album/02 Bonus Video.m4v",
+		Path:  cfg.Download.DownloadsDir + "/Artist/Mixed Album/02 Bonus Video.m4v",
 		Codec: "hevc", QualityLabel: "2160p", FileSize: 2048, RunID: "job_mv_ql", Now: now.Add(time.Second),
 	}); err != nil {
 		t.Fatal(err)
