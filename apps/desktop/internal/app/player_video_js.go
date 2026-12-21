@@ -87,7 +87,8 @@ type webVideoPlayer struct {
 	seekDone     bool
 	endedSent    bool
 	liveCCCues   []subtitles.Cue
-	webVTTCache  map[string][]subtitles.Cue
+	mediaOrigin  *time.Duration
+	webVTTRaw    map[string][]string
 }
 
 func (w *webVideoPlayer) close() {
@@ -122,31 +123,34 @@ type videoSegments interface {
 }
 
 type webMSEController struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	seg         videoSegments
-	ms          js.Value
-	objURL      string
-	videoSB     js.Value
-	audioSB     js.Value
-	openCh      chan struct{}
-	openOnce    sync.Once
-	openFn      js.Func
-	hasOpenFn   bool
-	pumpWake    chan struct{}
-	mu          sync.Mutex
-	closed      bool
-	nextIdx     int
-	seqNum      uint32
-	eosCalled   bool
-	seekGen     uint64
-	seekReq     *mseSeekRequest
-	fetchCancel context.CancelFunc
-	posSec      float64
-	cc          mvstream.CC1Collector
-	onCaptions  func([]subtitles.Cue)
-	onInitReady func()
-	onError     func(error)
+	ctx           context.Context
+	cancel        context.CancelFunc
+	seg           videoSegments
+	ms            js.Value
+	objURL        string
+	videoSB       js.Value
+	audioSB       js.Value
+	openCh        chan struct{}
+	openOnce      sync.Once
+	openFn        js.Func
+	hasOpenFn     bool
+	pumpWake      chan struct{}
+	mu            sync.Mutex
+	closed        bool
+	nextIdx       int
+	seqNum        uint32
+	eosCalled     bool
+	seekGen       uint64
+	seekReq       *mseSeekRequest
+	fetchCancel   context.CancelFunc
+	posSec        float64
+	cc            mvstream.CC1Collector
+	lastOriginSet bool
+	lastOrigin    time.Duration
+	onCaptions    func([]subtitles.Cue)
+	onMediaOrigin func(time.Duration)
+	onInitReady   func()
+	onError       func(error)
 }
 
 type mseSeekRequest struct {
@@ -191,7 +195,7 @@ func supportsBrowserMSE(videoMIME, audioMIME string) bool {
 	return supported
 }
 
-func newWebMSEController(parent context.Context, seg videoSegments, startPos time.Duration, onInitReady func(), onCaptions func([]subtitles.Cue), onError func(error)) (*webMSEController, string, error) {
+func newWebMSEController(parent context.Context, seg videoSegments, startPos time.Duration, onInitReady func(), onCaptions func([]subtitles.Cue), onMediaOrigin func(time.Duration), onError func(error)) (*webMSEController, string, error) {
 	msCtor := js.Global().Get("MediaSource")
 	if msCtor.IsUndefined() || msCtor.IsNull() {
 		return nil, "", errors.New("MediaSource unavailable")
@@ -208,19 +212,20 @@ func newWebMSEController(parent context.Context, seg videoSegments, startPos tim
 	}
 	ctx, cancel := context.WithCancel(parent)
 	c := &webMSEController{
-		ctx:         ctx,
-		cancel:      cancel,
-		seg:         seg,
-		ms:          ms,
-		objURL:      objURL,
-		openCh:      make(chan struct{}),
-		pumpWake:    make(chan struct{}, 1),
-		nextIdx:     seg.SegmentIndexForTime(startPos),
-		seqNum:      1,
-		posSec:      startPos.Seconds(),
-		onCaptions:  onCaptions,
-		onInitReady: onInitReady,
-		onError:     onError,
+		ctx:           ctx,
+		cancel:        cancel,
+		seg:           seg,
+		ms:            ms,
+		objURL:        objURL,
+		openCh:        make(chan struct{}),
+		pumpWake:      make(chan struct{}, 1),
+		nextIdx:       seg.SegmentIndexForTime(startPos),
+		seqNum:        1,
+		posSec:        startPos.Seconds(),
+		onCaptions:    onCaptions,
+		onMediaOrigin: onMediaOrigin,
+		onInitReady:   onInitReady,
+		onError:       onError,
 	}
 	c.openFn = js.FuncOf(func(js.Value, []js.Value) any {
 		c.openOnce.Do(func() { close(c.openCh) })
@@ -430,18 +435,27 @@ func (c *webMSEController) run() {
 		}
 
 		if len(vFrag) > 0 {
-			if c.onCaptions != nil {
+			if c.onCaptions != nil || c.onMediaOrigin != nil {
 				if reader, ok := c.seg.(*mvstream.Reader); ok {
 					if vSegIdx, vSegStart, ok := reader.VideoSegmentAtTimeline(nextIdx); ok {
 						var cues []subtitles.Cue
 						if fragOrigin, hasOrigin := reader.Video.SegmentOrigin(vFrag); hasOrigin {
 							cues = c.cc.ObserveOrigin(vSegIdx, vSegStart, fragOrigin)
+							if c.onMediaOrigin != nil {
+								if origin, has := c.cc.Origin(); has && (!c.lastOriginSet || origin != c.lastOrigin) {
+									c.lastOriginSet = true
+									c.lastOrigin = origin
+									c.onMediaOrigin(origin)
+								}
+							}
 						}
-						if pkts, cerr := reader.Video.ExtractCC1(vFrag); cerr == nil && len(pkts) > 0 {
-							cues = c.cc.Add(vSegIdx, pkts)
-						}
-						if len(cues) > 0 {
-							c.onCaptions(cues)
+						if c.onCaptions != nil {
+							if pkts, cerr := reader.Video.ExtractCC1(vFrag); cerr == nil && len(pkts) > 0 {
+								cues = c.cc.Add(vSegIdx, pkts)
+							}
+							if len(cues) > 0 {
+								c.onCaptions(cues)
+							}
 						}
 					}
 				}
@@ -1252,7 +1266,25 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 						}
 					})
 				}
-				ctrl, objURL, merr := newWebMSEController(vctx, seg, targetPos, onInitReady, onCaptions, func(err error) {
+				onMediaOrigin := func(origin time.Duration) {
+					a.postNoSync(func() {
+						if a.quitting {
+							return
+						}
+						o := origin
+						wvp.mediaOrigin = &o
+						if a.player.webVideo == wvp && a.view != nil && a.view.Player != nil {
+							activeID := a.view.Player.VideoSubtitleID.Peek()
+							if strings.HasPrefix(activeID, "vtt:") {
+								if raw, ok := wvp.webVTTRaw[activeID]; ok {
+									cues := subtitles.MergeWebVTTSegmentsWithOptions(raw, subtitles.WebVTTOptions{MediaOrigin: wvp.mediaOrigin})
+									a.view.Player.VideoSubtitleCues.Set(cues)
+								}
+							}
+						}
+					})
+				}
+				ctrl, objURL, merr := newWebMSEController(vctx, seg, targetPos, onInitReady, onCaptions, onMediaOrigin, func(err error) {
 					a.postNoSync(func() {
 						if a.player.mixed != mq || vctx.Err() != nil || wvp.seq != a.player.videoSeq || a.quitting {
 							return
@@ -1534,8 +1566,8 @@ func (a *App) selectVideoSubtitle(id string) {
 		return
 	}
 	if strings.HasPrefix(id, "vtt:") {
-		if cached, ok := wvp.webVTTCache[id]; ok {
-			p.VideoSubtitleCues.Set(cached)
+		if raw, ok := wvp.webVTTRaw[id]; ok {
+			p.VideoSubtitleCues.Set(subtitles.MergeWebVTTSegmentsWithOptions(raw, subtitles.WebVTTOptions{MediaOrigin: wvp.mediaOrigin}))
 			return
 		}
 		var uri string
@@ -1555,7 +1587,7 @@ func (a *App) selectVideoSubtitle(id string) {
 		}
 		hc := &http.Client{Transport: browsernet.MediaRoundTripper()}
 		go func() {
-			cues, err := mvstream.FetchWebVTTSubtitles(ctx, hc, uri)
+			raw, err := mvstream.FetchWebVTTSegments(ctx, hc, uri)
 			if err != nil || ctx.Err() != nil {
 				return
 			}
@@ -1563,11 +1595,12 @@ func (a *App) selectVideoSubtitle(id string) {
 				if a.quitting || a.player.webVideo != wvp {
 					return
 				}
-				if wvp.webVTTCache == nil {
-					wvp.webVTTCache = make(map[string][]subtitles.Cue)
+				if wvp.webVTTRaw == nil {
+					wvp.webVTTRaw = make(map[string][]string)
 				}
-				wvp.webVTTCache[id] = cues
+				wvp.webVTTRaw[id] = raw
 				if a.view.Player.VideoSubtitleID.Peek() == id {
+					cues := subtitles.MergeWebVTTSegmentsWithOptions(raw, subtitles.WebVTTOptions{MediaOrigin: wvp.mediaOrigin})
 					a.view.Player.VideoSubtitleCues.Set(cues)
 				}
 			})

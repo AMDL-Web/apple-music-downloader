@@ -66,7 +66,8 @@ type videoSession struct {
 	audio          *videoSession
 	liveCCCues     []subtitles.Cue
 	localSubtitles []subtitles.Track
-	webVTTCache    map[string][]subtitles.Cue
+	mediaOrigin    *time.Duration
+	webVTTRaw      map[string][]string
 }
 
 func (v *videoSession) stopTicks() {
@@ -243,6 +244,24 @@ func (a *App) startVideoSourceWithAudio(mq *mixedQueue, track listening.Track, d
 						activeID := a.view.Player.VideoSubtitleID.Peek()
 						if strings.HasPrefix(activeID, "cc:") {
 							a.view.Player.VideoSubtitleCues.Set(cues)
+						}
+					}
+				})
+			}
+			resolved.OnMediaOrigin = func(origin time.Duration) {
+				a.postNoSync(func() {
+					if a.quitting || (a.player.video != vs && a.player.nextVideo != vs) {
+						return
+					}
+					o := origin
+					vs.mediaOrigin = &o
+					if a.player.video == vs && a.view != nil && a.view.Player != nil {
+						activeID := a.view.Player.VideoSubtitleID.Peek()
+						if uri, ok := strings.CutPrefix(activeID, "vtt:"); ok && uri != "" {
+							if raw, hit := vs.webVTTRaw[uri]; hit {
+								cues := subtitles.MergeWebVTTSegmentsWithOptions(raw, subtitles.WebVTTOptions{MediaOrigin: vs.mediaOrigin})
+								a.view.Player.VideoSubtitleCues.Set(cues)
+							}
 						}
 					}
 				})
@@ -453,13 +472,15 @@ func (a *App) publishVideo(vs *videoSession, mq *mixedQueue) {
 func (a *App) startVideoTicker(vs *videoSession, mq *mixedQueue) {
 	stop := make(chan struct{})
 	vs.tickStop = stop
-	interval := 150 * time.Millisecond
-	if a.player.nextVideo == vs {
+	switching := a.player.nextVideo == vs
+	interval := 50 * time.Millisecond
+	if switching {
 		interval = videoSwitchTick
 	}
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		var subTick uint8
 		for {
 			select {
 			case <-stop:
@@ -472,6 +493,13 @@ func (a *App) startVideoTicker(vs *videoSession, mq *mixedQueue) {
 					if a.player.nextVideo == vs {
 						a.pollVideoSwitch(vs, mq)
 					} else if a.player.video == vs {
+						subsActive := a.view != nil && a.view.Player != nil && a.view.Player.VideoSubtitleID.Peek() != ""
+						if !subsActive {
+							subTick++
+							if subTick%3 != 0 {
+								return
+							}
+						}
 						a.pollVideoSession(vs, mq)
 					}
 				})
@@ -1081,14 +1109,14 @@ func (a *App) selectVideoSubtitle(id string) {
 		return
 	}
 	if uri, ok := strings.CutPrefix(id, "vtt:"); ok && uri != "" {
-		if cached, hit := vs.webVTTCache[uri]; hit {
-			p.VideoSubtitleCues.Set(cached)
+		if raw, hit := vs.webVTTRaw[uri]; hit {
+			p.VideoSubtitleCues.Set(subtitles.MergeWebVTTSegmentsWithOptions(raw, subtitles.WebVTTOptions{MediaOrigin: vs.mediaOrigin}))
 			return
 		}
 		ctx := vs.ctx
 		hc := vs.resolved.HTTPClient
 		go func() {
-			cues, err := listening.FetchWebVTTSubtitles(ctx, hc, uri)
+			raw, err := listening.FetchWebVTTSegments(ctx, hc, uri)
 			if err != nil {
 				return
 			}
@@ -1096,11 +1124,12 @@ func (a *App) selectVideoSubtitle(id string) {
 				if a.quitting || a.player.video != vs || a.view == nil || a.view.Player == nil {
 					return
 				}
-				if vs.webVTTCache == nil {
-					vs.webVTTCache = make(map[string][]subtitles.Cue)
+				if vs.webVTTRaw == nil {
+					vs.webVTTRaw = make(map[string][]string)
 				}
-				vs.webVTTCache[uri] = cues
+				vs.webVTTRaw[uri] = raw
 				if a.view.Player.VideoSubtitleID.Peek() == id {
+					cues := subtitles.MergeWebVTTSegmentsWithOptions(raw, subtitles.WebVTTOptions{MediaOrigin: vs.mediaOrigin})
 					a.view.Player.VideoSubtitleCues.Set(cues)
 				}
 			})

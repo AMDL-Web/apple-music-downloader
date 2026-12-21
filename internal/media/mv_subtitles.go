@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
@@ -26,10 +27,17 @@ func (d *Downloader) extractMVSubtitles(
 	variant hls.VideoVariant,
 	videoDecPath string,
 ) []subtitles.Track {
-	var tracks []subtitles.Track
+	var (
+		tracks      []subtitles.Track
+		mediaOrigin *time.Duration
+	)
 
 	if videoDecPath != "" {
 		if f, err := os.Open(videoDecPath); err == nil {
+			if orig, ok := subtitles.MP4PresentationOrigin(f); ok {
+				o := orig
+				mediaOrigin = &o
+			}
 			extracted, exErr := subtitles.ExtractFromMP4(f)
 			_ = f.Close()
 			if exErr != nil {
@@ -64,7 +72,7 @@ func (d *Downloader) extractMVSubtitles(
 			if ctx.Err() != nil {
 				break
 			}
-			cues, err := d.fetchHLSWebVTTTrack(ctx, rend.URI)
+			cues, err := d.fetchHLSWebVTTTrack(ctx, rend.URI, mediaOrigin)
 			if err != nil {
 				logging.FromContext(ctx, d.logger).Warn("fetch MV WebVTT subtitle rendition failed", "uri", rend.URI, "error", err)
 				continue
@@ -85,13 +93,14 @@ func (d *Downloader) extractMVSubtitles(
 	return tracks
 }
 
-func (d *Downloader) fetchHLSWebVTTTrack(ctx context.Context, playlistURL string) ([]subtitles.Cue, error) {
+func (d *Downloader) fetchHLSWebVTTTrack(ctx context.Context, playlistURL string, mediaOrigin *time.Duration) ([]subtitles.Cue, error) {
 	body, err := d.fetchMVPlaylistText(ctx, playlistURL)
 	if err != nil {
 		return nil, err
 	}
+	opts := subtitles.WebVTTOptions{MediaOrigin: mediaOrigin}
 	if strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(body, "\uFEFF")), "WEBVTT") {
-		return subtitles.ParseWebVTT(body), nil
+		return subtitles.ParseWebVTTWithOptions(body, opts), nil
 	}
 	pl, err := hls.ParseEncryptedMediaPlaylist(body, playlistURL)
 	if err != nil {
@@ -109,7 +118,7 @@ func (d *Downloader) fetchHLSWebVTTTrack(ctx context.Context, playlistURL string
 		}
 		segments = append(segments, string(raw))
 	}
-	return subtitles.MergeWebVTTSegments(segments), nil
+	return subtitles.MergeWebVTTSegmentsWithOptions(segments, opts), nil
 }
 
 func toMP4SubtitleInputs(tracks []subtitles.Track) []ammp4.SubtitleTrackInput {

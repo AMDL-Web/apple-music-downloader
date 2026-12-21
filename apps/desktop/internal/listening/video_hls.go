@@ -56,20 +56,41 @@ video/index.m3u8
 	// Bound memory and outstanding CDN requests even if the host issues
 	// speculative requests during a rapid sequence of seeks.
 	slots := make(chan struct{}, 4)
-	var ccCollector mvstream.CC1Collector
+	var (
+		ccCollector    mvstream.CC1Collector
+		originMu       sync.Mutex
+		lastOriginSent bool
+		lastOrigin     time.Duration
+	)
 	collectVideoCaptions := func(segIdx int, decrypted []byte) {
-		if resolved.OnCaptions == nil || len(decrypted) == 0 {
+		if (resolved.OnCaptions == nil && resolved.OnMediaOrigin == nil) || len(decrypted) == 0 {
 			return
 		}
 		var cues []subtitles.Cue
 		if fragOrigin, ok := reader.Video.SegmentOrigin(decrypted); ok {
 			cues = ccCollector.ObserveOrigin(segIdx, reader.Video.SegmentStart(segIdx), fragOrigin)
+			if resolved.OnMediaOrigin != nil {
+				if origin, has := ccCollector.Origin(); has {
+					originMu.Lock()
+					emit := !lastOriginSent || origin != lastOrigin
+					if emit {
+						lastOriginSent = true
+						lastOrigin = origin
+					}
+					originMu.Unlock()
+					if emit {
+						resolved.OnMediaOrigin(origin)
+					}
+				}
+			}
 		}
-		if pkts, cerr := reader.Video.ExtractCC1(decrypted); cerr == nil && len(pkts) > 0 {
-			cues = ccCollector.Add(segIdx, pkts)
-		}
-		if len(cues) > 0 {
-			resolved.OnCaptions(cues)
+		if resolved.OnCaptions != nil {
+			if pkts, cerr := reader.Video.ExtractCC1(decrypted); cerr == nil && len(pkts) > 0 {
+				cues = ccCollector.Add(segIdx, pkts)
+			}
+			if len(cues) > 0 {
+				resolved.OnCaptions(cues)
+			}
 		}
 	}
 
@@ -263,6 +284,11 @@ func vodPlaylist(track mvstream.Track, startSec float64) string {
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")
 	return b.String()
+}
+
+// FetchWebVTTSegments downloads raw WebVTT segment text(s) for interactive playback.
+func FetchWebVTTSegments(ctx context.Context, hc *http.Client, playlistURL string) ([]string, error) {
+	return mvstream.FetchWebVTTSegments(ctx, hc, playlistURL)
 }
 
 // FetchWebVTTSubtitles downloads and merges an HLS WebVTT subtitle rendition

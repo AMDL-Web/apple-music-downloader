@@ -111,6 +111,10 @@ func TestFetchWebVTTSubtitlesDirectAndPlaylist(t *testing.T) {
 			_, _ = w.Write([]byte("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nFirst cue\n"))
 		case "/seg1.vtt":
 			_, _ = w.Write([]byte("WEBVTT\n\n00:00:05.000 --> 00:00:07.000\nSecond cue\n"))
+		case "/mapped.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.0,\nmapped0.vtt\n#EXT-X-ENDLIST\n"))
+		case "/mapped0.vtt":
+			_, _ = w.Write([]byte("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n00:00:02.000 --> 00:00:04.500\n\nMapped cue\n"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -131,5 +135,14 @@ func TestFetchWebVTTSubtitlesDirectAndPlaylist(t *testing.T) {
 	}
 	if len(cues) != 2 || cues[0].Text != "First cue" || cues[1].Text != "Second cue" {
 		t.Fatalf("playlist cues = %+v, want [First cue, Second cue]", cues)
+	}
+
+	origin := 10 * time.Second
+	mapped, err := FetchWebVTTSubtitlesWithOrigin(t.Context(), srv.Client(), srv.URL+"/mapped.m3u8", &origin)
+	if err != nil {
+		t.Fatalf("mapped WebVTT error: %v", err)
+	}
+	if len(mapped) != 1 || mapped[0].Text != "Mapped cue" || mapped[0].Start != 2*time.Second || mapped[0].End != 4500*time.Millisecond {
+		t.Fatalf("mapped cues = %+v, want 2s..4.5s Mapped cue", mapped)
 	}
 }

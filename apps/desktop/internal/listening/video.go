@@ -28,27 +28,28 @@ import (
 
 // ResolvedVideo is a local file, enhanced HLS, Classic MP4 or preview.
 type ResolvedVideo struct {
-	Protocol    string // "local", "hls", "classic", "preview"
-	LocalPath   string
-	Flavor      string
-	Quality     string // "local", "2160p", "1080p", "720p", "480p", "sd", "preview"
-	StreamID    string // exact stream identifier ("local", "hls:<uri>", "classic:<flavor>")
-	AudioGroup  string // active HLS audio GROUP-ID when Protocol == "hls"
-	Codec       string
-	Duration    time.Duration
-	StartAt     time.Duration // optional mid-stream switch start hint (#EXT-X-START + prefetch)
-	MediaURL    string
-	FileSize    int64
-	Keys        map[string]amclassic.TrackKey
-	Available   []string
-	Streams     []mvstream.StreamOption
-	AudioTracks []mvstream.AudioOption
-	Subtitles   []mvstream.SubtitleOption
-	OnCaptions  func([]subtitles.Cue)
-	HLS         *mvstream.Plan
-	Startup     *mvstream.Startup
-	CanResume   func() bool
-	HTTPClient  *http.Client
+	Protocol      string // "local", "hls", "classic", "preview"
+	LocalPath     string
+	Flavor        string
+	Quality       string // "local", "2160p", "1080p", "720p", "480p", "sd", "preview"
+	StreamID      string // exact stream identifier ("local", "hls:<uri>", "classic:<flavor>")
+	AudioGroup    string // active HLS audio GROUP-ID when Protocol == "hls"
+	Codec         string
+	Duration      time.Duration
+	StartAt       time.Duration // optional mid-stream switch start hint (#EXT-X-START + prefetch)
+	MediaURL      string
+	FileSize      int64
+	Keys          map[string]amclassic.TrackKey
+	Available     []string
+	Streams       []mvstream.StreamOption
+	AudioTracks   []mvstream.AudioOption
+	Subtitles     []mvstream.SubtitleOption
+	OnCaptions    func([]subtitles.Cue)
+	OnMediaOrigin func(time.Duration)
+	HLS           *mvstream.Plan
+	Startup       *mvstream.Startup
+	CanResume     func() bool
+	HTTPClient    *http.Client
 }
 
 // VideoError categorizes video playback resolution failures into the desktop

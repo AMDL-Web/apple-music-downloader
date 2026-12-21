@@ -61,6 +61,14 @@ func (c *CC1Collector) ObserveOrigin(segIdx int, segStart, fragOrigin time.Durat
 	return c.decodeLocked()
 }
 
+// Origin returns the resolved media presentation origin if one has been
+// observed from any video fragment.
+func (c *CC1Collector) Origin() (time.Duration, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.origin, c.hasOrigin
+}
+
 // Add stores packets extracted from segIdx and returns the freshly decoded cue
 // timeline, or nil when no cues are available yet.
 func (c *CC1Collector) Add(segIdx int, pkts []subtitles.CEA608Packet) []subtitles.Cue {
@@ -120,9 +128,11 @@ func (c *CC1Collector) decodeLocked() []subtitles.Cue {
 	return subtitles.NormalizeCues(merged)
 }
 
-// FetchWebVTTSubtitles downloads and merges an HLS WebVTT subtitle rendition
-// (or direct .vtt URL) on demand for interactive playback across Desktop & Wasm.
-func FetchWebVTTSubtitles(ctx context.Context, hc *http.Client, playlistURL string) ([]subtitles.Cue, error) {
+// FetchWebVTTSegments downloads the raw WebVTT segment text(s) for an HLS
+// WebVTT subtitle rendition (or direct .vtt URL) without rebasing timestamps,
+// allowing callers to re-apply X-TIMESTAMP-MAP rebasing once the paired video
+// fragment's tfdt presentation origin is observed.
+func FetchWebVTTSegments(ctx context.Context, hc *http.Client, playlistURL string) ([]string, error) {
 	if strings.TrimSpace(playlistURL) == "" {
 		return nil, nil
 	}
@@ -135,7 +145,7 @@ func FetchWebVTTSubtitles(ctx context.Context, hc *http.Client, playlistURL stri
 	}
 	body := string(raw)
 	if strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(body, "\uFEFF")), "WEBVTT") {
-		return subtitles.ParseWebVTT(body), nil
+		return []string{body}, nil
 	}
 	pl, err := hls.ParseEncryptedMediaPlaylist(body, playlistURL)
 	if err != nil {
@@ -150,5 +160,21 @@ func FetchWebVTTSubtitles(ctx context.Context, hc *http.Client, playlistURL stri
 		}
 		segments = append(segments, string(sb))
 	}
-	return subtitles.MergeWebVTTSegments(segments), nil
+	return segments, nil
+}
+
+// FetchWebVTTSubtitles downloads and merges an HLS WebVTT subtitle rendition
+// (or direct .vtt URL) on demand for interactive playback across Desktop & Wasm.
+func FetchWebVTTSubtitles(ctx context.Context, hc *http.Client, playlistURL string) ([]subtitles.Cue, error) {
+	return FetchWebVTTSubtitlesWithOrigin(ctx, hc, playlistURL, nil)
+}
+
+// FetchWebVTTSubtitlesWithOrigin downloads and merges an HLS WebVTT subtitle
+// rendition, rebasing X-TIMESTAMP-MAP timestamps against mediaOrigin when non-nil.
+func FetchWebVTTSubtitlesWithOrigin(ctx context.Context, hc *http.Client, playlistURL string, mediaOrigin *time.Duration) ([]subtitles.Cue, error) {
+	segments, err := FetchWebVTTSegments(ctx, hc, playlistURL)
+	if err != nil || len(segments) == 0 {
+		return nil, err
+	}
+	return subtitles.MergeWebVTTSegmentsWithOptions(segments, subtitles.WebVTTOptions{MediaOrigin: mediaOrigin}), nil
 }
