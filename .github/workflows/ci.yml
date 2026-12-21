@@ -1,6 +1,7 @@
 name: CI
 
-# Build, test and scan every push to main and every pull request. Setup steps
+# Build, test and scan every pull request (and every push to main / release
+# gate via workflow_call from main.yml and release.yml). Setup steps
 # install the toolchain README.md lists (Go, Node.js, plus test-only ffmpeg for
 # internal/media golden reference parity). CI substitutes cover for test, running it
 # and the race shards alongside ci-go-checks and node-test. The
@@ -8,11 +9,18 @@ name: CI
 # Playwright image.
 #
 # A change to only documentation, the website, the console, or issue-intake
-# skips the Go jobs and runs the light one (changes job); Build and test still
-# requires whichever of the two the paths call for.
+# skips the Go jobs and runs the light one (changes job), unless the caller
+# sets `force_full: true`; Build and test still requires whichever of the two
+# the paths call for.
 
 on:
   workflow_call:
+    inputs:
+      force_full:
+        description: Run the full release gate even when changed paths only touch light files
+        required: false
+        type: boolean
+        default: false
     secrets:
       BLACKSMITH_ORG_TOKEN:
         required: false
@@ -20,15 +28,19 @@ on:
       passed_sha:
         description: Exact commit verified by the full release gate
         value: ${{ jobs.build-and-test.outputs.passed_sha }}
-  push:
-    branches: [main]
+      full_passed:
+        description: Whether the full CI gate (not light checks) passed
+        value: ${{ jobs.build-and-test.outputs.full_passed }}
+      pages:
+        description: Whether website files changed and Pages should deploy
+        value: ${{ jobs.changes.outputs.pages }}
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
-# Pushes get one group per commit so every commit on main keeps its own
-# verdict; pull requests share a group per ref and cancel superseded runs.
+# Pull requests share a group per ref and cancel superseded runs; workflow_call
+# inherits concurrency control from its caller (`main.yml` / `release.yml`).
 concurrency:
-  group: ci-${{ github.event_name == 'push' && github.sha || github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -47,6 +59,7 @@ jobs:
       go: ${{ steps.paths.outputs.go }}
       windows_os: ${{ steps.paths.outputs.windows_os }}
       console: ${{ steps.paths.outputs.console }}
+      pages: ${{ steps.paths.outputs.pages }}
       heavy_runner: ${{ steps.runner.outputs.heavy_runner }}
       use_blacksmith: ${{ steps.runner.outputs.use_blacksmith }}
     steps:
@@ -73,6 +86,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           BASE: ${{ github.event.before }}
           HEAD: ${{ github.sha }}
+          FORCE_FULL: ${{ inputs.force_full == true }}
         run: |
           set -u
           # changed-paths.mjs treats both API caps as incomplete listings.
@@ -335,6 +349,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       passed_sha: ${{ steps.gate.outputs.passed_sha }}
+      full_passed: ${{ steps.gate.outputs.full_passed }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -345,9 +360,18 @@ jobs:
         id: gate
         env:
           NEEDS: ${{ toJSON(needs) }}
+          GO_RAN: ${{ needs.changes.outputs.go == 'true' }}
+          WINDOWS_OK: ${{ needs.windows-os.result == 'success' }}
+          CONSOLE_OK: ${{ needs.console-e2e.result == 'success' }}
+          LIGHT_SKIPPED: ${{ needs.light.result == 'skipped' }}
         run: |
           node .github/scripts/ci-gate.mjs
+          full_passed=false
+          if [ "$GO_RAN" = "true" ] && [ "$WINDOWS_OK" = "true" ] && [ "$CONSOLE_OK" = "true" ] && [ "$LIGHT_SKIPPED" = "true" ]; then
+            full_passed=true
+          fi
           echo "passed_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "full_passed=$full_passed" >> "$GITHUB_OUTPUT"
 
   # The release's binaries job runs during Release, so a broken cross-build or
   # render would fail a release. This builds and renders them for a made-up

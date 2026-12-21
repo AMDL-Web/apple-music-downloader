@@ -32,6 +32,7 @@ const FULL_VERIFY_PATTERNS = [
   /^Makefile$/,
   /^staticcheck\.conf$/,
   /^\.github\/workflows\/ci\.yml$/,
+  /^\.github\/workflows\/main\.yml$/,
   /^\.github\/scripts\/changed-paths\.mjs$/,
   /^\.github\/scripts\/verify-changed\.mjs$/,
 ];

@@ -299,7 +299,7 @@ wasm-console: ## Build the production Beta WASM console bundle into build/wasm/ 
 desktop-web-app: ## Build the standalone full browser AMDL app bundle (with Wisp + local FS) into build/browser-app/
 	$(GO) run ./apps/desktop/web/build -mode app -out build/browser-app -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"
 
-# The website as GitHub Pages publishes it (.github/workflows/pages.yml): the
+# The website as GitHub Pages publishes it (.github/workflows/main.yml): the
 # pages, and the Open Graph card, which needs Chrome (apps/site/og.mjs).
 SITE_OUT ?= apps/site/dist
 SITE_BASE ?= https://amdl.dev/

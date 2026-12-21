@@ -8,9 +8,14 @@ const push = { id: 32, event: 'push', head_branch: 'main', head_sha: sha, status
 const success = name => ({ name, run_id: push.id, head_sha: sha, status: 'completed', conclusion: 'success' });
 const full = fullChecks.map(success);
 
-function inspect(jobs, run = push) {
+function inspect(jobs, run = push, workflow = 'ci.yml') {
   return inspectPush('example/repo', sha, path => {
-    if (path.includes('/runs?')) return { total_count: 1, workflow_runs: [run] };
+    if (path.includes('/workflows/main.yml/runs?')) {
+      return workflow === 'main.yml' ? { total_count: 1, workflow_runs: [run] } : { total_count: 0, workflow_runs: [] };
+    }
+    if (path.includes('/workflows/ci.yml/runs?')) {
+      return workflow === 'ci.yml' ? { total_count: 1, workflow_runs: [run] } : { total_count: 0, workflow_runs: [] };
+    }
     assert.match(path, /\/runs\/32\/jobs\?filter=latest/);
     return { total_count: jobs.length, jobs };
   });
@@ -96,6 +101,35 @@ test('even fast RC cannot ignore a known non-pass while push CI is finishing', (
     const ci = inspect([{ ...success(name), conclusion }], pending);
     assert.throws(() => requireRelease(ci, { sha, mode: 'false', prerelease: true }), name);
   }
+});
+
+test('main.yml push runs strip the CI / caller prefix and ignore downstream delivery or release jobs', () => {
+  const inProgress = { ...push, status: 'in_progress', conclusion: null };
+  const mainFull = [
+    success('Plan delivery'),
+    ...fullChecks.map(name => success(`CI / ${name}`)),
+    { ...success('Release / Prepare release'), status: 'in_progress', conclusion: null },
+    { ...success('Publish main web demo build'), conclusion: 'failure' },
+  ];
+  assert.equal(inspect(mainFull, inProgress, 'main.yml').state, 'full');
+
+  const mainLight = [
+    success('Plan delivery'),
+    success('CI / Build and test'),
+    success('CI / Light checks'),
+    { ...success('Publish main web demo build'), status: 'in_progress', conclusion: null },
+  ];
+  assert.equal(inspect(mainLight, inProgress, 'main.yml').state, 'light');
+
+  const mainFailed = [
+    success('Plan delivery'),
+    { ...success('CI / Tests'), conclusion: 'failure' },
+    { ...success('CI / Build and test'), status: 'in_progress', conclusion: null },
+  ];
+  assert.deepEqual(inspect(mainFailed, inProgress, 'main.yml'), { state: 'failed', jobs: ['Tests'] });
+
+  const mainPlanRunning = [{ ...success('Plan delivery'), status: 'in_progress', conclusion: null }];
+  assert.equal(inspect(mainPlanRunning, inProgress, 'main.yml').state, 'pending');
 });
 
 test('the reusable gate and push workflow use the same required checks', () => {

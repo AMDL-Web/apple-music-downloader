@@ -45,7 +45,7 @@ export const rules = {
       /(^|\/).*_windows(_\w+)?\.go$/,
       ...Object.keys(windowsTests).map((pkg) => new RegExp(`^${pkg}/`)),
       /^go\.(mod|sum)$/,
-      /^\.github\/workflows\/ci\.yml$/,
+      /^\.github\/workflows\/(ci|main)\.yml$/,
       /^\.github\/scripts\/changed-paths\./,
       /^\.github\/scripts\/windows-tests\./,
     ],
@@ -56,28 +56,44 @@ export const rules = {
       /^internal\/api\/openapi\.yaml$/,
       /^internal\/(buildinfo|client|config|demo|domain|fontpack|hookpreset|outputrule|pathformat|playerrpc|progress|themes)\//,
       /^go\.(mod|sum)$/,
-      /^\.github\/workflows\/ci\.yml$/,
+      /^\.github\/workflows\/(ci|main)\.yml$/,
       /^\.github\/scripts\/changed-paths\./,
+    ],
+  },
+  pages: {
+    any: [
+      /^apps\/site\//,
+      /^Makefile$/,
+      /^\.github\/workflows\/main\.yml$/,
     ],
   },
 };
 
 // classify returns, per job, whether any of files matches its rules.
-export function classify(files, event) {
+// When forceFull is true (e.g. a release commit), go/windows_os/console are
+// forced on while pages still reflects whether website files actually changed.
+export function classify(files, event, { forceFull = false } = {}) {
   // Compare only returns files on page 1 (300 max); PR files page to 3000.
   // Renames may count twice, which can only cause extra checks.
   const limit = event === 'push' ? 300 : 3000;
   const known = files.map((f) => f.trim()).filter(Boolean);
   if (known.length >= limit) known.length = 0;
   const hit = (res) => (f) => res.some((re) => re.test(f));
-  return Object.fromEntries(Object.entries(rules).map(([job, rule]) => [job,
+  const result = Object.fromEntries(Object.entries(rules).map(([job, rule]) => [job,
     known.length === 0 || (rule.any ? known.some(hit(rule.any)) : known.some((f) => !hit(rule.unless)(f)))]));
+  if (forceFull) {
+    result.go = true;
+    result.windows_os = true;
+    result.console = true;
+  }
+  return result;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
-  const out = Object.entries(classify(input.split('\n'), process.env.GITHUB_EVENT_NAME))
+  const forceFull = process.env.FORCE_FULL === 'true';
+  const out = Object.entries(classify(input.split('\n'), process.env.GITHUB_EVENT_NAME, { forceFull }))
     .map(([job, on]) => `${job}=${on}`).join('\n') + '\n';
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, out);
   process.stdout.write(out);

@@ -21,11 +21,15 @@ FAIL\tamdl/apps/amdl\t0.02s
 --- FAIL: TestBad|secret (0.01s)
 FAIL\tamdl/apps/amdl\t0.03s`;
 
-function fixture({ pr = [], main = [], jobs = {}, suites = [], log = logs }) {
+function fixture({ pr = [], main = [], mainUnified = [], jobs = {}, suites = [], log = logs }) {
   const requests = [];
   const api = github(repo, 'test-token', async (url, options) => {
     requests.push(url);
     const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith('/main.yml/runs')) {
+      const offset = (Number(searchParams.get('page')) - 1) * 100;
+      return Response.json({ total_count: mainUnified.length, workflow_runs: mainUnified.slice(offset, offset + 100) });
+    }
     if (pathname.endsWith('/ci.yml/runs')) {
       const list = searchParams.get('event') === 'push' ? main : pr;
       const offset = (Number(searchParams.get('page')) - 1) * 100;
@@ -138,6 +142,35 @@ test('race timings compare complete first attempts, by event and window, without
   assert.match(week, /4 incomplete/);
   assert.equal(requests.filter(url => url.includes('/jobs')).length, 1); // Existing PR rerun only.
   assert.equal(requests.filter(url => url.endsWith('/graphql')).length, 2);
+});
+
+test('main.yml runs strip CI / prefixes for warnings, race timings, and failures while ignoring non-CI jobs', async () => {
+  const annotation = {
+    annotationLevel: 'WARNING', title: 'Flaky test on main',
+    message: 'Reran flaky test(s) passed: amdl/internal/api:TestQueue',
+  };
+  const nodes = [
+    { name: 'Plan delivery', conclusion: 'SUCCESS', startedAt: new Date(now - 5000).toISOString(), completedAt: new Date(now).toISOString(), annotations: { totalCount: 0, nodes: [] } },
+    ...[40, 60, 80, 100].map((s, i) => ({
+      name: `CI / Race detector (${i < 2 ? 'api' : 'other'} ${1 + i % 2}/2)`,
+      startedAt: new Date(now - s * 1000).toISOString(), completedAt: new Date(now).toISOString(),
+      conclusion: 'SUCCESS', annotations: { totalCount: i === 0 ? 1 : 0, nodes: i === 0 ? [annotation] : [] },
+    })),
+  ];
+  const { api } = fixture({
+    mainUnified: [run(21, 'success'), run(22, 'failure')],
+    suites: [{ id: 'suite-21', checkRuns: { totalCount: nodes.length, nodes } }],
+    jobs: {
+      22: [
+        job(221, 'failure', 1, 'Publish main web demo build', 'Run demo archive action'),
+        job(222, 'failure', 1, 'CI / Tests', 'Test'),
+      ],
+    },
+  });
+  const summary = render(await collect(api, now), repo);
+  assert.match(summary, /`amdl\/internal\/api:TestQueue` \| 0 \| 1 \| 1 /);
+  assert.match(summary, /main · api \| 1 \| 40 \/ 40 \| 60 \/ 60 \| 20 \/ 20 \| 0 \/ 1/);
+  assert.match(summary, /Still red \| 1 \| 0 \| 0 \| 0 /);
 });
 
 test('leave a rate-limit reserve and do not leak API errors', async () => {
