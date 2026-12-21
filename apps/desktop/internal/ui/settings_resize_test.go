@@ -4,6 +4,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/style"
@@ -162,6 +163,47 @@ func TestMediaCDNPresetColumnsFollowSettingsWidth(t *testing.T) {
 			if !ok || (b.Y == first.Y) != (i < tc.cols) || b.W < first.W-1 {
 				t.Errorf("%g: want %d columns, speed %d at %v vs %v", tc.w, tc.cols, i, b, first)
 			}
+		}
+	}
+}
+
+func TestDesktopRuleEditorGeometryAfterResize(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.GoSettings("rules")
+	a.OpenRuleSheet("")
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	mobileSettleFrames(tt, 6)
+	clickRule(t, tt, locales.RuleCustom())
+	for _, size := range [][2]float32{{1280, 800}, {1048, 800}, {390, 844}, {1048, 800}, {1440, 900}} {
+		w, h := size[0], size[1]
+		tt.Resize(w, h)
+		mobileSettleFrames(tt, 6)
+		panel, ok := tt.AccessByRole(ui.RoleDialog, "")
+		name, found := tt.AccessByRole(ui.RoleTextField, locales.RuleName())
+		preview, visible := tt.Find(strings.ToUpper(locales.RulePreviewHeading()))
+		if !ok || !found || name.Offscreen || !visible {
+			t.Fatalf("%g: missing editor, name or preview", w)
+		}
+		if w == 390 {
+			assertNoHorizontalOverflowAccess(t, tt, "rule-editor", w)
+			continue
+		}
+		// Centers relative to the top of the original desktop sheet, including
+		// the stacked preview used below the split layout breakpoint.
+		top := panel.Bounds.Y
+		wantPreview := float32(86)
+		if w == 1048 {
+			wantPreview = 495
+		}
+		if abs32(name.Bounds.Y+name.Bounds.H/2-top-84) > .1 || abs32(preview.Y+preview.H/2-top-wantPreview) > .1 {
+			t.Errorf("%g: sheet %v, name %v, preview %v", w, panel.Bounds, name.Bounds, preview)
+		}
+		add, ok := tt.AccessByRole(ui.RoleButton, locales.RuleAddCondition())
+		if !ok || abs32(add.Bounds.Y+add.Bounds.H/2-top-136.5) > .1 {
+			t.Errorf("%g: condition row moved in %v: %v", w, panel.Bounds, add.Bounds)
 		}
 	}
 }
