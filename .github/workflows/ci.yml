@@ -112,11 +112,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Checkout PR head commit
+      # Check out the PR merge ref (depth 2 brings both base and head^2 trees,
+      # including fork PRs and branches created before gpu-visual-gate.mjs
+      # landed on main) while hashing the exact PR head tree via HEAD_SHA.
+      - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 1
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Set up Node.js

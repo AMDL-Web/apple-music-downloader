@@ -570,11 +570,15 @@ async function runCliVerifyPr() {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
-  if (headSha && checkedOutSha !== headSha) {
-    throw new Error(`Checked-out commit ${checkedOutSha} does not match PR HEAD_SHA ${headSha}`);
-  }
   const targetSha = headSha || checkedOutSha;
-  const fp = computeCommitUiGpuFingerprint(targetSha);
+  let fp = computeCommitUiGpuFingerprint(targetSha);
+  if (!fp && headSha) {
+    spawnSync('git', ['fetch', '--no-tags', '--depth=1', 'origin', headSha], {
+      stdio: 'ignore',
+      timeout: 30000,
+    });
+    fp = computeCommitUiGpuFingerprint(targetSha);
+  }
   if (!fp) {
     throw new Error(`Failed to compute ui-tree fingerprint for ${targetSha}`);
   }
