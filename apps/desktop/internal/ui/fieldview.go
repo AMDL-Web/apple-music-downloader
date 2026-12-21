@@ -466,9 +466,8 @@ func (a *App) flacPNGWarningBanner(fieldKey string) {
 		}
 		return true
 	}, func() {
-		ui.Row().Key("flac-png-warn-"+fieldKey).Style(
-			style.Width(style.Fill), style.Radius(8), style.Background(adaptiveInk.WarnSoft),
-			style.Padding(7, 10, 7, 11), style.Gap(10), style.Align(style.Center),
+		inlineBanner("flac-png-warn-"+fieldKey, bannerWarn,
+			style.Padding(7, 10, 7, 11),
 			a.settingsReveal(),
 		).Children(func() {
 			ui.Icon(icWarn).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
@@ -525,9 +524,8 @@ func (a *App) flacMigrationPromptBanner(f *configField) {
 		return true
 	}
 	ui.Show(show, func() {
-		ui.Row().Key("flac-migrate-prompt").Style(
-			style.Width(style.Fill), style.Radius(8), style.Background(adaptiveInk.AccentSoft),
-			style.Padding(7, 10, 7, 11), style.Gap(10), style.Align(style.Center),
+		inlineBanner("flac-migrate-prompt", bannerAccent,
+			style.Padding(7, 10, 7, 11),
 			a.settingsReveal(),
 		).Children(func() {
 			ui.Icon(icBolt).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))

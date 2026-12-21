@@ -452,10 +452,7 @@ func (a *App) rulesList() {
 		_ = a.sig.revServer.Get()
 		return a.Store.Server.Rules == nil && a.Store.Server.RulesErr != ""
 	}, func() {
-		ui.Row().Key("rule-load-err").Style(
-			style.Padding(12, padCard), style.Radius(radiusTile), style.Background(adaptiveInk.Raise), a.revealMotion(),
-			style.Gap(12), style.Align(style.Center),
-		).Children(func() {
+		settingsNoticeRow("rule-load-err", func() {
 			ui.Text(func() string {
 				_ = a.sig.revRules.Get()
 				_ = a.sig.revServer.Get()
@@ -464,7 +461,7 @@ func (a *App) rulesList() {
 			button(buttonPlain, locales.ActionRetry(), icSync).OnClick(func() {
 				a.Store.RefreshRules()
 			})
-		})
+		}, a.revealMotion())
 	})
 	ui.Show(func() bool {
 		_ = a.sig.revRules.Get()

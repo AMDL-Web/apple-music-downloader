@@ -35,7 +35,7 @@ func (a *App) setupRemote() {
 	}
 
 	card().Style(
-		style.Padding(0), style.Gap(0), style.Radius(20),
+		style.Padding(0), style.Gap(0), style.Radius(radiusTile),
 		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
 		a.setupAnimatedHeight("setup-remote-clip", func() {
@@ -163,12 +163,12 @@ func (a *App) setupRemote() {
 			return
 		}
 		if fk.same {
-			button(buttonPrimary, locales.ActionDone(), nil).Style(style.Width(style.Fill), style.Height(42), style.Radius(12)).OnClick(func() {
+			button(buttonPrimary, locales.ActionDone(), nil).Style(style.Width(style.Fill), style.Height(42), style.Radius(radiusMenu)).OnClick(func() {
 				a.closeSetup()
 			})
 			return
 		}
-		buttonOff(buttonPrimary, locales.SetupUseThisServer(), nil, !fk.usable).Style(style.Width(style.Fill), style.Height(42), style.Radius(12)).OnClick(func() {
+		buttonOff(buttonPrimary, locales.SetupUseThisServer(), nil, !fk.usable).Style(style.Width(style.Fill), style.Height(42), style.Radius(radiusMenu)).OnClick(func() {
 			next := a.Settings
 			next.Mode, next.RemoteURL = mode.Remote, f.serverAddr
 			a.Act.ApplySettings(next)
