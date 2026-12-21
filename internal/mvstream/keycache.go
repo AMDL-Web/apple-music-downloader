@@ -47,6 +47,17 @@ func KeyCacheFromContext(ctx context.Context) *KeyCache {
 	return c
 }
 
+// Invalidate evicts all cached content keys so subsequent loads re-acquire
+// fresh licenses.
+func (c *KeyCache) Invalidate() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.slots = nil
+	c.mu.Unlock()
+}
+
 // Peek returns a cloned cached key if already resolved, without starting a fetch.
 func (c *KeyCache) Peek(cacheKey string) (CachedKey, bool) {
 	if c == nil || cacheKey == "" {

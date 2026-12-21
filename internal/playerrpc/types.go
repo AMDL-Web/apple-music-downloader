@@ -90,6 +90,7 @@ type VideoResolveRequest struct {
 	AVCOnly      bool   `json:"avc_only,omitempty"`
 	AACOnly      bool   `json:"aac_only,omitempty"`
 	DiscoverOnly bool   `json:"discover_only,omitempty"`
+	Refresh      bool   `json:"refresh,omitempty"`
 }
 
 // VideoClassicKey carries a single Classic MP4 track decryption key.

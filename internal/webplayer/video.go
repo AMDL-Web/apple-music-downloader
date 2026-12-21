@@ -5,15 +5,19 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/internal/mvstream"
 	"amdl/internal/playerrpc"
@@ -40,10 +44,10 @@ func (c *videoCatalog) clear() {
 	c.mu.Unlock()
 }
 
-func (c *videoCatalog) get(video, region, account string, now time.Time) (*mvstream.Catalog, *mvstream.KeyCache) {
+func (c *videoCatalog) get(video, region, account string, now time.Time, refresh bool) (*mvstream.Catalog, *mvstream.KeyCache) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.current == nil || c.video != video || c.region != region || c.account != account || !now.Before(c.expires) {
+	if refresh || c.current == nil || c.video != video || c.region != region || c.account != account || !now.Before(c.expires) {
 		c.video, c.region, c.account = video, region, account
 		c.expires = now.Add(2 * time.Minute)
 		c.current = &mvstream.Catalog{}
@@ -82,14 +86,14 @@ func classicVideoQualityTier(flavor string) string {
 	}
 }
 
-func (s *Service) dispatchClassicVideo(ctx context.Context, videoID string) (*amcore.ClassicDispatch, error) {
+func (s *Service) dispatchClassicVideo(ctx context.Context, owner *playbackOwner, videoID string) (*amcore.ClassicDispatch, error) {
 	if s.cfg.ClassicDispatch != nil {
 		return s.cfg.ClassicDispatch(ctx, videoID)
 	}
-	if s.cfg.Pool == nil {
+	if owner == nil || owner.binding == nil {
 		return nil, &ResolveError{Category: "account", Status: http.StatusForbidden}
 	}
-	return s.cfg.Pool.ClassicDispatch(ctx, videoID)
+	return owner.binding.ClassicDispatch(ctx, videoID)
 }
 
 func (s *Service) resolveVideoPreview(ctx context.Context, storefront, videoID string) (string, error) {
@@ -112,46 +116,145 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 	}
 	storefront := strings.ToLower(strings.TrimSpace(req.Storefront))
 	quality := normalizeVideoQuality(req.Quality)
+	streamID := strings.TrimSpace(req.StreamID)
+	wantClassicFlavor, explicitClassic := strings.CutPrefix(streamID, "classic:")
+	explicitHLS := strings.HasPrefix(streamID, "hls:")
+	started := time.Now()
+
+	var peerIP atomic.Pointer[string]
+	tracedCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if info.Conn != nil && info.Conn.RemoteAddr() != nil {
+				host, _, err := net.SplitHostPort(info.Conn.RemoteAddr().String())
+				if err == nil && host != "" {
+					peerIP.Store(&host)
+				}
+			}
+		},
+	})
+	lastPeerIP := func() string {
+		if p := peerIP.Load(); p != nil {
+			return *p
+		}
+		return ""
+	}
+	logResolved := func(res VideoResolveResult) {
+		if s.cfg.Logger == nil {
+			return
+		}
+		s.cfg.Logger.Debug("player video resolve",
+			"video_id", videoID,
+			"protocol", res.Protocol,
+			"quality", res.Quality,
+			"requested_quality", quality,
+			"stream_id", res.StreamID,
+			"audio_group", res.AudioGroup,
+			"codec", res.Codec,
+			"duration_ms", time.Since(started).Milliseconds(),
+			"peer_ip", lastPeerIP(),
+			"enhanced", req.Enhanced,
+			"discover_only", req.DiscoverOnly,
+			"refresh", req.Refresh,
+		)
+	}
+	logFailed := func(stage string, err error) {
+		if s.cfg.Logger == nil || ctx.Err() != nil {
+			return
+		}
+		s.cfg.Logger.Debug("player video resolve failed",
+			"video_id", videoID,
+			"stage", stage,
+			"requested_quality", quality,
+			"stream_id", streamID,
+			"duration_ms", time.Since(started).Milliseconds(),
+			"category", Category(err),
+			"status", StatusCode(err),
+			"peer_ip", lastPeerIP(),
+			"enhanced", req.Enhanced,
+			"discover_only", req.DiscoverOnly,
+			"refresh", req.Refresh,
+			"error", playback.RedactURLs(err),
+		)
+	}
 
 	if req.Preview {
-		previewURL, err := s.resolveVideoPreview(ctx, storefront, videoID)
+		previewURL, err := s.resolveVideoPreview(tracedCtx, storefront, videoID)
 		if err != nil {
-			return VideoResolveResult{}, classifyOnlineError(err)
+			classified := classifyOnlineError(err)
+			logFailed("preview", classified)
+			return VideoResolveResult{}, classified
 		}
 		if previewURL == "" {
-			return VideoResolveResult{}, &ResolveError{Category: "unavailable", Status: http.StatusNotAcceptable}
+			err := &ResolveError{Category: "unavailable", Status: http.StatusNotAcceptable}
+			logFailed("preview", err)
+			return VideoResolveResult{}, err
 		}
-		return VideoResolveResult{
+		res := VideoResolveResult{
 			Protocol:   "preview",
 			Quality:    "preview",
 			MediaURL:   previewURL,
 			PreviewURL: previewURL,
-		}, nil
+		}
+		logResolved(res)
+		return res, nil
 	}
 
-	dispatchCtx := ctx
+	dispatchCtx := tracedCtx
+	account := strings.TrimSpace(req.Account)
+	var owner *playbackOwner
+	if s.cfg.Pool != nil {
+		selectedOwner, boundSF, err := s.selectAccount(tracedCtx, req.Account, storefront)
+		if err != nil {
+			classified := &ResolveError{Category: "account", Status: http.StatusServiceUnavailable, Err: err}
+			logFailed("account", classified)
+			return VideoResolveResult{}, classified
+		}
+		if selectedOwner == nil {
+			if quality == "best" && !explicitHLS && !explicitClassic && !req.DiscoverOnly {
+				if previewURL, perr := s.resolveVideoPreview(tracedCtx, storefront, videoID); perr == nil && previewURL != "" {
+					res := VideoResolveResult{
+						Protocol:   "preview",
+						Quality:    "preview",
+						MediaURL:   previewURL,
+						PreviewURL: previewURL,
+					}
+					logResolved(res)
+					return res, nil
+				}
+			}
+			classified := &ResolveError{Category: "account", Status: http.StatusForbidden}
+			logFailed("account", classified)
+			return VideoResolveResult{}, classified
+		}
+		owner = selectedOwner
+		boundCtx, cancel := context.WithCancel(tracedCtx)
+		defer cancel()
+		defer context.AfterFunc(owner.ctx, cancel)()
+		dispatchCtx = boundCtx
+		account = owner.binding.Scope().AccountID
+		if storefront == "" {
+			storefront = boundSF
+		}
+		if req.Refresh {
+			owner.binding.InvalidateM3U8(dispatchCtx, videoID)
+		}
+	}
 	if storefront != "" {
 		dispatchCtx = amcore.WithRegion(dispatchCtx, storefront)
-	}
-	account := strings.TrimSpace(req.Account)
-	if s.cfg.Pool != nil {
-		if resolved, _ := s.cfg.Pool.LocalPlaybackAccountFor(account, storefront); resolved != "" {
-			account = resolved
-		}
 	}
 	if account != "" {
 		dispatchCtx = amcore.WithAccount(dispatchCtx, account)
 	}
 
-	streamID := strings.TrimSpace(req.StreamID)
-	wantClassicFlavor, explicitClassic := strings.CutPrefix(streamID, "classic:")
-	explicitHLS := strings.HasPrefix(streamID, "hls:")
-
 	var enhanced VideoResolveResult
 	if !explicitClassic && req.Enhanced && s.cfg.EnhancedVideo != nil {
 		req.VideoID, req.Account, req.Storefront, req.Quality, req.StreamID = videoID, account, storefront, quality, streamID
-		cat, keys := s.video.get(videoID, storefront, account, time.Now())
+		cat, keys := s.video.get(videoID, storefront, account, time.Now(), req.Refresh)
 		hlsCtx := mvstream.WithKeyCache(mvstream.WithCatalog(dispatchCtx, cat), keys)
+		if owner != nil {
+			hlsCtx = mvstream.WithHTTPClient(hlsCtx, owner.httpClient)
+			hlsCtx = mvstream.WithLiveProvider(hlsCtx, owner.binding)
+		}
 		res, err := s.cfg.EnhancedVideo(hlsCtx, req)
 		enhanced = res
 		if ctx.Err() != nil {
@@ -161,32 +264,43 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 		// During explicit menu discovery (DiscoverOnly), also surface raw
 		// Classic assets when available so debugging lists every stream.
 		if err == nil {
-			if req.DiscoverOnly && (s.cfg.ClassicDispatch != nil || s.cfg.Pool != nil) {
-				if cRes, cerr := s.resolveClassicVideo(dispatchCtx, storefront, videoID, "best", "", "", true); cerr == nil && len(cRes.Streams) > 0 {
+			if req.DiscoverOnly && (s.cfg.ClassicDispatch != nil || owner != nil) {
+				if cRes, cerr := s.resolveClassicVideo(dispatchCtx, owner, storefront, videoID, "best", "", "", true); cerr == nil && len(cRes.Streams) > 0 {
 					res.Streams = append(res.Streams, cRes.Streams...)
 				}
 			}
+			logResolved(res)
 			return res, nil
 		}
 		classified := classifyOnlineError(err)
 		switch Category(classified) {
 		case "rateLimited", "account":
+			logFailed("enhanced", classified)
 			return VideoResolveResult{}, classified
 		case "network":
 			if quality == "2160p" || explicitHLS {
+				logFailed("enhanced", classified)
 				return VideoResolveResult{}, classified
 			}
 		}
 		if quality == "2160p" || explicitHLS {
-			return VideoResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: err}
+			qErr := &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: err}
+			logFailed("enhanced", qErr)
+			return VideoResolveResult{}, qErr
 		}
 	}
 	if !explicitClassic && quality == "2160p" {
-		return VideoResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable}
+		qErr := &ResolveError{Category: "quality", Status: http.StatusNotAcceptable}
+		logFailed("quality", qErr)
+		return VideoResolveResult{}, qErr
 	}
 
-	res, err := s.resolveClassicVideo(dispatchCtx, storefront, videoID, quality, enhanced.QualityLimit, wantClassicFlavor, req.DiscoverOnly)
-	if err == nil && res.Protocol == "classic" {
+	res, err := s.resolveClassicVideo(dispatchCtx, owner, storefront, videoID, quality, enhanced.QualityLimit, wantClassicFlavor, req.DiscoverOnly)
+	if err != nil {
+		logFailed("classic", err)
+		return VideoResolveResult{}, err
+	}
+	if res.Protocol == "classic" {
 		if len(enhanced.Available) > 0 {
 			// Preserve already discovered HLS choices after explicit fallback.
 			var tiers []string
@@ -201,7 +315,8 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 			res.Streams = append(append([]playerrpc.VideoStreamOption(nil), enhanced.Streams...), res.Streams...)
 		}
 	}
-	return res, err
+	logResolved(res)
+	return res, nil
 }
 
 var videoTiers = []string{"2160p", "1080p", "720p", "480p"}
@@ -240,7 +355,7 @@ func classicStreamOptions(assets []amclassic.ClassicAsset) []playerrpc.VideoStre
 	return out
 }
 
-func (s *Service) resolveClassicVideo(ctx context.Context, storefront, videoID, quality, limit, wantFlavor string, discoverOnly bool) (VideoResolveResult, error) {
+func (s *Service) resolveClassicVideo(ctx context.Context, owner *playbackOwner, storefront, videoID, quality, limit, wantFlavor string, discoverOnly bool) (VideoResolveResult, error) {
 	tryPreview := func() (VideoResolveResult, bool) {
 		if discoverOnly {
 			return VideoResolveResult{}, false
@@ -257,7 +372,7 @@ func (s *Service) resolveClassicVideo(ctx context.Context, storefront, videoID, 
 		}, true
 	}
 
-	disp, err := s.dispatchClassicVideo(ctx, videoID)
+	disp, err := s.dispatchClassicVideo(ctx, owner, videoID)
 	if err != nil {
 		classified := classifyOnlineError(err)
 		if errors.Is(err, amcore.ErrNoClassicAssets) {

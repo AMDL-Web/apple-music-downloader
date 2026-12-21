@@ -1,15 +1,23 @@
 package webplayer
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
+
+	"amdl/internal/mvstream"
+	"amdl/internal/wrapper"
+	"amdl/internal/wrapper/wrappertest"
 )
 
 func TestHLSDoesNotProbeClassicForGapsOrDowngrades(t *testing.T) {
@@ -193,21 +201,147 @@ func TestVideoCatalogScope(t *testing.T) {
 	t.Parallel()
 	var c videoCatalog
 	now := time.Now()
-	one, keysOne := c.get("1", "jp", "A", now)
-	got, gotKeys := c.get("1", "jp", "A", now.Add(time.Second))
+	one, keysOne := c.get("1", "jp", "A", now, false)
+	got, gotKeys := c.get("1", "jp", "A", now.Add(time.Second), false)
 	if got != one || gotKeys != keysOne {
 		t.Fatal("warm title or key cache lost")
 	}
+	refreshed, refreshedKeys := c.get("1", "jp", "A", now.Add(2*time.Second), true)
+	if refreshed == one || refreshedKeys == keysOne {
+		t.Fatal("refresh=true must invalidate warm catalog and key cache")
+	}
+	one, keysOne = refreshed, refreshedKeys
 	for _, change := range []struct {
 		id, sf, account string
 		when            time.Time
 	}{
 		{"2", "jp", "A", now}, {"2", "us", "A", now}, {"2", "us", "B", now}, {"2", "us", "B", now.Add(3 * time.Minute)},
 	} {
-		next, nextKeys := c.get(change.id, change.sf, change.account, change.when)
+		next, nextKeys := c.get(change.id, change.sf, change.account, change.when, false)
 		if next == one || nextKeys == keysOne {
 			t.Fatalf("reused after %+v", change)
 		}
 		one, keysOne = next, nextKeys
+	}
+}
+
+func TestResolveVideoForegroundPlaybackBindingRefreshAndTelemetry(t *testing.T) {
+	t.Parallel()
+
+	stateDir := t.TempDir()
+	wrappertest.SeedAccount(t, stateDir, "acct-jp", "jp@example.com", "143462-1,31", "20001", "MUT_JP")
+	pool, err := wrapper.Open(stateDir, wrapper.OpenOptions{KeyCacheDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("wrapper.Open: %v", err)
+	}
+	defer pool.Close()
+
+	var (
+		logBuf          bytes.Buffer
+		edgeCalls       int
+		seenCatalogs    []*mvstream.Catalog
+		seenKeyCaches   []*mvstream.KeyCache
+		seenHTTPClients []*http.Client
+		seenProviders   []mvstream.LiveProvider
+		seenAccounts    []string
+	)
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	svc := New(Config{
+		Pool:   pool,
+		Logger: logger,
+		NewPlaybackTransport: func() *cdnhttp.EdgeTransport {
+			edgeCalls++
+			return cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{})
+		},
+		EnhancedVideo: func(ctx context.Context, req VideoResolveRequest) (VideoResolveResult, error) {
+			seenCatalogs = append(seenCatalogs, mvstream.CatalogFromContext(ctx))
+			seenKeyCaches = append(seenKeyCaches, mvstream.KeyCacheFromContext(ctx))
+			seenHTTPClients = append(seenHTTPClients, mvstream.HTTPClientFromContext(ctx))
+			seenProviders = append(seenProviders, mvstream.LiveProviderFromContext(ctx))
+			seenAccounts = append(seenAccounts, amcore.AccountFromContext(ctx))
+			if req.Quality == "480p" {
+				return VideoResolveResult{}, errors.New("network failure https://cdn.example/secret?accessKey=secret123")
+			}
+			return VideoResolveResult{
+				Protocol: "hls",
+				Quality:  "1080p",
+				StreamID: "hls:https://cdn.example/1080.m3u8",
+				Codec:    "hevc",
+			}, nil
+		},
+	})
+	defer svc.Close()
+
+	// First resolve binds foreground PlaybackBinding and dedicated playback transport.
+	res, err := svc.ResolveVideo(t.Context(), VideoResolveRequest{
+		VideoID:    "1802871614",
+		Storefront: "jp",
+		Quality:    "1080p",
+		Enhanced:   true,
+	})
+	if err != nil || res.Protocol != "hls" || res.Quality != "1080p" {
+		t.Fatalf("first ResolveVideo = (%+v, %v)", res, err)
+	}
+	if edgeCalls != 1 {
+		t.Fatalf("NewPlaybackTransport calls = %d, want 1", edgeCalls)
+	}
+	if _, ok := seenProviders[0].(*wrapper.PlaybackBinding); !ok {
+		t.Fatalf("foreground LiveProvider = %T, want *wrapper.PlaybackBinding", seenProviders[0])
+	}
+	if seenHTTPClients[0] == nil || seenHTTPClients[0] == http.DefaultClient {
+		t.Fatalf("expected dedicated foreground HTTPClient, got %v", seenHTTPClients[0])
+	}
+	if seenAccounts[0] != "acct-jp" {
+		t.Fatalf("bound account = %q, want acct-jp", seenAccounts[0])
+	}
+
+	// Second resolve without Refresh reuses warm Catalog, KeyCache, and owner HTTP client.
+	if _, err := svc.ResolveVideo(t.Context(), VideoResolveRequest{
+		VideoID:    "1802871614",
+		Storefront: "jp",
+		Quality:    "1080p",
+		Enhanced:   true,
+	}); err != nil {
+		t.Fatalf("second ResolveVideo: %v", err)
+	}
+	if seenCatalogs[1] != seenCatalogs[0] || seenKeyCaches[1] != seenKeyCaches[0] {
+		t.Fatal("expected warm Catalog and KeyCache reuse when Refresh=false")
+	}
+	if seenHTTPClients[1] != seenHTTPClients[0] {
+		t.Fatal("expected foreground owner HTTPClient reuse across requests")
+	}
+
+	// Third resolve with Refresh=true invalidates both Catalog and KeyCache.
+	if _, err := svc.ResolveVideo(t.Context(), VideoResolveRequest{
+		VideoID:    "1802871614",
+		Storefront: "jp",
+		Quality:    "1080p",
+		Enhanced:   true,
+		Refresh:    true,
+	}); err != nil {
+		t.Fatalf("refresh ResolveVideo: %v", err)
+	}
+	if seenCatalogs[2] == seenCatalogs[0] || seenKeyCaches[2] == seenKeyCaches[0] {
+		t.Fatal("Refresh=true did not replace Catalog and KeyCache")
+	}
+
+	// Verify structured telemetry logs were emitted and redact query secrets.
+	_, _ = svc.ResolveVideo(t.Context(), VideoResolveRequest{
+		VideoID:    "1802871614",
+		Storefront: "jp",
+		StreamID:   "hls:https://cdn.example/480.m3u8",
+		Quality:    "480p",
+		Enhanced:   true,
+	})
+	logs := logBuf.String()
+	if !strings.Contains(logs, "player video resolve") || !strings.Contains(logs, "refresh=true") {
+		t.Fatalf("missing structured resolve telemetry in logs:\n%s", logs)
+	}
+	if !strings.Contains(logs, "player video resolve failed") {
+		t.Fatalf("missing structured failure telemetry in logs:\n%s", logs)
+	}
+	if strings.Contains(logs, "secret123") {
+		t.Fatalf("resolve failure telemetry leaked URL query secret:\n%s", logs)
 	}
 }

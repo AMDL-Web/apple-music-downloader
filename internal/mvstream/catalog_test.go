@@ -63,3 +63,52 @@ func TestStartupOnlyReusesCompleteMatchingResponses(t *testing.T) {
 		t.Fatal("reused an incomplete response")
 	}
 }
+
+func TestCatalogAndKeyCacheInvalidate(t *testing.T) {
+	t.Parallel()
+	var cat Catalog
+	var masterCalls int
+	for range 2 {
+		if _, err := cat.Master.Load(t.Context(), "mv1", func() (MasterData, error) {
+			masterCalls++
+			return MasterData{KeyServerURL: "https://example.invalid"}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if masterCalls != 1 {
+		t.Fatalf("masterCalls before invalidate = %d, want 1", masterCalls)
+	}
+	cat.Invalidate()
+	if _, err := cat.Master.Load(t.Context(), "mv1", func() (MasterData, error) {
+		masterCalls++
+		return MasterData{KeyServerURL: "https://example.invalid/fresh"}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if masterCalls != 2 {
+		t.Fatalf("masterCalls after invalidate = %d, want 2", masterCalls)
+	}
+
+	var kc KeyCache
+	var keyCalls int
+	loadKey := func() {
+		t.Helper()
+		if _, err := kc.Load(t.Context(), "k1", func() (CachedKey, error) {
+			keyCalls++
+			return CachedKey{Key: []byte{1, 2, 3}}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loadKey()
+	loadKey()
+	if keyCalls != 1 {
+		t.Fatalf("keyCalls before invalidate = %d, want 1", keyCalls)
+	}
+	kc.Invalidate()
+	loadKey()
+	if keyCalls != 2 {
+		t.Fatalf("keyCalls after invalidate = %d, want 2", keyCalls)
+	}
+}

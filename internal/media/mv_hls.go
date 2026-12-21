@@ -54,11 +54,16 @@ type fairPlayMVKeyProvider interface {
 }
 
 func (d *Downloader) fairPlayProvider() (fairPlayMVKeyProvider, bool) {
-	if d == nil || d.drmLive == nil {
+	return d.fairPlayProviderFor(context.Background())
+}
+
+func (d *Downloader) fairPlayProviderFor(ctx context.Context) (fairPlayMVKeyProvider, bool) {
+	live := d.liveProvider(ctx)
+	if live == nil {
 		return nil, false
 	}
-	fp, ok := d.drmLive.(fairPlayMVKeyProvider)
-	if !ok || !d.drmLive.HasReadyAccount() {
+	fp, ok := live.(fairPlayMVKeyProvider)
+	if !ok || !live.HasReadyAccount() {
 		return nil, false
 	}
 	return fp, true
@@ -66,6 +71,11 @@ func (d *Downloader) fairPlayProvider() (fairPlayMVKeyProvider, bool) {
 
 func (d *Downloader) builtInFairPlayAvailable() bool {
 	_, ok := d.fairPlayProvider()
+	return ok
+}
+
+func (d *Downloader) builtInFairPlayAvailableFor(ctx context.Context) bool {
+	_, ok := d.fairPlayProviderFor(ctx)
 	return ok
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -14,21 +15,42 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/drm"
 	"amdl/internal/mvstream"
+	"amdl/internal/wrapper"
 )
 
+func (d *Downloader) liveProvider(ctx context.Context) drm.LiveProvider {
+	if live := mvstream.LiveProviderFromContext(ctx); live != nil {
+		return live
+	}
+	if d != nil {
+		return d.drmLive
+	}
+	return nil
+}
+
 func (d *Downloader) fetchMVPlaylistText(ctx context.Context, rawURL string) (string, error) {
+	if fg := mvstream.HTTPClientFromContext(ctx); fg != nil {
+		return downloadText(ctx, fg, rawURL)
+	}
 	if d != nil && d.routes != nil && !d.cfg.Simulate.Enabled {
 		return d.fetchAudioPlaylistText(ctx, rawURL)
 	}
-	return fetchHLSText(ctx, d.hlsHTTPClient(), rawURL)
+	if d != nil {
+		return downloadText(ctx, d.hlsHTTPClient(), rawURL, d.requestGate)
+	}
+	return downloadText(ctx, http.DefaultClient, rawURL)
 }
 
 func (d *Downloader) loadMVMaster(ctx context.Context, id string, catalog *mvstream.Catalog) (mvstream.MasterData, error) {
+	live := d.liveProvider(ctx)
+	if live == nil {
+		return mvstream.MasterData{}, wrapper.ErrUnavailable
+	}
 	if catalog == nil {
 		catalog = &mvstream.Catalog{}
 	}
 	return catalog.Master.Load(ctx, id, func() (mvstream.MasterData, error) {
-		vid, err := d.drmLive.WebPlaybackMusicVideo(ctx, id)
+		vid, err := live.WebPlaybackMusicVideo(ctx, id)
 		if err != nil {
 			return mvstream.MasterData{}, fmt.Errorf("mv webPlayback %s: %w", id, err)
 		}
@@ -131,9 +153,13 @@ func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstrea
 			}
 		}
 	}
+	live := d.liveProvider(ctx)
+	if live == nil {
+		return mvPair{}, wrapper.ErrUnavailable
+	}
 	if len(p.videoKey) == 0 {
 		for _, dev := range compat {
-			p.videoKey, err = acquireContentKeyCached(ctx, d.drmLive, id, p.video, dev, keyCache)
+			p.videoKey, err = acquireContentKeyCached(ctx, live, id, p.video, dev, keyCache)
 			if err == nil && len(p.videoKey) > 0 {
 				p.device = dev
 				break
@@ -152,7 +178,7 @@ func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstrea
 	}
 	var videoFPKeyURI string
 	if len(p.videoKey) == 0 {
-		if fp, ok := d.fairPlayProvider(); ok && v.AllowsDRM(hls.FairPlayKeyFormat, false) {
+		if fp, ok := d.fairPlayProviderFor(ctx); ok && v.AllowsDRM(hls.FairPlayKeyFormat, false) {
 			if fpKey, hasFP := p.video.KeyFor(hls.FairPlayKeyFormat); hasFP && strings.TrimSpace(fpKey.URI) != "" {
 				k, iv, fpErr := acquireFairPlayKeyCached(ctx, fp, id, fpKey.URI, fpOpts, keyCache)
 				if fpErr == nil {
@@ -189,7 +215,7 @@ func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstrea
 			return p, nil
 		}
 	}
-	p.audioKey, p.audioIV, err = acquireAudioKey(ctx, d.drmLive, id, p.audio, p.device, devices, fpOpts, p.fairPlay)
+	p.audioKey, p.audioIV, err = acquireAudioKey(ctx, live, id, p.audio, p.device, devices, fpOpts, p.fairPlay)
 	return p, err
 }
 
@@ -458,11 +484,12 @@ func rawHLSAudioOptions(master *hls.MasterPlaylist, aacOnly bool) []mvstream.Aud
 // ResolveHLSVideo resolves manifests only. Native and Wasm clients open
 // initialization and media segments directly, on demand.
 func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, cfg config.DownloadConfig) (mvstream.Result, error) {
+	live := d.liveProvider(ctx)
 	var caps drm.Capabilities
-	if d != nil && d.drmStore != nil && d.drmLive != nil {
+	if d != nil && d.drmStore != nil && live != nil && live.HasReadyAccount() {
 		caps = d.drmStore.Snapshot().Capabilities
 	}
-	allowFairPlay := d.builtInFairPlayAvailable()
+	allowFairPlay := d.builtInFairPlayAvailableFor(ctx)
 	if !caps.HasEnabled && !allowFairPlay {
 		return mvstream.Result{QualityLimit: cfg.MusicVideoQuality}, ErrNoDRMCredentials
 	}
@@ -470,6 +497,10 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 		cfg.MusicVideoAudio = config.MusicVideoAudioAAC
 	}
 	catalog := mvstream.CatalogFromContext(ctx)
+	if req.Refresh {
+		catalog.Invalidate()
+		mvstream.KeyCacheFromContext(ctx).Invalidate()
+	}
 	master, err := d.loadMVMaster(ctx, req.VideoID, catalog)
 	if err != nil {
 		return mvstream.Result{QualityLimit: cfg.MusicVideoQuality}, err
