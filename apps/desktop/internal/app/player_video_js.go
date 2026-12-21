@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -22,9 +21,7 @@ import (
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/playerstate"
 	"amdl/internal/browsernet"
-	"amdl/internal/client"
 	"amdl/internal/mvstream"
-	"amdl/internal/playerrpc"
 )
 
 type videoHost struct {
@@ -79,16 +76,15 @@ type webVideoPlayer struct {
 	cancel       context.CancelFunc
 	track        listening.Track
 	displayIndex int
-	resolved     playerrpc.VideoResolveResult
+	resolved     listening.ResolvedVideo
 	quality      string
+	audioGroup   string
 	vp           *ui.VideoPlayer
 	mse          *webMSEController // nil when playing cleartext preview URL
 	pendingPos   time.Duration
 	seekDone     bool
 	endedSent    bool
-	liveCCCues   []subtitles.Cue
-	mediaOrigin  *time.Duration
-	webVTTRaw    map[string][]string
+	subs         videoSubtitleSession
 }
 
 func (w *webVideoPlayer) close() {
@@ -819,30 +815,53 @@ func removeRangeWait(ctx context.Context, sb js.Value, start, end float64) error
 	}
 }
 
-func webVideoFailureCategory(err error) string {
-	var apiErr *client.APIError
-	if errors.As(err, &apiErr) {
-		switch apiErr.Status {
-		case http.StatusForbidden, http.StatusUnauthorized:
-			return "account"
-		case http.StatusNotAcceptable:
-			return "quality"
-		case http.StatusTooManyRequests:
-			return "rateLimited"
-		case http.StatusServiceUnavailable:
-			return "network"
-		}
-	}
-	return "play"
-}
-
 func (a *App) hasActiveVideoSession() bool {
 	return a.player.webVideo != nil || a.player.videoCancel != nil
 }
 
 func (a *App) toggleVideoWindow() {}
 
-func (a *App) loadVideoChoices() {}
+func (a *App) videoCapabilities() listening.VideoCapabilities {
+	enhanced := supportsBrowserMSE(`video/mp4; codecs="avc1.640028"`, `audio/mp4; codecs="mp4a.40.2"`)
+	if !enhanced {
+		return listening.VideoCapabilities{}
+	}
+	return listening.VideoCapabilities{
+		Enhanced: true,
+		AVCOnly:  !supportsBrowserMSE(`video/mp4; codecs="hvc1.1.6.L120.B0"`, ""),
+		AACOnly:  !supportsBrowserMSE(`video/mp4; codecs="avc1.640028"`, `audio/mp4; codecs="ec-3"`),
+	}
+}
+
+func (a *App) activeVideoForChoices() (activeVideoChoices, bool) {
+	wvp := a.player.webVideo
+	if wvp == nil {
+		return activeVideoChoices{}, false
+	}
+	return activeVideoChoices{
+		ctx:         wvp.ctx,
+		track:       wvp.track,
+		resolved:    wvp.resolved,
+		stillActive: func() bool { return a.player.webVideo == wvp },
+	}, true
+}
+
+func (a *App) activeVideoForSubtitles() (activeVideoSubtitles, bool) {
+	wvp := a.player.webVideo
+	if wvp == nil {
+		return activeVideoSubtitles{}, false
+	}
+	hc := wvp.resolved.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Transport: browsernet.MediaRoundTripper()}
+	}
+	return activeVideoSubtitles{
+		ctx:         wvp.ctx,
+		subs:        &wvp.subs,
+		httpClient:  hc,
+		stillActive: func() bool { return a.player.webVideo == wvp },
+	}, true
+}
 
 func (a *App) stopWebVideoTicker() {
 	if a.player.videoTickStop != nil {
@@ -856,8 +875,9 @@ func (a *App) startWebVideoTicker(seq uint64) {
 	stop := make(chan struct{})
 	a.player.videoTickStop = stop
 	go func() {
-		tk := time.NewTicker(120 * time.Millisecond)
+		tk := time.NewTicker(videoSubtitleTick)
 		defer tk.Stop()
+		var subTick uint8
 		for {
 			select {
 			case <-stop:
@@ -865,6 +885,10 @@ func (a *App) startWebVideoTicker(seq uint64) {
 			case <-tk.C:
 				a.postNoSync(func() {
 					if a.player.videoSeq == seq && a.player.webVideo != nil && !a.quitting {
+						subsActive := a.view != nil && a.view.Player != nil && a.view.Player.VideoSubtitleID.Peek() != ""
+						if !videoTickShouldPoll(subsActive, &subTick) {
+							return
+						}
 						a.pollWebVideo(a.player.mixed)
 					}
 				})
@@ -932,8 +956,8 @@ func (a *App) pushWebVideoStatus(mq *mixedQueue) {
 	if wvp != nil {
 		st.Codec = wvp.resolved.Codec
 		st.Signal = playerstate.Signal{Quality: wvp.resolved.Quality}
-		if wvp.resolved.DurationMS > 0 {
-			st.Duration = time.Duration(wvp.resolved.DurationMS) * time.Millisecond
+		if wvp.resolved.Duration > 0 {
+			st.Duration = wvp.resolved.Duration
 		}
 		if wvp.vp != nil && a.player.videoFailure == "" {
 			if d := wvp.vp.Duration(); d > 0 {
@@ -1022,16 +1046,22 @@ func (a *App) handleVideoCommand(mq *mixedQueue, action string, value float64) b
 }
 
 func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay bool) {
-	a.startWebVideoSource(mq, track, displayIndex, quality, resumePos, autoplay, true)
+	var audioGroup string
+	if quality != "" && a.player.webVideo != nil && a.player.webVideo.track.ID == track.ID {
+		audioGroup = a.player.webVideo.resolved.AudioGroup
+	}
+	a.startWebVideoSourceWithAudio(mq, track, displayIndex, quality, audioGroup, resumePos, autoplay, true)
 }
 
 func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration, autoplay, enhanced bool) {
-	reqQuality, reqStreamID := quality, ""
-	if strings.HasPrefix(quality, "hls:") || strings.HasPrefix(quality, "classic:") {
-		reqQuality, reqStreamID = "", quality
-	}
-	sameTrack := a.player.webVideo != nil && a.player.webVideo.track.ID == track.ID && quality != ""
-	var prevQuality, prevStreamID string
+	a.startWebVideoSourceWithAudio(mq, track, displayIndex, quality, "", resumePos, autoplay, enhanced)
+}
+
+func (a *App) startWebVideoSourceWithAudio(mq *mixedQueue, track listening.Track, displayIndex int, quality, audioGroup string, resumePos time.Duration, autoplay, enhanced bool) {
+	reqQuality, reqStreamID := splitVideoTarget(quality)
+	reqAudioGroup := strings.TrimSpace(audioGroup)
+	sameTrack := a.player.webVideo != nil && a.player.webVideo.track.ID == track.ID && (quality != "" || reqAudioGroup != "")
+	var prevQuality, prevStreamID, prevAudioGroup string
 	var prevVideo *webVideoPlayer
 	if sameTrack {
 		if a.player.videoCancel != nil {
@@ -1042,11 +1072,15 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 		if a.view != nil && a.view.Player != nil {
 			prevQuality = prevVideo.resolved.Quality
 			prevStreamID = prevVideo.resolved.StreamID
+			prevAudioGroup = prevVideo.resolved.AudioGroup
 			if reqQuality != "" {
 				a.view.Player.VideoQuality.Set(reqQuality)
 			}
 			if reqStreamID != "" {
 				a.view.Player.VideoStreamID.Set(reqStreamID)
+			}
+			if reqAudioGroup != "" {
+				a.view.Player.VideoAudioGroup.Set(reqAudioGroup)
 			}
 			a.view.Player.VideoSwitching.Set(true)
 			a.view.Player.VideoSwitchFailed.Set(false)
@@ -1054,8 +1088,8 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 	} else {
 		a.stopVideoSessionOnly()
 	}
-	c := a.store.Client()
-	if c == nil {
+	lib := a.player.library
+	if lib == nil {
 		a.player.videoLoading = false
 		a.player.videoFailure = "play"
 		a.pushWebVideoStatus(mq)
@@ -1089,6 +1123,7 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 			}
 			if a.view != nil && a.view.Player != nil {
 				a.view.Player.VideoStreamID.Set(prevStreamID)
+				a.view.Player.VideoAudioGroup.Set(prevAudioGroup)
 			}
 			a.player.videoLoading = false
 			if prevVideo.vp != nil && a.player.videoWantPlaying {
@@ -1107,29 +1142,40 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 	if sameTrack && prevVideo.startup != nil {
 		startup = prevVideo.startup
 	}
-	rpc := c.Player()
+	caps := a.videoCapabilities()
 	go func() {
-		req := playerrpc.VideoResolveRequest{
-			VideoID: track.ID, Account: track.Account, Storefront: track.Storefront, Quality: reqQuality, StreamID: reqStreamID,
-			Enhanced: enhanced && supportsBrowserMSE(`video/mp4; codecs="avc1.640028"`, `audio/mp4; codecs="mp4a.40.2"`),
+		req := mvstream.Request{
+			VideoID:    track.ID,
+			Account:    track.Account,
+			Storefront: track.Storefront,
+			Quality:    reqQuality,
+			StreamID:   reqStreamID,
+			AudioGroup: reqAudioGroup,
+			Enhanced:   enhanced && caps.Enhanced,
 		}
 		if req.Enhanced {
-			req.AVCOnly = !supportsBrowserMSE(`video/mp4; codecs="hvc1.1.6.L120.B0"`, "")
-			req.AACOnly = !supportsBrowserMSE(`video/mp4; codecs="avc1.640028"`, `audio/mp4; codecs="ec-3"`)
+			req.AVCOnly = caps.AVCOnly
+			req.AACOnly = caps.AACOnly
 		}
-		res, err := rpc.ResolveVideo(vctx, req)
+		res, err := lib.ResolveVideo(vctx, req)
+		hc := res.HTTPClient
+		if hc == nil {
+			hc = &http.Client{Transport: browsernet.MediaRoundTripper()}
+		}
 		var seg videoSegments
 		if err == nil && res.Protocol == "hls" {
-			hc := &http.Client{Transport: browsernet.MediaRoundTripper()}
 			var reader *mvstream.Reader
 			reader, err = mvstream.OpenWithStartup(vctx, hc, res.HLS, startup)
 			if err == nil && supportsBrowserMSE(reader.VideoMIMEType(), reader.AudioMIMEType()) {
 				seg = reader
-			} else if vctx.Err() == nil && quality != "2160p" {
+			} else if vctx.Err() == nil && reqQuality != "2160p" && reqStreamID == "" {
 				// An exact profile may be unsupported despite the family
 				// probe. Never give the element an encrypted playlist URL.
-				req.Enhanced, req.AVCOnly, req.AACOnly = false, false, false
-				res, err = rpc.ResolveVideo(vctx, req)
+				req.Enhanced, req.AVCOnly, req.AACOnly, req.AudioGroup = false, false, false, ""
+				res, err = lib.ResolveVideo(vctx, req)
+				if res.HTTPClient != nil {
+					hc = res.HTTPClient
+				}
 			} else if err == nil {
 				err = errors.New("unsupported video profile")
 			}
@@ -1142,27 +1188,14 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 				if a.player.mixed != mq || a.player.videoSeq != seq || a.quitting {
 					return
 				}
-				restoreOnSwitchFailure(webVideoFailureCategory(err))
+				restoreOnSwitchFailure(listening.ClassifyVideoError(err))
 			})
 			return
 		}
 
 		// For Classic streams, prepare the fMP4 segmenter and verify browser MSE support.
 		if res.Protocol == "classic" {
-			keys := make(map[string]amclassic.TrackKey, len(res.Keys))
-			for _, k := range res.Keys {
-				rk, kerr := base64.StdEncoding.DecodeString(k.Key)
-				riv, ierr := base64.StdEncoding.DecodeString(k.IV)
-				if kerr != nil || ierr != nil {
-					err = errors.New("invalid classic video key material")
-					break
-				}
-				keys[k.Track] = amclassic.TrackKey{Key: rk, IV: riv}
-			}
-			if err == nil {
-				hc := &http.Client{Transport: browsernet.MediaRoundTripper()}
-				seg, err = amclassic.OpenFMP4Segmenter(vctx, browserRangeSource{client: hc, url: res.MediaURL}, res.FileSize, keys, amclassic.FMP4Options{})
-			}
+			seg, err = amclassic.OpenFMP4Segmenter(vctx, browserRangeSource{client: hc, url: res.MediaURL}, res.FileSize, res.Keys, amclassic.FMP4Options{})
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
 					return
@@ -1190,7 +1223,7 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 				})
 				return
 			}
-			pres, perr := rpc.ResolveVideo(vctx, playerrpc.VideoResolveRequest{
+			pres, perr := lib.ResolveVideo(vctx, mvstream.Request{
 				VideoID:    track.ID,
 				Account:    track.Account,
 				Storefront: track.Storefront,
@@ -1230,15 +1263,16 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 				displayIndex: displayIndex,
 				resolved:     res,
 				quality:      quality,
+				audioGroup:   reqAudioGroup,
 				pendingPos:   targetPos,
 			}
 
 			failed := func() {
-				if wvp.resolved.Protocol == "hls" && quality != "2160p" {
+				if wvp.resolved.Protocol == "hls" && reqQuality != "2160p" && reqStreamID == "" {
 					if !sameTrack {
 						vcancel()
 					}
-					a.startWebVideoSource(mq, track, displayIndex, quality, targetPos, a.player.videoWantPlaying, false)
+					a.startWebVideoSourceWithAudio(mq, track, displayIndex, quality, "", targetPos, a.player.videoWantPlaying, false)
 					return
 				}
 				restoreOnSwitchFailure("play")
@@ -1258,15 +1292,15 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 				}
 				onCaptions := func(cues []subtitles.Cue) {
 					a.postNoSync(func() {
-						if a.quitting || a.player.webVideo != wvp {
-							wvp.liveCCCues = cues
+						if a.quitting {
 							return
 						}
-						wvp.liveCCCues = cues
-						if a.view != nil && a.view.Player != nil {
-							if strings.HasPrefix(a.view.Player.VideoSubtitleID.Peek(), "cc:") {
-								a.view.Player.VideoSubtitleCues.Set(cues)
-							}
+						activeID := ""
+						if a.player.webVideo == wvp && a.view != nil && a.view.Player != nil {
+							activeID = a.view.Player.VideoSubtitleID.Peek()
+						}
+						if updated, apply := wvp.subs.onLiveCaptions(cues, activeID); apply {
+							a.view.Player.VideoSubtitleCues.Set(updated)
 						}
 					})
 				}
@@ -1275,16 +1309,12 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 						if a.quitting {
 							return
 						}
-						o := origin
-						wvp.mediaOrigin = &o
+						activeID := ""
 						if a.player.webVideo == wvp && a.view != nil && a.view.Player != nil {
-							activeID := a.view.Player.VideoSubtitleID.Peek()
-							if strings.HasPrefix(activeID, "vtt:") {
-								if raw, ok := wvp.webVTTRaw[activeID]; ok {
-									cues := subtitles.MergeWebVTTSegmentsWithOptions(raw, subtitles.WebVTTOptions{MediaOrigin: wvp.mediaOrigin})
-									a.view.Player.VideoSubtitleCues.Set(cues)
-								}
-							}
+							activeID = a.view.Player.VideoSubtitleID.Peek()
+						}
+						if cues, apply := wvp.subs.onMediaOrigin(origin, activeID); apply {
+							a.view.Player.VideoSubtitleCues.Set(cues)
 						}
 					})
 				}
@@ -1401,38 +1431,17 @@ func (a *App) publishWebVideo(mq *mixedQueue, w *webVideoPlayer) {
 	p.VideoQuality.Set(w.resolved.Quality)
 	p.VideoStreamID.Set(w.resolved.StreamID)
 	p.VideoAudioGroup.Set(w.resolved.AudioGroup)
-	p.VideoQualities.Set(w.resolved.Available)
+	if len(w.resolved.Available) > 0 {
+		p.VideoQualities.Set(w.resolved.Available)
+	}
 	if len(w.resolved.Streams) > 0 {
-		p.VideoStreams.Set(w.resolved.Streams)
+		p.VideoStreams.Set(mergeVideoStreams(p.VideoStreams.Peek(), w.resolved.Streams))
 	}
 	if len(w.resolved.AudioTracks) > 0 {
 		p.VideoAudioTracks.Set(w.resolved.AudioTracks)
 	}
-	p.VideoSubtitles.Set(w.resolved.Subtitles)
-	if activeSub := p.VideoSubtitleID.Peek(); activeSub != "" {
-		matched := false
-		for _, sub := range w.resolved.Subtitles {
-			if sub.ID == activeSub {
-				matched = true
-				break
-			}
-		}
-		if !matched && len(w.resolved.Subtitles) > 0 && strings.HasPrefix(activeSub, "cc:") {
-			for _, sub := range w.resolved.Subtitles {
-				if strings.HasPrefix(sub.ID, "cc:") {
-					activeSub = sub.ID
-					matched = true
-					break
-				}
-			}
-		}
-		if matched {
-			a.selectVideoSubtitle(activeSub)
-		} else {
-			p.VideoSubtitleID.Set("")
-			p.VideoSubtitleCues.Set(nil)
-		}
-	}
+	a.applyPublishedVideoSubtitles(&w.subs, w.resolved.Subtitles)
+	p.VideoChoicesLoading.Set(false)
 	p.NextVideo.Set(nil)
 	p.VideoSwitching.Set(false)
 	old.close()
@@ -1443,7 +1452,8 @@ func (a *App) publishWebVideo(mq *mixedQueue, w *webVideoPlayer) {
 // isTypeSupported is advisory. A decoder or a CDN fetch can still fail
 // asynchronously after the MediaSource has been attached.
 func (a *App) retryWebClassic(mq *mixedQueue, w *webVideoPlayer) bool {
-	if w.resolved.Protocol != "hls" || w.quality == "2160p" {
+	reqQuality, reqStreamID := splitVideoTarget(w.quality)
+	if w.resolved.Protocol != "hls" || reqQuality == "2160p" || reqStreamID != "" {
 		return false
 	}
 	pos := w.pendingPos
@@ -1451,7 +1461,7 @@ func (a *App) retryWebClassic(mq *mixedQueue, w *webVideoPlayer) bool {
 		pos = w.vp.Position()
 	}
 	a.stopVideoSessionOnly()
-	a.startWebVideoSource(mq, w.track, w.displayIndex, w.quality, pos, a.player.videoWantPlaying, false)
+	a.startWebVideoSourceWithAudio(mq, w.track, w.displayIndex, w.quality, "", pos, a.player.videoWantPlaying, false)
 	return true
 }
 
@@ -1533,7 +1543,9 @@ func (a *App) switchVideoQuality(quality string) {
 	if wvp == nil || mq == nil || quality == "" {
 		return
 	}
-	same := wvp.resolved.Quality == quality || (wvp.resolved.StreamID != "" && wvp.resolved.StreamID == quality)
+	reqQuality, reqStreamID := splitVideoTarget(quality)
+	same := (reqStreamID != "" && wvp.resolved.StreamID == reqStreamID) ||
+		(reqStreamID == "" && wvp.resolved.Quality == reqQuality)
 	if same {
 		if a.player.videoCancel != nil {
 			a.player.videoCancel()
@@ -1542,6 +1554,7 @@ func (a *App) switchVideoQuality(quality string) {
 			wvp.seq = a.player.videoSeq
 			a.view.Player.VideoQuality.Set(wvp.resolved.Quality)
 			a.view.Player.VideoStreamID.Set(wvp.resolved.StreamID)
+			a.view.Player.VideoAudioGroup.Set(wvp.resolved.AudioGroup)
 			a.view.Player.VideoSwitching.Set(false)
 		}
 		return
@@ -1553,64 +1566,33 @@ func (a *App) switchVideoQuality(quality string) {
 	a.startVideoTrack(mq, wvp.track, wvp.displayIndex, quality, pos, a.player.videoWantPlaying)
 }
 
-func (a *App) switchVideoAudio(string) {}
-
-func (a *App) selectVideoSubtitle(id string) {
-	if a.view == nil || a.view.Player == nil {
-		return
-	}
-	p := a.view.Player
+func (a *App) switchVideoAudio(audioGroup string) {
 	wvp := a.player.webVideo
-	p.VideoSubtitleID.Set(id)
-	if id == "" || wvp == nil {
-		p.VideoSubtitleCues.Set(nil)
+	mq := a.player.mixed
+	ag := strings.TrimSpace(audioGroup)
+	if wvp == nil || mq == nil || ag == "" || wvp.resolved.Protocol != "hls" {
 		return
 	}
-	if strings.HasPrefix(id, "cc:") {
-		p.VideoSubtitleCues.Set(wvp.liveCCCues)
+	if strings.EqualFold(wvp.resolved.AudioGroup, ag) {
+		if a.player.videoCancel != nil {
+			a.player.videoCancel()
+			a.player.videoCancel = nil
+			a.player.videoSeq++
+			wvp.seq = a.player.videoSeq
+			a.view.Player.VideoQuality.Set(wvp.resolved.Quality)
+			a.view.Player.VideoStreamID.Set(wvp.resolved.StreamID)
+			a.view.Player.VideoAudioGroup.Set(wvp.resolved.AudioGroup)
+			a.view.Player.VideoSwitching.Set(false)
+		}
 		return
 	}
-	if strings.HasPrefix(id, "vtt:") {
-		if raw, ok := wvp.webVTTRaw[id]; ok {
-			p.VideoSubtitleCues.Set(subtitles.MergeWebVTTSegmentsWithOptions(raw, subtitles.WebVTTOptions{MediaOrigin: wvp.mediaOrigin}))
-			return
-		}
-		var uri string
-		for _, sub := range wvp.resolved.Subtitles {
-			if sub.ID == id {
-				uri = sub.URI
-				break
-			}
-		}
-		if uri == "" {
-			p.VideoSubtitleCues.Set(nil)
-			return
-		}
-		ctx := wvp.ctx
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		hc := &http.Client{Transport: browsernet.MediaRoundTripper()}
-		go func() {
-			raw, err := mvstream.FetchWebVTTSegments(ctx, hc, uri)
-			if err != nil || ctx.Err() != nil {
-				return
-			}
-			a.postNoSync(func() {
-				if a.quitting || a.player.webVideo != wvp {
-					return
-				}
-				if wvp.webVTTRaw == nil {
-					wvp.webVTTRaw = make(map[string][]string)
-				}
-				wvp.webVTTRaw[id] = raw
-				if a.view.Player.VideoSubtitleID.Peek() == id {
-					cues := subtitles.MergeWebVTTSegmentsWithOptions(raw, subtitles.WebVTTOptions{MediaOrigin: wvp.mediaOrigin})
-					a.view.Player.VideoSubtitleCues.Set(cues)
-				}
-			})
-		}()
-		return
+	target := wvp.resolved.StreamID
+	if target == "" {
+		target = wvp.resolved.Quality
 	}
-	p.VideoSubtitleCues.Set(nil)
+	pos := wvp.pendingPos
+	if wvp.vp != nil && (wvp.pendingPos == 0 || wvp.seekDone) {
+		pos = wvp.vp.Position()
+	}
+	a.startWebVideoSourceWithAudio(mq, wvp.track, wvp.displayIndex, target, ag, pos, a.player.videoWantPlaying, true)
 }

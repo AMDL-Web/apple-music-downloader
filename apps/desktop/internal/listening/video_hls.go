@@ -285,14 +285,3 @@ func vodPlaylist(track mvstream.Track, startSec float64) string {
 	b.WriteString("#EXT-X-ENDLIST\n")
 	return b.String()
 }
-
-// FetchWebVTTSegments downloads raw WebVTT segment text(s) for interactive playback.
-func FetchWebVTTSegments(ctx context.Context, hc *http.Client, playlistURL string) ([]string, error) {
-	return mvstream.FetchWebVTTSegments(ctx, hc, playlistURL)
-}
-
-// FetchWebVTTSubtitles downloads and merges an HLS WebVTT subtitle rendition
-// (or direct .vtt URL) on demand for interactive playback.
-func FetchWebVTTSubtitles(ctx context.Context, hc *http.Client, playlistURL string) ([]subtitles.Cue, error) {
-	return mvstream.FetchWebVTTSubtitles(ctx, hc, playlistURL)
-}
