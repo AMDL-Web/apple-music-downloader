@@ -110,9 +110,66 @@ func TestDRMOrderPlaceAndMoveParity(t *testing.T) {
 	}
 
 	// Drag placement into empty enabled block top slot.
-	placedOn, placedOff := placeDRMCred(nil, []string{"k1", "k2"}, "k2", drmBlocksFor(1, 1).top(true, 0)+drmOrderRow/2)
+	placedOn, placedOff := drmOrderMetrics.place(nil, []string{"k1", "k2"}, "k2", drmOrderMetrics.blocks(1, 1).top(true, 0)+drmOrderRow/2, 0)
 	if !slices.Equal(placedOn, []string{"k2"}) || !slices.Equal(placedOff, []string{"k1"}) {
 		t.Fatalf("place into empty enabled block = (%v, %v)", placedOn, placedOff)
+	}
+}
+
+func TestDRMOrderDragKeyboardAndToggleViaSharedEngine(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.Store.Config.Values["download"] = map[string]any{
+		"quality_priority":          []any{"alac", "aac"},
+		"music_video_quality":       "2160p",
+		"music_video_codec":         "hevc",
+		"music_video_dynamic_range": "hdr",
+		"music_video_audio":         "aac",
+	}
+	a.Store.DRM.Loaded = true
+	a.Store.DRM.Credentials = []drm.Credential{
+		{ID: "k1", Kind: drm.KindPlayReady, Enabled: true, Name: "Key One", SecurityLevel: "SL3000", Status: drm.StatusVerified, MaxQuality: drm.Quality2160p},
+		{ID: "k2", Kind: drm.KindWidevine, Enabled: false, Name: "Key Two", SecurityLevel: "L3", Status: drm.StatusLocalOK, MaxQuality: drm.Quality1080p},
+	}
+	a.Store.DRM.Capabilities = drm.ComputeCapabilities(a.Store.DRM.Credentials)
+	a.GoSettings("music_video")
+	tt := stillTester(a.View, 1280, 900)
+	for range 6 {
+		tt.Frame()
+	}
+
+	// Drag disabled Key Two onto enabled Key One: previews during drag and commits on drop.
+	x, y := drag(t, tt, "Key Two", "Key One")
+	if !slices.Equal(a.set.drmOrder.on, []string{"k2", "k1"}) {
+		t.Fatalf("during drag, drmOrder.on = %v, want [k2 k1]", a.set.drmOrder.on)
+	}
+	if !slices.Equal(a.Store.DRM.EnabledIDs(), []string{"k1"}) {
+		t.Fatalf("store changed before drop: %v", a.Store.DRM.EnabledIDs())
+	}
+	tt.Release(ui.Point{X: x, Y: y})
+	tt.Frame()
+	if a.set.drmOrder.item != "" || !slices.Equal(a.Store.DRM.EnabledIDs(), []string{"k2", "k1"}) {
+		t.Fatalf("after drop: item=%q enabled=%v, want [k2 k1]", a.set.drmOrder.item, a.Store.DRM.EnabledIDs())
+	}
+
+	// Keyboard Alt+Down moves Key One from enabled into Not used.
+	if err := tt.Click("Key One"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Alt, ui.KeyDown)
+	tt.Frame()
+	if !slices.Equal(a.Store.DRM.EnabledIDs(), []string{"k2"}) || !slices.Equal(a.Store.DRM.DisabledIDs(), []string{"k1"}) {
+		t.Fatalf("after Alt+Down: enabled=%v disabled=%v", a.Store.DRM.EnabledIDs(), a.Store.DRM.DisabledIDs())
+	}
+
+	// Toggle button disables the last enabled key (min = 0) without error.
+	if err := tt.Click(locales.FieldOrderDisable("Key Two")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.Store.DRM.EnabledIDs()) != 0 {
+		t.Fatalf("after disabling last key: enabled=%v, want empty", a.Store.DRM.EnabledIDs())
 	}
 }
 

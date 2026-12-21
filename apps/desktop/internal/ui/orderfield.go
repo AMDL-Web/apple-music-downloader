@@ -13,29 +13,30 @@ import (
 	"amdl/apps/desktop/locales"
 )
 
-// The codec list's rows have one height at fixed steps, so where a codec
-// shows follows from the order alone, and the pointer's height says where
-// a dragged one goes. All rows are children of one element: MyGo keys an
-// element by its parent, and a row moving to another parent would end its
-// drag.
+// Fixed-step geometry for dual-section sortable lists (In use above, Not used
+// below). Every row in a list shares one height at fixed steps, so each item's
+// position follows from the order alone and the pointer's Y determines where a
+// dragged row lands. All rows remain children of one box: MyGo keys an element
+// by its parent, so moving a row between parents would end its drag.
 const (
 	orderRow = 36
 	orderGap = 4
 	// orderHead is the room from the first block's foot to the second's
 	// top, with the second's name in it.
 	orderHead = 30
-	// orderLanding is how long a codec let go takes to reach its place,
+	// orderLanding is how long a released row takes to spring to its slot,
 	// about orderMotion's spring.
 	orderLanding = 600 * time.Millisecond
 )
 
 var (
-	orderMotion = ui.Snappy
-	orderSlide  = &ui.Transition{Position: true, Colors: true, Animation: orderMotion}
-	orderColor  = &ui.Transition{Colors: true, Animation: orderMotion}
+	orderMotion       = ui.Snappy
+	orderSlide        = &ui.Transition{Position: true, Colors: true, Animation: orderMotion}
+	orderColor        = &ui.Transition{Colors: true, Animation: orderMotion}
+	codecOrderMetrics = orderMetrics{row: orderRow, gap: orderGap, head: orderHead}
 )
 
-// moveHint tells assistive technology how the keyboard moves a codec.
+// moveHint tells assistive technology how the keyboard moves an ordered row.
 func moveHint() string {
 	if runtime.GOOS == "darwin" {
 		return locales.FieldOrderHintMac()
@@ -43,12 +44,115 @@ func moveHint() string {
 	return locales.FieldOrderHintOther()
 }
 
-// codecDrag is the codec a row of the codec list drags.
-type codecDrag string
+// orderMetrics holds the fixed-step geometry of one dual-section sortable list.
+type orderMetrics struct {
+	row, gap, head float32
+}
 
-// orderDrag is a codec dragged through the codec list: which, the order as
-// it goes, and where the pointer took its row. landed is the codec let go
-// last, whose row slides from where its copy was (land) to its place.
+// orderBlocks are the extents of the two blocks (in use above, unused below).
+// An empty block keeps one row's room as a drop target.
+type orderBlocks struct {
+	row, gap          float32
+	onH, offTop, offH float32
+}
+
+func (m orderMetrics) blocks(n, unused int) orderBlocks {
+	span := func(k int) float32 {
+		k = max(k, 1)
+		return 2*padControl + float32(k)*m.row + float32(k-1)*m.gap
+	}
+	b := orderBlocks{row: m.row, gap: m.gap, onH: span(n), offH: span(unused)}
+	b.offTop = b.onH + m.head
+	return b
+}
+
+func (b orderBlocks) height() float32 { return b.offTop + b.offH }
+
+// top is where the i-th row of a block starts.
+func (b orderBlocks) top(inUse bool, i int) float32 {
+	y := padControl + float32(i)*(b.row+b.gap)
+	if !inUse {
+		y += b.offTop
+	}
+	return y
+}
+
+func blocksFor(n, m int) orderBlocks { return codecOrderMetrics.blocks(n, m) }
+
+func where(on, off []string, v string) (inUse bool, i int) {
+	if i := slices.Index(on, v); i >= 0 {
+		return true, i
+	}
+	return false, slices.Index(off, v)
+}
+
+// place moves item to the slot whose row middle is nearest y, keeping at least
+// least items in use. It depends on y alone so a sibling sliding under a still
+// pointer cannot bounce it back.
+func (m orderMetrics) place(on, off []string, item string, y float32, least int) ([]string, []string) {
+	other := func(v string) bool { return v == item }
+	on, off = slices.DeleteFunc(slices.Clone(on), other), slices.DeleteFunc(slices.Clone(off), other)
+	best, inUse, at := math.Inf(1), true, len(on)
+	try := func(use bool, i int) {
+		n, u := len(on), len(off)
+		if use {
+			n++
+		} else {
+			u++
+		}
+		if n < least {
+			return
+		}
+		mid := m.blocks(n, u).top(use, i) + m.row/2
+		if d := math.Abs(float64(mid - y)); d < best {
+			best, inUse, at = d, use, i
+		}
+	}
+	for i := range len(on) + 1 {
+		try(true, i)
+	}
+	for i := range len(off) + 1 {
+		try(false, i)
+	}
+	if inUse {
+		return slices.Insert(on, at, item), off
+	}
+	return on, slices.Insert(off, at, item)
+}
+
+// placeCodec moves item to the place whose row's middle is nearest y,
+// keeping at least least codecs in use.
+func placeCodec(on, off []string, item string, y float32, least int) ([]string, []string) {
+	return codecOrderMetrics.place(on, off, item, y, least)
+}
+
+// moveCodec moves v one place up (by -1) or down (1), from one block to
+// the other at the line between them, keeping at least least items in
+// use, and reports whether it moved.
+func moveCodec(on, off []string, v string, by, least int) ([]string, []string, bool) {
+	on, off = slices.Clone(on), slices.Clone(off)
+	use, i := where(on, off, v)
+	j := i + by
+	switch {
+	case i < 0:
+		return on, off, false
+	case use && j >= 0 && j < len(on):
+		on[i], on[j] = on[j], on[i]
+	case use && j == len(on) && len(on) > least:
+		return on[:i], slices.Insert(off, 0, v), true
+	case !use && j >= 0 && j < len(off):
+		off[i], off[j] = off[j], off[i]
+	case !use && j < 0:
+		return append(on, v), off[1:], true
+	default:
+		return on, off, false
+	}
+	return on, off, true
+}
+
+// orderDrag holds the shared drag, hover-order, and spring-landing state of a
+// dual-section sortable list (used by both audio codec priority and the DRM
+// credential pool).
 type orderDrag struct {
 	item         string
 	on, off      []string
@@ -61,6 +165,7 @@ type orderDrag struct {
 	box          ui.Element
 	dragRow      ui.Element
 	field        *configField
+	metrics      orderMetrics
 	landed       string
 	land         s.Transform
 	landAt       time.Time
@@ -68,10 +173,21 @@ type orderDrag struct {
 	cancelLand   func()
 }
 
+// drmOrderDrag aliases orderDrag so both dual-section lists share one state
+// representation without duplicating drag or landing logic.
+type drmOrderDrag = orderDrag
+
 func (d *orderDrag) ensureSignals() {
 	if d.dragAt == nil {
 		d.dragAt = ui.NewSignal(ui.Point{})
 	}
+}
+
+func (d *orderDrag) activeMetrics() orderMetrics {
+	if d.metrics.row > 0 {
+		return d.metrics
+	}
+	return codecOrderMetrics
 }
 
 func clampDragGrab(v, hi float32) float32 {
@@ -96,37 +212,22 @@ func (d *orderDrag) setDragAt(at ui.Point) {
 	}
 }
 
-// settle lets the dragged codec go with the pointer at (px, py) in the
-// list, its row laid out in on and off.
+// settle lets the dragged row go with the pointer at (px, py) in the list box,
+// computing its spring-landing offset from its resting slot in on and off.
 func (d *orderDrag) settle(now time.Time, on, off []string, px, py float32) {
 	use, i := where(on, off, d.item)
 	d.landGen++
 	d.landed, d.landAt = d.item, now
-	d.land = s.Transform{X: px - d.grabX - padControl, Y: py - d.grabY - blocksFor(len(on), len(off)).top(use, i)}
+	d.land = s.Transform{
+		X: px - d.grabX - padControl,
+		Y: py - d.grabY - d.activeMetrics().blocks(len(on), len(off)).top(use, i),
+	}
 	d.item = ""
 	d.press = ""
 	d.needGrab = false
 }
 
-// unusedCodecs returns all codec options not in on, in their canonical option
-// order (matching how persisted settings reconstruct the unused block).
-func unusedCodecs(options []option, on []string) []string {
-	var rest []string
-	for _, o := range options {
-		if v := valueText(o.value); !slices.Contains(on, v) {
-			rest = append(rest, v)
-		}
-	}
-	return rest
-}
-
-func (a *App) savedCodecLists(f *configField) (on, off []string) {
-	saved := strs(a.Store.Config.Value(f.key))
-	return saved, unusedCodecs(f.options, saved)
-}
-
-func (a *App) scheduleOrderLandClear(c *ui.Context) {
-	d := &a.set.order
+func (d *orderDrag) scheduleLandClear(c *ui.Context, onClear func()) {
 	if d.cancelLand != nil {
 		d.cancelLand()
 	}
@@ -134,140 +235,80 @@ func (a *App) scheduleOrderLandClear(c *ui.Context) {
 	d.cancelLand = c.After(orderLanding, func() {
 		if d.landGen == gen {
 			d.landed = ""
-			a.Sync()
+			if onClear != nil {
+				onClear()
+			}
 		}
 	})
 }
 
-func (a *App) cancelCodecDragAt(c *ui.Context, item string, at ui.Point) {
-	d := &a.set.order
-	if item == "" || (d.item != item && d.landed != item) || d.field == nil || !d.box.Valid() {
+func (d *orderDrag) cancelAt(c *ui.Context, item string, at ui.Point, saved func() ([]string, []string), notify func()) {
+	if item == "" || (d.item != item && d.landed != item) || !d.box.Valid() {
 		return
 	}
 	d.item = item
 	d.setDragAt(at)
 	origin := d.box.Bounds()
 	px, py := at.X-origin.X, at.Y-origin.Y
-	on, off := a.savedCodecLists(d.field)
+	on, off := saved()
 	d.settle(c.Now(), on, off, px, py)
-	a.scheduleOrderLandClear(c)
-	a.Sync()
+	d.scheduleLandClear(c, notify)
+	if notify != nil {
+		notify()
+	}
 }
 
-// orderBlocks are the extents of the two blocks, those in use and the
-// rest, below it. An empty block keeps a row's room to drop into.
-type orderBlocks struct{ onH, offTop, offH float32 }
-
-func blocksFor(n, m int) orderBlocks {
-	span := func(k int) float32 {
-		k = max(k, 1)
-		return 2*padControl + float32(k)*orderRow + float32(k-1)*orderGap
-	}
-	b := orderBlocks{onH: span(n), offH: span(m)}
-	b.offTop = b.onH + orderHead
-	return b
+// dualOrderConfig configures one dual-section sortable drag-and-drop list
+// (In use above, Not used below) parameterized by its drag payload type T.
+type dualOrderConfig[T ~string] struct {
+	boxKey       string
+	keyPrefix    string
+	rowKeyPrefix string
+	unusedKey    string
+	rowPadX      float32
+	metrics      orderMetrics
+	min          int
+	state        *orderDrag
+	locked       func() bool
+	watch        func()
+	saved        func() (on, off []string)
+	canonicalOff func(on []string) []string
+	commit       func(on []string)
+	notifyDrag   func()
+	notifyCommit func()
+	mountRows    func(renderRow func(id string))
+	rowLabel     func(id string) string
+	rowOpacity   func(id string, pos func() (bool, int, []string, []string)) float32
+	rowBody      func(id string, pos func() (bool, int, []string, []string))
+	beforeToggle func(id string)
+	afterToggle  func(id string)
 }
 
-func (b orderBlocks) height() float32 { return b.offTop + b.offH }
-
-// top is where the i-th row of a block starts.
-func (b orderBlocks) top(inUse bool, i int) float32 {
-	y := padControl + float32(i)*(orderRow+orderGap)
-	if !inUse {
-		y += b.offTop
-	}
-	return y
+func (cfg *dualOrderConfig[T]) isLocked() bool {
+	return cfg.locked != nil && cfg.locked()
 }
 
-func where(on, off []string, v string) (inUse bool, i int) {
-	if i := slices.Index(on, v); i >= 0 {
-		return true, i
+func (cfg *dualOrderConfig[T]) curLists() (on, off []string) {
+	cfg.watch()
+	if cfg.state.item != "" {
+		return cfg.state.on, cfg.state.off
 	}
-	return false, slices.Index(off, v)
+	return cfg.saved()
 }
 
-// placeCodec moves item to the place whose row's middle is nearest y,
-// keeping at least least codecs in use. It depends on y alone, so a row
-// moving under a still pointer cannot move it back.
-func placeCodec(on, off []string, item string, y float32, least int) ([]string, []string) {
-	other := func(v string) bool { return v == item }
-	on, off = slices.DeleteFunc(slices.Clone(on), other), slices.DeleteFunc(slices.Clone(off), other)
-	best, inUse, at := math.Inf(1), true, len(on)
-	try := func(use bool, i int) {
-		n, m := len(on), len(off)
-		if use {
-			n++
-		} else {
-			m++
-		}
-		if n < least {
-			return
-		}
-		mid := blocksFor(n, m).top(use, i) + orderRow/2
-		if d := math.Abs(float64(mid - y)); d < best {
-			best, inUse, at = d, use, i
-		}
-	}
-	for i := range len(on) + 1 {
-		try(true, i)
-	}
-	for i := range len(off) + 1 {
-		try(false, i)
-	}
-	if inUse {
-		return slices.Insert(on, at, item), off
-	}
-	return on, slices.Insert(off, at, item)
-}
-
-// moveCodec moves v one place up (by -1) or down (1), from one block to
-// the other at the line between them, keeping at least least codecs in
-// use, and reports whether it moved.
-func moveCodec(on, off []string, v string, by, least int) ([]string, []string, bool) {
-	on, off = slices.Clone(on), slices.Clone(off)
-	use, i := where(on, off, v)
-	j := i + by
-	switch {
-	case i < 0:
-		return on, off, false
-	case use && j >= 0 && j < len(on):
-		on[i], on[j] = on[j], on[i]
-	case use && j == len(on) && len(on) > least:
-		return on[:i], slices.Insert(off, 0, v), true
-	case !use && j >= 0 && j < len(off):
-		off[i], off[j] = off[j], off[i]
-	case !use && j < 0:
-		return append(on, v), off[1:], true
-	default:
-		return on, off, false
-	}
-	return on, off, true
-}
-
-// orderField orders the codecs in two blocks: those in use, tried from the
-// top, and below them the rest. A row drags to its place in either block,
-// or moves with the keyboard; a change applies once it lands, and a drag
-// let go outside the list, or given up with Escape, changes nothing.
-func (a *App) orderField(f *configField, locked func() bool) {
+// renderDualOrderList renders a two-block sortable list with drag-and-drop,
+// spring landing, dashed target/empty slots, keyboard Alt+Up/Down, move buttons
+// and enable/disable toggle.
+func renderDualOrderList[T ~string](cfg dualOrderConfig[T]) {
 	c := ui.Current()
-	d := &a.set.order
+	d := cfg.state
 	d.ensureSignals()
-	d.field = f
+	d.metrics = cfg.metrics
 
-	savedLists := func() (on, off []string) {
-		return a.savedCodecLists(f)
-	}
-	curLists := func() (on, off []string) {
-		_ = a.sig.revConfig.Get()
-		_ = a.sig.revOrderDrag.Get()
-		if d.item != "" {
-			return d.on, d.off
-		}
-		return savedLists()
-	}
+	curLists := cfg.curLists
 	blocks := func() orderBlocks {
 		on, off := curLists()
-		return blocksFor(len(on), len(off))
+		return cfg.metrics.blocks(len(on), len(off))
 	}
 
 	ui.OnCleanup(func() {
@@ -277,37 +318,37 @@ func (a *App) orderField(f *configField, locked func() bool) {
 		}
 	})
 	scheduleLandClear := func() {
-		a.scheduleOrderLandClear(c)
+		d.scheduleLandClear(c, cfg.notifyDrag)
 	}
 
 	boxH := ui.AnimateTo(func() float32 { return blocks().height() }, orderMotion)
-
-	box := ui.Box().Key(f.key + "-order").Ref(&d.box).FocusGroup(ui.Vertical).Style(
+	box := ui.Box().Key(cfg.boxKey).Ref(&d.box).FocusGroup(ui.Vertical).Style(
 		s.Height(func() s.Length { return s.Px(snapAnimatedHeight(c, boxH.Get(), boxH.Target())) }),
 	)
-	// Unused codecs have no persisted ordering, so keep the unused block in
-	// canonical option order both while hovering and when settling on drop;
-	// releasing a dragged unused codec then springs smoothly from the pointer
-	// directly back into its true resting slot instead of teleporting.
+
+	// Unused items have no persisted order, so keep the unused block in its
+	// canonical order while hovering and settling; releasing a dragged unused
+	// item then springs smoothly from the pointer straight back to its slot.
 	place := func(on, off []string, item string, y float32) ([]string, []string) {
-		nextOn, _ := placeCodec(on, off, item, y, f.min)
-		return nextOn, unusedCodecs(f.options, nextOn)
+		nextOn, _ := cfg.metrics.place(on, off, item, y, cfg.min)
+		return nextOn, cfg.canonicalOff(nextOn)
 	}
-	box.OnDragMove(func(v codecDrag, at ui.Point) {
-		if locked() || string(v) != d.item {
+
+	box.OnDragMove(func(v T, at ui.Point) {
+		if cfg.isLocked() || string(v) != d.item {
 			return
 		}
 		d.setDragAt(at)
 		origin := box.Bounds()
 		py := at.Y - origin.Y
-		nextOn, nextOff := place(d.on, d.off, d.item, py-d.grabY+orderRow/2)
+		nextOn, nextOff := place(d.on, d.off, d.item, py-d.grabY+cfg.metrics.row/2)
 		if !slices.Equal(nextOn, d.on) || !slices.Equal(nextOff, d.off) {
 			d.on, d.off = nextOn, nextOff
-			a.Sync()
+			cfg.notifyDrag()
 		}
 	})
-	box.OnDrop(func(v codecDrag, at ui.Point) {
-		if locked() {
+	box.OnDrop(func(v T, at ui.Point) {
+		if cfg.isLocked() {
 			return
 		}
 		item := string(v)
@@ -320,69 +361,74 @@ func (a *App) orderField(f *configField, locked func() bool) {
 		d.setDragAt(at)
 		origin := box.Bounds()
 		px, py := at.X-origin.X, at.Y-origin.Y
-		d.on, d.off = place(d.on, d.off, item, py-d.grabY+orderRow/2)
+		d.on, d.off = place(d.on, d.off, item, py-d.grabY+cfg.metrics.row/2)
 		on, off := d.on, d.off
 		d.settle(c.Now(), on, off, px, py)
 		scheduleLandClear()
-		saved, _ := savedLists()
+		saved, _ := cfg.saved()
 		if !slices.Equal(on, saved) {
-			a.Store.SetConfig(f.key, slices.Clone(on))
+			cfg.commit(slices.Clone(on))
 		}
-		a.Sync()
+		cfg.notifyDrag()
+		if cfg.notifyCommit != nil {
+			cfg.notifyCommit()
+		}
 	})
 
 	box.Children(func() {
-		ui.Text(locales.FieldNotUsed()).Key("not-used").Style(
+		// Dashed drop target when the enabled block can be empty (min == 0).
+		if cfg.min == 0 {
+			ui.Show(func() bool {
+				on, _ := curLists()
+				return len(on) == 0
+			}, func() {
+				ui.Box().Key(cfg.keyPrefix+"used-empty").Style(
+					s.Position(s.Absolute), s.Top(padControl),
+					s.Left(padControl), s.Right(padControl), s.Height(cfg.metrics.row),
+					s.Radius(radiusControl), s.BorderWidth(1), s.BorderStyle(s.Dashed), s.BorderColor(adaptiveInk.Line2),
+				).PassThrough(true)
+			})
+		}
+
+		ui.Text(locales.FieldNotUsed()).Key(cfg.keyPrefix+"not-used").Style(
 			s.FontSize(12), s.FontWeight(600), s.TextColor(adaptiveInk.Muted),
 			s.Position(s.Absolute),
 			s.Top(func() s.Length { return s.Px(blocks().onH + 9) }),
 			s.Left(0),
 			ui.Animate(orderSlide),
 		)
-		// The rows and the animated insertion slot already distinguish
-		// the two lists. Keep a drop target when the unused list is empty.
+
 		ui.Show(func() bool {
 			_, off := curLists()
 			return len(off) == 0
 		}, func() {
-			ui.Box().Key("unused").Style(
+			ui.Box().Key(cfg.unusedKey).Style(
 				s.Position(s.Absolute), s.Top(func() s.Length { return s.Px(blocks().offTop + padControl) }),
-				s.Left(padControl), s.Right(padControl), s.Height(orderRow),
+				s.Left(padControl), s.Right(padControl), s.Height(cfg.metrics.row),
 				s.Radius(radiusControl), s.BorderWidth(1), s.BorderStyle(s.Dashed), s.BorderColor(adaptiveInk.Line2),
 			).PassThrough(true)
 		})
-		// Each option stays mounted for the life of the field so drags and
-		// keyboard focus stay intact across reorders.
-		rows := func(options []option) {
-			for _, opt := range options {
-				v := valueText(opt.value)
-				lbl := opt.Label()
-				a.codecRow(f, box, lbl, v, locked, curLists, savedLists, scheduleLandClear)
-			}
-		}
-		// Add the two halves of an offscreen list on separate frames.
-		middle := (len(f.options) + 1) / 2
-		rows(f.options[:middle])
-		a.set.opening.afterGroup(f.section, func() { rows(f.options[middle:]) })
-		// Where the dragged codec goes, drawn over its own row, which only
-		// its copy shows.
+
+		cfg.mountRows(func(id string) {
+			renderDualOrderRow(c, &cfg, box, id, curLists, scheduleLandClear)
+		})
+
+		// Insertion slot drawn where the dragged row will land.
 		ui.Show(func() bool {
-			_ = a.sig.revConfig.Get()
-			_ = a.sig.revOrderDrag.Get()
+			cfg.watch()
 			return d.item != ""
 		}, func() {
-			ui.Box().Key("slot").Style(
+			ui.Box().Key(cfg.keyPrefix+"slot").Style(
 				s.Position(s.Absolute),
 				s.Top(func() s.Length {
-					_ = a.sig.revConfig.Get()
-					_ = a.sig.revOrderDrag.Get()
+					cfg.watch()
 					if d.item == "" {
 						return s.Px(0)
 					}
 					use, i := where(d.on, d.off, d.item)
-					return s.Px(blocksFor(len(d.on), len(d.off)).top(use, i))
+					return s.Px(cfg.metrics.blocks(len(d.on), len(d.off)).top(use, i))
 				}),
-				s.Left(padControl), s.Right(padControl), s.Height(orderRow),
+				s.Left(padControl), s.Right(padControl), s.Height(cfg.metrics.row),
 				s.Radius(radiusControl), s.Background(adaptiveInk.AccentSoft),
 				s.BorderWidth(1.5), s.BorderColor(adaptiveInk.Accent), s.BorderStyle(s.Dashed),
 				ui.Animate(orderSlide),
@@ -391,28 +437,25 @@ func (a *App) orderField(f *configField, locked func() bool) {
 	})
 }
 
-// codecRow is the row of codec v inside the list box.
-func (a *App) codecRow(
-
-	f *configField,
+func renderDualOrderRow[T ~string](
+	c *ui.Context,
+	cfg *dualOrderConfig[T],
 	box ui.Element,
-	label, v string,
-	locked func() bool,
+	id string,
 	curLists func() ([]string, []string),
-	savedLists func() ([]string, []string),
 	scheduleLandClear func(),
 ) {
-	c := ui.Current()
-	d := &a.set.order
+	d := cfg.state
 	pos := func() (use bool, i int, on, off []string) {
 		on, off = curLists()
-		use, i = where(on, off, v)
+		use, i = where(on, off, id)
 		return use, i, on, off
 	}
 	targetTop := func() float32 {
 		use, i, on, off := pos()
-		return blocksFor(len(on), len(off)).top(use, i)
+		return cfg.metrics.blocks(len(on), len(off)).top(use, i)
 	}
+
 	// Animate all vertical row motion (sibling slides, button/keyboard moves,
 	// and drop/cancel landings) through one LivePose spring so layout
 	// transitions and landing offsets never double up.
@@ -428,10 +471,10 @@ func (a *App) codecRow(
 	ui.Watch(func() rowAnimState {
 		top := targetTop()
 		var gen uint64
-		if d.landed == v {
+		if d.landed == id {
 			gen = d.landGen
 		}
-		return rowAnimState{top: top, landGen: gen, dragged: d.item == v}
+		return rowAnimState{top: top, landGen: gen, dragged: d.item == id}
 	}, func(st, _ rowAnimState) {
 		switch {
 		case st.landGen != 0 && st.landGen != seenLandGen:
@@ -452,7 +495,10 @@ func (a *App) codecRow(
 			animY.Set(0)
 		}
 	})
-	row := ui.Row().Key("codec-"+v).Focusable().Label(label).Description(moveHint()).
+
+	row := ui.Row().Key(cfg.rowKeyPrefix+id).Focusable().
+		Label(func() string { return cfg.rowLabel(id) }).
+		Description(moveHint()).
 		Value(func() string {
 			use, i, on, _ := pos()
 			if use {
@@ -463,8 +509,8 @@ func (a *App) codecRow(
 		Style(
 			s.Position(s.Absolute),
 			s.Top(func() s.Length { return s.Px(targetTop()) }),
-			s.Left(padControl), s.Right(padControl), s.Height(orderRow),
-			s.Padding(0, 13), s.Gap(10), s.Radius(radiusControl),
+			s.Left(padControl), s.Right(padControl), s.Height(cfg.metrics.row),
+			s.Padding(0, cfg.rowPadX), s.Gap(10), s.Radius(radiusControl),
 			s.Align(s.Center), s.Background(func() s.Color {
 				if use, _, _, _ := pos(); use {
 					return adaptiveInk.Raise2
@@ -473,69 +519,63 @@ func (a *App) codecRow(
 			}),
 			s.Cursor(s.CursorGrab),
 			s.ZIndex(func() int {
-				_ = a.sig.revConfig.Get()
-				_ = a.sig.revOrderDrag.Get()
-				if d.landed == v && c.Now().Sub(d.landAt) < orderLanding {
+				cfg.watch()
+				if d.landed == id && c.Now().Sub(d.landAt) < orderLanding {
 					return 2
 				}
 				return 1
 			}),
 			ui.LiveOpacity(func() float32 {
-				_ = a.sig.revConfig.Get()
-				_ = a.sig.revOrderDrag.Get()
-				if d.item == v {
+				cfg.watch()
+				if d.item == id {
 					return 0
 				}
-				if v == "aac-classic" && a.localAccountMissing() {
-					return 0.5
-				}
-				if use, i, _, _ := pos(); use && i > 0 && a.configVal("download.codec_alternative") == false {
-					return 0.5
+				if cfg.rowOpacity != nil {
+					return cfg.rowOpacity(id, pos)
 				}
 				return 1
 			}),
 			ui.LivePose(ui.AnimatedPose{X: animX, Y: animY}),
 			s.Dynamic(func() s.Attr {
-				_ = a.sig.revConfig.Get()
-				_ = a.sig.revOrderDrag.Get()
+				cfg.watch()
 				if d.item == "" {
 					return s.Hover(s.Background(adaptiveInk.Track))
 				}
 				return s.Of()
 			}),
 			ui.Animate(orderColor),
-		).Drag(codecDrag(v))
+		).Drag(T(id))
 
 	row.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
-			d.press, d.grabX, d.grabY = v, ev.X, ev.Y
+			d.press, d.grabX, d.grabY = id, ev.X, ev.Y
 			d.lastAt = ev.Window
 		case ui.PointerRelease:
 			// Do not clear d.press on PointerCancel: MyGo 1.0 fires
 			// PointerCancel right before OnDragging(true) when a press turns
 			// into a drag.
-			if d.press == v && d.item == "" {
+			if d.press == id && d.item == "" {
 				d.press = ""
 			}
 		}
 	})
 	row.OnDragging(func(dragging bool) {
-		if locked() {
+		if cfg.isLocked() {
 			return
 		}
 		switch {
 		case dragging && d.item == "":
-			on, off := savedLists()
-			d.item, d.on, d.off, d.landed = v, slices.Clone(on), slices.Clone(off), ""
+			on, off := cfg.saved()
+			d.item, d.on, d.off, d.landed = id, slices.Clone(on), slices.Clone(off), ""
 			d.dragRow = row
 			rb := row.Bounds()
 			d.dragW = rb.W
-			if d.press != v {
+			if d.press != id {
 				d.needGrab = true
-				d.grabX, d.grabY = rb.W/2, orderRow/2
+				d.grabX, d.grabY = rb.W/2, cfg.metrics.row/2
 				if d.grabX <= 0 {
-					d.grabX = orderRow
+					d.grabX = cfg.metrics.row
 				}
 				d.lastAt = ui.Point{X: rb.X + d.grabX, Y: rb.Y + d.grabY}
 			} else {
@@ -544,32 +584,39 @@ func (a *App) codecRow(
 			if d.dragAt != nil {
 				d.dragAt.Set(d.lastAt)
 			}
-			a.Sync()
-		case !dragging && d.item == v:
+			cfg.notifyDrag()
+		case !dragging && d.item == id:
 			origin := box.Bounds()
 			px, py := d.lastAt.X-origin.X, d.lastAt.Y-origin.Y
-			on, off := savedLists()
+			on, off := cfg.saved()
 			d.settle(c.Now(), on, off, px, py)
 			scheduleLandClear()
-			a.Sync()
+			cfg.notifyDrag()
 		}
 	})
 	row.OnDragMissed(func(at ui.Point) {
-		a.cancelCodecDragAt(c, v, at)
+		d.cancelAt(c, id, at, cfg.saved, cfg.notifyDrag)
 	})
+
+	commitOrder := func(next []string) {
+		cfg.commit(next)
+		if cfg.notifyCommit != nil {
+			cfg.notifyCommit()
+		}
+	}
+
 	for _, mv := range []struct {
 		key ui.Key
 		by  int
 	}{{ui.KeyUp, -1}, {ui.KeyDown, 1}} {
 		by := mv.by
 		row.OnShortcut(ui.Alt, mv.key, func() {
-			if locked() || d.item != "" {
+			if cfg.isLocked() || d.item != "" {
 				return
 			}
-			on, off := savedLists()
-			if next, _, ok := moveCodec(on, off, v, by, f.min); ok {
-				a.Store.SetConfig(f.key, next)
-				a.Sync()
+			on, off := cfg.saved()
+			if next, _, ok := moveCodec(on, off, id, by, cfg.min); ok {
+				commitOrder(next)
 			}
 		})
 	}
@@ -586,31 +633,15 @@ func (a *App) codecRow(
 			s.FontFeatures("tnum"), s.SingleLine(true),
 			s.TextColor(adaptiveInk.Accent), s.Width(14),
 		)
-		ui.Text(label).Style(
-			s.FontSize(12.5),
-			s.TextColor(func() s.Color {
-				use, _, _, _ := pos()
-				if use {
-					return adaptiveInk.Fg
-				}
-				return adaptiveInk.Muted
-			}),
-			s.Grow(1), s.Shrink(1), s.SingleLine(true), s.Ellipsis("…"),
-		)
-		if v == "aac-classic" {
-			ui.Show(a.localAccountMissing, func() {
-				ui.Text(locales.FieldLocalAccountOnly()).Tooltip(locales.SettingsRequiresLocalAccount()).Style(
-					s.FontSize(11.5), s.TextColor(adaptiveInk.Faint),
-					s.SingleLine(true), s.NoShrink(true),
-				)
-			})
-		}
+
+		cfg.rowBody(id, pos)
+
 		ui.Show(func() bool {
 			use, _, on, _ := pos()
 			return use && len(on) > 1
 		}, func() {
-			moveBtn := func(key, lbl string, ic *ui.SVG, by int, disabledFn func() bool) {
-				b := ui.ButtonBase().Key(key).Label(lbl).Tooltip(lbl).Disabled(disabledFn).DimDisabled(false).Style(
+			moveBtn := func(key string, lblFn func() string, ic *ui.SVG, by int, disabledFn func() bool) {
+				b := ui.ButtonBase().Key(key).Label(lblFn).Tooltip(lblFn).Disabled(disabledFn).DimDisabled(false).Style(
 					s.Width(22), s.Height(22), s.Radius(radiusInner),
 					s.Align(s.Center), s.Justify(s.Center),
 					ui.LiveOpacity(func() float32 {
@@ -630,37 +661,41 @@ func (a *App) codecRow(
 					if disabledFn() {
 						return
 					}
-					on, off := savedLists()
-					if next, _, ok := moveCodec(on, off, v, by, f.min); ok {
-						a.Store.SetConfig(f.key, next)
-						a.Sync()
+					on, off := cfg.saved()
+					if next, _, ok := moveCodec(on, off, id, by, cfg.min); ok {
+						commitOrder(next)
 					}
 				})
 				b.Children(func() {
 					ui.Icon(ic).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
 				})
 			}
-			moveBtn("up-"+v, locales.FieldOrderMoveUp(label), icChevronUp, -1, func() bool {
+			moveBtn(cfg.keyPrefix+"up-"+id, func() string { return locales.FieldOrderMoveUp(cfg.rowLabel(id)) }, icChevronUp, -1, func() bool {
 				_, i, _, _ := pos()
-				return locked() || i == 0
+				return cfg.isLocked() || i == 0
 			})
-			moveBtn("down-"+v, locales.FieldOrderMoveDown(label), icChevron, 1, func() bool {
+			moveBtn(cfg.keyPrefix+"down-"+id, func() string { return locales.FieldOrderMoveDown(cfg.rowLabel(id)) }, icChevron, 1, func() bool {
 				_, i, on, _ := pos()
-				return locked() || i == len(on)-1
+				return cfg.isLocked() || i == len(on)-1
 			})
 		})
+
+		if cfg.beforeToggle != nil {
+			cfg.beforeToggle(id)
+		}
+
 		togDisabled := func() bool {
 			use, _, on, _ := pos()
-			return locked() || (use && len(on) <= f.min)
+			return cfg.isLocked() || (use && len(on) <= cfg.min)
 		}
 		togLabel := func() string {
 			use, _, _, _ := pos()
 			if use {
-				return locales.FieldOrderDisable(label)
+				return locales.FieldOrderDisable(cfg.rowLabel(id))
 			}
-			return locales.FieldOrderEnable(label)
+			return locales.FieldOrderEnable(cfg.rowLabel(id))
 		}
-		tog := ui.ButtonBase().Key("toggle-"+v).Label(togLabel).Tooltip(togLabel).Disabled(togDisabled).DimDisabled(false).Style(
+		tog := ui.ButtonBase().Key(cfg.keyPrefix+"toggle-"+id).Label(togLabel).Tooltip(togLabel).Disabled(togDisabled).DimDisabled(false).Style(
 			s.Width(22), s.Height(22), s.Radius(radiusInner),
 			s.Align(s.Center), s.Justify(s.Center),
 			ui.LiveOpacity(func() float32 {
@@ -682,13 +717,10 @@ func (a *App) codecRow(
 			}
 			use, _, on, _ := pos()
 			if use {
-				next := slices.DeleteFunc(slices.Clone(on), func(x string) bool { return x == v })
-				a.Store.SetConfig(f.key, next)
+				commitOrder(slices.DeleteFunc(slices.Clone(on), func(x string) bool { return x == id }))
 			} else {
-				next := append(slices.Clone(on), v)
-				a.Store.SetConfig(f.key, next)
+				commitOrder(append(slices.Clone(on), id))
 			}
-			a.Sync()
 		})
 		tog.Children(func() {
 			ui.Icon(func() *ui.SVG {
@@ -699,69 +731,63 @@ func (a *App) codecRow(
 				return icPlus
 			}).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
 		})
+
+		if cfg.afterToggle != nil {
+			cfg.afterToggle(id)
+		}
+
 		ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(adaptiveInk.Faint))
 	})
 }
 
-// bindOrderRoot tracks codec drags anywhere in the window outside the list
-// box so the lifted ghost follows the pointer cleanly and a release outside
-// the list returns the row to its saved slot without committing.
-func (a *App) bindOrderRoot(root ui.Element) {
+// bindDualOrderRoot tracks drags anywhere in the window outside the list box so
+// the lifted ghost follows the pointer cleanly and an outside drop returns the
+// row to its saved slot without committing.
+func bindDualOrderRoot[T ~string](root ui.Element, d *orderDrag, saved func() ([]string, []string), notify func()) {
 	c := ui.Current()
-	d := &a.set.order
 	d.ensureSignals()
-	root.OnDragMove(func(v codecDrag, at ui.Point) {
+	root.OnDragMove(func(v T, at ui.Point) {
 		if string(v) != d.item {
 			return
 		}
 		d.setDragAt(at)
 	})
-	root.OnDrop(func(v codecDrag, at ui.Point) {
-		a.cancelCodecDragAt(c, string(v), at)
+	root.OnDrop(func(v T, at ui.Point) {
+		d.cancelAt(c, string(v), at, saved, notify)
 	})
 }
 
-// codecDragGhost paints the lifted floating copy of the codec currently being
-// dragged. MyGo 1.0 multiplies dragger.paint's 0.75 opacity by the source
-// element's own Opacity (0), so the lifted copy is rendered here at the
-// window root while the stationary row remains invisible in place.
-func (a *App) codecDragGhost() {
-	d := &a.set.order
+// renderDualOrderGhost paints the lifted floating copy of the row currently
+// being dragged. MyGo 1.0 multiplies dragger.paint's 0.75 opacity by the source
+// element's own Opacity (0), so the lifted copy is rendered at the window root
+// while the stationary row remains invisible in place.
+func renderDualOrderGhost(
+	key string,
+	d *orderDrag,
+	metrics orderMetrics,
+	watch func(),
+	active func() bool,
+	body func(pos func() (item string, use bool, i int, on []string)),
+) {
 	d.ensureSignals()
 	ui.Show(func() bool {
-		_ = a.sig.revConfig.Get()
-		_ = a.sig.revOrderDrag.Get()
-		return d.item != "" && d.field != nil
+		watch()
+		return active()
 	}, func() {
-		pos := func() (v string, use bool, i int, on []string) {
-			_ = a.sig.revConfig.Get()
-			_ = a.sig.revOrderDrag.Get()
-			v = d.item
-			use, i = where(d.on, d.off, v)
-			return v, use, i, d.on
+		pos := func() (item string, use bool, i int, on []string) {
+			watch()
+			item = d.item
+			use, i = where(d.on, d.off, item)
+			return item, use, i, d.on
 		}
-		labelOf := func() string {
-			_ = a.sig.revConfig.Get()
-			_ = a.sig.revOrderDrag.Get()
-			if d.field == nil {
-				return d.item
-			}
-			for _, o := range d.field.options {
-				if valueText(o.value) == d.item {
-					return o.Label()
-				}
-			}
-			return d.item
-		}
-		ui.Row().Key("codec-drag-ghost").IgnoreInput(true).Style(
+		ui.Row().Key(key).IgnoreInput(true).Style(
 			s.Position(s.Absolute), s.Top(0), s.Left(0),
 			s.Width(func() s.Length {
-				_ = a.sig.revConfig.Get()
-				_ = a.sig.revOrderDrag.Get()
+				watch()
 				return s.Px(d.dragW)
 			}),
-			s.Height(orderRow),
-			s.Padding(0, 12, 0, 12), s.Gap(10), s.Radius(radiusControl),
+			s.Height(metrics.row),
+			s.Padding(0, 12), s.Gap(10), s.Radius(radiusControl),
 			s.Align(s.Center), s.Background(adaptiveInk.Raise2),
 			s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),
 			s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.35)}),
@@ -783,58 +809,197 @@ func (a *App) codecDragGhost() {
 				s.FontFeatures("tnum"), s.SingleLine(true),
 				s.TextColor(adaptiveInk.Accent), s.Width(14),
 			)
-			ui.Text(labelOf).Style(
+			body(pos)
+			ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(adaptiveInk.Faint))
+		})
+	})
+}
+
+// ---- Audio codec priority field -------------------------------------------
+
+// codecDrag is the codec a row of the audio quality priority list drags.
+type codecDrag string
+
+// unusedCodecs returns all codec options not in on, in their canonical option
+// order (matching how persisted settings reconstruct the unused block).
+func unusedCodecs(options []option, on []string) []string {
+	var rest []string
+	for _, o := range options {
+		if v := valueText(o.value); !slices.Contains(on, v) {
+			rest = append(rest, v)
+		}
+	}
+	return rest
+}
+
+func (a *App) savedCodecLists(f *configField) (on, off []string) {
+	saved := strs(a.Store.Config.Value(f.key))
+	return saved, unusedCodecs(f.options, saved)
+}
+
+// orderField orders the audio codecs in two blocks: those in use, tried from
+// the top, and below them the rest.
+func (a *App) orderField(f *configField, locked func() bool) {
+	d := &a.set.order
+	d.field = f
+	labels := make(map[string]string, len(f.options))
+	for _, opt := range f.options {
+		labels[valueText(opt.value)] = opt.Label()
+	}
+
+	renderDualOrderList(dualOrderConfig[codecDrag]{
+		boxKey:       f.key + "-order",
+		rowKeyPrefix: "codec-",
+		unusedKey:    "unused",
+		rowPadX:      13,
+		metrics:      codecOrderMetrics,
+		min:          f.min,
+		state:        d,
+		locked:       locked,
+		watch: func() {
+			_ = a.sig.revConfig.Get()
+			_ = a.sig.revOrderDrag.Get()
+		},
+		saved: func() ([]string, []string) { return a.savedCodecLists(f) },
+		canonicalOff: func(on []string) []string {
+			return unusedCodecs(f.options, on)
+		},
+		commit: func(on []string) {
+			a.Store.SetConfig(f.key, on)
+		},
+		notifyDrag:   a.Sync,
+		notifyCommit: a.Sync,
+		mountRows: func(renderRow func(id string)) {
+			// Add the two halves of an offscreen list on separate frames.
+			middle := (len(f.options) + 1) / 2
+			for _, opt := range f.options[:middle] {
+				renderRow(valueText(opt.value))
+			}
+			a.set.opening.afterGroup(f.section, func() {
+				for _, opt := range f.options[middle:] {
+					renderRow(valueText(opt.value))
+				}
+			})
+		},
+		rowLabel: func(v string) string {
+			if lbl, ok := labels[v]; ok {
+				return lbl
+			}
+			return v
+		},
+		rowOpacity: func(v string, pos func() (bool, int, []string, []string)) float32 {
+			if v == "aac-classic" && a.localAccountMissing() {
+				return 0.5
+			}
+			if use, i, _, _ := pos(); use && i > 0 && a.configVal("download.codec_alternative") == false {
+				return 0.5
+			}
+			return 1
+		},
+		rowBody: func(v string, pos func() (bool, int, []string, []string)) {
+			ui.Text(labels[v]).Style(
 				s.FontSize(12.5),
 				s.TextColor(func() s.Color {
-					_, use, _, _ := pos()
-					if use {
+					if use, _, _, _ := pos(); use {
 						return adaptiveInk.Fg
 					}
 					return adaptiveInk.Muted
 				}),
 				s.Grow(1), s.Shrink(1), s.SingleLine(true), s.Ellipsis("…"),
 			)
-			ui.Show(func() bool {
-				_, use, _, on := pos()
-				return use && len(on) > 1
-			}, func() {
-				arrow := func(ic *ui.SVG, disabled func() bool) {
-					ui.Box().Style(
-						s.Width(22), s.Height(22), s.Radius(radiusInner),
-						s.Align(s.Center), s.Justify(s.Center),
-						ui.LiveOpacity(func() float32 {
-							if disabled() {
-								return 0.3
-							}
-							return 1
-						}),
-					).Children(func() {
-						ui.Icon(ic).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
-					})
+			if v == "aac-classic" {
+				ui.Show(a.localAccountMissing, func() {
+					ui.Text(locales.FieldLocalAccountOnly()).Tooltip(locales.SettingsRequiresLocalAccount()).Style(
+						s.FontSize(11.5), s.TextColor(adaptiveInk.Faint),
+						s.SingleLine(true), s.NoShrink(true),
+					)
+				})
+			}
+		},
+	})
+}
+
+func (a *App) bindOrderRoot(root ui.Element) {
+	d := &a.set.order
+	bindDualOrderRoot[codecDrag](root, d, func() ([]string, []string) {
+		if d.field == nil {
+			return nil, nil
+		}
+		return a.savedCodecLists(d.field)
+	}, a.Sync)
+}
+
+func (a *App) codecDragGhost() {
+	d := &a.set.order
+	watch := func() {
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revOrderDrag.Get()
+	}
+	renderDualOrderGhost("codec-drag-ghost", d, codecOrderMetrics, watch, func() bool {
+		return d.item != "" && d.field != nil
+	}, func(pos func() (string, bool, int, []string)) {
+		labelOf := func() string {
+			watch()
+			if d.field == nil {
+				return d.item
+			}
+			for _, o := range d.field.options {
+				if valueText(o.value) == d.item {
+					return o.Label()
 				}
-				arrow(icChevronUp, func() bool { _, _, i, _ := pos(); return i == 0 })
-				arrow(icChevron, func() bool { _, _, i, on := pos(); return i == len(on)-1 })
-			})
-			ui.Box().Style(
-				s.Width(22), s.Height(22), s.Radius(radiusInner),
-				s.Align(s.Center), s.Justify(s.Center),
-				ui.LiveOpacity(func() float32 {
-					_, use, _, on := pos()
-					if use && d.field != nil && len(on) <= d.field.min {
-						return 0.35
-					}
-					return 1
-				}),
-			).Children(func() {
-				ui.Icon(func() *ui.SVG {
-					_, use, _, _ := pos()
-					if use {
-						return icMinus
-					}
-					return icPlus
-				}).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
-			})
-			ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(adaptiveInk.Faint))
+			}
+			return d.item
+		}
+		ui.Text(labelOf).Style(
+			s.FontSize(12.5),
+			s.TextColor(func() s.Color {
+				_, use, _, _ := pos()
+				if use {
+					return adaptiveInk.Fg
+				}
+				return adaptiveInk.Muted
+			}),
+			s.Grow(1), s.Shrink(1), s.SingleLine(true), s.Ellipsis("…"),
+		)
+		ui.Show(func() bool {
+			_, use, _, on := pos()
+			return use && len(on) > 1
+		}, func() {
+			arrow := func(ic *ui.SVG, disabled func() bool) {
+				ui.Box().Style(
+					s.Width(22), s.Height(22), s.Radius(radiusInner),
+					s.Align(s.Center), s.Justify(s.Center),
+					ui.LiveOpacity(func() float32 {
+						if disabled() {
+							return 0.3
+						}
+						return 1
+					}),
+				).Children(func() {
+					ui.Icon(ic).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
+				})
+			}
+			arrow(icChevronUp, func() bool { _, _, i, _ := pos(); return i == 0 })
+			arrow(icChevron, func() bool { _, _, i, on := pos(); return i == len(on)-1 })
+		})
+		ui.Box().Style(
+			s.Width(22), s.Height(22), s.Radius(radiusInner),
+			s.Align(s.Center), s.Justify(s.Center),
+			ui.LiveOpacity(func() float32 {
+				_, use, _, on := pos()
+				if use && d.field != nil && len(on) <= d.field.min {
+					return 0.35
+				}
+				return 1
+			}),
+		).Children(func() {
+			ui.Icon(func() *ui.SVG {
+				_, use, _, _ := pos()
+				if use {
+					return icMinus
+				}
+				return icPlus
+			}).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
 		})
 	})
 }
