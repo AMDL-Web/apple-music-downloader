@@ -954,14 +954,21 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 					}
 					return 20 + paneSwitcherReserve
 				}),
-				s.Align(s.Center), s.Gap(8),
+				s.Align(s.Center),
+				s.Justify(func() s.Alignment {
+					if c.Size().Get().Width < 460 {
+						return s.Center
+					}
+					return s.Start
+				}),
+				s.Gap(8),
 			).Children(func() {
 				ui.Show(func() bool { return c.Size().Get().Width < 460 }, func() {
 					a.spatialCompactPlayButton()
 				}, func() {
 					a.spatialMiniTransport()
+					ui.Spacer()
 				})
-				ui.Spacer()
 				ui.Show(ec3Active, func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
 						spatialViewSegmented(stage.firstPerson)

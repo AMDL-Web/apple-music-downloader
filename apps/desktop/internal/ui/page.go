@@ -490,13 +490,16 @@ func (a *App) albumScreenMobile(c *ui.Context, layoutFn func() heroLayout, hcLiv
 						}
 					}).Label(locales.AlbumArtworkLabel())
 				}
+				metaLineFn := func() {
+					a.pageMetaLineMobile(layoutFn, hcLive)
+				}
 				actionsFn := func() {
 					a.pageHeroActionsMobile(hcLive)
 				}
-				bandFn := func() {
-					a.pageBandMobile(layoutFn, hcLive)
+				progressFn := func() {
+					a.pageProgressMobile(hcLive)
 				}
-				a.collectionHeroMobile(hcLive, specFn, coverFn, actionsFn, bandFn)
+				a.collectionHeroMobile(hcLive, specFn, coverFn, metaLineFn, actionsFn, progressFn)
 			})
 
 			hasJob := func() bool {
@@ -537,17 +540,23 @@ func (a *App) albumScreenMobile(c *ui.Context, layoutFn func() heroLayout, hcLiv
 	})
 }
 
-// pageBandMobile renders the 2x2 stat grid and full-width progress bar for
-// phone Album Detail so values have ~170 DIP width and never truncate.
-func (a *App) pageBandMobile(layoutFn func() heroLayout, hcLive *heroColorsLive) {
+// pageMetaLineMobile renders a single calm, centered native-mobile metadata
+// line under the artist (e.g. "ポップ · 2024 · 31 首曲目 · 123 分钟" or live
+// transfer summary), replacing desktop's 4-column telemetry grid while keeping
+// the release-date year/full-date toggle interactive.
+func (a *App) pageMetaLineMobile(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 	s := a.Store
-	type bandFigs struct {
-		figs [4]figure
+	type metaSeg struct {
+		text    string
+		toggle  bool
+		tooltip string
+	}
+	type metaLineSnap struct {
+		segs [4]metaSeg
 		n    int
-		live bool
 	}
 	widthCache := &figWidthCache{}
-	figsMemo := ui.NewMemo(func() bandFigs {
+	snapMemo := ui.NewMemo(func() metaLineSnap {
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revAlbum.Get()
 		_ = a.sig.revRecords.Get()
@@ -559,99 +568,102 @@ func (a *App) pageBandMobile(layoutFn func() heroLayout, hcLive *heroColorsLive)
 			_ = a.jobRev(j.ID)
 		}
 		if p.ID == "" && j == nil {
-			return bandFigs{}
+			return metaLineSnap{}
 		}
-		list := a.pageFiguresWith(layoutFn(), p, j, albumOf(p), widthCache)
-		var out bandFigs
-		out.n = min(len(list), 4)
-		for idx := range out.n {
-			out.figs[idx] = list[idx]
+		figs := a.pageFiguresWith(layoutFn(), p, j, albumOf(p), widthCache)
+		var out metaLineSnap
+		add := func(seg metaSeg) {
+			if seg.text == "" || seg.text == "—" || out.n >= len(out.segs) {
+				return
+			}
+			out.segs[out.n] = seg
+			out.n++
 		}
-		out.live = j != nil && !j.Status.IsTerminal()
+		isCatalog := j == nil && p.ID != "" && func() bool {
+			mark, _ := s.HitMark(a.albumPageHit(p))
+			return mark != store.MarkDone
+		}()
+		isPlaylist := p.ID != "" && p.Kind() == domain.ResourcePlaylist
+		if isCatalog && !isPlaylist && len(figs) == 4 {
+			// Order like Apple Music iOS: Genre · Released · Tracks · Length.
+			if v := strings.TrimSpace(figs[1].value); v != "" && v != "—" {
+				add(metaSeg{text: v})
+			}
+			if v := strings.TrimSpace(figs[0].value + figs[0].suffix); v != "" && v != "—" {
+				add(metaSeg{text: v, toggle: figs[0].toggle, tooltip: figs[0].tooltip})
+			}
+			if v := strings.TrimSpace(figs[3].value); v != "" && v != "—" {
+				if n, err := strconv.Atoi(v); err == nil && n > 0 {
+					add(metaSeg{text: locales.CountTracks(n)})
+				} else {
+					add(metaSeg{text: v + " " + locales.AlbumFigureTracks()})
+				}
+			}
+			if v := strings.TrimSpace(figs[2].value); v != "" && v != "—" {
+				add(metaSeg{text: v + figs[2].unit})
+			}
+			return out
+		}
+		for idx, f := range figs {
+			val := strings.TrimSpace(f.value + f.suffix + f.unit)
+			if val == "" || val == "—" {
+				continue
+			}
+			if idx == 3 {
+				if n, err := strconv.Atoi(strings.TrimSpace(f.value)); err == nil && n > 0 {
+					val = locales.CountTracks(n)
+				}
+			}
+			add(metaSeg{text: val, toggle: f.toggle, tooltip: f.tooltip})
+		}
 		return out
 	})
-	const statSize = float32(16)
-	renderStat := func(i int) {
-		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.DynamicOn(func() string {
-				bf := figsMemo.Get()
-				if i >= bf.n {
-					return ""
-				}
-				return bf.figs[i].name
-			}, func(name string) {
-				if name == "" {
-					return
-				}
-				label(name).Style(style.TextColor(func() style.Color {
-					return hcLive.meta.Get().Alpha(0.8)
-				}))
-			})
-			ui.DynamicOn(func() bool {
-				bf := figsMemo.Get()
-				return i < bf.n && bf.figs[i].toggle
-			}, func(toggle bool) {
-				renderContent := func(fg func() style.Color) {
-					ui.Row().Style(style.Align(style.Baseline), style.MaxWidth(style.Fill)).Children(func() {
-						ui.Text(func() string {
-							bf := figsMemo.Get()
-							if i >= bf.n {
-								return ""
-							}
-							return bf.figs[i].value + bf.figs[i].suffix
-						}).Style(metaTextStyle(statSize), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
-						ui.Show(func() bool {
-							bf := figsMemo.Get()
-							return i < bf.n && bf.figs[i].unit != ""
-						}, func() {
-							ui.Text(func() string {
-								bf := figsMemo.Get()
-								if i >= bf.n {
-									return ""
-								}
-								return bf.figs[i].unit
-							}).Style(metaTextStyle(12), style.TextColor(func() style.Color {
-								return hcLive.meta.Get().Alpha(0.8)
-							}), style.SingleLine(true), style.NoShrink(true))
-						})
-					})
-				}
-				if !toggle {
-					renderContent(hcLive.title.Get)
-					return
-				}
-				btn := ui.ButtonBase().Style(
-					style.Radius(radiusInner),
-					style.Cursor(style.CursorPointer),
-					style.AlignSelf(style.Start),
-					style.MaxWidth(style.Fill),
-				).Tooltip(func() string {
-					bf := figsMemo.Get()
-					if i >= bf.n {
-						return ""
+
+	ui.Show(func() bool { return snapMemo.Get().n > 0 }, func() {
+		ui.Row().Key("meta-line-mobile").Style(
+			style.Width(style.Fill),
+			style.Wrap(true),
+			style.Gap(5),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.Padding(2, 4, 0, 4),
+		).Children(func() {
+			metaCol := func() style.Color { return hcLive.meta.Get().Alpha(0.88) }
+			ui.DynamicOn(snapMemo.Get, func(ms metaLineSnap) {
+				for i := range ms.n {
+					seg := ms.segs[i]
+					if i > 0 {
+						ui.Text("·").Style(metaTextStyle(12.5), style.TextColor(func() style.Color {
+							return hcLive.meta.Get().Alpha(0.55)
+						}))
 					}
-					return bf.figs[i].tooltip
-				})
-				btn.OnClick(a.ToggleReleaseDateFormat)
-				btn.Children(func() { renderContent(hcLive.title.Get) })
+					if seg.toggle {
+						btn := ui.ButtonBase().Key("meta-date-toggle").Label(seg.text).Tooltip(seg.tooltip).Style(
+							style.Padding(1, 3), style.Radius(radiusInner), style.Cursor(style.CursorPointer),
+							style.Pressed(style.Opacity(0.65)),
+						)
+						btn.OnClick(a.ToggleReleaseDateFormat)
+						btn.Children(func() {
+							ui.Text(seg.text).Style(metaTextStyle(12.5), style.FontWeight(550), style.TextColor(metaCol))
+						})
+					} else {
+						ui.Text(seg.text).Style(metaTextStyle(12.5), style.FontWeight(500), style.TextColor(metaCol))
+					}
+				}
 			})
-		})
-	}
-	ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(heroGap)).Children(func() {
-			renderStat(0)
-			renderStat(1)
-		})
-		ui.Row().Style(style.Width(style.Fill), style.Gap(heroGap)).Children(func() {
-			renderStat(2)
-			renderStat(3)
 		})
 	})
+}
+
+// pageProgressMobile renders the full-width download progress bar under the
+// mobile Album Hero CTAs only when a download job is attached.
+func (a *App) pageProgressMobile(hcLive *heroColorsLive) {
+	s := a.Store
 	ui.Show(func() bool {
 		_ = a.sig.revJobStatus.Get()
 		return s.Detail() != nil
 	}, func() {
-		ui.Column().Key("bar-mobile").Style(style.Width(style.Fill)).Children(func() {
+		ui.Column().Key("bar-mobile").Style(style.Width(style.Fill), style.Padding(4, 0, 0, 0)).Children(func() {
 			ui.DynamicOn(func() string {
 				_ = a.sig.revJobStatus.Get()
 				if j := s.Detail(); j != nil {
@@ -1828,7 +1840,7 @@ func (a *App) pageHeroActionsMobile(hcLive *heroColorsLive) {
 			}
 			b := ui.ButtonBase().Key(key).Label(accLabel).Style(
 				style.Grow(1), style.Basis(0), style.MinWidth(0),
-				style.Height(42), style.Padding(0, 14), style.Gap(7),
+				style.Height(44), style.Padding(0, 14), style.Gap(7),
 				style.Radius(radiusControl),
 				style.Align(style.Center), style.Justify(style.Center),
 				style.Background(bg),

@@ -380,11 +380,13 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 }
 
 // mobileHeroCover is the centered artwork size on phone Album Detail.
-const mobileHeroCover = 192
+const mobileHeroCover = 208
 
 // collectionHeroMobile renders the Apple Music-style centered album header
-// used on narrow phone screens (< 640 DIP).
-func (a *App) collectionHeroMobile(hcLive *heroColorsLive, spec func() heroSpec, cover func(size float32) ui.Element, actions func(), band func()) {
+// used on narrow phone screens (< 640 DIP): artwork, title/artist, a single
+// calm centered metadata line, quality badges, centered thumb-zone primary
+// CTAs, and an optional live job progress bar.
+func (a *App) collectionHeroMobile(hcLive *heroColorsLive, spec func() heroSpec, cover func(size float32) ui.Element, metaLine func(), actions func(), progressBar func()) {
 	labelCol := func() style.Color { return hcLive.label.Get() }
 	titleCol := func() style.Color { return hcLive.title.Get() }
 	metaCol := func() style.Color { return hcLive.meta.Get() }
@@ -396,14 +398,14 @@ func (a *App) collectionHeroMobile(hcLive *heroColorsLive, spec func() heroSpec,
 
 	ui.Column().Key("hero-mobile").Style(
 		style.Width(style.Fill),
-		style.Padding(8, 16, 4, 16),
-		style.Gap(14),
+		style.Padding(6, 16, 4, 16),
+		style.Gap(12),
 		style.Align(style.Center),
 	).Children(func() {
 		cover(mobileHeroCover)
 		ui.Column().Style(
 			style.Width(style.Fill),
-			style.Gap(6),
+			style.Gap(5),
 			style.Align(style.Center),
 		).Children(func() {
 			ui.DynamicOn(func() string {
@@ -417,7 +419,7 @@ func (a *App) collectionHeroMobile(hcLive *heroColorsLive, spec func() heroSpec,
 			ui.DynamicOn(func() string {
 				return spec().title
 			}, func(title string) {
-				display(title, 20).Key("title:"+title).Style(
+				display(title, 21).Key("title:"+title).Style(
 					style.TextColor(titleCol),
 					style.TextAlign(style.Center),
 					style.MaxLines(2),
@@ -435,15 +437,18 @@ func (a *App) collectionHeroMobile(hcLive *heroColorsLive, spec func() heroSpec,
 				artistCol := func() style.Color { return mixResolvedFor(c, titleCol(), metaCol(), 0.4, a.isDark(c)) }
 				a.artistText(func() artistByline { return spec().byline }, artistCol).
 					Key("artist:"+name).
-					Style(style.FontSize(14), style.TextAlign(style.Center), style.MaxWidth(style.Fill))
+					Style(style.FontSize(15), style.TextAlign(style.Center), style.MaxWidth(style.Fill))
 			})
+			if metaLine != nil {
+				metaLine()
+			}
 			ui.Row().Key("tags-mobile").Style(
 				style.Gap(8),
 				style.Align(style.Center),
 				style.Justify(style.Center),
 				style.Wrap(true),
 				style.MaxWidth(style.Fill),
-				style.Padding(2, 0, 0, 0),
+				style.Padding(3, 0, 0, 0),
 			).Children(func() {
 				ui.DynamicOn(func() qualityKey {
 					h := spec()
@@ -494,8 +499,8 @@ func (a *App) collectionHeroMobile(hcLive *heroColorsLive, spec func() heroSpec,
 		if actions != nil {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(2, 0, 0, 0)).Children(actions)
 		}
-		if band != nil {
-			ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(4, 0, 0, 0)).Children(band)
+		if progressBar != nil {
+			progressBar()
 		}
 	})
 }

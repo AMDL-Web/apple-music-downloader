@@ -1619,23 +1619,23 @@ func (a *App) artistView(width func() float32) {
 			}
 
 			if phone {
-				ui.Column().Key("artist-header-phone").Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
-					ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
-						makeAvatar(68)
-						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-							nameStyle := style.Of(style.FontSize(21), style.FontWeight(800), style.LetterSpacing(-0.02*21), style.LineHeight(1.12))
-							if isCJK() {
-								nameStyle = style.Of(style.FontSize(21), style.FontWeight(700), style.LineHeight(1.16))
-							}
-							ui.Text(artistNameFn).Style(nameStyle, style.MaxLines(2), style.Ellipsis("…"), style.MinWidth(0))
-							ui.Text(artistFactsFn).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
-						})
-						ui.Show(func() bool {
-							_ = a.sig.revSearch.Get()
-							_ = a.sig.revArtist.Get()
-							_ = a.sig.revSearchUI.Get()
-							return currentArtist().Status == store.SearchReady
-						}, func() {
+				ui.Column().Key("artist-header-phone").Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+					makeAvatar(88)
+					ui.Column().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center)).Children(func() {
+						nameStyle := style.Of(style.FontSize(22), style.FontWeight(800), style.LetterSpacing(-0.02*22), style.LineHeight(1.12))
+						if isCJK() {
+							nameStyle = style.Of(style.FontSize(22), style.FontWeight(700), style.LineHeight(1.16))
+						}
+						ui.Text(artistNameFn).Style(nameStyle, style.TextAlign(style.Center), style.MaxLines(2), style.Ellipsis("…"), style.MaxWidth(style.Fill))
+						ui.Text(artistFactsFn).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.TextAlign(style.Center), style.SingleLine(true), style.Ellipsis("…"))
+					})
+					ui.Show(func() bool {
+						_ = a.sig.revSearch.Get()
+						_ = a.sig.revArtist.Get()
+						_ = a.sig.revSearchUI.Get()
+						return currentArtist().Status == store.SearchReady
+					}, func() {
+						ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
 							a.downloadAll(currentArtist)
 						})
 					})
@@ -2438,17 +2438,29 @@ func (a *App) downloadAll(currentArtist func() *store.ArtistPages) {
 			hasAppearsOn: artistHasAppearsOn(ar),
 		}
 	}, func(st downloadAllState) {
-		ui.Row().Style(style.Height(30), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(
+			style.Height(func() style.Length {
+				if a.isPhone() {
+					return style.Px(40)
+				}
+				return style.Px(30)
+			}),
+			style.Align(style.Center), style.NoShrink(true),
+		).Children(func() {
 			switch {
 			case st.inQueue:
 				pill(pillRun, icDown, locales.TileInQueue())
 			case st.waiting:
 				pill(pillWait, nil, locales.LinkStarting())
 			default:
-				button(buttonPlain, artistActionLabel(st.cur), nil).Style(
+				var ic *ui.SVG
+				if a.isPhone() {
+					ic = icDown
+				}
+				button(buttonPlain, artistActionLabel(st.cur), ic).Style(
 					style.Dynamic(func() style.Attr {
 						if a.isPhone() {
-							return style.Padding(0, 10)
+							return style.Of(style.Height(40), style.MinWidth(148), style.Padding(0, 18), style.Radius(radiusControl))
 						}
 						return style.Attr{}
 					}),
