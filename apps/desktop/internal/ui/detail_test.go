@@ -580,3 +580,28 @@ func TestWaitNoticeDisplaysReasonWithZeroHeightShift(t *testing.T) {
 		t.Fatalf("WaitNotice shifted queue hero layout: before=%+v after=%+v", detailsBefore, detailsAfter)
 	}
 }
+
+func TestPageArtistAllowsMusicVideoJob(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	j := &store.Job{
+		Job: domain.Job{
+			ID:         "job-mv",
+			Type:       "music-video",
+			Storefront: "jp",
+			ArtistName: "YOASOBI",
+			ArtistURL:  "https://music.apple.com/jp/artist/yoasobi/1490256993",
+		},
+	}
+	var got artistByline
+	tt := ui.NewTester(func() {
+		a.ensureSignals()
+		line := a.jobByline(func() *store.Job { return j })
+		got = line()
+	}, 800, 600)
+	t.Cleanup(tt.Close)
+	if len(got.credits) != 1 || got.credits[0].ID != "1490256993" || got.credits[0].Name != "YOASOBI" || got.storefront != "jp" {
+		t.Fatalf("jobByline(music-video) = %+v, want artist 1490256993 in jp", got)
+	}
+}

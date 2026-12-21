@@ -313,6 +313,14 @@
       }
     }
   },
+  "countMusicVideos": "{count, plural, one {# music video} other {# music videos}}",
+  "@countMusicVideos": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "countLinks": "{count, plural, one {# link} other {# links}}",
   "@countLinks": {
     "placeholders": {
@@ -669,6 +677,7 @@
   "artistDownloadLive": "Download Live",
   "artistDownloadCompilations": "Download Compilations",
   "artistDownloadAppearsOn": "Download Appears On",
+  "artistDownloadMusicVideos": "Download Music Videos",
   "artistDownloadAll": "Download All",
   "artistConfirmCountTitle": "Download {items} by {name}?",
   "@artistConfirmCountTitle": {
@@ -737,6 +746,15 @@
     }
   },
   "artistConfirmAppearsOnBody": "Queues only releases from Apple Music's Appears On shelf.",
+  "artistConfirmMusicVideosAllTitle": "Download every music video by {name}?",
+  "@artistConfirmMusicVideosAllTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "artistConfirmMusicVideosBody": "Queues all music videos by this artist from Apple Music.",
   "artistConfirmEverythingTitle": "Download everything by {name}?",
   "@artistConfirmEverythingTitle": {
     "placeholders": {
@@ -1084,6 +1102,13 @@
   },
   "albumTracksLabel": "Tracks",
   "albumArtworkLabel": "Artwork",
+  "libraryDownloadedVideos": "Downloaded music videos",
+  "librarySortAdded": "Date added",
+  "librarySortName": "Name",
+  "librarySortArtist": "Artist",
+  "videoFileInfo": "File information",
+  "videoCodec": "Video codec",
+  "videoQuality": "Video quality",
   "albumFigureSize": "Size",
   "albumFigureTotalTime": "Elapsed",
   "albumFigureTracks": "Tracks",
@@ -1440,6 +1465,7 @@
   "libraryFilterAlbums": "Filter albums…",
   "libraryFilterSongs": "Filter songs…",
   "libraryFilterPlaylists": "Filter playlists…",
+  "libraryFilterMusicVideos": "Filter music videos…",
   "libraryFilterDefault": "Filter library…",
   "libraryClearFilter": "Clear filter",
   "libraryAccountFallback": "Account {n}",
@@ -1456,10 +1482,12 @@
   "libraryDownloadAllAlbums": "Download all albums",
   "libraryDownloadAllSongs": "Download all songs",
   "libraryDownloadAllPlaylists": "Download all playlists",
+  "libraryDownloadAllMusicVideos": "Download all music videos",
   "libraryDownloadFiltered": "Download filtered",
   "libraryBulkTitleAlbums": "Download albums from library",
   "libraryBulkTitleSongs": "Download songs from library",
   "libraryBulkTitlePlaylists": "Download playlists from library",
+  "libraryBulkTitleMusicVideos": "Download music videos from library",
   "libraryBulkFilterScope": "Matching “{term}”",
   "@libraryBulkFilterScope": {
     "placeholders": {
@@ -1997,6 +2025,8 @@
   "fieldPlaylistPathHelp": "'{SongNumber}' is the position in the playlist.",
   "fieldStationPathLabel": "Stations",
   "fieldStationPathHelp": "'{SongNumber}' is the position in the station’s track list.",
+  "fieldGroupMusicVideos": "Music videos",
+  "fieldMusicVideoPathLabel": "Music videos",
   "fieldDiscFolderLabel": "Multi-disc subfolder",
   "fieldDiscFolderHint": "CD'{DiscNumber}' or Disc '{DiscNumber}'",
   "fieldTagsLabel": "Embedded tags",
@@ -4093,6 +4123,73 @@
     }
   },
   "ruleListJSONOnly": "Contains semicolons or edge spaces — edit in JSON mode",
+  "settingsNavMusicVideo": "Music videos",
+  "fieldGroupMusicVideoQuality": "Video quality",
+  "fieldGroupDRMKeys": "High-quality keys",
+  "fieldMVQualityLabel": "Max resolution",
+  "fieldMVQualityHelp": "Picks the highest tier up to this cap.",
+  "fieldMVQualityHelpNoKey": "Built-in downloads cap at 1080p; import an SL3000 or L1 key for 4K.",
+  "fieldMVQualityHelpNo4K": "Current keys cap at 1080p; import an SL3000 or L1 key for 4K.",
+  "fieldOptMV2160p": "4K (2160p)",
+  "fieldMVNeeds4KKey": "4K key",
+  "fieldMVCodecLabel": "Video codec",
+  "fieldMVCodecHelpNoKey": "Built-in downloads use H.264; import a key to unlock HEVC.",
+  "fieldMVCodecHelp4K": "4K streams use HEVC only; lower Max resolution for H.264.",
+  "fieldMVCodecHelpHEVC": "Higher efficiency and HDR support; falls back to H.264 when unavailable.",
+  "fieldMVCodecHelpH264": "Broadest player compatibility; caps at 1080p SDR.",
+  "fieldOptMVHEVC": "HEVC first",
+  "fieldOptMVH264": "H.264 first",
+  "fieldMVRangeLabel": "Dynamic range",
+  "fieldMVRangeHelpHDR": "Prefers HDR10/HLG and skips Dolby Vision.",
+  "fieldMVRangeHelpDV": "Prefers Dolby Vision for compatible displays.",
+  "fieldMVRangeHelpSDR": "Always selects SDR for consistent colors.",
+  "fieldMVRangeHelpNoKey": "Built-in downloads are SDR only; import a key for HDR.",
+  "fieldOptMVRangeHDR": "HDR first",
+  "fieldOptMVRangeDV": "Dolby Vision first",
+  "fieldOptMVRangeSDR": "SDR only",
+  "fieldMVAudioLabel": "Video audio",
+  "fieldMVAudioHelpNoKey": "Built-in downloads use stereo AAC; import a key for Atmos.",
+  "fieldMVAudioHelpAAC": "Standard stereo AAC for universal playback.",
+  "fieldMVAudioHelpAtmos": "Prefers Dolby Atmos E-AC-3; falls back to AC-3 or AAC.",
+  "fieldMVAudioHelpAC3": "Prefers Dolby Digital 5.1 AC-3; falls back to stereo AAC.",
+  "fieldOptMVAudioAAC": "Stereo AAC",
+  "fieldOptMVAudioAtmos": "Dolby Atmos first",
+  "fieldOptMVAudioAC3": "Dolby Digital first",
+  "drmPoolPrivacyHint": "Stored privately on backend; excluded from config and logs.",
+  "drmPoolEmptyTitle": "No external keys imported",
+  "drmPoolEmptyHelp": "Import .prd or .wvd files; built-in 1080p is used otherwise.",
+  "drmPoolImport": "Import key",
+  "drmPoolImporting": "Importing…",
+  "drmPoolLimitReached": "Limit reached",
+  "drmPoolVerifyAll": "Verify all",
+  "drmPoolVerifying": "Verifying…",
+  "drmPoolOrderHint": "Drag or toggle keys; compatible keys are tried top to bottom.",
+  "drmStatus4K": "4K / HDR",
+  "drmStatus1080p": "Up to 1080p",
+  "drmStatusLocalOnly": "Local check",
+  "drmStatusIncomplete": "Online verification incomplete",
+  "drmStatusRejected": "Apple rejected",
+  "drmStatusError": "Check failed",
+  "drmDetailPRChain": "Microsoft root chain verified",
+  "drmDetailWVDKeyPair": "WVD v2 key pair verified",
+  "drmDetailAppleOK": "Verified",
+  "drmDetailCapped1080p": "4K rejected; verified up to 1080p",
+  "drmActionVerify": "Verify {name}",
+  "@drmActionVerify": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "drmActionRemove": "Remove {name}",
+  "@drmActionRemove": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "settingsRequiresLocalAccount": "Requires a local account.",
   "fieldLocalAccountOnly": "Local account only",
   "settingsPortableConfigTitle": "Portable configuration",
@@ -4138,5 +4235,38 @@
       }
     }
   },
-  "settingsConfigImportedUnchanged": "Settings already match"
+  "settingsConfigImportedUnchanged": "Settings already match",
+  "fieldGroupMusicVideoSubtitles": "Subtitles",
+  "fieldMVEmbedSubtitlesLabel": "Embed subtitles",
+  "fieldMVSubtitleFilesLabel": "Subtitle files",
+  "fieldMVSubtitleSRT": "SRT",
+  "fieldMVSubtitleVTT": "WebVTT",
+  "playerCaptions": "Subtitles",
+  "playerCaptionsOff": "Off",
+  "playerCaptionsOffset": "Timing",
+  "playerCaptionsEarlier": "Earlier 0.1s",
+  "playerCaptionsLater": "Later 0.1s",
+  "playerCaptionsReset": "Reset timing",
+  "videoStageResolve": "Resolve",
+  "videoStageDownload": "Download",
+  "videoStageDecrypt": "Decrypt",
+  "videoStagePackage": "Package",
+  "videoStageSave": "Save",
+  "videoLogShowAll": "Show all ({count})",
+  "@videoLogShowAll": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "videoLogCollapse": "Collapse",
+  "videoActivityCount": "Activity ({count})",
+  "@videoActivityCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
 }

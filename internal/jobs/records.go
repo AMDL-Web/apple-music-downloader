@@ -514,6 +514,11 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 		if err != nil || !needs {
 			return result, err
 		}
+	} else if plan.Scope == ScopeLyrics {
+		slots, err := m.doneSlots(ctx, r.Kind, r.ID, plan.SongIDs)
+		if err != nil || len(slots) == 0 {
+			return result, err
+		}
 	}
 	job, _, err := m.queueRecordRunLocked(ctx, r.Kind, r.ID, domain.TriggerReset, plan)
 	if errors.Is(err, ErrQueueFull) && plan == nil {

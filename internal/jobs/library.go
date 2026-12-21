@@ -172,7 +172,7 @@ func (m *Manager) ResetMany(ctx context.Context, sel ResetSelection) (ResetSelec
 	}
 	var refs []domain.ResourceRef
 	for _, kind := range sel.Kinds {
-		if kind != domain.ResourceAlbum && kind != domain.ResourcePlaylist {
+		if kind != domain.ResourceAlbum && kind != domain.ResourcePlaylist && kind != domain.ResourceMusicVideo {
 			return out, fmt.Errorf("unknown record kind %q", kind)
 		}
 		ids, err := m.store.ListRecordIDs(ctx, kind, filter)

@@ -289,6 +289,7 @@ func (a *App) View() {
 	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
 	a.linkTarget(root)
 	a.bindOrderRoot(root)
+	a.bindDRMOrderRoot(root)
 	a.bindQueueRoot(root)
 	a.flightQ(root)
 
@@ -343,17 +344,23 @@ func (a *App) View() {
 					// are built, so the content is a layer of its own over the
 					// backdrop.
 					a.backdrop()
-					content := ui.Column().Key("content").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
+					content := ui.Box().Key("content").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
 					a.growUnder(content)
 					content.Children(func() {
 						ui.Show(func() bool { return a.sig.screen.Get() == ScreenSetup }, func() {
-							a.setupScreen()
+							ui.Column().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Children(func() {
+								a.setupScreen()
+							})
 						}, func() {
+							ui.Box().Style(
+								s.Position(s.Absolute),
+								s.Top(0),
+								s.Left(0), s.Right(0), s.Bottom(0),
+							).Children(func() { a.screens(pageWidth) })
 							a.titleBar(sideWidth, func() bool {
 								_ = a.sig.fly.Get()
 								return !a.fly.grow
 							}, titleClear)
-							ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() { a.screens(pageWidth) })
 						})
 					})
 					ui.Show(func() bool {
@@ -388,6 +395,7 @@ func (a *App) View() {
 			})
 		})
 		a.codecDragGhost()
+		a.drmDragGhost()
 		a.queueDragGhost()
 		a.playerOverlay(shell)
 	})
@@ -490,6 +498,7 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 	// 52 DIP desktop drag strip so content starts cleanly near the top.
 	ui.Show(func() bool { return !a.isPhone() || album() }, func() {
 		ui.Row().Style(
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
 			s.Height(func() s.Length {
 				if a.isPhone() {
 					return s.Px(mobileTopBarHeight)
@@ -500,7 +509,11 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 				if a.isPhone() {
 					return 10
 				}
-				return max(18, toggleRight(bar.Get())+10-sideWidth())
+				minPad := float32(18)
+				if a.isStandaloneVideoScreen() {
+					minPad = a.videoDetailPadX()
+				}
+				return max(minPad, toggleRight(bar.Get())+10-sideWidth())
 			}),
 			s.PaddingEnd(func() float32 {
 				if a.isPhone() {
@@ -508,6 +521,9 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 				}
 				if r := bar.Get().Right; r > 0 {
 					return r + captionGap
+				}
+				if a.isStandaloneVideoScreen() {
+					return a.videoDetailPadX()
 				}
 				return 18
 			}),
@@ -534,9 +550,10 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 				}
 				backWrap.Children(func() {
 					type backKey struct {
-						in    bool
-						phone bool
-						text  string
+						in           bool
+						phone        bool
+						text         string
+						videoTheater bool
 					}
 					ui.DynamicOn(func() backKey {
 						_ = a.sig.revSearch.Get()
@@ -545,13 +562,18 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 						if in {
 							a.fly.back = a.backLabel()
 						}
-						return backKey{in: in, phone: a.isPhone(), text: a.fly.back}
+						return backKey{in: in, phone: a.isPhone(), text: a.fly.back, videoTheater: a.isStandaloneVideoScreen()}
 					}, func(bk backKey) {
 						label := bk.text
 						if bk.phone {
 							label = clip(label, 14)
 						}
-						b := button(buttonGhost, label, icBack)
+						var b ui.Element
+						if bk.videoTheater {
+							b = videoTheaterTopBtn(label, icBack, false).Label(label)
+						} else {
+							b = button(buttonGhost, label, icBack)
+						}
 						if bk.phone {
 							b.Style(s.Height(40))
 						}

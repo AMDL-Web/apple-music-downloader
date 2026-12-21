@@ -27,8 +27,11 @@ func TestPlaylistFetchesAllTrackPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := trackIDs(playlist.Tracks), []string{"song-1", "song-2", "song-3"}; !reflect.DeepEqual(got, want) {
+	if got, want := trackIDs(playlist.Tracks), []string{"song-1", "song-2", "video-1", "song-3"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("track IDs = %#v, want %#v", got, want)
+	}
+	if !playlist.Tracks[2].IsMusicVideo() {
+		t.Fatalf("playlist track %s IsMusicVideo() = false, want true", playlist.Tracks[2].ID)
 	}
 	if len(paths) != 2 || paths[1] != "/v1/catalog/cn/playlists/pl.1/tracks?include=artists&offset=1" {
 		t.Fatalf("request paths = %#v", paths)

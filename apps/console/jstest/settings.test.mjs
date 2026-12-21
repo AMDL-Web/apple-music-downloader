@@ -316,6 +316,7 @@ test('templateExample builds the sample track path the way the backend does', ()
   );
   assert.equal(ex('download.playlist_path_format'), 'playlists/Summer Mix/01. Nikes.m4a');
   assert.equal(ex('download.station_path_format'), 'stations/Frank Ocean Radio/01. Nikes.m4a');
+  assert.equal(ex('download.music_video_path_format'), 'music-videos/Frank Ocean/Nikes.m4v');
   // Unknown variables stay; reserved characters become "_" per segment; an
   // empty segment is "_"; Codec is upper case; invalid specs stay literal.
   assert.equal(templateExample('a/{Foo}/{Quality}/{AlbumName} [{Codec}]/{TrackNumber:03d} {SongName}'), 'a/{Foo}/16-bit_44 kHz/Blonde [ALAC]/{TrackNumber_03d} Nikes.m4a');
@@ -355,7 +356,7 @@ test('every field states its default, and every default matches config.example.y
     assert.deepEqual(f.defaultValue, exampleDefault(f.key), `${f.key} drifted from config.example.yaml`);
   }
   const templates = FIELDS.filter((f) => (f.type === 'template' || f.type === 'path') && f.key.startsWith('download.'));
-  assert.equal(templates.length, 5);
+  assert.equal(templates.length, 6);
   for (const f of templates) {
     assert.ok(f.defaultValue, `${f.key} has no defaultValue`);
     assert.equal(f.defaultValue, exampleValue(f.key.split('.')[1]), `${f.key} drifted from config.example.yaml`);
@@ -766,6 +767,26 @@ test('in-flight save preserves new keystrokes equal to the stale base and keeps 
   const typedAfterExternal = syncFocused(false);
   assert.equal(typedAfterExternal.typing, true, 'fresh input after external update must survive blur');
   assert.equal(typedAfterExternal.displayValue, '50001');
+});
+
+test('music_video_dynamic_range stays enabled at 4K even if saved codec was h264, and disables at 1080p h264', async () => {
+  const { fieldDisabled } = await import('../static/js/lib/settings.js');
+  const val = (map) => (k) => map[k];
+  assert.equal(
+    fieldDisabled('download.music_video_dynamic_range', val({ 'download.music_video_quality': '2160p', 'download.music_video_codec': 'h264' })),
+    false,
+    '2160p forces HEVC so dynamic range remains active',
+  );
+  assert.equal(
+    fieldDisabled('download.music_video_dynamic_range', val({ 'download.music_video_quality': '1080p', 'download.music_video_codec': 'h264' })),
+    true,
+    '1080p with H.264 disables dynamic range',
+  );
+  assert.equal(
+    fieldDisabled('download.music_video_dynamic_range', val({ 'download.music_video_quality': '1080p', 'download.music_video_codec': 'hevc' })),
+    false,
+    '1080p with HEVC enables dynamic range',
+  );
 });
 
 test('localAccountMissing and fieldDisabled gate local-account-only fields in remote-only mode', () => {

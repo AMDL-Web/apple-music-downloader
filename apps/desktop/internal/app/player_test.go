@@ -182,18 +182,19 @@ func TestPlayerRetryAfterSessionExit(t *testing.T) {
 func TestNowPlayingLastTrackGainsNextWithoutMoving(t *testing.T) {
 	defer mygo.NowPlaying.Clear()
 	p := appui.NewPlayback()
+	a := &App{view: &appui.App{Player: p}, log: slog.New(slog.DiscardHandler)}
 	p.Begin([]listening.Track{{ID: "1", Title: "One"}, {ID: "2", Title: "Two"}}, listening.Start{Index: 1})
 	st := listening.Status{ID: "2", Index: 1, Duration: time.Minute, Playing: true}
 	before := p.State.Peek()
 	p.Update(st)
-	updateMedia(p, before, st)
+	a.updateMedia(before, st)
 	if info, ok := mygo.NowPlaying.Info(); !ok || info.Commands&mygo.MediaNext != 0 {
 		t.Fatal("next must be disabled on the last track")
 	}
 	before = st
 	st.Repeat = 2
 	p.Update(st)
-	updateMedia(p, before, st)
+	a.updateMedia(before, st)
 	if info, ok := mygo.NowPlaying.Info(); !ok || info.Commands&mygo.MediaNext == 0 {
 		t.Fatal("repeat all did not enable the system Next command")
 	}
@@ -356,7 +357,7 @@ func TestRemoteToggleDuringLoad(t *testing.T) {
 	defer a.player.off()
 	p.Send = a.sendPlayer
 	p.Begin([]listening.Track{{ID: "1", Title: "First", Duration: time.Minute}, {ID: "2"}}, listening.Start{})
-	updateMedia(p, listening.Status{}, p.State.Peek())
+	a.updateMedia(listening.Status{}, p.State.Peek())
 	check := func(want mygo.PlaybackState) {
 		t.Helper()
 		info, ok := mygo.NowPlaying.Info()

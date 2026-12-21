@@ -1,9 +1,9 @@
 // Library › Apple Music: the cached account library (GET
-// /apple-library/{kind}): albums, songs, playlists and artists, a search,
-// Sync now with the last sync, Load more. An album or catalog playlist amdl
-// has a record of is marked and opens it; any other item with a catalog
-// link has Add (POST /downloads). A playlist without a catalog link
-// (Favourite Songs, an unshared own playlist) opens its tracks, each added
+// /apple-library/{kind}): albums, songs, playlists, artists and music videos,
+// a search, Sync now with the last sync, Load more. An album, catalog playlist
+// or music video amdl has a record of is marked and opens it; any other item
+// with a catalog link has Add (POST /downloads). A playlist without a catalog
+// link (Favourite Songs, an unshared own playlist) opens its tracks, each added
 // on its own. An artist opens its albums in New download.
 
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
@@ -16,28 +16,22 @@ import {
   listAppleLibraryTracks,
   listAlbumRecords,
   listPlaylistRecords,
+  listMusicVideoRecords,
   createDownload,
 } from '../api.js';
 import { appleBulkButtonLabel, appleBulkTitle, appleKindCount, appleBulkToast } from '../lib/library-actions.js';
-import { libraryHash, recordHash, buildHash, settingsHash } from '../lib/route.js';
+import { recordHash, buildHash, settingsHash } from '../lib/route.js';
 import { count, trackLength } from '../lib/format.js';
 import { resultView } from '../lib/submit.js';
-import { useApp, Icon, Segmented, ErrorNote, SkeletonJobRows, Button, Empty, Notice, Artwork, RelTime } from '../ui/components.js';
+import { useApp, Icon, ErrorNote, SkeletonJobRows, Button, Empty, Notice, Artwork, RelTime } from '../ui/components.js';
 import { Dialog } from '../ui/dialogs.js';
-import { useDebounced } from '../ui/hooks.js';
 
 const PAGE = 50;
-const KINDS = [
-  { value: 'albums', label: 'Albums' },
-  { value: 'songs', label: 'Songs' },
-  { value: 'playlists', label: 'Playlists' },
-  { value: 'artists', label: 'Artists' },
-];
 const MARK_PAGES = 10;
 const REFRESH_MS = 1500;
 const SYNC_POLL_MS = 2000;
 
-/** The ids of every album and playlist record, to mark the items amdl has. */
+/** The ids of every album, playlist and music-video record, to mark the items amdl has. */
 function useRecordIds(app) {
   const [ids, setIds] = useState(() => new Set());
   const [stamp, setStamp] = useState(0);
@@ -57,9 +51,13 @@ function useRecordIds(app) {
       }
       return out;
     };
-    Promise.allSettled([all(listAlbumRecords), all(listPlaylistRecords)]).then(([a, p]) => {
+    Promise.allSettled([all(listAlbumRecords), all(listPlaylistRecords), all(listMusicVideoRecords)]).then(([a, p, v]) => {
       if (!live) return;
-      setIds(new Set([...(a.status === 'fulfilled' ? a.value : []), ...(p.status === 'fulfilled' ? p.value : [])]));
+      setIds(new Set([
+        ...(a.status === 'fulfilled' ? a.value : []),
+        ...(p.status === 'fulfilled' ? p.value : []),
+        ...(v.status === 'fulfilled' ? v.value : []),
+      ]));
     });
     return () => {
       live = false;
@@ -124,7 +122,7 @@ function useRecordIds(app) {
 }
 
 /** The default account's sync status, polled while a sync runs. */
-function useAppleStatus(app) {
+export function useAppleStatus(app) {
   const [status, setStatus] = useState({ data: null, error: null });
   const [stamp, setStamp] = useState(0);
   useEffect(() => {
@@ -146,15 +144,9 @@ function useAppleStatus(app) {
   return [status, () => setStamp((n) => n + 1), running];
 }
 
-export function AppleLibrary({ filters }) {
+export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   const app = useApp();
   const kind = filters.kind;
-  const [qInput, setQInput] = useState(filters.q);
-  const q = useDebounced(qInput, 300);
-  useEffect(() => {
-    if (q !== filters.q) app.navigate(libraryHash({ ...filters, q }), { replace: true });
-  }, [q]);
-  const [status, reloadStatus, syncing] = useAppleStatus(app);
   const [ids, reloadIds] = useRecordIds(app);
   const [page, setPage] = useState({ items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' });
   const key = `${kind}|${filters.q}`;
@@ -214,15 +206,6 @@ export function AppleLibrary({ filters }) {
     </${Notice}>`;
   }
   return html`<div class="apple-lib">
-    <div class="toolbar">
-      <${Segmented} label="Kind" size="sm" options=${KINDS.map((k) => ({ ...k, count: st && st.counts ? count(st.counts[k.value] || 0) : undefined }))} value=${kind} onChange=${(v) => app.navigate(libraryHash({ ...filters, kind: v, q: '' }))} />
-      <div class="toolbar-filters">
-        <label class="search">
-          <${Icon} name="search" />
-          <input type="search" data-filter placeholder="Filter this list" aria-label="Filter by name, artist or album" value=${qInput} onInput=${(e) => setQInput(e.currentTarget.value)} />
-        </label>
-      </div>
-    </div>
     <div class="card library-check" data-section="apple-sync">
       <div class="card-body library-check-body">
         <span class="library-check-text">
@@ -266,13 +249,21 @@ export function AppleLibrary({ filters }) {
   </div>`;
 }
 
-/** The item's catalog record id when amdl keeps one: an album's or a catalog playlist's. */
-const recordOf = (it, kind, ids) => (it.catalog_id && (kind === 'albums' || kind === 'playlists') && ids.has(it.catalog_id) ? it.catalog_id : '');
+/** The item's catalog record id when amdl keeps one: an album's, catalog playlist's or music video's. */
+const recordOf = (it, kind, ids) =>
+  it.catalog_id && (kind === 'albums' || kind === 'playlists' || kind === 'music-videos') && ids.has(it.catalog_id) ? it.catalog_id : '';
 
 function AppleRow({ it, kind, ids, sent, add, open, onOpen }) {
   const rec = recordOf(it, kind, ids);
   const s = it.url ? sent.get(it.url) : null;
-  const sub = [it.artist_name, kind === 'songs' ? it.album_name : '', kind === 'albums' && it.track_count ? `${count(it.track_count)} ${it.track_count === 1 ? 'song' : 'songs'}` : ''].filter(Boolean).join(' · ');
+  const sub = [
+    it.artist_name,
+    kind === 'songs' ? it.album_name : '',
+    kind === 'albums' && it.track_count ? `${count(it.track_count)} ${it.track_count === 1 ? 'song' : 'songs'}` : '',
+    kind === 'music-videos' && it.duration_ms ? trackLength(it.duration_ms) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const libraryOnly = kind === 'playlists' && !it.catalog_id;
   let action = null;
   if (rec) action = html`<a class="btn btn-ghost btn-sm apple-mark" href=${recordHash(kind, rec)}><${Icon} name="circle-check" /><span>In Library</span></a>`;

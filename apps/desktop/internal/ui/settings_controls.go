@@ -227,6 +227,12 @@ func settingsSegments(key string, selected *ui.Signal[int], labels []string) ui.
 
 type settingsChoice struct{ value, label string }
 
+type settingsRichChoice struct {
+	value, label string
+	disabled     bool
+	badge        string
+}
+
 // Keep the visible control at a fixed width while the popup tracks stable
 // values, including device IDs whose display names may be identical.
 func settingsSelect(key, title string, width float32, curSig *ui.Signal[string], choices []settingsChoice) ui.Element {
@@ -284,6 +290,44 @@ func settingsSelectOptions(key, title string, width float32, curSig *ui.Signal[s
 	return trigger
 }
 
+func settingsSelectRichOptions(key, title string, width float32, curSig *ui.Signal[string], sel *ui.SelectParts[string], choices func() []settingsRichChoice) ui.Element {
+	widthAttr := style.Width(width)
+	if width < 0 {
+		widthAttr = style.Width(style.Fill)
+	}
+	trigger := sel.Trigger.Key(key).Label(title).Style(
+		widthAttr, style.Height(32), style.Padding(0, 10, 0, 10), style.Gap(8),
+		style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1),
+		style.BorderColor(func() style.Color {
+			if sel.Open() {
+				return adaptiveInk.Accent
+			}
+			return adaptiveInk.Line2
+		}),
+		style.Align(style.Center), style.Justify(style.SpaceBetween),
+		style.Cursor(style.CursorPointer),
+	)
+	trigger.Children(func() {
+		ui.Text(func() string {
+			cur := curSig.Get()
+			for _, ch := range choices() {
+				if cur == ch.value {
+					return ch.label
+				}
+			}
+			return cur
+		}).TooltipTruncated().Style(style.FontSize(12.5), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"))
+		ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+	})
+	sel.Popup(func(panel ui.Element) {
+		settingsSelectPanel(panel, trigger.LayoutBounds().W)
+		ui.For(choices, func(ch settingsRichChoice) settingsRichChoice { return ch }, func(ch settingsRichChoice) {
+			settingsSelectItemRich(sel.Item(ch.value), ch, func() bool { return curSig.Get() == ch.value })
+		})
+	}, ui.Placement{Align: style.Center, Offset: 4})
+	return trigger
+}
+
 // Let the list extend past both edges of the field. The highlighted option
 // lines up with the field itself and covers the controls in the rows below.
 const settingsMenuInset = 6
@@ -296,6 +340,58 @@ func settingsSelectItem(item ui.Element, label string, checked func() bool) {
 		}
 		return style.Px(30)
 	}))
+}
+
+func settingsSelectItemRich(item ui.Element, ch settingsRichChoice, checked func() bool) {
+	if !ch.disabled && ch.badge == "" {
+		settingsSelectItem(item, ch.label, checked)
+		return
+	}
+	item.Disabled(ch.disabled).DimDisabled(false).Style(
+		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(8),
+		style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.SpaceBetween),
+		style.Cursor(func() style.CursorShape {
+			if ch.disabled {
+				return style.CursorDefault
+			}
+			return style.CursorPointer
+		}),
+		style.Background(func() style.Color {
+			if ch.disabled {
+				return style.Color{}
+			}
+			if item.Focused() {
+				return adaptiveInk.Accent
+			}
+			if checked() {
+				return adaptiveInk.Raise
+			}
+			return style.Color{}
+		}),
+	)
+	item.Children(func() {
+		ui.Text(ch.label).Style(
+			style.FontSize(12.5),
+			style.TextColor(func() style.Color {
+				if ch.disabled {
+					return adaptiveInk.Faint
+				}
+				if item.Focused() {
+					return adaptiveInk.AccentInk
+				}
+				return adaptiveInk.Fg
+			}),
+			style.SingleLine(true),
+		)
+		if ch.badge != "" {
+			ui.Text(ch.badge).Style(
+				style.FontSize(11),
+				style.TextColor(adaptiveInk.Faint),
+				style.SingleLine(true),
+				style.NoShrink(true),
+			)
+		}
+	})
 }
 
 func settingsSelectPanel(panel ui.Element, width float32) {

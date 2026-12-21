@@ -57,7 +57,11 @@ func (a *App) downloadWith(h client.SearchHit, forceAgain bool) {
 		return
 	}
 	priority := strs(s.Config.Value("download.quality_priority"))
-	ask := downloadAsk{hit: h, priority: priority, codecs: format.QualityChoices(h.AudioTraits, priority)}
+	var codecs []string
+	if h.Type != "music-video" {
+		codecs = format.QualityChoices(h.AudioTraits, priority)
+	}
+	ask := downloadAsk{hit: h, priority: priority, codecs: codecs}
 	songsOnly := h.Type == "album" && r != nil && r.Kind == domain.ResourceAlbum && !r.WantedAll
 	switch {
 	case forceAgain:

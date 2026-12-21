@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
@@ -22,9 +23,10 @@ type localLibrary struct{ b *binding }
 
 type binding struct {
 	server.LocalLibrary
-	ctx    context.Context
-	users  sync.WaitGroup
-	online onlineSource
+	ctx           context.Context
+	users         sync.WaitGroup
+	online        onlineSource
+	videoRevision atomic.Uint64
 }
 
 func (l *Library) Attach(services server.LocalLibrary) func() {

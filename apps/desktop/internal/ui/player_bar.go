@@ -75,8 +75,41 @@ func (a *App) playerSlot(gap ui.Element) {
 		ui.Column().Key("player-mini").OnShortcut(0, ui.KeySpace, p.space).Style(s.Padding(0, 0, 8, 0), a.fadePresence()).Children(func() {
 			card := miniCard().Style(s.Padding(8, 6, 6, 6))
 			card.Children(func() {
+				ui.Show(func() bool { return p.Current().IsVideo }, func() {
+					mini := ui.ButtonBase().Key("player-mini-video").Label(locales.PlayerNow()).OnClick(func() {
+						p.expanded.Set(true)
+					}).Style(
+						s.Width(s.Fill), s.AspectRatio(p.videoAspect), s.MaxHeight(220), s.MarginBottom(6),
+						s.Radius(radiusControl-2), s.Overflow(s.Clip),
+						s.Background(func() s.Color {
+							if p.VideoFloating.Get() {
+								return s.Hex("#0B0D12")
+							}
+							return adaptiveInk.Wash
+						}), s.BorderWidth(1), s.BorderColor(lightCoverBorder()),
+						s.Cursor(s.CursorPointer),
+						s.Align(s.Center), s.Justify(s.Center),
+						s.When(p.present.Get, s.Opacity(0)),
+					)
+					p.videoOrigin = mini
+					ui.OnCleanup(func() {
+						if p.videoOrigin == mini {
+							p.videoOrigin = ui.Element{}
+						}
+					})
+					mini.Children(func() {
+						ui.Show(func() bool { return !p.present.Get() && !p.VideoFloating.Get() }, func() {
+							a.miniVideoPoster()
+							ui.DynamicOn(p.mainVideo, func(vp *ui.VideoPlayer) {
+								if vp != nil {
+									ui.Video(vp).Fit(ui.Cover).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
+								}
+							})
+						})
+					})
+				})
 				ui.Row().Style(s.Align(s.Start), s.PaddingStart(3), s.Gap(2)).Group().Children(func() {
-					a.playerIdentity(38)
+					a.playerIdentity(38, true)
 					// Center the full close target on the title line, above Queue.
 					playerButton("stop", locales.PlayerStop(), icCross, func() { p.Send("stop", 0) }).
 						Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)), s.When(a.isTouch, s.Opacity(.82)))
@@ -257,20 +290,22 @@ func (a *App) playerTitleSlot(sidebar func() bool, tc *titleClearance) {
 				s.Gap(8), s.Align(s.Center),
 				a.playerTitleFade(),
 			).Children(func() {
-				a.playerIdentity(32)
+				a.playerIdentity(32, false)
 				p.transport(false, 2)
 			})
 		})
 	})
 }
 
-func (a *App) playerIdentity(size float32) {
+func (a *App) playerIdentity(size float32, hideCoverForVideo bool) {
 	p := a.Player
 	ui.ButtonBase().Key("player-expand").Label(locales.PlayerNow()).Description(func() string {
 		return p.Current().Title + " · " + p.artistOrError()
 	}).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(10), s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer),
 		s.Radius(radiusControl), s.Hover(s.Opacity(.8))).OnClick(func() { p.expanded.Set(true) }).Children(func() {
-		a.miniCover(size)
+		ui.Show(func() bool { return !hideCoverForVideo || !p.Current().IsVideo }, func() {
+			a.miniCover(size)
+		})
 		ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
 			ui.Text(func() string { return p.Current().Title }).Style(s.Height(miniTitleHeight), s.FontSize(13), s.FontWeight(600), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"))
 			ui.Text(p.artistOrError).Style(s.Height(18), s.FontSize(11.5), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(adaptiveInk.Muted),
@@ -345,7 +380,7 @@ func (a *App) mobilePlayerBar() {
 						s.Width(s.Fill), s.Height(s.Fill),
 						s.Padding(0, 8, 0, 12), s.Gap(6), s.Align(s.Center),
 					).Children(func() {
-						a.playerIdentity(34)
+						a.playerIdentity(34, false)
 						ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
 							toggle := transportKey("mobile-toggle", 40, p.toggle).Label(func() string {
 								if p.status.Get().Playing {

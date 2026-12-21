@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -404,6 +405,22 @@ func TestSearchThenDownloadInTwoCalls(t *testing.T) {
 	}
 	if body["include"] != "singles" {
 		t.Errorf("submitted include = %v, want singles", body["include"])
+	}
+
+	// music_videos must be advertised in start_download's include enum and accepted.
+	schemaProps := customSchemas["start_download"]["properties"].(map[string]any)
+	incEnum := schemaProps["include"].(map[string]any)["enum"].([]string)
+	if !slices.Contains(incEnum, "music_videos") {
+		t.Fatalf("start_download include enum = %v, missing music_videos", incEnum)
+	}
+	if _, isErr := s.call(t, "start_download", map[string]any{"urls": []string{url}, "include": "music_videos"}); isErr {
+		t.Fatal("start_download rejected valid include=music_videos")
+	}
+	if got := submitted.Load().(map[string]any)["include"]; got != "music_videos" {
+		t.Errorf("submitted include = %v, want music_videos", got)
+	}
+	if _, isErr := s.call(t, "start_download", map[string]any{"urls": []string{url}, "include": "bogus"}); !isErr {
+		t.Error("start_download accepted invalid include=bogus")
 	}
 }
 

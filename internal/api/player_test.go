@@ -23,26 +23,29 @@ import (
 )
 
 type fakePlayerService struct {
-	resolveReq playerrpc.ResolveRequest
-	resolveRes playerrpc.ResolveResult
-	resolveErr error
-	streamsReq playerrpc.SongRequest
-	streams    []stereo.Stream
-	streamsErr error
-	lyricsReq  playerrpc.LyricsRequest
-	lyrics     []lyrics.ResolvedLine
-	onRequest  func(context.Context)
-	credits    playerrpc.SongCredits
-	motion     string
-	activities []playerrpc.ActivityEvent
-	revoked    bool
+	resolveReq      playerrpc.ResolveRequest
+	resolveRes      playerrpc.ResolveResult
+	resolveErr      error
+	resolveVideoReq playerrpc.VideoResolveRequest
+	resolveVideoRes playerrpc.VideoResolveResult
+	resolveVideoErr error
+	streamsReq      playerrpc.SongRequest
+	streams         []stereo.Stream
+	streamsErr      error
+	lyricsReq       playerrpc.LyricsRequest
+	lyrics          []lyrics.ResolvedLine
+	onRequest       func(context.Context)
+	credits         playerrpc.SongCredits
+	motion          string
+	activities      []playerrpc.ActivityEvent
+	revoked         bool
 }
 
 func TestPlayerRESTEndpointsRetired(t *testing.T) {
 	t.Parallel()
 	routes := newServer(t, Deps{Player: &fakePlayerService{}}).Routes()
 	for _, old := range []struct{ method, path string }{
-		{"POST", "resolve"}, {"POST", "activity"}, {"DELETE", "activity"},
+		{"POST", "resolve"}, {"POST", "video/resolve"}, {"POST", "activity"}, {"DELETE", "activity"},
 		{"GET", "songs/123/streams"}, {"GET", "songs/123/lyrics"},
 		{"GET", "songs/123/credits"}, {"GET", "songs/123/motion"},
 		{"GET", "audio/tok123"}, {"GET", "proxy/tok123"},
@@ -61,6 +64,14 @@ func (f *fakePlayerService) Resolve(ctx context.Context, req playerrpc.ResolveRe
 		f.onRequest(ctx)
 	}
 	return f.resolveRes, f.resolveErr
+}
+
+func (f *fakePlayerService) ResolveVideo(ctx context.Context, req playerrpc.VideoResolveRequest) (playerrpc.VideoResolveResult, error) {
+	f.resolveVideoReq = req
+	if f.onRequest != nil {
+		f.onRequest(ctx)
+	}
+	return f.resolveVideoRes, f.resolveVideoErr
 }
 
 func (f *fakePlayerService) Streams(_ context.Context, req playerrpc.SongRequest) ([]stereo.Stream, error) {
@@ -141,6 +152,25 @@ func TestPlayerRPC(t *testing.T) {
 			InitRange: &playerrpc.ByteRange{Length: 120},
 			Segments:  []playerrpc.Segment{{Offset: 120, DurationMS: 2000}},
 		},
+		resolveVideoRes: playerrpc.VideoResolveResult{
+			Protocol:  "hls",
+			Quality:   "1080p",
+			Codec:     "avc1.640028",
+			Available: []string{"1080p", "720p"},
+			HLS: &playerrpc.VideoPlan{
+				Bandwidth: 8000000,
+				Video: playerrpc.VideoTrack{
+					Codec:    "avc1.640028",
+					Init:     playerrpc.VideoPiece{URL: "https://example.com/v-init.mp4"},
+					Segments: []playerrpc.VideoPiece{{URL: "https://example.com/v0.m4s", Duration: 4}},
+				},
+				Audio: playerrpc.VideoTrack{
+					Codec:    "mp4a.40.2",
+					Init:     playerrpc.VideoPiece{URL: "https://example.com/a-init.mp4"},
+					Segments: []playerrpc.VideoPiece{{URL: "https://example.com/a0.m4s", Duration: 4}},
+				},
+			},
+		},
 		streams: []stereo.Stream{{Slot: "hires", Codec: "alac", BitDepth: 24, SampleRate: 96000}},
 		lyrics:  []lyrics.ResolvedLine{{Text: "Hello", Sung: true}},
 		credits: playerrpc.SongCredits{ArtistID: "11", AlbumID: "22"},
@@ -173,6 +203,13 @@ func TestPlayerRPC(t *testing.T) {
 	}
 	if fake.resolveReq.Account != "jp-acct" || fake.resolveReq.Storefront != "jp" {
 		t.Fatalf("resolve target = %+v, want account=jp-acct storefront=jp", fake.resolveReq)
+	}
+	if vres, err := p.ResolveVideo(ctx, playerrpc.VideoResolveRequest{VideoID: "456", Account: "jp-acct", Storefront: "JP", Quality: "1080p", Enhanced: true}); err != nil ||
+		vres.Protocol != "hls" || vres.Quality != "1080p" || vres.HLS == nil || len(vres.HLS.Video.Segments) != 1 {
+		t.Fatalf("resolveVideo response = %+v, err=%v", vres, err)
+	}
+	if fake.resolveVideoReq.Account != "jp-acct" || fake.resolveVideoReq.Storefront != "jp" || !fake.resolveVideoReq.Enhanced {
+		t.Fatalf("resolveVideo target = %+v, want account=jp-acct storefront=jp enhanced=true", fake.resolveVideoReq)
 	}
 	if streams, err := p.Streams(ctx, playerrpc.SongRequest{SongID: "123", Account: "jp-acct", Storefront: "JP"}); err != nil || !slices.Equal(streams, fake.streams) {
 		t.Fatalf("streams = %+v, err=%v", streams, err)
@@ -216,6 +253,8 @@ func TestPlayerRPCValidation(t *testing.T) {
 		`{"method":"revokeActivity","params":{},"unknown":true}`,
 		`{"method":"revokeActivity","params":{}} {}`,
 		`{"method":"resolve","params":{"song_id":"123","storefront":"wrong"}}`,
+		`{"method":"resolveVideo","params":{"video_id":"abc"}}`,
+		`{"method":"resolveVideo","params":{"video_id":"123","storefront":"wrong"}}`,
 		`{"method":"streams","params":{"song_id":"123","lang":"ja"}}`,
 		`{"method":"streams","params":{"song_id":"123","storefront":"wrong"}}`,
 		`{"method":"lyrics","params":{"song_id":"abc"}}`,

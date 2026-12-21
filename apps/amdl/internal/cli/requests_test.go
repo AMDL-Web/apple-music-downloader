@@ -91,6 +91,8 @@ func TestCommandsSendTheirRequests(t *testing.T) {
 		// An artist link's releases reach the body as include.
 		{args: []string{"download", "https://music.apple.com/us/artist/x/1", "--include", "singles"}, answer: pending,
 			want: []string{`POST /api/v1/downloads {"include":"singles","urls":["https://music.apple.com/us/artist/x/1"]}`}},
+		{args: []string{"download", "https://music.apple.com/us/artist/x/1", "--include", "music_videos"}, answer: pending,
+			want: []string{`POST /api/v1/downloads {"include":"music_videos","urls":["https://music.apple.com/us/artist/x/1"]}`}},
 		// Refused before anything is sent.
 		{args: []string{"download", "https://music.apple.com/us/artist/x/1", "--include", "eps"}},
 		{args: []string{"library", "check", "--kind", "albums", "--id", "1"},

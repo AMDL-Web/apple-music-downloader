@@ -36,6 +36,7 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 	} else if compact {
 		size = heroCoverCompact
 	}
+	width := queueCoverWidth(size, initial)
 	c := ui.Current()
 	hcLive := a.newHeroColorsLive(c, func() heroColors {
 		_ = a.sig.revJobStatus.Get()
@@ -70,11 +71,12 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 				pal := jobPalette(j, video != nil)
 				return widgets.Cover{
 					ArtTemplate: j.ArtworkURL,
-					ArtPx:       int(size * 2),
+					ArtPx:       int(width * 2),
 					HoldArt:     holdArt,
 					ArtKey:      artKey,
 					Placeholder: pal.Bg,
-					Size:        size,
+					Size:        width,
+					Wide:        initial.IsMusicVideo(),
 					Radius:      radiusCover,
 					Color:       1,
 					Shadow:      0,

@@ -53,6 +53,8 @@ type Track struct {
 	Account                         string
 	Duration                        time.Duration
 	Origin                          Origin
+	IsVideo                         bool
+	PreviewURL                      string
 	Atmos                           AtmosHint
 	// StreamOverride is a user-selected rendition for this queue occurrence.
 	// The zero value deliberately means "use the global playback default".

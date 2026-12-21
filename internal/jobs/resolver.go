@@ -307,13 +307,45 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 		if !ok {
 			include = domain.ArtistIncludeAll
 		}
-		albumIDs, err := catalog.ArtistAlbumIDs(ctx, sf, row.CatalogID, include)
-		if err != nil {
-			return fmt.Errorf("read the albums of artist %s in storefront %s: %w", row.CatalogID, sf, err)
-		}
 		source := row.Source
 		if source == domain.SourceManual {
 			source = domain.SourceArtist
+		}
+		if include == domain.ArtistIncludeMusicVideos {
+			type artistMusicVideosCatalog interface {
+				ArtistMusicVideoIDs(ctx context.Context, storefront, artistID string) ([]string, error)
+			}
+			mvCat, ok := catalog.(artistMusicVideosCatalog)
+			if !ok {
+				return nil
+			}
+			mvIDs, err := mvCat.ArtistMusicVideoIDs(ctx, sf, row.CatalogID)
+			if err != nil {
+				return fmt.Errorf("read the music videos of artist %s in storefront %s: %w", row.CatalogID, sf, err)
+			}
+			for _, id := range mvIDs {
+				m.mu.Lock()
+				_, addErr := m.store.AddMusicVideo(ctx, db.MusicVideoAdd{
+					ID: id, Source: source, Priority: row.Priority, Overrides: row.Overrides, Paused: paused,
+					Storefront: row.Storefront, Now: now,
+				})
+				var job domain.Job
+				if addErr == nil {
+					_, job, addErr = m.afterAddLocked(ctx, domain.ResourceMusicVideo, id, triggerFor(source), now)
+				}
+				m.mu.Unlock()
+				if addErr != nil {
+					return addErr
+				}
+				if job.ID != "" && resolvedJobID == "" {
+					resolvedJobID = job.ID
+				}
+			}
+			return nil
+		}
+		albumIDs, err := catalog.ArtistAlbumIDs(ctx, sf, row.CatalogID, include)
+		if err != nil {
+			return fmt.Errorf("read the albums of artist %s in storefront %s: %w", row.CatalogID, sf, err)
 		}
 		for _, id := range albumIDs {
 			if err := album(id, true, nil, source); err != nil {

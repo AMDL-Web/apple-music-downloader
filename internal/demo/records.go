@@ -24,6 +24,9 @@ func (b *Backend) libraryRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/v1/library/playlists", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}, "total": 0})
 	})
+	m.HandleFunc("GET /api/v1/library/music-videos", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}, "total": 0})
+	})
 	m.HandleFunc("GET /api/v1/library/pending", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
 	})

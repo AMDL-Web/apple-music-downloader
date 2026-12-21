@@ -11,6 +11,7 @@ import { fieldByKey } from './settings.js';
 export const SETTINGS_SECTIONS = [
   { id: 'account', label: 'Account', icon: 'key', board: true },
   { id: 'quality', label: 'Quality', icon: 'download', board: true },
+  { id: 'music_video', label: 'Music videos', icon: 'video', board: false },
   { id: 'files', label: 'Storage & files', icon: 'hard-drive', board: true },
   { id: 'lyrics_artwork', label: 'Lyrics & artwork', icon: 'disc', board: false },
   { id: 'rules', label: 'Processing rules', icon: 'sliders', board: false },

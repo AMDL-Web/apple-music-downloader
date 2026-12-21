@@ -98,6 +98,10 @@ func (s *Store) ListOverflowQueuedRecords(ctx context.Context) ([]RecordRef, err
 		SELECT 'playlist', p.id, p.priority, p.added_at FROM playlists p
 		WHERE p.paused = 0 AND p.catalog_state = 'ok' AND p.resolved_at IS NULL
 			AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'playlist' AND r.resource_id = p.id)
+		UNION ALL
+		SELECT 'music-video', m.id, m.priority, m.added_at FROM music_videos m
+		WHERE m.paused = 0 AND m.catalog_state = 'ok' AND m.resolved_at IS NULL
+			AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'music-video' AND r.resource_id = m.id)
 		ORDER BY 3, 4, 2`)
 	if err != nil {
 		return nil, err

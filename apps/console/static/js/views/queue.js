@@ -37,6 +37,7 @@ const TYPE_OPTIONS = [
   ['', 'All types'],
   ['album', 'Albums'],
   ['playlist', 'Playlists'],
+  ['music-video', 'Music videos'],
   ['station', 'Stations'],
 ];
 

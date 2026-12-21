@@ -166,6 +166,13 @@ func (s *Store) MarkFileDone(ctx context.Context, key domain.FileKey, out FileOu
 		if err := requireFileRow(res, err); err != nil {
 			return struct{}{}, err
 		}
+		if out.RunID != "" && out.QualityLabel != "" {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE run_items SET quality_label = ? WHERE job_id = ? AND adam_id = ? AND slot = ?`,
+				out.QualityLabel, out.RunID, key.SongID, itemSlot(key.Slot)); err != nil {
+				return struct{}{}, err
+			}
+		}
 		return struct{}{}, change.apply(ctx, tx, out.Now)
 	})
 	return err
@@ -385,6 +392,27 @@ func (s *Store) setFileState(ctx context.Context, key domain.FileKey, set string
 	return err
 }
 
+func isMusicVideoTrackTx(ctx context.Context, tx *sql.Tx, kind domain.ResourceKind, ownerID, songID string) (bool, error) {
+	var query string
+	switch kind {
+	case domain.ResourceAlbum:
+		query = `SELECT COALESCE(kind, 'song') FROM tracks WHERE album_id = ? AND song_id = ?`
+	case domain.ResourcePlaylist:
+		query = `SELECT COALESCE(kind, 'song') FROM playlist_tracks WHERE playlist_id = ? AND song_id = ?`
+	default:
+		return false, nil
+	}
+	var trackKind string
+	err := tx.QueryRowContext(ctx, query, ownerID, songID).Scan(&trackKind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return trackKind == string(domain.ResourceMusicVideo), nil
+}
+
 // RequestSlot adds another quality of a track, pending. key.Slot is a codec
 // id. The main slot must be done (ErrMainNotDone) and hold another codec
 // (ErrQualityPresent); a main slot whose codec is unknown counts as holding
@@ -393,7 +421,15 @@ func (s *Store) RequestSlot(ctx context.Context, key domain.FileKey, now time.Ti
 	if key.Slot == "" || key.Slot == domain.SlotMain {
 		return fmt.Errorf("request slot: %q is not a codec", key.Slot)
 	}
+	if key.OwnerKind == domain.ResourceMusicVideo {
+		return fmt.Errorf("request slot: additional audio quality slots are not supported for music videos")
+	}
 	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		if isMV, err := isMusicVideoTrackTx(ctx, tx, key.OwnerKind, key.OwnerID, key.SongID); err != nil {
+			return struct{}{}, err
+		} else if isMV {
+			return struct{}{}, ErrQualityPresent
+		}
 		main := key
 		main.Slot = domain.SlotMain
 		var state, codec string
@@ -435,14 +471,31 @@ func (s *Store) RequestSlots(ctx context.Context, kind domain.ResourceKind, owne
 	if slot == "" || slot == domain.SlotMain {
 		return fmt.Errorf("request slot: %q is not a codec", slot)
 	}
+	if kind == domain.ResourceMusicVideo {
+		return fmt.Errorf("request slot: additional audio quality slots are not supported for music videos")
+	}
 	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
 		type mainInfo struct {
 			state string
 			codec string
 		}
 		mains := map[string]mainInfo{}
-		rows, err := tx.QueryContext(ctx, `SELECT song_id, audio_state, codec FROM files WHERE owner_kind = ? AND owner_id = ? AND slot = 'main'`,
-			string(kind), ownerID)
+		var query string
+		switch kind {
+		case domain.ResourceAlbum:
+			query = `SELECT f.song_id, f.audio_state, f.codec FROM files f
+				LEFT JOIN tracks t ON t.album_id = f.owner_id AND t.song_id = f.song_id
+				WHERE f.owner_kind = ? AND f.owner_id = ? AND f.slot = 'main'
+				  AND COALESCE(t.kind, 'song') != 'music-video'`
+		case domain.ResourcePlaylist:
+			query = `SELECT f.song_id, f.audio_state, f.codec FROM files f
+				LEFT JOIN playlist_tracks pt ON pt.playlist_id = f.owner_id AND pt.song_id = f.song_id
+				WHERE f.owner_kind = ? AND f.owner_id = ? AND f.slot = 'main'
+				  AND COALESCE(pt.kind, 'song') != 'music-video'`
+		default:
+			query = `SELECT song_id, audio_state, codec FROM files WHERE owner_kind = ? AND owner_id = ? AND slot = 'main'`
+		}
+		rows, err := tx.QueryContext(ctx, query, string(kind), ownerID)
 		if err != nil {
 			return struct{}{}, err
 		}

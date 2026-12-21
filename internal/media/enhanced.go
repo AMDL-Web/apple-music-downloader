@@ -24,15 +24,18 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/schedule"
 )
 
-// classicMediaInfo carries the verified Classic .m4p asset metadata and
-// account-derived AES-128 audio key for non-fragmented Classic downloads.
+// classicMediaInfo carries the verified Classic .m4p/.m4v asset metadata and
+// account-derived AES-128 track keys for non-fragmented Classic downloads.
 type classicMediaInfo struct {
-	flavor     string
-	fileSize   int64
-	md5        string
-	chunks     *amclassic.ChunksInfo
-	audioKey   amclassic.TrackKey
-	sampleRate int
+	flavor       string
+	fileSize     int64
+	md5          string
+	chunks       *amclassic.ChunksInfo
+	audioKey     amclassic.TrackKey
+	trackKeys    map[string]amclassic.TrackKey
+	isVideo      bool
+	qualityLabel string
+	sampleRate   int
 }
 
 // selectedMediaInfo is the subset of playback.EnhancedSelection (or a Classic
@@ -70,6 +73,10 @@ type selectedDownloadMedia struct {
 	// reserve carries lightweight track hints for sizing the progressive
 	// muxer's leading free-box faststart slot.
 	reserve headReserveSpec
+	// reclaimVideoOutput, when set for Classic video attempts, confirms the
+	// final {Codec}-expanded output path after decryption reveals the video
+	// codec and adopts any existing file without overwriting.
+	reclaimVideoOutput func(ctx context.Context, videoCodec string) (finalPath string, skipped bool, err error)
 	encryptedMedia
 }
 
@@ -522,7 +529,14 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 	}
 	defer cleanupStaged()
 	if selected.info.Classic != nil {
-		staged.maxFreePadding = 24 << 10
+		staged.isVideo = selected.info.Classic.isVideo
+		// Only trim oversized Apple leading free boxes on small audio files.
+		// Classic .m4v music videos are 100–300+ MiB, so rewriting the entire
+		// mdat just to reclaim ~300 KiB of leading free padding would double
+		// disk I/O during tagging for <0.2% size savings.
+		if !selected.info.Classic.isVideo {
+			staged.maxFreePadding = 24 << 10
+		}
 	}
 
 	// Wait for the keys before taking a decrypt slot, so a track counts as
@@ -619,11 +633,28 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 		selected.remuxed()
 	}
 
+	finalCodec := codec
+	if staged.isVideo && staged.codec != "" {
+		finalCodec = staged.codec
+	}
+	if staged.isVideo && selected.reclaimVideoOutput != nil {
+		reclaimedPath, skipped, rerr := selected.reclaimVideoOutput(ctx, finalCodec)
+		if rerr != nil {
+			return rerr
+		}
+		if skipped {
+			return errVideoAdoptedOnReclaim
+		}
+		if reclaimedPath != "" {
+			outPath = reclaimedPath
+		}
+	}
+
 	return d.finalizeTrackOutput(ctx, backend, trackOutput{
-		job: job, item: item, reporter: reporter, song: song, codec: codec,
+		job: job, item: item, reporter: reporter, song: song, codec: finalCodec,
 		quality:     qualityLabel(selected.info),
 		awaitEnrich: awaitEnrich, staged: staged, outPath: outPath,
-		labels: enhancedOutputLabels, allowALACRepair: codec == "alac",
+		labels: enhancedOutputLabels, allowALACRepair: finalCodec == "alac",
 		timings: timings,
 	}, set)
 }

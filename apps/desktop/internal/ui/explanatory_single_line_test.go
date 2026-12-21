@@ -542,6 +542,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"artist-confirm-live":   locales.ArtistConfirmLiveBody(),
 				"artist-confirm-comp":   locales.ArtistConfirmCompilationsBody(),
 				"artist-confirm-appear": locales.ArtistConfirmAppearsOnBody(),
+				"artist-confirm-mv":     locales.ArtistConfirmMusicVideosBody(),
 			} {
 				assertOneLineInBox(name, txt, 408, 12.5, 1.45)
 			}

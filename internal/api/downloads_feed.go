@@ -98,7 +98,7 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 				if ev.Type == domain.EventRecordChanged {
 					var change domain.RecordChange
 					if json.Unmarshal(ev.Payload, &change) != nil || change.ResourceID == "" ||
-						(change.ResourceKind != domain.ResourceAlbum && change.ResourceKind != domain.ResourcePlaylist) {
+						(change.ResourceKind != domain.ResourceAlbum && change.ResourceKind != domain.ResourcePlaylist && change.ResourceKind != domain.ResourceMusicVideo) {
 						continue
 					}
 					key, msg.record = "\x00"+string(change.ResourceKind)+"\x00"+change.ResourceID, &change
@@ -364,6 +364,11 @@ func (s *Server) recordMessage(ctx context.Context, kind domain.ResourceKind, id
 		if p, err = s.store.GetPlaylist(ctx, id); err == nil {
 			msg.Resource = playlistResource{Playlist: p}
 		}
+	case domain.ResourceMusicVideo:
+		var mv domain.MusicVideo
+		if mv, err = s.store.GetMusicVideo(ctx, id); err == nil {
+			msg.Resource = musicVideoResource{MusicVideo: mv}
+		}
 	default:
 		return msg, fmt.Errorf("unknown record kind %q", kind)
 	}
@@ -387,6 +392,9 @@ func (s *Server) recordMessage(ctx context.Context, kind domain.ResourceKind, id
 		r.ActiveJobID, r.ActivityAt = active, activity
 		msg.Resource = r
 	case playlistResource:
+		r.ActiveJobID, r.ActivityAt = active, activity
+		msg.Resource = r
+	case musicVideoResource:
 		r.ActiveJobID, r.ActivityAt = active, activity
 		msg.Resource = r
 	}

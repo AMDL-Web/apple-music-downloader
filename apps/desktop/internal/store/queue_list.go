@@ -1,7 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"net/http"
 	"sort"
 	"sync"
 	"time"
@@ -18,14 +21,26 @@ const queuePage = 100
 // of them.
 var failedFlags = []string{FilterFailed, FilterGivenUp, FilterMissing}
 
-// The streams the queue merges below Up next: amdl's album and playlist
-// records, and the runs of no record (stations, the 1.x history).
+// The streams the queue merges below Up next: amdl's album, playlist and
+// music-video records, and the runs of no record (stations, the 1.x history).
 const (
 	streamAlbums = iota
 	streamPlaylists
+	streamMusicVideos
 	streamStations
 	streamCount
 )
+
+func recordStreamIndex(kind domain.ResourceKind) int {
+	switch kind {
+	case domain.ResourcePlaylist:
+		return streamPlaylists
+	case domain.ResourceMusicVideo:
+		return streamMusicVideos
+	default:
+		return streamAlbums
+	}
+}
 
 // QueueRow is one row of the queue below Up next: a record, or a run of no
 // record.
@@ -188,7 +203,7 @@ func (s *Store) QueueClearCounts() ClearCounts {
 		// Recompute against live active counts so clearing or starting a run
 		// updates the menu label immediately without waiting for the next count read.
 		active := queued + running
-		history = max(0, s.Queue.Summary.Albums.Total+s.Queue.Summary.Playlists.Total+s.Queue.stationTerm+len(s.Queue.Adds)-active)
+		history = max(0, s.Queue.Summary.Albums.Total+s.Queue.Summary.Playlists.Total+s.Queue.Summary.MusicVideos.Total+s.Queue.stationTerm+len(s.Queue.Adds)-active)
 	}
 	return ClearCounts{
 		Queued:  queued,
@@ -576,6 +591,232 @@ func (s *Store) LastRun(ref domain.ResourceRef) *Job {
 	return nil
 }
 
+func videoRecordJobID(id string) string { return "record:music-video:" + id }
+
+// openVideoRecordJob stores a synthetic RecordOnly *Job in s.byID (outside
+// s.Jobs) so a music-video record whose run history was cleared can still open
+// its full detail page with file specs, playback, redownload/retry, and remove.
+func (s *Store) openVideoRecordJob(r *Record, detail *client.MusicVideoDetail) *Job {
+	synID := videoRecordJobID(r.Ref.ID)
+	sf := r.Storefront
+	title, artist, artistURL, albumName, releaseDate, genre := r.Name, r.By, r.ArtistURL, "", "", ""
+	art := r.Artwork
+	dur := r.DurationMS
+	state, paused := r.State, r.Paused
+	tracksFailed, tracksGivenUp, tracksMissing := r.TracksFailed, r.TracksGivenUp, r.TracksMissing
+	var slot *client.MusicVideoFileSlot
+	var vspec *domain.VideoFileSpec
+	if r.VideoFile != nil {
+		cp := *r.VideoFile
+		vspec = &cp
+	}
+	if detail != nil {
+		sf = cmp.Or(detail.PinnedStorefront, detail.StorefrontRead, sf)
+		title = cmp.Or(detail.Name, title)
+		artist = cmp.Or(detail.ArtistName, artist)
+		artistURL = cmp.Or(detail.ArtistURL, artistURL)
+		albumName = detail.AlbumName
+		releaseDate = detail.ReleaseDate
+		genre = detail.Genre
+		if detail.Artwork.URL != "" {
+			art = detail.Artwork
+		}
+		if detail.DurationMS > 0 {
+			dur = detail.DurationMS
+		}
+		state, paused = detail.State, detail.Paused
+		tracksFailed, tracksGivenUp, tracksMissing = detail.TracksFailed, detail.TracksGivenUp, detail.TracksMissing
+		if detail.File != nil {
+			cp := *detail.File
+			vspec = &cp
+		}
+		if len(detail.Tracks) > 0 {
+			for i := range detail.Tracks[0].Files {
+				if detail.Tracks[0].Files[i].Slot == domain.SlotMain {
+					slot = &detail.Tracks[0].Files[i]
+					break
+				}
+			}
+		}
+	}
+
+	jobStatus := domain.JobCompleted
+	itemStatus := domain.ItemCompleted
+	var itemErr, outPath, codec, qualityLabel string
+	var fileSize int64
+	if vspec != nil {
+		codec, qualityLabel, fileSize = vspec.Codec, vspec.QualityLabel, vspec.FileSize
+	}
+	if slot != nil {
+		outPath = slot.Path
+		codec = cmp.Or(slot.Codec, codec)
+		qualityLabel = cmp.Or(slot.QualityLabel, qualityLabel)
+		if slot.FileSize > 0 {
+			fileSize = slot.FileSize
+		}
+		itemErr = slot.LastError
+	}
+	switch {
+	case state == domain.RecordComplete || (slot != nil && slot.AudioState == domain.AudioDone) || tracksMissing > 0:
+		jobStatus = domain.JobCompleted
+		if tracksMissing > 0 || (slot != nil && slot.AudioState == domain.AudioMissing) {
+			itemStatus = domain.ItemFailed
+		} else {
+			itemStatus = domain.ItemCompleted
+		}
+	case tracksFailed+tracksGivenUp > 0 || (slot != nil && (slot.AudioState == domain.AudioFailed || slot.AudioState == domain.AudioGivenUp)):
+		jobStatus = domain.JobFailed
+		itemStatus = domain.ItemFailed
+	case paused:
+		jobStatus = domain.JobCancelled
+		itemStatus = domain.ItemCancelled
+	default:
+		jobStatus = domain.JobFailed
+		itemStatus = domain.ItemFailed
+	}
+
+	if vspec == nil && jobStatus == domain.JobCompleted && tracksMissing == 0 && (codec != "" || qualityLabel != "" || fileSize > 0) {
+		vspec = &domain.VideoFileSpec{Codec: codec, QualityLabel: qualityLabel, FileSize: fileSize, LastJobID: synID}
+	} else if vspec != nil {
+		vspec.LastJobID = synID
+	}
+
+	link := r.Link()
+	if sf != "" {
+		link = "https://music.apple.com/" + sf + "/music-video/" + r.Ref.ID
+	}
+	j := &Job{
+		Job: domain.Job{
+			ID:                synID,
+			Input:             link,
+			Type:              "music-video",
+			Storefront:        sf,
+			Title:             title,
+			ArtistName:        artist,
+			ArtistURL:         artistURL,
+			ReleaseDate:       releaseDate,
+			Genre:             genre,
+			ArtworkURL:        art.URL,
+			ArtworkBgColor:    art.Colors.Bg,
+			ArtworkTextColor1: art.Colors.Text1,
+			ArtworkTextColor2: art.Colors.Text2,
+			ArtworkTextColor3: art.Colors.Text3,
+			ArtworkTextColor4: art.Colors.Text4,
+			Status:            jobStatus,
+			TotalItems:        1,
+			Error:             itemErr,
+			ResourceKind:      domain.ResourceMusicVideo,
+			ResourceID:        r.Ref.ID,
+		},
+		Items: []domain.JobItem{{
+			ID:           "item:" + synID,
+			JobID:        synID,
+			AdamID:       r.Ref.ID,
+			Kind:         "music-video",
+			Index:        1,
+			Title:        title,
+			Artist:       artist,
+			Album:        albumName,
+			DurationMS:   dur,
+			ArtworkURL:   art.URL,
+			Status:       itemStatus,
+			Codec:        codec,
+			QualityLabel: qualityLabel,
+			FileSize:     fileSize,
+			OutputPath:   outPath,
+			Error:        itemErr,
+			Slot:         domain.SlotMain,
+			OwnerKind:    domain.ResourceMusicVideo,
+			OwnerID:      r.Ref.ID,
+		}},
+		VideoFile:  vspec,
+		RecordOnly: true,
+	}
+	if itemStatus == domain.ItemCompleted {
+		j.CompletedItems = 1
+	} else if itemStatus == domain.ItemFailed {
+		j.FailedItems = 1
+	} else if itemStatus == domain.ItemCancelled {
+		j.CancelledItems = 1
+	}
+	j.recompute(s.now())
+	s.byID[synID] = j
+	s.markDirty(DirtyJobs | DirtyJobStatus)
+	return j
+}
+
+// LoadVideoRun follows the resource's exact active or saved run even when
+// the mark arrived before its job snapshot. When the run history has been
+// cleared (zero runs left on the server or offline), it falls back to reading
+// the music-video record detail and opening a record-backed detail view.
+func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
+	if r == nil {
+		return
+	}
+	ref, id := r.Ref, r.ActiveJobID
+	if id == "" && r.VideoFile != nil {
+		id = r.VideoFile.LastJobID
+	}
+	j := s.Job(id)
+	if id == "" {
+		j = s.LastRun(ref)
+	}
+	if j != nil {
+		done(j)
+		return
+	}
+	if ref.Kind == "" || ref.ID == "" {
+		return
+	}
+	if s.client == nil {
+		if ref.Kind == domain.ResourceMusicVideo {
+			done(s.openVideoRecordJob(r, nil))
+		}
+		return
+	}
+	c, ctx := s.client, s.ctx
+	recCopy := *r
+	go func() {
+		if id != "" {
+			d, err := c.Download(ctx, id)
+			if err == nil {
+				s.postIf(ctx, func() {
+					s.applyDetail(id, d)
+					done(s.Job(id))
+				})
+				return
+			}
+			var apiErr *client.APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+				s.postIf(ctx, func() { s.setNotice(Reason(err), true) })
+				return
+			}
+		}
+		l, err := c.Downloads(ctx, client.ListQuery{Resource: ref, Sort: "updated_at", Limit: 1})
+		if err == nil && len(l.Downloads) > 0 {
+			s.postIf(ctx, func() {
+				done(s.upsertWith(l.Downloads[0], false))
+			})
+			return
+		}
+		if err != nil {
+			s.postIf(ctx, func() { s.setNotice(Reason(err), true) })
+			return
+		}
+		if ref.Kind != domain.ResourceMusicVideo {
+			return
+		}
+		detail, detailErr := c.LibraryMusicVideo(ctx, ref.ID)
+		s.postIf(ctx, func() {
+			if detailErr != nil {
+				done(s.openVideoRecordJob(&recCopy, nil))
+				return
+			}
+			done(s.openVideoRecordJob(&recCopy, &detail))
+		})
+	}()
+}
+
 // MoreQueue reads the next page of tab t's stream whose last item read is
 // the newest, the one that holds the list's end back.
 func (s *Store) MoreQueue(t Tab) {
@@ -731,10 +972,7 @@ func (s *Store) SeedQueue(records []Record) {
 		for _, r := range records {
 			if recordOnTab(r, t) {
 				rec := r
-				i := streamAlbums
-				if r.Ref.Kind == domain.ResourcePlaylist {
-					i = streamPlaylists
-				}
+				i := recordStreamIndex(r.Ref.Kind)
 				l.streams[i].items = append(l.streams[i].items, QueueRow{Record: &rec})
 			}
 		}
@@ -808,8 +1046,11 @@ func readStream(ctx context.Context, c *client.Client, i int, t Tab, offset, lim
 		return rows, l.Total, err
 	}
 	kind := domain.ResourceAlbum
-	if i == streamPlaylists {
+	switch i {
+	case streamPlaylists:
 		kind = domain.ResourcePlaylist
+	case streamMusicVideos:
+		kind = domain.ResourceMusicVideo
 	}
 	q := client.RecordQuery{Sort: "activity", Offset: offset, Limit: limit}
 	switch t {
@@ -841,21 +1082,23 @@ func (q *QueueList) count(s *Store) {
 	s.markDirty(DirtyQueue)
 	go func() {
 		var (
-			sum     client.LibrarySummary
-			sumErr  error
-			adds    []domain.PendingAdd
-			addsErr error
-			failedA int
-			failedP int
-			errA    error
-			errP    error
-			doneSt  int
-			failSt  int
-			errDone error
-			errFail error
-			wg      sync.WaitGroup
+			sum      client.LibrarySummary
+			sumErr   error
+			adds     []domain.PendingAdd
+			addsErr  error
+			failedA  int
+			failedP  int
+			failedMV int
+			errA     error
+			errP     error
+			errMV    error
+			doneSt   int
+			failSt   int
+			errDone  error
+			errFail  error
+			wg       sync.WaitGroup
 		)
-		wg.Add(6)
+		wg.Add(7)
 		go func() { defer wg.Done(); sum, sumErr = c.LibrarySummary(ctx) }()
 		go func() { defer wg.Done(); adds, addsErr = c.PendingAdds(ctx) }()
 		go func() {
@@ -868,6 +1111,10 @@ func (q *QueueList) count(s *Store) {
 		}()
 		go func() {
 			defer wg.Done()
+			_, failedMV, errMV = readRecords(ctx, c, domain.ResourceMusicVideo, client.RecordQuery{Flag: failedFlags, Limit: 1})
+		}()
+		go func() {
+			defer wg.Done()
 			l, err := c.Downloads(ctx, client.ListQuery{NoRecord: true, Status: []domain.JobStatus{domain.JobCompleted}, Limit: 1})
 			doneSt, errDone = l.Total, err
 		}()
@@ -877,8 +1124,8 @@ func (q *QueueList) count(s *Store) {
 			failSt, errFail = l.Total, err
 		}()
 		wg.Wait()
-		failed := failedA + failedP
-		failedErr := firstErr(errA, firstErr(errP, firstErr(errDone, errFail)))
+		failed := failedA + failedP + failedMV
+		failedErr := firstErr(errA, firstErr(errP, firstErr(errMV, firstErr(errDone, errFail))))
 		termSt := doneSt + failSt
 		s.postIf(ctx, func() {
 			q.countBusy, q.countsIn = false, true
@@ -899,10 +1146,10 @@ func (q *QueueList) count(s *Store) {
 				}
 			}
 			if sumErr == nil && addsErr == nil && failedErr == nil {
-				q.done = sum.Albums.States[domain.RecordComplete] + sum.Playlists.States[domain.RecordComplete] + doneSt
+				q.done = sum.Albums.States[domain.RecordComplete] + sum.Playlists.States[domain.RecordComplete] + sum.MusicVideos.States[domain.RecordComplete] + doneSt
 				q.failed = failed + failSt + len(q.Adds)
 				q.stationTerm = termSt
-				q.history = max(0, sum.Albums.Total+sum.Playlists.Total+termSt+len(q.Adds)-s.Count(TabActive))
+				q.history = max(0, sum.Albums.Total+sum.Playlists.Total+sum.MusicVideos.Total+termSt+len(q.Adds)-s.Count(TabActive))
 				q.counted = true
 			}
 			if q.countAgain {
@@ -947,10 +1194,7 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 	if !q.open {
 		return
 	}
-	i := streamAlbums
-	if r.Ref.Kind == domain.ResourcePlaylist {
-		i = streamPlaylists
-	}
+	i := recordStreamIndex(r.Ref.Kind)
 	moved := false
 	for t := TabAll; t <= TabFailed; t++ {
 		l := &q.tabs[t]

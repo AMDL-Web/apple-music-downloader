@@ -80,12 +80,13 @@ type hitGroup struct {
 }
 
 type searchResponse struct {
-	Term       string    `json:"term"`
-	Storefront string    `json:"storefront"`
-	Songs      *hitGroup `json:"songs,omitempty"`
-	Albums     *hitGroup `json:"albums,omitempty"`
-	Playlists  *hitGroup `json:"playlists,omitempty"`
-	Artists    *hitGroup `json:"artists,omitempty"`
+	Term        string    `json:"term"`
+	Storefront  string    `json:"storefront"`
+	Songs       *hitGroup `json:"songs,omitempty"`
+	Albums      *hitGroup `json:"albums,omitempty"`
+	Playlists   *hitGroup `json:"playlists,omitempty"`
+	Artists     *hitGroup `json:"artists,omitempty"`
+	MusicVideos *hitGroup `json:"music_videos,omitempty"`
 }
 
 type artistSection struct {
@@ -161,6 +162,17 @@ func artistHit(storefront string, artist applemusic.Artist) *searchHit {
 		Genre: applemusic.PrimaryGenre(artist.GenreNames),
 	}
 	h.setArtwork(artist.ArtworkURL, artist.ArtworkColors)
+	return h
+}
+
+func musicVideoHit(storefront string, mv applemusic.Song) *searchHit {
+	h := &searchHit{
+		ID: mv.ID, Type: applemusic.TypeVideo, Name: mv.Name, URL: hitURL(applemusic.TypeVideo, storefront, mv.ID, mv.URL),
+		ArtistName: mv.ArtistName, ArtistID: mv.ArtistID, AlbumName: mv.AlbumName, AlbumID: mv.AlbumID, ReleaseDate: mv.ReleaseDate,
+		Genre: applemusic.PrimaryGenre(mv.GenreNames), DurationMS: mv.DurationInMillis,
+		ContentRating: mv.ContentRating,
+	}
+	h.setArtwork(mv.DisplayArtwork())
 	return h
 }
 
@@ -259,6 +271,8 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 				resp.Playlists = group
 			case applemusic.SearchArtists:
 				resp.Artists = group
+			case applemusic.SearchMusicVideos:
+				resp.MusicVideos = group
 			}
 			if t == applemusic.SearchSongs {
 				s.markAppleLibrary(r.Context(), storefront, t, group.Items, nil)
@@ -313,6 +327,11 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 				group.Items = append(group.Items, artistHit(storefront, artist))
 			}
 			resp.Artists = group
+		case applemusic.SearchMusicVideos:
+			for _, mv := range res.MusicVideos {
+				group.Items = append(group.Items, musicVideoHit(storefront, mv))
+			}
+			resp.MusicVideos = group
 		}
 		s.markAppleLibrary(r.Context(), storefront, t, group.Items, res.InLibrary[t])
 		s.markResources(r.Context(), group.Items)
@@ -381,17 +400,7 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 		s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "artist albums failed", "artist_id", id, "storefront", storefront)
 		return
 	}
-	allForInclude := disc.AlbumsFor(include)
-	var slice []applemusic.Collection
-	nextOffset := 0
-	if offset < len(allForInclude) {
-		end := min(offset+limit, len(allForInclude))
-		slice = allForInclude[offset:end]
-		if end < len(allForInclude) {
-			nextOffset = end
-		}
-	}
-	sections := make([]artistSection, 0, len(disc.Sections))
+	sections := make([]artistSection, 0, len(disc.Sections)+1)
 	for _, sec := range disc.Sections {
 		if len(sec.Albums) == 0 {
 			continue
@@ -401,6 +410,50 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 			Label: domain.ArtistSectionLabel(sec.ID),
 			Count: len(sec.Albums),
 		})
+	}
+	if len(disc.MusicVideos) > 0 {
+		sections = append(sections, artistSection{
+			ID:    domain.ArtistIncludeMusicVideos,
+			Label: domain.ArtistSectionLabel(domain.ArtistIncludeMusicVideos),
+			Count: len(disc.MusicVideos),
+		})
+	}
+	if include == domain.ArtistIncludeMusicVideos {
+		var slice []applemusic.Song
+		nextOffset := 0
+		if offset < len(disc.MusicVideos) {
+			end := min(offset+limit, len(disc.MusicVideos))
+			slice = disc.MusicVideos[offset:end]
+			if end < len(disc.MusicVideos) {
+				nextOffset = end
+			}
+		}
+		resp := artistAlbumsResponse{
+			Storefront:   storefront,
+			Artist:       artistHit(storefront, disc.Artist),
+			Include:      include,
+			PrimaryTotal: disc.PrimaryCount(),
+			Sections:     sections,
+			Albums:       hitGroup{Items: make([]*searchHit, 0, len(slice)), NextOffset: nextOffset},
+		}
+		for _, mv := range slice {
+			resp.Albums.Items = append(resp.Albums.Items, musicVideoHit(storefront, mv))
+		}
+		s.markAppleLibrary(r.Context(), storefront, applemusic.SearchArtists, []*searchHit{resp.Artist}, nil)
+		s.markAppleLibrary(r.Context(), storefront, applemusic.SearchMusicVideos, resp.Albums.Items, nil)
+		s.markResources(r.Context(), resp.Albums.Items)
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	allForInclude := disc.AlbumsFor(include)
+	var slice []applemusic.Collection
+	nextOffset := 0
+	if offset < len(allForInclude) {
+		end := min(offset+limit, len(allForInclude))
+		slice = allForInclude[offset:end]
+		if end < len(allForInclude) {
+			nextOffset = end
+		}
 	}
 	resp := artistAlbumsResponse{
 		Storefront:   storefront,
@@ -438,10 +491,10 @@ func parseSearchTypes(q url.Values) ([]applemusic.SearchType, error) {
 	for _, t := range given {
 		st := applemusic.SearchType(t)
 		switch st {
-		case applemusic.SearchSongs, applemusic.SearchAlbums, applemusic.SearchPlaylists, applemusic.SearchArtists:
+		case applemusic.SearchSongs, applemusic.SearchAlbums, applemusic.SearchPlaylists, applemusic.SearchArtists, applemusic.SearchMusicVideos:
 			want[st] = true
 		default:
-			return nil, fmt.Errorf("types: %q is not supported; allowed: songs, albums, playlists, artists", t)
+			return nil, fmt.Errorf("types: %q is not supported; allowed: songs, albums, playlists, artists, music-videos", t)
 		}
 	}
 	var types []applemusic.SearchType

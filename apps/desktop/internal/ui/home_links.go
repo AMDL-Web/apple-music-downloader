@@ -58,6 +58,8 @@ func (a *App) linkCards(width func() float32) {
 type linkCoverKey struct {
 	ready    bool
 	openable bool
+	video    bool
+	duration int
 }
 
 type linkPillKey struct {
@@ -90,6 +92,8 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 		return linkCoverKey{
 			ready:    l.State == store.LinkReady,
 			openable: l.Openable,
+			video:    l.LookupType == "music-video" || l.State != store.LinkReady && strings.Contains(url, "/music-video/"),
+			duration: l.DurationMS,
 		}
 	})
 	coverArtMemo := item.Select(func(l *omniLinkSnap) struct {
@@ -110,6 +114,19 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 		t, m := linkTextSnap(*l)
 		return [2]string{t, m}
 	})
+	heldVideo := item.Select(func(l *omniLinkSnap) string {
+		if l.LookupType == "music-video" && l.Held && !l.Running {
+			return l.LookupID
+		}
+		return ""
+	})
+	openLink := func() {
+		if l := findLive(); l != nil {
+			if open := a.linkOpenAction(l); open != nil {
+				open()
+			}
+		}
+	}
 	explicitMemo := item.Select(func(l *omniLinkSnap) bool { return l.ContentRating == "explicit" })
 	refusedMemo := item.Select(func(l *omniLinkSnap) string { return l.Refused })
 	pillKeyMemo := item.Select(func(l *omniLinkSnap) linkPillKey {
@@ -123,7 +140,7 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 		case l.State == store.LinkFailed:
 			return linkPillKey{kind: linkPillFailed}
 		case l.Running:
-			return linkPillKey{kind: linkPillRunning}
+			return linkPillKey{kind: linkPillRunning, openable: l.LookupType == "music-video" && l.Openable}
 		case l.Held:
 			return linkPillKey{kind: linkPillHeld, openable: l.Openable}
 		case l.Refused != "":
@@ -145,20 +162,21 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 			case linkPillFailed:
 				pill(pillBad, icCross, locales.LinkNotFound())
 			case linkPillRunning:
-				pill(pillWarn, icWarn, locales.LinkAlreadyRunning())
+				if pk.openable {
+					ui.ButtonBase().Key("open-running").Style(style.Radius(radiusInner), style.Cursor(style.CursorPointer)).
+						Label(locales.TileInQueueOpenLabel()).OnClick(openLink).Children(func() {
+						pill(pillRun, icClock, locales.LinkAlreadyRunning())
+					})
+				} else {
+					pill(pillWarn, icWarn, locales.LinkAlreadyRunning())
+				}
 			case linkPillHeld:
 				if pk.openable {
 					btn := ui.ButtonBase().Key("open-held").Style(
 						style.Radius(radiusInner), style.Cursor(style.CursorPointer),
 					).Label(func() string {
 						return locales.LinkOpenInLibrary(textMemo.Get()[0])
-					}).Tooltip(locales.LinkOpenInLibraryTip()).OnClick(func() {
-						if l := findLive(); l != nil {
-							if open := a.linkOpenAction(l); open != nil {
-								open()
-							}
-						}
-					})
+					}).Tooltip(locales.LinkOpenInLibraryTip()).OnClick(openLink)
 					btn.Children(func() { pill(pillWait, icCheck, locales.LinkInYourLibrary()) })
 				} else {
 					pill(pillWait, icCheck, locales.LinkInYourLibrary())
@@ -170,11 +188,17 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 			}
 		})
 	}
-	coverSize := func() float32 {
+	coverDims := func(video bool) (float32, float32) {
 		if a.isPhone() {
-			return 48
+			if video {
+				return 72, 40
+			}
+			return 48, 48
 		}
-		return 64
+		if video {
+			return 96, 54
+		}
+		return 64, 64
 	}
 
 	ui.Row().Key(url).Style(
@@ -190,31 +214,48 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 	).Children(func() {
 		renderBody := func(ck linkCoverKey) {
 			if ck.ready {
-				widgets.ShowCover(func() widgets.Cover {
-					cv := coverArtMemo.Get()
-					pal := ParsePalette(cv.bg, cv.t1, cv.t2, cv.t3, cv.t4)
-					sz := coverSize()
-					return widgets.Cover{
-						ArtTemplate: cv.artURL,
-						ArtPx:       int(sz * 2),
-						HoldArt:     a.holdArt,
-						ArtKey:      artKey,
-						Placeholder: pal.Bg,
-						Size:        sz,
-						Radius:      radiusControl,
-						Color:       1,
-						Border:      lightCoverBorder(),
+				drawCover := func() {
+					widgets.ShowCover(func() widgets.Cover {
+						cv := coverArtMemo.Get()
+						pal := ParsePalette(cv.bg, cv.t1, cv.t2, cv.t3, cv.t4)
+						cw, _ := coverDims(ck.video)
+						return widgets.Cover{
+							ArtTemplate: cv.artURL,
+							ArtPx:       int(cw * 2),
+							HoldArt:     a.holdArt,
+							ArtKey:      artKey,
+							Placeholder: pal.Bg,
+							Size:        cw,
+							Wide:        ck.video,
+							Radius:      radiusControl,
+							Color:       1,
+							Border:      lightCoverBorder(),
+						}
+					})
+					if ck.video {
+						videoTimecode(a.songLength(ck.duration), true)
 					}
-				})
+				}
+				if ck.video {
+					ui.Box().Key("preview").Label(locales.AlbumArtworkLabel()).Style(
+						style.Dynamic(func() style.Attr {
+							cw, ch := coverDims(true)
+							return style.Of(style.Width(cw), style.Height(ch))
+						}),
+						style.NoShrink(true),
+					).Children(drawCover)
+				} else {
+					drawCover()
+				}
 			} else {
 				ic := icLink
-				if strings.Contains(url, "/music-video/") {
+				if ck.video || strings.Contains(url, "/music-video/") {
 					ic = icVideo
 				}
 				ui.Box().Style(
 					style.Dynamic(func() style.Attr {
-						sz := coverSize()
-						return style.Of(style.Width(sz), style.Height(sz))
+						cw, ch := coverDims(ck.video)
+						return style.Of(style.Width(cw), style.Height(ch))
 					}),
 					style.NoShrink(true),
 					style.Radius(radiusControl), style.Background(adaptiveInk.Raise2),
@@ -233,7 +274,15 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 					})
 				})
 				ui.Text(func() string {
-					return textMemo.Get()[1]
+					meta := textMemo.Get()[1]
+					if id := heldVideo.Get(); id != "" {
+						_ = a.sig.revOmni.Get()
+						_ = a.sig.revRecords.Get()
+						if l := findLive(); l != nil {
+							return videoFacts(meta, a.savedVideoText(id, a.Store.ResourceFor(l.Lookup)))
+						}
+					}
+					return meta
 				}).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Faint), style.Ellipsis("…"), style.SingleLine(true))
 				ui.Show(func() bool { return refusedMemo.Get() != "" }, func() {
 					ui.Text(refusedMemo.Get).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.Ellipsis("…"), style.SingleLine(true))
@@ -321,6 +370,13 @@ func (a *App) linkOpenAction(l *store.Link) func() {
 	}
 	lk := l.Lookup
 	switch lk.Type {
+	case "music-video":
+		if id := a.Store.RunningID(l); id != "" {
+			return func() { a.openVideoJob(lk.ID, id, a.Store.ResourceFor(lk)) }
+		}
+		if lk.ID != "" && a.Store.Held(l) {
+			return func() { a.openVideoJob(lk.ID, "", a.Store.ResourceFor(lk)) }
+		}
 	case "album", "playlist":
 		if lk.ID == "" {
 			return nil
@@ -395,9 +451,6 @@ func linkText(l *store.Link) (title, meta string) {
 		}
 		switch l.State {
 		case store.LinkUnsupported:
-			if strings.Contains(l.URL, "/music-video/") {
-				return locales.LinkMusicVideo(), u
-			}
 			return locales.LinkNotDownloadable(), u
 		case store.LinkFailed:
 			errText := strings.TrimPrefix(l.Err, "read Apple Music catalog: ")
@@ -417,10 +470,12 @@ func linkText(l *store.Link) (title, meta string) {
 		kind, title = store.AlbumKind(title)
 	}
 	parts = append(parts, locales.MediaKind(kind))
-	if lk.TrackCount > 0 {
+	if lk.TrackCount > 0 && kind != "music-video" {
 		parts = append(parts, locales.CountTracks(lk.TrackCount))
 	}
-	parts = append(parts, lk.Storefront)
+	if lk.Storefront != "" {
+		parts = append(parts, lk.Storefront)
+	}
 	return title, strings.Join(parts, " · ")
 }
 
@@ -460,7 +515,7 @@ func (a *App) dockStats() (start []*store.Link, tracks int, kinds map[string]int
 			unsupported++
 		case l.State == store.LinkFailed:
 			failed++
-		case s.Running(l) != nil:
+		case s.RunningID(l) != "":
 			running++
 		case s.Held(l):
 			held++

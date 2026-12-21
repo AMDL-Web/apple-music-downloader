@@ -191,6 +191,9 @@ type App struct {
 	// PickImageFile opens a native or browser file chooser for PNG/JPEG/WebP
 	// theme background images and invokes done on the UI thread.
 	PickImageFile func(done func(name, contentType string, data []byte, err string))
+	// PickDRMFile opens a native or browser file chooser for PlayReady (.prd)
+	// or Widevine (.wvd) device credentials and invokes done on the UI thread.
+	PickDRMFile func(done func(name string, data []byte, err string))
 	// DemoScenario, when non-nil in interactive demo / WASM builds (never in
 	// -shots or tests), handles switching upgrade guide showcase scenarios.
 	DemoScenario func(name string)

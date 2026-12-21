@@ -13,7 +13,7 @@
 
 **The fastest Apple Music downloader — pure Go, zero CGO, zero FFmpeg, zero external wrapper.**
 
-Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups directly to local disk (up to 24-bit/192 kHz Lossless ALAC, optional pure-Go lossless FLAC conversion, and Dolby Atmos). One pure-Go engine powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 4-tool progressive-disclosure MCP server covering 71 capabilities.
+Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups directly to local disk (up to 24-bit/192 kHz Lossless ALAC, optional pure-Go lossless FLAC conversion, and Dolby Atmos). One pure-Go engine powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 4-tool progressive-disclosure MCP server covering 73 capabilities.
 
 <p align="center">
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Apple Silicon (.dmg)"></a>
@@ -75,7 +75,7 @@ Every surface talks to the same Go core (`internal/`) over `/api/v1` REST and Se
 | **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), macOS Developer ID signed & notarized, built-in lossless player, custom themes & wallpapers, one-click CLI install, standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
 | **Web Console & Standalone Web** | `apps/console`, `workers/web` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`476 KiB` pre-compressed gzip), optional on-demand Beta WASM UI at `/wasm/` with pure-Go playback, plus a one-click Cloudflare Workers personal web app template | [Deployment](docs/deployment.md) · [Cloudflare Web](#cloudflare-web) |
 | **CLI & TUI** | `apps/amdl` | JSON-first CLI for scripts (`amdl cli search "<task>"`), 20 Hz interactive terminal UI (`amdl`), login background service (`amdl service install`) | [CLI & TUI](docs/cli.md) |
-| **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 71 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
+| **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 73 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
 ## Quick start
 
@@ -196,7 +196,7 @@ Runtime settings and webhooks live in SQLite (`amdl.db`) with optional partial o
 
 ## Limits
 
-- **Audio only.** Music videos are not supported: under L3 the pipeline can only reach low-resolution video.
+- **Music video quality.** Within `download.music_video_quality`, downloads try all compatible Enhanced HLS tiers (`.mp4`, up to 4K) from highest to lowest using enabled devices. Built-in Classic FairPlay (`.m4v`, up to 1080p) is a last resort, even if it offers a higher resolution. This applies to standalone videos and videos in albums and playlists.
 - **Single user, no auth.** Every API endpoint is intentionally unauthenticated. Place access control in a reverse proxy or gateway in front of it.
 - **Radio has no fixed tracklist.** Curated and personalized stations resolve to whatever rolling tracks Apple offers right now; live broadcasts such as Apple Music 1 record a time-bounded `.m4a` clip controlled by `download.radio_duration_seconds` (default 30 s, 1–3600 s).
 - **Undocumented Apple catalog.** `amp-api.music.apple.com` serves Enhanced HLS manifests and motion covers with a scraped web token and may change without notice.

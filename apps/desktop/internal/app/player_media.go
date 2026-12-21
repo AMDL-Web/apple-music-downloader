@@ -83,18 +83,8 @@ func (a *App) updateMedia(before, st listening.Status) {
 	if runtime.GOOS != "js" {
 		artBytes = a.resolveNativeMediaArtwork(t)
 	}
+	a.player.mediaUpdates++
 	applyNowPlaying(p, t, st, artBytes)
-}
-
-func updateMedia(p *appui.Playback, before, st listening.Status) {
-	if st.Failure != "" {
-		mygo.NowPlaying.Clear()
-		return
-	}
-	if !mediaStatusChanged(before, st) {
-		return
-	}
-	applyNowPlaying(p, p.Current(), st, nil)
 }
 
 func mediaStatusChanged(before, st listening.Status) bool {

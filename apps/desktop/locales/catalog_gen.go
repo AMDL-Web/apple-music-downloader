@@ -1765,6 +1765,18 @@ func (msgs Messages) CountStations(count int) string {
 	return Catalog.Format(msgs.locale, "countStations", map[string]any{"count": count})
 }
 
+// CountMusicVideos says "{count, plural, one {# music video} other {# music videos}}"
+// in the language the app shows.
+func CountMusicVideos(count int) string {
+	return Catalog.Say("countMusicVideos", map[string]any{"count": count})
+}
+
+// CountMusicVideos says "{count, plural, one {# music video} other {# music videos}}"
+// in the language of msgs.
+func (msgs Messages) CountMusicVideos(count int) string {
+	return Catalog.Format(msgs.locale, "countMusicVideos", map[string]any{"count": count})
+}
+
 // CountLinks says "{count, plural, one {# link} other {# links}}"
 // in the language the app shows.
 func CountLinks(count int) string {
@@ -2941,6 +2953,18 @@ func (msgs Messages) ArtistDownloadAppearsOn() string {
 	return Catalog.Format(msgs.locale, "artistDownloadAppearsOn", nil)
 }
 
+// ArtistDownloadMusicVideos says "Download Music Videos"
+// in the language the app shows.
+func ArtistDownloadMusicVideos() string {
+	return Catalog.Say("artistDownloadMusicVideos", nil)
+}
+
+// ArtistDownloadMusicVideos says "Download Music Videos"
+// in the language of msgs.
+func (msgs Messages) ArtistDownloadMusicVideos() string {
+	return Catalog.Format(msgs.locale, "artistDownloadMusicVideos", nil)
+}
+
 // ArtistDownloadAll says "Download All"
 // in the language the app shows.
 func ArtistDownloadAll() string {
@@ -3095,6 +3119,30 @@ func ArtistConfirmAppearsOnBody() string {
 // in the language of msgs.
 func (msgs Messages) ArtistConfirmAppearsOnBody() string {
 	return Catalog.Format(msgs.locale, "artistConfirmAppearsOnBody", nil)
+}
+
+// ArtistConfirmMusicVideosAllTitle says "Download every music video by {name}?"
+// in the language the app shows.
+func ArtistConfirmMusicVideosAllTitle(name string) string {
+	return Catalog.Say("artistConfirmMusicVideosAllTitle", map[string]any{"name": name})
+}
+
+// ArtistConfirmMusicVideosAllTitle says "Download every music video by {name}?"
+// in the language of msgs.
+func (msgs Messages) ArtistConfirmMusicVideosAllTitle(name string) string {
+	return Catalog.Format(msgs.locale, "artistConfirmMusicVideosAllTitle", map[string]any{"name": name})
+}
+
+// ArtistConfirmMusicVideosBody says "Queues all music videos by this artist from Apple Music."
+// in the language the app shows.
+func ArtistConfirmMusicVideosBody() string {
+	return Catalog.Say("artistConfirmMusicVideosBody", nil)
+}
+
+// ArtistConfirmMusicVideosBody says "Queues all music videos by this artist from Apple Music."
+// in the language of msgs.
+func (msgs Messages) ArtistConfirmMusicVideosBody() string {
+	return Catalog.Format(msgs.locale, "artistConfirmMusicVideosBody", nil)
 }
 
 // ArtistConfirmEverythingTitle says "Download everything by {name}?"
@@ -4103,6 +4151,90 @@ func AlbumArtworkLabel() string {
 // in the language of msgs.
 func (msgs Messages) AlbumArtworkLabel() string {
 	return Catalog.Format(msgs.locale, "albumArtworkLabel", nil)
+}
+
+// LibraryDownloadedVideos says "Downloaded music videos"
+// in the language the app shows.
+func LibraryDownloadedVideos() string {
+	return Catalog.Say("libraryDownloadedVideos", nil)
+}
+
+// LibraryDownloadedVideos says "Downloaded music videos"
+// in the language of msgs.
+func (msgs Messages) LibraryDownloadedVideos() string {
+	return Catalog.Format(msgs.locale, "libraryDownloadedVideos", nil)
+}
+
+// LibrarySortAdded says "Date added"
+// in the language the app shows.
+func LibrarySortAdded() string {
+	return Catalog.Say("librarySortAdded", nil)
+}
+
+// LibrarySortAdded says "Date added"
+// in the language of msgs.
+func (msgs Messages) LibrarySortAdded() string {
+	return Catalog.Format(msgs.locale, "librarySortAdded", nil)
+}
+
+// LibrarySortName says "Name"
+// in the language the app shows.
+func LibrarySortName() string {
+	return Catalog.Say("librarySortName", nil)
+}
+
+// LibrarySortName says "Name"
+// in the language of msgs.
+func (msgs Messages) LibrarySortName() string {
+	return Catalog.Format(msgs.locale, "librarySortName", nil)
+}
+
+// LibrarySortArtist says "Artist"
+// in the language the app shows.
+func LibrarySortArtist() string {
+	return Catalog.Say("librarySortArtist", nil)
+}
+
+// LibrarySortArtist says "Artist"
+// in the language of msgs.
+func (msgs Messages) LibrarySortArtist() string {
+	return Catalog.Format(msgs.locale, "librarySortArtist", nil)
+}
+
+// VideoFileInfo says "File information"
+// in the language the app shows.
+func VideoFileInfo() string {
+	return Catalog.Say("videoFileInfo", nil)
+}
+
+// VideoFileInfo says "File information"
+// in the language of msgs.
+func (msgs Messages) VideoFileInfo() string {
+	return Catalog.Format(msgs.locale, "videoFileInfo", nil)
+}
+
+// VideoCodec says "Video codec"
+// in the language the app shows.
+func VideoCodec() string {
+	return Catalog.Say("videoCodec", nil)
+}
+
+// VideoCodec says "Video codec"
+// in the language of msgs.
+func (msgs Messages) VideoCodec() string {
+	return Catalog.Format(msgs.locale, "videoCodec", nil)
+}
+
+// VideoQuality says "Video quality"
+// in the language the app shows.
+func VideoQuality() string {
+	return Catalog.Say("videoQuality", nil)
+}
+
+// VideoQuality says "Video quality"
+// in the language of msgs.
+func (msgs Messages) VideoQuality() string {
+	return Catalog.Format(msgs.locale, "videoQuality", nil)
 }
 
 // AlbumFigureSize says "Size"
@@ -5161,6 +5293,18 @@ func (msgs Messages) LibraryFilterPlaylists() string {
 	return Catalog.Format(msgs.locale, "libraryFilterPlaylists", nil)
 }
 
+// LibraryFilterMusicVideos says "Filter music videos…"
+// in the language the app shows.
+func LibraryFilterMusicVideos() string {
+	return Catalog.Say("libraryFilterMusicVideos", nil)
+}
+
+// LibraryFilterMusicVideos says "Filter music videos…"
+// in the language of msgs.
+func (msgs Messages) LibraryFilterMusicVideos() string {
+	return Catalog.Format(msgs.locale, "libraryFilterMusicVideos", nil)
+}
+
 // LibraryFilterDefault says "Filter library…"
 // in the language the app shows.
 func LibraryFilterDefault() string {
@@ -5269,6 +5413,18 @@ func (msgs Messages) LibraryDownloadAllPlaylists() string {
 	return Catalog.Format(msgs.locale, "libraryDownloadAllPlaylists", nil)
 }
 
+// LibraryDownloadAllMusicVideos says "Download all music videos"
+// in the language the app shows.
+func LibraryDownloadAllMusicVideos() string {
+	return Catalog.Say("libraryDownloadAllMusicVideos", nil)
+}
+
+// LibraryDownloadAllMusicVideos says "Download all music videos"
+// in the language of msgs.
+func (msgs Messages) LibraryDownloadAllMusicVideos() string {
+	return Catalog.Format(msgs.locale, "libraryDownloadAllMusicVideos", nil)
+}
+
 // LibraryDownloadFiltered says "Download filtered"
 // in the language the app shows.
 func LibraryDownloadFiltered() string {
@@ -5315,6 +5471,18 @@ func LibraryBulkTitlePlaylists() string {
 // in the language of msgs.
 func (msgs Messages) LibraryBulkTitlePlaylists() string {
 	return Catalog.Format(msgs.locale, "libraryBulkTitlePlaylists", nil)
+}
+
+// LibraryBulkTitleMusicVideos says "Download music videos from library"
+// in the language the app shows.
+func LibraryBulkTitleMusicVideos() string {
+	return Catalog.Say("libraryBulkTitleMusicVideos", nil)
+}
+
+// LibraryBulkTitleMusicVideos says "Download music videos from library"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkTitleMusicVideos() string {
+	return Catalog.Format(msgs.locale, "libraryBulkTitleMusicVideos", nil)
 }
 
 // LibraryBulkFilterScope says "Matching “{term}”"
@@ -8615,6 +8783,30 @@ func FieldStationPathHelp() string {
 // in the language of msgs.
 func (msgs Messages) FieldStationPathHelp() string {
 	return Catalog.Format(msgs.locale, "fieldStationPathHelp", nil)
+}
+
+// FieldGroupMusicVideos says "Music videos"
+// in the language the app shows.
+func FieldGroupMusicVideos() string {
+	return Catalog.Say("fieldGroupMusicVideos", nil)
+}
+
+// FieldGroupMusicVideos says "Music videos"
+// in the language of msgs.
+func (msgs Messages) FieldGroupMusicVideos() string {
+	return Catalog.Format(msgs.locale, "fieldGroupMusicVideos", nil)
+}
+
+// FieldMusicVideoPathLabel says "Music videos"
+// in the language the app shows.
+func FieldMusicVideoPathLabel() string {
+	return Catalog.Say("fieldMusicVideoPathLabel", nil)
+}
+
+// FieldMusicVideoPathLabel says "Music videos"
+// in the language of msgs.
+func (msgs Messages) FieldMusicVideoPathLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMusicVideoPathLabel", nil)
 }
 
 // FieldDiscFolderLabel says "Multi-disc subfolder"
@@ -17713,6 +17905,642 @@ func (msgs Messages) RuleListJSONOnly() string {
 	return Catalog.Format(msgs.locale, "ruleListJSONOnly", nil)
 }
 
+// SettingsNavMusicVideo says "Music videos"
+// in the language the app shows.
+func SettingsNavMusicVideo() string {
+	return Catalog.Say("settingsNavMusicVideo", nil)
+}
+
+// SettingsNavMusicVideo says "Music videos"
+// in the language of msgs.
+func (msgs Messages) SettingsNavMusicVideo() string {
+	return Catalog.Format(msgs.locale, "settingsNavMusicVideo", nil)
+}
+
+// FieldGroupMusicVideoQuality says "Video quality"
+// in the language the app shows.
+func FieldGroupMusicVideoQuality() string {
+	return Catalog.Say("fieldGroupMusicVideoQuality", nil)
+}
+
+// FieldGroupMusicVideoQuality says "Video quality"
+// in the language of msgs.
+func (msgs Messages) FieldGroupMusicVideoQuality() string {
+	return Catalog.Format(msgs.locale, "fieldGroupMusicVideoQuality", nil)
+}
+
+// FieldGroupDRMKeys says "High-quality keys"
+// in the language the app shows.
+func FieldGroupDRMKeys() string {
+	return Catalog.Say("fieldGroupDRMKeys", nil)
+}
+
+// FieldGroupDRMKeys says "High-quality keys"
+// in the language of msgs.
+func (msgs Messages) FieldGroupDRMKeys() string {
+	return Catalog.Format(msgs.locale, "fieldGroupDRMKeys", nil)
+}
+
+// FieldMVQualityLabel says "Max resolution"
+// in the language the app shows.
+func FieldMVQualityLabel() string {
+	return Catalog.Say("fieldMVQualityLabel", nil)
+}
+
+// FieldMVQualityLabel says "Max resolution"
+// in the language of msgs.
+func (msgs Messages) FieldMVQualityLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMVQualityLabel", nil)
+}
+
+// FieldMVQualityHelp says "Picks the highest tier up to this cap."
+// in the language the app shows.
+func FieldMVQualityHelp() string {
+	return Catalog.Say("fieldMVQualityHelp", nil)
+}
+
+// FieldMVQualityHelp says "Picks the highest tier up to this cap."
+// in the language of msgs.
+func (msgs Messages) FieldMVQualityHelp() string {
+	return Catalog.Format(msgs.locale, "fieldMVQualityHelp", nil)
+}
+
+// FieldMVQualityHelpNoKey says "Built-in downloads cap at 1080p; import an SL3000 or L1 key for 4K."
+// in the language the app shows.
+func FieldMVQualityHelpNoKey() string {
+	return Catalog.Say("fieldMVQualityHelpNoKey", nil)
+}
+
+// FieldMVQualityHelpNoKey says "Built-in downloads cap at 1080p; import an SL3000 or L1 key for 4K."
+// in the language of msgs.
+func (msgs Messages) FieldMVQualityHelpNoKey() string {
+	return Catalog.Format(msgs.locale, "fieldMVQualityHelpNoKey", nil)
+}
+
+// FieldMVQualityHelpNo4K says "Current keys cap at 1080p; import an SL3000 or L1 key for 4K."
+// in the language the app shows.
+func FieldMVQualityHelpNo4K() string {
+	return Catalog.Say("fieldMVQualityHelpNo4K", nil)
+}
+
+// FieldMVQualityHelpNo4K says "Current keys cap at 1080p; import an SL3000 or L1 key for 4K."
+// in the language of msgs.
+func (msgs Messages) FieldMVQualityHelpNo4K() string {
+	return Catalog.Format(msgs.locale, "fieldMVQualityHelpNo4K", nil)
+}
+
+// FieldOptMV2160p says "4K (2160p)"
+// in the language the app shows.
+func FieldOptMV2160p() string {
+	return Catalog.Say("fieldOptMV2160p", nil)
+}
+
+// FieldOptMV2160p says "4K (2160p)"
+// in the language of msgs.
+func (msgs Messages) FieldOptMV2160p() string {
+	return Catalog.Format(msgs.locale, "fieldOptMV2160p", nil)
+}
+
+// FieldMVNeeds4KKey says "4K key"
+// in the language the app shows.
+func FieldMVNeeds4KKey() string {
+	return Catalog.Say("fieldMVNeeds4KKey", nil)
+}
+
+// FieldMVNeeds4KKey says "4K key"
+// in the language of msgs.
+func (msgs Messages) FieldMVNeeds4KKey() string {
+	return Catalog.Format(msgs.locale, "fieldMVNeeds4KKey", nil)
+}
+
+// FieldMVCodecLabel says "Video codec"
+// in the language the app shows.
+func FieldMVCodecLabel() string {
+	return Catalog.Say("fieldMVCodecLabel", nil)
+}
+
+// FieldMVCodecLabel says "Video codec"
+// in the language of msgs.
+func (msgs Messages) FieldMVCodecLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMVCodecLabel", nil)
+}
+
+// FieldMVCodecHelpNoKey says "Built-in downloads use H.264; import a key to unlock HEVC."
+// in the language the app shows.
+func FieldMVCodecHelpNoKey() string {
+	return Catalog.Say("fieldMVCodecHelpNoKey", nil)
+}
+
+// FieldMVCodecHelpNoKey says "Built-in downloads use H.264; import a key to unlock HEVC."
+// in the language of msgs.
+func (msgs Messages) FieldMVCodecHelpNoKey() string {
+	return Catalog.Format(msgs.locale, "fieldMVCodecHelpNoKey", nil)
+}
+
+// FieldMVCodecHelp4K says "4K streams use HEVC only; lower Max resolution for H.264."
+// in the language the app shows.
+func FieldMVCodecHelp4K() string {
+	return Catalog.Say("fieldMVCodecHelp4K", nil)
+}
+
+// FieldMVCodecHelp4K says "4K streams use HEVC only; lower Max resolution for H.264."
+// in the language of msgs.
+func (msgs Messages) FieldMVCodecHelp4K() string {
+	return Catalog.Format(msgs.locale, "fieldMVCodecHelp4K", nil)
+}
+
+// FieldMVCodecHelpHEVC says "Higher efficiency and HDR support; falls back to H.264 when unavailable."
+// in the language the app shows.
+func FieldMVCodecHelpHEVC() string {
+	return Catalog.Say("fieldMVCodecHelpHEVC", nil)
+}
+
+// FieldMVCodecHelpHEVC says "Higher efficiency and HDR support; falls back to H.264 when unavailable."
+// in the language of msgs.
+func (msgs Messages) FieldMVCodecHelpHEVC() string {
+	return Catalog.Format(msgs.locale, "fieldMVCodecHelpHEVC", nil)
+}
+
+// FieldMVCodecHelpH264 says "Broadest player compatibility; caps at 1080p SDR."
+// in the language the app shows.
+func FieldMVCodecHelpH264() string {
+	return Catalog.Say("fieldMVCodecHelpH264", nil)
+}
+
+// FieldMVCodecHelpH264 says "Broadest player compatibility; caps at 1080p SDR."
+// in the language of msgs.
+func (msgs Messages) FieldMVCodecHelpH264() string {
+	return Catalog.Format(msgs.locale, "fieldMVCodecHelpH264", nil)
+}
+
+// FieldOptMVHEVC says "HEVC first"
+// in the language the app shows.
+func FieldOptMVHEVC() string {
+	return Catalog.Say("fieldOptMVHEVC", nil)
+}
+
+// FieldOptMVHEVC says "HEVC first"
+// in the language of msgs.
+func (msgs Messages) FieldOptMVHEVC() string {
+	return Catalog.Format(msgs.locale, "fieldOptMVHEVC", nil)
+}
+
+// FieldOptMVH264 says "H.264 first"
+// in the language the app shows.
+func FieldOptMVH264() string {
+	return Catalog.Say("fieldOptMVH264", nil)
+}
+
+// FieldOptMVH264 says "H.264 first"
+// in the language of msgs.
+func (msgs Messages) FieldOptMVH264() string {
+	return Catalog.Format(msgs.locale, "fieldOptMVH264", nil)
+}
+
+// FieldMVRangeLabel says "Dynamic range"
+// in the language the app shows.
+func FieldMVRangeLabel() string {
+	return Catalog.Say("fieldMVRangeLabel", nil)
+}
+
+// FieldMVRangeLabel says "Dynamic range"
+// in the language of msgs.
+func (msgs Messages) FieldMVRangeLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMVRangeLabel", nil)
+}
+
+// FieldMVRangeHelpHDR says "Prefers HDR10/HLG and skips Dolby Vision."
+// in the language the app shows.
+func FieldMVRangeHelpHDR() string {
+	return Catalog.Say("fieldMVRangeHelpHDR", nil)
+}
+
+// FieldMVRangeHelpHDR says "Prefers HDR10/HLG and skips Dolby Vision."
+// in the language of msgs.
+func (msgs Messages) FieldMVRangeHelpHDR() string {
+	return Catalog.Format(msgs.locale, "fieldMVRangeHelpHDR", nil)
+}
+
+// FieldMVRangeHelpDV says "Prefers Dolby Vision for compatible displays."
+// in the language the app shows.
+func FieldMVRangeHelpDV() string {
+	return Catalog.Say("fieldMVRangeHelpDV", nil)
+}
+
+// FieldMVRangeHelpDV says "Prefers Dolby Vision for compatible displays."
+// in the language of msgs.
+func (msgs Messages) FieldMVRangeHelpDV() string {
+	return Catalog.Format(msgs.locale, "fieldMVRangeHelpDV", nil)
+}
+
+// FieldMVRangeHelpSDR says "Always selects SDR for consistent colors."
+// in the language the app shows.
+func FieldMVRangeHelpSDR() string {
+	return Catalog.Say("fieldMVRangeHelpSDR", nil)
+}
+
+// FieldMVRangeHelpSDR says "Always selects SDR for consistent colors."
+// in the language of msgs.
+func (msgs Messages) FieldMVRangeHelpSDR() string {
+	return Catalog.Format(msgs.locale, "fieldMVRangeHelpSDR", nil)
+}
+
+// FieldMVRangeHelpNoKey says "Built-in downloads are SDR only; import a key for HDR."
+// in the language the app shows.
+func FieldMVRangeHelpNoKey() string {
+	return Catalog.Say("fieldMVRangeHelpNoKey", nil)
+}
+
+// FieldMVRangeHelpNoKey says "Built-in downloads are SDR only; import a key for HDR."
+// in the language of msgs.
+func (msgs Messages) FieldMVRangeHelpNoKey() string {
+	return Catalog.Format(msgs.locale, "fieldMVRangeHelpNoKey", nil)
+}
+
+// FieldOptMVRangeHDR says "HDR first"
+// in the language the app shows.
+func FieldOptMVRangeHDR() string {
+	return Catalog.Say("fieldOptMVRangeHDR", nil)
+}
+
+// FieldOptMVRangeHDR says "HDR first"
+// in the language of msgs.
+func (msgs Messages) FieldOptMVRangeHDR() string {
+	return Catalog.Format(msgs.locale, "fieldOptMVRangeHDR", nil)
+}
+
+// FieldOptMVRangeDV says "Dolby Vision first"
+// in the language the app shows.
+func FieldOptMVRangeDV() string {
+	return Catalog.Say("fieldOptMVRangeDV", nil)
+}
+
+// FieldOptMVRangeDV says "Dolby Vision first"
+// in the language of msgs.
+func (msgs Messages) FieldOptMVRangeDV() string {
+	return Catalog.Format(msgs.locale, "fieldOptMVRangeDV", nil)
+}
+
+// FieldOptMVRangeSDR says "SDR only"
+// in the language the app shows.
+func FieldOptMVRangeSDR() string {
+	return Catalog.Say("fieldOptMVRangeSDR", nil)
+}
+
+// FieldOptMVRangeSDR says "SDR only"
+// in the language of msgs.
+func (msgs Messages) FieldOptMVRangeSDR() string {
+	return Catalog.Format(msgs.locale, "fieldOptMVRangeSDR", nil)
+}
+
+// FieldMVAudioLabel says "Video audio"
+// in the language the app shows.
+func FieldMVAudioLabel() string {
+	return Catalog.Say("fieldMVAudioLabel", nil)
+}
+
+// FieldMVAudioLabel says "Video audio"
+// in the language of msgs.
+func (msgs Messages) FieldMVAudioLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMVAudioLabel", nil)
+}
+
+// FieldMVAudioHelpNoKey says "Built-in downloads use stereo AAC; import a key for Atmos."
+// in the language the app shows.
+func FieldMVAudioHelpNoKey() string {
+	return Catalog.Say("fieldMVAudioHelpNoKey", nil)
+}
+
+// FieldMVAudioHelpNoKey says "Built-in downloads use stereo AAC; import a key for Atmos."
+// in the language of msgs.
+func (msgs Messages) FieldMVAudioHelpNoKey() string {
+	return Catalog.Format(msgs.locale, "fieldMVAudioHelpNoKey", nil)
+}
+
+// FieldMVAudioHelpAAC says "Standard stereo AAC for universal playback."
+// in the language the app shows.
+func FieldMVAudioHelpAAC() string {
+	return Catalog.Say("fieldMVAudioHelpAAC", nil)
+}
+
+// FieldMVAudioHelpAAC says "Standard stereo AAC for universal playback."
+// in the language of msgs.
+func (msgs Messages) FieldMVAudioHelpAAC() string {
+	return Catalog.Format(msgs.locale, "fieldMVAudioHelpAAC", nil)
+}
+
+// FieldMVAudioHelpAtmos says "Prefers Dolby Atmos E-AC-3; falls back to AC-3 or AAC."
+// in the language the app shows.
+func FieldMVAudioHelpAtmos() string {
+	return Catalog.Say("fieldMVAudioHelpAtmos", nil)
+}
+
+// FieldMVAudioHelpAtmos says "Prefers Dolby Atmos E-AC-3; falls back to AC-3 or AAC."
+// in the language of msgs.
+func (msgs Messages) FieldMVAudioHelpAtmos() string {
+	return Catalog.Format(msgs.locale, "fieldMVAudioHelpAtmos", nil)
+}
+
+// FieldMVAudioHelpAC3 says "Prefers Dolby Digital 5.1 AC-3; falls back to stereo AAC."
+// in the language the app shows.
+func FieldMVAudioHelpAC3() string {
+	return Catalog.Say("fieldMVAudioHelpAC3", nil)
+}
+
+// FieldMVAudioHelpAC3 says "Prefers Dolby Digital 5.1 AC-3; falls back to stereo AAC."
+// in the language of msgs.
+func (msgs Messages) FieldMVAudioHelpAC3() string {
+	return Catalog.Format(msgs.locale, "fieldMVAudioHelpAC3", nil)
+}
+
+// FieldOptMVAudioAAC says "Stereo AAC"
+// in the language the app shows.
+func FieldOptMVAudioAAC() string {
+	return Catalog.Say("fieldOptMVAudioAAC", nil)
+}
+
+// FieldOptMVAudioAAC says "Stereo AAC"
+// in the language of msgs.
+func (msgs Messages) FieldOptMVAudioAAC() string {
+	return Catalog.Format(msgs.locale, "fieldOptMVAudioAAC", nil)
+}
+
+// FieldOptMVAudioAtmos says "Dolby Atmos first"
+// in the language the app shows.
+func FieldOptMVAudioAtmos() string {
+	return Catalog.Say("fieldOptMVAudioAtmos", nil)
+}
+
+// FieldOptMVAudioAtmos says "Dolby Atmos first"
+// in the language of msgs.
+func (msgs Messages) FieldOptMVAudioAtmos() string {
+	return Catalog.Format(msgs.locale, "fieldOptMVAudioAtmos", nil)
+}
+
+// FieldOptMVAudioAC3 says "Dolby Digital first"
+// in the language the app shows.
+func FieldOptMVAudioAC3() string {
+	return Catalog.Say("fieldOptMVAudioAC3", nil)
+}
+
+// FieldOptMVAudioAC3 says "Dolby Digital first"
+// in the language of msgs.
+func (msgs Messages) FieldOptMVAudioAC3() string {
+	return Catalog.Format(msgs.locale, "fieldOptMVAudioAC3", nil)
+}
+
+// DrmPoolPrivacyHint says "Stored privately on backend; excluded from config and logs."
+// in the language the app shows.
+func DrmPoolPrivacyHint() string {
+	return Catalog.Say("drmPoolPrivacyHint", nil)
+}
+
+// DrmPoolPrivacyHint says "Stored privately on backend; excluded from config and logs."
+// in the language of msgs.
+func (msgs Messages) DrmPoolPrivacyHint() string {
+	return Catalog.Format(msgs.locale, "drmPoolPrivacyHint", nil)
+}
+
+// DrmPoolEmptyTitle says "No external keys imported"
+// in the language the app shows.
+func DrmPoolEmptyTitle() string {
+	return Catalog.Say("drmPoolEmptyTitle", nil)
+}
+
+// DrmPoolEmptyTitle says "No external keys imported"
+// in the language of msgs.
+func (msgs Messages) DrmPoolEmptyTitle() string {
+	return Catalog.Format(msgs.locale, "drmPoolEmptyTitle", nil)
+}
+
+// DrmPoolEmptyHelp says "Import .prd or .wvd files; built-in 1080p is used otherwise."
+// in the language the app shows.
+func DrmPoolEmptyHelp() string {
+	return Catalog.Say("drmPoolEmptyHelp", nil)
+}
+
+// DrmPoolEmptyHelp says "Import .prd or .wvd files; built-in 1080p is used otherwise."
+// in the language of msgs.
+func (msgs Messages) DrmPoolEmptyHelp() string {
+	return Catalog.Format(msgs.locale, "drmPoolEmptyHelp", nil)
+}
+
+// DrmPoolImport says "Import key"
+// in the language the app shows.
+func DrmPoolImport() string {
+	return Catalog.Say("drmPoolImport", nil)
+}
+
+// DrmPoolImport says "Import key"
+// in the language of msgs.
+func (msgs Messages) DrmPoolImport() string {
+	return Catalog.Format(msgs.locale, "drmPoolImport", nil)
+}
+
+// DrmPoolImporting says "Importing…"
+// in the language the app shows.
+func DrmPoolImporting() string {
+	return Catalog.Say("drmPoolImporting", nil)
+}
+
+// DrmPoolImporting says "Importing…"
+// in the language of msgs.
+func (msgs Messages) DrmPoolImporting() string {
+	return Catalog.Format(msgs.locale, "drmPoolImporting", nil)
+}
+
+// DrmPoolLimitReached says "Limit reached"
+// in the language the app shows.
+func DrmPoolLimitReached() string {
+	return Catalog.Say("drmPoolLimitReached", nil)
+}
+
+// DrmPoolLimitReached says "Limit reached"
+// in the language of msgs.
+func (msgs Messages) DrmPoolLimitReached() string {
+	return Catalog.Format(msgs.locale, "drmPoolLimitReached", nil)
+}
+
+// DrmPoolVerifyAll says "Verify all"
+// in the language the app shows.
+func DrmPoolVerifyAll() string {
+	return Catalog.Say("drmPoolVerifyAll", nil)
+}
+
+// DrmPoolVerifyAll says "Verify all"
+// in the language of msgs.
+func (msgs Messages) DrmPoolVerifyAll() string {
+	return Catalog.Format(msgs.locale, "drmPoolVerifyAll", nil)
+}
+
+// DrmPoolVerifying says "Verifying…"
+// in the language the app shows.
+func DrmPoolVerifying() string {
+	return Catalog.Say("drmPoolVerifying", nil)
+}
+
+// DrmPoolVerifying says "Verifying…"
+// in the language of msgs.
+func (msgs Messages) DrmPoolVerifying() string {
+	return Catalog.Format(msgs.locale, "drmPoolVerifying", nil)
+}
+
+// DrmPoolOrderHint says "Drag or toggle keys; compatible keys are tried top to bottom."
+// in the language the app shows.
+func DrmPoolOrderHint() string {
+	return Catalog.Say("drmPoolOrderHint", nil)
+}
+
+// DrmPoolOrderHint says "Drag or toggle keys; compatible keys are tried top to bottom."
+// in the language of msgs.
+func (msgs Messages) DrmPoolOrderHint() string {
+	return Catalog.Format(msgs.locale, "drmPoolOrderHint", nil)
+}
+
+// DrmStatus4K says "4K / HDR"
+// in the language the app shows.
+func DrmStatus4K() string {
+	return Catalog.Say("drmStatus4K", nil)
+}
+
+// DrmStatus4K says "4K / HDR"
+// in the language of msgs.
+func (msgs Messages) DrmStatus4K() string {
+	return Catalog.Format(msgs.locale, "drmStatus4K", nil)
+}
+
+// DrmStatus1080p says "Up to 1080p"
+// in the language the app shows.
+func DrmStatus1080p() string {
+	return Catalog.Say("drmStatus1080p", nil)
+}
+
+// DrmStatus1080p says "Up to 1080p"
+// in the language of msgs.
+func (msgs Messages) DrmStatus1080p() string {
+	return Catalog.Format(msgs.locale, "drmStatus1080p", nil)
+}
+
+// DrmStatusLocalOnly says "Local check"
+// in the language the app shows.
+func DrmStatusLocalOnly() string {
+	return Catalog.Say("drmStatusLocalOnly", nil)
+}
+
+// DrmStatusLocalOnly says "Local check"
+// in the language of msgs.
+func (msgs Messages) DrmStatusLocalOnly() string {
+	return Catalog.Format(msgs.locale, "drmStatusLocalOnly", nil)
+}
+
+// DrmStatusIncomplete says "Online verification incomplete"
+// in the language the app shows.
+func DrmStatusIncomplete() string {
+	return Catalog.Say("drmStatusIncomplete", nil)
+}
+
+// DrmStatusIncomplete says "Online verification incomplete"
+// in the language of msgs.
+func (msgs Messages) DrmStatusIncomplete() string {
+	return Catalog.Format(msgs.locale, "drmStatusIncomplete", nil)
+}
+
+// DrmStatusRejected says "Apple rejected"
+// in the language the app shows.
+func DrmStatusRejected() string {
+	return Catalog.Say("drmStatusRejected", nil)
+}
+
+// DrmStatusRejected says "Apple rejected"
+// in the language of msgs.
+func (msgs Messages) DrmStatusRejected() string {
+	return Catalog.Format(msgs.locale, "drmStatusRejected", nil)
+}
+
+// DrmStatusError says "Check failed"
+// in the language the app shows.
+func DrmStatusError() string {
+	return Catalog.Say("drmStatusError", nil)
+}
+
+// DrmStatusError says "Check failed"
+// in the language of msgs.
+func (msgs Messages) DrmStatusError() string {
+	return Catalog.Format(msgs.locale, "drmStatusError", nil)
+}
+
+// DrmDetailPRChain says "Microsoft root chain verified"
+// in the language the app shows.
+func DrmDetailPRChain() string {
+	return Catalog.Say("drmDetailPRChain", nil)
+}
+
+// DrmDetailPRChain says "Microsoft root chain verified"
+// in the language of msgs.
+func (msgs Messages) DrmDetailPRChain() string {
+	return Catalog.Format(msgs.locale, "drmDetailPRChain", nil)
+}
+
+// DrmDetailWVDKeyPair says "WVD v2 key pair verified"
+// in the language the app shows.
+func DrmDetailWVDKeyPair() string {
+	return Catalog.Say("drmDetailWVDKeyPair", nil)
+}
+
+// DrmDetailWVDKeyPair says "WVD v2 key pair verified"
+// in the language of msgs.
+func (msgs Messages) DrmDetailWVDKeyPair() string {
+	return Catalog.Format(msgs.locale, "drmDetailWVDKeyPair", nil)
+}
+
+// DrmDetailAppleOK says "Verified"
+// in the language the app shows.
+func DrmDetailAppleOK() string {
+	return Catalog.Say("drmDetailAppleOK", nil)
+}
+
+// DrmDetailAppleOK says "Verified"
+// in the language of msgs.
+func (msgs Messages) DrmDetailAppleOK() string {
+	return Catalog.Format(msgs.locale, "drmDetailAppleOK", nil)
+}
+
+// DrmDetailCapped1080p says "4K rejected; verified up to 1080p"
+// in the language the app shows.
+func DrmDetailCapped1080p() string {
+	return Catalog.Say("drmDetailCapped1080p", nil)
+}
+
+// DrmDetailCapped1080p says "4K rejected; verified up to 1080p"
+// in the language of msgs.
+func (msgs Messages) DrmDetailCapped1080p() string {
+	return Catalog.Format(msgs.locale, "drmDetailCapped1080p", nil)
+}
+
+// DrmActionVerify says "Verify {name}"
+// in the language the app shows.
+func DrmActionVerify(name string) string {
+	return Catalog.Say("drmActionVerify", map[string]any{"name": name})
+}
+
+// DrmActionVerify says "Verify {name}"
+// in the language of msgs.
+func (msgs Messages) DrmActionVerify(name string) string {
+	return Catalog.Format(msgs.locale, "drmActionVerify", map[string]any{"name": name})
+}
+
+// DrmActionRemove says "Remove {name}"
+// in the language the app shows.
+func DrmActionRemove(name string) string {
+	return Catalog.Say("drmActionRemove", map[string]any{"name": name})
+}
+
+// DrmActionRemove says "Remove {name}"
+// in the language of msgs.
+func (msgs Messages) DrmActionRemove(name string) string {
+	return Catalog.Format(msgs.locale, "drmActionRemove", map[string]any{"name": name})
+}
+
 // SettingsRequiresLocalAccount says "Requires a local account."
 // in the language the app shows.
 func SettingsRequiresLocalAccount() string {
@@ -17891,4 +18719,232 @@ func SettingsConfigImportedUnchanged() string {
 // in the language of msgs.
 func (msgs Messages) SettingsConfigImportedUnchanged() string {
 	return Catalog.Format(msgs.locale, "settingsConfigImportedUnchanged", nil)
+}
+
+// FieldGroupMusicVideoSubtitles says "Subtitles"
+// in the language the app shows.
+func FieldGroupMusicVideoSubtitles() string {
+	return Catalog.Say("fieldGroupMusicVideoSubtitles", nil)
+}
+
+// FieldGroupMusicVideoSubtitles says "Subtitles"
+// in the language of msgs.
+func (msgs Messages) FieldGroupMusicVideoSubtitles() string {
+	return Catalog.Format(msgs.locale, "fieldGroupMusicVideoSubtitles", nil)
+}
+
+// FieldMVEmbedSubtitlesLabel says "Embed subtitles"
+// in the language the app shows.
+func FieldMVEmbedSubtitlesLabel() string {
+	return Catalog.Say("fieldMVEmbedSubtitlesLabel", nil)
+}
+
+// FieldMVEmbedSubtitlesLabel says "Embed subtitles"
+// in the language of msgs.
+func (msgs Messages) FieldMVEmbedSubtitlesLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMVEmbedSubtitlesLabel", nil)
+}
+
+// FieldMVSubtitleFilesLabel says "Subtitle files"
+// in the language the app shows.
+func FieldMVSubtitleFilesLabel() string {
+	return Catalog.Say("fieldMVSubtitleFilesLabel", nil)
+}
+
+// FieldMVSubtitleFilesLabel says "Subtitle files"
+// in the language of msgs.
+func (msgs Messages) FieldMVSubtitleFilesLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMVSubtitleFilesLabel", nil)
+}
+
+// FieldMVSubtitleSRT says "SRT"
+// in the language the app shows.
+func FieldMVSubtitleSRT() string {
+	return Catalog.Say("fieldMVSubtitleSRT", nil)
+}
+
+// FieldMVSubtitleSRT says "SRT"
+// in the language of msgs.
+func (msgs Messages) FieldMVSubtitleSRT() string {
+	return Catalog.Format(msgs.locale, "fieldMVSubtitleSRT", nil)
+}
+
+// FieldMVSubtitleVTT says "WebVTT"
+// in the language the app shows.
+func FieldMVSubtitleVTT() string {
+	return Catalog.Say("fieldMVSubtitleVTT", nil)
+}
+
+// FieldMVSubtitleVTT says "WebVTT"
+// in the language of msgs.
+func (msgs Messages) FieldMVSubtitleVTT() string {
+	return Catalog.Format(msgs.locale, "fieldMVSubtitleVTT", nil)
+}
+
+// PlayerCaptions says "Subtitles"
+// in the language the app shows.
+func PlayerCaptions() string {
+	return Catalog.Say("playerCaptions", nil)
+}
+
+// PlayerCaptions says "Subtitles"
+// in the language of msgs.
+func (msgs Messages) PlayerCaptions() string {
+	return Catalog.Format(msgs.locale, "playerCaptions", nil)
+}
+
+// PlayerCaptionsOff says "Off"
+// in the language the app shows.
+func PlayerCaptionsOff() string {
+	return Catalog.Say("playerCaptionsOff", nil)
+}
+
+// PlayerCaptionsOff says "Off"
+// in the language of msgs.
+func (msgs Messages) PlayerCaptionsOff() string {
+	return Catalog.Format(msgs.locale, "playerCaptionsOff", nil)
+}
+
+// PlayerCaptionsOffset says "Timing"
+// in the language the app shows.
+func PlayerCaptionsOffset() string {
+	return Catalog.Say("playerCaptionsOffset", nil)
+}
+
+// PlayerCaptionsOffset says "Timing"
+// in the language of msgs.
+func (msgs Messages) PlayerCaptionsOffset() string {
+	return Catalog.Format(msgs.locale, "playerCaptionsOffset", nil)
+}
+
+// PlayerCaptionsEarlier says "Earlier 0.1s"
+// in the language the app shows.
+func PlayerCaptionsEarlier() string {
+	return Catalog.Say("playerCaptionsEarlier", nil)
+}
+
+// PlayerCaptionsEarlier says "Earlier 0.1s"
+// in the language of msgs.
+func (msgs Messages) PlayerCaptionsEarlier() string {
+	return Catalog.Format(msgs.locale, "playerCaptionsEarlier", nil)
+}
+
+// PlayerCaptionsLater says "Later 0.1s"
+// in the language the app shows.
+func PlayerCaptionsLater() string {
+	return Catalog.Say("playerCaptionsLater", nil)
+}
+
+// PlayerCaptionsLater says "Later 0.1s"
+// in the language of msgs.
+func (msgs Messages) PlayerCaptionsLater() string {
+	return Catalog.Format(msgs.locale, "playerCaptionsLater", nil)
+}
+
+// PlayerCaptionsReset says "Reset timing"
+// in the language the app shows.
+func PlayerCaptionsReset() string {
+	return Catalog.Say("playerCaptionsReset", nil)
+}
+
+// PlayerCaptionsReset says "Reset timing"
+// in the language of msgs.
+func (msgs Messages) PlayerCaptionsReset() string {
+	return Catalog.Format(msgs.locale, "playerCaptionsReset", nil)
+}
+
+// VideoStageResolve says "Resolve"
+// in the language the app shows.
+func VideoStageResolve() string {
+	return Catalog.Say("videoStageResolve", nil)
+}
+
+// VideoStageResolve says "Resolve"
+// in the language of msgs.
+func (msgs Messages) VideoStageResolve() string {
+	return Catalog.Format(msgs.locale, "videoStageResolve", nil)
+}
+
+// VideoStageDownload says "Download"
+// in the language the app shows.
+func VideoStageDownload() string {
+	return Catalog.Say("videoStageDownload", nil)
+}
+
+// VideoStageDownload says "Download"
+// in the language of msgs.
+func (msgs Messages) VideoStageDownload() string {
+	return Catalog.Format(msgs.locale, "videoStageDownload", nil)
+}
+
+// VideoStageDecrypt says "Decrypt"
+// in the language the app shows.
+func VideoStageDecrypt() string {
+	return Catalog.Say("videoStageDecrypt", nil)
+}
+
+// VideoStageDecrypt says "Decrypt"
+// in the language of msgs.
+func (msgs Messages) VideoStageDecrypt() string {
+	return Catalog.Format(msgs.locale, "videoStageDecrypt", nil)
+}
+
+// VideoStagePackage says "Package"
+// in the language the app shows.
+func VideoStagePackage() string {
+	return Catalog.Say("videoStagePackage", nil)
+}
+
+// VideoStagePackage says "Package"
+// in the language of msgs.
+func (msgs Messages) VideoStagePackage() string {
+	return Catalog.Format(msgs.locale, "videoStagePackage", nil)
+}
+
+// VideoStageSave says "Save"
+// in the language the app shows.
+func VideoStageSave() string {
+	return Catalog.Say("videoStageSave", nil)
+}
+
+// VideoStageSave says "Save"
+// in the language of msgs.
+func (msgs Messages) VideoStageSave() string {
+	return Catalog.Format(msgs.locale, "videoStageSave", nil)
+}
+
+// VideoLogShowAll says "Show all ({count})"
+// in the language the app shows.
+func VideoLogShowAll(count int) string {
+	return Catalog.Say("videoLogShowAll", map[string]any{"count": count})
+}
+
+// VideoLogShowAll says "Show all ({count})"
+// in the language of msgs.
+func (msgs Messages) VideoLogShowAll(count int) string {
+	return Catalog.Format(msgs.locale, "videoLogShowAll", map[string]any{"count": count})
+}
+
+// VideoLogCollapse says "Collapse"
+// in the language the app shows.
+func VideoLogCollapse() string {
+	return Catalog.Say("videoLogCollapse", nil)
+}
+
+// VideoLogCollapse says "Collapse"
+// in the language of msgs.
+func (msgs Messages) VideoLogCollapse() string {
+	return Catalog.Format(msgs.locale, "videoLogCollapse", nil)
+}
+
+// VideoActivityCount says "Activity ({count})"
+// in the language the app shows.
+func VideoActivityCount(count int) string {
+	return Catalog.Say("videoActivityCount", map[string]any{"count": count})
+}
+
+// VideoActivityCount says "Activity ({count})"
+// in the language of msgs.
+func (msgs Messages) VideoActivityCount(count int) string {
+	return Catalog.Format(msgs.locale, "videoActivityCount", map[string]any{"count": count})
 }

@@ -20,7 +20,14 @@ type Job struct {
 	// Items are the job's tracks, by index, once the app has followed it;
 	// nil for a job only the list feed has reported.
 	Items []domain.JobItem
-	Hooks []domain.HookState
+	// VideoFile is the saved slot selected when opening this specific run.
+	// A later download of the same video may replace the current record.
+	VideoFile *domain.VideoFileSpec
+	// RecordOnly marks a synthetic music-video detail view backed by the
+	// record itself after its run history has been cleared (kept only in byID,
+	// never in Jobs or queue counts, and never followed via SSE).
+	RecordOnly bool
+	Hooks      []domain.HookState
 	// Activity is what happened to the job, newest first, from its events.
 	Activity []Activity
 	// Stages is how far the job's tracks have come on average, and Progress
@@ -117,6 +124,12 @@ func (j *Job) Name() string {
 		return name
 	}
 	return j.Title
+}
+
+// IsMusicVideo applies to a standalone job, never to an album or playlist
+// merely because one of its items is a video.
+func (j *Job) IsMusicVideo() bool {
+	return j != nil && (j.ResourceKind == domain.ResourceMusicVideo || j.Type == "music-video")
 }
 
 // Kind is the job's type as the app shows it: an album's EP, Single or
@@ -409,6 +422,7 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		keep[j.ID] = j
 		s.Jobs = append(s.Jobs, j)
 	}
+	s.sortJobs()
 	for id, cancel := range s.followers {
 		if keep[id] == nil && id != s.DetailID {
 			cancel()
@@ -416,10 +430,22 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 			delete(s.histories, id)
 		}
 	}
+	var promotedDetail *Job
+	if s.DetailID != "" && keep[s.DetailID] == nil {
+		if cur := s.byID[s.DetailID]; cur != nil && cur.RecordOnly {
+			if real := s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID}); real != nil {
+				promotedDetail = real
+			} else {
+				keep[s.DetailID] = cur
+			}
+		}
+	}
 	s.byID = keep
 	s.batch.snapshot(keep, s.Count(TabActive))
 	s.notifyBatch.snapshot(keep, s.Count(TabActive), s.notified)
-	if s.DetailID != "" && keep[s.DetailID] == nil {
+	if promotedDetail != nil {
+		s.promoteRecordDetail(promotedDetail)
+	} else if s.DetailID != "" && keep[s.DetailID] == nil {
 		s.DetailID = ""
 	}
 	for id := range s.Selection {
@@ -427,7 +453,6 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 			delete(s.Selection, id)
 		}
 	}
-	s.sortJobs()
 	s.dirty.AllJobs = true
 	s.markDirty(DirtyJobStatus)
 	s.bumpJobs()
@@ -563,6 +588,7 @@ func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 		structural = upsertAffectsStructure(old, dj)
 	}
 	j.saveTerminalCounts(dj)
+	s.promoteRecordDetail(j)
 	if s.pruneStaleTerminalItems(j, dj) {
 		structural = true
 	}
@@ -582,6 +608,22 @@ func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 	}
 	s.Queue.runFeed(s, j, false)
 	return j
+}
+
+// promoteRecordDetail hands off an open synthetic RecordOnly music-video
+// detail view to a real job for the same resource, dropping the synthetic
+// placeholder from s.byID and opening/following the real job.
+func (s *Store) promoteRecordDetail(j *Job) bool {
+	if j == nil || j.RecordOnly || j.ResourceKind != domain.ResourceMusicVideo || j.ResourceID == "" {
+		return false
+	}
+	synID := videoRecordJobID(j.ResourceID)
+	if s.DetailID != synID {
+		return false
+	}
+	delete(s.byID, synID)
+	s.OpenDetail(j.ID)
+	return true
 }
 
 func (j *Job) saveTerminalCounts(dj domain.Job) {
@@ -883,6 +925,7 @@ func itemMetaChanged(prev, next domain.JobItem) bool {
 		return true
 	}
 	if prev.Codec != next.Codec ||
+		prev.QualityLabel != next.QualityLabel ||
 		prev.BitDepth != next.BitDepth ||
 		prev.SampleRate != next.SampleRate ||
 		prev.Bitrate != next.Bitrate ||

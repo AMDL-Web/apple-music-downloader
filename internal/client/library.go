@@ -105,6 +105,65 @@ func (c *Client) LibraryPlaylists(ctx context.Context, q RecordQuery) (PlaylistR
 	return out, err
 }
 
+// MusicVideoRecord is one row of GET /api/v1/library/music-videos.
+type MusicVideoRecord struct {
+	domain.MusicVideo
+	ActiveJobID string    `json:"active_job_id,omitempty"`
+	ActivityAt  time.Time `json:"activity_at"`
+}
+
+// MusicVideoRecords is a page of music-video records.
+type MusicVideoRecords struct {
+	Items []MusicVideoRecord `json:"items"`
+	Total int                `json:"total"`
+}
+
+// LibraryMusicVideos lists music-video records.
+func (c *Client) LibraryMusicVideos(ctx context.Context, q RecordQuery) (MusicVideoRecords, error) {
+	var out MusicVideoRecords
+	err := c.do(ctx, http.MethodGet, "/api/v1/library/music-videos", q.values(), nil, &out, http.StatusOK)
+	return out, err
+}
+
+// MusicVideoFileSlot is one file slot of GET /api/v1/library/music-videos/{id}.
+type MusicVideoFileSlot struct {
+	Slot         string            `json:"slot"`
+	AudioState   domain.AudioState `json:"audio_state"`
+	Codec        string            `json:"codec,omitempty"`
+	QualityLabel string            `json:"quality_label,omitempty"`
+	FileSize     int64             `json:"file_size,omitempty"`
+	Path         string            `json:"path,omitempty"`
+	LastError    string            `json:"last_error,omitempty"`
+	LastJobID    string            `json:"last_job_id,omitempty"`
+	CompletedAt  *time.Time        `json:"completed_at,omitempty"`
+}
+
+// MusicVideoTrack is the single track entry of GET /api/v1/library/music-videos/{id}.
+type MusicVideoTrack struct {
+	SongID     string               `json:"song_id"`
+	Kind       string               `json:"kind,omitempty"`
+	Name       string               `json:"name"`
+	ArtistName string               `json:"artist_name,omitempty"`
+	AlbumName  string               `json:"album_name,omitempty"`
+	ArtworkURL string               `json:"artwork_url,omitempty"`
+	DurationMS int                  `json:"duration_ms,omitempty"`
+	Files      []MusicVideoFileSlot `json:"files"`
+}
+
+// MusicVideoDetail is GET /api/v1/library/music-videos/{id}.
+type MusicVideoDetail struct {
+	MusicVideoRecord
+	InAppleLibrary *bool             `json:"in_apple_library,omitempty"`
+	Tracks         []MusicVideoTrack `json:"tracks"`
+}
+
+// LibraryMusicVideo reads one music-video record with its main file slot.
+func (c *Client) LibraryMusicVideo(ctx context.Context, id string) (MusicVideoDetail, error) {
+	var out MusicVideoDetail
+	err := c.do(ctx, http.MethodGet, recordPath(domain.ResourceMusicVideo, id), nil, nil, &out, http.StatusOK)
+	return out, err
+}
+
 // RecordCounts counts one kind of record per state and per flag (failed,
 // given_up, missing, waiting, paused, unresolved).
 type RecordCounts struct {
@@ -115,9 +174,10 @@ type RecordCounts struct {
 
 // LibrarySummary is GET /api/v1/library/summary.
 type LibrarySummary struct {
-	Albums    RecordCounts                   `json:"albums"`
-	Playlists RecordCounts                   `json:"playlists"`
-	Pending   map[domain.PendingAddState]int `json:"pending"`
+	Albums      RecordCounts                   `json:"albums"`
+	Playlists   RecordCounts                   `json:"playlists"`
+	MusicVideos RecordCounts                   `json:"music_videos"`
+	Pending     map[domain.PendingAddState]int `json:"pending"`
 	// Check is the running or last disk check; nil before the first.
 	Check *domain.CheckRun `json:"check"`
 }
@@ -139,7 +199,7 @@ type RunAnswer struct {
 }
 
 func recordPath(kind domain.ResourceKind, id string) string {
-	return "/api/v1/library/" + string(kind) + "s/" + url.PathEscape(id)
+	return "/api/v1/library/" + kind.Plural() + "/" + url.PathEscape(id)
 }
 
 // DownloadRecord resumes a record and queues its run; now puts the run
@@ -262,11 +322,7 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 			} `json:"files"`
 		} `json:"tracks"`
 	}
-	path := "/api/v1/library/albums/"
-	if ref.Kind == domain.ResourcePlaylist {
-		path = "/api/v1/library/playlists/"
-	}
-	if err := c.do(ctx, http.MethodGet, path+url.PathEscape(ref.ID), nil, nil, &d); err != nil {
+	if err := c.do(ctx, http.MethodGet, recordPath(ref.Kind, ref.ID), nil, nil, &d); err != nil {
 		return RecordFiles{}, err
 	}
 	out := RecordFiles{Storefront: d.PinnedStorefront}

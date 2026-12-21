@@ -26,14 +26,21 @@ func templatePreview(key, pattern, lossless string) string {
 	if pattern == "" {
 		return "—"
 	}
+	isVideo := key == "download.music_video_path_format"
 	codec, ext := "ALAC", ".m4a"
-	if lossless == "flac" {
+	if isVideo {
+		codec, ext = "H264", ".m4v"
+	} else if lossless == "flac" {
 		codec, ext = "FLAC", ".flac"
 	}
 	lookup := func(name string) (string, bool) {
 		switch name {
 		case "Codec":
 			return codec, true
+		case "Quality":
+			if isVideo {
+				return "1080p", true
+			}
 		case "PlaylistName", "StationName":
 			switch key {
 			case "download.playlist_path_format":

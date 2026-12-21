@@ -57,7 +57,7 @@ func (m simulatedMedia) fetch(ctx context.Context, req fetchRequest, progress tr
 	if err := m.transfer(ctx, size, func(p float64) { progress(int64(p*float64(size)), size) }); err != nil {
 		return encryptedMedia{}, err
 	}
-	return encryptedMedia{size: size}, nil
+	return encryptedMedia{codec: req.codec, size: size}, nil
 }
 
 func (simulatedMedia) discardCheckpoint(string, string) {}
@@ -94,7 +94,8 @@ func (simulatedMedia) rewriteLyrics(ctx context.Context, _, _ string) error {
 }
 
 func (simulatedMedia) stage(media encryptedMedia) (stagedFile, func(), error) {
-	return stagedFile{size: media.size}, func() {}, nil
+	isVideo := media.codec == "m4v" || media.codec == "h264" || media.codec == "hevc"
+	return stagedFile{size: media.size, isVideo: isVideo}, func() {}, nil
 }
 
 // prefetchKeys pauses for simulatedKeyPause in parallel with the simulated
@@ -125,6 +126,9 @@ func (m simulatedMedia) decrypt(ctx context.Context, req decryptRequest, hooks d
 	}
 	if err := m.transfer(ctx, req.size/3, progress); err != nil {
 		return err
+	}
+	if req.classic != nil && req.classic.isVideo && hooks.outputCodec != nil {
+		hooks.outputCodec("h264")
 	}
 	hooks.afterInput()
 	return simulatePause(ctx, simulatedRemuxPause)

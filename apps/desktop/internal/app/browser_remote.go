@@ -24,10 +24,11 @@ func (a *App) loadBrowserRemote() {
 	}
 	savedNotify, hasSavedNotify := loadBrowserNotify()
 	a.settings.Notify = resolveBrowserNotify(shell.BrowserNotificationPermission(), savedNotify, hasSavedNotify)
-	if prefs, lyricDetail, lyricSize, qualityMenu, vol, ok := decodeBrowserPlayerPrefs(loadBrowserPlayerPrefs()); ok {
+	if prefs, lyricDetail, lyricSize, subOffsetMS, qualityMenu, vol, ok := decodeBrowserPlayerPrefs(loadBrowserPlayerPrefs()); ok {
 		a.settings.AudioPreferences = prefs
 		a.settings.LyricDetail = lyricDetail
 		a.settings.LyricSize = lyricSize
+		a.settings.SubtitleOffsetMS = subOffsetMS
 		a.settings.QualityMenu = qualityMenu
 		a.setPlayerVolume(vol)
 	} else if atmos := defaultBrowserAtmos(os.Getenv("BROWSER_DEFAULT_ATMOS")); atmos != "" {

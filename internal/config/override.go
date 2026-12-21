@@ -21,12 +21,16 @@ package config
 // like an empty download.quality_priority. Rows stored before the other keys
 // were removed (force_overwrite among them) decode with those keys ignored.
 type DownloadOverrides struct {
-	QualityPriority      *[]string `json:"quality_priority,omitempty"`
-	CodecAlternative     *bool     `json:"codec_alternative,omitempty"`
-	ALACMaxSampleRate    *int      `json:"alac_max_sample_rate,omitempty"`
-	ALACMaxBitDepth      *int      `json:"alac_max_bit_depth,omitempty"`
-	LosslessFormat       *string   `json:"lossless_format,omitempty"`
-	FLACCompressionLevel *int      `json:"flac_compression_level,omitempty"`
+	QualityPriority        *[]string `json:"quality_priority,omitempty"`
+	CodecAlternative       *bool     `json:"codec_alternative,omitempty"`
+	ALACMaxSampleRate      *int      `json:"alac_max_sample_rate,omitempty"`
+	ALACMaxBitDepth        *int      `json:"alac_max_bit_depth,omitempty"`
+	LosslessFormat         *string   `json:"lossless_format,omitempty"`
+	FLACCompressionLevel   *int      `json:"flac_compression_level,omitempty"`
+	MusicVideoQuality      *string   `json:"music_video_quality,omitempty"`
+	MusicVideoCodec        *string   `json:"music_video_codec,omitempty"`
+	MusicVideoDynamicRange *string   `json:"music_video_dynamic_range,omitempty"`
+	MusicVideoAudio        *string   `json:"music_video_audio,omitempty"`
 }
 
 // Apply returns base with every non-nil override substituted. Nil-safe: a nil
@@ -54,6 +58,19 @@ func (o *DownloadOverrides) Apply(base Config) Config {
 	if o.FLACCompressionLevel != nil {
 		d.FLACCompressionLevel = *o.FLACCompressionLevel
 	}
+	if o.MusicVideoQuality != nil {
+		d.MusicVideoQuality = *o.MusicVideoQuality
+	}
+	if o.MusicVideoCodec != nil {
+		d.MusicVideoCodec = *o.MusicVideoCodec
+	}
+	if o.MusicVideoDynamicRange != nil {
+		d.MusicVideoDynamicRange = *o.MusicVideoDynamicRange
+	}
+	if o.MusicVideoAudio != nil {
+		d.MusicVideoAudio = *o.MusicVideoAudio
+	}
+	normalizeMusicVideoOptions(d)
 	return base
 }
 

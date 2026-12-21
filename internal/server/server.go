@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/drm"
 	"amdl/internal/events"
 	"amdl/internal/fontpack"
 	"amdl/internal/hooks"
@@ -55,10 +57,14 @@ import (
 // LocalLibrary borrows the embedded backend's services. None of these
 // capabilities adds a route to the HTTP service.
 type LocalLibrary struct {
-	Store                *db.Store
-	Pool                 *wrapper.Client
-	Song                 func(context.Context, string, string) (ampapi.Song, error)
-	SongMotion           func(context.Context, string, string) (string, error)
+	Store        *db.Store
+	Pool         *wrapper.Client
+	Song         func(context.Context, string, string) (ampapi.Song, error)
+	SongMotion   func(context.Context, string, string) (string, error)
+	ResolveVideo func(context.Context, webplayer.VideoResolveRequest) (webplayer.VideoResolveResult, error)
+	// CaptureVideoPolicy returns a guard for a briefly paused native decoder.
+	// Reopen normally after a device or MV preference change.
+	CaptureVideoPolicy   func() func() bool
 	Hints                *playback.HintStore
 	NewPlaybackTransport func() *cdnhttp.EdgeTransport
 }
@@ -514,6 +520,17 @@ func Run(ctx context.Context, opts Options) (err error) {
 		fontSvc = fontMgr
 	}
 	var songMotionFn func(context.Context, string, string) (string, error)
+	mvPreviewFn := func(ctx context.Context, storefront, id string) (string, error) {
+		sf := strings.TrimSpace(storefront)
+		if sf == "" {
+			sf, _ = downloader.AccountStorefront(ctx)
+		}
+		mv, err := catalog.MusicVideo(ctx, sf, id)
+		if err != nil {
+			return "", err
+		}
+		return mv.PreviewURL, nil
+	}
 	webPlayer := webplayer.New(webplayer.Config{
 		Store: store,
 		Pool:  wrapperClient,
@@ -523,6 +540,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 				return "", nil
 			}
 			return songMotionFn(ctx, storefront, id)
+		},
+		MusicVideoPreview: mvPreviewFn,
+		EnhancedVideo: func(ctx context.Context, req webplayer.VideoResolveRequest) (webplayer.VideoResolveResult, error) {
+			return downloader.ResolveHLSVideo(ctx, req, cfgStore.Get().Download)
 		},
 		Hints:                hints,
 		NewPlaybackTransport: downloader.NewPlaybackTransport,
@@ -534,6 +555,18 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("open themes store: %w", err)
 	}
+	drmDir := filepath.Join(filepath.Dir(cfg.Database.Path), "drm")
+	// Reuse the server's catalog client (proxy, request budget and token refresh).
+	probes := struct {
+		*wrapper.Client
+		*applemusic.CatalogClient
+	}{wrapperClient, catalog}
+	drmStore, err := drm.NewStore(drmDir, probes)
+	if err != nil {
+		return fmt.Errorf("open drm store: %w", err)
+	}
+	defer drmStore.Close()
+	downloader.SetDRM(drmStore, wrapperClient)
 	apiServer, err := api.New(api.Deps{
 		Config: cfgStore, Store: store, Hub: hub, Manager: manager,
 		Logger: logSystem.Logger, Logging: logSystem,
@@ -545,6 +578,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Upgrades:          upgradeManager,
 		Player:            webPlayer,
 		Themes:            themesStore,
+		DRM:               drmStore,
 		AccountStorefront: downloader.AccountStorefront,
 		Restart: func() {
 			select {
@@ -603,8 +637,17 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	var detach func()
 	if opts.AttachLocal != nil {
+		videoPrefs := func() [4]string {
+			d := cfgStore.Get().Download
+			return [4]string{d.MusicVideoQuality, d.MusicVideoCodec, d.MusicVideoAudio, d.MusicVideoDynamicRange}
+		}
 		detach = opts.AttachLocal(LocalLibrary{
 			Store: store, Pool: wrapperClient, Song: catalog.SongMetadata, SongMotion: apiServer.SongMotion,
+			ResolveVideo: webPlayer.ResolveVideo,
+			CaptureVideoPolicy: func() func() bool {
+				prefs, devices := videoPrefs(), drmStore.Snapshot().Credentials
+				return func() bool { return prefs == videoPrefs() && slices.Equal(devices, drmStore.Snapshot().Credentials) }
+			},
 			Hints: hints, NewPlaybackTransport: downloader.NewPlaybackTransport,
 		})
 	}

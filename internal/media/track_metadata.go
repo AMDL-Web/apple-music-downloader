@@ -168,6 +168,16 @@ func canReuseResolvedTrack(initial applemusic.Song, collectionType applemusic.UR
 	if strings.TrimSpace(initial.Name) == "" {
 		return false
 	}
+	if initial.IsMusicVideo() || collectionType == applemusic.TypeVideo {
+		switch collectionType {
+		case applemusic.TypeVideo:
+			return true
+		case applemusic.TypeAlbum, applemusic.TypeArtist:
+			return strings.TrimSpace(initial.ArtworkURL) != ""
+		default:
+			return false
+		}
+	}
 	switch collectionType {
 	case applemusic.TypeSong:
 		return true
@@ -184,7 +194,7 @@ func (r *trackMetadataResolver) collectPrefetchSongIDs(tracks []applemusic.Song,
 	ids := make([]string, 0, len(tracks))
 	seen := make(map[string]struct{}, len(tracks))
 	for _, t := range tracks {
-		if t.ID == "" || canReuseResolvedTrack(t, collectionType) {
+		if t.ID == "" || t.IsMusicVideo() || canReuseResolvedTrack(t, collectionType) {
 			continue
 		}
 		if _, cached := r.songs[t.ID]; cached {
@@ -505,6 +515,18 @@ func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Son
 	if canReuseResolvedTrack(initial, collectionType) {
 		return initial, nil
 	}
+	if initial.IsMusicVideo() || collectionType == applemusic.TypeVideo {
+		if mc, ok := r.downloader.catalog.(musicVideoCatalog); ok && initial.ID != "" {
+			mv, err := mc.MusicVideo(ctx, r.storefront, initial.ID)
+			if err != nil {
+				return applemusic.Song{}, err
+			}
+			mv.Kind = applemusic.TypeVideo
+			return mergeResolvedSong(mv, initial), nil
+		}
+		initial.Kind = applemusic.TypeVideo
+		return initial, nil
+	}
 
 	r.mu.Lock()
 	if r.bgPanic != nil {
@@ -657,6 +679,9 @@ func (r *trackMetadataResolver) albumTrackCount(albumID string) int {
 
 func mergeResolvedSong(song, initial applemusic.Song) applemusic.Song {
 	song.ID = firstNonEmpty(song.ID, initial.ID)
+	if song.Kind == "" {
+		song.Kind = initial.Kind
+	}
 	song.Name = firstNonEmpty(song.Name, initial.Name)
 	song.ArtistName = firstNonEmpty(song.ArtistName, initial.ArtistName)
 	if len(song.Artists) == 0 && len(initial.Artists) > 0 {

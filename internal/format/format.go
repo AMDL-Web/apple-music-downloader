@@ -117,6 +117,24 @@ func quality(codec string, bitDepth, sampleRate, bitrate int, long bool) string 
 		return "HE-AAC Binaural"
 	case "he-downmix":
 		return "HE-AAC Downmix"
+	case "h264", "avc":
+		if bitrate >= 1_000_000 {
+			return fmt.Sprintf("H.264 %s Mbps", Number(float64(bitrate)/1_000_000, 1))
+		}
+		if bitrate > 0 {
+			return fmt.Sprintf("H.264 %d", bitrate/1000)
+		}
+		return "H.264"
+	case "hevc", "h265":
+		if bitrate >= 1_000_000 {
+			return fmt.Sprintf("HEVC %s Mbps", Number(float64(bitrate)/1_000_000, 1))
+		}
+		if bitrate > 0 {
+			return fmt.Sprintf("HEVC %d", bitrate/1000)
+		}
+		return "HEVC"
+	case "m4v":
+		return "M4V"
 	default:
 		label = strings.ToUpper(codec)
 	}

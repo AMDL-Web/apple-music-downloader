@@ -22,6 +22,7 @@ import { FactRows } from './settings-facts.js';
 import { HooksPanel } from './settings-hooks.js';
 import { RulesPanel } from './settings-rules.js';
 import { MigrationsPanel, FlacMigrateInlinePrompt, migrationToolHash } from './settings-migrations.js';
+import { MusicVideoPanel } from './settings-drm.js';
 import { TOOL_FLAC, findTool, shouldShowFlacMigratePrompt } from '../lib/migrations.js';
 
 function mediaCDNHelp(status) {
@@ -377,6 +378,8 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
         <${LyricsRows} form=${form} base=${cfg.base} />`;
     case 'rules':
       return html`<${RulesPanel} rulesData=${st.rules && st.rules.data} offline=${offline} />`;
+    case 'music_video':
+      return html`<${MusicVideoPanel} fields=${fields} cfg=${cfg} form=${form} failed=${failed} offline=${offline} />`;
     case 'quality': {
       const flacTool = findTool(st.upgrades && st.upgrades.data, TOOL_FLAC);
       const showPrompt =

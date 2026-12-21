@@ -19,11 +19,12 @@ type browserPlayerPrefsPayload struct {
 	DeviceID         string                         `json:"device_id,omitempty"`
 	LyricDetail      string                         `json:"lyric_detail,omitempty"`
 	LyricSize        string                         `json:"lyric_size,omitempty"`
+	SubtitleOffsetMS int                            `json:"subtitle_offset_ms,omitempty"`
 	QualityMenu      string                         `json:"quality_menu,omitempty"`
 	Volume           *float64                       `json:"volume"`
 }
 
-func encodeBrowserPlayerPrefs(prefs playerstate.AudioPreferences, lyricDetail, lyricSize, qualityMenu string, volume float64) string {
+func encodeBrowserPlayerPrefs(prefs playerstate.AudioPreferences, lyricDetail, lyricSize string, subtitleOffsetMS int, qualityMenu string, volume float64) string {
 	p := prefs.Normalized()
 	volume = clampUnit(volume)
 	b, err := json.Marshal(browserPlayerPrefsPayload{
@@ -36,6 +37,7 @@ func encodeBrowserPlayerPrefs(prefs playerstate.AudioPreferences, lyricDetail, l
 		DeviceID:         p.DeviceID,
 		LyricDetail:      lyricDetail,
 		LyricSize:        mode.NormalizeLyricSize(lyricSize),
+		SubtitleOffsetMS: mode.NormalizeSubtitleOffsetMS(subtitleOffsetMS),
 		QualityMenu:      qualityMenu,
 		Volume:           &volume,
 	})
@@ -45,12 +47,12 @@ func encodeBrowserPlayerPrefs(prefs playerstate.AudioPreferences, lyricDetail, l
 	return string(b)
 }
 
-func decodeBrowserPlayerPrefs(raw string) (playerstate.AudioPreferences, string, string, string, float64, bool) {
+func decodeBrowserPlayerPrefs(raw string) (playerstate.AudioPreferences, string, string, int, string, float64, bool) {
 	p := browserPlayerPrefsPayload{
 		Spatial: playerstate.SpatialPreferences{Dynamics: true},
 	}
 	if err := json.Unmarshal([]byte(raw), &p); err != nil {
-		return playerstate.AudioPreferences{}, "", "", "", 0, false
+		return playerstate.AudioPreferences{}, "", "", 0, "", 0, false
 	}
 	prefs := playerstate.AudioPreferences{
 		SoundCheck:       p.SoundCheck,
@@ -69,7 +71,7 @@ func decodeBrowserPlayerPrefs(raw string) (playerstate.AudioPreferences, string,
 	if qm != "" {
 		qm = playerstate.EncodeQualityMenu(playerstate.NormalizeQualityMenu(qm))
 	}
-	return prefs, p.LyricDetail, mode.NormalizeLyricSize(p.LyricSize), qm, vol, true
+	return prefs, p.LyricDetail, mode.NormalizeLyricSize(p.LyricSize), mode.NormalizeSubtitleOffsetMS(p.SubtitleOffsetMS), qm, vol, true
 }
 
 func clampUnit(v float64) float64 {

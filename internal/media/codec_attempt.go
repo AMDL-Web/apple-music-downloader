@@ -47,6 +47,7 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	// Cleared so a client reading the snapshot mid-fallback never sees the
 	// previous codec's quality paired with the new codec's name; setItemQuality
 	// repopulates them once the new attempt's actual quality is known.
+	item.QualityLabel = ""
 	item.BitDepth, item.SampleRate, item.Bitrate = 0, 0, 0
 	item.ALACDamage = nil
 	item.CodecFallback = nil
@@ -166,6 +167,8 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	outCodec := firstNonEmpty(item.Codec, codec)
 	outCodecName := strings.ToUpper(outCodec)
 	item.CodecFallback = pendingFallback
+	item.QualityLabel = firstNonEmpty(item.QualityLabel, r.quality)
+	r.quality = firstNonEmpty(r.quality, item.QualityLabel)
 	switch {
 	case index > 0:
 		item.StatusMessage = fmt.Sprintf("Completed after fallback to %s", outCodecName)

@@ -527,6 +527,24 @@ func (m *Manager) hookRun(ctx context.Context, job domain.Job, items []domain.Jo
 		res.Name = p.Name
 		res.ArtworkURL = p.Artwork.URL
 		rollup, run.WantedAll = p.Rollup, true
+	case domain.ResourceMusicVideo:
+		mv, err := m.store.GetMusicVideo(ctx, job.ResourceID)
+		if err != nil {
+			return run
+		}
+		res.Name = mv.Name
+		res.ArtistName = mv.ArtistName
+		res.ArtistID = mv.ArtistID
+		res.ReleaseDate = mv.ReleaseDate
+		res.Genre = mv.Genre
+		res.ContentRating = mv.ContentRating
+		res.ArtworkURL = mv.Artwork.URL
+		rollup, run.WantedAll = mv.Rollup, true
+		if mv.ISRC != "" {
+			run.TrackMeta = map[string]hooks.TrackMeta{
+				mv.ID: {ISRC: mv.ISRC},
+			}
+		}
 	default:
 		return run
 	}

@@ -16,6 +16,7 @@ const Path = "/api/v1/rpc/player"
 // Service is implemented by both the backend and the typed remote client.
 type Service interface {
 	Resolve(context.Context, ResolveRequest) (ResolveResult, error)
+	ResolveVideo(context.Context, VideoResolveRequest) (VideoResolveResult, error)
 	Streams(context.Context, SongRequest) ([]stereo.Stream, error)
 	Lyrics(context.Context, LyricsRequest) ([]lyrics.ResolvedLine, error)
 	SongCredits(context.Context, string, string) (SongCredits, error)
@@ -29,13 +30,14 @@ type Service interface {
 type Method[P, R any] string
 
 const (
-	Resolve        Method[ResolveRequest, ResolveResult]        = "resolve"
-	Streams        Method[SongRequest, []stereo.Stream]         = "streams"
-	Lyrics         Method[LyricsRequest, []lyrics.ResolvedLine] = "lyrics"
-	Credits        Method[CatalogRequest, SongCredits]          = "credits"
-	Motion         Method[CatalogRequest, string]               = "motion"
-	RecordActivity Method[ActivityEvent, struct{}]              = "recordActivity"
-	RevokeActivity Method[struct{}, struct{}]                   = "revokeActivity"
+	Resolve        Method[ResolveRequest, ResolveResult]           = "resolve"
+	ResolveVideo   Method[VideoResolveRequest, VideoResolveResult] = "resolveVideo"
+	Streams        Method[SongRequest, []stereo.Stream]            = "streams"
+	Lyrics         Method[LyricsRequest, []lyrics.ResolvedLine]    = "lyrics"
+	Credits        Method[CatalogRequest, SongCredits]             = "credits"
+	Motion         Method[CatalogRequest, string]                  = "motion"
+	RecordActivity Method[ActivityEvent, struct{}]                 = "recordActivity"
+	RevokeActivity Method[struct{}, struct{}]                      = "revokeActivity"
 )
 
 type Request[P any] struct {
@@ -68,6 +70,10 @@ func (m Method[P, R]) call(ctx context.Context, c Client, params P) (R, error) {
 
 func (c Client) Resolve(ctx context.Context, req ResolveRequest) (ResolveResult, error) {
 	return Resolve.call(ctx, c, req)
+}
+
+func (c Client) ResolveVideo(ctx context.Context, req VideoResolveRequest) (VideoResolveResult, error) {
+	return ResolveVideo.call(ctx, c, req)
 }
 
 func (c Client) Streams(ctx context.Context, req SongRequest) ([]stereo.Stream, error) {

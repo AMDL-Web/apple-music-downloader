@@ -56,6 +56,19 @@ func newPlayerCalls() map[string]playerCall {
 		p.Storefront = sf
 		return s.player.Resolve(playerRequestContext(ctx, p.Ahead), p)
 	})
+	bindPlayer(calls, playerrpc.ResolveVideo, func(s *Server, ctx context.Context, p playerrpc.VideoResolveRequest) (playerrpc.VideoResolveResult, error) {
+		if !catalogIDPattern.MatchString(p.VideoID) {
+			return playerrpc.VideoResolveResult{}, webplayer.ErrInvalidSongID
+		}
+		sf, err := normalizeOptionalStorefront(p.Storefront)
+		if err != nil {
+			return playerrpc.VideoResolveResult{}, invalidPlayerParams{err}
+		}
+		p.Account = strings.TrimSpace(p.Account)
+		p.Storefront = sf
+		p.Quality = strings.TrimSpace(p.Quality)
+		return s.player.ResolveVideo(ctx, p)
+	})
 	bindPlayer(calls, playerrpc.Streams, func(s *Server, ctx context.Context, p playerrpc.SongRequest) ([]stereo.Stream, error) {
 		if !catalogIDPattern.MatchString(p.SongID) {
 			return nil, webplayer.ErrInvalidSongID

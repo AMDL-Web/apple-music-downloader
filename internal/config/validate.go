@@ -63,6 +63,37 @@ func normalizeCoverSizes(d *DownloadConfig) {
 	}
 }
 
+func normalizeMusicVideoOptions(d *DownloadConfig) {
+	q := strings.ToLower(strings.TrimSpace(d.MusicVideoQuality))
+	switch q {
+	case "", MusicVideoQualityBest, "4k":
+		d.MusicVideoQuality = MusicVideoQuality2160p
+	default:
+		d.MusicVideoQuality = q
+	}
+	c := strings.ToLower(strings.TrimSpace(d.MusicVideoCodec))
+	if c == "" {
+		d.MusicVideoCodec = MusicVideoCodecHEVC
+	} else {
+		d.MusicVideoCodec = c
+	}
+	dr := strings.ToLower(strings.TrimSpace(d.MusicVideoDynamicRange))
+	if dr == "" {
+		d.MusicVideoDynamicRange = MusicVideoRangeHDR
+	} else {
+		d.MusicVideoDynamicRange = dr
+	}
+	a := strings.ToLower(strings.TrimSpace(d.MusicVideoAudio))
+	if a == "" {
+		d.MusicVideoAudio = MusicVideoAudioAAC
+	} else {
+		d.MusicVideoAudio = a
+	}
+	for i, f := range d.MusicVideoSubtitleFiles {
+		d.MusicVideoSubtitleFiles[i] = strings.ToLower(strings.TrimSpace(f))
+	}
+}
+
 // formatSpecPattern finds "{Name:spec}" tokens in a path template. The path
 // builder (internal/media) applies ":02d" numeric padding and bounded date
 // layouts on {ReleaseDate} (YYYY, YY, MM, DD with -, ., _, or space
@@ -250,6 +281,7 @@ func (c Config) Validate() error {
 		{"download.library_path_format", c.Download.LibraryPathFormat},
 		{"download.playlist_path_format", c.Download.PlaylistPathFormat},
 		{"download.station_path_format", c.Download.StationPathFormat},
+		{"download.music_video_path_format", c.Download.MusicVideoPathFormat},
 	} {
 		if strings.TrimSpace(format.value) == "" {
 			return fmt.Errorf("%s cannot be empty", format.key)
@@ -305,6 +337,34 @@ func (c Config) Validate() error {
 	}
 	if c.Download.RadioDurationSeconds < 0 || c.Download.RadioDurationSeconds > 3600 {
 		return fmt.Errorf("download.radio_duration_seconds must be between 0 and 3600")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Download.MusicVideoQuality)) {
+	case "", MusicVideoQualityBest, MusicVideoQuality2160p, "4k", MusicVideoQuality1080p, MusicVideoQuality720p, MusicVideoQuality480p, MusicVideoQualitySD:
+	default:
+		return fmt.Errorf("download.music_video_quality must be 2160p, 1080p, 720p, 480p, or sd")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Download.MusicVideoCodec)) {
+	case "", MusicVideoCodecHEVC, MusicVideoCodecH264:
+	default:
+		return fmt.Errorf("download.music_video_codec must be hevc or h264")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Download.MusicVideoDynamicRange)) {
+	case "", MusicVideoRangeHDR, MusicVideoRangeDV, MusicVideoRangeSDR:
+	default:
+		return fmt.Errorf("download.music_video_dynamic_range must be hdr, dv, or sdr")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Download.MusicVideoAudio)) {
+	case "", MusicVideoAudioAAC, MusicVideoAudioAtmos, MusicVideoAudioAC3:
+	default:
+		return fmt.Errorf("download.music_video_audio must be aac, atmos, or ac3")
+	}
+	for i, format := range c.Download.MusicVideoSubtitleFiles {
+		if format != "srt" && format != "vtt" {
+			return fmt.Errorf("download.music_video_subtitle_files contains unsupported value %q; use srt or vtt", format)
+		}
+		if slices.Contains(c.Download.MusicVideoSubtitleFiles[:i], format) {
+			return fmt.Errorf("download.music_video_subtitle_files lists %q twice", format)
+		}
 	}
 	if _, ok := NormalizeCoverSize(c.Download.CoverSize); !ok {
 		return fmt.Errorf("download.cover_size must be %q or a positive pixel size (for example 5000 or 5000x5000)", CoverSizeOriginal)

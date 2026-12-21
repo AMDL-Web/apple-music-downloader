@@ -63,6 +63,8 @@ export function appleBulkButtonLabel(kind, q = '') {
       return 'Download all songs';
     case 'playlists':
       return 'Download all playlists';
+    case 'music-videos':
+      return 'Download all music videos';
     default:
       return 'Download all albums';
   }
@@ -75,6 +77,8 @@ export function appleBulkTitle(kind) {
       return 'Download songs from Apple Music';
     case 'playlists':
       return 'Download playlists from Apple Music';
+    case 'music-videos':
+      return 'Download music videos from Apple Music';
     default:
       return 'Download albums from Apple Music';
   }
@@ -82,7 +86,7 @@ export function appleBulkTitle(kind) {
 
 /** Pluralized item count for one Apple Music library kind. */
 export function appleKindCount(kind, n) {
-  const one = kind === 'songs' ? 'song' : kind === 'playlists' ? 'playlist' : 'album';
+  const one = kind === 'songs' ? 'song' : kind === 'playlists' ? 'playlist' : kind === 'music-videos' ? 'music video' : 'album';
   const many = `${one}s`;
   return plural(n, one, many);
 }

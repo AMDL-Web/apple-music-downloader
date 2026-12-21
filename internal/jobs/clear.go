@@ -256,7 +256,7 @@ func (m *Manager) ClearDownloads(ctx context.Context, scope ClearScope) (ClearDo
 	}
 
 	var refs []domain.ResourceRef
-	for _, kind := range []domain.ResourceKind{domain.ResourceAlbum, domain.ResourcePlaylist} {
+	for _, kind := range []domain.ResourceKind{domain.ResourceAlbum, domain.ResourcePlaylist, domain.ResourceMusicVideo} {
 		ids, err := m.store.ListRecordIDs(ctx, kind, filter)
 		if err != nil {
 			return out, err

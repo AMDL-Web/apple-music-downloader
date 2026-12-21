@@ -22,6 +22,7 @@ import (
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 )
 
 const qualityTestMediaPlaylist = `#EXTM3U
@@ -684,15 +685,153 @@ func TestQualityQueryCollectionUsesWebFastPathForNonHiResTracks(t *testing.T) {
 	}
 }
 
+func TestQualityQueryReportsMusicVideoTiers(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.MaxAttempts = 1
+	disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+		Title: "Night Run",
+		Assets: []amclassic.ClassicAsset{
+			{
+				Flavor:        "1080p",
+				URL:           "https://cdn.example/1080p.m4v",
+				FileSize:      120 << 20,
+				FileExtension: "m4v",
+				Kind:          "music-video",
+				Metadata:      map[string]any{"width": 1920, "height": 1080},
+				Sinfs:         []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+			},
+			{
+				Flavor:        "480p",
+				URL:           "https://cdn.example/480p.m4v",
+				FileSize:      45 << 20,
+				FileExtension: "m4v",
+				Kind:          "music-video",
+				Sinfs:         []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+			},
+		},
+	})
+	catalog := fakeMusicVideoCatalog{mv: applemusic.Song{ID: "1800448689", Name: "Night Run", ArtistName: "YOASOBI"}}
+	service := newTestQualityService(cfg, catalog, fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp})
+	res, err := service.QueryQuality(t.Context(), QualityRequest{URL: "https://music.apple.com/cn/music-video/night-run/1800448689"})
+	if err != nil {
+		t.Fatalf("QueryQuality(music-video): %v", err)
+	}
+	if res.Type != "music-video" || len(res.Tracks) != 1 || len(res.Tracks[0].Qualities) != 5 {
+		t.Fatalf("unexpected music-video quality result: %+v", res)
+	}
+	qs := res.Tracks[0].Qualities
+	if qs[0].ID != "2160p" || qs[0].Available {
+		t.Fatalf("2160p tier = %+v, want unavailable without HLS master", qs[0])
+	}
+	if qs[1].ID != "1080p" || !qs[1].Available || qs[1].FileSize != 120<<20 || qs[1].Resolution != "1920x1080" {
+		t.Fatalf("1080p tier = %+v", qs[1])
+	}
+	if qs[2].ID != "720p" || qs[2].Available || qs[2].Resolution != "" {
+		t.Fatalf("720p tier = %+v, want unavailable with empty resolution", qs[2])
+	}
+	if qs[3].ID != "480p" || !qs[3].Available || qs[3].FileSize != 45<<20 || qs[3].Resolution != "" {
+		t.Fatalf("480p tier = %+v, want empty resolution without authoritative metadata", qs[3])
+	}
+}
+
+func TestQualityQueryMusicVideoProbesHLS4KHDRDolbyVisionAndAtmos(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mv-master.m3u8" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(strings.Join([]string{
+			"#EXTM3U",
+			`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-atmos-2768",NAME="Dolby Atmos",CHANNELS="16/JOC",URI="atmos.m3u8"`,
+			`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-aac-256",NAME="AAC",CHANNELS="2",DEFAULT=YES,URI="aac.m3u8"`,
+			`#EXT-X-STREAM-INF:BANDWIDTH=24000000,RESOLUTION=3840x2160,CODECS="dvh1.05.06,ec-3",VIDEO-RANGE=PQ,AUDIO="audio-atmos-2768"`,
+			"4k-dv.m3u8",
+			`#EXT-X-STREAM-INF:BANDWIDTH=20000000,RESOLUTION=3840x2160,CODECS="hvc1.2.4.L150.B0,ec-3",VIDEO-RANGE=PQ,AUDIO="audio-atmos-2768"`,
+			"4k-hdr10.m3u8",
+			`#EXT-X-STREAM-INF:BANDWIDTH=9500000,RESOLUTION=1920x1080,CODECS="hvc1.1.6.L120.B0,mp4a.40.2",VIDEO-RANGE=SDR,AUDIO="audio-aac-256"`,
+			"1080p-hevc.m3u8",
+			`#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",VIDEO-RANGE=SDR,AUDIO="audio-aac-256"`,
+			"1080p-avc.m3u8",
+		}, "\n")))
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Download.MaxAttempts = 1
+	disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+		Title: "Neon Skyline",
+		Assets: []amclassic.ClassicAsset{
+			{
+				Flavor:        "1080p",
+				URL:           "https://cdn.example/1080p.m4v",
+				FileSize:      110 << 20,
+				FileExtension: "m4v",
+				Kind:          "music-video",
+				Metadata:      map[string]any{"width": 1920, "height": 1080},
+				Sinfs:         []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+			},
+			{
+				Flavor:        "hdmv",
+				URL:           "https://cdn.example/720p.m4v",
+				FileSize:      60 << 20,
+				FileExtension: "m4v",
+				Kind:          "music-video",
+				Metadata:      map[string]any{"width": 1280, "height": 720},
+				Sinfs:         []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+			},
+		},
+	})
+	catalog := fakeMusicVideoCatalog{mv: applemusic.Song{ID: "1802871614", Name: "Neon Skyline", ArtistName: "Artist"}}
+	service := newTestQualityService(cfg, catalog, fakeDownloaderWrapper{status: readyWrapper, classicDispatch: disp})
+	service.downloader.SetHTTPClient(srv.Client())
+	service.downloader.SetDRM(nil, &fakeDRMLiveProvider{masterURL: srv.URL + "/mv-master.m3u8", hc: srv.Client()})
+
+	res, err := service.QueryQuality(t.Context(), QualityRequest{URL: "https://music.apple.com/jp/music-video/neon-skyline/1802871614"})
+	if err != nil {
+		t.Fatalf("QueryQuality(HLS+Classic MV): %v", err)
+	}
+	if len(res.Tracks) != 1 || len(res.Tracks[0].Qualities) != 5 {
+		t.Fatalf("unexpected tracks/qualities: %+v", res)
+	}
+	qs := res.Tracks[0].Qualities
+
+	// 4K tier carries Dolby Vision, HDR10, HEVC, Dolby Atmos, 3840x2160, 16ch.
+	q4k := qs[0]
+	if q4k.ID != "2160p" || !q4k.Available || q4k.Codec != "hevc" || q4k.CodecID != "dvh1.05.06" || q4k.Resolution != "3840x2160" || q4k.Channels != 16 || q4k.Bitrate != 24000000 {
+		t.Fatalf("2160p tier = %+v", q4k)
+	}
+	for _, want := range []string{"3840x2160", "Dolby Vision", "HDR10", "HEVC", "Dolby Atmos", "24000 kbps"} {
+		if !strings.Contains(q4k.Description, want) {
+			t.Errorf("2160p description %q missing %q", q4k.Description, want)
+		}
+	}
+
+	// 1080p merges HLS HEVC+H.264 with Classic FileSize.
+	q1080 := qs[1]
+	if q1080.ID != "1080p" || !q1080.Available || q1080.Codec != "hevc" || q1080.FileSize != 110<<20 {
+		t.Fatalf("1080p merged tier = %+v", q1080)
+	}
+	for _, want := range []string{"SDR", "HEVC", "H.264", "Dolby Atmos"} {
+		if !strings.Contains(q1080.Description, want) {
+			t.Errorf("1080p description %q missing %q", q1080.Description, want)
+		}
+	}
+
+	// 720p falls back cleanly to Classic-only asset.
+	q720 := qs[2]
+	if q720.ID != "720p" || !q720.Available || q720.FileSize != 60<<20 || q720.Resolution != "1280x720" {
+		t.Fatalf("720p classic-only tier = %+v", q720)
+	}
+}
+
 func TestQualityQueryRejectsUnsupportedAndEmptyCollections(t *testing.T) {
 	t.Parallel()
 	catalog := newCollectionQualityCatalog("https://example.invalid", nil)
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
 	service := newTestQualityService(cfg, catalog, fakeDownloaderWrapper{status: readyWrapper})
-	if _, err := service.QueryQuality(context.Background(), QualityRequest{URL: "https://music.apple.com/cn/music-video/example/mv.1"}); err == nil || !strings.Contains(err.Error(), "not implemented") {
-		t.Fatalf("music-video error = %v", err)
-	}
 	catalog.albums["empty"] = applemusic.Collection{ID: "empty"}
 	if _, err := service.QueryQuality(context.Background(), QualityRequest{URL: "https://music.apple.com/cn/album/example/empty"}); err == nil || !strings.Contains(err.Error(), "no downloadable songs") {
 		t.Fatalf("empty album error = %v", err)

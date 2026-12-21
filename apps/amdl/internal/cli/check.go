@@ -24,7 +24,7 @@ func libraryCheckCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 	timeout := fs.Duration("timeout", 10*time.Minute, "how long --wait waits, as a duration such as 90s or 20m (default 10m); 0 only looks once")
 	return func(e *env, args []string) error {
 		if len(args) > 0 {
-			return usageErr("usage: amdl library check [--kind albums|playlists --id <id>] [--force] [--wait]")
+			return usageErr("usage: amdl library check [--kind albums|playlists|music-videos --id <id>] [--force] [--wait]")
 		}
 		req, err := op.Build(values)
 		if err != nil {

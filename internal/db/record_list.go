@@ -38,9 +38,12 @@ const (
 // slot is ever retried: the picker plans only those tracks.
 func waitingSlotSQL(kind domain.ResourceKind) string {
 	listed := `EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = w.owner_id AND t.song_id = w.song_id AND t.wanted = 1 AND t.availability = 'available')`
-	if kind == domain.ResourcePlaylist {
+	switch kind {
+	case domain.ResourcePlaylist:
 		listed = `EXISTS (SELECT 1 FROM playlist_tracks t WHERE t.playlist_id = w.owner_id AND t.song_id = w.song_id
 			AND t.removed_at IS NULL AND t.availability = 'available')`
+	case domain.ResourceMusicVideo:
+		listed = `EXISTS (SELECT 1 FROM music_videos m WHERE m.id = w.owner_id AND m.id = w.song_id)`
 	}
 	return `w.owner_kind = '` + string(kind) + `' AND w.audio_state = 'failed' AND w.next_attempt_at > ? AND ` + listed
 }
@@ -115,6 +118,11 @@ func (s *Store) ListPlaylists(ctx context.Context, f RecordFilter) ([]RecordList
 	return listRecords(ctx, s, domain.ResourcePlaylist, playlistColumns, f, scanPlaylist)
 }
 
+// ListMusicVideos is ListAlbums for music-video records.
+func (s *Store) ListMusicVideos(ctx context.Context, f RecordFilter) ([]RecordListItem[domain.MusicVideo], int, error) {
+	return listRecords(ctx, s, domain.ResourceMusicVideo, musicVideoColumns, f, scanMusicVideo)
+}
+
 // ListRecordIDs returns only the ids of records of kind matching f, skipping
 // COUNT(*), ActiveJobID/ActivityAt subqueries and JSON artwork/override decoding.
 func (s *Store) ListRecordIDs(ctx context.Context, kind domain.ResourceKind, f RecordFilter) ([]string, error) {
@@ -170,10 +178,15 @@ func listRecords[T any](ctx context.Context, s *Store, kind domain.ResourceKind,
 	if err != nil {
 		return nil, 0, err
 	}
-	query := `SELECT ` + qualifyColumns("r.", columns) + `,
+	projection, from := qualifyColumns("r.", columns), table+" r"
+	if kind == domain.ResourceMusicVideo {
+		projection += videoFileColumns
+		from += videoFileJoin
+	}
+	query := `SELECT ` + projection + `,
 		COALESCE((SELECT j.id FROM runs j WHERE j.resource_kind = '` + string(kind) + `' AND j.resource_id = r.id AND j.status IN ('queued','running') LIMIT 1), ''),
 		` + activitySQL(kind) + ` AS activity_at
-		FROM ` + table + ` r` + where + ` ORDER BY ` + order
+		FROM ` + from + where + ` ORDER BY ` + order
 	if f.Limit > 0 {
 		query += ` LIMIT ? OFFSET ?`
 		args = append(args, f.Limit, f.Offset)
@@ -246,7 +259,7 @@ func recordWhere(kind domain.ResourceKind, f RecordFilter) (string, []any, error
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		like := "%" + escapeLike(q) + "%"
-		if kind == domain.ResourceAlbum {
+		if kind == domain.ResourceAlbum || kind == domain.ResourceMusicVideo {
 			conds = append(conds, `(r.name LIKE ? ESCAPE '\' OR r.artist_name LIKE ? ESCAPE '\' OR r.id = ?)`)
 		} else {
 			conds = append(conds, `(r.name LIKE ? ESCAPE '\' OR r.curator_name LIKE ? ESCAPE '\' OR r.id = ?)`)
@@ -363,13 +376,17 @@ func recordMarks(ctx context.Context, q rowsQueryer, kind domain.ResourceKind, i
 	if kind == domain.ResourceAlbum {
 		withheld, wantedAll = `r.withheld_count`, `r.wanted_all`
 	}
+	var extra, join string
+	if kind == domain.ResourceMusicVideo {
+		extra, join = videoFileColumns, videoFileJoin
+	}
 	args := make([]any, 0, len(ids))
 	for _, id := range ids {
 		args = append(args, id)
 	}
 	rows, err := q.QueryContext(ctx, `SELECT r.id, r.state, r.tracks_done, r.tracks_wanted, `+withheld+`, `+wantedAll+`, r.paused,
 		COALESCE((SELECT j.id FROM runs j WHERE j.resource_kind = '`+string(kind)+`' AND j.resource_id = r.id AND j.status IN ('queued','running') LIMIT 1), '')
-		FROM `+table+` r WHERE r.id IN (`+placeholders(len(ids))+`)`, args...)
+		`+extra+` FROM `+table+` r`+join+` WHERE r.id IN (`+placeholders(len(ids))+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -377,9 +394,15 @@ func recordMarks(ctx context.Context, q rowsQueryer, kind domain.ResourceKind, i
 	for rows.Next() {
 		m := domain.ResourceMark{Kind: kind}
 		var state string
-		if err := rows.Scan(&m.ID, &state, &m.TracksDone, &m.TracksWanted, &m.WithheldCount, &m.WantedAll, &m.Paused, &m.ActiveJobID); err != nil {
+		dest := []any{&m.ID, &state, &m.TracksDone, &m.TracksWanted, &m.WithheldCount, &m.WantedAll, &m.Paused, &m.ActiveJobID}
+		var file videoFileRow
+		if kind == domain.ResourceMusicVideo {
+			dest = append(dest, &file.codec, &file.quality, &file.size, &file.run)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
+		m.File = file.spec()
 		m.State = domain.RecordState(state)
 		out[m.ID] = m
 	}

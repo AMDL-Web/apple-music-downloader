@@ -357,6 +357,9 @@ func (a *App) screenBackdrop(k *Tokens, s Screen) widgets.Backdrop {
 func (a *App) screenPalette(s Screen) Palette {
 	switch s {
 	case ScreenAlbum:
+		if a.isStandaloneVideoPage() {
+			return Palette{}
+		}
 		return a.pagePalette()
 	case ScreenHome:
 		return a.homePalette()
@@ -1079,30 +1082,29 @@ func (a *App) queueScreen(_ bool) {
 	// it from Queued to Running shows crisp artwork on frame 0 with no blank
 	// placeholder flash.
 	var nextCoverRel func()
-	var nextCoverURL string
+	type artRequest struct {
+		url string
+		px  int
+	}
 	ui.OnCleanup(func() {
 		if nextCoverRel != nil {
 			nextCoverRel()
 			nextCoverRel = nil
 		}
 	})
-	ui.Watch(func() string {
+	ui.Watch(func() artRequest {
 		_ = a.sig.revJobStatus.Get()
 		if q := s.Queued(); len(q) > 0 {
-			return q[0].ArtworkURL
+			return artRequest{q[0].ArtworkURL, int(queueCoverWidth(heroCover, q[0]) * 2)}
 		}
-		return ""
-	}, func(u, _ string) {
-		if u == nextCoverURL {
-			return
-		}
-		nextCoverURL = u
+		return artRequest{}
+	}, func(req, _ artRequest) {
 		if nextCoverRel != nil {
 			nextCoverRel()
 			nextCoverRel = nil
 		}
-		if u != "" {
-			_, nextCoverRel = a.holdArt(u, heroCover*2)
+		if req.url != "" {
+			_, nextCoverRel = a.holdArt(req.url, req.px)
 		}
 	})
 
@@ -1962,7 +1964,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 						if cnt := a.jobCount(j); cnt != "" && cnt != "—" {
 							parts = append(parts, cnt)
 						}
-						if note, _ := rowNote(j, a.jobQualityText(j), true); note != "" {
+						if note, _ := a.jobNote(j, true); note != "" {
 							parts = append(parts, note)
 						}
 						return strings.Join(parts, " · ")
@@ -1970,7 +1972,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 					metaCol := func() style.Color {
 						_ = a.sig.revJobStatus.Get()
 						j := curJob()
-						if _, col := rowNote(j, a.jobQualityText(j), true); j.Status == domain.JobFailed {
+						if _, col := a.jobNote(j, true); j.Status == domain.JobFailed {
 							return col
 						}
 						return adaptiveInk.Muted
@@ -2025,7 +2027,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 				}).Style(stRowTitle)
 				a.rowSubFn(func() string {
 					_ = a.sig.revJobStatus.Get()
-					return a.jobSubtitle(curJob())
+					return a.liveJobSubtitle(curJob())
 				}, func() string {
 					_ = a.sig.revJobStatus.Get()
 					_ = a.sig.revServer.Get()
@@ -2064,7 +2066,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 				noteMemo := ui.NewMemo(func() notePair {
 					_ = a.sig.revJobStatus.Get()
 					j := curJob()
-					note, col := rowNote(j, a.jobQualityText(j), compact())
+					note, col := a.jobNote(j, compact())
 					return notePair{text: note, col: col}
 				})
 				ui.Row().Children(func() {
@@ -2118,9 +2120,32 @@ func rowCount(j *store.Job) string {
 	return s
 }
 
-// rowNote is what the row says of j under its bar: why it failed, or its
+// The drag preview and the in-flow row must use the same live duration.
+func (a *App) liveJobSubtitle(j *store.Job) string {
+	if j.IsMusicVideo() {
+		_ = a.jobRev(j.ID)
+		_ = a.sig.revQueue.Get()
+		_ = a.recordRev(domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: j.ResourceID})
+	}
+	return a.jobSubtitle(j)
+}
+
+// jobNote is what the row says of j under its bar: why it failed, or its
 // quality. A queued job's wait is said by its pill, or here in a compact
 // row, which has none.
+func (a *App) jobNote(j *store.Job, compact bool) (string, style.Color) {
+	if j.IsMusicVideo() {
+		_ = a.jobRev(j.ID)
+		if j.Status == domain.JobRunning && compact {
+			return videoStage(j), adaptiveInk.Muted
+		}
+		if j.Status == domain.JobCompleted {
+			return a.videoFileText(a.videoRecord(j), j), adaptiveInk.Muted
+		}
+	}
+	return rowNote(j, a.jobQualityText(j), compact)
+}
+
 func rowNote(j *store.Job, quality string, compact bool) (string, style.Color) {
 	switch j.Status {
 	case domain.JobQueued:

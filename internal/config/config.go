@@ -32,6 +32,7 @@ func (c Config) Clone() Config {
 	c.Download.MotionCoverFiles = slices.Clone(c.Download.MotionCoverFiles)
 	c.Download.LyricsFiles = slices.Clone(c.Download.LyricsFiles)
 	c.Download.LyricsExtras = slices.Clone(c.Download.LyricsExtras)
+	c.Download.MusicVideoSubtitleFiles = slices.Clone(c.Download.MusicVideoSubtitleFiles)
 	return c
 }
 
@@ -191,6 +192,7 @@ type DownloadConfig struct {
 	LibraryPathFormat    string   `yaml:"library_path_format" json:"library_path_format"`
 	PlaylistPathFormat   string   `yaml:"playlist_path_format" json:"playlist_path_format"`
 	StationPathFormat    string   `yaml:"station_path_format" json:"station_path_format"`
+	MusicVideoPathFormat string   `yaml:"music_video_path_format" json:"music_video_path_format"`
 	DiscFolderFormat     string   `yaml:"disc_folder_format" json:"disc_folder_format"`
 	DisabledTags         []string `yaml:"disabled_tags" json:"disabled_tags"`
 	ArtistSeparator      string   `yaml:"artist_separator" json:"artist_separator"`
@@ -251,6 +253,31 @@ type DownloadConfig struct {
 	// RadioDurationSeconds bounds how many seconds of audio a live radio
 	// station recording captures (1..3600). Default: 30.
 	RadioDurationSeconds int `yaml:"radio_duration_seconds" json:"radio_duration_seconds"`
+	// MusicVideoQuality caps the maximum resolution tier for music video
+	// downloads: "2160p" (4K, requires an enabled PlayReady SL3000 or
+	// Widevine L1 credential; legacy alias "best" / "4k"), "1080p", "720p",
+	// "480p", or "sd". Default: "2160p".
+	MusicVideoQuality string `yaml:"music_video_quality" json:"music_video_quality"`
+	// MusicVideoCodec selects preferred video codec when external DRM
+	// credentials unlock HLS music videos: "hevc" (default) or "h264".
+	// Without external credentials, built-in Classic downloads are H.264 only.
+	MusicVideoCodec string `yaml:"music_video_codec" json:"music_video_codec"`
+	// MusicVideoDynamicRange selects preferred dynamic range for HEVC HLS
+	// music videos: "hdr" (default, prefers HDR10/HLG and avoids Dolby Vision
+	// Profile 5), "dv" (prefers Dolby Vision), or "sdr" (SDR only).
+	MusicVideoDynamicRange string `yaml:"music_video_dynamic_range" json:"music_video_dynamic_range"`
+	// MusicVideoAudio selects the audio track muxed with HLS music videos:
+	// "aac" (default stereo AAC), "atmos" (Dolby Atmos E-AC-3), or "ac3"
+	// (Dolby Digital AC-3). Built-in Classic downloads always use stereo AAC.
+	MusicVideoAudio string `yaml:"music_video_audio" json:"music_video_audio"`
+	// MusicVideoEmbedSubtitles embeds decoded captions/subtitles as a standard
+	// 3GPP/QuickTime soft-subtitle (tx3g) track inside downloaded music videos
+	// when captions or subtitles are available. Default: true.
+	MusicVideoEmbedSubtitles bool `yaml:"music_video_embed_subtitles" json:"music_video_embed_subtitles"`
+	// MusicVideoSubtitleFiles selects optional sidecar subtitle formats written
+	// alongside downloaded music videos: any combination of "srt" and "vtt".
+	// Empty disables sidecar subtitle files.
+	MusicVideoSubtitleFiles []string `yaml:"music_video_subtitle_files" json:"music_video_subtitle_files"`
 }
 
 // EffectiveEmbedCoverSize returns the resolution used for embedded track
@@ -307,6 +334,25 @@ const (
 	// ReplayGainAlbum writes track and album ReplayGain 2.0 tags for stereo
 	// album downloads (and track tags for non-album downloads).
 	ReplayGainAlbum = "album"
+
+	// Music video quality tiers accepted by download.music_video_quality.
+	MusicVideoQualityBest  = "best"
+	MusicVideoQuality2160p = "2160p"
+	MusicVideoQuality1080p = "1080p"
+	MusicVideoQuality720p  = "720p"
+	MusicVideoQuality480p  = "480p"
+	MusicVideoQualitySD    = "sd"
+
+	MusicVideoCodecHEVC = "hevc"
+	MusicVideoCodecH264 = "h264"
+
+	MusicVideoRangeHDR = "hdr"
+	MusicVideoRangeDV  = "dv"
+	MusicVideoRangeSDR = "sdr"
+
+	MusicVideoAudioAAC   = "aac"
+	MusicVideoAudioAtmos = "atmos"
+	MusicVideoAudioAC3   = "ac3"
 )
 
 const (
@@ -383,6 +429,7 @@ func Default() Config {
 			LibraryPathFormat:       "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}",
 			PlaylistPathFormat:      "playlists/{PlaylistName}/{SongNumber:02d}. {SongName}",
 			StationPathFormat:       "stations/{StationName}/{SongNumber:02d}. {SongName}",
+			MusicVideoPathFormat:    "music-videos/{ArtistName}/{SongName}",
 			DiscFolderFormat:        "",
 			ArtistSeparator:         "",
 			TempDir:                 "data/tmp", CoverSize: "5000x5000", CoverFormat: "jpg",
@@ -394,11 +441,17 @@ func Default() Config {
 			LyricsFileTiming: "", LyricsFileExtras: "",
 			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24,
 			LosslessFormat: LosslessFormatALAC, FLACCompressionLevel: DefaultFLACCompressionLevel,
-			CheckIntegrity:       true,
-			ALACEscapeRepair:     ALACEscapeRepairEndOnly,
-			ReplayGain:           ReplayGainOff,
-			MediaCDNIP:           "",
-			RadioDurationSeconds: 30,
+			CheckIntegrity:           true,
+			ALACEscapeRepair:         ALACEscapeRepairEndOnly,
+			ReplayGain:               ReplayGainOff,
+			MediaCDNIP:               "",
+			RadioDurationSeconds:     30,
+			MusicVideoQuality:        MusicVideoQuality2160p,
+			MusicVideoCodec:          MusicVideoCodecHEVC,
+			MusicVideoDynamicRange:   MusicVideoRangeHDR,
+			MusicVideoAudio:          MusicVideoAudioAAC,
+			MusicVideoEmbedSubtitles: true,
+			MusicVideoSubtitleFiles:  []string{},
 		},
 		Simulate: SimulateConfig{Enabled: false, MinSpeedKBps: 512, MaxSpeedKBps: 4096},
 		// Off by default: this is the one feature that creates download jobs

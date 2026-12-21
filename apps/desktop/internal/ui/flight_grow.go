@@ -305,12 +305,22 @@ func (a *App) growSurface(sideWidth func() float32, page func() float32, tc *tit
 				b.Flat = a.FlatBackdrop
 				return b
 			})
-			ui.Column().Key("content").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Children(func() {
-				a.titleBar(sideWidth, func() bool { return true }, tc)
-				ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			ui.Box().Key("content").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Children(func() {
+				bar := c.TitleBar()
+				ui.Box().Style(
+					style.Position(style.Absolute),
+					style.Top(func() style.Length {
+						if a.isStandaloneVideoScreen() {
+							return style.Px(0)
+						}
+						return style.Px(max(52, bar.Get().Height))
+					}),
+					style.Left(0), style.Right(0), style.Bottom(0),
+				).Children(func() {
 					ui.Column().Key(screenLayer(ScreenAlbum)).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).
 						Children(func() { a.albumScreen(ui.Untrack(page)) })
 				})
+				a.titleBar(sideWidth, func() bool { return true }, tc)
 			})
 		})
 	})

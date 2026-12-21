@@ -18,6 +18,7 @@ type eventItem struct {
 	FileSize               int64  `json:"file_size"`
 	Error                  string `json:"error"`
 	Codec                  string `json:"codec"`
+	Quality                string `json:"quality"`
 	BitDepth               int    `json:"bit_depth"`
 	Rate                   int    `json:"sample_rate"`
 	PatchedPackets         int    `json:"patched_packets"`
@@ -47,7 +48,9 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		_ = json.Unmarshal(e.Payload, &it) // a payload without these fields names no track
 	}
 	track := locales.ActivityATrack()
-	if it.Index > 0 {
+	if j.IsMusicVideo() {
+		track = locales.MediaKind("Music-video")
+	} else if it.Index > 0 {
 		track = locales.ActivityTrackNum(it.Index)
 	}
 	detail := func(s string) string {
@@ -66,7 +69,7 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		return locales.ActivityRecoveredAfterRestart(), ActivityInfo, true
 	case domain.EventResolvedInput:
 		var dj domain.Job
-		if json.Unmarshal(e.Payload, &dj) == nil && dj.TotalItems > 0 {
+		if json.Unmarshal(e.Payload, &dj) == nil && dj.TotalItems > 0 && !j.IsMusicVideo() && dj.Type != "music-video" {
 			return locales.ActivityFoundTracks(dj.TotalItems), ActivityInfo, true
 		}
 		return locales.ActivityLinkResolved(), ActivityInfo, true
@@ -99,6 +102,12 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 	case domain.EventItemFailed:
 		return locales.ActivityTrackFailed(track) + detail(FriendlyDownloadError(firstNonEmpty(it.Error, e.Message))), ActivityFailed, true
 	case domain.EventCodecSelected:
+		if j.IsMusicVideo() {
+			if it.Quality == "" {
+				return "", 0, false
+			}
+			return locales.VideoQuality() + " · " + it.Quality, ActivityInfo, true
+		}
 		if q := format.Quality(it.Codec, it.BitDepth, it.Rate, 0); q != "" && it.Index == 1 {
 			return locales.ActivityPickedQuality(q), ActivityInfo, true
 		}

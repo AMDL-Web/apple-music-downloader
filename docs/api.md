@@ -1300,7 +1300,8 @@ reply. An unavailable player returns `503 feature_unavailable`.
 
 | Method | Parameters | Result |
 | --- | --- | --- |
-| `resolve` | `song_id`, optional `slot`, `level`, `policy`, `atmos`, `ahead`, `refresh` | Playback manifest and rendition metadata |
+| `resolve` | `song_id`, optional `account`, `storefront`, `slot`, `level`, `policy`, `atmos`, `ahead`, `refresh` | Playback manifest and rendition metadata |
+| `resolveVideo` | `video_id`, optional `account`, `storefront`, `quality`, `preview`, `enhanced`, `avc_only`, `aac_only`, `discover_only` | Direct CDN enhanced HLS (`hls.video`/`hls.audio`), Classic MP4, or preview playback plan (explicit `2160p` never falls back to Classic; do not cache or log) |
 | `streams` | `song_id` | Array of playable renditions |
 | `lyrics` | `song_id`, optional `lang`, `ahead` | Array of resolved lines, local sidecars first |
 | `credits` | `song_id`, optional `storefront` | Artist and album links |

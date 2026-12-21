@@ -673,7 +673,7 @@ func (a *App) queueDragGhost() {
 				a.rowSubFn(func() string {
 					_ = a.sig.revJobStatus.Get()
 					_ = a.sig.revQueueDrag.Get()
-					return a.jobSubtitle(curJob())
+					return a.liveJobSubtitle(curJob())
 				}, func() string {
 					_ = a.sig.revJobStatus.Get()
 					_ = a.sig.revQueueDrag.Get()
@@ -713,13 +713,13 @@ func (a *App) queueDragGhost() {
 						_ = a.sig.revJobStatus.Get()
 						_ = a.sig.revQueueDrag.Get()
 						j := curJob()
-						note, _ := rowNote(j, a.jobQualityText(j), isCompact())
+						note, _ := a.jobNote(j, isCompact())
 						return note
 					}, 11).Style(style.TextColor(func() style.Color {
 						_ = a.sig.revJobStatus.Get()
 						_ = a.sig.revQueueDrag.Get()
 						j := curJob()
-						_, col := rowNote(j, a.jobQualityText(j), isCompact())
+						_, col := a.jobNote(j, isCompact())
 						return col
 					}), style.Ellipsis("…"))
 				})

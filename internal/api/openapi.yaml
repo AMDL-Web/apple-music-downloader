@@ -467,6 +467,164 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/drm/credentials:
+    get:
+      tags: [Configuration]
+      summary: List imported PlayReady and Widevine credentials and unlocked MV capabilities
+      operationId: listDRMCredentials
+      responses:
+        '200':
+          description: Ordered DRM credential pool and derived capabilities.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DRMSnapshot'
+        '503':
+          description: DRM credential store unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags: [Configuration]
+      summary: Import a PlayReady (.prd) or Widevine (.wvd) device credential
+      operationId: importDRMCredential
+      parameters:
+        - name: filename
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: verify
+          in: query
+          required: false
+          schema:
+            type: boolean
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Imported credential metadata and validation result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DRMCredential'
+        '400':
+          description: Invalid or unsupported credential file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Duplicate credential or maximum pool capacity reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Uploaded credential exceeds 256 KiB size limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/drm/credentials/order:
+    put:
+      tags: [Configuration]
+      summary: Set enabled DRM credentials in priority order
+      operationId: reorderDRMCredentials
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DRMOrderRequest'
+      responses:
+        '200':
+          description: Updated ordered DRM credential pool.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DRMSnapshot'
+        '404':
+          description: Referenced credential was not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/drm/credentials/verify:
+    post:
+      tags: [Configuration]
+      summary: Run read-only Apple Music live verification against all stored credentials
+      operationId: verifyAllDRMCredentials
+      responses:
+        '200':
+          description: Updated credential pool snapshot after verification.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DRMSnapshot'
+  /api/v1/drm/credentials/{id}/verify:
+    post:
+      tags: [Configuration]
+      summary: Run read-only Apple Music live verification against one credential
+      operationId: verifyDRMCredential
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Updated credential validation result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DRMCredential'
+        '404':
+          description: Credential not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/drm/credentials/{id}:
+    delete:
+      tags: [Configuration]
+      summary: Remove a stored DRM credential and delete its private key file
+      operationId: deleteDRMCredential
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Credential removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string}
+        '404':
+          description: Credential not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/system/upgrades:
     get:
       tags: [System]
@@ -1939,7 +2097,7 @@ paths:
           description: Which part of the library to list.
           schema:
             type: string
-            enum: [albums, songs, playlists, artists]
+            enum: [albums, songs, playlists, artists, music-videos]
         - name: sort
           in: query
           description: >-
@@ -2517,9 +2675,9 @@ paths:
         not read individual media playlists, does not verify media segments, and
         never enters the encrypted media transfer. The region check requires an
         active Apple Music account (or configured remote wrapper) to be ready
-        and the URL's storefront to be among the served regions. music-video is not supported.
-        Without Enhanced HLS, aac is unavailable but he and aac-classic may
-        still be offered. Apple answering 404 for the link's id, or for a track's,
+        and the URL's storefront to be among the served regions. Without Enhanced
+        HLS, aac is unavailable for songs, while he and aac-classic may still be
+        offered. Apple answering 404 for the link's id, or for a track's,
         is 404 catalog_not_found; any other failure after the url field is
         present, including a URL the backend cannot parse, is 502 upstream_error.
       operationId: queryQuality
@@ -2727,13 +2885,13 @@ paths:
           in: query
           description: >-
             The groups to search; repeat the parameter or separate values with
-            commas. Default all four. Groups are returned in the order songs,
-            albums, playlists, artists whatever the order given.
+            commas. Default all five. Groups are returned in the order songs,
+            albums, playlists, artists, music_videos whatever the order given.
           schema:
             type: array
             items:
               type: string
-              enum: [songs, albums, playlists, artists]
+              enum: [songs, albums, playlists, artists, music-videos]
           style: form
           explode: true
         - $ref: '#/components/parameters/BrowseStorefront'
@@ -2819,7 +2977,7 @@ paths:
             excluding appears_on), albums, singles, live, compilations or appears_on.
           schema:
             type: string
-            enum: [all, albums, singles, live, compilations, appears_on, raw]
+            enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
             default: all
         - name: limit
           in: query
@@ -3173,6 +3331,58 @@ paths:
       responses:
         '200':
           description: The record, its songs by position (removed ones included) and each one's slots.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordDetail'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '500':
+          $ref: '#/components/responses/StoreError'
+  /api/v1/library/music-videos:
+    get:
+      tags: [Library]
+      summary: List music-video records
+      description: As GET /api/v1/library/albums, for catalog music videos.
+      operationId: listLibraryMusicVideos
+      parameters:
+        - $ref: '#/components/parameters/RecordState'
+        - $ref: '#/components/parameters/RecordFlag'
+        - $ref: '#/components/parameters/RecordSource'
+        - $ref: '#/components/parameters/RecordQuery'
+        - $ref: '#/components/parameters/RecordSort'
+        - $ref: '#/components/parameters/RecordLimit'
+        - $ref: '#/components/parameters/BrowseOffset'
+      responses:
+        '200':
+          description: One page of music-video records.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MusicVideoResource'
+                  total: {type: integer, description: Records that match the filters.}
+                  limit: {type: integer}
+                  offset: {type: integer}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/StoreError'
+  /api/v1/library/music-videos/{id}:
+    get:
+      tags: [Library]
+      summary: Get a music-video record with its file slot
+      operationId: getLibraryMusicVideo
+      parameters:
+        - $ref: '#/components/parameters/RecordID'
+      responses:
+        '200':
+          description: The music-video record and its file slot.
           content:
             application/json:
               schema:
@@ -3623,12 +3833,12 @@ paths:
           in: query
           description: >-
             Filter by job type; repeat the parameter or separate values with commas.
-            Allowed values: song, album, playlist, artist, station.
+            Allowed values: song, album, playlist, artist, station, music-video.
           schema:
             type: array
             items:
               type: string
-              enum: [song, album, playlist, artist, station]
+              enum: [song, album, playlist, artist, station, music-video]
           style: form
           explode: true
         - name: resource_kind
@@ -3640,7 +3850,7 @@ paths:
             them beside the records.
           schema:
             type: string
-            enum: [album, playlist, none]
+            enum: [album, playlist, music-video, none]
         - name: resource_id
           in: query
           description: Only runs of the record with this catalog id.
@@ -4358,10 +4568,10 @@ components:
       name: kind
       in: path
       required: true
-      description: albums or playlists; another value answers 404 resource_not_found.
+      description: albums, playlists or music-videos; another value answers 404 resource_not_found.
       schema:
         type: string
-        enum: [albums, playlists]
+        enum: [albums, playlists, music-videos]
     RecordID:
       name: id
       in: path
@@ -4692,6 +4902,8 @@ components:
         - main_not_done
         - quality_present
         - check_running
+        - drm_credential_duplicate
+        - drm_credential_limit_reached
         - request_too_large
         - invalid_overrides
         - config_key_not_mutable
@@ -5366,7 +5578,7 @@ components:
           description: An empty array means the entry matches every job type.
           items:
             type: string
-            enum: [song, album, playlist, artist, station]
+            enum: [song, album, playlist, artist, station, music-video]
         skip_empty:
           type: boolean
           description: When true, job_finished runs with zero completed items (all tracks skipped) do not trigger this hook.
@@ -5438,7 +5650,7 @@ components:
           description: An empty array matches every job type.
           items:
             type: string
-            enum: [song, album, playlist, artist, station]
+            enum: [song, album, playlist, artist, station, music-video]
         skip_empty:
           type: boolean
           description: When true, job_finished runs with zero completed items do not trigger this hook.
@@ -6697,7 +6909,7 @@ components:
             each of its runs, so they apply after a retry or a restart recovery.
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, raw]
+          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
           default: all
           description: >-
             An artist link's releases by Apple Music native shelf: all (the four
@@ -6734,6 +6946,18 @@ components:
           type: integer
           minimum: 0
           maximum: 8
+        music_video_quality:
+          type: string
+          enum: [2160p, 1080p, 720p, 480p, sd]
+        music_video_codec:
+          type: string
+          enum: [hevc, h264]
+        music_video_dynamic_range:
+          type: string
+          enum: [hdr, dv, sdr]
+        music_video_audio:
+          type: string
+          enum: [aac, atmos, ac3]
     RuntimeConfig:
       type: object
       description: >-
@@ -6914,6 +7138,7 @@ components:
                 "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}".
             playlist_path_format: {type: string}
             station_path_format: {type: string}
+            music_video_path_format: {type: string}
             disc_folder_format:
               type: string
               description: >-
@@ -7083,6 +7308,44 @@ components:
               description: >-
                 Seconds of audio captured when downloading a live Apple Music radio
                 station. 0 defaults to 30 seconds; maximum is 3600 seconds.
+            music_video_quality:
+              type: string
+              enum: [2160p, 1080p, 720p, 480p, sd]
+              description: >-
+                Maximum resolution tier for music video downloads. 2160p (4K) requires
+                an enabled PlayReady SL3000 or Widevine L1 credential.
+            music_video_codec:
+              type: string
+              enum: [hevc, h264]
+              description: >-
+                Preferred video codec when external DRM credentials unlock HLS music
+                videos. Without external credentials, built-in Classic uses H.264.
+            music_video_dynamic_range:
+              type: string
+              enum: [hdr, dv, sdr]
+              description: >-
+                Preferred dynamic range for HEVC HLS music videos (hdr prefers
+                HDR10/HLG over Dolby Vision Profile 5; dv prefers Dolby Vision;
+                sdr restricts to standard dynamic range).
+            music_video_audio:
+              type: string
+              enum: [aac, atmos, ac3]
+              description: >-
+                Preferred audio track muxed into HLS music videos (aac stereo,
+                atmos Dolby Atmos E-AC-3, or ac3 Dolby Digital).
+            music_video_embed_subtitles:
+              type: boolean
+              description: >-
+                Embed decoded closed captions or subtitles as a standard tx3g
+                soft-subtitle track inside downloaded music videos when available.
+            music_video_subtitle_files:
+              type: array
+              items:
+                type: string
+                enum: [srt, vtt]
+              description: >-
+                Optional sidecar subtitle file formats (srt, vtt) written alongside
+                downloaded music videos. Empty disables sidecar files.
             check_integrity: {type: boolean}
             alac_escape_repair:
               type: string
@@ -7316,6 +7579,7 @@ components:
             songs: {type: integer}
             playlists: {type: integer}
             artists: {type: integer}
+            music-videos: {type: integer}
     AppleLibrarySyncProgress:
       type: object
       description: The sync under way; absent from AppleLibraryAccountStatus when none runs.
@@ -7386,7 +7650,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [albums, songs, playlists, artists]
+          enum: [albums, songs, playlists, artists, music-videos]
         items:
           type: array
           items:
@@ -7465,7 +7729,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [albums, songs, playlists]
+          enum: [albums, songs, playlists, music-videos]
           description: Which cached Apple library kind to scan and enqueue.
         account:
           type: string
@@ -7484,7 +7748,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [albums, songs, playlists]
+          enum: [albums, songs, playlists, music-videos]
         account:
           type: string
         q:
@@ -7914,7 +8178,6 @@ components:
       enum:
         - invalid_url
         - invalid_configuration
-        - unsupported_input
         - catalog_not_found
         - decryptor_unavailable
         - duplicate_in_request
@@ -7965,7 +8228,7 @@ components:
       properties:
         id:
           type: string
-          enum: [aac, aac-classic, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, alac, ec3, ac3]
+          enum: [aac, aac-classic, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, alac, ec3, ac3, 1080p, 720p, 480p, sd]
         label: {type: string}
         available:
           type: boolean
@@ -7984,6 +8247,13 @@ components:
         bitrate:
           type: integer
           description: bits per second.
+        resolution:
+          type: string
+          description: Video dimensions (e.g. 1920x1080) for music-video quality tiers.
+        file_size:
+          type: integer
+          format: int64
+          description: Advertised asset size in bytes when known (e.g. Classic music videos).
         description: {type: string}
     QualityTrack:
       type: object
@@ -7993,9 +8263,9 @@ components:
           $ref: '#/components/schemas/QualitySong'
         qualities:
           type: array
-          description: Every quality slot in the backend's fixed codec order, including entries with available=false.
-          minItems: 6
-          maxItems: 6
+          description: Every quality slot in the backend's fixed codec or video tier order, including entries with available=false.
+          minItems: 4
+          maxItems: 16
           items:
             $ref: '#/components/schemas/QualityOption'
     QualityResponse:
@@ -8007,7 +8277,7 @@ components:
         storefront: {type: string}
         type:
           type: string
-          enum: [song, album, playlist, artist, station]
+          enum: [song, album, playlist, artist, station, music-video]
         adam_id:
           type: string
           description: Parsed Adam ID of the input song or collection.
@@ -8044,7 +8314,7 @@ components:
         type:
           type: string
           enum: [song, album, playlist, artist, station, music-video]
-          description: music-video only appears in details.link; the backend does not download music videos.
+          description: Resource type parsed from the Apple Music link.
         storefront:
           type: string
           description: Two-letter storefront from the link path.
@@ -8080,7 +8350,7 @@ components:
           properties:
             type:
               type: string
-              enum: [song, album, playlist, artist, station]
+              enum: [song, album, playlist, artist, station, music-video]
             title:
               type: string
               description: Song, album, playlist, station or artist name.
@@ -8179,6 +8449,8 @@ components:
           $ref: '#/components/schemas/SearchPlaylistGroup'
         artists:
           $ref: '#/components/schemas/SearchArtistGroup'
+        music_videos:
+          $ref: '#/components/schemas/SearchMusicVideoGroup'
     SearchSongGroup:
       type: object
       required: [items]
@@ -8227,6 +8499,34 @@ components:
         next_offset:
           type: integer
           description: The offset of the next page; absent on the last page.
+    SearchMusicVideoGroup:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchMusicVideo'
+          description: The page's hits; empty when there are none.
+        next_offset:
+          type: integer
+          description: The offset of the next page; absent on the last page.
+    SearchMusicVideo:
+      allOf:
+        - $ref: '#/components/schemas/SearchHit'
+        - type: object
+          properties:
+            type:
+              type: string
+              enum: [music-video]
+            artist_name: {type: string}
+            artist_id: {type: string}
+            album_name: {type: string}
+            album_id: {type: string}
+            release_date: {type: string}
+            genre: {type: string}
+            duration_ms: {type: integer}
+            content_rating: {type: string}
     SearchHit:
       type: object
       required: [id, type, name, url]
@@ -8240,7 +8540,7 @@ components:
           description: Apple Music catalog id.
         type:
           type: string
-          enum: [song, album, playlist, artist]
+          enum: [song, album, playlist, artist, music-video]
         name:
           type: string
         url:
@@ -8336,7 +8636,7 @@ components:
               $ref: '#/components/schemas/AudioTraits'
             release_kind:
               type: string
-              enum: [albums, singles, live, compilations, appears_on]
+              enum: [albums, singles, live, compilations, appears_on, music_videos]
               description: Native Apple Music artist shelf this release belongs to, when read from an artist view.
     SearchPlaylist:
       allOf:
@@ -8374,7 +8674,7 @@ components:
       properties:
         id:
           type: string
-          enum: [albums, singles, live, compilations, appears_on]
+          enum: [albums, singles, live, compilations, appears_on, music_videos]
         label:
           type: string
         count:
@@ -8391,7 +8691,7 @@ components:
           $ref: '#/components/schemas/SearchArtist'
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, raw]
+          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
         primary_total:
           type: integer
           minimum: 0
@@ -8564,7 +8864,11 @@ components:
       properties:
         id:
           type: string
-          description: Apple Music catalog id of the song, the adam_id of its job item.
+          description: Apple Music catalog id of the song or embedded music video, the adam_id of its job item.
+        kind:
+          type: string
+          enum: [song, music-video]
+          description: Track media kind when not a regular song (set to music-video for embedded album/playlist videos).
         url:
           type: string
           description: A /song/ link that downloads exactly this song when submitted, as on a song search hit.
@@ -8613,7 +8917,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [album, playlist]
+          enum: [album, playlist, music-video]
         id:
           type: string
           description: The catalog id, without a storefront.
@@ -8641,6 +8945,14 @@ components:
         given_up waits for a reset; unavailable is not offered (the codec, or
         the account storefront) and never retried; missing is a done file a
         disk check did not find.
+    VideoFileSpec:
+      type: object
+      description: Recorded specifications of the completed main video file, absent for pending, missing or failed copies.
+      properties:
+        last_job_id: {type: string}
+        codec: {type: string}
+        quality_label: {type: string}
+        file_size: {type: integer, format: int64}
     ResourceMark:
       type: object
       required: [kind, id, state, tracks_done, tracks_wanted, withheld_count, wanted_all, paused]
@@ -8648,9 +8960,11 @@ components:
         The record holding a catalog object, as search hits, lookups and the
         album page mark it; read from the records, never from the disk.
       properties:
+        file:
+          $ref: '#/components/schemas/VideoFileSpec'
         kind:
           type: string
-          enum: [album, playlist]
+          enum: [album, playlist, music-video]
         id: {type: string}
         state:
           $ref: '#/components/schemas/RecordState'
@@ -8812,6 +9126,50 @@ components:
               type: string
               format: date-time
               description: As the album record's.
+    MusicVideoResource:
+      description: A catalog music-video record.
+      allOf:
+        - $ref: '#/components/schemas/RecordRollup'
+        - type: object
+          required: [id, name, artist_name, artwork, catalog_state, paused, priority, added_at, updated_at, activity_at]
+          properties:
+            id: {type: string}
+            file:
+              $ref: '#/components/schemas/VideoFileSpec'
+            name: {type: string}
+            artist_name: {type: string}
+            artist_id: {type: string}
+            artist_url: {type: string}
+            album_name: {type: string}
+            album_id: {type: string}
+            release_date: {type: string}
+            genre: {type: string}
+            duration_ms: {type: integer}
+            isrc: {type: string}
+            content_rating: {type: string}
+            artwork:
+              $ref: '#/components/schemas/Artwork'
+            resolved_at: {type: string, format: date-time}
+            storefront_read: {type: string}
+            pinned_storefront:
+              type: string
+              description: As the album record's.
+            catalog_state:
+              type: string
+              enum: [ok, not_in_storefront, gone]
+            paused: {type: boolean}
+            priority: {type: integer, enum: [1, 2]}
+            overrides:
+              $ref: '#/components/schemas/DownloadOverrides'
+            added_at: {type: string, format: date-time}
+            refreshed_at: {type: string, format: date-time}
+            completed_at: {type: string, format: date-time}
+            updated_at: {type: string, format: date-time}
+            active_job_id: {type: string}
+            activity_at:
+              type: string
+              format: date-time
+              description: As the album record's.
     FileSlot:
       type: object
       required: [slot, audio_state, failures]
@@ -8847,9 +9205,12 @@ components:
     RecordTrack:
       type: object
       required: [song_id, name, has_lyrics, wanted, availability, files]
-      description: A track of an album record, or a song of a playlist record (position, album_name, removed_at).
+      description: A track of an album record, a song of a playlist record (position, album_name, removed_at), or the single item of a music-video record.
       properties:
         song_id: {type: string}
+        kind:
+          type: string
+          enum: [song, music-video]
         disc_number: {type: integer}
         track_number: {type: integer}
         song_number: {type: integer, description: "The {SongNumber} its file is named with."}
@@ -8857,6 +9218,7 @@ components:
         name: {type: string}
         artist_name: {type: string}
         album_name: {type: string}
+        artwork_url: {type: string, description: "Track or embedded music-video artwork URL template."}
         duration_ms: {type: integer}
         has_lyrics: {type: boolean}
         wanted: {type: boolean, description: Counts toward the record and is downloaded.}
@@ -8870,13 +9232,14 @@ components:
             $ref: '#/components/schemas/FileSlot'
     RecordDetail:
       description: >-
-        A record (AlbumResource or PlaylistResource fields) with why it exists,
-        whether it is in the Apple library, when a check last covered it, and
-        its tracks.
+        A record (AlbumResource, PlaylistResource or MusicVideoResource fields)
+        with why it exists, whether it is in the Apple library, when a check
+        last covered it, and its tracks.
       allOf:
         - oneOf:
             - $ref: '#/components/schemas/AlbumResource'
             - $ref: '#/components/schemas/PlaylistResource'
+            - $ref: '#/components/schemas/MusicVideoResource'
         - type: object
           required: [sources, tracks]
           properties:
@@ -8913,7 +9276,7 @@ components:
         paused: {type: boolean, description: Becomes paused records (the 1.x import).}
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, raw]
+          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
           description: An artist add's albums.
         overrides:
           $ref: '#/components/schemas/DownloadOverrides'
@@ -8955,11 +9318,13 @@ components:
             store error).
     LibrarySummary:
       type: object
-      required: [albums, playlists, pending, check]
+      required: [albums, playlists, music_videos, pending, check]
       properties:
         albums:
           $ref: '#/components/schemas/RecordCounts'
         playlists:
+          $ref: '#/components/schemas/RecordCounts'
+        music_videos:
           $ref: '#/components/schemas/RecordCounts'
         pending:
           type: object
@@ -9016,7 +9381,7 @@ components:
           description: Each run the add queues starts next (priority 0).
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, raw]
+          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
           default: all
           description: >-
             An artist link's releases: all of them, albums (the full-length
@@ -9090,8 +9455,8 @@ components:
           description: With audio, only slots in these states; by default the states the filter's flags name.
         kind:
           type: string
-          enum: [albums, playlists]
-          description: Only records of this kind; both when absent.
+          enum: [albums, playlists, music-videos]
+          description: Only records of this kind; all when absent.
         filter:
           type: object
           additionalProperties: false
@@ -9117,7 +9482,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [albums, playlists]
+          enum: [albums, playlists, music-videos]
           description: With id, check one record.
         id:
           type: string
@@ -9135,7 +9500,7 @@ components:
           type: string
         type:
           type: string
-          enum: [song, album, playlist, artist, station]
+          enum: [song, album, playlist, artist, station, music-video]
         storefront:
           type: string
         title:
@@ -9544,6 +9909,12 @@ components:
         progress:
           $ref: '#/components/schemas/ItemProgress'
         codec: {type: string}
+        quality_label:
+          type: string
+          description: >-
+            Human-readable quality or resolution tier landed by this run item
+            (for example 24-bit/96 kHz, 256Kbps, 2160p, or 1080p). Absent
+            until the item completes.
         bit_depth:
           type: integer
           description: >-
@@ -9642,7 +10013,7 @@ components:
         total: {type: integer, minimum: 0}
     StateDomain:
       type: string
-      enum: [accounts, config, wrapper, library_sync, hooks, rules, stats, logs, system, upgrades, themes]
+      enum: [accounts, config, wrapper, library_sync, hooks, rules, stats, logs, system, upgrades, themes, drm]
       description: >-
         Control-plane state domain invalidated by a state_invalidated beacon on
         GET /downloads/events.
@@ -9684,7 +10055,7 @@ components:
           description: Present only for download_deleted; the id of the deleted job.
         resource_kind:
           type: string
-          enum: [album, playlist]
+          enum: [album, playlist, music-video]
           description: Present only for resource_updated and resource_deleted.
         resource_id:
           type: string
@@ -9694,6 +10065,7 @@ components:
           oneOf:
             - $ref: '#/components/schemas/AlbumResource'
             - $ref: '#/components/schemas/PlaylistResource'
+            - $ref: '#/components/schemas/MusicVideoResource'
         check:
           $ref: '#/components/schemas/CheckRun'
           description: Present only for check_updated.
@@ -10302,6 +10674,10 @@ components:
             params: {$ref: '#/components/schemas/PlayerResolveRequest'}
         - additionalProperties: false
           properties:
+            method: {const: resolveVideo}
+            params: {$ref: '#/components/schemas/PlayerVideoResolveRequest'}
+        - additionalProperties: false
+          properties:
             method: {const: streams}
             params: {$ref: '#/components/schemas/PlayerSongRequest'}
         - additionalProperties: false
@@ -10332,6 +10708,10 @@ components:
           properties:
             method: {const: resolve}
             result: {$ref: '#/components/schemas/PlayerResolveResponse'}
+        - additionalProperties: false
+          properties:
+            method: {const: resolveVideo}
+            result: {$ref: '#/components/schemas/PlayerVideoResolveResponse'}
         - additionalProperties: false
           properties:
             method: {const: streams}
@@ -10532,6 +10912,203 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PlayerKeyMaterial'
+    PlayerVideoResolveRequest:
+      type: object
+      additionalProperties: false
+      required: [video_id]
+      properties:
+        video_id:
+          type: string
+          pattern: '^[0-9]+$'
+        account:
+          type: string
+        storefront:
+          type: string
+        quality:
+          type: string
+          description: "best (default), 2160p (4k), 1080p, 720p or 480p."
+        stream_id:
+          type: string
+          description: Optional exact raw stream identifier returned in streams[].id (e.g. hls:<uri> or classic:<flavor>).
+        audio_group:
+          type: string
+          description: Optional HLS audio GROUP-ID returned in audio_tracks[].group_id.
+        preview:
+          type: boolean
+          description: Request only the official preview, bypassing both full playback paths.
+        enhanced:
+          type: boolean
+          description: Opt in to independent HLS video and audio tracks.
+        avc_only:
+          type: boolean
+          description: Limit enhanced playback to AVC video.
+        aac_only:
+          type: boolean
+          description: Limit enhanced playback to AAC audio.
+        discover_only:
+          type: boolean
+          description: Discover available tiers without preparing media renditions or track keys.
+    PlayerVideoPiece:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+        range:
+          $ref: '#/components/schemas/PlayerByteRange'
+        duration:
+          type: number
+          description: Seconds, omitted on initialization segments.
+    PlayerVideoRendition:
+      type: object
+      required: [codec, init, segments]
+      properties:
+        codec:
+          type: string
+        key:
+          type: string
+          format: byte
+        iv:
+          type: string
+          format: byte
+        init:
+          $ref: '#/components/schemas/PlayerVideoPiece'
+        segments:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerVideoPiece'
+    PlayerVideoTrackKey:
+      type: object
+      required: [track, key, iv]
+      properties:
+        track:
+          type: string
+        key:
+          type: string
+        iv:
+          type: string
+    PlayerVideoStreamOption:
+      type: object
+      required: [id, protocol, label]
+      properties:
+        id:
+          type: string
+        protocol:
+          type: string
+        label:
+          type: string
+        quality:
+          type: string
+        width:
+          type: integer
+        height:
+          type: integer
+        frame_rate:
+          type: number
+        video_codec:
+          type: string
+        audio_codec:
+          type: string
+        video_range:
+          type: string
+        bandwidth:
+          type: integer
+        hdcp:
+          type: string
+        allowed_cpc:
+          type: string
+        drm:
+          type: string
+    PlayerVideoAudioOption:
+      type: object
+      required: [group_id, label]
+      properties:
+        group_id:
+          type: string
+        label:
+          type: string
+        spec:
+          type: string
+        codec:
+          type: string
+        channels:
+          type: string
+        bitrate:
+          type: integer
+    PlayerVideoSubtitleOption:
+      type: object
+      required: [id, name, kind]
+      properties:
+        id:
+          type: string
+        language:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+        forced:
+          type: boolean
+        uri:
+          type: string
+    PlayerVideoResolveResponse:
+      type: object
+      required: [protocol]
+      properties:
+        protocol:
+          type: string
+          enum: [hls, classic, preview]
+        hls:
+          type: object
+          description: Present instead of media_url for enhanced HLS.
+          required: [video, audio, bandwidth]
+          properties:
+            video:
+              $ref: '#/components/schemas/PlayerVideoRendition'
+            audio:
+              $ref: '#/components/schemas/PlayerVideoRendition'
+            bandwidth:
+              type: integer
+        flavor:
+          type: string
+        quality:
+          type: string
+        stream_id:
+          type: string
+        audio_group:
+          type: string
+        codec:
+          type: string
+        duration_ms:
+          type: integer
+          format: int64
+        media_url:
+          type: string
+        file_size:
+          type: integer
+          format: int64
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerVideoTrackKey'
+        preview_url:
+          type: string
+        available:
+          type: array
+          items:
+            type: string
+        streams:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerVideoStreamOption'
+        audio_tracks:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerVideoAudioOption'
+        subtitles:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerVideoSubtitleOption'
     ThemeColors:
       type: object
       required: [ground, surface, fg, muted, accent]
@@ -10621,3 +11198,64 @@ components:
         bytes:
           type: integer
           format: int64
+    DRMOrderRequest:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          items: {type: string}
+    DRMCapabilities:
+      type: object
+      required: [has_enabled, can_4k, can_playready_4k, can_widevine_4k, enabled_count, total_count]
+      properties:
+        has_enabled: {type: boolean}
+        can_4k: {type: boolean}
+        can_playready_4k: {type: boolean}
+        can_widevine_4k: {type: boolean}
+        enabled_count: {type: integer}
+        total_count: {type: integer}
+    DRMCredential:
+      type: object
+      required: [id, kind, enabled, name, security_level, fingerprint, status, imported_at]
+      properties:
+        id: {type: string}
+        kind:
+          type: string
+          enum: [playready, widevine]
+        enabled: {type: boolean}
+        name: {type: string}
+        file_name: {type: string}
+        security_level: {type: string}
+        system_id: {type: integer}
+        manufacturer: {type: string}
+        model_name: {type: string}
+        provider_id: {type: string}
+        cert_chain_depth: {type: integer}
+        chain_verified: {type: boolean}
+        expires_at: {type: string}
+        fingerprint: {type: string}
+        status:
+          type: string
+          enum: [local_ok, verified, rejected, error]
+        max_quality: {type: string}
+        verified_at: {type: string}
+        verify_incomplete:
+          type: boolean
+          description: No suitable storefront sample was available. The previous conclusive assessment is retained.
+        verify_latency_ms: {type: integer, format: int64}
+        verify_detail: {type: string}
+        verify_error: {type: string}
+        verify_error_code: {type: string}
+        imported_at: {type: string}
+    DRMSnapshot:
+      type: object
+      required: [max_credentials, credentials, capabilities]
+      properties:
+        max_credentials: {type: integer}
+        credentials:
+          type: array
+          items:
+            $ref: '#/components/schemas/DRMCredential'
+        capabilities:
+          $ref: '#/components/schemas/DRMCapabilities'

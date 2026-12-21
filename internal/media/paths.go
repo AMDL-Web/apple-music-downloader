@@ -36,11 +36,11 @@ func outputCodecAndExt(cfg config.DownloadConfig, streamCodec string) (outCodec,
 	return streamCodec, ".m4a"
 }
 
-// stripAudioExt strips a trailing ".m4a" or ".flac" extension (case-insensitive)
-// from path.
+// stripAudioExt strips a trailing ".m4a", ".flac", or ".m4v" extension
+// (case-insensitive) from path.
 func stripAudioExt(path string) string {
 	ext := filepath.Ext(path)
-	if strings.EqualFold(ext, ".m4a") || strings.EqualFold(ext, ".flac") {
+	if strings.EqualFold(ext, ".m4a") || strings.EqualFold(ext, ".flac") || strings.EqualFold(ext, ".m4v") {
 		return path[:len(path)-len(ext)]
 	}
 	return path
@@ -95,6 +95,10 @@ func outputPathWithRulesAndAlbumCount(cfg config.Config, rules *outputrule.Pipel
 		song = applyOutputToSongForPathsWithAlbumCount(rules, song, albumTrackCount)
 	}
 	outCodec, ext := outputCodecAndExt(cfg.Download, codec)
+	if collectionType == applemusic.TypeVideo || song.IsMusicVideo() {
+		outCodec = codec
+		ext = ".m4v"
+	}
 	ctx := pathTemplateContext{
 		song:            song,
 		collectionIndex: collectionIndex,
@@ -131,6 +135,8 @@ func pathPattern(cfg config.Config, collectionType applemusic.URLType) string {
 		return cfg.Download.PlaylistPathFormat
 	case applemusic.TypeStation:
 		return cfg.Download.StationPathFormat
+	case applemusic.TypeVideo:
+		return cfg.Download.MusicVideoPathFormat
 	default:
 		return cfg.Download.LibraryPathFormat
 	}
@@ -139,7 +145,7 @@ func pathPattern(cfg config.Config, collectionType applemusic.URLType) string {
 // inLibrary reports whether collectionType's tracks land in the library
 // (download.library_path_format) rather than in a collection's own folder.
 func inLibrary(collectionType applemusic.URLType) bool {
-	return collectionType != applemusic.TypePlaylist && collectionType != applemusic.TypeStation
+	return collectionType != applemusic.TypePlaylist && collectionType != applemusic.TypeStation && collectionType != applemusic.TypeVideo
 }
 
 func formatPattern(pattern string, ctx pathTemplateContext) string {
@@ -160,8 +166,12 @@ func (ctx pathTemplateContext) values() pathformat.Values {
 
 // qualityLabel is the {Quality} value of an enhanced codec: "24-bit/96 kHz"
 // (integer kHz) when the manifest names a bit depth and sample rate, else
-// "256Kbps" from the bandwidth. The strings end up in output paths.
+// "256Kbps" from the bandwidth. For Classic video assets it returns the video
+// quality tier label (e.g. "1080p", "720p"). The strings end up in output paths.
 func qualityLabel(info selectedMediaInfo) string {
+	if info.Classic != nil && info.Classic.qualityLabel != "" {
+		return info.Classic.qualityLabel
+	}
 	if info.BitDepth > 0 && info.SampleRate > 0 {
 		return fmt.Sprintf("%d-bit/%d kHz", info.BitDepth, info.SampleRate/1000)
 	}

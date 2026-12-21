@@ -168,6 +168,10 @@ func (m *Manager) submitOne(ctx context.Context, url, key string, valid Validati
 		if result, ok := m.addLibraryPlaylist(ctx, url, valid.ID, overrides, now); ok {
 			return result
 		}
+	case string(domain.ResourceMusicVideo):
+		return addResult(url, domain.ResourceMusicVideo, valid.ID)(m.addMusicVideo(ctx, db.MusicVideoAdd{
+			ID: valid.ID, Source: domain.SourceManual, Overrides: overrides, Paused: &resume, Storefront: pin, Now: now,
+		}))
 	}
 	if queueFull {
 		return m.duplicateOrFull(ctx, url, key)
@@ -224,6 +228,26 @@ func (m *Manager) addPlaylist(ctx context.Context, add db.PlaylistAdd) (AddOutco
 		return "", domain.Job{}, err
 	}
 	return m.afterAddLocked(ctx, domain.ResourcePlaylist, add.ID, domain.TriggerManual, add.Now)
+}
+
+// addMusicVideo stores a catalog music-video add and queues its run when needed.
+func (m *Manager) addMusicVideo(ctx context.Context, add db.MusicVideoAdd) (AddOutcome, domain.Job, error) {
+	changed := false
+	defer func() {
+		if changed {
+			m.recordChanged(ctx, domain.ResourceMusicVideo, add.ID)
+		}
+	}()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.store.AddMusicVideo(ctx, add); err != nil {
+		return "", domain.Job{}, err
+	}
+	changed = true
+	if err := m.rearmLocked(ctx, domain.ResourceMusicVideo, add.ID, nil, add.Now); err != nil {
+		return "", domain.Job{}, err
+	}
+	return m.afterAddLocked(ctx, domain.ResourceMusicVideo, add.ID, domain.TriggerManual, add.Now)
 }
 
 // addLibraryPlaylist adds the songs of a playlist without a catalog id one

@@ -50,6 +50,18 @@ func PlayerNoLyrics() string {
 func PlayerLocal() string {
 	return pickLang("Downloaded", "已下载", "已下載", "ダウンロード済み")
 }
+func PlayerPreview() string {
+	return pickLang("Preview", "预览", "預覽", "プレビュー")
+}
+func PlayerPiP() string {
+	return pickLang("Picture in Picture", "画中画", "子母畫面", "ピクチャ・イン・ピクチャ")
+}
+func PlayerVideoQuality() string {
+	return pickLang("Video Quality", "视频画质", "影片畫質", "画質")
+}
+func PlayerVideoUnavailable() string {
+	return pickLang("Source unavailable", "片源不可用", "片源無法使用", "再生元を利用できません")
+}
 func PlayerOnline() string { return pickLang("Streaming", "在线", "線上", "ストリーミング") }
 func PlayerFailed() string {
 	return pickLang("Can’t play this track", "无法播放此曲", "無法播放這首歌", "この曲を再生できません")
@@ -344,6 +356,12 @@ func PlayerCacheHelp() string {
 }
 func PlayerCacheError() string {
 	return pickLang("Couldn’t access the cache. Try again.", "无法读写缓存，请重试。", "無法存取快取，請再試一次。", "キャッシュにアクセスできません。もう一度お試しください。")
+}
+func PlayerFullscreen() string {
+	return pickLang("Fullscreen", "全屏", "全螢幕", "フルスクリーン")
+}
+func PlayerExitFullscreen() string {
+	return pickLang("Exit fullscreen", "退出全屏", "結束全螢幕", "フルスクリーンを終了")
 }
 func PlayerNotchTitle() string {
 	return pickLang("Notch Player", "刘海播放器", "劉海播放器", "ノッチプレーヤー")

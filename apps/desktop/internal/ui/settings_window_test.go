@@ -364,7 +364,7 @@ func TestSettingsOpenPartiallyBuiltSection(t *testing.T) {
 	defer tt.Close()
 	a.GoSettings("")
 	tt.Frame()
-	for i := 0; i < 18 && !a.set.secEls["files"].Valid(); i++ {
+	for i := 0; i < 18 && !a.set.secEls["music_video"].Valid(); i++ {
 		tt.Frame()
 	}
 	section := a.set.secEls["quality"]

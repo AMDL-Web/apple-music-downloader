@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -162,6 +163,10 @@ type rowSubKey struct {
 
 // jobSubtitle is rowSubtitle, made once for what it says.
 func (a *App) jobSubtitle(j *store.Job) string {
+	if j.IsMusicVideo() {
+		r := a.Store.Queue.Find(domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: j.ResourceID})
+		return videoFacts(j.ArtistName, "MV", a.videoDuration(r, j))
+	}
 	k := rowSubKey{by: j.By(), typ: j.Type, title: j.Title}
 	if j.Status == domain.JobCompleted && j.FinishedAt != nil {
 		k.finished = *j.FinishedAt
@@ -182,6 +187,12 @@ type rowCountKey struct {
 
 // jobCount is rowCount, made once for what it says.
 func (a *App) jobCount(j *store.Job) string {
+	if j.IsMusicVideo() {
+		if j.Status == domain.JobRunning {
+			return strconv.Itoa(j.Percent()) + "%"
+		}
+		return ""
+	}
 	k := rowCountKey{total: j.TotalItems, done: j.Done(), running: j.Status == domain.JobRunning}
 	if k.running {
 		k.percent = j.Percent()

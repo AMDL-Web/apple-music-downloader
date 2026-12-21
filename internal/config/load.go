@@ -286,6 +286,7 @@ func decodeCleaned(path string, raw []byte) (Config, error) {
 	}
 	cfg.Download.QualityPriority = normalizeLegacyQualityPriority(cfg.Download.QualityPriority)
 	normalizeCoverSizes(&cfg.Download)
+	normalizeMusicVideoOptions(&cfg.Download)
 	return cfg, nil
 }
 

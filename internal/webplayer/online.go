@@ -57,6 +57,7 @@ func (s *onlineSource) revokeOwnerLocked(id string) {
 }
 
 func (s *Service) recheckAccount() {
+	s.video.clear()
 	if s.cfg.Pool == nil {
 		return
 	}

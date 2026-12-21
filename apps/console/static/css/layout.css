@@ -177,12 +177,6 @@
   --job-prog: 0px;
 }
 
-/* In the Queue, a job with no progress bar states its status next to the
-   time, not at the far end of an empty column. */
-.page-queue .job-row[data-progress="off"] .job-status {
-  justify-self: end;
-}
-
 .job-row:hover {
   background: var(--bg-hover);
 }

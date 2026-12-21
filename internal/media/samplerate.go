@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
@@ -31,6 +33,50 @@ func probeMP4AudioInfo(path string) (ammp4.AudioStreamInfo, error) {
 		return ammp4.AudioStreamInfo{}, err
 	}
 	return ammp4.ProbeAudioInfo(f, stat.Size())
+}
+
+func probeMP4VideoInfo(path string) (ammp4.VideoStreamInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return ammp4.VideoStreamInfo{}, err
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return ammp4.VideoStreamInfo{}, err
+	}
+	return ammp4.ProbeVideoInfo(f, stat.Size())
+}
+
+func normalizeVideoCodecTag(tag string) string {
+	switch strings.ToLower(strings.TrimSpace(tag)) {
+	case "avc1", "avc3":
+		return "h264"
+	case "hvc1", "hev1", "dvh1", "dvhe":
+		return "hevc"
+	default:
+		if s := strings.ToLower(strings.TrimSpace(tag)); s != "" {
+			return s
+		}
+		return "m4v"
+	}
+}
+
+func videoQualityFromDimensions(width, height int) string {
+	switch {
+	case height >= 2000 || width >= 3200:
+		return "2160p"
+	case height >= 1000 || width >= 1600:
+		return "1080p"
+	case height >= 680 || width >= 1100:
+		return "720p"
+	case height >= 440 || width >= 700:
+		return "480p"
+	case height > 0:
+		return "sd"
+	default:
+		return ""
+	}
 }
 
 // readSampleRate is the sample rate in Hz that the audio sample entry of the
@@ -80,6 +126,23 @@ func readAdoptedAudioInfo(path string) adoptedAudioInfo {
 			return info
 		}
 		return adoptedAudioInfo{}
+	}
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == ".m4v" || ext == ".mp4" {
+		if vinfo, err := probeMP4VideoInfo(path); err == nil && vinfo.Codec != "" {
+			out := adoptedAudioInfo{
+				entry:   strings.ToLower(strings.TrimSpace(vinfo.Codec)),
+				codec:   normalizeVideoCodecTag(vinfo.Codec),
+				quality: videoQualityFromDimensions(vinfo.Width, vinfo.Height),
+			}
+			if ainfo, aerr := probeMP4AudioInfo(path); aerr == nil && ainfo.SampleRate > 0 {
+				out.sampleRate = ainfo.SampleRate
+			}
+			return out
+		}
+		if ext == ".m4v" {
+			return adoptedAudioInfo{codec: "m4v"}
+		}
 	}
 	info, err := probeMP4AudioInfo(path)
 	if err != nil {

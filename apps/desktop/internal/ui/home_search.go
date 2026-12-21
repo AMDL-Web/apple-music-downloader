@@ -480,6 +480,8 @@ func (a *App) artistBody(width func() float32) {
 // is how far from the end of a group shown alone its next page is read.
 const groupRow, loadAhead = 30, 600
 
+func isSongRowGroup(g string) bool { return g == "songs" }
+
 func groupTitle(g string) string {
 	switch g {
 	case "albums":
@@ -490,6 +492,8 @@ func groupTitle(g string) string {
 		return locales.SearchGroupPlaylists()
 	case "artists":
 		return locales.SearchGroupArtists()
+	case "music-videos":
+		return locales.FieldGroupMusicVideos()
 	default:
 		if g == "" {
 			return ""
@@ -946,7 +950,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 				return groupContentGrid
 			}
 			hg := store.HitGroup(q.Result, g)
-			if hg != nil && (len(hg.Items) > 0 || hg.NextOffset > 0) {
+			if q.More[g] != store.PageIdle || hg != nil && (len(hg.Items) > 0 || hg.NextOffset > 0) {
 				return groupContentGrid
 			}
 			return groupContentEmpty
@@ -974,14 +978,11 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 			_ = a.sig.revArtist.Get()
 			_ = a.sig.revSearchUI.Get()
 			w := width()
-			if q.Result == nil {
+			if q.Result == nil || alone() && q.More[g] == store.PageLoading {
 				if !alone() {
 					return overviewCount(g, w)
 				}
-				if g == "songs" {
-					return skeletonMoreRows(g) * songColumns(w)
-				}
-				return skeletonMoreRows(g) * tileColumns(w)
+				return skeletonMoreRows(g) * groupColumns(g, w)
 			}
 			if !alone() || q.More[g] == store.PageFailed {
 				return 0
@@ -990,10 +991,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 			if hg == nil || hg.NextOffset == 0 {
 				return 0
 			}
-			if g == "songs" {
-				return skeletonMoreRows(g) * songColumns(w)
-			}
-			return skeletonMoreRows(g) * tileColumns(w)
+			return skeletonMoreRows(g) * groupColumns(g, w)
 		}
 
 		ui.Column().Key(g).Style(style.Gap(14), a.groupColumnMotion(g)).Children(func() {
@@ -1006,7 +1004,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 				).Children(func() {
 					ui.Show(func() bool { return !hasResult() }, func() {
 						sw := float32(72)
-						if g == "songs" {
+						if isSongRowGroup(g) {
 							sw = 64
 						}
 						ui.Box().Key("head-sk").Style(
@@ -1044,7 +1042,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 					return false
 				}
 				hg := store.HitGroup(q.Result, g)
-				return hg != nil && hg.NextOffset > 0
+				return q.More[g] == store.PageFailed || hg != nil && hg.NextOffset > 0
 			}, func() {
 				a.groupMore(g, width)
 			})
@@ -1056,11 +1054,11 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 // row of tiles (2×2 on two-column phone layouts), or two rows of song cards,
 // four when a row holds one.
 func overviewCount(g string, width float32) int {
-	if g == "songs" {
+	if isSongRowGroup(g) {
 		return max(4, 2*songColumns(width))
 	}
-	cols := tileColumns(width)
-	if cols == 2 {
+	cols := groupColumns(g, width)
+	if g != "music-videos" && cols == 2 {
 		return 4
 	}
 	return cols
@@ -1075,10 +1073,7 @@ func focusedGroupCount(g string, total int, hasMore bool, width float32) int {
 	if !hasMore {
 		return total
 	}
-	cols := tileColumns(width)
-	if g == "songs" {
-		cols = songColumns(width)
-	}
+	cols := groupColumns(g, width)
 	if cols <= 1 || total <= cols {
 		return total
 	}
@@ -1161,8 +1156,8 @@ func (a *App) groupMore(g string, width func() float32) {
 func (a *App) groupGrid(g string, hits func() []client.SearchHit, skelCount func() int, width func() float32, stageExiting *ui.Signal[bool]) {
 	grid := ui.Column().Key("grid").Style(a.groupMotion())
 	grid.Children(func() {
-		if g == "songs" {
-			a.songGrid(hits, skelCount, width, false, stageExiting)
+		if isSongRowGroup(g) {
+			a.songGrid(g, hits, skelCount, width, false, stageExiting)
 			return
 		}
 		a.tileGrid(g, hits, skelCount, width, false, stageExiting)
@@ -1700,7 +1695,12 @@ func (a *App) artistView(width func() float32) {
 						}),
 					)
 					gridWrap.Children(func() {
-						a.tileGrid("album", func() []client.SearchHit {
+						arSnap := ui.Untrack(currentArtist)
+						gridGroup := "album"
+						if arSnap.Include == domain.ArtistIncludeMusicVideos {
+							gridGroup = "music-videos"
+						}
+						a.tileGrid(gridGroup, func() []client.SearchHit {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
 							_ = a.sig.revSearchUI.Get()
@@ -1715,10 +1715,10 @@ func (a *App) artistView(width func() float32) {
 							_ = a.sig.revSearchUI.Get()
 							ar := currentArtist()
 							if ar.Status == store.SearchLoading {
-								return tileColumns(width())
+								return groupColumns(gridGroup, width())
 							}
 							if len(ar.Albums.Items) == 0 && ar.Switching && a.waited(true, a.artistSlide.switchSent) {
-								return tileColumns(width())
+								return groupColumns(gridGroup, width())
 							}
 							return 0
 						}, width, true, nil)
@@ -1972,11 +1972,7 @@ func (a *App) searchSections() []searchSection {
 		if n := q.FocusedCount[q.Focus]; n > 0 && n < len(items) {
 			items = items[:n]
 		}
-		cols := songColumns(w)
-		if q.Focus != "songs" {
-			cols = tileColumns(w)
-		}
-		return []searchSection{{items: items, cols: cols}}
+		return []searchSection{{items: items, cols: groupColumns(q.Focus, w)}}
 	}
 	var out []searchSection
 	for _, g := range store.SearchGroups {
@@ -1988,11 +1984,7 @@ func (a *App) searchSections() []searchSection {
 		if n, ok := q.Overview[g]; ok && n < len(items) {
 			items = items[:n]
 		}
-		cols := tileColumns(w)
-		if g == "songs" {
-			cols = songColumns(w)
-		}
-		out = append(out, searchSection{items: items, cols: cols})
+		out = append(out, searchSection{items: items, cols: groupColumns(g, w)})
 	}
 	return out
 }
@@ -2205,6 +2197,9 @@ func (a *App) actOnHit() {
 		a.openingFrom("hit:" + store.HitKey(*h))
 		a.OpenAlbum(*h)
 		return
+	case "music-video":
+		a.actOnVideo(*h)
+		return
 	}
 	if m, _ := s.HitMark(*h); m != store.MarkActive {
 		a.download(*h)
@@ -2282,6 +2277,8 @@ func shelfCountText(include string, n int) string {
 		return locales.CountCompilations(n)
 	case domain.ArtistIncludeAppearsOn:
 		return locales.CountAppearances(n)
+	case domain.ArtistIncludeMusicVideos:
+		return locales.CountMusicVideos(n)
 	default:
 		return locales.CountReleases(n)
 	}
@@ -2316,6 +2313,8 @@ func artistActionLabel(include string) string {
 		return locales.ArtistDownloadCompilations()
 	case domain.ArtistIncludeAppearsOn:
 		return locales.ArtistDownloadAppearsOn()
+	case domain.ArtistIncludeMusicVideos:
+		return locales.ArtistDownloadMusicVideos()
 	default:
 		return locales.ArtistDownloadAll()
 	}
@@ -2456,6 +2455,14 @@ func artistConfirmCopy(d artistDownloadConfirm) (title, body, confirmBtn string)
 		}
 		body = locales.ArtistConfirmAppearsOnBody()
 		confirmBtn = locales.ArtistDownloadAppearsOn()
+	case domain.ArtistIncludeMusicVideos:
+		if d.count > 0 {
+			title = locales.ArtistConfirmCountTitle(shelfCountText(d.include, d.count), name)
+		} else {
+			title = locales.ArtistConfirmMusicVideosAllTitle(name)
+		}
+		body = locales.ArtistConfirmMusicVideosBody()
+		confirmBtn = locales.ArtistDownloadMusicVideos()
 	default:
 		if d.count > 0 {
 			title = locales.ArtistConfirmAllCountTitle(shelfCountText(domain.ArtistIncludeAll, d.count), name)

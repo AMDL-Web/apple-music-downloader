@@ -28,6 +28,7 @@ import { artistIdFromUrl } from '../lib/links.js';
 import { useDrawerDetail } from './drawer-detail.js';
 import { AlbumProgress, TrackList } from './drawer-tracks.js';
 import { FailureNotice, FilesSection, DetailsSection } from './drawer-info.js';
+import { VideoArt, VideoJob, videoMeta } from './drawer-video.js';
 import {
   useApp,
   Artwork,
@@ -180,6 +181,7 @@ export function JobDrawer({ jobId, onClose }) {
 
 function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetailsOpen, app }) {
   const { job, items, hooks, activity } = detail;
+  const video = job.type === 'music-video';
   const unresolved = isUnresolved(job);
   // A link that failed before Apple named anything reads as in the queue row
   // ("Link not found", the link under it) and has no type or region to state.
@@ -188,12 +190,12 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
   const title = lost ? lostRow.title : unresolved ? inputLabel(job.input) || jobTitle(job) : jobTitle(job);
   const sub = lost ? '' : jobSubtitle(job);
   const palette = artPalette(job);
-  const meta = lost
+  const meta = video ? videoMeta(job, items[0]) : lost
     ? ''
     : [typeLabel(job.type), job.release_date ? job.release_date.slice(0, 4) : '', job.genre, job.storefront ? job.storefront.toUpperCase() : '']
         .filter(Boolean)
         .join(' · ');
-  const summary = drawerSummary(items);
+  const summary = video ? '' : drawerSummary(items);
   const note = codecNote(items);
   const summaryTitle = note && note.text ? `${summary}. ${note.label}: ${note.text}` : summary;
   const live = !isTerminal(job.status) && !streamEnded;
@@ -211,11 +213,13 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
   const allConfirmedALACUntouched = hasConfirmedALACDamage && confirmedALACViews.every((v) => v.untouched);
   const hasALACPatchedOnly = !hasConfirmedALACDamage && alacViews.length > 0;
   const fbSummary = fallbackSummary(items.filter((it) => it.status === 'completed').map((it) => it.codec_fallback));
+  const actions = html`<${Actions} job=${job} app=${app} onChanged=${onChanged} onDelete=${onDelete} />`;
   return html`<div class="drawer-body" data-stale=${stale ? '' : undefined} inert=${stale || undefined} aria-busy=${stale ? 'true' : undefined}>
-    <header class="drawer-head" style=${paletteStyle(palette)}>
-      <${Artwork} url=${job.artwork_url} bg=${palette && palette.bg} px=${240} widths=${HEAD_ART} sizes="(max-width: 639px) 88px, 112px" className="art-64" eager>
+    <header class=${video ? 'drawer-head video-head' : 'drawer-head'} style=${paletteStyle(palette)}>
+      ${video ? html`<${VideoArt} url=${job.artwork_url || items[0]?.artwork_url} bg=${palette?.bg} />`
+        : html`<${Artwork} url=${job.artwork_url} bg=${palette && palette.bg} px=${240} widths=${HEAD_ART} sizes="(max-width: 639px) 88px, 112px" className="art-64" eager>
         ${job.motion_artwork_url ? html`<${MotionCover} job=${job} size=${112} />` : null}
-      </${Artwork}>
+      </${Artwork}>`}
       <div class="drawer-head-text">
         <h2 id="drawer-title" class=${unresolved && !lost ? 'drawer-title is-unresolved' : 'drawer-title'} dir="auto">${title}</h2>
         ${lost && lostRow.sub ? html`<p class="drawer-meta drawer-input" dir="auto">${lostRow.sub}</p>` : null}
@@ -243,14 +247,14 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
       </div>
     </header>
 
-    ${job.status === 'failed' && job.error ? html`<${FailureNotice} error=${job.error} />` : null}
+    ${!video && job.status === 'failed' && job.error ? html`<${FailureNotice} error=${job.error} />` : null}
     ${fbSummary && fbSummary.isDowngrade
       ? html`<div class="notice" data-role="warning"><${Icon} name="triangle-alert" /><div class="notice-body">${fbSummary.banner}</div></div>`
       : null}
 
-    <${Actions} job=${job} app=${app} onChanged=${onChanged} onDelete=${onDelete} />
+    ${video ? html`<${VideoJob} detail=${detail}>${actions}</${VideoJob}>` : actions}
 
-    ${tracks
+    ${tracks && !video
       ? html`<section class="drawer-section" aria-labelledby="tracks-title">
           <div class="section-head">
             <h3 id="tracks-title" class="section-title">Tracks</h3>
@@ -258,11 +262,11 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
           <${AlbumProgress} job=${job} items=${items} />
           ${items.length === 0
             ? html`<${Empty} icon="list" title="No tracks resolved yet" />`
-            : html`<${TrackList} items=${items} albumArtist=${job.artist_name || ''} keepStatus=${seenLive.current.on} paused=${isPausedRun(job)} />`}
+            : html`<${TrackList} items=${items} albumArtist=${job.artist_name || ''} parentArt=${job.artwork_url} keepStatus=${seenLive.current.on} paused=${isPausedRun(job)} />`}
         </section>`
       : null}
 
-    ${job.status === 'completed' ? html`<${FilesSection} items=${items} />` : null}
+    ${!video && job.status === 'completed' ? html`<${FilesSection} items=${items} />` : null}
 
     <${DetailsSection} job=${job} activity=${activity} hooks=${hooks} onOpen=${onDetailsOpen} />
   </div>`;

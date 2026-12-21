@@ -265,16 +265,26 @@ export const logoutWrapper = (username) => request('POST', '/api/v1/wrapper/logo
 /** Clears the default account's library-sync anchor; the next poll re-anchors without submitting albums. */
 export const resetLibrarySync = () => request('POST', '/api/v1/library-sync/reset');
 
-// Records (/library): `kind` is album(s) or playlist(s).
-const rec = (kind) => (kind === 'playlists' || kind === 'playlist' ? 'playlists' : 'albums');
+// Records (/library): `kind` is album(s), playlist(s) or music-video(s).
+const rec = (kind) =>
+  kind === 'playlists' || kind === 'playlist'
+    ? 'playlists'
+    : kind === 'music-videos' || kind === 'music-video'
+      ? 'music-videos'
+      : 'albums';
 /** Record counts per state and flag, pending adds and the last disk check (LibrarySummary). */
 export const getLibrarySummary = () => request('GET', '/api/v1/library/summary');
 /** One page of album records: query {state?, flag?, source?, q?, sort?, limit?, offset?}; {items, total}. */
 export const listAlbumRecords = (query) => request('GET', '/api/v1/library/albums', query);
 export const listPlaylistRecords = (query) => request('GET', '/api/v1/library/playlists', query);
+export const listMusicVideoRecords = (query) => request('GET', '/api/v1/library/music-videos', query);
 /** One record with its tracks and their slots (RecordDetail); 404 resource_not_found. */
-export const getRecord = (kind, id) =>
-  rec(kind) === 'playlists' ? request('GET', `/api/v1/library/playlists/${encodeURIComponent(id)}`) : request('GET', `/api/v1/library/albums/${encodeURIComponent(id)}`);
+export const getRecord = (kind, id) => {
+  const k = rec(kind);
+  if (k === 'playlists') return request('GET', `/api/v1/library/playlists/${encodeURIComponent(id)}`);
+  if (k === 'music-videos') return request('GET', `/api/v1/library/music-videos/${encodeURIComponent(id)}`);
+  return request('GET', `/api/v1/library/albums/${encodeURIComponent(id)}`);
+};
 /** Queues the record's run now; body {codec?, songs?, now?}: a codec adds that quality as another slot. */
 export const downloadRecord = (kind, id, body = {}) => request('POST', `/api/v1/library/${rec(kind)}/${encodeURIComponent(id)}/download`, undefined, { body });
 /** Downloads again: body {what: all|audio|lyrics|covers, slot?, songs?, codecs?, states?}; 409 run_active. */
@@ -299,14 +309,38 @@ export const deletePendingAdd = (id) => request('DELETE', `/api/v1/library/pendi
 export const getAppleLibraryStatus = () => request('GET', '/api/v1/apple-library/status');
 /** Starts a full sync of the default account (answers its entry of the status); 409 apple_library_sync_running, 503 apple_library_unavailable. */
 export const syncAppleLibrary = () => request('POST', '/api/v1/apple-library/sync', undefined, { body: { mode: 'full' } });
-/** Previews or enqueues all eligible cached Apple Music library items of one kind (albums, songs, playlists). */
+/** Previews or enqueues all eligible cached Apple Music library items of one kind (albums, songs, playlists, music-videos). */
 export const downloadAppleLibrary = (body) => request('POST', '/api/v1/apple-library/download', undefined, { body });
-/** One page of a kind (albums, songs, playlists, artists): query {sort?, order?, q?, limit?, offset?}. */
+/** One page of a kind (albums, songs, playlists, artists, music-videos): query {sort?, order?, q?, limit?, offset?}. */
 export const listAppleLibrary = (kind, query) => request('GET', `/api/v1/apple-library/${encodeURIComponent(kind)}`, query);
 /** A library playlist's tracks in order (AppleLibraryTracks). */
 export const listAppleLibraryTracks = (id) => request('GET', `/api/v1/apple-library/playlists/${encodeURIComponent(id)}/tracks`);
 
 /** Stream URLs; StreamClient appends ?cursor=. */
+export const listDRMCredentials = () => request('GET', '/api/v1/drm/credentials');
+export async function importDRMCredential(file, verify = true) {
+  const qs = { filename: file?.name || '', verify: verify ? 'true' : 'false' };
+  const url = resolveUrl('/api/v1/drm/credentials', qs);
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': file?.name || '' },
+    body: await file.arrayBuffer(),
+  });
+  const text = await resp.text();
+  let parsed = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!resp.ok) throw toApiError(resp.status, parsed, text || resp.statusText);
+  return parsed;
+}
+export const reorderDRMCredentials = (ids) => request('PUT', '/api/v1/drm/credentials/order', undefined, { body: { ids } });
+export const verifyDRMCredential = (id) => request('POST', `/api/v1/drm/credentials/${encodeURIComponent(id)}/verify`);
+export const verifyAllDRMCredentials = () => request('POST', '/api/v1/drm/credentials/verify');
+export const deleteDRMCredential = (id) => request('DELETE', `/api/v1/drm/credentials/${encodeURIComponent(id)}`);
+
 export const feedStreamUrl = () => resolveUrl('/api/v1/downloads/events');
 export const jobStreamUrl = (id) => resolveUrl(`/api/v1/downloads/${encodeURIComponent(id)}/events`);
 export const logStreamUrl = (query) => resolveUrl('/api/v1/logs/stream', query);

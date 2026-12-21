@@ -52,6 +52,8 @@ type SavedTrack struct {
 	Account        string                   `json:"account,omitempty"`
 	DurationMS     int64                    `json:"dur_ms,omitempty"`
 	Origin         Origin                   `json:"origin,omitzero"`
+	IsVideo        bool                     `json:"is_video,omitempty"`
+	PreviewURL     string                   `json:"preview_url,omitempty"`
 	Atmos          string                   `json:"atmos,omitempty"`
 	StreamOverride playerstate.StreamSwitch `json:"stream_override,omitzero"`
 }
@@ -186,6 +188,8 @@ func BuildSnapshot(original []Track, order []int, displayIndex int, st Status, b
 			ArtistID:       t.ArtistID,
 			AlbumID:        t.AlbumID,
 			DurationMS:     max(0, t.Duration.Milliseconds()),
+			IsVideo:        t.IsVideo,
+			PreviewURL:     t.PreviewURL,
 			Atmos:          encodeAtmosHint(t.Atmos),
 			StreamOverride: t.StreamOverride,
 		}
@@ -281,6 +285,8 @@ func (s Snapshot) Normalized() (tracks []Track, order []int, index int, st Statu
 			Account:        acc,
 			Duration:       time.Duration(max(0, raw.DurationMS)) * time.Millisecond,
 			Origin:         orig,
+			IsVideo:        raw.IsVideo,
+			PreviewURL:     raw.PreviewURL,
 			Atmos:          decodeAtmosHint(raw.Atmos),
 			StreamOverride: raw.StreamOverride,
 		})

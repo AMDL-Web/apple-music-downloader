@@ -122,6 +122,7 @@ type RecordReporter interface {
 	Reporter
 	ApplyAlbumRead(ctx context.Context, read db.AlbumRead) error
 	ApplyPlaylistRead(ctx context.Context, read db.PlaylistRead) error
+	ApplyMusicVideoRead(ctx context.Context, read db.MusicVideoRead) error
 	SetCatalogState(ctx context.Context, kind domain.ResourceKind, id string, state domain.CatalogState) error
 	PlanRun(ctx context.Context, job domain.Job) (Plan, error)
 	ClaimSlot(ctx context.Context, runID string, key domain.FileKey, path string) error
@@ -169,6 +170,13 @@ func (m *Manager) ApplyPlaylistRead(ctx context.Context, read db.PlaylistRead) e
 		read.Now = time.Now().UTC()
 	}
 	return m.store.ApplyPlaylistRead(ctx, read)
+}
+
+func (m *Manager) ApplyMusicVideoRead(ctx context.Context, read db.MusicVideoRead) error {
+	if read.Now.IsZero() {
+		read.Now = time.Now().UTC()
+	}
+	return m.store.ApplyMusicVideoRead(ctx, read)
 }
 
 func (m *Manager) SetCatalogState(ctx context.Context, kind domain.ResourceKind, id string, state domain.CatalogState) error {
@@ -245,9 +253,13 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 			}
 			reused[item.ID] = true
 		} else {
+			kind := slot.Kind
+			if kind == "" {
+				kind = "song"
+			}
 			item := domain.JobItem{
-				ID: ids.NewID("item"), JobID: job.ID, AdamID: f.SongID, Kind: "song", Index: slot.Position,
-				Title: slot.Name, Artist: slot.ArtistName, DurationMS: slot.DurationMS, Status: domain.ItemQueued,
+				ID: ids.NewID("item"), JobID: job.ID, AdamID: f.SongID, Kind: kind, Index: slot.Position,
+				Title: slot.Name, Artist: slot.ArtistName, ArtworkURL: slot.ArtworkURL, DurationMS: slot.DurationMS, Status: domain.ItemQueued,
 				Slot: f.Slot, OwnerKind: f.OwnerKind, OwnerID: f.OwnerID, CreatedAt: now, UpdatedAt: now,
 			}
 			toCreate = append(toCreate, item)
@@ -297,22 +309,33 @@ func (m *Manager) settleUnplannedItems(ctx context.Context, jobID string, items 
 	return m.store.ResetItems(ctx, jobID, reset, now)
 }
 
-// doneSlots is the done slots of songIDs (every song when empty) whose
-// track the record still lists, for a lyrics run.
+// doneSlots is the done audio slots of songIDs (every song when empty) whose
+// track the record still lists, for a lyrics run. Music videos have no lyrics
+// and are always excluded.
 func (m *Manager) doneSlots(ctx context.Context, kind domain.ResourceKind, id string, songIDs []string) ([]db.PlanSlot, error) {
-	slots, err := m.store.DoneSlots(ctx, kind, id)
-	if err != nil || len(songIDs) == 0 {
-		return slots, err
+	if kind == domain.ResourceMusicVideo {
+		return nil, nil
 	}
-	only := map[string]bool{}
-	for _, songID := range songIDs {
-		only[songID] = true
+	slots, err := m.store.DoneSlots(ctx, kind, id)
+	if err != nil {
+		return nil, err
+	}
+	var only map[string]bool
+	if len(songIDs) > 0 {
+		only = make(map[string]bool, len(songIDs))
+		for _, songID := range songIDs {
+			only[songID] = true
+		}
 	}
 	out := slots[:0]
 	for _, slot := range slots {
-		if only[slot.File.SongID] {
-			out = append(out, slot)
+		if slot.Kind == string(domain.ResourceMusicVideo) {
+			continue
 		}
+		if only != nil && !only[slot.File.SongID] {
+			continue
+		}
+		out = append(out, slot)
 	}
 	return out, nil
 }
@@ -568,6 +591,33 @@ func (m *Manager) recordStatus(ctx context.Context, kind domain.ResourceKind, id
 				ArtworkURL:    p.Artwork.URL,
 				CuratorName:   p.CuratorName,
 				ArtworkColors: p.Artwork.Colors,
+			}
+		}
+		return st, nil
+	case domain.ResourceMusicVideo:
+		mv, err := m.store.GetMusicVideo(ctx, id)
+		if err != nil {
+			return recordStatus{}, err
+		}
+		st := recordStatus{
+			paused: mv.Paused, state: mv.State, wantedAll: true, resolved: mv.ResolvedAt != nil,
+			catalog: mv.CatalogState, priority: mv.Priority, overrides: mv.Overrides, pin: mv.PinnedStorefront,
+			storefrontRead: mv.StorefrontRead,
+		}
+		if mv.Name != "" || mv.Artwork.URL != "" {
+			st.preview = &db.JobPreviewMetadata{
+				Storefront:    mv.StorefrontRead,
+				Title:         mv.Name,
+				ArtworkURL:    mv.Artwork.URL,
+				ArtistName:    mv.ArtistName,
+				ArtistID:      mv.ArtistID,
+				ArtistURL:     mv.ArtistURL,
+				AlbumName:     mv.AlbumName,
+				ReleaseDate:   mv.ReleaseDate,
+				Genre:         mv.Genre,
+				DurationMS:    mv.DurationMS,
+				ContentRating: mv.ContentRating,
+				ArtworkColors: mv.Artwork.Colors,
 			}
 		}
 		return st, nil

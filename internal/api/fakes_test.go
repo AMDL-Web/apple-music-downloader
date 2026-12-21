@@ -106,6 +106,7 @@ func (stubProcessor) ProcessJob(context.Context, domain.Job, jobs.Reporter) erro
 type fakeCatalog struct {
 	t           *testing.T
 	song        *applemusic.Song
+	musicVideo  *applemusic.Song
 	album       *applemusic.Collection
 	playlist    *applemusic.Collection
 	station     *applemusic.StationInfo
@@ -136,6 +137,13 @@ func (f *fakeCatalog) SongMetadata(_ context.Context, storefront, id string) (ap
 		return applemusic.Song{}, f.missing(err, "song")
 	}
 	return *f.song, nil
+}
+
+func (f *fakeCatalog) MusicVideo(_ context.Context, storefront, id string) (applemusic.Song, error) {
+	if err := f.record("music-video", storefront, id); err != nil || f.musicVideo == nil {
+		return applemusic.Song{}, f.missing(err, "music-video")
+	}
+	return *f.musicVideo, nil
 }
 
 func (f *fakeCatalog) SongsByISRC(_ context.Context, storefront, isrc string) ([]applemusic.Song, error) {

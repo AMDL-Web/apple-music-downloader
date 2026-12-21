@@ -111,6 +111,8 @@ func (a *App) beginAppleStageSwitch(dir int, label string) {
 
 func appleKindDebugName(kind string) string {
 	switch kind {
+	case "music-videos":
+		return locales.FieldGroupMusicVideos()
 	case "songs":
 		return locales.SearchGroupSongs()
 	case "playlists":
@@ -331,8 +333,9 @@ func (g appleLabelGrid) warm(c *ui.Context, items []domain.AppleLibraryItem, ras
 	return items
 }
 
-// appleList is the Apple library's list of the chosen kind: albums and
-// playlists as a grid of their covers, songs as rows.
+var libraryKinds = store.AppleKinds
+
+// appleList renders the signed-in Apple Music library lists and filter bar.
 func (a *App) appleList() {
 	c := ui.Current()
 	s := a.Store
@@ -340,7 +343,7 @@ func (a *App) appleList() {
 	f := &a.lib
 	f.slideDir = 0
 	f.slideAt = time.Time{}
-	if idx := slices.Index(store.AppleKinds, l.AppleKind); idx >= 0 {
+	if idx := slices.Index(libraryKinds, l.Kind()); idx >= 0 {
 		f.apple = idx
 	}
 	appleSig := ui.NewSignal(f.apple)
@@ -360,7 +363,7 @@ func (a *App) appleList() {
 	// Mirror external store/plain-field updates into library signals without
 	// overwriting in-flight user typing on unrelated SSE ticks.
 	ui.Watch(func() uint64 { return a.sig.revLibrary.Get() ^ (a.sig.revLibraryUI.Get() << 32) }, func(_, _ uint64) {
-		if idx := slices.Index(store.AppleKinds, l.AppleKind); idx >= 0 && idx != f.apple {
+		if idx := slices.Index(libraryKinds, l.Kind()); idx >= 0 && idx != f.apple {
 			f.apple = idx
 		}
 		if appleSig.Peek() != f.apple {
@@ -376,17 +379,17 @@ func (a *App) appleList() {
 
 	// React to kind segmented control clicks.
 	ui.Watch(appleSig.Get, func(next, _ int) {
-		if next < 0 || next >= len(store.AppleKinds) {
+		if next < 0 || next >= len(libraryKinds) {
 			return
 		}
-		wantKind := store.AppleKinds[next]
-		if next == f.apple && l.AppleKind == wantKind {
+		wantKind := libraryKinds[next]
+		if next == f.apple && l.Kind() == wantKind {
 			return
 		}
 		prev := f.apple
-		prevKind := l.AppleKind
-		if prev >= 0 && prev < len(store.AppleKinds) {
-			prevKind = store.AppleKinds[prev]
+		prevKind := l.Kind()
+		if prev >= 0 && prev < len(libraryKinds) {
+			prevKind = libraryKinds[prev]
 		}
 		f.apple = next
 		a.beginAppleStageSwitch(switchDir(prev, next), appleKindDebugName(prevKind)+" → "+appleKindDebugName(wantKind))
@@ -481,11 +484,12 @@ func (a *App) appleList() {
 	}
 
 	ui.DynamicOn(a.isPhone, func(phone bool) {
+		appleTabs := []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists(), locales.FieldGroupMusicVideos()}
 		if phone {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(0, 16, 10, 16)).Children(func() {
 				scrollXStrip("library-tabs-scroll", func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						segmented("apple", f.appleSig, []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists()}, nil)
+						segmented("apple", f.appleSig, appleTabs, nil)
 						a.appleAccounts()
 					})
 				}).Style(style.Width(style.Fill))
@@ -494,7 +498,7 @@ func (a *App) appleList() {
 			return
 		}
 		ui.Row().Style(style.Padding(0, libraryPadX, 10, libraryPadX), style.Gap(8), style.Align(style.Center)).Children(func() {
-			segmented("apple", f.appleSig, []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists()}, nil)
+			segmented("apple", f.appleSig, appleTabs, nil)
 			ui.Show(func() bool {
 				_ = a.sig.revLibrary.Get()
 				_ = a.sig.revLibraryUI.Get()
@@ -640,6 +644,7 @@ func appleSyncProgress(st *client.AppleLibraryAccountStatus) appleSyncProgressSn
 		{"albums", locales.SearchGroupAlbums()},
 		{"songs", locales.SearchGroupSongs()},
 		{"playlists", locales.SearchGroupPlaylists()},
+		{"music-videos", locales.FieldGroupMusicVideos()},
 	}
 	for _, kl := range kindLabels {
 		tot := cur.Totals[kl.key]
@@ -929,6 +934,8 @@ func appleKindCount(kind string, n int) string {
 		return locales.CountSongs(n)
 	case "playlists":
 		return locales.CountPlaylists(n)
+	case "music-videos":
+		return locales.CountMusicVideos(n)
 	default:
 		return locales.CountAlbums(n)
 	}
@@ -1009,13 +1016,15 @@ func (a *App) appleFilterField() {
 	phFn := func() string {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revLibraryUI.Get()
-		switch a.Store.Library.AppleKind {
+		switch a.Store.Library.Kind() {
 		case "albums":
 			return locales.LibraryFilterAlbums()
 		case "songs":
 			return locales.LibraryFilterSongs()
 		case "playlists":
 			return locales.LibraryFilterPlaylists()
+		case "music-videos":
+			return locales.LibraryFilterMusicVideos()
 		default:
 			return locales.LibraryFilterDefault()
 		}
@@ -1179,10 +1188,15 @@ const appleGridGapY = 24
 // 3px gap, 1 line of 12px subtitle, and appleGridGapY bottom padding.
 const appleGridRowChrome = 92
 
-func appleGridEstimatedRowHeight(listWidth float32) float32 {
+func appleGridEstimatedRowHeightFor(kind string, listWidth float32) float32 {
 	w := listWidth - 2*libraryPadX
 	if w <= 0 {
 		return tileMin + appleGridRowChrome
+	}
+	if kind == "music-videos" {
+		cols := groupColumns("music-videos", w)
+		sz := gridCellWidth(w, tileGap, cols)
+		return sz*9/16 + appleGridRowChrome
 	}
 	return tileSize(w) + appleGridRowChrome
 }
@@ -1195,15 +1209,20 @@ type appleGridRow struct {
 	ids   [maxAppleGridCols]string
 }
 
-// appleGridFor lays the Apple library's albums or playlists for acct and kind
-// out as home's tiles, rows filling the page. The list builds only the rows in
-// view.
+// appleGridFor lays the Apple library's albums, playlists, or music videos for
+// acct and kind out as home's tiles, rows filling the page. The list builds
+// only the rows in view.
 func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCache *appleFilterCache) {
 	key := appleListKey(acct, kind)
 	st := a.appleListState(acct, kind)
+	wide := kind == "music-videos"
 
 	colsMemo := ui.NewMemo(func() int {
-		cols := tileColumns(a.pageWidth() - 2*a.libraryGutterX())
+		w := a.pageWidth() - 2*a.libraryGutterX()
+		cols := tileColumns(w)
+		if wide {
+			cols = groupColumns("music-videos", w)
+		}
 		if cols <= 0 {
 			return 1
 		}
@@ -1213,7 +1232,11 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCac
 		return cols
 	})
 	tileSz := ui.NewMemo(func() float32 {
-		return tileSize(a.pageWidth() - 2*a.libraryGutterX())
+		w := a.pageWidth() - 2*a.libraryGutterX()
+		if wide {
+			return gridCellWidth(w, tileGap, colsMemo.Get())
+		}
+		return tileSize(w)
 	})
 
 	rows := ui.NewMemoFunc(func() []appleGridRow {
@@ -1265,10 +1288,10 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCac
 					}
 				}
 			})
-		}).EstimatedRowHeight(appleGridEstimatedRowHeight(ui.Untrack(a.pageWidth)))
+		}).EstimatedRowHeight(appleGridEstimatedRowHeightFor(kind, ui.Untrack(a.pageWidth)))
 		prepareAppleRows(list)
 		list.OnWidth(func(w float32) {
-			list.EstimatedRowHeight(appleGridEstimatedRowHeight(w))
+			list.EstimatedRowHeight(appleGridEstimatedRowHeightFor(kind, w))
 		})
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("apple-" + key).TrackScroll(st)
 		a.bindScrollbar(listEl)
@@ -1332,9 +1355,16 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 	it := ui.Untrack(curItem)
 	hover := ui.NewSignal(false)
 	initSize := ui.Untrack(size)
+	wide := kind == "music-videos"
 	sizePx := func() style.Length { return style.Px(size()) }
+	artHeightPx := func() style.Length {
+		if wide {
+			return style.Px(size() * 9 / 16)
+		}
+		return style.Px(size())
+	}
 	ui.Column().Key(it.ID).Style(style.Width(sizePx), style.Gap(10)).Children(func() {
-		art := ui.Box().Key("art").Group().Style(style.Width(sizePx), style.Height(sizePx))
+		art := ui.Box().Key("art").Group().Style(style.Width(sizePx), style.Height(artHeightPx))
 		art.OnHover(func(in bool) { hover.Set(in) })
 		art.Children(func() {
 			open := ui.ButtonBase().Key("open").Style(
@@ -1367,6 +1397,7 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 					ArtKey:      artKey,
 					Placeholder: adaptiveInk.Track,
 					Size:        initSize,
+					Wide:        wide,
 					Radius:      radiusCover,
 					Color:       1,
 					Border:      coverBorder,
@@ -1415,6 +1446,10 @@ func (a *App) appleOpen(kind string, it domain.AppleLibraryItem) func() {
 		return func() { a.openAppleAlbum(it) }
 	case kind == "playlists":
 		return func() { a.openApplePlaylist(it) }
+	case kind == "music-videos":
+		if h, ok := a.appleHit(kind, it); ok {
+			return func() { a.actOnVideo(h) }
+		}
 	}
 	return nil
 }
@@ -1462,15 +1497,18 @@ func (a *App) appleHit(kind string, it domain.AppleLibraryItem) (client.SearchHi
 		return client.SearchHit{}, false
 	}
 	typ, rk := "album", domain.ResourceAlbum
-	if kind == "playlists" {
+	switch kind {
+	case "playlists":
 		typ, rk = "playlist", domain.ResourcePlaylist
+	case "music-videos":
+		typ, rk = "music-video", domain.ResourceMusicVideo
 	}
 	m := a.Store.Library.Mark(rk, it.CatalogID)
 	if m == nil {
 		m = it.Resource
 	}
 	return client.SearchHit{Type: typ, ID: it.CatalogID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL, URL: it.URL,
-		TrackCount: it.TrackCount, Resource: m}, true
+		TrackCount: it.TrackCount, DurationMS: it.DurationMS, Resource: m}, true
 }
 
 // appleFrom is the name a flight from an Apple tile's cover goes by: its
@@ -1515,8 +1553,11 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 		it := curItem()
 		if it.CatalogID != "" {
 			rk := domain.ResourceAlbum
-			if kind == "playlists" {
+			switch kind {
+			case "playlists":
 				rk = domain.ResourcePlaylist
+			case "music-videos":
+				rk = domain.ResourceMusicVideo
 			}
 			_ = a.recordRev(domain.ResourceRef{Kind: rk, ID: it.CatalogID})
 			if r := s.RecordMark(rk, it.CatalogID); r != nil && r.ActiveJobID != "" {
@@ -1886,10 +1927,9 @@ func (a *App) appleAdd(it domain.AppleLibraryItem) {
 	})
 }
 
-// AppleKind shows the Apple library's list of kind, one of
-// store.AppleKinds.
+// AppleKind switches the displayed Apple Music library list.
 func (a *App) AppleKind(kind string) {
-	for i, k := range store.AppleKinds {
+	for i, k := range libraryKinds {
 		if k == kind {
 			a.lib.apple = i
 			if a.lib.appleSig != nil {

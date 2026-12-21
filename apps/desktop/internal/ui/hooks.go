@@ -33,7 +33,7 @@ var (
 		id    string
 		label func() string
 	}{
-		{"song", locales.HookTypeSongs}, {"album", locales.HookTypeAlbums}, {"playlist", locales.HookTypePlaylists}, {"artist", locales.HookTypeArtists}, {"station", locales.HookTypeStations},
+		{"song", locales.HookTypeSongs}, {"album", locales.HookTypeAlbums}, {"playlist", locales.HookTypePlaylists}, {"artist", locales.HookTypeArtists}, {"station", locales.HookTypeStations}, {"music-video", locales.FieldGroupMusicVideos},
 	}
 )
 

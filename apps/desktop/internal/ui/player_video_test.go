@@ -1,0 +1,794 @@
+//go:build !js
+
+package ui
+
+import (
+	"context"
+	"image"
+	"image/color"
+	"image/draw"
+	"math"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/SyngUp/amcore-hiro-go/subtitles"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+	"amdl/internal/domain"
+	"amdl/internal/playerrpc"
+)
+
+type wideVideoFrame struct{ image.Image }
+
+func (v wideVideoFrame) Next() (ui.VideoFrame, error) {
+	return ui.VideoFrame{Image: v.Image, Duration: time.Minute}, nil
+}
+func (wideVideoFrame) Rewind() error { return nil }
+
+func TestFloatingVideoCloseKeepsContrastUnderPointer(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	p := NewPlayback()
+	white := image.NewGray(image.Rect(0, 0, 48, 20))
+	draw.Draw(white, white.Bounds(), image.White, image.Point{}, draw.Src)
+	vp, err := ui.NewVideoPlayer(wideVideoFrame{white})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vp.Close()
+	p.Video.Set(vp)
+	closed := false
+	p.ToggleVideoWindow = func() { closed = true }
+	tt := ui.NewTester(p.FloatingVideo, 420, 175)
+	defer tt.Close()
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: 175, Y: 70})
+	tt.Advance(time.Second)
+	box := videoBounds(t, tt, locales.ActionClose())
+	tt.MoveTo(box.Center())
+	tt.Advance(time.Second)
+	img := testImage(t, tt)
+	bright, dark := 0, 0
+	for x := int(box.X); x < int(box.X+box.W); x++ {
+		for y := int(box.Y); y < int(box.Y+box.H); y++ {
+			if img.RGBAAt(x, y).R > 170 {
+				bright++
+			}
+			if img.RGBAAt(x, y).R < 100 {
+				dark++
+			}
+		}
+	}
+	if bright < 8 || dark < 250 {
+		t.Fatalf("close lost contrast over bright video on hover: %d bright, %d dark", bright, dark)
+	}
+	tt.ClickAt(box.Center())
+	if !closed {
+		t.Fatal("hovered close did not respond")
+	}
+}
+
+func TestVideoReturnsToWideMiniPlayer(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := searchApp(t)
+	a.PageMotion = true
+	p := NewPlayback()
+	a.Player = p
+	frame := image.NewRGBA(image.Rect(0, 0, 48, 20))
+	draw.Draw(frame, frame.Bounds(), image.NewUniform(color.RGBA{0, 255, 0, 255}), image.Point{}, draw.Src)
+	vp, err := ui.NewVideoPlayer(wideVideoFrame{frame})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vp.Close()
+	p.Begin([]listening.Track{{ID: "42", IsVideo: true, Title: "Wide MV"}}, listening.Start{})
+	p.Video.Set(vp)
+	p.Update(listening.Status{ID: "42"})
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	advance := func(n int) {
+		for range n {
+			tt.Frame()
+		}
+	}
+	advance(32)
+	mini := videoBounds(t, tt, locales.PlayerNow())
+	p.VideoFloating.Set(true)
+	advance(2)
+	if testPixel(t, tt, int(mini.Center().X), int(mini.Center().Y)).G > 40 {
+		t.Error("sidebar still paints floating video")
+	}
+	p.VideoFloating.Set(false)
+	advance(2)
+	if math.Abs(float64(mini.H-mini.W*20/48)) > 1 {
+		t.Errorf("48:20 mini video padded to %+v", mini)
+	}
+	if err := tt.Click(locales.PlayerNow()); err != nil {
+		t.Fatal(err)
+	}
+	advance(32)
+	p.VideoFloating.Set(true)
+	advance(2)
+	if testPixel(t, tt, 640, 400).G > 40 {
+		t.Error("cinema still paints floating video")
+	}
+	p.VideoFloating.Set(false)
+	advance(2)
+	if err := tt.Click(locales.PlayerCollapse()); err != nil {
+		t.Fatal(err)
+	}
+	advance(8)
+	img := testImage(t, tt)
+	var left, right int
+	for x := range img.Bounds().Dx() {
+		for y := range img.Bounds().Dy() {
+			r, g, b, _ := img.At(x, y).RGBA()
+			if g > 60000 && r < 5000 && b < 5000 {
+				if right == 0 {
+					left = x
+				}
+				right = x + 1
+				break
+			}
+		}
+	}
+	if right-left <= int(mini.W) || right-left >= 1279 {
+		t.Fatalf("video should be in flight to the mini player, horizontal span %d..%d", left, right)
+	}
+	advance(24)
+	if got := videoBounds(t, tt, locales.PlayerNow()); got != mini || p.present.Peek() {
+		t.Fatalf("mini player did not reclaim the video: %+v -> %+v", mini, got)
+	}
+}
+
+func TestMusicVideoPlaybackWithoutAudioAddonAndCinemaStage(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, albums := searchApp(t)
+	// Installed=false verifies MVs play via MyGo ui/video without the audio add-on.
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+
+	var played []listening.Track
+	p.Play = func(tracks []listening.Track, start listening.Start) {
+		played = tracks
+		p.Begin(tracks, start)
+		p.VideoQuality.Set("local")
+		p.VideoQualities.Set([]string{"local"})
+	}
+	p.LoadVideoChoices = func() { p.VideoQualities.Set([]string{"local", "1080p", "720p"}) }
+	var switchedQuality string
+	p.SwitchVideoQuality = func(q string) {
+		switchedQuality = q
+		p.VideoQuality.Set(q)
+	}
+	var creditsCalls atomic.Int32
+	p.SongCredits = func(_ context.Context, tr listening.Track) listening.Track {
+		creditsCalls.Add(1)
+		return tr
+	}
+	var fsToggled int
+	p.ToggleFullscreen = func() {
+		fsToggled++
+		p.Fullscreen.Set(!p.Fullscreen.Peek())
+	}
+	p.Send = func(string, float64) {}
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	a.OpenAlbum(albums[0])
+	page := &a.Store.Search.Album
+	page.Status = store.SearchReady
+	page.Album = client.Album{
+		ID: albums[0].ID, Title: albums[0].Name, TrackCount: 2, DiscCount: 1,
+		Tracks: []client.AlbumTrack{
+			{ID: "101", TrackNumber: 1, DiscNumber: 1, Name: "Audio Song", DurationMS: 180000},
+			{ID: "1800447875", TrackNumber: 2, DiscNumber: 1, Name: "Shukufuku MV", Kind: "music-video", DurationMS: 198464},
+		},
+	}
+	a.Sync()
+	for range 30 {
+		tt.Frame()
+	}
+
+	// Trigger MV playback through albumQueue -> expands to cinema video stage.
+	a.playAlbum(1)
+	for range 25 {
+		tt.Frame()
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	if len(played) != 2 || !played[1].IsVideo || played[1].ID != "1800447875" {
+		t.Fatalf("played queue = %+v, want MV track at index 1", played)
+	}
+	if !p.expanded.Peek() {
+		t.Fatalf("expected MV playback to expand to video stage")
+	}
+	if got := creditsCalls.Load(); got != 0 {
+		t.Fatalf("SongCredits called %d times for music video, want 0", got)
+	}
+	if _, ok := tt.Find(locales.PlayerVideoQuality()); !ok {
+		t.Fatalf("expected video quality selector button in cinema stage; texts=%v", tt.Texts())
+	}
+
+	// Open quality menu and select 720p.
+	if err := tt.Click(locales.PlayerVideoQuality()); err != nil {
+		t.Fatalf("failed to click video quality selector: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("720p"); err != nil {
+		t.Fatalf("failed to click 720p quality option: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if switchedQuality != "720p" {
+		t.Fatalf("switchedQuality = %q, want 720p", switchedQuality)
+	}
+	if err := tt.Click(locales.PlayerVideoQuality()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.PlayerLocal()); err != nil || switchedQuality != "local" {
+		t.Fatalf("switch back to download: selection %q, error %v", switchedQuality, err)
+	}
+
+	// Click fullscreen button and verify state toggles.
+	if err := tt.Click(locales.PlayerFullscreen()); err != nil {
+		t.Fatalf("failed to click fullscreen button: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if fsToggled != 1 || !p.Fullscreen.Peek() {
+		t.Fatalf("fullscreen toggle = (%d, %v), want (1, true)", fsToggled, p.Fullscreen.Peek())
+	}
+
+	// Collapse to sidebar mini player and confirm title remains visible.
+	p.expanded.Set(false)
+	for range 30 {
+		tt.Frame()
+		tt.Advance(25 * time.Millisecond)
+	}
+	if _, ok := tt.Find("Shukufuku MV"); !ok {
+		t.Fatalf("expected collapsed sidebar mini player showing MV title")
+	}
+}
+
+func TestStandaloneVideoDetailHasTopRightPlayAndRedownload(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Settings.HideSidebar = true
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+
+	var played []listening.Track
+	p.Play = func(tracks []listening.Track, start listening.Start) {
+		played = tracks
+		p.Begin(tracks, start)
+	}
+	p.Send = func(string, float64) {}
+
+	ref := domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "1800448689"}
+	openFixture(a, &store.Job{
+		Job: domain.Job{
+			ID: "job_mv_hero", Type: "music-video", ResourceKind: ref.Kind, ResourceID: ref.ID,
+			Title: "夜に駆ける", ArtistName: "YOASOBI", Storefront: "jp",
+			Input:  "https://music.apple.com/jp/music-video/1800448689",
+			Status: domain.JobCompleted, TotalItems: 1,
+		},
+		Items: []domain.JobItem{{
+			ID: "item_mv_1", AdamID: "1800448689", Kind: "music-video",
+			Title: "夜に駆ける", Artist: "YOASOBI", Status: domain.ItemCompleted,
+			DurationMS: 275734, Codec: "h264", OutputPath: "/videos/Yoru.m4v",
+		}},
+		Activity: []store.Activity{{At: time.Now(), Text: "Completed"}},
+	})
+	a.Store.SeedQueue([]store.Record{{
+		Ref:       ref,
+		VideoFile: &domain.VideoFileSpec{LastJobID: "job_mv_hero", QualityLabel: "1080p", Codec: "h264", FileSize: 194385455},
+	}})
+
+	tt := stillTester(a.View, 1048, 800)
+	defer tt.Close()
+
+	poster := videoBounds(t, tt, locales.AlbumArtworkLabel())
+	playBtn := videoBounds(t, tt, locales.PlayerPlay())
+	againBtn := videoBounds(t, tt, locales.AlbumDownloadAgainLabel("夜に駆ける"))
+	specVal := videoBounds(t, tt, "1080p")
+	copyBtn := videoBounds(t, tt, locales.ActionCopyPath())
+	if _, ok := tt.Find(locales.PlayerPlayAll()); ok {
+		t.Fatalf("standalone MV detail should show Play rather than Play all")
+	}
+	// Download Again floats in the top-right bar over the theater; Play anchors
+	// right on the open spec row (P3) flush with the file-row right rail.
+	if againBtn.Y >= 52 {
+		t.Fatalf("expected Download Again in floating titlebar: again=%+v", againBtn)
+	}
+	if playBtn.Y < poster.Y+poster.H {
+		t.Fatalf("expected Play below full-bleed theater on spec row: poster=%+v play=%+v", poster, playBtn)
+	}
+	playMidY := playBtn.Y + playBtn.H/2
+	specMidY := specVal.Y + specVal.H/2
+	if math.Abs(float64(playMidY-specMidY)) > 16 {
+		t.Fatalf("expected Play aligned with C2 spec row: play=%+v spec=%+v", playBtn, specVal)
+	}
+	playRight := playBtn.X + playBtn.W
+	copyRight := copyBtn.X + copyBtn.W
+	if math.Abs(float64(playRight-copyRight)) > 1 {
+		t.Fatalf("expected Play right edge flush with file-row action rail: playRight=%.1f copyRight=%.1f", playRight, copyRight)
+	}
+
+	// Play button keeps identical right-rail bounds across Running and Failed states (0px jitter).
+	j := a.Store.Detail()
+	j.Status = domain.JobRunning
+	j.Items[0].Status = domain.ItemDownloading
+	j.Items[0].Progress = domain.ItemProgress{Resolved: true, Download: 0.5}
+	a.Sync()
+	tt.Frame()
+	runPlay := videoBounds(t, tt, locales.PlayerPlay())
+	if math.Abs(float64(runPlay.X-playBtn.X)) > 0.5 || math.Abs(float64(runPlay.Y-playBtn.Y)) > 0.5 || math.Abs(float64(runPlay.H-playBtn.H)) > 0.5 {
+		t.Fatalf("Play button shifted in Running state: done=%+v running=%+v", playBtn, runPlay)
+	}
+	j.Status = domain.JobFailed
+	j.Items[0].Status = domain.ItemFailed
+	j.Items[0].Error = "network error"
+	a.Sync()
+	tt.Frame()
+	failPlay := videoBounds(t, tt, locales.PlayerPlay())
+	if math.Abs(float64(failPlay.X-playBtn.X)) > 0.5 || math.Abs(float64(failPlay.Y-playBtn.Y)) > 0.5 || math.Abs(float64(failPlay.H-playBtn.H)) > 0.5 {
+		t.Fatalf("Play button shifted in Failed state: done=%+v failed=%+v", playBtn, failPlay)
+	}
+	j.Status = domain.JobCompleted
+	j.Items[0].Status = domain.ItemCompleted
+	j.Items[0].Error = ""
+	a.Sync()
+	tt.Frame()
+
+	if err := tt.Click(locales.PlayerPlay()); err != nil {
+		t.Fatalf("click spec-row play button: %v", err)
+	}
+	tt.Frame()
+	if len(played) != 1 || !played[0].IsVideo || played[0].ID != "1800448689" {
+		t.Fatalf("played = %+v, want single MV 1800448689", played)
+	}
+	if !p.expanded.Peek() {
+		t.Fatalf("expected play button to open video cinema stage")
+	}
+}
+
+func TestPartitionVideoStreamsPrefersHEVCOverH264PerTierAndRange(t *testing.T) {
+	t.Parallel()
+	streams := []playerrpc.VideoStreamOption{
+		{ID: "local", Protocol: "local", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "hvc1", VideoRange: "PQ", Bandwidth: 12_000_000, Label: "Local"},
+		{ID: "hls:4k-hdr-hi", Protocol: "hls", Quality: "2160p", Width: 3840, Height: 2160, VideoCodec: "hvc1.2.4.L150.B0", VideoRange: "PQ", Bandwidth: 24_000_000},
+		{ID: "hls:4k-hdr-lo", Protocol: "hls", Quality: "2160p", Width: 3840, Height: 2160, VideoCodec: "hvc1.2.4.L150.B0", VideoRange: "PQ", Bandwidth: 16_000_000},
+		{ID: "hls:4k-sdr-hi", Protocol: "hls", Quality: "2160p", Width: 3840, Height: 2160, VideoCodec: "hvc1.1.6.L150.90", VideoRange: "SDR", Bandwidth: 20_000_000},
+		{ID: "hls:1080-hevc-hdr", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "hvc1.2.4.L120.B0", VideoRange: "PQ", Bandwidth: 12_000_000},
+		{ID: "hls:1080-hevc-sdr", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "hvc1.1.6.L120.90", VideoRange: "SDR", Bandwidth: 9_000_000},
+		{ID: "hls:1080-avc-hi", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "avc1.640028", VideoRange: "SDR", Bandwidth: 11_000_000},
+		{ID: "hls:1080-avc-lo", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "avc1.640028", VideoRange: "SDR", Bandwidth: 6_000_000},
+		{ID: "classic:1080", Protocol: "classic", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "avc1", Bandwidth: 9_000_000},
+		{ID: "classic:720", Protocol: "classic", Quality: "720p", Width: 1280, Height: 720, VideoCodec: "avc1", Bandwidth: 5_000_000},
+	}
+
+	// Same resolution+range prefers HEVC over H.264 even when H.264 has a higher bitrate;
+	// H.264 folds into More. Local 1080p HDR HEVC hides matching online 1080p HDR HEVC into More,
+	// and all Classic streams fold into More when non-classic streams exist.
+	primary, extra := partitionVideoStreams(streams, "local")
+	gotPrimary := make([]string, 0, len(primary))
+	for _, s := range primary {
+		gotPrimary = append(gotPrimary, s.ID)
+	}
+	wantPrimary := []string{"local", "hls:4k-hdr-hi", "hls:4k-sdr-hi", "hls:1080-hevc-sdr"}
+	if strings.Join(gotPrimary, ",") != strings.Join(wantPrimary, ",") {
+		t.Fatalf("primary = %v, want %v", gotPrimary, wantPrimary)
+	}
+	gotExtra := make([]string, 0, len(extra))
+	for _, s := range extra {
+		gotExtra = append(gotExtra, s.ID)
+	}
+	wantExtra := []string{"hls:4k-hdr-lo", "hls:1080-hevc-hdr", "hls:1080-avc-hi", "hls:1080-avc-lo", "classic:1080", "classic:720"}
+	if strings.Join(gotExtra, ",") != strings.Join(wantExtra, ",") {
+		t.Fatalf("extra = %v, want %v", gotExtra, wantExtra)
+	}
+
+	// Selecting a tucked stream (Classic, H.264, or downloaded-matching online) promotes it into primary.
+	for _, active := range []string{"classic:1080", "hls:1080-hevc-hdr", "hls:1080-avc-hi"} {
+		p2, _ := partitionVideoStreams(streams, active)
+		var saw bool
+		for _, s := range p2 {
+			if s.ID == active {
+				saw = true
+				break
+			}
+		}
+		if !saw {
+			t.Fatalf("active tucked stream %q was not promoted into primary: %+v", active, p2)
+		}
+	}
+
+	// Classic-only titles keep their best classic tiers in primary so the outer menu is never empty.
+	classicOnly := streams[8:]
+	pClassic, eClassic := partitionVideoStreams(classicOnly, "classic:1080")
+	if len(pClassic) != 2 || len(eClassic) != 0 {
+		t.Fatalf("classic-only partition = (%d, %d), want (2, 0)", len(pClassic), len(eClassic))
+	}
+
+	// Downloaded local row exposes probed quality spec and gold HDR badge.
+	title, spec := videoStreamTitleAndSpec(streams[0], false)
+	if title != locales.PlayerLocal() || spec != "1080p · HDR · HEVC · 12.0M" {
+		t.Fatalf("local outer row = (%q, %q), want (%q, %q)", title, spec, locales.PlayerLocal(), "1080p · HDR · HEVC · 12.0M")
+	}
+	badge, gold := videoStreamTriggerBadge("local", "local", streams)
+	if badge != "1080p · HDR" || !gold {
+		t.Fatalf("local trigger badge = (%q, %v), want (%q, true)", badge, gold, "1080p · HDR")
+	}
+}
+
+func TestVideoQualityPopoverMoreSubviewAudioTracksAndEscape(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, act := newTestApp(remoteSettings())
+	a.Act = applyingActions{fakeActions: act, app: a}
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+
+	var switchedStream, switchedAudio string
+	p.SwitchVideoQuality = func(sel string) { switchedStream = sel }
+	p.SwitchVideoAudio = func(group string) { switchedAudio = group }
+	p.Send = func(string, float64) {}
+
+	track := listening.Track{ID: "1875787678", Title: "HDR MV", Artist: "Artist", Duration: 3 * time.Minute, IsVideo: true}
+	p.Begin([]listening.Track{track}, listening.Start{Index: 0})
+	p.expanded.Set(true)
+	p.VideoQuality.Set("1080p")
+	p.VideoStreamID.Set("hls:1080-hdr-hi")
+	p.VideoStreams.Set([]playerrpc.VideoStreamOption{
+		{ID: "hls:1080-hdr-hi", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "hvc1.2.4.L120.B0", VideoRange: "PQ", Bandwidth: 12_000_000},
+		{ID: "hls:1080-hdr-lo", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "hvc1.2.4.L120.B0", VideoRange: "PQ", Bandwidth: 7_500_000},
+		{ID: "hls:1080-sdr-hi", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "avc1.640028", VideoRange: "SDR", Bandwidth: 9_000_000},
+	})
+	p.VideoAudioGroup.Set("audio-atmos")
+	p.VideoAudioTracks.Set([]playerrpc.VideoAudioOption{
+		{GroupID: "audio-atmos", Label: "Dolby Atmos", Spec: "768 kbps"},
+		{GroupID: "audio-stereo", Label: "AAC", Spec: "256 kbps"},
+	})
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	for range 25 {
+		tt.Frame()
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	// Open Liquid Glass quality popover.
+	if err := tt.Click(locales.PlayerVideoQuality()); err != nil {
+		t.Fatalf("click quality badge: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Dolby Atmos"); !ok {
+		t.Fatalf("expected orthogonal HLS audio track row in outer menu; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("AAC"); err != nil {
+		t.Fatalf("click AAC audio track: %v", err)
+	}
+	tt.Frame()
+	if switchedAudio != "audio-stereo" {
+		t.Fatalf("switchedAudio = %q, want audio-stereo", switchedAudio)
+	}
+
+	// Re-open, navigate to "More" subview, and select secondary stream.
+	if err := tt.Click(locales.PlayerVideoQuality()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.PlayerMoreCodecs()); err != nil {
+		t.Fatalf("click More subview: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("1920×1080 · HEVC · 7.5M"); err != nil {
+		t.Fatalf("click secondary stream in More subview: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if switchedStream != "hls:1080-hdr-lo" {
+		t.Fatalf("switchedStream = %q, want hls:1080-hdr-lo", switchedStream)
+	}
+
+	// Escape while popover is open must close only the popover and keep player expanded.
+	if err := tt.Click(locales.PlayerVideoQuality()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	for range 15 {
+		tt.Frame()
+		tt.Advance(20 * time.Millisecond)
+	}
+	if !p.expanded.Peek() {
+		t.Fatal("Escape collapsed the video player instead of only dismissing the open quality popover")
+	}
+}
+
+func TestVideoCaptionsButtonAndOverlay(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, act := newTestApp(remoteSettings())
+	a.Act = applyingActions{fakeActions: act, app: a}
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+
+	var selectedSub string
+	p.SelectVideoSubtitle = func(id string) {
+		selectedSub = id
+		p.VideoSubtitleID.Set(id)
+	}
+	p.Send = func(string, float64) {}
+
+	track := listening.Track{ID: "1358176127", Title: "Delicate", Artist: "Taylor Swift", Duration: 4 * time.Minute, IsVideo: true}
+	p.Begin([]listening.Track{track}, listening.Start{Index: 0})
+	p.expanded.Set(true)
+	st := p.State.Peek()
+	st.Position = 14 * time.Second
+	p.State.Set(st)
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	for range 20 {
+		tt.Frame()
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	// Single CC track: clicking opens the captions popover (for track + timing offset).
+	p.VideoSubtitles.Set([]playerrpc.VideoSubtitleOption{
+		{ID: "cc:CC1", Language: "en", Name: "English (CC)", Kind: subtitles.KindCC},
+	})
+	p.VideoSubtitleCues.Set([]subtitles.Cue{
+		{Start: 13 * time.Second, End: 16 * time.Second, Text: "♪ THIS AIN'T FOR THE BEST ♪"},
+	})
+	tt.Frame()
+
+	if err := tt.Click(locales.PlayerCaptions()); err != nil {
+		t.Fatalf("click captions popover: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("English (CC)"); err != nil {
+		t.Fatalf("click English (CC): %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if selectedSub != "cc:CC1" {
+		t.Fatalf("selectedSub = %q, want cc:CC1", selectedSub)
+	}
+	if _, ok := tt.Find("♪ THIS AIN'T FOR THE BEST ♪"); !ok {
+		t.Fatalf("expected active subtitle cue overlay at 14s; texts=%v", tt.Texts())
+	}
+	baseSub := videoBounds(t, tt, "♪ THIS AIN'T FOR THE BEST ♪")
+
+	// Player-level subtitle timing offset: delaying by +1.5s shifts 13s..16s -> 14.5s..17.5s,
+	// so at pos=14s the cue hides, and resetting brings it back immediately.
+	if err := tt.Click(locales.PlayerCaptions()); err != nil {
+		t.Fatalf("re-open captions popover: %v", err)
+	}
+	tt.Frame()
+	for range 15 {
+		if err := tt.Click(locales.PlayerCaptionsLater()); err != nil {
+			t.Fatalf("click later: %v", err)
+		}
+	}
+	tt.Frame()
+	if a.Settings.SubtitleOffsetMS != 1500 {
+		t.Fatalf("SubtitleOffsetMS = %d, want 1500", a.Settings.SubtitleOffsetMS)
+	}
+	if !tt.HasText("+1.5s") {
+		t.Fatalf("expected +1.5s offset label; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("♪ THIS AIN'T FOR THE BEST ♪"); ok {
+		t.Fatal("subtitle cue remained visible at 14s after +1.5s delay")
+	}
+	if err := tt.Click(locales.PlayerCaptionsReset()); err != nil {
+		t.Fatalf("click reset offset: %v", err)
+	}
+	tt.Frame()
+	if a.Settings.SubtitleOffsetMS != 0 {
+		t.Fatalf("SubtitleOffsetMS after reset = %d, want 0", a.Settings.SubtitleOffsetMS)
+	}
+	if _, ok := tt.Find("♪ THIS AIN'T FOR THE BEST ♪"); !ok {
+		t.Fatal("subtitle cue did not reappear after resetting offset to 0")
+	}
+	// Dismiss captions popover before scaling check.
+	if err := tt.Click(locales.PlayerCaptions()); err != nil {
+		t.Fatalf("close captions popover: %v", err)
+	}
+	tt.Frame()
+
+	// Subtitle overlay scales live with Settings.LyricSize (e.g. 150%).
+	a.Settings.LyricSize = "150"
+	p.lyricSizeRev.Set(p.lyricSizeRev.Peek() + 1)
+	tt.Frame()
+	largeSub := videoBounds(t, tt, "♪ THIS AIN'T FOR THE BEST ♪")
+	if largeSub.H <= baseSub.H {
+		t.Fatalf("expected subtitle cue height to grow at 150%% lyric size: base=%+v large=%+v", baseSub, largeSub)
+	}
+
+	// Outside cue window -> caption disappears cleanly.
+	st.Position = 20 * time.Second
+	p.State.Set(st)
+	tt.Frame()
+	if _, ok := tt.Find("♪ THIS AIN'T FOR THE BEST ♪"); ok {
+		t.Fatal("subtitle cue remained visible past End timestamp")
+	}
+
+	// Multi-track: clicking opens popover and lets user choose Off or second track.
+	p.VideoSubtitles.Set([]playerrpc.VideoSubtitleOption{
+		{ID: "cc:CC1", Language: "en", Name: "English (CC)", Kind: subtitles.KindCC},
+		{ID: "vtt:ja", Language: "ja", Name: "Japanese", Kind: subtitles.KindWebVTT},
+	})
+	tt.Frame()
+	if err := tt.Click(locales.PlayerCaptions()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("Japanese"); err != nil {
+		t.Fatalf("click Japanese subtitle option: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if selectedSub != "vtt:ja" {
+		t.Fatalf("selectedSub = %q, want vtt:ja", selectedSub)
+	}
+}
+
+func TestVideoStageCursorUsesArrowAndAutoHidesWhenIdle(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := searchApp(t)
+	p := NewPlayback()
+	a.Player = p
+	frame := image.NewRGBA(image.Rect(0, 0, 16, 9))
+	vp, err := ui.NewVideoPlayer(wideVideoFrame{frame})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vp.Close()
+	p.Begin([]listening.Track{{ID: "mv-cur", IsVideo: true, Title: "Drive", Artist: "Ed Sheeran"}}, listening.Start{})
+	p.Video.Set(vp)
+	p.Update(listening.Status{ID: "mv-cur", Playing: true, Loading: false, Duration: time.Minute})
+	p.expanded.Set(true)
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	// Hovering over the video canvas shows the default arrow, not a pointing hand.
+	tt.MoveTo(ui.Point{X: 640, Y: 400})
+	tt.Frame()
+	if got := tt.Cursor(); got != s.CursorDefault {
+		t.Fatalf("active stage cursor = %v, want %v", got, s.CursorDefault)
+	}
+
+	// Staying idle past the 3s chrome fade hides the cursor while playing.
+	tt.Advance(3500 * time.Millisecond)
+	tt.Frame()
+	if got := tt.Cursor(); got != s.CursorNone {
+		t.Fatalf("idle playing stage cursor = %v, want %v", got, s.CursorNone)
+	}
+
+	// Moving the pointer immediately restores the default cursor.
+	tt.MoveTo(ui.Point{X: 650, Y: 400})
+	tt.Frame()
+	if got := tt.Cursor(); got != s.CursorDefault {
+		t.Fatalf("re-awakened stage cursor = %v, want %v", got, s.CursorDefault)
+	}
+
+	// Hovering a HUD button shows CursorPointer, and still hides to CursorNone once idle.
+	if btnBox, ok := tt.Find(locales.PlayerQueue()); ok {
+		tt.MoveTo(btnBox.Center())
+		tt.Frame()
+		if got := tt.Cursor(); got != s.CursorPointer {
+			t.Fatalf("HUD button cursor = %v, want %v", got, s.CursorPointer)
+		}
+		tt.Advance(3500 * time.Millisecond)
+		tt.Frame()
+		if got := tt.Cursor(); got != s.CursorNone {
+			t.Fatalf("idle HUD button cursor = %v, want %v", got, s.CursorNone)
+		}
+	}
+
+	// Pausing keeps the chrome and cursor visible even after idling.
+	p.Update(listening.Status{ID: "mv-cur", Playing: false, Loading: false, Duration: time.Minute})
+	tt.MoveTo(ui.Point{X: 640, Y: 400})
+	tt.Advance(3500 * time.Millisecond)
+	tt.Frame()
+	if got := tt.Cursor(); got != s.CursorDefault {
+		t.Fatalf("idle paused stage cursor = %v, want %v", got, s.CursorDefault)
+	}
+}
+
+func TestVideoTitleBarArtistLinkNavigatesToArtistWithoutStoppingPlayback(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var artistStorefront string
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/artists/1490256993/albums": func(w http.ResponseWriter, r *http.Request) {
+			artistStorefront = r.URL.Query().Get("storefront")
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront: "jp",
+				Artist:     client.SearchHit{ID: "1490256993", Name: "YOASOBI", Type: "artist"},
+			})
+		},
+	})
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+
+	var creditsCalls atomic.Int32
+	p.SongCredits = func(_ context.Context, tr listening.Track) listening.Track {
+		creditsCalls.Add(1)
+		return tr
+	}
+	p.Send = func(string, float64) {}
+
+	// Track without ArtistID renders plain text (no link).
+	plain := listening.Track{ID: "1800447875", Title: "Idol", Artist: "YOASOBI", Storefront: "jp", Duration: 3 * time.Minute, IsVideo: true}
+	p.Begin([]listening.Track{plain}, listening.Start{Index: 0})
+	p.Update(listening.Status{ID: plain.ID, Playing: true, Position: 15 * time.Second, Duration: 3 * time.Minute})
+	p.expanded.Set(true)
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleLink, "YOASOBI"); ok {
+		t.Fatal("MV without ArtistID should not render a clickable artist link")
+	}
+
+	// Track with catalog ArtistID exposes clickable RoleLink in title pill.
+	linked := plain
+	linked.ArtistID = "1490256993"
+	p.Begin([]listening.Track{linked}, listening.Start{Index: 0})
+	p.Update(listening.Status{ID: linked.ID, Playing: true, Position: 15 * time.Second, Duration: 3 * time.Minute})
+	p.expanded.Set(true)
+	tt.MoveTo(ui.Point{X: 640, Y: 400}) // wake chrome
+	tt.Frame()
+
+	if _, ok := tt.AccessByRole(ui.RoleLink, "YOASOBI"); !ok {
+		t.Fatalf("MV with catalog ArtistID missing clickable artist link; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("YOASOBI"); err != nil {
+		t.Fatalf("click MV artist link: %v", err)
+	}
+	tt.Frame()
+
+	if p.expanded.Peek() {
+		t.Fatal("clicking MV artist link did not collapse video player")
+	}
+	if !p.Playing() || p.State.Peek().Position != 15*time.Second {
+		t.Fatalf("clicking MV artist link interrupted playback: playing=%v pos=%v", p.Playing(), p.State.Peek().Position)
+	}
+	if a.Screen != ScreenHome || a.Store.Search.Artist.ID != "1490256993" {
+		t.Fatalf("artist navigation target = screen:%v id:%q", a.Screen, a.Store.Search.Artist.ID)
+	}
+	run(func() bool { return a.Store.Search.Artist.Status == store.SearchReady })
+	if artistStorefront != "jp" {
+		t.Fatalf("artist request storefront = %q, want jp", artistStorefront)
+	}
+	if got := creditsCalls.Load(); got != 0 {
+		t.Fatalf("SongCredits called %d times for MV, want 0", got)
+	}
+}

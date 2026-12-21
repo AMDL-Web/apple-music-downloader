@@ -270,6 +270,7 @@ func (a *App) initView() error {
 		Dirs:           dirs,
 		Act:            a,
 		PickImageFile:  a.pickImageFile,
+		PickDRMFile:    a.pickDRMFile,
 		Theme:          a.opts.Theme,
 		Demo:           a.demo != nil,
 		BrowserConsole: a.opts.BrowserConsole,
@@ -526,6 +527,21 @@ func (a *App) ready() {
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
 		a.handleActivate(hasVisibleWindows, a.ShowWindow)
 	})
+	if a.view != nil && a.view.Player != nil && a.win != nil {
+		p := a.view.Player
+		p.Fullscreen.Set(a.win.IsFullScreen())
+		p.ToggleFullscreen = func() {
+			if a.win != nil {
+				a.win.ToggleFullScreen()
+			}
+		}
+		a.win.OnEnterFullScreen(func() {
+			a.postNoSync(func() { p.Fullscreen.Set(true) })
+		})
+		a.win.OnLeaveFullScreen(func() {
+			a.postNoSync(func() { p.Fullscreen.Set(false) })
+		})
+	}
 	if !a.pendingUpgrade {
 		a.connect()
 	}

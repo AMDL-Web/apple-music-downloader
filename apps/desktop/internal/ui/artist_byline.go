@@ -119,11 +119,22 @@ func (a *App) jobByline(current func() *store.Job) func() artistByline {
 		if j == nil {
 			return artistByline{}
 		}
-		b := artistByline{text: j.By(), storefront: cmp.Or(j.Storefront, store.LinkStorefront(j.Input))}
+		b := artistByline{text: j.By(), storefront: cmp.Or(j.Storefront, store.LinkStorefront(j.Input), store.LinkStorefront(j.ArtistURL))}
 		if lk := loaded.Get(); lk != nil {
 			return b.withCredits(lk.ArtistCredits)
 		} else if j.Type == "artist" && j.ArtistName != "" {
 			b.credits = []client.ArtistCredit{{Name: j.ArtistName, ID: ampapi.ArtistIDFromURL(j.Input)}}
+		} else if j.IsMusicVideo() && j.ArtistName != "" {
+			id, artistURL := ampapi.ArtistIDFromURL(j.ArtistURL), j.ArtistURL
+			if id == "" {
+				if r := a.videoRecord(j); r != nil {
+					id, artistURL = cmp.Or(r.ArtistID, ampapi.ArtistIDFromURL(r.ArtistURL)), cmp.Or(artistURL, r.ArtistURL)
+				}
+			}
+			if id != "" {
+				b.storefront = cmp.Or(b.storefront, store.LinkStorefront(artistURL))
+				b.credits = []client.ArtistCredit{{Name: j.ArtistName, ID: id}}
+			}
 		}
 		return b
 	}

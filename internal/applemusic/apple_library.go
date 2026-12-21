@@ -12,14 +12,15 @@ type LibraryKind = library.Kind
 
 // The library categories LibraryItems reads.
 const (
-	LibraryAlbums    LibraryKind = library.KindAlbums
-	LibrarySongs     LibraryKind = library.KindSongs
-	LibraryPlaylists LibraryKind = library.KindPlaylists
-	LibraryArtists   LibraryKind = library.KindArtists
+	LibraryAlbums      LibraryKind = library.KindAlbums
+	LibrarySongs       LibraryKind = library.KindSongs
+	LibraryPlaylists   LibraryKind = library.KindPlaylists
+	LibraryArtists     LibraryKind = library.KindArtists
+	LibraryMusicVideos LibraryKind = library.KindMusicVideos
 )
 
 // LibraryKinds lists every LibraryKind in the order a library page shows them.
-var LibraryKinds = []LibraryKind{LibraryAlbums, LibrarySongs, LibraryPlaylists, LibraryArtists}
+var LibraryKinds = []LibraryKind{LibraryAlbums, LibrarySongs, LibraryPlaylists, LibraryArtists, LibraryMusicVideos}
 
 // LibraryItem is one entry of the user's library or of a library playlist's
 // track list.

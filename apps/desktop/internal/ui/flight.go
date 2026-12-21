@@ -394,6 +394,7 @@ type flight struct {
 	animStarted    bool
 	closeWait      int
 	coverEl        ui.Element
+	pageEl         ui.Element
 	surfEl         ui.Element
 	artistCopy     ui.Element
 	sources        []*flightSourceReg
@@ -924,6 +925,11 @@ func (a *App) evaluateFlightParts() {
 			}
 		}
 	}
+	if f.pageEl.Valid() {
+		if dst := f.pageEl.LayoutBounds(); dst.W > 0 {
+			f.matched = true
+		}
+	}
 	for _, d := range f.dests {
 		a.evalDestReg(d)
 	}
@@ -1286,6 +1292,37 @@ func (a *App) flyCoverSlot(el ui.Element) {
 			return flightBlurRadius(unit((f.q - from) / (1 - from)))
 		})
 	}
+}
+
+// flyStandalonePage registers a full-bleed detail surface (such as the
+// standalone music-video detail view, which has no square album cover slot)
+// so the page flight marks itself ready on layout and crossfades smoothly
+// over the underlying screen when opening and closing.
+func (a *App) flyStandalonePage(el ui.Element) {
+	a.ensureSignals()
+	f := &a.fly
+	f.pageEl = el
+	ui.OnCleanup(func() {
+		if f.pageEl == el {
+			f.pageEl = ui.Element{}
+		}
+	})
+	el.Style(ui.LiveOpacity(func() float32 {
+		_ = a.sig.fly.Get()
+		if !f.moving {
+			return 1
+		}
+		if f.still {
+			return f.q
+		}
+		if f.growing() {
+			return a.lateShown()
+		}
+		if f.out {
+			return smoothstep(0.35, 0.95, f.q)
+		}
+		return smoothstep(0.22, 0.85, f.q)
+	}))
 }
 
 // flyCover is the album page's cover's tone, dim, shadow, hairline border,

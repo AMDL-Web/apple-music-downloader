@@ -13,6 +13,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/drm"
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 	"amdl/internal/outputrule"
@@ -44,6 +45,8 @@ type Downloader struct {
 	// leaves all of them to the wrapper.
 	playback playbackClient
 	wrapper  Wrapper
+	drmStore *drm.Store
+	drmLive  drm.LiveProvider
 	http     *http.Client
 	routes   *mediaRoutes
 	mp4      *MP4Processor
@@ -75,10 +78,12 @@ type Downloader struct {
 	simulatedOutputs *outputSet
 	// rules holds the live processing-rule manager shared across jobs;
 	// activeRules is the immutable snapshot pinned once per job in withConfig.
-	rules           *outputrule.Manager
-	activeRules     *outputrule.Pipeline
-	albumDirChecker AlbumDirChecker
-	albumDirClaims  *albumDirRegistry
+	rules                *outputrule.Manager
+	activeRules          *outputrule.Pipeline
+	albumDirChecker      AlbumDirChecker
+	albumDirClaims       *albumDirRegistry
+	filePathOwnerChecker FilePathOwnerChecker
+	mvPathClaims         *mvPathRegistry
 
 	// Per-job suppression for standalone cover paths that were already handled
 	// (written, unavailable, or exhausted). The state has its own mutex because
@@ -169,6 +174,7 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 		lyricsTokens:     newLyricsTokenState(),
 		simulatedOutputs: newOutputSet(),
 		albumDirClaims:   newAlbumDirRegistry(),
+		mvPathClaims:     newMVPathRegistry(),
 		background:       &sync.WaitGroup{},
 	}
 	d.disk = newDiskPressure(d.downloadLimit, d.inFlightLimit)
@@ -268,10 +274,6 @@ func (d *Downloader) validateRequest(ctx context.Context, url string) (jobs.Vali
 			return jobs.ValidationResult{}, &jobs.RequestError{Code: "invalid_configuration", Message: err.Error(), Cause: err}
 		}
 		return jobs.ValidationResult{}, &jobs.RequestError{Code: "invalid_url", Message: err.Error(), Cause: err}
-	}
-	if parsed.Type == applemusic.TypeVideo {
-		message := fmt.Sprintf("%s download is not implemented", parsed.Type)
-		return jobs.ValidationResult{}, &jobs.RequestError{Code: "unsupported_input", Message: message}
 	}
 	if storefront, which, ok := d.requestStorefront(ctx, parsed.Type, parsed.Storefront); ok {
 		if err := d.validateStorefront(ctx, storefront, which); err != nil {

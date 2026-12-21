@@ -19,7 +19,7 @@ func (a *App) playerCredits(line s.Attr) {
 	ui.Watch(p.Current, func(t, _ listening.Track) {
 		track.Set(t)
 		resolve := p.SongCredits
-		if resolve == nil || t.Storefront == "" || !ampapi.IsCatalogID(t.ID) ||
+		if resolve == nil || t.IsVideo || t.Storefront == "" || !ampapi.IsCatalogID(t.ID) ||
 			t.Artist != "" && t.Album != "" && ampapi.IsCatalogID(t.ArtistID) && ampapi.IsCatalogID(t.AlbumID) {
 			return
 		}

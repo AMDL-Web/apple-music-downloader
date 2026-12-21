@@ -31,6 +31,7 @@ func (a *App) hero(initial *store.Job, compact bool) {
 	} else if compact {
 		size = heroCoverBarred
 	}
+	width := queueCoverWidth(size, initial)
 	c := ui.Current()
 	hcLive := a.newHeroColorsLive(c, func() heroColors {
 		_ = a.sig.revJobStatus.Get()
@@ -50,11 +51,12 @@ func (a *App) hero(initial *store.Job, compact bool) {
 				pal := jobPalette(j, video != nil)
 				return widgets.Cover{
 					ArtTemplate: j.ArtworkURL,
-					ArtPx:       int(size * 2),
+					ArtPx:       int(width * 2),
 					HoldArt:     a.holdArt,
 					ArtKey:      artKey,
 					Placeholder: pal.Bg,
-					Size:        size,
+					Size:        width,
+					Wide:        initial.IsMusicVideo(),
 					Radius:      radiusCover,
 					Color:       1,
 					Shadow:      0,
@@ -256,6 +258,13 @@ const (
 // (openingFrom).
 func heroFrom(j *store.Job) string { return "hero:" + j.ID }
 
+func queueCoverWidth(height float32, j *store.Job) float32 {
+	if j.IsMusicVideo() {
+		return height * 16 / 9
+	}
+	return height
+}
+
 // The progress/size column has no counterpart in the detail header.
 // A title unwrapping into that space has to clear it in both directions,
 // even on return when the queue is revealed earlier in the crossfade.
@@ -361,6 +370,16 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 		})
 	}
 	renderTags := func(wrap bool) {
+		if curJob().IsMusicVideo() {
+			trail := metaTextFn(func() string {
+				_ = a.sig.revJobStatus.Get()
+				j := curJob()
+				_ = a.jobRev(j.ID)
+				return videoFacts("MV", a.videoDuration(a.videoRecord(j), j))
+			}, 13).Style(s.TextColor(hc.meta.Get), s.SingleLine(true), s.NoShrink(true))
+			a.flyHeroTrailTags(trail, from)
+			return
+		}
 		tagGap := float32(10)
 		attrs := []s.Attr{s.Align(s.Center)}
 		if wrap {
@@ -500,6 +519,9 @@ func (a *App) heroTrackCount(j *store.Job) int {
 }
 
 func (a *App) heroProgressText(j *store.Job) string {
+	if j.IsMusicVideo() {
+		return videoFacts(videoStage(j), jobWaitSummary(j, a.uiCtx().Now()))
+	}
 	if j.TotalItems == 0 {
 		return locales.QueueHeroResolvingLink()
 	}

@@ -17,11 +17,12 @@ import (
 // queueFake serves the record lists by activity, a page at a time, and
 // the station runs, as the backend does.
 type queueFake struct {
-	mu        sync.Mutex
-	albums    []client.AlbumRecord
-	playlists []client.PlaylistRecord
-	stations  []domain.Job
-	reads     map[string]int
+	mu          sync.Mutex
+	albums      []client.AlbumRecord
+	playlists   []client.PlaylistRecord
+	musicVideos []client.MusicVideoRecord
+	stations    []domain.Job
+	reads       map[string]int
 }
 
 func (f *queueFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +57,9 @@ func (f *queueFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/library/playlists":
 		from, to := page(len(f.playlists))
 		reply(map[string]any{"items": f.playlists[from:to], "total": len(f.playlists)})
+	case "/api/v1/library/music-videos":
+		from, to := page(len(f.musicVideos))
+		reply(map[string]any{"items": f.musicVideos[from:to], "total": len(f.musicVideos)})
 	case "/api/v1/downloads":
 		from, to := page(len(f.stations))
 		reply(client.DownloadList{Downloads: f.stations[from:to], Total: len(f.stations)})
@@ -187,7 +191,7 @@ func TestTheQueueCountsDoneAndFailed(t *testing.T) {
 		}
 		q := r.URL.Query()
 		switch r.URL.Path {
-		case "/api/v1/library/albums", "/api/v1/library/playlists":
+		case "/api/v1/library/albums", "/api/v1/library/playlists", "/api/v1/library/music-videos":
 			mu.Lock()
 			flags = append(flags, strings.Join(q["flag"], ","))
 			mu.Unlock()
@@ -246,7 +250,7 @@ func TestTheStoreIsNotLoadedWhileATabIsStillBeingRead(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/v1/library/albums", "/api/v1/library/playlists":
+		case "/api/v1/library/albums", "/api/v1/library/playlists", "/api/v1/library/music-videos":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
 		case "/api/v1/downloads":
 			_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{}})
@@ -303,7 +307,7 @@ func TestClearHistoryPrunesLocalStateSynchronouslyWithNotice(t *testing.T) {
 		case <-r.Context().Done():
 		}
 		switch r.URL.Path {
-		case "/api/v1/library/albums", "/api/v1/library/playlists":
+		case "/api/v1/library/albums", "/api/v1/library/playlists", "/api/v1/library/music-videos":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
 		case "/api/v1/downloads":
 			_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{}})
@@ -373,7 +377,7 @@ func TestClearHistoryPreservesHookProtectedDownloadWhenSkippedActive(t *testing.
 				RemovedRecords: 1,
 				SkippedActive:  1,
 			})
-		case "/api/v1/library/albums", "/api/v1/library/playlists":
+		case "/api/v1/library/albums", "/api/v1/library/playlists", "/api/v1/library/music-videos":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
 		case "/api/v1/downloads":
 			if r.URL.Query().Get("no_record") == "true" {
@@ -417,5 +421,181 @@ func TestClearHistoryPreservesHookProtectedDownloadWhenSkippedActive(t *testing.
 	s.ApplyMessage(domain.DownloadFeedMessage{Type: "resource_deleted", ResourceKind: domain.ResourceAlbum, ResourceID: "a-del", StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1}})
 	if fin := s.Finished(); len(fin) != 1 || fin[0].ID != "j-hook" {
 		t.Fatalf("Finished() = %+v, want only j-hook retained", fin)
+	}
+}
+
+func TestLoadVideoRunFallsBackToRecordDetailWhenRunHistoryCleared(t *testing.T) {
+	t.Parallel()
+	var (
+		mu                  sync.Mutex
+		detailCalls         int
+		downloadRecordCalls int
+		queuedJob           *domain.Job
+	)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/old-cleared-run":
+			http.NotFound(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads":
+			mu.Lock()
+			var list []domain.Job
+			if queuedJob != nil {
+				list = []domain.Job{*queuedJob}
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: list})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job-mv-new":
+			mu.Lock()
+			j := *queuedJob
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(client.DownloadDetail{Job: j})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job-mv-new/events":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/music-videos/mv-700":
+			mu.Lock()
+			detailCalls++
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(client.MusicVideoDetail{
+				MusicVideoRecord: client.MusicVideoRecord{
+					MusicVideo: domain.MusicVideo{
+						ID:               "mv-700",
+						Name:             "Hero",
+						ArtistName:       "YOASOBI",
+						DurationMS:       195000,
+						PinnedStorefront: "jp",
+						Rollup:           domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+						File:             &domain.VideoFileSpec{Codec: "hevc", QualityLabel: "2160p", FileSize: 99000000, LastJobID: "old-cleared-run"},
+					},
+				},
+				Tracks: []client.MusicVideoTrack{{
+					SongID: "mv-700", Kind: "music-video", Name: "Hero", DurationMS: 195000,
+					Files: []client.MusicVideoFileSlot{{
+						Slot: domain.SlotMain, AudioState: domain.AudioDone,
+						Codec: "hevc", QualityLabel: "2160p", FileSize: 99000000,
+						Path: "/videos/YOASOBI/Hero.m4v", LastJobID: "old-cleared-run",
+					}},
+				}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/library/music-videos/mv-700/download":
+			j := &domain.Job{
+				ID: "job-mv-new", Type: "music-video", Status: domain.JobQueued,
+				ResourceKind: domain.ResourceMusicVideo, ResourceID: "mv-700", Title: "Hero",
+			}
+			mu.Lock()
+			downloadRecordCalls++
+			queuedJob = j
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(client.RunAnswer{Status: "queued", Job: j})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	s, settle := live(t, h)
+	rec := Record{
+		Ref:        domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "mv-700"},
+		Name:       "Hero",
+		By:         "YOASOBI",
+		Storefront: "jp",
+		DurationMS: 195000,
+		Rollup:     domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+		VideoFile:  &domain.VideoFileSpec{Codec: "hevc", QualityLabel: "2160p", FileSize: 99000000, LastJobID: "old-cleared-run"},
+	}
+
+	var got *Job
+	s.LoadVideoRun(&rec, func(j *Job) { got = j })
+	settle(func() bool { return got != nil })
+
+	mu.Lock()
+	gotDetailCalls := detailCalls
+	mu.Unlock()
+	if gotDetailCalls != 1 {
+		t.Fatalf("GET /library/music-videos/mv-700 calls = %d, want 1", gotDetailCalls)
+	}
+	if !got.RecordOnly || got.ResourceKind != domain.ResourceMusicVideo || got.ResourceID != "mv-700" {
+		t.Fatalf("unexpected synthetic MV job: %+v", got)
+	}
+	if len(got.Items) != 1 || got.Items[0].OutputPath != "/videos/YOASOBI/Hero.m4v" || got.Items[0].QualityLabel != "2160p" {
+		t.Fatalf("synthetic MV job items = %+v", got.Items)
+	}
+	// Opening detail on a RecordOnly job must survive ApplySnapshot and stay out of Jobs.
+	s.OpenDetail(got.ID)
+	s.ApplySnapshot(client.DownloadList{})
+	if s.Detail() == nil || s.Detail().ID != got.ID || len(s.Jobs) != 0 {
+		t.Fatalf("after ApplySnapshot: Detail=%v len(Jobs)=%d", s.Detail(), len(s.Jobs))
+	}
+	// Retrying a RecordOnly MV job queues a real record run and promotes DetailID to it.
+	s.Retry(got.ID)
+	settle(func() bool { return s.DetailID == "job-mv-new" })
+	mu.Lock()
+	gotDLCalls := downloadRecordCalls
+	mu.Unlock()
+	if gotDLCalls != 1 {
+		t.Fatalf("DownloadRecord calls = %d, want 1", gotDLCalls)
+	}
+}
+
+func TestApplySnapshotPromotesRecordOnlyVideoDetailToRealJob(t *testing.T) {
+	t.Parallel()
+	s := New(nil, nil)
+	rec := Record{
+		Ref:        domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "mv-800"},
+		Name:       "Idol",
+		By:         "YOASOBI",
+		Storefront: "jp",
+		DurationMS: 210000,
+		Rollup:     domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+		VideoFile:  &domain.VideoFileSpec{Codec: "hevc", QualityLabel: "2160p", FileSize: 120000000},
+	}
+	syn := s.openVideoRecordJob(&rec, nil)
+	s.OpenDetail(syn.ID)
+
+	base := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+
+	// Reconnect snapshot containing only an unrelated MV job must preserve RecordOnly detail.
+	s.ApplySnapshot(client.DownloadList{
+		Downloads: []domain.Job{{
+			ID: "job-other-mv", Type: "music-video", Status: domain.JobCompleted,
+			ResourceKind: domain.ResourceMusicVideo, ResourceID: "mv-999",
+			CreatedAt: base,
+		}},
+		StatusCounts: domain.JobStatusCounts{Total: 1, Completed: 1},
+	})
+	if s.DetailID != syn.ID || s.Detail() == nil || !s.Detail().RecordOnly {
+		t.Fatalf("unrelated snapshot broke RecordOnly detail: DetailID=%q Detail=%+v", s.DetailID, s.Detail())
+	}
+
+	// Reconnect snapshot containing real jobs for mv-800 must switch DetailID to
+	// the newest real job and remove the synthetic placeholder from s.byID.
+	s.ApplySnapshot(client.DownloadList{
+		Downloads: []domain.Job{
+			{
+				ID: "job-mv-older", Type: "music-video", Status: domain.JobCompleted,
+				ResourceKind: domain.ResourceMusicVideo, ResourceID: "mv-800",
+				CreatedAt: base,
+			},
+			{
+				ID: "job-mv-newest", Type: "music-video", Status: domain.JobRunning,
+				ResourceKind: domain.ResourceMusicVideo, ResourceID: "mv-800",
+				CreatedAt: base.Add(time.Minute),
+			},
+		},
+		StatusCounts: domain.JobStatusCounts{Total: 2, Completed: 1, Running: 1},
+	})
+	if s.DetailID != "job-mv-newest" {
+		t.Fatalf("DetailID after reconnect snapshot = %q, want %q", s.DetailID, "job-mv-newest")
+	}
+	if s.Detail() == nil || s.Detail().RecordOnly || s.Detail().ID != "job-mv-newest" {
+		t.Fatalf("Detail() = %+v, want real job-mv-newest", s.Detail())
+	}
+	if s.Job(syn.ID) != nil {
+		t.Fatalf("synthetic job %q was not evicted from s.byID", syn.ID)
 	}
 }

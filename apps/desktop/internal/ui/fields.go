@@ -120,6 +120,12 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupIntegrity()
 	case "Loudness":
 		return locales.FieldGroupLoudness()
+	case "VideoQuality":
+		return locales.FieldGroupMusicVideoQuality()
+	case "MVSubtitles":
+		return locales.FieldGroupMusicVideoSubtitles()
+	case "Music videos":
+		return locales.FieldGroupMusicVideos()
 	case "Appearance":
 		return locales.FieldGroupAppearance()
 	case "Artwork":
@@ -268,6 +274,38 @@ var configFields = []configField{
 			{value: "track", labelFn: locales.FieldOptReplayGainTrack},
 			{value: "album", labelFn: locales.FieldOptReplayGainAlbum},
 		}},
+	{key: "download.music_video_quality", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVQualityLabel,
+		options: []option{
+			{value: "2160p", labelFn: locales.FieldOptMV2160p},
+			{value: "1080p", label: "1080p HD"},
+			{value: "720p", label: "720p HD"},
+			{value: "480p", label: "480p SD"},
+			{value: "sd", label: "SD"},
+		}},
+	{key: "download.music_video_codec", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVCodecLabel,
+		options: []option{
+			{value: "hevc", labelFn: locales.FieldOptMVHEVC},
+			{value: "h264", labelFn: locales.FieldOptMVH264},
+		}},
+	{key: "download.music_video_dynamic_range", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVRangeLabel,
+		options: []option{
+			{value: "hdr", labelFn: locales.FieldOptMVRangeHDR},
+			{value: "dv", labelFn: locales.FieldOptMVRangeDV},
+			{value: "sdr", labelFn: locales.FieldOptMVRangeSDR},
+		}},
+	{key: "download.music_video_audio", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVAudioLabel,
+		options: []option{
+			{value: "aac", labelFn: locales.FieldOptMVAudioAAC},
+			{value: "atmos", labelFn: locales.FieldOptMVAudioAtmos},
+			{value: "ac3", labelFn: locales.FieldOptMVAudioAC3},
+		}},
+	{key: "download.music_video_embed_subtitles", section: "music_video", group: "MVSubtitles", kind: fieldSwitch, labelFn: locales.FieldMVEmbedSubtitlesLabel},
+	{key: "download.music_video_subtitle_files", section: "music_video", group: "MVSubtitles", kind: fieldSet, labelFn: locales.FieldMVSubtitleFilesLabel,
+		options: []option{
+			{value: "srt", labelFn: locales.FieldMVSubtitleSRT},
+			{value: "vtt", labelFn: locales.FieldMVSubtitleVTT},
+		}},
+	{key: "download.music_video_path_format", section: "music_video", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldMusicVideoPathLabel},
 
 	{key: "download.downloads_dir", section: "files", kind: fieldPath, confirm: true, labelFn: locales.FieldDownloadsDirLabel},
 	{key: "download.temp_dir", section: "files", kind: fieldPath, labelFn: locales.FieldTempDirLabel},

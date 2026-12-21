@@ -69,6 +69,11 @@ func (s *Store) GetPlaylist(ctx context.Context, id string) (domain.Playlist, er
 	return getPlaylist(ctx, s.readDB, id)
 }
 
+// GetMusicVideo returns the music-video record with id, or ErrRecordNotFound.
+func (s *Store) GetMusicVideo(ctx context.Context, id string) (domain.MusicVideo, error) {
+	return getMusicVideo(ctx, s.readDB, id)
+}
+
 const albumColumns = `id, name, artist_name, artist_id, artist_url, release_date, genre, upc, content_rating, artwork, resolved_at,
 	release_track_count, withheld_count, storefront_read, pinned_storefront, catalog_state, wanted_all, paused, priority, overrides, cover_state, artist_cover_state,
 	tracks_wanted, tracks_done, tracks_failed, tracks_given_up, tracks_missing, state, added_at, refreshed_at, completed_at, updated_at`
@@ -147,14 +152,74 @@ func scanPlaylist(row jobScanner) (domain.Playlist, error) {
 	return p, nil
 }
 
-const albumTracksSQL = `SELECT album_id, song_id, disc_number, track_number, song_number, name, artist_name, duration_ms,
+const musicVideoColumns = `id, name, artist_name, artist_id, artist_url, album_name, album_id, release_date, genre, duration_ms, isrc, content_rating,
+	artwork, resolved_at, storefront_read, pinned_storefront, catalog_state, paused, priority, overrides,
+	tracks_wanted, tracks_done, tracks_failed, tracks_given_up, tracks_missing, state, added_at, refreshed_at, completed_at, updated_at`
+
+// A standalone video has one main file. Join on its complete key so listing a
+// page costs one query, and a reset or missing file never advertises old specs.
+const videoFileJoin = ` LEFT JOIN files vf ON vf.owner_kind = 'music-video'
+	AND vf.owner_id = r.id AND vf.song_id = r.id AND vf.slot = 'main' AND vf.audio_state = 'done'`
+const videoFileColumns = `, vf.codec, vf.quality_label, vf.file_size, vf.last_run_id`
+
+type videoFileRow struct {
+	codec, quality, run sql.NullString
+	size                sql.NullInt64
+}
+
+func (v videoFileRow) spec() *domain.VideoFileSpec {
+	if v.codec.String == "" && v.quality.String == "" && v.size.Int64 <= 0 {
+		return nil
+	}
+	return &domain.VideoFileSpec{Codec: v.codec.String, QualityLabel: v.quality.String, FileSize: v.size.Int64, LastJobID: v.run.String}
+}
+
+func getMusicVideo(ctx context.Context, q rowQueryer, id string) (domain.MusicVideo, error) {
+	mv, err := scanMusicVideo(q.QueryRowContext(ctx, `SELECT `+qualifyColumns("r.", musicVideoColumns)+videoFileColumns+` FROM music_videos r`+videoFileJoin+` WHERE r.id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.MusicVideo{}, ErrRecordNotFound
+	}
+	return mv, err
+}
+
+func scanMusicVideo(row jobScanner) (domain.MusicVideo, error) {
+	var (
+		file                                    videoFileRow
+		mv                                      domain.MusicVideo
+		artwork, catalogState, overrides, state string
+		added, updated                          string
+		resolved, refreshed, completed          sql.NullString
+	)
+	err := row.Scan(
+		&mv.ID, &mv.Name, &mv.ArtistName, &mv.ArtistID, &mv.ArtistURL, &mv.AlbumName, &mv.AlbumID, &mv.ReleaseDate, &mv.Genre, &mv.DurationMS, &mv.ISRC, &mv.ContentRating,
+		&artwork, &resolved, &mv.StorefrontRead, &mv.PinnedStorefront, &catalogState, &mv.Paused, &mv.Priority, &overrides,
+		&mv.TracksWanted, &mv.TracksDone, &mv.TracksFailed, &mv.TracksGivenUp, &mv.TracksMissing, &state, &added, &refreshed, &completed, &updated,
+		&file.codec, &file.quality, &file.size, &file.run)
+	if err != nil {
+		return domain.MusicVideo{}, err
+	}
+	mv.File = file.spec()
+	if mv.Artwork, err = decodeArtwork(artwork); err != nil {
+		return domain.MusicVideo{}, fmt.Errorf("music-video %s: %w", mv.ID, err)
+	}
+	if mv.Overrides, err = decodeOverrides(overrides); err != nil {
+		return domain.MusicVideo{}, fmt.Errorf("music-video %s: %w", mv.ID, err)
+	}
+	mv.CatalogState = domain.CatalogState(catalogState)
+	mv.State = domain.RecordState(state)
+	mv.ResolvedAt, mv.RefreshedAt, mv.CompletedAt = parseOptionalTime(resolved), parseOptionalTime(refreshed), parseOptionalTime(completed)
+	mv.AddedAt, mv.UpdatedAt = parseTime(added), parseTime(updated)
+	return mv, nil
+}
+
+const albumTracksSQL = `SELECT album_id, song_id, kind, disc_number, track_number, song_number, name, artist_name, artwork_url, duration_ms,
 			has_lyrics, isrc, wanted, availability, list_position
 		FROM tracks WHERE album_id = ?`
 
 func scanAlbumTrack(row jobScanner) (domain.Track, error) {
 	var t domain.Track
 	var availability string
-	err := row.Scan(&t.AlbumID, &t.SongID, &t.DiscNumber, &t.TrackNumber, &t.SongNumber, &t.Name, &t.ArtistName, &t.DurationMS,
+	err := row.Scan(&t.AlbumID, &t.SongID, &t.Kind, &t.DiscNumber, &t.TrackNumber, &t.SongNumber, &t.Name, &t.ArtistName, &t.ArtworkURL, &t.DurationMS,
 		&t.HasLyrics, &t.ISRC, &t.Wanted, &availability, &t.ListPosition)
 	t.Availability = domain.Availability(availability)
 	return t, err
@@ -179,7 +244,7 @@ func (s *Store) ListAlbumTracks(ctx context.Context, albumID string) ([]domain.T
 	return out, rows.Err()
 }
 
-const playlistTracksSQL = `SELECT playlist_id, song_id, position, name, artist_name, album_name, duration_ms, has_lyrics,
+const playlistTracksSQL = `SELECT playlist_id, song_id, kind, position, name, artist_name, album_name, artwork_url, duration_ms, has_lyrics,
 			availability, removed_at
 		FROM playlist_tracks WHERE playlist_id = ?`
 
@@ -188,7 +253,7 @@ func scanPlaylistTrack(row jobScanner) (domain.PlaylistTrack, sql.NullString, er
 	var t domain.PlaylistTrack
 	var availability string
 	var removed sql.NullString
-	err := row.Scan(&t.PlaylistID, &t.SongID, &t.Position, &t.Name, &t.ArtistName, &t.AlbumName, &t.DurationMS,
+	err := row.Scan(&t.PlaylistID, &t.SongID, &t.Kind, &t.Position, &t.Name, &t.ArtistName, &t.AlbumName, &t.ArtworkURL, &t.DurationMS,
 		&t.HasLyrics, &availability, &removed)
 	t.Availability = domain.Availability(availability)
 	return t, removed, err
@@ -260,9 +325,21 @@ func (s *Store) ListEligibleRecords(ctx context.Context, now time.Time) ([]Recor
 				AND EXISTS (SELECT 1 FROM files f JOIN playlist_tracks t ON t.playlist_id = f.owner_id AND t.song_id = f.song_id
 					WHERE f.owner_kind = 'playlist' AND f.owner_id = p.id AND t.removed_at IS NULL AND t.availability = 'available'
 					AND (f.audio_state = 'pending' OR (f.audio_state = 'failed' AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= ?))))
+			UNION
+			SELECT 'music-video', m.id, m.priority, m.added_at FROM music_videos m
+				WHERE m.paused = 0 AND m.catalog_state = 'ok' AND m.resolved_at IS NULL
+				AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'music-video' AND r.resource_id = m.id AND r.status IN ('queued','running'))
+			UNION
+			SELECT 'music-video', m.id, m.priority, m.added_at FROM due_owners d
+				JOIN music_videos m ON d.kind = 'music-video' AND m.id = d.id
+				WHERE m.paused = 0 AND m.catalog_state = 'ok'
+				AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'music-video' AND r.resource_id = m.id AND r.status IN ('queued','running'))
+				AND EXISTS (SELECT 1 FROM files f
+					WHERE f.owner_kind = 'music-video' AND f.owner_id = m.id AND f.song_id = m.id
+					AND (f.audio_state = 'pending' OR (f.audio_state = 'failed' AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= ?))))
 		)
 		SELECT kind, id, priority, added_at FROM eligible
-		ORDER BY 3, 4, 2`, stamp, stamp, stamp)
+		ORDER BY 3, 4, 2`, stamp, stamp, stamp, stamp)
 	if err != nil {
 		return nil, err
 	}

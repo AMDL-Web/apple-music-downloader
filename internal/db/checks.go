@@ -64,6 +64,7 @@ func (s *Store) LastCheckRun(ctx context.Context) (domain.CheckRun, bool, error)
 		WHERE finished_at IS NULL OR scope = 'all'
 			OR (scope LIKE 'album:%' AND EXISTS (SELECT 1 FROM albums a WHERE a.id = substr(check_runs.scope, 7)))
 			OR (scope LIKE 'playlist:%' AND EXISTS (SELECT 1 FROM playlists p WHERE p.id = substr(check_runs.scope, 10)))
+			OR (scope LIKE 'music-video:%' AND EXISTS (SELECT 1 FROM music_videos m WHERE m.id = substr(check_runs.scope, 13)))
 		ORDER BY id DESC LIMIT 1`))
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.CheckRun{}, false, nil
@@ -161,6 +162,11 @@ func (s *Store) ResumeOwners(ctx context.Context) ([]string, error) {
 		JOIN playlist_tracks t ON t.playlist_id = f.owner_id AND t.song_id = f.song_id
 		WHERE f.owner_kind = 'playlist' AND f.audio_state IN ('pending', 'running', 'failed')
 			AND t.removed_at IS NULL AND t.availability = 'available'
+		UNION ALL
+		SELECT DISTINCT 'music-video:' || f.owner_id
+		FROM files f
+		JOIN music_videos m ON m.id = f.owner_id AND m.id = f.song_id
+		WHERE f.owner_kind = 'music-video' AND f.audio_state IN ('pending', 'running', 'failed')
 		UNION ALL
 		SELECT id FROM runs WHERE status IN ('queued','running') AND resource_id IS NULL`)
 	if err != nil {

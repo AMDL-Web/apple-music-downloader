@@ -69,6 +69,9 @@ func (c *CatalogClient) notePlayback(storefront string, songs ...Song) {
 		return
 	}
 	for i := range songs {
+		if songs[i].IsMusicVideo() {
+			continue
+		}
 		s := amsdk.CatalogSong(songs[i])
 		c.playbackHints.Note(storefront, s.CatalogID, s.Hints)
 	}
@@ -127,6 +130,7 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 		Gate:                   gate,
 		RetryDelay:             func(h http.Header) time.Duration { return c.retryDelay(h) },
 		DeveloperTokenProvider: options.devTokenProvider,
+		IncludeMusicVideos:     true,
 	})
 	return c
 }

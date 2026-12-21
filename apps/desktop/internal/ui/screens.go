@@ -19,9 +19,17 @@ type screenLayer Screen
 // tears down and rebuilds the entire underlying screen on Back/Esc, while
 // top-level tab switches still unmount inactive tabs cleanly.
 func (a *App) screens(page func() float32) {
+	c := ui.Current()
+	bar := c.TitleBar()
+	barTop := func() style.Length {
+		if a.isPhone() {
+			return style.Px(0)
+		}
+		return style.Px(max(52, bar.Get().Height))
+	}
 	f := &a.fly
-	layer := func(s Screen) ui.Element {
-		return ui.Column().Key(screenLayer(s)).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
+	layer := func(s Screen, top func() style.Length) ui.Element {
+		return ui.Column().Key(screenLayer(s)).Style(style.Position(style.Absolute), style.Top(top), style.Left(0), style.Right(0), style.Bottom(0))
 	}
 
 	underScreen := func() Screen {
@@ -41,7 +49,7 @@ func (a *App) screens(page func() float32) {
 
 	ui.Show(func() bool { return underScreen() != ScreenAlbum }, func() {
 		ui.DynamicOn(underScreen, func(u Screen) {
-			l := layer(u)
+			l := layer(u, barTop)
 			l.Hidden(func() bool { return !showUnder() })
 			l.Style(ui.LiveOpacity(func() float32 {
 				_ = a.sig.fly.Get()
@@ -90,7 +98,15 @@ func (a *App) screens(page func() float32) {
 		sc := a.sig.screen.Get()
 		return (sc == ScreenAlbum || f.moving) && !f.grow
 	}, func() {
-		l := layer(ScreenAlbum)
+		l := layer(ScreenAlbum, func() style.Length {
+			if a.isStandaloneVideoScreen() {
+				return style.Px(0)
+			}
+			if a.isPhone() {
+				return style.Px(mobileTopBarHeight)
+			}
+			return barTop()
+		})
 		l.Style(style.Invisible(func() bool {
 			_ = a.sig.fly.Get()
 			return !f.ready

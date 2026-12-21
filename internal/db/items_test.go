@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -109,5 +110,104 @@ func TestJobItemRoundTripAndReset(t *testing.T) {
 				t.Fatalf("item not reset = %s, want failed", item.Status)
 			}
 		}
+	}
+}
+
+func TestUpdateItemAndGroupedEventSyncEmbeddedVideoArtwork(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Seed an album and a playlist, each with an embedded music-video track whose
+	// initial artwork_url is empty (simulating a collection read without MV artwork).
+	if _, err := store.AddAlbum(ctx, AlbumAdd{ID: "alb-mv", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyAlbumRead(ctx, AlbumRead{
+		Album:      domain.Album{ID: "alb-mv", Name: "Mixed Album", ArtistName: "Artist"},
+		Tracks:     []domain.Track{{SongID: "mv-alb-1", Kind: "music-video", Name: "Clip 1"}, {SongID: "mv-alb-2", Kind: "music-video", Name: "Clip 2"}},
+		Storefront: "us",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddPlaylist(ctx, PlaylistAdd{ID: "pl.mv", Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyPlaylistRead(ctx, PlaylistRead{
+		Playlist:   domain.Playlist{ID: "pl.mv", Name: "Mixed Playlist"},
+		Tracks:     []domain.PlaylistTrack{{SongID: "mv-pl-1", Kind: "music-video", Position: 1, Name: "PClip 1"}},
+		Storefront: "us",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create items with empty ArtworkURL (as PlanRun does before metadata resolution).
+	itemAlb1 := domain.JobItem{
+		ID: "it-alb-1", JobID: "run-alb", AdamID: "mv-alb-1", Kind: "music-video", Index: 1,
+		Title: "Clip 1", Status: domain.ItemQueued, Slot: domain.SlotMain,
+		OwnerKind: domain.ResourceAlbum, OwnerID: "alb-mv", CreatedAt: now, UpdatedAt: now,
+	}
+	itemAlb2 := domain.JobItem{
+		ID: "it-alb-2", JobID: "run-alb", AdamID: "mv-alb-2", Kind: "music-video", Index: 2,
+		Title: "Clip 2", Status: domain.ItemQueued, Slot: domain.SlotMain,
+		OwnerKind: domain.ResourceAlbum, OwnerID: "alb-mv", CreatedAt: now, UpdatedAt: now,
+	}
+	itemPL1 := domain.JobItem{
+		ID: "it-pl-1", JobID: "run-pl", AdamID: "mv-pl-1", Kind: "music-video", Index: 1,
+		Title: "PClip 1", Status: domain.ItemQueued, Slot: domain.SlotMain,
+		OwnerKind: domain.ResourcePlaylist, OwnerID: "pl.mv", CreatedAt: now, UpdatedAt: now,
+	}
+	if err := store.CreateItems(ctx, []domain.JobItem{itemAlb1, itemAlb2, itemPL1}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Direct UpdateItem syncs album track artwork_url.
+	itemAlb1.ArtworkURL = "https://example.test/{w}x{h}alb-mv-1.jpg"
+	itemAlb1.UpdatedAt = now.Add(time.Second)
+	if err := store.UpdateItem(ctx, itemAlb1); err != nil {
+		t.Fatalf("UpdateItem: %v", err)
+	}
+
+	// 2. Concurrent UpdateItemAndAddEvent exercises both single/grouped tx paths
+	// and must sync both album and playlist embedded MV artwork_url.
+	itemAlb2.ArtworkURL = "https://example.test/{w}x{h}alb-mv-2.jpg"
+	itemAlb2.UpdatedAt = now.Add(2 * time.Second)
+	itemPL1.ArtworkURL = "https://example.test/{w}x{h}pl-mv-1.jpg"
+	itemPL1.UpdatedAt = now.Add(2 * time.Second)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, tc := range []domain.JobItem{itemAlb2, itemPL1} {
+		wg.Add(1)
+		go func(it domain.JobItem) {
+			defer wg.Done()
+			_, err := store.UpdateItemAndAddEvent(ctx, it, domain.Event{
+				JobID: it.JobID, ItemID: it.ID, Type: domain.EventItemProgress, Message: "resolved",
+			})
+			errs <- err
+		}(tc)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("UpdateItemAndAddEvent: %v", err)
+		}
+	}
+
+	albTracks, err := store.ListAlbumTracks(ctx, "alb-mv")
+	if err != nil || len(albTracks) != 2 {
+		t.Fatalf("ListAlbumTracks = %+v (err=%v)", albTracks, err)
+	}
+	if albTracks[0].ArtworkURL != itemAlb1.ArtworkURL || albTracks[1].ArtworkURL != itemAlb2.ArtworkURL {
+		t.Fatalf("album tracks artwork not synced: got [%q, %q], want [%q, %q]",
+			albTracks[0].ArtworkURL, albTracks[1].ArtworkURL, itemAlb1.ArtworkURL, itemAlb2.ArtworkURL)
+	}
+	plTracks, err := store.ListPlaylistTracks(ctx, "pl.mv")
+	if err != nil || len(plTracks) != 1 || plTracks[0].ArtworkURL != itemPL1.ArtworkURL {
+		t.Fatalf("playlist tracks artwork not synced: %+v (err=%v), want %q", plTracks, err, itemPL1.ArtworkURL)
 	}
 }

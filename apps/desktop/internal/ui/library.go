@@ -40,8 +40,7 @@ func (f *libraryForm) ensureSignals() {
 	}
 }
 
-// libraryScreen is the Apple Music account library to add from. What amdl
-// keeps is in the queue.
+// libraryScreen shows the signed-in Apple Music account library lists.
 func (a *App) libraryScreen(_ bool) {
 	a.ensureSignals()
 	c := ui.Current()

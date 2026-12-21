@@ -147,6 +147,22 @@ func (d *Downloader) ArtistAlbumIDs(ctx context.Context, storefront, artistID, i
 	return ids, nil
 }
 
+// ArtistMusicVideoIDs implements jobs.ArtistMusicVideosCatalog with the artist's
+// catalog music videos.
+func (d *Downloader) ArtistMusicVideoIDs(ctx context.Context, storefront, artistID string) ([]string, error) {
+	disc, err := d.catalog.ArtistDiscography(ctx, storefront, artistID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(disc.MusicVideos))
+	for _, mv := range disc.MusicVideos {
+		if mv.ID != "" {
+			ids = append(ids, mv.ID)
+		}
+	}
+	return ids, nil
+}
+
 // AlbumMetadataBatch implements jobs.JobMetadataBatchCatalog using AlbumsBatch
 // when the underlying catalog supports batch reads. Returned albums also warm
 // the catalog cache so workers claiming these runs reuse the read.
@@ -221,6 +237,40 @@ func (d *Downloader) JobMetadata(ctx context.Context, target jobs.JobMetadataTar
 			return jobs.JobMetadata{}, err
 		}
 		return playlistPreviewMetadata(playlist, sf), nil
+	case string(domain.ResourceMusicVideo):
+		mc, ok := d.catalog.(musicVideoCatalog)
+		if !ok {
+			return jobs.JobMetadata{}, nil
+		}
+		mv, err := mc.MusicVideo(ctx, sf, target.ID)
+		if err != nil && ctx.Err() == nil && isCatalogNotFound(err) {
+			for _, other := range d.otherStorefronts(sf) {
+				found, otherErr := mc.MusicVideo(ctx, other, target.ID)
+				if otherErr != nil {
+					continue
+				}
+				sf, mv, err = other, found, nil
+				break
+			}
+		}
+		if err != nil {
+			return jobs.JobMetadata{}, err
+		}
+		artworkURL, colors := mv.DisplayArtwork()
+		return jobs.JobMetadata{
+			Storefront:    sf,
+			Title:         mv.Name,
+			ArtworkURL:    artworkURL,
+			ArtistName:    mv.ArtistName,
+			ArtistID:      mv.ArtistID,
+			ArtistURL:     mv.ArtistURL,
+			AlbumName:     mv.AlbumName,
+			ReleaseDate:   mv.ReleaseDate,
+			Genre:         applemusic.PrimaryGenre(mv.GenreNames),
+			DurationMS:    mv.DurationInMillis,
+			ContentRating: mv.ContentRating,
+			ArtworkColors: artworkColors(colors),
+		}, nil
 	case string(applemusic.TypeStation):
 		sc, ok := d.catalog.(stationInfoCatalog)
 		if !ok {

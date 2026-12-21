@@ -112,6 +112,109 @@
   min-width: 0;
 }
 
+/* A video is one work, not a one-row track list. Keep the same place
+   below its still for the transfer, failure or saved file. */
+:root .drawer .drawer-head.video-head {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-3);
+  padding: 0;
+  background: none;
+  color: var(--text-primary);
+}
+
+:root .drawer .video-head > .art.video-still {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--r-card);
+  box-shadow: none;
+}
+
+:root .drawer .video-head .drawer-head-text {
+  --art-t1: var(--text-primary);
+  --art-t2: var(--text-secondary);
+  --art-t3: var(--text-secondary);
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.video-head .drawer-title,
+.video-head .drawer-artist {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.video-head .drawer-artist {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.video-head .drawer-meta {
+  grid-row: 1;
+  grid-column: 1;
+}
+
+.video-head .drawer-badges {
+  grid-row: 1;
+  grid-column: 2;
+  justify-content: flex-end;
+  margin: 0;
+}
+
+.video-panel {
+  border-top: var(--row-divider);
+  padding-top: var(--s-4);
+}
+
+.video-state,
+.video-transfer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  justify-content: center;
+}
+
+.video-state {
+  min-height: 86px;
+}
+
+.video-panel .drawer-files-dir,
+.video-stage .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.video-panel .activity {
+  padding-top: var(--s-3);
+  border-top: var(--row-divider);
+}
+
+.video-stage {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.video-facts,
+.video-stage {
+  font-size: var(--fs-13);
+  line-height: var(--lh-13);
+}
+
+.video-facts {
+  color: var(--text-secondary);
+}
+
+.video-transfer .stage-fill {
+  background: var(--info);
+}
+
 .drawer-title {
   font-family: var(--font-display);
   font-size: var(--fs-16);
@@ -385,6 +488,19 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+
+.track-main.has-still {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  column-gap: var(--s-2);
+  align-items: center;
+}
+
+.track-main .video-still {
+  width: 64px;
+  height: 36px;
+  grid-row: 1 / span 2;
 }
 
 .track-title {

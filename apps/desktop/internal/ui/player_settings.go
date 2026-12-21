@@ -55,9 +55,11 @@ func (a *App) changePlayback(edit func(*mode.Settings)) {
 	edit(&next)
 	previous := a.Settings.AudioPreferences
 	prevLyricSize := a.Settings.LyricSize
+	prevSubOffset := a.Settings.SubtitleOffsetMS
 	prevNotch := [4]bool{a.Settings.NotchPlayer, a.Settings.NotchActivity, a.Settings.NotchVirtual, a.Settings.NotchGreeted}
 	a.set.draft.AudioPreferences = next.AudioPreferences
 	a.set.draft.LyricSize = next.LyricSize
+	a.set.draft.SubtitleOffsetMS = next.SubtitleOffsetMS
 	a.set.draft.NotchPlayer = next.NotchPlayer
 	a.set.draft.NotchActivity = next.NotchActivity
 	a.set.draft.NotchVirtual = next.NotchVirtual
@@ -69,6 +71,9 @@ func (a *App) changePlayback(edit func(*mode.Settings)) {
 	p := a.Player
 	if next.LyricSize != prevLyricSize && p != nil && p.lyricSizeRev != nil {
 		bumpSignal(p.lyricSizeRev)
+	}
+	if next.SubtitleOffsetMS != prevSubOffset && p != nil && p.subtitleOffsetRev != nil {
+		bumpSignal(p.subtitleOffsetRev)
 	}
 	if next.AudioPreferences != previous && p.Configure != nil {
 		p.Configure(next.AudioPreferences)

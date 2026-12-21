@@ -194,6 +194,7 @@ type Store struct {
 	// Upgrades holds backend-hosted major-upgrade migration tools.
 	Upgrades UpgradesState
 	Themes   ThemesState
+	DRM      DRMState
 	// accountOps counts the account changes waiting for their answer.
 	accountOps int
 	// A poll started before a completed account change cannot publish its
@@ -297,6 +298,7 @@ func (s *Store) reset() {
 	s.DeviceSlots = DeviceSlotsState{}
 	s.Upgrades = UpgradesState{}
 	s.Themes = defaultThemesState()
+	s.DRM = defaultDRMState()
 	s.accountsRead, s.accountsReading, s.accountsDirty, s.accountsInvSeq, s.everLive = time.Time{}, false, false, 0, false
 	s.Records.reset()
 	s.Queue.reset()
@@ -508,7 +510,7 @@ func (s *Store) CloseDetail() {
 // from the first one, so the activity log shows the whole run: a follower
 // that started later, as every running job's does, starts again from there.
 func (s *Store) follow(j *Job, history bool) {
-	if s.client == nil {
+	if s.client == nil || j.RecordOnly {
 		return
 	}
 	if stop := s.followers[j.ID]; stop != nil {
@@ -591,6 +593,10 @@ func (s *Store) Delete(id string) { s.act(id, locales.StoreDeleted(), (*client.C
 // Retry asks the backend to download job id's download again, as a new
 // job the detail screen moves to when it showed id.
 func (s *Store) Retry(id string) {
+	if j := s.byID[id]; j != nil && j.RecordOnly && j.ResourceID != "" {
+		s.DownloadRecord(domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}, j.Name())
+		return
+	}
 	c, ctx := s.client, s.ctx
 	if c == nil {
 		return

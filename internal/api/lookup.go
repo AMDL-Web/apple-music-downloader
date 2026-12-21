@@ -151,10 +151,6 @@ func (s *Server) lookupLink(w http.ResponseWriter, r *http.Request) {
 	}
 	link := lookupLinkFields{Input: input, Type: parsed.Type, Storefront: parsed.Storefront, ID: parsed.ID, TrackID: parsed.TrackID}
 	details := map[string]any{"link": link}
-	if parsed.Type == applemusic.TypeVideo {
-		writeErrorDetails(w, http.StatusBadRequest, CodeInvalidRequest, fmt.Sprintf("%s download is not implemented", parsed.Type), details)
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 	defer cancel()
 	read := s.readStorefront(ctx, parsed)
@@ -180,7 +176,7 @@ func (s *Server) readStorefront(ctx context.Context, parsed applemusic.ParsedURL
 		return parsed
 	}
 	switch parsed.Type {
-	case applemusic.TypeSong, applemusic.TypeAlbum, applemusic.TypePlaylist:
+	case applemusic.TypeSong, applemusic.TypeAlbum, applemusic.TypePlaylist, applemusic.TypeVideo:
 		if account, err := s.accountStorefront(ctx); err == nil && account != "" {
 			parsed.Storefront = account
 		}
@@ -315,6 +311,18 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL) (
 		resp.Title, resp.ArtistName, resp.ArtistID, resp.ArtistURL = artist.Name, artist.Name, artist.ID, artist.URL
 		resp.setArtwork(artist.ArtworkURL, artist.ArtworkColors)
 		resp.Genre = applemusic.PrimaryGenre(artist.GenreNames)
+	case applemusic.TypeVideo:
+		mc, ok := s.catalog.(interface {
+			MusicVideo(ctx context.Context, storefront, id string) (applemusic.Song, error)
+		})
+		if !ok {
+			return resp, notDownloadableError{fmt.Sprintf("%s links have no preview", parsed.Type)}
+		}
+		mv, err := mc.MusicVideo(ctx, parsed.Storefront, parsed.ID)
+		if err != nil {
+			return resp, err
+		}
+		resp = songLookupResponse(mv)
 	default:
 		return resp, notDownloadableError{fmt.Sprintf("%s links have no preview", parsed.Type)}
 	}

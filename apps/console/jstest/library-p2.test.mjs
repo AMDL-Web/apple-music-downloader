@@ -32,12 +32,17 @@ test('diskCheckView reflects running, aborted, missing, and verified states', ()
 test('Apple Music bulk download labels and toast summaries', () => {
   assert.equal(appleBulkButtonLabel('albums', ''), 'Download all albums');
   assert.equal(appleBulkButtonLabel('songs', ''), 'Download all songs');
+  assert.equal(appleBulkButtonLabel('music-videos', ''), 'Download all music videos');
   assert.equal(appleBulkButtonLabel('playlists', 'reol'), 'Download filtered');
   assert.equal(appleBulkTitle('albums'), 'Download albums from Apple Music');
+  assert.equal(appleBulkTitle('music-videos'), 'Download music videos from Apple Music');
   assert.equal(appleKindCount('songs', 1), '1 song');
   assert.equal(appleKindCount('albums', 5), '5 albums');
+  assert.equal(appleKindCount('music-videos', 1), '1 music video');
+  assert.equal(appleKindCount('music-videos', 3), '3 music videos');
 
   assert.deepEqual(appleBulkToast('albums', { queued: 3, failed: 0 }), { message: 'Queued 3 albums', role: 'success' });
+  assert.deepEqual(appleBulkToast('music-videos', { queued: 2, failed: 0 }), { message: 'Queued 2 music videos', role: 'success' });
   assert.deepEqual(appleBulkToast('songs', { queued: 2, failed: 1 }), { message: 'Queued 2 songs · 1 could not be submitted', role: 'warning' });
   assert.deepEqual(appleBulkToast('albums', { queued: 0, failed: 0 }), { message: 'Nothing new to queue', role: 'info' });
 });

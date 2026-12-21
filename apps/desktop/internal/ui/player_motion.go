@@ -29,6 +29,13 @@ func (a *App) playerOverlay(page ui.Element) {
 	covered := ui.NewSignal(false)
 	page.Style(s.When(covered.Get, s.Opacity(0)))
 	ui.Show(func() bool { return p.active() && a.sig.screen.Get() != ScreenSetup }, func() {
+		// MyGo only drives a decoder attached to a window. The next source
+		// must keep decoding even when the user collapses the cinema stage.
+		ui.DynamicOn(p.NextVideo.Get, func(vp *ui.VideoPlayer) {
+			if vp != nil {
+				ui.Video(vp).Style(s.Position(s.Absolute), s.Width(1), s.Height(1), s.Opacity(0)).PassThrough(true)
+			}
+		})
 		a.watchSlowPlayback()
 		ui.Shortcut(0, ui.KeySpace, p.space)
 		travel := ui.NewAnimated(0, ui.Animation{})
@@ -156,6 +163,11 @@ func deckPartBlur(el ui.Element, shown func() float32) ui.Element {
 // Fade only the two edge rows. LiveOpacity multiplies the opening transition
 // without changing the space reserved for the cover and lyrics.
 func (a *App) deckEdgeFade(root ui.Element, menuOpen func() bool, controls ...ui.Element) s.Attr {
+	fade, _ := a.deckEdgeFadeState(root, menuOpen, controls...)
+	return fade
+}
+
+func (a *App) deckEdgeFadeState(root ui.Element, menuOpen func() bool, controls ...ui.Element) (s.Attr, *ui.Memo[bool]) {
 	const idle = 3 * time.Second
 	c := ui.Current()
 	active, hidden := c.WindowActive(), c.WindowHidden()
@@ -236,9 +248,9 @@ func (a *App) deckEdgeFade(root ui.Element, menuOpen func() bool, controls ...ui
 		return 0
 	}
 	if !a.PageMotion || a.NoMotion {
-		return ui.LiveOpacity(target)
+		return ui.LiveOpacity(target), shown
 	}
-	return ui.LiveOpacity(ui.AnimateTo(target, a.tune.slowed(ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})))
+	return ui.LiveOpacity(ui.AnimateTo(target, a.tune.slowed(ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut}))), shown
 }
 
 func (a *App) miniCover(size float32) {
@@ -267,6 +279,61 @@ func (a *App) miniCover(size float32) {
 	})
 	box.Children(func() {
 		ui.DynamicOn(func() string { return p.Current().Cover }, func(string) { a.playerCover(p.current.Peek(), size) })
+	})
+}
+
+// miniVideoPoster renders the active MV's widescreen poster underneath the
+// sidebar mini-video surface so a paused/restored MV (before playback creates
+// a decoded video frame) displays real artwork instead of a blank gray box.
+func (a *App) miniVideoPoster() {
+	p := a.Player
+	if p == nil {
+		return
+	}
+	var holdRel func()
+	readURL := func() string { return p.Current().Cover }
+	initURL := ui.Untrack(readURL)
+	var initSig *ui.Signal[ui.ImageSource]
+	if initURL != "" {
+		_, px := artKey(initURL, 640)
+		initSig, holdRel = a.holdArt(initURL, px)
+	}
+	heldSig := ui.NewSignal(initSig)
+	ui.OnCleanup(func() {
+		if holdRel != nil {
+			holdRel()
+			holdRel = nil
+		}
+	})
+	ui.Watch(readURL, func(next, prev string) {
+		if next == prev {
+			return
+		}
+		var newSig *ui.Signal[ui.ImageSource]
+		var newRel func()
+		if next != "" {
+			_, px := artKey(next, 640)
+			newSig, newRel = a.holdArt(next, px)
+		}
+		if holdRel != nil {
+			holdRel()
+		}
+		holdRel = newRel
+		heldSig.Set(newSig)
+	})
+	resolved := func() ui.ImageSource {
+		if sig := heldSig.Get(); sig != nil {
+			if img := sig.Get(); img != nil {
+				return img
+			}
+		}
+		if url := readURL(); url != "" {
+			return a.Art.Preview(url)
+		}
+		return nil
+	}
+	ui.Show(func() bool { return resolved() != nil }, func() {
+		ui.Image(resolved).Fit(ui.Cover).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
 	})
 }
 
@@ -322,13 +389,13 @@ func modeKey(key string, size, glyphSize float32, on func() bool, press func(), 
 	return b
 }
 
-func (p *Playback) shuffleKey() {
-	p.shuffleKeySized("shuffle", 36, 18)
+func (p *Playback) shuffleKey() ui.Element {
+	return p.shuffleKeySized("shuffle", 36, 18)
 }
 
-func (p *Playback) shuffleKeySized(key string, size, glyphSize float32) {
+func (p *Playback) shuffleKeySized(key string, size, glyphSize float32) ui.Element {
 	on := func() bool { return p.status.Get().Shuffle }
-	modeKey(key, size, glyphSize, on, func() { p.Send("shuffle", onValue(!p.status.Peek().Shuffle)) }, func(selected *ui.Animated) {
+	return modeKey(key, size, glyphSize, on, func() { p.Send("shuffle", onValue(!p.status.Peek().Shuffle)) }, func(selected *ui.Animated) {
 		// Separate the two paths briefly, then interlock them again.
 		for i, ic := range []*ui.SVG{icShuffleDown, icShuffleUp} {
 			ui.Icon(ic).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(glyphSize), transportHover(),
@@ -340,11 +407,11 @@ func (p *Playback) shuffleKeySized(key string, size, glyphSize float32) {
 	}).Label(locales.PlayerShuffle())
 }
 
-func (p *Playback) repeatKey() {
-	p.repeatKeySized("repeat", 36, 18)
+func (p *Playback) repeatKey() ui.Element {
+	return p.repeatKeySized("repeat", 36, 18)
 }
 
-func (p *Playback) repeatKeySized(key string, size, glyphSize float32) {
+func (p *Playback) repeatKeySized(key string, size, glyphSize float32) ui.Element {
 	c := ui.Current()
 	repeat := func() int { return p.status.Get().Repeat }
 	one := func() bool { return repeat() == 1 }
@@ -354,7 +421,7 @@ func (p *Playback) repeatKeySized(key string, size, glyphSize float32) {
 	ui.Watch(repeat, func(_, _ int) {
 		turns.Animate(turns.Target()+1, controlMotion(c, "Repeat", modeMotion))
 	})
-	modeKey(key, size, glyphSize, func() bool { return repeat() != 0 }, func() {
+	return modeKey(key, size, glyphSize, func() bool { return repeat() != 0 }, func() {
 		p.Send("repeat", float64((p.status.Peek().Repeat+2)%3))
 	}, func(selected *ui.Animated) {
 		mark := ui.AnimateTo(func() float32 { return pick[float32](one(), 1, 0) }, ctxSlowed(c, modeMotion))
@@ -408,7 +475,7 @@ func (p *Playback) transportIcon(size float32, ink s.Color) {
 
 // A click advances one triangle. The leading tip shrinks away as the
 // trailing one takes its place and a new tip grows from the other edge.
-func (p *Playback) skipKey(key, label string, edge, size float32, ink s.Color, direction float32, press func()) {
+func (p *Playback) skipKey(key, label string, edge, size float32, ink s.Color, direction float32, press func()) ui.Element {
 	ic := icSkipRight
 	if direction < 0 {
 		ic = icSkipLeft
@@ -457,6 +524,7 @@ func (p *Playback) skipKey(key, label string, edge, size float32, ink s.Color, d
 			})
 		})
 	})
+	return b
 }
 
 func (a *App) deckCover(width func() float32, progress *ui.Animated, visible func() bool) func() ui.Rect {

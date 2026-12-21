@@ -16,6 +16,8 @@ const (
 	ArtistIncludeCompilations = "compilations"
 	// ArtistIncludeAppearsOn adds releases the artist appears on (Apple appears-on-albums).
 	ArtistIncludeAppearsOn = "appears_on"
+	// ArtistIncludeMusicVideos selects the artist's catalog music videos.
+	ArtistIncludeMusicVideos = "music_videos"
 	// ArtistIncludeRaw reads Apple's unfiltered /artists/{id}/albums relationship
 	// directly (includes other-versions and appears_on). API/CLI/MCP only.
 	ArtistIncludeRaw = "raw"
@@ -54,6 +56,8 @@ func ArtistSectionLabel(include string) string {
 		return "Compilations"
 	case ArtistIncludeAppearsOn:
 		return "Appears On"
+	case ArtistIncludeMusicVideos:
+		return "Music Videos"
 	default:
 		return include
 	}
@@ -67,7 +71,8 @@ func ParseArtistInclude(include string) (string, bool) {
 	}
 	switch include {
 	case ArtistIncludeAll, ArtistIncludeAlbums, ArtistIncludeSingles,
-		ArtistIncludeLive, ArtistIncludeCompilations, ArtistIncludeAppearsOn, ArtistIncludeRaw:
+		ArtistIncludeLive, ArtistIncludeCompilations, ArtistIncludeAppearsOn,
+		ArtistIncludeMusicVideos, ArtistIncludeRaw:
 		return include, true
 	}
 	return "", false

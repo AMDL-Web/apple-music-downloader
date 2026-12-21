@@ -24,6 +24,9 @@ func (a *App) backendSection(id string) {
 	switch id {
 	case "account":
 		a.accountSession()
+	case "music_video":
+		a.musicVideoSettings()
+		return
 	case "rules":
 		a.rulesList()
 	case "hooks":

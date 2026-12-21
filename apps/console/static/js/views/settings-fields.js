@@ -276,7 +276,7 @@ function SelectControl({ field, id, value, changed, invalid, described, onChange
         onChange(o ? o.value : v);
       }}
     >
-      ${options.map((o) => html`<option key=${String(o.value)} value=${String(o.value)}>${o.label}</option>`)}
+      ${options.map((o) => html`<option key=${String(o.value)} value=${String(o.value)} disabled=${o.disabled || undefined}>${o.label}</option>`)}
       ${field.custom ? html`<option value=${CUSTOM}>Custom…</option>` : null}
     </select>
     ${typing

@@ -18,19 +18,20 @@ export function isArtworkTemplate(url) {
 const JPG_TAIL = /(\{w\}x\{h\}[a-z-]*)\.jpg$/;
 
 /**
- * Fills an artwork template for a square image of `size` pixels, in `format`
+ * Fills an artwork template at `size` pixels wide, in `format`
  * (WebP unless asked otherwise: about half the bytes of the JPEG).
  */
-export function artworkUrl(url, size, format = 'webp') {
+export function artworkUrl(url, size, format = 'webp', wide = false) {
   if (!url) return '';
   if (!isArtworkTemplate(url)) return url;
-  return url.replace(JPG_TAIL, '$1.{f}').replaceAll('{w}', String(size)).replaceAll('{h}', String(size)).replaceAll('{f}', format);
+  const height = wide ? Math.round(size * 9 / 16) : size;
+  return url.replace(JPG_TAIL, '$1.{f}').replaceAll('{w}', String(size)).replaceAll('{h}', String(height)).replaceAll('{f}', format);
 }
 
 /** Width-descriptor srcset for a template; empty for verbatim URLs. */
-export function artworkSrcset(url, widths) {
+export function artworkSrcset(url, widths, wide = false) {
   if (!isArtworkTemplate(url)) return '';
-  return widths.map((w) => `${artworkUrl(url, w)} ${w}w`).join(', ');
+  return widths.map((w) => `${artworkUrl(url, w, 'webp', wide)} ${w}w`).join(', ');
 }
 
 /**
@@ -51,7 +52,7 @@ export function count(n) {
 }
 
 /** Formats a byte count with decimal (SI) units: 1500 -> "1.5 kB". */
-export function bytes(n) {
+export function bytes(n, precise = false) {
   if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return '—';
   if (n < 1000) return `${n} B`;
   const units = ['kB', 'MB', 'GB', 'TB', 'PB'];
@@ -61,7 +62,7 @@ export function bytes(n) {
     v /= 1000;
     i++;
   } while (v >= 1000 && i < units.length - 1);
-  const digits = v >= 100 ? 0 : 1;
+  const digits = v >= 100 && !precise ? 0 : 1;
   return `${v.toFixed(digits)} ${units[i]}`;
 }
 
@@ -541,7 +542,7 @@ export function displayId(id) {
   return typeof id === 'string' && /^job_[0-9a-f]{8,}$/i.test(id) ? shortId(id) : String(id || '');
 }
 
-const TYPE_LABELS = { song: 'Song', album: 'Album', playlist: 'Playlist', artist: 'Artist', station: 'Station' };
+const TYPE_LABELS = { song: 'Song', album: 'Album', playlist: 'Playlist', artist: 'Artist', station: 'Station', 'music-video': 'Music video' };
 
 /** Human label for a job type. */
 export function typeLabel(type) {
@@ -710,7 +711,7 @@ export function jobFacts(job) {
     type: job.type ? typeLabel(job.type) : '',
     genre: typeof job.genre === 'string' ? job.genre : '',
     year: releaseYear(job),
-    tracks: total ? plural(total, 'track', 'tracks') : '',
+    tracks: total && job.type !== 'music-video' ? plural(total, 'track', 'tracks') : '',
     started: start ? clockTime(start, false) : '',
     finished: end ? `${shortDate(end)} ${pad(end.getHours())}:${pad(end.getMinutes())}` : '',
     took: start && end && end >= start ? elapsed(end - start) : '',

@@ -47,7 +47,7 @@ func must(t *testing.T, err error) {
 func assertRollupsConsistent(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := context.Background()
-	for _, kind := range []domain.ResourceKind{domain.ResourceAlbum, domain.ResourcePlaylist} {
+	for _, kind := range []domain.ResourceKind{domain.ResourceAlbum, domain.ResourcePlaylist, domain.ResourceMusicVideo} {
 		table, _ := recordTable(kind)
 		rows, err := store.db.QueryContext(ctx, `SELECT id, tracks_wanted, tracks_done, tracks_failed, tracks_given_up, tracks_missing, state, completed_at IS NOT NULL FROM `+table)
 		if err != nil {

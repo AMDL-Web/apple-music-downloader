@@ -19,6 +19,8 @@ const (
 		WHERE f.owner_kind = 'album' AND f.owner_id = ? AND t.wanted = 1 AND t.availability = 'available'`
 	playlistSlotJoin = `files f JOIN playlist_tracks t ON t.playlist_id = f.owner_id AND t.song_id = f.song_id
 		WHERE f.owner_kind = 'playlist' AND f.owner_id = ? AND t.removed_at IS NULL AND t.availability = 'available'`
+	musicVideoSlotJoin = `files f JOIN music_videos t ON t.id = f.owner_id AND t.id = f.song_id
+		WHERE f.owner_kind = 'music-video' AND f.owner_id = ?`
 	// slotDue is a slot a run should download, with one placeholder for now:
 	// pending, or failed with its backoff over.
 	slotDue = `(f.audio_state = 'pending' OR (f.audio_state = 'failed' AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= ?)))`
@@ -37,6 +39,8 @@ func slotJoin(kind domain.ResourceKind) (string, error) {
 		return albumSlotJoin, nil
 	case domain.ResourcePlaylist:
 		return playlistSlotJoin, nil
+	case domain.ResourceMusicVideo:
+		return musicVideoSlotJoin, nil
 	}
 	return "", fmt.Errorf("unknown record kind %q", kind)
 }
@@ -47,11 +51,14 @@ type PlanSlot struct {
 	// MainPath is the stored path of the track's main slot; an extra slot's
 	// file is named after it. Empty for a main slot and while main has none.
 	MainPath string
-	// Position is the track's {SongNumber}: the album's song number, or the
-	// playlist position.
+	// Kind is "song" or "music-video".
+	Kind string
+	// Position is the track's {SongNumber}: the album's song number, the
+	// playlist position, or 1 for a standalone music video.
 	Position   int
 	Name       string
 	ArtistName string
+	ArtworkURL string
 	DurationMS int
 }
 
@@ -77,11 +84,14 @@ func (s *Store) planSlots(ctx context.Context, kind domain.ResourceKind, id, con
 	if err != nil {
 		return nil, err
 	}
-	position, order := "t.song_number", "t.list_position, t.disc_number, t.track_number, f.song_id, f.slot"
-	if kind == domain.ResourcePlaylist {
-		position, order = "t.position", "t.position, f.song_id, f.slot"
+	position, kindCol, artCol, order := "t.song_number", "t.kind", "t.artwork_url", "t.list_position, t.disc_number, t.track_number, f.song_id, f.slot"
+	switch kind {
+	case domain.ResourcePlaylist:
+		position, kindCol, artCol, order = "t.position", "t.kind", "t.artwork_url", "t.position, f.song_id, f.slot"
+	case domain.ResourceMusicVideo:
+		position, kindCol, artCol, order = "1", "'music-video'", "''", "f.slot"
 	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT `+prefixedFileColumns+`, `+position+`, t.name, t.artist_name, t.duration_ms,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+prefixedFileColumns+`, `+position+`, `+kindCol+`, t.name, t.artist_name, `+artCol+`, t.duration_ms,
 			COALESCE((SELECT m.path FROM files m WHERE m.owner_kind = f.owner_kind AND m.owner_id = f.owner_id
 				AND m.song_id = f.song_id AND m.slot = 'main' AND f.slot <> 'main'), '')
 		FROM `+join+` AND `+cond+` ORDER BY `+order, append([]any{id}, args...)...)
@@ -93,7 +103,7 @@ func (s *Store) planSlots(ctx context.Context, kind domain.ResourceKind, id, con
 	for rows.Next() {
 		var slot PlanSlot
 		scan := func(dest ...any) error {
-			return rows.Scan(append(dest, &slot.Position, &slot.Name, &slot.ArtistName, &slot.DurationMS, &slot.MainPath)...)
+			return rows.Scan(append(dest, &slot.Position, &slot.Kind, &slot.Name, &slot.ArtistName, &slot.ArtworkURL, &slot.DurationMS, &slot.MainPath)...)
 		}
 		if slot.File, err = scanFile(scannerFunc(scan)); err != nil {
 			return nil, err

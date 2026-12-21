@@ -105,6 +105,9 @@ func PortableView(cfg Config) (map[string]any, error) {
 	if normalized.Download.LyricsExtras == nil {
 		normalized.Download.LyricsExtras = []string{}
 	}
+	if normalized.Download.MusicVideoSubtitleFiles == nil {
+		normalized.Download.MusicVideoSubtitleFiles = []string{}
+	}
 
 	val := reflect.ValueOf(normalized)
 	view := map[string]any{}

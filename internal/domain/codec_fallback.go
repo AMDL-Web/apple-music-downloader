@@ -29,9 +29,31 @@ type CodecFallback struct {
 }
 
 // IsCodecDowngrade reports whether falling back from requested to actual is a
-// lossy quality downgrade.
+// quality downgrade (lossy audio downgrade or lower video quality tier).
 func IsCodecDowngrade(requested, actual string) bool {
+	if reqRank, ok := videoQualityRank(requested); ok {
+		if actRank, ok := videoQualityRank(actual); ok {
+			return reqRank > actRank
+		}
+	}
 	return isCodecDowngrade(requested, actual)
+}
+
+func videoQualityRank(q string) (int, bool) {
+	switch strings.ToLower(strings.TrimSpace(q)) {
+	case "4k", "2160p":
+		return 5, true
+	case "1080p", "classic-1080p":
+		return 4, true
+	case "720p", "hdmv", "classic-hdmv":
+		return 3, true
+	case "480p", "classic-480p":
+		return 2, true
+	case "sd", "sdmv", "classic-sdmv":
+		return 1, true
+	default:
+		return 0, false
+	}
 }
 
 // NewCodecFallback constructs a normalized CodecFallback, returning nil when
