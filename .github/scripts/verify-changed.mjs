@@ -28,11 +28,14 @@ import {
   isUiGpuStampFile,
   readUiGpuVerificationStamps,
   recordUiGpuVerificationStamp,
+  removeUiGpuVerificationStamp,
   UI_GPU_STAMP_FILENAME,
   UI_GPU_STAMP_PATTERNS,
 } from './gpu-visual-gate.mjs';
 import {
   computeVerifyGpuSnapshot,
+  invalidateVerifiedGpuCacheEntry,
+  parseGpuBandingResult,
   readVerifiedGpuCacheEntry,
   resolveDefaultBaseRef,
   resolveVerifyGpuCacheDir,
@@ -669,6 +672,15 @@ export async function runVerifyGpu(required, opts = {}) {
   };
   const preSnap = await computeVerifyGpuSnapshot(snapshotBaseOpts);
 
+  const invalidatePriorPass = () => {
+    if (preSnap.ok && cacheDir) {
+      invalidateVerifiedGpuCacheEntry(cacheDir, preSnap.key);
+    }
+    if (required && preUiFp) {
+      removeUiGpuVerificationStamp(preUiFp, cwd);
+    }
+  };
+
   if (!required && preSnap.ok && cacheDir) {
     const stamps = readUiGpuVerificationStamps(cwd);
     const cached = readVerifiedGpuCacheEntry(cacheDir, preSnap, { stamps });
@@ -689,6 +701,11 @@ export async function runVerifyGpu(required, opts = {}) {
       }
       return 0;
     }
+  } else if (required && preSnap.ok && cacheDir) {
+    // Explicit forced verification invalidates any prior cached pass for this
+    // key up front so a failed, interrupted, degraded, or incomplete re-run
+    // can never fall back to a stale cache hit.
+    invalidateVerifiedGpuCacheEntry(cacheDir, preSnap.key);
   }
 
   const motion = await runCmd('gpu-motion', goBin, [
@@ -711,6 +728,7 @@ export async function runVerifyGpu(required, opts = {}) {
     }
   }
   if (motion.code !== 0 || !passed || motionSkipped) {
+    invalidatePriorPass();
     logError('FAIL gpu-motion: expected TestGPUMotion to run and pass');
     logError(motion.output.trim());
     return 1;
@@ -725,13 +743,15 @@ export async function runVerifyGpu(required, opts = {}) {
     '--renderer', 'gpu', '--no-player', '--lint', '--out', outDir,
   ], { capture: true });
   if (r.code !== 0) {
+    invalidatePriorPass();
     logError(`FAIL gpu-banding (${(r.ms / 1000).toFixed(2)}s) — artifacts kept at ${outDir}:`);
     if (r.output.trim()) logError(r.output.trim());
     return 1;
   }
+  const bandingCheck = parseGpuBandingResult(r.output, outDir, { requireArtifacts: !opts.runCmd });
   rmSync(outDir, { recursive: true, force: true });
-  log(`  ok gpu-banding (8 GPU scenes @2x, ${(r.ms / 1000).toFixed(2)}s)`);
-  const bandingComplete = /ui-preview \[DONE\].*lint_failures=0\b/.test(r.output);
+  log(`  ok gpu-banding (${bandingCheck.scenesCount || 8} GPU scenes @2x, ${(r.ms / 1000).toFixed(2)}s)`);
+  const bandingComplete = bandingCheck.ok;
 
   const diffScript = opts.diffScript !== undefined
     ? opts.diffScript
@@ -747,6 +767,7 @@ export async function runVerifyGpu(required, opts = {}) {
     }
     const gd = await runCmd('gpu-visual-diff', process.execPath, diffArgs, { capture: true });
     if (gd.code !== 0) {
+      invalidatePriorPass();
       logError(`FAIL gpu-visual-diff (${(gd.ms / 1000).toFixed(2)}s):`);
       if (gd.output.trim()) logError(gd.output.trim());
       return 1;
@@ -772,53 +793,61 @@ export async function runVerifyGpu(required, opts = {}) {
     );
   }
 
+  // Compare pre/post snapshots BEFORE recording any new stamp or cache entry.
   const postUiFp = computeWorkingTreeUiGpuFingerprint(cwd);
-  let stampRecorded = false;
-  if (preUiFp && postUiFp && preUiFp === postUiFp) {
-    stampRecorded = recordUiGpuVerificationStamp(required ? 'verify-gpu' : 'verify-auto', {
-      cwd,
-      gpu: gpuRenderer,
-    });
-  } else if (preUiFp !== postUiFp) {
-    log('  note verify-gpu: UI/GPU files changed during verification; skipping stamp and cache write');
+  const postBaseRef = opts.baseRef !== undefined ? opts.baseRef : resolveDefaultBaseRef(cwd);
+  const postSnap = preSnap.ok
+    ? await computeVerifyGpuSnapshot({ ...snapshotBaseOpts, baseRef: postBaseRef })
+    : null;
+  const uiTreeStable = Boolean(preUiFp && postUiFp && preUiFp === postUiFp);
+  const snapshotStable = !preSnap.ok || Boolean(postSnap?.ok && postSnap.key === preSnap.key);
+  const allComplete = motionComplete && bandingComplete && diffComplete;
+
+  if (!allComplete) {
+    invalidatePriorPass();
+    log(
+      `  note verify-gpu: verification result was degraded or incomplete (motion=${motionComplete}, banding=${bandingComplete}${bandingCheck.reason ? `:${bandingCheck.reason}` : ''}, diff=${diffParsed?.mode || 'missing'}); skipping stamp and cache write`,
+    );
+    return 0;
+  }
+  if (!uiTreeStable || !snapshotStable) {
+    if (required) invalidatePriorPass();
+    log('  note verify-gpu: inputs changed during verification; skipping stamp and cache write');
+    return 0;
   }
 
-  if (preSnap.ok && cacheDir && stampRecorded && motionComplete && bandingComplete && diffComplete) {
-    const postBaseRef = opts.baseRef !== undefined ? opts.baseRef : resolveDefaultBaseRef(cwd);
-    const postSnap = await computeVerifyGpuSnapshot({ ...snapshotBaseOpts, baseRef: postBaseRef });
-    if (postSnap.ok && postSnap.key === preSnap.key) {
-      writeVerifiedGpuCacheEntry(cacheDir, {
-        version: 1,
-        schema: VERIFY_GPU_CACHE_SCHEMA,
-        key: preSnap.key,
-        status: 'passed',
-        complete: true,
-        degraded: false,
-        skipped: false,
-        gpu: gpuRenderer,
-        baseRef: preSnap.baseRef,
-        baseSha: preSnap.baseSha,
-        uiTreeFingerprint: preSnap.uiTreeFingerprint,
-        verifiedAt: new Date().toISOString(),
-        checks: {
-          gpuMotion: 'passed',
-          gpuBanding: 'passed',
-          gpuVisualDiff: 'passed',
-          gpuVisualDiffMode: diffParsed.mode,
-          gpuVisualDiffScenes: diffParsed.counts.total,
-          gpuVisualDiffFail: diffParsed.counts.fail,
-        },
-        diffSummary: diffParsed.summary || '',
-        diffWarnings: diffParsed.warnings || [],
-        diffChanged: diffParsed.changed || [],
-      });
-    } else if (preUiFp === postUiFp) {
-      log('  note verify-gpu: inputs changed during verification; skipping cache write');
-    }
-  } else if (preSnap.ok && cacheDir && stampRecorded && (!motionComplete || !bandingComplete || !diffComplete)) {
-    log(
-      `  note verify-gpu: verification result was degraded or incomplete (mode=${diffParsed?.mode || 'unknown'}); skipping cache write`,
-    );
+  const stampRecorded = recordUiGpuVerificationStamp(required ? 'verify-gpu' : 'verify-auto', {
+    cwd,
+    gpu: gpuRenderer,
+  });
+
+  if (preSnap.ok && cacheDir && stampRecorded) {
+    writeVerifiedGpuCacheEntry(cacheDir, {
+      version: 1,
+      schema: VERIFY_GPU_CACHE_SCHEMA,
+      key: preSnap.key,
+      status: 'passed',
+      complete: true,
+      degraded: false,
+      skipped: false,
+      gpu: gpuRenderer,
+      baseRef: preSnap.baseRef,
+      baseSha: preSnap.baseSha,
+      uiTreeFingerprint: preSnap.uiTreeFingerprint,
+      verifiedAt: new Date().toISOString(),
+      checks: {
+        gpuMotion: 'passed',
+        gpuBanding: 'passed',
+        gpuBandingScenes: bandingCheck.scenesCount,
+        gpuVisualDiff: 'passed',
+        gpuVisualDiffMode: diffParsed.mode,
+        gpuVisualDiffScenes: diffParsed.counts.total,
+        gpuVisualDiffFail: diffParsed.counts.fail,
+      },
+      diffSummary: diffParsed.summary || '',
+      diffWarnings: diffParsed.warnings || [],
+      diffChanged: diffParsed.changed || [],
+    });
   }
 
   return 0;

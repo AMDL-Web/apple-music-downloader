@@ -172,6 +172,30 @@ export function recordUiGpuVerificationStamp(mode, cwdOrOpts = process.cwd()) {
   }
 }
 
+export function removeUiGpuVerificationStamp(fingerprint, cwd = process.cwd()) {
+  if (!fingerprint) return false;
+  try {
+    const commonDirRaw = execFileSync('git', ['rev-parse', '--git-common-dir'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (!commonDirRaw) return false;
+    const stampPath = path.resolve(cwd, commonDirRaw, UI_GPU_STAMP_FILENAME);
+    if (!existsSync(stampPath)) return false;
+    const parsed = JSON.parse(readFileSync(stampPath, 'utf8'));
+    const stamps = Array.isArray(parsed?.stamps) ? parsed.stamps : [];
+    const next = stamps.filter((s) => s && s.fingerprint && s.fingerprint !== fingerprint);
+    if (next.length === stamps.length) return false;
+    const tmpPath = `${stampPath}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+    writeFileSync(tmpPath, JSON.stringify({ version: 1, stamps: next }, null, 2) + '\n', 'utf8');
+    renameSync(tmpPath, stampPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // GitHub Commit Status descriptions have a hard 140-character limit.
 export function formatGpuVisualStatusDescription({ gpu = '', fingerprint, prNumber = null } = {}) {
   const fp16 = shortUiTree(fingerprint);

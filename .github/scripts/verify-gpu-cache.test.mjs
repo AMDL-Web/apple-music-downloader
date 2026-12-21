@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -12,6 +12,7 @@ import {
 } from './gpu-visual-gate.mjs';
 import {
   computeVerifyGpuSnapshot,
+  parseGpuBandingResult,
   probeLocalGpuDriverEnv,
   probeLocalToolsEnv,
   readVerifiedGpuCacheEntry,
@@ -21,12 +22,44 @@ import {
 } from './verify-gpu-cache.mjs';
 import { runVerifyGpu } from './verify-changed.mjs';
 
+const BANDING_SCENE_IDS = [
+  'banding-home',
+  'banding-settings',
+  'banding-modal',
+  'banding-light',
+  'banding-queue-solid',
+  'banding-queue-wall',
+  'banding-album-solid',
+  'banding-home-solid',
+];
+
 function git(cwd, args) {
-  return execFileSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function makeBandingOutput(sceneIds = BANDING_SCENE_IDS, { renderer = 'Vulkan (NVIDIA GeForce RTX 5080)', lintIds = sceneIds, lintFailures = 0 } = {}) {
+  const lines = [];
+  for (const id of sceneIds) {
+    lines.push(`preview [OK] ${id.padEnd(22)} | 2560x1600 @2x | 1f @ 60fps | trigger=F0 click=none | ${renderer} | 200ms`);
+  }
+  for (const id of lintIds) {
+    lines.push(`=== motion-lint: ${id} ===`);
+    lines.push('motion-lint [PASS] PASS: 1 static frame analyzed, 0 failures, 0 warnings.');
+  }
+  lines.push(`ui-preview [DONE] total=100ms (build=10ms, capture=80ms, player=0ms, lint=10ms, lint_failures=${lintFailures})`);
+  return lines.join('\n') + '\n';
+}
+
+function writeBandingArtifacts(outDir, sceneIds = BANDING_SCENE_IDS, { renderer = 'Vulkan (NVIDIA GeForce RTX 5080)', reportStatus = 'PASS' } = {}) {
+  mkdirSync(outDir, { recursive: true });
+  const scenes = sceneIds.map((id) => ({ id, after: join(outDir, id), triggerFrame: 0, fps: 60 }));
+  writeFileSync(join(outDir, 'manifest.json'), JSON.stringify({ scenes }));
+  for (const id of sceneIds) {
+    const dir = join(outDir, id);
+    mkdirSync(join(dir, 'lint-artifacts'), { recursive: true });
+    writeFileSync(join(dir, 'meta.json'), JSON.stringify({ scene_id: id, frames: 1, renderer }));
+    writeFileSync(join(dir, 'lint-artifacts/report.json'), JSON.stringify({ frameCount: 1, status: reportStatus }));
+  }
 }
 
 function createFakeRepo(t) {
@@ -72,14 +105,11 @@ function createFakeRepo(t) {
   }
   git(root, ['add', '.']);
   git(root, ['commit', '-q', '-m', 'base commit']);
-  const baseSha = git(root, ['rev-parse', 'HEAD']);
-  git(root, ['update-ref', 'refs/remotes/origin/main', baseSha]);
+  git(root, ['update-ref', 'refs/remotes/origin/main', git(root, ['rev-parse', 'HEAD'])]);
 
-  // External local module fixture (simulates local replace / GOWORK checkout)
   writeFileSync(join(externalDir, 'go.mod'), 'module example.com/localmygo\n\ngo 1.25\n');
   writeFileSync(join(externalDir, 'render.go'), 'package localmygo\nconst V = 1\n');
 
-  // Fake motion-lint wrapper + motion-lint-src sibling directory
   const motionLintSrc = join(binDir, 'motion-lint-src');
   mkdirSync(motionLintSrc, { recursive: true });
   writeFileSync(join(motionLintSrc, 'main.go'), 'package main\nconst ver = 1\n');
@@ -91,16 +121,8 @@ function createFakeRepo(t) {
     listGoDeps: () => ({
       ok: true,
       goEnv: {
-        GOOS: 'linux',
-        GOARCH: 'amd64',
-        CGO_ENABLED: '1',
-        GOWORK: 'off',
-        GOVERSION: 'go1.27.5',
-        GOMODCACHE: '/nonexistent/gomodcache',
-        GOROOT: '/nonexistent/goroot',
-        GOEXPERIMENT: '',
-        GOTOOLCHAIN: 'local',
-        GOFLAGS: '',
+        GOOS: 'linux', GOARCH: 'amd64', CGO_ENABLED: '1', GOWORK: 'off', GOVERSION: 'go1.27.5',
+        GOMODCACHE: '/nonexistent/gomodcache', GOROOT: '/nonexistent/goroot', GOEXPERIMENT: '', GOTOOLCHAIN: 'local', GOFLAGS: '',
       },
       packages: [
         { ImportPath: 'amdl/apps/desktop', Dir: join(root, 'apps/desktop') },
@@ -116,21 +138,14 @@ function createFakeRepo(t) {
         },
       ],
     }),
-    probeGpuEnv: () => ({
+    probeGpuEnv: () => ({ ok: true, fingerprint: 'gpu:nvidia-rtx-5080:driver-615.78.08:vk-1.4.351' }),
+    probeTools: ({ env }) => ({
       ok: true,
-      fingerprint: 'gpu:nvidia-rtx-5080:driver-615.78.08:vk-1.4.351',
+      fingerprint: `go=1.27.5|node=v26|flags=${env.GO_BUILD_FLAGS || '-trimpath'}|ml=${readFileSync(motionLintBin, 'utf8').length}:${readFileSync(join(motionLintSrc, 'main.go'), 'utf8')}`,
     }),
-    probeTools: ({ env }) => {
-      const src = readFileSync(join(motionLintSrc, 'main.go'), 'utf8');
-      const bin = readFileSync(motionLintBin, 'utf8');
-      return {
-        ok: true,
-        fingerprint: `go=1.27.5|node=v26|flags=${env.GO_BUILD_FLAGS || '-trimpath'}|ml=${bin.length}:${src}`,
-      };
-    },
   };
 
-  return { root, externalDir, binDir, motionLintSrc, motionLintBin, baseSha, defaultProbes };
+  return { root, externalDir, binDir, motionLintSrc, motionLintBin, defaultProbes };
 }
 
 function makeStubRunners({
@@ -138,7 +153,7 @@ function makeStubRunners({
   motionGpu = 'Vulkan (NVIDIA GeForce RTX 5080)',
   motionSkipped = false,
   bandingOk = true,
-  bandingOutput = 'ui-preview [DONE] total=100ms (build=10ms, capture=80ms, player=0ms, lint=10ms, lint_failures=0)\n',
+  bandingOutput = makeBandingOutput(),
   diffOk = true,
   diffMode = 'base-vs-head',
   diffDegraded = false,
@@ -179,516 +194,357 @@ function makeStubRunners({
   return { calls, runCmd };
 }
 
-test('auto GPU verification reuses exact verified pass on second run while explicit --gpu forces full hardware run', async (t) => {
-  const { root, defaultProbes } = createFakeRepo(t);
+function makeVerifyOpts(root, defaultProbes, stubs, overrides = {}) {
   const logs = [];
-  const stubs = makeStubRunners();
-  const baseOpts = {
-    cwd: root,
-    env: { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '' },
-    hasLocalGpuEnv: () => ({ ok: true }),
-    runCmd: stubs.runCmd,
-    snapshotOpts: defaultProbes,
-    log: (msg) => logs.push(msg),
-    error: (msg) => logs.push(`ERR: ${msg}`),
+  return {
+    logs,
+    opts: {
+      cwd: root,
+      env: { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '' },
+      hasLocalGpuEnv: () => ({ ok: true }),
+      runCmd: stubs.runCmd,
+      snapshotOpts: defaultProbes,
+      log: (msg) => logs.push(msg),
+      error: (msg) => logs.push(`ERR: ${msg}`),
+      ...overrides,
+    },
   };
+}
 
-  // Run 1: --gpu-auto misses cache and executes all 3 GPU checks.
-  assert.equal(await runVerifyGpu(false, baseOpts), 0);
+test('auto GPU verification reuses exact verified pass while explicit --gpu forces full hardware run', async (t) => {
+  const { root, defaultProbes } = createFakeRepo(t);
+  const stubs = makeStubRunners();
+  const { logs, opts } = makeVerifyOpts(root, defaultProbes, stubs);
+
+  assert.equal(await runVerifyGpu(false, opts), 0);
   assert.deepEqual(stubs.calls.map((c) => c.label), ['gpu-motion', 'gpu-banding', 'gpu-visual-diff']);
 
-  // Run 2: --gpu-auto hits cache with zero GPU command executions and logs explicit hit.
   stubs.calls.length = 0;
   logs.length = 0;
-  assert.equal(await runVerifyGpu(false, baseOpts), 0);
-  assert.deepEqual(stubs.calls, [], 'cache hit must not execute gpu-motion/gpu-banding/gpu-visual-diff');
-  const hitOutput = logs.join('\n');
-  assert.doesNotMatch(hitOutput, /ok (gpu-motion|gpu-banding|gpu-visual-diff) \(/);
-  assert.match(hitOutput.toLowerCase(), /reus|cache|hit|unchanged/);
+  assert.equal(await runVerifyGpu(false, opts), 0);
+  assert.deepEqual(stubs.calls, []);
+  assert.doesNotMatch(logs.join('\n'), /ok (gpu-motion|gpu-banding|gpu-visual-diff) \(/);
+  assert.match(logs.join('\n').toLowerCase(), /reus|cache|hit|unchanged/);
 
-  // Run 3: explicit --gpu (make verify-gpu) must bypass cache and run full hardware checks.
   stubs.calls.length = 0;
   logs.length = 0;
-  assert.equal(await runVerifyGpu(true, baseOpts), 0);
+  assert.equal(await runVerifyGpu(true, opts), 0);
   assert.deepEqual(stubs.calls.map((c) => c.label), ['gpu-motion', 'gpu-banding', 'gpu-visual-diff']);
-  const forcedOutput = logs.join('\n');
-  assert.match(forcedOutput, /ok gpu-motion \(/);
-  assert.match(forcedOutput, /ok gpu-banding \(/);
-  assert.match(forcedOutput, /ok gpu-visual-diff \(/);
+  for (const step of ['gpu-motion', 'gpu-banding', 'gpu-visual-diff']) {
+    assert.match(logs.join('\n'), new RegExp(`ok ${step} \\(`));
+  }
 });
 
-test('cache key invalidates on tracked source, untracked input, dependency, gate/probe/config, baseline commit, GPU/driver, and tool env changes', async (t) => {
+test('failed, degraded, or incomplete forced --gpu re-verification invalidates prior cache hit and prevents stale success stamps', async (t) => {
+  for (const [label, forcedStubCfg, expectedExit] of [
+    ['forced gpu-motion failure', { motionOk: false }, 1],
+    ['forced gpu-banding failure', { bandingOk: false }, 1],
+    ['forced gpu-visual-diff failure', { diffOk: false }, 1],
+    ['forced degraded self-only-fallback', { diffMode: 'self-only-fallback', diffDegraded: true }, 0],
+    ['forced incomplete CPU motion renderer', { motionGpu: 'CPU' }, 0],
+    ['forced incomplete banding (<8 scenes)', { bandingOutput: makeBandingOutput(['banding-home', 'banding-settings']) }, 0],
+  ]) {
+    const { root, defaultProbes } = createFakeRepo(t);
+    const passStubs = makeStubRunners();
+    const { opts: passOpts } = makeVerifyOpts(root, defaultProbes, passStubs);
+
+    // 1. Seed a valid cached pass and stamp.
+    assert.equal(await runVerifyGpu(false, passOpts), 0, `${label}: seed pass`);
+    assert.equal(readUiGpuVerificationStamps(root).length, 1);
+
+    // 2. Forced --gpu re-verification fails, degrades, or is incomplete on the same key.
+    const badStubs = makeStubRunners(forcedStubCfg);
+    const { opts: badOpts } = makeVerifyOpts(root, defaultProbes, badStubs);
+    assert.equal(await runVerifyGpu(true, badOpts), expectedExit, `${label}: forced exit`);
+    assert.equal(readUiGpuVerificationStamps(root).length, 0, `${label}: stale stamp must be revoked`);
+
+    // 3. Subsequent --gpu-auto must NOT return a stale cache hit.
+    passStubs.calls.length = 0;
+    assert.equal(await runVerifyGpu(false, passOpts), 0, `${label}: recovery run`);
+    assert.deepEqual(
+      passStubs.calls.map((c) => c.label),
+      ['gpu-motion', 'gpu-banding', 'gpu-visual-diff'],
+      `${label}: next --gpu-auto must re-verify on hardware`,
+    );
+  }
+});
+
+test('parseGpuBandingResult requires all 8 hardware-rendered scenes with motion-lint pass and validates real artifacts', (t) => {
+  assert.equal(parseGpuBandingResult('ui-preview [DONE] total=10ms (lint_failures=0)\n').ok, false);
+  assert.equal(parseGpuBandingResult(makeBandingOutput(BANDING_SCENE_IDS.slice(0, 7))).ok, false);
+  assert.equal(parseGpuBandingResult(makeBandingOutput(BANDING_SCENE_IDS, { renderer: 'CPU' })).ok, false);
+  assert.equal(parseGpuBandingResult(makeBandingOutput(BANDING_SCENE_IDS, { lintIds: BANDING_SCENE_IDS.slice(0, 7) })).ok, false);
+
+  const okOut = makeBandingOutput();
+  const parsed = parseGpuBandingResult(okOut);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.scenesCount, 8);
+
+  const outDir = mkdtempSync(join(tmpdir(), 'amdl-banding-art-'));
+  t.after(() => rmSync(outDir, { recursive: true, force: true }));
+  assert.equal(parseGpuBandingResult(okOut, outDir, { requireArtifacts: true }).ok, false);
+
+  writeBandingArtifacts(outDir);
+  assert.equal(parseGpuBandingResult(okOut, outDir, { requireArtifacts: true }).ok, true);
+
+  writeBandingArtifacts(outDir, BANDING_SCENE_IDS, { reportStatus: 'FAIL' });
+  assert.equal(parseGpuBandingResult(okOut, outDir, { requireArtifacts: true }).ok, false);
+
+  writeBandingArtifacts(outDir, BANDING_SCENE_IDS, { renderer: 'CPU' });
+  assert.equal(parseGpuBandingResult(okOut, outDir, { requireArtifacts: true }).ok, false);
+});
+
+test('cache key invalidates on source, untracked, dependency, gate/probe/config, baseline, GPU/driver, and tool env changes', async (t) => {
   const { root, externalDir, motionLintSrc, defaultProbes } = createFakeRepo(t);
   const env = { ...process.env, GO_BUILD_FLAGS: '-trimpath' };
-
   const snap = async (overrides = {}) => {
-    const res = await computeVerifyGpuSnapshot({
-      cwd: root,
-      env,
-      ...defaultProbes,
-      ...overrides,
-    });
+    const res = await computeVerifyGpuSnapshot({ cwd: root, env, ...defaultProbes, ...overrides });
     assert.equal(res.ok, true, res.reason);
     return res.key;
   };
 
   const k0 = await snap();
-  // Editing unrelated docs does NOT needlessly invalidate the key.
   writeFileSync(join(root, 'README.md'), '# AMDL updated docs\n');
-  assert.equal(await snap(), k0, 'unrelated README edit should preserve cache key');
+  assert.equal(await snap(), k0);
 
-  // 1. Tracked UI source edit
-  writeFileSync(join(root, 'apps/desktop/internal/ui/home.go'), 'package ui // changed\n');
-  const k1 = await snap();
-  assert.notEqual(k1, k0, 'tracked UI source edit must change cache key');
-
-  // 2. Untracked file in UI dir and transitive dependency dir
-  writeFileSync(join(root, 'apps/desktop/internal/ui/untracked_probe_test.go'), 'package ui\n');
-  const k2 = await snap();
-  assert.notEqual(k2, k1, 'untracked UI file must change cache key');
-  writeFileSync(join(root, 'internal/dep/untracked.go'), 'package dep\n');
-  const k2b = await snap();
-  assert.notEqual(k2b, k2, 'untracked transitive dependency file must change cache key');
-
-  // 3. Dependency change (go.mod & local replace/GOWORK external dir)
-  writeFileSync(join(root, 'go.mod'), 'module amdl\n\ngo 1.25\n// dep bump\n');
-  const k3 = await snap();
-  assert.notEqual(k3, k2b, 'go.mod change must change cache key');
-  writeFileSync(join(externalDir, 'render.go'), 'package localmygo\nconst V = 2\n');
-  const k3b = await snap();
-  assert.notEqual(k3b, k3, 'local replace/GOWORK module change must change cache key');
-
-  // 4. Gate / probe / config file changes
-  for (const rel of [
-    'Makefile',
-    'scripts/ui-preview.sh',
-    '.github/scripts/gpu-visual-diff.mjs',
-    '.github/scripts/verify-changed.mjs',
-    '.github/scripts/gpu-visual-gate.mjs',
-    'apps/desktop/mygo.config.ts',
-  ]) {
-    const before = await snap();
-    writeFileSync(join(root, rel), `${readFileSync(join(root, rel), 'utf8')}\n// touch\n`);
-    const after = await snap();
-    assert.notEqual(after, before, `editing ${rel} must invalidate cache key`);
-  }
-
-  // 5. Baseline commit change (origin/main moves)
-  const beforeBase = await snap();
-  git(root, ['commit', '--allow-empty', '-q', '-m', 'new origin/main']);
-  const newBaseSha = git(root, ['rev-parse', 'HEAD']);
-  git(root, ['update-ref', 'refs/remotes/origin/main', newBaseSha]);
-  const afterBase = await snap();
-  assert.notEqual(afterBase, beforeBase, 'moving origin/main must invalidate cache key');
-
-  // 6. GPU / driver environment change
-  const beforeGpu = await snap();
-  const afterGpuDriver = await snap({
-    probeGpuEnv: () => ({ ok: true, fingerprint: 'gpu:nvidia-rtx-5080:driver-620.00.00:vk-1.4.351' }),
-  });
-  assert.notEqual(afterGpuDriver, beforeGpu, 'GPU driver change must invalidate cache key');
-  const afterVkEnv = await snap({
-    env: { ...env, VK_ICD_FILENAMES: '/etc/vulkan/icd.d/custom.json' },
-  });
-  assert.notEqual(afterVkEnv, beforeGpu, 'Vulkan ICD env change must invalidate cache key');
-
-  // 7. Tool environment change (motion-lint-src and GO_BUILD_FLAGS)
-  const beforeTool = await snap();
-  // Explicit default GO=go / GO_BUILD_FLAGS=-trimpath (as Makefile passes) matches unset defaults.
+  // Explicit default GO/GO_BUILD_FLAGS matches unset defaults.
   const unsetEnv = { ...env };
   delete unsetEnv.GO;
   delete unsetEnv.GO_BUILD_FLAGS;
-  assert.equal(
-    await snap({ env: { ...unsetEnv, GO: 'go', GO_BUILD_FLAGS: '-trimpath' } }),
-    await snap({ env: unsetEnv }),
-    'default GO and GO_BUILD_FLAGS should match unset defaults',
-  );
-  writeFileSync(join(motionLintSrc, 'main.go'), 'package main\nconst ver = 2\n');
-  const afterMotionLint = await snap();
-  assert.notEqual(afterMotionLint, beforeTool, 'motion-lint-src change must invalidate cache key');
-  const afterFlags = await snap({ env: { ...env, GO_BUILD_FLAGS: '-trimpath -tags=foo' } });
-  assert.notEqual(afterFlags, afterMotionLint, 'GO_BUILD_FLAGS change must invalidate cache key');
+  assert.equal(await snap({ env: { ...unsetEnv, GO: 'go', GO_BUILD_FLAGS: '-trimpath' } }), await snap({ env: unsetEnv }));
+
+  const edits = [
+    ['tracked UI source', () => writeFileSync(join(root, 'apps/desktop/internal/ui/home.go'), 'package ui // changed\n')],
+    ['untracked UI file', () => writeFileSync(join(root, 'apps/desktop/internal/ui/untracked_test.go'), 'package ui\n')],
+    ['untracked dep file', () => writeFileSync(join(root, 'internal/dep/untracked.go'), 'package dep\n')],
+    ['go.mod dependency', () => writeFileSync(join(root, 'go.mod'), 'module amdl\n\ngo 1.25\n// bump\n')],
+    ['local external module', () => writeFileSync(join(externalDir, 'render.go'), 'package localmygo\nconst V = 2\n')],
+    ['Makefile', () => writeFileSync(join(root, 'Makefile'), 'verify:\n\t@true\n# touch\n')],
+    ['scripts/ui-preview.sh', () => writeFileSync(join(root, 'scripts/ui-preview.sh'), '#!/usr/bin/env bash\necho ok2\n')],
+    ['gpu-visual-diff.mjs', () => writeFileSync(join(root, '.github/scripts/gpu-visual-diff.mjs'), '// changed\n')],
+    ['verify-changed.mjs', () => writeFileSync(join(root, '.github/scripts/verify-changed.mjs'), '// changed\n')],
+    ['gpu-visual-gate.mjs', () => writeFileSync(join(root, '.github/scripts/gpu-visual-gate.mjs'), '// changed\n')],
+    ['mygo.config.ts', () => writeFileSync(join(root, 'apps/desktop/mygo.config.ts'), 'export default { x: 1 }\n')],
+    ['origin/main ref', () => {
+      git(root, ['commit', '--allow-empty', '-q', '-m', 'new origin/main']);
+      git(root, ['update-ref', 'refs/remotes/origin/main', git(root, ['rev-parse', 'HEAD'])]);
+    }],
+    ['motion-lint-src', () => writeFileSync(join(motionLintSrc, 'main.go'), 'package main\nconst ver = 2\n')],
+  ];
+  let prev = k0;
+  for (const [label, mutate] of edits) {
+    mutate();
+    const next = await snap();
+    assert.notEqual(next, prev, `${label} must invalidate cache key`);
+    prev = next;
+  }
+
+  assert.notEqual(await snap({ probeGpuEnv: () => ({ ok: true, fingerprint: 'gpu:driver-620' }) }), prev);
+  assert.notEqual(await snap({ env: { ...env, VK_ICD_FILENAMES: '/etc/vulkan/icd.d/custom.json' } }), prev);
+  assert.notEqual(await snap({ env: { ...env, GO_BUILD_FLAGS: '-trimpath -tags=foo' } }), prev);
 });
 
-test('missing, failed, skipped, incomplete, degraded, unknown-input, or missing-stamp states never count as a full cached pass', async (t) => {
+test('skipped, failed, degraded, corrupt, unknown-input, or missing-stamp states never count as a full cached pass', async (t) => {
   const { root, defaultProbes } = createFakeRepo(t);
   const env = { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '' };
 
-  // 1. Skipped run via AMDL_SKIP_GPU_TESTS=1 writes neither cache nor stamp.
+  // Skipped run writes neither stamp nor cache.
   {
     const stubs = makeStubRunners();
-    assert.equal(
-      await runVerifyGpu(false, {
-        cwd: root,
-        env: { ...env, AMDL_SKIP_GPU_TESTS: '1' },
-        hasLocalGpuEnv: () => ({ ok: true }),
-        runCmd: stubs.runCmd,
-        snapshotOpts: defaultProbes,
-        log: () => {},
-        error: () => {},
-      }),
-      0,
-    );
+    const { opts } = makeVerifyOpts(root, defaultProbes, stubs, { env: { ...env, AMDL_SKIP_GPU_TESTS: '1' } });
+    assert.equal(await runVerifyGpu(false, opts), 0);
     assert.equal(stubs.calls.length, 0);
-    assert.equal(readUiGpuVerificationStamps(root).length, 0, 'skipped run must not write UI GPU stamp');
-    const cacheDir = resolveVerifyGpuCacheDir(root, env);
-    assert.equal(existsSync(cacheDir), false, 'skipped run must not create cache dir');
-    const snap = await computeVerifyGpuSnapshot({ cwd: root, env, ...defaultProbes });
-    assert.equal(readVerifiedGpuCacheEntry(cacheDir, snap), null, 'skipped run must not write cache');
+    assert.equal(readUiGpuVerificationStamps(root).length, 0);
+    assert.equal(existsSync(resolveVerifyGpuCacheDir(root, env)), false);
   }
 
-  // 2. Failed run writes neither cache nor stamp.
+  // Degraded run does not write stamp or cache.
   {
-    const stubs = makeStubRunners({ bandingOk: false });
-    assert.equal(
-      await runVerifyGpu(false, {
-        cwd: root,
-        env,
-        hasLocalGpuEnv: () => ({ ok: true }),
-        runCmd: stubs.runCmd,
-        snapshotOpts: defaultProbes,
-        log: () => {},
-        error: () => {},
-      }),
-      1,
-    );
+    const stubs = makeStubRunners({ diffMode: 'self-only-fallback', diffDegraded: true });
+    const { opts } = makeVerifyOpts(root, defaultProbes, stubs);
+    assert.equal(await runVerifyGpu(false, opts), 0);
     assert.equal(readUiGpuVerificationStamps(root).length, 0);
     const snap = await computeVerifyGpuSnapshot({ cwd: root, env, ...defaultProbes });
     assert.equal(readVerifiedGpuCacheEntry(resolveVerifyGpuCacheDir(root, env), snap), null);
   }
 
-  // 3. Degraded gpu-visual-diff (self-only-fallback) passes exit 0 but MUST NOT write cache.
-  {
-    const stubs = makeStubRunners({ diffMode: 'self-only-fallback', diffDegraded: true });
-    assert.equal(
-      await runVerifyGpu(false, {
-        cwd: root,
-        env,
-        hasLocalGpuEnv: () => ({ ok: true }),
-        runCmd: stubs.runCmd,
-        snapshotOpts: defaultProbes,
-        log: () => {},
-        error: () => {},
-      }),
-      0,
-    );
-    const snap = await computeVerifyGpuSnapshot({ cwd: root, env, ...defaultProbes });
-    assert.equal(readVerifiedGpuCacheEntry(resolveVerifyGpuCacheDir(root, env), snap), null, 'degraded run must not cache');
-  }
-
-  // 4. Corrupted / incomplete / non-passed cache files are rejected (fail-closed).
+  // Corrupt or non-complete cache files fail closed.
   {
     const snap = await computeVerifyGpuSnapshot({ cwd: root, env, ...defaultProbes });
-    assert.equal(snap.ok, true);
     const cacheDir = resolveVerifyGpuCacheDir(root, env);
     mkdirSync(cacheDir, { recursive: true });
     const entryPath = join(cacheDir, `${snap.key}.json`);
-
-    writeFileSync(entryPath, '{not valid json', 'utf8');
-    assert.equal(readVerifiedGpuCacheEntry(cacheDir, snap), null, 'corrupt JSON must miss');
-
-    const badPayloads = [
-      { version: 1, schema: VERIFY_GPU_CACHE_SCHEMA, key: snap.key, status: 'failed', complete: true, degraded: false, skipped: false },
-      { version: 1, schema: VERIFY_GPU_CACHE_SCHEMA, key: snap.key, status: 'passed', complete: false, degraded: false, skipped: false },
-      { version: 1, schema: VERIFY_GPU_CACHE_SCHEMA, key: snap.key, status: 'passed', complete: true, degraded: true, skipped: false },
-      { version: 1, schema: VERIFY_GPU_CACHE_SCHEMA, key: snap.key, status: 'passed', complete: true, degraded: false, skipped: true },
-      {
-        version: 1,
-        schema: VERIFY_GPU_CACHE_SCHEMA,
-        key: snap.key,
-        status: 'passed',
-        complete: true,
-        degraded: false,
-        skipped: false,
-        gpu: 'CPU',
-        baseRef: snap.baseRef,
-        baseSha: snap.baseSha,
-        uiTreeFingerprint: snap.uiTreeFingerprint,
-        checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffFail: 0 },
-      },
-      {
-        version: 1,
-        schema: VERIFY_GPU_CACHE_SCHEMA,
-        key: snap.key,
-        status: 'passed',
-        complete: true,
-        degraded: false,
-        skipped: false,
-        gpu: 'Vulkan (NVIDIA GeForce RTX 5080)',
-        baseRef: snap.baseRef,
-        baseSha: snap.baseSha,
-        uiTreeFingerprint: snap.uiTreeFingerprint,
-        checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuVisualDiff: 'passed', gpuVisualDiffMode: 'self-only', gpuVisualDiffScenes: 20, gpuVisualDiffFail: 0 },
-      },
-    ];
-    for (const bad of badPayloads) {
-      writeFileSync(entryPath, JSON.stringify(bad), 'utf8');
-      assert.equal(readVerifiedGpuCacheEntry(cacheDir, snap), null, `invalid entry must miss: ${JSON.stringify(bad)}`);
+    const validBase = {
+      version: 1, schema: VERIFY_GPU_CACHE_SCHEMA, key: snap.key, status: 'passed', complete: true,
+      degraded: false, skipped: false, gpu: 'Vulkan (NVIDIA GeForce RTX 5080)', baseRef: snap.baseRef,
+      baseSha: snap.baseSha, uiTreeFingerprint: snap.uiTreeFingerprint, verifiedAt: new Date().toISOString(),
+      checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 8, gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffFail: 0 },
+    };
+    writeFileSync(entryPath, '{broken json', 'utf8');
+    assert.equal(readVerifiedGpuCacheEntry(cacheDir, snap), null);
+    for (const patch of [
+      { status: 'failed' },
+      { complete: false },
+      { degraded: true },
+      { skipped: true },
+      { gpu: 'CPU' },
+      { checks: { ...validBase.checks, gpuVisualDiffMode: 'self-only' } },
+      { checks: { ...validBase.checks, gpuBandingScenes: 4 } },
+    ]) {
+      writeFileSync(entryPath, JSON.stringify({ ...validBase, ...patch }), 'utf8');
+      assert.equal(readVerifiedGpuCacheEntry(cacheDir, snap), null);
     }
     rmSync(entryPath, { force: true });
   }
 
-  // 5. Missing ui-tree stamp invalidates cache reuse (never relaxes pre-push/release stamp semantics).
+  // Missing ui-tree stamp forces re-verification; unknown GPU env fails closed.
   {
     const stubs = makeStubRunners();
-    assert.equal(
-      await runVerifyGpu(false, {
-        cwd: root,
-        env,
-        hasLocalGpuEnv: () => ({ ok: true }),
-        runCmd: stubs.runCmd,
-        snapshotOpts: defaultProbes,
-        log: () => {},
-        error: () => {},
-      }),
-      0,
-    );
-    // Delete amdl-ui-visual-stamps.json -> next --gpu-auto must re-verify on hardware!
-    const stampPath = join(root, '.git', UI_GPU_STAMP_FILENAME);
-    rmSync(stampPath, { force: true });
+    const { opts } = makeVerifyOpts(root, defaultProbes, stubs);
+    assert.equal(await runVerifyGpu(false, opts), 0);
+    rmSync(join(root, '.git', UI_GPU_STAMP_FILENAME), { force: true });
     stubs.calls.length = 0;
-    assert.equal(
-      await runVerifyGpu(false, {
-        cwd: root,
-        env,
-        hasLocalGpuEnv: () => ({ ok: true }),
-        runCmd: stubs.runCmd,
-        snapshotOpts: defaultProbes,
-        log: () => {},
-        error: () => {},
-      }),
-      0,
-    );
+    assert.equal(await runVerifyGpu(false, opts), 0);
+    assert.deepEqual(stubs.calls.map((c) => c.label), ['gpu-motion', 'gpu-banding', 'gpu-visual-diff']);
+
+    stubs.calls.length = 0;
+    const { opts: unknownOpts } = makeVerifyOpts(root, { ...defaultProbes, probeGpuEnv: () => ({ ok: false, reason: 'probe failed' }) }, stubs);
+    assert.equal(await runVerifyGpu(false, unknownOpts), 0);
     assert.deepEqual(stubs.calls.map((c) => c.label), ['gpu-motion', 'gpu-banding', 'gpu-visual-diff']);
   }
 
-  // 6. Unknown input (probeGpuEnv failure) fails closed: neither reads nor writes cache.
+  // Missing baseline ref fails closed.
+  assert.equal((await computeVerifyGpuSnapshot({ cwd: root, env, baseRef: null, ...defaultProbes })).ok, false);
+});
+
+test('pre/post snapshot comparison runs before writing stamp and blocks mid-run UI or baseline mutations', async (t) => {
+  // 1. Mid-run UI edit prevents stamp & cache write.
   {
-    const stubs = makeStubRunners();
-    assert.equal(
-      await runVerifyGpu(false, {
-        cwd: root,
-        env,
-        hasLocalGpuEnv: () => ({ ok: true }),
-        runCmd: stubs.runCmd,
-        snapshotOpts: { ...defaultProbes, probeGpuEnv: () => ({ ok: false, reason: 'vulkaninfo failed' }) },
-        log: () => {},
-        error: () => {},
-      }),
-      0,
-    );
-    assert.deepEqual(stubs.calls.map((c) => c.label), ['gpu-motion', 'gpu-banding', 'gpu-visual-diff']);
+    const { root, defaultProbes } = createFakeRepo(t);
+    const stubs = makeStubRunners({
+      onStep: (label) => {
+        if (label === 'gpu-banding') writeFileSync(join(root, 'apps/desktop/internal/ui/home.go'), 'package ui // mid-run\n');
+      },
+    });
+    const { opts } = makeVerifyOpts(root, defaultProbes, stubs);
+    assert.equal(await runVerifyGpu(false, opts), 0);
+    assert.equal(readUiGpuVerificationStamps(root).length, 0);
+  }
+
+  // 2. Mid-run baseline ref move (UI tree untouched) is caught BEFORE writing a new stamp.
+  {
+    const { root, defaultProbes } = createFakeRepo(t);
+    let stampPresentDuringPostProbe = null;
+    let probeCalls = 0;
+    const probes = {
+      ...defaultProbes,
+      probeGpuEnv: () => {
+        probeCalls++;
+        if (probeCalls === 2) stampPresentDuringPostProbe = readUiGpuVerificationStamps(root).length > 0;
+        return defaultProbes.probeGpuEnv();
+      },
+    };
+    const stubs = makeStubRunners({
+      onStep: (label) => {
+        if (label === 'gpu-visual-diff') {
+          git(root, ['commit', '--allow-empty', '-q', '-m', 'moved base mid-run']);
+          git(root, ['update-ref', 'refs/remotes/origin/main', git(root, ['rev-parse', 'HEAD'])]);
+        }
+      },
+    });
+    const { opts } = makeVerifyOpts(root, probes, stubs);
+    assert.equal(await runVerifyGpu(false, opts), 0);
+    assert.equal(stampPresentDuringPostProbe, false, 'post-run snapshot must run before writing new stamp');
+    assert.equal(readUiGpuVerificationStamps(root).length, 0, 'mid-run baseline drift must block stamp write');
   }
 });
 
-test('concurrent working-tree modification mid-run prevents polluting cache or stamp', async (t) => {
-  const { root, defaultProbes } = createFakeRepo(t);
-  const env = { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '' };
-
-  const stubs = makeStubRunners({
-    onStep: async (label) => {
-      if (label === 'gpu-banding') {
-        // Simulate concurrent edit while GPU verification is in flight!
-        writeFileSync(join(root, 'apps/desktop/internal/ui/home.go'), 'package ui // mutated mid-run\n');
-      }
-    },
-  });
-
-  assert.equal(
-    await runVerifyGpu(false, {
-      cwd: root,
-      env,
-      hasLocalGpuEnv: () => ({ ok: true }),
-      runCmd: stubs.runCmd,
-      snapshotOpts: defaultProbes,
-      log: () => {},
-      error: () => {},
-    }),
-    0,
-  );
-  assert.equal(readUiGpuVerificationStamps(root).length, 0, 'mid-run mutation must not record torn UI stamp');
-  const postSnap = await computeVerifyGpuSnapshot({ cwd: root, env, ...defaultProbes });
-  assert.equal(readVerifiedGpuCacheEntry(resolveVerifyGpuCacheDir(root, env), postSnap), null, 'mid-run mutation must not pollute cache');
-
-  // Next run on the settled tree must run full GPU checks, then subsequent run hits cache.
-  const stubs2 = makeStubRunners();
-  assert.equal(
-    await runVerifyGpu(false, {
-      cwd: root,
-      env,
-      hasLocalGpuEnv: () => ({ ok: true }),
-      runCmd: stubs2.runCmd,
-      snapshotOpts: defaultProbes,
-      log: () => {},
-      error: () => {},
-    }),
-    0,
-  );
-  assert.deepEqual(stubs2.calls.map((c) => c.label), ['gpu-motion', 'gpu-banding', 'gpu-visual-diff']);
-
-  stubs2.calls.length = 0;
-  assert.equal(
-    await runVerifyGpu(false, {
-      cwd: root,
-      env,
-      hasLocalGpuEnv: () => ({ ok: true }),
-      runCmd: stubs2.runCmd,
-      snapshotOpts: defaultProbes,
-      log: () => {},
-      error: () => {},
-    }),
-    0,
-  );
-  assert.deepEqual(stubs2.calls, []);
-});
-
-test('mid-run baseline ref change prevents caching, and missing baseline ref fails closed', async (t) => {
-  const { root, defaultProbes } = createFakeRepo(t);
-  const env = { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '' };
-
-  // Move origin/main while gpu-visual-diff is running.
-  const stubs = makeStubRunners({
-    onStep: async (label) => {
-      if (label === 'gpu-visual-diff') {
-        git(root, ['commit', '--allow-empty', '-q', '-m', 'moved base mid-run']);
-        const sha = git(root, ['rev-parse', 'HEAD']);
-        git(root, ['update-ref', 'refs/remotes/origin/main', sha]);
-      }
-    },
-  });
-  assert.equal(
-    await runVerifyGpu(false, {
-      cwd: root,
-      env,
-      hasLocalGpuEnv: () => ({ ok: true }),
-      runCmd: stubs.runCmd,
-      snapshotOpts: defaultProbes,
-      log: () => {},
-      error: () => {},
-    }),
-    0,
-  );
-  const postSnap = await computeVerifyGpuSnapshot({ cwd: root, env, ...defaultProbes });
-  assert.equal(readVerifiedGpuCacheEntry(resolveVerifyGpuCacheDir(root, env), postSnap), null);
-
-  // Missing baseline ref -> snapshot fails closed (ok=false) and run does not cache.
-  const noBaseSnap = await computeVerifyGpuSnapshot({ cwd: root, env, baseRef: null, ...defaultProbes });
-  assert.equal(noBaseSnap.ok, false);
-});
-
-test('incomplete gpu-motion (CPU/empty renderer) or incomplete gpu-banding output never caches', async (t) => {
-  const { root, defaultProbes } = createFakeRepo(t);
-  const env = { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '' };
-
-  const cpuStubs = makeStubRunners({ motionGpu: 'CPU' });
-  assert.equal(
-    await runVerifyGpu(false, {
-      cwd: root,
-      env,
-      hasLocalGpuEnv: () => ({ ok: true }),
-      runCmd: cpuStubs.runCmd,
-      snapshotOpts: defaultProbes,
-      log: () => {},
-      error: () => {},
-    }),
-    0,
-  );
-  const snap = await computeVerifyGpuSnapshot({ cwd: root, env, ...defaultProbes });
-  assert.equal(readVerifiedGpuCacheEntry(resolveVerifyGpuCacheDir(root, env), snap), null);
-
-  const partialBanding = makeStubRunners({ bandingOutput: 'partial output without DONE marker\n' });
-  assert.equal(
-    await runVerifyGpu(false, {
-      cwd: root,
-      env,
-      hasLocalGpuEnv: () => ({ ok: true }),
-      runCmd: partialBanding.runCmd,
-      snapshotOpts: defaultProbes,
-      log: () => {},
-      error: () => {},
-    }),
-    0,
-  );
-  assert.equal(readVerifiedGpuCacheEntry(resolveVerifyGpuCacheDir(root, env), snap), null);
-});
-
-test('probeLocalToolsEnv tracks motion-lint wrapper and motion-lint-src contents and fails closed when missing', {
+test('probeLocalToolsEnv tracks motion-lint wrapper and motion-lint-src and fails closed when missing', {
   skip: process.platform === 'win32',
 }, async (t) => {
   const { binDir, motionLintBin, motionLintSrc } = createFakeRepo(t);
-  const envWithBin = { ...process.env, PATH: `${binDir}:${process.env.PATH}` };
+  const env = { ...process.env, PATH: `${binDir}:${process.env.PATH}` };
 
-  const t1 = await probeLocalToolsEnv({ goBin: 'go', goBuildFlags: ['-trimpath'], env: envWithBin });
+  const t1 = await probeLocalToolsEnv({ goBin: 'go', goBuildFlags: ['-trimpath'], env });
   assert.equal(t1.ok, true, t1.reason);
-  const t1Again = await probeLocalToolsEnv({ goBin: 'go', goBuildFlags: ['-trimpath'], env: envWithBin });
-  assert.equal(t1Again.fingerprint, t1.fingerprint);
+  assert.equal((await probeLocalToolsEnv({ goBin: 'go', goBuildFlags: ['-trimpath'], env })).fingerprint, t1.fingerprint);
 
   writeFileSync(join(motionLintSrc, 'main.go'), 'package main\nconst ver = 99\n');
-  const t2 = await probeLocalToolsEnv({ goBin: 'go', goBuildFlags: ['-trimpath'], env: envWithBin });
-  assert.equal(t2.ok, true);
-  assert.notEqual(t2.fingerprint, t1.fingerprint, 'motion-lint-src change must change tool fingerprint');
+  const t2 = await probeLocalToolsEnv({ goBin: 'go', goBuildFlags: ['-trimpath'], env });
+  assert.notEqual(t2.fingerprint, t1.fingerprint);
 
-  writeFileSync(motionLintBin, '#!/bin/sh\n# changed wrapper\nexit 0\n');
+  writeFileSync(motionLintBin, '#!/bin/sh\n# changed\nexit 0\n');
   chmodSync(motionLintBin, 0o755);
-  const t3 = await probeLocalToolsEnv({ goBin: 'go', goBuildFlags: ['-trimpath'], env: envWithBin });
-  assert.equal(t3.ok, true);
-  assert.notEqual(t3.fingerprint, t2.fingerprint, 'motion-lint wrapper change must change tool fingerprint');
+  assert.notEqual((await probeLocalToolsEnv({ goBin: 'go', goBuildFlags: ['-trimpath'], env })).fingerprint, t2.fingerprint);
 
-  const missing = await probeLocalToolsEnv({ goBin: 'go', goBuildFlags: ['-trimpath'], env: { PATH: '/nonexistent' } });
-  assert.equal(missing.ok, false);
+  assert.equal((await probeLocalToolsEnv({ goBin: 'go', goBuildFlags: ['-trimpath'], env: { PATH: '/nonexistent' } })).ok, false);
 });
 
-test('probeLocalGpuDriverEnv is deterministic on a hardware GPU host and reacts to VK_ICD_FILENAMES', {
-  skip: process.platform !== 'linux' || !existsSync('/dev/dri/renderD128'),
-}, async () => {
-  const g1 = await probeLocalGpuDriverEnv({ env: process.env });
-  const g2 = await probeLocalGpuDriverEnv({ env: process.env });
+const hasLinuxDrmSysfs = (() => {
+  if (process.platform !== 'linux' || !existsSync('/dev/dri')) return false;
+  try {
+    return readdirSync('/dev/dri')
+      .filter((n) => /^renderD\d+$/.test(n))
+      .some((n) => existsSync(`/sys/class/drm/${n}/device/uevent`));
+  } catch {
+    return false;
+  }
+})();
+
+test('probeLocalGpuDriverEnv works on Linux hosts with /dev/dri even without vulkaninfo, and reacts to vulkaninfo/ICD changes', {
+  skip: !hasLinuxDrmSysfs,
+}, async (t) => {
+  // 1. Works deterministically WITHOUT vulkaninfo in PATH (using /sys/class/drm + ICDs).
+  const noVkEnv = { ...process.env, PATH: '' };
+  const g1 = await probeLocalGpuDriverEnv({ env: noVkEnv });
+  const g2 = await probeLocalGpuDriverEnv({ env: noVkEnv });
   assert.equal(g1.ok, true, g1.reason);
   assert.equal(g1.fingerprint, g2.fingerprint);
 
-  const g3 = await probeLocalGpuDriverEnv({
-    env: { ...process.env, VK_ICD_FILENAMES: '/nonexistent/custom_icd.json' },
-  });
-  // Either fails closed (vulkaninfo rejects bad ICD) or produces a different fingerprint.
-  assert.ok(!g3.ok || g3.fingerprint !== g1.fingerprint);
+  const gIcd = await probeLocalGpuDriverEnv({ env: { ...noVkEnv, VK_ICD_FILENAMES: '/nonexistent/custom_icd.json' } });
+  assert.equal(gIcd.ok, true);
+  assert.notEqual(gIcd.fingerprint, g1.fingerprint);
+
+  // 2. When vulkaninfo IS present, tracks driverVersion changes and fails closed on non-zero exit.
+  const vkBinDir = mkdtempSync(join(tmpdir(), 'amdl-fake-vkinfo-'));
+  t.after(() => rmSync(vkBinDir, { recursive: true, force: true }));
+  const vkBin = join(vkBinDir, 'vulkaninfo');
+  const writeFakeVk = (driverVer, exitCode = 0) => {
+    writeFileSync(
+      vkBin,
+      `#!/bin/sh\n${exitCode !== 0 ? `exit ${exitCode}\n` : `printf '%s\\n' 'Vulkan Instance Version: 1.4.363' 'Devices:' '========' 'GPU0:' '\tdriverVersion = ${driverVer}' '\tdeviceName = Fake GPU'\n`}`,
+    );
+    chmodSync(vkBin, 0o755);
+  };
+
+  writeFakeVk('615.78.8.0');
+  const vk1 = await probeLocalGpuDriverEnv({ env: { ...process.env, PATH: vkBinDir } });
+  assert.equal(vk1.ok, true, vk1.reason);
+
+  writeFakeVk('620.0.0.0');
+  const vk2 = await probeLocalGpuDriverEnv({ env: { ...process.env, PATH: vkBinDir } });
+  assert.equal(vk2.ok, true, vk2.reason);
+  assert.notEqual(vk2.fingerprint, vk1.fingerprint);
+
+  writeFakeVk('620.0.0.0', 1);
+  assert.equal((await probeLocalGpuDriverEnv({ env: { ...process.env, PATH: vkBinDir } })).ok, false);
 });
 
-test('writeVerifiedGpuCacheEntry writes atomically and preserves valid entries under concurrent writes', async (t) => {
+test('writeVerifiedGpuCacheEntry writes atomically under concurrent writes', async (t) => {
   const { root, defaultProbes } = createFakeRepo(t);
-  const env = { ...process.env };
-  const snap = await computeVerifyGpuSnapshot({ cwd: root, env, ...defaultProbes });
+  const snap = await computeVerifyGpuSnapshot({ cwd: root, env: process.env, ...defaultProbes });
   assert.equal(snap.ok, true);
   assert.equal(recordUiGpuVerificationStamp('verify-auto', { cwd: root, gpu: 'Vulkan (NVIDIA GeForce RTX 5080)' }), true);
-  const cacheDir = resolveVerifyGpuCacheDir(root, env);
+  const cacheDir = resolveVerifyGpuCacheDir(root, process.env);
 
   const entry = {
-    version: 1,
-    schema: VERIFY_GPU_CACHE_SCHEMA,
-    key: snap.key,
-    status: 'passed',
-    complete: true,
-    degraded: false,
-    skipped: false,
-    gpu: 'Vulkan (NVIDIA GeForce RTX 5080)',
-    baseRef: snap.baseRef,
-    baseSha: snap.baseSha,
-    uiTreeFingerprint: snap.uiTreeFingerprint,
-    verifiedAt: new Date().toISOString(),
-    checks: {
-      gpuMotion: 'passed',
-      gpuBanding: 'passed',
-      gpuVisualDiff: 'passed',
-      gpuVisualDiffMode: 'base-vs-head',
-      gpuVisualDiffScenes: 20,
-      gpuVisualDiffFail: 0,
-    },
-    diffSummary: 'total=20',
-    diffWarnings: [],
-    diffChanged: [],
+    version: 1, schema: VERIFY_GPU_CACHE_SCHEMA, key: snap.key, status: 'passed', complete: true,
+    degraded: false, skipped: false, gpu: 'Vulkan (NVIDIA GeForce RTX 5080)', baseRef: snap.baseRef,
+    baseSha: snap.baseSha, uiTreeFingerprint: snap.uiTreeFingerprint, verifiedAt: new Date().toISOString(),
+    checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 8, gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffFail: 0 },
+    diffSummary: 'total=20', diffWarnings: [], diffChanged: [],
   };
   await Promise.all(Array.from({ length: 8 }, () => Promise.resolve(writeVerifiedGpuCacheEntry(cacheDir, entry))));
   const loaded = readVerifiedGpuCacheEntry(cacheDir, snap);
-  assert.ok(loaded);
-  assert.equal(loaded.key, snap.key);
-  assert.equal(loaded.gpu, 'Vulkan (NVIDIA GeForce RTX 5080)');
+  assert.equal(loaded?.key, snap.key);
 });
