@@ -1876,9 +1876,12 @@ func (a *App) appleAdd(it domain.AppleLibraryItem) {
 				s.AddApple(it.URL, it.Name)
 				a.Sync()
 			})
-			if a.isPhone() {
-				btn.Style(style.Height(36))
-			}
+			btn.Style(style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Height(36)
+				}
+				return style.Attr{}
+			}))
 		}
 	})
 }

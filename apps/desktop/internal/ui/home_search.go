@@ -2403,6 +2403,7 @@ type downloadAllState struct {
 	cur          string
 	curCount     int
 	hasAppearsOn bool
+	phone        bool
 }
 
 // downloadAll renders the artist header download button following the currently
@@ -2436,6 +2437,7 @@ func (a *App) downloadAll(currentArtist func() *store.ArtistPages) {
 			cur:          cur,
 			curCount:     curCount,
 			hasAppearsOn: artistHasAppearsOn(ar),
+			phone:        a.isPhone(),
 		}
 	}, func(st downloadAllState) {
 		ui.Row().Style(
@@ -2454,7 +2456,7 @@ func (a *App) downloadAll(currentArtist func() *store.ArtistPages) {
 				pill(pillWait, nil, locales.LinkStarting())
 			default:
 				var ic *ui.SVG
-				if a.isPhone() {
+				if st.phone {
 					ic = icDown
 				}
 				button(buttonPlain, artistActionLabel(st.cur), ic).Style(
