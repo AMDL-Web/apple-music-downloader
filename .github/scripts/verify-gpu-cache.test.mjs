@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 
 import {
   readUiGpuVerificationStamps,
@@ -18,7 +19,6 @@ import {
   readVerifiedGpuCacheEntry,
   resolveVerifyGpuCacheDir,
   VERIFY_GPU_CACHE_SCHEMA,
-  writeVerifiedGpuCacheEntry,
 } from './verify-gpu-cache.mjs';
 import { runVerifyGpu } from './verify-changed.mjs';
 
@@ -154,6 +154,7 @@ function makeStubRunners({
   motionSkipped = false,
   bandingOk = true,
   bandingOutput = makeBandingOutput(),
+  bandingArtifacts = true,
   diffOk = true,
   diffMode = 'base-vs-head',
   diffDegraded = false,
@@ -176,6 +177,8 @@ function makeStubRunners({
       return { label, code: 0, ms: 15, output: events.map((e) => JSON.stringify(e)).join('\n') + '\n' };
     }
     if (label === 'gpu-banding') {
+      const outDir = args[args.indexOf('--out') + 1];
+      if (bandingOk && bandingArtifacts) writeBandingArtifacts(outDir);
       return { label, code: bandingOk ? 0 : 1, ms: 20, output: bandingOutput };
     }
     if (label === 'gpu-visual-diff') {
@@ -241,8 +244,10 @@ test('failed, degraded, or incomplete forced --gpu re-verification invalidates p
     ['forced gpu-banding failure', { bandingOk: false }, 1],
     ['forced gpu-visual-diff failure', { diffOk: false }, 1],
     ['forced degraded self-only-fallback', { diffMode: 'self-only-fallback', diffDegraded: true }, 0],
-    ['forced incomplete CPU motion renderer', { motionGpu: 'CPU' }, 0],
-    ['forced incomplete banding (<8 scenes)', { bandingOutput: makeBandingOutput(['banding-home', 'banding-settings']) }, 0],
+    ['forced incomplete CPU motion renderer', { motionGpu: 'CPU' }, 1],
+    ['forced incomplete banding (<8 scenes)', { bandingOutput: makeBandingOutput(['banding-home', 'banding-settings']) }, 1],
+    ['missing banding artifacts', { bandingArtifacts: false }, 1],
+    ['nonzero failed scene count despite exit 0', { diffFailCount: 1 }, 1],
   ]) {
     const { root, defaultProbes } = createFakeRepo(t);
     const passStubs = makeStubRunners();
@@ -287,6 +292,14 @@ test('parseGpuBandingResult requires all 8 hardware-rendered scenes with motion-
   writeBandingArtifacts(outDir);
   assert.equal(parseGpuBandingResult(okOut, outDir, { requireArtifacts: true }).ok, true);
 
+  const manifest = join(outDir, 'manifest.json');
+  const duplicate = JSON.parse(readFileSync(manifest, 'utf8'));
+  duplicate.scenes[0] = duplicate.scenes[1];
+  writeFileSync(manifest, JSON.stringify(duplicate));
+  assert.equal(parseGpuBandingResult(okOut, outDir, { requireArtifacts: true }).ok, false);
+
+  writeBandingArtifacts(outDir, BANDING_SCENE_IDS, { reportStatus: 'UNKNOWN' });
+  assert.equal(parseGpuBandingResult(okOut, outDir, { requireArtifacts: true }).ok, false);
   writeBandingArtifacts(outDir, BANDING_SCENE_IDS, { reportStatus: 'FAIL' });
   assert.equal(parseGpuBandingResult(okOut, outDir, { requireArtifacts: true }).ok, false);
 
@@ -390,6 +403,7 @@ test('skipped, failed, degraded, corrupt, unknown-input, or missing-stamp states
       { gpu: 'CPU' },
       { checks: { ...validBase.checks, gpuVisualDiffMode: 'self-only' } },
       { checks: { ...validBase.checks, gpuBandingScenes: 4 } },
+      { checks: { ...validBase.checks, gpuBandingScenes: undefined } },
     ]) {
       writeFileSync(entryPath, JSON.stringify({ ...validBase, ...patch }), 'utf8');
       assert.equal(readVerifiedGpuCacheEntry(cacheDir, snap), null);
@@ -530,7 +544,7 @@ test('probeLocalGpuDriverEnv works on Linux hosts with /dev/dri even without vul
   assert.equal((await probeLocalGpuDriverEnv({ env: { ...process.env, PATH: vkBinDir } })).ok, false);
 });
 
-test('writeVerifiedGpuCacheEntry writes atomically under concurrent writes', async (t) => {
+test('concurrent processes writing the same GPU key leave one complete entry', async (t) => {
   const { root, defaultProbes } = createFakeRepo(t);
   const snap = await computeVerifyGpuSnapshot({ cwd: root, env: process.env, ...defaultProbes });
   assert.equal(snap.ok, true);
@@ -544,7 +558,23 @@ test('writeVerifiedGpuCacheEntry writes atomically under concurrent writes', asy
     checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 8, gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffFail: 0 },
     diffSummary: 'total=20', diffWarnings: [], diffChanged: [],
   };
-  await Promise.all(Array.from({ length: 8 }, () => Promise.resolve(writeVerifiedGpuCacheEntry(cacheDir, entry))));
+  // Calling a synchronous writer inside Promise.resolve serializes the writes.
+  const moduleURL = new URL('./verify-gpu-cache.mjs', import.meta.url).href;
+  const writer = `
+    import { writeVerifiedGpuCacheEntry } from ${JSON.stringify(moduleURL)};
+    const [dir, json, id] = process.argv.slice(1);
+    const entry = JSON.parse(json);
+    for (let i = 0; i < 8; i++) {
+      if (!writeVerifiedGpuCacheEntry(dir, { ...entry, diffSummary: id.repeat(2048) })) process.exit(1);
+    }
+  `;
+  const ids = ['a', 'b', 'c'];
+  const run = promisify(execFile);
+  await Promise.all(ids.map((id) => run(process.execPath, [
+    '--input-type=module', '-e', writer, cacheDir, JSON.stringify(entry), id,
+  ])));
   const loaded = readVerifiedGpuCacheEntry(cacheDir, snap);
   assert.equal(loaded?.key, snap.key);
+  assert.ok(ids.some((id) => loaded.diffSummary === id.repeat(2048)));
+  assert.deepEqual(readdirSync(cacheDir), [`${snap.key}.json`]);
 });

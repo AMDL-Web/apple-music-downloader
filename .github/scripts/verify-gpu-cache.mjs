@@ -692,7 +692,7 @@ export function parseGpuBandingResult(output, outDir = null, { requireArtifacts 
     try {
       const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
       const scenes = Array.isArray(manifest?.scenes) ? manifest.scenes : [];
-      if (scenes.length !== captured.size || scenes.length < minScenes) {
+      if (scenes.length !== captured.size || new Set(scenes.map((sc) => sc.id)).size !== captured.size) {
         return { ok: false, scenesCount: scenes.length, reason: `manifest scene count mismatch (${scenes.length} vs ${captured.size})` };
       }
       for (const sc of scenes) {
@@ -705,7 +705,7 @@ export function parseGpuBandingResult(output, outDir = null, { requireArtifacts 
           return { ok: false, scenesCount: scenes.length, reason: `invalid banding meta.json for ${sc.id}` };
         }
         const report = JSON.parse(readFileSync(path.join(sceneDir, 'lint-artifacts', 'report.json'), 'utf8'));
-        if (!(Number(report.frameCount) >= 1) || report.status === 'FAIL') {
+        if (!(Number(report.frameCount) >= 1) || !['PASS', 'WARN'].includes(report.status)) {
           return { ok: false, scenesCount: scenes.length, reason: `invalid motion-lint report.json for ${sc.id}` };
         }
       }
@@ -733,7 +733,7 @@ export function isValidVerifiedGpuCacheEntry(entry, expectedSnapshot = null) {
   if (c.gpuVisualDiffMode !== 'base-vs-head' || !Number.isInteger(c.gpuVisualDiffScenes) || c.gpuVisualDiffScenes <= 0 || c.gpuVisualDiffFail !== 0) {
     return false;
   }
-  if (c.gpuBandingScenes !== undefined && (!Number.isInteger(c.gpuBandingScenes) || c.gpuBandingScenes < MIN_GPU_BANDING_SCENES)) {
+  if (!Number.isInteger(c.gpuBandingScenes) || c.gpuBandingScenes < MIN_GPU_BANDING_SCENES) {
     return false;
   }
   if (expectedSnapshot) {

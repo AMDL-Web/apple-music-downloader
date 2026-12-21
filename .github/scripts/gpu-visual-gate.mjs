@@ -137,7 +137,7 @@ export function recordUiGpuVerificationStamp(mode, cwdOrOpts = process.cwd()) {
   const gpu = String(opts.gpu || '').replace(/\s+/g, ' ').trim();
   try {
     const fingerprint = computeWorkingTreeUiGpuFingerprint(cwd);
-    if (!fingerprint) return false;
+    if (!fingerprint || (opts.expectedFingerprint && opts.expectedFingerprint !== fingerprint)) return false;
     const commonDirRaw = execFileSync('git', ['rev-parse', '--git-common-dir'], {
       cwd,
       encoding: 'utf8',

@@ -653,6 +653,10 @@ export async function runVerifyGpu(required, opts = {}) {
     log('  skip verify-gpu (explicitly skipped via AMDL_SKIP_GPU_TESTS=1)');
     return 0;
   }
+  // Revoke the old stamp before an explicit run can fail or be interrupted,
+  // including when a tool or the GPU itself is unavailable.
+  const preUiFp = computeWorkingTreeUiGpuFingerprint(cwd);
+  if (required && preUiFp) removeUiGpuVerificationStamp(preUiFp, cwd);
   const canRun = checkLocalGpuEnv();
   if (!canRun.ok) {
     logError(`FAIL verify-gpu: hardware GPU required (${canRun.reason})`);
@@ -661,7 +665,6 @@ export async function runVerifyGpu(required, opts = {}) {
 
   const baseRef = opts.baseRef !== undefined ? opts.baseRef : resolveDefaultBaseRef(cwd);
   const cacheDir = opts.cacheDir !== undefined ? opts.cacheDir : resolveVerifyGpuCacheDir(cwd, env);
-  const preUiFp = computeWorkingTreeUiGpuFingerprint(cwd);
   const snapshotBaseOpts = {
     cwd,
     goBin,
@@ -675,9 +678,6 @@ export async function runVerifyGpu(required, opts = {}) {
   const invalidatePriorPass = () => {
     if (preSnap.ok && cacheDir) {
       invalidateVerifiedGpuCacheEntry(cacheDir, preSnap.key);
-    }
-    if (required && preUiFp) {
-      removeUiGpuVerificationStamp(preUiFp, cwd);
     }
   };
 
@@ -727,14 +727,13 @@ export async function runVerifyGpu(required, opts = {}) {
       if (m) gpuRenderer = m[1].trim();
     }
   }
-  if (motion.code !== 0 || !passed || motionSkipped) {
+  if (motion.code !== 0 || !passed || motionSkipped || !gpuRenderer || gpuRenderer.toUpperCase() === 'CPU') {
     invalidatePriorPass();
-    logError('FAIL gpu-motion: expected TestGPUMotion to run and pass');
+    logError('FAIL gpu-motion: expected TestGPUMotion to run and pass on a hardware GPU');
     logError(motion.output.trim());
     return 1;
   }
   log(`  ok gpu-motion (5 transitions${gpuRenderer ? ` on ${gpuRenderer}` : ''}, ${(motion.ms / 1000).toFixed(2)}s)`);
-  const motionComplete = Boolean(gpuRenderer && gpuRenderer.toUpperCase() !== 'CPU');
 
   const outDir = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-banding-'));
   const r = await runCmd('gpu-banding', 'bash', [
@@ -742,16 +741,15 @@ export async function runVerifyGpu(required, opts = {}) {
     '--scenes', 'banding', '--frames', '1', '--trigger', '0', '--scale', '2',
     '--renderer', 'gpu', '--no-player', '--lint', '--out', outDir,
   ], { capture: true });
-  if (r.code !== 0) {
+  const bandingCheck = parseGpuBandingResult(r.output, outDir, { requireArtifacts: true });
+  if (r.code !== 0 || !bandingCheck.ok) {
     invalidatePriorPass();
-    logError(`FAIL gpu-banding (${(r.ms / 1000).toFixed(2)}s) — artifacts kept at ${outDir}:`);
+    logError(`FAIL gpu-banding (${bandingCheck.reason || `exit ${r.code}`}) — artifacts kept at ${outDir}`);
     if (r.output.trim()) logError(r.output.trim());
     return 1;
   }
-  const bandingCheck = parseGpuBandingResult(r.output, outDir, { requireArtifacts: !opts.runCmd });
   rmSync(outDir, { recursive: true, force: true });
-  log(`  ok gpu-banding (${bandingCheck.scenesCount || 8} GPU scenes @2x, ${(r.ms / 1000).toFixed(2)}s)`);
-  const bandingComplete = bandingCheck.ok;
+  log(`  ok gpu-banding (${bandingCheck.scenesCount} GPU scenes @2x, ${(r.ms / 1000).toFixed(2)}s)`);
 
   const diffScript = opts.diffScript !== undefined
     ? opts.diffScript
@@ -773,6 +771,13 @@ export async function runVerifyGpu(required, opts = {}) {
       return 1;
     }
     diffParsed = parseGpuVisualDiffSummary(gd.output);
+    const counts = diffParsed.counts;
+    if (!counts || counts.total === 0 || counts.fail !== 0 ||
+        counts.total !== counts.pass + counts.new + counts.ignored + counts.changed) {
+      invalidatePriorPass();
+      logError(`FAIL gpu-visual-diff: incomplete or failed scenes (${diffParsed.scenes || 'missing summary'})`);
+      return 1;
+    }
     log(`  ok gpu-visual-diff (${diffParsed.summary || `${(gd.ms / 1000).toFixed(2)}s`})`);
     for (const w of diffParsed.warnings) {
       log(`  ${w}`);
@@ -783,14 +788,19 @@ export async function runVerifyGpu(required, opts = {}) {
         log(`    ${line}`);
       }
     }
-    diffComplete = Boolean(
-      baseRef &&
-      diffParsed.mode === 'base-vs-head' &&
-      !diffParsed.degraded &&
-      diffParsed.counts &&
-      diffParsed.counts.total > 0 &&
-      diffParsed.counts.fail === 0,
-    );
+    diffComplete = Boolean(baseRef && diffParsed.mode === 'base-vs-head' && !diffParsed.degraded);
+  } else {
+    invalidatePriorPass();
+    logError('FAIL gpu-visual-diff: script missing');
+    return 1;
+  }
+
+  // The visual comparison supports a self-only fallback when the base cannot
+  // be built. Keep its result visible but never reuse it for another run.
+  if (!diffComplete) {
+    invalidatePriorPass();
+    log('  note verify-gpu: no complete base-vs-head comparison, skipping stamp and cache write');
+    return 0;
   }
 
   // Compare pre/post snapshots BEFORE recording any new stamp or cache entry.
@@ -801,15 +811,6 @@ export async function runVerifyGpu(required, opts = {}) {
     : null;
   const uiTreeStable = Boolean(preUiFp && postUiFp && preUiFp === postUiFp);
   const snapshotStable = !preSnap.ok || Boolean(postSnap?.ok && postSnap.key === preSnap.key);
-  const allComplete = motionComplete && bandingComplete && diffComplete;
-
-  if (!allComplete) {
-    invalidatePriorPass();
-    log(
-      `  note verify-gpu: verification result was degraded or incomplete (motion=${motionComplete}, banding=${bandingComplete}${bandingCheck.reason ? `:${bandingCheck.reason}` : ''}, diff=${diffParsed?.mode || 'missing'}); skipping stamp and cache write`,
-    );
-    return 0;
-  }
   if (!uiTreeStable || !snapshotStable) {
     if (required) invalidatePriorPass();
     log('  note verify-gpu: inputs changed during verification; skipping stamp and cache write');
@@ -819,6 +820,7 @@ export async function runVerifyGpu(required, opts = {}) {
   const stampRecorded = recordUiGpuVerificationStamp(required ? 'verify-gpu' : 'verify-auto', {
     cwd,
     gpu: gpuRenderer,
+    expectedFingerprint: preUiFp,
   });
 
   if (preSnap.ok && cacheDir && stampRecorded) {
