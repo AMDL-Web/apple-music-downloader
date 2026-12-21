@@ -14,7 +14,7 @@
 **最快的 Apple Music 下载器——纯 Go 零 CGO 引擎，零 FFmpeg、零外置 wrapper。**
 
 
-将单曲、专辑、歌单、艺人、电台及 `isrc:` 检索结果直接保存到本地磁盘（最高 24-bit/192 kHz 无损 ALAC、可选纯 Go 无损转 FLAC 与 Dolby Atmos）。一套纯 Go 引擎同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及覆盖 73 项能力的 4 工具渐进式 MCP 服务。
+将单曲、专辑、音乐视频（MV）、歌单、艺人、电台及 `isrc:` 检索结果直接保存到本地磁盘（最高 24-bit/192 kHz 无损 ALAC、可选纯 Go 无损转 FLAC、Dolby Atmos，以及最高 4K/HDR/杜比视界/杜比全景声 HLS 音乐视频）。一套纯 Go 引擎同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及覆盖 73 项能力的 4 工具渐进式 MCP 服务。
 
 <p align="center">
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Apple Silicon (.dmg)"></a>
@@ -29,18 +29,47 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-hero-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-hero-light.webp">
-    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL 桌面应用深浅色自适应界面预览：展示 5 秒完成 1.1 GB 40 首 24-bit/48 kHz ALAC 原声带实测下载结果、左下角迷你播放器、逐曲状态与双账号负载均衡活动日志">
+    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL 桌面应用专辑玻璃主题深浅色自适应界面预览：展示 6 秒完成 649.5 MB 48 首 16-bit/44.1 kHz ALAC 原声带实测下载结果、左下角音乐视频迷你播放器、逐曲状态与双账号跨区负载均衡活动日志">
   </picture>
   <br>
-  <sub>测试环境：2 Gbps 带宽，双账号跨区负载均衡（JP 22 · CN 20 次请求，总耗时 4.68 秒）</sub>
+  <sub>测试环境：2 Gbps 带宽，双账号跨区负载均衡（JP 39 · CN 10 次请求，总耗时 6.34 秒）—— 专辑玻璃主题与左下角音乐视频迷你播放器</sub>
 </p>
 
-<p align="center">
-  <!-- 重截规格：1920×1200，YOASOBI《アイドル》13.80 秒，「天才的なアイドル」高亮、「様」未亮，隐藏三个角的悬浮控件。 -->
-  <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL 桌面端以 24-bit/96 kHz ALAC 播放 YOASOBI 的《アイドル》，封面右侧显示逐字同步歌词">
-  <br>
-  <sub>内置无损播放器，支持逐字同步歌词和随封面变色的流光背景。</sub>
-</p>
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <!-- 重截规格：1920×1200，YOASOBI《アイドル》13.80 秒，「天才的なアイドル」高亮、「様」未亮，隐藏三个角的悬浮控件。 -->
+      <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL 桌面端以 24-bit/96 kHz ALAC 播放 YOASOBI 的《アイドル》，封面右侧显示逐字同步歌词">
+      <br>
+      <sub>内置无损播放器，支持逐字同步歌词与随封面变色的流光背景</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/assets/desktop-player-spatial.webp" width="100%" alt="AMDL 桌面端杜比全景声房间轨道视图播放羊文学《Burning》，实时呈现 15 个动态音频对象、3D 扬声器阵列与对象频谱条">
+      <br>
+      <sub>杜比全景声房间（轨道视图），实时追踪三维声场对象并支持双耳渲染</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-queue-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-queue-light.webp">
+        <img src="./docs/assets/desktop-queue-dark.webp" width="100%" alt="AMDL 桌面端专辑玻璃主题下载队列页面，展示近期完成的 Hi-Res ALAC 专辑与侧栏正在播放的迷你播放器">
+      </picture>
+      <br>
+      <sub>专辑玻璃主题下的下载队列、近期封面墙与侧栏同步迷你播放器</sub>
+    </td>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-mv-detail-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-mv-detail-light.webp">
+        <img src="./docs/assets/desktop-mv-detail-dark.webp" width="100%" alt="AMDL 桌面端全出血 16:9 音乐视频下载影院详情页，展示 YOASOBI《祝福》MV 与左下角侧栏正在播放的《アドレナ》迷你视频窗">
+      </picture>
+      <br>
+      <sub>全出血 16:9 音乐视频下载详情页与侧栏实时迷你视频播放窗</sub>
+    </td>
+  </tr>
+</table>
 
 ## 为什么这么快
 
@@ -60,8 +89,8 @@
 
 ## 其它亮点
 
-- **全规格音频、内置 FLAC、封面与歌词：** 支持无损 ALAC（最高 24-bit/192 kHz）、内置纯 Go 无损 ALAC → FLAC 转换、Dolby Atmos（`ec3` / `ac3`）、Classic AAC（`aac-classic`）与 AAC 兜底，支持最高 5000px 静态与动态封面，以及逐字同步的 `.lrc` / `.ttml` 歌词（含翻译与罗马音）。
-- **内置无损播放器、AI 辅助处理规则引擎与自定义主题：** 桌面端的本机模式、远程模式和按需安装的 `/wasm/` 控制台共用同一套 Go 播放引擎，在线播放时直连 Apple CDN；内置可视/JSON 双模处理规则引擎、预设、真实曲库预览、多语言 AI 起草/修错提示词、CLI/HTTP/MCP 保存前校验与规则包导入导出；支持自定义主题、16-bit 封面氛围模糊壁纸及桌面端一键安装 `amdl` CLI。
+- **全规格音频、音乐视频、内置 FLAC、封面与歌词：** 支持无损 ALAC（最高 24-bit/192 kHz）、内置纯 Go 无损 ALAC → FLAC 转换、Dolby Atmos（`ec3` / `ac3`）、Classic AAC（`aac-classic`）与 AAC 兜底，支持经典 `.m4v` 与最高 **4K / HDR / 杜比视界 / 杜比全景声 HLS `.mp4` 音乐视频**及字幕，支持最高 5000px 静态与动态封面，以及逐字同步的 `.lrc` / `.ttml` 歌词（含翻译与罗马音）。
+- **内置无损与 MV 播放器、AI 辅助处理规则引擎与自定义主题：** 桌面端的本机模式、远程模式和 `/wasm/` 新版网页控制台共用同一套 Go 音视频播放引擎（含杜比全景声房间、逐字歌词与 16:9 影院视频播放），在线播放时直连 Apple CDN；内置可视/JSON 双模处理规则引擎、预设、真实曲库预览、多语言 AI 起草/修错提示词、CLI/HTTP/MCP 保存前校验与规则包导入导出；支持自定义主题、16-bit 封面氛围模糊壁纸及桌面端一键安装 `amdl` CLI。
 - **纯 Go 进程内多账号引擎：** 基于 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在 macOS、Windows 与 Linux（`amd64` / `arm64`）全平台原生运行，直接用 Apple ID + 双重认证登录，无需外部 wrapper 进程、QEMU、Docker 或 Linux user namespaces。
 - **全自动资料库同步、钩子与诊断导出：** 支持 Apple Music 资料库自动同步、10 套常用 Webhook 预设（**Plex**、**Jellyfin**、**Emby**、**Navidrome**、**ntfy**、**Bark**、**Telegram**、**Discord**、**Slack**、**Gotify**，含防抖与系统告警）及自定义命令钩子，以及一键脱敏诊断 ZIP 包导出。
 
@@ -74,7 +103,7 @@
 | 形态 | 目录 | 特性 | 文档 |
 | --- | --- | --- | --- |
 | **桌面应用** | `apps/desktop` | 原生 macOS / Windows / Linux 客户端（英 / 简 / 繁 / 日），macOS 已获 Apple Developer ID 签名与公证，内置无损播放器，支持自定义主题与壁纸、一键安装 CLI、单机或远程连接、托盘面板与 Ed25519 校验自动更新 | [桌面应用](docs/install.md#the-desktop-app) |
-| **网页控制台与独立网页版** | `apps/console`、`workers/web` | 内嵌于 `amdl serve` 的免构建 Preact 前端（`/console/`，预压缩 gzip 仅 `476 KiB`）、按需安装的桌面级 Beta WASM 控制台（`/wasm/`，含纯 Go 播放器），以及可一键部署到个人 Cloudflare Workers 的独立网页版模板 | [部署指南](docs/deployment.md) · [Cloudflare 网页自托管](#cloudflare-web) |
+| **网页控制台与独立网页版** | `apps/console`、`workers/web` | 按需安装的正式新版 WebAssembly 网页控制台（`/wasm/`，含纯 Go 音视频播放器）、内嵌于 `amdl serve` 的免构建经典 Preact 控制台（`/console/`，预压缩 gzip 仅 `476 KiB`，保持最低维护可用），以及可一键部署到个人 Cloudflare Workers 的独立网页版模板 | [部署指南](docs/deployment.md) · [Cloudflare 网页自托管](#cloudflare-web) |
 | **CLI 与 TUI** | `apps/amdl` | 面向脚本的 JSON 优先命令行（`amdl cli search "<任务>"`）、20 Hz 交互式终端界面（`amdl`）与开机后台服务（`amdl service install`） | [CLI 与 TUI](docs/cli.md) |
 | **REST / SSE API 与 MCP** | `internal/api` | 版本化 `/api/v1` REST + SSE（[OpenAPI](internal/api/openapi.yaml)），以及暴露 **4 个渐进式 MCP 工具**覆盖 73 项能力的 `amdl mcp` | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
@@ -117,7 +146,7 @@ mkdir -p data/downloads
 docker compose up -d
 ```
 
-打开 `http://localhost:18080/`，进入 **Settings › Account** 直接登录 Apple ID 即可（也可在控制台顶部横幅或设置中按需启用 `/wasm/` Beta 桌面控制台）。成品文件保存在 `./data/downloads`。完整 Docker、`PUID`/`PGID`、预览版镜像 tag、`/wasm/`、反向代理及 Cloudflare WARP 部署说明见 [docs/deployment.md](docs/deployment.md)。
+打开 `http://localhost:18080/`，进入 **Settings › Account** 直接登录 Apple ID 即可（可在控制台顶部横幅或设置中按需启用正式新版 `/wasm/` WebAssembly 网页控制台，旧版 `/console/` 保持最低维护可随时切换）。成品文件保存在 `./data/downloads`。完整 Docker、`PUID`/`PGID`、预览版镜像 tag、`/wasm/`、反向代理及 Cloudflare WARP 部署说明见 [docs/deployment.md](docs/deployment.md)。
 
 <a id="cloudflare-web"></a>
 
