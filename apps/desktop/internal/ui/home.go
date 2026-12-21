@@ -463,7 +463,6 @@ func (a *App) homeField(width func() float32) {
 				Pad:     112,
 			}
 		})
-		const textY = float32(10)
 		box := ui.Row().Key("box").Style(
 			style.Width(style.Fill),
 			style.Height(func() style.Length { return style.Px(heightAnim.Get()) }),
