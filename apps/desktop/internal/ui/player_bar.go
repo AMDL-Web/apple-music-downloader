@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -297,61 +298,67 @@ func (p *Playback) artistOrError() string {
 	}
 }
 
-// mobilePlayerBar floats a compact, thumb-friendly mini player pill above the
-// phone bottom tab bar. It mounts only in LayoutPhone while playback is active
-// and shares the same player-origin cover slot so tapping expands seamlessly
-// into the fullscreen player.
+// mobilePlayerBar floats a compact, thumb-friendly Liquid Glass mini player
+// capsule above the phone floating tab bar. It mounts only in LayoutPhone while
+// playback is active and shares the same player-origin cover slot so tapping
+// expands seamlessly into the fullscreen player.
 func (a *App) mobilePlayerBar() {
 	p := a.Player
 	if p == nil {
 		return
 	}
 	ui.Show(a.mobilePlayerVisible, func() {
-		bar := ui.Column().Key("mobile-player-bar").OnShortcut(0, ui.KeySpace, p.space).Style(
+		ui.Row().Key("mobile-player-bar-lane").Style(
 			s.Position(s.Absolute),
-			s.Left(10), s.Right(10),
+			s.Left(0), s.Right(0),
 			s.Dynamic(func() s.Attr {
 				sb := a.unappliedSafeArea().Bottom
-				return s.Bottom(mobileTabBarHeight + sb + mobilePlayerBarGap)
+				return s.Of(
+					s.Bottom(mobileTabBarBottom+mobileTabBarHeight+sb+mobilePlayerBarGap),
+					s.Padding(0, 16),
+				)
 			}),
-			s.Height(mobilePlayerBarHeight),
-			s.Radius(radiusCard),
-			s.Overflow(s.Clip),
-			s.Background(adaptiveInk.Raise),
-			s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),
-			s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: s.RGBA(0, 0, 0, 0.28)}),
-		)
-		a.glassSurface(bar)
-		bar.Children(func() {
-			ui.Row().Style(
-				s.Grow(1), s.MinHeight(0),
-				s.Padding(0, 8, 0, 8), s.Gap(6), s.Align(s.Center),
-			).Children(func() {
-				a.playerIdentity(40)
-				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-					toggle := transportKey("mobile-toggle", 42, p.toggle).Label(func() string {
-						if p.status.Get().Playing {
-							return locales.PlayerPause()
-						}
-						return locales.PlayerPlay()
-					}).Style(s.TextColor(adaptiveInk.Fg))
-					toggle.Children(func() {
-						ui.Icon(func() *ui.SVG {
+			s.Justify(s.Center),
+		).PassThrough(true).Children(func() {
+			bar := ui.Box().Key("mobile-player-bar").OnShortcut(0, ui.KeySpace, p.space).Style(
+				s.Width(s.Fill),
+				s.MaxWidth(mobileTabBarMaxWidth),
+				s.Height(mobilePlayerBarHeight),
+				s.Radius(radiusFull),
+				s.Overflow(s.Clip),
+				s.BorderWidth(1), s.BorderColor(adaptiveInk.Line),
+				s.Shadow(s.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: -14, Color: s.RGBA(0, 0, 0, 0.4)}),
+			).Material(glass.Glass{})
+			bar.Children(func() {
+				ui.Row().Style(
+					s.Width(s.Fill), s.Height(s.Fill),
+					s.Padding(0, 8, 0, 12), s.Gap(6), s.Align(s.Center),
+				).Children(func() {
+					a.playerIdentity(34)
+					ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+						toggle := transportKey("mobile-toggle", 40, p.toggle).Label(func() string {
 							if p.status.Get().Playing {
-								return icPlayerPause
+								return locales.PlayerPause()
 							}
-							return icPlayerPlay
-						}).Style(s.FontSize(18))
-					})
-					next := transportKey("mobile-next", 42, func() { p.Send("next", 0) }).Label(locales.PlayerNext()).Style(s.TextColor(adaptiveInk.Muted))
-					next.Children(func() {
-						ui.Icon(icSkipRight).Style(s.FontSize(17))
+							return locales.PlayerPlay()
+						}).Style(s.TextColor(adaptiveInk.Fg))
+						toggle.Children(func() {
+							ui.Icon(func() *ui.SVG {
+								if p.status.Get().Playing {
+									return icPlayerPause
+								}
+								return icPlayerPlay
+							}).Style(s.FontSize(18))
+						})
+						next := transportKey("mobile-next", 40, func() { p.Send("next", 0) }).Label(locales.PlayerNext()).Style(s.TextColor(adaptiveInk.Muted))
+						next.Children(func() {
+							ui.Icon(icSkipRight).Style(s.FontSize(17))
+						})
 					})
 				})
-			})
-			// Subtle hairline progress indicator inset inside the rounded pill corners.
-			ui.Box().Style(s.Width(s.Fill), s.Padding(0, radiusCard, 2, radiusCard)).Children(func() {
-				ui.Box().Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Overflow(s.Clip), s.Background(adaptiveInk.Track)).Children(func() {
+				// Subtle hairline progress indicator inset cleanly along the bottom arc
+				// without shifting the vertically centered cover and transport row.
+				ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(26), s.Right(26), s.Bottom(2), s.Height(2), s.Radius(1), s.Overflow(s.Clip), s.Background(adaptiveInk.Track)).Children(func() {
 					ui.Box().Style(
 						s.Height(2),
 						s.Radius(1),

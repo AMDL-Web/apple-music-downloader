@@ -43,19 +43,23 @@ func mobileTabBarTop(t *testing.T, tt *ui.Tester, winH float32) (top float32, fo
 	if !found {
 		return 0, false
 	}
-	return minY, true
+	// Subtract the floating capsule's top inner padding + border (4 + 1 DIP)
+	// so clearance checks verify against the outer Liquid Glass capsule border.
+	return minY - 5, true
 }
 
 func mobileMiniPlayerRect(tt *ui.Tester) (ui.Rect, bool) {
-	// The floating mini player holds mobile-toggle and mobile-next controls
-	// and sits vertically above the bottom tab bar.
-	var r ui.Rect
-	found := false
-	for _, lbl := range []string{locales.PlayerPause(), locales.PlayerPlay(), locales.PlayerNext()} {
+	// The floating mini player holds mobile-toggle (Play or Pause) beside
+	// mobile-next (PlayerNext). Anchor on PlayerNext so Play buttons on cards
+	// scrolling behind the floating glass bars are never unioned into the pill.
+	nextInfo, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerNext())
+	if !ok || nextInfo.Offscreen || nextInfo.Bounds.W <= 0 || nextInfo.Bounds.H <= 0 {
+		return ui.Rect{}, false
+	}
+	r := nextInfo.Bounds
+	for _, lbl := range []string{locales.PlayerPause(), locales.PlayerPlay()} {
 		if info, ok := tt.AccessByRole(ui.RoleButton, lbl); ok && !info.Offscreen && info.Bounds.W > 0 && info.Bounds.H > 0 {
-			if !found {
-				r = info.Bounds
-				found = true
+			if math.Abs(float64(info.Bounds.Center().Y-nextInfo.Bounds.Center().Y)) > 12 {
 				continue
 			}
 			x0 := min(r.X, info.Bounds.X)
@@ -65,11 +69,7 @@ func mobileMiniPlayerRect(tt *ui.Tester) (ui.Rect, bool) {
 			r = ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
 		}
 	}
-	if !found {
-		return ui.Rect{}, false
-	}
-	// Expand vertically by half the vertical padding inside mobilePlayerBarHeight (54 DIP)
-	// so overlap checks account for the full pill chrome, not just the icon buttons.
+	// Expand vertically to cover the full mobilePlayerBarHeight pill chrome.
 	extra := max(0, (mobilePlayerBarHeight-r.H)/2)
 	r.Y -= extra
 	r.H += 2 * extra
@@ -842,6 +842,19 @@ func TestMobilePlayerMiniBarFullscreenAndOrigin(t *testing.T) {
 	if !okTab {
 		t.Fatal("mobile-tab-bar missing on 390x844")
 	}
+	// Verify symmetric 3-side concentric inset (left == top == bottom == 5 DIP)
+	// inside the floating Liquid Glass tab capsule.
+	if homeBtn, okH := tt.AccessByRole(ui.RoleButton, locales.NavHome()); okH {
+		barTop := float32(844) - mobileTabBarBottom - mobileTabBarHeight
+		barBottom := float32(844) - mobileTabBarBottom
+		barLeft := float32(16)
+		topGap := homeBtn.Bounds.Y - barTop
+		bottomGap := barBottom - (homeBtn.Bounds.Y + homeBtn.Bounds.H)
+		leftGap := homeBtn.Bounds.X - barLeft
+		if math.Abs(float64(topGap-bottomGap)) > 0.25 || math.Abs(float64(topGap-leftGap)) > 0.25 {
+			t.Errorf("mobile-tab-bar 3-side inset mismatch: left=%.2f top=%.2f bottom=%.2f (bounds=%+v)", leftGap, topGap, bottomGap, homeBtn.Bounds)
+		}
+	}
 	mini, okMini := mobileMiniPlayerRect(tt)
 	if !okMini {
 		t.Fatal("mobile-player-bar missing on 390x844 with active playback")
@@ -1002,8 +1015,8 @@ func TestMobileSafeAreaAndKeyboardInsets(t *testing.T) {
 	a.Sync()
 	mobileSettleFrames(tt, 4)
 	tabTopNative, _ := mobileTabBarTop(t, tt, 844)
-	if tabTopNative > 844-34-mobileTabBarHeight+10 {
-		t.Errorf("[native-insets] mobile-tab-bar top=%.1f did not clear 34 DIP bottom inset", tabTopNative)
+	if tabTopNative > 844-34-mobileTabBarBottom-mobileTabBarHeight+4 {
+		t.Errorf("[native-insets] mobile-tab-bar top=%.1f did not clear 34 DIP bottom inset + floating gap", tabTopNative)
 	}
 	checkBounds("native-insets", 390, 844)
 
@@ -1027,8 +1040,8 @@ func TestMobileSafeAreaAndKeyboardInsets(t *testing.T) {
 		t.Errorf("[safari-web-insets] unappliedSafeArea=%+v, want Top=47 Bottom=34", ua)
 	}
 	tabTopWeb, _ := mobileTabBarTop(t, tt, 844)
-	if tabTopWeb > 844-34-mobileTabBarHeight+10 {
-		t.Errorf("[safari-web-insets] mobile-tab-bar top=%.1f did not clear web bottom inset 34", tabTopWeb)
+	if tabTopWeb > 844-34-mobileTabBarBottom-mobileTabBarHeight+4 {
+		t.Errorf("[safari-web-insets] mobile-tab-bar top=%.1f did not clear web bottom inset 34 + floating gap", tabTopWeb)
 	}
 	checkBounds("safari-web-insets", 390, 844)
 

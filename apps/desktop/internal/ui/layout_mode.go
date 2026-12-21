@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -20,8 +21,10 @@ const (
 	tabletOverlayBreakpoint float32 = 820
 
 	// Mobile chrome dimensions, in DIPs.
-	mobileTabBarHeight    float32 = 58
-	mobilePlayerBarHeight float32 = 58
+	mobileTabBarHeight    float32 = 60
+	mobileTabBarBottom    float32 = 12
+	mobileTabBarMaxWidth  float32 = 372
+	mobilePlayerBarHeight float32 = 56
 	mobilePlayerBarGap    float32 = 8
 	mobileTopBarHeight    float32 = 52
 )
@@ -225,8 +228,8 @@ func (a *App) keyboardOpen() bool {
 	return a.effectiveSafeArea().Bottom >= 120
 }
 
-// mobileTabBarShown reports whether the dedicated phone bottom tab bar is
-// rendered in flow at the bottom of the shell. It yields while the virtual
+// mobileTabBarShown reports whether the dedicated phone floating bottom tab
+// capsule is rendered over the bottom of the shell. It yields while the virtual
 // keyboard is open so bottom navigation never rides on top of the keyboard
 // and crushes search/form content.
 func (a *App) mobileTabBarShown() bool {
@@ -247,27 +250,32 @@ func (a *App) mobilePlayerVisible() bool {
 
 // pageBottomInset returns the extra bottom clearance needed inside page scroll
 // containers and page-relative docks/bars (e.g. Home link dock, Settings
-// restart bar) to stay clear of the floating mobile mini player. Because
-// mobileTabBar sits in flow beneath page, its height is NOT double-counted here.
+// restart bar) to stay clear of the floating Liquid Glass bottom tab bar and
+// optional floating mini player above it.
 func (a *App) pageBottomInset() float32 {
-	if a.mobilePlayerVisible() {
-		return mobilePlayerBarHeight + 2*mobilePlayerBarGap
+	if !a.mobileTabBarShown() {
+		return 0
 	}
-	return 0
+	inset := a.unappliedSafeArea().Bottom + mobileTabBarBottom + mobileTabBarHeight
+	if a.mobilePlayerVisible() {
+		inset += mobilePlayerBarGap + mobilePlayerBarHeight
+	}
+	return inset
 }
 
 // overlayBottomInset returns the bottom offset in window coordinates for
 // full-window ui.Overlay elements (toast, tunePanel) so they clear safe areas,
-// the phone bottom tab bar, and the floating mini player without colliding.
+// the floating phone bottom tab bar, and the floating mini player without
+// colliding.
 func (a *App) overlayBottomInset() float32 {
 	base := a.effectiveSafeArea().Bottom
 	if a.playerExpanded() {
 		return base + 68
 	}
 	if a.mobileTabBarShown() {
-		base += mobileTabBarHeight
+		base += mobileTabBarBottom + mobileTabBarHeight
 		if a.mobilePlayerVisible() {
-			base += mobilePlayerBarHeight + mobilePlayerBarGap
+			base += mobilePlayerBarGap + mobilePlayerBarHeight
 		}
 	}
 	return base
@@ -301,60 +309,122 @@ func (a *App) setAlbumMobilePane(pane int) {
 	a.sig.albumMobilePane.Set(pane)
 }
 
-// mobileTabBar renders the dedicated narrow-screen bottom navigation bar
-// (Home, Queue with active count badge, Library when enabled, Settings with
-// connection/update attention indicator).
+// mobileTabBar renders the dedicated narrow-screen floating Liquid Glass
+// capsule navigation bar (Home, Queue with active count badge, Library when
+// enabled, Settings with connection/update attention indicator), reusing the
+// same glass.Glass capsule chrome as the floating link dock and restart bar.
 func (a *App) mobileTabBar() {
 	ui.Show(a.mobileTabBarShown, func() {
-		navSel := ui.NewSelector(ui.NewMemo(func() Screen {
+		c := ui.Current()
+		activeScreen := ui.NewMemo(func() Screen {
 			_ = a.sig.screen.Get()
 			return a.navScreen()
-		}))
-		bar := ui.Row().Key("mobile-tab-bar").Style(
-			style.Width(style.Fill),
+		})
+		navSel := ui.NewSelector(activeScreen)
+		tabEls := map[Screen]ui.Element{}
+		phase := ui.NewAnimated(1, segmentSlide)
+		var from ui.Rect
+		var bar ui.Element
+		local := func(scr Screen) ui.Rect {
+			el, ok := tabEls[scr]
+			if !ok || !el.Valid() || !bar.Valid() {
+				return ui.Rect{}
+			}
+			r, parent := el.LayoutBounds(), bar.LayoutBounds()
+			if r.Empty() || parent.Empty() {
+				return ui.Rect{}
+			}
+			r.X -= parent.X
+			r.Y -= parent.Y
+			return r
+		}
+		ui.Watch(activeScreen.Get, func(next, prev Screen) {
+			start := local(prev)
+			if phase.Peek() < 1 && !start.Empty() {
+				start = selectionBox(from, start, phase.Peek())
+			}
+			from = start
+			target := local(next)
+			if from.Empty() || target.Empty() || from == target {
+				phase.Jump(1)
+				return
+			}
+			phase.Jump(0)
+			phase.Animate(1, controlMotion(c, "MobileTab", segmentSlide))
+		})
+		still := ui.NewMemo(func() bool { return phase.Get() >= 1 })
+
+		ui.Row().Key("mobile-tab-bar-lane").Style(
+			style.Position(style.Absolute),
+			style.Left(0), style.Right(0),
 			style.Dynamic(func() style.Attr {
 				sb := a.unappliedSafeArea().Bottom
 				return style.Of(
-					style.Height(mobileTabBarHeight+sb),
-					style.Padding(4, 6, 4+sb, 6),
+					style.Bottom(mobileTabBarBottom+sb),
+					style.Padding(0, 16),
 				)
 			}),
-			style.Gap(2),
-			style.Align(style.Stretch),
-			style.BorderColor(adaptiveInk.Line),
-			style.BorderWidth(1, 0, 0, 0),
-			style.Background(adaptiveInk.SidebarBg),
-		)
-		a.glassSurface(bar)
-		bar.Children(func() {
-			a.mobileTabItem(navSel, ScreenHome, icHome, "mobile-tab-home", locales.NavHome(), nil, nil)
-			a.mobileTabItem(navSel, ScreenQueue, icQueue, "mobile-tab-queue", locales.NavQueue(), func() string {
-				_ = a.sig.revJobStatus.Get()
-				return countText(a.Store.Count(store.TabActive))
-			}, nil)
-			ui.Show(func() bool {
-				_ = a.sig.revServer.Get()
-				return a.Store != nil && a.Store.AppleLibraryOn()
-			}, func() {
-				a.mobileTabItem(navSel, ScreenLibrary, icShelf, "mobile-tab-library", locales.NavLibrary(), nil, nil)
+			style.Justify(style.Center),
+		).PassThrough(true).Children(func() {
+			bar = ui.Row().Key("mobile-tab-bar").Style(
+				style.Width(style.Fill),
+				style.MaxWidth(mobileTabBarMaxWidth),
+				style.Height(mobileTabBarHeight),
+				style.Padding(4),
+				style.Gap(2),
+				style.Align(style.Stretch),
+				style.Radius(radiusFull),
+				style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
+				style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: -14, Color: style.RGBA(0, 0, 0, 0.4)}),
+			).Material(glass.Glass{})
+			ui.Effect(func() {
+				_ = phase.Get()
+				bar.Repaint()
 			})
-			a.mobileTabItem(navSel, ScreenSettings, icSettings, "mobile-tab-settings", locales.NavSettings(), nil, func() (style.Color, bool) {
-				_ = a.sig.revConn.Get()
-				_ = a.sig.revServer.Get()
-				_ = a.sig.revUpdater.Get()
-				_ = a.sig.appRuntime.Get()
-				if st := a.serverState(); st.tone != toneOK {
-					return st.fg, true
+			bar.Draw(func(p *ui.Painter, at ui.Rect) {
+				t := phase.Peek()
+				if t >= 1 {
+					return
 				}
-				if u := a.Updater; u != nil && u.HasPrompt() {
-					return adaptiveInk.Accent, true
+				target := local(activeScreen.Peek())
+				if target.Empty() {
+					return
 				}
-				if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {
-					if upd := d.AvailableUpdate(); upd != nil && upd.Version != "" {
+				r := selectionBox(from, target, t)
+				r.X += at.X
+				r.Y += at.Y
+				p.Fill(r, adaptiveInk.Track, radiusFull)
+			})
+			bar.Children(func() {
+				a.mobileTabItem(navSel, still.Get, tabEls, ScreenHome, icHome, "mobile-tab-home", locales.NavHome(), nil, nil)
+				a.mobileTabItem(navSel, still.Get, tabEls, ScreenQueue, icQueue, "mobile-tab-queue", locales.NavQueue(), func() string {
+					_ = a.sig.revJobStatus.Get()
+					return countText(a.Store.Count(store.TabActive))
+				}, nil)
+				ui.Show(func() bool {
+					_ = a.sig.revServer.Get()
+					return a.Store != nil && a.Store.AppleLibraryOn()
+				}, func() {
+					a.mobileTabItem(navSel, still.Get, tabEls, ScreenLibrary, icShelf, "mobile-tab-library", locales.NavLibrary(), nil, nil)
+				})
+				a.mobileTabItem(navSel, still.Get, tabEls, ScreenSettings, icSettings, "mobile-tab-settings", locales.NavSettings(), nil, func() (style.Color, bool) {
+					_ = a.sig.revConn.Get()
+					_ = a.sig.revServer.Get()
+					_ = a.sig.revUpdater.Get()
+					_ = a.sig.appRuntime.Get()
+					if st := a.serverState(); st.tone != toneOK {
+						return st.fg, true
+					}
+					if u := a.Updater; u != nil && u.HasPrompt() {
 						return adaptiveInk.Accent, true
 					}
-				}
-				return style.Color{}, false
+					if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {
+						if upd := d.AvailableUpdate(); upd != nil && upd.Version != "" {
+							return adaptiveInk.Accent, true
+						}
+					}
+					return style.Color{}, false
+				})
 			})
 		})
 	})
@@ -362,6 +432,8 @@ func (a *App) mobileTabBar() {
 
 func (a *App) mobileTabItem(
 	navSel *ui.Selector[Screen],
+	still func() bool,
+	tabEls map[Screen]ui.Element,
 	target Screen,
 	ic *ui.SVG,
 	key, name string,
@@ -371,12 +443,19 @@ func (a *App) mobileTabItem(
 	isOn := func() bool { return navSel.Is(target) }
 	btn := ui.ButtonBase().Key(key).Label(name).Style(
 		style.Grow(1), style.Basis(0), style.MinWidth(0),
-		style.MinHeight(48),
-		style.Radius(radiusControl),
+		style.Height(style.Fill),
+		style.Radius(radiusFull),
 		style.Align(style.Center), style.Justify(style.Center),
 		style.Cursor(style.CursorPointer),
+		style.When(func() bool { return isOn() && still() }, style.Background(adaptiveInk.Track)),
 		style.Pressed(style.Background(adaptiveInk.TrackPressed)),
 	)
+	tabEls[target] = btn
+	ui.OnCleanup(func() {
+		if tabEls[target] == btn {
+			delete(tabEls, target)
+		}
+	})
 	btn.OnClick(func() {
 		if target == ScreenSettings {
 			a.setMobileSettingsSection("")
@@ -386,7 +465,7 @@ func (a *App) mobileTabItem(
 		}
 	})
 	btn.Children(func() {
-		ui.Column().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(3)).Children(func() {
+		ui.Column().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(2)).Children(func() {
 			ui.Box().Style(style.Width(26), style.Height(22), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 				ui.Icon(ic).Style(style.FontSize(18), style.TextColor(func() style.Color {
 					if isOn() {
@@ -422,14 +501,13 @@ func (a *App) mobileTabItem(
 								col, _ := dot()
 								return col
 							}),
-							style.BorderWidth(1.5), style.BorderColor(adaptiveInk.SidebarBg),
 						)
 					})
 				}
 			})
 			ui.Text(name).Style(
 				style.FontSize(10.5),
-				style.FontWeight(550),
+				style.FontWeight(600),
 				style.SingleLine(true),
 				style.Ellipsis("…"),
 				style.TextColor(func() style.Color {

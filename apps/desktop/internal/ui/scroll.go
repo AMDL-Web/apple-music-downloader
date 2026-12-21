@@ -179,7 +179,7 @@ func (a *App) dialogBase(open *ui.Signal[bool], fn func(back, panel ui.Element))
 				if a.isPhone() {
 					pad = 12
 					if a.mobileTabBarShown() {
-						bottomExtra = mobileTabBarHeight
+						bottomExtra = mobileTabBarBottom + mobileTabBarHeight
 					}
 				}
 				sa := a.effectiveSafeArea()
