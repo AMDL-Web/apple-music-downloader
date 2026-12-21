@@ -271,16 +271,20 @@ func TestNowPlayingSplitsMultipleCreditedArtists(t *testing.T) {
 
 	tt := stillTester(a.View, 1280, 800)
 	defer tt.Close()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		tt.Frame()
-		if _, ok := tt.AccessByRole(ui.RoleLink, "C"); ok {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("expanded player did not split credits (calls=%d)", creditCalls.Load())
+	waitForSplit := func() {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			tt.Frame()
+			if _, ok := tt.AccessByRole(ui.RoleLink, "C"); ok {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("expanded player did not split credits (calls=%d)", creditCalls.Load())
+			}
 		}
 	}
+	waitForSplit()
 	if _, ok := tt.AccessByRole(ui.RoleLink, " & "); ok {
 		t.Fatal("separator became a clickable link")
 	}
@@ -294,7 +298,7 @@ func TestNowPlayingSplitsMultipleCreditedArtists(t *testing.T) {
 	run(func() bool { return a.Store.Search.Artist.Status == store.SearchReady })
 
 	p.expanded.Set(true)
-	tt.Frame()
+	waitForSplit()
 	if err := tt.Click("C"); err != nil {
 		t.Fatal(err)
 	}
