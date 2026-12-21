@@ -9,7 +9,6 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"io"
 	"math"
 	"net/http"
 	"os"
@@ -86,6 +85,7 @@ type gpuDiffInvariantIssue struct {
 
 type gpuDiffSceneRecord struct {
 	ID           string                  `json:"id"`
+	BaseID       string                  `json:"baseId,omitempty"`
 	Group        string                  `json:"group"`          // "desktop" or "mobile"
 	Kind         string                  `json:"kind,omitempty"` // "screen", "settings-auto", "action", "roundtrip"
 	Tags         []string                `json:"tags,omitempty"`
@@ -154,6 +154,38 @@ func (s *gpuDiffSession) matches(id, group string, tags []string) bool {
 	return false
 }
 
+// wantSuite returns true if at least one scene in the suite could match the
+// active --scenes filter. This lets filtered runs (e.g. --scenes queue-wall-1280)
+// skip unrelated suites completely so runtime and Go coverage match the subset.
+func (s *gpuDiffSession) wantSuite(group string, tags []string, ids ...string) bool {
+	if len(s.filter) == 0 {
+		return true
+	}
+	if s.filter[group] {
+		return true
+	}
+	for _, tg := range tags {
+		if s.filter[tg] {
+			return true
+		}
+	}
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if s.filter[id] || (s.themeSuffix != "" && s.filter[id+s.themeSuffix]) {
+			return true
+		}
+		prefix := id + "-"
+		for f := range s.filter {
+			if strings.HasPrefix(f, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *gpuDiffSession) capture(tt *ui.Tester, opts gpuDiffCaptureOpts) {
 	s.t.Helper()
 	id := opts.ID + s.themeSuffix
@@ -177,6 +209,7 @@ func (s *gpuDiffSession) capture(tt *ui.Tester, opts gpuDiffCaptureOpts) {
 	access := collectGPUDiffAccess(tt)
 	rec := gpuDiffSceneRecord{
 		ID:          id,
+		BaseID:      opts.ID,
 		Group:       opts.Group,
 		Kind:        opts.Kind,
 		Tags:        opts.Tags,
@@ -315,14 +348,14 @@ func gpuDiffDescribeRegisteredSuites() []gpuDiffListEntry {
 		{ID: "home-links-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "home"}, Width: 1280, Height: 800, Description: "Home pasted link preview cards + dock + hover"},
 		{ID: "home-search-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "home", "search", "actions"}, Width: 1280, Height: 800, Description: "Search Overview + auto-click every discovered group tab + scroll"},
 		{ID: "queue-wall-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "queue", "actions"}, Width: 1280, Height: 800, Description: "Queue active hero + 20-album cover wall + auto-click every queue tab + scroll"},
-		{ID: "queue-sidebar-collapse-f1-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "queue", "motion"}, Width: 1280, Height: 800, Description: "Queue cover wall frame 1 during animated sidebar collapse"},
+		{ID: "queue-sidebar-collapse-f1-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "queue", "motion"}, Width: 1280, Height: 800, Description: "Queue cover wall frame 1 during animated sidebar collapse (20 albums + 14-album frame-16 count-row check)"},
 		{ID: "album-detail-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "album", "actions"}, Width: 1280, Height: 800, Description: "Album detail + track hover + scroll down/top-return parity"},
 		{ID: "library-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "library", "actions"}, Width: 1280, Height: 800, Description: "Library view + auto-click every library segment/tab"},
 		{ID: "setup-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "setup", "actions"}, Width: 1280, Height: 800, Description: "First-run Setup welcome + interactive mode/control crawl"},
 		{ID: "settings-multi-account-1280", Group: "desktop", Kind: "screen", Tags: []string{"settings", "status"}, Width: 1280, Height: 800, Description: "Settings Status card with 4 configured accounts (1280 & 1440)"},
 		{ID: "settings-cdn-1048", Group: "desktop", Kind: "screen", Tags: []string{"settings", "network", "actions"}, Width: 1048, Height: 800, Description: "Settings CDN Optimizer at 1048 + 1440 + 1048->1440 self-parity + drawer toggle"},
 		{ID: "settings-hooks-modal-focus-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"}, Width: 1280, Height: 800, Description: "Hooks webhook modal + keyboard Tab focus + Esc close restore"},
-		{ID: "settings-rule-sheet-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"}, Width: 1280, Height: 800, Description: "Rule editor modal + preset click + Esc close restore"},
+		{ID: "settings-rule-sheet-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"}, Width: 1280, Height: 800, Description: "Rule editor modal (1280 + 1048 compact + 1048->1280 roundtrip) + Esc close restore"},
 		{ID: "player-deck-1280", Group: "desktop", Kind: "screen", Tags: []string{"player", "actions"}, Width: 1280, Height: 800, Description: "Fullscreen Player + closed-pane + lyrics/queue toggles + seek/volume drags + mute + 390->1280 roundtrips"},
 		{ID: "player-spatial-16ch-toast-1280", Group: "desktop", Kind: "screen", Tags: []string{"player", "spatial", "actions"}, Width: 1280, Height: 800, Description: "16-ch Atmos Spatial Stage + Toast + Orbit/FP toggle + Mute/Restore + 3D drag + tuning popover"},
 		{ID: "roundtrip-settings-account-1280", Group: "desktop", Kind: "roundtrip", Tags: []string{"settings", "account", "roundtrip"}, Width: 1280, Height: 800, ParityPeer: "settings-account-fresh-1280", Description: "Settings Account 1280->390->1280 roundtrip self-parity"},
@@ -581,7 +614,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	scale := sess.scale
 
 	// 1. Home idle + sidebar hover
-	{
+	if sess.wantSuite("desktop", []string{"core", "home", "actions", "hover"}, "home-idle-1280", "home-idle-hover-nav-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Screen = ScreenHome
@@ -610,7 +643,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 2. Home pasted link preview cards + dock + hover
-	{
+	if sess.wantSuite("desktop", []string{"core", "home", "actions", "hover"}, "home-links-1280", "home-links-hover-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Screen = ScreenHome
@@ -652,7 +685,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 3. Search Overview + auto-click EVERY group tab + scroll
-	{
+	if sess.wantSuite("desktop", []string{"core", "home", "search", "actions", "tabs", "scroll", "roundtrip"}, "home-search-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Screen = ScreenHome
@@ -698,7 +731,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 4. Queue active hero + 20-album cover wall + auto-click EVERY queue tab + scroll
-	{
+	if sess.wantSuite("desktop", []string{"core", "queue", "actions", "tabs", "scroll", "roundtrip"}, "queue-wall-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Screen = ScreenQueue
@@ -717,8 +750,10 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 		tt.Close()
 	}
 
-	// 5. Queue cover wall on exact frame 1 of animated sidebar collapse (20 albums avoids count-row threshold)
-	{
+	// 5. Queue cover wall during animated sidebar collapse:
+	//    (a) 20 completed albums at exact frame 1 (avoids count-row threshold)
+	//    (b) 1 running + 14 completed albums tracked through frame 16 (catches count-row disappearance jumping the wall by 24 DIP)
+	if sess.wantSuite("desktop", []string{"core", "queue", "motion", "actions"}, "queue-sidebar-collapse-f1-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Screen = ScreenQueue
@@ -736,14 +771,37 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 		}
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "queue-sidebar-collapse-f1-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "queue", "motion"},
-			Description: "Desktop 1280x800 Queue cover wall frame 1 during animated sidebar collapse",
+			Description: "Desktop 1280x800 Queue cover wall frame 1 during animated sidebar collapse (20 albums)",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		tt.Close()
+	}
+	if sess.wantSuite("desktop", []string{"core", "queue", "motion", "actions"}, "queue-sidebar-collapse-14-f16-1280") {
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Screen = ScreenQueue
+		art, coverURL := gpuDiffAttachDeterministicArt(a)
+		gpuDiffPopulateQueueWall(a, coverURL, 14)
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, false)
+		gpuDiffSettleWithArt(art, tt, 5)
+		if btn, ok := tt.AccessByRole(ui.RoleButton, locales.SidebarHide()); ok && !btn.Offscreen {
+			tt.ClickAt(btn.Bounds.Center())
+			for range 16 {
+				tt.Advance(16 * time.Millisecond)
+				tt.Frame()
+			}
+		}
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "queue-sidebar-collapse-14-f16-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "queue", "motion"},
+			Description: "Desktop 1280x800 Queue cover wall (1 running + 14 completed) at frame 16 of sidebar collapse (count-row vertical stability)",
 			Width:       1280, Height: 800, Theme: theme,
 		})
 		tt.Close()
 	}
 
 	// 6. Album detail + hover track + scroll down & top-return parity
-	{
+	if sess.wantSuite("desktop", []string{"core", "album", "actions", "hover", "scroll", "roundtrip"}, "album-detail-1280", "album-detail-track-hover-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		art, coverURL := gpuDiffAttachDeterministicArt(a)
@@ -798,7 +856,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 7. Library + auto-click every library tab
-	{
+	if sess.wantSuite("desktop", []string{"core", "library", "actions", "tabs"}, "library-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -818,7 +876,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 8. Setup welcome + auto-discovered controls
-	{
+	if sess.wantSuite("desktop", []string{"core", "setup", "actions", "tabs"}, "setup-1280") {
 		a, _ := newTestApp(mode.DefaultSettings())
 		a.Theme = theme
 		a.Go(ScreenSetup)
@@ -837,61 +895,84 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	// 9. AUTO-DISCOVERY OF ALL SETTINGS SECTIONS (dynamically read from `settingsNav`!)
 	// Any new settings section or switch/tab/picker added in future PRs enters here automatically.
 	{
-		a, _ := newTestApp(remoteSettings())
-		a.Theme = theme
-		a.Store.Conn.Phase = client.Live
-		a.Store.Server.Read = gpuDiffFixedNow
-		a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true}
-		a.Store.Server.Accounts = []client.Account{
-			{ID: "a1", Name: "jp-primary-long-account@example.com", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive, Default: true},
-			{ID: "a2", Name: "us-alt-stream-account@example.com", Region: "us", Enabled: true, AppleLibrary: false, State: client.AccountActive, Position: 1},
-			{ID: "a3", Name: "cn-archive-lossless@example.com", Region: "cn", Enabled: true, AppleLibrary: true, State: client.AccountActive, Position: 2},
-			{ID: "a4", Name: "uk-atmos-binaural@example.com", Region: "gb", Enabled: false, AppleLibrary: false, State: client.AccountActive, Position: 3},
-		}
-		a.Store.Server.Hooks = &client.Hooks{
-			Enabled: true,
-			Entries: []client.HookEntry{{Name: "jellyfin", Type: "webhook", Enabled: true, Origin: "http://127.0.0.1:8096"}},
-		}
-		a.GoSettings("status")
-		tt := ui.NewTester(a.View, 1280, 800)
-		gpuDiffConfigureTester(tt, theme, scale, true)
-		gpuDiffSettle(tt, 6)
-
-		for _, grp := range settingsNav {
-			for _, pg := range grp.pages {
-				secID := pg.id
-				target := secID
-				if secID == "" {
-					secID = "status"
-					target = "status"
-				}
-				a.GoSettings(target)
-				gpuDiffSettle(tt, 5)
-				tags := []string{"settings", "settings-auto", secID}
-				var keyTexts []string
-				if secID == "status" {
-					keyTexts = []string{
-						"jp-primary-long-account@example.com",
-						"us-alt-stream-account@example.com",
-						"cn-archive-lossless@example.com",
-						"uk-atmos-binaural@example.com",
+		wantAnySettings := len(sess.filter) == 0 || sess.wantSuite("desktop", []string{"settings", "settings-auto", "actions", "auto-control"})
+		if !wantAnySettings {
+			for _, grp := range settingsNav {
+				for _, pg := range grp.pages {
+					secID := pg.id
+					if secID == "" {
+						secID = "status"
+					}
+					if sess.wantSuite("desktop", []string{secID}, "auto-settings-"+secID+"-1280") {
+						wantAnySettings = true
+						break
 					}
 				}
-				id := "auto-settings-" + secID + "-1280"
-				sess.capture(tt, gpuDiffCaptureOpts{
-					ID: id, Group: "desktop", Kind: "settings-auto", Tags: tags,
-					Description: fmt.Sprintf("Desktop 1280x800 auto-discovered Settings section %q", secID),
-					Width:       1280, Height: 800, Theme: theme, KeyTexts: keyTexts,
-				})
-				// Crawl ALL safe interactive switches/pickers/toggles inside each section (unbounded, x > 420 skips sidebar & settings nav rail).
-				gpuDiffCrawlDiscoveredControls(sess, tt, id, "desktop", theme, 1280, 800, tags, 0, 420)
+				if wantAnySettings {
+					break
+				}
 			}
 		}
-		tt.Close()
+		if wantAnySettings {
+			a, _ := newTestApp(remoteSettings())
+			a.Theme = theme
+			a.Store.Conn.Phase = client.Live
+			a.Store.Server.Read = gpuDiffFixedNow
+			a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true}
+			a.Store.Server.Accounts = []client.Account{
+				{ID: "a1", Name: "jp-primary-long-account@example.com", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive, Default: true},
+				{ID: "a2", Name: "us-alt-stream-account@example.com", Region: "us", Enabled: true, AppleLibrary: false, State: client.AccountActive, Position: 1},
+				{ID: "a3", Name: "cn-archive-lossless@example.com", Region: "cn", Enabled: true, AppleLibrary: true, State: client.AccountActive, Position: 2},
+				{ID: "a4", Name: "uk-atmos-binaural@example.com", Region: "gb", Enabled: false, AppleLibrary: false, State: client.AccountActive, Position: 3},
+			}
+			a.Store.Server.Hooks = &client.Hooks{
+				Enabled: true,
+				Entries: []client.HookEntry{{Name: "jellyfin", Type: "webhook", Enabled: true, Origin: "http://127.0.0.1:8096"}},
+			}
+			a.GoSettings("status")
+			tt := ui.NewTester(a.View, 1280, 800)
+			gpuDiffConfigureTester(tt, theme, scale, true)
+			gpuDiffSettle(tt, 6)
+
+			for _, grp := range settingsNav {
+				for _, pg := range grp.pages {
+					secID := pg.id
+					target := secID
+					if secID == "" {
+						secID = "status"
+						target = "status"
+					}
+					id := "auto-settings-" + secID + "-1280"
+					tags := []string{"settings", "settings-auto", secID}
+					if !sess.wantSuite("desktop", append(slices.Clone(tags), "actions", "auto-control"), id) {
+						continue
+					}
+					a.GoSettings(target)
+					gpuDiffSettle(tt, 5)
+					var keyTexts []string
+					if secID == "status" {
+						keyTexts = []string{
+							"jp-primary-long-account@example.com",
+							"us-alt-stream-account@example.com",
+							"cn-archive-lossless@example.com",
+							"uk-atmos-binaural@example.com",
+						}
+					}
+					sess.capture(tt, gpuDiffCaptureOpts{
+						ID: id, Group: "desktop", Kind: "settings-auto", Tags: tags,
+						Description: fmt.Sprintf("Desktop 1280x800 auto-discovered Settings section %q", secID),
+						Width:       1280, Height: 800, Theme: theme, KeyTexts: keyTexts,
+					})
+					// Crawl ALL safe interactive switches/pickers/toggles inside each section (unbounded, x > 420 skips sidebar & settings nav rail).
+					gpuDiffCrawlDiscoveredControls(sess, tt, id, "desktop", theme, 1280, 800, tags, 0, 420)
+				}
+			}
+			tt.Close()
+		}
 	}
 
 	// 10. Settings Status 4-account card at 1440x900 + Migrations at 1440x900
-	{
+	if sess.wantSuite("desktop", []string{"settings", "status", "migrations"}, "settings-multi-account-1440", "settings-migrations-1440") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -923,7 +1004,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 11. Settings CDN Optimizer: 1048, 1440 fresh, 1048->1440 self-parity
-	{
+	if sess.wantSuite("desktop", []string{"settings", "network", "roundtrip"}, "settings-cdn-fresh-1440", "settings-cdn-1048", "settings-cdn-1048-to-1440") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -940,7 +1021,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 		})
 		tt.Close()
 	}
-	{
+	if sess.wantSuite("desktop", []string{"settings", "network", "roundtrip"}, "settings-cdn-1048", "settings-cdn-1048-to-1440") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -966,7 +1047,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 12. Settings Hooks modal + keyboard Tab focus sweep + Esc close restore
-	{
+	if sess.wantSuite("desktop", []string{"settings", "modals", "actions", "roundtrip"}, "settings-hooks-rest-1280", "settings-hooks-modal-focus-1280", "settings-hooks-modal-closed-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -1009,8 +1090,8 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 		tt.Close()
 	}
 
-	// 13. Settings Rule sheet modal (picker + Custom rule editor + Esc restore)
-	{
+	// 13. Settings Rule sheet modal (picker + Custom rule editor at 1280 & 1048 + 1048->1280 roundtrip + Esc restore)
+	if sess.wantSuite("desktop", []string{"settings", "modals", "actions", "roundtrip"}, "settings-rules-rest-1280", "settings-rule-sheet-1280", "settings-rule-editor-1280", "settings-rule-sheet-closed-1280", "settings-rule-editor-1048", "roundtrip-rule-editor-1048-to-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -1033,6 +1114,8 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 		})
 		if btn, ok := tt.AccessByRole(ui.RoleButton, "Custom rule"); ok && !btn.Offscreen {
 			tt.ClickAt(btn.Bounds.Center())
+			tt.MoveTo(ui.Point{X: 4, Y: 4})
+			tt.Advance(1600 * time.Millisecond)
 			gpuDiffSettle(tt, 5)
 			sess.capture(tt, gpuDiffCaptureOpts{
 				ID: "settings-rule-editor-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"},
@@ -1051,9 +1134,40 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 		})
 		tt.Close()
 	}
+	if sess.wantSuite("desktop", []string{"settings", "modals", "actions", "roundtrip"}, "settings-rule-editor-1048", "roundtrip-rule-editor-1048-to-1280") {
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		a.GoSettings("rules")
+		tt := ui.NewTester(a.View, 1048, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 5)
+		a.OpenRuleSheet("")
+		gpuDiffSettle(tt, 5)
+		if btn, ok := tt.AccessByRole(ui.RoleButton, "Custom rule"); ok && !btn.Offscreen {
+			tt.ClickAt(btn.Bounds.Center())
+			gpuDiffSettle(tt, 5)
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "settings-rule-editor-1048", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"},
+				Description: "Desktop 1048x800 compact Settings output rule full editor form (catches preview/footer drift)",
+				Width:       1048, Height: 800, Theme: theme,
+			})
+			tt.Resize(1280, 800)
+			tt.MoveTo(ui.Point{X: 4, Y: 4})
+			tt.Advance(1600 * time.Millisecond)
+			gpuDiffSettle(tt, 5)
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "roundtrip-rule-editor-1048-to-1280", Group: "desktop", Kind: "roundtrip", Tags: []string{"settings", "modals", "actions", "roundtrip"},
+				Description: "Desktop Settings output rule editor mounted at 1048 then widened to 1280 (self-parity)",
+				Width:       1280, Height: 800, Theme: theme, ParityPeer: "settings-rule-editor-1280",
+			})
+		}
+		tt.Close()
+	}
 
 	// 14. Fullscreen Player: default, closed-pane, queue-pane, slider drags, mute click, 390->1280 & pane roundtrips
-	{
+	if sess.wantSuite("desktop", []string{"player", "actions", "drag", "roundtrip"}, "player-deck-1280", "player-deck-seek-drag-1280", "player-deck-volume-drag-1280", "player-deck-queue-open-1280", "roundtrip-player-deck-1280") {
 		a, art, _ := gpuDiffNewPlayerApp(t, theme, false, false)
 		a.Player.expanded.Set(true)
 		tt := ui.NewTester(a.View, 1280, 800)
@@ -1110,7 +1224,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// Clean fresh closed-pane desktop peer (no prior drag mutations!)
-	{
+	if sess.wantSuite("desktop", []string{"player", "roundtrip"}, "player-deck-closed-1280", "roundtrip-player-panes-1280") {
 		a, art, _ := gpuDiffNewPlayerApp(t, theme, false, false)
 		a.Player.expanded.Set(true)
 		tt := ui.NewTester(a.View, 1280, 800)
@@ -1136,7 +1250,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 15. Fullscreen Player mounted at 390 then widened to 1280 (self-parity vs player-deck-1280)
-	{
+	if sess.wantSuite("desktop", []string{"player", "roundtrip"}, "roundtrip-player-deck-1280") {
 		a, art, _ := gpuDiffNewPlayerApp(t, theme, false, false)
 		a.Player.expanded.Set(true)
 		tt := ui.NewTester(a.View, 390, 844)
@@ -1144,7 +1258,6 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 		gpuDiffSettleWithArt(art, tt, 5)
 		tt.Resize(1280, 800)
 		gpuDiffSettleWithArt(art, tt, 6)
-		tt.ClickAt(ui.Point{X: 16, Y: 400})
 		tt.MoveTo(ui.Point{X: 640, Y: 400})
 		gpuDiffSettle(tt, 5)
 		sess.capture(tt, gpuDiffCaptureOpts{
@@ -1156,7 +1269,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 16. Fullscreen Player pane state after closing queue on 390 and widening (self-parity vs player-deck-closed-1280!)
-	{
+	if sess.wantSuite("desktop", []string{"player", "roundtrip"}, "roundtrip-player-panes-1280") {
 		a, art, _ := gpuDiffNewPlayerApp(t, theme, false, false)
 		a.Player.expanded.Set(true)
 		tt := ui.NewTester(a.View, 1280, 800)
@@ -1188,7 +1301,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 17. Dolby Atmos 16-ch Spatial Stage + Toast + Orbit/FP toggle + Mute All/Restore + 3D Drag + Tuning popover
-	{
+	if sess.wantSuite("desktop", []string{"player", "spatial", "actions", "tabs", "drag"}, "player-spatial-16ch-toast-1280", "player-spatial-mute-all-1280", "player-spatial-1280", "player-spatial-drag-orbit-1280") {
 		a, art, _ := gpuDiffNewPlayerApp(t, theme, true, true)
 		a.Player.expanded.Set(true)
 		tt := ui.NewTester(a.View, 1280, 800)
@@ -1238,7 +1351,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 18. Settings Account fresh + 1280->390->1280 roundtrip self-parity
-	{
+	if sess.wantSuite("desktop", []string{"settings", "account", "roundtrip"}, "settings-account-fresh-1280", "roundtrip-settings-account-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -1255,7 +1368,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 		})
 		tt.Close()
 	}
-	{
+	if sess.wantSuite("desktop", []string{"settings", "account", "roundtrip"}, "roundtrip-settings-account-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -1278,7 +1391,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 19. Mobile 390x844 shell + auto-click every bottom nav tab + mini player expand
-	{
+	if sess.wantSuite("mobile", []string{"mobile", "home", "actions"}, "mobile-home-390", "mobile-nav-queue-390", "mobile-nav-library-390", "mobile-nav-settings-390") {
 		a, art, _ := gpuDiffNewPlayerApp(t, theme, true, false)
 		a.Screen = ScreenHome
 		a.Store.Conn.Phase = client.Live
@@ -1316,73 +1429,129 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 // ---------------------------------------------------------------------------
 // Deterministic Artwork Tracker, Invariants & Helpers
 // ---------------------------------------------------------------------------
+// gpuDiffArtTracker avoids the classic artwork.Cache race where slot-queued
+// fetches or pump/sweep c.post callbacks outlive a naive counter. We count
+// active HTTP response reads via a Close-guarded ReadCloser AND record the
+// timestamp of every RoundTrip, body Close, and c.post enqueue/execution so
+// gpuDiffSettleWithArt waits for true zero-activity quiescence.
 type gpuDiffArtTracker struct {
-	post     chan func()
-	inFlight atomic.Int32
+	post           chan func()
+	activeReads    atomic.Int32
+	activitySeq    atomic.Int64
+	lastActivityNs atomic.Int64
+}
+
+func (tr *gpuDiffArtTracker) touch() {
+	tr.activitySeq.Add(1)
+	tr.lastActivityNs.Store(time.Now().UnixNano())
+}
+
+type gpuDiffCountingBody struct {
+	r      *bytes.Reader
+	tr     *gpuDiffArtTracker
+	closed atomic.Bool
+}
+
+func (b *gpuDiffCountingBody) Read(p []byte) (int, error) {
+	return b.r.Read(p)
+}
+
+func (b *gpuDiffCountingBody) Close() error {
+	if b.closed.CompareAndSwap(false, true) {
+		b.tr.activeReads.Add(-1)
+		b.tr.touch()
+	}
+	return nil
 }
 
 func gpuDiffAttachDeterministicArt(a *App) (*gpuDiffArtTracker, string) {
 	pngBytes := gpuDiffDeterministicCoverPNG()
-	tr := &gpuDiffArtTracker{post: make(chan func(), 256)}
+	tr := &gpuDiffArtTracker{post: make(chan func(), 1024)}
 	a.Art = artwork.NewWith(func(fn func()) {
+		tr.touch()
 		tr.post <- func() {
-			defer tr.inFlight.Add(-1)
+			tr.touch()
 			fn()
+			tr.touch()
 		}
 	}, roundTripFunc(func(*http.Request) (*http.Response, error) {
-		tr.inFlight.Add(1)
+		tr.activeReads.Add(1)
+		tr.touch()
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"image/png"}},
-			Body:       io.NopCloser(bytes.NewReader(pngBytes)),
+			Body:       &gpuDiffCountingBody{r: bytes.NewReader(pngBytes), tr: tr},
 		}, nil
 	}))
 	return tr, "https://example.test/gpu-diff-cover/{w}x{h}bb.png"
 }
 
-// gpuDiffSettleWithArt deterministically drains every started cover decode and
-// waits until zero requests remain in flight across two consecutive settled
-// frames (no blind frame countdown flakes).
+// gpuDiffSettleWithArt deterministically drains every started AND slot-queued
+// cover decode in artwork.Cache until active HTTP reads reach zero, post queue
+// is empty, and no artwork activity has occurred for 60ms (zero wall flakes).
 func gpuDiffSettleWithArt(art *gpuDiffArtTracker, tt *ui.Tester, minFrames int) {
 	if art == nil {
 		gpuDiffSettle(tt, minFrames)
 		return
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	quietFrames := 0
-	for i := 0; i < 120; i++ {
-		drainedAny := false
+	startSeq := art.activitySeq.Load()
+	for range minFrames {
 		for {
 			select {
 			case fn := <-art.post:
 				fn()
-				drainedAny = true
 			default:
-				goto stepFrame
+				goto stepMin
 			}
 		}
-	stepFrame:
+	stepMin:
 		tt.Frame()
 		tt.Advance(25 * time.Millisecond)
-		if i+1 >= minFrames && !drainedAny && art.inFlight.Load() <= 0 {
-			quietFrames++
-			if quietFrames >= 2 {
-				tt.Frame()
-				return
-			}
-		} else {
-			quietFrames = 0
-		}
-		if time.Now().After(deadline) {
-			tt.Frame()
-			return
-		}
-		if art.inFlight.Load() > 0 {
+	}
+	// Fast path: if no artwork traffic occurred during minFrames and nothing is pending, finish immediately.
+	if art.activitySeq.Load() == startSeq && art.activeReads.Load() == 0 && len(art.post) == 0 {
+		tt.Frame()
+		return
+	}
+
+	const quietWindow = 60 * time.Millisecond
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		drained := false
+		for {
 			select {
 			case fn := <-art.post:
 				fn()
-			case <-time.After(5 * time.Millisecond):
+				drained = true
+			default:
+				goto checkIdle
 			}
+		}
+	checkIdle:
+		if drained {
+			tt.Frame()
+			continue
+		}
+		lastNs := art.lastActivityNs.Load()
+		quietFor := time.Since(time.Unix(0, lastNs))
+		if art.activeReads.Load() == 0 && len(art.post) == 0 && quietFor >= quietWindow {
+			// Advance virtual clock enough for any cover fade-in transitions
+			// (when reduceMotion=false) to settle deterministically to 100% opacity.
+			for range 4 {
+				tt.Advance(120 * time.Millisecond)
+				tt.Frame()
+			}
+			// Final guard: verify those frames did not kick off any new image request.
+			if art.activeReads.Load() == 0 && len(art.post) == 0 && art.lastActivityNs.Load() == lastNs {
+				return
+			}
+			continue
+		}
+		select {
+		case fn := <-art.post:
+			fn()
+			tt.Frame()
+		case <-time.After(3 * time.Millisecond):
 		}
 	}
 	tt.Frame()

@@ -6,6 +6,7 @@ import {
   decodePNG,
   diffSceneMetadata,
   encodePNG,
+  matchSceneIgnore,
   parseArgs,
   parseCoverProfile,
 } from './gpu-visual-diff.mjs';
@@ -142,4 +143,22 @@ test('parseCoverProfile aggregates statement coverage accurately', () => {
   assert.equal(cov.pct, 70);
   assert.equal(cov.files[0].file, 'apps/desktop/internal/ui/a.go');
   assert.equal(cov.files[0].uncovered, 6);
+});
+
+test('matchSceneIgnore matches canonical baseId and stripped dual-theme IDs', () => {
+  const ignoreSet = new Set(['settings-cdn-1048', 'nonexistent-scene']);
+  const matched = new Set();
+  assert.equal(
+    matchSceneIgnore({ id: 'settings-cdn-1048-dark', baseId: 'settings-cdn-1048', group: 'desktop', tags: ['network'] }, ignoreSet, matched),
+    true,
+  );
+  assert.equal(
+    matchSceneIgnore({ id: 'settings-cdn-1048-light', group: 'desktop', tags: ['network'] }, ignoreSet, matched),
+    true,
+  );
+  assert.equal(
+    matchSceneIgnore({ id: 'player-deck-1280-dark', baseId: 'player-deck-1280', group: 'desktop', tags: ['player'] }, ignoreSet, matched),
+    false,
+  );
+  assert.deepEqual([...matched], ['settings-cdn-1048']);
 });

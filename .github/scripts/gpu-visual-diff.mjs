@@ -962,13 +962,20 @@ export function parseArgs(argv) {
   return opts;
 }
 
-function isSceneIgnored(rec, ignoreSet) {
+export function matchSceneIgnore(rec, ignoreSet, matchedIgnores) {
   if (ignoreSet.size === 0) return false;
-  if (ignoreSet.has(rec.id) || ignoreSet.has(rec.group) || (rec.kind && ignoreSet.has(rec.kind))) return true;
-  for (const tg of rec.tags || []) {
-    if (ignoreSet.has(tg)) return true;
+  const keys = [rec.id, rec.baseId, rec.group, rec.kind, ...(rec.tags || [])].filter(Boolean);
+  // Also allow canonical ID stripped of -dark / -light suffix for older manifests.
+  const stripped = rec.id.replace(/-(?:dark|light)$/, '');
+  if (stripped !== rec.id) keys.push(stripped);
+  let hit = false;
+  for (const k of keys) {
+    if (ignoreSet.has(k)) {
+      matchedIgnores.add(k);
+      hit = true;
+    }
   }
-  return false;
+  return hit;
 }
 
 export async function runGpuVisualDiff(opts) {
@@ -1055,6 +1062,7 @@ export async function runGpuVisualDiff(opts) {
     // 3. Diff phase (fast-path raw buffer identity + pixel/layout/a11y/self-parity)
     const diffStart = performance.now();
     const ignoreSet = new Set(opts.ignore || []);
+    const matchedIgnores = new Set();
     const headById = new Map(headRun.manifest.scenes.map((s) => [s.id, s]));
     const baseById = new Map((baseRun?.manifest.scenes || []).map((s) => [s.id, s]));
     const decodedHead = new Map();
@@ -1072,7 +1080,7 @@ export async function runGpuVisualDiff(opts) {
 
     for (const hRec of headRun.manifest.scenes) {
       const issues = [...(hRec.issues || [])];
-      const ignored = isSceneIgnored(hRec, ignoreSet);
+      const ignored = matchSceneIgnore(hRec, ignoreSet, matchedIgnores);
 
       let selfParity = null;
       if (hRec.parityPeer && headById.has(hRec.parityPeer)) {
@@ -1203,13 +1211,16 @@ export async function runGpuVisualDiff(opts) {
       changed: sceneResults.filter((s) => s.status === 'CHANGED').length,
       fail: sceneResults.filter((s) => s.status === 'FAIL').length,
     };
+    const unusedIgnores = [...ignoreSet].filter((k) => !matchedIgnores.has(k));
     const summary = {
       mode: opts.selfOnly ? 'self-only' : 'base-vs-head',
       baseLabel,
       headLabel,
+      scenesFilter: opts.scenes,
       theme: opts.theme,
       scale: opts.scale,
       locale: opts.locale,
+      unusedIgnores,
       elapsedMs: Math.round(performance.now() - started),
       timings: {
         compileMs: Math.round(compileMs),
@@ -1250,12 +1261,16 @@ function printHumanSummary(summary) {
   const t = summary.timings;
   console.log(`  Timings: compile(parallel)=${(t.compileMs / 1000).toFixed(2)}s · GPU head=${t.gpuHeadMs}ms${t.gpuBaseMs ? ` base=${t.gpuBaseMs}ms` : ''} · diff=${t.diffMs}ms · total=${(summary.elapsedMs / 1000).toFixed(2)}s`);
   console.log(`  Scenes:  total=${summary.counts.total} (PASS=${summary.counts.pass}, NEW=${summary.counts.new}, IGNORED=${summary.counts.ignored}, CHANGED=${summary.counts.changed}, FAIL=${summary.counts.fail})`);
+  if (summary.unusedIgnores && summary.unusedIgnores.length > 0) {
+    console.log(`  warn: unused --ignore pattern(s) matched 0 scenes: ${summary.unusedIgnores.join(', ')}`);
+  }
   if (summary.coverage) {
     const cl = summary.coverage.changedLines;
     const hd = summary.coverage.handlers;
+    const scopeTxt = summary.scenesFilter && summary.scenesFilter !== 'all' ? ` [scope: --scenes=${summary.scenesFilter}]` : '';
     const hdTxt = hd ? ` · interactive handlers: ${hd.pct}% (${hd.covered}/${hd.total})` : '';
     const clTxt = cl ? ` · changed UI lines on GPU: ${cl.pct}% (${cl.coveredTouched}/${cl.executableTouched} stmts)` : '';
-    console.log(`  Coverage (Go compiler): ${summary.coverage.pct}% (${summary.coverage.coveredStmts}/${summary.coverage.totalStmts} stmts)${hdTxt}${clTxt}`);
+    console.log(`  Coverage (Go compiler${scopeTxt}): ${summary.coverage.pct}% (${summary.coverage.coveredStmts}/${summary.coverage.totalStmts} stmts)${hdTxt}${clTxt}`);
     if (cl && cl.uncoveredBlocks.length > 0) {
       console.log(`  Uncovered changed UI blocks (${cl.uncoveredBlocks.length}, showing up to 8):`);
       for (const blk of cl.uncoveredBlocks.slice(0, 8)) {

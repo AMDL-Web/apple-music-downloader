@@ -40,7 +40,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 	scale := sess.scale
 
 	// A. Upgrade & Migration Wizard stepped pipeline (setup_upgrade*.go)
-	{
+	if sess.wantSuite("desktop", []string{"setup", "upgrade", "modals", "actions"}, "upgrade-wizard-step1-1280", "upgrade-wizard-step2-1280", "upgrade-wizard-step3-1280", "upgrade-wizard-step4-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -87,7 +87,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// A2. Standalone FLAC Upgrade Tool Guide
-	{
+	if sess.wantSuite("desktop", []string{"setup", "upgrade", "modals", "actions", "auto-control"}, "upgrade-flac-guide-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -106,7 +106,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// B. Sync Guide Modal (sync_guide.go) + Local Setup (setup_local.go)
-	{
+	if sess.wantSuite("desktop", []string{"settings", "modals", "sync", "actions", "auto-control"}, "sync-guide-modal-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -127,7 +127,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		gpuDiffCrawlDiscoveredControls(sess, tt, "sync-guide-modal-1280", "desktop", theme, 1280, 800, []string{"settings", "modals", "sync"}, 0, 0)
 		tt.Close()
 	}
-	{
+	if sess.wantSuite("desktop", []string{"core", "setup", "actions", "auto-control"}, "setup-standalone-1280") {
 		prefs := mode.DefaultSettings()
 		prefs.Mode = mode.Standalone
 		a, _ := newTestApp(prefs)
@@ -146,7 +146,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// C. Artist Detail Page + Shelf Tabs + 2D Keyboard Navigation (home_search.go, home_tiles.go)
-	{
+	if sess.wantSuite("desktop", []string{"core", "artist", "search", "actions", "tabs"}, "artist-detail-1280", "artist-detail-keynav-1280") {
 		artist := client.SearchHit{Type: "artist", ID: "9", Name: "Hoshimachi Suisei", URL: "https://music.apple.com/jp/artist/hoshimachi-suisei/9"}
 		a, run := demoOver(t, map[string]http.HandlerFunc{
 			"GET /api/v1/artists/9/albums": func(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +204,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// D. Populated Apple Library (Albums/Songs/Playlists) + Filter + Bulk Download Modal
-	{
+	if sess.wantSuite("desktop", []string{"core", "library", "actions", "tabs", "scroll", "roundtrip"}, "library-populated-1280") {
 		albums := make([]domain.AppleLibraryItem, 0, 12)
 		for i := 1; i <= 12; i++ {
 			id := fmt.Sprintf("9100%02d", i)
@@ -255,7 +255,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// E. Catalog Album + Download Options Modal (page.go, album.go, download.go)
-	{
+	if sess.wantSuite("desktop", []string{"core", "album", "modals", "actions"}, "catalog-album-1280", "catalog-album-download-modal-1280") {
 		a, run := demoApp(t)
 		a.Theme = theme
 		art, _ := gpuDiffAttachDeterministicArt(a)
@@ -292,7 +292,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// F. Fullscreen Player Complete Ecosystem: Rich Synced Lyrics + Lyric Options + Quality Menu + Credits + Spatial Tuning
-	{
+	if sess.wantSuite("desktop", []string{"player", "lyrics", "quality", "spatial", "modals", "actions", "scroll", "tabs"}, "player-lyrics-synced-1280", "player-lyrics-scrolled-1280", "player-quality-menu-1280", "player-spatial-tuning-popover-1280", "player-spatial-tuning-1280") {
 		a, art, _ := gpuDiffNewPlayerApp(t, theme, false, true)
 		// Populate 40 rich timed lyric lines with translations!
 		lines := make([]listening.Line, 40)
@@ -375,7 +375,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// G. Custom Theme Editor (settings_theme.go) + Queue Records & Clear Modal (queue_records.go, queue_clear.go)
-	{
+	if sess.wantSuite("desktop", []string{"settings", "appearance", "modals", "actions", "auto-control"}, "settings-theme-editor-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -394,7 +394,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		gpuDiffCrawlDiscoveredControls(sess, tt, "settings-theme-editor-1280", "desktop", theme, 1280, 800, []string{"settings", "appearance"}, 0, 420)
 		tt.Close()
 	}
-	{
+	if sess.wantSuite("desktop", []string{"core", "queue", "modals", "actions"}, "queue-records-1280", "queue-clear-modal-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Screen = ScreenQueue
@@ -428,7 +428,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// H. Tablet 768x1024 Overlay Drawer + Mobile 390x844 Full Adaptive Matrix
-	{
+	if sess.wantSuite("mobile", []string{"mobile", "tablet", "player", "settings", "actions"}, "tablet-home-768", "tablet-drawer-open-768", "mobile-player-portrait-390", "mobile-player-lyrics-390", "mobile-player-queue-390", "mobile-player-spatial-390", "mobile-settings-index-390", "mobile-settings-account-390", "mobile-keyboard-inset-390") {
 		a, art, _ := gpuDiffNewPlayerApp(t, theme, true, true)
 		a.Screen = ScreenHome
 		a.Store.Conn.Phase = client.Live

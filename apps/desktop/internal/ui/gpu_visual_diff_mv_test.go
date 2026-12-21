@@ -26,7 +26,7 @@ func runGPUDiffMVSuites(sess *gpuDiffSession, theme string) {
 	scale := sess.scale
 
 	// 1. Music Video job detail page (running + activity log)
-	{
+	if sess.wantSuite("desktop", []string{"core", "mv", "actions", "tabs"}, "mv-detail-running-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		art, coverURL := gpuDiffAttachDeterministicArt(a)
@@ -67,7 +67,7 @@ func runGPUDiffMVSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 2. Music Video Fullscreen Player Deck (player_video_deck.go)
-	{
+	if sess.wantSuite("desktop", []string{"player", "mv"}, "player-mv-deck-1280") {
 		a, art, coverURL := gpuDiffNewPlayerApp(t, theme, true, false)
 		mvTrack := listening.Track{
 			ID: "mv-1001", Title: "Haruhikage (Official Music Video)",
