@@ -394,3 +394,48 @@ func TestOpenAbortsMigrationWhenBackupFails(t *testing.T) {
 		t.Fatalf("expected run-before-fail to remain intact, count = %d", count)
 	}
 }
+
+func TestVacuumIntoTargetFormatsNoLockURI(t *testing.T) {
+	t.Parallel()
+	plain, err := vacuumIntoTarget("/amdl/data/amdl.db.bak-123.tmp", false)
+	if err != nil {
+		t.Fatalf("plain target: %v", err)
+	}
+	if plain != "/amdl/data/amdl.db.bak-123.tmp" {
+		t.Fatalf("plain target = %q", plain)
+	}
+
+	uri, err := vacuumIntoTarget("/amdl/data/amdl.db.bak-123.tmp", true)
+	if err != nil {
+		t.Fatalf("nolock URI target: %v", err)
+	}
+	if !strings.HasPrefix(uri, "file:") || !strings.HasSuffix(uri, "?nolock=1") || !strings.Contains(uri, "/amdl/data/amdl.db.bak-123.tmp") {
+		t.Fatalf("nolock URI target = %q, want file:...?nolock=1", uri)
+	}
+
+	// Verify SQLite itself accepts the URI form generated for nolock platforms.
+	path := create9Database(t)
+	db, err := sql.Open(DriverName, "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	dst := filepath.Join(filepath.Dir(path), "uri-backup.db")
+	dstURI, err := vacuumIntoTarget(dst, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	escaped := strings.ReplaceAll(dstURI, "'", "''")
+	if _, err := db.ExecContext(context.Background(), fmt.Sprintf("VACUUM INTO '%s'", escaped)); err != nil {
+		t.Fatalf("VACUUM INTO %q failed: %v", dstURI, err)
+	}
+	bakDB, err := sql.Open(DriverName, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bakDB.Close()
+	if got := userVersion(t, bakDB); got != 9 {
+		t.Fatalf("URI backup user_version = %d, want 9", got)
+	}
+}

@@ -18,6 +18,20 @@ func preMigrationBackupPath(path string, version int) string {
 	return fmt.Sprintf("%s.v%d.bak", path, version)
 }
 
+// vacuumIntoTarget formats the VACUUM INTO destination path. Platforms without
+// OS file locking (js/wasm) must open every SQLite file with URI nolock=1, or
+// SQLite fails with SQLITE_IOERR_LOCK ("disk I/O error").
+func vacuumIntoTarget(path string, useNoLockURI bool) (string, error) {
+	if !useNoLockURI {
+		return path, nil
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return sqliteFileURI(filepath.ToSlash(absPath), "nolock=1"), nil
+}
+
 // backupBeforeMigration writes a standalone, WAL-consistent SQLite snapshot to
 // <path>.v<version>.bak before schema migrations run on an existing on-disk
 // database. Existing backups are never overwritten so the original pre-upgrade
@@ -57,7 +71,11 @@ func backupBeforeMigration(ctx context.Context, database *sql.DB, path string, v
 		return fmt.Errorf("prepare temp path for pre-migration backup %s: %w", backupPath, err)
 	}
 
-	escaped := strings.ReplaceAll(tmpPath, "'", "''")
+	target, err := vacuumIntoTarget(tmpPath, !supportsWALReaders)
+	if err != nil {
+		return fmt.Errorf("format pre-migration backup target %s: %w", backupPath, err)
+	}
+	escaped := strings.ReplaceAll(target, "'", "''")
 	if _, err := database.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped)); err != nil {
 		return fmt.Errorf("create pre-migration backup %s: %w", backupPath, err)
 	}

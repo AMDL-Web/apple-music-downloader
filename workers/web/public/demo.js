@@ -312,11 +312,12 @@ function failed(error) {
   unlockToFinal();
   $("welcome").hidden = false;
   $("progress").hidden = true;
-  $("status").textContent = t("failed");
+  const detail = String(error?.message || (typeof error === "string" ? error : "")).replace(/\s+/g, " ").trim();
+  $("status").textContent = detail ? `${t("failed")} (${detail.slice(0, 180)})` : t("failed");
   $("start").disabled = false;
   $("start").lastElementChild.textContent = t("retry");
   $("start").onclick = event => { event.preventDefault(); location.replace("/?welcome"); };
-  if (active) deleteBuildCache(active.id);
+  if (active && !detail.includes("open database:")) deleteBuildCache(active.id);
 }
 
 async function launch() {
