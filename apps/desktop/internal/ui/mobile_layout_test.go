@@ -1084,3 +1084,70 @@ func TestMobileSafeAreaAndKeyboardInsets(t *testing.T) {
 	}
 	assertZeroUntracked(t, tt, "fullscreen-safe-area")
 }
+
+// TestPlayerSpatialRibbonDesktopCenteredAndSliderHeight guards against two
+// desktop regressions introduced during mobile narrow-screen adaptation:
+//  1. Wrapping the 16-channel Dolby Atmos ribbon in scrollXStrip without a
+//     full-width centered outer row snapped the ribbon to the left edge on
+//     wide desktop viewports instead of keeping it horizontally centered.
+//  2. Expanding fullTimeline / deckVolume slider height to 36 DIP on desktop
+//     shifted fullscreen deck spacing and overflowed the 32 DIP glassRow pill.
+func TestPlayerSpatialRibbonDesktopCenteredAndSliderHeight(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	prefs := mode.DefaultSettings()
+	prefs.Mode = mode.Standalone
+	a, act := newTestApp(prefs)
+	a.Act = applyingActions{fakeActions: act, app: a}
+	p, cleanup := mobilePlaybackWithSpatial()
+	defer cleanup()
+	a.Player = p
+	p.expanded.Set(true)
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Advance(500 * time.Millisecond)
+	tt.MoveTo(ui.Point{X: 640, Y: 400})
+	tt.Advance(250 * time.Millisecond)
+
+	// 1. Desktop fullscreen player sliders must preserve original 20 DIP height.
+	if tl, ok := tt.AccessByRole(ui.RoleSlider, locales.PlayerSeek()); !ok || tl.Offscreen {
+		t.Fatalf("desktop fullscreen timeline slider missing")
+	} else if math.Abs(float64(tl.Bounds.H-20)) > 0.5 {
+		t.Errorf("desktop fullTimeline height=%.1f DIP, want 20.0 DIP", tl.Bounds.H)
+	}
+	if vol, ok := tt.AccessByRole(ui.RoleSlider, locales.PlayerVolume()); !ok || vol.Offscreen {
+		t.Fatalf("desktop fullscreen volume slider missing")
+	} else if math.Abs(float64(vol.Bounds.H-20)) > 0.5 {
+		t.Errorf("desktop deckVolume height=%.1f DIP, want 20.0 DIP", vol.Bounds.H)
+	}
+
+	// 2. Desktop Spatial Stage 16-channel ribbon must stay horizontally centered
+	// across the 1280 DIP window (midpoint ~= 640 DIP).
+	if err := tt.Click(locales.PlayerSpatial()); err != nil {
+		t.Fatalf("open spatial stage: %v", err)
+	}
+	tt.Advance(450 * time.Millisecond)
+
+	firstCh, okFirst := tt.AccessByRole(ui.RoleButton, locales.PlayerSpatialObjectLabel(1))
+	muteAll, okBulk := tt.AccessByRole(ui.RoleButton, locales.PlayerSpatialMuteAll())
+	if !okFirst || !okBulk || firstCh.Offscreen || muteAll.Offscreen {
+		t.Fatalf("spatial channel ribbon controls missing on 1280x800 (first=%v bulk=%v)", okFirst, okBulk)
+	}
+	ribbonCenterX := (firstCh.Bounds.X + (muteAll.Bounds.X + muteAll.Bounds.W)) / 2
+	if math.Abs(float64(ribbonCenterX-640)) > 2.0 {
+		t.Errorf("desktop spatial ribbon off-center: left=%.1f right=%.1f center=%.1f (want ~640.0)",
+			firstCh.Bounds.X, muteAll.Bounds.X+muteAll.Bounds.W, ribbonCenterX)
+	}
+
+	// 3. On narrow mobile (390x844), ribbon stays clamped inside viewport with
+	// zero horizontal overflow.
+	tt.Resize(390, 844)
+	mobileSettleFrames(tt, 6)
+	if !p.expanded.Peek() {
+		t.Fatal("player collapsed unexpectedly on resize to 390x844")
+	}
+	assertNoHorizontalOverflowAccess(t, tt, "spatial-ribbon-mobile", 390)
+}

@@ -1574,179 +1574,181 @@ func (a *App) spatialSpectrumRibbon(stage *spatialStageState, toggleChannel, tog
 		m := stage.mixSig.Get()
 		return m.SoloMask == 0 && (m.MuteMask&allMask()) == 0
 	}
-	strip := scrollXStrip("spatial-spectrum-scroll", func() {
-		ui.Row().Key("spatial-ribbon").Style(
-			s.Width(s.Fill), s.Height(46), s.Padding(0, 12), s.Justify(s.Center), s.Align(s.Center), s.Gap(8),
-		).Children(func() {
-			bar := glassRow().Style(s.Gap(2))
-			bar.Children(func() {
-				for i := range spatial.MaxObjects {
-					idx := i
-					visible := func() bool {
-						n := stage.objCount.Get()
-						if n <= 0 {
-							return idx < 12
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+		strip := scrollXStrip("spatial-spectrum-scroll", func() {
+			ui.Row().Key("spatial-ribbon").Style(
+				s.Height(46), s.Padding(0, 12), s.Justify(s.Center), s.Align(s.Center), s.Gap(8),
+			).Children(func() {
+				bar := glassRow().Style(s.Gap(2))
+				bar.Children(func() {
+					for i := range spatial.MaxObjects {
+						idx := i
+						visible := func() bool {
+							n := stage.objCount.Get()
+							if n <= 0 {
+								return idx < 12
+							}
+							return idx < n
 						}
-						return idx < n
-					}
-					ui.Show(visible, func() {
-						audibleOn := func() bool { return stage.mixSig.Get().Audible(idx) }
-						soloOn := func() bool { return stage.mixSig.Get().Soloed(idx) }
-						var suppressNextClick bool
-						colBtn := ui.ButtonBase().Key(fmt.Sprintf("spatial-ch-%d", idx)).
-							Label(locales.PlayerSpatialObjectLabel(idx+1)).
-							Checked(audibleOn).
-							OnPointer(func(e ui.PointerEvent) {
-								if e.Kind == ui.PointerRelease {
-									if e.Button == 1 {
-										toggleSolo(idx)
-									} else if e.Mods&ui.Alt != 0 {
-										suppressNextClick = true
-										toggleSolo(idx)
+						ui.Show(visible, func() {
+							audibleOn := func() bool { return stage.mixSig.Get().Audible(idx) }
+							soloOn := func() bool { return stage.mixSig.Get().Soloed(idx) }
+							var suppressNextClick bool
+							colBtn := ui.ButtonBase().Key(fmt.Sprintf("spatial-ch-%d", idx)).
+								Label(locales.PlayerSpatialObjectLabel(idx+1)).
+								Checked(audibleOn).
+								OnPointer(func(e ui.PointerEvent) {
+									if e.Kind == ui.PointerRelease {
+										if e.Button == 1 {
+											toggleSolo(idx)
+										} else if e.Mods&ui.Alt != 0 {
+											suppressNextClick = true
+											toggleSolo(idx)
+										}
+									}
+								}).
+								OnClick(func() {
+									if suppressNextClick {
+										suppressNextClick = false
+										return
+									}
+									toggleChannel(idx)
+								}).
+								Style(
+									s.Width(deckButton), s.Height(deckButton), s.Radius(deckButton/2),
+									s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
+								)
+							stage.chipEls[idx] = colBtn
+							ui.OnCleanup(func() {
+								if stage.chipEls[idx] == colBtn {
+									stage.chipEls[idx] = ui.Element{}
+								}
+							})
+							colBtn.OnHover(func(in bool) {
+								if in {
+									stage.hovered.Set(idx)
+								} else if stage.hovered.Peek() == idx {
+									stage.hovered.Set(-1)
+								}
+								if stage.canvasEl.Valid() {
+									stage.canvasEl.Repaint()
+								}
+							})
+							colBtn.Draw(func(paint *ui.Painter, r ui.Rect) {
+								var isLFE bool
+								var lvl float32
+								if stage.hasSnap && idx < stage.lastSnap.Objects {
+									obj := stage.lastSnap.Object[idx]
+									isLFE = obj.IsLFE
+									if isLFE {
+										lvl = stage.lfeLevel
+									} else {
+										lvl = stage.orbs[idx].level
 									}
 								}
-							}).
-							OnClick(func() {
-								if suppressNextClick {
-									suppressNextClick = false
-									return
-								}
-								toggleChannel(idx)
-							}).
-							Style(
-								s.Width(deckButton), s.Height(deckButton), s.Radius(deckButton/2),
-								s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
-							)
-						stage.chipEls[idx] = colBtn
-						ui.OnCleanup(func() {
-							if stage.chipEls[idx] == colBtn {
-								stage.chipEls[idx] = ui.Element{}
-							}
-						})
-						colBtn.OnHover(func(in bool) {
-							if in {
-								stage.hovered.Set(idx)
-							} else if stage.hovered.Peek() == idx {
-								stage.hovered.Set(-1)
-							}
-							if stage.canvasEl.Valid() {
-								stage.canvasEl.Repaint()
-							}
-						})
-						colBtn.Draw(func(paint *ui.Painter, r ui.Rect) {
-							var isLFE bool
-							var lvl float32
-							if stage.hasSnap && idx < stage.lastSnap.Objects {
-								obj := stage.lastSnap.Object[idx]
-								isLFE = obj.IsLFE
-								if isLFE {
-									lvl = stage.lfeLevel
-								} else {
-									lvl = stage.orbs[idx].level
-								}
-							}
-							hue := spatialHue(idx, isLFE)
-							mix := stage.mixSig.Peek()
-							audible := mix.Audible(idx)
-							isSolo := mix.Soloed(idx)
-							isHov := stage.hovered.Peek() == idx
+								hue := spatialHue(idx, isLFE)
+								mix := stage.mixSig.Peek()
+								audible := mix.Audible(idx)
+								isSolo := mix.Soloed(idx)
+								isHov := stage.hovered.Peek() == idx
 
-							if isSolo {
-								paint.Fill(r, spatialGold.Alpha(0.24), r.H/2)
-								paint.Border(r, spatialGold.Alpha(0.88), 1.2, r.H/2)
-							} else if isHov {
-								paint.Fill(r, deckWhite.Alpha(.12), r.H/2)
-							}
-
-							// Rising luminous acoustic level bar clipped inside pill geometry.
-							if lvl > 0.01 {
-								alpha := float32(0.42)
-								if !audible {
-									alpha = 0.08
+								if isSolo {
+									paint.Fill(r, spatialGold.Alpha(0.24), r.H/2)
+									paint.Border(r, spatialGold.Alpha(0.88), 1.2, r.H/2)
+								} else if isHov {
+									paint.Fill(r, deckWhite.Alpha(.12), r.H/2)
 								}
-								h := clamp32(lvl, 0, 1) * (r.H - 4)
-								paint.Clip(r, r.H/2, func() {
-									paint.Fill(ui.Rect{X: r.X + 2, Y: r.Y + r.H - 2 - h, W: r.W - 4, H: h},
-										hslColor(hue, 0.64, 0.62, alpha), 6)
-								})
-							}
 
-							// Bottom micro status pip (gold for Solo, subtle dim dash when OFF).
-							if isSolo {
-								paint.Fill(ui.Rect{X: r.X + r.W/2 - 2.5, Y: r.Y + r.H - 5, W: 5, H: 2.5}, spatialGold, 1.25)
-							} else if !audible {
-								paint.Fill(ui.Rect{X: r.X + r.W/2 - 4, Y: r.Y + r.H - 4.5, W: 8, H: 1.5}, deckWhite.Alpha(0.32), 0.75)
-							}
-						})
-						colBtn.Children(func() {
-							ui.Text(func() string {
-								_ = stage.sceneActive.Get()
-								_ = stage.objCount.Get()
-								if stage.hasSnap && idx < stage.lastSnap.Objects {
-									return spatialChannelTag(stage.lastSnap.Object[idx])
+								// Rising luminous acoustic level bar clipped inside pill geometry.
+								if lvl > 0.01 {
+									alpha := float32(0.42)
+									if !audible {
+										alpha = 0.08
+									}
+									h := clamp32(lvl, 0, 1) * (r.H - 4)
+									paint.Clip(r, r.H/2, func() {
+										paint.Fill(ui.Rect{X: r.X + 2, Y: r.Y + r.H - 2 - h, W: r.W - 4, H: h},
+											hslColor(hue, 0.64, 0.62, alpha), 6)
+									})
 								}
-								return fmt.Sprintf("%d", idx+1)
-							}).Style(
-								s.FontSize(10.5), s.FontWeight(650), s.FontFeatures("tnum"), s.SingleLine(true),
-								s.TextColor(func() s.Color {
+
+								// Bottom micro status pip (gold for Solo, subtle dim dash when OFF).
+								if isSolo {
+									paint.Fill(ui.Rect{X: r.X + r.W/2 - 2.5, Y: r.Y + r.H - 5, W: 5, H: 2.5}, spatialGold, 1.25)
+								} else if !audible {
+									paint.Fill(ui.Rect{X: r.X + r.W/2 - 4, Y: r.Y + r.H - 4.5, W: 8, H: 1.5}, deckWhite.Alpha(0.32), 0.75)
+								}
+							})
+							colBtn.Children(func() {
+								ui.Text(func() string {
 									_ = stage.sceneActive.Get()
 									_ = stage.objCount.Get()
-									isLFE := stage.hasSnap && idx < stage.lastSnap.Objects && stage.lastSnap.Object[idx].IsLFE
-									if soloOn() {
-										return spatialGoldHi
+									if stage.hasSnap && idx < stage.lastSnap.Objects {
+										return spatialChannelTag(stage.lastSnap.Object[idx])
 									}
-									if !audibleOn() {
-										return deckWhite.Alpha(0.30)
-									}
-									if isLFE {
-										return spatialGold.Alpha(0.95)
-									}
-									return deckWhite.Alpha(0.86)
-								}),
-							)
+									return fmt.Sprintf("%d", idx+1)
+								}).Style(
+									s.FontSize(10.5), s.FontWeight(650), s.FontFeatures("tnum"), s.SingleLine(true),
+									s.TextColor(func() s.Color {
+										_ = stage.sceneActive.Get()
+										_ = stage.objCount.Get()
+										isLFE := stage.hasSnap && idx < stage.lastSnap.Objects && stage.lastSnap.Object[idx].IsLFE
+										if soloOn() {
+											return spatialGoldHi
+										}
+										if !audibleOn() {
+											return deckWhite.Alpha(0.30)
+										}
+										if isLFE {
+											return spatialGold.Alpha(0.95)
+										}
+										return deckWhite.Alpha(0.86)
+									}),
+								)
+							})
 						})
-					})
-				}
-				// Inline hairline divider + Mute All / Restore All bulk toggle (symmetric width across states).
-				ui.Box().Style(s.Width(1), s.Height(18), s.Margin(0, 4), s.Background(deckWhite.Alpha(.14)))
-				bulkLabel := func() string {
-					if allOn() {
-						return locales.PlayerSpatialMuteAll()
 					}
-					return locales.PlayerSpatialRestoreAll()
-				}
-				bulkFont := s.Of(s.FontSize(11.5), s.FontWeight(600), s.SingleLine(true))
-				bulkMinW := func() float32 {
-					_ = c.Locale()
-					return max(
-						c.ShapeText(locales.PlayerSpatialMuteAll(), bulkFont, 0).Width,
-						c.ShapeText(locales.PlayerSpatialRestoreAll(), bulkFont, 0).Width,
-					)
-				}
-				bulk := ui.ButtonBase().Key("spatial-restore").Label(bulkLabel).
-					OnClick(func() {
+					// Inline hairline divider + Mute All / Restore All bulk toggle (symmetric width across states).
+					ui.Box().Style(s.Width(1), s.Height(18), s.Margin(0, 4), s.Background(deckWhite.Alpha(.14)))
+					bulkLabel := func() string {
 						if allOn() {
-							applyMix(spatial.ObjectMix{MuteMask: spatialObjectsMask(stage.objCount.Peek())})
-						} else {
-							applyMix(spatial.ObjectMix{})
+							return locales.PlayerSpatialMuteAll()
 						}
-					}).
-					Style(
-						s.Height(deckButton), s.Padding(0, 11), s.Radius(deckButton/2),
-						s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(deckWhite.Alpha(.10))),
-						s.Pressed(s.Opacity(.72)), ui.Animate(deckTouch),
-					)
-				bulk.Children(func() {
-					ui.Text(bulkLabel).Style(
-						bulkFont, s.MinWidth(bulkMinW), s.TextAlign(s.Center),
-						s.TextColor(deckMuted), s.When(func() bool { return !allOn() }, s.TextColor(spatialGold)),
-					)
+						return locales.PlayerSpatialRestoreAll()
+					}
+					bulkFont := s.Of(s.FontSize(11.5), s.FontWeight(600), s.SingleLine(true))
+					bulkMinW := func() float32 {
+						_ = c.Locale()
+						return max(
+							c.ShapeText(locales.PlayerSpatialMuteAll(), bulkFont, 0).Width,
+							c.ShapeText(locales.PlayerSpatialRestoreAll(), bulkFont, 0).Width,
+						)
+					}
+					bulk := ui.ButtonBase().Key("spatial-restore").Label(bulkLabel).
+						OnClick(func() {
+							if allOn() {
+								applyMix(spatial.ObjectMix{MuteMask: spatialObjectsMask(stage.objCount.Peek())})
+							} else {
+								applyMix(spatial.ObjectMix{})
+							}
+						}).
+						Style(
+							s.Height(deckButton), s.Padding(0, 11), s.Radius(deckButton/2),
+							s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(deckWhite.Alpha(.10))),
+							s.Pressed(s.Opacity(.72)), ui.Animate(deckTouch),
+						)
+					bulk.Children(func() {
+						ui.Text(bulkLabel).Style(
+							bulkFont, s.MinWidth(bulkMinW), s.TextAlign(s.Center),
+							s.TextColor(deckMuted), s.When(func() bool { return !allOn() }, s.TextColor(spatialGold)),
+						)
+					})
 				})
 			})
 		})
+		strip.Style(s.MaxWidth(func() s.Length { return s.Px(max(180, c.Size().Get().Width-24)) }))
 	})
-	strip.Style(s.MaxWidth(func() s.Length { return s.Px(max(180, c.Size().Get().Width-24)) }))
 }
 
 func wrapAngleDeg(deg float64) float64 {
