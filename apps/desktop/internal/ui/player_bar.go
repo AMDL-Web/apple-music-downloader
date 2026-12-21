@@ -98,9 +98,10 @@ func (a *App) playerSlot(gap ui.Element) {
 					})
 					mini.Children(func() {
 						ui.Show(func() bool { return !p.present.Get() && !p.VideoFloating.Get() }, func() {
+							a.miniVideoPoster()
 							ui.DynamicOn(p.mainVideo, func(vp *ui.VideoPlayer) {
 								if vp != nil {
-									ui.Video(vp).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+									ui.Video(vp).Fit(ui.Cover).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
 								}
 							})
 						})

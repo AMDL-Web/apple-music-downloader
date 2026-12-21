@@ -83,17 +83,22 @@ func videoTheaterTopScrim(dark bool) ui.LinearGradient {
 }
 
 // videoTheaterBottomVignette returns a smooth multi-stop gradient feathering
-// the lower portion of the full-bleed theater poster directly into ground.
+// the lower portion of the full-bleed theater poster directly into ground on
+// solid themes, or providing a crisp dark legibility scrim on wallpaper themes
+// where the translucent glass dossier begins cleanly beneath the theater.
 func videoTheaterBottomVignette(ground s.Color, hasWallpaper bool) ui.LinearGradient {
+	base := ground
 	targetAlpha := float32(1)
 	if hasWallpaper {
-		targetAlpha = 0.86
+		base = s.RGB(10, 12, 18)
+		targetAlpha = 0.72
 	}
 	stops := make([]ui.GradientStop, 0, 13)
 	for i := 0; i <= 12; i++ {
 		t := float32(i) / 12
-		// Keep upper edge transparent, accelerate smoothly into full ground
-		// across the title zone so the transition to the dossier has zero seam.
+		// Keep upper edge transparent, accelerate smoothly across the title
+		// zone so solid themes transition into ground with zero seam and
+		// wallpaper themes keep bright poster skies comfortably legible.
 		var k float32
 		if t >= 0.84 {
 			k = 1
@@ -103,7 +108,7 @@ func videoTheaterBottomVignette(ground s.Color, hasWallpaper bool) ui.LinearGrad
 			k = u * u * (3 - 2*u)
 			k = k * (0.25 + 0.75*u)
 		}
-		stops = append(stops, ui.GradientStop{At: t, Color: ground.Alpha(targetAlpha * k)})
+		stops = append(stops, ui.GradientStop{At: t, Color: base.Alpha(targetAlpha * k)})
 	}
 	return ui.LinearGradient{Angle: 180, Stops: stops}
 }
@@ -216,6 +221,7 @@ func (a *App) videoDetailScreen() {
 		}),
 	)
 	a.flyStandalonePage(scrollHost)
+	hostSize := scrollHost.Size()
 	scrollHost.Children(func() {
 		sc := ui.ScrollView().Key("video-detail-scroll").TrackScroll(st).Style(
 			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
@@ -223,27 +229,52 @@ func (a *App) videoDetailScreen() {
 		a.bindScrollbar(sc)
 		a.watchScroll("album", st)
 		sc.Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.PaddingBottom(28)).Children(func() {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.MinHeight(func() s.Length {
+					if h := hostSize.Get().Height; h > 0 {
+						return s.Px(h)
+					}
+					if h := a.sig.mainSize.Get().Height; h > 0 {
+						return s.Px(h)
+					}
+					return s.Auto
+				}),
+			).Children(func() {
 				// 1. Full-bleed Widescreen Cinema Theater
 				a.videoTheaterHero(readJob, theaterHeight, padX)
 
-				// 2. Dossier Body (C2 open specs + P3 Play / 5-stage pipeline / failed strip + file row + compact log)
-				ui.Column().Key("video-dossier").Style(
+				// 2. Dossier Body (C2 open specs + P3 Play / 5-stage pipeline / failed strip + file row + compact log).
+				// Grows to fill the viewport height so wallpaper themes render a single
+				// continuous frosted glass surface all the way to the bottom edge.
+				dossier := ui.Column().Key("video-dossier").Style(
 					s.Width(s.Fill),
+					s.Grow(1),
 					s.PaddingTop(14),
+					s.PaddingBottom(28),
 					s.PaddingStart(padX),
 					s.PaddingEnd(padX),
 					s.Gap(18),
-					s.Background(func() s.Color {
+					s.BorderWidth(1, 0, 0, 0),
+					s.BorderColor(func() s.Color {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						rk := a.rawTokens(c)
-						if rk.HasWallpaper {
-							return rk.Ground.Alpha(0.86)
+						if ThemeHasWallpaper(a.activeThemeDef()) {
+							return adaptiveInk.Line
 						}
 						return s.Transparent
 					}),
-				).Children(func() {
+					s.Background(func() s.Color {
+						_ = a.sig.revThemes.Get()
+						_ = a.sig.revThemeDraft.Get()
+						if ThemeHasWallpaper(a.activeThemeDef()) {
+							return detailGround()
+						}
+						return s.Transparent
+					}),
+				)
+				a.glassSurface(dossier)
+				dossier.Children(func() {
 					a.videoDossierBody(readJob, copiedPath, triggerCopyPath)
 					a.videoActivityLog(readJob)
 				})
@@ -382,8 +413,10 @@ func (a *App) videoTheaterHero(readJob func() *store.Job, theaterHeight, padX fu
 			ui.Text(kickerMemo.Get).Style(
 				s.FontSize(12), s.FontWeight(600),
 				s.TextColor(func() s.Color {
-					if a.isDark(c) {
-						return s.RGBA(238, 240, 247, 0.82)
+					_ = a.sig.revThemes.Get()
+					_ = a.sig.revThemeDraft.Get()
+					if a.isDark(c) || ThemeHasWallpaper(a.activeThemeDef()) {
+						return s.RGBA(238, 240, 247, 0.84)
 					}
 					return adaptiveInk.Muted
 				}),
@@ -413,7 +446,14 @@ func (a *App) videoTheaterHero(readJob func() *store.Job, theaterHeight, padX fu
 					return
 				}
 				display(ts.wrapped, ts.size).Style(
-					s.TextColor(adaptiveInk.Fg),
+					s.TextColor(func() s.Color {
+						_ = a.sig.revThemes.Get()
+						_ = a.sig.revThemeDraft.Get()
+						if ThemeHasWallpaper(a.activeThemeDef()) {
+							return s.RGB(246, 247, 250)
+						}
+						return adaptiveInk.Fg
+					}),
 					s.MaxLines(2), s.Ellipsis("…"),
 				)
 			})
@@ -428,7 +468,14 @@ func (a *App) videoTheaterHero(readJob func() *store.Job, theaterHeight, padX fu
 				if name == "" {
 					return
 				}
-				a.artistText(jobLine, func() s.Color { return adaptiveInk.Muted }).Style(
+				a.artistText(jobLine, func() s.Color {
+					_ = a.sig.revThemes.Get()
+					_ = a.sig.revThemeDraft.Get()
+					if ThemeHasWallpaper(a.activeThemeDef()) {
+						return s.RGBA(236, 238, 246, 0.80)
+					}
+					return adaptiveInk.Muted
+				}).Style(
 					s.FontSize(15), s.FontWeight(500),
 				)
 			})
@@ -1081,7 +1128,6 @@ func (a *App) videoActivityLog(readJob func() *store.Job) {
 
 			type logViewKey struct {
 				open      bool
-				twoCol    bool
 				count     int
 				firstKey  int64
 				firstText string
@@ -1095,7 +1141,6 @@ func (a *App) videoActivityLog(readJob func() *store.Job) {
 				}
 				return logViewKey{
 					open:      expanded.Get(),
-					twoCol:    a.pageWidth() >= 680,
 					count:     len(all),
 					firstKey:  fk,
 					firstText: ft,
@@ -1106,46 +1151,29 @@ func (a *App) videoActivityLog(readJob func() *store.Job) {
 				if !lk.open && len(shown) > 2 {
 					shown = shown[:2]
 				}
-				renderEntry := func(idx int, e activityEntry) {
-					ev := e.ev
-					col := adaptiveInk.Muted
-					w := 400
-					if idx == 0 {
-						col = adaptiveInk.Fg
-						w = 500
-					}
-					switch ev.Kind {
-					case store.ActivityWarn:
-						col = adaptiveInk.Warn
-					case store.ActivityFailed:
-						col = adaptiveInk.Bad
-					}
-					ui.Row().Key(e.key).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(10), s.Align(s.Start)).Children(func() {
-						mono(format.Seconds(ev.At), 11).Style(s.TextColor(adaptiveInk.Faint), s.Width(60), s.NoShrink(true))
-						ui.Text(ev.Text).Tooltip(ev.Text).Style(
-							s.FontSize(12), s.FontWeight(w), s.LineHeight(1.4), s.TextColor(col),
-							s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MaxLines(2), s.Ellipsis("…"),
-						)
-					})
-				}
 				colEl := ui.Column().Style(s.Width(s.Fill), s.Gap(6), a.revealMotion())
 				colEl.Children(func() {
-					if lk.twoCol {
-						for i := 0; i < len(shown); i += 2 {
-							idx := i
-							ui.Row().Style(s.Width(s.Fill), s.Gap(24), s.Align(s.Start)).Children(func() {
-								renderEntry(idx, shown[idx])
-								if idx+1 < len(shown) {
-									renderEntry(idx+1, shown[idx+1])
-								} else {
-									ui.Box().Style(s.Grow(1), s.Basis(0))
-								}
-							})
+					for i, e := range shown {
+						ev := e.ev
+						col := adaptiveInk.Muted
+						w := 400
+						if i == 0 {
+							col = adaptiveInk.Fg
+							w = 500
 						}
-					} else {
-						for i, e := range shown {
-							renderEntry(i, e)
+						switch ev.Kind {
+						case store.ActivityWarn:
+							col = adaptiveInk.Warn
+						case store.ActivityFailed:
+							col = adaptiveInk.Bad
 						}
+						ui.Row().Key(e.key).Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
+							mono(format.Seconds(ev.At), 11).Style(s.TextColor(adaptiveInk.Faint), s.Width(60), s.NoShrink(true))
+							ui.Text(ev.Text).Tooltip(ev.Text).Style(
+								s.FontSize(12), s.FontWeight(w), s.LineHeight(1.4), s.TextColor(col),
+								s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MaxLines(2), s.Ellipsis("…"),
+							)
+						})
 					}
 				})
 			})

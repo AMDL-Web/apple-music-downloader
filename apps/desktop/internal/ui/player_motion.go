@@ -256,6 +256,61 @@ func (a *App) miniCover(size float32) {
 	})
 }
 
+// miniVideoPoster renders the active MV's widescreen poster underneath the
+// sidebar mini-video surface so a paused/restored MV (before playback creates
+// a decoded video frame) displays real artwork instead of a blank gray box.
+func (a *App) miniVideoPoster() {
+	p := a.Player
+	if p == nil {
+		return
+	}
+	var holdRel func()
+	readURL := func() string { return p.Current().Cover }
+	initURL := ui.Untrack(readURL)
+	var initSig *ui.Signal[ui.ImageSource]
+	if initURL != "" {
+		_, px := artKey(initURL, 640)
+		initSig, holdRel = a.holdArt(initURL, px)
+	}
+	heldSig := ui.NewSignal(initSig)
+	ui.OnCleanup(func() {
+		if holdRel != nil {
+			holdRel()
+			holdRel = nil
+		}
+	})
+	ui.Watch(readURL, func(next, prev string) {
+		if next == prev {
+			return
+		}
+		var newSig *ui.Signal[ui.ImageSource]
+		var newRel func()
+		if next != "" {
+			_, px := artKey(next, 640)
+			newSig, newRel = a.holdArt(next, px)
+		}
+		if holdRel != nil {
+			holdRel()
+		}
+		holdRel = newRel
+		heldSig.Set(newSig)
+	})
+	resolved := func() ui.ImageSource {
+		if sig := heldSig.Get(); sig != nil {
+			if img := sig.Get(); img != nil {
+				return img
+			}
+		}
+		if url := readURL(); url != "" {
+			return a.Art.Preview(url)
+		}
+		return nil
+	}
+	ui.Show(func() bool { return resolved() != nil }, func() {
+		ui.Image(resolved).Fit(ui.Cover).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
+	})
+}
+
 // Keep the still mounted while resolving a playlist song. The watch owns
 // the optional read, so changing songs or closing the deck cancels it.
 // A pending or late response can never light a different album.

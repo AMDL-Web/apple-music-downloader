@@ -1,17 +1,26 @@
 package ui
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
 	"math"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/artwork"
+	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
+	"amdl/internal/themes"
 )
 
 func TestMixedVideoQueueKeepsDragPitchAndFileColumn(t *testing.T) {
@@ -274,5 +283,129 @@ func TestVideoDetailOpensAndClosesWithPageMotion(t *testing.T) {
 	tt.Frame()
 	if a.Screen != ScreenAlbum || !a.fly.ready || a.fly.moving {
 		t.Fatalf("re-open MV flight failed: screen=%v ready=%v moving=%v q=%.3f", a.Screen, a.fly.ready, a.fly.moving, a.fly.q)
+	}
+}
+
+// TestVideoDetailDossierFillsViewportAndActivityStacksVertically verifies that:
+//  1. On wallpaper themes (album-glass), video-dossier stretches all the way to
+//     the bottom edge of the viewport so no horizontal cutoff seam exposes raw
+//     wallpaper beneath the activity log.
+//  2. Activity log entries stack vertically as a chronological list rather than
+//     splitting horizontally across two wide columns.
+//  3. The sidebar mini-video box displays the MV poster artwork when paused /
+//     restored with no active video player surface yet.
+func TestVideoDetailDossierFillsViewportAndActivityStacksVertically(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
+	a.SyncStore()
+
+	// Supply a distinctive solid-green poster so pixel verification confirms the
+	// sidebar mini-video renders artwork rather than a dead gray box.
+	var pngBuf bytes.Buffer
+	im := image.NewRGBA(image.Rect(0, 0, 64, 36))
+	for y := range 36 {
+		for x := range 64 {
+			im.SetRGBA(x, y, color.RGBA{R: 40, G: 210, B: 80, A: 255})
+		}
+	}
+	if err := png.Encode(&pngBuf, im); err != nil {
+		t.Fatal(err)
+	}
+	artPosted := make(chan func(), 32)
+	a.Art = artwork.NewWith(func(fn func()) { artPosted <- fn }, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"image/png"}},
+			Body:       io.NopCloser(bytes.NewReader(pngBuf.Bytes())),
+		}, nil
+	}))
+	drainArt := func() {
+		for {
+			select {
+			case fn := <-artPosted:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+
+	ref := domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "1896549228"}
+	now := time.Now()
+	artURL := "https://example.test/mv-poster/{w}x{h}bb.png"
+	openFixture(a, &store.Job{
+		Job: domain.Job{
+			ID: "mv-run", Type: "music-video", ResourceKind: ref.Kind, ResourceID: ref.ID,
+			Title: "I Knew It, I Knew You", ArtistName: "Taylor Swift", ArtworkURL: artURL,
+			Status: domain.JobCompleted, TotalItems: 1,
+		},
+		Items: []domain.JobItem{{
+			ID: "mv-item", Kind: "music-video", Title: "I Knew It, I Knew You",
+			Status: domain.ItemCompleted, DurationMS: 196000, Codec: "h264",
+			OutputPath: "/videos/I Knew It, I Knew You.mp4",
+		}},
+		Activity: []store.Activity{
+			{At: now, Text: "Completed"},
+			{At: now.Add(-time.Second), Text: "Music video saved · 163.9 MB"},
+			{At: now.Add(-2 * time.Second), Text: "Added to queue"},
+		},
+	})
+	a.Store.SeedQueue([]store.Record{{
+		Ref:       ref,
+		VideoFile: &domain.VideoFileSpec{LastJobID: "mv-run", QualityLabel: "1080p", Codec: "h264", FileSize: 163_900_000},
+	}})
+
+	// Seed a restored paused MV in the sidebar mini-player (no active VideoPlayer).
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	a.Player.current.Set(listening.Track{
+		ID:      ref.ID,
+		Title:   "I Knew It, I Knew You",
+		Artist:  "Taylor Swift",
+		Cover:   artURL,
+		IsVideo: true,
+	})
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	for range 20 {
+		drainArt()
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 1. video-dossier must stretch all the way to the bottom of the 800px viewport
+	// (no raw wallpaper horizontal seam below the activity log).
+	img := testImage(t, tt)
+	first := videoBounds(t, tt, "Completed")
+	second := videoBounds(t, tt, "Music video saved · 163.9 MB")
+	midDossierPx := img.RGBAAt(int(first.X+20), int(second.Y+40))
+	bottomPx := img.RGBAAt(int(first.X+20), 790)
+	if math.Abs(float64(midDossierPx.R)-float64(bottomPx.R)) > 18 ||
+		math.Abs(float64(midDossierPx.G)-float64(bottomPx.G)) > 18 ||
+		math.Abs(float64(midDossierPx.B)-float64(bottomPx.B)) > 18 {
+		t.Fatalf("video-dossier background stopped before viewport bottom (seam detected): mid=%v bottom=%v", midDossierPx, bottomPx)
+	}
+
+	// 2. Activity log entries must stack vertically at the same X coordinate.
+	if math.Abs(float64(first.X-second.X)) > 1 {
+		t.Fatalf("activity entries not vertically aligned: first=%+v second=%+v", first, second)
+	}
+	if second.Y <= first.Y {
+		t.Fatalf("second activity entry not below first: first=%+v second=%+v", first, second)
+	}
+
+	// 3. Sidebar mini-video renders the green poster artwork instead of a gray box.
+	if !a.Player.videoOrigin.Valid() {
+		t.Fatal("player-mini-video origin not mounted")
+	}
+	mb := a.Player.videoOrigin.Bounds()
+	px := img.RGBAAt(int(mb.X+mb.W/2), int(mb.Y+mb.H/2))
+	if px.G <= px.R+40 || px.G <= px.B+40 {
+		t.Fatalf("sidebar mini-video did not render poster artwork when paused: center pixel=%v", px)
 	}
 }
