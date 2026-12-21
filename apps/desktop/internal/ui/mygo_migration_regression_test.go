@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -462,6 +463,7 @@ func TestMyGoMigrationSwitchSlideAsyncSyncNoPanic(t *testing.T) {
 	run(func() bool { return a.Store.Loaded })
 
 	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
 	a.Go(ScreenQueue)
 	tt.Frame()
 	tt.Advance(200 * time.Millisecond)
@@ -474,11 +476,22 @@ func TestMyGoMigrationSwitchSlideAsyncSyncNoPanic(t *testing.T) {
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 
+	// Cover titles remain visible in the hero across tabs. The artist
+	// subtitle and running summary belong to the filtered lists.
+	const doneRow = "The Velvet Orchard · Album"
+	const activeSummary = "2 running · 1 queued"
+	if !tt.HasExactText(doneRow) || tt.HasExactText(activeSummary) {
+		t.Fatalf("Done did not replace the active rows: %q", tt.Texts())
+	}
+
 	a.Tab = int(store.TabActive)
 	a.Sync()
 	tt.Frame()
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
+	if !tt.HasExactText(activeSummary) || tt.HasExactText(doneRow) {
+		t.Fatalf("Active did not replace the completed rows: %q", tt.Texts())
+	}
 }
 
 // TestMyGoMigrationOrderFieldAndQueueOrderDropLanding verifies that dropping a
@@ -493,6 +506,7 @@ func TestMyGoMigrationOrderFieldAndQueueOrderDropLanding(t *testing.T) {
 	a.PageMotion = true
 	a.GoSettings("quality")
 	tt := ui.NewTester(a.View, 1280, 900)
+	defer tt.Close()
 	run(func() bool { return a.Store.Config.Values != nil })
 	for range 4 {
 		tt.Frame()
@@ -509,15 +523,28 @@ func TestMyGoMigrationOrderFieldAndQueueOrderDropLanding(t *testing.T) {
 		t.Errorf("codec drop landed = %q, want aac-binaural", a.set.order.landed)
 	}
 
+	tt.Advance(orderLanding + time.Second/60)
+	_, aacY := center(t, tt, "AAC binaural")
+	_, alacY := center(t, tt, "ALAC (lossless)")
+	if a.set.order.landed != "" || aacY >= alacY || !slices.Equal(priority(a), []string{"aac-binaural", "alac", "ec3"}) {
+		t.Errorf("codec did not settle ahead of ALAC: landed=%q y=%v/%v priority=%v", a.set.order.landed, aacY, alacY, priority(a))
+	}
+
 	// 2. Queued job drag + Escape cancel computes landing target from committed order.
-	qa, qrun := queueApp(t)
+	qa, _ := queueApp(t)
 	qa.PageMotion = true
 	qa.Settings.HideSidebar = true
 	qtt := ui.NewTester(qa.View, 1100, 1100)
+	defer qtt.Close()
 	qtt.Frame()
 	q := qa.Store.Queued()
 	qGenBefore := qa.qd.landGen
-	drag(t, qtt, q[2].Name(), q[0].Name())
+	before := queuedIDs(qa)
+	homeX, homeY := center(t, qtt, q[2].Name())
+	dropX, dropY := drag(t, qtt, q[2].Name(), q[0].Name())
+	if qa.qd.item != q[2].ID || !slices.Equal(qa.qd.order, []string{before[2], before[0], before[1]}) {
+		t.Fatalf("drag preview did not move the last job to the front: %v", qa.qd.order)
+	}
 	qtt.Key(0, ui.KeyEscape)
 	qtt.Frame()
 	if qa.qd.landGen <= qGenBefore {
@@ -526,9 +553,17 @@ func TestMyGoMigrationOrderFieldAndQueueOrderDropLanding(t *testing.T) {
 	if qa.qd.landed != q[2].ID {
 		t.Errorf("queue drag cancel landed = %q, want %q", qa.qd.landed, q[2].ID)
 	}
-	qtt.Advance(500 * time.Millisecond)
-	qtt.Frame()
-	_ = qrun
+	// A centered grab should start the return at the pointer, measured
+	// from the committed slot rather than the temporary preview slot.
+	if land := qa.qd.land; abs32(land.X-(dropX-homeX)) > 1 || abs32(land.Y-(dropY-homeY)) > 1 {
+		t.Errorf("Escape offset=(%.1f, %.1f), want (%.1f, %.1f)", land.X, land.Y, dropX-homeX, dropY-homeY)
+	}
+	qtt.Release(ui.Point{X: dropX, Y: dropY})
+	qtt.Advance(orderLanding + time.Second/60)
+	afterX, afterY := center(t, qtt, q[2].Name())
+	if qa.qd.landed != "" || qa.qd.item != "" || !slices.Equal(queuedIDs(qa), before) || abs32(afterX-homeX) > 1 || abs32(afterY-homeY) > 1 {
+		t.Errorf("after Escape: landed=%q dragging=%q order=%v position=(%.1f, %.1f), want %v at (%.1f, %.1f)", qa.qd.landed, qa.qd.item, queuedIDs(qa), afterX, afterY, before, homeX, homeY)
+	}
 }
 
 // TestMyGoMigrationHighFrequencySyncRetainsListsAndPreservesLibraryFilter

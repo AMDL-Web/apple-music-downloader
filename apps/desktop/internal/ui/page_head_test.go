@@ -424,27 +424,28 @@ func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 			s.Search.Album.Status = store.SearchLoading
 
 			tt := ui.NewTester(a.View, 1280, 800)
+			defer tt.Close()
 			tt.SetScale(1)
 			tt.SetDark(true)
 			// Settle the initial opening state while SearchLoading (showing items tracklist).
 			tt.Advance(800 * time.Millisecond)
 			tt.Frame()
 
-			trackRect, ok := tt.Find(tc.trackFind)
-			if !ok {
-				t.Fatalf("job item subtitle %q missing before SearchReady: %q", tc.trackFind, tt.Texts())
+			steady := make(map[string]ui.Rect)
+			for _, text := range []string{tc.trackFind, "Kao", "Ave Mujica", "ALAC 24-bit · 96 kHz", "TRACKS", "SIZE"} {
+				r, ok := tt.Find(text)
+				if !ok || r.W <= 0 || r.H <= 0 {
+					t.Fatalf("missing %q before SearchReady: %q", text, tt.Texts())
+				}
+				steady[text] = r
 			}
-			titleRect, ok1 := tt.Find("Kao")
-			artistRect, ok2 := tt.Find("Ave Mujica")
-			qualityRect, ok3 := tt.Find("ALAC 24-bit · 96 kHz")
-			tracksLabel, ok4 := tt.Find("TRACKS")
-			sizeLabel, ok5 := tt.Find("SIZE")
-			if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
-				t.Fatalf("missing hero elements before SearchReady: %v %v %v %v %v in %q", ok1, ok2, ok3, ok4, ok5, tt.Texts())
+			// Sample the figure under TRACKS, not track #1 in the list.
+			sizeLabel := steady["SIZE"]
+			tracksStatRect := ui.Rect{X: steady["TRACKS"].X, Y: sizeLabel.Y + sizeLabel.H + 2, W: 44, H: 26}
+			if _, ok := tt.Find(tc.newTag); ok {
+				t.Fatalf("%q already present before SearchReady", tc.newTag)
 			}
-			// Locate the TRACKS stat figure directly under the TRACKS label (avoiding track #1 in the tracklist).
-			tracksStatRect := ui.Rect{X: tracksLabel.X, Y: sizeLabel.Y + sizeLabel.H + 2, W: 44, H: 26}
-			beforeSnap := cloneRGBAForTest(testImage(t, tt))
+			beforeSnap := captureFrameForPixelCheck(t, tt)
 
 			s.Search.Album.Status = store.SearchReady
 			s.Search.Album.Album = client.Album{
@@ -458,32 +459,35 @@ func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 			tt.Frame()
 			tt.Advance(60 * time.Millisecond)
 			tt.Frame()
-			midSnap := cloneRGBAForTest(testImage(t, tt))
-
-			steadyRegions := map[string]ui.Rect{
-				"track row":   trackRect,
-				"album title": titleRect,
-				"artist":      artistRect,
-				"quality tag": qualityRect,
-				"TRACKS stat": tracksStatRect,
-			}
-			for label, r := range steadyRegions {
-				if d := regionDiffPixels(t, beforeSnap, midSnap, r); d != 0 {
-					t.Errorf("existing %s flickered/changed pixels (%d) across SearchReady at 60ms", label, d)
+			for text, r := range steady {
+				if got, ok := tt.Find(text); !ok || got != r {
+					t.Errorf("%q moved from %v to %v across SearchReady", text, r, got)
 				}
 			}
 
 			// Verify newly resolved tag still arrives and fades in cleanly.
 			newRect, ok := tt.Find(tc.newTag)
-			if !ok {
+			if !ok || newRect.W <= 0 || newRect.H <= 0 {
 				t.Fatalf("newly resolved tag %q missing after SearchReady: %q", tc.newTag, tt.Texts())
 			}
-			earlyNew := cloneRGBAForTest(midSnap)
+			midSnap := captureFrameForPixelCheck(t, tt)
 			tt.Advance(500 * time.Millisecond)
 			tt.Frame()
-			if regionDiffPixels(t, earlyNew, testImage(t, tt), newRect) == 0 {
-				t.Errorf("newly resolved %q tag snapped immediately instead of fading in", tc.newTag)
+			if _, ok := tt.Find(tc.newTag); !ok {
+				t.Fatalf("newly resolved %q tag disappeared after fade", tc.newTag)
 			}
+			t.Run("pixels", func(t *testing.T) {
+				skipHeadlessPixelProbe(t)
+				steady["TRACKS stat"] = tracksStatRect
+				for label, r := range steady {
+					if d := regionDiffPixels(t, beforeSnap, midSnap, r); d != 0 {
+						t.Errorf("existing %s flickered/changed pixels (%d) across SearchReady at 60ms", label, d)
+					}
+				}
+				if regionDiffPixels(t, midSnap, testImage(t, tt), newRect) == 0 {
+					t.Errorf("newly resolved %q tag snapped immediately instead of fading in", tc.newTag)
+				}
+			})
 		})
 	}
 }
@@ -756,7 +760,7 @@ func TestHeroTwoLineCJKTitleStaysFlushWithCoverBottom(t *testing.T) {
 			Type:           "album",
 			Storefront:     "jp",
 			Status:         domain.JobCompleted,
-			Title:          "劇場アニメーション『魔法使いの夜』Original Soundtrack",
+			Title:          "劇場アニメーション『魔法使いの夜』Original Soundtrack 完全生産限定盤",
 			ArtistName:     "深澤秀行",
 			TotalItems:     40,
 			CompletedItems: 40,
@@ -787,17 +791,24 @@ func TestHeroTwoLineCJKTitleStaysFlushWithCoverBottom(t *testing.T) {
 			tt.Frame()
 
 			l := pageHero(a.pageWidth(), a.heroCompact())
+			c := a.uiCtx()
+			size, wrapped := l.titleSize(c, j.Title, j.ArtistName)
+			title, found := tt.Find(wrapped)
+			one := c.ShapeText(j.Title, style.Of(displayStyleFor(j.Title, size), style.SingleLine(true)), 0).Height
+			if !found || title.W <= 0 || one <= 0 || title.H < one*1.5 || title.H > one*2.5 {
+				t.Fatalf("title %q has bounds %v, want two lines (single line %.1f)", wrapped, title, one)
+			}
 			kickerRect, okK := tt.Find("ALBUM")
 			finRect, okF := tt.Find("40 / 40 finished")
 			if !okK || !okF {
 				t.Fatalf("missing ALBUM or finished count in %q", tt.Texts())
 			}
 			// Kicker sits at the top of the right column (same Y as cover top);
-			// the finished line's bottom must not drop past cover top + l.cover.
+			// the finished line's bottom should align with the cover bottom.
 			coverBottom := kickerRect.Y + l.cover
 			finBottom := finRect.Y + finRect.H
-			if finBottom > coverBottom+1.5 {
-				t.Errorf("40 / 40 finished bottom (%.1f) drops below cover bottom (%.1f, cover=%.0f, overflow=%.1f DIP)",
+			if abs32(finBottom-coverBottom) > 1.5 {
+				t.Errorf("40 / 40 finished bottom (%.1f) misaligned with cover bottom (%.1f, cover=%.0f, overflow=%.1f DIP)",
 					finBottom, coverBottom, l.cover, finBottom-coverBottom)
 			}
 		})

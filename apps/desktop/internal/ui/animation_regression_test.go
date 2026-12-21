@@ -701,6 +701,21 @@ func TestAppleLibraryHoverRetainsFadeAcrossUnrelatedSync(t *testing.T) {
 	}
 }
 
+func checkHeroWall(t *testing.T, wall []flightWall, first, second string, frame int) {
+	t.Helper()
+	if len(wall) != 2 {
+		t.Fatalf("frame %d: got %d recent covers, want 2", frame, len(wall))
+	}
+	if a, b := wall[0].id, wall[1].id; !(a == first && b == second || a == second && b == first) {
+		t.Fatalf("frame %d: recent covers %q and %q, want %q and %q", frame, a, b, first, second)
+	}
+	for _, w := range wall {
+		if w.box.W <= 0 || w.box.H <= 0 {
+			t.Fatalf("frame %d: recent cover %q has invalid bounds %v", frame, w.id, w.box)
+		}
+	}
+}
+
 // TestQueueHeroCloseFlightHasNoGhostWallAndMorphsFromFrameZero verifies that
 // closing an album opened from the queue hero:
 //  1. Never leaks duplicate f.wall entries or captures zero-size unlaid-out
@@ -763,8 +778,8 @@ func TestQueueHeroCloseFlightHasNoGhostWallAndMorphsFromFrameZero(t *testing.T) 
 			break
 		}
 	}
-	if a.fly.q != 1 {
-		t.Fatalf("expected album open to settle at q=1, got q=%.3f moving=%v", a.fly.q, a.fly.moving)
+	if a.Screen != ScreenAlbum || a.Store.DetailID != hero.ID || a.fly.moving || a.fly.q != 1 {
+		t.Fatalf("hero did not settle on album: screen=%v job=%q q=%.3f moving=%v", a.Screen, a.Store.DetailID, a.fly.q, a.fly.moving)
 	}
 
 	// Close back to Queue and inspect every frame until landed.
@@ -773,15 +788,11 @@ func TestQueueHeroCloseFlightHasNoGhostWallAndMorphsFromFrameZero(t *testing.T) 
 	tt.Frame()
 
 	sawFirstMoving := false
+	var corners []*image.RGBA
 	for step := range 60 {
 		tt.Advance(16 * time.Millisecond)
-		if len(a.fly.wall) > 2 {
-			t.Fatalf("step %d: f.wall leaked duplicates: len=%d", step, len(a.fly.wall))
-		}
-		for i, w := range a.fly.wall {
-			if w.box.W <= 0 || w.box.H <= 0 {
-				t.Fatalf("step %d: f.wall[%d] captured unlaid-out box: %+v", step, i, w.box)
-			}
+		if a.fly.moving {
+			checkHeroWall(t, a.fly.wall, r1.ID, r2.ID, step)
 		}
 		if a.fly.moving && a.fly.q < 1 && !sawFirstMoving {
 			sawFirstMoving = true
@@ -792,18 +803,27 @@ func TestQueueHeroCloseFlightHasNoGhostWallAndMorphsFromFrameZero(t *testing.T) 
 		}
 		if a.fly.moving && a.fly.main.W > 0 {
 			mx, my := int(a.fly.main.X), int(a.fly.main.Y)
-			if red := redInRegion(t, tt, mx, mx+45, my, my+45); red > 0 {
-				t.Fatalf("step %d (q=%.3f): found %d red pixels from rogue top-left wall cover in [%d,%d)x[%d,%d)",
-					step, a.fly.q, red, mx, mx+45, my, my+45)
-			}
+			corners = append(corners, captureForPixelCheck(t, tt, image.Rect(mx, my, mx+45, my+45)))
 		}
 		if !a.fly.moving && a.fly.q == 0 {
 			break
 		}
 	}
-	if !sawFirstMoving {
-		t.Fatal("close flight never stepped q < 1")
+	if !sawFirstMoving || len(corners) == 0 {
+		t.Fatal("missing moving close frame with a laid-out main panel")
 	}
+	if a.Screen != ScreenQueue || a.fly.moving || a.fly.q != 0 || len(a.fly.wall) != 0 {
+		t.Fatalf("close did not settle on Queue: screen=%v moving=%v q=%.3f wall=%d", a.Screen, a.fly.moving, a.fly.q, len(a.fly.wall))
+	}
+	t.Run("corner-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		for i, img := range corners {
+			r := img.Bounds()
+			if red := countRedPixels(img, r.Min.X, r.Max.X, r.Min.Y, r.Max.Y); red > 0 {
+				t.Fatalf("close frame %d: %d rogue red cover pixels in %v", i, red, r)
+			}
+		}
+	})
 }
 
 // TestQueueHeroOpenFlightRecentWallHasNoOneFrameBlink verifies that opening an
@@ -863,34 +883,41 @@ func TestQueueHeroOpenFlightRecentWallHasNoOneFrameBlink(t *testing.T) {
 	}
 	x0, y0 := int(wallBox.X+4), int(wallBox.Y+4)
 	x1, y1 := int(wallBox.X+wallBox.W-4), int(wallBox.Y+wallBox.H+wallDrop)
-	if red := redInRegion(t, tt, x0, x1, y0, y1); red == 0 {
-		t.Fatalf("expected visible red recent-wall cover before open in [%d,%d)x[%d,%d)", x0, x1, y0, y1)
-	}
+	region := image.Rect(x0, y0, x1, y1)
+	before := captureForPixelCheck(t, tt, region)
 
 	a.openingFrom(heroFrom(a.Store.Job(hero.ID)))
 	a.OpenJob(hero.ID)
 	a.Sync()
 
-	sawReady := false
+	var early []*image.RGBA
+	sawEarlyMotion := false
 	for frame := range 8 {
 		tt.Frame()
-		if a.fly.ready {
-			sawReady = true
-		}
-		if a.fly.ready && a.fly.moving && len(a.fly.wall) != 2 {
-			t.Fatalf("frame %d (q=%.3f): f.ready=true but len(f.wall)=%d, want 2 (causes 1-frame wall vanish)",
-				frame, a.fly.q, len(a.fly.wall))
-		}
-		if a.fly.q < 0.15 {
-			if red := redInRegion(t, tt, x0, x1, y0, y1); red == 0 {
-				t.Fatalf("frame %d (ready=%v q=%.3f wall=%d): recent-wall cover blinked blank in [%d,%d)x[%d,%d)",
-					frame, a.fly.ready, a.fly.q, len(a.fly.wall), x0, x1, y0, y1)
+		if a.fly.ready && a.fly.moving {
+			checkHeroWall(t, a.fly.wall, r1.ID, r2.ID, frame)
+			if a.fly.q > 0 && a.fly.q < 0.15 {
+				sawEarlyMotion = true
 			}
 		}
+		if a.fly.q < 0.15 {
+			early = append(early, captureForPixelCheck(t, tt, region))
+		}
 	}
-	if !sawReady {
-		t.Fatal("hero open flight never became ready within 8 frames")
+	if !sawEarlyMotion || a.Screen != ScreenAlbum || a.Store.DetailID != hero.ID {
+		t.Fatalf("no early flight into hero album: screen=%v job=%q q=%.3f", a.Screen, a.Store.DetailID, a.fly.q)
 	}
+	t.Run("recent-wall-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		if countRedPixels(before, x0, x1, y0, y1) == 0 {
+			t.Fatalf("no visible red recent cover before open in %v", region)
+		}
+		for i, img := range early {
+			if countRedPixels(img, x0, x1, y0, y1) == 0 {
+				t.Fatalf("frame %d: recent cover blinked blank in %v", i, region)
+			}
+		}
+	})
 }
 
 // TestQueueHeroCloseFlightKeepsRecentCoversVisibleWithReduceMotion verifies

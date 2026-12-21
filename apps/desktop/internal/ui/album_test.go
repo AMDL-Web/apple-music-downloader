@@ -120,16 +120,33 @@ func TestSidebarLightsWhereAPageOpened(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, albums := searchApp(t)
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 2, Total: 2},
+		Downloads: []domain.Job{
+			{ID: "from-album", Type: "album", Status: domain.JobCompleted, Title: "First download"},
+			{ID: "from-queue", Type: "album", Status: domain.JobCompleted, Title: "Second download"},
+		},
+	})
 	a.OpenAlbum(albums[0])
+	if a.Screen != ScreenAlbum || a.Store.Search.Album.ID != albums[0].ID {
+		t.Fatalf("search opened screen=%v album=%q", a.Screen, a.Store.Search.Album.ID)
+	}
 	if got := a.navScreen(); got != ScreenHome {
 		t.Errorf("album opened from search lights %v", got)
 	}
-	a.OpenJob("done")
+	openJob := func(id string) {
+		t.Helper()
+		a.OpenJob(id)
+		if j := a.Store.Detail(); a.Screen != ScreenAlbum || j == nil || j.ID != id {
+			t.Fatalf("opening %q showed screen=%v job=%q", id, a.Screen, a.Store.DetailID)
+		}
+	}
+	openJob("from-album")
 	if got := a.navScreen(); got != ScreenHome {
 		t.Errorf("job opened from an album lights %v", got)
 	}
 	a.Go(ScreenQueue)
-	a.OpenJob("done")
+	openJob("from-queue")
 	if got := a.navScreen(); got != ScreenQueue {
 		t.Errorf("job opened from the queue lights %v", got)
 	}

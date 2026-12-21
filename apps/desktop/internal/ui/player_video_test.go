@@ -46,8 +46,8 @@ func TestFloatingVideoCloseKeepsContrastUnderPointer(t *testing.T) {
 	}
 	defer vp.Close()
 	p.Video.Set(vp)
-	closed := false
-	p.ToggleVideoWindow = func() { closed = true }
+	closed := 0
+	p.ToggleVideoWindow = func() { closed++ }
 	tt := ui.NewTester(p.FloatingVideo, 420, 175)
 	defer tt.Close()
 	tt.Frame()
@@ -56,24 +56,26 @@ func TestFloatingVideoCloseKeepsContrastUnderPointer(t *testing.T) {
 	box := videoBounds(t, tt, locales.ActionClose())
 	tt.MoveTo(box.Center())
 	tt.Advance(time.Second)
-	img := testImage(t, tt)
-	bright, dark := 0, 0
-	for x := int(box.X); x < int(box.X+box.W); x++ {
-		for y := int(box.Y); y < int(box.Y+box.H); y++ {
-			if img.RGBAAt(x, y).R > 170 {
-				bright++
-			}
-			if img.RGBAAt(x, y).R < 100 {
-				dark++
+	t.Run("close-pixels", func(t *testing.T) {
+		img := testImage(t, tt)
+		bright, dark := 0, 0
+		for x := int(box.X); x < int(box.X+box.W); x++ {
+			for y := int(box.Y); y < int(box.Y+box.H); y++ {
+				if img.RGBAAt(x, y).R > 170 {
+					bright++
+				}
+				if img.RGBAAt(x, y).R < 100 {
+					dark++
+				}
 			}
 		}
-	}
-	if bright < 8 || dark < 250 {
-		t.Fatalf("close lost contrast over bright video on hover: %d bright, %d dark", bright, dark)
-	}
+		if bright < 8 || dark < 250 {
+			t.Fatalf("close lost contrast over bright video on hover: %d bright, %d dark", bright, dark)
+		}
+	})
 	tt.ClickAt(box.Center())
-	if !closed {
-		t.Fatal("hovered close did not respond")
+	if closed != 1 {
+		t.Fatalf("hovered close fired %d times, want 1", closed)
 	}
 }
 
@@ -103,11 +105,21 @@ func TestVideoReturnsToWideMiniPlayer(t *testing.T) {
 	}
 	advance(32)
 	mini := videoBounds(t, tt, locales.PlayerNow())
+	if mini.W <= 0 || mini.H <= 0 {
+		t.Fatalf("empty mini video target: %+v", mini)
+	}
+	t.Run("mini-pixels", func(t *testing.T) {
+		if testPixel(t, tt, int(mini.Center().X), int(mini.Center().Y)).G < 200 {
+			t.Error("mini player did not paint the green video")
+		}
+	})
 	p.VideoFloating.Set(true)
 	advance(2)
-	if testPixel(t, tt, int(mini.Center().X), int(mini.Center().Y)).G > 40 {
-		t.Error("sidebar still paints floating video")
-	}
+	t.Run("floating-mini-pixels", func(t *testing.T) {
+		if testPixel(t, tt, int(mini.Center().X), int(mini.Center().Y)).G > 40 {
+			t.Error("sidebar still paints floating video")
+		}
+	})
 	p.VideoFloating.Set(false)
 	advance(2)
 	if math.Abs(float64(mini.H-mini.W*20/48)) > 1 {
@@ -117,34 +129,49 @@ func TestVideoReturnsToWideMiniPlayer(t *testing.T) {
 		t.Fatal(err)
 	}
 	advance(32)
+	if !p.expanded.Peek() || !p.present.Peek() {
+		t.Fatal("cinema did not open")
+	}
+	t.Run("cinema-pixels", func(t *testing.T) {
+		if testPixel(t, tt, 640, 400).G < 200 {
+			t.Error("cinema did not paint the green video")
+		}
+	})
 	p.VideoFloating.Set(true)
 	advance(2)
-	if testPixel(t, tt, 640, 400).G > 40 {
-		t.Error("cinema still paints floating video")
-	}
+	t.Run("floating-cinema-pixels", func(t *testing.T) {
+		if testPixel(t, tt, 640, 400).G > 40 {
+			t.Error("cinema still paints floating video")
+		}
+	})
 	p.VideoFloating.Set(false)
 	advance(2)
 	if err := tt.Click(locales.PlayerCollapse()); err != nil {
 		t.Fatal(err)
 	}
 	advance(8)
-	img := testImage(t, tt)
-	var left, right int
-	for x := range img.Bounds().Dx() {
-		for y := range img.Bounds().Dy() {
-			r, g, b, _ := img.At(x, y).RGBA()
-			if g > 60000 && r < 5000 && b < 5000 {
-				if right == 0 {
-					left = x
+	if p.expanded.Peek() || !p.present.Peek() {
+		t.Fatal("cinema did not begin the return flight")
+	}
+	t.Run("return-pixels", func(t *testing.T) {
+		img := testImage(t, tt)
+		var left, right int
+		for x := range img.Bounds().Dx() {
+			for y := range img.Bounds().Dy() {
+				r, g, b, _ := img.At(x, y).RGBA()
+				if g > 60000 && r < 5000 && b < 5000 {
+					if right == 0 {
+						left = x
+					}
+					right = x + 1
+					break
 				}
-				right = x + 1
-				break
 			}
 		}
-	}
-	if right-left <= int(mini.W) || right-left >= 1279 {
-		t.Fatalf("video should be in flight to the mini player, horizontal span %d..%d", left, right)
-	}
+		if right-left <= int(mini.W) || right-left >= 1279 {
+			t.Fatalf("video should be in flight to the mini player, horizontal span %d..%d", left, right)
+		}
+	})
 	advance(24)
 	if got := videoBounds(t, tt, locales.PlayerNow()); got != mini || p.present.Peek() {
 		t.Fatalf("mini player did not reclaim the video: %+v -> %+v", mini, got)

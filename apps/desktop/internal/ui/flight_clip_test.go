@@ -104,6 +104,21 @@ func TestMarkLookCopyDoneCheckSkipsUnderlyingGlyph(t *testing.T) {
 		check: 1,
 		ok:    green,
 	})
+	// At half opacity on black the green disk and the white check must
+	// both leave ink. Two empty copies would also compare equal.
+	var disk, check int
+	for i := 0; i < len(pureCheck); i += 4 {
+		r, g, b := int(pureCheck[i]), int(pureCheck[i+1]), int(pureCheck[i+2])
+		if g-r > 30 && g-b > 20 {
+			disk++
+		}
+		if min(r, g, b) > 90 {
+			check++
+		}
+	}
+	if disk == 0 || check == 0 {
+		t.Fatalf("missing completed badge: green disk pixels=%d, white check pixels=%d", disk, check)
+	}
 	for i := range withUnderlying {
 		if withUnderlying[i] != pureCheck[i] {
 			t.Fatalf("done-check badge at 50%% opacity differed from pure check at byte %d (%d vs %d): underlying glyph/glass bled through",

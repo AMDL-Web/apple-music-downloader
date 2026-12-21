@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -292,6 +293,7 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 			a.FlatBackdrop = true
 
 			tt := ui.NewTester(a.View, 1280, 800)
+			defer tt.Close()
 			tt.SetScale(1)
 			tt.SetDark(false)
 
@@ -307,20 +309,26 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 			a.FlatBackdrop = !tc.checkBackdrop
 			tt.Advance(40 * time.Millisecond)
 
+			if key, ok := strings.CutPrefix(a.fly.from, tc.prefix); !ok || key == "" {
+				t.Fatalf("flight source %q, want %q with an item ID", a.fly.from, tc.prefix)
+			}
+			if a.Screen != ScreenAlbum || a.Store.Search.Album.Status != store.SearchLoading || tt.HasText(tc.trackText) {
+				t.Fatalf("expected pending detail page before resolution: screen=%v status=%v", a.Screen, a.Store.Search.Album.Status)
+			}
 			if !a.fly.moving {
 				t.Fatalf("expected flight still moving at ~240ms: q=%.4f grow=%v", a.fly.q, a.fly.grow)
 			}
 			if a.fly.growing() != tc.wantGrow {
 				t.Fatalf("growing() = %v, want %v (from=%q)", a.fly.growing(), tc.wantGrow, a.fly.from)
 			}
-			beforeImg := cloneRGBAForTest(testImage(t, tt))
+			beforeImg := captureFrameForPixelCheck(t, tt)
 
 			tc.resolve(a)
 			a.Sync()
 
 			// Frame 1 on SearchReady arrival.
 			tt.Advance(16 * time.Millisecond)
-			frame1Img := cloneRGBAForTest(testImage(t, tt))
+			frame1Img := captureFrameForPixelCheck(t, tt)
 
 			// +96ms mid-fade sample (keep FlatBackdrop=true on intermediate steps).
 			a.FlatBackdrop = true
@@ -331,7 +339,7 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 			a.FlatBackdrop = !tc.checkBackdrop
 			a.Sync()
 			tt.Advance(32 * time.Millisecond)
-			midImg := cloneRGBAForTest(testImage(t, tt))
+			midImg := captureFrameForPixelCheck(t, tt)
 
 			// Settle completely.
 			a.FlatBackdrop = true
@@ -345,26 +353,12 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 			a.FlatBackdrop = !tc.checkBackdrop
 			a.Sync()
 			tt.Frame()
-			settledImg := cloneRGBAForTest(testImage(t, tt))
+			if a.fly.moving || a.Screen != ScreenAlbum || a.Store.Search.Album.Status != store.SearchReady {
+				t.Fatalf("album did not settle after resolution: screen=%v moving=%t status=%v", a.Screen, a.fly.moving, a.Store.Search.Album.Status)
+			}
+			settledImg := captureFrameForPixelCheck(t, tt)
 			a.FlatBackdrop = true
 			a.Sync()
-
-			if tc.checkBackdrop {
-				bBefore := int(beforeImg.RGBAAt(520, 90).G)
-				bFrame1 := int(frame1Img.RGBAAt(520, 90).G)
-				bMid := int(midImg.RGBAAt(520, 90).G)
-				bSettled := int(settledImg.RGBAAt(520, 90).G)
-				total := bBefore - bSettled
-				if total < 10 {
-					t.Fatalf("backdrop did not visibly tint hero: before=%d settled=%d", bBefore, bSettled)
-				}
-				if bBefore-bFrame1 > total/3 {
-					t.Errorf("backdrop snapped on mid-flight SearchReady frame 1: before=%d frame1=%d settled=%d", bBefore, bFrame1, bSettled)
-				}
-				if bMid <= bSettled+2 || bMid >= bBefore-2 {
-					t.Errorf("backdrop not mid-fade at +96ms: before=%d mid=%d settled=%d", bBefore, bMid, bSettled)
-				}
-			}
 
 			regions := map[string]ui.Rect{}
 			if r, ok := tt.Find(tc.newTag); !ok {
@@ -386,15 +380,35 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 					}
 				}
 			}
-			for name, r := range regions {
-				if regionDiffPixels(t, frame1Img, midImg, r) == 0 {
-					t.Errorf("%s did not begin fading in by +96ms mid-flight", name)
+			t.Run("pixels", func(t *testing.T) {
+				skipHeadlessPixelProbe(t)
+				if tc.checkBackdrop {
+					bBefore := int(beforeImg.RGBAAt(520, 90).G)
+					bFrame1 := int(frame1Img.RGBAAt(520, 90).G)
+					bMid := int(midImg.RGBAAt(520, 90).G)
+					bSettled := int(settledImg.RGBAAt(520, 90).G)
+					total := bBefore - bSettled
+					if total < 10 {
+						t.Fatalf("backdrop did not visibly tint hero: before=%d settled=%d", bBefore, bSettled)
+					}
+					if bBefore-bFrame1 > total/3 {
+						t.Errorf("backdrop snapped on mid-flight SearchReady frame 1: before=%d frame1=%d settled=%d", bBefore, bFrame1, bSettled)
+					}
+					if bMid <= bSettled+2 || bMid >= bBefore-2 {
+						t.Errorf("backdrop not mid-fade at +96ms: before=%d mid=%d settled=%d", bBefore, bMid, bSettled)
+					}
 				}
-				if regionDiffPixels(t, midImg, settledImg, r) == 0 {
-					t.Errorf("%s snapped immediately instead of continuing to fade after +96ms", name)
-				}
-			}
 
+				for name, r := range regions {
+					if regionDiffPixels(t, frame1Img, midImg, r) == 0 {
+						t.Errorf("%s did not begin fading in by +96ms mid-flight", name)
+					}
+					if regionDiffPixels(t, midImg, settledImg, r) == 0 {
+						t.Errorf("%s snapped immediately instead of continuing to fade after +96ms", name)
+					}
+				}
+
+			})
 			// Round-trip Back must settle cleanly with zero lingering album texts.
 			a.Back()
 			tt.Frame()

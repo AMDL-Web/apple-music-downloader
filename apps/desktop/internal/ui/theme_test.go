@@ -301,8 +301,7 @@ func TestLightDarkSlotsStayBoundedAcrossFlightsAndThemeSwitches(t *testing.T) {
 }
 
 // TestScrollbarFadeDoesNotCallSetTheme verifies that overlay scrollbar fade-out
-// updates only scroll containers via Element.ScrollbarStyle without re-invoking
-// window-wide SetTheme or waking darkMemo.
+// updates scroll containers without replacing the window theme or changing dark mode.
 func TestScrollbarFadeDoesNotCallSetTheme(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -319,11 +318,24 @@ func TestScrollbarFadeDoesNotCallSetTheme(t *testing.T) {
 	run(func() bool { return !a.Store.Server.Read.IsZero() && a.Store.Config.Values != nil })
 	settleTester(tt)
 
-	appliedBefore := a.appliedThemes[a.uiCtx()]
-	darkRuns := 0
-	dm := a.darkMemos[a.uiCtx()]
+	ctx := a.uiCtx()
+	appliedBefore := a.appliedThemes[ctx]
+	// Recompiling an identical palette replaces the window theme even when
+	// the cache and dark-mode value are unchanged.
+	before := ctx.Theme()
+	dm := a.darkMemos[ctx]
 	if dm == nil {
 		t.Fatal("darkMemo not registered on View context")
+	}
+	darkBefore := dm.Peek()
+	checkTheme := func() {
+		t.Helper()
+		if ctx.Theme() != before {
+			t.Fatal("scrolling reapplied the window theme")
+		}
+		if dm.Peek() != darkBefore {
+			t.Fatal("darkMemo flipped during scrolling")
+		}
 	}
 	// Trigger scroll and advance through hold + full 250ms fade-out.
 	tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 80)
@@ -331,22 +343,17 @@ func TestScrollbarFadeDoesNotCallSetTheme(t *testing.T) {
 	if a.sig.scrollAlpha.Peek() <= 0 {
 		t.Errorf("expected scrollAlpha > 0 during scroll hold, got %.2f", a.sig.scrollAlpha.Peek())
 	}
-	darkBefore := dm.Peek()
+	checkTheme()
 	for range 25 {
 		tt.Advance(50 * time.Millisecond)
 		tt.Frame()
-		if dm.Peek() != darkBefore {
-			darkRuns++
-		}
+		checkTheme()
 	}
 	if a.sig.scrollAlpha.Peek() != 0 {
 		t.Errorf("expected scrollAlpha to fade back to 0, got %.2f", a.sig.scrollAlpha.Peek())
 	}
-	if a.appliedThemes[a.uiCtx()] != appliedBefore {
-		t.Errorf("scrollbar fade mutated appliedThemes: before=%+v after=%+v", appliedBefore, a.appliedThemes[a.uiCtx()])
-	}
-	if darkRuns != 0 {
-		t.Errorf("darkMemo flipped %d times during scrollbar fade", darkRuns)
+	if a.appliedThemes[ctx] != appliedBefore {
+		t.Errorf("scrollbar fade mutated appliedThemes: before=%+v after=%+v", appliedBefore, a.appliedThemes[ctx])
 	}
 }
 

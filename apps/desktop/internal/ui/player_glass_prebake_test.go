@@ -118,9 +118,11 @@ func TestCoverIconShadowPrebakesOncePerKeyAndFallsBackOnCPU(t *testing.T) {
 	if p.iconShadowBakes != 1 {
 		t.Fatalf("expected 1 shadow bake, got %d", p.iconShadowBakes)
 	}
-	if got := darkPixels(testImage(t, tt)); got < 120 {
-		t.Fatalf("expected diffused soft shadow pixels over white ground, got %d", got)
-	}
+	t.Run("shadow-pixels", func(t *testing.T) {
+		if got := darkPixels(testImage(t, tt)); got < 120 {
+			t.Fatalf("expected diffused soft shadow pixels over white ground, got %d", got)
+		}
+	})
 	// Steady frame reuses cached shadow canvas.
 	tt.Frame()
 	if p.iconShadowBakes != 1 {
@@ -154,6 +156,11 @@ func TestCoverIconShadowPrebakesOncePerKeyAndFallsBackOnCPU(t *testing.T) {
 	if cpuP.iconShadowBakes != 0 {
 		t.Fatalf("expected 0 shadow bakes on unaccelerated CPU painter, got %d", cpuP.iconShadowBakes)
 	}
+	t.Run("fallback-pixels", func(t *testing.T) {
+		if got := darkPixels(testImage(t, cpuTT)); got < 100 {
+			t.Fatalf("missing CPU fallback shadow on white ground: %d dark pixels", got)
+		}
+	})
 }
 
 func TestSpatialPromptBlurBakesOnceAcrossMixAndReuses(t *testing.T) {

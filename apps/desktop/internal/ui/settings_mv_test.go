@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
@@ -204,9 +205,18 @@ func TestMusicVideoSettingsRenderAndLocaleSingleLine(t *testing.T) {
 			for range 6 {
 				tt.Frame()
 			}
-			if _, ok := tt.Find(locales.FieldMVQualityLabel()); !ok {
-				t.Fatalf("locale %s: missing Max resolution label", tag)
+			checkLabels := func() {
+				labels := []string{locales.FieldMVQualityLabel(), locales.FieldMVCodecLabel(), locales.FieldMVRangeLabel(), locales.FieldMVAudioLabel()}
+				t.Helper()
+				for _, label := range labels {
+					r, ok := tt.Find(label)
+					one := a.uiCtx().ShapeText(label, style.Of(style.FontSize(13), style.FontWeight(600), style.SingleLine(true)), 0).Height
+					if !ok || one <= 0 || r.W <= 0 || r.H <= 0 || r.H > one*1.45 {
+						t.Errorf("%s: %q bounds=%v, want one line (height %.1f)", tag, label, r, one)
+					}
+				}
 			}
+			checkLabels()
 			if _, ok := tt.Find(locales.FieldOptMV2160p()); !ok {
 				t.Fatalf("locale %s: expected 4K resolution displayed while SL3000 key is active", tag)
 			}
@@ -227,9 +237,7 @@ func TestMusicVideoSettingsRenderAndLocaleSingleLine(t *testing.T) {
 			if _, ok := tt.Find(locales.FieldOptMVHEVC()); !ok {
 				t.Fatalf("locale %s: expected codec control to keep HEVC via built-in FairPlay", tag)
 			}
-			if _, ok := tt.Find(locales.FieldMVRangeLabel()); !ok {
-				t.Fatalf("locale %s: expected Dynamic Range child to remain visible under HEVC", tag)
-			}
+			checkLabels()
 			// Switching codec to H.264 collapses Dynamic Range even without keys.
 			a.Store.Config.Values["download"].(map[string]any)["music_video_codec"] = "h264"
 			a.Sync()

@@ -9,6 +9,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -204,6 +205,7 @@ func TestStatusBoardTilesOpenTheirSections(t *testing.T) {
 	sv.Accounts = []client.Account{{ID: "a1", Name: "someone@example.com", Region: "cn", Default: true, Enabled: true, State: client.AccountActive}}
 	sv.Errors = &store.ErrorLogs{Times: []time.Time{time.Now().Add(-2 * time.Hour)}, Last: "wrapper: connection refused"}
 	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
 	for _, want := range []string{"All good", "01339f0", "of 3 busy", "Storage & files", "1.62", "TB free", "Signed in", "someone@example.com", "Last: wrapper: connection refused"} {
 		if !tt.HasText(want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
@@ -214,11 +216,28 @@ func TestStatusBoardTilesOpenTheirSections(t *testing.T) {
 	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "System"); n > 1 {
 		t.Errorf("the System screen is Settings' status board now: %q", tt.Texts())
 	}
-	if err := tt.Click("Account"); err != nil {
-		t.Fatal(err)
-	}
-	if a.set.page != "account" {
-		t.Errorf("the Account tile opened %q: %q", a.set.page, tt.Texts())
+	// The same labels also appear on the navigation buttons. Only the
+	// headings inside the tiles should dispatch these clicks.
+	for _, tile := range []struct{ label, section string }{
+		{locales.SettingsNavServer(), "server"},
+		{locales.SettingsNavAccount(), "account"},
+		{locales.SettingsNavQuality(), "quality"},
+		{locales.SettingsNavFiles(), "files"},
+		{locales.SettingsNavJobs(), "jobs"},
+		{locales.SettingsNavLibrarySync(), "library_sync"},
+		{locales.SettingsNavHooks(), "hooks"},
+		{locales.SettingsNavLogging(), "logging"},
+	} {
+		a.GoSettings("")
+		tt.Frame()
+		heading, ok := tt.AccessByRole(ui.RoleHeading, tile.label)
+		if !ok || heading.Offscreen || heading.Bounds.W <= 0 {
+			t.Fatalf("no visible %q tile heading", tile.label)
+		}
+		tt.ClickAt(heading.Bounds.Center())
+		if a.set.page != tile.section {
+			t.Errorf("the %q tile opened %q, want %q", tile.label, a.set.page, tile.section)
+		}
 	}
 }
 

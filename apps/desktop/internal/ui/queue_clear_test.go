@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"image"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -228,10 +230,29 @@ func TestQueueCompletionHandoffNoHeroFlashOrYoyoBounce(t *testing.T) {
 	if !ok {
 		t.Fatal("missing Queue toolbar before finish")
 	}
-	earlierRow0, ok := tt.Find("Earlier Album")
-	if !ok {
-		t.Fatal("missing Earlier Album row before finish")
+	// The recent wall repeats the same album name above the toolbar.
+	earlierRow := func() ui.Rect {
+		t.Helper()
+		for _, src := range a.fly.sources {
+			if src.part == partCover && src.from == a.recordFrom(oldRec.Ref) && src.el.Valid() {
+				if r := src.el.Bounds(); r.W > 0 && r.H > 0 {
+					return r
+				}
+			}
+		}
+		t.Fatal("missing Earlier Album queue row")
+		return ui.Rect{}
 	}
+	checkHero := func(want domain.Job) {
+		t.Helper()
+		b, ok := tt.AccessByRole(ui.RoleButton, locales.TileOpenItem(want.Title))
+		if !ok || b.Offscreen || b.Bounds.W <= 0 || b.Bounds.H <= 0 || !a.queueHeroCoverEl.Valid() || b.Bounds != a.queueHeroCoverEl.Bounds() {
+			t.Fatalf("expected hero cover for %q, got %v (found=%v)", want.Title, b.Bounds, ok)
+		}
+	}
+	checkHero(runJob)
+	heldCover := a.queueHeroCoverEl
+	earlierRow0 := earlierRow()
 
 	// Step 1: Running job completes 16ms before the queued job is marked running.
 	finAt := now.Add(2 * time.Second)
@@ -253,13 +274,17 @@ func TestQueueCompletionHandoffNoHeroFlashOrYoyoBounce(t *testing.T) {
 	tt.Advance(16 * time.Millisecond)
 
 	// During the 16ms handoff gap, latestHero must NOT flash and toolbar Y must not shift.
-	if a.effectiveNowJob() == nil {
-		t.Fatal("expected effectiveNowJob handoff hold during 16ms queued promotion gap")
+	if j := a.effectiveNowJob(); j == nil || j.ID != runJob.ID {
+		t.Fatal("expected running album to hold during queued promotion gap")
+	}
+	checkHero(runJob)
+	if a.queueHeroCoverEl != heldCover {
+		t.Fatal("running cover was replaced during the promotion gap")
 	}
 	if barGap, ok := tt.Find(locales.QueueTabAll()); !ok || math.Abs(float64(barGap.Y-bar0.Y)) > 0.5 {
 		t.Fatalf("toolbar Y jumped during handoff gap: before=%.1f gap=%.1f", bar0.Y, barGap.Y)
 	}
-	if rGap, ok := tt.Find("Earlier Album"); ok && rGap.Y > earlierRow0.Y+8 {
+	if rGap := earlierRow(); rGap.Y > earlierRow0.Y+8 {
 		t.Fatalf("Earlier Album dropped down on completion (yoyo bounce): before=%.1f gap=%.1f", earlierRow0.Y, rGap.Y)
 	}
 
@@ -281,10 +306,14 @@ func TestQueueCompletionHandoffNoHeroFlashOrYoyoBounce(t *testing.T) {
 		if bar, ok := tt.Find(locales.QueueTabAll()); !ok || math.Abs(float64(bar.Y-bar0.Y)) > 0.5 {
 			t.Fatalf("frame %d: toolbar Y drifted: before=%.1f now=%.1f", i, bar0.Y, bar.Y)
 		}
-		if r, ok := tt.Find("Earlier Album"); ok && r.Y > earlierRow0.Y+8 {
+		if r := earlierRow(); r.Y > earlierRow0.Y+8 {
 			t.Fatalf("frame %d: Earlier Album dropped down (yoyo bounce): before=%.1f now=%.1f", i, earlierRow0.Y, r.Y)
 		}
 	}
+	if j := a.effectiveNowJob(); j == nil || j.ID != queuedJob.ID {
+		t.Fatal("queued job did not take over")
+	}
+	checkHero(queuedJob)
 
 	// Step 3: Last running job completes -> latestHero must keep exact same toolbar Y (0px shift).
 	finAt2 := finAt.Add(time.Second)
@@ -309,6 +338,10 @@ func TestQueueCompletionHandoffNoHeroFlashOrYoyoBounce(t *testing.T) {
 			t.Fatalf("after last finish frame %d: toolbar Y drifted: before=%.1f now=%.1f", i, bar0.Y, bar.Y)
 		}
 	}
+	if a.effectiveNowJob() != nil || !tt.HasText(strings.ToUpper(latestKicker(a.Store.Job(qDone.ID)))) {
+		t.Fatal("queue did not switch to the latest completed download")
+	}
+	checkHero(qDone)
 }
 
 // The queue feather can span just a few levels on a muted cover. Even where
@@ -469,6 +502,7 @@ func TestHomeToEmptyQueueHasNoTopBarBackdropSeam(t *testing.T) {
 			a.FlatBackdrop = false
 			a.Screen = ScreenHome
 			a.Store.Loaded = true
+			a.Store.SeedQueue(nil)
 			a.Store.SetOmniText("mygo")
 			a.Store.WantSearch("mygo")
 			a.Store.Search.Status = store.SearchReady
@@ -488,26 +522,38 @@ func TestHomeToEmptyQueueHasNoTopBarBackdropSeam(t *testing.T) {
 				tt.Advance(20 * time.Millisecond)
 			}
 
+			if a.Screen != ScreenHome || !tt.HasText("Album One") {
+				t.Fatal("expected home search results before leaving")
+			}
 			a.Go(ScreenQueue)
 			a.Sync()
 
 			// Sample across the 52-DIP titleBar -> empty queue-stage boundary
 			// throughout the backdrop fade-out. Adjacent vertical pixels must
 			// follow the smooth Gaussian disc without a hard horizontal step.
-			for frame := range 25 {
+			var frames [25]*image.RGBA
+			for frame := range frames {
 				tt.Advance(16 * time.Millisecond)
-				img := testImage(t, tt)
-				for _, x := range []int{400, 620} {
-					above := img.RGBAAt(x, 49)
-					below := img.RGBAAt(x, 55)
-					step := max(absInt(int(above.R)-int(below.R)),
-						max(absInt(int(above.G)-int(below.G)), absInt(int(above.B)-int(below.B))))
-					if step > 3 {
-						t.Fatalf("frame %d (%s) at x=%d: sharp horizontal seam across titleBar/queue-stage boundary (y=49 rgb=%d,%d,%d vs y=55 rgb=%d,%d,%d, step=%d)",
-							frame, tc.name, x, above.R, above.G, above.B, below.R, below.G, below.B, step)
+				if a.Screen != ScreenQueue || !tt.HasText(locales.StateNothingDownloading()) {
+					t.Fatalf("frame %d: expected the empty queue, got %q", frame, tt.Texts())
+				}
+				frames[frame] = captureForPixelCheck(t, tt, image.Rect(400, 49, 621, 56))
+			}
+			t.Run("seam-pixels", func(t *testing.T) {
+				skipHeadlessPixelProbe(t)
+				for frame, img := range frames {
+					for _, x := range []int{400, 620} {
+						above := img.RGBAAt(x, 49)
+						below := img.RGBAAt(x, 55)
+						step := max(absInt(int(above.R)-int(below.R)),
+							max(absInt(int(above.G)-int(below.G)), absInt(int(above.B)-int(below.B))))
+						if step > 3 {
+							t.Fatalf("frame %d (%s) at x=%d: sharp horizontal seam across titleBar/queue-stage boundary (y=49 rgb=%d,%d,%d vs y=55 rgb=%d,%d,%d, step=%d)",
+								frame, tc.name, x, above.R, above.G, above.B, below.R, below.G, below.B, step)
+						}
 					}
 				}
-			}
+			})
 		})
 	}
 }
