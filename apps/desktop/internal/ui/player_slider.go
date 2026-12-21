@@ -147,7 +147,7 @@ func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 				p.Send("volume", v)
 			}
 		}).Label(label).Style(s.TextColor(color),
-			s.When(func() bool { return full && narrowPlayer(winSize.Get()) }, s.Width(36), s.Height(36), s.Radius(18)),
+			s.When(func() bool { return full && narrowPlayer(winSize.Get()) }, s.Width(36), s.Height(36), s.Radius(radiusFull)),
 		).Children(func() { p.volumeIcon(17) })
 		volume, _, _ = p.playerSlider(control)
 	})
