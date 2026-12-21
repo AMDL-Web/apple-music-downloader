@@ -347,7 +347,7 @@ func (a *App) heroCoverBackdropShadow(host ui.Rect, forGrow bool) widgets.Backdr
 // height would cut across.
 func (a *App) screenBackdrop(k *Tokens, s Screen) widgets.Backdrop {
 	b := paletteBackdrop(k, a.screenPalette(s), s == ScreenHome)
-	if s == ScreenQueue {
+	if s == ScreenQueue || (s == ScreenAlbum && a.isPhone()) {
 		b.Height = backdropReach
 	}
 	return b
@@ -750,6 +750,9 @@ func (a *App) buildQueueListItems(tab store.Tab) []queueListItem {
 	if failedMore {
 		items = append(items, queueListItem{part: partMore, key: "more"})
 	}
+	if a.isPhone() {
+		items = append(items, queueListItem{part: partBottomPad, key: "bottom-pad"})
+	}
 	return items
 }
 
@@ -971,6 +974,7 @@ type queueHeroKey struct {
 	kind    string
 	id      string
 	compact bool
+	phone   bool
 }
 
 // queueScreen is the main screen: the album downloading now, or else the
@@ -1004,7 +1008,7 @@ func (a *App) queueScreen(_ bool) {
 	isCompact := func() bool {
 		w := winSize.Get().Width
 		target := float32(0)
-		if a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup {
+		if a.sidebarPushOpen() {
 			target = sidebarWidth
 		}
 		return w-target < compactContent
@@ -1119,11 +1123,12 @@ func (a *App) queueScreen(_ bool) {
 			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.revNowHandoff.Get()
 			hc := a.heroCompact()
+			ph := a.isPhone()
 			if j := a.effectiveNowJob(); j != nil {
-				return queueHeroKey{kind: "now", id: j.ID, compact: hc}
+				return queueHeroKey{kind: "now", id: j.ID, compact: hc, phone: ph}
 			}
 			if f := s.Finished(); len(f) > 0 {
-				return queueHeroKey{kind: "latest", id: f[0].ID, compact: hc}
+				return queueHeroKey{kind: "latest", id: f[0].ID, compact: hc, phone: ph}
 			}
 			return queueHeroKey{}
 		}
@@ -1259,79 +1264,100 @@ func (a *App) queueScreen(_ bool) {
 						})
 					})
 
-					top := ui.Row().Key("queue-toolbar").Style(
-						style.Padding(14, 18, 10, 18), style.Gap(12), style.Align(style.Center),
-					)
+					top := ui.Column().Key("queue-toolbar").Style(style.Width(style.Fill))
 					// The list's top, which the album page's lower panel flies from.
 					a.inScreen(ScreenQueue, func() { a.flyEdge(top) })
 					a.flyQueueToolbar(top)
+					tabLabels := []func() string{
+						func() string { return locales.QueueTabAll() },
+						func() string {
+							_ = a.sig.revJobStatus.Get()
+							return locales.QueueTabActive(fmt.Sprint(s.QueueCount(store.TabActive)))
+						},
+						func() string {
+							_ = a.sig.revQueue.Get()
+							return locales.QueueTabDone(fmt.Sprint(s.QueueCount(store.TabDone)))
+						},
+						func() string {
+							_ = a.sig.revQueue.Get()
+							return locales.QueueTabFailed(fmt.Sprint(s.QueueCount(store.TabFailed)))
+						},
+					}
+					tabRooms := []func() string{
+						nil,
+						func() string {
+							_ = a.sig.revJobStatus.Get()
+							return locales.QueueTabActive(queueTabRoom(s.QueueCount(store.TabActive)))
+						},
+						func() string {
+							_ = a.sig.revQueue.Get()
+							return locales.QueueTabDone(queueTabRoom(s.QueueCount(store.TabDone)))
+						},
+						func() string {
+							_ = a.sig.revQueue.Get()
+							return locales.QueueTabFailed(queueTabRoom(s.QueueCount(store.TabFailed)))
+						},
+					}
+					tabColors := func(idx int) style.Color {
+						if idx == int(store.TabFailed) {
+							_ = a.sig.revQueue.Get()
+							if s.QueueCount(store.TabFailed) > 0 {
+								return adaptiveInk.Bad
+							}
+						}
+						return style.Color{}
+					}
 					top.Children(func() {
-						display(locales.NavQueue(), 22).Style(style.SingleLine(true))
-						segmentedRoomFn("tabs", a.sig.tab,
-							[]func() string{
-								func() string { return locales.QueueTabAll() },
-								func() string {
-									_ = a.sig.revJobStatus.Get()
-									return locales.QueueTabActive(fmt.Sprint(s.QueueCount(store.TabActive)))
-								},
-								func() string {
-									_ = a.sig.revQueue.Get()
-									return locales.QueueTabDone(fmt.Sprint(s.QueueCount(store.TabDone)))
-								},
-								func() string {
-									_ = a.sig.revQueue.Get()
-									return locales.QueueTabFailed(fmt.Sprint(s.QueueCount(store.TabFailed)))
-								},
-							},
-							[]func() string{
-								nil,
-								func() string {
-									_ = a.sig.revJobStatus.Get()
-									return locales.QueueTabActive(queueTabRoom(s.QueueCount(store.TabActive)))
-								},
-								func() string {
-									_ = a.sig.revQueue.Get()
-									return locales.QueueTabDone(queueTabRoom(s.QueueCount(store.TabDone)))
-								},
-								func() string {
-									_ = a.sig.revQueue.Get()
-									return locales.QueueTabFailed(queueTabRoom(s.QueueCount(store.TabFailed)))
-								},
-							},
-							func(idx int) style.Color {
-								if idx == int(store.TabFailed) {
-									_ = a.sig.revQueue.Get()
-									if s.QueueCount(store.TabFailed) > 0 {
-										return adaptiveInk.Bad
-									}
-								}
-								return style.Color{}
-							},
-						)
-						ui.Spacer()
-						// As tall as a button whatever it holds, so Done's Download missing
-						// moves nothing.
-						ui.Row().Style(style.Height(30), style.Gap(10), style.Align(style.Center), style.MinWidth(0), style.Shrink(1)).Children(func() {
-							ui.Show(func() bool {
-								return store.Tab(a.sig.tab.Get()) == store.TabDone
-							}, func() {
-								a.missingBar()
-							}, func() {
-								ui.Show(func() bool {
-									_ = a.sig.revJobStatus.Get()
-									_ = a.sig.revQueue.Get()
-									_ = a.sig.revRecords.Get()
-									if isCompact() {
-										return false
-									}
-									tab := store.Tab(a.sig.tab.Get())
-									snap := a.queueTabSnapshot(tab, false)
-									return len(snap.running)+len(snap.queued) == 0 && len(snap.rows) > 0
-								}, func() {
-									ui.Text(locales.QueueNewestFirst()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+						ui.DynamicOn(a.isPhone, func(phone bool) {
+							if phone {
+								ui.Column().Style(style.Width(style.Fill), style.Padding(16, 16, 10, 16), style.Gap(12)).Children(func() {
+									ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+										display(locales.NavQueue(), 22).Style(style.SingleLine(true))
+										ui.Spacer()
+										ui.Row().Style(style.Height(32), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+											ui.Show(func() bool {
+												return store.Tab(a.sig.tab.Get()) == store.TabDone
+											}, func() {
+												a.missingBar()
+											})
+											a.clearMenuButton(isCompact)
+										})
+									})
+									scrollXStrip("queue-tabs-scroll", func() {
+										a.queuePhoneTabs("tabs", a.sig.tab, tabLabels, tabColors)
+									}).Style(style.Width(style.Fill))
+								})
+								return
+							}
+							ui.Row().Style(style.Padding(14, 18, 10, 18), style.Gap(12), style.Align(style.Center)).Children(func() {
+								display(locales.NavQueue(), 22).Style(style.SingleLine(true))
+								segmentedRoomFn("tabs", a.sig.tab, tabLabels, tabRooms, tabColors)
+								ui.Spacer()
+								// As tall as a button whatever it holds, so Done's Download missing
+								// moves nothing.
+								ui.Row().Style(style.Height(30), style.Gap(10), style.Align(style.Center), style.MinWidth(0), style.Shrink(1)).Children(func() {
+									ui.Show(func() bool {
+										return store.Tab(a.sig.tab.Get()) == store.TabDone
+									}, func() {
+										a.missingBar()
+									}, func() {
+										ui.Show(func() bool {
+											_ = a.sig.revJobStatus.Get()
+											_ = a.sig.revQueue.Get()
+											_ = a.sig.revRecords.Get()
+											if isCompact() {
+												return false
+											}
+											tab := store.Tab(a.sig.tab.Get())
+											snap := a.queueTabSnapshot(tab, false)
+											return len(snap.running)+len(snap.queued) == 0 && len(snap.rows) > 0
+										}, func() {
+											ui.Text(locales.QueueNewestFirst()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+										})
+									})
+									a.clearMenuButton(isCompact)
 								})
 							})
-							a.clearMenuButton(isCompact)
 						})
 					})
 				})
@@ -1499,6 +1525,7 @@ const (
 	partEarlier
 	partRow
 	partMore
+	partBottomPad
 )
 
 type queueListItem struct {
@@ -1731,13 +1758,21 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 				a.failedAdds()
 			case partEarlier:
 				applyGlideRowEnter(lr)
-				ui.Row().Style(style.Padding(18, 18, 6, 18), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Dynamic(func() style.Attr {
+					padX := float32(18)
+					if a.isPhone() {
+						padX = 16
+					}
+					return style.Padding(18, padX, 6, padX)
+				}), style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Text(locales.QueueEarlier()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(adaptiveInk.Muted))
 					ui.Spacer()
 					ui.Show(func() bool { return !compact() }, func() {
 						ui.Text(locales.QueueNewestFirst()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
 					})
 				})
+			case partBottomPad:
+				ui.Box().Key("bottom-pad").Style(style.Height(func() style.Length { return style.Px(a.pageBottomInset() + 16) }))
 			}
 		}).EstimatedRowHeight(72)
 		if a.PageMotion {
@@ -1860,7 +1895,19 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 	})
 	c := ui.Current()
 	row := ui.Row().Key(a.rowKey(jobID)).Style(
-		stQueueRow,
+		style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Of(
+					style.Height(queueRowPhone),
+					style.Padding(10, 16),
+					style.Gap(12),
+					style.Align(style.Center),
+					style.BorderColor(adaptiveInk.Line),
+					style.BorderWidth(0, 0, 1, 0),
+				)
+			}
+			return stQueueRow
+		}),
 		style.Shadow(func() []style.BoxShadow {
 			_ = a.sig.revJobStatus.Get()
 			j := curJob()
@@ -1900,80 +1947,152 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 		a.inScreen(ScreenQueue, func() {
 			a.flySourceCover(cover, "row:"+jobID, radiusInner, 1, 0, 0, style.Color{})
 		})
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(func() string {
-				_ = a.sig.revJobStatus.Get()
-				return curJob().Name()
-			}).Style(stRowTitle)
-			a.rowSubFn(func() string {
-				_ = a.sig.revJobStatus.Get()
-				return a.jobSubtitle(curJob())
-			}, func() string {
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revServer.Get()
-				return a.region(curJob().Storefront)
-			})
-		})
-		ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
-			widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
-				_ = a.jobRev(jobID)
-				_ = a.sig.revJobStatus.Get()
-				j := curJob()
-				pal := jobPalette(j, false)
-				al, resolving := a.jobAlbum(j)
-				return widgets.AlbumBar{
-					Album:     al,
-					Completed: adaptiveInk.OK,
-					Skipped:   adaptiveInk.Skip,
-					Failed:    adaptiveInk.Bad,
-					Cancelled: adaptiveInk.Muted,
-					Working:   AccentFor(pal, a.rawTokens(c)),
-					Live:      adaptiveInk.Fg.Alpha(0.32),
-					Track:     adaptiveInk.Track,
-					Resolving: resolving && j.Status == domain.JobRunning,
-					Still:     a.scrolling(),
-				}
-			})
-			countText := ui.NewMemo(func() string {
-				_ = a.jobRev(jobID)
-				_ = a.sig.revJobStatus.Get()
-				return a.jobCount(curJob())
-			})
-			type notePair struct {
-				text string
-				col  style.Color
+		ui.DynamicOn(a.isPhone, func(phone bool) {
+			if phone {
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+					ui.Text(func() string {
+						_ = a.sig.revJobStatus.Get()
+						return curJob().Name()
+					}).Style(stRowTitle)
+					metaLine := func() string {
+						_ = a.jobRev(jobID)
+						_ = a.sig.revJobStatus.Get()
+						j := curJob()
+						parts := []string{j.By()}
+						if cnt := a.jobCount(j); cnt != "" && cnt != "—" {
+							parts = append(parts, cnt)
+						}
+						if note, _ := rowNote(j, a.jobQualityText(j), true); note != "" {
+							parts = append(parts, note)
+						}
+						return strings.Join(parts, " · ")
+					}
+					metaCol := func() style.Color {
+						_ = a.sig.revJobStatus.Get()
+						j := curJob()
+						if _, col := rowNote(j, a.jobQualityText(j), true); j.Status == domain.JobFailed {
+							return col
+						}
+						return adaptiveInk.Muted
+					}
+					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+						ui.DynamicOn(func() string {
+							_ = a.sig.revJobStatus.Get()
+							_ = a.sig.revServer.Get()
+							return a.region(curJob().Storefront)
+						}, func(reg string) {
+							if reg != "" {
+								regionTag(reg)
+							}
+						})
+						ui.Text(metaLine).Style(stRowSub, style.TextColor(metaCol), style.Shrink(1))
+					})
+					ui.Show(func() bool {
+						_ = a.jobRev(jobID)
+						_ = a.sig.revJobStatus.Get()
+						j := curJob()
+						return j.Status == domain.JobRunning || j.Status == domain.JobQueued || j.Status == domain.JobFailed
+					}, func() {
+						widgets.ShowAlbumBar("bar-mobile", func() widgets.AlbumBar {
+							_ = a.jobRev(jobID)
+							_ = a.sig.revJobStatus.Get()
+							j := curJob()
+							pal := jobPalette(j, false)
+							al, resolving := a.jobAlbum(j)
+							return widgets.AlbumBar{
+								Album:     al,
+								Completed: adaptiveInk.OK,
+								Skipped:   adaptiveInk.Skip,
+								Failed:    adaptiveInk.Bad,
+								Cancelled: adaptiveInk.Muted,
+								Working:   AccentFor(pal, a.rawTokens(c)),
+								Live:      adaptiveInk.Fg.Alpha(0.32),
+								Track:     adaptiveInk.Track,
+								Resolving: resolving && j.Status == domain.JobRunning,
+								Still:     a.scrolling(),
+								Height:    3,
+							}
+						})
+					})
+				})
+				moreIconButton("more", menu).Style(style.Width(40), style.Height(40)).Label(a.moreActionsLabel())
+				return
 			}
-			noteMemo := ui.NewMemo(func() notePair {
-				_ = a.sig.revJobStatus.Get()
-				j := curJob()
-				note, col := rowNote(j, a.jobQualityText(j), compact())
-				return notePair{text: note, col: col}
-			})
-			ui.Row().Children(func() {
-				monoFn(countText.Get, 11).Style(style.TextColor(adaptiveInk.Muted))
-				ui.Spacer()
-				metaTextFn(func() string {
-					return noteMemo.Get().text
-				}, 11).Style(style.TextColor(func() style.Color {
-					return noteMemo.Get().col
-				}), style.Ellipsis("…"))
-			})
-		})
-		ui.Show(func() bool { return !compact() }, func() {
-			// The column keeps its width whatever the state; the pill in it
-			// is as wide as its words.
-			ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
-				ui.DynamicOn(func() store.Phase {
-					_ = a.jobRev(jobID)
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(func() string {
 					_ = a.sig.revJobStatus.Get()
-					return curJob().Phase()
-				}, func(_ store.Phase) {
-					statusPill(curJob())
+					return curJob().Name()
+				}).Style(stRowTitle)
+				a.rowSubFn(func() string {
+					_ = a.sig.revJobStatus.Get()
+					return a.jobSubtitle(curJob())
+				}, func() string {
+					_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revServer.Get()
+					return a.region(curJob().Storefront)
 				})
 			})
+			ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
+				widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
+					_ = a.jobRev(jobID)
+					_ = a.sig.revJobStatus.Get()
+					j := curJob()
+					pal := jobPalette(j, false)
+					al, resolving := a.jobAlbum(j)
+					return widgets.AlbumBar{
+						Album:     al,
+						Completed: adaptiveInk.OK,
+						Skipped:   adaptiveInk.Skip,
+						Failed:    adaptiveInk.Bad,
+						Cancelled: adaptiveInk.Muted,
+						Working:   AccentFor(pal, a.rawTokens(c)),
+						Live:      adaptiveInk.Fg.Alpha(0.32),
+						Track:     adaptiveInk.Track,
+						Resolving: resolving && j.Status == domain.JobRunning,
+						Still:     a.scrolling(),
+					}
+				})
+				countText := ui.NewMemo(func() string {
+					_ = a.jobRev(jobID)
+					_ = a.sig.revJobStatus.Get()
+					return a.jobCount(curJob())
+				})
+				type notePair struct {
+					text string
+					col  style.Color
+				}
+				noteMemo := ui.NewMemo(func() notePair {
+					_ = a.sig.revJobStatus.Get()
+					j := curJob()
+					note, col := rowNote(j, a.jobQualityText(j), compact())
+					return notePair{text: note, col: col}
+				})
+				ui.Row().Children(func() {
+					monoFn(countText.Get, 11).Style(style.TextColor(adaptiveInk.Muted))
+					ui.Spacer()
+					metaTextFn(func() string {
+						return noteMemo.Get().text
+					}, 11).Style(style.TextColor(func() style.Color {
+						return noteMemo.Get().col
+					}), style.Ellipsis("…"))
+				})
+			})
+			ui.Show(func() bool { return !compact() }, func() {
+				// The column keeps its width whatever the state; the pill in it
+				// is as wide as its words.
+				ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
+					ui.DynamicOn(func() store.Phase {
+						_ = a.jobRev(jobID)
+						_ = a.sig.revJobStatus.Get()
+						return curJob().Phase()
+					}, func(_ store.Phase) {
+						statusPill(curJob())
+					})
+				})
+			})
+			// PopoverMenu would open only for the secondary button.
+			moreIconButton("more", menu).Label(a.moreActionsLabel())
 		})
-		// PopoverMenu would open only for the secondary button.
-		moreIconButton("more", menu).Label(a.moreActionsLabel())
 	})
 }
 
@@ -2094,7 +2213,7 @@ func (a *App) deleteDialog() {
 		)
 		ui.Text(locales.QueueDeleteTitle(clip(j.Name(), 48))).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
 		ui.Text(locales.QueueDeleteBody()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))
-		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
 			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				a.deleteOpen = false
 				a.deleting = nil
@@ -2136,4 +2255,44 @@ func queueTabRoom(n int) string {
 		return fmt.Sprint(n)
 	}
 	return "00"
+}
+
+// queuePhoneTabs renders the 4 Queue filter tabs with tighter horizontal
+// segment padding so all 4 fit cleanly inside a 360–390 DIP phone header.
+func (a *App) queuePhoneTabs(key string, selected *ui.Signal[int], labels []func() string, colors func(int) style.Color) {
+	parts := ui.SegmentedBase(selected)
+	track := parts.Group.Key(key).Style(
+		style.Height(38), style.Padding(3), style.Gap(2),
+		style.Radius(radiusFull), style.Background(adaptiveInk.Wash), style.Align(style.Center),
+	)
+	segs := make([]ui.Element, len(labels))
+	still := segmentSelection(track, selected, segs, labels, segmentSlide)
+	selIdx := ui.NewSelector(selected)
+	track.Children(func() {
+		for i, lFn := range labels {
+			idx := i
+			labelFn := lFn
+			isSel := func() bool { return selIdx.Is(idx) }
+			seg := parts.Segment().Style(
+				style.Height(32), style.Padding(0, 11), style.Radius(radiusFull),
+				style.Align(style.Center), style.Cursor(style.CursorPointer),
+				style.When(func() bool { return isSel() && still() }, style.Background(adaptiveInk.Pill)),
+			)
+			segs[idx] = seg
+			targetInk := func() style.Color {
+				if isSel() && still() {
+					return adaptiveInk.PillInk
+				}
+				if colors != nil {
+					if col := colors(idx); col.A > 0 {
+						return col
+					}
+				}
+				return adaptiveInk.Muted
+			}
+			seg.Children(func() {
+				ui.Text(labelFn).Style(style.FontSize(12.5), style.FontWeight(600), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(targetInk))
+			})
+		}
+	})
 }

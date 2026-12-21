@@ -40,8 +40,10 @@ type Playback struct {
 	current                    *ui.Signal[listening.Track]
 	playing, expanded, present *ui.Signal[bool]
 	pane                       *ui.Signal[playerPane]
+	portraitPane               *ui.Signal[playerPane]
 	lastDeckPane               playerPane
 	origin                     ui.Element
+	origins                    []ui.Element
 	beforeMute                 float64
 	preferredStream            playerstate.StreamSwitch
 	order                      *ui.Signal[[]listening.Track]
@@ -88,7 +90,7 @@ func NewPlayback() *Playback {
 		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playerstate.Details](nil),
 		State:  ui.NewSignalFunc(listening.Status{}, nil),
 		status: ui.NewSignalFunc(listening.Status{}, equalPlaybackStatus), current: ui.NewSignal(listening.Track{}),
-		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), lastDeckPane: lyricsPane,
+		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), portraitPane: ui.NewSignal(closedPane), lastDeckPane: lyricsPane,
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
 		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""), lyricSizeRev: ui.NewSignal(uint64(0)),
@@ -969,6 +971,7 @@ func (a *App) playerNumber(number ui.Element, id string, index int, item string,
 	}
 	canPlay := func() bool { return p.Enabled() && (playable == nil || playable()) }
 	number.Style(s.When(canPlay, s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0))),
+		s.When(func() bool { return canPlay() && a.isTouch() }, s.Opacity(0)),
 		s.When(func() bool { return canPlay() && p.Current().ID == id && p.Current().Entry == entry }, s.Opacity(0)))
 	ui.Show(canPlay, func() { a.playerEntry(id, entry, nil, play) })
 }
@@ -978,7 +981,8 @@ func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func
 	current := func() bool { return p.Current().ID == id && (entry == "" || p.Current().Entry == entry) }
 	playing := func() bool { return current() && p.playing.Get() }
 	b := ui.ButtonBase().Key("play-"+id).Style(s.Position(s.Absolute), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(current, s.Opacity(1)))
+		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)),
+		s.When(a.isTouch, s.Opacity(.86)), s.When(current, s.Opacity(1)))
 	var hovered *ui.Signal[bool]
 	iconSize := float32(17)
 	if entry != "" {

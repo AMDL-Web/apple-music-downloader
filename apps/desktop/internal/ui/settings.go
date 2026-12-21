@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -233,6 +235,18 @@ var themeNames = []string{"system", "light", "dark"}
 // GoSettings opens Settings at page.
 func (a *App) GoSettings(page string) {
 	a.showSection(page)
+	target := page
+	if target == "status" {
+		if a.isPhoneNow() {
+			target = "status"
+		} else {
+			target = ""
+		}
+	} else if target == "" && a.isPhoneNow() && a.Settings.Mode == "" {
+		target = "connection"
+	}
+	a.mobileSettingsPending = target
+	a.setMobileSettingsSection(target)
 	a.Go(ScreenSettings)
 }
 
@@ -307,6 +321,17 @@ func (a *App) finishSettingsWarm() {
 		return
 	}
 	a.cancelSettingsWarm()
+	if pending := a.mobileSettingsPending; pending != "" {
+		a.mobileSettingsPending = ""
+		a.setMobileSettingsSection(pending)
+		if a.set.pageSig != nil {
+			if pending == "status" {
+				a.set.pageSig.Set("")
+			} else {
+				a.set.pageSig.Set(pending)
+			}
+		}
+	}
 	a.enterScreenNow(ScreenSettings, false)
 }
 
@@ -315,7 +340,12 @@ func (a *App) isUnreachable() bool {
 	return a.Act.StartErr() != "" || s.Client() == nil || s.Conn.Phase == client.Offline
 }
 
+const mobileSettingsPadX float32 = 16
+
 func (a *App) settingsWidth() float32 {
+	if a.isPhone() {
+		return max(0, a.pageWidth()-2*mobileSettingsPadX)
+	}
 	return min(max(a.pageWidth()-settingsNavWidth-2*settingsPad, 320), settingsMaxWidth)
 }
 
@@ -339,23 +369,378 @@ func (a *App) settings() {
 	}
 	width := a.settingsWidth
 	available := ui.NewMemo(a.settingsBackendAvailable)
-	var area, contentEl ui.Element
-	ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
-		a.settingsNavigation(available.Get)
-		area = a.scrollPane("settings", 0, func(sc scrollViewport) {
-			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(settingsPinRoom, settingsPad, settingsBottomRoom, settingsPad)).Children(func() {
-				contentEl = ui.Column().Style(
-					style.Width(func() style.Length { return style.Px(width()) }),
-					style.Gap(settingsSectionGap),
-				)
-				contentEl.Children(func() { a.settingsSections(width, available.Get, sc) })
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		if phone {
+			// Phone uses a 2-level drill-down and bypasses settingsWindow /
+			// followSections completely so nothing gets clipped or staged.
+			f.opening = nil
+			ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+				a.mobileSettings(width, available.Get)
+				a.restartBar(width)
 			})
-		}).Style(style.Grow(1))
-		a.restartBar(width)
+			return
+		}
+		var area, contentEl ui.Element
+		ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
+			a.settingsNavigation(available.Get)
+			area = a.scrollPane("settings", 0, func(sc scrollViewport) {
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(settingsPinRoom, settingsPad, settingsBottomRoom, settingsPad)).Children(func() {
+					contentEl = ui.Column().Style(
+						style.Width(func() style.Length { return style.Px(width()) }),
+						style.Gap(settingsSectionGap),
+					)
+					contentEl.Children(func() { a.settingsSections(width, available.Get, sc) })
+				})
+			}).Style(style.Grow(1))
+			a.restartBar(width)
+		})
+		a.followSections(area, contentEl)
 	})
-	a.followSections(area, contentEl)
 	a.confirmDialog()
 	a.syncGuideDialog()
+}
+
+// findSettingsPage resolves a mobile Settings drill-down key ("status" maps to
+// the desktop Status page id "") and reports its group and host-adjusted label/icon.
+func (a *App) findSettingsPage(sec string) (settingsPage, settingsNavGroup, bool) {
+	id := sec
+	if id == "status" {
+		id = ""
+	}
+	for _, group := range settingsNav {
+		for _, p := range group.pages {
+			if p.id == id && a.showSettingsPage(p) {
+				return a.settingsPageForHost(p), group, true
+			}
+		}
+	}
+	return settingsPage{}, settingsNavGroup{}, false
+}
+
+func (a *App) mobileSettings(width func() float32, available func() bool) {
+	a.watchSettingsPolling()
+	ui.Watch(a.mobileSettingsSection, func(sec, _ string) {
+		if sec == "" {
+			return
+		}
+		if page, _, ok := a.findSettingsPage(sec); ok && a.set.pageSig != nil && a.set.pageSig.Peek() != page.id {
+			a.set.pageSig.Set(page.id)
+		}
+	})
+	ui.DynamicOn(a.mobileSettingsSection, func(sec string) {
+		if sec == "" {
+			a.mobileSettingsIndex(available)
+			return
+		}
+		page, group, ok := a.findSettingsPage(sec)
+		if !ok {
+			a.mobileSettingsIndex(available)
+			return
+		}
+		a.mobileSettingsDetail(sec, page, group.backend, width, available)
+	})
+}
+
+func (a *App) mobileSettingsIndex(available func() bool) {
+	sc := a.scrollArea("settings-mobile-index", 0, func() {
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.Dynamic(func() style.Attr {
+				return style.Padding(12, mobileSettingsPadX, a.pageBottomInset()+24, mobileSettingsPadX)
+			}),
+			style.Gap(14),
+		).Children(func() {
+			display(locales.NavSettings(), 24).Role(ui.RoleHeading).Level(1).Style(style.SingleLine(true))
+			a.mobileSettingsUtilityCard()
+			settingsGroups(available, func(group settingsNavGroup) {
+				var pages []settingsPage
+				for _, p := range group.pages {
+					if a.showSettingsPage(p) {
+						pages = append(pages, a.settingsPageForHost(p))
+					}
+				}
+				if len(pages) == 0 {
+					return
+				}
+				ui.Column().Style(style.Gap(6)).Children(func() {
+					if group.title != nil {
+						ui.Text(group.title()).Role(ui.RoleHeading).Level(2).Style(
+							style.FontSize(11.5), style.FontWeight(600), style.TextColor(adaptiveInk.Muted),
+							style.SingleLine(true), style.Padding(4, 4, 0, 4),
+						)
+					}
+					settingsCard().Style(style.Padding(0), style.Gap(0), style.Overflow(style.Clip)).Children(func() {
+						ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+							for _, p := range pages {
+								a.mobileSettingsNavRow(p)
+							}
+						})
+					})
+				})
+			})
+		})
+	})
+	sc.Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill))
+}
+
+func (a *App) mobileSettingsUtilityCard() {
+	type utilUpdateKey struct {
+		show  bool
+		title string
+		sub   string
+		demo  bool
+	}
+	readUpdate := func() utilUpdateKey {
+		_ = a.sig.revUpdater.Get()
+		if u := a.Updater; u != nil && u.HasPrompt() {
+			title, sub := locales.SidebarUpdateAvailable(), ""
+			if u.State == updater.PhaseReadyToRestart {
+				title = locales.SidebarUpdateReady()
+				sub = locales.SidebarRestartForVersion(u.Installed)
+			} else if u.Available != nil {
+				sub = "v" + u.Available.Version
+			}
+			return utilUpdateKey{show: true, title: title, sub: sub}
+		}
+		if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {
+			if upd := d.AvailableUpdate(); upd != nil && upd.Version != "" {
+				return utilUpdateKey{show: true, title: locales.SidebarUpdateAvailable(), sub: upd.Version, demo: true}
+			}
+		}
+		return utilUpdateKey{}
+	}
+	stateFn := func() serverStatus {
+		_ = a.sig.revConn.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.appRuntime.Get()
+		return a.serverState()
+	}
+
+	settingsCard().Key("settings-mobile-utility").Style(style.Padding(0), style.Gap(0), style.Overflow(style.Clip)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+			// Server connection status row.
+			srv := ui.ButtonBase().Key("mobile-util-server").Label(locales.SidebarConnectionSettings()).Style(
+				style.Width(style.Fill), style.MinHeight(56), style.Padding(10, 14), style.Gap(12),
+				style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+				style.Hover(style.Background(adaptiveInk.Track)),
+				style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+			)
+			srv.OnClick(func() {
+				if slices.ContainsFunc(a.Store.Server.Accounts, func(acc client.Account) bool {
+					return acc.DeviceLimitReached || acc.NeedsLogin
+				}) {
+					a.setMobileSettingsSection("account")
+					return
+				}
+				a.setMobileSettingsSection("connection")
+			})
+			srv.Children(func() {
+				ui.Box().Style(
+					style.Width(34), style.Height(34), style.Radius(radiusInner), style.NoShrink(true),
+					style.Background(func() style.Color { return stateFn().soft }),
+					style.Align(style.Center), style.Justify(style.Center),
+				).Children(func() {
+					ui.Icon(func() *ui.SVG { return stateFn().icon }).Style(
+						style.FontSize(16),
+						style.TextColor(func() style.Color { return stateFn().fg }),
+					)
+				})
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(func() string { return stateFn().host }).Style(
+						style.FontSize(14), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"),
+					)
+					ui.Text(func() string { return stateFn().word }).Style(
+						style.FontSize(12), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…"),
+						style.TextColor(func() style.Color { return stateFn().fg }),
+					)
+				})
+				ui.Icon(icForward).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
+			})
+
+			// Update prompt row when an update is available.
+			ui.Show(func() bool { return readUpdate().show }, func() {
+				ui.DynamicOn(readUpdate, func(uk utilUpdateKey) {
+					if !uk.show {
+						return
+					}
+					upd := ui.ButtonBase().Key("mobile-util-update").Label(uk.title).Style(
+						style.Width(style.Fill), style.MinHeight(52), style.Padding(9, 14), style.Gap(12),
+						style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+						style.Background(adaptiveInk.AccentSoft),
+						style.Hover(style.Background(adaptiveInk.Track)),
+						style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+					)
+					upd.OnClick(func() {
+						if uk.demo {
+							a.setMobileSettingsSection("connection")
+						} else {
+							a.setMobileSettingsSection("updates")
+						}
+					})
+					upd.Children(func() {
+						ui.Box().Style(
+							style.Width(32), style.Height(32), style.Radius(radiusInner), style.NoShrink(true),
+							style.Background(adaptiveInk.Accent), style.Align(style.Center), style.Justify(style.Center),
+						).Children(func() {
+							ui.Icon(icDown).Style(style.FontSize(15), style.TextColor(adaptiveInk.AccentInk))
+						})
+						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(uk.title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+							if uk.sub != "" {
+								metaText(uk.sub, 11.5).Style(style.TextColor(adaptiveInk.Accent), style.SingleLine(true), style.Ellipsis("…"))
+							}
+						})
+						ui.Icon(icForward).Style(style.FontSize(13), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
+					})
+				})
+			})
+
+			// Browser demo mode row.
+			if a.BrowserDemo != nil {
+				title := locales.SidebarDemoMode()
+				demo := ui.ButtonBase().Key("mobile-util-demo").Label(title).Style(
+					style.Width(style.Fill), style.MinHeight(50), style.Padding(8, 14), style.Gap(12),
+					style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(adaptiveInk.Track)),
+					style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+				)
+				demo.OnClick(func() { a.setMobileSettingsSection("connection") })
+				demo.Children(func() {
+					ui.Box().Style(
+						style.Width(32), style.Height(32), style.Radius(radiusInner), style.NoShrink(true),
+						style.Background(adaptiveInk.AccentSoft), style.Align(style.Center), style.Justify(style.Center),
+					).Children(func() {
+						ui.Icon(icSliders).Style(style.FontSize(15), style.TextColor(adaptiveInk.Accent))
+					})
+					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+						if a.BrowserDemo.Label != "" {
+							ui.Text(a.BrowserDemo.Label).Style(
+								style.FontSize(11.5), style.FontFeatures("tnum"),
+								style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"),
+							)
+						}
+					})
+					ui.Icon(icForward).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
+				})
+			}
+
+			// Classic web console escape hatch in browser console mode.
+			if a.BrowserConsole && a.SwitchToClassicConsole != nil {
+				btn := ui.ButtonBase().Key("mobile-util-classic").Label(locales.SidebarClassicConsole()).Style(
+					style.Width(style.Fill), style.MinHeight(46), style.Padding(0, 14), style.Gap(12),
+					style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(adaptiveInk.Track)),
+					style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+				)
+				btn.OnClick(a.SwitchToClassicConsole)
+				btn.Children(func() {
+					ui.Icon(icBack).Style(style.FontSize(15), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+					ui.Text(locales.SidebarClassicConsole()).Style(
+						style.FontSize(13.5), style.FontWeight(550), style.TextColor(adaptiveInk.Muted),
+						style.Grow(1), style.SingleLine(true), style.Ellipsis("…"),
+					)
+				})
+			}
+		})
+	})
+}
+
+func (a *App) mobileSettingsNavRow(p settingsPage) {
+	target := p.id
+	if target == "" {
+		target = "status"
+	}
+	title := p.label()
+	it := ui.ButtonBase().Key("mobile-nav-"+target).Label(title).Style(
+		style.Width(style.Fill), style.MinHeight(46), style.Padding(0, 14), style.Gap(12),
+		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+		style.Hover(style.Background(adaptiveInk.Track)),
+		style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+	)
+	it.OnClick(func() {
+		a.setMobileSettingsSection(target)
+	})
+	it.Children(func() {
+		ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+		ui.Text(title).Style(
+			style.FontSize(14), style.FontWeight(550), style.TextColor(adaptiveInk.Fg),
+			style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"),
+		)
+		type navMarkKey struct {
+			ic  *ui.SVG
+			col style.Color
+		}
+		ui.DynamicOn(func() navMarkKey {
+			ic, mark := a.navMark(p.id)
+			return navMarkKey{ic: ic, col: mark}
+		}, func(mk navMarkKey) {
+			if mk.ic != nil {
+				ui.Icon(mk.ic).Style(style.FontSize(13), style.TextColor(mk.col), style.NoShrink(true))
+			}
+		})
+		ui.Icon(icForward).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
+	})
+}
+
+func (a *App) mobileSettingsDetail(sec string, page settingsPage, isBackend bool, width func() float32, available func() bool) {
+	var right func()
+	if page.id == "connection" && !a.BrowserConsole && a.BrowserDemo == nil {
+		right = func() {
+			ui.Show(func() bool {
+				_ = a.sig.appRuntime.Get()
+				return a.Settings.Mode != ""
+			}, func() {
+				button(buttonGhost, locales.SettingsSetupChecks(), nil).Style(style.Height(32), style.NoShrink(true)).OnClick(func() {
+					a.OpenSetup(a.Settings.Mode)
+				})
+			})
+		}
+	}
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+		a.mobileHeaderBar("settings-mobile-head", locales.NavSettings(), page.label(), func() {
+			a.setMobileSettingsSection("")
+		}, right)
+		sc := a.scrollArea("settings-mobile-detail-"+sec, 0, func() {
+			ui.Column().Style(
+				style.Width(style.Fill),
+				style.Dynamic(func() style.Attr {
+					return style.Padding(14, mobileSettingsPadX, a.pageBottomInset()+24, mobileSettingsPadX)
+				}),
+				style.Gap(settingsBodyGap),
+			).Children(func() {
+				if isBackend {
+					ui.Show(available, func() {
+						a.renderSettingsPageBody(page.id, width, available)
+					}, a.settingsUnavailable)
+					return
+				}
+				a.renderSettingsPageBody(page.id, width, available)
+			})
+		})
+		sc.Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill))
+	})
+}
+
+func (a *App) renderSettingsPageBody(id string, width func() float32, available func() bool) {
+	switch id {
+	case "":
+		ui.Show(available, func() { a.statusBoard(width) }, a.settingsUnavailable)
+	case "connection":
+		a.connectionSettings()
+	case "appearance":
+		a.appearanceSettings()
+	case "playback":
+		a.playerSettings()
+	case "updates":
+		a.updatesSettings()
+	case "about":
+		a.aboutSettings()
+	case "migrations":
+		a.migrationsSettings()
+	default:
+		a.backendSection(id)
+	}
 }
 
 func (a *App) settingsBackendAvailable() bool {
@@ -467,9 +852,23 @@ func (a *App) restartBar(width func() float32) {
 		_ = a.sig.revServer.Get()
 		return len(cf.PendingRestart) > 0 && !s.AutoRestart && !s.Server.Read.IsZero()
 	}, func() {
-		ui.Row().Key("restart-lane").Style(style.Position(style.Absolute), style.Left(settingsNavWidth), style.Right(0), style.Bottom(restartBarBottom), style.Justify(style.Center)).PassThrough(true).Children(func() {
+		ui.Row().Key("restart-lane").Style(
+			style.Position(style.Absolute),
+			style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(style.Left(mobileSettingsPadX), style.Right(mobileSettingsPadX), style.Bottom(restartBarBottom+a.pageBottomInset()))
+				}
+				return style.Of(style.Left(settingsNavWidth), style.Right(0), style.Bottom(restartBarBottom))
+			}),
+			style.Justify(style.Center),
+		).PassThrough(true).Children(func() {
 			ui.Box().Style(
-				style.Width(func() style.Length { return style.Px(min(width(), restartBarWidth)) }),
+				style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						return style.Of(style.Width(style.Fill), style.MaxWidth(restartBarWidth))
+					}
+					return style.Of(style.Width(style.Px(min(width(), restartBarWidth))))
+				}),
 				style.Height(restartBarHeight),
 			).Children(func() {
 				widgets.ShowSoftShadowStatic(widgets.SoftShadow{
@@ -516,7 +915,7 @@ func (a *App) restartBar(width func() float32) {
 // settingsSections are Settings' sections, one after another in the
 // navigation's order: the status board, the backend's, then the app's. A
 // backend that cannot be read says so once, in place of its sections.
-func (a *App) settingsSections(width func() float32, available func() bool, sc scrollViewport) {
+func (a *App) watchSettingsPolling() {
 	c := ui.Current()
 	s := a.Store
 	hidden := c.WindowHidden()
@@ -589,6 +988,10 @@ func (a *App) settingsSections(width func() float32, available func() bool, sc s
 			})
 		}
 	})
+}
+
+func (a *App) settingsSections(width func() float32, available func() bool, sc scrollViewport) {
+	a.watchSettingsPolling()
 
 	mount := a.settingsSection
 	window := a.openSettingsWindow(sc, available)
@@ -601,24 +1004,7 @@ func (a *App) settingsSections(width func() float32, available func() bool, sc s
 				continue
 			}
 			mount(a.settingsPageForHost(page), func() {
-				switch page.id {
-				case "":
-					ui.Show(available, func() { a.statusBoard(width) }, a.settingsUnavailable)
-				case "connection":
-					a.connectionSettings()
-				case "appearance":
-					a.appearanceSettings()
-				case "playback":
-					a.playerSettings()
-				case "updates":
-					a.updatesSettings()
-				case "about":
-					a.aboutSettings()
-				case "migrations":
-					a.migrationsSettings()
-				default:
-					a.backendSection(page.id)
-				}
+				a.renderSettingsPageBody(page.id, width, available)
 			})
 		}
 	})
@@ -1003,7 +1389,14 @@ const fieldPadX, fieldUnitGap = 10, 6
 // fieldBoxUnit is fieldBox with unit, when there is one, at its right.
 func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, monoFace bool, unit string) (box ui.Element, in *ui.TextInputElement) {
 	box = ui.Row().Style(
-		style.Grow(1), style.Height(32), style.Padding(0, fieldPadX, 0, fieldPadX),
+		style.Grow(1),
+		style.Height(func() style.Length {
+			if phoneLayout() {
+				return style.Px(40)
+			}
+			return style.Px(32)
+		}),
+		style.Padding(0, fieldPadX, 0, fieldPadX),
 		style.Gap(fieldUnitGap), style.Radius(radiusControl), style.Align(style.Center),
 		style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 	)
@@ -1028,7 +1421,14 @@ func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, mono
 // so secrets stay masked by default but can be revealed on demand.
 func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
 	box = ui.Row().Style(
-		style.Grow(1), style.Height(32), style.Padding(0, 4, 0, fieldPadX),
+		style.Grow(1),
+		style.Height(func() style.Length {
+			if phoneLayout() {
+				return style.Px(40)
+			}
+			return style.Px(32)
+		}),
+		style.Padding(0, 4, 0, fieldPadX),
 		style.Gap(4), style.Radius(radiusControl), style.Align(style.Center),
 		style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 	)
@@ -1049,7 +1449,13 @@ func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool]
 				lbl = locales.ActionHide()
 			}
 			ui.ButtonBase().Key(key+"-eye").Label(lbl).Style(
-				style.Width(26), style.Height(26), style.Radius(radiusInner),
+				style.Dynamic(func() style.Attr {
+					if phoneLayout() {
+						return style.Of(style.Width(34), style.Height(34))
+					}
+					return style.Of(style.Width(26), style.Height(26))
+				}),
+				style.Radius(radiusInner),
 				style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
 				style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash)),
 			).OnClick(func() {

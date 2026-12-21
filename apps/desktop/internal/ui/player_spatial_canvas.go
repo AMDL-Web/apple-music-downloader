@@ -819,7 +819,14 @@ func (st *spatialStageState) paint(paint *ui.Painter, r ui.Rect) {
 		}
 		// Keep 3D studio monitors and floating sound objects strictly below the
 		// 60px top glass bar so foreground objects never collide with top pills.
-		stageClip := ui.Rect{X: r.X, Y: r.Y + 64, W: r.W, H: max(0, r.H-64)}
+		topClear, bottomClear := float32(64), float32(0)
+		if r.W < 700 {
+			// nowPlaying applies the platform safe-area padding to the stage
+			// parent, so the canvas rect already excludes those insets here.
+			topClear = 64
+			bottomClear = 56
+		}
+		stageClip := ui.Rect{X: r.X, Y: r.Y + topClear, W: r.W, H: max(0, r.H-topClear-bottomClear)}
 		paint.Clip(stageClip, 0, func() {
 			st.paintEntities(paint, cam, fpv, listener, orient)
 		})

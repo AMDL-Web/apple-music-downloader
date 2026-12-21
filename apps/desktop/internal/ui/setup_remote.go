@@ -40,19 +40,37 @@ func (a *App) setupRemote() {
 	).Children(func() {
 		a.setupAnimatedHeight("setup-remote-clip", func() {
 			ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
-				ui.Row().Style(style.Padding(14, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
+				renderServerInput := func(stacked bool) {
 					in := field("setup-server", f.serverAddrSig, "http://192.168.3.5:18570", true)
 					in.OnChange(func() {
 						f.serverAddr = f.serverAddrSig.Peek()
 						a.Sync()
 					}).OnSubmit(runTest)
-					in.Style(style.Height(36))
-					button(buttonPlain, locales.ActionTestConnection(), nil).Style(style.Height(36)).Disabled(func() bool {
+					if stacked {
+						in.Style(style.Height(36), style.Width(style.Fill))
+					} else {
+						in.Style(style.Height(36))
+					}
+					btn := button(buttonPlain, locales.ActionTestConnection(), nil).Style(style.Height(36)).Disabled(func() bool {
 						_ = a.sig.revSetup.Get()
 						addr := f.serverAddrSig.Get()
 						testing := s.Testing != "" && s.Testing == addr
 						return a.waited(testing, f.serverFrom) || addr == ""
 					}).OnClick(runTest)
+					if stacked {
+						btn.Style(style.Width(style.Fill))
+					}
+				}
+				ui.DynamicOn(a.isPhone, func(phone bool) {
+					if phone {
+						ui.Column().Style(style.Width(style.Fill), style.Padding(14, 16), style.Gap(8)).Children(func() {
+							renderServerInput(true)
+						})
+						return
+					}
+					ui.Row().Style(style.Padding(14, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
+						renderServerInput(false)
+					})
 				})
 				type remoteBodyKey struct {
 					tested  bool

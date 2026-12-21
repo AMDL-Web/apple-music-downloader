@@ -366,12 +366,23 @@ func (a *App) remoteWrapperStatusRow() {
 			innerSize = inner.Size()
 			inner.Children(func() {
 				ui.Row().Key("remote-wrapper-status").Style(
-					style.Padding(12, 0, 12, 0), style.Gap(12), style.Align(style.Center),
+					style.Padding(12, 0, 12, 0), style.Gap(12),
+					style.Dynamic(func() style.Attr {
+						if a.isPhone() {
+							return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Gap(8))
+						}
+						return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
+					}),
 					ui.LiveOpacity(func() float32 {
 						return smoothstep(0.15, 0.80, drawerProg.Get())
 					}),
 				).Children(func() {
-					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+					ui.Column().Style(style.MinWidth(0), style.Gap(4), style.Dynamic(func() style.Attr {
+						if a.isPhone() {
+							return style.Of(style.Grow(0), style.Shrink(0), style.Width(style.Fill))
+						}
+						return style.Of(style.Grow(1), style.Shrink(1))
+					})).Children(func() {
 						ui.DynamicOn(func() rwStatusKey {
 							cur := readStatus()
 							if cur.show {
@@ -764,7 +775,7 @@ func (a *App) storageAdviceCard() {
 				ui.Text(ak.probeErr).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.4), a.revealMotion())
 			}
 			if ak.canMove || ak.canProbe {
-				ui.Row().Style(style.Gap(8), style.Padding(2, 0, 0, 0), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Padding(2, 0, 0, 0), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					if ak.canMove {
 						button(buttonPlain, locales.StorageActionMoveTemp(), nil).Style(style.Height(28)).OnClick(func() {
 							a.confirmMoveTempDir(ak.suggested)
@@ -817,8 +828,18 @@ func (a *App) logExportRow() {
 		}
 	}, func(ek exportKey) {
 		settingsCard().Key("log-export").Children(func() {
-			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
+			ui.Row().Style(style.Gap(12), style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Gap(8))
+				}
+				return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
+			})).Children(func() {
+				ui.Column().Style(style.Gap(3), style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						return style.Of(style.Grow(0), style.Shrink(0), style.Width(style.Fill))
+					}
+					return style.Of(style.Grow(1), style.Shrink(1))
+				})).Children(func() {
 					ui.Text(locales.SettingsExportLogsTitle()).Style(style.FontSize(13), style.FontWeight(600))
 					ui.Text(locales.SettingsExportLogsHelp()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
 				})
@@ -951,8 +972,18 @@ func (a *App) configFile() {
 				a.portableConfigRow()
 				if ck.showReload {
 					ui.Column().Key("config-reload-row").Children(func() {
-						ui.Row().Style(style.Gap(12), style.MinHeight(settingsHelpHeight), style.Align(style.Center)).Children(func() {
-							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+						ui.Row().Style(style.Gap(12), style.MinHeight(settingsHelpHeight), style.Dynamic(func() style.Attr {
+							if a.isPhone() {
+								return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Padding(10, 0), style.Gap(8))
+							}
+							return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
+						})).Children(func() {
+							ui.Column().Style(style.MinWidth(0), style.Gap(3), style.Dynamic(func() style.Attr {
+								if a.isPhone() {
+									return style.Of(style.Grow(0), style.Shrink(0), style.Width(style.Fill))
+								}
+								return style.Of(style.Grow(1), style.Shrink(1))
+							})).Children(func() {
 								ui.Text(locales.SettingsReloadFromFile()).Style(style.FontSize(13), style.FontWeight(600))
 								var sub string
 								switch {
@@ -963,7 +994,12 @@ func (a *App) configFile() {
 								default:
 									sub = locales.SettingsSavedInDB()
 								}
-								ui.Text(sub).Tooltip(sub).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+								ui.Text(sub).Tooltip(sub).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45), style.Dynamic(func() style.Attr {
+									if a.isPhone() {
+										return style.Of(style.SingleLine(false))
+									}
+									return style.Of(style.SingleLine(true), style.Ellipsis("…"))
+								}))
 							})
 							text := locales.ActionReload()
 							if ck.wait {
@@ -1028,15 +1064,36 @@ func (a *App) portableConfigRow() {
 				subColor = adaptiveInk.Bad
 			}
 		}
-		ui.Row().Key("portable-config-row").Style(style.Gap(12), style.MinHeight(settingsHelpHeight), style.Align(style.Center)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+		ui.Row().Key("portable-config-row").Style(style.Gap(12), style.MinHeight(settingsHelpHeight), style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Padding(10, 0), style.Gap(8))
+			}
+			return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
+		})).Children(func() {
+			ui.Column().Style(style.MinWidth(0), style.Gap(3), style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(style.Grow(0), style.Shrink(0), style.Width(style.Fill))
+				}
+				return style.Of(style.Grow(1), style.Shrink(1))
+			})).Children(func() {
 				ui.Text(locales.SettingsPortableConfigTitle()).Style(style.FontSize(13), style.FontWeight(600))
 				ui.Text(sub).Tooltip(sub).Style(
 					style.FontSize(12), style.TextColor(subColor),
-					style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"),
+					style.LineHeight(1.45),
+					style.Dynamic(func() style.Attr {
+						if a.isPhone() {
+							return style.Of(style.SingleLine(false))
+						}
+						return style.Of(style.SingleLine(true), style.Ellipsis("…"))
+					}),
 				)
 			})
-			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true), style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(style.Width(style.Fill))
+				}
+				return style.Of(style.NoShrink(true))
+			})).Children(func() {
 				expLabel := locales.ActionExportConfig()
 				if pk.exportWait {
 					expLabel = locales.ActionExportingConfig()

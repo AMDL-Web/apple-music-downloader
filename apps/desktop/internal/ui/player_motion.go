@@ -115,8 +115,19 @@ func (a *App) deckPane(kind playerPane, split func() float32, content func()) {
 			t := float64(1 - fade.Get())
 			return 4.5*t*t*t + 1.5*math.Sqrt(t)
 		}
+		c := ui.Current()
+		winSize := c.Size()
 		pane := ui.Column().Hidden(hidden).IgnoreInput(off).AccessHidden(off).
-			Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0), s.Justify(s.Center), ui.LiveOpacity(opacity))
+			Style(
+				s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
+				s.Dynamic(func() s.Attr {
+					if kind == queuePane && winSize.Get().Width < 700 {
+						return s.Of(s.Justify(s.Start), s.Padding(8, 0, 0, 0))
+					}
+					return s.Justify(s.Center)
+				}),
+				ui.LiveOpacity(opacity),
+			)
 		if runtime.GOOS != "js" {
 			pane.Blur(blur)
 		}
@@ -233,10 +244,25 @@ func (a *App) deckEdgeFade(root ui.Element, menuOpen func() bool, controls ...ui
 func (a *App) miniCover(size float32) {
 	p := a.Player
 	box := ui.Box().Key("player-origin").Style(s.Width(size), s.Height(size), s.NoShrink(true), s.When(p.present.Get, s.Opacity(0)))
+	// Track mounted mini-player origins in a small stack so breakpoint handoffs
+	// (e.g. mobilePlayerBar <-> playerTitleSlot <-> playerSlot in one frame)
+	// always fall back to the remaining live origin on cleanup.
+	p.origins = append(p.origins, box)
 	p.origin = box
 	ui.OnCleanup(func() {
+		out := p.origins[:0]
+		for _, el := range p.origins {
+			if el != box && el.Valid() {
+				out = append(out, el)
+			}
+		}
+		p.origins = out
 		if p.origin == box {
-			p.origin = ui.Element{}
+			if len(p.origins) > 0 {
+				p.origin = p.origins[len(p.origins)-1]
+			} else {
+				p.origin = ui.Element{}
+			}
 		}
 	})
 	box.Children(func() {

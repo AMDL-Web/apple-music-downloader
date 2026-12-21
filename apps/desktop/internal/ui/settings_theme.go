@@ -613,8 +613,18 @@ func (a *App) themePairingRow() {
 			}
 			cur := ui.NewSignal(ui.Untrack(read))
 			ui.Watch(read, func(v, _ string) { cur.Set(v) })
-			ui.Row().Style(style.Height(settingsRowHeight), style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Text(title).Style(childLabel(), style.Grow(1))
+			ui.Row().Style(style.Gap(8), style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Padding(10, 0), style.MinHeight(settingsRowHeight))
+				}
+				return style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Height(settingsRowHeight))
+			})).Children(func() {
+				ui.Text(title).Style(childLabel(), style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						return style.Of()
+					}
+					return style.Of(style.Grow(1))
+				}))
 				settingsSelect(key, title, settingsChoiceWidth, cur, opts).OnChange(func() {
 					if a.Store == nil {
 						return
@@ -793,8 +803,9 @@ func (a *App) themeStudio(c *ui.Context) {
 								return ""
 							}).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 						})
-						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 							urlIn := field("theme-bg-url", ed.bgURLSig, locales.SettingsThemeImageURLPlaceholder(), true)
+							urlIn.Style(style.MinWidth(120))
 							urlIn.OnChange(func() {
 								bg := ed.ensureBackground()
 								u := strings.TrimSpace(ed.bgURLSig.Peek())
@@ -826,15 +837,33 @@ func (a *App) themeStudio(c *ui.Context) {
 
 				// Wallpaper sliders (Blur, Overlay Dim, Card Opacity).
 				sliderRow := func(key, title string, sig *ui.Signal[float64], lo, hi float64, unit string, apply func(float64)) {
-					ui.Row().Key(key).Style(style.Height(settingsRowHeight), style.Gap(12), style.Align(style.Center)).Children(func() {
-						ui.Text(title).Style(childLabel(), style.Grow(1), style.SingleLine(true))
-						ui.Slider(sig, lo, hi).Label(title).Style(style.Width(260), style.Shrink(1)).OnChange(func() {
-							apply(sig.Peek())
-							notifyDraft()
-						})
+					readout := func() {
 						ui.Text(func() string {
 							return fmt.Sprintf("%.0f%s", math.Round(sig.Get()), unit)
-						}).Style(monoStyle(11.5), style.TextColor(adaptiveInk.Muted), style.Width(42), style.TextAlign(style.End))
+						}).Style(monoStyle(11.5), style.TextColor(adaptiveInk.Muted), style.Width(42), style.TextAlign(style.End), style.NoShrink(true))
+					}
+					ui.DynamicOn(a.isPhone, func(phone bool) {
+						if phone {
+							ui.Column().Key(key).Style(style.Width(style.Fill), style.Padding(10, 0), style.Gap(6)).Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+									ui.Text(title).Style(childLabel(), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+									readout()
+								})
+								ui.Slider(sig, lo, hi).Label(title).Style(style.Width(style.Fill)).OnChange(func() {
+									apply(sig.Peek())
+									notifyDraft()
+								})
+							})
+							return
+						}
+						ui.Row().Key(key).Style(style.Height(settingsRowHeight), style.Gap(12), style.Align(style.Center)).Children(func() {
+							ui.Text(title).Style(childLabel(), style.Grow(1), style.SingleLine(true))
+							ui.Slider(sig, lo, hi).Label(title).Style(style.Width(260), style.Shrink(1)).OnChange(func() {
+								apply(sig.Peek())
+								notifyDraft()
+							})
+							readout()
+						})
 					})
 				}
 				sliderRow("bg-blur", locales.SettingsThemeBlur(), ed.blurSig, 0, 48, " px", func(v float64) {

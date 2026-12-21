@@ -149,7 +149,7 @@ func (a *App) syncGuideDialog() {
 	})
 	a.dialogBase(f.syncGuideOpen, func(_, panel ui.Element) {
 		panel.Key("sync-guide").Style(
-			style.Width(460), style.Padding(padCard), style.Gap(16),
+			style.Width(460), style.MaxWidth(style.Percent(100)), style.Padding(padCard), style.Gap(16),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
 			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 		)
@@ -258,11 +258,18 @@ func (a *App) syncGuideDialog() {
 				}
 				ui.Column().Key("sync-guide-stale").Style(attrs...).Children(func() {
 					label(locales.SyncGuideStaleTitle())
-					ui.Row().Children(func() {
-						segmented("sync-guide-start", startModeSig, []string{
-							locales.SyncGuideStartFresh(),
-							locales.SyncGuideContinueOld(),
-						}, nil)
+					ui.DynamicOn(a.isPhone, func(phone bool) {
+						renderSeg := func() {
+							segmented("sync-guide-start", startModeSig, []string{
+								locales.SyncGuideStartFresh(),
+								locales.SyncGuideContinueOld(),
+							}, nil)
+						}
+						if phone {
+							scrollXStrip("sync-guide-start-scroll", renderSeg).Style(style.Width(style.Fill))
+							return
+						}
+						ui.Row().Children(renderSeg)
 					})
 					ui.Text(func() string {
 						if startModeSig.Get() == 0 {
@@ -274,7 +281,7 @@ func (a *App) syncGuideDialog() {
 			})
 
 			// Tier 3: Footer actions.
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(2, 0, 0, 0)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(2, 0, 0, 0)).Children(func() {
 				button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 					a.closeSyncGuide()
 				})

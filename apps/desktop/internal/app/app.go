@@ -156,6 +156,8 @@ type App struct {
 	fontPack fontPackHost
 	// appearance is the theme source last handed to MyGo (syncAppearance).
 	appearance mygo.ThemeSource
+	// stopSafeArea detaches browser safe-area/visualViewport listeners on quit.
+	stopSafeArea func()
 }
 
 // Run runs the app until it quits.
@@ -197,7 +199,7 @@ func Run(opts Options) error {
 			return errors.New("-headless is not supported in the browser build")
 		}
 	} else if opts.Size != "" && (shotW < minHeadedWidth || shotH < minHeadedHeight) {
-		return errors.New("headed -size must be at least 820x560; use -headless for smaller captures")
+		return errors.New("headed -size must be at least 360x480; use -headless for smaller captures")
 	}
 	clientLogs := newClientLogging("")
 	a := &App{
@@ -446,8 +448,8 @@ func (a *App) ready() {
 		Title:           "AMDL",
 		Width:           winW,
 		Height:          winH,
-		MinWidth:        820,
-		MinHeight:       560,
+		MinWidth:        minHeadedWidth,
+		MinHeight:       minHeadedHeight,
 		StateKey:        "main",
 		TitleBarStyle:   mygo.TitleBarHidden,
 		Vibrancy:        vibrancy(),
@@ -461,6 +463,7 @@ func (a *App) ready() {
 		}),
 	})
 	keepOnScreen(a.win)
+	a.stopSafeArea = a.watchWebSafeArea()
 	mygo.Theme.OnUpdated(func() {
 		opaque := a.opaque()
 		a.post(func() { a.view.SetOpaque(opaque) })
@@ -984,6 +987,10 @@ func (a *App) quit() {
 		return
 	}
 	a.quitting = true
+	if a.stopSafeArea != nil {
+		a.stopSafeArea()
+		a.stopSafeArea = nil
+	}
 	playerDone := a.disconnectPlayer()
 	a.closeFontPack()
 	if a.quitCh != nil {

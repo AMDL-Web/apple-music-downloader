@@ -179,21 +179,21 @@ func (a *App) downloadSheet() {
 						names[i] = downloadCodecName(cd)
 					}
 					// A row, so the track is as wide as its choices.
-					ui.Row().Children(func() { segmented("codec", codecSig, names, nil) })
+					ui.Row().Style(style.Wrap(true)).Children(func() { segmented("codec", codecSig, names, nil) })
 				})
 			}
 			switch d.again {
 			case store.MarkPartial:
 				ui.Column().Style(style.Gap(8)).Children(func() {
 					label(locales.DownloadSheetInLibrary())
-					ui.Row().Children(func() {
+					ui.Row().Style(style.Wrap(true)).Children(func() {
 						segmented("all", allSig, []string{locales.DownloadSheetMissingTracks(), locales.DownloadSheetAllTracks()}, nil)
 					})
 				})
 			case store.MarkDone:
 				ui.Text(locales.DownloadSheetReplacesFiles()).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted))
 			}
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
 				button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 					d.open = false
 					a.asking = nil

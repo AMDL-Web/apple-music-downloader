@@ -94,7 +94,19 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 			}
 		}
 	})
-	row := ui.Row().Key(a.rowKey(from)).Style(stQueueRow).Focusable().Label(func() string {
+	row := ui.Row().Key(a.rowKey(from)).Style(style.Dynamic(func() style.Attr {
+		if a.isPhone() {
+			return style.Of(
+				style.Height(queueRowPhone),
+				style.Padding(10, 16),
+				style.Gap(12),
+				style.Align(style.Center),
+				style.BorderColor(adaptiveInk.Line),
+				style.BorderWidth(0, 0, 1, 0),
+			)
+		}
+		return stQueueRow
+	})).Focusable().Label(func() string {
 		_ = a.recordRev(ref)
 		return recordName(*curRecord())
 	})
@@ -115,93 +127,174 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 		a.inScreen(ScreenQueue, func() {
 			a.flySourceCover(cover, from, radiusInner, 1, 0, 0, style.Color{})
 		})
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(func() string {
-				_ = a.recordRev(ref)
-				return recordName(*curRecord())
-			}).Style(stRowTitle)
-			a.rowSubFn(func() string {
-				_ = a.recordRev(ref)
-				return a.recordSub(curRecord())
-			}, func() string {
-				_ = a.recordRev(ref)
-				_ = a.sig.revServer.Get()
-				return a.recordRegion(curRecord())
-			})
-		})
-		ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
-			c := ui.Current()
-			widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
-				_ = a.recordRev(ref)
-				r := curRecord()
-				pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
-				al := a.countsAlbum(r.TracksDone, 0, r.TracksFailed+r.TracksGivenUp, 0, r.TracksWanted, failedOf(r) && r.TracksWanted == 0)
-				return widgets.AlbumBar{
-					Album:     al,
-					Completed: adaptiveInk.OK,
-					Skipped:   adaptiveInk.Skip,
-					Failed:    adaptiveInk.Bad,
-					Cancelled: adaptiveInk.Muted,
-					Working:   AccentFor(pal, a.rawTokens(c)),
-					Live:      adaptiveInk.Fg.Alpha(0.32),
-					Track:     adaptiveInk.Track,
-				}
-			})
-			ui.Row().Children(func() {
-				monoFn(func() string {
-					_ = a.recordRev(ref)
-					r := curRecord()
-					if r.TracksWanted > 0 {
-						return a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone}, func(n rowCountKey) string {
-							return fmt.Sprintf("%d/%d", n.done, n.total)
+		ui.DynamicOn(a.isPhone, func(phone bool) {
+			if phone {
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+					ui.Text(func() string {
+						_ = a.recordRev(ref)
+						return recordName(*curRecord())
+					}).Style(stRowTitle)
+					metaLine := func() string {
+						_ = a.recordRev(ref)
+						r := curRecord()
+						parts := []string{}
+						if r.By != "" {
+							parts = append(parts, r.By)
+						}
+						if r.TracksWanted > 0 {
+							parts = append(parts, a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone}, func(n rowCountKey) string {
+								return fmt.Sprintf("%d/%d", n.done, n.total)
+							}))
+						}
+						last := s.LastRun(ref)
+						if last != nil {
+							_ = a.jobRev(last.ID)
+						}
+						if note, _ := a.recordNote(r, last); note != "" {
+							parts = append(parts, note)
+						}
+						return strings.Join(parts, " · ")
+					}
+					metaCol := func() style.Color {
+						_ = a.recordRev(ref)
+						r := curRecord()
+						last := s.LastRun(ref)
+						if last != nil {
+							_ = a.jobRev(last.ID)
+						}
+						if note, col := a.recordNote(r, last); note != "" && (r.TracksFailed+r.TracksGivenUp+r.TracksMissing > 0) {
+							return col
+						}
+						return adaptiveInk.Muted
+					}
+					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+						ui.DynamicOn(func() string {
+							_ = a.recordRev(ref)
+							_ = a.sig.revServer.Get()
+							return a.recordRegion(curRecord())
+						}, func(reg string) {
+							if reg != "" {
+								regionTag(reg)
+							}
 						})
-					}
-					return "—"
-				}, 11).Style(style.TextColor(adaptiveInk.Muted))
-				ui.Spacer()
-				metaTextFn(func() string {
+						ui.Text(metaLine).Style(stRowSub, style.TextColor(metaCol), style.Shrink(1))
+					})
+					ui.Show(func() bool {
+						_ = a.recordRev(ref)
+						r := curRecord()
+						return failedOf(r) || (r.TracksWanted > 0 && r.TracksDone < r.TracksWanted) || r.ActiveJobID != ""
+					}, func() {
+						c := ui.Current()
+						widgets.ShowAlbumBar("bar-mobile", func() widgets.AlbumBar {
+							_ = a.recordRev(ref)
+							r := curRecord()
+							pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
+							al := a.countsAlbum(r.TracksDone, 0, r.TracksFailed+r.TracksGivenUp, 0, r.TracksWanted, failedOf(r) && r.TracksWanted == 0)
+							return widgets.AlbumBar{
+								Album:     al,
+								Completed: adaptiveInk.OK,
+								Skipped:   adaptiveInk.Skip,
+								Failed:    adaptiveInk.Bad,
+								Cancelled: adaptiveInk.Muted,
+								Working:   AccentFor(pal, a.rawTokens(c)),
+								Live:      adaptiveInk.Fg.Alpha(0.32),
+								Track:     adaptiveInk.Track,
+								Height:    3,
+							}
+						})
+					})
+				})
+				moreIconButton("more", menu).Style(style.Width(40), style.Height(40)).Label(a.moreActionsLabel())
+				return
+			}
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(func() string {
 					_ = a.recordRev(ref)
-					r := curRecord()
-					last := s.LastRun(ref)
-					if last != nil {
-						_ = a.jobRev(last.ID)
-					}
-					note, _ := a.recordNote(r, last)
-					return note
-				}, 11).Style(style.TextColor(func() style.Color {
+					return recordName(*curRecord())
+				}).Style(stRowTitle)
+				a.rowSubFn(func() string {
 					_ = a.recordRev(ref)
-					r := curRecord()
-					last := s.LastRun(ref)
-					if last != nil {
-						_ = a.jobRev(last.ID)
-					}
-					_, col := a.recordNote(r, last)
-					return col
-				}), style.Ellipsis("…"))
-			})
-		})
-		ui.Show(func() bool { return !compact() }, func() {
-			ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
-				ui.DynamicOn(func() recordPillKey {
+					return a.recordSub(curRecord())
+				}, func() string {
 					_ = a.recordRev(ref)
-					r := *curRecord()
-					return recordPillKey{
-						active:     r.ActiveJobID != "",
-						paused:     r.Paused,
-						catalog:    r.Catalog,
-						failed:     r.TracksFailed+r.TracksGivenUp > 0,
-						missing:    r.TracksMissing > 0,
-						state:      r.State,
-						done:       r.TracksDone,
-						wanted:     r.TracksWanted,
-						resolvedAt: r.ResolvedAt,
-					}
-				}, func(_ recordPillKey) {
-					a.recordPill(*curRecord())
+					_ = a.sig.revServer.Get()
+					return a.recordRegion(curRecord())
 				})
 			})
+			ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
+				c := ui.Current()
+				widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
+					_ = a.recordRev(ref)
+					r := curRecord()
+					pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
+					al := a.countsAlbum(r.TracksDone, 0, r.TracksFailed+r.TracksGivenUp, 0, r.TracksWanted, failedOf(r) && r.TracksWanted == 0)
+					return widgets.AlbumBar{
+						Album:     al,
+						Completed: adaptiveInk.OK,
+						Skipped:   adaptiveInk.Skip,
+						Failed:    adaptiveInk.Bad,
+						Cancelled: adaptiveInk.Muted,
+						Working:   AccentFor(pal, a.rawTokens(c)),
+						Live:      adaptiveInk.Fg.Alpha(0.32),
+						Track:     adaptiveInk.Track,
+					}
+				})
+				ui.Row().Children(func() {
+					monoFn(func() string {
+						_ = a.recordRev(ref)
+						r := curRecord()
+						if r.TracksWanted > 0 {
+							return a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone}, func(n rowCountKey) string {
+								return fmt.Sprintf("%d/%d", n.done, n.total)
+							})
+						}
+						return "—"
+					}, 11).Style(style.TextColor(adaptiveInk.Muted))
+					ui.Spacer()
+					metaTextFn(func() string {
+						_ = a.recordRev(ref)
+						r := curRecord()
+						last := s.LastRun(ref)
+						if last != nil {
+							_ = a.jobRev(last.ID)
+						}
+						note, _ := a.recordNote(r, last)
+						return note
+					}, 11).Style(style.TextColor(func() style.Color {
+						_ = a.recordRev(ref)
+						r := curRecord()
+						last := s.LastRun(ref)
+						if last != nil {
+							_ = a.jobRev(last.ID)
+						}
+						_, col := a.recordNote(r, last)
+						return col
+					}), style.Ellipsis("…"))
+				})
+			})
+			ui.Show(func() bool { return !compact() }, func() {
+				ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
+					ui.DynamicOn(func() recordPillKey {
+						_ = a.recordRev(ref)
+						r := *curRecord()
+						return recordPillKey{
+							active:     r.ActiveJobID != "",
+							paused:     r.Paused,
+							catalog:    r.Catalog,
+							failed:     r.TracksFailed+r.TracksGivenUp > 0,
+							missing:    r.TracksMissing > 0,
+							state:      r.State,
+							done:       r.TracksDone,
+							wanted:     r.TracksWanted,
+							resolvedAt: r.ResolvedAt,
+						}
+					}, func(_ recordPillKey) {
+						a.recordPill(*curRecord())
+					})
+				})
+			})
+			moreIconButton("more", menu).Label(a.moreActionsLabel())
 		})
-		moreIconButton("more", menu).Label(a.moreActionsLabel())
 	})
 }
 
@@ -599,7 +692,7 @@ func (a *App) removeDialog() {
 		)
 		ui.Text(locales.RecordRemoveTitle(clip(recordName(*r), 48))).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
 		ui.Text(locales.RecordRemoveBody()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))
-		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
 			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				a.removeOpen = false
 				a.removing = nil
@@ -643,7 +736,13 @@ func ago(t time.Time) string {
 func (a *App) failedAdds() {
 	s := a.Store
 	addsStore := a.failedAddsListStore()
-	ui.Column().Style(style.Padding(10, 18, 10, 18), style.Gap(6)).Children(func() {
+	ui.Column().Style(style.Dynamic(func() style.Attr {
+		padX := float32(18)
+		if a.isPhone() {
+			padX = 16
+		}
+		return style.Padding(10, padX, 10, padX)
+	}), style.Gap(6)).Children(func() {
 		ui.Text(func() string {
 			_ = a.sig.revQueue.Get()
 			return locales.RecordCouldntAddCount(len(s.Queue.Adds))
@@ -658,7 +757,7 @@ func (a *App) failedAdds() {
 			kindMemo := item.Select(func(p *failedAddSnap) string { return pendingWord(p.Kind) })
 			catIDMemo := item.Select(func(p *failedAddSnap) string { return p.CatalogID })
 			errMemo := item.Select(func(p *failedAddSnap) string { return p.LastError })
-			ui.Row().Key(id).Style(style.Padding(8, 12), style.Gap(12), style.Radius(radiusControl), style.Background(adaptiveInk.BadSoft), style.Align(style.Center)).Children(func() {
+			ui.Row().Key(id).Style(style.Padding(8, 12), style.Gap(10), style.Wrap(true), style.Radius(radiusControl), style.Background(adaptiveInk.BadSoft), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						ui.DynamicOn(regionMemo.Get, func(reg string) {

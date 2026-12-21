@@ -131,10 +131,14 @@ func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 			return locales.PlayerMute()
 		}
 		color, control := adaptiveInk.Muted, volumeSlider
+		muteSize := float32(28)
 		if full {
 			color, control = deckWhite, deckVolume
+			if ui.Current().Size().Peek().Width < 700 {
+				muteSize = 36
+			}
 		}
-		mute = transportKey("mute", 28, func() {
+		mute = transportKey("mute", muteSize, func() {
 			if v := p.State.Peek().Volume; v > 0 {
 				p.beforeMute = v
 				p.Send("volume", 0)
@@ -236,8 +240,18 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 	if kind == fullTimeline {
 		inset = 0
 	}
+	winSize := ui.Current().Size()
+	hitHeight := func() s.Length {
+		if winSize.Get().Width < 700 {
+			return s.Px(40)
+		}
+		if kind == fullTimeline || kind == deckVolume {
+			return s.Px(36)
+		}
+		return s.Px(20)
+	}
 	track := ui.SliderBase(at, 0, limit, opts).Key("player-"+key).Label(label).Value(display).
-		Style(s.Grow(1), s.MinWidth(0), s.Height(20), s.Padding(0, inset), s.Cursor(s.CursorPointer)).
+		Style(s.Grow(1), s.MinWidth(0), s.Height(hitHeight), s.Padding(0, inset), s.Cursor(s.CursorPointer)).
 		Disabled(func() bool { return limit() <= 0 })
 	hover, down := ui.NewSignal(false), ui.NewSignal(false)
 	track.OnHover(hover.Set)

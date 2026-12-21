@@ -223,7 +223,7 @@ func (a *App) View() {
 	a.bindNowHandoff(c)
 
 	shown := func() bool {
-		return a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup
+		return a.sidebarPushOpen()
 	}
 	type sideState struct {
 		open     bool
@@ -243,19 +243,35 @@ func (a *App) View() {
 		if next.open {
 			target = sidebarWidth
 		}
-		if !prev.measured && next.measured {
+		if (!prev.measured && next.measured) || !a.isDesktop() {
 			// Initial viewport measurement (e.g. WASM before first ResizeObserver /
-			// drawFrame) settles the sidebar at once instead of sliding in from 0.
+			// drawFrame) or entering narrow tiers settles the push sidebar at once.
 			side.Jump(target)
 			return
 		}
 		side.Animate(target, a.tune.slowed(ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut}))
 	})
 
+	drawer := ui.NewAnimated(0, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
+	ui.Watch(a.sidebarDrawerOpen, func(open, _ bool) {
+		target := float32(0)
+		if open {
+			target = sidebarWidth
+		}
+		if !a.isTablet() || !a.PageMotion || a.NoMotion || c.Preferences().ReduceMotion {
+			drawer.Jump(target)
+			return
+		}
+		drawer.Animate(target, a.tune.slowed(ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut}))
+	})
+
 	ui.Effect(func() {
 		_ = a.isCompact()
 	})
 	sideWidth := func() float32 {
+		if !a.isDesktop() {
+			return 0
+		}
 		sw := side.Get()
 		if sw < 0.5 {
 			return 0
@@ -278,85 +294,102 @@ func (a *App) View() {
 
 	root.Children(func() {
 		a.wallpaperLayer()
-		page := ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Align(s.Stretch))
-		page.Children(func() {
-			a.sidebar(vib, side)
-			main := ui.Box().Style(
-				s.Grow(1), s.Shrink(1), s.MinWidth(0),
-				s.Background(func() s.Color {
-					_ = a.sig.revThemes.Get()
-					_ = a.sig.revThemeDraft.Get()
-					if ThemeHasWallpaper(a.activeThemeDef()) {
-						return s.Transparent
-					}
-					return adaptiveInk.Ground
-				}),
-				s.Overflow(func() s.OverflowMode {
-					_ = a.sig.fly.Get()
-					if !a.fly.overSidebar() {
-						return s.Clip
-					}
-					return s.Visible
-				}),
-			)
-			mainSize := main.Size()
-			ui.Watch(mainSize.Get, func(sz, _ ui.Size) {
-				a.fly.main = main.LayoutBounds()
-				a.sig.mainSize.Set(sz)
-			})
-			ui.Effect(func() {
-				_ = mainSize.Get()
-				_ = a.sig.fly.Get()
-				a.fly.main = main.LayoutBounds()
-			})
-			main.Children(func() {
-				// Absolute children paint above the flow, in the order they
-				// are built, so the content is a layer of its own over the
-				// backdrop.
-				a.backdrop()
-				content := ui.Column().Key("content").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
-				a.growUnder(content)
-				content.Children(func() {
-					ui.Show(func() bool { return a.sig.screen.Get() == ScreenSetup }, func() {
-						a.setupScreen()
-					}, func() {
-						a.titleBar(sideWidth, func() bool {
-							_ = a.sig.fly.Get()
-							return !a.fly.grow
-						}, titleClear)
-						ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() { a.screens(pageWidth) })
-					})
+		shell := ui.Column().Key("shell").Style(
+			s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0),
+			s.Dynamic(func() s.Attr {
+				ua := a.unappliedSafeArea()
+				bottom := ua.Bottom
+				if a.mobileTabBarShown() {
+					// mobileTabBar extends its background into the home-indicator strip.
+					bottom = 0
+				}
+				return s.Padding(ua.Top, ua.Right, bottom, ua.Left)
+			}),
+		)
+		shell.Children(func() {
+			page := ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Align(s.Stretch))
+			page.Children(func() {
+				a.sidebar(vib, side)
+				main := ui.Box().Style(
+					s.Grow(1), s.Shrink(1), s.MinWidth(0),
+					s.Background(func() s.Color {
+						_ = a.sig.revThemes.Get()
+						_ = a.sig.revThemeDraft.Get()
+						if ThemeHasWallpaper(a.activeThemeDef()) {
+							return s.Transparent
+						}
+						return adaptiveInk.Ground
+					}),
+					s.Overflow(func() s.OverflowMode {
+						_ = a.sig.fly.Get()
+						if !a.fly.overSidebar() {
+							return s.Clip
+						}
+						return s.Visible
+					}),
+				)
+				mainSize := main.Size()
+				ui.Watch(mainSize.Get, func(sz, _ ui.Size) {
+					a.fly.main = main.LayoutBounds()
+					a.sig.mainSize.Set(sz)
 				})
-				ui.Show(func() bool {
+				ui.Effect(func() {
+					_ = mainSize.Get()
 					_ = a.sig.fly.Get()
-					sc := a.sig.screen.Get()
-					return a.fly.grow && sc != ScreenSetup && (sc == ScreenAlbum || a.fly.moving)
-				}, func() {
-					a.growDim()
-					a.growSurface(sideWidth, pageWidth, titleClear)
+					a.fly.main = main.LayoutBounds()
+				})
+				main.Children(func() {
+					// Absolute children paint above the flow, in the order they
+					// are built, so the content is a layer of its own over the
+					// backdrop.
+					a.backdrop()
+					content := ui.Column().Key("content").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
+					a.growUnder(content)
+					content.Children(func() {
+						ui.Show(func() bool { return a.sig.screen.Get() == ScreenSetup }, func() {
+							a.setupScreen()
+						}, func() {
+							a.titleBar(sideWidth, func() bool {
+								_ = a.sig.fly.Get()
+								return !a.fly.grow
+							}, titleClear)
+							ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() { a.screens(pageWidth) })
+						})
+					})
 					ui.Show(func() bool {
 						_ = a.sig.fly.Get()
-						return a.fly.moving
+						sc := a.sig.screen.Get()
+						return a.fly.grow && sc != ScreenSetup && (sc == ScreenAlbum || a.fly.moving)
 					}, func() {
-						a.flightGuard()
+						a.growDim()
+						a.growSurface(sideWidth, pageWidth, titleClear)
+						ui.Show(func() bool {
+							_ = a.sig.fly.Get()
+							return a.fly.moving
+						}, func() {
+							a.flightGuard()
+						})
 					})
 				})
-				// Home's field is where links land there; elsewhere a card
-				// over the page shows it.
-				ui.Show(func() bool {
-					return a.sig.linkOver.Get() && a.sig.screen.Get() != ScreenHome && a.sig.screen.Get() != ScreenSetup
-				}, func() {
-					a.dropZone()
-				})
 			})
-		})
-		ui.Show(func() bool { return a.sig.screen.Get() != ScreenSetup }, func() {
-			a.sidebarToggle()
-			a.playerTitleSlot(shown, titleClear)
+			a.mobileTabBar()
+			a.sidebarDrawer(vib, drawer)
+			ui.Show(func() bool { return a.sig.screen.Get() != ScreenSetup }, func() {
+				a.sidebarToggle()
+				a.playerTitleSlot(func() bool { return !a.titlePlayerAllowed() }, titleClear)
+				a.mobilePlayerBar()
+			})
+			// Home's field is where links land there; elsewhere a card
+			// over the whole shell (including tablet drawer) shows it.
+			ui.Show(func() bool {
+				return a.sig.linkOver.Get() && a.sig.screen.Get() != ScreenHome && a.sig.screen.Get() != ScreenSetup
+			}, func() {
+				a.dropZone()
+			})
 		})
 		a.codecDragGhost()
 		a.queueDragGhost()
-		a.playerOverlay(page)
+		a.playerOverlay(shell)
 	})
 	a.deleteDialog()
 	a.removeDialog()
@@ -384,7 +417,7 @@ func (a *App) shortcuts() {
 	a.ensureSignals()
 	k := &a.keys
 	if k.home == nil {
-		k.toggle, k.field = a.ToggleSidebar, a.FocusField
+		k.toggle, k.field = a.sidebarToggleAction, a.FocusField
 		k.home = func() { a.Go(ScreenHome) }
 		k.queue = func() { a.Go(ScreenQueue) }
 		k.library = func() {
@@ -449,87 +482,110 @@ type titleClearance struct {
 func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClearance) {
 	c := ui.Current()
 	bar := c.TitleBar()
-	ui.Row().Style(
-		s.Height(func() s.Length { return s.Px(max(52, bar.Get().Height)) }),
-		s.PaddingStart(func() float32 {
-			return max(18, toggleRight(bar.Get())+10-sideWidth())
-		}),
-		s.PaddingEnd(func() float32 {
-			if r := bar.Get().Right; r > 0 {
-				return r + captionGap
-			}
-			return 18
-		}),
-		s.Gap(10), s.Align(s.Center),
-	).DragWindow().Children(func() {
-		// Back and the page's buttons come and go with the page, Back
-		// naming where it went.
-		album := func() bool {
-			_ = a.sig.fly.Get()
-			return page() && (a.sig.screen.Get() == ScreenAlbum || a.fly.moving)
-		}
-		ui.Show(album, func() {
-			backWrap := ui.Row().Style(s.Align(s.Center))
-			if tc != nil {
-				tc.leftOwner = backWrap
-				backSize := backWrap.Size()
-				ui.Watch(backSize.Get, func(sz, _ ui.Size) {
-					if tc.leftOwner == backWrap {
-						tc.leftW.Set(sz.Width)
-					}
-				})
-				ui.OnCleanup(func() {
-					if tc.leftOwner == backWrap {
-						tc.leftOwner = ui.Element{}
-						tc.leftW.Set(0)
-					}
-				})
-			}
-			backWrap.Children(func() {
-				type backKey struct {
-					in   bool
-					text string
+	album := func() bool {
+		_ = a.sig.fly.Get()
+		return page() && (a.sig.screen.Get() == ScreenAlbum || a.fly.moving)
+	}
+	// On phone root tabs (Home, Queue, Library, Settings), omit the empty
+	// 52 DIP desktop drag strip so content starts cleanly near the top.
+	ui.Show(func() bool { return !a.isPhone() || album() }, func() {
+		ui.Row().Style(
+			s.Height(func() s.Length {
+				if a.isPhone() {
+					return s.Px(mobileTopBarHeight)
 				}
-				ui.DynamicOn(func() backKey {
-					_ = a.sig.revSearch.Get()
-					_ = a.sig.revArtist.Get()
-					in := a.sig.screen.Get() == ScreenAlbum
-					if in {
-						a.fly.back = a.backLabel()
-					}
-					return backKey{in: in, text: a.fly.back}
-				}, func(bk backKey) {
-					b := button(buttonGhost, bk.text, icBack)
-					a.flyFade(b)
-					b.OnClick(func() {
-						if a.Screen == ScreenAlbum {
-							a.Back()
+				return s.Px(max(52, bar.Get().Height))
+			}),
+			s.PaddingStart(func() float32 {
+				if a.isPhone() {
+					return 10
+				}
+				return max(18, toggleRight(bar.Get())+10-sideWidth())
+			}),
+			s.PaddingEnd(func() float32 {
+				if a.isPhone() {
+					return 12
+				}
+				if r := bar.Get().Right; r > 0 {
+					return r + captionGap
+				}
+				return 18
+			}),
+			s.Gap(10), s.Align(s.Center),
+		).DragWindow().Children(func() {
+			// Back and the page's buttons come and go with the page, Back
+			// naming where it went.
+			ui.Show(album, func() {
+				backWrap := ui.Row().Style(s.Align(s.Center), s.MinWidth(0), s.Shrink(1))
+				if tc != nil {
+					tc.leftOwner = backWrap
+					backSize := backWrap.Size()
+					ui.Watch(backSize.Get, func(sz, _ ui.Size) {
+						if tc.leftOwner == backWrap {
+							tc.leftW.Set(sz.Width)
 						}
+					})
+					ui.OnCleanup(func() {
+						if tc.leftOwner == backWrap {
+							tc.leftOwner = ui.Element{}
+							tc.leftW.Set(0)
+						}
+					})
+				}
+				backWrap.Children(func() {
+					type backKey struct {
+						in    bool
+						phone bool
+						text  string
+					}
+					ui.DynamicOn(func() backKey {
+						_ = a.sig.revSearch.Get()
+						_ = a.sig.revArtist.Get()
+						in := a.sig.screen.Get() == ScreenAlbum
+						if in {
+							a.fly.back = a.backLabel()
+						}
+						return backKey{in: in, phone: a.isPhone(), text: a.fly.back}
+					}, func(bk backKey) {
+						label := bk.text
+						if bk.phone {
+							label = clip(label, 14)
+						}
+						b := button(buttonGhost, label, icBack)
+						if bk.phone {
+							b.Style(s.Height(40))
+						}
+						a.flyFade(b)
+						b.OnClick(func() {
+							if a.Screen == ScreenAlbum {
+								a.Back()
+							}
+						})
 					})
 				})
 			})
-		})
-		ui.Spacer()
-		ui.Show(album, func() {
-			acts := ui.Row().Style(s.Gap(8), s.Align(s.Center))
-			if tc != nil {
-				tc.rightOwner = acts
-				actsSize := acts.Size()
-				ui.Watch(actsSize.Get, func(sz, _ ui.Size) {
-					if tc.rightOwner == acts {
-						tc.rightW.Set(sz.Width)
-					}
+			ui.Spacer()
+			ui.Show(album, func() {
+				acts := ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true))
+				if tc != nil {
+					tc.rightOwner = acts
+					actsSize := acts.Size()
+					ui.Watch(actsSize.Get, func(sz, _ ui.Size) {
+						if tc.rightOwner == acts {
+							tc.rightW.Set(sz.Width)
+						}
+					})
+					ui.OnCleanup(func() {
+						if tc.rightOwner == acts {
+							tc.rightOwner = ui.Element{}
+							tc.rightW.Set(0)
+						}
+					})
+				}
+				a.flyFadeClear(acts)
+				acts.Children(func() {
+					a.titleActionsBar(func() bool { return a.sig.screen.Get() == ScreenAlbum })
 				})
-				ui.OnCleanup(func() {
-					if tc.rightOwner == acts {
-						tc.rightOwner = ui.Element{}
-						tc.rightW.Set(0)
-					}
-				})
-			}
-			a.flyFadeClear(acts)
-			acts.Children(func() {
-				a.titleActionsBar(func() bool { return a.sig.screen.Get() == ScreenAlbum })
 			})
 		})
 	})
@@ -614,18 +670,34 @@ func (a *App) toast() {
 				if tk.dropping {
 					ic, col = icLink, adaptiveInk.ToastAccent
 				}
-				bottom := float32(24)
-				if tk.dock {
-					bottom = dockBottom + dockHeight + 12
-				}
+				winSize := c.Size()
 				ui.Row().Style(
-					s.Attach(s.AnchorBottom, s.AnchorBottom), s.Bottom(bottom),
+					s.Attach(s.AnchorBottom, s.AnchorBottom),
+					s.Bottom(func() s.Length {
+						inset := a.overlayBottomInset()
+						if tk.dock {
+							return s.Px(dockBottom + dockHeight + 12 + inset)
+						}
+						if inset > 0 {
+							return s.Px(inset + 12)
+						}
+						return s.Px(24)
+					}),
+					s.MaxWidth(func() s.Length {
+						if w := winSize.Get().Width; w > 0 {
+							return s.Px(max(180, w-32))
+						}
+						return s.Auto
+					}),
 					s.Padding(9, 14, 9, 14), s.Gap(8), s.Radius(radiusFull), s.Align(s.Center),
 					s.Background(adaptiveInk.Pill),
 					s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.35)}),
 				).Children(func() {
-					ui.Icon(ic).Style(s.FontSize(13), s.TextColor(col))
-					ui.Text(tk.text).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(adaptiveInk.PillInk))
+					ui.Icon(ic).Style(s.FontSize(13), s.TextColor(col), s.NoShrink(true))
+					ui.Text(tk.text).Style(
+						s.FontSize(12.5), s.FontWeight(600), s.TextColor(adaptiveInk.PillInk),
+						s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+					)
 				})
 			})
 		})

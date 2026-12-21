@@ -239,7 +239,7 @@ func upgradePipelineHeaderWithAction(showIcon bool, kicker, title, subtitle stri
 			ui.Text(kicker).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Accent))
 		}
 		if right != nil {
-			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Wrap(true), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 				display(title, 25).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0))
 				right()
 			})
@@ -379,7 +379,7 @@ func upgradeFlowConnector(accent bool) {
 		col = adaptiveInk.Accent
 		h = 1.5
 	}
-	ui.Row().Style(style.Grow(1), style.MinWidth(20), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Grow(1), style.MinWidth(14), style.Align(style.Center)).Children(func() {
 		ui.Box().Style(style.Grow(1), style.Height(h), style.Background(col))
 		ui.Icon(icArrowHead).Style(style.FontSize(11), style.TextColor(col), style.Margin(0, 0, 0, -5), style.NoShrink(true))
 	})
@@ -388,7 +388,13 @@ func upgradeFlowConnector(accent bool) {
 // upgradeFlowNode draws one clean architectural pill/chip with a leading icon.
 func upgradeFlowNode(iconEl func(), text string, bg, fg, border style.Color, faded bool) {
 	attrs := []style.Attr{
-		style.Height(34), style.Radius(9), style.Padding(0, 12), style.Gap(8),
+		style.Height(34), style.Radius(9),
+		style.Dynamic(func() style.Attr {
+			if layoutModeFor(ui.Current().Size().Get().Width) == LayoutPhone {
+				return style.Of(style.Padding(0, 9), style.Gap(6))
+			}
+			return style.Of(style.Padding(0, 12), style.Gap(8))
+		}),
 		style.Align(style.Center), style.NoShrink(true),
 		style.Background(bg),
 	}
@@ -415,11 +421,19 @@ func upgradeAiryArchCompare() {
 	).Children(func() {
 		// Row 1: v2.3 & earlier (3-hop, muted/retired middle hop).
 		ui.Column().Style(style.Width(style.Fill), style.Gap(9)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 				ui.Text(locales.SetupUpgradeDetailOldBadge()).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(adaptiveInk.Muted))
 				ui.Text(locales.SetupUpgradeDetailOldTag()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint))
 			})
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Row().Style(
+				style.Width(style.Fill), style.Align(style.Center),
+				style.Dynamic(func() style.Attr {
+					if layoutModeFor(ui.Current().Size().Get().Width) == LayoutPhone {
+						return style.Of(style.Wrap(true), style.GapX(4), style.GapY(8))
+					}
+					return style.Gap(8)
+				}),
+			).Children(func() {
 				upgradeFlowNode(
 					func() { upgradeMiniAppMark(true) },
 					"AMDL",
@@ -442,11 +456,19 @@ func upgradeAiryArchCompare() {
 
 		// Row 2: Current AMDL (clean direct built-in path).
 		ui.Column().Style(style.Width(style.Fill), style.Gap(9)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 				ui.Text(locales.SetupUpgradeDetailNewBadge()).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg))
 				ui.Text(locales.SetupUpgradeDetailNewTag()).Style(style.FontSize(11.5), style.FontWeight(550), style.TextColor(adaptiveInk.OK))
 			})
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+			ui.Row().Style(
+				style.Width(style.Fill), style.Align(style.Center),
+				style.Dynamic(func() style.Attr {
+					if layoutModeFor(ui.Current().Size().Get().Width) == LayoutPhone {
+						return style.Of(style.Wrap(true), style.GapX(6), style.GapY(8))
+					}
+					return style.Gap(10)
+				}),
+			).Children(func() {
 				upgradeFlowNode(
 					func() { upgradeMiniAppMark(false) },
 					locales.SetupUpgradeDetailSegNative(),
@@ -537,38 +559,69 @@ func (a *App) upgradePipelineFooter(
 	primaryLabel string, primaryDisabled bool, onPrimary func(),
 	primaryRooms ...string,
 ) {
-	ui.Row().Style(
-		style.Width(style.Fill),
-		style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line),
-		style.Margin(6, 0, 0, 0), style.Padding(18, 0, 0, 0),
-		style.Align(style.Center), style.Gap(12),
-	).Children(func() {
-		ui.Row().Style(style.Grow(1), style.Basis(0), style.Justify(style.Start), style.Align(style.Center), style.Gap(6)).Children(func() {
-			if showPrev {
-				b := button(buttonGhost, locales.UpgradeStepPrev(), icBack).Disabled(prevDisabled).Style(style.Height(36))
-				if onPrev != nil {
-					b.OnClick(onPrev)
-				}
+	renderLeft := func() {
+		if showPrev {
+			b := button(buttonGhost, locales.UpgradeStepPrev(), icBack).Disabled(prevDisabled).Style(style.Height(36))
+			if onPrev != nil {
+				b.OnClick(onPrev)
 			}
-			if skipLabel != "" {
-				b := button(buttonGhost, skipLabel, nil).Disabled(skipDisabled).Style(style.Height(36))
-				if onSkip != nil {
-					b.OnClick(onSkip)
-				}
+		}
+		if skipLabel != "" {
+			b := button(buttonGhost, skipLabel, nil).Disabled(skipDisabled).Style(style.Height(36))
+			if onSkip != nil {
+				b.OnClick(onSkip)
 			}
-		})
+		}
+	}
+	renderPrimary := func(padX float32) {
+		if primaryLabel != "" {
+			b := buttonRooms(buttonPrimary, primaryLabel, nil, primaryDisabled, primaryRooms...).Style(
+				style.Height(38), style.Padding(0, padX), style.Radius(10), style.NoShrink(true),
+			)
+			if onPrimary != nil {
+				b.OnClick(onPrimary)
+			}
+		}
+	}
 
-		a.upgradeFooterStepDots()
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		if phone {
+			ui.Column().Style(
+				style.Width(style.Fill),
+				style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line),
+				style.Margin(6, 0, 0, 0), style.Padding(12, 0, 0, 0),
+				style.Gap(10), style.Align(style.Stretch),
+			).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
+					a.upgradeFooterStepDots()
+				})
+				ui.Row().Style(
+					style.Width(style.Fill),
+					style.Align(style.Center), style.Justify(style.SpaceBetween),
+					style.Gap(8), style.Wrap(true),
+				).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(4), style.Wrap(true), style.Shrink(1), style.MinWidth(0)).Children(renderLeft)
+					ui.Row().Style(style.Justify(style.End), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						renderPrimary(16)
+					})
+				})
+			})
+			return
+		}
 
-		ui.Row().Style(style.Grow(1), style.Basis(0), style.Justify(style.End), style.Align(style.Center)).Children(func() {
-			if primaryLabel != "" {
-				b := buttonRooms(buttonPrimary, primaryLabel, nil, primaryDisabled, primaryRooms...).Style(
-					style.Height(38), style.Padding(0, 22), style.Radius(10), style.NoShrink(true),
-				)
-				if onPrimary != nil {
-					b.OnClick(onPrimary)
-				}
-			}
+		ui.Row().Style(
+			style.Width(style.Fill),
+			style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line),
+			style.Margin(6, 0, 0, 0), style.Padding(18, 0, 0, 0),
+			style.Align(style.Center), style.Gap(12),
+		).Children(func() {
+			ui.Row().Style(style.Grow(1), style.Basis(0), style.Justify(style.Start), style.Align(style.Center), style.Gap(6)).Children(renderLeft)
+
+			a.upgradeFooterStepDots()
+
+			ui.Row().Style(style.Grow(1), style.Basis(0), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+				renderPrimary(22)
+			})
 		})
 	})
 }

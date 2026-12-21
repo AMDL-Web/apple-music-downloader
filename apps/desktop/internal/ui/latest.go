@@ -29,8 +29,11 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 		return initial
 	}
 	a.Store.WantTracks(initial)
+	phone := ui.Untrack(a.isPhone)
 	size := float32(heroCover)
-	if compact {
+	if phone {
+		size = heroCoverLatestPhone
+	} else if compact {
 		size = heroCoverCompact
 	}
 	c := ui.Current()
@@ -43,9 +46,15 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)
 		return heroColorsFor(jobPalette(j, hasVideo), a.rawTokens(c))
 	})
+	padTop, padX, padBot, gap := float32(18), float32(28), float32(24), float32(28)
+	align := s.End
+	if phone {
+		padTop, padX, padBot, gap = 20, 16, 18, 14
+		align = s.Center
+	}
 	// Match hero()'s vertical padding (18 top, 24 bottom) so transitioning
 	// between downloading now and latest download shifts nothing below (0px).
-	ui.Row().Style(s.Padding(18, 28, 24, 28), s.Gap(28), s.Align(s.End)).Children(func() {
+	ui.Row().Style(s.Padding(padTop, padX, padBot, padX), s.Gap(gap), s.Align(align)).Children(func() {
 		a.heroCover(curJob, size, compact, func() ui.Element {
 			holdArt, holdMotion := a.holdArt, a.holdMotion
 			return widgets.ShowCover(func() widgets.Cover {
@@ -164,12 +173,18 @@ func (a *App) recentWall(compact func() bool, holdWhile func() bool) {
 	c := ui.Current()
 	winSize := c.Size()
 	maxCoverSlots := ui.NewMemo(func() int {
-		size, side := float32(wallTile), float32(232)
+		size, side, pad := float32(wallTile), float32(sidebarWidth), float32(56)
 		if compact() {
-			size, side = wallCompact, 60
+			size = wallCompact
+		}
+		if !a.sidebarPushOpen() {
+			side = 0
+		}
+		if a.isPhone() {
+			pad = 32
 		}
 		w := winSize.Get().Width
-		return max(1, int((w-side-56+wallGap)/(size+wallGap)))
+		return max(1, int((w-side-pad+wallGap)/(size+wallGap)))
 	})
 	type wallSnap struct {
 		jobs  []*store.Job
@@ -240,7 +255,13 @@ func (a *App) recentWall(compact func() bool, holdWhile func() bool) {
 			}
 			return a.Store.Count(store.TabDone)
 		}
-		ui.Column().Style(s.Padding(0, 28, 10, 28), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Dynamic(func() s.Attr {
+			wallPadX := float32(28)
+			if a.isPhone() {
+				wallPadX = 16
+			}
+			return s.Padding(0, wallPadX, 10, wallPadX)
+		}), s.Gap(8)).Children(func() {
 			ui.Show(func() bool {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revNowHandoff.Get()

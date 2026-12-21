@@ -23,6 +23,12 @@ const (
 	dockBottom = 20
 	// dockPad is the room inside it around its pill button.
 	dockPad = 8
+
+	// Compact phone dock geometry leaving balanced room for covers, summary
+	// text, and CTA inside winW - 32 (328..358 DIP).
+	mobileDockHeight = 58
+	mobileDockBottom = 12
+	mobileDockPad    = 6
 )
 
 // metaTextStyle returns the text style used by metaText, for reactive ui.Text bindings.
@@ -127,81 +133,7 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 		}
 	})
 
-	ui.Row().Key(url).Style(
-		style.Width(func() style.Length { return style.Px(width()) }),
-		style.Padding(padTile), style.PaddingEnd(10), style.Gap(12),
-		style.Radius(radiusTile), style.Align(style.Center),
-		style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-	).Children(func() {
-		ui.DynamicOn(coverKeyMemo.Get, func(ck linkCoverKey) {
-			if ck.ready {
-				drawCover := func() {
-					widgets.ShowCover(func() widgets.Cover {
-						cv := coverArtMemo.Get()
-						pal := ParsePalette(cv.bg, cv.t1, cv.t2, cv.t3, cv.t4)
-						return widgets.Cover{
-							ArtTemplate: cv.artURL,
-							ArtPx:       128,
-							HoldArt:     a.holdArt,
-							ArtKey:      artKey,
-							Placeholder: pal.Bg,
-							Size:        64,
-							Radius:      radiusControl,
-							Color:       1,
-							Border:      lightCoverBorder(),
-						}
-					})
-				}
-				if ck.openable {
-					lbl := func() string {
-						return locales.LinkOpen(textMemo.Get()[0])
-					}
-					btn := ui.ButtonBase().Key("open-cover").Style(
-						style.Width(64), style.Height(64),
-						style.Radius(radiusControl), style.Cursor(style.CursorPointer),
-					).Label(lbl).Tooltip(lbl).OnClick(func() {
-						if l := findLive(); l != nil {
-							if open := a.linkOpenAction(l); open != nil {
-								open()
-							}
-						}
-					})
-					btn.Children(drawCover)
-				} else {
-					drawCover()
-				}
-				return
-			}
-			ic := icLink
-			if strings.Contains(url, "/music-video/") {
-				ic = icVideo
-			}
-			ui.Box().Style(
-				style.Width(64), style.Height(64),
-				style.Radius(radiusControl), style.Background(adaptiveInk.Raise2),
-				style.Align(style.Center), style.Justify(style.Center),
-			).Children(func() {
-				ui.Icon(ic).Style(style.FontSize(20), style.TextColor(adaptiveInk.Faint))
-			})
-		})
-
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Text(func() string {
-					return textMemo.Get()[0]
-				}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1))
-				ui.Show(explicitMemo.Get, func() {
-					explicitBadge()
-				})
-			})
-			ui.Text(func() string {
-				return textMemo.Get()[1]
-			}).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Faint), style.Ellipsis("…"), style.SingleLine(true))
-			ui.Show(func() bool { return refusedMemo.Get() != "" }, func() {
-				ui.Text(refusedMemo.Get).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.Ellipsis("…"), style.SingleLine(true))
-			})
-		})
-
+	renderPill := func() {
 		ui.DynamicOn(pillKeyMemo.Get, func(pk linkPillKey) {
 			switch pk.kind {
 			case linkPillNotConnected:
@@ -237,9 +169,120 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 				pill(pillOK, icCheck, locales.LinkReady())
 			}
 		})
+	}
+	coverSize := func() float32 {
+		if a.isPhone() {
+			return 48
+		}
+		return 64
+	}
+
+	ui.Row().Key(url).Style(
+		style.Width(func() style.Length { return style.Px(width()) }),
+		style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Of(style.Padding(10), style.Gap(10))
+			}
+			return style.Of(style.Padding(padTile), style.PaddingEnd(10), style.Gap(12))
+		}),
+		style.Radius(radiusTile), style.Align(style.Center),
+		style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
+	).Children(func() {
+		renderBody := func(ck linkCoverKey) {
+			if ck.ready {
+				widgets.ShowCover(func() widgets.Cover {
+					cv := coverArtMemo.Get()
+					pal := ParsePalette(cv.bg, cv.t1, cv.t2, cv.t3, cv.t4)
+					sz := coverSize()
+					return widgets.Cover{
+						ArtTemplate: cv.artURL,
+						ArtPx:       int(sz * 2),
+						HoldArt:     a.holdArt,
+						ArtKey:      artKey,
+						Placeholder: pal.Bg,
+						Size:        sz,
+						Radius:      radiusControl,
+						Color:       1,
+						Border:      lightCoverBorder(),
+					}
+				})
+			} else {
+				ic := icLink
+				if strings.Contains(url, "/music-video/") {
+					ic = icVideo
+				}
+				ui.Box().Style(
+					style.Dynamic(func() style.Attr {
+						sz := coverSize()
+						return style.Of(style.Width(sz), style.Height(sz))
+					}),
+					style.NoShrink(true),
+					style.Radius(radiusControl), style.Background(adaptiveInk.Raise2),
+					style.Align(style.Center), style.Justify(style.Center),
+				).Children(func() {
+					ui.Icon(ic).Style(style.FontSize(20), style.TextColor(adaptiveInk.Faint))
+				})
+			}
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Text(func() string {
+						return textMemo.Get()[0]
+					}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+					ui.Show(explicitMemo.Get, func() {
+						explicitBadge()
+					})
+				})
+				ui.Text(func() string {
+					return textMemo.Get()[1]
+				}).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Faint), style.Ellipsis("…"), style.SingleLine(true))
+				ui.Show(func() bool { return refusedMemo.Get() != "" }, func() {
+					ui.Text(refusedMemo.Get).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.Ellipsis("…"), style.SingleLine(true))
+				})
+				// On phone place the status pill beneath the facts line so long
+				// localized statuses never crush the title down to zero width.
+				ui.Show(a.isPhone, func() {
+					ui.Row().Style(style.Padding(2, 0, 0, 0), style.MaxWidth(style.Percent(100))).Children(renderPill)
+				})
+			})
+		}
+
+		ui.DynamicOn(coverKeyMemo.Get, func(ck linkCoverKey) {
+			if ck.ready && ck.openable {
+				lbl := func() string {
+					return locales.LinkOpen(textMemo.Get()[0])
+				}
+				btn := ui.ButtonBase().Key("open-cover").Style(
+					style.Grow(1), style.Shrink(1), style.MinWidth(0),
+					style.Gap(10), style.Align(style.Center), style.Justify(style.Start),
+					style.Radius(radiusControl), style.Cursor(style.CursorPointer),
+					style.Pressed(style.Opacity(0.75)),
+				).Label(lbl).Tooltip(lbl).OnClick(func() {
+					if l := findLive(); l != nil {
+						if open := a.linkOpenAction(l); open != nil {
+							open()
+						}
+					}
+				})
+				btn.Children(func() { renderBody(ck) })
+				return
+			}
+			ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(10), style.Align(style.Center)).Children(func() {
+				renderBody(ck)
+			})
+		})
+
+		ui.Show(func() bool { return !a.isPhone() }, renderPill)
 
 		ui.ButtonBase().Key("remove").Style(
-			style.Width(28), style.Height(28), style.Radius(radiusFull),
+			style.Dynamic(func() style.Attr {
+				sz := float32(28)
+				if a.isPhone() {
+					sz = 40
+				}
+				return style.Of(style.Width(sz), style.Height(sz))
+			}),
+			style.NoShrink(true),
+			style.Radius(radiusFull),
 			style.Align(style.Center), style.Justify(style.Center),
 			style.Hover(style.Background(adaptiveInk.Track)),
 			style.Cursor(style.CursorPointer),
@@ -446,29 +489,61 @@ func (a *App) dockStats() (start []*store.Link, tracks int, kinds map[string]int
 func (a *App) dock(width func() float32) {
 	s := a.Store
 	ui.Row().Key("dock-lane").Style(
-		style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(dockBottom),
+		style.Position(style.Absolute), style.Left(0), style.Right(0),
+		style.Bottom(func() style.Length {
+			inset := a.pageBottomInset()
+			if a.isPhone() {
+				return style.Px(mobileDockBottom + inset)
+			}
+			return style.Px(dockBottom + inset)
+		}),
 		style.Justify(style.Center),
 	).PassThrough(true).Children(func() {
 		ui.Box().Style(
 			style.Width(func() style.Length { return style.Px(width()) }),
-			style.Height(dockHeight),
+			style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Height(mobileDockHeight)
+				}
+				return style.Height(dockHeight)
+			}),
 		).Children(func() {
-			widgets.ShowSoftShadowStatic(widgets.SoftShadow{
-				OffsetY: 18,
-				Blur:    40,
-				Spread:  -14,
-				Radius:  dockHeight / 2,
-				Color:   style.RGBA(0, 0, 0, 0.4),
-				Ground:  style.Transparent,
+			widgets.ShowSoftShadow(func() widgets.SoftShadow {
+				h := float32(dockHeight)
+				if a.isPhone() {
+					h = mobileDockHeight
+				}
+				return widgets.SoftShadow{
+					OffsetY: 18,
+					Blur:    40,
+					Spread:  -14,
+					Radius:  h / 2,
+					Color:   style.RGBA(0, 0, 0, 0.4),
+					Ground:  style.Transparent,
+				}
 			})
 			bar := ui.Row().Key("dock").Style(
 				style.Width(style.Fill),
-				style.Height(style.Fill), style.Padding(dockPad), style.PaddingStart(14),
-				style.Gap(12), style.Radius(radiusFull), style.Align(style.Center),
+				style.Height(style.Fill),
+				style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						return style.Of(
+							style.Padding(mobileDockPad),
+							style.PaddingStart(10),
+							style.Gap(8),
+						)
+					}
+					return style.Of(
+						style.Padding(dockPad),
+						style.PaddingStart(14),
+						style.Gap(12),
+					)
+				}),
+				style.Radius(radiusFull), style.Align(style.Center),
 				style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 			).Material(glass.Glass{})
 			bar.Children(func() {
-				ui.Row().Children(func() {
+				ui.Row().Style(style.NoShrink(true)).Children(func() {
 					ui.DynamicOn(func() [3]string {
 						_ = a.sig.revOmni.Get()
 						_ = a.sig.revJobStatus.Get()
@@ -497,6 +572,10 @@ func (a *App) dock(width func() float32) {
 										break
 									}
 								}
+								sz := float32(36)
+								if a.isPhone() {
+									sz = 28
+								}
 								pal := ParsePalette(bg, "", "", "", "")
 								return widgets.Cover{
 									ArtTemplate: artURL,
@@ -504,20 +583,25 @@ func (a *App) dock(width func() float32) {
 									HoldArt:     a.holdArt,
 									ArtKey:      artKey,
 									Placeholder: pal.Bg,
-									Size:        36,
+									Size:        sz,
 									Radius:      radiusControl,
 									Color:       1,
 								}
 							})
 							attrs := []style.Attr{style.BorderWidth(1.5), style.BorderColor(adaptiveInk.Raise)}
 							if idx > 0 {
-								attrs = append(attrs, style.Margin(0, 0, 0, -12))
+								attrs = append(attrs, style.Dynamic(func() style.Attr {
+									if a.isPhone() {
+										return style.Margin(0, 0, 0, -14)
+									}
+									return style.Margin(0, 0, 0, -12)
+								}))
 							}
 							cv.Style(attrs...)
 						}
 					})
 				})
-				ui.Column().Style(style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 					ui.Text(func() string {
 						_ = a.sig.revOmni.Get()
 						_ = a.sig.revJobStatus.Get()
@@ -541,7 +625,6 @@ func (a *App) dock(width func() float32) {
 						}).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
 					})
 				})
-				ui.Spacer()
 				buttonText := func() string {
 					_ = a.sig.revOmni.Get()
 					_ = a.sig.revJobStatus.Get()
@@ -564,10 +647,27 @@ func (a *App) dock(width func() float32) {
 					wait := a.waited(s.Omni.Submitting, s.Omni.SubmitSince)
 					return len(s.Startable()) > 0 && !wait
 				}
-				// A minimum width keeps the button's edge still as its words change.
+				// On desktop a minimum width keeps the button's edge still as its
+				// words change; on phone drop it so summary counts stay readable.
 				b := ui.ButtonBase().Key("go").Style(
-					style.Height(dockHeight-2*dockPad), style.MinWidth(180),
-					style.Padding(0, 20, 0, 20), style.Gap(10), style.Radius(radiusFull),
+					style.NoShrink(true),
+					style.Dynamic(func() style.Attr {
+						if a.isPhone() {
+							return style.Of(
+								style.Height(mobileDockHeight-2*mobileDockPad),
+								style.MinWidth(0),
+								style.Padding(0, 14, 0, 14),
+								style.Gap(6),
+							)
+						}
+						return style.Of(
+							style.Height(dockHeight-2*dockPad),
+							style.MinWidth(180),
+							style.Padding(0, 20, 0, 20),
+							style.Gap(10),
+						)
+					}),
+					style.Radius(radiusFull),
 					style.Align(style.Center), style.Justify(style.Center),
 					style.Background(adaptiveInk.Pill), style.Cursor(style.CursorPointer),
 					style.Hover(style.Opacity(0.92)),
@@ -580,8 +680,18 @@ func (a *App) dock(width func() float32) {
 					}
 				})
 				b.Children(func() {
-					ui.Text(buttonText).Style(style.FontSize(14), style.FontWeight(650), style.TextColor(adaptiveInk.PillInk), style.SingleLine(true))
-					mono(submitLabel, 11).Style(style.TextColor(adaptiveInk.PillInk.Alpha(0.6)))
+					ui.Text(buttonText).Style(
+						style.Dynamic(func() style.Attr {
+							if a.isPhone() {
+								return style.FontSize(13)
+							}
+							return style.FontSize(14)
+						}),
+						style.FontWeight(650), style.TextColor(adaptiveInk.PillInk), style.SingleLine(true),
+					)
+					ui.Show(func() bool { return !a.isTouch() }, func() {
+						mono(submitLabel, 11).Style(style.TextColor(adaptiveInk.PillInk.Alpha(0.6)))
+					})
 				})
 			})
 		})

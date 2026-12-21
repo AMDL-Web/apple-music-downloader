@@ -34,10 +34,17 @@ const (
 	songHeight = 64
 )
 
-// tileColumns is how many tiles a row width wide holds, at least three.
+// tileColumns is how many tiles a row width wide holds (at least two on
+// narrow phone screens under 520 DIP, three otherwise).
 func tileColumns(width float32) int { return tileFit(width, tileMin) }
 
-func tileFit(width, min float32) int { return max(3, int((width+tileGap)/(min+tileGap))) }
+func tileFit(width, min float32) int {
+	minCols := 3
+	if width < 520 {
+		minCols = 2
+	}
+	return max(minCols, int((width+tileGap)/(min+tileGap)))
+}
 
 // tileGridColumns is how many tiles a row of tileGrid holds at width; count > 0
 // is a whole group's length, which may fit snug on a single row.
@@ -180,6 +187,9 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 		w := width()
 		if whole() && len(xs) > 0 && len(xs) <= tileGridColumns(w, len(xs)) {
 			return len(xs)
+		}
+		if cols := tileColumns(w); cols == 2 {
+			return min(len(xs), 4)
 		}
 		return min(len(xs), tileColumns(w))
 	}
@@ -424,6 +434,9 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 				hint := qualityHint(hints).Style(
 					mygostyle.Position(mygostyle.Absolute),
 					mygostyle.Left(8), mygostyle.Bottom(8),
+					mygostyle.MaxWidth(func() mygostyle.Length {
+						return mygostyle.Px(max(0, size()-tileControlSize-24))
+					}),
 				).PassThrough(true)
 				a.inScreen(ScreenHome, func() {
 					a.flySourceBadge(hint, from, partHint, func() ui.Element { return qualityHint(hints) })
@@ -490,7 +503,7 @@ func qualityHint(s string) ui.Element {
 
 // hintText is what a quality hint says, in ink.
 func hintText(s string, ink mygostyle.Color) ui.Element {
-	return ui.Text(s).Style(mygostyle.FontSize(11), mygostyle.FontWeight(650), mygostyle.TextColor(ink), mygostyle.SingleLine(true))
+	return ui.Text(s).Style(mygostyle.FontSize(11), mygostyle.FontWeight(650), mygostyle.TextColor(ink), mygostyle.SingleLine(true), mygostyle.Ellipsis("…"), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 }
 
 // tileControlSize is the round control in an album tile's corner.
@@ -520,6 +533,9 @@ func (a *App) tileControlReactive(h client.SearchHit, liveHit func() client.Sear
 		_, starting := s.Search.Starting[hk]
 		if mark != store.MarkNone || shown() || starting {
 			return 1
+		}
+		if a.isTouch() {
+			return 0.85
 		}
 		return 0
 	}, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
@@ -1070,7 +1086,12 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 		}
 
 		act := ui.ButtonBase().Key("action").Style(
-			mygostyle.Width(32), mygostyle.Height(32),
+			mygostyle.Dynamic(func() mygostyle.Attr {
+				if a.isPhone() {
+					return mygostyle.Of(mygostyle.Width(38), mygostyle.Height(38))
+				}
+				return mygostyle.Of(mygostyle.Width(32), mygostyle.Height(32))
+			}),
 			mygostyle.Radius(radiusFull), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
 			mygostyle.NoShrink(true), mygostyle.Cursor(mygostyle.CursorPointer),
 			mygostyle.Background(func() mygostyle.Color {
@@ -1401,9 +1422,9 @@ func (a *App) skeletonSongCard(slot int, cwFn func() float32) {
 	}
 	ui.Row().Key(slot).Style(cardAttrs...).Children(func() {
 		skeleton(songHeight-2*padTile, songHeight-2*padTile).Style(mygostyle.Radius(radiusControl))
-		ui.Column().Style(mygostyle.Grow(1), mygostyle.Gap(8)).Children(func() {
-			skeleton(float32(110+(slot*37)%60), 10)
-			skeleton(float32(150+(slot*53)%70), 8)
+		ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.Gap(8)).Children(func() {
+			skeleton(float32(110+(slot*37)%60), 10).Style(mygostyle.MaxWidth(mygostyle.Percent(100)))
+			skeleton(float32(150+(slot*53)%70), 8).Style(mygostyle.MaxWidth(mygostyle.Percent(100)))
 		})
 	})
 }
