@@ -20,10 +20,10 @@ const (
 	tabletOverlayBreakpoint float32 = 820
 
 	// Mobile chrome dimensions, in DIPs.
-	mobileTabBarHeight    float32 = 56
-	mobilePlayerBarHeight float32 = 54
+	mobileTabBarHeight    float32 = 58
+	mobilePlayerBarHeight float32 = 58
 	mobilePlayerBarGap    float32 = 8
-	mobileTopBarHeight    float32 = 48
+	mobileTopBarHeight    float32 = 52
 )
 
 // LayoutMode classifies the current window width into three adaptive tiers.

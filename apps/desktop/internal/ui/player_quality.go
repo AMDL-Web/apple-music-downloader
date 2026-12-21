@@ -680,7 +680,13 @@ func (a *App) qualityOuterMenu(openMore func()) {
 					rowKey += "-" + strconv.Itoa(it.LocalIndex)
 				}
 				btn := ui.ButtonBase().Key(rowKey).Label(label).Style(
-					s.Height(31), s.Padding(0, 10), s.Align(s.Center), s.Gap(8), s.Radius(10),
+					s.Height(func() s.Length {
+						if a.isTouch() {
+							return s.Px(40)
+						}
+						return s.Px(31)
+					}),
+					s.Padding(0, 10), s.Align(s.Center), s.Gap(8), s.Radius(10),
 					s.Cursor(s.CursorPointer), s.Focused(s.Background(deckWash)), s.Hover(s.Background(deckWash)),
 				)
 				btn.OnClick(func() {
@@ -719,7 +725,13 @@ func (a *App) qualityOuterMenu(openMore func()) {
 			ui.Box().Style(s.Height(1), s.Margin(3, 6), s.Background(deckWhite.Alpha(.10)))
 
 			moreBtn := ui.ButtonBase().Key("player-more-codecs").Label(locales.PlayerMoreCodecs()).OnClick(openMore).Style(
-				s.Height(30), s.Padding(0, 10), s.Align(s.Center), s.Gap(6), s.Radius(10),
+				s.Height(func() s.Length {
+					if a.isTouch() {
+						return s.Px(40)
+					}
+					return s.Px(30)
+				}),
+				s.Padding(0, 10), s.Align(s.Center), s.Gap(6), s.Radius(10),
 				s.Cursor(s.CursorPointer), s.Focused(s.Background(deckWash)), s.Hover(s.Background(deckWash)),
 			)
 			moreBtn.Children(func() {
@@ -1119,7 +1131,13 @@ func (a *App) qualityCodecRow(box ui.Element, slot string, curLists func() ([]st
 			return locales.PlayerPinToMenu(label)
 		}
 		tog := ui.ButtonBase().Key("player-toggle-"+slot).Label(togLabel).Tooltip(togLabel).Disabled(togDisabled).DimDisabled(false).Style(
-			s.Width(22), s.Height(22), s.Radius(radiusInner), s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				if a.isTouch() {
+					return s.Of(s.Width(30), s.Height(30))
+				}
+				return s.Of(s.Width(22), s.Height(22))
+			}),
+			s.Radius(radiusInner), s.NoShrink(true),
 			s.Align(s.Center), s.Justify(s.Center),
 			ui.LiveOpacity(func() float32 {
 				if togDisabled() {

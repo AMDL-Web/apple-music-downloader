@@ -114,7 +114,7 @@ func (a *App) playerQueue() {
 			font, pitch = 14, 43
 		}
 		if layout.narrow {
-			font, pitch = 13, 40
+			font, pitch = 13.5, 46
 		}
 		if layout.artwork || layout.artists {
 			pitch += 12

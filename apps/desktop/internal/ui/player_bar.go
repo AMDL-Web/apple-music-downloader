@@ -325,11 +325,11 @@ func (a *App) mobilePlayerBar() {
 		bar.Children(func() {
 			ui.Row().Style(
 				s.Grow(1), s.MinHeight(0),
-				s.Padding(0, 8, 0, 8), s.Gap(8), s.Align(s.Center),
+				s.Padding(0, 8, 0, 8), s.Gap(6), s.Align(s.Center),
 			).Children(func() {
-				a.playerIdentity(38)
+				a.playerIdentity(40)
 				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-					toggle := transportKey("mobile-toggle", 36, p.toggle).Label(func() string {
+					toggle := transportKey("mobile-toggle", 42, p.toggle).Label(func() string {
 						if p.status.Get().Playing {
 							return locales.PlayerPause()
 						}
@@ -341,11 +341,11 @@ func (a *App) mobilePlayerBar() {
 								return icPlayerPause
 							}
 							return icPlayerPlay
-						}).Style(s.FontSize(17))
+						}).Style(s.FontSize(18))
 					})
-					next := transportKey("mobile-next", 34, func() { p.Send("next", 0) }).Label(locales.PlayerNext()).Style(s.TextColor(adaptiveInk.Muted))
+					next := transportKey("mobile-next", 42, func() { p.Send("next", 0) }).Label(locales.PlayerNext()).Style(s.TextColor(adaptiveInk.Muted))
 					next.Children(func() {
-						ui.Icon(icSkipRight).Style(s.FontSize(16))
+						ui.Icon(icSkipRight).Style(s.FontSize(17))
 					})
 				})
 			})

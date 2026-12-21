@@ -35,10 +35,14 @@ func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 			return locales.PlayerMute()
 		}
 		color, control := adaptiveInk.Muted, volumeSlider
+		muteSize := float32(28)
 		if full {
 			color, control = deckWhite, deckVolume
+			if ui.Current().Size().Peek().Width < 700 {
+				muteSize = 36
+			}
 		}
-		mute = transportKey("mute", 28, func() {
+		mute = transportKey("mute", muteSize, func() {
 			if v := p.State.Peek().Volume; v > 0 {
 				p.beforeMute = v
 				p.Send("volume", 0)
@@ -142,7 +146,10 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 	}
 	winSize := ui.Current().Size()
 	hitHeight := func() s.Length {
-		if kind == fullTimeline || kind == deckVolume || winSize.Get().Width < 700 {
+		if winSize.Get().Width < 700 {
+			return s.Px(40)
+		}
+		if kind == fullTimeline || kind == deckVolume {
 			return s.Px(36)
 		}
 		return s.Px(20)
