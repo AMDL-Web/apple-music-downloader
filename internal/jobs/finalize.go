@@ -540,6 +540,11 @@ func (m *Manager) hookRun(ctx context.Context, job domain.Job, items []domain.Jo
 		res.ContentRating = mv.ContentRating
 		res.ArtworkURL = mv.Artwork.URL
 		rollup, run.WantedAll = mv.Rollup, true
+		if mv.ISRC != "" {
+			run.TrackMeta = map[string]hooks.TrackMeta{
+				mv.ID: {ISRC: mv.ISRC},
+			}
+		}
 	default:
 		return run
 	}

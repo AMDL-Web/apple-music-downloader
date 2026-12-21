@@ -68,7 +68,7 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 	sampleRate := fs.Int("max-sample-rate", 0, "highest ALAC sample rate in Hz (download.alac_max_sample_rate)")
 	bitDepth := fs.Int("max-bit-depth", 0, "highest ALAC bit depth (download.alac_max_bit_depth)")
 	videoQuality := fs.String("video-quality", "", "maximum music video resolution: 2160p, 1080p, 720p, 480p or sd (download.music_video_quality)")
-	include := fs.String("include", "", "an artist link's releases: all (default), albums, singles, live, compilations, appears_on or raw")
+	include := fs.String("include", "", "an artist link's releases: all (default), albums, singles, live, compilations, appears_on, music_videos or raw")
 	wait := fs.Bool("wait", false, "wait until every job finishes and print them")
 	watch := fs.Bool("watch", false, "stream the jobs' events as NDJSON until they finish")
 	timeout := fs.Duration("timeout", 2*time.Hour, "how long --wait or --watch waits for all the jobs together, as a duration such as 90s, 20m or 2h (default 2h); 0 only looks once")
@@ -79,7 +79,7 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 			return err
 		}
 		if !domain.ValidArtistInclude(*include) {
-			return usageErr("--include must be all, albums, singles, live, compilations, appears_on or raw")
+			return usageErr("--include must be all, albums, singles, live, compilations, appears_on, music_videos or raw")
 		}
 		overrides := map[string]any{}
 		if *codecs != "" {

@@ -47,10 +47,10 @@ test('file details are tied to the saved main slot, not an older attempt or requ
   const record = { file: slot, tracks: [{ files: [{ slot: 'other', quality_label: 'SD' }, slot] }] };
   const detail = {
     job: { id: 'old', status: 'completed' },
-    items: [{ status: 'completed', codec: 'hevc', status_message: 'selected 4K', output_path: '/old.m4v' }],
+    items: [{ status: 'completed', codec: 'hevc', quality_label: '2160p', status_message: 'selected 4K', output_path: '/old.m4v' }],
   };
   assert.equal(videoSpecs(videoState(record, detail).file), '1080p · H.264 · 135.5 MB');
-  assert.equal(videoSpecs(videoState(record, detail, true).file), 'HEVC');
+  assert.equal(videoSpecs(videoState(record, detail, true).file), '2160p · HEVC');
   assert.equal(videoState(record, detail, true).file.path, '/old.m4v');
   slot.audio_state = 'missing';
   assert.equal(videoState(record, detail).file, undefined);

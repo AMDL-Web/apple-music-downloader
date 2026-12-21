@@ -190,3 +190,96 @@ func TestLibraryMusicVideoDetailIncludesInAppleLibrary(t *testing.T) {
 		t.Fatalf("in_apple_library without cached music-videos = %v, want omitted", *got)
 	}
 }
+
+func TestDownloadDetailExposesItemQualityLabelAndRecordTrackExposesEmbeddedMVArtwork(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	s := newServer(t, Deps{Config: config.NewStore(cfg)})
+	h := s.Routes()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Seed an album containing a song and an embedded MV with distinct artwork.
+	if _, err := s.store.AddAlbum(ctx, db.AlbumAdd{ID: "alb-mv", Source: domain.SourceManual, WantedAll: true, Storefront: "us", Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{
+			ID: "alb-mv", Name: "Mixed Album", ArtistName: "Artist",
+			Artwork: domain.Artwork{URL: "https://example.test/{w}x{h}alb.jpg"},
+		},
+		Tracks: []domain.Track{
+			{SongID: "s1", Kind: "song", TrackNumber: 1, SongNumber: 1, Name: "Audio Track"},
+			{SongID: "mv1", Kind: "music-video", TrackNumber: 2, SongNumber: 2, Name: "Bonus Video", ArtworkURL: "https://example.test/{w}x{h}mv.jpg"},
+		},
+		Storefront: "us",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify GET /library/albums/{id} returns embedded MV artwork_url directly on recordTrack.
+	rec := requestJSON(t, h, http.MethodGet, "/api/v1/library/albums/alb-mv", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /library/albums/alb-mv = %d %s", rec.Code, rec.Body)
+	}
+	var albDetail struct {
+		Tracks []struct {
+			SongID     string `json:"song_id"`
+			Kind       string `json:"kind"`
+			ArtworkURL string `json:"artwork_url"`
+		} `json:"tracks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &albDetail); err != nil {
+		t.Fatal(err)
+	}
+	if len(albDetail.Tracks) != 2 || albDetail.Tracks[0].ArtworkURL != "" || albDetail.Tracks[1].ArtworkURL != "https://example.test/{w}x{h}mv.jpg" {
+		t.Fatalf("album record tracks artwork = %+v", albDetail.Tracks)
+	}
+
+	// Seed a run with an item and finish its file slot with a quality label.
+	if err := s.store.CreateJob(ctx, domain.Job{
+		ID: "job_mv_ql", Input: "https://music.apple.com/us/album/mixed/alb-mv", Type: "album",
+		Status: domain.JobCompleted, ResourceKind: domain.ResourceAlbum, ResourceID: "alb-mv",
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.CreateItem(ctx, domain.JobItem{
+		ID: "item_mv1", JobID: "job_mv_ql", AdamID: "mv1", Kind: "music-video", Index: 1,
+		Title: "Bonus Video", Status: domain.ItemCompleted, Codec: "hevc",
+		Slot: domain.SlotMain, OwnerKind: domain.ResourceAlbum, OwnerID: "alb-mv",
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.MarkFileDone(ctx, domain.FileKey{
+		OwnerKind: domain.ResourceAlbum, OwnerID: "alb-mv", SongID: "mv1", Slot: domain.SlotMain,
+	}, db.FileOutcome{
+		Path: cfg.Download.DownloadsDir + "/Artist/Mixed Album/02 Bonus Video.m4v",
+		Codec: "hevc", QualityLabel: "2160p", FileSize: 2048, RunID: "job_mv_ql", Now: now.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// GET /downloads/{id} exposes quality_label directly on JobItem.
+	rec = requestJSON(t, h, http.MethodGet, "/api/v1/downloads/job_mv_ql", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /downloads/job_mv_ql = %d %s", rec.Code, rec.Body)
+	}
+	var dlDetail struct {
+		Items []struct {
+			ID           string `json:"id"`
+			Codec        string `json:"codec"`
+			QualityLabel string `json:"quality_label"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &dlDetail); err != nil {
+		t.Fatal(err)
+	}
+	if len(dlDetail.Items) != 1 || dlDetail.Items[0].QualityLabel != "2160p" || dlDetail.Items[0].Codec != "hevc" {
+		t.Fatalf("GET /downloads/job_mv_ql items = %+v, want quality_label=2160p codec=hevc", dlDetail.Items)
+	}
+}

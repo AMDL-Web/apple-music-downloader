@@ -212,14 +212,14 @@ func scanMusicVideo(row jobScanner) (domain.MusicVideo, error) {
 	return mv, nil
 }
 
-const albumTracksSQL = `SELECT album_id, song_id, kind, disc_number, track_number, song_number, name, artist_name, duration_ms,
+const albumTracksSQL = `SELECT album_id, song_id, kind, disc_number, track_number, song_number, name, artist_name, artwork_url, duration_ms,
 			has_lyrics, isrc, wanted, availability, list_position
 		FROM tracks WHERE album_id = ?`
 
 func scanAlbumTrack(row jobScanner) (domain.Track, error) {
 	var t domain.Track
 	var availability string
-	err := row.Scan(&t.AlbumID, &t.SongID, &t.Kind, &t.DiscNumber, &t.TrackNumber, &t.SongNumber, &t.Name, &t.ArtistName, &t.DurationMS,
+	err := row.Scan(&t.AlbumID, &t.SongID, &t.Kind, &t.DiscNumber, &t.TrackNumber, &t.SongNumber, &t.Name, &t.ArtistName, &t.ArtworkURL, &t.DurationMS,
 		&t.HasLyrics, &t.ISRC, &t.Wanted, &availability, &t.ListPosition)
 	t.Availability = domain.Availability(availability)
 	return t, err
@@ -244,7 +244,7 @@ func (s *Store) ListAlbumTracks(ctx context.Context, albumID string) ([]domain.T
 	return out, rows.Err()
 }
 
-const playlistTracksSQL = `SELECT playlist_id, song_id, kind, position, name, artist_name, album_name, duration_ms, has_lyrics,
+const playlistTracksSQL = `SELECT playlist_id, song_id, kind, position, name, artist_name, album_name, artwork_url, duration_ms, has_lyrics,
 			availability, removed_at
 		FROM playlist_tracks WHERE playlist_id = ?`
 
@@ -253,7 +253,7 @@ func scanPlaylistTrack(row jobScanner) (domain.PlaylistTrack, sql.NullString, er
 	var t domain.PlaylistTrack
 	var availability string
 	var removed sql.NullString
-	err := row.Scan(&t.PlaylistID, &t.SongID, &t.Kind, &t.Position, &t.Name, &t.ArtistName, &t.AlbumName, &t.DurationMS,
+	err := row.Scan(&t.PlaylistID, &t.SongID, &t.Kind, &t.Position, &t.Name, &t.ArtistName, &t.AlbumName, &t.ArtworkURL, &t.DurationMS,
 		&t.HasLyrics, &availability, &removed)
 	t.Availability = domain.Availability(availability)
 	return t, removed, err

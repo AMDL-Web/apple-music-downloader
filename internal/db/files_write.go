@@ -166,6 +166,13 @@ func (s *Store) MarkFileDone(ctx context.Context, key domain.FileKey, out FileOu
 		if err := requireFileRow(res, err); err != nil {
 			return struct{}{}, err
 		}
+		if out.RunID != "" && out.QualityLabel != "" {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE run_items SET quality_label = ? WHERE job_id = ? AND adam_id = ? AND slot = ?`,
+				out.QualityLabel, out.RunID, key.SongID, itemSlot(key.Slot)); err != nil {
+				return struct{}{}, err
+			}
+		}
 		return struct{}{}, change.apply(ctx, tx, out.Now)
 	})
 	return err

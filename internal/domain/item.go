@@ -197,6 +197,7 @@ type JobItem struct {
 	Status       ItemStatus   `json:"status"`
 	Progress     ItemProgress `json:"progress"`
 	Codec        string       `json:"codec,omitempty"`
+	QualityLabel string       `json:"quality_label,omitempty"`
 	BitDepth     int          `json:"bit_depth,omitempty"`
 	SampleRate   int          `json:"sample_rate,omitempty"`
 	Bitrate      int          `json:"bitrate,omitempty"`
@@ -288,6 +289,7 @@ func (i *JobItem) ResetForRetry() {
 	i.Status = ItemQueued
 	i.Progress = ItemProgress{}
 	i.Codec = ""
+	i.QualityLabel = ""
 	i.BitDepth, i.SampleRate, i.Bitrate = 0, 0, 0
 	i.FileSize = 0
 	i.ALACDamage = nil

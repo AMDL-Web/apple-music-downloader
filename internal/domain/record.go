@@ -246,6 +246,7 @@ type Track struct {
 	SongNumber   int          `json:"song_number"`
 	Name         string       `json:"name"`
 	ArtistName   string       `json:"artist_name"`
+	ArtworkURL   string       `json:"artwork_url,omitempty"`
 	DurationMS   int          `json:"duration_ms"`
 	HasLyrics    bool         `json:"has_lyrics"`
 	ISRC         string       `json:"isrc,omitempty"`
@@ -297,6 +298,7 @@ type PlaylistTrack struct {
 	Name         string       `json:"name"`
 	ArtistName   string       `json:"artist_name"`
 	AlbumName    string       `json:"album_name"`
+	ArtworkURL   string       `json:"artwork_url,omitempty"`
 	DurationMS   int          `json:"duration_ms"`
 	HasLyrics    bool         `json:"has_lyrics"`
 	Availability Availability `json:"availability"`

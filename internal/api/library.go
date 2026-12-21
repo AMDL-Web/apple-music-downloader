@@ -78,6 +78,7 @@ type recordTrack struct {
 	Name         string              `json:"name"`
 	ArtistName   string              `json:"artist_name,omitempty"`
 	AlbumName    string              `json:"album_name,omitempty"`
+	ArtworkURL   string              `json:"artwork_url,omitempty"`
 	DurationMS   int                 `json:"duration_ms,omitempty"`
 	HasLyrics    bool                `json:"has_lyrics"`
 	Wanted       bool                `json:"wanted"`
@@ -296,7 +297,7 @@ func (s *Server) recordBody(r *http.Request, kind domain.ResourceKind, id string
 		for _, t := range tracks {
 			detail.Tracks = append(detail.Tracks, recordTrack{
 				SongID: t.SongID, Kind: t.MediaKind(), DiscNumber: t.DiscNumber, TrackNumber: t.TrackNumber, SongNumber: t.SongNumber,
-				Name: t.Name, ArtistName: t.ArtistName, DurationMS: t.DurationMS, HasLyrics: t.HasLyrics,
+				Name: t.Name, ArtistName: t.ArtistName, ArtworkURL: t.ArtworkURL, DurationMS: t.DurationMS, HasLyrics: t.HasLyrics,
 				Wanted: t.Wanted, Availability: t.Availability, Files: orEmpty(slots[t.SongID]),
 			})
 		}
@@ -311,7 +312,7 @@ func (s *Server) recordBody(r *http.Request, kind domain.ResourceKind, id string
 		}
 		detail.Tracks = append(detail.Tracks, recordTrack{
 			SongID: mv.ID, Kind: string(domain.ResourceMusicVideo), SongNumber: 1,
-			Name: mv.Name, ArtistName: mv.ArtistName, AlbumName: mv.AlbumName,
+			Name: mv.Name, ArtistName: mv.ArtistName, AlbumName: mv.AlbumName, ArtworkURL: mv.Artwork.URL,
 			DurationMS: mv.DurationMS, Wanted: true, Availability: domain.Available,
 			Files: orEmpty(slots[mv.ID]),
 		})
@@ -331,7 +332,7 @@ func (s *Server) recordBody(r *http.Request, kind domain.ResourceKind, id string
 		for _, t := range tracks {
 			detail.Tracks = append(detail.Tracks, recordTrack{
 				SongID: t.SongID, Kind: t.MediaKind(), Position: t.Position, Name: t.Name, ArtistName: t.ArtistName, AlbumName: t.AlbumName,
-				DurationMS: t.DurationMS, HasLyrics: t.HasLyrics, Wanted: t.RemovedAt == nil, Availability: t.Availability,
+				ArtworkURL: t.ArtworkURL, DurationMS: t.DurationMS, HasLyrics: t.HasLyrics, Wanted: t.RemovedAt == nil, Availability: t.Availability,
 				RemovedAt: t.RemovedAt, Files: orEmpty(slots[t.SongID]),
 			})
 		}

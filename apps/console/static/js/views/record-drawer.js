@@ -11,7 +11,7 @@
 // tells the app at once (recordsChanged), ahead of the feed.
 
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
-import { getRecord, pauseRecord, resumeRecord, resetRecord, deleteRecord, downloadRecord, listDownloads, getDownload } from '../api.js';
+import { getRecord, pauseRecord, resumeRecord, resetRecord, deleteRecord, downloadRecord, listDownloads } from '../api.js';
 import { artPalette, paletteStyle, artWidths, trackLength, count } from '../lib/format.js';
 import { recordTitle, recordSub, recordArt, recordPalette, recordView, trackState, slotQuality, audioView, slotStates, hasExtraSlots, extraCodecs, runSlot, recordHasWork, trackCountText, kindWord, commonQuality, resetNote, retryScope } from '../lib/records.js';
 import { slotChoices, CHOICE_LABEL } from '../lib/download-ask.js';
@@ -289,7 +289,7 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
       <div class="section-head"><h3 id="tracks-title" class="section-title">Tracks</h3></div>
       ${tracks.length === 0
         ? html`<${Empty} icon="list" title=${record.resolved_at ? 'No tracks' : 'Not read yet'} />`
-        : html`<${RecordTracks} record=${record} latest=${latest} usual=${usual} multi=${multi} disabled=${Boolean(busy) || active} resetWhat=${resetWhat} />`}
+        : html`<${RecordTracks} record=${record} usual=${usual} multi=${multi} disabled=${Boolean(busy) || active} resetWhat=${resetWhat} />`}
     </section>`}
 
     ${runs.length > (isMV ? 1 : 0)
@@ -325,32 +325,11 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
   </div>`;
 }
 
-// Record tracks have no artwork field. For mixed collections only, use
-// the most recent run's independent stills, keyed by catalog ID, not order.
-function RecordTracks({ record, latest, usual, multi, disabled, resetWhat }) {
-  const [stills, setStills] = useState(new Map());
-  const [error, setError] = useState(null);
-  const [stamp, setStamp] = useState(0);
+function RecordTracks({ record, usual, multi, disabled, resetWhat }) {
   const parentArt = recordArt(record);
-  const needArt = latest && record.tracks.some((t) => t.kind === 'music-video');
-  useEffect(() => {
-    setStills(new Map());
-    setError(null);
-    if (!needArt) return;
-    let live = true;
-    getDownload(latest).then(
-      ({ items }) => {
-        if (!live) return;
-        setStills(new Map((items || []).filter((it) => it.kind === 'music-video').map((it) => [it.adam_id, videoStill(it, parentArt)])));
-      },
-      (e) => { if (live && e.status !== 404) setError(e); },
-    );
-    return () => { live = false; };
-  }, [latest, needArt, parentArt, stamp]);
-  return html`${error ? html`<${ErrorNote} title="Couldn't load video artwork" error=${error} onRetry=${() => setStamp((n) => n + 1)} />` : null}
-    <ol class="rtracks">
-      ${record.tracks.map((t, i) => html`<${RecordTrack} key=${t.song_id} t=${t} n=${t.position || t.song_number || i + 1} artist=${record.artist_name} still=${stills.get(t.song_id)} usual=${usual} multi=${multi} disabled=${disabled} onReset=${(what) => resetWhat(what, [t.song_id])} />`)}
-    </ol>`;
+  return html`<ol class="rtracks">
+    ${record.tracks.map((t, i) => html`<${RecordTrack} key=${t.song_id} t=${t} n=${t.position || t.song_number || i + 1} artist=${record.artist_name} still=${videoStill(t, parentArt)} usual=${usual} multi=${multi} disabled=${disabled} onReset=${(what) => resetWhat(what, [t.song_id])} />`)}
+  </ol>`;
 }
 
 const TRACK_ITEMS = [

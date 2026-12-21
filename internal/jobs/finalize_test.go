@@ -1002,3 +1002,59 @@ func TestHookRunEnrichesAlbumResourceAndTrackMeta(t *testing.T) {
 		t.Fatalf("unexpected TrackMeta: %+v", rc.TrackMeta)
 	}
 }
+
+func TestHookRunPopulatesMusicVideoISRC(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := dbtest.Open(t)
+	manager := NewManager(store, events.NewHub(), recoveryProcessor{}, 1, slog.Default())
+	now := time.Now().UTC()
+
+	if _, err := store.AddMusicVideo(ctx, db.MusicVideoAdd{
+		ID:     "mv-900",
+		Source: domain.SourceManual,
+		Now:    now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyMusicVideoRead(ctx, db.MusicVideoRead{
+		MusicVideo: domain.MusicVideo{
+			ID:            "mv-900",
+			Name:          "Hero",
+			ArtistName:    "YOASOBI",
+			ArtistID:      "1490256993",
+			ReleaseDate:   "2023-09-29",
+			Genre:         "J-Pop",
+			ISRC:          "JPU902302999",
+			ContentRating: "clean",
+			Artwork:       domain.Artwork{URL: "https://example.test/mv.jpg"},
+		},
+		Storefront: "jp",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	job := domain.Job{
+		ID:           "job-mv",
+		Type:         "music-video",
+		ResourceKind: domain.ResourceMusicVideo,
+		ResourceID:   "mv-900",
+		Status:       domain.JobCompleted,
+	}
+	items := []domain.JobItem{{
+		ID:         "item-mv",
+		AdamID:     "mv-900",
+		Kind:       "music-video",
+		Status:     domain.ItemCompleted,
+		OutputPath: "/music-videos/YOASOBI/Hero.m4v",
+	}}
+	rc := manager.hookRun(ctx, job, items)
+	if rc.Resource == nil || rc.Resource.Kind != "music-video" || rc.Resource.Name != "Hero" {
+		t.Fatalf("unexpected Resource payload: %+v", rc.Resource)
+	}
+	payload := hooks.BuildPayload("job_completed", job, items, rc)
+	if len(payload.Items) != 1 || payload.Items[0].ISRC != "JPU902302999" {
+		t.Fatalf("hook payload items = %+v, want ISRC=JPU902302999", payload.Items)
+	}
+}

@@ -54,7 +54,7 @@ func videoFile(r *store.Record, j *store.Job) domain.VideoFileSpec {
 		return *j.VideoFile
 	}
 	if it := videoItem(j); it != nil && it.Finished() {
-		return domain.VideoFileSpec{Codec: it.Codec, FileSize: it.FileSize}
+		return domain.VideoFileSpec{Codec: it.Codec, QualityLabel: it.QualityLabel, FileSize: it.FileSize}
 	}
 	return domain.VideoFileSpec{}
 }

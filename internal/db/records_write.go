@@ -292,14 +292,14 @@ func syncAlbumTracks(ctx context.Context, tx *sql.Tx, id string, tracks []domain
 	}
 
 	insert, err := tx.PrepareContext(ctx, `INSERT INTO tracks(album_id, song_id, kind, disc_number, track_number, song_number,
-		name, artist_name, duration_ms, has_lyrics, isrc, list_position, availability, wanted)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', ?)`)
+		name, artist_name, artwork_url, duration_ms, has_lyrics, isrc, list_position, availability, wanted)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', ?)`)
 	if err != nil {
 		return err
 	}
 	defer insert.Close()
 	update, err := tx.PrepareContext(ctx, `UPDATE tracks SET kind = ?, disc_number = ?, track_number = ?, song_number = ?,
-		name = ?, artist_name = ?, duration_ms = ?, has_lyrics = ?, isrc = ?, list_position = ?, availability = 'available'
+		name = ?, artist_name = ?, artwork_url = ?, duration_ms = ?, has_lyrics = ?, isrc = ?, list_position = ?, availability = 'available'
 		WHERE album_id = ? AND song_id = ?`)
 	if err != nil {
 		return err
@@ -318,14 +318,17 @@ func syncAlbumTracks(ctx context.Context, tx *sql.Tx, id string, tracks []domain
 		}
 		prev, exists := current[tr.SongID]
 		delete(current, tr.SongID)
+		if tr.ArtworkURL == "" {
+			tr.ArtworkURL = prev.ArtworkURL
+		}
 		tr.AlbumID, tr.Kind, tr.ListPosition, tr.Availability, tr.Wanted = id, tr.MediaKind(), i+1, domain.Available, prev.Wanted
 		switch {
 		case !exists:
 			_, err = insert.ExecContext(ctx, id, tr.SongID, tr.Kind, tr.DiscNumber, tr.TrackNumber, tr.SongNumber,
-				tr.Name, tr.ArtistName, tr.DurationMS, tr.HasLyrics, tr.ISRC, tr.ListPosition, wantedAll)
+				tr.Name, tr.ArtistName, tr.ArtworkURL, tr.DurationMS, tr.HasLyrics, tr.ISRC, tr.ListPosition, wantedAll)
 		case tr != prev:
 			_, err = update.ExecContext(ctx, tr.Kind, tr.DiscNumber, tr.TrackNumber, tr.SongNumber,
-				tr.Name, tr.ArtistName, tr.DurationMS, tr.HasLyrics, tr.ISRC, tr.ListPosition, id, tr.SongID)
+				tr.Name, tr.ArtistName, tr.ArtworkURL, tr.DurationMS, tr.HasLyrics, tr.ISRC, tr.ListPosition, id, tr.SongID)
 		}
 		if err != nil {
 			return fmt.Errorf("store track %s of album %s: %w", tr.SongID, id, err)
@@ -405,13 +408,13 @@ func syncPlaylistTracks(ctx context.Context, tx *sql.Tx, id string, tracks []dom
 		return err
 	}
 	insert, err := tx.PrepareContext(ctx, `INSERT INTO playlist_tracks(playlist_id, song_id, kind, position, name, artist_name, album_name,
-		duration_ms, has_lyrics, availability) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		artwork_url, duration_ms, has_lyrics, availability) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer insert.Close()
 	update, err := tx.PrepareContext(ctx, `UPDATE playlist_tracks SET kind = ?, position = ?, name = ?, artist_name = ?, album_name = ?,
-		duration_ms = ?, has_lyrics = ?, availability = ?, removed_at = NULL WHERE playlist_id = ? AND song_id = ?`)
+		artwork_url = ?, duration_ms = ?, has_lyrics = ?, availability = ?, removed_at = NULL WHERE playlist_id = ? AND song_id = ?`)
 	if err != nil {
 		return err
 	}
@@ -427,6 +430,9 @@ func syncPlaylistTracks(ctx context.Context, tx *sql.Tx, id string, tracks []dom
 		}
 		prev, exists := current[tr.SongID]
 		delete(current, tr.SongID)
+		if tr.ArtworkURL == "" {
+			tr.ArtworkURL = prev.track.ArtworkURL
+		}
 		tr.PlaylistID, tr.Kind, tr.RemovedAt = id, tr.MediaKind(), nil
 		if tr.Availability == "" {
 			tr.Availability = domain.Available
@@ -437,10 +443,10 @@ func syncPlaylistTracks(ctx context.Context, tx *sql.Tx, id string, tracks []dom
 		switch {
 		case !exists:
 			_, err = insert.ExecContext(ctx, id, tr.SongID, tr.Kind, tr.Position, tr.Name, tr.ArtistName, tr.AlbumName,
-				tr.DurationMS, tr.HasLyrics, string(tr.Availability))
+				tr.ArtworkURL, tr.DurationMS, tr.HasLyrics, string(tr.Availability))
 		case prev.removed || tr != prev.track:
 			_, err = update.ExecContext(ctx, tr.Kind, tr.Position, tr.Name, tr.ArtistName, tr.AlbumName,
-				tr.DurationMS, tr.HasLyrics, string(tr.Availability), id, tr.SongID)
+				tr.ArtworkURL, tr.DurationMS, tr.HasLyrics, string(tr.Availability), id, tr.SongID)
 		}
 		if err != nil {
 			return fmt.Errorf("store track %s of playlist %s: %w", tr.SongID, id, err)

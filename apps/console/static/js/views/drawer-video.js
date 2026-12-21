@@ -61,22 +61,29 @@ function VideoPanel({ record, detail, historical, children }) {
   </section>`;
 }
 
-// JobItem exposes size, codec and path, but only the owning file slot
-// carries the actual quality. Read it once the run has finished.
+// JobItem carries quality_label, size, codec and path directly. Fall back to
+// reading the owning record only for historical runs written before
+// quality_label was stored on run_items.
 export function VideoJob({ detail, children }) {
-  const { job } = detail;
+  const { job, items } = detail;
+  const item = items?.[0];
+  const needRecord = Boolean(job.resource && job.status === 'completed' && !item?.quality_label);
   const [record, setRecord] = useState(null);
   const [error, setError] = useState(null);
   const [stamp, setStamp] = useState(0);
   useEffect(() => {
-    if (!job.resource || job.status !== 'completed') return;
+    if (!needRecord) {
+      setRecord(null);
+      setError(null);
+      return;
+    }
     let live = true;
     getRecord('music-videos', job.resource.id).then(
       (r) => { if (live) { setRecord(r); setError(null); } },
       (e) => { if (live && e.status !== 404) setError(e); },
     );
     return () => { live = false; };
-  }, [job.id, job.status, stamp]);
+  }, [job.id, job.status, needRecord, stamp]);
   return html`<${VideoPanel} record=${record} detail=${detail} historical>
     ${error ? html`<${ErrorNote} title="Couldn't load file quality" error=${error} onRetry=${() => setStamp((n) => n + 1)} />` : null}
     ${children}

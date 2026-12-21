@@ -13,7 +13,7 @@ export function videoFile(record, job, item) {
   if (job.status !== 'completed') return null;
   if (slot?.audio_state === 'done' && slot.last_job_id === job.id) return slot;
   if (item?.status !== 'completed' && item?.status !== 'skipped_existing') return null;
-  return { codec: item.codec, file_size: item.file_size, path: item.output_path };
+  return { quality_label: item.quality_label, codec: item.codec, file_size: item.file_size, path: item.output_path };
 }
 
 export function videoSpecs(file) {

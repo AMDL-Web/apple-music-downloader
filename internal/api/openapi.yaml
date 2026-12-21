@@ -9218,6 +9218,7 @@ components:
         name: {type: string}
         artist_name: {type: string}
         album_name: {type: string}
+        artwork_url: {type: string, description: "Track or embedded music-video artwork URL template."}
         duration_ms: {type: integer}
         has_lyrics: {type: boolean}
         wanted: {type: boolean, description: Counts toward the record and is downloaded.}
@@ -9908,6 +9909,12 @@ components:
         progress:
           $ref: '#/components/schemas/ItemProgress'
         codec: {type: string}
+        quality_label:
+          type: string
+          description: >-
+            Human-readable quality or resolution tier landed by this run item
+            (for example 24-bit/96 kHz, 256Kbps, 2160p, or 1080p). Absent
+            until the item completes.
         bit_depth:
           type: integer
           description: >-
