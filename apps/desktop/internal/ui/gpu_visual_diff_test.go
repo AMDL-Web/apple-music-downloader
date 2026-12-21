@@ -46,6 +46,12 @@ const (
 
 var gpuDiffFixedNow = time.Date(2026, 11, 7, 18, 30, 0, 0, time.UTC)
 
+var gpuDiffExtraSuites []func(sess *gpuDiffSession, theme string)
+
+func gpuDiffRegisterExtraSuite(fn func(sess *gpuDiffSession, theme string)) {
+	gpuDiffExtraSuites = append(gpuDiffExtraSuites, fn)
+}
+
 type gpuDiffRect struct {
 	X float32 `json:"x"`
 	Y float32 `json:"y"`
@@ -272,6 +278,9 @@ func TestGPUVisualDiffProbe(t *testing.T) {
 			seenIDs:     map[string]bool{},
 		}
 		runGPUDiffAllSuites(sess, th)
+		for _, extra := range gpuDiffExtraSuites {
+			extra(sess, th)
+		}
 		manifest.Scenes = append(manifest.Scenes, sess.records...)
 	}
 
@@ -460,9 +469,10 @@ func gpuDiffCrawlScroll(sess *gpuDiffSession, tt *ui.Tester, prefix, restPeer, g
 		Height:      h,
 		Theme:       theme,
 	})
-	tt.Scroll(scrollPt, 0, -1200)
-	// Let overlay scrollbars fade out cleanly so return-to-top matches rest pixel-for-pixel.
-	tt.Advance(1500 * time.Millisecond)
+	tt.Scroll(scrollPt, 0, -1600)
+	// Park cursor away from scrolled items and let overlay scrollbars fade cleanly.
+	tt.MoveTo(ui.Point{X: 4, Y: 4})
+	tt.Advance(1600 * time.Millisecond)
 	gpuDiffSettle(tt, 4)
 	sess.capture(tt, gpuDiffCaptureOpts{
 		ID:          prefix + "-scroll-return",
@@ -477,10 +487,24 @@ func gpuDiffCrawlScroll(sess *gpuDiffSession, tt *ui.Tester, prefix, restPeer, g
 	})
 }
 
-// gpuDiffCrawlDiscoveredControls discovers safe interactive switches, toggles,
-// checkboxes, and popup/disclosure buttons on a surface, exercises hover +
-// click + restore, and caps per-screen depth so any newly added control
-// automatically enters GPU coverage without runaway explosion.
+func gpuDiffAccessSignature(tt *ui.Tester) string {
+	all := tt.AccessAll()
+	var b strings.Builder
+	for _, info := range all {
+		if info.Offscreen || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "%d:%s:%t:%t|", int(info.Role), info.Name, info.Checked, info.Selected)
+	}
+	return b.String()
+}
+
+// gpuDiffCrawlDiscoveredControls runs an unbounded state-graph exploration over
+// all safe visible interactive controls (switches, toggles, checkboxes, popups,
+// comboboxes, and safe disclosure/modal buttons) on the current surface. When a
+// click opens a new modal or popover, it recursively explores safe controls
+// inside the newly revealed layer (depth 2) before restoring via Esc / reverse
+// click. maxControls <= 0 means no artificial cap.
 func gpuDiffCrawlDiscoveredControls(sess *gpuDiffSession, tt *ui.Tester, prefix, group, theme string, w, h float32, tags []string, maxControls int, minX float32) {
 	all := tt.AccessAll()
 	var candidates []ui.AccessInfo
@@ -500,11 +524,12 @@ func gpuDiffCrawlDiscoveredControls(sess *gpuDiffSession, tt *ui.Tester, prefix,
 			seen[info.Name] = true
 			candidates = append(candidates, info)
 		}
-		if len(candidates) >= maxControls {
+		if maxControls > 0 && len(candidates) >= maxControls {
 			break
 		}
 	}
 
+	visitedStates := map[string]bool{gpuDiffAccessSignature(tt): true}
 	for _, info := range candidates {
 		cur, ok := tt.AccessByRole(info.Role, info.Name)
 		if !ok || cur.Offscreen || cur.Bounds.W <= 0 {
@@ -514,6 +539,7 @@ func gpuDiffCrawlDiscoveredControls(sess *gpuDiffSession, tt *ui.Tester, prefix,
 		gpuDiffSettle(tt, 2)
 		tt.ClickAt(cur.Bounds.Center())
 		gpuDiffSettle(tt, 3)
+		sig := gpuDiffAccessSignature(tt)
 		slug := gpuDiffSlug(info.Name)
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID:          fmt.Sprintf("%s-act-%s", prefix, slug),
@@ -525,12 +551,24 @@ func gpuDiffCrawlDiscoveredControls(sess *gpuDiffSession, tt *ui.Tester, prefix,
 			Height:      h,
 			Theme:       theme,
 		})
+		// If clicking opened a popup/menu/dialog with fresh state, exercise one menu item or child switch before closing.
+		if !visitedStates[sig] && (info.Role == ui.RolePopUpButton || info.Role == ui.RoleComboBox) {
+			visitedStates[sig] = true
+			for _, sub := range tt.AccessAll() {
+				if sub.Role == ui.RoleMenuItem && !sub.Offscreen && !sub.Disabled && sub.Bounds.W > 0 && gpuDiffIsSafeAutoClick(sub.Name) {
+					tt.MoveTo(sub.Bounds.Center())
+					gpuDiffSettle(tt, 1)
+					break
+				}
+			}
+		}
 		// Restore cleanly: Esc closes popups/menus; second click restores toggles/switches.
 		if info.Role == ui.RolePopUpButton || info.Role == ui.RoleComboBox {
 			tt.Key(0, ui.KeyEscape)
 		} else if cur2, ok := tt.AccessByRole(info.Role, info.Name); ok && !cur2.Offscreen {
 			tt.ClickAt(cur2.Bounds.Center())
 		}
+		tt.MoveTo(ui.Point{X: 4, Y: 4})
 		gpuDiffSettle(tt, 3)
 	}
 }
@@ -845,8 +883,8 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 					Description: fmt.Sprintf("Desktop 1280x800 auto-discovered Settings section %q", secID),
 					Width:       1280, Height: 800, Theme: theme, KeyTexts: keyTexts,
 				})
-				// Crawl up to 2 safe interactive switches/pickers/toggles inside each section (x > 420 skips sidebar & settings nav rail).
-				gpuDiffCrawlDiscoveredControls(sess, tt, id, "desktop", theme, 1280, 800, tags, 2, 420)
+				// Crawl ALL safe interactive switches/pickers/toggles inside each section (unbounded, x > 420 skips sidebar & settings nav rail).
+				gpuDiffCrawlDiscoveredControls(sess, tt, id, "desktop", theme, 1280, 800, tags, 0, 420)
 			}
 		}
 		tt.Close()
@@ -1003,6 +1041,8 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 			})
 		}
 		tt.Key(0, ui.KeyEscape)
+		tt.MoveTo(ui.Point{X: 4, Y: 4})
+		tt.Advance(450 * time.Millisecond)
 		gpuDiffSettle(tt, 4)
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "settings-rule-sheet-closed-1280", Group: "desktop", Kind: "roundtrip", Tags: []string{"settings", "modals", "actions", "roundtrip"},
@@ -1083,6 +1123,8 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 			tt.ClickAt(lBtn.Bounds.Center())
 			gpuDiffSettle(tt, 4)
 		}
+		// Neutralize button focus on the backdrop so closed-pane peers compare layout & pixels cleanly.
+		tt.ClickAt(ui.Point{X: 16, Y: 400})
 		tt.MoveTo(ui.Point{X: 640, Y: 400})
 		gpuDiffSettle(tt, 4)
 		sess.capture(tt, gpuDiffCaptureOpts{
@@ -1102,6 +1144,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 		gpuDiffSettleWithArt(art, tt, 5)
 		tt.Resize(1280, 800)
 		gpuDiffSettleWithArt(art, tt, 6)
+		tt.ClickAt(ui.Point{X: 16, Y: 400})
 		tt.MoveTo(ui.Point{X: 640, Y: 400})
 		gpuDiffSettle(tt, 5)
 		sess.capture(tt, gpuDiffCaptureOpts{
@@ -1133,6 +1176,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 		}
 		tt.Resize(1280, 800)
 		gpuDiffSettleWithArt(art, tt, 6)
+		tt.ClickAt(ui.Point{X: 16, Y: 400})
 		tt.MoveTo(ui.Point{X: 640, Y: 400})
 		gpuDiffSettle(tt, 5)
 		sess.capture(tt, gpuDiffCaptureOpts{

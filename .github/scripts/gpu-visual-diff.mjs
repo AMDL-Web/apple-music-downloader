@@ -27,7 +27,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, inflateSync } from 'node:zlib';
 
-const PROBE_REL_PATH = 'apps/desktop/internal/ui/gpu_visual_diff_test.go';
+const PROBE_REL_PATHS = [
+  'apps/desktop/internal/ui/gpu_visual_diff_test.go',
+  'apps/desktop/internal/ui/gpu_visual_diff_suites_test.go',
+];
+const MV_PROBE_REL_PATH = 'apps/desktop/internal/ui/gpu_visual_diff_mv_test.go';
+const MV_FEATURE_MARKER = 'apps/desktop/internal/ui/video_detail.go';
 const PROBE_TEST_REGEX = '^TestGPUVisualDiffProbe$';
 const GO_BIN = process.env.GO || 'go';
 const GO_BUILD_FLAGS = (process.env.GO_BUILD_FLAGS ?? '-trimpath').trim().split(/\s+/).filter(Boolean);
@@ -507,6 +512,74 @@ function collectChangedUiLines(repoDir, baseRef, headRef) {
   }
 }
 
+function auditInteractiveHandlers(repoDir, cov) {
+  const uiDir = path.join(repoDir, 'apps/desktop/internal/ui');
+  if (!existsSync(uiDir)) return null;
+  let files = [];
+  try {
+    files = execFileSync('git', ['ls-files', 'apps/desktop/internal/ui/*.go'], {
+      cwd: repoDir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).split('\n').map((s) => s.trim()).filter((f) => f && !f.endsWith('_test.go'));
+  } catch {
+    return null;
+  }
+  const byFileBlocks = new Map();
+  for (const blk of cov.blocks) {
+    if (!byFileBlocks.has(blk.file)) byFileBlocks.set(blk.file, []);
+    byFileBlocks.get(blk.file).push(blk);
+  }
+  const handlerRe = /\.(?:OnClick|OnChange|OnSubmit|OnKey|OnPointer|OnDrag|OnHover|OnDoubleClick)\s*\(/;
+  let total = 0;
+  let covered = 0;
+  const uncovered = [];
+  for (const rel of files) {
+    const abs = path.join(repoDir, rel);
+    if (!existsSync(abs)) continue;
+    const lines = readFileSync(abs, 'utf8').split(/\r?\n/);
+    const blocks = byFileBlocks.get(rel) || [];
+    for (let i = 0; i < lines.length; i++) {
+      if (!handlerRe.test(lines[i])) continue;
+      const ln = i + 1;
+      // Find the cover block covering the callback body (same line or up to 3 lines below).
+      let hit = false;
+      let matchedAny = false;
+      for (const blk of blocks) {
+        if (blk.startLine >= ln && blk.startLine <= ln + 3) {
+          matchedAny = true;
+          if (blk.count > 0) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (!matchedAny) {
+        // Fallback: enclosing block containing line ln.
+        for (const blk of blocks) {
+          if (blk.startLine <= ln && blk.endLine >= ln) {
+            matchedAny = true;
+            if (blk.count > 0) {
+              hit = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!matchedAny) continue;
+      total++;
+      if (hit) covered++;
+      else uncovered.push(`${rel}:${ln}`);
+    }
+  }
+  return {
+    total,
+    covered,
+    pct: total ? Number(((covered / total) * 100).toFixed(1)) : 100,
+    uncovered: uncovered.slice(0, 25),
+  };
+}
+
 function auditChangedLineCoverage(cov, touchedByFile) {
   let executableTouched = 0;
   let coveredTouched = 0;
@@ -580,15 +653,22 @@ function runCommandAsync(cmd, args, { cwd, env } = {}) {
   });
 }
 
-async function compileProbeBinary(dir, binPath, { probeSource, withCover = false }) {
-  const targetProbe = path.join(dir, PROBE_REL_PATH);
-  let injected = false;
-  if (!existsSync(targetProbe)) {
-    if (!probeSource || !existsSync(probeSource)) {
-      throw new Error(`Probe file missing in ${dir} and no probeSource available`);
+async function compileProbeBinary(dir, binPath, { probeSourceRoot, withCover = false }) {
+  const relsToEnsure = [...PROBE_REL_PATHS];
+  if (existsSync(path.join(dir, MV_FEATURE_MARKER)) && existsSync(path.join(probeSourceRoot, MV_PROBE_REL_PATH))) {
+    relsToEnsure.push(MV_PROBE_REL_PATH);
+  }
+  const injectedPaths = [];
+  for (const rel of relsToEnsure) {
+    const target = path.join(dir, rel);
+    if (!existsSync(target)) {
+      const src = path.join(probeSourceRoot, rel);
+      if (!existsSync(src)) {
+        throw new Error(`Probe file ${rel} missing in ${dir} and ${probeSourceRoot}`);
+      }
+      copyFileSync(src, target);
+      injectedPaths.push(target);
     }
-    copyFileSync(probeSource, targetProbe);
-    injected = true;
   }
 
   try {
@@ -599,10 +679,10 @@ async function compileProbeBinary(dir, binPath, { probeSource, withCover = false
     if (res.code !== 0) {
       throw new Error(`Compile GPU probe failed in ${dir} (${(res.ms / 1000).toFixed(2)}s):\n${res.output.trim()}`);
     }
-    return { compileMs: res.ms, injected };
+    return { compileMs: res.ms, injected: injectedPaths.length > 0 };
   } finally {
-    if (injected) {
-      rmSync(targetProbe, { force: true });
+    for (const p of injectedPaths) {
+      rmSync(p, { force: true });
     }
   }
 }
@@ -820,6 +900,7 @@ Options:
   --scale <num>         Render scale factor, e.g. 1 or 2 (default: 1)
   --locale <lang>       Locale: en, zh-Hans, zh-Hant, ja (default: en)
   --no-coverage         Disable Go compiler -coverprofile measurement on Head
+  --min-diff-coverage <p> Fail if changed UI executable lines covered on GPU < p% (0..100)
   --list-scenes         List all registered suites & auto-discovered settings sections
   --out <dir>           Directory to keep PNGs, 3-up diffs, summary.json, and report.html
   --strict              Exit 1 if any non-ignored scene differs or fails an invariant
@@ -843,6 +924,7 @@ export function parseArgs(argv) {
     scale: 1,
     locale: 'en',
     coverage: true,
+    minDiffCoverage: null,
     listScenes: false,
     out: null,
     strict: false,
@@ -865,6 +947,7 @@ export function parseArgs(argv) {
     else if (a === '--scale') opts.scale = Number(argv[++i]);
     else if (a === '--locale') opts.locale = argv[++i];
     else if (a === '--no-coverage') opts.coverage = false;
+    else if (a === '--min-diff-coverage') opts.minDiffCoverage = Number(argv[++i]);
     else if (a === '--list-scenes') opts.listScenes = true;
     else if (a === '--out') opts.out = path.resolve(argv[++i]);
     else if (a === '--strict') opts.strict = true;
@@ -893,9 +976,9 @@ export async function runGpuVisualDiff(opts) {
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
   const scriptRepoRoot = path.resolve(scriptDir, '../..');
   const headRepoDir = opts.headDir || process.cwd();
-  const probeSource = existsSync(path.join(headRepoDir, PROBE_REL_PATH))
-    ? path.join(headRepoDir, PROBE_REL_PATH)
-    : path.join(scriptRepoRoot, PROBE_REL_PATH);
+  const probeSourceRoot = existsSync(path.join(headRepoDir, PROBE_REL_PATHS[0]))
+    ? headRepoDir
+    : scriptRepoRoot;
 
   const keepOut = Boolean(opts.out);
   const outRoot = opts.out || mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-diff-'));
@@ -940,10 +1023,10 @@ export async function runGpuVisualDiff(opts) {
     const headBin = path.join(tmpWork, 'ui-head.test');
     const baseBin = path.join(tmpWork, 'ui-base.test');
     const compileJobs = [
-      compileProbeBinary(headDir, headBin, { probeSource, withCover: opts.coverage }),
+      compileProbeBinary(headDir, headBin, { probeSourceRoot, withCover: opts.coverage }),
     ];
     if (baseDir) {
-      compileJobs.push(compileProbeBinary(baseDir, baseBin, { probeSource, withCover: false }));
+      compileJobs.push(compileProbeBinary(baseDir, baseBin, { probeSourceRoot, withCover: false }));
     }
     await Promise.all(compileJobs);
     const compileMs = performance.now() - compileStart;
@@ -1094,14 +1177,23 @@ export async function runGpuVisualDiff(opts) {
           changedLines = auditChangedLineCoverage(parsed, touched);
         }
       }
+      const handlers = auditInteractiveHandlers(headDir, parsed);
       coverage = {
         totalStmts: parsed.totalStmts,
         coveredStmts: parsed.coveredStmts,
         pct: parsed.pct,
+        handlers,
         topUncoveredFiles: parsed.files.slice(0, 10),
         changedLines,
       };
     }
+
+    const diffCovFailed = Boolean(
+      opts.minDiffCoverage != null &&
+      coverage?.changedLines &&
+      coverage.changedLines.executableTouched > 0 &&
+      coverage.changedLines.pct < opts.minDiffCoverage,
+    );
 
     const counts = {
       total: sceneResults.length,
@@ -1135,8 +1227,8 @@ export async function runGpuVisualDiff(opts) {
       scenes: sceneResults,
     };
 
-    const shouldFail = anyFail || (opts.strict && anyChanged) || (opts.strictDesktop && anyDesktopChanged);
-    const keepArtifacts = keepOut || anyFail || anyChanged || counts.new > 0;
+    const shouldFail = anyFail || diffCovFailed || (opts.strict && anyChanged) || (opts.strictDesktop && anyDesktopChanged);
+    const keepArtifacts = keepOut || anyFail || diffCovFailed || anyChanged || counts.new > 0;
     if (keepArtifacts) {
       writeFileSync(path.join(outRoot, 'summary.json'), JSON.stringify(summary, null, 2) + '\n', 'utf8');
       writeFileSync(path.join(outRoot, 'report.html'), buildHTMLReport(summary), 'utf8');
@@ -1160,8 +1252,16 @@ function printHumanSummary(summary) {
   console.log(`  Scenes:  total=${summary.counts.total} (PASS=${summary.counts.pass}, NEW=${summary.counts.new}, IGNORED=${summary.counts.ignored}, CHANGED=${summary.counts.changed}, FAIL=${summary.counts.fail})`);
   if (summary.coverage) {
     const cl = summary.coverage.changedLines;
-    const clTxt = cl ? ` · changed UI lines executed on GPU: ${cl.pct}% (${cl.coveredTouched}/${cl.executableTouched} stmts)` : '';
-    console.log(`  Coverage (Go compiler): ${summary.coverage.pct}% (${summary.coverage.coveredStmts}/${summary.coverage.totalStmts} stmts)${clTxt}`);
+    const hd = summary.coverage.handlers;
+    const hdTxt = hd ? ` · interactive handlers: ${hd.pct}% (${hd.covered}/${hd.total})` : '';
+    const clTxt = cl ? ` · changed UI lines on GPU: ${cl.pct}% (${cl.coveredTouched}/${cl.executableTouched} stmts)` : '';
+    console.log(`  Coverage (Go compiler): ${summary.coverage.pct}% (${summary.coverage.coveredStmts}/${summary.coverage.totalStmts} stmts)${hdTxt}${clTxt}`);
+    if (cl && cl.uncoveredBlocks.length > 0) {
+      console.log(`  Uncovered changed UI blocks (${cl.uncoveredBlocks.length}, showing up to 8):`);
+      for (const blk of cl.uncoveredBlocks.slice(0, 8)) {
+        console.log(`    - ${blk}`);
+      }
+    }
   }
   console.log('');
   for (const sc of summary.scenes) {
