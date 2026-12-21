@@ -855,49 +855,79 @@ func TestCancelRacingStartupDispatchesExactlyOneConsistentHook(t *testing.T) {
 	}
 }
 
-// priorityCaptureProcessor reports the limits priority the manager stamped on
-// each job's processing context.
-type priorityCaptureProcessor struct {
-	keyedProcessor
-	priorities chan int64
+// priorityCaptureProcessor reports the job ID and limits priority the manager
+// stamped on each job's processing context.
+type priorityCapture struct {
+	jobID    string
+	priority int64
 }
 
-func (p *priorityCaptureProcessor) ProcessJob(ctx context.Context, _ domain.Job, _ Reporter) error {
+type priorityCaptureProcessor struct {
+	keyedProcessor
+	priorities chan priorityCapture
+}
+
+func (p *priorityCaptureProcessor) ProcessJob(ctx context.Context, job domain.Job, _ Reporter) error {
 	priority, ok := limits.PriorityFromContext(ctx)
 	if !ok {
 		priority = -1
 	}
-	p.priorities <- priority
+	p.priorities <- priorityCapture{jobID: job.ID, priority: priority}
 	return nil
 }
 
-func TestRunStampsPoolPriorityFromJobCreationTime(t *testing.T) {
+func TestRunStampsPoolPriorityInClaimOrder(t *testing.T) {
 	t.Parallel()
 	store := dbtest.Open(t)
-	processor := &priorityCaptureProcessor{priorities: make(chan int64, 1)}
+	processor := &priorityCaptureProcessor{priorities: make(chan priorityCapture, 3)}
 	manager := NewManager(store, events.NewHub(), processor, 1, slog.Default())
-	manager.Start(context.Background())
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = manager.Shutdown(shutdownCtx)
 	}()
 
-	resp := manager.SubmitBatch(context.Background(), []string{"station|cn|priority"}, nil)
-	if resp.Accepted != 1 {
+	// Submit 3 jobs in a single batch (identical CreatedAt), then move the 3rd
+	// to run first before starting workers.
+	resp := manager.SubmitBatch(context.Background(), []string{
+		"station|cn|prio-1",
+		"station|cn|prio-2",
+		"station|cn|prio-3",
+	}, nil)
+	if resp.Accepted != 3 {
 		t.Fatalf("submit = %+v", resp)
 	}
-	job, err := store.GetJob(context.Background(), resp.Results[0].Job.ID)
-	if err != nil {
-		t.Fatal(err)
+	id1, id2, id3 := resp.Results[0].Job.ID, resp.Results[1].Job.ID, resp.Results[2].Job.ID
+	if _, err := manager.Move(context.Background(), id3, db.Placement{Edge: db.EdgeFirst}); err != nil {
+		t.Fatalf("Move(id3 -> first): %v", err)
 	}
-	select {
-	case got := <-processor.priorities:
-		if want := job.CreatedAt.UnixNano(); got != want {
-			t.Fatalf("pool priority = %d, want job CreatedAt %d", got, want)
+
+	manager.Start(context.Background())
+
+	var got []priorityCapture
+	for range 3 {
+		select {
+		case cap := <-processor.priorities:
+			got = append(got, cap)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("only %d/3 jobs processed", len(got))
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("job was not processed")
+	}
+	wantOrder := []string{id3, id1, id2}
+	for i, wantID := range wantOrder {
+		if got[i].jobID != wantID {
+			t.Fatalf("claim %d = %s, want %s (got=%+v)", i, got[i].jobID, wantID, got)
+		}
+		seq, ok := limits.JobClaimSeq(got[i].priority)
+		if !ok || seq != int64(i+1) {
+			t.Fatalf("job %s priority = %d (seq=%d ok=%v), want claim seq %d", wantID, got[i].priority, seq, ok, i+1)
+		}
+		if got[i].priority >= limits.BackgroundPriority {
+			t.Fatalf("job %s priority %d must outrank BackgroundPriority %d", wantID, got[i].priority, limits.BackgroundPriority)
+		}
+		if i > 0 && got[i].priority <= got[i-1].priority {
+			t.Fatalf("priorities must strictly increase by claim order: %+v", got)
+		}
 	}
 }
 

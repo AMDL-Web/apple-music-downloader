@@ -43,10 +43,13 @@ type Manager struct {
 	// downloadWindow is sampled at claim time. remaining holds only active
 	// audio runs that have finished planning, and pausedSlots counts planned
 	// slots currently parked on non-transfer network waits (cover/lyrics),
-	// both guarded by mu.
+	// both guarded by mu. claimSeq assigns each claimed run a strictly
+	// increasing queue-order sequence so batch-submitted runs never tie on
+	// CreatedAt in shared download pools.
 	downloadWindow func() int
 	remaining      map[string]int
 	pausedSlots    map[string]int
+	claimSeq       int64
 	// capacity is how many submitted or retried jobs may wait for a worker
 	// (queueCapacity; tests lower it).
 	capacity    int
