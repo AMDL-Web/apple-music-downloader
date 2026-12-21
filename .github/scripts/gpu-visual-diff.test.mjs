@@ -108,13 +108,19 @@ test('parseArgs handles flags and defaults cleanly', () => {
     '--head', '2325d395',
     '--strict-desktop',
     '--scenes', 'desktop',
+    '--theme', 'both',
+    '--locale', 'zh-Hans',
     '--scale', '2',
+    '--list-scenes',
     '--json',
   ]);
   assert.equal(custom.base, '27e93a0c');
   assert.equal(custom.head, '2325d395');
   assert.equal(custom.strictDesktop, true);
   assert.equal(custom.scenes, 'desktop');
+  assert.equal(custom.theme, 'both');
+  assert.equal(custom.locale, 'zh-Hans');
   assert.equal(custom.scale, 2);
+  assert.equal(custom.listScenes, true);
   assert.equal(custom.json, true);
 });

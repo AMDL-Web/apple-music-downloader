@@ -179,6 +179,7 @@ verify-gpu: ## Require hardware GPU motion tests, spatial banding checks, and de
 # Set STRICT=1 or STRICT_DESKTOP=1 to fail on any diff; SELF_ONLY=1 skips base.
 BASE ?= origin/main
 SCENES ?= all
+THEME ?= dark
 SCALE ?= 1
 LOCALE ?= en
 gpu-diff: ## Run hardware-GPU visual, layout, and accessibility diff against BASE (default: origin/main)
@@ -186,7 +187,7 @@ gpu-diff: ## Run hardware-GPU visual, layout, and accessibility diff against BAS
 		$(if $(SELF_ONLY),--self-only,--base "$(BASE)") \
 		$(if $(HEAD),--head "$(HEAD)",) \
 		$(if $(HEAD_DIR),--head-dir "$(HEAD_DIR)",) \
-		--scenes "$(SCENES)" --scale "$(SCALE)" --locale "$(LOCALE)" \
+		--scenes "$(SCENES)" --theme "$(THEME)" --scale "$(SCALE)" --locale "$(LOCALE)" \
 		$(if $(OUT),--out "$(OUT)",) \
 		$(if $(STRICT),--strict,) \
 		$(if $(STRICT_DESKTOP),--strict-desktop,)

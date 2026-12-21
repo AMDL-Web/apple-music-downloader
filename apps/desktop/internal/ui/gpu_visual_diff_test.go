@@ -39,6 +39,8 @@ const (
 	gpuDiffScenesEnv = "AMDL_GPU_DIFF_SCENES"
 	gpuDiffScaleEnv  = "AMDL_GPU_DIFF_SCALE"
 	gpuDiffLocaleEnv = "AMDL_GPU_DIFF_LOCALE"
+	gpuDiffThemeEnv  = "AMDL_GPU_DIFF_THEME"
+	gpuDiffListEnv   = "AMDL_GPU_DIFF_LIST"
 )
 
 var gpuDiffFixedNow = time.Date(2026, 11, 7, 18, 30, 0, 0, time.UTC)
@@ -78,11 +80,13 @@ type gpuDiffInvariantIssue struct {
 type gpuDiffSceneRecord struct {
 	ID           string                  `json:"id"`
 	Group        string                  `json:"group"` // "desktop" or "mobile"
+	Tags         []string                `json:"tags,omitempty"`
 	Description  string                  `json:"description"`
 	Width        float32                 `json:"width"`
 	Height       float32                 `json:"height"`
 	Scale        float32                 `json:"scale"`
 	Theme        string                  `json:"theme"`
+	Locale       string                  `json:"locale"`
 	ParityPeer   string                  `json:"parityPeer,omitempty"`
 	RenderMS     float64                 `json:"renderMs"`
 	PNG          string                  `json:"png"`
@@ -96,6 +100,8 @@ type gpuDiffSceneRecord struct {
 type gpuDiffManifest struct {
 	SchemaVersion int                  `json:"schemaVersion"`
 	Scale         float32              `json:"scale"`
+	Locale        string               `json:"locale"`
+	Theme         string               `json:"theme"`
 	TotalMS       float64              `json:"totalMs"`
 	Scenes        []gpuDiffSceneRecord `json:"scenes"`
 }
@@ -103,6 +109,7 @@ type gpuDiffManifest struct {
 type gpuDiffSceneSpec struct {
 	ID          string
 	Group       string
+	Tags        []string
 	Description string
 	Width       float32
 	Height      float32
@@ -117,18 +124,48 @@ type gpuDiffSceneSpec struct {
 	// CheckFocusedInputMargin, if true, verifies the focused text input has
 	// horizontal breathing room inside the window/modal and reports clipping.
 	CheckFocusedInputMargin bool
-	// AllowRightEdgeScrollClip skips window-overflow warnings for controls
-	// intentionally positioned inside a horizontal strip on narrow viewports.
-	Run func(t *testing.T, scale float32) (*ui.Tester, func())
+	Run                     func(t *testing.T, theme string, scale float32) (*ui.Tester, func())
 }
 
-// TestGPUVisualDiffProbe renders the full desktop + responsive roundtrip scene
-// matrix on the real hardware GPU and writes PNG frames + accessibility/layout
-// JSON snapshots into AMDL_GPU_DIFF_OUT for `.github/scripts/gpu-visual-diff.mjs`.
+// TestGPUVisualDiffProbe renders the extensible desktop + responsive roundtrip
+// + mobile scene matrix on the real hardware GPU and writes PNG frames +
+// accessibility/layout JSON snapshots into AMDL_GPU_DIFF_OUT for
+// `.github/scripts/gpu-visual-diff.mjs` (`make gpu-diff`).
 //
-// When AMDL_GPU_DIFF_OUT is unset, it skips immediately so ordinary `go test`
-// stays fast and side-effect free.
+// When AMDL_GPU_DIFF_OUT is unset (and AMDL_GPU_DIFF_LIST != "1"), it skips
+// immediately so ordinary `go test` stays fast and side-effect free.
 func TestGPUVisualDiffProbe(t *testing.T) {
+	if strings.TrimSpace(os.Getenv(gpuDiffListEnv)) == "1" {
+		specs := gpuDiffSceneSpecs()
+		type entry struct {
+			ID          string   `json:"id"`
+			Group       string   `json:"group"`
+			Tags        []string `json:"tags,omitempty"`
+			Width       float32  `json:"width"`
+			Height      float32  `json:"height"`
+			ParityPeer  string   `json:"parityPeer,omitempty"`
+			Description string   `json:"description"`
+		}
+		list := make([]entry, 0, len(specs))
+		for _, sp := range specs {
+			list = append(list, entry{
+				ID:          sp.ID,
+				Group:       sp.Group,
+				Tags:        sp.Tags,
+				Width:       sp.Width,
+				Height:      sp.Height,
+				ParityPeer:  sp.ParityPeer,
+				Description: sp.Description,
+			})
+		}
+		raw, err := json.Marshal(list)
+		if err != nil {
+			t.Fatalf("marshal scene list: %v", err)
+		}
+		fmt.Printf("GPU_DIFF_SCENES_JSON:%s\n", raw)
+		return
+	}
+
 	outDir := strings.TrimSpace(os.Getenv(gpuDiffOutEnv))
 	if outDir == "" {
 		t.Skip("set " + gpuDiffOutEnv + " (or run `make gpu-diff`) to capture GPU visual diff snapshots")
@@ -146,6 +183,7 @@ func TestGPUVisualDiffProbe(t *testing.T) {
 	}
 
 	filter := parseGPUDiffSceneFilter(os.Getenv(gpuDiffScenesEnv))
+	themes := parseGPUDiffThemes(os.Getenv(gpuDiffThemeEnv))
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", outDir, err)
 	}
@@ -155,14 +193,26 @@ func TestGPUVisualDiffProbe(t *testing.T) {
 	manifest := gpuDiffManifest{
 		SchemaVersion: 1,
 		Scale:         scale,
+		Locale:        gpuDiffLocale(),
+		Theme:         strings.Join(themes, ","),
 	}
 
 	for _, spec := range specs {
-		if len(filter) > 0 && !filter[spec.ID] && !filter[spec.Group] {
+		if !gpuDiffMatchesFilter(spec, filter) {
 			continue
 		}
-		rec := captureGPUDiffScene(t, outDir, spec, scale)
-		manifest.Scenes = append(manifest.Scenes, rec)
+		for _, th := range themes {
+			s := spec
+			s.Theme = th
+			if len(themes) > 1 {
+				s.ID = spec.ID + "-" + th
+				if spec.ParityPeer != "" {
+					s.ParityPeer = spec.ParityPeer + "-" + th
+				}
+			}
+			rec := captureGPUDiffScene(t, outDir, s, scale)
+			manifest.Scenes = append(manifest.Scenes, rec)
+		}
 	}
 	if len(manifest.Scenes) == 0 {
 		t.Fatalf("no scenes matched %s=%q", gpuDiffScenesEnv, os.Getenv(gpuDiffScenesEnv))
@@ -193,10 +243,38 @@ func parseGPUDiffSceneFilter(raw string) map[string]bool {
 	return out
 }
 
+func parseGPUDiffThemes(raw string) []string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "dark":
+		return []string{"dark"}
+	case "light":
+		return []string{"light"}
+	case "both", "all":
+		return []string{"dark", "light"}
+	default:
+		return []string{strings.TrimSpace(raw)}
+	}
+}
+
+func gpuDiffMatchesFilter(spec gpuDiffSceneSpec, filter map[string]bool) bool {
+	if len(filter) == 0 {
+		return true
+	}
+	if filter[spec.ID] || filter[spec.Group] {
+		return true
+	}
+	for _, tag := range spec.Tags {
+		if filter[tag] {
+			return true
+		}
+	}
+	return false
+}
+
 func captureGPUDiffScene(t *testing.T, outDir string, spec gpuDiffSceneSpec, scale float32) gpuDiffSceneRecord {
 	t.Helper()
 	t0 := time.Now()
-	tt, cleanup := spec.Run(t, scale)
+	tt, cleanup := spec.Run(t, spec.Theme, scale)
 	if cleanup != nil {
 		defer cleanup()
 	}
@@ -209,11 +287,13 @@ func captureGPUDiffScene(t *testing.T, outDir string, spec gpuDiffSceneSpec, sca
 	rec := gpuDiffSceneRecord{
 		ID:          spec.ID,
 		Group:       spec.Group,
+		Tags:        spec.Tags,
 		Description: spec.Description,
 		Width:       spec.Width,
 		Height:      spec.Height,
 		Scale:       scale,
 		Theme:       spec.Theme,
+		Locale:      gpuDiffLocale(),
 		ParityPeer:  spec.ParityPeer,
 		RenderMS:    float64(time.Since(t0).Microseconds()) / 1000.0,
 		PNG:         pngName,
@@ -575,13 +655,13 @@ func gpuDiffSpatial16Snapshot(mix spatial.ObjectMix, tuning spatial.Tuning, orie
 	return snap
 }
 
-func gpuDiffNewPlayerApp(t *testing.T, flatBackdrop bool, withSpatial16 bool) (*App, chan func(), string) {
+func gpuDiffNewPlayerApp(t *testing.T, theme string, flatBackdrop bool, withSpatial16 bool) (*App, chan func(), string) {
 	t.Helper()
 	prefs := mode.DefaultSettings()
 	prefs.Mode = mode.Standalone
 	a, act := newTestApp(prefs)
 	a.Act = applyingActions{fakeActions: act, app: a}
-	a.Theme = "dark"
+	a.Theme = theme
 	a.FlatBackdrop = flatBackdrop
 	artPost, coverURL := gpuDiffAttachDeterministicArt(a)
 
@@ -716,19 +796,20 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 1. Home idle
 		{
 			ID:          "home-idle-1280",
+			Tags:        []string{"core", "home"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Home idle with sidebar and search input",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Screen = ScreenHome
 				a.Store.Server.Read = gpuDiffFixedNow
 				a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "main-jp", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
 				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffSettle(tt, 4)
 				return tt, nil
 			},
@@ -737,15 +818,16 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 2. Pasted links preview cards + dock (layout + a11y metadata)
 		{
 			ID:          "home-links-1280",
+			Tags:        []string{"core", "home"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Home pasted link preview cards + dock (layout & a11y)",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
 			KeyTexts:    []string{"Meisekiha", "MyGO!!!!!", "Ready", "In your library"},
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Screen = ScreenHome
 				artPost, coverURL := gpuDiffAttachDeterministicArt(a)
 				s := a.Store
@@ -764,7 +846,7 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 					Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "9", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1, SongState: domain.AudioDone},
 				}
 				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffDrainArt(artPost, tt, 5)
 				return tt, nil
 			},
@@ -773,14 +855,15 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 3. Search overview
 		{
 			ID:          "home-search-1280",
+			Tags:        []string{"core", "home", "search"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Search Overview grid + group tabs",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Screen = ScreenHome
 				artPost, coverURL := gpuDiffAttachDeterministicArt(a)
 				s := a.Store
@@ -801,7 +884,7 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 				}
 				s.Search.Status = store.SearchReady
 				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffDrainArt(artPost, tt, 5)
 				return tt, nil
 			},
@@ -810,19 +893,20 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 4. Queue active hero + cover wall
 		{
 			ID:          "queue-wall-1280",
+			Tags:        []string{"core", "queue"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Queue active hero + 8 finished albums cover wall",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Screen = ScreenQueue
 				artPost, coverURL := gpuDiffAttachDeterministicArt(a)
 				gpuDiffPopulateQueueWall(a, coverURL)
 				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffDrainArt(artPost, tt, 6)
 				return tt, nil
 			},
@@ -831,20 +915,21 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 5. Queue cover wall on frame 1 of animated sidebar collapse
 		{
 			ID:          "queue-sidebar-collapse-f1-1280",
+			Tags:        []string{"core", "queue", "motion"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Queue cover wall frame 1 during animated sidebar collapse",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Screen = ScreenQueue
 				artPost, coverURL := gpuDiffAttachDeterministicArt(a)
 				gpuDiffPopulateQueueWall(a, coverURL)
 				tt := ui.NewTester(a.View, 1280, 800)
 				// Keep motion enabled so the 200ms sidebar collapse animation runs.
-				gpuDiffConfigureTester(tt, "dark", scale, false)
+				gpuDiffConfigureTester(tt, theme, scale, false)
 				gpuDiffDrainArt(artPost, tt, 6)
 				if btn, ok := tt.AccessByRole(ui.RoleButton, locales.SidebarHide()); ok && !btn.Offscreen {
 					tt.ClickAt(btn.Bounds.Center())
@@ -859,14 +944,15 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 6. Album detail
 		{
 			ID:          "album-detail-1280",
+			Tags:        []string{"core", "album"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Album detail with hero, 4-stat grid, tracks & activity",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				artPost, coverURL := gpuDiffAttachDeterministicArt(a)
 				job := domain.Job{
 					ID: "j-alb", Type: "album", Status: domain.JobRunning,
@@ -887,8 +973,51 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 				}
 				a.OpenJob(job.ID)
 				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffDrainArt(artPost, tt, 6)
+				return tt, nil
+			},
+		},
+
+		// 6b. Library screen
+		{
+			ID:          "library-1280",
+			Tags:        []string{"core", "library"},
+			Group:       "desktop",
+			Description: "Desktop 1280x800 Library view with synced account & filter bar",
+			Width:       1280,
+			Height:      800,
+			Theme:       "dark",
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
+				a, _ := newTestApp(remoteSettings())
+				a.Theme = theme
+				a.Store.Conn.Phase = client.Live
+				a.Store.Server.Read = gpuDiffFixedNow
+				a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp-primary", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
+				a.Go(ScreenLibrary)
+				tt := ui.NewTester(a.View, 1280, 800)
+				gpuDiffConfigureTester(tt, theme, scale, true)
+				gpuDiffSettle(tt, 6)
+				return tt, nil
+			},
+		},
+
+		// 6c. Setup welcome screen
+		{
+			ID:          "setup-1280",
+			Tags:        []string{"core", "setup"},
+			Group:       "desktop",
+			Description: "Desktop 1280x800 First-run Setup welcome screen",
+			Width:       1280,
+			Height:      800,
+			Theme:       "dark",
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
+				a, _ := newTestApp(mode.DefaultSettings())
+				a.Theme = theme
+				a.Go(ScreenSetup)
+				tt := ui.NewTester(a.View, 1280, 800)
+				gpuDiffConfigureTester(tt, theme, scale, true)
+				gpuDiffSettle(tt, 6)
 				return tt, nil
 			},
 		},
@@ -896,15 +1025,16 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 7. Settings home with 4 accounts (catches multi-account card vertical overflow)
 		{
 			ID:          "settings-multi-account-1280",
+			Tags:        []string{"settings", "status"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Settings system status card with 4 configured accounts",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
 			KeyTexts:    []string{"jp-primary-long-account@example.com", "us-alt-stream-account@example.com", "cn-archive-lossless@example.com", "uk-atmos-binaural@example.com"},
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Store.Conn.Phase = client.Live
 				a.Store.Server.Read = gpuDiffFixedNow
 				a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true}
@@ -916,7 +1046,7 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 				}
 				a.GoSettings("status")
 				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffSettle(tt, 6)
 				return tt, nil
 			},
@@ -925,19 +1055,20 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 8. Settings Migrations at 1440x900 (catches explanatory line-height shifts)
 		{
 			ID:          "settings-migrations-1440",
+			Tags:        []string{"settings", "migrations"},
 			Group:       "desktop",
 			Description: "Desktop 1440x900 Settings Migrations section layout & line height",
 			Width:       1440,
 			Height:      900,
 			Theme:       "dark",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Store.Conn.Phase = client.Live
 				a.Store.Server.Read = gpuDiffFixedNow
 				a.GoSettings("migrations")
 				tt := ui.NewTester(a.View, 1440, 900)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffSettle(tt, 6)
 				return tt, nil
 			},
@@ -946,19 +1077,20 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 9. Settings CDN Optimizer at compact 1048x800
 		{
 			ID:          "settings-cdn-1048",
+			Tags:        []string{"settings", "network"},
 			Group:       "desktop",
 			Description: "Desktop 1048x800 Settings Network CDN Optimizer preset grid",
 			Width:       1048,
 			Height:      800,
 			Theme:       "dark",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Store.Server.Read = gpuDiffFixedNow
 				gpuDiffPopulateCDNPresets(a)
 				a.GoSettings("network")
 				tt := ui.NewTester(a.View, 1048, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffSettle(tt, 6)
 				return tt, nil
 			},
@@ -967,20 +1099,21 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 10. Settings CDN Optimizer resized 1048 -> 1440 (catches frozen column count)
 		{
 			ID:          "settings-cdn-1048-to-1440",
+			Tags:        []string{"settings", "network", "roundtrip"},
 			Group:       "desktop",
 			Description: "Desktop Settings Network CDN Optimizer mounted at 1048x800 then resized to 1440x900",
 			Width:       1440,
 			Height:      900,
 			Theme:       "dark",
 			ParityPeer:  "settings-cdn-fresh-1440",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Store.Server.Read = gpuDiffFixedNow
 				gpuDiffPopulateCDNPresets(a)
 				a.GoSettings("network")
 				tt := ui.NewTester(a.View, 1048, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffSettle(tt, 5)
 				tt.Resize(1440, 900)
 				gpuDiffSettle(tt, 6)
@@ -991,19 +1124,20 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 11. Settings CDN Optimizer fresh at 1440x900 (self-parity reference for scene 10)
 		{
 			ID:          "settings-cdn-fresh-1440",
+			Tags:        []string{"settings", "network"},
 			Group:       "desktop",
 			Description: "Desktop 1440x900 Settings Network CDN Optimizer fresh mount (self-parity peer)",
 			Width:       1440,
 			Height:      900,
 			Theme:       "dark",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Store.Server.Read = gpuDiffFixedNow
 				gpuDiffPopulateCDNPresets(a)
 				a.GoSettings("network")
 				tt := ui.NewTester(a.View, 1440, 900)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffSettle(tt, 6)
 				return tt, nil
 			},
@@ -1012,15 +1146,16 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 12. Settings Hooks modal with focused input (catches focus-ring clip & input shrink)
 		{
 			ID:                      "settings-hooks-modal-focus-1280",
+			Tags:                    []string{"settings", "modals"},
 			Group:                   "desktop",
 			Description:             "Desktop 1280x800 Settings Hooks webhook modal with focused input",
 			Width:                   1280,
 			Height:                  800,
 			Theme:                   "dark",
 			CheckFocusedInputMargin: true,
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Store.Server.Read = gpuDiffFixedNow
 				a.Store.Server.Hooks = &client.Hooks{
 					Enabled: true,
@@ -1029,7 +1164,7 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 				a.GoSettings("hooks")
 				a.openHookSheet(&a.Store.Server.Hooks.Entries[0], "")
 				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffSettle(tt, 5)
 				// Focus a modal text input via keyboard Tab so :focus-visible paints the blue ring.
 				for _, info := range tt.AccessAll() {
@@ -1047,19 +1182,20 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 13. Settings Rule sheet modal
 		{
 			ID:          "settings-rule-sheet-1280",
+			Tags:        []string{"settings", "modals"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Settings output rule editor modal sheet",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Store.Server.Read = gpuDiffFixedNow
 				a.GoSettings("rules")
 				a.OpenRuleSheet("")
 				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffSettle(tt, 6)
 				return tt, nil
 			},
@@ -1068,16 +1204,17 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 14. Expanded Fullscreen Player (live glow backdrop + cover shadow + sliders + mute button)
 		{
 			ID:          "player-deck-1280",
+			Tags:        []string{"player"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Expanded Fullscreen Player (glow backdrop, cover shadow, sliders)",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
-				a, artPost, _ := gpuDiffNewPlayerApp(t, false, false)
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
+				a, artPost, _ := gpuDiffNewPlayerApp(t, theme, false, false)
 				a.Player.expanded.Set(true)
 				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffDrainArt(artPost, tt, 8)
 				tt.MoveTo(ui.Point{X: 640, Y: 400})
 				gpuDiffSettle(tt, 6)
@@ -1088,18 +1225,19 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 15. Expanded Fullscreen Player mounted narrow (390) then widened to 1280 (self-parity peer of scene 14)
 		{
 			ID:          "roundtrip-player-deck-1280",
+			Tags:        []string{"player", "roundtrip"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Fullscreen Player expanded at 390x844 then widened to 1280x800 (self-parity)",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
 			ParityPeer:  "player-deck-1280",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
-				a, artPost, _ := gpuDiffNewPlayerApp(t, false, false)
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
+				a, artPost, _ := gpuDiffNewPlayerApp(t, theme, false, false)
 				a.Player.expanded.Set(true)
 				// Mount directly at phone width first so mount-time Peek/closure bugs surface on widen!
 				tt := ui.NewTester(a.View, 390, 844)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffDrainArt(artPost, tt, 6)
 				tt.Resize(1280, 800)
 				gpuDiffDrainArt(artPost, tt, 8)
@@ -1112,17 +1250,18 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 16. Fullscreen Player Queue/Lyrics pane state across narrow->wide roundtrip
 		{
 			ID:          "roundtrip-player-panes-1280",
+			Tags:        []string{"player", "roundtrip"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Fullscreen Player pane state after closing queue on 390 and widening",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
 			ParityPeer:  "player-deck-1280",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
-				a, artPost, _ := gpuDiffNewPlayerApp(t, false, false)
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
+				a, artPost, _ := gpuDiffNewPlayerApp(t, theme, false, false)
 				a.Player.expanded.Set(true)
 				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffDrainArt(artPost, tt, 6)
 				tt.MoveTo(ui.Point{X: 640, Y: 400})
 				gpuDiffSettle(tt, 4)
@@ -1148,17 +1287,18 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 17. Dolby Atmos 3D Spatial Stage with full 16-channel ribbon + active Toast
 		{
 			ID:          "player-spatial-16ch-toast-1280",
+			Tags:        []string{"player", "spatial"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Dolby Atmos 16-channel Spatial Stage with active Toast",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
 			ToastText:   "Spatial mix copied",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
-				a, artPost, _ := gpuDiffNewPlayerApp(t, true, true)
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
+				a, artPost, _ := gpuDiffNewPlayerApp(t, theme, true, true)
 				a.Player.expanded.Set(true)
 				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffDrainArt(artPost, tt, 6)
 				tt.MoveTo(ui.Point{X: 640, Y: 400})
 				gpuDiffSettle(tt, 4)
@@ -1177,19 +1317,20 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 18. Settings fresh at account section (self-parity reference for scene 19)
 		{
 			ID:          "settings-account-fresh-1280",
+			Tags:        []string{"settings", "account"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Settings Account section fresh mount (self-parity peer)",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Store.Server.Read = gpuDiffFixedNow
 				a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp-primary", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
 				a.GoSettings("account")
 				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffSettle(tt, 6)
 				return tt, nil
 			},
@@ -1198,20 +1339,21 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 19. Settings section preservation across 1280 -> 390 -> 1280 roundtrip
 		{
 			ID:          "roundtrip-settings-account-1280",
+			Tags:        []string{"settings", "account", "roundtrip"},
 			Group:       "desktop",
 			Description: "Desktop 1280x800 Settings Account section after 1280->390->1280 roundtrip (self-parity)",
 			Width:       1280,
 			Height:      800,
 			Theme:       "dark",
 			ParityPeer:  "settings-account-fresh-1280",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
 				a, _ := newTestApp(remoteSettings())
-				a.Theme = "dark"
+				a.Theme = theme
 				a.Store.Server.Read = gpuDiffFixedNow
 				a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp-primary", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
 				a.GoSettings("account")
 				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffSettle(tt, 5)
 				tt.Resize(390, 844)
 				gpuDiffSettle(tt, 5)
@@ -1224,18 +1366,19 @@ func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
 		// 20. Mobile 390x844 anchor (ensures desktop fixes never silently break mobile)
 		{
 			ID:          "mobile-home-390",
+			Tags:        []string{"mobile", "home"},
 			Group:       "mobile",
 			Description: "Mobile 390x844 Home with floating Liquid Glass tab bar & mini player",
 			Width:       390,
 			Height:      844,
 			Theme:       "dark",
-			Run: func(t *testing.T, scale float32) (*ui.Tester, func()) {
-				a, artPost, _ := gpuDiffNewPlayerApp(t, true, false)
+			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
+				a, artPost, _ := gpuDiffNewPlayerApp(t, theme, true, false)
 				a.Screen = ScreenHome
 				a.Store.Server.Read = gpuDiffFixedNow
 				a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp-primary", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
 				tt := ui.NewTester(a.View, 390, 844)
-				gpuDiffConfigureTester(tt, "dark", scale, true)
+				gpuDiffConfigureTester(tt, theme, scale, true)
 				gpuDiffDrainArt(artPost, tt, 6)
 				return tt, nil
 			},

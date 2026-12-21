@@ -490,7 +490,7 @@ function runCommandAsync(cmd, args, { cwd, env } = {}) {
   });
 }
 
-async function runProbeInDir(dir, outDir, { probeSource, scenes, scale, locale, fontconfig }) {
+async function runProbeInDir(dir, outDir, { probeSource, scenes, theme, scale, locale, fontconfig }) {
   const targetProbe = path.join(dir, PROBE_REL_PATH);
   let injected = false;
   if (!existsSync(targetProbe)) {
@@ -506,6 +506,7 @@ async function runProbeInDir(dir, outDir, { probeSource, scenes, scale, locale, 
       AMDL_GPU_DIFF_OUT: outDir,
       AMDL_GPU_DIFF_SCALE: String(scale),
       AMDL_GPU_DIFF_LOCALE: String(locale || 'en'),
+      AMDL_GPU_DIFF_THEME: String(theme || 'dark'),
       TZ: 'UTC',
     };
     if (scenes && scenes !== 'all') env.AMDL_GPU_DIFF_SCENES = scenes;
@@ -671,16 +672,31 @@ function buildHTMLReport(summary) {
 // CLI argument parser & main driver
 // ---------------------------------------------------------------------------
 function printHelp() {
-  console.log(`Usage: node .github/scripts/gpu-visual-diff.mjs [options]
+  console.log(`AMDL Hardware-GPU Visual, Layout & Accessibility Diff Gate
+Compares rendered hardware-GPU pixels, 0.5 DIP control/text geometry, accessibility
+trees, and narrow<->wide roundtrip self-parity without checked-in golden PNGs.
+
+Usage:
+  make gpu-diff [BASE=origin/main] [SCENES=all] [THEME=dark] [SCALE=1] [LOCALE=en]
+  node .github/scripts/gpu-visual-diff.mjs [options]
+
+Common workflows:
+  make gpu-diff                                    # Audit current branch vs origin/main
+  STRICT_DESKTOP=1 make gpu-diff                   # Fail on ANY desktop visual/layout/a11y diff
+  SELF_ONLY=1 make gpu-diff                        # Fast single-branch roundtrip + invariant check (~1s)
+  SCENES=player THEME=both SCALE=2 make gpu-diff   # Deep dual-theme @2x check on player scenes
+  node .github/scripts/gpu-visual-diff.mjs --list-scenes
 
 Options:
   --base <ref>          Git ref to compare against (default: origin/main)
   --head <ref>          Compare a git ref instead of the current working tree
-  --head-dir <path>     Run against another AMDL checkout/worktree directory
+  --head-dir <path>     Run against another AMDL checkout/worktree directory (read-only)
   --self-only           Run single-revision invariants + roundtrip self-parity only
-  --scenes <csv>        Comma-separated scene IDs, or "desktop", "mobile", "all" (default: all)
-  --scale <num>         Render scale factor (default: 1)
-  --locale <lang>       Locale for rendered screens, e.g. en, zh-Hans, zh-Hant, ja (default: en)
+  --scenes <csv>        Scene IDs, groups (desktop, mobile, all), or tags (core, player, settings, modals, roundtrip, spatial)
+  --theme <mode>        Theme to render: dark, light, or both (default: dark)
+  --scale <num>         Render scale factor, e.g. 1 or 2 (default: 1)
+  --locale <lang>       Locale for rendered screens: en, zh-Hans, zh-Hant, ja (default: en)
+  --list-scenes         List all registered scenes, groups, tags, and self-parity peers
   --out <dir>           Directory to keep PNGs, 3-up diffs, summary.json, and report.html
   --strict              Exit 1 if any scene differs or fails an invariant
   --strict-desktop      Exit 1 if any desktop scene differs or fails an invariant
@@ -698,8 +714,10 @@ export function parseArgs(argv) {
     headDir: null,
     selfOnly: false,
     scenes: 'all',
+    theme: 'dark',
     scale: 1,
     locale: 'en',
+    listScenes: false,
     out: null,
     strict: false,
     strictDesktop: false,
@@ -716,8 +734,10 @@ export function parseArgs(argv) {
     else if (a === '--head-dir') opts.headDir = path.resolve(argv[++i]);
     else if (a === '--self-only') opts.selfOnly = true;
     else if (a === '--scenes') opts.scenes = argv[++i];
+    else if (a === '--theme') opts.theme = argv[++i];
     else if (a === '--scale') opts.scale = Number(argv[++i]);
     else if (a === '--locale') opts.locale = argv[++i];
+    else if (a === '--list-scenes') opts.listScenes = true;
     else if (a === '--out') opts.out = path.resolve(argv[++i]);
     else if (a === '--strict') opts.strict = true;
     else if (a === '--strict-desktop') opts.strictDesktop = true;
@@ -726,7 +746,7 @@ export function parseArgs(argv) {
     else if (a === '--rect-tol') opts.rectTol = Number(argv[++i]);
     else if (a === '--json') opts.json = true;
     else if (a === '--help' || a === '-h') opts.help = true;
-    else throw new Error(`Unknown option: ${a}`);
+    else throw new Error(`Unknown option: ${a} (run with --help for usage)`);
   }
   return opts;
 }
@@ -784,6 +804,7 @@ export async function runGpuVisualDiff(opts) {
     const headRun = await runProbeInDir(headDir, headOut, {
       probeSource,
       scenes: opts.scenes,
+      theme: opts.theme,
       scale: opts.scale,
       locale: opts.locale,
       fontconfig,
@@ -792,6 +813,7 @@ export async function runGpuVisualDiff(opts) {
       ? await runProbeInDir(baseDir, baseOut, {
           probeSource,
           scenes: opts.scenes,
+          theme: opts.theme,
           scale: opts.scale,
           locale: opts.locale,
           fontconfig,
@@ -973,9 +995,29 @@ function printHumanSummary(summary) {
   }
   if (summary.outDir) {
     console.log(`\nArtifacts kept at: ${summary.outDir}`);
-    console.log(`  HTML report: ${path.join(summary.outDir, 'report.html')}`);
+    console.log(`  HTML report:  ${path.join(summary.outDir, 'report.html')}`);
     console.log(`  JSON summary: ${path.join(summary.outDir, 'summary.json')}`);
+    const firstIssue = summary.scenes.find((s) => s.status !== 'PASS');
+    if (firstIssue) {
+      console.log(`  Next: inspect report.html, or zoom in at @2x with:`);
+      console.log(`    SCENES=${firstIssue.id} SCALE=2 THEME=both make gpu-diff`);
+    }
   }
+}
+
+async function listRegisteredScenes(repoDir) {
+  const res = await runCommandAsync(
+    GO_BIN,
+    ['test', ...GO_BUILD_FLAGS, '-count=1', '-v', '-run', PROBE_TEST_REGEX, './apps/desktop/internal/ui'],
+    { cwd: repoDir, env: { AMDL_GPU_DIFF_LIST: '1' } },
+  );
+  if (res.code !== 0) {
+    throw new Error(`Failed to list GPU diff scenes:\n${res.output.trim()}`);
+  }
+  const line = res.output.split('\n').find((l) => l.includes('GPU_DIFF_SCENES_JSON:'));
+  if (!line) throw new Error('GPU probe did not emit scene list JSON');
+  const scenes = JSON.parse(line.slice(line.indexOf('GPU_DIFF_SCENES_JSON:') + 'GPU_DIFF_SCENES_JSON:'.length));
+  return scenes;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -983,6 +1025,22 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const opts = parseArgs(process.argv.slice(2));
     if (opts.help) {
       printHelp();
+      process.exit(0);
+    }
+    if (opts.listScenes) {
+      const repoDir = opts.headDir || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+      const scenes = await listRegisteredScenes(repoDir);
+      if (opts.json) {
+        console.log(JSON.stringify(scenes, null, 2));
+      } else {
+        console.log(`Registered GPU visual diff scenes (${scenes.length}):\n`);
+        for (const sc of scenes) {
+          const tags = (sc.tags || []).join(',');
+          const peer = sc.parityPeer ? ` [peer=${sc.parityPeer}]` : '';
+          console.log(`  ${sc.id.padEnd(34)} ${sc.group.padEnd(8)} ${`${sc.width}x${sc.height}`.padEnd(10)} [${tags}]${peer}`);
+          console.log(`    ${sc.description}`);
+        }
+      }
       process.exit(0);
     }
     const { summary, exitCode } = await runGpuVisualDiff(opts);
