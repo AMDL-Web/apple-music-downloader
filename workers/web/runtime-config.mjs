@@ -3,6 +3,8 @@
 // remote wrapper URL, or Wisp settings directly via Cloudflare Dashboard Variables
 // without editing files or running CLI commands.
 
+import selfHostedProfile from "./profiles/self-hosted.json" with { type: "json" };
+
 const VALID_CHANNELS = new Set(["stable", "rc", "main"]);
 const VALID_THEMES = new Set(["default", "apple-music", "album-glass", "oled", "warm-vinyl"]);
 const VALID_ATMOS = new Set(["", "ec3", "headphones", "speakers"]);
@@ -74,7 +76,7 @@ function fnv1aHex(text) {
 }
 
 export function applyRuntimeEnvOverrides(baseInstance, env = {}) {
-  const base = baseInstance && typeof baseInstance === "object" ? baseInstance : {};
+  const base = baseInstance && typeof baseInstance === "object" ? baseInstance : selfHostedProfile;
   const wisp = {
     enabled: base.wisp?.enabled !== false,
     url: base.wisp?.url || (base.wisp?.enabled === false ? "disabled" : "same-origin"),

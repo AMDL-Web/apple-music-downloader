@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { loadInstanceConfig, validateHostRule, validateInstanceConfig, validateOriginRule, validateSeedConfig } from "./config.mjs";
+import { selectDeployTool } from "./deploy.mjs";
 import { applyRuntimeEnvOverrides } from "./runtime-config.mjs";
 
 test("built-in self-hosted and demo profiles load with expected defaults", () => {
@@ -193,4 +195,50 @@ test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp
   assert.equal(bad.instance.upstreamOrigin, "https://demo.amdl.dev");
   assert.equal(bad.instance.wrapperUrl, "");
   assert.equal(bad.instance.wisp.url, "same-origin");
+});
+
+test("wrangler.jsonc and package.json stay valid for Deploy to Cloudflare and coexist with cf deploy", () => {
+  const wrangler = JSON.parse(readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8"));
+  const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+  const selfHosted = loadInstanceConfig({ profile: "self-hosted" });
+
+  assert.equal(wrangler.name, "amdl-web");
+  assert.equal(wrangler.main, "worker.mjs");
+  assert.equal(wrangler.assets?.directory, "./public");
+  assert.equal(wrangler.vars.AMDL_TITLE, selfHosted.title);
+  assert.equal(wrangler.vars.AMDL_CHANNELS, selfHosted.channels.join(","));
+  assert.equal(wrangler.vars.AMDL_DEFAULT_THEME, selfHosted.defaultTheme);
+  assert.equal(wrangler.vars.AMDL_UPSTREAM_ORIGIN, selfHosted.upstreamOrigin);
+  assert.equal(wrangler.vars.WISP_ENABLED, String(selfHosted.wisp.enabled));
+  assert.equal(wrangler.vars.WISP_ALLOWED_HOSTS, selfHosted.wisp.allowedHosts.join(","));
+  assert.equal(wrangler.vars.WISP_ALLOWED_ORIGINS, selfHosted.wisp.allowedOrigins.join(","));
+  assert.equal(wrangler.vars.PAGE_CACHE_TTL, "60");
+
+  // Every documented binding must match a wrangler.jsonc var and keep a non-empty description
+  // (empty metadata fields break Cloudflare's Deploy-to-Workers parser).
+  const bindingDocs = pkg.cloudflare?.bindings || {};
+  assert.deepEqual(Object.keys(bindingDocs).sort(), Object.keys(wrangler.vars).sort());
+  for (const [key, meta] of Object.entries(bindingDocs)) {
+    assert.equal(typeof meta.description, "string", `${key} description must be a string`);
+    assert.ok(meta.description.trim().length > 0, `${key} description must be non-empty`);
+  }
+  assert.equal(pkg.scripts?.build, undefined);
+  assert.equal(pkg.scripts?.deploy, "node deploy.mjs");
+
+  // Pure Wrangler deploys omit INSTANCE_CONFIG and must still default to self-hosted (never demo).
+  const fromWrangler = applyRuntimeEnvOverrides(undefined, wrangler.vars);
+  assert.equal(fromWrangler.instance.mode, "self-hosted");
+  assert.equal(fromWrangler.instance.onboarding, "none");
+  assert.equal(fromWrangler.instance.repoUrl, "");
+  assert.equal(fromWrangler.instance.title, "AMDL");
+  assert.deepEqual(fromWrangler.instance.channels, ["stable"]);
+  assert.equal(fromWrangler.instance.defaultTheme, "album-glass");
+  assert.equal(fromWrangler.instance.upstreamOrigin, "https://demo.amdl.dev");
+  assert.equal(fromWrangler.instance.wisp.enabled, true);
+  assert.equal(fromWrangler.instance.wisp.url, "same-origin");
+
+  // Deploy wrapper routes one-click deploys to Wrangler and profile/config deploys to cf.
+  assert.equal(selectDeployTool({}), "wrangler");
+  assert.equal(selectDeployTool({ AMDL_WEB_PROFILE: "demo" }), "cf");
+  assert.equal(selectDeployTool({ AMDL_WEB_CONFIG: "./my-instance.json" }), "cf");
 });

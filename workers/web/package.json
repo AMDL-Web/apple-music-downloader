@@ -5,8 +5,36 @@
   "scripts": {
     "assets": "node -e \"const fs=require('node:fs');if(fs.existsSync('../../apps/desktop/icon.png'))fs.copyFileSync('../../apps/desktop/icon.png','public/icon.png')\"",
     "test": "node --test config.test.mjs wisp.test.mjs router.test.mjs publish.test.mjs",
-    "build": "npm run assets && cf deploy --dry-run",
-    "deploy": "npm run assets && cf deploy"
+    "dry-run": "node deploy.mjs --dry-run",
+    "deploy": "node deploy.mjs"
+  },
+  "cloudflare": {
+    "bindings": {
+      "AMDL_TITLE": {
+        "description": "Browser tab title and launcher heading."
+      },
+      "AMDL_CHANNELS": {
+        "description": "Comma-separated update channels to follow (`stable`, `rc`, `main`)."
+      },
+      "AMDL_DEFAULT_THEME": {
+        "description": "Initial built-in theme preset (`default`, `apple-music`, `album-glass`, `oled`, `warm-vinyl`)."
+      },
+      "AMDL_UPSTREAM_ORIGIN": {
+        "description": "Upstream AMDL release archive origin (`https://demo.amdl.dev`)."
+      },
+      "WISP_ENABLED": {
+        "description": "Enable the built-in zero-knowledge `/wisp/` relay (`true` or `false`)."
+      },
+      "WISP_ALLOWED_HOSTS": {
+        "description": "Comma-separated TCP port-443 host allowlist for `/wisp/`."
+      },
+      "WISP_ALLOWED_ORIGINS": {
+        "description": "Allowed `Origin` header for `/wisp/` WebSocket upgrades (`same-origin` recommended)."
+      },
+      "PAGE_CACHE_TTL": {
+        "description": "Edge cache TTL in seconds for rendered landing HTML (default `60`)."
+      }
+    }
   },
   "devDependencies": {
     "cf": "^1.2.0",
