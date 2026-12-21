@@ -58,6 +58,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      statuses: write
     outputs:
       should_release: ${{ steps.detect.outputs.should_release }}
       version: ${{ steps.detect.outputs.version }}
@@ -89,6 +90,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           AUTO_RELEASE_ACTORS: ${{ vars.AUTO_RELEASE_ACTORS }}
         run: node .github/scripts/auto-release.mjs
+
+      - name: Carry over GPU Visual Gate status from merged PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AUTO_RELEASE_ACTORS: ${{ vars.AUTO_RELEASE_ACTORS }}
+        run: node .github/scripts/gpu-visual-gate.mjs --carry-over-main
 
   ci:
     name: CI

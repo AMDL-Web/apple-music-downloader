@@ -42,8 +42,32 @@ test('the console browser tests run for the console, the API spec and the CI fil
 });
 
 test('an unknown change list runs every job', () => {
-  assert.deepEqual(classify([]), { go: true, windows_os: true, console: true, pages: true });
-  assert.deepEqual(classify(['', '\n']), { go: true, windows_os: true, console: true, pages: true });
+  assert.deepEqual(classify([]), { go: true, windows_os: true, console: true, pages: true, gpu_visual: true });
+  assert.deepEqual(classify(['', '\n']), { go: true, windows_os: true, console: true, pages: true, gpu_visual: true });
+});
+
+test('gpu_visual runs only when desktop UI/motion/rendering/theme paths change', () => {
+  for (const f of [
+    'apps/desktop/internal/ui/home.go',
+    'apps/desktop/internal/motion/spring.go',
+    'apps/desktop/internal/golden/testdata/home_dark.png',
+    'apps/desktop/internal/app/gpu_motion_test.go',
+    'apps/desktop/locales/en.json',
+    'internal/themes/palette.go',
+  ]) {
+    assert.equal(classify([f]).gpu_visual, true, f);
+  }
+  for (const f of [
+    'README.md',
+    'internal/jobs/jobs.go',
+    'apps/console/static/app.js',
+    'apps/site/build.mjs',
+    'go.mod',
+    '.github/workflows/ci.yml',
+    'apps/desktop/internal/app/player_test.go',
+  ]) {
+    assert.equal(classify([f]).gpu_visual, false, f);
+  }
 });
 
 test('pages runs only when website, Makefile, or main.yml changes, even when forceFull is set', () => {
@@ -58,12 +82,14 @@ test('pages runs only when website, Makefile, or main.yml changes, even when for
     windows_os: true,
     console: true,
     pages: false,
+    gpu_visual: false,
   });
   assert.deepEqual(classify(['apps/site/build.mjs'], 'push', { forceFull: true }), {
     go: true,
     windows_os: true,
     console: true,
     pages: true,
+    gpu_visual: false,
   });
 });
 

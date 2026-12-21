@@ -20,6 +20,29 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { classify } from './changed-paths.mjs';
+import {
+  computeCommitUiGpuFingerprint,
+  computeUiGpuFingerprintFromEntries,
+  computeWorkingTreeUiGpuFingerprint,
+  gitBlobSha1,
+  isUiGpuStampFile,
+  readUiGpuVerificationStamps,
+  recordUiGpuVerificationStamp,
+  UI_GPU_STAMP_FILENAME,
+  UI_GPU_STAMP_PATTERNS,
+} from './gpu-visual-gate.mjs';
+
+export {
+  computeCommitUiGpuFingerprint,
+  computeUiGpuFingerprintFromEntries,
+  computeWorkingTreeUiGpuFingerprint,
+  gitBlobSha1,
+  isUiGpuStampFile,
+  readUiGpuVerificationStamps,
+  recordUiGpuVerificationStamp,
+  UI_GPU_STAMP_FILENAME,
+  UI_GPU_STAMP_PATTERNS,
+};
 
 const MODULE_PATH = 'amdl';
 const STATICCHECK_VERSION = process.env.STATICCHECK_VERSION || 'v0.8.2';
@@ -35,118 +58,18 @@ const FULL_VERIFY_PATTERNS = [
   /^\.github\/workflows\/ci\.yml$/,
   /^\.github\/workflows\/main\.yml$/,
   /^\.github\/scripts\/changed-paths\.mjs$/,
+  /^\.github\/scripts\/gpu-visual-gate\.mjs$/,
   /^\.github\/scripts\/verify-changed\.mjs$/,
 ];
 
-// Heavy desktop software-rasterization test packages (~45s + ~11s). We always
+// Heavy desktop hardware-GPU pixel/golden test packages. We always
 // compile-check their tests (`go test -run ^$`) when reverse dependencies reach
 // them, and only execute them when changes touch UI/rendering/theme/locale
-// inputs that actually affect desktop visual behavior.
+// inputs covered by `isUiGpuStampFile`.
 export const HEAVY_UI_RENDER_PKGS = new Set([
   'amdl/apps/desktop/internal/ui',
   'amdl/apps/desktop/internal/golden',
 ]);
-
-const UI_RENDER_TRIGGER_PATTERNS = [
-  /^apps\/desktop\/internal\/(ui|golden|widgets|motion|artwork|testkit)\//,
-  /^apps\/desktop\/internal\/app\/(?:preview[^/]*|gpu_motion_test)\.go$/,
-  /^apps\/desktop\/locales\//,
-  /^apps\/desktop\/internal\/mode\//,
-  /^internal\/(themes|demo|fontpack)\//,
-];
-
-// Production UI / motion / rendering / theme / preview paths (plus the hardware
-// GPU motion test itself) covered by the local pre-push GPU verification stamp.
-export const UI_GPU_STAMP_PATTERNS = [
-  /^apps\/desktop\/internal\/(ui|widgets|motion|artwork|testkit|mode)\//,
-  /^apps\/desktop\/internal\/app\/(?:preview[^/]*|gpu_motion_test)\.go$/,
-  /^apps\/desktop\/locales\//,
-  /^internal\/themes\//,
-];
-
-export const UI_GPU_STAMP_FILENAME = 'amdl-ui-visual-stamps.json';
-
-export function isUiGpuStampFile(file) {
-  const rel = String(file || '').trim().replaceAll('\\', '/').replace(/^\.\//, '');
-  if (!rel) return false;
-  if (rel.endsWith('_test.go') && rel !== 'apps/desktop/internal/app/gpu_motion_test.go') {
-    return false;
-  }
-  return UI_GPU_STAMP_PATTERNS.some((re) => re.test(rel));
-}
-
-export function gitBlobSha1(buf) {
-  return createHash('sha1')
-    .update(`blob ${buf.length}\0`)
-    .update(buf)
-    .digest('hex');
-}
-
-export function computeUiGpuFingerprintFromEntries(entries) {
-  const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const h = createHash('sha256');
-  for (const { path: rel, blobSha } of sorted) {
-    h.update(`${rel}\0${blobSha}\n`);
-  }
-  return h.digest('hex');
-}
-
-export function computeWorkingTreeUiGpuFingerprint(cwd = process.cwd()) {
-  let raw = '';
-  try {
-    raw = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
-      cwd,
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-  } catch {
-    return null;
-  }
-  const files = raw.split('\0').filter((f) => isUiGpuStampFile(f));
-  const entries = [];
-  for (const rel of files) {
-    const abs = path.join(cwd, rel);
-    if (!existsSync(abs)) continue;
-    try {
-      const st = lstatSync(abs);
-      if (!st.isFile()) continue;
-      entries.push({ path: rel, blobSha: gitBlobSha1(readFileSync(abs)) });
-    } catch {
-      return null;
-    }
-  }
-  return computeUiGpuFingerprintFromEntries(entries);
-}
-
-export function recordUiGpuVerificationStamp(mode, cwd = process.cwd()) {
-  try {
-    const fingerprint = computeWorkingTreeUiGpuFingerprint(cwd);
-    if (!fingerprint) return false;
-    const commonDirRaw = execFileSync('git', ['rev-parse', '--git-common-dir'], {
-      cwd,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (!commonDirRaw) return false;
-    const stampPath = path.resolve(cwd, commonDirRaw, UI_GPU_STAMP_FILENAME);
-    let stamps = [];
-    if (existsSync(stampPath)) {
-      try {
-        const parsed = JSON.parse(readFileSync(stampPath, 'utf8'));
-        if (Array.isArray(parsed?.stamps)) stamps = parsed.stamps;
-      } catch {}
-    }
-    const next = [
-      { fingerprint, mode, at: new Date().toISOString() },
-      ...stamps.filter((s) => s && s.fingerprint && s.fingerprint !== fingerprint),
-    ].slice(0, 32);
-    writeFileSync(stampPath, JSON.stringify({ version: 1, stamps: next }, null, 2) + '\n', 'utf8');
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 // Non-Go / cross-package data files mapped directly to the Go packages that
 // load or validate them.
@@ -432,7 +355,7 @@ export function planVerification(rawFiles, graph, opts = {}) {
   }
 
   const affected = computeReverseClosure(seedPkgs, graph);
-  const runHeavyUI = files.some((f) => UI_RENDER_TRIGGER_PATTERNS.some((re) => re.test(f)));
+  const runHeavyUI = files.some((f) => isUiGpuStampFile(f));
 
   const affectedList = Array.from(affected).sort();
   const affectedSpecs = affectedList.map(importPathToRelSpec);
@@ -683,17 +606,24 @@ async function verifyGPU(required) {
     'test', ...GO_BUILD_FLAGS, '-count=1', '-json', '-run', '^TestGPUMotion$', './apps/desktop/internal/app',
   ], { capture: true });
   // A skip or an empty -run selection also exits zero.
-  const passed = motion.output.split('\n').some(line => {
-    if (!line.startsWith('{')) return false;
+  let passed = false;
+  let gpuRenderer = '';
+  for (const line of motion.output.split('\n')) {
+    if (!line.startsWith('{')) continue;
     const event = JSON.parse(line);
-    return event.Action === 'pass' && event.Test === 'TestGPUMotion';
-  });
+    if (event.Action === 'pass' && event.Test === 'TestGPUMotion') {
+      passed = true;
+    } else if (event.Action === 'output' && typeof event.Output === 'string') {
+      const m = /gpu-renderer:\s*(.+)/.exec(event.Output);
+      if (m) gpuRenderer = m[1].trim();
+    }
+  }
   if (motion.code !== 0 || !passed) {
     console.error('FAIL gpu-motion: expected TestGPUMotion to run and pass');
     console.error(motion.output.trim());
     return 1;
   }
-  console.log(`  ok gpu-motion (5 transitions, ${(motion.ms / 1000).toFixed(2)}s)`);
+  console.log(`  ok gpu-motion (5 transitions${gpuRenderer ? ` on ${gpuRenderer}` : ''}, ${(motion.ms / 1000).toFixed(2)}s)`);
 
   const outDir = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-banding-'));
   const r = await runCommand('gpu-banding', 'bash', [
@@ -708,7 +638,7 @@ async function verifyGPU(required) {
   }
   rmSync(outDir, { recursive: true, force: true });
   console.log(`  ok gpu-banding (8 GPU scenes @2x, ${(r.ms / 1000).toFixed(2)}s)`);
-  recordUiGpuVerificationStamp(required ? 'verify-gpu' : 'verify-auto');
+  recordUiGpuVerificationStamp(required ? 'verify-gpu' : 'verify-auto', { gpu: gpuRenderer });
   return 0;
 }
 
@@ -743,6 +673,11 @@ function parseCliArgs(argv) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const mode = process.argv[2];
   if (mode === '--gpu' || mode === '--gpu-auto') process.exit(await verifyGPU(mode === '--gpu'));
+  if (mode === '--publish-gpu-status') {
+    const gateScript = fileURLToPath(new URL('./gpu-visual-gate.mjs', import.meta.url));
+    const res = await runCommand('publish-gpu-status', process.execPath, [gateScript, '--publish', ...(process.argv.slice(3))]);
+    process.exit(res.code);
+  }
   const cli = parseCliArgs(process.argv.slice(2));
   const graph = loadRepoGraph();
   const changed = cli.files !== null

@@ -4,13 +4,14 @@ import { fileURLToPath } from 'node:url';
 // missing need is not a skip, and a skipped required job is never a pass.
 export function requireCI(needs, event) {
   const outputs = needs.changes?.outputs;
-  for (const key of ['go', 'console', 'windows_os']) {
+  for (const key of ['go', 'console', 'windows_os', 'gpu_visual']) {
     if (!['true', 'false'].includes(outputs?.[key])) throw new Error(`Missing or invalid changes.${key}`);
   }
   const full = outputs.go === 'true';
   const release = event !== 'pull_request' && event !== 'push';
   const required = {
     changes: true, unit: full, scripts: full, test: full, dist: full, upgrade: full, docker: full, light: !full,
+    'gpu-gate': event === 'pull_request' && outputs.gpu_visual === 'true',
     'console-e2e': event !== 'pull_request' || outputs.console === 'true',
     'windows-os': (event !== 'pull_request' && full) || outputs.windows_os === 'true',
   };
