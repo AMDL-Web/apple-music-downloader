@@ -15,7 +15,6 @@ type upgradePipelineStage string
 
 const (
 	upgradeStageWelcome     upgradePipelineStage = "release-welcome"
-	upgradeStageRules       upgradePipelineStage = "release-rules"
 	upgradeStageChanges     upgradePipelineStage = "release-changes"
 	upgradeStageWASMWelcome upgradePipelineStage = "wasm-welcome"
 	upgradeStageLegacy      upgradePipelineStage = "legacy-wrapper"
@@ -27,8 +26,6 @@ func (s upgradePipelineStage) stepCount() int {
 	switch s {
 	case upgradeStageWelcome:
 		return 1
-	case upgradeStageRules:
-		return 2
 	case upgradeStageChanges:
 		return 1
 	case upgradeStageWASMWelcome:
@@ -44,12 +41,10 @@ func (s upgradePipelineStage) stepCount() int {
 	}
 }
 
-func (s upgradePipelineStage) label() string {
+func (s upgradePipelineStage) label(version string) string {
 	switch s {
 	case upgradeStageWelcome:
-		return locales.UpgradeStageWelcomeLabel()
-	case upgradeStageRules:
-		return locales.UpgradeStageRulesLabel()
+		return locales.UpgradeStageWelcomeLabel(version)
 	case upgradeStageChanges:
 		return locales.UpgradeStageChangesLabel()
 	case upgradeStageWASMWelcome:
@@ -183,8 +178,7 @@ func (a *App) advanceUpgradeStage() {
 		a.Sync()
 		return
 	}
-	if f.upgradeWelcomeFlow || a.currentUpgradeStage() == upgradeStageWelcome || a.currentUpgradeStage() == upgradeStageRules || a.currentUpgradeStage() == upgradeStageChanges {
-		a.flushWelcomeALACBroken()
+	if f.upgradeWelcomeFlow || a.currentUpgradeStage() == upgradeStageWelcome || a.currentUpgradeStage() == upgradeStageChanges {
 		a.markReleaseWelcomeSeen()
 	}
 	if a.currentUpgradeStage() == upgradeStageWASMWelcome {
@@ -204,7 +198,7 @@ func (a *App) upgradeStageKicker() string {
 	if idx < 0 || idx >= len(stages) {
 		return ""
 	}
-	return locales.UpgradeStageEyebrow(idx+1, len(stages), stages[idx].label())
+	return locales.UpgradeStageEyebrow(idx+1, len(stages), stages[idx].label(upgradeDisplayVersion(a.currentReleaseVersion())))
 }
 
 // upgradePipelineHeader renders a spacious, left-aligned macOS editorial title
@@ -775,27 +769,27 @@ func alacToFLACEffectFacts() []upgradeAiryFact {
 func welcomeHighlightFacts() []upgradeAiryFact {
 	return []upgradeAiryFact{
 		{
-			Icon:  icNote,
-			Title: locales.UpgradeWelcomeFactPlayerTitle(),
-			Body:  locales.UpgradeWelcomeFactPlayerBody(),
+			Icon:  icVideo,
+			Title: locales.UpgradeWelcomeFactMVTitle(),
+			Body:  locales.UpgradeWelcomeFactMVBody(),
 			Tone:  "accent",
 		},
 		{
-			Icon:  icSettings,
-			Title: locales.UpgradeWelcomeFactRulesTitle(),
-			Body:  locales.UpgradeWelcomeFactRulesBody(),
+			Icon:  icNote,
+			Title: locales.UpgradeWelcomeFactCinemaTitle(),
+			Body:  locales.UpgradeWelcomeFactCinemaBody(),
 			Tone:  "ok",
 		},
 		{
-			Icon:  icPalette,
-			Title: locales.UpgradeWelcomeFactThemesTitle(),
-			Body:  locales.UpgradeWelcomeFactThemesBody(),
+			Icon:  icLaptop,
+			Title: locales.UpgradeWelcomeFactBrowseTitle(),
+			Body:  locales.UpgradeWelcomeFactBrowseBody(),
 			Tone:  "accent",
 		},
 		{
-			Icon:  icBolt,
-			Title: locales.UpgradeWelcomeFactRoutingTitle(),
-			Body:  locales.UpgradeWelcomeFactRoutingBody(),
+			Icon:  icGlobe,
+			Title: locales.UpgradeWelcomeFactWASMTitle(),
+			Body:  locales.UpgradeWelcomeFactWASMBody(),
 			Tone:  "ok",
 		},
 	}

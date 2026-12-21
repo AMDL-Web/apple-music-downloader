@@ -103,41 +103,21 @@ var setupStages = []setupStage{
 		})
 	}},
 	{name: "00b-welcome-1", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, _ *ui.Tester) {
-		v.AppVersion = "v2.6.0"
-		v.Settings.LastSeenVersion = "2.5"
+		v.AppVersion = "v2.7.0"
+		v.Settings.LastSeenVersion = "2.6"
 		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
 		v.OpenReleaseWelcome(false, true)
 	}},
 	{name: "00b-welcome-2", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, tt *ui.Tester) {
-		v.AppVersion = "v2.6.0"
-		v.Settings.LastSeenVersion = "2.5"
+		v.AppVersion = "v2.7.0"
+		v.Settings.LastSeenVersion = "2.6"
 		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
 		v.OpenReleaseWelcome(false, true)
 		tt.Frame()
 		_ = tt.Click(locales.UpgradeStepNext())
-	}},
-	{name: "00b-welcome-3", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, tt *ui.Tester) {
-		v.AppVersion = "v2.6.0"
-		v.Settings.LastSeenVersion = "2.5"
-		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
-		v.OpenReleaseWelcome(false, true)
-		tt.Frame()
-		_ = tt.Click(locales.UpgradeStepNext())
-		tt.Frame()
-		_ = tt.Click(locales.UpgradeStepNext())
-	}},
-	{name: "00b-welcome-4", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, tt *ui.Tester) {
-		v.AppVersion = "v2.6.0"
-		v.Settings.LastSeenVersion = "2.5"
-		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
-		v.OpenReleaseWelcome(false, true)
-		tt.Frame()
-		_ = tt.Click(locales.UpgradeStepNext())
-		tt.Frame()
-		_ = tt.Click(locales.UpgradeStepSkipStage())
 	}},
 	{name: "00c-wasm-welcome", settings: remoteAddr, show: mode.Remote, stage: func(v *appui.App, _ *setup.Setup, _ *ui.Tester) {
-		v.AppVersion = "v2.6.0-beta.1"
+		v.AppVersion = "v2.7.0"
 		v.BrowserConsole = true
 		v.SwitchToClassicConsole = func() {}
 		v.OpenWASMConsoleWelcome(true)

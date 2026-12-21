@@ -74,23 +74,12 @@ type setupForm struct {
 	upgradeCoverMode   string
 	upgradePreviewTab  string
 
-	welcomeRulePreset      int
-	welcomeRuleInput       string
-	welcomeRuleSep         string
-	welcomeAICopiedAt      time.Time
-	welcomeALACBroken      bool
-	welcomeALACBrokenDirty bool
-
-	serverAddrSig        *ui.Signal[string]
-	rwAddrSig            *ui.Signal[string]
-	rwTokenSig           *ui.Signal[string]
-	upgradeMtimeSig      *ui.Signal[bool]
-	upgradeScopeSig      *ui.Signal[int]
-	upgradeCoverModeSig  *ui.Signal[int]
-	welcomeRulePresetSig *ui.Signal[int]
-	welcomeRuleInputSig  *ui.Signal[string]
-	welcomeRuleSepSig    *ui.Signal[string]
-	welcomeALACBrokenSig *ui.Signal[bool]
+	serverAddrSig       *ui.Signal[string]
+	rwAddrSig           *ui.Signal[string]
+	rwTokenSig          *ui.Signal[string]
+	upgradeMtimeSig     *ui.Signal[bool]
+	upgradeScopeSig     *ui.Signal[int]
+	upgradeCoverModeSig *ui.Signal[int]
 }
 
 func coverModeToIndex(m string) int {
@@ -138,18 +127,6 @@ func (f *setupForm) ensureSignals() {
 	if f.upgradeCoverModeSig == nil {
 		f.upgradeCoverModeSig = ui.NewSignal(coverModeToIndex(f.upgradeCoverMode))
 	}
-	if f.welcomeRulePresetSig == nil {
-		f.welcomeRulePresetSig = ui.NewSignal(f.welcomeRulePreset)
-	}
-	if f.welcomeRuleInputSig == nil {
-		f.welcomeRuleInputSig = ui.NewSignal(f.welcomeRuleInput)
-	}
-	if f.welcomeRuleSepSig == nil {
-		f.welcomeRuleSepSig = ui.NewSignal(f.welcomeRuleSep)
-	}
-	if f.welcomeALACBrokenSig == nil {
-		f.welcomeALACBrokenSig = ui.NewSignal(f.welcomeALACBroken)
-	}
 	f.login.ensureSignals()
 }
 
@@ -165,10 +142,6 @@ func (f *setupForm) syncSignals() {
 	}
 	f.upgradeScopeSig.Set(idx)
 	f.upgradeCoverModeSig.Set(coverModeToIndex(f.upgradeCoverMode))
-	f.welcomeRulePresetSig.Set(f.welcomeRulePreset)
-	f.welcomeRuleInputSig.Set(f.welcomeRuleInput)
-	f.welcomeRuleSepSig.Set(f.welcomeRuleSep)
-	f.welcomeALACBrokenSig.Set(f.welcomeALACBroken)
 	f.login.syncSignals()
 }
 

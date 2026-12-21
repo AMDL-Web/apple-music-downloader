@@ -1,14 +1,7 @@
 package ui
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"slices"
-	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -35,11 +28,7 @@ func TestSetupUpgradeOptionalTagEditing(t *testing.T) {
 		t.Fatalf("expected welcome stage instead of Faststart wizard: %v", tt.Texts())
 	}
 	if err := tt.Click("Continue"); err != nil {
-		t.Fatalf("advance welcome to skippable rules stage: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("Skip this step"); err != nil {
-		t.Fatalf("skip optional rules stage to final changes stage: %v", err)
+		t.Fatalf("advance welcome to final setup stage: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("Faster M4A tag editing · Optional") || tt.HasText("Continue") {
@@ -528,12 +517,12 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		}
 	}
 
-	t.Run("Faststart leads before 2.6 highlights and changes; FLAC stays opt-in tool button", func(t *testing.T) {
+	t.Run("Faststart leads before 2.7 highlights and quick setup; FLAC stays opt-in tool button", func(t *testing.T) {
 		s := mode.DefaultSettings()
 		s.Mode = mode.Standalone
-		s.PendingWelcomeVersion = "2.6"
+		s.PendingWelcomeVersion = "2.7"
 		a, act := newTestApp(s)
-		a.AppVersion = "v2.6.0"
+		a.AppVersion = "v2.7.0"
 		a.Store.Upgrades.Loaded = true
 		a.Store.Upgrades.Tools = fullTools()
 
@@ -543,8 +532,8 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 
 		// Stage 1: Faststart M4A (recommended) leads with app icon & welcome title.
 		for _, want := range []string{
-			"Stage 1 of 4 · Faststart M4A",
-			"Welcome to AMDL 2.6",
+			"Stage 1 of 3 · Faststart M4A",
+			"Welcome to AMDL 2.7",
 			"312 / 1420",
 			"Skip guide",
 			"Skip this step",
@@ -555,18 +544,18 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 			}
 		}
 
-		// Skipping Faststart goes directly to Stage 2: More in AMDL 2.6 (FLAC is NOT auto-expanded).
+		// Skipping Faststart goes directly to Stage 2: More in AMDL 2.7 (FLAC is NOT auto-expanded).
 		if err := tt.Click("Skip this step"); err != nil {
 			t.Fatalf("skip Faststart -> What's New: %v", err)
 		}
 		tt.Frame()
 		for _, want := range []string{
-			"Stage 2 of 4 · What's New",
-			"More in AMDL 2.6",
-			"Lossless playback",
-			"Processing rules & AI",
-			"Refreshed settings & appearance",
-			"Faster delivery & companion tools",
+			"Stage 2 of 3 · What's New",
+			"More in AMDL 2.7",
+			"Music Video downloads & DRM pool",
+			"Built-in 16:9 cinema player & PiP",
+			"Widescreen browsing & narrow layouts",
+			"Official WebAssembly Web Console",
 			"Back",
 			"Continue",
 			"Skip guide",
@@ -576,71 +565,29 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 			}
 		}
 
-		// Continue enters Stage 3 (Rules & AI, Optional): Step 1 Rules playground with native Skip this step.
+		// Continue advances to Stage 3: Quick Setup & upgrade notes.
 		if err := tt.Click("Continue"); err != nil {
-			t.Fatalf("What's New -> Rules & AI: %v", err)
+			t.Fatalf("What's New -> Quick Setup: %v", err)
 		}
 		tt.Frame()
 		for _, want := range []string{
-			"Stage 3 of 4 · Rules & AI (Optional)",
-			"Try processing rules",
-			"Strip EP/Single",
-			"Artist separator",
-			"Year-only DATE",
-			"Filename feat.",
-			"Glass Weather - EP",
-			"Save path",
-			"Back",
-			"Skip this step",
-			"Continue",
-			"Skip guide",
-		} {
-			if !tt.HasText(want) {
-				t.Fatalf("stage 3 step 1 (Rules playground) missing %q in %q", want, tt.Texts())
-			}
-		}
-
-		// Continue advances to Stage 3 Step 2: Draft rules with AI prompt walkthrough.
-		if err := tt.Click("Continue"); err != nil {
-			t.Fatalf("Rules & AI step 1 -> 2: %v", err)
-		}
-		tt.Frame()
-		for _, want := range []string{
-			"Stage 3 of 4 · Rules & AI (Optional)",
-			"Draft rules with AI",
-			"Open rules",
-			"Copy prompt",
-			"Describe goal to any AI",
-			"Paste JSON & verify",
-			"Copy AI prompt",
-			"Back",
-			"Continue",
-			"Skip guide",
-		} {
-			if !tt.HasText(want) {
-				t.Fatalf("stage 3 step 2 (AI prompt) missing %q in %q", want, tt.Texts())
-			}
-		}
-
-		// Continue advances to Stage 4: Final Setup.
-		if err := tt.Click("Continue"); err != nil {
-			t.Fatalf("Rules & AI -> Final Setup: %v", err)
-		}
-		tt.Frame()
-		for _, want := range []string{
-			"Stage 4 of 4 · Final Setup",
-			"Artist separator moved to Processing rules",
-			"Open rules",
-			"ALACBROKEN marker",
+			"Stage 3 of 3 · Quick Setup",
+			"Quick setup & upgrade notes",
+			"Unlock 4K (2160p) music videos (optional)",
+			"Open MV settings",
+			"Database automatically upgraded to v17",
 			"Back",
 			"Open AMDL",
 		} {
 			if !tt.HasText(want) {
-				t.Fatalf("stage 4 (Final Setup) missing %q in %q", want, tt.Texts())
+				t.Fatalf("stage 3 (Quick Setup) missing %q in %q", want, tt.Texts())
 			}
 		}
+		if tt.HasText("macOS Notch mini player") {
+			t.Fatalf("Notch toggle should stay hidden when NotchAvailable=false")
+		}
 		if tt.HasText("Skip guide") {
-			t.Fatalf("final What's New page should not show redundant top-right Skip guide")
+			t.Fatalf("final Quick Setup page should not show redundant top-right Skip guide")
 		}
 
 		if err := tt.Click("Open AMDL"); err != nil {
@@ -650,8 +597,8 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		if a.Screen != ScreenHome || a.upgradePipelineActive() {
 			t.Fatalf("expected ScreenHome after welcome completion, screen=%v active=%v", a.Screen, a.upgradePipelineActive())
 		}
-		if act.applied.LastSeenVersion != "2.6" || act.applied.PendingWelcomeVersion != "" {
-			t.Fatalf("expected LastSeenVersion=2.6 and cleared PendingWelcomeVersion, got %+v", act.applied)
+		if act.applied.LastSeenVersion != "2.7" || act.applied.PendingWelcomeVersion != "" {
+			t.Fatalf("expected LastSeenVersion=2.7 and cleared PendingWelcomeVersion, got %+v", act.applied)
 		}
 	})
 
@@ -659,7 +606,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		s := mode.DefaultSettings()
 		s.Mode = mode.Standalone
 		a, act := newTestApp(s)
-		a.AppVersion = "v2.6.0"
+		a.AppVersion = "v2.7.0"
 		a.Store.Upgrades.Loaded = true
 		a.Store.Upgrades.Tools = fullTools()
 
@@ -674,8 +621,8 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		if a.Screen != ScreenHome || a.upgradePipelineActive() {
 			t.Fatalf("Skip guide should exit directly to ScreenHome, screen=%v active=%v", a.Screen, a.upgradePipelineActive())
 		}
-		if act.applied.LastSeenVersion != "2.6" {
-			t.Fatalf("Skip guide should persist LastSeenVersion=2.6, got %+v", act.applied)
+		if act.applied.LastSeenVersion != "2.7" {
+			t.Fatalf("Skip guide should persist LastSeenVersion=2.7, got %+v", act.applied)
 		}
 	})
 
@@ -683,7 +630,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		s := mode.DefaultSettings()
 		s.Mode = mode.Standalone
 		a, act := newTestApp(s)
-		a.AppVersion = "v2.6.0"
+		a.AppVersion = "v2.7.0"
 		a.Store.Upgrades.Loaded = true
 		tools := fullTools()
 		tools[0].State = client.UpgradeStateRunning
@@ -707,35 +654,30 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 			t.Fatalf("click Background & continue: %v", err)
 		}
 		tt.Frame()
-		if a.currentUpgradeStage() != upgradeStageWelcome || !tt.HasText("More in AMDL 2.6") {
+		if a.currentUpgradeStage() != upgradeStageWelcome || !tt.HasText("More in AMDL 2.7") {
 			t.Fatalf("expected What's New stage after moving running Faststart to background, stage=%q texts=%q", a.currentUpgradeStage(), tt.Texts())
 		}
-		// Continue enters Rules & AI, and native Skip this step jumps directly to Final Setup.
 		if err := tt.Click("Continue"); err != nil {
 			t.Fatalf("click Continue on What's New: %v", err)
-		}
-		tt.Frame()
-		if err := tt.Click("Skip this step"); err != nil {
-			t.Fatalf("click Skip this step on optional Rules & AI stage: %v", err)
 		}
 		tt.Frame()
 		if err := tt.Click("Open AMDL"); err != nil {
 			t.Fatalf("click Open AMDL: %v", err)
 		}
 		tt.Frame()
-		if a.Screen != ScreenHome || act.applied.LastSeenVersion != "2.6" {
-			t.Fatalf("expected ScreenHome and LastSeenVersion=2.6, screen=%v settings=%+v", a.Screen, act.applied)
+		if a.Screen != ScreenHome || act.applied.LastSeenVersion != "2.7" {
+			t.Fatalf("expected ScreenHome and LastSeenVersion=2.7, screen=%v settings=%+v", a.Screen, act.applied)
 		}
 		if !act.applied.UpgradeDismissed(client.UpgradeToolFaststartM4A) {
 			t.Fatal("sending a migration to the background must dismiss the old wizard")
 		}
 	})
 
-	t.Run("blocking legacy wrapper leads the 3-stage pipeline before Faststart and highlights", func(t *testing.T) {
+	t.Run("blocking legacy wrapper leads the 4-stage pipeline before Faststart and highlights", func(t *testing.T) {
 		s := mode.DefaultSettings()
 		s.Mode = mode.Standalone
 		a, _ := newTestApp(s)
-		a.AppVersion = "v2.5.0"
+		a.AppVersion = "v2.7.0"
 		a.Store.Upgrades.Loaded = true
 		a.Store.Upgrades.Tools = fullTools()
 		legacy := &mode.LegacyWrapper{
@@ -748,15 +690,15 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		tt := stillTester(a.View, 1280, 800)
 		defer tt.Close()
 
-		// Blocking legacy cleanup must be Stage 1 of 5 and hide Skip guide until resolved.
-		if !tt.HasText("Stage 1 of 5 · Retire Legacy Wrapper") || tt.HasText("Skip guide") {
-			t.Fatalf("expected blocking legacy stage 1 of 5 without Skip guide, texts=%q", tt.Texts())
+		// Blocking legacy cleanup must be Stage 1 of 4 and hide Skip guide until resolved.
+		if !tt.HasText("Stage 1 of 4 · Retire Legacy Wrapper") || tt.HasText("Skip guide") {
+			t.Fatalf("expected blocking legacy stage 1 of 4 without Skip guide, texts=%q", tt.Texts())
 		}
 		if err := tt.Click("Skip this step"); err != nil {
 			t.Fatalf("skip legacy to faststart: %v", err)
 		}
 		tt.Frame()
-		if a.currentUpgradeStage() != upgradeStageFaststart || !tt.HasText("Stage 2 of 5 · Faststart M4A") || !tt.HasText("Skip guide") {
+		if a.currentUpgradeStage() != upgradeStageFaststart || !tt.HasText("Stage 2 of 4 · Faststart M4A") || !tt.HasText("Skip guide") {
 			t.Fatalf("expected stage 2 Faststart with Skip guide available, stage=%q texts=%q", a.currentUpgradeStage(), tt.Texts())
 		}
 	})
@@ -819,369 +761,60 @@ func TestSetupWASMConsoleWelcomeFlow(t *testing.T) {
 	}
 }
 
-func TestWelcome26ChangesAndALACBrokenToggle(t *testing.T) {
+func TestWelcome27QuickSetupNotchAndMVSettings(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
-	var (
-		mu       sync.Mutex
-		disabled = []string{"COMPOSER"}
-		puts     int
-		locked   = map[string]string{}
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/config":
-			mu.Lock()
-			if r.Method == http.MethodPut {
-				var body struct {
-					Download struct {
-						DisabledTags []string `json:"disabled_tags"`
-					} `json:"download"`
-				}
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					mu.Unlock()
-					http.Error(w, err.Error(), http.StatusBadRequest)
-					return
-				}
-				disabled = slices.Clone(body.Download.DisabledTags)
-				puts++
-			}
-			snap := slices.Clone(disabled)
-			lockedCopy := make(map[string]string, len(locked))
-			for k, v := range locked {
-				lockedCopy[k] = v
-			}
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"config":      map[string]any{"download": map[string]any{"disabled_tags": snap}},
-				"persisted":   true,
-				"locked_keys": lockedCopy,
-			})
-		case "/api/v1/downloads/events":
-			w.Header().Set("Content-Type", "text/event-stream")
-			<-r.Context().Done()
-		default:
-			_, _ = w.Write([]byte(`{}`))
-		}
-	}))
-	t.Cleanup(srv.Close)
-
 	s := mode.DefaultSettings()
 	s.Mode = mode.Standalone
-	s.LastSeenVersion = "2.5"
-	c, err := client.New(srv.URL)
-	if err != nil {
-		t.Fatalf("client.New: %v", err)
-	}
-	a, until := threadApp(t, s, c, nil)
-	act := a.Act.(*fakeActions)
-	a.AppVersion = "v2.6.0"
-
-	// Upgrading from 2.5 skips the old Faststart wizard and lands directly on 2.6 highlights.
-	a.OpenReleaseWelcome(true, true)
-	tt := stillTester(a.View, 1280, 800)
-	t.Cleanup(tt.Close)
-
-	until(func() bool {
-		return a.Store.Config.Values != nil
-	})
-	tt.Frame()
-
-	for _, want := range []string{
-		"Welcome to AMDL 2.6",
-		"Lossless playback",
-		"Processing rules & AI",
-		"Refreshed settings & appearance",
-		"Faster delivery & companion tools",
-		"Continue",
-	} {
-		if !tt.HasText(want) {
-			t.Fatalf("welcome step 1 missing %q in %q", want, tt.Texts())
-		}
-	}
-
-	ctaStep1, ok := tt.Find("Continue")
-	if !ok {
-		t.Fatalf("missing Continue button on step 1")
-	}
-
-	// Stage 2 Step 1: interactive processing rules sandbox (skippable via native Skip this step).
-	if err := tt.Click("Continue"); err != nil {
-		t.Fatalf("advance to stage 2 (rules sandbox): %v", err)
-	}
-	tt.Frame()
-	ctaStep2, ok := tt.Find("Continue")
-	if !ok {
-		t.Fatalf("missing Continue button on stage 2 step 1")
-	}
-	if ctaStep2.Y != ctaStep1.Y {
-		t.Fatalf("footer jumped vertically between stage 1 and stage 2: stage1.Y=%.1f stage2.Y=%.1f", ctaStep1.Y, ctaStep2.Y)
-	}
-	if !tt.HasText("Stage 2 of 3 · Rules & AI (Optional)") || !tt.HasText("Skip this step") {
-		t.Fatalf("expected native skippable Rules & AI stage kicker and Skip this step: %q", tt.Texts())
-	}
-	if !tt.HasText("Demo only; never changes your config.") || !tt.HasText("Glass Weather") {
-		t.Fatalf("expected demo disclaimer and live EP/Single preview: %q", tt.Texts())
-	}
-	libFactBefore, ok := tt.Find("Live library preview")
-	if !ok {
-		t.Fatalf("missing Live library preview fact on step 2: %q", tt.Texts())
-	}
-	// Editing the sample input updates the live output immediately without saving config.
-	a.su.welcomeRuleInputSig.Set("First Love - Single")
-	tt.Frame()
-	if !tt.HasText("Mira Solenne/First Love/01. Track.m4a") {
-		t.Fatalf("live sample edit did not rewrite path: %q", tt.Texts())
-	}
-	for _, tc := range []struct {
-		preset string
-		want   string
-	}{
-		{"Artist separator", "Mira Solenne; Nightjar Coast"},
-		{"Year-only DATE", "2026"},
-		{"Filename feat.", "Unchanged"},
-		{"Strip EP/Single", "Mira Solenne/Glass Weather/01. Track.m4a"},
-	} {
-		if err := tt.Click(tc.preset); err != nil {
-			t.Fatalf("click preset %q: %v", tc.preset, err)
-		}
-		tt.Frame()
-		if !tt.HasText(tc.want) {
-			t.Fatalf("preset %q missing %q in %q", tc.preset, tc.want, tt.Texts())
-		}
-		if libFactAfter, ok := tt.Find("Live library preview"); !ok || libFactAfter != libFactBefore {
-			t.Fatalf("preset %q shifted step 2 layout geometry: before=%+v after=%+v", tc.preset, libFactBefore, libFactAfter)
-		}
-	}
-	// Editing separator in Artist separator mode rewrites output live.
-	if err := tt.Click("Artist separator"); err != nil {
-		t.Fatalf("click Artist separator: %v", err)
-	}
-	tt.Frame()
-	a.su.welcomeRuleSepSig.Set(" / ")
-	tt.Frame()
-	if !tt.HasText("Mira Solenne / Nightjar Coast") {
-		t.Fatalf("live separator edit did not update output: %q", tt.Texts())
-	}
-
-	// Step 3: interactive AI prompt walkthrough + real clipboard copy.
-	if err := tt.Click("Continue"); err != nil {
-		t.Fatalf("advance to step 3 (AI prompt): %v", err)
-	}
-	tt.Frame()
-	ctaStep3, ok := tt.Find("Continue")
-	if !ok {
-		t.Fatalf("missing Continue button on step 3")
-	}
-	if ctaStep3.Y != ctaStep1.Y {
-		t.Fatalf("footer jumped vertically on step 3: step1.Y=%.1f step3.Y=%.1f", ctaStep1.Y, ctaStep3.Y)
-	}
-	wantGuideURL := "https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/refs/tags/v2.6.0/docs/processing-rules-ai.md"
-	if !tt.HasText("Draft rules with AI") || !tt.HasText(wantGuideURL) {
-		t.Fatalf("step 3 missing AI prompt title or versioned guide URL: %q", tt.Texts())
-	}
-	copyBtnBefore, ok := tt.Find("Copy AI prompt")
-	if !ok {
-		t.Fatalf("missing Copy AI prompt button on step 3: %q", tt.Texts())
-	}
-	if err := tt.Click("Copy AI prompt"); err != nil {
-		t.Fatalf("click Copy AI prompt: %v", err)
-	}
-	tt.Frame()
-	if !strings.Contains(act.copied, "Help me create an AMDL rule") || !strings.Contains(act.copied, wantGuideURL) {
-		t.Fatalf("expected copied clipboard text to contain localized AI prompt and guide URL, got %q", act.copied)
-	}
-	copiedBtnAfter, ok := tt.Find("Copied")
-	if !ok {
-		t.Fatalf("expected Copied feedback after copying AI prompt: %q", tt.Texts())
-	}
-	if copiedBtnAfter.W != copyBtnBefore.W || copiedBtnAfter.Y != copyBtnBefore.Y {
-		t.Fatalf("copy button shifted geometry when flipping to Copied: before=%+v after=%+v", copyBtnBefore, copiedBtnAfter)
-	}
-
-	// Step 4: changed settings & ALACBROKEN default toggle.
-	if err := tt.Click("Continue"); err != nil {
-		t.Fatalf("advance to step 4 (changes): %v", err)
-	}
-	tt.Frame()
-	ctaStep4, ok := tt.Find("Open AMDL")
-	if !ok {
-		t.Fatalf("missing Open AMDL button on step 4")
-	}
-	if ctaStep4.Y != ctaStep1.Y {
-		t.Fatalf("footer jumped vertically on step 4: step1.Y=%.1f step4.Y=%.1f", ctaStep1.Y, ctaStep4.Y)
-	}
-	if !a.welcomeALACBrokenEnabled() {
-		t.Fatal("ALACBROKEN tag writing should default to enabled")
-	}
-	bodyBefore, ok := tt.Find("Only marks damaged Apple sources; change anytime under Quality › File verification.")
-	if !ok {
-		t.Fatalf("missing ALACBROKEN body before toggle: %q", tt.Texts())
-	}
-
-	// Click the real toggle widget to turn off ALACBROKEN tag writing: must preserve COMPOSER.
-	if err := tt.Click("ALACBROKEN marker"); err != nil {
-		t.Fatalf("click ALACBROKEN toggle off: %v", err)
-	}
-	until(func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return puts == 1 && slices.Equal(disabled, []string{"COMPOSER", "ALACBROKEN"}) && !a.Store.Config.Saving[disabledTagsConfigKey]
-	})
-	tt.Frame()
-	if a.welcomeALACBrokenEnabled() {
-		t.Fatal("expected ALACBROKEN to report disabled after toggling off")
-	}
-	if bodyAfter, ok := tt.Find("Only marks damaged Apple sources; change anytime under Quality › File verification."); !ok || bodyAfter != bodyBefore {
-		t.Fatalf("ALACBROKEN toggle shifted layout geometry: before=%+v after=%+v", bodyBefore, bodyAfter)
-	}
-
-	// Click the real toggle widget again to re-enable ALACBROKEN tag writing.
-	if err := tt.Click("ALACBROKEN marker"); err != nil {
-		t.Fatalf("click ALACBROKEN toggle on: %v", err)
-	}
-	until(func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return puts == 2 && slices.Equal(disabled, []string{"COMPOSER"}) && !a.Store.Config.Saving[disabledTagsConfigKey]
-	})
-	tt.Frame()
-	if !a.welcomeALACBrokenEnabled() {
-		t.Fatal("expected ALACBROKEN to report enabled after toggling back on")
-	}
-
-	// Stepping back traverses Stage 2 Step 2 (AI) -> Stage 2 Step 1 (Rules), and Skip this step jumps back to Stage 3.
-	if err := tt.Click("Back"); err != nil {
-		t.Fatalf("step back to AI prompt: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("Draft rules with AI") {
-		t.Fatalf("expected AI prompt step after first Back: %q", tt.Texts())
-	}
-	if err := tt.Click("Back"); err != nil {
-		t.Fatalf("step back to rules playground: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("Try processing rules") {
-		t.Fatalf("expected rules playground step after second Back: %q", tt.Texts())
-	}
-	if err := tt.Click("Skip this step"); err != nil {
-		t.Fatalf("skip Rules & AI stage to Final Setup: %v", err)
-	}
-	tt.Frame()
-	if a.currentUpgradeStage() != upgradeStageChanges {
-		t.Fatalf("expected Final Setup after Skip this step, got %q", a.currentUpgradeStage())
-	}
-
-	// Locked download.disabled_tags prevents clicks from sending PUTs.
-	a.Store.Config.LockedKeys = map[string]string{disabledTagsConfigKey: "env"}
-	a.Sync()
-	tt.Frame()
-	_ = tt.Click("ALACBROKEN marker")
-	time.Sleep(50 * time.Millisecond)
-	mu.Lock()
-	gotPuts := puts
-	mu.Unlock()
-	if gotPuts != 2 || !a.welcomeALACBrokenEnabled() {
-		t.Fatalf("locked key must ignore toggle: puts=%d enabled=%v", gotPuts, a.welcomeALACBrokenEnabled())
-	}
-
-	// Direct "Open rules" shortcut exits welcome, marks 2.6 seen, and lands in Settings -> rules.
-	if err := tt.Click("Open rules"); err != nil {
-		t.Fatalf("click Open rules: %v", err)
-	}
-	tt.Frame()
-	if a.Screen != ScreenSettings || a.set.page != "rules" || act.applied.LastSeenVersion != "2.6" {
-		t.Fatalf("expected ScreenSettings(rules) and LastSeenVersion=2.6, screen=%v page=%q settings=%+v", a.Screen, a.set.page, act.applied)
-	}
-}
-
-func TestWelcome26DeferredALACBrokenFlushWhenConfigLoadsLate(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
-
-	releaseConfig := make(chan struct{})
-	var (
-		mu       sync.Mutex
-		disabled = []string{"COPYRIGHT"}
-		puts     int
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/config":
-			if r.Method == http.MethodGet {
-				<-releaseConfig
-			}
-			mu.Lock()
-			if r.Method == http.MethodPut {
-				var body struct {
-					Download struct {
-						DisabledTags []string `json:"disabled_tags"`
-					} `json:"download"`
-				}
-				if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
-					disabled = slices.Clone(body.Download.DisabledTags)
-					puts++
-				}
-			}
-			snap := slices.Clone(disabled)
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"config":    map[string]any{"download": map[string]any{"disabled_tags": snap}},
-				"persisted": true,
-			})
-		case "/api/v1/downloads/events":
-			w.Header().Set("Content-Type", "text/event-stream")
-			<-r.Context().Done()
-		default:
-			_, _ = w.Write([]byte(`{}`))
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	s := mode.DefaultSettings()
-	s.Mode = mode.Standalone
-	s.LastSeenVersion = "2.5"
-	c, err := client.New(srv.URL)
-	if err != nil {
-		t.Fatalf("client.New: %v", err)
-	}
-	a, until := threadApp(t, s, c, nil)
-	a.AppVersion = "v2.6.0"
+	s.LastSeenVersion = "2.6"
+	a, act := newTestApp(s)
+	a.Act = applyingActions{fakeActions: act, app: a}
+	a.AppVersion = "v2.7.0"
+	p := NewPlayback()
+	p.NotchAvailable = true
+	a.Player = p
 
 	a.OpenReleaseWelcome(false, true)
 	tt := stillTester(a.View, 1280, 800)
-	t.Cleanup(tt.Close)
+	defer tt.Close()
+
+	// Dynamic zh-Hans eyebrow derives version from AppVersion instead of hardcoding 2.6.
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	if !tt.HasText("阶段 1 / 2 · 2.7 新特性") || !tt.HasText("欢迎升级到 AMDL 2.7") {
+		t.Fatalf("expected dynamic 2.7 zh-Hans eyebrow and title, got %q", tt.Texts())
+	}
+	tt.SetLocale("en")
+	tt.Frame()
+
+	// Stage 1 -> Stage 2 (Quick Setup)
 	if err := tt.Click("Continue"); err != nil {
-		t.Fatalf("advance to skippable rules stage: %v", err)
+		t.Fatalf("advance to Quick Setup: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Skip this step"); err != nil {
-		t.Fatalf("skip rules stage to changes stage: %v", err)
-	}
-	tt.Frame()
-
-	// Toggle off before GET /api/v1/config has returned.
-	if err := tt.Click("ALACBROKEN marker"); err != nil {
-		t.Fatalf("toggle off while config in flight: %v", err)
-	}
-	tt.Frame()
-	if a.welcomeALACBrokenEnabled() || !a.su.welcomeALACBrokenDirty {
-		t.Fatalf("expected local off + dirty intent before config arrives, enabled=%v dirty=%v", a.welcomeALACBrokenEnabled(), a.su.welcomeALACBrokenDirty)
+	if !tt.HasText("macOS Notch mini player") {
+		t.Fatalf("expected Notch toggle when NotchAvailable=true: %q", tt.Texts())
 	}
 
-	// Once config arrives, the deferred preference merges with existing COPYRIGHT and flushes automatically.
-	close(releaseConfig)
-	until(func() bool {
-		return a.Store.Config.Values != nil
-	})
+	// Toggle Notch Player on from the welcome screen.
+	if err := tt.Click("macOS Notch mini player"); err != nil {
+		t.Fatalf("toggle Notch player: %v", err)
+	}
 	tt.Frame()
-	until(func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return puts == 1 && slices.Equal(disabled, []string{"COPYRIGHT", "ALACBROKEN"}) && !a.Store.Config.Saving[disabledTagsConfigKey]
-	})
+	if !a.Settings.NotchPlayer || !a.Settings.NotchGreeted {
+		t.Fatalf("expected NotchPlayer=true NotchGreeted=true, got %+v", a.Settings)
+	}
+
+	// Click Open MV settings: marks 2.7 welcome seen and navigates to music_video settings.
+	if err := tt.Click("Open MV settings"); err != nil {
+		t.Fatalf("click Open MV settings: %v", err)
+	}
+	tt.Frame()
+	if a.Screen != ScreenSettings || a.set.page != "music_video" {
+		t.Fatalf("expected ScreenSettings(music_video), got screen=%v page=%q", a.Screen, a.set.page)
+	}
+	if act.applied == nil || act.applied.LastSeenVersion != "2.7" {
+		t.Fatalf("expected LastSeenVersion=2.7 after opening MV settings, got %+v", act.applied)
+	}
 }
