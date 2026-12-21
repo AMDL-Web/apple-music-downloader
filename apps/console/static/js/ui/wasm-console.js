@@ -1,4 +1,4 @@
-// Beta WASM console hook, dismissible version-locked banner, and Settings card.
+// WebAssembly console hook, dismissible version-locked banner, and Settings card.
 
 import { html, useState, useEffect, useCallback, useRef } from './preact.js';
 import { getWasmConsoleStatus, installWasmConsole } from '../api.js';
@@ -62,7 +62,7 @@ function detectWasmBrowserWarning() {
 }
 
 /**
- * Shared hook managing Beta WASM console status, version-locked banner
+ * Shared hook managing WASM console status, version-locked banner
  * dismissal, viewport width gating, and first-enable on-demand download.
  */
 export function useWasmConsole() {
@@ -233,7 +233,7 @@ export function WasmConsoleCompatDialog({ wasm }) {
   </${ConfirmDialog}>`;
 }
 
-/** Explicit Settings card to enable or switch to the Beta WASM console. */
+/** Explicit Settings card to enable or switch to the new WASM console. */
 export function WasmConsoleCard() {
   const app = useApp();
   const wasm = app && app.wasm;
@@ -241,7 +241,7 @@ export function WasmConsoleCard() {
   return html`<section class="card wasm-card" aria-labelledby="wasm-console-title">
     <div class="card-body wasm-card-body">
       <div class="wasm-card-copy">
-        <h2 class="wasm-card-title" id="wasm-console-title">Beta WebAssembly console</h2>
+        <h2 class="wasm-card-title" id="wasm-console-title">WebAssembly console</h2>
         <p class="wasm-card-desc" data-role=${wasm.status && wasm.status.state === 'error' ? 'danger' : undefined}>
           ${wasmSettingsCopy(wasm.status)}
         </p>

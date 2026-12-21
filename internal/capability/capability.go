@@ -386,7 +386,7 @@ var NotExposed = map[string]string{
 	"getAccountToken":         "accounts already says where each token comes from; this serves the console before any account is listed",
 	"clearAccountToken":       "pairs with setAccountToken, which is console-only",
 	"getWASMConsoleStatus":    "serves the browser console switcher banner and Settings card; not a CLI or MCP workflow",
-	"installWASMConsole":      "triggers browser-initiated on-demand download of the Beta WASM console bundle; not a CLI or MCP workflow",
+	"installWASMConsole":      "triggers browser-initiated on-demand download of the WebAssembly console bundle; not a CLI or MCP workflow",
 	"getFontPackStatus":       "serves the /wasm/ Appearance font setting row; not a CLI or MCP workflow",
 	"installFontPack":         "triggers browser-initiated on-demand download of the same-origin WOFF2 UI font pack; not a CLI or MCP workflow",
 	"uninstallFontPack":       "removes the server-cached same-origin WOFF2 UI font pack from Settings; not a CLI or MCP workflow",

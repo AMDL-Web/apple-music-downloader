@@ -51,7 +51,7 @@
   }
 
   function showError(err) {
-    if (titleEl) titleEl.textContent = "Could not start AMDL Console (Beta)";
+    if (titleEl) titleEl.textContent = "Could not start AMDL Console";
     if (trackEl) trackEl.hidden = true;
     if (detailEl) detailEl.textContent = "";
     var spinner = document.querySelector(".spinner");

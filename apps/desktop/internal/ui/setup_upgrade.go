@@ -93,7 +93,7 @@ func (a *App) markWASMWelcomeSeen() {
 	a.MarkWASMWelcomeSeen(a.currentReleaseVersion())
 }
 
-// OpenWASMConsoleWelcome opens ScreenSetup on the one-time Beta WebAssembly
+// OpenWASMConsoleWelcome opens ScreenSetup on the one-time WebAssembly
 // console welcome screen for the current browser and AMDL version.
 func (a *App) OpenWASMConsoleWelcome(first bool) {
 	a.openUpgradeStages(nil, []upgradePipelineStage{upgradeStageWASMWelcome}, first)

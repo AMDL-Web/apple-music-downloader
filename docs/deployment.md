@@ -25,11 +25,12 @@ docker compose up -d
 ```
 
 Open `http://localhost:18080/console/`, go to **Account**, and sign in with your Apple ID.
-Signed-in accounts, the disk FairPlay key cache, and the optional Beta WASM console bundle
+Signed-in accounts, the disk FairPlay key cache, and the optional WebAssembly console bundle
 persist under `./data/db/` alongside the SQLite database.
 
-> **Beta WASM console (`/wasm/`):** The container also exposes the optional desktop-class
-> Beta WASM console at `http://localhost:18080/wasm/`. Until installed, visiting `/wasm/`
+> **WebAssembly console (`/wasm/`):** The container also exposes the desktop-class
+> WebAssembly web console at `http://localhost:18080/wasm/` (while the lightweight classic
+> console remains available at `/console/`). Until installed, visiting `/wasm/`
 > redirects back to `/console/`. Enabling it from the Console banner/Settings (or
 > `POST /api/v1/system/wasm/install`) downloads the version-matched
 > `amdl-wasm_<version>.tar.gz` and `SHA256SUMS` from GitHub Releases (requires outbound

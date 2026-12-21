@@ -783,7 +783,7 @@ func TestSetupWASMConsoleWelcomeFlow(t *testing.T) {
 	defer tt.Close()
 
 	for _, want := range []string{
-		"Beta Preview",
+		"Web Console",
 		"Welcome to the WebAssembly Console",
 		"Refined motion & fluid transitions",
 		"Cross-compiled from desktop with MyGo",

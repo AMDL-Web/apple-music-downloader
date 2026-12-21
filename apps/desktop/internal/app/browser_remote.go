@@ -114,7 +114,7 @@ func isWASMWelcomeSeen(seenVersion, currentVersion string) bool {
 }
 
 // shouldShowWASMWelcome reports whether a BrowserConsole session should open
-// on the one-time Beta WebAssembly console welcome screen for this browser and
+// on the one-time WebAssembly console welcome screen for this browser and
 // AMDL version.
 func shouldShowWASMWelcome(browserConsole, demo bool, shots, seenVersion, currentVersion string) bool {
 	if !browserConsole || demo || shots != "" {

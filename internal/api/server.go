@@ -58,7 +58,7 @@ type Deps struct {
 	// redirects to it. Nil leaves both routes out. The binary passes it in so
 	// this package does not import a product.
 	Console http.Handler
-	// WASMConsole manages and serves the optional Beta WASM console under /wasm/.
+	// WASMConsole manages and serves the optional WebAssembly console under /wasm/.
 	WASMConsole WASMConsoleService
 	// FontPack manages and serves the optional same-origin WOFF2 UI font pack
 	// under /wasm/fonts/.

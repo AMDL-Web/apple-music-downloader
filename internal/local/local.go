@@ -81,7 +81,7 @@ type Backend struct {
 	LogFile string
 	// Console serves the web console next to the API; nil serves the API alone.
 	Console http.Handler
-	// WASMDir optionally points to a pre-built Beta WASM console bundle directory.
+	// WASMDir optionally points to a pre-built WebAssembly console bundle directory.
 	WASMDir string
 	// WASMBaseURL optionally overrides the release download base URL.
 	WASMBaseURL string

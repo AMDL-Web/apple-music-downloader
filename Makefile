@@ -263,7 +263,7 @@ dist: ## Cross-compile amdl for every release platform into dist/, one archive e
 	@rm -rf dist/.web-stage
 	@cd dist && { sha256sum *.tar.gz *.zip 2>/dev/null || shasum -a 256 *.tar.gz *.zip; } > SHA256SUMS
 
-# What a release attaches: six CLI archives, the Beta WASM console archive,
+# What a release attaches: six CLI archives, the WebAssembly console archive,
 # the standalone browser app dual-WASM archive, SHA256SUMS, amdl.rb and amdl.json.
 DIST_FILES = 11
 
@@ -297,7 +297,7 @@ desktop: ## Package the desktop app for DESKTOP_PLATFORMS (default: this machine
 desktop-web: ## Build the desktop app's browser demo into apps/desktop/build/web/
 	$(DESKTOP_MYGO) -platform web
 
-wasm-console: ## Build the production Beta WASM console bundle into build/wasm/ (no Node.js required)
+wasm-console: ## Build the production WebAssembly console bundle into build/wasm/ (no Node.js required)
 	$(GO) run ./apps/desktop/web/build -out build/wasm -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"
 
 desktop-web-app: ## Build the standalone full browser AMDL app bundle (with Wisp + local FS) into build/browser-app/

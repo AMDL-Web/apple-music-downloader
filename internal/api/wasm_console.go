@@ -8,7 +8,7 @@ import (
 	"amdl/internal/wasmconsole"
 )
 
-// WASMConsoleService manages the optional Beta WASM console hosted under /wasm/.
+// WASMConsoleService manages the optional WebAssembly console hosted under /wasm/.
 type WASMConsoleService interface {
 	Status() wasmconsole.Status
 	StartInstall(ctx context.Context) (wasmconsole.Status, error)

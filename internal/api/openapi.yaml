@@ -177,11 +177,11 @@ paths:
   /api/v1/system/wasm:
     get:
       tags: [System]
-      summary: Read Beta WASM console availability and install progress
+      summary: Read WebAssembly console availability and install progress
       operationId: getWASMConsoleStatus
       responses:
         '200':
-          description: Current Beta WASM console status.
+          description: Current WebAssembly console status.
           content:
             application/json:
               schema:
@@ -189,7 +189,7 @@ paths:
   /api/v1/system/wasm/install:
     post:
       tags: [System]
-      summary: Download and install the Beta WASM console bundle for this release
+      summary: Download and install the WebAssembly console bundle for this release
       operationId: installWASMConsole
       responses:
         '200':
