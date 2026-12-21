@@ -237,6 +237,30 @@ func TestPlaybackSettingsNotchSection(t *testing.T) {
 	if a.Settings.NotchActivity || !a.Settings.NotchVirtual {
 		t.Fatalf("sub-option toggles not persisted: activity=%v virtual=%v", a.Settings.NotchActivity, a.Settings.NotchVirtual)
 	}
+	if !a.Settings.NotchGreeted || !a.set.draft.NotchGreeted {
+		t.Fatalf("manually enabling Notch Player must mark NotchGreeted: settings=%v draft=%v", a.Settings.NotchGreeted, a.set.draft.NotchGreeted)
+	}
+
+	// Turning it off via Settings and back on externally (e.g. from greeting)
+	// must keep the Settings switch, draft, and child rows synchronized.
+	if err := tt.Click(locales.PlayerNotchShow()); err != nil {
+		t.Fatalf("disable Show Notch Player: %v", err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if a.Settings.NotchPlayer || tt.HasText(locales.PlayerNotchActivity()) {
+		t.Fatalf("disabling Notch Player did not collapse sub-options: on=%v", a.Settings.NotchPlayer)
+	}
+
+	next := a.Settings
+	next.NotchPlayer = true
+	a.Act.ApplySettings(next)
+	a.Sync()
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if !a.set.draft.NotchPlayer || !tt.HasText(locales.PlayerNotchActivity()) {
+		t.Fatalf("external NotchPlayer enable did not resync Settings draft/sub-options: draft=%v", a.set.draft.NotchPlayer)
+	}
 }
 
 func TestPlaybackSettingsHidesNotchWhenUnavailable(t *testing.T) {

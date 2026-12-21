@@ -150,6 +150,7 @@ func (h *sessionHeadTracker) close() {
 // and settings, so slider drags cannot fill the media key queue.
 type Controls struct {
 	BypassResolverCache func() bool // checked before each online resolution
+	EnableSpectrum      bool        // configure the audio engine with lazy FFT spectrum support
 	SpectrumActive      bool        // initial audio spectrum capture state for visualizers
 	NoPrefetch          bool        // disable speculative next-track audio and lyrics lookahead
 	LyricLanguage       string      // catalog and sidecar lyrics
@@ -177,6 +178,15 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 	if session.Scope().AccountID != "" {
 		sink = output
 		output.setHistory(prefs.ListeningHistory)
+	}
+	engineOpts := []player.EngineOption{
+		player.WithAudioStore(src),
+		player.WithFades(),
+		player.WithSpatialOutput(effectiveSpatialLayout(prefs)),
+		player.WithBinauralOptions(prefs.Spatial.BinauralOptions()),
+	}
+	if commands.EnableSpectrum {
+		engineOpts = append(engineOpts, player.WithSpectrum())
 	}
 	playerOpts := []player.Option{
 		player.WithActivity(sink),
@@ -209,13 +219,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		}),
 		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds) * time.Second),
 		player.WithNext(func(i int, _ []amsdk.Song) int { return output.plan.Load().next(i) }),
-		player.WithEngineOptions(
-			player.WithAudioStore(src),
-			player.WithFades(),
-			player.WithSpectrum(),
-			player.WithSpatialOutput(effectiveSpatialLayout(prefs)),
-			player.WithBinauralOptions(prefs.Spatial.BinauralOptions()),
-		),
+		player.WithEngineOptions(engineOpts...),
 	}
 	if commands.NoPrefetch {
 		playerOpts = append(playerOpts, player.WithoutPrefetch())
@@ -225,10 +229,13 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		return err
 	}
 	engine := p.Engine()
-	engine.SetSpectrumActive(commands.SpectrumActive)
-	spectrumCtrl := &playerstate.SpectrumControl{
-		Levels:    engine.Levels,
-		SetActive: engine.SetSpectrumActive,
+	var spectrumCtrl *playerstate.SpectrumControl
+	if commands.EnableSpectrum {
+		engine.SetSpectrumActive(commands.SpectrumActive)
+		spectrumCtrl = &playerstate.SpectrumControl{
+			Levels:    engine.Levels,
+			SetActive: engine.SetSpectrumActive,
+		}
 	}
 	ht := &sessionHeadTracker{engine: engine, log: log}
 	spatialCtrl := &playerstate.SpatialControl{

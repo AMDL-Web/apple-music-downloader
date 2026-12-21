@@ -52,33 +52,9 @@ func raiseAboveMenuBar(handle uintptr) {
 	const mainMenuLevel = 24 // NSMainMenuWindowLevel
 	win.Send(objc.RegisterName("setLevel:"), mainMenuLevel+3)
 	// Joins all Spaces, stays as Spaces switch, full-screen auxiliary,
-	// out of the window cycle.
+	// out of the window cycle. MyGo already attaches an activeAlways
+	// NSTrackingArea on Panel surfaces and releases it on destroy.
 	win.Send(objc.RegisterName("setCollectionBehavior:"), uint(1|1<<4|1<<8|1<<6))
-	// Hover while another app is active: MyGo tracks the pointer only in
-	// the active app, and the notch is always over another one.
-	if view := surfaceView(win.Send(objc.RegisterName("contentView"))); view != 0 {
-		const options = 0x01 | 0x02 | 0x04 | 0x80 | 0x200 // entered/exited, moved, cursor, always, visible rect
-		area := objc.ID(objc.GetClass("NSTrackingArea")).Send(objc.RegisterName("alloc"))
-		area = area.Send(objc.RegisterName("initWithRect:options:owner:userInfo:"), nsRect{}, uint(options), view, objc.ID(0))
-		view.Send(objc.RegisterName("addTrackingArea:"), area)
-	}
-}
-
-// surfaceView finds the view MyGo draws native UI in.
-func surfaceView(v objc.ID) objc.ID {
-	if v == 0 {
-		return 0
-	}
-	if objc.Send[bool](v, objc.RegisterName("isKindOfClass:"), objc.GetClass("MyGoSurfaceView")) {
-		return v
-	}
-	subs := v.Send(objc.RegisterName("subviews"))
-	for i := range objc.Send[uint](subs, objc.RegisterName("count")) {
-		if found := surfaceView(subs.Send(objc.RegisterName("objectAtIndex:"), i)); found != 0 {
-			return found
-		}
-	}
-	return 0
 }
 
 // pinToTop moves a window of w×h points to the top middle of the display

@@ -55,6 +55,7 @@ func (a *App) changePlayback(edit func(*mode.Settings)) {
 	edit(&next)
 	previous := a.Settings.AudioPreferences
 	prevLyricSize := a.Settings.LyricSize
+	prevNotch := [4]bool{a.Settings.NotchPlayer, a.Settings.NotchActivity, a.Settings.NotchVirtual, a.Settings.NotchGreeted}
 	a.set.draft.AudioPreferences = next.AudioPreferences
 	a.set.draft.LyricSize = next.LyricSize
 	a.set.draft.NotchPlayer = next.NotchPlayer
@@ -62,6 +63,9 @@ func (a *App) changePlayback(edit func(*mode.Settings)) {
 	a.set.draft.NotchVirtual = next.NotchVirtual
 	a.set.draft.NotchGreeted = next.NotchGreeted
 	a.Act.ApplySettings(next)
+	if [4]bool{next.NotchPlayer, next.NotchActivity, next.NotchVirtual, next.NotchGreeted} != prevNotch {
+		a.Sync()
+	}
 	p := a.Player
 	if next.LyricSize != prevLyricSize && p != nil && p.lyricSizeRev != nil {
 		bumpSignal(p.lyricSizeRev)
@@ -252,20 +256,29 @@ func (a *App) playerNotchSettings() {
 	notchOn := ui.NewSignal(a.Settings.NotchPlayer)
 	activityOn := ui.NewSignal(a.Settings.NotchActivity)
 	virtualOn := ui.NewSignal(a.Settings.NotchVirtual)
-	ui.Watch(func() [3]bool {
+	ui.WatchFunc(func() [3]bool {
 		_ = a.sig.revSettingsForm.Get()
 		_ = a.sig.appRuntime.Get()
 		return [3]bool{a.Settings.NotchPlayer, a.Settings.NotchActivity, a.Settings.NotchVirtual}
 	}, func(v, _ [3]bool) {
+		a.set.draft.NotchPlayer = v[0]
+		a.set.draft.NotchActivity = v[1]
+		a.set.draft.NotchVirtual = v[2]
+		a.set.draft.NotchGreeted = a.Settings.NotchGreeted
 		notchOn.Set(v[0])
 		activityOn.Set(v[1])
 		virtualOn.Set(v[2])
-	})
+	}, nil)
 	settingsGroup("playback-notch", func() {
 		ui.Column().Children(func() {
 			settingsSwitch("player-notch", notchOn, locales.PlayerNotchShow(), locales.PlayerNotchShowHelp()).OnChange(func() {
 				on := notchOn.Peek()
-				a.changePlayback(func(next *mode.Settings) { next.NotchPlayer = on })
+				a.changePlayback(func(next *mode.Settings) {
+					next.NotchPlayer = on
+					if on {
+						next.NotchGreeted = true
+					}
+				})
 			})
 			a.settingsChildren(notchOn.Get, func() {
 				settingsSwitch("player-notch-activity", activityOn, locales.PlayerNotchActivity(), locales.PlayerNotchActivityHelp()).OnChange(func() {

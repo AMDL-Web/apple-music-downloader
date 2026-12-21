@@ -462,6 +462,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 		"shuffle", start.Shuffle, "repeat", start.Repeat, "match_rate", start.MatchRate, "sound_check", start.SoundCheck,
 		"quality", start.Stream.Level, "policy", start.Stream.Policy, "atmos", start.Stream.Atmos, "crossfade", start.CrossfadeSeconds)
 	language := locales.Current()
+	enableSpectrum := a.notch != nil
 	initialSpectrum := a.notchNeedsSpectrum()
 	if a.player.off == nil && a.headless == nil && a.preview == nil {
 		a.player.off = mygo.NowPlaying.OnCommand(a.mediaCommand)
@@ -490,6 +491,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 		controls := listening.Controls{
 			Commands: s.commands, Volume: s.volume, Preferences: s.preferences, LyricLanguage: language,
 			BypassResolverCache: s.clearResolver.Load,
+			EnableSpectrum:      enableSpectrum,
 			SpectrumActive:      initialSpectrum,
 			NoPrefetch:          os.Getenv("BROWSER_LOW_PRESSURE") == "1",
 		}

@@ -303,11 +303,7 @@ var modeMotion = ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.CubicBe
 
 // The glass circle reflects playback state, not hover. Keep it centered
 // on the fixed hit target while only the glyph moves.
-func modeKey(key string, on func() bool, press func(), glyph func(*ui.Animated)) ui.Element {
-	return modeKeySized(key, 36, 18, on, press, glyph)
-}
-
-func modeKeySized(key string, size, glyphSize float32, on func() bool, press func(), glyph func(*ui.Animated)) ui.Element {
+func modeKey(key string, size, glyphSize float32, on func() bool, press func(), glyph func(*ui.Animated)) ui.Element {
 	c := ui.Current()
 	selected := ui.NewAnimated(pick[float32](ui.Untrack(on), 1, 0), modeMotion)
 	ui.Watch(on, func(active, _ bool) {
@@ -332,7 +328,7 @@ func (p *Playback) shuffleKey() {
 
 func (p *Playback) shuffleKeySized(key string, size, glyphSize float32) {
 	on := func() bool { return p.status.Get().Shuffle }
-	modeKeySized(key, size, glyphSize, on, func() { p.Send("shuffle", onValue(!p.status.Peek().Shuffle)) }, func(selected *ui.Animated) {
+	modeKey(key, size, glyphSize, on, func() { p.Send("shuffle", onValue(!p.status.Peek().Shuffle)) }, func(selected *ui.Animated) {
 		// Separate the two paths briefly, then interlock them again.
 		for i, ic := range []*ui.SVG{icShuffleDown, icShuffleUp} {
 			ui.Icon(ic).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(glyphSize), transportHover(),
@@ -358,7 +354,7 @@ func (p *Playback) repeatKeySized(key string, size, glyphSize float32) {
 	ui.Watch(repeat, func(_, _ int) {
 		turns.Animate(turns.Target()+1, controlMotion(c, "Repeat", modeMotion))
 	})
-	modeKeySized(key, size, glyphSize, func() bool { return repeat() != 0 }, func() {
+	modeKey(key, size, glyphSize, func() bool { return repeat() != 0 }, func() {
 		p.Send("repeat", float64((p.status.Peek().Repeat+2)%3))
 	}, func(selected *ui.Animated) {
 		mark := ui.AnimateTo(func() float32 { return pick[float32](one(), 1, 0) }, ctxSlowed(c, modeMotion))

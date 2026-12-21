@@ -49,9 +49,9 @@ func (a *App) ApplySettings(s mode.Settings) {
 			saveBrowserTheme(s.Theme)
 		}
 		if a.notch != nil && (s.NotchPlayer != prev.NotchPlayer || s.NotchActivity != prev.NotchActivity || s.NotchVirtual != prev.NotchVirtual) {
-		a.notch.applySettings(s)
-	}
-	if s.Font != prev.Font {
+			a.notch.applySettings(s)
+		}
+		if s.Font != prev.Font {
 			saveBrowserFont(s.Font)
 		}
 		if shouldPersistBrowserNotify(prev.Notify, s.Notify, shell.BrowserNotificationPermission()) {

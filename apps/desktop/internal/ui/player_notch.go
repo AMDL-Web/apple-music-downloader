@@ -344,7 +344,7 @@ func (a *App) notchContent(n *NotchState) {
 				}
 				a.notchCompact(n, activityAnim, openAnim)
 				a.notchHello(n, helloAnim, openAnim, wAnim)
-				ui.Show(func() bool { return openAnim.Get() > 0.02 }, func() {
+				ui.Show(func() bool { return openAnim.Get() > 0.70 }, func() {
 					a.notchExpanded(n, openAnim, wAnim)
 				})
 			})
@@ -376,7 +376,7 @@ func (a *App) notchCover(size, radius float32) {
 }
 
 func (a *App) notchCompact(n *NotchState, activityAnim, openAnim *ui.Animated) {
-	shown := func() float32 { return activityAnim.Get() * (1 - openAnim.Get()) }
+	shown := func() float32 { return activityAnim.Get() * (1 - smoothstep(0.0, 0.38, openAnim.Get())) }
 	ui.Show(func() bool { return shown() >= 0.02 }, func() {
 		side := max(12, n.H0-12)
 		ui.Row().Key("notch-compact").Style(
@@ -441,13 +441,17 @@ func (a *App) notchExpanded(n *NotchState, openAnim, wAnim *ui.Animated) {
 			a.Act.ShowWindow()
 		}
 	}
+	reveal := func() float32 { return smoothstep(0.72, 1.0, openAnim.Get()) }
 	col := ui.Column().Key("notch-expanded").OnShortcut(0, ui.KeySpace, p.space).Style(
 		s.Position(s.Absolute),
 		s.Top(func() float32 { _ = n.rev.Get(); return n.H0 + 6 }),
 		s.Left(func() float32 { return (max(0, wAnim.Get()) - NotchOpenW) / 2 }),
 		s.Width(NotchOpenW), s.Padding(8, 22, 16, 22), s.Gap(10),
-		ui.LiveOpacity(func() float32 { return max(0, openAnim.Get()*1.4-0.4) }),
-		ui.LivePose(func() s.Transform { return s.Transform{Y: (1 - openAnim.Get()) * -10} }),
+		ui.LiveOpacity(reveal),
+		ui.LivePose(func() s.Transform {
+			r := reveal()
+			return s.Transform{Y: (1 - r) * -18, Scale: lerp(0.92, 1.0, r)}
+		}),
 	)
 	col.Children(func() {
 		// Top row: cover (opens Now Playing), title + artist/status, live level bars.
@@ -572,15 +576,19 @@ func (a *App) notchTransport() {
 }
 
 func (a *App) notchHello(n *NotchState, helloAnim, openAnim, wAnim *ui.Animated) {
-	shown := func() float32 { return helloAnim.Get() * (1 - openAnim.Get()) }
-	ui.Show(func() bool { return shown() >= 0.02 }, func() {
+	shown := func() float32 { return helloAnim.Get() * (1 - smoothstep(0.0, 0.38, openAnim.Get())) }
+	reveal := func() float32 { return smoothstep(0.68, 1.0, shown()) }
+	ui.Show(func() bool { return shown() >= 0.66 }, func() {
 		ui.Row().Key("notch-hello").Style(
 			s.Position(s.Absolute),
 			s.Top(func() float32 { _ = n.rev.Get(); return n.H0 + 2 }),
 			s.Left(func() float32 { return (max(0, wAnim.Get()) - NotchHelloW) / 2 }),
 			s.Width(NotchHelloW), s.Padding(6, 14, 14, 20), s.Gap(12), s.Align(s.Center),
-			ui.LiveOpacity(func() float32 { return max(0, shown()*1.4-0.4) }),
-			ui.LivePose(func() s.Transform { return s.Transform{Y: (1 - shown()) * -8} }),
+			ui.LiveOpacity(reveal),
+			ui.LivePose(func() s.Transform {
+				r := reveal()
+				return s.Transform{Y: (1 - r) * -10, Scale: lerp(0.94, 1.0, r)}
+			}),
 		).Children(func() {
 			title, hint := locales.PlayerNotchGreetTitle(), locales.PlayerNotchGreetHint()
 			if !n.Real {
@@ -601,13 +609,18 @@ func (a *App) notchHello(n *NotchState, helloAnim, openAnim, wAnim *ui.Animated)
 }
 
 func (a *App) notchIdle(n *NotchState, openAnim, wAnim *ui.Animated) {
-	ui.Show(func() bool { return openAnim.Get() >= 0.02 }, func() {
+	reveal := func() float32 { return smoothstep(0.68, 1.0, openAnim.Get()) }
+	ui.Show(func() bool { return openAnim.Get() >= 0.66 }, func() {
 		ui.Row().Key("notch-idle").Style(
 			s.Position(s.Absolute),
 			s.Top(func() float32 { _ = n.rev.Get(); return n.H0 + 4 }),
 			s.Left(func() float32 { return (max(0, wAnim.Get()) - NotchIdleW) / 2 }),
 			s.Width(NotchIdleW), s.Padding(10, 20, 14, 20), s.Gap(12), s.Align(s.Center),
-			ui.LiveOpacity(func() float32 { return max(0, openAnim.Get()*1.4-0.4) }),
+			ui.LiveOpacity(reveal),
+			ui.LivePose(func() s.Transform {
+				r := reveal()
+				return s.Transform{Y: (1 - r) * -10, Scale: lerp(0.94, 1.0, r)}
+			}),
 		).Children(func() {
 			ui.Box().Style(
 				s.Width(36), s.Height(36), s.Radius(10), s.NoShrink(true),

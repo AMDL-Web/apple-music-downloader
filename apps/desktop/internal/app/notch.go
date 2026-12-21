@@ -46,6 +46,7 @@ type notchHost struct {
 	compactTimer *time.Timer
 	byeTimer     *time.Timer
 	pollTimer    *time.Timer
+	moveTimer    *time.Timer
 	enteredAt    time.Time
 	lastInside   time.Time
 	lastMovePoll time.Time
@@ -244,6 +245,13 @@ func (n *notchHost) stopPollTimer() {
 	n.polling = false
 }
 
+func (n *notchHost) stopMoveTimer() {
+	if n.moveTimer != nil {
+		n.moveTimer.Stop()
+		n.moveTimer = nil
+	}
+}
+
 func (n *notchHost) watch() {
 	on := !n.closed && (n.a.settings.NotchPlayer || n.state.Hello)
 	switch {
@@ -257,16 +265,32 @@ func (n *notchHost) watch() {
 
 // onPointerMove throttles background global mouse-move callbacks while the
 // notch is closed and passing clicks through so high-polling mice do not wake
-// the main thread hundreds of times per second.
+// the main thread hundreds of times per second. A trailing timer ensures the
+// final resting pointer position is never dropped when motion stops mid-window.
 func (n *notchHost) onPointerMove() {
 	if n.closed {
 		return
 	}
 	if !n.state.Open && n.passing && !n.state.Hello {
 		now := notchNow()
-		if now.Sub(n.lastMovePoll) < 40*time.Millisecond {
+		if rem := 40*time.Millisecond - now.Sub(n.lastMovePoll); rem > 0 {
+			if n.moveTimer == nil {
+				var timer *time.Timer
+				timer = time.AfterFunc(rem, func() {
+					mygo.RunOnMain(func() {
+						if n.closed || n.moveTimer != timer {
+							return
+						}
+						n.moveTimer = nil
+						n.lastMovePoll = notchNow()
+						n.poll()
+					})
+				})
+				n.moveTimer = timer
+			}
 			return
 		}
+		n.stopMoveTimer()
 		n.lastMovePoll = now
 	}
 	n.poll()
@@ -289,6 +313,9 @@ func (n *notchHost) setEnabled(on bool) {
 		return
 	}
 	if on == n.win.IsVisible() {
+		if on && !n.state.Open && !n.state.Hello {
+			n.scheduleCompactFrame()
+		}
 		n.state.Bump()
 		n.watch()
 		return
@@ -316,6 +343,7 @@ func (n *notchHost) setEnabled(on bool) {
 	n.stopCompactTimer()
 	n.stopByeTimer()
 	n.stopPollTimer()
+	n.stopMoveTimer()
 	n.passing = true
 	n.win.SetIgnoreMouseEvents(true)
 	n.win.Hide()
@@ -422,6 +450,9 @@ func (n *notchHost) keep() {
 		n.a.view.Sync()
 	}
 	n.setEnabled(true)
+	if !n.state.Open {
+		n.scheduleCompactFrame()
+	}
 }
 
 // syncActivity keeps the cover + level wings visible while music plays and for
@@ -508,9 +539,10 @@ func (n *notchHost) poll() {
 	inside := px >= x-slack && px <= x+w+slack && py >= n.screenY-slack && py <= n.screenY+h+slack
 	if !n.state.Real && !n.a.settings.NotchVirtual && !n.state.Open && !n.state.Hello {
 		// Without a physical notch, resting the pointer against the top center
-		// edge opens the player without covering the menu bar at rest.
+		// edge of the primary display opens the player without covering the
+		// menu bar at rest (and without triggering from a monitor stacked above).
 		cx := n.screenX + n.winW/2
-		inside = px >= cx-n.state.W0/2 && px <= cx+n.state.W0/2 && py <= n.screenY+1
+		inside = px >= cx-n.state.W0/2 && px <= cx+n.state.W0/2 && py >= n.screenY-1 && py <= n.screenY+1
 	}
 	now := notchNow()
 	changed := false
@@ -623,6 +655,7 @@ func (n *notchHost) close() {
 	n.stopCompactTimer()
 	n.stopByeTimer()
 	n.stopPollTimer()
+	n.stopMoveTimer()
 	if n.unwatch != nil {
 		n.unwatch()
 		n.unwatch, n.watched = nil, false

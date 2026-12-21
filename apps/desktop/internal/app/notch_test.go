@@ -329,3 +329,73 @@ func TestNotchSettingsDefaultsAndPersistence(t *testing.T) {
 		t.Fatalf("notch settings did not round-trip: %+v", reloaded)
 	}
 }
+
+func TestNotchThrottleSchedulesTrailingPoll(t *testing.T) {
+	// Not t.Parallel(): swaps package-level notchNow & cursorPoint.
+	ui.TakeTurn(t)
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	defer func(prev func() time.Time) { notchNow = prev }(notchNow)
+	notchNow = func() time.Time { return now }
+	defer func(prev func() mygo.Point) { cursorPoint = prev }(cursorPoint)
+
+	settings := mode.DefaultSettings()
+	settings.NotchPlayer = true
+	_, n := newTestNotchApp(t, settings)
+	n.passing = true
+
+	// Initial move outside the notch starts the 40ms throttle window.
+	cursorPoint = func() mygo.Point { return mygo.Point{X: 0, Y: 500} }
+	n.onPointerMove()
+	if n.moveTimer != nil {
+		t.Fatal("unexpected moveTimer after unthrottled move")
+	}
+
+	// Moving into the notch 10ms later and stopping must arm a trailing timer
+	// instead of silently dropping the final resting position.
+	now = now.Add(10 * time.Millisecond)
+	cursorPoint = func() mygo.Point {
+		return mygo.Point{X: int(n.screenX + n.winW/2), Y: int(n.screenY + n.state.H0/2)}
+	}
+	n.onPointerMove()
+	if n.moveTimer == nil {
+		t.Fatal("throttled move into notch did not schedule trailing poll")
+	}
+	n.stopMoveTimer()
+}
+
+func TestNotchUpperMonitorDoesNotTriggerVirtualNotch(t *testing.T) {
+	// Not t.Parallel(): swaps package-level notchNow & cursorPoint.
+	ui.TakeTurn(t)
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	defer func(prev func() time.Time) { notchNow = prev }(notchNow)
+	notchNow = func() time.Time { return now }
+	defer func(prev func() mygo.Point) { cursorPoint = prev }(cursorPoint)
+
+	settings := mode.DefaultSettings()
+	settings.NotchPlayer = true
+	settings.NotchVirtual = false
+	_, n := newTestNotchApp(t, settings)
+	n.state.Real = false
+	n.screenX, n.screenY = 0, 0
+
+	// Pointer on a display stacked above the primary screen (Y = -420) must not trigger.
+	cursorPoint = func() mygo.Point { return mygo.Point{X: int(n.winW / 2), Y: -420} }
+	n.poll()
+	now = now.Add(time.Second)
+	n.poll()
+	if n.state.Open {
+		t.Fatal("pointer on upper monitor falsely opened primary virtual notch")
+	}
+
+	// Pointer resting at the primary display's top center edge (Y = 0) opens it
+	// after the 300ms dwell (sampled smoothly as pollAgain runs every 33ms).
+	cursorPoint = func() mygo.Point { return mygo.Point{X: int(n.winW / 2), Y: 0} }
+	for range 8 {
+		n.poll()
+		now = now.Add(50 * time.Millisecond)
+	}
+	n.poll()
+	if !n.state.Open {
+		t.Fatal("pointer at primary top center edge did not open virtual notch")
+	}
+}
