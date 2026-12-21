@@ -133,34 +133,17 @@ func styleDeckTool(b ui.Element, ic *ui.SVG, selected func() bool) ui.Element {
 }
 
 func (p *Playback) transport(large bool, gap float32) {
-	edge, center, skip, main := float32(28), float32(30), float32(17), float32(20)
-	ink := adaptiveInk.Fg
-	row := ui.Row().Style(s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true), s.Gap(gap))
-	if large {
-		edge, center, skip, main = 46, 58, 30, 37
-		ink = deckWhite
-		row.Style(s.Width(s.Fill), s.Justify(s.SpaceBetween))
+	spec := transportSpec{
+		edge: 28, center: 30, skip: 17, main: 20,
+		ink: adaptiveInk.Fg, gap: gap,
 	}
-	row.Children(func() {
-		if large {
-			p.shuffleKey()
+	if large {
+		spec = transportSpec{
+			edge: 46, center: 58, skip: 30, main: 37,
+			ink: deckWhite, modes: true, fill: true,
 		}
-		p.skipKey("previous", locales.PlayerPrevious(), edge, skip, ink, -1, p.Previous)
-		label := func() string {
-			if p.Playing() {
-				return locales.PlayerPause()
-			}
-			return locales.PlayerPlay()
-		}
-		b := transportKey("toggle", center, p.toggle).Label(label).KeyShortcuts(0, ui.KeySpace)
-		b.Children(func() {
-			p.transportIcon(main, ink)
-		})
-		p.skipKey("next", locales.PlayerNext(), edge, skip, ink, 1, func() { p.Send("next", 0) })
-		if large {
-			p.repeatKey()
-		}
-	})
+	}
+	p.transportControls(spec)
 }
 
 func (a *App) nowPlaying(travel *ui.Animated) {
@@ -507,23 +490,7 @@ func (a *App) playingDeck(width func() float32) {
 // transport controls via a zero-height flow anchor so showing or hiding it
 // never shifts the centered cover, timeline, quality badge, or controls.
 func (a *App) deckSlowNotice() {
-	p := a.Player
-	slowReveal := a.deckReveal(p.slow, 220*time.Millisecond, revealEase)
-	gone := func() bool { return !p.slow() && slowReveal() == 0 }
 	ui.Box().Style(s.Width(s.Fill), s.Height(0)).PassThrough(true).Children(func() {
-		ui.Row().Key("player-slow-notice").
-			Hidden(gone).IgnoreInput(true).AccessHidden(gone).
-			Style(
-				s.Position(s.Absolute), s.Top(14), s.Left(0), s.Right(0), s.Height(20),
-				s.Align(s.Center), s.Justify(s.Center), s.Gap(7),
-				ui.LiveOpacity(slowReveal),
-				ui.LivePose(func() s.Transform { return s.Transform{Y: (1 - slowReveal()) * 4} }),
-			).Children(func() {
-			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(s.Hex("#f3b75e")))
-			ui.Text(locales.PlayerSlowBuffering).Style(
-				s.FontSize(12.5), s.FontWeight(500), s.LineHeight(1.4),
-				s.SingleLine(true), s.Ellipsis("…"), s.TextColor(s.Hex("#ffe3b3")),
-			)
-		})
+		a.slowBufferingNotice("player-slow-notice", s.Position(s.Absolute), s.Top(14), s.Left(0), s.Right(0), s.Height(20))
 	})
 }

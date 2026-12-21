@@ -746,25 +746,13 @@ func (a *App) qualityBadge() {
 				})
 			})
 		})
-		ui.PopoverBase(trigger, open, func(panel ui.Element) {
-			// Only the popover root enters on first layout. On dismissal MyGo
-			// keeps just the children with an exit, so fade the whole card there.
-			panel.Style(a.fadeMotion(fadeEnter))
-			card := ui.Column().Key("player-quality-popover").Style(
-				s.Padding(5), s.Gap(2), s.Radius(15),
-				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
-				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
-				a.fadeMotion(fadeExit),
-			)
-			a.deckPopoverSurface(card)
-			card.Children(func() {
-				ui.Show(moreMode.Get, func() {
-					a.qualityMoreEditor(func() { moreMode.Set(false) })
-				}, func() {
-					a.qualityOuterMenu(func() { moreMode.Set(true) })
-				})
+		a.deckStreamPopover(trigger, open, "player-quality-popover", ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 14, EdgeMargin: 12}, func() {
+			ui.Show(moreMode.Get, func() {
+				a.qualityMoreEditor(func() { moreMode.Set(false) })
+			}, func() {
+				a.qualityOuterMenu(func() { moreMode.Set(true) })
 			})
-		}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 14, EdgeMargin: 12})
+		})
 	})
 }
 
@@ -874,59 +862,27 @@ func (a *App) qualityOuterMenu(openMore func()) {
 				if it.Slot == playerstate.SlotLocal {
 					rowKey += "-" + strconv.Itoa(it.LocalIndex)
 				}
-				btn := ui.ButtonBase().Key(rowKey).Label(label).Style(
-					s.Height(31), s.Padding(0, 10), s.Align(s.Center), s.Gap(8), s.Radius(10),
-					s.Cursor(s.CursorPointer), s.Focused(s.Background(deckWash)), s.Hover(s.Background(deckWash)),
-				)
-				btn.OnClick(func() {
-					if isActive || p.SwitchStream == nil {
-						return
-					}
-					p.SwitchStream(playerstate.StreamSwitch{
-						Slot:       it.Slot,
-						LocalIndex: it.LocalIndex,
-						AudioGroup: it.AudioGroup,
-					})
-				})
-				btn.Children(func() {
-					if it.Slot == playerstate.SlotLocal {
-						ui.Icon(icDownloaded).Style(s.FontSize(13), s.TextColor(deckWhite.Alpha(.85)), s.NoShrink(true))
-					}
-					ui.Text(label).Style(s.TextColor(deckWhite), s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true))
-					ui.Spacer()
-					if spec != "" {
-						col := deckWhite.Alpha(.56)
-						if isActive {
-							col = deckWhite.Alpha(.84)
+				a.deckStreamRow(deckStreamRowSpec{
+					key:       rowKey,
+					isLocal:   it.Slot == playerstate.SlotLocal,
+					title:     label,
+					spec:      spec,
+					active:    isActive,
+					switching: isSwitching,
+					onClick: func() {
+						if isActive || p.SwitchStream == nil {
+							return
 						}
-						ui.Text(spec).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(col), s.SingleLine(true))
-					}
-					ui.Box().Style(s.Width(14), s.Height(14), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-						if isSwitching {
-							ui.Spinner().Style(s.FontSize(11), s.TextColor(deckWhite))
-						} else {
-							ui.Icon(icCheck).Style(s.FontSize(13), s.TextColor(deckWhite), s.When(func() bool { return !isActive }, s.Opacity(0)))
-						}
-					})
+						p.SwitchStream(playerstate.StreamSwitch{
+							Slot:       it.Slot,
+							LocalIndex: it.LocalIndex,
+							AudioGroup: it.AudioGroup,
+						})
+					},
 				})
 			}
 
-			ui.Box().Style(s.Height(1), s.Margin(3, 6), s.Background(deckWhite.Alpha(.10)))
-
-			moreBtn := ui.ButtonBase().Key("player-more-codecs").Label(locales.PlayerMoreCodecs()).OnClick(openMore).Style(
-				s.Height(30), s.Padding(0, 10), s.Align(s.Center), s.Gap(6), s.Radius(10),
-				s.Cursor(s.CursorPointer), s.Focused(s.Background(deckWash)), s.Hover(s.Background(deckWash)),
-			)
-			moreBtn.Children(func() {
-				ui.Text(locales.PlayerMoreCodecs()).Style(s.TextColor(deckWhite.Alpha(.86)), s.FontSize(12), s.FontWeight(550), s.SingleLine(true))
-				ui.Spacer()
-				if ok.loading {
-					ui.Spinner().Style(s.FontSize(11), s.TextColor(deckWhite.Alpha(.6)))
-				} else if hiddenAvail > 0 {
-					ui.Text("+"+strconv.Itoa(hiddenAvail)).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(deckWhite.Alpha(.50)), s.SingleLine(true))
-				}
-				ui.Icon(icForward).Style(s.FontSize(11), s.TextColor(deckWhite.Alpha(.50)), s.NoShrink(true))
-			})
+			a.deckStreamMoreButton("player-more-codecs", hiddenAvail, ok.loading, openMore)
 		})
 	})
 }
@@ -965,16 +921,7 @@ func (a *App) qualityMoreEditor(goBack func()) {
 	boxH := ui.AnimateTo(func() float32 { return blocks().height() }, orderMotion)
 
 	ui.Column().Key("player-more-codecs-view").Style(s.Width(316), s.Gap(4)).Children(func() {
-		ui.Row().Style(s.Height(28), s.Padding(0, 2), s.Align(s.Center)).Children(func() {
-			back := ui.ButtonBase().Key("player-more-codecs-back").Label(locales.PlayerMoreCodecs()).OnClick(goBack).Style(
-				s.Height(26), s.Padding(0, 8, 0, 4), s.Gap(4), s.Radius(8), s.Align(s.Center),
-				s.Cursor(s.CursorPointer), s.Hover(s.Background(deckWash)), s.Focused(s.Background(deckWash)),
-			)
-			back.Children(func() {
-				ui.Icon(icBack).Style(s.FontSize(12), s.TextColor(deckWhite.Alpha(.88)))
-				ui.Text(locales.PlayerMoreCodecs()).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(deckWhite), s.SingleLine(true))
-			})
-		})
+		a.deckStreamMoreHeader("player-more-codecs-back", goBack, s.Padding(0, 2))
 
 		box := ui.Box().Key("player-quality-order").Ref(&d.box).FocusGroup(ui.Vertical).Style(
 			s.Width(s.Fill),

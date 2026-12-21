@@ -52,8 +52,8 @@ func TestMixedQueueHeartbeatsDoNotSpamMediaAndIncludeArtwork(t *testing.T) {
 	defer func() { a.player.off = nil }()
 
 	mq := &mixedQueue{
-		tracks: tracks,
-		order:  queue.Order{Order: []int{0, 1}, Repeat: queue.RepeatOff},
+		tracks:       tracks,
+		order:        queue.Order{Order: []int{0, 1}, Repeat: queue.RepeatOff},
 		displayIndex: 1,
 	}
 	a.player.mixed = mq
@@ -290,9 +290,9 @@ func TestMixedQueueAudioPreviousOver3SecondsRestartsTrackAndKeepsAudioRun(t *tes
 		{ID: "505", Title: "Song 5", Duration: 3 * time.Minute},
 	}
 	mq := &mixedQueue{
-		tracks:       tracks,
-		order:        queue.Order{Order: []int{0, 1, 2, 3, 4}, Repeat: queue.RepeatOff},
-		displayIndex: 1,
+		tracks:        tracks,
+		order:         queue.Order{Order: []int{0, 1, 2, 3, 4}, Repeat: queue.RepeatOff},
+		displayIndex:  1,
 		audioRunStart: 0,
 		audioRunEnd:   2,
 	}

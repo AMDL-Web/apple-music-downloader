@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -715,5 +717,78 @@ func TestVideoStageCursorUsesArrowAndAutoHidesWhenIdle(t *testing.T) {
 	tt.Frame()
 	if got := tt.Cursor(); got != s.CursorDefault {
 		t.Fatalf("idle paused stage cursor = %v, want %v", got, s.CursorDefault)
+	}
+}
+
+func TestVideoTitleBarArtistLinkNavigatesToArtistWithoutStoppingPlayback(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var artistStorefront string
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/artists/1490256993/albums": func(w http.ResponseWriter, r *http.Request) {
+			artistStorefront = r.URL.Query().Get("storefront")
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront: "jp",
+				Artist:     client.SearchHit{ID: "1490256993", Name: "YOASOBI", Type: "artist"},
+			})
+		},
+	})
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+
+	var creditsCalls atomic.Int32
+	p.SongCredits = func(_ context.Context, tr listening.Track) listening.Track {
+		creditsCalls.Add(1)
+		return tr
+	}
+	p.Send = func(string, float64) {}
+
+	// Track without ArtistID renders plain text (no link).
+	plain := listening.Track{ID: "1800447875", Title: "Idol", Artist: "YOASOBI", Storefront: "jp", Duration: 3 * time.Minute, IsVideo: true}
+	p.Begin([]listening.Track{plain}, listening.Start{Index: 0})
+	p.Update(listening.Status{ID: plain.ID, Playing: true, Position: 15 * time.Second, Duration: 3 * time.Minute})
+	p.expanded.Set(true)
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleLink, "YOASOBI"); ok {
+		t.Fatal("MV without ArtistID should not render a clickable artist link")
+	}
+
+	// Track with catalog ArtistID exposes clickable RoleLink in title pill.
+	linked := plain
+	linked.ArtistID = "1490256993"
+	p.Begin([]listening.Track{linked}, listening.Start{Index: 0})
+	p.Update(listening.Status{ID: linked.ID, Playing: true, Position: 15 * time.Second, Duration: 3 * time.Minute})
+	p.expanded.Set(true)
+	tt.MoveTo(ui.Point{X: 640, Y: 400}) // wake chrome
+	tt.Frame()
+
+	if _, ok := tt.AccessByRole(ui.RoleLink, "YOASOBI"); !ok {
+		t.Fatalf("MV with catalog ArtistID missing clickable artist link; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("YOASOBI"); err != nil {
+		t.Fatalf("click MV artist link: %v", err)
+	}
+	tt.Frame()
+
+	if p.expanded.Peek() {
+		t.Fatal("clicking MV artist link did not collapse video player")
+	}
+	if !p.Playing() || p.State.Peek().Position != 15*time.Second {
+		t.Fatalf("clicking MV artist link interrupted playback: playing=%v pos=%v", p.Playing(), p.State.Peek().Position)
+	}
+	if a.Screen != ScreenHome || a.Store.Search.Artist.ID != "1490256993" {
+		t.Fatalf("artist navigation target = screen:%v id:%q", a.Screen, a.Store.Search.Artist.ID)
+	}
+	run(func() bool { return a.Store.Search.Artist.Status == store.SearchReady })
+	if artistStorefront != "jp" {
+		t.Fatalf("artist request storefront = %q, want jp", artistStorefront)
+	}
+	if got := creditsCalls.Load(); got != 0 {
+		t.Fatalf("SongCredits called %d times for MV, want 0", got)
 	}
 }

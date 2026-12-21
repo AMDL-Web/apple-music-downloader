@@ -7,12 +7,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/subtitles"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 	"amdl/internal/playerrpc"
 )
 
@@ -482,8 +485,9 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	}
 	root.OverlayShortcut(0, ui.KeyF, toggleFullscreen).OverlayShortcut(0, ui.KeyEscape, exitOrCollapse)
 
-	var back, mute, volume, sliderEl, qualityBtn, ccBtn, queueBtn, pipBtn, fsBtn, surface ui.Element
+	var back, mute, volume, sliderEl, qualityBtn, ccBtn, queueBtn, pipBtn, fsBtn, surface, artistLink ui.Element
 	var transportBtns []ui.Element
+	var chromeShown *ui.Memo[bool]
 
 	// Pure dark cinema canvas behind the video frame.
 	ui.Box().Key("player-video-bg").Style(
@@ -582,27 +586,12 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 					ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
 				}
 			})
-			// Calm frameless slow-buffering hint (matching deckSlowNotice in the
+			// Calm frameless slow-buffering hint (shared with deckSlowNotice in the
 			// audio player — no center spinner ring during normal loads).
 			ui.Show(func() bool {
 				return !p.VideoFloating.Get() && p.status.Get().Failure == ""
 			}, func() {
-				slowReveal := a.deckReveal(p.slow, 220*time.Millisecond, revealEase)
-				slowGone := func() bool { return !p.slow() && slowReveal() == 0 }
-				ui.Row().Key("player-video-slow-notice").
-					Hidden(slowGone).IgnoreInput(true).AccessHidden(slowGone).
-					Style(
-						s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-						s.Align(s.Center), s.Justify(s.Center), s.Gap(7),
-						ui.LiveOpacity(slowReveal),
-						ui.LivePose(func() s.Transform { return s.Transform{Y: (1 - slowReveal()) * 4} }),
-					).Children(func() {
-					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(s.Hex("#f3b75e")))
-					ui.Text(locales.PlayerSlowBuffering).Style(
-						s.FontSize(12.5), s.FontWeight(500), s.LineHeight(1.4),
-						s.SingleLine(true), s.Ellipsis("…"), s.TextColor(s.Hex("#ffe3b3")),
-					)
-				})
+				a.slowBufferingNotice("player-video-slow-notice", s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
 			})
 		})
 
@@ -644,13 +633,15 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			back = deckTool("collapse", locales.PlayerCollapse(), icChevron, nil, exitOrCollapse)
 		})
 
-		titlePill := ui.Row().Key("player-video-title-pill").Style(
-			s.Height(deckCapsule), s.Radius(deckCapsule/2), s.Padding(0, 14, 0, 14),
-			s.Align(s.Center), s.Gap(6), s.Overflow(s.Clip),
-			s.MaxWidth(func() s.Length { return s.Px(min(680, max(240, c.Size().Get().Width-140))) }),
-			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
-			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
-		)
+		titlePill := ui.Row().Key("player-video-title-pill").
+			PassThrough(func() bool { return chromeShown != nil && !chromeShown.Get() }).
+			Style(
+				s.Height(deckCapsule), s.Radius(deckCapsule/2), s.Padding(0, 14, 0, 14),
+				s.Align(s.Center), s.Gap(6), s.Overflow(s.Clip),
+				s.MaxWidth(func() s.Length { return s.Px(min(680, max(240, c.Size().Get().Width-140))) }),
+				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
+				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
+			)
 		a.deckPopoverSurface(titlePill)
 		titlePill.Children(func() {
 			ui.Text(func() string { return p.Current().Title }).Style(
@@ -659,10 +650,41 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			)
 			ui.Show(func() bool { return p.Current().Artist != "" && !p.failed() }, func() {
 				ui.Text("·").Style(s.FontSize(12.5), s.TextColor(deckWhite.Alpha(0.45)), s.NoShrink(true))
-				ui.Text(func() string { return p.Current().Artist }).Style(
-					s.FontSize(12.5), s.TextColor(deckMuted),
-					s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
-				)
+				ui.DynamicOn(func() listening.Track {
+					t := p.Current()
+					return listening.Track{Artist: t.Artist, ArtistID: t.ArtistID, Storefront: t.Storefront}
+				}, func(t listening.Track) {
+					artistTextStyle := s.Of(s.FontSize(12.5), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+					if !ampapi.IsCatalogID(t.ArtistID) {
+						ui.Text(t.Artist).Style(artistTextStyle, s.TextColor(deckMuted))
+						return
+					}
+					b := ui.ButtonBase().Key("player-video-artist").Role(ui.RoleLink).Label(t.Artist).
+						PassThrough(func() bool { return chromeShown != nil && !chromeShown.Get() }).
+						Style(
+							s.Shrink(1), s.MinWidth(0), s.Cursor(s.CursorPointer), s.TextColor(deckMuted),
+							s.Hover(s.TextColor(deckWhite), s.Underline(true)),
+							s.FocusVisible(s.Underline(true)),
+						).OnClick(func() {
+						qualityOpen.Set(false)
+						captionsOpen.Set(false)
+						if videoOwnedFS.Peek() && p.Fullscreen != nil && p.Fullscreen.Peek() && p.ToggleFullscreen != nil {
+							videoOwnedFS.Set(false)
+							p.ToggleFullscreen()
+						}
+						p.expanded.Set(false)
+						a.openArtistDirect(client.SearchHit{Type: "artist", ID: t.ArtistID, Name: t.Artist}, t.Storefront)
+					})
+					artistLink = b
+					ui.OnCleanup(func() {
+						if artistLink == b {
+							artistLink = ui.Element{}
+						}
+					})
+					b.Children(func() {
+						ui.Text(t.Artist).Style(artistTextStyle)
+					})
+				})
 			})
 			ui.Show(func() bool { return p.failed() }, func() {
 				ui.Text("·").Style(s.FontSize(12.5), s.TextColor(deckWhite.Alpha(0.45)), s.NoShrink(true))
@@ -710,9 +732,10 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 					mute, volume = p.volumeRow(true)
 				})
 
-				// Center zone: compact transport controls.
-				ui.Row().Style(s.Grow(1), s.Basis(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
-					transportBtns = p.videoCapsuleTransport()
+				// Center zone: compact transport controls (shared parameterized primitive).
+				transportBtns = p.transportControls(transportSpec{
+					edge: 34, center: 40, skip: 19, main: 22,
+					ink: deckWhite, modes: true, gap: 4, grow: true,
 				})
 
 				// Right zone: clean tool cluster [CC (when available)] [Queue] [PiP] [Fullscreen].
@@ -782,7 +805,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	// registering every interactive leaf so focus keeps chrome awake and faded
 	// buttons pass pointer hits cleanly to the video stage.
 	keepChrome := func() bool {
-		return qualityOpen.Get() || captionsOpen.Get() || queueOpen() || p.VideoSwitching.Get() || !p.Playing() || p.status.Get().Loading
+		return qualityOpen.Get() || captionsOpen.Get() || queueOpen() || p.VideoSwitching.Get() || !p.Playing() || p.status.Get().Loading || (artistLink.Valid() && artistLink.FocusVisible())
 	}
 	controls := make([]ui.Element, 0, 15)
 	controls = append(controls, back, mute, volume, sliderEl, queueBtn, fsBtn)
@@ -796,7 +819,8 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		controls = append(controls, pipBtn)
 	}
 	controls = append(controls, transportBtns...)
-	fade, chromeShown := a.deckEdgeFadeState(root, keepChrome, controls...)
+	var fade s.Attr
+	fade, chromeShown = a.deckEdgeFadeState(root, keepChrome, controls...)
 	active, hidden := c.WindowActive(), c.WindowHidden()
 	stageCursor := func() s.CursorShape {
 		if p.expanded.Get() && p.Current().IsVideo && active.Get() && !hidden.Get() && !chromeShown.Get() {
@@ -852,62 +876,15 @@ func (a *App) videoQualityBadge(open, moreOpen *ui.Signal[bool]) ui.Element {
 		})
 	})
 
-	ui.PopoverBase(trigger, open, func(panel ui.Element) {
-		panel.Style(a.fadeMotion(fadeEnter))
-		card := ui.Column().Key("player-video-quality-menu").Style(
-			s.Padding(5), s.Gap(2), s.Radius(15),
-			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
-			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
-			a.fadeMotion(fadeExit),
-		)
-		a.deckPopoverSurface(card)
-		card.Children(func() {
-			ui.Show(moreOpen.Get, func() {
-				a.videoStreamMoreMenu(open, func() { moreOpen.Set(false) })
-			}, func() {
-				a.videoStreamOuterMenu(open, func() { moreOpen.Set(true) })
-			})
-		})
-	}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 14, EdgeMargin: 12})
-
-	return trigger
-}
-
-func (a *App) videoStreamRow(
-	key string,
-	isLocal bool,
-	title string,
-	spec string,
-	isActive bool,
-	isSwitching bool,
-	onClick func(),
-) {
-	btn := ui.ButtonBase().Key(key).Label(title).OnClick(onClick).Style(
-		s.Width(s.Fill), s.Height(31), s.Padding(0, 10), s.Gap(8), s.Radius(10),
-		s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(deckWash)), s.Focused(s.Background(deckWash)),
-	)
-	btn.Children(func() {
-		if isLocal {
-			ui.Icon(icDownloaded).Style(s.FontSize(13), s.TextColor(deckWhite.Alpha(.85)), s.NoShrink(true))
-		}
-		ui.Text(title).Style(s.TextColor(deckWhite), s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true))
-		ui.Spacer()
-		if spec != "" {
-			col := deckWhite.Alpha(.56)
-			if isActive {
-				col = deckWhite.Alpha(.84)
-			}
-			ui.Text(spec).Style(s.TextColor(col), s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true))
-		}
-		ui.Box().Style(s.Width(14), s.Height(14), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-			if isSwitching {
-				ui.Spinner().Style(s.FontSize(11), s.TextColor(deckWhite))
-			} else {
-				ui.Icon(icCheck).Style(s.FontSize(13), s.TextColor(deckWhite), s.When(func() bool { return !isActive }, s.Opacity(0)))
-			}
+	a.deckStreamPopover(trigger, open, "player-video-quality-menu", ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 14, EdgeMargin: 12}, func() {
+		ui.Show(moreOpen.Get, func() {
+			a.videoStreamMoreMenu(open, func() { moreOpen.Set(false) })
+		}, func() {
+			a.videoStreamOuterMenu(open, func() { moreOpen.Set(true) })
 		})
 	})
+
+	return trigger
 }
 
 func (a *App) videoStreamOuterMenu(open *ui.Signal[bool], openMore func()) {
@@ -945,11 +922,19 @@ func (a *App) videoStreamOuterMenu(open *ui.Signal[bool], openMore func()) {
 					title, spec := videoStreamTitleAndSpec(item, false)
 					isActive := (ok.activeID != "" && ok.activeID == item.ID) || (ok.activeID == "" && (strings.EqualFold(ok.activeQ, item.Quality) || (item.Protocol == "local" && strings.EqualFold(ok.activeQ, "local"))))
 					isSwitching := ok.switching && isActive
-					a.videoStreamRow("video-stream-"+item.ID, item.Protocol == "local", title, spec, isActive, isSwitching, func() {
-						open.Set(false)
-						if p.SwitchVideoQuality != nil && (!isActive || ok.switching) {
-							p.SwitchVideoQuality(item.ID)
-						}
+					a.deckStreamRow(deckStreamRowSpec{
+						key:       "video-stream-" + item.ID,
+						isLocal:   item.Protocol == "local",
+						title:     title,
+						spec:      spec,
+						active:    isActive,
+						switching: isSwitching,
+						onClick: func() {
+							open.Set(false)
+							if p.SwitchVideoQuality != nil && (!isActive || ok.switching) {
+								p.SwitchVideoQuality(item.ID)
+							}
+						},
 					})
 				}
 
@@ -957,7 +942,7 @@ func (a *App) videoStreamOuterMenu(open *ui.Signal[bool], openMore func()) {
 				// HLS stream offers >= 2 distinct audio codecs (e.g. Atmos / AC-3 / AAC).
 				isHLS := strings.HasPrefix(ok.activeID, "hls:") || ok.activeAG != ""
 				if isHLS && len(audioTracks) >= 2 && p.SwitchVideoAudio != nil {
-					ui.Box().Style(s.Height(1), s.Margin(3, 6), s.Background(deckWhite.Alpha(.10)))
+					deckStreamDivider()
 					ui.Text(locales.FieldMVAudioLabel()).Style(
 						s.Padding(2, 10), s.FontSize(11), s.FontWeight(550), s.TextColor(deckWhite.Alpha(.50)), s.SingleLine(true),
 					)
@@ -965,32 +950,24 @@ func (a *App) videoStreamOuterMenu(open *ui.Signal[bool], openMore func()) {
 						audio := tr
 						activeAudio := strings.EqualFold(ok.activeAG, audio.GroupID)
 						switchingAudio := ok.switching && activeAudio
-						a.videoStreamRow("video-audio-"+audio.GroupID, false, audio.Label, audio.Spec, activeAudio, switchingAudio, func() {
-							open.Set(false)
-							if !activeAudio || ok.switching {
-								p.SwitchVideoAudio(audio.GroupID)
-							}
+						a.deckStreamRow(deckStreamRowSpec{
+							key:       "video-audio-" + audio.GroupID,
+							title:     audio.Label,
+							spec:      audio.Spec,
+							active:    activeAudio,
+							switching: switchingAudio,
+							onClick: func() {
+								open.Set(false)
+								if !activeAudio || ok.switching {
+									p.SwitchVideoAudio(audio.GroupID)
+								}
+							},
 						})
 					}
 				}
 
 				if len(extra) > 0 || ok.loading {
-					ui.Box().Style(s.Height(1), s.Margin(3, 6), s.Background(deckWhite.Alpha(.10)))
-					moreBtn := ui.ButtonBase().Key("player-video-more").Label(locales.PlayerMoreCodecs()).OnClick(openMore).Style(
-						s.Width(s.Fill), s.Height(30), s.Padding(0, 10), s.Gap(6), s.Radius(10),
-						s.Align(s.Center), s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(deckWash)), s.Focused(s.Background(deckWash)),
-					)
-					moreBtn.Children(func() {
-						ui.Text(locales.PlayerMoreCodecs()).Style(s.TextColor(deckWhite.Alpha(.86)), s.FontSize(12), s.FontWeight(550), s.SingleLine(true))
-						ui.Spacer()
-						if ok.loading {
-							ui.Spinner().Style(s.FontSize(11), s.TextColor(deckWhite.Alpha(.6)))
-						} else if len(extra) > 0 {
-							ui.Text("+"+strconv.Itoa(len(extra))).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(deckWhite.Alpha(.50)), s.SingleLine(true))
-						}
-						ui.Icon(icForward).Style(s.FontSize(11), s.TextColor(deckWhite.Alpha(.50)), s.NoShrink(true))
-					})
+					a.deckStreamMoreButton("player-video-more", len(extra), ok.loading, openMore)
 				}
 				return
 			}
@@ -1004,11 +981,18 @@ func (a *App) videoStreamOuterMenu(open *ui.Signal[bool], openMore func()) {
 				t := tier
 				isActive := strings.EqualFold(ok.activeQ, t)
 				isSwitching := ok.switching && isActive
-				a.videoStreamRow("video-tier-"+t, t == "local", videoQualityBadgeLabel(t), "", isActive, isSwitching, func() {
-					open.Set(false)
-					if p.SwitchVideoQuality != nil && (!isActive || ok.switching) {
-						p.SwitchVideoQuality(t)
-					}
+				a.deckStreamRow(deckStreamRowSpec{
+					key:       "video-tier-" + t,
+					isLocal:   t == "local",
+					title:     videoQualityBadgeLabel(t),
+					active:    isActive,
+					switching: isSwitching,
+					onClick: func() {
+						open.Set(false)
+						if p.SwitchVideoQuality != nil && (!isActive || ok.switching) {
+							p.SwitchVideoQuality(t)
+						}
+					},
 				})
 			}
 			if ok.tiersSig == "local" {
@@ -1044,16 +1028,7 @@ func (a *App) videoStreamMoreMenu(open *ui.Signal[bool], goBack func()) {
 	ui.DynamicOn(keyFn, func(mk moreKey) {
 		streams := p.VideoStreams.Peek()
 		ui.Column().Style(s.Width(368), s.Gap(2)).Children(func() {
-			ui.Row().Style(s.Height(28), s.Align(s.Center), s.Gap(4)).Children(func() {
-				back := ui.ButtonBase().Key("player-video-more-back").Label(locales.PlayerMoreCodecs()).OnClick(goBack).Style(
-					s.Height(26), s.Padding(0, 8, 0, 4), s.Gap(4), s.Radius(8), s.Align(s.Center),
-					s.Cursor(s.CursorPointer), s.Hover(s.Background(deckWash)), s.Focused(s.Background(deckWash)),
-				)
-				back.Children(func() {
-					ui.Icon(icBack).Style(s.FontSize(12), s.TextColor(deckWhite.Alpha(.88)))
-					ui.Text(locales.PlayerMoreCodecs()).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(deckWhite), s.SingleLine(true))
-				})
-			})
+			a.deckStreamMoreHeader("player-video-more-back", goBack)
 			ui.Box().Style(s.Height(1), s.Margin(2, 6), s.Background(deckWhite.Alpha(.10)))
 			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(300)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
@@ -1062,35 +1037,25 @@ func (a *App) videoStreamMoreMenu(open *ui.Signal[bool], goBack func()) {
 						title, spec := videoStreamTitleAndSpec(item, true)
 						isActive := (mk.activeID != "" && mk.activeID == item.ID) || (mk.activeID == "" && (strings.EqualFold(mk.activeQ, item.Quality) || (item.Protocol == "local" && strings.EqualFold(mk.activeQ, "local"))))
 						isSwitching := mk.switching && isActive
-						a.videoStreamRow("video-more-"+item.ID, item.Protocol == "local", title, spec, isActive, isSwitching, func() {
-							open.Set(false)
-							if p.SwitchVideoQuality != nil && (!isActive || mk.switching) {
-								p.SwitchVideoQuality(item.ID)
-							}
+						a.deckStreamRow(deckStreamRowSpec{
+							key:       "video-more-" + item.ID,
+							isLocal:   item.Protocol == "local",
+							title:     title,
+							spec:      spec,
+							active:    isActive,
+							switching: isSwitching,
+							onClick: func() {
+								open.Set(false)
+								if p.SwitchVideoQuality != nil && (!isActive || mk.switching) {
+									p.SwitchVideoQuality(item.ID)
+								}
+							},
 						})
 					}
 				})
 			})
 		})
 	})
-}
-
-func (p *Playback) videoCapsuleTransport() []ui.Element {
-	shuf := p.shuffleKey()
-	prev := p.skipKey("previous", locales.PlayerPrevious(), 34, 19, deckWhite, -1, p.Previous)
-	playLabel := func() string {
-		if p.Playing() {
-			return locales.PlayerPause()
-		}
-		return locales.PlayerPlay()
-	}
-	playBtn := transportKey("toggle", 40, p.toggle).Label(playLabel).KeyShortcuts(0, ui.KeySpace)
-	playBtn.Children(func() {
-		p.transportIcon(22, deckWhite)
-	})
-	next := p.skipKey("next", locales.PlayerNext(), 34, 19, deckWhite, 1, func() { p.Send("next", 0) })
-	rep := p.repeatKey()
-	return []ui.Element{shuf, prev, playBtn, next, rep}
 }
 
 func (a *App) videoCaptionsTool(open, qualityOpen *ui.Signal[bool]) ui.Element {
@@ -1106,128 +1071,129 @@ func (a *App) videoCaptionsTool(open, qualityOpen *ui.Signal[bool]) ui.Element {
 		open.Set(!open.Peek())
 	}).Hidden(func() bool { return !hasSubs() }).PassThrough(func() bool { return !hasSubs() })
 
-	ui.PopoverBase(btn, open, func(panel ui.Element) {
-		panel.Style(a.fadeMotion(fadeEnter))
-		card := ui.Column().Key("player-video-captions-menu").Style(
-			s.MinWidth(220), s.Padding(5), s.Gap(2), s.Radius(15),
-			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
-			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
-			a.fadeMotion(fadeExit),
-		)
-		a.deckPopoverSurface(card)
-		card.Children(func() {
-			type capKey struct {
-				sig    string
-				active string
+	a.deckStreamPopover(btn, open, "player-video-captions-menu", ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 14, EdgeMargin: 12}, func() {
+		type capKey struct {
+			sig    string
+			active string
+		}
+		ui.DynamicOn(func() capKey {
+			subs := p.VideoSubtitles.Get()
+			var b strings.Builder
+			for _, sub := range subs {
+				b.WriteString(sub.ID)
+				b.WriteByte('|')
 			}
-			ui.DynamicOn(func() capKey {
-				subs := p.VideoSubtitles.Get()
-				var b strings.Builder
-				for _, sub := range subs {
-					b.WriteString(sub.ID)
-					b.WriteByte('|')
-				}
-				return capKey{sig: b.String(), active: p.VideoSubtitleID.Get()}
-			}, func(ck capKey) {
-				subs := p.VideoSubtitles.Peek()
-				a.videoStreamRow("video-sub-off", false, locales.PlayerCaptionsOff(), "", ck.active == "", false, func() {
+			return capKey{sig: b.String(), active: p.VideoSubtitleID.Get()}
+		}, func(ck capKey) {
+			subs := p.VideoSubtitles.Peek()
+			a.deckStreamRow(deckStreamRowSpec{
+				key:    "video-sub-off",
+				title:  locales.PlayerCaptionsOff(),
+				active: ck.active == "",
+				onClick: func() {
 					open.Set(false)
 					if p.SelectVideoSubtitle != nil {
 						p.SelectVideoSubtitle("")
 					}
-				})
-				for _, opt := range subs {
-					item := opt
-					isAct := ck.active == item.ID
-					spec := strings.ToUpper(strings.TrimSpace(item.Language))
-					a.videoStreamRow("video-sub-"+item.ID, false, item.Name, spec, isAct, false, func() {
+				},
+			})
+			for _, opt := range subs {
+				item := opt
+				isAct := ck.active == item.ID
+				spec := strings.ToUpper(strings.TrimSpace(item.Language))
+				a.deckStreamRow(deckStreamRowSpec{
+					key:    "video-sub-" + item.ID,
+					title:  item.Name,
+					spec:   spec,
+					active: isAct,
+					onClick: func() {
 						open.Set(false)
 						if p.SelectVideoSubtitle != nil {
 							p.SelectVideoSubtitle(item.ID)
 						}
-					})
-				}
+					},
+				})
+			}
+		})
+
+		ui.Box().Style(s.Height(1), s.Margin(3, 6), s.Background(deckWhite.Alpha(.10)))
+
+		offsetMS := func() int {
+			if p.subtitleOffsetRev != nil {
+				_ = p.subtitleOffsetRev.Get()
+			}
+			return mode.NormalizeSubtitleOffsetMS(a.Settings.SubtitleOffsetMS)
+		}
+		nudge := func(delta int) {
+			a.changePlayback(func(next *mode.Settings) {
+				next.SubtitleOffsetMS = mode.NormalizeSubtitleOffsetMS(next.SubtitleOffsetMS + delta)
 			})
-
-			ui.Box().Style(s.Height(1), s.Margin(3, 6), s.Background(deckWhite.Alpha(.10)))
-
-			offsetMS := func() int {
-				if p.subtitleOffsetRev != nil {
-					_ = p.subtitleOffsetRev.Get()
-				}
-				return mode.NormalizeSubtitleOffsetMS(a.Settings.SubtitleOffsetMS)
+		}
+		resetOffset := func() {
+			if mode.NormalizeSubtitleOffsetMS(a.Settings.SubtitleOffsetMS) == 0 {
+				return
 			}
-			nudge := func(delta int) {
-				a.changePlayback(func(next *mode.Settings) {
-					next.SubtitleOffsetMS = mode.NormalizeSubtitleOffsetMS(next.SubtitleOffsetMS + delta)
+			a.changePlayback(func(next *mode.Settings) {
+				next.SubtitleOffsetMS = 0
+			})
+		}
+		atMin := func() bool { return offsetMS() <= mode.SubtitleOffsetMinMS }
+		atMax := func() bool { return offsetMS() >= mode.SubtitleOffsetMaxMS }
+		isZero := func() bool { return offsetMS() == 0 }
+
+		stepBtn := func(key, label, glyph string, disabled func() bool, onClick func()) {
+			ui.ButtonBase().Key(key).Label(label).Disabled(disabled).OnClick(onClick).Style(
+				s.Width(24), s.Height(24), s.Radius(7), s.NoShrink(true),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(deckWhite.Alpha(.12))),
+				s.Pressed(s.Scale(.94), s.Background(deckWhite.Alpha(.16))),
+				s.When(disabled, s.Opacity(.32), s.Cursor(s.CursorDefault)),
+				ui.Animate(deckTouch),
+			).Children(func() {
+				ui.Text(glyph).Style(
+					s.FontSize(14), s.FontWeight(550), s.LineHeight(1),
+					s.TextColor(deckWhite), s.SingleLine(true),
+				)
+			})
+		}
+
+		ui.Row().Key("video-sub-offset-row").Style(
+			s.Width(s.Fill), s.Height(34), s.Padding(0, 8, 0, 10),
+			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+		).Children(func() {
+			ui.Text(locales.PlayerCaptionsOffset()).Style(
+				s.FontSize(12.5), s.FontWeight(500), s.TextColor(deckWhite.Alpha(.78)),
+				s.SingleLine(true),
+			)
+			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+				stepBtn("video-sub-offset-minus", locales.PlayerCaptionsEarlier(), "−", atMin, func() {
+					nudge(-mode.SubtitleOffsetStepMS)
 				})
-			}
-			resetOffset := func() {
-				if mode.NormalizeSubtitleOffsetMS(a.Settings.SubtitleOffsetMS) == 0 {
-					return
-				}
-				a.changePlayback(func(next *mode.Settings) {
-					next.SubtitleOffsetMS = 0
-				})
-			}
-			atMin := func() bool { return offsetMS() <= mode.SubtitleOffsetMinMS }
-			atMax := func() bool { return offsetMS() >= mode.SubtitleOffsetMaxMS }
-			isZero := func() bool { return offsetMS() == 0 }
-
-			stepBtn := func(key, label, glyph string, disabled func() bool, onClick func()) {
-				ui.ButtonBase().Key(key).Label(label).Disabled(disabled).OnClick(onClick).Style(
-					s.Width(24), s.Height(24), s.Radius(7), s.NoShrink(true),
+				ui.ButtonBase().Key("video-sub-offset-reset").Label(locales.PlayerCaptionsReset()).
+					Disabled(isZero).OnClick(resetOffset).Style(
+					s.Width(52), s.Height(24), s.Radius(7), s.NoShrink(true),
 					s.Align(s.Center), s.Justify(s.Center),
-					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(deckWhite.Alpha(.12))),
-					s.Pressed(s.Scale(.94), s.Background(deckWhite.Alpha(.16))),
-					s.When(disabled, s.Opacity(.32), s.Cursor(s.CursorDefault)),
+					s.When(func() bool { return !isZero() }, s.Cursor(s.CursorPointer), s.Hover(s.Background(deckWhite.Alpha(.1)))),
+					s.Pressed(s.Scale(.96)),
 					ui.Animate(deckTouch),
 				).Children(func() {
-					ui.Text(glyph).Style(
-						s.FontSize(14), s.FontWeight(550), s.LineHeight(1),
-						s.TextColor(deckWhite), s.SingleLine(true),
+					monoFn(func() string { return formatSubtitleOffset(offsetMS()) }, 12).Style(
+						s.FontWeight(550), s.SingleLine(true), s.TextAlign(s.Center),
+						s.TextColor(func() s.Color {
+							if isZero() {
+								return deckMuted
+							}
+							return deckWhite
+						}),
 					)
 				})
-			}
-
-			ui.Row().Key("video-sub-offset-row").Style(
-				s.Width(s.Fill), s.Height(34), s.Padding(0, 8, 0, 10),
-				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
-			).Children(func() {
-				ui.Text(locales.PlayerCaptionsOffset()).Style(
-					s.FontSize(12.5), s.FontWeight(500), s.TextColor(deckWhite.Alpha(.78)),
-					s.SingleLine(true),
-				)
-				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-					stepBtn("video-sub-offset-minus", locales.PlayerCaptionsEarlier(), "−", atMin, func() {
-						nudge(-mode.SubtitleOffsetStepMS)
-					})
-					ui.ButtonBase().Key("video-sub-offset-reset").Label(locales.PlayerCaptionsReset()).
-						Disabled(isZero).OnClick(resetOffset).Style(
-						s.Width(52), s.Height(24), s.Radius(7), s.NoShrink(true),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.When(func() bool { return !isZero() }, s.Cursor(s.CursorPointer), s.Hover(s.Background(deckWhite.Alpha(.1)))),
-						s.Pressed(s.Scale(.96)),
-						ui.Animate(deckTouch),
-					).Children(func() {
-						monoFn(func() string { return formatSubtitleOffset(offsetMS()) }, 12).Style(
-							s.FontWeight(550), s.SingleLine(true), s.TextAlign(s.Center),
-							s.TextColor(func() s.Color {
-								if isZero() {
-									return deckMuted
-								}
-								return deckWhite
-							}),
-						)
-					})
-					stepBtn("video-sub-offset-plus", locales.PlayerCaptionsLater(), "+", atMax, func() {
-						nudge(mode.SubtitleOffsetStepMS)
-					})
+				stepBtn("video-sub-offset-plus", locales.PlayerCaptionsLater(), "+", atMax, func() {
+					nudge(mode.SubtitleOffsetStepMS)
 				})
 			})
 		})
-	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 14, EdgeMargin: 12})
+	}, s.MinWidth(220))
 
 	return btn
 }
