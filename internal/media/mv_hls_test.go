@@ -1912,6 +1912,8 @@ func TestHLSMVSingleFileCheckpointResume(t *testing.T) {
 	if err := d.downloadAndDecryptSingleFileHLSWithResume(t.Context(), spec, nil, nil, dst, resume, nil); err != nil {
 		t.Fatalf("downloadAndDecryptSingleFileHLSWithResume: %v", err)
 	}
+	// Drain in-flight HTTP handler goroutines before inspecting counters.
+	srv.Close()
 
 	mu.Lock()
 	served := bytesServedRun

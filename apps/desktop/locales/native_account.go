@@ -1229,9 +1229,9 @@ func UpgradeWelcomeMVDRMTitle() string {
 func UpgradeWelcomeMVDRMBody() string {
 	return pickLang(
 		"Built-in Enhanced HLS covers 1080p HEVC/HDR/Atmos; only 4K needs SL3000 or L1.",
-		"内置增强 HLS 已开箱支持 1080p HEVC/HDR/全景声，仅 4K 需导入 SL3000 或 L1 密钥。",
-		"內建增強 HLS 已開箱支援 1080p HEVC/HDR/全景聲，僅 4K 需匯入 SL3000 或 L1 金鑰。",
-		"内蔵の拡張 HLS で 1080p HEVC/HDR/Atmos に対応済み。4K のみ SL3000 / L1 鍵が必要。",
+		"内置增强 HLS 已支持 1080p HDR/全景声，仅 4K 需导入密钥。",
+		"內建增強 HLS 已支援 1080p HDR/全景聲，僅 4K 需匯入金鑰。",
+		"内蔵の拡張 HLS で 1080p HDR/Atmos に対応、4K のみ鍵が必要。",
 	)
 }
 
