@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/subtitles"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
@@ -565,5 +566,71 @@ func TestVideoCaptionsButtonAndOverlay(t *testing.T) {
 	tt.Frame()
 	if selectedSub != "vtt:ja" {
 		t.Fatalf("selectedSub = %q, want vtt:ja", selectedSub)
+	}
+}
+
+func TestVideoStageCursorUsesArrowAndAutoHidesWhenIdle(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := searchApp(t)
+	p := NewPlayback()
+	a.Player = p
+	frame := image.NewRGBA(image.Rect(0, 0, 16, 9))
+	vp, err := ui.NewVideoPlayer(wideVideoFrame{frame})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vp.Close()
+	p.Begin([]listening.Track{{ID: "mv-cur", IsVideo: true, Title: "Drive", Artist: "Ed Sheeran"}}, listening.Start{})
+	p.Video.Set(vp)
+	p.Update(listening.Status{ID: "mv-cur", Playing: true, Loading: false, Duration: time.Minute})
+	p.expanded.Set(true)
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	// Hovering over the video canvas shows the default arrow, not a pointing hand.
+	tt.MoveTo(ui.Point{X: 640, Y: 400})
+	tt.Frame()
+	if got := tt.Cursor(); got != s.CursorDefault {
+		t.Fatalf("active stage cursor = %v, want %v", got, s.CursorDefault)
+	}
+
+	// Staying idle past the 3s chrome fade hides the cursor while playing.
+	tt.Advance(3500 * time.Millisecond)
+	tt.Frame()
+	if got := tt.Cursor(); got != s.CursorNone {
+		t.Fatalf("idle playing stage cursor = %v, want %v", got, s.CursorNone)
+	}
+
+	// Moving the pointer immediately restores the default cursor.
+	tt.MoveTo(ui.Point{X: 650, Y: 400})
+	tt.Frame()
+	if got := tt.Cursor(); got != s.CursorDefault {
+		t.Fatalf("re-awakened stage cursor = %v, want %v", got, s.CursorDefault)
+	}
+
+	// Hovering a HUD button shows CursorPointer, and still hides to CursorNone once idle.
+	if btnBox, ok := tt.Find(locales.PlayerQueue()); ok {
+		tt.MoveTo(btnBox.Center())
+		tt.Frame()
+		if got := tt.Cursor(); got != s.CursorPointer {
+			t.Fatalf("HUD button cursor = %v, want %v", got, s.CursorPointer)
+		}
+		tt.Advance(3500 * time.Millisecond)
+		tt.Frame()
+		if got := tt.Cursor(); got != s.CursorNone {
+			t.Fatalf("idle HUD button cursor = %v, want %v", got, s.CursorNone)
+		}
+	}
+
+	// Pausing keeps the chrome and cursor visible even after idling.
+	p.Update(listening.Status{ID: "mv-cur", Playing: false, Loading: false, Duration: time.Minute})
+	tt.MoveTo(ui.Point{X: 640, Y: 400})
+	tt.Advance(3500 * time.Millisecond)
+	tt.Frame()
+	if got := tt.Cursor(); got != s.CursorDefault {
+		t.Fatalf("idle paused stage cursor = %v, want %v", got, s.CursorDefault)
 	}
 }

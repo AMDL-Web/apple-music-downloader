@@ -481,7 +481,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	}
 	root.OverlayShortcut(0, ui.KeyF, toggleFullscreen).OverlayShortcut(0, ui.KeyEscape, exitOrCollapse)
 
-	var back, mute, volume, sliderEl, qualityBtn, ccBtn, queueBtn, pipBtn, fsBtn ui.Element
+	var back, mute, volume, sliderEl, qualityBtn, ccBtn, queueBtn, pipBtn, fsBtn, surface ui.Element
 	var transportBtns []ui.Element
 
 	// Pure dark cinema canvas behind the video frame.
@@ -548,7 +548,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 	).Children(func() {
 		// Full-bleed video canvas preserving original aspect ratio (never cropped).
-		ui.ButtonBase().Key("player-video-surface").Label(func() string {
+		surface = ui.ButtonBase().Key("player-video-surface").Label(func() string {
 			if p.Playing() {
 				return locales.PlayerPause()
 			}
@@ -572,9 +572,10 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 				}
 				return 1
 			}),
-			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Align(s.Center), s.Justify(s.Center),
 			s.Overflow(s.Clip),
-		).Children(func() {
+		)
+		surface.Children(func() {
 			ui.DynamicOn(p.mainVideo, func(vp *ui.VideoPlayer) {
 				if vp != nil {
 					ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
@@ -794,7 +795,16 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		controls = append(controls, pipBtn)
 	}
 	controls = append(controls, transportBtns...)
-	fade := a.deckEdgeFade(root, keepChrome, controls...)
+	fade, chromeShown := a.deckEdgeFadeState(root, keepChrome, controls...)
+	active, hidden := c.WindowActive(), c.WindowHidden()
+	stageCursor := func() s.CursorShape {
+		if p.expanded.Get() && p.Current().IsVideo && active.Get() && !hidden.Get() && !chromeShown.Get() {
+			return s.CursorNone
+		}
+		return s.CursorDefault
+	}
+	root.Style(s.Cursor(stageCursor))
+	surface.Style(s.Cursor(stageCursor))
 	head.Style(fade)
 	foot.Style(fade)
 }

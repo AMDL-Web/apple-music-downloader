@@ -152,6 +152,11 @@ func deckPartBlur(el ui.Element, shown func() float32) ui.Element {
 // Fade only the two edge rows. LiveOpacity multiplies the opening transition
 // without changing the space reserved for the cover and lyrics.
 func (a *App) deckEdgeFade(root ui.Element, menuOpen func() bool, controls ...ui.Element) s.Attr {
+	fade, _ := a.deckEdgeFadeState(root, menuOpen, controls...)
+	return fade
+}
+
+func (a *App) deckEdgeFadeState(root ui.Element, menuOpen func() bool, controls ...ui.Element) (s.Attr, *ui.Memo[bool]) {
 	const idle = 3 * time.Second
 	c := ui.Current()
 	active, hidden := c.WindowActive(), c.WindowHidden()
@@ -232,9 +237,9 @@ func (a *App) deckEdgeFade(root ui.Element, menuOpen func() bool, controls ...ui
 		return 0
 	}
 	if !a.PageMotion || a.NoMotion {
-		return ui.LiveOpacity(target)
+		return ui.LiveOpacity(target), shown
 	}
-	return ui.LiveOpacity(ui.AnimateTo(target, a.tune.slowed(ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})))
+	return ui.LiveOpacity(ui.AnimateTo(target, a.tune.slowed(ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut}))), shown
 }
 
 func (a *App) miniCover(size float32) {
