@@ -1,21 +1,19 @@
-// Apple Music sync does not include videos. The downloaded video shelf
-// reads amdl's completed records, even without a signed-in account.
+// Library: the synced Apple Music account library (albums, songs, playlists,
+// artists and music videos).
 
 import { html, useState, useEffect } from '../ui/preact.js';
-import { libraryFilters, libraryHash, libraryVideoHash } from '../lib/route.js';
+import { libraryFilters, libraryHash } from '../lib/route.js';
 import { count } from '../lib/format.js';
-import { useApp, Icon, Segmented, ErrorNote, Button, Empty } from '../ui/components.js';
+import { useApp, Icon, Segmented } from '../ui/components.js';
 import { useDebounced } from '../ui/hooks.js';
 import { AppleLibrary, useAppleStatus } from './library-apple.js';
-import { VideoTile, SkeletonTiles } from './download-tiles.js';
-import { useQueueStreams } from './queue-streams.js';
 
 const KINDS = [
   { value: 'albums', label: 'Albums' },
   { value: 'songs', label: 'Songs' },
   { value: 'playlists', label: 'Playlists' },
   { value: 'artists', label: 'Artists' },
-  { value: 'music-videos', label: 'Downloaded videos' },
+  { value: 'music-videos', label: 'Music videos' },
 ];
 
 export function LibraryPage({ route }) {
@@ -32,7 +30,7 @@ export function LibraryPage({ route }) {
   return html`<div class="page page-library">
     <div class="toolbar">
       <${Segmented} label="Kind" size="sm"
-        options=${KINDS.map((k) => ({ ...k, count: counts && k.value !== 'music-videos' ? count(counts[k.value] || 0) : undefined }))}
+        options=${KINDS.map((k) => ({ ...k, count: counts ? count(counts[k.value] || 0) : undefined }))}
         value=${filters.kind} onChange=${(kind) => app.navigate(libraryHash({ kind }))} />
       <div class="toolbar-filters">
         <label class="search">
@@ -41,26 +39,6 @@ export function LibraryPage({ route }) {
         </label>
       </div>
     </div>
-    ${filters.kind === 'music-videos'
-      ? html`<${DownloadedVideos} q=${filters.q} />`
-      : html`<${AppleLibrary} filters=${filters} status=${status} syncing=${syncing} reloadStatus=${reloadStatus} />`}
+    <${AppleLibrary} filters=${filters} status=${status} syncing=${syncing} reloadStatus=${reloadStatus} />
   </div>`;
-}
-
-function DownloadedVideos({ q }) {
-  const app = useApp();
-  const key = `queue|done|music-video|${q}`;
-  const page = useQueueStreams(app, { type: 'music-video', tab: 'done', q }, key, `${key}|${app.epoch}`);
-  const { items, total } = page.streams['music-videos'];
-  const left = total - items.length;
-  return html`<section class="library-videos" aria-label="Downloaded music videos">
-    ${page.error ? html`<${ErrorNote} title="Couldn't load music videos" error=${page.error} onRetry=${page.reload} />` : null}
-    ${items.length
-      ? html`<ul class="wall new-wall" data-kind="music-video" data-expanded>
-          ${items.map((record) => html`<${VideoTile} key=${record.id} record=${record} href=${libraryVideoHash(record.id, q)} />`)}
-        </ul>`
-      : page.loading ? html`<${SkeletonTiles} n=${6} kind="music-video" expanded />`
-      : !page.error ? html`<${Empty} icon="music" title=${q ? 'Nothing matches' : 'No downloaded music videos'} />` : null}
-    ${left > 0 ? html`<div class="load-more"><${Button} room="Loading…" disabled=${Boolean(page.more)} onClick=${() => page.readMore('music-videos')}>${page.more ? 'Loading…' : `Load more (${count(left)} left)`}</${Button}></div>` : null}
-  </section>`;
 }

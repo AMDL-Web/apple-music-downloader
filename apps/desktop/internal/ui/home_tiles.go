@@ -493,12 +493,8 @@ func (a *App) savedVideoText(id string, mark *domain.ResourceMark) string {
 		return a.videoFileText(&store.Record{VideoFile: mark.File}, nil)
 	}
 	_ = a.sig.revQueue.Get()
-	_ = a.sig.revLibrary.Get()
 	ref := domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: id}
 	r := a.Store.Queue.Find(ref)
-	if r == nil || r.VideoFile == nil {
-		r = a.Store.Library.Videos.Find(id)
-	}
 	if r != nil && r.VideoFile != nil {
 		return a.videoFileText(r, nil)
 	}

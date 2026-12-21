@@ -53,10 +53,6 @@
   list-style: none;
 }
 
-.library-videos {
-  container-type: inline-size;
-}
-
 .new-wall[data-kind="music-video"] {
   --cols: 3;
 }

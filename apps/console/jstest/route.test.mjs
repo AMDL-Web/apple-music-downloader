@@ -36,3 +36,12 @@ test('refusedMove undoes a refused hash change without adding an entry', () => {
   assert.deepEqual(refusedMove(5, { amdlIdx: 7 }), { undo: -2, redo: 2 }, 'Forward twice');
   assert.equal(refusedMove(5, { amdlIdx: 5 }).undo, 0, 'the same stamp cannot be undone through the history');
 });
+
+test('library music-video routes follow the Apple Music library and alias old record URLs to queue', () => {
+  const lib = parseHash('#/library?kind=music-videos&q=North');
+  assert.equal(lib.page, 'library');
+  assert.deepEqual(lib.params, { kind: 'music-videos', q: 'North' });
+
+  const aliased = parseHash('#/library/music-videos/70001');
+  assert.deepEqual(aliased, { page: 'queue', jobId: null, record: { kind: 'music-videos', id: '70001' }, params: {}, replace: true });
+});

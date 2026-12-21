@@ -39,19 +39,30 @@ test('video search and pasted link use landscape art, with the action outside th
   await expect(page.locator('.new-dock-asks')).toHaveCount(0);
 });
 
-test('downloaded shelf opens one file, not an album, and closes back to the filter', async ({ page }) => {
-  await page.route('**/api/v1/library/music-videos?*', (r) => {
+test('library music-videos tab reads Apple Music cloud library and marks downloaded records', async ({ page }) => {
+  await page.route('**/api/v1/apple-library/status', (r) => r.fulfill({ json: {
+    accounts: [{ account_id: 'us', name: 'user@example.com', region: 'us', default: true, enabled: true, available: true, state: 'idle', counts: { albums: 2, songs: 10, playlists: 1, artists: 1, 'music-videos': 1 } }],
+  } }));
+  await page.route('**/api/v1/apple-library/music-videos?*', (r) => {
     const query = new URL(r.request().url()).searchParams;
-    return r.fulfill({ json: { items: query.get('state') === 'complete' && query.get('q') === 'North' ? [record] : [], total: 1 } });
+    const item = {
+      kind: 'music-videos', id: 'v.70001', catalog_id: '70001', url: hit.url,
+      name: hit.name, artist_name: hit.artist_name, duration_ms: hit.duration_ms, artwork_url: hit.artwork_url,
+    };
+    return r.fulfill({ json: { kind: 'music-videos', items: query.get('q') === 'North' ? [item] : [], total: 1, synced_at: '2026-03-14T15:00:00Z' } });
   });
+  await page.route('**/api/v1/library/music-videos?*', (r) => r.fulfill({ json: { items: [record], total: 1 } }));
   await page.route('**/api/v1/library/music-videos/70001', (r) => r.fulfill({ json: {
     ...record, tracks: [{ kind: hit.type, song_id: hit.id, files: [{ ...file, slot: 'main', audio_state: 'done', path: '/downloads/night.m4v' }] }],
   } }));
   await page.route('**/api/v1/downloads?*resource_kind=music-video*', (r) => r.fulfill({ json: { downloads: [] } }));
   await open(page, '#/library?kind=music-videos&q=North');
-  const saved = page.getByRole('link', { name: /Night Sky/ });
-  await expect(saved).toContainText('1080p · H.264 · 135.5 MB');
-  await saved.click();
+  const row = page.locator('.apple-item[data-kind="music-videos"]');
+  await expect(row).toContainText('Night Sky');
+  await expect(row).toContainText('North · 3:18');
+  const mark = row.getByRole('link', { name: 'In Library' });
+  await expect(mark).toHaveAttribute('href', '#/queue/music-videos/70001');
+  await mark.click();
   const drawer = page.getByRole('dialog', { name: hit.name });
   await expect(drawer.getByText('/downloads/night.m4v')).toBeVisible();
   const art = await drawer.locator('.art').first().boundingBox();
@@ -59,9 +70,6 @@ test('downloaded shelf opens one file, not an album, and closes back to the filt
   await expect(drawer.getByRole('link', { name: 'North' })).toHaveAttribute('href', '#/new?artist=901');
   await expect(drawer.getByRole('region', { name: 'Tracks' })).toHaveCount(0);
   await expect(drawer.getByRole('button', { name: 'Copy file path' })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(saved).toBeFocused();
-  await expect(page.getByRole('searchbox', { name: /Filter by name/ })).toHaveValue('North');
 });
 
 test('video and album keep the same queue geometry and menu alignment', async ({ page }) => {

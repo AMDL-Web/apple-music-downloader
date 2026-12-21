@@ -309,9 +309,9 @@ export const deletePendingAdd = (id) => request('DELETE', `/api/v1/library/pendi
 export const getAppleLibraryStatus = () => request('GET', '/api/v1/apple-library/status');
 /** Starts a full sync of the default account (answers its entry of the status); 409 apple_library_sync_running, 503 apple_library_unavailable. */
 export const syncAppleLibrary = () => request('POST', '/api/v1/apple-library/sync', undefined, { body: { mode: 'full' } });
-/** Previews or enqueues all eligible cached Apple Music library items of one kind (albums, songs, playlists). */
+/** Previews or enqueues all eligible cached Apple Music library items of one kind (albums, songs, playlists, music-videos). */
 export const downloadAppleLibrary = (body) => request('POST', '/api/v1/apple-library/download', undefined, { body });
-/** One page of a kind (albums, songs, playlists, artists): query {sort?, order?, q?, limit?, offset?}. */
+/** One page of a kind (albums, songs, playlists, artists, music-videos): query {sort?, order?, q?, limit?, offset?}. */
 export const listAppleLibrary = (kind, query) => request('GET', `/api/v1/apple-library/${encodeURIComponent(kind)}`, query);
 /** A library playlist's tracks in order (AppleLibraryTracks). */
 export const listAppleLibraryTracks = (id) => request('GET', `/api/v1/apple-library/playlists/${encodeURIComponent(id)}/tracks`);

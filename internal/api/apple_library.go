@@ -39,7 +39,7 @@ const (
 func (s *Server) appleLibraryList(w http.ResponseWriter, r *http.Request) {
 	kind := r.PathValue("kind")
 	if !isAppleLibraryKind(kind) {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "kind must be albums, songs, playlists or artists")
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "kind must be albums, songs, playlists, artists or music-videos")
 		return
 	}
 	q := r.URL.Query()
@@ -61,7 +61,7 @@ func (s *Server) appleLibraryList(w http.ResponseWriter, r *http.Request) {
 	case sortBy == "artist" && (kind == string(applemusic.LibraryAlbums) || kind == string(applemusic.LibrarySongs) || kind == string(applemusic.LibraryMusicVideos)):
 	default:
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest,
-			"sort must be added, name or artist; artists sort by name only, artist applies to albums and songs")
+			"sort must be added, name or artist; artists sort by name only, artist applies to albums, songs and music-videos")
 		return
 	}
 	desc := sortBy == "added"
@@ -219,7 +219,7 @@ func (s *Server) appleLibraryDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := strings.TrimSpace(req.Kind)
 	if !isAppleLibraryDownloadKind(kind) {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "kind must be albums, songs or playlists")
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "kind must be albums, songs, playlists or music-videos")
 		return
 	}
 	text := strings.TrimSpace(req.Q)

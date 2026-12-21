@@ -135,3 +135,58 @@ func TestLibraryMusicVideoRoutesAndDownloadsQuery(t *testing.T) {
 		t.Fatalf("DELETE /music-videos/1558533900 = %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestLibraryMusicVideoDetailIncludesInAppleLibrary(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	al := &fakeAppleLibrary{in: map[string]map[string]bool{
+		"music-videos": {"1558533900": true},
+	}}
+	s := newServer(t, Deps{Config: config.NewStore(cfg), AppleLibrary: al})
+	h := s.Routes()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	for _, id := range []string{"1558533900", "1558533901"} {
+		if _, err := s.store.AddMusicVideo(ctx, db.MusicVideoAdd{ID: id, Source: domain.SourceManual, Storefront: "jp", Now: now}); err != nil {
+			t.Fatalf("AddMusicVideo(%s): %v", id, err)
+		}
+		if err := s.store.ApplyMusicVideoRead(ctx, db.MusicVideoRead{
+			MusicVideo: domain.MusicVideo{ID: id, Name: "MV " + id, ArtistName: "Artist"},
+			Storefront: "jp",
+			Now:        now.Add(time.Second),
+		}); err != nil {
+			t.Fatalf("ApplyMusicVideoRead(%s): %v", id, err)
+		}
+	}
+
+	readInApple := func(id string) *bool {
+		t.Helper()
+		rec := requestJSON(t, h, http.MethodGet, "/api/v1/library/music-videos/"+id, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /library/music-videos/%s = %d %s", id, rec.Code, rec.Body)
+		}
+		var out struct {
+			InAppleLibrary *bool `json:"in_apple_library"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode detail: %v", err)
+		}
+		return out.InAppleLibrary
+	}
+
+	if got := readInApple("1558533900"); got == nil || !*got {
+		t.Fatalf("in_apple_library for synced MV = %v, want true", got)
+	}
+	if got := readInApple("1558533901"); got == nil || *got {
+		t.Fatalf("in_apple_library for non-library MV = %v, want false", got)
+	}
+
+	// When the cache has no full read for music-videos, omit in_apple_library.
+	al.in["music-videos"] = nil
+	if got := readInApple("1558533900"); got != nil {
+		t.Fatalf("in_apple_library without cached music-videos = %v, want omitted", *got)
+	}
+}

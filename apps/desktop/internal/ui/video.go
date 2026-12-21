@@ -338,11 +338,7 @@ func (a *App) videoRecord(j *store.Job) *store.Record {
 	ref := domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: j.ResourceID}
 	_ = a.recordRev(ref)
 	_ = a.sig.revQueue.Get()
-	if r := a.Store.Queue.Find(ref); r != nil {
-		return r
-	}
-	_ = a.sig.revLibrary.Get()
-	return a.Store.Library.Videos.Find(j.ResourceID)
+	return a.Store.Queue.Find(ref)
 }
 
 // Keep the progress column at the same width in history and in the live

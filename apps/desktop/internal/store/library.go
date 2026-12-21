@@ -103,8 +103,6 @@ func (r Record) Mark() *domain.ResourceMark {
 // Library is the Library screen: the Apple Music account library the
 // backend keeps a copy of.
 type Library struct {
-	// Videos is the local downloads shelf, independent of AppleAccount.
-	Videos VideoLibrary
 	// AppleKind is the Apple tab's list, one of AppleKinds.
 	AppleKind   string
 	Apple       client.AppleLibraryPage
@@ -205,7 +203,6 @@ func (s *Store) SetAppleKind(kind string) {
 	if l.Kind() == kind {
 		return
 	}
-	l.Videos.Selected = false
 	l.AppleKind = kind
 	l.showApple()
 	s.markDirty(DirtyLibrary)
@@ -377,9 +374,6 @@ func (l *Library) Mark(kind domain.ResourceKind, catalogID string) *domain.Resou
 // recordMoved notes that amdl keeps record ref, marking its Apple item.
 func (l *Library) recordMoved(ref domain.ResourceRef) {
 	l.Kept[ref.ID] = true
-	if ref.Kind == domain.ResourceMusicVideo {
-		l.Videos.Stale = true
-	}
 }
 
 // AppleSongMark is how an Apple Music library song stands in amdl's records:
@@ -629,9 +623,6 @@ func (s *Store) mergeInFlightSongMarks(items []domain.AppleLibraryItem) {
 // recordForgotten drops stale song marks and Added entries tied to a deleted
 // record so Library tiles and song rows return cleanly to Add.
 func (l *Library) recordForgotten(ref domain.ResourceRef) {
-	if ref.Kind == domain.ResourceMusicVideo {
-		l.Videos.Stale = true
-	}
 	if ref.Kind == domain.ResourceAlbum {
 		if l.songReadGen != nil {
 			l.songReadGen[ref.ID]++
@@ -654,6 +645,8 @@ func (l *Library) recordForgotten(ref domain.ResourceRef) {
 				matched = ref.Kind == domain.ResourceAlbum && it.CatalogID == ref.ID
 			case "playlists":
 				matched = ref.Kind == domain.ResourcePlaylist && it.CatalogID == ref.ID
+			case "music-videos":
+				matched = ref.Kind == domain.ResourceMusicVideo && it.CatalogID == ref.ID
 			}
 			if !matched {
 				continue
@@ -693,10 +686,6 @@ func (l *Library) refresh(s *Store) {
 		return
 	}
 	l.gen++
-	if l.Videos.Selected {
-		l.readVideos(s, 0)
-		return
-	}
 	l.readApple(s, l.gen)
 }
 
@@ -1069,7 +1058,7 @@ func readAppleRemaining(ctx context.Context, c *client.Client, kind, account str
 // new items for the current kind or finishes.
 func (s *Store) PollAppleSync() {
 	l := &s.Library
-	if !l.open || l.Videos.Selected || s.client == nil || l.syncPolling {
+	if !l.open || s.client == nil || l.syncPolling {
 		return
 	}
 	c, ctx, gen := s.client, s.ctx, l.gen

@@ -61,8 +61,8 @@ func TestAppleLibraryMusicVideosUsesSyncedAccountKind(t *testing.T) {
 	s.SetAppleKind("music-videos")
 	s.OpenLibrary()
 	settle(func() bool { return l.AppleStatus == SearchReady && len(l.Apple.Items) == 2 })
-	if l.Kind() != "music-videos" || l.AppleKind != "music-videos" || l.Videos.Selected {
-		t.Fatalf("expected Apple music-videos kind without local Videos mode: kind=%q appleKind=%q localSelected=%v", l.Kind(), l.AppleKind, l.Videos.Selected)
+	if l.Kind() != "music-videos" || l.AppleKind != "music-videos" {
+		t.Fatalf("expected Apple music-videos kind: kind=%q appleKind=%q", l.Kind(), l.AppleKind)
 	}
 	if gotPath.Load() != "/api/v1/apple-library/music-videos" || gotAccount.Load() != "jp" {
 		t.Fatalf("unexpected query path=%v account=%v", gotPath.Load(), gotAccount.Load())

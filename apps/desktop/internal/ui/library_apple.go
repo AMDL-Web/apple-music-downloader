@@ -312,7 +312,7 @@ func (g appleLabelGrid) warm(c *ui.Context, items []domain.AppleLibraryItem, ras
 
 var libraryKinds = store.AppleKinds
 
-// appleList shares the same switch stage between account lists and downloads.
+// appleList renders the signed-in Apple Music library lists and filter bar.
 func (a *App) appleList() {
 	c := ui.Current()
 	s := a.Store
@@ -606,6 +606,7 @@ func appleSyncProgress(st *client.AppleLibraryAccountStatus) appleSyncProgressSn
 		{"albums", locales.SearchGroupAlbums()},
 		{"songs", locales.SearchGroupSongs()},
 		{"playlists", locales.SearchGroupPlaylists()},
+		{"music-videos", locales.FieldGroupMusicVideos()},
 	}
 	for _, kl := range kindLabels {
 		tot := cur.Totals[kl.key]
@@ -1757,7 +1758,7 @@ func (a *App) appleAdd(it domain.AppleLibraryItem) {
 	})
 }
 
-// AppleKind shows an account list or the local video shelf.
+// AppleKind switches the displayed Apple Music library list.
 func (a *App) AppleKind(kind string) {
 	for i, k := range libraryKinds {
 		if k == kind {
