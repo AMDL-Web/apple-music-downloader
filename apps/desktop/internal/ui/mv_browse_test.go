@@ -104,7 +104,8 @@ func TestVideoLinkPreviewAndHistoricalNavigation(t *testing.T) {
 	tt := stillTester(a.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
-	art := videoBounds(t, tt, locales.LinkOpen(l.Lookup.Title))
+	art := videoBounds(t, tt, locales.AlbumArtworkLabel())
+	_ = videoBounds(t, tt, locales.LinkOpen(l.Lookup.Title))
 	duration := videoBounds(t, tt, "3:18")
 	if !strings.Contains(strings.Join(tt.Texts(), "|"), "720p") {
 		t.Fatalf("preview ignored lookup file: %q", tt.Texts())

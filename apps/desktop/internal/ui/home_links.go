@@ -213,7 +213,6 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 		style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
 		renderBody := func(ck linkCoverKey) {
-			w, h := coverDims(ck.video)
 			if ck.ready {
 				drawCover := func() {
 					widgets.ShowCover(func() widgets.Cover {
@@ -237,17 +236,14 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 						videoTimecode(a.songLength(ck.duration), true)
 					}
 				}
-				if ck.openable {
-					lbl := func() string {
-						return locales.LinkOpen(textMemo.Get()[0])
-					}
-					btn := ui.ButtonBase().Key("open-cover").Style(
-						style.Width(w), style.Height(h), style.NoShrink(true),
-						style.Radius(radiusControl), style.Cursor(style.CursorPointer),
-					).Label(lbl).Tooltip(lbl).OnClick(openLink)
-					btn.Children(drawCover)
-				} else if ck.video {
-					ui.Box().Key("preview").Style(style.Width(w), style.Height(h), style.NoShrink(true)).Children(drawCover)
+				if ck.video {
+					ui.Box().Key("preview").Label(locales.AlbumArtworkLabel()).Style(
+						style.Dynamic(func() style.Attr {
+							cw, ch := coverDims(true)
+							return style.Of(style.Width(cw), style.Height(ch))
+						}),
+						style.NoShrink(true),
+					).Children(drawCover)
 				} else {
 					drawCover()
 				}

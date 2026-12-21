@@ -472,8 +472,8 @@ func (a *App) drmOrderField() {
 	}
 
 	renderDualOrderList(dualOrderConfig[drmCredDrag]{
-		isTouch: a.isTouch,
-		isPhone: a.isPhone,
+		isTouch:      a.isTouch,
+		isPhone:      a.isPhone,
 		boxKey:       "drm-pool-order",
 		keyPrefix:    "drm-",
 		rowKeyPrefix: "drm-row-",
