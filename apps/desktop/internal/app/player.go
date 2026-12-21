@@ -105,7 +105,9 @@ func (a *App) initPlayer() {
 	p.SwitchVideoAudio = a.switchVideoAudio
 	p.SelectVideoSubtitle = a.selectVideoSubtitle
 	p.LoadVideoChoices = a.loadVideoChoices
-	p.ToggleVideoWindow = a.toggleVideoWindow
+	if runtime.GOOS != "js" {
+		p.ToggleVideoWindow = a.toggleVideoWindow
+	}
 	p.OnPaneChange = func(string) { a.syncPlayerSnapshot(true) }
 	p.OnExpand = a.loadDormantLyrics
 	a.view.Player = p
