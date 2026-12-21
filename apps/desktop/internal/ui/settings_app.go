@@ -129,7 +129,12 @@ func (a *App) demoSettings(d *BrowserDemo) {
 				in.OnChange(edited)
 			})
 		})
-		ui.Row().Style(style.MinHeight(settingsRowHeight), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Of(style.Padding(10, 0), style.MinHeight(settingsRowHeight), style.Wrap(true))
+			}
+			return style.Of(style.Height(settingsRowHeight))
+		})).Children(func() {
 			welcomeLabel := locales.DemoWelcome()
 			clearLabel := locales.DemoClear()
 			if d.SelfHosted {
