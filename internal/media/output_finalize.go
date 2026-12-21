@@ -138,6 +138,7 @@ func (r *trackRun) adoptExisting(ctx context.Context, outPath string, size int64
 			item.BitDepth, item.SampleRate, r.quality = info.bitDepth, info.sampleRate, info.quality
 		}
 	}
+	item.QualityLabel = r.quality
 	item.OutputPath = domain.AbsolutePath(outPath)
 	item.Status = domain.ItemSkipped
 	item.CodecFallback = nil
@@ -500,6 +501,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	item.Progress.CompleteTransfers()
 	item.OutputPath = domain.AbsolutePath(out.outPath)
 	item.Codec = outCodec
+	item.QualityLabel = firstNonEmpty(out.quality, item.QualityLabel)
 	item.FileSize = size
 	return nil
 }

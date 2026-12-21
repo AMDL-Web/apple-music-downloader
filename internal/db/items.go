@@ -87,8 +87,10 @@ func itemSlot(slot string) string {
 }
 
 func (s *Store) UpdateItem(ctx context.Context, item domain.JobItem) error {
-	_, err := s.db.ExecContext(ctx, updateItemSQL, itemUpdateArgs(item)...)
-	return err
+	if _, err := s.db.ExecContext(ctx, updateItemSQL, itemUpdateArgs(item)...); err != nil {
+		return err
+	}
+	return syncEmbeddedVideoTrackArtwork(ctx, s.db, item)
 }
 
 // UpdateItemAndAddEvent persists an item update and its corresponding event in

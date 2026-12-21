@@ -58,6 +58,7 @@ type PlanSlot struct {
 	Position   int
 	Name       string
 	ArtistName string
+	ArtworkURL string
 	DurationMS int
 }
 
@@ -83,14 +84,14 @@ func (s *Store) planSlots(ctx context.Context, kind domain.ResourceKind, id, con
 	if err != nil {
 		return nil, err
 	}
-	position, kindCol, order := "t.song_number", "t.kind", "t.list_position, t.disc_number, t.track_number, f.song_id, f.slot"
+	position, kindCol, artCol, order := "t.song_number", "t.kind", "t.artwork_url", "t.list_position, t.disc_number, t.track_number, f.song_id, f.slot"
 	switch kind {
 	case domain.ResourcePlaylist:
-		position, kindCol, order = "t.position", "t.kind", "t.position, f.song_id, f.slot"
+		position, kindCol, artCol, order = "t.position", "t.kind", "t.artwork_url", "t.position, f.song_id, f.slot"
 	case domain.ResourceMusicVideo:
-		position, kindCol, order = "1", "'music-video'", "f.slot"
+		position, kindCol, artCol, order = "1", "'music-video'", "''", "f.slot"
 	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT `+prefixedFileColumns+`, `+position+`, `+kindCol+`, t.name, t.artist_name, t.duration_ms,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+prefixedFileColumns+`, `+position+`, `+kindCol+`, t.name, t.artist_name, `+artCol+`, t.duration_ms,
 			COALESCE((SELECT m.path FROM files m WHERE m.owner_kind = f.owner_kind AND m.owner_id = f.owner_id
 				AND m.song_id = f.song_id AND m.slot = 'main' AND f.slot <> 'main'), '')
 		FROM `+join+` AND `+cond+` ORDER BY `+order, append([]any{id}, args...)...)
@@ -102,7 +103,7 @@ func (s *Store) planSlots(ctx context.Context, kind domain.ResourceKind, id, con
 	for rows.Next() {
 		var slot PlanSlot
 		scan := func(dest ...any) error {
-			return rows.Scan(append(dest, &slot.Position, &slot.Kind, &slot.Name, &slot.ArtistName, &slot.DurationMS, &slot.MainPath)...)
+			return rows.Scan(append(dest, &slot.Position, &slot.Kind, &slot.Name, &slot.ArtistName, &slot.ArtworkURL, &slot.DurationMS, &slot.MainPath)...)
 		}
 		if slot.File, err = scanFile(scannerFunc(scan)); err != nil {
 			return nil, err

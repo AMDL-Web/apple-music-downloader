@@ -557,9 +557,13 @@ func albumRead(album applemusic.Collection, storefront string) db.AlbumRead {
 		if read.Album.UPC == "" {
 			read.Album.UPC = t.UPC
 		}
+		var trackArtwork string
+		if t.IsMusicVideo() {
+			trackArtwork = t.ArtworkURL
+		}
 		read.Tracks = append(read.Tracks, domain.Track{
 			AlbumID: album.ID, SongID: t.ID, Kind: string(t.MediaKind()), DiscNumber: t.DiscNumber, TrackNumber: t.TrackNumber, SongNumber: numbers[i],
-			Name: t.Name, ArtistName: t.ArtistName, DurationMS: t.DurationInMillis, HasLyrics: t.HasLyrics, ISRC: t.ISRC,
+			Name: t.Name, ArtistName: t.ArtistName, ArtworkURL: trackArtwork, DurationMS: t.DurationInMillis, HasLyrics: t.HasLyrics, ISRC: t.ISRC,
 		})
 	}
 	return read
@@ -584,9 +588,13 @@ func playlistRead(playlist applemusic.Collection, storefront string) db.Playlist
 			continue
 		}
 		seen[t.ID] = true
+		var trackArtwork string
+		if t.IsMusicVideo() {
+			trackArtwork = t.ArtworkURL
+		}
 		read.Tracks = append(read.Tracks, domain.PlaylistTrack{
 			PlaylistID: playlist.ID, SongID: t.ID, Kind: string(t.MediaKind()), Position: i + 1, Name: t.Name, ArtistName: t.ArtistName, AlbumName: t.AlbumName,
-			DurationMS: t.DurationInMillis, HasLyrics: t.HasLyrics,
+			ArtworkURL: trackArtwork, DurationMS: t.DurationInMillis, HasLyrics: t.HasLyrics,
 		})
 	}
 	return read
@@ -733,7 +741,7 @@ func (r *trackRun) reportSlot(ctx context.Context, err error) {
 			out.CodecFallback = r.item.CodecFallback.Clone()
 		}
 		// An adopted file's quality is the one adoptExisting left on the item.
-		out.Codec, out.QualityLabel = r.item.Codec, r.quality
+		out.Codec, out.QualityLabel = r.item.Codec, firstNonEmpty(r.item.QualityLabel, r.quality)
 		out.BitDepth, out.SampleRate, out.Bitrate = r.item.BitDepth, r.item.SampleRate, r.item.Bitrate
 		committed := false
 		r.writeSlot(ctx, log, "done", func(ctx context.Context) error {

@@ -1596,6 +1596,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	}
 	qualityLabel := hlsMusicVideoQualityLabel(variant, audioRend)
 	item.Codec = outCodec
+	item.QualityLabel = ""
 	item.BitDepth, item.SampleRate, item.Bitrate = 0, 0, variant.Bandwidth
 	item.ALACDamage = nil
 	item.CodecFallback = nil
@@ -1875,6 +1876,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	}
 
 	item.CodecFallback = pendingFallback
+	item.QualityLabel = qualityLabel
 	r.quality = qualityLabel
 	r.lastOutPath = outPath
 	switch {

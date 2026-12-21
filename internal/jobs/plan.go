@@ -259,7 +259,7 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 			}
 			item := domain.JobItem{
 				ID: ids.NewID("item"), JobID: job.ID, AdamID: f.SongID, Kind: kind, Index: slot.Position,
-				Title: slot.Name, Artist: slot.ArtistName, DurationMS: slot.DurationMS, Status: domain.ItemQueued,
+				Title: slot.Name, Artist: slot.ArtistName, ArtworkURL: slot.ArtworkURL, DurationMS: slot.DurationMS, Status: domain.ItemQueued,
 				Slot: f.Slot, OwnerKind: f.OwnerKind, OwnerID: f.OwnerID, CreatedAt: now, UpdatedAt: now,
 			}
 			toCreate = append(toCreate, item)

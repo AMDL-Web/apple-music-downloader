@@ -744,6 +744,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		if cand.simulated {
 			item.Codec = "h264"
 		}
+		item.QualityLabel = ""
 		item.BitDepth, item.SampleRate, item.Bitrate = 0, 0, 0
 		item.ALACDamage = nil
 		item.CodecFallback = nil
@@ -1014,6 +1015,8 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		outCodec := firstNonEmpty(item.Codec, attemptCodec)
 		outCodecName := strings.ToUpper(outCodec)
 		item.CodecFallback = pendingFallback
+		item.QualityLabel = firstNonEmpty(item.QualityLabel, tier)
+		r.quality = firstNonEmpty(r.quality, item.QualityLabel)
 		switch {
 		case pendingFallback != nil:
 			item.StatusMessage = fmt.Sprintf("Music video completed after fallback to %s (%s)", tier, outCodecName)

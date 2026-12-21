@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -2498,5 +2499,152 @@ func TestVerifyMP4VideoContainerRejectsAudioLessWhenExpected(t *testing.T) {
 	}
 	if _, err := verifyMP4VideoContainer(path, false); err != nil {
 		t.Fatalf("verifyMP4VideoContainer(video-only, expectAudio=false) = %v, want nil", err)
+	}
+}
+
+func TestHLSMusicVideoTerminalSSECarriesQualityLabel(t *testing.T) {
+	t.Parallel()
+
+	videoKey := bytes.Repeat([]byte{0x61}, 16)
+	videoIV := bytes.Repeat([]byte{0x72}, 16)
+	plainVideo := bytes.Repeat([]byte("QUALITY-SSE-16!!"), 4)
+	videoInit, videoFrag := testBuildCBCSVideoFMP4(t, 1920, 1080, plainVideo, videoKey, videoIV)
+	audioInit, audioFrag := testBuildSyntheticFMP4("soun", "mp4a", 48000, 0, 0, bytes.Repeat([]byte("QUALITY-AUD-16!!"), 2))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/master.m3u8":
+			fmt.Fprint(w, strings.Join([]string{
+				"#EXTM3U",
+				`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-atmos",NAME="Dolby Atmos",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"`,
+				`#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080,CODECS="hvc1.2.4.L120.B0,mp4a.40.2",VIDEO-RANGE=PQ,HDCP-LEVEL=TYPE-0,ALLOWED-CPC="com.apple.streamingkeydelivery:AppleBaseline",AUDIO="audio-atmos"`,
+				"video-1080p.m3u8",
+			}, "\n"))
+		case "/video-1080p.m3u8":
+			fmt.Fprint(w, strings.Join([]string{
+				"#EXTM3U",
+				"#EXT-X-TARGETDURATION:6",
+				`#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://mv-sse-key",KEYFORMAT="com.apple.streamingkeydelivery",KEYFORMATVERSIONS="1"`,
+				`#EXT-X-MAP:URI="video-init.mp4"`,
+				"#EXTINF:1.0,",
+				"video-seg1.m4s",
+				"#EXT-X-ENDLIST",
+			}, "\n"))
+		case "/audio.m3u8":
+			fmt.Fprint(w, strings.Join([]string{
+				"#EXTM3U",
+				"#EXT-X-TARGETDURATION:6",
+				`#EXT-X-MAP:URI="audio-init.mp4"`,
+				"#EXTINF:1.0,",
+				"audio-seg1.m4s",
+				"#EXT-X-ENDLIST",
+			}, "\n"))
+		case "/video-init.mp4":
+			_, _ = w.Write(videoInit)
+		case "/video-seg1.m4s":
+			_, _ = w.Write(videoFrag)
+		case "/audio-init.mp4":
+			_, _ = w.Write(audioInit)
+		case "/audio-seg1.m4s":
+			_, _ = w.Write(audioFrag)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	live := &fakeFairPlayDRMLiveProvider{
+		fakeDRMLiveProvider: fakeDRMLiveProvider{masterURL: srv.URL + "/master.m3u8", hc: srv.Client()},
+		onFairPlay: func(_ context.Context, _, keyURI string, _ amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error) {
+			k, err := fairplay.NewKey(videoKey, videoIV)
+			if err != nil {
+				return nil, err
+			}
+			return &amcore.KeyMaterial{Key: k, KeyURI: keyURI, ContentIV: videoIV, Extended: true}, nil
+		},
+	}
+	mv := applemusic.Song{
+		ID:               "1802871705",
+		Kind:             applemusic.TypeVideo,
+		Name:             "Quality SSE",
+		ArtistName:       "Artist",
+		DurationInMillis: 1000,
+	}
+
+	dlDir := t.TempDir()
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = dlDir
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.OverwriteExisting = false
+	cfg.Download.EmbedCover = false
+	cfg.Download.CheckIntegrity = true
+	cfg.Download.MusicVideoDynamicRange = "hdr"
+
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeMusicVideoCatalog{mv: mv},
+		wrapper: fakeDownloaderWrapper{status: readyWrapper},
+		http:    srv.Client(),
+	})
+	d.SetDRM(nil, live)
+
+	// 1. Download completion emits EventItemCompleted with populated QualityLabel.
+	rep1 := &recordingReporter{}
+	if err := d.ProcessJob(t.Context(), domain.Job{
+		ID:           "job-mv-sse-done",
+		Input:        "https://music.apple.com/jp/music-video/quality-sse/1802871705",
+		CanonicalKey: "music-video:jp:1802871705",
+	}, rep1); err != nil {
+		t.Fatalf("ProcessJob(download): %v", err)
+	}
+	wantCompletedLabel := "1080p HDR10 · Atmos"
+	var completedEV *domain.Event
+	for i := range rep1.events {
+		if rep1.events[i].Type == domain.EventItemCompleted {
+			completedEV = &rep1.events[i]
+		}
+	}
+	if completedEV == nil {
+		t.Fatal("missing EventItemCompleted")
+	}
+	var completedItem domain.JobItem
+	if err := json.Unmarshal(completedEV.Payload, &completedItem); err != nil {
+		t.Fatalf("unmarshal EventItemCompleted payload: %v", err)
+	}
+	if completedItem.QualityLabel != wantCompletedLabel {
+		t.Fatalf("EventItemCompleted QualityLabel = %q, want %q", completedItem.QualityLabel, wantCompletedLabel)
+	}
+	if final1 := rep1.items[len(rep1.items)-1]; final1.QualityLabel != wantCompletedLabel {
+		t.Fatalf("final in-memory JobItem.QualityLabel = %q, want %q", final1.QualityLabel, wantCompletedLabel)
+	}
+
+	// 2. Re-running without overwrite adopts the existing MP4 and emits
+	// EventItemSkipped with probed QualityLabel.
+	rep2 := &recordingReporter{}
+	if err := d.ProcessJob(t.Context(), domain.Job{
+		ID:           "job-mv-sse-skip",
+		Input:        "https://music.apple.com/jp/music-video/quality-sse/1802871705",
+		CanonicalKey: "music-video:jp:1802871705",
+	}, rep2); err != nil {
+		t.Fatalf("ProcessJob(skip): %v", err)
+	}
+	var skippedEV *domain.Event
+	for i := range rep2.events {
+		if rep2.events[i].Type == domain.EventItemSkipped {
+			skippedEV = &rep2.events[i]
+		}
+	}
+	if skippedEV == nil {
+		t.Fatal("missing EventItemSkipped")
+	}
+	var skippedItem domain.JobItem
+	if err := json.Unmarshal(skippedEV.Payload, &skippedItem); err != nil {
+		t.Fatalf("unmarshal EventItemSkipped payload: %v", err)
+	}
+	if skippedItem.QualityLabel != "1080p" {
+		t.Fatalf("EventItemSkipped QualityLabel = %q, want %q", skippedItem.QualityLabel, "1080p")
+	}
+	if final2 := rep2.items[len(rep2.items)-1]; final2.QualityLabel != "1080p" {
+		t.Fatalf("skipped in-memory JobItem.QualityLabel = %q, want %q", final2.QualityLabel, "1080p")
 	}
 }

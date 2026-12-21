@@ -109,6 +109,15 @@ func (c *catalog) SongMetadata(_ context.Context, _, id string) (applemusic.Song
 	return applemusic.Song{}, errNotFound{"song " + id}
 }
 
+func (c *catalog) MusicVideo(_ context.Context, _, id string) (applemusic.Song, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if song, ok := c.songs[id]; ok {
+		return song, nil
+	}
+	return applemusic.Song{}, errNotFound{"music-video " + id}
+}
+
 func (c *catalog) SongsBatch(_ context.Context, _ string, ids []string) (map[string]applemusic.Song, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

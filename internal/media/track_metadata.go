@@ -170,8 +170,10 @@ func canReuseResolvedTrack(initial applemusic.Song, collectionType applemusic.UR
 	}
 	if initial.IsMusicVideo() || collectionType == applemusic.TypeVideo {
 		switch collectionType {
-		case applemusic.TypeVideo, applemusic.TypeAlbum, applemusic.TypeArtist:
+		case applemusic.TypeVideo:
 			return true
+		case applemusic.TypeAlbum, applemusic.TypeArtist:
+			return strings.TrimSpace(initial.ArtworkURL) != ""
 		default:
 			return false
 		}

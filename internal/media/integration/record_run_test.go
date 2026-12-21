@@ -9,6 +9,7 @@ import (
 	"amdl/internal/usertoken"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -776,4 +777,214 @@ func alacInit(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+// End-to-end regression for embedded MV artwork propagation without fabricating
+// initial JobItems:
+//  1. albumRead / playlistRead persist independent MV ArtworkURL directly.
+//  2. When collection reads omit MV ArtworkURL, per-track metadata resolution
+//     updates JobItem and syncs tracks.artwork_url / playlist_tracks.artwork_url.
+func TestRecordRunPersistsEmbeddedMusicVideoArtwork(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(t *testing.T) {
+		cfg := testConfig(t)
+		cat := newCatalog()
+
+		// Case 1: Mixed album & playlist where collection read includes MV artwork.
+		alb1 := cat.addAlbum("500", "Direct Mixed Album", "Artist", 1, 2, 1000, "")
+		mvDirect := applemusic.Song{
+			ID: "mv500", Kind: applemusic.TypeVideo, Name: "Direct Clip", ArtistName: "Artist",
+			AlbumID: "500", AlbumName: "Direct Mixed Album", AlbumArtist: "Artist",
+			TrackNumber: 2, DiscNumber: 1, DiscCount: 1, TrackCount: 2, DurationInMillis: 1000,
+			ArtworkURL: "https://example.com/direct-alb-mv/{w}x{h}.jpg",
+		}
+		alb1.Tracks = append(alb1.Tracks, mvDirect)
+		cat.albums["500"] = alb1
+		cat.songs[mvDirect.ID] = mvDirect
+
+		plMVDirect := mvDirect
+		plMVDirect.ID = "mv501"
+		plMVDirect.Name = "Direct Playlist Clip"
+		plMVDirect.ArtworkURL = "https://example.com/direct-pl-mv/{w}x{h}.jpg"
+		cat.songs[plMVDirect.ID] = plMVDirect
+		cat.playlists["pl.direct"] = applemusic.Collection{
+			ID: "pl.direct", Type: applemusic.TypePlaylist, Name: "Direct Mixed Playlist", Artist: "Curator",
+			Tracks: []applemusic.Song{cat.songs["5001"], plMVDirect},
+		}
+
+		// Case 2: Mixed album & playlist where collection read omits MV artwork
+		// and per-track SongMetadata supplies it during the run.
+		alb2 := cat.addAlbum("600", "Late Mixed Album", "Artist", 1, 2, 1000, "")
+		mvLateStub := applemusic.Song{
+			ID: "mv600", Kind: applemusic.TypeVideo, Name: "Late Clip", ArtistName: "Artist",
+			AlbumID: "600", AlbumName: "Late Mixed Album", AlbumArtist: "Artist",
+			TrackNumber: 2, DiscNumber: 1, DiscCount: 1, TrackCount: 2, DurationInMillis: 1000,
+			ArtworkURL: "",
+		}
+		mvLateFull := mvLateStub
+		mvLateFull.ArtworkURL = "https://example.com/late-alb-mv/{w}x{h}.jpg"
+		alb2.Tracks = append(alb2.Tracks, mvLateStub)
+		cat.albums["600"] = alb2
+		cat.songs[mvLateFull.ID] = mvLateFull
+
+		plMVLateStub := mvLateStub
+		plMVLateStub.ID = "mv601"
+		plMVLateStub.Name = "Late Playlist Clip"
+		plMVLateFull := plMVLateStub
+		plMVLateFull.ArtworkURL = "https://example.com/late-pl-mv/{w}x{h}.jpg"
+		cat.songs[plMVLateFull.ID] = plMVLateFull
+		cat.playlists["pl.late"] = applemusic.Collection{
+			ID: "pl.late", Type: applemusic.TypePlaylist, Name: "Late Mixed Playlist", Artist: "Curator",
+			Tracks: []applemusic.Song{cat.songs["6001"], plMVLateStub},
+		}
+
+		h := newHarness(t, cfg, nil, cat, nil)
+		h.start()
+		h.submit(
+			"https://music.apple.com/cn/album/direct/500",
+			"https://music.apple.com/cn/playlist/direct/pl.direct",
+			"https://music.apple.com/cn/album/late/600",
+			"https://music.apple.com/cn/playlist/late/pl.late",
+		)
+		playlistComplete := func(id string) bool {
+			pl, err := h.store.GetPlaylist(context.Background(), id)
+			return err == nil && pl.State == domain.RecordComplete
+		}
+		h.waitFor("all mixed records complete", func() bool {
+			return h.albumComplete("500")() && playlistComplete("pl.direct") &&
+				h.albumComplete("600")() && playlistComplete("pl.late") && h.idle()()
+		})
+
+		ctx := context.Background()
+		checkAlbum := func(id, wantMVArt string) {
+			t.Helper()
+			tracks, err := h.store.ListAlbumTracks(ctx, id)
+			if err != nil || len(tracks) != 2 {
+				t.Fatalf("ListAlbumTracks(%s) = %+v (err=%v)", id, tracks, err)
+			}
+			if tracks[0].ArtworkURL != "" {
+				t.Fatalf("album %s audio track should not store artwork_url: got %q", id, tracks[0].ArtworkURL)
+			}
+			if tracks[1].ArtworkURL != wantMVArt {
+				t.Fatalf("album %s MV track artwork_url = %q, want %q", id, tracks[1].ArtworkURL, wantMVArt)
+			}
+		}
+		checkPlaylist := func(id, wantMVArt string) {
+			t.Helper()
+			tracks, err := h.store.ListPlaylistTracks(ctx, id)
+			if err != nil || len(tracks) != 2 {
+				t.Fatalf("ListPlaylistTracks(%s) = %+v (err=%v)", id, tracks, err)
+			}
+			if tracks[0].ArtworkURL != "" {
+				t.Fatalf("playlist %s audio track should not store artwork_url: got %q", id, tracks[0].ArtworkURL)
+			}
+			if tracks[1].ArtworkURL != wantMVArt {
+				t.Fatalf("playlist %s MV track artwork_url = %q, want %q", id, tracks[1].ArtworkURL, wantMVArt)
+			}
+		}
+
+		checkAlbum("500", mvDirect.ArtworkURL)
+		checkPlaylist("pl.direct", plMVDirect.ArtworkURL)
+		checkAlbum("600", mvLateFull.ArtworkURL)
+		checkPlaylist("pl.late", plMVLateFull.ArtworkURL)
+	})
+}
+
+// End-to-end regression confirming both EventItemCompleted and EventItemSkipped
+// SSE events carry populated JobItem.QualityLabel before MarkFileDone runs.
+func TestRecordRunTerminalSSECarriesQualityLabel(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(t *testing.T) {
+		cfg := testConfig(t)
+		cat := newCatalog()
+		alb := cat.addAlbum("700", "SSE Quality Album", "Artist", 1, 2, 1000, "")
+		mv := applemusic.Song{
+			ID: "mv700", Kind: applemusic.TypeVideo, Name: "SSE Clip", ArtistName: "Artist",
+			AlbumID: "700", AlbumName: "SSE Quality Album", AlbumArtist: "Artist",
+			TrackNumber: 2, DiscNumber: 1, DiscCount: 1, TrackCount: 2, DurationInMillis: 1000,
+		}
+		alb.Tracks = append(alb.Tracks, mv)
+		cat.albums["700"] = alb
+		cat.songs[mv.ID] = mv
+
+		h := newHarness(t, cfg, nil, cat, nil)
+		h.start()
+		h.submit("https://music.apple.com/cn/album/sse-quality/700")
+		h.waitFor("album 700 complete", func() bool {
+			return h.albumComplete("700")() && h.idle()()
+		})
+
+		ctx := context.Background()
+		runs := h.runsOf(domain.ResourceAlbum, "700")
+		if len(runs) == 0 {
+			t.Fatal("expected at least one run for album 700")
+		}
+		evs, err := h.store.ListEventsAfterLimit(ctx, runs[0].ID, 0, 200)
+		if err != nil {
+			t.Fatalf("ListEventsAfterLimit: %v", err)
+		}
+		completedBySong := map[string]string{}
+		for _, ev := range evs {
+			if ev.Type != domain.EventItemCompleted {
+				continue
+			}
+			var it domain.JobItem
+			if err := json.Unmarshal(ev.Payload, &it); err != nil {
+				t.Fatalf("unmarshal EventItemCompleted: %v", err)
+			}
+			completedBySong[it.AdamID] = it.QualityLabel
+		}
+		if completedBySong["7001"] != "256Kbps" {
+			t.Fatalf("audio EventItemCompleted QualityLabel = %q, want 256Kbps", completedBySong["7001"])
+		}
+		if completedBySong["mv700"] != "1080p" {
+			t.Fatalf("mv EventItemCompleted QualityLabel = %q, want 1080p", completedBySong["mv700"])
+		}
+
+		// Second harness sharing downloadsDir (with a fresh DB) adopts the existing
+		// audio file written by the first run and emits EventItemSkipped with QualityLabel.
+		h2 := newHarness(t, cfg, nil, cat, nil)
+		// Write a real ALAC header at the audio target path so adoptExisting probes its quality.
+		audioFile := h.files(domain.ResourceAlbum, "700")
+		for _, f := range audioFile {
+			if f.SongID == "7001" {
+				fullPath := filepath.Join(cfg.Download.DownloadsDir, f.Path)
+				if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(fullPath, alacInit(t), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		h2.start()
+		h2.submit("https://music.apple.com/cn/album/sse-quality/700?i=7001")
+		h2.waitFor("album 700 skip-existing complete", func() bool {
+			return h2.albumComplete("700")() && h2.idle()()
+		})
+		runs2 := h2.runsOf(domain.ResourceAlbum, "700")
+		if len(runs2) == 0 {
+			t.Fatal("expected at least one run for album 700 in h2")
+		}
+		evs2, err := h2.store.ListEventsAfterLimit(ctx, runs2[0].ID, 0, 200)
+		if err != nil {
+			t.Fatalf("ListEventsAfterLimit(h2): %v", err)
+		}
+		var skippedLabel string
+		for _, ev := range evs2 {
+			if ev.Type != domain.EventItemSkipped {
+				continue
+			}
+			var it domain.JobItem
+			if err := json.Unmarshal(ev.Payload, &it); err != nil {
+				t.Fatalf("unmarshal EventItemSkipped: %v", err)
+			}
+			if it.AdamID == "7001" {
+				skippedLabel = it.QualityLabel
+			}
+		}
+		if skippedLabel != "24-bit/48 kHz" {
+			t.Fatalf("audio EventItemSkipped QualityLabel = %q, want %q", skippedLabel, "24-bit/48 kHz")
+		}
+	})
 }

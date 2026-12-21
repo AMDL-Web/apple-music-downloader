@@ -105,6 +105,7 @@ func (d *Downloader) processLiveStation(
 	if d.cfg.Simulate.Enabled {
 		size := estimatedMediaBytes(song.DurationInMillis, defaultEstimatedBitrate)
 		item.Status = domain.ItemCompleted
+		item.QualityLabel = "Live"
 		item.OutputPath = domain.AbsolutePath(outPath)
 		item.FileSize = size
 		item.StatusMessage = "Live radio recording simulated"
@@ -200,6 +201,7 @@ func (d *Downloader) processLiveStation(
 	}
 
 	item.Status = domain.ItemCompleted
+	item.QualityLabel = "Live"
 	item.OutputPath = domain.AbsolutePath(outPath)
 	item.FileSize = size
 	item.StatusMessage = fmt.Sprintf("Live radio recording completed (%.1fs)", float64(song.DurationInMillis)/1000)

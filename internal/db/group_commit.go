@@ -384,6 +384,9 @@ func (s *Store) commitItemProgressBatch(ctx context.Context, batch []*itemProgre
 			if _, err := updStmt.ExecContext(ctx, itemUpdateArgs(req.item)...); err != nil {
 				return nil, err
 			}
+			if err := syncEmbeddedVideoTrackArtwork(ctx, tx, req.item); err != nil {
+				return nil, err
+			}
 			ev := req.event
 			if ev.CreatedAt.IsZero() {
 				ev.CreatedAt = now()
@@ -406,6 +409,9 @@ func (s *Store) updateItemAndAddEventSingle(ctx context.Context, item domain.Job
 	return withTx(ctx, s.db, func(tx *sql.Tx) (domain.Event, error) {
 		s.itemProgress.txCount.Add(1)
 		if _, err := tx.ExecContext(ctx, updateItemSQL, itemUpdateArgs(item)...); err != nil {
+			return domain.Event{}, err
+		}
+		if err := syncEmbeddedVideoTrackArtwork(ctx, tx, item); err != nil {
 			return domain.Event{}, err
 		}
 		return addEvent(ctx, tx, event)
