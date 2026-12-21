@@ -778,12 +778,7 @@ func (a *App) appleSyncProgressBanner() {
 	syncWrap.Children(func() {
 		ui.DynamicOn(a.isPhone, func(phone bool) {
 			if phone {
-				ui.Column().Key("apple-sync-banner").Style(
-					style.Width(style.Fill),
-					style.Padding(8, 12), style.Gap(6),
-					style.Radius(radiusControl), style.Background(adaptiveInk.Raise),
-					style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-				).Children(func() {
+				inlineBannerColumn("apple-sync-banner", bannerSurface, style.Padding(8, 12)).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 						ui.Icon(icSync).Style(style.FontSize(13), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
 						ui.Text(locales.LibrarySyncingBanner()).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.NoShrink(true))
@@ -798,11 +793,7 @@ func (a *App) appleSyncProgressBanner() {
 				})
 				return
 			}
-			ui.Row().Key("apple-sync-banner").Style(
-				style.Padding(8, 12), style.Gap(10), style.Align(style.Center),
-				style.Radius(radiusControl), style.Background(adaptiveInk.Raise),
-				style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-			).Children(func() {
+			inlineBanner("apple-sync-banner", bannerSurface).Children(func() {
 				ui.Icon(icSync).Style(style.FontSize(13), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
 				ui.Text(locales.LibrarySyncingBanner()).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.NoShrink(true))
 				ui.Text(func() string { return snap().detail }).Style(
@@ -1045,10 +1036,9 @@ func (a *App) appleFilterField() {
 		}
 	})
 	wrap.Children(func() {
-		box := ui.Row().Key("apple-filter-box").Style(
+		box := inputRowBox("apple-filter-box",
 			style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, 10, 0, 10), style.Gap(6),
-			style.Radius(radiusControl), style.Background(adaptiveInk.Raise),
-			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center),
+			style.Background(adaptiveInk.Raise), style.BorderColor(adaptiveInk.Line),
 		)
 		a.glassSurface(box)
 		box.Children(func() {

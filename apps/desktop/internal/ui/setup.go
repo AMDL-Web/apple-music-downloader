@@ -370,7 +370,7 @@ func (a *App) setupHeroFn(remote bool, copyFn func() (title, subtitle string)) {
 	ui.Column().Style(style.Align(style.Center), style.Gap(10), style.Padding(0, 8, 4, 8)).Children(func() {
 		if remote {
 			ui.Box().Style(
-				style.Width(60), style.Height(60), style.Radius(16),
+				style.Width(60), style.Height(60), style.Radius(radiusCover),
 				style.Align(style.Center), style.Justify(style.Center),
 				style.BorderWidth(1), style.BorderColor(style.RGB(255, 255, 255).Alpha(0.16)),
 				ui.GradientFill(ui.LinearGradient{From: widgets.IconIndigo, To: style.Hex("#425ad4"), Angle: 145}),
@@ -381,7 +381,7 @@ func (a *App) setupHeroFn(remote bool, copyFn func() (title, subtitle string)) {
 			// Native vector rendition of AMDL's signature four-bar spectrum app icon.
 			rim := adaptiveInk.SetupIconRim
 			ui.Box().Style(
-				style.Width(60), style.Height(60), style.Radius(16),
+				style.Width(60), style.Height(60), style.Radius(radiusCover),
 				style.Background(style.Hex("#0a0a0a")),
 				style.BorderWidth(1), style.BorderColor(rim),
 				style.Align(style.Center), style.Justify(style.Center),
@@ -462,10 +462,7 @@ func (a *App) setupAnimatedHeight(key string, body func()) {
 // icon well, title + subtitle, and optional right-side action or status badge.
 func setupInfoRow(key string, ic *ui.SVG, wellBg, icColor style.Color, title, sub string, monoSub bool, right func()) {
 	ui.Row().Key(key).Style(style.MinHeight(64), style.Padding(12, 16, 12, 16), style.Gap(14), style.Align(style.Center)).Children(func() {
-		ui.Box().Style(
-			style.Width(36), style.Height(36), style.Radius(10), style.NoShrink(true),
-			style.Background(wellBg), style.Align(style.Center), style.Justify(style.Center),
-		).Children(func() {
+		iconWell(36, wellBg).Children(func() {
 			ui.Icon(ic).Style(style.FontSize(16), style.TextColor(icColor))
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {

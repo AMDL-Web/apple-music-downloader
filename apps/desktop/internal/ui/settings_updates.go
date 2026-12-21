@@ -125,11 +125,7 @@ func (a *App) updatesSettings() {
 	}
 	ui.Show(func() bool { return skippedVer() != "" }, func() {
 		lastSkipped := ui.Untrack(skippedVer)
-		ui.Row().Key("update-skipped").Style(
-			style.Padding(10, padCard), style.Gap(12), style.Radius(radiusTile),
-			style.Background(adaptiveInk.Raise), style.Align(style.Center), style.Wrap(true),
-			a.revealMotion(),
-		).Children(func() {
+		settingsNoticeRow("update-skipped", func() {
 			ui.Text(func() string {
 				if v := skippedVer(); v != "" {
 					lastSkipped = v
@@ -143,7 +139,7 @@ func (a *App) updatesSettings() {
 				a.Act.ApplySettings(next)
 				a.Sync()
 			})
-		})
+		}, a.revealMotion())
 	})
 
 	settingsGroup("update-preferences", a.updatePreferences)

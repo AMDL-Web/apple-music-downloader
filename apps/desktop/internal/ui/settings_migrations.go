@@ -61,10 +61,7 @@ func (a *App) migrationSettingsRow(toolID string) {
 			default:
 				bg, fg, ic = adaptiveInk.AccentSoft, adaptiveInk.Accent, idleIcon
 			}
-			ui.Box().Style(
-				style.Width(36), style.Height(36), style.Radius(10), style.NoShrink(true),
-				style.Background(bg), style.Align(style.Center), style.Justify(style.Center),
-			).Children(func() {
+			iconWell(36, bg).Children(func() {
 				if ic == nil {
 					ui.Spinner().Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
 				} else {

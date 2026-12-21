@@ -783,7 +783,13 @@ func (a *App) storageAdviceCard() {
 			icCol = adaptiveInk.Warn
 		}
 
-		ui.Column().Key("storage-advice").Style(style.Padding(10, 12), style.Gap(6), style.Radius(radiusInner), style.Background(bg), style.BorderWidth(1), style.BorderColor(border)).Children(func() {
+		tone := bannerNeutral
+		if ak.warn {
+			tone = bannerWarn
+		}
+		inlineBannerColumn("storage-advice", tone,
+			style.Background(bg), style.BorderWidth(1), style.BorderColor(border),
+		).Children(func() {
 			ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
 				ui.Icon(ic).Style(style.FontSize(13), style.TextColor(icCol), style.NoShrink(true))
 				ui.Text(ak.title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.Shrink(1))

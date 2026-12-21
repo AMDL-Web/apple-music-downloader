@@ -242,7 +242,7 @@ func (a *App) connectionSettings() {
 			here := d.Mode == mode.Standalone && a.Settings.Mode == mode.Standalone
 			return a.Act.Shared() != "" && here
 		}, func() {
-			ui.Row().Style(style.Padding(10, 14), style.Gap(10), style.Radius(radiusControl), style.Background(adaptiveInk.AccentSoft), style.Align(style.Start), a.revealMotion()).Children(func() {
+			inlineBanner("", bannerAccent, style.Padding(10, 14), style.Align(style.Start), a.revealMotion()).Children(func() {
 				ui.Icon(icLaptop).Style(style.AlignSelf(style.Start), style.FontSize(16), style.TextColor(adaptiveInk.Accent))
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
 					ui.Text(locales.SettingsUsingSharedTitle()).Style(style.FontSize(12.5), style.FontWeight(650))
@@ -364,11 +364,11 @@ func (a *App) checkList(checks []mode.Check) {
 	for _, ch := range checks {
 		allOK = allOK && ch.OK
 	}
-	bg := adaptiveInk.OKSoft
+	tone := bannerOK
 	if !allOK {
-		bg = adaptiveInk.BadSoft
+		tone = bannerBad
 	}
-	ui.Column().Style(style.Padding(4, 14), style.Radius(radiusControl), style.Background(bg)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+	inlineBannerColumn("", tone, style.Padding(4, 14), style.Gap(0)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 		for i, ch := range checks {
 			ui.Row().Key(i).Style(style.Gap(10), style.Padding(7, 0, 7, 0), style.Align(style.Center)).Children(func() {
 				ic, col := icCheck, adaptiveInk.OK
