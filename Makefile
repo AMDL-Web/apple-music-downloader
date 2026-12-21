@@ -87,8 +87,10 @@ tui-web: ## Build the terminal interface's browser demo into apps/amdl/build/web
 # plain `go test`; internal/media/integration and the API consistency rig skip
 # under -short; the end-to-end scripts in apps/amdl/testdata/script drive the
 # real amdl binary through testscript and run with the rest.
+# Set TEST_UI_SPLIT=0 for the single-process UI baseline.
+TEST_UI_SPLIT ?= 1
 test: ## Run every Go test: unit, integration and the amdl end-to-end scripts
-	$(GO) test $(GO_BUILD_FLAGS) ./...
+	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" TEST_UI_SPLIT="$(TEST_UI_SPLIT)" sh .github/scripts/test-ui-split.sh
 
 .PHONY: media-interop
 media-interop: ## Exercise real M4A/FLAC editors and decoders (see docs/media-compatibility.md)

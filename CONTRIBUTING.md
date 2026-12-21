@@ -97,10 +97,12 @@ the same plan selects shared Go code for native testing.
   The first `plain` and `cover` writers each UTC week start clean; PRs can
   still restore older archives until the new ones are available.
 
-`make cover` runs the desktop UI test binary in two processes on the same
-runner. Compare with `make cover COVER_EXEC=` to check the unsplit baseline.
-Use the merged `build/cover/coverage.out` for coverage, not an individual
-process's percentage. `make test` and targeted retries stay unsplit.
+`make test` and `make cover` both split `apps/desktop/internal/ui` across two
+parallel processes using the same `^Test[A-N]` partition (`make test` invokes
+`go test` directly with `-run` / `-skip` so Go's test result cache stays active;
+compare with `make test TEST_UI_SPLIT=0` or `make cover COVER_EXEC=` for the
+single-process baseline). Use the merged `build/cover/coverage.out` for
+coverage, not an individual process's percentage. Targeted retries stay unsplit.
 
 CPU and GPU tests are strictly separated with zero CPU software-raster fallback:
 every visual/pixel probe (`apps/desktop/internal/ui`, `widgets`, `artwork`,
@@ -110,7 +112,13 @@ CI explicitly sets `AMDL_SKIP_GPU_TESTS=1` so cloud runners execute all CPU
 logic, layout, geometry, routing, reactive, and race tests while skipping GPU
 visual tests cleanly. Local `make test`, `make verify`, `make verify-gpu`, and
 `make verify-changed` (on UI/motion/theme edits) require and run the hardware
-GPU visual tests, recording a `ui-tree` verification stamp. On pull requests
+GPU visual tests, recording a `ui-tree` verification stamp. The automatic GPU
+step at the end of `make verify` (`--gpu-auto`) can safely reuse a prior
+complete, non-degraded local hardware-GPU pass when the full input fingerprint
+(relevant working-tree/untracked sources, transitive dependencies, gate/probe/
+config files, resolved baseline commit, GPU/driver state, and tool environment)
+and `ui-tree` stamp match; explicit `make verify-gpu` (`--gpu`) always runs the
+full hardware GPU suite without cache reuse. On pull requests
 touching desktop UI/motion/rendering/theme paths, `CI / GPU visual gate`
 (required by `Build and test`) verifies a maintainer-signed `GPU Visual Gate`
 commit status carrying the matching `ui-tree` fingerprint—published

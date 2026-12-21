@@ -8,8 +8,8 @@
 //   node .github/scripts/gpu-visual-gate.mjs --verify-pr
 //   node .github/scripts/gpu-visual-gate.mjs --carry-over-main
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -163,7 +163,9 @@ export function recordUiGpuVerificationStamp(mode, cwdOrOpts = process.cwd()) {
       entry,
       ...stamps.filter((s) => s && s.fingerprint && s.fingerprint !== fingerprint),
     ].slice(0, 32);
-    writeFileSync(stampPath, JSON.stringify({ version: 1, stamps: next }, null, 2) + '\n', 'utf8');
+    const tmpPath = `${stampPath}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+    writeFileSync(tmpPath, JSON.stringify({ version: 1, stamps: next }, null, 2) + '\n', 'utf8');
+    renameSync(tmpPath, stampPath);
     return true;
   } catch {
     return false;
