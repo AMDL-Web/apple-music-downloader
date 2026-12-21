@@ -124,7 +124,7 @@ func (a *App) ruleModeButtons(d *ruleSheet) {
 }
 
 func (a *App) ruleJSONEditor(d *ruleSheet) {
-	box := ui.Column().Key("rule-json-editor").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(0), style.Padding(10), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2), style.Radius(radiusControl))
+	box := editorBox("rule-json-editor", style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(0), style.Padding(10))
 	box.Children(func() {
 		in := ui.TextAreaBase(d.text).Placeholder(locales.RulePasteJSON()).OnChange(func() { a.ruleFormChanged(d) })
 		in.Key("rule-json-text").Label(locales.RulePasteJSON()).FocusRing(false).Style(style.Grow(1), style.Shrink(1), style.MinHeight(0), style.Font(MonoFont), style.FontSize(12))

@@ -355,7 +355,7 @@ func (a *App) ruleConditions(d *ruleSheet) {
 		}
 		ui.DynamicOn(a.isPhone, func(phone bool) {
 			if phone {
-				ui.Column().Key(key).Style(style.Width(style.Fill), style.Padding(8), style.Gap(8), style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
+				insetWell(key, style.Width(style.Fill), style.Padding(8), style.Gap(8), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
 					renderFieldSel(true)
 					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 						renderOpSel(true)
@@ -538,7 +538,7 @@ func (a *App) ruleMapEntries(d *ruleSheet, index int, prefix string) {
 				}
 				ui.DynamicOn(a.isPhone, func(phone bool) {
 					if phone {
-						ui.Column().Key(rowKey).Style(style.Width(style.Fill), style.Gap(6), style.Padding(8), style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
+						insetWell(rowKey, style.Width(style.Fill), style.Padding(8), style.Gap(6), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
 							renderFrom()
 							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 								renderTo()

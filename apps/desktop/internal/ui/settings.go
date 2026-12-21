@@ -1413,7 +1413,7 @@ const fieldPadX, fieldUnitGap = 10, 6
 
 // fieldBoxUnit is fieldBox with unit, when there is one, at its right.
 func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, monoFace bool, unit string) (box ui.Element, in *ui.TextInputElement) {
-	box = ui.Row().Style(
+	box = inputRowBox("",
 		style.Grow(1),
 		style.Height(func() style.Length {
 			if phoneLayout() {
@@ -1422,8 +1422,7 @@ func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, mono
 			return style.Px(32)
 		}),
 		style.Padding(0, fieldPadX, 0, fieldPadX),
-		style.Gap(fieldUnitGap), style.Radius(radiusControl), style.Align(style.Center),
-		style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
+		style.Gap(fieldUnitGap),
 	)
 	box.Children(func() {
 		in = ui.TextInputBase(value).Placeholder(placeholder)
@@ -1445,7 +1444,7 @@ func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, mono
 // fieldBoxSecret is fieldBox with an inline eye toggle button at its right edge
 // so secrets stay masked by default but can be revealed on demand.
 func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
-	box = ui.Row().Style(
+	box = inputRowBox("",
 		style.Grow(1),
 		style.Height(func() style.Length {
 			if phoneLayout() {
@@ -1454,8 +1453,7 @@ func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool]
 			return style.Px(32)
 		}),
 		style.Padding(0, 4, 0, fieldPadX),
-		style.Gap(4), style.Radius(radiusControl), style.Align(style.Center),
-		style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
+		style.Gap(4),
 	)
 	box.Children(func() {
 		in = ui.TextInputBase(value).Placeholder(placeholder)

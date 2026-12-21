@@ -152,7 +152,7 @@ func (a *App) setupLocal() {
 			return
 		}
 		card().Style(
-			style.Padding(0), style.Gap(0), style.Radius(20),
+			style.Padding(0), style.Gap(0), style.Radius(radiusTile),
 			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 		).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 			a.accountSummaryRow(layoutKind)
@@ -166,19 +166,19 @@ func (a *App) setupLocalCTA(kind setupAccountKind) {
 	switch kind {
 	case setupAccountUnchecked:
 		button(buttonPrimary, locales.ActionStart(), nil).Style(
-			style.Width(style.Fill), style.Height(42), style.Radius(12),
+			style.Width(style.Fill), style.Height(42), style.Radius(radiusMenu),
 		).OnClick(func() {
 			a.startLocal()
 		})
 	case setupAccountReady:
 		button(buttonPrimary, locales.ActionOpenAMDL(), nil).Style(
-			style.Width(style.Fill), style.Height(42), style.Radius(12),
+			style.Width(style.Fill), style.Height(42), style.Radius(radiusMenu),
 		).OnClick(func() {
 			a.finishFirstSetup()
 		})
 	default:
 		button(buttonPlain, locales.SetupFinishLater(), nil).Style(
-			style.Width(style.Fill), style.Height(42), style.Radius(12),
+			style.Width(style.Fill), style.Height(42), style.Radius(radiusMenu),
 		).OnClick(func() {
 			a.finishFirstSetup()
 		})
@@ -349,7 +349,7 @@ func (a *App) setupSignInCard() {
 	})
 
 	card().Key("account").Style(
-		style.Padding(0), style.Gap(0), style.Radius(20),
+		style.Padding(0), style.Gap(0), style.Radius(radiusTile),
 		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
 		a.setupAnimatedHeight("setup-signin-clip", func() {
@@ -444,10 +444,10 @@ func (a *App) setupCredentials() {
 				}
 				button(buttonPrimary, text, nil).Disabled(func() bool {
 					return f.userSig.Get() == "" || f.passSig.Get() == "" || waitFn() || !readyFn()
-				}).Style(style.Grow(1), style.Height(40), style.Radius(10)).OnClick(submit)
+				}).Style(style.Grow(1), style.Height(40), style.Radius(radiusControl)).OnClick(submit)
 			})
 			ui.Show(waitFn, func() {
-				button(buttonPlain, locales.ActionCancel(), nil).Style(style.Height(40), style.Radius(10)).OnClick(func() {
+				button(buttonPlain, locales.ActionCancel(), nil).Style(style.Height(40), style.Radius(radiusControl)).OnClick(func() {
 					a.Store.CancelLogin()
 					a.Sync()
 				})
@@ -553,7 +553,7 @@ func (a *App) setupRemoteWrapper() {
 			testAttrs := []style.Attr{
 				style.Height(38), style.MinWidth(88),
 				style.Padding(0, 12, 0, 12), style.Gap(5),
-				style.Radius(10), style.Align(style.Center), style.Justify(style.Center),
+				style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
 				style.Cursor(style.CursorPointer),
 				style.BorderWidth(1),
 				style.Background(func() style.Color {
@@ -665,7 +665,7 @@ func (a *App) setupRemoteWrapper() {
 				}
 				button(buttonPrimary, text, nil).Disabled(func() bool {
 					return strings.TrimSpace(f.rwAddrSig.Get()) == "" || saving || !readyFn()
-				}).Style(style.Width(style.Fill), style.Height(40), style.Radius(10)).OnClick(submit)
+				}).Style(style.Width(style.Fill), style.Height(40), style.Radius(radiusControl)).OnClick(submit)
 			})
 		})
 
@@ -734,12 +734,12 @@ func (a *App) setupCode() {
 				}
 				button(buttonPrimary, text, nil).Disabled(func() bool {
 					return !sixDigits(f.codeSig.Get()) || waitFn()
-				}).Style(style.Grow(1), style.MinWidth(120), style.Height(40), style.Radius(10)).OnClick(submit)
+				}).Style(style.Grow(1), style.MinWidth(120), style.Height(40), style.Radius(radiusControl)).OnClick(submit)
 				again := locales.ActionStartOver()
 				if wait {
 					again = locales.ActionCancel()
 				}
-				buttonRooms(buttonPlain, again, nil, false, locales.ActionStartOver(), locales.ActionCancel()).Style(style.Height(40), style.Radius(10)).OnClick(func() {
+				buttonRooms(buttonPlain, again, nil, false, locales.ActionStartOver(), locales.ActionCancel()).Style(style.Height(40), style.Radius(radiusControl)).OnClick(func() {
 					a.Store.CancelLogin()
 					f.code = ""
 					f.codeSig.Set("")
@@ -752,7 +752,7 @@ func (a *App) setupCode() {
 
 func (a *App) setupFolderCard(appliedFn func() bool) {
 	card().Style(
-		style.Padding(0), style.Gap(0), style.Radius(16),
+		style.Padding(0), style.Gap(0), style.Radius(radiusTile),
 		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
 		a.folderRow(appliedFn)

@@ -786,7 +786,7 @@ func (a *App) hookForm(d *hookSheet) {
 		if d.editing != "" && !d.replace {
 			p := a.hookPreset(d.kind)
 			e := a.hookEntry(d.editing)
-			ui.Row().Style(style.Gap(10), style.Padding(8, 8, 8, 12), style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center)).Children(func() {
+			insetRow("", style.Padding(8, 8, 8, 12), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
 				ic, tile := hookLook(p.Kind, false)
 				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
 				metaText(p.Name+" · "+strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://"), 12).Style(style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
@@ -818,7 +818,7 @@ func (a *App) hookForm(d *hookSheet) {
 						})
 					case f.Multiline:
 						fSig := d.fieldSigs[f.Key]
-						box := ui.Column().Style(style.Height(92), style.Padding(8, 10), style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2))
+						box := editorBox("", style.Height(92))
 						focused := false
 						box.Children(func() {
 							in := ui.TextAreaBase(fSig).Placeholder(placeholder).OnChange(func() {

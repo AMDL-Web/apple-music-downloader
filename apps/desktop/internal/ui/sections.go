@@ -69,16 +69,14 @@ type sectionFieldsKey struct {
 // Library sync and Music videos), paired with a direct Sign in shortcut.
 func (a *App) localAccountSectionNotice(key string) {
 	ui.Show(a.localAccountMissing, func() {
-		settingsGroupCard(key).Children(func() {
-			ui.Row().Style(style.Padding(8, 0), style.MinHeight(settingsRowHeight), style.Gap(12), style.Align(style.Center)).Children(func() {
-				ui.Icon(icInfo).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
-				ui.Text(locales.SettingsRequiresLocalAccount()).TooltipTruncated().Style(
-					style.Grow(1), style.Shrink(1), style.MinWidth(0),
-					style.FontSize(13), style.FontWeight(500), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"),
-				)
-				button(buttonPlain, locales.PlayerVideoPreviewSignIn(), nil).Key(key + "-signin").Style(style.NoShrink(true)).OnClick(func() {
-					a.GoSettings("account")
-				})
+		settingsNoticeRow(key, func() {
+			ui.Icon(icInfo).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+			ui.Text(locales.SettingsRequiresLocalAccount()).TooltipTruncated().Style(
+				style.Grow(1), style.Shrink(1), style.MinWidth(0),
+				style.FontSize(13), style.FontWeight(500), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"),
+			)
+			button(buttonPlain, locales.PlayerVideoPreviewSignIn(), nil).Key(key + "-signin").Style(style.NoShrink(true)).OnClick(func() {
+				a.GoSettings("account")
 			})
 		})
 	})
@@ -783,7 +781,13 @@ func (a *App) storageAdviceCard() {
 			icCol = adaptiveInk.Warn
 		}
 
-		ui.Column().Key("storage-advice").Style(style.Padding(10, 12), style.Gap(6), style.Radius(radiusInner), style.Background(bg), style.BorderWidth(1), style.BorderColor(border)).Children(func() {
+		tone := bannerNeutral
+		if ak.warn {
+			tone = bannerWarn
+		}
+		inlineBannerColumn("storage-advice", tone,
+			style.Background(bg), style.BorderWidth(1), style.BorderColor(border),
+		).Children(func() {
 			ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
 				ui.Icon(ic).Style(style.FontSize(13), style.TextColor(icCol), style.NoShrink(true))
 				ui.Text(ak.title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.Shrink(1))

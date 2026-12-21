@@ -191,10 +191,7 @@ func (a *App) setupFLACReviewFindings(probe *client.UpgradeProbeSummary) {
 		ui.Row().Key("flac-review-clean").Style(
 			style.Width(style.Fill), style.Gap(14), style.Align(style.Center), style.Padding(8, 0),
 		).Children(func() {
-			ui.Box().Style(
-				style.Width(34), style.Height(34), style.Radius(10), style.NoShrink(true),
-				style.Background(adaptiveInk.OKSoft), style.Align(style.Center), style.Justify(style.Center),
-			).Children(func() {
+			iconWell(34, adaptiveInk.OKSoft).Children(func() {
 				ui.Icon(icCheck).Style(style.FontSize(16), style.TextColor(adaptiveInk.OK))
 			})
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
@@ -295,16 +292,15 @@ func (a *App) setupFLACReviewFindings(probe *client.UpgradeProbeSummary) {
 
 		// Fixed-height 1-line explanatory banner on desktop (U-02 & U-08);
 		// flexible height on phone so wrapped text never clips vertically.
-		ui.Row().Key("flac-review-explain-"+active).Style(
-			style.Width(style.Fill),
+		inlineBanner("flac-review-explain-"+active, bannerNeutral,
+			style.Background(activeSoft),
+			style.Gap(8),
 			style.Dynamic(func() style.Attr {
 				if a.isPhone() {
 					return style.Of(style.MinHeight(34), style.Padding(8, 12))
 				}
 				return style.Of(style.Height(34), style.Padding(0, 12))
 			}),
-			style.Radius(8),
-			style.Background(activeSoft), style.Gap(8), style.Align(style.Center),
 		).Children(func() {
 			ui.Icon(activeIcon).Style(style.FontSize(13), style.TextColor(activeAccent), style.NoShrink(true))
 			ui.Text(activeExplain).Style(

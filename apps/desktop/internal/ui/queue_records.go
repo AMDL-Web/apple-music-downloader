@@ -782,7 +782,7 @@ func (a *App) failedAdds() {
 			kindMemo := item.Select(func(p *failedAddSnap) string { return pendingWord(p.Kind) })
 			catIDMemo := item.Select(func(p *failedAddSnap) string { return p.CatalogID })
 			errMemo := item.Select(func(p *failedAddSnap) string { return p.LastError })
-			ui.Row().Key(id).Style(style.Padding(8, 12), style.Gap(10), style.Wrap(true), style.Radius(radiusControl), style.Background(adaptiveInk.BadSoft), style.Align(style.Center)).Children(func() {
+			inlineBanner(id, bannerBad, style.Wrap(true)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						ui.DynamicOn(regionMemo.Get, func(reg string) {
