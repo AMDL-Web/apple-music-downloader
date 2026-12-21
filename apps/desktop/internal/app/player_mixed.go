@@ -21,6 +21,7 @@ type mixedQueue struct {
 	tracks              []listening.Track
 	order               queue.Order
 	displayIndex        int
+	selectionID         uint64
 	orderDirty          bool
 	audioRunStart       int
 	audioRunEnd         int
@@ -162,6 +163,27 @@ func (a *App) playMixedQueue(q []listening.Track, start listening.Start) {
 	a.startMixedDisplayIndex(mq, mq.displayIndex, "", start.Position)
 }
 
+func (a *App) currentMixedSelectionID(mq *mixedQueue) uint64 {
+	var cur uint64
+	if mq != nil {
+		cur = mq.selectionID
+	}
+	if a.view != nil && a.view.Player != nil {
+		if uiSel := a.view.Player.State.Peek().SelectionID; uiSel > cur {
+			cur = uiSel
+		}
+	}
+	return cur
+}
+
+func (a *App) advanceMixedSelectionID(mq *mixedQueue) uint64 {
+	sel := a.currentMixedSelectionID(mq) + 1
+	if mq != nil {
+		mq.selectionID = sel
+	}
+	return sel
+}
+
 func (a *App) startMixedDisplayIndex(mq *mixedQueue, displayIndex int, quality string, resumePos time.Duration) {
 	if mq == nil || displayIndex < 0 || displayIndex >= len(mq.order.Order) {
 		return
@@ -170,6 +192,10 @@ func (a *App) startMixedDisplayIndex(mq *mixedQueue, displayIndex int, quality s
 	track, ok := mq.current()
 	if !ok {
 		return
+	}
+	a.advanceMixedSelectionID(mq)
+	if a.view != nil && a.view.Player != nil {
+		a.view.Player.SwitchingStream.Set("")
 	}
 
 	if track.IsVideo {
@@ -257,16 +283,18 @@ func (a *App) startAudioRunInMixed(mq *mixedQueue, displayIndex int, resumePos t
 		Storefront:       track.Storefront,
 		Repeat:           engineRepeat,
 	}
+	baseSelection := a.currentMixedSelectionID(mq)
 	lib.SetListeningHistory(start.ListeningHistory)
 	a.pushMixedStatus(mq, listening.Status{
-		ID:       track.ID,
-		Index:    displayIndex,
-		Loading:  true,
-		Position: start.Position,
-		Duration: track.Duration,
-		Volume:   a.playerVolume(),
-		Shuffle:  mq.order.Shuffle,
-		Repeat:   mq.order.Repeat,
+		SelectionID: baseSelection,
+		ID:          track.ID,
+		Index:       displayIndex,
+		Loading:     true,
+		Position:    start.Position,
+		Duration:    track.Duration,
+		Volume:      a.playerVolume(),
+		Shuffle:     mq.order.Shuffle,
+		Repeat:      mq.order.Repeat,
 	})
 
 	language := locales.Current()
@@ -294,53 +322,7 @@ func (a *App) startAudioRunInMixed(mq *mixedQueue, displayIndex int, resumePos t
 		var advanced bool
 		err := lib.Play(ctx, start, controls, func(st listening.Status) {
 			post(func() {
-				curSelection := p.State.Peek().SelectionID
-				if mq.audioRunInvalidated {
-					if !advanced && st.Failure == "" && (st.Ended || st.Index != mq.audioRunPinnedIdx) {
-						if nextIdx := mq.order.AutoNext(mq.displayIndex); nextIdx >= 0 {
-							advanced = true
-							a.startMixedDisplayIndex(mq, nextIdx, "", 0)
-							return
-						}
-						if st.Index != mq.audioRunPinnedIdx {
-							advanced = true
-							a.stopAudioSessionOnly()
-							st.ID = p.State.Peek().ID
-							st.Index = mq.displayIndex
-							st.Playing = false
-							st.Loading = false
-							st.Ended = true
-							st.Shuffle = mq.order.Shuffle
-							st.Repeat = mq.order.Repeat
-							st.Order = mq.takeOrderUpdate()
-							a.commitAudioStatus(s, st)
-							return
-						}
-					}
-					st.Index = mq.displayIndex
-				} else {
-					dispIdx := runStart + st.Index
-					if st.SelectionID == curSelection && dispIdx >= runStart && dispIdx < runEnd {
-						mq.displayIndex = dispIdx
-					}
-					if dispIdx >= runStart && dispIdx < runEnd {
-						st.Index = dispIdx
-					} else {
-						st.Index = mq.displayIndex
-					}
-					// Advance through the mixed queue strictly on authoritative natural end.
-					if !advanced && st.Ended && st.Failure == "" {
-						if nextIdx := mq.order.AutoNext(mq.displayIndex); nextIdx >= 0 {
-							advanced = true
-							a.startMixedDisplayIndex(mq, nextIdx, "", 0)
-							return
-						}
-					}
-				}
-				st.Shuffle = mq.order.Shuffle
-				st.Repeat = mq.order.Repeat
-				st.Order = mq.takeOrderUpdate()
-				a.commitAudioStatus(s, st)
+				a.handleMixedAudioStatus(mq, s, runStart, runEnd, baseSelection, &advanced, st)
 			})
 		}, func(id string, lines []listening.Line) {
 			post(func() {
@@ -363,9 +345,77 @@ func (a *App) startAudioRunInMixed(mq *mixedQueue, displayIndex int, resumePos t
 	}()
 }
 
+func (a *App) handleMixedAudioStatus(mq *mixedQueue, s *session, runStart, runEnd int, baseSelection uint64, advanced *bool, st listening.Status) {
+	if a.view == nil || a.view.Player == nil || mq == nil {
+		return
+	}
+	p := a.view.Player
+	if st.SelectionID == 0 {
+		st.SelectionID = baseSelection
+	}
+	curSelection := p.State.Peek().SelectionID
+	if mq.audioRunInvalidated {
+		if !*advanced && st.SelectionID == curSelection && st.Failure == "" && (st.Ended || st.Index != mq.audioRunPinnedIdx) {
+			if nextIdx := mq.order.AutoNext(mq.displayIndex); nextIdx >= 0 {
+				*advanced = true
+				a.startMixedDisplayIndex(mq, nextIdx, "", 0)
+				return
+			}
+			if st.Index != mq.audioRunPinnedIdx {
+				*advanced = true
+				a.stopAudioSessionOnly()
+				st.ID = p.State.Peek().ID
+				st.Index = mq.displayIndex
+				st.Playing = false
+				st.Loading = false
+				st.Ended = true
+				st.Shuffle = mq.order.Shuffle
+				st.Repeat = mq.order.Repeat
+				st.Order = mq.takeOrderUpdate()
+				a.commitAudioStatus(s, st)
+				return
+			}
+		}
+		st.Index = mq.displayIndex
+	} else {
+		dispIdx := runStart + st.Index
+		if st.SelectionID == curSelection && dispIdx >= runStart && dispIdx < runEnd {
+			mq.displayIndex = dispIdx
+		}
+		if dispIdx >= runStart && dispIdx < runEnd {
+			st.Index = dispIdx
+		} else {
+			st.Index = mq.displayIndex
+		}
+		// Advance through the mixed queue strictly on authoritative natural end.
+		if !*advanced && st.SelectionID == curSelection && st.Ended && st.Failure == "" {
+			if nextIdx := mq.order.AutoNext(mq.displayIndex); nextIdx >= 0 {
+				*advanced = true
+				a.startMixedDisplayIndex(mq, nextIdx, "", 0)
+				return
+			}
+		}
+	}
+	st.Shuffle = mq.order.Shuffle
+	st.Repeat = mq.order.Repeat
+	st.Order = mq.takeOrderUpdate()
+	a.commitAudioStatus(s, st)
+}
+
 func (a *App) pushMixedStatus(mq *mixedQueue, st listening.Status) {
-	if mq != nil && st.Order == nil {
-		st.Order = mq.takeOrderUpdate()
+	if mq != nil {
+		if sel := a.currentMixedSelectionID(mq); st.SelectionID < sel {
+			st.SelectionID = sel
+		} else if st.SelectionID > mq.selectionID {
+			mq.selectionID = st.SelectionID
+		}
+		if st.Order == nil {
+			st.Order = mq.takeOrderUpdate()
+		}
+	} else if a.view != nil && a.view.Player != nil {
+		if sel := a.view.Player.State.Peek().SelectionID; st.SelectionID < sel {
+			st.SelectionID = sel
+		}
 	}
 	a.commitPlayerStatus(st)
 }
@@ -410,7 +460,7 @@ func (a *App) jumpMixedAudioRun(mq *mixedQueue, displayIdx int) bool {
 	}
 	p := a.view.Player
 	before := p.State.Peek()
-	selID := before.SelectionID + 1
+	selID := a.currentMixedSelectionID(mq) + 1
 	cmd := listening.Command{
 		Action:      "playAt",
 		Value:       float64(displayIdx - mq.audioRunStart),
@@ -418,6 +468,7 @@ func (a *App) jumpMixedAudioRun(mq *mixedQueue, displayIdx int) bool {
 	}
 	select {
 	case s.commands <- cmd:
+		mq.selectionID = selID
 		mq.displayIndex = displayIdx
 		p.PreviewSelection(listening.Command{
 			Action:      "playAt",

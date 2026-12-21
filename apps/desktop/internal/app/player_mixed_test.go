@@ -371,3 +371,152 @@ func TestMixedQueueAudioPreviousOver3SecondsRestartsTrackAndKeepsAudioRun(t *tes
 		t.Fatalf("shuffle invalidated audio run: sameSession=%v invalidated=%v", a.player.session == s, mq.audioRunInvalidated)
 	}
 }
+
+// This test publishes to the process-wide Now Playing module.
+func TestMixedQueueSelectionIDMonotonicAcrossAudioVideoBoundaries(t *testing.T) {
+	defer mygo.NowPlaying.Clear()
+	ui.TakeTurn(t)
+	dataDir := t.TempDir()
+
+	tracks := []listening.Track{
+		{ID: "101", Title: "Song 101", Artist: "Artist", Duration: 3 * time.Minute, Storefront: "jp"},
+		{ID: "202", Title: "Song 202", Artist: "Artist", Duration: 3 * time.Minute, Storefront: "jp"},
+		{ID: "303", Title: "MV 303", Artist: "Artist", Duration: 4 * time.Minute, Storefront: "jp", IsVideo: true},
+		{ID: "404", Title: "Song 404", Artist: "Artist", Duration: 3 * time.Minute, Storefront: "jp"},
+		{ID: "505", Title: "Song 505", Artist: "Artist", Duration: 3 * time.Minute, Storefront: "jp"},
+	}
+
+	a := newStatefulTestApp(dataDir)
+	defer a.quit()
+	a.bindPlayer(&listening.Library{}, nil, false)
+	a.player.off = func() {}
+	defer func() { a.player.off = nil }()
+	p := a.view.Player
+
+	mq := &mixedQueue{
+		tracks:        tracks,
+		order:         queue.Order{Order: []int{0, 1, 2, 3, 4}, Repeat: queue.RepeatOff},
+		displayIndex:  0,
+		audioRunStart: 0,
+		audioRunEnd:   2,
+	}
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	defer cancel1()
+	s1 := &session{cancel: cancel1, commands: make(chan listening.Command, 8), done: make(chan struct{})}
+	a.player.mixed = mq
+	a.player.session = s1
+	p.Begin(tracks, listening.Start{Index: 0, Order: []int{0, 1, 2, 3, 4}, Volume: 0.65})
+	a.updateMedia(listening.Status{}, p.State.Peek())
+
+	// Step 1: manual next inside audio run [0, 2) advances SelectionID to 1.
+	a.sendPlayer("next", 0)
+	cmd := <-s1.commands
+	if cmd.Action != "playAt" || cmd.Value != 1 || cmd.SelectionID == 0 {
+		t.Fatalf("first in-run next cmd = %+v, want playAt 1 with non-zero SelectionID", cmd)
+	}
+	selAfterAudioJump := p.State.Peek().SelectionID
+	if selAfterAudioJump != cmd.SelectionID || p.State.Peek().ID != "202" || p.State.Peek().Index != 1 {
+		t.Fatalf("after audio jump: state = %+v, want ID=202 Index=1 SelectionID=%d", p.State.Peek(), cmd.SelectionID)
+	}
+
+	// Step 2: manual next crosses Audio -> MV boundary to MV 303.
+	a.sendPlayer("next", 0)
+	if ctx1.Err() == nil {
+		t.Fatal("crossing Audio -> MV did not cancel prior audio session")
+	}
+	if a.player.video == nil || a.player.video.track.ID != "303" {
+		t.Fatalf("crossing Audio -> MV did not start MV 303 video session: %+v", a.player.video)
+	}
+	mvState := p.State.Peek()
+	if mvState.ID != "303" || mvState.Index != 2 || mvState.SelectionID <= selAfterAudioJump {
+		t.Fatalf("Audio -> MV status rejected or SelectionID regressed: got %+v (prev sel=%d)", mvState, selAfterAudioJump)
+	}
+	if info, ok := mygo.NowPlaying.Info(); !ok || info.Title != "MV 303" {
+		t.Fatalf("NowPlaying after Audio -> MV = ok:%v title:%q, want MV 303", ok, info.Title)
+	}
+
+	// Subsequent video heartbeats must be accepted and advance position & snapshot.
+	vp, err := ui.NewVideoPlayer(testVideoFrames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vp.Close()
+	a.player.video.player = vp
+	a.player.video.pendingSeek = 15 * time.Second
+	a.pushVideoStatus(a.player.video, mq)
+	if got := p.State.Peek(); got.ID != "303" || got.Position != 15*time.Second || got.SelectionID != mvState.SelectionID {
+		t.Fatalf("MV heartbeat rejected: state = %+v", got)
+	}
+	// Stale tick carrying the superseded audio SelectionID must still be ignored.
+	p.Update(listening.Status{SelectionID: selAfterAudioJump, ID: "202", Index: 1, Playing: true, Position: time.Minute})
+	if got := p.State.Peek(); got.ID != "303" || got.Index != 2 {
+		t.Fatalf("stale audio tick overwrote active MV: %+v", got)
+	}
+	if snap := p.Snapshot(0.65); snap.Index != 2 || snap.Tracks[snap.Index].ID != "303" || snap.PositionMS != 15_000 {
+		t.Fatalf("persisted MV snapshot stuck on previous track: %+v", snap)
+	}
+
+	// Step 3: manual next crosses MV -> Audio boundary to Song 404.
+	a.sendPlayer("next", 0)
+	if a.player.video != nil || a.player.session == nil {
+		t.Fatalf("crossing MV -> Audio did not swap sessions: video=%v session=%v", a.player.video, a.player.session)
+	}
+	audioState := p.State.Peek()
+	if audioState.ID != "404" || audioState.Index != 3 || audioState.SelectionID <= mvState.SelectionID {
+		t.Fatalf("MV -> Audio initial status rejected or SelectionID regressed: got %+v (mv sel=%d)", audioState, mvState.SelectionID)
+	}
+	if info, ok := mygo.NowPlaying.Info(); !ok || info.Title != "Song 404" {
+		t.Fatalf("NowPlaying after MV -> Audio = ok:%v title:%q, want Song 404", ok, info.Title)
+	}
+
+	// Fresh audio session emits SelectionID=0 initially; handleMixedAudioStatus maps it
+	// onto the monotonic baseSelection so heartbeats are accepted.
+	baseSel := audioState.SelectionID
+	var advanced bool
+	a.handleMixedAudioStatus(mq, a.player.session, 3, 5, baseSel, &advanced, listening.Status{
+		SelectionID: 0,
+		ID:          "404",
+		Index:       0,
+		Playing:     true,
+		Position:    22 * time.Second,
+		Duration:    3 * time.Minute,
+		Volume:      0.65,
+	})
+	if got := p.State.Peek(); got.ID != "404" || got.Index != 3 || !got.Playing || got.Position != 22*time.Second || got.SelectionID != baseSel {
+		t.Fatalf("MV -> Audio heartbeat with engine SelectionID=0 rejected: %+v (want sel=%d)", got, baseSel)
+	}
+	if snap := p.Snapshot(0.65); snap.Index != 3 || snap.Tracks[snap.Index].ID != "404" || snap.PositionMS != 22_000 {
+		t.Fatalf("persisted Audio snapshot after MV -> Audio = %+v", snap)
+	}
+
+	// In-run jump after MV -> Audio advances SelectionID again and rejects stale engine SelectionID=0 ticks.
+	a.sendPlayer("next", 0)
+	cmd2 := <-a.player.session.commands
+	if cmd2.Action != "playAt" || cmd2.Value != 1 || cmd2.SelectionID <= baseSel {
+		t.Fatalf("post-MV in-run next cmd = %+v, want playAt 1 with sel > %d", cmd2, baseSel)
+	}
+	// Stale pre-jump tick (SelectionID=0 -> mapped to baseSel < cmd2.SelectionID) must not revert UI to Song 404.
+	a.handleMixedAudioStatus(mq, a.player.session, 3, 5, baseSel, &advanced, listening.Status{
+		SelectionID: 0,
+		ID:          "404",
+		Index:       0,
+		Playing:     true,
+		Position:    23 * time.Second,
+		Duration:    3 * time.Minute,
+	})
+	if got := p.State.Peek(); got.ID != "505" || got.Index != 4 || got.SelectionID != cmd2.SelectionID {
+		t.Fatalf("stale pre-jump audio tick overwrote Song 505: %+v", got)
+	}
+	// Acknowledged tick with cmd2.SelectionID must be accepted.
+	a.handleMixedAudioStatus(mq, a.player.session, 3, 5, baseSel, &advanced, listening.Status{
+		SelectionID: cmd2.SelectionID,
+		ID:          "505",
+		Index:       1,
+		Playing:     true,
+		Position:    5 * time.Second,
+		Duration:    3 * time.Minute,
+	})
+	if got := p.State.Peek(); got.ID != "505" || got.Index != 4 || !got.Playing || got.Position != 5*time.Second {
+		t.Fatalf("acknowledged post-jump audio tick rejected: %+v", got)
+	}
+}

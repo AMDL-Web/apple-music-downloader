@@ -494,7 +494,7 @@ func (p *Playback) Update(st listening.Status) {
 	}
 	// A queued tick can carry a one-shot order or inspection result, but
 	// must not paint an earlier selection over a second, faster click.
-	if st.SelectionID == p.State.Peek().SelectionID {
+	if st.SelectionID >= p.State.Peek().SelectionID {
 		p.applyStatus(st)
 	}
 }

@@ -568,7 +568,7 @@ func (a *App) commitAudioStatus(s *session, st listening.Status) {
 		}
 		p.SwitchingStream.Set("")
 	}
-	if a.player.off != nil && st.SelectionID == before.SelectionID {
+	if a.player.off != nil && st.SelectionID >= before.SelectionID {
 		a.updateMedia(before, st)
 	}
 	discrete := remembered ||
