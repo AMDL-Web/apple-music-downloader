@@ -45,70 +45,65 @@ func (p *Playback) togglePane(next playerPane) {
 			next = closedPane
 		}
 	}
+	p.selectPane(next)
+}
+
+func (p *Playback) selectPane(next playerPane) {
 	if next != spatialPane {
+		p.paneChosen.Set(true)
 		p.lastDeckPane = next
 	}
+	p.setPane(next)
+}
+
+func (p *Playback) setPane(next playerPane) {
 	p.pane.Set(next)
 	if p.OnPaneChange != nil {
 		p.OnPaneChange(paneName(next))
 	}
 }
 
+// Before the first explicit pane selection, portrait opens on the cover
+// while desktop keeps its default split. Thereafter both follow pane.
+func (p *Playback) portraitActivePane() playerPane {
+	pane := p.pane.Get()
+	if pane == lyricsPane && !p.paneChosen.Get() {
+		return closedPane
+	}
+	return pane
+}
+
 func (p *Playback) togglePortraitPane(next playerPane) {
-	if p.portraitPane == nil {
-		p.togglePane(next)
-		return
+	if ui.Untrack(p.portraitActivePane) == next {
+		next = closedPane
 	}
-	if p.portraitPane.Peek() == next {
-		p.portraitPane.Set(closedPane)
-		if next == spatialPane {
-			restore := p.lastDeckPane
-			if restore == spatialPane {
-				restore = lyricsPane
-			}
-			p.pane.Set(restore)
-		}
-		if p.OnPaneChange != nil {
-			p.OnPaneChange(paneName(closedPane))
-		}
-		return
-	}
-	if next != spatialPane {
-		p.lastDeckPane = next
-	}
-	p.portraitPane.Set(next)
-	p.pane.Set(next)
-	if p.OnPaneChange != nil {
-		p.OnPaneChange(paneName(next))
-	}
+	p.selectPane(next)
 }
 
 func (a *App) exitSpatialPane() {
 	p := a.Player
-	if p == nil {
-		return
-	}
-	if p.portraitPane != nil && p.portraitPane.Peek() == spatialPane {
-		p.portraitPane.Set(closedPane)
-	}
-	if p.pane.Peek() != spatialPane {
+	if p == nil || p.pane.Peek() != spatialPane {
 		return
 	}
 	next := p.lastDeckPane
 	if next == spatialPane {
 		next = lyricsPane
 	}
-	p.pane.Set(next)
-	if p.OnPaneChange != nil {
-		p.OnPaneChange(paneName(next))
-	}
+	// An automatic exit must not convert the default portrait cover
+	// into an explicit lyrics selection.
+	p.setPane(next)
 }
+
+func narrowPlayer(sz ui.Size) bool { return sz.Width < 700 || sz.Height < 500 }
 
 // The one-DIP stroke counts towards the three-DIP inset on every edge.
 const (
-	deckButton         = 32
-	deckCapsule        = deckButton + 6
-	portraitDeckButton = 42
+	deckBottom           = 60
+	spatialRibbonHeight  = 46
+	portraitSpatialInset = 64
+	deckButton           = 32
+	deckCapsule          = deckButton + 6
+	portraitDeckButton   = 42
 )
 
 func glassRow() ui.Element {
@@ -215,25 +210,13 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		}, func() {
 			// Paint behind the controls, using the cover's layout from this frame.
 			light := ui.Box().Key("player-light")
-			var artwork func() ui.Rect
-			var back, mute, volume, extra, spatialBtn, lyrics, queue ui.Element
+			var desktopArtwork, portraitArtwork func() ui.Rect
+			desktopReady, portraitReady := ui.NewSignal(false), ui.NewSignal(false)
+			var back, mute, volume, extra, spatialBtn, lyrics, queue, seek ui.Element
 			detail, optionsOpen := ui.NewSignal(a.Settings.LyricDetail), ui.NewSignal(false)
-			narrow := func() bool {
-				sz := c.Size().Get()
-				return sz.Width < 700 || (sz.Width >= 700 && sz.Height < 500)
-			}
-			portraitActivePane := func() playerPane {
-				if p.portraitPane == nil {
-					return closedPane
-				}
-				return p.portraitPane.Get()
-			}
-			isSpatial := func() bool {
-				if narrow() {
-					return portraitActivePane() == spatialPane
-				}
-				return p.pane.Get() == spatialPane
-			}
+			narrow := func() bool { return narrowPlayer(c.Size().Get()) }
+			portraitActivePane := p.portraitActivePane
+			isSpatial := func() bool { return p.pane.Get() == spatialPane }
 			// Remember the last non-spatial pane so entering, leaving, or auto-exiting
 			// Spatial Stage restores the user's previous view without sliding the cover
 			// sideways mid-dissolve.
@@ -312,7 +295,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			spatialReveal := a.deckReveal(isSpatial, 440*time.Millisecond, ui.Linear)
 			split := a.deckReveal(lastDeckSplit.Get, 440*time.Millisecond, ui.CubicBezier(.32, 0, .28, 1))
 
-			const bottom = 60
+			const bottom = deckBottom
 			margin := func() float32 { w := c.Size().Get().Width; return max(w*.086, (w-1460)/2) }
 			width := func() float32 {
 				sz := c.Size().Get()
@@ -436,13 +419,9 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			}
 			deckLayer.Children(func() {
 				ui.Column().Style(s.Position(s.Absolute), s.Left(left), s.Top(0), s.Bottom(0), s.Width(width), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					// Only hide the sidebar mini-cover (p.present) while this deck
-					// cover actually participates in visual transitions (not hidden
-					// behind spatialPane), preventing an empty slot + single-frame
-					// pop when collapsing directly from Spatial Stage.
-					artwork = a.deckCover(cover, travel, func() bool { return deckOpacity() > 0 && !isSpatial() })
+					desktopArtwork = a.deckCover(cover, travel, desktopReady)
 					el := ui.Column().Style(s.Width(cover), s.MarginTop(func() float32 { return min(32, width()*.07) }))
-					deckPart(el, travel, .78, 26).Children(func() { a.playingDeck(width) })
+					deckPart(el, travel, .78, 26).Children(func() { seek = a.playingDeck(width) })
 				})
 				// Both panes share the same track. Sliding it must not re-wrap
 				// lyrics or rebuild the list on the cover's first moving frame.
@@ -458,6 +437,18 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			// A portrait/narrow player is a single pane. Keep the desktop layer
 			// mounted for the collapse flight, while giving Lyrics and Queue the
 			// entire usable width instead of a squeezed right-hand column.
+			// Unmounting the portrait controls drops the modal's focus. Return
+			// to their desktop counterparts, defaulting to the timeline.
+			focusTarget := &seek
+			remember := func(peer *ui.Element) func(bool) {
+				return func(focused bool) {
+					if focused {
+						focusTarget = peer
+					} else if ui.Untrack(narrow) && focusTarget == peer {
+						focusTarget = &seek
+					}
+				}
+			}
 			portraitDock := func() {
 				dock := ui.Row().Style(s.Width(s.Fill), s.Height(56), s.Align(s.Center), s.NoShrink(true))
 				deckPart(dock, travel, .60, 10).Children(func() {
@@ -467,10 +458,10 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 						ui.Show(func() bool { return portraitActivePane() == lyricsPane }, func() { a.lyricOptions(detail, optionsOpen) })
 					})
 					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-						portraitDeckTool("portrait-lyrics", locales.PlayerLyrics(), icWords, func() bool { return portraitActivePane() == lyricsPane }, func() { p.togglePortraitPane(lyricsPane) })
-						portraitDeckTool("portrait-queue", locales.PlayerQueue(), icQueue, func() bool { return portraitActivePane() == queuePane }, func() { p.togglePortraitPane(queuePane) })
+						portraitDeckTool("portrait-lyrics", locales.PlayerLyrics(), icWords, func() bool { return portraitActivePane() == lyricsPane }, func() { p.togglePortraitPane(lyricsPane) }).OnFocus(remember(&lyrics))
+						portraitDeckTool("portrait-queue", locales.PlayerQueue(), icQueue, func() bool { return portraitActivePane() == queuePane }, func() { p.togglePortraitPane(queuePane) }).OnFocus(remember(&queue))
 						ui.Show(spatialBtnVisible.Get, func() {
-							portraitDeckTool("portrait-spatial", locales.PlayerSpatial(), icSpatial, func() bool { return portraitActivePane() == spatialPane }, func() { p.togglePortraitPane(spatialPane) })
+							portraitDeckTool("portrait-spatial", locales.PlayerSpatial(), icSpatial, func() bool { return portraitActivePane() == spatialPane }, func() { p.togglePortraitPane(spatialPane) }).OnFocus(remember(&spatialBtn))
 						})
 					})
 					ui.Box().Style(s.Width(44), s.NoShrink(true))
@@ -561,9 +552,15 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 							sa := a.effectiveSafeArea()
 							return max(160, sz.Width-sa.Left-sa.Right-48)
 						}
+						// Short landscape windows cannot stack the artwork, controls
+						// and dock without putting the volume row below the window.
+						sideBySide := func() bool { return c.Size().Get().Height < 500 && availW() >= 520 }
 						coverSize := func() float32 {
 							sz := c.Size().Get()
 							sa := a.effectiveSafeArea()
+							if sideBySide() {
+								return max(1, min(sz.Height-sa.Top-sa.Bottom-132, (availW()-18)/2, availW()-298))
+							}
 							// Reserve vertical room for top bar (44), dock (56),
 							// gaps/padding (48), and playingDeck (~232) so artwork
 							// fills the full deck width on standard phones (0px flush)
@@ -574,9 +571,11 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 						deckWidth := func() float32 {
 							return max(min(availW(), 280), coverSize())
 						}
-						ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(18)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(18),
+							s.When(sideBySide, s.Direction(s.Horizontal))).Children(func() {
 							ui.Box().Style(s.ZIndex(2)).Children(func() {
-								artwork = a.deckCover(coverSize, travel, func() bool { return true })
+								portraitArtwork = a.deckCover(coverSize, travel, portraitReady)
+								ui.OnCleanup(func() { portraitArtwork = nil })
 							})
 							deckCol := ui.Column().Style(s.Width(deckWidth), s.MinWidth(0), s.Align(s.Start))
 							deckPart(deckCol, travel, .82, 20).Children(func() { a.playingDeck(deckWidth) })
@@ -680,13 +679,38 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			head.Style(fade)
 			foot.Style(fade)
 
-			a.playerBackdrop(light, travel, split, deckOpacity, artwork)
+			ui.Watch(narrow, func(now, was bool) {
+				if was && !now && p.expanded.Peek() {
+					focusTarget.AutoFocus(ui.FocusOptions{PreventScroll: true})
+					focusTarget = &seek
+				}
+			})
+
+			// Only the visible layout may hide the mini cover during collapse.
+			ui.Watch(func() bool {
+				if travel.Get() <= 0 || isSpatial() {
+					return false
+				}
+				if narrow() {
+					return portraitActivePane() == closedPane && portraitReady.Get()
+				}
+				return deckOpacity() > 0 && desktopReady.Get()
+			}, func(shown, _ bool) { p.present.Set(shown) })
+			a.playerBackdrop(light, travel, split, deckOpacity, func() ui.Rect {
+				if !narrow() {
+					return desktopArtwork()
+				}
+				if portraitActivePane() != closedPane || portraitArtwork == nil {
+					return ui.Rect{}
+				}
+				return portraitArtwork()
+			})
 			a.qualityCodecDragGhost()
 		})
 	})
 }
 
-func (a *App) playingDeck(width func() float32) {
+func (a *App) playingDeck(width func() float32) ui.Element {
 	p := a.Player
 	titleSize := func() float32 { return max(18, min(28, width()*.057)) }
 	artistSize := func() float32 { return max(14, min(20, width()*.041)) }
@@ -696,8 +720,9 @@ func (a *App) playingDeck(width func() float32) {
 	title := func() string { return p.Current().Title }
 	ui.Text(title).Style(line(titleSize), s.FontWeight(700), s.TextColor(deckWhite))
 	a.playerCredits(line(artistSize))
+	var seek ui.Element
 	var elapsed, remaining func() string
-	ui.Row().Style(s.Width(s.Fill), s.MarginTop(12)).Children(func() { _, elapsed, remaining = p.playerSlider(fullTimeline) })
+	ui.Row().Style(s.Width(s.Fill), s.MarginTop(12)).Children(func() { seek, elapsed, remaining = p.playerSlider(fullTimeline) })
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Height(18)).Children(func() {
 		clock := s.Of(s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true), s.TextColor(deckMuted))
 		monoFn(elapsed, 12).Style(clock)
@@ -706,14 +731,14 @@ func (a *App) playingDeck(width func() float32) {
 	})
 	ui.Box().Style(s.MarginTop(12), s.Width(s.Fill)).Children(func() { p.transport(true, 0) })
 	ui.Show(func() bool {
-		sz := ui.Current().Size().Get()
-		return sz.Width < 700 || (sz.Width >= 700 && sz.Height < 500)
+		return narrowPlayer(ui.Current().Size().Get())
 	}, func() {
 		ui.Row().Style(s.Width(s.Fill), s.MarginTop(6), s.Height(40), s.Align(s.Center)).Children(func() {
 			p.volumeRow(true)
 		})
 	})
 	a.deckSlowNotice()
+	return seek
 }
 
 // deckSlowNotice anchors a frameless, single-line buffering hint below the

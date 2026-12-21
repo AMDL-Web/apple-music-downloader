@@ -56,6 +56,7 @@ func (a *App) linkCards(width func() float32) {
 }
 
 type linkCoverKey struct {
+	phone    bool
 	ready    bool
 	openable bool
 	video    bool
@@ -150,7 +151,7 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 		}
 	})
 
-	renderPill := func() {
+	renderPill := func(inButton bool) {
 		ui.DynamicOn(pillKeyMemo.Get, func(pk linkPillKey) {
 			switch pk.kind {
 			case linkPillNotConnected:
@@ -162,7 +163,7 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 			case linkPillFailed:
 				pill(pillBad, icCross, locales.LinkNotFound())
 			case linkPillRunning:
-				if pk.openable {
+				if pk.openable && !inButton {
 					ui.ButtonBase().Key("open-running").Style(style.Radius(radiusInner), style.Cursor(style.CursorPointer)).
 						Label(locales.TileInQueueOpenLabel()).OnClick(openLink).Children(func() {
 						pill(pillRun, icClock, locales.LinkAlreadyRunning())
@@ -171,7 +172,7 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 					pill(pillWarn, icWarn, locales.LinkAlreadyRunning())
 				}
 			case linkPillHeld:
-				if pk.openable {
+				if pk.openable && !inButton {
 					btn := ui.ButtonBase().Key("open-held").Style(
 						style.Radius(radiusInner), style.Cursor(style.CursorPointer),
 					).Label(func() string {
@@ -212,7 +213,18 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 		style.Radius(radiusTile), style.Align(style.Center),
 		style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
-		renderBody := func(ck linkCoverKey) {
+		facts := func() string {
+			meta := textMemo.Get()[1]
+			if id := heldVideo.Get(); id != "" {
+				_ = a.sig.revOmni.Get()
+				_ = a.sig.revRecords.Get()
+				if l := findLive(); l != nil {
+					return videoFacts(meta, a.savedVideoText(id, a.Store.ResourceFor(l.Lookup)))
+				}
+			}
+			return meta
+		}
+		renderCover := func(ck linkCoverKey) {
 			if ck.ready {
 				drawCover := func() {
 					widgets.ShowCover(func() widgets.Cover {
@@ -264,6 +276,8 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 					ui.Icon(ic).Style(style.FontSize(20), style.TextColor(adaptiveInk.Faint))
 				})
 			}
+		}
+		renderText := func(inButton bool) {
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					ui.Text(func() string {
@@ -273,54 +287,55 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 						explicitBadge()
 					})
 				})
-				ui.Text(func() string {
-					meta := textMemo.Get()[1]
-					if id := heldVideo.Get(); id != "" {
-						_ = a.sig.revOmni.Get()
-						_ = a.sig.revRecords.Get()
-						if l := findLive(); l != nil {
-							return videoFacts(meta, a.savedVideoText(id, a.Store.ResourceFor(l.Lookup)))
-						}
-					}
-					return meta
-				}).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Faint), style.Ellipsis("…"), style.SingleLine(true))
+				ui.Text(facts).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Faint), style.Ellipsis("…"), style.SingleLine(true))
 				ui.Show(func() bool { return refusedMemo.Get() != "" }, func() {
 					ui.Text(refusedMemo.Get).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.Ellipsis("…"), style.SingleLine(true))
 				})
 				// On phone place the status pill beneath the facts line so long
 				// localized statuses never crush the title down to zero width.
 				ui.Show(a.isPhone, func() {
-					ui.Row().Style(style.Padding(2, 0, 0, 0), style.MaxWidth(style.Percent(100))).Children(renderPill)
+					ui.Row().Style(style.Padding(2, 0, 0, 0), style.MaxWidth(style.Percent(100))).Children(func() { renderPill(inButton) })
 				})
 			})
 		}
 
-		ui.DynamicOn(coverKeyMemo.Get, func(ck linkCoverKey) {
-			if ck.ready && ck.openable {
-				lbl := func() string {
-					return locales.LinkOpen(textMemo.Get()[0])
-				}
-				btn := ui.ButtonBase().Key("open-cover").Style(
-					style.Grow(1), style.Shrink(1), style.MinWidth(0),
-					style.Gap(10), style.Align(style.Center), style.Justify(style.Start),
-					style.Radius(radiusControl), style.Cursor(style.CursorPointer),
-					style.Pressed(style.Opacity(0.75)),
-				).Label(lbl).Tooltip(lbl).OnClick(func() {
-					if l := findLive(); l != nil {
-						if open := a.linkOpenAction(l); open != nil {
-							open()
-						}
-					}
-				})
-				btn.Children(func() { renderBody(ck) })
+		ui.DynamicOn(func() linkCoverKey {
+			ck := coverKeyMemo.Get()
+			ck.phone = a.isPhone()
+			return ck
+		}, func(ck linkCoverKey) {
+			if !ck.ready || !ck.openable {
+				renderCover(ck)
+				renderText(false)
 				return
 			}
-			ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(10), style.Align(style.Center)).Children(func() {
-				renderBody(ck)
-			})
+			lbl := func() string { return locales.LinkOpen(textMemo.Get()[0]) }
+			btn := ui.ButtonBase().Key("open-cover").Label(lbl).Tooltip(lbl).OnClick(openLink).
+				Style(style.Radius(radiusControl), style.Cursor(style.CursorPointer))
+			if !ck.phone {
+				// Keep the desktop cover as the sole open target, so assistive
+				// technology can read the title, facts and refusal independently.
+				btn.Style(style.NoShrink(true)).Children(func() { renderCover(ck) })
+				renderText(false)
+				return
+			}
+			btn.Description(func() string {
+				status := locales.LinkReady()
+				switch pillKeyMemo.Get().kind {
+				case linkPillRunning:
+					status = locales.LinkAlreadyRunning()
+				case linkPillHeld:
+					status = locales.LinkInYourLibrary()
+				case linkPillRefused:
+					status = locales.LinkRefused() + " · " + refusedMemo.Get()
+				}
+				return facts() + " · " + status
+			}).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(10),
+				style.Align(style.Center), style.Justify(style.Start), style.Pressed(style.Opacity(0.75)),
+			).Children(func() { renderCover(ck); renderText(true) })
 		})
 
-		ui.Show(func() bool { return !a.isPhone() }, renderPill)
+		ui.Show(func() bool { return !a.isPhone() }, func() { renderPill(false) })
 
 		ui.ButtonBase().Key("remove").Style(
 			style.Dynamic(func() style.Attr {
@@ -656,7 +671,7 @@ func (a *App) dock(width func() float32) {
 						}
 					})
 				})
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+				ui.Column().Style(style.When(a.isPhone, style.Grow(1)), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 					ui.Text(func() string {
 						_ = a.sig.revOmni.Get()
 						_ = a.sig.revJobStatus.Get()
@@ -680,6 +695,7 @@ func (a *App) dock(width func() float32) {
 						}).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
 					})
 				})
+				ui.Show(func() bool { return !a.isPhone() }, func() { ui.Spacer() })
 				buttonText := func() string {
 					_ = a.sig.revOmni.Get()
 					_ = a.sig.revJobStatus.Get()

@@ -149,7 +149,24 @@ func (s *artistSlideState) clearKeepingSignal() {
 	*s = artistSlideState{gen: gen, slide: slide}
 }
 
-type artistCurKey int
+type artistCurKey struct {
+	gen   int
+	group string
+}
+
+// During a request Include already names the destination, but the old
+// shelf stays visible until its replacement arrives. The default shelf
+// can also contain only videos, so prefer actual hits when available.
+func artistGridGroup(ar *store.ArtistPages) string {
+	video := ar.Include == domain.ArtistIncludeMusicVideos
+	if len(ar.Albums.Items) > 0 {
+		video = ar.Albums.Items[0].Type == "music-video"
+	}
+	if video {
+		return "music-videos"
+	}
+	return "album"
+}
 
 func (a *App) beginSearchRegionSlide(dir int) {
 	c := a.uiCtx()
@@ -1669,8 +1686,13 @@ func (a *App) artistView(width func() float32) {
 			ui.Box().Key("artist-shelf-stage").Style(
 				style.Width(func() style.Length { return style.Px(width()) }),
 			).Children(func() {
-				ui.DynamicOn(artistGen.Get, func(gen int) {
-					gridWrap := ui.Column().Key(artistCurKey(gen)).Style(
+				ui.DynamicOn(func() artistCurKey {
+					_ = a.sig.revSearch.Get()
+					_ = a.sig.revArtist.Get()
+					_ = a.sig.revSearchUI.Get()
+					return artistCurKey{gen: artistGen.Get(), group: artistGridGroup(currentArtist())}
+				}, func(key artistCurKey) {
+					gridWrap := ui.Column().Key(key).Style(
 						style.Gap(14),
 						style.Width(func() style.Length { return style.Px(width()) }),
 						ui.LiveOpacity(func() float32 {
@@ -1695,11 +1717,7 @@ func (a *App) artistView(width func() float32) {
 						}),
 					)
 					gridWrap.Children(func() {
-						arSnap := ui.Untrack(currentArtist)
-						gridGroup := "album"
-						if arSnap.Include == domain.ArtistIncludeMusicVideos {
-							gridGroup = "music-videos"
-						}
+						gridGroup := key.group
 						a.tileGrid(gridGroup, func() []client.SearchHit {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
@@ -1958,7 +1976,7 @@ func (a *App) searchSections() []searchSection {
 		if len(items) == 0 {
 			return nil
 		}
-		return []searchSection{{items: items, cols: tileColumns(w)}}
+		return []searchSection{{items: items, cols: groupColumns(artistGridGroup(&q.Artist), w)}}
 	}
 	if q.Result == nil {
 		return nil

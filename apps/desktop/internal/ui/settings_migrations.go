@@ -85,7 +85,7 @@ func (a *App) migrationSettingsRow(toolID string) {
 					return locales.UpgradeFaststartCompareNewCaption()
 				}
 				return a.toolSubText(toolID)
-			}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(!wrap), style.Ellipsis("…"), style.LineHeight(1.4))
+			}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(!wrap), style.Ellipsis("…"), style.When(wrap, style.LineHeight(1.4)))
 		})
 	}
 	renderStat := func() {

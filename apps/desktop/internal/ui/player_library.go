@@ -17,16 +17,15 @@ import (
 // Library buttons start playback, never control the current session. Only
 // keyboard focus should keep them visible once the pointer leaves on desktop;
 // touch screens keep them subtly visible so playback stays discoverable.
-func libraryPlayButton(label string, touch bool) ui.Element {
-	if touch {
-		return ui.ButtonBase().Key("library-play").Label(label).Style(
-			s.Position(s.Absolute), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-			s.Opacity(0.88),
-		)
-	}
+func (a *App) libraryPlayButton(label string) ui.Element {
 	return ui.ButtonBase().Key("library-play").Label(label).Style(
 		s.Position(s.Absolute), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)),
+		s.Dynamic(func() s.Attr {
+			if a.isTouch() {
+				return s.Opacity(.88)
+			}
+			return s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)))
+		}),
 		ui.Animate(&ui.Transition{Animation: ctxSlowed(ui.Current(), ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}), Opacity: true}),
 	)
 }
@@ -41,7 +40,7 @@ func (a *App) appleSongPlay(item func() domain.AppleLibraryItem) {
 			ArtistName: it.ArtistName, AlbumName: it.AlbumName, ArtworkURL: it.ArtworkURL, DurationMS: it.DurationMS,
 		}
 		ui.Show(func() bool { return a.canPlaySong(h) }, func() {
-			libraryPlayButton(locales.PlayerPlay(), a.isTouch()).Description(h.Name).OnClick(func() { a.playSong(h, a.appleLibraryAccount()) }).
+			a.libraryPlayButton(locales.PlayerPlay()).Description(h.Name).OnClick(func() { a.playSong(h, a.appleLibraryAccount()) }).
 				Style(s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Radius(radiusInner),
 					s.Background(s.RGBA(0, 0, 0, .35))).Children(func() {
 				ui.Icon(icPlayerPlay).Style(s.FontSize(17), s.TextColor(deckWhite))
@@ -69,7 +68,7 @@ func (a *App) appleTilePlay(kind string, item func() domain.AppleLibraryItem) {
 		if kind == "music-videos" {
 			label = locales.PlayerPlay()
 		}
-		b := libraryPlayButton(label, a.isTouch()).Description(func() string {
+		b := a.libraryPlayButton(label).Description(func() string {
 			name, _ := appleTileMeta(kind, item())
 			return name
 		}).

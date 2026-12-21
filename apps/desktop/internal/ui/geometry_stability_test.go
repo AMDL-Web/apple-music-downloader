@@ -455,30 +455,35 @@ func TestConcentricCapsuleInsets(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
-	t.Run("segmented control keeps equal 4-sided visual insets", func(t *testing.T) {
-		sel := ui.NewSignal(0)
-		var track ui.Element
-		var segs []ui.Element
-		tt := stillTester(func() {
-			ui.Row().Children(func() {
-				track, segs = buildSegments(
-					"guard-seg",
-					sel,
-					[]func() string{
-						func() string { return "Albums" },
-						func() string { return "Songs" },
-						func() string { return "Playlists" },
-					},
-					nil, nil, nil, segmentSlide,
-				)
-			})
-		}, 480, 100)
-		tt.Frame()
-		outer, first, last := track.LayoutBounds(), segs[0].LayoutBounds(), segs[len(segs)-1].LayoutBounds()
-		tt.Close()
+	for _, tc := range []struct{ width, outer, inner float32 }{{480, 38, 32}, {1280, 30, 24}} {
+		t.Run(fmt.Sprintf("segmented at %g DIP", tc.width), func(t *testing.T) {
+			sel := ui.NewSignal(0)
+			var track ui.Element
+			var segs []ui.Element
+			tt := stillTester(func() {
+				ui.Row().Children(func() {
+					track, segs = buildSegments(
+						"guard-seg",
+						sel,
+						[]func() string{
+							func() string { return "Albums" },
+							func() string { return "Songs" },
+							func() string { return "Playlists" },
+						},
+						nil, nil, nil, segmentSlide,
+					)
+				})
+			}, tc.width, 100)
+			tt.Frame()
+			outer, first, last := track.LayoutBounds(), segs[0].LayoutBounds(), segs[len(segs)-1].LayoutBounds()
+			tt.Close()
 
-		assertConcentricCapsuleInsets(t, "segmented", outer, first, last)
-	})
+			if outer.H != tc.outer || first.H != tc.inner || last.H != tc.inner {
+				t.Fatalf("wrong height at %g: %v %v %v", tc.width, outer, first, last)
+			}
+			assertConcentricCapsuleInsets(t, "segmented", outer, first, last)
+		})
+	}
 
 	t.Run("glassRow keeps equal 4-sided visual insets including 1px border", func(t *testing.T) {
 		var row, first, last ui.Element

@@ -234,8 +234,16 @@ func ruleFieldTitle(text string) {
 	)
 }
 
-func ruleSection(title string, build func()) {
-	ui.Row().Style(style.Gap(8), style.MinHeight(40), style.Wrap(true), style.Align(style.Center), style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line), style.Padding(8, 0, 0, 0)).Children(func() {
+func (a *App) ruleSection(title string, build func()) {
+	ui.Row().Style(
+		style.Gap(8), style.Align(style.Center), style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line), style.Padding(8, 0, 0, 0),
+		style.Dynamic(func() style.Attr {
+			if a.isDesktop() {
+				return style.Height(40)
+			}
+			return style.Of(style.MinHeight(40), style.Wrap(true))
+		}),
+	).Children(func() {
 		ui.Text(title).Style(style.FontSize(13), style.FontWeight(650), style.Grow(1))
 		build()
 	})
@@ -243,7 +251,7 @@ func ruleSection(title string, build func()) {
 
 func (a *App) ruleConditions(d *ruleSheet) {
 	d.ensureState()
-	ruleSection(locales.RuleConditions(), func() {
+	a.ruleSection(locales.RuleConditions(), func() {
 		if len(d.conditions) == 0 {
 			metaText(locales.RuleAlways(), 12)
 		}
@@ -394,7 +402,7 @@ func ruleIcon(key, title string, ic *ui.SVG, disabled bool, fn func()) {
 
 func (a *App) ruleActions(d *ruleSheet) {
 	d.ensureState()
-	ruleSection(locales.RuleActions(), func() {
+	a.ruleSection(locales.RuleActions(), func() {
 		button(buttonPlain, locales.RuleAddAction(), icPlus).Key("rule-add-action").PopoverMenuButton(func(m *ui.Menu) {
 			tagsOnly := slices.ContainsFunc(d.conditions, func(c outputrule.Condition) bool { return !outputrule.IsOutputField(c.Field) })
 			track := slices.ContainsFunc(d.conditions, func(c outputrule.Condition) bool { return slices.Contains(outputrule.TrackFields, c.Field) })

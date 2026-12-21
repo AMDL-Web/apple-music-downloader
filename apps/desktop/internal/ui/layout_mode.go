@@ -271,7 +271,15 @@ func (a *App) pageBottomInset() float32 {
 func (a *App) overlayBottomInset() float32 {
 	base := a.effectiveSafeArea().Bottom
 	if a.playerExpanded() {
-		return base + 68
+		if a.Player.pane.Get() == spatialPane && !a.Player.Current().IsVideo {
+			if narrowPlayer(a.uiCtx().Size().Get()) {
+				base += portraitSpatialInset
+			}
+			if a.isSpatialEC3Active() {
+				base += spatialRibbonHeight
+			}
+		}
+		return base + deckBottom + 8
 	}
 	if a.mobileTabBarShown() {
 		base += mobileTabBarBottom + mobileTabBarHeight

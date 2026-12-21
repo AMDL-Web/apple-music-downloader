@@ -274,7 +274,7 @@ func (a *App) videoPosterPlayButton(id string, hero bool, play func()) {
 			ui.Animate(deckTouch),
 		)
 		if !hero {
-			b.Style(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(current, s.Opacity(1)))
+			b.Style(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(a.isTouch, s.Opacity(1)), s.When(current, s.Opacity(1)))
 		}
 		b.Children(func() {
 			ui.Icon(func() *ui.SVG {

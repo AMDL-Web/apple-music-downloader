@@ -563,10 +563,7 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 				if mk.total <= 1 {
 					return
 				}
-				moveSize := float32(26)
-				if a.isTouch() {
-					moveSize = 32
-				}
+				moveSize := func() float32 { return pick[float32](a.isTouch(), 32, 26) }
 				moveBtn := func(key, aria string, glyph *ui.SVG, disabled bool, delta int) {
 					b := ui.ButtonBase().Key(key).Label(aria).Disabled(disabled).Style(
 						style.Width(moveSize), style.Height(moveSize), style.Radius(radiusControl),
@@ -969,7 +966,12 @@ func (a *App) ruleDialog() {
 			return d.picking
 		}
 		ui.Column().Style(style.NoShrink(true), style.Gap(8)).Children(func() {
-			ui.Row().Style(style.MinHeight(28), style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Dynamic(func() style.Attr {
+				if a.isDesktop() {
+					return style.Height(28)
+				}
+				return style.MinHeight(28)
+			})).Children(func() {
 				ui.Show(func() bool {
 					return !isPicking() && d.editing == ""
 				}, func() {
@@ -1047,7 +1049,7 @@ func (a *App) ruleDialog() {
 		})
 
 		ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Wrap(true), style.Align(style.Center), style.BorderColor(adaptiveInk.Line), style.Dynamic(func() style.Attr {
-			if !wide() {
+			if a.isPhone() {
 				return style.Of(style.BorderWidth(1, 0, 0, 0), style.Padding(10, 0, 0, 0))
 			}
 			return style.Padding(2, 0, 0, 0)
@@ -1259,7 +1261,9 @@ func (a *App) ruleLivePreview(d *ruleSheet, split bool, validate func() *ruleVal
 	if split {
 		pane.Style(style.Padding(6, 0, 0, 18), style.BorderWidth(0, 0, 0, 1), style.Width(388))
 	} else {
-		pane.Style(style.Padding(10, 0, 0, 0), style.BorderWidth(1, 0, 0, 0), style.Height(156))
+		pane.Style(style.Padding(10, 0, 0, 0), style.BorderWidth(1, 0, 0, 0), style.Dynamic(func() style.Attr {
+			return style.Height(pick[float32](a.isDesktop(), 138, 156))
+		}))
 	}
 	pane.Children(func() {
 		ui.Row().Style(style.Gap(12), style.MinHeight(28), style.Align(style.Center)).Children(func() {
