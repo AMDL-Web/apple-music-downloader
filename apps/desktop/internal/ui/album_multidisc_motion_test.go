@@ -288,14 +288,23 @@ func TestAlbumMultiDiscCachedOpenStartsSettled(t *testing.T) {
 	a.Store.Search.Album.Album = al
 	a.Sync()
 
-	for range 3 {
+	var firstY float32
+	for frame := range 3 {
 		tt.Frame()
-	}
-	if p := a.discReveal.progress(a.PageMotion); p != 1 {
-		t.Fatalf("cached multi-disc open triggered discReveal: progress=%.3f, want 1", p)
-	}
-	if !a.discReveal.at.IsZero() {
-		t.Fatalf("cached multi-disc open started discReveal frame loop")
+		disc, hasDisc := tt.Find("DISC 1")
+		track, hasTrack := tt.Find(al.Tracks[0].Name)
+		if a.Screen != ScreenAlbum || a.Store.Search.Album.ID != al.ID || !hasDisc || !hasTrack ||
+			disc.H <= 0 || track.H <= 0 || track.Y < disc.Y+disc.H {
+			t.Fatalf("frame %d: cached album %q missing disc or track: screen=%v disc=%v track=%v", frame, al.ID, a.Screen, disc, track)
+		}
+		if frame == 0 {
+			firstY = track.Y
+		} else if abs32(track.Y-firstY) > 0.5 {
+			t.Fatalf("frame %d: cached first track shifted from %.1f to %.1f", frame, firstY, track.Y)
+		}
+		if p := a.discReveal.progress(a.PageMotion); p != 1 || !a.discReveal.at.IsZero() {
+			t.Fatalf("frame %d: cached open started discReveal: progress=%.3f start=%v", frame, p, a.discReveal.at)
+		}
 	}
 }
 

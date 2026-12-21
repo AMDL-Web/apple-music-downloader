@@ -142,6 +142,7 @@ func TestCodecDragPreservesGrabShowsGhostAndLandsWithoutJump(t *testing.T) {
 	a.PageMotion = true
 	a.GoSettings("quality")
 	tt := ui.NewTester(a.View, 1000, 750)
+	defer tt.Close()
 	run(func() bool { return a.Store.Config.Values != nil })
 	a.Store.SetConfig(priorityKey, []string{"alac"})
 	a.Sync()
@@ -179,24 +180,27 @@ func TestCodecDragPreservesGrabShowsGhostAndLandsWithoutJump(t *testing.T) {
 	for range 10 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	img := testImage(t, tt)
-	ghostLeft := int(x1 - a.set.order.grabX)
-	ghostTop := int(y1 - a.set.order.grabY)
-	// Sample inside the lifted ghost's text region (where ALAC has slid down to
-	// slot 2 and the stationary ec3 row is invisible): there must be bright text
-	// pixels from the floating ghost rather than uniform translucent slot fill.
-	var bright int
-	for y := ghostTop + 8; y < ghostTop+int(orderRow)-8; y++ {
-		for x := ghostLeft + 30; x < ghostLeft+160; x++ {
-			c := img.RGBAAt(x, y)
-			if c.R > 160 && c.G > 160 && c.B > 160 {
-				bright++
+	t.Run("pixels", func(t *testing.T) {
+		img := testImage(t, tt)
+		ghostLeft := int(x1 - a.set.order.grabX)
+		ghostTop := int(y1 - a.set.order.grabY)
+		// Sample inside the lifted ghost's text region (where ALAC has slid down to
+		// slot 2 and the stationary ec3 row is invisible): there must be bright text
+		// pixels from the floating ghost rather than uniform translucent slot fill.
+		var bright int
+		for y := ghostTop + 8; y < ghostTop+int(orderRow)-8; y++ {
+			for x := ghostLeft + 30; x < ghostLeft+160; x++ {
+				c := img.RGBAAt(x, y)
+				if c.R > 160 && c.G > 160 && c.B > 160 {
+					bright++
+				}
 			}
 		}
-	}
-	if bright < 20 {
-		t.Errorf("floating drag ghost appears invisible under pointer (bright text pixels=%d)", bright)
-	}
+		if bright < 20 {
+			t.Errorf("floating drag ghost appears invisible under pointer (bright text pixels=%d)", bright)
+		}
+
+	})
 
 	// Release over ALAC: landing offset must reflect the 12px horizontal shift,
 	// not a massive teleport from a clobbered grabX.
@@ -214,8 +218,11 @@ func TestCodecDragPreservesGrabShowsGhostAndLandsWithoutJump(t *testing.T) {
 
 	// Drag Dolby Atmos down to unused and press Escape: it must not double-offset
 	// past the cursor or shoot horizontally off-screen.
-	rAtmos2, _ := tt.Find("Dolby Atmos (E-AC-3)")
-	rAc3, _ := tt.Find("Dolby Digital (AC-3)")
+	rAtmos2, ok := tt.Find("Dolby Atmos (E-AC-3)")
+	rAc3, ac3OK := tt.Find("Dolby Digital (AC-3)")
+	if !ok || !ac3OK || !slices.Equal(priority(a), []string{"ec3", "alac"}) {
+		t.Fatalf("drop did not move Atmos ahead of ALAC: order=%v, Atmos=%v, AC-3=%v", priority(a), rAtmos2, rAc3)
+	}
 	sx0, sy0 := rAtmos2.X+rAtmos2.W*0.7, rAtmos2.Y+rAtmos2.H/2
 	sx1, sy1 := rAc3.X+rAc3.W*0.7, rAc3.Y+rAc3.H/2
 	tt.Press(ui.Point{X: sx0, Y: sy0}, 0)
@@ -227,9 +234,15 @@ func TestCodecDragPreservesGrabShowsGhostAndLandsWithoutJump(t *testing.T) {
 	for range 12 {
 		tt.Advance(16 * time.Millisecond)
 	}
+	if a.set.order.item != "ec3" {
+		t.Fatalf("expected an active Atmos drag before Escape, got %q", a.set.order.item)
+	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	rAfterEsc, _ := tt.Find("Dolby Atmos (E-AC-3)")
+	rAfterEsc, ok := tt.Find("Dolby Atmos (E-AC-3)")
+	if !ok || a.set.order.item != "" {
+		t.Fatalf("Escape did not restore the dragged row: found=%v, active=%q", ok, a.set.order.item)
+	}
 	tt.Release(ui.Point{X: sx1, Y: sy1})
 	if math.Abs(float64(rAfterEsc.X-rAtmos2.X)) > 5 {
 		t.Errorf("after Escape, row X = %.1f jumped away from %.1f", rAfterEsc.X, rAtmos2.X)
@@ -243,7 +256,10 @@ func TestCodecDragPreservesGrabShowsGhostAndLandsWithoutJump(t *testing.T) {
 
 	// Drag outside the box to the left and release: changes nothing and tracks
 	// the real outside release point (negative land.X).
-	rAtmos3, _ := tt.Find("Dolby Atmos (E-AC-3)")
+	rAtmos3, ok := tt.Find("Dolby Atmos (E-AC-3)")
+	if !ok || math.Abs(float64(rAtmos3.Y-rAtmos2.Y)) > 2 || !slices.Equal(priority(a), []string{"ec3", "alac"}) {
+		t.Fatalf("after Escape, got order=%v and row %v, want Atmos back at %v", priority(a), rAtmos3, rAtmos2)
+	}
 	ox0, oy0 := rAtmos3.X+rAtmos3.W*0.5, rAtmos3.Y+rAtmos3.H/2
 	tt.Press(ui.Point{X: ox0, Y: oy0}, 0)
 	tt.MoveTo(ui.Point{X: ox0, Y: oy0 + 16})

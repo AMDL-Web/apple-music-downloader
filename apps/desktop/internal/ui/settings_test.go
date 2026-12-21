@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image"
+	"net/http"
 	"runtime"
 	"slices"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/shell"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/api"
 	"amdl/internal/client"
@@ -201,13 +203,30 @@ func TestRefusedChangeStaysInItsField(t *testing.T) {
 func TestTemporaryFolderAppliesWithoutAsking(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	_, tt := filesApp(t)
+	a, run := demoApp(t)
+	a.GoSettings("files")
+	tt := stillTester(a.View, 1280, 1600)
+	defer tt.Close()
+	run(func() bool { return a.Store.Config.Values != nil })
+	settleTester(tt)
+	const key = "download.temp_dir"
+	if a.Store.Config.Value(key) == "/amdl" {
+		t.Fatal("temporary folder already set to /amdl")
+	}
 	clickFieldOf(t, tt, "Temporary folder")
+	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type("/amdl")
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	if tt.HasText("Change the downloads folder?") || tt.HasText("Apply…") {
 		t.Errorf("the temporary folder asked first: %q", tt.Texts())
+	}
+	if got := a.Store.Config.Value(key); got != "/amdl" || !a.Store.Config.Saving[key] {
+		t.Fatalf("Enter did not submit temporary folder: value=%v saving=%v", got, a.Store.Config.Saving[key])
+	}
+	run(func() bool { return !a.Store.Config.Saving[key] })
+	if got := a.Store.Config.Value(key); got != "/amdl" {
+		t.Fatalf("temporary folder after save = %v, want /amdl", got)
 	}
 }
 
@@ -707,11 +726,7 @@ func TestSelectPopupFocusedCheckedOptionKeepsReadableContrast(t *testing.T) {
 func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	a, _ := newTestApp(remoteSettings())
-	a.GoSettings("account")
-	a.Store.Server.Read = time.Now()
-	a.Store.Server.Accounts = []client.Account{}
-	a.Store.Server.Wrapper = &client.WrapperStatus{
+	wrapper := &client.WrapperStatus{
 		Ready:          true,
 		LoggedIn:       true,
 		LoginSupported: false,
@@ -727,10 +742,26 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 			CompactKey:  true,
 		},
 	}
-	a.Store.Config.Values = map[string]any{
+	a, until := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/wrapper/status": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, wrapper)
+		},
+		"GET /api/v1/accounts": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, map[string]any{"accounts": []client.Account{}})
+		},
+	})
+	if _, err := a.Store.Client().Call(t.Context(), http.MethodPut, "/api/v1/config", nil, map[string]any{
 		"catalog": map[string]any{"default_storefront": "cn", "language": ""},
 		"wrapper": map[string]any{"enabled": true, "address": "https://wrapper.example.com", "token": "tok_9xK2pL7vQ4mR8nT3"},
+	}); err != nil {
+		t.Fatal(err)
 	}
+	a.Store.WatchConfig()
+	a.Store.WatchServer()
+	until(func() bool {
+		return a.Store.Config.Values != nil && a.Store.Server.Wrapper != nil && a.Store.Conn.Phase == client.Live
+	})
+	a.GoSettings("account")
 	tt := ui.NewTester(a.View, 1280, 1400)
 	defer tt.Close()
 	tt.Frame()
@@ -774,15 +805,25 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 	if !ok {
 		t.Fatalf("wrapper address label not found")
 	}
-	if err := tt.Click(locales.FieldWrapperEnabledLabel()); err != nil {
-		t.Fatalf("click wrapper.enabled toggle: %v", err)
+	toggleEnabled := func(want bool) {
+		t.Helper()
+		const key = "wrapper.enabled"
+		if a.Store.Config.Value(key) != !want {
+			t.Fatalf("before toggle: enabled=%v, want %v", a.Store.Config.Value(key), !want)
+		}
+		if err := tt.Click(locales.FieldWrapperEnabledLabel()); err != nil {
+			t.Fatal(err)
+		}
+		if !a.Store.Config.Saving[key] {
+			t.Fatal("wrapper switch did not start saving")
+		}
+		until(func() bool { return !a.Store.Config.Saving[key] })
+		if got := a.Store.Config.Value(key); got != want || a.Store.Config.Failed[key] != "" {
+			t.Fatalf("saved wrapper.enabled=%v, want %v (error %q)", got, want, a.Store.Config.Failed[key])
+		}
+		tt.Frame()
 	}
-	a.Store.Config.Values["wrapper"].(map[string]any)["enabled"] = false
-	a.Store.Server.Wrapper.Remote.Active = false
-	a.Store.Server.Wrapper.Remote.Ready = false
-	a.Store.Server.Wrapper.Remote.Regions = nil
-	a.Sync()
-	tt.Frame()
+	toggleEnabled(false)
 	if !tt.HasText(locales.RemoteWrapperPaused()) || !tt.HasText(locales.RemoteWrapperPausedDetail()) {
 		t.Fatalf("paused remote wrapper status missing: %q", tt.Texts())
 	}
@@ -793,9 +834,7 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 	if tt.HasText(locales.FieldWrapperAddressLabel()) || tt.HasText(locales.FieldRemoteWrapperTokenLabel()) {
 		t.Fatal("paused connection still shows its fields")
 	}
-	a.Store.Config.Values["wrapper"].(map[string]any)["enabled"] = true
-	a.Sync()
-	tt.Frame()
+	toggleEnabled(true)
 	if after, ok := tt.Find(locales.FieldWrapperAddressLabel()); !ok || after != beforeAddr {
 		t.Fatalf("wrapper address not restored: %v -> %v", beforeAddr, after)
 	}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -339,50 +340,80 @@ func TestVisualInvariantsExtremeCoversAndProportionalMetrics(t *testing.T) {
 			if !ok {
 				t.Fatalf("artist missing")
 			}
-			img := testImage(t, tt)
-			cornerBg := img.RGBAAt(int(artistRect.X), max(0, int(artistRect.Y)-3))
-			inkPx := regionDistinctPixels(img, artistRect, cornerBg, 60)
-			if inkPx < 25 {
-				t.Errorf("%s: rendered artist ink pixels=%d (< 25) against backdrop %+v", tc.name, inkPx, cornerBg)
-			}
+			t.Run("artist-pixels", func(t *testing.T) {
+				img := testImage(t, tt)
+				bg := img.RGBAAt(int(artistRect.X), max(0, int(artistRect.Y)-3))
+				if n := regionDistinctPixels(img, artistRect, bg, 60); n < 25 {
+					t.Errorf("artist ink pixels=%d (< 25) against backdrop %+v", n, bg)
+				}
+			})
 
-			// Live theme flip Dark <-> Light on the extreme cover must keep Made == 0.
 			before := tt.Stats()
 			nextDark := tc.theme != "dark"
+			if a.uiCtx().Theme().Dark == nextDark {
+				t.Fatal("initial theme was not applied")
+			}
 			if nextDark {
 				a.Theme = "dark"
 			} else {
 				a.Theme = "light"
 			}
 			a.Sync()
-			tt.SetDark(nextDark)
-			tt.Frame()
-			tt.Frame()
-			d := statsDelta(before, tt.Stats())
-			if d.Made != 0 {
-				t.Errorf("%s: live theme switch rebuilt %d elements (want 0)", tc.name, d.Made)
+			tt.SetDark(nextDark) // SetDark itself presents the first frame.
+			if a.uiCtx().Theme().Dark != nextDark {
+				t.Fatal("appearance did not switch")
 			}
-			img2 := testImage(t, tt)
-			cornerBg2 := img2.RGBAAt(int(artistRect.X), max(0, int(artistRect.Y)-3))
-			if inkPx2 := regionDistinctPixels(img2, artistRect, cornerBg2, 60); inkPx2 < 25 {
-				t.Errorf("%s: post-switch artist ink pixels=%d (< 25)", tc.name, inkPx2)
-			}
-			// Also sample the right half of the hero title immediately on the
-			// first frame after theme flip (where the glow wash fades to ground)
-			// to catch slow color-crossfade dark-on-dark / light-on-light flashes.
-			if titleRect, ok := tt.Find(longTitle); ok {
-				rightHalf := ui.Rect{
-					X: titleRect.X + titleRect.W*0.5,
-					Y: titleRect.Y,
-					W: titleRect.W * 0.5,
-					H: titleRect.H,
-				}
-				rightBg := img2.RGBAAt(min(img2.Bounds().Max.X-1, int(titleRect.X+titleRect.W)-2), max(0, int(titleRect.Y)-3))
-				if titlePx := regionDistinctPixels(img2, rightHalf, rightBg, 90); titlePx < 40 {
-					t.Errorf("%s: post-switch hero title right-half ink pixels=%d (< 40) against %+v (heroColorsLive failed to snap on theme switch)",
-						tc.name, titlePx, rightBg)
+			// A wrapped title contains line breaks in the layout tree.
+			// Look up that exact label, then sample it before advancing time.
+			var titleRect ui.Rect
+			for _, label := range tt.Texts() {
+				if strings.Join(strings.Fields(label), " ") == longTitle {
+					titleRect, _ = tt.Find(label)
+					break
 				}
 			}
+			if titleRect.W <= 0 || titleRect.H <= 0 {
+				t.Fatalf("missing title %q after theme switch: %q", longTitle, tt.Texts())
+			}
+			assertWithinWindow(t, titleRect, longTitle, tc.winW, tc.winH)
+			t.Run("title-pixels", func(t *testing.T) {
+				img := testImage(t, tt)
+				right := titleRect
+				right.W *= .5
+				right.X += right.W
+				// The backdrop is a gradient. Compare ink to the background just
+				// above the same column, in the direction of the new theme.
+				ink := 0
+				for x := int(right.X); x < int(right.X+right.W); x++ {
+					bg := img.RGBAAt(x, max(0, int(right.Y)-3))
+					ground := style.RGB(bg.R, bg.G, bg.B)
+					for y := int(right.Y); y < int(right.Y+right.H); y++ {
+						px := img.RGBAAt(x, y)
+						fg := style.RGB(px.R, px.G, px.B)
+						if (srgbLuminance(fg) > srgbLuminance(ground)) == nextDark && wcagContrast(fg, ground) >= 4.5 {
+							ink++
+						}
+					}
+				}
+				if ink < 40 {
+					t.Errorf("first frame after theme switch: right half of title has %d legible pixels (< 40) at 4.5:1 contrast", ink)
+				}
+			})
+			tt.Frame()
+			tt.Frame()
+			if d := statsDelta(before, tt.Stats()); d.Made != 0 {
+				t.Errorf("live theme switch rebuilt %d elements (want 0)", d.Made)
+			}
+			if r, ok := tt.Find(longArtist); !ok || r != artistRect {
+				t.Fatalf("artist moved or missing on theme switch: %v -> %v", artistRect, r)
+			}
+			t.Run("switched-artist-pixels", func(t *testing.T) {
+				img := testImage(t, tt)
+				bg := img.RGBAAt(int(artistRect.X), max(0, int(artistRect.Y)-3))
+				if n := regionDistinctPixels(img, artistRect, bg, 60); n < 25 {
+					t.Errorf("post-switch artist ink pixels=%d (< 25)", n)
+				}
+			})
 			assertZeroDiagnostics(t, tt, tc.name)
 		})
 	}

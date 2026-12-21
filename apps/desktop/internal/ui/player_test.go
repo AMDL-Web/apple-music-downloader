@@ -152,43 +152,47 @@ func TestMiniPlayerQueuePopover(t *testing.T) {
 	}
 	// At the end of the queue only the top edge has more tracks beyond it.
 	first, last := find("36"), find("40")
-	plain := testImage(t, tt)
+	panel := image.Rect(0, 0, sidebarWidth, 560)
+	plain := captureForPixelCheck(t, tt, panel)
 	a.EdgeFades = true
 	a.Sync()
 	tt.Frame()
-	faded := testImage(t, tt)
-	// Allow rounding when the shader composites the otherwise opaque bottom row.
-	if top, bottom := rectMeanAbsDiff(plain, faded, first), rectMeanAbsDiff(plain, faded, last); top < 2 || bottom > 1 {
-		t.Fatalf("queue should fade only the edge with more tracks: top %.2f, bottom %.2f", top, bottom)
-	}
-	// The left inset is clear of the row and of the player's seek rail.
-	x := int(next.X) - 3
-	if panel, card := faded.At(x, int(next.Center().Y)), faded.At(x, int(seek.Center().Y)); panel != card {
-		t.Errorf("mini queue and player surfaces differ: %v vs %v", panel, card)
-	}
-	// Only the playing row should stand out, even after the tooltip delay.
+	faded := captureForPixelCheck(t, tt, panel)
+	current := find(q[37].Title)
 	tt.MoveTo(next.Center())
 	tt.Advance(time.Second)
-	hover := testImage(t, tt)
-	if regionDiffPixels(faded, hover, next) != 0 || regionDiffPixels(faded, hover, find(q[37].Title)) != 0 {
-		t.Error("hovering a queue row changed its ink or covered the current song")
-	}
+	hover := captureForPixelCheck(t, tt, panel)
 	click(next)
 	if sent.Action != "playAt" || sent.Value != 38 {
 		t.Fatalf("jump to repeated song: %v", sent)
 	}
 	p.Update(listening.Status{ID: "11", Index: 38, Playing: true, Volume: .6})
 	tt.Frame()
-	// A track change should recolor the text, not paint the row behind it.
-	changed := testImage(t, tt)
-	if regionDiffPixels(hover, changed, find("39")) == 0 {
-		t.Error("the new current song number did not change color")
-	}
-	x, y := int(next.X)+3, int(next.Center().Y)
-	if hover.At(x, y) != changed.At(x, y) {
-		t.Error("the current song gained a separate background")
-	}
-	click(find("39"))
+	changed := captureForPixelCheck(t, tt, panel)
+	number := find("39")
+	t.Run("pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		// Allow rounding when the shader composites the opaque bottom row.
+		if top, bottom := rectMeanAbsDiff(t, plain, faded, first), rectMeanAbsDiff(t, plain, faded, last); top < 2 || bottom > 1 {
+			t.Errorf("queue should fade only the edge with more tracks: top %.2f, bottom %.2f", top, bottom)
+		}
+		// The left inset is clear of the row and of the player's seek rail.
+		x := int(next.X) - 3
+		if bg, card := faded.At(x, int(next.Center().Y)), faded.At(x, int(seek.Center().Y)); bg != card {
+			t.Errorf("mini queue and player surfaces differ: %v vs %v", bg, card)
+		}
+		if regionDiffPixels(t, faded, hover, next) != 0 || regionDiffPixels(t, faded, hover, current) != 0 {
+			t.Error("hovering a queue row changed its ink or covered the current song")
+		}
+		if regionDiffPixels(t, hover, changed, number) == 0 {
+			t.Error("the new current song number did not change color")
+		}
+		x, y := int(next.X)+3, int(next.Center().Y)
+		if hover.At(x, y) != changed.At(x, y) {
+			t.Error("the current song gained a separate background")
+		}
+	})
+	click(number)
 	if sent.Action != "pause" {
 		t.Fatalf("current row: %v", sent)
 	}
@@ -313,10 +317,10 @@ func TestPlaybackStopFadesInPlaceAboveConnection(t *testing.T) {
 	during := testImage(t, tt)
 	tt.Advance(revealOutDuration)
 	after := testImage(t, tt)
-	if n := regionDiffPixels(before, during, server); n != 0 {
+	if n := regionDiffPixels(t, before, during, server); n != 0 {
 		t.Errorf("player exit changed %d pixels on the connection card", n)
 	}
-	if regionDiffPixels(before, during, player) == 0 || regionDiffPixels(during, after, player) == 0 {
+	if regionDiffPixels(t, before, during, player) == 0 || regionDiffPixels(t, during, after, player) == 0 {
 		t.Error("expected a partial fade at the original player position")
 	}
 }
@@ -835,33 +839,44 @@ func checkNextAtQueueEnd(t *testing.T, large bool) {
 	if !ok {
 		t.Fatal("missing Next at the end of the queue")
 	}
-	dim := testImage(t, tt)
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerNext()); !ok || !btn.Disabled {
+		t.Fatalf("Next should start disabled at end of queue: %+v", btn)
+	}
+	dim := captureFrameForPixelCheck(t, tt)
 	tt.ClickAt(next.Center())
 	p.Update(listening.Status{ID: "1", Repeat: 2})
 	tt.Advance(time.Second)
-	lit := testImage(t, tt)
-	// The two triangles must dim as one shape, including where their tips meet.
-	r := image.Rect(int(2*next.X), int(2*next.Y), int(2*(next.X+next.W)), int(2*(next.Y+next.H)))
-	interior := int(dim.RGBAAt(r.Min.X+r.Dx()/4, r.Min.Y+r.Dy()/2).R)
-	for _, left := range []int{r.Min.X, r.Min.X + r.Dx()/2} {
-		var on, off int
-		for y := r.Min.Y; y < r.Max.Y; y++ {
-			for x := left; x < left+r.Dx()/2; x++ {
-				l, d := lit.RGBAAt(x, y).R, dim.RGBAAt(x, y).R
-				if int(d) > interior+2 {
-					t.Fatalf("Next has a bright seam at (%d,%d): %d vs interior %d", x, y, d, interior)
+	if got, ok := tt.Find(locales.PlayerNext()); !ok || got != next {
+		t.Fatalf("Next moved after enabling repeat: %v -> %v", next, got)
+	}
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerNext()); !ok || btn.Disabled {
+		t.Fatalf("Next should be enabled for repeat: %+v", btn)
+	}
+	t.Run("arrows-pixels", func(t *testing.T) {
+		lit := testImage(t, tt)
+		// The two triangles must dim as one shape, including where their tips meet.
+		r := image.Rect(int(2*next.X), int(2*next.Y), int(2*(next.X+next.W)), int(2*(next.Y+next.H)))
+		interior := int(dim.RGBAAt(r.Min.X+r.Dx()/4, r.Min.Y+r.Dy()/2).R)
+		for _, left := range []int{r.Min.X, r.Min.X + r.Dx()/2} {
+			var on, off int
+			for y := r.Min.Y; y < r.Max.Y; y++ {
+				for x := left; x < left+r.Dx()/2; x++ {
+					l, d := lit.RGBAAt(x, y).R, dim.RGBAAt(x, y).R
+					if int(d) > interior+2 {
+						t.Fatalf("Next has a bright seam at (%d,%d): %d vs interior %d", x, y, d, interior)
+					}
+					if l == 0 && d > 5 || l > 200 && d == 0 {
+						t.Fatalf("Next changed shape at (%d,%d): enabled=%d disabled=%d", x, y, l, d)
+					}
+					on += int(l)
+					off += int(d)
 				}
-				if l == 0 && d > 5 || l > 200 && d == 0 {
-					t.Fatalf("Next changed shape at (%d,%d): enabled=%d disabled=%d", x, y, l, d)
-				}
-				on += int(l)
-				off += int(d)
+			}
+			if on == 0 || off*4 < on || off*2 > on {
+				t.Fatalf("Next arrow at x=%d missing or incorrectly dimmed: enabled=%d disabled=%d", left, on, off)
 			}
 		}
-		if on == 0 || off*4 < on || off*2 > on {
-			t.Fatalf("Next arrow at x=%d missing or incorrectly dimmed: enabled=%d disabled=%d", left, on, off)
-		}
-	}
+	})
 }
 
 func TestTransportAnimatesGlyphsInsideFixedTargets(t *testing.T) {
@@ -882,59 +897,74 @@ func TestTransportAnimatesGlyphsInsideFixedTargets(t *testing.T) {
 	find := func(label string) ui.Rect {
 		t.Helper()
 		r, ok := tt.Find(label)
-		if !ok {
+		if !ok || r.W <= 0 || r.H <= 0 {
 			t.Fatalf("missing %q", label)
 		}
 		return r
 	}
 	next, toggle := find(locales.PlayerNext()), find(locales.PlayerPause())
-	rest := testImage(t, tt)
+	rest := captureFrameForPixelCheck(t, tt)
 	tt.MoveTo(next.Center())
 	tt.Advance(200 * time.Millisecond)
-	hover := testImage(t, tt)
-	top := ui.Rect{X: next.X, Y: next.Y, W: next.W, H: 6}
-	if regionDiffPixels(rest, hover, next) == 0 || regionDiffPixels(rest, hover, top) != 0 || find(locales.PlayerNext()) != next {
-		t.Error("hover should enlarge the glyph without painting a backdrop or resizing the target")
+	hover := captureFrameForPixelCheck(t, tt)
+	if find(locales.PlayerNext()) != next {
+		t.Error("hover moved the Next target")
 	}
 	tt.ClickAt(next.Center())
 	tt.Advance(70 * time.Millisecond)
-	if regionDiffPixels(hover, testImage(t, tt), next) == 0 || find(locales.PlayerNext()) != next {
-		t.Error("Next should animate inside its original target")
+	skipping := captureFrameForPixelCheck(t, tt)
+	if find(locales.PlayerNext()) != next {
+		t.Error("Next moved during the skip")
 	}
 	tt.ClickAt(next.Center())
 	tt.Advance(400 * time.Millisecond)
-	if regionDiffPixels(hover, testImage(t, tt), next) != 0 {
-		t.Error("repeated skips did not restore both arrows")
-	}
+	skipped := captureFrameForPixelCheck(t, tt)
 	tt.MoveTo(toggle.Center())
 	tt.Advance(200 * time.Millisecond)
-	hoverPause := testImage(t, tt)
-	if regionDiffPixels(rest, hoverPause, toggle) == 0 || regionDiffPixels(rest, hoverPause, next) != 0 {
-		t.Error("hover did not follow the pointer from Next to Pause")
-	}
+	hoverPause := captureFrameForPixelCheck(t, tt)
 	tt.ClickAt(toggle.Center())
 	tt.Advance(55 * time.Millisecond)
-	middle := testImage(t, tt)
+	middle := captureFrameForPixelCheck(t, tt)
 	if find(locales.PlayerPlay()) != toggle {
 		t.Error("pause changed the hit target")
 	}
 	tt.Advance(400 * time.Millisecond)
-	if regionDiffPixels(middle, hoverPause, toggle) == 0 || regionDiffPixels(middle, testImage(t, tt), toggle) == 0 {
-		t.Error("pause jumped between static icons")
-	}
+	paused := captureFrameForPixelCheck(t, tt)
 	tt.ClickAt(toggle.Center())
 	tt.Advance(400 * time.Millisecond)
-	if regionDiffPixels(hoverPause, testImage(t, tt), toggle) != 0 {
-		t.Error("resume did not restore the hovered pause glyph")
-	}
+	resumed := captureFrameForPixelCheck(t, tt)
 	tt.MoveTo(ui.Point{X: 1, Y: 79})
 	tt.Advance(200 * time.Millisecond)
-	if !slices.Equal(commands, []string{"next", "next", "pause", "resume"}) || regionDiffPixels(rest, testImage(t, tt), toggle) != 0 {
+	if !slices.Equal(commands, []string{"next", "next", "pause", "resume"}) || find(locales.PlayerPause()) != toggle {
 		t.Errorf("transport did not return to its playing state: %v", commands)
 	}
+	t.Run("transport-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		top := ui.Rect{X: next.X, Y: next.Y, W: next.W, H: 6}
+		if regionDiffPixels(t, rest, hover, next) == 0 || regionDiffPixels(t, rest, hover, top) != 0 {
+			t.Error("hover should enlarge the glyph without painting a backdrop")
+		}
+		if regionDiffPixels(t, hover, skipping, next) == 0 {
+			t.Error("Next should animate inside its original target")
+		}
+		if regionDiffPixels(t, hover, skipped, next) != 0 {
+			t.Error("repeated skips did not restore both arrows")
+		}
+		if regionDiffPixels(t, rest, hoverPause, toggle) == 0 || regionDiffPixels(t, rest, hoverPause, next) != 0 {
+			t.Error("hover did not follow the pointer from Next to Pause")
+		}
+		if regionDiffPixels(t, middle, hoverPause, toggle) == 0 || regionDiffPixels(t, middle, paused, toggle) == 0 {
+			t.Error("pause jumped between static icons")
+		}
+		if regionDiffPixels(t, hoverPause, resumed, toggle) != 0 || regionDiffPixels(t, rest, testImage(t, tt), toggle) != 0 {
+			t.Error("resume did not restore the hovered and resting pause glyphs")
+		}
+	})
 
 	shuffle, repeat := find(locales.PlayerShuffle()), find(locales.PlayerRepeat())
+	var modes []listening.Command
 	p.Send = func(cmd string, value float64) {
+		modes = append(modes, listening.Command{Action: cmd, Value: value})
 		st := p.State.Peek()
 		switch cmd {
 		case "shuffle":
@@ -950,19 +980,34 @@ func TestTransportAnimatesGlyphsInsideFixedTargets(t *testing.T) {
 		t.Helper()
 		tt.MoveTo(r.Center())
 		tt.Advance(250 * time.Millisecond)
-		before := testImage(t, tt)
+		before := captureFrameForPixelCheck(t, tt)
 		tt.ClickAt(r.Center())
 		tt.Advance(100 * time.Millisecond)
-		mid := testImage(t, tt)
+		mid := captureFrameForPixelCheck(t, tt)
 		tt.Advance(300 * time.Millisecond)
-		if find(label) != r || regionDiffPixels(before, mid, r) == 0 || regionDiffPixels(mid, testImage(t, tt), r) == 0 {
-			t.Errorf("%s didn't animate inside its original target", label)
+		if find(label) != r {
+			t.Errorf("%s moved its hit target", label)
 		}
+		t.Run("mode-pixels", func(t *testing.T) {
+			skipHeadlessPixelProbe(t)
+			if regionDiffPixels(t, before, mid, r) == 0 || regionDiffPixels(t, mid, testImage(t, tt), r) == 0 {
+				t.Errorf("%s didn't animate inside its original target", label)
+			}
+		})
 	}
 	check(shuffle, locales.PlayerShuffle())
 	check(repeat, locales.PlayerRepeat())
 	check(repeat, locales.PlayerRepeatOne())
 	check(repeat, locales.PlayerRepeat())
+	want := []listening.Command{
+		{Action: "shuffle", Value: 1},
+		{Action: "repeat", Value: 2},
+		{Action: "repeat", Value: 1},
+		{Action: "repeat", Value: 0},
+	}
+	if !slices.Equal(modes, want) {
+		t.Fatalf("mode commands = %+v, want %+v", modes, want)
+	}
 }
 
 func TestMiniPlayerHoverOnlyMovesGlyphs(t *testing.T) {
@@ -998,7 +1043,7 @@ func TestMiniPlayerHoverOnlyMovesGlyphs(t *testing.T) {
 		tt.Advance(45 * time.Millisecond)
 		mid := testImage(t, tt)
 		edge := ui.Rect{X: r.X + 6, Y: r.Y + 2, W: r.W - 12, H: 1}
-		if regionDiffPixels(before, mid, r) == 0 || regionDiffPixels(before, mid, edge) != 0 {
+		if regionDiffPixels(t, before, mid, r) == 0 || regionDiffPixels(t, before, mid, edge) != 0 {
 			t.Errorf("%s hover should animate the glyph without a backdrop", name)
 		}
 	}
@@ -1316,11 +1361,12 @@ func TestPlaybackCoverLeavesMiniWithoutFlashingAtDestination(t *testing.T) {
 	tt := ui.NewTester(a.View, 1120, 720)
 	defer tt.Close()
 	tt.Advance(time.Second)
-	before := testImage(t, tt)
+	area := image.Rect(164, 180, 344, 340)
+	before := captureForPixelCheck(t, tt, area)
 	if err := tt.Click(locales.PlayerNow()); err != nil {
 		t.Fatal(err)
 	}
-	start := testImage(t, tt)
+	start := captureForPixelCheck(t, tt, area)
 	if !p.expanded.Peek() {
 		t.Fatal("missing presentation")
 	}
@@ -1335,15 +1381,18 @@ func TestPlaybackCoverLeavesMiniWithoutFlashingAtDestination(t *testing.T) {
 	if p.present.Peek() {
 		t.Fatal("mini player never returned")
 	}
-	for y := 180; y < 340; y += 10 {
-		for x := 164; x < 344; x += 10 {
-			// The first frame can already have a few levels of ambient
-			// light. A full-size placeholder raises blue by over 20.
-			if int(start.RGBAAt(x, y).B)-int(before.RGBAAt(x, y).B) > 8 {
-				t.Fatalf("the cover reached the top on the click frame at %d,%d", x, y)
+	t.Run("cover-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		for y := area.Min.Y; y < area.Max.Y; y += 10 {
+			for x := area.Min.X; x < area.Max.X; x += 10 {
+				// The first frame can already have a few levels of ambient
+				// light. A full-size placeholder raises blue by over 20.
+				if int(start.RGBAAt(x, y).B)-int(before.RGBAAt(x, y).B) > 8 {
+					t.Fatalf("the cover reached the top on the click frame at %d,%d", x, y)
+				}
 			}
 		}
-	}
+	})
 }
 
 func TestPlaybackPaneFadesWithTheReturningCover(t *testing.T) {
@@ -1377,7 +1426,7 @@ func TestPlaybackPaneFadesWithTheReturningCover(t *testing.T) {
 	// The two panes differ while open. Once the cover has returned
 	// halfway to the sidebar the underlying page must be equally clear.
 	middle := ui.Rect{X: 600, Y: 280, W: 460, H: 160}
-	if regionDiffPixels(words, queue, middle) == 0 || regionDiffPixels(leavingWords, leavingQueue, middle) != 0 {
+	if regionDiffPixels(t, words, queue, middle) == 0 || regionDiffPixels(t, leavingWords, leavingQueue, middle) != 0 {
 		t.Fatal("lyrics and queue should both have faded out by mid-collapse")
 	}
 }
@@ -1709,6 +1758,9 @@ func TestTitleBarPlayerStaysCenteredAcrossAlbumTransitions(t *testing.T) {
 		t.Fatal("missing second album row in queue")
 	}
 	tt.ClickAt(row2.Center())
+	if a.Screen != ScreenAlbum || a.Store.DetailID != job2.ID {
+		t.Fatalf("second album did not open: screen=%v job=%q", a.Screen, a.Store.DetailID)
+	}
 	for step := range 36 {
 		tt.Advance(16 * time.Millisecond)
 		got, ok := tt.Find(locales.PlayerNow())
@@ -1800,10 +1852,16 @@ func TestTitleBarSidebarToggleKeepsBackClearAndPlayerLevel(t *testing.T) {
 	tt.SetTitleBar(bar)
 	tt.Advance(400 * time.Millisecond)
 
-	closedBack, ok := tt.Find("Hoshimachi Suisei")
-	if !ok {
-		t.Fatal("missing Back button")
+	// The album artist repeats the Back label in the body of the page.
+	back := func() ui.Rect {
+		t.Helper()
+		b, ok := tt.AccessByRole(ui.RoleButton, "Hoshimachi Suisei")
+		if !ok || b.Offscreen || b.Bounds.W <= 0 || b.Bounds.H <= 0 || b.Bounds.Y < 0 || b.Bounds.Y+b.Bounds.H > bar.Height {
+			t.Fatalf("missing title-bar Back button: %v", b.Bounds)
+		}
+		return b.Bounds
 	}
+	closedBack := back()
 	closedPlayer, ok := tt.Find(locales.PlayerNow())
 	if !ok {
 		t.Fatal("missing title player")
@@ -1812,7 +1870,15 @@ func TestTitleBarSidebarToggleKeepsBackClearAndPlayerLevel(t *testing.T) {
 	if closedBack.X < minClearX-0.5 {
 		t.Fatalf("closed Back button too close to sidebar toggle: X=%.1f < %.1f", closedBack.X, minClearX)
 	}
-	baseImg := cloneRGBAForTest(testImage(t, tt))
+	strip := image.Rectangle{
+		Min: image.Pt(int(closedPlayer.X), int(closedPlayer.Y+closedPlayer.H+2)),
+		Max: image.Pt(int(closedPlayer.X+closedPlayer.W), int(bar.Height)),
+	}
+	if strip.Empty() {
+		t.Fatalf("no strip below title player: %v", closedPlayer)
+	}
+	baseImg := captureForPixelCheck(t, tt, strip)
+	var opening [20]*image.RGBA
 
 	// Open sidebar: Back must never jump left onto the sidebar toggle, must move
 	// monotonically right, and exiting player-title must never drop below its Y band.
@@ -1820,12 +1886,9 @@ func TestTitleBarSidebarToggleKeepsBackClearAndPlayerLevel(t *testing.T) {
 		t.Fatalf("open sidebar: %v", err)
 	}
 	prevX := closedBack.X
-	for step := range 20 {
+	for step := range opening {
 		tt.Advance(16 * time.Millisecond)
-		b, ok := tt.Find("Hoshimachi Suisei")
-		if !ok {
-			t.Fatalf("step %d: missing Back button during sidebar open", step)
-		}
+		b := back()
 		if b.X < minClearX-0.5 {
 			t.Fatalf("open step %d: Back collided with sidebar toggle: X=%.1f < %.1f", step, b.X, minClearX)
 		}
@@ -1833,38 +1896,32 @@ func TestTitleBarSidebarToggleKeepsBackClearAndPlayerLevel(t *testing.T) {
 			t.Fatalf("open step %d: Back jumped left from %.1f to %.1f", step, prevX, b.X)
 		}
 		prevX = b.X
-		// If the exiting player-title drops downward (previously +19px to Y=26..64),
-		// its cover/text would paint into Y=47..51 beneath closedPlayer.
-		curImg := testImage(t, tt)
-		diff := func(a, b uint8) int {
-			if a > b {
-				return int(a - b)
-			}
-			return int(b - a)
-		}
-		for y := int(closedPlayer.Y + closedPlayer.H + 2); y <= 51; y++ {
-			for x := int(closedPlayer.X); x < int(closedPlayer.X+closedPlayer.W); x += 4 {
-				c0, c1 := baseImg.RGBAAt(x, y), curImg.RGBAAt(x, y)
-				if diff(c0.R, c1.R) > 16 || diff(c0.G, c1.G) > 16 || diff(c0.B, c1.B) > 16 {
-					t.Fatalf("open step %d: exiting title player dropped into (%d,%d): %v -> %v", step, x, y, c0, c1)
-				}
-			}
-		}
+		opening[step] = captureForPixelCheck(t, tt, strip)
 	}
 	if prevX < sidebarWidth {
 		t.Fatalf("opened Back did not clear open sidebar: X=%.1f < %.1f", prevX, float32(sidebarWidth))
 	}
-
+	// The old 19 DIP drop painted the exiting title player into this strip.
+	t.Run("title-player-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		for step, curImg := range opening {
+			for y := strip.Min.Y; y < strip.Max.Y; y++ {
+				for x := strip.Min.X; x < strip.Max.X; x += 4 {
+					c0, c1 := baseImg.RGBAAt(x, y), curImg.RGBAAt(x, y)
+					if absInt(int(c0.R)-int(c1.R)) > 16 || absInt(int(c0.G)-int(c1.G)) > 16 || absInt(int(c0.B)-int(c1.B)) > 16 {
+						t.Fatalf("open step %d: exiting title player dropped into (%d,%d): %v -> %v", step, x, y, c0, c1)
+					}
+				}
+			}
+		}
+	})
 	// Close sidebar: Back must move monotonically left (no initial jump right) and title player must enter at settled coords.
 	if err := tt.Click(locales.SidebarHide()); err != nil {
 		t.Fatalf("close sidebar: %v", err)
 	}
 	for step := range 20 {
 		tt.Advance(16 * time.Millisecond)
-		b, ok := tt.Find("Hoshimachi Suisei")
-		if !ok {
-			t.Fatalf("step %d: missing Back button during sidebar close", step)
-		}
+		b := back()
 		if b.X > prevX+0.5 {
 			t.Fatalf("close step %d: Back jumped right from %.1f to %.1f", step, prevX, b.X)
 		}
@@ -1875,6 +1932,9 @@ func TestTitleBarSidebarToggleKeepsBackClearAndPlayerLevel(t *testing.T) {
 		if pr, ok := tt.Find(locales.PlayerNow()); ok && pr.Y < 52 && pr != closedPlayer {
 			t.Fatalf("close step %d: title player entered off-target: got=%v, want=%v", step, pr, closedPlayer)
 		}
+	}
+	if abs32(prevX-closedBack.X) > .5 {
+		t.Fatalf("Back did not return to its original position: %.1f -> %.1f", closedBack.X, prevX)
 	}
 	if got, ok := tt.Find(locales.PlayerNow()); !ok || got != closedPlayer {
 		t.Fatalf("settled title player after sidebar close = %v (ok=%v), want %v", got, ok, closedPlayer)
@@ -2035,9 +2095,19 @@ func TestTrackPlayButtonCenteredWithoutBox(t *testing.T) {
 	if !ok9 || !ok10 || !ok11 {
 		t.Fatalf("missing track numbers 9..11: ok=%v,%v,%v", ok9, ok10, ok11)
 	}
-	playBtn, okBtn := tt.Find(locales.PlayerPlay())
-	if !okBtn {
-		t.Fatal("missing track play button")
+	// Each track has a Play button. Measure the one over track 10.
+	target := n10.Center()
+	tt.MoveTo(target)
+	tt.Frame()
+	var playBtn ui.Rect
+	for _, node := range tt.AccessAll() {
+		if node.Role == ui.RoleButton && node.Name == locales.PlayerPlay() && !node.Offscreen && node.Bounds.Contains(target) {
+			playBtn = node.Bounds
+			break
+		}
+	}
+	if playBtn.W <= 0 || playBtn.H <= 0 {
+		t.Fatalf("missing play button at track 10: %v", target)
 	}
 	btnCenterX := float64(playBtn.X + playBtn.W/2)
 	for _, tc := range []struct {
@@ -2049,22 +2119,23 @@ func TestTrackPlayButtonCenteredWithoutBox(t *testing.T) {
 			t.Fatalf("play button center X (%.2f) misaligned with track %s column center X (%.2f)", btnCenterX, tc.label, numCenterX)
 		}
 	}
-	// Hover directly on track 10's play button and verify no boxed pill background is painted around the bare icon.
-	target := ui.Point{X: playBtn.X + playBtn.W/2, Y: n10.Y + n10.H/2}
-	tt.MoveTo(target)
-	tt.Frame()
-	img := testImage(t, tt)
-	// Sample a corner pixel inside the 28x28 play hit box (far from the centered 14px icon)
-	// and compare it with the row hover background in the gap right before the title.
-	cornerX := int(math.Round(float64(playBtn.X + 2)))
-	cornerY := int(math.Round(float64(target.Y - trackControl/2 + 2)))
-	gapX := int(math.Round(float64(n10.X + n10.W + 6)))
-	gapY := int(math.Round(float64(target.Y)))
-	cCorner := img.RGBAAt(cornerX, cornerY)
-	cGap := img.RGBAAt(gapX, gapY)
-	if cCorner != cGap {
-		t.Fatalf("play button corner (%d,%d)=%v differs from row hover bg (%d,%d)=%v; unexpected box background",
-			cornerX, cornerY, cCorner, gapX, gapY, cGap)
+	t.Run("hover-pixels", func(t *testing.T) {
+		img := testImage(t, tt)
+		// Sample a corner pixel inside the 28x28 play hit box (far from the centered 14px icon)
+		// and compare it with the row hover background in the gap right before the title.
+		cornerX := int(math.Round(float64(playBtn.X + 2)))
+		cornerY := int(math.Round(float64(playBtn.Y + 2)))
+		gapX := int(math.Round(float64(n10.X + n10.W + 6)))
+		gapY := int(math.Round(float64(target.Y)))
+		cCorner := img.RGBAAt(cornerX, cornerY)
+		cGap := img.RGBAAt(gapX, gapY)
+		if cCorner != cGap {
+			t.Fatalf("play button corner (%d,%d)=%v differs from row hover bg (%d,%d)=%v; unexpected box background",
+				cornerX, cornerY, cCorner, gapX, gapY, cGap)
+		}
+	})
+	if playedIdx != -1 {
+		t.Fatal("hover started playback before the click")
 	}
 	// Clicking the transparent hit area still plays track 10 (index 9).
 	tt.ClickAt(target)
@@ -2180,11 +2251,22 @@ func TestLibraryAlbumAndPlaylistPlaybackCarryAccountAndStorefront(t *testing.T) 
 	a.Player = p
 	var gotQ []listening.Track
 	var gotStart listening.Start
+	calls := 0
 	p.Play = func(q []listening.Track, s listening.Start) {
+		calls++
 		gotQ, gotStart = q, s
 		p.Begin(q, s)
 	}
 
+	checkPlay := func(n int, origin listening.Origin, track string) {
+		t.Helper()
+		if calls != n || gotStart.Account != "jp-library" || gotStart.Storefront != "jp" || gotStart.Origin != origin {
+			t.Fatalf("Play #%d for %+v: %d calls, start=%+v", n, origin, calls, gotStart)
+		}
+		if len(gotQ) != 1 || gotQ[0].ID != track || gotQ[0].Account != "jp-library" || gotQ[0].Storefront != "jp" || gotQ[0].Origin != origin {
+			t.Fatalf("Play #%d: want track %s from %+v, got %+v", n, track, origin, gotQ)
+		}
+	}
 	// Opening an album from the JP library carries both Account and Storefront into Play.
 	a.openAppleAlbum(domain.AppleLibraryItem{
 		ID: "l.jp1", CatalogID: "1802004324", Name: "JP Only Album",
@@ -2197,24 +2279,17 @@ func TestLibraryAlbumAndPlaylistPlaybackCarryAccountAndStorefront(t *testing.T) 
 		Tracks: []client.AlbumTrack{{ID: "1802004325", Name: "JP Track", URL: "https://music.apple.com/jp/song/1802004325"}},
 	}
 	a.playAlbum(0)
-	if gotStart.Account != "jp-library" || gotStart.Storefront != "jp" {
-		t.Fatalf("library album start = %+v, want account=jp-library storefront=jp", gotStart)
-	}
-	if len(gotQ) != 1 || gotQ[0].Account != "jp-library" || gotQ[0].Storefront != "jp" {
-		t.Fatalf("library album queue = %+v", gotQ)
-	}
+	checkPlay(1, listening.Origin{Kind: listening.OriginAlbum, ID: "1802004324"}, "1802004325")
 
 	// Opening a URL-less library playlist from the JP library still resolves storefront to jp.
 	a.openApplePlaylist(domain.AppleLibraryItem{ID: "p.fav", Name: "Favourite Songs"})
 	page.Status = store.SearchReady
 	page.Album = client.Album{
 		ID: "p.fav", Title: "Favourite Songs",
-		Tracks: []client.AlbumTrack{{ID: "1802004325", Name: "JP Track"}},
+		Tracks: []client.AlbumTrack{{ID: "1802004326", Name: "JP Favourite"}},
 	}
 	a.playAlbum(0)
-	if gotStart.Account != "jp-library" || gotStart.Storefront != "jp" {
-		t.Fatalf("library playlist start = %+v, want account=jp-library storefront=jp", gotStart)
-	}
+	checkPlay(2, listening.Origin{Kind: listening.OriginPlaylist, ID: "p.fav"}, "1802004326")
 }
 
 func TestPlayerSlowConnectionNoticeAndGeometryStability(t *testing.T) {
@@ -2419,8 +2494,8 @@ func TestCapsuleSliderShaderGeometryAndSmoothHoverGrowth(t *testing.T) {
 			for _, h := range []float32{4.0, 4.5, 5.0, 6.0} {
 				img := render(tc.useShader, h, 1)
 				edge := img.RGBAAt(100, 9).R // y=9.5 is 2.5 DIP above center y=12.0
-				if h > 4.0 && edge < prev {
-					t.Fatalf("hover growth height %.1f regressed edge coverage: %d < %d", h, edge, prev)
+				if h > 4.0 && edge <= prev {
+					t.Fatalf("hover growth height %.1f did not increase edge coverage: %d <= %d", h, edge, prev)
 				}
 				prev = edge
 			}

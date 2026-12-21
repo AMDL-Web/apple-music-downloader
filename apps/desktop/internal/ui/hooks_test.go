@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -98,16 +99,22 @@ func TestEditingAHookSendsOnlyWhatChanged(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, tt, run := hooksApp(t)
+	want, ok := hookNamed(a, "jellyfin")
+	if !ok || !slices.Equal(want.Events, []string{"job_finished"}) || !slices.Equal(want.JobTypes, []string{"album"}) {
+		t.Fatalf("unexpected hook before editing: %+v", want)
+	}
+	want.Events = []string{"job_finished", "job_failed"}
+	want.JobTypes = slices.Clone(want.JobTypes)
+	want.HeaderNames = slices.Clone(want.HeaderNames)
 	for _, step := range []string{"More actions for jellyfin", "Edit…", "Failed"} {
 		if err := tt.Click(step); err != nil {
 			t.Fatalf("%s: %v in %q", step, err, tt.Texts())
 		}
 	}
 	noFlash(t, tt, "Save", func() { run(func() bool { return !a.hookAsk.open }) })
-	e, _ := hookNamed(a, "jellyfin")
-	// The address stays: the edit sent events and types alone.
-	if !slices.Contains(e.Events, "job_failed") || e.Origin != "http://jellyfin.local:8096" {
-		t.Errorf("jellyfin after the edit: %+v", e)
+	got, ok := hookNamed(a, "jellyfin")
+	if !ok || !reflect.DeepEqual(got, want) {
+		t.Errorf("edited jellyfin hook = %+v, want %+v", got, want)
 	}
 }
 

@@ -9,7 +9,7 @@
 //   node .github/scripts/gpu-visual-gate.mjs --carry-over-main
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -114,20 +114,62 @@ export function computeCommitUiGpuFingerprint(commitSha = 'HEAD', cwd = process.
   return computeUiGpuFingerprintFromEntries(entries);
 }
 
+function uiStampPath(cwd) {
+  const dir = execFileSync('git', ['rev-parse', '--git-common-dir'], {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+  return path.resolve(cwd, dir, UI_GPU_STAMP_FILENAME);
+}
+
+function readStamps(file) {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    return Array.isArray(parsed?.stamps) ? parsed.stamps : [];
+  } catch (err) {
+    if (err.code === 'ENOENT' || err instanceof SyntaxError) return [];
+    throw err;
+  }
+}
+
 export function readUiGpuVerificationStamps(cwd = process.cwd()) {
   try {
-    const commonDirRaw = execFileSync('git', ['rev-parse', '--git-common-dir'], {
-      cwd,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (!commonDirRaw) return [];
-    const stampPath = path.resolve(cwd, commonDirRaw, UI_GPU_STAMP_FILENAME);
-    if (!existsSync(stampPath)) return [];
-    const parsed = JSON.parse(readFileSync(stampPath, 'utf8'));
-    return Array.isArray(parsed?.stamps) ? parsed.stamps : [];
+    return readStamps(uiStampPath(cwd));
   } catch {
     return [];
+  }
+}
+
+// All worktrees share this list. Hold the lock from the read through the
+// atomic rename so a concurrent writer cannot restore a revoked stamp.
+function updateStamps(cwd, update) {
+  const file = uiStampPath(cwd);
+  const lock = file + '.lock';
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  let fd;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fd = openSync(lock, 'wx');
+      break;
+    } catch (err) {
+      if (err.code !== 'EEXIST' || attempt >= 500) throw err;
+      Atomics.wait(wait, 0, 0, 10);
+    }
+  }
+
+  let published = false;
+  try {
+    try {
+      const stamps = update(readStamps(file));
+      if (!stamps) return false;
+      writeFileSync(fd, JSON.stringify({ version: 1, stamps }, null, 2) + '\n', 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(lock, file);
+    published = true;
+    return true;
+  } finally {
+    if (!published) rmSync(lock, { force: true });
   }
 }
 
@@ -135,39 +177,24 @@ export function recordUiGpuVerificationStamp(mode, cwdOrOpts = process.cwd()) {
   const opts = typeof cwdOrOpts === 'string' ? { cwd: cwdOrOpts } : (cwdOrOpts || {});
   const cwd = opts.cwd || process.cwd();
   const gpu = String(opts.gpu || '').replace(/\s+/g, ' ').trim();
-  try {
-    const fingerprint = computeWorkingTreeUiGpuFingerprint(cwd);
-    if (!fingerprint) return false;
-    const commonDirRaw = execFileSync('git', ['rev-parse', '--git-common-dir'], {
-      cwd,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (!commonDirRaw) return false;
-    const stampPath = path.resolve(cwd, commonDirRaw, UI_GPU_STAMP_FILENAME);
-    let stamps = [];
-    if (existsSync(stampPath)) {
-      try {
-        const parsed = JSON.parse(readFileSync(stampPath, 'utf8'));
-        if (Array.isArray(parsed?.stamps)) stamps = parsed.stamps;
-      } catch {}
-    }
+  const fingerprint = computeWorkingTreeUiGpuFingerprint(cwd);
+  if (!fingerprint || (opts.expectedFingerprint && opts.expectedFingerprint !== fingerprint)) return false;
+  return updateStamps(cwd, (stamps) => {
     const prev = stamps.find((s) => s && s.fingerprint === fingerprint);
-    const entry = {
-      fingerprint,
-      gpu: gpu || prev?.gpu || '',
-      mode,
-      at: new Date().toISOString(),
-    };
-    const next = [
+    const entry = { fingerprint, gpu: gpu || prev?.gpu || '', mode, at: new Date().toISOString() };
+    return [
       entry,
       ...stamps.filter((s) => s && s.fingerprint && s.fingerprint !== fingerprint),
     ].slice(0, 32);
-    writeFileSync(stampPath, JSON.stringify({ version: 1, stamps: next }, null, 2) + '\n', 'utf8');
-    return true;
-  } catch {
-    return false;
-  }
+  });
+}
+
+export function removeUiGpuVerificationStamp(fingerprint, cwd = process.cwd()) {
+  if (!fingerprint) return false;
+  return updateStamps(cwd, (stamps) => {
+    const next = stamps.filter((s) => s && s.fingerprint && s.fingerprint !== fingerprint);
+    return next.length === stamps.length ? null : next;
+  });
 }
 
 // GitHub Commit Status descriptions have a hard 140-character limit.
@@ -512,18 +539,12 @@ async function runCliPublish(shaArg) {
     }
     console.log(`No local GPU stamp yet for ${targetSha.slice(0, 8)} (ui-tree=${fp16}); running hardware GPU verification now...`);
     const verifyScript = fileURLToPath(new URL('./verify-changed.mjs', import.meta.url));
-    const changed = spawnSync(process.execPath, [verifyScript], { cwd, stdio: 'inherit' });
-    if (changed.status !== 0) {
-      process.exit(changed.status ?? 1);
-    }
+    // Publishing requires a complete comparison. A scoped run could skip the
+    // gate or run it twice when an older base cannot build the current probe.
+    const forcedGpu = spawnSync(process.execPath, [verifyScript, '--gpu'], { cwd, stdio: 'inherit' });
+    if (forcedGpu.error) throw forcedGpu.error;
+    if (forcedGpu.status !== 0) process.exit(forcedGpu.status ?? 1);
     stamp = readUiGpuVerificationStamps(cwd).find((s) => s && s.fingerprint === commitFp);
-    if (!stamp) {
-      const forcedGpu = spawnSync(process.execPath, [verifyScript, '--gpu'], { cwd, stdio: 'inherit' });
-      if (forcedGpu.status !== 0) {
-        process.exit(forcedGpu.status ?? 1);
-      }
-      stamp = readUiGpuVerificationStamps(cwd).find((s) => s && s.fingerprint === commitFp);
-    }
     if (!stamp) {
       throw new Error(`Hardware GPU verification finished, but no matching stamp was recorded for ui-tree=${fp16}.`);
     }

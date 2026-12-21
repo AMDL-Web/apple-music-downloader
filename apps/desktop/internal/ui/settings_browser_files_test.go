@@ -196,6 +196,7 @@ func TestBrowserFileActionsFitNarrowSettings(t *testing.T) {
 				})
 			}, 320, 160)
 			defer tt.Close()
+			defer tt.SetLocale("")
 			tt.SetLocale(loc)
 			tt.Frame()
 			left := float32(padCard)

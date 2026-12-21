@@ -1,7 +1,7 @@
 package ui
 
 import (
-	"strings"
+	"fmt"
 	"testing"
 
 	"amdl/apps/desktop/internal/store"
@@ -10,18 +10,20 @@ import (
 
 func TestDetailQualityKeepsQueueBitrate(t *testing.T) {
 	t.Parallel()
-	for _, codec := range []string{"aac", "aac-classic", "he", "xhe"} {
+	for _, tc := range []struct{ codec, label string }{
+		{"aac", "AAC"}, {"aac-classic", "AAC Classic"}, {"he", "HE-AAC"}, {"xhe", "xHE-AAC"},
+	} {
 		for _, bitrate := range []int{0, 64000, 224000, 256000, 320000} {
-			it := domain.JobItem{Codec: codec, SampleRate: 44100, Bitrate: bitrate}
+			it := domain.JobItem{Codec: tc.codec, SampleRate: 44100, Bitrate: bitrate}
 			j := &store.Job{Items: []domain.JobItem{it}}
-			compact := jobQuality(j)
 			head := (&App{}).pageHead(heroLayout{}, &store.AlbumPage{}, j, Palette{}, heroColors{}, nil)
-			if bitrate == 0 {
-				if head.quality != compact || strings.Contains(head.quality, "kbps") {
-					t.Errorf("%s without bitrate: queue %q, detail %q", codec, compact, head.quality)
-				}
-			} else if head.quality != compact+" kbps" || head.hi {
-				t.Errorf("%s at %d: queue %q, detail %q, hi-res %v", codec, bitrate, compact, head.quality, head.hi)
+			wantQueue, wantDetail := tc.label, tc.label
+			if bitrate > 0 {
+				wantQueue += fmt.Sprintf(" %d", bitrate/1000)
+				wantDetail = wantQueue + " kbps"
+			}
+			if compact := jobQuality(j); compact != wantQueue || head.quality != wantDetail || head.hi {
+				t.Errorf("%s at %d: queue %q, detail %q, hi-res %v, want %q and %q without hi-res", tc.codec, bitrate, compact, head.quality, head.hi, wantQueue, wantDetail)
 			}
 		}
 	}
@@ -33,12 +35,13 @@ func TestDetailQualityKeepsQueueBitrate(t *testing.T) {
 func TestAQualityTagWaitsForTheWholeSpec(t *testing.T) {
 	t.Parallel()
 	j := &store.Job{}
-	j.Items = []domain.JobItem{{Codec: "alac"}}
-	if it := firstWithSpec(j); it != nil {
-		t.Errorf("an ALAC track with no depth or rate counts as known: %+v", *it)
-	}
-	if q := jobQuality(j); q != "" {
-		t.Errorf("the hero's tag says %q before the spec is known", q)
+	for _, partial := range []domain.JobItem{
+		{Codec: "alac"}, {Codec: "alac", BitDepth: 24}, {Codec: "alac", SampleRate: 96000},
+	} {
+		j.Items = []domain.JobItem{partial}
+		if it, q := firstWithSpec(j), jobQuality(j); it != nil || q != "" {
+			t.Errorf("incomplete spec %+v produced item %+v and tag %q", partial, it, q)
+		}
 	}
 	j.Items[0].BitDepth, j.Items[0].SampleRate = 24, 96000
 	if firstWithSpec(j) == nil || jobQuality(j) != "ALAC 24/96" {

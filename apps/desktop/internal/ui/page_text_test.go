@@ -3,7 +3,10 @@
 package ui
 
 import (
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -56,22 +59,38 @@ func TestQueueFacesDuringWindowClose(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	for _, navigate := range []bool{false, true} {
-		a, _ := newTestApp(remoteSettings())
-		a.Screen = ScreenHome
-		tt := ui.NewTester(func() {
-			a.ensureSignals()
-			a.primeQueueOnShow(ui.Current())
-		}, 320, 180)
-		tt.Frame()
-		if navigate {
-			a.Screen = ScreenQueue
-			a.sig.screen.Set(a.Screen)
+		var done *atomic.Bool
+		synctest.Test(t, func(t *testing.T) {
+			a, _ := newTestApp(remoteSettings())
+			a.Screen = ScreenHome
+			tt := ui.NewTester(func() {
+				a.ensureSignals()
+				// Hold the warmer in its scrolling pause until the window closes.
+				a.sig.scrolling.Set(true)
+				done = a.primeQueueOnShow(ui.Current())
+			}, 320, 180)
 			tt.Frame()
+			if navigate {
+				a.Screen = ScreenQueue
+				a.sig.screen.Set(a.Screen)
+				tt.Frame()
+			}
+			if tt.FrameRequested() {
+				t.Error("font lookup kept an idle window repainting")
+			}
+			synctest.Wait()
+			if done.Load() {
+				t.Error("font warmup finished while scrolling")
+			}
+			tt.Close()
+			// Advance only the bubble clock so the paused worker can observe cleanup.
+			time.Sleep(time.Second)
+			synctest.Wait()
+		})
+		// synctest joins the worker after cleanup, without another UI frame.
+		if !done.Load() {
+			t.Fatal("window closed without running the background font worker")
 		}
-		if tt.FrameRequested() {
-			t.Error("font lookup kept an idle window repainting")
-		}
-		tt.Close()
 		if len(ui.Shape("Queue", ui.Font{Size: 13})) == 0 {
 			t.Fatal("foreground shaping failed after closing the window")
 		}

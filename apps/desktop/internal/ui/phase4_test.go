@@ -168,19 +168,29 @@ func TestStatusBoardCardsUpdateIndependently(t *testing.T) {
 	sv.Errors.Off = false
 	sv.Errors.Times = []time.Time{time.Now().Add(-2 * time.Hour)}
 	sv.Errors.Last = "initial error"
-	if sv.System != nil {
-		sv.Active = []int{1, 1, 2, 1}
-		sv.System.Jobs.Active = 1
-		sv.System.Jobs.Workers = 4
+	if sv.System == nil {
+		t.Fatal("missing worker status")
 	}
+	sv.Active = []int{1, 1, 2, 1}
+	sv.System.Jobs.Active = 1
+	sv.System.Jobs.Workers = 4
 	if sv.Hooks == nil {
-		sv.Hooks = &client.Hooks{Enabled: true}
+		sv.Hooks = &client.Hooks{}
 	}
+	sv.Hooks.Enabled = true
 	if len(sv.Hooks.Entries) == 0 {
 		sv.Hooks.Entries = []client.HookEntry{{Name: "discord-test", Type: "webhook", Enabled: true}}
 	}
 	a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer | store.DirtyHooks})
 	settleTester(tt)
+
+	checkCards := func(active, hookStatus string) {
+		t.Helper()
+		if !hasTextSequence(tt, active, locales.StatusOfBusy(4)) || !hasTextSequence(tt, locales.SettingsNavHooks(), fmt.Sprint(len(sv.Hooks.Entries)), hookStatus) {
+			t.Fatalf("expected %s busy workers and hooks %q on status board, got %q", active, hookStatus, tt.Texts())
+		}
+	}
+	checkCards("1", locales.StatusIdle())
 
 	// 1. Mutate only Server.Errors (new hour bucket) -> only logsCard updates, Made == 0.
 	b0 := tt.Stats()
@@ -201,19 +211,18 @@ func TestStatusBoardCardsUpdateIndependently(t *testing.T) {
 	}
 
 	// 2. Mutate only Server.Active / Jobs.Active -> only workersCard updates, Made == 0.
-	if sv.System != nil {
-		b1 := tt.Stats()
-		sv.System.Jobs.Active = 3
-		sv.Active = append(sv.Active, 3)
-		a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
-		tt.Frame()
-		dWork := statsDelta(b1, tt.Stats())
-		if dWork.Made != 0 {
-			t.Errorf("Server.Active update rebuilt %d elements (want 0)", dWork.Made)
-		}
-		if dWork.Bindings > 35 {
-			t.Errorf("Server.Active update woke %d bindings (want <= 35)", dWork.Bindings)
-		}
+	b1 := tt.Stats()
+	sv.System.Jobs.Active = 3
+	sv.Active = append(sv.Active, 3)
+	a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
+	tt.Frame()
+	dWork := statsDelta(b1, tt.Stats())
+	checkCards("3", locales.StatusIdle())
+	if dWork.Made != 0 {
+		t.Errorf("Server.Active update rebuilt %d elements (want 0)", dWork.Made)
+	}
+	if dWork.Bindings > 35 {
+		t.Errorf("Server.Active update woke %d bindings (want <= 35)", dWork.Bindings)
 	}
 
 	// 3. Mutate only download.quality_priority -> only downloadedCard codec chip +
@@ -243,6 +252,7 @@ func TestStatusBoardCardsUpdateIndependently(t *testing.T) {
 	a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyHooks})
 	tt.Frame()
 	dHook := statsDelta(b3, tt.Stats())
+	checkCards("3", locales.StatusOff())
 	if dHook.Made != 0 {
 		t.Errorf("DirtyHooks toggle rebuilt %d elements (want 0)", dHook.Made)
 	}

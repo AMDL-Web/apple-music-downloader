@@ -29,25 +29,22 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 		lh   float32
 	}
 
-	measureSingleLine := func(locale string, fs fontSpec) float32 {
+	measureSingleLine := func(t *testing.T, locale string, fs fontSpec) float32 {
+		t.Helper()
 		sample := "Ag"
 		if locales.IsCJK(locale) {
 			sample = "中文"
 		}
-		var h float32
+		var label ui.Element
 		mtt := stillTester(func() {
-			el := ui.Text(sample).Style(style.FontSize(fs.size), style.LineHeight(fs.lh))
-			ui.Effect(func() {
-				if sz := el.Size().Get(); sz.Height > 0 {
-					h = sz.Height
-				}
-			})
+			label = ui.Text(sample).Style(style.FontSize(fs.size), style.LineHeight(fs.lh))
 		}, 400, 80)
+		defer mtt.Close()
 		mtt.SetLocale(locale)
 		mtt.Frame()
-		mtt.Close()
+		h := label.LayoutBounds().H
 		if h <= 0 {
-			h = fs.size * fs.lh
+			t.Fatalf("[%s] no single-line reference for font %+v", locale, fs)
 		}
 		return h
 	}
@@ -63,7 +60,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				if h, ok := refH[spec]; ok {
 					return h
 				}
-				h := measureSingleLine(loc, spec)
+				h := measureSingleLine(t, loc, spec)
 				refH[spec] = h
 				return h
 			}
@@ -71,6 +68,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLine := func(tt *ui.Tester, where, text string, size, lh float32) {
 				t.Helper()
 				if text == "" {
+					t.Errorf("[%s] %s: empty explanation", loc, where)
 					return
 				}
 				r, ok := tt.Find(text)
@@ -79,36 +77,25 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 					return
 				}
 				single := getRef(size, lh)
-				if r.H > single*1.45 {
-					t.Errorf("[%s] %s: wrapped past 1 line (h=%.1f > 1.45*%.1f, w=%.1f): %q", loc, where, r.H, single, r.W, text)
+				if r.W <= 0 || r.H <= 0 || r.H > single*1.45 {
+					t.Errorf("[%s] %s: expected one line (h=%.1f, reference=%.1f, w=%.1f): %q", loc, where, r.H, single, r.W, text)
 				}
 			}
 
-			// assertOneLineInBox lays out explanatory text inside its real container
-			// width (for dialogs, notices, and advice cards with fixed max widths).
+			// Keep the actual screen checks above. Fixed-width notices can
+			// share one layout per locale, even when their text is identical.
+			type boxCase struct {
+				where, text                     string
+				width, size, lineHeight, single float32
+			}
+			var boxes []boxCase
 			assertOneLineInBox := func(where, text string, boxW, size, lh float32) {
 				t.Helper()
 				if text == "" {
+					t.Errorf("[%s] %s: empty explanation", loc, where)
 					return
 				}
-				var h float32
-				btt := stillTester(func() {
-					ui.Box().Style(style.Width(boxW)).Children(func() {
-						el := ui.Text(text).Style(style.Width(style.Fill), style.FontSize(size), style.LineHeight(lh))
-						ui.Effect(func() {
-							if sz := el.Size().Get(); sz.Height > 0 {
-								h = sz.Height
-							}
-						})
-					})
-				}, boxW+40, 200)
-				btt.SetLocale(loc)
-				btt.Frame()
-				btt.Close()
-				single := getRef(size, lh)
-				if h > single*1.45 {
-					t.Errorf("[%s] %s: wrapped past 1 line in %.0fpx box (h=%.1f > 1.45*%.1f): %q", loc, where, boxW, h, single, text)
-				}
+				boxes = append(boxes, boxCase{where, text, boxW, size, lh, getRef(size, lh)})
 			}
 
 			// --- 1. Upgrade Wizards (Faststart M4A & Legacy Wrapper) ---
@@ -597,6 +584,33 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("player-notch-virtual-help", locales.PlayerNotchVirtualHelp(), 620, 12, 1.45)
 			assertOneLineInBox("player-notch-greet-hint", locales.PlayerNotchGreetHint(), 240, 11.5, 1.4)
 			assertOneLineInBox("player-notch-greet-top-hint", locales.PlayerNotchGreetTopHint(), 240, 11.5, 1.4)
+
+			var maxWidth float32
+			for _, b := range boxes {
+				maxWidth = max(maxWidth, b.width)
+			}
+			labels := make([]ui.Element, len(boxes))
+			bt := stillTester(func() {
+				ui.Column().Children(func() {
+					for i, b := range boxes {
+						ui.Box().Style(style.Width(b.width), style.Shrink(0)).Children(func() {
+							labels[i] = ui.Text(b.text).Style(style.Width(style.Fill), style.FontSize(b.size), style.LineHeight(b.lineHeight))
+						})
+					}
+				})
+			}, maxWidth+40, float32(len(boxes))*64)
+			defer bt.Close()
+			bt.SetLocale(loc)
+			bt.Frame()
+			for i, b := range boxes {
+				// Find(text) would always return the first occurrence, hiding
+				// a wrap when the same notice appears at a narrower width.
+				bounds := labels[i].LayoutBounds()
+				single := b.single
+				if bounds.W != b.width || bounds.H <= 0 || bounds.H > single*1.45 {
+					t.Errorf("[%s] %s: got %.1fx%.1f, want one line in %.1f DIP (reference height %.1f): %q", loc, b.where, bounds.W, bounds.H, b.width, single, b.text)
+				}
+			}
 		})
 	}
 }

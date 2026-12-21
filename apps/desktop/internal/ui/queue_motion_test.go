@@ -117,14 +117,14 @@ func TestQueueFilterCapsuleOverviewGlideVsSubtabStageSwitch(t *testing.T) {
 		t.Fatalf("expected %q below %q in All: upNext=%.1f done=%.1f", doneTitle, activeTitle, allActiveRect.Y, allDoneRect.Y)
 	}
 	initialGen := a.qf.stageGen
-	initialAllImg := testImage(t, tt)
+	initialAllImg := captureFrameForPixelCheck(t, tt)
 
 	// 1. All -> Done: shared completed rows glide UP while Up next + Earlier
 	// dissolve smoothly behind them via the single-layer departing blur ghost.
 	if err := tt.Click(tabDoneLabel); err != nil {
 		t.Fatalf("click Done: %v", err)
 	}
-	adFirstFrameImg := testImage(t, tt)
+	adFirstFrameImg := captureFrameForPixelCheck(t, tt)
 	if a.qf.stageGen != initialGen {
 		t.Fatalf("All -> Done remounted stageGen (%d -> %d)", initialGen, a.qf.stageGen)
 	}
@@ -141,7 +141,7 @@ func TestQueueFilterCapsuleOverviewGlideVsSubtabStageSwitch(t *testing.T) {
 			midUpY = queueRowBounds(t, a, doneKey).Y
 		}
 	}
-	settledDoneImg := testImage(t, tt)
+	settledDoneImg := captureFrameForPixelCheck(t, tt)
 	settledDoneRect := queueRowBounds(t, a, doneKey)
 	if settledDoneRect.Y >= allDoneRect.Y-80 {
 		t.Fatalf("All -> Done did not move %q up: all=%.1f done=%.1f", doneTitle, allDoneRect.Y, settledDoneRect.Y)
@@ -150,11 +150,14 @@ func TestQueueFilterCapsuleOverviewGlideVsSubtabStageSwitch(t *testing.T) {
 		t.Fatalf("All -> Done did not glide smoothly up: frame2=%.1f all=%.1f done=%.1f", midUpY, allDoneRect.Y, settledDoneRect.Y)
 	}
 	// Verify departing Up next was mid-dissolve on frame 1 (not popped out at 0 ms).
-	initUpNextDiff := rectMeanAbsDiff(initialAllImg, settledDoneImg, allActiveRect)
-	firstUpNextDiff := rectMeanAbsDiff(adFirstFrameImg, settledDoneImg, allActiveRect)
-	if initUpNextDiff > 4 && (firstUpNextDiff < 1.5 || firstUpNextDiff >= initUpNextDiff*0.98) {
-		t.Fatalf("All -> Done frame 1: departing Up next diff=%.2f (init=%.2f), expected smooth blur+fade exit", firstUpNextDiff, initUpNextDiff)
-	}
+	t.Run("all-to-done-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		initUpNextDiff := rectMeanAbsDiff(t, initialAllImg, settledDoneImg, allActiveRect)
+		firstUpNextDiff := rectMeanAbsDiff(t, adFirstFrameImg, settledDoneImg, allActiveRect)
+		if initUpNextDiff <= 1 || (firstUpNextDiff < 1.5 || firstUpNextDiff >= initUpNextDiff*0.98) {
+			t.Fatalf("All -> Done frame 1: departing Up next diff=%.2f (init=%.2f), expected smooth blur+fade exit", firstUpNextDiff, initUpNextDiff)
+		}
+	})
 	if a.qf.ghost != nil {
 		t.Fatalf("All -> Done departing ghost leaked after settle")
 	}
@@ -164,7 +167,7 @@ func TestQueueFilterCapsuleOverviewGlideVsSubtabStageSwitch(t *testing.T) {
 	if err := tt.Click(tabActiveLabel); err != nil {
 		t.Fatalf("click Active from Done: %v", err)
 	}
-	daFirstFrameImg := testImage(t, tt)
+	daFirstFrameImg := captureFrameForPixelCheck(t, tt)
 	if a.qf.stageGen != initialGen+1 {
 		t.Fatalf("Done -> Active stageGen = %d, want %d", a.qf.stageGen, initialGen+1)
 	}
@@ -177,7 +180,7 @@ func TestQueueFilterCapsuleOverviewGlideVsSubtabStageSwitch(t *testing.T) {
 	for range 30 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	settledActiveImg := testImage(t, tt)
+	settledActiveImg := captureFrameForPixelCheck(t, tt)
 	if _, stillThere := a.qf.rowEls[doneKey]; stillThere {
 		t.Fatalf("Done -> Active: outgoing %q still mounted after settle", doneTitle)
 	}
@@ -185,11 +188,14 @@ func TestQueueFilterCapsuleOverviewGlideVsSubtabStageSwitch(t *testing.T) {
 	// Verify Done stage was mid-fade-out on frame 1 (using a lower row band
 	// that Active does not occupy so we measure pure departing Done pixels).
 	lowerDoneBand := ui.Rect{X: settledDoneRect.X, Y: settledDoneRect.Y + 180, W: settledDoneRect.W, H: 60}
-	initSubtabDiff := rectMeanAbsDiff(settledDoneImg, settledActiveImg, lowerDoneBand)
-	firstSubtabDiff := rectMeanAbsDiff(daFirstFrameImg, settledActiveImg, lowerDoneBand)
-	if initSubtabDiff > 4 && (firstSubtabDiff < 1.0 || firstSubtabDiff >= initSubtabDiff*0.98) {
-		t.Fatalf("Done -> Active frame 1: departing Done diff=%.2f (init=%.2f), expected smooth blur+slide exit", firstSubtabDiff, initSubtabDiff)
-	}
+	t.Run("done-to-active-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		initSubtabDiff := rectMeanAbsDiff(t, settledDoneImg, settledActiveImg, lowerDoneBand)
+		firstSubtabDiff := rectMeanAbsDiff(t, daFirstFrameImg, settledActiveImg, lowerDoneBand)
+		if initSubtabDiff <= 1 || (firstSubtabDiff < 1.0 || firstSubtabDiff >= initSubtabDiff*0.98) {
+			t.Fatalf("Done -> Active frame 1: departing Done diff=%.2f (init=%.2f), expected smooth blur+slide exit", firstSubtabDiff, initSubtabDiff)
+		}
+	})
 
 	// 3. Active -> Done (Subtab <-> Subtab): reverse direction (dir = +1).
 	if err := tt.Click(tabDoneLabel); err != nil {
@@ -347,12 +353,19 @@ func TestQueueFilterCapsuleSlowMotionAndReduceMotion(t *testing.T) {
 	}
 
 	// Under ReduceMotion, switching back to All settles immediately with no ghost or glide.
+	if _, visible := a.qf.rowEls["up-next"]; visible || a.Tab != int(store.TabDone) {
+		t.Fatal("expected Done without the queued row before switching back")
+	}
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 
 	if err := tt.Click(locales.QueueTabAll()); err != nil {
 		t.Fatalf("click All under ReduceMotion: %v", err)
 	}
+	if a.Tab != int(store.TabAll) {
+		t.Fatalf("reduced motion did not switch to All, tab=%d", a.Tab)
+	}
+	queueRowBounds(t, a, "up-next")
 	if a.qf.glide.active {
 		t.Fatalf("ReduceMotion All switch activated glide")
 	}
@@ -421,47 +434,56 @@ func TestQueueFilterCapsulePreservesScrollAcrossEmptyAndAllSwitches(t *testing.T
 	// Scroll partway down Done.
 	tt.Scroll(ui.Point{X: 700, Y: 620}, 0, 360)
 	tt.Frame()
-	doneY := a.queueListState(store.TabDone).Y()
+	// During All <-> Done glides the mounted list is reused. Observe
+	// what is on screen, not the stored offset of a particular tab.
+	scrollY := func() float32 {
+		t.Helper()
+		if a.qf.listScroll == nil {
+			t.Fatal("no mounted queue list")
+		}
+		return a.qf.listScroll.Y()
+	}
+	doneY := scrollY()
 	if doneY < 100 {
 		t.Fatalf("expected Done list to scroll, got Y=%.1f", doneY)
 	}
 
-	tabDoneLabel := locales.QueueTabDone(fmt.Sprint(len(recs)))
-	tabFailedLabel := locales.QueueTabFailed("0")
+	clickTab := func(label string, want store.Tab) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		for range 25 {
+			tt.Advance(20 * time.Millisecond)
+		}
+		if a.Tab != int(want) {
+			t.Fatalf("click %q left tab %d active, want %d", label, a.Tab, want)
+		}
+	}
+	checkScroll := func(want float32) {
+		t.Helper()
+		if got := scrollY(); math.Abs(float64(got-want)) > 2 {
+			t.Fatalf("tab %d scroll Y=%.1f, want %.1f", a.Tab, got, want)
+		}
+	}
 
-	// 1. Scrolled Done -> empty Failed -> Done must preserve Done's scroll offset.
-	if err := tt.Click(tabFailedLabel); err != nil {
-		t.Fatalf("click Failed: %v", err)
-	}
-	for range 25 {
-		tt.Advance(20 * time.Millisecond)
-	}
-	if err := tt.Click(tabDoneLabel); err != nil {
-		t.Fatalf("click Done after Failed: %v", err)
-	}
-	for range 25 {
-		tt.Advance(20 * time.Millisecond)
-	}
-	if got := a.queueListState(store.TabDone).Y(); math.Abs(float64(got-doneY)) > 2 {
-		t.Fatalf("Done -> Failed(empty) -> Done lost scroll position: got %.1f, want %.1f", got, doneY)
-	}
+	done := locales.QueueTabDone(fmt.Sprint(len(recs)))
+	clickTab(locales.QueueTabFailed("0"), store.TabFailed)
+	clickTab(done, store.TabDone)
+	checkScroll(doneY)
 
-	// 2. Scrolled Done -> All (retained list) -> Done must also restore Done's scroll offset.
-	if err := tt.Click(locales.QueueTabAll()); err != nil {
-		t.Fatalf("click All from Done: %v", err)
+	clickTab(locales.QueueTabAll(), store.TabAll)
+	checkScroll(0)
+	tt.Scroll(ui.Point{X: 700, Y: 620}, 0, 120)
+	tt.Frame()
+	allY := scrollY()
+	if allY <= 2 || math.Abs(float64(allY-doneY)) <= 4 {
+		t.Fatalf("expected distinct All and Done offsets, got %.1f and %.1f", allY, doneY)
 	}
-	for range 25 {
-		tt.Advance(20 * time.Millisecond)
-	}
-	if err := tt.Click(tabDoneLabel); err != nil {
-		t.Fatalf("click Done from All: %v", err)
-	}
-	for range 25 {
-		tt.Advance(20 * time.Millisecond)
-	}
-	if got := a.qf.listScroll.Y(); math.Abs(float64(got-doneY)) > 2 {
-		t.Fatalf("Done -> All -> Done lost scroll position: got %.1f, want %.1f", got, doneY)
-	}
+	clickTab(done, store.TabDone)
+	checkScroll(doneY)
+	clickTab(locales.QueueTabAll(), store.TabAll)
+	checkScroll(allY)
 }
 
 // ClickAt moves and presses in the same frame, as touch or a quick pointer
@@ -472,15 +494,17 @@ func TestQueueRowDoesNotFlashOnOpen(t *testing.T) {
 	ui.TakeTurn(t)
 	a, tt, _, _ := queueMotionFixture(t)
 	r := queueRowBounds(t, a, "rec:album:alb-done-1")
-	before := cloneRGBAForTest(testImage(t, tt))
+	before := captureFrameForPixelCheck(t, tt)
 	tt.ClickAt(ui.Point{X: r.X + 41, Y: r.Y + r.H/2})
 	if a.Screen != ScreenAlbum || !a.fly.grow {
 		t.Fatal("did not open the queue row")
 	}
 	x, y := int(r.X+r.W*.47), int(r.Y)
-	if mad, _ := regionMAD(before, testImage(t, tt), x, x+60, y+5, y+35); mad > 1 {
-		t.Fatalf("the click lit a previously dark row: mean channel change %.2f", mad)
-	}
+	t.Run("row-pixels", func(t *testing.T) {
+		if mad, _ := regionMAD(t, before, testImage(t, tt), x, x+60, y+5, y+35); mad > 1 {
+			t.Fatalf("the click lit a previously dark row: mean channel change %.2f", mad)
+		}
+	})
 }
 
 // The activity log and the queue occupy the same space. Check the amount
@@ -517,35 +541,38 @@ func TestQueueHeroFlightRowsFadeGradually(t *testing.T) {
 	tt.SetDark(true)
 	tt.Advance(time.Second)
 
-	countMid := func(label string, trigger func()) int {
+	checkFade := func(label string, from, to float32, trigger func()) {
 		t.Helper()
 		trigger()
 		a.Sync()
-		mid := 0
-		for range 45 {
+		prev, distinct := from, 0
+		for frame := range 45 {
 			tt.Frame()
 			if !a.fly.moving {
 				break
 			}
 			op := a.fly.rowsShown(false)
-			if op > 0.02 && op < 0.98 {
-				mid++
+			if op < 0 || op > 1 || (op-prev)*(to-from) < 0 {
+				t.Fatalf("%s frame %d: opacity %.3f -> %.3f reversed or went out of bounds", label, frame, prev, op)
 			}
+			if op > .02 && op < .98 && abs32(op-prev) > .001 {
+				distinct++
+			}
+			prev = op
 		}
 		if a.fly.moving {
 			tt.Advance(time.Second)
 		}
-		if mid < 4 {
-			t.Errorf("%s: rowsShown(false) only spent %d frames in (0.02, 0.98), want >= 4", label, mid)
+		if a.fly.moving || distinct < 4 || abs32(prev-to) > .02 {
+			t.Errorf("%s: %d different intermediate opacities, last %.3f, want gradual fade to %.0f", label, distinct, prev, to)
 		}
-		return mid
 	}
 
-	countMid("open", func() {
+	checkFade("open", 0, 1, func() {
 		a.openingFrom(heroFrom(a.Store.Job("j-oshi")))
 		a.OpenJob("j-oshi")
 	})
-	countMid("close", func() {
+	checkFade("close", 1, 0, func() {
 		a.Back()
 	})
 }
@@ -666,7 +693,7 @@ func TestQueueParallelCompletionSlidesMonotonicallyWithoutCrossing(t *testing.T)
 			for _, title := range survivors {
 				prevY[title] = initial[title]
 			}
-			moved := map[string]bool{}
+			intermediate := map[string]int{}
 			settledAt := map[string]int{}
 
 			for frame := 1; frame <= 36; frame++ {
@@ -697,8 +724,9 @@ func TestQueueParallelCompletionSlidesMonotonicallyWithoutCrossing(t *testing.T)
 						if y > prevY[title]+0.5 {
 							t.Fatalf("frame %d: row %q reversed downward (%.1f -> %.1f)", frame, title, prevY[title], y)
 						}
-						if y < prevY[title]-0.5 {
-							moved[title] = true
+						// Count distinct positions strictly between the endpoints.
+						if y < prevY[title]-0.5 && y > initial[title]-queueRow+0.5 {
+							intermediate[title]++
 						}
 						if math.Abs(float64(y-(initial[title]-queueRow))) <= 0.5 {
 							if _, ok := settledAt[title]; !ok {
@@ -730,8 +758,8 @@ func TestQueueParallelCompletionSlidesMonotonicallyWithoutCrossing(t *testing.T)
 				if math.Abs(float64(prevY[title]-want)) > 1.0 {
 					t.Fatalf("settled %q Y=%.1f, want %.1f", title, prevY[title], want)
 				}
-				if title != tc.anchored && !moved[title] {
-					t.Fatalf("row %q never animated smoothly upward", title)
+				if title != tc.anchored && intermediate[title] < 2 {
+					t.Fatalf("row %q jumped to its destination with %d intermediate positions", title, intermediate[title])
 				}
 			}
 		})

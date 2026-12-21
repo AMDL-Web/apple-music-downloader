@@ -181,7 +181,8 @@ func checkLongArtistFlight(t *testing.T, width, scale float32) {
 	tt.Frame()
 	tt.Frame()
 	var lastMoving *image.RGBA
-	var artist ui.Rect
+	var artist image.Rectangle
+	sawResize := false
 	for range 50 {
 		tt.Frame()
 		if !a.fly.moving {
@@ -195,36 +196,42 @@ func checkLongArtistFlight(t *testing.T, width, scale float32) {
 		}
 		k := a.fly.travel()
 		if k > 0 && k < 1 {
+			sawResize = true
 			src, dst := a.fly.src[partArtist].box, a.fly.texts[partArtist].box
 			if delta := a.fly.artistCopy.Bounds().W - lerp(src.W, dst.W, k); math.Abs(float64(delta)) > 1 {
 				t.Fatalf("artist left its allotted width at t=%.3f by %.2f DIP", k, delta)
 			}
 		}
-		if k == 1 && lastMoving == nil {
-			artist = a.fly.texts[partArtist].box
-			lastMoving = testImage(t, tt)
+		if k == 1 && artist.Empty() {
+			r := a.fly.texts[partArtist].box
+			artist = image.Rect(int(r.X*scale), int(r.Y*scale), int((r.X+r.W)*scale), int((r.Y+r.H)*scale))
+			lastMoving = captureForPixelCheck(t, tt, artist)
 		}
 	}
 
-	if lastMoving == nil || a.fly.moving {
-		t.Fatal("missing artist landing frame")
+	if !sawResize || artist.Empty() || a.fly.moving || a.Screen != ScreenAlbum || a.fly.q != 1 {
+		t.Fatalf("missing artist resize or landing: resized=%v box=%v screen=%v q=%.3f", sawResize, artist, a.Screen, a.fly.q)
 	}
-	rest := testImage(t, tt)
-	check := func(phase string, im *image.RGBA) {
-		t.Helper()
-		mad, peak := regionMAD(im, rest, int(artist.X*scale), int((artist.X+artist.W)*scale), int(artist.Y*scale), int((artist.Y+artist.H)*scale))
-		if mad > 1.5 || peak > 24 {
-			t.Errorf("%s: truncated artist changed at rest (MAD=%.2f peak=%d)", phase, mad, peak)
-		}
-	}
-	check("open", lastMoving)
+	rest := captureForPixelCheck(t, tt, artist)
 	a.Back()
 	tt.Frame()
 	tt.Frame()
 	if a.fly.travel() != 1 || !a.fly.moving {
 		t.Fatal("missing first close frame")
 	}
-	check("close", testImage(t, tt))
+	startClose := captureForPixelCheck(t, tt, artist)
+	t.Run("artist-handoff-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		check := func(phase string, im *image.RGBA) {
+			t.Helper()
+			mad, peak := regionMAD(t, im, rest, artist.Min.X, artist.Max.X, artist.Min.Y, artist.Max.Y)
+			if mad > 1.5 || peak > 24 {
+				t.Errorf("%s: truncated artist changed at rest (MAD=%.2f peak=%d)", phase, mad, peak)
+			}
+		}
+		check("open", lastMoving)
+		check("close", startClose)
+	})
 	sawCloseFlight := false
 	for range 20 {
 		tt.Advance(25 * time.Millisecond)
@@ -723,7 +730,7 @@ func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T
 	if !ok {
 		t.Fatalf("missing album page artist in %q", tt.Texts())
 	}
-	openMAD, openMax := regionMAD(
+	openMAD, openMax := regionMAD(t,
 		lastOpenMoving, settledOpen,
 		int(math.Floor(float64(dstArtistBox.X)))-2, int(math.Ceil(float64(dstArtistBox.X+dstArtistBox.W)))+2,
 		int(math.Floor(float64(dstArtistBox.Y)))-2, int(math.Ceil(float64(dstArtistBox.Y+dstArtistBox.H)))+2,
@@ -759,7 +766,7 @@ func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T
 		t.Fatalf("expected untruncated artist to switch back to source copy mid-flight on Close (copy=%v snap=%v)", sawCopyClose, lastCloseMoving != nil)
 	}
 	settledClose := cloneRGBAForTest(testImage(t, tt))
-	closeMAD, closeMax := regionMAD(
+	closeMAD, closeMax := regionMAD(t,
 		lastCloseMoving, settledClose,
 		int(math.Floor(float64(srcArtistBox.X)))-2, int(math.Ceil(float64(srcArtistBox.X+srcArtistBox.W)))+2,
 		int(math.Floor(float64(srcArtistBox.Y)))-2, int(math.Ceil(float64(srcArtistBox.Y+srcArtistBox.H)))+2,

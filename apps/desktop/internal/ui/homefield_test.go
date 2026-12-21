@@ -40,6 +40,10 @@ func TestRemovingALinkLeavesTheOthersOnce(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, tt := fieldApp(t, pastedLinks)
+	defer tt.Close()
+	if n := len(a.Store.Omni.Links); n != 3 {
+		t.Fatalf("pasted %d links, want 3", n)
+	}
 	first, rest := title(a.Store.Omni.Links[0]), []string{title(a.Store.Omni.Links[1]), title(a.Store.Omni.Links[2])}
 	func() {
 		// A row built twice has one key twice, on which a Tester panics.
@@ -56,8 +60,15 @@ func TestRemovingALinkLeavesTheOthersOnce(t *testing.T) {
 	if _, ok := tt.Find("Remove " + first); ok {
 		t.Errorf("the removed link's row still shows")
 	}
+	counts := make(map[string]int)
+	for _, text := range tt.Texts() {
+		counts[text]++
+	}
 	var last ui.Rect
 	for i, name := range rest {
+		if got := counts["Remove "+name]; got != 1 {
+			t.Errorf("%s has %d remove buttons, want one", name, got)
+		}
 		r, ok := tt.Find("Remove " + name)
 		if !ok {
 			t.Fatalf("no row for %s in %q", name, tt.Texts())

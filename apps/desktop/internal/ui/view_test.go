@@ -190,9 +190,10 @@ func newTestApp(s mode.Settings) (*App, *fakeActions) {
 func TestQueueWaitsForTheFirstList(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	a, _ := newTestApp(mode.Settings{Mode: mode.Remote, RemoteURL: "http://nas:18570"})
+	a, run := demoApp(t)
 	a.Screen = ScreenQueue
 	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
 	if !tt.HasText("Connecting…") || !tt.HasText("nas:18570") {
 		t.Fatalf("texts %q", tt.Texts())
 	}
@@ -202,6 +203,15 @@ func TestQueueWaitsForTheFirstList(t *testing.T) {
 	tt.Frame()
 	if tt.HasText("nas:18570") {
 		t.Error("the narrow window still shows the sidebar's connection card")
+	}
+	if !tt.HasExactText("Connecting…") || tt.HasExactText("Tidal Rooms") {
+		t.Fatalf("queue did not wait for the first list: %q", tt.Texts())
+	}
+	// Deliver the first feed and lists to the same mounted window.
+	run(func() bool { return a.Store.Loaded })
+	tt.Frame()
+	if tt.HasText("Connecting…") || !tt.HasExactText("Tidal Rooms") {
+		t.Errorf("the first list did not replace the placeholder: %q", tt.Texts())
 	}
 }
 

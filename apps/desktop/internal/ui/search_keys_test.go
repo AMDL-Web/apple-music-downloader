@@ -70,51 +70,55 @@ func TestTabLeavesOneFocusRing(t *testing.T) {
 	if !ok {
 		t.Fatalf("no field: %q", tt.Texts())
 	}
-	fieldRect := image.Rect(0, 0, 1280, int(edge.Y+edge.H)+4)
+	// Only the bottom edge can witness the ring disappearing without
+	// including the blinking caret or the newly selected card.
+	fieldRect := image.Rect(int(edge.X), int(edge.Y), int(edge.X+edge.W), int(edge.Y+edge.H)+4)
 	results := image.Rect(0, int(edge.Y+edge.H)+8, 1280, 800)
-	shot := func(r image.Rectangle) []byte {
-		tt.Frame()
-		img := testImage(t, tt)
-		return bytes.Clone(img.SubImage(r).(*image.RGBA).Pix)
-	}
-	fieldRinged := shot(fieldRect)
-	unringed := shot(results)
+	fieldRinged := captureForPixelCheck(t, tt, fieldRect)
+	unringed := captureForPixelCheck(t, tt, results)
 
-	tt.Key(0, ui.KeyDown)
-	tt.Advance(300 * time.Millisecond)
-	if tt.Focused(fieldLabel) {
-		t.Fatal("Down kept keyboard focus in the search field")
+	enterResults := func() {
+		t.Helper()
+		if !tt.Focused(fieldLabel) {
+			t.Fatal("expected search field focus before Down")
+		}
+		tt.Key(0, ui.KeyDown)
+		tt.Advance(300 * time.Millisecond)
+		if tt.Focused(fieldLabel) || !a.gridFocus.Focused() || !a.searchKeyed || a.searchSel == "" {
+			t.Fatalf("Down did not focus a result: grid=%t keyed=%t selection=%q", a.gridFocus.Focused(), a.searchKeyed, a.searchSel)
+		}
 	}
-	if bytes.Equal(shot(fieldRect), fieldRinged) {
-		t.Error("search field kept its focus ring after Down moved focus to results")
-	}
-	if bytes.Equal(shot(results), unringed) {
-		t.Fatal("Down rings no result")
-	}
-
-	// Shift+Tab from the results grid moves back to Clear the field and
-	// drops the result card's ring.
+	enterResults()
+	fieldAfterDown := captureForPixelCheck(t, tt, fieldRect)
+	resultsAfterDown := captureForPixelCheck(t, tt, results)
 	tt.Key(ui.Shift, ui.KeyTab)
 	tt.Advance(300 * time.Millisecond)
-	if !tt.Focused("Clear the field") {
-		t.Fatalf("Shift+Tab did not move the keyboard to Clear the field")
+	if !tt.Focused("Clear the field") || a.searchKeyed || a.gridFocus.Focused() {
+		t.Fatal("Shift+Tab did not transfer focus from results to Clear the field")
 	}
-	if !bytes.Equal(shot(results), unringed) {
-		t.Errorf("after Shift+Tab the chosen result keeps its ring beside Clear the field's")
-	}
+	resultsAfterShiftTab := captureForPixelCheck(t, tt, results)
 
-	// Re-enter results and press Tab: focus moves to the Overview tab and
-	// the tile below it loses its ring.
-	tt.Key(0, ui.KeyDown)
+	// From Clear, Down alone would leave focus on the button.
+	tt.Key(ui.Shift, ui.KeyTab)
 	tt.Advance(300 * time.Millisecond)
+	enterResults()
 	tt.Key(0, ui.KeyTab)
 	tt.Advance(300 * time.Millisecond)
-	if !tt.Focused("Overview") {
-		t.Fatalf("Tab from results did not focus Overview tab")
+	if !tt.Focused("Overview") || a.searchKeyed || a.gridFocus.Focused() {
+		t.Fatal("Tab did not transfer focus from results to Overview")
 	}
-	if a.searchKeyed {
-		t.Errorf("after Tab to Overview tab, searchKeyed stayed true")
-	}
+	t.Run("pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		if bytes.Equal(fieldAfterDown.Pix, fieldRinged.Pix) {
+			t.Error("search field kept its focus ring after Down moved focus to results")
+		}
+		if bytes.Equal(resultsAfterDown.Pix, unringed.Pix) {
+			t.Error("Down rings no result")
+		}
+		if !bytes.Equal(resultsAfterShiftTab.Pix, unringed.Pix) {
+			t.Error("after Shift+Tab the chosen result keeps its ring beside Clear the field's")
+		}
+	})
 }
 
 func TestSearchFieldLeftRightEditText(t *testing.T) {

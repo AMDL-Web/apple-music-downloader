@@ -161,26 +161,48 @@ func TestARunPagesDeleteRemovesItsRecord(t *testing.T) {
 	ui.TakeTurn(t)
 	now := time.Now()
 	for _, tc := range []struct {
-		job    domain.Job
-		button string
-		want   string
+		job           domain.Job
+		button, want  string
+		confirm, path string
 	}{
 		{domain.Job{ID: "r", Type: "album", Status: domain.JobCompleted, Title: "Glass Weather", ResourceKind: domain.ResourceAlbum, ResourceID: "7", CreatedAt: now, FinishedAt: &now},
-			"Remove from amdl", "Remove “Glass Weather” from amdl?"},
+			"Remove from amdl", "Remove “Glass Weather” from amdl?", "Remove", "/api/v1/library/albums/7"},
 		{domain.Job{ID: "s", Type: "station", Status: domain.JobCompleted, Title: "Chill Radio", CreatedAt: now, FinishedAt: &now},
-			"Delete this download", "Delete “Chill Radio”?"},
+			"Delete this download", "Delete “Chill Radio”?", "Delete", "/api/v1/downloads/s"},
 	} {
-		a, _ := newTestApp(remoteSettings())
-		openFixture(a, &store.Job{Job: tc.job})
-		tt := ui.NewTester(a.View, 1280, 800)
-		tt.Frame()
-		if err := tt.Click(tc.button); err != nil {
-			t.Fatalf("%s: no %q: %v in %q", tc.job.Type, tc.button, err, tt.Texts())
-		}
-		tt.Frame()
-		if !tt.HasText(tc.want) {
-			t.Errorf("%s: no %q in %q", tc.job.Type, tc.want, tt.Texts())
-		}
+		t.Run(tc.job.Type, func(t *testing.T) {
+			// Capture the actual request. The album's resource ID differs from
+			// the run ID even though either would produce the same dialog title.
+			deleted := make(chan string, 1)
+			a, _ := demoOver(t, map[string]http.HandlerFunc{
+				"DELETE /api/v1/": func(w http.ResponseWriter, r *http.Request) {
+					deleted <- r.URL.Path
+					w.WriteHeader(http.StatusNoContent)
+				},
+			})
+			openFixture(a, &store.Job{Job: tc.job})
+			tt := ui.NewTester(a.View, 1280, 800)
+			defer tt.Close()
+			tt.Frame()
+			if err := tt.Click(tc.button); err != nil {
+				t.Fatalf("%s: no %q: %v in %q", tc.job.Type, tc.button, err, tt.Texts())
+			}
+			tt.Frame()
+			if !tt.HasText(tc.want) {
+				t.Fatalf("no %q in %q", tc.want, tt.Texts())
+			}
+			if err := tt.Click(tc.confirm); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-deleted:
+				if got != tc.path {
+					t.Errorf("DELETE %s, want %s", got, tc.path)
+				}
+			case <-time.After(testkit.Stall):
+				t.Fatalf("confirming %q did not send DELETE %s", tc.want, tc.path)
+			}
+		})
 	}
 }
 
@@ -276,11 +298,25 @@ func TestDetailActivityListVirtualizesManyEvents(t *testing.T) {
 	}
 	openFixture(a, j)
 	tt := stillTester(detailView(a), 1280, 800)
+	defer tt.Close()
 	if !tt.HasText("Event number 000") {
 		t.Fatalf("first activity row missing: %q", tt.Texts())
 	}
 	if tt.HasText("Event number 499") {
 		t.Errorf("offscreen activity row 499 was built; activity list is not virtualized")
+	}
+	// A permanently truncated list would also pass the first-screen check.
+	a.activityList.ScrollTo(0, a.activityList.MaxY())
+	for range 3 {
+		tt.Frame()
+	}
+	if !tt.HasText("Event number 499") || tt.HasText("Event number 000") {
+		t.Fatal("last activity did not replace the first after scrolling to the end")
+	}
+	a.activityList.ScrollTo(0, 0)
+	tt.Frame()
+	if !tt.HasText("Event number 000") || tt.HasText("Event number 499") {
+		t.Fatal("first activity did not return after scrolling back")
 	}
 }
 

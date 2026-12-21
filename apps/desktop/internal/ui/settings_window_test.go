@@ -197,6 +197,7 @@ func TestSettingsEarlyWheelReversal(t *testing.T) {
 	defer tt.Close()
 	target := a.set.secEls["connection"]
 	before := target.LayoutBounds().Y
+	start, turn := before, before
 	for i := range 9 {
 		dy := float32(-48)
 		if i >= 5 {
@@ -207,7 +208,13 @@ func TestSettingsEarlyWheelReversal(t *testing.T) {
 		if i >= 5 && y > before+.5 {
 			t.Errorf("old momentum after reversal: %g to %g", before, y)
 		}
+		if i == 4 {
+			turn = y
+		}
 		before = y
+	}
+	if turn <= start+.5 || before >= turn-.5 {
+		t.Fatalf("wheel did not move in both directions: %g -> %g -> %g", start, turn, before)
 	}
 }
 
@@ -264,7 +271,7 @@ func TestSettingsAndSearchSegmentFirstPaint(t *testing.T) {
 		if !track.Valid() {
 			t.Fatalf("%s track missing", name)
 		}
-		if n := regionDiffPixels(first, testImage(t, tt), track.LayoutBounds()); n != 0 {
+		if n := regionDiffPixels(t, first, testImage(t, tt), track.LayoutBounds()); n != 0 {
 			t.Errorf("%s first frame changed %d pixels without input", name, n)
 		}
 	}
@@ -285,8 +292,15 @@ func TestSettingsDeepLinkFirstPaintEdges(t *testing.T) {
 	tt.Frame()
 	col := a.set.secEls["updates"].LayoutBounds()
 	edge := ui.Rect{X: col.X, Y: a.set.areaTop, W: col.W, H: scrollFade}
-	if n := regionDiffPixels(first, testImage(t, tt), edge); n != 0 {
+	if n := regionDiffPixels(t, first, testImage(t, tt), edge); n != 0 {
 		t.Errorf("first frame changed %d pixels at the scroll edge", n)
+	}
+	// Two identical frames are also possible if the fade never mounted.
+	a.EdgeFades = false
+	a.Sync()
+	tt.Frame()
+	if regionDiffPixels(t, first, testImage(t, tt), edge) == 0 {
+		t.Fatal("partially visible content was not faded on the first frame")
 	}
 }
 
@@ -523,6 +537,17 @@ func TestSettingsPinWhenContentShrinksDuringOpen(t *testing.T) {
 		tt.Frame()
 		section := a.set.secEls[id]
 		before := section.LayoutBounds()
+		if !section.Valid() || before.H <= 0 || math.Abs(float64(before.Y-a.set.areaTop-settingsPinRoom)) > .5 {
+			t.Fatalf("%s not pinned on entry: %v", id, before)
+		}
+		// Migrations itself keeps its height. A neighbouring skeleton
+		// collapses in that case, changing the offset needed to stay pinned.
+		heights := make(map[string]float32)
+		for key, el := range a.set.secEls {
+			if el.Valid() {
+				heights[key] = el.LayoutBounds().H
+			}
+		}
 		if id == "account" {
 			sv.Accounts = []client.Account{}
 		} else {
@@ -530,15 +555,31 @@ func TestSettingsPinWhenContentShrinksDuringOpen(t *testing.T) {
 		}
 		a.Sync()
 		tt.Frame()
-		if got := section.LayoutBounds(); math.Abs(float64(got.Y-before.Y)) > .5 {
+		shrank := false
+		for key, h := range heights {
+			if el := a.set.secEls[key]; el.Valid() && el.LayoutBounds().H < h-.5 {
+				shrank = true
+				break
+			}
+		}
+		if !shrank {
+			t.Errorf("%s: no mounted section shrank", id)
+		}
+		if got := section.LayoutBounds(); !section.Valid() || math.Abs(float64(got.Y-before.Y)) > .5 {
 			t.Errorf("%s moved from %g to %g as the form shrank", id, before.Y, got.Y)
 		}
-		first := cloneRGBAForTest(testImage(t, tt))
+		first := captureFrameForPixelCheck(t, tt)
 		tt.Advance(time.Second)
-		view := ui.Rect{X: before.X, Y: before.Y, W: before.W, H: height - before.Y}
-		if n := regionDiffPixels(first, testImage(t, tt), view); n > 0 {
-			t.Errorf("%s: %d pixels changed after the first updated frame", id, n)
+		if got := a.set.secEls[id].LayoutBounds(); got.H <= 0 || math.Abs(float64(got.Y-before.Y)) > .5 {
+			t.Errorf("%s did not stay pinned: %v -> %v", id, before, got)
 		}
+		t.Run(id+"-pixels", func(t *testing.T) {
+			skipHeadlessPixelProbe(t)
+			view := ui.Rect{X: before.X, Y: before.Y, W: before.W, H: height - before.Y}
+			if n := regionDiffPixels(t, first, testImage(t, tt), view); n > 0 {
+				t.Errorf("%s: %d pixels changed after the first updated frame", id, n)
+			}
+		})
 		tt.Close()
 	}
 }

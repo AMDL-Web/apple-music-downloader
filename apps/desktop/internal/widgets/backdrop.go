@@ -126,8 +126,15 @@ func ShowBackdrop(read func() Backdrop) *ui.Memo[bool] {
 	deepAnim := ui.NewAnimatedColor(rawDeep0, ui.Smooth)
 	heightAnim := ui.NewAnimated(initH, ui.Smooth)
 
-	ui.Watch(read, func(b, _ Backdrop) {
+	ui.Watch(read, func(b, prev Backdrop) {
 		rawLight, rawDeep := b.discs()
+		// Text and ground switch together. Carrying glow colors from the
+		// previous theme across that switch can obscure the new text.
+		// Album changes on the same ground still ease as usual.
+		if b.Ground != prev.Ground {
+			lightAnim.Jump(rawLight)
+			deepAnim.Jump(rawDeep)
+		}
 		if b.From != nil {
 			if !st.mixed {
 				// Entering a flight mix: snap to the destination's initial palette

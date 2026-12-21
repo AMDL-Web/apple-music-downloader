@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"math"
 	"testing"
 	"time"
@@ -40,8 +41,11 @@ func TestSettingsRowSurfacesAndSwitchAlignment(t *testing.T) {
 			for range 4 {
 				tt.Frame()
 			}
+			if a.uiCtx().Theme().Dark != (theme == "dark") {
+				t.Fatalf("theme %s was not applied to %s", theme, row.section)
+			}
 			sw, ok := tt.AccessByRole(ui.RoleSwitch, row.label)
-			if !ok || sw.Offscreen || sw.Bounds.W == 0 {
+			if !ok || sw.Offscreen || sw.Bounds.W <= 0 || sw.Bounds.H <= 0 {
 				t.Fatalf("%s switch unavailable in %s", row.label, row.section)
 			}
 			if right == 0 {
@@ -50,14 +54,17 @@ func TestSettingsRowSurfacesAndSwitchAlignment(t *testing.T) {
 			if x := sw.Bounds.X + sw.Bounds.W; x != right {
 				t.Errorf("%s %s switch ends at %.1f, download switch ends at %.1f", theme, row.section, x, right)
 			}
-			want := DarkTokens.Raise
-			if theme == "light" {
-				want = LightTokens.Raise
-			}
-			got := colorAt(testImage(t, tt), int(right)+6, int(sw.Bounds.Center().Y))
-			if colorDist(got, want) > 3 {
-				t.Errorf("%s %s switch sits on %v, want group surface %v", theme, row.section, got, want)
-			}
+			t.Run("pixels/"+theme+"/"+row.section, func(t *testing.T) {
+				skipHeadlessPixelProbe(t)
+				want := DarkTokens.Raise
+				if theme == "light" {
+					want = LightTokens.Raise
+				}
+				got := colorAt(testImage(t, tt), int(right)+6, int(sw.Bounds.Center().Y))
+				if colorDist(got, want) > 3 {
+					t.Errorf("%s %s switch sits on %v, want group surface %v", theme, row.section, got, want)
+				}
+			})
 		}
 	}
 }
@@ -246,16 +253,25 @@ func TestSettingsThemeSelectorSettlesWithTheForm(t *testing.T) {
 	if !ok {
 		t.Fatal("dark appearance option missing")
 	}
+	if a.Settings.Theme != "system" {
+		t.Fatalf("starting theme = %q, want system", a.Settings.Theme)
+	}
 	tt.ClickAt(choice.Center())
 	// After the form closes, its selection pill must not creep a last
 	// pixel at a time. Include the rounded ends outside the text bounds.
 	tt.Advance(280 * time.Millisecond)
-	strip := ui.Rect{X: choice.X - 16, Y: choice.Y - 8, W: choice.W + 32, H: choice.H + 16}
-	settled := cloneRGBAForTest(testImage(t, tt))
-	tt.Advance(500 * time.Millisecond)
-	if diff := regionDiffPixels(settled, testImage(t, tt), strip); diff > 0 {
-		t.Errorf("%d pixels on the selected segment moved after the form had settled", diff)
+	if a.Settings.Theme != "dark" {
+		t.Fatalf("selected theme = %q, want dark", a.Settings.Theme)
 	}
+	strip := ui.Rect{X: choice.X - 16, Y: choice.Y - 8, W: choice.W + 32, H: choice.H + 16}
+	t.Run("settled-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		settled := cloneRGBAForTest(testImage(t, tt))
+		tt.Advance(500 * time.Millisecond)
+		if diff := regionDiffPixels(t, settled, testImage(t, tt), strip); diff > 0 {
+			t.Errorf("%d pixels on the selected segment moved after the form had settled", diff)
+		}
+	})
 }
 
 // Both ways of opening the editor should offer cancellation in place.
@@ -382,7 +398,7 @@ func TestSettingsFLACNotesSettleWithVerification(t *testing.T) {
 	for frame := range 20 {
 		tt.Advance(time.Second/60 - 16*time.Millisecond)
 		cur := testImage(t, tt)
-		if regionDiffPixels(last, cur, area) == 0 {
+		if regionDiffPixels(t, last, cur, area) == 0 {
 			settled = moving
 		} else {
 			if settled {
@@ -427,17 +443,17 @@ func TestSettingsDependentDividerFadesWithRows(t *testing.T) {
 	mid := cloneRGBAForTest(testImage(t, tt))
 	tt.Advance(revealInDuration)
 	open := cloneRGBAForTest(testImage(t, tt))
-	if regionDiffPixels(closed, open, strip) == 0 {
+	if regionDiffPixels(t, closed, open, strip) == 0 {
 		t.Fatal("no divider above expanded settings")
 	}
-	if regionDiffPixels(mid, open, strip) == 0 || regionDiffPixels(mid, closed, strip) == 0 {
+	if regionDiffPixels(t, mid, open, strip) == 0 || regionDiffPixels(t, mid, closed, strip) == 0 {
 		t.Fatal("divider did not fade in with the controls")
 	}
 	download["embed_cover"] = false
 	a.Sync()
 	tt.Frame()
 	tt.Advance(revealOutDuration / 3)
-	if cur := testImage(t, tt); regionDiffPixels(cur, closed, strip) == 0 || regionDiffPixels(cur, open, strip) == 0 {
+	if cur := testImage(t, tt); regionDiffPixels(t, cur, closed, strip) == 0 || regionDiffPixels(t, cur, open, strip) == 0 {
 		t.Fatal("divider did not fade out with the controls")
 	}
 }
@@ -501,10 +517,16 @@ func TestSettingsDependentFieldsPreserveValues(t *testing.T) {
 		}
 		marker, hasMarker := tt.AccessByRole(ui.RoleSwitch, locales.FieldALACBrokenLabel())
 		_, hasRepair := tt.AccessByRole(ui.RolePopUpButton, locales.FieldALACEscapeRepairLabel())
-		_, hasInterval := tt.AccessByRole(ui.RoleTextField, locales.FieldLibrarySyncIntervalLabel())
+		interval, hasInterval := tt.AccessByRole(ui.RoleTextField, locales.FieldLibrarySyncIntervalLabel())
 		_, hasRefresh := tt.AccessByRole(ui.RoleTextField, locales.FieldAppleSyncIntervalLabel())
 		if hasMarker != on || hasRepair != on || hasInterval != on || !hasRefresh || marker.Checked {
 			t.Errorf("enabled=%t: marker=%t repair=%t interval=%t independent update=%t checked=%t", on, hasMarker, hasRepair, hasInterval, hasRefresh, marker.Checked)
+		}
+		if on && !hasTextSequence(tt, locales.FieldALACEscapeRepairLabel(), locales.FieldOptALACEscapeEndOnly()) {
+			t.Error("repair option did not show the saved end-only mode")
+		}
+		if on && interval.Value != "45" {
+			t.Errorf("sync interval = %q, want 45", interval.Value)
 		}
 	}
 }
@@ -586,6 +608,9 @@ func TestSettingsUpdatesAtScrollEnd(t *testing.T) {
 		if err := tt.Click(locales.UpdatesAutoCheckTitle()); err != nil {
 			t.Fatal(err)
 		}
+		if act.applied == nil || act.applied.AutoCheckUpdates == a.Settings.AutoCheckUpdates {
+			t.Fatal("automatic update check did not toggle")
+		}
 		a.Settings = *act.applied
 		a.Sync()
 		tt.Frame()
@@ -596,14 +621,25 @@ func TestSettingsUpdatesAtScrollEnd(t *testing.T) {
 	if !ok || label.Y > 1020 || label.Y < 0 {
 		t.Fatalf("prereleases not in view: %v", label)
 	}
-	before := cloneRGBAForTest(testImage(t, tt))
+	region := image.Rect(int(label.X)-2, int(label.Y)-2, int(label.X+label.W)+2, int(label.Y+label.H)+2)
+	before := captureForPixelCheck(t, tt, region)
 	toggle()
-	for i := range 19 {
+	var closing [19]*image.RGBA
+	for i := range closing {
 		tt.Advance(time.Second / 60)
-		if n := regionDiffPixels(before, testImage(t, tt), label); n != 0 {
-			t.Fatalf("closing frame %d: prerelease label changed by %d pixels", i, n)
+		if got, ok := tt.Find(locales.UpdatesPrereleasesTitle()); !ok || got != label {
+			t.Fatalf("closing frame %d: prerelease label moved from %v to %v", i, label, got)
 		}
+		closing[i] = captureForPixelCheck(t, tt, region)
 	}
+	t.Run("closing-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		for i, img := range closing {
+			if n := regionDiffPixels(t, before, img, label); n != 0 {
+				t.Fatalf("closing frame %d: prerelease label changed by %d pixels", i, n)
+			}
+		}
+	})
 	// Reopening should push that row down without pulling it back up.
 	toggle()
 	last := label.Y

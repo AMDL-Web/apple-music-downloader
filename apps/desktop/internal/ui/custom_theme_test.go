@@ -21,6 +21,7 @@ import (
 
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -104,7 +105,7 @@ func TestCustomThemeLiveSwitchAndWallpaperRender(t *testing.T) {
 	a.SyncStore()
 	tt.Frame()
 	vinylPx := sampleGround()
-	if vinylPx.R <= oledPx.R+12 {
+	if int(vinylPx.R)-int(oledPx.R) <= 12 {
 		t.Fatalf("warm-vinyl dark ground pixel = %v, expected warmer espresso than oled %v", vinylPx, oledPx)
 	}
 
@@ -242,14 +243,16 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 		tt.Advance(16 * time.Millisecond)
 	}
 	panel := image.Rect(892, 142, 908, 508)
-	queueImg := testRegion(t, tt, panel)
-	qTop := queueImg.RGBAAt(900, 150)
-	qBot := queueImg.RGBAAt(900, 500)
-	if qTop.B < 140 || qBot.B < 180 {
-		t.Fatalf("Queue wallpaper buried under adaptive backdrop: top=%v bot=%v", qTop, qBot)
-	}
+	t.Run("queue-pixels", func(t *testing.T) {
+		queueImg := testRegion(t, tt, panel)
+		qTop := queueImg.RGBAAt(900, 150)
+		qBot := queueImg.RGBAAt(900, 500)
+		if qTop.B < 140 || qBot.B < 180 {
+			t.Fatalf("Queue wallpaper buried under adaptive backdrop: top=%v bot=%v", qTop, qBot)
+		}
+	})
 
-	// 2. Opening Album from a Queue row (growSurface) must preserve wallpaper once settled.
+	// 2. A wallpaper keeps the same stage beneath the row and hero flights.
 	hero := a.heroJob()
 	if hero == nil {
 		t.Fatal("expected heroJob on demo Queue")
@@ -264,62 +267,87 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	if rowJob == nil {
 		t.Fatal("expected a non-hero job in demo Queue")
 	}
-	a.openingFrom("row:" + rowJob.ID)
-	a.OpenJob(rowJob.ID)
-	for range 45 {
-		tt.Advance(16 * time.Millisecond)
-	}
-	growImg := testRegion(t, tt, panel)
-	growTop := growImg.RGBAAt(900, 150)
-	growBot := growImg.RGBAAt(900, 500)
-	if growTop.B < 130 {
-		t.Fatalf("Album(row/growSurface) top lost wallpaper: %v (want B >= 130)", growTop)
-	}
-	if growBot.B < 100 {
-		t.Fatalf("Album(row/growSurface) lower panel lost wallpaper: %v (want B >= 100)", growBot)
-	}
-
-	// Return to Queue and verify wallpaper stays intact.
-	a.Back()
-	for range 45 {
-		tt.Advance(16 * time.Millisecond)
-	}
-	lowerPanel := func() color.RGBA { return testPixel(t, tt, 900, 500) }
-	if backPx := lowerPanel(); backPx.B < 180 {
-		t.Fatalf("Queue after Album(row) Back lost wallpaper: %v", backPx)
-	}
-
-	// 3. Opening Album from Queue Hero must NEVER flash pitch-black opaque ground on lower panel
-	// during flight or on frame 0 of Back.
-	a.openingFrom(heroFrom(hero))
-	a.OpenJob(hero.ID)
-	var minHeroBotB uint8 = 255
-	for range 45 {
-		tt.Advance(16 * time.Millisecond)
-		if px := lowerPanel(); px.B < minHeroBotB {
-			minHeroBotB = px.B
+	checkLanding := func(screen Screen, job string, q float32) {
+		t.Helper()
+		if a.Screen != screen || a.Store.DetailID != job || a.fly.moving || a.fly.q != q {
+			t.Fatalf("wanted screen=%v job=%q q=%.0f, got screen=%v job=%q q=%.3f moving=%v", screen, job, q, a.Screen, a.Store.DetailID, a.fly.q, a.fly.moving)
 		}
 	}
-	heroSettledBot := lowerPanel()
-	if minHeroBotB+15 < heroSettledBot.B {
-		t.Fatalf("Album(hero) lower panel flashed darker mid-flight (min B=%d) than settled (B=%d)", minHeroBotB, heroSettledBot.B)
+	open := func(from, job string, sample func()) {
+		t.Helper()
+		a.openingFrom(from)
+		a.OpenJob(job)
+		sawCover := false
+		for range 45 {
+			tt.Advance(16 * time.Millisecond)
+			f := &a.fly
+			if f.moving && f.ready && f.from == from && f.paired[partCover] == flies && f.q > 0 && f.q < 1 {
+				sawCover = true
+			}
+			if sample != nil {
+				sample()
+			}
+		}
+		if !sawCover {
+			t.Fatalf("did not observe cover flight from %q", from)
+		}
+		checkLanding(ScreenAlbum, job, 1)
 	}
-	if heroSettledBot.B < 100 {
-		t.Fatalf("Album(hero) settled lower panel lost wallpaper: %v", heroSettledBot)
+	back := func() {
+		t.Helper()
+		for range 45 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		checkLanding(ScreenQueue, "", 0)
+	}
+	open("row:"+rowJob.ID, rowJob.ID, nil)
+	t.Run("row-pixels", func(t *testing.T) {
+		img := testRegion(t, tt, panel)
+		top, bot := img.RGBAAt(900, 150), img.RGBAAt(900, 500)
+		if top.B < 130 || bot.B < 100 {
+			t.Fatalf("album opened from row lost wallpaper: top=%v bot=%v", top, bot)
+		}
+	})
+	a.Back()
+	back()
+	t.Run("row-back-pixels", func(t *testing.T) {
+		if px := testPixel(t, tt, 900, 500); px.B < 180 {
+			t.Fatalf("Queue after Album(row) Back lost wallpaper: %v", px)
+		}
+	})
+
+	// 3. The lower panel must not flash black in flight or on the first frame of Back.
+	lowerPanel := func() *image.RGBA {
+		return captureForPixelCheck(t, tt, image.Rect(892, 492, 908, 508))
+	}
+	var frames []*image.RGBA
+	open(heroFrom(hero), hero.ID, func() { frames = append(frames, lowerPanel()) })
+	if len(frames) == 0 {
+		t.Fatal("missing Queue hero flight samples")
 	}
 	a.Back()
 	tt.Advance(16 * time.Millisecond)
-	backStartBot := lowerPanel()
-	if backStartBot.B+15 < heroSettledBot.B {
-		t.Fatalf("Album(hero) Back frame 0 flashed darker (%v) than settled (%v)", backStartBot, heroSettledBot)
-	}
-	for range 45 {
-		tt.Advance(16 * time.Millisecond)
-	}
+	firstBack := lowerPanel()
+	back()
+	t.Run("hero-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		settled := frames[len(frames)-1].RGBAAt(900, 500)
+		if settled.B < 100 {
+			t.Fatalf("Album(hero) settled lower panel lost wallpaper: %v", settled)
+		}
+		for i, frame := range frames {
+			if px := frame.RGBAAt(900, 500); int(settled.B)-int(px.B) > 15 {
+				t.Fatalf("Album(hero) frame %d flashed darker (%v) than settled (%v)", i, px, settled)
+			}
+		}
+		if px := firstBack.RGBAAt(900, 500); int(settled.B)-int(px.B) > 15 {
+			t.Fatalf("Album(hero) Back frame 0 flashed darker (%v) than settled (%v)", px, settled)
+		}
+	})
 
 	// 4. Album Glass ("album" mode) must reactively render cover artwork on Queue
 	// once decoded asynchronously through a.Art.Hold and smoothly crossfade when
-	// switching to another album cover (no hard cut), including mid-fade reversal.
+	// switching to another album cover and back to a cached one.
 	encodeSolid := func(c color.RGBA) []byte {
 		var b bytes.Buffer
 		im := image.NewRGBA(image.Rect(0, 0, 64, 64))
@@ -391,10 +419,10 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	for range 6 {
 		tt.Advance(100 * time.Millisecond)
 	}
-	redSettled := testImage(t, tt).RGBAAt(sampleX, sampleY)
-	if redSettled.R <= redSettled.B+30 {
-		t.Fatalf("Album Glass on Queue did not render red cover backdrop after async decode: pixel=%v", redSettled)
+	glass := func() *image.RGBA {
+		return captureForPixelCheck(t, tt, image.Rect(sampleX-8, sampleY-8, sampleX+8, sampleY+8))
 	}
+	red := glass()
 
 	// Switch to rowJob (blue cover): verify smooth crossfade (intermediate blended
 	// frames exist rather than hard-cutting straight to blue), then full settle.
@@ -407,42 +435,48 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	// Sample every 32ms (~2 display frames) across the 460ms EaseInOut crossfade
 	// so phase offsets from async blur completion cannot straddle the steep
 	// midpoint on adjacent 80ms samples.
-	sawMidBlend := false
-	for range 18 {
+	var blend [18]*image.RGBA
+	for i := range blend {
 		tt.Advance(32 * time.Millisecond)
-		px := testImage(t, tt).RGBAAt(sampleX, sampleY)
-		if px.R > 35 && px.B > 35 {
-			diff := int(px.R) - int(px.B)
-			if diff < 0 {
-				diff = -diff
-			}
-			if diff < 45 {
-				sawMidBlend = true
-			}
-		}
+		blend[i] = glass()
 	}
-	if !sawMidBlend {
-		t.Fatalf("Album Glass cover switch hard-cut without intermediate crossfade frames (redSettled=%v, end=%v)", redSettled, testImage(t, tt).RGBAAt(sampleX, sampleY))
-	}
-	blueSettled := testImage(t, tt).RGBAAt(sampleX, sampleY)
-	if blueSettled.B <= blueSettled.R+25 {
-		t.Fatalf("Album Glass did not settle on blue cover: %v", blueSettled)
-	}
-
-	// Navigating Back (already cached red cover) must also crossfade smoothly rather than snap.
+	checkLanding(ScreenAlbum, rowJob.ID, 1)
 	a.Back()
 	tt.Advance(16 * time.Millisecond)
-	backEarly := testImage(t, tt).RGBAAt(sampleX, sampleY)
-	if backEarly.R > backEarly.B+20 {
-		t.Fatalf("Album Glass Back snapped immediately to red on frame 1 (%v) instead of crossfading from blue (%v)", backEarly, blueSettled)
-	}
+	early := glass()
 	for range 6 {
 		tt.Advance(100 * time.Millisecond)
 	}
-	backSettled := testImage(t, tt).RGBAAt(sampleX, sampleY)
-	if backSettled.R <= backSettled.B+25 {
-		t.Fatalf("Album Glass Back did not settle back to red cover: %v", backSettled)
-	}
+	checkLanding(ScreenQueue, "", 0)
+	t.Run("album-glass-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		redSettled := red.RGBAAt(sampleX, sampleY)
+		if int(redSettled.R)-int(redSettled.B) <= 30 {
+			t.Fatalf("Album Glass on Queue did not render red cover backdrop after async decode: pixel=%v", redSettled)
+		}
+		sawMidBlend := false
+		for _, frame := range blend {
+			px := frame.RGBAAt(sampleX, sampleY)
+			if px.R > 35 && px.B > 35 && absInt(int(px.R)-int(px.B)) < 45 {
+				sawMidBlend = true
+			}
+		}
+		blueSettled := blend[len(blend)-1].RGBAAt(sampleX, sampleY)
+		if !sawMidBlend {
+			t.Fatalf("Album Glass cover switch hard-cut without intermediate crossfade frames (redSettled=%v, end=%v)", redSettled, blueSettled)
+		}
+		if int(blueSettled.B)-int(blueSettled.R) <= 25 {
+			t.Fatalf("Album Glass did not settle on blue cover: %v", blueSettled)
+		}
+		backEarly := early.RGBAAt(sampleX, sampleY)
+		if int(backEarly.R)-int(backEarly.B) > 20 {
+			t.Fatalf("Album Glass Back snapped immediately to red on frame 1 (%v) instead of crossfading from blue (%v)", backEarly, blueSettled)
+		}
+		backSettled := testPixel(t, tt, sampleX, sampleY)
+		if int(backSettled.R)-int(backSettled.B) <= 25 {
+			t.Fatalf("Album Glass Back did not settle back to red cover: %v", backSettled)
+		}
+	})
 }
 
 // TestBlurredWallpaperPreservesFractionalLevels ensures our 16-bit packed float
@@ -688,22 +722,23 @@ func TestWallpaperSearchToAlbumLowerPanelDoesNotDropAcrossHero(t *testing.T) {
 	}
 	a.Sync()
 
-	var minTrackY float32 = 1e9
+	var minTrackY float32
 	sawMoving := false
 	for range 40 {
 		tt.Advance(16 * time.Millisecond)
 		if a.fly.moving && a.fly.ready {
-			sawMoving = true
+
 			if a.fly.edgeOK {
 				t.Fatalf("Search -> Album flight should not register ScreenHome flyEdge (edge=%.1f)", a.fly.edge)
 			}
-			if r, ok := tt.Find("Mayoiuta"); ok && r.Y < minTrackY {
+			if r, ok := tt.Find("Mayoiuta"); ok && (!sawMoving || r.Y < minTrackY) {
 				minTrackY = r.Y
+				sawMoving = true
 			}
 		}
 	}
 	if !sawMoving {
-		t.Fatal("expected opening flight to animate")
+		t.Fatal("no track row sampled during Search to Album flight")
 	}
 	settled, ok := tt.Find("Mayoiuta")
 	if !ok {
@@ -764,19 +799,20 @@ func TestWallpaperQueueHeroLowerPanelDoesNotDropAcrossHero(t *testing.T) {
 	}
 	a.Sync()
 
-	var minOpenY float32 = 1e9
+	var minOpenY float32
 	sawOpen := false
 	for range 45 {
 		tt.Advance(16 * time.Millisecond)
 		if a.fly.moving && a.fly.ready {
-			sawOpen = true
-			if r, ok := tt.Find("Mayoiuta"); ok && r.Y < minOpenY {
+
+			if r, ok := tt.Find("Mayoiuta"); ok && (!sawOpen || r.Y < minOpenY) {
 				minOpenY = r.Y
+				sawOpen = true
 			}
 		}
 	}
 	if !sawOpen {
-		t.Fatal("expected Queue hero open flight to animate")
+		t.Fatal("no track row sampled during Queue hero opening")
 	}
 	settled, ok := tt.Find("Mayoiuta")
 	if !ok {
@@ -789,19 +825,20 @@ func TestWallpaperQueueHeroLowerPanelDoesNotDropAcrossHero(t *testing.T) {
 	// Verify Back return also never pulls the tracklist upward across the hero.
 	a.Back()
 	a.Sync()
-	var minBackY float32 = 1e9
+	var minBackY float32
 	sawBack := false
 	for range 45 {
 		tt.Advance(16 * time.Millisecond)
 		if a.fly.moving {
-			sawBack = true
-			if r, ok := tt.Find("Mayoiuta"); ok && r.Y < minBackY {
+
+			if r, ok := tt.Find("Mayoiuta"); ok && (!sawBack || r.Y < minBackY) {
 				minBackY = r.Y
+				sawBack = true
 			}
 		}
 	}
 	if !sawBack {
-		t.Fatal("expected Queue hero back flight to animate")
+		t.Fatal("no track row sampled during Queue hero return")
 	}
 	if minBackY < settled.Y-2 {
 		t.Fatalf("Queue hero back pulled track row above its resting slot: minY=%.1f settledY=%.1f", minBackY, settled.Y)
@@ -834,25 +871,14 @@ func TestAlbumGlassUncachedAlbumUpdatesBackdropImmediately(t *testing.T) {
 
 	var blockFetches atomic.Bool
 	var redundant256 atomic.Int32
-	artPosted := make(chan func(), 128)
-	drainArt := func() {
-		for {
-			select {
-			case fn := <-artPosted:
-				fn()
-			default:
-				return
-			}
-		}
-	}
-
+	art := testkit.NewThread(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Theme = "dark"
 	a.PageMotion = true
 	a.FlatBackdrop = false
 	a.EdgeFades = false
 	a.Screen = ScreenHome
-	a.Art = artwork.NewWith(func(fn func()) { artPosted <- fn }, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	a.Art = artwork.NewWith(art.Post, roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if blockFetches.Load() && strings.Contains(req.URL.Path, "256x256") {
 			redundant256.Add(1)
 		}
@@ -898,7 +924,7 @@ func TestAlbumGlassUncachedAlbumUpdatesBackdropImmediately(t *testing.T) {
 
 	settleBackdrop := func() {
 		for range 8 {
-			drainArt()
+			art.Drain()
 			tt.Advance(80 * time.Millisecond)
 			if runtime.GOOS == "js" {
 				// The virtual clock cannot run createImageBitmap's promise.
@@ -910,23 +936,15 @@ func TestAlbumGlassUncachedAlbumUpdatesBackdropImmediately(t *testing.T) {
 
 	// Wait until both search tile covers are cached in artwork.Cache RAM and
 	// the initial red Album Glass backdrop settles.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		tt.Frame()
-		drainArt()
-		_, okR := a.Art.PeekBytes(hitRed.ArtworkURL)
-		_, okB := a.Art.PeekBytes(hitBlue.ArtworkURL)
-		if okR && okB {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	tt.Frame()
+	art.Until(func() bool {
+		_, red := a.Art.PeekBytes(hitRed.ArtworkURL)
+		_, blue := a.Art.PeekBytes(hitBlue.ArtworkURL)
+		return red && blue
+	})
 	settleBackdrop()
 	const sampleX, sampleY = 340, 24
-	beforePx := testImage(t, tt).RGBAAt(sampleX, sampleY)
-	if beforePx.R <= beforePx.B+20 {
-		t.Fatalf("expected red Search backdrop before clicking blue album, got %v", beforePx)
-	}
+	before := captureFrameForPixelCheck(t, tt)
 
 	// Open the blue album while Album API is still SearchLoading (Album.ArtworkURL == "")
 	// and large 600px artwork is uncached.
@@ -942,10 +960,21 @@ func TestAlbumGlassUncachedAlbumUpdatesBackdropImmediately(t *testing.T) {
 	if got := redundant256.Load(); got != 0 {
 		t.Fatalf("expected 0 redundant 256px HTTP fetches when tile cover is in RAM, got %d", got)
 	}
-	afterPx := testImage(t, tt).RGBAAt(sampleX, sampleY)
-	if afterPx.B <= afterPx.R+20 {
-		t.Fatalf("Album Glass backdrop did not update promptly from Hit.ArtworkURL while SearchLoading: before=%v after=%v", beforePx, afterPx)
+	if a.Screen != ScreenAlbum || s.Search.Album.ID != hitBlue.ID || s.Search.Album.Status != store.SearchLoading {
+		t.Fatal("blue album should be open with its metadata still pending")
 	}
+	t.Run("backdrop-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		beforePx := before.RGBAAt(sampleX, sampleY)
+		if int(beforePx.R)-int(beforePx.B) <= 20 {
+			t.Fatalf("expected red Search backdrop before clicking blue album, got %v", beforePx)
+		}
+
+		afterPx := testImage(t, tt).RGBAAt(sampleX, sampleY)
+		if int(afterPx.B)-int(afterPx.R) <= 20 {
+			t.Fatalf("Album Glass backdrop did not update promptly from Hit.ArtworkURL while SearchLoading: before=%v after=%v", beforePx, afterPx)
+		}
+	})
 }
 
 // TestWallpaperSkeletonPlaceholdersStayTranslucent verifies that song skeleton

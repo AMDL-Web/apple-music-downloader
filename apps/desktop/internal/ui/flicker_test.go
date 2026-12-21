@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"image"
 	"net/http"
 	"sort"
 	"strings"
@@ -33,17 +35,15 @@ type frameSnap struct {
 	pixels [sha256.Size]byte
 }
 
-// snapFrame takes tt's last frame. Rects are those of the first element
+// snapLayout takes tt's last frame. Rects are those of the first element
 // showing each text, so two elements with one text count as one.
-func snapFrame(t testing.TB, tt *ui.Tester) frameSnap {
-	t.Helper()
+func snapLayout(tt *ui.Tester) frameSnap {
 	s := frameSnap{texts: tt.Texts(), rects: map[string]ui.Rect{}}
 	for _, x := range s.texts {
 		if r, ok := tt.Find(x); ok {
 			s.rects[x] = r
 		}
 	}
-	s.pixels = sha256.Sum256(testImage(t, tt).Pix)
 	return s
 }
 
@@ -126,18 +126,30 @@ func noFlash(t *testing.T, tt *ui.Tester, click string, answer func()) (before, 
 // act takes and what names.
 func noFlashOn(t *testing.T, tt *ui.Tester, what string, act, answer func()) (before, mid, after frameSnap) {
 	t.Helper()
+	sample := func() frameSnap {
+		s := snapLayout(tt)
+		if img := captureFrameForPixelCheck(t, tt); img != nil {
+			s.pixels = sha256.Sum256(img.Pix)
+		}
+		return s
+	}
 	tt.Frame()
-	before = snapFrame(t, tt)
+	before = sample()
 	act()
 	tt.Frame()
-	mid = snapFrame(t, tt)
+	mid = sample()
 	answer()
 	tt.Frame()
-	after = snapFrame(t, tt)
-	d1, d2 := mid.differs(before), mid.differs(after)
-	if d1 != "" && d2 != "" {
-		t.Errorf("%s flashes: the frame before its answer is neither the one before (%s) nor the one after the answer (%s)", what, d1, d2)
+	after = sample()
+	if d1, d2 := mid.layoutDiffers(before), mid.layoutDiffers(after); d1 != "" && d2 != "" {
+		t.Errorf("%s flashes: layout before reply differs from both initial (%s) and final (%s) frames", what, d1, d2)
 	}
+	t.Run("no-flash-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		if d1, d2 := mid.differs(before), mid.differs(after); d1 != "" && d2 != "" {
+			t.Errorf("%s flashes: frame before reply differs from both initial (%s) and final (%s) frames", what, d1, d2)
+		}
+	})
 	return before, mid, after
 }
 
@@ -149,7 +161,7 @@ func restOn(t testing.TB, tt *ui.Tester, text string) frameSnap {
 		tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	}
 	tt.Frame()
-	return snapFrame(t, tt)
+	return snapLayout(tt)
 }
 
 // fakeAmdl is a backend whose every answer is ready at once.
@@ -229,7 +241,7 @@ func TestWaitingStatesShowOnlyOnceTheRequestIsSlow(t *testing.T) {
 			}
 			// Click runs one frame (+16ms) and Advance ends with one (+16ms).
 			tt.Advance(statusDelay - 2*16*time.Millisecond - time.Millisecond)
-			if d := snapFrame(t, tt).layoutDiffers(before); d != "" || tt.HasText(tc.word) {
+			if d := snapLayout(tt).layoutDiffers(before); d != "" || tt.HasText(tc.word) {
 				t.Fatalf("before statusDelay the screen changed (%s)", d)
 			}
 			tt.Advance(2 * time.Millisecond)
@@ -265,35 +277,93 @@ func TestASearchWaitsInPlaceUntilItIsSlow(t *testing.T) {
 		}
 		return a, tt, run
 	}
-	ready := func(a *App, run func(func() bool)) func() {
-		return func() { run(func() bool { return a.Store.Search.Status == store.SearchReady }) }
+	const next = "yoru elma"
+	checkPending := func(t *testing.T, a *App) {
+		t.Helper()
+		q := &a.Store.Search
+		if q.Term != next || q.Status != store.SearchLoading || !q.Stale {
+			t.Fatalf("expected pending %q with previous results, got term=%q status=%v stale=%v", next, q.Term, q.Status, q.Stale)
+		}
+	}
+	ready := func(t *testing.T, a *App, run func(func() bool)) {
+		t.Helper()
+		run(func() bool { return a.Store.Search.Status == store.SearchReady })
+		if q := &a.Store.Search; q.Term != next || q.Stale || q.Sent.IsZero() {
+			t.Fatalf("search did not complete %q: term=%q stale=%v sent=%v", next, q.Term, q.Stale, q.Sent)
+		}
 	}
 	t.Run("more words", func(t *testing.T) {
 		a, tt, run := stage(t, "yoru")
-		noFlashOn(t, tt, "typing more words", func() { a.Store.SetOmniText("yoru elma"); a.Sync() }, ready(a, run))
+		noFlashOn(t, tt, "typing more words", func() {
+			a.Store.SetOmniText(next)
+			a.Sync()
+		}, func() {
+			checkPending(t, a)
+			ready(t, a, run)
+		})
+		if !tt.HasText("Elma") {
+			t.Fatal("missing result after fast search")
+		}
 	})
 	t.Run("more words, slow", func(t *testing.T) {
 		a, tt, run := stage(t, "yoru")
-		a.Store.SetOmniText("yoru elma")
+		a.Store.SetOmniText(next)
 		a.Sync()
 		tt.Frame()
-		mid := snapFrame(t, tt)
+		checkPending(t, a)
+		mid := snapLayout(tt)
+		title, ok := tt.Find("Elma")
+		if !ok || title.W <= 0 || title.H <= 0 {
+			t.Fatal("missing previous song title during search")
+		}
+		capture := func(phase string) *image.RGBA {
+			t.Helper()
+			if d := snapLayout(tt).layoutDiffers(mid); d != "" {
+				t.Errorf("%s: results moved: %s", phase, d)
+			}
+			return captureFrameForPixelCheck(t, tt)
+		}
+		initial := captureFrameForPixelCheck(t, tt)
 		run(func() bool { return !a.Store.Search.Sent.IsZero() })
-		// The window draws again as the store changes.
+		// Advance ends with another frame. Sample just before and after the delay.
 		tt.Frame()
 		tt.Advance(statusDelay - 2*16*time.Millisecond - time.Millisecond)
-		if d := snapFrame(t, tt).differs(mid); d != "" {
-			t.Errorf("the results changed before statusDelay: %s", d)
+		deadline := a.Store.Search.Sent.Add(statusDelay)
+		if now := a.uiCtx().Now(); !now.Before(deadline) {
+			t.Fatalf("missed pre-delay frame by %v", now.Sub(deadline))
 		}
+		before := capture("before statusDelay")
 		tt.Advance(2 * time.Millisecond)
-		if snapFrame(t, tt).differs(mid) == "" {
-			t.Errorf("past statusDelay the results do not dim")
+		if now := a.uiCtx().Now(); now.Before(deadline) {
+			t.Fatalf("still %v before statusDelay", deadline.Sub(now))
 		}
-		ready(a, run)()
+		checkPending(t, a)
+		dim := capture("past statusDelay")
+		ready(t, a, run)
 		tt.Frame()
-		if d := snapFrame(t, tt).differs(mid); d != "" {
-			t.Errorf("after the answer the results are not as they were: %s", d)
-		}
+		after := capture("after the answer")
+		t.Run("result-pixels", func(t *testing.T) {
+			skipHeadlessPixelProbe(t)
+			if !bytes.Equal(before.Pix, initial.Pix) || !bytes.Equal(after.Pix, initial.Pix) {
+				t.Error("results changed before statusDelay or did not recover after the answer")
+			}
+			// A fully hidden result also changes the frame. Its title must
+			// retain some, but not all, of the original ink contrast.
+			contrast := func(img *image.RGBA) int {
+				lo, hi := 3*255, 0
+				for y := int(title.Y); y < int(title.Y+title.H); y++ {
+					for x := int(title.X); x < int(title.X+title.W); x++ {
+						c := img.RGBAAt(x, y)
+						v := int(c.R) + int(c.G) + int(c.B)
+						lo, hi = min(lo, v), max(hi, v)
+					}
+				}
+				return hi - lo
+			}
+			if full, faded := contrast(initial), contrast(dim); full == 0 || faded < full/5 || faded > 4*full/5 {
+				t.Errorf("expected dimmed but visible song title: contrast %d -> %d", full, faded)
+			}
+		})
 	})
 }
 
@@ -346,32 +416,22 @@ func TestSettingsMultiControlKeysDoNotFlashWhileSaving(t *testing.T) {
 		if !ok {
 			t.Fatal("cannot find LRC file switch")
 		}
-		cropHash := func() [sha256.Size]byte {
-			img := testImage(t, tt)
-			x0, y0 := max(0, int(lrcRect.X)), max(0, int(lrcRect.Y))
-			x1, y1 := min(img.Bounds().Dx(), int(lrcRect.X+lrcRect.W+1)), min(img.Bounds().Dy(), int(lrcRect.Y+lrcRect.H+1))
-			h := sha256.New()
-			for y := y0; y < y1; y++ {
-				off := img.PixOffset(x0, y)
-				h.Write(img.Pix[off : off+(x1-x0)*4])
-			}
-			var sum [sha256.Size]byte
-			copy(sum[:], h.Sum(nil))
-			return sum
-		}
-
+		region := image.Rect(int(lrcRect.X), int(lrcRect.Y), int(lrcRect.X+lrcRect.W+1), int(lrcRect.Y+lrcRect.H+1))
 		const key = "download.lyrics_files"
 		for _, want := range []string{"[ttml]", "[]"} {
 			tt.Frame()
-			before := cropHash()
+			before := captureForPixelCheck(t, tt, region)
 			if err := tt.Click(locales.FieldLyricsTTML()); err != nil {
 				t.Fatal(err)
 			}
 			tt.Frame()
-			mid := cropHash()
-			if mid != before {
-				t.Fatalf("LRC switch dimmed/flashed while saving %s (want=%s)", key, want)
-			}
+			mid := captureForPixelCheck(t, tt, region)
+			t.Run("LRC-pixels", func(t *testing.T) {
+				skipHeadlessPixelProbe(t)
+				if !bytes.Equal(mid.Pix, before.Pix) {
+					t.Fatalf("LRC switch dimmed/flashed while saving %s (want=%s)", key, want)
+				}
+			})
 			until(func() bool { return !a.Store.Config.Saving[key] })
 			tt.Frame()
 			if got := valueText(a.Store.Config.Value(key)); got != want {

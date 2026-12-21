@@ -20,33 +20,6 @@ import (
 	"amdl/internal/domain"
 )
 
-// queueRecords are records in the states the queue shows: downloaded, in
-// another region, partly downloaded and paused, failed, missing a file.
-func queueRecords(now time.Time) []store.Record {
-	rec := func(id, name, by, sf string, st domain.RecordState, done, wanted int, ago time.Duration) store.Record {
-		r := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: id}, Name: name, By: by, Storefront: sf, ResolvedAt: true,
-			Catalog: domain.CatalogOK, ActivityAt: now.Add(-ago)}
-		r.State, r.TracksDone, r.TracksWanted = st, done, wanted
-		r.Artwork.Colors.Bg = "264653"
-		return r
-	}
-	paused := rec("4", "Late Bloom", "The Velvet Orchard", "", domain.RecordPartial, 2, 5, 4*time.Hour)
-	paused.Paused = true
-	failed := rec("5", "Tidal Rooms", "Mira Solenne", "jp", domain.RecordPartial, 8, 10, 5*time.Hour)
-	failed.TracksFailed = 2
-	missing := rec("6", "Salt & Static", "Nightjar Coast", "", domain.RecordPartial, 9, 10, 6*time.Hour)
-	missing.TracksMissing = 1
-	pl := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourcePlaylist, ID: "pl.1"}, Name: "City Pop Essentials", By: "Apple Music",
-		Storefront: "jp", ResolvedAt: true, ActivityAt: now.Add(-2 * time.Hour)}
-	pl.State, pl.TracksDone, pl.TracksWanted = domain.RecordComplete, 25, 25
-	return []store.Record{
-		rec("1", "Orchard Lights", "The Velvet Orchard", "", domain.RecordComplete, 9, 9, time.Hour),
-		pl,
-		rec("3", "夏夜信号", "青柠电台", "jp", domain.RecordComplete, 10, 10, 3*time.Hour),
-		paused, failed, missing,
-	}
-}
-
 // seededQueue is the queue of a store without a backend, its lists seeded
 // with queueRecords and a station's failed run, its accounts in regions.
 func seededQueue(t *testing.T, regions ...string) (*App, *ui.Tester) {
@@ -114,7 +87,7 @@ func TestTheQueuesFirstFrameHoldsItsCountsAndRows(t *testing.T) {
 	s := a.Store
 	run(func() bool { return s.Loaded })
 	tt := stillTester(a.View, 1280, 1400)
-	first := snapFrame(t, tt)
+	first := snapLayout(tt)
 	for _, want := range []string{"Done · 2", "Failed · 1", "Earlier", "Tidal Rooms"} {
 		if !tt.HasText(want) {
 			t.Errorf("the first frame has no %q: %q", want, tt.Texts())
@@ -124,7 +97,7 @@ func TestTheQueuesFirstFrameHoldsItsCountsAndRows(t *testing.T) {
 		t.Errorf("loaded before the queue's reads landed")
 	}
 	tt.Frame()
-	if d := snapFrame(t, tt).layoutDiffers(first); d != "" {
+	if d := snapLayout(tt).layoutDiffers(first); d != "" {
 		t.Errorf("the frame after the first differs: %s", d)
 	}
 }

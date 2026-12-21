@@ -284,6 +284,9 @@ func TestPlaybackSettingsHidesNotchWhenUnavailable(t *testing.T) {
 	}
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
+	if !tt.HasText(locales.SettingsPlaybackStream()) || !tt.HasText(locales.SettingsPlaybackOutput()) {
+		t.Fatal("ordinary playback controls are missing with Notch unavailable")
+	}
 	if tt.HasText(locales.PlayerNotchTitle()) || tt.HasText(locales.PlayerNotchShow()) {
 		t.Fatal("Notch Player settings must stay hidden when NotchAvailable=false")
 	}

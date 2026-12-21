@@ -162,7 +162,11 @@ func openMotionAlbumAndSettle(t *testing.T, a *App, tt *ui.Tester, alb client.Se
 
 func sampleFlyingCoverCenter(tb testing.TB, a *App, tt *ui.Tester, fallback ui.Rect) color.RGBA {
 	tb.Helper()
-	img := testImage(tb, tt)
+	center := flyingCoverCenter(a, fallback)
+	return testImage(tb, tt).RGBAAt(center.X, center.Y)
+}
+
+func flyingCoverCenter(a *App, fallback ui.Rect) image.Point {
 	var r ui.Rect
 	if a.fly.moving && a.fly.src[partCover].ok && a.fly.cover.W > 0 {
 		t := unit(a.fly.lead())
@@ -179,7 +183,7 @@ func sampleFlyingCoverCenter(tb testing.TB, a *App, tt *ui.Tester, fallback ui.R
 	}
 	cx := int(math.Round(float64(r.X + r.W/2)))
 	cy := int(math.Round(float64(r.Y + r.H/2)))
-	return img.RGBAAt(cx, cy)
+	return image.Pt(cx, cy)
 }
 
 // TestMotionCoverCrossfadesToStaticCardOnCollapseAndReopen verifies that a
@@ -312,18 +316,22 @@ func TestMotionCoverMidFlightReopenContinuesSmoothly(t *testing.T) {
 	if preReverseFade <= 0.1 || preReverseFade >= 0.9 {
 		t.Fatalf("expected mid-collapse fade in (0.1, 0.9), got %.3f (q=%.3f)", preReverseFade, a.fly.q)
 	}
-	prePx := sampleFlyingCoverCenter(t, a, tt, srcRect)
+	sample := func() *image.RGBA {
+		center := flyingCoverCenter(a, srcRect)
+		return captureForPixelCheck(t, tt, image.Rectangle{Min: center, Max: center.Add(image.Pt(1, 1))})
+	}
+	before := sample()
 
 	a.reopen()
 	a.Sync()
 	tt.Advance(16 * time.Millisecond)
 	_, _, _, _, postReverseFade, _ := a.flyCover()
-	postPx := sampleFlyingCoverCenter(t, a, tt, srcRect)
+	after := sample()
+	if !a.fly.moving || a.fly.out || a.Screen != ScreenAlbum {
+		t.Fatalf("reopen did not reverse the active flight: moving=%v out=%v screen=%v", a.fly.moving, a.fly.out, a.Screen)
+	}
 	if math.Abs(float64(postReverseFade-preReverseFade)) > 0.25 {
 		t.Fatalf("mid-flight reopen jumped videoFade from %.3f to %.3f", preReverseFade, postReverseFade)
-	}
-	if math.Abs(float64(int(postPx.R)-int(prePx.R))) > 65 {
-		t.Fatalf("mid-flight reopen jumped cover pixel from %v to %v", prePx, postPx)
 	}
 
 	for range 40 {
@@ -332,14 +340,22 @@ func TestMotionCoverMidFlightReopenContinuesSmoothly(t *testing.T) {
 			break
 		}
 	}
-	if a.fly.moving || a.Screen != ScreenAlbum {
-		t.Fatalf("mid-flight reopen did not settle on album screen: screen=%v moving=%v", a.Screen, a.fly.moving)
+	if a.fly.moving || a.fly.q != 1 || a.Screen != ScreenAlbum || a.Store.Search.Album.ID != alb.ID {
+		t.Fatalf("mid-flight reopen did not settle on album: screen=%v moving=%v q=%.3f", a.Screen, a.fly.moving, a.fly.q)
 	}
 	tt.Advance(600 * time.Millisecond)
-	finalPx := testImage(t, tt).RGBAAt(int(dstRect.X+dstRect.W/2), int(dstRect.Y+dstRect.H/2))
-	if finalPx.R < 200 || finalPx.B > 60 {
-		t.Fatalf("settled reopened album pixel = %v, want full red motion video", finalPx)
-	}
+	t.Run("cover-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		prePx := before.RGBAAt(before.Rect.Min.X, before.Rect.Min.Y)
+		postPx := after.RGBAAt(after.Rect.Min.X, after.Rect.Min.Y)
+		if math.Abs(float64(int(postPx.R)-int(prePx.R))) > 65 {
+			t.Fatalf("mid-flight reopen jumped cover pixel from %v to %v", prePx, postPx)
+		}
+		finalPx := testPixel(t, tt, int(dstRect.X+dstRect.W/2), int(dstRect.Y+dstRect.H/2))
+		if finalPx.R < 200 || finalPx.B > 60 {
+			t.Fatalf("settled reopened album pixel = %v, want full red motion video", finalPx)
+		}
+	})
 }
 
 // TestMotionCoverQueueHeroFlightMatchesSourceVideoState verifies that flying
@@ -445,18 +461,20 @@ func TestMotionCoverQueueHeroFlightMatchesSourceVideoState(t *testing.T) {
 			a.Sync()
 
 			var maxFade float32
+			samples := 0
 			for range 60 {
 				tt.Advance(16 * time.Millisecond)
 				if !a.fly.moving {
 					break
 				}
+				samples++
 				_, _, _, _, vf, _ := a.flyCover()
 				if vf > maxFade {
 					maxFade = vf
 				}
 			}
-			if a.fly.moving {
-				t.Fatalf("hero collapse did not settle: q=%.3f", a.fly.q)
+			if samples < 2 || a.fly.moving || a.Screen != ScreenQueue {
+				t.Fatalf("hero collapse sampled %d frames, ended on screen %v at q=%.3f", samples, a.Screen, a.fly.q)
 			}
 			if tc.wantFadePeak && maxFade < 0.9 {
 				t.Fatalf("compact hero collapse max videoFade = %.3f, want >= 0.9", maxFade)

@@ -25,7 +25,8 @@ import (
 //   - MustCompileBackdrop (backdrop-sampling fragment shader)
 //
 // Any new site must be explicitly audited for solid vs wallpaper branches and
-// js/wasm degradation before updating the allowlist below. Pure AST scan (<10ms).
+// js/wasm degradation before updating the allowlist below. The native-only
+// blur check also inspects the branch enclosing each call.
 func TestRenderPrimitiveAllowlist(t *testing.T) {
 	t.Parallel()
 
@@ -40,7 +41,7 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		// --- Element.Mask (NEVER use on ScrollView: causes 6-23MB CPU clipTexture!) ---
 		{"ui/player_quality.go", "Element.Mask"}: 1, // tiny gold Hi-Res/Atmos badge text leaf shimmer (single clip -> GPU linear clip, not ScrollView)
 
-		// --- Element.Blur (100% of all 23 sites guarded by runtime.GOOS != "js") ---
+		// --- Element.Blur (only the active lyric halo also runs on JS) ---
 		{"ui/artist_flight.go", "Element.Blur"}:  2, // guarded runtime.GOOS != "js"
 		{"ui/flight.go", "Element.Blur"}:         2, // guarded runtime.GOOS != "js"
 		{"ui/flight_grow.go", "Element.Blur"}:    1, // guarded runtime.GOOS != "js"
@@ -49,7 +50,7 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		{"ui/hero.go", "Element.Blur"}:           1, // guarded runtime.GOOS != "js"
 		{"ui/player.go", "Element.Blur"}:         1, // guarded runtime.GOOS != "js" (cover play icon shadow)
 		{"ui/player_deck.go", "Element.Blur"}:    1, // guarded runtime.GOOS != "js"
-		{"ui/player_lyrics.go", "Element.Blur"}:  3, // all 3 guarded runtime.GOOS != "js" (skeleton, inactive line, halo)
+		{"ui/player_lyrics.go", "Element.Blur"}:  3, // native skeleton and inactive lines, active halo on both
 		{"ui/player_motion.go", "Element.Blur"}:  2, // both guarded runtime.GOOS != "js" (pane switch, deckPartBlur)
 		{"ui/player_spatial.go", "Element.Blur"}: 2, // both guarded runtime.GOOS != "js" (canvas, promptOverlay)
 		{"ui/screens.go", "Element.Blur"}:        1, // guarded runtime.GOOS != "js" (underScreen flight blur)
@@ -106,6 +107,9 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 	fset := token.NewFileSet()
 
 	for _, d := range dirs {
+		// Collect simple guards across the package before inspecting call sites.
+		files := map[string]*ast.File{}
+		native := map[string]bool{}
 		entries, err := os.ReadDir(d.path)
 		if err != nil {
 			t.Fatalf("read %s: %v", d.path, err)
@@ -120,8 +124,21 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse %s: %v", full, err)
 			}
-			rel := d.prefix + "/" + name
-			ast.Inspect(file, func(n ast.Node) bool {
+			files[d.prefix+"/"+name] = file
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Recv != nil || fn.Type.Params.NumFields() != 0 || fn.Body == nil || len(fn.Body.List) != 1 {
+					continue
+				}
+				ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+				if ok && len(ret.Results) == 1 && excludesJS(ret.Results[0], true, nil) {
+					native[fn.Name.Name] = true
+				}
+			}
+		}
+		for rel, file := range files {
+			haloSeen := false
+			ast.PreorderStack(file, nil, func(n ast.Node, stack []ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok {
 					return true
@@ -143,6 +160,13 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 						found[siteKey{rel, "style.Blur"}]++
 					} else {
 						found[siteKey{rel, "Element.Blur"}]++
+						if !nativeBlurBranch(stack, native) {
+							if rel == "ui/player_lyrics.go" && !haloSeen && activeLyricHalo(stack) {
+								haloSeen = true
+							} else {
+								t.Errorf("%s: Element.Blur has no recognized native-only guard around the call", fset.Position(call.Pos()))
+							}
+						}
 					}
 				case "Mask":
 					found[siteKey{rel, "Element.Mask"}]++
@@ -206,4 +230,80 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		sort.Strings(diffs)
 		t.Fatalf("render primitive allowlist drift detected (audit solid/wallpaper & js/wasm impact before updating render_primitive_guard_test.go):\n%s", strings.Join(diffs, "\n"))
 	}
+}
+
+// Check the branch containing the call itself. Returning zero inside the
+// radius callback still installs a blur layer, even when the radius is zero.
+func nativeBlurBranch(stack []ast.Node, native map[string]bool) bool {
+	for i, n := range stack {
+		branch, ok := n.(*ast.IfStmt)
+		if !ok {
+			continue
+		}
+		child := stack[i+1]
+		if child == branch.Body && excludesJS(branch.Cond, true, native) ||
+			child == branch.Else && excludesJS(branch.Cond, false, native) {
+			return true
+		}
+	}
+	return false
+}
+
+// Only accept predicates that prove this branch cannot run on JS. Unknown
+// terms in a conjunction cannot undo a required native-only condition.
+func excludesJS(expr ast.Expr, then bool, native map[string]bool) bool {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.UnaryExpr:
+		return e.Op == token.NOT && excludesJS(e.X, !then, native)
+	case *ast.CallExpr:
+		name, ok := e.Fun.(*ast.Ident)
+		return then && ok && len(e.Args) == 0 && native[name.Name]
+	case *ast.BinaryExpr:
+		switch e.Op {
+		case token.LAND, token.LOR:
+			left, right := excludesJS(e.X, then, native), excludesJS(e.Y, then, native)
+			if (e.Op == token.LAND) == then {
+				return left || right
+			}
+			return left && right
+		case token.NEQ, token.EQL:
+			sel, ok := e.X.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "GOOS" {
+				return false
+			}
+			pkg, ok := sel.X.(*ast.Ident)
+			lit, isLit := e.Y.(*ast.BasicLit)
+			return ok && pkg.Name == "runtime" && isLit && lit.Value == `"js"` && (e.Op == token.NEQ) == then
+		}
+	}
+	return false
+}
+
+// The active lyric's single glow layer is deliberately shared with WebGL.
+func activeLyricHalo(stack []ast.Node) bool {
+	for i, n := range stack {
+		if fn, ok := n.(*ast.FuncDecl); ok {
+			if fn.Name.Name != "show" || fn.Recv.NumFields() != 1 {
+				return false
+			}
+			recv, ok := fn.Recv.List[0].Type.(*ast.Ident)
+			if !ok || recv.Name != "lyricFace" {
+				return false
+			}
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 2 || stack[i+1] != call.Args[1] {
+			continue
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Show" {
+			continue
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		on, isIdent := call.Args[0].(*ast.Ident)
+		if ok && pkg.Name == "ui" && isIdent && on.Name == "on" {
+			return true
+		}
+	}
+	return false
 }

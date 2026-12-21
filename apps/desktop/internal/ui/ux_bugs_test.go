@@ -174,7 +174,8 @@ func TestFollowUpRunUsesFullAlbumTrackCount(t *testing.T) {
 	a.Screen = ScreenAlbum
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.Frame()
-	if !tt.HasText("4") {
+	defer tt.Close()
+	if !hasTextSequence(tt, "TRACKS", "4") {
 		t.Errorf("expected full album track count 4 on completed follow-up detail page: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("Remove from amdl"); !ok {
@@ -197,6 +198,7 @@ func TestQueueActiveHeaderAndNoDeadCmdSelect(t *testing.T) {
 	a.Store.Loaded = true
 	a.Screen = ScreenQueue
 	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
 	tt.Frame()
 	if !tt.HasText("1 running · 1 queued") {
 		t.Errorf("expected running+queued header summary: %q", tt.Texts())
@@ -209,6 +211,9 @@ func TestQueueActiveHeaderAndNoDeadCmdSelect(t *testing.T) {
 	tt.Press(p, ui.Cmd)
 	tt.Release(p)
 	tt.Frame()
+	if a.Screen != ScreenAlbum || a.Store.DetailID != "j2" {
+		t.Errorf("Cmd+Click opened screen %v job %q, want queued job j2", a.Screen, a.Store.DetailID)
+	}
 	if len(a.Store.Selection) != 0 {
 		t.Errorf("Cmd+Click set dead Selection=%v", a.Store.Selection)
 	}

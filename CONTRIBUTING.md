@@ -97,10 +97,12 @@ the same plan selects shared Go code for native testing.
   The first `plain` and `cover` writers each UTC week start clean; PRs can
   still restore older archives until the new ones are available.
 
-`make cover` runs the desktop UI test binary in two processes on the same
-runner. Compare with `make cover COVER_EXEC=` to check the unsplit baseline.
-Use the merged `build/cover/coverage.out` for coverage, not an individual
-process's percentage. `make test` and targeted retries stay unsplit.
+`make test` and `make cover` both split `apps/desktop/internal/ui` across two
+parallel processes using the same `^Test[A-N]` partition (`make test` invokes
+`go test` directly with `-run` / `-skip` so Go's test result cache stays active;
+compare with `make test TEST_UI_SPLIT=0` or `make cover COVER_EXEC=` for the
+single-process baseline). Use the merged `build/cover/coverage.out` for
+coverage, not an individual process's percentage. Targeted retries stay unsplit.
 
 CPU and GPU tests are strictly separated with zero CPU software-raster fallback:
 every visual/pixel probe (`apps/desktop/internal/ui`, `widgets`, `artwork`,
@@ -110,7 +112,18 @@ CI explicitly sets `AMDL_SKIP_GPU_TESTS=1` so cloud runners execute all CPU
 logic, layout, geometry, routing, reactive, and race tests while skipping GPU
 visual tests cleanly. Local `make test`, `make verify`, `make verify-gpu`, and
 `make verify-changed` (on UI/motion/theme edits) require and run the hardware
-GPU visual tests, recording a `ui-tree` verification stamp. On pull requests
+GPU visual tests, recording a `ui-tree` verification stamp. The automatic GPU
+step at the end of `make verify` (`--gpu-auto`) can safely reuse a prior
+complete, non-degraded local hardware-GPU pass when the full input fingerprint
+(relevant working-tree/untracked sources, transitive dependencies, gate/probe/
+config files, resolved baseline commit, GPU/driver state, and tool environment)
+and `ui-tree` stamp match; explicit `make verify-gpu` (`--gpu`) always runs the
+full hardware GPU suite without cache reuse. If the base cannot build the
+current probe, automatic checks report the head-only result without recording
+a stamp. Forced verification and status publication require a complete
+comparison. Check the base ref and probe compatibility before retrying.
+
+On pull requests
 touching desktop UI/motion/rendering/theme paths, `CI / GPU visual gate`
 (required by `Build and test`) verifies a maintainer-signed `GPU Visual Gate`
 commit status carrying the matching `ui-tree` fingerprint—published
@@ -149,10 +162,15 @@ are contracts.
 | A concurrency limit | [TestSingleSongRunsFillDownloadWindow](internal/jobs/admission_test.go) | Park workers on a channel, count distinct entrants, then release them. |
 | A timer racing a flush | [TestTUIBatcherFlushWaitsForInFlightTimerDelivery](apps/amdl/internal/tui/batcher_test.go) | `synctest.Test` + a barrier inside delivery. |
 | Timeout and shutdown order | [TestShutdownStepsMovePastStuckSteps](internal/server/shutdown_test.go) | Block selected steps on cancellation; measure their exact virtual time. |
+| A slow reply to an immediate request | [TestSetupLocalPollsImmediatelyOnClientConnect](apps/desktop/internal/ui/setup_test.go) | Wait for the reply with `th.Until` while the UI clock stays before the next periodic poll. |
+| A notice expiring after four seconds | [TestMyGoMigrationToastDismissesAtFourSecondsAndLoadingStateReacts](apps/desktop/internal/ui/mygo_migration_regression_test.go) | Check the last visible frame and the exact deadline. Include the frame that `Advance` renders. |
 | A real download with a completion event | [TestInstallServeAndUninstall](internal/fontpack/manager_test.go) | `httptest` + `t.TempDir()` + the final `OnChange` snapshot. |
 | A real install with only a status getter | [TestOnDemandInstallAndVersionMismatch](internal/wasmconsole/manager_test.go) | `testwait.Until` returns the terminal snapshot and reports stalled progress. |
 | A backend update after an optimistic UI change | [TestTheKeyboardAndMenuMoveAQueuedJob](apps/desktop/internal/ui/queueorder_test.go) | Wait for persisted order, then lay out the next frame. |
+| A canceled drag | [TestAQueueDragGivenUpMovesNothing](apps/desktop/internal/ui/queueorder_test.go) | Prove the preview reordered first. After Escape, check both the visible order and the backend. |
 | A drag animation | [TestQueuedJobDragPreservesGrabAndLandsWithoutDoubleOffset](apps/desktop/internal/ui/queueorder_test.go) | `ui.NewTester` + `tt.Advance` + geometry at release. |
+| A transition that could jump straight to its destination | [TestQueueParallelCompletionSlidesMonotonicallyWithoutCrossing](apps/desktop/internal/ui/queue_motion_test.go) | Check distinct intermediate positions, ordering and the final destination. |
+| An interaction with a visual effect | [TestTabLeavesOneFocusRing](apps/desktop/internal/ui/search_keys_test.go) | Use `captureForPixelCheck` to keep focus checks running without a GPU. Call `skipHeadlessPixelProbe` inside the pixel subtest before reading the capture. |
 | A one-frame flash | [TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass](apps/desktop/internal/ui/custom_theme_test.go) | `testPixel` / `testRegion` in device pixels; compare against the full frame with `AMDL_VERIFY_UI_REGIONS=1`. |
 | A whole GPU transition | [TestGPUMotion](apps/desktop/internal/app/gpu_motion_test.go) | Check the trigger, motion and landing in a scene-specific region; inject a bad frame to test the detector. |
 | Broad UI visual/layout parity vs `origin/main` | [TestGPUVisualDiffProbe](apps/desktop/internal/ui/gpu_visual_diff_test.go) | Append one `gpuDiffSceneSpec` to cover a new screen/modal/roundtrip; run `make gpu-diff` (`STRICT_DESKTOP=1` to forbid desktop drift; `--list-scenes` / `--help` for filters, dual-theme, HiDPI, and locales). |

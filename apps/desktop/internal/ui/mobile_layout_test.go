@@ -536,14 +536,22 @@ func TestMobileZeroOverflowAcrossCoreScreens(t *testing.T) {
 
 			// 7. Library (Albums, Songs, Playlists).
 			a.goScreen(ScreenLibrary, false)
-			run(func() bool { return a.Store.Library.AppleStatus == store.SearchReady })
-			mobileSettleFrames(tt, 4)
-			checkChromeClearance("library-albums")
-			for _, tab := range []string{locales.SearchGroupSongs(), locales.SearchGroupPlaylists()} {
-				if err := tt.Click(tab); err == nil {
-					mobileSettleFrames(tt, 4)
-					checkChromeClearance("library-" + tab)
+			checkLibrary := func(kind string) {
+				t.Helper()
+				run(func() bool { return a.Store.Library.AppleStatus == store.SearchReady })
+				mobileSettleFrames(tt, 4)
+				lib := &a.Store.Library
+				if lib.AppleKind != kind || len(lib.Apple.Items) == 0 || !tt.HasText(lib.Apple.Items[0].Name) {
+					t.Fatalf("expected loaded %s, got %s with %d items", kind, lib.AppleKind, len(lib.Apple.Items))
 				}
+				checkChromeClearance("library-" + kind)
+			}
+			checkLibrary("albums")
+			for _, tab := range []struct{ label, kind string }{{locales.SearchGroupSongs(), "songs"}, {locales.SearchGroupPlaylists(), "playlists"}} {
+				if err := tt.Click(tab.label); err != nil {
+					t.Fatal(err)
+				}
+				checkLibrary(tab.kind)
 			}
 
 			// 8. Settings Index + Details.

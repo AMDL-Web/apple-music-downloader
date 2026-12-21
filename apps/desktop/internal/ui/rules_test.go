@@ -70,7 +70,8 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 	tt.Frame()
 
 	// Section now displays the saved rule and the inline collision hint.
-	if !tt.HasText("Same-name albums auto-append [AlbumId] to avoid folder collisions.") {
+	const collisionHint = "Same-name albums auto-append [AlbumId] to avoid folder collisions."
+	if !tt.HasText(collisionHint) {
 		t.Errorf("missing collision hint after adding path-modifying rule: %q", tt.Texts())
 	}
 
@@ -108,13 +109,16 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 	tt.Frame()
 
 	// Disabling the album rule clears the collision hint.
-	a.Store.SwitchRule("strip-album-suffix", "Remove - Single / - EP from albums", false)
+	clickRule(t, tt, "Remove - Single / - EP from albums on")
 	run(func() bool {
 		r, ok := ruleByIDInStore(a, "strip-album-suffix")
 		return ok && !r.Enabled
 	})
 	a.Sync()
 	tt.Frame()
+	if tt.HasText(collisionHint) {
+		t.Error("collision hint stayed visible after disabling album rule")
+	}
 	r, _ := ruleByIDInStore(a, "strip-album-suffix")
 	if len(r.Actions) != 1 || r.Actions[0].Processor != outputrule.ProcessorTextReplace || r.Enabled {
 		t.Fatalf("expected strip-album-suffix disabled, got %+v", r)

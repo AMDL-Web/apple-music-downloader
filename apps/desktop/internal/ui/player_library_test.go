@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"bytes"
+	"image"
 	"net/http"
 	"testing"
 	"time"
@@ -64,13 +66,11 @@ func TestAppleLibraryPlaysWithoutOpeningDetails(t *testing.T) {
 			away := ui.Point{X: 10, Y: 400}
 			tt.MoveTo(away)
 			tt.Advance(300 * time.Millisecond)
-			rest := testImage(t, tt)
+			bounds := image.Rect(int(play.X)-2, int(play.Y)-2, int(play.X+play.W)+2, int(play.Y+play.H)+2)
+			rest := captureForPixelCheck(t, tt, bounds)
 			tt.MoveTo(play.Center())
 			tt.Advance(300 * time.Millisecond)
-			hover := testImage(t, tt)
-			if regionDiffPixels(rest, hover, play) == 0 {
-				t.Fatal("hover did not reveal the play button")
-			}
+			hover := captureForPixelCheck(t, tt, bounds)
 			tt.ClickAt(play.Center())
 			if !p.active() || p.Current().Cover != item.ArtworkURL || !p.State.Peek().Loading {
 				t.Fatalf("click did not select %s before network delivery: %+v", item.Name, p.Current())
@@ -97,24 +97,39 @@ func TestAppleLibraryPlaysWithoutOpeningDetails(t *testing.T) {
 					t.Fatalf("song: %+v", track)
 				}
 			}
+			type playShots struct {
+				playing     bool
+				rest, hover *image.RGBA
+			}
+			var states []playShots
 			for i, playing := range []bool{true, false} {
 				p.Update(listening.Status{ID: track.ID, Playing: playing, Position: time.Minute})
 				tt.MoveTo(away)
 				tt.Advance(300 * time.Millisecond)
-				if regionDiffPixels(rest, testImage(t, tt), play) != 0 {
-					t.Error("library play control lingered after the pointer left")
-				}
+				awayShot := captureForPixelCheck(t, tt, bounds)
 				tt.MoveTo(play.Center())
 				tt.Advance(300 * time.Millisecond)
-				if regionDiffPixels(hover, testImage(t, tt), play) != 0 {
-					t.Error("playback state changed the library play glyph")
-				}
+				states = append(states, playShots{playing, awayShot, captureForPixelCheck(t, tt, bounds)})
 				tt.ClickAt(play.Center())
 				run(func() bool { return starts == i+2 || command != "" || a.Store.Notice.Error })
 				if command != "" || starts != i+2 || p.State.Peek().Position != 0 {
 					t.Fatalf("expected a fresh start, got starts=%d command=%q", starts, command)
 				}
 			}
+			t.Run("pixels", func(t *testing.T) {
+				skipHeadlessPixelProbe(t)
+				if bytes.Equal(rest.Pix, hover.Pix) {
+					t.Fatal("hover did not reveal the play button")
+				}
+				for _, state := range states {
+					if !bytes.Equal(rest.Pix, state.rest.Pix) {
+						t.Errorf("playing=%t: library play control lingered after the pointer left", state.playing)
+					}
+					if !bytes.Equal(hover.Pix, state.hover.Pix) {
+						t.Errorf("playing=%t: playback state changed the library play glyph", state.playing)
+					}
+				}
+			})
 		})
 	}
 }

@@ -106,7 +106,22 @@ func TestRecentWallSpacingWhenLastCoverFits(t *testing.T) {
 			if gap := first.Y - hero.Y - hero.H; gap != 26 {
 				t.Fatalf("hero to wall gap = %g, want 24 DIP hero padding plus 2 DIP wall inset", gap)
 			}
-			for range 2 {
+			// The last cover must cross the fit boundary. A stationary wall
+			// would also satisfy the vertical position check on its own.
+			checkCount := func(want int) {
+				t.Helper()
+				visible := 0
+				for _, job := range jobs[1:] {
+					if r, ok := tt.Find(job.Title); ok && r.H == wallTile && r.X >= 0 && r.X+r.W <= tc.w {
+						visible++
+					}
+				}
+				if visible != want {
+					t.Fatalf("visible covers = %d, want %d of %d", visible, want, tc.done)
+				}
+			}
+			checkCount(tc.done - 1)
+			for _, want := range []int{tc.done, tc.done - 1} {
 				a.ToggleSidebar()
 				for frame := range 20 {
 					tt.Frame()
@@ -115,6 +130,7 @@ func TestRecentWallSpacingWhenLastCoverFits(t *testing.T) {
 						t.Fatalf("frame %d: cover moved vertically, first %v, now %v", frame, first, b)
 					}
 				}
+				checkCount(want)
 			}
 		})
 	}
@@ -186,7 +202,7 @@ func TestTouchPreferenceUpdatesMountedActions(t *testing.T) {
 	defer tt.Close()
 	tt.MoveTo(ui.Point{X: 900, Y: 400})
 	tt.Advance(300 * time.Millisecond)
-	rest := testImage(t, tt)
+	rest := captureFrameForPixelCheck(t, tt)
 	for _, touch := range []bool{true, false} {
 		tt.SetPreferences(ui.Preferences{NoHover: touch, ReduceMotion: true})
 		tt.Advance(300 * time.Millisecond)
@@ -198,11 +214,13 @@ func TestTouchPreferenceUpdatesMountedActions(t *testing.T) {
 		if !ok || move.Bounds.W != want || move.Bounds.H != want {
 			t.Errorf("touch %t: move button %v", touch, move.Bounds)
 		}
-		now := testImage(t, tt)
-		for _, r := range []ui.Rect{{W: 44, H: 44}, {Y: 54, W: 90, H: 90}, {Y: 154, W: 140, H: 80}} {
-			if (regionDiffPixels(rest, now, r) > 0) != touch {
-				t.Errorf("touch %t: play visibility stale in %v", touch, r)
+		t.Run(fmt.Sprintf("touch-%t-pixels", touch), func(t *testing.T) {
+			now := testImage(t, tt)
+			for _, r := range []ui.Rect{{W: 44, H: 44}, {Y: 54, W: 90, H: 90}, {Y: 154, W: 140, H: 80}} {
+				if (regionDiffPixels(t, rest, now, r) > 0) != touch {
+					t.Errorf("touch %t: play visibility stale in %v", touch, r)
+				}
 			}
-		}
+		})
 	}
 }

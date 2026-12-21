@@ -203,6 +203,9 @@ func TestBackToTheQueueKeepsItsTabAndPlace(t *testing.T) {
 	}
 	a.OpenJob("ka")
 	tt.Frame()
+	if a.Screen != ScreenAlbum || a.Store.DetailID != "ka" {
+		t.Fatalf("before Escape: screen=%v detail=%q, want album ka", a.Screen, a.Store.DetailID)
+	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if again := a.queueListState(store.TabDone).Y(); a.Screen != ScreenQueue || a.Tab != int(store.TabDone) || abs32(again-first) > 1 {
@@ -274,7 +277,7 @@ func TestDesktopETATickClearsStalledRemaining(t *testing.T) {
 	// timer inside View() must refresh and clear the stale ETA on its own.
 	tt.Advance(35 * time.Second)
 	tt.Frame()
-	if texts := strings.Join(tt.Texts(), " "); strings.Contains(texts, "left") {
+	if texts := strings.Join(tt.Texts(), " "); strings.Contains(texts, "left") || strings.Contains(texts, "~12 s") {
 		t.Fatalf("queue hero still showed stale ETA after 35s silent stall: %q", texts)
 	}
 }

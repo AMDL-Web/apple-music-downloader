@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,33 @@ import (
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
+
+// queueRecords are records in the states the queue shows: downloaded, in
+// another region, partly downloaded and paused, failed, missing a file.
+func queueRecords(now time.Time) []store.Record {
+	rec := func(id, name, by, sf string, st domain.RecordState, done, wanted int, ago time.Duration) store.Record {
+		r := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: id}, Name: name, By: by, Storefront: sf, ResolvedAt: true,
+			Catalog: domain.CatalogOK, ActivityAt: now.Add(-ago)}
+		r.State, r.TracksDone, r.TracksWanted = st, done, wanted
+		r.Artwork.Colors.Bg = "264653"
+		return r
+	}
+	paused := rec("4", "Late Bloom", "The Velvet Orchard", "", domain.RecordPartial, 2, 5, 4*time.Hour)
+	paused.Paused = true
+	failed := rec("5", "Tidal Rooms", "Mira Solenne", "jp", domain.RecordPartial, 8, 10, 5*time.Hour)
+	failed.TracksFailed = 2
+	missing := rec("6", "Salt & Static", "Nightjar Coast", "", domain.RecordPartial, 9, 10, 6*time.Hour)
+	missing.TracksMissing = 1
+	pl := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourcePlaylist, ID: "pl.1"}, Name: "City Pop Essentials", By: "Apple Music",
+		Storefront: "jp", ResolvedAt: true, ActivityAt: now.Add(-2 * time.Hour)}
+	pl.State, pl.TracksDone, pl.TracksWanted = domain.RecordComplete, 25, 25
+	return []store.Record{
+		rec("1", "Orchard Lights", "The Velvet Orchard", "", domain.RecordComplete, 9, 9, time.Hour),
+		pl,
+		rec("3", "夏夜信号", "青柠电台", "jp", domain.RecordComplete, 10, 10, 3*time.Hour),
+		paused, failed, missing,
+	}
+}
 
 func TestTheRowMenuOpensOnAClickAndDeletesOnlyAFinishedJob(t *testing.T) {
 	t.Parallel()
@@ -99,6 +127,26 @@ func TestEveryFinishedRowShowsItsQuality(t *testing.T) {
 		}
 		return true
 	})
+	// The hero and active jobs can have the same quality. Match text
+	// inside each completed record, up to its own row menu.
+	tt.Frame()
+	texts := tt.Texts()
+	for _, j := range done {
+		found := false
+		for i, text := range texts {
+			if text != j.Name() {
+				continue
+			}
+			end := slices.Index(texts[i:], "More actions")
+			if end >= 0 && slices.Contains(texts[i:i+end], "Done") && slices.Contains(texts[i:i+end], jobQuality(j)) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("finished row %q does not show %q", j.Name(), jobQuality(j))
+		}
+	}
 }
 
 // Regression test: SSE progress Sync ticks while scrolled in the Queue list

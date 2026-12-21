@@ -40,28 +40,59 @@ func TestSongSleeveHoverReturnsWithoutMovingActions(t *testing.T) {
 		}
 		return boxes
 	}
-	rest := bounds()
-	original := cloneRGBA(testImage(t, tt))
+	// The title and action boxes stay put even when the cover itself moves.
+	var cover ui.Element
+	for _, src := range a.fly.sources {
+		if src.part == partCover && src.from == "song:"+a.hitKey(h) && src.el.Valid() {
+			cover = src.el
+			break
+		}
+	}
+	if !cover.Valid() || cover.Bounds().W <= 0 || cover.Bounds().H <= 0 {
+		t.Fatal("missing song cover")
+	}
+	rest, still := bounds(), cover.Bounds()
+	original := captureFrameForPixelCheck(t, tt)
 	sleeve := ui.Rect{X: rest[1].X, Y: rest[1].Y, W: rest[0].X - rest[1].X, H: rest[1].H}
 	point := ui.Point{X: rest[0].X + 2, Y: rest[0].Y + 2}
 	tt.MoveTo(point)
 	tt.Advance(90 * time.Millisecond)
-	mid := cloneRGBA(testImage(t, tt))
-	tt.Advance(time.Second)
-	if bounds() != rest || regionDiffPixels(mid, testImage(t, tt), sleeve) == 0 {
-		t.Fatal("hover should animate the sleeve without moving the title or actions")
+	mid := captureFrameForPixelCheck(t, tt)
+	if bounds() != rest {
+		t.Fatal("hover moved the title or actions")
 	}
+	tt.Advance(time.Second)
+	if bounds() != rest || cover.Bounds().Center().X >= still.Center().X {
+		t.Fatal("hover should move only the sleeve to the left")
+	}
+	hover := captureFrameForPixelCheck(t, tt)
 	tt.MoveTo(off)
 	tt.Advance(time.Second)
-	if regionDiffPixels(original, testImage(t, tt), sleeve) != 0 {
-		t.Fatal("leaving the row did not restore the original cover")
+	if cover.Bounds() != still || bounds() != rest {
+		t.Fatal("leaving the row did not restore the original cover and targets")
 	}
+	away := captureFrameForPixelCheck(t, tt)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.MoveTo(point)
 	tt.Frame()
-	first := cloneRGBA(testImage(t, tt))
-	tt.Advance(time.Second)
-	if regionDiffPixels(first, testImage(t, tt), sleeve) != 0 {
-		t.Fatal("sleeve moved with reduced motion enabled")
+	if cover.Bounds() != still {
+		t.Fatalf("reduced-motion hover immediately moved the cover: %v -> %v", still, cover.Bounds())
 	}
+	first := captureFrameForPixelCheck(t, tt)
+	tt.Advance(time.Second)
+	if cover.Bounds() != still || bounds() != rest {
+		t.Fatal("reduced-motion hover moved the cover or targets")
+	}
+	t.Run("sleeve-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		if regionDiffPixels(t, mid, hover, sleeve) == 0 {
+			t.Fatal("hover should animate the sleeve")
+		}
+		if regionDiffPixels(t, original, away, sleeve) != 0 {
+			t.Fatal("leaving the row did not restore the original cover")
+		}
+		if regionDiffPixels(t, first, testImage(t, tt), sleeve) != 0 {
+			t.Fatal("sleeve moved with reduced motion enabled")
+		}
+	})
 }

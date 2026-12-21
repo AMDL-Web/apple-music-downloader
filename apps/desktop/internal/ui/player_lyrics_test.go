@@ -4,6 +4,7 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"strings"
 	"testing"
 	"time"
@@ -37,35 +38,30 @@ func TestLyricWaitFadesAtTheRowAnchorAndHandsOff(t *testing.T) {
 	// the old spinner. The wait must neither flash nor jump to full opacity.
 	font, _, padY, anchor := lyricMetrics(ui.Size{Width: 490, Height: 660}, 1)
 	sampleY := int(anchor + (font*1.32+2*padY)/2)
-	ink := func() uint8 { return testImage(t, tt).RGBAAt(180, sampleY).R }
-	blank := ink()
+	probe := func() *image.RGBA { return captureForPixelCheck(t, tt, image.Rect(180, sampleY, 181, sampleY+1)) }
+	blank := probe()
 	tt.Advance(statusDelay / 2)
-	if ink() != blank {
-		t.Fatal("loading indicator flashed during a short wait")
-	}
+	early := probe()
 	tt.Advance(statusDelay / 2)
 	tt.Advance(55 * time.Millisecond)
-	enter := ink()
+	enter := probe()
 	tt.Advance(time.Second)
-	shown := ink()
-	if enter <= blank || enter >= shown {
-		t.Fatalf("expected a fading lyric row, got %d → %d → %d", blank, enter, shown)
-	}
+	shown := probe()
 	p.Lines.Set([]listening.Line{{Text: "One", At: time.Second}})
 	tt.Frame()
 	tt.Advance(55 * time.Millisecond)
-	if v := ink(); v <= blank || v >= shown {
-		t.Fatalf("waiting row did not fade out over the lyric: %d", v)
-	}
+	leaving := probe()
 	tt.Advance(time.Second)
-	if _, ok := tt.Find("One"); !ok || ink() != blank {
+	lyric := probe()
+	if _, ok := tt.Find("One"); !ok {
 		t.Fatal("the real lyric did not replace the waiting rows")
 	}
 	p.Lines.Set(nil)
 	tt.Frame()
 	p.Lines.Set([]listening.Line{})
 	tt.Advance(time.Second)
-	if !tt.HasText(locales.PlayerNoLyrics()) || ink() != blank {
+	empty := probe()
+	if !tt.HasText(locales.PlayerNoLyrics()) || tt.HasText("One") {
 		t.Fatal("a late waiting row obscured the empty result")
 	}
 	// A warm selection already has its lyrics, but the first sung word
@@ -74,10 +70,29 @@ func TestLyricWaitFadesAtTheRowAnchorAndHandsOff(t *testing.T) {
 	p.Lines.Set([]listening.Line{{Text: "Intro", At: 5 * time.Second}})
 	tt.Frame()
 	row, ok := tt.Find("Intro")
-	im := testImage(t, tt)
-	if !ok || regionDistinctPixels(im, row, im.RGBAAt(0, 0), 40) == 0 {
-		t.Fatal("warm track painted a blank frame before the first timed line")
+	if !ok || row.W <= 0 || row.H <= 0 || tt.HasText(locales.PlayerNoLyrics()) {
+		t.Fatalf("missing warm lyric on the first frame: %v", row)
 	}
+	t.Run("waiting-row-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		ink := func(img *image.RGBA) uint8 { return img.RGBAAt(180, sampleY).R }
+		if ink(early) != ink(blank) {
+			t.Error("loading indicator flashed during a short wait")
+		}
+		if ink(enter) <= ink(blank) || ink(enter) >= ink(shown) {
+			t.Errorf("expected a fading lyric row, got %d → %d → %d", ink(blank), ink(enter), ink(shown))
+		}
+		if v := ink(leaving); v <= ink(blank) || v >= ink(shown) {
+			t.Errorf("waiting row did not fade out over the lyric: %d", v)
+		}
+		if ink(lyric) != ink(blank) || ink(empty) != ink(blank) {
+			t.Error("a late waiting row obscured the lyric or empty result")
+		}
+		im := testImage(t, tt)
+		if regionDistinctPixels(im, row, im.RGBAAt(0, 0), 40) == 0 {
+			t.Fatal("warm track painted a blank frame before the first timed line")
+		}
+	})
 }
 
 func TestNowPlayingLyricsBoundLayersAndKeepSeekTargets(t *testing.T) {
@@ -155,15 +170,23 @@ func TestNowPlayingLyricsBoundLayersAndKeepSeekTargets(t *testing.T) {
 	// Scroll far away from the timed line. That row must have actual ink
 	// as well as a hit target while the user is browsing.
 	target := lines[52]
-	far, _ := tt.Find(target.Text)
+	far, ok := tt.Find(target.Text)
+	if !ok || far.Center().Y <= 660 {
+		t.Fatalf("expected a lyric below the viewport before manual scroll: %v", far)
+	}
 	center := ui.Point{X: 245, Y: 330}
 	tt.Scroll(center, 0, far.Center().Y-center.Y)
 	tt.Advance(500 * time.Millisecond)
 	r, ok := tt.Find(target.Text)
-	img := testImage(t, tt)
-	if !ok || abs32(r.Center().Y-center.Y) > 5 || regionDistinctPixels(img, r, img.RGBAAt(0, 0), 40) == 0 {
-		t.Fatalf("scrolled lyric not visible: %v", r)
+	if !ok || abs32(r.Center().Y-center.Y) > 5 {
+		t.Fatalf("scrolled lyric not centered: %v", r)
 	}
+	t.Run("scrolled-lyric-pixels", func(t *testing.T) {
+		img := testImage(t, tt)
+		if regionDistinctPixels(img, r, img.RGBAAt(0, 0), 40) == 0 {
+			t.Fatalf("scrolled lyric not visible: %v", r)
+		}
+	})
 	tt.ClickAt(r.Center())
 	if seek != target.At.Seconds() {
 		t.Fatalf("manual scroll sought to %.2f", seek)
@@ -533,14 +556,14 @@ func TestPrepareLyricFacesResumesPumpAcrossProgressUpdates(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	if !ready() {
-		shaped := 0
-		for _, f := range faces {
-			if f.layout != nil {
-				shaped++
-			}
+	shaped := 0
+	for _, f := range faces {
+		if f.layout != nil {
+			shaped++
 		}
-		t.Fatalf("prepareLyricFaces stalled with ready=false (%d/%d lines shaped)", shaped, len(lines))
+	}
+	if !ready() || shaped != len(lines) {
+		t.Fatalf("ready=%v with %d/%d lines shaped", ready(), shaped, len(lines))
 	}
 }
 

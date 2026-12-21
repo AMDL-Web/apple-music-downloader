@@ -23,30 +23,6 @@ import (
 	"amdl/internal/domain"
 )
 
-func regionRGBMAD(aImg, bImg *image.RGBA, r ui.Rect) float64 {
-	b := aImg.Bounds()
-	x0 := max(int(math.Floor(float64(r.X))), b.Min.X)
-	y0 := max(int(math.Floor(float64(r.Y))), b.Min.Y)
-	x1 := min(int(math.Ceil(float64(r.X+r.W))), b.Max.X)
-	y1 := min(int(math.Ceil(float64(r.Y+r.H))), b.Max.Y)
-	var sum float64
-	var count int
-	for y := y0; y < y1; y++ {
-		for x := x0; x < x1; x++ {
-			ca := aImg.RGBAAt(x, y)
-			cb := bImg.RGBAAt(x, y)
-			sum += math.Abs(float64(ca.R)-float64(cb.R)) +
-				math.Abs(float64(ca.G)-float64(cb.G)) +
-				math.Abs(float64(ca.B)-float64(cb.B))
-			count += 3
-		}
-	}
-	if count == 0 {
-		return 0
-	}
-	return sum / float64(count)
-}
-
 var chaosEventSeq int64 = 9_000_000
 
 func injectSSEProgressTick(t *testing.T, a *App, job *store.Job, itemIdx int, dl float64) {
@@ -152,7 +128,17 @@ func TestMotionM1SharedElementFlightTrajectory(t *testing.T) {
 			tt.Frame()
 
 			var lastFlightImg *image.RGBA
-			var sawFlight bool
+			var sawFlight, sawLanding bool
+			var corners []*image.RGBA
+			checkCorners := func(t *testing.T) {
+				skipHeadlessPixelProbe(t)
+				for i, img := range corners {
+					if red := countRedPixels(img, 0, 80, 0, 80); red > 0 {
+						t.Errorf("frame %d: stuck (0,0) ghost cover red pixels=%d", i, red)
+					}
+				}
+			}
+			corner := image.Rect(0, 0, 80, 80)
 			for frame := range 45 {
 				bStats := tt.Stats()
 				tt.Advance(16 * time.Millisecond)
@@ -161,20 +147,20 @@ func TestMotionM1SharedElementFlightTrajectory(t *testing.T) {
 					break
 				}
 				if f.ready && f.q >= 0.05 {
-					sawFlight = true
+					if f.q <= 0.995 {
+						sawFlight = true
+					}
 					d := statsDelta(bStats, tt.Stats())
 					if d.Made != 0 {
 						t.Errorf("open frame %d (q=%.3f): Made=%d (want 0 during flight)", frame, f.q, d.Made)
 					}
-					img := testImage(t, tt)
-					if ghostRed := countRedPixels(img, 0, 80, 0, 80); ghostRed > 0 {
-						t.Errorf("open frame %d (q=%.3f): stuck (0,0) ghost cover red pixels=%d", frame, f.q, ghostRed)
-					}
+					corners = append(corners, captureForPixelCheck(t, tt, corner))
 					if f.q <= 0.995 && !tt.HasText(artist) {
 						t.Errorf("open frame %d (q=%.3f): artist %q truncated or missing in %q", frame, f.q, artist, tt.Texts())
 					}
-					if f.q >= 0.92 {
-						lastFlightImg = cloneRGBAForTest(img)
+					if artist == "MyGO!!!!!" && f.q >= 0.92 {
+						sawLanding = f.paired[partTag] == morphs && f.tag.box.W > 0 && f.tag.box.H > 0
+						lastFlightImg = captureFrameForPixelCheck(t, tt)
 					}
 				}
 			}
@@ -189,30 +175,42 @@ func TestMotionM1SharedElementFlightTrajectory(t *testing.T) {
 				tt.Advance(16 * time.Millisecond)
 			}
 			tt.Frame()
-			settledImg := cloneRGBAForTest(testImage(t, tt))
-
-			// Badge handoff check (#333): compare last flight frame vs settled frame
-			// around the quality badge region on MyGO!!!!! run.
-			if artist == "MyGO!!!!!" && lastFlightImg != nil {
-				if badgeR, ok := tt.Find("ALAC 16-bit · 44.1 kHz"); ok {
-					pad := ui.Rect{X: badgeR.X - 6, Y: badgeR.Y - 4, W: badgeR.W + 12, H: badgeR.H + 8}
-					mad := regionRGBMAD(lastFlightImg, settledImg, pad)
-					if mad >= 1.0 {
-						t.Errorf("badge handoff pixel MAD=%.3f >= 1.0 over %+v", mad, pad)
-					}
-				}
+			if a.fly.moving || a.fly.q != 1 || a.Screen != ScreenAlbum || a.Store.DetailID != job.ID {
+				t.Fatalf("open did not settle: screen=%v job=%q moving=%v q=%.3f", a.Screen, a.Store.DetailID, a.fly.moving, a.fly.q)
 			}
-
-			// Only run full Close + mid-flight Back once (on MyGO!!!!!) to stay super fast.
+			t.Run("open-corner-pixels", checkCorners)
+			// Only run the badge, Close and mid-flight Back checks once.
 			if artist != "MyGO!!!!!" {
 				return
 			}
+			badge, ok := tt.Find("ALAC 16-bit · 44.1 kHz")
+			if !sawLanding || !ok || badge.W <= 0 || badge.H <= 0 {
+				t.Fatalf("missing badge handoff: landing=%v badge=%v", sawLanding, badge)
+			}
+			t.Run("badge-pixels", func(t *testing.T) {
+				skipHeadlessPixelProbe(t)
+				mad, _ := regionMAD(t, lastFlightImg, testImage(t, tt),
+					int(badge.X)-6, int(math.Ceil(float64(badge.X+badge.W)))+6,
+					int(badge.Y)-4, int(math.Ceil(float64(badge.Y+badge.H)))+4)
+				if mad >= 1.0 {
+					t.Errorf("badge handoff pixel MAD=%.3f >= 1.0 over %+v", mad, badge)
+				}
+			})
 
-			// 2. Close flight: Detail -> Queue. Verify frame 1->2 continuity and Made == 0.
+			// 2. Close flight: Detail -> Queue. Require consecutive samples from
+			// the first three frames, before the title hands off to its source.
 			a.Back()
-			var prevCover, prevTitle ui.Rect
-			var havePrev bool
-			var closeSamples int
+			corners = nil
+			var titles [3]ui.Rect
+			var covers [3]*image.RGBA
+			checkStep := func(t *testing.T, frame int, what string, prev, cur ui.Rect) {
+				t.Helper()
+				dx := (cur.X + cur.W/2) - (prev.X + prev.W/2)
+				dy := (cur.Y + cur.H/2) - (prev.Y + prev.H/2)
+				if dist := math.Hypot(float64(dx), float64(dy)); dist >= 24 {
+					t.Errorf("close frame %d->%d %s center jumped %.1f DIP (>= 24)", frame-1, frame, what, dist)
+				}
+			}
 			for frame := range 45 {
 				bStats := tt.Stats()
 				tt.Advance(16 * time.Millisecond)
@@ -226,29 +224,51 @@ func TestMotionM1SharedElementFlightTrajectory(t *testing.T) {
 						t.Errorf("close frame %d (q=%.3f): Made=%d (want 0 during close flight)", frame, f.q, d.Made)
 					}
 				}
-				img := testImage(t, tt)
-				if ghostRed := countRedPixels(img, 0, 80, 0, 80); ghostRed > 0 {
-					t.Errorf("close frame %d (q=%.3f): stuck (0,0) ghost cover red pixels=%d", frame, f.q, ghostRed)
+				corners = append(corners, captureForPixelCheck(t, tt, corner))
+				if frame >= len(titles) {
+					continue
 				}
-				covR, okCov := findRedBoundingBox(img, 232, 1280, 0, 800)
-				titR, okTit := tt.Find("Flight Trajectory Album")
-				if okCov && okTit {
-					if havePrev && closeSamples <= 2 {
-						cx0, cy0 := prevCover.X+prevCover.W/2, prevCover.Y+prevCover.H/2
-						cx1, cy1 := covR.X+covR.W/2, covR.Y+covR.H/2
-						if dist := math.Hypot(float64(cx1-cx0), float64(cy1-cy0)); dist >= 24 {
-							t.Errorf("close frame %d->%d cover center jumped %.1f DIP (>= 24)", frame-1, frame, dist)
-						}
-						tx0, ty0 := prevTitle.X+prevTitle.W/2, prevTitle.Y+prevTitle.H/2
-						tx1, ty1 := titR.X+titR.W/2, titR.Y+titR.H/2
-						if dist := math.Hypot(float64(tx1-tx0), float64(ty1-ty0)); dist >= 24 {
-							t.Errorf("close frame %d->%d title center jumped %.1f DIP (>= 24)", frame-1, frame, dist)
-						}
+				// Find(title) can select the same job in the sidebar.
+				for _, d := range f.dests {
+					if d.part == partTitle && d.text == job.Title && d.el.Valid() {
+						titles[frame] = d.el.Bounds()
+						break
 					}
-					prevCover, prevTitle, havePrev = covR, titR, true
-					closeSamples++
 				}
+				if titles[frame].W <= 0 || titles[frame].H <= 0 || f.paired[partCover] != flies {
+					t.Fatalf("close frame %d missing title or cover: title=%v cover=%v", frame, titles[frame], f.paired[partCover])
+				}
+				if frame > 0 {
+					checkStep(t, frame, "title", titles[frame-1], titles[frame])
+				}
+				// The status controls also carry red ink. Restrict the search
+				// to the landing cover plus the allowed displacement.
+				r := f.cover
+				if r.W <= 0 || r.H <= 0 {
+					t.Fatalf("close frame %d missing cover bounds", frame)
+				}
+				box := image.Rect(int(r.X), int(r.Y), int(r.X+r.W), int(r.Y+r.H)).Inset(-24)
+				covers[frame] = captureForPixelCheck(t, tt, box)
 			}
+			if len(corners) < len(titles) {
+				t.Fatalf("only %d active close frames, want at least %d", len(corners), len(titles))
+			}
+			t.Run("close-corner-pixels", checkCorners)
+			t.Run("cover-pixels", func(t *testing.T) {
+				skipHeadlessPixelProbe(t)
+				var prev ui.Rect
+				for frame, img := range covers {
+					box := img.Bounds()
+					cover, ok := findRedBoundingBox(img, box.Min.X, box.Max.X, box.Min.Y, box.Max.Y)
+					if !ok {
+						t.Fatalf("close frame %d: missing red cover", frame)
+					}
+					if frame > 0 {
+						checkStep(t, frame, "cover", prev, cover)
+					}
+					prev = cover
+				}
+			})
 			for range 20 {
 				if !a.fly.moving {
 					break
@@ -256,23 +276,37 @@ func TestMotionM1SharedElementFlightTrajectory(t *testing.T) {
 				tt.Advance(16 * time.Millisecond)
 			}
 
+			checkReturn := func() {
+				t.Helper()
+				if a.Screen != ScreenQueue || a.fly.moving || a.fly.q != 0 || a.Store.DetailID != "" {
+					t.Fatalf("Back did not land on Queue: screen=%v job=%q moving=%v q=%.3f", a.Screen, a.Store.DetailID, a.fly.moving, a.fly.q)
+				}
+			}
+			checkReturn()
+
 			// 3. Mid-flight Back() at 80ms (#294): Queue under-screen must stay visible.
 			a.openingFrom(heroFrom(a.Store.Job(job.ID)))
 			a.OpenJob(job.ID)
 			for range 5 {
 				tt.Advance(16 * time.Millisecond)
 			}
+			if !a.fly.moving || !a.fly.ready || a.fly.q <= 0 || a.fly.q >= 1 {
+				t.Fatalf("no active flight to interrupt: moving=%v q=%.3f", a.fly.moving, a.fly.q)
+			}
 			a.Back()
 			settleTester(tt)
-			if !tt.HasText("Flight Trajectory Album") || !tt.HasText("Details") {
+			checkReturn()
+			if !tt.HasText(job.Title) || !tt.HasText("Details") {
 				t.Fatalf("mid-flight Back left Queue missing expected copy: %q", tt.Texts())
 			}
-			img := testImage(t, tt)
-			bg := img.RGBAAt(1270, 790)
-			nonBg := regionDistinctPixels(img, ui.Rect{X: 240, Y: 40, W: 900, H: 400}, bg, 24)
-			if nonBg < 15000 {
-				t.Errorf("mid-flight Back left Queue under-screen blank (nonBg=%d < 15000)", nonBg)
-			}
+			t.Run("queue-pixels", func(t *testing.T) {
+				img := testImage(t, tt)
+				bg := img.RGBAAt(1270, 790)
+				nonBg := regionDistinctPixels(img, ui.Rect{X: 240, Y: 40, W: 900, H: 400}, bg, 24)
+				if nonBg < 15000 {
+					t.Errorf("mid-flight Back left Queue under-screen blank (nonBg=%d < 15000)", nonBg)
+				}
+			})
 			assertZeroDiagnostics(t, tt, "m1-flight")
 		})
 	}
@@ -435,11 +469,13 @@ func TestMotionM3DocumentFlowBannersMonotonic(t *testing.T) {
 				// Verify actual painted banner text pixels remain visible on exit
 				// frame 1 (MyGo excludes exiting nodes from a11y Texts(), so pixel
 				// sampling is the ground truth against blank-flash regressions).
-				img := testImage(t, tt)
-				bg := img.RGBAAt(max(0, int(exitCopyRect.X)-2), max(0, int(exitCopyRect.Y)-2))
-				if ink := regionDistinctPixels(img, exitCopyRect, bg, 24); ink < 25 {
-					t.Errorf("%s: exit frame 1 flashed blank (painted pixels=%d < 25 in %+v)", label, ink, exitCopyRect)
-				}
+				t.Run("exit-pixels", func(t *testing.T) {
+					img := testImage(t, tt)
+					bg := img.RGBAAt(max(0, int(exitCopyRect.X)-2), max(0, int(exitCopyRect.Y)-2))
+					if ink := regionDistinctPixels(img, exitCopyRect, bg, 24); ink < 25 {
+						t.Errorf("%s: exit frame 1 flashed blank (painted pixels=%d < 25 in %+v)", label, ink, exitCopyRect)
+					}
+				})
 			}
 			delta := (curY - prevY) * dir
 			if delta < -0.5 {
@@ -496,7 +532,7 @@ func TestMotionM3DocumentFlowBannersMonotonic(t *testing.T) {
 		}
 		offlineY := mustFindY(t, tt, "M3 Anchor Album")
 		headingR, okHead := tt.Find(locales.StateCantReachServer())
-		if !okHead {
+		if !okHead || headingR.W <= 0 || headingR.H <= 0 {
 			t.Fatalf("offlineBanner heading %q missing before collapse", locales.StateCantReachServer())
 		}
 
@@ -619,45 +655,29 @@ func TestMotionM4RightHandleDragAndEscCancelPhysics(t *testing.T) {
 		}
 
 		// Verify floating ghost pixels are visibly rendered under pointer.
-		img := testImage(t, tt)
-		gLeft := int(x1 - a.set.order.grabX)
-		gTop := int(y1 - a.set.order.grabY)
-		bright := 0
-		for y := gTop + 6; y < gTop+int(orderRow)-6; y++ {
-			for x := gLeft + 24; x < gLeft+180; x++ {
-				c := img.RGBAAt(x, y)
-				if c.R > 150 && c.G > 150 && c.B > 150 {
-					bright++
+		t.Run("pixels", func(t *testing.T) {
+			img := testImage(t, tt)
+			gLeft := int(x1 - a.set.order.grabX)
+			gTop := int(y1 - a.set.order.grabY)
+			bright := 0
+			for y := gTop + 6; y < gTop+int(orderRow)-6; y++ {
+				for x := gLeft + 24; x < gLeft+180; x++ {
+					c := img.RGBAAt(x, y)
+					if c.R > 150 && c.G > 150 && c.B > 150 {
+						bright++
+					}
 				}
 			}
-		}
-		if bright < 20 {
-			t.Errorf("orderfield drag ghost invisible under cursor (bright pixels=%d < 20)", bright)
-		}
+			if bright < 20 {
+				t.Errorf("orderfield drag ghost invisible under cursor (bright pixels=%d < 20)", bright)
+			}
+		})
 
 		// Press Esc and track returning row Y(t) over 25 frames: monotonic with zero double overshoot.
 		tt.Key(0, ui.KeyEscape)
 		tt.Frame()
 		tt.Release(ui.Point{X: x1, Y: y1})
-		loY, hiY := min(rAlac.Y, rAc3.Y)-6, max(rAlac.Y, rAc3.Y)+6
-		var prevY float32
-		for frame := range 25 {
-			tt.Advance(16 * time.Millisecond)
-			curR, ok := tt.Find("ALAC (lossless)")
-			if !ok {
-				continue
-			}
-			if curR.Y < loY || curR.Y > hiY {
-				t.Errorf("orderfield Esc return frame %d: Y=%.1f overshot [%.1f, %.1f]", frame, curR.Y, loY, hiY)
-			}
-			if frame > 0 && curR.Y > prevY+1.5 {
-				t.Errorf("orderfield Esc return frame %d: Y moved away from origin (%.1f -> %.1f)", frame, prevY, curR.Y)
-			}
-			prevY = curR.Y
-		}
-		if math.Abs(float64(prevY-rAlac.Y)) > 2 {
-			t.Errorf("orderfield Esc return ended at Y=%.1f, want origin %.1f", prevY, rAlac.Y)
-		}
+		checkEscReturn(t, tt, "ALAC (lossless)", rAlac.Y, rAc3.Y)
 		assertZeroDiagnostics(t, tt, "m4-orderfield")
 	})
 
@@ -710,40 +730,56 @@ func TestMotionM4RightHandleDragAndEscCancelPhysics(t *testing.T) {
 			tt.Advance(16 * time.Millisecond)
 		}
 		// Verify ghost pixels visible under cursor.
-		img := testImage(t, tt)
-		gLeft := int(x1 - a.qd.grabX)
-		gTop := int(y1 - a.qd.grabY)
-		refBg := img.RGBAAt(max(0, gLeft-8), max(0, gTop+4))
-		ghostPx := regionDistinctPixels(img, ui.Rect{X: float32(gLeft + 12), Y: float32(gTop + 6), W: 220, H: queueRow - 12}, refBg, 35)
-		if ghostPx < 40 {
-			t.Errorf("queueorder drag ghost invisible under cursor (distinct pixels=%d < 40)", ghostPx)
-		}
+		t.Run("pixels", func(t *testing.T) {
+			img := testImage(t, tt)
+			gLeft := int(x1 - a.qd.grabX)
+			gTop := int(y1 - a.qd.grabY)
+			refBg := img.RGBAAt(max(0, gLeft-8), max(0, gTop+4))
+			ghostPx := regionDistinctPixels(img, ui.Rect{X: float32(gLeft + 12), Y: float32(gTop + 6), W: 220, H: queueRow - 12}, refBg, 35)
+			if ghostPx < 40 {
+				t.Errorf("queueorder drag ghost invisible under cursor (distinct pixels=%d < 40)", ghostPx)
+			}
+		})
 
 		// Esc cancel: monotonic return to originY with zero double overshoot.
 		tt.Key(0, ui.KeyEscape)
 		tt.Frame()
 		tt.Release(ui.Point{X: x1, Y: y1})
-		loY, hiY := min(rFirst.Y, rLast.Y)-6, max(rFirst.Y, rLast.Y)+6
-		var prevY float32
-		for frame := range 25 {
-			tt.Advance(16 * time.Millisecond)
-			curR, ok := tt.Find(q[0].Name())
-			if !ok {
-				continue
-			}
-			if curR.Y < loY || curR.Y > hiY {
-				t.Errorf("queueorder Esc return frame %d: Y=%.1f overshot [%.1f, %.1f]", frame, curR.Y, loY, hiY)
-			}
-			if frame > 0 && curR.Y > prevY+1.5 {
-				t.Errorf("queueorder Esc return frame %d: Y moved away from origin (%.1f -> %.1f)", frame, prevY, curR.Y)
-			}
-			prevY = curR.Y
-		}
-		if math.Abs(float64(prevY-rFirst.Y)) > 2 {
-			t.Errorf("queueorder Esc return ended at Y=%.1f, want origin %.1f", prevY, rFirst.Y)
-		}
+		checkEscReturn(t, tt, q[0].Name(), rFirst.Y, rLast.Y)
 		assertZeroDiagnostics(t, tt, "m4-queueorder")
 	})
+}
+
+// The row must remain mounted and slide back through intermediate
+// positions. A jump straight to the origin also satisfies the end bounds.
+func checkEscReturn(t *testing.T, tt *ui.Tester, name string, origin, dragged float32) {
+	t.Helper()
+	lo, hi := origin-6, dragged+6
+	prev := dragged
+	intermediate := 0
+	for frame := range 25 {
+		tt.Advance(16 * time.Millisecond)
+		row, ok := tt.Find(name)
+		if !ok {
+			t.Fatalf("Esc return frame %d: row %q disappeared", frame, name)
+		}
+		if row.Y < lo || row.Y > hi {
+			t.Fatalf("Esc return frame %d: %q Y=%.1f overshot [%.1f, %.1f]", frame, name, row.Y, lo, hi)
+		}
+		if frame > 0 && row.Y > prev+1.5 {
+			t.Fatalf("Esc return frame %d: %q moved away from origin (%.1f -> %.1f)", frame, name, prev, row.Y)
+		}
+		if row.Y < prev-0.5 && row.Y > origin+2 {
+			intermediate++
+		}
+		prev = row.Y
+	}
+	if math.Abs(float64(prev-origin)) > 2 {
+		t.Fatalf("Esc return of %q ended at Y=%.1f, want %.1f", name, prev, origin)
+	}
+	if intermediate < 2 {
+		t.Fatalf("Esc return of %q had only %d intermediate positions", name, intermediate)
+	}
 }
 
 // TestLayer4SSEChaos30HzConcurrent (Layer 4) injects 30Hz (33ms) SSE active
@@ -802,17 +838,28 @@ func TestLayer4SSEChaos30HzConcurrent(t *testing.T) {
 			}
 		}
 
+		flightTicks := 0
 		for i := range 30 {
+			progress := 0.15 + 0.02*float64(i)
 			if i%2 == 0 {
-				injectSSEProgressTick(t, a, now, targetIdx, 0.15+0.02*float64(i))
+				injectSSEProgressTick(t, a, now, targetIdx, progress)
 			}
 			bStats := tt.Stats()
 			tt.Advance(16 * time.Millisecond)
 			if a.fly.moving && a.fly.ready && a.fly.q >= 0.05 {
+				if i%2 == 0 && a.fly.q < 1 {
+					if got := now.Items[targetIdx].Progress.Download; got != progress {
+						t.Fatalf("SSE frame %d: download progress %.3f, want %.3f", i, got, progress)
+					}
+					flightTicks++
+				}
 				if d := statsDelta(bStats, tt.Stats()); d.Made != 0 {
 					t.Errorf("SSE+flight frame %d: Made=%d (want 0)", i, d.Made)
 				}
 			}
+		}
+		if flightTicks < 2 {
+			t.Fatalf("only %d SSE progress ticks during active flight", flightTicks)
 		}
 		// Once the flight settles, active tracks still need a frame for their
 		// stripes. The demo can have several downloads in flight at once.
@@ -823,6 +870,9 @@ func TestLayer4SSEChaos30HzConcurrent(t *testing.T) {
 			}
 		}
 		settle()
+		if a.Screen != ScreenAlbum || a.Store.DetailID != now.ID || a.fly.moving || a.fly.q != 1 {
+			t.Fatalf("flight did not land: screen=%v job=%q moving=%v q=%.3f", a.Screen, a.Store.DetailID, a.fly.moving, a.fly.q)
+		}
 		if tt.Animating() || !tt.FrameRequested() {
 			t.Errorf("active tracks after flight: animating=%v frameReq=%v", tt.Animating(), tt.FrameRequested())
 		}
@@ -960,30 +1010,21 @@ func TestLayer4SSEChaos30HzConcurrent(t *testing.T) {
 		}
 		a.Sync()
 		tt.Frame()
-		var sc *ui.ScrollState
-		for _, st := range a.lib.appleLists {
-			if st != nil {
-				sc = st
-				break
-			}
+		key := appleListKey("cn", "albums")
+		sc := a.lib.appleLists[key]
+		if sc == nil || sc.MaxY() < 240 {
+			t.Fatal("expected a scrollable album list after clearing the Library filter")
 		}
-		if sc == nil {
-			for _, st := range a.scrolls {
-				if st != nil {
-					sc = st
-					break
-				}
-			}
+		sc.ScrollTo(0, 240)
+		tt.Frame()
+		if abs32(sc.Y()-240) > 0.5 {
+			t.Fatalf("Library did not scroll before SSE: Y=%.1f", sc.Y())
 		}
-		if sc != nil {
-			sc.ScrollTo(0, 240)
-			tt.Frame()
-			for i := range 10 {
-				injectSSEProgressTick(t, a, now, targetIdx, 0.15+0.06*float64(i))
-				tt.Advance(33 * time.Millisecond)
-			}
-			if sc.Y() < 200 {
-				t.Errorf("SSE 30Hz ticks reset Library scroll offset: got %.1f, want ~240", sc.Y())
+		for i := range 10 {
+			injectSSEProgressTick(t, a, now, targetIdx, 0.15+0.06*float64(i))
+			tt.Advance(33 * time.Millisecond)
+			if a.lib.appleLists[key] != sc || abs32(sc.Y()-240) > 0.5 {
+				t.Fatalf("SSE tick %d replaced or moved the Library list: Y=%.1f, want 240", i, sc.Y())
 			}
 		}
 		// Settle silence.

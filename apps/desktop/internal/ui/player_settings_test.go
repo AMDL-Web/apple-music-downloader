@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"image"
 	"math"
 	"slices"
 	"testing"
@@ -449,7 +450,7 @@ func TestPlaybackControlsStaySteadyUntilNextQualityArrives(t *testing.T) {
 	if !ok || !found {
 		t.Fatal("missing initial playback controls")
 	}
-	before := testImage(t, tt)
+	before := captureFrameForPixelCheck(t, tt)
 	for _, st := range []listening.Status{
 		{ID: "2", Index: 1, Loading: true},
 		{ID: "2", Index: 1, Playing: true},
@@ -461,13 +462,22 @@ func TestPlaybackControlsStaySteadyUntilNextQualityArrives(t *testing.T) {
 		if _, ok := currentStatusStream(p.State.Peek()); st.Codec == "" && ok {
 			t.Fatal("previous stream leaked into the new song's quality menu")
 		}
-		frame := testImage(t, tt)
-		if n := regionDiffPixels(before, frame, pause); n != 0 {
-			t.Errorf("pending playback changed %d pause button pixels", n)
+		if got, ok := tt.Find(quality); !ok || got != badge {
+			t.Fatalf("quality badge moved or disappeared during transition to song %s", st.ID)
 		}
-		if got, ok := tt.Find(quality); !ok || got != badge || regionDiffPixels(before, frame, badge) != 0 {
-			t.Errorf("quality badge flickered during transition to song %s", st.ID)
+		if got, ok := tt.Find(locales.PlayerPause()); !ok || got != pause {
+			t.Fatalf("pause control moved or disappeared during transition to song %s", st.ID)
 		}
+		t.Run("controls-pixels", func(t *testing.T) {
+			skipHeadlessPixelProbe(t)
+			frame := testImage(t, tt)
+			if n := regionDiffPixels(t, before, frame, pause); n != 0 {
+				t.Errorf("pending playback changed %d pause button pixels", n)
+			}
+			if n := regionDiffPixels(t, before, frame, badge); n != 0 {
+				t.Errorf("pending playback changed %d quality badge pixels", n)
+			}
+		})
 	}
 	p.Update(listening.Status{ID: "3", Index: 2, Playing: true, Codec: "aac", Signal: playerstate.Signal{Bitrate: 256000}})
 	tt.Frame()
@@ -576,30 +586,32 @@ func TestPlaybackQualityFadesContentWithGlass(t *testing.T) {
 	// Measure the dark popover card against the lighter ambient backdrop
 	// outside it: opacity should rise smoothly on open and stay visible as
 	// dismissal begins.
-	contrast := func() int {
-		img := testImage(t, tt)
-		inX, inY := int(r.X+12), int(r.Center().Y)
-		outX := max(4, int(r.X)-28)
-		cIn, cOut := img.RGBAAt(inX, inY), img.RGBAAt(outX, inY)
-		diff := func(a, b uint8) int {
-			if a > b {
-				return int(a - b)
-			}
-			return int(b - a)
-		}
-		return diff(cIn.R, cOut.R) + diff(cIn.G, cOut.G) + diff(cIn.B, cOut.B)
-	}
-	opening := contrast()
+	openingFrame := captureFrameForPixelCheck(t, tt)
 	tt.Advance(time.Second)
-	before := contrast()
-	if opening <= 0 || opening >= before {
-		t.Fatalf("popover appeared without fading: contrast %d -> %d", opening, before)
-	}
+	openFrame := captureFrameForPixelCheck(t, tt)
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if during := contrast(); during < before/2 {
-		t.Fatalf("popover disappeared immediately on escape: contrast %d -> %d", before, during)
+	closingFrame := captureFrameForPixelCheck(t, tt)
+	tt.Advance(time.Second)
+	if tt.HasText(locales.PlayerMoreCodecs()) || !p.expanded.Peek() {
+		t.Fatal("Escape should close just the quality menu")
 	}
+	t.Run("fade-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		contrast := func(img *image.RGBA) int {
+			inX, inY := int(r.X+12), int(r.Center().Y)
+			outX := max(4, int(r.X)-28)
+			in, out := img.RGBAAt(inX, inY), img.RGBAAt(outX, inY)
+			return absInt(int(in.R)-int(out.R)) + absInt(int(in.G)-int(out.G)) + absInt(int(in.B)-int(out.B))
+		}
+		opening, before, during := contrast(openingFrame), contrast(openFrame), contrast(closingFrame)
+		if opening <= 0 || opening >= before {
+			t.Fatalf("popover appeared without fading: contrast %d -> %d", opening, before)
+		}
+		if during < before/2 {
+			t.Fatalf("popover disappeared immediately on escape: contrast %d -> %d", before, during)
+		}
+	})
 }
 
 func TestBrowserPlaybackSettingsHideDesktopCacheAndUnsupportedOutput(t *testing.T) {

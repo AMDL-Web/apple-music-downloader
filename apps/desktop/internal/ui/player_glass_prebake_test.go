@@ -17,10 +17,11 @@ func TestDeckWasmGlassSamplesAlbumLightAndFallsBack(t *testing.T) {
 	p := NewPlayback()
 	prevCv, curCv := ui.NewCanvas(4, 4), ui.NewCanvas(4, 4)
 	seeded := false
+	ready := ui.NewSignal(true)
 
 	const w, h = 320, 180
 	tt := ui.NewTester(func() {
-		ui.Box().Style(s.Width(w), s.Height(h)).Draw(func(paint *ui.Painter, r ui.Rect) {
+		box := ui.Box().Style(s.Width(w), s.Height(h)).Draw(func(paint *ui.Painter, r ui.Rect) {
 			if !seeded {
 				seeded = true
 				prevCv.Draw(paint, func(q *ui.Painter) {
@@ -39,12 +40,13 @@ func TestDeckWasmGlassSamplesAlbumLightAndFallsBack(t *testing.T) {
 				phase:    1.2,
 				blend:    1,
 				view:     r,
-				ready:    true,
+				ready:    ready.Peek(),
 			}
 			paint.Fill(r, s.Hex("#08080c"), 0)
 			mat := &deckWasmGlass{p: p}
 			mat.PaintMaterial(paint, ui.Rect{X: 30, Y: 30, W: 260, H: 120}, [4]float32{18, 18, 18, 18})
 		})
+		ui.Effect(func() { _ = ready.Get(); box.Repaint() })
 	}, w, h)
 	defer tt.Close()
 	tt.SetScale(1)
@@ -66,6 +68,13 @@ func TestDeckWasmGlassSamplesAlbumLightAndFallsBack(t *testing.T) {
 	diff := absInt(int(left.R)-int(right.R)) + absInt(int(left.G)-int(right.G)) + absInt(int(left.B)-int(right.B))
 	if diff < 4 {
 		t.Fatalf("expected live albumLight spatial color gradient across glass panel, got left=%v right=%v", left, right)
+	}
+	ready.Set(false)
+	tt.Frame()
+	flat := testImage(t, tt)
+	fallback := flat.RGBAAt(70, 90)
+	if fallback == flat.RGBAAt(10, 90) || fallback != flat.RGBAAt(250, 90) {
+		t.Fatalf("missing flat fallback when album light is unavailable: %v", fallback)
 	}
 }
 
@@ -109,9 +118,11 @@ func TestCoverIconShadowPrebakesOncePerKeyAndFallsBackOnCPU(t *testing.T) {
 	if p.iconShadowBakes != 1 {
 		t.Fatalf("expected 1 shadow bake, got %d", p.iconShadowBakes)
 	}
-	if got := darkPixels(testImage(t, tt)); got < 120 {
-		t.Fatalf("expected diffused soft shadow pixels over white ground, got %d", got)
-	}
+	t.Run("shadow-pixels", func(t *testing.T) {
+		if got := darkPixels(testImage(t, tt)); got < 120 {
+			t.Fatalf("expected diffused soft shadow pixels over white ground, got %d", got)
+		}
+	})
 	// Steady frame reuses cached shadow canvas.
 	tt.Frame()
 	if p.iconShadowBakes != 1 {
@@ -145,6 +156,11 @@ func TestCoverIconShadowPrebakesOncePerKeyAndFallsBackOnCPU(t *testing.T) {
 	if cpuP.iconShadowBakes != 0 {
 		t.Fatalf("expected 0 shadow bakes on unaccelerated CPU painter, got %d", cpuP.iconShadowBakes)
 	}
+	t.Run("fallback-pixels", func(t *testing.T) {
+		if got := darkPixels(testImage(t, cpuTT)); got < 100 {
+			t.Fatalf("missing CPU fallback shadow on white ground: %d dark pixels", got)
+		}
+	})
 }
 
 func TestSpatialPromptBlurBakesOnceAcrossMixAndReuses(t *testing.T) {

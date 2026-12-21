@@ -6,8 +6,10 @@ case "$PWD" in
   */apps/desktop/internal/ui) ;;
   *) exec "$@" ;;
 esac
+coverdir=
 for arg do
   case "$arg" in
+    -test.gocoverdir=*) coverdir=${arg#*=} ;;
     -test.run*|-test.skip*|-test.list*|-test.bench=*|-test.fuzz=*) exec "$@" ;;
   esac
 done
@@ -16,11 +18,23 @@ done
 # with regional probes. Go applies the matcher in opposite directions, so
 # even new tests, subtests, fuzz seeds and examples are covered exactly once.
 group='^Test[A-N]'
-tmp=$(mktemp -d)
+# Go names temporary metadata with the binary hash and a timestamp.
+# Concurrent copies of this binary can pick the same name. Give each its
+# own directory on the output filesystem, then publish completed files.
+tmp=$(mktemp -d "${coverdir:-${TMPDIR:-/tmp}}/.ui-cover.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-"$@" -test.run="$group" >"$tmp/run" 2>&1 &
+run_shard() {
+  shard=$1
+  shift
+  if [ -n "$coverdir" ]; then
+    mkdir "$tmp/$shard"
+    set -- "$@" "-test.gocoverdir=$tmp/$shard"
+  fi
+  exec "$@"
+}
+run_shard first "$@" -test.run="$group" >"$tmp/run" 2>&1 &
 first=$!
-"$@" -test.skip="$group" >"$tmp/skip" 2>&1 &
+run_shard second "$@" -test.skip="$group" >"$tmp/skip" 2>&1 &
 second=$!
 
 # Replay whole streams: interleaving test2json records loses test ownership.
@@ -39,4 +53,12 @@ finish() {
 }
 finish "$first" "$tmp/run"
 finish "$second" "$tmp/skip"
+if [ -n "$coverdir" ]; then
+  # Matching metadata hashes identify identical metadata. Counter files
+  # include the process ID and must all reach go tool covdata.
+  for file in "$tmp"/*/covmeta.* "$tmp"/*/covcounters.*; do
+    [ -f "$file" ] || continue
+    mv -f "$file" "$coverdir/"
+  done
+fi
 exit "$result"

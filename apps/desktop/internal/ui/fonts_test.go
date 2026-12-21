@@ -150,8 +150,8 @@ func TestFontHelpCopySingleLineAcrossLocales(t *testing.T) {
 			for _, text := range samples {
 				// Standard Appearance settings column leaves >520 DIP for left text column.
 				w := ui.ShapeText(text, style.FontSize(11.5), 0).Width
-				if w > 520 {
-					t.Errorf("[%s] font copy too wide (%.1f > 520 DIP): %q", loc, w, text)
+				if w <= 0 || w > 520 {
+					t.Errorf("[%s] expected non-empty font help within 520 DIP, got %.1f for %q", loc, w, text)
 				}
 			}
 		})

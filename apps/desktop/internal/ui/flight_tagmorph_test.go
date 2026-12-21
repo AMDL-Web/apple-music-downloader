@@ -146,7 +146,7 @@ func TestTagMorphPreservesTabularNumeralAlignment(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			want, boxW := renderSingle(tc.label)
 			got := renderMorph(tc.from, tc.to, tc.tVal, boxW)
-			mad, maxD := regionMAD(want, got, 18, int(math.Ceil(float64(10+boxW)*2))+2, 18, 58)
+			mad, maxD := regionMAD(t, want, got, 18, int(math.Ceil(float64(10+boxW)*2))+2, 18, 58)
 			if mad > 0.5 || maxD > 12 {
 				t.Fatalf("%s (%q) diverged from real single-string tag: MAD=%.3f max=%d", tc.name, tc.label, mad, maxD)
 			}
@@ -237,6 +237,25 @@ func TestTagMorphNonOverlappingFadeAndSepPairing(t *testing.T) {
 	}
 }
 
+// Compare the last moving frame with the resting frame. The handoff
+// geometry is required even when the renderer is unavailable.
+func checkPillHandoff(t *testing.T, tt *ui.Tester, phase string, box ui.Rect, last *image.RGBA) {
+	t.Helper()
+	if box.W <= 0 || box.H <= 0 {
+		t.Fatalf("%s: no handoff sample, box=%v", phase, box)
+	}
+	t.Run(phase+"-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		mad, maxD := regionMAD(t, last, testImage(t, tt),
+			int(math.Floor(float64(box.X)))-1, int(math.Ceil(float64(box.X+box.W)))+1,
+			int(math.Floor(float64(box.Y)))-1, int(math.Ceil(float64(box.Y+box.H)))+1,
+		)
+		if mad > 1.5 || maxD > 20 {
+			t.Errorf("%s: pill popped on settle: MAD=%.3f max=%d", phase, mad, maxD)
+		}
+	})
+}
+
 // TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop verifies that opening
 // and closing an album from the queue hero (lossless and bitrate labels):
 //  1. Keeps the sibling track-count capsule aligned on the same row and clear
@@ -318,6 +337,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 			a.Sync()
 
 			tt := ui.NewTester(a.View, 1600, 900)
+			defer tt.Close()
 			tt.SetScale(1)
 			tt.SetDark(false)
 			for range 6 {
@@ -335,8 +355,8 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 					return false
 				}
 				tr, ok := tt.Find(tracksLabel)
-				if !ok {
-					return false
+				if !ok || tr.W <= 0 {
+					t.Fatalf("%s step %d: missing track count %q", phase, step, tracksLabel)
 				}
 				tv := f.travel()
 				wt := f.tagExpand()
@@ -379,7 +399,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 			tt.Frame()
 
 			checkedOpen := false
-			var lastOpenImg = cloneRGBAForTest(testImage(t, tt))
+			var lastOpenImg *image.RGBA
 			var dstTagBox ui.Rect
 			for step := range 50 {
 				tt.Advance(16 * time.Millisecond)
@@ -387,7 +407,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 					checkedOpen = true
 				}
 				if a.fly.moving && a.fly.paired[partTag] == morphs && a.fly.q > 0.96 {
-					lastOpenImg = cloneRGBAForTest(testImage(t, tt))
+					lastOpenImg = captureFrameForPixelCheck(t, tt)
 					dstTagBox = a.fly.tag.box
 				}
 				if !a.fly.moving && a.fly.q == 1 {
@@ -400,17 +420,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 			if a.fly.moving || a.fly.q != 1 {
 				t.Fatalf("open did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
 			}
-			if dstTagBox.W > 0 {
-				settledOpen := cloneRGBAForTest(testImage(t, tt))
-				mad, maxD := regionMAD(
-					lastOpenImg, settledOpen,
-					int(math.Floor(float64(dstTagBox.X)))-1, int(math.Ceil(float64(dstTagBox.X+dstTagBox.W)))+1,
-					int(math.Floor(float64(dstTagBox.Y)))-1, int(math.Ceil(float64(dstTagBox.Y+dstTagBox.H)))+1,
-				)
-				if mad > 1.5 || maxD > 20 {
-					t.Fatalf("quality tag popped on Open settle: MAD=%.3f max=%d", mad, maxD)
-				}
-			}
+			checkPillHandoff(t, tt, "open", dstTagBox, lastOpenImg)
 
 			// Close Back to Queue Hero.
 			a.Back()
@@ -418,7 +428,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 			tt.Frame()
 
 			checkedClose := false
-			var lastCloseImg = cloneRGBAForTest(testImage(t, tt))
+			var lastCloseImg *image.RGBA
 			var srcTagBox ui.Rect
 			for step := range 60 {
 				tt.Advance(16 * time.Millisecond)
@@ -426,7 +436,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 					checkedClose = true
 				}
 				if a.fly.moving && a.fly.paired[partTag] == morphs && a.fly.q < 0.20 {
-					lastCloseImg = cloneRGBAForTest(testImage(t, tt))
+					lastCloseImg = captureFrameForPixelCheck(t, tt)
 					srcTagBox = a.fly.src[partTag].box
 				}
 				if !a.fly.moving && a.fly.q == 0 {
@@ -439,17 +449,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 			if a.fly.moving || a.fly.q != 0 {
 				t.Fatalf("close did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
 			}
-			if srcTagBox.W > 0 {
-				settledClose := cloneRGBAForTest(testImage(t, tt))
-				mad, maxD := regionMAD(
-					lastCloseImg, settledClose,
-					int(math.Floor(float64(srcTagBox.X)))-1, int(math.Ceil(float64(srcTagBox.X+srcTagBox.W)))+1,
-					int(math.Floor(float64(srcTagBox.Y)))-1, int(math.Ceil(float64(srcTagBox.Y+srcTagBox.H)))+1,
-				)
-				if mad > 1.5 || maxD > 20 {
-					t.Fatalf("quality tag popped on Close settle: MAD=%.3f max=%d", mad, maxD)
-				}
-			}
+			checkPillHandoff(t, tt, "close", srcTagBox, lastCloseImg)
 		})
 	}
 }
@@ -497,6 +497,7 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 	a.Sync()
 
 	tt := ui.NewTester(a.View, 1280, 720)
+	defer tt.Close()
 	tt.SetScale(1)
 	tt.SetDark(false)
 	for range 6 {
@@ -517,6 +518,7 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 		t.Fatalf("expected ALAC badge (%+v) before track-count pill (%+v) on queue hero", alacRect, tracksRect)
 	}
 
+	sawTracks := false
 	checkFlyingALAC := func(phase string, step int) bool {
 		f := &a.fly
 		if !f.moving || f.paired[partALAC] != flies {
@@ -533,14 +535,17 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 			t.Fatalf("%s step %d: flying ALAC pill Y=%.2f drifted off tag row Y=%.2f", phase, step, ay, wantY)
 		}
 		if f.underShown() > 0.05 {
-			if tr, ok := tt.Find(tracksLabel); ok {
-				alacRight := ax + lerp(f.src[partALAC].box.W, f.pills[partALAC].box.W, tv)
-				if tr.X < alacRight+9.9 {
-					t.Fatalf("%s step %d: trailing track-count pill X=%.2f overlapped flying ALAC pill right=%.2f", phase, step, tr.X, alacRight)
-				}
-				if math.Abs(float64((tr.Y+tr.H/2)-(ay+f.src[partALAC].box.H/2))) > 2.5 {
-					t.Fatalf("%s step %d: trailing track-count pill Y=%.2f drifted off ALAC pill row Y=%.2f", phase, step, tr.Y+tr.H/2, ay+f.src[partALAC].box.H/2)
-				}
+			sawTracks = true
+			tr, ok := tt.Find(tracksLabel)
+			if !ok || tr.W <= 0 {
+				t.Fatalf("%s step %d: missing track count %q beside ALAC badge", phase, step, tracksLabel)
+			}
+			alacRight := ax + lerp(f.src[partALAC].box.W, f.pills[partALAC].box.W, tv)
+			if tr.X < alacRight+9.9 {
+				t.Fatalf("%s step %d: trailing track-count pill X=%.2f overlapped flying ALAC pill right=%.2f", phase, step, tr.X, alacRight)
+			}
+			if math.Abs(float64((tr.Y+tr.H/2)-(ay+f.src[partALAC].box.H/2))) > 2.5 {
+				t.Fatalf("%s step %d: trailing track-count pill Y=%.2f drifted off ALAC pill row Y=%.2f", phase, step, tr.Y+tr.H/2, ay+f.src[partALAC].box.H/2)
 			}
 		}
 		return true
@@ -558,14 +563,14 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 	tt.Frame()
 
 	sawOpenFlight := false
-	var lastOpenImg = cloneRGBAForTest(testImage(t, tt))
+	var lastOpenImg *image.RGBA
 	var openPillBox ui.Rect
 	for step := range 50 {
 		tt.Advance(16 * time.Millisecond)
 		if checkFlyingALAC("open", step) {
 			sawOpenFlight = true
 			if a.fly.q > 0.96 {
-				lastOpenImg = cloneRGBAForTest(testImage(t, tt))
+				lastOpenImg = captureFrameForPixelCheck(t, tt)
 				openPillBox = a.fly.pills[partALAC].box
 			}
 		}
@@ -573,35 +578,29 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 			break
 		}
 	}
-	if !sawOpenFlight {
-		t.Fatal("expected partALAC to pair as flies during Open")
+	if !sawOpenFlight || !sawTracks {
+		t.Fatal("expected a flying ALAC badge beside the track count during Open")
 	}
-	if openPillBox.W > 0 {
-		settled := cloneRGBAForTest(testImage(t, tt))
-		mad, maxD := regionMAD(
-			lastOpenImg, settled,
-			int(math.Floor(float64(openPillBox.X)))-1, int(math.Ceil(float64(openPillBox.X+openPillBox.W)))+1,
-			int(math.Floor(float64(openPillBox.Y)))-1, int(math.Ceil(float64(openPillBox.Y+openPillBox.H)))+1,
-		)
-		if mad > 1.5 || maxD > 20 {
-			t.Fatalf("ALAC badge popped on Open settle: MAD=%.3f max=%d", mad, maxD)
-		}
+	if a.fly.moving || a.fly.q != 1 || a.Screen != ScreenAlbum {
+		t.Fatalf("Open did not settle: moving=%v q=%.3f screen=%v", a.fly.moving, a.fly.q, a.Screen)
 	}
+	checkPillHandoff(t, tt, "open", openPillBox, lastOpenImg)
 
 	// Close Back to Queue Hero.
 	a.Back()
 	a.Sync()
 	tt.Frame()
 
+	sawTracks = false
 	sawCloseFlight := false
-	var lastCloseImg = cloneRGBAForTest(testImage(t, tt))
+	var lastCloseImg *image.RGBA
 	var closePillBox ui.Rect
 	for step := range 60 {
 		tt.Advance(16 * time.Millisecond)
 		if checkFlyingALAC("close", step) {
 			sawCloseFlight = true
 			if a.fly.q < 0.20 {
-				lastCloseImg = cloneRGBAForTest(testImage(t, tt))
+				lastCloseImg = captureFrameForPixelCheck(t, tt)
 				closePillBox = a.fly.src[partALAC].box
 			}
 		}
@@ -609,18 +608,11 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 			break
 		}
 	}
-	if !sawCloseFlight {
-		t.Fatal("expected partALAC to pair as flies during Close")
+	if !sawCloseFlight || !sawTracks {
+		t.Fatal("expected a flying ALAC badge beside the track count during Close")
 	}
-	if closePillBox.W > 0 {
-		settled := cloneRGBAForTest(testImage(t, tt))
-		mad, maxD := regionMAD(
-			lastCloseImg, settled,
-			int(math.Floor(float64(closePillBox.X)))-1, int(math.Ceil(float64(closePillBox.X+closePillBox.W)))+1,
-			int(math.Floor(float64(closePillBox.Y)))-1, int(math.Ceil(float64(closePillBox.Y+closePillBox.H)))+1,
-		)
-		if mad > 1.5 || maxD > 20 {
-			t.Fatalf("ALAC badge popped on Close settle: MAD=%.3f max=%d", mad, maxD)
-		}
+	if a.fly.moving || a.fly.q != 0 || a.Screen != ScreenQueue {
+		t.Fatalf("Close did not settle: moving=%v q=%.3f screen=%v", a.fly.moving, a.fly.q, a.Screen)
 	}
+	checkPillHandoff(t, tt, "close", closePillBox, lastCloseImg)
 }

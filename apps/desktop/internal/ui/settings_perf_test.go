@@ -13,13 +13,17 @@ import (
 func TestSettingsScrollOffscreenSectionsCulled(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	a, _ := newTestApp(remoteSettings())
-	a.Player = NewPlayback()
-	a.Store.Server.Read = time.Now()
-	a.Store.Server.Health = &client.Health{Status: "ok"}
-	a.Store.Config.Values = map[string]any{}
-	a.PageMotion = true
-	a.GoSettings("")
+	settingsApp := func() *App {
+		a, _ := newTestApp(remoteSettings())
+		a.Player = NewPlayback()
+		a.Store.Server.Read = time.Now()
+		a.Store.Server.Health = &client.Health{Status: "ok"}
+		a.Store.Config.Values = map[string]any{}
+		a.PageMotion = true
+		a.GoSettings("")
+		return a
+	}
+	a := settingsApp()
 	tt := ui.NewTester(a.View, 1280, 900)
 	defer tt.Close()
 	tt.SetScale(1)
@@ -35,10 +39,14 @@ func TestSettingsScrollOffscreenSectionsCulled(t *testing.T) {
 	var maxScrollPainted, maxScrollReused int
 	var worstStep int
 	for step := range 20 {
+		prev := st.Y()
 		before := tt.Stats()
 		tt.Wheel(ui.Point{X: 640, Y: 450}, 0, 220, true, 0)
 		tt.Advance(16 * time.Millisecond)
 		d := statsDelta(before, tt.Stats())
+		if st.Y() <= prev {
+			t.Fatalf("wheel step %d did not move: %.1f -> %.1f", step, prev, st.Y())
+		}
 		if d.Painted > maxScrollPainted {
 			maxScrollPainted = d.Painted
 			maxScrollReused = d.Reused
@@ -52,12 +60,20 @@ func TestSettingsScrollOffscreenSectionsCulled(t *testing.T) {
 	// Jump to middle, then test a fresh scroll AND a post-resize scroll (where
 	// off-screen text nodes are unshaped or dirty, which is what defeats MyGo's
 	// ink cache when sections do not clip).
+	checkScroll := func(want float32) {
+		t.Helper()
+		if got := st.Y(); abs32(got-want) > 1 {
+			t.Fatalf("settings scroll position %.1f, want %.1f", got, want)
+		}
+	}
 	midY := st.MaxY() * 0.5
 	st.ScrollTo(0, midY)
 	tt.Frame()
+	checkScroll(midY)
 	before := tt.Stats()
 	st.ScrollTo(0, midY+40.3)
 	tt.Frame()
+	checkScroll(midY + 40.3)
 	d := statsDelta(before, tt.Stats())
 	t.Logf("settings scroll midY=%.1f->%.1f: painted=%d reused=%d moved=%d (worst wheel step %d: painted=%d reused=%d)",
 		midY, midY+40.3, d.Painted, d.Reused, d.Moved, worstStep, maxScrollPainted, maxScrollReused)
@@ -68,6 +84,7 @@ func TestSettingsScrollOffscreenSectionsCulled(t *testing.T) {
 	before = tt.Stats()
 	st.ScrollTo(0, midY+80)
 	tt.Frame()
+	checkScroll(midY + 80)
 	dl := statsDelta(before, tt.Stats())
 	t.Logf("during theme switch scroll: painted=%d reused=%d moved=%d", dl.Painted, dl.Reused, dl.Moved)
 	// Also test scrolling on the frame right after clicking a nav section (glide)
@@ -79,29 +96,40 @@ func TestSettingsScrollOffscreenSectionsCulled(t *testing.T) {
 	t.Logf("after showSection(appearance): painted=%d reused=%d moved=%d", dg.Painted, dg.Reused, dg.Moved)
 	// Also test a fresh Settings mount where every off-screen section's ink is
 	// not yet cached (matching W6/N6 scroll immediately after entering Settings).
-	tt2 := ui.NewTester(a.View, 1280, 900)
+	// Use an independent App so the fresh mount cannot take over the
+	// scroll state of the original window used by the resize probes.
+	fresh := settingsApp()
+	tt2 := ui.NewTester(fresh.View, 1280, 900)
 	defer tt2.Close()
 	tt2.SetScale(1)
-	a.GoSettings("")
 	tt2.Frame()
 	for range 3 {
 		tt2.Frame()
 	}
-	st2 := a.scrollState("settings")
+	st2 := fresh.scrollState("settings")
+	freshStart := st2.Y()
 	before2 := tt2.Stats()
 	tt2.Wheel(ui.Point{X: 640, Y: 450}, 0, 500, true, 0)
 	tt2.Advance(16 * time.Millisecond)
 	dw2 := statsDelta(before2, tt2.Stats())
 	t.Logf("fresh mount wheel scroll y=%.0f: painted=%d reused=%d moved=%d (sections=%d)",
-		st2.Y(), dw2.Painted, dw2.Reused, dw2.Moved, len(a.set.secEls))
+		st2.Y(), dw2.Painted, dw2.Reused, dw2.Moved, len(fresh.set.secEls))
+	if st2.Y() <= freshStart {
+		t.Fatal("fresh Settings did not scroll")
+	}
 	// And check when all sections are mounted while scrolling with Wheel right after
 	// changing a setting (e.g. Store.Config / Theme switch on a fresh frame).
+	tt.Advance(time.Second)
+	wheelStart := st.Y()
 	before = tt.Stats()
 	a.Theme = "dark"
 	a.Sync()
 	tt.Wheel(ui.Point{X: 640, Y: 450}, 0, 100, true, 0)
 	tt.Advance(16 * time.Millisecond)
 	d2 := statsDelta(before, tt.Stats())
+	if st.Y() <= wheelStart {
+		t.Fatalf("theme change wheel did not move: %.1f -> %.1f", wheelStart, st.Y())
+	}
 	t.Logf("theme=dark + wheel scroll: painted=%d reused=%d moved=%d", d2.Painted, d2.Reused, d2.Moved)
 	// And check a pure scroll after setting a scroll offset on a freshly resized
 	// view WITHOUT an intervening paint frame.
@@ -109,6 +137,7 @@ func TestSettingsScrollOffscreenSectionsCulled(t *testing.T) {
 	before = tt.Stats()
 	st.ScrollTo(0, midY+160)
 	tt.Frame()
+	checkScroll(midY + 160)
 	dr2 := statsDelta(before, tt.Stats())
 	t.Logf("resize + scroll same frame: painted=%d reused=%d moved=%d", dr2.Painted, dr2.Reused, dr2.Moved)
 	// And check scrolling while settings is at y=0 with all 18 sections already mounted,
@@ -116,6 +145,7 @@ func TestSettingsScrollOffscreenSectionsCulled(t *testing.T) {
 	before = tt.Stats()
 	st.ScrollTo(0, 0)
 	tt.Frame()
+	checkScroll(0)
 	dTop := statsDelta(before, tt.Stats())
 	t.Logf("jump to top y=0: painted=%d reused=%d moved=%d", dTop.Painted, dTop.Reused, dTop.Moved)
 	// Also test scrolling with fractional offset immediately after resize.
@@ -124,6 +154,7 @@ func TestSettingsScrollOffscreenSectionsCulled(t *testing.T) {
 	before = tt.Stats()
 	st.ScrollTo(0, midY+120.4)
 	tt.Frame()
+	checkScroll(midY + 120.4)
 	dr := statsDelta(before, tt.Stats())
 	t.Logf("after resize fractional scroll: painted=%d reused=%d moved=%d", dr.Painted, dr.Reused, dr.Moved)
 	const maxPainted = 300

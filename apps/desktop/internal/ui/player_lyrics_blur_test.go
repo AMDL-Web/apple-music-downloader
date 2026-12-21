@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"testing"
 	"time"
@@ -69,13 +70,14 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 
 	// 1. Sharp text at sigma=0 triggers zero bakes.
 	tt.Frame()
-	sharpImg := testImage(t, tt)
 	if rb.main.bakes != 0 {
 		t.Fatalf("expected 0 bakes at sigma=0, got %d", rb.main.bakes)
 	}
-	if got := litPixels(sharpImg, 20); got < 100 {
-		t.Fatalf("expected visible sharp glyph pixels, got %d", got)
-	}
+	t.Run("sharp-pixels", func(t *testing.T) {
+		if got := litPixels(testImage(t, tt), 20); got < 100 {
+			t.Fatalf("expected visible sharp glyph pixels, got %d", got)
+		}
+	})
 
 	// 2. Animating across all 3 blur tiers (d=1..5) bakes the main pyramid
 	// exactly once and spreads ink smoothly without blank frames.
@@ -92,18 +94,19 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 		sigmaSig.Set(tc.sigma)
 		opSig.Set(tc.op)
 		tt.Frame()
-		img := testImage(t, tt)
 		if rb.main.bakes != 1 {
 			t.Fatalf("at sigma=%.1f expected exactly 1 main bake, got %d", tc.sigma, rb.main.bakes)
 		}
-		spread := litPixels(img, 8)
-		if spread < 100 {
-			t.Fatalf("at sigma=%.1f got near-blank frame (%d lit pixels)", tc.sigma, spread)
-		}
-		if tc.sigma > 0.3 && spread < prevSpread-50 {
-			t.Fatalf("at sigma=%.1f blur spread regressed: %d < %d", tc.sigma, spread, prevSpread)
-		}
-		prevSpread = spread
+		t.Run(fmt.Sprintf("blur-%.1f-pixels", tc.sigma), func(t *testing.T) {
+			spread := litPixels(testImage(t, tt), 8)
+			if spread < 100 {
+				t.Fatalf("at sigma=%.1f got near-blank frame (%d lit pixels)", tc.sigma, spread)
+			}
+			if tc.sigma > 0.3 && spread < prevSpread-50 {
+				t.Fatalf("at sigma=%.1f blur spread regressed: %d < %d", tc.sigma, spread, prevSpread)
+			}
+			prevSpread = spread
+		})
 	}
 
 	// 3. Animating translation expansion 0 -> 1 with live animated container
@@ -131,16 +134,20 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 	if rb.main.bakes != 1 || rb.extra.bakes != 1 {
 		t.Fatalf("at weight=0.65 expected main=1 extra=1 bakes, got main=%d extra=%d", rb.main.bakes, rb.extra.bakes)
 	}
-	midExtraLuma := regionLumaSum(testImage(t, tt), extraTop, h)
+	midExtra := captureFrameForPixelCheck(t, tt)
 	transSig.Set(1.0)
 	tt.Frame()
 	if rb.main.bakes != 1 || rb.extra.bakes != 1 {
 		t.Fatalf("at weight=1.0 expected main=1 extra=1 bakes, got main=%d extra=%d", rb.main.bakes, rb.extra.bakes)
 	}
-	fullExtraLuma := regionLumaSum(testImage(t, tt), extraTop, h)
-	if fullExtraLuma <= midExtraLuma {
-		t.Fatalf("expected smooth translation fade-in (luma at 1.0 > luma at 0.65), got %d <= %d", fullExtraLuma, midExtraLuma)
-	}
+	t.Run("translation-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		midExtraLuma := regionLumaSum(midExtra, extraTop, h)
+		fullExtraLuma := regionLumaSum(testImage(t, tt), extraTop, h)
+		if fullExtraLuma <= midExtraLuma {
+			t.Fatalf("expected smooth translation fade-in (luma at 1.0 > luma at 0.65), got %d <= %d", fullExtraLuma, midExtraLuma)
+		}
+	})
 
 	// 3b. Changing display scale (1x -> 2x) keeps the 1x DIP pyramid cached
 	// with zero rebakes (avoids MyGo's 2x Canvas.Draw glyph-drop bug and keeps
@@ -154,38 +161,44 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 	// 4. Active syllable halo clips sharp glyphs into a single native Blur
 	// layer on both Desktop and Wasm so unsung text ahead never leaks into the
 	// bloom and overlapping 350ms tail syllables never double-stack seams.
-	haloTT := ui.NewTester(func() {
-		ui.Box().Style(s.Width(w), s.Height(h), s.Background(s.Hex("#000000"))).Children(func() {
-			row := ui.Box().Style(s.Position(s.Absolute), s.Left(30), s.Top(24), s.Width(480), s.Height(face.layout.Height))
-			row.Blur(float64(face.font * .18))
-			row.Children(func() {
-				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
-					face.paint(p, r, 750*time.Millisecond, 1, 1, true)
+	t.Run("halo-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		haloTT := ui.NewTester(func() {
+			ui.Box().Style(s.Width(w), s.Height(h), s.Background(s.Hex("#000000"))).Children(func() {
+				row := ui.Box().Style(s.Position(s.Absolute), s.Left(30), s.Top(24), s.Width(480), s.Height(face.layout.Height))
+				row.Blur(float64(face.font * .18))
+				row.Children(func() {
+					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+						face.paint(p, r, 750*time.Millisecond, 1, 1, true)
+					})
 				})
 			})
-		})
-	}, w, h)
-	defer haloTT.Close()
-	haloTT.SetScale(1)
-	haloTT.Frame()
-	haloImg := testImage(t, haloTT)
-	if got := litPixels(haloImg, 12); got < 80 {
-		t.Fatalf("expected visible native Gaussian syllable halo pixels, got %d", got)
-	}
-	// Far ahead of the 750ms frontier (well into "lights up the stage" starting
-	// at 1100ms), zero unsung-text bloom may appear.
-	var unsungLit int
-	unsungStartX := int(30 + face.spans[2].box.X + 40)
-	for y := 0; y < h; y++ {
-		for x := unsungStartX; x < w; x++ {
-			if haloImg.RGBAAt(x, y).R >= 6 {
-				unsungLit++
+		}, w, h)
+		defer haloTT.Close()
+		haloTT.SetScale(1)
+		haloTT.Frame()
+		haloImg := testImage(t, haloTT)
+		if got := litPixels(haloImg, 12); got < 80 {
+			t.Fatalf("expected visible native Gaussian syllable halo pixels, got %d", got)
+		}
+		// Far ahead of the 750ms frontier (well into "lights up the stage" starting
+		// at 1100ms), zero unsung-text bloom may appear.
+		var unsungLit int
+		unsungStartX := int(30 + face.spans[2].box.X + 40)
+		if unsungStartX < 0 || unsungStartX >= w {
+			t.Fatalf("empty unsung region at x=%d, width=%d", unsungStartX, w)
+		}
+		for y := 0; y < h; y++ {
+			for x := unsungStartX; x < w; x++ {
+				if haloImg.RGBAAt(x, y).R >= 6 {
+					unsungLit++
+				}
 			}
 		}
-	}
-	if unsungLit != 0 {
-		t.Fatalf("expected zero bloom ahead of sung frontier (x>=%d), got %d lit pixels", unsungStartX, unsungLit)
-	}
+		if unsungLit != 0 {
+			t.Fatalf("expected zero bloom ahead of sung frontier (x>=%d), got %d lit pixels", unsungStartX, unsungLit)
+		}
+	})
 
 	// 5. On pure CPU software fallback (!paint.Accelerated()), paintDepth
 	// degrades cleanly to crisp text with zero shader bakes.
@@ -204,9 +217,11 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 	if cpuRB.main.bakes != 0 || cpuRB.extra.bakes != 0 {
 		t.Fatalf("expected 0 shader bakes on unaccelerated CPU painter, got main=%d extra=%d", cpuRB.main.bakes, cpuRB.extra.bakes)
 	}
-	if got := litPixels(testImage(t, cpuTT), 20); got < 100 {
-		t.Fatalf("expected crisp fallback text on unaccelerated CPU painter, got %d", got)
-	}
+	t.Run("fallback-pixels", func(t *testing.T) {
+		if got := litPixels(testImage(t, cpuTT), 20); got < 100 {
+			t.Fatalf("expected crisp fallback text on unaccelerated CPU painter, got %d", got)
+		}
+	})
 }
 
 // TestLyricHoverTransitionHasNoBrightnessDipOrSnap reproduces the hover-unblur

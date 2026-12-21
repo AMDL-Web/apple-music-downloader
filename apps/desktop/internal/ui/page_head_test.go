@@ -424,27 +424,28 @@ func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 			s.Search.Album.Status = store.SearchLoading
 
 			tt := ui.NewTester(a.View, 1280, 800)
+			defer tt.Close()
 			tt.SetScale(1)
 			tt.SetDark(true)
 			// Settle the initial opening state while SearchLoading (showing items tracklist).
 			tt.Advance(800 * time.Millisecond)
 			tt.Frame()
 
-			trackRect, ok := tt.Find(tc.trackFind)
-			if !ok {
-				t.Fatalf("job item subtitle %q missing before SearchReady: %q", tc.trackFind, tt.Texts())
+			steady := make(map[string]ui.Rect)
+			for _, text := range []string{tc.trackFind, "Kao", "Ave Mujica", "ALAC 24-bit · 96 kHz", "TRACKS", "SIZE"} {
+				r, ok := tt.Find(text)
+				if !ok || r.W <= 0 || r.H <= 0 {
+					t.Fatalf("missing %q before SearchReady: %q", text, tt.Texts())
+				}
+				steady[text] = r
 			}
-			titleRect, ok1 := tt.Find("Kao")
-			artistRect, ok2 := tt.Find("Ave Mujica")
-			qualityRect, ok3 := tt.Find("ALAC 24-bit · 96 kHz")
-			tracksLabel, ok4 := tt.Find("TRACKS")
-			sizeLabel, ok5 := tt.Find("SIZE")
-			if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
-				t.Fatalf("missing hero elements before SearchReady: %v %v %v %v %v in %q", ok1, ok2, ok3, ok4, ok5, tt.Texts())
+			// Sample the figure under TRACKS, not track #1 in the list.
+			sizeLabel := steady["SIZE"]
+			tracksStatRect := ui.Rect{X: steady["TRACKS"].X, Y: sizeLabel.Y + sizeLabel.H + 2, W: 44, H: 26}
+			if _, ok := tt.Find(tc.newTag); ok {
+				t.Fatalf("%q already present before SearchReady", tc.newTag)
 			}
-			// Locate the TRACKS stat figure directly under the TRACKS label (avoiding track #1 in the tracklist).
-			tracksStatRect := ui.Rect{X: tracksLabel.X, Y: sizeLabel.Y + sizeLabel.H + 2, W: 44, H: 26}
-			beforeSnap := cloneRGBAForTest(testImage(t, tt))
+			beforeSnap := captureFrameForPixelCheck(t, tt)
 
 			s.Search.Album.Status = store.SearchReady
 			s.Search.Album.Album = client.Album{
@@ -458,32 +459,35 @@ func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 			tt.Frame()
 			tt.Advance(60 * time.Millisecond)
 			tt.Frame()
-			midSnap := cloneRGBAForTest(testImage(t, tt))
-
-			steadyRegions := map[string]ui.Rect{
-				"track row":   trackRect,
-				"album title": titleRect,
-				"artist":      artistRect,
-				"quality tag": qualityRect,
-				"TRACKS stat": tracksStatRect,
-			}
-			for label, r := range steadyRegions {
-				if d := regionDiffPixels(beforeSnap, midSnap, r); d != 0 {
-					t.Errorf("existing %s flickered/changed pixels (%d) across SearchReady at 60ms", label, d)
+			for text, r := range steady {
+				if got, ok := tt.Find(text); !ok || got != r {
+					t.Errorf("%q moved from %v to %v across SearchReady", text, r, got)
 				}
 			}
 
 			// Verify newly resolved tag still arrives and fades in cleanly.
 			newRect, ok := tt.Find(tc.newTag)
-			if !ok {
+			if !ok || newRect.W <= 0 || newRect.H <= 0 {
 				t.Fatalf("newly resolved tag %q missing after SearchReady: %q", tc.newTag, tt.Texts())
 			}
-			earlyNew := cloneRGBAForTest(midSnap)
+			midSnap := captureFrameForPixelCheck(t, tt)
 			tt.Advance(500 * time.Millisecond)
 			tt.Frame()
-			if regionDiffPixels(earlyNew, testImage(t, tt), newRect) == 0 {
-				t.Errorf("newly resolved %q tag snapped immediately instead of fading in", tc.newTag)
+			if _, ok := tt.Find(tc.newTag); !ok {
+				t.Fatalf("newly resolved %q tag disappeared after fade", tc.newTag)
 			}
+			t.Run("pixels", func(t *testing.T) {
+				skipHeadlessPixelProbe(t)
+				steady["TRACKS stat"] = tracksStatRect
+				for label, r := range steady {
+					if d := regionDiffPixels(t, beforeSnap, midSnap, r); d != 0 {
+						t.Errorf("existing %s flickered/changed pixels (%d) across SearchReady at 60ms", label, d)
+					}
+				}
+				if regionDiffPixels(t, midSnap, testImage(t, tt), newRect) == 0 {
+					t.Errorf("newly resolved %q tag snapped immediately instead of fading in", tc.newTag)
+				}
+			})
 		})
 	}
 }
@@ -494,9 +498,14 @@ func cloneRGBAForTest(src *image.RGBA) *image.RGBA {
 	return dst
 }
 
-func regionDiffPixels(a, b *image.RGBA, r ui.Rect) int {
-	x0, y0 := max(int(r.X)-2, a.Rect.Min.X), max(int(r.Y)-2, a.Rect.Min.Y)
-	x1, y1 := min(int(r.X+r.W)+2, a.Rect.Max.X), min(int(r.Y+r.H)+2, a.Rect.Max.Y)
+func regionDiffPixels(t testing.TB, a, b *image.RGBA, r ui.Rect) int {
+	t.Helper()
+	bnds := a.Bounds().Intersect(b.Bounds())
+	x0, y0 := max(int(r.X)-2, bnds.Min.X), max(int(r.Y)-2, bnds.Min.Y)
+	x1, y1 := min(int(r.X+r.W)+2, bnds.Max.X), min(int(r.Y+r.H)+2, bnds.Max.Y)
+	if r.W <= 0 || r.H <= 0 || x0 >= x1 || y0 >= y1 {
+		t.Fatalf("no pixels to compare at %v inside %v and %v", r, a.Bounds(), b.Bounds())
+	}
 	diffs := 0
 	for y := y0; y < y1; y++ {
 		for x := x0; x < x1; x++ {
@@ -751,7 +760,7 @@ func TestHeroTwoLineCJKTitleStaysFlushWithCoverBottom(t *testing.T) {
 			Type:           "album",
 			Storefront:     "jp",
 			Status:         domain.JobCompleted,
-			Title:          "劇場アニメーション『魔法使いの夜』Original Soundtrack",
+			Title:          "劇場アニメーション『魔法使いの夜』Original Soundtrack 完全生産限定盤",
 			ArtistName:     "深澤秀行",
 			TotalItems:     40,
 			CompletedItems: 40,
@@ -782,17 +791,24 @@ func TestHeroTwoLineCJKTitleStaysFlushWithCoverBottom(t *testing.T) {
 			tt.Frame()
 
 			l := pageHero(a.pageWidth(), a.heroCompact())
+			c := a.uiCtx()
+			size, wrapped := l.titleSize(c, j.Title, j.ArtistName)
+			title, found := tt.Find(wrapped)
+			one := c.ShapeText(j.Title, style.Of(displayStyleFor(j.Title, size), style.SingleLine(true)), 0).Height
+			if !found || title.W <= 0 || one <= 0 || title.H < one*1.5 || title.H > one*2.5 {
+				t.Fatalf("title %q has bounds %v, want two lines (single line %.1f)", wrapped, title, one)
+			}
 			kickerRect, okK := tt.Find("ALBUM")
 			finRect, okF := tt.Find("40 / 40 finished")
 			if !okK || !okF {
 				t.Fatalf("missing ALBUM or finished count in %q", tt.Texts())
 			}
 			// Kicker sits at the top of the right column (same Y as cover top);
-			// the finished line's bottom must not drop past cover top + l.cover.
+			// the finished line's bottom should align with the cover bottom.
 			coverBottom := kickerRect.Y + l.cover
 			finBottom := finRect.Y + finRect.H
-			if finBottom > coverBottom+1.5 {
-				t.Errorf("40 / 40 finished bottom (%.1f) drops below cover bottom (%.1f, cover=%.0f, overflow=%.1f DIP)",
+			if abs32(finBottom-coverBottom) > 1.5 {
+				t.Errorf("40 / 40 finished bottom (%.1f) misaligned with cover bottom (%.1f, cover=%.0f, overflow=%.1f DIP)",
 					finBottom, coverBottom, l.cover, finBottom-coverBottom)
 			}
 		})
@@ -977,95 +993,71 @@ func TestReleaseDateToggleMotionSteadyGeometry(t *testing.T) {
 		t.Fatalf("missing RELEASED, Anime, or default 2023: %q", tt.Texts())
 	}
 
-	// Place pointer on the shared "2023" prefix so hover stays constant across
-	// both toggle directions and verify "2023" pixels never blink or shift
-	// while ".05.10" fades in and back out smoothly.
-	diffRect2x := func(a, b *image.RGBA, r ui.Rect) int {
-		x0, y0 := max(int(r.X*2), a.Rect.Min.X), max(int(r.Y*2), a.Rect.Min.Y)
-		x1, y1 := min(int((r.X+r.W)*2), a.Rect.Max.X), min(int((r.Y+r.H)*2), a.Rect.Max.Y)
-		diffs := 0
-		for y := y0; y < y1; y++ {
-			for x := x0; x < x1; x++ {
-				if a.RGBAAt(x, y) != b.RGBAAt(x, y) {
-					diffs++
-				}
-			}
-		}
-		return diffs
-	}
+	// Keep the hover fixed. Geometry and the actual toggle must be
+	// exercised even on hosts that cannot compare the rendered pixels.
 	clickPt := yearRect.Center()
 	tt.Hover("2023")
 	tt.Advance(200 * time.Millisecond)
-	yearImg := testImage(t, tt)
-
-	// Default YYYY -> click expands to YYYY.MM.DD.
-	tt.ClickAt(clickPt)
-	var inMidImg, inSettledImg *image.RGBA
-	for f := 1; f <= 20; f++ {
-		tt.Frame()
-		img := testImage(t, tt)
-		if r, ok := tt.Find("RELEASED"); !ok || r != relLabel0 {
-			t.Fatalf("frame %d (to-full): RELEASED label moved: got %+v, want %+v", f, r, relLabel0)
-		}
-		if g, ok := tt.Find("Anime"); !ok || g != genre0 {
-			t.Fatalf("frame %d (to-full): sibling GENRE moved: got %+v, want %+v", f, g, genre0)
-		}
-		if diff := diffRect2x(yearImg, img, yearRect); diff != 0 {
-			t.Fatalf("frame %d (to-full): shared 2023 prefix changed %d pixels (want 0)", f, diff)
-		}
-		if f == 4 {
-			inMidImg = img
-		}
-		if f == 20 {
-			inSettledImg = img
-		}
+	deviceRect := func(r ui.Rect) image.Rectangle {
+		return image.Rect(int(r.X*2), int(r.Y*2), int((r.X+r.W)*2), int((r.Y+r.H)*2))
 	}
-	suffixRect, okS := tt.Find(".05.10")
-	if !okS {
-		t.Fatalf("missing expanded suffix .05.10: %q", tt.Texts())
-	}
-	if yearRect.Y != suffixRect.Y || yearRect.H != suffixRect.H {
-		t.Errorf("year and suffix misaligned: year=%+v suffix=%+v", yearRect, suffixRect)
-	}
-	if diffRect2x(yearImg, inMidImg, suffixRect) == 0 || diffRect2x(inMidImg, inSettledImg, suffixRect) == 0 {
-		t.Errorf("suffix .05.10 did not fade in progressively: start->mid=%d mid->settled=%d",
-			diffRect2x(yearImg, inMidImg, suffixRect), diffRect2x(inMidImg, inSettledImg, suffixRect))
-	}
-	if got := valueUnder(t, tt, "RELEASED"); got != "2023.05.10" {
-		t.Fatalf("settled Released after to-full motion = %q, want 2023.05.10", got)
-	}
-
-	// Expanded YYYY.MM.DD -> click collapses back to YYYY.
-	fullImg := inSettledImg
-	tt.ClickAt(clickPt)
-	var outMidImg, outSettledImg *image.RGBA
-	for f := 1; f <= 20; f++ {
-		tt.Frame()
-		img := testImage(t, tt)
-		if r, ok := tt.Find("RELEASED"); !ok || r != relLabel0 {
-			t.Fatalf("frame %d (to-year): RELEASED label moved: got %+v, want %+v", f, r, relLabel0)
+	year := deviceRect(yearRect)
+	// Keep just the date row while its suffix is appearing/disappearing.
+	row := image.Rect(year.Min.X, year.Min.Y, 1280*2, year.Max.Y)
+	start := captureForPixelCheck(t, tt, row)
+	toggle := func(want string) []*image.RGBA {
+		t.Helper()
+		tt.ClickAt(clickPt)
+		frames := make([]*image.RGBA, 20)
+		for i := range frames {
+			tt.Frame()
+			for text, before := range map[string]ui.Rect{"RELEASED": relLabel0, "Anime": genre0, "2023": yearRect} {
+				if got, ok := tt.Find(text); !ok || got != before {
+					t.Fatalf("frame %d (to %s): %s moved or disappeared: got %+v, want %+v", i+1, want, text, got, before)
+				}
+			}
+			frames[i] = captureForPixelCheck(t, tt, row)
 		}
-		if g, ok := tt.Find("Anime"); !ok || g != genre0 {
-			t.Fatalf("frame %d (to-year): sibling GENRE moved: got %+v, want %+v", f, g, genre0)
+		if got := valueUnder(t, tt, "RELEASED"); got != want {
+			t.Fatalf("settled release date = %q, want %q", got, want)
 		}
-		if diff := diffRect2x(fullImg, img, yearRect); diff != 0 {
-			t.Fatalf("frame %d (to-year): shared 2023 prefix changed %d pixels (want 0)", f, diff)
-		}
-		if f == 2 {
-			outMidImg = img
-		}
-		if f == 20 {
-			outSettledImg = img
-		}
-	}
-	if diffRect2x(fullImg, outMidImg, suffixRect) == 0 || diffRect2x(outMidImg, outSettledImg, suffixRect) == 0 {
-		t.Errorf("suffix .05.10 did not fade out progressively: start->mid=%d mid->settled=%d",
-			diffRect2x(fullImg, outMidImg, suffixRect), diffRect2x(outMidImg, outSettledImg, suffixRect))
+		return frames
 	}
 	if got := valueUnder(t, tt, "RELEASED"); got != "2023" {
-		t.Fatalf("settled Released after to-year motion = %q, want 2023", got)
+		t.Fatalf("initial release date = %q, want 2023", got)
 	}
-	if diff := diffRect2x(yearImg, outSettledImg, suffixRect); diff != 0 {
-		t.Errorf("suffix .05.10 did not settle back to empty: %d differing pixels", diff)
+	opening := toggle("2023.05.10")
+	suffixRect, ok := tt.Find(".05.10")
+	suffix := deviceRect(suffixRect)
+	if !ok || yearRect.Y != suffixRect.Y || yearRect.H != suffixRect.H || suffix.Empty() || !suffix.In(row) {
+		t.Fatalf("missing or misaligned suffix: year=%+v suffix=%+v", yearRect, suffixRect)
 	}
+	closing := toggle("2023")
+	t.Run("pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		equal := func(a, b *image.RGBA, r image.Rectangle) bool {
+			return countRegionDiff(a, b, r.Min.X, r.Max.X, r.Min.Y, r.Max.Y) == 0
+		}
+		checkFade := func(direction string, before *image.RGBA, frames []*image.RGBA, mid int) *image.RGBA {
+			t.Helper()
+			for i, img := range frames {
+				if !equal(before, img, year) {
+					t.Fatalf("fade %s frame %d: shared year pixels changed", direction, i+1)
+				}
+			}
+			end := frames[len(frames)-1]
+			if equal(before, frames[mid-1], suffix) || equal(frames[mid-1], end, suffix) {
+				t.Errorf("suffix did not fade %s progressively", direction)
+			}
+			return end
+		}
+		full := checkFade("in", start, opening, 4)
+		if equal(start, full, suffix) {
+			t.Error("expanded suffix is invisible")
+		}
+		end := checkFade("out", full, closing, 2)
+		if !equal(start, end, suffix) {
+			t.Error("suffix did not settle back to empty")
+		}
+	})
 }

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"testing"
 	"time"
 
@@ -14,13 +15,23 @@ func TestSelectionEdgesStayInsideUnequalStops(t *testing.T) {
 	for _, pair := range [][2]ui.Rect{{short, long}, {long, short}, {selectionBox(short, long, .4), short}} {
 		from, to := pair[0], pair[1]
 		prev := from
+		leftMoves, rightMoves := 0, 0
 		for i := 1; i <= 60; i++ {
 			r := selectionBox(from, to, selectionEase(float32(i)/60))
 			between := func(v, a, b float32) bool { return min(a, b)-.001 <= v && v <= max(a, b)+.001 }
 			if !between(r.X, prev.X, to.X) || !between(r.X+r.W, prev.X+prev.W, to.X+to.W) {
 				t.Fatalf("edge crossed or reversed on frame %d: %v -> %v -> %v", i, prev, r, to)
 			}
+			if abs32(r.X-prev.X) > .001 && abs32(r.X-to.X) > .001 {
+				leftMoves++
+			}
+			if abs32(r.X+r.W-prev.X-prev.W) > .001 && abs32(r.X+r.W-to.X-to.W) > .001 {
+				rightMoves++
+			}
 			prev = r
+		}
+		if prev != to || leftMoves < 2 || rightMoves < 2 {
+			t.Fatalf("selection %v -> %v ended at %v with %d/%d intermediate edge positions", from, to, prev, leftMoves, rightMoves)
 		}
 	}
 }
@@ -70,11 +81,11 @@ func TestSegmentWipeTracksInkAndReverses(t *testing.T) {
 	sel.Set(0)
 	tt.Frame()
 	box := track.LayoutBounds()
-	if regionDiffPixels(start, testImage(t, tt), box) == 0 {
+	if regionDiffPixels(t, start, testImage(t, tt), box) == 0 {
 		t.Fatal("reversal snapped back instead of travelling")
 	}
 	tt.Advance(time.Second)
-	if n := regionDiffPixels(start, testImage(t, tt), box); n != 0 {
+	if n := regionDiffPixels(t, start, testImage(t, tt), box); n != 0 {
 		t.Fatalf("return left %d changed pixels", n)
 	}
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
@@ -82,7 +93,7 @@ func TestSegmentWipeTracksInkAndReverses(t *testing.T) {
 	tt.Frame()
 	first := testImage(t, tt)
 	tt.Advance(time.Second)
-	if regionDiffPixels(first, testImage(t, tt), box) != 0 || regionDiffPixels(start, first, box) == 0 {
+	if regionDiffPixels(t, first, testImage(t, tt), box) != 0 || regionDiffPixels(t, start, first, box) == 0 {
 		t.Fatal("reduced motion should select the final segment immediately")
 	}
 }
@@ -97,25 +108,44 @@ func TestSwitchStretchKeepsTargetOnReversal(t *testing.T) {
 	tt.SetDark(true)
 	tt.Frame()
 	box := sw.LayoutBounds()
-	thumbWidth := func() int {
-		img := testImage(t, tt)
-		w := 0
-		for x := int(box.X); x < int(box.X+box.W); x++ {
-			if col := img.RGBAAt(x, int(box.Y+box.H/2)); col.R > 240 && col.G > 240 && col.B > 240 {
-				w++
-			}
-		}
-		return w
+	if box.W <= 0 || box.H <= 0 {
+		t.Fatalf("empty switch target: %v", box)
 	}
-	rest := thumbWidth()
+	rest := captureFrameForPixelCheck(t, tt)
 	tt.ClickAt(ui.Point{X: box.X + 3, Y: box.Y + box.H/2})
 	tt.Advance(85 * time.Millisecond)
-	if !on.Peek() || thumbWidth() <= rest || sw.LayoutBounds() != box {
-		t.Fatal("switch should stretch the thumb without moving its target")
+	if !on.Peek() || sw.LayoutBounds() != box {
+		t.Fatal("left edge did not turn on the switch in its original target")
 	}
+	mid := captureFrameForPixelCheck(t, tt)
 	tt.ClickAt(ui.Point{X: box.X + box.W - 3, Y: box.Y + box.H/2})
 	tt.Advance(time.Second)
-	if on.Peek() || thumbWidth() != rest || sw.LayoutBounds() != box {
-		t.Fatal("opposite end of the track should reverse the switch and restore its resting shape")
+	if on.Peek() || sw.LayoutBounds() != box {
+		t.Fatal("opposite edge did not reverse the switch in its original target")
 	}
+	t.Run("thumb-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		span := func(img *image.RGBA) (int, int) {
+			t.Helper()
+			left, width := -1, 0
+			for x := int(box.X); x < int(box.X+box.W); x++ {
+				if col := img.RGBAAt(x, int(box.Center().Y)); col.R > 240 && col.G > 240 && col.B > 240 {
+					if left < 0 {
+						left = x
+					}
+					width++
+				}
+			}
+			if width == 0 {
+				t.Fatal("no thumb pixels inside switch target")
+			}
+			return left, width
+		}
+		x, w := span(rest)
+		_, moving := span(mid)
+		endX, endW := span(testImage(t, tt))
+		if float32(x)+float32(w)/2 >= box.Center().X || moving <= w || endX != x || endW != w {
+			t.Fatalf("thumb should stretch and return to the left: rest x=%d width=%d, moving width=%d, end x=%d width=%d", x, w, moving, endX, endW)
+		}
+	})
 }

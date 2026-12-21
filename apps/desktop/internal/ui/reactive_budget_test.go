@@ -2,10 +2,12 @@ package ui
 
 import (
 	"encoding/json"
+	"image"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
@@ -223,6 +225,9 @@ func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
 	}
 	tt.Frame()
 	s6a := statsDelta(before, tt.Stats())
+	if a.set.page != "appearance" {
+		t.Fatalf("nav click did not select Appearance: %q", a.set.page)
+	}
 	t.Logf("S6a Settings nav click: Made=%d Bindings=%d Restyled=%d Painted=%d",
 		s6a.Made, s6a.Bindings, s6a.Restyled, s6a.Painted)
 	if s6a.Made != 0 {
@@ -259,8 +264,12 @@ func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
 	before = tt.Stats()
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
+	firstSel := a.searchSel
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
+	if firstSel == "" || !a.searchKeyed || a.searchSel == "" || firstSel == a.searchSel {
+		t.Fatalf("two Down keys did not move the search selection: %q -> %q", firstSel, a.searchSel)
+	}
 	s6b := statsDelta(before, tt.Stats())
 	t.Logf("S6b HomeSearch 2x ArrowDown: Made=%d Bindings=%d Restyled=%d Painted=%d",
 		s6b.Made, s6b.Bindings, s6b.Restyled, s6b.Painted)
@@ -286,14 +295,23 @@ func TestReactiveBudgetsThemeSwitchAndHover(t *testing.T) {
 
 	tt := ui.NewTester(a.View, 1280, 800)
 	t.Cleanup(tt.Close)
+	tt.SetDark(true)
 	tt.SetReduceMotion(true)
 	settleTester(tt)
+
+	checkTheme := func(c *ui.Context, wantDark bool) {
+		t.Helper()
+		if got := c.Theme().Dark; got != wantDark {
+			t.Errorf("window theme dark=%t, want %t", got, wantDark)
+		}
+	}
 
 	// S4a: Settings Dark -> Light (scroll survival + Made/Shaped/Restyled).
 	a.GoSettings("quality")
 	run(func() bool { return !a.Store.Server.Read.IsZero() && a.Store.Config.Values != nil })
 	settleTester(tt)
 	st := a.scrollState("settings")
+	checkTheme(a.uiCtx(), true)
 	st.ScrollTo(0, 400)
 	tt.Frame()
 	before := tt.Stats()
@@ -302,6 +320,7 @@ func TestReactiveBudgetsThemeSwitchAndHover(t *testing.T) {
 	tt.SetDark(false)
 	settleTester(tt)
 	s4a := statsDelta(before, tt.Stats())
+	checkTheme(a.uiCtx(), false)
 	t.Logf("S4a Settings Dark->Light: Made=%d Bindings=%d Restyled=%d Shaped=%d Painted=%d scrollY=%.1f",
 		s4a.Made, s4a.Bindings, s4a.Restyled, s4a.Shaped, s4a.Painted, st.Y())
 	if s4a.Made > budgetS4aMade || s4a.Shaped > budgetS4aShaped || s4a.Restyled > budgetS4aRestyled {
@@ -322,6 +341,7 @@ func TestReactiveBudgetsThemeSwitchAndHover(t *testing.T) {
 	tt.SetDark(true)
 	settleTester(tt)
 	s4b := statsDelta(before, tt.Stats())
+	checkTheme(a.uiCtx(), true)
 	t.Logf("S4b Queue Light->Dark: Made=%d Bindings=%d Restyled=%d Shaped=%d Painted=%d",
 		s4b.Made, s4b.Bindings, s4b.Restyled, s4b.Shaped, s4b.Painted)
 	if s4b.Made > budgetS4bMade || s4b.Shaped > budgetS4bShaped || s4b.Restyled > budgetS4bRestyled {
@@ -331,16 +351,22 @@ func TestReactiveBudgetsThemeSwitchAndHover(t *testing.T) {
 	assertZeroDiagnostics(t, tt, "S4b-queue-theme")
 
 	// S4c: Tray Panel Dark -> Light.
-	ptt := ui.NewTester(a.Panel, PanelWidth, 460)
+	var panelCtx *ui.Context
+	ptt := ui.NewTester(func() {
+		panelCtx = ui.Current()
+		a.Panel()
+	}, PanelWidth, 460)
 	t.Cleanup(ptt.Close)
 	ptt.SetReduceMotion(true)
 	settleTester(ptt)
+	checkTheme(panelCtx, true)
 	before = ptt.Stats()
 	a.Theme = "light"
 	a.Sync()
 	ptt.SetDark(false)
 	settleTester(ptt)
 	s4c := statsDelta(before, ptt.Stats())
+	checkTheme(panelCtx, false)
 	t.Logf("S4c Panel Dark->Light: Made=%d Bindings=%d Restyled=%d Shaped=%d Painted=%d",
 		s4c.Made, s4c.Bindings, s4c.Restyled, s4c.Shaped, s4c.Painted)
 	if s4c.Made > budgetS4cMade || s4c.Shaped > budgetS4cShaped || s4c.Restyled > budgetS4cRestyled {
@@ -355,6 +381,41 @@ func TestReactiveBudgetsThemeSwitchAndHover(t *testing.T) {
 	tt.SetDark(true)
 	settleTester(tt)
 
+	// Cap the work only after confirming the target responded to the
+	// pointer. A track row changes its background without changing cursor.
+	hover := func(name string, r ui.Rect, button bool) ui.Stats {
+		t.Helper()
+		if r.W <= 0 || r.H <= 0 {
+			t.Fatalf("%s has no hover target: %v", name, r)
+		}
+		away := ui.Point{X: 4, Y: 4}
+		tt.MoveTo(away)
+		tt.Frame()
+		region := image.Rect(int(r.X), int(r.Y), int(r.X+r.W), int(r.Y+r.H))
+		rest := captureForPixelCheck(t, tt, region)
+		start := tt.Stats()
+		tt.MoveTo(r.Center())
+		tt.Frame()
+		over := tt.Stats()
+		if over.Painted == start.Painted || (button && tt.Cursor() != style.CursorPointer) {
+			t.Errorf("%s did not respond to pointer entry", name)
+		}
+		hot := captureForPixelCheck(t, tt, region)
+		tt.MoveTo(away)
+		tt.Frame()
+		end := tt.Stats()
+		if end.Painted == over.Painted || (button && tt.Cursor() == style.CursorPointer) {
+			t.Errorf("%s did not respond to pointer exit", name)
+		}
+		t.Run(name+"-pixels", func(t *testing.T) {
+			skipHeadlessPixelProbe(t)
+			if regionDiffPixels(t, rest, hot, r) == 0 || regionDiffPixels(t, hot, testRegion(t, tt, region), r) == 0 {
+				t.Errorf("%s has no visible hover transition", name)
+			}
+		})
+		return statsDelta(start, end)
+	}
+
 	// S5b: Queue row "more" icon button hover in+out.
 	a.Go(ScreenQueue)
 	settleTester(tt)
@@ -362,14 +423,7 @@ func TestReactiveBudgetsThemeSwitchAndHover(t *testing.T) {
 	if !ok {
 		t.Fatalf("Queue more button %q not found", a.moreActionsLabel())
 	}
-	tt.MoveTo(ui.Point{X: 4, Y: 4})
-	tt.Frame()
-	before = tt.Stats()
-	tt.MoveTo(moreRect.Center())
-	tt.Frame()
-	tt.MoveTo(ui.Point{X: 4, Y: 4})
-	tt.Frame()
-	s5More := statsDelta(before, tt.Stats())
+	s5More := hover("More", moreRect, true)
 	t.Logf("S5b Queue more btn hover in/out: Made=%d Bindings=%d Restyled=%d Painted=%d",
 		s5More.Made, s5More.Bindings, s5More.Restyled, s5More.Painted)
 	if s5More.Made != 0 || s5More.Bindings > budgetS5MoreBindings {
@@ -382,14 +436,9 @@ func TestReactiveBudgetsThemeSwitchAndHover(t *testing.T) {
 	a.Settings.HideSidebar = true
 	a.Sync()
 	settleTester(tt)
-	h := client.SearchHit{
-		Type: "album", ID: "920005", Name: "Orchard Lights",
-		URL: "https://music.apple.com/us/album/orchard-lights/920005",
-		Resource: &domain.ResourceMark{
-			Kind: domain.ResourceAlbum, ID: "920005", State: domain.RecordNone,
-		},
-	}
-	a.OpenAlbum(h)
+	// Downloaded tracks suppress the hover background. Open the demo's
+	// undownloaded album and use a title distinct from the album header.
+	a.OpenAlbum(demoAlbum)
 	run(func() bool { return a.Store.Search.Album.Status == store.SearchReady })
 	settleTester(tt)
 
@@ -398,14 +447,7 @@ func TestReactiveBudgetsThemeSwitchAndHover(t *testing.T) {
 	if !ok {
 		t.Fatalf("Album titleBar Back ghost button %q not found; texts=%v", locales.NavQueue(), tt.Texts())
 	}
-	tt.MoveTo(ui.Point{X: 4, Y: 4})
-	tt.Frame()
-	before = tt.Stats()
-	tt.MoveTo(backRect.Center())
-	tt.Frame()
-	tt.MoveTo(ui.Point{X: 4, Y: 4})
-	tt.Frame()
-	s5Ghost := statsDelta(before, tt.Stats())
+	s5Ghost := hover("Ghost", backRect, true)
 	t.Logf("S5a Ghost Back btn hover in/out: Made=%d Bindings=%d Restyled=%d Painted=%d",
 		s5Ghost.Made, s5Ghost.Bindings, s5Ghost.Restyled, s5Ghost.Painted)
 	if s5Ghost.Made != 0 || s5Ghost.Bindings > budgetS5GhostBindings {
@@ -415,21 +457,14 @@ func TestReactiveBudgetsThemeSwitchAndHover(t *testing.T) {
 
 	// S5c: Album catalog trackLine hover in+out.
 	tracks := a.Store.Search.Album.Album.Tracks
-	if len(tracks) == 0 {
-		t.Fatal("catalog album has no tracks")
+	if len(tracks) < 2 || tracks[1].Name == demoAlbum.Name {
+		t.Fatal("need a catalog track distinct from the album title")
 	}
-	trackRect, ok := tt.Find(tracks[0].Name)
+	trackRect, ok := tt.Find(tracks[1].Name)
 	if !ok {
-		t.Fatalf("Album track %q not found", tracks[0].Name)
+		t.Fatalf("Album track %q not found", tracks[1].Name)
 	}
-	tt.MoveTo(ui.Point{X: 4, Y: 4})
-	tt.Frame()
-	before = tt.Stats()
-	tt.MoveTo(trackRect.Center())
-	tt.Frame()
-	tt.MoveTo(ui.Point{X: 4, Y: 4})
-	tt.Frame()
-	s5Track := statsDelta(before, tt.Stats())
+	s5Track := hover("Track", trackRect, false)
 	t.Logf("S5c Album trackLine hover in/out: Made=%d Bindings=%d Restyled=%d Painted=%d",
 		s5Track.Made, s5Track.Bindings, s5Track.Restyled, s5Track.Painted)
 	if s5Track.Made != 0 || s5Track.Bindings > budgetS5TrackBindings {
