@@ -817,7 +817,15 @@ func (a *App) clearField() {
 	a.searchKeyed = false
 	if a.autoFocusHome() {
 		a.requestFieldFocus()
+		return
 	}
+	a.focusField = false
+	a.focusGrid = false
+	a.focusTabs = false
+	a.focusArtistBack = false
+	a.tabsKeyed = false
+	a.backKeyed = false
+	a.Sync()
 }
 
 // homeKeys are home's window keys, for when the keyboard is out of the

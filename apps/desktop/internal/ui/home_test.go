@@ -255,3 +255,77 @@ func TestBrowserSessionDoesNotAutoFocusHomeSearchField(t *testing.T) {
 		})
 	}
 }
+
+// Clicking the search box's clear ("×") button must empty the field and dismiss
+// search results in browser/WASM sessions (where autoFocusHome is false) as
+// well as on native desktop, without auto-focusing the field on browser
+// sessions.
+func TestClearButtonClearsSearchInBrowserSessions(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		name      string
+		setup     func(*App)
+		wantFocus bool
+	}{
+		{name: "desktop", setup: func(*App) {}, wantFocus: true},
+		{name: "browser-console", setup: func(a *App) { a.BrowserConsole = true }, wantFocus: false},
+		{name: "browser-demo", setup: func(a *App) { a.BrowserDemo = &BrowserDemo{Label: "Demo"} }, wantFocus: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(remoteSettings())
+			tc.setup(a)
+			a.Screen = ScreenHome
+			s := a.Store
+			s.SetOmniText("mygo")
+			s.WantSearch("mygo")
+			s.Search.Result = &client.SearchResult{
+				Albums: &client.HitGroup{Items: []client.SearchHit{{
+					Type:       "album",
+					ID:         "1",
+					Name:       "Meisekiha",
+					ArtistName: "MyGO!!!!!",
+				}}},
+			}
+			s.Search.Status = store.SearchReady
+
+			tt := ui.NewTester(a.View, 1280, 800)
+			t.Cleanup(tt.Close)
+			tt.Frame()
+
+			if !tt.HasText("Meisekiha") {
+				t.Fatalf("%s: search results did not render before clear: %q", tc.name, tt.Texts())
+			}
+			// Simulate the normal typing flow where the field is focused before
+			// clicking the clear button.
+			if err := tt.Click(fieldLabel); err != nil {
+				t.Fatalf("%s: focus search field: %v", tc.name, err)
+			}
+			tt.Frame()
+			if err := tt.Click("Clear the field"); err != nil {
+				t.Fatalf("%s: click clear button: %v", tc.name, err)
+			}
+			tt.Frame()
+			tt.Frame()
+
+			if s.Omni.Text != "" {
+				t.Fatalf("%s: Store.Omni.Text = %q, want empty", tc.name, s.Omni.Text)
+			}
+			if got := a.sig.fieldTxt.Peek(); got != "" {
+				t.Fatalf("%s: fieldTxt signal = %q, want empty", tc.name, got)
+			}
+			if s.Search.Term != "" {
+				t.Fatalf("%s: Store.Search.Term = %q, want empty", tc.name, s.Search.Term)
+			}
+			if tt.HasText("Meisekiha") {
+				t.Fatalf("%s: search results remained visible after clear: %q", tc.name, tt.Texts())
+			}
+			if _, ok := tt.Find("Clear the field"); ok {
+				t.Fatalf("%s: clear button stayed visible after clearing field", tc.name)
+			}
+			if got := tt.Focused(fieldLabel); got != tc.wantFocus {
+				t.Fatalf("%s: field focused after clear = %v, want %v", tc.name, got, tc.wantFocus)
+			}
+		})
+	}
+}
