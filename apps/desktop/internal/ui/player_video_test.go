@@ -792,3 +792,147 @@ func TestVideoTitleBarArtistLinkNavigatesToArtistWithoutStoppingPlayback(t *test
 		t.Fatalf("SongCredits called %d times for MV, want 0", got)
 	}
 }
+
+func TestVideoPreviewNoticeAndQualityMenuSignIn(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	p.Available.Set(true)
+	p.Send = func(string, float64) {}
+	a.Player = p
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Accounts = []client.Account{}
+	a.Store.Server.Wrapper = &client.WrapperStatus{
+		Ready:    true,
+		LoggedIn: true,
+		Remote:   &client.RemoteWrapperStatus{Configured: true, Active: true, Ready: true, Regions: []string{"jp"}},
+	}
+	a.Sync()
+
+	track := listening.Track{ID: "1800447875", Title: "Idol", Artist: "YOASOBI", Storefront: "jp", Duration: 30 * time.Second, IsVideo: true}
+	p.Begin([]listening.Track{track}, listening.Start{Index: 0})
+	p.VideoQuality.Set("preview")
+	p.VideoFallbackReason.Set("account")
+	p.Update(listening.Status{ID: track.ID, Playing: true, Position: 5 * time.Second, Duration: 30 * time.Second})
+	p.expanded.Set(true)
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	// Preview notice pill is immediately shown with account explanation and Sign in CTA.
+	if _, ok := tt.Find(locales.PlayerVideoPreviewAccount()); !ok {
+		t.Fatalf("missing preview account notice %q; texts=%v", locales.PlayerVideoPreviewAccount(), tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerVideoPreviewSignIn()); !ok {
+		t.Fatalf("missing preview sign-in CTA %q; texts=%v", locales.PlayerVideoPreviewSignIn(), tt.Texts())
+	}
+
+	// Opening the Preview quality badge yields the floating notice and renders
+	// non-empty explanation + Sign in action inside the popover.
+	if err := tt.Click(locales.PlayerVideoQuality()); err != nil {
+		t.Fatalf("open preview quality menu: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(locales.PlayerVideoPreviewAccount()) {
+		t.Fatalf("preview quality popover missing explanation %q; texts=%v", locales.PlayerVideoPreviewAccount(), tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerVideoPreviewSignIn()); !ok {
+		t.Fatalf("preview quality popover missing sign-in action; texts=%v", tt.Texts())
+	}
+
+	// Clicking Sign in inside the popover collapses the player and opens Account settings.
+	if err := tt.Click(locales.PlayerVideoPreviewSignIn()); err != nil {
+		t.Fatalf("click sign in from preview menu: %v", err)
+	}
+	tt.Frame()
+	if p.expanded.Peek() {
+		t.Fatal("clicking Sign in did not collapse video player")
+	}
+	if a.Screen != ScreenSettings || a.set.page != "account" {
+		t.Fatalf("navigation target = screen:%v settings:%q, want ScreenSettings/account", a.Screen, a.set.page)
+	}
+
+	// Browser MSE fallback shows browser copy without a Sign in CTA.
+	p.VideoFallbackReason.Set("browser")
+	p.expanded.Set(true)
+	tt.Frame()
+	if _, ok := tt.Find(locales.PlayerVideoPreviewBrowser()); !ok {
+		t.Fatalf("missing browser preview notice %q", locales.PlayerVideoPreviewBrowser())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerVideoPreviewSignIn()); ok {
+		t.Fatal("browser preview fallback should not render Sign in CTA")
+	}
+}
+
+func TestVideoStandaloneQualityButtonAndHiddenPiP(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	p.Available.Set(true)
+	// Browser mode leaves ToggleVideoWindow nil because PiP windowing is unsupported.
+	p.ToggleVideoWindow = nil
+	a.Player = p
+
+	var switched string
+	p.SwitchVideoQuality = func(sel string) { switched = sel }
+	p.Send = func(string, float64) {}
+
+	track := listening.Track{ID: "1875787678", Title: "HDR MV", Artist: "Artist", Duration: 3 * time.Minute, IsVideo: true}
+	p.Begin([]listening.Track{track}, listening.Start{Index: 0})
+	p.expanded.Set(true)
+	p.VideoQuality.Set("1080p")
+	p.VideoStreamID.Set("hls:1080")
+	p.VideoStreams.Set([]playerrpc.VideoStreamOption{
+		{ID: "hls:1080", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "hvc1.1.6.L120.90", VideoRange: "SDR", Bandwidth: 9_000_000},
+		{ID: "hls:720", Protocol: "hls", Quality: "720p", Width: 1280, Height: 720, VideoCodec: "hvc1.1.6.L120.90", VideoRange: "SDR", Bandwidth: 5_000_000},
+	})
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	for range 25 {
+		tt.Frame()
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	if _, ok := tt.Find(locales.PlayerPiP()); ok {
+		t.Fatal("expected PiP button to be hidden when ToggleVideoWindow is nil")
+	}
+
+	var qualityTriggers []ui.AccessInfo
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleButton && info.Name == locales.PlayerVideoQuality() {
+			qualityTriggers = append(qualityTriggers, info)
+		}
+	}
+	if len(qualityTriggers) != 2 {
+		t.Fatalf("expected 2 video quality triggers (badge + standalone tool button), got %d: %+v", len(qualityTriggers), qualityTriggers)
+	}
+
+	badge := qualityTriggers[0]
+	tool := qualityTriggers[1]
+	if tool.Bounds.Y < badge.Bounds.Y {
+		badge, tool = tool, badge
+	}
+	if badge.Bounds.H < 24 || badge.Bounds.W < 48 {
+		t.Fatalf("center quality badge hit area too small: %+v", badge.Bounds)
+	}
+	if tool.Bounds.X <= badge.Bounds.X {
+		t.Fatalf("expected standalone quality button right of center badge: badge=%+v tool=%+v", badge.Bounds, tool.Bounds)
+	}
+
+	// Clicking the standalone right-zone button opens the quality popover and switches stream.
+	tt.ClickAt(ui.Point{X: tool.Bounds.X + tool.Bounds.W/2, Y: tool.Bounds.Y + tool.Bounds.H/2})
+	tt.Frame()
+	if err := tt.Click("720p"); err != nil {
+		t.Fatalf("click 720p after opening standalone quality button: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if switched != "hls:720" {
+		t.Fatalf("switched = %q, want hls:720", switched)
+	}
+}

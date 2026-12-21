@@ -175,7 +175,7 @@ func (a *App) clearDialog() {
 		ui.Text(body).Style(s.FontSize(12.5), s.TextColor(adaptiveInk.Muted), s.LineHeight(1.5))
 
 		if ask.kind == clearKindQueue && ask.running > 0 && counts.Queued+counts.Pending > 0 {
-			ui.Row().Style(s.Padding(8, 10), s.Gap(10), s.Radius(radiusControl), s.Background(adaptiveInk.Wash), s.Align(s.Center)).Children(func() {
+			insetRow("").Children(func() {
 				ui.Text(locales.QueueClearIncludeRunning(ask.running)).Style(s.FontSize(12.5), s.TextColor(adaptiveInk.Fg), s.Grow(1), s.Shrink(1), s.MinWidth(0))
 				toggle("clear-include-running", includeSig, locales.QueueClearIncludeRunning(ask.running))
 			})

@@ -218,7 +218,7 @@ func upgradePipelineHeaderWithAction(showIcon bool, kicker, title, subtitle stri
 		if showIcon {
 			rim := adaptiveInk.SetupIconRim
 			ui.Box().Style(
-				style.Width(44), style.Height(44), style.Radius(12),
+				style.Width(44), style.Height(44), style.Radius(radiusMenu),
 				style.Background(style.Hex("#0a0a0a")),
 				style.BorderWidth(1), style.BorderColor(rim),
 				style.Align(style.Center), style.Justify(style.Center),
@@ -315,11 +315,7 @@ func upgradeAiryFactListCompact(facts []upgradeAiryFact, gap, padY float32) {
 				bg, fg = adaptiveInk.AccentSoft, adaptiveInk.Accent
 			}
 			ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).Children(func() {
-				ui.Box().Style(
-					style.Width(34), style.Height(34), style.Radius(10), style.NoShrink(true),
-					style.Background(bg), style.Align(style.Center), style.Justify(style.Center),
-					style.Margin(1, 0, 0, 0),
-				).Children(func() {
+				iconWell(34, bg, style.Margin(1, 0, 0, 0)).Children(func() {
 					ui.Icon(fact.Icon).Style(style.FontSize(16), style.TextColor(fg))
 				})
 				colGap := float32(3)
@@ -388,7 +384,7 @@ func upgradeFlowConnector(accent bool) {
 // upgradeFlowNode draws one clean architectural pill/chip with a leading icon.
 func upgradeFlowNode(iconEl func(), text string, bg, fg, border style.Color, faded bool) {
 	attrs := []style.Attr{
-		style.Height(34), style.Radius(9),
+		style.Height(34), style.Radius(radiusControl),
 		style.Dynamic(func() style.Attr {
 			if layoutModeFor(ui.Current().Size().Get().Width) == LayoutPhone {
 				return style.Of(style.Padding(0, 9), style.Gap(6))
@@ -508,7 +504,7 @@ func upgradeAiryCompare(rows []upgradeCompareRow) {
 				})
 				// Continuous single-track bar with razor-clean 1px internal dividers.
 				ui.Row().Style(
-					style.Width(style.Fill), style.Height(30), style.Radius(8),
+					style.Width(style.Fill), style.Height(30), style.Radius(radiusControl),
 					style.Overflow(style.Clip),
 					style.Background(adaptiveInk.Wash),
 				).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Ground}).Children(func() {
@@ -576,7 +572,7 @@ func (a *App) upgradePipelineFooter(
 	renderPrimary := func(padX float32) {
 		if primaryLabel != "" {
 			b := buttonRooms(buttonPrimary, primaryLabel, nil, primaryDisabled, primaryRooms...).Style(
-				style.Height(38), style.Padding(0, padX), style.Radius(10), style.NoShrink(true),
+				style.Height(38), style.Padding(0, padX), style.Radius(radiusControl), style.NoShrink(true),
 			)
 			if onPrimary != nil {
 				b.OnClick(onPrimary)

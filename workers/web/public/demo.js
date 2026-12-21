@@ -1,5 +1,18 @@
 import { channelOptions, channels as defaultChannels, checkIntervalMs, relay, resolveChannel, selectBuild, title } from "./versions.js";
-import { profileDatabase } from "./profile.js";
+import {
+  forgetDatabase,
+  formatDatabaseLabel,
+  isValidProfileDatabase,
+  listKnownDatabases,
+  nextProfileDatabase,
+  parseNewerSchemaError,
+  profileDatabase,
+  readSQLiteUserVersion,
+  recordBuildSchema,
+  rememberDatabase,
+  schemaDatabase,
+  selectDatabaseForBuild,
+} from "./profile.js";
 import { t } from "./strings.js";
 
 const $ = id => document.getElementById(id);
@@ -24,7 +37,62 @@ let configuredChannels = [...defaultChannels];
 let lowPressure = false, wrapperUrl = "", defaultTheme = "", defaultAtmos = "";
 let updateCheckIntervals = null;
 let availableUpdate = null, updateWatcherStarted = false, lastCheckAt = 0, checkingUpdate = false;
+let activeDatabase = "", pendingSchemaFallback = "", pendingDatabase = "";
+let knownDatabases = [];
 const updateListeners = new Set();
+
+async function discoverDatabases(activeName) {
+  let discovered = [];
+  if (typeof indexedDB !== "undefined" && typeof indexedDB.databases === "function") {
+    try {
+      const list = await indexedDB.databases();
+      discovered = list.map(entry => entry?.name).filter(isValidProfileDatabase);
+    } catch { discovered = []; }
+  }
+  const names = listKnownDatabases(localStorage, discovered, activeName);
+  knownDatabases = names;
+  const schemas = await Promise.all(names.map(name => probeSQLiteUserVersion(name)));
+  const labels = { default: t("dbDefault"), profile: t("dbProfile") };
+  return [
+    ...names.map((id, i) => ({ id, label: formatDatabaseLabel(id, schemas[i], labels) })),
+    { id: "__new__", label: t("dbNew") },
+  ];
+}
+
+function probeSQLiteUserVersion(dbName) {
+  return new Promise(resolve => {
+    if (!dbName || typeof indexedDB === "undefined") return resolve(0);
+    let created = false;
+    let req;
+    try { req = indexedDB.open(dbName); } catch { return resolve(0); }
+    req.onupgradeneeded = () => {
+      // Never create an empty IndexedDB while probing for an existing schema version.
+      created = true;
+      try { req.transaction?.abort(); } catch {}
+    };
+    req.onerror = () => resolve(0);
+    req.onsuccess = () => {
+      const db = req.result;
+      if (created || !db.objectStoreNames.contains("files")) {
+        try { db.close(); } catch {}
+        return resolve(0);
+      }
+      try {
+        const tx = db.transaction("files", "readonly");
+        const getReq = tx.objectStore("files").get("/amdl/data/amdl.db");
+        getReq.onsuccess = () => {
+          const ver = readSQLiteUserVersion(getReq.result?.data);
+          try { db.close(); } catch {}
+          resolve(ver);
+        };
+        getReq.onerror = () => { try { db.close(); } catch {} resolve(0); };
+      } catch {
+        try { db.close(); } catch {}
+        resolve(0);
+      }
+    };
+  });
+}
 
 function resolveDefaultWisp() {
   if (!defaultWispSetting || defaultWispSetting === "disabled") return "disabled";
@@ -307,24 +375,53 @@ async function loadWasm(file) {
 
 function failed(error) {
   console.error(pageTitle, error);
+  const detail = String(error?.message || (typeof error === "string" ? error : "")).replace(/\s+/g, " ").trim();
+  const mismatch = parseNewerSchemaError(detail);
+  if (mismatch && active) {
+    recordBuildSchema(localStorage, active.id, mismatch.supportedVersion);
+    const targetDB = schemaDatabase(mismatch.supportedVersion);
+    const token = `${active.id}:${mismatch.supportedVersion}`;
+    if (activeDatabase !== targetDB && pendingSchemaFallback !== token) {
+      try {
+        sessionStorage.setItem("amdl:schemaFallback", token);
+        sessionStorage.setItem("amdl:launch", activeChannel ? `channel:${activeChannel}` : active.id);
+      } catch {}
+      try { window.__amdlBackendBridge?.close(); } catch {}
+      location.replace("/");
+      return;
+    }
+  }
   running = false;
   delete document.documentElement.dataset.demoBoot;
   unlockToFinal();
   $("welcome").hidden = false;
   $("progress").hidden = true;
   $("status").textContent = t("failed");
+  $("status").title = detail || "";
   $("start").disabled = false;
   $("start").lastElementChild.textContent = t("retry");
   $("start").onclick = event => { event.preventDefault(); location.replace("/?welcome"); };
-  if (active) deleteBuildCache(active.id);
+  if (active && !detail.includes("open database:")) deleteBuildCache(active.id);
 }
 
 async function launch() {
   if (running || !active) return;
   running = true;
+  const primary = profileDatabase(localStorage, last.id);
+  const preferred = isValidProfileDatabase(pendingDatabase)
+    ? pendingDatabase
+    : (isValidProfileDatabase(last.db) ? last.db : primary);
+  const targetSchema = await probeSQLiteUserVersion(preferred);
+  let { database } = selectDatabaseForBuild(localStorage, last.id, active.id, targetSchema, preferred);
+  if (pendingSchemaFallback.startsWith(`${active.id}:`)) {
+    const ver = Number(pendingSchemaFallback.slice(active.id.length + 1));
+    if (Number.isInteger(ver) && ver > 0) database = schemaDatabase(ver);
+  }
+  activeDatabase = database;
+  rememberDatabase(localStorage, database);
   // SQLite lives in memory between IDB flushes. Two writers would silently
   // replace each other's changes, even if each IDB transaction is atomic.
-  return navigator.locks.request(profileLock, { ifAvailable: true }, async lock => {
+  return navigator.locks.request(`${profileLock}:${database}`, { ifAvailable: true }, async lock => {
     if (!lock) {
       running = false;
       delete document.documentElement.dataset.demoBoot;
@@ -333,7 +430,7 @@ async function launch() {
       $("status").textContent = t("blocked");
       return;
     }
-    await bootApp(profileDatabase(localStorage, last.id));
+    await bootApp(database);
     // Keep the lock until the document is destroyed, not just until boot.
     await new Promise(() => {});
   });
@@ -347,6 +444,7 @@ async function bootApp(database) {
     $("progress").hidden = false;
   }
   $("start").lastElementChild.textContent = t("loading");
+  const databaseChoices = await discoverDatabases(database);
   const response = await fetch(path(b) + "index.html");
   if (!response.ok) throw Error(`Shell: HTTP ${response.status}`);
   const shell = new DOMParser().parseFromString(await response.text(), "text/html");
@@ -381,7 +479,7 @@ async function bootApp(database) {
     : `${title(b)} · ${wispNote}`;
   window.__amdlDemo = {
     mode: instanceMode,
-    wisp, database, loadWasm, failed,
+    wisp, database, databases: databaseChoices, loadWasm, failed,
     cacheName,
     backendCacheKey: b.split ? backendCacheKey(b) : "",
     seedConfig,
@@ -470,7 +568,8 @@ async function bootApp(database) {
     meter.disconnect();
     $("welcome").hidden = true;
     document.title = `${title(b)} · ${pageTitle}`;
-    save({ channel: activeChannel, id: b.id, wisp: customWisp });
+    const persistedDB = /^amdl-demo-v\d+$/.test(database) ? (last.db || "") : database;
+    save({ channel: activeChannel, id: b.id, wisp: customWisp, db: persistedDB });
     startUpdateWatcher();
   });
   boot.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-mygo-pending"] });
@@ -498,7 +597,7 @@ async function leave(url) {
   }
 }
 
-function apply(target, value) {
+function apply(target, value, nextDatabase) {
   let nextChannel = "";
   let nextBuild = null;
   if (typeof target === "string" && target.startsWith("channel:")) {
@@ -511,11 +610,27 @@ function apply(target, value) {
     nextBuild = builds.find(b => b.id === target) || null;
     if (!nextBuild) return false;
   }
+  let chosenDB = /^amdl-demo-v\d+$/.test(activeDatabase) && nextBuild.id !== active?.id
+    ? (isValidProfileDatabase(last.db) ? last.db : profileDatabase(localStorage, last.id))
+    : activeDatabase;
+  if (typeof nextDatabase === "string" && nextDatabase.trim() && nextDatabase !== activeDatabase) {
+    if (nextDatabase === "__new__") {
+      chosenDB = nextProfileDatabase(knownDatabases);
+      rememberDatabase(localStorage, chosenDB);
+    } else if (isValidProfileDatabase(nextDatabase)) {
+      chosenDB = nextDatabase;
+    } else {
+      return false;
+    }
+  }
   try {
     const wisp = relay(value);
     sessionStorage.setItem("amdl:launch", nextChannel ? `channel:${nextChannel}` : nextBuild.id);
-    if (!save({ channel: nextChannel, id: nextBuild.id, wisp })) {
+    if (chosenDB) sessionStorage.setItem("amdl:db", chosenDB);
+    const persistedDB = /^amdl-demo-v\d+$/.test(chosenDB) ? (last.db || "") : chosenDB;
+    if (!save({ channel: nextChannel, id: nextBuild.id, wisp, db: persistedDB })) {
       sessionStorage.removeItem("amdl:launch");
+      sessionStorage.removeItem("amdl:db");
       return false;
     }
   } catch { return false; }
@@ -562,14 +677,18 @@ async function init() {
   try {
     clearDB = sessionStorage.getItem("amdl:clear");
     start = sessionStorage.getItem("amdl:launch");
+    pendingDatabase = sessionStorage.getItem("amdl:db") || "";
+    pendingSchemaFallback = sessionStorage.getItem("amdl:schemaFallback") || "";
     sessionStorage.removeItem("amdl:clear");
     sessionStorage.removeItem("amdl:launch");
+    sessionStorage.removeItem("amdl:db");
+    sessionStorage.removeItem("amdl:schemaFallback");
   } catch { /* First visits work without persistent storage. */ }
   // Explicit update/channel relaunches always consult live /versions.json so
   // short-TTL self-hosted SSR pages never bounce the user back to the old build.
   builds = (!start && state?.builds?.length) ? state.builds : await versions();
-  if (clearDB && clearDB === profileDatabase(localStorage, last.id)) {
-    await navigator.locks.request(profileLock, { ifAvailable: true }, async lock => {
+  if (clearDB && isValidProfileDatabase(clearDB)) {
+    await navigator.locks.request(`${profileLock}:${clearDB}`, { ifAvailable: true }, async lock => {
       if (!lock) { alert(t("blocked")); return; }
       await new Promise((resolve, reject) => {
         const req = indexedDB.deleteDatabase(clearDB);
@@ -577,6 +696,9 @@ async function init() {
         req.onerror = () => reject(req.error);
         req.onblocked = () => { $("status").textContent = t("blocked"); };
       });
+      if (clearDB !== profileDatabase(localStorage, last.id)) {
+        forgetDatabase(localStorage, clearDB);
+      }
       await deleteBuildCache(last.id);
       try { localStorage.removeItem("amdl:wasm:setupDone"); } catch { /* ignore */ }
       save({ channel: last.channel || "", wisp: last.wisp });

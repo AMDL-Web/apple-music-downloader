@@ -259,16 +259,14 @@ func (p *Playback) playerSliderWith(kind playerSliderKind, layout func(mount fun
 	if kind == fullTimeline || kind == notchTimeline {
 		inset = 0
 	}
-	winSize := ui.Current().Size()
+	c := ui.Current()
+	winSize := c.Size()
 	hitHeight := func() s.Length {
 		if kind == notchTimeline {
 			return s.Px(20)
 		}
-		if winSize.Get().Width < 700 {
+		if winSize.Get().Width < 700 || !c.Preferences().Hover() {
 			return s.Px(40)
-		}
-		if kind == fullTimeline || kind == deckVolume {
-			return s.Px(36)
 		}
 		return s.Px(20)
 	}

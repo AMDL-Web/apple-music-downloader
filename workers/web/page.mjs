@@ -287,7 +287,14 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
       <section ${slideAttrs(3)}>
         <div class="slide-body">
           <header class="slide-head">
-            <div class="eyebrow">${escapeHTML(t("eyebrow4"))}</div>
+            <div class="eyebrow-row">
+              <div class="eyebrow">${escapeHTML(t("eyebrow4"))}</div>
+              ${cfg.repoUrl ? `<nav class="source-links" aria-label="Source code">
+                <a href="${escapeHTML(repoBase)}" target="_blank" rel="noopener noreferrer">${escapeHTML(t("linkRepo"))}</a>
+                <span class="sep" aria-hidden="true">·</span>
+                <a href="${escapeHTML(repoBase)}/tree/main/workers/web" target="_blank" rel="noopener noreferrer">${escapeHTML(t("linkDemo"))}</a>
+              </nav>` : ""}
+            </div>
             <h1>${escapeHTML(t("deployTitle"))}</h1>
             <p class="lead">${escapeHTML(t("deployLead"))}</p>
           </header>
@@ -295,11 +302,6 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
             ${renderFact("globe", "accent", t("depTitle1"), t("depBody1"))}
             ${renderFact("server", "muted", dep2Title, dep2Body)}
           </div>
-          ${cfg.repoUrl ? `<nav class="source-links" aria-label="Source code">
-            <a href="${escapeHTML(repoBase)}" target="_blank" rel="noopener noreferrer">${escapeHTML(t("linkRepo"))}</a>
-            <span class="sep" aria-hidden="true">·</span>
-            <a href="${escapeHTML(repoBase)}/tree/main/workers/web" target="_blank" rel="noopener noreferrer">${escapeHTML(t("linkDemo"))}</a>
-          </nav>` : ""}
           ${buildSectionHTML}
         </div>
       </section>`

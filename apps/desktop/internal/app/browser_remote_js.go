@@ -83,7 +83,7 @@ func browserDemoSettings(onUpdate func()) *appui.BrowserDemo {
 	d := &appui.BrowserDemo{
 		SelfHosted:    strings.EqualFold(str(host, "mode"), "self-hosted"),
 		HasWrapperURL: str(host, "wrapperUrl") != "",
-		Label:         str(host, "label"), Current: str(host, "current"), Wisp: wisp,
+		Label:         str(host, "label"), Current: str(host, "current"), Wisp: wisp, Database: str(host, "database"),
 		AvailableUpdate: func() *appui.BrowserDemoUpdate {
 			u := host.Get("availableUpdate")
 			if u.Type() != js.TypeObject {
@@ -105,9 +105,10 @@ func browserDemoSettings(onUpdate func()) *appui.BrowserDemo {
 			}
 			return host.Call("installUpdate").Truthy()
 		},
-		Apply:   func(id, wisp string) bool { return host.Call("apply", id, wisp).Truthy() },
-		Welcome: func() { host.Call("welcome") },
-		Clear:   func() { host.Call("clear") },
+		Apply:         func(id, wisp string) bool { return host.Call("apply", id, wisp).Truthy() },
+		ApplyDatabase: func(id, wisp, db string) bool { return host.Call("apply", id, wisp, db).Truthy() },
+		Welcome:       func() { host.Call("welcome") },
+		Clear:         func() { host.Call("clear") },
 	}
 	if onUpdate != nil && host.Get("onUpdate").Type() == js.TypeFunction {
 		cb := js.FuncOf(func(js.Value, []js.Value) any {
@@ -123,6 +124,17 @@ func browserDemoSettings(onUpdate func()) *appui.BrowserDemo {
 		}
 		if id := str(v, "id"); id != "" {
 			d.Versions = append(d.Versions, appui.BrowserDemoVersion{ID: id, Label: str(v, "label")})
+		}
+	}
+	if databases := host.Get("databases"); js.Global().Get("Array").Call("isArray", databases).Bool() {
+		for i := range databases.Length() {
+			db := databases.Index(i)
+			if db.Type() != js.TypeObject {
+				continue
+			}
+			if id := str(db, "id"); id != "" {
+				d.Databases = append(d.Databases, appui.BrowserDemoVersion{ID: id, Label: str(db, "label")})
+			}
 		}
 	}
 	if d.Current == "" || len(d.Versions) == 0 {

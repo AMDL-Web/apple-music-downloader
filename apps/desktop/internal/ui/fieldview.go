@@ -160,7 +160,7 @@ func (a *App) fieldOff(f *configField) bool {
 		on, _ := a.configVal("download.check_integrity").(bool)
 		return !on
 	}
-	if f.section == "library_sync" || f.key == "download.radio_duration_seconds" {
+	if f.section == "library_sync" || f.section == "music_video" || f.key == "download.radio_duration_seconds" {
 		if a.localAccountMissing() {
 			return true
 		}
@@ -385,7 +385,7 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 				} else if f.helpValFn != nil {
 					helpFn := func() string { return f.helpValFn(a.configVal(f.key)) }
 					settingsHelp(helpFn)
-				} else if f.key == "library_sync.enabled" || f.key == "download.radio_duration_seconds" {
+				} else if f.key == "download.radio_duration_seconds" {
 					settingsHelp(func() string {
 						if a.localAccountMissing() {
 							return locales.SettingsRequiresLocalAccount()
@@ -466,9 +466,8 @@ func (a *App) flacPNGWarningBanner(fieldKey string) {
 		}
 		return true
 	}, func() {
-		ui.Row().Key("flac-png-warn-"+fieldKey).Style(
-			style.Width(style.Fill), style.Radius(8), style.Background(adaptiveInk.WarnSoft),
-			style.Padding(7, 10, 7, 11), style.Gap(10), style.Align(style.Center),
+		inlineBanner("flac-png-warn-"+fieldKey, bannerWarn,
+			style.Padding(7, 10, 7, 11),
 			a.settingsReveal(),
 		).Children(func() {
 			ui.Icon(icWarn).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
@@ -525,9 +524,8 @@ func (a *App) flacMigrationPromptBanner(f *configField) {
 		return true
 	}
 	ui.Show(show, func() {
-		ui.Row().Key("flac-migrate-prompt").Style(
-			style.Width(style.Fill), style.Radius(8), style.Background(adaptiveInk.AccentSoft),
-			style.Padding(7, 10, 7, 11), style.Gap(10), style.Align(style.Center),
+		inlineBanner("flac-migrate-prompt", bannerAccent,
+			style.Padding(7, 10, 7, 11),
 			a.settingsReveal(),
 		).Children(func() {
 			ui.Icon(icBolt).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))

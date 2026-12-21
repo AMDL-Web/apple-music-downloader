@@ -921,6 +921,7 @@ func (a *App) stopVideoSessionOnly() {
 		a.view.Player.VideoSwitching.Set(false)
 		a.view.Player.VideoSwitchFailed.Set(false)
 		a.view.Player.VideoQuality.Set("")
+		a.view.Player.VideoFallbackReason.Set("")
 		a.view.Player.VideoQualities.Set(nil)
 		a.view.Player.VideoStreamID.Set("")
 		a.view.Player.VideoStreams.Set(nil)
@@ -1245,6 +1246,7 @@ func (a *App) startWebVideoSourceWithAudio(mq *mixedQueue, track listening.Track
 				})
 				return
 			}
+			pres.FallbackReason = "browser"
 			res = pres
 			seg = nil
 		}
@@ -1433,6 +1435,7 @@ func (a *App) publishWebVideo(mq *mixedQueue, w *webVideoPlayer) {
 	p := a.view.Player
 	p.Video.Set(w.vp)
 	p.VideoQuality.Set(w.resolved.Quality)
+	p.VideoFallbackReason.Set(w.resolved.FallbackReason)
 	p.VideoStreamID.Set(w.resolved.StreamID)
 	p.VideoAudioGroup.Set(w.resolved.AudioGroup)
 	if len(w.resolved.Available) > 0 {
@@ -1551,6 +1554,7 @@ func (a *App) cancelWebVideoSwitch(mq *mixedQueue, wvp *webVideoPlayer) {
 	wvp.seq = a.player.videoSeq
 	if a.view != nil && a.view.Player != nil {
 		a.view.Player.VideoQuality.Set(wvp.resolved.Quality)
+		a.view.Player.VideoFallbackReason.Set(wvp.resolved.FallbackReason)
 		a.view.Player.VideoStreamID.Set(wvp.resolved.StreamID)
 		a.view.Player.VideoAudioGroup.Set(wvp.resolved.AudioGroup)
 		a.view.Player.VideoSwitching.Set(false)

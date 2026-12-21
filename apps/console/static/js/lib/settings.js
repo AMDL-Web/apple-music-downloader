@@ -760,12 +760,22 @@ const REQUIRES = {
   },
 };
 
+export const LOCAL_ACCOUNT_REQUIRED = 'Requires a local account.';
+export const LOCAL_ACCOUNT_ONLY = 'Local account only';
+
 const LOCAL_ACCOUNT_ONLY_KEYS = new Set([
   'library_sync.enabled',
   'library_sync.interval_minutes',
   'apple_library.sync_interval_minutes',
   'apple_library.full_sync_hours',
   'download.radio_duration_seconds',
+  'download.music_video_quality',
+  'download.music_video_codec',
+  'download.music_video_dynamic_range',
+  'download.music_video_audio',
+  'download.music_video_embed_subtitles',
+  'download.music_video_subtitle_files',
+  'download.music_video_path_format',
 ]);
 
 /** True once wrapper/account state has loaded and no local Apple account is signed in. */

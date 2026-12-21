@@ -88,6 +88,7 @@ type Playback struct {
 	VideoFloating                     *ui.Signal[bool]
 	ToggleVideoWindow                 func()
 	VideoQuality                      *ui.Signal[string]
+	VideoFallbackReason               *ui.Signal[string]
 	VideoQualities                    *ui.Signal[[]string]
 	VideoStreamID                     *ui.Signal[string]
 	VideoStreams                      *ui.Signal[[]playerrpc.VideoStreamOption]
@@ -131,6 +132,7 @@ func NewPlayback() *Playback {
 		VideoSwitchFailed:   ui.NewSignal(false),
 		VideoFloating:       ui.NewSignal(false),
 		VideoQuality:        ui.NewSignal(""),
+		VideoFallbackReason: ui.NewSignal(""),
 		VideoQualities:      ui.NewSignalFunc([]string(nil), slices.Equal),
 		VideoStreamID:       ui.NewSignal(""),
 		VideoStreams:        ui.NewSignalFunc([]playerrpc.VideoStreamOption(nil), slices.Equal),
@@ -582,6 +584,7 @@ func (p *Playback) Clear() {
 	p.VideoSwitching.Set(false)
 	p.VideoSwitchFailed.Set(false)
 	p.VideoQuality.Set("")
+	p.VideoFallbackReason.Set("")
 	p.VideoQualities.Set(nil)
 	p.VideoStreamID.Set("")
 	p.VideoStreams.Set(nil)

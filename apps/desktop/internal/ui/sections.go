@@ -64,6 +64,24 @@ type sectionFieldsKey struct {
 	hidden uint64
 }
 
+// localAccountSectionNotice renders the shared top-of-section notice for
+// settings sections that require a signed-in local Apple account (e.g.
+// Library sync and Music videos), paired with a direct Sign in shortcut.
+func (a *App) localAccountSectionNotice(key string) {
+	ui.Show(a.localAccountMissing, func() {
+		settingsNoticeRow(key, func() {
+			ui.Icon(icInfo).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+			ui.Text(locales.SettingsRequiresLocalAccount()).TooltipTruncated().Style(
+				style.Grow(1), style.Shrink(1), style.MinWidth(0),
+				style.FontSize(13), style.FontWeight(500), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"),
+			)
+			button(buttonPlain, locales.PlayerVideoPreviewSignIn(), nil).Key(key + "-signin").Style(style.NoShrink(true)).OnClick(func() {
+				a.GoSettings("account")
+			})
+		})
+	})
+}
+
 // sectionFields are the section's fields: those of no group first, then a
 // card per group under its name.
 func (a *App) sectionFields(id string) {
@@ -127,6 +145,9 @@ func (a *App) sectionFields(id string) {
 				groups = append(groups, f.group)
 			}
 		}
+		if id == "library_sync" {
+			a.localAccountSectionNotice("sync-local-account-notice")
+		}
 		build := func(g string, in []*configField) {
 			a.set.edit.init()
 			ui.Column().Key("group-" + g).Style(style.Gap(8)).Children(func() {
@@ -156,12 +177,7 @@ func (a *App) sectionFields(id string) {
 					})
 				default:
 					if g == "Library" {
-						settingsHelp(func() string {
-							if a.localAccountMissing() {
-								return locales.SettingsRequiresLocalAccount()
-							}
-							return locales.FieldGroupSyncHint()
-						})
+						settingsHelp(locales.FieldGroupSyncHint)
 					}
 					settingsGroup("fields-"+g, func() {
 						if id == "quality" && g == "" {
@@ -765,7 +781,13 @@ func (a *App) storageAdviceCard() {
 			icCol = adaptiveInk.Warn
 		}
 
-		ui.Column().Key("storage-advice").Style(style.Padding(10, 12), style.Gap(6), style.Radius(radiusInner), style.Background(bg), style.BorderWidth(1), style.BorderColor(border)).Children(func() {
+		tone := bannerNeutral
+		if ak.warn {
+			tone = bannerWarn
+		}
+		inlineBannerColumn("storage-advice", tone,
+			style.Background(bg), style.BorderWidth(1), style.BorderColor(border),
+		).Children(func() {
 			ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
 				ui.Icon(ic).Style(style.FontSize(13), style.TextColor(icCol), style.NoShrink(true))
 				ui.Text(ak.title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.Shrink(1))

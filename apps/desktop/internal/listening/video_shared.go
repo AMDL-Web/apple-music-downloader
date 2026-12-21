@@ -18,28 +18,29 @@ import (
 
 // ResolvedVideo is a local file, enhanced HLS, Classic MP4 or preview.
 type ResolvedVideo struct {
-	Protocol      string // "local", "hls", "classic", "preview"
-	LocalPath     string
-	Flavor        string
-	Quality       string // "local", "2160p", "1080p", "720p", "480p", "sd", "preview"
-	StreamID      string // exact stream identifier ("local", "hls:<uri>", "classic:<flavor>")
-	AudioGroup    string // active HLS audio GROUP-ID when Protocol == "hls"
-	Codec         string
-	Duration      time.Duration
-	StartAt       time.Duration // optional mid-stream switch start hint (#EXT-X-START + prefetch)
-	MediaURL      string
-	FileSize      int64
-	Keys          map[string]amclassic.TrackKey
-	Available     []string
-	Streams       []mvstream.StreamOption
-	AudioTracks   []mvstream.AudioOption
-	Subtitles     []mvstream.SubtitleOption
-	OnCaptions    func([]subtitles.Cue)
-	OnMediaOrigin func(time.Duration)
-	HLS           *mvstream.Plan
-	Startup       *mvstream.Startup
-	CanResume     func() bool
-	HTTPClient    *http.Client
+	Protocol       string // "local", "hls", "classic", "preview"
+	LocalPath      string
+	Flavor         string
+	Quality        string // "local", "2160p", "1080p", "720p", "480p", "sd", "preview"
+	FallbackReason string // "account", "browser", "unavailable" when degraded to preview
+	StreamID       string // exact stream identifier ("local", "hls:<uri>", "classic:<flavor>")
+	AudioGroup     string // active HLS audio GROUP-ID when Protocol == "hls"
+	Codec          string
+	Duration       time.Duration
+	StartAt        time.Duration // optional mid-stream switch start hint (#EXT-X-START + prefetch)
+	MediaURL       string
+	FileSize       int64
+	Keys           map[string]amclassic.TrackKey
+	Available      []string
+	Streams        []mvstream.StreamOption
+	AudioTracks    []mvstream.AudioOption
+	Subtitles      []mvstream.SubtitleOption
+	OnCaptions     func([]subtitles.Cue)
+	OnMediaOrigin  func(time.Duration)
+	HLS            *mvstream.Plan
+	Startup        *mvstream.Startup
+	CanResume      func() bool
+	HTTPClient     *http.Client
 }
 
 // VideoCapabilities describes the host decoder's stream capabilities for
@@ -115,22 +116,23 @@ func MapVideoResult(res mvstream.Result, hc *http.Client, err error) (ResolvedVi
 		keys[k.Track] = amclassic.TrackKey{Key: rawKey, IV: rawIV}
 	}
 	return ResolvedVideo{
-		Protocol:    res.Protocol,
-		Flavor:      res.Flavor,
-		Quality:     res.Quality,
-		StreamID:    res.StreamID,
-		AudioGroup:  res.AudioGroup,
-		Codec:       res.Codec,
-		Duration:    time.Duration(res.DurationMS) * time.Millisecond,
-		MediaURL:    res.MediaURL,
-		FileSize:    res.FileSize,
-		Keys:        keys,
-		Available:   res.Available,
-		Streams:     res.Streams,
-		AudioTracks: res.AudioTracks,
-		Subtitles:   res.Subtitles,
-		HTTPClient:  hc,
-		HLS:         res.HLS,
+		Protocol:       res.Protocol,
+		Flavor:         res.Flavor,
+		Quality:        res.Quality,
+		FallbackReason: res.FallbackReason,
+		StreamID:       res.StreamID,
+		AudioGroup:     res.AudioGroup,
+		Codec:          res.Codec,
+		Duration:       time.Duration(res.DurationMS) * time.Millisecond,
+		MediaURL:       res.MediaURL,
+		FileSize:       res.FileSize,
+		Keys:           keys,
+		Available:      res.Available,
+		Streams:        res.Streams,
+		AudioTracks:    res.AudioTracks,
+		Subtitles:      res.Subtitles,
+		HTTPClient:     hc,
+		HLS:            res.HLS,
 	}, nil
 }
 

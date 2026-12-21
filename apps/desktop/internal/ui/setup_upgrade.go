@@ -542,11 +542,7 @@ func (a *App) setupWelcomeAIPlayground() {
 	})
 
 	// Interactive real AI prompt preview + one-click copy button.
-	ui.Column().Key("welcome-ai-prompt-card").Style(
-		style.Width(style.Fill),
-		style.Background(adaptiveInk.Raise),
-		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-		style.Radius(10),
+	inlineBannerColumn("welcome-ai-prompt-card", bannerSurface,
 		style.Padding(12, 14),
 		style.Gap(8),
 	).Children(func() {
@@ -787,12 +783,7 @@ func (a *App) setupWelcomePipelineStage() {
 				upgradePipelineHeader(false, kicker, locales.UpgradeWelcomeChangesTitle(), "")
 
 				ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).Children(func() {
-					ui.Box().Style(
-						style.Width(34), style.Height(34), style.Radius(10), style.NoShrink(true),
-						style.Background(adaptiveInk.AccentSoft),
-						style.Align(style.Center), style.Justify(style.Center),
-						style.Margin(1, 0, 0, 0),
-					).Children(func() {
+					iconWell(34, adaptiveInk.AccentSoft, style.Margin(1, 0, 0, 0)).Children(func() {
 						ui.Icon(icSettings).Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
 					})
 					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
@@ -817,17 +808,12 @@ func (a *App) setupWelcomePipelineStage() {
 
 				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).Children(func() {
-						ui.Box().Style(
-							style.Width(34), style.Height(34), style.Radius(10), style.NoShrink(true),
-							style.Background(func() style.Color {
-								if f.welcomeALACBrokenSig.Get() {
-									return adaptiveInk.OKSoft
-								}
-								return adaptiveInk.Wash
-							}),
-							style.Align(style.Center), style.Justify(style.Center),
-							style.Margin(1, 0, 0, 0),
-						).Children(func() {
+						iconWellFn(34, func() style.Color {
+							if f.welcomeALACBrokenSig.Get() {
+								return adaptiveInk.OKSoft
+							}
+							return adaptiveInk.Wash
+						}, style.Margin(1, 0, 0, 0)).Children(func() {
 							ui.Icon(icInfo).Style(style.FontSize(16), style.TextColor(func() style.Color {
 								if f.welcomeALACBrokenSig.Get() {
 									return adaptiveInk.OK
@@ -1686,10 +1672,7 @@ func (a *App) setupToolStatusStrip(toolID string) {
 						bg, fg, ic = adaptiveInk.AccentSoft, adaptiveInk.Accent, icBolt
 					}
 				}
-				ui.Box().Style(
-					style.Width(30), style.Height(30), style.Radius(8), style.NoShrink(true),
-					style.Background(bg), style.Align(style.Center), style.Justify(style.Center),
-				).Children(func() {
+				iconWell(30, bg).Children(func() {
 					if ic == nil {
 						ui.Spinner().Style(style.FontSize(14), style.TextColor(adaptiveInk.Accent))
 					} else {
@@ -1759,9 +1742,8 @@ func (a *App) setupToolStatusStrip(toolID string) {
 						})
 					})
 				case "oversized":
-					ui.Row().Style(
-						style.Width(style.Fill), style.Height(32), style.Radius(8), style.Background(adaptiveInk.WarnSoft),
-						style.Padding(0, 10), style.Gap(7), style.Align(style.Center),
+					inlineBanner("", bannerWarn,
+						style.Height(32), style.Padding(0, 10), style.Gap(7),
 					).Children(func() {
 						ui.Icon(icWarn).Style(style.FontSize(13), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
 						ui.Text(func() string {
@@ -1820,9 +1802,8 @@ func (a *App) setupToolLiveProgressBlock(toolID string) {
 		return a.toolProgressPct(toolID)
 	}, ui.Snappy)
 
-	ui.Column().Key(toolID+"-live-progress").Style(
-		style.Width(style.Fill), style.Radius(14),
-		style.Background(adaptiveInk.Raise), style.Padding(20, 22), style.Gap(14),
+	settingsCard().Key(toolID+"-live-progress").Style(
+		style.Width(style.Fill), style.Padding(20, 22), style.Gap(14),
 	).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(12)).Children(func() {
 			ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Center), style.Gap(10)).Children(func() {

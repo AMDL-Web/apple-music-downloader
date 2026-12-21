@@ -37,7 +37,8 @@ function kindLabel(cred) {
   return cred.security_level ? `${k} · ${cred.security_level}` : k;
 }
 
-export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
+export function MusicVideoPanel({ fields, cfg, form, failed, offline, noLocalAccount = false }) {
+  const drmDisabled = offline || noLocalAccount;
   const [snap, setSnap] = useState({
     max_credentials: 10,
     credentials: [],
@@ -138,7 +139,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   const sort = useSortable({
     container: root,
     lists: committed,
-    canDrag: () => !offline,
+    canDrag: () => !drmDisabled,
     resolve: ({ id, list, index, current }) => dropTarget({ lists: committed, order: canonicalOrder, min: 0, id, list, index, current }),
     onDrop: ({ id, to, lists, focused }) => {
       if (focused) refocus.current = id;
@@ -155,7 +156,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   });
 
   const go = (id, to) => {
-    if (!to || offline) return;
+    if (!to || drmDisabled) return;
     sort.animate();
     refocus.current = id;
     commitOrder(id, to);
@@ -212,12 +213,12 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   };
 
   const onVerifyOne = async (id) => {
-    if (offline || verifyingIds.has(id)) return;
+    if (drmDisabled || verifyingIds.has(id)) return;
     await runVerifyOne(id);
   };
 
   const onVerifyAll = async () => {
-    if (offline || verifyingAll || creds.length === 0) return;
+    if (drmDisabled || verifyingAll || creds.length === 0) return;
     setVerifyingAll(true);
     setErr('');
     try {
@@ -231,7 +232,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   };
 
   const onDelete = async (id) => {
-    if (offline) return;
+    if (drmDisabled) return;
     setErr('');
     try {
       await deleteDRMCredential(id);
@@ -300,13 +301,16 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   };
 
   const isFieldOff = (f) => {
+    if (noLocalAccount) {
+      return true;
+    }
     if (f.key === 'download.music_video_codec') {
       return codecLockedToHEVC;
     }
     if (f.key === 'download.music_video_dynamic_range') {
       return effectiveCodec() === 'h264';
     }
-    return fieldDisabled(f.key, form.valueOf);
+    return fieldDisabled(f.key, form.valueOf, { noLocalAccount });
   };
 
   const { used, unused } = sort.lists;
@@ -342,15 +346,15 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
           variant="ghost"
           size="sm"
           icon="rotate"
-          disabled=${offline || busy}
+          disabled=${drmDisabled || busy}
           aria-label=${`Verify ${cred.name}`}
           title="Verify against Apple Music"
           onClick=${() => onVerifyOne(id)}
         />
         ${inUse
-          ? html`<${Button} variant="ghost" size="sm" icon="x" className="list-remove" disabled=${offline} aria-label=${`Stop using ${cred.name}`} onClick=${() => disableKey(id)} />`
-          : html`<${Button} variant="ghost" size="sm" icon="plus" className="list-add" disabled=${offline} aria-label=${`Use ${cred.name}`} onClick=${() => enableKey(id)} />`}
-        <${Button} variant="ghost" size="sm" icon="trash" disabled=${offline} aria-label=${`Remove ${cred.name}`} onClick=${() => onDelete(id)} />
+          ? html`<${Button} variant="ghost" size="sm" icon="x" className="list-remove" disabled=${drmDisabled} aria-label=${`Stop using ${cred.name}`} onClick=${() => disableKey(id)} />`
+          : html`<${Button} variant="ghost" size="sm" icon="plus" className="list-add" disabled=${drmDisabled} aria-label=${`Use ${cred.name}`} onClick=${() => enableKey(id)} />`}
+        <${Button} variant="ghost" size="sm" icon="trash" disabled=${drmDisabled} aria-label=${`Remove ${cred.name}`} onClick=${() => onDelete(id)} />
       </span>
       <span class="list-grip" aria-hidden="true"><${Icon} name="grip" /></span>
     </li>`;
@@ -410,7 +414,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
                       warning=${form.warnings[f.key]}
                       showKeys=${form.showKeys}
                       lockedBy=${lockedBy}
-                      disabled=${Boolean(lockedBy)}
+                      disabled=${fieldDisabled(f.key, form.valueOf, { noLocalAccount }) || Boolean(lockedBy)}
                       onChange=${(v) => form.setValue(f.key, v)}
                       onRevert=${() => form.revert(f.key)}
                     />`;
@@ -427,11 +431,11 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
           <${Button}
             size="sm"
             icon="plus"
-            disabled=${offline || importing || creds.length >= maxCreds}
+            disabled=${drmDisabled || importing || creds.length >= maxCreds}
             onClick=${() => fileRef.current && fileRef.current.click()}
           >${importing ? 'Importing…' : creds.length >= maxCreds ? 'Limit reached' : 'Import key'}</${Button}>
           ${creds.length > 0
-            ? html`<${Button} size="sm" variant="ghost" disabled=${offline || verifyingAll} onClick=${onVerifyAll}>
+            ? html`<${Button} size="sm" variant="ghost" disabled=${drmDisabled || verifyingAll} onClick=${onVerifyAll}>
                 ${verifyingAll ? 'Verifying…' : 'Verify all'}
               </${Button}>`
             : null}
@@ -481,7 +485,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
                       warning=${form.warnings[f.key]}
                       showKeys=${form.showKeys}
                       lockedBy=${lockedBy}
-                      disabled=${Boolean(lockedBy)}
+                      disabled=${fieldDisabled(f.key, form.valueOf, { noLocalAccount }) || Boolean(lockedBy)}
                       onChange=${(v) => form.setValue(f.key, v)}
                       onRevert=${() => form.revert(f.key)}
                     />`;

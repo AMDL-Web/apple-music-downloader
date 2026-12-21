@@ -425,6 +425,32 @@ func assertConcentricLeadingInset(t testing.TB, name string, outer, inner ui.Rec
 	}
 }
 
+func checkConcentricTrailingInset(outer, inner ui.Rect, tol float32) error {
+	if outer.Empty() || inner.Empty() {
+		return fmt.Errorf("empty layout bounds: outer=%v inner=%v", outer, inner)
+	}
+	top := inner.Y - outer.Y
+	bottom := (outer.Y + outer.H) - (inner.Y + inner.H)
+	right := (outer.X + outer.W) - (inner.X + inner.W)
+	if top <= 0 {
+		return fmt.Errorf("non-positive top inset: top=%.2f bottom=%.2f right=%.2f (outer=%v inner=%v)",
+			top, bottom, right, outer, inner)
+	}
+	diff := func(a, b float32) bool { return float32(math.Abs(float64(a-b))) > tol }
+	if diff(top, bottom) || diff(right, top) {
+		return fmt.Errorf("unequal 3-sided trailing concentric insets (tol=%.2f): top=%.2f bottom=%.2f right=%.2f (outer=%v inner=%v)",
+			tol, top, bottom, right, outer, inner)
+	}
+	return nil
+}
+
+func assertConcentricTrailingInset(t testing.TB, name string, outer, inner ui.Rect) {
+	t.Helper()
+	if err := checkConcentricTrailingInset(outer, inner, 0.5); err != nil {
+		t.Errorf("%s: %v", name, err)
+	}
+}
+
 func TestConcentricCapsuleInsets(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -499,6 +525,21 @@ func TestConcentricCapsuleInsets(t *testing.T) {
 			t.Fatalf("deckSegments segment count = %d, want 2 (%v)", len(segRects), segRects)
 		}
 		assertConcentricCapsuleInsets(t, "deckSegments", outer, segRects[0], segRects[len(segRects)-1])
+	})
+
+	t.Run("videoPreviewNoticePill keeps equal 3-sided trailing visual insets including 1px border", func(t *testing.T) {
+		a, _ := newTestApp(mode.Settings{})
+		var pill, btn ui.Element
+		tt := stillTester(func() {
+			ui.Row().Children(func() {
+				pill, btn = a.videoPreviewNoticePill("account", func() float32 { return 960 }, func() bool { return false }, nil, nil)
+			})
+		}, 960, 100)
+		tt.Frame()
+		outer, inner := pill.LayoutBounds(), btn.LayoutBounds()
+		tt.Close()
+
+		assertConcentricTrailingInset(t, "videoPreviewNoticePill", outer, inner)
 	})
 
 	t.Run("rejects border-overflow, asymmetric padding, and uncompensated icon well", func(t *testing.T) {

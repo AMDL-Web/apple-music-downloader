@@ -87,7 +87,7 @@ func (a *App) tagField(f *configField, off func() bool) {
 					a.setEmbeddedTag(key, !on())
 				})
 				b.Children(func() {
-					ui.Box().Style(style.Width(15), style.Height(15), style.Radius(4), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
+					ui.Box().Style(style.Width(15), style.Height(15), style.Radius(radiusInner), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 						style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 						ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(adaptiveInk.Accent), ui.LiveOpacity(func() float32 {
 							if on() {
