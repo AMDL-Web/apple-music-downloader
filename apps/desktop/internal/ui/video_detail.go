@@ -644,9 +644,8 @@ func (a *App) videoCompletedDossier(c *ui.Context, k videoDossierKey, readJob fu
 
 	// Missing-file warning or unified saved-file row
 	if k.missing {
-		ui.Row().Key("video-missing-row").Style(
-			s.Width(s.Fill), s.Padding(12, 14), s.Gap(12), s.Align(s.Center),
-			s.Radius(radiusControl), s.Background(adaptiveInk.WarnSoft),
+		inlineBanner("video-missing-row", bannerWarn,
+			s.Padding(12, 14), s.Gap(12),
 			s.BorderWidth(1), s.BorderColor(adaptiveInk.Warn.Alpha(0.28)),
 			a.revealMotion(),
 		).Children(func() {
@@ -985,10 +984,9 @@ func (a *App) videoFailedDossier(k videoDossierKey, readJob func() *store.Job) {
 		a.videoPlayPill(readJob)
 	})
 
-	ui.Row().Key("video-failed-strip").Style(
-		s.Width(s.Fill), s.Padding(12, 14), s.Gap(14), s.Align(s.Center),
-		s.Radius(radiusControl), s.Background(bg),
-		s.BorderWidth(1), s.BorderColor(border),
+	inlineBanner("video-failed-strip", bannerBad,
+		s.Padding(12, 14), s.Gap(14),
+		s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
 		a.revealMotion(),
 	).Children(func() {
 		ui.Text(msg).Tooltip(k.reason).Style(

@@ -78,22 +78,26 @@ func withOptionalKey(el ui.Element, key any) ui.Element {
 }
 
 // settingsNoticeCard creates a top-level Settings section notice card sharing
-// settingsCard()'s exact radius (radiusTile), surface (adaptiveInk.Raise), and
-// horizontal content inset (padCard) so it aligns seamlessly with adjacent
+// settingsGroupCard()'s exact radius (radiusTile), surface (adaptiveInk.Raise),
+// and horizontal content inset (padCard) so it aligns seamlessly with adjacent
 // settingsGroupCard blocks.
 func settingsNoticeCard(key any, extra ...style.Attr) ui.Element {
-	attrs := make([]style.Attr, 0, 2+len(extra))
-	attrs = append(attrs, style.Padding(10, padCard), style.Gap(0))
-	attrs = append(attrs, extra...)
-	return withOptionalKey(settingsCard(), key).Style(attrs...)
+	el := withOptionalKey(settingsCard(), key).Style(style.Padding(4, padCard), style.Gap(0))
+	if len(extra) > 0 {
+		el.Style(extra...)
+	}
+	return el
 }
 
 // settingsNoticeRow renders a single-row top-level Settings section notice
-// inside settingsNoticeCard so radius, surface, and padding always match
-// neighboring settingsGroupCard sections.
+// inside settingsNoticeCard so radius, surface, padding, and row height always
+// match neighboring settingsGroupCard sections.
 func settingsNoticeRow(key any, body func(), extra ...style.Attr) ui.Element {
 	return settingsNoticeCard(key, extra...).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center), style.Wrap(true)).Children(body)
+		ui.Row().Style(
+			style.Width(style.Fill), style.Padding(8, 0), style.MinHeight(settingsRowHeight),
+			style.Gap(12), style.Align(style.Center), style.Wrap(true),
+		).Children(body)
 	})
 }
 

@@ -255,3 +255,409 @@ func numericLiteral(expr ast.Expr) (float64, bool) {
 	}
 	return v, true
 }
+
+func repocheckOnlyFiles() map[string]bool {
+	raw := strings.TrimSpace(os.Getenv("AMDL_REPOCHECK_ONLY_FILES"))
+	if raw == "" {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		if f := strings.TrimSpace(part); f != "" {
+			out[f] = true
+		}
+	}
+	return out
+}
+
+// desktopPrimitiveFiles lists the canonical UI primitive definition files
+// allowed to assemble base card/banner/well/input surfaces from raw ui.Row /
+// ui.Column / ui.Box elements.
+var desktopPrimitiveFiles = map[string]bool{
+	"primitives.go":        true,
+	"parts.go":             true,
+	"styles.go":            true,
+	"theme.go":             true,
+	"settings_controls.go": true,
+	"states.go":            true,
+	"scroll.go":            true,
+}
+
+// bareSurfaceRatchet caps remaining bespoke raw styled containers (ui.Row /
+// ui.Column / ui.Box with Background + Radius + Padding) outside primitive
+// files. Ratchet-only: new violations fail CI and lowering a file's count
+// requires tightening its entry here.
+var bareSurfaceRatchet = map[string]int{
+	"album.go":             1, // reactive track-row warning highlight
+	"cdn_optimizer.go":     3, // CDN preset cards & node table (deferred while #630 parity PR edits this file)
+	"detail.go":            1, // reactive job-row warning highlight
+	"flight_tune.go":       2, // dev-only -tune motion debugger HUD
+	"home.go":              1, // animated hero search/drop input shell
+	"home_links.go":        1, // link tile card matching stSongCardBase
+	"layout_mode.go":       1, // mobile floating Liquid Glass bottom pill dock
+	"orderfield.go":        2, // sortable dual-order list drop wells
+	"panel.go":             1, // macOS menu-bar tray popover frame
+	"player_quality.go":    2, // cinema Liquid Glass codec popover cards
+	"player_video_deck.go": 1, // cinema caption subtitle plate
+	"queueorder.go":        1, // sortable queue drag well
+	"root.go":              1, // floating bottom pill toast
+	"settings_theme.go":    1, // miniature wireframe theme card illustration
+}
+
+// magicRadiusRatchet caps remaining numeric Radius(n >= 4) literals outside
+// theme.go / primitives.go / settings_controls.go. Ratchet-only: any new magic
+// radius fails CI and must use theme.go tokens or primitives.go helpers.
+var magicRadiusRatchet = map[string]int{
+	"flight_tune.go":          2, // dev-only -tune motion debugger HUD
+	"home_tiles.go":           1, // mini badge inside artwork tile
+	"player_chrome.go":        4, // cinema Liquid Glass popover frame/rows
+	"player_lyric_options.go": 1, // cinema lyric popover row
+	"player_notch.go":         2, // macOS notch Dynamic Island cover/well
+	"player_queue.go":         1, // cinema queue active row
+	"player_spatial.go":       7, // Spatial 3D Liquid Glass popover/controls
+	"player_video_deck.go":    9, // cinema floating video deck & PiP buttons
+	"settings_theme.go":       1, // miniature wireframe theme preview card
+	"setup_upgrade_detail.go": 1, // 20x20 miniature app-mark icon corner
+}
+
+// TestDesktopUIPrimitiveSurfaceGate enforces reusing canonical surface
+// primitives (apps/desktop/internal/ui/primitives.go, settings_controls.go,
+// parts.go) instead of hand-rolling raw ui.Row / ui.Column / ui.Box cards,
+// notices, banners, wells, or editor boxes with Background + Radius + Padding.
+func TestDesktopUIPrimitiveSurfaceGate(t *testing.T) {
+	t.Parallel()
+	only := repocheckOnlyFiles()
+	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
+	entries, err := os.ReadDir(uiDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", uiDir, err)
+	}
+
+	fset := token.NewFileSet()
+	counts := map[string]int{}
+	linesByFile := map[string][]int{}
+
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if desktopPrimitiveFiles[name] {
+			continue
+		}
+		if len(only) > 0 && !only[name] {
+			continue
+		}
+		path := filepath.Join(uiDir, name)
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		hits := findBareStyledContainers(fset, f)
+		if len(hits) > 0 {
+			counts[name] = len(hits)
+			linesByFile[name] = hits
+		}
+	}
+
+	for name, actual := range counts {
+		allowed := bareSurfaceRatchet[name]
+		if actual > allowed {
+			t.Errorf(
+				"%s has %d hand-rolled styled container(s) (lines %v, ratchet max %d): "+
+					"do not style raw ui.Row/Column/Box with Background+Radius+Padding; "+
+					"reuse canonical primitives in apps/desktop/internal/ui/primitives.go "+
+					"(settingsNoticeCard, settingsNoticeRow, inlineBanner, inlineBannerColumn, insetRow, insetWell, editorBox, inputRowBox), "+
+					"settings_controls.go (settingsCard, settingsGroupCard), or parts.go (card, pill, button)",
+				name, actual, linesByFile[name], allowed,
+			)
+		}
+	}
+
+	if len(only) == 0 {
+		for name, allowed := range bareSurfaceRatchet {
+			actual := counts[name]
+			if actual < allowed {
+				t.Errorf(
+					"bareSurfaceRatchet[%q] = %d, but only %d site(s) remain — tighten the ratchet in tools/repocheck/desktop_test.go",
+					name, allowed, actual,
+				)
+			}
+		}
+	}
+}
+
+// TestDesktopUIRadiusTokenGate forbids introducing hardcoded numeric corner
+// radii (>= 4 DIP) in desktop business UI views; use theme.go radius tokens
+// (radiusCard, radiusTile, radiusMenu, radiusControl, radiusInner, radiusCover,
+// radiusFull) or primitives.go helpers (iconWell, inlineBanner, settingsNoticeCard).
+func TestDesktopUIRadiusTokenGate(t *testing.T) {
+	t.Parallel()
+	only := repocheckOnlyFiles()
+	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
+	entries, err := os.ReadDir(uiDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", uiDir, err)
+	}
+
+	skip := map[string]bool{
+		"theme.go":             true,
+		"primitives.go":        true,
+		"settings_controls.go": true,
+	}
+
+	fset := token.NewFileSet()
+	counts := map[string]int{}
+	hitsByFile := map[string][]string{}
+
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if skip[name] {
+			continue
+		}
+		if len(only) > 0 && !only[name] {
+			continue
+		}
+		path := filepath.Join(uiDir, name)
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Radius" {
+				return true
+			}
+			for _, arg := range call.Args {
+				if v, ok := numericLiteral(arg); ok && v >= 4 {
+					line := fset.Position(call.Pos()).Line
+					counts[name]++
+					hitsByFile[name] = append(hitsByFile[name], strconv.Itoa(line)+":"+strconv.FormatFloat(v, 'f', -1, 64))
+					break
+				}
+			}
+			return true
+		})
+	}
+
+	for name, actual := range counts {
+		allowed := magicRadiusRatchet[name]
+		if actual > allowed {
+			t.Errorf(
+				"%s has %d hardcoded numeric Radius(>=4) literal(s) (%v, ratchet max %d): "+
+					"use theme.go radius tokens (radiusCard/radiusTile/radiusMenu/radiusControl/radiusInner/radiusCover/radiusFull) "+
+					"or primitives.go helpers (iconWell, inlineBanner, settingsNoticeCard)",
+				name, actual, hitsByFile[name], allowed,
+			)
+		}
+	}
+
+	if len(only) == 0 {
+		for name, allowed := range magicRadiusRatchet {
+			actual := counts[name]
+			if actual < allowed {
+				t.Errorf(
+					"magicRadiusRatchet[%q] = %d, but only %d site(s) remain — tighten the ratchet in tools/repocheck/desktop_test.go",
+					name, allowed, actual,
+				)
+			}
+		}
+	}
+}
+
+type styleSurfaceFlags struct {
+	hasBg      bool
+	hasRadius  bool
+	hasPadding bool
+	line       int
+}
+
+func (f styleSurfaceFlags) isBareSurface() bool {
+	return f.hasBg && f.hasRadius && f.hasPadding
+}
+
+func inspectStyleArgs(args []ast.Expr, flags *styleSurfaceFlags) {
+	for _, arg := range args {
+		ast.Inspect(arg, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			switch sel.Sel.Name {
+			case "Background":
+				flags.hasBg = true
+			case "Radius":
+				flags.hasRadius = true
+			case "Padding", "PaddingLeft", "PaddingRight", "PaddingTop", "PaddingBottom", "PaddingStart", "PaddingEnd":
+				flags.hasPadding = true
+			}
+			return true
+		})
+	}
+}
+
+func rootRawContainerLine(fset *token.FileSet, expr ast.Expr) (int, bool) {
+	cur := expr
+	for {
+		call, ok := cur.(*ast.CallExpr)
+		if !ok {
+			return 0, false
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return 0, false
+		}
+		if id, ok := sel.X.(*ast.Ident); ok && id.Name == "ui" {
+			switch sel.Sel.Name {
+			case "Row", "Column", "Box":
+				return fset.Position(call.Pos()).Line, true
+			}
+			return 0, false
+		}
+		cur = sel.X
+	}
+}
+
+func findBareStyledContainers(fset *token.FileSet, f *ast.File) []int {
+	var hits []int
+	seenLines := map[int]bool{}
+
+	record := func(line int) {
+		if line > 0 && !seenLines[line] {
+			seenLines[line] = true
+			hits = append(hits, line)
+		}
+	}
+
+	// Track local variables initialized from raw ui.Row()/Column()/Box()
+	// chains per function so multi-statement `box := ui.Row(); box.Style(...)`
+	// cannot bypass the gate.
+	for _, decl := range f.Decls {
+		fd, ok := decl.(*ast.FuncDecl)
+		if !ok || fd.Body == nil {
+			continue
+		}
+		varFlags := map[string]*styleSurfaceFlags{}
+
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.AssignStmt:
+				if len(node.Lhs) == 1 && len(node.Rhs) == 1 {
+					if id, ok := node.Lhs[0].(*ast.Ident); ok && id.Name != "_" {
+						if line, ok := rootRawContainerLine(fset, node.Rhs[0]); ok {
+							fl := &styleSurfaceFlags{line: line}
+							collectChainStyleFlags(node.Rhs[0], fl)
+							varFlags[id.Name] = fl
+						}
+					}
+				}
+			case *ast.CallExpr:
+				sel, ok := node.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Style" {
+					return true
+				}
+				if line, ok := rootRawContainerLine(fset, sel.X); ok {
+					fl := styleSurfaceFlags{line: line}
+					collectChainStyleFlags(node, &fl)
+					if fl.isBareSurface() {
+						record(line)
+					}
+					return true
+				}
+				if id := rootIdent(sel.X); id != "" {
+					if fl, ok := varFlags[id]; ok {
+						inspectStyleArgs(node.Args, fl)
+					}
+				}
+			}
+			return true
+		})
+
+		for _, fl := range varFlags {
+			if fl.isBareSurface() {
+				record(fl.line)
+			}
+		}
+	}
+
+	sort.Ints(hits)
+	return hits
+}
+
+func collectChainStyleFlags(expr ast.Expr, flags *styleSurfaceFlags) {
+	cur := expr
+	for {
+		call, ok := cur.(*ast.CallExpr)
+		if !ok {
+			return
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return
+		}
+		if sel.Sel.Name == "Style" {
+			inspectStyleArgs(call.Args, flags)
+		}
+		cur = sel.X
+	}
+}
+
+func rootIdent(expr ast.Expr) string {
+	cur := expr
+	for {
+		switch node := cur.(type) {
+		case *ast.Ident:
+			return node.Name
+		case *ast.CallExpr:
+			if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
+				cur = sel.X
+				continue
+			}
+			return ""
+		default:
+			return ""
+		}
+	}
+}
+
+func TestDesktopUIPrimitiveSurfaceGateDetector(t *testing.T) {
+	t.Parallel()
+	const sample = `package ui
+
+func bad() {
+	ui.Row().Key("mv-local-account-notice").Style(
+		s.Width(s.Fill), s.Radius(radiusControl), s.Background(adaptiveInk.Wash),
+		s.Padding(8, 10, 8, 12),
+	)
+	box := ui.Column().Key("split-card")
+	box.Style(style.Radius(radiusTile), style.Background(adaptiveInk.Raise))
+	box.Style(style.Padding(12))
+}
+
+func good() {
+	settingsNoticeRow("ok-notice", func() {})
+	inlineBanner("ok-banner", bannerWarn, style.Padding(7, 10))
+	ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(adaptiveInk.OK))
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "sample.go", sample, 0)
+	if err != nil {
+		t.Fatalf("parse sample: %v", err)
+	}
+	hits := findBareStyledContainers(fset, f)
+	if len(hits) != 2 || hits[0] != 4 || hits[1] != 8 {
+		t.Fatalf("findBareStyledContainers = %v, want [4 8]", hits)
+	}
+}
