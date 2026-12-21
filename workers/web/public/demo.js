@@ -1,5 +1,13 @@
 import { channelOptions, channels as defaultChannels, checkIntervalMs, relay, resolveChannel, selectBuild, title } from "./versions.js";
-import { profileDatabase } from "./profile.js";
+import {
+  isValidProfileDatabase,
+  parseNewerSchemaError,
+  profileDatabase,
+  readSQLiteUserVersion,
+  recordBuildSchema,
+  schemaDatabase,
+  selectDatabaseForBuild,
+} from "./profile.js";
 import { t } from "./strings.js";
 
 const $ = id => document.getElementById(id);
@@ -24,7 +32,43 @@ let configuredChannels = [...defaultChannels];
 let lowPressure = false, wrapperUrl = "", defaultTheme = "", defaultAtmos = "";
 let updateCheckIntervals = null;
 let availableUpdate = null, updateWatcherStarted = false, lastCheckAt = 0, checkingUpdate = false;
+let activeDatabase = "", pendingSchemaFallback = "";
 const updateListeners = new Set();
+
+function probeSQLiteUserVersion(dbName) {
+  return new Promise(resolve => {
+    if (!dbName || typeof indexedDB === "undefined") return resolve(0);
+    let created = false;
+    let req;
+    try { req = indexedDB.open(dbName); } catch { return resolve(0); }
+    req.onupgradeneeded = () => {
+      // Never create an empty IndexedDB while probing for an existing schema version.
+      created = true;
+      try { req.transaction?.abort(); } catch {}
+    };
+    req.onerror = () => resolve(0);
+    req.onsuccess = () => {
+      const db = req.result;
+      if (created || !db.objectStoreNames.contains("files")) {
+        try { db.close(); } catch {}
+        return resolve(0);
+      }
+      try {
+        const tx = db.transaction("files", "readonly");
+        const getReq = tx.objectStore("files").get("/amdl/data/amdl.db");
+        getReq.onsuccess = () => {
+          const ver = readSQLiteUserVersion(getReq.result?.data);
+          try { db.close(); } catch {}
+          resolve(ver);
+        };
+        getReq.onerror = () => { try { db.close(); } catch {} resolve(0); };
+      } catch {
+        try { db.close(); } catch {}
+        resolve(0);
+      }
+    };
+  });
+}
 
 function resolveDefaultWisp() {
   if (!defaultWispSetting || defaultWispSetting === "disabled") return "disabled";
@@ -307,13 +351,29 @@ async function loadWasm(file) {
 
 function failed(error) {
   console.error(pageTitle, error);
+  const detail = String(error?.message || (typeof error === "string" ? error : "")).replace(/\s+/g, " ").trim();
+  const mismatch = parseNewerSchemaError(detail);
+  if (mismatch && active) {
+    recordBuildSchema(localStorage, active.id, mismatch.supportedVersion);
+    const targetDB = schemaDatabase(mismatch.supportedVersion);
+    const token = `${active.id}:${mismatch.supportedVersion}`;
+    if (activeDatabase !== targetDB && pendingSchemaFallback !== token) {
+      try {
+        sessionStorage.setItem("amdl:schemaFallback", token);
+        sessionStorage.setItem("amdl:launch", activeChannel ? `channel:${activeChannel}` : active.id);
+      } catch {}
+      try { window.__amdlBackendBridge?.close(); } catch {}
+      location.replace("/");
+      return;
+    }
+  }
   running = false;
   delete document.documentElement.dataset.demoBoot;
   unlockToFinal();
   $("welcome").hidden = false;
   $("progress").hidden = true;
-  const detail = String(error?.message || (typeof error === "string" ? error : "")).replace(/\s+/g, " ").trim();
-  $("status").textContent = detail ? `${t("failed")} (${detail.slice(0, 180)})` : t("failed");
+  $("status").textContent = t("failed");
+  $("status").title = detail || "";
   $("start").disabled = false;
   $("start").lastElementChild.textContent = t("retry");
   $("start").onclick = event => { event.preventDefault(); location.replace("/?welcome"); };
@@ -323,9 +383,17 @@ function failed(error) {
 async function launch() {
   if (running || !active) return;
   running = true;
+  const primary = profileDatabase(localStorage, last.id);
+  const sharedSchema = await probeSQLiteUserVersion(primary);
+  let { database } = selectDatabaseForBuild(localStorage, last.id, active.id, sharedSchema);
+  if (pendingSchemaFallback.startsWith(`${active.id}:`)) {
+    const ver = Number(pendingSchemaFallback.slice(active.id.length + 1));
+    if (Number.isInteger(ver) && ver > 0) database = schemaDatabase(ver);
+  }
+  activeDatabase = database;
   // SQLite lives in memory between IDB flushes. Two writers would silently
   // replace each other's changes, even if each IDB transaction is atomic.
-  return navigator.locks.request(profileLock, { ifAvailable: true }, async lock => {
+  return navigator.locks.request(`${profileLock}:${database}`, { ifAvailable: true }, async lock => {
     if (!lock) {
       running = false;
       delete document.documentElement.dataset.demoBoot;
@@ -334,7 +402,7 @@ async function launch() {
       $("status").textContent = t("blocked");
       return;
     }
-    await bootApp(profileDatabase(localStorage, last.id));
+    await bootApp(database);
     // Keep the lock until the document is destroyed, not just until boot.
     await new Promise(() => {});
   });
@@ -563,14 +631,16 @@ async function init() {
   try {
     clearDB = sessionStorage.getItem("amdl:clear");
     start = sessionStorage.getItem("amdl:launch");
+    pendingSchemaFallback = sessionStorage.getItem("amdl:schemaFallback") || "";
     sessionStorage.removeItem("amdl:clear");
     sessionStorage.removeItem("amdl:launch");
+    sessionStorage.removeItem("amdl:schemaFallback");
   } catch { /* First visits work without persistent storage. */ }
   // Explicit update/channel relaunches always consult live /versions.json so
   // short-TTL self-hosted SSR pages never bounce the user back to the old build.
   builds = (!start && state?.builds?.length) ? state.builds : await versions();
-  if (clearDB && clearDB === profileDatabase(localStorage, last.id)) {
-    await navigator.locks.request(profileLock, { ifAvailable: true }, async lock => {
+  if (clearDB && isValidProfileDatabase(clearDB)) {
+    await navigator.locks.request(`${profileLock}:${clearDB}`, { ifAvailable: true }, async lock => {
       if (!lock) { alert(t("blocked")); return; }
       await new Promise((resolve, reject) => {
         const req = indexedDB.deleteDatabase(clearDB);

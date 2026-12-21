@@ -530,6 +530,9 @@ html[lang="en"] .demo .section-label {
   min-height: 17px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Footer matching upgradePipelineFooter (0px vertical/horizontal jitter) */
