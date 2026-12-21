@@ -519,16 +519,17 @@ var (
 		ExitDuration: switchOut.Duration,
 		ExitEase:     switchOut.Ease,
 	}
+	// heroColorsLive owns color changes, including an immediate jump on
+	// theme changes. A second tween here leaves dark text on dark ground.
 	fadeSwapTransition = ui.Transition{
 		Animation:    switchIn,
 		Opacity:      true,
 		Pose:         true,
-		Colors:       true,
 		ExitDuration: switchOut.Duration,
 		ExitEase:     switchOut.Ease,
 		ExitDelay:    -1,
 	}
-	fadeSwapAttr  = fadeSwapMotion()
+	fadeSwapAttr  = style.Of(fadeBoth, ui.Animate(&fadeSwapTransition))
 	barMotionAttr = style.Of(
 		style.Enter(barGone),
 		style.Exit(barGone),
@@ -560,15 +561,7 @@ func (a *App) qualityTag(q string, hi bool, fg func() style.Color) ui.Element {
 			_ = a.sig.screen.Get()
 			_ = a.sig.revTune.Get()
 			if a.pageCanSwapFade() && !a.tagFlies() {
-				if a.tune.slow() == 1 {
-					return fadeSwapAttr
-				}
-				tr := a.tune.slowedTransition(fadeSwapTransition)
-				return style.Of(
-					style.Enter(style.Opacity(0)),
-					style.Exit(style.Opacity(0)),
-					ui.Animate(&tr),
-				)
+				return a.scaledAttr(fadeSwapAttr, fadeSwapTransition, fadeBoth)
 			}
 			return ui.Animate(nil)
 		}))
@@ -598,31 +591,6 @@ var barIn = ui.Animation{Duration: switchIn.Duration, Ease: switchIn.Ease}
 
 // barGone is the head's bar where it is not: no room, risen a little, clear.
 var barGone = style.Of(style.Opacity(0), style.Y(6), style.Collapse(true))
-
-// swapMotion returns the style attributes for an element on a page at rest
-// that comes and goes as what the page holds changes, with gone where it is
-// not: entering with switchIn once what it replaces has gone with switchOut.
-func swapMotion(gone style.Attr) style.Attr {
-	return style.Of(
-		style.Enter(gone),
-		style.Exit(gone),
-		ui.Animate(&ui.Transition{
-			Animation:    switchIn,
-			Opacity:      true,
-			Pose:         true,
-			Colors:       true,
-			ExitDuration: switchOut.Duration,
-			ExitEase:     switchOut.Ease,
-			ExitDelay:    -1,
-		}),
-	)
-}
-
-// fadeSwapMotion fades an element in and out in place without animating layout
-// position or size, matching swapMotion's out-then-in timing.
-func fadeSwapMotion() style.Attr {
-	return swapMotion(style.Opacity(0))
-}
 
 // pageCanSwapFade reports whether the album page is open and laid out so
 // async SearchReady updates (stats, tags, tracklist) fade smoothly instead of
