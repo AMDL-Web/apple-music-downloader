@@ -175,18 +175,22 @@ func (a *App) recentWall(compact func() bool, holdWhile func() bool) {
 	c := ui.Current()
 	winSize := c.Size()
 	maxCoverSlots := ui.NewMemo(func() int {
-		size, side, pad := float32(wallTile), float32(sidebarWidth), float32(56)
+		size, pad := float32(wallTile), float32(56)
 		if compact() {
 			size = wallCompact
-		}
-		if !a.sidebarPushOpen() {
-			side = 0
 		}
 		if a.isPhone() {
 			pad = 32
 		}
-		w := winSize.Get().Width
-		return max(1, int((w-side-pad+wallGap)/(size+wallGap)))
+		// The sidebar's target can be a full animation ahead of layout.
+		w := a.sig.mainSize.Get().Width
+		if w <= 0 {
+			w = winSize.Get().Width
+			if a.sidebarPushOpen() {
+				w -= sidebarWidth
+			}
+		}
+		return max(1, int((w-pad+wallGap)/(size+wallGap)))
 	})
 	type wallSnap struct {
 		jobs  []*store.Job

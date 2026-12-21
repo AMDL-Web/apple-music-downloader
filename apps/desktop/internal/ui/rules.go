@@ -566,10 +566,7 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 				if mk.total <= 1 {
 					return
 				}
-				moveSize := float32(26)
-				if a.isTouch() {
-					moveSize = 32
-				}
+				moveSize := func() float32 { return pick[float32](a.isTouch(), 32, 26) }
 				moveBtn := func(key, aria string, glyph *ui.SVG, disabled bool, delta int) {
 					b := ui.ButtonBase().Key(key).Label(aria).Disabled(disabled).Style(
 						style.Width(moveSize), style.Height(moveSize), style.Radius(radiusControl),
