@@ -340,7 +340,6 @@
   "recordQueueCouldNotRead": "無法讀取佇列",
   "latestDownload": "最近下載",
   "latestDownloadFinished": "最近下載 · 完成於 {when}",
-  "latestDownloadedCount": "已下載 {count} 項",
   "albumDiscNumber": "第 {disc} 碟",
   "albumTracksLabel": "曲目",
   "albumArtworkLabel": "封面",
