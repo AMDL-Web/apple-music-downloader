@@ -76,6 +76,47 @@ func TestRecentWallFitsWhileSidebarSlides(t *testing.T) {
 	}
 }
 
+func TestRecentWallCountStaysPutWhenLastCoverFits(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	// One more finished album than fits beside the open sidebar.
+	for _, tc := range []struct {
+		w, h float32
+		done int
+	}{{1048, 800, 11}, {1280, 800, 14}, {1440, 900, 16}} {
+		t.Run(fmt.Sprint(tc.w), func(t *testing.T) {
+			a, _ := newTestApp(remoteSettings())
+			a.Screen, a.PageMotion = ScreenQueue, true
+			jobs := []domain.Job{{ID: "active", Type: "album", Title: "Current", Status: domain.JobRunning}}
+			for i := range tc.done {
+				jobs = append(jobs, domain.Job{ID: fmt.Sprint(i), Type: "album", Title: fmt.Sprintf("Cover %d", i), Status: domain.JobCompleted})
+			}
+			a.Store.ApplySnapshot(client.DownloadList{Downloads: jobs, StatusCounts: domain.JobStatusCounts{
+				Running: 1, Completed: tc.done, Total: len(jobs),
+			}})
+			a.Sync()
+			tt := ui.NewTester(a.View, tc.w, tc.h)
+			defer tt.Close()
+			tt.Advance(500 * time.Millisecond)
+			first, ok := tt.Find(jobs[1].Title)
+			count := locales.LatestDownloadedCount(tc.done)
+			if !ok || first.H != wallTile || !tt.HasText(count) {
+				t.Fatalf("missing first cover or count: %v", first)
+			}
+			for range 2 {
+				a.ToggleSidebar()
+				for frame := range 20 {
+					tt.Frame()
+					b, ok := tt.Find(jobs[1].Title)
+					if !ok || b.Y != first.Y || !tt.HasText(count) {
+						t.Fatalf("frame %d: count or cover moved, first %v, now %v", frame, first, b)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestLinkPreviewAccessAndDesktopSpacing(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

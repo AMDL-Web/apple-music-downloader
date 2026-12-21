@@ -174,13 +174,14 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 func (a *App) recentWall(compact func() bool, holdWhile func() bool) {
 	c := ui.Current()
 	winSize := c.Size()
+	padX := func() float32 { return pick[float32](a.isPhone(), 16, 28) }
+	slots := func(width, size float32) int {
+		return max(1, int((width-2*padX()+wallGap)/(size+wallGap)))
+	}
 	maxCoverSlots := ui.NewMemo(func() int {
-		size, pad := float32(wallTile), float32(56)
+		size := float32(wallTile)
 		if compact() {
 			size = wallCompact
-		}
-		if a.isPhone() {
-			pad = 32
 		}
 		// The sidebar's target can be a full animation ahead of layout.
 		w := a.sig.mainSize.Get().Width
@@ -190,13 +191,12 @@ func (a *App) recentWall(compact func() bool, holdWhile func() bool) {
 				w -= sidebarWidth
 			}
 		}
-		return max(1, int((w-pad+wallGap)/(size+wallGap)))
+		return slots(w, size)
 	})
 	type wallSnap struct {
-		jobs  []*store.Job
-		size  float32
-		n     int
-		shown int
+		jobs           []*store.Job
+		size           float32
+		countThreshold int
 	}
 	wallInfo := func() wallSnap {
 		finished := a.Store.Finished()
@@ -223,11 +223,16 @@ func (a *App) recentWall(compact func() bool, holdWhile func() bool) {
 			size = wallCompact
 		}
 		n := min(len(jobs), maxCoverSlots.Get())
-		shown := n
-		if hero != nil {
-			shown++
+		// Extra covers can appear as the sidebar slides away. Keep the
+		// caption tied to the open layout so the wall doesn't move vertically.
+		threshold := n
+		if w := winSize.Get().Width; w >= sidebarFits {
+			threshold = min(len(jobs), slots(w-sidebarWidth, size))
 		}
-		return wallSnap{jobs: jobs[:n], size: size, n: n, shown: shown}
+		if hero != nil {
+			threshold++
+		}
+		return wallSnap{jobs: jobs[:n], size: size, countThreshold: threshold}
 	}
 
 	type wallMountKey struct {
@@ -262,18 +267,15 @@ func (a *App) recentWall(compact func() bool, holdWhile func() bool) {
 			return a.Store.Count(store.TabDone)
 		}
 		ui.Column().Style(s.Dynamic(func() s.Attr {
-			wallPadX := float32(28)
-			if a.isPhone() {
-				wallPadX = 16
-			}
-			return s.Padding(0, wallPadX, 10, wallPadX)
+			pad := padX()
+			return s.Padding(0, pad, 10, pad)
 		}), s.Gap(8)).Children(func() {
 			ui.Show(func() bool {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revNowHandoff.Get()
 				_ = a.sig.revQueue.Get()
 				_ = maxCoverSlots.Get()
-				return doneCount() > wallInfo().shown
+				return doneCount() > wallInfo().countThreshold
 			}, func() {
 				ui.Row().Style(a.revealMotion()).Children(func() {
 					ui.Spacer()
