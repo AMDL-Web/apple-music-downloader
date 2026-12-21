@@ -18,9 +18,11 @@ import (
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
 	"github.com/SyngUp/amcore-hiro-go/subtitles"
 
 	"amdl/internal/config"
@@ -35,19 +37,6 @@ import (
 // Widevine device credentials are available, so callers should use the
 // built-in Classic 1080p music-video path.
 var ErrNoDRMCredentials = errors.New("media: no enabled PlayReady/Widevine DRM credentials")
-
-// HLSMusicVideoResult describes the actual streams selected and muxed by
-// DownloadHLSMusicVideo.
-type HLSMusicVideoResult struct {
-	Width        int
-	Height       int
-	FrameRate    float64
-	VideoCodec   string
-	VideoRange   string
-	AudioCodec   string
-	CredentialID string
-	DRMKind      drm.Kind
-}
 
 type fairPlayMVKeyProvider interface {
 	AcquireFairPlayMusicVideoKey(ctx context.Context, adamID, keyURI string, opts amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error)
@@ -98,120 +87,6 @@ func (d *Downloader) SetDRM(store *drm.Store, live drm.LiveProvider) {
 	}
 	d.drmStore = store
 	d.drmLive = live
-}
-
-// DownloadHLSMusicVideo resolves, downloads, decrypts, and interleaves a
-// multi-DRM HLS music video into outPath (.mp4) according to cfg's MV quality,
-// codec, dynamic-range, and audio policies and the user's ordered DRM pool.
-//
-// Scheduling order:
-//  1. Rank eligible HLS video variants by cfg's quality/codec/range policy.
-//  2. For each ranked variant, attempt compatible enabled credentials strictly
-//     in the user's pool priority order (failing over on rejection/rate limit).
-//  3. If every compatible credential fails for a variant (e.g. 4K refused),
-//     step down to the next lower ranked variant.
-func (d *Downloader) DownloadHLSMusicVideo(
-	ctx context.Context,
-	adamID string,
-	outPath string,
-	tags *ammp4.TrackTags,
-	cfg config.DownloadConfig,
-) (*HLSMusicVideoResult, error) {
-	devs, caps := d.activeDRMDevices()
-	allowFairPlay := d.builtInFairPlayAvailable()
-	if !caps.HasEnabled && !allowFairPlay {
-		return nil, ErrNoDRMCredentials
-	}
-
-	dlCatalog := &mvstream.Catalog{}
-	master, ordered, err := d.mvMaster(ctx, adamID, cfg, caps, allowFairPlay, dlCatalog)
-	if err != nil {
-		return nil, err
-	}
-
-	var lastErr error
-	for _, variant := range ordered {
-		pair, err := d.mvRenditions(ctx, adamID, master, variant, devs, cfg.MusicVideoAudio, "", dlCatalog)
-		if err != nil {
-			if ctx.Err() != nil || isAccountFatalError(err) {
-				return nil, err
-			}
-			lastErr = err
-			continue
-		}
-		videoPL, videoKey, videoIV, usedDev := pair.video, pair.videoKey, pair.videoIV, pair.device
-		audioRend, audioPL, audioKey, audioIV := pair.rendition, pair.audio, pair.audioKey, pair.audioIV
-		tmpDir, err := os.MkdirTemp(filepath.Dir(outPath), ".amdl-mv-*")
-		if err != nil {
-			return nil, fmt.Errorf("media: create mv temp dir: %w", err)
-		}
-		defer os.RemoveAll(tmpDir)
-
-		videoDecPath := filepath.Join(tmpDir, "video.mp4")
-		audioDecPath := filepath.Join(tmpDir, "audio.mp4")
-		if err := d.downloadHLSAVPair(
-			ctx,
-			variant.URI, videoPL, videoKey, videoIV, videoDecPath,
-			audioRend.URI, audioPL, audioKey, audioIV, audioDecPath,
-			nil,
-		); err != nil {
-			lastErr = err
-			continue
-		}
-
-		var subTracks []subtitles.Track
-		if cfg.MusicVideoEmbedSubtitles || len(cfg.MusicVideoSubtitleFiles) > 0 {
-			subTracks = d.extractMVSubtitles(ctx, master.Playlist, variant, videoDecPath)
-		}
-
-		var coverBytes int
-		if tags != nil {
-			for _, pic := range tags.Pictures {
-				coverBytes += len(pic.Data)
-			}
-		}
-		muxOpts := ammp4.InterleavedMuxOptions{
-			MajorBrand:  "mp42",
-			HeadPadding: hlsMuxHeadPadding(coverBytes > 0, coverBytes),
-		}
-		if cfg.MusicVideoEmbedSubtitles && len(subTracks) > 0 {
-			muxOpts.Subtitles = toMP4SubtitleInputs(subTracks)
-		}
-		if _, err := ammp4.MuxInterleavedMP4File(ctx, videoDecPath, audioDecPath, outPath, muxOpts); err != nil {
-			return nil, fmt.Errorf("media: mux interleaved mv: %w", err)
-		}
-		if tags != nil {
-			if err := ammp4.WriteTags(ctx, outPath, *tags, ammp4.TagWriteOptions{}); err != nil {
-				return nil, fmt.Errorf("media: tag mv: %w", err)
-			}
-		}
-		if len(cfg.MusicVideoSubtitleFiles) > 0 && len(subTracks) > 0 {
-			if err := writeMVSubtitleSidecars(outPath, subTracks, cfg.MusicVideoSubtitleFiles); err != nil {
-				logging.FromContext(ctx, d.logger).Warn("write MV subtitle sidecars failed", "error", err)
-			}
-		}
-
-		d.recordMVDownload(ctx, adamID, usedDev.Credential, variant)
-		drmKind := usedDev.Credential.Kind
-		if drmKind == "" && pair.fairPlay {
-			drmKind = drm.Kind("fairplay")
-		}
-		return &HLSMusicVideoResult{
-			Width:        variant.Width,
-			Height:       variant.Height,
-			FrameRate:    variant.FrameRate,
-			VideoCodec:   variant.Codecs,
-			VideoRange:   variant.VideoRange,
-			AudioCodec:   audioRend.GroupID,
-			CredentialID: usedDev.Credential.ID,
-			DRMKind:      drmKind,
-		}, nil
-	}
-
-	if lastErr == nil {
-		lastErr = errors.New("no playable HLS music video variant succeeded")
-	}
-	return nil, fmt.Errorf("media: hls mv %s: %w", adamID, lastErr)
 }
 
 func (d *Downloader) recordMVDownload(ctx context.Context, adamID string, cred drm.Credential, variant hls.VideoVariant) {
@@ -371,16 +246,40 @@ func acquireAudioKey(
 	return nil, nil, lastErr
 }
 
-// hlsSegmentPrefetch bounds concurrent active HTTP segment fetches per
-// multi-segment HLS stream; hlsSegmentLookahead bounds how many prefetched
-// segments may sit ahead of the in-order decrypt consumer.
+// hlsSegmentLookahead bounds how many prefetched segments may sit ahead of the
+// in-order decrypt consumer; active concurrent fetches are gated by 1 primary
+// slot plus the shared segmentPool.extraConns semaphore (at most
+// defaultPerTrackSegments-1 extra per stream).
 const (
-	hlsSegmentPrefetch    = 8
-	hlsSegmentLookahead   = 12
+	hlsSegmentLookahead   = 8
 	hlsSegmentMaxAttempts = 3
 	hlsInMemMaxSegBytes   = 8 << 20
 	hlsProgressStepBytes  = 256 << 10
 )
+
+// hlsResumeSpec identifies a persistent resumable checkpoint under temp_dir
+// for a single-file HLS MV track so pause/restart reuses downloaded ranges.
+type hlsResumeSpec struct {
+	dir   string
+	owner string
+	key   string
+}
+
+func (s hlsResumeSpec) enabled() bool {
+	return s.dir != "" && s.owner != "" && s.key != ""
+}
+
+func (s hlsResumeSpec) paths() (rawPath, metaPath string) {
+	return resumableDownloadPaths(s.dir, s.owner, s.key)
+}
+
+func (s hlsResumeSpec) cleanup() {
+	if !s.enabled() {
+		return
+	}
+	rawPath, _ := s.paths()
+	cleanupResumableDownload(rawPath)
+}
 
 // hlsMuxHeadPadding reserves enough leading free space before mdat so
 // ammp4.WriteTags can commit metadata + embedded cover art in-place via
@@ -478,6 +377,29 @@ func (d *Downloader) downloadHLSAVPair(
 	audioDst string,
 	onProgress func(frac float64, doneBytes int64),
 ) error {
+	_, err := d.downloadHLSAVPairWithResume(
+		ctx,
+		videoPlaylistURL, videoPL, videoKey, videoIV, videoDst, hlsResumeSpec{},
+		audioPlaylistURL, audioPL, audioKey, audioIV, audioDst, hlsResumeSpec{},
+		onProgress,
+	)
+	return err
+}
+
+func (d *Downloader) downloadHLSAVPairWithResume(
+	ctx context.Context,
+	videoPlaylistURL string,
+	videoPL hls.EncryptedMediaPlaylist,
+	videoKey, videoIV []byte,
+	videoDst string,
+	videoResume hlsResumeSpec,
+	audioPlaylistURL string,
+	audioPL hls.EncryptedMediaPlaylist,
+	audioKey, audioIV []byte,
+	audioDst string,
+	audioResume hlsResumeSpec,
+	onProgress func(frac float64, doneBytes int64),
+) (int64, error) {
 	dlCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -488,6 +410,7 @@ func (d *Downloader) downloadHLSAVPair(
 	var videoSegFrac, audioSegFrac atomic.Uint64
 
 	var reportMu sync.Mutex
+	var maxFrac float64
 	report := func() {
 		if onProgress == nil {
 			return
@@ -504,7 +427,13 @@ func (d *Downloader) downloadHLSAVPair(
 			af := float64(audioSegFrac.Load()) / 10000.0
 			frac = 0.90*vf + 0.10*af
 		}
-		onProgress(clampFrac(frac), vDone+aDone)
+		frac = clampFrac(frac)
+		if frac < maxFrac {
+			frac = maxFrac
+		} else {
+			maxFrac = frac
+		}
+		onProgress(frac, vDone+aDone)
 	}
 
 	var videoErr, audioErr error
@@ -512,7 +441,7 @@ func (d *Downloader) downloadHLSAVPair(
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		videoErr = d.downloadAndDecryptHLSStream(dlCtx, videoPlaylistURL, videoPL, videoKey, videoIV, videoDst, func(done, total int64, segFrac float64) {
+		videoErr = d.downloadAndDecryptHLSStreamWithResume(dlCtx, videoPlaylistURL, videoPL, videoKey, videoIV, videoDst, videoResume, func(done, total int64, segFrac float64) {
 			videoDone.Store(done)
 			if total > 0 {
 				videoTotal.Store(total)
@@ -526,7 +455,7 @@ func (d *Downloader) downloadHLSAVPair(
 	}()
 	go func() {
 		defer wg.Done()
-		audioErr = d.downloadAndDecryptHLSStream(dlCtx, audioPlaylistURL, audioPL, audioKey, audioIV, audioDst, func(done, total int64, segFrac float64) {
+		audioErr = d.downloadAndDecryptHLSStreamWithResume(dlCtx, audioPlaylistURL, audioPL, audioKey, audioIV, audioDst, audioResume, func(done, total int64, segFrac float64) {
 			audioDone.Store(done)
 			if total > 0 {
 				audioTotal.Store(total)
@@ -539,13 +468,14 @@ func (d *Downloader) downloadHLSAVPair(
 		}
 	}()
 	wg.Wait()
+	totalBytes := max(videoDone.Load()+audioDone.Load(), videoTotal.Load()+audioTotal.Load())
 	if videoErr != nil {
-		return fmt.Errorf("video track: %w", videoErr)
+		return totalBytes, fmt.Errorf("video track: %w", videoErr)
 	}
 	if audioErr != nil {
-		return fmt.Errorf("audio track: %w", audioErr)
+		return totalBytes, fmt.Errorf("audio track: %w", audioErr)
 	}
-	return nil
+	return totalBytes, nil
 }
 
 func (d *Downloader) downloadAndDecryptHLSStream(
@@ -557,8 +487,21 @@ func (d *Downloader) downloadAndDecryptHLSStream(
 	dstPath string,
 	onProgress func(doneBytes, totalBytes int64, segFrac float64),
 ) error {
+	return d.downloadAndDecryptHLSStreamWithResume(ctx, playlistURL, pl, key, contentIV, dstPath, hlsResumeSpec{}, onProgress)
+}
+
+func (d *Downloader) downloadAndDecryptHLSStreamWithResume(
+	ctx context.Context,
+	playlistURL string,
+	pl hls.EncryptedMediaPlaylist,
+	key []byte,
+	contentIV []byte,
+	dstPath string,
+	resume hlsResumeSpec,
+	onProgress func(doneBytes, totalBytes int64, segFrac float64),
+) error {
 	if spec, ok := detectContiguousSingleFileHLS(playlistURL, pl, defaultMinSegmentedBytes); ok {
-		return d.downloadAndDecryptSingleFileHLS(ctx, spec, key, contentIV, dstPath, onProgress)
+		return d.downloadAndDecryptSingleFileHLSWithResume(ctx, spec, key, contentIV, dstPath, resume, onProgress)
 	}
 	return d.downloadAndDecryptMultiSegmentHLS(ctx, playlistURL, pl, key, contentIV, dstPath, onProgress)
 }
@@ -632,6 +575,18 @@ func (d *Downloader) downloadAndDecryptSingleFileHLS(
 	dstPath string,
 	onProgress func(doneBytes, totalBytes int64, segFrac float64),
 ) error {
+	return d.downloadAndDecryptSingleFileHLSWithResume(ctx, spec, key, contentIV, dstPath, hlsResumeSpec{}, onProgress)
+}
+
+func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
+	ctx context.Context,
+	spec hlsSingleFileSpec,
+	key []byte,
+	contentIV []byte,
+	dstPath string,
+	resume hlsResumeSpec,
+	onProgress func(doneBytes, totalBytes int64, segFrac float64),
+) error {
 	client, finish := d.beginHLSStreamTransfer(spec.url)
 	var pool *segmentPool
 	if d != nil {
@@ -643,12 +598,20 @@ func (d *Downloader) downloadAndDecryptSingleFileHLS(
 	}
 	dl := cdnhttp.NewSegmentedDownloader(segCfg.toSegmentedOptions(client, mediaStallTimeout))
 
-	rawPath := dstPath + ".raw.part"
-	metaPath := rawPath + ".meta"
-	defer func() {
-		_ = os.Remove(rawPath)
-		_ = os.Remove(metaPath)
-	}()
+	var rawPath, metaPath string
+	if resume.enabled() {
+		rawPath, metaPath = resume.paths()
+		if err := os.MkdirAll(filepath.Dir(rawPath), 0o755); err != nil {
+			return fmt.Errorf("create hls resume dir: %w", err)
+		}
+	} else {
+		rawPath = dstPath + ".raw.part"
+		metaPath = rawPath + ".meta"
+		defer func() {
+			_ = os.Remove(rawPath)
+			_ = os.Remove(metaPath)
+		}()
+	}
 
 	var gate *bandwidthGate
 	if pool != nil {
@@ -874,22 +837,45 @@ func (s *stallResetWriter) flushPending() {
 	}
 }
 
+func hlsSegmentAttemptLimit(ctx context.Context, d *Downloader) int {
+	limit := hlsSegmentMaxAttempts
+	if d != nil && d.cfg.Download.MaxAttempts > 0 {
+		limit = clampAttempts(d.cfg.Download.MaxAttempts)
+	}
+	if maxRetries, ok := schedule.MaxRetriesFromContext(ctx); ok {
+		limit = min(limit, maxRetries+1)
+	}
+	if limit < 1 {
+		return 1
+	}
+	return limit
+}
+
 func streamHLSSegmentWithRetry(
 	ctx context.Context,
 	hc *http.Client,
 	segURL string,
 	br *hls.ByteRange,
 	stallTimeout time.Duration,
+	maxAttempts int,
 	onBytes func(int64),
+	onRetry func(stalled bool),
 	openDst func() (io.Writer, func(commit bool) error, error),
 ) (int64, error) {
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
 	var lastErr error
-	for attempt := range hlsSegmentMaxAttempts {
+	for attempt := range maxAttempts {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
 		if attempt > 0 {
 			backoff := time.Duration(attempt) * 200 * time.Millisecond
+			var hint retryDelayHint
+			if errors.As(lastErr, &hint) && hint.RetryDelay() > backoff {
+				backoff = hint.RetryDelay()
+			}
 			timer := time.NewTimer(backoff)
 			select {
 			case <-timer.C:
@@ -947,6 +933,9 @@ func streamHLSSegmentWithRetry(
 		if !isRetryableHLSSegmentErr(serr) || ctx.Err() != nil {
 			return 0, serr
 		}
+		if onRetry != nil {
+			onRetry(errors.Is(serr, errTransferStalled))
+		}
 	}
 	return 0, lastErr
 }
@@ -966,6 +955,33 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 		routeURI = mvstream.ResourceURL(playlistURL, pl.Segments[0].URI)
 	}
 	hc, finishRoute := d.beginHLSStreamTransfer(routeURI)
+	var gate *bandwidthGate
+	var extraSem *ampapi.Semaphore
+	if d != nil && d.segmentPool != nil {
+		gate = d.segmentPool.controller()
+		extraSem = d.segmentPool.extraConns
+	}
+	var segRetries atomic.Int64
+	var segStalled atomic.Bool
+	if gate != nil {
+		gate.begin()
+		defer func() {
+			retries := int(segRetries.Load())
+			stalled := segStalled.Load()
+			if ctx.Err() != nil {
+				retries = 0
+				stalled = false
+			}
+			gate.end(retries, stalled)
+		}()
+	}
+	noteSegRetry := func(stalled bool) {
+		segRetries.Add(1)
+		if stalled {
+			segStalled.Store(true)
+		}
+	}
+	segAttempts := hlsSegmentAttemptLimit(ctx, d)
 	var downloadedBytes atomic.Int64
 	var fetchedBytes atomic.Int64
 	var fetchedSegs atomic.Int64
@@ -1010,6 +1026,9 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 		onProgress(n, estTotal, segFrac)
 	}
 	reportBytes := func(delta int64) {
+		if gate != nil && delta > 0 {
+			gate.add(delta)
+		}
 		n := downloadedBytes.Add(delta)
 		if n < 0 {
 			downloadedBytes.Store(0)
@@ -1028,7 +1047,7 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 	var initErr error
 	if pl.InitURI != "" {
 		var initBuf bytes.Buffer
-		_, initErr = streamHLSSegmentWithRetry(ctx, hc, initURL, pl.InitRange, mediaStallTimeout, nil, func() (io.Writer, func(bool) error, error) {
+		_, initErr = streamHLSSegmentWithRetry(ctx, hc, initURL, pl.InitRange, mediaStallTimeout, segAttempts, nil, noteSegRetry, func() (io.Writer, func(bool) error, error) {
 			initBuf.Reset()
 			return &initBuf, func(bool) error { return nil }, nil
 		})
@@ -1074,7 +1093,7 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 		if totalSegs <= 1 {
 			for _, seg := range pl.Segments {
 				segURL := mvstream.ResourceURL(playlistURL, seg.URI)
-				n, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, seg.ByteRange, mediaStallTimeout, reportBytes, func() (io.Writer, func(bool) error, error) {
+				n, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, seg.ByteRange, mediaStallTimeout, segAttempts, reportBytes, noteSegRetry, func() (io.Writer, func(bool) error, error) {
 					return pw, func(bool) error { return nil }, nil
 				})
 				if serr != nil {
@@ -1086,10 +1105,47 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 			return
 		}
 
-		// Decouple active HTTP concurrency (netSem) from bounded in-order
-		// lookahead (lookahead) so slow pipe draining never starves network
-		// fetches, while keeping peak memory/scratch usage strictly bounded.
-		netSem := make(chan struct{}, hlsSegmentPrefetch)
+		// Gate concurrent HTTP segment fetches through 1 guaranteed primary
+		// slot plus the shared segmentPool.extraConns semaphore (bounded to
+		// defaultPerTrackSegments-1 extra per stream) so multi-segment HLS
+		// obeys global bandwidthGate throttling instead of opening unbounded
+		// parallel connections.
+		primarySem := make(chan struct{}, 1)
+		maxExtraPerStream := max(0, defaultPerTrackSegments-1)
+		var fallbackExtraSem chan struct{}
+		if extraSem == nil && maxExtraPerStream > 0 {
+			fallbackExtraSem = make(chan struct{}, maxExtraPerStream)
+		}
+		var activeExtra atomic.Int32
+		acquireNetSlot := func() (func(), error) {
+			select {
+			case primarySem <- struct{}{}:
+				return func() { <-primarySem }, nil
+			default:
+			}
+			if extraSem != nil && int(activeExtra.Load()) < maxExtraPerStream {
+				if rel, ok := extraSem.TryAcquire(); ok {
+					activeExtra.Add(1)
+					return func() {
+						activeExtra.Add(-1)
+						rel()
+					}, nil
+				}
+			} else if fallbackExtraSem != nil {
+				select {
+				case fallbackExtraSem <- struct{}{}:
+					return func() { <-fallbackExtraSem }, nil
+				default:
+				}
+			}
+			select {
+			case primarySem <- struct{}{}:
+				return func() { <-primarySem }, nil
+			case <-fetchCtx.Done():
+				return nil, fetchCtx.Err()
+			}
+		}
+
 		lookahead := make(chan struct{}, hlsSegmentLookahead)
 		slots := make([]chan hlsSegmentResult, totalSegs)
 		for i := range slots {
@@ -1106,16 +1162,15 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 				case <-fetchCtx.Done():
 					return
 				}
-				select {
-				case netSem <- struct{}{}:
-				case <-fetchCtx.Done():
+				releaseNet, acqErr := acquireNetSlot()
+				if acqErr != nil {
 					<-lookahead
 					return
 				}
 				workerWG.Add(1)
-				go func(idx int, s hls.Segment) {
+				go func(idx int, s hls.Segment, relNet func()) {
 					defer workerWG.Done()
-					defer func() { <-netSem }()
+					defer relNet()
 					segURL := mvstream.ResourceURL(playlistURL, s.URI)
 
 					// Fast path: keep small/medium segments (including Apple's
@@ -1146,7 +1201,7 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 							spillFile *os.File
 							spillBW   *bufio.Writer
 						)
-						n, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, s.ByteRange, mediaStallTimeout, reportBytes, func() (io.Writer, func(bool) error, error) {
+						n, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, s.ByteRange, mediaStallTimeout, segAttempts, reportBytes, noteSegRetry, func() (io.Writer, func(bool) error, error) {
 							buf.Reset()
 							spilled = false
 							spillFile, spillBW = nil, nil
@@ -1198,7 +1253,7 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 
 					// Spill path for huge 4K segments or tight memory budget:
 					// write through a 256 KiB bufio.Writer.
-					n, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, s.ByteRange, mediaStallTimeout, reportBytes, func() (io.Writer, func(bool) error, error) {
+					n, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, s.ByteRange, mediaStallTimeout, segAttempts, reportBytes, noteSegRetry, func() (io.Writer, func(bool) error, error) {
 						f, ferr := os.Create(segPath)
 						if ferr != nil {
 							return nil, nil, ferr
@@ -1226,7 +1281,7 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 					}
 					markSegFetched(n)
 					slots[idx] <- hlsSegmentResult{path: segPath, size: n}
-				}(i, seg)
+				}(i, seg, releaseNet)
 			}
 		}()
 
@@ -1540,7 +1595,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	if perr != nil {
 		return true, perr
 	}
-	skipped, cerr := r.claimOutput(ctx, outPath, qualityLabel)
+	skipped, cerr := r.claimVideoOutput(ctx, outPath, qualityLabel)
 	if cerr != nil {
 		r.output.release()
 		if ctx.Err() != nil || errors.Is(cerr, db.ErrPathTaken) {
@@ -1559,78 +1614,165 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		replaceOldPath = r.target.fixedPath
 	}
 
-	releaseDL, err := d.downloadLimit.Acquire(ctx)
-	if err != nil {
-		r.output.release()
-		return true, err
-	}
-	dlStart := time.Now()
 	tmpBase := d.cfg.Download.TempDir
 	if strings.TrimSpace(tmpBase) == "" {
 		tmpBase = filepath.Dir(outPath)
 	}
 	if err := os.MkdirAll(tmpBase, 0o755); err != nil {
-		releaseDL()
 		r.output.release()
 		return true, fmt.Errorf("create mv temp root: %w", err)
 	}
 	tmpDir, err := os.MkdirTemp(tmpBase, "amdl-mv-hls-*")
 	if err != nil {
-		releaseDL()
 		r.output.release()
 		return true, fmt.Errorf("create mv temp dir: %w", err)
 	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	videoDecPath := filepath.Join(tmpDir, "video.mp4")
 	audioDecPath := filepath.Join(tmpDir, "audio.mp4")
 	stagedMP4 := filepath.Join(tmpDir, "muxed.mp4")
+	videoResume := hlsResumeSpec{dir: tmpBase, owner: r.owner, key: outPath + "#hls-video:" + tier}
+	audioResume := hlsResumeSpec{dir: tmpBase, owner: r.owner, key: outPath + "#hls-audio:" + audioRend.GroupID}
 
-	set(domain.ItemDownloading, fmt.Sprintf("Downloading HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
-		markResolved(p)
-		startDownload(p)
+	// Acquire unified in-flight + download permits under disk-pressure control.
+	waitDownload := func() { set(domain.ItemWaitingDownload, "waiting for download slot", nil) }
+	pressure := d.diskController()
+	releaseInFlight, err := acquirePermitSpan(ctx, d.logger, d.inFlightLimit, "wait_inflight", waitDownload)
+	if err != nil {
+		r.output.release()
+		return true, err
+	}
+	releaseDL, err := acquirePermitSpan(ctx, d.logger, d.downloadLimit, "wait_download", waitDownload)
+	if err != nil {
+		pressure.returnPermits(nil, releaseInFlight)
+		r.output.release()
+		return true, err
+	}
+
+	maxAttempts := r.maxAttempts()
+	fetchCap := clampAttempts(maxAttempts) - r.fetchRetriesUsed
+	if fetchCap < 1 {
+		fetchCap = 1
+	}
+	codecName := strings.ToUpper(outCodec)
+	dlStart := time.Now()
+	dlBytes, fetchAttempts, streamErr := retryValue(ctx, fetchCap, retryBackoff, func(n int) (int64, error) {
+		dlCtx := ctx
+		if n == fetchCap {
+			_, dlCtx = withFinalAttemptCaps(ctx)
+		}
+		d.setItemAttempt(ctx, r.reporter, item, "download", n, fetchCap, fmt.Sprintf("Downloading HLS music video %s (%d/%d)", qualityLabel, n, fetchCap))
+		set(domain.ItemDownloading, fmt.Sprintf("Downloading HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
+			markResolved(p)
+			startDownload(p)
+		})
+		cdnWatch := d.startCDNWatchdog(dlCtx, codecName)
+		defer cdnWatch.stop()
+		return d.downloadHLSAVPairWithResume(
+			dlCtx,
+			variant.URI, videoPL, videoKey, videoIV, videoDecPath, videoResume,
+			audioRend.URI, audioPL, audioKey, audioIV, audioDecPath, audioResume,
+			func(frac float64, doneBytes int64) {
+				cdnWatch.noteBytes(doneBytes)
+				set(domain.ItemDownloading, fmt.Sprintf("Downloading HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
+					p.Download = clampFrac(frac)
+					dec := clampFrac(frac * 0.9)
+					if dec > p.Decrypt {
+						p.Decrypt = dec
+					}
+					p.DownloadBytes = max(doneBytes, 0)
+				})
+			},
+		)
+	}, func(failure retryFailure) {
+		if r.output.held() && outPath != "" {
+			r.media.discardOutput(outPath)
+		}
+		d.setRetryFailure(ctx, r.reporter, item, "download", tier, failure)
+		d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "download", tier, failure)
 	})
-	streamErr := d.downloadHLSAVPair(
-		ctx,
-		variant.URI, videoPL, videoKey, videoIV, videoDecPath,
-		audioRend.URI, audioPL, audioKey, audioIV, audioDecPath,
-		func(frac float64, doneBytes int64) {
-			set(domain.ItemDownloading, fmt.Sprintf("Downloading HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
-				p.Download = frac
-				p.Decrypt = frac * 0.9
-				p.DownloadBytes = doneBytes
-			})
-		},
-	)
+	r.fetchRetriesUsed += fetchAttempts - 1
 	r.timings.download += time.Since(dlStart)
-	releaseDL()
 	if streamErr != nil {
-		_ = os.RemoveAll(tmpDir)
+		pressure.returnPermits(releaseDL, releaseInFlight)
 		r.output.release()
 		if ctx.Err() != nil {
+			// Preserve single-file checkpoints across pause/restart.
+			return true, streamErr
+		}
+		// Abandoning this variant (or failing fatally): drop its checkpoints.
+		videoResume.cleanup()
+		audioResume.cleanup()
+		d.reportCodecFailed(ctx, r.reporter, r.job, *item, tier, "download", fetchCap, fetchAttempts, streamErr)
+		if isAccountFatalError(streamErr) {
 			return true, streamErr
 		}
 		return false, streamErr
 	}
+	if fetchAttempts > 1 {
+		d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "download", tier, fetchAttempts)
+	}
 
-	// Enrichment started concurrently before download; await cover now so
-	// MuxInterleavedMP4File reserves exact HeadPadding for in-place WriteTags
-	// (avoiding a full 200 MiB–1.5 GiB mdat copy during tagging).
-	_, cover, enrichErr := r.awaitEnrich(ctx)
+	// Transfer download/in-flight permits to disk-pressure post-download tracking.
+	estBytes := max(dlBytes, estimatedMediaBytes(r.song.DurationInMillis, variant.Bandwidth))
+	var (
+		remuxedFn         func()
+		suspendNetWait    func() func()
+		releaseInFlightFn func()
+	)
+	if pressure != nil {
+		lease := pressure.downloadedTrack(estBytes, releaseDL, releaseInFlight)
+		remuxedFn = lease.remuxed
+		suspendNetWait = lease.suspendNetWait
+		releaseInFlightFn = lease.finished
+	} else {
+		remuxedFn = releaseInFlight
+		releaseDL()
+		releaseInFlightFn = func() {}
+	}
+	defer releaseInFlightFn()
+	pauseNetWait := func() func() {
+		if suspendNetWait != nil {
+			return suspendNetWait()
+		}
+		return func() {}
+	}
+
+	// Enrichment started concurrently before download; await cover now (while
+	// pausing disk-pressure accounting for network wait) so MuxInterleavedMP4File
+	// reserves exact HeadPadding for in-place WriteTags.
+	_, cover, enrichErr := r.awaitEnrichWithPause(ctx, pauseNetWait)
 	if enrichErr != nil {
-		_ = os.RemoveAll(tmpDir)
 		r.output.release()
 		return true, enrichErr
 	}
 
 	var subTracks []subtitles.Track
 	if d.cfg.Download.MusicVideoEmbedSubtitles || len(d.cfg.Download.MusicVideoSubtitleFiles) > 0 {
+		resumePressure := pauseNetWait()
 		subTracks = d.extractMVSubtitles(liveCtx, source.master.Playlist, variant, videoDecPath)
+		if ctx.Err() == nil {
+			resumePressure()
+		}
 	}
 
-	set(domain.ItemDecrypting, fmt.Sprintf("Muxing HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
-		p.Download = 1
-		startDecrypt(p)
+	// Acquire unified decrypt/mux CPU slot before two-pass interleaved muxing.
+	releaseDecrypt, err := acquirePermitSpan(ctx, d.logger, d.decryptLimit, "wait_decrypt", func() {
+		set(domain.ItemWaitingDecrypt, "waiting for decrypt slot", nil)
 	})
+	if err != nil {
+		r.output.release()
+		return true, err
+	}
+	// Keep progress strictly monotonic into remuxing (never reset Decrypt to 0).
+	set(domain.ItemRemuxing, fmt.Sprintf("Muxing HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
+		p.Download = 1
+		if p.Decrypt < 0.9 {
+			p.Decrypt = 0.9
+		}
+	})
+	stopMuxWatch := d.watchSlowStage(ctx, d.slowThresholds().Decrypt, domain.WaitDecryptSlow, "decrypt", "muxing HLS music video")
 	muxStart := time.Now()
 	muxOpts := ammp4.InterleavedMuxOptions{
 		MajorBrand:  "mp42",
@@ -1639,21 +1781,30 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	if d.cfg.Download.MusicVideoEmbedSubtitles && len(subTracks) > 0 {
 		muxOpts.Subtitles = toMP4SubtitleInputs(subTracks)
 	}
-	if _, err := ammp4.MuxInterleavedMP4File(ctx, videoDecPath, audioDecPath, stagedMP4, muxOpts); err != nil {
-		_ = os.RemoveAll(tmpDir)
+	_, muxErr := ammp4.MuxInterleavedMP4File(ctx, videoDecPath, audioDecPath, stagedMP4, muxOpts)
+	stopMuxWatch()
+	releaseDecrypt()
+	muxDur := time.Since(muxStart)
+	r.timings.decrypt += muxDur
+	r.timings.decryptWork += muxDur
+	if muxErr != nil {
 		r.output.release()
 		if ctx.Err() != nil {
-			return true, err
+			return true, muxErr
 		}
-		return false, fmt.Errorf("mux interleaved mv: %w", err)
+		videoResume.cleanup()
+		audioResume.cleanup()
+		return false, fmt.Errorf("mux interleaved mv: %w", muxErr)
 	}
-	r.timings.decrypt += time.Since(muxStart)
-
-	set(domain.ItemTagging, "Writing music video metadata", func(p *domain.ItemProgress) {
+	set(domain.ItemRemuxing, "remuxed", func(p *domain.ItemProgress) {
+		p.Download = 1
 		p.Decrypt = 1
 		markRemuxed(p)
 	})
-	tagStart := time.Now()
+	if remuxedFn != nil {
+		remuxedFn()
+	}
+
 	staged := stagedFile{
 		path:       stagedMP4,
 		codec:      outCodec,
@@ -1662,36 +1813,35 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		tagQuality: qualityLabel,
 		isVideo:    true,
 	}
-	if err := r.media.tag(ctx, staged, r.song, "", cover); err != nil {
-		_ = os.RemoveAll(tmpDir)
+	if err := d.finalizeTrackOutput(ctx, r.media, trackOutput{
+		job:       r.job,
+		item:      item,
+		reporter:  r.reporter,
+		song:      r.song,
+		codec:     outCodec,
+		quality:   qualityLabel,
+		subtitles: subTracks,
+		cover:     cover,
+		staged:    staged,
+		outPath:   outPath,
+		labels:    enhancedOutputLabels,
+		timings:   &r.timings,
+	}, set); err != nil {
+		r.media.discardOutput(outPath)
 		r.output.release()
-		return true, fmt.Errorf("tag hls mv: %w", err)
-	}
-	r.timings.tag += time.Since(tagStart)
-
-	commitStart := time.Now()
-	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-		_ = os.RemoveAll(tmpDir)
-		r.output.release()
-		return true, fmt.Errorf("create output directory: %w", err)
-	}
-	writtenSize, commitErr := r.media.commit(ctx, staged, outPath)
-	r.timings.commit += time.Since(commitStart)
-	_ = os.RemoveAll(tmpDir)
-	if commitErr != nil {
-		r.output.release()
-		return true, fmt.Errorf("commit hls mv: %w", commitErr)
-	}
-	if len(d.cfg.Download.MusicVideoSubtitleFiles) > 0 && len(subTracks) > 0 {
-		if err := writeMVSubtitleSidecars(outPath, subTracks, d.cfg.Download.MusicVideoSubtitleFiles); err != nil {
-			logging.FromContext(ctx, d.logger).Warn("write MV subtitle sidecars failed", "error", err)
+		if ctx.Err() != nil {
+			return true, err
 		}
+		videoResume.cleanup()
+		audioResume.cleanup()
+		return true, err
 	}
 
-	if ainfo, aerr := probeMP4AudioInfo(outPath); aerr == nil && ainfo.SampleRate > 0 {
-		item.SampleRate = ainfo.SampleRate
-	}
-	if replaceOldPath != "" {
+	// Single-file checkpoints are no longer needed once output is committed.
+	videoResume.cleanup()
+	audioResume.cleanup()
+
+	if replaceOldPath != "" && !d.cfg.Simulate.Enabled {
 		if r.slot != nil {
 			r.replaceOldPath = replaceOldPath
 		} else {
@@ -1700,19 +1850,15 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		}
 	}
 
-	item.OutputPath = domain.AbsolutePath(outPath)
-	item.FileSize = writtenSize
-	item.Codec = outCodec
 	item.CodecFallback = pendingFallback
-	item.Status = domain.ItemCompleted
-	item.Progress.DownloadBytes = writtenSize
-	markTagged(&item.Progress)
-	markSaved(&item.Progress)
 	r.quality = qualityLabel
 	r.lastOutPath = outPath
-	if pendingFallback != nil {
+	switch {
+	case pendingFallback != nil:
 		item.StatusMessage = fmt.Sprintf("Music video completed after fallback to %s (%s)", qualityLabel, strings.ToUpper(outCodec))
-	} else {
+	case fetchAttempts > 1:
+		item.StatusMessage = fmt.Sprintf("Music video completed (%s, %s; %d attempts)", strings.ToUpper(outCodec), qualityLabel, fetchAttempts)
+	default:
 		item.StatusMessage = fmt.Sprintf("Music video completed (%s, %s)", strings.ToUpper(outCodec), qualityLabel)
 	}
 	d.persistTerminal(ctx, r.reporter, item, func() domain.Event {
@@ -1723,7 +1869,8 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 			Message: item.StatusMessage,
 			Payload: domain.MarshalEventPayload(*item, map[string]any{
 				"codec": outCodec, "quality": qualityLabel,
-				"drm": drmLabel,
+				"drm": drmLabel, "download_attempts": fetchAttempts,
+				"max_attempts": clampAttempts(maxAttempts),
 			}),
 		}
 	})
@@ -1731,14 +1878,6 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	r.cover = nil
 	r.output.release()
 	return true, nil
-}
-
-func fetchHLSText(ctx context.Context, hc *http.Client, rawURL string) (string, error) {
-	raw, err := mvstream.Fetch(ctx, hc, rawURL, nil)
-	if err != nil {
-		return "", err
-	}
-	return string(raw), nil
 }
 
 // selectMVVideoVariants orders eligible HLS video variants and enforces strict

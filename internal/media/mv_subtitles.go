@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/subtitles"
@@ -93,6 +94,28 @@ func (d *Downloader) extractMVSubtitles(
 	return tracks
 }
 
+func (d *Downloader) fetchMVSubtitleSegment(ctx context.Context, segURL string, br *hls.ByteRange) (string, error) {
+	if br == nil || br.Length <= 0 {
+		return d.fetchMVPlaylistText(ctx, segURL)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, playlistRequestTimeout)
+	defer cancel()
+	if fg := mvstream.HTTPClientFromContext(ctx); fg != nil {
+		raw, err := mvstream.Fetch(reqCtx, fg, segURL, br)
+		return string(raw), err
+	}
+	hc, finish := d.beginHLSStreamTransfer(segURL)
+	raw, err := mvstream.Fetch(reqCtx, hc, segURL, br)
+	if finish != nil {
+		if ctx.Err() != nil {
+			finish(cdnhttp.DownloadResult{}, context.Canceled)
+		} else {
+			finish(cdnhttp.DownloadResult{Written: int64(len(raw)), Total: int64(len(raw))}, err)
+		}
+	}
+	return string(raw), err
+}
+
 func (d *Downloader) fetchHLSWebVTTTrack(ctx context.Context, playlistURL string, mediaOrigin *time.Duration) ([]subtitles.Cue, error) {
 	body, err := d.fetchMVPlaylistText(ctx, playlistURL)
 	if err != nil {
@@ -112,11 +135,11 @@ func (d *Downloader) fetchHLSWebVTTTrack(ctx context.Context, playlistURL string
 	segments := make([]string, 0, len(pl.Segments))
 	for _, seg := range pl.Segments {
 		segURL := mvstream.ResourceURL(playlistURL, seg.URI)
-		raw, err := mvstream.Fetch(ctx, d.hlsHTTPClient(), segURL, seg.ByteRange)
+		text, err := d.fetchMVSubtitleSegment(ctx, segURL, seg.ByteRange)
 		if err != nil {
 			return nil, err
 		}
-		segments = append(segments, string(raw))
+		segments = append(segments, text)
 	}
 	return subtitles.MergeWebVTTSegmentsWithOptions(segments, opts), nil
 }
@@ -144,9 +167,12 @@ func toMP4SubtitleInputs(tracks []subtitles.Track) []ammp4.SubtitleTrackInput {
 	return out
 }
 
-// writeMVSubtitleSidecars writes optional .srt and/or .vtt sidecar subtitle
-// files alongside a committed music video file.
-func writeMVSubtitleSidecars(outPath string, tracks []subtitles.Track, formats []string) error {
+type sidecarBlob struct {
+	path string
+	data []byte
+}
+
+func mvSubtitleSidecarBlobs(outPath string, tracks []subtitles.Track, formats []string) []sidecarBlob {
 	if outPath == "" || len(tracks) == 0 || len(formats) == 0 {
 		return nil
 	}
@@ -157,6 +183,7 @@ func writeMVSubtitleSidecars(outPath string, tracks []subtitles.Track, formats [
 	}
 	base := strings.TrimSuffix(outPath, filepath.Ext(outPath))
 	usedSuffix := make(map[string]int, len(tracks))
+	blobs := make([]sidecarBlob, 0, len(tracks)*2)
 	for i, tr := range tracks {
 		if len(tr.Cues) == 0 {
 			continue
@@ -175,46 +202,39 @@ func writeMVSubtitleSidecars(outPath string, tracks []subtitles.Track, formats [
 		}
 		if wantSRT {
 			if body := subtitles.FormatSRT(tr.Cues); body != "" {
-				if err := writeFileAtomically(stem+".srt", []byte(body)); err != nil {
-					return fmt.Errorf("write srt sidecar: %w", err)
-				}
+				blobs = append(blobs, sidecarBlob{path: stem + ".srt", data: []byte(body)})
 			}
 		}
 		if wantVTT {
 			if body := subtitles.FormatWebVTT(tr.Cues); body != "" {
-				if err := writeFileAtomically(stem+".vtt", []byte(body)); err != nil {
-					return fmt.Errorf("write vtt sidecar: %w", err)
-				}
+				blobs = append(blobs, sidecarBlob{path: stem + ".vtt", data: []byte(body)})
 			}
 		}
 	}
-	return nil
+	return blobs
 }
 
-func writeFileAtomically(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".amdl-sub-*")
-	if err != nil {
-		return err
+// writeMVSubtitleSidecars stages and atomically installs optional .srt and/or
+// .vtt sidecar subtitle files alongside a committed music video file using the
+// same 0644 + fsync + rollback-safe staging primitive as lyrics sidecars.
+func writeMVSubtitleSidecars(outPath string, tracks []subtitles.Track, formats []string) error {
+	blobs := mvSubtitleSidecarBlobs(outPath, tracks, formats)
+	if len(blobs) == 0 {
+		return nil
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
+	var sidecars stagedSidecars
+	defer sidecars.discard()
+	for _, b := range blobs {
+		install, discard, err := stageFileAtomic(b.path, b.data)
+		if err != nil {
+			return fmt.Errorf("stage subtitle sidecar %s: %w", filepath.Base(b.path), err)
 		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
+		sidecars.installs = append(sidecars.installs, install)
+		sidecars.discards = append(sidecars.discards, discard)
 	}
-	if err := tmp.Close(); err != nil {
-		return err
+	if err := sidecars.install(); err != nil {
+		return fmt.Errorf("install subtitle sidecar: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
 	return nil
 }
 

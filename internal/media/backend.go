@@ -636,24 +636,7 @@ func (m realMedia) verify(ctx context.Context, staged stagedFile) error {
 
 func (m realMedia) verifyWithSampleRate(ctx context.Context, staged stagedFile, wantSampleRate bool) (int, error) {
 	if staged.isVideo {
-		f, err := os.Open(staged.path)
-		if err != nil {
-			return 0, err
-		}
-		defer f.Close()
-		info, err := f.Stat()
-		if err != nil {
-			return 0, err
-		}
-		if _, err := ammp4.ProbeVideoInfo(f, info.Size()); err != nil {
-			return 0, err
-		}
-		if wantSampleRate {
-			if audioInfo, aerr := ammp4.ProbeAudioInfo(f, info.Size()); aerr == nil && audioInfo.SampleRate > 0 {
-				return audioInfo.SampleRate, nil
-			}
-		}
-		return 0, nil
+		return verifyMP4VideoContainer(staged.path, wantSampleRate)
 	}
 	if staged.inlineCheck != nil && staged.inlineCheck.verified {
 		if staged.inlineCheck.err != nil {

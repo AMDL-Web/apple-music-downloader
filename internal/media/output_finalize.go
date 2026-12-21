@@ -17,6 +17,8 @@ import (
 	"amdl/internal/limits"
 	"amdl/internal/logging"
 	"amdl/internal/pathformat"
+
+	"github.com/SyngUp/amcore-hiro-go/subtitles"
 )
 
 // handleExistingOutput looks at outPath before anything is downloaded to it.
@@ -211,6 +213,7 @@ type trackOutput struct {
 	codec       string
 	quality     string
 	lyrics      trackLyrics
+	subtitles   []subtitles.Track
 	cover       []byte
 	awaitEnrich enrichAwait
 	staged      stagedFile
@@ -333,6 +336,10 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	if !isVideo {
 		if err := sidecars.stageLyrics(backend, out.outPath, d.cfg.Download.LyricsFiles, lyrics); err != nil {
 			return fmt.Errorf("write lyrics file: %w", err)
+		}
+	} else if len(out.subtitles) > 0 && len(d.cfg.Download.MusicVideoSubtitleFiles) > 0 {
+		if err := sidecars.stageSubtitles(backend, out.outPath, d.cfg.Download.MusicVideoSubtitleFiles, out.subtitles); err != nil {
+			logging.FromContext(ctx, d.logger).Warn("stage MV subtitle sidecars failed", "error", err)
 		}
 	}
 	embedded := ""
@@ -480,7 +487,11 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		"item_id", out.item.ID, "adam_id", out.item.AdamID, "codec", outCodec,
 		"bytes", size, "alac_repaired", out.item.ALACDamage != nil)
 	if err := sidecars.install(); err != nil {
-		return fmt.Errorf("write lyrics file: %w", err)
+		if isVideo {
+			logging.FromContext(ctx, d.logger).Warn("install MV subtitle sidecars failed", "error", err)
+		} else {
+			return fmt.Errorf("write lyrics file: %w", err)
+		}
 	}
 	stopDiskWatch()
 	item := out.item
@@ -625,6 +636,15 @@ func (s *stagedSidecars) stageLyrics(backend mediaBackend, path string, formats 
 			if err := s.stage(backend, lyricsSidecarPath(path, format), []byte(text)); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func (s *stagedSidecars) stageSubtitles(backend mediaBackend, path string, formats []string, tracks []subtitles.Track) error {
+	for _, b := range mvSubtitleSidecarBlobs(path, tracks, formats) {
+		if err := s.stage(backend, b.path, b.data); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -947,6 +967,8 @@ func removeStagedParts(outPath string) {
 		filepath.Base(outPath),
 		filepath.Base(lyricsSidecarPath(outPath, "lrc")),
 		filepath.Base(lyricsSidecarPath(outPath, "ttml")),
+		filepath.Base(lyricsSidecarPath(outPath, "srt")),
+		filepath.Base(lyricsSidecarPath(outPath, "vtt")),
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

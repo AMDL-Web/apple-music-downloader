@@ -36,6 +36,8 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/drm"
+	"amdl/internal/jobs"
+	"amdl/internal/limits"
 	"amdl/internal/mvstream"
 )
 
@@ -970,24 +972,37 @@ audio-seg1.m4s
 			}
 
 			outDir := t.TempDir()
-			outPath := filepath.Join(outDir, "should-not-commit.mp4")
+			cfg := config.Default()
+			cfg.Download.DownloadsDir = outDir
+			cfg.Download.TempDir = t.TempDir()
+			cfg.Download.EmbedCover = false
+			cfg.Download.MaxAttempts = 1
+			cfg.Download.MusicVideoQuality = "2160p"
+			cfg.Download.MusicVideoCodec = "hevc"
+			cfg.Download.MusicVideoDynamicRange = "sdr"
+			cfg.Download.MusicVideoAudio = "aac"
+
+			mv := applemusic.Song{ID: "1677888899", Kind: applemusic.TypeVideo, Name: "Corrupt Test", ArtistName: "Artist", DurationInMillis: 2000}
 			d := newTestDownloader(&Downloader{
-				cfg:  config.Default(),
-				http: srv.Client(),
+				cfg:     cfg,
+				catalog: fakeMusicVideoCatalog{mv: mv},
+				wrapper: fakeDownloaderWrapper{status: readyWrapper},
+				http:    srv.Client(),
 			})
 			d.SetDRM(drmStore, live)
 
-			cfg := config.Default().Download
-			cfg.MusicVideoQuality = "2160p"
-			cfg.MusicVideoCodec = "hevc"
-			cfg.MusicVideoDynamicRange = "sdr"
-			cfg.MusicVideoAudio = "aac"
-
-			if _, err := d.DownloadHLSMusicVideo(t.Context(), "1677888899", outPath, nil, cfg); err == nil {
-				t.Fatalf("%s: DownloadHLSMusicVideo succeeded, want segment integrity error", tc.name)
+			job := domain.Job{
+				ID:           "job-mv-corrupt-" + tc.name,
+				Input:        "https://music.apple.com/jp/music-video/corrupt/1677888899",
+				CanonicalKey: "music-video:jp:1677888899",
 			}
-			if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
-				t.Fatalf("%s: incomplete output file %q was committed (statErr=%v)", tc.name, outPath, statErr)
+			reporter := &recordingReporter{}
+			if err := d.ProcessJob(t.Context(), job, reporter); err == nil {
+				t.Fatalf("%s: ProcessJob succeeded, want segment integrity error", tc.name)
+			}
+			entries, _ := os.ReadDir(outDir)
+			if len(entries) > 0 {
+				t.Fatalf("%s: incomplete output files committed in %q: %v", tc.name, outDir, entries)
 			}
 		})
 	}
@@ -1473,25 +1488,43 @@ func TestBuiltInFairPlayHLSMusicVideoWithoutExternalKeys(t *testing.T) {
 		t.Fatalf("drm.NewStore: %v", err)
 	}
 	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.EmbedCover = false
 	cfg.Download.MusicVideoQuality = "2160p" // 4K must stay gated without SL3000/L1 key
 	cfg.Download.MusicVideoCodec = config.MusicVideoCodecHEVC
 	cfg.Download.MusicVideoDynamicRange = config.MusicVideoRangeHDR
 	cfg.Download.MusicVideoAudio = config.MusicVideoAudioAAC
 
-	d := newTestDownloader(&Downloader{cfg: cfg, http: srv.Client()})
+	mv := applemusic.Song{ID: "1802871614", Kind: applemusic.TypeVideo, Name: "FairPlay Test", ArtistName: "Artist", DurationInMillis: 1000}
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeMusicVideoCatalog{mv: mv},
+		wrapper: fakeDownloaderWrapper{status: readyWrapper},
+		http:    srv.Client(),
+	})
 	d.SetDRM(drmStore, live)
 
-	// 1) DownloadHLSMusicVideo succeeds at 1080p HEVC HDR without any external key,
-	//    and decrypts CBCS video using the out-of-band ContentIV.
-	outPath := filepath.Join(t.TempDir(), "fairplay-1080p.mp4")
-	res, err := d.DownloadHLSMusicVideo(t.Context(), "1802871614", outPath, nil, cfg.Download)
-	if err != nil {
-		t.Fatalf("DownloadHLSMusicVideo(fairplay): %v", err)
+	// 1) ProcessJob succeeds at 1080p HEVC HDR via built-in FairPlay without any
+	//    external key, decrypts CBCS video using the out-of-band ContentIV, and
+	//    runs unified container integrity verification (Progress.Verified == true).
+	job := domain.Job{
+		ID:           "job-mv-fairplay",
+		Input:        "https://music.apple.com/jp/music-video/fairplay/1802871614",
+		CanonicalKey: "music-video:jp:1802871614",
 	}
-	if res.Width != 1920 || res.Height != 1080 || res.DRMKind != drm.Kind("fairplay") || res.CredentialID != "" {
-		t.Fatalf("unexpected FairPlay MV result: %+v", res)
+	reporter := &recordingReporter{}
+	if err := d.ProcessJob(t.Context(), job, reporter); err != nil {
+		t.Fatalf("ProcessJob(fairplay): %v", err)
 	}
-	muxed, err := os.ReadFile(outPath)
+	final := reporter.items[len(reporter.items)-1]
+	if final.Status != domain.ItemCompleted || final.Codec != "hevc" || !final.Progress.Verified || !final.Progress.Remuxed || !final.Progress.Tagged || !final.Progress.Saved {
+		t.Fatalf("unexpected FairPlay MV final item: %+v", final)
+	}
+	if !strings.HasSuffix(final.OutputPath, ".mp4") {
+		t.Fatalf("expected .mp4 output path, got %q", final.OutputPath)
+	}
+	muxed, err := os.ReadFile(final.OutputPath)
 	if err != nil {
 		t.Fatalf("read muxed mp4: %v", err)
 	}
@@ -1728,4 +1761,513 @@ func mustStatSize(t *testing.T, path string) int64 {
 		t.Fatal(err)
 	}
 	return fi.Size()
+}
+
+func TestHLSMultiSegmentRespectsPoolAndBandwidthGate(t *testing.T) {
+	t.Parallel()
+	videoInit, videoFrag := testBuildSyntheticFMP4("vide", "hvc1", 24000, 1920, 1080, bytes.Repeat([]byte("VSEG"), 16))
+	const totalSegs = 6
+
+	var active, peak atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v-init.mp4" {
+			_, _ = w.Write(videoInit)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/v-seg-") {
+			cur := active.Add(1)
+			for {
+				p := peak.Load()
+				if cur <= p || peak.CompareAndSwap(p, cur) {
+					break
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+			active.Add(-1)
+			_, _ = w.Write(videoFrag)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	// Suppress bandwidthGate extra connections to 0: multi-segment HLS must
+	// strictly throttle to 1 active primary connection instead of spawning 8.
+	pool := newSegmentPoolFor(2, true)
+	defer pool.bandwidth.close()
+	pool.bandwidth.mu.Lock()
+	pool.bandwidth.resize(0)
+	pool.bandwidth.mu.Unlock()
+
+	d := newTestDownloader(&Downloader{
+		cfg:  config.Default(),
+		http: srv.Client(),
+	})
+	d.segmentPool = pool
+	segs := make([]hls.Segment, totalSegs)
+	for i := range totalSegs {
+		segs[i] = hls.Segment{URI: fmt.Sprintf("%s/v-seg-%d.m4s", srv.URL, i), Duration: 1}
+	}
+	pl := hls.EncryptedMediaPlaylist{InitURI: srv.URL + "/v-init.mp4", Segments: segs}
+	dst := filepath.Join(t.TempDir(), "throttled.mp4")
+	if err := d.downloadAndDecryptMultiSegmentHLS(t.Context(), srv.URL+"/v.m3u8", pl, nil, nil, dst, nil); err != nil {
+		t.Fatalf("downloadAndDecryptMultiSegmentHLS: %v", err)
+	}
+	if got := peak.Load(); got != 1 {
+		t.Fatalf("peak concurrent segment fetches with suppressed extraConns = %d, want 1", got)
+	}
+	if st := pool.bandwidth.snapshot(); st.Primary != 0 {
+		t.Fatalf("bandwidthGate primary leaked: %+v", st)
+	}
+}
+
+func TestHLSMVSingleFileCheckpointResume(t *testing.T) {
+	t.Parallel()
+	// Make payload > 64 KiB so a half-transfer checkpoint is realistic.
+	videoInit, videoFrag1 := testBuildSyntheticFMP4("vide", "hvc1", 24000, 1920, 1080, bytes.Repeat([]byte("RESUME-HLS-0001!"), 4096))
+	videoFrag2 := testBuildSyntheticFMP4Fragment(2, 24000, 24000, bytes.Repeat([]byte("RESUME-HLS-0002!"), 4096))
+	combined := append(append(append([]byte(nil), videoInit...), videoFrag1...), videoFrag2...)
+
+	var (
+		mu             sync.Mutex
+		rangeHeaders   []string
+		bytesServedRun int64
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/single.mp4" {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		rangeHeaders = append(rangeHeaders, r.Header.Get("Range"))
+		mu.Unlock()
+		w.Header().Set("ETag", `"mv-single-v1"`)
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Type", "video/mp4")
+		if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+			var start, end int64
+			end = int64(len(combined)) - 1
+			spec := strings.TrimPrefix(rng, "bytes=")
+			parts := strings.SplitN(spec, "-", 2)
+			_, _ = fmt.Sscanf(parts[0], "%d", &start)
+			if len(parts) > 1 && parts[1] != "" {
+				_, _ = fmt.Sscanf(parts[1], "%d", &end)
+			}
+			if end >= int64(len(combined)) {
+				end = int64(len(combined)) - 1
+			}
+			chunk := combined[start : end+1]
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(combined)))
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(chunk)))
+			w.WriteHeader(http.StatusPartialContent)
+			n, _ := w.Write(chunk)
+			mu.Lock()
+			bytesServedRun += int64(n)
+			mu.Unlock()
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(combined)))
+		w.WriteHeader(http.StatusOK)
+		n, _ := w.Write(combined)
+		mu.Lock()
+		bytesServedRun += int64(n)
+		mu.Unlock()
+	}))
+	defer srv.Close()
+
+	tempDir := t.TempDir()
+	resume := hlsResumeSpec{dir: tempDir, owner: "job-mv-resume", key: "/out/video.mp4#hls-video:2160p"}
+	rawPath, metaPath := resume.paths()
+	if err := os.MkdirAll(filepath.Dir(rawPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a 50% partial checkpoint as if an earlier run was paused/restarted.
+	prefixLen := int64(len(combined) / 2)
+	if err := os.WriteFile(rawPath, combined[:prefixLen], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeResumeMetadata(metaPath, resumeMetadata{
+		Version:    resumeMetadataVersion,
+		SourceHash: sourceFingerprint(srv.URL + "/single.mp4"),
+		Total:      int64(len(combined)),
+		Synced:     prefixLen,
+		ETag:       `"mv-single-v1"`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	d := newTestDownloader(&Downloader{
+		cfg:  config.Default(),
+		http: srv.Client(),
+	})
+	dst := filepath.Join(t.TempDir(), "resumed-video.mp4")
+	spec := hlsSingleFileSpec{
+		url:       srv.URL + "/single.mp4",
+		initLen:   int64(len(videoInit)),
+		totalSize: int64(len(combined)),
+	}
+	if err := d.downloadAndDecryptSingleFileHLSWithResume(t.Context(), spec, nil, nil, dst, resume, nil); err != nil {
+		t.Fatalf("downloadAndDecryptSingleFileHLSWithResume: %v", err)
+	}
+
+	mu.Lock()
+	served := bytesServedRun
+	ranges := append([]string(nil), rangeHeaders...)
+	mu.Unlock()
+	if served != int64(len(combined))-prefixLen {
+		t.Fatalf("resumed run transferred %d bytes, want only suffix %d (ranges=%v)", served, int64(len(combined))-prefixLen, ranges)
+	}
+	if len(ranges) == 0 || !strings.HasPrefix(ranges[0], fmt.Sprintf("bytes=%d-", prefixLen)) {
+		t.Fatalf("expected Range request starting at %d, got %v", prefixLen, ranges)
+	}
+	gotBytes, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotBytes, combined) {
+		t.Fatalf("resumed decrypted file (%d bytes) differs from expected (%d bytes)", len(gotBytes), len(combined))
+	}
+	// Checkpoint remains intact until caller cleans it up after final commit.
+	if _, err := os.Stat(rawPath); err != nil {
+		t.Fatalf("checkpoint was deleted prematurely before caller commit: %v", err)
+	}
+	resume.cleanup()
+	if _, err := os.Stat(rawPath); !os.IsNotExist(err) {
+		t.Fatalf("resume.cleanup did not remove checkpoint %q", rawPath)
+	}
+}
+
+func TestHLSMVMonotonicProgressStagesAndContainerIntegrity(t *testing.T) {
+	t.Parallel()
+
+	videoKey := bytes.Repeat([]byte{0x41}, 16)
+	videoIV := bytes.Repeat([]byte{0x52}, 16)
+	plainVideo := bytes.Repeat([]byte("MONOTONIC-HEVC16"), 4)
+	videoInit, videoFrag := testBuildCBCSVideoFMP4(t, 1920, 1080, plainVideo, videoKey, videoIV)
+	audioInit, audioFrag := testBuildSyntheticFMP4("soun", "mp4a", 48000, 0, 0, bytes.Repeat([]byte("MONOTONIC-AUD-16"), 2))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/master.m3u8":
+			fmt.Fprint(w, strings.Join([]string{
+				"#EXTM3U",
+				`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-aac-256",NAME="AAC",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"`,
+				`#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080,CODECS="hvc1.2.4.L120.B0,mp4a.40.2",VIDEO-RANGE=SDR,HDCP-LEVEL=TYPE-0,ALLOWED-CPC="com.apple.streamingkeydelivery:AppleBaseline",AUDIO="audio-aac-256"`,
+				"video-1080p.m3u8",
+			}, "\n"))
+		case "/video-1080p.m3u8":
+			fmt.Fprint(w, strings.Join([]string{
+				"#EXTM3U",
+				"#EXT-X-TARGETDURATION:6",
+				`#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://mv-video-key",KEYFORMAT="com.apple.streamingkeydelivery",KEYFORMATVERSIONS="1"`,
+				`#EXT-X-MAP:URI="video-init.mp4"`,
+				"#EXTINF:1.0,",
+				"video-seg1.m4s",
+				"#EXT-X-ENDLIST",
+			}, "\n"))
+		case "/audio.m3u8":
+			fmt.Fprint(w, strings.Join([]string{
+				"#EXTM3U",
+				"#EXT-X-TARGETDURATION:6",
+				`#EXT-X-MAP:URI="audio-init.mp4"`,
+				"#EXTINF:1.0,",
+				"audio-seg1.m4s",
+				"#EXT-X-ENDLIST",
+			}, "\n"))
+		case "/video-init.mp4":
+			_, _ = w.Write(videoInit)
+		case "/video-seg1.m4s":
+			_, _ = w.Write(videoFrag)
+		case "/audio-init.mp4":
+			_, _ = w.Write(audioInit)
+		case "/audio-seg1.m4s":
+			_, _ = w.Write(audioFrag)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	live := &fakeFairPlayDRMLiveProvider{
+		fakeDRMLiveProvider: fakeDRMLiveProvider{masterURL: srv.URL + "/master.m3u8", hc: srv.Client()},
+		onFairPlay: func(_ context.Context, _, keyURI string, _ amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error) {
+			k, err := fairplay.NewKey(videoKey, videoIV)
+			if err != nil {
+				return nil, err
+			}
+			return &amcore.KeyMaterial{Key: k, KeyURI: keyURI, ContentIV: videoIV, Extended: true}, nil
+		},
+	}
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.EmbedCover = false
+	cfg.Download.CheckIntegrity = true
+	cfg.Download.MaxParallelDownloads = 1
+
+	mv := applemusic.Song{ID: "1802871699", Kind: applemusic.TypeVideo, Name: "Monotonic", ArtistName: "Artist", DurationInMillis: 1000}
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeMusicVideoCatalog{mv: mv},
+		wrapper: fakeDownloaderWrapper{status: readyWrapper},
+		http:    srv.Client(),
+	})
+	d.decryptLimit = limits.NewSemaphore(1)
+	d.SetDRM(nil, live)
+
+	// Hold the decrypt slot briefly so ItemWaitingDecrypt is also exercised.
+	releaseHeldDecrypt, err := d.decryptLimit.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		releaseHeldDecrypt()
+	}()
+
+	job := domain.Job{
+		ID:           "job-mv-monotonic",
+		Input:        "https://music.apple.com/jp/music-video/monotonic/1802871699",
+		CanonicalKey: "music-video:jp:1802871699",
+	}
+	reporter := &recordingReporter{}
+	if err := d.ProcessJob(t.Context(), job, reporter); err != nil {
+		t.Fatalf("ProcessJob: %v", err)
+	}
+
+	var maxDownload, maxDecrypt float64
+	seenStatus := make(map[domain.ItemStatus]bool)
+	for i, it := range reporter.items {
+		seenStatus[it.Status] = true
+		if it.Progress.Download < maxDownload {
+			t.Fatalf("item snapshot %d (%s): Download regressed %.3f -> %.3f", i, it.Status, maxDownload, it.Progress.Download)
+		}
+		if it.Progress.Decrypt < maxDecrypt {
+			t.Fatalf("item snapshot %d (%s): Decrypt regressed %.3f -> %.3f", i, it.Status, maxDecrypt, it.Progress.Decrypt)
+		}
+		maxDownload = it.Progress.Download
+		maxDecrypt = it.Progress.Decrypt
+	}
+	for _, want := range []domain.ItemStatus{domain.ItemDownloading, domain.ItemRemuxing, domain.ItemSaving, domain.ItemTagging, domain.ItemCompleted} {
+		if !seenStatus[want] {
+			t.Errorf("missing expected lifecycle status %q in HLS MV snapshots", want)
+		}
+	}
+	final := reporter.items[len(reporter.items)-1]
+	if !final.Progress.Verified || !final.Progress.Remuxed || !final.Progress.Tagged || !final.Progress.Saved {
+		t.Fatalf("final progress flags incomplete: %+v", final.Progress)
+	}
+	if ds := d.diskSnapshot(); ds.Post != 0 || ds.CheckpointBytes != 0 {
+		t.Fatalf("diskPressure leaked after HLS MV completion: %+v", ds)
+	}
+
+	// Verify that verifyMP4VideoContainer catches a truncated MP4 file.
+	raw, err := os.ReadFile(final.OutputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyMP4VideoContainer(final.OutputPath, true); err != nil {
+		t.Fatalf("verifyMP4VideoContainer(valid): %v", err)
+	}
+	truncPath := filepath.Join(t.TempDir(), "truncated.mp4")
+	if err := os.WriteFile(truncPath, raw[:len(raw)-32], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyMP4VideoContainer(truncPath, false); err == nil {
+		t.Fatal("verifyMP4VideoContainer accepted truncated MP4")
+	}
+}
+
+func TestMusicVideoCrossExtensionAdoptionAndResetUpgrade(t *testing.T) {
+	t.Parallel()
+
+	videoKey := bytes.Repeat([]byte{0x41}, 16)
+	videoIV := bytes.Repeat([]byte{0x52}, 16)
+	plainVideo := bytes.Repeat([]byte("UPGRADE-HEVC-16!"), 4)
+	videoInit, videoFrag := testBuildCBCSVideoFMP4(t, 1920, 1080, plainVideo, videoKey, videoIV)
+	audioInit, audioFrag := testBuildSyntheticFMP4("soun", "mp4a", 48000, 0, 0, bytes.Repeat([]byte("UPGRADE-AUD-16!!"), 2))
+
+	var webPlaybackCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/master.m3u8":
+			fmt.Fprint(w, strings.Join([]string{
+				"#EXTM3U",
+				`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-aac-256",NAME="AAC",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"`,
+				`#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080,CODECS="hvc1.2.4.L120.B0,mp4a.40.2",VIDEO-RANGE=SDR,HDCP-LEVEL=TYPE-0,ALLOWED-CPC="com.apple.streamingkeydelivery:AppleBaseline",AUDIO="audio-aac-256"`,
+				"video-1080p.m3u8",
+			}, "\n"))
+		case "/video-1080p.m3u8":
+			fmt.Fprint(w, strings.Join([]string{
+				"#EXTM3U",
+				"#EXT-X-TARGETDURATION:6",
+				`#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://mv-video-key",KEYFORMAT="com.apple.streamingkeydelivery",KEYFORMATVERSIONS="1"`,
+				`#EXT-X-MAP:URI="video-init.mp4"`,
+				"#EXTINF:1.0,",
+				"video-seg1.m4s",
+				"#EXT-X-ENDLIST",
+			}, "\n"))
+		case "/audio.m3u8":
+			fmt.Fprint(w, strings.Join([]string{
+				"#EXTM3U",
+				"#EXT-X-TARGETDURATION:6",
+				`#EXT-X-MAP:URI="audio-init.mp4"`,
+				"#EXTINF:1.0,",
+				"audio-seg1.m4s",
+				"#EXT-X-ENDLIST",
+			}, "\n"))
+		case "/video-init.mp4":
+			_, _ = w.Write(videoInit)
+		case "/video-seg1.m4s":
+			_, _ = w.Write(videoFrag)
+		case "/audio-init.mp4":
+			_, _ = w.Write(audioInit)
+		case "/audio-seg1.m4s":
+			_, _ = w.Write(audioFrag)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	live := &fakeFairPlayDRMLiveProvider{
+		fakeDRMLiveProvider: fakeDRMLiveProvider{masterURL: srv.URL + "/master.m3u8", hc: srv.Client()},
+		onFairPlay: func(_ context.Context, _, keyURI string, _ amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error) {
+			k, err := fairplay.NewKey(videoKey, videoIV)
+			if err != nil {
+				return nil, err
+			}
+			return &amcore.KeyMaterial{Key: k, KeyURI: keyURI, ContentIV: videoIV, Extended: true}, nil
+		},
+	}
+
+	mv := applemusic.Song{ID: "1802871700", Kind: applemusic.TypeVideo, Name: "Cross Ext", ArtistName: "Artist", DurationInMillis: 1000}
+
+	// Case 1: overwrite_existing=false with an existing .m4v adopts the .m4v
+	// without downloading a duplicate .mp4.
+	t.Run("adopt_existing_m4v_without_duplicate_mp4", func(t *testing.T) {
+		t.Parallel()
+		dlDir := t.TempDir()
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = dlDir
+		cfg.Download.TempDir = t.TempDir()
+		cfg.Download.OverwriteExisting = false
+		cfg.Download.EmbedCover = false
+
+		d := newTestDownloader(&Downloader{
+			cfg:     cfg,
+			catalog: fakeMusicVideoCatalog{mv: mv},
+			wrapper: fakeDownloaderWrapper{status: readyWrapper},
+			http:    srv.Client(),
+		})
+		countingLive := &countingWebPlaybackLive{
+			fakeFairPlayDRMLiveProvider: live,
+			calls:                       &webPlaybackCalls,
+		}
+		d.SetDRM(nil, countingLive)
+
+		// Compute the canonical .m4v path and pre-populate it.
+		m4vPath := outputPath(cfg, mv, applemusic.TypeVideo, 1, mv.Name, mv.ID, "m4v", "")
+		m4vPath = videoPathWithExt(m4vPath, ".m4v")
+		if err := os.MkdirAll(filepath.Dir(m4vPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(m4vPath, []byte("existing-classic-m4v"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		job := domain.Job{
+			ID:           "job-mv-adopt-m4v",
+			Input:        "https://music.apple.com/jp/music-video/cross-ext/1802871700",
+			CanonicalKey: "music-video:jp:1802871700",
+		}
+		reporter := &recordingReporter{}
+		if err := d.ProcessJob(t.Context(), job, reporter); err != nil {
+			t.Fatalf("ProcessJob(adopt .m4v): %v", err)
+		}
+		final := reporter.items[len(reporter.items)-1]
+		if final.Status != domain.ItemSkipped || filepath.Clean(final.OutputPath) != filepath.Clean(m4vPath) {
+			t.Fatalf("final = %+v, want ItemSkipped adopting %q", final, m4vPath)
+		}
+		mp4Path := videoPathWithExt(m4vPath, ".mp4")
+		if _, err := os.Stat(mp4Path); !os.IsNotExist(err) {
+			t.Fatalf("duplicate .mp4 created alongside adopted .m4v: %q", mp4Path)
+		}
+		if webPlaybackCalls.Load() != 0 {
+			t.Fatalf("webPlayback called %d times despite existing .m4v adoption", webPlaybackCalls.Load())
+		}
+	})
+
+	// Case 2: Resetting a .m4v slot (replace=true, fixedPath=*.m4v) and
+	// upgrading to HLS HEVC must write to .mp4 (never writing HEVC into .m4v)
+	// and schedule removal of the old .m4v.
+	t.Run("reset_m4v_upgrade_to_hls_writes_mp4_not_m4v", func(t *testing.T) {
+		t.Parallel()
+		dlDir := t.TempDir()
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = dlDir
+		cfg.Download.TempDir = t.TempDir()
+		cfg.Download.OverwriteExisting = false
+		cfg.Download.EmbedCover = false
+
+		d := newTestDownloader(&Downloader{
+			cfg:     cfg,
+			catalog: fakeMusicVideoCatalog{mv: mv},
+			wrapper: fakeDownloaderWrapper{status: readyWrapper},
+			http:    srv.Client(),
+		})
+		d.SetDRM(nil, live)
+
+		oldM4V := filepath.Join(dlDir, "Artist - Cross Ext.m4v")
+		if err := os.WriteFile(oldM4V, []byte("old-classic-m4v"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		reporter := &recordingReporter{}
+		job := domain.Job{ID: "job-mv-reset-upgrade", Storefront: "jp"}
+		item := domain.JobItem{ID: "item-1", JobID: job.ID, AdamID: mv.ID, Kind: string(applemusic.TypeVideo)}
+		target := trackTarget{
+			storefront:     "jp",
+			collectionType: applemusic.TypeVideo,
+			fixedPath:      oldM4V,
+			replace:        true,
+		}
+		run := d.newTrackRun(job, item, mv, target, newTrackMetadataResolver(d, "jp"), reporter)
+		run.song = mv
+		run.slot = &jobs.PlannedSlot{FileKey: domain.FileKey{SongID: mv.ID, Slot: domain.SlotMain}, FixedPath: oldM4V, Replace: true}
+		run.record = &detachTestRecordReporter{}
+		if err := run.runMusicVideo(t.Context(), run.stageSetter(t.Context())); err != nil {
+			t.Fatalf("runMusicVideo(reset upgrade): %v", err)
+		}
+
+		wantMP4 := filepath.Join(dlDir, "Artist - Cross Ext.mp4")
+		if filepath.Clean(run.item.OutputPath) != filepath.Clean(wantMP4) {
+			t.Fatalf("OutputPath = %q, want %q (must not write HEVC into .m4v)", run.item.OutputPath, wantMP4)
+		}
+		if run.item.Codec != "hevc" || !run.item.Progress.Verified {
+			t.Fatalf("upgraded item = %+v, want hevc + verified", run.item)
+		}
+		if filepath.Clean(run.replaceOldPath) != filepath.Clean(oldM4V) {
+			t.Fatalf("replaceOldPath = %q, want %q", run.replaceOldPath, oldM4V)
+		}
+		if _, err := os.Stat(wantMP4); err != nil {
+			t.Fatalf("expected upgraded .mp4 at %q: %v", wantMP4, err)
+		}
+		// Old .m4v stays intact until record_run commits SlotDone (and was not overwritten with HEVC).
+		oldRaw, err := os.ReadFile(oldM4V)
+		if err != nil || string(oldRaw) != "old-classic-m4v" {
+			t.Fatalf("old .m4v was clobbered before SlotDone: (%q, %v)", string(oldRaw), err)
+		}
+	})
+}
+
+type countingWebPlaybackLive struct {
+	*fakeFairPlayDRMLiveProvider
+	calls *atomic.Int32
+}
+
+func (c *countingWebPlaybackLive) WebPlaybackMusicVideo(ctx context.Context, adamID string) (ampapi.WebPlaybackVideo, error) {
+	c.calls.Add(1)
+	return c.fakeFairPlayDRMLiveProvider.WebPlaybackMusicVideo(ctx, adamID)
 }

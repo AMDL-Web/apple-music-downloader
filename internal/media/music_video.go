@@ -345,6 +345,40 @@ func videoPathWithExt(path, ext string) string {
 	return strings.TrimSuffix(path, cur) + ext
 }
 
+func altVideoExtPath(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".mp4":
+		return videoPathWithExt(path, ".m4v")
+	case ".m4v":
+		return videoPathWithExt(path, ".mp4")
+	default:
+		return ""
+	}
+}
+
+func (r *trackRun) isVideoPathOwnedByOther(ctx context.Context, cand string) (bool, error) {
+	if r.song.ID == "" {
+		return false, nil
+	}
+	if checker := r.d.pathOwnerChecker(); checker != nil {
+		owner, cerr := checker.FindFilePathOwner(ctx, cand, r.song.ID)
+		if cerr != nil {
+			return false, cerr
+		}
+		if owner != "" {
+			return true, nil
+		}
+	}
+	if !r.d.cfg.Simulate.Enabled {
+		if _, exists := statDiskOutput(cand); exists {
+			if cnID := readMP4CatalogID64(cand); cnID > 0 && strconv.FormatInt(cnID, 10) != r.song.ID {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // resolveVideoOutputPath expands the music-video output path and, when the path
 // is not pinned by a fixed slot path, disambiguates same-name collisions
 // against concurrent downloads, SQLite tracked files, and on-disk MP4 cnID tags.
@@ -354,41 +388,44 @@ func (r *trackRun) resolveVideoOutputPath(ctx context.Context, codec, quality st
 
 func (r *trackRun) resolveVideoOutputPathWithExt(ctx context.Context, codec, quality, ext string) (string, error) {
 	basePath := r.target.outputPath(r.d.cfg, r.song, codec, quality)
-	if r.target.fixedPath == "" && ext != "" {
+	if ext != "" && (r.target.fixedPath == "" || r.target.replace) {
 		basePath = videoPathWithExt(basePath, ext)
 	}
-	if r.target.fixedPath != "" || r.song.ID == "" {
+	if r.song.ID == "" || r.d.mvPathClaims == nil {
 		return basePath, nil
 	}
-	if r.d.mvPathClaims == nil {
+	if r.target.fixedPath != "" && filepath.Clean(basePath) == filepath.Clean(r.target.fixedPath) {
 		return basePath, nil
 	}
 	r.releaseMVPathClaim()
-	checker := r.d.pathOwnerChecker()
-	chosen, key, err := r.d.mvPathClaims.claim(ctx, basePath, r.song.ID, func(checkCtx context.Context, cand string) (bool, error) {
-		if checker != nil {
-			owner, cerr := checker.FindFilePathOwner(checkCtx, cand, r.song.ID)
-			if cerr != nil {
-				return false, cerr
-			}
-			if owner != "" {
-				return true, nil
-			}
-		}
-		if !r.d.cfg.Simulate.Enabled {
-			if _, exists := statDiskOutput(cand); exists {
-				if cnID := readMP4CatalogID64(cand); cnID > 0 && strconv.FormatInt(cnID, 10) != r.song.ID {
-					return true, nil
-				}
-			}
-		}
-		return false, nil
-	})
+	chosen, key, err := r.d.mvPathClaims.claim(ctx, basePath, r.song.ID, r.isVideoPathOwnedByOther)
 	if err != nil {
 		return "", err
 	}
 	r.mvClaimedKey = key
 	return chosen, nil
+}
+
+// claimVideoOutput acquires outPath and, when overwrite_existing is off and the
+// run is not a replacing reset, adopts a matching sibling-extension (.m4v/.mp4)
+// file already on disk for the same music video instead of downloading a duplicate.
+func (r *trackRun) claimVideoOutput(ctx context.Context, outPath, quality string) (bool, error) {
+	if !r.target.replace && !r.d.cfg.Download.OverwriteExisting {
+		if _, exists := r.media.statOutput(outPath); !exists {
+			if alt := altVideoExtPath(outPath); alt != "" {
+				if _, altExists := r.media.statOutput(alt); altExists {
+					ownedByOther, err := r.isVideoPathOwnedByOther(ctx, alt)
+					if err != nil {
+						return false, err
+					}
+					if !ownedByOther {
+						return r.claimOutput(ctx, alt, quality)
+					}
+				}
+			}
+		}
+	}
+	return r.claimOutput(ctx, outPath, quality)
 }
 
 func probeEncryptedVideoCodec(path string) string {
@@ -467,29 +504,60 @@ func (c musicVideoCandidate) height() int {
 	return classicAssetTierHeight(c.asset)
 }
 
-func (r *trackRun) adoptClassicVideo(ctx context.Context) (bool, error) {
+// adoptExistingVideo adopts an already-downloaded .mp4 or .m4v file for this
+// music video before issuing any HLS or Classic network dispatch when the
+// output path does not depend on codec/quality and overwrite_existing is off.
+func (r *trackRun) adoptExistingVideo(ctx context.Context) (bool, error) {
 	d, item := r.d, &r.item
-	// When the output path does not depend on codec/quality and an existing
-	// file for this same MV ID is already on disk, adopt before dispatching.
-	if !r.target.replace && !d.cfg.Download.OverwriteExisting &&
-		(r.target.fixedPath != "" || !fileNamesQuality(pathPattern(d.cfg, r.target.collectionType))) {
-		prePath, perr := r.resolveVideoOutputPath(ctx, "m4v", "")
-		if perr != nil {
-			return true, perr
-		}
-		if _, exists := r.media.statOutput(prePath); exists {
-			prevCodec := item.Codec
-			item.Codec = ""
-			skip, err := r.claimOutput(ctx, prePath, "")
-			if skip || err != nil {
-				r.output.release()
-				return true, err
-			}
-			r.output.release()
-			item.Codec = prevCodec
-		}
+	if r.target.replace || d.cfg.Download.OverwriteExisting {
+		return false, nil
+	}
+	if r.target.fixedPath == "" && fileNamesQuality(pathPattern(d.cfg, r.target.collectionType)) {
+		return false, nil
 	}
 
+	var candidates []string
+	if r.target.fixedPath != "" {
+		candidates = append(candidates, r.target.fixedPath)
+		if alt := altVideoExtPath(r.target.fixedPath); alt != "" {
+			candidates = append(candidates, alt)
+		}
+	} else {
+		mp4Path, err := r.resolveVideoOutputPathWithExt(ctx, "m4v", "", ".mp4")
+		if err != nil {
+			return true, err
+		}
+		m4vPath, err := r.resolveVideoOutputPathWithExt(ctx, "m4v", "", ".m4v")
+		if err != nil {
+			return true, err
+		}
+		candidates = append(candidates, mp4Path, m4vPath)
+	}
+
+	for _, prePath := range candidates {
+		if prePath == "" {
+			continue
+		}
+		if _, exists := r.media.statOutput(prePath); !exists {
+			continue
+		}
+		ownedByOther, err := r.isVideoPathOwnedByOther(ctx, prePath)
+		if err != nil {
+			return true, err
+		}
+		if ownedByOther {
+			continue
+		}
+		prevCodec := item.Codec
+		item.Codec = ""
+		skip, err := r.claimOutput(ctx, prePath, "")
+		if skip || err != nil {
+			r.output.release()
+			return true, err
+		}
+		r.output.release()
+		item.Codec = prevCodec
+	}
 	return false, nil
 }
 
@@ -597,6 +665,10 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 	maxAttempts := r.maxAttempts()
 	templateUsesCodec := r.videoTemplateUsesCodec()
 
+	if done, err := r.adoptExistingVideo(ctx); done {
+		return err
+	}
+
 	var (
 		disp                    *amcore.ClassicDispatch
 		source                  hlsVideoSource
@@ -635,9 +707,6 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		}
 		if needClassic && i == len(candidates) {
 			needClassic = false
-			if done, err := r.adoptClassicVideo(ctx); done {
-				return err
-			}
 			var classic []musicVideoCandidate
 			var err error
 			disp, classic, err = r.classicVideoCandidates(ctx, set)
@@ -734,7 +803,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		}
 
 		if !templateUsesCodec || cand.simulated {
-			skipped, cerr := r.claimOutput(ctx, outPath, tier)
+			skipped, cerr := r.claimVideoOutput(ctx, outPath, tier)
 			if cerr != nil {
 				r.output.release()
 				if ctx.Err() != nil || errors.Is(cerr, db.ErrPathTaken) {
@@ -819,7 +888,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 				fetched.release()
 				return rerr
 			}
-			skipped, cerr := r.claimOutput(ctx, finalPath, tier)
+			skipped, cerr := r.claimVideoOutput(ctx, finalPath, tier)
 			if cerr != nil {
 				r.output.release()
 				cleanupResumableDownload(fetched.rawPath)
