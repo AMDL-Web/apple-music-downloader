@@ -588,6 +588,19 @@ async function runPlan(plan) {
   return 0;
 }
 
+export function parseGpuVisualDiffSummary(output) {
+  const lines = String(output || '').split('\n');
+  const timings = lines.find((l) => l.includes('Timings:') || l.includes('GPU render:'))?.trim() || '';
+  const scenes = lines.find((l) => l.trim().startsWith('Scenes:'))?.trim() || '';
+  const warnings = lines.filter((l) => l.trim().startsWith('warn:')).map((l) => l.trim());
+  const changed = lines.filter((l) => l.trim().startsWith('[CHANGED]')).map((l) => l.trim());
+  const summary = [
+    timings.replace(/^Timings:\s*/, ''),
+    scenes.replace(/^Scenes:\s*/, ''),
+  ].filter(Boolean).join(' | ');
+  return { summary, timings, scenes, warnings, changed };
+}
+
 // A full local verify and a scoped visual edit use the same strict hardware
 // GPU gate (no silent CPU fallback or silent skip). Cloud CI explicitly sets
 // AMDL_SKIP_GPU_TESTS=1; local runs fail loudly when no hardware GPU is found.
@@ -638,6 +651,35 @@ async function verifyGPU(required) {
   }
   rmSync(outDir, { recursive: true, force: true });
   console.log(`  ok gpu-banding (8 GPU scenes @2x, ${(r.ms / 1000).toFixed(2)}s)`);
+
+  const diffScript = fileURLToPath(new URL('./gpu-visual-diff.mjs', import.meta.url));
+  if (existsSync(diffScript)) {
+    const baseRef = resolveDefaultBase();
+    const diffArgs = [diffScript, '--scenes', 'desktop'];
+    if (baseRef) {
+      diffArgs.push('--base', baseRef);
+    } else {
+      diffArgs.push('--self-only');
+    }
+    const gd = await runCommand('gpu-visual-diff', process.execPath, diffArgs, { capture: true });
+    if (gd.code !== 0) {
+      console.error(`FAIL gpu-visual-diff (${(gd.ms / 1000).toFixed(2)}s):`);
+      if (gd.output.trim()) console.error(gd.output.trim());
+      return 1;
+    }
+    const parsed = parseGpuVisualDiffSummary(gd.output);
+    console.log(`  ok gpu-visual-diff (${parsed.summary || `${(gd.ms / 1000).toFixed(2)}s`})`);
+    for (const w of parsed.warnings) {
+      console.log(`  ${w}`);
+    }
+    if (parsed.changed.length > 0) {
+      console.log(`  info gpu-visual-diff: ${parsed.changed.length} desktop scene(s) changed vs ${baseRef} (run \`make gpu-diff\` to inspect visual diffs; \`STRICT_DESKTOP=1 make gpu-diff\` to enforce zero desktop diff):`);
+      for (const line of parsed.changed.slice(0, 6)) {
+        console.log(`    ${line}`);
+      }
+    }
+  }
+
   recordUiGpuVerificationStamp(required ? 'verify-gpu' : 'verify-auto', { gpu: gpuRenderer });
   return 0;
 }

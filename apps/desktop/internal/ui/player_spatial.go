@@ -855,8 +855,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 		// clears nowPlaying's persistent Collapse & Volume pills and exits in
 		// exact deckPart(.48, -10) lockstep with them).
 		narrowStage := func() bool {
-			sz := c.Size().Get()
-			return sz.Width < 700 || (sz.Width >= 700 && sz.Height < 500)
+			return narrowPlayer(c.Size().Get())
 		}
 		topChrome := ui.Row().Style(
 			s.Dynamic(func() s.Attr {
@@ -877,13 +876,13 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 		).DragWindow()
 		spatialEdgeChrome(topChrome, .48, -10).Children(func() {
 			// Compact cover + song identity anchored cleanly beside Collapse.
-			ui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MaxWidth(300)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(9), s.When(narrowStage, s.Grow(1), s.Shrink(1)), s.MinWidth(0), s.MaxWidth(300)).Children(func() {
 				ui.Box().Style(s.Width(30), s.Height(30), s.Radius(7), s.Overflow(s.Clip), s.NoShrink(true)).Children(func() {
 					ui.DynamicOn(func() string { return p.Current().Cover }, func(string) {
 						a.playerCover(p.current.Peek(), 30)
 					})
 				})
-				ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+				ui.Column().Style(s.When(narrowStage, s.Grow(1), s.Shrink(1)), s.MinWidth(0), s.Gap(1)).Children(func() {
 					ui.Text(func() string { return p.Current().Title }).Style(
 						s.FontSize(13), s.FontWeight(650), s.TextColor(deckWhite), s.SingleLine(true), s.Ellipsis("…"),
 					)
@@ -945,7 +944,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			s.Dynamic(func() s.Attr {
 				if narrowStage() {
 					sa := a.effectiveSafeArea()
-					return s.Padding(0, sa.Right, 64+sa.Bottom, sa.Left)
+					return s.Padding(0, sa.Right, portraitSpatialInset+sa.Bottom, sa.Left)
 				}
 				return s.Attr{}
 			}),
@@ -1577,7 +1576,7 @@ func (a *App) spatialSpectrumRibbon(stage *spatialStageState, toggleChannel, tog
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 		strip := scrollXStrip("spatial-spectrum-scroll", func() {
 			ui.Row().Key("spatial-ribbon").Style(
-				s.Height(46), s.Padding(0, 12), s.Justify(s.Center), s.Align(s.Center), s.Gap(8),
+				s.Height(spatialRibbonHeight), s.Padding(0, 12), s.Justify(s.Center), s.Align(s.Center), s.Gap(8),
 			).Children(func() {
 				bar := glassRow().Style(s.Gap(2))
 				bar.Children(func() {

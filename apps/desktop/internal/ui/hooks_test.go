@@ -139,3 +139,34 @@ func TestHooksSwitchAndDeleteReachTheBackend(t *testing.T) {
 		t.Errorf("the backend has %+v", h)
 	}
 }
+
+func TestHookFieldFocusRingSurvivesScrollClip(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	_, tt, _ := hooksApp(t)
+	defer tt.Close()
+	for _, label := range []string{"Add hook", "ntfy"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const field = "amdl-downloads"
+	r, ok := tt.Find(field)
+	if !ok {
+		t.Fatal("hook topic missing")
+	}
+	left, right := int(r.X)-fieldPadX-1, int(r.X+r.W)+fieldPadX+1
+	if left != 400+padCard+5 || right != 880-padCard-5 {
+		t.Errorf("topic shifted in 480 DIP sheet: %v", r)
+	}
+	if err := tt.Focus(field); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	for _, x := range []int{left - 2, right + 1} {
+		px := testPixel(t, tt, x, int(r.Center().Y))
+		if int(px.B)-int(px.R) < 40 {
+			t.Errorf("no blue focus ring at x=%d outside %v: %v", x, r, px)
+		}
+	}
+}

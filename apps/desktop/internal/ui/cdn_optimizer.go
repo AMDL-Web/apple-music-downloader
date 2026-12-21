@@ -713,6 +713,7 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool, alternatives bool) {
 	}
 	ui.Show(showPresets, func() {
 		type presetsKey struct {
+			phone  bool
 			sig    string
 			curVal string
 			isOff  bool
@@ -727,6 +728,7 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool, alternatives bool) {
 					fmt.Fprintf(&b, "%s=%s/%g/%v/%v/%v/%t;", p.ID, p.Value, p.PoolMBps, p.Samples, p.Timeouts, p.ValidationMBps, p.Recommended)
 				}
 				return presetsKey{
+					phone:  alternatives && a.isPhone(),
 					sig:    b.String(),
 					curVal: a.currentMediaCDNValue(),
 					isOff:  off(),
@@ -738,7 +740,7 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool, alternatives bool) {
 				}
 				if alternatives {
 					for _, p := range ps {
-						if a.isPhone() {
+						if pk.phone {
 							ui.Column().Key(p.ID).Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(6), style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
 								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 									ui.Text(mediaCDNPresetTitle(p.ID)).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"))
@@ -762,14 +764,17 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool, alternatives bool) {
 					}
 					return
 				}
-				cols := min(3, max(1, len(ps)))
-				if a.isPhone() || a.settingsWidth() < 520 {
-					cols = 1
-				} else if a.settingsWidth() < 700 {
-					cols = min(2, max(1, len(ps)))
-				}
 				ui.Box().Style(
-					style.Columns(style.Repeat(cols, style.Fr(1))),
+					style.Dynamic(func() style.Attr {
+						w := a.settingsWidth()
+						cols := 3
+						if a.isPhone() || w < 520 {
+							cols = 1
+						} else if w < 700 {
+							cols = 2
+						}
+						return style.Columns(style.Repeat(min(cols, len(ps)), style.Fr(1)))
+					}),
 					style.Gap(10),
 				).Children(func() {
 					for _, p := range ps {
@@ -906,6 +911,7 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 			a.mediaCDNOptimizerPresets(off, true)
 			ui.Show(showTable, func() {
 				type nodesKey struct {
+					phone    bool
 					count    int
 					done     int
 					showCold bool
@@ -922,6 +928,7 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 							done = 0 // The per-edge measurements no longer change.
 						}
 						return nodesKey{
+							phone:    a.isPhone(),
 							count:    len(snap.Nodes),
 							done:     done,
 							showCold: snap.ColdTested || snap.ColdTrack != "" || snap.Phase == "benchmarking_cold",
@@ -940,7 +947,7 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 								maxSpeed = n.SpeedMBps
 							}
 						}
-						phone := a.isPhone()
+
 						ui.Column().Style(
 							style.Padding(4),
 							style.Gap(2),
@@ -949,7 +956,7 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 							style.BorderWidth(1),
 							style.BorderColor(adaptiveInk.Line),
 						).Children(func() {
-							if phone {
+							if nk.phone {
 								for _, node := range nodes {
 									n := node
 									selected := slices.Contains(activeIPs, n.IP)

@@ -4105,18 +4105,6 @@ func (msgs Messages) LatestDownloadFinished(when string) string {
 	return Catalog.Format(msgs.locale, "latestDownloadFinished", map[string]any{"when": when})
 }
 
-// LatestDownloadedCount says "{count} downloaded"
-// in the language the app shows.
-func LatestDownloadedCount(count int) string {
-	return Catalog.Say("latestDownloadedCount", map[string]any{"count": count})
-}
-
-// LatestDownloadedCount says "{count} downloaded"
-// in the language of msgs.
-func (msgs Messages) LatestDownloadedCount(count int) string {
-	return Catalog.Format(msgs.locale, "latestDownloadedCount", map[string]any{"count": count})
-}
-
 // AlbumDiscNumber says "Disc {disc}"
 // in the language the app shows.
 func AlbumDiscNumber(disc int) string {

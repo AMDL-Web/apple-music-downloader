@@ -131,6 +131,11 @@ func TestVideoActiveMarkDoesNotOpenPreviousFailure(t *testing.T) {
 		"GET /api/v1/downloads/new": func(w http.ResponseWriter, _ *http.Request) {
 			testkit.Reply(w, http.StatusOK, client.DownloadDetail{Job: next})
 		},
+		// The demo has no such job. Its 404 would remove the active run
+		// before the UI thread can observe the navigation.
+		"GET /api/v1/downloads/new/events": func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		},
 	})
 	run(func() bool { return a.Store.Loaded })
 	old := next
@@ -202,5 +207,61 @@ func TestAppleLibraryMusicVideosKeepsSyncBarAndWideTiles(t *testing.T) {
 	tt.Frame()
 	if tt.HasText("Clip 0") {
 		t.Fatalf("music videos leaked back into albums tab: %q", tt.Texts())
+	}
+}
+
+func TestArtistVideoShelfWithoutMotion(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	s := a.Store
+	s.SetOmniText("artist")
+	s.WantSearch("artist")
+	s.Search.Status = store.SearchReady
+	ar := &s.Search.Artist
+	*ar = store.ArtistPages{ID: "9", Artist: client.SearchHit{ID: "9", Type: "artist", Name: "Artist"}, Status: store.SearchReady, Include: domain.ArtistIncludeAlbums, Albums: client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "123", Name: "Album one"}}}}
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	first := videoBounds(t, tt, "Album one")
+	if first.W != first.H {
+		t.Fatalf("album is not square: %v", first)
+	}
+	ar.Include = domain.ArtistIncludeMusicVideos
+	ar.Switching = true
+	a.Sync()
+	tt.Frame()
+	if b := videoBounds(t, tt, "Album one"); b.W != b.H {
+		t.Errorf("pending switch reshaped outgoing album: %v", b)
+	}
+	ar.Switching = false
+	ar.Albums.Items = nil
+	for i := range 9 {
+		ar.Albums.Items = append(ar.Albums.Items, client.SearchHit{Type: "music-video", ID: fmt.Sprint(200 + i), Name: fmt.Sprintf("Clip %d", i), DurationMS: 182000})
+	}
+	a.Sync()
+	a.FocusField()
+	tt.Frame()
+	poster := videoBounds(t, tt, "Clip 0")
+	next := videoBounds(t, tt, "Clip 3")
+	if math.Abs(float64(poster.H-poster.W*9/16)) > 1 || next.Y <= poster.Y || next.X != poster.X {
+		t.Errorf("MV shelf should have 3 wide posters per row: %v, %v", poster, next)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if a.searchSel != "music-video:200" || a.searchReveal {
+		t.Errorf("first MV not revealed: %q, pending=%t", a.searchSel, a.searchReveal)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if a.searchSel != "music-video:203" || a.searchReveal {
+		t.Errorf("down did not reveal same column in second row: %q, pending=%t", a.searchSel, a.searchReveal)
+	}
+	// An artist with no primary releases can open directly on video results.
+	ar.Include = domain.ArtistIncludeAll
+	ar.Sections = []client.ArtistSection{{ID: domain.ArtistIncludeMusicVideos, Count: len(ar.Albums.Items)}}
+	a.Sync()
+	tt.Frame()
+	if b := videoBounds(t, tt, "Clip 3"); b != next || a.searchSections()[0].cols != 3 {
+		t.Errorf("default video-only shelf lost its grid: %v", b)
 	}
 }

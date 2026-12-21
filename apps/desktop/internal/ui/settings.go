@@ -260,7 +260,7 @@ func (a *App) showSection(id string) {
 		id = ""
 	}
 	f := &a.set
-	f.page, f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff, f.gliding, f.glidePending = id, id, true, -1, false, 0, false, false
+	f.pinSection(id)
 	if m := f.opening; m != nil && a.Screen == ScreenSettings {
 		r := m.span.Peek()
 		if i, ok := m.order[id]; ok && (i < r.start || i >= r.end || f.tops[id] > m.st.MaxY()+.5) {
@@ -269,10 +269,16 @@ func (a *App) showSection(id string) {
 			f.gliding, f.glidePending, f.glideTo = true, true, -1
 		}
 	}
+	a.Sync()
+}
+
+// The desktop settings window uses pin (not just the navigation highlight)
+// to choose the sections it mounts on the first frame.
+func (f *settingsForm) pinSection(id string) {
+	f.page, f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff, f.gliding, f.glidePending = id, id, true, -1, false, 0, false, false
 	if f.pageSig != nil {
 		f.pageSig.Set(id)
 	}
-	a.Sync()
 }
 
 // warmSettings kicks off Settings' server and config fetches when reachable and
@@ -386,6 +392,14 @@ func (a *App) settings() {
 			})
 			return
 		}
+		// Follow both navigation clicks and scroll-driven changes. The
+		// phone index and the explicit Status detail share desktop id "".
+		ui.Watch(f.pageSig.Get, func(id, _ string) {
+			if id == "" && a.sig.mobileSettingsSection.Peek() == "status" {
+				return
+			}
+			a.setMobileSettingsSection(id)
+		})
 		var area, contentEl ui.Element
 		ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
 			a.settingsNavigation(available.Get)
@@ -427,10 +441,9 @@ func (a *App) mobileSettings(width func() float32, available func() bool) {
 	a.watchSettingsPolling()
 	ui.Watch(a.mobileSettingsSection, func(sec, _ string) {
 		if sec == "" {
-			return
-		}
-		if page, _, ok := a.findSettingsPage(sec); ok && a.set.pageSig != nil && a.set.pageSig.Peek() != page.id {
-			a.set.pageSig.Set(page.id)
+			a.set.pinSection("")
+		} else if page, _, ok := a.findSettingsPage(sec); ok {
+			a.set.pinSection(page.id)
 		}
 	})
 	ui.DynamicOn(a.mobileSettingsSection, func(sec string) {
