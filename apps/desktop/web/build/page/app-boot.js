@@ -222,7 +222,7 @@
     setTimeout(function () {
       if (a.parentNode) a.parentNode.removeChild(a);
       URL.revokeObjectURL(url);
-    }, 1000);
+    }, 60000);
   }
 
   var worker = null;

@@ -85,20 +85,40 @@
       musicFileCount--;
     }
     openJournals.delete(path);
+    zipPrepQueue.delete(path);
     nodes.delete(path);
   }
 
   // A 32 KiB append must not copy the previous contents of an entire track.
   // Keep the last page small for sidecars, and materialize holes only on read.
   var PAGE = 256 * 1024;
+  var BLOB_SEG_PAGES = 16; // 4 MiB per cached Blob segment
   var shared = new WeakSet();
   class FileData {
     constructor() {
       this.pages = [];
       this.byteLength = 0;
+      this.pageCRCs = [];
+      this.pageCRCLens = [];
+      this.blobSegments = [];
+      this.blobSegLens = [];
+    }
+
+    invalidatePage(index) {
+      if (index < this.pageCRCs.length) this.pageCRCs[index] = undefined;
+      var seg = Math.floor(index / BLOB_SEG_PAGES);
+      if (seg < this.blobSegments.length) this.blobSegments[seg] = undefined;
     }
 
     write(src, pos) {
+      var prevLen = this.byteLength;
+      if (src.length && pos > prevLen && prevLen % PAGE !== 0) {
+        this.invalidatePage(Math.floor(prevLen / PAGE));
+      }
+      if (src.length && pos > prevLen && prevLen > 0) {
+        var oldLastSeg = Math.floor((Math.ceil(prevLen / PAGE) - 1) / BLOB_SEG_PAGES);
+        if (oldLastSeg < this.blobSegments.length) this.blobSegments[oldLastSeg] = undefined;
+      }
       for (var i = 0; i < src.length;) {
         var index = Math.floor(pos / PAGE), off = pos % PAGE;
         var n = Math.min(PAGE - off, src.length - i);
@@ -110,6 +130,7 @@
           page = this.pages[index] = next;
         }
         page.set(src.subarray(i, i + n), off);
+        this.invalidatePage(index);
         i += n;
         pos += n;
       }
@@ -129,11 +150,36 @@
     }
 
     truncate(length) {
-      if (length < this.byteLength) {
-        this.pages.length = Math.ceil(length / PAGE);
-        var last = this.pages.length - 1;
+      var prevLen = this.byteLength;
+      if (length < prevLen) {
+        var newPages = Math.ceil(length / PAGE);
+        this.pages.length = newPages;
+        var last = newPages - 1;
         if (length % PAGE && this.pages[last]) {
           this.pages[last] = this.pages[last].slice(0, length % PAGE);
+        }
+        if (this.pageCRCs.length > newPages) {
+          this.pageCRCs.length = newPages;
+          this.pageCRCLens.length = newPages;
+        }
+        if (length % PAGE && last >= 0 && last < this.pageCRCs.length) {
+          this.pageCRCs[last] = undefined;
+        }
+        var newSegs = Math.ceil(newPages / BLOB_SEG_PAGES);
+        if (this.blobSegments.length > newSegs) {
+          this.blobSegments.length = newSegs;
+          this.blobSegLens.length = newSegs;
+        }
+        if (newSegs > 0 && newSegs - 1 < this.blobSegments.length) {
+          this.blobSegments[newSegs - 1] = undefined;
+        }
+      } else if (length > prevLen) {
+        if (prevLen % PAGE !== 0) {
+          this.invalidatePage(Math.floor(prevLen / PAGE));
+        }
+        if (prevLen > 0) {
+          var prevLastSeg = Math.floor((Math.ceil(prevLen / PAGE) - 1) / BLOB_SEG_PAGES);
+          if (prevLastSeg < this.blobSegments.length) this.blobSegments[prevLastSeg] = undefined;
         }
       }
       this.byteLength = length;
@@ -145,20 +191,29 @@
       var copy = new FileData();
       copy.byteLength = this.byteLength;
       copy.pages = this.pages.slice();
+      copy.pageCRCs = this.pageCRCs.slice();
+      copy.pageCRCLens = this.pageCRCLens.slice();
+      copy.blobSegments = this.blobSegments.slice();
+      copy.blobSegLens = this.blobSegLens.slice();
       copy.pages.forEach(page => shared.add(page));
       return copy;
     }
 
+    pageSlice(index) {
+      var start = index * PAGE;
+      var n = Math.min(PAGE, this.byteLength - start);
+      if (n <= 0) return new Uint8Array(0);
+      var page = this.pages[index];
+      if (page && page.length >= n) return page.subarray(0, n);
+      var padded = new Uint8Array(n);
+      if (page) padded.set(page);
+      return padded;
+    }
+
     *chunks() {
-      for (var pos = 0; pos < this.byteLength; pos += PAGE) {
-        var n = Math.min(PAGE, this.byteLength - pos);
-        var page = this.pages[pos / PAGE];
-        if (page && page.length >= n) yield page.subarray(0, n);
-        else {
-          var padded = new Uint8Array(n);
-          if (page) padded.set(page);
-          yield padded;
-        }
+      var count = Math.ceil(this.byteLength / PAGE);
+      for (var index = 0; index < count; index++) {
+        yield this.pageSlice(index);
       }
     }
 
@@ -679,7 +734,11 @@
   function mirrorToLocalFolder(path) {
     var node = nodes.get(path);
     if (!musicOutput(path, node)) return;
-    queueMirror(path, node);
+    if (musicDirHandle && musicDirState === "granted") {
+      queueMirror(path, node);
+    } else {
+      scheduleZipPrep(path, node);
+    }
     emitChange();
   }
 
@@ -719,12 +778,12 @@
   }
 
   // ---- Minimal uncompressed (Store) ZIP builder (RFC / PKWARE APPNOTE) ----
-  // Slice-by-4 CRC-32 tables avoid byte-by-byte loops during multi-MB track export.
+  // Slice-by-8 CRC-32 tables + GF(2) CRC-32 combine let each 256 KiB page cache
+  // its own CRC so in-place head patches (e.g. album ReplayGain) only rehash
+  // the touched pages while reusing the audio payload's cached CRCs and Blobs.
   var crcTables = (function () {
+    var tables = [];
     var t0 = new Uint32Array(256);
-    var t1 = new Uint32Array(256);
-    var t2 = new Uint32Array(256);
-    var t3 = new Uint32Array(256);
     for (var n = 0; n < 256; n++) {
       var c = n;
       for (var k = 0; k < 8; k++) {
@@ -732,18 +791,31 @@
       }
       t0[n] = c >>> 0;
     }
-    for (var i = 0; i < 256; i++) {
-      t1[i] = ((t0[i] >>> 8) ^ t0[t0[i] & 0xff]) >>> 0;
-      t2[i] = ((t1[i] >>> 8) ^ t0[t1[i] & 0xff]) >>> 0;
-      t3[i] = ((t2[i] >>> 8) ^ t0[t2[i] & 0xff]) >>> 0;
+    tables.push(t0);
+    for (var s = 1; s < 8; s++) {
+      var prev = tables[s - 1];
+      var next = new Uint32Array(256);
+      for (var i = 0; i < 256; i++) {
+        next[i] = ((prev[i] >>> 8) ^ t0[prev[i] & 0xff]) >>> 0;
+      }
+      tables.push(next);
     }
-    return [t0, t1, t2, t3];
+    return tables;
   })();
 
   function updateCRC(c, bytes) {
     var t0 = crcTables[0], t1 = crcTables[1], t2 = crcTables[2], t3 = crcTables[3];
+    var t4 = crcTables[4], t5 = crcTables[5], t6 = crcTables[6], t7 = crcTables[7];
     var i = 0;
     var len = bytes.length;
+    for (; i + 8 <= len; i += 8) {
+      var a = (c ^ (bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24))) >>> 0;
+      var b = (bytes[i + 4] | (bytes[i + 5] << 8) | (bytes[i + 6] << 16) | (bytes[i + 7] << 24)) >>> 0;
+      c = (
+        t7[a & 0xff] ^ t6[(a >>> 8) & 0xff] ^ t5[(a >>> 16) & 0xff] ^ t4[a >>> 24] ^
+        t3[b & 0xff] ^ t2[(b >>> 8) & 0xff] ^ t1[(b >>> 16) & 0xff] ^ t0[b >>> 24]
+      ) >>> 0;
+    }
     for (; i + 4 <= len; i += 4) {
       c ^= bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24);
       c = (t3[c & 0xff] ^ t2[(c >>> 8) & 0xff] ^ t1[(c >>> 16) & 0xff] ^ t0[c >>> 24]) >>> 0;
@@ -754,92 +826,351 @@
     return c >>> 0;
   }
 
+  function gf2MatrixTimes(mat, vec) {
+    var sum = 0;
+    var i = 0;
+    vec >>>= 0;
+    while (vec !== 0) {
+      if (vec & 1) sum ^= mat[i];
+      vec >>>= 1;
+      i++;
+    }
+    return sum >>> 0;
+  }
+
+  function gf2MatrixSquare(square, mat) {
+    for (var n = 0; n < 32; n++) {
+      square[n] = gf2MatrixTimes(mat, mat[n]);
+    }
+  }
+
+  function buildCRCZeroMatrix(len) {
+    var odd = new Uint32Array(32);
+    var even = new Uint32Array(32);
+    odd[0] = 0xedb88320;
+    var row = 1;
+    for (var n = 1; n < 32; n++) {
+      odd[n] = row;
+      row <<= 1;
+    }
+    gf2MatrixSquare(even, odd);
+    gf2MatrixSquare(odd, even);
+    var out = new Uint32Array(32);
+    for (var b = 0; b < 32; b++) out[b] = (1 << b) >>> 0;
+    var rem = len;
+    while (rem > 0) {
+      gf2MatrixSquare(even, odd);
+      if (rem & 1) {
+        for (var j = 0; j < 32; j++) out[j] = gf2MatrixTimes(even, out[j]);
+      }
+      rem = Math.floor(rem / 2);
+      if (rem === 0) break;
+      gf2MatrixSquare(odd, even);
+      if (rem & 1) {
+        for (var k = 0; k < 32; k++) out[k] = gf2MatrixTimes(odd, out[k]);
+      }
+      rem = Math.floor(rem / 2);
+    }
+    return out;
+  }
+
+  // Precomputed GF(2) operator for shifting a CRC by one full 256 KiB page.
+  var crcPageMatrix = buildCRCZeroMatrix(PAGE);
+
+  function crc32Combine(crc1, crc2, len2) {
+    if (len2 <= 0) return crc1 >>> 0;
+    if (len2 === PAGE) return (gf2MatrixTimes(crcPageMatrix, crc1) ^ crc2) >>> 0;
+    var odd = new Uint32Array(32);
+    var even = new Uint32Array(32);
+    odd[0] = 0xedb88320;
+    var row = 1;
+    for (var n = 1; n < 32; n++) {
+      odd[n] = row;
+      row <<= 1;
+    }
+    gf2MatrixSquare(even, odd);
+    gf2MatrixSquare(odd, even);
+    crc1 >>>= 0;
+    crc2 >>>= 0;
+    var rem = len2;
+    while (rem > 0) {
+      gf2MatrixSquare(even, odd);
+      if (rem & 1) crc1 = gf2MatrixTimes(even, crc1);
+      rem = Math.floor(rem / 2);
+      if (rem === 0) break;
+      gf2MatrixSquare(odd, even);
+      if (rem & 1) crc1 = gf2MatrixTimes(odd, crc1);
+      rem = Math.floor(rem / 2);
+    }
+    return (crc1 ^ crc2) >>> 0;
+  }
+
+  // Cooperative macrotask yield without setTimeout(0)'s 4ms nested clamp or
+  // 1000ms background-tab throttling.
+  var yieldZipTask = (function () {
+    if (typeof MessageChannel === "function") {
+      var ch = new MessageChannel();
+      var waiters = [];
+      ch.port1.onmessage = function () {
+        var list = waiters;
+        waiters = [];
+        for (var i = 0; i < list.length; i++) list[i]();
+      };
+      if (typeof ch.port1.start === "function") ch.port1.start();
+      if (typeof ch.port1.unref === "function") ch.port1.unref();
+      if (typeof ch.port2.unref === "function") ch.port2.unref();
+      return function () {
+        return new Promise(function (resolve) {
+          waiters.push(resolve);
+          if (waiters.length === 1) ch.port2.postMessage(null);
+        });
+      };
+    }
+    return function () {
+      return new Promise(function (resolve) { setTimeout(resolve, 0); });
+    };
+  })();
+
+  function nowMs() {
+    return typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+  }
+
+  var ZIP_PREP_SLICE_MS = 12;
+  var zipPrepQueue = new Set();
+  var zipPrepRunning = false;
+  var zipUrgentCount = 0;
+
+  function ensurePageCRC(data, index) {
+    var start = index * PAGE;
+    var expectedLen = Math.min(PAGE, data.byteLength - start);
+    if (expectedLen <= 0) return 0;
+    var cached = data.pageCRCs[index];
+    if (cached !== undefined && data.pageCRCLens[index] === expectedLen) {
+      return cached;
+    }
+    var crc = (updateCRC(0xffffffff, data.pageSlice(index)) ^ 0xffffffff) >>> 0;
+    data.pageCRCs[index] = crc;
+    data.pageCRCLens[index] = expectedLen;
+    return crc;
+  }
+
+  function ensureBlobSegment(data, segIndex) {
+    var firstPage = segIndex * BLOB_SEG_PAGES;
+    var segStart = firstPage * PAGE;
+    var expectedLen = Math.min(BLOB_SEG_PAGES * PAGE, data.byteLength - segStart);
+    if (expectedLen <= 0) return null;
+    var cached = data.blobSegments[segIndex];
+    if (cached !== undefined && data.blobSegLens[segIndex] === expectedLen) {
+      return cached;
+    }
+    var pageCount = Math.ceil(data.byteLength / PAGE);
+    var endPage = Math.min(pageCount, firstPage + BLOB_SEG_PAGES);
+    var parts = [];
+    for (var p = firstPage; p < endPage; p++) {
+      parts.push(data.pageSlice(p));
+    }
+    var blob = new Blob(parts);
+    data.blobSegments[segIndex] = blob;
+    data.blobSegLens[segIndex] = expectedLen;
+    return blob;
+  }
+
+  function mirrorPageCRC(live, snap, index, crc, len) {
+    if (!live || live === snap || live.byteLength !== snap.byteLength) return;
+    if (live.pages[index] !== snap.pages[index]) return;
+    live.pageCRCs[index] = crc;
+    live.pageCRCLens[index] = len;
+  }
+
+  function mirrorBlobSegment(live, snap, segIndex, blob, segLen) {
+    if (!live || live === snap || live.byteLength !== snap.byteLength) return;
+    var firstPage = segIndex * BLOB_SEG_PAGES;
+    var endPage = Math.min(Math.ceil(snap.byteLength / PAGE), firstPage + BLOB_SEG_PAGES);
+    for (var p = firstPage; p < endPage; p++) {
+      if (live.pages[p] !== snap.pages[p]) return;
+    }
+    live.blobSegments[segIndex] = blob;
+    live.blobSegLens[segIndex] = segLen;
+  }
+
+  async function prepareFileData(data, shouldAbort, budgetRef, mirrorTo) {
+    var pageCount = Math.ceil(data.byteLength / PAGE);
+    var crc = 0;
+    for (var p = 0; p < pageCount; p++) {
+      if (shouldAbort && shouldAbort()) return null;
+      var start = p * PAGE;
+      var len = Math.min(PAGE, data.byteLength - start);
+      var hadCached = data.pageCRCs[p] !== undefined && data.pageCRCLens[p] === len;
+      var pageCRC = ensurePageCRC(data, p);
+      if (!hadCached) mirrorPageCRC(mirrorTo, data, p, pageCRC, len);
+      crc = p === 0 ? pageCRC : crc32Combine(crc, pageCRC, len);
+      if (!hadCached && nowMs() - budgetRef.t >= ZIP_PREP_SLICE_MS) {
+        await yieldZipTask();
+        budgetRef.t = nowMs();
+      }
+    }
+    var segCount = Math.ceil(pageCount / BLOB_SEG_PAGES);
+    var blobs = [];
+    for (var s = 0; s < segCount; s++) {
+      if (shouldAbort && shouldAbort()) return null;
+      var segStart = s * BLOB_SEG_PAGES * PAGE;
+      var segLen = Math.min(BLOB_SEG_PAGES * PAGE, data.byteLength - segStart);
+      var hadBlob = data.blobSegments[s] !== undefined && data.blobSegLens[s] === segLen;
+      var segBlob = ensureBlobSegment(data, s);
+      if (segBlob) {
+        if (!hadBlob) mirrorBlobSegment(mirrorTo, data, s, segBlob, segLen);
+        blobs.push(segBlob);
+      }
+      if (!hadBlob && nowMs() - budgetRef.t >= ZIP_PREP_SLICE_MS) {
+        await yieldZipTask();
+        budgetRef.t = nowMs();
+      }
+    }
+    return { crc: crc >>> 0, blobs: blobs };
+  }
+
+  function scheduleMicrotask(fn) {
+    if (typeof queueMicrotask === "function") queueMicrotask(fn);
+    else Promise.resolve().then(fn);
+  }
+
+  function scheduleZipPrep(path, node) {
+    if (!musicOutput(path, node) || musicDirState === "granted") return;
+    if (typeof Blob !== "function") return;
+    zipPrepQueue.add(path);
+    if (!zipPrepRunning) {
+      zipPrepRunning = true;
+      scheduleMicrotask(pumpZipPrep);
+    }
+  }
+
+  async function pumpZipPrep() {
+    try {
+      await yieldZipTask();
+      var budgetRef = { t: nowMs() };
+      while (zipPrepQueue.size > 0) {
+        if (zipUrgentCount > 0 || musicDirState === "granted") {
+          if (musicDirState === "granted") zipPrepQueue.clear();
+          break;
+        }
+        var path = zipPrepQueue.values().next().value;
+        zipPrepQueue.delete(path);
+        var node = nodes.get(path);
+        if (!musicOutput(path, node)) continue;
+        var res = await prepareFileData(
+          node.data,
+          function () {
+            return zipUrgentCount > 0 || musicDirState === "granted" || nodes.get(path) !== node || !!node.writers;
+          },
+          budgetRef
+        );
+        if (res === null && zipUrgentCount > 0 && musicOutput(path, node)) {
+          zipPrepQueue.add(path);
+          break;
+        }
+      }
+    } catch (_) {
+      // Background warm-up is best-effort; buildStoreZip computes on demand.
+    } finally {
+      zipPrepRunning = false;
+      if (zipPrepQueue.size > 0 && zipUrgentCount === 0 && musicDirState !== "granted") {
+        zipPrepRunning = true;
+        scheduleMicrotask(pumpZipPrep);
+      }
+    }
+  }
+
   async function buildStoreZip(entries) {
     var encoder = new TextEncoder();
     var localParts = [];
     var centralParts = [];
     var offset = 0;
-    var budget = Date.now();
+    var budgetRef = { t: nowMs() };
     if (entries.length > 65535) throw new Error("Too many files for ZIP32");
 
-    for (var i = 0; i < entries.length; i++) {
-      var nameBytes = encoder.encode(entries[i].name);
-      var data = entries[i].data;
-      var size = data.byteLength;
-      if (nameBytes.length > 65535 || offset + size + 30 + nameBytes.length > 0xffffffff) {
-        throw new Error("Files exceed ZIP32 limits");
-      }
-      var crc = 0xffffffff;
-      var parts = [];
-      for (var chunk of data.chunks()) {
-        crc = updateCRC(crc, chunk);
-        parts.push(chunk);
-        if (Date.now() - budget >= 5) {
-          await new Promise(resolve => setTimeout(resolve, 0));
-          budget = Date.now();
+    zipUrgentCount++;
+    try {
+      for (var i = 0; i < entries.length; i++) {
+        var nameBytes = encoder.encode(entries[i].name);
+        var data = entries[i].data;
+        var size = data.byteLength;
+        if (nameBytes.length > 65535 || offset + size + 30 + nameBytes.length > 0xffffffff) {
+          throw new Error("Files exceed ZIP32 limits");
         }
+        var prepared = await prepareFileData(data, null, budgetRef, entries[i].live);
+        var crc = prepared.crc;
+
+        var lh = new Uint8Array(30 + nameBytes.byteLength);
+        var ldv = new DataView(lh.buffer);
+        ldv.setUint32(0, 0x04034b50, true);
+        ldv.setUint16(4, 20, true);
+        ldv.setUint16(6, 0x0800, true); // UTF-8 filename flag
+        ldv.setUint16(8, 0, true); // Store (no compression)
+        ldv.setUint16(10, 0, true);
+        ldv.setUint16(12, 0x5421, true);
+        ldv.setUint32(14, crc, true);
+        ldv.setUint32(18, size, true);
+        ldv.setUint32(22, size, true);
+        ldv.setUint16(26, nameBytes.byteLength, true);
+        ldv.setUint16(28, 0, true);
+        lh.set(nameBytes, 30);
+
+        localParts.push(lh);
+        for (var b = 0; b < prepared.blobs.length; b++) {
+          localParts.push(prepared.blobs[b]);
+        }
+
+        var ch = new Uint8Array(46 + nameBytes.byteLength);
+        var cdv = new DataView(ch.buffer);
+        cdv.setUint32(0, 0x02014b50, true);
+        cdv.setUint16(4, 20, true);
+        cdv.setUint16(6, 20, true);
+        cdv.setUint16(8, 0x0800, true);
+        cdv.setUint16(10, 0, true);
+        cdv.setUint16(12, 0, true);
+        cdv.setUint16(14, 0x5421, true);
+        cdv.setUint32(16, crc, true);
+        cdv.setUint32(20, size, true);
+        cdv.setUint32(24, size, true);
+        cdv.setUint16(28, nameBytes.byteLength, true);
+        cdv.setUint16(30, 0, true);
+        cdv.setUint16(32, 0, true);
+        cdv.setUint16(34, 0, true);
+        cdv.setUint16(36, 0, true);
+        cdv.setUint32(38, 0, true);
+        cdv.setUint32(42, offset, true);
+        ch.set(nameBytes, 46);
+        centralParts.push(ch);
+
+        offset += lh.byteLength + size;
       }
-      crc = (crc ^ 0xffffffff) >>> 0;
 
-      var lh = new Uint8Array(30 + nameBytes.byteLength);
-      var ldv = new DataView(lh.buffer);
-      ldv.setUint32(0, 0x04034b50, true);
-      ldv.setUint16(4, 20, true);
-      ldv.setUint16(6, 0x0800, true); // UTF-8 filename flag
-      ldv.setUint16(8, 0, true); // Store (no compression)
-      ldv.setUint16(10, 0, true);
-      ldv.setUint16(12, 0x5421, true);
-      ldv.setUint32(14, crc, true);
-      ldv.setUint32(18, size, true);
-      ldv.setUint32(22, size, true);
-      ldv.setUint16(26, nameBytes.byteLength, true);
-      ldv.setUint16(28, 0, true);
-      lh.set(nameBytes, 30);
+      var cdSize = 0;
+      for (var j = 0; j < centralParts.length; j++) {
+        cdSize += centralParts[j].byteLength;
+      }
+      var eocd = new Uint8Array(22);
+      var edv = new DataView(eocd.buffer);
+      edv.setUint32(0, 0x06054b50, true);
+      edv.setUint16(4, 0, true);
+      edv.setUint16(6, 0, true);
+      edv.setUint16(8, entries.length, true);
+      edv.setUint16(10, entries.length, true);
+      edv.setUint32(12, cdSize, true);
+      edv.setUint32(16, offset, true);
+      edv.setUint16(20, 0, true);
 
-      localParts.push(lh, new Blob(parts));
-
-      var ch = new Uint8Array(46 + nameBytes.byteLength);
-      var cdv = new DataView(ch.buffer);
-      cdv.setUint32(0, 0x02014b50, true);
-      cdv.setUint16(4, 20, true);
-      cdv.setUint16(6, 20, true);
-      cdv.setUint16(8, 0x0800, true);
-      cdv.setUint16(10, 0, true);
-      cdv.setUint16(12, 0, true);
-      cdv.setUint16(14, 0x5421, true);
-      cdv.setUint32(16, crc, true);
-      cdv.setUint32(20, size, true);
-      cdv.setUint32(24, size, true);
-      cdv.setUint16(28, nameBytes.byteLength, true);
-      cdv.setUint16(30, 0, true);
-      cdv.setUint16(32, 0, true);
-      cdv.setUint16(34, 0, true);
-      cdv.setUint16(36, 0, true);
-      cdv.setUint32(38, 0, true);
-      cdv.setUint32(42, offset, true);
-      ch.set(nameBytes, 46);
-      centralParts.push(ch);
-
-      offset += lh.byteLength + size;
+      if (offset + cdSize + eocd.byteLength > 0xffffffff) throw new Error("Files exceed ZIP32 limits");
+      return new Blob(localParts.concat(centralParts, eocd), { type: "application/zip" });
+    } finally {
+      zipUrgentCount--;
+      if (zipUrgentCount === 0 && zipPrepQueue.size > 0 && !zipPrepRunning && musicDirState !== "granted") {
+        zipPrepRunning = true;
+        scheduleMicrotask(pumpZipPrep);
+      }
     }
-
-    var cdSize = 0;
-    for (var j = 0; j < centralParts.length; j++) {
-      cdSize += centralParts[j].byteLength;
-    }
-    var eocd = new Uint8Array(22);
-    var edv = new DataView(eocd.buffer);
-    edv.setUint32(0, 0x06054b50, true);
-    edv.setUint16(4, 0, true);
-    edv.setUint16(6, 0, true);
-    edv.setUint16(8, entries.length, true);
-    edv.setUint16(10, entries.length, true);
-    edv.setUint32(12, cdSize, true);
-    edv.setUint32(16, offset, true);
-    edv.setUint16(20, 0, true);
-
-    if (offset + cdSize + eocd.byteLength > 0xffffffff) throw new Error("Files exceed ZIP32 limits");
-    return new Blob(localParts.concat(centralParts, eocd), { type: "application/zip" });
   }
 
   function triggerDownload(blob, filename, jobId) {
@@ -859,7 +1190,7 @@
     setTimeout(function () {
       if (a.parentNode) a.parentNode.removeChild(a);
       URL.revokeObjectURL(url);
-    }, 1000);
+    }, 60000);
   }
 
   // ---- POSIX fs implementation consumed by Go's syscall/fs_js.go ----
@@ -1210,6 +1541,9 @@
       node.mtimeMs = Date.now();
       node.ctimeMs = node.mtimeMs;
       markPersist(p, false);
+      if (!node.writers && musicOutput(p, node)) {
+        scheduleZipPrep(p, node);
+      }
       callback(null);
     },
 
@@ -1434,9 +1768,10 @@
   function downloadJob(id) {
     var job = zipJobs.get(id);
     if (!job || job.busy) return;
-    var entries = job.paths.filter(path => musicOutput(path, nodes.get(path))).map(path => ({
-      name: path.slice(MUSIC_PREFIX.length + 1), data: nodes.get(path).data.snapshot(),
-    }));
+    var entries = job.paths.filter(path => musicOutput(path, nodes.get(path))).map(path => {
+      var live = nodes.get(path).data;
+      return { name: path.slice(MUSIC_PREFIX.length + 1), data: live.snapshot(), live: live };
+    });
     if (!entries.length) return;
     job.busy = true;
     deliveries = deliveries.then(async function () {

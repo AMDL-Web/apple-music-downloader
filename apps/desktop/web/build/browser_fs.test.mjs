@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -493,4 +494,251 @@ test("incremental musicFileCount tracks rename, link, unlink and coalesces onCha
   assert.equal(api.getStatus().musicFileCount, 3);
   await callAsync(fs.rename, "/amdl/music/Renamed/01.m4a", "/amdl/music/Renamed/03.m4a");
   assert.equal(api.getStatus().musicFileCount, 2);
+});
+
+function parseStoreZip(buf) {
+  const bytes = new Uint8Array(buf);
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const eocdOff = bytes.byteLength - 22;
+  assert.equal(dv.getUint32(eocdOff, true), 0x06054b50, "EOCD signature");
+  const count = dv.getUint16(eocdOff + 8, true);
+  assert.equal(dv.getUint16(eocdOff + 10, true), count);
+  const cdOff = dv.getUint32(eocdOff + 16, true);
+  const decoder = new TextDecoder("utf-8");
+  const entries = [];
+  let pos = cdOff;
+  for (let i = 0; i < count; i++) {
+    assert.equal(dv.getUint32(pos, true), 0x02014b50, "CD header signature");
+    const cdCrc = dv.getUint32(pos + 16, true);
+    const cdSize = dv.getUint32(pos + 20, true);
+    assert.equal(dv.getUint32(pos + 24, true), cdSize);
+    const nameLen = dv.getUint16(pos + 28, true);
+    const extraLen = dv.getUint16(pos + 30, true);
+    const commentLen = dv.getUint16(pos + 32, true);
+    const lhOff = dv.getUint32(pos + 42, true);
+    const name = decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    assert.equal(dv.getUint32(lhOff, true), 0x04034b50, "local header signature");
+    const lhCrc = dv.getUint32(lhOff + 14, true);
+    const lhSize = dv.getUint32(lhOff + 18, true);
+    const lhNameLen = dv.getUint16(lhOff + 26, true);
+    const lhExtraLen = dv.getUint16(lhOff + 28, true);
+    assert.equal(lhCrc, cdCrc, `local/central CRC match for ${name}`);
+    assert.equal(lhSize, cdSize, `local/central size match for ${name}`);
+    const dataOff = lhOff + 30 + lhNameLen + lhExtraLen;
+    const payload = bytes.subarray(dataOff, dataOff + lhSize);
+    entries.push({ name, crc: lhCrc, size: lhSize, payload });
+  }
+  return entries;
+}
+
+function makePatternBytes(length, seed) {
+  const out = new Uint8Array(length);
+  let x = (seed >>> 0) || 1;
+  for (let i = 0; i < length; i++) {
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+    out[i] = x >>> 24;
+  }
+  return out;
+}
+
+test("multi-segment incremental CRC/Blob prep matches zlib.crc32 and reuses untouched tail after in-place head patch", async () => {
+  const blobCalls = [];
+  class CountingBlob extends Blob {
+    constructor(parts, opts) {
+      super(parts, opts);
+      blobCalls.push({ partsCount: parts.length, type: opts?.type || "", size: this.size });
+    }
+  }
+  const posted = [];
+  const { fs, api } = loadBrowserFS({
+    Blob: CountingBlob,
+    MessageChannel,
+    performance,
+    __amdlWorkerPost(msg) { posted.push(msg); },
+  });
+  await api.ready;
+  api.setMusicDirectory(null, "none", true);
+
+  await callAsync(fs.mkdir, "/amdl/music/Album", 0o755);
+
+  // 1) 4.5 MiB track spanning 18 pages (2 Blob segments: 4 MiB + 0.5 MiB), committed via temp rename.
+  const trackBytes = makePatternBytes(4 * 1024 * 1024 + 512 * 1024 + 37, 0x12345678);
+  const tmpTrack = "/amdl/temp/01.m4a.part";
+  const finalTrack = "/amdl/music/Album/01.m4a";
+  let fd = await callAsync(fs.open, tmpTrack, fs.constants.O_CREAT | fs.constants.O_RDWR, 0o644);
+  fs.writeSync(fd, trackBytes);
+  await callAsync(fs.close, fd);
+  assert.equal(blobCalls.length, 0, "temp writes must not build ZIP Blobs");
+
+  await callAsync(fs.rename, tmpTrack, finalTrack);
+  // Wait for background MessageChannel-driven prep to finish both 4 MiB segments.
+  for (let i = 0; i < 30 && blobCalls.length < 2; i++) {
+    await new Promise(r => setTimeout(r, 5));
+  }
+  assert.equal(blobCalls.length, 2, "expected 2 prebuilt segment Blobs for 4.5 MiB track");
+  assert.equal(blobCalls[0].size, 4 * 1024 * 1024);
+  assert.equal(blobCalls[1].size, 512 * 1024 + 37);
+
+  // 2) Simulate album ReplayGain in-place head patch on the first 4 KiB (page 0 of segment 0).
+  const patch = makePatternBytes(4096, 0xdeadbeef);
+  const patchedExpected = trackBytes.slice();
+  patchedExpected.set(patch, 0);
+  const beforePatchBlobs = blobCalls.length;
+  fd = await callAsync(fs.open, finalTrack, fs.constants.O_RDWR, 0o644);
+  await callAsync(fs.write, fd, patch, 0, patch.length, 0);
+  await callAsync(fs.close, fd);
+  for (let i = 0; i < 30 && blobCalls.length < beforePatchBlobs + 1; i++) {
+    await new Promise(r => setTimeout(r, 5));
+  }
+  // Only segment 0 (4 MiB) should have been rebuilt; segment 1 (untouched tail) must be reused.
+  assert.equal(blobCalls.length, beforePatchBlobs + 1);
+  assert.equal(blobCalls.at(-1).size, 4 * 1024 * 1024);
+
+  // 3) Include an exact 512 KiB boundary file, a 0-byte file, and a full-rewrite replacement track.
+  const exactBytes = makePatternBytes(512 * 1024, 0xabcdef01);
+  fd = await callAsync(fs.open, "/amdl/music/Album/02.m4a", fs.constants.O_CREAT | fs.constants.O_RDWR, 0o644);
+  fs.writeSync(fd, exactBytes);
+  await callAsync(fs.close, fd);
+
+  fd = await callAsync(fs.open, "/amdl/music/Album/02.lrc", fs.constants.O_CREAT | fs.constants.O_RDWR, 0o644);
+  await callAsync(fs.close, fd);
+
+  const replacedOld = makePatternBytes(300 * 1024, 0x11111111);
+  const replacedNew = makePatternBytes(300 * 1024 + 123, 0x22222222);
+  fd = await callAsync(fs.open, "/amdl/music/Album/03.flac", fs.constants.O_CREAT | fs.constants.O_RDWR, 0o644);
+  fs.writeSync(fd, replacedOld);
+  await callAsync(fs.close, fd);
+  fd = await callAsync(fs.open, "/amdl/temp/03.flac.part", fs.constants.O_CREAT | fs.constants.O_RDWR, 0o644);
+  fs.writeSync(fd, replacedNew);
+  await callAsync(fs.close, fd);
+  await callAsync(fs.rename, "/amdl/temp/03.flac.part", "/amdl/music/Album/03.flac");
+
+  // Wait briefly for remaining background preps, then trigger finishJob.
+  await new Promise(r => setTimeout(r, 30));
+  const beforeZipBlobs = blobCalls.length;
+  api.finishJob("album-rg", "Album With RG", [
+    "/amdl/music/Album/01.m4a",
+    "/amdl/music/Album/02.m4a",
+    "/amdl/music/Album/03.flac",
+  ]);
+  await api.flush();
+
+  // Only the outer application/zip Blob should be created at finishJob when all files are prepped.
+  const afterBlobs = blobCalls.slice(beforeZipBlobs);
+  assert.equal(afterBlobs.length, 1);
+  assert.equal(afterBlobs[0].type, "application/zip");
+
+  const zipMsg = posted.find(m => m.type === "fs-zip-ready" && m.id === "album-rg");
+  assert.ok(zipMsg);
+  const entries = parseStoreZip(await zipMsg.blob.arrayBuffer());
+  const byName = new Map(entries.map(e => [e.name, e]));
+  assert.deepEqual([...byName.keys()].sort(), [
+    "Album/01.m4a",
+    "Album/02.lrc",
+    "Album/02.m4a",
+    "Album/03.flac",
+  ]);
+
+  for (const [name, expected] of [
+    ["Album/01.m4a", patchedExpected],
+    ["Album/02.m4a", exactBytes],
+    ["Album/02.lrc", new Uint8Array(0)],
+    ["Album/03.flac", replacedNew],
+  ]) {
+    const entry = byName.get(name);
+    assert.equal(entry.size, expected.byteLength, `size for ${name}`);
+    assert.equal(entry.crc, zlib.crc32(expected) >>> 0, `CRC-32 for ${name}`);
+    assert.deepEqual(entry.payload, expected, `payload bytes for ${name}`);
+  }
+});
+
+test("truncate and sparse writes invalidate cached CRCs and Blobs cleanly", async () => {
+  const posted = [];
+  const { fs, api } = loadBrowserFS({
+    MessageChannel,
+    performance,
+    __amdlWorkerPost(msg) { posted.push(msg); },
+  });
+  await api.ready;
+  api.setMusicDirectory(null, "none", true);
+
+  const filePath = "/amdl/music/sparse.m4a";
+  const initial = makePatternBytes(600 * 1024, 0x99887766);
+  let fd = await callAsync(fs.open, filePath, fs.constants.O_CREAT | fs.constants.O_RDWR, 0o644);
+  fs.writeSync(fd, initial);
+  await callAsync(fs.close, fd);
+  await new Promise(r => setTimeout(r, 20));
+
+  // Shrink mid-page, then extend past another page boundary, then write across a sparse gap.
+  await callAsync(fs.truncate, filePath, 300 * 1024 + 5);
+  await callAsync(fs.truncate, filePath, 700 * 1024);
+  const tail = makePatternBytes(1024, 0x55443322);
+  fd = await callAsync(fs.open, filePath, fs.constants.O_RDWR, 0o644);
+  await callAsync(fs.write, fd, tail, 0, tail.length, 900 * 1024);
+  await callAsync(fs.close, fd);
+
+  const expected = new Uint8Array(900 * 1024 + 1024);
+  expected.set(initial.subarray(0, 300 * 1024 + 5), 0);
+  expected.set(tail, 900 * 1024);
+
+  api.finishJob("sparse-job", "Sparse", [filePath]);
+  await api.flush();
+
+  const zipMsg = posted.find(m => m.type === "fs-zip-ready" && m.id === "sparse-job");
+  const entries = parseStoreZip(await zipMsg.blob.arrayBuffer());
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].size, expected.byteLength);
+  assert.equal(entries[0].crc, zlib.crc32(expected) >>> 0);
+  assert.deepEqual(entries[0].payload, expected);
+});
+
+test("granted directory mode skips background ZIP Blob prebuilding and still exports if forgotten later", async () => {
+  const blobCalls = [];
+  class CountingBlob extends Blob {
+    constructor(parts, opts) {
+      super(parts, opts);
+      blobCalls.push({ type: opts?.type || "", size: this.size });
+    }
+  }
+  const downloads = [];
+  const dir = {
+    name: "music",
+    async getFileHandle() {
+      return { createWritable: async () => ({ async write() {}, async close() {} }) };
+    },
+  };
+  const { fs, api } = loadBrowserFS({
+    Blob: CountingBlob,
+    MessageChannel,
+    performance,
+    window: { showDirectoryPicker: async () => dir, addEventListener() {} },
+    document: {
+      addEventListener() {},
+      body: { appendChild() {} },
+      createElement() { return { style: {}, click() { downloads.push([this.download, this.href]); } }; },
+    },
+    URL: { createObjectURL(blob) { return blob; }, revokeObjectURL() {} },
+    setTimeout() {},
+  });
+  await api.ready;
+  await api.pickMusicDirectory();
+
+  const payload = makePatternBytes(300 * 1024, 0x77777777);
+  const fd = await callAsync(fs.open, "/amdl/music/direct.m4a", fs.constants.O_CREAT | fs.constants.O_RDWR, 0o644);
+  fs.writeSync(fd, payload);
+  await callAsync(fs.close, fd);
+  await api.flush();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(blobCalls.length, 0, "directory-granted mode must not prebuild ZIP Blobs");
+
+  await api.forgetMusicDirectory();
+  api.finishJob("after-forget", "After Forget", ["/amdl/music/direct.m4a"]);
+  await api.flush();
+  assert.equal(downloads.length, 1);
+  const entries = parseStoreZip(await downloads[0][1].arrayBuffer());
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].crc, zlib.crc32(payload) >>> 0);
+  assert.deepEqual(entries[0].payload, payload);
 });
