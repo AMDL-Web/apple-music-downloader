@@ -851,7 +851,10 @@ func (a *App) qualityOuterMenu(openMore func()) {
 			}
 		}
 
-		ui.Column().Style(s.MinWidth(256), s.Gap(2)).Children(func() {
+		ui.Column().Style(s.MinWidth(256), s.MaxWidth(func() s.Length {
+			w := ui.Current().Size().Get().Width
+			return s.Px(max(120, w-24))
+		}), s.Gap(2)).Children(func() {
 			for _, item := range outer {
 				it := item
 				isActive := it.Slot == activeSlot && (it.Slot != playerstate.SlotLocal || it.LocalIndex == activeLocal)
@@ -920,7 +923,10 @@ func (a *App) qualityMoreEditor(goBack func()) {
 
 	boxH := ui.AnimateTo(func() float32 { return blocks().height() }, orderMotion)
 
-	ui.Column().Key("player-more-codecs-view").Style(s.Width(316), s.Gap(4)).Children(func() {
+	ui.Column().Key("player-more-codecs-view").Style(s.Width(316), s.MaxWidth(func() s.Length {
+		w := c.Size().Get().Width
+		return s.Px(max(120, min(316, w-24)))
+	}), s.Gap(4)).Children(func() {
 		a.deckStreamMoreHeader("player-more-codecs-back", goBack, s.Padding(0, 2))
 
 		box := ui.Box().Key("player-quality-order").Ref(&d.box).FocusGroup(ui.Vertical).Style(
@@ -1257,7 +1263,13 @@ func (a *App) qualityCodecRow(box ui.Element, slot string, curLists func() ([]st
 			return locales.PlayerPinToMenu(label)
 		}
 		tog := ui.ButtonBase().Key("player-toggle-"+slot).Label(togLabel).Tooltip(togLabel).Disabled(togDisabled).DimDisabled(false).Style(
-			s.Width(22), s.Height(22), s.Radius(radiusInner), s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				if a.isTouch() {
+					return s.Of(s.Width(30), s.Height(30))
+				}
+				return s.Of(s.Width(22), s.Height(22))
+			}),
+			s.Radius(radiusInner), s.NoShrink(true),
 			s.Align(s.Center), s.Justify(s.Center),
 			ui.LiveOpacity(func() float32 {
 				if togDisabled() {

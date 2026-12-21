@@ -117,6 +117,7 @@ type App struct {
 	win *mygo.Window
 	// panel is the tray icon's open panel, or nil.
 	panel      *mygo.Window
+	notch      *notchHost
 	mainHidden bool
 	store      *store.Store
 	shell      *shell.Shell
@@ -156,6 +157,8 @@ type App struct {
 	fontPack fontPackHost
 	// appearance is the theme source last handed to MyGo (syncAppearance).
 	appearance mygo.ThemeSource
+	// stopSafeArea detaches browser safe-area/visualViewport listeners on quit.
+	stopSafeArea func()
 }
 
 // Run runs the app until it quits.
@@ -197,7 +200,7 @@ func Run(opts Options) error {
 			return errors.New("-headless is not supported in the browser build")
 		}
 	} else if opts.Size != "" && (shotW < minHeadedWidth || shotH < minHeadedHeight) {
-		return errors.New("headed -size must be at least 820x560; use -headless for smaller captures")
+		return errors.New("headed -size must be at least 360x480; use -headless for smaller captures")
 	}
 	clientLogs := newClientLogging("")
 	a := &App{
@@ -447,8 +450,8 @@ func (a *App) ready() {
 		Title:           "AMDL",
 		Width:           winW,
 		Height:          winH,
-		MinWidth:        820,
-		MinHeight:       560,
+		MinWidth:        minHeadedWidth,
+		MinHeight:       minHeadedHeight,
 		StateKey:        "main",
 		TitleBarStyle:   mygo.TitleBarHidden,
 		Vibrancy:        vibrancy(),
@@ -462,6 +465,7 @@ func (a *App) ready() {
 		}),
 	})
 	keepOnScreen(a.win)
+	a.stopSafeArea = a.watchWebSafeArea()
 	mygo.Theme.OnUpdated(func() {
 		opaque := a.opaque()
 		a.post(func() { a.view.SetOpaque(opaque) })
@@ -487,11 +491,14 @@ func (a *App) ready() {
 		Log:                a.log,
 	})
 	a.store.SetNotifier(a.shell)
+	if runtime.GOOS == "darwin" && a.demo == nil && a.opts.Shots == "" && a.opts.Preview == "" {
+		a.notch = newNotchHost(a)
+	}
 	a.win.OnClose(func(e *mygo.CloseEvent) {
 		// With a tray icon, closing the window keeps downloads and their
 		// notifications going; the tray's Quit ends the app. Pause and release
-		// decoded artwork (when the tray panel is closed) and pause motion
-		// video players while the window is hidden.
+		// decoded artwork (when neither the tray panel nor the notch player needs
+		// it) and pause motion video players while the window is hidden.
 		if !a.quitting && a.shell.HasTray() {
 			e.PreventDefault()
 			a.mainHidden = true
@@ -501,10 +508,7 @@ func (a *App) ready() {
 				if a.view.Motion != nil {
 					a.view.Motion.Pause()
 				}
-				if a.panel == nil && a.view.Art != nil {
-					a.view.Art.Pause()
-					a.view.Art.ReleaseDecoded()
-				}
+				a.syncArtLifecycle()
 			}
 		}
 	})
@@ -921,11 +925,20 @@ func (a *App) togglePanel() {
 	a.panel.OnClosed(func() {
 		a.panel = nil
 		a.view.PanelClosed()
-		if a.mainHidden && a.view != nil && a.view.Art != nil {
-			a.view.Art.Pause()
-			a.view.Art.ReleaseDecoded()
-		}
+		a.syncArtLifecycle()
 	})
+}
+
+func (a *App) syncArtLifecycle() {
+	if a.view == nil || a.view.Art == nil {
+		return
+	}
+	if !a.mainHidden || a.panel != nil || (a.notch != nil && a.notch.needsArtwork()) {
+		a.view.Art.Resume()
+		return
+	}
+	a.view.Art.Pause()
+	a.view.Art.ReleaseDecoded()
 }
 
 // handleActivate restores the main window when the OS re-activates the app
@@ -1000,6 +1013,14 @@ func (a *App) quit() {
 		return
 	}
 	a.quitting = true
+	if a.stopSafeArea != nil {
+		a.stopSafeArea()
+		a.stopSafeArea = nil
+	}
+	if a.notch != nil {
+		a.notch.close()
+		a.notch = nil
+	}
 	playerDone := a.disconnectPlayer()
 	a.closeFontPack()
 	if a.quitCh != nil {

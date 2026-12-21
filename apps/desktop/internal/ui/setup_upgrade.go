@@ -525,7 +525,15 @@ func (a *App) setupWelcomeAIPlayground() {
 			ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 		})
 	}
-	ui.Row().Key("welcome-ai-flow").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+	ui.Row().Key("welcome-ai-flow").Style(
+		style.Width(style.Fill), style.Align(style.Center),
+		style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Of(style.Wrap(true), style.GapX(8), style.GapY(6))
+			}
+			return style.Gap(10)
+		}),
+	).Children(func() {
 		stepItem("1", locales.UpgradeWelcomeAIStep1(), true)
 		ui.Icon(icArrowHead).Style(style.FontSize(10), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 		stepItem("2", locales.UpgradeWelcomeAIStep2(), false)
@@ -597,13 +605,20 @@ func (a *App) setupWelcomeRulesPlayground() {
 	f := &a.su
 	f.ensureSignals()
 
-	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-		segmented("welcome-rule-preset-seg", f.welcomeRulePresetSig, []string{
-			locales.UpgradeWelcomeRulePresetSuffix(),
-			locales.UpgradeWelcomeRulePresetArtist(),
-			locales.UpgradeWelcomeRulePresetYear(),
-			locales.UpgradeWelcomeRulePresetFeat(),
-		}, nil)
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		renderSeg := func() {
+			segmented("welcome-rule-preset-seg", f.welcomeRulePresetSig, []string{
+				locales.UpgradeWelcomeRulePresetSuffix(),
+				locales.UpgradeWelcomeRulePresetArtist(),
+				locales.UpgradeWelcomeRulePresetYear(),
+				locales.UpgradeWelcomeRulePresetFeat(),
+			}, nil)
+		}
+		if phone {
+			scrollXStrip("welcome-rule-preset-scroll", renderSeg).Style(style.Width(style.Fill))
+			return
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(renderSeg)
 	})
 	ui.Watch(func() int {
 		return f.welcomeRulePresetSig.Get()
@@ -716,7 +731,16 @@ func (a *App) setupWelcomePipelineStage() {
 		step   int
 		notice bool
 	}
-	ui.Box().Style(style.Width(style.Fill), style.Height(welcomeStageBodyHeight), style.Justify(style.Center)).Children(func() {
+	ui.Box().Style(
+		style.Width(style.Fill),
+		style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.MinHeight(0)
+			}
+			return style.Height(welcomeStageBodyHeight)
+		}),
+		style.Justify(style.Center),
+	).Children(func() {
 		ui.DynamicOn(func() welcomeKey {
 			_ = a.sig.revSetup.Get()
 			_ = a.sig.revServer.Get()
@@ -1860,11 +1884,18 @@ func (a *App) setupToolOptionsPanel(toolID string) {
 					return locales.UpgradeScopeDBDesc()
 				}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 			})
-			ui.Row().Children(func() {
-				segmented("upgrade-scope-seg-"+toolID, f.upgradeScopeSig, []string{
-					locales.UpgradeScopeDB(),
-					locales.UpgradeScopeDir(),
-				}, nil)
+			ui.DynamicOn(a.isPhone, func(phone bool) {
+				renderSeg := func() {
+					segmented("upgrade-scope-seg-"+toolID, f.upgradeScopeSig, []string{
+						locales.UpgradeScopeDB(),
+						locales.UpgradeScopeDir(),
+					}, nil)
+				}
+				if phone {
+					scrollXStrip("upgrade-scope-scroll-"+toolID, renderSeg).Style(style.Width(style.Fill))
+					return
+				}
+				ui.Row().Children(renderSeg)
 			})
 			ui.Watch(func() int {
 				return f.upgradeScopeSig.Get()
@@ -1917,12 +1948,19 @@ func (a *App) setupToolOptionsPanel(toolID string) {
 						}
 					}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 				})
-				ui.Row().Children(func() {
-					segmented("upgrade-cover-mode-seg", f.upgradeCoverModeSig, []string{
-						locales.UpgradeFLACCoverModeAllJPEG(),
-						locales.UpgradeFLACCoverModeOversized(),
-						locales.UpgradeFLACCoverModeNone(),
-					}, nil)
+				ui.DynamicOn(a.isPhone, func(phone bool) {
+					renderSeg := func() {
+						segmented("upgrade-cover-mode-seg", f.upgradeCoverModeSig, []string{
+							locales.UpgradeFLACCoverModeAllJPEG(),
+							locales.UpgradeFLACCoverModeOversized(),
+							locales.UpgradeFLACCoverModeNone(),
+						}, nil)
+					}
+					if phone {
+						scrollXStrip("upgrade-cover-mode-scroll", renderSeg).Style(style.Width(style.Fill))
+						return
+					}
+					ui.Row().Children(renderSeg)
 				})
 				ui.Watch(func() int {
 					return f.upgradeCoverModeSig.Get()

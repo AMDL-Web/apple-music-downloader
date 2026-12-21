@@ -90,9 +90,11 @@ func (a *App) openPage(album domain.ResourceRef, job string) {
 	f := &a.fly
 	f.from, f.next, f.closeDetail = f.next, "", false
 	if a.Screen != ScreenAlbum {
-		// Setup leaves the window to the page at once.
-		f.under, f.instant = a.Screen, a.Screen == ScreenSetup
-		f.grow = a.growsFromPage(f.from) && a.PageMotion && !f.still && !f.instant
+		// Setup and phone screens leave the window to the page at once (phone
+		// uses a centered vertical layout instead of desktop hero cross-morphs).
+		phone := a.isPhoneNow()
+		f.under, f.instant = a.Screen, a.Screen == ScreenSetup || phone
+		f.grow = !phone && a.growsFromPage(f.from) && a.PageMotion && !f.still && !f.instant
 		f.growFrom, f.growRadius = ui.Rect{}, 0
 		a.discReveal.reset()
 		if a.PageMotion && !f.instant {
@@ -101,10 +103,15 @@ func (a *App) openPage(album domain.ResourceRef, job string) {
 	}
 	if key := album.ID + "\x00" + job; key != a.pageKey {
 		a.pageKey = key
+		a.setAlbumMobilePane(0)
 		a.discReveal.reset()
 		if st := a.scrolls["album"]; st != nil {
 			st.ScrollTo(0, 0)
 			a.scrollSeen["album"] = 0
+		}
+		if st := a.scrolls["album-mobile"]; st != nil {
+			st.ScrollTo(0, 0)
+			a.scrollSeen["album-mobile"] = 0
 		}
 		if a.albumList != nil {
 			a.albumList.ScrollTo(0, 0)
@@ -281,93 +288,96 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 		return pageHero(a.pageWidth(), a.heroCompact())
 	}
 
-	// The head is as tall whatever its title (collectionHero), so the lower
-	// panel is placed under it, and built first: absolute layers paint in
-	// the order they are built, and the head's parts fly over the panel.
-	// Opaque, so the backdrop, which lights the head, ends under it.
-	lower := ui.Row().Style(
-		style.Position(style.Absolute),
-		style.Top(func() style.Length { return style.Px(layoutFn().height()) }),
-		style.Left(0), style.Right(0), style.Bottom(0),
-		style.Align(style.Stretch),
-		style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
-	).Label(locales.AlbumTracksLabel())
-	a.flyPanel(lower)
-	lower.Children(func() {
-		rows := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Stretch))
-		a.flyRows(rows)
-		rows.Children(func() {
-			a.pageTracks(hcLive.accent.Get)
-			ui.DynamicOn(func() string {
-				_ = a.sig.revJobStatus.Get()
-				if j := s.Detail(); j != nil {
-					return j.ID
-				}
-				return ""
-			}, func(jobID string) {
-				if jobID == "" {
-					return
-				}
-				a.activity(jobID, func() float32 {
-					if a.pageWidth() < 1000 {
-						return 240
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		if phone {
+			a.albumScreenMobile(c, layoutFn, hcLive)
+			return
+		}
+		// The head is as tall whatever its title (collectionHero), so the lower
+		// panel is placed under it, and built first: absolute layers paint in
+		// the order they are built, and the head's parts fly over the panel.
+		// Opaque, so the backdrop, which lights the head, ends under it.
+		lower := ui.Row().Style(
+			style.Position(style.Absolute),
+			style.Top(func() style.Length { return style.Px(layoutFn().height()) }),
+			style.Left(0), style.Right(0), style.Bottom(0),
+			style.Align(style.Stretch),
+			style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
+		).Label(locales.AlbumTracksLabel())
+		a.flyPanel(lower)
+		lower.Children(func() {
+			rows := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Stretch))
+			a.flyRows(rows)
+			rows.Children(func() {
+				a.pageTracks(hcLive.accent.Get)
+				ui.DynamicOn(func() string {
+					_ = a.sig.revJobStatus.Get()
+					if j := s.Detail(); j != nil {
+						return j.ID
 					}
-					return 280
+					return ""
+				}, func(jobID string) {
+					if jobID == "" {
+						return
+					}
+					a.activity(jobID, func() float32 {
+						if a.pageWidth() < 1000 {
+							return 240
+						}
+						return 280
+					})
 				})
 			})
 		})
-	})
 
-	type pageHeroMountKey struct {
-		albumID string
-		jobID   string
-		compact bool
-	}
+		type pageHeroMountKey struct {
+			albumID string
+			jobID   string
+			compact bool
+		}
 
-	ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0)).Children(func() {
-		ui.DynamicOn(func() pageHeroMountKey {
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revAlbum.Get()
-			_ = a.sig.screen.Get()
-			_ = winSize.Get()
-			p, j := &s.Search.Album, s.Detail()
-			if p.ID == "" && j == nil {
-				return pageHeroMountKey{}
-			}
-			jid := ""
-			if p.ID == "" && j != nil {
-				jid = j.ID
-			}
-			l := layoutFn()
-			return pageHeroMountKey{albumID: p.ID, jobID: jid, compact: l.compact}
-		}, func(mk pageHeroMountKey) {
-			if mk.albumID == "" && mk.jobID == "" {
-				return
-			}
-			var jobLine func() artistByline
-			if mk.albumID == "" {
-				jobLine = a.jobByline(s.Detail)
-			}
-			specFn := func() heroSpec {
+		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0)).Children(func() {
+			ui.DynamicOn(func() pageHeroMountKey {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revAlbum.Get()
-				_ = a.sig.revRecords.Get()
-				_ = a.sig.revSearch.Get()
+				_ = a.sig.screen.Get()
+				_ = winSize.Get()
 				p, j := &s.Search.Album, s.Detail()
 				if p.ID == "" && j == nil {
-					return heroSpec{live: hcLive}
+					return pageHeroMountKey{}
 				}
-				pal := a.pagePalette()
-				hc := heroColorsFor(pal, a.rawTokens(c))
-				h := a.pageHead(ui.Untrack(layoutFn), p, j, pal, hc, hcLive)
-				if jobLine != nil {
-					h.byline = jobLine()
+				jid := ""
+				if p.ID == "" && j != nil {
+					jid = j.ID
 				}
-				return h
-			}
-			coverFn := func(size float32) ui.Element {
-				holdArt, holdMotion, place := a.holdArt, a.holdMotion, a.placeCover
-				buildCover := func() ui.Element {
+				return pageHeroMountKey{albumID: p.ID, jobID: jid, compact: a.heroCompact()}
+			}, func(mk pageHeroMountKey) {
+				if mk.albumID == "" && mk.jobID == "" {
+					return
+				}
+				var jobLine func() artistByline
+				if mk.albumID == "" {
+					jobLine = a.jobByline(s.Detail)
+				}
+				specFn := func() heroSpec {
+					_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revAlbum.Get()
+					_ = a.sig.revRecords.Get()
+					_ = a.sig.revSearch.Get()
+					p, j := &s.Search.Album, s.Detail()
+					if p.ID == "" && j == nil {
+						return heroSpec{live: hcLive}
+					}
+					pal := a.pagePalette()
+					hc := heroColorsFor(pal, a.rawTokens(c))
+					h := a.pageHead(ui.Untrack(layoutFn), p, j, pal, hc, hcLive)
+					if jobLine != nil {
+						h.byline = jobLine()
+					}
+					return h
+				}
+				coverFn := func(size float32) ui.Element {
+					holdArt, holdMotion, place := a.holdArt, a.holdMotion, a.placeCover
 					el := widgets.ShowCover(func() widgets.Cover {
 						_ = a.sig.revJobStatus.Get()
 						_ = a.sig.revAlbum.Get()
@@ -403,15 +413,310 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 					a.flyCoverSlot(el)
 					return el
 				}
-				return buildCover()
+				bandFn := func() {
+					a.pageBand(layoutFn, hcLive)
+				}
+				a.collectionHero(layoutFn, hcLive, specFn, coverFn, bandFn)
+			})
+		})
+		a.flightCopies()
+	})
+}
+
+// albumScreenMobile renders the dedicated single-column phone album/playlist/job
+// detail view inside a unified vertical ScrollView ("album-mobile").
+func (a *App) albumScreenMobile(c *ui.Context, layoutFn func() heroLayout, hcLive *heroColorsLive) {
+	s := a.Store
+	st := a.scrollState("album-mobile")
+	sc := ui.ScrollView().Key("album-mobile").Style(
+		style.Position(style.Absolute),
+		style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+	).TrackScroll(st)
+	a.bindScrollbar(sc)
+	a.watchScroll("album-mobile", st)
+
+	type mobileHeroMountKey struct {
+		albumID string
+		jobID   string
+	}
+
+	sc.Children(func() {
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.Dynamic(func() style.Attr {
+				return style.Padding(0, 0, a.pageBottomInset()+20, 0)
+			}),
+			style.Gap(14),
+		).Children(func() {
+			ui.DynamicOn(func() mobileHeroMountKey {
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revAlbum.Get()
+				_ = a.sig.screen.Get()
+				p, j := &s.Search.Album, s.Detail()
+				if p.ID == "" && j == nil {
+					return mobileHeroMountKey{}
+				}
+				jid := ""
+				if p.ID == "" && j != nil {
+					jid = j.ID
+				}
+				return mobileHeroMountKey{albumID: p.ID, jobID: jid}
+			}, func(mk mobileHeroMountKey) {
+				if mk.albumID == "" && mk.jobID == "" {
+					return
+				}
+				var jobLine func() artistByline
+				if mk.albumID == "" {
+					jobLine = a.jobByline(s.Detail)
+				}
+				specFn := func() heroSpec {
+					_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revAlbum.Get()
+					_ = a.sig.revRecords.Get()
+					_ = a.sig.revSearch.Get()
+					p, j := &s.Search.Album, s.Detail()
+					if p.ID == "" && j == nil {
+						return heroSpec{live: hcLive}
+					}
+					pal := a.pagePalette()
+					hc := heroColorsFor(pal, a.rawTokens(c))
+					h := a.pageHead(ui.Untrack(layoutFn), p, j, pal, hc, hcLive)
+					if jobLine != nil {
+						h.byline = jobLine()
+					}
+					return h
+				}
+				coverFn := func(size float32) ui.Element {
+					holdArt, holdMotion := a.holdArt, a.holdMotion
+					return widgets.ShowCover(func() widgets.Cover {
+						_ = a.sig.revJobStatus.Get()
+						_ = a.sig.revAlbum.Get()
+						p, j := &s.Search.Album, s.Detail()
+						artwork := albumOf(p).artwork
+						if j != nil && j.ArtworkURL != "" {
+							artwork = j.ArtworkURL
+						}
+						master, _ := a.pageMotion()
+						video := a.motionPlayer(master)
+						return widgets.Cover{
+							ArtTemplate: artwork,
+							ArtPx:       512,
+							Image:       a.Art.Preview(artwork),
+							HoldArt:     holdArt,
+							ArtKey:      artKey,
+							Placeholder: a.pagePalette().Bg,
+							Size:        size,
+							Radius:      radiusCover,
+							Color:       1,
+							Shadow:      0,
+							Video:       video,
+							HoldVideo:   holdMotion,
+						}
+					}).Label(locales.AlbumArtworkLabel())
+				}
+				metaLineFn := func() {
+					a.pageMetaLineMobile(layoutFn, hcLive)
+				}
+				actionsFn := func() {
+					a.pageHeroActionsMobile(hcLive)
+				}
+				progressFn := func() {
+					a.pageProgressMobile(hcLive)
+				}
+				a.collectionHeroMobile(hcLive, specFn, coverFn, metaLineFn, actionsFn, progressFn)
+			})
+
+			hasJob := func() bool {
+				_ = a.sig.revJobStatus.Get()
+				return s.Detail() != nil
 			}
-			bandFn := func() {
-				a.pageBand(layoutFn, hcLive)
-			}
-			a.collectionHero(layoutFn, hcLive, specFn, coverFn, bandFn)
+			ui.Column().Style(
+				style.Width(style.Fill),
+				style.Padding(12, 16, 0, 16),
+				style.Gap(10),
+				style.BorderColor(adaptiveInk.Line),
+				style.BorderWidth(1, 0, 0, 0),
+			).Children(func() {
+				ui.Show(hasJob, func() {
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
+						segmented("album-mobile-pane", a.sig.albumMobilePane, []string{
+							locales.AlbumTracksLabel(),
+							locales.DetailActivity(),
+						}, nil)
+					})
+				})
+				ui.DynamicOn(func() string {
+					_ = a.sig.revJobStatus.Get()
+					j := s.Detail()
+					if j != nil && a.albumMobilePane() == 1 {
+						return "activity:" + j.ID
+					}
+					return "tracks"
+				}, func(mode string) {
+					if id, ok := strings.CutPrefix(mode, "activity:"); ok {
+						a.activityMobile(id)
+						return
+					}
+					a.pageTracksMobile(hcLive.accent.Get)
+				})
+			})
 		})
 	})
-	a.flightCopies()
+}
+
+// pageMetaLineMobile renders a single calm, centered native-mobile metadata
+// line under the artist (e.g. "ポップ · 2024 · 31 首曲目 · 123 分钟" or live
+// transfer summary), replacing desktop's 4-column telemetry grid while keeping
+// the release-date year/full-date toggle interactive.
+func (a *App) pageMetaLineMobile(layoutFn func() heroLayout, hcLive *heroColorsLive) {
+	s := a.Store
+	type metaSeg struct {
+		text    string
+		toggle  bool
+		tooltip string
+	}
+	type metaLineSnap struct {
+		segs [4]metaSeg
+		n    int
+	}
+	widthCache := &figWidthCache{}
+	snapMemo := ui.NewMemo(func() metaLineSnap {
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revAlbum.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.etaTick.Get()
+		_ = a.sig.appRuntime.Get()
+		p, j := &s.Search.Album, s.Detail()
+		if j != nil {
+			_ = a.jobRev(j.ID)
+		}
+		if p.ID == "" && j == nil {
+			return metaLineSnap{}
+		}
+		figs := a.pageFiguresWith(layoutFn(), p, j, albumOf(p), widthCache)
+		var out metaLineSnap
+		add := func(seg metaSeg) {
+			if seg.text == "" || seg.text == "—" || out.n >= len(out.segs) {
+				return
+			}
+			out.segs[out.n] = seg
+			out.n++
+		}
+		isCatalog := j == nil && p.ID != "" && func() bool {
+			mark, _ := s.HitMark(a.albumPageHit(p))
+			return mark != store.MarkDone
+		}()
+		isPlaylist := p.ID != "" && p.Kind() == domain.ResourcePlaylist
+		if isCatalog && !isPlaylist && len(figs) == 4 {
+			// Order like Apple Music iOS: Genre · Released · Tracks · Length.
+			if v := strings.TrimSpace(figs[1].value); v != "" && v != "—" {
+				add(metaSeg{text: v})
+			}
+			if v := strings.TrimSpace(figs[0].value + figs[0].suffix); v != "" && v != "—" {
+				add(metaSeg{text: v, toggle: figs[0].toggle, tooltip: figs[0].tooltip})
+			}
+			if v := strings.TrimSpace(figs[3].value); v != "" && v != "—" {
+				if n, err := strconv.Atoi(v); err == nil && n > 0 {
+					add(metaSeg{text: locales.CountTracks(n)})
+				} else {
+					add(metaSeg{text: v + " " + locales.AlbumFigureTracks()})
+				}
+			}
+			if v := strings.TrimSpace(figs[2].value); v != "" && v != "—" {
+				add(metaSeg{text: v + figs[2].unit})
+			}
+			return out
+		}
+		for idx, f := range figs {
+			val := strings.TrimSpace(f.value + f.suffix + f.unit)
+			if val == "" || val == "—" {
+				continue
+			}
+			if idx == 3 {
+				if n, err := strconv.Atoi(strings.TrimSpace(f.value)); err == nil && n > 0 {
+					val = locales.CountTracks(n)
+				}
+			}
+			add(metaSeg{text: val, toggle: f.toggle, tooltip: f.tooltip})
+		}
+		return out
+	})
+
+	ui.Show(func() bool { return snapMemo.Get().n > 0 }, func() {
+		ui.Row().Key("meta-line-mobile").Style(
+			style.Width(style.Fill),
+			style.Wrap(true),
+			style.Gap(5),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.Padding(2, 4, 0, 4),
+		).Children(func() {
+			metaCol := func() style.Color { return hcLive.meta.Get().Alpha(0.88) }
+			ui.DynamicOn(snapMemo.Get, func(ms metaLineSnap) {
+				for i := range ms.n {
+					seg := ms.segs[i]
+					if i > 0 {
+						ui.Text("·").Style(metaTextStyle(12.5), style.TextColor(func() style.Color {
+							return hcLive.meta.Get().Alpha(0.55)
+						}))
+					}
+					if seg.toggle {
+						btn := ui.ButtonBase().Key("meta-date-toggle").Label(seg.text).Tooltip(seg.tooltip).Style(
+							style.Padding(1, 3), style.Radius(radiusInner), style.Cursor(style.CursorPointer),
+							style.Pressed(style.Opacity(0.65)),
+						)
+						btn.OnClick(a.ToggleReleaseDateFormat)
+						btn.Children(func() {
+							ui.Text(seg.text).Style(metaTextStyle(12.5), style.FontWeight(550), style.TextColor(metaCol))
+						})
+					} else {
+						ui.Text(seg.text).Style(metaTextStyle(12.5), style.FontWeight(500), style.TextColor(metaCol))
+					}
+				}
+			})
+		})
+	})
+}
+
+// pageProgressMobile renders the full-width download progress bar under the
+// mobile Album Hero CTAs only when a download job is attached.
+func (a *App) pageProgressMobile(hcLive *heroColorsLive) {
+	s := a.Store
+	ui.Show(func() bool {
+		_ = a.sig.revJobStatus.Get()
+		return s.Detail() != nil
+	}, func() {
+		ui.Column().Key("bar-mobile").Style(style.Width(style.Fill), style.Padding(4, 0, 0, 0)).Children(func() {
+			ui.DynamicOn(func() string {
+				_ = a.sig.revJobStatus.Get()
+				if j := s.Detail(); j != nil {
+					return j.ID
+				}
+				return ""
+			}, func(jobID string) {
+				if jobID == "" {
+					return
+				}
+				albumProgressFn(
+					func() *store.Job {
+						_ = a.jobRev(jobID)
+						_ = a.sig.revJobStatus.Get()
+						_ = a.sig.etaTick.Get()
+						return s.Detail()
+					},
+					"album-mobile",
+					8,
+					hcLive.title.Get,
+					func() style.Color { return hcLive.title.Get().Alpha(0.16) },
+					hcLive.accent.Get,
+					hcLive.meta.Get,
+					12,
+					true,
+				)
+			})
+		})
+	})
 }
 
 // placeCover places the album page's cover as this frame of a flight has
@@ -1139,6 +1444,10 @@ func (a *App) releaseFigureWith(l heroLayout, raw string, wc *figWidthCache) fig
 		size = 18
 	}
 	colW := (band - 3*heroGap) / 4
+	if a.isPhone() {
+		size = 16
+		colW = max(float32(120), (a.pageWidth()-32-heroGap)/2)
+	}
 	if !wc.fitsRelease(full, year, suffix, size, colW) {
 		return figure{name: locales.AlbumFigureReleased(), value: year, tooltip: full}
 	}
@@ -1172,6 +1481,10 @@ func (a *App) regionFigureWith(l heroLayout, sf string, wc *figWidthCache) figur
 	}
 	name := region.Name(sf)
 	colW := (band - 3*heroGap) / 4
+	if a.isPhone() {
+		size = 16
+		colW = max(float32(120), (a.pageWidth()-32-heroGap)/2)
+	}
 	if !wc.fitsRegion(name, size, colW) {
 		name = strings.ToUpper(sf)
 	}
@@ -1378,6 +1691,7 @@ func (a *App) titleActionsBar(liveFn func() bool) {
 	type actionsKey struct {
 		show         bool
 		live         bool
+		phone        bool
 		pageID       string
 		hitURL       string
 		hitName      string
@@ -1423,6 +1737,7 @@ func (a *App) titleActionsBar(liveFn func() bool) {
 		ak := actionsKey{
 			show:    true,
 			live:    live,
+			phone:   a.isPhone(),
 			pageID:  p.ID,
 			hitURL:  h.URL,
 			hitName: h.Name,
@@ -1446,8 +1761,345 @@ func (a *App) titleActionsBar(liveFn func() bool) {
 		if !ak.show {
 			return
 		}
+		if ak.phone {
+			p, j := &a.Store.Search.Album, a.Store.Detail()
+			if p.ID == "" && j == nil {
+				return
+			}
+			a.pageActionsMobile(p, j, hcMemo, ak.live)
+			return
+		}
 		a.titleActions(hcMemo, ak.live)
 	})
+}
+
+// pageHeroActionsMobile renders thumb-reachable Apple Music-style primary Play
+// and Download/Job CTA buttons inside the phone Album Hero right below the
+// title and tags so the most common actions stay comfortably in the middle
+// thumb zone instead of the unreachable top-right corner.
+func (a *App) pageHeroActionsMobile(hcLive *heroColorsLive) {
+	s := a.Store
+	type heroActKey struct {
+		pageID    string
+		hitURL    string
+		hitName   string
+		jobID     string
+		jobStatus domain.JobStatus
+		mark      store.MarkState
+		wait      bool
+		playable  bool
+	}
+	ui.DynamicOn(func() heroActKey {
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revAlbum.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		p, j := &s.Search.Album, s.Detail()
+		if p.ID == "" && j == nil {
+			return heroActKey{}
+		}
+		h := p.Hit
+		if j == nil {
+			h = a.albumPageHit(p)
+		}
+		since, starting := s.Search.Starting[store.HitKey(h)]
+		wait := p.ID != "" && a.waited(starting, since)
+		playable := false
+		if a.Player != nil && a.Player.Enabled() {
+			idx, item := a.firstPlayable()
+			playable = idx >= 0 || item != ""
+		}
+		k := heroActKey{
+			pageID:   p.ID,
+			hitURL:   h.URL,
+			hitName:  h.Name,
+			wait:     wait,
+			playable: playable,
+		}
+		if j != nil {
+			k.jobID = j.ID
+			k.jobStatus = j.Status
+		} else {
+			k.mark, _ = s.HitMark(h)
+		}
+		return k
+	}, func(ak heroActKey) {
+		p, j := &s.Search.Album, s.Detail()
+		if p.ID == "" && j == nil {
+			return
+		}
+		h := p.Hit
+		if j == nil {
+			h = a.albumPageHit(p)
+		}
+		curHit := func() client.SearchHit {
+			p, j := &s.Search.Album, s.Detail()
+			if j == nil {
+				return a.albumPageHit(p)
+			}
+			ch := p.Hit
+			if p.Status == store.SearchReady && len(ch.AudioTraits) == 0 && len(p.Album.AudioTraits) > 0 {
+				ch.AudioTraits = p.Album.AudioTraits
+			}
+			return ch
+		}
+		downloadLive := func(forceAgain bool) func() {
+			return func() {
+				ch := curHit()
+				if _, busy := s.Search.Starting[store.HitKey(ch)]; busy {
+					return
+				}
+				if forceAgain {
+					a.downloadAgain(ch)
+				} else {
+					a.download(ch)
+				}
+			}
+		}
+
+		// Determine primary right-hand CTA (if any).
+		var primaryKind string
+		if j == nil && h.URL != "" {
+			switch ak.mark {
+			case store.MarkNone:
+				primaryKind = "download"
+			case store.MarkPartial:
+				primaryKind = "download-rest"
+			case store.MarkPaused:
+				primaryKind = "resume"
+			case store.MarkActive:
+				primaryKind = "in-queue"
+			default:
+				if ak.wait {
+					primaryKind = "starting"
+				}
+			}
+		} else if j != nil {
+			switch j.Status {
+			case domain.JobQueued, domain.JobRunning:
+				primaryKind = "cancel"
+			case domain.JobFailed, domain.JobCancelled:
+				primaryKind = "retry"
+			}
+		}
+		if !ak.playable && primaryKind == "" {
+			return
+		}
+
+		heroCTA := func(key, text, accLabel string, ic *ui.SVG, primary bool, onClick func()) {
+			bg := func() style.Color {
+				if primary {
+					return hcLive.title.Get()
+				}
+				return hcLive.title.Get().Alpha(0.14)
+			}
+			fg := func() style.Color {
+				if primary {
+					return hcLive.ink.Get()
+				}
+				return hcLive.title.Get()
+			}
+			b := ui.ButtonBase().Key(key).Label(accLabel).Style(
+				style.Grow(1), style.Basis(0), style.MinWidth(0),
+				style.Height(44), style.Padding(0, 14), style.Gap(7),
+				style.Radius(radiusControl),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.Background(bg),
+				style.Cursor(style.CursorPointer),
+				style.Hover(style.Opacity(0.92)),
+				style.Pressed(style.Opacity(0.76)),
+			)
+			if !primary {
+				b.Style(style.BorderWidth(1), style.BorderColor(func() style.Color {
+					return hcLive.title.Get().Alpha(0.18)
+				}))
+			}
+			b.OnClick(onClick)
+			b.Children(func() {
+				if ic != nil {
+					ui.Icon(ic).Style(style.FontSize(14), style.TextColor(fg), style.NoShrink(true))
+				}
+				ui.Text(text).Style(
+					style.FontSize(13.5), style.FontWeight(650),
+					style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"),
+				)
+			})
+		}
+
+		ui.Row().Key("hero-actions-mobile").Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+			if ak.playable {
+				heroCTA("play-all-mobile", locales.PlayerPlay(), locales.PlayerPlayAll(), icPlayerPlay, primaryKind == "", func() {
+					if a.Player == nil || !a.Player.Enabled() {
+						return
+					}
+					if index, item := a.firstPlayable(); index >= 0 {
+						a.Player.playAll(a.albumQueue(index))
+					} else if item != "" {
+						a.Player.playAll(a.jobQueue(item))
+					}
+				})
+			}
+			switch primaryKind {
+			case "download":
+				heroCTA("download-mobile", locales.ActionDownload(), locales.TileDownloadItem(h.Name), icDown, true, downloadLive(false))
+			case "download-rest":
+				heroCTA("download-rest-mobile", locales.AlbumDownloadRest(), locales.AlbumDownloadRestLabel(h.Name), icDown, true, downloadLive(false))
+			case "resume":
+				heroCTA("resume-mobile", locales.ActionResume(), locales.AlbumResumeLabel(h.Name), icDown, true, func() {
+					a.download(curHit())
+				})
+			case "cancel":
+				heroCTA("cancel-mobile", cancelWord(j), cancelWord(j), icCross, false, func() {
+					if cur := s.Detail(); cur != nil {
+						s.Cancel(cur.ID)
+						a.Sync()
+					}
+				})
+			case "retry":
+				heroCTA("retry-mobile", retryWord(j), retryWord(j), icSync, true, func() {
+					if cur := s.Detail(); cur != nil {
+						s.Retry(cur.ID)
+						a.Sync()
+					}
+				})
+			case "in-queue":
+				ui.Row().Style(
+					style.Grow(1), style.Basis(0), style.Height(42), style.Radius(radiusControl),
+					style.Background(adaptiveInk.AccentSoft), style.Gap(6),
+					style.Align(style.Center), style.Justify(style.Center),
+				).Children(func() {
+					ui.Icon(icDown).Style(style.FontSize(13), style.TextColor(adaptiveInk.Accent))
+					ui.Text(locales.TileInQueue()).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(adaptiveInk.Accent), style.SingleLine(true))
+				})
+			case "starting":
+				ui.Row().Style(
+					style.Grow(1), style.Basis(0), style.Height(42), style.Radius(radiusControl),
+					style.Background(adaptiveInk.Track), style.Align(style.Center), style.Justify(style.Center),
+				).Children(func() {
+					ui.Text(locales.LinkStarting()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+				})
+			}
+		})
+	})
+}
+
+// pageActionsMobile keeps the phone top bar serene by placing only the
+// secondary overflow menu in the top-right corner; primary Play / Download /
+// Pause / Retry actions live in the thumb-reachable hero CTA row below.
+func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, _ *ui.Memo[heroColors], live bool) {
+	c := ui.Current()
+	s := a.Store
+	h := p.Hit
+	if j == nil {
+		h = a.albumPageHit(p)
+	}
+	curHit := func() client.SearchHit {
+		p, j := &s.Search.Album, s.Detail()
+		if j == nil {
+			return a.albumPageHit(p)
+		}
+		ch := p.Hit
+		if p.Status == store.SearchReady && len(ch.AudioTraits) == 0 && len(p.Album.AudioTraits) > 0 {
+			ch.AudioTraits = p.Album.AudioTraits
+		}
+		return ch
+	}
+	downloadLive := func(forceAgain bool) func() {
+		return func() {
+			if !live {
+				return
+			}
+			ch := curHit()
+			if _, busy := s.Search.Starting[store.HitKey(ch)]; busy {
+				return
+			}
+			if forceAgain {
+				a.downloadAgain(ch)
+			} else {
+				a.download(ch)
+			}
+		}
+	}
+
+	// Secondary actions tucked into a comfortable 38×38 overflow popover menu.
+	link := a.pageURL(p, j)
+	canAgain := (j == nil && h.URL != "" && func() bool { mark, _ := s.HitMark(h); return mark == store.MarkDone }()) ||
+		(j != nil && j.Status == domain.JobCompleted && p.ID != "")
+	hasReveal := j != nil && a.revealDir(j) != ""
+	var issue store.AccountIssueKind
+	var acctName string
+	if j != nil && j.Status == domain.JobFailed {
+		issue, acctName = store.ClassifyJobAccountIssue(j)
+	}
+	hasRetryZip := j != nil && j.Status == domain.JobCompleted && a.BrowserFiles != nil && a.BrowserFiles.RetryZip != nil && a.BrowserFiles.RetryZip(j.ID) != nil
+	hasDelete := j != nil && j.Status.IsTerminal()
+
+	if link != "" || canAgain || hasReveal || issue != store.AccountIssueNone || hasRetryZip || hasDelete {
+		more := button(buttonOnArt, "", icMore).Key("page-actions-more").Label(locales.ActionMoreActions()).
+			Style(style.Width(38), style.Height(38), style.Padding(0), style.Radius(radiusFull))
+		more.PopoverMenuButton(func(m *ui.Menu) {
+			if !live {
+				return
+			}
+			if link != "" {
+				m.Item(locales.ActionCopyLink()).OnClick(func() {
+					curLink := a.pageURL(&s.Search.Album, s.Detail())
+					if curLink == "" {
+						return
+					}
+					a.Act.CopyText(curLink)
+					a.copiedURL, a.copiedAt = curLink, c.Now()
+					a.Sync()
+					c.After(1500*time.Millisecond, func() {
+						if a.copiedURL == curLink {
+							a.copiedURL = ""
+							a.copiedAt = time.Time{}
+							a.Sync()
+						}
+					})
+				})
+			}
+			if hasReveal {
+				m.Item(revealLabel()).OnClick(func() {
+					if cur := s.Detail(); cur != nil {
+						if d := a.revealDir(cur); d != "" {
+							a.Act.Reveal(d)
+						}
+					}
+				})
+			}
+			if issue != store.AccountIssueNone {
+				targetAcct := acctName
+				m.Item(locales.AccountManageDevices()).OnClick(func() {
+					a.openAccountDevicesForJob(s.Detail(), targetAcct)
+				})
+			}
+			if hasRetryZip {
+				m.Item(locales.BrowserFilesZip()).OnClick(func() {
+					if cur := s.Detail(); cur != nil && a.BrowserFiles != nil && a.BrowserFiles.RetryZip != nil {
+						if retry := a.BrowserFiles.RetryZip(cur.ID); retry != nil {
+							retry()
+						}
+					}
+				})
+			}
+			if canAgain {
+				m.Item(locales.ActionDownloadAgain()).OnClick(downloadLive(true))
+			}
+			if hasDelete {
+				m.Separator()
+				word := locales.ActionDelete()
+				if j.ResourceID != "" {
+					word = locales.ActionRemove()
+				}
+				m.Item(word).OnClick(func() {
+					if cur := s.Detail(); cur != nil {
+						a.askDeleteRun(cur)
+					}
+				})
+			}
+		})
+	}
 }
 
 // titleActions are the album page's buttons in the title bar, while the

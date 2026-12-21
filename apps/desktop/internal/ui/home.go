@@ -22,6 +22,15 @@ const (
 	fieldHeight   = 64
 	fieldMaxLines = 8
 	fieldMaxWidth = 720
+	// mobileFieldHeight / mobileFieldPad / mobileFieldTextY / mobileLinksMaxH
+	// give narrow phone screens a sleeker 50 DIP single-line search bar whose
+	// 36×36 circular icon well sits equidistant (6 DIP) from top, left, and
+	// bottom inner borders (outer pill R=25, border 1 -> inner R=24, well R=18).
+	mobileFieldHeight = 50
+	mobileFieldPad    = 6
+	mobileFieldRadius = mobileFieldHeight / 2
+	mobileFieldTextY  = 7
+	mobileLinksMaxH   = 136
 	// homeMaxWidth bounds the results; the field is narrower.
 	homeMaxWidth = 960
 	// homeTop is the room between the title bar and the docked field.
@@ -141,11 +150,8 @@ func (a *App) home(page func() float32) {
 		_ = a.sig.revOmni.Get()
 		_ = a.sig.revArtist.Get()
 		pw := pageWidth()
-		padX := float32(32)
-		if a.isCompact() {
-			padX = 20
-		}
-		return max(min(pw-2*padX, homeMaxWidth), 280)
+		padX := a.contentPadX()
+		return max(0, min(pw-2*padX, homeMaxWidth))
 	}
 	fieldWidth := func() float32 {
 		return min(contentWidth(), fieldMaxWidth)
@@ -153,10 +159,17 @@ func (a *App) home(page func() float32) {
 	bottomPad := func() float32 {
 		_ = a.sig.revOmni.Get()
 		_ = a.sig.revArtist.Get()
+		inset := a.pageBottomInset()
 		if a.dockShown() {
-			return dockBottom + dockHeight + 24
+			if a.isPhone() {
+				return mobileDockBottom + inset + mobileDockHeight + 16
+			}
+			return dockBottom + inset + dockHeight + 24
 		}
-		return 32
+		if a.isPhone() {
+			return inset + 16
+		}
+		return inset + 32
 	}
 
 	// Keep searchWidth synced for 2D keyboard grid navigation.
@@ -171,7 +184,13 @@ func (a *App) home(page func() float32) {
 		}
 		h := winSize.Get().Height
 		title := max(52, titleBar.Get().Height)
-		return max(0, 0.42*h-title-fieldHeight/2-homeTop)
+		fh := float32(fieldHeight)
+		ratio := float32(0.42)
+		if a.isPhone() {
+			fh = mobileFieldHeight
+			ratio = 0.28
+		}
+		return max(0, ratio*h-title-fh/2-homeTop)
 	}
 	liftAnim := ui.NewAnimated(ui.Untrack(liftTarget), ui.Animation{Duration: heroGlide, Ease: ui.EaseOut})
 	wasDocked := ui.Untrack(isDocked)
@@ -237,7 +256,13 @@ func (a *App) home(page func() float32) {
 					a.scrollArea("home-body", 0, func() {
 						ui.Column().Style(
 							style.Width(style.Fill), style.Align(style.Center),
-							style.Padding(func() style.Edges { return style.Pad(32, 0, bottomPad(), 0) }),
+							style.Padding(func() style.Edges {
+								top := float32(32)
+								if a.isPhone() {
+									top = 16
+								}
+								return style.Pad(top, 0, bottomPad(), 0)
+							}),
 						).Children(func() {
 							a.linkCards(fieldWidth)
 						})
@@ -247,7 +272,13 @@ func (a *App) home(page func() float32) {
 					a.scrollArea("home-body", 0, func() {
 						ui.Column().Style(
 							style.Width(style.Fill), style.Align(style.Center),
-							style.Padding(func() style.Edges { return style.Pad(32, 0, bottomPad(), 0) }),
+							style.Padding(func() style.Edges {
+								top := float32(32)
+								if a.isPhone() {
+									top = 16
+								}
+								return style.Pad(top, 0, bottomPad(), 0)
+							}),
 						).Children(func() {
 							searchMessage(icSearch, locales.HomeTooLongTitle(), locales.HomeTooLongBody(store.SearchMaxTerm))
 						})
@@ -296,8 +327,36 @@ func (a *App) homeField(width func() float32) {
 	o := &s.Omni
 	winSize := c.Size()
 
+	baseFieldH := func() float32 {
+		if a.isPhone() {
+			return mobileFieldHeight
+		}
+		return fieldHeight
+	}
+	fieldPad := func() float32 {
+		if a.isPhone() {
+			return mobileFieldPad
+		}
+		return padField
+	}
+	isMultiLinks := func() bool {
+		_ = a.sig.revOmni.Get()
+		return a.isPhone() && len(o.Links) > 0 && strings.Contains(a.sig.fieldTxt.Get(), "\n")
+	}
+	fieldTextY := func() float32 {
+		if isMultiLinks() {
+			return 10
+		}
+		if a.isPhone() {
+			return mobileFieldTextY
+		}
+		return 10
+	}
 	tallest := func() float32 {
-		return max(winSize.Get().Height/2, fieldHeight)
+		if isMultiLinks() {
+			return mobileLinksMaxH
+		}
+		return max(winSize.Get().Height/2, baseFieldH())
 	}
 	over := func() bool {
 		return a.sig.linkOver.Get()
@@ -325,10 +384,22 @@ func (a *App) homeField(width func() float32) {
 		if d <= 0 {
 			return 0
 		}
-		return min(max(d, fieldHeight), tallest())
+		return min(max(d, baseFieldH()), tallest())
 	}
 
 	shade, deep := adaptiveInk.HomeShadowRest, adaptiveInk.HomeShadowLift
+	boxRadius := func() float32 {
+		if a.isPhone() {
+			// Drop back from full-pill 25 DIP corners to card radius when
+			// multi-line URLs expand the box so bottom lines never clip into
+			// the large rounded corners.
+			if isMultiLinks() {
+				return radiusCard
+			}
+			return mobileFieldRadius
+		}
+		return radiusCard
+	}
 	shadowOffY := ui.NewAnimated(14, ui.Snappy)
 	shadowBlur := ui.NewAnimated(36, ui.Snappy)
 	shadowSpread := ui.NewAnimated(-12, ui.Snappy)
@@ -350,7 +421,7 @@ func (a *App) homeField(width func() float32) {
 	// Links dragged over the window land here: the field rises to them.
 	lift := ui.Box().Style(
 		style.Width(func() style.Length { return style.Px(width()) }),
-		style.Radius(radiusCard),
+		style.Radius(boxRadius),
 		style.Pose(func() style.Transform {
 			if over() {
 				return style.Transform{Y: -3, Scale: 1.01}
@@ -360,7 +431,7 @@ func (a *App) homeField(width func() float32) {
 		ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true}),
 	).Group()
 
-	initH := float32(fieldHeight)
+	initH := ui.Untrack(baseFieldH)
 	if d := ui.Untrack(effectiveDrawn); d > 0 {
 		initH = d
 	}
@@ -386,20 +457,24 @@ func (a *App) homeField(width func() float32) {
 				OffsetY: shadowOffY.Get(),
 				Blur:    shadowBlur.Get(),
 				Spread:  shadowSpread.Get(),
-				Radius:  radiusCard,
+				Radius:  boxRadius(),
 				Color:   shadowColor.Get(),
 				Ground:  ground,
 				Pad:     112,
 			}
 		})
-		const textY = float32(10)
-
 		box := ui.Row().Key("box").Style(
 			style.Width(style.Fill),
 			style.Height(func() style.Length { return style.Px(heightAnim.Get()) }),
-			style.Padding(padField),
-			style.Gap(12),
-			style.Radius(radiusCard),
+			style.Dynamic(func() style.Attr {
+				p := fieldPad()
+				gap := float32(12)
+				if a.isPhone() {
+					gap = 10
+				}
+				return style.Of(style.Padding(p), style.Gap(gap))
+			}),
+			style.Radius(boxRadius),
 			style.Background(adaptiveInk.Raise),
 			style.Overflow(style.Clip),
 			style.BorderWidth(func() float32 {
@@ -443,10 +518,20 @@ func (a *App) homeField(width func() float32) {
 				_ = a.sig.revOmni.Get()
 				return len(o.Links) > 0 || over()
 			}
-			well := float32(fieldHeight - 2*padField)
 			ui.Box().Style(
-				style.Width(well), style.Height(well), style.NoShrink(true),
-				style.Radius(radiusWell), style.Background(adaptiveInk.Raise2),
+				style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						// Account for the 1 DIP border on top and bottom so the
+						// well has exact equal 6 DIP clearance on top, left,
+						// and bottom with concentric pill/circle curvature.
+						well := mobileFieldHeight - 2*mobileFieldPad - 2
+						return style.Of(style.Width(well), style.Height(well), style.Radius(well/2))
+					}
+					well := fieldHeight - 2*padField
+					return style.Of(style.Width(well), style.Height(well), style.Radius(radiusWell))
+				}),
+				style.NoShrink(true),
+				style.Background(adaptiveInk.Raise2),
 				style.Align(style.Center), style.Justify(style.Center),
 			).Children(func() {
 				ui.Icon(func() *ui.SVG {
@@ -455,7 +540,12 @@ func (a *App) homeField(width func() float32) {
 					}
 					return icSearch
 				}).Style(
-					style.FontSize(20),
+					style.Dynamic(func() style.Attr {
+						if a.isPhone() {
+							return style.FontSize(18)
+						}
+						return style.FontSize(20)
+					}),
 					style.TextColor(func() style.Color {
 						if hasLinksOrOver() {
 							return adaptiveInk.Accent
@@ -497,13 +587,30 @@ func (a *App) homeField(width func() float32) {
 				FocusRing(false).
 				Style(
 					style.Grow(1), style.Shrink(1), style.MinWidth(0),
-					style.Margin(textY, 0, textY, 0),
-					style.FontSize(22), style.FontWeight(500), style.LineHeight(1.27),
+					style.FontWeight(500),
 					style.Dynamic(func() style.Attr {
-						if d := effectiveDrawn(); d > 0 {
-							return style.Height(d - 2*padField - 2*textY)
+						ty := fieldTextY()
+						fs := float32(22)
+						lh := float32(1.27)
+						if a.isPhone() {
+							if isMultiLinks() {
+								fs = 13.5
+								lh = 1.32
+							} else {
+								fs = 16
+							}
 						}
-						return style.Attr{}
+						attrs := []style.Attr{
+							style.Margin(ty, 0, ty, 0),
+							style.FontSize(fs),
+							style.LineHeight(lh),
+						}
+						if d := effectiveDrawn(); d > 0 {
+							attrs = append(attrs, style.Height(d-2*fieldPad()-2*ty))
+						} else if isMultiLinks() {
+							attrs = append(attrs, style.MaxHeight(mobileLinksMaxH-2*fieldPad()-2*ty))
+						}
+						return style.Of(attrs...)
 					}),
 				)
 
@@ -531,8 +638,14 @@ func (a *App) homeField(width func() float32) {
 			ui.Show(hasText, func() {
 				// Level with the icon well, where one line centers it.
 				ui.ButtonBase().Key("clear").Style(
-					style.Width(32), style.Height(32), style.NoShrink(true),
-					style.Margin(8, 8, 0, 0), style.Radius(radiusFull),
+					style.NoShrink(true),
+					style.Dynamic(func() style.Attr {
+						if a.isPhone() {
+							return style.Of(style.Width(36), style.Height(36), style.Margin(0))
+						}
+						return style.Of(style.Width(32), style.Height(32), style.Margin(8, 8, 0, 0))
+					}),
+					style.Radius(radiusFull),
 					style.Align(style.Center), style.Justify(style.Center),
 					style.Background(adaptiveInk.Raise2), style.Hover(style.Background(adaptiveInk.Track)),
 					style.Cursor(style.CursorPointer),
@@ -542,11 +655,13 @@ func (a *App) homeField(width func() float32) {
 					ui.Icon(icCross).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
 				})
 			}, func() {
-				ui.Row().Style(
-					style.Padding(3, 7, 3, 7), style.Margin(0, 6, 0, 0),
-					style.Radius(radiusInner), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-				).Children(func() {
-					mono(shortcutLabel, 11).Style(style.TextColor(adaptiveInk.Muted))
+				ui.Show(func() bool { return !a.isTouch() }, func() {
+					ui.Row().Style(
+						style.Padding(3, 7, 3, 7), style.Margin(0, 6, 0, 0),
+						style.Radius(radiusInner), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
+					).Children(func() {
+						mono(shortcutLabel, 11).Style(style.TextColor(adaptiveInk.Muted))
+					})
 				})
 			})
 		})
@@ -555,14 +670,15 @@ func (a *App) homeField(width func() float32) {
 		// docking and growing at once moves one way.
 		inSize := in.Size()
 		ui.Watch(func() float32 {
+			bh := baseFieldH()
 			if d := effectiveDrawn(); d > 0 {
 				return d
 			}
 			if !hasText() {
-				return fieldHeight
+				return bh
 			}
 			fits := inSize.Get().Height
-			return min(max(fits+2*padField+2*textY, fieldHeight), tallest())
+			return min(max(fits+2*fieldPad()+2*fieldTextY(), bh), tallest())
 		}, func(target, _ float32) {
 			if dragging.Peek() || !a.PageMotion {
 				heightAnim.Jump(target)
@@ -571,14 +687,14 @@ func (a *App) homeField(width func() float32) {
 			heightAnim.Animate(target, a.tune.slowed(ui.Animation{Duration: heroGlide, Ease: ui.EaseOut}))
 		})
 
-		focusRingWhen(lift, radiusCard, func() bool {
+		focusRingWhenFn(lift, boxRadius, func() bool {
 			return in.Focused()
 		})
 
 		// The bottom edge, over the field as absolute children are, drags
 		// it from where it shows; a double click fits it to its text again,
-		// as a column's edge in a Finder list fits its column.
-		ui.Show(hasText, func() {
+		// as a column's edge in a Finder list fits its column. Hidden on touch.
+		ui.Show(func() bool { return hasText() && !a.isTouch() }, func() {
 			var dragLastY float32
 			edge := ui.Box().Key("edge").Style(
 				style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(-4),
@@ -609,7 +725,7 @@ func (a *App) homeField(width func() float32) {
 						if cur == 0 {
 							cur = lift.Bounds().H
 						}
-						next := min(max(cur+dy, fieldHeight), ui.Untrack(tallest))
+						next := min(max(cur+dy, ui.Untrack(baseFieldH)), ui.Untrack(tallest))
 						a.fieldDrawn = next
 						drawnSig.Set(next)
 						heightAnim.Jump(next)
@@ -636,17 +752,24 @@ func (a *App) homeField(width func() float32) {
 
 // focusRingWhen paints MyGo's focus ring around el whenever show reports true.
 func focusRingWhen(el ui.Element, radius float32, show func() bool) {
+	focusRingWhenFn(el, func() float32 { return radius }, show)
+}
+
+func focusRingWhenFn(el ui.Element, radius func() float32, show func() bool) {
 	on := false
+	curRadius := ui.Untrack(radius)
 	ui.Effect(func() {
 		next := show()
-		if next != on {
+		nextR := radius()
+		if next != on || nextR != curRadius {
 			on = next
+			curRadius = nextR
 			el.Repaint()
 		}
 	})
 	el.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if on {
-			p.FocusRing(r, radius)
+			p.FocusRing(r, curRadius)
 		}
 	})
 }

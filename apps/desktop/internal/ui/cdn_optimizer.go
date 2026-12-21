@@ -23,9 +23,19 @@ func (a *App) mediaCDNAutoRow(f *configField) {
 	ui.Column().Children(func() {
 		a.fieldRow(f)
 		a.settingsChildren(func() bool { return a.configVal(f.key) == true }, func() {
-			ui.Row().Style(style.Height(settingsRowHeight), style.Align(style.Center), style.Gap(12)).Children(func() {
+			ui.Row().Style(style.Gap(12), style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Padding(8, 0), style.Gap(4), style.MinHeight(settingsRowHeight))
+				}
+				return style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Height(settingsRowHeight))
+			})).Children(func() {
 				ui.Text(locales.FieldMediaCDNStatus()).Style(childLabel(), style.NoShrink(true))
-				settingsHelp(a.mediaCDNAutoStatus).Style(style.Grow(1), style.MinWidth(0), style.TextAlign(style.End))
+				settingsHelp(a.mediaCDNAutoStatus).Style(style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						return style.Of(style.Width(style.Fill), style.TextAlign(style.Start))
+					}
+					return style.Of(style.Grow(1), style.MinWidth(0), style.TextAlign(style.End))
+				}))
 			})
 		})
 	})
@@ -614,7 +624,7 @@ func (a *App) mediaCDNOptimizerHeader(off func() bool) {
 		isOff     bool
 		tip       string
 	}
-	ui.Row().Style(style.Height(28), style.Gap(10), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.MinHeight(28), style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {
 		ui.DynamicOn(func() headerKey {
 			_ = a.sig.revConfig.Get()
 			_ = a.sig.revSettingsForm.Get()
@@ -728,6 +738,20 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool, alternatives bool) {
 				}
 				if alternatives {
 					for _, p := range ps {
+						if a.isPhone() {
+							ui.Column().Key(p.ID).Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(6), style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
+								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+									ui.Text(mediaCDNPresetTitle(p.ID)).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"))
+									mono(fmt.Sprintf("%.1f MiB/s", p.PoolMBps), 12).Style(style.FontWeight(600), style.TextColor(mediaCDNSpeedInk(p.PoolMBps)), style.SingleLine(true), style.NoShrink(true))
+									a.mediaCDNApplyButton(p, mediaCDNValuesEqual(pk.curVal, p.Value), pk.isOff)
+								})
+								ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+									mono(p.Value, 11).Style(style.Grow(1), style.MinWidth(0), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(p.Value)
+									mediaCDNTrialSummary(p)
+								})
+							})
+							continue
+						}
 						ui.Row().Key(p.ID).Style(style.Height(36), style.Align(style.Center), style.Gap(12)).Children(func() {
 							ui.Text(mediaCDNPresetTitle(p.ID)).Style(style.Width(96), style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.SingleLine(true))
 							mono(p.Value, 11).Style(style.Grow(1), style.MinWidth(0), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(p.Value)
@@ -739,6 +763,11 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool, alternatives bool) {
 					return
 				}
 				cols := min(3, max(1, len(ps)))
+				if a.isPhone() || a.settingsWidth() < 520 {
+					cols = 1
+				} else if a.settingsWidth() < 700 {
+					cols = min(2, max(1, len(ps)))
+				}
 				ui.Box().Style(
 					style.Columns(style.Repeat(cols, style.Fr(1))),
 					style.Gap(10),
@@ -854,7 +883,7 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 					snap := &a.Store.Config.MediaCDNOptimize.Snapshot
 					return toggleKey{count: len(snap.Nodes), otherCount: len(snap.Alternatives), open: a.set.cdnOptNodesOpen, otherOpen: a.set.cdnOptAlternativesOpen}
 				}, func(tk toggleKey) {
-					ui.Row().Style(style.Height(26), style.Align(style.Center), style.Gap(18)).Children(func() {
+					ui.Row().Style(style.MinHeight(26), style.Align(style.Center), style.Gap(18), style.Wrap(true)).Children(func() {
 						if tk.otherCount > 0 {
 							mediaCDNToggle("cdn-alternatives-toggle", locales.CdnOptAlternativesToggle(tk.otherCount), tk.otherOpen, func() {
 								a.set.cdnOptAlternativesOpen = !a.set.cdnOptAlternativesOpen
@@ -911,6 +940,7 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 								maxSpeed = n.SpeedMBps
 							}
 						}
+						phone := a.isPhone()
 						ui.Column().Style(
 							style.Padding(4),
 							style.Gap(2),
@@ -919,6 +949,88 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 							style.BorderWidth(1),
 							style.BorderColor(adaptiveInk.Line),
 						).Children(func() {
+							if phone {
+								for _, node := range nodes {
+									n := node
+									selected := slices.Contains(activeIPs, n.IP)
+									row := ui.ButtonBase().Key(n.IP).Label(n.IP).Disabled(nk.isOff).Style(
+										style.Width(style.Fill),
+										style.Padding(9, 10),
+										style.Gap(6),
+										style.Direction(style.Vertical),
+										style.Align(style.Stretch),
+										style.Radius(radiusInner),
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(adaptiveInk.Track)),
+									)
+									if selected {
+										row.Style(style.Background(adaptiveInk.AccentSoft))
+									}
+									row.OnClick(func() {
+										if !nk.isOff {
+											a.applyMediaCDNValue(toggleMediaCDNIP(a.currentMediaCDNValue(), n.IP))
+										}
+									})
+									row.Children(func() {
+										ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+											ui.Box().Style(style.Width(12), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+												if selected {
+													ui.Icon(icCheck).Style(style.FontSize(11), style.TextColor(adaptiveInk.Accent))
+												} else {
+													ui.Box().Style(style.Width(6), style.Height(6), style.Radius(radiusFull), style.Background(adaptiveInk.Line2))
+												}
+											})
+											mono(n.IP, 11.5).Style(style.TextColor(adaptiveInk.Fg), style.NoShrink(true))
+											ui.Text(mediaCDNProviderLabel(n)).Style(
+												style.FontSize(11), style.TextColor(adaptiveInk.Muted),
+												style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0),
+											)
+											mono(strconv.FormatInt(n.LatencyMS, 10)+" ms", 11.5).Style(style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+										})
+										ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+											if n.HotCache != "" {
+												cColor := adaptiveInk.Faint
+												if n.HotCache == "miss" {
+													cColor = adaptiveInk.Warn
+												}
+												mono(strings.ToUpper(n.HotCache), 9.5).Style(style.FontWeight(600), style.TextColor(cColor), style.NoShrink(true))
+											}
+											if n.SpeedMBps > 0 {
+												mono(fmt.Sprintf("%.1f MiB/s", n.SpeedMBps), 11.5).Style(
+													style.FontWeight(600), style.TextColor(mediaCDNSpeedInk(n.SpeedMBps)), style.NoShrink(true),
+												)
+											} else {
+												mono("—", 11.5).Style(style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
+											}
+											if nk.showCold && n.ColdCache == "miss" && n.ColdMBps > 0 {
+												mono(fmt.Sprintf("%.1f", n.ColdMBps), 11).Style(
+													style.TextColor(mediaCDNColdInk(n.ColdMBps)), style.NoShrink(true),
+												)
+											}
+											if n.SpeedMBps > 0 {
+												spColor := mediaCDNSpeedInk(n.SpeedMBps)
+												fillPct := float32(0)
+												if maxSpeed > 0 {
+													fillPct = max(8, min(100, float32(n.SpeedMBps/maxSpeed)*100))
+												}
+												ui.Box().Style(style.Grow(1), style.MinWidth(24), style.Height(4), style.Radius(radiusFull), style.Background(adaptiveInk.Track)).Children(func() {
+													ui.Box().Style(style.Width(style.Percent(fillPct)), style.Height(4), style.Radius(radiusFull), style.Background(spColor))
+												})
+											} else {
+												ui.Spacer()
+											}
+											verb := locales.CdnOptApply()
+											col := adaptiveInk.Muted
+											if selected {
+												verb = locales.CdnOptApplied()
+												col = adaptiveInk.Accent
+											}
+											ui.Text(verb).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(col), style.NoShrink(true))
+										})
+									})
+								}
+								return
+							}
 							ui.Row().Style(style.Height(22), style.Padding(0, 6), style.Gap(10), style.Align(style.Center)).Children(func() {
 								ui.Box().Style(style.Width(14), style.NoShrink(true))
 								ui.Text(locales.CdnOptColIP()).Style(style.Width(122), style.FontSize(10.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))

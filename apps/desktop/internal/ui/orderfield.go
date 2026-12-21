@@ -280,10 +280,20 @@ type dualOrderConfig[T ~string] struct {
 	rowBody      func(id string, pos func() (bool, int, []string, []string))
 	beforeToggle func(id string)
 	afterToggle  func(id string)
+	isTouch      func() bool
+	isPhone      func() bool
 }
 
 func (cfg *dualOrderConfig[T]) isLocked() bool {
 	return cfg.locked != nil && cfg.locked()
+}
+
+func (cfg *dualOrderConfig[T]) touch() bool {
+	return cfg.isTouch != nil && cfg.isTouch()
+}
+
+func (cfg *dualOrderConfig[T]) phone() bool {
+	return cfg.isPhone != nil && cfg.isPhone()
 }
 
 func (cfg *dualOrderConfig[T]) curLists() (on, off []string) {
@@ -640,7 +650,13 @@ func renderDualOrderRow[T ~string](
 		}, func() {
 			moveBtn := func(key string, lblFn func() string, ic *ui.SVG, by int, disabledFn func() bool) {
 				b := ui.ButtonBase().Key(key).Label(lblFn).Tooltip(lblFn).Disabled(disabledFn).DimDisabled(false).Style(
-					s.Width(22), s.Height(22), s.Radius(radiusInner),
+					s.Dynamic(func() s.Attr {
+						if cfg.touch() {
+							return s.Of(s.Width(34), s.Height(34))
+						}
+						return s.Of(s.Width(22), s.Height(22))
+					}),
+					s.Radius(radiusInner),
 					s.Align(s.Center), s.Justify(s.Center),
 					ui.LiveOpacity(func() float32 {
 						if disabledFn() {
@@ -694,7 +710,13 @@ func renderDualOrderRow[T ~string](
 			return locales.FieldOrderEnable(cfg.rowLabel(id))
 		}
 		tog := ui.ButtonBase().Key(cfg.keyPrefix+"toggle-"+id).Label(togLabel).Tooltip(togLabel).Disabled(togDisabled).DimDisabled(false).Style(
-			s.Width(22), s.Height(22), s.Radius(radiusInner),
+			s.Dynamic(func() s.Attr {
+				if cfg.touch() {
+					return s.Of(s.Width(34), s.Height(34))
+				}
+				return s.Of(s.Width(22), s.Height(22))
+			}),
+			s.Radius(radiusInner),
 			s.Align(s.Center), s.Justify(s.Center),
 			ui.LiveOpacity(func() float32 {
 				if togDisabled() {
@@ -729,12 +751,13 @@ func renderDualOrderRow[T ~string](
 				return icPlus
 			}).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
 		})
-
 		if cfg.afterToggle != nil {
 			cfg.afterToggle(id)
 		}
 
-		ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(adaptiveInk.Faint))
+		ui.Show(func() bool { return !cfg.phone() }, func() {
+			ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(adaptiveInk.Faint))
+		})
 	})
 }
 
@@ -847,6 +870,8 @@ func (a *App) orderField(f *configField, locked func() bool) {
 
 	renderDualOrderList(dualOrderConfig[codecDrag]{
 		boxKey:       f.key + "-order",
+		isTouch:      a.isTouch,
+		isPhone:      a.isPhone,
 		rowKeyPrefix: "codec-",
 		unusedKey:    "unused",
 		rowPadX:      13,
@@ -998,6 +1023,9 @@ func (a *App) codecDragGhost() {
 				}
 				return icPlus
 			}).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
+		})
+		ui.Show(func() bool { return !a.isPhone() }, func() {
+			ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(adaptiveInk.Faint))
 		})
 	})
 }

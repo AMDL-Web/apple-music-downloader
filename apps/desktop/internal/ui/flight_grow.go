@@ -42,7 +42,7 @@ func growsFrom(from string) bool { return from != "" && !strings.HasPrefix(from,
 // row, wall, library, or search cover uses direct shared-element cover flight
 // instead of spawning a temporary frosted card box that dissolves on landing.
 func (a *App) growsFromPage(from string) bool {
-	return growsFrom(from) && !ThemeHasWallpaper(a.activeThemeDef())
+	return !a.isPhoneNow() && growsFrom(from) && !ThemeHasWallpaper(a.activeThemeDef())
 }
 
 // growing reports whether the page grows in this frame.

@@ -1,6 +1,7 @@
 package widgets
 
 import (
+	"amdl/apps/desktop/internal/testkit"
 	"bytes"
 	"errors"
 	"image"
@@ -48,7 +49,7 @@ func TestMotionCoverResumesWithSamePlayer(t *testing.T) {
 			defer tt.Close()
 			red := func() uint8 {
 				tt.Advance(time.Second)
-				return tt.Image().RGBAAt(20, 20).R
+				return testkit.RenderImage(t, tt).RGBAAt(20, 20).R
 			}
 			if r := red(); r < 250 {
 				t.Fatalf("initial video red = %d", r)
@@ -80,7 +81,7 @@ func TestTheMotionCoverFadesOut(t *testing.T) {
 			return Cover{Placeholder: style.Hex("#0000ff"), Size: 40, Video: video.Get()}
 		})
 	}, 40, 40)
-	redness := func() uint8 { img := tt.Image(); return img.Pix[img.PixOffset(20, 20)] }
+	redness := func() uint8 { img := testkit.RenderImage(t, tt); return img.Pix[img.PixOffset(20, 20)] }
 	tt.Advance(time.Second)
 	if r := redness(); r < 250 {
 		t.Fatalf("the playing cover shows red %d, not its video", r)
@@ -138,7 +139,7 @@ func TestTheMotionCoverFadesInCleanlyOverTheStill(t *testing.T) {
 	}, 200, 200)
 	tt.Advance(time.Second)
 	px := func(x, y int) color.RGBA {
-		img := tt.Image()
+		img := testkit.RenderImage(t, tt)
 		s := img.Bounds().Dx() / 200
 		return img.RGBAAt(x*s, y*s)
 	}
@@ -199,7 +200,7 @@ func testCoverFadesBackToStillOnVideoError(t *testing.T) {
 	tt := ui.NewTester(func() {
 		Cover{Placeholder: style.Hex("#0000ff"), Size: 40, Video: p}.Show()
 	}, 40, 40)
-	redness := func() uint8 { img := tt.Image(); return img.Pix[img.PixOffset(20, 20)] }
+	redness := func() uint8 { img := testkit.RenderImage(t, tt); return img.Pix[img.PixOffset(20, 20)] }
 	// Let the decoder enqueue the failure before the next frame consumes it.
 	synctest.Wait()
 	tt.Advance(5 * time.Millisecond)
@@ -239,7 +240,7 @@ func TestShowCoverPlaceAllowsNegativeOffsets(t *testing.T) {
 	tt.SetScale(1)
 	tt.Frame()
 
-	img := tt.Image()
+	img := testkit.RenderImage(t, tt)
 	// Placed at (60-32, 100-78) = (28, 22), size 70x70 -> inside (40, 35) must be red.
 	if c := img.RGBAAt(40, 35); c.R < 180 || c.G > 80 {
 		t.Fatalf("expected red cover at negative-offset target (40,35), got %v", c)
@@ -344,7 +345,7 @@ func TestShowCoverCrossBucketResizeAvoidsPlaceholderFlash(t *testing.T) {
 	tt.Frame()
 
 	// Initial 128px red image shows.
-	if c := tt.Image().RGBAAt(20, 20); c.R < 180 || c.B > 80 {
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R < 180 || c.B > 80 {
 		t.Fatalf("initial 128px pixel = %v, want red", c)
 	}
 
@@ -352,7 +353,7 @@ func TestShowCoverCrossBucketResizeAvoidsPlaceholderFlash(t *testing.T) {
 	// never flashing the blue placeholder.
 	pxSig.Set(400)
 	tt.Frame()
-	if c := tt.Image().RGBAAt(20, 20); c.R < 180 || c.B > 80 {
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R < 180 || c.B > 80 {
 		t.Fatalf("during 512px load pixel = %v, flashed placeholder instead of retaining 128px image", c)
 	}
 	if released[128] != 1 {
@@ -362,7 +363,7 @@ func TestShowCoverCrossBucketResizeAvoidsPlaceholderFlash(t *testing.T) {
 	// Once 512px resolves with green, cover updates to green.
 	sig512.Set(solidBitmap(color.RGBA{30, 210, 40, 255}))
 	tt.Frame()
-	if c := tt.Image().RGBAAt(20, 20); c.G < 180 || c.R > 80 {
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.G < 180 || c.R > 80 {
 		t.Fatalf("after 512px resolve pixel = %v, want green", c)
 	}
 
@@ -405,7 +406,7 @@ func TestShowArtworkFollowsTheItemAndResolution(t *testing.T) {
 	tt.SetScale(1)
 	pixel := func() color.RGBA {
 		tt.Frame()
-		return tt.Image().RGBAAt(20, 20)
+		return testkit.RenderImage(t, tt).RGBAAt(20, 20)
 	}
 	if c := pixel(); c.R < 240 {
 		t.Errorf("cached image flashed on mount: %v", c)
@@ -426,7 +427,7 @@ func TestShowArtworkFollowsTheItemAndResolution(t *testing.T) {
 	pictures[other].Set(solidBitmap(color.RGBA{0, 255, 0, 255}))
 	tt.Frame()
 	tt.Advance(coverReveal / 3)
-	if c := tt.Image().RGBAAt(20, 20); c.G < 30 || c.B < 30 {
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.G < 30 || c.B < 30 {
 		t.Errorf("new image did not fade in over the placeholder: %v", c)
 	}
 	tt.Advance(coverReveal)
@@ -464,7 +465,7 @@ func TestCoverRevealsSmoothlyFromPlaceholderColor(t *testing.T) {
 	tt.Frame()
 
 	// Before artwork arrives, placeholder blue fills the cover.
-	if c := tt.Image().RGBAAt(20, 20); c.B < 220 || c.R > 20 {
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.B < 220 || c.R > 20 {
 		t.Fatalf("before decode pixel = %v, want placeholder blue", c)
 	}
 
@@ -472,19 +473,19 @@ func TestCoverRevealsSmoothlyFromPlaceholderColor(t *testing.T) {
 	// rather than snapping to 100% red on frame 1.
 	artSig.Set(solidBitmap(color.RGBA{255, 0, 0, 255}))
 	tt.Frame()
-	if c := tt.Image().RGBAAt(20, 20); c.R > 180 {
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R > 180 {
 		t.Fatalf("first frame after decode pixel = %v, popped to red instead of fading in over coverReveal", c)
 	}
 
 	// Mid-reveal blends visibly between placeholder blue and red artwork.
 	tt.Advance(coverReveal / 3)
-	if c := tt.Image().RGBAAt(20, 20); c.R < 30 || c.B < 30 {
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R < 30 || c.B < 30 {
 		t.Fatalf("mid-reveal pixel = %v, expected smooth blend between blue placeholder and red artwork", c)
 	}
 
 	// After coverReveal settles, artwork shows at full opacity.
 	tt.Advance(coverReveal + 40*time.Millisecond)
-	if c := tt.Image().RGBAAt(20, 20); c.R < 240 || c.B > 15 {
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R < 240 || c.B > 15 {
 		t.Fatalf("settled pixel = %v, want full red artwork", c)
 	}
 	tt.Close()
@@ -506,7 +507,7 @@ func TestCoverRevealsSmoothlyFromPlaceholderColor(t *testing.T) {
 	}, 40, 40)
 	ttCached.SetScale(1)
 	ttCached.Frame()
-	if c := ttCached.Image().RGBAAt(20, 20); c.R < 240 || c.B > 15 {
+	if c := testkit.RenderImage(t, ttCached).RGBAAt(20, 20); c.R < 240 || c.B > 15 {
 		t.Fatalf("cached-at-mount pixel = %v, want immediate full red without fade-in flash", c)
 	}
 	ttCached.Close()
@@ -535,7 +536,7 @@ func TestCoverRevealsSmoothlyFromPlaceholderColor(t *testing.T) {
 	ttDyn.Advance(16 * time.Millisecond)
 	show.Set(true)
 	ttDyn.Frame()
-	if c := ttDyn.Image().RGBAAt(20, 20); c.R < 240 || c.B > 15 {
+	if c := testkit.RenderImage(t, ttDyn).RGBAAt(20, 20); c.R < 240 || c.B > 15 {
 		t.Fatalf("dynamically mounted cached ShowCover frame-0 pixel = %v, want full red (placeholder flash regression)", c)
 	}
 	ttDyn.Close()
@@ -586,17 +587,17 @@ func TestShowCoverVideoFadeOutCrossfadesToStill(t *testing.T) {
 	tt.SetScale(1)
 	tt.Advance(time.Second)
 
-	if c := tt.Image().RGBAAt(20, 20); c.R < 245 || c.B > 10 {
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R < 245 || c.B > 10 {
 		t.Fatalf("fade=0 pixel = %v, want full red video", c)
 	}
 	fade.Set(0.5)
 	tt.Frame()
-	if c := tt.Image().RGBAAt(20, 20); c.R < 90 || c.R > 165 || c.B < 90 || c.B > 165 {
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R < 90 || c.R > 165 || c.B < 90 || c.B > 165 {
 		t.Fatalf("fade=0.5 pixel = %v, want blended red/blue", c)
 	}
 	fade.Set(1)
 	tt.Frame()
-	if c := tt.Image().RGBAAt(20, 20); c.R > 10 || c.B < 245 {
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R > 10 || c.B < 245 {
 		t.Fatalf("fade=1 pixel = %v, want full blue still", c)
 	}
 	if !p.Playing() {
@@ -604,7 +605,7 @@ func TestShowCoverVideoFadeOutCrossfadesToStill(t *testing.T) {
 	}
 	fade.Set(0)
 	tt.Frame()
-	if c := tt.Image().RGBAAt(20, 20); c.R < 245 || c.B > 10 {
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R < 245 || c.B > 10 {
 		t.Fatalf("fade restored to 0 pixel = %v, want full red video again", c)
 	}
 }
@@ -639,7 +640,7 @@ func TestPlacedCoverKeepsMovingWithinOnePixel(t *testing.T) {
 	sample := func(w float32) uint32 {
 		scale.Set(w / 128)
 		tt.Frame()
-		img := tt.Image()
+		img := testkit.RenderImage(t, tt)
 		var sum uint32
 		for x := 65; x < 115; x += 4 {
 			sum += uint32(img.RGBAAt(x, 64).B)
@@ -649,7 +650,7 @@ func TestPlacedCoverKeepsMovingWithinOnePixel(t *testing.T) {
 	// The mini player returns a zero Placement until its new slot has
 	// bounds. A default transform there would reveal a full-size duplicate.
 	sample(0)
-	if p := tt.Image().RGBAAt(65, 64); p.R > 180 && p.G < 40 {
+	if p := testkit.RenderImage(t, tt).RGBAAt(65, 64); p.R > 180 && p.G < 40 {
 		t.Errorf("zero placement shows a full-size cover: %v", p)
 	}
 	a, b, c := sample(127.58), sample(127.79), sample(128)

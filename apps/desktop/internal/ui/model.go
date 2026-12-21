@@ -288,9 +288,10 @@ type App struct {
 	// focusField asks home to put the keyboard in its field as it builds
 	// it, in the view that does: a render beside the window binds the
 	// field too, which an unaddressed Handle.Focus refuses.
-	focusField bool
-	set        settingsForm
-	su         setupForm
+	focusField            bool
+	set                   settingsForm
+	mobileSettingsPending string
+	su                    setupForm
 	// searchSel is the HitKey of the hit the search acts on; searchReveal
 	// scrolls it into view once, after the keyboard moved it. searchKeyed
 	// is set while the keys chose it, which rings it: one chosen otherwise,
@@ -505,7 +506,7 @@ func (a *App) tokensFor(c *ui.Context) *Tokens {
 // browsers do not immediately pop up the on-screen keyboard on entry; explicit
 // actions (tapping the field or pressing Cmd/Ctrl+L) still focus it.
 func (a *App) autoFocusHome() bool {
-	return runtime.GOOS != "js" && !a.BrowserConsole && a.BrowserDemo == nil
+	return runtime.GOOS != "js" && !a.BrowserConsole && a.BrowserDemo == nil && !a.isTouchNow()
 }
 
 // Go switches the main window to a screen, forgetting where Back would
@@ -525,6 +526,7 @@ func (a *App) goScreen(s Screen, focusHome bool) {
 }
 
 func (a *App) enterScreenNow(s Screen, focusHome bool) {
+	a.closeSidebarDrawer()
 	if s != ScreenAlbum {
 		a.Store.CloseDetail()
 	}
@@ -553,6 +555,7 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 // push shows s, which Back leaves for the screen shown now. Setup is left
 // behind: Back never returns to it.
 func (a *App) push(s Screen) {
+	a.closeSidebarDrawer()
 	a.cancelSettingsWarm()
 	if a.Screen == ScreenHome && s != ScreenHome {
 		a.artistFly.snap()

@@ -297,22 +297,36 @@ func TestMotionM2SearchTabsAndContinuousResize(t *testing.T) {
 	}
 
 	// 1. Overview -> Albums -> Songs -> Overview trajectory check.
+	first5 := all6[:5]
+	overviewAlbum0, ok := tt.Find(first5[0])
+	if !ok {
+		t.Fatalf("Overview missing %q", first5[0])
+	}
 	if err := tt.Click("Albums"); err != nil {
 		t.Fatalf("click Albums: %v", err)
 	}
 	minY, maxY := float32(1e9), float32(-1)
 	for frame := range 12 {
 		tt.Advance(16 * time.Millisecond)
-		assertTilesOneRowNoOverlap(t, tt, all6, fmt.Sprintf("M2 Overview->Albums f%d", frame))
-		for _, name := range all6 {
+		assertTilesOneRowNoOverlap(t, tt, first5, fmt.Sprintf("M2 Overview->Albums f%d", frame))
+		for _, name := range first5 {
 			if r, ok := tt.Find(name); ok {
 				minY = min(minY, r.Y)
 				maxY = max(maxY, r.Y)
 			}
 		}
+		if r0, ok := tt.Find(first5[0]); ok {
+			if math.Abs(float64(r0.W-overviewAlbum0.W)) > 0.5 || math.Abs(float64(r0.X-overviewAlbum0.X)) > 0.5 {
+				t.Fatalf("M2 Overview->Albums f%d: tile 0 shifted/resized to X=%.2f W=%.2f, want X=%.2f W=%.2f",
+					frame, r0.X, r0.W, overviewAlbum0.X, overviewAlbum0.W)
+			}
+		}
 	}
 	if maxY-minY > 100 {
-		t.Errorf("Albums tab tiles jumped vertically by %.1f DIP (> 100, row-2 wrap jump)", maxY-minY)
+		t.Errorf("Albums tab row-0 tiles jumped vertically by %.1f DIP (> 100, row-2 wrap jump)", maxY-minY)
+	}
+	if r6, ok := tt.Find(all6[5]); !ok || r6.Y <= maxY || math.Abs(float64(r6.W-overviewAlbum0.W)) > 0.5 {
+		t.Fatalf("Albums tab 6th tile = (%v, ok=%v), want row 1 with width %.2f", r6, ok, overviewAlbum0.W)
 	}
 
 	if err := tt.Click("Songs"); err != nil {

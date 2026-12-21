@@ -27,7 +27,7 @@ DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
 DOCKER_IMAGE ?= amdl-backend:dev
 
-.PHONY: help build run dev fmt fmt-check vet vet-native vet-cross ci-checks i18n-check tui-web wasm-console desktop-web-app test test-short cover race lint vuln node-test verify verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
+.PHONY: help build run dev fmt fmt-check vet vet-native vet-cross ci-checks i18n-check tui-web wasm-console desktop-web-app test test-short cover race lint vuln node-test verify verify-gpu verify-gpu-publish verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-13s %s\n", $$1, $$2 }'
@@ -170,9 +170,13 @@ COMMON_CHECKS = vet i18n-check lint
 verify: fmt-check $(COMMON_CHECKS) test node-test ## Run local checks, including GPU tests when available
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu-auto
 
-.PHONY: verify-gpu
+.PHONY: verify-gpu verify-gpu-publish
 verify-gpu: ## Require hardware GPU motion tests and spatial banding checks
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu
+
+verify-gpu-publish: ## Verify hardware GPU checks (if needed) and publish "GPU Visual Gate" commit status
+	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" STATICCHECK_VERSION="$(STATICCHECK_VERSION)" \
+		node .github/scripts/gpu-visual-gate.mjs --publish $(SHA)
 
 .PHONY: ci-go-checks
 ci-go-checks: fmt-check build $(COMMON_CHECKS) tui-web vuln

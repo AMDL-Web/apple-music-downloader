@@ -54,9 +54,44 @@ func (p *Playback) togglePane(next playerPane) {
 	}
 }
 
+func (p *Playback) togglePortraitPane(next playerPane) {
+	if p.portraitPane == nil {
+		p.togglePane(next)
+		return
+	}
+	if p.portraitPane.Peek() == next {
+		p.portraitPane.Set(closedPane)
+		if next == spatialPane {
+			restore := p.lastDeckPane
+			if restore == spatialPane {
+				restore = lyricsPane
+			}
+			p.pane.Set(restore)
+		}
+		if p.OnPaneChange != nil {
+			p.OnPaneChange(paneName(closedPane))
+		}
+		return
+	}
+	if next != spatialPane {
+		p.lastDeckPane = next
+	}
+	p.portraitPane.Set(next)
+	p.pane.Set(next)
+	if p.OnPaneChange != nil {
+		p.OnPaneChange(paneName(next))
+	}
+}
+
 func (a *App) exitSpatialPane() {
 	p := a.Player
-	if p == nil || p.pane.Peek() != spatialPane {
+	if p == nil {
+		return
+	}
+	if p.portraitPane != nil && p.portraitPane.Peek() == spatialPane {
+		p.portraitPane.Set(closedPane)
+	}
+	if p.pane.Peek() != spatialPane {
 		return
 	}
 	next := p.lastDeckPane
@@ -70,8 +105,11 @@ func (a *App) exitSpatialPane() {
 }
 
 // The one-DIP stroke counts towards the three-DIP inset on every edge.
-const deckButton = 32
-const deckCapsule = deckButton + 6
+const (
+	deckButton         = 32
+	deckCapsule        = deckButton + 6
+	portraitDeckButton = 42
+)
 
 func glassRow() ui.Element {
 	return ui.Row().Style(s.Align(s.Center), s.Height(deckCapsule), s.Radius(deckCapsule/2), s.Padding(2), deckGlass)
@@ -122,12 +160,24 @@ func deckTool(key, label string, ic *ui.SVG, selected func() bool, click func())
 }
 
 func styleDeckTool(b ui.Element, ic *ui.SVG, selected func() bool) ui.Element {
+	return styleDeckToolSize(b, ic, selected, deckButton, 18)
+}
+
+func portraitDeckTool(key, label string, ic *ui.SVG, selected func() bool, click func()) ui.Element {
+	b := ui.ButtonBase().Key("player-" + key).OnClick(click).Label(label)
+	if selected != nil {
+		b.Checked(selected)
+	}
+	return styleDeckToolSize(b, ic, selected, portraitDeckButton, 20)
+}
+
+func styleDeckToolSize(b ui.Element, ic *ui.SVG, selected func() bool, size, iconSize float32) ui.Element {
 	if selected == nil {
 		selected = func() bool { return false }
 	}
-	transportTarget(b, deckButton).Style(s.When(selected, s.Background(deckWhite.Alpha(.93))))
+	transportTarget(b, size).Style(s.When(selected, s.Background(deckWhite.Alpha(.93))))
 	b.Children(func() {
-		ui.Icon(ic).Style(s.FontSize(18), s.TextColor(deckWhite), s.When(selected, s.TextColor(s.Hex("#222636"))), playerToolHover(ic))
+		ui.Icon(ic).Style(s.FontSize(iconSize), s.TextColor(deckWhite), s.When(selected, s.TextColor(s.Hex("#222636"))), playerToolHover(ic))
 	})
 	return b
 }
@@ -154,7 +204,10 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 	collapse := func() { p.expanded.Set(false) }
 	root := ui.Column().Key("now-playing").Modal().Role(ui.RoleDialog).Label(locales.PlayerNow()).
 		OverlayShortcut(0, ui.KeyEscape, collapse).OverlayShortcut(0, ui.KeySpace, p.space).
-		Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.TextColor(deckWhite))
+		Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.TextColor(deckWhite), s.Padding(func() s.Edges {
+			sa := a.effectiveSafeArea()
+			return s.Pad(sa.Top, sa.Right, sa.Bottom, sa.Left)
+		}))
 	a.bindQualityOrderRoot(root)
 	root.Children(func() {
 		ui.Show(func() bool { return p.Current().IsVideo }, func() {
@@ -165,7 +218,22 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			var artwork func() ui.Rect
 			var back, mute, volume, extra, spatialBtn, lyrics, queue ui.Element
 			detail, optionsOpen := ui.NewSignal(a.Settings.LyricDetail), ui.NewSignal(false)
-			isSpatial := func() bool { return p.pane.Get() == spatialPane }
+			narrow := func() bool {
+				sz := c.Size().Get()
+				return sz.Width < 700 || (sz.Width >= 700 && sz.Height < 500)
+			}
+			portraitActivePane := func() playerPane {
+				if p.portraitPane == nil {
+					return closedPane
+				}
+				return p.portraitPane.Get()
+			}
+			isSpatial := func() bool {
+				if narrow() {
+					return portraitActivePane() == spatialPane
+				}
+				return p.pane.Get() == spatialPane
+			}
 			// Remember the last non-spatial pane so entering, leaving, or auto-exiting
 			// Spatial Stage restores the user's previous view without sliding the cover
 			// sideways mid-dissolve.
@@ -225,7 +293,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 				a.exitSpatialPane()
 			}
 			shouldExitSpatial := ui.NewMemo(func() bool {
-				return p.pane.Get() == spatialPane && p.expanded.Get() && spatialAvail.Get() == spatialUnavailable
+				return isSpatial() && p.expanded.Get() && spatialAvail.Get() == spatialUnavailable
 			})
 			ui.Watch(shouldExitSpatial.Get, func(exit, _ bool) {
 				if exit {
@@ -359,7 +427,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 
 			// Regular split cover + lyrics/queue content (shares persistent top/bottom chrome).
 			deckLayer := ui.Box().
-				Hidden(func() bool { return deckOpacity() == 0 }).
+				Hidden(func() bool { return deckOpacity() == 0 || narrow() }).
 				IgnoreInput(isSpatial).AccessHidden(isSpatial).
 				Style(s.Position(s.Absolute), s.Top(func() s.Length { return s.Px(header()) }), s.Left(0), s.Right(0), s.Bottom(bottom),
 					ui.LiveOpacity(deckOpacity), ui.LivePose(deckPose))
@@ -387,6 +455,137 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 				})
 			})
 
+			// A portrait/narrow player is a single pane. Keep the desktop layer
+			// mounted for the collapse flight, while giving Lyrics and Queue the
+			// entire usable width instead of a squeezed right-hand column.
+			portraitDock := func() {
+				dock := ui.Row().Style(s.Width(s.Fill), s.Height(56), s.Align(s.Center), s.NoShrink(true))
+				deckPart(dock, travel, .60, 10).Children(func() {
+					// Fixed 44 DIP left/right slots keep [Lyrics | Queue | Spatial]
+					// dead-center with 0px horizontal shift when lyricOptions appears.
+					ui.Row().Style(s.Width(44), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Start)).Children(func() {
+						ui.Show(func() bool { return portraitActivePane() == lyricsPane }, func() { a.lyricOptions(detail, optionsOpen) })
+					})
+					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						portraitDeckTool("portrait-lyrics", locales.PlayerLyrics(), icWords, func() bool { return portraitActivePane() == lyricsPane }, func() { p.togglePortraitPane(lyricsPane) })
+						portraitDeckTool("portrait-queue", locales.PlayerQueue(), icQueue, func() bool { return portraitActivePane() == queuePane }, func() { p.togglePortraitPane(queuePane) })
+						ui.Show(spatialBtnVisible.Get, func() {
+							portraitDeckTool("portrait-spatial", locales.PlayerSpatial(), icSpatial, func() bool { return portraitActivePane() == spatialPane }, func() { p.togglePortraitPane(spatialPane) })
+						})
+					})
+					ui.Box().Style(s.Width(44), s.NoShrink(true))
+				})
+			}
+			ui.Show(narrow, func() {
+				paneOpen := func() bool {
+					cur := portraitActivePane()
+					return cur == lyricsPane || cur == queuePane
+				}
+				portrait := ui.Column().Key("player-portrait").Style(
+					s.Position(s.Absolute),
+					s.Dynamic(func() s.Attr {
+						sa := a.effectiveSafeArea()
+						return s.Of(s.Top(sa.Top), s.Left(sa.Left), s.Right(sa.Right), s.Bottom(sa.Bottom))
+					}),
+					s.Padding(8, 24, 8, 24), s.MinWidth(0), s.Gap(8),
+				)
+				portrait.Children(func() {
+					ui.Show(func() bool { return !paneOpen() && !isSpatial() }, func() {
+						var swipeStartY float32
+						var swiping bool
+						topBar := ui.Row().Style(s.Width(s.Fill), s.Height(44), s.Align(s.Center), s.NoShrink(true))
+						topBar.OnPointer(func(e ui.PointerEvent) {
+							switch e.Kind {
+							case ui.PointerPress:
+								if e.Button == 0 {
+									swipeStartY = e.Window.Y
+									swiping = true
+								}
+							case ui.PointerRelease:
+								if swiping && e.Window.Y-swipeStartY >= 56 {
+									collapse()
+								}
+								swiping = false
+							case ui.PointerCancel:
+								swiping = false
+							}
+						})
+						deckPart(topBar, travel, .52, -10).Children(func() {
+							ui.Row().Style(s.Width(44), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Start)).Children(func() {
+								portraitDeckTool("portrait-collapse", locales.PlayerCollapse(), icChevron, nil, collapse).KeyShortcuts(0, ui.KeyEscape)
+							})
+							ui.Row().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+								ui.Box().Style(s.Width(36), s.Height(4), s.Radius(2), s.Background(deckWhite.Alpha(.34)))
+							})
+							ui.Box().Style(s.Width(44), s.NoShrink(true))
+						})
+					})
+					ui.Show(paneOpen, func() {
+						paneHead := ui.Row().Style(s.Width(s.Fill), s.Height(56), s.Gap(8), s.Align(s.Center), s.NoShrink(true))
+						deckPart(paneHead, travel, .52, -10).Children(func() {
+							// Tapping cover/title in Lyrics or Queue returns cleanly to
+							// the Now Playing artwork view (matching iOS Apple Music).
+							headIdentity := ui.ButtonBase().Key("portrait-pane-return").Label(locales.PlayerNow()).Style(
+								s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(48), s.Gap(10),
+								s.Align(s.Center), s.Justify(s.Start), s.Radius(radiusControl),
+								s.Cursor(s.CursorPointer), s.Pressed(s.Opacity(.72)),
+							).OnClick(func() {
+								p.togglePortraitPane(portraitActivePane())
+							})
+							headIdentity.Children(func() {
+								ui.DynamicOn(func() listening.Track { return p.Current() }, func(cur listening.Track) {
+									a.playerCover(cur, 44)
+								})
+								ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+									ui.Text(func() string { return p.Current().Title }).Style(s.FontSize(14), s.FontWeight(650), s.SingleLine(true), s.Ellipsis("…"))
+									ui.Text(p.artistOrError).Style(s.FontSize(12), s.TextColor(deckMuted), s.SingleLine(true), s.Ellipsis("…"))
+								})
+							})
+							transportKey("portrait-toggle", 42, p.toggle).Label(func() string {
+								if p.Playing() {
+									return locales.PlayerPause()
+								}
+								return locales.PlayerPlay()
+							}).Children(func() { p.transportIcon(18, deckWhite) })
+							portraitDeckTool("portrait-collapse", locales.PlayerCollapse(), icChevron, nil, collapse).KeyShortcuts(0, ui.KeyEscape)
+						})
+						paneBody := ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+						deckPart(paneBody, travel, .62, 16).Children(func() {
+							a.deckPane(lyricsPane, func() float32 { return 1 }, func() { a.syncedLyrics(travel, detail.Get) })
+							a.deckPane(queuePane, func() float32 { return 1 }, a.playerQueue)
+						})
+					})
+					ui.Show(func() bool { return !paneOpen() && !isSpatial() }, func() {
+						availW := func() float32 {
+							sz := c.Size().Get()
+							sa := a.effectiveSafeArea()
+							return max(160, sz.Width-sa.Left-sa.Right-48)
+						}
+						coverSize := func() float32 {
+							sz := c.Size().Get()
+							sa := a.effectiveSafeArea()
+							// Reserve vertical room for top bar (44), dock (56),
+							// gaps/padding (48), and playingDeck (~232) so artwork
+							// fills the full deck width on standard phones (0px flush)
+							// and shrinks gracefully on compact/short screens.
+							availH := max(160, sz.Height-sa.Top-sa.Bottom-380)
+							return max(160, min(availW(), availH))
+						}
+						deckWidth := func() float32 {
+							return max(min(availW(), 280), coverSize())
+						}
+						ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(18)).Children(func() {
+							ui.Box().Style(s.ZIndex(2)).Children(func() {
+								artwork = a.deckCover(coverSize, travel, func() bool { return true })
+							})
+							deckCol := ui.Column().Style(s.Width(deckWidth), s.MinWidth(0), s.Align(s.Start))
+							deckPart(deckCol, travel, .82, 20).Children(func() { a.playingDeck(deckWidth) })
+						})
+					})
+					ui.Show(func() bool { return !isSpatial() }, portraitDock)
+				})
+			})
+
 			// Interactive full-stage Dolby Atmos 3D canvas + acoustic/mixer HUD.
 			// Unmount reactive stage nodes once faded out (keeping 0 background
 			// watchers or timers on Lyrics/Queue), while reusing spatialCache
@@ -402,6 +601,27 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 					Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
 				spatialLayer.Children(func() {
 					a.spatialStage(header, bar, bottom, travel, spatialSlidePose, spatialPaneOpacity, spatialOpacity, spatialBlur, spatialCache)
+				})
+			})
+			// Keep Collapse and pane switching reachable above Spatial Stage on
+			// narrow/portrait screens where desktop head/foot chrome are hidden.
+			ui.Show(func() bool { return narrow() && isSpatial() }, func() {
+				ui.Column().Key("player-portrait-spatial-chrome").PassThrough(true).Style(
+					s.Position(s.Absolute),
+					s.Dynamic(func() s.Attr {
+						sa := a.effectiveSafeArea()
+						return s.Of(s.Top(sa.Top), s.Left(sa.Left), s.Right(sa.Right), s.Bottom(sa.Bottom))
+					}),
+					s.Padding(8, 12, 8, 12),
+				).Children(func() {
+					ui.Row().PassThrough(true).Style(s.Width(s.Fill), s.Height(44), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						glassRow().Children(func() {
+							deckTool("portrait-collapse", locales.PlayerCollapse(), icChevron, nil, collapse).KeyShortcuts(0, ui.KeyEscape)
+						})
+						ui.Spacer().PassThrough(true)
+					})
+					ui.Spacer().PassThrough(true)
+					portraitDock()
 				})
 			})
 
@@ -426,6 +646,8 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 				s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0),
 				s.Height(bottom), s.Gap(8), s.PaddingEnd(20), s.Align(s.Center), s.Justify(s.End),
 			)
+			head.Hidden(narrow)
+			foot.Hidden(narrow)
 			deckPart(foot, travel, .6, 10).Children(func() {
 				extra = a.lyricOptions(detail, optionsOpen)
 				glassRow().Children(func() {
@@ -483,6 +705,14 @@ func (a *App) playingDeck(width func() float32) {
 		monoFn(remaining, 12).Style(clock, s.TextAlign(s.End))
 	})
 	ui.Box().Style(s.MarginTop(12), s.Width(s.Fill)).Children(func() { p.transport(true, 0) })
+	ui.Show(func() bool {
+		sz := ui.Current().Size().Get()
+		return sz.Width < 700 || (sz.Width >= 700 && sz.Height < 500)
+	}, func() {
+		ui.Row().Style(s.Width(s.Fill), s.MarginTop(6), s.Height(40), s.Align(s.Center)).Children(func() {
+			p.volumeRow(true)
+		})
+	})
 	a.deckSlowNotice()
 }
 

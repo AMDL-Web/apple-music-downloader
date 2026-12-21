@@ -87,7 +87,13 @@ func (a *App) updatesSettings() {
 				return -1
 			})
 			ui.Column().Key("update-progress").Style(
-				style.Padding(0, 16, 16, 48), style.Gap(10),
+				style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						return style.Padding(0, 16, 16, 16)
+					}
+					return style.Padding(0, 16, 16, 48)
+				}),
+				style.Gap(10),
 				a.revealMotion(),
 			).Children(func() {
 				ui.ProgressBar(func() float64 {
@@ -121,7 +127,7 @@ func (a *App) updatesSettings() {
 		lastSkipped := ui.Untrack(skippedVer)
 		ui.Row().Key("update-skipped").Style(
 			style.Padding(10, padCard), style.Gap(12), style.Radius(radiusTile),
-			style.Background(adaptiveInk.Raise), style.Align(style.Center),
+			style.Background(adaptiveInk.Raise), style.Align(style.Center), style.Wrap(true),
 			a.revealMotion(),
 		).Children(func() {
 			ui.Text(func() string {
@@ -411,7 +417,7 @@ func updateRow(kind updateGlyphKind, title, status string, action func()) {
 }
 
 func updateRowFn(kind updateGlyphKind, title string, statusFn func() string, action func()) {
-	ui.Row().Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
+	renderGlyph := func() {
 		box := ui.Box().Style(style.Width(20), style.Height(20), style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
 		switch kind {
 		case updateGlyphOK:
@@ -433,18 +439,38 @@ func updateRowFn(kind updateGlyphKind, title string, statusFn func() string, act
 		default:
 			box.Style(style.BorderWidth(2), style.BorderColor(adaptiveInk.Line2))
 		}
+	}
+	renderText := func(wrap bool) {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
+			ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(!wrap))
 			if statusFn != nil {
 				attrs := []style.Attr{style.FontSize(12), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.4)}
-				if kind != updateGlyphBad {
+				if kind != updateGlyphBad && !wrap {
 					attrs = append(attrs, style.SingleLine(true), style.Ellipsis("…"))
 				}
 				ui.Text(statusFn).Style(attrs...)
 			}
 		})
-		if action != nil {
-			action()
+	}
+	ui.DynamicOn(phoneLayout, func(phone bool) {
+		if phone {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(12, 16), style.Gap(10)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+					renderGlyph()
+					renderText(true)
+				})
+				if action != nil {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Justify(style.End)).Children(action)
+				}
+			})
+			return
 		}
+		ui.Row().Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
+			renderGlyph()
+			renderText(false)
+			if action != nil {
+				action()
+			}
+		})
 	})
 }

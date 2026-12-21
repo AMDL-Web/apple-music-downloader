@@ -355,7 +355,12 @@ func (a *App) setupSignInCard() {
 		a.setupAnimatedHeight("setup-signin-clip", func() {
 			ui.Column().Style(
 				style.Width(style.Fill),
-				style.Padding(20),
+				style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						return style.Padding(16)
+					}
+					return style.Padding(20)
+				}),
 				style.Gap(12),
 				ui.LiveOpacity(func() float32 { return contentFade.Get() }),
 			).Children(func() {
@@ -431,7 +436,7 @@ func (a *App) setupCredentials() {
 		}).OnSubmit(submit)
 		pass.Disabled(waitFn)
 
-		ui.Row().Style(style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Padding(4, 0, 0, 0)).Children(func() {
 			ui.DynamicOn(waitFn, func(wait bool) {
 				text := locales.ActionLogIn()
 				if wait {
@@ -530,9 +535,13 @@ func (a *App) setupRemoteWrapper() {
 	})
 
 	ui.Column().Style(style.Gap(10)).Children(func() {
-		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		renderURLAndTest := func(stacked bool) {
 			urlBox, urlIn := fieldBox("setup-rw-addr", f.rwAddrSig, "https://wrapper.example.com", true)
-			urlBox.Style(style.Height(38), style.Grow(1))
+			if stacked {
+				urlBox.Style(style.Height(38), style.Width(style.Fill))
+			} else {
+				urlBox.Style(style.Height(38), style.Grow(1))
+			}
 			urlIn.OnChange(func() {
 				f.rwAddr = f.rwAddrSig.Peek()
 				f.rwErr = ""
@@ -541,8 +550,8 @@ func (a *App) setupRemoteWrapper() {
 			}).OnSubmit(submit)
 			urlIn.Disabled(busyFn)
 
-			testBtn := ui.ButtonBase().Key("setup-rw-test").Label(locales.ActionTest()).Style(
-				style.Height(38), style.MinWidth(88), style.NoShrink(true),
+			testAttrs := []style.Attr{
+				style.Height(38), style.MinWidth(88),
 				style.Padding(0, 12, 0, 12), style.Gap(5),
 				style.Radius(10), style.Align(style.Center), style.Justify(style.Center),
 				style.Cursor(style.CursorPointer),
@@ -584,7 +593,13 @@ func (a *App) setupRemoteWrapper() {
 				style.Hover(style.Opacity(0.9)),
 				style.Disabled(style.Opacity(0.45)),
 				testColorAnim,
-			).Disabled(func() bool {
+			}
+			if stacked {
+				testAttrs = append(testAttrs, style.Width(style.Fill))
+			} else {
+				testAttrs = append(testAttrs, style.NoShrink(true))
+			}
+			testBtn := ui.ButtonBase().Key("setup-rw-test").Label(locales.ActionTest()).Style(testAttrs...).Disabled(func() bool {
 				return strings.TrimSpace(f.rwAddrSig.Get()) == "" || busyFn() || testVisualFn().state == 1 || !readyFn()
 			}).Tooltip(func() string {
 				v := testVisualFn()
@@ -616,6 +631,18 @@ func (a *App) setupRemoteWrapper() {
 						ui.Text(locales.ActionTest()).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(adaptiveInk.Fg), style.SingleLine(true))
 					}
 				})
+			})
+		}
+
+		ui.DynamicOn(a.isPhone, func(phone bool) {
+			if phone {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					renderURLAndTest(true)
+				})
+				return
+			}
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				renderURLAndTest(false)
 			})
 		})
 
@@ -699,7 +726,7 @@ func (a *App) setupCode() {
 		}).OnSubmit(submit)
 		in.Disabled(waitFn)
 
-		ui.Row().Style(style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Padding(4, 0, 0, 0)).Children(func() {
 			ui.DynamicOn(waitFn, func(wait bool) {
 				text := locales.ActionVerify()
 				if wait {
@@ -707,7 +734,7 @@ func (a *App) setupCode() {
 				}
 				button(buttonPrimary, text, nil).Disabled(func() bool {
 					return !sixDigits(f.codeSig.Get()) || waitFn()
-				}).Style(style.Grow(1), style.Height(40), style.Radius(10)).OnClick(submit)
+				}).Style(style.Grow(1), style.MinWidth(120), style.Height(40), style.Radius(10)).OnClick(submit)
 				again := locales.ActionStartOver()
 				if wait {
 					again = locales.ActionCancel()

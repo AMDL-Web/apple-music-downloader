@@ -65,10 +65,6 @@ type overviewGlideState struct {
 	cancel              func()
 	focusGroup          string
 	returningToOverview bool
-	snugGroup           string
-	snugFromCols        int
-	snugOldSize         float32
-	snugNewSize         float32
 }
 
 const overviewGlideWindow = 850 * time.Millisecond
@@ -80,7 +76,7 @@ func (a *App) overviewGlideActive() bool {
 	return a.sig.overviewGlide.Get()
 }
 
-func (a *App) beginOverviewGlide(focusGroup string, returningToOverview bool, snugGroup string, snugFromCols int, snugOldSize, snugNewSize float32) {
+func (a *App) beginOverviewGlide(focusGroup string, returningToOverview bool) {
 	a.ensureSignals()
 	if a.overviewGlide.cancel != nil {
 		a.overviewGlide.cancel()
@@ -100,10 +96,6 @@ func (a *App) beginOverviewGlide(focusGroup string, returningToOverview bool, sn
 	}
 	a.overviewGlide.focusGroup = focusGroup
 	a.overviewGlide.returningToOverview = returningToOverview
-	a.overviewGlide.snugGroup = snugGroup
-	a.overviewGlide.snugFromCols = snugFromCols
-	a.overviewGlide.snugOldSize = snugOldSize
-	a.overviewGlide.snugNewSize = snugNewSize
 	a.sig.overviewGlide.Set(true)
 	if c != nil {
 		a.overviewGlide.cancel = c.After(a.tune.scaleDuration(overviewGlideWindow), func() {
@@ -119,10 +111,6 @@ func (a *App) finishOverviewGlide(gen uint64) {
 	a.overviewGlide.cancel = nil
 	a.overviewGlide.focusGroup = ""
 	a.overviewGlide.returningToOverview = false
-	a.overviewGlide.snugGroup = ""
-	a.overviewGlide.snugFromCols = 0
-	a.overviewGlide.snugOldSize = 0
-	a.overviewGlide.snugNewSize = 0
 	if a.sig.ready && a.sig.overviewGlide.Peek() {
 		a.sig.overviewGlide.Set(false)
 	}
@@ -136,10 +124,6 @@ func (a *App) stopOverviewGlide() {
 	a.overviewGlide.gen++
 	a.overviewGlide.focusGroup = ""
 	a.overviewGlide.returningToOverview = false
-	a.overviewGlide.snugGroup = ""
-	a.overviewGlide.snugFromCols = 0
-	a.overviewGlide.snugOldSize = 0
-	a.overviewGlide.snugNewSize = 0
 	if a.sig.ready && a.sig.overviewGlide.Peek() {
 		a.sig.overviewGlide.Set(false)
 	}
@@ -225,7 +209,13 @@ func (a *App) searchStage(width, bottom func() float32) {
 			layer := a.scrollArea("home-body", 0, func() {
 				ui.Column().Style(
 					style.Width(style.Fill), style.Align(style.Center),
-					style.Padding(func() style.Edges { return style.Pad(32, 0, bottom(), 0) }),
+					style.Padding(func() style.Edges {
+						top := float32(32)
+						if a.isPhone() {
+							top = 16
+						}
+						return style.Pad(top, 0, bottom(), 0)
+					}),
 				).Children(func() {
 					a.resultsBody(width)
 				})
@@ -243,7 +233,13 @@ func (a *App) searchStage(width, bottom func() float32) {
 			layer := a.scrollArea("home-artist", 0, func() {
 				ui.Column().Style(
 					style.Width(style.Fill), style.Align(style.Center),
-					style.Padding(func() style.Edges { return style.Pad(32, 0, bottom(), 0) }),
+					style.Padding(func() style.Edges {
+						top := float32(32)
+						if a.isPhone() {
+							top = 16
+						}
+						return style.Pad(top, 0, bottom(), 0)
+					}),
 				).Children(func() {
 					a.artistBody(width)
 				})
@@ -597,16 +593,14 @@ var (
 		style.Exit(searchExitBlur),
 		ui.Animate(&titleMotionBothTransition),
 	)
-	// hitMotionTransition animates shared tiles/song cards in lockstep with
-	// switchGlide using ScaleContent so layout immediately receives final widths
-	// (preventing 6-up snug flex-wrap jumps and cover overflows). Overview tiles
-	// omit Exit so window resizes and sidebar slides drop columns at 0 ms.
+	// hitMotionTransition glides shared tiles/song cards in lockstep with
+	// switchGlide at constant column width across Overview <-> subtab switches.
+	// Overview tiles omit Exit so window resizes and sidebar slides drop columns
+	// at 0 ms.
 	hitMotionTransition = ui.Transition{
-		Animation:    switchGlide,
-		Position:     true,
-		Size:         true,
-		ScaleContent: true,
-		Opacity:      true,
+		Animation: switchGlide,
+		Position:  true,
+		Opacity:   true,
 	}
 	hitMotionAttr = style.Of(
 		style.Enter(style.Opacity(0)),
@@ -618,8 +612,6 @@ var (
 	hitMotionExitTransition = ui.Transition{
 		Animation:    switchGlide,
 		Position:     true,
-		Size:         true,
-		ScaleContent: true,
 		Opacity:      true,
 		ExitDuration: searchSwitchOut.Duration,
 		ExitEase:     searchSwitchOut.Ease,
@@ -835,33 +827,17 @@ func (a *App) groupHeadMotion(crossing bool) style.Attr {
 	})
 }
 
-func (a *App) hitMotion(enterX float32) style.Attr {
+func (a *App) hitMotion() style.Attr {
 	if !a.PageMotion {
 		return style.Attr{}
 	}
 	mountedFromLoad := a.fromSearchLoad()
-	var snugBase style.Attr
-	var snugTr ui.Transition
-	if enterX != 0 {
-		snugAnim := switchGlide
-		snugAnim.Delay = 35 * time.Millisecond
-		snugTr = hitMotionExitTransition
-		snugTr.Animation = snugAnim
-		snugBase = style.Of(
-			style.Enter(style.Of(style.Opacity(0), style.X(enterX))),
-			style.Exit(searchExitBlur),
-			ui.Animate(&snugTr),
-		)
-	}
 	return style.Dynamic(func() style.Attr {
 		_ = a.sig.revTune.Get()
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revSearchUI.Get()
 		inSubtab := a.Store.Search.Focus != ""
 		if a.overviewGlideActive() {
-			if enterX != 0 {
-				return a.scaledAttr(snugBase, snugTr, style.Enter(style.Of(style.Opacity(0), style.X(enterX))), style.Exit(searchExitBlur))
-			}
 			if inSubtab {
 				return a.scaledAttr(hitMotionExitAttr, hitMotionExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 			}
@@ -996,16 +972,6 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 			n := focusedGroupCount(g, len(hg.Items), hasMore, width())
 			return hg.Items[:min(n, len(hg.Items))]
 		}
-		wholeFn := func() bool {
-			_ = a.sig.revSearch.Get()
-			_ = a.sig.revArtist.Get()
-			_ = a.sig.revSearchUI.Get()
-			if !alone() {
-				return false
-			}
-			hg := store.HitGroup(q.Result, g)
-			return hg != nil && hg.NextOffset == 0
-		}
 
 		skelCountFn := func() int {
 			_ = a.sig.revSearch.Get()
@@ -1016,7 +982,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 				if !alone() {
 					return overviewCount(g, w)
 				}
-				return skeletonMoreRows(g) * groupColumns(g, w, 0)
+				return skeletonMoreRows(g) * groupColumns(g, w)
 			}
 			if !alone() || q.More[g] == store.PageFailed {
 				return 0
@@ -1025,7 +991,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 			if hg == nil || hg.NextOffset == 0 {
 				return 0
 			}
-			return skeletonMoreRows(g) * groupColumns(g, w, 0)
+			return skeletonMoreRows(g) * groupColumns(g, w)
 		}
 
 		ui.Column().Key(g).Style(style.Gap(14), a.groupColumnMotion(g)).Children(func() {
@@ -1056,7 +1022,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 			ui.DynamicOn(contentMode, func(cm groupContentMode) {
 				switch cm {
 				case groupContentGrid:
-					a.groupGrid(g, hitsFn, wholeFn, skelCountFn, width, stageExiting)
+					a.groupGrid(g, hitsFn, skelCountFn, width, stageExiting)
 				case groupContentEmpty:
 					ui.DynamicOn(func() string {
 						_ = a.sig.revSearch.Get()
@@ -1085,12 +1051,17 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 }
 
 // overviewCount is how many hits of group the overview shows at width: a
-// row of tiles, or two rows of song cards, four when a row holds one.
+// row of tiles (2×2 on two-column phone layouts), or two rows of song cards,
+// four when a row holds one.
 func overviewCount(g string, width float32) int {
 	if isSongRowGroup(g) {
 		return max(4, 2*songColumns(width))
 	}
-	return groupColumns(g, width, 0)
+	cols := groupColumns(g, width)
+	if g != "music-videos" && cols == 2 {
+		return 4
+	}
+	return cols
 }
 
 // focusedGroupCount returns how many loaded hits of a focused single-group
@@ -1102,7 +1073,7 @@ func focusedGroupCount(g string, total int, hasMore bool, width float32) int {
 	if !hasMore {
 		return total
 	}
-	cols := groupColumns(g, width, 0)
+	cols := groupColumns(g, width)
 	if cols <= 1 || total <= cols {
 		return total
 	}
@@ -1180,17 +1151,16 @@ func (a *App) groupMore(g string, width func() float32) {
 	})
 }
 
-// groupGrid lays a group's hits out: songs as cards, the rest as tiles,
-// whole when they are all the group has (tileGrid). It moves as its group
-// does when the title over it fades away.
-func (a *App) groupGrid(g string, hits func() []client.SearchHit, whole func() bool, skelCount func() int, width func() float32, stageExiting *ui.Signal[bool]) {
+// groupGrid lays a group's hits out: songs as cards, the rest as tiles. It
+// moves as its group does when the title over it fades away.
+func (a *App) groupGrid(g string, hits func() []client.SearchHit, skelCount func() int, width func() float32, stageExiting *ui.Signal[bool]) {
 	grid := ui.Column().Key("grid").Style(a.groupMotion())
 	grid.Children(func() {
 		if isSongRowGroup(g) {
 			a.songGrid(g, hits, skelCount, width, false, stageExiting)
 			return
 		}
-		a.tileGrid(g, hits, whole, skelCount, width, false, stageExiting)
+		a.tileGrid(g, hits, skelCount, width, false, stageExiting)
 	})
 }
 
@@ -1258,22 +1228,7 @@ func (a *App) focusGroup(group string) {
 		if focusGroup == "" {
 			focusGroup = prev
 		}
-		var snugGroup string
-		var snugFromCols int
-		var snugOldSize, snugNewSize float32
-		if prev == "" && group != "" && !isSongRowGroup(group) && group != "music-videos" && a.searchWidth > 0 {
-			if hg := store.HitGroup(a.Store.Search.Result, group); hg != nil && hg.NextOffset == 0 && len(hg.Items) > 0 {
-				oldCols := tileColumns(a.searchWidth)
-				newCols := tileGridColumns(a.searchWidth, len(hg.Items))
-				if newCols > oldCols {
-					snugGroup = group
-					snugFromCols = oldCols
-					snugOldSize = tileSize(a.searchWidth, 0)
-					snugNewSize = tileSize(a.searchWidth, len(hg.Items))
-				}
-			}
-		}
-		a.beginOverviewGlide(focusGroup, group == "", snugGroup, snugFromCols, snugOldSize, snugNewSize)
+		a.beginOverviewGlide(focusGroup, group == "")
 	} else {
 		a.stopOverviewGlide()
 	}
@@ -1294,10 +1249,29 @@ func (a *App) focusGroup(group string) {
 // the search's region at the right (searchRegion).
 func (a *App) groupTabs() {
 	q := &a.Store.Search
-	ui.Row().Key("tabs-row").Style(style.Width(style.Fill), style.Height(groupRow), style.Gap(8), style.Align(style.Center)).Children(func() {
-		a.groupPills(q)
-		ui.Spacer()
-		a.searchRegion()
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		if phone {
+			ui.Column().Key("tabs-row").Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Stretch)).Children(func() {
+				scrollXStrip("search-group-tabs-scroll", func() {
+					a.groupPills(q)
+				}).Style(style.Width(style.Fill))
+				ui.Show(func() bool {
+					_ = a.sig.revSearch.Get()
+					_ = a.sig.revServer.Get()
+					return store.SearchTermStorefront(a.Store.Search.Term) == "" && len(a.Store.SearchRegions()) >= 2
+				}, func() {
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.Start), style.Align(style.Center)).Children(func() {
+						a.searchRegion()
+					})
+				})
+			})
+			return
+		}
+		ui.Row().Key("tabs-row").Style(style.Width(style.Fill), style.Height(groupRow), style.Gap(8), style.Align(style.Center)).Children(func() {
+			a.groupPills(q)
+			ui.Spacer()
+			a.searchRegion()
+		})
 	})
 }
 
@@ -1534,74 +1508,118 @@ func (a *App) artistView(width func() float32) {
 			})
 		})
 
-		ui.Row().Style(style.Gap(20), style.Align(style.Center)).Children(func() {
-			cover := widgets.ShowCover(func() widgets.Cover {
+		ui.DynamicOn(a.isPhone, func(phone bool) {
+			artistNameFn := func() string {
 				_ = a.sig.revSearch.Get()
 				_ = a.sig.revArtist.Get()
 				_ = a.sig.revSearchUI.Get()
-				_ = a.sig.fly.Get()
-				h := currentArtist().Artist
-				return widgets.Cover{
-					ArtTemplate: h.ArtworkURL,
-					ArtPx:       192,
-					HoldArt:     a.holdArt,
-					ArtKey:      artKey,
-					Image:       a.artistAvatarFallback(h),
-					Placeholder: hitPalette(h).Bg,
-					Size:        96,
-					Radius:      radiusFull,
-					Color:       1,
-				}
-			})
-			a.artistFlyDest(cover)
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-				nameStyle := style.Of(style.FontSize(26), style.FontWeight(800), style.LetterSpacing(-0.02*26), style.LineHeight(1.05))
-				if isCJK() {
-					nameStyle = style.Of(style.FontSize(26), style.FontWeight(700), style.LineHeight(1.12))
-				}
-				ui.Text(func() string {
-					_ = a.sig.revSearch.Get()
-					_ = a.sig.revArtist.Get()
-					_ = a.sig.revSearchUI.Get()
-					return firstNonEmptyStr(currentArtist().Artist.Name, locales.ArtistDefaultName())
-				}).Style(nameStyle, style.SingleLine(true), style.Ellipsis("…"))
-				ui.Text(func() string {
-					_ = a.sig.revSearch.Get()
-					_ = a.sig.revArtist.Get()
-					_ = a.sig.revSearchUI.Get()
-					ar := currentArtist()
-					facts := []string{}
-					if ar.Artist.Genre != "" {
-						facts = append(facts, ar.Artist.Genre)
-					}
-					if ar.Status == store.SearchReady {
-						facts = append(facts, albumCount(ar))
-					}
-					return strings.Join(facts, " · ")
-				}).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
-			})
-			ui.DynamicOn(func() int {
+				return firstNonEmptyStr(currentArtist().Artist.Name, locales.ArtistDefaultName())
+			}
+			artistFactsFn := func() string {
 				_ = a.sig.revSearch.Get()
 				_ = a.sig.revArtist.Get()
 				_ = a.sig.revSearchUI.Get()
 				ar := currentArtist()
-				if ar.Status != store.SearchReady {
-					return 0
+				facts := []string{}
+				if ar.Artist.Genre != "" {
+					facts = append(facts, ar.Artist.Genre)
 				}
-				if len(artistShelfOptions(ar)) > 1 {
-					return 2
+				if ar.Status == store.SearchReady {
+					facts = append(facts, albumCount(ar))
 				}
-				return 1
-			}, func(rightMode int) {
-				switch rightMode {
-				case 2:
-					ui.Column().Style(style.Height(96), style.Align(style.End), style.Justify(style.End), style.Gap(10)).Children(func() {
-						a.downloadAll(currentArtist)
-						a.artistShelfPills(currentArtist)
+				return strings.Join(facts, " · ")
+			}
+			makeAvatar := func(sz float32) {
+				cover := widgets.ShowCover(func() widgets.Cover {
+					_ = a.sig.revSearch.Get()
+					_ = a.sig.revArtist.Get()
+					_ = a.sig.revSearchUI.Get()
+					_ = a.sig.fly.Get()
+					h := currentArtist().Artist
+					return widgets.Cover{
+						ArtTemplate: h.ArtworkURL,
+						ArtPx:       int(sz * 2),
+						HoldArt:     a.holdArt,
+						ArtKey:      artKey,
+						Image:       a.artistAvatarFallback(h),
+						Placeholder: hitPalette(h).Bg,
+						Size:        sz,
+						Radius:      radiusFull,
+						Color:       1,
+					}
+				})
+				a.artistFlyDest(cover)
+			}
+
+			if phone {
+				ui.Column().Key("artist-header-phone").Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+					makeAvatar(88)
+					ui.Column().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center)).Children(func() {
+						nameStyle := style.Of(style.FontSize(22), style.FontWeight(800), style.LetterSpacing(-0.02*22), style.LineHeight(1.12))
+						if isCJK() {
+							nameStyle = style.Of(style.FontSize(22), style.FontWeight(700), style.LineHeight(1.16))
+						}
+						ui.Text(artistNameFn).Style(nameStyle, style.TextAlign(style.Center), style.MaxLines(2), style.Ellipsis("…"), style.MaxWidth(style.Fill))
+						ui.Text(artistFactsFn).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.TextAlign(style.Center), style.SingleLine(true), style.Ellipsis("…"))
 					})
-				case 1:
-					a.downloadAll(currentArtist)
-				}
+					ui.Show(func() bool {
+						_ = a.sig.revSearch.Get()
+						_ = a.sig.revArtist.Get()
+						_ = a.sig.revSearchUI.Get()
+						return currentArtist().Status == store.SearchReady
+					}, func() {
+						ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
+							a.downloadAll(currentArtist)
+						})
+					})
+					ui.Show(func() bool {
+						_ = a.sig.revSearch.Get()
+						_ = a.sig.revArtist.Get()
+						_ = a.sig.revSearchUI.Get()
+						ar := currentArtist()
+						return ar.Status == store.SearchReady && len(artistShelfOptions(ar)) > 1
+					}, func() {
+						scrollXStrip("artist-shelf-scroll", func() {
+							a.artistShelfPills(currentArtist)
+						}).Style(style.Width(style.Fill))
+					})
+				})
+				return
+			}
+
+			ui.Row().Style(style.Gap(20), style.Align(style.Center)).Children(func() {
+				makeAvatar(96)
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+					nameStyle := style.Of(style.FontSize(26), style.FontWeight(800), style.LetterSpacing(-0.02*26), style.LineHeight(1.05))
+					if isCJK() {
+						nameStyle = style.Of(style.FontSize(26), style.FontWeight(700), style.LineHeight(1.12))
+					}
+					ui.Text(artistNameFn).Style(nameStyle, style.SingleLine(true), style.Ellipsis("…"))
+					ui.Text(artistFactsFn).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+				})
+				ui.DynamicOn(func() int {
+					_ = a.sig.revSearch.Get()
+					_ = a.sig.revArtist.Get()
+					_ = a.sig.revSearchUI.Get()
+					ar := currentArtist()
+					if ar.Status != store.SearchReady {
+						return 0
+					}
+					if len(artistShelfOptions(ar)) > 1 {
+						return 2
+					}
+					return 1
+				}, func(rightMode int) {
+					switch rightMode {
+					case 2:
+						ui.Column().Style(style.Height(96), style.Align(style.End), style.Justify(style.End), style.Gap(10)).Children(func() {
+							a.downloadAll(currentArtist)
+							a.artistShelfPills(currentArtist)
+						})
+					case 1:
+						a.downloadAll(currentArtist)
+					}
+				})
 			})
 		})
 	})
@@ -1691,22 +1709,16 @@ func (a *App) artistView(width func() float32) {
 								return nil
 							}
 							return ar.Albums.Items
-						}, func() bool {
-							_ = a.sig.revSearch.Get()
-							_ = a.sig.revArtist.Get()
-							_ = a.sig.revSearchUI.Get()
-							ar := currentArtist()
-							return ar.Status != store.SearchLoading && ar.Albums.NextOffset == 0
 						}, func() int {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
 							_ = a.sig.revSearchUI.Get()
 							ar := currentArtist()
 							if ar.Status == store.SearchLoading {
-								return groupColumns(gridGroup, width(), 0)
+								return groupColumns(gridGroup, width())
 							}
 							if len(ar.Albums.Items) == 0 && ar.Switching && a.waited(true, a.artistSlide.switchSent) {
-								return groupColumns(gridGroup, width(), 0)
+								return groupColumns(gridGroup, width())
 							}
 							return 0
 						}, width, true, nil)
@@ -1946,11 +1958,7 @@ func (a *App) searchSections() []searchSection {
 		if len(items) == 0 {
 			return nil
 		}
-		count := 0
-		if q.Artist.Albums.NextOffset == 0 {
-			count = len(items)
-		}
-		return []searchSection{{items: items, cols: tileGridColumns(w, count)}}
+		return []searchSection{{items: items, cols: tileColumns(w)}}
 	}
 	if q.Result == nil {
 		return nil
@@ -1964,11 +1972,7 @@ func (a *App) searchSections() []searchSection {
 		if n := q.FocusedCount[q.Focus]; n > 0 && n < len(items) {
 			items = items[:n]
 		}
-		count := 0
-		if hg.NextOffset == 0 {
-			count = len(items)
-		}
-		return []searchSection{{items: items, cols: groupColumns(q.Focus, w, count)}}
+		return []searchSection{{items: items, cols: groupColumns(q.Focus, w)}}
 	}
 	var out []searchSection
 	for _, g := range store.SearchGroups {
@@ -1980,7 +1984,7 @@ func (a *App) searchSections() []searchSection {
 		if n, ok := q.Overview[g]; ok && n < len(items) {
 			items = items[:n]
 		}
-		out = append(out, searchSection{items: items, cols: groupColumns(g, w, 0)})
+		out = append(out, searchSection{items: items, cols: groupColumns(g, w)})
 	}
 	return out
 }
@@ -2322,6 +2326,7 @@ type downloadAllState struct {
 	cur          string
 	curCount     int
 	hasAppearsOn bool
+	phone        bool
 }
 
 // downloadAll renders the artist header download button following the currently
@@ -2355,16 +2360,36 @@ func (a *App) downloadAll(currentArtist func() *store.ArtistPages) {
 			cur:          cur,
 			curCount:     curCount,
 			hasAppearsOn: artistHasAppearsOn(ar),
+			phone:        a.isPhone(),
 		}
 	}, func(st downloadAllState) {
-		ui.Row().Style(style.Height(30), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(
+			style.Height(func() style.Length {
+				if a.isPhone() {
+					return style.Px(40)
+				}
+				return style.Px(30)
+			}),
+			style.Align(style.Center), style.NoShrink(true),
+		).Children(func() {
 			switch {
 			case st.inQueue:
 				pill(pillRun, icDown, locales.TileInQueue())
 			case st.waiting:
 				pill(pillWait, nil, locales.LinkStarting())
 			default:
-				button(buttonPlain, artistActionLabel(st.cur), nil).OnClick(func() {
+				var ic *ui.SVG
+				if st.phone {
+					ic = icDown
+				}
+				button(buttonPlain, artistActionLabel(st.cur), ic).Style(
+					style.Dynamic(func() style.Attr {
+						if a.isPhone() {
+							return style.Of(style.Height(40), style.MinWidth(148), style.Padding(0, 18), style.Radius(radiusControl))
+						}
+						return style.Attr{}
+					}),
+				).OnClick(func() {
 					ar := currentArtist()
 					a.askArtistDownload(ar.Artist, st.cur, st.curCount, st.hasAppearsOn)
 				})
@@ -2475,7 +2500,7 @@ func (a *App) artistConfirmDialog() {
 		)
 		ui.Text(title).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
 		ui.Text(body).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))
-		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
 			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				a.artistConfirmOpen = false
 				a.Sync()

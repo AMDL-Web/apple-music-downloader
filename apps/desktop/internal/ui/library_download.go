@@ -56,11 +56,30 @@ func (a *App) appleDownloadAllButton() {
 		_ = a.sig.revLibrary.Get()
 		return len(s.Library.Apple.Items) > 0
 	}, func() {
-		ui.DynamicOn(func() string {
+		ui.DynamicOn(func() struct {
+			label string
+			phone bool
+		} {
 			_ = a.sig.revLibrary.Get()
-			return appleDownloadAllLabel(s.Library.AppleKind, curQ())
-		}, func(label string) {
-			button(buttonPlain, label, icDown).OnClick(func() {
+			return struct {
+				label string
+				phone bool
+			}{
+				label: appleDownloadAllLabel(s.Library.AppleKind, curQ()),
+				phone: a.isPhone(),
+			}
+		}, func(st struct {
+			label string
+			phone bool
+		}) {
+			var btn ui.Element
+			if st.phone {
+				btn = button(buttonPlain, "", icDown).Label(st.label).Tooltip(st.label).
+					Style(style.Width(38), style.Height(38), style.Padding(0))
+			} else {
+				btn = button(buttonPlain, st.label, icDown)
+			}
+			btn.OnClick(func() {
 				q := strings.TrimSpace(f.filter)
 				if f.filterSig != nil {
 					q = strings.TrimSpace(f.filterSig.Peek())
@@ -143,7 +162,7 @@ func (a *App) libraryBulkDownloadDialog() {
 
 			// Tier 1: Title + subtitle grouped tightly (4px gap) so the header reads as one unit.
 			ui.Column().Style(style.Gap(5)).Children(func() {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					ui.Text(appleBulkTitle(st.kind)).Style(style.FontSize(15.5), style.FontWeight(650), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 					if st.q != "" {
 						ui.Text(locales.LibraryBulkFilterScope(st.q)).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
@@ -234,7 +253,7 @@ func (a *App) libraryBulkDownloadDialog() {
 			}
 
 			// Tier 3: Footer actions.
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(2, 0, 0, 0)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(2, 0, 0, 0)).Children(func() {
 				button(buttonPlain, locales.ActionCancel(), nil).Disabled(st.submitting).OnClick(func() {
 					s.CloseAppleBulkDownload()
 					a.Sync()

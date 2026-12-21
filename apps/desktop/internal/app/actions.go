@@ -48,6 +48,9 @@ func (a *App) ApplySettings(s mode.Settings) {
 		if s.Theme != prev.Theme {
 			saveBrowserTheme(s.Theme)
 		}
+		if a.notch != nil && (s.NotchPlayer != prev.NotchPlayer || s.NotchActivity != prev.NotchActivity || s.NotchVirtual != prev.NotchVirtual) {
+			a.notch.applySettings(s)
+		}
 		if s.Font != prev.Font {
 			saveBrowserFont(s.Font)
 		}
@@ -68,6 +71,9 @@ func (a *App) ApplySettings(s mode.Settings) {
 		s.IncludePrereleases != prev.IncludePrereleases ||
 		s.SkippedVersion != prev.SkippedVersion) {
 		a.updater.ApplyPreferences(updaterPrefs(s))
+	}
+	if a.notch != nil && (s.NotchPlayer != prev.NotchPlayer || s.NotchActivity != prev.NotchActivity || s.NotchVirtual != prev.NotchVirtual) {
+		a.notch.applySettings(s)
 	}
 	if s.Font != prev.Font {
 		a.onFontSettingChanged(s.Font)

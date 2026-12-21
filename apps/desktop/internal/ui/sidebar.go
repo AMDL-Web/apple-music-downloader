@@ -30,86 +30,90 @@ import (
 // that darken or lighten it rather than cover it. Secondary text is Muted,
 // not Faint, to read over the material's darkest and lightest.
 func (a *App) sidebar(vib ui.Reader[bool], side *ui.Animated) {
-	c := ui.Current()
-	bar := c.TitleBar()
-	ui.Show(func() bool { return side.Get() >= 0.5 }, func() {
+	ui.Show(func() bool { return a.isDesktop() && side.Get() >= 0.5 }, func() {
 		ui.Column().Key("sidebar").Style(
 			style.Width(func() style.Length { return style.Px(side.Get()) }),
 			style.Overflow(style.Clip),
 		).Children(func() {
-			col := ui.Column().Style(
-				style.Width(sidebarWidth), style.Grow(1),
-				style.Padding(0, 10, 12, 10),
-				style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0),
-				style.Dynamic(func() style.Attr {
-					_ = a.sig.revThemes.Get()
-					_ = a.sig.revThemeDraft.Get()
-					th := a.activeThemeDef()
-					solid := ThemeHasWallpaper(th)
-					if th != nil {
-						switch th.SidebarMaterial {
-						case "solid":
-							solid = true
-						case "vibrancy":
-							// Keep system vibrancy unless wallpaper is shown.
-						default:
-							if th.ID != "default" {
-								solid = true
-							}
-						}
+			a.sidebarContent(vib, false)
+		})
+	})
+}
+
+func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
+	c := ui.Current()
+	bar := c.TitleBar()
+	col := ui.Column().Style(
+		style.Width(sidebarWidth), style.Grow(1),
+		style.Padding(0, 10, 12, 10),
+		style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0),
+		style.Dynamic(func() style.Attr {
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			th := a.activeThemeDef()
+			solid := isDrawer || ThemeHasWallpaper(th)
+			if th != nil {
+				switch th.SidebarMaterial {
+				case "solid":
+					solid = true
+				case "vibrancy":
+					// Keep system vibrancy unless wallpaper is shown.
+				default:
+					if th.ID != "default" {
+						solid = true
 					}
-					if !vib.Get() || a.sig.opaque.Get() || solid {
-						return style.Background(adaptiveInk.SidebarBg)
-					}
-					return style.Attr{}
-				}),
-			)
-			a.glassSurface(col)
-			col.Children(func() {
-				// The band of the traffic lights and the sidebar button
-				// (sidebarToggle), which drags the window.
-				ui.Box().Style(
-					style.Height(func() style.Length { return style.Px(controlsBand(bar.Get())) }),
-					style.Margin(0, -10, 8, -10),
-				).DragWindow()
-				navSel := ui.NewSelector(ui.NewMemo(func() Screen {
-					_ = a.sig.screen.Get()
-					return a.navScreen()
-				}))
-				ui.Column().Style(style.Gap(2)).Children(func() {
-					a.navItem(navSel, ScreenHome, icHome, "home", locales.NavHome(), nil)
-					a.navItem(navSel, ScreenQueue, icQueue, "queue", locales.NavQueue(), func() string {
-						_ = a.sig.revJobStatus.Get()
-						return countText(a.Store.Count(store.TabActive))
-					})
-					ui.Show(func() bool {
-						_ = a.sig.revServer.Get()
-						return a.Store.AppleLibraryOn()
-					}, func() {
-						ui.Column().Style(a.revealMotion()).Children(func() {
-							a.navItem(navSel, ScreenLibrary, icShelf, "library", locales.NavLibrary(), nil)
-						})
-					})
-					a.navItem(navSel, ScreenSettings, icSettings, "settings", locales.NavSettings(), nil)
-				})
-				// Let this gap contract at minimum height when a download,
-				// maintenance and an update share the sidebar with the player.
-				gap := ui.Spacer().Style(style.MinHeight(4))
-				// A fading player leaves layout immediately. Keep it relative to
-				// the full sidebar, not the footer that shrinks beneath it.
-				a.playerSlot(gap)
-				ui.Column().Children(func() {
-					a.nowSlot()
-					a.upgradeProgressSlot()
-					a.updateSlot()
-					if a.BrowserDemo != nil {
-						a.browserDemoCard()
-					} else {
-						a.classicConsoleSlot()
-						a.serverCard()
-					}
+				}
+			}
+			if !vib.Get() || a.sig.opaque.Get() || solid {
+				return style.Background(adaptiveInk.SidebarBg)
+			}
+			return style.Attr{}
+		}),
+	)
+	a.glassSurface(col)
+	col.Children(func() {
+		// The band of the traffic lights and the sidebar button
+		// (sidebarToggle), which drags the window.
+		ui.Box().Style(
+			style.Height(func() style.Length { return style.Px(controlsBand(bar.Get())) }),
+			style.Margin(0, -10, 8, -10),
+		).DragWindow()
+		navSel := ui.NewSelector(ui.NewMemo(func() Screen {
+			_ = a.sig.screen.Get()
+			return a.navScreen()
+		}))
+		ui.Column().Style(style.Gap(2)).Children(func() {
+			a.navItem(navSel, ScreenHome, icHome, "home", locales.NavHome(), nil)
+			a.navItem(navSel, ScreenQueue, icQueue, "queue", locales.NavQueue(), func() string {
+				_ = a.sig.revJobStatus.Get()
+				return countText(a.Store.Count(store.TabActive))
+			})
+			ui.Show(func() bool {
+				_ = a.sig.revServer.Get()
+				return a.Store.AppleLibraryOn()
+			}, func() {
+				ui.Column().Style(a.revealMotion()).Children(func() {
+					a.navItem(navSel, ScreenLibrary, icShelf, "library", locales.NavLibrary(), nil)
 				})
 			})
+			a.navItem(navSel, ScreenSettings, icSettings, "settings", locales.NavSettings(), nil)
+		})
+		// Let this gap contract at minimum height when a download,
+		// maintenance and an update share the sidebar with the player.
+		gap := ui.Spacer().Style(style.MinHeight(4))
+		// A fading player leaves layout immediately. Keep it relative to
+		// the full sidebar, not the footer that shrinks beneath it.
+		a.playerSlot(gap)
+		ui.Column().Children(func() {
+			a.nowSlot()
+			a.upgradeProgressSlot()
+			a.updateSlot()
+			if a.BrowserDemo != nil {
+				a.browserDemoCard()
+			} else {
+				a.classicConsoleSlot()
+				a.serverCard()
+			}
 		})
 	})
 }
@@ -150,55 +154,60 @@ const toggleSize = 28
 func (a *App) sidebarToggle() {
 	c := ui.Current()
 	bar := c.TitleBar()
-	labelFn := func() string {
-		if a.sidebarOpen() {
-			return locales.SidebarHide()
+	ui.Show(func() bool { return !a.isPhone() }, func() {
+		isOpen := func() bool {
+			return a.sidebarPushOpen() || a.sidebarDrawerOpen()
 		}
-		return locales.SidebarShow()
-	}
-	tooltipFn := func() string {
-		_ = a.sig.revConn.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.appRuntime.Get()
-		if !a.sidebarOpen() {
-			if st := a.serverState(); st.tone != toneOK {
-				return st.host + ": " + st.word
+		labelFn := func() string {
+			if isOpen() {
+				return locales.SidebarHide()
 			}
+			return locales.SidebarShow()
 		}
-		return labelFn()
-	}
-	b := ui.ButtonBase().Key("sidebar-toggle").Label(labelFn).Tooltip(tooltipFn).Style(
-		style.Width(toggleSize), style.Height(toggleSize),
-		style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
-		style.Position(style.Absolute),
-		style.Left(func() style.Length { return style.Px(toggleLeft(bar.Get())) }),
-		style.Top(func() style.Length { return style.Px((controlsBand(bar.Get()) - toggleSize) / 2) }),
-		style.Hover(style.Background(adaptiveInk.Track)),
-		style.Pressed(style.Background(adaptiveInk.TrackPressed)),
-		style.Cursor(style.CursorPointer),
-	)
-	b.OnClick(func() {
-		a.ToggleSidebar()
-	})
-	b.Children(func() {
-		ui.Icon(icSidebar).Style(style.FontSize(18), style.TextColor(adaptiveInk.Muted))
-		ui.Show(func() bool {
+		tooltipFn := func() string {
 			_ = a.sig.revConn.Get()
 			_ = a.sig.revServer.Get()
 			_ = a.sig.appRuntime.Get()
-			return !a.sidebarOpen() && a.serverState().tone != toneOK
-		}, func() {
-			ui.Box().Style(
-				style.Width(7), style.Height(7), style.Radius(radiusFull),
-				style.Background(func() style.Color {
-					_ = a.sig.revConn.Get()
-					_ = a.sig.revServer.Get()
-					_ = a.sig.appRuntime.Get()
-					return a.serverState().fg
-				}),
-				style.BorderWidth(1.5), style.BorderColor(adaptiveInk.Ground),
-				style.Position(style.Absolute), style.Top(3), style.Right(2),
-			)
+			if !isOpen() {
+				if st := a.serverState(); st.tone != toneOK {
+					return st.host + ": " + st.word
+				}
+			}
+			return labelFn()
+		}
+		b := ui.ButtonBase().Key("sidebar-toggle").Label(labelFn).Tooltip(tooltipFn).Style(
+			style.Width(toggleSize), style.Height(toggleSize),
+			style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
+			style.Position(style.Absolute),
+			style.Left(func() style.Length { return style.Px(toggleLeft(bar.Get())) }),
+			style.Top(func() style.Length { return style.Px((controlsBand(bar.Get()) - toggleSize) / 2) }),
+			style.Hover(style.Background(adaptiveInk.Track)),
+			style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+			style.Cursor(style.CursorPointer),
+		)
+		b.OnClick(func() {
+			a.sidebarToggleAction()
+		})
+		b.Children(func() {
+			ui.Icon(icSidebar).Style(style.FontSize(18), style.TextColor(adaptiveInk.Muted))
+			ui.Show(func() bool {
+				_ = a.sig.revConn.Get()
+				_ = a.sig.revServer.Get()
+				_ = a.sig.appRuntime.Get()
+				return !isOpen() && a.serverState().tone != toneOK
+			}, func() {
+				ui.Box().Style(
+					style.Width(7), style.Height(7), style.Radius(radiusFull),
+					style.Background(func() style.Color {
+						_ = a.sig.revConn.Get()
+						_ = a.sig.revServer.Get()
+						_ = a.sig.appRuntime.Get()
+						return a.serverState().fg
+					}),
+					style.BorderWidth(1.5), style.BorderColor(adaptiveInk.Ground),
+					style.Position(style.Absolute), style.Top(3), style.Right(2),
+				)
+			})
 		})
 	})
 }
@@ -210,6 +219,9 @@ func (a *App) followWidth(w float32) {
 	a.winW = w
 	if w >= sidebarFits {
 		a.openNarrow = false
+	}
+	if layoutModeFor(w) != LayoutTablet {
+		a.closeSidebarDrawer()
 	}
 }
 

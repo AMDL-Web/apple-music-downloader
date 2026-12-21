@@ -60,6 +60,7 @@ jobs:
       windows_os: ${{ steps.paths.outputs.windows_os }}
       console: ${{ steps.paths.outputs.console }}
       pages: ${{ steps.paths.outputs.pages }}
+      gpu_visual: ${{ steps.paths.outputs.gpu_visual }}
       heavy_runner: ${{ steps.runner.outputs.heavy_runner }}
       use_blacksmith: ${{ steps.runner.outputs.use_blacksmith }}
     steps:
@@ -98,6 +99,42 @@ jobs:
           fi
           [ -n "$files" ] || echo "the changed paths are unknown; every optional job runs"
           printf '%s\n' "$files" | node .github/scripts/changed-paths.mjs
+
+  # Hardware GPU pixel, golden, motion, and banding suites run on a local GPU
+  # workstation (skipped on headless cloud runners via AMDL_SKIP_GPU_TESTS=1).
+  # Pull requests touching desktop UI/motion/rendering/theme paths must carry a
+  # maintainer-signed "GPU Visual Gate" commit status whose ui-tree fingerprint
+  # matches the PR head commit before "Build and test" can pass.
+  gpu-gate:
+    name: GPU visual gate
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.gpu_visual == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Check out the PR merge ref (depth 2 brings both base and head^2 trees,
+      # including fork PRs and branches created before gpu-visual-gate.mjs
+      # landed on main) while hashing the exact PR head tree via HEAD_SHA.
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Verify hardware GPU commit status and ui-tree fingerprint
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          AUTO_RELEASE_ACTORS: ${{ vars.AUTO_RELEASE_ACTORS }}
+        run: node .github/scripts/gpu-visual-gate.mjs --verify-pr
 
   # Split make ci-checks across two independent runners on full builds.
   unit:
@@ -207,7 +244,7 @@ jobs:
         env:
           RACE_SHARD: ${{ matrix.race_shard }}
           GO_TEST_RERUN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
-          AMDL_SKIP_UI_PIXEL_PROBES: ${{ matrix.target == 'cover' && '1' || '0' }}
+          AMDL_SKIP_GPU_TESTS: '1'
         run: make ${{ matrix.target }} RACE_SHARD="$RACE_SHARD" GO_TEST_RERUN="$GO_TEST_RERUN"
 
   # The console's browser tests (apps/console/e2e): Playwright against the real
@@ -344,7 +381,7 @@ jobs:
   # as passing to branch protection.
   build-and-test:
     name: Build and test
-    needs: [changes, unit, scripts, test, light, console-e2e, dist, upgrade, docker, windows-os]
+    needs: [changes, gpu-gate, unit, scripts, test, light, console-e2e, dist, upgrade, docker, windows-os]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 5

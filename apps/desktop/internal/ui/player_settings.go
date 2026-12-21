@@ -36,6 +36,12 @@ func (a *App) playerSettings() {
 			settingsHeading(locales.PlayerLyrics())
 			a.playerLyricsSettings()
 		})
+		if p.NotchAvailable {
+			ui.Column().Style(s.Gap(8)).Children(func() {
+				settingsHeading(locales.PlayerNotchTitle())
+				a.playerNotchSettings()
+			})
+		}
 		if !p.HideCache {
 			a.playbackCache()
 		}
@@ -50,10 +56,18 @@ func (a *App) changePlayback(edit func(*mode.Settings)) {
 	previous := a.Settings.AudioPreferences
 	prevLyricSize := a.Settings.LyricSize
 	prevSubOffset := a.Settings.SubtitleOffsetMS
+	prevNotch := [4]bool{a.Settings.NotchPlayer, a.Settings.NotchActivity, a.Settings.NotchVirtual, a.Settings.NotchGreeted}
 	a.set.draft.AudioPreferences = next.AudioPreferences
 	a.set.draft.LyricSize = next.LyricSize
 	a.set.draft.SubtitleOffsetMS = next.SubtitleOffsetMS
+	a.set.draft.NotchPlayer = next.NotchPlayer
+	a.set.draft.NotchActivity = next.NotchActivity
+	a.set.draft.NotchVirtual = next.NotchVirtual
+	a.set.draft.NotchGreeted = next.NotchGreeted
 	a.Act.ApplySettings(next)
+	if [4]bool{next.NotchPlayer, next.NotchActivity, next.NotchVirtual, next.NotchGreeted} != prevNotch {
+		a.Sync()
+	}
 	p := a.Player
 	if next.LyricSize != prevLyricSize && p != nil && p.lyricSizeRev != nil {
 		bumpSignal(p.lyricSizeRev)
@@ -243,6 +257,48 @@ func (a *App) playerLyricsSettings() {
 	})
 }
 
+func (a *App) playerNotchSettings() {
+	notchOn := ui.NewSignal(a.Settings.NotchPlayer)
+	activityOn := ui.NewSignal(a.Settings.NotchActivity)
+	virtualOn := ui.NewSignal(a.Settings.NotchVirtual)
+	ui.WatchFunc(func() [3]bool {
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
+		return [3]bool{a.Settings.NotchPlayer, a.Settings.NotchActivity, a.Settings.NotchVirtual}
+	}, func(v, _ [3]bool) {
+		a.set.draft.NotchPlayer = v[0]
+		a.set.draft.NotchActivity = v[1]
+		a.set.draft.NotchVirtual = v[2]
+		a.set.draft.NotchGreeted = a.Settings.NotchGreeted
+		notchOn.Set(v[0])
+		activityOn.Set(v[1])
+		virtualOn.Set(v[2])
+	}, nil)
+	settingsGroup("playback-notch", func() {
+		ui.Column().Children(func() {
+			settingsSwitch("player-notch", notchOn, locales.PlayerNotchShow(), locales.PlayerNotchShowHelp()).OnChange(func() {
+				on := notchOn.Peek()
+				a.changePlayback(func(next *mode.Settings) {
+					next.NotchPlayer = on
+					if on {
+						next.NotchGreeted = true
+					}
+				})
+			})
+			a.settingsChildren(notchOn.Get, func() {
+				settingsSwitch("player-notch-activity", activityOn, locales.PlayerNotchActivity(), locales.PlayerNotchActivityHelp()).OnChange(func() {
+					on := activityOn.Peek()
+					a.changePlayback(func(next *mode.Settings) { next.NotchActivity = on })
+				})
+				settingsSwitch("player-notch-virtual", virtualOn, locales.PlayerNotchVirtual(), locales.PlayerNotchVirtualHelp()).OnChange(func() {
+					on := virtualOn.Peek()
+					a.changePlayback(func(next *mode.Settings) { next.NotchVirtual = on })
+				})
+			})
+		})
+	})
+}
+
 func (a *App) outputDevice() {
 	p := a.Player
 	settingsRow(locales.PlayerOutput(), func() string {
@@ -337,14 +393,31 @@ func (a *App) playbackCache() {
 			}
 			return format.Bytes(d.CacheBytes) + " · " + locales.PlayerCacheHelp()
 		}, func() {
-			button(buttonPlain, locales.ActionClear(), nil).Key("player-clear").Disabled(func() bool {
-				d := p.Details.Get()
-				return p.Inspecting.Get() || d == nil || d.CacheBytes == 0 && !d.CacheError
-			}).OnClick(func() { p.Inspect("clear") })
+			clearBtn := func() {
+				button(buttonPlain, locales.ActionClear(), nil).Key("player-clear").Disabled(func() bool {
+					d := p.Details.Get()
+					return p.Inspecting.Get() || d == nil || d.CacheBytes == 0 && !d.CacheError
+				}).OnClick(func() { p.Inspect("clear") })
+			}
 			limit := a.Settings.AudioPreferences.Normalized().CacheMiB
-			a.playbackChoice("cache", locales.PlayerCache(), strconv.Itoa(limit), []settingsChoice{
+			choices := []settingsChoice{
 				{"-1", locales.PlayerOff()}, {"512", "512 MiB"}, {"1024", "1 GiB"}, {"2048", "2 GiB"}, {"5120", "5 GiB"}, {"10240", "10 GiB"},
-			}, func(s *mode.Settings, v string) { s.CacheMiB, _ = strconv.Atoi(v) })
+			}
+			ui.DynamicOn(a.isPhone, func(phone bool) {
+				if phone {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+						clearBtn()
+						value := ui.NewSignal(strconv.Itoa(limit))
+						settingsSelect("player-cache", locales.PlayerCache(), -2, value, choices).OnChange(func() {
+							a.changePlayback(func(next *mode.Settings) { next.CacheMiB, _ = strconv.Atoi(value.Peek()) })
+						})
+					})
+					return
+				}
+				clearBtn()
+				a.playbackChoice("cache", locales.PlayerCache(), strconv.Itoa(limit), choices,
+					func(s *mode.Settings, v string) { s.CacheMiB, _ = strconv.Atoi(v) })
+			})
 		})
 	})
 }

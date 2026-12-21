@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -111,7 +112,7 @@ func (a *App) playerSlot(gap ui.Element) {
 					a.playerIdentity(38, true)
 					// Center the full close target on the title line, above Queue.
 					playerButton("stop", locales.PlayerStop(), icCross, func() { p.Send("stop", 0) }).
-						Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)))
+						Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)), s.When(a.isTouch, s.Opacity(.82)))
 				})
 				ui.Row().Style(s.Width(s.Fill)).Children(func() { p.playerSlider(miniTimeline) })
 				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
@@ -252,7 +253,14 @@ func (a *App) playerTitleSlot(sidebar func() bool, tc *titleClearance) {
 		s.Top(0), s.Left(0), s.Right(0),
 		s.Height(func() s.Length { return s.Px(max(52, bar.Get().Height)) }),
 	).PassThrough(true).Children(func() {
-		ui.Show(func() bool { return p.active() && !sidebar() }, func() {
+		ui.Show(func() bool {
+			if !p.active() || sidebar() || a.isPhone() {
+				return false
+			}
+			// Below this width the title slot cannot keep identity and transport
+			// controls legible. Let the title bar remain entirely uncluttered.
+			return winSize.Get().Width-(toggleRight(bar.Get())+titlePlayerGap)-bar.Get().Right-captionGap >= 120
+		}, func() {
 			init := ui.Untrack(target.Get)
 			animX := ui.NewAnimated(init.x, ui.Animation{})
 			animW := ui.NewAnimated(init.w, ui.Animation{})
@@ -323,4 +331,101 @@ func (p *Playback) artistOrError() string {
 	default:
 		return locales.PlayerFailed()
 	}
+}
+
+// mobilePlayerBar floats a compact, thumb-friendly Liquid Glass mini player
+// capsule above the phone floating tab bar. It mounts only in LayoutPhone while
+// playback is active and shares the same player-origin cover slot so tapping
+// expands seamlessly into the fullscreen player.
+func (a *App) mobilePlayerBar() {
+	p := a.Player
+	if p == nil {
+		return
+	}
+	ui.Show(a.mobilePlayerVisible, func() {
+		ui.Row().Key("mobile-player-bar-lane").Style(
+			s.Position(s.Absolute),
+			s.Left(0), s.Right(0),
+			s.Dynamic(func() s.Attr {
+				sb := a.unappliedSafeArea().Bottom
+				return s.Of(
+					s.Bottom(mobileTabBarBottom+mobileTabBarHeight+sb+mobilePlayerBarGap),
+					s.Padding(0, 16),
+				)
+			}),
+			s.Justify(s.Center),
+		).PassThrough(true).Children(func() {
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.MaxWidth(mobileTabBarMaxWidth),
+				s.Height(mobilePlayerBarHeight),
+			).Children(func() {
+				widgets.ShowSoftShadowStatic(widgets.SoftShadow{
+					OffsetY: 18,
+					Blur:    40,
+					Spread:  -14,
+					Radius:  mobilePlayerBarHeight / 2,
+					Color:   s.RGBA(0, 0, 0, 0.4),
+					Ground:  s.Transparent,
+				})
+				bar := ui.Box().Key("mobile-player-bar").OnShortcut(0, ui.KeySpace, p.space).Style(
+					s.Width(s.Fill),
+					s.Height(s.Fill),
+					s.Radius(radiusFull),
+					s.Overflow(s.Clip),
+					s.BorderWidth(1), s.BorderColor(adaptiveInk.Line),
+				).Material(glass.Glass{})
+				bar.Children(func() {
+					ui.Row().Style(
+						s.Width(s.Fill), s.Height(s.Fill),
+						s.Padding(0, 8, 0, 12), s.Gap(6), s.Align(s.Center),
+					).Children(func() {
+						a.playerIdentity(34, false)
+						ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+							toggle := transportKey("mobile-toggle", 40, p.toggle).Label(func() string {
+								if p.status.Get().Playing {
+									return locales.PlayerPause()
+								}
+								return locales.PlayerPlay()
+							}).Style(s.TextColor(adaptiveInk.Fg))
+							toggle.Children(func() {
+								ui.Icon(func() *ui.SVG {
+									if p.status.Get().Playing {
+										return icPlayerPause
+									}
+									return icPlayerPlay
+								}).Style(s.FontSize(18))
+							})
+							next := transportKey("mobile-next", 40, func() { p.Send("next", 0) }).Label(locales.PlayerNext()).Style(s.TextColor(adaptiveInk.Muted))
+							next.Children(func() {
+								ui.Icon(icSkipRight).Style(s.FontSize(17))
+							})
+						})
+					})
+					// Subtle hairline progress indicator inset cleanly along the bottom arc
+					// without shifting the vertically centered cover and transport row.
+					ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(26), s.Right(26), s.Bottom(2), s.Height(2), s.Radius(1), s.Overflow(s.Clip), s.Background(adaptiveInk.Track)).Children(func() {
+						ui.Box().Style(
+							s.Height(2),
+							s.Radius(1),
+							s.Width(func() s.Length {
+								st := p.status.Get()
+								if st.Duration <= 0 {
+									return s.Percent(0)
+								}
+								frac := float32(st.Position) / float32(st.Duration)
+								if frac < 0 {
+									frac = 0
+								} else if frac > 1 {
+									frac = 1
+								}
+								return s.Percent(frac * 100)
+							}),
+							s.Background(adaptiveInk.Accent),
+						)
+					})
+				})
+			})
+		})
+	})
 }

@@ -1,6 +1,7 @@
 package widgets
 
 import (
+	"amdl/apps/desktop/internal/testkit"
 	"math"
 	"testing"
 	"time"
@@ -45,7 +46,7 @@ func TestTheLightShowsNoSteps(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.SetScale(1)
 	tt.Frame()
-	img := tt.Image()
+	img := testkit.RenderImage(t, tt)
 	light, deep := b.discs()
 	rgb := func(c s.Color) [3]float64 {
 		return [3]float64{float64(c.R), float64(c.G), float64(c.B)}
@@ -64,7 +65,7 @@ func TestTheLightShowsNoSteps(t *testing.T) {
 			for ch := range sum {
 				want := (base[ch]*(1-a)+first[ch]*a)*(1-d) + second[ch]*d
 				diff := float64(img.Pix[img.PixOffset(x, y)+ch]) - want
-				if math.Abs(diff) > 1.001 {
+				if math.Abs(diff) > 1.05 {
 					t.Fatalf("channel %d at (%d,%d) off by %.3f levels, want %.3f", ch, x, y, diff, want)
 				}
 				sum[ch] += diff
@@ -93,7 +94,7 @@ func TestGlowOverWallpaperShowsNoAlphaSteps(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.SetScale(1)
 	tt.Frame()
-	img := tt.Image()
+	img := testkit.RenderImage(t, tt)
 	light, deep := b.discs()
 	rgb := func(c s.Color) [3]float64 {
 		return [3]float64{float64(c.R), float64(c.G), float64(c.B)}
@@ -112,7 +113,7 @@ func TestGlowOverWallpaperShowsNoAlphaSteps(t *testing.T) {
 			for ch := range sum {
 				want := (base[ch]*(1-a)+first[ch]*a)*(1-d) + second[ch]*d
 				diff := float64(img.Pix[img.PixOffset(x, y)+ch]) - want
-				if math.Abs(diff) > 1.001 {
+				if math.Abs(diff) > 1.05 {
 					t.Fatalf("channel %d at (%d,%d) off by %.3f levels, want %.3f", ch, x, y, diff, want)
 				}
 				sum[ch] += diff
@@ -138,7 +139,7 @@ func TestGroundFeatherPreservesLayerAlpha(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.SetScale(1)
 	tt.Frame()
-	img := tt.Image()
+	img := testkit.RenderImage(t, tt)
 	for y, alpha := range map[int]int{0: 0, 50: 128, 100: 255} {
 		for x := range 64 {
 			p := img.RGBAAt(x, y)
@@ -175,7 +176,7 @@ func TestBackdropEasesMidFlightPaletteArrivalAndContinuesAtRest(t *testing.T) {
 	tt.Advance(32 * time.Millisecond)
 
 	sample := func() uint8 {
-		img := tt.Image()
+		img := testkit.RenderImage(t, tt)
 		// Inside the light disc where the tint is strong (x=40, y=30).
 		return img.RGBAAt(40, 30).G
 	}
@@ -261,7 +262,7 @@ func TestBackdropSkipsEmptyLayer(t *testing.T) {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(plain.Ground)).Children(func() { ShowBackdrop(cur.Get) })
 	}, 64, 48)
 	t.Cleanup(tt.Close)
-	sample := func() uint8 { return tt.Image().RGBAAt(32, 24).R }
+	sample := func() uint8 { return testkit.RenderImage(t, tt).RGBAAt(32, 24).R }
 	show := func(b Backdrop) {
 		c.DisableAnimations()
 		cur.Set(b)

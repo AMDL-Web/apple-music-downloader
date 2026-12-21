@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -29,9 +30,10 @@ const (
 	// trackPadX is a track row's horizontal inset, trackNumber is the number's
 	// column, and trackLead is a row's room before its title: padding, number
 	// and gap.
-	trackPadX   = 4
-	trackNumber = 28
-	trackLead   = trackPadX + trackNumber + 16
+	trackPadX         = 4
+	trackNumber       = 28
+	trackNumberMobile = 22
+	trackLead         = trackPadX + trackNumber + 16
 	// trackLength is the length's column.
 	trackLength = 44
 	// trackNamesHeight is a title over the line under it: 17 for the title,
@@ -1038,11 +1040,24 @@ func waiting(it *domain.JobItem) bool {
 }
 
 // trackDownload downloads one song of the album alone; it sits faint at rest
-// and rises to full strength via engine GroupHover/GroupFocusWithin/Hover when
-// its row or button is pointed at or focused (0 Go bindings on hover).
+// on desktop (rising to full strength on hover/focus) and clearly visible on
+// touch devices where hover is unavailable.
 func (a *App) trackDownload(th client.SearchHit) {
 	b := ui.ButtonBase().Key("download").Style(
 		stTrackDownloadBtn,
+		style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Of(
+					style.Width(38), style.Height(38),
+					style.Background(adaptiveInk.Raise2),
+					style.Opacity(1),
+				)
+			}
+			if a.isTouch() {
+				return style.Opacity(0.85)
+			}
+			return style.Attr{}
+		}),
 		ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}}),
 	).Label(locales.TileDownloadItem(th.Name))
 	b.OnClick(func() {
@@ -1050,5 +1065,449 @@ func (a *App) trackDownload(th client.SearchHit) {
 	})
 	b.Children(func() {
 		ui.Icon(icDown).Style(style.FontSize(14), style.TextColor(adaptiveInk.Fg))
+	})
+}
+
+// pageTracksMobile renders the album's or download's tracks inline inside the
+// unified phone vertical ScrollView ("album-mobile") without nested scrolling.
+func (a *App) pageTracksMobile(accent func() style.Color) {
+	s := a.Store
+	type trackPaneKey struct {
+		state string
+		id    string
+	}
+	trackStateFn := func() trackPaneKey {
+		_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.screen.Get()
+		p := &s.Search.Album
+		j := s.Detail()
+		var items []domain.JobItem
+		if j != nil {
+			items = s.JobItems(j.ID)
+		}
+		switch {
+		case p.ID != "" && p.Status == store.SearchReady:
+			return trackPaneKey{state: "ready", id: p.ID}
+		case len(items) > 0:
+			return trackPaneKey{state: "items", id: j.ID}
+		case p.ID != "" && p.Status == store.SearchFailed && j == nil:
+			return trackPaneKey{state: "failed", id: p.ID}
+		default:
+			return trackPaneKey{state: "skeleton", id: p.ID}
+		}
+	}
+
+	ui.Column().Key("tracks-mobile").Style(style.Width(style.Fill)).Children(func() {
+		ui.DynamicOn(trackStateFn, func(tk trackPaneKey) {
+			switch tk.state {
+			case "ready":
+				live := &albumLiveCache{}
+				rows := ui.NewMemoFunc(func() []albumRow {
+					_ = a.sig.revAlbum.Get()
+					al := &s.Search.Album.Album
+					if al.DiscCount > 1 {
+						rows := make([]albumRow, 0, len(al.Tracks)+al.DiscCount)
+						for i, t := range al.Tracks {
+							if i == 0 || t.DiscNumber != al.Tracks[i-1].DiscNumber {
+								rows = append(rows, albumRow{key: fmt.Sprint("disc", t.DiscNumber), disc: t.DiscNumber, first: i == 0, trackIdx: -1})
+							}
+							rows = append(rows, albumRow{key: fmt.Sprintf("%s#%d", t.ID, i), trackID: t.ID, trackIdx: i})
+						}
+						return rows
+					}
+					rows := make([]albumRow, len(al.Tracks))
+					for i, t := range al.Tracks {
+						rows[i] = albumRow{key: fmt.Sprintf("%s#%d", t.ID, i), trackID: t.ID, trackIdx: i}
+					}
+					return rows
+				}, slices.Equal)
+				ui.For(rows.Get, func(r albumRow) string { return r.key }, func(r albumRow) {
+					if r.trackIdx < 0 {
+						top := float32(16)
+						if r.first {
+							top = 4
+						}
+						ui.Row().Key(r.key).Style(style.Height(26), style.PaddingStart(trackNumberMobile+10), style.Margin(top, 0, 2, 0), style.Align(style.Center)).Children(func() {
+							label(locales.AlbumDiscNumber(r.disc))
+						})
+						return
+					}
+					lookupTrack := func() client.AlbumTrack {
+						tracks := s.Search.Album.Album.Tracks
+						if r.trackIdx >= 0 && r.trackIdx < len(tracks) && tracks[r.trackIdx].ID == r.trackID {
+							return tracks[r.trackIdx]
+						}
+						for _, t := range tracks {
+							if t.ID == r.trackID {
+								return t
+							}
+						}
+						return client.AlbumTrack{ID: r.trackID}
+					}
+					initial := ui.Untrack(lookupTrack)
+					a.trackLineMobile(live, initial, func() client.AlbumTrack {
+						t := lookupTrack()
+						if t.Name == "" && initial.Name != "" {
+							return initial
+						}
+						return t
+					}, r.key, r.trackIdx, accent)
+				})
+			case "items":
+				itemIDs := ui.NewMemoFunc(func() []string {
+					_ = a.sig.revJobStatus.Get()
+					j := s.Detail()
+					if j == nil {
+						return nil
+					}
+					items := s.JobItems(j.ID)
+					ids := make([]string, len(items))
+					for i := range items {
+						ids[i] = items[i].ID
+					}
+					return ids
+				}, slices.Equal)
+				lookupItem := func(id string) domain.JobItem {
+					if j := s.Detail(); j != nil {
+						for _, it := range s.JobItems(j.ID) {
+							if it.ID == id {
+								return it
+							}
+						}
+					}
+					return domain.JobItem{ID: id}
+				}
+				ui.For(itemIDs.Get, func(id string) string { return id }, func(id string) {
+					initial := ui.Untrack(func() domain.JobItem { return lookupItem(id) })
+					a.trackRowMobile(initial, accent)
+				})
+			case "failed":
+				searchFailed(s.Search.Album.Err, func() {
+					s.RetryAlbum()
+					a.Sync()
+				})
+			default:
+				ui.DynamicOn(func() int {
+					_ = a.sig.revAlbum.Get()
+					_ = a.sig.revJobStatus.Get()
+					n := s.Search.Album.Hit.TrackCount
+					if j := s.Detail(); j != nil && j.TotalItems > 0 {
+						n = j.TotalItems
+					}
+					if n <= 0 {
+						return 6
+					}
+					return min(n, 10)
+				}, func(count int) {
+					for i := range count {
+						ui.Row().Key(i).Style(
+							style.Padding(10, 0), style.Gap(10), style.Align(style.Center),
+							style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0),
+						).Children(func() {
+							ui.Row().Style(style.Width(trackNumberMobile), style.Justify(style.Center)).Children(func() {
+								skeleton(16, 10)
+							})
+							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+								skeleton(float32(120+(i*37)%110), 11)
+							})
+							skeleton(30, 10)
+						})
+					}
+				})
+			}
+		})
+	})
+}
+
+// trackLineMobile renders a compact phone album track row with 22 DIP track
+// number, full-width flexible title/subtitle (plus inline 3 DIP StageBar when
+// actively downloading), and compact trailing duration/status or download icon.
+func (a *App) trackLineMobile(live *albumLiveCache, initial client.AlbumTrack, curTrack func() client.AlbumTrack, rowKey string, trackIdx int, accent func() style.Color) {
+	s := a.Store
+	rowState := func(watchNext bool) (t client.AlbumTrack, th client.SearchHit, albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit, queued, wait, lit bool) {
+		t = curTrack()
+		th = store.TrackHit(t)
+		albumArtist, albumMark, listed, m, nextLit = a.albumTrackLive(live, t, trackIdx, watchNext)
+		queued = albumMark == store.MarkActive && !listed && m.item == nil && m.mark == store.MarkNone
+		since, starting := s.Search.Starting[a.hitKey(th)]
+		wait = a.waited(starting, since)
+		lit = m.lit()
+		return
+	}
+
+	const (
+		stateModeEmpty uint8 = iota
+		stateModeWord
+		stateModeStarting
+		stateModeDownload
+	)
+	type mobileMeta struct {
+		bgKind     uint8
+		doneNum    bool
+		restricted bool
+		subCol     uint8
+		stateMode  uint8
+		stateDisp  trackStateDisp
+		running    bool
+	}
+	borderHidden := ui.NewMemo(func() bool {
+		_, _, _, _, _, _, nextLit, _, _, lit := rowState(true)
+		return lit || nextLit
+	})
+	metaMemo := ui.NewMemo(func() mobileMeta {
+		t, th, _, _, _, m, _, queued, wait, lit := rowState(false)
+		var bg uint8
+		if m.item != nil && itemWaitActive(m.item) != nil {
+			bg = 2
+		} else if lit {
+			bg = 1
+		}
+		var subCol uint8
+		if m.item != nil && itemWaitActive(m.item) != nil {
+			subCol = 1
+		} else if m.item != nil && m.item.Status == domain.ItemFailed {
+			subCol = 2
+		}
+		var mode uint8
+		var disp trackStateDisp
+		switch {
+		case m.item != nil:
+			mode = stateModeWord
+			if m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped {
+				if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
+					disp = trackStateDisp{ic: icWarn, text: alacStateLabel(dmg), col: adaptiveInk.Warn}
+					break
+				}
+				if fb := trackCodecFallback(&s.Search.Album, t.ID, m.item); fb.HasFallback() {
+					if fb.IsLossyDowngrade() {
+						disp = trackStateDisp{ic: icWarn, text: locales.TrackStateDowngraded(), col: adaptiveInk.Warn}
+					} else {
+						disp = trackStateDisp{ic: icCheck, text: locales.TrackStateFallback(), col: adaptiveInk.Muted}
+					}
+					break
+				}
+			}
+			disp = trackStateDisplay(m.item)
+		case m.mark == store.MarkDone:
+			mode = stateModeWord
+			if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, nil); dmg.HasDamage() {
+				disp = trackStateDisp{ic: icWarn, text: alacStateLabel(dmg), col: adaptiveInk.Warn}
+				break
+			}
+			if fb := trackCodecFallback(&s.Search.Album, t.ID, nil); fb.HasFallback() {
+				if fb.IsLossyDowngrade() {
+					disp = trackStateDisp{ic: icWarn, text: locales.TrackStateDowngraded(), col: adaptiveInk.Warn}
+				} else {
+					disp = trackStateDisp{ic: icCheck, text: locales.TrackStateFallback(), col: adaptiveInk.Muted}
+				}
+				break
+			}
+			disp = trackStateDisp{ic: icCheck, text: locales.TrackStateOnDisk(), col: adaptiveInk.OK}
+		case t.State == domain.AudioUnavailable:
+			mode = stateModeWord
+			if t.DurationMS <= 0 {
+				disp = trackStateDisp{ic: icLock, text: locales.TrackStateRightsRestricted(), col: adaptiveInk.Skip}
+			} else {
+				disp = trackStateDisp{ic: icMinus, text: locales.TrackStateNotOffered(), col: adaptiveInk.Skip}
+			}
+		case queued || m.mark == store.MarkActive && waiting(m.item):
+			mode = stateModeWord
+			disp = trackStateDisp{ic: icClock, text: locales.TrackStateWaiting(), col: adaptiveInk.Muted}
+		case m.mark == store.MarkActive:
+			mode = stateModeWord
+			disp = trackStateDisp{ic: icDown, text: locales.TileInQueue(), col: adaptiveInk.Accent}
+		case wait:
+			mode = stateModeStarting
+		case th.URL != "":
+			mode = stateModeDownload
+		}
+		return mobileMeta{
+			bgKind:     bg,
+			doneNum:    m.mark == store.MarkDone,
+			restricted: albumTrackRightsRestricted(t, m.item),
+			subCol:     subCol,
+			stateMode:  mode,
+			stateDisp:  disp,
+			running:    m.item != nil && itemRunning(m.item),
+		}
+	})
+	titleMemo := ui.NewMemo(func() string {
+		_ = a.sig.revAlbum.Get()
+		return curTrack().Name
+	})
+	subTextMemo := ui.NewMemo(func() string {
+		_ = a.sig.etaTick.Get()
+		t, _, albumArtist, _, _, m, _, _, _, lit := rowState(false)
+		switch it := m.item; {
+		case it != nil && itemWaitActive(it) != nil:
+			return a.trackSubText(it)
+		case it != nil && (lit || it.Status == domain.ItemFailed || it.Attempt > 1) && a.trackSubText(it) != "":
+			return a.trackSubText(it)
+		case it == nil && t.State == domain.AudioUnavailable && t.DurationMS <= 0:
+			sub := locales.TrackSubRightsRestricted()
+			if t.ArtistName != "" && t.ArtistName != albumArtist {
+				return t.ArtistName + " · " + sub
+			}
+			return sub
+		case t.ArtistName != "" && t.ArtistName != albumArtist:
+			return t.ArtistName
+		case it != nil:
+			return a.trackSubText(it)
+		default:
+			return ""
+		}
+	})
+	dur := a.songLength(initial.DurationMS)
+
+	canPlay := func() bool {
+		return a.Player != nil && a.Player.Enabled() && ampapi.IsCatalogID(initial.ID) && !metaMemo.Get().restricted
+	}
+	entry := albumEntry(a.Store.Search.Album.ID, trackIdx)
+	isCurrent := func() bool {
+		if a.Player == nil {
+			return false
+		}
+		cur := a.Player.Current()
+		return cur.ID == initial.ID && cur.Entry == entry
+	}
+
+	ui.Column().Key(rowKey).Style(
+		style.Width(style.Fill),
+		style.Padding(trackInset, 0, trackInset, 0),
+		style.BorderColor(func() style.Color {
+			if borderHidden.Get() {
+				return style.Transparent
+			}
+			return adaptiveInk.Line
+		}),
+		style.BorderWidth(0, 0, 1, 0),
+	).Children(func() {
+		ui.Row().Style(
+			style.Width(style.Fill),
+			style.Gap(6),
+			style.Padding(2, 0),
+			style.Align(style.Center),
+			style.Radius(radiusControl),
+			style.Background(func() style.Color {
+				switch metaMemo.Get().bgKind {
+				case 2:
+					return adaptiveInk.WarnSoft.Alpha(0.55)
+				case 1:
+					return adaptiveInk.AccentSoft.Alpha(0.45)
+				default:
+					return style.Transparent
+				}
+			}),
+		).Children(func() {
+			// Full-row tap target to play/toggle the track while keeping the
+			// track number crisp and unobstructed (U-12).
+			rowBtn := ui.ButtonBase().Key("play-row-"+rowKey).Label(titleMemo.Get).Style(
+				style.Grow(1), style.Shrink(1), style.MinWidth(0),
+				style.MinHeight(46), style.Padding(trackPadY-2, 4),
+				style.Gap(10), style.Align(style.Center), style.Justify(style.Start),
+				style.Radius(radiusControl),
+				style.Cursor(func() style.CursorShape {
+					if canPlay() {
+						return style.CursorPointer
+					}
+					return style.CursorDefault
+				}),
+				style.When(canPlay, style.Pressed(style.Background(adaptiveInk.TrackPressed))),
+			)
+			rowBtn.OnClick(func() {
+				if !canPlay() {
+					return
+				}
+				if isCurrent() {
+					a.Player.toggle()
+				} else {
+					a.playAlbum(trackIdx)
+				}
+			})
+			rowBtn.Children(func() {
+				mono(strconv.Itoa(initial.TrackNumber), 12).Style(
+					style.TextColor(func() style.Color {
+						if isCurrent() {
+							return adaptiveInk.Accent
+						}
+						if metaMemo.Get().doneNum {
+							return adaptiveInk.Muted
+						}
+						return adaptiveInk.Faint
+					}),
+					style.FontWeight(func() style.Weight {
+						if isCurrent() {
+							return 700
+						}
+						return 500
+					}),
+					style.Width(trackNumberMobile), style.NoShrink(true), style.TextAlign(style.Center),
+				)
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(trackNamesHeight), style.Gap(3), style.Justify(style.Center)).Children(func() {
+					ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+						ui.Text(titleMemo.Get).Style(
+							style.FontSize(13.5), style.FontWeight(600),
+							style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1),
+							style.TextColor(func() style.Color {
+								if isCurrent() {
+									return adaptiveInk.Accent
+								}
+								if metaMemo.Get().restricted {
+									return adaptiveInk.Muted
+								}
+								return adaptiveInk.Fg
+							}),
+						)
+						if initial.ContentRating == "explicit" {
+							explicitBadge()
+						}
+					})
+					ui.Show(func() bool { return subTextMemo.Get() != "" }, func() {
+						metaTextFn(subTextMemo.Get, 11).Style(
+							style.TextColor(func() style.Color {
+								switch metaMemo.Get().subCol {
+								case 1:
+									return adaptiveInk.Warn
+								case 2:
+									return adaptiveInk.Bad
+								default:
+									return adaptiveInk.Muted
+								}
+							}),
+							style.SingleLine(true), style.Ellipsis("…"),
+						)
+					})
+					ui.Show(func() bool { return metaMemo.Get().running }, func() {
+						mobileStageBar(func() *domain.JobItem {
+							_, _, _, _, _, m, _, _, _, _ := rowState(false)
+							return m.item
+						}, accent)
+					})
+				})
+				if dur != "" {
+					mono(dur, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+				}
+			})
+			ui.DynamicOn(func() uint8 { return metaMemo.Get().stateMode }, func(mode uint8) {
+				switch mode {
+				case stateModeWord:
+					ui.Box().Style(style.Width(24), style.Height(38), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).
+						Tooltip(func() string { return metaMemo.Get().stateDisp.text }).
+						Children(func() {
+							ui.Icon(func() *ui.SVG { return metaMemo.Get().stateDisp.ic }).Style(
+								style.FontSize(14),
+								style.TextColor(func() style.Color { return metaMemo.Get().stateDisp.col }),
+							)
+						})
+				case stateModeStarting:
+					ui.Box().Style(style.Width(38), style.Height(38), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Text("…").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(adaptiveInk.Muted))
+					})
+				case stateModeDownload:
+					a.trackDownload(store.TrackHit(ui.Untrack(curTrack)))
+				}
+			})
+		})
 	})
 }

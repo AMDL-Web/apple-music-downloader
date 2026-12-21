@@ -15,7 +15,7 @@ import (
 // a slow response after skipping cannot attach links to the wrong song.
 func (a *App) playerCredits(line s.Attr) {
 	p := a.Player
-	track := ui.NewSignal(p.Current())
+	track := ui.NewSignal(p.current.Peek())
 	ui.Watch(p.Current, func(t, _ listening.Track) {
 		track.Set(t)
 		resolve := p.SongCredits

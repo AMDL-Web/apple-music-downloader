@@ -23,11 +23,9 @@ import (
 // The result grids, in DIPs.
 const (
 	// tileGap is the room between tiles, and tileMin the narrowest tile
-	// before a row holds one fewer; a group that tileSnug more fits on one
-	// row takes its tiles down to that width, so no tile sits alone below.
-	tileGap  = 16
-	tileMin  = 160
-	tileSnug = 120
+	// before a row holds one fewer.
+	tileGap = 16
+	tileMin = 160
 	// songMin is the narrowest song card before a row holds one fewer.
 	songMin = 300
 	// songHeight is a song card's height around its padTile-inset cover.
@@ -38,32 +36,29 @@ const (
 	videoCaptionHeight = 40
 )
 
-// A video always keeps its landscape column, even on a short final page.
+// A video always keeps its landscape column.
 // Grid bands, paging, placeholders and arrow keys must all use this count.
-func groupColumns(group string, width float32, whole int) int {
+func groupColumns(group string, width float32) int {
 	switch group {
 	case "music-videos":
 		return max(1, int((width+tileGap)/(videoTileMin+tileGap)))
 	case "songs":
 		return songColumns(width)
 	default:
-		return tileGridColumns(width, whole)
+		return tileColumns(width)
 	}
 }
 
-// tileColumns is how many tiles a row width wide holds, at least three.
+// tileColumns is how many tiles a row width wide holds (at least two on
+// narrow phone screens under 520 DIP, three otherwise).
 func tileColumns(width float32) int { return tileFit(width, tileMin) }
 
-func tileFit(width, min float32) int { return max(3, int((width+tileGap)/(min+tileGap))) }
-
-// tileGridColumns is how many tiles a row of tileGrid holds at width; count > 0
-// is a whole group's length, which may fit snug on a single row.
-func tileGridColumns(width float32, count int) int {
-	n := tileColumns(width)
-	if count > n && count <= tileFit(width, tileSnug) {
-		n = count
+func tileFit(width, min float32) int {
+	minCols := 3
+	if width < 520 {
+		minCols = 2
 	}
-	return n
+	return max(minCols, int((width+tileGap)/(min+tileGap)))
 }
 
 // gridCellWidth returns the largest float32 width for cols cells separated by
@@ -89,10 +84,9 @@ func gridCellWidth(width, gap float32, cols int) float32 {
 	return w
 }
 
-// tileSize is the width of count tiles' tile when a row of them fills
-// width; count 0 is a row of any number.
-func tileSize(width float32, count int) float32 {
-	return gridCellWidth(width, tileGap, tileGridColumns(width, count))
+// tileSize is the width of one tile in a row filling width at tileColumns(width).
+func tileSize(width float32) float32 {
+	return gridCellWidth(width, tileGap, tileColumns(width))
 }
 
 // songGap is the room between song cards.
@@ -161,27 +155,23 @@ func sliceHits(all []client.SearchHit, start, end int) []client.SearchHit {
 	return all[start:end]
 }
 
-// tileGrid lays hits out as tiles of their covers, rows filling width.
-// Only hits that are whole, all there are, take tiles down to fit one row
-// (tileSize): a first page that would fit one row grows to the columns'
-// size when the next arrives, as its tiles move to their places.
+// tileGrid lays hits out as tiles of their covers, rows filling width at
+// tileColumns(width) across Overview, single-group tabs, and artist pages.
 //
 // Search grids split into three vertically stacked bands inside the same gap:
-//   - head-row: the shared Overview row (or snug single row) that glides with
-//     switchGlide on Overview <-> subtab switches.
+//   - head-row: the shared Overview row that glides with switchGlide on
+//     Overview <-> subtab switches.
 //   - near-extra: the next tileNearExtraRows viewport-visible rows wrapped in
 //     one container so returning to Overview blurs them out as 1 GPU layer
 //     instead of 15-30+ per-card blur layers.
 //   - far-extra: off-screen rows below the fold, unmounting at 0 ms.
-func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() bool, skelCount func() int, width func() float32, inArtistLayer bool, stageExiting *ui.Signal[bool]) {
+func (a *App) tileGrid(key string, hits func() []client.SearchHit, skelCount func() int, width func() float32, inArtistLayer bool, stageExiting *ui.Signal[bool]) {
 	sizeFn := func() float32 {
-		xs := hits()
-		count := 0
-		if whole() {
-			count = len(xs)
-		}
 		w := width()
-		return gridCellWidth(w, tileGap, groupColumns(key, w, count))
+		if key == "music-videos" {
+			return gridCellWidth(w, tileGap, groupColumns(key, w))
+		}
+		return tileSize(w)
 	}
 	round := key == "artists"
 	skelN := func() int {
@@ -195,12 +185,11 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 		if inArtistLayer {
 			return len(xs)
 		}
-		w := width()
-		count := 0
-		if whole() {
-			count = len(xs)
+		cols := groupColumns(key, width())
+		if key != "music-videos" && cols == 2 {
+			return min(len(xs), 4)
 		}
-		return min(len(xs), groupColumns(key, w, count))
+		return min(len(xs), cols)
 	}
 	nearEnd := func() int {
 		xs := hits()
@@ -208,7 +197,7 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 			return len(xs)
 		}
 		hc := headCount()
-		return min(len(xs), hc+tileNearExtraRows*groupColumns(key, width(), 0))
+		return min(len(xs), hc+tileNearExtraRows*groupColumns(key, width()))
 	}
 
 	renderRow := func(rowKey string, rowHits func() []client.SearchHit, extraAttr mygostyle.Attr, withCardMotion bool) {
@@ -230,7 +219,7 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 				return key + ":" + it.key + "\x00" + it.url
 			}, func(it keyedHitKey) {
 				if ih, ok := ui.Untrack(rowIdx.Get).byKey[it.key]; ok {
-					h, idx := ih.hit, ih.idx
+					h := ih.hit
 					liveHit := func() client.SearchHit {
 						if cur, ok := rowIdx.Get().byKey[it.key]; ok {
 							return cur.hit
@@ -241,13 +230,7 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 						a.videoSearchTile(h, liveHit, key+":"+it.key, sizeFn, withCardMotion)
 						return
 					}
-					var enterX float32
-					if withCardMotion && !inArtistLayer && a.overviewGlide.snugGroup == key && a.overviewGlide.snugFromCols > 0 && idx >= a.overviewGlide.snugFromCols {
-						if xs := ui.Untrack(rowHits); ui.Untrack(whole) && len(xs) == tileGridColumns(ui.Untrack(width), len(xs)) {
-							enterX = float32(idx) * (a.overviewGlide.snugOldSize - a.overviewGlide.snugNewSize)
-						}
-					}
-					a.hitTile(h, liveHit, key+":"+it.key, sizeFn, inArtistLayer, enterX, withCardMotion)
+					a.hitTile(h, liveHit, key+":"+it.key, sizeFn, inArtistLayer, withCardMotion)
 				}
 			})
 		})
@@ -417,7 +400,7 @@ func (a *App) videoSearchTile(h client.SearchHit, live func() client.SearchHit, 
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(size()) }), mygostyle.Gap(videoCaptionGap),
 	)
 	if motion {
-		card.Style(a.hitMotion(0))
+		card.Style(a.hitMotion())
 	}
 	card.Children(func() {
 		selected := func() bool { return a.sig.searchSelIdx.Is(hk) && !a.sig.artistActive.Get() }
@@ -529,7 +512,7 @@ func (a *App) openVideoJob(id, job string, mark *domain.ResourceMark) {
 // and a playlist's downloads it, or opens the download a mark names; both
 // carry the best quality and one control, which downloads it or says it is
 // in the queue or the library (tileControl). An artist's opens its albums.
-func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key string, size func() float32, inArtistLayer bool, enterX float32, withCardMotion bool) {
+func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key string, size func() float32, inArtistLayer bool, withCardMotion bool) {
 	hk, from := a.hitKey(h), a.hitFrom(h)
 	round := h.Type == "artist"
 	c := ui.Current()
@@ -548,7 +531,7 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 	}
 	if withCardMotion {
 		if !inArtistLayer {
-			tileAttrs = append(tileAttrs, a.hitMotion(enterX))
+			tileAttrs = append(tileAttrs, a.hitMotion())
 		} else {
 			tileAttrs = append(tileAttrs, a.artistHitMotion())
 		}
@@ -643,6 +626,9 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 				hint := qualityHint(hints).Style(
 					mygostyle.Position(mygostyle.Absolute),
 					mygostyle.Left(8), mygostyle.Bottom(8),
+					mygostyle.MaxWidth(func() mygostyle.Length {
+						return mygostyle.Px(max(0, size()-tileControlSize-24))
+					}),
 				).PassThrough(true)
 				a.inScreen(ScreenHome, func() {
 					a.flySourceBadge(hint, from, partHint, func() ui.Element { return qualityHint(hints) })
@@ -709,7 +695,7 @@ func qualityHint(s string) ui.Element {
 
 // hintText is what a quality hint says, in ink.
 func hintText(s string, ink mygostyle.Color) ui.Element {
-	return ui.Text(s).Style(mygostyle.FontSize(11), mygostyle.FontWeight(650), mygostyle.TextColor(ink), mygostyle.SingleLine(true))
+	return ui.Text(s).Style(mygostyle.FontSize(11), mygostyle.FontWeight(650), mygostyle.TextColor(ink), mygostyle.SingleLine(true), mygostyle.Ellipsis("…"), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 }
 
 // tileControlSize is the round control in an album tile's corner.
@@ -739,6 +725,9 @@ func (a *App) tileControlReactive(h client.SearchHit, liveHit func() client.Sear
 		_, starting := s.Search.Starting[hk]
 		if mark != store.MarkNone || shown() || starting {
 			return 1
+		}
+		if a.isTouch() {
+			return 0.85
 		}
 		return 0
 	}, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
@@ -1211,7 +1200,7 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
 	}
 	if withCardMotion && !inArtistLayer {
-		cardAttrs = append(cardAttrs, a.hitMotion(0))
+		cardAttrs = append(cardAttrs, a.hitMotion())
 	}
 	card := ui.Row().Key(key).Style(cardAttrs...).Group()
 	focusRingWhen(card, radiusTile, func() bool {
@@ -1289,7 +1278,12 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 		}
 
 		act := ui.ButtonBase().Key("action").Style(
-			mygostyle.Width(32), mygostyle.Height(32),
+			mygostyle.Dynamic(func() mygostyle.Attr {
+				if a.isPhone() {
+					return mygostyle.Of(mygostyle.Width(38), mygostyle.Height(38))
+				}
+				return mygostyle.Of(mygostyle.Width(32), mygostyle.Height(32))
+			}),
 			mygostyle.Radius(radiusFull), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
 			mygostyle.NoShrink(true), mygostyle.Cursor(mygostyle.CursorPointer),
 			mygostyle.Background(func() mygostyle.Color {
@@ -1557,13 +1551,13 @@ func skeletonMoreRows(g string) int {
 func skeletonMoreHeight(g string, width float32) float32 {
 	rows := float32(skeletonMoreRows(g))
 	if g == "music-videos" {
-		w := gridCellWidth(width, tileGap, groupColumns(g, width, 0))
+		w := gridCellWidth(width, tileGap, groupColumns(g, width))
 		return rows*(w*9/16+videoCaptionGap+videoCaptionHeight) + (rows-1)*24
 	}
 	if isSongRowGroup(g) {
 		return rows*songHeight + (rows-1)*songGap
 	}
-	sz := tileSize(width, 0)
+	sz := tileSize(width)
 	return rows*(sz+10+tileTextBlockH) + (rows-1)*24 + 10
 }
 
@@ -1624,9 +1618,9 @@ func (a *App) skeletonSongCard(slot int, cwFn func() float32) {
 	}
 	ui.Row().Key(slot).Style(cardAttrs...).Children(func() {
 		skeleton(songHeight-2*padTile, songHeight-2*padTile).Style(mygostyle.Radius(radiusControl))
-		ui.Column().Style(mygostyle.Grow(1), mygostyle.Gap(8)).Children(func() {
-			skeleton(float32(110+(slot*37)%60), 10)
-			skeleton(float32(150+(slot*53)%70), 8)
+		ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.Gap(8)).Children(func() {
+			skeleton(float32(110+(slot*37)%60), 10).Style(mygostyle.MaxWidth(mygostyle.Percent(100)))
+			skeleton(float32(150+(slot*53)%70), 8).Style(mygostyle.MaxWidth(mygostyle.Percent(100)))
 		})
 	})
 }

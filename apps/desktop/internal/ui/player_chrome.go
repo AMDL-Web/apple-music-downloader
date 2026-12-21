@@ -24,7 +24,10 @@ var deckGlassPopoverFrame = s.Of(
 func (a *App) deckStreamPopover(trigger ui.Element, open *ui.Signal[bool], key string, placement ui.Placement, content func(), cardExtra ...s.Attr) {
 	ui.PopoverBase(trigger, open, func(panel ui.Element) {
 		panel.Style(a.fadeMotion(fadeEnter))
-		card := ui.Column().Key(key).Style(deckGlassPopoverFrame, a.fadeMotion(fadeExit))
+		card := ui.Column().Key(key).Style(
+			s.MaxWidth(func() s.Length { return s.Px(max(120, ui.Current().Size().Get().Width-24)) }),
+			deckGlassPopoverFrame, a.fadeMotion(fadeExit),
+		)
 		if len(cardExtra) > 0 {
 			card.Style(cardExtra...)
 		}
@@ -47,7 +50,14 @@ type deckStreamRowSpec struct {
 // inside a Liquid Glass stream menu popover.
 func (a *App) deckStreamRow(opt deckStreamRowSpec) {
 	btn := ui.ButtonBase().Key(opt.key).Label(opt.title).OnClick(opt.onClick).Style(
-		s.Width(s.Fill), s.Height(31), s.Padding(0, 10), s.Gap(8), s.Radius(10),
+		s.Width(s.Fill),
+		s.Height(func() s.Length {
+			if a.isTouch() {
+				return s.Px(40)
+			}
+			return s.Px(31)
+		}),
+		s.Padding(0, 10), s.Gap(8), s.Radius(10),
 		s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(deckWash)), s.Focused(s.Background(deckWash)),
 	)
@@ -81,7 +91,14 @@ func deckStreamDivider() {
 func (a *App) deckStreamMoreButton(key string, hiddenCount int, loading bool, onClick func()) {
 	deckStreamDivider()
 	moreBtn := ui.ButtonBase().Key(key).Label(locales.PlayerMoreCodecs()).OnClick(onClick).Style(
-		s.Width(s.Fill), s.Height(30), s.Padding(0, 10), s.Gap(6), s.Radius(10),
+		s.Width(s.Fill),
+		s.Height(func() s.Length {
+			if a.isTouch() {
+				return s.Px(40)
+			}
+			return s.Px(30)
+		}),
+		s.Padding(0, 10), s.Gap(6), s.Radius(10),
 		s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(deckWash)), s.Focused(s.Background(deckWash)),
 	)

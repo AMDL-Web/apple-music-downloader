@@ -49,17 +49,33 @@ func (a *App) appleSyncBar(compact func() bool) {
 		}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), a.fadePresence())
 	})
 	a.appleDownloadAllButton()
-	ui.DynamicOn(func() bool {
+	ui.DynamicOn(func() struct {
+		syncing bool
+		phone   bool
+	} {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revLibraryUI.Get()
-		return s.Library.AppleSyncing()
-	}, func(syncing bool) {
+		return struct {
+			syncing bool
+			phone   bool
+		}{syncing: s.Library.AppleSyncing(), phone: a.isPhone()}
+	}, func(st struct {
+		syncing bool
+		phone   bool
+	}) {
 		text := locales.LibrarySyncNow()
-		if syncing {
+		if st.syncing {
 			text = locales.LibrarySyncing()
 		}
-		buttonRooms(buttonPlain, text, icSync, syncing, locales.LibrarySyncNow(), locales.LibrarySyncing()).Label(locales.LibrarySyncNowLabel()).OnClick(func() {
-			if !syncing {
+		var btn ui.Element
+		if st.phone {
+			btn = buttonOff(buttonPlain, "", icSync, st.syncing).Label(locales.LibrarySyncNowLabel()).Tooltip(text).
+				Style(style.Width(38), style.Height(38), style.Padding(0))
+		} else {
+			btn = buttonRooms(buttonPlain, text, icSync, st.syncing, locales.LibrarySyncNow(), locales.LibrarySyncing()).Label(locales.LibrarySyncNowLabel())
+		}
+		btn.OnClick(func() {
+			if !st.syncing {
 				s.SyncApple()
 				a.Sync()
 			}
@@ -67,8 +83,15 @@ func (a *App) appleSyncBar(compact func() bool) {
 	})
 }
 
-// libraryPadX is the room either side of the Library's lists.
+// libraryPadX is the room either side of the Library's lists on desktop.
 const libraryPadX = 18
+
+func (a *App) libraryGutterX() float32 {
+	if a.isPhone() {
+		return 16
+	}
+	return libraryPadX
+}
 
 // beginAppleStageSwitch records the clicked capsule direction for apple-stage's
 // shared blur-out / crisp-slide-in stage transition and opens a bounded motion
@@ -146,7 +169,7 @@ func (a *App) appleGridStageWith(stage func() appleStageKey, filter func() strin
 		n := 1 + int(height/appleSongRowHeight)
 		if next.kind != "songs" {
 			w := width - 2*libraryPadX
-			size = tileSize(w, 0)
+			size = tileSize(w)
 			cols = min(maxAppleGridCols, tileColumns(w))
 			n = (1 + int(height/(size+appleGridRowChrome))) * cols
 		}
@@ -460,30 +483,45 @@ func (a *App) appleList() {
 		}
 	}
 
-	ui.Row().Style(style.Padding(0, libraryPadX, 10, libraryPadX), style.Gap(8), style.Align(style.Center)).Children(func() {
-		segmented("apple", f.appleSig, []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists(), locales.FieldGroupMusicVideos()}, nil)
-		ui.Show(func() bool {
-			_ = a.sig.revLibrary.Get()
-			_ = a.sig.revLibraryUI.Get()
-			return len(l.Apple.Items) > 0
-		}, func() {
-			metaTextFn(func() string {
-				rev := a.sig.revLibrary.Get()
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		appleTabs := []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists(), locales.FieldGroupMusicVideos()}
+		if phone {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(0, 16, 10, 16)).Children(func() {
+				scrollXStrip("library-tabs-scroll", func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						segmented("apple", f.appleSig, appleTabs, nil)
+						a.appleAccounts()
+					})
+				}).Style(style.Width(style.Fill))
+				a.appleFilterField()
+			})
+			return
+		}
+		ui.Row().Style(style.Padding(0, libraryPadX, 10, libraryPadX), style.Gap(8), style.Align(style.Center)).Children(func() {
+			segmented("apple", f.appleSig, appleTabs, nil)
+			ui.Show(func() bool {
+				_ = a.sig.revLibrary.Get()
 				_ = a.sig.revLibraryUI.Get()
-				total := max(l.Apple.Total, len(l.Apple.Items))
-				if l.AppleLoadingMore && len(l.Apple.Items) < total {
-					return locales.LibraryLoadingMore(len(l.Apple.Items), total)
-				}
-				count := appleKindCount(l.AppleKind, total)
-				if q := curFilter(); strings.TrimSpace(q) != "" {
-					count = locales.LibraryCountFiltered(len(filterCache.filter(rev, l.Apple.Items, q)), count)
-				}
-				return count
-			}, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.FontFeatures("tnum"))
+				return len(l.Apple.Items) > 0
+			}, func() {
+				metaTextFn(func() string {
+					rev := a.sig.revLibrary.Get()
+					_ = a.sig.revLibraryUI.Get()
+					total := max(l.Apple.Total, len(l.Apple.Items))
+					if l.AppleLoadingMore && len(l.Apple.Items) < total {
+						return locales.LibraryLoadingMore(len(l.Apple.Items), total)
+					}
+					count := appleKindCount(l.AppleKind, total)
+					if q := curFilter(); strings.TrimSpace(q) != "" {
+						count = locales.LibraryCountFiltered(len(filterCache.filter(rev, l.Apple.Items, q)), count)
+					}
+					return count
+				}, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.FontFeatures("tnum"))
+			})
+			ui.Spacer()
+			a.appleFilterField()
+			a.appleAccounts()
 		})
-		ui.Spacer()
-		a.appleFilterField()
-		a.appleAccounts()
 	})
 
 	// Compact sync progress strip while items are already visible and syncing
@@ -730,24 +768,50 @@ func (a *App) appleSyncProgressBanner() {
 		return lastSnap
 	}
 	syncWrap := ui.Box().Key("apple-sync-banner-wrap").Style(
-		style.Padding(0, libraryPadX, 10, libraryPadX),
+		style.Dynamic(func() style.Attr {
+			padX := a.libraryGutterX()
+			return style.Padding(0, padX, 10, padX)
+		}),
 		a.revealMotion(),
 	)
 	a.glassSurface(syncWrap)
 	syncWrap.Children(func() {
-		ui.Row().Key("apple-sync-banner").Style(
-			style.Padding(8, 12), style.Gap(10), style.Align(style.Center),
-			style.Radius(radiusControl), style.Background(adaptiveInk.Raise),
-			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-		).Children(func() {
-			ui.Icon(icSync).Style(style.FontSize(13), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
-			ui.Text(locales.LibrarySyncingBanner()).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.NoShrink(true))
-			ui.Text(func() string { return snap().detail }).Style(
-				style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.FontFeatures("tnum"),
-				style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0),
-			)
-			ui.Box().Style(style.Width(136), style.NoShrink(true)).Children(func() {
-				appleProgressBar(func() float32 { return snap().fraction }, 4)
+		ui.DynamicOn(a.isPhone, func(phone bool) {
+			if phone {
+				ui.Column().Key("apple-sync-banner").Style(
+					style.Width(style.Fill),
+					style.Padding(8, 12), style.Gap(6),
+					style.Radius(radiusControl), style.Background(adaptiveInk.Raise),
+					style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
+				).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Icon(icSync).Style(style.FontSize(13), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
+						ui.Text(locales.LibrarySyncingBanner()).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.NoShrink(true))
+						ui.Text(func() string { return snap().detail }).Style(
+							style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.FontFeatures("tnum"),
+							style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0),
+						)
+					})
+					ui.Box().Style(style.Width(style.Fill)).Children(func() {
+						appleProgressBar(func() float32 { return snap().fraction }, 4)
+					})
+				})
+				return
+			}
+			ui.Row().Key("apple-sync-banner").Style(
+				style.Padding(8, 12), style.Gap(10), style.Align(style.Center),
+				style.Radius(radiusControl), style.Background(adaptiveInk.Raise),
+				style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
+			).Children(func() {
+				ui.Icon(icSync).Style(style.FontSize(13), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
+				ui.Text(locales.LibrarySyncingBanner()).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.NoShrink(true))
+				ui.Text(func() string { return snap().detail }).Style(
+					style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.FontFeatures("tnum"),
+					style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0),
+				)
+				ui.Box().Style(style.Width(136), style.NoShrink(true)).Children(func() {
+					appleProgressBar(func() float32 { return snap().fraction }, 4)
+				})
 			})
 		})
 	})
@@ -760,42 +824,48 @@ func (a *App) appleReadingSkeleton(kind string) {
 		_ = a.sig.revLibraryUI.Get()
 		return a.waited(true, l.AppleReadSince)
 	}, func() {
-		if kind == "songs" {
-			ui.Column().Key("apple-skeleton-songs").Style(style.Padding(0, libraryPadX)).Children(func() {
-				for i := range 8 {
-					ui.Row().Key(i).Style(
-						style.Padding(8, 0), style.Gap(12), style.Align(style.Center),
-						style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0),
-					).Children(func() {
-						skeleton(40, 40)
-						ui.Column().Style(style.Grow(1), style.Gap(6)).Children(func() {
-							skeleton(float32(140+(i*47)%140), 12)
-							skeleton(float32(90+(i*31)%100), 10)
-						})
-					})
-				}
-			})
-			return
-		}
-		width := a.pageWidth() - 2*libraryPadX
-		cols, size := tileColumns(width), tileSize(width, 0)
-		if cols <= 0 {
-			cols = 1
-		}
-		ui.Column().Key("apple-skeleton-grid").Style(style.Padding(0, libraryPadX), style.Gap(appleGridGapY)).Children(func() {
-			for r := range 2 {
-				ui.Row().Key(r).Style(style.Gap(tileGap)).Children(func() {
-					for c := range cols {
-						ui.Column().Key(c).Style(style.Width(size), style.Gap(10)).Children(func() {
-							skeleton(size, size).Style(style.Radius(radiusCover))
-							ui.Column().Style(style.Gap(5)).Children(func() {
-								skeleton(size*0.78, 12)
-								skeleton(size*0.52, 10)
+		ui.DynamicOn(a.isPhone, func(phone bool) {
+			padX := float32(libraryPadX)
+			if phone {
+				padX = 16
+			}
+			if kind == "songs" {
+				ui.Column().Key("apple-skeleton-songs").Style(style.Padding(0, padX)).Children(func() {
+					for i := range 8 {
+						ui.Row().Key(i).Style(
+							style.Padding(8, 0), style.Gap(12), style.Align(style.Center),
+							style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0),
+						).Children(func() {
+							skeleton(40, 40)
+							ui.Column().Style(style.Grow(1), style.Gap(6)).Children(func() {
+								skeleton(float32(140+(i*47)%140), 12)
+								skeleton(float32(90+(i*31)%100), 10)
 							})
 						})
 					}
 				})
+				return
 			}
+			width := ui.Untrack(a.pageWidth) - 2*padX
+			cols, size := tileColumns(width), tileSize(width)
+			if cols <= 0 {
+				cols = 1
+			}
+			ui.Column().Key("apple-skeleton-grid").Style(style.Padding(0, padX), style.Gap(appleGridGapY)).Children(func() {
+				for r := range 2 {
+					ui.Row().Key(r).Style(style.Gap(tileGap)).Children(func() {
+						for c := range cols {
+							ui.Column().Key(c).Style(style.Width(size), style.Gap(10)).Children(func() {
+								skeleton(size, size).Style(style.Radius(radiusCover))
+								ui.Column().Style(style.Gap(5)).Children(func() {
+									skeleton(size*0.78, 12)
+									skeleton(size*0.52, 10)
+								})
+							})
+						}
+					})
+				}
+			})
 		})
 	})
 }
@@ -960,7 +1030,15 @@ func (a *App) appleFilterField() {
 		}
 	}
 	focused := false
-	wrap := ui.Box().Key("apple-filter-wrap").Style(style.Width(210), style.Height(30), style.Radius(radiusControl))
+	wrap := ui.Box().Key("apple-filter-wrap").Style(
+		style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Width(style.Fill)
+			}
+			return style.Width(210)
+		}),
+		style.Height(30), style.Radius(radiusControl),
+	)
 	wrap.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if focused {
 			p.FocusRing(r, radiusControl)
@@ -1050,14 +1128,25 @@ func (a *App) appleSongsFor(acct string, curFilter func() string, filterCache *a
 		rev := a.sig.revLibrary.Get()
 		_ = a.sig.revLibraryUI.Get()
 		items := filterCache.filter(rev, a.Store.Library.Apple.Items, curFilter())
-		ids := make([]string, len(items))
+		extra := 0
+		if a.isPhone() {
+			extra = 1
+		}
+		ids := make([]string, len(items)+extra)
 		for i, it := range items {
 			ids[i] = it.ID
+		}
+		if extra > 0 {
+			ids[len(items)] = "\x00bottom-pad"
 		}
 		return ids
 	}, slices.Equal)
 	ui.Box().Key("apple-area-"+key).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 		list := ui.List(ids, func(id string) string { return id }, func(id string, _ ui.ListRow) {
+			if id == "\x00bottom-pad" {
+				ui.Box().Key("bottom-pad").Style(style.Height(func() style.Length { return style.Px(a.pageBottomInset() + 16) }))
+				return
+			}
 			if read := a.appleItemReader(id); read != nil {
 				a.appleRow(read)
 			}
@@ -1105,11 +1194,11 @@ func appleGridEstimatedRowHeightFor(kind string, listWidth float32) float32 {
 		return tileMin + appleGridRowChrome
 	}
 	if kind == "music-videos" {
-		cols := groupColumns("music-videos", w, 0)
+		cols := groupColumns("music-videos", w)
 		sz := gridCellWidth(w, tileGap, cols)
 		return sz*9/16 + appleGridRowChrome
 	}
-	return tileSize(w, 0) + appleGridRowChrome
+	return tileSize(w) + appleGridRowChrome
 }
 
 const maxAppleGridCols = 16
@@ -1129,10 +1218,10 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCac
 	wide := kind == "music-videos"
 
 	colsMemo := ui.NewMemo(func() int {
-		w := a.pageWidth() - 2*libraryPadX
+		w := a.pageWidth() - 2*a.libraryGutterX()
 		cols := tileColumns(w)
 		if wide {
-			cols = groupColumns("music-videos", w, 0)
+			cols = groupColumns("music-videos", w)
 		}
 		if cols <= 0 {
 			return 1
@@ -1143,11 +1232,11 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCac
 		return cols
 	})
 	tileSz := ui.NewMemo(func() float32 {
-		w := a.pageWidth() - 2*libraryPadX
+		w := a.pageWidth() - 2*a.libraryGutterX()
 		if wide {
 			return gridCellWidth(w, tileGap, colsMemo.Get())
 		}
-		return tileSize(w, 0)
+		return tileSize(w)
 	})
 
 	rows := ui.NewMemoFunc(func() []appleGridRow {
@@ -1156,7 +1245,11 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCac
 		items := filterCache.filter(rev, a.Store.Library.Apple.Items, curFilter())
 		cols := colsMemo.Get()
 		nRows := (len(items) + cols - 1) / cols
-		rows := make([]appleGridRow, 0, nRows)
+		extra := 0
+		if a.isPhone() {
+			extra = 1
+		}
+		rows := make([]appleGridRow, 0, nRows+extra)
 		for r := range nRows {
 			slice := items[r*cols : min(len(items), (r+1)*cols)]
 			var row appleGridRow
@@ -1173,12 +1266,22 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCac
 			row.key = sb.String()
 			rows = append(rows, row)
 		}
+		if extra > 0 {
+			rows = append(rows, appleGridRow{key: "\x00bottom-pad", count: -1})
+		}
 		return rows
 	}, slices.Equal)
 
 	ui.Box().Key("apple-area-"+key).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 		list := ui.List(rows, func(r appleGridRow) string { return r.key }, func(r appleGridRow, _ ui.ListRow) {
-			ui.Row().Style(style.Padding(0, libraryPadX, appleGridGapY, libraryPadX), style.Gap(tileGap), style.Align(style.Start)).Children(func() {
+			if r.count < 0 {
+				ui.Box().Key("bottom-pad").Style(style.Height(func() style.Length { return style.Px(a.pageBottomInset() + 16) }))
+				return
+			}
+			ui.Row().Style(style.Dynamic(func() style.Attr {
+				padX := a.libraryGutterX()
+				return style.Padding(0, padX, appleGridGapY, padX)
+			}), style.Gap(tileGap), style.Align(style.Start)).Children(func() {
 				for _, id := range r.ids[:r.count] {
 					if read := a.appleItemReader(id); read != nil {
 						a.appleTile(kind, read, tileSz.Get)
@@ -1489,7 +1592,7 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 						return cur
 					}
 					return h
-				}, hover)
+				}, func() bool { return hover() || a.isTouch() })
 			}
 			return
 		case "kept":
@@ -1556,9 +1659,12 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 				if hover() {
 					return 1
 				}
+				if a.isTouch() {
+					return 0.88
+				}
 				return 0
 			}, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
-			b.Style(ui.LiveOpacity(shownOp)).Hidden(func() bool { return shownOp.Get() < 0.01 })
+			b.Style(ui.LiveOpacity(shownOp)).Hidden(func() bool { return !a.isTouch() && shownOp.Get() < 0.01 })
 		} else {
 			b.Style(ui.LiveOpacity(float32(1)))
 		}
@@ -1656,10 +1762,7 @@ func appleSongSubtitle(cur domain.AppleLibraryItem) string {
 func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 	it := ui.Untrack(curItem)
 	subFn := func() string { return appleSongSubtitle(curItem()) }
-	ui.Row().Key(it.ID).Group().Style(
-		style.Padding(8, libraryPadX), style.Gap(12), style.Align(style.Center),
-		style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0),
-	).Children(func() {
+	renderArtwork := func(showOverlay bool) {
 		ui.Box().Style(style.Width(40), style.Height(40), style.NoShrink(true)).Children(func() {
 			widgets.Cover{
 				HoldArt:     a.holdArt,
@@ -1677,12 +1780,72 @@ func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 					ui.Icon(icNote).Style(style.FontSize(14), style.TextColor(adaptiveInk.Faint))
 				})
 			})
-			a.appleSongPlay(curItem)
+			if showOverlay {
+				a.appleSongPlay(curItem)
+			}
 		})
+	}
+	renderMeta := func() {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string { return curItem().Name }).Style(appleSongTitle)
 			ui.Show(func() bool { return subFn() != "" }, func() {
 				ui.Text(subFn).Style(appleTileSubtitle, style.TextColor(adaptiveInk.Muted))
+			})
+		})
+	}
+	ui.Row().Key(it.ID).Group().Style(
+		style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Padding(4, a.libraryGutterX())
+			}
+			return style.Padding(8, a.libraryGutterX())
+		}),
+		style.Gap(10), style.Align(style.Center),
+		style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0),
+	).Children(func() {
+		ui.DynamicOn(a.isPhone, func(phone bool) {
+			if phone {
+				// On phone, tapping anywhere on the cover + title area plays
+				// the song directly instead of stamping a permanent dark play
+				// overlay across the small 40x40 artwork.
+				songHit := func() client.SearchHit {
+					cur := curItem()
+					return client.SearchHit{
+						Type: "song", ID: cur.CatalogID, Name: cur.Name, URL: cur.URL, Resource: cur.Resource,
+						ArtistName: cur.ArtistName, AlbumName: cur.AlbumName, ArtworkURL: cur.ArtworkURL, DurationMS: cur.DurationMS,
+					}
+				}
+				playable := func() bool {
+					return a.Player != nil && a.canPlaySong(songHit())
+				}
+				btn := ui.ButtonBase().Key("apple-song-play-"+it.ID).Label(func() string { return curItem().Name }).Style(
+					style.Grow(1), style.Shrink(1), style.MinWidth(0),
+					style.MinHeight(48), style.Padding(4, 4), style.Gap(12),
+					style.Align(style.Center), style.Justify(style.Start),
+					style.Radius(radiusControl),
+					style.Cursor(func() style.CursorShape {
+						if playable() {
+							return style.CursorPointer
+						}
+						return style.CursorDefault
+					}),
+					style.When(playable, style.Pressed(style.Background(adaptiveInk.TrackPressed))),
+				)
+				btn.OnClick(func() {
+					h := songHit()
+					if a.Player != nil && a.canPlaySong(h) {
+						a.playSong(h, a.appleLibraryAccount())
+					}
+				})
+				btn.Children(func() {
+					renderArtwork(false)
+					renderMeta()
+				})
+				return
+			}
+			ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(12), style.Align(style.Center)).Children(func() {
+				renderArtwork(true)
+				renderMeta()
 			})
 		})
 		type appleAddKey struct {
@@ -1750,10 +1913,16 @@ func (a *App) appleAdd(it domain.AppleLibraryItem) {
 		case st == domain.SubmitAlreadyDownloaded:
 			pill(pillOK, icCheck, locales.LibraryInLibraryBadge())
 		default:
-			button(buttonPlain, locales.ActionAdd(), icPlus).Label(locales.TileAddItem(it.Name)).OnClick(func() {
+			btn := button(buttonPlain, locales.ActionAdd(), icPlus).Label(locales.TileAddItem(it.Name)).OnClick(func() {
 				s.AddApple(it.URL, it.Name)
 				a.Sync()
 			})
+			btn.Style(style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Height(36)
+				}
+				return style.Attr{}
+			}))
 		}
 	})
 }

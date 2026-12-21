@@ -383,6 +383,132 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 	})
 }
 
+// mobileHeroCover is the centered artwork size on phone Album Detail.
+const mobileHeroCover = 208
+
+// collectionHeroMobile renders the Apple Music-style centered album header
+// used on narrow phone screens (< 640 DIP): artwork, title/artist, a single
+// calm centered metadata line, quality badges, centered thumb-zone primary
+// CTAs, and an optional live job progress bar.
+func (a *App) collectionHeroMobile(hcLive *heroColorsLive, spec func() heroSpec, cover func(size float32) ui.Element, metaLine func(), actions func(), progressBar func()) {
+	labelCol := func() style.Color { return hcLive.label.Get() }
+	titleCol := func() style.Color { return hcLive.title.Get() }
+	metaCol := func() style.Color { return hcLive.meta.Get() }
+
+	type qualityKey struct {
+		text string
+		hi   bool
+	}
+
+	ui.Column().Key("hero-mobile").Style(
+		style.Width(style.Fill),
+		style.Padding(6, 16, 4, 16),
+		style.Gap(12),
+		style.Align(style.Center),
+	).Children(func() {
+		cover(mobileHeroCover)
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.Gap(5),
+			style.Align(style.Center),
+		).Children(func() {
+			ui.DynamicOn(func() string {
+				return spec().kicker
+			}, func(kicker string) {
+				if kicker == "" {
+					return
+				}
+				label(kicker).Key("kicker:"+kicker).Style(style.TextColor(labelCol), style.TextAlign(style.Center))
+			})
+			ui.DynamicOn(func() string {
+				return spec().title
+			}, func(title string) {
+				display(title, 21).Key("title:"+title).Style(
+					style.TextColor(titleCol),
+					style.TextAlign(style.Center),
+					style.MaxLines(2),
+					style.Ellipsis("…"),
+					style.MaxWidth(style.Fill),
+				)
+			})
+			ui.DynamicOn(func() string {
+				return spec().byline.text
+			}, func(name string) {
+				if name == "" {
+					return
+				}
+				c := ui.Current()
+				artistCol := func() style.Color { return mixResolvedFor(c, titleCol(), metaCol(), 0.4, a.isDark(c)) }
+				a.artistText(func() artistByline { return spec().byline }, artistCol).
+					Key("artist:"+name).
+					Style(style.FontSize(15), style.TextAlign(style.Center), style.MaxWidth(style.Fill))
+			})
+			if metaLine != nil {
+				metaLine()
+			}
+			ui.Row().Key("tags-mobile").Style(
+				style.Gap(8),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.Wrap(true),
+				style.MaxWidth(style.Fill),
+				style.Padding(3, 0, 0, 0),
+			).Children(func() {
+				ui.DynamicOn(func() qualityKey {
+					h := spec()
+					return qualityKey{text: h.quality, hi: h.hi}
+				}, func(qk qualityKey) {
+					if qk.text == "" {
+						return
+					}
+					a.qualityTag(qk.text, qk.hi, metaCol)
+				})
+				ui.For(func() []string {
+					return spec().hints
+				}, func(q string) string { return q }, func(q string) {
+					tagFn(localizeQualityHint(q), q == "Hi-Res Lossless", metaCol).Key("tag:" + q)
+				})
+				ui.DynamicOn(func() string {
+					return spec().alacBadge
+				}, func(badge string) {
+					if badge == "" {
+						return
+					}
+					warnTag(badge).Key("alac-damage")
+				})
+				type fallbackKey struct {
+					badge string
+					warn  bool
+				}
+				ui.DynamicOn(func() fallbackKey {
+					h := spec()
+					return fallbackKey{badge: h.fallbackBadge, warn: h.fallbackWarn}
+				}, func(fb fallbackKey) {
+					if fb.badge == "" {
+						return
+					}
+					if fb.warn {
+						warnTag(fb.badge).Key("codec-fallback")
+					} else {
+						tagFn(fb.badge, false, metaCol).Key("codec-fallback")
+					}
+				})
+				ui.Show(func() bool {
+					return spec().explicit
+				}, func() {
+					explicitBadge().Key("explicit")
+				})
+			})
+		})
+		if actions != nil {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(2, 0, 0, 0)).Children(actions)
+		}
+		if progressBar != nil {
+			progressBar()
+		}
+	})
+}
+
 var (
 	bandGlideAttr = ui.Animate(&ui.Transition{Animation: barIn, Position: true})
 	barTransition = ui.Transition{

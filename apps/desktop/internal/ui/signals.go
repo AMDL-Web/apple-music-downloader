@@ -203,6 +203,11 @@ type appSignals struct {
 	mainSize *ui.Signal[ui.Size]
 	linkOver *ui.Signal[bool]
 
+	webSafeArea           *ui.Signal[ui.Insets]
+	drawerOpen            *ui.Signal[bool]
+	mobileSettingsSection *ui.Signal[string]
+	albumMobilePane       *ui.Signal[int]
+
 	deleteOpen        *ui.Signal[bool]
 	removeOpen        *ui.Signal[bool]
 	clearOpen         *ui.Signal[bool]
@@ -297,6 +302,10 @@ func (a *App) ensureSignals() {
 	a.sig.sidebar = ui.NewSignal(a.SidebarShown())
 	a.sig.mainSize = ui.NewSignal(ui.Size{})
 	a.sig.linkOver = ui.NewSignal(a.linkOver)
+	a.sig.webSafeArea = ui.NewSignal(ui.Insets{})
+	a.sig.drawerOpen = ui.NewSignal(false)
+	a.sig.mobileSettingsSection = ui.NewSignal("")
+	a.sig.albumMobilePane = ui.NewSignal(0)
 
 	a.sig.deleteOpen = ui.NewSignal(a.deleteOpen)
 	a.sig.removeOpen = ui.NewSignal(a.removeOpen)
@@ -822,7 +831,7 @@ func (a *App) isCompact() bool {
 		if c := a.uiCtx(); c != nil {
 			w := c.Size().Get().Width
 			target := float32(0)
-			if a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup {
+			if a.sidebarPushOpen() {
 				target = sidebarWidth
 			}
 			a.compact = w-target < compactContent

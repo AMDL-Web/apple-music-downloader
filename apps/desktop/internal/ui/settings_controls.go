@@ -85,21 +85,99 @@ func settingsLabelOpacity(disabled func() bool) style.Attr {
 	})
 }
 
+func phoneLayout() bool {
+	if c := ui.Current(); c != nil {
+		return layoutModeFor(c.Size().Get().Width) == LayoutPhone
+	}
+	return false
+}
+
 func settingsHelp(help func() string) ui.Element {
-	return ui.Text(help).TooltipTruncated().Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+	return ui.Text(help).TooltipTruncated().Style(
+		style.FontSize(12), style.TextColor(adaptiveInk.Muted),
+		style.Dynamic(func() style.Attr {
+			if phoneLayout() {
+				return style.Of(style.SingleLine(false), style.LineHeight(1.4))
+			}
+			return style.Of(style.SingleLine(true), style.Ellipsis("…"))
+		}),
+	)
 }
 
 // Reserve the help line even when its contents depend on device, browser
 // permission or playback state. The trailing control stays in the same slot.
+// On phone width, non-toggle rows stack title/help above a full-width control.
 func settingsRow(title string, help func() string, control func()) ui.Element {
 	height := float32(settingsRowHeight)
 	if help != nil {
 		height = settingsHelpHeight
 	}
-	row := ui.Row().Style(style.Height(height), style.Gap(12), style.Align(style.Center))
+	row := ui.Row().Style(style.Dynamic(func() style.Attr {
+		if phoneLayout() {
+			return style.Of(
+				style.Direction(style.Vertical),
+				style.Align(style.Stretch),
+				style.Gap(8),
+				style.Padding(10, 0),
+				style.MinHeight(height),
+			)
+		}
+		return style.Of(
+			style.Direction(style.Horizontal),
+			style.Align(style.Center),
+			style.Gap(12),
+			style.Height(height),
+		)
+	}))
+	row.Children(func() {
+		ui.Column().Style(style.Gap(2), style.MinWidth(0), style.Dynamic(func() style.Attr {
+			if phoneLayout() {
+				return style.Of(style.Grow(0), style.Shrink(0), style.Width(style.Fill))
+			}
+			return style.Of(style.Grow(1), style.Shrink(1))
+		})).Children(func() {
+			ui.Text(title).TooltipTruncated().Style(
+				style.FontSize(13), style.FontWeight(600),
+				style.Dynamic(func() style.Attr {
+					if phoneLayout() {
+						return style.Of(style.SingleLine(false), style.LineHeight(1.3))
+					}
+					return style.Of(style.SingleLine(true), style.Ellipsis("…"))
+				}),
+			)
+			if help != nil {
+				settingsHelp(help)
+			}
+		})
+		control()
+	})
+	return row
+}
+
+// settingsRowInline keeps compact controls (such as boolean toggles) on the
+// same horizontal line on phone width while allowing help text to wrap.
+func settingsRowInline(title string, help func() string, control func()) ui.Element {
+	height := float32(settingsRowHeight)
+	if help != nil {
+		height = settingsHelpHeight
+	}
+	row := ui.Row().Style(style.Gap(12), style.Align(style.Center), style.Dynamic(func() style.Attr {
+		if phoneLayout() {
+			return style.Of(style.MinHeight(height), style.Padding(8, 0))
+		}
+		return style.Of(style.Height(height))
+	}))
 	row.Children(func() {
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Shrink(1), style.Gap(2)).Children(func() {
-			ui.Text(title).TooltipTruncated().Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Text(title).TooltipTruncated().Style(
+				style.FontSize(13), style.FontWeight(600),
+				style.Dynamic(func() style.Attr {
+					if phoneLayout() {
+						return style.Of(style.SingleLine(false), style.LineHeight(1.3))
+					}
+					return style.Of(style.SingleLine(true), style.Ellipsis("…"))
+				}),
+			)
 			if help != nil {
 				settingsHelp(help)
 			}
@@ -125,7 +203,7 @@ func settingsSwitchDisabled(key string, on *ui.Signal[bool], title, help string,
 
 func settingsSwitchDynamic(key string, on *ui.Signal[bool], title string, help func() string, disabled func() bool) ui.Element {
 	var sw ui.Element
-	row := settingsRow(title, help, func() {
+	row := settingsRowInline(title, help, func() {
 		sw = toggle(key, on, title)
 	})
 	if disabled != nil {
@@ -162,12 +240,25 @@ func settingsSelect(key, title string, width float32, curSig *ui.Signal[string],
 }
 
 func settingsSelectOptions(key, title string, width float32, curSig *ui.Signal[string], sel *ui.SelectParts[string], choices func() []settingsChoice) ui.Element {
-	widthAttr := style.Width(width)
-	if width < 0 {
-		widthAttr = style.Width(style.Fill)
-	}
+	widthAttr := style.Dynamic(func() style.Attr {
+		switch {
+		case width == -2:
+			return style.Of(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxWidth(style.Percent(100)))
+		case width < 0 || phoneLayout():
+			return style.Of(style.Width(style.Fill), style.MinWidth(0), style.MaxWidth(style.Percent(100)))
+		default:
+			return style.Of(style.Width(width))
+		}
+	})
 	trigger := sel.Trigger.Key(key).Label(title).Style(
-		widthAttr, style.Height(32), style.Padding(0, 10, 0, 10), style.Gap(8),
+		widthAttr,
+		style.Height(func() style.Length {
+			if phoneLayout() {
+				return style.Px(40)
+			}
+			return style.Px(32)
+		}),
+		style.Padding(0, 10, 0, 10), style.Gap(8),
 		style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1),
 		style.BorderColor(func() style.Color {
 			if sel.Open() {
@@ -243,7 +334,12 @@ const settingsMenuInset = 6
 
 func settingsSelectItem(item ui.Element, label string, checked func() bool) {
 	styleSelectItem(item, label, checked)
-	item.Style(style.Height(30))
+	item.Style(style.Height(func() style.Length {
+		if phoneLayout() {
+			return style.Px(42)
+		}
+		return style.Px(30)
+	}))
 }
 
 func settingsSelectItemRich(item ui.Element, ch settingsRichChoice, checked func() bool) {
@@ -309,6 +405,15 @@ func settingsSelectPanel(panel ui.Element, width float32) {
 	}
 	panel.Style(
 		style.MinWidth(width+2*settingsMenuInset), style.Padding(settingsMenuInset-1), style.Gap(1),
+		style.Dynamic(func() style.Attr {
+			if c := ui.Current(); c != nil {
+				if w := c.Size().Get().Width; w > 0 && w < phoneBreakpoint {
+					maxW := max(float32(120), w-24)
+					return style.Of(style.MinWidth(min(width+2*settingsMenuInset, maxW)), style.MaxWidth(maxW))
+				}
+			}
+			return style.Of()
+		}),
 		style.Radius(radiusControl+settingsMenuInset), style.Background(surface),
 		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 		style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),

@@ -42,8 +42,10 @@ type Playback struct {
 	current                           *ui.Signal[listening.Track]
 	playing, expanded, present        *ui.Signal[bool]
 	pane                              *ui.Signal[playerPane]
+	portraitPane                      *ui.Signal[playerPane]
 	lastDeckPane                      playerPane
 	origin                            ui.Element
+	origins                           []ui.Element
 	videoOrigin                       ui.Element
 	beforeMute                        float64
 	preferredStream                   playerstate.StreamSwitch
@@ -77,6 +79,7 @@ type Playback struct {
 	OnExpand                          func()
 	HideOutputDevice                  bool
 	HideCache                         bool
+	NotchAvailable                    bool
 	RemoteSource                      *ui.Signal[bool]
 	slowConnection                    *ui.Signal[bool]
 	Video                             *ui.Signal[*ui.VideoPlayer]
@@ -113,7 +116,7 @@ func NewPlayback() *Playback {
 		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playerstate.Details](nil),
 		State:  ui.NewSignalFunc(listening.Status{}, nil),
 		status: ui.NewSignalFunc(listening.Status{}, equalPlaybackStatus), current: ui.NewSignal(listening.Track{}),
-		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), lastDeckPane: lyricsPane,
+		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), portraitPane: ui.NewSignal(closedPane), lastDeckPane: lyricsPane,
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
 		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""), lyricSizeRev: ui.NewSignal(uint64(0)), subtitleOffsetRev: ui.NewSignal(uint64(0)),
@@ -148,7 +151,7 @@ func equalPlaybackStatus(a, b listening.Status) bool {
 		a.Failure == b.Failure && a.SwitchID == b.SwitchID && a.Switching == b.Switching &&
 		a.SwitchFailure == b.SwitchFailure && a.Local == b.Local && a.Codec == b.Codec &&
 		a.Signal == b.Signal && a.DeviceUnavailable == b.DeviceUnavailable && a.PrefetchID == b.PrefetchID &&
-		a.Spatial == b.Spatial && a.SeekTarget == b.SeekTarget && a.Activity == b.Activity &&
+		a.Spatial == b.Spatial && a.Spectrum == b.Spectrum && a.SeekTarget == b.SeekTarget && a.Activity == b.Activity &&
 		a.Details == b.Details && slices.Equal(a.Order, b.Order)
 }
 
@@ -170,6 +173,13 @@ func (p *Playback) mainVideo() *ui.VideoPlayer {
 // Playing includes the pending transport intent during a track change.
 func (p *Playback) Playing() bool            { return p.playing.Get() }
 func (p *Playback) Current() listening.Track { return p.current.Get() }
+
+// Expand opens the fullscreen Now Playing overlay.
+func (p *Playback) Expand() {
+	if p != nil && p.expanded != nil {
+		p.expanded.Set(true)
+	}
+}
 
 func (p *Playback) Begin(q []listening.Track, start listening.Start) {
 	p.cancelPage()
@@ -1109,6 +1119,7 @@ func (a *App) playerNumberWithKind(number ui.Element, id string, index int, item
 		return ok && (playable == nil || playable())
 	}
 	number.Style(s.When(canPlay, s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0))),
+		s.When(func() bool { return canPlay() && a.isTouch() }, s.Opacity(0)),
 		s.When(func() bool { return canPlay() && p.Current().ID == id && p.Current().Entry == entry }, s.Opacity(0)))
 	ui.Show(canPlay, func() { a.playerEntry(id, entry, nil, play) })
 }
@@ -1118,7 +1129,8 @@ func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func
 	current := func() bool { return p.Current().ID == id && (entry == "" || p.Current().Entry == entry) }
 	playing := func() bool { return current() && p.playing.Get() }
 	b := ui.ButtonBase().Key("play-"+id).Style(s.Position(s.Absolute), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(current, s.Opacity(1)))
+		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)),
+		s.When(a.isTouch, s.Opacity(.86)), s.When(current, s.Opacity(1)))
 	var hovered *ui.Signal[bool]
 	iconSize := float32(17)
 	if entry != "" {

@@ -63,7 +63,14 @@ func (a *App) lyricOptions(detail *ui.Signal[string], open *ui.Signal[bool]) ui.
 			a.deckPopoverSurface(panel)
 			for _, choice := range []settingsChoice{{"", locales.PlayerOff()}, {"pronunciation", locales.PlayerPronunciation()}, {"translation", locales.PlayerTranslation()}} {
 				item := sel.Item(choice.value).Label(choice.label).Disabled(func() bool { return !available(choice.value) })
-				item.Style(s.Height(31), s.Padding(0, 10), s.Align(s.Center), s.Gap(10), s.Radius(10),
+				item.Style(
+					s.Height(func() s.Length {
+						if a.isTouch() {
+							return s.Px(40)
+						}
+						return s.Px(31)
+					}),
+					s.Padding(0, 10), s.Align(s.Center), s.Gap(10), s.Radius(10),
 					s.Cursor(s.CursorPointer), s.Focused(s.Background(deckWash)), s.Hover(s.Background(deckWash)), s.Disabled(s.Opacity(.42)))
 				item.Children(func() {
 					ui.Text(choice.label).Style(s.TextColor(deckWhite), s.FontSize(13), s.FontWeight(550), s.Grow(1))

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import {
@@ -136,9 +139,11 @@ test('global build/gate files and unknown change sets fall back to full make ver
   assert.equal(planVerification([], SAMPLE_GRAPH, { resolveGlob }).mode, 'noop');
 });
 
-test('UI/GPU stamp file filter covers production UI/motion/theme/preview and gpu_motion_test only', () => {
+test('UI/GPU stamp file filter covers desktop UI/golden/motion/theme/preview inputs and skips docs or non-UI tests', () => {
   for (const f of [
     'apps/desktop/internal/ui/home.go',
+    'apps/desktop/internal/ui/home_test.go',
+    'apps/desktop/internal/golden/golden_test.go',
     'apps/desktop/internal/motion/spring.go',
     'apps/desktop/internal/widgets/backdrop.go',
     'apps/desktop/internal/app/preview.go',
@@ -149,8 +154,8 @@ test('UI/GPU stamp file filter covers production UI/motion/theme/preview and gpu
     assert.equal(isUiGpuStampFile(f), true, f);
   }
   for (const f of [
-    'apps/desktop/internal/ui/home_test.go',
-    'apps/desktop/internal/golden/golden_test.go',
+    'apps/desktop/internal/app/player_test.go',
+    'internal/themes/themes_test.go',
     'internal/api/server.go',
     'README.md',
   ]) {
@@ -159,23 +164,46 @@ test('UI/GPU stamp file filter covers production UI/motion/theme/preview and gpu
 });
 
 test('working-tree UI/GPU fingerprint matches committed git ls-tree blob hashes identically', () => {
-  const worktreeFp = computeWorkingTreeUiGpuFingerprint(process.cwd());
-  assert.ok(worktreeFp && /^[a-f0-9]{64}$/.test(worktreeFp));
-
   assert.equal(gitBlobSha1(Buffer.from('hello\n')), 'ce013625030ba8dba906f756967f9e9ca394464a');
 
-  // Verify the working tree matches HEAD's ls-tree when clean on UI paths.
-  const raw = execFileSync('git', ['ls-tree', '-r', '-z', 'HEAD'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-  const entries = [];
-  for (const rec of raw.split('\0')) {
-    if (!rec) continue;
-    const tab = rec.indexOf('\t');
-    if (tab === -1) continue;
-    const meta = rec.slice(0, tab).split(' ');
-    const rel = rec.slice(tab + 1);
-    if (meta[1] === 'blob' && isUiGpuStampFile(rel)) {
-      entries.push({ path: rel, blobSha: meta[2] });
-    }
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'amdl-ui-fp-test-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: tmp });
+    mkdirSync(path.join(tmp, 'apps/desktop/internal/ui'), { recursive: true });
+    mkdirSync(path.join(tmp, 'internal/api'), { recursive: true });
+    writeFileSync(path.join(tmp, 'apps/desktop/internal/ui/home.go'), 'package ui\n');
+    writeFileSync(path.join(tmp, 'internal/api/server.go'), 'package api\n');
+
+    // Before commit (untracked UI file), working-tree fingerprint already hashes home.go.
+    const preCommitFp = computeWorkingTreeUiGpuFingerprint(tmp);
+    assert.ok(preCommitFp && /^[a-f0-9]{64}$/.test(preCommitFp));
+
+    execFileSync('git', ['add', '.'], { cwd: tmp });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init'], { cwd: tmp });
+
+    const lsTreeFp = () => {
+      const raw = execFileSync('git', ['ls-tree', '-r', '-z', 'HEAD'], { cwd: tmp, encoding: 'utf8' });
+      const entries = [];
+      for (const rec of raw.split('\0')) {
+        if (!rec) continue;
+        const tab = rec.indexOf('\t');
+        const meta = rec.slice(0, tab).split(' ');
+        const rel = rec.slice(tab + 1);
+        if (meta[1] === 'blob' && isUiGpuStampFile(rel)) {
+          entries.push({ path: rel, blobSha: meta[2] });
+        }
+      }
+      return computeUiGpuFingerprintFromEntries(entries);
+    };
+
+    // Working-tree fingerprint before commit === committed git ls-tree fingerprint!
+    assert.equal(preCommitFp, lsTreeFp());
+    assert.equal(computeWorkingTreeUiGpuFingerprint(tmp), lsTreeFp());
+
+    // Uncommitted edit to UI file changes working-tree fingerprint immediately.
+    writeFileSync(path.join(tmp, 'apps/desktop/internal/ui/home.go'), 'package ui // edited\n');
+    assert.notEqual(computeWorkingTreeUiGpuFingerprint(tmp), lsTreeFp());
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
-  assert.equal(worktreeFp, computeUiGpuFingerprintFromEntries(entries));
 });

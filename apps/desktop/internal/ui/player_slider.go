@@ -131,10 +131,14 @@ func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 			return locales.PlayerMute()
 		}
 		color, control := adaptiveInk.Muted, volumeSlider
+		muteSize := float32(28)
 		if full {
 			color, control = deckWhite, deckVolume
+			if ui.Current().Size().Peek().Width < 700 {
+				muteSize = 36
+			}
 		}
-		mute = transportKey("mute", 28, func() {
+		mute = transportKey("mute", muteSize, func() {
 			if v := p.State.Peek().Volume; v > 0 {
 				p.beforeMute = v
 				p.Send("volume", 0)
@@ -158,6 +162,7 @@ const (
 	deckVolume
 	miniTimeline
 	fullTimeline
+	notchTimeline
 )
 
 // Use a real slider for keyboard and accessibility. The decoder reports
@@ -165,7 +170,25 @@ const (
 // the thumb. Apply volume live. Commit a seek only on release, and never
 // seek a song that started mid-drag.
 func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() string, func() string) {
-	seek := kind == fullTimeline || kind == miniTimeline
+	var el ui.Element
+	_, display, remaining := p.playerSliderWith(kind, func(mount func() ui.Element, _, _ func() string) {
+		el = mount()
+	})
+	return el, display, remaining
+}
+
+func (p *Playback) notchTimelineRow() {
+	p.playerSliderWith(notchTimeline, func(mount func() ui.Element, display, remaining func() string) {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			monoFn(display, 10.5).Style(s.TextColor(deckMuted), s.Width(32), s.NoShrink(true))
+			mount()
+			monoFn(remaining, 10.5).Style(s.TextColor(deckMuted), s.Width(38), s.NoShrink(true), s.TextAlign(s.End))
+		})
+	})
+}
+
+func (p *Playback) playerSliderWith(kind playerSliderKind, layout func(mount func() ui.Element, display, remaining func() string)) (ui.Element, func() string, func() string) {
+	seek := kind == fullTimeline || kind == miniTimeline || kind == notchTimeline
 	key, label := "volume", locales.PlayerVolume()
 	if seek {
 		key, label = "seek", locales.PlayerSeek()
@@ -233,92 +256,113 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 	// SliderBase maps pointer positions inside the padding. Keep that range
 	// identical to the painted rail, edge to edge under the artwork.
 	inset := float32(5)
-	if kind == fullTimeline {
+	if kind == fullTimeline || kind == notchTimeline {
 		inset = 0
 	}
-	track := ui.SliderBase(at, 0, limit, opts).Key("player-"+key).Label(label).Value(display).
-		Style(s.Grow(1), s.MinWidth(0), s.Height(20), s.Padding(0, inset), s.Cursor(s.CursorPointer)).
-		Disabled(func() bool { return limit() <= 0 })
-	hover, down := ui.NewSignal(false), ui.NewSignal(false)
-	track.OnHover(hover.Set)
-	touch := ui.AnimateTo(func() float32 {
-		if down.Get() {
-			return 2
+	winSize := ui.Current().Size()
+	hitHeight := func() s.Length {
+		if kind == notchTimeline {
+			return s.Px(20)
 		}
-		if hover.Get() {
-			return 1
+		if winSize.Get().Width < 700 {
+			return s.Px(40)
 		}
-		return 0
-	}, ctxSlowed(ui.Current(), ui.Animation{Duration: 145 * time.Millisecond, Ease: ui.EaseOut}))
-	track.OnPointer(func(e ui.PointerEvent) {
-		switch e.Kind {
-		case ui.PointerPress:
-			if e.Button == 0 {
+		if kind == fullTimeline || kind == deckVolume {
+			return s.Px(36)
+		}
+		return s.Px(20)
+	}
+	var track ui.Element
+	mount := func() ui.Element {
+		track = ui.SliderBase(at, 0, limit, opts).Key("player-"+key).Label(label).Value(display).
+			Style(s.Grow(1), s.MinWidth(0), s.Height(hitHeight), s.Padding(0, inset), s.Cursor(s.CursorPointer)).
+			Disabled(func() bool { return limit() <= 0 })
+		hover, down := ui.NewSignal(false), ui.NewSignal(false)
+		track.OnHover(hover.Set)
+		touch := ui.AnimateTo(func() float32 {
+			if down.Get() {
+				return 2
+			}
+			if hover.Get() {
+				return 1
+			}
+			return 0
+		}, ctxSlowed(ui.Current(), ui.Animation{Duration: 145 * time.Millisecond, Ease: ui.EaseOut}))
+		track.OnPointer(func(e ui.PointerEvent) {
+			switch e.Kind {
+			case ui.PointerPress:
+				if e.Button == 0 {
+					if seek {
+						drag = current()
+					}
+					dragging = true
+					down.Set(true)
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				if !dragging {
+					return
+				}
+				st := p.State.Peek()
 				if seek {
-					drag = current()
+					if e.Kind == ui.PointerRelease && drag == current() && st.Duration > 0 {
+						drag = selection{}
+						update()
+					} else {
+						cancel()
+						at.Set(read())
+					}
 				}
-				dragging = true
-				down.Set(true)
+				dragging = false
+				down.Set(false)
 			}
-		case ui.PointerRelease, ui.PointerCancel:
+		})
+		track.OnChange(func() {
+			if !seek || !dragging {
+				update()
+			} else if drag.target != nil && drag == current() {
+				drag.target.Prepare(time.Duration(at.Peek() * float64(time.Second)))
+			}
+		})
+		ui.WatchFunc(read, func(now, _ float64) {
 			if !dragging {
-				return
+				at.Set(now)
+			} else if seek && drag != current() {
+				cancel()
 			}
-			st := p.State.Peek()
-			if seek {
-				if e.Kind == ui.PointerRelease && drag == current() && st.Duration > 0 {
-					drag = selection{}
-					update()
-				} else {
-					cancel()
-					at.Set(read())
+		}, nil)
+		var sliderVals *shader.Values
+		track.Draw(func(paint *ui.Painter, r ui.Rect) {
+			k := touch.Peek()
+			if track.FocusVisible() {
+				k = max(k, 1)
+			}
+			h, ink, unfilled := float32(4), adaptiveInk.Fg, adaptiveInk.Fg.Alpha(.18+.04*k)
+			switch kind {
+			case miniTimeline:
+				h, ink = 3, adaptiveInk.Accent
+			case notchTimeline:
+				h = 4
+				ink, unfilled = deckWhite.Alpha(.9+.1*min(1, k)), deckWhite.Alpha(.24+.04*k)
+			case fullTimeline, deckVolume:
+				if kind == fullTimeline {
+					h = 6
 				}
+				ink, unfilled = deckWhite.Alpha(.9+.1*min(1, k)), deckWhite.Alpha(.26+.04*k)
 			}
-			dragging = false
-			down.Set(false)
-		}
-	})
-	track.OnChange(func() {
-		if !seek || !dragging {
-			update()
-		} else if drag.target != nil && drag == current() {
-			drag.target.Prepare(time.Duration(at.Peek() * float64(time.Second)))
-		}
-	})
-	ui.WatchFunc(read, func(now, _ float64) {
-		if !dragging {
-			at.Set(now)
-		} else if seek && drag != current() {
-			cancel()
-		}
-	}, nil)
-	var sliderVals *shader.Values
-	track.Draw(func(paint *ui.Painter, r ui.Rect) {
-		k := touch.Peek()
-		if track.FocusVisible() {
-			k = max(k, 1)
-		}
-		h, ink, unfilled := float32(4), adaptiveInk.Fg, adaptiveInk.Fg.Alpha(.18+.04*k)
-		switch kind {
-		case miniTimeline:
-			h, ink = 3, adaptiveInk.Accent
-		case fullTimeline, deckVolume:
-			if kind == fullTimeline {
-				h = 6
+			// Grow a single capsule around the centerline. Cut the played part
+			// at the exact pointer position, even within either rounded end.
+			h += 2 * k
+			r.X += inset
+			r.W = max(0, r.W-2*inset)
+			var frac float32
+			if maxV := limit(); maxV > 0 {
+				frac = unit(float32(at.Peek() / maxV))
 			}
-			ink, unfilled = deckWhite.Alpha(.9+.1*min(1, k)), deckWhite.Alpha(.26+.04*k)
-		}
-		// Grow a single capsule around the centerline. Cut the played part
-		// at the exact pointer position, even within either rounded end.
-		h += 2 * k
-		r.X += inset
-		r.W = max(0, r.W-2*inset)
-		var frac float32
-		if maxV := limit(); maxV > 0 {
-			frac = unit(float32(at.Peek() / maxV))
-		}
-		paintCapsuleSlider(paint, &sliderVals, r, h, frac, unfilled, ink)
-	})
-	ui.Effect(func() { _ = at.Get(); _ = limit(); _ = touch.Get(); track.Repaint() })
+			paintCapsuleSlider(paint, &sliderVals, r, h, frac, unfilled, ink)
+		})
+		ui.Effect(func() { _ = at.Get(); _ = limit(); _ = touch.Get(); track.Repaint() })
+		return track
+	}
+	layout(mount, display, remaining)
 	return track, display, remaining
 }

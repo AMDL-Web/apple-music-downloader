@@ -598,6 +598,11 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("player-slow-deck", locales.PlayerSlowBuffering(), 240, 12.5, 1.4)
 			assertOneLineInBox("player-lyric-size-help", locales.PlayerLyricSizeHelp(), 430, 12, 1.45)
 			assertOneLineInBox("player-lyric-size-hint", locales.PlayerLyricSizeHint(), 640, 12, 1.45)
+			assertOneLineInBox("player-notch-show-help", locales.PlayerNotchShowHelp(), 640, 12, 1.45)
+			assertOneLineInBox("player-notch-activity-help", locales.PlayerNotchActivityHelp(), 620, 12, 1.45)
+			assertOneLineInBox("player-notch-virtual-help", locales.PlayerNotchVirtualHelp(), 620, 12, 1.45)
+			assertOneLineInBox("player-notch-greet-hint", locales.PlayerNotchGreetHint(), 240, 11.5, 1.4)
+			assertOneLineInBox("player-notch-greet-top-hint", locales.PlayerNotchGreetTopHint(), 240, 11.5, 1.4)
 		})
 	}
 }

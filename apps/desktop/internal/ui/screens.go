@@ -22,6 +22,9 @@ func (a *App) screens(page func() float32) {
 	c := ui.Current()
 	bar := c.TitleBar()
 	barTop := func() style.Length {
+		if a.isPhone() {
+			return style.Px(0)
+		}
 		return style.Px(max(52, bar.Get().Height))
 	}
 	f := &a.fly
@@ -98,6 +101,9 @@ func (a *App) screens(page func() float32) {
 		l := layer(ScreenAlbum, func() style.Length {
 			if a.isStandaloneVideoScreen() {
 				return style.Px(0)
+			}
+			if a.isPhone() {
+				return style.Px(mobileTopBarHeight)
 			}
 			return barTop()
 		})

@@ -16,8 +16,8 @@ import (
 )
 
 func TestGPUMotion(t *testing.T) {
-	if os.Getenv("AMDL_GPU_MOTION") != "1" {
-		t.Skip("set AMDL_GPU_MOTION=1 for hardware GPU motion tests")
+	if os.Getenv("AMDL_SKIP_GPU_TESTS") == "1" {
+		t.Skip("GPU visual test explicitly skipped (AMDL_SKIP_GPU_TESTS=1)")
 	}
 	// Serial: Run sets process-wide paths and locale.
 	t.Setenv("MYGO_LOCALE", "en")
@@ -36,6 +36,7 @@ func TestGPUMotion(t *testing.T) {
 	if gpu == "" || gpu == "CPU" {
 		t.Fatalf("hardware GPU required, got %q", gpu)
 	}
+	t.Logf("gpu-renderer: %s", gpu)
 
 	out := t.TempDir()
 	const trigger, frames = defaultPreviewTrigger, defaultPreviewFrames
