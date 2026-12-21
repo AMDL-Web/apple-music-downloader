@@ -1168,18 +1168,20 @@ func (a *App) videoSubtitleOverlay(stageRight func() s.Length) {
 		return activeSubtitleCueText(cues, pos)
 	}
 	ui.Show(func() bool { return activeText() != "" }, func() {
+		fontSize := func() float32 { return max(12, min(34, 17*a.lyricSizeScale())) }
+		maxW := func() s.Length { return s.Px(min(840, max(560, 640*a.lyricSizeScale()))) }
 		ui.Row().Key("player-video-subtitle").Style(
 			s.Position(s.Absolute), s.Left(0), s.Right(stageRight),
 			s.Padding(0, 24), s.Bottom(128), s.Justify(s.Center),
 		).PassThrough(true).Children(func() {
 			ui.Box().Style(
-				s.MaxWidth(640), s.Padding(7, 16), s.Radius(12),
+				s.MaxWidth(maxW), s.Padding(7, 16), s.Radius(12),
 				s.Background(s.RGBA(8, 10, 16, .74)),
 				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.12)),
 				s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, .38)}),
 			).PassThrough(true).Children(func() {
 				ui.Text(activeText).Style(
-					s.FontSize(17), s.FontWeight(550), s.LineHeight(1.38),
+					s.FontSize(fontSize), s.FontWeight(550), s.LineHeight(1.38),
 					s.TextColor(deckWhite), s.TextAlign(s.Center),
 				)
 			})

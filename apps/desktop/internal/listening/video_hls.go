@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/subtitles"
 
 	"amdl/internal/mvstream"
@@ -57,8 +56,7 @@ video/index.m3u8
 	// Bound memory and outstanding CDN requests even if the host issues
 	// speculative requests during a rapid sequence of seeks.
 	slots := make(chan struct{}, 4)
-	var ccMu sync.Mutex
-	ccBySeg := make(map[int][]subtitles.CEA608Packet)
+	var ccCollector mvstream.CC1Collector
 	collectVideoCaptions := func(segIdx int, decrypted []byte) {
 		if resolved.OnCaptions == nil || len(decrypted) == 0 {
 			return
@@ -67,14 +65,7 @@ video/index.m3u8
 		if cerr != nil || len(pkts) == 0 {
 			return
 		}
-		ccMu.Lock()
-		ccBySeg[segIdx] = pkts
-		var all []subtitles.CEA608Packet
-		for _, list := range ccBySeg {
-			all = append(all, list...)
-		}
-		ccMu.Unlock()
-		if cues := subtitles.DecodeCEA608(all); len(cues) > 0 {
+		if cues := ccCollector.Add(segIdx, pkts); len(cues) > 0 {
 			resolved.OnCaptions(cues)
 		}
 	}
@@ -274,32 +265,5 @@ func vodPlaylist(track mvstream.Track, startSec float64) string {
 // FetchWebVTTSubtitles downloads and merges an HLS WebVTT subtitle rendition
 // (or direct .vtt URL) on demand for interactive playback.
 func FetchWebVTTSubtitles(ctx context.Context, hc *http.Client, playlistURL string) ([]subtitles.Cue, error) {
-	if strings.TrimSpace(playlistURL) == "" {
-		return nil, nil
-	}
-	if hc == nil {
-		hc = http.DefaultClient
-	}
-	raw, err := mvstream.Fetch(ctx, hc, playlistURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	body := string(raw)
-	pl, err := hls.ParseEncryptedMediaPlaylist(body, playlistURL)
-	if err != nil {
-		if strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(body, "\uFEFF")), "WEBVTT") {
-			return subtitles.ParseWebVTT(body), nil
-		}
-		return nil, err
-	}
-	segments := make([]string, 0, len(pl.Segments))
-	for _, seg := range pl.Segments {
-		segURL := mvstream.ResourceURL(playlistURL, seg.URI)
-		sb, serr := mvstream.Fetch(ctx, hc, segURL, seg.ByteRange)
-		if serr != nil {
-			return nil, serr
-		}
-		segments = append(segments, string(sb))
-	}
-	return subtitles.MergeWebVTTSegments(segments), nil
+	return mvstream.FetchWebVTTSubtitles(ctx, hc, playlistURL)
 }

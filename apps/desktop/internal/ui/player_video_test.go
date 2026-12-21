@@ -524,6 +524,16 @@ func TestVideoCaptionsButtonAndOverlay(t *testing.T) {
 	if _, ok := tt.Find("♪ THIS AIN'T FOR THE BEST ♪"); !ok {
 		t.Fatalf("expected active subtitle cue overlay at 14s; texts=%v", tt.Texts())
 	}
+	baseSub := videoBounds(t, tt, "♪ THIS AIN'T FOR THE BEST ♪")
+
+	// Subtitle overlay scales live with Settings.LyricSize (e.g. 150%).
+	a.Settings.LyricSize = "150"
+	p.lyricSizeRev.Set(p.lyricSizeRev.Peek() + 1)
+	tt.Frame()
+	largeSub := videoBounds(t, tt, "♪ THIS AIN'T FOR THE BEST ♪")
+	if largeSub.H <= baseSub.H {
+		t.Fatalf("expected subtitle cue height to grow at 150%% lyric size: base=%+v large=%+v", baseSub, largeSub)
+	}
 
 	// Outside cue window -> caption disappears cleanly.
 	st.Position = 20 * time.Second

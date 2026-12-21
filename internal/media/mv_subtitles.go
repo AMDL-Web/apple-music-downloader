@@ -90,12 +90,11 @@ func (d *Downloader) fetchHLSWebVTTTrack(ctx context.Context, playlistURL string
 	if err != nil {
 		return nil, err
 	}
+	if strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(body, "\uFEFF")), "WEBVTT") {
+		return subtitles.ParseWebVTT(body), nil
+	}
 	pl, err := hls.ParseEncryptedMediaPlaylist(body, playlistURL)
 	if err != nil {
-		// Some subtitle endpoints serve a single direct WebVTT file instead of a playlist.
-		if strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(body, "\uFEFF")), "WEBVTT") {
-			return subtitles.ParseWebVTT(body), nil
-		}
 		return nil, err
 	}
 	if len(pl.Segments) == 0 {

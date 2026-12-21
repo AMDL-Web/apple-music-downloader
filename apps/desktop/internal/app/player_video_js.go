@@ -15,6 +15,7 @@ import (
 	"time"
 
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
+	"github.com/SyngUp/amcore-hiro-go/subtitles"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
 
@@ -85,6 +86,8 @@ type webVideoPlayer struct {
 	pendingPos   time.Duration
 	seekDone     bool
 	endedSent    bool
+	liveCCCues   []subtitles.Cue
+	webVTTCache  map[string][]subtitles.Cue
 }
 
 func (w *webVideoPlayer) close() {
@@ -140,6 +143,8 @@ type webMSEController struct {
 	seekReq     *mseSeekRequest
 	fetchCancel context.CancelFunc
 	posSec      float64
+	cc          mvstream.CC1Collector
+	onCaptions  func([]subtitles.Cue)
 	onInitReady func()
 	onError     func(error)
 }
@@ -186,7 +191,7 @@ func supportsBrowserMSE(videoMIME, audioMIME string) bool {
 	return supported
 }
 
-func newWebMSEController(parent context.Context, seg videoSegments, startPos time.Duration, onInitReady func(), onError func(error)) (*webMSEController, string, error) {
+func newWebMSEController(parent context.Context, seg videoSegments, startPos time.Duration, onInitReady func(), onCaptions func([]subtitles.Cue), onError func(error)) (*webMSEController, string, error) {
 	msCtor := js.Global().Get("MediaSource")
 	if msCtor.IsUndefined() || msCtor.IsNull() {
 		return nil, "", errors.New("MediaSource unavailable")
@@ -213,6 +218,7 @@ func newWebMSEController(parent context.Context, seg videoSegments, startPos tim
 		nextIdx:     seg.SegmentIndexForTime(startPos),
 		seqNum:      1,
 		posSec:      startPos.Seconds(),
+		onCaptions:  onCaptions,
 		onInitReady: onInitReady,
 		onError:     onError,
 	}
@@ -424,6 +430,15 @@ func (c *webMSEController) run() {
 		}
 
 		if len(vFrag) > 0 {
+			if c.onCaptions != nil {
+				if reader, ok := c.seg.(*mvstream.Reader); ok {
+					if pkts, cerr := reader.Video.ExtractCC1(vFrag); cerr == nil && len(pkts) > 0 {
+						if cues := c.cc.Add(nextIdx, pkts); len(cues) > 0 {
+							c.onCaptions(cues)
+						}
+					}
+				}
+			}
 			if err := appendBufferWait(c.ctx, c.videoSB, vFrag); err != nil {
 				if c.ctx.Err() != nil {
 					return
@@ -863,6 +878,9 @@ func (a *App) stopVideoSessionOnly() {
 		a.view.Player.VideoStreams.Set(nil)
 		a.view.Player.VideoAudioGroup.Set("")
 		a.view.Player.VideoAudioTracks.Set(nil)
+		a.view.Player.VideoSubtitles.Set(nil)
+		a.view.Player.VideoSubtitleID.Set("")
+		a.view.Player.VideoSubtitleCues.Set(nil)
 		a.view.Player.VideoChoicesLoading.Set(false)
 	}
 }
@@ -1213,7 +1231,21 @@ func (a *App) startWebVideoSource(mq *mixedQueue, track listening.Track, display
 						}
 					})
 				}
-				ctrl, objURL, merr := newWebMSEController(vctx, seg, targetPos, onInitReady, func(err error) {
+				onCaptions := func(cues []subtitles.Cue) {
+					a.postNoSync(func() {
+						if a.quitting || a.player.webVideo != wvp {
+							wvp.liveCCCues = cues
+							return
+						}
+						wvp.liveCCCues = cues
+						if a.view != nil && a.view.Player != nil {
+							if strings.HasPrefix(a.view.Player.VideoSubtitleID.Peek(), "cc:") {
+								a.view.Player.VideoSubtitleCues.Set(cues)
+							}
+						}
+					})
+				}
+				ctrl, objURL, merr := newWebMSEController(vctx, seg, targetPos, onInitReady, onCaptions, func(err error) {
 					a.postNoSync(func() {
 						if a.player.mixed != mq || vctx.Err() != nil || wvp.seq != a.player.videoSeq || a.quitting {
 							return
@@ -1332,6 +1364,31 @@ func (a *App) publishWebVideo(mq *mixedQueue, w *webVideoPlayer) {
 	}
 	if len(w.resolved.AudioTracks) > 0 {
 		p.VideoAudioTracks.Set(w.resolved.AudioTracks)
+	}
+	p.VideoSubtitles.Set(w.resolved.Subtitles)
+	if activeSub := p.VideoSubtitleID.Peek(); activeSub != "" {
+		matched := false
+		for _, sub := range w.resolved.Subtitles {
+			if sub.ID == activeSub {
+				matched = true
+				break
+			}
+		}
+		if !matched && len(w.resolved.Subtitles) > 0 && strings.HasPrefix(activeSub, "cc:") {
+			for _, sub := range w.resolved.Subtitles {
+				if strings.HasPrefix(sub.ID, "cc:") {
+					activeSub = sub.ID
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			a.selectVideoSubtitle(activeSub)
+		} else {
+			p.VideoSubtitleID.Set("")
+			p.VideoSubtitleCues.Set(nil)
+		}
 	}
 	p.NextVideo.Set(nil)
 	p.VideoSwitching.Set(false)
@@ -1452,5 +1509,63 @@ func (a *App) switchVideoQuality(quality string) {
 	a.startVideoTrack(mq, wvp.track, wvp.displayIndex, quality, pos, a.player.videoWantPlaying)
 }
 
-func (a *App) switchVideoAudio(string)    {}
-func (a *App) selectVideoSubtitle(string) {}
+func (a *App) switchVideoAudio(string) {}
+
+func (a *App) selectVideoSubtitle(id string) {
+	if a.view == nil || a.view.Player == nil {
+		return
+	}
+	p := a.view.Player
+	wvp := a.player.webVideo
+	p.VideoSubtitleID.Set(id)
+	if id == "" || wvp == nil {
+		p.VideoSubtitleCues.Set(nil)
+		return
+	}
+	if strings.HasPrefix(id, "cc:") {
+		p.VideoSubtitleCues.Set(wvp.liveCCCues)
+		return
+	}
+	if strings.HasPrefix(id, "vtt:") {
+		if cached, ok := wvp.webVTTCache[id]; ok {
+			p.VideoSubtitleCues.Set(cached)
+			return
+		}
+		var uri string
+		for _, sub := range wvp.resolved.Subtitles {
+			if sub.ID == id {
+				uri = sub.URI
+				break
+			}
+		}
+		if uri == "" {
+			p.VideoSubtitleCues.Set(nil)
+			return
+		}
+		ctx := wvp.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		hc := &http.Client{Transport: browsernet.MediaRoundTripper()}
+		go func() {
+			cues, err := mvstream.FetchWebVTTSubtitles(ctx, hc, uri)
+			if err != nil || ctx.Err() != nil {
+				return
+			}
+			a.postNoSync(func() {
+				if a.quitting || a.player.webVideo != wvp {
+					return
+				}
+				if wvp.webVTTCache == nil {
+					wvp.webVTTCache = make(map[string][]subtitles.Cue)
+				}
+				wvp.webVTTCache[id] = cues
+				if a.view.Player.VideoSubtitleID.Peek() == id {
+					a.view.Player.VideoSubtitleCues.Set(cues)
+				}
+			})
+		}()
+		return
+	}
+	p.VideoSubtitleCues.Set(nil)
+}
