@@ -35,7 +35,7 @@ Downloads songs, albums, music videos, playlists, artists, stations, and `isrc:`
     <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL Desktop App in Album Glass theme showing a completed 48-track 16-bit/44.1 kHz ALAC soundtrack download (649.5 MB in 6 seconds) with active sidebar Music Video mini-player, per-track status, 2-account cross-region load-balancing activity log, and adaptive dark and light themes">
   </picture>
   <br>
-  <sub>Measured on a 2 Gbps link with 2-account cross-region load balancing (JP 39 · CN 10 requests, 6.34 s total) — Album Glass theme with live Music Video mini-player</sub>
+  <sub>2 Gbps link · 2-account load balancing (JP 39 · CN 10, 6.34 s) — Album Glass with live MV mini-player</sub>
 </p>
 
 <table>
@@ -44,12 +44,12 @@ Downloads songs, albums, music videos, playlists, artists, stations, and `isrc:`
       <!-- Recapture at 1920×1200: YOASOBI アイドル, 13.80 s (天才的なアイドル lit, 様 dim), all three corner controls hidden. -->
       <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL Desktop playing YOASOBI’s アイドル in 24-bit/96 kHz ALAC, with word-synced lyrics beside the cover art">
       <br>
-      <sub>Built-in lossless player with word-synced lyrics and adaptive cover-art glow</sub>
+      <sub>Lossless player with word-synced lyrics &amp; glow</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/assets/desktop-player-spatial.webp" width="100%" alt="AMDL Desktop Dolby Atmos Spatial Stage in Orbit view playing Hitsujibungaku’s Burning with 15 live decoded audio objects, 3D speaker layout, and per-object spectrum ribbon">
       <br>
-      <sub>Dolby Atmos Spatial Stage (Orbit view) with real-time object tracking and binaural rendering</sub>
+      <sub>Dolby Atmos Spatial Stage with live 3D tracking</sub>
     </td>
   </tr>
   <tr>
@@ -60,7 +60,7 @@ Downloads songs, albums, music videos, playlists, artists, stations, and `isrc:`
         <img src="./docs/assets/desktop-queue-dark.webp" width="100%" alt="AMDL Desktop Queue screen in Album Glass theme showing recent completed Hi-Res ALAC downloads and the active sidebar audio mini-player">
       </picture>
       <br>
-      <sub>Download queue in Album Glass theme with cover strip and synchronized mini-player</sub>
+      <sub>Album Glass queue, cover strip &amp; sync mini-player</sub>
     </td>
     <td width="50%" align="center">
       <picture>
@@ -69,7 +69,7 @@ Downloads songs, albums, music videos, playlists, artists, stations, and `isrc:`
         <img src="./docs/assets/desktop-mv-detail-dark.webp" width="100%" alt="AMDL Desktop full-bleed 16:9 Music Video download detail theater showing YOASOBI’s 祝福 alongside a live sidebar Music Video mini-player">
       </picture>
       <br>
-      <sub>Full-bleed 16:9 Music Video download theater with live sidebar mini-video playback</sub>
+      <sub>16:9 Music Video theater &amp; live sidebar mini-video</sub>
     </td>
   </tr>
 </table>

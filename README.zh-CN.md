@@ -36,7 +36,7 @@
     <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL 桌面应用专辑玻璃主题深浅色自适应界面预览：展示 6 秒完成 649.5 MB 48 首 16-bit/44.1 kHz ALAC 原声带实测下载结果、左下角音乐视频迷你播放器、逐曲状态与双账号跨区负载均衡活动日志">
   </picture>
   <br>
-  <sub>测试环境：2 Gbps 带宽，双账号跨区负载均衡（JP 39 · CN 10 次请求，总耗时 6.34 秒）—— 专辑玻璃主题与左下角音乐视频迷你播放器</sub>
+  <sub>2 Gbps 带宽 · 双账号跨区负载均衡（JP 39 · CN 10，6.34 秒）—— 专辑玻璃主题与 MV 迷你播放器</sub>
 </p>
 
 <table>
@@ -50,7 +50,7 @@
     <td width="50%" align="center">
       <img src="./docs/assets/desktop-player-spatial.webp" width="100%" alt="AMDL 桌面端杜比全景声房间轨道视图播放羊文学《Burning》，实时呈现 15 个动态音频对象、3D 扬声器阵列与对象频谱条">
       <br>
-      <sub>杜比全景声房间（轨道视图），实时追踪三维声场对象并支持双耳渲染</sub>
+      <sub>杜比全景声房间（轨道视图），实时追踪三维声场对象</sub>
     </td>
   </tr>
   <tr>
