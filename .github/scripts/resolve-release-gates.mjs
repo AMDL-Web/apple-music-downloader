@@ -108,6 +108,10 @@ export function planRelease(ci, opts) {
     throw new Error(`Release blocked for ${opts.sha}: push CI ${ci.state} ${ci.jobs?.join(', ') ?? ''}; resolve push CI before packaging`);
   }
   if (fastRC(opts)) return false;
+  // When invoked by main.yml in parallel with push CI, skip redundant inner
+  // gates while push CI is still running; --publish will wait for and verify
+  // the full push CI gate before publishing.
+  if (opts.parallelCI && opts.mode !== 'true' && ci.state === 'pending') return false;
   return opts.mode === 'true' || ci.state !== 'full';
 }
 
@@ -125,14 +129,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     prerelease: process.env.PRERELEASE === 'true',
     mode: process.env.INPUT_RUN_GATES || 'auto',
     passedSHA: process.env.PASSED_SHA,
+    parallelCI: process.env.PARALLEL_CI === 'true',
   };
   const inspect = () => inspectPush(process.env.GITHUB_REPOSITORY, opts.sha);
   let ci = inspect();
-  console.log(`Push CI at ${opts.sha}: ${ci.state}; mode=${opts.mode}, fast RC=${fastRC(opts)}`);
+  console.log(`Push CI at ${opts.sha}: ${ci.state}; mode=${opts.mode}, fast RC=${fastRC(opts)}, parallel CI=${opts.parallelCI}`);
   const publish = process.argv[2] === '--publish';
   // Retry transient reads at both checkpoints. Only wait on running jobs
-  // at publication; packaging can already start in parallel.
-  for (let i = 0; i < 12; i++) {
+  // at publication; packaging can already start in parallel. Allow longer
+  // polling when main.yml runs release packaging in parallel with push CI.
+  const maxPolls = publish && opts.parallelCI ? 48 : 12;
+  for (let i = 0; i < maxPolls; i++) {
     const waitForPush = publish && ci.state === 'pending' && !fastRC(opts);
     if (!waitForPush && !(ci.state === 'unknown' && i < 2)) break;
     await delay(15000);
