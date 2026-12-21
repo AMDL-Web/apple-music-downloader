@@ -659,6 +659,7 @@ export async function runVerifyGpu(required, opts = {}) {
   if (required && preUiFp) removeUiGpuVerificationStamp(preUiFp, cwd);
   const canRun = checkLocalGpuEnv();
   if (!canRun.ok) {
+    if (!required && preUiFp) removeUiGpuVerificationStamp(preUiFp, cwd);
     logError(`FAIL verify-gpu: hardware GPU required (${canRun.reason})`);
     return 1;
   }
@@ -708,6 +709,10 @@ export async function runVerifyGpu(required, opts = {}) {
     invalidateVerifiedGpuCacheEntry(cacheDir, preSnap.key);
   }
 
+  // The publish gate uses the narrower UI fingerprint. Even a dependency-only
+  // cache miss must revoke that stamp before a real rerun can fail or abort.
+  if (!required && preUiFp) removeUiGpuVerificationStamp(preUiFp, cwd);
+
   const motion = await runCmd('gpu-motion', goBin, [
     'test', ...goBuildFlags, '-count=1', '-json', '-run', '^TestGPUMotion$', './apps/desktop/internal/app',
   ], { capture: true });
@@ -717,7 +722,14 @@ export async function runVerifyGpu(required, opts = {}) {
   let gpuRenderer = '';
   for (const line of motion.output.split('\n')) {
     if (!line.startsWith('{')) continue;
-    const event = JSON.parse(line);
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      // Combined output may include driver diagnostics. A pass event and
+      // renderer are still mandatory, and on failure we print the raw log.
+      continue;
+    }
     if (event.Action === 'pass' && event.Test === 'TestGPUMotion') {
       passed = true;
     } else if (event.Action === 'skip' && event.Test === 'TestGPUMotion') {
@@ -799,6 +811,10 @@ export async function runVerifyGpu(required, opts = {}) {
   // be built. Keep its result visible but never reuse it for another run.
   if (!diffComplete) {
     invalidatePriorPass();
+    if (required) {
+      logError('FAIL verify-gpu: a complete base-vs-head comparison is required. Check the base ref and GPU probe compatibility.');
+      return 1;
+    }
     log('  note verify-gpu: no complete base-vs-head comparison, skipping stamp and cache write');
     return 0;
   }

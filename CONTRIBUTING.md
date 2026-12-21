@@ -118,7 +118,12 @@ complete, non-degraded local hardware-GPU pass when the full input fingerprint
 (relevant working-tree/untracked sources, transitive dependencies, gate/probe/
 config files, resolved baseline commit, GPU/driver state, and tool environment)
 and `ui-tree` stamp match; explicit `make verify-gpu` (`--gpu`) always runs the
-full hardware GPU suite without cache reuse. On pull requests
+full hardware GPU suite without cache reuse. If the base cannot build the
+current probe, automatic checks report the head-only result without recording
+a stamp. Forced verification and status publication require a complete
+comparison. Check the base ref and probe compatibility before retrying.
+
+On pull requests
 touching desktop UI/motion/rendering/theme paths, `CI / GPU visual gate`
 (required by `Build and test`) verifies a maintainer-signed `GPU Visual Gate`
 commit status carrying the matching `ui-tree` fingerprint—published

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -238,12 +238,63 @@ test('auto GPU verification reuses exact verified pass while explicit --gpu forc
   }
 });
 
+test('automatic GPU cache misses revoke the previous UI stamp even when only a dependency changed', async (t) => {
+  for (const [label, failures, expectedExit] of [
+    ['failed', { motionOk: false }, 1],
+    ['degraded', { diffMode: 'self-only-fallback', diffDegraded: true }, 0],
+    ['interrupted', { onStep() { throw new Error('interrupted'); } }, null],
+  ]) {
+    const { root, defaultProbes } = createFakeRepo(t);
+    const seed = makeVerifyOpts(root, defaultProbes, makeStubRunners());
+    assert.equal(await runVerifyGpu(false, seed.opts), 0);
+    const [old] = readUiGpuVerificationStamps(root);
+    writeFileSync(join(root, 'internal/dep/dep.go'), 'package dep // changed\n');
+    const snap = await computeVerifyGpuSnapshot({ cwd: root, env: seed.opts.env, ...defaultProbes });
+    assert.equal(snap.uiTreeFingerprint, old.fingerprint);
+    const stubs = makeStubRunners(failures);
+    const run = runVerifyGpu(false, makeVerifyOpts(root, defaultProbes, stubs).opts);
+    if (expectedExit === null) await assert.rejects(run, /interrupted/);
+    else assert.equal(await run, expectedExit, label);
+    assert.equal(stubs.calls[0]?.label, 'gpu-motion', label);
+    assert.deepEqual(readUiGpuVerificationStamps(root), [], label);
+  }
+});
+
+test('malformed motion output preserves the diagnostic and cannot pass without a test result', async (t) => {
+  const { root, defaultProbes } = createFakeRepo(t);
+  const diagnostic = '{driver diagnostic';
+  const { opts, logs } = makeVerifyOpts(root, defaultProbes, {
+    runCmd: async () => ({ code: 1, output: diagnostic, ms: 1 }),
+  });
+  assert.equal(await runVerifyGpu(false, opts), 1);
+  assert.ok(logs.some((line) => line.includes(diagnostic)));
+  assert.deepEqual(readUiGpuVerificationStamps(root), []);
+});
+
+test('publishing without a stamp runs hardware verification just once and propagates failure', (t) => {
+  const { root, binDir } = createFakeRepo(t);
+  for (const file of ['gpu-visual-gate.mjs', 'auto-release.mjs']) {
+    writeFileSync(join(binDir, file), readFileSync(new URL(file, import.meta.url)));
+  }
+  writeFileSync(join(binDir, 'verify-changed.mjs'), `
+    import { appendFileSync } from 'node:fs';
+    appendFileSync('attempts', JSON.stringify(process.argv.slice(2)) + '\\n');
+    if (process.argv.includes('--gpu')) process.exit(17);
+  `);
+  const result = spawnSync(process.execPath, [join(binDir, 'gpu-visual-gate.mjs'), '--publish'], {
+    cwd: root, encoding: 'utf8',
+  });
+  assert.equal(result.status, 17, result.stderr);
+  assert.equal(readFileSync(join(root, 'attempts'), 'utf8'), '["--gpu"]\n');
+  assert.deepEqual(readUiGpuVerificationStamps(root), []);
+});
+
 test('failed, degraded, or incomplete forced --gpu re-verification invalidates prior cache hit and prevents stale success stamps', async (t) => {
   for (const [label, forcedStubCfg, expectedExit] of [
     ['forced gpu-motion failure', { motionOk: false }, 1],
     ['forced gpu-banding failure', { bandingOk: false }, 1],
     ['forced gpu-visual-diff failure', { diffOk: false }, 1],
-    ['forced degraded self-only-fallback', { diffMode: 'self-only-fallback', diffDegraded: true }, 0],
+    ['forced degraded self-only-fallback', { diffMode: 'self-only-fallback', diffDegraded: true }, 1],
     ['forced incomplete CPU motion renderer', { motionGpu: 'CPU' }, 1],
     ['forced incomplete banding (<8 scenes)', { bandingOutput: makeBandingOutput(['banding-home', 'banding-settings']) }, 1],
     ['missing banding artifacts', { bandingArtifacts: false }, 1],
@@ -577,4 +628,23 @@ test('concurrent processes writing the same GPU key leave one complete entry', a
   assert.equal(loaded?.key, snap.key);
   assert.ok(ids.some((id) => loaded.diffSummary === id.repeat(2048)));
   assert.deepEqual(readdirSync(cacheDir), [`${snap.key}.json`]);
+});
+
+test('concurrent stamp removals cannot restore a revoked UI result', async (t) => {
+  const { root } = createFakeRepo(t);
+  const fingerprints = Array.from({ length: 24 }, (_, i) => i.toString(16).padStart(64, '0'));
+  const stamps = [...fingerprints, 'untouched'].map((fingerprint) => ({ fingerprint }));
+  writeFileSync(join(root, '.git', UI_GPU_STAMP_FILENAME), JSON.stringify({ version: 1, stamps }));
+  const gate = new URL('./gpu-visual-gate.mjs', import.meta.url).href;
+  const script = `
+    import { removeUiGpuVerificationStamp } from ${JSON.stringify(gate)};
+    for (const fp of process.argv.slice(1)) {
+      if (!removeUiGpuVerificationStamp(fp)) process.exit(1);
+    }
+  `;
+  const run = promisify(execFile);
+  await Promise.all([0, 1, 2].map((offset) => run(process.execPath, [
+    '--input-type=module', '-e', script, ...fingerprints.filter((_, i) => i % 3 === offset),
+  ], { cwd: root })));
+  assert.deepEqual(readUiGpuVerificationStamps(root), [{ fingerprint: 'untouched' }]);
 });
