@@ -180,9 +180,9 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 func (p *Playback) notchTimelineRow() {
 	p.playerSliderWith(notchTimeline, func(mount func() ui.Element, display, remaining func() string) {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-			monoFn(display, 10.5).Style(s.TextColor(deckMuted), s.Width(36), s.NoShrink(true))
+			monoFn(display, 10.5).Style(s.TextColor(deckMuted), s.Width(32), s.NoShrink(true))
 			mount()
-			monoFn(remaining, 10.5).Style(s.TextColor(deckMuted), s.Width(40), s.NoShrink(true), s.TextAlign(s.End))
+			monoFn(remaining, 10.5).Style(s.TextColor(deckMuted), s.Width(38), s.NoShrink(true), s.TextAlign(s.End))
 		})
 	})
 }

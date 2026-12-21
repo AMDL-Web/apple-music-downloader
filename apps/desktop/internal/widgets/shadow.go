@@ -158,6 +158,35 @@ func drawSoftShadowRect(p *ui.Painter, r ui.Rect, cast ui.Rect, sh SoftShadow, s
 	softShadowBackdrop.Draw(p, r, shader.Options{Values: bgVals})
 }
 
+// SoftShadowPainter reuses shader uniform buffers for custom Draw callbacks
+// that paint a float32-dithered shadow directly behind a custom vector shape.
+type SoftShadowPainter struct {
+	solidVals *shader.Values
+	bgVals    *shader.Values
+}
+
+// Draw paints sh around cast (in p's coordinate space), clipped to bounds.
+func (sp *SoftShadowPainter) Draw(p *ui.Painter, bounds, cast ui.Rect, sh SoftShadow) {
+	if !sh.active() || cast.W <= 0 || cast.H <= 0 {
+		return
+	}
+	if sp.solidVals == nil {
+		sp.solidVals = softShadowSolid.NewValues()
+		sp.bgVals = softShadowBackdrop.NewValues()
+	}
+	pad := sh.pad()
+	x0 := max(bounds.X, cast.X-pad)
+	y0 := max(bounds.Y, cast.Y-pad)
+	x1 := min(bounds.X+bounds.W, cast.X+cast.W+pad)
+	y1 := min(bounds.Y+bounds.H, cast.Y+cast.H+pad)
+	if x1 <= x0 || y1 <= y0 {
+		return
+	}
+	sub := ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+	localCast := ui.Rect{X: cast.X - x0, Y: cast.Y - y0, W: cast.W, H: cast.H}
+	drawSoftShadowRect(p, sub, localCast, sh, sp.solidVals, sp.bgVals)
+}
+
 // ShowSoftShadowStatic mounts an absolute, pass-through shadow layer behind
 // its parent's subsequent children for a fixed SoftShadow without registering
 // any reactive effect.

@@ -241,7 +241,9 @@ func (a *App) notchContent(n *NotchState) {
 	p := a.Player
 	c.Root().Style(s.Background(s.Transparent))
 
-	spring := ui.Animation{Spring: ui.SpringOptions{Duration: 520 * time.Millisecond, Bounce: 0.22}}
+	// Bounded crisp easing avoids underdamped tail bounce while keeping the
+	// notch silhouette expansion swift and physically grounded (U-03).
+	spring := ui.Animation{Duration: 380 * time.Millisecond, Ease: ui.CubicBezier(0.22, 1, 0.36, 1)}
 	if !a.PageMotion || a.NoMotion {
 		spring = ui.Animation{}
 	} else {
@@ -275,6 +277,7 @@ func (a *App) notchContent(n *NotchState) {
 	}, spring)
 
 	size := c.Size()
+	var shadowPainter widgets.SoftShadowPainter
 	stage := ui.Box().Key("notch-stage").Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(paint *ui.Painter, r ui.Rect) {
 		w := max(0, wAnim.Peek())
 		h := max(0, hAnim.Peek())
@@ -283,11 +286,21 @@ func (a *App) notchContent(n *NotchState) {
 		}
 		cx := r.X + r.W/2
 		open := openAnim.Peek()
-		foot := 10 + 18*open
-		flare := 6 + 8*open
+		hello := helloAnim.Peek()
+		foot := 10 + 18*open + 8*hello*(1-open)
+		flare := 6 + 8*open + 3*hello*(1-open)
 		path := notchShape(cx, w, h, flare, foot)
-		if open > 0.05 {
-			paint.Shadow(ui.Rect{X: cx - w/2, Y: r.Y + h - 40, W: w, H: 40}, foot, 0, 14, 30, -6, s.RGBA(0, 0, 0, 0.45*open))
+		shadowAlpha := max(open, 0.65*hello)
+		if shadowAlpha > 0.05 {
+			cast := ui.Rect{X: cx - w/2, Y: r.Y + h - min(h, 40), W: w, H: min(h, 40)}
+			shadowPainter.Draw(paint, r, cast, widgets.SoftShadow{
+				OffsetY: 10,
+				Blur:    26,
+				Spread:  -6,
+				Radius:  foot,
+				Color:   s.RGBA(0, 0, 0, 0.45*shadowAlpha),
+				Ground:  s.Transparent,
+			})
 		}
 		paint.FillPath(path, s.RGB(0, 0, 0))
 	})
@@ -296,6 +309,7 @@ func (a *App) notchContent(n *NotchState) {
 		_ = wAnim.Get()
 		_ = hAnim.Get()
 		_ = openAnim.Get()
+		_ = helloAnim.Get()
 		stage.Repaint()
 	})
 
@@ -307,7 +321,9 @@ func (a *App) notchContent(n *NotchState) {
 			s.Height(func() float32 { return max(0, hAnim.Get()) }),
 			s.Overflow(s.Clip), s.TextColor(deckWhite),
 			s.Dynamic(func() s.Attr {
-				foot := 10 + 18*openAnim.Get()
+				open := openAnim.Get()
+				hello := helloAnim.Get()
+				foot := 10 + 18*open + 8*hello*(1-open)
 				return s.Radius(0, 0, foot, foot)
 			}),
 		)
