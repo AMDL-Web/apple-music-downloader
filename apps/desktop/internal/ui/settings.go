@@ -1375,7 +1375,14 @@ const fieldPadX, fieldUnitGap = 10, 6
 // fieldBoxUnit is fieldBox with unit, when there is one, at its right.
 func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, monoFace bool, unit string) (box ui.Element, in *ui.TextInputElement) {
 	box = ui.Row().Style(
-		style.Grow(1), style.Height(32), style.Padding(0, fieldPadX, 0, fieldPadX),
+		style.Grow(1),
+		style.Height(func() style.Length {
+			if phoneLayout() {
+				return style.Px(40)
+			}
+			return style.Px(32)
+		}),
+		style.Padding(0, fieldPadX, 0, fieldPadX),
 		style.Gap(fieldUnitGap), style.Radius(radiusControl), style.Align(style.Center),
 		style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 	)
@@ -1400,7 +1407,14 @@ func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, mono
 // so secrets stay masked by default but can be revealed on demand.
 func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
 	box = ui.Row().Style(
-		style.Grow(1), style.Height(32), style.Padding(0, 4, 0, fieldPadX),
+		style.Grow(1),
+		style.Height(func() style.Length {
+			if phoneLayout() {
+				return style.Px(40)
+			}
+			return style.Px(32)
+		}),
+		style.Padding(0, 4, 0, fieldPadX),
 		style.Gap(4), style.Radius(radiusControl), style.Align(style.Center),
 		style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 	)
@@ -1421,7 +1435,13 @@ func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool]
 				lbl = locales.ActionHide()
 			}
 			ui.ButtonBase().Key(key+"-eye").Label(lbl).Style(
-				style.Width(26), style.Height(26), style.Radius(radiusInner),
+				style.Dynamic(func() style.Attr {
+					if phoneLayout() {
+						return style.Of(style.Width(34), style.Height(34))
+					}
+					return style.Of(style.Width(26), style.Height(26))
+				}),
+				style.Radius(radiusInner),
 				style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
 				style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash)),
 			).OnClick(func() {

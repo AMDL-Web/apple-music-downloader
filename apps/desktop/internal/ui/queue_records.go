@@ -204,7 +204,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 						})
 					})
 				})
-				moreIconButton("more", menu).Style(style.Width(34), style.Height(34)).Label(a.moreActionsLabel())
+				moreIconButton("more", menu).Style(style.Width(40), style.Height(40)).Label(a.moreActionsLabel())
 				return
 			}
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {

@@ -553,7 +553,7 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 						}
 						b := button(buttonGhost, label, icBack)
 						if bk.phone {
-							b.Style(s.Height(36))
+							b.Style(s.Height(40))
 						}
 						a.flyFade(b)
 						b.OnClick(func() {

@@ -451,7 +451,13 @@ func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func()
 func buildSegments(key string, selected *ui.Signal[int], labels, room []func() string, colors func(int) style.Color, tips []string, motion ui.Animation) (ui.Element, []ui.Element) {
 	parts := ui.SegmentedBase(selected)
 	track := parts.Group.Key(key).Style(
-		style.Height(groupRow), style.Padding(3), style.Gap(4),
+		style.Height(func() style.Length {
+			if phoneLayout() {
+				return style.Px(38)
+			}
+			return style.Px(groupRow)
+		}),
+		style.Padding(3), style.Gap(4),
 		style.Radius(radiusFull), style.Background(adaptiveInk.Wash), style.Align(style.Center),
 	)
 	segs := make([]ui.Element, len(labels))
@@ -464,7 +470,13 @@ func buildSegments(key string, selected *ui.Signal[int], labels, room []func() s
 			labelFn := lFn
 			isSel := func() bool { return selIdx.Is(idx) }
 			seg := parts.Segment().Style(
-				style.Height(groupRow-6), style.Padding(0, 12), style.Radius(radiusFull),
+				style.Height(func() style.Length {
+					if phoneLayout() {
+						return style.Px(32)
+					}
+					return style.Px(groupRow - 6)
+				}),
+				style.Padding(0, 12), style.Radius(radiusFull),
 				style.Align(style.Center), style.Cursor(style.CursorPointer),
 				style.When(func() bool { return isSel() && still() }, style.Background(adaptiveInk.Pill)),
 				style.When(func() bool { return !isSel() }, style.Hover(style.Background(adaptiveInk.Track))),
@@ -617,7 +629,13 @@ func artButtonFn(text string, bg, fg func() style.Color) ui.Element {
 // AccentInk text when the currently selected option is focused.
 func styleSelectItem(item ui.Element, label string, checked func() bool) {
 	item.Style(
-		style.Height(28), style.Padding(0, 10, 0, 10),
+		style.Height(func() style.Length {
+			if phoneLayout() {
+				return style.Px(42)
+			}
+			return style.Px(28)
+		}),
+		style.Padding(0, 10, 0, 10),
 		style.Radius(radiusControl), style.Align(style.Center),
 		style.Cursor(style.CursorPointer),
 		style.Background(func() style.Color {

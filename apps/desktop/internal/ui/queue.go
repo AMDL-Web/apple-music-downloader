@@ -1878,7 +1878,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 						})
 					})
 				})
-				moreIconButton("more", menu).Style(style.Width(34), style.Height(34)).Label(a.moreActionsLabel())
+				moreIconButton("more", menu).Style(style.Width(40), style.Height(40)).Label(a.moreActionsLabel())
 				return
 			}
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
@@ -2126,7 +2126,7 @@ func queueTabRoom(n int) string {
 func (a *App) queuePhoneTabs(key string, selected *ui.Signal[int], labels []func() string, colors func(int) style.Color) {
 	parts := ui.SegmentedBase(selected)
 	track := parts.Group.Key(key).Style(
-		style.Height(32), style.Padding(2), style.Gap(2),
+		style.Height(38), style.Padding(3), style.Gap(2),
 		style.Radius(radiusFull), style.Background(adaptiveInk.Wash), style.Align(style.Center),
 	)
 	segs := make([]ui.Element, len(labels))
@@ -2138,7 +2138,7 @@ func (a *App) queuePhoneTabs(key string, selected *ui.Signal[int], labels []func
 			labelFn := lFn
 			isSel := func() bool { return selIdx.Is(idx) }
 			seg := parts.Segment().Style(
-				style.Height(28), style.Padding(0, 9), style.Radius(radiusFull),
+				style.Height(32), style.Padding(0, 11), style.Radius(radiusFull),
 				style.Align(style.Center), style.Cursor(style.CursorPointer),
 				style.When(func() bool { return isSel() && still() }, style.Background(adaptiveInk.Pill)),
 			)

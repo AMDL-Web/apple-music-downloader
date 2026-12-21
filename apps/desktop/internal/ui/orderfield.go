@@ -613,7 +613,7 @@ func (a *App) codecRow(
 				b := ui.ButtonBase().Key(key).Label(lbl).Tooltip(lbl).Disabled(disabledFn).DimDisabled(false).Style(
 					s.Dynamic(func() s.Attr {
 						if a.isTouch() {
-							return s.Of(s.Width(32), s.Height(32))
+							return s.Of(s.Width(34), s.Height(34))
 						}
 						return s.Of(s.Width(22), s.Height(22))
 					}),
@@ -669,7 +669,7 @@ func (a *App) codecRow(
 		tog := ui.ButtonBase().Key("toggle-"+v).Label(togLabel).Tooltip(togLabel).Disabled(togDisabled).DimDisabled(false).Style(
 			s.Dynamic(func() s.Attr {
 				if a.isTouch() {
-					return s.Of(s.Width(32), s.Height(32))
+					return s.Of(s.Width(34), s.Height(34))
 				}
 				return s.Of(s.Width(22), s.Height(22))
 			}),
@@ -711,7 +711,9 @@ func (a *App) codecRow(
 				return icPlus
 			}).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
 		})
-		ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(adaptiveInk.Faint))
+		ui.Show(func() bool { return !a.isPhone() }, func() {
+			ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(adaptiveInk.Faint))
+		})
 	})
 }
 
@@ -846,7 +848,9 @@ func (a *App) codecDragGhost() {
 					return icPlus
 				}).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
 			})
+			ui.Show(func() bool { return !a.isPhone() }, func() {
 			ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(adaptiveInk.Faint))
+		})
 		})
 	})
 }

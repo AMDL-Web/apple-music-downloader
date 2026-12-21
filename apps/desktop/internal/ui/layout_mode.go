@@ -218,10 +218,19 @@ func (a *App) titlePlayerAllowed() bool {
 	return !a.isPhone() && !a.sidebarPushOpen() && !a.sidebarDrawerOpen()
 }
 
+// keyboardOpen reports whether a soft virtual keyboard is currently occluding
+// the lower portion of the viewport (hardware home indicators stay <= 48 DIP
+// while mobile soft keyboards are typically 220-360 DIP).
+func (a *App) keyboardOpen() bool {
+	return a.effectiveSafeArea().Bottom >= 120
+}
+
 // mobileTabBarShown reports whether the dedicated phone bottom tab bar is
-// rendered in flow at the bottom of the shell.
+// rendered in flow at the bottom of the shell. It yields while the virtual
+// keyboard is open so bottom navigation never rides on top of the keyboard
+// and crushes search/form content.
 func (a *App) mobileTabBarShown() bool {
-	if !a.isPhone() {
+	if !a.isPhone() || a.keyboardOpen() {
 		return false
 	}
 	if a.sig.ready {
@@ -362,7 +371,7 @@ func (a *App) mobileTabItem(
 	isOn := func() bool { return navSel.Is(target) }
 	btn := ui.ButtonBase().Key(key).Label(name).Style(
 		style.Grow(1), style.Basis(0), style.MinWidth(0),
-		style.MinHeight(44),
+		style.MinHeight(48),
 		style.Radius(radiusControl),
 		style.Align(style.Center), style.Justify(style.Center),
 		style.Cursor(style.CursorPointer),
@@ -448,7 +457,7 @@ func (a *App) mobileHeaderBar(key, backLabel, title string, onBack func(), right
 		style.BorderWidth(0, 0, 1, 0),
 	).Children(func() {
 		back := button(buttonGhost, backLabel, icBack).Key(key+"-back").Style(
-			style.Height(36), style.NoShrink(true),
+			style.Height(40), style.NoShrink(true),
 		)
 		back.OnClick(onBack)
 		ui.Text(title).Style(

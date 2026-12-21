@@ -863,11 +863,19 @@ func TestMobilePlayerMiniBarFullscreenAndOrigin(t *testing.T) {
 	}
 	assertNoHorizontalOverflowAccess(t, tt, "player-portrait", 390)
 
+	// Verify portrait dock switcher buttons keep 0px horizontal shift when
+	// toggling Lyrics (which reveals lyricOptions in the balanced left slot).
+	queueBefore, okQB := tt.AccessByRole(ui.RoleButton, locales.PlayerQueue())
 	// Switch to Lyrics — width must be full single-pane (>= 300 DIP), not crushed to ~50 DIP.
 	if err := tt.Click(locales.PlayerLyrics()); err != nil {
 		t.Fatalf("switch to portrait Lyrics: %v", err)
 	}
 	mobileSettleFrames(tt, 6)
+	if queueAfter, okQA := tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); okQB && okQA {
+		if math.Abs(float64(queueAfter.Bounds.X-queueBefore.Bounds.X)) > 0.5 {
+			t.Errorf("portrait dock shifted horizontally when opening Lyrics: queue X %.1f -> %.1f", queueBefore.Bounds.X, queueAfter.Bounds.X)
+		}
+	}
 	lyricSample := "Lyric line 07 across the full portrait mobile stage"
 	if lr, ok := tt.Find(lyricSample); !ok {
 		t.Errorf("portrait Lyrics missing %q (texts=%q)", lyricSample, tt.Texts())
@@ -888,12 +896,21 @@ func TestMobilePlayerMiniBarFullscreenAndOrigin(t *testing.T) {
 		assertWithinWindow(t, qr, "portrait-queue-track", 390, 844)
 	}
 
-	// Switch to Spatial stage and open tuning popover; confirm everything stays within [0, 390].
+	// Switch to Spatial stage and open tuning popover; confirm everything stays within [0, 390]
+	// and that Spatial bottom controls sit cleanly ABOVE portraitDock with zero vertical collision.
 	if err := tt.Click(locales.PlayerSpatial()); err != nil {
 		t.Fatalf("switch to portrait Spatial: %v", err)
 	}
 	mobileSettleFrames(tt, 6)
 	assertNoHorizontalOverflowAccess(t, tt, "player-spatial-mobile", 390)
+	if ctrlBtn, okC := tt.AccessByRole(ui.RoleButton, locales.PlayerSpatialControls()); okC {
+		if dockBtn, okD := tt.AccessByRole(ui.RoleButton, locales.PlayerLyrics()); okD {
+			if ctrlBtn.Bounds.Y+ctrlBtn.Bounds.H > dockBtn.Bounds.Y+0.5 {
+				t.Errorf("[player-spatial-mobile] spatial controls (bottom=%.1f) collide with portraitDock (top=%.1f)",
+					ctrlBtn.Bounds.Y+ctrlBtn.Bounds.H, dockBtn.Bounds.Y)
+			}
+		}
+	}
 
 	if err := tt.Click(locales.PlayerSpatialControls()); err != nil {
 		t.Fatalf("open spatial tuning popover: %v", err)
@@ -1015,15 +1032,28 @@ func TestMobileSafeAreaAndKeyboardInsets(t *testing.T) {
 	}
 	checkBounds("safari-web-insets", 390, 844)
 
-	// 4. Virtual keyboard inset (47 top, 300 bottom).
+	// 4. Virtual keyboard inset (47 top, 300 bottom) — bottom tab bar and
+	// floating mini player yield while the keyboard is up so form/search
+	// viewports aren't crushed, while toasts still clear the 300 DIP keyboard.
 	tt.SetInsets(47, 0, 300, 0)
 	a.SetWebSafeArea(ui.Insets{})
 	mobileSettleFrames(tt, 4)
-	tabTopKB, _ := mobileTabBarTop(t, tt, 844)
-	if tabTopKB > 844-300-mobileTabBarHeight+10 {
-		t.Errorf("[keyboard-inset] mobile-tab-bar top=%.1f did not clear 300 DIP keyboard inset", tabTopKB)
+	if !a.keyboardOpen() {
+		t.Errorf("[keyboard-inset] expected keyboardOpen()=true for 300 DIP bottom inset")
 	}
-	checkBounds("keyboard-inset", 390, 844)
+	if _, hasTab := mobileTabBarTop(t, tt, 844); hasTab {
+		t.Errorf("[keyboard-inset] mobile-tab-bar should yield while virtual keyboard is open")
+	}
+	if _, hasMini := mobileMiniPlayerRect(tt); hasMini {
+		t.Errorf("[keyboard-inset] mobile-player-bar should yield while virtual keyboard is open")
+	}
+	if toastR, ok := tt.Find("Safe area notice"); ok {
+		assertWithinWindow(t, toastR, "keyboard-inset:toast", 390, 844)
+		if toastR.Y+toastR.H > 844-300+1 {
+			t.Errorf("[keyboard-inset] toast (bottom=%.1f) overlaps 300 DIP keyboard (top=544)", toastR.Y+toastR.H)
+		}
+	}
+	assertZeroUntracked(t, tt, "keyboard-inset")
 
 	// 5. Fullscreen player respects safe areas cleanly.
 	tt.SetInsets(47, 0, 34, 0)

@@ -245,7 +245,14 @@ func settingsSelectOptions(key, title string, width float32, curSig *ui.Signal[s
 		}
 	})
 	trigger := sel.Trigger.Key(key).Label(title).Style(
-		widthAttr, style.Height(32), style.Padding(0, 10, 0, 10), style.Gap(8),
+		widthAttr,
+		style.Height(func() style.Length {
+			if phoneLayout() {
+				return style.Px(40)
+			}
+			return style.Px(32)
+		}),
+		style.Padding(0, 10, 0, 10), style.Gap(8),
 		style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1),
 		style.BorderColor(func() style.Color {
 			if sel.Open() {
@@ -283,7 +290,12 @@ const settingsMenuInset = 6
 
 func settingsSelectItem(item ui.Element, label string, checked func() bool) {
 	styleSelectItem(item, label, checked)
-	item.Style(style.Height(30))
+	item.Style(style.Height(func() style.Length {
+		if phoneLayout() {
+			return style.Px(42)
+		}
+		return style.Px(30)
+	}))
 }
 
 func settingsSelectPanel(panel ui.Element, width float32) {
