@@ -53,6 +53,33 @@ func PlayerLocal() string {
 func PlayerPreview() string {
 	return pickLang("Preview", "预览", "預覽", "プレビュー")
 }
+func PlayerVideoPreviewAccount() string {
+	return pickLang(
+		"Preview only · Full video requires a local account",
+		"仅预览 · 完整 MV 需登录本地账号",
+		"僅預覽 · 完整 MV 需登入本機帳號",
+		"プレビューのみ · フル再生にはローカルアカウントが必要",
+	)
+}
+func PlayerVideoPreviewBrowser() string {
+	return pickLang(
+		"Preview only · Full video unsupported in this browser",
+		"仅预览 · 当前浏览器不支持完整视频",
+		"僅預覽 · 目前瀏覽器不支援完整影片",
+		"プレビューのみ · このブラウザはフル再生に非対応です",
+	)
+}
+func PlayerVideoPreviewUnavailable() string {
+	return pickLang(
+		"Preview only · Full video unavailable",
+		"仅预览 · 完整 MV 暂不可用",
+		"僅預覽 · 完整 MV 暫時無法使用",
+		"プレビューのみ · フル映像を利用できません",
+	)
+}
+func PlayerVideoPreviewSignIn() string {
+	return pickLang("Sign in", "去登录", "去登入", "サインイン")
+}
 func PlayerPiP() string {
 	return pickLang("Picture in Picture", "画中画", "子母畫面", "ピクチャ・イン・ピクチャ")
 }

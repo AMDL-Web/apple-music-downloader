@@ -78,6 +78,7 @@ func (a *App) musicVideoSettings() {
 			})
 			return
 		}
+		a.localAccountSectionNotice("mv-local-account-notice")
 		a.mvQualityGroup()
 		a.set.opening.afterGroup("music_video", func() {
 			a.mvSubtitlesGroup()
@@ -353,6 +354,7 @@ func (a *App) drmPoolHeaderRow() {
 		importing bool
 		verifying bool
 		canPick   bool
+		noLocal   bool
 	}
 	ui.DynamicOn(func() headKey {
 		_ = a.sig.revDRM.Get()
@@ -366,6 +368,7 @@ func (a *App) drmPoolHeaderRow() {
 			importing: a.Store.DRM.Importing,
 			verifying: a.Store.DRM.VerifyingAll,
 			canPick:   a.PickDRMFile != nil,
+			noLocal:   a.localAccountMissing(),
 		}
 	}, func(hk headKey) {
 		importLbl := locales.DrmPoolImport()
@@ -374,7 +377,8 @@ func (a *App) drmPoolHeaderRow() {
 		} else if hk.count >= hk.maxCount {
 			importLbl = locales.DrmPoolLimitReached()
 		}
-		importOff := hk.importing || hk.count >= hk.maxCount || !hk.canPick
+		importOff := hk.importing || hk.count >= hk.maxCount || !hk.canPick || hk.noLocal
+		verifyOff := hk.verifying || hk.noLocal
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			buttonRooms(buttonPlain, importLbl, icPlus, importOff,
 				locales.DrmPoolImport(), locales.DrmPoolImporting(), locales.DrmPoolLimitReached(),
@@ -388,15 +392,16 @@ func (a *App) drmPoolHeaderRow() {
 				ui.Text(locales.DrmPoolOrderHint()).TooltipTruncated().Style(
 					s.FontSize(12), s.TextColor(adaptiveInk.Muted),
 					s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
+					settingsLabelOpacity(a.localAccountMissing),
 				)
 				verLbl := locales.DrmPoolVerifyAll()
 				if hk.verifying {
 					verLbl = locales.DrmPoolVerifying()
 				}
-				buttonRooms(buttonGhost, verLbl, nil, hk.verifying,
+				buttonRooms(buttonGhost, verLbl, nil, verifyOff,
 					locales.DrmPoolVerifyAll(), locales.DrmPoolVerifying(),
 				).Key("drm-verify-all-btn").Style(s.Height(30)).OnClick(func() {
-					if !hk.verifying {
+					if !verifyOff {
 						a.Store.VerifyAllDRMCredentials()
 						a.Sync()
 					}
@@ -410,9 +415,10 @@ func (a *App) drmPoolEmptyRow() {
 	type emptyKey struct {
 		importing bool
 		canPick   bool
+		noLocal   bool
 	}
 	ui.Row().Key("drm-pool-empty").Style(s.Gap(12), s.Align(s.Center), s.Padding(2, 0)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2), settingsLabelOpacity(a.localAccountMissing)).Children(func() {
 			ui.Text(locales.DrmPoolEmptyTitle()).Style(s.FontSize(13), s.FontWeight(600), s.SingleLine(true))
 			ui.Text(locales.DrmPoolEmptyHelp()).TooltipTruncated().Style(
 				s.FontSize(12), s.TextColor(adaptiveInk.Muted), s.SingleLine(true), s.Ellipsis("…"),
@@ -423,13 +429,14 @@ func (a *App) drmPoolEmptyRow() {
 			return emptyKey{
 				importing: a.Store.DRM.Importing,
 				canPick:   a.PickDRMFile != nil,
+				noLocal:   a.localAccountMissing(),
 			}
 		}, func(ek emptyKey) {
 			lbl := locales.DrmPoolImport()
 			if ek.importing {
 				lbl = locales.DrmPoolImporting()
 			}
-			off := ek.importing || !ek.canPick
+			off := ek.importing || !ek.canPick || ek.noLocal
 			buttonRooms(buttonPlain, lbl, icPlus, off,
 				locales.DrmPoolImport(), locales.DrmPoolImporting(),
 			).Key("drm-import-empty-btn").Style(s.Height(30), s.NoShrink(true)).OnClick(func() {
@@ -482,6 +489,7 @@ func (a *App) drmOrderField() {
 		metrics:      drmOrderMetrics,
 		min:          0,
 		state:        &a.set.drmOrder,
+		locked:       a.localAccountMissing,
 		watch: func() {
 			_ = a.sig.revDRM.Get()
 			_ = a.sig.revDRMDrag.Get()
@@ -505,6 +513,12 @@ func (a *App) drmOrderField() {
 			}, func(id string) string { return id }, renderRow)
 		},
 		rowLabel: func(id string) string { return credOf(id).Name },
+		rowOpacity: func(string, func() (bool, int, []string, []string)) float32 {
+			if a.localAccountMissing() {
+				return 0.6
+			}
+			return 1
+		},
 		rowBody: func(id string, pos func() (bool, int, []string, []string)) {
 			// Center 2-line body: device name + protocol/level on line 1,
 			// verification status + tier + latency on line 2.
@@ -547,7 +561,7 @@ func (a *App) drmOrderField() {
 			})
 		},
 		beforeToggle: func(id string) {
-			verOff := func() bool { return a.isDRMVerifying(id) }
+			verOff := func() bool { return a.isDRMVerifying(id) || a.localAccountMissing() }
 			verLbl := func() string { return locales.DrmActionVerify(credOf(id).Name) }
 			verBtn := ui.ButtonBase().Key("drm-verify-"+id).Label(verLbl).Tooltip(verLbl).Disabled(verOff).DimDisabled(false).Style(
 				s.Width(22), s.Height(22), s.Radius(radiusInner),
@@ -576,15 +590,29 @@ func (a *App) drmOrderField() {
 			})
 		},
 		afterToggle: func(id string) {
+			delOff := a.localAccountMissing
 			delLbl := func() string { return locales.DrmActionRemove(credOf(id).Name) }
-			del := ui.ButtonBase().Key("drm-remove-"+id).Label(delLbl).Tooltip(delLbl).Style(
+			del := ui.ButtonBase().Key("drm-remove-"+id).Label(delLbl).Tooltip(delLbl).Disabled(delOff).DimDisabled(false).Style(
 				s.Width(22), s.Height(22), s.Radius(radiusInner),
 				s.Align(s.Center), s.Justify(s.Center),
-				s.Cursor(s.CursorPointer), s.Hover(s.Background(adaptiveInk.Track)),
+				ui.LiveOpacity(func() float32 {
+					if delOff() {
+						return 0.35
+					}
+					return 1
+				}),
+				s.Dynamic(func() s.Attr {
+					if delOff() {
+						return s.Of()
+					}
+					return s.Of(s.Cursor(s.CursorPointer), s.Hover(s.Background(adaptiveInk.Track)))
+				}),
 			)
 			del.OnClick(func() {
-				a.Store.DeleteDRMCredential(id)
-				a.Sync()
+				if !delOff() {
+					a.Store.DeleteDRMCredential(id)
+					a.Sync()
+				}
 			})
 			del.Children(func() {
 				ui.Icon(icTrash).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))

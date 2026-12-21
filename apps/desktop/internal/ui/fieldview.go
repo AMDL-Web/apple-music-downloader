@@ -160,7 +160,7 @@ func (a *App) fieldOff(f *configField) bool {
 		on, _ := a.configVal("download.check_integrity").(bool)
 		return !on
 	}
-	if f.section == "library_sync" || f.key == "download.radio_duration_seconds" {
+	if f.section == "library_sync" || f.section == "music_video" || f.key == "download.radio_duration_seconds" {
 		if a.localAccountMissing() {
 			return true
 		}
@@ -385,7 +385,7 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 				} else if f.helpValFn != nil {
 					helpFn := func() string { return f.helpValFn(a.configVal(f.key)) }
 					settingsHelp(helpFn)
-				} else if f.key == "library_sync.enabled" || f.key == "download.radio_duration_seconds" {
+				} else if f.key == "download.radio_duration_seconds" {
 					settingsHelp(func() string {
 						if a.localAccountMissing() {
 							return locales.SettingsRequiresLocalAccount()
