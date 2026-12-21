@@ -18,6 +18,7 @@ import (
 	"time"
 
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
+	"github.com/SyngUp/amcore-hiro-go/hls"
 
 	"amdl/internal/mvstream"
 	"amdl/internal/webplayer"
@@ -194,7 +195,7 @@ type httpRangeSource struct {
 
 func (h httpRangeSource) ReadRange(ctx context.Context, offset, length int64) ([]byte, error) {
 	if offset >= 0 && offset < 1<<20 && length > 0 && length <= 1<<20 {
-		return h.cache.Read(ctx, h.url, mvstream.ByteRange{Offset: offset, Length: length}, func() ([]byte, error) { return h.fetch(ctx, offset, length) })
+		return h.cache.Read(ctx, h.url, &hls.ByteRange{Offset: offset, Length: length, HasOffset: true}, func() ([]byte, error) { return h.fetch(ctx, offset, length) })
 	}
 	return h.fetch(ctx, offset, length)
 }

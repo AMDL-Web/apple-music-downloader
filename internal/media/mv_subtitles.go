@@ -44,22 +44,7 @@ func (d *Downloader) extractMVSubtitles(
 			if exErr != nil {
 				logging.FromContext(ctx, d.logger).Warn("extract MV in-stream captions failed", "error", exErr)
 			} else if len(extracted) > 0 {
-				ccs := master.ClosedCaptionRenditions(variant.ClosedCaptions)
-				if len(ccs) == 0 && master != nil {
-					ccs = master.ClosedCaptionRenditions("")
-				}
-				for i := range extracted {
-					if i < len(ccs) {
-						if ccs[i].Language != "" {
-							extracted[i].Language = ccs[i].Language
-						}
-						if ccs[i].Name != "" {
-							extracted[i].Name = ccs[i].Name
-						}
-						extracted[i].Forced = ccs[i].Forced
-					}
-				}
-				tracks = append(tracks, extracted...)
+				tracks = append(tracks, subtitles.AnnotateClosedCaptionTracks(extracted, master, variant.ClosedCaptions)...)
 			}
 		}
 	}
@@ -94,54 +79,27 @@ func (d *Downloader) extractMVSubtitles(
 	return tracks
 }
 
-func (d *Downloader) fetchMVSubtitleSegment(ctx context.Context, segURL string, br *hls.ByteRange) (string, error) {
-	if br == nil || br.Length <= 0 {
-		return d.fetchMVPlaylistText(ctx, segURL)
-	}
+func (d *Downloader) fetchHLSWebVTTTrack(ctx context.Context, playlistURL string, mediaOrigin *time.Duration) ([]subtitles.Cue, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, playlistRequestTimeout)
 	defer cancel()
-	if fg := mvstream.HTTPClientFromContext(ctx); fg != nil {
-		raw, err := mvstream.Fetch(reqCtx, fg, segURL, br)
-		return string(raw), err
+	hc := mvstream.HTTPClientFromContext(ctx)
+	var finish func(cdnhttp.DownloadResult, error)
+	if hc == nil {
+		hc, finish = d.beginHLSStreamTransfer(playlistURL)
 	}
-	hc, finish := d.beginHLSStreamTransfer(segURL)
-	raw, err := mvstream.Fetch(reqCtx, hc, segURL, br)
+	cues, err := subtitles.FetchHLSWebVTTWithOptions(reqCtx, playlistURL, subtitles.WebVTTFetchOptions{
+		HTTPClient:    hc,
+		FetchPlaylist: d.fetchMVPlaylistText,
+		WebVTT:        subtitles.WebVTTOptions{MediaOrigin: mediaOrigin},
+	})
 	if finish != nil {
 		if ctx.Err() != nil {
 			finish(cdnhttp.DownloadResult{}, context.Canceled)
 		} else {
-			finish(cdnhttp.DownloadResult{Written: int64(len(raw)), Total: int64(len(raw))}, err)
+			finish(cdnhttp.DownloadResult{}, err)
 		}
 	}
-	return string(raw), err
-}
-
-func (d *Downloader) fetchHLSWebVTTTrack(ctx context.Context, playlistURL string, mediaOrigin *time.Duration) ([]subtitles.Cue, error) {
-	body, err := d.fetchMVPlaylistText(ctx, playlistURL)
-	if err != nil {
-		return nil, err
-	}
-	opts := subtitles.WebVTTOptions{MediaOrigin: mediaOrigin}
-	if strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(body, "\uFEFF")), "WEBVTT") {
-		return subtitles.ParseWebVTTWithOptions(body, opts), nil
-	}
-	pl, err := hls.ParseEncryptedMediaPlaylist(body, playlistURL)
-	if err != nil {
-		return nil, err
-	}
-	if len(pl.Segments) == 0 {
-		return nil, nil
-	}
-	segments := make([]string, 0, len(pl.Segments))
-	for _, seg := range pl.Segments {
-		segURL := mvstream.ResourceURL(playlistURL, seg.URI)
-		text, err := d.fetchMVSubtitleSegment(ctx, segURL, seg.ByteRange)
-		if err != nil {
-			return nil, err
-		}
-		segments = append(segments, text)
-	}
-	return subtitles.MergeWebVTTSegmentsWithOptions(segments, opts), nil
+	return cues, err
 }
 
 func toMP4SubtitleInputs(tracks []subtitles.Track) []ammp4.SubtitleTrackInput {

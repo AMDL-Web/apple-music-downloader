@@ -34,36 +34,6 @@ func TestManifestCancellationAndRetry(t *testing.T) {
 	}
 }
 
-func TestStartupOnlyReusesCompleteMatchingResponses(t *testing.T) {
-	t.Parallel()
-	var cache Startup
-	calls := 0
-	read := func(url string, offset, length int64) byte {
-		b, err := cache.Read(t.Context(), url, ByteRange{Offset: offset, Length: length}, func() ([]byte, error) {
-			calls++
-			return []byte{byte(calls)}, nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := b[0]
-		b[0] = 99
-		return got
-	}
-	for range 2 {
-		if read("a", 0, 1) != 1 {
-			t.Fatal("shared mutated bytes or failed to reuse a complete range")
-		}
-	}
-	if read("b", 0, 1) != 2 || read("a", 1, 1) != 3 {
-		t.Fatal("shared a mismatched range")
-	}
-	partial := read("a", 1, 2)
-	if read("a", 1, 2) == partial {
-		t.Fatal("reused an incomplete response")
-	}
-}
-
 func TestCatalogAndKeyCacheInvalidate(t *testing.T) {
 	t.Parallel()
 	var cat Catalog

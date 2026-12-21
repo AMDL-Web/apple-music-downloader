@@ -148,27 +148,28 @@ func acquireContentKeyCached(
 	return res.Key, err
 }
 
-func acquireFairPlayKeyCached(
+func acquireFairPlayKey(
 	ctx context.Context,
 	fp fairPlayMVKeyProvider,
 	adamID, keyURI string,
 	opts amcore.FairPlayMusicVideoKeyOptions,
-	cache *mvstream.KeyCache,
+	refresh bool,
 ) ([]byte, []byte, error) {
 	uri := strings.TrimSpace(keyURI)
-	ck := "fp:" + uri
-	res, err := cache.Load(ctx, ck, func() (mvstream.CachedKey, error) {
-		km, err := fp.AcquireFairPlayMusicVideoKey(ctx, adamID, uri, opts)
-		if err != nil {
-			return mvstream.CachedKey{}, err
+	if refresh {
+		if inv, ok := fp.(interface{ InvalidateMusicVideoKey(string) }); ok {
+			inv.InvalidateMusicVideoKey(uri)
 		}
-		k, iv := fairPlayKeyAndIV(km)
-		if len(k) == 0 {
-			return mvstream.CachedKey{}, errors.New("fairplay returned empty key material")
-		}
-		return mvstream.CachedKey{Key: k, IV: iv}, nil
-	})
-	return res.Key, res.IV, err
+	}
+	km, err := fp.AcquireFairPlayMusicVideoKey(ctx, adamID, uri, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	k, iv := fairPlayKeyAndIV(km)
+	if len(k) == 0 {
+		return nil, nil, errors.New("fairplay returned empty key material")
+	}
+	return k, iv, nil
 }
 
 func acquireAudioKey(
@@ -180,6 +181,7 @@ func acquireAudioKey(
 	all []drm.LoadedDevice,
 	fpOpts amcore.FairPlayMusicVideoKeyOptions,
 	preferFairPlay bool,
+	refresh bool,
 ) ([]byte, []byte, error) {
 	if len(pl.Keys) == 0 {
 		return nil, nil, nil
@@ -194,7 +196,7 @@ func acquireAudioKey(
 		if !ok || strings.TrimSpace(fpKey.URI) == "" {
 			return nil, nil, nil
 		}
-		return acquireFairPlayKeyCached(ctx, fp, adamID, fpKey.URI, fpOpts, keyCache)
+		return acquireFairPlayKey(ctx, fp, adamID, fpKey.URI, fpOpts, refresh)
 	}
 	var lastErr error
 	if preferFairPlay {
@@ -297,67 +299,6 @@ func hlsMuxHeadPadding(embedCover bool, coverBytes int) uint64 {
 	return want
 }
 
-type hlsSingleFileSpec struct {
-	url       string
-	initLen   int64
-	totalSize int64
-}
-
-// detectContiguousSingleFileHLS reports whether pl is backed by one URL whose
-// init + segments cover a single contiguous prefix starting at byte 0 (Apple's
-// standard single-file byte-range fMP4 layout) or a single whole-file segment.
-// Such streams can use cdnhttp.SegmentedDownloader for parallel Range chunking,
-// dual-channel tail hedging, stall timeouts, and overlapped live decryption.
-func detectContiguousSingleFileHLS(playlistURL string, pl hls.EncryptedMediaPlaylist, minByteRangeTotal int64) (hlsSingleFileSpec, bool) {
-	if len(pl.Segments) == 0 {
-		return hlsSingleFileSpec{}, false
-	}
-	if pl.InitURI == "" {
-		if len(pl.Segments) == 1 && (pl.Segments[0].ByteRange == nil || pl.Segments[0].ByteRange.Length <= 0) {
-			return hlsSingleFileSpec{
-				url: mvstream.ResourceURL(playlistURL, pl.Segments[0].URI),
-			}, true
-		}
-		return hlsSingleFileSpec{}, false
-	}
-	if pl.InitRange == nil || pl.InitRange.Offset != 0 || pl.InitRange.Length <= 0 {
-		return hlsSingleFileSpec{}, false
-	}
-	baseURL := mvstream.ResourceURL(playlistURL, pl.InitURI)
-	cursor := pl.InitRange.Length
-	for _, seg := range pl.Segments {
-		if mvstream.ResourceURL(playlistURL, seg.URI) != baseURL {
-			return hlsSingleFileSpec{}, false
-		}
-		if seg.ByteRange == nil || seg.ByteRange.Length <= 0 || seg.ByteRange.Offset != cursor {
-			return hlsSingleFileSpec{}, false
-		}
-		cursor += seg.ByteRange.Length
-	}
-	if minByteRangeTotal > 0 && cursor < minByteRangeTotal {
-		return hlsSingleFileSpec{}, false
-	}
-	return hlsSingleFileSpec{
-		url:       baseURL,
-		initLen:   pl.InitRange.Length,
-		totalSize: cursor,
-	}, true
-}
-
-func estimateHLSStreamBytes(pl hls.EncryptedMediaPlaylist) int64 {
-	var total int64
-	if pl.InitRange != nil && pl.InitRange.Length > 0 {
-		total += pl.InitRange.Length
-	}
-	for _, seg := range pl.Segments {
-		if seg.ByteRange == nil || seg.ByteRange.Length <= 0 {
-			return 0
-		}
-		total += seg.ByteRange.Length
-	}
-	return total
-}
-
 func (d *Downloader) beginHLSStreamTransfer(uri string) (*http.Client, func(cdnhttp.DownloadResult, error)) {
 	if d != nil && d.routes != nil && !d.cfg.Simulate.Enabled {
 		return d.beginMediaTransfer(uri)
@@ -405,8 +346,8 @@ func (d *Downloader) downloadHLSAVPairWithResume(
 
 	var videoDone, audioDone atomic.Int64
 	var videoTotal, audioTotal atomic.Int64
-	videoTotal.Store(estimateHLSStreamBytes(videoPL))
-	audioTotal.Store(estimateHLSStreamBytes(audioPL))
+	videoTotal.Store(videoPL.EstimatedBytes())
+	audioTotal.Store(audioPL.EstimatedBytes())
 	var videoSegFrac, audioSegFrac atomic.Uint64
 
 	var reportMu sync.Mutex
@@ -500,7 +441,7 @@ func (d *Downloader) downloadAndDecryptHLSStreamWithResume(
 	resume hlsResumeSpec,
 	onProgress func(doneBytes, totalBytes int64, segFrac float64),
 ) error {
-	if spec, ok := detectContiguousSingleFileHLS(playlistURL, pl, defaultMinSegmentedBytes); ok {
+	if spec, ok := pl.ContiguousSingleFile(playlistURL, defaultMinSegmentedBytes); ok {
 		return d.downloadAndDecryptSingleFileHLSWithResume(ctx, spec, key, contentIV, dstPath, resume, onProgress)
 	}
 	return d.downloadAndDecryptMultiSegmentHLS(ctx, playlistURL, pl, key, contentIV, dstPath, onProgress)
@@ -569,7 +510,7 @@ func decryptHLSReaderToFile(
 
 func (d *Downloader) downloadAndDecryptSingleFileHLS(
 	ctx context.Context,
-	spec hlsSingleFileSpec,
+	spec hls.SingleFileSpec,
 	key []byte,
 	contentIV []byte,
 	dstPath string,
@@ -580,7 +521,7 @@ func (d *Downloader) downloadAndDecryptSingleFileHLS(
 
 func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 	ctx context.Context,
-	spec hlsSingleFileSpec,
+	spec hls.SingleFileSpec,
 	key []byte,
 	contentIV []byte,
 	dstPath string,
@@ -602,7 +543,7 @@ func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 		}()
 	}
 
-	client, finish := d.beginHLSStreamTransfer(spec.url)
+	client, finish := d.beginHLSStreamTransfer(spec.URL)
 	var (
 		res              cdnhttp.DownloadResult
 		dlErr            error
@@ -641,8 +582,8 @@ func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 	if onProgress != nil {
 		progress = func(done, total int64) {
 			effTotal := total
-			if spec.totalSize > 0 {
-				effTotal = spec.totalSize
+			if spec.TotalSize > 0 {
+				effTotal = spec.TotalSize
 				if done > effTotal {
 					done = effTotal
 				}
@@ -719,10 +660,10 @@ func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 				defer cancel()
 				defer reader.Close()
 				var src io.Reader = reader
-				if spec.totalSize > 0 {
-					src = io.LimitReader(reader, spec.totalSize)
+				if spec.TotalSize > 0 {
+					src = io.LimitReader(reader, spec.TotalSize)
 				}
-				err := decryptHLSReaderToFile(liveCtx, src, spec.initLen, key, contentIV, dstPath)
+				err := decryptHLSReaderToFile(liveCtx, src, spec.InitLen, key, contentIV, dstPath)
 				liveMu.Lock()
 				liveErr = err
 				liveMu.Unlock()
@@ -730,7 +671,7 @@ func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 		},
 	}
 
-	res, dlErr = dl.DownloadToFile(ctx, spec.url, rawPath, dlOpts)
+	res, dlErr = dl.DownloadToFile(ctx, spec.URL, rawPath, dlOpts)
 	finishTransfer(res, dlErr)
 	if dlErr != nil {
 		stopLive(dlErr)
@@ -745,7 +686,7 @@ func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 			return err
 		}
 		if onProgress != nil {
-			tot := spec.totalSize
+			tot := spec.TotalSize
 			if tot <= 0 {
 				tot = res.Written
 			}
@@ -760,14 +701,14 @@ func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 	}
 	defer f.Close()
 	var src io.Reader = f
-	if spec.totalSize > 0 {
-		src = io.LimitReader(f, spec.totalSize)
+	if spec.TotalSize > 0 {
+		src = io.LimitReader(f, spec.TotalSize)
 	}
-	if err := decryptHLSReaderToFile(ctx, src, spec.initLen, key, contentIV, dstPath); err != nil {
+	if err := decryptHLSReaderToFile(ctx, src, spec.InitLen, key, contentIV, dstPath); err != nil {
 		return err
 	}
 	if onProgress != nil {
-		tot := spec.totalSize
+		tot := spec.TotalSize
 		if tot <= 0 {
 			tot = res.Written
 		}
@@ -922,7 +863,7 @@ func streamHLSSegmentWithRetry(
 			lastReset: time.Now(),
 			onBytes:   onBytes,
 		}
-		serr := mvstream.Stream(attemptCtx, hc, segURL, br, sw)
+		serr := hls.StreamResource(attemptCtx, hc, segURL, br, sw)
 		if stallTimer != nil {
 			stallTimer.Stop()
 		}
@@ -966,10 +907,10 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 	dstPath string,
 	onProgress func(doneBytes, totalBytes int64, segFrac float64),
 ) error {
-	initURL := mvstream.ResourceURL(playlistURL, pl.InitURI)
+	initURL := hls.ResourceURL(playlistURL, pl.InitURI)
 	routeURI := initURL
 	if routeURI == "" && len(pl.Segments) > 0 {
-		routeURI = mvstream.ResourceURL(playlistURL, pl.Segments[0].URI)
+		routeURI = hls.ResourceURL(playlistURL, pl.Segments[0].URI)
 	}
 	hc, finishRoute := d.beginHLSStreamTransfer(routeURI)
 	var gate *bandwidthGate
@@ -1004,7 +945,7 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 	var fetchedBytes atomic.Int64
 	var fetchedSegs atomic.Int64
 	var maxSegFracBits atomic.Uint64
-	estTotal := estimateHLSStreamBytes(pl)
+	estTotal := pl.EstimatedBytes()
 	totalSegs := len(pl.Segments)
 	reportProgress := func() {
 		if onProgress == nil {
@@ -1110,7 +1051,7 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 	segPrefix := filepath.Base(dstPath)
 
 	fetchSegment := func(idx int, s hls.Segment) hlsSegmentResult {
-		segURL := mvstream.ResourceURL(playlistURL, s.URI)
+		segURL := hls.ResourceURL(playlistURL, s.URI)
 
 		// Fast path: keep small/medium segments (including Apple's
 		// separate .m4s segments with nil ByteRange) in bounded RAM
@@ -1581,7 +1522,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	tier := hlsVideoTierLabel(variant.EffectiveHeight())
 	outCodec := hlsVideoCodecLabel(variant.Codecs)
 
-	pair, err := d.mvRenditions(liveCtx, r.song.ID, source.master, variant, source.devices, d.cfg.Download.MusicVideoAudio, "", source.catalog)
+	pair, err := d.mvRenditions(liveCtx, r.song.ID, source.master, variant, source.devices, d.cfg.Download.MusicVideoAudio, "", source.catalog, false)
 	if err != nil {
 		if ctx.Err() != nil || isAccountFatalError(err) {
 			return true, err
@@ -1906,23 +1847,16 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	return true, nil
 }
 
-// selectMVVideoVariants orders eligible HLS video variants and enforces strict
-// user policy constraints that upstream ranking alone only deprioritizes:
-//   - "sdr" strictly excludes HDR and Dolby Vision variants.
-//   - 2160p (4K) variants must use HEVC (hvc1/hev1/dvh1/dvhe).
+// selectMVVideoVariants orders eligible HLS video variants via amcore-hiro-go/hls
+// with strict SDR exclusion and HEVC-only 4K enforcement.
 func selectMVVideoVariants(variants []hls.VideoVariant, cfg config.DownloadConfig, caps drm.Capabilities) ([]hls.VideoVariant, error) {
 	return selectMVVideoVariantsWithFairPlay(variants, cfg, caps, false)
 }
 
 func selectMVVideoVariantsWithFairPlay(variants []hls.VideoVariant, cfg config.DownloadConfig, caps drm.Capabilities, allowFairPlay bool) ([]hls.VideoVariant, error) {
-	codecPolicy := hls.VideoCodecPolicy(cfg.MusicVideoCodec)
-	qNorm := strings.ToLower(strings.TrimSpace(cfg.MusicVideoQuality))
-	if caps.Can4K && (qNorm == "" || qNorm == "best" || qNorm == "4k" || qNorm == "2160p") {
-		codecPolicy = hls.VideoCodecHEVC
-	}
-	ordered, err := hls.OrderMVVideoVariants(variants, hls.MVSelectOptions{
+	return hls.OrderMVVideoVariants(variants, hls.MVSelectOptions{
 		Quality:              cfg.MusicVideoQuality,
-		Codec:                codecPolicy,
+		Codec:                hls.VideoCodecPolicy(cfg.MusicVideoCodec),
 		DynamicRange:         hls.VideoDynamicRange(cfg.MusicVideoDynamicRange),
 		Allow4K:              caps.Can4K,
 		AllowFairPlay:        allowFairPlay,
@@ -1930,23 +1864,7 @@ func selectMVVideoVariantsWithFairPlay(variants []hls.VideoVariant, cfg config.D
 		AllowWidevineL3:      caps.HasWidevine,
 		AllowPlayReadySL3000: caps.CanPlayReady4K,
 		AllowWidevineL1:      caps.CanWidevine4K,
+		StrictDynamicRange:   true,
+		RequireHEVC4K:        true,
 	})
-	if err != nil {
-		return nil, err
-	}
-	sdrOnly := strings.EqualFold(strings.TrimSpace(cfg.MusicVideoDynamicRange), string(hls.VideoRangeSDR))
-	filtered := make([]hls.VideoVariant, 0, len(ordered))
-	for _, v := range ordered {
-		if sdrOnly && !v.IsSDR() {
-			continue
-		}
-		if v.EffectiveHeight() >= 2160 && !v.IsHEVC() {
-			continue
-		}
-		filtered = append(filtered, v)
-	}
-	if len(filtered) == 0 {
-		return nil, hls.ErrNoVariants
-	}
-	return filtered, nil
 }

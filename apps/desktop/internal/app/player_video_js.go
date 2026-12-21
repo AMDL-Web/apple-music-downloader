@@ -436,7 +436,7 @@ func (c *webMSEController) run() {
 					if vSegIdx, vSegStart, ok := reader.VideoSegmentAtTimeline(nextIdx); ok {
 						var cues []subtitles.Cue
 						if fragOrigin, hasOrigin := reader.Video.SegmentOrigin(vFrag); hasOrigin {
-							cues = c.cc.ObserveOrigin(vSegIdx, vSegStart, fragOrigin)
+							cues = c.cc.ObserveOriginWithDuration(vSegIdx, vSegStart, reader.VideoSegmentDuration(vSegIdx), fragOrigin)
 							if c.onMediaOrigin != nil {
 								if origin, has := c.cc.Origin(); has && (!c.lastOriginSet || origin != c.lastOrigin) {
 									c.lastOriginSet = true

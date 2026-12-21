@@ -90,7 +90,7 @@ type mvPair struct {
 
 // mvRenditions is shared with downloads. A failed variant must not leave a
 // video key or device selection behind for the next candidate.
-func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstream.MasterData, v hls.VideoVariant, devices []drm.LoadedDevice, audio, audioGroup string, catalog *mvstream.Catalog) (mvPair, error) {
+func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstream.MasterData, v hls.VideoVariant, devices []drm.LoadedDevice, audio, audioGroup string, catalog *mvstream.Catalog, refresh bool) (mvPair, error) {
 	fetch := func(uri string) (hls.EncryptedMediaPlaylist, error) {
 		body, err := d.fetchMVPlaylistText(ctx, uri)
 		if err != nil {
@@ -180,7 +180,7 @@ func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstrea
 	if len(p.videoKey) == 0 {
 		if fp, ok := d.fairPlayProviderFor(ctx); ok && v.AllowsDRM(hls.FairPlayKeyFormat, false) {
 			if fpKey, hasFP := p.video.KeyFor(hls.FairPlayKeyFormat); hasFP && strings.TrimSpace(fpKey.URI) != "" {
-				k, iv, fpErr := acquireFairPlayKeyCached(ctx, fp, id, fpKey.URI, fpOpts, keyCache)
+				k, iv, fpErr := acquireFairPlayKey(ctx, fp, id, fpKey.URI, fpOpts, refresh)
 				if fpErr == nil {
 					p.videoKey, p.videoIV = k, iv
 					p.fairPlay = true
@@ -215,7 +215,7 @@ func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstrea
 			return p, nil
 		}
 	}
-	p.audioKey, p.audioIV, err = acquireAudioKey(ctx, live, id, p.audio, p.device, devices, fpOpts, p.fairPlay)
+	p.audioKey, p.audioIV, err = acquireAudioKey(ctx, live, id, p.audio, p.device, devices, fpOpts, p.fairPlay, refresh)
 	return p, err
 }
 
@@ -500,6 +500,11 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 	if req.Refresh {
 		catalog.Invalidate()
 		mvstream.KeyCacheFromContext(ctx).Invalidate()
+		if inv, ok := live.(interface {
+			InvalidateWebPlaybackMusicVideo(context.Context, string)
+		}); ok {
+			inv.InvalidateWebPlaybackMusicVideo(ctx, req.VideoID)
+		}
 	}
 	master, err := d.loadMVMaster(ctx, req.VideoID, catalog)
 	if err != nil {
@@ -566,7 +571,7 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 		if err := ctx.Err(); err != nil {
 			return mvstream.Result{}, err
 		}
-		p, err := d.mvRenditions(ctx, req.VideoID, master, v, devs, cfg.MusicVideoAudio, req.AudioGroup, catalog)
+		p, err := d.mvRenditions(ctx, req.VideoID, master, v, devs, cfg.MusicVideoAudio, req.AudioGroup, catalog, req.Refresh)
 		if err != nil {
 			if ctx.Err() != nil || isAccountFatalError(err) {
 				return mvstream.Result{}, err

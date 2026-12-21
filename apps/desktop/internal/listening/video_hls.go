@@ -68,7 +68,7 @@ video/index.m3u8
 		}
 		var cues []subtitles.Cue
 		if fragOrigin, ok := reader.Video.SegmentOrigin(decrypted); ok {
-			cues = ccCollector.ObserveOrigin(segIdx, reader.Video.SegmentStart(segIdx), fragOrigin)
+			cues = ccCollector.ObserveOriginWithDuration(segIdx, reader.Video.SegmentStart(segIdx), reader.VideoSegmentDuration(segIdx), fragOrigin)
 			if resolved.OnMediaOrigin != nil {
 				if origin, has := ccCollector.Origin(); has {
 					originMu.Lock()

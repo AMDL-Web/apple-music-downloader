@@ -1603,26 +1603,26 @@ func TestDetectContiguousSingleFileHLSAndHeadPadding(t *testing.T) {
 			{URI: segURL, ByteRange: &hls.ByteRange{Offset: 1024 + (10 << 20), Length: 10 << 20}},
 		},
 	}
-	spec, ok := detectContiguousSingleFileHLS(plURL, contiguous, defaultMinSegmentedBytes)
-	if !ok || spec.initLen != 1024 || spec.totalSize != 1024+(20<<20) || !strings.Contains(spec.url, "accessKey=tok") {
+	spec, ok := contiguous.ContiguousSingleFile(plURL, defaultMinSegmentedBytes)
+	if !ok || spec.InitLen != 1024 || spec.TotalSize != 1024+(20<<20) || !strings.Contains(spec.URL, "accessKey=tok") {
 		t.Fatalf("contiguous single-file detection = (%+v, %v)", spec, ok)
 	}
 	// Below threshold falls back to in-memory byte-range path.
-	if _, ok := detectContiguousSingleFileHLS(plURL, contiguous, 32<<20); ok {
+	if _, ok := contiguous.ContiguousSingleFile(plURL, 32<<20); ok {
 		t.Fatal("expected below-threshold byte-range playlist to stay on multi-segment path")
 	}
 	// Gap between init and first segment rejects contiguous fast path.
 	gapped := contiguous
 	gapped.Segments = []hls.Segment{{URI: segURL, ByteRange: &hls.ByteRange{Offset: 2048, Length: 20 << 20}}}
-	if _, ok := detectContiguousSingleFileHLS(plURL, gapped, defaultMinSegmentedBytes); ok {
+	if _, ok := gapped.ContiguousSingleFile(plURL, defaultMinSegmentedBytes); ok {
 		t.Fatal("expected gapped byte-range playlist to be rejected")
 	}
 	// Single whole-file segment with no separate init URI always matches.
 	whole := hls.EncryptedMediaPlaylist{
 		Segments: []hls.Segment{{URI: segURL}},
 	}
-	spec, ok = detectContiguousSingleFileHLS(plURL, whole, defaultMinSegmentedBytes)
-	if !ok || spec.initLen != 0 || spec.totalSize != 0 || !strings.Contains(spec.url, "video.mp4?accessKey=tok") {
+	spec, ok = whole.ContiguousSingleFile(plURL, defaultMinSegmentedBytes)
+	if !ok || spec.InitLen != 0 || spec.TotalSize != 0 || !strings.Contains(spec.URL, "video.mp4?accessKey=tok") {
 		t.Fatalf("whole-file single segment detection = (%+v, %v)", spec, ok)
 	}
 
@@ -1713,10 +1713,10 @@ func TestHLSSegmentRetrySingleFileAndCoverInPlace(t *testing.T) {
 
 	// 2) Single-file segmented fast path produces byte-identical decrypted video.
 	singleVideoPath := filepath.Join(tmpDir, "single-video.mp4")
-	spec := hlsSingleFileSpec{
-		url:       srv.URL + "/combined.mp4",
-		initLen:   int64(len(videoInit)),
-		totalSize: int64(len(videoInit) + len(videoFrag1) + len(videoFrag2)),
+	spec := hls.SingleFileSpec{
+		URL:       srv.URL + "/combined.mp4",
+		InitLen:   int64(len(videoInit)),
+		TotalSize: int64(len(videoInit) + len(videoFrag1) + len(videoFrag2)),
 	}
 	if err := d.downloadAndDecryptSingleFileHLS(t.Context(), spec, videoCK, nil, singleVideoPath, nil); err != nil {
 		t.Fatalf("downloadAndDecryptSingleFileHLS: %v", err)
@@ -1904,10 +1904,10 @@ func TestHLSMVSingleFileCheckpointResume(t *testing.T) {
 		http: srv.Client(),
 	})
 	dst := filepath.Join(t.TempDir(), "resumed-video.mp4")
-	spec := hlsSingleFileSpec{
-		url:       srv.URL + "/single.mp4",
-		initLen:   int64(len(videoInit)),
-		totalSize: int64(len(combined)),
+	spec := hls.SingleFileSpec{
+		URL:       srv.URL + "/single.mp4",
+		InitLen:   int64(len(videoInit)),
+		TotalSize: int64(len(combined)),
 	}
 	if err := d.downloadAndDecryptSingleFileHLSWithResume(t.Context(), spec, nil, nil, dst, resume, nil); err != nil {
 		t.Fatalf("downloadAndDecryptSingleFileHLSWithResume: %v", err)
@@ -2414,9 +2414,9 @@ func TestSingleFileHLSResumeMkdirAllFailureNoCDNTransferLeak(t *testing.T) {
 
 	err := d.downloadAndDecryptSingleFileHLSWithResume(
 		t.Context(),
-		hlsSingleFileSpec{
-			url:     "https://aod.itunes.apple.com/itunes-assets/test/video.mp4",
-			initLen: 64,
+		hls.SingleFileSpec{
+			URL:     "https://aod.itunes.apple.com/itunes-assets/test/video.mp4",
+			InitLen: 64,
 		},
 		nil, nil,
 		filepath.Join(t.TempDir(), "out.mp4"),

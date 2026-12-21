@@ -3,12 +3,10 @@
 package mvstream
 
 import (
-	"errors"
-	"math"
-	"strings"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/hls"
+	"github.com/SyngUp/amcore-hiro-go/hls/fmp4"
 
 	"amdl/internal/playerrpc"
 )
@@ -24,47 +22,63 @@ type Track = playerrpc.VideoTrack
 type Piece = playerrpc.VideoPiece
 type ByteRange = playerrpc.ByteRange
 
-func piece(playlist, uri string, br *hls.ByteRange, duration float64) Piece {
-	p := Piece{URL: ResourceURL(playlist, uri), Duration: duration}
-	if br != nil {
-		p.Range = &ByteRange{Offset: br.Offset, Length: br.Length}
-	}
-	return p
-}
-
 func NewTrack(url, codec string, pl hls.EncryptedMediaPlaylist, key []byte) (Track, error) {
 	return NewTrackWithIV(url, codec, pl, key, nil)
 }
 
 func NewTrackWithIV(url, codec string, pl hls.EncryptedMediaPlaylist, key, iv []byte) (Track, error) {
-	t := Track{Codec: codec, Key: key, IV: iv, Init: piece(url, pl.InitURI, pl.InitRange, 0)}
-	for _, s := range pl.Segments {
-		if s.Discontinuity || (s.MapURI != "" && s.MapURI != pl.InitURI) ||
-			(s.MapRange != nil && (pl.InitRange == nil || *s.MapRange != *pl.InitRange)) {
-			return Track{}, errors.New("mv: discontinuous rendition")
-		}
-		t.Segments = append(t.Segments, piece(url, s.URI, s.ByteRange, s.Duration))
+	t, err := fmp4.NewTrack(url, codec, pl, key, iv)
+	if err != nil {
+		return Track{}, err
 	}
-	return t, validateTrack(t)
-}
-
-func validateTrack(t Track) error {
-	if t.Codec == "" || strings.ContainsAny(t.Codec, "\"\r\n,") || t.Init.URL == "" || len(t.Segments) == 0 {
-		return errors.New("mv: missing codec, initialization or media segments")
-	}
-	for _, s := range t.Segments {
-		if s.URL == "" || s.Duration <= 0 || math.IsNaN(s.Duration) || math.IsInf(s.Duration, 0) {
-			return errors.New("mv: invalid media segment")
-		}
-	}
-	return nil
+	return fromFMP4Track(t), nil
 }
 
 // TrackDuration returns the total segment duration of t.
 func TrackDuration(t Track) time.Duration {
-	var d float64
-	for _, s := range t.Segments {
-		d += s.Duration
+	return fmp4.TrackDuration(toFMP4Track(t))
+}
+
+func fromFMP4Piece(p fmp4.Piece) Piece {
+	out := Piece{URL: p.URL, Duration: p.Duration}
+	if p.Range != nil {
+		out.Range = &ByteRange{Offset: p.Range.Offset, Length: p.Range.Length}
 	}
-	return time.Duration(math.Round(d * float64(time.Second)))
+	return out
+}
+
+func fromFMP4Track(t fmp4.Track) Track {
+	out := Track{
+		Codec:    t.Codec,
+		Key:      t.Key,
+		IV:       t.IV,
+		Init:     fromFMP4Piece(t.Init),
+		Segments: make([]Piece, len(t.Segments)),
+	}
+	for i, s := range t.Segments {
+		out.Segments[i] = fromFMP4Piece(s)
+	}
+	return out
+}
+
+func toFMP4Piece(p Piece) fmp4.Piece {
+	out := fmp4.Piece{URL: p.URL, Duration: p.Duration}
+	if p.Range != nil {
+		out.Range = &hls.ByteRange{Offset: p.Range.Offset, Length: p.Range.Length, HasOffset: true}
+	}
+	return out
+}
+
+func toFMP4Track(t Track) fmp4.Track {
+	out := fmp4.Track{
+		Codec:    t.Codec,
+		Key:      t.Key,
+		IV:       t.IV,
+		Init:     toFMP4Piece(t.Init),
+		Segments: make([]fmp4.Piece, len(t.Segments)),
+	}
+	for i, s := range t.Segments {
+		out.Segments[i] = toFMP4Piece(s)
+	}
+	return out
 }
