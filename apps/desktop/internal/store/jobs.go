@@ -23,7 +23,11 @@ type Job struct {
 	// VideoFile is the saved slot selected when opening this specific run.
 	// A later download of the same video may replace the current record.
 	VideoFile *domain.VideoFileSpec
-	Hooks     []domain.HookState
+	// RecordOnly marks a synthetic music-video detail view backed by the
+	// record itself after its run history has been cleared (kept only in byID,
+	// never in Jobs or queue counts, and never followed via SSE).
+	RecordOnly bool
+	Hooks      []domain.HookState
 	// Activity is what happened to the job, newest first, from its events.
 	Activity []Activity
 	// Stages is how far the job's tracks have come on average, and Progress
@@ -425,6 +429,11 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 			delete(s.histories, id)
 		}
 	}
+	if s.DetailID != "" && keep[s.DetailID] == nil {
+		if cur := s.byID[s.DetailID]; cur != nil && cur.RecordOnly {
+			keep[s.DetailID] = cur
+		}
+	}
 	s.byID = keep
 	s.batch.snapshot(keep, s.Count(TabActive))
 	s.notifyBatch.snapshot(keep, s.Count(TabActive), s.notified)
@@ -572,6 +581,12 @@ func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 		structural = upsertAffectsStructure(old, dj)
 	}
 	j.saveTerminalCounts(dj)
+	if dj.ResourceKind == domain.ResourceMusicVideo && dj.ResourceID != "" {
+		if synID := videoRecordJobID(dj.ResourceID); s.DetailID == synID {
+			delete(s.byID, synID)
+			s.OpenDetail(dj.ID)
+		}
+	}
 	if s.pruneStaleTerminalItems(j, dj) {
 		structural = true
 	}

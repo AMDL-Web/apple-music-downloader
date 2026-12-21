@@ -449,8 +449,10 @@ func (a *App) showDetails(r *store.Record, j *store.Job, from string) {
 			if found == nil || screen != a.Screen {
 				return
 			}
-			if f := r.VideoFile; f != nil && f.LastJobID == found.ID {
-				found.VideoFile = f
+			if !found.RecordOnly {
+				if f := r.VideoFile; f != nil && f.LastJobID == found.ID {
+					found.VideoFile = f
+				}
 			}
 			a.openingFrom(from)
 			a.OpenJob(found.ID)

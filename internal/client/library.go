@@ -125,6 +125,45 @@ func (c *Client) LibraryMusicVideos(ctx context.Context, q RecordQuery) (MusicVi
 	return out, err
 }
 
+// MusicVideoFileSlot is one file slot of GET /api/v1/library/music-videos/{id}.
+type MusicVideoFileSlot struct {
+	Slot         string            `json:"slot"`
+	AudioState   domain.AudioState `json:"audio_state"`
+	Codec        string            `json:"codec,omitempty"`
+	QualityLabel string            `json:"quality_label,omitempty"`
+	FileSize     int64             `json:"file_size,omitempty"`
+	Path         string            `json:"path,omitempty"`
+	LastError    string            `json:"last_error,omitempty"`
+	LastJobID    string            `json:"last_job_id,omitempty"`
+	CompletedAt  *time.Time        `json:"completed_at,omitempty"`
+}
+
+// MusicVideoTrack is the single track entry of GET /api/v1/library/music-videos/{id}.
+type MusicVideoTrack struct {
+	SongID     string               `json:"song_id"`
+	Kind       string               `json:"kind,omitempty"`
+	Name       string               `json:"name"`
+	ArtistName string               `json:"artist_name,omitempty"`
+	AlbumName  string               `json:"album_name,omitempty"`
+	ArtworkURL string               `json:"artwork_url,omitempty"`
+	DurationMS int                  `json:"duration_ms,omitempty"`
+	Files      []MusicVideoFileSlot `json:"files"`
+}
+
+// MusicVideoDetail is GET /api/v1/library/music-videos/{id}.
+type MusicVideoDetail struct {
+	MusicVideoRecord
+	InAppleLibrary *bool             `json:"in_apple_library,omitempty"`
+	Tracks         []MusicVideoTrack `json:"tracks"`
+}
+
+// LibraryMusicVideo reads one music-video record with its main file slot.
+func (c *Client) LibraryMusicVideo(ctx context.Context, id string) (MusicVideoDetail, error) {
+	var out MusicVideoDetail
+	err := c.do(ctx, http.MethodGet, recordPath(domain.ResourceMusicVideo, id), nil, nil, &out, http.StatusOK)
+	return out, err
+}
+
 // RecordCounts counts one kind of record per state and per flag (failed,
 // given_up, missing, waiting, paused, unresolved).
 type RecordCounts struct {

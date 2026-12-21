@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/png"
@@ -171,6 +172,7 @@ func TestVideoInCollectionKeepsTrackTableAndSquareCover(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 // TestVideoDetailOpensAndClosesWithPageMotion guards against a PageMotion=true
 // flight deadlock where standalone music-video detail pages omitted a flight
 // destination registration, leaving f.ready=false forever, the detail layer
@@ -407,5 +409,69 @@ func TestVideoDetailDossierFillsViewportAndActivityStacksVertically(t *testing.T
 	px := img.RGBAAt(int(mb.X+mb.W/2), int(mb.Y+mb.H/2))
 	if px.G <= px.R+40 || px.G <= px.B+40 {
 		t.Fatalf("sidebar mini-video did not render poster artwork when paused: center pixel=%v", px)
+	}
+}
+
+func TestClickingZeroRunMusicVideoRecordInQueueOpensDetail(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/downloads": func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{}})
+		},
+		"GET /api/v1/library/music-videos/mv-zero": func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(client.MusicVideoDetail{
+				MusicVideoRecord: client.MusicVideoRecord{
+					MusicVideo: domain.MusicVideo{
+						ID:               "mv-zero",
+						Name:             "Zero Run Clip",
+						ArtistName:       "North",
+						DurationMS:       205000,
+						PinnedStorefront: "jp",
+						Rollup:           domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+						File:             &domain.VideoFileSpec{Codec: "hevc", QualityLabel: "1080p", FileSize: 64000000},
+					},
+				},
+				Tracks: []client.MusicVideoTrack{{
+					SongID: "mv-zero", Kind: "music-video", Name: "Zero Run Clip", DurationMS: 205000,
+					Files: []client.MusicVideoFileSlot{{
+						Slot: domain.SlotMain, AudioState: domain.AudioDone,
+						Codec: "hevc", QualityLabel: "1080p", FileSize: 64000000,
+						Path: "/downloads/North/Zero Run Clip.m4v",
+					}},
+				}},
+			})
+		},
+	})
+	a.Screen = ScreenQueue
+	a.Settings.HideSidebar = true
+	tt := stillTester(a.View, 1280, 900)
+	run(func() bool { return a.Store.Loaded })
+	a.Store.SeedQueue([]store.Record{{
+		Ref:        domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "mv-zero"},
+		Name:       "Zero Run Clip",
+		By:         "North",
+		Storefront: "jp",
+		DurationMS: 205000,
+		Rollup:     domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+		VideoFile:  &domain.VideoFileSpec{Codec: "hevc", QualityLabel: "1080p", FileSize: 64000000},
+		ActivityAt: time.Now(),
+	}})
+	a.Sync()
+	tt.Frame()
+
+	if err := tt.Click("Zero Run Clip"); err != nil {
+		t.Fatalf("click MV row: %v", err)
+	}
+	run(func() bool { return a.Screen == ScreenAlbum && a.Store.Detail() != nil })
+	a.Sync()
+	tt.Frame()
+
+	text := strings.Join(tt.Texts(), "|")
+	if !strings.Contains(text, "/downloads/North/Zero Run Clip.m4v") || !strings.Contains(text, "1080p") || !strings.Contains(text, "HEVC") {
+		t.Fatalf("zero-run MV detail missing saved file info: %s", text)
+	}
+	if _, ok := tt.Find(locales.ActionCopyPath()); !ok {
+		t.Fatalf("zero-run MV detail missing Copy path action: %s", text)
 	}
 }

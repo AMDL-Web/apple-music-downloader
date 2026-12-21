@@ -1,7 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"net/http"
 	"sort"
 	"sync"
 	"time"
@@ -588,9 +591,168 @@ func (s *Store) LastRun(ref domain.ResourceRef) *Job {
 	return nil
 }
 
+func videoRecordJobID(id string) string { return "record:music-video:" + id }
+
+// openVideoRecordJob stores a synthetic RecordOnly *Job in s.byID (outside
+// s.Jobs) so a music-video record whose run history was cleared can still open
+// its full detail page with file specs, playback, redownload/retry, and remove.
+func (s *Store) openVideoRecordJob(r *Record, detail *client.MusicVideoDetail) *Job {
+	synID := videoRecordJobID(r.Ref.ID)
+	sf := r.Storefront
+	title, artist, artistURL, albumName, releaseDate, genre := r.Name, r.By, r.ArtistURL, "", "", ""
+	art := r.Artwork
+	dur := r.DurationMS
+	state, paused := r.State, r.Paused
+	tracksFailed, tracksGivenUp, tracksMissing := r.TracksFailed, r.TracksGivenUp, r.TracksMissing
+	var slot *client.MusicVideoFileSlot
+	var vspec *domain.VideoFileSpec
+	if r.VideoFile != nil {
+		cp := *r.VideoFile
+		vspec = &cp
+	}
+	if detail != nil {
+		sf = cmp.Or(detail.PinnedStorefront, detail.StorefrontRead, sf)
+		title = cmp.Or(detail.Name, title)
+		artist = cmp.Or(detail.ArtistName, artist)
+		artistURL = cmp.Or(detail.ArtistURL, artistURL)
+		albumName = detail.AlbumName
+		releaseDate = detail.ReleaseDate
+		genre = detail.Genre
+		if detail.Artwork.URL != "" {
+			art = detail.Artwork
+		}
+		if detail.DurationMS > 0 {
+			dur = detail.DurationMS
+		}
+		state, paused = detail.State, detail.Paused
+		tracksFailed, tracksGivenUp, tracksMissing = detail.TracksFailed, detail.TracksGivenUp, detail.TracksMissing
+		if detail.File != nil {
+			cp := *detail.File
+			vspec = &cp
+		}
+		if len(detail.Tracks) > 0 {
+			for i := range detail.Tracks[0].Files {
+				if detail.Tracks[0].Files[i].Slot == domain.SlotMain {
+					slot = &detail.Tracks[0].Files[i]
+					break
+				}
+			}
+		}
+	}
+
+	jobStatus := domain.JobCompleted
+	itemStatus := domain.ItemCompleted
+	var itemErr, outPath, codec, qualityLabel string
+	var fileSize int64
+	if vspec != nil {
+		codec, qualityLabel, fileSize = vspec.Codec, vspec.QualityLabel, vspec.FileSize
+	}
+	if slot != nil {
+		outPath = slot.Path
+		codec = cmp.Or(slot.Codec, codec)
+		qualityLabel = cmp.Or(slot.QualityLabel, qualityLabel)
+		if slot.FileSize > 0 {
+			fileSize = slot.FileSize
+		}
+		itemErr = slot.LastError
+	}
+	switch {
+	case state == domain.RecordComplete || (slot != nil && slot.AudioState == domain.AudioDone) || tracksMissing > 0:
+		jobStatus = domain.JobCompleted
+		if tracksMissing > 0 || (slot != nil && slot.AudioState == domain.AudioMissing) {
+			itemStatus = domain.ItemFailed
+		} else {
+			itemStatus = domain.ItemCompleted
+		}
+	case tracksFailed+tracksGivenUp > 0 || (slot != nil && (slot.AudioState == domain.AudioFailed || slot.AudioState == domain.AudioGivenUp)):
+		jobStatus = domain.JobFailed
+		itemStatus = domain.ItemFailed
+	case paused:
+		jobStatus = domain.JobCancelled
+		itemStatus = domain.ItemCancelled
+	default:
+		jobStatus = domain.JobFailed
+		itemStatus = domain.ItemFailed
+	}
+
+	if vspec == nil && jobStatus == domain.JobCompleted && tracksMissing == 0 && (codec != "" || qualityLabel != "" || fileSize > 0) {
+		vspec = &domain.VideoFileSpec{Codec: codec, QualityLabel: qualityLabel, FileSize: fileSize, LastJobID: synID}
+	} else if vspec != nil {
+		vspec.LastJobID = synID
+	}
+
+	link := r.Link()
+	if sf != "" {
+		link = "https://music.apple.com/" + sf + "/music-video/" + r.Ref.ID
+	}
+	j := &Job{
+		Job: domain.Job{
+			ID:                synID,
+			Input:             link,
+			Type:              "music-video",
+			Storefront:        sf,
+			Title:             title,
+			ArtistName:        artist,
+			ArtistURL:         artistURL,
+			ReleaseDate:       releaseDate,
+			Genre:             genre,
+			ArtworkURL:        art.URL,
+			ArtworkBgColor:    art.Colors.Bg,
+			ArtworkTextColor1: art.Colors.Text1,
+			ArtworkTextColor2: art.Colors.Text2,
+			ArtworkTextColor3: art.Colors.Text3,
+			ArtworkTextColor4: art.Colors.Text4,
+			Status:            jobStatus,
+			TotalItems:        1,
+			Error:             itemErr,
+			ResourceKind:      domain.ResourceMusicVideo,
+			ResourceID:        r.Ref.ID,
+		},
+		Items: []domain.JobItem{{
+			ID:           "item:" + synID,
+			JobID:        synID,
+			AdamID:       r.Ref.ID,
+			Kind:         "music-video",
+			Index:        1,
+			Title:        title,
+			Artist:       artist,
+			Album:        albumName,
+			DurationMS:   dur,
+			ArtworkURL:   art.URL,
+			Status:       itemStatus,
+			Codec:        codec,
+			QualityLabel: qualityLabel,
+			FileSize:     fileSize,
+			OutputPath:   outPath,
+			Error:        itemErr,
+			Slot:         domain.SlotMain,
+			OwnerKind:    domain.ResourceMusicVideo,
+			OwnerID:      r.Ref.ID,
+		}},
+		VideoFile:  vspec,
+		RecordOnly: true,
+	}
+	if itemStatus == domain.ItemCompleted {
+		j.CompletedItems = 1
+	} else if itemStatus == domain.ItemFailed {
+		j.FailedItems = 1
+	} else if itemStatus == domain.ItemCancelled {
+		j.CancelledItems = 1
+	}
+	j.recompute(s.now())
+	s.byID[synID] = j
+	s.markDirty(DirtyJobs | DirtyJobStatus)
+	return j
+}
+
 // LoadVideoRun follows the resource's exact active or saved run even when
-// the mark arrived before its job snapshot. Older records may have no ID.
+// the mark arrived before its job snapshot. When the run history has been
+// cleared (zero runs left on the server or offline), it falls back to reading
+// the music-video record detail and opening a record-backed detail view.
 func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
+	if r == nil {
+		return
+	}
 	ref, id := r.Ref, r.ActiveJobID
 	if id == "" && r.VideoFile != nil {
 		id = r.VideoFile.LastJobID
@@ -603,30 +765,54 @@ func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
 		done(j)
 		return
 	}
-	if s.client == nil || ref.Kind == "" || ref.ID == "" {
+	if ref.Kind == "" || ref.ID == "" {
+		return
+	}
+	if s.client == nil {
+		if ref.Kind == domain.ResourceMusicVideo {
+			done(s.openVideoRecordJob(r, nil))
+		}
 		return
 	}
 	c, ctx := s.client, s.ctx
+	recCopy := *r
 	go func() {
 		if id != "" {
 			d, err := c.Download(ctx, id)
+			if err == nil {
+				s.postIf(ctx, func() {
+					s.applyDetail(id, d)
+					done(s.Job(id))
+				})
+				return
+			}
+			var apiErr *client.APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+				s.postIf(ctx, func() { s.setNotice(Reason(err), true) })
+				return
+			}
+		}
+		l, err := c.Downloads(ctx, client.ListQuery{Resource: ref, Sort: "updated_at", Limit: 1})
+		if err == nil && len(l.Downloads) > 0 {
 			s.postIf(ctx, func() {
-				if err != nil {
-					s.setNotice(Reason(err), true)
-					return
-				}
-				s.applyDetail(id, d)
-				done(s.Job(id))
+				done(s.upsertWith(l.Downloads[0], false))
 			})
 			return
 		}
-		l, err := c.Downloads(ctx, client.ListQuery{Resource: ref, Sort: "updated_at", Limit: 1})
+		if err != nil {
+			s.postIf(ctx, func() { s.setNotice(Reason(err), true) })
+			return
+		}
+		if ref.Kind != domain.ResourceMusicVideo {
+			return
+		}
+		detail, detailErr := c.LibraryMusicVideo(ctx, ref.ID)
 		s.postIf(ctx, func() {
-			if err != nil {
-				s.setNotice(Reason(err), true)
-			} else if len(l.Downloads) > 0 {
-				done(s.upsertWith(l.Downloads[0], false))
+			if detailErr != nil {
+				done(s.openVideoRecordJob(&recCopy, nil))
+				return
 			}
+			done(s.openVideoRecordJob(&recCopy, &detail))
 		})
 	}()
 }

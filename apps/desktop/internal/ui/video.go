@@ -46,11 +46,11 @@ func videoFile(r *store.Record, j *store.Job) domain.VideoFileSpec {
 		if r.TracksMissing > 0 {
 			return domain.VideoFileSpec{}
 		}
-		if f := r.VideoFile; f != nil && (j == nil || f.LastJobID == j.ID) {
+		if f := r.VideoFile; f != nil && (j == nil || j.RecordOnly || f.LastJobID == j.ID) {
 			return *f
 		}
 	}
-	if j != nil && j.VideoFile != nil && j.VideoFile.LastJobID == j.ID {
+	if j != nil && j.VideoFile != nil && (j.RecordOnly || j.VideoFile.LastJobID == j.ID) {
 		return *j.VideoFile
 	}
 	if it := videoItem(j); it != nil && it.Finished() {

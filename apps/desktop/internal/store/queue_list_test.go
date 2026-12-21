@@ -423,3 +423,121 @@ func TestClearHistoryPreservesHookProtectedDownloadWhenSkippedActive(t *testing.
 		t.Fatalf("Finished() = %+v, want only j-hook retained", fin)
 	}
 }
+
+func TestLoadVideoRunFallsBackToRecordDetailWhenRunHistoryCleared(t *testing.T) {
+	t.Parallel()
+	var (
+		mu                  sync.Mutex
+		detailCalls         int
+		downloadRecordCalls int
+		queuedJob           *domain.Job
+	)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/old-cleared-run":
+			http.NotFound(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads":
+			mu.Lock()
+			var list []domain.Job
+			if queuedJob != nil {
+				list = []domain.Job{*queuedJob}
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: list})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job-mv-new":
+			mu.Lock()
+			j := *queuedJob
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(client.DownloadDetail{Job: j})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job-mv-new/events":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/music-videos/mv-700":
+			mu.Lock()
+			detailCalls++
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(client.MusicVideoDetail{
+				MusicVideoRecord: client.MusicVideoRecord{
+					MusicVideo: domain.MusicVideo{
+						ID:               "mv-700",
+						Name:             "Hero",
+						ArtistName:       "YOASOBI",
+						DurationMS:       195000,
+						PinnedStorefront: "jp",
+						Rollup:           domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+						File:             &domain.VideoFileSpec{Codec: "hevc", QualityLabel: "2160p", FileSize: 99000000, LastJobID: "old-cleared-run"},
+					},
+				},
+				Tracks: []client.MusicVideoTrack{{
+					SongID: "mv-700", Kind: "music-video", Name: "Hero", DurationMS: 195000,
+					Files: []client.MusicVideoFileSlot{{
+						Slot: domain.SlotMain, AudioState: domain.AudioDone,
+						Codec: "hevc", QualityLabel: "2160p", FileSize: 99000000,
+						Path: "/videos/YOASOBI/Hero.m4v", LastJobID: "old-cleared-run",
+					}},
+				}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/library/music-videos/mv-700/download":
+			j := &domain.Job{
+				ID: "job-mv-new", Type: "music-video", Status: domain.JobQueued,
+				ResourceKind: domain.ResourceMusicVideo, ResourceID: "mv-700", Title: "Hero",
+			}
+			mu.Lock()
+			downloadRecordCalls++
+			queuedJob = j
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(client.RunAnswer{Status: "queued", Job: j})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	s, settle := live(t, h)
+	rec := Record{
+		Ref:        domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "mv-700"},
+		Name:       "Hero",
+		By:         "YOASOBI",
+		Storefront: "jp",
+		DurationMS: 195000,
+		Rollup:     domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+		VideoFile:  &domain.VideoFileSpec{Codec: "hevc", QualityLabel: "2160p", FileSize: 99000000, LastJobID: "old-cleared-run"},
+	}
+
+	var got *Job
+	s.LoadVideoRun(&rec, func(j *Job) { got = j })
+	settle(func() bool { return got != nil })
+
+	mu.Lock()
+	gotDetailCalls := detailCalls
+	mu.Unlock()
+	if gotDetailCalls != 1 {
+		t.Fatalf("GET /library/music-videos/mv-700 calls = %d, want 1", gotDetailCalls)
+	}
+	if !got.RecordOnly || got.ResourceKind != domain.ResourceMusicVideo || got.ResourceID != "mv-700" {
+		t.Fatalf("unexpected synthetic MV job: %+v", got)
+	}
+	if len(got.Items) != 1 || got.Items[0].OutputPath != "/videos/YOASOBI/Hero.m4v" || got.Items[0].QualityLabel != "2160p" {
+		t.Fatalf("synthetic MV job items = %+v", got.Items)
+	}
+	// Opening detail on a RecordOnly job must survive ApplySnapshot and stay out of Jobs.
+	s.OpenDetail(got.ID)
+	s.ApplySnapshot(client.DownloadList{})
+	if s.Detail() == nil || s.Detail().ID != got.ID || len(s.Jobs) != 0 {
+		t.Fatalf("after ApplySnapshot: Detail=%v len(Jobs)=%d", s.Detail(), len(s.Jobs))
+	}
+	// Retrying a RecordOnly MV job queues a real record run and promotes DetailID to it.
+	s.Retry(got.ID)
+	settle(func() bool { return s.DetailID == "job-mv-new" })
+	mu.Lock()
+	gotDLCalls := downloadRecordCalls
+	mu.Unlock()
+	if gotDLCalls != 1 {
+		t.Fatalf("DownloadRecord calls = %d, want 1", gotDLCalls)
+	}
+}

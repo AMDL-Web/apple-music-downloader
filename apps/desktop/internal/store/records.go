@@ -163,6 +163,13 @@ func (s *Store) putMark(mark domain.ResourceMark) {
 func (s *Store) forgetRecord(ref domain.ResourceRef) {
 	delete(s.Records.marks, ref)
 	s.Records.gone[ref] = true
+	if ref.Kind == domain.ResourceMusicVideo {
+		synID := videoRecordJobID(ref.ID)
+		delete(s.byID, synID)
+		if s.DetailID == synID {
+			s.CloseDetail()
+		}
+	}
 	delete(s.Library.Kept, ref.ID)
 	delete(s.Library.Marks, ref)
 	s.Library.recordForgotten(ref)
