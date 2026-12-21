@@ -1,0 +1,999 @@
+#!/usr/bin/env node
+// Hardware-GPU Base-vs-Head Visual, Layout & Accessibility Diff Gate for AMDL.
+//
+// Renders the deterministic desktop + responsive roundtrip scene matrix on the
+// local hardware GPU (Vulkan/Metal/D3D12) for both a base ref (default:
+// origin/main) and the current working tree (or another commit/worktree), then
+// compares:
+//   1. Exact GPU pixels (with 3-up Base | Head | Diff PNG generation)
+//   2. Every visible control's DIP bounds & key text boxes (0.5 DIP precision)
+//   3. Full accessibility tree & rendered text list (catches a11y metadata loss)
+//   4. Same-revision narrow<->wide roundtrip self-parity & geometry invariants
+//      (window overflow, toast overlap, missing modal focus)
+//
+// Zero checked-in golden PNGs to maintain. Zero external npm dependencies.
+//
+// Usage:
+//   node .github/scripts/gpu-visual-diff.mjs [options]
+//
+// Options:
+//   --base <ref>          Git ref to compare against (default: origin/main)
+//   --head <ref>          Compare a git ref instead of the current working tree
+//   --head-dir <path>     Run against another AMDL checkout/worktree directory
+//   --self-only           Skip base worktree; run invariants + roundtrip self-parity only
+//   --scenes <csv>        Comma-separated scene IDs, or "desktop", "mobile", "all" (default: all)
+//   --scale <num>         Render scale factor, e.g. 1 or 2 (default: 1)
+//   --out <dir>           Output directory for PNGs, 3-up diffs, summary.json, and report.html
+//   --strict              Exit 1 if any scene has pixel/layout/a11y diff or invariant failure
+//   --strict-desktop      Exit 1 if any "desktop" group scene differs (or any invariant fails)
+//   --channel-slack <n>   Per-channel RGBA tolerance 0..255 (default: 8)
+//   --pixel-slack <f>     Max allowed differing pixel ratio before flagging (default: 0.0005)
+//   --rect-tol <dip>      Max allowed DIP rect delta before flagging (default: 0.5)
+//   --json                Print machine-readable JSON summary to stdout
+//   --help                Show this help
+import { execFileSync, spawn } from 'node:child_process';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deflateSync, inflateSync } from 'node:zlib';
+
+const PROBE_REL_PATH = 'apps/desktop/internal/ui/gpu_visual_diff_test.go';
+const PROBE_TEST_REGEX = '^TestGPUVisualDiffProbe$';
+const GO_BIN = process.env.GO || 'go';
+const GO_BUILD_FLAGS = (process.env.GO_BUILD_FLAGS ?? '-trimpath').trim().split(/\s+/).filter(Boolean);
+
+// ---------------------------------------------------------------------------
+// Zero-dependency 8-bit PNG decoder & encoder (supports RGB & RGBA, all filters)
+// ---------------------------------------------------------------------------
+const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+export function decodePNG(buf) {
+  if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_SIG)) {
+    throw new Error('Not a valid PNG buffer');
+  }
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  const idatChunks = [];
+
+  while (offset + 8 <= buf.length) {
+    const len = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > buf.length) break;
+    if (type === 'IHDR') {
+      width = buf.readUInt32BE(dataStart);
+      height = buf.readUInt32BE(dataStart + 4);
+      bitDepth = buf[dataStart + 8];
+      colorType = buf[dataStart + 9];
+    } else if (type === 'IDAT') {
+      idatChunks.push(buf.subarray(dataStart, dataEnd));
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+  if (!width || !height || bitDepth !== 8 || (colorType !== 6 && colorType !== 2)) {
+    throw new Error(`Unsupported PNG format: ${width}x${height} depth=${bitDepth} colorType=${colorType}`);
+  }
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const raw = inflateSync(Buffer.concat(idatChunks));
+  const recon = Buffer.alloc(height * stride);
+
+  let inPos = 0;
+  for (let y = 0; y < height; y++) {
+    const filter = raw[inPos++];
+    const rowStart = y * stride;
+    const prevStart = (y - 1) * stride;
+    for (let x = 0; x < stride; x++) {
+      const byte = raw[inPos++];
+      const a = x >= bpp ? recon[rowStart + x - bpp] : 0;
+      const b = y > 0 ? recon[prevStart + x] : 0;
+      const c = (x >= bpp && y > 0) ? recon[prevStart + x - bpp] : 0;
+      let val = byte;
+      if (filter === 1) val = (byte + a) & 0xff;
+      else if (filter === 2) val = (byte + b) & 0xff;
+      else if (filter === 3) val = (byte + ((a + b) >>> 1)) & 0xff;
+      else if (filter === 4) val = (byte + paethPredictor(a, b, c)) & 0xff;
+      else if (filter !== 0) throw new Error(`Unsupported PNG filter ${filter}`);
+      recon[rowStart + x] = val;
+    }
+  }
+
+  if (bpp === 4) {
+    return { width, height, data: recon };
+  }
+  const rgba = Buffer.alloc(width * height * 4);
+  for (let i = 0, j = 0; i < recon.length; i += 3, j += 4) {
+    rgba[j] = recon[i];
+    rgba[j + 1] = recon[i + 1];
+    rgba[j + 2] = recon[i + 2];
+    rgba[j + 3] = 255;
+  }
+  return { width, height, data: rgba };
+}
+
+function pngChunk(type, payload) {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(payload.length, 0);
+  head.write(type, 4, 4, 'ascii');
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), payload])), 0);
+  return Buffer.concat([head, payload, crcBuf]);
+}
+
+export function encodePNG(width, height, rgba) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const stride = width * 4;
+  const raw = Buffer.alloc(height * (stride + 1));
+  for (let y = 0; y < height; y++) {
+    raw[y * (stride + 1)] = 0; // filter None
+    rgba.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
+  }
+  const idat = deflateSync(raw, { level: 6 });
+  return Buffer.concat([
+    PNG_SIG,
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', idat),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+// Compare two RGBA images and optionally synthesize a 3-up (Base | Head | Diff)
+// PNG when differences exceed pixelSlack.
+export function compareRGBAImages(baseImg, headImg, { channelSlack = 8, pixelSlack = 0.0005, renderDiff = true } = {}) {
+  const sameDims = baseImg.width === headImg.width && baseImg.height === headImg.height;
+  const w = Math.max(baseImg.width, headImg.width);
+  const h = Math.max(baseImg.height, headImg.height);
+  const total = w * h;
+  let diffPixels = 0;
+  let maxChannelDelta = 0;
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+
+  // Prepare diff overlay buffer only if we might write a 3-up image.
+  const diffOverlay = renderDiff ? Buffer.alloc(w * h * 4) : null;
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const inB = x < baseImg.width && y < baseImg.height;
+      const inH = x < headImg.width && y < headImg.height;
+      const bi = inB ? (y * baseImg.width + x) * 4 : -1;
+      const hi = inH ? (y * headImg.width + x) * 4 : -1;
+      const br = inB ? baseImg.data[bi] : 0;
+      const bg = inB ? baseImg.data[bi + 1] : 0;
+      const bb = inB ? baseImg.data[bi + 2] : 0;
+      const ba = inB ? baseImg.data[bi + 3] : 0;
+      const hr = inH ? headImg.data[hi] : 0;
+      const hg = inH ? headImg.data[hi + 1] : 0;
+      const hb = inH ? headImg.data[hi + 2] : 0;
+      const ha = inH ? headImg.data[hi + 3] : 0;
+
+      const delta = !inB || !inH
+        ? 255
+        : Math.max(Math.abs(br - hr), Math.abs(bg - hg), Math.abs(bb - hb), Math.abs(ba - ha));
+      if (delta > maxChannelDelta) maxChannelDelta = delta;
+
+      const outIdx = (y * w + x) * 4;
+      if (delta > channelSlack) {
+        diffPixels++;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+        if (diffOverlay) {
+          diffOverlay[outIdx] = 255;
+          diffOverlay[outIdx + 1] = 42;
+          diffOverlay[outIdx + 2] = 112;
+          diffOverlay[outIdx + 3] = 255;
+        }
+      } else if (diffOverlay) {
+        // Dimmed Head context so changed regions pop immediately.
+        diffOverlay[outIdx] = (hr * 0.32) | 0;
+        diffOverlay[outIdx + 1] = (hg * 0.32) | 0;
+        diffOverlay[outIdx + 2] = (hb * 0.32) | 0;
+        diffOverlay[outIdx + 3] = 255;
+      }
+    }
+  }
+
+  const ratio = total > 0 ? diffPixels / total : 0;
+  const changed = !sameDims || ratio > pixelSlack;
+  const diffBBox = maxX >= minX ? { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 } : null;
+
+  let triptychPNG = null;
+  if (renderDiff && changed && diffOverlay) {
+    // Draw a 2px yellow bounding box around changed region on the diff pane.
+    if (diffBBox) {
+      const bx0 = Math.max(0, diffBBox.x - 2);
+      const by0 = Math.max(0, diffBBox.y - 2);
+      const bx1 = Math.min(w - 1, diffBBox.x + diffBBox.w + 1);
+      const by1 = Math.min(h - 1, diffBBox.y + diffBBox.h + 1);
+      const paintYellow = (px, py) => {
+        const i = (py * w + px) * 4;
+        diffOverlay[i] = 250;
+        diffOverlay[i + 1] = 204;
+        diffOverlay[i + 2] = 21;
+        diffOverlay[i + 3] = 255;
+      };
+      for (let x = bx0; x <= bx1; x++) {
+        paintYellow(x, by0);
+        paintYellow(x, by1);
+      }
+      for (let y = by0; y <= by1; y++) {
+        paintYellow(bx0, y);
+        paintYellow(bx1, y);
+      }
+    }
+
+    const gap = 8;
+    const outW = w * 3 + gap * 2;
+    const outH = h;
+    const out = Buffer.alloc(outW * outH * 4);
+    // Neutral dark divider gutter
+    for (let i = 0; i < out.length; i += 4) {
+      out[i] = 24;
+      out[i + 1] = 24;
+      out[i + 2] = 28;
+      out[i + 3] = 255;
+    }
+    const blit = (src, srcW, srcH, dx) => {
+      for (let y = 0; y < srcH; y++) {
+        const srcRow = y * srcW * 4;
+        const dstRow = (y * outW + dx) * 4;
+        src.copy(out, dstRow, srcRow, srcRow + srcW * 4);
+      }
+    };
+    blit(baseImg.data, baseImg.width, baseImg.height, 0);
+    blit(headImg.data, headImg.width, headImg.height, w + gap);
+    blit(diffOverlay, w, h, (w + gap) * 2);
+    triptychPNG = encodePNG(outW, outH, out);
+  }
+
+  return {
+    sameDims,
+    width: w,
+    height: h,
+    totalPixels: total,
+    diffPixels,
+    diffRatio: ratio,
+    maxChannelDelta,
+    diffBBox,
+    changed,
+    triptychPNG,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Layout & Accessibility Diff Engine
+// ---------------------------------------------------------------------------
+function accessKey(n) {
+  return `${n.role}|${n.name}`;
+}
+
+export function diffSceneMetadata(baseRec, headRec, { rectTol = 0.5 } = {}) {
+  const baseByKey = new Map();
+  for (const n of baseRec.access || []) {
+    const k = accessKey(n);
+    if (!baseByKey.has(k)) baseByKey.set(k, []);
+    baseByKey.get(k).push(n);
+  }
+  const headByKey = new Map();
+  for (const n of headRec.access || []) {
+    const k = accessKey(n);
+    if (!headByKey.has(k)) headByKey.set(k, []);
+    headByKey.get(k).push(n);
+  }
+
+  const allKeys = new Set([...baseByKey.keys(), ...headByKey.keys()]);
+  const addedNodes = [];
+  const removedNodes = [];
+  const movedNodes = [];
+  const stateChanges = [];
+  let maxRectDelta = 0;
+
+  for (const k of allKeys) {
+    const bl = baseByKey.get(k) || [];
+    const hl = headByKey.get(k) || [];
+    const common = Math.min(bl.length, hl.length);
+    for (let i = 0; i < common; i++) {
+      const b = bl[i];
+      const h = hl[i];
+      const dx = Number((h.bounds.x - b.bounds.x).toFixed(1));
+      const dy = Number((h.bounds.y - b.bounds.y).toFixed(1));
+      const dw = Number((h.bounds.w - b.bounds.w).toFixed(1));
+      const dh = Number((h.bounds.h - b.bounds.h).toFixed(1));
+      const maxD = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dw), Math.abs(dh));
+      if (maxD > maxRectDelta) maxRectDelta = maxD;
+      if (maxD > rectTol) {
+        movedNodes.push({
+          role: h.role,
+          name: h.name,
+          base: b.bounds,
+          head: h.bounds,
+          dx,
+          dy,
+          dw,
+          dh,
+          maxDelta: Number(maxD.toFixed(1)),
+        });
+      }
+      for (const field of ['checked', 'expanded', 'selected', 'disabled', 'focused', 'value', 'description']) {
+        if ((b[field] ?? false) !== (h[field] ?? false)) {
+          stateChanges.push({
+            role: h.role,
+            name: h.name,
+            field,
+            base: b[field] ?? false,
+            head: h[field] ?? false,
+          });
+        }
+      }
+    }
+    for (let i = common; i < hl.length; i++) {
+      addedNodes.push({ role: hl[i].role, name: hl[i].name, bounds: hl[i].bounds });
+    }
+    for (let i = common; i < bl.length; i++) {
+      removedNodes.push({ role: bl[i].role, name: bl[i].name, bounds: bl[i].bounds });
+    }
+  }
+
+  // Key text box precision diffs (catches 1-2 DIP text shift / line-height drift)
+  const textBoxDiffs = [];
+  const baseTB = new Map((baseRec.keyTextBoxes || []).map((t) => [t.text, t.bounds]));
+  for (const ht of headRec.keyTextBoxes || []) {
+    const bt = baseTB.get(ht.text);
+    if (!bt) continue;
+    const dx = Number((ht.bounds.x - bt.x).toFixed(1));
+    const dy = Number((ht.bounds.y - bt.y).toFixed(1));
+    const dw = Number((ht.bounds.w - bt.w).toFixed(1));
+    const dh = Number((ht.bounds.h - bt.h).toFixed(1));
+    const maxD = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dw), Math.abs(dh));
+    if (maxD > maxRectDelta) maxRectDelta = maxD;
+    if (maxD > rectTol) {
+      textBoxDiffs.push({ text: ht.text, base: bt, head: ht.bounds, dx, dy, dw, dh, maxDelta: Number(maxD.toFixed(1)) });
+    }
+  }
+
+  // Rendered text multiset diff (catches dropped metadata/labels)
+  const countTexts = (arr) => {
+    const m = new Map();
+    for (const s of arr || []) m.set(s, (m.get(s) || 0) + 1);
+    return m;
+  };
+  const bTexts = countTexts(baseRec.texts);
+  const hTexts = countTexts(headRec.texts);
+  const addedTexts = [];
+  const removedTexts = [];
+  for (const [s, c] of hTexts) {
+    const d = c - (bTexts.get(s) || 0);
+    if (d > 0) addedTexts.push(d > 1 ? `${s} (×${d})` : s);
+  }
+  for (const [s, c] of bTexts) {
+    const d = c - (hTexts.get(s) || 0);
+    if (d > 0) removedTexts.push(d > 1 ? `${s} (×${d})` : s);
+  }
+
+  movedNodes.sort((a, b) => b.maxDelta - a.maxDelta);
+  const changed =
+    movedNodes.length > 0 ||
+    textBoxDiffs.length > 0 ||
+    addedNodes.length > 0 ||
+    removedNodes.length > 0 ||
+    stateChanges.length > 0 ||
+    addedTexts.length > 0 ||
+    removedTexts.length > 0;
+
+  return {
+    changed,
+    maxRectDelta: Number(maxRectDelta.toFixed(1)),
+    movedNodes,
+    textBoxDiffs,
+    addedNodes,
+    removedNodes,
+    stateChanges,
+    addedTexts,
+    removedTexts,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Font pinning & Go probe runner
+// ---------------------------------------------------------------------------
+function createPinnedFontconfig(repoDir, tmpRoot) {
+  const fontsDir = path.resolve(repoDir, 'apps/desktop/internal/ui/fonts');
+  if (!existsSync(fontsDir)) return null;
+  const fcDir = path.join(tmpRoot, 'fontconfig');
+  mkdirSync(fcDir, { recursive: true });
+  const confPath = path.join(fcDir, 'fonts.conf');
+  const xml = `<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>${fontsDir}</dir>
+  <cachedir>${fcDir}</cachedir>
+  <alias binding="strong"><family>sans-serif</family><prefer><family>JetBrains Mono</family></prefer></alias>
+  <alias binding="strong"><family>system-ui</family><prefer><family>JetBrains Mono</family></prefer></alias>
+  <alias binding="strong"><family>monospace</family><prefer><family>JetBrains Mono</family></prefer></alias>
+</fontconfig>
+`;
+  writeFileSync(confPath, xml, 'utf8');
+  return confPath;
+}
+
+function runCommandAsync(cmd, args, { cwd, env } = {}) {
+  return new Promise((resolve) => {
+    const start = performance.now();
+    const child = spawn(cmd, args, {
+      cwd,
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', (chunk) => { output += chunk.toString(); });
+    child.stderr.on('data', (chunk) => { output += chunk.toString(); });
+    child.on('close', (code) => {
+      resolve({ code: code ?? 1, ms: performance.now() - start, output });
+    });
+    child.on('error', (err) => {
+      resolve({ code: 1, ms: performance.now() - start, output: err.message });
+    });
+  });
+}
+
+async function runProbeInDir(dir, outDir, { probeSource, scenes, scale, locale, fontconfig }) {
+  const targetProbe = path.join(dir, PROBE_REL_PATH);
+  let injected = false;
+  if (!existsSync(targetProbe)) {
+    if (!probeSource || !existsSync(probeSource)) {
+      throw new Error(`Probe file missing in ${dir} and no probeSource available`);
+    }
+    copyFileSync(probeSource, targetProbe);
+    injected = true;
+  }
+
+  try {
+    const env = {
+      AMDL_GPU_DIFF_OUT: outDir,
+      AMDL_GPU_DIFF_SCALE: String(scale),
+      AMDL_GPU_DIFF_LOCALE: String(locale || 'en'),
+      TZ: 'UTC',
+    };
+    if (scenes && scenes !== 'all') env.AMDL_GPU_DIFF_SCENES = scenes;
+    if (fontconfig) env.FONTCONFIG_FILE = fontconfig;
+    // Never silently skip GPU tests inside gpu-visual-diff.
+    delete env.AMDL_SKIP_GPU_TESTS;
+
+    const res = await runCommandAsync(
+      GO_BIN,
+      ['test', ...GO_BUILD_FLAGS, '-count=1', '-run', PROBE_TEST_REGEX, './apps/desktop/internal/ui'],
+      { cwd: dir, env },
+    );
+    if (res.code !== 0) {
+      throw new Error(`GPU probe failed in ${dir} (${(res.ms / 1000).toFixed(2)}s):\n${res.output.trim()}`);
+    }
+    const manifestPath = path.join(outDir, 'manifest.json');
+    if (!existsSync(manifestPath)) {
+      throw new Error(`GPU probe exited 0 in ${dir} but did not write manifest.json:\n${res.output.trim()}`);
+    }
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    return { manifest, wallMs: res.ms, injected };
+  } finally {
+    if (injected) {
+      rmSync(targetProbe, { force: true });
+    }
+  }
+}
+
+function resolveGitRef(repoDir, ref) {
+  return execFileSync('git', ['rev-parse', '--verify', `${ref}^{commit}`], {
+    cwd: repoDir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function addDetachedWorktree(repoDir, worktreeDir, sha) {
+  execFileSync('git', ['worktree', 'add', '--detach', '--quiet', worktreeDir, sha], {
+    cwd: repoDir,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function removeWorktreeSafe(repoDir, worktreeDir) {
+  if (!worktreeDir || !existsSync(worktreeDir)) return;
+  try {
+    execFileSync('git', ['worktree', 'remove', '--force', worktreeDir], {
+      cwd: repoDir,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    });
+  } catch {
+    rmSync(worktreeDir, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// HTML visual report generator
+// ---------------------------------------------------------------------------
+function escapeHTML(s) {
+  return String(s ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+function buildHTMLReport(summary) {
+  const rows = summary.scenes.map((sc) => {
+    const statusClass = sc.status === 'PASS' ? 'pass' : sc.status === 'CHANGED' ? 'changed' : 'fail';
+    const pxInfo = sc.pixel
+      ? `${(sc.pixel.diffRatio * 100).toFixed(3)}% (${sc.pixel.diffPixels} px)`
+      : '—';
+    const layoutInfo = sc.layout
+      ? `max ${sc.layout.maxRectDelta} DIP · moved=${sc.layout.movedNodes.length} +${sc.layout.addedNodes.length}/-${sc.layout.removedNodes.length}`
+      : '—';
+    const details = [];
+    for (const iss of sc.issues || []) {
+      details.push(`<div class="detail-item fail-txt">[${escapeHTML(iss.kind)}] ${escapeHTML(iss.message)}</div>`);
+    }
+    if (sc.selfParity && sc.selfParity.failed) {
+      details.push(`<div class="detail-item fail-txt">[self-parity vs ${escapeHTML(sc.selfParity.peer)}] px=${(sc.selfParity.pixel.diffRatio * 100).toFixed(3)}% (${sc.selfParity.pixel.diffPixels}px), maxRect=${sc.selfParity.layout.maxRectDelta} DIP</div>`);
+    }
+    for (const m of (sc.layout?.movedNodes || []).slice(0, 6)) {
+      details.push(`<div class="detail-item mono">moved ${escapeHTML(m.role)} "${escapeHTML(m.name)}": dx=${m.dx}, dy=${m.dy}, dw=${m.dw}, dh=${m.dh} DIP</div>`);
+    }
+    for (const tb of (sc.layout?.textBoxDiffs || []).slice(0, 6)) {
+      details.push(`<div class="detail-item mono">text "${escapeHTML(tb.text)}": dx=${tb.dx}, dy=${tb.dy}, dw=${tb.dw}, dh=${tb.dh} DIP</div>`);
+    }
+    for (const n of (sc.layout?.removedNodes || []).slice(0, 5)) {
+      details.push(`<div class="detail-item mono">-a11y ${escapeHTML(n.role)} "${escapeHTML(n.name)}"</div>`);
+    }
+    for (const n of (sc.layout?.addedNodes || []).slice(0, 5)) {
+      details.push(`<div class="detail-item mono">+a11y ${escapeHTML(n.role)} "${escapeHTML(n.name)}"</div>`);
+    }
+    for (const s of (sc.layout?.stateChanges || []).slice(0, 5)) {
+      details.push(`<div class="detail-item mono">state ${escapeHTML(s.role)} "${escapeHTML(s.name)}" .${escapeHTML(s.field)}: ${escapeHTML(s.base)} → ${escapeHTML(s.head)}</div>`);
+    }
+
+    const diffImgBlock = sc.diffImage
+      ? `<div class="diff-img-wrap"><div class="img-cap">Base (left) · Head (middle) · Diff highlight (right)</div><img src="${escapeHTML(sc.diffImage)}" alt="${escapeHTML(sc.id)} diff"/></div>`
+      : '';
+    const selfImgBlock = sc.selfParity?.diffImage
+      ? `<div class="diff-img-wrap"><div class="img-cap">Self-Parity: Fresh Desktop (left) · Roundtrip (middle) · Diff (right)</div><img src="${escapeHTML(sc.selfParity.diffImage)}" alt="${escapeHTML(sc.id)} self-parity diff"/></div>`
+      : '';
+
+    return `<section class="scene ${statusClass}">
+      <div class="scene-head">
+        <span class="badge ${statusClass}">${escapeHTML(sc.status)}</span>
+        <span class="scene-id">${escapeHTML(sc.id)}</span>
+        <span class="group">${escapeHTML(sc.group)}</span>
+        <span class="metrics">px: ${pxInfo} · layout: ${layoutInfo}</span>
+      </div>
+      <div class="desc">${escapeHTML(sc.description)}</div>
+      ${details.length ? `<div class="details">${details.join('')}</div>` : ''}
+      ${diffImgBlock}
+      ${selfImgBlock}
+    </section>`;
+  }).join('\n');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>AMDL GPU Visual Diff Report</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f1115; color: #e6e8ec; margin: 0; padding: 24px; line-height: 1.5; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  .meta { color: #9aa3b2; font-size: 13px; margin-bottom: 20px; }
+  .scene { background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+  .scene.fail { border-color: #ef4444; }
+  .scene.changed { border-color: #f59e0b; }
+  .scene-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 4px; }
+  .badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+  .badge.pass { background: rgba(34,197,94,0.16); color: #4ade80; }
+  .badge.changed { background: rgba(245,158,11,0.18); color: #fbbf24; }
+  .badge.fail { background: rgba(239,68,68,0.18); color: #f87171; }
+  .scene-id { font-family: ui-monospace, monospace; font-weight: 600; font-size: 14px; }
+  .group { font-size: 11px; color: #9aa3b2; background: #232834; padding: 1px 6px; border-radius: 4px; }
+  .metrics { margin-left: auto; font-size: 12px; color: #9aa3b2; font-family: ui-monospace, monospace; }
+  .desc { font-size: 12.5px; color: #9aa3b2; margin-bottom: 8px; }
+  .details { background: #111319; border-radius: 6px; padding: 8px 10px; margin-top: 6px; font-size: 12px; }
+  .detail-item { margin: 2px 0; }
+  .fail-txt { color: #f87171; }
+  .mono { font-family: ui-monospace, monospace; color: #cbd5e1; }
+  .diff-img-wrap { margin-top: 10px; }
+  .img-cap { font-size: 11.5px; color: #9aa3b2; margin-bottom: 4px; }
+  img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid #2a303d; display: block; }
+</style>
+</head>
+<body>
+  <h1>AMDL Hardware GPU Visual &amp; Layout Diff Report</h1>
+  <div class="meta">
+    Mode: <b>${escapeHTML(summary.mode)}</b> · Base: <code>${escapeHTML(summary.baseLabel)}</code> · Head: <code>${escapeHTML(summary.headLabel)}</code> · Scale: ${summary.scale}x ·
+    Total: ${summary.counts.total} (PASS: ${summary.counts.pass}, CHANGED: ${summary.counts.changed}, FAIL: ${summary.counts.fail}) · Elapsed: ${(summary.elapsedMs / 1000).toFixed(2)}s
+  </div>
+  ${rows}
+</body>
+</html>
+`;
+}
+
+// ---------------------------------------------------------------------------
+// CLI argument parser & main driver
+// ---------------------------------------------------------------------------
+function printHelp() {
+  console.log(`Usage: node .github/scripts/gpu-visual-diff.mjs [options]
+
+Options:
+  --base <ref>          Git ref to compare against (default: origin/main)
+  --head <ref>          Compare a git ref instead of the current working tree
+  --head-dir <path>     Run against another AMDL checkout/worktree directory
+  --self-only           Run single-revision invariants + roundtrip self-parity only
+  --scenes <csv>        Comma-separated scene IDs, or "desktop", "mobile", "all" (default: all)
+  --scale <num>         Render scale factor (default: 1)
+  --locale <lang>       Locale for rendered screens, e.g. en, zh-Hans, zh-Hant, ja (default: en)
+  --out <dir>           Directory to keep PNGs, 3-up diffs, summary.json, and report.html
+  --strict              Exit 1 if any scene differs or fails an invariant
+  --strict-desktop      Exit 1 if any desktop scene differs or fails an invariant
+  --channel-slack <n>   Per-channel RGBA slack 0..255 (default: 8)
+  --pixel-slack <f>     Max allowed differing pixel ratio (default: 0.0005)
+  --rect-tol <dip>      Max allowed DIP rect delta (default: 0.5)
+  --json                Emit machine-readable JSON summary
+  --help                Print this help`);
+}
+
+export function parseArgs(argv) {
+  const opts = {
+    base: 'origin/main',
+    head: null,
+    headDir: null,
+    selfOnly: false,
+    scenes: 'all',
+    scale: 1,
+    locale: 'en',
+    out: null,
+    strict: false,
+    strictDesktop: false,
+    channelSlack: 8,
+    pixelSlack: 0.0005,
+    rectTol: 0.5,
+    json: false,
+    help: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--base') opts.base = argv[++i];
+    else if (a === '--head') opts.head = argv[++i];
+    else if (a === '--head-dir') opts.headDir = path.resolve(argv[++i]);
+    else if (a === '--self-only') opts.selfOnly = true;
+    else if (a === '--scenes') opts.scenes = argv[++i];
+    else if (a === '--scale') opts.scale = Number(argv[++i]);
+    else if (a === '--locale') opts.locale = argv[++i];
+    else if (a === '--out') opts.out = path.resolve(argv[++i]);
+    else if (a === '--strict') opts.strict = true;
+    else if (a === '--strict-desktop') opts.strictDesktop = true;
+    else if (a === '--channel-slack') opts.channelSlack = Number(argv[++i]);
+    else if (a === '--pixel-slack') opts.pixelSlack = Number(argv[++i]);
+    else if (a === '--rect-tol') opts.rectTol = Number(argv[++i]);
+    else if (a === '--json') opts.json = true;
+    else if (a === '--help' || a === '-h') opts.help = true;
+    else throw new Error(`Unknown option: ${a}`);
+  }
+  return opts;
+}
+
+export async function runGpuVisualDiff(opts) {
+  const started = performance.now();
+  const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+  const scriptRepoRoot = path.resolve(scriptDir, '../..');
+  const headRepoDir = opts.headDir || process.cwd();
+  const probeSource = existsSync(path.join(headRepoDir, PROBE_REL_PATH))
+    ? path.join(headRepoDir, PROBE_REL_PATH)
+    : path.join(scriptRepoRoot, PROBE_REL_PATH);
+
+  const keepOut = Boolean(opts.out);
+  const outRoot = opts.out || mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-diff-'));
+  mkdirSync(outRoot, { recursive: true });
+  const tmpWork = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-diff-work-'));
+
+  let baseWorktree = null;
+  let headWorktree = null;
+
+  try {
+    const fontconfig = createPinnedFontconfig(headRepoDir, tmpWork) || createPinnedFontconfig(scriptRepoRoot, tmpWork);
+
+    // 1. Prepare Head target (either a git ref worktree or existing working tree)
+    let headDir = headRepoDir;
+    let headLabel = opts.headDir ? `worktree:${path.basename(opts.headDir)}` : 'working-tree';
+    if (opts.head) {
+      const headSha = resolveGitRef(headRepoDir, opts.head);
+      headLabel = `${opts.head} (${headSha.slice(0, 8)})`;
+      headWorktree = path.join(tmpWork, 'wt-head');
+      addDetachedWorktree(headRepoDir, headWorktree, headSha);
+      headDir = headWorktree;
+    }
+
+    // 2. Prepare Base target unless --self-only
+    let baseDir = null;
+    let baseLabel = 'none (self-only)';
+    if (!opts.selfOnly) {
+      const baseSha = resolveGitRef(headRepoDir, opts.base);
+      baseLabel = `${opts.base} (${baseSha.slice(0, 8)})`;
+      baseWorktree = path.join(tmpWork, 'wt-base');
+      addDetachedWorktree(headRepoDir, baseWorktree, baseSha);
+      baseDir = baseWorktree;
+    }
+
+    const headOut = path.join(outRoot, 'head');
+    const baseOut = path.join(outRoot, 'base');
+    const diffOut = path.join(outRoot, 'diffs');
+    mkdirSync(headOut, { recursive: true });
+    if (baseDir) mkdirSync(baseOut, { recursive: true });
+    mkdirSync(diffOut, { recursive: true });
+
+    // 3. Run GPU probes (sequentially so the single Vulkan GPU stays 100% deterministic & contention-free)
+    const headRun = await runProbeInDir(headDir, headOut, {
+      probeSource,
+      scenes: opts.scenes,
+      scale: opts.scale,
+      locale: opts.locale,
+      fontconfig,
+    });
+    const baseRun = baseDir
+      ? await runProbeInDir(baseDir, baseOut, {
+          probeSource,
+          scenes: opts.scenes,
+          scale: opts.scale,
+          locale: opts.locale,
+          fontconfig,
+        })
+      : null;
+
+    // 4. Evaluate scenes: invariants + self-parity + base-vs-head diff
+    const headById = new Map(headRun.manifest.scenes.map((s) => [s.id, s]));
+    const baseById = new Map((baseRun?.manifest.scenes || []).map((s) => [s.id, s]));
+    const decodedHead = new Map();
+    const getHeadImg = (id) => {
+      if (!decodedHead.has(id)) {
+        decodedHead.set(id, decodePNG(readFileSync(path.join(headOut, `${id}.png`))));
+      }
+      return decodedHead.get(id);
+    };
+
+    const sceneResults = [];
+    let anyFail = false;
+    let anyChanged = false;
+    let anyDesktopChanged = false;
+
+    for (const hRec of headRun.manifest.scenes) {
+      const issues = [...(hRec.issues || [])];
+      let selfParity = null;
+      if (hRec.parityPeer && headById.has(hRec.parityPeer)) {
+        const peerRec = headById.get(hRec.parityPeer);
+        const pxCmp = compareRGBAImages(getHeadImg(peerRec.id), getHeadImg(hRec.id), {
+          channelSlack: opts.channelSlack,
+          pixelSlack: opts.pixelSlack,
+          renderDiff: true,
+        });
+        const metaCmp = diffSceneMetadata(peerRec, hRec, { rectTol: opts.rectTol });
+        const failed = pxCmp.changed || metaCmp.changed;
+        let diffImage = null;
+        if (failed && pxCmp.triptychPNG) {
+          const fname = `${hRec.id}.self-parity.diff.png`;
+          writeFileSync(path.join(diffOut, fname), pxCmp.triptychPNG);
+          diffImage = `diffs/${fname}`;
+        }
+        selfParity = {
+          peer: peerRec.id,
+          failed,
+          diffImage,
+          pixel: {
+            diffPixels: pxCmp.diffPixels,
+            diffRatio: pxCmp.diffRatio,
+            maxChannelDelta: pxCmp.maxChannelDelta,
+            diffBBox: pxCmp.diffBBox,
+          },
+          layout: metaCmp,
+        };
+      }
+
+      let pixelCmp = null;
+      let layoutCmp = null;
+      let diffImage = null;
+      const bRec = baseById.get(hRec.id);
+      if (bRec) {
+        const bImg = decodePNG(readFileSync(path.join(baseOut, `${bRec.id}.png`)));
+        const hImg = getHeadImg(hRec.id);
+        const px = compareRGBAImages(bImg, hImg, {
+          channelSlack: opts.channelSlack,
+          pixelSlack: opts.pixelSlack,
+          renderDiff: true,
+        });
+        const meta = diffSceneMetadata(bRec, hRec, { rectTol: opts.rectTol });
+        if (px.changed && px.triptychPNG) {
+          const fname = `${hRec.id}.diff.png`;
+          writeFileSync(path.join(diffOut, fname), px.triptychPNG);
+          diffImage = `diffs/${fname}`;
+        }
+        pixelCmp = {
+          sameDims: px.sameDims,
+          diffPixels: px.diffPixels,
+          diffRatio: px.diffRatio,
+          maxChannelDelta: px.maxChannelDelta,
+          diffBBox: px.diffBBox,
+          changed: px.changed,
+        };
+        layoutCmp = meta;
+      }
+
+      const hasInvariantFail = issues.length > 0 || Boolean(selfParity?.failed);
+      const hasBaseDiff = Boolean(pixelCmp?.changed || layoutCmp?.changed);
+      const status = hasInvariantFail ? 'FAIL' : hasBaseDiff ? 'CHANGED' : 'PASS';
+      if (hasInvariantFail) anyFail = true;
+      if (hasBaseDiff) {
+        anyChanged = true;
+        if (hRec.group === 'desktop') anyDesktopChanged = true;
+      }
+
+      sceneResults.push({
+        id: hRec.id,
+        group: hRec.group,
+        description: hRec.description,
+        status,
+        renderMs: hRec.renderMs,
+        untracked: hRec.untracked,
+        issues,
+        selfParity,
+        pixel: pixelCmp,
+        layout: layoutCmp,
+        diffImage,
+      });
+    }
+
+    const counts = {
+      total: sceneResults.length,
+      pass: sceneResults.filter((s) => s.status === 'PASS').length,
+      changed: sceneResults.filter((s) => s.status === 'CHANGED').length,
+      fail: sceneResults.filter((s) => s.status === 'FAIL').length,
+    };
+    const summary = {
+      mode: opts.selfOnly ? 'self-only' : 'base-vs-head',
+      baseLabel,
+      headLabel,
+      scale: opts.scale,
+      elapsedMs: Math.round(performance.now() - started),
+      probeMs: {
+        head: Math.round(headRun.manifest.totalMs),
+        base: baseRun ? Math.round(baseRun.manifest.totalMs) : 0,
+      },
+      outDir: outRoot,
+      counts,
+      scenes: sceneResults,
+    };
+
+    const shouldFail = anyFail || (opts.strict && anyChanged) || (opts.strictDesktop && anyDesktopChanged);
+    const keepArtifacts = keepOut || anyFail || anyChanged;
+    if (keepArtifacts) {
+      writeFileSync(path.join(outRoot, 'summary.json'), JSON.stringify(summary, null, 2) + '\n', 'utf8');
+      writeFileSync(path.join(outRoot, 'report.html'), buildHTMLReport(summary), 'utf8');
+    } else {
+      rmSync(outRoot, { recursive: true, force: true });
+      summary.outDir = null;
+    }
+
+    return { summary, exitCode: shouldFail ? 1 : 0 };
+  } finally {
+    removeWorktreeSafe(headRepoDir, baseWorktree);
+    removeWorktreeSafe(headRepoDir, headWorktree);
+    rmSync(tmpWork, { recursive: true, force: true });
+  }
+}
+
+function printHumanSummary(summary) {
+  console.log(`\ngpu-visual-diff (${summary.mode}) · Base: ${summary.baseLabel} · Head: ${summary.headLabel}`);
+  console.log(`  GPU render: head=${summary.probeMs.head}ms${summary.probeMs.base ? ` base=${summary.probeMs.base}ms` : ''} · total=${(summary.elapsedMs / 1000).toFixed(2)}s · scenes=${summary.counts.total} (PASS=${summary.counts.pass}, CHANGED=${summary.counts.changed}, FAIL=${summary.counts.fail})`);
+  console.log('');
+  for (const sc of summary.scenes) {
+    const tag = sc.status === 'PASS' ? 'PASS   ' : sc.status === 'CHANGED' ? 'CHANGED' : 'FAIL   ';
+    const px = sc.pixel ? `px=${(sc.pixel.diffRatio * 100).toFixed(3)}% (${sc.pixel.diffPixels})` : 'px=—';
+    const lay = sc.layout ? `rectMax=${sc.layout.maxRectDelta}DIP moved=${sc.layout.movedNodes.length} +${sc.layout.addedNodes.length}/-${sc.layout.removedNodes.length}` : 'layout=—';
+    console.log(`  [${tag}] ${sc.id.padEnd(34)} (${sc.group.padEnd(7)}) ${px.padEnd(22)} ${lay}`);
+    for (const iss of sc.issues || []) {
+      console.log(`            ! [${iss.kind}] ${iss.message}`);
+    }
+    if (sc.selfParity?.failed) {
+      console.log(`            ! [self-parity vs ${sc.selfParity.peer}] px=${(sc.selfParity.pixel.diffRatio * 100).toFixed(3)}% (${sc.selfParity.pixel.diffPixels}px), rectMax=${sc.selfParity.layout.maxRectDelta}DIP, moved=${sc.selfParity.layout.movedNodes.length}, +${sc.selfParity.layout.addedNodes.length}/-${sc.selfParity.layout.removedNodes.length}`);
+    }
+    if (sc.layout?.changed) {
+      for (const m of sc.layout.movedNodes.slice(0, 4)) {
+        console.log(`            ~ moved ${m.role} "${m.name}": dx=${m.dx}, dy=${m.dy}, dw=${m.dw}, dh=${m.dh} DIP`);
+      }
+      for (const tb of sc.layout.textBoxDiffs.slice(0, 4)) {
+        console.log(`            ~ text "${tb.text}": dx=${tb.dx}, dy=${tb.dy}, dw=${tb.dw}, dh=${tb.dh} DIP`);
+      }
+      for (const r of sc.layout.removedNodes.slice(0, 3)) {
+        console.log(`            - a11y ${r.role} "${r.name}"`);
+      }
+      for (const a of sc.layout.addedNodes.slice(0, 3)) {
+        console.log(`            + a11y ${a.role} "${a.name}"`);
+      }
+      for (const st of sc.layout.stateChanges.slice(0, 3)) {
+        console.log(`            ~ state ${st.role} "${st.name}" .${st.field}: ${st.base} -> ${st.head}`);
+      }
+    }
+  }
+  if (summary.outDir) {
+    console.log(`\nArtifacts kept at: ${summary.outDir}`);
+    console.log(`  HTML report: ${path.join(summary.outDir, 'report.html')}`);
+    console.log(`  JSON summary: ${path.join(summary.outDir, 'summary.json')}`);
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const opts = parseArgs(process.argv.slice(2));
+    if (opts.help) {
+      printHelp();
+      process.exit(0);
+    }
+    const { summary, exitCode } = await runGpuVisualDiff(opts);
+    if (opts.json) {
+      console.log(JSON.stringify(summary, null, 2));
+    } else {
+      printHumanSummary(summary);
+    }
+    process.exit(exitCode);
+  } catch (err) {
+    console.error(`gpu-visual-diff error: ${err.message}`);
+    process.exit(1);
+  }
+}

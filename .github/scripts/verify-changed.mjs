@@ -638,6 +638,33 @@ async function verifyGPU(required) {
   }
   rmSync(outDir, { recursive: true, force: true });
   console.log(`  ok gpu-banding (8 GPU scenes @2x, ${(r.ms / 1000).toFixed(2)}s)`);
+
+  const diffScript = fileURLToPath(new URL('./gpu-visual-diff.mjs', import.meta.url));
+  if (existsSync(diffScript)) {
+    const baseRef = resolveDefaultBase();
+    const diffArgs = [diffScript, '--scenes', 'desktop'];
+    if (baseRef) {
+      diffArgs.push('--base', baseRef);
+    } else {
+      diffArgs.push('--self-only');
+    }
+    const gd = await runCommand('gpu-visual-diff', process.execPath, diffArgs, { capture: true });
+    if (gd.code !== 0) {
+      console.error(`FAIL gpu-visual-diff (${(gd.ms / 1000).toFixed(2)}s):`);
+      if (gd.output.trim()) console.error(gd.output.trim());
+      return 1;
+    }
+    const summaryLine = gd.output.split('\n').find((l) => l.includes('GPU render:'))?.trim() || '';
+    const changedLines = gd.output.split('\n').filter((l) => l.trim().startsWith('[CHANGED]'));
+    console.log(`  ok gpu-visual-diff (${summaryLine || `${(gd.ms / 1000).toFixed(2)}s`})`);
+    if (changedLines.length > 0) {
+      console.log(`  info gpu-visual-diff: ${changedLines.length} desktop scene(s) changed vs ${baseRef} (run \`make gpu-diff\` to inspect visual diffs; \`STRICT_DESKTOP=1 make gpu-diff\` to enforce zero desktop diff):`);
+      for (const line of changedLines.slice(0, 6)) {
+        console.log(`    ${line.trim()}`);
+      }
+    }
+  }
+
   recordUiGpuVerificationStamp(required ? 'verify-gpu' : 'verify-auto', { gpu: gpuRenderer });
   return 0;
 }
