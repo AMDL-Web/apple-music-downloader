@@ -131,6 +131,11 @@ func TestVideoActiveMarkDoesNotOpenPreviousFailure(t *testing.T) {
 		"GET /api/v1/downloads/new": func(w http.ResponseWriter, _ *http.Request) {
 			testkit.Reply(w, http.StatusOK, client.DownloadDetail{Job: next})
 		},
+		// The demo has no such job. Its 404 would remove the active run
+		// before the UI thread can observe the navigation.
+		"GET /api/v1/downloads/new/events": func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		},
 	})
 	run(func() bool { return a.Store.Loaded })
 	old := next
