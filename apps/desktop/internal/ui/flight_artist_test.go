@@ -202,14 +202,14 @@ func checkLongArtistFlight(t *testing.T, width, scale float32) {
 		}
 		if k == 1 && lastMoving == nil {
 			artist = a.fly.texts[partArtist].box
-			lastMoving = tt.Image()
+			lastMoving = testImage(t, tt)
 		}
 	}
 
 	if lastMoving == nil || a.fly.moving {
 		t.Fatal("missing artist landing frame")
 	}
-	rest := tt.Image()
+	rest := testImage(t, tt)
 	check := func(phase string, im *image.RGBA) {
 		t.Helper()
 		mad, peak := regionMAD(im, rest, int(artist.X*scale), int((artist.X+artist.W)*scale), int(artist.Y*scale), int((artist.Y+artist.H)*scale))
@@ -224,7 +224,7 @@ func checkLongArtistFlight(t *testing.T, width, scale float32) {
 	if a.fly.travel() != 1 || !a.fly.moving {
 		t.Fatal("missing first close frame")
 	}
-	check("close", tt.Image())
+	check("close", testImage(t, tt))
 	sawCloseFlight := false
 	for range 20 {
 		tt.Advance(25 * time.Millisecond)
@@ -706,7 +706,7 @@ func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T
 				sawOwnOpen = true
 			}
 			if a.fly.q > 0.96 {
-				lastOpenMoving = cloneRGBAForTest(tt.Image())
+				lastOpenMoving = cloneRGBAForTest(testImage(t, tt))
 			}
 		} else if a.fly.q == 1 {
 			break
@@ -718,7 +718,7 @@ func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T
 	if !sawOwnOpen || lastOpenMoving == nil {
 		t.Fatalf("expected untruncated hero artist to hand off mid-flight before Open settled (own=%v snap=%v)", sawOwnOpen, lastOpenMoving != nil)
 	}
-	settledOpen := cloneRGBAForTest(tt.Image())
+	settledOpen := cloneRGBAForTest(testImage(t, tt))
 	dstArtistBox, ok := tt.Find("MyGO!!!!!")
 	if !ok {
 		t.Fatalf("missing album page artist in %q", tt.Texts())
@@ -746,7 +746,7 @@ func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T
 				sawCopyClose = true
 			}
 			if a.fly.q < 0.25 {
-				lastCloseMoving = cloneRGBAForTest(tt.Image())
+				lastCloseMoving = cloneRGBAForTest(testImage(t, tt))
 			}
 		} else if a.fly.q == 0 {
 			break
@@ -758,7 +758,7 @@ func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T
 	if !sawCopyClose || lastCloseMoving == nil {
 		t.Fatalf("expected untruncated artist to switch back to source copy mid-flight on Close (copy=%v snap=%v)", sawCopyClose, lastCloseMoving != nil)
 	}
-	settledClose := cloneRGBAForTest(tt.Image())
+	settledClose := cloneRGBAForTest(testImage(t, tt))
 	closeMAD, closeMax := regionMAD(
 		lastCloseMoving, settledClose,
 		int(math.Floor(float64(srcArtistBox.X)))-2, int(math.Ceil(float64(srcArtistBox.X+srcArtistBox.W)))+2,

@@ -41,27 +41,27 @@ func TestSongSleeveHoverReturnsWithoutMovingActions(t *testing.T) {
 		return boxes
 	}
 	rest := bounds()
-	original := cloneRGBA(tt.Image())
+	original := cloneRGBA(testImage(t, tt))
 	sleeve := ui.Rect{X: rest[1].X, Y: rest[1].Y, W: rest[0].X - rest[1].X, H: rest[1].H}
 	point := ui.Point{X: rest[0].X + 2, Y: rest[0].Y + 2}
 	tt.MoveTo(point)
 	tt.Advance(90 * time.Millisecond)
-	mid := cloneRGBA(tt.Image())
+	mid := cloneRGBA(testImage(t, tt))
 	tt.Advance(time.Second)
-	if bounds() != rest || regionDiffPixels(mid, tt.Image(), sleeve) == 0 {
+	if bounds() != rest || regionDiffPixels(mid, testImage(t, tt), sleeve) == 0 {
 		t.Fatal("hover should animate the sleeve without moving the title or actions")
 	}
 	tt.MoveTo(off)
 	tt.Advance(time.Second)
-	if regionDiffPixels(original, tt.Image(), sleeve) != 0 {
+	if regionDiffPixels(original, testImage(t, tt), sleeve) != 0 {
 		t.Fatal("leaving the row did not restore the original cover")
 	}
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.MoveTo(point)
 	tt.Frame()
-	first := cloneRGBA(tt.Image())
+	first := cloneRGBA(testImage(t, tt))
 	tt.Advance(time.Second)
-	if regionDiffPixels(first, tt.Image(), sleeve) != 0 {
+	if regionDiffPixels(first, testImage(t, tt), sleeve) != 0 {
 		t.Fatal("sleeve moved with reduced motion enabled")
 	}
 }

@@ -64,10 +64,10 @@ func TestAppleLibraryPlaysWithoutOpeningDetails(t *testing.T) {
 			away := ui.Point{X: 10, Y: 400}
 			tt.MoveTo(away)
 			tt.Advance(300 * time.Millisecond)
-			rest := tt.Image()
+			rest := testImage(t, tt)
 			tt.MoveTo(play.Center())
 			tt.Advance(300 * time.Millisecond)
-			hover := tt.Image()
+			hover := testImage(t, tt)
 			if regionDiffPixels(rest, hover, play) == 0 {
 				t.Fatal("hover did not reveal the play button")
 			}
@@ -101,12 +101,12 @@ func TestAppleLibraryPlaysWithoutOpeningDetails(t *testing.T) {
 				p.Update(listening.Status{ID: track.ID, Playing: playing, Position: time.Minute})
 				tt.MoveTo(away)
 				tt.Advance(300 * time.Millisecond)
-				if regionDiffPixels(rest, tt.Image(), play) != 0 {
+				if regionDiffPixels(rest, testImage(t, tt), play) != 0 {
 					t.Error("library play control lingered after the pointer left")
 				}
 				tt.MoveTo(play.Center())
 				tt.Advance(300 * time.Millisecond)
-				if regionDiffPixels(hover, tt.Image(), play) != 0 {
+				if regionDiffPixels(hover, testImage(t, tt), play) != 0 {
 					t.Error("playback state changed the library play glyph")
 				}
 				tt.ClickAt(play.Center())

@@ -69,7 +69,7 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 
 	// 1. Sharp text at sigma=0 triggers zero bakes.
 	tt.Frame()
-	sharpImg := tt.Image()
+	sharpImg := testImage(t, tt)
 	if rb.main.bakes != 0 {
 		t.Fatalf("expected 0 bakes at sigma=0, got %d", rb.main.bakes)
 	}
@@ -92,7 +92,7 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 		sigmaSig.Set(tc.sigma)
 		opSig.Set(tc.op)
 		tt.Frame()
-		img := tt.Image()
+		img := testImage(t, tt)
 		if rb.main.bakes != 1 {
 			t.Fatalf("at sigma=%.1f expected exactly 1 main bake, got %d", tc.sigma, rb.main.bakes)
 		}
@@ -131,13 +131,13 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 	if rb.main.bakes != 1 || rb.extra.bakes != 1 {
 		t.Fatalf("at weight=0.65 expected main=1 extra=1 bakes, got main=%d extra=%d", rb.main.bakes, rb.extra.bakes)
 	}
-	midExtraLuma := regionLumaSum(tt.Image(), extraTop, h)
+	midExtraLuma := regionLumaSum(testImage(t, tt), extraTop, h)
 	transSig.Set(1.0)
 	tt.Frame()
 	if rb.main.bakes != 1 || rb.extra.bakes != 1 {
 		t.Fatalf("at weight=1.0 expected main=1 extra=1 bakes, got main=%d extra=%d", rb.main.bakes, rb.extra.bakes)
 	}
-	fullExtraLuma := regionLumaSum(tt.Image(), extraTop, h)
+	fullExtraLuma := regionLumaSum(testImage(t, tt), extraTop, h)
 	if fullExtraLuma <= midExtraLuma {
 		t.Fatalf("expected smooth translation fade-in (luma at 1.0 > luma at 0.65), got %d <= %d", fullExtraLuma, midExtraLuma)
 	}
@@ -168,7 +168,7 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 	defer haloTT.Close()
 	haloTT.SetScale(1)
 	haloTT.Frame()
-	haloImg := haloTT.Image()
+	haloImg := testImage(t, haloTT)
 	if got := litPixels(haloImg, 12); got < 80 {
 		t.Fatalf("expected visible native Gaussian syllable halo pixels, got %d", got)
 	}
@@ -204,7 +204,7 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 	if cpuRB.main.bakes != 0 || cpuRB.extra.bakes != 0 {
 		t.Fatalf("expected 0 shader bakes on unaccelerated CPU painter, got main=%d extra=%d", cpuRB.main.bakes, cpuRB.extra.bakes)
 	}
-	if got := litPixels(cpuTT.Image(), 20); got < 100 {
+	if got := litPixels(testImage(t, cpuTT), 20); got < 100 {
 		t.Fatalf("expected crisp fallback text on unaccelerated CPU painter, got %d", got)
 	}
 }
@@ -258,7 +258,7 @@ func TestLyricHoverTransitionHasNoBrightnessDipOrSnap(t *testing.T) {
 		sig := float32(step) * 0.02
 		sigmaSig.Set(sig)
 		tt.Frame()
-		peak := peakLuma(tt.Image())
+		peak := peakLuma(testImage(t, tt))
 		if step < 30 {
 			// Peak glyph luminance must never dip below the previous (more blurred)
 			// frame as the line sharpens toward sigma=0, nor snap abruptly (>12/255).

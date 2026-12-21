@@ -164,12 +164,12 @@ func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
 			if !ok {
 				t.Fatalf("missing credit link %q", tc.first)
 			}
-			afterOpen := tt.Image()
+			afterOpen := testImage(t, tt)
 
 			// Clicking empty backdrop blurs the modal's initial focus target.
 			tt.ClickAt(ui.Point{X: 12, Y: 12})
 			tt.Frame()
-			afterBlur := tt.Image()
+			afterBlur := testImage(t, tt)
 
 			if diff := regionDiffPixels(afterOpen, afterBlur, linkRect); diff != 0 {
 				t.Errorf("%q changed by %d px after clicking elsewhere (stuck underline on modal focus)", tc.first, diff)
@@ -180,13 +180,13 @@ func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.Frame()
-			afterHover := tt.Image()
+			afterHover := testImage(t, tt)
 			if diff := regionDiffPixels(afterBlur, afterHover, linkRect); diff == 0 {
 				t.Errorf("%q did not highlight/underline on hover", tc.first)
 			}
 			tt.MoveTo(ui.Point{X: 12, Y: 12})
 			tt.Frame()
-			afterLeave := tt.Image()
+			afterLeave := testImage(t, tt)
 			if diff := regionDiffPixels(afterBlur, afterLeave, linkRect); diff != 0 {
 				t.Errorf("%q did not clear hover state after pointer left (%d px diff)", tc.first, diff)
 			}
@@ -196,7 +196,7 @@ func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.Frame()
-			afterKeyFocus := tt.Image()
+			afterKeyFocus := testImage(t, tt)
 			inner := ui.Rect{X: linkRect.X + 4, Y: linkRect.Y + 4, W: max(1, linkRect.W-8), H: max(1, linkRect.H-6)}
 			if diff := regionDiffPixels(afterBlur, afterKeyFocus, inner); diff == 0 {
 				t.Errorf("%q did not underline on keyboard focus", tc.first)
@@ -212,10 +212,10 @@ func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
 			if !ok {
 				t.Fatal("missing mini player stop button")
 			}
-			afterCollapse := tt.Image()
+			afterCollapse := testImage(t, tt)
 			tt.ClickAt(ui.Point{X: 600, Y: 400})
 			tt.Frame()
-			afterMiniBlur := tt.Image()
+			afterMiniBlur := testImage(t, tt)
 			if diff := regionDiffPixels(afterCollapse, afterMiniBlur, stopRect); diff != 0 {
 				t.Errorf("mini player stop button stayed visible by %d px after collapsing fullscreen player", diff)
 			}
@@ -223,7 +223,7 @@ func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.Frame()
-			afterStopFocus := tt.Image()
+			afterStopFocus := testImage(t, tt)
 			if diff := regionDiffPixels(afterMiniBlur, afterStopFocus, stopRect); diff == 0 {
 				t.Errorf("mini player stop button did not appear on keyboard focus")
 			}

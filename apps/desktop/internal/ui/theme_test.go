@@ -106,7 +106,7 @@ func TestRenderedBrightAndDarkBackdropsStayReadable(t *testing.T) {
 			}, 1050, 420)
 			tt.SetScale(1)
 			tt.Frame()
-			img := tt.Image()
+			img := testImage(t, tt)
 
 			// Sample across the back button (top-left), LightDisc, gap, and DeepDisc.
 			for _, pt := range [][2]int{{40, 26}, {190, 50}, {380, 140}, {550, 140}, {750, 140}, {930, 100}} {
@@ -189,7 +189,7 @@ func TestSystemThemeFollowsDarkModeChanges(t *testing.T) {
 	tt.SetScale(1)
 
 	pixelLum := func() float64 {
-		img := tt.Image()
+		img := testImage(t, tt)
 		// Sample content ground near the bottom-right corner.
 		px := img.RGBAAt(980, 600)
 		return luminance(s.RGB(px.R, px.G, px.B))
@@ -417,13 +417,13 @@ func TestLiveThemeSwitchPreservesFocusInputAndToggleAnimation(t *testing.T) {
 		t.Errorf("simultaneous toggle + theme switch rebuilt %d nodes (want 0)", made)
 	}
 	att.Advance(16 * time.Millisecond)
-	img16 := cloneRGBAForTest(att.Image())
+	img16 := cloneRGBAForTest(testImage(t, att))
 	att.Advance(64 * time.Millisecond)
-	img80 := cloneRGBAForTest(att.Image())
+	img80 := cloneRGBAForTest(testImage(t, att))
 	for range 15 {
 		att.Advance(40 * time.Millisecond)
 	}
-	imgEnd := cloneRGBAForTest(att.Image())
+	imgEnd := cloneRGBAForTest(testImage(t, att))
 	mid := countRegionDiff(img16, img80, x0, x1, y0, y1)
 	tail := countRegionDiff(img80, imgEnd, x0, x1, y0, y1)
 	if mid == 0 || tail == 0 {

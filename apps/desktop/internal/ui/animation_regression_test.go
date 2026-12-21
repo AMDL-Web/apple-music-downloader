@@ -175,7 +175,7 @@ func TestAlbumGrowCoverFlightAlignsWithSourceAndDestination(t *testing.T) {
 		tt.Advance(16 * time.Millisecond)
 		f := &a.fly
 		if f.moving && f.ready && f.q >= 0.15 && f.q <= 0.65 {
-			got, ok := findRedBoundingBox(tt.Image(), 232, 1280, 0, 800)
+			got, ok := findRedBoundingBox(testImage(t, tt), 232, 1280, 0, 800)
 			if !ok {
 				t.Fatalf("open mid-flight (q=%.3f): cover not visible", f.q)
 			}
@@ -204,7 +204,7 @@ func TestAlbumGrowCoverFlightAlignsWithSourceAndDestination(t *testing.T) {
 		t.Fatalf("open flight did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
 	}
 	dstSlot := a.fly.coverEl.LayoutBounds()
-	settledGot, ok := findRedBoundingBox(tt.Image(), 232, 1280, 0, 800)
+	settledGot, ok := findRedBoundingBox(testImage(t, tt), 232, 1280, 0, 800)
 	if !ok {
 		t.Fatal("settled cover not visible")
 	}
@@ -220,7 +220,7 @@ func TestAlbumGrowCoverFlightAlignsWithSourceAndDestination(t *testing.T) {
 		tt.Advance(16 * time.Millisecond)
 		f := &a.fly
 		if f.moving && f.q >= 0.05 && f.q <= 0.35 {
-			got, ok := findRedBoundingBox(tt.Image(), 232, 1280, 0, 800)
+			got, ok := findRedBoundingBox(testImage(t, tt), 232, 1280, 0, 800)
 			if !ok {
 				t.Fatalf("close mid-flight (q=%.3f): cover not visible", f.q)
 			}
@@ -456,7 +456,7 @@ func TestDetailProgressBarsEaseSmoothlyOnDiscreteSnapshots(t *testing.T) {
 			for range 20 {
 				tt.Advance(50 * time.Millisecond)
 			}
-			img0 := cloneRGBAForTest(tt.Image())
+			img0 := cloneRGBAForTest(testImage(t, tt))
 
 			// Apply a discrete snapshot jump: track 1 jumps 10% -> 90%, track 2 completes.
 			a.Store.Job("j-1").Items = []domain.JobItem{
@@ -467,13 +467,13 @@ func TestDetailProgressBarsEaseSmoothlyOnDiscreteSnapshots(t *testing.T) {
 			a.Sync()
 
 			tt.Advance(16 * time.Millisecond)
-			img16 := cloneRGBAForTest(tt.Image())
+			img16 := cloneRGBAForTest(testImage(t, tt))
 			tt.Advance(64 * time.Millisecond)
-			img80 := cloneRGBAForTest(tt.Image())
+			img80 := cloneRGBAForTest(testImage(t, tt))
 			for range 20 {
 				tt.Advance(50 * time.Millisecond)
 			}
-			imgEnd := cloneRGBAForTest(tt.Image())
+			imgEnd := cloneRGBAForTest(testImage(t, tt))
 
 			// Top album bar (hero band): must ease progressively across 16ms -> 80ms -> settled.
 			albMid := countRegionDiff(img16, img80, 540, 1140, 280, 325)
@@ -530,13 +530,13 @@ func TestDetailProgressBarsEaseSmoothlyOnDiscreteSnapshots(t *testing.T) {
 		a.Sync()
 
 		tt.Advance(16 * time.Millisecond)
-		img16 := cloneRGBAForTest(tt.Image())
+		img16 := cloneRGBAForTest(testImage(t, tt))
 		tt.Advance(64 * time.Millisecond)
-		img80 := cloneRGBAForTest(tt.Image())
+		img80 := cloneRGBAForTest(testImage(t, tt))
 		for range 20 {
 			tt.Advance(50 * time.Millisecond)
 		}
-		imgEnd := cloneRGBAForTest(tt.Image())
+		imgEnd := cloneRGBAForTest(testImage(t, tt))
 
 		mid := countRegionDiff(img16, img80, 0, PanelWidth, 80, 220)
 		tail := countRegionDiff(img80, imgEnd, 0, PanelWidth, 80, 220)
@@ -577,13 +577,13 @@ func TestSettingsTogglesRetainAnimationOnStateChange(t *testing.T) {
 		a.Sync()
 
 		tt.Advance(16 * time.Millisecond)
-		img16 := cloneRGBAForTest(tt.Image())
+		img16 := cloneRGBAForTest(testImage(t, tt))
 		tt.Advance(64 * time.Millisecond)
-		img80 := cloneRGBAForTest(tt.Image())
+		img80 := cloneRGBAForTest(testImage(t, tt))
 		for range 15 {
 			tt.Advance(40 * time.Millisecond)
 		}
-		imgEnd := cloneRGBAForTest(tt.Image())
+		imgEnd := cloneRGBAForTest(testImage(t, tt))
 
 		mid := countRegionDiff(img16, img80, x0, x1, y0, y1)
 		tail := countRegionDiff(img80, imgEnd, x0, x1, y0, y1)
@@ -626,13 +626,13 @@ func TestSettingsTogglesRetainAnimationOnStateChange(t *testing.T) {
 		a.Sync()
 
 		tt.Advance(16 * time.Millisecond)
-		img16 := cloneRGBAForTest(tt.Image())
+		img16 := cloneRGBAForTest(testImage(t, tt))
 		tt.Advance(64 * time.Millisecond)
-		img80 := cloneRGBAForTest(tt.Image())
+		img80 := cloneRGBAForTest(testImage(t, tt))
 		for range 15 {
 			tt.Advance(40 * time.Millisecond)
 		}
-		imgEnd := cloneRGBAForTest(tt.Image())
+		imgEnd := cloneRGBAForTest(testImage(t, tt))
 
 		mid := countRegionDiff(img16, img80, x0, x1, y0, y1)
 		tail := countRegionDiff(img80, imgEnd, x0, x1, y0, y1)
@@ -689,11 +689,11 @@ func TestAppleLibraryHoverRetainsFadeAcrossUnrelatedSync(t *testing.T) {
 	// shownOp would recreate at 1.0 (snapping immediately with 0 diff to end).
 	a.Sync()
 	tt.Advance(16 * time.Millisecond)
-	imgMid := cloneRGBAForTest(tt.Image())
+	imgMid := cloneRGBAForTest(testImage(t, tt))
 	for range 10 {
 		tt.Advance(30 * time.Millisecond)
 	}
-	imgEnd := cloneRGBAForTest(tt.Image())
+	imgEnd := cloneRGBAForTest(testImage(t, tt))
 
 	tail := countRegionDiff(imgMid, imgEnd, x0, x1, y0, y1)
 	if tail == 0 {
@@ -1089,7 +1089,7 @@ func TestAlbumGrowBadgeGlassKeepsCoverBackdropDuringFlight(t *testing.T) {
 				}
 			}
 
-			restLuma := pillLumaP75(tt.Image(), badgeBox)
+			restLuma := pillLumaP75(testImage(t, tt), badgeBox)
 			if restLuma < tc.minRestLuma {
 				t.Fatalf("expected bright glass badge over white cover at rest, got p75 luma=%d (want >= %d)", restLuma, tc.minRestLuma)
 			}
@@ -1110,7 +1110,7 @@ func TestAlbumGrowBadgeGlassKeepsCoverBackdropDuringFlight(t *testing.T) {
 				tt.Advance(4 * time.Millisecond)
 				f := &a.fly
 				if f.moving && f.ready && f.q > 0.01 && f.q < 0.22 {
-					gotLuma := pillLumaP75(tt.Image(), badgeRectAt(f))
+					gotLuma := pillLumaP75(testImage(t, tt), badgeRectAt(f))
 					if gotLuma < restLuma-tc.maxDrop {
 						t.Fatalf("open mid-flight (q=%.3f): glass badge darkened to p75 luma=%d (rest=%d)",
 							f.q, gotLuma, restLuma)
@@ -1142,7 +1142,7 @@ func TestAlbumGrowBadgeGlassKeepsCoverBackdropDuringFlight(t *testing.T) {
 				tt.Advance(8 * time.Millisecond)
 				f := &a.fly
 				if f.moving && f.q > 0.005 && f.q < 0.22 {
-					gotLuma := pillLumaP75(tt.Image(), badgeRectAt(f))
+					gotLuma := pillLumaP75(testImage(t, tt), badgeRectAt(f))
 					if gotLuma < restLuma-tc.maxDrop {
 						t.Fatalf("close mid-flight (q=%.3f): glass badge darkened to p75 luma=%d (rest=%d)",
 							f.q, gotLuma, restLuma)
@@ -1161,7 +1161,7 @@ func TestAlbumGrowBadgeGlassKeepsCoverBackdropDuringFlight(t *testing.T) {
 					break
 				}
 			}
-			landedLuma := pillLumaP75(tt.Image(), badgeBox)
+			landedLuma := pillLumaP75(testImage(t, tt), badgeBox)
 			if landedLuma < tc.minRestLuma {
 				t.Fatalf("expected bright glass badge after landing, got p75 luma=%d (want >= %d)", landedLuma, tc.minRestLuma)
 			}
@@ -1313,7 +1313,7 @@ func TestSearchCoverGrowCloseLandingHasNoBorderShrinkOrWhiteTail(t *testing.T) {
 
 	// Verify rest artwork fills the entire cover box (not inset by 1 DIP on
 	// each side from outer border-box BorderWidth(1)).
-	restImg := cloneRGBAForTest(tt.Image())
+	restImg := cloneRGBAForTest(testImage(t, tt))
 	sx0, sy0 := int(srcRect.X), int(srcRect.Y)
 	sx1, sy1 := int(srcRect.X+srcRect.W), int(srcRect.Y+srcRect.H)
 	restRed, ok := findRedBoundingBox(restImg, sx0-4, sx1+4, sy0-4, sy1+4)
@@ -1361,7 +1361,7 @@ func TestSearchCoverGrowCloseLandingHasNoBorderShrinkOrWhiteTail(t *testing.T) {
 				tailFrames++
 			}
 			if f.q < 0.15 {
-				lastMovingImg = cloneRGBAForTest(tt.Image())
+				lastMovingImg = cloneRGBAForTest(testImage(t, tt))
 			}
 			lastMovingGrowW = f.growRect.W
 			lastMovingCovW = lerp(srcRect.W, f.cover.W, f.lead())
@@ -1385,7 +1385,7 @@ func TestSearchCoverGrowCloseLandingHasNoBorderShrinkOrWhiteTail(t *testing.T) {
 
 	// Verify the final flying frame hands off to the rest tile without any
 	// border-box radial shrink jump on the cover artwork.
-	landedImg := cloneRGBAForTest(tt.Image())
+	landedImg := cloneRGBAForTest(testImage(t, tt))
 	lastRed, ok := findRedBoundingBox(lastMovingImg, sx0-16, sx1+16, sy0-16, sy1+16)
 	if !ok {
 		t.Fatal("last moving frame cover artwork not visible")

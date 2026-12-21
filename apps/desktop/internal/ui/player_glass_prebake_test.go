@@ -49,7 +49,7 @@ func TestDeckWasmGlassSamplesAlbumLightAndFallsBack(t *testing.T) {
 	defer tt.Close()
 	tt.SetScale(1)
 	tt.Frame()
-	img := tt.Image()
+	img := testImage(t, tt)
 
 	// Verify the glass panel inherits lively cover colors (non-flat) and has a
 	// brighter specular rim along the top edge than the interior.
@@ -109,7 +109,7 @@ func TestCoverIconShadowPrebakesOncePerKeyAndFallsBackOnCPU(t *testing.T) {
 	if p.iconShadowBakes != 1 {
 		t.Fatalf("expected 1 shadow bake, got %d", p.iconShadowBakes)
 	}
-	if got := darkPixels(tt.Image()); got < 120 {
+	if got := darkPixels(testImage(t, tt)); got < 120 {
 		t.Fatalf("expected diffused soft shadow pixels over white ground, got %d", got)
 	}
 	// Steady frame reuses cached shadow canvas.

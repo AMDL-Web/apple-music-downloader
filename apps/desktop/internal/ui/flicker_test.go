@@ -35,14 +35,15 @@ type frameSnap struct {
 
 // snapFrame takes tt's last frame. Rects are those of the first element
 // showing each text, so two elements with one text count as one.
-func snapFrame(tt *ui.Tester) frameSnap {
+func snapFrame(t testing.TB, tt *ui.Tester) frameSnap {
+	t.Helper()
 	s := frameSnap{texts: tt.Texts(), rects: map[string]ui.Rect{}}
 	for _, x := range s.texts {
 		if r, ok := tt.Find(x); ok {
 			s.rects[x] = r
 		}
 	}
-	s.pixels = sha256.Sum256(tt.Image().Pix)
+	s.pixels = sha256.Sum256(testImage(t, tt).Pix)
 	return s
 }
 
@@ -113,7 +114,7 @@ func abs32(v float32) float32 {
 // frames for further checks.
 func noFlash(t *testing.T, tt *ui.Tester, click string, answer func()) (before, mid, after frameSnap) {
 	t.Helper()
-	restOn(tt, click)
+	restOn(t, tt, click)
 	return noFlashOn(t, tt, "clicking “"+click+"”", func() {
 		if err := tt.Click(click); err != nil {
 			t.Fatal(err)
@@ -126,13 +127,13 @@ func noFlash(t *testing.T, tt *ui.Tester, click string, answer func()) (before, 
 func noFlashOn(t *testing.T, tt *ui.Tester, what string, act, answer func()) (before, mid, after frameSnap) {
 	t.Helper()
 	tt.Frame()
-	before = snapFrame(tt)
+	before = snapFrame(t, tt)
 	act()
 	tt.Frame()
-	mid = snapFrame(tt)
+	mid = snapFrame(t, tt)
 	answer()
 	tt.Frame()
-	after = snapFrame(tt)
+	after = snapFrame(t, tt)
 	d1, d2 := mid.differs(before), mid.differs(after)
 	if d1 != "" && d2 != "" {
 		t.Errorf("%s flashes: the frame before its answer is neither the one before (%s) nor the one after the answer (%s)", what, d1, d2)
@@ -142,12 +143,13 @@ func noFlashOn(t *testing.T, tt *ui.Tester, what string, act, answer func()) (be
 
 // restOn rests the pointer on the element showing text and takes the frame,
 // so that the frame already shows its hover.
-func restOn(tt *ui.Tester, text string) frameSnap {
+func restOn(t testing.TB, tt *ui.Tester, text string) frameSnap {
+	t.Helper()
 	if r, ok := tt.Find(text); ok {
 		tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	}
 	tt.Frame()
-	return snapFrame(tt)
+	return snapFrame(t, tt)
 }
 
 // fakeAmdl is a backend whose every answer is ready at once.
@@ -221,13 +223,13 @@ func TestWaitingStatesShowOnlyOnceTheRequestIsSlow(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tt, run, done := tc.stage(t)
-			before := restOn(tt, tc.click)
+			before := restOn(t, tt, tc.click)
 			if err := tt.Click(tc.click); err != nil {
 				t.Fatal(err)
 			}
 			// Click runs one frame (+16ms) and Advance ends with one (+16ms).
 			tt.Advance(statusDelay - 2*16*time.Millisecond - time.Millisecond)
-			if d := snapFrame(tt).layoutDiffers(before); d != "" || tt.HasText(tc.word) {
+			if d := snapFrame(t, tt).layoutDiffers(before); d != "" || tt.HasText(tc.word) {
 				t.Fatalf("before statusDelay the screen changed (%s)", d)
 			}
 			tt.Advance(2 * time.Millisecond)
@@ -275,21 +277,21 @@ func TestASearchWaitsInPlaceUntilItIsSlow(t *testing.T) {
 		a.Store.SetOmniText("yoru elma")
 		a.Sync()
 		tt.Frame()
-		mid := snapFrame(tt)
+		mid := snapFrame(t, tt)
 		run(func() bool { return !a.Store.Search.Sent.IsZero() })
 		// The window draws again as the store changes.
 		tt.Frame()
 		tt.Advance(statusDelay - 2*16*time.Millisecond - time.Millisecond)
-		if d := snapFrame(tt).differs(mid); d != "" {
+		if d := snapFrame(t, tt).differs(mid); d != "" {
 			t.Errorf("the results changed before statusDelay: %s", d)
 		}
 		tt.Advance(2 * time.Millisecond)
-		if snapFrame(tt).differs(mid) == "" {
+		if snapFrame(t, tt).differs(mid) == "" {
 			t.Errorf("past statusDelay the results do not dim")
 		}
 		ready(a, run)()
 		tt.Frame()
-		if d := snapFrame(tt).differs(mid); d != "" {
+		if d := snapFrame(t, tt).differs(mid); d != "" {
 			t.Errorf("after the answer the results are not as they were: %s", d)
 		}
 	})
@@ -345,7 +347,7 @@ func TestSettingsMultiControlKeysDoNotFlashWhileSaving(t *testing.T) {
 			t.Fatal("cannot find LRC file switch")
 		}
 		cropHash := func() [sha256.Size]byte {
-			img := tt.Image()
+			img := testImage(t, tt)
 			x0, y0 := max(0, int(lrcRect.X)), max(0, int(lrcRect.Y))
 			x1, y1 := min(img.Bounds().Dx(), int(lrcRect.X+lrcRect.W+1)), min(img.Bounds().Dy(), int(lrcRect.Y+lrcRect.H+1))
 			h := sha256.New()
@@ -446,7 +448,7 @@ func TestFirstEntryToSettingsDoesNotFlash(t *testing.T) {
 
 	t.Run("hover on sidebar Settings prefetches before click", func(t *testing.T) {
 		a, tt, run := setupHome(t, 1280, 800)
-		restOn(tt, locales.NavSettings())
+		restOn(t, tt, locales.NavSettings())
 		run(func() bool { return !a.Store.Server.Read.IsZero() })
 		tt.Frame()
 		if err := tt.Click(locales.NavSettings()); err != nil {

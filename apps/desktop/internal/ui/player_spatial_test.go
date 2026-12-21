@@ -584,7 +584,7 @@ func TestSpatialCollapseKeepsMiniCoverContinuous(t *testing.T) {
 		}
 		return sum / float64(n)
 	}
-	baseGreen := meanGreenExcess(tt.Image(), origin)
+	baseGreen := meanGreenExcess(testImage(t, tt), origin)
 	if baseGreen < 150 {
 		t.Fatalf("expected vivid green mini cover at rest, got mean G-R=%.1f in %+v", baseGreen, origin)
 	}
@@ -624,7 +624,7 @@ func TestSpatialCollapseKeepsMiniCoverContinuous(t *testing.T) {
 		if p.present.Peek() {
 			t.Fatalf("frame %d: p.present must stay false during collapse from Spatial Stage", i)
 		}
-		g := meanGreenExcess(tt.Image(), origin)
+		g := meanGreenExcess(testImage(t, tt), origin)
 		if g > baseGreen*0.10 && g < baseGreen*0.88 {
 			midSteps++
 		}
@@ -1121,7 +1121,7 @@ func TestSpatialAnalyticDomeAndGimbalShaders(t *testing.T) {
 		tt := ui.NewTester(view, w, h)
 		defer tt.Close()
 		tt.Frame()
-		return tt.Image(), cam
+		return testImage(t, tt), cam
 	}
 
 	// 1. Default orbit view (camAz=0 tests dead edge-on Front-Back meridian x=0).
@@ -1254,7 +1254,7 @@ func TestSpatialInteractiveDragDoesNotDecimateRingsOrDropFocus(t *testing.T) {
 		tt := ui.NewTester(view, w, h)
 		defer tt.Close()
 		tt.Frame()
-		return tt.Image()
+		return testImage(t, tt)
 	}
 
 	idle := render(false)
@@ -1291,7 +1291,7 @@ func TestSpatialInstancedSegmentsMatchGeometry(t *testing.T) {
 			defer tt.Close()
 			tt.SetScale(scale)
 			tt.Frame()
-			img := tt.Image()
+			img := testImage(t, tt)
 
 			// Sample along the diagonal segment (in physical pixel coordinates).
 			for i := range 10 {

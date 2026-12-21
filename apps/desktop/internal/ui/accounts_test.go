@@ -435,7 +435,7 @@ func TestAccountInlineLoginDividerFadesOutBeforeUnmount(t *testing.T) {
 	for range 6 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	closedImg := cloneRGBAForTest(tt.Image())
+	closedImg := cloneRGBAForTest(testImage(t, tt))
 
 	// Expand inline login drawer.
 	if err := tt.Click("Add account"); err != nil {
@@ -463,12 +463,12 @@ func TestAccountInlineLoginDividerFadesOutBeforeUnmount(t *testing.T) {
 	for range 15 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	lateCloseImg := cloneRGBAForTest(tt.Image())
+	lateCloseImg := cloneRGBAForTest(testImage(t, tt))
 	// Advance until completely unmounted and settled.
 	for range 30 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	settledImg := cloneRGBAForTest(tt.Image())
+	settledImg := cloneRGBAForTest(testImage(t, tt))
 
 	// Sample the horizontal band directly below the second account row where
 	// the old outer Dividers rule used to linger at full opacity.

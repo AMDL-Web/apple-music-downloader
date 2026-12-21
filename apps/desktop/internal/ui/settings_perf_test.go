@@ -191,7 +191,7 @@ func TestSettingsConnectionFocusRingNotClipped(t *testing.T) {
 	if !ok || !btn.Focused {
 		t.Fatalf("could not keyboard-focus %q button (ok=%v focused=%v)", label, ok, btn.Focused)
 	}
-	img := tt.Image()
+	img := testImage(t, tt)
 	bg := colorAt(img, int(btn.Bounds.X)-20, int(btn.Bounds.Y)-2)
 	// MyGo's default focus ring is 2px wide at 1px offset (outer edge 3px out).
 	// Check both the top edge and the right edge of the button (both sit at

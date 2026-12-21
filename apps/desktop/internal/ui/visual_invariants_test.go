@@ -50,7 +50,7 @@ func TestDiskMeterKeepsFractionalLevels(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.SetScale(1)
 	tt.Frame()
-	img := tt.Image()
+	img := testImage(t, tt)
 	mixed := 0
 	for x := h; x < w-h; x++ { // Skip the round caps.
 		lo, hi := uint8(255), uint8(0)
@@ -339,7 +339,7 @@ func TestVisualInvariantsExtremeCoversAndProportionalMetrics(t *testing.T) {
 			if !ok {
 				t.Fatalf("artist missing")
 			}
-			img := tt.Image()
+			img := testImage(t, tt)
 			cornerBg := img.RGBAAt(int(artistRect.X), max(0, int(artistRect.Y)-3))
 			inkPx := regionDistinctPixels(img, artistRect, cornerBg, 60)
 			if inkPx < 25 {
@@ -362,7 +362,7 @@ func TestVisualInvariantsExtremeCoversAndProportionalMetrics(t *testing.T) {
 			if d.Made != 0 {
 				t.Errorf("%s: live theme switch rebuilt %d elements (want 0)", tc.name, d.Made)
 			}
-			img2 := tt.Image()
+			img2 := testImage(t, tt)
 			cornerBg2 := img2.RGBAAt(int(artistRect.X), max(0, int(artistRect.Y)-3))
 			if inkPx2 := regionDistinctPixels(img2, artistRect, cornerBg2, 60); inkPx2 < 25 {
 				t.Errorf("%s: post-switch artist ink pixels=%d (< 25)", tc.name, inkPx2)
@@ -507,7 +507,7 @@ func TestVisualInvariantsScreensGeometryAndPixelVisibility(t *testing.T) {
 			tt.Advance(250 * time.Millisecond)
 			tt.Frame()
 
-			img := tt.Image()
+			img := testImage(t, tt)
 			// Locate the hero cover left of the title and assert red stripes
 			// actually painted onto the canvas.
 			titleR, ok := tt.Find("Pixel Visibility Album")
@@ -625,7 +625,7 @@ func TestVisualInvariantsScreensGeometryAndPixelVisibility(t *testing.T) {
 		})
 		// Sample icon pixels directly above remoteTitle's left edge: icon leftmost pixel
 		// must be within < 4 DIP of remoteTitle.X (never horizontally centered).
-		cImg := ctt.Image()
+		cImg := testImage(t, ctt)
 		bg := cImg.RGBAAt(int(remoteTitle.X+remoteTitle.W+16), int(remoteTitle.Y-16))
 		iconMinX := -1
 		for y := int(remoteTitle.Y - 32); y < int(remoteTitle.Y-6); y++ {

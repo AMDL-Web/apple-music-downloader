@@ -451,7 +451,7 @@ func TestMediaCDNOptimizerCollapseLockstepAtHiDPI(t *testing.T) {
 		if !okT || !okH {
 			t.Fatalf("missing proxy texts: title=%v help=%v", okT, okH)
 		}
-		img := tt.Image()
+		img := testImage(t, tt)
 		tc := rowCentroidY(img, tr, 2)
 		hc := rowCentroidY(img, hr, 2)
 		if tc < 0 || hc < 0 {

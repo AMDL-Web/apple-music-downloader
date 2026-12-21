@@ -102,7 +102,15 @@ var screens = []struct {
 	}},
 }
 
+func skipHeadlessGolden(t testing.TB) {
+	t.Helper()
+	if os.Getenv("AMDL_SKIP_UI_PIXEL_PROBES") == "1" {
+		t.Skip("CPU software-raster golden still test skipped in headless CI (AMDL_SKIP_UI_PIXEL_PROBES=1); run locally via make verify")
+	}
+}
+
 func TestMainScreensLookAsTheirStills(t *testing.T) {
+	skipHeadlessGolden(t)
 	if runtime.GOOS != "linux" {
 		t.Skip("the stills are drawn by Linux's text stack")
 	}
@@ -123,6 +131,7 @@ func TestMainScreensLookAsTheirStills(t *testing.T) {
 // (Dark -> Light and Light -> Dark) without tearing down the root tree produces
 // pixels identical to mounting directly in the target appearance.
 func TestLiveThemeSwitchMatchesGoldenStills(t *testing.T) {
+	skipHeadlessGolden(t)
 	if runtime.GOOS != "linux" {
 		t.Skip("the stills are drawn by Linux's text stack")
 	}
@@ -151,6 +160,7 @@ func TestLiveThemeSwitchMatchesGoldenStills(t *testing.T) {
 // glow backdrop shader (FlatBackdrop=false) across a live Dark <-> Light switch
 // on Queue and compares pixels against a fresh mount in the target theme.
 func TestLiveThemeSwitchWithGlowBackdropMatchesFreshMount(t *testing.T) {
+	skipHeadlessGolden(t)
 	if runtime.GOOS != "linux" {
 		t.Skip("the stills are drawn by Linux's text stack")
 	}
@@ -187,6 +197,7 @@ func TestLiveThemeSwitchWithGlowBackdropMatchesFreshMount(t *testing.T) {
 // fast paths (never calling a.Sync() inside the settle loop) and verifies
 // pixel-for-pixel identity with testdata stills.
 func TestFastPathScreensMatchGoldenStills(t *testing.T) {
+	skipHeadlessGolden(t)
 	if runtime.GOOS != "linux" {
 		t.Skip("the stills are drawn by Linux's text stack")
 	}
@@ -209,6 +220,7 @@ func TestFastPathScreensMatchGoldenStills(t *testing.T) {
 // Light zero-teardown live theme switching on both the Tray Panel (340×460)
 // and the Setup screen with the real prismGlow shader (FlatBackdrop=false).
 func TestLiveThemeSwitchPanelAndSetupPrismGlow(t *testing.T) {
+	skipHeadlessGolden(t)
 	if runtime.GOOS != "linux" {
 		t.Skip("the stills are drawn by Linux's text stack")
 	}
@@ -259,6 +271,7 @@ func TestLiveThemeSwitchPanelAndSetupPrismGlow(t *testing.T) {
 // opening the tray panel) does not grey out AMDL's adaptive LightDark Accent
 // tokens with MyGo's InactiveAccent (#71717a) across Settings and Queue.
 func TestInactiveWindowKeepsAMDLAccent(t *testing.T) {
+	skipHeadlessGolden(t)
 	if runtime.GOOS != "linux" {
 		t.Skip("the stills are drawn by Linux's text stack")
 	}

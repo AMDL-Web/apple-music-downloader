@@ -152,11 +152,11 @@ func TestMiniPlayerQueuePopover(t *testing.T) {
 	}
 	// At the end of the queue only the top edge has more tracks beyond it.
 	first, last := find("36"), find("40")
-	plain := tt.Image()
+	plain := testImage(t, tt)
 	a.EdgeFades = true
 	a.Sync()
 	tt.Frame()
-	faded := tt.Image()
+	faded := testImage(t, tt)
 	// Allow rounding when the shader composites the otherwise opaque bottom row.
 	if top, bottom := rectMeanAbsDiff(plain, faded, first), rectMeanAbsDiff(plain, faded, last); top < 2 || bottom > 1 {
 		t.Fatalf("queue should fade only the edge with more tracks: top %.2f, bottom %.2f", top, bottom)
@@ -169,7 +169,7 @@ func TestMiniPlayerQueuePopover(t *testing.T) {
 	// Only the playing row should stand out, even after the tooltip delay.
 	tt.MoveTo(next.Center())
 	tt.Advance(time.Second)
-	hover := tt.Image()
+	hover := testImage(t, tt)
 	if regionDiffPixels(faded, hover, next) != 0 || regionDiffPixels(faded, hover, find(q[37].Title)) != 0 {
 		t.Error("hovering a queue row changed its ink or covered the current song")
 	}
@@ -180,7 +180,7 @@ func TestMiniPlayerQueuePopover(t *testing.T) {
 	p.Update(listening.Status{ID: "11", Index: 38, Playing: true, Volume: .6})
 	tt.Frame()
 	// A track change should recolor the text, not paint the row behind it.
-	changed := tt.Image()
+	changed := testImage(t, tt)
 	if regionDiffPixels(hover, changed, find("39")) == 0 {
 		t.Error("the new current song number did not change color")
 	}
@@ -307,12 +307,12 @@ func TestPlaybackStopFadesInPlaceAboveConnection(t *testing.T) {
 		t.Fatal("missing connection card")
 	}
 	// Exiting elements leave hit testing before they stop painting.
-	before := tt.Image()
+	before := testImage(t, tt)
 	p.Clear()
 	tt.Advance(revealOutDuration / 4)
-	during := tt.Image()
+	during := testImage(t, tt)
 	tt.Advance(revealOutDuration)
-	after := tt.Image()
+	after := testImage(t, tt)
 	if n := regionDiffPixels(before, during, server); n != 0 {
 		t.Errorf("player exit changed %d pixels on the connection card", n)
 	}
@@ -710,12 +710,12 @@ func TestPlaybackSearchGlyphFollowsSleeveWithoutDimmingArtwork(t *testing.T) {
 	if moved, ok := tt.Find(locales.PlayerPlay()); !ok || moved != target {
 		t.Fatalf("play target moved with the sleeve: %v -> %v", target, moved)
 	}
-	withPlayer := cloneRGBA(tt.Image())
+	withPlayer := cloneRGBA(testImage(t, tt))
 	p.Available.Set(false)
 	tt.Advance(time.Second)
 	// Only a small patch around the glyph should change, left of the
 	// stationary target's center as the sleeve slides away from the disc.
-	without := tt.Image()
+	without := testImage(t, tt)
 	var changed image.Rectangle
 	for y := int(target.Y); y < int(target.Y+target.H); y++ {
 		for x := int(target.X); x < int(target.X+target.W); x++ {
@@ -835,11 +835,11 @@ func checkNextAtQueueEnd(t *testing.T, large bool) {
 	if !ok {
 		t.Fatal("missing Next at the end of the queue")
 	}
-	dim := tt.Image()
+	dim := testImage(t, tt)
 	tt.ClickAt(next.Center())
 	p.Update(listening.Status{ID: "1", Repeat: 2})
 	tt.Advance(time.Second)
-	lit := tt.Image()
+	lit := testImage(t, tt)
 	// The two triangles must dim as one shape, including where their tips meet.
 	r := image.Rect(int(2*next.X), int(2*next.Y), int(2*(next.X+next.W)), int(2*(next.Y+next.H)))
 	interior := int(dim.RGBAAt(r.Min.X+r.Dx()/4, r.Min.Y+r.Dy()/2).R)
@@ -888,48 +888,48 @@ func TestTransportAnimatesGlyphsInsideFixedTargets(t *testing.T) {
 		return r
 	}
 	next, toggle := find(locales.PlayerNext()), find(locales.PlayerPause())
-	rest := tt.Image()
+	rest := testImage(t, tt)
 	tt.MoveTo(next.Center())
 	tt.Advance(200 * time.Millisecond)
-	hover := tt.Image()
+	hover := testImage(t, tt)
 	top := ui.Rect{X: next.X, Y: next.Y, W: next.W, H: 6}
 	if regionDiffPixels(rest, hover, next) == 0 || regionDiffPixels(rest, hover, top) != 0 || find(locales.PlayerNext()) != next {
 		t.Error("hover should enlarge the glyph without painting a backdrop or resizing the target")
 	}
 	tt.ClickAt(next.Center())
 	tt.Advance(70 * time.Millisecond)
-	if regionDiffPixels(hover, tt.Image(), next) == 0 || find(locales.PlayerNext()) != next {
+	if regionDiffPixels(hover, testImage(t, tt), next) == 0 || find(locales.PlayerNext()) != next {
 		t.Error("Next should animate inside its original target")
 	}
 	tt.ClickAt(next.Center())
 	tt.Advance(400 * time.Millisecond)
-	if regionDiffPixels(hover, tt.Image(), next) != 0 {
+	if regionDiffPixels(hover, testImage(t, tt), next) != 0 {
 		t.Error("repeated skips did not restore both arrows")
 	}
 	tt.MoveTo(toggle.Center())
 	tt.Advance(200 * time.Millisecond)
-	hoverPause := tt.Image()
+	hoverPause := testImage(t, tt)
 	if regionDiffPixels(rest, hoverPause, toggle) == 0 || regionDiffPixels(rest, hoverPause, next) != 0 {
 		t.Error("hover did not follow the pointer from Next to Pause")
 	}
 	tt.ClickAt(toggle.Center())
 	tt.Advance(55 * time.Millisecond)
-	middle := tt.Image()
+	middle := testImage(t, tt)
 	if find(locales.PlayerPlay()) != toggle {
 		t.Error("pause changed the hit target")
 	}
 	tt.Advance(400 * time.Millisecond)
-	if regionDiffPixels(middle, hoverPause, toggle) == 0 || regionDiffPixels(middle, tt.Image(), toggle) == 0 {
+	if regionDiffPixels(middle, hoverPause, toggle) == 0 || regionDiffPixels(middle, testImage(t, tt), toggle) == 0 {
 		t.Error("pause jumped between static icons")
 	}
 	tt.ClickAt(toggle.Center())
 	tt.Advance(400 * time.Millisecond)
-	if regionDiffPixels(hoverPause, tt.Image(), toggle) != 0 {
+	if regionDiffPixels(hoverPause, testImage(t, tt), toggle) != 0 {
 		t.Error("resume did not restore the hovered pause glyph")
 	}
 	tt.MoveTo(ui.Point{X: 1, Y: 79})
 	tt.Advance(200 * time.Millisecond)
-	if !slices.Equal(commands, []string{"next", "next", "pause", "resume"}) || regionDiffPixels(rest, tt.Image(), toggle) != 0 {
+	if !slices.Equal(commands, []string{"next", "next", "pause", "resume"}) || regionDiffPixels(rest, testImage(t, tt), toggle) != 0 {
 		t.Errorf("transport did not return to its playing state: %v", commands)
 	}
 
@@ -950,12 +950,12 @@ func TestTransportAnimatesGlyphsInsideFixedTargets(t *testing.T) {
 		t.Helper()
 		tt.MoveTo(r.Center())
 		tt.Advance(250 * time.Millisecond)
-		before := tt.Image()
+		before := testImage(t, tt)
 		tt.ClickAt(r.Center())
 		tt.Advance(100 * time.Millisecond)
-		mid := tt.Image()
+		mid := testImage(t, tt)
 		tt.Advance(300 * time.Millisecond)
-		if find(label) != r || regionDiffPixels(before, mid, r) == 0 || regionDiffPixels(mid, tt.Image(), r) == 0 {
+		if find(label) != r || regionDiffPixels(before, mid, r) == 0 || regionDiffPixels(mid, testImage(t, tt), r) == 0 {
 			t.Errorf("%s didn't animate inside its original target", label)
 		}
 	}
@@ -993,10 +993,10 @@ func TestMiniPlayerHoverOnlyMovesGlyphs(t *testing.T) {
 				t.Errorf("close target %v should center on title %v and queue %v", r, title, queue)
 			}
 		}
-		before := tt.Image()
+		before := testImage(t, tt)
 		tt.MoveTo(r.Center())
 		tt.Advance(45 * time.Millisecond)
-		mid := tt.Image()
+		mid := testImage(t, tt)
 		edge := ui.Rect{X: r.X + 6, Y: r.Y + 2, W: r.W - 12, H: 1}
 		if regionDiffPixels(before, mid, r) == 0 || regionDiffPixels(before, mid, edge) != 0 {
 			t.Errorf("%s hover should animate the glyph without a backdrop", name)
@@ -1316,11 +1316,11 @@ func TestPlaybackCoverLeavesMiniWithoutFlashingAtDestination(t *testing.T) {
 	tt := ui.NewTester(a.View, 1120, 720)
 	defer tt.Close()
 	tt.Advance(time.Second)
-	before := tt.Image()
+	before := testImage(t, tt)
 	if err := tt.Click(locales.PlayerNow()); err != nil {
 		t.Fatal(err)
 	}
-	start := tt.Image()
+	start := testImage(t, tt)
 	if !p.expanded.Peek() {
 		t.Fatal("missing presentation")
 	}
@@ -1367,10 +1367,10 @@ func TestPlaybackPaneFadesWithTheReturningCover(t *testing.T) {
 			t.Fatal(err)
 		}
 		tt.Advance(time.Second)
-		open := tt.Image()
+		open := testImage(t, tt)
 		p.expanded.Set(false)
 		tt.Advance(160 * time.Millisecond)
-		return open, tt.Image()
+		return open, testImage(t, tt)
 	}
 	words, leavingWords := capture(lyricsPane)
 	queue, leavingQueue := capture(queuePane)
@@ -1602,7 +1602,7 @@ func TestPlaybackSelectedToolRetainsContrastUnderPointer(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(300 * time.Millisecond)
-	if px := tt.Image().RGBAAt(int(pt.X)-12, int(pt.Y)); px.R < 200 || px.G < 200 || px.B < 200 {
+	if px := testImage(t, tt).RGBAAt(int(pt.X)-12, int(pt.Y)); px.R < 200 || px.G < 200 || px.B < 200 {
 		t.Fatalf("selected button lost its light background under the dark icon: %v", px)
 	}
 }
@@ -1812,7 +1812,7 @@ func TestTitleBarSidebarToggleKeepsBackClearAndPlayerLevel(t *testing.T) {
 	if closedBack.X < minClearX-0.5 {
 		t.Fatalf("closed Back button too close to sidebar toggle: X=%.1f < %.1f", closedBack.X, minClearX)
 	}
-	baseImg := cloneRGBAForTest(tt.Image())
+	baseImg := cloneRGBAForTest(testImage(t, tt))
 
 	// Open sidebar: Back must never jump left onto the sidebar toggle, must move
 	// monotonically right, and exiting player-title must never drop below its Y band.
@@ -1835,7 +1835,7 @@ func TestTitleBarSidebarToggleKeepsBackClearAndPlayerLevel(t *testing.T) {
 		prevX = b.X
 		// If the exiting player-title drops downward (previously +19px to Y=26..64),
 		// its cover/text would paint into Y=47..51 beneath closedPlayer.
-		curImg := tt.Image()
+		curImg := testImage(t, tt)
 		diff := func(a, b uint8) int {
 			if a > b {
 				return int(a - b)
@@ -2053,7 +2053,7 @@ func TestTrackPlayButtonCenteredWithoutBox(t *testing.T) {
 	target := ui.Point{X: playBtn.X + playBtn.W/2, Y: n10.Y + n10.H/2}
 	tt.MoveTo(target)
 	tt.Frame()
-	img := tt.Image()
+	img := testImage(t, tt)
 	// Sample a corner pixel inside the 28x28 play hit box (far from the centered 14px icon)
 	// and compare it with the row hover background in the gap right before the title.
 	cornerX := int(math.Round(float64(playBtn.X + 2)))
@@ -2355,6 +2355,7 @@ func TestPlayerSlowConnectionNoticeAndGeometryStability(t *testing.T) {
 
 func TestCapsuleSliderShaderGeometryAndSmoothHoverGrowth(t *testing.T) {
 	t.Parallel()
+	skipHeadlessPixelProbe(t)
 	ui.TakeTurn(t)
 
 	render := func(useShader bool, h, frac float32) *image.RGBA {
@@ -2375,7 +2376,7 @@ func TestCapsuleSliderShaderGeometryAndSmoothHoverGrowth(t *testing.T) {
 		defer tt.Close()
 		tt.SetScale(1)
 		tt.Frame()
-		return tt.Image()
+		return testImage(t, tt)
 	}
 
 	for _, tc := range []struct {

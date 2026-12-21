@@ -335,7 +335,7 @@ func TestQueueFeatherKeepsFractionalLevels(t *testing.T) {
 		tt.SetScale(1)
 		tt.SetDark(theme.Dark)
 		tt.Frame()
-		img := tt.Image()
+		img := testImage(t, tt)
 		for y := range int(queueGroundFeatherH) {
 			sum := 0
 			for x := range width {
@@ -405,7 +405,7 @@ func TestQueueEmptyTabBelowHeroHasNoBackdropCutSeam(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected Queue toolbar tab")
 	}
-	img := tt.Image()
+	img := testImage(t, tt)
 	// Sample an open background column to the right of the tab pills and left
 	// of the Clear button, plus one right below the Queue title on the left.
 	ground := img.RGBAAt(900, 760)
@@ -496,7 +496,7 @@ func TestHomeToEmptyQueueHasNoTopBarBackdropSeam(t *testing.T) {
 			// follow the smooth Gaussian disc without a hard horizontal step.
 			for frame := range 25 {
 				tt.Advance(16 * time.Millisecond)
-				img := tt.Image()
+				img := testImage(t, tt)
 				for _, x := range []int{400, 620} {
 					above := img.RGBAAt(x, 49)
 					below := img.RGBAAt(x, 55)
@@ -559,7 +559,7 @@ func TestQueueClearAllHasNoTitleBarBackdropSeam(t *testing.T) {
 
 	for frame := range 35 {
 		tt.Advance(16 * time.Millisecond)
-		img := tt.Image()
+		img := testImage(t, tt)
 		// x=1020 is an open background column clear of latestHero's cover and
 		// copy; once the header finishes collapsing (frame >= 15, ~240ms),
 		// x=400 is also bare background over the fading backdrop.
