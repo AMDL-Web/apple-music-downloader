@@ -18852,3 +18852,99 @@ func PlayerCaptionsReset() string {
 func (msgs Messages) PlayerCaptionsReset() string {
 	return Catalog.Format(msgs.locale, "playerCaptionsReset", nil)
 }
+
+// VideoStageResolve says "Resolve"
+// in the language the app shows.
+func VideoStageResolve() string {
+	return Catalog.Say("videoStageResolve", nil)
+}
+
+// VideoStageResolve says "Resolve"
+// in the language of msgs.
+func (msgs Messages) VideoStageResolve() string {
+	return Catalog.Format(msgs.locale, "videoStageResolve", nil)
+}
+
+// VideoStageDownload says "Download"
+// in the language the app shows.
+func VideoStageDownload() string {
+	return Catalog.Say("videoStageDownload", nil)
+}
+
+// VideoStageDownload says "Download"
+// in the language of msgs.
+func (msgs Messages) VideoStageDownload() string {
+	return Catalog.Format(msgs.locale, "videoStageDownload", nil)
+}
+
+// VideoStageDecrypt says "Decrypt"
+// in the language the app shows.
+func VideoStageDecrypt() string {
+	return Catalog.Say("videoStageDecrypt", nil)
+}
+
+// VideoStageDecrypt says "Decrypt"
+// in the language of msgs.
+func (msgs Messages) VideoStageDecrypt() string {
+	return Catalog.Format(msgs.locale, "videoStageDecrypt", nil)
+}
+
+// VideoStagePackage says "Package"
+// in the language the app shows.
+func VideoStagePackage() string {
+	return Catalog.Say("videoStagePackage", nil)
+}
+
+// VideoStagePackage says "Package"
+// in the language of msgs.
+func (msgs Messages) VideoStagePackage() string {
+	return Catalog.Format(msgs.locale, "videoStagePackage", nil)
+}
+
+// VideoStageSave says "Save"
+// in the language the app shows.
+func VideoStageSave() string {
+	return Catalog.Say("videoStageSave", nil)
+}
+
+// VideoStageSave says "Save"
+// in the language of msgs.
+func (msgs Messages) VideoStageSave() string {
+	return Catalog.Format(msgs.locale, "videoStageSave", nil)
+}
+
+// VideoLogShowAll says "Show all ({count})"
+// in the language the app shows.
+func VideoLogShowAll(count int) string {
+	return Catalog.Say("videoLogShowAll", map[string]any{"count": count})
+}
+
+// VideoLogShowAll says "Show all ({count})"
+// in the language of msgs.
+func (msgs Messages) VideoLogShowAll(count int) string {
+	return Catalog.Format(msgs.locale, "videoLogShowAll", map[string]any{"count": count})
+}
+
+// VideoLogCollapse says "Collapse"
+// in the language the app shows.
+func VideoLogCollapse() string {
+	return Catalog.Say("videoLogCollapse", nil)
+}
+
+// VideoLogCollapse says "Collapse"
+// in the language of msgs.
+func (msgs Messages) VideoLogCollapse() string {
+	return Catalog.Format(msgs.locale, "videoLogCollapse", nil)
+}
+
+// VideoActivityCount says "Activity ({count})"
+// in the language the app shows.
+func VideoActivityCount(count int) string {
+	return Catalog.Say("videoActivityCount", map[string]any{"count": count})
+}
+
+// VideoActivityCount says "Activity ({count})"
+// in the language of msgs.
+func (msgs Messages) VideoActivityCount(count int) string {
+	return Catalog.Format(msgs.locale, "videoActivityCount", map[string]any{"count": count})
+}

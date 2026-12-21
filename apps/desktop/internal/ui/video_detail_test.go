@@ -47,53 +47,93 @@ func TestVideoDetailKeepsPosterAndActivityWhenRunChanges(t *testing.T) {
 	a, _ := newTestApp(remoteSettings())
 	a.Settings.HideSidebar = true
 	ref := domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "mv"}
+	now := time.Now()
 	j := openFixture(a, &store.Job{
 		Job: domain.Job{ID: "run", Type: "music-video", ResourceKind: ref.Kind, ResourceID: ref.ID,
 			Title: "Video", ArtistName: "Artist", Status: domain.JobRunning, TotalItems: 1},
 		Items: []domain.JobItem{{ID: "item", Kind: "music-video", Title: "Redundant item",
 			Status: domain.ItemDownloading, DurationMS: 198000, Codec: "h264",
 			Progress: domain.ItemProgress{Resolved: true, Download: 0.3}}},
-		Activity: []store.Activity{{At: time.Now(), Text: "Started run"}},
+		Activity: []store.Activity{
+			{At: now, Text: "Started run"},
+			{At: now.Add(-time.Second), Text: "Resolved link"},
+			{At: now.Add(-2 * time.Second), Text: "Added to queue"},
+		},
 	})
 	tt := stillTester(a.View, 1048, 800)
+	defer tt.Close()
+
 	poster := videoBounds(t, tt, locales.AlbumArtworkLabel())
-	log := videoBounds(t, tt, "Started run")
-	if math.Abs(float64(poster.H-poster.W*9/16)) > 1 || poster.W < 400 {
-		t.Fatalf("standalone video poster = %+v", poster)
+	if poster.X != 0 || poster.Y != 0 || poster.W < 1000 || poster.H < 250 {
+		t.Fatalf("standalone video theater = %+v, want full-bleed from (0,0)", poster)
 	}
-	check := func(want string) {
+	check := func(want ...string) {
 		t.Helper()
 		a.Sync()
 		tt.Frame()
-		if videoBounds(t, tt, locales.AlbumArtworkLabel()) != poster || videoBounds(t, tt, "Started run") != log {
-			t.Fatal("a status change moved the artwork or activity pane")
+		if got := videoBounds(t, tt, locales.AlbumArtworkLabel()); math.Abs(float64(got.X-poster.X)) > 0.5 ||
+			math.Abs(float64(got.Y-poster.Y)) > 0.5 ||
+			math.Abs(float64(got.W-poster.W)) > 0.5 ||
+			math.Abs(float64(got.H-poster.H)) > 0.5 {
+			t.Fatalf("status change moved theater poster: got=%+v want=%+v", got, poster)
+		}
+		if _, ok := tt.Find("Started run"); !ok {
+			t.Fatal("activity entry missing after status change")
 		}
 		text := strings.Join(tt.Texts(), "|")
-		if strings.Contains(text, "Redundant item") || !strings.Contains(text, want) || !strings.Contains(text, "3:18") {
-			t.Fatalf("unexpected single-file state (want %q): %s", want, text)
+		if strings.Contains(text, "Redundant item") || !strings.Contains(text, "3:18") {
+			t.Fatalf("unexpected single-file header: %s", text)
+		}
+		for _, w := range want {
+			if !strings.Contains(text, w) {
+				t.Fatalf("missing %q in single-file state: %s", w, text)
+			}
 		}
 	}
-	check(locales.QueueStatusDownloading())
+
+	// Running state shows 5-stage mastering pipeline and active download stage.
+	check(locales.QueueStatusDownloading(), locales.VideoStageResolve(), locales.VideoStageDownload(), locales.VideoStageDecrypt(), locales.VideoStagePackage(), locales.VideoStageSave())
+	// Compact log defaults to 2 visible entries and expands/collapses on click.
+	if _, ok := tt.Find("Added to queue"); ok {
+		t.Fatal("expected 3rd activity entry collapsed by default")
+	}
+	if err := tt.Click(locales.VideoLogShowAll(3)); err != nil {
+		t.Fatalf("expand activity log: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Added to queue"); !ok {
+		t.Fatal("expected all activity entries visible after expand")
+	}
+	if err := tt.Click(locales.VideoLogCollapse()); err != nil {
+		t.Fatalf("collapse activity log: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Added to queue"); ok {
+		t.Fatal("expected 3rd activity entry hidden after collapse")
+	}
+
 	j.Items[0].Status = domain.ItemDecrypting
 	check(locales.QueueStatusDecrypting())
+
 	j.Status, j.Items[0].Status, j.Items[0].Error = domain.JobFailed, domain.ItemFailed, "write failed"
 	a.Store.SeedQueue([]store.Record{{Ref: ref, VideoFile: &domain.VideoFileSpec{QualityLabel: "1080p"}}})
-	check("write failed")
+	check("write failed", "Added to queue") // auto-expanded on failure
 	if _, ok := tt.Find("1080p"); ok {
 		t.Fatal("failed attempt borrowed the saved copy's quality")
 	}
 	videoBounds(t, tt, locales.ActionRetry())
+
 	a.Store.SeedQueue(nil)
 	j.Status, j.Items[0].Status, j.Items[0].Error = domain.JobCompleted, domain.ItemCompleted, ""
 	j.Items[0].OutputPath = "/videos/Video.m4v"
-	check(j.Items[0].OutputPath)
+	check("Video.m4v", "/videos")
 	if _, ok := tt.Find(locales.VideoQuality()); ok {
 		t.Fatal("invented a resolution before the file summary arrived")
 	}
 	a.Store.SeedQueue([]store.Record{{Ref: ref, VideoFile: &domain.VideoFileSpec{LastJobID: j.ID, QualityLabel: "720p", Codec: "h264", FileSize: 10000000}}})
-	check("720p")
+	check("720p", "H.264")
 	a.Store.SeedQueue([]store.Record{{Ref: ref, VideoFile: &domain.VideoFileSpec{LastJobID: "different", QualityLabel: "1080p"}}})
-	check(j.Items[0].OutputPath)
+	check("Video.m4v", "/videos")
 	if _, ok := tt.Find("1080p"); ok {
 		t.Fatal("historic run borrowed a later copy's quality")
 	}

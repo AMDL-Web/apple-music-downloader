@@ -4246,5 +4246,27 @@
   "playerCaptionsOffset": "Timing",
   "playerCaptionsEarlier": "Earlier 0.1s",
   "playerCaptionsLater": "Later 0.1s",
-  "playerCaptionsReset": "Reset timing"
+  "playerCaptionsReset": "Reset timing",
+  "videoStageResolve": "Resolve",
+  "videoStageDownload": "Download",
+  "videoStageDecrypt": "Decrypt",
+  "videoStagePackage": "Package",
+  "videoStageSave": "Save",
+  "videoLogShowAll": "Show all ({count})",
+  "@videoLogShowAll": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "videoLogCollapse": "Collapse",
+  "videoActivityCount": "Activity ({count})",
+  "@videoActivityCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
 }

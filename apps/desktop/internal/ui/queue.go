@@ -357,6 +357,9 @@ func (a *App) screenBackdrop(k *Tokens, s Screen) widgets.Backdrop {
 func (a *App) screenPalette(s Screen) Palette {
 	switch s {
 	case ScreenAlbum:
+		if a.isStandaloneVideoPage() {
+			return Palette{}
+		}
 		return a.pagePalette()
 	case ScreenHome:
 		return a.homePalette()

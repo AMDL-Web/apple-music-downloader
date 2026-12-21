@@ -16,7 +16,6 @@ import (
 type heroLayout struct {
 	cover, title, title2, top, gap float32
 	width                          float32
-	posterWidth                    float32
 	compact                        bool
 }
 
@@ -232,11 +231,7 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 	}
 
 	ui.Row().Style(style.Padding(l0.top, heroPad, heroBottom, heroPad), style.Gap(l0.gap), style.Align(style.Start)).Children(func() {
-		if l0.posterWidth > 0 {
-			cover(l0.posterWidth).Style(style.AlignSelf(style.Center))
-		} else {
-			cover(l0.cover)
-		}
+		cover(l0.cover)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(l0.cover), style.Gap(heroColGap), style.Justify(style.SpaceBetween)).Children(func() {
 			ui.Column().Style(style.Gap(heroTopGap), style.MinWidth(0)).Children(func() {
 				ui.DynamicOn(func() string {

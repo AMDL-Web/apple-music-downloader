@@ -67,9 +67,10 @@ func (a *App) OpenJob(id string) {
 	a.fromLibraryAlbum = false
 	j := s.Job(id)
 	h, album := s.JobAlbum(j)
-	if j.IsMusicVideo() && a.fly.next != heroFrom(j) {
-		// The queue thumbnail is cropped square; don't stretch it into
-		// the full poster during a shared-element transition.
+	if j.IsMusicVideo() {
+		// Standalone music videos open into a full-bleed widescreen cinema
+		// theater rather than a small hero card; fade cleanly without
+		// stretching a square or boxed thumbnail across the viewport.
 		a.fly.next = ""
 	}
 	a.openPage(domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}, id)
@@ -264,16 +265,20 @@ func (a *App) albumScreen(_ float32) {
 		_ = a.sig.revAlbum.Get()
 		return s.Search.Album.ID == "" && s.Detail().IsMusicVideo()
 	}
-	layoutFn := func() heroLayout {
-		l := pageHero(a.pageWidth(), a.heroCompact())
-		if isVideo() {
-			l.posterWidth = 440
-			if l.compact || a.pageWidth() < 900 {
-				l.posterWidth = 256
-			}
-			l.width -= l.posterWidth - l.cover
+
+	ui.DynamicOn(isVideo, func(video bool) {
+		if video {
+			a.videoDetailScreen()
+			return
 		}
-		return l
+		a.collectionAlbumScreen(c, winSize, &hcLive)
+	})
+}
+
+func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], hcLive *heroColorsLive) {
+	s := a.Store
+	layoutFn := func() heroLayout {
+		return pageHero(a.pageWidth(), a.heroCompact())
 	}
 
 	// The head is as tall whatever its title (collectionHero), so the lower
@@ -286,24 +291,13 @@ func (a *App) albumScreen(_ float32) {
 		style.Left(0), style.Right(0), style.Bottom(0),
 		style.Align(style.Stretch),
 		style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
-	).Label(func() string {
-		if isVideo() {
-			return locales.LinkMusicVideo()
-		}
-		return locales.AlbumTracksLabel()
-	})
+	).Label(locales.AlbumTracksLabel())
 	a.flyPanel(lower)
 	lower.Children(func() {
 		rows := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Stretch))
 		a.flyRows(rows)
 		rows.Children(func() {
-			ui.DynamicOn(isVideo, func(video bool) {
-				if video {
-					a.videoPanel(hcLive.accent.Get)
-				} else {
-					a.pageTracks(hcLive.accent.Get)
-				}
-			})
+			a.pageTracks(hcLive.accent.Get)
 			ui.DynamicOn(func() string {
 				_ = a.sig.revJobStatus.Get()
 				if j := s.Detail(); j != nil {
@@ -325,10 +319,9 @@ func (a *App) albumScreen(_ float32) {
 	})
 
 	type pageHeroMountKey struct {
-		albumID     string
-		jobID       string
-		compact     bool
-		posterWidth float32
+		albumID string
+		jobID   string
+		compact bool
 	}
 
 	ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0)).Children(func() {
@@ -346,7 +339,7 @@ func (a *App) albumScreen(_ float32) {
 				jid = j.ID
 			}
 			l := layoutFn()
-			return pageHeroMountKey{albumID: p.ID, jobID: jid, compact: l.compact, posterWidth: l.posterWidth}
+			return pageHeroMountKey{albumID: p.ID, jobID: jid, compact: l.compact}
 		}, func(mk pageHeroMountKey) {
 			if mk.albumID == "" && mk.jobID == "" {
 				return
@@ -362,11 +355,11 @@ func (a *App) albumScreen(_ float32) {
 				_ = a.sig.revSearch.Get()
 				p, j := &s.Search.Album, s.Detail()
 				if p.ID == "" && j == nil {
-					return heroSpec{live: &hcLive}
+					return heroSpec{live: hcLive}
 				}
 				pal := a.pagePalette()
 				hc := heroColorsFor(pal, a.rawTokens(c))
-				h := a.pageHead(ui.Untrack(layoutFn), p, j, pal, hc, &hcLive)
+				h := a.pageHead(ui.Untrack(layoutFn), p, j, pal, hc, hcLive)
 				if jobLine != nil {
 					h.byline = jobLine()
 				}
@@ -390,7 +383,6 @@ func (a *App) albumScreen(_ float32) {
 						return widgets.Cover{
 							ArtTemplate:  artwork,
 							ArtPx:        max(512, int(size*2)),
-							Wide:         mk.posterWidth > 0,
 							Image:        a.Art.Preview(artwork),
 							HoldArt:      holdArt,
 							ArtKey:       artKey,
@@ -414,9 +406,9 @@ func (a *App) albumScreen(_ float32) {
 				return buildCover()
 			}
 			bandFn := func() {
-				a.pageBand(layoutFn, &hcLive)
+				a.pageBand(layoutFn, hcLive)
 			}
-			a.collectionHero(layoutFn, &hcLive, specFn, coverFn, bandFn)
+			a.collectionHero(layoutFn, hcLive, specFn, coverFn, bandFn)
 		})
 	})
 	a.flightCopies()
@@ -472,11 +464,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 		unit string
 	}
 	ui.Row().Style(style.Gap(heroGap), style.MaxWidth(heroBand)).Children(func() {
-		slots := 4
-		if l0.posterWidth > 0 {
-			slots = 3
-		}
-		for idx := range slots {
+		for idx := range 4 {
 			i := idx
 			nameMemo := ui.NewMemo(func() string {
 				bf := figsMemo.Get()
@@ -628,9 +616,6 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 			})
 		}
 	})
-	if l0.posterWidth > 0 {
-		return // the standalone video panel owns progress
-	}
 	ui.Show(func() bool {
 		_ = a.sig.revJobStatus.Get()
 		return s.Detail() != nil
@@ -1221,13 +1206,20 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 		}
 		return ch
 	}
+	standaloneMV := p.ID == "" && j != nil && j.IsMusicVideo()
+	topBtn := func(text string, ic *ui.SVG, off bool) ui.Element {
+		if standaloneMV {
+			return videoTheaterTopBtn(text, ic, off)
+		}
+		return buttonOff(buttonOnArt, text, ic, off)
+	}
 	if link := a.pageURL(p, j); link != "" {
 		copied := a.copiedURL == link && !a.copiedAt.IsZero() && c.Now().Sub(a.copiedAt) < 1500*time.Millisecond
 		ic, lbl := icLink, locales.ActionCopyLink()
 		if copied {
 			ic, lbl = icCheck, locales.ActionCopied()
 		}
-		button(buttonOnArt, "", ic).Label(lbl).Tooltip(lbl).OnClick(func() {
+		topBtn("", ic, false).Label(lbl).Tooltip(lbl).OnClick(func() {
 			if !live {
 				return
 			}
@@ -1247,7 +1239,9 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 			})
 		})
 	}
-	a.playerCollection(live)
+	if !standaloneMV {
+		a.playerCollection(live)
+	}
 	// A start that answers within a frame keeps the buttons as they were.
 	since, starting := s.Search.Starting[store.HitKey(h)]
 	wait := (p.ID != "" || (j != nil && j.IsMusicVideo())) && a.waited(starting, since)
@@ -1268,7 +1262,7 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 		}
 	}
 	again := func() {
-		buttonOff(buttonOnArt, locales.ActionDownloadAgain(), nil, wait).Label(locales.AlbumDownloadAgainLabel(h.Name)).OnClick(downloadLive(true))
+		topBtn(locales.ActionDownloadAgain(), nil, wait).Label(locales.AlbumDownloadAgainLabel(h.Name)).OnClick(downloadLive(true))
 	}
 	if j == nil && h.URL == "" {
 		// A playlist only the Apple library has downloads song by song.
@@ -1299,21 +1293,23 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 		})
 		return
 	}
-	if dir := a.revealDir(j); dir != "" {
-		button(buttonOnArt, revealLabel(), nil).OnClick(func() {
-			if !live {
-				return
-			}
-			if cur := s.Detail(); cur != nil {
-				if d := a.revealDir(cur); d != "" {
-					a.Act.Reveal(d)
+	if !standaloneMV {
+		if dir := a.revealDir(j); dir != "" {
+			button(buttonOnArt, revealLabel(), nil).OnClick(func() {
+				if !live {
+					return
 				}
-			}
-		})
+				if cur := s.Detail(); cur != nil {
+					if d := a.revealDir(cur); d != "" {
+						a.Act.Reveal(d)
+					}
+				}
+			})
+		}
 	}
 	switch j.Status {
 	case domain.JobQueued, domain.JobRunning:
-		button(buttonOnArt, cancelWord(j), nil).OnClick(func() {
+		topBtn(cancelWord(j), nil, false).OnClick(func() {
 			if !live {
 				return
 			}
@@ -1323,30 +1319,32 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 			}
 		})
 	case domain.JobFailed, domain.JobCancelled:
-		if j.Status == domain.JobFailed {
-			if issue, acctName := store.ClassifyJobAccountIssue(j); issue != store.AccountIssueNone {
-				targetAcct := acctName
-				button(buttonOnArt, locales.AccountManageDevices(), nil).OnClick(func() {
-					if !live {
-						return
-					}
-					a.openAccountDevicesForJob(s.Detail(), targetAcct)
-				})
+		if !standaloneMV {
+			if j.Status == domain.JobFailed {
+				if issue, acctName := store.ClassifyJobAccountIssue(j); issue != store.AccountIssueNone {
+					targetAcct := acctName
+					button(buttonOnArt, locales.AccountManageDevices(), nil).OnClick(func() {
+						if !live {
+							return
+						}
+						a.openAccountDevicesForJob(s.Detail(), targetAcct)
+					})
+				}
 			}
+			button(buttonOnArt, retryWord(j), nil).OnClick(func() {
+				if !live {
+					return
+				}
+				if cur := s.Detail(); cur != nil {
+					s.Retry(cur.ID)
+					a.Sync()
+				}
+			})
 		}
-		button(buttonOnArt, retryWord(j), nil).OnClick(func() {
-			if !live {
-				return
-			}
-			if cur := s.Detail(); cur != nil {
-				s.Retry(cur.ID)
-				a.Sync()
-			}
-		})
 	case domain.JobCompleted:
 		if files := a.BrowserFiles; files != nil && files.RetryZip != nil {
 			if retry := files.RetryZip(j.ID); retry != nil {
-				button(buttonOnArt, locales.BrowserFilesZip(), nil).OnClick(func() {
+				topBtn(locales.BrowserFilesZip(), nil, false).OnClick(func() {
 					if live {
 						retry()
 					}
@@ -1362,7 +1360,7 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 		if j.ResourceID != "" {
 			word, lbl = locales.ActionRemove(), locales.AlbumRemoveFromAMDLLabel()
 		}
-		button(buttonOnArt, word, nil).Label(lbl).OnClick(func() {
+		topBtn(word, nil, false).Label(lbl).OnClick(func() {
 			if !live {
 				return
 			}

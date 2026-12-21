@@ -1568,5 +1568,13 @@
   "playerCaptionsOffset": "字幕偏移",
   "playerCaptionsEarlier": "提前 0.1 秒",
   "playerCaptionsLater": "延後 0.1 秒",
-  "playerCaptionsReset": "重設偏移"
+  "playerCaptionsReset": "重設偏移",
+  "videoStageResolve": "解析",
+  "videoStageDownload": "下載",
+  "videoStageDecrypt": "解密",
+  "videoStagePackage": "封裝",
+  "videoStageSave": "儲存",
+  "videoLogShowAll": "展開全部（{count}）",
+  "videoLogCollapse": "收合",
+  "videoActivityCount": "執行記錄（{count} 筆）"
 }

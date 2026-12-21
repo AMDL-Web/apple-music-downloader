@@ -68,5 +68,6 @@ var (
 	icPalette   = icon(`<path d="M8 2.2a5.8 5.8 0 1 0 0 11.6h.8a1.5 1.5 0 0 0 1.4-2 1.2 1.2 0 0 1 1.1-1.6H12a2 2 0 0 0 2-2 5.8 5.8 0 0 0-6-6Z"/><circle cx="5.4" cy="7.2" r=".7" fill="currentColor"/><circle cx="7.4" cy="5.2" r=".7" fill="currentColor"/><circle cx="10.2" cy="6" r=".7" fill="currentColor"/>`)
 	icImage     = icon(`<rect x="2.2" y="3" width="11.6" height="10" rx="1.6"/><circle cx="5.8" cy="6.2" r="1.1"/><path d="m3 11.4 3.2-3.2 2.4 2.3 1.7-1.6 2.7 2.5"/>`)
 	icCopy      = icon(`<rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.2"/><path d="M3.8 10.5H3.4A1.2 1.2 0 0 1 2.2 9.3V3.4a1.2 1.2 0 0 1 1.2-1.2h5.9a1.2 1.2 0 0 1 1.2 1.2v.4"/>`)
+	icFolder    = icon(`<path d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.9l1.4 1.5h4.7a1.3 1.3 0 0 1 1.3 1.3v5.9a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.3z"/>`)
 	icSpatial   = icon(`<circle cx="8" cy="8" r="1.9"/><ellipse cx="8" cy="8" rx="5.8" ry="2.6"/><ellipse cx="8" cy="8" rx="2.6" ry="5.8"/>`)
 )

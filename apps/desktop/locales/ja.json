@@ -1568,5 +1568,13 @@
   "playerCaptionsOffset": "タイミング",
   "playerCaptionsEarlier": "0.1秒早める",
   "playerCaptionsLater": "0.1秒遅らせる",
-  "playerCaptionsReset": "オフセットをリセット"
+  "playerCaptionsReset": "オフセットをリセット",
+  "videoStageResolve": "解析",
+  "videoStageDownload": "ダウンロード",
+  "videoStageDecrypt": "復号",
+  "videoStagePackage": "パッケージ",
+  "videoStageSave": "保存",
+  "videoLogShowAll": "すべて表示（{count}）",
+  "videoLogCollapse": "折りたたむ",
+  "videoActivityCount": "アクティビティ（{count} 件）"
 }

@@ -306,18 +306,58 @@ func TestStandaloneVideoDetailHasTopRightPlayAndRedownload(t *testing.T) {
 	poster := videoBounds(t, tt, locales.AlbumArtworkLabel())
 	playBtn := videoBounds(t, tt, locales.PlayerPlay())
 	againBtn := videoBounds(t, tt, locales.AlbumDownloadAgainLabel("夜に駆ける"))
+	specVal := videoBounds(t, tt, "1080p")
+	copyBtn := videoBounds(t, tt, locales.ActionCopyPath())
 	if _, ok := tt.Find(locales.PlayerPlayAll()); ok {
 		t.Fatalf("standalone MV detail should show Play rather than Play all")
 	}
-	// Play and Download Again live together in the top-right title action bar, above the poster.
+	// Download Again floats in the top-right bar over the theater; Play anchors
+	// right on the open spec row (P3) flush with the file-row right rail.
+	if againBtn.Y >= 52 {
+		t.Fatalf("expected Download Again in floating titlebar: again=%+v", againBtn)
+	}
+	if playBtn.Y < poster.Y+poster.H {
+		t.Fatalf("expected Play below full-bleed theater on spec row: poster=%+v play=%+v", poster, playBtn)
+	}
 	playMidY := playBtn.Y + playBtn.H/2
-	againMidY := againBtn.Y + againBtn.H/2
-	if playBtn.Y >= poster.Y || againBtn.Y >= poster.Y || math.Abs(float64(playMidY-againMidY)) > 2 {
-		t.Fatalf("expected Play and Download Again aligned in top-right bar above poster: poster=%+v play=%+v again=%+v", poster, playBtn, againBtn)
+	specMidY := specVal.Y + specVal.H/2
+	if math.Abs(float64(playMidY-specMidY)) > 16 {
+		t.Fatalf("expected Play aligned with C2 spec row: play=%+v spec=%+v", playBtn, specVal)
+	}
+	playRight := playBtn.X + playBtn.W
+	copyRight := copyBtn.X + copyBtn.W
+	if math.Abs(float64(playRight-copyRight)) > 1 {
+		t.Fatalf("expected Play right edge flush with file-row action rail: playRight=%.1f copyRight=%.1f", playRight, copyRight)
 	}
 
+	// Play button keeps identical right-rail bounds across Running and Failed states (0px jitter).
+	j := a.Store.Detail()
+	j.Status = domain.JobRunning
+	j.Items[0].Status = domain.ItemDownloading
+	j.Items[0].Progress = domain.ItemProgress{Resolved: true, Download: 0.5}
+	a.Sync()
+	tt.Frame()
+	runPlay := videoBounds(t, tt, locales.PlayerPlay())
+	if math.Abs(float64(runPlay.X-playBtn.X)) > 0.5 || math.Abs(float64(runPlay.Y-playBtn.Y)) > 0.5 || math.Abs(float64(runPlay.H-playBtn.H)) > 0.5 {
+		t.Fatalf("Play button shifted in Running state: done=%+v running=%+v", playBtn, runPlay)
+	}
+	j.Status = domain.JobFailed
+	j.Items[0].Status = domain.ItemFailed
+	j.Items[0].Error = "network error"
+	a.Sync()
+	tt.Frame()
+	failPlay := videoBounds(t, tt, locales.PlayerPlay())
+	if math.Abs(float64(failPlay.X-playBtn.X)) > 0.5 || math.Abs(float64(failPlay.Y-playBtn.Y)) > 0.5 || math.Abs(float64(failPlay.H-playBtn.H)) > 0.5 {
+		t.Fatalf("Play button shifted in Failed state: done=%+v failed=%+v", playBtn, failPlay)
+	}
+	j.Status = domain.JobCompleted
+	j.Items[0].Status = domain.ItemCompleted
+	j.Items[0].Error = ""
+	a.Sync()
+	tt.Frame()
+
 	if err := tt.Click(locales.PlayerPlay()); err != nil {
-		t.Fatalf("click top-right play button: %v", err)
+		t.Fatalf("click spec-row play button: %v", err)
 	}
 	tt.Frame()
 	if len(played) != 1 || !played[0].IsVideo || played[0].ID != "1800448689" {
