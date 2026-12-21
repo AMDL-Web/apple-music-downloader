@@ -26,7 +26,7 @@
   <sub><a href="#linux-install">Linux 终端安装</a> · <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest">所有版本与 SHA256</a> · <a href="#docker-compose">Docker / NAS</a> · <a href="#cloudflare-web">Cloudflare 个人网页自托管</a></sub>
 </p>
 <p align="center">
-  <strong>想先体验一下？</strong> 可以先在 <a href="https://demo.amdl.dev"><strong>demo.amdl.dev</strong></a> 在线试试——完整 WebAssembly 网页版，免安装直接在浏览器运行。
+  <strong>想先体验一下？</strong> 在 <a href="https://demo.amdl.dev"><strong>demo.amdl.dev</strong></a> 在线试试——免安装，直接在浏览器运行 WebAssembly 完整版。
 </p>
 
 <p align="center">

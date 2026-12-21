@@ -25,7 +25,7 @@ Downloads songs, albums, music videos, playlists, artists, stations, and `isrc:`
   <sub><a href="#linux-install">Linux CLI install</a> · <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest">All releases &amp; SHA256</a> · <a href="#docker-compose">Docker / NAS</a> · <a href="#cloudflare-web">Cloudflare Web</a></sub>
 </p>
 <p align="center">
-  <strong>Want to try it first?</strong> Open the live WebAssembly web demo at <a href="https://demo.amdl.dev"><strong>demo.amdl.dev</strong></a> — runs right in your browser with zero install.
+  <strong>Want to try it first?</strong> Open <a href="https://demo.amdl.dev"><strong>demo.amdl.dev</strong></a> — full WebAssembly demo, runs in your browser.
 </p>
 
 <p align="center">
