@@ -129,6 +129,7 @@ after merge.
 | Media compatibility | [`make media-interop`](docs/media-compatibility.md) | External tag editors and decoders on generated fixtures and optional copies of fresh downloads |
 | End to end | `apps/amdl/testdata/script/*.txtar` | testscript drives the real `amdl` binary: CLI, MCP, `serve`, a download against the demo backend |
 | Contract | `internal/api/openapitest` | Every API test response is checked against `internal/api/openapi.yaml` |
+| Hardware GPU visual diff | `make gpu-diff` ([`gpu-visual-diff.mjs`](.github/scripts/gpu-visual-diff.mjs)) | Renders the full desktop/responsive scene matrix on the local hardware GPU for `BASE` vs working tree (pixels + 0.5 DIP control/text bounds + accessibility tree + narrow↔wide roundtrip self-parity) with zero checked-in goldens |
 | Browser | `apps/console/e2e` | Playwright on the console's main paths, axe accessibility checks, a few screenshots |
 
 A bug fix comes with a test that fails without the fix. Golden files live under each
@@ -154,6 +155,7 @@ are contracts.
 | A drag animation | [TestQueuedJobDragPreservesGrabAndLandsWithoutDoubleOffset](apps/desktop/internal/ui/queueorder_test.go) | `ui.NewTester` + `tt.Advance` + geometry at release. |
 | A one-frame flash | [TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass](apps/desktop/internal/ui/custom_theme_test.go) | `testPixel` / `testRegion` in device pixels; compare against the full frame with `AMDL_VERIFY_UI_REGIONS=1`. |
 | A whole GPU transition | [TestGPUMotion](apps/desktop/internal/app/gpu_motion_test.go) | Check the trigger, motion and landing in a scene-specific region; inject a bad frame to test the detector. |
+| Broad UI visual/layout parity vs `origin/main` | [TestGPUVisualDiffProbe](apps/desktop/internal/ui/gpu_visual_diff_test.go) | Append one `gpuDiffSceneSpec` to cover a new screen/modal/roundtrip; run `make gpu-diff` (`STRICT_DESKTOP=1` to forbid desktop drift; `--list-scenes` / `--help` for filters, dual-theme, HiDPI, and locales). |
 | A live browser feed | [a submitted job runs to done while Activity watches](apps/console/e2e/tests/download.spec.mjs) | Advance the demo with `world.step` and observe the same row. |
 
 ```sh

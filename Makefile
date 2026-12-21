@@ -170,9 +170,31 @@ COMMON_CHECKS = vet i18n-check lint
 verify: fmt-check $(COMMON_CHECKS) test node-test ## Run local checks, including GPU tests when available
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu-auto
 
-.PHONY: verify-gpu verify-gpu-publish
-verify-gpu: ## Require hardware GPU motion tests and spatial banding checks
+.PHONY: verify-gpu verify-gpu-publish gpu-diff
+verify-gpu: ## Require hardware GPU motion tests, spatial banding checks, and desktop GPU visual diff parity
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu
+
+# Compare local hardware-GPU screenshots, layout bounds, and accessibility trees
+# against BASE (default: origin/main) without checked-in golden PNG maintenance.
+# Set STRICT=1 or STRICT_DESKTOP=1 to fail on any diff; SELF_ONLY=1 skips base.
+BASE ?= origin/main
+SCENES ?= all
+THEME ?= dark
+SCALE ?= 1
+LOCALE ?= en
+IGNORE ?=
+MIN_DIFF_COV ?=
+gpu-diff: ## Run hardware-GPU visual, layout, accessibility, and coverage diff against BASE (default: origin/main)
+	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/gpu-visual-diff.mjs \
+		$(if $(SELF_ONLY),--self-only,--base "$(BASE)") \
+		$(if $(HEAD),--head "$(HEAD)",) \
+		$(if $(HEAD_DIR),--head-dir "$(HEAD_DIR)",) \
+		--scenes "$(SCENES)" --theme "$(THEME)" --scale "$(SCALE)" --locale "$(LOCALE)" \
+		$(if $(IGNORE),--ignore "$(IGNORE)",) \
+		$(if $(MIN_DIFF_COV),--min-diff-coverage "$(MIN_DIFF_COV)",) \
+		$(if $(OUT),--out "$(OUT)",) \
+		$(if $(STRICT),--strict,) \
+		$(if $(STRICT_DESKTOP),--strict-desktop,)
 
 verify-gpu-publish: ## Verify hardware GPU checks (if needed) and publish "GPU Visual Gate" commit status
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" STATICCHECK_VERSION="$(STATICCHECK_VERSION)" \
