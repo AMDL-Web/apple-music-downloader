@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 	"testing"
 
@@ -359,6 +360,232 @@ func TestSettingsStateTransitionHeightStability(t *testing.T) {
 			if math.Abs(float64(h-hIdle)) > 0.5 {
 				t.Errorf("portableConfigRow %s height = %.1f, want %.1f (idle)", name, h, hIdle)
 			}
+		}
+	})
+}
+
+// checkCapsuleInsets verifies that a pill/capsule container's outer bounds and
+// its first/last nested items share an equal visual inset (border + padding)
+// on all four sides (top, bottom, left, right) within tol DIPs.
+func checkCapsuleInsets(outer, first, last ui.Rect, tol float32) error {
+	if outer.Empty() || first.Empty() || last.Empty() {
+		return fmt.Errorf("empty layout bounds: outer=%v first=%v last=%v", outer, first, last)
+	}
+	top := first.Y - outer.Y
+	bottom := (outer.Y + outer.H) - (first.Y + first.H)
+	left := first.X - outer.X
+	right := (outer.X + outer.W) - (last.X + last.W)
+	lastTop := last.Y - outer.Y
+	lastBottom := (outer.Y + outer.H) - (last.Y + last.H)
+	if top <= 0 {
+		return fmt.Errorf("non-positive top inset: top=%.2f bottom=%.2f left=%.2f right=%.2f (outer=%v first=%v last=%v)",
+			top, bottom, left, right, outer, first, last)
+	}
+	diff := func(a, b float32) bool { return float32(math.Abs(float64(a-b))) > tol }
+	if diff(top, bottom) || diff(left, top) || diff(right, top) || diff(lastTop, top) || diff(lastBottom, bottom) {
+		return fmt.Errorf("unequal capsule insets (tol=%.2f): top=%.2f bottom=%.2f left=%.2f right=%.2f lastTop=%.2f lastBottom=%.2f (outer=%v first=%v last=%v)",
+			tol, top, bottom, left, right, lastTop, lastBottom, outer, first, last)
+	}
+	return nil
+}
+
+// checkConcentricLeadingInset verifies that a leading circular/rounded control
+// inside a capsule (such as a search-bar icon well) keeps strictly equal top,
+// left, and bottom visual insets within tol DIPs.
+func checkConcentricLeadingInset(outer, inner ui.Rect, tol float32) error {
+	if outer.Empty() || inner.Empty() {
+		return fmt.Errorf("empty layout bounds: outer=%v inner=%v", outer, inner)
+	}
+	top := inner.Y - outer.Y
+	bottom := (outer.Y + outer.H) - (inner.Y + inner.H)
+	left := inner.X - outer.X
+	if top <= 0 {
+		return fmt.Errorf("non-positive top inset: top=%.2f bottom=%.2f left=%.2f (outer=%v inner=%v)",
+			top, bottom, left, outer, inner)
+	}
+	diff := func(a, b float32) bool { return float32(math.Abs(float64(a-b))) > tol }
+	if diff(top, bottom) || diff(left, top) {
+		return fmt.Errorf("unequal 3-sided concentric insets (tol=%.2f): top=%.2f bottom=%.2f left=%.2f (outer=%v inner=%v)",
+			tol, top, bottom, left, outer, inner)
+	}
+	return nil
+}
+
+func assertConcentricCapsuleInsets(t testing.TB, name string, outer, first, last ui.Rect) {
+	t.Helper()
+	if err := checkCapsuleInsets(outer, first, last, 0.5); err != nil {
+		t.Errorf("%s: %v", name, err)
+	}
+}
+
+func assertConcentricLeadingInset(t testing.TB, name string, outer, inner ui.Rect) {
+	t.Helper()
+	if err := checkConcentricLeadingInset(outer, inner, 0.5); err != nil {
+		t.Errorf("%s: %v", name, err)
+	}
+}
+
+func TestConcentricCapsuleInsets(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	t.Run("segmented control keeps equal 4-sided visual insets", func(t *testing.T) {
+		sel := ui.NewSignal(0)
+		var track ui.Element
+		var segs []ui.Element
+		tt := stillTester(func() {
+			ui.Row().Children(func() {
+				track, segs = buildSegments(
+					"guard-seg",
+					sel,
+					[]func() string{
+						func() string { return "Albums" },
+						func() string { return "Songs" },
+						func() string { return "Playlists" },
+					},
+					nil, nil, nil, segmentSlide,
+				)
+			})
+		}, 480, 100)
+		tt.Frame()
+		outer, first, last := track.LayoutBounds(), segs[0].LayoutBounds(), segs[len(segs)-1].LayoutBounds()
+		tt.Close()
+
+		assertConcentricCapsuleInsets(t, "segmented", outer, first, last)
+	})
+
+	t.Run("glassRow keeps equal 4-sided visual insets including 1px border", func(t *testing.T) {
+		var row, first, last ui.Element
+		tt := stillTester(func() {
+			ui.Row().Children(func() {
+				row = glassRow().Style(style.Gap(2))
+				row.Children(func() {
+					first = deckTool("guard-first", "First", icQueue, func() bool { return true }, func() {})
+					last = deckTool("guard-last", "Last", icSettings, func() bool { return false }, func() {})
+				})
+			})
+		}, 320, 100)
+		tt.Frame()
+		outer, firstR, lastR := row.LayoutBounds(), first.LayoutBounds(), last.LayoutBounds()
+		tt.Close()
+
+		assertConcentricCapsuleInsets(t, "glassRow", outer, firstR, lastR)
+	})
+
+	t.Run("deckSegments keeps equal 4-sided visual insets including 1px border", func(t *testing.T) {
+		sel := ui.NewSignal(0)
+		var host ui.Element
+		tt := stillTester(func() {
+			ui.Row().Children(func() {
+				host = ui.Row().Children(func() {
+					deckSegments("guard-deck-seg", sel, []func() string{
+						func() string { return "Orbit" },
+						func() string { return "First Person" },
+					}, nil)
+				})
+			})
+		}, 420, 100)
+		tt.Frame()
+		outer := host.LayoutBounds()
+		var segRects []ui.Rect
+		for _, info := range tt.AccessAll() {
+			if info.Segment {
+				segRects = append(segRects, info.Bounds)
+			}
+		}
+		tt.Close()
+
+		if len(segRects) != 2 {
+			t.Fatalf("deckSegments segment count = %d, want 2 (%v)", len(segRects), segRects)
+		}
+		assertConcentricCapsuleInsets(t, "deckSegments", outer, segRects[0], segRects[len(segRects)-1])
+	})
+
+	t.Run("rejects border-overflow, asymmetric padding, and uncompensated icon well", func(t *testing.T) {
+		// 1. Border + padding overflow: 58 - 2*1 (border) - 2*4 (padding) = 48 < MinHeight(50).
+		var overflowOuter, overflowChild ui.Element
+		tt1 := stillTester(func() {
+			ui.Row().Children(func() {
+				overflowOuter = ui.Row().Style(
+					style.Width(280), style.Height(58),
+					style.Padding(4), style.BorderWidth(1),
+					style.Align(style.Stretch), style.Radius(radiusFull),
+				)
+				overflowOuter.Children(func() {
+					overflowChild = ui.ButtonBase().Style(
+						style.Grow(1), style.MinHeight(50), style.Radius(radiusFull),
+					)
+				})
+			})
+		}, 360, 100)
+		tt1.Frame()
+		o1, c1 := overflowOuter.LayoutBounds(), overflowChild.LayoutBounds()
+		tt1.Close()
+		if err := checkCapsuleInsets(o1, c1, c1, 0.5); err == nil {
+			t.Errorf("expected border-overflow capsule to fail inset check, got nil (outer=%v child=%v)", o1, c1)
+		}
+
+		// 2. Asymmetric horizontal padding inside a capsule.
+		var asymOuter, asymFirst, asymLast ui.Element
+		tt2 := stillTester(func() {
+			ui.Row().Children(func() {
+				asymOuter = ui.Row().Style(
+					style.Width(260), style.Height(56),
+					style.Padding(0, 8, 0, 10), style.BorderWidth(1),
+					style.Align(style.Center), style.Justify(style.SpaceBetween),
+					style.Radius(radiusFull),
+				)
+				asymOuter.Children(func() {
+					asymFirst = ui.Box().Style(style.Width(38), style.Height(38), style.Radius(19))
+					asymLast = ui.Box().Style(style.Width(38), style.Height(38), style.Radius(19))
+				})
+			})
+		}, 360, 100)
+		tt2.Frame()
+		o2, f2, l2 := asymOuter.LayoutBounds(), asymFirst.LayoutBounds(), asymLast.LayoutBounds()
+		tt2.Close()
+		if err := checkCapsuleInsets(o2, f2, l2, 0.5); err == nil {
+			t.Errorf("expected asymmetric capsule to fail inset check, got nil (outer=%v first=%v last=%v)", o2, f2, l2)
+		}
+
+		// 3. 3-sided icon well: compensated (50 - 2*6 - 2*1 = 36) passes,
+		// while forgetting 2*BorderWidth (50 - 2*6 = 38) fails.
+		var okWellOuter, okWellInner ui.Element
+		tt3Ok := stillTester(func() {
+			ui.Row().Children(func() {
+				okWellOuter = ui.Row().Style(
+					style.Width(320), style.Height(50),
+					style.Padding(6), style.BorderWidth(1),
+					style.Radius(25),
+				)
+				okWellOuter.Children(func() {
+					okWellInner = ui.Box().Style(style.Width(36), style.Height(36), style.Radius(18))
+				})
+			})
+		}, 360, 100)
+		tt3Ok.Frame()
+		o3Ok, i3Ok := okWellOuter.LayoutBounds(), okWellInner.LayoutBounds()
+		tt3Ok.Close()
+		assertConcentricLeadingInset(t, "border-compensated leading well", o3Ok, i3Ok)
+
+		var wellOuter, wellInner ui.Element
+		tt3 := stillTester(func() {
+			ui.Row().Children(func() {
+				wellOuter = ui.Row().Style(
+					style.Width(320), style.Height(50),
+					style.Padding(6), style.BorderWidth(1),
+					style.Radius(25),
+				)
+				wellOuter.Children(func() {
+					wellInner = ui.Box().Style(style.Width(38), style.Height(38), style.Radius(19))
+				})
+			})
+		}, 360, 100)
+		tt3.Frame()
+		o3, i3 := wellOuter.LayoutBounds(), wellInner.LayoutBounds()
+		tt3.Close()
+		if err := checkConcentricLeadingInset(o3, i3, 0.5); err == nil {
+			t.Errorf("expected uncompensated border icon well to fail 3-sided inset check, got nil (outer=%v inner=%v)", o3, i3)
 		}
 	})
 }
