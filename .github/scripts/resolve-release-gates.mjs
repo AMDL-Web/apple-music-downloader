@@ -15,7 +15,7 @@ export const fullChecks = [
   'Release files', 'Upgrade check', 'Docker build', 'Console browser tests', 'Windows OS tests',
 ];
 
-const ciJobNames = new Set([...fullChecks, 'Light checks']);
+const ciJobNames = new Set([...fullChecks, 'Light checks', 'GPU visual gate']);
 const stripCI = name => String(name || '').replace(/^CI \/ /, '');
 
 function get(path) {

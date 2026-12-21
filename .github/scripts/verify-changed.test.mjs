@@ -139,9 +139,11 @@ test('global build/gate files and unknown change sets fall back to full make ver
   assert.equal(planVerification([], SAMPLE_GRAPH, { resolveGlob }).mode, 'noop');
 });
 
-test('UI/GPU stamp file filter covers production UI/motion/theme/preview and gpu_motion_test only', () => {
+test('UI/GPU stamp file filter covers desktop UI/golden/motion/theme/preview inputs and skips docs or non-UI tests', () => {
   for (const f of [
     'apps/desktop/internal/ui/home.go',
+    'apps/desktop/internal/ui/home_test.go',
+    'apps/desktop/internal/golden/golden_test.go',
     'apps/desktop/internal/motion/spring.go',
     'apps/desktop/internal/widgets/backdrop.go',
     'apps/desktop/internal/app/preview.go',
@@ -152,8 +154,8 @@ test('UI/GPU stamp file filter covers production UI/motion/theme/preview and gpu
     assert.equal(isUiGpuStampFile(f), true, f);
   }
   for (const f of [
-    'apps/desktop/internal/ui/home_test.go',
-    'apps/desktop/internal/golden/golden_test.go',
+    'apps/desktop/internal/app/player_test.go',
+    'internal/themes/themes_test.go',
     'internal/api/server.go',
     'README.md',
   ]) {

@@ -36,6 +36,7 @@ func TestGPUMotion(t *testing.T) {
 	if gpu == "" || gpu == "CPU" {
 		t.Fatalf("hardware GPU required, got %q", gpu)
 	}
+	t.Logf("gpu-renderer: %s", gpu)
 
 	out := t.TempDir()
 	const trigger, frames = defaultPreviewTrigger, defaultPreviewFrames

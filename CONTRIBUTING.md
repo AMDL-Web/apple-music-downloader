@@ -110,7 +110,14 @@ CI explicitly sets `AMDL_SKIP_GPU_TESTS=1` so cloud runners execute all CPU
 logic, layout, geometry, routing, reactive, and race tests while skipping GPU
 visual tests cleanly. Local `make test`, `make verify`, `make verify-gpu`, and
 `make verify-changed` (on UI/motion/theme edits) require and run the hardware
-GPU visual tests, enforced before push by the local `pre-push` stamp check.
+GPU visual tests, recording a `ui-tree` verification stamp. On pull requests
+touching desktop UI/motion/rendering/theme paths, `CI / GPU visual gate`
+(required by `Build and test`) verifies a maintainer-signed `GPU Visual Gate`
+commit status carrying the matching `ui-tree` fingerprint—published
+automatically after push from a verified GPU workstation, or manually for
+external contributor PRs via `gh pr checkout <PR> && make verify-gpu-publish`—and
+`main.yml` carries the verified `GPU Visual Gate` status onto `main` commits
+after merge.
 
 ## Tests
 

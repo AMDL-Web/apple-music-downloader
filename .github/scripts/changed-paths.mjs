@@ -8,6 +8,7 @@
 //   gh api ... --jq '.files[].filename' | node .github/scripts/changed-paths.mjs
 import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { isUiGpuStampFile } from './gpu-visual-gate.mjs';
 import { windowsTests } from './windows-tests.mjs';
 
 // What a change to only these needs no Go build, vet, test, race, release build,
@@ -67,11 +68,15 @@ export const rules = {
       /^\.github\/workflows\/main\.yml$/,
     ],
   },
+  gpu_visual: {
+    match: isUiGpuStampFile,
+  },
 };
 
 // classify returns, per job, whether any of files matches its rules.
 // When forceFull is true (e.g. a release commit), go/windows_os/console are
-// forced on while pages still reflects whether website files actually changed.
+// forced on while pages and gpu_visual still reflect whether their paths
+// actually changed.
 export function classify(files, event, { forceFull = false } = {}) {
   // Compare only returns files on page 1 (300 max); PR files page to 3000.
   // Renames may count twice, which can only cause extra checks.
@@ -80,7 +85,11 @@ export function classify(files, event, { forceFull = false } = {}) {
   if (known.length >= limit) known.length = 0;
   const hit = (res) => (f) => res.some((re) => re.test(f));
   const result = Object.fromEntries(Object.entries(rules).map(([job, rule]) => [job,
-    known.length === 0 || (rule.any ? known.some(hit(rule.any)) : known.some((f) => !hit(rule.unless)(f)))]));
+    known.length === 0 || (
+      rule.match ? known.some(rule.match) :
+      rule.any ? known.some(hit(rule.any)) :
+      known.some((f) => !hit(rule.unless)(f))
+    )]));
   if (forceFull) {
     result.go = true;
     result.windows_os = true;
