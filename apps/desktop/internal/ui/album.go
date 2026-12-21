@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -1041,6 +1042,13 @@ func (a *App) trackDownload(th client.SearchHit) {
 	b := ui.ButtonBase().Key("download").Style(
 		stTrackDownloadBtn,
 		style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Of(
+					style.Width(38), style.Height(38),
+					style.Background(adaptiveInk.Raise2),
+					style.Opacity(1),
+				)
+			}
 			if a.isTouch() {
 				return style.Opacity(0.85)
 			}
@@ -1348,6 +1356,18 @@ func (a *App) trackLineMobile(live *albumLiveCache, initial client.AlbumTrack, c
 	})
 	dur := a.songLength(initial.DurationMS)
 
+	canPlay := func() bool {
+		return a.Player != nil && a.Player.Enabled() && ampapi.IsCatalogID(initial.ID) && !metaMemo.Get().restricted
+	}
+	entry := albumEntry(a.Store.Search.Album.ID, trackIdx)
+	isCurrent := func() bool {
+		if a.Player == nil {
+			return false
+		}
+		cur := a.Player.Current()
+		return cur.ID == initial.ID && cur.Entry == entry
+	}
+
 	ui.Column().Key(rowKey).Style(
 		style.Width(style.Fill),
 		style.Padding(trackInset, 0, trackInset, 0),
@@ -1361,8 +1381,8 @@ func (a *App) trackLineMobile(live *albumLiveCache, initial client.AlbumTrack, c
 	).Children(func() {
 		ui.Row().Style(
 			style.Width(style.Fill),
-			style.Gap(10),
-			style.Padding(trackPadY, 4),
+			style.Gap(6),
+			style.Padding(2, 0),
 			style.Align(style.Center),
 			style.Radius(radiusControl),
 			style.Background(func() style.Color {
@@ -1376,75 +1396,113 @@ func (a *App) trackLineMobile(live *albumLiveCache, initial client.AlbumTrack, c
 				}
 			}),
 		).Children(func() {
-			n := mono(strconv.Itoa(initial.TrackNumber), 12).Style(
-				style.TextColor(func() style.Color {
-					if metaMemo.Get().doneNum {
-						return adaptiveInk.Muted
+			// Full-row tap target to play/toggle the track while keeping the
+			// track number crisp and unobstructed (U-12).
+			rowBtn := ui.ButtonBase().Key("play-row-"+rowKey).Label(titleMemo.Get).Style(
+				style.Grow(1), style.Shrink(1), style.MinWidth(0),
+				style.MinHeight(46), style.Padding(trackPadY-2, 4),
+				style.Gap(10), style.Align(style.Center), style.Justify(style.Start),
+				style.Radius(radiusControl),
+				style.Cursor(func() style.CursorShape {
+					if canPlay() {
+						return style.CursorPointer
 					}
-					return adaptiveInk.Faint
+					return style.CursorDefault
 				}),
-				style.Width(trackNumberMobile), style.NoShrink(true), style.TextAlign(style.Center),
+				style.When(canPlay, style.Pressed(style.Background(adaptiveInk.TrackPressed))),
 			)
-			a.playerNumber(n, initial.ID, trackIdx, "", func() bool { return !metaMemo.Get().restricted })
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(trackNamesHeight), style.Gap(3), style.Justify(style.Center)).Children(func() {
-				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-					ui.Text(titleMemo.Get).Style(
-						style.FontSize(13.5), style.FontWeight(600),
-						style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1),
-						style.TextColor(func() style.Color {
-							if metaMemo.Get().restricted {
-								return adaptiveInk.Muted
-							}
-							return adaptiveInk.Fg
-						}),
-					)
-					if initial.ContentRating == "explicit" {
-						explicitBadge()
-					}
-				})
-				ui.Show(func() bool { return subTextMemo.Get() != "" }, func() {
-					metaTextFn(subTextMemo.Get, 11).Style(
-						style.TextColor(func() style.Color {
-							switch metaMemo.Get().subCol {
-							case 1:
-								return adaptiveInk.Warn
-							case 2:
-								return adaptiveInk.Bad
-							default:
-								return adaptiveInk.Muted
-							}
-						}),
-						style.SingleLine(true), style.Ellipsis("…"),
-					)
-				})
-				ui.Show(func() bool { return metaMemo.Get().running }, func() {
-					mobileStageBar(func() *domain.JobItem {
-						_, _, _, _, _, m, _, _, _, _ := rowState(false)
-						return m.item
-					}, accent)
-				})
+			rowBtn.OnClick(func() {
+				if !canPlay() {
+					return
+				}
+				if isCurrent() {
+					a.Player.toggle()
+				} else {
+					a.playAlbum(trackIdx)
+				}
 			})
-			ui.Row().Style(style.NoShrink(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+			rowBtn.Children(func() {
+				mono(strconv.Itoa(initial.TrackNumber), 12).Style(
+					style.TextColor(func() style.Color {
+						if isCurrent() {
+							return adaptiveInk.Accent
+						}
+						if metaMemo.Get().doneNum {
+							return adaptiveInk.Muted
+						}
+						return adaptiveInk.Faint
+					}),
+					style.FontWeight(func() style.Weight {
+						if isCurrent() {
+							return 700
+						}
+						return 500
+					}),
+					style.Width(trackNumberMobile), style.NoShrink(true), style.TextAlign(style.Center),
+				)
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(trackNamesHeight), style.Gap(3), style.Justify(style.Center)).Children(func() {
+					ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+						ui.Text(titleMemo.Get).Style(
+							style.FontSize(13.5), style.FontWeight(600),
+							style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1),
+							style.TextColor(func() style.Color {
+								if isCurrent() {
+									return adaptiveInk.Accent
+								}
+								if metaMemo.Get().restricted {
+									return adaptiveInk.Muted
+								}
+								return adaptiveInk.Fg
+							}),
+						)
+						if initial.ContentRating == "explicit" {
+							explicitBadge()
+						}
+					})
+					ui.Show(func() bool { return subTextMemo.Get() != "" }, func() {
+						metaTextFn(subTextMemo.Get, 11).Style(
+							style.TextColor(func() style.Color {
+								switch metaMemo.Get().subCol {
+								case 1:
+									return adaptiveInk.Warn
+								case 2:
+									return adaptiveInk.Bad
+								default:
+									return adaptiveInk.Muted
+								}
+							}),
+							style.SingleLine(true), style.Ellipsis("…"),
+						)
+					})
+					ui.Show(func() bool { return metaMemo.Get().running }, func() {
+						mobileStageBar(func() *domain.JobItem {
+							_, _, _, _, _, m, _, _, _, _ := rowState(false)
+							return m.item
+						}, accent)
+					})
+				})
 				if dur != "" {
 					mono(dur, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
 				}
-				ui.DynamicOn(func() uint8 { return metaMemo.Get().stateMode }, func(mode uint8) {
-					switch mode {
-					case stateModeWord:
-						ui.Box().Style(style.Width(20), style.Height(trackControl), style.Align(style.Center), style.Justify(style.Center)).
-							Tooltip(func() string { return metaMemo.Get().stateDisp.text }).
-							Children(func() {
-								ui.Icon(func() *ui.SVG { return metaMemo.Get().stateDisp.ic }).Style(
-									style.FontSize(13.5),
-									style.TextColor(func() style.Color { return metaMemo.Get().stateDisp.col }),
-								)
-							})
-					case stateModeStarting:
+			})
+			ui.DynamicOn(func() uint8 { return metaMemo.Get().stateMode }, func(mode uint8) {
+				switch mode {
+				case stateModeWord:
+					ui.Box().Style(style.Width(24), style.Height(38), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).
+						Tooltip(func() string { return metaMemo.Get().stateDisp.text }).
+						Children(func() {
+							ui.Icon(func() *ui.SVG { return metaMemo.Get().stateDisp.ic }).Style(
+								style.FontSize(14),
+								style.TextColor(func() style.Color { return metaMemo.Get().stateDisp.col }),
+							)
+						})
+				case stateModeStarting:
+					ui.Box().Style(style.Width(38), style.Height(38), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 						ui.Text("…").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(adaptiveInk.Muted))
-					case stateModeDownload:
-						a.trackDownload(store.TrackHit(ui.Untrack(curTrack)))
-					}
-				})
+					})
+				case stateModeDownload:
+					a.trackDownload(store.TrackHit(ui.Untrack(curTrack)))
+				}
 			})
 		})
 	})

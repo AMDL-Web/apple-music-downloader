@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -1029,6 +1030,17 @@ func (a *App) trackRowMobile(initial domain.JobItem, accent func() s.Color) {
 		}
 		return it
 	}
+	canPlay := func() bool {
+		it := subSelf()
+		return a.Player != nil && a.Player.Enabled() && ampapi.IsCatalogID(initial.AdamID) && !jobItemRightsRestricted(&it)
+	}
+	isCurrent := func() bool {
+		if a.Player == nil {
+			return false
+		}
+		cur := a.Player.Current()
+		return cur.ID == initial.AdamID && cur.Entry == itemID
+	}
 	ui.Column().Key(itemID).Style(
 		s.Width(s.Fill),
 		s.Padding(trackInset, 0, trackInset, 0),
@@ -1037,8 +1049,8 @@ func (a *App) trackRowMobile(initial domain.JobItem, accent func() s.Color) {
 	).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
-			s.Gap(10),
-			s.Padding(trackPadY, 4),
+			s.Gap(6),
+			s.Padding(2, 0),
 			s.Align(s.Center),
 			s.Radius(radiusControl),
 			s.Background(func() s.Color {
@@ -1052,72 +1064,108 @@ func (a *App) trackRowMobile(initial domain.JobItem, accent func() s.Color) {
 				return s.Transparent
 			}),
 		).Children(func() {
-			n := monoFn(func() string {
-				return fmt.Sprint(subSelf().Index)
-			}, 12).Style(s.TextColor(adaptiveInk.Faint), s.Width(trackNumberMobile), s.NoShrink(true), s.TextAlign(s.Center))
-			a.playerNumber(n, initial.AdamID, -1, itemID, func() bool {
-				it := subSelf()
-				return !jobItemRightsRestricted(&it)
-			})
-			ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MinHeight(trackNamesHeight), s.Gap(3), s.Justify(s.Center)).Children(func() {
-				ui.Text(func() string { return subSelf().Title }).Style(
-					s.FontSize(13.5), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"),
-					s.TextColor(func() s.Color {
-						it := subSelf()
-						if jobItemRightsRestricted(&it) {
-							return adaptiveInk.Muted
-						}
-						return adaptiveInk.Fg
-					}),
-				)
-				subText := func() string {
-					_ = a.sig.etaTick.Get()
-					it := subSelf()
-					return a.trackSubText(&it)
+			rowBtn := ui.ButtonBase().Key("play-item-"+itemID).Label(func() string { return subSelf().Title }).Style(
+				s.Grow(1), s.Shrink(1), s.MinWidth(0),
+				s.MinHeight(46), s.Padding(trackPadY-2, 4),
+				s.Gap(10), s.Align(s.Center), s.Justify(s.Start),
+				s.Radius(radiusControl),
+				s.Cursor(func() s.CursorShape {
+					if canPlay() {
+						return s.CursorPointer
+					}
+					return s.CursorDefault
+				}),
+				s.When(canPlay, s.Pressed(s.Background(adaptiveInk.TrackPressed))),
+			)
+			rowBtn.OnClick(func() {
+				if !canPlay() {
+					return
 				}
-				ui.Show(func() bool { return subText() != "" }, func() {
-					metaTextFn(subText, 11).Style(
-						s.TextColor(func() s.Color {
-							it := subSelf()
-							if itemWaitActive(&it) != nil {
-								return adaptiveInk.Warn
-							}
-							if it.Status == domain.ItemFailed {
-								return adaptiveInk.Bad
-							}
-							return adaptiveInk.Muted
-						}),
-						s.SingleLine(true), s.Ellipsis("…"),
-					)
-				})
-				ui.Show(func() bool {
-					it := subSelf()
-					return itemRunning(&it)
-				}, func() {
-					mobileStageBar(func() *domain.JobItem {
-						it := subSelf()
-						return &it
-					}, accent)
-				})
+				if isCurrent() {
+					a.Player.toggle()
+				} else {
+					a.playJob(itemID)
+				}
 			})
-			ui.Row().Style(s.NoShrink(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+			rowBtn.Children(func() {
+				monoFn(func() string {
+					return fmt.Sprint(subSelf().Index)
+				}, 12).Style(
+					s.TextColor(func() s.Color {
+						if isCurrent() {
+							return adaptiveInk.Accent
+						}
+						return adaptiveInk.Faint
+					}),
+					s.FontWeight(func() s.Weight {
+						if isCurrent() {
+							return 700
+						}
+						return 500
+					}),
+					s.Width(trackNumberMobile), s.NoShrink(true), s.TextAlign(s.Center),
+				)
+				ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MinHeight(trackNamesHeight), s.Gap(3), s.Justify(s.Center)).Children(func() {
+					ui.Text(func() string { return subSelf().Title }).Style(
+						s.FontSize(13.5), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"),
+						s.TextColor(func() s.Color {
+							if isCurrent() {
+								return adaptiveInk.Accent
+							}
+							it := subSelf()
+							if jobItemRightsRestricted(&it) {
+								return adaptiveInk.Muted
+							}
+							return adaptiveInk.Fg
+						}),
+					)
+					subText := func() string {
+						_ = a.sig.etaTick.Get()
+						it := subSelf()
+						return a.trackSubText(&it)
+					}
+					ui.Show(func() bool { return subText() != "" }, func() {
+						metaTextFn(subText, 11).Style(
+							s.TextColor(func() s.Color {
+								it := subSelf()
+								if itemWaitActive(&it) != nil {
+									return adaptiveInk.Warn
+								}
+								if it.Status == domain.ItemFailed {
+									return adaptiveInk.Bad
+								}
+								return adaptiveInk.Muted
+							}),
+							s.SingleLine(true), s.Ellipsis("…"),
+						)
+					})
+					ui.Show(func() bool {
+						it := subSelf()
+						return itemRunning(&it)
+					}, func() {
+						mobileStageBar(func() *domain.JobItem {
+							it := subSelf()
+							return &it
+						}, accent)
+					})
+				})
 				dur := func() string { return a.songLength(subSelf().DurationMS) }
 				ui.Show(func() bool { return dur() != "" }, func() {
 					monoFn(dur, 11.5).Style(s.TextColor(adaptiveInk.Muted), s.NoShrink(true))
 				})
-				disp := func() trackStateDisp {
-					it := subSelf()
-					return trackStateDisplay(&it)
-				}
-				ui.Box().Style(s.Width(20), s.Height(trackControl), s.Align(s.Center), s.Justify(s.Center)).
-					Tooltip(func() string { return disp().text }).
-					Children(func() {
-						ui.Icon(func() *ui.SVG { return disp().ic }).Style(
-							s.FontSize(13.5),
-							s.TextColor(func() s.Color { return disp().col }),
-						)
-					})
 			})
+			disp := func() trackStateDisp {
+				it := subSelf()
+				return trackStateDisplay(&it)
+			}
+			ui.Box().Style(s.Width(24), s.Height(38), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).
+				Tooltip(func() string { return disp().text }).
+				Children(func() {
+					ui.Icon(func() *ui.SVG { return disp().ic }).Style(
+						s.FontSize(14),
+						s.TextColor(func() s.Color { return disp().col }),
+					)
+				})
 		})
 	})
 }

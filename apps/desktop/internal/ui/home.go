@@ -29,7 +29,7 @@ const (
 	mobileFieldPad    = 6
 	mobileFieldRadius = mobileFieldHeight / 2
 	mobileFieldTextY  = 7
-	mobileLinksMaxH   = 120
+	mobileLinksMaxH   = 136
 	// homeMaxWidth bounds the results; the field is narrower.
 	homeMaxWidth = 960
 	// homeTop is the room between the title bar and the docked field.
@@ -338,15 +338,18 @@ func (a *App) homeField(width func() float32) {
 		}
 		return padField
 	}
+	isMultiLinks := func() bool {
+		_ = a.sig.revOmni.Get()
+		return a.isPhone() && len(o.Links) > 0 && strings.Contains(a.sig.fieldTxt.Get(), "\n")
+	}
 	fieldTextY := func() float32 {
+		if isMultiLinks() {
+			return 10
+		}
 		if a.isPhone() {
 			return mobileFieldTextY
 		}
 		return 10
-	}
-	isMultiLinks := func() bool {
-		_ = a.sig.revOmni.Get()
-		return a.isPhone() && len(o.Links) > 0 && strings.Contains(a.sig.fieldTxt.Get(), "\n")
 	}
 	tallest := func() float32 {
 		if isMultiLinks() {
@@ -386,6 +389,12 @@ func (a *App) homeField(width func() float32) {
 	shade, deep := adaptiveInk.HomeShadowRest, adaptiveInk.HomeShadowLift
 	boxRadius := func() float32 {
 		if a.isPhone() {
+			// Drop back from full-pill 25 DIP corners to card radius when
+			// multi-line URLs expand the box so bottom lines never clip into
+			// the large rounded corners.
+			if isMultiLinks() {
+				return radiusCard
+			}
 			return mobileFieldRadius
 		}
 		return radiusCard
@@ -592,12 +601,12 @@ func (a *App) homeField(width func() float32) {
 			ui.Show(hasText, func() {
 				// Level with the icon well, where one line centers it.
 				ui.ButtonBase().Key("clear").Style(
-					style.Width(32), style.Height(32), style.NoShrink(true),
+					style.NoShrink(true),
 					style.Dynamic(func() style.Attr {
 						if a.isPhone() {
-							return style.Margin(2, 2, 0, 0)
+							return style.Of(style.Width(36), style.Height(36), style.Margin(0))
 						}
-						return style.Margin(8, 8, 0, 0)
+						return style.Of(style.Width(32), style.Height(32), style.Margin(8, 8, 0, 0))
 					}),
 					style.Radius(radiusFull),
 					style.Align(style.Center), style.Justify(style.Center),

@@ -71,7 +71,7 @@ func (a *App) appleDownloadAllButton() {
 			var btn ui.Element
 			if st.phone {
 				btn = button(buttonPlain, "", icDown).Label(st.label).Tooltip(st.label).
-					Style(style.Width(32), style.Height(32), style.Padding(0))
+					Style(style.Width(38), style.Height(38), style.Padding(0))
 			} else {
 				btn = button(buttonPlain, st.label, icDown)
 			}

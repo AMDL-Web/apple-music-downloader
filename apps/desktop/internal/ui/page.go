@@ -490,10 +490,13 @@ func (a *App) albumScreenMobile(c *ui.Context, layoutFn func() heroLayout, hcLiv
 						}
 					}).Label(locales.AlbumArtworkLabel())
 				}
+				actionsFn := func() {
+					a.pageHeroActionsMobile(hcLive)
+				}
 				bandFn := func() {
 					a.pageBandMobile(layoutFn, hcLive)
 				}
-				a.collectionHeroMobile(hcLive, specFn, coverFn, bandFn)
+				a.collectionHeroMobile(hcLive, specFn, coverFn, actionsFn, bandFn)
 			})
 
 			hasJob := func() bool {
@@ -1697,11 +1700,220 @@ func (a *App) titleActionsBar(liveFn func() bool) {
 	})
 }
 
-// pageActionsMobile keeps only the primary Play / Download / Pause / Retry
-// control(s) directly in the 48 DIP phone top bar and tucks secondary actions
-// (Copy link, Reveal, Download again, Delete/Remove, Manage devices) into an
-// overflow popover menu so nothing overflows at 360–390 DIP.
-func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColors], live bool) {
+// pageHeroActionsMobile renders thumb-reachable Apple Music-style primary Play
+// and Download/Job CTA buttons inside the phone Album Hero right below the
+// title and tags so the most common actions stay comfortably in the middle
+// thumb zone instead of the unreachable top-right corner.
+func (a *App) pageHeroActionsMobile(hcLive *heroColorsLive) {
+	s := a.Store
+	type heroActKey struct {
+		pageID    string
+		hitURL    string
+		hitName   string
+		jobID     string
+		jobStatus domain.JobStatus
+		mark      store.MarkState
+		wait      bool
+		playable  bool
+	}
+	ui.DynamicOn(func() heroActKey {
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revAlbum.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		p, j := &s.Search.Album, s.Detail()
+		if p.ID == "" && j == nil {
+			return heroActKey{}
+		}
+		h := p.Hit
+		if j == nil {
+			h = a.albumPageHit(p)
+		}
+		since, starting := s.Search.Starting[store.HitKey(h)]
+		wait := p.ID != "" && a.waited(starting, since)
+		playable := false
+		if a.Player != nil && a.Player.Enabled() {
+			idx, item := a.firstPlayable()
+			playable = idx >= 0 || item != ""
+		}
+		k := heroActKey{
+			pageID:   p.ID,
+			hitURL:   h.URL,
+			hitName:  h.Name,
+			wait:     wait,
+			playable: playable,
+		}
+		if j != nil {
+			k.jobID = j.ID
+			k.jobStatus = j.Status
+		} else {
+			k.mark, _ = s.HitMark(h)
+		}
+		return k
+	}, func(ak heroActKey) {
+		p, j := &s.Search.Album, s.Detail()
+		if p.ID == "" && j == nil {
+			return
+		}
+		h := p.Hit
+		if j == nil {
+			h = a.albumPageHit(p)
+		}
+		curHit := func() client.SearchHit {
+			p, j := &s.Search.Album, s.Detail()
+			if j == nil {
+				return a.albumPageHit(p)
+			}
+			ch := p.Hit
+			if p.Status == store.SearchReady && len(ch.AudioTraits) == 0 && len(p.Album.AudioTraits) > 0 {
+				ch.AudioTraits = p.Album.AudioTraits
+			}
+			return ch
+		}
+		downloadLive := func(forceAgain bool) func() {
+			return func() {
+				ch := curHit()
+				if _, busy := s.Search.Starting[store.HitKey(ch)]; busy {
+					return
+				}
+				if forceAgain {
+					a.downloadAgain(ch)
+				} else {
+					a.download(ch)
+				}
+			}
+		}
+
+		// Determine primary right-hand CTA (if any).
+		var primaryKind string
+		if j == nil && h.URL != "" {
+			switch ak.mark {
+			case store.MarkNone:
+				primaryKind = "download"
+			case store.MarkPartial:
+				primaryKind = "download-rest"
+			case store.MarkPaused:
+				primaryKind = "resume"
+			case store.MarkActive:
+				primaryKind = "in-queue"
+			default:
+				if ak.wait {
+					primaryKind = "starting"
+				}
+			}
+		} else if j != nil {
+			switch j.Status {
+			case domain.JobQueued, domain.JobRunning:
+				primaryKind = "cancel"
+			case domain.JobFailed, domain.JobCancelled:
+				primaryKind = "retry"
+			}
+		}
+		if !ak.playable && primaryKind == "" {
+			return
+		}
+
+		heroCTA := func(key, text, accLabel string, ic *ui.SVG, primary bool, onClick func()) {
+			bg := func() style.Color {
+				if primary {
+					return hcLive.title.Get()
+				}
+				return hcLive.title.Get().Alpha(0.14)
+			}
+			fg := func() style.Color {
+				if primary {
+					return hcLive.ink.Get()
+				}
+				return hcLive.title.Get()
+			}
+			b := ui.ButtonBase().Key(key).Label(accLabel).Style(
+				style.Grow(1), style.Basis(0), style.MinWidth(0),
+				style.Height(42), style.Padding(0, 14), style.Gap(7),
+				style.Radius(radiusControl),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.Background(bg),
+				style.Cursor(style.CursorPointer),
+				style.Hover(style.Opacity(0.92)),
+				style.Pressed(style.Opacity(0.76)),
+			)
+			if !primary {
+				b.Style(style.BorderWidth(1), style.BorderColor(func() style.Color {
+					return hcLive.title.Get().Alpha(0.18)
+				}))
+			}
+			b.OnClick(onClick)
+			b.Children(func() {
+				if ic != nil {
+					ui.Icon(ic).Style(style.FontSize(14), style.TextColor(fg), style.NoShrink(true))
+				}
+				ui.Text(text).Style(
+					style.FontSize(13.5), style.FontWeight(650),
+					style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"),
+				)
+			})
+		}
+
+		ui.Row().Key("hero-actions-mobile").Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+			if ak.playable {
+				heroCTA("play-all-mobile", locales.PlayerPlay(), locales.PlayerPlayAll(), icPlayerPlay, primaryKind == "", func() {
+					if a.Player == nil || !a.Player.Enabled() {
+						return
+					}
+					if index, item := a.firstPlayable(); index >= 0 {
+						a.Player.playAll(a.albumQueue(index))
+					} else if item != "" {
+						a.Player.playAll(a.jobQueue(item))
+					}
+				})
+			}
+			switch primaryKind {
+			case "download":
+				heroCTA("download-mobile", locales.ActionDownload(), locales.TileDownloadItem(h.Name), icDown, true, downloadLive(false))
+			case "download-rest":
+				heroCTA("download-rest-mobile", locales.AlbumDownloadRest(), locales.AlbumDownloadRestLabel(h.Name), icDown, true, downloadLive(false))
+			case "resume":
+				heroCTA("resume-mobile", locales.ActionResume(), locales.AlbumResumeLabel(h.Name), icDown, true, func() {
+					a.download(curHit())
+				})
+			case "cancel":
+				heroCTA("cancel-mobile", cancelWord(j), cancelWord(j), icCross, false, func() {
+					if cur := s.Detail(); cur != nil {
+						s.Cancel(cur.ID)
+						a.Sync()
+					}
+				})
+			case "retry":
+				heroCTA("retry-mobile", retryWord(j), retryWord(j), icSync, true, func() {
+					if cur := s.Detail(); cur != nil {
+						s.Retry(cur.ID)
+						a.Sync()
+					}
+				})
+			case "in-queue":
+				ui.Row().Style(
+					style.Grow(1), style.Basis(0), style.Height(42), style.Radius(radiusControl),
+					style.Background(adaptiveInk.AccentSoft), style.Gap(6),
+					style.Align(style.Center), style.Justify(style.Center),
+				).Children(func() {
+					ui.Icon(icDown).Style(style.FontSize(13), style.TextColor(adaptiveInk.Accent))
+					ui.Text(locales.TileInQueue()).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(adaptiveInk.Accent), style.SingleLine(true))
+				})
+			case "starting":
+				ui.Row().Style(
+					style.Grow(1), style.Basis(0), style.Height(42), style.Radius(radiusControl),
+					style.Background(adaptiveInk.Track), style.Align(style.Center), style.Justify(style.Center),
+				).Children(func() {
+					ui.Text(locales.LinkStarting()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+				})
+			}
+		})
+	})
+}
+
+// pageActionsMobile keeps the phone top bar serene by placing only the
+// secondary overflow menu in the top-right corner; primary Play / Download /
+// Pause / Retry actions live in the thumb-reachable hero CTA row below.
+func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, _ *ui.Memo[heroColors], live bool) {
 	c := ui.Current()
 	s := a.Store
 	h := p.Hit
@@ -1719,8 +1931,6 @@ func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, hc *ui.Memo[he
 		}
 		return ch
 	}
-	since, starting := s.Search.Starting[store.HitKey(h)]
-	wait := p.ID != "" && a.waited(starting, since)
 	downloadLive := func(forceAgain bool) func() {
 		return func() {
 			if !live {
@@ -1738,79 +1948,7 @@ func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, hc *ui.Memo[he
 		}
 	}
 
-	// Compact icon-only Play All button when playable.
-	if a.Player != nil {
-		ui.Show(func() bool {
-			if !a.Player.Enabled() {
-				return false
-			}
-			_ = a.sig.revAlbum.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			index, id := a.firstPlayable()
-			return index >= 0 || id != ""
-		}, func() {
-			button(buttonOnArt, "", icPlayerPlay).Key("play-all-mobile").Label(locales.PlayerPlayAll()).
-				Style(style.Width(30), style.Height(30), style.Padding(0)).OnClick(func() {
-				if !live || !a.Player.Enabled() {
-					return
-				}
-				if index, item := a.firstPlayable(); index >= 0 {
-					a.Player.playAll(a.albumQueue(index))
-				} else if item != "" {
-					a.Player.playAll(a.jobQueue(item))
-				}
-			})
-		})
-	}
-
-	// Primary action button(s).
-	if j == nil && h.URL != "" {
-		switch mark, _ := s.HitMark(h); {
-		case mark == store.MarkPartial:
-			artButtonFn(locales.ActionDownload(), func() style.Color { return hc.Get().title }, func() style.Color { return hc.Get().ink }).
-				Label(locales.AlbumDownloadRestLabel(h.Name)).OnClick(downloadLive(false))
-		case mark == store.MarkActive:
-			pill(pillRun, icDown, locales.TileInQueue())
-		case mark == store.MarkPaused:
-			button(buttonOnArt, locales.ActionResume(), nil).Label(locales.AlbumResumeLabel(h.Name)).OnClick(func() {
-				if !live {
-					return
-				}
-				a.download(curHit())
-			})
-		case wait:
-			pill(pillWait, nil, locales.LinkStarting())
-		case mark == store.MarkNone:
-			artButtonFn(locales.ActionDownload(), func() style.Color { return hc.Get().title }, func() style.Color { return hc.Get().ink }).
-				Label(locales.TileDownloadItem(h.Name)).OnClick(downloadLive(false))
-		}
-	} else if j != nil {
-		switch j.Status {
-		case domain.JobQueued, domain.JobRunning:
-			button(buttonOnArt, cancelWord(j), nil).OnClick(func() {
-				if !live {
-					return
-				}
-				if cur := s.Detail(); cur != nil {
-					s.Cancel(cur.ID)
-					a.Sync()
-				}
-			})
-		case domain.JobFailed, domain.JobCancelled:
-			button(buttonOnArt, retryWord(j), nil).OnClick(func() {
-				if !live {
-					return
-				}
-				if cur := s.Detail(); cur != nil {
-					s.Retry(cur.ID)
-					a.Sync()
-				}
-			})
-		}
-	}
-
-	// Secondary actions tucked into an overflow popover menu.
+	// Secondary actions tucked into a comfortable 38×38 overflow popover menu.
 	link := a.pageURL(p, j)
 	canAgain := (j == nil && h.URL != "" && func() bool { mark, _ := s.HitMark(h); return mark == store.MarkDone }()) ||
 		(j != nil && j.Status == domain.JobCompleted && p.ID != "")
@@ -1825,7 +1963,7 @@ func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, hc *ui.Memo[he
 
 	if link != "" || canAgain || hasReveal || issue != store.AccountIssueNone || hasRetryZip || hasDelete {
 		more := button(buttonOnArt, "", icMore).Key("page-actions-more").Label(locales.ActionMoreActions()).
-			Style(style.Width(30), style.Height(30), style.Padding(0))
+			Style(style.Width(38), style.Height(38), style.Padding(0), style.Radius(radiusFull))
 		more.PopoverMenuButton(func(m *ui.Menu) {
 			if !live {
 				return

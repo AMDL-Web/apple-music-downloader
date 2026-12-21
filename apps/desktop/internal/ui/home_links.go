@@ -188,86 +188,86 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 		style.Radius(radiusTile), style.Align(style.Center),
 		style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
-		ui.DynamicOn(coverKeyMemo.Get, func(ck linkCoverKey) {
+		renderBody := func(ck linkCoverKey) {
 			if ck.ready {
-				drawCover := func() {
-					widgets.ShowCover(func() widgets.Cover {
-						cv := coverArtMemo.Get()
-						pal := ParsePalette(cv.bg, cv.t1, cv.t2, cv.t3, cv.t4)
-						sz := coverSize()
-						return widgets.Cover{
-							ArtTemplate: cv.artURL,
-							ArtPx:       int(sz * 2),
-							HoldArt:     a.holdArt,
-							ArtKey:      artKey,
-							Placeholder: pal.Bg,
-							Size:        sz,
-							Radius:      radiusControl,
-							Color:       1,
-							Border:      lightCoverBorder(),
-						}
-					})
-				}
-				if ck.openable {
-					lbl := func() string {
-						return locales.LinkOpen(textMemo.Get()[0])
-					}
-					btn := ui.ButtonBase().Key("open-cover").Style(
-						style.Dynamic(func() style.Attr {
-							sz := coverSize()
-							return style.Of(style.Width(sz), style.Height(sz))
-						}),
-						style.NoShrink(true),
-						style.Radius(radiusControl), style.Cursor(style.CursorPointer),
-					).Label(lbl).Tooltip(lbl).OnClick(func() {
-						if l := findLive(); l != nil {
-							if open := a.linkOpenAction(l); open != nil {
-								open()
-							}
-						}
-					})
-					btn.Children(drawCover)
-				} else {
-					drawCover()
-				}
-				return
-			}
-			ic := icLink
-			if strings.Contains(url, "/music-video/") {
-				ic = icVideo
-			}
-			ui.Box().Style(
-				style.Dynamic(func() style.Attr {
+				widgets.ShowCover(func() widgets.Cover {
+					cv := coverArtMemo.Get()
+					pal := ParsePalette(cv.bg, cv.t1, cv.t2, cv.t3, cv.t4)
 					sz := coverSize()
-					return style.Of(style.Width(sz), style.Height(sz))
-				}),
-				style.NoShrink(true),
-				style.Radius(radiusControl), style.Background(adaptiveInk.Raise2),
-				style.Align(style.Center), style.Justify(style.Center),
-			).Children(func() {
-				ui.Icon(ic).Style(style.FontSize(20), style.TextColor(adaptiveInk.Faint))
-			})
-		})
-
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					return widgets.Cover{
+						ArtTemplate: cv.artURL,
+						ArtPx:       int(sz * 2),
+						HoldArt:     a.holdArt,
+						ArtKey:      artKey,
+						Placeholder: pal.Bg,
+						Size:        sz,
+						Radius:      radiusControl,
+						Color:       1,
+						Border:      lightCoverBorder(),
+					}
+				})
+			} else {
+				ic := icLink
+				if strings.Contains(url, "/music-video/") {
+					ic = icVideo
+				}
+				ui.Box().Style(
+					style.Dynamic(func() style.Attr {
+						sz := coverSize()
+						return style.Of(style.Width(sz), style.Height(sz))
+					}),
+					style.NoShrink(true),
+					style.Radius(radiusControl), style.Background(adaptiveInk.Raise2),
+					style.Align(style.Center), style.Justify(style.Center),
+				).Children(func() {
+					ui.Icon(ic).Style(style.FontSize(20), style.TextColor(adaptiveInk.Faint))
+				})
+			}
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Text(func() string {
+						return textMemo.Get()[0]
+					}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+					ui.Show(explicitMemo.Get, func() {
+						explicitBadge()
+					})
+				})
 				ui.Text(func() string {
-					return textMemo.Get()[0]
-				}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-				ui.Show(explicitMemo.Get, func() {
-					explicitBadge()
+					return textMemo.Get()[1]
+				}).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Faint), style.Ellipsis("…"), style.SingleLine(true))
+				ui.Show(func() bool { return refusedMemo.Get() != "" }, func() {
+					ui.Text(refusedMemo.Get).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.Ellipsis("…"), style.SingleLine(true))
+				})
+				// On phone place the status pill beneath the facts line so long
+				// localized statuses never crush the title down to zero width.
+				ui.Show(a.isPhone, func() {
+					ui.Row().Style(style.Padding(2, 0, 0, 0), style.MaxWidth(style.Percent(100))).Children(renderPill)
 				})
 			})
-			ui.Text(func() string {
-				return textMemo.Get()[1]
-			}).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Faint), style.Ellipsis("…"), style.SingleLine(true))
-			ui.Show(func() bool { return refusedMemo.Get() != "" }, func() {
-				ui.Text(refusedMemo.Get).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.Ellipsis("…"), style.SingleLine(true))
-			})
-			// On phone place the status pill beneath the facts line so long
-			// localized statuses never crush the title down to zero width.
-			ui.Show(a.isPhone, func() {
-				ui.Row().Style(style.Padding(2, 0, 0, 0), style.MaxWidth(style.Percent(100))).Children(renderPill)
+		}
+
+		ui.DynamicOn(coverKeyMemo.Get, func(ck linkCoverKey) {
+			if ck.ready && ck.openable {
+				lbl := func() string {
+					return locales.LinkOpen(textMemo.Get()[0])
+				}
+				btn := ui.ButtonBase().Key("open-cover").Style(
+					style.Grow(1), style.Shrink(1), style.MinWidth(0),
+					style.Gap(10), style.Align(style.Center), style.Justify(style.Start),
+					style.Radius(radiusControl), style.Cursor(style.CursorPointer),
+					style.Pressed(style.Opacity(0.75)),
+				).Label(lbl).Tooltip(lbl).OnClick(func() {
+					if l := findLive(); l != nil {
+						if open := a.linkOpenAction(l); open != nil {
+							open()
+						}
+					}
+				})
+				btn.Children(func() { renderBody(ck) })
+				return
+			}
+			ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(10), style.Align(style.Center)).Children(func() {
+				renderBody(ck)
 			})
 		})
 
@@ -277,7 +277,7 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 			style.Dynamic(func() style.Attr {
 				sz := float32(28)
 				if a.isPhone() {
-					sz = 36
+					sz = 40
 				}
 				return style.Of(style.Width(sz), style.Height(sz))
 			}),

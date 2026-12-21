@@ -965,6 +965,7 @@ func (a *App) playerNumber(number ui.Element, id string, index int, item string,
 	}
 	canPlay := func() bool { return p.Enabled() && (playable == nil || playable()) }
 	number.Style(s.When(canPlay, s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0))),
+		s.When(func() bool { return canPlay() && a.isTouch() }, s.Opacity(0)),
 		s.When(func() bool { return canPlay() && p.Current().ID == id && p.Current().Entry == entry }, s.Opacity(0)))
 	ui.Show(canPlay, func() { a.playerEntry(id, entry, nil, play) })
 }

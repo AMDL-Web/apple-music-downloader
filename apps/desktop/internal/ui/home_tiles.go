@@ -1086,7 +1086,12 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 		}
 
 		act := ui.ButtonBase().Key("action").Style(
-			mygostyle.Width(32), mygostyle.Height(32),
+			mygostyle.Dynamic(func() mygostyle.Attr {
+				if a.isPhone() {
+					return mygostyle.Of(mygostyle.Width(38), mygostyle.Height(38))
+				}
+				return mygostyle.Of(mygostyle.Width(32), mygostyle.Height(32))
+			}),
 			mygostyle.Radius(radiusFull), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
 			mygostyle.NoShrink(true), mygostyle.Cursor(mygostyle.CursorPointer),
 			mygostyle.Background(func() mygostyle.Color {

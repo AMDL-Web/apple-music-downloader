@@ -70,7 +70,7 @@ func (a *App) appleSyncBar(compact func() bool) {
 		var btn ui.Element
 		if st.phone {
 			btn = buttonOff(buttonPlain, "", icSync, st.syncing).Label(locales.LibrarySyncNowLabel()).Tooltip(text).
-				Style(style.Width(32), style.Height(32), style.Padding(0))
+				Style(style.Width(38), style.Height(38), style.Padding(0))
 		} else {
 			btn = buttonRooms(buttonPlain, text, icSync, st.syncing, locales.LibrarySyncNow(), locales.LibrarySyncing()).Label(locales.LibrarySyncNowLabel())
 		}
@@ -1721,13 +1721,7 @@ func appleSongSubtitle(cur domain.AppleLibraryItem) string {
 func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 	it := ui.Untrack(curItem)
 	subFn := func() string { return appleSongSubtitle(curItem()) }
-	ui.Row().Key(it.ID).Group().Style(
-		style.Dynamic(func() style.Attr {
-			return style.Padding(8, a.libraryGutterX())
-		}),
-		style.Gap(12), style.Align(style.Center),
-		style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0),
-	).Children(func() {
+	renderArtwork := func(showOverlay bool) {
 		ui.Box().Style(style.Width(40), style.Height(40), style.NoShrink(true)).Children(func() {
 			widgets.Cover{
 				HoldArt:     a.holdArt,
@@ -1745,12 +1739,72 @@ func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 					ui.Icon(icNote).Style(style.FontSize(14), style.TextColor(adaptiveInk.Faint))
 				})
 			})
-			a.appleSongPlay(curItem)
+			if showOverlay {
+				a.appleSongPlay(curItem)
+			}
 		})
+	}
+	renderMeta := func() {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string { return curItem().Name }).Style(appleSongTitle)
 			ui.Show(func() bool { return subFn() != "" }, func() {
 				ui.Text(subFn).Style(appleTileSubtitle, style.TextColor(adaptiveInk.Muted))
+			})
+		})
+	}
+	ui.Row().Key(it.ID).Group().Style(
+		style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Padding(4, a.libraryGutterX())
+			}
+			return style.Padding(8, a.libraryGutterX())
+		}),
+		style.Gap(10), style.Align(style.Center),
+		style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0),
+	).Children(func() {
+		ui.DynamicOn(a.isPhone, func(phone bool) {
+			if phone {
+				// On phone, tapping anywhere on the cover + title area plays
+				// the song directly instead of stamping a permanent dark play
+				// overlay across the small 40x40 artwork.
+				songHit := func() client.SearchHit {
+					cur := curItem()
+					return client.SearchHit{
+						Type: "song", ID: cur.CatalogID, Name: cur.Name, URL: cur.URL, Resource: cur.Resource,
+						ArtistName: cur.ArtistName, AlbumName: cur.AlbumName, ArtworkURL: cur.ArtworkURL, DurationMS: cur.DurationMS,
+					}
+				}
+				playable := func() bool {
+					return a.Player != nil && a.canPlaySong(songHit())
+				}
+				btn := ui.ButtonBase().Key("apple-song-play-"+it.ID).Label(func() string { return curItem().Name }).Style(
+					style.Grow(1), style.Shrink(1), style.MinWidth(0),
+					style.MinHeight(48), style.Padding(4, 4), style.Gap(12),
+					style.Align(style.Center), style.Justify(style.Start),
+					style.Radius(radiusControl),
+					style.Cursor(func() style.CursorShape {
+						if playable() {
+							return style.CursorPointer
+						}
+						return style.CursorDefault
+					}),
+					style.When(playable, style.Pressed(style.Background(adaptiveInk.TrackPressed))),
+				)
+				btn.OnClick(func() {
+					h := songHit()
+					if a.Player != nil && a.canPlaySong(h) {
+						a.playSong(h, a.appleLibraryAccount())
+					}
+				})
+				btn.Children(func() {
+					renderArtwork(false)
+					renderMeta()
+				})
+				return
+			}
+			ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(12), style.Align(style.Center)).Children(func() {
+				renderArtwork(true)
+				renderMeta()
 			})
 		})
 		type appleAddKey struct {
@@ -1818,10 +1872,13 @@ func (a *App) appleAdd(it domain.AppleLibraryItem) {
 		case st == domain.SubmitAlreadyDownloaded:
 			pill(pillOK, icCheck, locales.LibraryInLibraryBadge())
 		default:
-			button(buttonPlain, locales.ActionAdd(), icPlus).Label(locales.TileAddItem(it.Name)).OnClick(func() {
+			btn := button(buttonPlain, locales.ActionAdd(), icPlus).Label(locales.TileAddItem(it.Name)).OnClick(func() {
 				s.AddApple(it.URL, it.Name)
 				a.Sync()
 			})
+			if a.isPhone() {
+				btn.Style(style.Height(36))
+			}
 		}
 	})
 }

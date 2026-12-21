@@ -384,7 +384,7 @@ const mobileHeroCover = 192
 
 // collectionHeroMobile renders the Apple Music-style centered album header
 // used on narrow phone screens (< 640 DIP).
-func (a *App) collectionHeroMobile(hcLive *heroColorsLive, spec func() heroSpec, cover func(size float32) ui.Element, band func()) {
+func (a *App) collectionHeroMobile(hcLive *heroColorsLive, spec func() heroSpec, cover func(size float32) ui.Element, actions func(), band func()) {
 	labelCol := func() style.Color { return hcLive.label.Get() }
 	titleCol := func() style.Color { return hcLive.title.Get() }
 	metaCol := func() style.Color { return hcLive.meta.Get() }
@@ -491,6 +491,9 @@ func (a *App) collectionHeroMobile(hcLive *heroColorsLive, spec func() heroSpec,
 				})
 			})
 		})
+		if actions != nil {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(2, 0, 0, 0)).Children(actions)
+		}
 		if band != nil {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(4, 0, 0, 0)).Children(band)
 		}
