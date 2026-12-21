@@ -91,6 +91,7 @@ func (a *App) initPlayer() {
 	p := appui.NewPlayback()
 	p.HideCache = runtime.GOOS == "js"
 	p.HideOutputDevice = !playerOutputSelectable()
+	p.NotchAvailable = runtime.GOOS == "darwin"
 	p.Configure = a.configurePlayer
 	p.Inspect = a.inspectPlayer
 	p.Play = a.play
@@ -177,6 +178,17 @@ func (a *App) disconnectPlayer() <-chan struct{} {
 func (a *App) stopPlayback() {
 	a.retirePlayback()
 	a.view.Player.Clear()
+	a.syncNotchPlayback()
+}
+
+func (a *App) syncNotchPlayback() {
+	if a.notch != nil {
+		a.notch.syncPlayback()
+	}
+}
+
+func (a *App) notchNeedsSpectrum() bool {
+	return a.notch != nil && a.notch.needsSpectrum()
 }
 
 // The selected collection has artwork but no songs yet. Retire the old
@@ -426,6 +438,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	}
 	p.SwitchingStream.Set("")
 	p.Begin(queue, start)
+	a.syncNotchPlayback()
 	a.syncPlayerSnapshot(true)
 	if err := unlockPlayer(); err != nil {
 		a.failPlayback(err)
@@ -449,6 +462,8 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 		"shuffle", start.Shuffle, "repeat", start.Repeat, "match_rate", start.MatchRate, "sound_check", start.SoundCheck,
 		"quality", start.Stream.Level, "policy", start.Stream.Policy, "atmos", start.Stream.Atmos, "crossfade", start.CrossfadeSeconds)
 	language := locales.Current()
+	enableSpectrum := a.notch != nil
+	initialSpectrum := a.notchNeedsSpectrum()
 	if a.player.off == nil && a.headless == nil && a.preview == nil {
 		a.player.off = mygo.NowPlaying.OnCommand(a.mediaCommand)
 	}
@@ -476,6 +491,8 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 		controls := listening.Controls{
 			Commands: s.commands, Volume: s.volume, Preferences: s.preferences, LyricLanguage: language,
 			BypassResolverCache: s.clearResolver.Load,
+			EnableSpectrum:      enableSpectrum,
+			SpectrumActive:      initialSpectrum,
 			NoPrefetch:          os.Getenv("BROWSER_LOW_PRESSURE") == "1",
 		}
 		err := lib.Play(ctx, start, controls, func(st listening.Status) {
@@ -496,6 +513,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 					p.SwitchingStream.Set("")
 				}
 				p.Update(st)
+				a.syncNotchPlayback()
 				if a.player.off != nil && st.SelectionID == before.SelectionID {
 					a.updateMedia(before, st)
 				}
@@ -539,6 +557,7 @@ func (a *App) failPlayback(err error) {
 	st.SeekTarget = nil
 	st.Playing, st.Loading, st.Switching, st.Failure = false, false, false, "session"
 	p.Update(st)
+	a.syncNotchPlayback()
 	if a.player.off != nil {
 		a.cancelMediaArtwork()
 		mygo.NowPlaying.Clear()

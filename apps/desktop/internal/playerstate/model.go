@@ -4,8 +4,12 @@ package playerstate
 import (
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/player"
 	"github.com/SyngUp/amcore-hiro-go/player/spatial"
 )
+
+// SpectrumBands is the number of audio frequency bands reported by the player engine.
+const SpectrumBands = player.Bands
 
 // Origin identifies the Apple Music container a queue or track is played from.
 type Origin struct {
@@ -108,10 +112,19 @@ type SpatialControl struct {
 	RecenterHead       func()
 }
 
+// SpectrumControl binds the live audio engine's lazy FFT spectrum capture to
+// lightweight visualizers such as the macOS notch player. Calling SetActive(false)
+// disables audio chunk capture so hidden visualizers pay zero CPU/memory cost.
+type SpectrumControl struct {
+	Levels    func() ([SpectrumBands]float32, bool)
+	SetActive func(bool)
+}
+
 type Status struct {
 	Activity          *Activity // sent alone, in playback order
 	SeekTarget        *SeekTarget
 	Spatial           *SpatialControl
+	Spectrum          *SpectrumControl
 	SelectionID       uint64
 	ID                string
 	Index             int

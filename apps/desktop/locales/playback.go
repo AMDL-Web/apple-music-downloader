@@ -345,3 +345,57 @@ func PlayerCacheHelp() string {
 func PlayerCacheError() string {
 	return pickLang("Couldn’t access the cache. Try again.", "无法读写缓存，请重试。", "無法存取快取，請再試一次。", "キャッシュにアクセスできません。もう一度お試しください。")
 }
+func PlayerNotchTitle() string {
+	return pickLang("Notch Player", "刘海播放器", "劉海播放器", "ノッチプレーヤー")
+}
+func PlayerNotchShow() string {
+	return pickLang("Show Notch Player", "显示刘海播放器", "顯示劉海播放器", "ノッチプレーヤーを表示")
+}
+func PlayerNotchShowHelp() string {
+	return pickLang("Hover the top notch to control playback.", "悬停屏幕顶部刘海即可展开控制播放。", "懸停螢幕頂部劉海即可展開控制播放。", "画面上部のノッチにカーソルを合わせて再生を操作します。")
+}
+func PlayerNotchActivity() string {
+	return pickLang("Live activity while playing", "播放时显示实时活动", "播放時顯示即時活動", "再生中にライブアクティビティを表示")
+}
+func PlayerNotchActivityHelp() string {
+	return pickLang("Show artwork and levels beside the notch; may cover menu bar icons.", "在刘海两侧显示封面与实时波形，可能遮挡菜单栏图标。", "在劉海兩側顯示封面與即時波形，可能遮擋選單列圖示。", "ノッチ横にアートワークと波形を表示（メニューバーと重なる場合があります）。")
+}
+func PlayerNotchVirtual() string {
+	return pickLang("Keep visible without a notch", "无刘海屏幕常驻显示", "無劉海螢幕常駐顯示", "ノッチのない画面でも常時表示")
+}
+func PlayerNotchVirtualHelp() string {
+	return pickLang("When off, rest the pointer at the top center to open it.", "关闭后，将指针停在屏幕顶部中央即可展开，不遮挡菜单栏。", "關閉後，將游標停在螢幕頂部中央即可展開，不遮擋選單列。", "オフ時は画面上部中央にカーソルを置くと展開します。")
+}
+func PlayerNotchMiniTitle() string {
+	return pickLang("AMDL Mini Player", "AMDL 迷你播放器", "AMDL 迷你播放器", "AMDL ミニプレーヤー")
+}
+func PlayerNotchGreetTitle() string {
+	return pickLang("Control playback from the notch", "在刘海处即可控制播放", "在劉海處即可控制播放", "ノッチから再生を操作")
+}
+func PlayerNotchGreetHint() string {
+	return pickLang("Rest the pointer here to pause or skip", "将指针停在这里即可暂停或切歌", "將游標停在這裡即可暫停或切歌", "カーソルを置くと操作可能")
+}
+func PlayerNotchGreetTopTitle() string {
+	return pickLang("Control playback from the top edge", "在屏幕顶部即可控制播放", "在螢幕頂部即可控制播放", "画面上部から再生を操作")
+}
+func PlayerNotchGreetTopHint() string {
+	return pickLang("Rest at top center to pause or skip", "停在顶部中央即可暂停或切歌", "停在頂部中央即可暫停或切歌", "上部中央に置くと操作可能")
+}
+func PlayerNotchTurnOn() string {
+	return pickLang("Turn On", "开启", "開啟", "オンにする")
+}
+func PlayerNotchTurnOnLabel() string {
+	return pickLang("Turn on Notch Player", "开启刘海播放器", "開啟劉海播放器", "ノッチプレーヤーをオンにする")
+}
+func PlayerNotchNotPlaying() string {
+	return pickLang("Not Playing", "未在播放", "未在播放", "停止中")
+}
+func PlayerNotchOpen() string {
+	return pickLang("Open", "打开", "開啟", "開く")
+}
+func PlayerNotchOpenNowPlaying() string {
+	return pickLang("Open Now Playing", "打开正在播放", "開啟現正播放", "再生中画面を開く")
+}
+func PlayerNotchBuffering() string {
+	return pickLang("Buffering…", "正在缓冲…", "正在緩衝…", "バッファ中…")
+}
