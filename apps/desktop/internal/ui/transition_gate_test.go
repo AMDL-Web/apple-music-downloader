@@ -313,14 +313,14 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 			if a.fly.growing() != tc.wantGrow {
 				t.Fatalf("growing() = %v, want %v (from=%q)", a.fly.growing(), tc.wantGrow, a.fly.from)
 			}
-			beforeImg := cloneRGBAForTest(tt.Image())
+			beforeImg := cloneRGBAForTest(testImage(t, tt))
 
 			tc.resolve(a)
 			a.Sync()
 
 			// Frame 1 on SearchReady arrival.
 			tt.Advance(16 * time.Millisecond)
-			frame1Img := cloneRGBAForTest(tt.Image())
+			frame1Img := cloneRGBAForTest(testImage(t, tt))
 
 			// +96ms mid-fade sample (keep FlatBackdrop=true on intermediate steps).
 			a.FlatBackdrop = true
@@ -331,7 +331,7 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 			a.FlatBackdrop = !tc.checkBackdrop
 			a.Sync()
 			tt.Advance(32 * time.Millisecond)
-			midImg := cloneRGBAForTest(tt.Image())
+			midImg := cloneRGBAForTest(testImage(t, tt))
 
 			// Settle completely.
 			a.FlatBackdrop = true
@@ -345,7 +345,7 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 			a.FlatBackdrop = !tc.checkBackdrop
 			a.Sync()
 			tt.Frame()
-			settledImg := cloneRGBAForTest(tt.Image())
+			settledImg := cloneRGBAForTest(testImage(t, tt))
 			a.FlatBackdrop = true
 			a.Sync()
 

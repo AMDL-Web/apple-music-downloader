@@ -930,7 +930,7 @@ func TestLibraryCapsuleSwitchUsesSharedStageMotion(t *testing.T) {
 	// Open motion debugger and switch Songs -> Albums (cached, dir = -1).
 	a.SetTuneOpen(true)
 	tt.Frame()
-	songsBefore := cloneRGBA(tt.Image())
+	songsBefore := cloneRGBA(testImage(t, tt))
 	if err := tt.Click(locales.SearchGroupAlbums()); err != nil {
 		t.Fatalf("click Albums: %v in %q", err, tt.Texts())
 	}
@@ -946,13 +946,13 @@ func TestLibraryCapsuleSwitchUsesSharedStageMotion(t *testing.T) {
 	// settled Albums at 0ms, and already visibly different from resting Songs).
 	tt.Frame()
 	tt.Frame()
-	midExitImg := cloneRGBA(tt.Image())
+	midExitImg := cloneRGBA(testImage(t, tt))
 
 	// After 360ms+ the exit completes, only Albums remains, and the debugger clip seals.
 	for range 30 {
 		tt.Frame()
 	}
-	albumsSettled := cloneRGBA(tt.Image())
+	albumsSettled := cloneRGBA(testImage(t, tt))
 	if tt.HasText("CN Library Song") || !tt.HasText("CN Library Album") {
 		t.Fatalf("expected Songs view to unmount cleanly after switch settles, got %q", tt.Texts())
 	}

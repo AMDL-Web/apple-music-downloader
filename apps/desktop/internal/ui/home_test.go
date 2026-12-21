@@ -160,7 +160,7 @@ func TestHomeShadowDoesNotPunchHaloOverFadingQueueBackdrop(t *testing.T) {
 	if !ok {
 		t.Fatalf("search field not found on Home: %q", tt.Texts())
 	}
-	img := tt.Image()
+	img := testImage(t, tt)
 	cx := int(fieldRect.X + fieldRect.W/2)
 	// Sample inside the shadow halo above the search box (where boxShadow > 0.0001
 	// would overwrite the fading backdrop with solid Ground #f6f7fa) vs just

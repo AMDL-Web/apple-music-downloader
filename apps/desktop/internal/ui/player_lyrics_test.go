@@ -37,7 +37,7 @@ func TestLyricWaitFadesAtTheRowAnchorAndHandsOff(t *testing.T) {
 	// the old spinner. The wait must neither flash nor jump to full opacity.
 	font, _, padY, anchor := lyricMetrics(ui.Size{Width: 490, Height: 660}, 1)
 	sampleY := int(anchor + (font*1.32+2*padY)/2)
-	ink := func() uint8 { return tt.Image().RGBAAt(180, sampleY).R }
+	ink := func() uint8 { return testImage(t, tt).RGBAAt(180, sampleY).R }
 	blank := ink()
 	tt.Advance(statusDelay / 2)
 	if ink() != blank {
@@ -74,7 +74,7 @@ func TestLyricWaitFadesAtTheRowAnchorAndHandsOff(t *testing.T) {
 	p.Lines.Set([]listening.Line{{Text: "Intro", At: 5 * time.Second}})
 	tt.Frame()
 	row, ok := tt.Find("Intro")
-	im := tt.Image()
+	im := testImage(t, tt)
 	if !ok || regionDistinctPixels(im, row, im.RGBAAt(0, 0), 40) == 0 {
 		t.Fatal("warm track painted a blank frame before the first timed line")
 	}
@@ -160,7 +160,7 @@ func TestNowPlayingLyricsBoundLayersAndKeepSeekTargets(t *testing.T) {
 	tt.Scroll(center, 0, far.Center().Y-center.Y)
 	tt.Advance(500 * time.Millisecond)
 	r, ok := tt.Find(target.Text)
-	img := tt.Image()
+	img := testImage(t, tt)
 	if !ok || abs32(r.Center().Y-center.Y) > 5 || regionDistinctPixels(img, r, img.RGBAAt(0, 0), 40) == 0 {
 		t.Fatalf("scrolled lyric not visible: %v", r)
 	}
@@ -385,7 +385,7 @@ func TestNowPlayingLyricDetailKeepsSungPixelsStill(t *testing.T) {
 	tt.Advance(time.Second)
 	ink := func() [3]int {
 		t.Helper()
-		im := tt.Image()
+		im := testImage(t, tt)
 		var top [3]int
 		for i := range top {
 			r, ok := tt.Find(lines[current+i-1].Text)
@@ -447,7 +447,7 @@ func TestPlaybackPaneSwitchSeparatesSharpEdges(t *testing.T) {
 		a.Player.pane.Set(kind)
 		for frame := range 22 {
 			tt.Frame()
-			im := tt.Image()
+			im := testImage(t, tt)
 			edge := func(x int) int { return int(im.RGBAAt(x, 30).R) - int(im.RGBAAt(x-1, 30).R) }
 			l, r := edge(20), edge(50)
 			if min(l, r) > 50 {

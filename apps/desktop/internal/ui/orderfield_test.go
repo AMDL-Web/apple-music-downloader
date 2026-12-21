@@ -179,7 +179,7 @@ func TestCodecDragPreservesGrabShowsGhostAndLandsWithoutJump(t *testing.T) {
 	for range 10 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	img := tt.Image()
+	img := testImage(t, tt)
 	ghostLeft := int(x1 - a.set.order.grabX)
 	ghostTop := int(y1 - a.set.order.grabY)
 	// Sample inside the lifted ghost's text region (where ALAC has slid down to

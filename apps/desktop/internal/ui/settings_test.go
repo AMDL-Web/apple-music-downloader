@@ -624,7 +624,7 @@ func TestSetFieldSelectedKeepsReadableAccentSoftLook(t *testing.T) {
 			if !ok {
 				t.Fatalf("missing 1:1 Square button in %q", tt.Texts())
 			}
-			img := tt.Image()
+			img := testImage(t, tt)
 			// Sample inner background padding inside the button (away from the 1px border and centered label).
 			bg := colorAt(img, int(r.X)+4, int(r.Y)+4)
 			if colorDist(bg, tc.k.Accent) < 40 {
@@ -674,7 +674,7 @@ func TestSelectPopupFocusedCheckedOptionKeepsReadableContrast(t *testing.T) {
 			if !ok {
 				t.Fatalf("missing popup option in %q", tt.Texts())
 			}
-			img := tt.Image()
+			img := testImage(t, tt)
 			bg := colorAt(img, int(r.X)+3, int(r.Y)+3)
 			if colorDist(bg, tc.k.Accent) > 30 {
 				t.Fatalf("%s: focused+checked select option background is %v, want Accent %v (style.Checked overrode style.Focused)", tc.name, bg, tc.k.Accent)
@@ -693,7 +693,7 @@ func TestSelectPopupFocusedCheckedOptionKeepsReadableContrast(t *testing.T) {
 			if !ok {
 				t.Fatalf("missing focused popup option after KeyDown")
 			}
-			img = tt.Image()
+			img = testImage(t, tt)
 			if bgChecked := colorAt(img, int(rChecked.X)+3, int(rChecked.Y)+3); colorDist(bgChecked, tc.k.Raise) > 20 {
 				t.Fatalf("%s: unfocused checked option background is %v, want Raise %v", tc.name, bgChecked, tc.k.Raise)
 			}

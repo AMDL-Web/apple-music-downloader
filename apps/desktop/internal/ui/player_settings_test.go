@@ -449,7 +449,7 @@ func TestPlaybackControlsStaySteadyUntilNextQualityArrives(t *testing.T) {
 	if !ok || !found {
 		t.Fatal("missing initial playback controls")
 	}
-	before := tt.Image()
+	before := testImage(t, tt)
 	for _, st := range []listening.Status{
 		{ID: "2", Index: 1, Loading: true},
 		{ID: "2", Index: 1, Playing: true},
@@ -461,7 +461,7 @@ func TestPlaybackControlsStaySteadyUntilNextQualityArrives(t *testing.T) {
 		if _, ok := currentStatusStream(p.State.Peek()); st.Codec == "" && ok {
 			t.Fatal("previous stream leaked into the new song's quality menu")
 		}
-		frame := tt.Image()
+		frame := testImage(t, tt)
 		if n := regionDiffPixels(before, frame, pause); n != 0 {
 			t.Errorf("pending playback changed %d pause button pixels", n)
 		}
@@ -577,7 +577,7 @@ func TestPlaybackQualityFadesContentWithGlass(t *testing.T) {
 	// outside it: opacity should rise smoothly on open and stay visible as
 	// dismissal begins.
 	contrast := func() int {
-		img := tt.Image()
+		img := testImage(t, tt)
 		inX, inY := int(r.X+12), int(r.Center().Y)
 		outX := max(4, int(r.X)-28)
 		cIn, cOut := img.RGBAAt(inX, inY), img.RGBAAt(outX, inY)

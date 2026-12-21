@@ -169,7 +169,7 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 
 	// 1. Open Detail from Queue Hero: frame-0 at travel==0 must match the
 	// settled Queue Hero title with zero launch pop.
-	settledBeforeOpen := cloneRGBAForTest(tt.Image())
+	settledBeforeOpen := cloneRGBAForTest(testImage(t, tt))
 	hx0, hx1, hy0, hy1 := pxBox(heroTitleBox)
 	a.openingFrom(heroFrom(a.Store.Job(jobID)))
 	a.OpenJob(jobID)
@@ -181,7 +181,7 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 	a.Sync()
 	tt.Frame()
 	if a.fly.moving && a.fly.travel() <= 0 {
-		openStartImg := cloneRGBAForTest(tt.Image())
+		openStartImg := cloneRGBAForTest(testImage(t, tt))
 		if mad, maxD := regionMAD(settledBeforeOpen, openStartImg, hx0, hx1, hy0, hy1); mad > 0.5 || maxD > 12 {
 			t.Errorf("Open frame-0 title popped immediately on Open click: MAD=%.3f max=%d", mad, maxD)
 		}
@@ -201,7 +201,7 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 				sawOwnOpen = true
 			}
 			if a.fly.travel() >= 1 && a.fly.texts[partTitle].box.W > 0 {
-				openTailFrames = append(openTailFrames, cloneRGBAForTest(tt.Image()))
+				openTailFrames = append(openTailFrames, cloneRGBAForTest(testImage(t, tt)))
 				dstTitleBox = a.fly.texts[partTitle].box
 				dstTagBox = a.fly.tag.box
 			}
@@ -221,7 +221,7 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 	if len(openTailFrames) == 0 {
 		t.Fatal("expected at least one tail frame at travel==1 before Open settled")
 	}
-	settledOpen := cloneRGBAForTest(tt.Image())
+	settledOpen := cloneRGBAForTest(testImage(t, tt))
 
 	// Every frame once travel()==1 must remain pixel-stable (no rasterScale
 	// bucket/settle shake) and match the settled native Detail Page title.
@@ -249,7 +249,7 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 	a.Sync()
 	tt.Frame()
 	if a.fly.moving && a.fly.travel() >= 1 {
-		closeStartImg := cloneRGBAForTest(tt.Image())
+		closeStartImg := cloneRGBAForTest(testImage(t, tt))
 		if mad, maxD := regionMAD(settledOpen, closeStartImg, tx0, tx1, ty0, ty1); mad > 0.5 || maxD > 12 {
 			t.Errorf("Close frame-0 title popped immediately on Back click: MAD=%.3f max=%d", mad, maxD)
 		}
@@ -265,7 +265,7 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 				sawSrcClose = true
 			}
 			if a.fly.travel() <= 0 && a.fly.q < 0.20 {
-				closeTailFrames = append(closeTailFrames, cloneRGBAForTest(tt.Image()))
+				closeTailFrames = append(closeTailFrames, cloneRGBAForTest(testImage(t, tt)))
 				srcTagBox = a.fly.src[partTag].box
 			}
 		} else if a.fly.q == 0 {
@@ -284,7 +284,7 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 			t.Errorf("Close tail frame %d->%d title jittered while stationary at travel==0: MAD=%.3f max=%d", i-1, i, mad, maxD)
 		}
 	}
-	settledClose := cloneRGBAForTest(tt.Image())
+	settledClose := cloneRGBAForTest(testImage(t, tt))
 	lastCloseMoving := closeTailFrames[len(closeTailFrames)-1]
 	if mad, maxD := regionMAD(lastCloseMoving, settledClose, hx0, hx1, hy0, hy1); mad > 0.5 || maxD > 12 {
 		t.Errorf("Close settle title popped on unmount: MAD=%.3f max=%d", mad, maxD)

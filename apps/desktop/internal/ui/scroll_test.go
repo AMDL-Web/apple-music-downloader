@@ -34,7 +34,7 @@ func TestScrollFadeDuringGPUPreparation(t *testing.T) {
 		for _, scale := range []float32{1, 2} {
 			tt.SetScale(scale)
 			tt.Frame()
-			img := tt.Image()
+			img := testImage(t, tt)
 			for y := 0; y < img.Bounds().Dy(); y++ {
 				a, b := int(img.RGBAAt(int(6*scale), y).R), int(img.RGBAAt(int(18*scale), y).R)
 				if d := a - b; d < -4 || d > 4 || (y == int(56*scale) && a != 255) {
@@ -135,7 +135,7 @@ func TestSolidDetailScrollEdgeFadeAvoidsEffectDuringFlight(t *testing.T) {
 	// Because detailEdgeFadeOpacity is 0 at q=0.5 (light=0.5 -> smoothstep(0.5,1,0.5)=0)
 	// and edgeFade ColorEffect is NOT attached, the bottom edge pixel remains
 	// bright (200) instead of being faded to black by the offscreen edgeFade shader.
-	px := tt.Image().RGBAAt(100, 98)
+	px := testImage(t, tt).RGBAAt(100, 98)
 	if px.G < 180 {
 		t.Fatalf("solid list fell back to offscreen edgeFade ColorEffect during flight: bottom pixel=%v, want bright >=180", px)
 	}
@@ -174,7 +174,7 @@ func TestSolidScrollEdgeFadeUpdatesOnThemeSwitch(t *testing.T) {
 	st.ScrollTo(0, scrollFade)
 	tt.Frame()
 	tt.Frame()
-	darkTop := tt.Image().RGBAAt(50, 0)
+	darkTop := testImage(t, tt).RGBAAt(50, 0)
 	if darkTop.R > 40 || darkTop.G > 40 || darkTop.B > 50 {
 		t.Fatalf("expected dark ground at top edge, got %v", darkTop)
 	}
@@ -182,7 +182,7 @@ func TestSolidScrollEdgeFadeUpdatesOnThemeSwitch(t *testing.T) {
 	a.Theme = "light"
 	a.syncAppFields()
 	tt.Frame()
-	lightTop := tt.Image().RGBAAt(50, 0)
+	lightTop := testImage(t, tt).RGBAAt(50, 0)
 	if lightTop.R < 220 || lightTop.G < 220 || lightTop.B < 220 {
 		t.Fatalf("expected light ground after theme switch, got %v (stale dark gradient?)", lightTop)
 	}
@@ -190,7 +190,7 @@ func TestSolidScrollEdgeFadeUpdatesOnThemeSwitch(t *testing.T) {
 	a.Theme = "dark"
 	a.syncAppFields()
 	tt.Frame()
-	darkAgain := tt.Image().RGBAAt(50, 0)
+	darkAgain := testImage(t, tt).RGBAAt(50, 0)
 	if darkAgain.R > 40 || darkAgain.G > 40 || darkAgain.B > 50 {
 		t.Fatalf("expected dark ground after switching back, got %v", darkAgain)
 	}

@@ -444,7 +444,7 @@ func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 			}
 			// Locate the TRACKS stat figure directly under the TRACKS label (avoiding track #1 in the tracklist).
 			tracksStatRect := ui.Rect{X: tracksLabel.X, Y: sizeLabel.Y + sizeLabel.H + 2, W: 44, H: 26}
-			beforeSnap := cloneRGBAForTest(tt.Image())
+			beforeSnap := cloneRGBAForTest(testImage(t, tt))
 
 			s.Search.Album.Status = store.SearchReady
 			s.Search.Album.Album = client.Album{
@@ -458,7 +458,7 @@ func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 			tt.Frame()
 			tt.Advance(60 * time.Millisecond)
 			tt.Frame()
-			midSnap := cloneRGBAForTest(tt.Image())
+			midSnap := cloneRGBAForTest(testImage(t, tt))
 
 			steadyRegions := map[string]ui.Rect{
 				"track row":   trackRect,
@@ -481,7 +481,7 @@ func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 			earlyNew := cloneRGBAForTest(midSnap)
 			tt.Advance(500 * time.Millisecond)
 			tt.Frame()
-			if regionDiffPixels(earlyNew, tt.Image(), newRect) == 0 {
+			if regionDiffPixels(earlyNew, testImage(t, tt), newRect) == 0 {
 				t.Errorf("newly resolved %q tag snapped immediately instead of fading in", tc.newTag)
 			}
 		})
@@ -996,14 +996,14 @@ func TestReleaseDateToggleMotionSteadyGeometry(t *testing.T) {
 	clickPt := yearRect.Center()
 	tt.Hover("2023")
 	tt.Advance(200 * time.Millisecond)
-	yearImg := tt.Image()
+	yearImg := testImage(t, tt)
 
 	// Default YYYY -> click expands to YYYY.MM.DD.
 	tt.ClickAt(clickPt)
 	var inMidImg, inSettledImg *image.RGBA
 	for f := 1; f <= 20; f++ {
 		tt.Frame()
-		img := tt.Image()
+		img := testImage(t, tt)
 		if r, ok := tt.Find("RELEASED"); !ok || r != relLabel0 {
 			t.Fatalf("frame %d (to-full): RELEASED label moved: got %+v, want %+v", f, r, relLabel0)
 		}
@@ -1041,7 +1041,7 @@ func TestReleaseDateToggleMotionSteadyGeometry(t *testing.T) {
 	var outMidImg, outSettledImg *image.RGBA
 	for f := 1; f <= 20; f++ {
 		tt.Frame()
-		img := tt.Image()
+		img := testImage(t, tt)
 		if r, ok := tt.Find("RELEASED"); !ok || r != relLabel0 {
 			t.Fatalf("frame %d (to-year): RELEASED label moved: got %+v, want %+v", f, r, relLabel0)
 		}

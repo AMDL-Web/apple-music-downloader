@@ -164,14 +164,14 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	}
 	initialGen := a.searchSlide.gen
 
-	initialOverviewImg := tt.Image()
+	initialOverviewImg := testImage(t, tt)
 	// Overview -> Albums (snug 6-up single row, shared-element glide).
 	if err := tt.Click("Albums"); err != nil {
 		t.Fatalf("click Albums: %v", err)
 	}
 	// tt.Click runs one 16.67ms frame; departing Songs must be mid-fade-out
 	// (strictly between 0 and its initial full opacity), not vanished at 0 ms.
-	oaFirstFrameImg := tt.Image()
+	oaFirstFrameImg := testImage(t, tt)
 	if a.searchSlide.slideDir != 0 {
 		t.Fatalf("Overview -> Albums should use shared-element glide, got slide dir = %d", a.searchSlide.slideDir)
 	}
@@ -195,7 +195,7 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 			}
 		}
 	}
-	settledAlbumsImg := tt.Image()
+	settledAlbumsImg := testImage(t, tt)
 	initSongDiff := rectMeanAbsDiff(initialOverviewImg, settledAlbumsImg, overviewSong0)
 	firstSongDiff := rectMeanAbsDiff(oaFirstFrameImg, settledAlbumsImg, overviewSong0)
 	if firstSongDiff < 5 || firstSongDiff >= initSongDiff*0.95 {
@@ -217,7 +217,7 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	if err := tt.Click("Overview"); err != nil {
 		t.Fatalf("click Overview: %v", err)
 	}
-	aoFirstFrameImg := tt.Image()
+	aoFirstFrameImg := testImage(t, tt)
 	if a.searchSlide.slideDir != 0 {
 		t.Fatalf("Albums -> Overview should use shared-element glide, got slide dir = %d", a.searchSlide.slideDir)
 	}
@@ -234,7 +234,7 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 			backMidY = r.Y
 		}
 	}
-	returnedOverviewImg := tt.Image()
+	returnedOverviewImg := testImage(t, tt)
 	initAlbum6Diff := rectMeanAbsDiff(settledAlbumsImg, returnedOverviewImg, album6Rect)
 	firstAlbum6Diff := rectMeanAbsDiff(aoFirstFrameImg, returnedOverviewImg, album6Rect)
 	if firstAlbum6Diff < 1.5 || firstAlbum6Diff >= initAlbum6Diff*0.95 {
@@ -256,7 +256,7 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	if err := tt.Click("Songs"); err != nil {
 		t.Fatalf("click Songs: %v", err)
 	}
-	osFirstFrameImg := tt.Image()
+	osFirstFrameImg := testImage(t, tt)
 	if a.searchSlide.slideDir != 0 {
 		t.Fatalf("Overview -> Songs should use shared-element glide, got slide dir = %d", a.searchSlide.slideDir)
 	}
@@ -278,7 +278,7 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	if !ok {
 		t.Fatalf("settled Songs missing %q", songs[0].Name)
 	}
-	settledSongsImg := tt.Image()
+	settledSongsImg := testImage(t, tt)
 	// The album's accessible name selects the nearly empty cover. Once
 	// Songs settles, three new song rows fill that rectangle. Measure the
 	// fading artist line below it, where the settled background is clear.
@@ -303,16 +303,16 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	if err := tt.Click("Overview"); err != nil {
 		t.Fatalf("click Overview from Songs: %v", err)
 	}
-	soFirstFrameImg := tt.Image()
+	soFirstFrameImg := testImage(t, tt)
 	var so80msImg *image.RGBA
 	for frame := range 35 {
 		tt.Advance(16 * time.Millisecond)
 		// tt.Click (+16.7ms) + 2 Advance(16ms) calls (+65.3ms) ~= 82 ms.
 		if frame == 1 {
-			so80msImg = tt.Image()
+			so80msImg = testImage(t, tt)
 		}
 	}
-	settledOverviewImg := tt.Image()
+	settledOverviewImg := testImage(t, tt)
 	initExtraDiff := rectMeanAbsDiff(settledSongsImg, settledOverviewImg, extraSongRect)
 	firstExtraDiff := rectMeanAbsDiff(soFirstFrameImg, settledOverviewImg, extraSongRect)
 	if firstExtraDiff < 5 || firstExtraDiff >= initExtraDiff*0.95 {
@@ -333,11 +333,11 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	if !ok {
 		t.Fatalf("Songs before Artists missing %q", songs[7].Name)
 	}
-	songsBeforeArtistsImg := tt.Image()
+	songsBeforeArtistsImg := testImage(t, tt)
 	if err := tt.Click("Artists"); err != nil {
 		t.Fatalf("click Artists: %v", err)
 	}
-	saFirstFrameImg := tt.Image()
+	saFirstFrameImg := testImage(t, tt)
 	if a.searchSlide.slideDir != 1 {
 		t.Fatalf("Songs -> Artists slide dir = %d, want +1", a.searchSlide.slideDir)
 	}
@@ -348,7 +348,7 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 		t.Fatalf("Songs -> Artists searchGen = %d, want %d", a.searchSlide.gen, initialGen+1)
 	}
 	tt.Advance(250 * time.Millisecond)
-	settledArtistsImg := tt.Image()
+	settledArtistsImg := testImage(t, tt)
 	initSubtabDiff := rectMeanAbsDiff(songsBeforeArtistsImg, settledArtistsImg, songsBeforeArtistsRect)
 	firstSubtabDiff := rectMeanAbsDiff(saFirstFrameImg, settledArtistsImg, songsBeforeArtistsRect)
 	if firstSubtabDiff < 5 || firstSubtabDiff >= initSubtabDiff*0.95 {
@@ -424,11 +424,11 @@ func TestSearchSubtabHoldsPartialTrailingRowWhileMorePagesLoad(t *testing.T) {
 	// Verify skeleton placeholders actually occupy the row-2 area below row 1
 	// while NextOffset > 0, then disappear when NextOffset drops to 0.
 	row2SkelRect := ui.Rect{X: row1.X, Y: row1.Y + row1.H + 56, W: row1.W, H: row1.W}
-	withSkeletonImg := tt.Image()
+	withSkeletonImg := testImage(t, tt)
 	a.Store.Search.Result.Albums = &client.HitGroup{Items: albums[:5], NextOffset: 0}
 	a.Sync()
 	tt.Advance(250 * time.Millisecond)
-	withoutSkeletonImg := tt.Image()
+	withoutSkeletonImg := testImage(t, tt)
 	if diff := rectMeanAbsDiff(withSkeletonImg, withoutSkeletonImg, row2SkelRect); diff < 1.5 {
 		t.Fatalf("Albums subtab row-2 placeholder diff=%.2f (expected visible skeleton tiles while NextOffset > 0)", diff)
 	}
@@ -572,7 +572,7 @@ func TestSearchCacheMissSkeletonTransition(t *testing.T) {
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
-	loadingImg := cloneRGBA(tt.Image())
+	loadingImg := cloneRGBA(testImage(t, tt))
 	if tt.HasText("Album Motion 1") {
 		t.Fatalf("unexpected real hit while search is still loading")
 	}
@@ -612,13 +612,13 @@ func TestSearchCacheMissSkeletonTransition(t *testing.T) {
 	// departing skeletons begin fading+blurring out, so the viewport must NOT
 	// have snapped straight to the final settled frame.
 	tt.Frame()
-	earlyImg := cloneRGBA(tt.Image())
+	earlyImg := cloneRGBA(testImage(t, tt))
 
 	// Advance past 55ms enter delay + 200ms fade-in to settled state.
 	for range 25 {
 		tt.Frame()
 	}
-	settledImg := cloneRGBA(tt.Image())
+	settledImg := cloneRGBA(testImage(t, tt))
 
 	if !tt.HasText("Album Motion 1") || !tt.HasText("Song Motion 1") {
 		t.Fatalf("expected loaded search results to render after transition")
@@ -664,7 +664,7 @@ func TestSearchCacheMissSongsNoFirstFrameJump(t *testing.T) {
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
-	loadingImg := cloneRGBA(tt.Image())
+	loadingImg := cloneRGBA(testImage(t, tt))
 
 	// Measure the vertical luminance centroid of a bright region inside
 	// [y0, y1) above the page background. A centroid is mathematically
@@ -743,7 +743,7 @@ func TestSearchCacheMissSongsNoFirstFrameJump(t *testing.T) {
 	// songs skeletons are still visible and must NOT shift vertically.
 	tt.Advance(2 * time.Millisecond)
 	tt.Frame()
-	frame1Img := cloneRGBA(tt.Image())
+	frame1Img := cloneRGBA(testImage(t, tt))
 	frame1HeadY, ok := regionCentroidY(frame1Img, 276, 340, 505, 558)
 	if !ok {
 		t.Fatalf("failed to locate exiting songs heading skeleton on frame 1")
@@ -755,7 +755,7 @@ func TestSearchCacheMissSongsNoFirstFrameJump(t *testing.T) {
 	for range 25 {
 		tt.Frame()
 	}
-	settledImg := cloneRGBA(tt.Image())
+	settledImg := cloneRGBA(testImage(t, tt))
 	settledSongY, ok := regionCentroidY(settledImg, 276, 350, 555, 645)
 	if !ok {
 		t.Fatalf("failed to locate settled songs row 1 card")
@@ -888,12 +888,12 @@ func TestSearchSubtabReturnBoundedLayersAndCrossDeBlur(t *testing.T) {
 		if !ok {
 			t.Fatal("Overview missing the first album's artist line")
 		}
-		settled := tt.Image()
+		settled := testImage(t, tt)
 		// The Songs heading crosses the first album's two text rows at
 		// frames 8 and 9. Its ink must not interrupt their fade-in.
 		sample = func(frame int) {
 			if frame == 8 || frame == 9 || frame == 12 {
-				entering = append(entering, rectMeanAbsDiff(tt.Image(), settled, line))
+				entering = append(entering, rectMeanAbsDiff(testImage(t, tt), settled, line))
 			}
 		}
 	}

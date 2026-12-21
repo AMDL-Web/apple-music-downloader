@@ -267,7 +267,7 @@ func TestSidebarShowsTheMaterial(t *testing.T) {
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.SetVibrancy(true)
 	tt.Frame()
-	img := tt.Image()
+	img := testImage(t, tt)
 	b := img.Bounds()
 	side := img.RGBAAt(b.Dx()*100/1280, b.Dy()*700/800)
 	page := img.RGBAAt(b.Dx()*900/1280, b.Dy()*700/800)
@@ -279,7 +279,7 @@ func TestSidebarShowsTheMaterial(t *testing.T) {
 	}
 	a.SetOpaque(true)
 	tt.Frame()
-	if side := tt.Image().RGBAAt(b.Dx()*100/1280, b.Dy()*700/800); side.A != 255 {
+	if side := testImage(t, tt).RGBAAt(b.Dx()*100/1280, b.Dy()*700/800); side.A != 255 {
 		t.Errorf("with Reduce Transparency the sidebar is not opaque: %v", side)
 	}
 }

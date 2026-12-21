@@ -54,7 +54,7 @@ func TestSettingsRowSurfacesAndSwitchAlignment(t *testing.T) {
 			if theme == "light" {
 				want = LightTokens.Raise
 			}
-			got := colorAt(tt.Image(), int(right)+6, int(sw.Bounds.Center().Y))
+			got := colorAt(testImage(t, tt), int(right)+6, int(sw.Bounds.Center().Y))
 			if colorDist(got, want) > 3 {
 				t.Errorf("%s %s switch sits on %v, want group surface %v", theme, row.section, got, want)
 			}
@@ -251,9 +251,9 @@ func TestSettingsThemeSelectorSettlesWithTheForm(t *testing.T) {
 	// pixel at a time. Include the rounded ends outside the text bounds.
 	tt.Advance(280 * time.Millisecond)
 	strip := ui.Rect{X: choice.X - 16, Y: choice.Y - 8, W: choice.W + 32, H: choice.H + 16}
-	settled := cloneRGBAForTest(tt.Image())
+	settled := cloneRGBAForTest(testImage(t, tt))
 	tt.Advance(500 * time.Millisecond)
-	if diff := regionDiffPixels(settled, tt.Image(), strip); diff > 0 {
+	if diff := regionDiffPixels(settled, testImage(t, tt), strip); diff > 0 {
 		t.Errorf("%d pixels on the selected segment moved after the form had settled", diff)
 	}
 }
@@ -377,11 +377,11 @@ func TestSettingsFLACNotesSettleWithVerification(t *testing.T) {
 	download["lossless_format"] = "flac"
 	a.set.flacMigratePrompt = true
 	a.Sync()
-	last := cloneRGBAForTest(tt.Image())
+	last := cloneRGBAForTest(testImage(t, tt))
 	moving, settled := false, false
 	for frame := range 20 {
 		tt.Advance(time.Second/60 - 16*time.Millisecond)
-		cur := tt.Image()
+		cur := testImage(t, tt)
 		if regionDiffPixels(last, cur, area) == 0 {
 			settled = moving
 		} else {
@@ -419,14 +419,14 @@ func TestSettingsDependentDividerFadesWithRows(t *testing.T) {
 	}
 	y := sw.Bounds.Center().Y
 	strip := ui.Rect{X: sw.Bounds.X - 100, Y: y + settingsRowHeight/2 - 1, W: 64, H: 3}
-	closed := cloneRGBAForTest(tt.Image())
+	closed := cloneRGBAForTest(testImage(t, tt))
 	download["embed_cover"] = true
 	a.Sync()
 	tt.Frame()
 	tt.Advance(revealInDuration / 2)
-	mid := cloneRGBAForTest(tt.Image())
+	mid := cloneRGBAForTest(testImage(t, tt))
 	tt.Advance(revealInDuration)
-	open := cloneRGBAForTest(tt.Image())
+	open := cloneRGBAForTest(testImage(t, tt))
 	if regionDiffPixels(closed, open, strip) == 0 {
 		t.Fatal("no divider above expanded settings")
 	}
@@ -437,7 +437,7 @@ func TestSettingsDependentDividerFadesWithRows(t *testing.T) {
 	a.Sync()
 	tt.Frame()
 	tt.Advance(revealOutDuration / 3)
-	if cur := tt.Image(); regionDiffPixels(cur, closed, strip) == 0 || regionDiffPixels(cur, open, strip) == 0 {
+	if cur := testImage(t, tt); regionDiffPixels(cur, closed, strip) == 0 || regionDiffPixels(cur, open, strip) == 0 {
 		t.Fatal("divider did not fade out with the controls")
 	}
 }
@@ -596,11 +596,11 @@ func TestSettingsUpdatesAtScrollEnd(t *testing.T) {
 	if !ok || label.Y > 1020 || label.Y < 0 {
 		t.Fatalf("prereleases not in view: %v", label)
 	}
-	before := cloneRGBAForTest(tt.Image())
+	before := cloneRGBAForTest(testImage(t, tt))
 	toggle()
 	for i := range 19 {
 		tt.Advance(time.Second / 60)
-		if n := regionDiffPixels(before, tt.Image(), label); n != 0 {
+		if n := regionDiffPixels(before, testImage(t, tt), label); n != 0 {
 			t.Fatalf("closing frame %d: prerelease label changed by %d pixels", i, n)
 		}
 	}

@@ -104,8 +104,11 @@ process's percentage. `make test` and targeted retries stay unsplit.
 
 With a local GPU and `motion-lint`, `make verify` and visual edits under
 `make verify-changed` also check five transitions and four static gradients.
-`make verify-gpu` requires the local setup instead of skipping it. CI needs
-no GPU; its CPU probes still check every sampled frame.
+`make verify-gpu` requires the local setup instead of skipping it. Headless CI
+sets `AMDL_SKIP_UI_PIXEL_PROBES=1` on its `Tests` job so CPU software-raster
+pixel probes and golden stills run locally (`make verify` / `make verify-changed`
+on UI edits) while CI continues to run every desktop layout, geometry, routing,
+and reactive test.
 
 ## Tests
 
