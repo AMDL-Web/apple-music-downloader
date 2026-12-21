@@ -754,6 +754,11 @@ function escapeHTML(s) {
 }
 
 function buildHTMLReport(summary) {
+  const fallbackBanner = summary.baseFallback
+    ? `<div class="cov-box" style="border-color:#f59e0b;color:#fde68a;">
+        <div><b>Base compile fallback (Head-only invariants &amp; self-parity ran):</b> Base <code>${escapeHTML(summary.baseLabel)}</code> could not compile the current GPU probe (likely an API or signature refactor between Base and Head): <code>${escapeHTML(summary.baseFallback.summary)}</code></div>
+      </div>`
+    : '';
   const covBanner = summary.coverage
     ? `<div class="cov-box">
         <div><b>UI Coverage (Go compiler instrumentation):</b> <code>${summary.coverage.pct}%</code> (${summary.coverage.coveredStmts}/${summary.coverage.totalStmts} statements in <code>apps/desktop/internal/ui</code>)
@@ -860,6 +865,7 @@ function buildHTMLReport(summary) {
     Total: ${summary.counts.total} (PASS: ${summary.counts.pass}, NEW: ${summary.counts.new}, IGNORED: ${summary.counts.ignored}, CHANGED: ${summary.counts.changed}, FAIL: ${summary.counts.fail}) ·
     Compile: ${(summary.timings.compileMs / 1000).toFixed(2)}s · GPU: ${(summary.timings.gpuHeadMs / 1000).toFixed(2)}s+${(summary.timings.gpuBaseMs / 1000).toFixed(2)}s · Diff: ${(summary.timings.diffMs / 1000).toFixed(2)}s · Wall: ${(summary.elapsedMs / 1000).toFixed(2)}s
   </div>
+  ${fallbackBanner}
   ${covBanner}
   ${rows}
 </body>
@@ -978,6 +984,39 @@ export function matchSceneIgnore(rec, ignoreSet, matchedIgnores) {
   return hit;
 }
 
+// resolveCompilePair decides whether a parallel Head+Base compile can proceed.
+// A Head compile error is always fatal; if Head succeeds while an older Base
+// fails to compile with the injected probe (e.g. after a UI API/type refactor),
+// gracefully degrade to Head-only invariants & self-parity instead of blocking
+// commits or CI.
+export function resolveCompilePair(headOutcome, baseOutcome) {
+  if (!headOutcome || headOutcome.status === 'rejected') {
+    const err = headOutcome?.reason;
+    throw err instanceof Error ? err : new Error(String(err || 'Head GPU probe compile failed'));
+  }
+  if (baseOutcome && baseOutcome.status === 'rejected') {
+    const raw = baseOutcome.reason instanceof Error
+      ? baseOutcome.reason.message
+      : String(baseOutcome.reason || 'Base GPU probe compile failed');
+    const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+    const diag = lines.find((l) => /\.go:\d+/.test(l) || /undefined:|cannot use|too many|not enough|has no field/.test(l))
+      || lines[1]
+      || lines[0]
+      || 'Base compile error';
+    return {
+      hasBase: false,
+      baseFallback: {
+        summary: diag,
+        reason: raw,
+      },
+    };
+  }
+  return {
+    hasBase: Boolean(baseOutcome && baseOutcome.status === 'fulfilled'),
+    baseFallback: null,
+  };
+}
+
 export async function runGpuVisualDiff(opts) {
   const started = performance.now();
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -1026,6 +1065,9 @@ export async function runGpuVisualDiff(opts) {
     mkdirSync(diffOut, { recursive: true });
 
     // 1. PARALLEL compile of Head (+ optional Base) test binaries!
+    // If Head compiles cleanly but an older Base cannot compile the injected
+    // probe (e.g. after a UI API refactor), automatically degrade to Head-only
+    // invariants & self-parity rather than deadlocking commits/CI.
     const compileStart = performance.now();
     const headBin = path.join(tmpWork, 'ui-head.test');
     const baseBin = path.join(tmpWork, 'ui-base.test');
@@ -1035,7 +1077,8 @@ export async function runGpuVisualDiff(opts) {
     if (baseDir) {
       compileJobs.push(compileProbeBinary(baseDir, baseBin, { probeSourceRoot, withCover: false }));
     }
-    await Promise.all(compileJobs);
+    const [headCompileOutcome, baseCompileOutcome = null] = await Promise.allSettled(compileJobs);
+    const { hasBase, baseFallback } = resolveCompilePair(headCompileOutcome, baseCompileOutcome);
     const compileMs = performance.now() - compileStart;
 
     // 2. SEQUENTIAL hardware GPU execution (zero Vulkan GPU contention!)
@@ -1048,7 +1091,7 @@ export async function runGpuVisualDiff(opts) {
       fontconfig,
       coverProfilePath,
     });
-    const baseRun = baseDir
+    const baseRun = hasBase
       ? await executeProbeBinary(baseBin, baseDir, baseOut, {
           scenes: opts.scenes,
           theme: opts.theme,
@@ -1213,9 +1256,11 @@ export async function runGpuVisualDiff(opts) {
     };
     const unusedIgnores = [...ignoreSet].filter((k) => !matchedIgnores.has(k));
     const summary = {
-      mode: opts.selfOnly ? 'self-only' : 'base-vs-head',
+      mode: baseFallback ? 'self-only-fallback' : (opts.selfOnly ? 'self-only' : 'base-vs-head'),
       baseLabel,
       headLabel,
+      baseFallback,
+      strictMode: Boolean(opts.strict || opts.strictDesktop),
       scenesFilter: opts.scenes,
       theme: opts.theme,
       scale: opts.scale,
@@ -1261,6 +1306,13 @@ function printHumanSummary(summary) {
   const t = summary.timings;
   console.log(`  Timings: compile(parallel)=${(t.compileMs / 1000).toFixed(2)}s · GPU head=${t.gpuHeadMs}ms${t.gpuBaseMs ? ` base=${t.gpuBaseMs}ms` : ''} · diff=${t.diffMs}ms · total=${(summary.elapsedMs / 1000).toFixed(2)}s`);
   console.log(`  Scenes:  total=${summary.counts.total} (PASS=${summary.counts.pass}, NEW=${summary.counts.new}, IGNORED=${summary.counts.ignored}, CHANGED=${summary.counts.changed}, FAIL=${summary.counts.fail})`);
+  if (summary.baseFallback) {
+    console.log(`  warn: base ${summary.baseLabel} failed to compile with current GPU probe (likely an API/signature refactor between Base and Head); degraded to Head-only invariants + self-parity.`);
+    console.log(`        cause: ${summary.baseFallback.summary}`);
+    if (summary.strictMode) {
+      console.log(`        note: Base-vs-Head pixel diff was skipped under strict mode due to base compile incompatibility; Head invariants and self-parity are still strictly enforced.`);
+    }
+  }
   if (summary.unusedIgnores && summary.unusedIgnores.length > 0) {
     console.log(`  warn: unused --ignore pattern(s) matched 0 scenes: ${summary.unusedIgnores.join(', ')}`);
   }

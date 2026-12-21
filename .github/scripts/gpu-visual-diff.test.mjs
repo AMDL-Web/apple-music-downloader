@@ -9,6 +9,7 @@ import {
   matchSceneIgnore,
   parseArgs,
   parseCoverProfile,
+  resolveCompilePair,
 } from './gpu-visual-diff.mjs';
 
 function makeSolidImage(w, h, [r, g, b, a = 255]) {
@@ -161,4 +162,23 @@ test('matchSceneIgnore matches canonical baseId and stripped dual-theme IDs', ()
     false,
   );
   assert.deepEqual([...matched], ['settings-cdn-1048']);
+});
+
+test('resolveCompilePair gracefully degrades to Head-only when old Base fails to compile injected probe', () => {
+  const ok = { status: 'fulfilled', value: { compileMs: 1200, injected: true } };
+  const baseFail = {
+    status: 'rejected',
+    reason: new Error('Compile GPU probe failed in /tmp/wt-base (2.10s):\napps/desktop/internal/ui/gpu_visual_diff_test.go:120:10: a.OpenRuleSheet undefined'),
+  };
+  const degraded = resolveCompilePair(ok, baseFail);
+  assert.equal(degraded.hasBase, false);
+  assert.ok(degraded.baseFallback);
+  assert.match(degraded.baseFallback.summary, /a\.OpenRuleSheet undefined/);
+
+  const bothOk = resolveCompilePair(ok, ok);
+  assert.equal(bothOk.hasBase, true);
+  assert.equal(bothOk.baseFallback, null);
+
+  const headFail = { status: 'rejected', reason: new Error('Head syntax error') };
+  assert.throws(() => resolveCompilePair(headFail, ok), /Head syntax error/);
 });

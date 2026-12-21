@@ -13,6 +13,7 @@ import {
   isUiGpuStampFile,
   needsWaitExample,
   parseGoListJson,
+  parseGpuVisualDiffSummary,
   planVerification,
 } from './verify-changed.mjs';
 
@@ -206,4 +207,19 @@ test('working-tree UI/GPU fingerprint matches committed git ls-tree blob hashes 
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('parseGpuVisualDiffSummary extracts V2/V3 timings, scene counts, warnings, and changed rows', () => {
+  const out = [
+    'gpu-visual-diff (base-vs-head) · Base: origin/main (50c476d0) · Head: working-tree',
+    '  Timings: compile(parallel)=6.10s · GPU head=3200ms base=3150ms · diff=900ms · total=10.40s',
+    '  Scenes:  total=116 (PASS=115, NEW=0, IGNORED=0, CHANGED=1, FAIL=0)',
+    '  warn: unused --ignore pattern(s) matched 0 scenes: foo',
+    '  [CHANGED] home-idle-1280 (desktop) px=0.120% (120)',
+  ].join('\n');
+  const parsed = parseGpuVisualDiffSummary(out);
+  assert.match(parsed.summary, /compile\(parallel\)=6\.10s/);
+  assert.match(parsed.summary, /total=116/);
+  assert.deepEqual(parsed.warnings, ['warn: unused --ignore pattern(s) matched 0 scenes: foo']);
+  assert.deepEqual(parsed.changed, ['[CHANGED] home-idle-1280 (desktop) px=0.120% (120)']);
 });

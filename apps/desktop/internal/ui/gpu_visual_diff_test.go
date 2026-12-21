@@ -348,7 +348,7 @@ func gpuDiffDescribeRegisteredSuites() []gpuDiffListEntry {
 		{ID: "home-links-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "home"}, Width: 1280, Height: 800, Description: "Home pasted link preview cards + dock + hover"},
 		{ID: "home-search-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "home", "search", "actions"}, Width: 1280, Height: 800, Description: "Search Overview + auto-click every discovered group tab + scroll"},
 		{ID: "queue-wall-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "queue", "actions"}, Width: 1280, Height: 800, Description: "Queue active hero + 20-album cover wall + auto-click every queue tab + scroll"},
-		{ID: "queue-sidebar-collapse-f1-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "queue", "motion"}, Width: 1280, Height: 800, Description: "Queue cover wall frame 1 during animated sidebar collapse (20 albums + 14-album frame-16 count-row check)"},
+		{ID: "queue-sidebar-collapse-f1-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "queue", "motion"}, Width: 1280, Height: 800, Description: "Queue cover wall during animated sidebar collapse (20-album frame 1 + 14-album frame 16)"},
 		{ID: "album-detail-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "album", "actions"}, Width: 1280, Height: 800, Description: "Album detail + track hover + scroll down/top-return parity"},
 		{ID: "library-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "library", "actions"}, Width: 1280, Height: 800, Description: "Library view + auto-click every library segment/tab"},
 		{ID: "setup-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "setup", "actions"}, Width: 1280, Height: 800, Description: "First-run Setup welcome + interactive mode/control crawl"},
@@ -751,8 +751,8 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 5. Queue cover wall during animated sidebar collapse:
-	//    (a) 20 completed albums at exact frame 1 (avoids count-row threshold)
-	//    (b) 1 running + 14 completed albums tracked through frame 16 (catches count-row disappearance jumping the wall by 24 DIP)
+	//    (a) 20 completed albums at exact frame 1 (catches pre-expanded cover shifts)
+	//    (b) 1 running + 14 completed albums tracked through frame 16 (checks mid-collapse grid/vertical stability)
 	if sess.wantSuite("desktop", []string{"core", "queue", "motion", "actions"}, "queue-sidebar-collapse-f1-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
@@ -794,7 +794,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 		}
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "queue-sidebar-collapse-14-f16-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "queue", "motion"},
-			Description: "Desktop 1280x800 Queue cover wall (1 running + 14 completed) at frame 16 of sidebar collapse (count-row vertical stability)",
+			Description: "Desktop 1280x800 Queue cover wall (1 running + 14 completed) at frame 16 of sidebar collapse (grid/vertical stability)",
 			Width:       1280, Height: 800, Theme: theme,
 		})
 		tt.Close()
