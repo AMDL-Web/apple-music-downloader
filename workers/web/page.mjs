@@ -8,7 +8,7 @@ const DEFAULT_INSTANCE = Object.freeze({
   origin: "https://demo.amdl.dev",
   repoUrl: "https://github.com/AMDL-Web/apple-music-downloader",
   onboarding: "privacy",
-  channels: ["stable", "rc", "main"],
+  channels: ["main", "stable", "rc"],
   lowPressure: false,
   wrapperUrl: "",
   defaultTheme: "album-glass",

@@ -30,7 +30,7 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(demo.zone, "amdl.dev");
   assert.equal(demo.bucket, "amdl-demo-builds");
   assert.equal(demo.upstreamOrigin, "");
-  assert.deepEqual(demo.channels, ["stable", "rc", "main"]);
+  assert.deepEqual(demo.channels, ["main", "stable", "rc"]);
   assert.equal(demo.wisp.url, "same-origin");
   assert.equal(demo.lowPressure, false);
   assert.equal(demo.wrapperUrl, "https://wrapper-demo.amdl.dev");

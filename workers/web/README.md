@@ -170,7 +170,7 @@ node publish.mjs --config ./my-instance.json cleanup [--apply]
 ## Built-in profiles
 
 - **`profiles/self-hosted.json`** (default): personal production web app (`AMDL`, zero demo branding), single-step launch, tracks `stable` releases via `upstreamOrigin`, zero R2 required, `album-glass` default theme, built-in same-origin `/wisp/` relay.
-- **`profiles/demo.json`**: official `demo.amdl.dev` configuration backed by `amdl-demo-builds` R2 bucket with 4-step privacy & relay walkthrough, `stable` / `rc` / `main` channels, pre-filled demo wrapper URL, and `seedConfig`.
+- **`profiles/demo.json`**: official `demo.amdl.dev` configuration backed by `amdl-demo-builds` R2 bucket with 4-step privacy & relay walkthrough, `main` (default) / `stable` / `rc` channels, pre-filled demo wrapper URL, and `seedConfig`.
 
 ## Tests
 
