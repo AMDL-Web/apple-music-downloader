@@ -323,6 +323,27 @@ var previewSceneRegistry = []previewScene{
 		},
 	},
 	{
+		ID:           "queue-to-home",
+		Label:        "8. 队列 → 首页",
+		Description:  "Navigate from a lit Queue screen to Home via the sidebar while the album backdrop eases out",
+		WarmupFrames: 2,
+		Init: func(a *App) error {
+			if len(a.store.Jobs) == 0 {
+				return errors.New("queue-to-home requires at least one job in Queue")
+			}
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenQueue)
+			return nil
+		},
+		Trigger: func(_ *App, rec *ui.Recorder) (previewTriggerResult, error) {
+			pt, err := rec.Click(locales.NavHome())
+			if err != nil {
+				return previewTriggerResult{}, fmt.Errorf("click sidebar Home (%q): %w", locales.NavHome(), err)
+			}
+			return previewTriggerResult{Click: pt, HasClick: true}, nil
+		},
+	},
+	{
 		ID:            "banding-home",
 		Label:         "8. 色带门禁 · 首页与搜索栏（壁纸暗态）",
 		Description:   "Static wallpaper-dark Home render auditing sidebar, blurred wallpaper, and translucent search bar",

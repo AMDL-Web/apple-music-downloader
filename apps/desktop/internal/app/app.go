@@ -383,7 +383,7 @@ func (a *App) applyInitialScreen() {
 			if shouldShowWASMWelcome(a.opts.BrowserConsole, a.demo != nil, a.opts.Shots, loadBrowserWASMWelcomeVersion(), a.currentReleaseVersion()) {
 				a.view.OpenWASMConsoleWelcome(true)
 			} else {
-				a.view.FocusField()
+				a.view.Go(appui.ScreenHome)
 			}
 			break
 		}
@@ -414,10 +414,10 @@ func (a *App) applyInitialScreen() {
 			includeFaststart := showWelcome && !a.settings.UpgradeDismissed(client.UpgradeToolFaststartM4A)
 			a.view.OpenReleaseUpgrade(showWelcome, legacy, includeFaststart, true)
 		} else {
-			a.view.FocusField()
+			a.view.Go(appui.ScreenHome)
 		}
 	default:
-		a.view.FocusField()
+		a.view.Go(appui.ScreenHome)
 	}
 }
 
