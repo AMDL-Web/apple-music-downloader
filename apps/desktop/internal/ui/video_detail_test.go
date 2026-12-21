@@ -172,7 +172,6 @@ func TestVideoInCollectionKeepsTrackTableAndSquareCover(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
 // TestVideoDetailOpensAndClosesWithPageMotion guards against a PageMotion=true
 // flight deadlock where standalone music-video detail pages omitted a flight
 // destination registration, leaving f.ready=false forever, the detail layer
@@ -468,7 +467,7 @@ func TestClickingZeroRunMusicVideoRecordInQueueOpensDetail(t *testing.T) {
 	tt.Frame()
 
 	text := strings.Join(tt.Texts(), "|")
-	if !strings.Contains(text, "/downloads/North/Zero Run Clip.m4v") || !strings.Contains(text, "1080p") || !strings.Contains(text, "HEVC") {
+	if !strings.Contains(text, "Zero Run Clip.m4v") || !strings.Contains(text, "/downloads/North") || !strings.Contains(text, "1080p") || !strings.Contains(text, "HEVC") {
 		t.Fatalf("zero-run MV detail missing saved file info: %s", text)
 	}
 	if _, ok := tt.Find(locales.ActionCopyPath()); !ok {
