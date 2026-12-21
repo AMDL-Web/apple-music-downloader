@@ -1,6 +1,7 @@
 package widgets
 
 import (
+	"amdl/apps/desktop/internal/testkit"
 	"image/color"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ func renderBar(t *testing.T, items []domain.JobItem, width float32) func(x float
 	}, width+20, 10)
 	tt.SetScale(1)
 	tt.Advance(2 * time.Second)
-	img := tt.Image()
+	img := testkit.RenderImage(t, tt)
 	return func(x float32) color.RGBA { return img.RGBAAt(int(x), 5) }
 }
 
@@ -110,7 +111,7 @@ func TestShowAlbumBarEasesDiscreteProgressJumps(t *testing.T) {
 	tt.Advance(time.Second)
 
 	countGreen := func() int {
-		img := tt.Image()
+		img := testkit.RenderImage(t, tt)
 		n := 0
 		for x := 10; x < 310; x++ {
 			if same(img.RGBAAt(x, 5), green) {
@@ -180,7 +181,7 @@ func TestAlbumBarSolidCellFastPathMatchesClippedFill(t *testing.T) {
 		defer tt.Close()
 		tt.SetScale(2)
 		tt.Frame()
-		img := tt.Image()
+		img := testkit.RenderImage(t, tt)
 		return append([]uint8(nil), img.Pix...), img.Bounds().Dx(), img.Bounds().Dy()
 	}
 	got, w, h := render(true)

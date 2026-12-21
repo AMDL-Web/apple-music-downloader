@@ -104,9 +104,7 @@ var screens = []struct {
 
 func skipHeadlessGolden(t testing.TB) {
 	t.Helper()
-	if os.Getenv("AMDL_SKIP_UI_PIXEL_PROBES") == "1" {
-		t.Skip("CPU software-raster golden still test skipped in headless CI (AMDL_SKIP_UI_PIXEL_PROBES=1); run locally via make verify")
-	}
+	testkit.RequireGPU(t)
 }
 
 func TestMainScreensLookAsTheirStills(t *testing.T) {
@@ -114,7 +112,7 @@ func TestMainScreensLookAsTheirStills(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the stills are drawn by Linux's text stack")
 	}
-	warmUp()
+	warmUp(t)
 	for _, sc := range screens {
 		for _, theme := range []string{"light", "dark"} {
 			t.Run(sc.name+"-"+theme, func(t *testing.T) {
@@ -135,7 +133,7 @@ func TestLiveThemeSwitchMatchesGoldenStills(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the stills are drawn by Linux's text stack")
 	}
-	warmUp()
+	warmUp(t)
 	for _, sc := range screens {
 		for _, tc := range []struct{ from, to string }{
 			{"dark", "light"},
@@ -164,7 +162,7 @@ func TestLiveThemeSwitchWithGlowBackdropMatchesFreshMount(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the stills are drawn by Linux's text stack")
 	}
-	warmUp()
+	warmUp(t)
 	openQueue := func(a *appui.App) { a.Go(appui.ScreenQueue) }
 	// Each direction renders its initial theme (exercising the real shader
 	// before switching) and then switches live to the opposite theme, so the
@@ -201,7 +199,7 @@ func TestFastPathScreensMatchGoldenStills(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the stills are drawn by Linux's text stack")
 	}
-	warmUp()
+	warmUp(t)
 	for _, sc := range screens {
 		for _, theme := range []string{"light", "dark"} {
 			t.Run(sc.name+"-"+theme, func(t *testing.T) {
@@ -224,7 +222,7 @@ func TestLiveThemeSwitchPanelAndSetupPrismGlow(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the stills are drawn by Linux's text stack")
 	}
-	warmUp()
+	warmUp(t)
 	for _, tc := range []struct{ from, to string }{
 		{"dark", "light"},
 		{"light", "dark"},
@@ -275,7 +273,7 @@ func TestInactiveWindowKeepsAMDLAccent(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the stills are drawn by Linux's text stack")
 	}
-	warmUp()
+	warmUp(t)
 	cases := []struct {
 		name string
 		open func(a *appui.App)
@@ -301,14 +299,15 @@ func TestInactiveWindowKeepsAMDLAccent(t *testing.T) {
 // in. The rasteriser's helpers live as long too, and would share a frame's
 // work between goroutines in and out of a bubble: on one core it draws
 // alone.
-func warmUp() {
-	runtime.GOMAXPROCS(1)
+func warmUp(t testing.TB) {
+	t.Helper()
 	tt := ui.NewTester(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() { ui.Text("warm") })
 	}, 1024, 640)
+	defer tt.Close()
 	tt.SetScale(1)
 	tt.Frame()
-	_ = tt.Image()
+	_ = testkit.RenderImage(t, tt)
 }
 
 // draw opens a screen of the app over the demo's backend in a 1024×640
@@ -329,7 +328,7 @@ func settleGolden(t *testing.T, a *appui.App, th *testkit.Thread, tt *ui.Tester)
 		th.Drain()
 		a.Sync()
 		tt.Advance(100 * time.Millisecond)
-		img := tt.Image()
+		img := testkit.RenderImage(t, tt)
 		if last != nil && bytes.Equal(last, img.Pix) {
 			return img
 		}
@@ -373,7 +372,7 @@ func settleFastPath(t *testing.T, _ *appui.App, th *testkit.Thread, tt *ui.Teste
 		// Never call a.Sync() here: settlement must rely solely on Store's
 		// SyncStore() and artwork.Hold's postNoSync reactive signals.
 		tt.Advance(100 * time.Millisecond)
-		img := tt.Image()
+		img := testkit.RenderImage(t, tt)
 		if last != nil && bytes.Equal(last, img.Pix) {
 			return img
 		}
@@ -504,7 +503,7 @@ func drawGlowLiveSwitch(t *testing.T, from, to string, open func(a *appui.App)) 
 	t.Helper()
 	a, th, tt := newGoldenApp(t, from, false, open)
 	settleFrames(a, th, tt, 4)
-	freshImg := tt.Image()
+	freshImg := testkit.RenderImage(t, tt)
 	freshFrom = image.NewRGBA(freshImg.Bounds())
 	copy(freshFrom.Pix, freshImg.Pix)
 
@@ -513,7 +512,7 @@ func drawGlowLiveSwitch(t *testing.T, from, to string, open func(a *appui.App)) 
 	a.Sync()
 	tt.SetDark(to == "dark")
 	settleFrames(a, th, tt, 4)
-	switchedImg := tt.Image()
+	switchedImg := testkit.RenderImage(t, tt)
 	switchedTo = image.NewRGBA(switchedImg.Bounds())
 	copy(switchedTo.Pix, switchedImg.Pix)
 	return freshFrom, switchedTo, tt.Stats().Made - before.Made

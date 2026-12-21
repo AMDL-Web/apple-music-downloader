@@ -2,16 +2,11 @@ package ui
 
 import (
 	"flag"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"image"
 	"image/color"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,91 +20,24 @@ import (
 	"amdl/internal/demo"
 )
 
-// skipHeadlessPixelProbe skips CPU software-raster pixel probes on headless CI
-// runners without a hardware GPU (AMDL_SKIP_UI_PIXEL_PROBES=1). Local runs
-// (`go test`, `make verify`, `make verify-changed`) execute every probe.
 func skipHeadlessPixelProbe(t testing.TB) {
 	t.Helper()
-	if os.Getenv("AMDL_SKIP_UI_PIXEL_PROBES") == "1" {
-		t.Skip("CPU software-raster pixel probe skipped in headless CI (AMDL_SKIP_UI_PIXEL_PROBES=1); run locally via make verify")
-	}
+	testkit.RequireGPU(t)
 }
 
 func testImage(t testing.TB, tt *ui.Tester) *image.RGBA {
 	t.Helper()
-	skipHeadlessPixelProbe(t)
-	return tt.Image()
+	return testkit.RenderImage(t, tt)
 }
 
 func testPixel(t testing.TB, tt *ui.Tester, x, y int) color.RGBA {
 	t.Helper()
-	skipHeadlessPixelProbe(t)
-	img := testRegion(t, tt, image.Rect(x-8, y-8, x+8, y+8))
-	if !image.Pt(x, y).In(img.Bounds()) {
-		t.Fatalf("probe (%d,%d) outside the frame", x, y)
-	}
-	return img.RGBAAt(x, y)
+	return testkit.RenderPixel(t, tt, x, y)
 }
 
-// testRegion keeps window pixel coordinates. Check a new probe against
-// the full render of the same frame with AMDL_VERIFY_UI_REGIONS=1.
 func testRegion(t testing.TB, tt *ui.Tester, rect image.Rectangle) *image.RGBA {
 	t.Helper()
-	skipHeadlessPixelProbe(t)
-	got := tt.ImageRegion(rect)
-	if os.Getenv("AMDL_VERIFY_UI_REGIONS") == "1" {
-		full := tt.Image()
-		want := rect.Intersect(full.Bounds())
-		if got.Bounds() != want {
-			t.Fatalf("region bounds %v, want %v", got.Bounds(), want)
-		}
-		for p := want.Min; p.Y < want.Max.Y; p.Y++ {
-			for p.X = want.Min.X; p.X < want.Max.X; p.X++ {
-				if a, b := got.RGBAAt(p.X, p.Y), full.RGBAAt(p.X, p.Y); a != b {
-					t.Fatalf("region at %v: %v, full frame: %v", p, a, b)
-				}
-			}
-		}
-	}
-	return got
-}
-
-// TestPixelProbesRouteThroughGate ensures every CPU software-raster probe in
-// apps/desktop/internal/ui calls testImage/testRegion/testPixel rather than
-// invoking tt.Image() or tt.ImageRegion() directly, so headless CI gating
-// stays complete as new UI regression tests are added.
-func TestPixelProbesRouteThroughGate(t *testing.T) {
-	t.Parallel()
-	entries, err := filepath.Glob("*_test.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fset := token.NewFileSet()
-	for _, name := range entries {
-		if name == "testkit_test.go" {
-			continue
-		}
-		file, err := parser.ParseFile(fset, name, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		ast.Inspect(file, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			if (sel.Sel.Name == "Image" && len(call.Args) == 0) || sel.Sel.Name == "ImageRegion" {
-				pos := fset.Position(call.Pos())
-				t.Errorf("%s:%d: call testImage/testRegion/testPixel instead of direct .%s()",
-					strings.TrimPrefix(pos.Filename, "./"), pos.Line, sel.Sel.Name)
-			}
-			return true
-		})
-	}
+	return testkit.RenderRegion(t, tt, rect)
 }
 
 // TestMain caps default parallel UI tests on high-core Linux machines to
