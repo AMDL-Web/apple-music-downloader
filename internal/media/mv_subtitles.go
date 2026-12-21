@@ -3,10 +3,14 @@ package media
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
@@ -79,27 +83,84 @@ func (d *Downloader) extractMVSubtitles(
 	return tracks
 }
 
-func (d *Downloader) fetchHLSWebVTTTrack(ctx context.Context, playlistURL string, mediaOrigin *time.Duration) ([]subtitles.Cue, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, playlistRequestTimeout)
-	defer cancel()
-	hc := mvstream.HTTPClientFromContext(ctx)
-	var finish func(cdnhttp.DownloadResult, error)
-	if hc == nil {
-		hc, finish = d.beginHLSStreamTransfer(playlistURL)
+type subtitleRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f subtitleRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func (d *Downloader) fetchHLSWebVTTTrack(ctx context.Context, playlistURL string, mediaOrigin *time.Duration) (cues []subtitles.Cue, err error) {
+	fg := mvstream.HTTPClientFromContext(ctx)
+	var (
+		rangeMu     sync.Mutex
+		rangeHC     *http.Client
+		rangeFinish func(cdnhttp.DownloadResult, error)
+		rangeBytes  atomic.Int64
+	)
+	defer func() {
+		rangeMu.Lock()
+		finish := rangeFinish
+		rangeMu.Unlock()
+		if finish != nil {
+			n := rangeBytes.Load()
+			if ctx.Err() != nil {
+				finish(cdnhttp.DownloadResult{Written: n, Total: n}, context.Canceled)
+			} else {
+				finish(cdnhttp.DownloadResult{Written: n, Total: n}, err)
+			}
+		}
+	}()
+
+	segClient := &http.Client{
+		Transport: subtitleRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodGet && req.Header.Get("Range") == "" {
+				body, err := d.fetchMVPlaylistText(req.Context(), req.URL.String())
+				if err != nil {
+					return nil, err
+				}
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Status:        "200 OK",
+					Header:        make(http.Header),
+					Body:          io.NopCloser(strings.NewReader(body)),
+					ContentLength: int64(len(body)),
+					Request:       req,
+				}, nil
+			}
+			hc := fg
+			if hc == nil {
+				rangeMu.Lock()
+				if rangeHC == nil {
+					rangeHC, rangeFinish = d.beginHLSStreamTransfer(req.URL.String())
+				}
+				hc = rangeHC
+				rangeMu.Unlock()
+			}
+			if hc == nil {
+				hc = http.DefaultClient
+			}
+			bounded := *hc
+			if bounded.Timeout <= 0 || bounded.Timeout > playlistRequestTimeout {
+				bounded.Timeout = playlistRequestTimeout
+			}
+			outReq := req.Clone(req.Context())
+			outReq.RequestURI = ""
+			resp, err := bounded.Do(outReq)
+			if err != nil {
+				return nil, err
+			}
+			if resp.ContentLength > 0 {
+				rangeBytes.Add(resp.ContentLength)
+			}
+			return resp, nil
+		}),
 	}
-	cues, err := subtitles.FetchHLSWebVTTWithOptions(reqCtx, playlistURL, subtitles.WebVTTFetchOptions{
-		HTTPClient:    hc,
+
+	return subtitles.FetchHLSWebVTTWithOptions(ctx, playlistURL, subtitles.WebVTTFetchOptions{
+		HTTPClient:    segClient,
 		FetchPlaylist: d.fetchMVPlaylistText,
 		WebVTT:        subtitles.WebVTTOptions{MediaOrigin: mediaOrigin},
 	})
-	if finish != nil {
-		if ctx.Err() != nil {
-			finish(cdnhttp.DownloadResult{}, context.Canceled)
-		} else {
-			finish(cdnhttp.DownloadResult{}, err)
-		}
-	}
-	return cues, err
 }
 
 func toMP4SubtitleInputs(tracks []subtitles.Track) []ammp4.SubtitleTrackInput {

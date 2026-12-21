@@ -77,8 +77,6 @@ func (b orderBlocks) top(inUse bool, i int) float32 {
 	return y
 }
 
-func blocksFor(n, m int) orderBlocks { return codecOrderMetrics.blocks(n, m) }
-
 func where(on, off []string, v string) (inUse bool, i int) {
 	if i := slices.Index(on, v); i >= 0 {
 		return true, i

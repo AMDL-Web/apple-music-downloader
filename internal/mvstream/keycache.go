@@ -91,15 +91,18 @@ func (c *KeyCache) Peek(cacheKey string) (CachedKey, bool) {
 }
 
 // Load returns the cached key for cacheKey or invokes fetch once for concurrent
-// callers. Failed, empty, or canceled fetches are never cached.
-func (c *KeyCache) Load(ctx context.Context, cacheKey string, fetch func() (CachedKey, error)) (CachedKey, error) {
+// callers. The context passed to fetch stays alive as long as at least one
+// waiter remains active, so canceling a superseded caller does not abort a
+// newer waiter sharing the same flight. Failed, empty, or canceled fetches are
+// never cached.
+func (c *KeyCache) Load(ctx context.Context, cacheKey string, fetch func(context.Context) (CachedKey, error)) (CachedKey, error) {
 	if c == nil || cacheKey == "" {
-		return fetch()
+		return fetch(ctx)
 	}
 	v, err := c.ensure().Do(ctx, cacheKey, keyCacheTTL, func(k CachedKey) int64 {
 		return int64(len(k.Key)+len(k.IV)) + 64
-	}, func(context.Context) (CachedKey, error) {
-		k, ferr := fetch()
+	}, func(workCtx context.Context) (CachedKey, error) {
+		k, ferr := fetch(workCtx)
 		if ferr != nil {
 			return CachedKey{}, ferr
 		}

@@ -64,7 +64,7 @@ func TestCatalogAndKeyCacheInvalidate(t *testing.T) {
 	var keyCalls int
 	loadKey := func() {
 		t.Helper()
-		if _, err := kc.Load(t.Context(), "k1", func() (CachedKey, error) {
+		if _, err := kc.Load(t.Context(), "k1", func(context.Context) (CachedKey, error) {
 			keyCalls++
 			return CachedKey{Key: []byte{1, 2, 3}}, nil
 		}); err != nil {

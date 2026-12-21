@@ -2648,3 +2648,132 @@ func TestHLSMusicVideoTerminalSSECarriesQualityLabel(t *testing.T) {
 		t.Fatalf("skipped in-memory JobItem.QualityLabel = %q, want %q", final2.QualityLabel, "1080p")
 	}
 }
+
+func TestMultiSegmentHLSCancellationWithZeroExtraConnsDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+
+	initSeg, fragSeg := testBuildSyntheticFMP4("vide", "avc1", 90000, 1920, 1080, bytes.Repeat([]byte("A"), 256))
+	for iter := range 15 {
+		seg0Started := make(chan struct{})
+		var startedOnce sync.Once
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/init.mp4" {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(initSeg)
+				return
+			}
+			if r.URL.Path == "/seg0.m4s" {
+				startedOnce.Do(func() { close(seg0Started) })
+				<-r.Context().Done()
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(fragSeg)
+		}))
+
+		segs := make([]hls.Segment, 8)
+		for i := range segs {
+			segs[i] = hls.Segment{URI: fmt.Sprintf("%s/seg%d.m4s", srv.URL, i), Duration: 1}
+		}
+		pl := hls.EncryptedMediaPlaylist{InitURI: srv.URL + "/init.mp4", Segments: segs}
+
+		cfg := config.Default()
+		cfg.Download.TempDir = t.TempDir()
+		d := newTestDownloader(&Downloader{
+			cfg:  cfg,
+			http: srv.Client(),
+		})
+		d.segmentPool = &segmentPool{
+			extraConns: ampapi.NewSemaphore(0),
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			done <- d.downloadAndDecryptMultiSegmentHLS(ctx, srv.URL+"/pl.m3u8", pl, nil, nil, filepath.Join(t.TempDir(), "out.mp4"), nil)
+		}()
+
+		select {
+		case <-seg0Started:
+		case <-time.After(3 * time.Second):
+			cancel()
+			srv.Close()
+			t.Fatalf("iter %d: seg0 never started", iter)
+		}
+		cancel()
+
+		select {
+		case err := <-done:
+			if err == nil {
+				srv.Close()
+				t.Fatalf("iter %d: expected cancellation error, got nil", iter)
+			}
+		case <-time.After(3 * time.Second):
+			srv.Close()
+			t.Fatalf("iter %d: multi-segment HLS cancel deadlocked", iter)
+		}
+		srv.Close()
+	}
+}
+
+func TestDownloadHLSAVPairConcurrentProgressBytesNeverRegress(t *testing.T) {
+	t.Parallel()
+
+	vInit, vFrag := testBuildSyntheticFMP4("vide", "avc1", 90000, 1920, 1080, bytes.Repeat([]byte("V"), 512))
+	aInit, aFrag := testBuildSyntheticFMP4("soun", "mp4a", 48000, 0, 0, bytes.Repeat([]byte("A"), 256))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v-init.mp4":
+			_, _ = w.Write(vInit)
+		case r.URL.Path == "/a-init.mp4":
+			_, _ = w.Write(aInit)
+		case strings.HasPrefix(r.URL.Path, "/v-"):
+			_, _ = w.Write(vFrag)
+		default:
+			_, _ = w.Write(aFrag)
+		}
+	}))
+	defer srv.Close()
+
+	makePL := func(prefix, initURI string, count int) hls.EncryptedMediaPlaylist {
+		segs := make([]hls.Segment, count)
+		for i := range segs {
+			segs[i] = hls.Segment{URI: fmt.Sprintf("%s/%s-%d.m4s", srv.URL, prefix, i), Duration: 1}
+		}
+		return hls.EncryptedMediaPlaylist{InitURI: srv.URL + "/" + initURI, Segments: segs}
+	}
+
+	cfg := config.Default()
+	cfg.Download.TempDir = t.TempDir()
+	d := newTestDownloader(&Downloader{
+		cfg:  cfg,
+		http: srv.Client(),
+	})
+
+	var prevBytes int64
+	var prevFrac float64
+	var calls int
+	tmp := t.TempDir()
+	_, err := d.downloadHLSAVPairWithResume(
+		t.Context(),
+		srv.URL+"/v.m3u8", makePL("v", "v-init.mp4", 64), nil, nil, filepath.Join(tmp, "v.mp4"), hlsResumeSpec{},
+		srv.URL+"/a.m3u8", makePL("a", "a-init.mp4", 64), nil, nil, filepath.Join(tmp, "a.mp4"), hlsResumeSpec{},
+		func(frac float64, doneBytes int64) {
+			calls++
+			if doneBytes < prevBytes {
+				t.Errorf("progress bytes regressed: %d -> %d", prevBytes, doneBytes)
+			}
+			if frac < prevFrac {
+				t.Errorf("progress frac regressed: %f -> %f", prevFrac, frac)
+			}
+			prevBytes = doneBytes
+			prevFrac = frac
+		},
+	)
+	if err != nil {
+		t.Fatalf("downloadHLSAVPairWithResume: %v", err)
+	}
+	if calls == 0 || prevBytes == 0 {
+		t.Fatalf("expected progress updates, got calls=%d bytes=%d", calls, prevBytes)
+	}
+}

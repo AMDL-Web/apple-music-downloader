@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"os"
@@ -138,8 +137,8 @@ func acquireContentKeyCached(
 	if ck == "" {
 		return drm.AcquireContentKey(ctx, live, adamID, pl, dev)
 	}
-	res, err := cache.Load(ctx, ck, func() (mvstream.CachedKey, error) {
-		k, err := drm.AcquireContentKey(ctx, live, adamID, pl, dev)
+	res, err := cache.Load(ctx, ck, func(workCtx context.Context) (mvstream.CachedKey, error) {
+		k, err := drm.AcquireContentKey(workCtx, live, adamID, pl, dev)
 		if err != nil {
 			return mvstream.CachedKey{}, err
 		}
@@ -344,29 +343,53 @@ func (d *Downloader) downloadHLSAVPairWithResume(
 	dlCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	var videoDone, audioDone atomic.Int64
-	var videoTotal, audioTotal atomic.Int64
-	videoTotal.Store(videoPL.EstimatedBytes())
-	audioTotal.Store(audioPL.EstimatedBytes())
-	var videoSegFrac, audioSegFrac atomic.Uint64
-
 	var reportMu sync.Mutex
-	var maxFrac float64
-	report := func() {
+	var (
+		videoDone, audioDone       int64
+		videoTotal                 = videoPL.EstimatedBytes()
+		audioTotal                 = audioPL.EstimatedBytes()
+		videoSegFrac, audioSegFrac float64
+		maxFrac                    float64
+		maxDoneBytes               int64
+	)
+	updateTrack := func(isVideo bool, done, total int64, segFrac float64) {
+		reportMu.Lock()
+		defer reportMu.Unlock()
+		if isVideo {
+			if done > videoDone {
+				videoDone = done
+			}
+			if total > 0 {
+				videoTotal = total
+			}
+			if f := clampFrac(segFrac); f > videoSegFrac {
+				videoSegFrac = f
+			}
+		} else {
+			if done > audioDone {
+				audioDone = done
+			}
+			if total > 0 {
+				audioTotal = total
+			}
+			if f := clampFrac(segFrac); f > audioSegFrac {
+				audioSegFrac = f
+			}
+		}
 		if onProgress == nil {
 			return
 		}
-		reportMu.Lock()
-		defer reportMu.Unlock()
-		vDone, aDone := videoDone.Load(), audioDone.Load()
-		vTot, aTot := videoTotal.Load(), audioTotal.Load()
-		var frac float64
-		if vTot > 0 && aTot > 0 {
-			frac = float64(vDone+aDone) / float64(vTot+aTot)
+		doneSum := videoDone + audioDone
+		if doneSum < maxDoneBytes {
+			doneSum = maxDoneBytes
 		} else {
-			vf := float64(videoSegFrac.Load()) / 10000.0
-			af := float64(audioSegFrac.Load()) / 10000.0
-			frac = 0.90*vf + 0.10*af
+			maxDoneBytes = doneSum
+		}
+		var frac float64
+		if videoTotal > 0 && audioTotal > 0 {
+			frac = float64(doneSum) / float64(videoTotal+audioTotal)
+		} else {
+			frac = 0.90*videoSegFrac + 0.10*audioSegFrac
 		}
 		frac = clampFrac(frac)
 		if frac < maxFrac {
@@ -374,7 +397,7 @@ func (d *Downloader) downloadHLSAVPairWithResume(
 		} else {
 			maxFrac = frac
 		}
-		onProgress(frac, vDone+aDone)
+		onProgress(frac, doneSum)
 	}
 
 	var videoErr, audioErr error
@@ -383,12 +406,7 @@ func (d *Downloader) downloadHLSAVPairWithResume(
 	go func() {
 		defer wg.Done()
 		videoErr = d.downloadAndDecryptHLSStreamWithResume(dlCtx, videoPlaylistURL, videoPL, videoKey, videoIV, videoDst, videoResume, func(done, total int64, segFrac float64) {
-			videoDone.Store(done)
-			if total > 0 {
-				videoTotal.Store(total)
-			}
-			videoSegFrac.Store(uint64(clampFrac(segFrac) * 10000))
-			report()
+			updateTrack(true, done, total, segFrac)
 		})
 		if videoErr != nil {
 			cancel()
@@ -397,19 +415,16 @@ func (d *Downloader) downloadHLSAVPairWithResume(
 	go func() {
 		defer wg.Done()
 		audioErr = d.downloadAndDecryptHLSStreamWithResume(dlCtx, audioPlaylistURL, audioPL, audioKey, audioIV, audioDst, audioResume, func(done, total int64, segFrac float64) {
-			audioDone.Store(done)
-			if total > 0 {
-				audioTotal.Store(total)
-			}
-			audioSegFrac.Store(uint64(clampFrac(segFrac) * 10000))
-			report()
+			updateTrack(false, done, total, segFrac)
 		})
 		if audioErr != nil {
 			cancel()
 		}
 	}()
 	wg.Wait()
-	totalBytes := max(videoDone.Load()+audioDone.Load(), videoTotal.Load()+audioTotal.Load())
+	reportMu.Lock()
+	totalBytes := max(maxDoneBytes, videoTotal+audioTotal)
+	reportMu.Unlock()
 	if videoErr != nil {
 		return totalBytes, fmt.Errorf("video track: %w", videoErr)
 	}
@@ -417,18 +432,6 @@ func (d *Downloader) downloadHLSAVPairWithResume(
 		return totalBytes, fmt.Errorf("audio track: %w", audioErr)
 	}
 	return totalBytes, nil
-}
-
-func (d *Downloader) downloadAndDecryptHLSStream(
-	ctx context.Context,
-	playlistURL string,
-	pl hls.EncryptedMediaPlaylist,
-	key []byte,
-	contentIV []byte,
-	dstPath string,
-	onProgress func(doneBytes, totalBytes int64, segFrac float64),
-) error {
-	return d.downloadAndDecryptHLSStreamWithResume(ctx, playlistURL, pl, key, contentIV, dstPath, hlsResumeSpec{}, onProgress)
 }
 
 func (d *Downloader) downloadAndDecryptHLSStreamWithResume(
@@ -941,16 +944,19 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 	}
 	segAttempts := hlsSegmentAttemptLimit(ctx, d)
 	var downloadedBytes atomic.Int64
-	var maxReportedBytes atomic.Int64
 	var fetchedBytes atomic.Int64
 	var fetchedSegs atomic.Int64
-	var maxSegFracBits atomic.Uint64
+	var progressMu sync.Mutex
+	var maxReportedBytes int64
+	var maxSegFrac float64
 	estTotal := pl.EstimatedBytes()
 	totalSegs := len(pl.Segments)
 	reportProgress := func() {
 		if onProgress == nil {
 			return
 		}
+		progressMu.Lock()
+		defer progressMu.Unlock()
 		n := downloadedBytes.Load()
 		var segFrac float64
 		if totalSegs > 0 {
@@ -970,30 +976,19 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 			}
 		}
 		segFrac = clampFrac(segFrac)
-		// Keep reported bytes and fraction strictly monotonic across retries.
-		reported := n
-		for {
-			prev := maxReportedBytes.Load()
-			if reported < prev {
-				reported = prev
-				break
-			}
-			if maxReportedBytes.CompareAndSwap(prev, reported) {
-				break
-			}
+		// Keep reported bytes and fraction strictly monotonic across retries
+		// and concurrent segment workers by serializing the callback under progressMu.
+		if n < maxReportedBytes {
+			n = maxReportedBytes
+		} else {
+			maxReportedBytes = n
 		}
-		for {
-			prevBits := maxSegFracBits.Load()
-			prev := math.Float64frombits(prevBits)
-			if segFrac < prev {
-				segFrac = prev
-				break
-			}
-			if maxSegFracBits.CompareAndSwap(prevBits, math.Float64bits(segFrac)) {
-				break
-			}
+		if segFrac < maxSegFrac {
+			segFrac = maxSegFrac
+		} else {
+			maxSegFrac = segFrac
 		}
-		onProgress(reported, estTotal, segFrac)
+		onProgress(n, estTotal, segFrac)
 	}
 	reportBytes := func(delta int64) {
 		if gate != nil && delta > 0 {
@@ -1214,6 +1209,9 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 		}
 		var activeExtra atomic.Int32
 		acquireNetSlot := func() (func(), error) {
+			if err := fetchCtx.Err(); err != nil {
+				return nil, err
+			}
 			select {
 			case primarySem <- struct{}{}:
 				return func() { <-primarySem }, nil
@@ -1260,7 +1258,10 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 				}
 				releaseNet, acqErr := acquireNetSlot()
 				if acqErr != nil {
-					<-lookahead
+					select {
+					case <-lookahead:
+					default:
+					}
 					return
 				}
 				workerWG.Add(1)
@@ -1274,28 +1275,17 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 
 		defer func() {
 			cancelFetch()
-			done := make(chan struct{})
-			go func() {
-				workerWG.Wait()
-				close(done)
-			}()
-			for {
+			workerWG.Wait()
+			for _, ch := range slots {
 				select {
-				case <-done:
-					for _, ch := range slots {
-						select {
-						case res := <-ch:
-							if res.release != nil {
-								res.release()
-							}
-							if res.path != "" {
-								_ = os.Remove(res.path)
-							}
-						default:
-						}
+				case res := <-ch:
+					if res.release != nil {
+						res.release()
 					}
-					return
-				case <-lookahead:
+					if res.path != "" {
+						_ = os.Remove(res.path)
+					}
+				default:
 				}
 			}
 		}()
@@ -1647,7 +1637,9 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 					if dec > p.Decrypt {
 						p.Decrypt = dec
 					}
-					p.DownloadBytes = max(doneBytes, 0)
+					if doneBytes > p.DownloadBytes {
+						p.DownloadBytes = doneBytes
+					}
 				})
 			},
 		)

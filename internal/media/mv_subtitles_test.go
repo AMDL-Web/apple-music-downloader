@@ -138,3 +138,56 @@ func TestFetchHLSWebVTTTrackUsesUnifiedHTTPRouting(t *testing.T) {
 		t.Fatalf("segHits=%d fgTransportHits=%d, want 1 and 2 (playlist + segment via unified client)", segHits.Load(), fgTransportHits.Load())
 	}
 }
+
+func TestFetchHLSWebVTTNonRangeSegmentShortReadRetries(t *testing.T) {
+	t.Parallel()
+
+	const validVTT = "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nRetried subtitle\n"
+	var segAttempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/subs.m3u8":
+			fmt.Fprint(w, strings.Join([]string{
+				"#EXTM3U",
+				"#EXT-X-TARGETDURATION:6",
+				"#EXTINF:5.0,",
+				"seg0.webvtt",
+				"#EXT-X-ENDLIST",
+			}, "\n"))
+		case "/seg0.webvtt":
+			if segAttempts.Add(1) == 1 {
+				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(validVTT)+64))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("WEBVTT\n"))
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_ = conn.Close()
+					}
+				}
+				return
+			}
+			fmt.Fprint(w, validVTT)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	d := newTestDownloader(&Downloader{
+		cfg:  config.Default(),
+		http: srv.Client(),
+	})
+	cues, err := d.fetchHLSWebVTTTrack(t.Context(), srv.URL+"/subs.m3u8", nil)
+	if err != nil {
+		t.Fatalf("fetchHLSWebVTTTrack short-read retry failed: %v", err)
+	}
+	if segAttempts.Load() != 2 {
+		t.Fatalf("segAttempts = %d, want 2", segAttempts.Load())
+	}
+	if len(cues) != 1 || cues[0].Text != "Retried subtitle" {
+		t.Fatalf("cues = %+v, want Retried subtitle", cues)
+	}
+}
