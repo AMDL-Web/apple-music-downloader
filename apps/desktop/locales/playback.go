@@ -373,13 +373,13 @@ func PlayerNotchGreetTitle() string {
 	return pickLang("Control playback from the notch", "在刘海处即可控制播放", "在劉海處即可控制播放", "ノッチから再生を操作")
 }
 func PlayerNotchGreetHint() string {
-	return pickLang("Rest the pointer here to pause or skip", "将指针停在这里即可暂停或切歌", "將游標停在這裡即可暫停或切歌", "ここにカーソルを置くと操作できます")
+	return pickLang("Rest the pointer here to pause or skip", "将指针停在这里即可暂停或切歌", "將游標停在這裡即可暫停或切歌", "カーソルを置くと操作可能")
 }
 func PlayerNotchGreetTopTitle() string {
 	return pickLang("Control playback from the top edge", "在屏幕顶部即可控制播放", "在螢幕頂部即可控制播放", "画面上部から再生を操作")
 }
 func PlayerNotchGreetTopHint() string {
-	return pickLang("Rest at top center to pause or skip", "停在顶部中央即可暂停或切歌", "停在頂部中央即可暫停或切歌", "上部中央にカーソルを置くと操作できます")
+	return pickLang("Rest at top center to pause or skip", "停在顶部中央即可暂停或切歌", "停在頂部中央即可暫停或切歌", "上部中央に置くと操作可能")
 }
 func PlayerNotchTurnOn() string {
 	return pickLang("Turn On", "开启", "開啟", "オンにする")
