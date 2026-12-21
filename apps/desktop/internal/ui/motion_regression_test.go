@@ -619,45 +619,29 @@ func TestMotionM4RightHandleDragAndEscCancelPhysics(t *testing.T) {
 		}
 
 		// Verify floating ghost pixels are visibly rendered under pointer.
-		img := testImage(t, tt)
-		gLeft := int(x1 - a.set.order.grabX)
-		gTop := int(y1 - a.set.order.grabY)
-		bright := 0
-		for y := gTop + 6; y < gTop+int(orderRow)-6; y++ {
-			for x := gLeft + 24; x < gLeft+180; x++ {
-				c := img.RGBAAt(x, y)
-				if c.R > 150 && c.G > 150 && c.B > 150 {
-					bright++
+		t.Run("pixels", func(t *testing.T) {
+			img := testImage(t, tt)
+			gLeft := int(x1 - a.set.order.grabX)
+			gTop := int(y1 - a.set.order.grabY)
+			bright := 0
+			for y := gTop + 6; y < gTop+int(orderRow)-6; y++ {
+				for x := gLeft + 24; x < gLeft+180; x++ {
+					c := img.RGBAAt(x, y)
+					if c.R > 150 && c.G > 150 && c.B > 150 {
+						bright++
+					}
 				}
 			}
-		}
-		if bright < 20 {
-			t.Errorf("orderfield drag ghost invisible under cursor (bright pixels=%d < 20)", bright)
-		}
+			if bright < 20 {
+				t.Errorf("orderfield drag ghost invisible under cursor (bright pixels=%d < 20)", bright)
+			}
+		})
 
 		// Press Esc and track returning row Y(t) over 25 frames: monotonic with zero double overshoot.
 		tt.Key(0, ui.KeyEscape)
 		tt.Frame()
 		tt.Release(ui.Point{X: x1, Y: y1})
-		loY, hiY := min(rAlac.Y, rAc3.Y)-6, max(rAlac.Y, rAc3.Y)+6
-		var prevY float32
-		for frame := range 25 {
-			tt.Advance(16 * time.Millisecond)
-			curR, ok := tt.Find("ALAC (lossless)")
-			if !ok {
-				continue
-			}
-			if curR.Y < loY || curR.Y > hiY {
-				t.Errorf("orderfield Esc return frame %d: Y=%.1f overshot [%.1f, %.1f]", frame, curR.Y, loY, hiY)
-			}
-			if frame > 0 && curR.Y > prevY+1.5 {
-				t.Errorf("orderfield Esc return frame %d: Y moved away from origin (%.1f -> %.1f)", frame, prevY, curR.Y)
-			}
-			prevY = curR.Y
-		}
-		if math.Abs(float64(prevY-rAlac.Y)) > 2 {
-			t.Errorf("orderfield Esc return ended at Y=%.1f, want origin %.1f", prevY, rAlac.Y)
-		}
+		checkEscReturn(t, tt, "ALAC (lossless)", rAlac.Y, rAc3.Y)
 		assertZeroDiagnostics(t, tt, "m4-orderfield")
 	})
 
@@ -710,40 +694,56 @@ func TestMotionM4RightHandleDragAndEscCancelPhysics(t *testing.T) {
 			tt.Advance(16 * time.Millisecond)
 		}
 		// Verify ghost pixels visible under cursor.
-		img := testImage(t, tt)
-		gLeft := int(x1 - a.qd.grabX)
-		gTop := int(y1 - a.qd.grabY)
-		refBg := img.RGBAAt(max(0, gLeft-8), max(0, gTop+4))
-		ghostPx := regionDistinctPixels(img, ui.Rect{X: float32(gLeft + 12), Y: float32(gTop + 6), W: 220, H: queueRow - 12}, refBg, 35)
-		if ghostPx < 40 {
-			t.Errorf("queueorder drag ghost invisible under cursor (distinct pixels=%d < 40)", ghostPx)
-		}
+		t.Run("pixels", func(t *testing.T) {
+			img := testImage(t, tt)
+			gLeft := int(x1 - a.qd.grabX)
+			gTop := int(y1 - a.qd.grabY)
+			refBg := img.RGBAAt(max(0, gLeft-8), max(0, gTop+4))
+			ghostPx := regionDistinctPixels(img, ui.Rect{X: float32(gLeft + 12), Y: float32(gTop + 6), W: 220, H: queueRow - 12}, refBg, 35)
+			if ghostPx < 40 {
+				t.Errorf("queueorder drag ghost invisible under cursor (distinct pixels=%d < 40)", ghostPx)
+			}
+		})
 
 		// Esc cancel: monotonic return to originY with zero double overshoot.
 		tt.Key(0, ui.KeyEscape)
 		tt.Frame()
 		tt.Release(ui.Point{X: x1, Y: y1})
-		loY, hiY := min(rFirst.Y, rLast.Y)-6, max(rFirst.Y, rLast.Y)+6
-		var prevY float32
-		for frame := range 25 {
-			tt.Advance(16 * time.Millisecond)
-			curR, ok := tt.Find(q[0].Name())
-			if !ok {
-				continue
-			}
-			if curR.Y < loY || curR.Y > hiY {
-				t.Errorf("queueorder Esc return frame %d: Y=%.1f overshot [%.1f, %.1f]", frame, curR.Y, loY, hiY)
-			}
-			if frame > 0 && curR.Y > prevY+1.5 {
-				t.Errorf("queueorder Esc return frame %d: Y moved away from origin (%.1f -> %.1f)", frame, prevY, curR.Y)
-			}
-			prevY = curR.Y
-		}
-		if math.Abs(float64(prevY-rFirst.Y)) > 2 {
-			t.Errorf("queueorder Esc return ended at Y=%.1f, want origin %.1f", prevY, rFirst.Y)
-		}
+		checkEscReturn(t, tt, q[0].Name(), rFirst.Y, rLast.Y)
 		assertZeroDiagnostics(t, tt, "m4-queueorder")
 	})
+}
+
+// The row must remain mounted and slide back through intermediate
+// positions. A jump straight to the origin also satisfies the end bounds.
+func checkEscReturn(t *testing.T, tt *ui.Tester, name string, origin, dragged float32) {
+	t.Helper()
+	lo, hi := origin-6, dragged+6
+	prev := dragged
+	intermediate := 0
+	for frame := range 25 {
+		tt.Advance(16 * time.Millisecond)
+		row, ok := tt.Find(name)
+		if !ok {
+			t.Fatalf("Esc return frame %d: row %q disappeared", frame, name)
+		}
+		if row.Y < lo || row.Y > hi {
+			t.Fatalf("Esc return frame %d: %q Y=%.1f overshot [%.1f, %.1f]", frame, name, row.Y, lo, hi)
+		}
+		if frame > 0 && row.Y > prev+1.5 {
+			t.Fatalf("Esc return frame %d: %q moved away from origin (%.1f -> %.1f)", frame, name, prev, row.Y)
+		}
+		if row.Y < prev-0.5 && row.Y > origin+2 {
+			intermediate++
+		}
+		prev = row.Y
+	}
+	if math.Abs(float64(prev-origin)) > 2 {
+		t.Fatalf("Esc return of %q ended at Y=%.1f, want %.1f", name, prev, origin)
+	}
+	if intermediate < 2 {
+		t.Fatalf("Esc return of %q had only %d intermediate positions", name, intermediate)
+	}
 }
 
 // TestLayer4SSEChaos30HzConcurrent (Layer 4) injects 30Hz (33ms) SSE active

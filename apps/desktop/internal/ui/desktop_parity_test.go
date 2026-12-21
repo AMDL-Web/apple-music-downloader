@@ -106,7 +106,22 @@ func TestRecentWallSpacingWhenLastCoverFits(t *testing.T) {
 			if gap := first.Y - hero.Y - hero.H; gap != 26 {
 				t.Fatalf("hero to wall gap = %g, want 24 DIP hero padding plus 2 DIP wall inset", gap)
 			}
-			for range 2 {
+			// The last cover must cross the fit boundary. A stationary wall
+			// would also satisfy the vertical position check on its own.
+			checkCount := func(want int) {
+				t.Helper()
+				visible := 0
+				for _, job := range jobs[1:] {
+					if r, ok := tt.Find(job.Title); ok && r.H == wallTile && r.X >= 0 && r.X+r.W <= tc.w {
+						visible++
+					}
+				}
+				if visible != want {
+					t.Fatalf("visible covers = %d, want %d of %d", visible, want, tc.done)
+				}
+			}
+			checkCount(tc.done - 1)
+			for _, want := range []int{tc.done, tc.done - 1} {
 				a.ToggleSidebar()
 				for frame := range 20 {
 					tt.Frame()
@@ -115,6 +130,7 @@ func TestRecentWallSpacingWhenLastCoverFits(t *testing.T) {
 						t.Fatalf("frame %d: cover moved vertically, first %v, now %v", frame, first, b)
 					}
 				}
+				checkCount(want)
 			}
 		})
 	}

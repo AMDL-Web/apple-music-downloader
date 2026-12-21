@@ -977,95 +977,71 @@ func TestReleaseDateToggleMotionSteadyGeometry(t *testing.T) {
 		t.Fatalf("missing RELEASED, Anime, or default 2023: %q", tt.Texts())
 	}
 
-	// Place pointer on the shared "2023" prefix so hover stays constant across
-	// both toggle directions and verify "2023" pixels never blink or shift
-	// while ".05.10" fades in and back out smoothly.
-	diffRect2x := func(a, b *image.RGBA, r ui.Rect) int {
-		x0, y0 := max(int(r.X*2), a.Rect.Min.X), max(int(r.Y*2), a.Rect.Min.Y)
-		x1, y1 := min(int((r.X+r.W)*2), a.Rect.Max.X), min(int((r.Y+r.H)*2), a.Rect.Max.Y)
-		diffs := 0
-		for y := y0; y < y1; y++ {
-			for x := x0; x < x1; x++ {
-				if a.RGBAAt(x, y) != b.RGBAAt(x, y) {
-					diffs++
-				}
-			}
-		}
-		return diffs
-	}
+	// Keep the hover fixed. Geometry and the actual toggle must be
+	// exercised even on hosts that cannot compare the rendered pixels.
 	clickPt := yearRect.Center()
 	tt.Hover("2023")
 	tt.Advance(200 * time.Millisecond)
-	yearImg := testImage(t, tt)
-
-	// Default YYYY -> click expands to YYYY.MM.DD.
-	tt.ClickAt(clickPt)
-	var inMidImg, inSettledImg *image.RGBA
-	for f := 1; f <= 20; f++ {
-		tt.Frame()
-		img := testImage(t, tt)
-		if r, ok := tt.Find("RELEASED"); !ok || r != relLabel0 {
-			t.Fatalf("frame %d (to-full): RELEASED label moved: got %+v, want %+v", f, r, relLabel0)
-		}
-		if g, ok := tt.Find("Anime"); !ok || g != genre0 {
-			t.Fatalf("frame %d (to-full): sibling GENRE moved: got %+v, want %+v", f, g, genre0)
-		}
-		if diff := diffRect2x(yearImg, img, yearRect); diff != 0 {
-			t.Fatalf("frame %d (to-full): shared 2023 prefix changed %d pixels (want 0)", f, diff)
-		}
-		if f == 4 {
-			inMidImg = img
-		}
-		if f == 20 {
-			inSettledImg = img
-		}
+	deviceRect := func(r ui.Rect) image.Rectangle {
+		return image.Rect(int(r.X*2), int(r.Y*2), int((r.X+r.W)*2), int((r.Y+r.H)*2))
 	}
-	suffixRect, okS := tt.Find(".05.10")
-	if !okS {
-		t.Fatalf("missing expanded suffix .05.10: %q", tt.Texts())
-	}
-	if yearRect.Y != suffixRect.Y || yearRect.H != suffixRect.H {
-		t.Errorf("year and suffix misaligned: year=%+v suffix=%+v", yearRect, suffixRect)
-	}
-	if diffRect2x(yearImg, inMidImg, suffixRect) == 0 || diffRect2x(inMidImg, inSettledImg, suffixRect) == 0 {
-		t.Errorf("suffix .05.10 did not fade in progressively: start->mid=%d mid->settled=%d",
-			diffRect2x(yearImg, inMidImg, suffixRect), diffRect2x(inMidImg, inSettledImg, suffixRect))
-	}
-	if got := valueUnder(t, tt, "RELEASED"); got != "2023.05.10" {
-		t.Fatalf("settled Released after to-full motion = %q, want 2023.05.10", got)
-	}
-
-	// Expanded YYYY.MM.DD -> click collapses back to YYYY.
-	fullImg := inSettledImg
-	tt.ClickAt(clickPt)
-	var outMidImg, outSettledImg *image.RGBA
-	for f := 1; f <= 20; f++ {
-		tt.Frame()
-		img := testImage(t, tt)
-		if r, ok := tt.Find("RELEASED"); !ok || r != relLabel0 {
-			t.Fatalf("frame %d (to-year): RELEASED label moved: got %+v, want %+v", f, r, relLabel0)
+	year := deviceRect(yearRect)
+	// Keep just the date row while its suffix is appearing/disappearing.
+	row := image.Rect(year.Min.X, year.Min.Y, 1280*2, year.Max.Y)
+	start := captureForPixelCheck(t, tt, row)
+	toggle := func(want string) []*image.RGBA {
+		t.Helper()
+		tt.ClickAt(clickPt)
+		frames := make([]*image.RGBA, 20)
+		for i := range frames {
+			tt.Frame()
+			for text, before := range map[string]ui.Rect{"RELEASED": relLabel0, "Anime": genre0, "2023": yearRect} {
+				if got, ok := tt.Find(text); !ok || got != before {
+					t.Fatalf("frame %d (to %s): %s moved or disappeared: got %+v, want %+v", i+1, want, text, got, before)
+				}
+			}
+			frames[i] = captureForPixelCheck(t, tt, row)
 		}
-		if g, ok := tt.Find("Anime"); !ok || g != genre0 {
-			t.Fatalf("frame %d (to-year): sibling GENRE moved: got %+v, want %+v", f, g, genre0)
+		if got := valueUnder(t, tt, "RELEASED"); got != want {
+			t.Fatalf("settled release date = %q, want %q", got, want)
 		}
-		if diff := diffRect2x(fullImg, img, yearRect); diff != 0 {
-			t.Fatalf("frame %d (to-year): shared 2023 prefix changed %d pixels (want 0)", f, diff)
-		}
-		if f == 2 {
-			outMidImg = img
-		}
-		if f == 20 {
-			outSettledImg = img
-		}
-	}
-	if diffRect2x(fullImg, outMidImg, suffixRect) == 0 || diffRect2x(outMidImg, outSettledImg, suffixRect) == 0 {
-		t.Errorf("suffix .05.10 did not fade out progressively: start->mid=%d mid->settled=%d",
-			diffRect2x(fullImg, outMidImg, suffixRect), diffRect2x(outMidImg, outSettledImg, suffixRect))
+		return frames
 	}
 	if got := valueUnder(t, tt, "RELEASED"); got != "2023" {
-		t.Fatalf("settled Released after to-year motion = %q, want 2023", got)
+		t.Fatalf("initial release date = %q, want 2023", got)
 	}
-	if diff := diffRect2x(yearImg, outSettledImg, suffixRect); diff != 0 {
-		t.Errorf("suffix .05.10 did not settle back to empty: %d differing pixels", diff)
+	opening := toggle("2023.05.10")
+	suffixRect, ok := tt.Find(".05.10")
+	suffix := deviceRect(suffixRect)
+	if !ok || yearRect.Y != suffixRect.Y || yearRect.H != suffixRect.H || suffix.Empty() || !suffix.In(row) {
+		t.Fatalf("missing or misaligned suffix: year=%+v suffix=%+v", yearRect, suffixRect)
 	}
+	closing := toggle("2023")
+	t.Run("pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		equal := func(a, b *image.RGBA, r image.Rectangle) bool {
+			return countRegionDiff(a, b, r.Min.X, r.Max.X, r.Min.Y, r.Max.Y) == 0
+		}
+		checkFade := func(direction string, before *image.RGBA, frames []*image.RGBA, mid int) *image.RGBA {
+			t.Helper()
+			for i, img := range frames {
+				if !equal(before, img, year) {
+					t.Fatalf("fade %s frame %d: shared year pixels changed", direction, i+1)
+				}
+			}
+			end := frames[len(frames)-1]
+			if equal(before, frames[mid-1], suffix) || equal(frames[mid-1], end, suffix) {
+				t.Errorf("suffix did not fade %s progressively", direction)
+			}
+			return end
+		}
+		full := checkFade("in", start, opening, 4)
+		if equal(start, full, suffix) {
+			t.Error("expanded suffix is invisible")
+		}
+		end := checkFade("out", full, closing, 2)
+		if !equal(start, end, suffix) {
+			t.Error("suffix did not settle back to empty")
+		}
+	})
 }

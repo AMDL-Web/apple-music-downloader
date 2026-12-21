@@ -152,43 +152,47 @@ func TestMiniPlayerQueuePopover(t *testing.T) {
 	}
 	// At the end of the queue only the top edge has more tracks beyond it.
 	first, last := find("36"), find("40")
-	plain := testImage(t, tt)
+	panel := image.Rect(0, 0, sidebarWidth, 560)
+	plain := captureForPixelCheck(t, tt, panel)
 	a.EdgeFades = true
 	a.Sync()
 	tt.Frame()
-	faded := testImage(t, tt)
-	// Allow rounding when the shader composites the otherwise opaque bottom row.
-	if top, bottom := rectMeanAbsDiff(plain, faded, first), rectMeanAbsDiff(plain, faded, last); top < 2 || bottom > 1 {
-		t.Fatalf("queue should fade only the edge with more tracks: top %.2f, bottom %.2f", top, bottom)
-	}
-	// The left inset is clear of the row and of the player's seek rail.
-	x := int(next.X) - 3
-	if panel, card := faded.At(x, int(next.Center().Y)), faded.At(x, int(seek.Center().Y)); panel != card {
-		t.Errorf("mini queue and player surfaces differ: %v vs %v", panel, card)
-	}
-	// Only the playing row should stand out, even after the tooltip delay.
+	faded := captureForPixelCheck(t, tt, panel)
+	current := find(q[37].Title)
 	tt.MoveTo(next.Center())
 	tt.Advance(time.Second)
-	hover := testImage(t, tt)
-	if regionDiffPixels(faded, hover, next) != 0 || regionDiffPixels(faded, hover, find(q[37].Title)) != 0 {
-		t.Error("hovering a queue row changed its ink or covered the current song")
-	}
+	hover := captureForPixelCheck(t, tt, panel)
 	click(next)
 	if sent.Action != "playAt" || sent.Value != 38 {
 		t.Fatalf("jump to repeated song: %v", sent)
 	}
 	p.Update(listening.Status{ID: "11", Index: 38, Playing: true, Volume: .6})
 	tt.Frame()
-	// A track change should recolor the text, not paint the row behind it.
-	changed := testImage(t, tt)
-	if regionDiffPixels(hover, changed, find("39")) == 0 {
-		t.Error("the new current song number did not change color")
-	}
-	x, y := int(next.X)+3, int(next.Center().Y)
-	if hover.At(x, y) != changed.At(x, y) {
-		t.Error("the current song gained a separate background")
-	}
-	click(find("39"))
+	changed := captureForPixelCheck(t, tt, panel)
+	number := find("39")
+	t.Run("pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		// Allow rounding when the shader composites the opaque bottom row.
+		if top, bottom := rectMeanAbsDiff(plain, faded, first), rectMeanAbsDiff(plain, faded, last); top < 2 || bottom > 1 {
+			t.Errorf("queue should fade only the edge with more tracks: top %.2f, bottom %.2f", top, bottom)
+		}
+		// The left inset is clear of the row and of the player's seek rail.
+		x := int(next.X) - 3
+		if bg, card := faded.At(x, int(next.Center().Y)), faded.At(x, int(seek.Center().Y)); bg != card {
+			t.Errorf("mini queue and player surfaces differ: %v vs %v", bg, card)
+		}
+		if regionDiffPixels(faded, hover, next) != 0 || regionDiffPixels(faded, hover, current) != 0 {
+			t.Error("hovering a queue row changed its ink or covered the current song")
+		}
+		if regionDiffPixels(hover, changed, number) == 0 {
+			t.Error("the new current song number did not change color")
+		}
+		x, y := int(next.X)+3, int(next.Center().Y)
+		if hover.At(x, y) != changed.At(x, y) {
+			t.Error("the current song gained a separate background")
+		}
+	})
+	click(number)
 	if sent.Action != "pause" {
 		t.Fatalf("current row: %v", sent)
 	}

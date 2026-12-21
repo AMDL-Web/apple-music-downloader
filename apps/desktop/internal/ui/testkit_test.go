@@ -4,6 +4,7 @@ import (
 	"flag"
 	"image"
 	"image/color"
+	"image/draw"
 	"net/http"
 	"os"
 	"runtime"
@@ -38,6 +39,24 @@ func testPixel(t testing.TB, tt *ui.Tester, x, y int) color.RGBA {
 func testRegion(t testing.TB, tt *ui.Tester, rect image.Rectangle) *image.RGBA {
 	t.Helper()
 	return testkit.RenderRegion(t, tt, rect)
+}
+
+// captureForPixelCheck records a frame without skipping the surrounding
+// interaction on headless CI. Only read the result inside a subtest that
+// calls skipHeadlessPixelProbe first. A SubImage's Pix includes later rows
+// and stride padding, so pack just the requested rectangle.
+func captureForPixelCheck(t *testing.T, tt *ui.Tester, r image.Rectangle) *image.RGBA {
+	t.Helper()
+	if os.Getenv(testkit.SkipGPUTestsEnv) == "1" {
+		return nil
+	}
+	img := testRegion(t, tt, r)
+	if r.Empty() || img.Bounds() != r {
+		t.Fatalf("pixel probe requested %v, captured %v", r, img.Bounds())
+	}
+	dst := image.NewRGBA(r)
+	draw.Draw(dst, r, img, r.Min, draw.Src)
+	return dst
 }
 
 // TestMain caps default parallel UI tests on high-core Linux machines to

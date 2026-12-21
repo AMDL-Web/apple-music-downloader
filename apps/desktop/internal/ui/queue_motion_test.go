@@ -421,47 +421,56 @@ func TestQueueFilterCapsulePreservesScrollAcrossEmptyAndAllSwitches(t *testing.T
 	// Scroll partway down Done.
 	tt.Scroll(ui.Point{X: 700, Y: 620}, 0, 360)
 	tt.Frame()
-	doneY := a.queueListState(store.TabDone).Y()
+	// During All <-> Done glides the mounted list is reused. Observe
+	// what is on screen, not the stored offset of a particular tab.
+	scrollY := func() float32 {
+		t.Helper()
+		if a.qf.listScroll == nil {
+			t.Fatal("no mounted queue list")
+		}
+		return a.qf.listScroll.Y()
+	}
+	doneY := scrollY()
 	if doneY < 100 {
 		t.Fatalf("expected Done list to scroll, got Y=%.1f", doneY)
 	}
 
-	tabDoneLabel := locales.QueueTabDone(fmt.Sprint(len(recs)))
-	tabFailedLabel := locales.QueueTabFailed("0")
+	clickTab := func(label string, want store.Tab) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		for range 25 {
+			tt.Advance(20 * time.Millisecond)
+		}
+		if a.Tab != int(want) {
+			t.Fatalf("click %q left tab %d active, want %d", label, a.Tab, want)
+		}
+	}
+	checkScroll := func(want float32) {
+		t.Helper()
+		if got := scrollY(); math.Abs(float64(got-want)) > 2 {
+			t.Fatalf("tab %d scroll Y=%.1f, want %.1f", a.Tab, got, want)
+		}
+	}
 
-	// 1. Scrolled Done -> empty Failed -> Done must preserve Done's scroll offset.
-	if err := tt.Click(tabFailedLabel); err != nil {
-		t.Fatalf("click Failed: %v", err)
-	}
-	for range 25 {
-		tt.Advance(20 * time.Millisecond)
-	}
-	if err := tt.Click(tabDoneLabel); err != nil {
-		t.Fatalf("click Done after Failed: %v", err)
-	}
-	for range 25 {
-		tt.Advance(20 * time.Millisecond)
-	}
-	if got := a.queueListState(store.TabDone).Y(); math.Abs(float64(got-doneY)) > 2 {
-		t.Fatalf("Done -> Failed(empty) -> Done lost scroll position: got %.1f, want %.1f", got, doneY)
-	}
+	done := locales.QueueTabDone(fmt.Sprint(len(recs)))
+	clickTab(locales.QueueTabFailed("0"), store.TabFailed)
+	clickTab(done, store.TabDone)
+	checkScroll(doneY)
 
-	// 2. Scrolled Done -> All (retained list) -> Done must also restore Done's scroll offset.
-	if err := tt.Click(locales.QueueTabAll()); err != nil {
-		t.Fatalf("click All from Done: %v", err)
+	clickTab(locales.QueueTabAll(), store.TabAll)
+	checkScroll(0)
+	tt.Scroll(ui.Point{X: 700, Y: 620}, 0, 120)
+	tt.Frame()
+	allY := scrollY()
+	if allY <= 2 || math.Abs(float64(allY-doneY)) <= 4 {
+		t.Fatalf("expected distinct All and Done offsets, got %.1f and %.1f", allY, doneY)
 	}
-	for range 25 {
-		tt.Advance(20 * time.Millisecond)
-	}
-	if err := tt.Click(tabDoneLabel); err != nil {
-		t.Fatalf("click Done from All: %v", err)
-	}
-	for range 25 {
-		tt.Advance(20 * time.Millisecond)
-	}
-	if got := a.qf.listScroll.Y(); math.Abs(float64(got-doneY)) > 2 {
-		t.Fatalf("Done -> All -> Done lost scroll position: got %.1f, want %.1f", got, doneY)
-	}
+	clickTab(done, store.TabDone)
+	checkScroll(doneY)
+	clickTab(locales.QueueTabAll(), store.TabAll)
+	checkScroll(allY)
 }
 
 // ClickAt moves and presses in the same frame, as touch or a quick pointer
@@ -666,7 +675,7 @@ func TestQueueParallelCompletionSlidesMonotonicallyWithoutCrossing(t *testing.T)
 			for _, title := range survivors {
 				prevY[title] = initial[title]
 			}
-			moved := map[string]bool{}
+			intermediate := map[string]int{}
 			settledAt := map[string]int{}
 
 			for frame := 1; frame <= 36; frame++ {
@@ -697,8 +706,9 @@ func TestQueueParallelCompletionSlidesMonotonicallyWithoutCrossing(t *testing.T)
 						if y > prevY[title]+0.5 {
 							t.Fatalf("frame %d: row %q reversed downward (%.1f -> %.1f)", frame, title, prevY[title], y)
 						}
-						if y < prevY[title]-0.5 {
-							moved[title] = true
+						// Count distinct positions strictly between the endpoints.
+						if y < prevY[title]-0.5 && y > initial[title]-queueRow+0.5 {
+							intermediate[title]++
 						}
 						if math.Abs(float64(y-(initial[title]-queueRow))) <= 0.5 {
 							if _, ok := settledAt[title]; !ok {
@@ -730,8 +740,8 @@ func TestQueueParallelCompletionSlidesMonotonicallyWithoutCrossing(t *testing.T)
 				if math.Abs(float64(prevY[title]-want)) > 1.0 {
 					t.Fatalf("settled %q Y=%.1f, want %.1f", title, prevY[title], want)
 				}
-				if title != tc.anchored && !moved[title] {
-					t.Fatalf("row %q never animated smoothly upward", title)
+				if title != tc.anchored && intermediate[title] < 2 {
+					t.Fatalf("row %q jumped to its destination with %d intermediate positions", title, intermediate[title])
 				}
 			}
 		})
