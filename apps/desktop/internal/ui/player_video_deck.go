@@ -422,35 +422,49 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	c := ui.Current()
 	bar := c.TitleBar()
 	qualityOpen := ui.NewSignal(false)
+	qualityToolOpen := ui.NewSignal(false)
 	moreOpen := ui.NewSignal(false)
 	captionsOpen := ui.NewSignal(false)
 	videoOwnedFS := ui.NewSignal(false)
 	var lastFSToggle time.Time
+	closeQuality := func() {
+		qualityOpen.Set(false)
+		qualityToolOpen.Set(false)
+	}
 
 	ui.Watch(p.expanded.Get, func(expanded, _ bool) {
 		if !expanded {
-			qualityOpen.Set(false)
+			closeQuality()
 			moreOpen.Set(false)
 			captionsOpen.Set(false)
 		}
 	})
 	ui.Watch(func() string { return p.Current().ID }, func(nextID, prevID string) {
 		if nextID != prevID {
-			qualityOpen.Set(false)
+			closeQuality()
 			moreOpen.Set(false)
 			captionsOpen.Set(false)
 		}
 	})
 	ui.Watch(qualityOpen.Get, func(open, _ bool) {
 		if open {
+			qualityToolOpen.Set(false)
 			captionsOpen.Set(false)
-		} else {
+		} else if !qualityToolOpen.Peek() {
+			moreOpen.Set(false)
+		}
+	})
+	ui.Watch(qualityToolOpen.Get, func(open, _ bool) {
+		if open {
+			qualityOpen.Set(false)
+			captionsOpen.Set(false)
+		} else if !qualityOpen.Peek() {
 			moreOpen.Set(false)
 		}
 	})
 	ui.Watch(captionsOpen.Get, func(open, _ bool) {
 		if open {
-			qualityOpen.Set(false)
+			closeQuality()
 		}
 	})
 
@@ -468,8 +482,8 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		p.ToggleFullscreen()
 	}
 	exitOrCollapse := func() {
-		if qualityOpen.Peek() {
-			qualityOpen.Set(false)
+		if qualityOpen.Peek() || qualityToolOpen.Peek() {
+			closeQuality()
 			return
 		}
 		if captionsOpen.Peek() {
@@ -485,7 +499,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	}
 	root.OverlayShortcut(0, ui.KeyF, toggleFullscreen).OverlayShortcut(0, ui.KeyEscape, exitOrCollapse)
 
-	var back, mute, volume, sliderEl, qualityBtn, ccBtn, queueBtn, pipBtn, fsBtn, surface, artistLink, previewSignInBtn ui.Element
+	var back, mute, volume, sliderEl, qualityBtn, qualityToolBtn, ccBtn, queueBtn, pipBtn, fsBtn, surface, artistLink, previewSignInBtn ui.Element
 	previewSignInHover := ui.NewSignal(false)
 	var transportBtns []ui.Element
 	var chromeShown *ui.Memo[bool]
@@ -539,7 +553,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	})
 
 	openAccountSettings := func() {
-		qualityOpen.Set(false)
+		closeQuality()
 		captionsOpen.Set(false)
 		if videoOwnedFS.Peek() && p.Fullscreen != nil && p.Fullscreen.Peek() && p.ToggleFullscreen != nil {
 			videoOwnedFS.Set(false)
@@ -619,8 +633,8 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			}
 			return locales.PlayerPlay()
 		}).OnClick(func() {
-			if qualityOpen.Peek() || captionsOpen.Peek() {
-				qualityOpen.Set(false)
+			if qualityOpen.Peek() || qualityToolOpen.Peek() || captionsOpen.Peek() {
+				closeQuality()
 				captionsOpen.Set(false)
 				return
 			}
@@ -773,11 +787,11 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			// Row 1: full-width seekable timeline + centered quality badge between timestamps
 			// (matching playingDeck's exact elapsed | qualityBadge | remaining rhythm).
 			var elapsed, remaining func() string
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill)).Children(func() {
 					sliderEl, elapsed, remaining = p.playerSlider(fullTimeline)
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Height(18), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center)).Children(func() {
 					clock := s.Of(s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true), s.TextColor(deckMuted))
 					monoFn(elapsed, 11.5).Style(clock)
 					qualityBtn = a.videoQualityBadge(qualityOpen, moreOpen, openAccountSettings)
@@ -798,12 +812,14 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 					ink: deckWhite, modes: true, gap: 4, grow: true,
 				})
 
-				// Right zone: clean tool cluster [CC (when available)] [Queue] [PiP] [Fullscreen].
+				// Right zone: clean tool cluster [CC (when available)] [Quality] [Queue] [PiP] [Fullscreen].
 				ui.Row().Style(s.Width(func() s.Length { return s.Px(sideZoneWidth()) }), s.NoShrink(true), s.Align(s.Center), s.Justify(s.End), s.Gap(2)).Children(func() {
 					ccBtn = a.videoCaptionsTool(captionsOpen, qualityOpen)
 
+					qualityToolBtn = a.videoQualityTool(qualityToolOpen, moreOpen, openAccountSettings)
+
 					queueBtn = deckTool("queue", locales.PlayerQueue(), icQueue, queueOpen, func() {
-						qualityOpen.Set(false)
+						closeQuality()
 						captionsOpen.Set(false)
 						p.togglePane(queuePane)
 					})
@@ -814,7 +830,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 							return vp == nil || !vp.Ready()
 						}
 						pipBtn = deckTool("pip", locales.PlayerPiP(), icPiP, p.VideoFloating.Get, func() {
-							qualityOpen.Set(false)
+							closeQuality()
 							captionsOpen.Set(false)
 							p.ToggleVideoWindow()
 						}).Disabled(pipDisabled).Style(s.When(pipDisabled, s.Opacity(.35)))
@@ -847,12 +863,12 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	// Liquid Glass preview notice above the bottom HUD when playback degraded
 	// to Apple's cleartext preview (e.g. remote-wrapper-only or signed-out mode).
 	previewNotice := ui.Row().Key("player-video-preview-notice").Style(
-		s.Position(s.Absolute), s.Left(0), s.Right(stageRight), s.Bottom(158),
+		s.Position(s.Absolute), s.Left(0), s.Right(stageRight), s.Bottom(162),
 		s.Padding(0, 16), s.Justify(s.Center),
 	).PassThrough(true)
 	deckPart(previewNotice, travel, .55, 8).Children(func() {
 		ui.DynamicOn(func() string {
-			if p.VideoFloating.Get() || p.VideoSwitchFailed.Get() || p.failed() || qualityOpen.Get() || captionsOpen.Get() {
+			if p.VideoFloating.Get() || p.VideoSwitchFailed.Get() || p.failed() || qualityOpen.Get() || qualityToolOpen.Get() || captionsOpen.Get() {
 				return ""
 			}
 			return a.videoPreviewReason()
@@ -899,12 +915,15 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	// registering every interactive leaf so focus keeps chrome awake and faded
 	// buttons pass pointer hits cleanly to the video stage.
 	keepChrome := func() bool {
-		return qualityOpen.Get() || captionsOpen.Get() || queueOpen() || previewIntro.Get() || p.VideoSwitching.Get() || !p.Playing() || p.status.Get().Loading || (artistLink.Valid() && artistLink.FocusVisible()) || previewSignInHover.Get() || (previewSignInBtn.Valid() && previewSignInBtn.FocusVisible())
+		return qualityOpen.Get() || qualityToolOpen.Get() || captionsOpen.Get() || queueOpen() || previewIntro.Get() || p.VideoSwitching.Get() || !p.Playing() || p.status.Get().Loading || (artistLink.Valid() && artistLink.FocusVisible()) || previewSignInHover.Get() || (previewSignInBtn.Valid() && previewSignInBtn.FocusVisible())
 	}
-	controls := make([]ui.Element, 0, 15)
+	controls := make([]ui.Element, 0, 16)
 	controls = append(controls, back, mute, volume, sliderEl, queueBtn, fsBtn)
 	if qualityBtn.Valid() {
 		controls = append(controls, qualityBtn)
+	}
+	if qualityToolBtn.Valid() {
+		controls = append(controls, qualityToolBtn)
 	}
 	if ccBtn.Valid() {
 		controls = append(controls, ccBtn)
@@ -1007,15 +1026,42 @@ func (a *App) videoPreviewNoticePill(reason string, stageW func() float32, passT
 	return pill, signInBtn
 }
 
+func hasVideoQualityChoices(p *Playback) bool {
+	return p.VideoQuality.Get() != "" || p.VideoStreamID.Get() != "" || len(p.VideoStreams.Get()) > 0 || len(p.VideoQualities.Get()) > 0
+}
+
+func (a *App) videoQualityPopover(trigger ui.Element, open, moreOpen *ui.Signal[bool], key string, align s.Alignment, offset float32, openAccountSettings func()) {
+	a.deckStreamPopover(trigger, open, key, ui.Placement{Side: ui.SideTop, Align: align, Offset: offset, EdgeMargin: 12}, func() {
+		ui.Show(moreOpen.Get, func() {
+			a.videoStreamMoreMenu(open, func() { moreOpen.Set(false) })
+		}, func() {
+			a.videoStreamOuterMenu(open, func() { moreOpen.Set(true) }, openAccountSettings)
+		})
+	})
+}
+
+func (a *App) videoQualityTool(open, moreOpen *ui.Signal[bool], openAccountSettings func()) ui.Element {
+	p := a.Player
+	hasAny := func() bool { return hasVideoQualityChoices(p) }
+	btn := deckTool("video-quality-tool", locales.PlayerVideoQuality(), icSliders, open.Get, func() {
+		p.VideoSwitchFailed.Set(false)
+		if !open.Peek() && p.LoadVideoChoices != nil {
+			p.LoadVideoChoices()
+		}
+		open.Set(!open.Peek())
+	}).Hidden(func() bool { return !hasAny() }).PassThrough(func() bool { return !hasAny() })
+
+	a.videoQualityPopover(btn, open, moreOpen, "player-video-quality-tool-menu", s.End, 84, openAccountSettings)
+	return btn
+}
+
 func (a *App) videoQualityBadge(open, moreOpen *ui.Signal[bool], openAccountSettings func()) ui.Element {
 	p := a.Player
 	type badge struct {
 		text string
 		gold bool
 	}
-	hasAny := func() bool {
-		return p.VideoQuality.Get() != "" || p.VideoStreamID.Get() != "" || len(p.VideoStreams.Get()) > 0 || len(p.VideoQualities.Get()) > 0
-	}
+	hasAny := func() bool { return hasVideoQualityChoices(p) }
 	trigger := ui.ButtonBase().Key("player-video-quality").Label(locales.PlayerVideoQuality()).OnClick(func() {
 		p.VideoSwitchFailed.Set(false)
 		if !open.Peek() && p.LoadVideoChoices != nil {
@@ -1023,7 +1069,7 @@ func (a *App) videoQualityBadge(open, moreOpen *ui.Signal[bool], openAccountSett
 		}
 		open.Set(!open.Peek())
 	}).Group().Style(
-		s.Height(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+		s.Height(24), s.MinWidth(48), s.Padding(0, 10), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.When(func() bool { return !hasAny() }, s.Opacity(0)),
 	).PassThrough(func() bool { return !hasAny() })
@@ -1049,13 +1095,7 @@ func (a *App) videoQualityBadge(open, moreOpen *ui.Signal[bool], openAccountSett
 		})
 	})
 
-	a.deckStreamPopover(trigger, open, "player-video-quality-menu", ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 14, EdgeMargin: 12}, func() {
-		ui.Show(moreOpen.Get, func() {
-			a.videoStreamMoreMenu(open, func() { moreOpen.Set(false) })
-		}, func() {
-			a.videoStreamOuterMenu(open, func() { moreOpen.Set(true) }, openAccountSettings)
-		})
-	})
+	a.videoQualityPopover(trigger, open, moreOpen, "player-video-quality-menu", s.Center, 54, openAccountSettings)
 
 	return trigger
 }

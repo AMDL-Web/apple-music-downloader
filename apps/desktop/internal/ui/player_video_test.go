@@ -866,3 +866,73 @@ func TestVideoPreviewNoticeAndQualityMenuSignIn(t *testing.T) {
 		t.Fatal("browser preview fallback should not render Sign in CTA")
 	}
 }
+
+func TestVideoStandaloneQualityButtonAndHiddenPiP(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	p.Available.Set(true)
+	// Browser mode leaves ToggleVideoWindow nil because PiP windowing is unsupported.
+	p.ToggleVideoWindow = nil
+	a.Player = p
+
+	var switched string
+	p.SwitchVideoQuality = func(sel string) { switched = sel }
+	p.Send = func(string, float64) {}
+
+	track := listening.Track{ID: "1875787678", Title: "HDR MV", Artist: "Artist", Duration: 3 * time.Minute, IsVideo: true}
+	p.Begin([]listening.Track{track}, listening.Start{Index: 0})
+	p.expanded.Set(true)
+	p.VideoQuality.Set("1080p")
+	p.VideoStreamID.Set("hls:1080")
+	p.VideoStreams.Set([]playerrpc.VideoStreamOption{
+		{ID: "hls:1080", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "hvc1.1.6.L120.90", VideoRange: "SDR", Bandwidth: 9_000_000},
+		{ID: "hls:720", Protocol: "hls", Quality: "720p", Width: 1280, Height: 720, VideoCodec: "hvc1.1.6.L120.90", VideoRange: "SDR", Bandwidth: 5_000_000},
+	})
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	for range 25 {
+		tt.Frame()
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	if _, ok := tt.Find(locales.PlayerPiP()); ok {
+		t.Fatal("expected PiP button to be hidden when ToggleVideoWindow is nil")
+	}
+
+	var qualityTriggers []ui.AccessInfo
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleButton && info.Name == locales.PlayerVideoQuality() {
+			qualityTriggers = append(qualityTriggers, info)
+		}
+	}
+	if len(qualityTriggers) != 2 {
+		t.Fatalf("expected 2 video quality triggers (badge + standalone tool button), got %d: %+v", len(qualityTriggers), qualityTriggers)
+	}
+
+	badge := qualityTriggers[0]
+	tool := qualityTriggers[1]
+	if tool.Bounds.Y < badge.Bounds.Y {
+		badge, tool = tool, badge
+	}
+	if badge.Bounds.H < 24 || badge.Bounds.W < 48 {
+		t.Fatalf("center quality badge hit area too small: %+v", badge.Bounds)
+	}
+	if tool.Bounds.X <= badge.Bounds.X {
+		t.Fatalf("expected standalone quality button right of center badge: badge=%+v tool=%+v", badge.Bounds, tool.Bounds)
+	}
+
+	// Clicking the standalone right-zone button opens the quality popover and switches stream.
+	tt.ClickAt(ui.Point{X: tool.Bounds.X + tool.Bounds.W/2, Y: tool.Bounds.Y + tool.Bounds.H/2})
+	tt.Frame()
+	if err := tt.Click("720p"); err != nil {
+		t.Fatalf("click 720p after opening standalone quality button: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if switched != "hls:720" {
+		t.Fatalf("switched = %q, want hls:720", switched)
+	}
+}
