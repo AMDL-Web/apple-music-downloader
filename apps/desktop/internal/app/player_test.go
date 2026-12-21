@@ -259,10 +259,14 @@ func TestPlaybackLogDistinguishesBufferingAndSanitizesFormat(t *testing.T) {
 	starved.Starved = true
 	starved.Signal.Quality = "https://secret.example/bad"
 	starved.Signal.Fallback = "secret-reason"
+	spatialFail := listening.Status{ID: "987654321", Failure: "play", FailureDetail: "spatial_invalid"}
+	untrustedFail := listening.Status{ID: "987654321", Failure: "device", FailureDetail: "/private/leak"}
 
 	a.logPlayback(listening.Status{}, opening)
 	a.logPlayback(opening, playing)
 	a.logPlayback(playing, starved)
+	a.logPlayback(starved, spatialFail)
+	a.logPlayback(spatialFail, untrustedFail)
 
 	trace := a.formatDesktopLog("")
 	for _, want := range []string{
@@ -276,12 +280,16 @@ func TestPlaybackLogDistinguishesBufferingAndSanitizesFormat(t *testing.T) {
 		"buffered_pct=12",
 		"quality=other",
 		"fallback=other",
+		"detail=spatial_invalid",
+		"reason=play",
+		"detail=other",
+		"reason=device",
 	} {
 		if !strings.Contains(trace, want) {
 			t.Errorf("missing %q in desktop.log:\n%s", want, trace)
 		}
 	}
-	for _, secret := range []string{"987654321", "secret.example", "secret-reason"} {
+	for _, secret := range []string{"987654321", "secret.example", "secret-reason", "/private/leak"} {
 		if strings.Contains(trace, secret) {
 			t.Fatalf("leaked %q in desktop.log:\n%s", secret, trace)
 		}
