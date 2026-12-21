@@ -849,8 +849,8 @@ func (a *App) codecDragGhost() {
 				}).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
 			})
 			ui.Show(func() bool { return !a.isPhone() }, func() {
-			ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(adaptiveInk.Faint))
-		})
+				ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(adaptiveInk.Faint))
+			})
 		})
 	})
 }
