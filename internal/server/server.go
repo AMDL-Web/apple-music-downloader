@@ -111,12 +111,12 @@ type Options struct {
 	// Console serves the web console under /console/ (api.Deps.Console); nil
 	// serves the API alone.
 	Console http.Handler
-	// WASMDir optionally points to a pre-built Beta WASM console bundle directory
+	// WASMDir optionally points to a pre-built WebAssembly console bundle directory
 	// (--wasm-dir / AMDL_WASM_DIR). When empty, on-demand downloads are stored
 	// in a "wasm" directory next to database.path.
 	WASMDir string
 	// WASMBaseURL optionally overrides the release download base URL for
-	// on-demand Beta WASM console installs (AMDL_WASM_BASE_URL).
+	// on-demand WebAssembly console installs (AMDL_WASM_BASE_URL).
 	WASMBaseURL string
 	// LogOutput receives the console log (logging.console); nil is stdout. A
 	// client that embeds the backend and prints its own results there passes

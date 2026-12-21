@@ -147,7 +147,6 @@ func (st *spatialStageState) paintStudioSpeaker(paint *ui.Painter, cam spatialCa
 
 	right, fwd, up := speakerBasis(sp)
 	toCam := cam.eye.sub(sp.pos).norm()
-	frontFacing := fwd.dot(toCam) > -0.05
 
 	halfExtent := float32(0.16)
 	if sp.kind == speakerSub {
@@ -260,42 +259,88 @@ func (st *spatialStageState) paintStudioSpeaker(paint *ui.Painter, cam spatialCa
 			{3, 2, showFront || showBot, true},
 			{2, 0, showFront || showLeft, true},
 		}
-		// Draw hidden interior edges first, then crisp visible silhouette & front baffle,
-		// batched into a single DrawInstances call on accelerated GPU renderers.
-		for _, e := range edges {
-			if e.visible {
-				continue
+		drawDriver := func(behind bool) {
+			baffleCenter := sp.pos.add(fwd.mul(halfD))
+			wx, wy, _, wscale, wok := cam.project(baffleCenter)
+			if !wok {
+				return
 			}
-			a, b := corners[e.a], corners[e.b]
-			st.queueSeg(paint, a.x, a.y, b.x, b.y, 0.85, hiddenCol)
+			radWorld := float32(0.092)
+			if sp.kind == speakerSub {
+				radWorld = 0.115
+			}
+			wr := clamp32(radWorld*wscale, 3.5, 16)
+			fillAlpha := float32(0.78) * depthAlpha
+			ringAlpha := (0.52 + level*0.46) * depthAlpha
+			if behind {
+				// Seen through the transparent wireframe cabinet from behind:
+				// keep the front baffle driver clearly visible without heavy
+				// opaque fill blocking the interior ribs.
+				fillAlpha = float32(0.42) * depthAlpha
+				ringAlpha = (0.44 + level*0.40) * depthAlpha
+			}
+			paint.Fill(ui.Rect{X: wx - wr, Y: wy - wr, W: 2 * wr, H: 2 * wr},
+				s.RGBA(8, 11, 18, fillAlpha), wr)
+			paint.Border(ui.Rect{X: wx - wr, Y: wy - wr, W: 2 * wr, H: 2 * wr},
+				accent.Alpha(ringAlpha), 1.35, wr)
 		}
-		for _, e := range edges {
-			if !e.visible {
-				continue
+
+		// Draw in true 3D transparent-wireframe order:
+		// - When looking from behind (!showFront), the front baffle and its
+		//   driver aperture sit on the far side of the open wireframe cage, so
+		//   paint them first and layer nearer side/rear ribs cleanly in front.
+		// - When looking from the front (showFront), paint hidden/rear/side
+		//   wireframe ribs first, then the front driver aperture and baffle.
+		if !showFront {
+			for _, e := range edges {
+				if e.visible {
+					continue
+				}
+				a, b := corners[e.a], corners[e.b]
+				st.queueSeg(paint, a.x, a.y, b.x, b.y, 0.85, hiddenCol)
 			}
-			a, b := corners[e.a], corners[e.b]
-			if e.isFront {
-				st.queueSeg(paint, a.x, a.y, b.x, b.y, 1.45+level*0.45, frontCol)
-			} else {
+			for _, e := range edges {
+				if !e.visible || !e.isFront {
+					continue
+				}
+				a, b := corners[e.a], corners[e.b]
+				st.queueSeg(paint, a.x, a.y, b.x, b.y, 1.35+level*0.35, frontCol)
+			}
+			st.flushSegs(paint)
+			drawDriver(true)
+			for _, e := range edges {
+				if !e.visible || e.isFront {
+					continue
+				}
+				a, b := corners[e.a], corners[e.b]
 				st.queueSeg(paint, a.x, a.y, b.x, b.y, 1.10+level*0.20, visCol)
 			}
-		}
-		st.flushSegs(paint)
-
-		// Unified single centered acoustic driver aperture on the front baffle.
-		if frontFacing {
-			baffleCenter := sp.pos.add(fwd.mul(halfD))
-			if wx, wy, _, wscale, wok := cam.project(baffleCenter); wok {
-				radWorld := float32(0.092)
-				if sp.kind == speakerSub {
-					radWorld = 0.115
+			st.flushSegs(paint)
+		} else {
+			for _, e := range edges {
+				if e.visible {
+					continue
 				}
-				wr := clamp32(radWorld*wscale, 3.5, 16)
-				paint.Fill(ui.Rect{X: wx - wr, Y: wy - wr, W: 2 * wr, H: 2 * wr},
-					s.RGBA(8, 11, 18, 0.78*depthAlpha), wr)
-				paint.Border(ui.Rect{X: wx - wr, Y: wy - wr, W: 2 * wr, H: 2 * wr},
-					accent.Alpha((0.52+level*0.46)*depthAlpha), 1.35, wr)
+				a, b := corners[e.a], corners[e.b]
+				st.queueSeg(paint, a.x, a.y, b.x, b.y, 0.85, hiddenCol)
 			}
+			for _, e := range edges {
+				if !e.visible || e.isFront {
+					continue
+				}
+				a, b := corners[e.a], corners[e.b]
+				st.queueSeg(paint, a.x, a.y, b.x, b.y, 1.10+level*0.20, visCol)
+			}
+			st.flushSegs(paint)
+			drawDriver(false)
+			for _, e := range edges {
+				if !e.visible || !e.isFront {
+					continue
+				}
+				a, b := corners[e.a], corners[e.b]
+				st.queueSeg(paint, a.x, a.y, b.x, b.y, 1.45+level*0.45, frontCol)
+			}
+			st.flushSegs(paint)
 		}
 
 		// Subtle inward acoustic aiming tick pointing from front baffle toward listener.

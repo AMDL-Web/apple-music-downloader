@@ -1,4 +1,4 @@
-// Package wasmconsole manages and serves the optional Beta WebAssembly
+// Package wasmconsole manages and serves the optional WebAssembly
 // console (the MyGo desktop UI compiled for js/wasm) under /wasm/.
 //
 // The bundle lives outside the amdl binary: either in an explicit directory

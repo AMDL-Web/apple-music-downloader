@@ -1100,16 +1100,20 @@ func SetupUpgradeFactReloginBody() string {
 	)
 }
 
-func UpgradeStageWelcomeLabel() string {
-	return pickLang("What's New", "2.6 新特性", "2.6 新特性", "2.6 の新機能")
-}
-
-func UpgradeStageRulesLabel() string {
-	return pickLang("Rules & AI (Optional)", "处理规则与 AI（可选）", "處理規則與 AI（可選）", "処理ルールと AI（任意）")
+func UpgradeStageWelcomeLabel(version string) string {
+	if version != "" {
+		return pickLang(
+			"What's New",
+			version+" 新特性",
+			version+" 新特性",
+			version+" の新機能",
+		)
+	}
+	return pickLang("What's New", "新特性", "新特性", "新機能")
 }
 
 func UpgradeStageChangesLabel() string {
-	return pickLang("Final Setup", "收尾确认", "收尾確認", "仕上げ")
+	return pickLang("Quick Setup", "快速配置与说明", "快速設定與說明", "初期設定とご案内")
 }
 
 func UpgradeWelcomeSkip() string {
@@ -1128,277 +1132,141 @@ func UpgradeWelcomeMoreTitle(version string) string {
 	return pickLang("What else is new", "本次还有这些更新", "本次還有這些更新", "その他の新機能")
 }
 
-func UpgradeWelcomeFactPlayerTitle() string {
+func UpgradeWelcomeFactMVTitle() string {
 	return pickLang(
-		"Lossless playback",
-		"无损音乐播放",
-		"無損音樂播放",
-		"ロスレス音楽再生",
+		"Music Video downloads & DRM pool",
+		"音乐视频下载与多 DRM 密钥池",
+		"音樂影片下載與多 DRM 金鑰池",
+		"MV ダウンロードとマルチ DRM 鍵管理",
 	)
 }
 
-func UpgradeWelcomeFactPlayerBody() string {
+func UpgradeWelcomeFactMVBody() string {
 	return pickLang(
-		"Built into Desktop and the WASM console, even in remote mode.",
-		"桌面端和 WASM 控制台均内置播放器，支持远程连接。",
-		"桌面版和 WASM 主控台均內建播放器，支援遠端連線。",
-		"デスクトップ版と WASM コンソールに内蔵。リモート接続にも対応。",
+		"Built-in 1080p HDR / Atmos Enhanced HLS; add PlayReady or Widevine keys for 4K.",
+		"开箱支持 1080p HDR / 全景声增强 HLS，导入 PlayReady / Widevine 密钥可解锁 4K。",
+		"開箱支援 1080p HDR / 全景聲增強 HLS，匯入 PlayReady / Widevine 金鑰可解鎖 4K。",
+		"内蔵の拡張 HLS で 1080p HDR / Atmos に対応、DRM 鍵追加で 4K まで解放。",
 	)
 }
 
-func UpgradeWelcomeFactRulesTitle() string {
+func UpgradeWelcomeFactCinemaTitle() string {
 	return pickLang(
-		"Processing rules & AI",
-		"处理规则与 AI 编排",
-		"處理規則與 AI 編排",
-		"処理ルールと AI 作成",
+		"Built-in 16:9 cinema player & PiP",
+		"内置 16:9 影院播放器与画中画",
+		"內建 16:9 劇院播放器與子母畫面",
+		"内蔵 16:9 シネマプレーヤーと PiP",
 	)
 }
 
-func UpgradeWelcomeFactRulesBody() string {
+func UpgradeWelcomeFactCinemaBody() string {
 	return pickLang(
-		"Clean tags and paths before saving using presets, live preview, and prompts.",
-		"落盘前自动清理标签与保存路径，内置常用预设、真曲库预演与提示词生成。",
-		"落盤前自動清理標籤與儲存路徑，內建常用預設、實庫預演與提示詞產生。",
-		"保存前にタグとパスを自動整形。プリセット・実庫確認・プロンプト対応。",
+		"Watch MVs in Desktop and WebAssembly with PiP, stream switching, and subtitles.",
+		"桌面与网页端均内置影院播放、悬浮画中画、实时切流与同步字幕，支持音视频混排。",
+		"桌面與網頁端均內建劇院播放、懸浮子母畫面、即時切流與同步字幕，支援影音混排。",
+		"デスクトップと WebAssembly で PiP・画質切替・同期字幕付きの MV 再生に対応。",
 	)
 }
 
-func UpgradeWelcomeFactThemesTitle() string {
+func UpgradeWelcomeFactBrowseTitle() string {
 	return pickLang(
-		"Refreshed settings & appearance",
-		"全新设置布局与外观",
-		"全新設定版面與外觀",
-		"刷新された設定と外観",
+		"Widescreen browsing & narrow layouts",
+		"宽屏浏览、影院详情与窄屏适配",
+		"寬螢幕瀏覽、劇院詳情與窄螢幕適配",
+		"ワイド画面閲覧とモバイル向け表示",
 	)
 }
 
-func UpgradeWelcomeFactThemesBody() string {
+func UpgradeWelcomeFactBrowseBody() string {
 	return pickLang(
-		"Task-grouped settings, live themes, 16-bit blur backdrops, and CJK fonts.",
-		"设置按任务重排，支持实时调色、16-bit 模糊背景与按需中文字体。",
-		"設定按任務重排，支援即時調色、16-bit 模糊背景與按需中文字型。",
-		"用途別に整理した設定、配色編集、16-bit ぼかし背景と任意フォント。",
+		"16:9 MV cards across Search and Library, cinema detail view, and mobile layouts.",
+		"搜索、艺人页与云端资料库新增 16:9 卡片与全出血详情页，并全面适配移动窄屏。",
+		"搜尋、藝人頁與雲端資料庫新增 16:9 卡片與全出血詳情頁，並全面適配行動窄螢幕。",
+		"検索・ライブラリに 16:9 カードと全幅詳細画面を追加し、狭幅表示にも対応。",
 	)
 }
 
-func UpgradeWelcomeFactRoutingTitle() string {
+func UpgradeWelcomeFactWASMTitle() string {
 	return pickLang(
-		"Faster delivery & companion tools",
-		"下载加速与可选扩展",
-		"下載加速與可選擴充",
-		"配信高速化と周辺ツール",
+		"Official WebAssembly Web Console",
+		"WebAssembly 网页控制台正式转正",
+		"WebAssembly 網頁主控台正式轉正",
+		"WebAssembly Web コンソール正式版",
 	)
 }
 
-func UpgradeWelcomeFactRoutingBody() string {
+func UpgradeWelcomeFactWASMBody() string {
 	return pickLang(
-		"CDN routing, Classic AAC & CLI; optional WASM console isn’t downloaded by default.",
-		"新增 CDN 测速优选、Classic AAC 与 CLI 安装；WASM 控制台可选、默认不下载。",
-		"新增 CDN 測速優選、Classic AAC 與 CLI 安裝；WASM 控制台可選、預設不下載。",
-		"CDN 選定・Classic AAC・CLI。WASM コンソールは任意・既定未導入。",
+		"The /wasm/ console graduates out of Beta; lightweight classic /console/ stays.",
+		"新版 /wasm/ 网页控制台正式移除 Beta 标识，轻量旧版 /console/ 仍保持维护可用。",
+		"新版 /wasm/ 網頁主控台正式移除 Beta 標示，輕量舊版 /console/ 仍保持維護可用。",
+		"/wasm/ Web コンソールが正式版へ移行。軽量な旧 /console/ も継続利用できます。",
 	)
 }
 
-func UpgradeWelcomeOpenRules() string {
-	return pickLang("Open rules", "前往处理规则", "前往處理規則", "処理ルールを開く")
-}
-
-func UpgradeWelcomeRulesTitle() string {
-	return pickLang(
-		"Try processing rules",
-		"试玩处理规则",
-		"試玩處理規則",
-		"処理ルールを試す",
-	)
-}
-
-func UpgradeWelcomeRulesSubtitle() string {
-	return pickLang(
-		"Pick a preset or edit the sample below. Demo only; never changes your config.",
-		"点选预设或改写下方文本即可看到效果，仅供体验，不会修改真实配置。",
-		"點選預設或改寫下方文字即可看到效果，僅供體驗，不會修改真實設定。",
-		"プリセット選択や入力編集で動作を確認できます。設定は一切変わりません。",
-	)
-}
-
-func UpgradeWelcomeRuleInputPlaceholder() string {
-	return pickLang("Edit sample value...", "输入示例文字试试…", "輸入範例文字試試…", "サンプルを入力…")
-}
-
-func UpgradeWelcomeRuleSepPlaceholder() string {
-	return pickLang("Separator", "分隔符", "分隔符", "区切り")
-}
-
-func UpgradeWelcomeRulePresetSuffix() string {
-	return pickLang("Strip EP/Single", "清理 EP/Single", "清理 EP/Single", "EP/Single 削除")
-}
-
-func UpgradeWelcomeRulePresetArtist() string {
-	return pickLang("Artist separator", "多艺人分隔", "多藝人分隔", "アーティスト区切り")
-}
-
-func UpgradeWelcomeRulePresetYear() string {
-	return pickLang("Year-only DATE", "仅留年份", "僅留年份", "年のみ DATE")
-}
-
-func UpgradeWelcomeRulePresetFeat() string {
-	return pickLang("Filename feat.", "文件名去 feat.", "檔名去 feat.", "ファイル名 feat.")
-}
-
-func UpgradeWelcomeRuleRowTag() string {
-	return pickLang("Tag", "音频标签", "音訊標籤", "タグ")
-}
-
-func UpgradeWelcomeRuleRowPath() string {
-	return pickLang("Save path", "保存路径", "儲存路徑", "保存パス")
-}
-
-func UpgradeWelcomeRuleUnchanged() string {
-	return pickLang("Unchanged", "保持原值", "保持原值", "変更なし")
-}
-
-func UpgradeWelcomeRuleFactVisualTitle() string {
-	return pickLang(
-		"Visual & JSON editors",
-		"可视与 JSON 双模式",
-		"視覺與 JSON 雙模式",
-		"ビジュアル・JSON 編集",
-	)
-}
-
-func UpgradeWelcomeRuleFactVisualBody() string {
-	return pickLang(
-		"Chain conditions and actions, share rule bundles, and run tests before saving.",
-		"点选条件与操作即可编排，也能导入导出整套规则包并在保存前跑自测。",
-		"點選條件與操作即可編排，也能匯入匯出整套規則包並在儲存前跑自測。",
-		"条件と操作を組むだけでなく、ルールパック共有や保存前テストにも対応。",
-	)
-}
-
-func UpgradeWelcomeRuleFactLibraryTitle() string {
-	return pickLang(
-		"Live library preview",
-		"真曲库实时预演",
-		"實庫即時預演",
-		"実ライブラリで事前確認",
-	)
-}
-
-func UpgradeWelcomeRuleFactLibraryBody() string {
-	return pickLang(
-		"Check matches against your own downloaded tracks without re-downloading.",
-		"直接拉取已下载曲目对照命中的前后变化，无需反复重下验证。",
-		"直接拉取已下載曲目對照命中的前後變化，無需反覆重下驗證。",
-		"ダウンロード済み楽曲で変換前後を照合でき、再取得なしで検証できます。",
-	)
-}
-
-func UpgradeWelcomeAITitle() string {
-	return pickLang(
-		"Draft rules with AI",
-		"用 AI 写规则",
-		"用 AI 寫規則",
-		"AI でルールを作成",
-	)
-}
-
-func UpgradeWelcomeAIStep1() string {
-	return pickLang("Copy prompt", "复制下方提示词", "複製下方提示詞", "プロンプトをコピー")
-}
-
-func UpgradeWelcomeAIStep2() string {
-	return pickLang("Describe goal to any AI", "告诉任意 AI 需求", "告訴任意 AI 需求", "AI に要望を伝える")
-}
-
-func UpgradeWelcomeAIStep3() string {
-	return pickLang("Paste JSON & verify", "导入 JSON 自测保存", "匯入 JSON 自測儲存", "JSON を貼付して検証")
-}
-
-func UpgradeWelcomeAIPromptBadge() string {
-	return pickLang(
-		"Rule authoring prompt",
-		"规则专用提示词",
-		"規則專用提示詞",
-		"ルール作成プロンプト",
-	)
-}
-
-func UpgradeWelcomeAICopy() string {
-	return pickLang("Copy AI prompt", "复制 AI 提示词", "複製 AI 提示詞", "AI プロンプトをコピー")
-}
-
-// UpgradeWelcomeAIPromptBody matches internal/outputrule.AgentPrompt verbatim
-// so users can copy and immediately test the real AI authoring prompt right
-// from the welcome screen.
-func UpgradeWelcomeAIPromptBody() string {
-	return pickLang(
-		"Help me create an AMDL rule for file paths or audio tags. Read the guide below and ask what I want to change if I haven't specified it yet.\n\nReturn one importable JSON rule with tests for what should change and what should stay the same. Run the tests and fix any failures. If you can't run them, say so.",
-		"请先阅读下面的指南，帮我写一条 AMDL 规则来整理文件路径或音频标签。如果我还没说想改什么，请先问我。\n\n请返回一条可直接导入的 JSON 规则，附上测试，验证哪些内容应该修改、哪些应该保留。请运行测试并修正问题，无法运行时请说明。",
-		"請先閱讀下方指南，幫我寫一條 AMDL 規則來整理檔案路徑或音訊標籤。如果我還沒說想改什麼，請先問我。\n\n請回傳一條可直接匯入的 JSON 規則，附上測試，驗證哪些內容應該修改、哪些應該保留。請執行測試並修正問題，若無法執行，請說明。",
-		"以下のガイドを読んで、ファイルパスや音声タグを整理する AMDL のルールを 1 つ作成してください。変更内容が不明な場合は、先に私に確認してください。\n\nそのままインポートできる JSON で、変更する内容と維持する内容を確認するテストも含めてください。テストを実行し、失敗したらルールを修正してください。実行できない場合はその旨を伝えてください。",
-	)
-}
-
-func UpgradeWelcomeAIFactTitle() string {
-	return pickLang(
-		"Error feedback & agent automation",
-		"闭环纠错与 Agent 托管",
-		"閉環糾錯與 Agent 託管",
-		"エラー修正支援と Agent 連携",
-	)
-}
-
-func UpgradeWelcomeAIFactBody() string {
-	return pickLang(
-		"Copy failed diffs back for fixes, or let amdl mcp author and save directly.",
-		"自测失败可一键复制差异让 AI 修正；连上 amdl mcp 即可直接编排并保存。",
-		"自測失敗可一鍵複製差異讓 AI 修正；連上 amdl mcp 即可直接編排並儲存。",
-		"検証失敗時は差分をコピーして再依頼でき、amdl mcp 経由の自動反映にも対応。",
-	)
+func UpgradeWelcomeOpenMVSettings() string {
+	return pickLang("Open MV settings", "前往音乐视频设置", "前往音樂影片設定", "MV 設定を開く")
 }
 
 func UpgradeWelcomeChangesTitle() string {
 	return pickLang(
-		"Settings and defaults",
-		"设置迁移与默认值",
-		"設定遷移與預設值",
-		"設定の移行と既定値",
+		"Quick setup & upgrade notes",
+		"快速配置与升级须知",
+		"快速設定與升級須知",
+		"初期設定とアップグレード案内",
 	)
 }
 
-func UpgradeWelcomeArtistSepTitle() string {
+func UpgradeWelcomeMVDRMTitle() string {
 	return pickLang(
-		"Artist separator moved to Processing rules",
-		"艺人分隔符已迁入处理规则",
-		"藝人分隔符已遷入處理規則",
-		"アーティスト区切りを処理ルールへ移行",
+		"Unlock 4K (2160p) music videos (optional)",
+		"解锁 4K（2160p）音乐视频（可选）",
+		"解鎖 4K（2160p）音樂影片（可選）",
+		"4K（2160p）ミュージックビデオを解放（任意）",
 	)
 }
 
-func UpgradeWelcomeArtistSepBody() string {
+func UpgradeWelcomeMVDRMBody() string {
 	return pickLang(
-		"Your saved choice is now an active rule; adjust or chain more steps anytime.",
-		"原有配置已自动转为启用项，可随时调整分隔方式或叠加更多清理动作。",
-		"原有設定已自動轉為啟用項，可隨時調整分隔方式或疊加更多清理動作。",
-		"元の設定は有効な項目へ変換済み。いつでも変更や他ルールの追加ができます。",
+		"Built-in Enhanced HLS covers 1080p HEVC/HDR/Atmos; only 4K needs SL3000 or L1.",
+		"内置增强 HLS 已支持 1080p HDR/全景声，仅 4K 需导入密钥。",
+		"內建增強 HLS 已支援 1080p HDR/全景聲，僅 4K 需匯入金鑰。",
+		"内蔵の拡張 HLS で 1080p HDR/Atmos に対応、4K のみ鍵が必要。",
 	)
 }
 
-func UpgradeWelcomeALACBrokenTitle() string {
+func UpgradeWelcomeNotchTitle() string {
 	return pickLang(
-		"ALACBROKEN marker",
-		"ALACBROKEN 标记",
-		"ALACBROKEN 標記",
-		"ALACBROKEN マーカー",
+		"macOS Notch mini player",
+		"macOS 灵动岛迷你播放器",
+		"macOS 動態島迷你播放器",
+		"macOS ノッチミニプレーヤー",
 	)
 }
 
-func UpgradeWelcomeALACBrokenBody() string {
+func UpgradeWelcomeNotchBody() string {
 	return pickLang(
-		"Only marks damaged Apple sources; change anytime under Quality › File verification.",
-		"仅苹果源音频损坏时写入，正常歌曲不写；可在「音质 › 文件校验」随时调整。",
-		"僅蘋果來源音訊損壞時寫入，正常歌曲不寫；可在「音質 › 檔案驗證」隨時調整。",
-		"破損音源のみ記録。後から「音質 › ファイル検証」で変更できます。",
+		"Show compact artwork and playback controls around the MacBook notch.",
+		"在 MacBook 刘海周围显示迷你封面与播控，随时可在播放设置中调整。",
+		"在 MacBook 瀏海周圍顯示迷你封面與播控，隨時可在播放設定中調整。",
+		"MacBook のノッチ周囲にミニアートと再生操作を表示（設定で変更可）。",
+	)
+}
+
+func UpgradeWelcomeDBTitle() string {
+	return pickLang(
+		"Database automatically upgraded to v17",
+		"数据库已自动备份并升级至 v17",
+		"資料庫已自動備份並升級至 v17",
+		"データベースを v17 へ自動更新",
+	)
+}
+
+func UpgradeWelcomeDBBody() string {
+	return pickLang(
+		"amdl.db.v15.bak is saved beside amdl.db if you ever need to roll back.",
+		"首次启动已自动备份 amdl.db.v15.bak，如需回退旧版程序随时可停机还原。",
+		"首次啟動已自動備份 amdl.db.v15.bak，如需回退舊版程式隨時可停機還原。",
+		"初回起動時に amdl.db.v15.bak を保存済み。旧版へ戻す際も復元できます。",
 	)
 }

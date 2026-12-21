@@ -1,4 +1,4 @@
-// Pure state helpers for the optional Beta WebAssembly console (/wasm/):
+// Pure state helpers for the optional WebAssembly web console (/wasm/):
 // version-locked banner dismissal, minimum viewport gating, status copy, and
 // reverse-proxy-safe URL/cookie path resolution.
 
@@ -44,7 +44,7 @@ export function wasmBrowserWarning({
   hasWebGL2 = true,
 } = {}) {
   if (!hasWebAssembly) {
-    return 'This browser lacks required WebAssembly support; the Beta console may fail to load.';
+    return 'This browser lacks required WebAssembly support; the WebAssembly console may fail to load.';
   }
   if (!hasWebGL2) {
     return 'WebGL 2 is unavailable in this browser; graphics and animations may run slowly.';
@@ -56,7 +56,7 @@ export function wasmBrowserWarning({
     MOBILE_UA_RE.test(ua) ||
     (/\bMacintosh\b/i.test(ua) && maxTouchPoints > 1);
   if (isMobile) {
-    return 'The Beta WebAssembly console is designed for desktop browsers and may feel cramped or slow on mobile devices.';
+    return 'The WebAssembly console is designed for desktop browsers and may feel cramped or slow on mobile devices.';
   }
 
   const legacyWarning =
@@ -94,7 +94,7 @@ export function wasmBrowserWarning({
   return legacyWarning;
 }
 
-/** Reports whether the server can offer the Beta WASM console (ready or installable). */
+/** Reports whether the server can offer the WASM console (ready or installable). */
 export function canOfferWasmConsole(status) {
   if (!status || !status.state) return false;
   if (status.state === 'ready' || status.state === 'downloading') return true;
@@ -112,7 +112,7 @@ export function isWasmBannerDismissed(dismissedVersion, currentVersion) {
 }
 
 /**
- * Reports whether the user has already confirmed switching to the Beta WASM
+ * Reports whether the user has already confirmed switching to the WASM
  * console in this browser for `currentVersion`.
  */
 export function isWasmSwitchConfirmed(confirmedVersion, currentVersion) {
@@ -152,11 +152,11 @@ export function wasmSwitchDialog(status, browserWarning = null) {
       confirmFocus: false,
     };
   }
-  let title = 'Enable the Beta WebAssembly console?';
+  let title = 'Enable the new WebAssembly console?';
   if (status && status.state === 'ready') {
-    title = 'Switch to the Beta WebAssembly console?';
+    title = 'Switch to the new WebAssembly console?';
   } else if (status && status.state === 'update_available') {
-    title = 'Update and switch to the Beta console?';
+    title = 'Update and switch to the new console?';
   }
   return {
     title,
@@ -182,10 +182,10 @@ export function formatMB(bytes) {
 
 /** Button label for the WASM console switch/install control. */
 export function wasmActionLabel(status) {
-  if (!status) return 'Switch to Beta';
+  if (!status) return 'Open new console';
   switch (status.state) {
     case 'ready':
-      return 'Switch to Beta';
+      return 'Open new console';
     case 'update_available':
       return 'Update & switch';
     case 'downloading': {
@@ -208,20 +208,20 @@ export function wasmBannerCopy(status) {
   if (!status) return '';
   switch (status.state) {
     case 'ready':
-      return 'Try the new Beta WebAssembly console with the desktop interface in your browser.';
+      return 'Try the new WebAssembly console with the desktop interface in your browser.';
     case 'update_available':
-      return `An updated Beta WebAssembly console is available for ${status.version || 'this version'}.`;
+      return `An updated WebAssembly console is available for ${status.version || 'this version'}.`;
     case 'downloading':
       if (status.stage === 'downloading' && status.total_bytes > 0) {
-        return `Downloading the Beta WebAssembly console (${formatMB(status.downloaded_bytes)} / ${formatMB(status.total_bytes)}).`;
+        return `Downloading the WebAssembly console (${formatMB(status.downloaded_bytes)} / ${formatMB(status.total_bytes)}).`;
       }
-      if (status.stage === 'verifying') return 'Verifying the Beta WebAssembly console download…';
-      if (status.stage === 'extracting') return 'Installing the Beta WebAssembly console…';
-      return 'Preparing the Beta WebAssembly console download…';
+      if (status.stage === 'verifying') return 'Verifying the WebAssembly console download…';
+      if (status.stage === 'extracting') return 'Installing the WebAssembly console…';
+      return 'Preparing the WebAssembly console download…';
     case 'error':
-      return status.error ? `Beta WebAssembly console download failed: ${status.error}` : 'Beta WebAssembly console download failed.';
+      return status.error ? `WebAssembly console download failed: ${status.error}` : 'WebAssembly console download failed.';
     default:
-      return 'Try the new Beta WebAssembly console (downloads on first enable).';
+      return 'Try the new WebAssembly console (downloads on first enable).';
   }
 }
 

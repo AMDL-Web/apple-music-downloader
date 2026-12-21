@@ -560,6 +560,7 @@ test('changing a list destination moves the step and sends only its active field
   await page.getByRole('button', { name: 'Add rule' }).click();
   const sheet = page.getByRole('dialog');
   await sheet.getByRole('button', { name: 'Multi-artist separator' }).click();
+  await sheet.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {}))));
   const separator = sheet.getByLabel('Separator');
   const initial = await separator.boundingBox();
   const action = sheet.getByRole('group', { name: 'Action 1' });

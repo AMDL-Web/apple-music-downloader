@@ -2,6 +2,7 @@
 
 <p align="center">
   <a href="https://amdl.dev"><img src="https://img.shields.io/badge/website-amdl.dev-111827" alt="Website"></a>
+  <a href="https://demo.amdl.dev"><img src="https://img.shields.io/badge/live_demo-demo.amdl.dev-2563EB" alt="Try Live Demo"></a>
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases"><img src="https://img.shields.io/github/v/release/AMDL-Web/apple-music-downloader?label=release" alt="Latest release"></a>
   <a href="https://github.com/AMDL-Web/apple-music-downloader/actions/workflows/main.yml"><img src="https://github.com/AMDL-Web/apple-music-downloader/actions/workflows/main.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/AMDL-Web/apple-music-downloader/pkgs/container/apple-music-downloader"><img src="https://img.shields.io/badge/ghcr.io-amd64%20%2B%20arm64-blue" alt="GHCR"></a>
@@ -13,7 +14,7 @@
 
 **The fastest Apple Music downloader — pure Go, zero CGO, zero FFmpeg, zero external wrapper.**
 
-Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups directly to local disk (up to 24-bit/192 kHz Lossless ALAC, optional pure-Go lossless FLAC conversion, and Dolby Atmos). One pure-Go engine powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 4-tool progressive-disclosure MCP server covering 73 capabilities.
+Downloads songs, albums, music videos, playlists, artists, stations, and `isrc:` lookups directly to local disk (up to 24-bit/192 kHz Lossless ALAC, optional pure-Go lossless FLAC conversion, Dolby Atmos, and up to 4K/HDR/Dolby Vision/Atmos HLS Music Videos). One pure-Go engine powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 4-tool progressive-disclosure MCP server covering 73 capabilities.
 
 <p align="center">
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Apple Silicon (.dmg)"></a>
@@ -23,23 +24,55 @@ Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups direc
 <p align="center">
   <sub><a href="#linux-install">Linux CLI install</a> · <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest">All releases &amp; SHA256</a> · <a href="#docker-compose">Docker / NAS</a> · <a href="#cloudflare-web">Cloudflare Web</a></sub>
 </p>
+<p align="center">
+  <strong>Want to try it first?</strong> Open <a href="https://demo.amdl.dev"><strong>demo.amdl.dev</strong></a> — full WebAssembly demo, runs in your browser.
+</p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-hero-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-hero-light.webp">
-    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL Desktop App showing a completed 40-track 24-bit/48 kHz ALAC soundtrack download (1.1 GB in 5 seconds) with Play all, active sidebar mini-player, per-track status, 2-account load-balancing activity log, and adaptive dark and light themes">
+    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL Desktop App in Album Glass theme showing a completed 48-track 16-bit/44.1 kHz ALAC soundtrack download (649.5 MB in 6 seconds) with active sidebar Music Video mini-player, per-track status, 2-account cross-region load-balancing activity log, and adaptive dark and light themes">
   </picture>
   <br>
-  <sub>Measured on a 2 Gbps link with 2-account cross-region load balancing (JP 22 · CN 20 requests, 4.68 s total)</sub>
+  <sub>2 Gbps link · 2-account load balancing (JP 39 · CN 10, 6.34 s) — Album Glass with live MV mini-player</sub>
 </p>
 
-<p align="center">
-  <!-- Recapture at 1920×1200: YOASOBI アイドル, 13.80 s (天才的なアイドル lit, 様 dim), all three corner controls hidden. -->
-  <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL Desktop playing YOASOBI’s アイドル in 24-bit/96 kHz ALAC, with word-synced lyrics beside the cover art">
-  <br>
-  <sub>Built-in lossless player with word-synced lyrics and a backdrop that matches the cover art.</sub>
-</p>
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <!-- Recapture at 1920×1200: YOASOBI アイドル, 13.80 s (天才的なアイドル lit, 様 dim), all three corner controls hidden. -->
+      <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL Desktop playing YOASOBI’s アイドル in 24-bit/96 kHz ALAC, with word-synced lyrics beside the cover art">
+      <br>
+      <sub>Lossless player with word-synced lyrics &amp; glow</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/assets/desktop-player-spatial.webp" width="100%" alt="AMDL Desktop Dolby Atmos Spatial Stage in Orbit view playing Hitsujibungaku’s Burning with 15 live decoded audio objects, 3D speaker layout, and per-object spectrum ribbon">
+      <br>
+      <sub>Dolby Atmos Spatial Stage with live 3D tracking</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-queue-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-queue-light.webp">
+        <img src="./docs/assets/desktop-queue-dark.webp" width="100%" alt="AMDL Desktop Queue screen in Album Glass theme showing recent completed Hi-Res ALAC downloads and the active sidebar audio mini-player">
+      </picture>
+      <br>
+      <sub>Album Glass queue, cover strip &amp; sync mini-player</sub>
+    </td>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-mv-detail-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-mv-detail-light.webp">
+        <img src="./docs/assets/desktop-mv-detail-dark.webp" width="100%" alt="AMDL Desktop full-bleed 16:9 Music Video download detail theater showing YOASOBI’s 祝福 alongside a live sidebar Music Video mini-player">
+      </picture>
+      <br>
+      <sub>16:9 Music Video theater &amp; live sidebar mini-video</sub>
+    </td>
+  </tr>
+</table>
 
 ## Why it's so fast
 
@@ -59,8 +92,8 @@ Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups direc
 
 ## Other highlights
 
-- **Full-fidelity audio, optional FLAC, artwork & lyrics:** Lossless ALAC (up to 24-bit/192 kHz), built-in pure-Go lossless ALAC → FLAC conversion, Dolby Atmos (`ec3` / `ac3`), Classic AAC (`aac-classic`) & AAC fallback, up to 5000px static & motion artwork, and word-synced `.lrc` / `.ttml` lyrics (with translations and romanization).
-- **Built-in lossless playback, AI-assisted processing rules & custom themes:** The desktop app (local or remote) and the optional `/wasm/` console share the same Go playback engine and stream directly from Apple’s CDN. Other features include visual/JSON processing rules with presets, real-library preview, localized AI prompt/error-fix export, pre-save CLI/HTTP/MCP validation, and rule bundles; custom themes, 16-bit blurred wallpapers, and one-click `amdl` CLI installation from Desktop.
+- **Full-fidelity audio, Music Videos, optional FLAC, artwork & lyrics:** Lossless ALAC (up to 24-bit/192 kHz), built-in pure-Go lossless ALAC → FLAC conversion, Dolby Atmos (`ec3` / `ac3`), Classic AAC (`aac-classic`) & AAC fallback, Classic `.m4v` and up to **4K / HDR / Dolby Vision / Dolby Atmos HLS `.mp4` Music Videos** with closed captions, up to 5000px static & motion artwork, and word-synced `.lrc` / `.ttml` lyrics (with translations and romanization).
+- **Built-in lossless & MV playback, AI-assisted processing rules & custom themes:** The desktop app (local or remote) and the WebAssembly web console at `/wasm/` share the same Go audio/video playback engine (with Dolby Atmos Spatial Stage, word-synced lyrics, and 16:9 cinema MV playback) and stream directly from Apple’s CDN. Other features include visual/JSON processing rules with presets, real-library preview, localized AI prompt/error-fix export, pre-save CLI/HTTP/MCP validation, and rule bundles; custom themes, 16-bit blurred wallpapers, and one-click `amdl` CLI installation from Desktop.
 - **In-process multi-account native engine:** Built directly on [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) across macOS, Windows, and Linux (`amd64` / `arm64`) — sign in directly with Apple ID + 2FA with zero external wrapper daemon, QEMU, Docker, or Linux user namespaces.
 - **Hands-free automation & diagnostics:** Automated Apple Music library sync, 10 built-in webhook presets (**Plex**, **Jellyfin**, **Emby**, **Navidrome**, **ntfy**, **Bark**, **Telegram**, **Discord**, **Slack**, **Gotify**) with debouncing, system alerts, and custom exec hooks, plus one-click sanitized diagnostic ZIP export.
 
@@ -73,7 +106,7 @@ Every surface talks to the same Go core (`internal/`) over `/api/v1` REST and Se
 | Surface | Directory | What you get | Guide |
 | --- | --- | --- | --- |
 | **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), macOS Developer ID signed & notarized, built-in lossless player, custom themes & wallpapers, one-click CLI install, standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
-| **Web Console & Standalone Web** | `apps/console`, `workers/web` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`476 KiB` pre-compressed gzip), optional on-demand Beta WASM UI at `/wasm/` with pure-Go playback, plus a one-click Cloudflare Workers personal web app template | [Deployment](docs/deployment.md) · [Cloudflare Web](#cloudflare-web) |
+| **Web Console & Standalone Web** | `apps/console`, `workers/web` | On-demand WebAssembly Web Console at `/wasm/` with pure-Go lossless & MV playback, plus the zero-build classic Preact console embedded at `/console/` (`476 KiB` pre-compressed gzip, kept in maintenance mode) and a one-click Cloudflare Workers personal web app template | [Deployment](docs/deployment.md) · [Cloudflare Web](#cloudflare-web) |
 | **CLI & TUI** | `apps/amdl` | JSON-first CLI for scripts (`amdl cli search "<task>"`), 20 Hz interactive terminal UI (`amdl`), login background service (`amdl service install`) | [CLI & TUI](docs/cli.md) |
 | **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 73 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
@@ -116,7 +149,7 @@ mkdir -p data/downloads
 docker compose up -d
 ```
 
-Open `http://localhost:18080/`, go to **Settings › Account**, and sign in directly with your Apple ID (you can also opt into the Beta WASM desktop console at `/wasm/` from the Console banner or Settings). Finished files land in `./data/downloads`. Full Docker, `PUID`/`PGID`, prerelease tag, `/wasm/`, reverse-proxy, and Cloudflare WARP options: [docs/deployment.md](docs/deployment.md).
+Open `http://localhost:18080/`, go to **Settings › Account**, and sign in directly with your Apple ID (you can switch to the WebAssembly desktop-grade Web Console at `/wasm/` from the Console banner or Settings; the classic `/console/` remains available under maintenance). Finished files land in `./data/downloads`. Full Docker, `PUID`/`PGID`, prerelease tag, `/wasm/`, reverse-proxy, and Cloudflare WARP options: [docs/deployment.md](docs/deployment.md).
 
 <a id="cloudflare-web"></a>
 
@@ -196,7 +229,7 @@ Runtime settings and webhooks live in SQLite (`amdl.db`) with optional partial o
 
 ## Limits
 
-- **Music video quality.** Within `download.music_video_quality`, downloads try all compatible Enhanced HLS tiers (`.mp4`, up to 4K) from highest to lowest using enabled devices. Built-in Classic FairPlay (`.m4v`, up to 1080p) is a last resort, even if it offers a higher resolution. This applies to standalone videos and videos in albums and playlists.
+- **Music video quality.** Built-in FairPlay already supports Enhanced HLS (`.mp4`) up to **1080p** (including HEVC, HDR / Dolby Vision, and Dolby Atmos / AC-3 / AAC), with Classic FairPlay (`.m4v`, up to 1080p SDR/AAC) as fallback when Enhanced HLS is unavailable. Only **4K (2160p)** requires an enabled PlayReady SL3000 or Widevine L1 credential. Within `download.music_video_quality`, downloads try compatible Enhanced HLS tiers from highest to lowest before falling back to Classic. This applies to standalone videos and videos in albums and playlists.
 - **Single user, no auth.** Every API endpoint is intentionally unauthenticated. Place access control in a reverse proxy or gateway in front of it.
 - **Radio has no fixed tracklist.** Curated and personalized stations resolve to whatever rolling tracks Apple offers right now; live broadcasts such as Apple Music 1 record a time-bounded `.m4a` clip controlled by `download.radio_duration_seconds` (default 30 s, 1–3600 s).
 - **Undocumented Apple catalog.** `amp-api.music.apple.com` serves Enhanced HLS manifests and motion covers with a scraped web token and may change without notice.

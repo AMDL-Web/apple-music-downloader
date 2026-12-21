@@ -177,11 +177,11 @@ paths:
   /api/v1/system/wasm:
     get:
       tags: [System]
-      summary: Read Beta WASM console availability and install progress
+      summary: Read WebAssembly console availability and install progress
       operationId: getWASMConsoleStatus
       responses:
         '200':
-          description: Current Beta WASM console status.
+          description: Current WebAssembly console status.
           content:
             application/json:
               schema:
@@ -189,7 +189,7 @@ paths:
   /api/v1/system/wasm/install:
     post:
       tags: [System]
-      summary: Download and install the Beta WASM console bundle for this release
+      summary: Download and install the WebAssembly console bundle for this release
       operationId: installWASMConsole
       responses:
         '200':
@@ -7318,8 +7318,10 @@ components:
               type: string
               enum: [hevc, h264]
               description: >-
-                Preferred video codec when external DRM credentials unlock HLS music
-                videos. Without external credentials, built-in Classic uses H.264.
+                Preferred video codec for Enhanced HLS music videos (built-in
+                FairPlay supports HEVC/H.264 up to 1080p; 4K requires an enabled
+                PlayReady SL3000 or Widevine L1 key and uses HEVC). Classic
+                fallback uses H.264.
             music_video_dynamic_range:
               type: string
               enum: [hdr, dv, sdr]

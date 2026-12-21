@@ -163,7 +163,7 @@ Windows installer where NSIS is installed.
 ### Built-in playback
 
 The player ships and updates with the desktop app in both **This computer** and
-**Remote server** modes. The [optional Beta WASM console](deployment.md) at
+**Remote server** modes. The [WebAssembly web console](deployment.md) at
 `/wasm/` uses the same playback engine in your browser.
 
 Select the artwork on a song search result to play it. On an album,
@@ -226,7 +226,7 @@ signing out or restarting the backend closes the session.
 Linux requires a GStreamer AAC decoder such as the libav plugin for AAC playback.
 Lyrics prefer adjacent `.ttml` or `.lrc` files, then the catalog.
 
-In **Remote server** mode and the Beta WASM console, the client uses
+In **Remote server** mode and the WebAssembly web console, the client uses
 [POST `/api/v1/rpc/player`](api.md#player) to request stream information and
 lyrics from `amdl serve`. Audio streams directly from Apple’s CDN to the client,
 not from the server’s download folder. Keep the server, desktop app and hosted

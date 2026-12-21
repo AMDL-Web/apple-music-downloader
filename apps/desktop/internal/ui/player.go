@@ -839,6 +839,22 @@ func (a *App) firstPlayable() (index int, item string) {
 	return -1, ""
 }
 
+// collectionPlayableLoading reports whether the current album/playlist/job page
+// is still loading tracks so the Play all button stays anchored beside Download
+// and Copy Link from frame 0 instead of popping in late and shifting buttons.
+func (a *App) collectionPlayableLoading() bool {
+	if a.Player == nil || !a.Player.Enabled() {
+		return false
+	}
+	if page := &a.Store.Search.Album; page.ID != "" {
+		return page.Status == store.SearchLoading
+	}
+	if j := a.Store.Detail(); j != nil && !j.IsMusicVideo() && j.TotalItems > 0 && len(a.Store.JobItems(j.ID)) == 0 {
+		return true
+	}
+	return false
+}
+
 func (a *App) playerCollection(live bool) {
 	if a.Player == nil {
 		return
@@ -873,7 +889,7 @@ func (a *App) playerCollection(live bool) {
 			return a.Player.CanPlayVideo()
 		}
 		index, id := a.firstPlayable()
-		return index >= 0 || id != ""
+		return index >= 0 || id != "" || a.collectionPlayableLoading()
 	}, func() {
 		label := locales.PlayerPlayAll()
 		if _, ok := isStandaloneMV(); ok {

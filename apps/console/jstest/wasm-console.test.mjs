@@ -178,7 +178,7 @@ test('canOfferWasmConsole hides entry when unavailable', () => {
 test('wasmActionLabel and wasmBannerCopy reflect install stages', () => {
   assert.equal(wasmActionLabel({ state: 'not_installed', can_install: true }), 'Enable & switch');
   assert.equal(wasmActionLabel({ state: 'update_available', can_install: true }), 'Update & switch');
-  assert.equal(wasmActionLabel({ state: 'ready' }), 'Switch to Beta');
+  assert.equal(wasmActionLabel({ state: 'ready' }), 'Open new console');
   assert.equal(
     wasmActionLabel({ state: 'downloading', stage: 'downloading', downloaded_bytes: 5 * 1048576, total_bytes: 10 * 1048576 }),
     'Downloading 50%',
@@ -202,15 +202,15 @@ test('wasmSwitchDialog uses dynamic bundle_bytes when ready and merges browser w
 
   // Ready bundle with known compressed size -> shows exact formatted size dynamically.
   const readyKnown = wasmSwitchDialog({ state: 'ready', version: 'v2.6.0', bundle_bytes: 12113420 }, null);
-  assert.equal(readyKnown.title, 'Switch to the Beta WebAssembly console?');
-  assert.equal(readyKnown.confirmLabel, 'Switch to Beta');
+  assert.equal(readyKnown.title, 'Switch to the new WebAssembly console?');
+  assert.equal(readyKnown.confirmLabel, 'Open new console');
   assert.equal(readyKnown.confirmFocus, true);
   assert.equal(readyKnown.lines.length, 1);
   assert.match(readyKnown.lines[0], /11\.6 MB/);
 
   // Not yet installed -> never fabricates an MB figure.
   const notInstalled = wasmSwitchDialog({ state: 'not_installed', version: 'v2.6.0', can_install: true }, null);
-  assert.equal(notInstalled.title, 'Enable the Beta WebAssembly console?');
+  assert.equal(notInstalled.title, 'Enable the new WebAssembly console?');
   assert.equal(notInstalled.confirmLabel, 'Enable & switch');
   assert.doesNotMatch(notInstalled.lines[0], /\d+(?:\.\d+)?\s*MB/i);
 

@@ -389,7 +389,7 @@ func serveCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 	hooks := fs.String("hooks", "", "optional hooks.yaml for read-only exec hooks and legacy migration (default $AMDL_HOOKS_CONFIG, else configs/hooks.yaml)")
 	dbPath := fs.String("db", "", "SQLite database path (overrides database.path from config.yaml and AMDL_DATABASE_PATH)")
 	noConsole := fs.Bool("no-console", false, "serve the API without the web console")
-	wasmDir := fs.String("wasm-dir", "", "optional directory containing a pre-built Beta WASM console bundle (default $AMDL_WASM_DIR)")
+	wasmDir := fs.String("wasm-dir", "", "optional directory containing a pre-built WebAssembly console bundle (default $AMDL_WASM_DIR)")
 	onLocal := fs.Bool("local", false, "use this machine's local files, the desktop app's, instead of --config and --hooks")
 	background := fs.Bool("background", false, "with --local: log to the log file instead of the terminal, as amdl service runs it")
 	listen := fs.String("listen", "", "HTTP listen address (overrides server.listen; with --local defaults to a free loopback port)")

@@ -1807,7 +1807,7 @@ func (a *App) pageHeroActionsMobile(hcLive *heroColorsLive) {
 		playable := false
 		if a.Player != nil && a.Player.Enabled() {
 			idx, item := a.firstPlayable()
-			playable = idx >= 0 || item != ""
+			playable = idx >= 0 || item != "" || a.collectionPlayableLoading()
 		}
 		k := heroActKey{
 			pageID:   p.ID,

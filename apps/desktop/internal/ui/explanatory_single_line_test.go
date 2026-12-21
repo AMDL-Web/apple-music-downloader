@@ -299,8 +299,12 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			tt.Frame()
 			assertOneLine(tt, "faststart-done-sub", locales.UpgradeGuideDoneSubtitle(), 13.5, 1.55)
 
-			// 1c. Release Welcome three-stage pipeline (Highlights -> skippable Rules & AI -> Final Setup).
-			a.AppVersion = "v2.6.0"
+			// 1c. Release Welcome two-stage pipeline (2.7 Highlights -> Quick Setup & Upgrade Notes).
+			a.AppVersion = "v2.7.0"
+			if a.Player == nil {
+				a.Player = NewPlayback()
+			}
+			a.Player.NotchAvailable = true
 			a.Settings.DismissUpgrade(client.UpgradeToolFaststartM4A)
 			a.OpenReleaseWelcome(false, true)
 			tt.Frame()
@@ -310,22 +314,9 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 
 			a.advanceUpgradeStage()
 			tt.Frame()
-			assertOneLine(tt, "welcome-rules-sub", locales.UpgradeWelcomeRulesSubtitle(), 13.5, 1.5)
-			for _, f := range welcomeRuleHighlightFacts() {
-				assertOneLine(tt, "welcome-rules-fact:"+f.Title, f.Body, 13, 1.55)
-			}
-
-			a.su.upgradeStep = 1
-			a.Sync()
-			tt.Frame()
-			for _, f := range welcomeAIHighlightFacts() {
-				assertOneLine(tt, "welcome-ai-fact:"+f.Title, f.Body, 13, 1.55)
-			}
-
-			a.advanceUpgradeStage()
-			tt.Frame()
-			assertOneLine(tt, "welcome-artist-sep", locales.UpgradeWelcomeArtistSepBody(), 13, 1.55)
-			assertOneLine(tt, "welcome-alac-broken-body", locales.UpgradeWelcomeALACBrokenBody(), 13, 1.55)
+			assertOneLine(tt, "welcome-mv-drm", locales.UpgradeWelcomeMVDRMBody(), 13, 1.55)
+			assertOneLine(tt, "welcome-notch", locales.UpgradeWelcomeNotchBody(), 13, 1.55)
+			assertOneLine(tt, "welcome-db", locales.UpgradeWelcomeDBBody(), 13, 1.55)
 			assertOneLine(tt, "tag-space-note", locales.UpgradeTagNotice(), 13, 1.55)
 
 			// 1d. Legacy Wrapper upgrade wizard: Steps 1, 2.

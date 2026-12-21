@@ -34,7 +34,7 @@ const (
 	managedMarker    = ".amdl-wasm-managed"
 )
 
-// State describes the availability of the Beta WASM console on this server.
+// State describes the availability of the WebAssembly console on this server.
 type State string
 
 const (

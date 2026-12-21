@@ -1322,3 +1322,131 @@ func TestSpatialInstancedSegmentsMatchGeometry(t *testing.T) {
 		})
 	}
 }
+
+func TestSpatialStageTopHaloUnclippedAndRearSpeakerDriverVisible(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// 1. High-elevation object near y = 64 DIP must NOT be razor-clipped at y = 64.
+	st := newSpatialStageState(nil)
+	st.camDist = 7.1
+	const w, h = 1280, 800
+	rect := ui.Rect{W: w, H: h}
+	cam := buildSpatialCamera(rect, false, st.camAz, st.camPitch, st.camDist, st.fpvZoom, vec3{}, spatial.Orientation{})
+
+	// Find a world coordinate that projects right below y = 64 DIP (e.g. y ≈ 74)
+	// so its radial halo spans y = 30..118.
+	targetPos := vec3{0.45 * spatialMixRadius, 0.95 * spatialMixRadius, 0.95 * spatialMixRadius}
+	ox, oy, _, _, ok := cam.project(targetPos)
+	if !ok {
+		t.Fatal("failed to project high-elevation object")
+	}
+	// Adjust Z slightly so oy sits right around y = 74 DIP (straddling the old y = 64 clip line).
+	for range 20 {
+		if oy >= 68 && oy <= 82 {
+			break
+		}
+		if oy > 82 {
+			targetPos.z += 0.15
+		} else {
+			targetPos.z -= 0.15
+		}
+		ox, oy, _, _, ok = cam.project(targetPos)
+		if !ok {
+			t.Fatal("object left frustum during placement")
+		}
+	}
+
+	snap := spatial.SceneSnapshot{
+		Frame:      48000,
+		SampleRate: 48000,
+		Layout:     spatial.Binaural,
+		Objects:    1,
+		Dynamic:    1,
+		LFE:        -1,
+	}
+	snap.Object[0] = spatial.SceneObject{
+		Index: 0, Active: true, Audible: true,
+		X: targetPos.x / spatialMixRadius, Y: targetPos.y / spatialMixRadius, Z: targetPos.z / spatialMixRadius,
+		Gain: 1, RMS: 0.72, Peak: 0.92,
+	}
+	st.hasSnap = true
+	st.lastSnap = snap
+	st.orbs[0] = spatialOrbAnim{pos: targetPos, level: 0.85, initialized: true}
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(style.Width(w), style.Height(h)).Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(r, style.Hex("#000000"), 0)
+			st.paint(p, r)
+		})
+	}, w, h)
+	defer tt.Close()
+	tt.Frame()
+	img := testImage(t, tt)
+
+	// Measure glow luma just above (y=60) and just below (y=66) the old y=64 clip line.
+	ix := int(math.Round(float64(ox)))
+	above := img.RGBAAt(ix, 60)
+	below := img.RGBAAt(ix, 66)
+	lumaAbove := max(above.R, max(above.G, above.B))
+	lumaBelow := max(below.R, max(below.G, below.B))
+	if lumaBelow < 18 {
+		t.Fatalf("expected visible halo below y=64 at (%d,66) for orb at (%.1f,%.1f), got %+v", ix, ox, oy, below)
+	}
+	if lumaAbove < lumaBelow/2 {
+		t.Fatalf("high-elevation halo clipped at y=64: above(y=60)=%+v below(y=66)=%+v (orb=%.1f,%.1f)", above, below, ox, oy)
+	}
+
+	// 2. Rear-facing transparent wireframe speakers (e.g., Lb where fwd.dot(toCam) < 0)
+	// must still render their front baffle driver ring instead of hiding it.
+	speakers := spatialSpeakersForLayout(spatial.Binaural)
+	var lb spatialSpeakerSpec
+	foundLb := false
+	for _, sp := range speakers {
+		if sp.label == "Lb" {
+			lb = sp
+			foundLb = true
+			break
+		}
+	}
+	if !foundLb {
+		t.Fatal("Lb speaker missing from Binaural layout")
+	}
+	_, fwd, _ := speakerBasis(lb)
+	toCam := cam.eye.sub(lb.pos).norm()
+	if fwd.dot(toCam) >= 0 {
+		t.Fatalf("expected Lb to face away from default Orbit camera, dot=%.3f", fwd.dot(toCam))
+	}
+	baffleCenter := lb.pos.add(fwd.mul(0.16))
+	wx, wy, _, wscale, wok := cam.project(baffleCenter)
+	if !wok {
+		t.Fatal("failed to project Lb baffle center")
+	}
+	wr := clamp32(0.092*wscale, 3.5, 16)
+
+	// Paint ONLY Lb on pure black and verify the driver ring border is visibly drawn at radius wr.
+	ttSpk := ui.NewTester(func() {
+		ui.Box().Style(style.Width(w), style.Height(h)).Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(r, style.Hex("#000000"), 0)
+			c := buildSpatialCamera(r, false, st.camAz, st.camPitch, st.camDist, st.fpvZoom, vec3{}, spatial.Orientation{})
+			st.paintStudioSpeaker(p, c, lb, 0.8)
+		})
+	}, w, h)
+	defer ttSpk.Close()
+	ttSpk.Frame()
+	spkImg := testImage(t, ttSpk)
+	// Sample 8 points around the driver circle perimeter at distance wr from (wx, wy).
+	litPts := 0
+	for k := range 8 {
+		ang := float64(k) * math.Pi / 4
+		px := wx + float32(math.Cos(ang))*wr
+		py := wy + float32(math.Sin(ang))*wr
+		r, g, b := maxLumaNear(spkImg, px, py, 2)
+		if max(r, max(g, b)) >= 65 {
+			litPts++
+		}
+	}
+	if litPts < 6 {
+		t.Fatalf("rear-facing speaker Lb front driver aperture missing through wireframe: only %d/8 perimeter samples lit around (%.1f,%.1f) r=%.1f", litPts, wx, wy, wr)
+	}
+}

@@ -2,10 +2,8 @@ package ui
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -93,7 +91,7 @@ func (a *App) markWASMWelcomeSeen() {
 	a.MarkWASMWelcomeSeen(a.currentReleaseVersion())
 }
 
-// OpenWASMConsoleWelcome opens ScreenSetup on the one-time Beta WebAssembly
+// OpenWASMConsoleWelcome opens ScreenSetup on the one-time WebAssembly
 // console welcome screen for the current browser and AMDL version.
 func (a *App) OpenWASMConsoleWelcome(first bool) {
 	a.openUpgradeStages(nil, []upgradePipelineStage{upgradeStageWASMWelcome}, first)
@@ -122,7 +120,7 @@ func (a *App) OpenReleaseUpgrade(includeWelcome bool, legacy *mode.LegacyWrapper
 		stages = append(stages, upgradeStageFaststart)
 	}
 	if includeWelcome {
-		stages = append(stages, upgradeStageWelcome, upgradeStageRules, upgradeStageChanges)
+		stages = append(stages, upgradeStageWelcome, upgradeStageChanges)
 	}
 	a.openUpgradeStages(legacy, stages, first)
 	if includeWelcome {
@@ -185,22 +183,18 @@ func (a *App) openUpgradeStages(legacy *mode.LegacyWrapper, stages []upgradePipe
 	}
 	f := &a.su
 	*f = setupForm{
-		first:             first,
-		back:              back,
-		mode:              modeKind,
-		serverAddr:        a.Settings.RemoteURL,
-		upgrade:           legacy,
-		upgradeStages:     stages,
-		upgradeStageIdx:   0,
-		upgradeTools:      hasTools,
-		upgradeStep:       step,
-		upgradeScope:      scope,
-		upgradeMtime:      preserveMtime,
-		upgradeCoverMode:  coverMode,
-		welcomeRulePreset: 0,
-		welcomeRuleInput:  welcomeRuleDefaults[0].input,
-		welcomeRuleSep:    "; ",
-		welcomeALACBroken: !slices.Contains(strs(a.Store.Config.Value(disabledTagsConfigKey)), alacBrokenTagName),
+		first:            first,
+		back:             back,
+		mode:             modeKind,
+		serverAddr:       a.Settings.RemoteURL,
+		upgrade:          legacy,
+		upgradeStages:    stages,
+		upgradeStageIdx:  0,
+		upgradeTools:     hasTools,
+		upgradeStep:      step,
+		upgradeScope:     scope,
+		upgradeMtime:     preserveMtime,
+		upgradeCoverMode: coverMode,
 	}
 	if legacy != nil && legacy.HasAnything() && a.Setup != nil {
 		a.Setup.ForgetServer()
@@ -233,7 +227,7 @@ func (a *App) OpenUpgradeGuide(first bool) {
 }
 
 func isWelcomePipelineStage(stage upgradePipelineStage) bool {
-	return stage == upgradeStageWelcome || stage == upgradeStageRules || stage == upgradeStageChanges
+	return stage == upgradeStageWelcome || stage == upgradeStageChanges
 }
 
 // setupUpgradePipeline renders the unified multi-version upgrade pipeline:
@@ -265,192 +259,13 @@ func (a *App) setupUpgradePipeline() {
 	})
 }
 
-func (a *App) welcomeALACBrokenEnabled() bool {
-	f := &a.su
-	if f.welcomeALACBrokenDirty {
-		return f.welcomeALACBroken
-	}
-	return !slices.Contains(strs(a.Store.Config.Value(disabledTagsConfigKey)), alacBrokenTagName)
-}
-
-func (a *App) setWelcomeALACBroken(want bool) {
-	f := &a.su
-	f.ensureSignals()
-	if a.Store.Config.LockedBy(disabledTagsConfigKey) != "" {
-		f.welcomeALACBroken = a.welcomeALACBrokenEnabled()
-		f.welcomeALACBrokenSig.Set(f.welcomeALACBroken)
-		return
-	}
-	f.welcomeALACBroken = want
-	f.welcomeALACBrokenSig.Set(want)
-	if a.Store.Client() != nil && a.Store.Config.Values != nil {
-		items := strs(a.Store.Config.Value(disabledTagsConfigKey))
-		next := withDisabledTag(items, alacBrokenTagName, !want)
-		f.welcomeALACBrokenDirty = false
-		a.Store.SetConfig(disabledTagsConfigKey, next)
-		a.Sync()
-		return
-	}
-	f.welcomeALACBrokenDirty = true
-	if a.Store.Client() != nil {
-		a.Store.WatchConfig()
-	}
-	a.Sync()
-}
-
-func (a *App) flushWelcomeALACBroken() {
-	f := &a.su
-	if !f.welcomeALACBrokenDirty || a.Store.Client() == nil || a.Store.Config.Values == nil {
-		return
-	}
-	if a.Store.Config.LockedBy(disabledTagsConfigKey) != "" {
-		f.welcomeALACBrokenDirty = false
-		f.welcomeALACBroken = a.welcomeALACBrokenEnabled()
-		f.welcomeALACBrokenSig.Set(f.welcomeALACBroken)
-		return
-	}
-	items := strs(a.Store.Config.Value(disabledTagsConfigKey))
-	next := withDisabledTag(items, alacBrokenTagName, !f.welcomeALACBroken)
-	f.welcomeALACBrokenDirty = false
-	a.Store.SetConfig(disabledTagsConfigKey, next)
-}
-
-// welcomeStageBodyHeight locks the body slot height across all 3 release
+// welcomeStageBodyHeight locks the body slot height across all release
 // welcome steps so the footer (divider, step dots, Back / Continue / Open AMDL)
 // never shifts vertically between steps while staying scroll-free at 560px min
 // window height.
 const welcomeStageBodyHeight float32 = 376
 
-type welcomeRuleSample struct {
-	tagKey      string
-	tagBefore   string
-	tagAfter    string
-	tagChanged  bool
-	pathBefore  string
-	pathAfter   string
-	pathChanged bool
-}
-
-var welcomeRuleDefaults = []struct {
-	tagKey string
-	input  string
-}{
-	{tagKey: "ALBUM", input: "Glass Weather - EP"},
-	{tagKey: "ARTIST", input: "Mira Solenne, Nightjar Coast"},
-	{tagKey: "DATE", input: "2026-04-14T00:00:00Z"},
-	{tagKey: "TITLE", input: "Glass Weather (feat. Nightjar)"},
-}
-
-var (
-	welcomeSuffixRE = regexp.MustCompile(`(?i)\s+-\s+(?:EP|Single)\s*$`)
-	welcomeFeatRE   = regexp.MustCompile(`(?i)\s*(?:\([^)]*(?:feat\.|ft\.|featuring)[^)]*\)|\[[^\]]*(?:feat\.|ft\.|featuring)[^\]]*\])`)
-	welcomeYearRE   = regexp.MustCompile(`^(\d{4})[-/T]`)
-)
-
-func evalWelcomeRuleSample(preset int, input, sep string) welcomeRuleSample {
-	if preset < 0 || preset >= len(welcomeRuleDefaults) {
-		preset = 0
-	}
-	raw := strings.TrimSpace(input)
-	switch preset {
-	case 0: // Strip EP/Single from album tag and folder path.
-		clean := strings.TrimSpace(welcomeSuffixRE.ReplaceAllString(raw, ""))
-		changed := raw != "" && clean != "" && clean != raw
-		return welcomeRuleSample{
-			tagKey:      "ALBUM",
-			tagBefore:   raw,
-			tagAfter:    clean,
-			tagChanged:  changed,
-			pathBefore:  "Mira Solenne/" + raw + "/01. Track.m4a",
-			pathAfter:   "Mira Solenne/" + clean + "/01. Track.m4a",
-			pathChanged: changed,
-		}
-	case 1: // Join multi-artist credits with the chosen separator.
-		parts := splitWelcomeArtists(raw)
-		joined := raw
-		changed := false
-		if len(parts) >= 2 && sep != "" {
-			joined = strings.Join(parts, sep)
-			changed = joined != raw
-		}
-		return welcomeRuleSample{
-			tagKey:      "ARTIST",
-			tagBefore:   raw,
-			tagAfter:    joined,
-			tagChanged:  changed,
-			pathBefore:  raw + "/Single/01. Tide.m4a",
-			pathAfter:   joined + "/Single/01. Tide.m4a",
-			pathChanged: changed,
-		}
-	case 2: // Keep only the 4-digit year in DATE tag; leave path untouched.
-		year := ""
-		changed := false
-		if m := welcomeYearRE.FindStringSubmatch(raw); len(m) == 2 && m[1] != raw {
-			year = m[1]
-			changed = true
-		}
-		return welcomeRuleSample{
-			tagKey:      "DATE",
-			tagBefore:   raw,
-			tagAfter:    year,
-			tagChanged:  changed,
-			pathBefore:  "Mira Solenne/Glass Weather/01. Track.m4a",
-			pathChanged: false,
-		}
-	default: // Strip featured credit from filename only; preserve TITLE tag.
-		clean := strings.TrimSpace(welcomeFeatRE.ReplaceAllString(raw, ""))
-		changed := raw != "" && clean != "" && clean != raw
-		return welcomeRuleSample{
-			tagKey:      "TITLE",
-			tagBefore:   raw,
-			tagChanged:  false,
-			pathBefore:  "Mira Solenne/Glass Weather/01. " + raw + ".m4a",
-			pathAfter:   "Mira Solenne/Glass Weather/01. " + clean + ".m4a",
-			pathChanged: changed,
-		}
-	}
-}
-
-func splitWelcomeArtists(raw string) []string {
-	var out []string
-	cur := strings.NewReplacer("、", ",", "&", ",", "／", ",").Replace(raw)
-	for part := range strings.SplitSeq(cur, ",") {
-		if p := strings.TrimSpace(part); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-const (
-	welcomeGuideRawBase = "https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/"
-	welcomeGuideDocPath = "/docs/processing-rules-ai.md"
-)
-
-var (
-	welcomeReleaseTagRE  = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
-	welcomeDescribeOffRE = regexp.MustCompile(`-[0-9]+-g[0-9a-f]+$`)
-)
-
-// welcomeRuleGuideURL mirrors internal/outputrule.guideURLForVersion so the
-// welcome walkthrough surfaces the exact release-pinned AI guide link.
-func welcomeRuleGuideURL(version string) string {
-	v := strings.TrimSpace(version)
-	if welcomeReleaseTagRE.MatchString(v) &&
-		!strings.HasSuffix(v, "-dirty") &&
-		!strings.HasSuffix(v, "-ci") &&
-		!welcomeDescribeOffRE.MatchString(v) {
-		return welcomeGuideRawBase + "refs/tags/" + v + welcomeGuideDocPath
-	}
-	return welcomeGuideRawBase + "refs/heads/main" + welcomeGuideDocPath
-}
-
-func (a *App) welcomeRuleAgentPrompt() string {
-	return locales.UpgradeWelcomeAIPromptBody() + "\n\n" + welcomeRuleGuideURL(a.currentReleaseVersion())
-}
-
 func (a *App) finishWelcomeToSettings(section string) {
-	a.flushWelcomeALACBroken()
 	a.markReleaseWelcomeSeen()
 	a.su.upgrade = nil
 	a.su.upgradeStages = nil
@@ -461,264 +276,25 @@ func (a *App) finishWelcomeToSettings(section string) {
 	a.GoSettings(section)
 }
 
-func (a *App) welcomeOpenRulesButton(key string, compact bool) {
-	h := float32(30)
-	padX := float32(12)
-	if compact {
-		h = 24
-		padX = 10
-	}
-	button(buttonPlain, locales.UpgradeWelcomeOpenRules(), icSettings).Key(key).Style(
-		style.Height(h), style.Padding(0, padX), style.NoShrink(true),
+func (a *App) welcomeOpenMVSettingsButton(key string) {
+	button(buttonPlain, locales.UpgradeWelcomeOpenMVSettings(), icVideo).Key(key).Style(
+		style.Height(26), style.Padding(0, 10), style.NoShrink(true),
 	).OnClick(func() {
-		a.finishWelcomeToSettings("rules")
-	})
-}
-
-func welcomeRuleHighlightFacts() []upgradeAiryFact {
-	return []upgradeAiryFact{
-		{
-			Icon:  icSettings,
-			Title: locales.UpgradeWelcomeRuleFactVisualTitle(),
-			Body:  locales.UpgradeWelcomeRuleFactVisualBody(),
-			Tone:  "accent",
-		},
-		{
-			Icon:  icLibrary,
-			Title: locales.UpgradeWelcomeRuleFactLibraryTitle(),
-			Body:  locales.UpgradeWelcomeRuleFactLibraryBody(),
-			Tone:  "ok",
-		},
-	}
-}
-
-func welcomeAIHighlightFacts() []upgradeAiryFact {
-	return []upgradeAiryFact{
-		{
-			Icon:  icTerminal,
-			Title: locales.UpgradeWelcomeAIFactTitle(),
-			Body:  locales.UpgradeWelcomeAIFactBody(),
-			Tone:  "ok",
-		},
-	}
-}
-
-func (a *App) setupWelcomeAIPlayground() {
-	c := ui.Current()
-	f := &a.su
-	guideURL := welcomeRuleGuideURL(a.currentReleaseVersion())
-
-	// Borderless typographic 3-step sequence (not clickable pills, no premature checkmarks).
-	stepItem := func(num, label string, accent bool) {
-		bg, fg := adaptiveInk.Wash, adaptiveInk.Muted
-		if accent {
-			bg, fg = adaptiveInk.AccentSoft, adaptiveInk.Accent
-		}
-		ui.Row().Style(style.Align(style.Center), style.Gap(7), style.NoShrink(true)).Children(func() {
-			ui.Box().Style(
-				style.Width(18), style.Height(18), style.Radius(radiusFull),
-				style.Background(bg), style.Align(style.Center), style.Justify(style.Center),
-				style.NoShrink(true),
-			).Children(func() {
-				ui.Text(num).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(fg), style.SingleLine(true))
-			})
-			ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
-		})
-	}
-	ui.Row().Key("welcome-ai-flow").Style(
-		style.Width(style.Fill), style.Align(style.Center),
-		style.Dynamic(func() style.Attr {
-			if a.isPhone() {
-				return style.Of(style.Wrap(true), style.GapX(8), style.GapY(6))
-			}
-			return style.Gap(10)
-		}),
-	).Children(func() {
-		stepItem("1", locales.UpgradeWelcomeAIStep1(), true)
-		ui.Icon(icArrowHead).Style(style.FontSize(10), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
-		stepItem("2", locales.UpgradeWelcomeAIStep2(), false)
-		ui.Icon(icArrowHead).Style(style.FontSize(10), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
-		stepItem("3", locales.UpgradeWelcomeAIStep3(), false)
-	})
-
-	// Interactive real AI prompt preview + one-click copy button.
-	inlineBannerColumn("welcome-ai-prompt-card", bannerSurface,
-		style.Padding(12, 14),
-		style.Gap(8),
-	).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(10)).Children(func() {
-			ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
-				ui.Icon(icTerminal).Style(style.FontSize(13), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
-				ui.Text(locales.UpgradeWelcomeAIPromptBadge()).Style(
-					style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Muted),
-					style.SingleLine(true), style.Ellipsis("…"),
-				)
-			})
-			ui.DynamicOn(func() bool {
-				_ = a.sig.revSetup.Get()
-				return !f.welcomeAICopiedAt.IsZero()
-			}, func(copied bool) {
-				lbl := locales.UpgradeWelcomeAICopy()
-				ic := icCopy
-				if copied {
-					lbl = locales.ActionCopied()
-					ic = icCheck
-				}
-				buttonRooms(buttonPlain, lbl, ic, false, locales.UpgradeWelcomeAICopy(), locales.ActionCopied()).
-					Key("welcome-ai-copy-btn").
-					Style(style.Height(28), style.Padding(0, 12), style.NoShrink(true)).
-					OnClick(func() {
-						if a.Act != nil {
-							a.Act.CopyText(a.welcomeRuleAgentPrompt())
-						}
-						now := c.Now()
-						f.welcomeAICopiedAt = now
-						a.Sync()
-						c.After(1800*time.Millisecond, func() {
-							if f.welcomeAICopiedAt.Equal(now) {
-								f.welcomeAICopiedAt = time.Time{}
-								a.Sync()
-							}
-						})
-					})
-			})
-		})
-
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
-
-		ui.Text(locales.UpgradeWelcomeAIPromptBody()).Style(
-			style.FontSize(11.5), style.TextColor(adaptiveInk.Fg), style.LineHeight(1.5),
-		)
-
-		ui.Text(guideURL).Style(
-			style.Font(MonoFont), style.FontSize(11), style.TextColor(adaptiveInk.Accent),
-			style.SingleLine(true), style.Ellipsis("…"),
-		)
-	})
-}
-
-func (a *App) setupWelcomeRulesPlayground() {
-	f := &a.su
-	f.ensureSignals()
-
-	ui.DynamicOn(a.isPhone, func(phone bool) {
-		renderSeg := func() {
-			segmented("welcome-rule-preset-seg", f.welcomeRulePresetSig, []string{
-				locales.UpgradeWelcomeRulePresetSuffix(),
-				locales.UpgradeWelcomeRulePresetArtist(),
-				locales.UpgradeWelcomeRulePresetYear(),
-				locales.UpgradeWelcomeRulePresetFeat(),
-			}, nil)
-		}
-		if phone {
-			scrollXStrip("welcome-rule-preset-scroll", renderSeg).Style(style.Width(style.Fill))
-			return
-		}
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(renderSeg)
-	})
-	ui.Watch(func() int {
-		return f.welcomeRulePresetSig.Get()
-	}, func(idx, prev int) {
-		if idx == prev {
-			return
-		}
-		if idx < 0 || idx >= len(welcomeRuleDefaults) {
-			idx = 0
-		}
-		f.welcomeRulePreset = idx
-		f.welcomeRuleInput = welcomeRuleDefaults[idx].input
-		f.welcomeRuleInputSig.Set(f.welcomeRuleInput)
-	})
-
-	// Interactive sample input row (fixed 32px height across all 4 presets).
-	ui.Row().Style(style.Width(style.Fill), style.Height(32), style.Gap(8), style.Align(style.Center)).Children(func() {
-		_, in := fieldBox("welcome-rule-sample-input", f.welcomeRuleInputSig, locales.UpgradeWelcomeRuleInputPlaceholder(), true)
-		in.Label(locales.UpgradeWelcomeRuleInputPlaceholder()).OnChange(func() {
-			f.welcomeRuleInput = f.welcomeRuleInputSig.Peek()
-		})
-		ui.Show(func() bool {
-			return f.welcomeRulePresetSig.Get() == 1
-		}, func() {
-			sepBox, sepIn := fieldBox("welcome-rule-sep-input", f.welcomeRuleSepSig, locales.UpgradeWelcomeRuleSepPlaceholder(), true)
-			sepBox.Style(style.Grow(0), style.Width(96), style.NoShrink(true))
-			sepIn.Label(locales.UpgradeWelcomeRuleSepPlaceholder()).OnChange(func() {
-				f.welcomeRuleSep = f.welcomeRuleSepSig.Peek()
-			})
-		})
-	})
-
-	sample := func() welcomeRuleSample {
-		return evalWelcomeRuleSample(f.welcomeRulePresetSig.Get(), f.welcomeRuleInputSig.Get(), f.welcomeRuleSepSig.Get())
-	}
-
-	previewRow := func(label string, keyFn, beforeFn, afterFn func() string, changedFn func() bool) {
-		ui.Row().Style(style.Width(style.Fill), style.Height(32), style.Gap(12), style.Align(style.Center)).Children(func() {
-			ui.Column().Style(style.Width(76), style.NoShrink(true), style.Gap(1)).Children(func() {
-				ui.Text(label).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.SingleLine(true))
-				ui.Text(keyFn).Style(style.Font(MonoFont), style.FontSize(10.5), style.TextColor(adaptiveInk.Faint), style.SingleLine(true))
-			})
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-				ui.Text(beforeFn).Style(style.Font(MonoFont), style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"))
-				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Icon(icArrowHead).Style(style.FontSize(10), style.NoShrink(true), style.TextColor(func() style.Color {
-						if changedFn() {
-							return adaptiveInk.OK
-						}
-						return adaptiveInk.Faint
-					}))
-					ui.Text(func() string {
-						if changedFn() {
-							return afterFn()
-						}
-						return locales.UpgradeWelcomeRuleUnchanged()
-					}).Style(style.Font(MonoFont), style.FontSize(12), style.FontWeight(500), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0), style.TextColor(func() style.Color {
-						if changedFn() {
-							return adaptiveInk.OK
-						}
-						return adaptiveInk.Muted
-					}))
-				})
-			})
-		})
-	}
-
-	ui.Column().Key("welcome-rules-preview").Style(
-		style.Width(style.Fill),
-		style.BorderWidth(1, 0, 1, 0), style.BorderColor(adaptiveInk.Line),
-		style.Padding(5, 0), style.Gap(4),
-	).Children(func() {
-		previewRow(
-			locales.UpgradeWelcomeRuleRowTag(),
-			func() string { return sample().tagKey },
-			func() string { return sample().tagBefore },
-			func() string { return sample().tagAfter },
-			func() bool { return sample().tagChanged },
-		)
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
-		previewRow(
-			locales.UpgradeWelcomeRuleRowPath(),
-			func() string { return "PATH" },
-			func() string { return sample().pathBefore },
-			func() string { return sample().pathAfter },
-			func() bool { return sample().pathChanged },
-		)
+		a.finishWelcomeToSettings("music_video")
 	})
 }
 
 func (a *App) setupWelcomePipelineStage() {
 	f := &a.su
 	f.ensureSignals()
-	a.Store.WatchConfig()
 
-	ui.WatchFunc(func() struct{} {
-		_ = a.sig.revConfig.Get()
-		_ = a.sig.revSetup.Get()
-		return struct{}{}
-	}, func(_, _ struct{}) {
-		a.flushWelcomeALACBroken()
-		on := a.welcomeALACBrokenEnabled()
-		f.welcomeALACBroken = on
-		f.welcomeALACBrokenSig.Set(on)
+	notchOn := ui.NewSignal(a.Settings.NotchPlayer)
+	ui.WatchFunc(func() bool {
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
+		return a.Settings.NotchPlayer
+	}, func(on, _ bool) {
+		notchOn.Set(on)
 	}, nil)
 
 	type welcomeKey struct {
@@ -726,6 +302,7 @@ func (a *App) setupWelcomePipelineStage() {
 		idx    int
 		step   int
 		notice bool
+		notch  bool
 	}
 	ui.Box().Style(
 		style.Width(style.Fill),
@@ -740,11 +317,11 @@ func (a *App) setupWelcomePipelineStage() {
 		ui.DynamicOn(func() welcomeKey {
 			_ = a.sig.revSetup.Get()
 			_ = a.sig.revServer.Get()
-			return welcomeKey{a.currentUpgradeStage(), f.upgradeStageIdx, f.upgradeStep, a.showTagPaddingNotice()}
+			notchAvail := a.Player != nil && a.Player.NotchAvailable
+			return welcomeKey{a.currentUpgradeStage(), f.upgradeStageIdx, f.upgradeStep, a.showTagPaddingNotice(), notchAvail}
 		}, func(key welcomeKey) {
 			kicker := a.upgradeStageKicker()
-			switch key.stage {
-			case upgradeStageWelcome:
+			if key.stage == upgradeStageWelcome {
 				ui.Column().Key("welcome-highlights-stage").Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
 					title := a.currentUpgradeTitle()
 					if key.idx > 0 {
@@ -754,68 +331,40 @@ func (a *App) setupWelcomePipelineStage() {
 					upgradeAiryFactListCompact(welcomeHighlightFacts(), 14, 0)
 				})
 				return
-			case upgradeStageRules:
-				if key.step == 0 {
-					ui.Column().Key("welcome-rules-stage").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-						ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
-							if kicker != "" {
-								ui.Text(kicker).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Accent))
-							}
-							display(locales.UpgradeWelcomeRulesTitle(), 25)
-							ui.Text(locales.UpgradeWelcomeRulesSubtitle()).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))
-						})
-						a.setupWelcomeRulesPlayground()
-						upgradeAiryFactListCompact(welcomeRuleHighlightFacts(), 8, 0)
-					})
-					return
-				}
-				ui.Column().Key("welcome-ai-stage").Style(style.Width(style.Fill), style.Gap(14)).Children(func() {
-					upgradePipelineHeaderWithAction(false, kicker, locales.UpgradeWelcomeAITitle(), "", func() {
-						a.welcomeOpenRulesButton("welcome-ai-open-btn", false)
-					})
-					a.setupWelcomeAIPlayground()
-					upgradeAiryFactListCompact(welcomeAIHighlightFacts(), 10, 0)
-				})
-				return
 			}
 
-			ui.Column().Key("welcome-changes-stage").Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+			ui.Column().Key("welcome-changes-stage").Style(style.Width(style.Fill), style.Gap(14)).Children(func() {
 				upgradePipelineHeader(false, kicker, locales.UpgradeWelcomeChangesTitle(), "")
 
+				// 1. Optional 4K/HDR/Atmos Music Video DRM quick link
 				ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).Children(func() {
-					iconWell(34, adaptiveInk.AccentSoft, style.Margin(1, 0, 0, 0)).Children(func() {
-						ui.Icon(icSettings).Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
+					iconWell(34, adaptiveInk.AccentSoft, style.Margin(3, 0, 0, 0)).Children(func() {
+						ui.Icon(icVideo).Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
 					})
-					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
-							ui.Text(locales.UpgradeWelcomeArtistSepTitle()).Style(
+							ui.Text(locales.UpgradeWelcomeMVDRMTitle()).Style(
 								style.FontSize(14), style.FontWeight(600), style.TextColor(adaptiveInk.Fg),
 								style.Grow(1), style.Shrink(1), style.MinWidth(0),
 							)
-							a.welcomeOpenRulesButton("welcome-artist-open-rules-btn", true)
+							a.welcomeOpenMVSettingsButton("welcome-open-mv-settings-btn")
 						})
-						ui.Text(locales.UpgradeWelcomeArtistSepBody()).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.55))
+						ui.Text(locales.UpgradeWelcomeMVDRMBody()).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.55))
 					})
 				})
 
-				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
-
-				lockedBy := func() string {
-					_ = a.sig.revConfig.Get()
-					return a.Store.Config.LockedBy(disabledTagsConfigKey)
-				}
-				isLocked := func() bool { return lockedBy() != "" }
-
-				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+				// 2. macOS-only Notch mini player quick toggle (hidden on Linux/Windows/Wasm)
+				if key.notch {
+					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
 					ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).Children(func() {
 						iconWellFn(34, func() style.Color {
-							if f.welcomeALACBrokenSig.Get() {
+							if notchOn.Get() {
 								return adaptiveInk.OKSoft
 							}
 							return adaptiveInk.Wash
 						}, style.Margin(1, 0, 0, 0)).Children(func() {
-							ui.Icon(icInfo).Style(style.FontSize(16), style.TextColor(func() style.Color {
-								if f.welcomeALACBrokenSig.Get() {
+							ui.Icon(icNote).Style(style.FontSize(16), style.TextColor(func() style.Color {
+								if notchOn.Get() {
 									return adaptiveInk.OK
 								}
 								return adaptiveInk.Muted
@@ -823,35 +372,38 @@ func (a *App) setupWelcomePipelineStage() {
 						})
 						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 							ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
-								ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
-									ui.Text(locales.UpgradeWelcomeALACBrokenTitle()).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(adaptiveInk.Fg))
-									ui.DynamicOn(lockedBy, func(src string) {
-										if src != "" {
-											lockChip(src)
-										}
-									})
-								})
-								toggle("welcome-alac-broken", f.welcomeALACBrokenSig, locales.UpgradeWelcomeALACBrokenTitle()).
-									Disabled(isLocked).
+								ui.Text(locales.UpgradeWelcomeNotchTitle()).Style(
+									style.FontSize(14), style.FontWeight(600), style.TextColor(adaptiveInk.Fg),
+									style.Grow(1), style.Shrink(1), style.MinWidth(0),
+								)
+								toggle("welcome-notch-player", notchOn, locales.UpgradeWelcomeNotchTitle()).
 									Style(style.NoShrink(true)).
 									OnChange(func() {
-										a.setWelcomeALACBroken(f.welcomeALACBrokenSig.Peek())
+										on := notchOn.Peek()
+										a.changePlayback(func(next *mode.Settings) {
+											next.NotchPlayer = on
+											if on {
+												next.NotchGreeted = true
+											}
+										})
 									})
 							})
-							ui.Text(locales.UpgradeWelcomeALACBrokenBody()).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.55))
+							ui.Text(locales.UpgradeWelcomeNotchBody()).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.55))
 						})
 					})
+				}
 
-					ui.Show(func() bool {
-						_ = a.sig.revConfig.Get()
-						return a.Store.Config.Failed[disabledTagsConfigKey] != ""
-					}, func() {
-						ui.Text(func() string {
-							_ = a.sig.revConfig.Get()
-							return a.Store.Config.Failed[disabledTagsConfigKey]
-						}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), style.PaddingStart(50), a.revealMotion())
-					})
-				})
+				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
+
+				// 3. Automatic SQLite v17 migration & backup note
+				upgradeAiryFactListCompact([]upgradeAiryFact{
+					{
+						Icon:  icDisk,
+						Title: locales.UpgradeWelcomeDBTitle(),
+						Body:  locales.UpgradeWelcomeDBBody(),
+						Tone:  "ok",
+					},
+				}, 12, 0)
 
 				if key.notice {
 					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
@@ -889,31 +441,6 @@ func (a *App) setupWelcomePipelineStage() {
 				fk.canBack, false, func() { a.stepUpgradePipelineBack() },
 				"", false, nil,
 				locales.UpgradeStepNext(), false, func() {
-					a.Store.WatchConfig()
-					a.advanceUpgradeStage()
-				},
-				locales.UpgradeStepNext(), locales.UpgradeEnterAMDLAction(),
-			)
-		case upgradeStageRules:
-			skipLbl := ""
-			var onSkip func()
-			if fk.step == 0 && fk.hasMore {
-				skipLbl = locales.UpgradeStepSkipStage()
-				onSkip = func() {
-					a.Store.WatchConfig()
-					a.advanceUpgradeStage()
-				}
-			}
-			a.upgradePipelineFooter(
-				fk.canBack, false, func() { a.stepUpgradePipelineBack() },
-				skipLbl, false, onSkip,
-				locales.UpgradeStepNext(), false, func() {
-					if fk.step+1 < upgradeStageRules.stepCount() {
-						f.upgradeStep = fk.step + 1
-						a.Sync()
-						return
-					}
-					a.Store.WatchConfig()
 					a.advanceUpgradeStage()
 				},
 				locales.UpgradeStepNext(), locales.UpgradeEnterAMDLAction(),
@@ -923,7 +450,6 @@ func (a *App) setupWelcomePipelineStage() {
 				fk.canBack, false, func() { a.stepUpgradePipelineBack() },
 				"", false, nil,
 				locales.UpgradeEnterAMDLAction(), false, func() {
-					a.flushWelcomeALACBroken()
 					a.markReleaseWelcomeSeen()
 					a.advanceUpgradeStage()
 				},
@@ -2171,11 +1697,11 @@ func (a *App) demoUpgradeScenarioBar() {
 		zh := locales.Current() == "zh-Hans" || locales.Current() == "zh-Hant"
 		switch id {
 		case "welcome":
-			return pick(zh, "2.6 升级引导（完整流程）", "2.6 Upgrade Guide (Full)")
+			return pick(zh, "2.7 升级引导（完整流程）", "2.7 Upgrade Guide (Full)")
 		case "welcome-legacy":
-			return pick(zh, "2.6 完整升级（含旧版）", "2.6 Full Upgrade (from 2.3)")
+			return pick(zh, "2.7 完整升级（含旧版）", "2.7 Full Upgrade (from 2.3)")
 		case "welcome-only":
-			return pick(zh, "2.6 新特性与变更页", "2.6 What's New & Changes")
+			return pick(zh, "2.7 新特性与快速配置", "2.7 What's New & Quick Setup")
 		case "scanning":
 			return pick(zh, "Faststart · 扫描中", "Faststart · Scanning")
 		case "legacy":

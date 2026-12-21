@@ -15733,13 +15733,13 @@ func (msgs Messages) SettingsWebConsoleTitle() string {
 	return Catalog.Format(msgs.locale, "settingsWebConsoleTitle", nil)
 }
 
-// SettingsWebConsoleBetaHelp says "Running the Beta WebAssembly console in this browser."
+// SettingsWebConsoleBetaHelp says "Running the WebAssembly console in this browser."
 // in the language the app shows.
 func SettingsWebConsoleBetaHelp() string {
 	return Catalog.Say("settingsWebConsoleBetaHelp", nil)
 }
 
-// SettingsWebConsoleBetaHelp says "Running the Beta WebAssembly console in this browser."
+// SettingsWebConsoleBetaHelp says "Running the WebAssembly console in this browser."
 // in the language of msgs.
 func (msgs Messages) SettingsWebConsoleBetaHelp() string {
 	return Catalog.Format(msgs.locale, "settingsWebConsoleBetaHelp", nil)
@@ -15757,13 +15757,13 @@ func (msgs Messages) ActionSwitchClassicConsole() string {
 	return Catalog.Format(msgs.locale, "actionSwitchClassicConsole", nil)
 }
 
-// WasmWelcomeEyebrow says "Beta Preview"
+// WasmWelcomeEyebrow says "Web Console"
 // in the language the app shows.
 func WasmWelcomeEyebrow() string {
 	return Catalog.Say("wasmWelcomeEyebrow", nil)
 }
 
-// WasmWelcomeEyebrow says "Beta Preview"
+// WasmWelcomeEyebrow says "Web Console"
 // in the language of msgs.
 func (msgs Messages) WasmWelcomeEyebrow() string {
 	return Catalog.Format(msgs.locale, "wasmWelcomeEyebrow", nil)
