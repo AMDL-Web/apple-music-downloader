@@ -661,7 +661,7 @@ func TestEmptyCatalogLanguageOmitsQueryParam(t *testing.T) {
 			return jsonResponse(http.StatusOK, `{"data":[]}`)
 		case "/v1/catalog/us/artists/ar1":
 			return jsonResponse(http.StatusOK, `{"data":[{"id":"ar1","type":"artists","attributes":{"name":"Artist"},"relationships":{"albums":{"data":[]}},"views":{}}]}`)
-		case "/v1/catalog/us/artists/ar1/albums":
+		case "/v1/catalog/us/artists/ar1/albums", "/v1/catalog/us/artists/ar1/music-videos":
 			return jsonResponse(http.StatusOK, `{"data":[]}`)
 		case "/v1/catalog/us/search":
 			return jsonResponse(http.StatusOK, `{"results":{}}`)

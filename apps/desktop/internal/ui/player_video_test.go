@@ -262,7 +262,7 @@ func TestMusicVideoPlaybackWithoutAudioAddonAndCinemaStage(t *testing.T) {
 	}
 }
 
-func TestStandaloneVideoDetailHeroHasBottomLeftPlayButton(t *testing.T) {
+func TestStandaloneVideoDetailHasTopRightPlayAndRedownload(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
@@ -284,6 +284,7 @@ func TestStandaloneVideoDetailHeroHasBottomLeftPlayButton(t *testing.T) {
 		Job: domain.Job{
 			ID: "job_mv_hero", Type: "music-video", ResourceKind: ref.Kind, ResourceID: ref.ID,
 			Title: "夜に駆ける", ArtistName: "YOASOBI", Storefront: "jp",
+			Input:  "https://music.apple.com/jp/music-video/1800448689",
 			Status: domain.JobCompleted, TotalItems: 1,
 		},
 		Items: []domain.JobItem{{
@@ -298,32 +299,35 @@ func TestStandaloneVideoDetailHeroHasBottomLeftPlayButton(t *testing.T) {
 		VideoFile: &domain.VideoFileSpec{LastJobID: "job_mv_hero", QualityLabel: "1080p", Codec: "h264", FileSize: 194385455},
 	}})
 
-	tt := stillTester(detailView(a), 1048, 800)
+	tt := stillTester(a.View, 1048, 800)
 	defer tt.Close()
 
 	poster := videoBounds(t, tt, locales.AlbumArtworkLabel())
 	playBtn := videoBounds(t, tt, locales.PlayerPlay())
+	againBtn := videoBounds(t, tt, locales.AlbumDownloadAgainLabel("夜に駆ける"))
 	if _, ok := tt.Find(locales.PlayerPlayAll()); ok {
-		t.Fatalf("standalone MV detail should not show redundant Play all button in title bar")
+		t.Fatalf("standalone MV detail should show Play rather than Play all")
 	}
-	if playBtn.X < poster.X || playBtn.X > poster.X+poster.W/3 ||
-		playBtn.Y < poster.Y+poster.H/2 || playBtn.Y+playBtn.H > poster.Y+poster.H {
-		t.Fatalf("expected play button anchored at bottom-left of 16:9 poster: poster=%+v play=%+v", poster, playBtn)
+	// Play and Download Again live together in the top-right title action bar, above the poster.
+	playMidY := playBtn.Y + playBtn.H/2
+	againMidY := againBtn.Y + againBtn.H/2
+	if playBtn.Y >= poster.Y || againBtn.Y >= poster.Y || math.Abs(float64(playMidY-againMidY)) > 2 {
+		t.Fatalf("expected Play and Download Again aligned in top-right bar above poster: poster=%+v play=%+v again=%+v", poster, playBtn, againBtn)
 	}
 
 	if err := tt.Click(locales.PlayerPlay()); err != nil {
-		t.Fatalf("click hero play button: %v", err)
+		t.Fatalf("click top-right play button: %v", err)
 	}
 	tt.Frame()
 	if len(played) != 1 || !played[0].IsVideo || played[0].ID != "1800448689" {
 		t.Fatalf("played = %+v, want single MV 1800448689", played)
 	}
 	if !p.expanded.Peek() {
-		t.Fatalf("expected hero play button to open video cinema stage")
+		t.Fatalf("expected play button to open video cinema stage")
 	}
 }
 
-func TestPartitionVideoStreamsSeparatesDynamicRangeAndCodec(t *testing.T) {
+func TestPartitionVideoStreamsPrefersHEVCOverH264PerTierAndRange(t *testing.T) {
 	t.Parallel()
 	streams := []playerrpc.VideoStreamOption{
 		{ID: "local", Protocol: "local", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "hvc1", VideoRange: "PQ", Bandwidth: 12_000_000, Label: "Local"},
@@ -331,20 +335,22 @@ func TestPartitionVideoStreamsSeparatesDynamicRangeAndCodec(t *testing.T) {
 		{ID: "hls:4k-hdr-lo", Protocol: "hls", Quality: "2160p", Width: 3840, Height: 2160, VideoCodec: "hvc1.2.4.L150.B0", VideoRange: "PQ", Bandwidth: 16_000_000},
 		{ID: "hls:4k-sdr-hi", Protocol: "hls", Quality: "2160p", Width: 3840, Height: 2160, VideoCodec: "hvc1.1.6.L150.90", VideoRange: "SDR", Bandwidth: 20_000_000},
 		{ID: "hls:1080-hevc-hdr", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "hvc1.2.4.L120.B0", VideoRange: "PQ", Bandwidth: 12_000_000},
-		{ID: "hls:1080-avc-hi", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "avc1.640028", VideoRange: "SDR", Bandwidth: 10_000_000},
+		{ID: "hls:1080-hevc-sdr", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "hvc1.1.6.L120.90", VideoRange: "SDR", Bandwidth: 9_000_000},
+		{ID: "hls:1080-avc-hi", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "avc1.640028", VideoRange: "SDR", Bandwidth: 11_000_000},
 		{ID: "hls:1080-avc-lo", Protocol: "hls", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "avc1.640028", VideoRange: "SDR", Bandwidth: 6_000_000},
 		{ID: "classic:1080", Protocol: "classic", Quality: "1080p", Width: 1920, Height: 1080, VideoCodec: "avc1", Bandwidth: 9_000_000},
 		{ID: "classic:720", Protocol: "classic", Quality: "720p", Width: 1280, Height: 720, VideoCodec: "avc1", Bandwidth: 5_000_000},
 	}
 
-	// Local 1080p HDR HEVC hides the matching online 1080p HDR HEVC stream into More,
+	// Same resolution+range prefers HEVC over H.264 even when H.264 has a higher bitrate;
+	// H.264 folds into More. Local 1080p HDR HEVC hides matching online 1080p HDR HEVC into More,
 	// and all Classic streams fold into More when non-classic streams exist.
 	primary, extra := partitionVideoStreams(streams, "local")
 	gotPrimary := make([]string, 0, len(primary))
 	for _, s := range primary {
 		gotPrimary = append(gotPrimary, s.ID)
 	}
-	wantPrimary := []string{"local", "hls:4k-hdr-hi", "hls:4k-sdr-hi", "hls:1080-avc-hi"}
+	wantPrimary := []string{"local", "hls:4k-hdr-hi", "hls:4k-sdr-hi", "hls:1080-hevc-sdr"}
 	if strings.Join(gotPrimary, ",") != strings.Join(wantPrimary, ",") {
 		t.Fatalf("primary = %v, want %v", gotPrimary, wantPrimary)
 	}
@@ -352,13 +358,13 @@ func TestPartitionVideoStreamsSeparatesDynamicRangeAndCodec(t *testing.T) {
 	for _, s := range extra {
 		gotExtra = append(gotExtra, s.ID)
 	}
-	wantExtra := []string{"hls:4k-hdr-lo", "hls:1080-hevc-hdr", "hls:1080-avc-lo", "classic:1080", "classic:720"}
+	wantExtra := []string{"hls:4k-hdr-lo", "hls:1080-hevc-hdr", "hls:1080-avc-hi", "hls:1080-avc-lo", "classic:1080", "classic:720"}
 	if strings.Join(gotExtra, ",") != strings.Join(wantExtra, ",") {
 		t.Fatalf("extra = %v, want %v", gotExtra, wantExtra)
 	}
 
-	// Selecting a tucked stream (Classic or downloaded-matching online) promotes it into primary.
-	for _, active := range []string{"classic:1080", "hls:1080-hevc-hdr", "hls:1080-avc-lo"} {
+	// Selecting a tucked stream (Classic, H.264, or downloaded-matching online) promotes it into primary.
+	for _, active := range []string{"classic:1080", "hls:1080-hevc-hdr", "hls:1080-avc-hi"} {
 		p2, _ := partitionVideoStreams(streams, active)
 		var saw bool
 		for _, s := range p2 {
@@ -373,7 +379,7 @@ func TestPartitionVideoStreamsSeparatesDynamicRangeAndCodec(t *testing.T) {
 	}
 
 	// Classic-only titles keep their best classic tiers in primary so the outer menu is never empty.
-	classicOnly := streams[7:]
+	classicOnly := streams[8:]
 	pClassic, eClassic := partitionVideoStreams(classicOnly, "classic:1080")
 	if len(pClassic) != 2 || len(eClassic) != 0 {
 		t.Fatalf("classic-only partition = (%d, %d), want (2, 0)", len(pClassic), len(eClassic))

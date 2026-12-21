@@ -108,11 +108,30 @@ func videoStreamMediaSignature(opt playerrpc.VideoStreamOption) string {
 	return tier + "|" + codec + "|" + videoRangeBucket(opt)
 }
 
+func videoCodecRank(codec string) int {
+	switch videoCodecFamily(codec) {
+	case "HEVC":
+		return 2
+	case "H.264":
+		return 1
+	default:
+		return 0
+	}
+}
+
 func videoStreamGroupKey(opt playerrpc.VideoStreamOption) string {
 	if opt.Protocol == "local" {
 		return "local"
 	}
-	return opt.Protocol + "|" + videoStreamTier(opt) + "|" + videoCodecFamily(opt.VideoCodec) + "|" + videoRangeBucket(opt)
+	return opt.Protocol + "|" + videoStreamTier(opt) + "|" + videoRangeBucket(opt)
+}
+
+func videoStreamBetter(cand, prev playerrpc.VideoStreamOption) bool {
+	cr, pr := videoCodecRank(cand.VideoCodec), videoCodecRank(prev.VideoCodec)
+	if cr != pr {
+		return cr > pr
+	}
+	return cand.Bandwidth > prev.Bandwidth
 }
 
 // partitionVideoStreams builds the outer quality menu and the "More" overflow:
@@ -121,8 +140,12 @@ func videoStreamGroupKey(opt playerrpc.VideoStreamOption) string {
 //     is tucked into extra ("More") so the outer menu never duplicates it.
 //   - Classic streams are folded into extra ("More") whenever any non-classic
 //     stream (local or HLS) is present.
-//   - Remaining streams promote the highest-bitrate rendition for each distinct
-//     (Protocol, Tier, Codec family, Dynamic range) group into primary.
+//   - Remaining streams promote a single winner per (Protocol, Tier, Dynamic
+//     range) group into primary, preferring HEVC over H.264 first and then the
+//     highest bitrate; alternate codecs (such as H.264 when HEVC exists at the
+//     same resolution/range) and lower bitrates fold into extra ("More").
+//   - If a group's winning stream matches an already-downloaded local file, the
+//     group is omitted from primary rather than falling back to promote H.264.
 //   - The currently active stream (activeID) is always kept visible in primary.
 func partitionVideoStreams(streams []playerrpc.VideoStreamOption, activeID string) (primary, extra []playerrpc.VideoStreamOption) {
 	if len(streams) == 0 {
@@ -151,17 +174,17 @@ func partitionVideoStreams(streams []playerrpc.VideoStreamOption, activeID strin
 		if opt.Protocol == "classic" && hasNonClassic {
 			continue
 		}
-		if len(downloadedSigs) > 0 {
-			if sig := videoStreamMediaSignature(opt); sig != "" && downloadedSigs[sig] {
-				continue
-			}
-		}
 		k := videoStreamGroupKey(opt)
-		if prev, ok := bestIdx[k]; !ok || opt.Bandwidth > streams[prev].Bandwidth {
+		if prev, ok := bestIdx[k]; !ok || videoStreamBetter(opt, streams[prev]) {
 			bestIdx[k] = i
 		}
 	}
 	for _, idx := range bestIdx {
+		if len(downloadedSigs) > 0 {
+			if sig := videoStreamMediaSignature(streams[idx]); sig != "" && downloadedSigs[sig] {
+				continue
+			}
+		}
 		promoted[idx] = true
 	}
 	if activeID != "" {
@@ -346,6 +369,7 @@ func videoAudioTracksKey(tracks []playerrpc.VideoAudioOption) string {
 }
 
 func (p *Playback) videoAspect() float32 {
+	_ = p.status.Get()
 	if vp := p.Video.Get(); vp != nil {
 		if w, h := vp.Size(); w > 0 && h > 0 {
 			return float32(w) / float32(h)
@@ -642,7 +666,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		titlePill := ui.Row().Key("player-video-title-pill").Style(
 			s.Height(deckCapsule), s.Radius(deckCapsule/2), s.Padding(0, 14, 0, 14),
 			s.Align(s.Center), s.Gap(6), s.Overflow(s.Clip),
-			s.MaxWidth(func() s.Length { return s.Px(min(540, max(180, c.Size().Get().Width-160))) }),
+			s.MaxWidth(func() s.Length { return s.Px(min(680, max(240, c.Size().Get().Width-140))) }),
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
 		)
@@ -656,7 +680,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 				ui.Text("·").Style(s.FontSize(12.5), s.TextColor(deckWhite.Alpha(0.45)), s.NoShrink(true))
 				ui.Text(func() string { return p.Current().Artist }).Style(
 					s.FontSize(12.5), s.TextColor(deckMuted),
-					s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(s.Percent(42)), s.MinWidth(0),
+					s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
 				)
 			})
 			ui.Show(func() bool { return p.failed() }, func() {

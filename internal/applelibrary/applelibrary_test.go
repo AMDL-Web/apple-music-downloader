@@ -145,9 +145,9 @@ func TestFullSyncFillsEveryKind(t *testing.T) {
 		t.Fatalf("sync = %+v, %v", run, err)
 	}
 	// storefront 1 + songs 3 pages + albums 1 + playlists 1 + artists 1 +
-	// tracks: fav 1, own 2, editorial 1.
-	if run.Requests != 11 || apple.count() != 11 {
-		t.Fatalf("requests = %d (fake saw %d), want 11", run.Requests, apple.count())
+	// music-videos 1 + tracks: fav 1, own 2, editorial 1.
+	if run.Requests != 12 || apple.count() != 12 {
+		t.Fatalf("requests = %d (fake saw %d), want 12", run.Requests, apple.count())
 	}
 	if run.Added != 255 {
 		t.Fatalf("added = %d, want 255", run.Added)
@@ -200,8 +200,8 @@ func TestIncrementalSyncCatchesAdditionsRemovalsAndPlaylistChanges(t *testing.T)
 	if err != nil || !run.OK {
 		t.Fatalf("quiet incremental = %+v, %v", run, err)
 	}
-	// storefront, songs head, albums head, playlists list, artists total.
-	if got := apple.count() - before; got != 5 || run.Added != 0 || run.Changed != 0 {
+	// storefront, songs head, albums head, playlists list, artists total, music-videos head.
+	if got := apple.count() - before; got != 6 || run.Added != 0 || run.Changed != 0 {
 		t.Fatalf("quiet incremental: %d requests, run %+v", got, run)
 	}
 

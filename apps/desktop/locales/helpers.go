@@ -212,6 +212,8 @@ func ArtistSectionLabel(include, fallback string) string {
 		return ArtistShelfCompilations()
 	case domain.ArtistIncludeAppearsOn:
 		return ArtistShelfAppearsOn()
+	case domain.ArtistIncludeMusicVideos:
+		return FieldGroupMusicVideos()
 	}
 	if fallback != "" {
 		return fallback

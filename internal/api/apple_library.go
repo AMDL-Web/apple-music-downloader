@@ -58,7 +58,7 @@ func (s *Server) appleLibraryList(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case sortBy == "name":
 	case sortBy == "added" && kind != string(applemusic.LibraryArtists):
-	case sortBy == "artist" && (kind == string(applemusic.LibraryAlbums) || kind == string(applemusic.LibrarySongs)):
+	case sortBy == "artist" && (kind == string(applemusic.LibraryAlbums) || kind == string(applemusic.LibrarySongs) || kind == string(applemusic.LibraryMusicVideos)):
 	default:
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest,
 			"sort must be added, name or artist; artists sort by name only, artist applies to albums and songs")
@@ -98,6 +98,8 @@ func (s *Server) markAppleLibraryItems(ctx context.Context, kind string, items [
 		typ = applemusic.TypeAlbum
 	case string(applemusic.LibraryPlaylists):
 		typ = applemusic.TypePlaylist
+	case string(applemusic.LibraryMusicVideos):
+		typ = applemusic.TypeVideo
 	case string(applemusic.LibrarySongs):
 		typ = applemusic.TypeSong
 	default:
@@ -368,7 +370,7 @@ func classifyAppleLibraryItem(kind string, mark *domain.ResourceMark) appleItemC
 		if mark.State == domain.RecordComplete && mark.WantedAll {
 			return appleItemDownloaded
 		}
-	case string(applemusic.LibraryPlaylists):
+	case string(applemusic.LibraryPlaylists), string(applemusic.LibraryMusicVideos):
 		if mark.ActiveJobID != "" {
 			return appleItemActive
 		}
@@ -395,7 +397,8 @@ func appleLibraryItemMatches(it domain.AppleLibraryItem, needle string) bool {
 func isAppleLibraryDownloadKind(kind string) bool {
 	return kind == string(applemusic.LibraryAlbums) ||
 		kind == string(applemusic.LibrarySongs) ||
-		kind == string(applemusic.LibraryPlaylists)
+		kind == string(applemusic.LibraryPlaylists) ||
+		kind == string(applemusic.LibraryMusicVideos)
 }
 
 func writeAppleLibraryError(w http.ResponseWriter, err error, op string) {

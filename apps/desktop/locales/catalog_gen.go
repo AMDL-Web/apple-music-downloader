@@ -2953,6 +2953,18 @@ func (msgs Messages) ArtistDownloadAppearsOn() string {
 	return Catalog.Format(msgs.locale, "artistDownloadAppearsOn", nil)
 }
 
+// ArtistDownloadMusicVideos says "Download Music Videos"
+// in the language the app shows.
+func ArtistDownloadMusicVideos() string {
+	return Catalog.Say("artistDownloadMusicVideos", nil)
+}
+
+// ArtistDownloadMusicVideos says "Download Music Videos"
+// in the language of msgs.
+func (msgs Messages) ArtistDownloadMusicVideos() string {
+	return Catalog.Format(msgs.locale, "artistDownloadMusicVideos", nil)
+}
+
 // ArtistDownloadAll says "Download All"
 // in the language the app shows.
 func ArtistDownloadAll() string {
@@ -3107,6 +3119,30 @@ func ArtistConfirmAppearsOnBody() string {
 // in the language of msgs.
 func (msgs Messages) ArtistConfirmAppearsOnBody() string {
 	return Catalog.Format(msgs.locale, "artistConfirmAppearsOnBody", nil)
+}
+
+// ArtistConfirmMusicVideosAllTitle says "Download every music video by {name}?"
+// in the language the app shows.
+func ArtistConfirmMusicVideosAllTitle(name string) string {
+	return Catalog.Say("artistConfirmMusicVideosAllTitle", map[string]any{"name": name})
+}
+
+// ArtistConfirmMusicVideosAllTitle says "Download every music video by {name}?"
+// in the language of msgs.
+func (msgs Messages) ArtistConfirmMusicVideosAllTitle(name string) string {
+	return Catalog.Format(msgs.locale, "artistConfirmMusicVideosAllTitle", map[string]any{"name": name})
+}
+
+// ArtistConfirmMusicVideosBody says "Queues all music videos by this artist from Apple Music."
+// in the language the app shows.
+func ArtistConfirmMusicVideosBody() string {
+	return Catalog.Say("artistConfirmMusicVideosBody", nil)
+}
+
+// ArtistConfirmMusicVideosBody says "Queues all music videos by this artist from Apple Music."
+// in the language of msgs.
+func (msgs Messages) ArtistConfirmMusicVideosBody() string {
+	return Catalog.Format(msgs.locale, "artistConfirmMusicVideosBody", nil)
 }
 
 // ArtistConfirmEverythingTitle says "Download everything by {name}?"
@@ -5257,6 +5293,18 @@ func (msgs Messages) LibraryFilterPlaylists() string {
 	return Catalog.Format(msgs.locale, "libraryFilterPlaylists", nil)
 }
 
+// LibraryFilterMusicVideos says "Filter music videos…"
+// in the language the app shows.
+func LibraryFilterMusicVideos() string {
+	return Catalog.Say("libraryFilterMusicVideos", nil)
+}
+
+// LibraryFilterMusicVideos says "Filter music videos…"
+// in the language of msgs.
+func (msgs Messages) LibraryFilterMusicVideos() string {
+	return Catalog.Format(msgs.locale, "libraryFilterMusicVideos", nil)
+}
+
 // LibraryFilterDefault says "Filter library…"
 // in the language the app shows.
 func LibraryFilterDefault() string {
@@ -5365,6 +5413,18 @@ func (msgs Messages) LibraryDownloadAllPlaylists() string {
 	return Catalog.Format(msgs.locale, "libraryDownloadAllPlaylists", nil)
 }
 
+// LibraryDownloadAllMusicVideos says "Download all music videos"
+// in the language the app shows.
+func LibraryDownloadAllMusicVideos() string {
+	return Catalog.Say("libraryDownloadAllMusicVideos", nil)
+}
+
+// LibraryDownloadAllMusicVideos says "Download all music videos"
+// in the language of msgs.
+func (msgs Messages) LibraryDownloadAllMusicVideos() string {
+	return Catalog.Format(msgs.locale, "libraryDownloadAllMusicVideos", nil)
+}
+
 // LibraryDownloadFiltered says "Download filtered"
 // in the language the app shows.
 func LibraryDownloadFiltered() string {
@@ -5411,6 +5471,18 @@ func LibraryBulkTitlePlaylists() string {
 // in the language of msgs.
 func (msgs Messages) LibraryBulkTitlePlaylists() string {
 	return Catalog.Format(msgs.locale, "libraryBulkTitlePlaylists", nil)
+}
+
+// LibraryBulkTitleMusicVideos says "Download music videos from library"
+// in the language the app shows.
+func LibraryBulkTitleMusicVideos() string {
+	return Catalog.Say("libraryBulkTitleMusicVideos", nil)
+}
+
+// LibraryBulkTitleMusicVideos says "Download music videos from library"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkTitleMusicVideos() string {
+	return Catalog.Format(msgs.locale, "libraryBulkTitleMusicVideos", nil)
 }
 
 // LibraryBulkFilterScope says "Matching “{term}”"

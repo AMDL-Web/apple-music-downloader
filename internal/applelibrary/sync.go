@@ -53,6 +53,7 @@ var maxTrackPages = 50
 var maxPages = map[applemusic.LibraryKind]int{
 	applemusic.LibrarySongs: 300, applemusic.LibraryAlbums: 100,
 	applemusic.LibraryArtists: 100, applemusic.LibraryPlaylists: 10,
+	applemusic.LibraryMusicVideos: 50,
 }
 
 // passRun is the state of one pass while it runs.
@@ -284,7 +285,7 @@ func (p *passRun) mapPageItems(kind applemusic.LibraryKind, page applemusic.Libr
 	for i, raw := range page.Items {
 		it := p.item(kind, raw)
 		switch kind {
-		case applemusic.LibrarySongs, applemusic.LibraryAlbums:
+		case applemusic.LibrarySongs, applemusic.LibraryAlbums, applemusic.LibraryMusicVideos:
 			// Newest first: the first item of the first page gets the highest
 			// number.
 			it.AddOrder = int64(startTotal - offset - i)
@@ -739,6 +740,7 @@ func (p *passRun) link(kind applemusic.LibraryKind, raw applemusic.LibraryItem) 
 	segment := map[applemusic.LibraryKind]string{
 		applemusic.LibrarySongs: "song", applemusic.LibraryAlbums: "album",
 		applemusic.LibraryPlaylists: "playlist", applemusic.LibraryArtists: "artist",
+		applemusic.LibraryMusicVideos: "music-video",
 	}[kind]
 	return fmt.Sprintf("https://music.apple.com/%s/%s/%s", p.storefront, segment, url.PathEscape(raw.CatalogID))
 }

@@ -411,37 +411,7 @@ func (a *App) albumScreen(_ float32) {
 					a.flyCoverSlot(el)
 					return el
 				}
-				if mk.posterWidth <= 0 {
-					return buildCover()
-				}
-				wrap := ui.Box().Style(style.NoShrink(true))
-				wrap.Children(func() {
-					buildCover()
-					ui.DynamicOn(func() string {
-						_ = a.sig.revJobStatus.Get()
-						j := s.Detail()
-						if j == nil || !j.IsMusicVideo() {
-							return ""
-						}
-						if j.ResourceID != "" {
-							return j.ResourceID
-						}
-						if it := videoItem(j); it != nil {
-							return it.AdamID
-						}
-						return ""
-					}, func(vidID string) {
-						if vidID == "" {
-							return
-						}
-						a.videoPosterPlayButton(vidID, true, func() {
-							if j := s.Detail(); j != nil {
-								a.playVideoJob(j)
-							}
-						})
-					})
-				})
-				return wrap
+				return buildCover()
 			}
 			bandFn := func() {
 				a.pageBand(layoutFn, &hcLive)
@@ -1234,11 +1204,16 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 	h := p.Hit
 	if j == nil {
 		h = a.albumPageHit(p)
+	} else if p.ID == "" && j.IsMusicVideo() {
+		h = a.videoJobHit(j)
 	}
 	curHit := func() client.SearchHit {
 		p, j := &s.Search.Album, s.Detail()
 		if j == nil {
 			return a.albumPageHit(p)
+		}
+		if p.ID == "" && j.IsMusicVideo() {
+			return a.videoJobHit(j)
 		}
 		ch := p.Hit
 		if p.Status == store.SearchReady && len(ch.AudioTraits) == 0 && len(p.Album.AudioTraits) > 0 {
@@ -1275,7 +1250,7 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 	a.playerCollection(live)
 	// A start that answers within a frame keeps the buttons as they were.
 	since, starting := s.Search.Starting[store.HitKey(h)]
-	wait := p.ID != "" && a.waited(starting, since)
+	wait := (p.ID != "" || (j != nil && j.IsMusicVideo())) && a.waited(starting, since)
 	downloadLive := func(forceAgain bool) func() {
 		return func() {
 			if !live {
@@ -1359,17 +1334,15 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 				})
 			}
 		}
-		if p.ID != "" || !j.IsMusicVideo() {
-			button(buttonOnArt, retryWord(j), nil).OnClick(func() {
-				if !live {
-					return
-				}
-				if cur := s.Detail(); cur != nil {
-					s.Retry(cur.ID)
-					a.Sync()
-				}
-			})
-		}
+		button(buttonOnArt, retryWord(j), nil).OnClick(func() {
+			if !live {
+				return
+			}
+			if cur := s.Detail(); cur != nil {
+				s.Retry(cur.ID)
+				a.Sync()
+			}
+		})
 	case domain.JobCompleted:
 		if files := a.BrowserFiles; files != nil && files.RetryZip != nil {
 			if retry := files.RetryZip(j.ID); retry != nil {
@@ -1380,7 +1353,7 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 				})
 			}
 		}
-		if p.ID != "" {
+		if p.ID != "" || (j.IsMusicVideo() && h.URL != "") {
 			again()
 		}
 	}
@@ -1442,11 +1415,13 @@ func (a *App) titleActionsBar(liveFn func() bool) {
 		h := p.Hit
 		if j == nil {
 			h = a.albumPageHit(p)
+		} else if p.ID == "" && j.IsMusicVideo() {
+			h = a.videoJobHit(j)
 		}
 		link := a.pageURL(p, j)
 		copied := link != "" && a.copiedURL == link && !a.copiedAt.IsZero() && c.Now().Sub(a.copiedAt) < 1500*time.Millisecond
 		since, starting := s.Search.Starting[store.HitKey(h)]
-		wait := p.ID != "" && a.waited(starting, since)
+		wait := (p.ID != "" || (j != nil && j.IsMusicVideo())) && a.waited(starting, since)
 		ak := actionsKey{
 			show:    true,
 			live:    live,

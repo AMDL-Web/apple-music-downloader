@@ -121,6 +121,28 @@ func (r *TrackReader) ExtractCC1(decryptedSeg []byte) ([]subtitles.CEA608Packet,
 	return subtitles.ExtractFragmentCC1Packets(r.initSeg, decryptedSeg)
 }
 
+// SegmentStart returns the nominal HLS media playlist start offset of segment i.
+func (r *TrackReader) SegmentStart(i int) time.Duration {
+	if r == nil || i <= 0 {
+		return 0
+	}
+	limit := min(i, len(r.track.Segments))
+	var sec float64
+	for j := range limit {
+		sec += r.track.Segments[j].Duration
+	}
+	return time.Duration(sec * float64(time.Second))
+}
+
+// SegmentOrigin returns the earliest media-track tfdt presentation origin
+// recorded in decryptedSeg.
+func (r *TrackReader) SegmentOrigin(decryptedSeg []byte) (time.Duration, bool) {
+	if r == nil || r.initSeg == nil || len(decryptedSeg) == 0 {
+		return 0, false
+	}
+	return subtitles.FragmentMediaOrigin(r.initSeg, decryptedSeg)
+}
+
 func (r *TrackReader) Read(ctx context.Context, i int) ([]byte, error) {
 	if i < 0 || i >= len(r.track.Segments) {
 		return nil, errors.New("mv: invalid segment index")
@@ -203,6 +225,19 @@ func (r *Reader) SegmentInfo(i int) (classic.FMP4SegmentInfo, bool) {
 		return classic.FMP4SegmentInfo{}, false
 	}
 	return classic.FMP4SegmentInfo{Index: i, Start: r.timeline[i].start}, true
+}
+
+// VideoSegmentAtTimeline maps a merged timeline index to its underlying video
+// segment index and nominal HLS playlist start offset.
+func (r *Reader) VideoSegmentAtTimeline(i int) (int, time.Duration, bool) {
+	if r == nil || r.Video == nil || i < 0 || i >= len(r.timeline) {
+		return -1, 0, false
+	}
+	vi := r.timeline[i].video
+	if vi < 0 {
+		return -1, 0, false
+	}
+	return vi, r.Video.SegmentStart(vi), true
 }
 
 func (r *Reader) SegmentIndexForTime(t time.Duration) int {

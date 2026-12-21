@@ -3,7 +3,6 @@ package store
 import (
 	"errors"
 	"net/http"
-	"strconv"
 	"sync/atomic"
 	"testing"
 
@@ -31,63 +30,42 @@ func TestVideoSearchRetriesOmittedFirstPage(t *testing.T) {
 	}
 }
 
-func TestVideoLibraryPaginatesRetriesAndIgnoresAppleAccount(t *testing.T) {
+func TestAppleLibraryMusicVideosUsesSyncedAccountKind(t *testing.T) {
 	t.Parallel()
-	var retry atomic.Bool
+	var gotPath, gotAccount atomic.Value
 	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/library/music-videos" {
+		switch r.URL.Path {
+		case "/api/v1/apple-library/status":
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{
+				Accounts: []client.AppleLibraryAccountStatus{{
+					AccountID: "jp", Name: "jp@test", Region: "jp", Enabled: true, Available: true, State: "idle",
+				}},
+			})
+		case "/api/v1/apple-library/music-videos":
+			gotPath.Store(r.URL.Path)
+			gotAccount.Store(r.URL.Query().Get("account"))
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+				Kind:  "music-videos",
+				Total: 2,
+				Items: []domain.AppleLibraryItem{
+					{Kind: "music-videos", ID: "v.1", CatalogID: "1358176127", URL: "https://music.apple.com/jp/music-video/delicate/1358176127", Name: "Delicate", ArtistName: "Taylor Swift", DurationMS: 235000},
+					{Kind: "music-videos", ID: "v.2", CatalogID: "1460866705", URL: "https://music.apple.com/jp/music-video/me/1460866705", Name: "ME!", ArtistName: "Taylor Swift", DurationMS: 248000},
+				},
+			})
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		q := r.URL.Query()
-		if q.Get("state") != "complete" || q.Has("account") {
-			t.Errorf("not a local completed-files query: %v", q)
-		}
-		offset, _ := strconv.Atoi(q.Get("offset"))
-		if offset == 2 && !retry.Swap(true) {
-			http.Error(w, "read failed", http.StatusBadGateway)
-			return
-		}
-		ids := []string{"1", "2", "3"}
-		if q.Get("sort") == "artist" && q.Get("q") == "artist" {
-			ids = []string{"3"}
-		}
-		page := client.MusicVideoRecords{Total: len(ids)}
-		for _, id := range ids[offset:min(offset+2, len(ids))] {
-			page.Items = append(page.Items, client.MusicVideoRecord{MusicVideo: domain.MusicVideo{
-				ID: id, DurationMS: 123000, File: &domain.VideoFileSpec{QualityLabel: "720p"},
-				Rollup: domain.Rollup{State: domain.RecordComplete, TracksWanted: 1, TracksDone: 1},
-			}})
-		}
-		testkit.Reply(w, http.StatusOK, page)
 	}))
 	l := &s.Library
 	l.AppleAccount, l.AppleKind = "jp", "songs"
 	s.SetAppleKind("music-videos")
 	s.OpenLibrary()
-	v := &l.Videos
-	settle(func() bool { return v.Status == SearchReady })
-	if len(v.Items) != 2 || !v.HasMore() || l.AppleAccount != "jp" || l.AppleKind != "songs" {
-		t.Fatalf("first page: %d/%d, account %q kind %q", len(v.Items), v.Total, l.AppleAccount, l.AppleKind)
+	settle(func() bool { return l.AppleStatus == SearchReady && len(l.Apple.Items) == 2 })
+	if l.Kind() != "music-videos" || l.AppleKind != "music-videos" || l.Videos.Selected {
+		t.Fatalf("expected Apple music-videos kind without local Videos mode: kind=%q appleKind=%q localSelected=%v", l.Kind(), l.AppleKind, l.Videos.Selected)
 	}
-	s.MoreVideos()
-	settle(func() bool { return v.Status == SearchFailed })
-	if len(v.Items) != 2 || v.Err == "" {
-		t.Fatalf("failed continuation dropped the page or error: %+v", v)
-	}
-	s.MoreVideos()
-	settle(func() bool { return v.Status == SearchReady })
-	if last := v.Find("3"); last == nil || last.DurationMS != 123000 || last.VideoFile == nil || last.VideoFile.QualityLabel != "720p" || len(v.Items) != 3 || v.HasMore() {
-		t.Fatalf("retried page: %+v", v)
-	}
-	s.FilterVideos(" artist ", "artist")
-	settle(func() bool { return v.Status == SearchReady })
-	if len(v.Items) != 1 || v.Find("3") == nil || v.Find("1") != nil {
-		t.Fatalf("filtered page retained stale records: %+v", v)
-	}
-	s.forgetRecord(domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "3"})
-	if !v.Stale || v.Find("3") != nil {
-		t.Fatal("deleted file is still advertised to search")
+	if gotPath.Load() != "/api/v1/apple-library/music-videos" || gotAccount.Load() != "jp" {
+		t.Fatalf("unexpected query path=%v account=%v", gotPath.Load(), gotAccount.Load())
 	}
 	s.CloseLibrary()
 }

@@ -66,11 +66,11 @@ func TestKindOverItsPageCapIsPartialAndTheRestSyncs(t *testing.T) {
 	}
 
 	// Nothing about the capped kind makes the schedule retry the read: the
-	// total never matches the cache, but an incremental pass stays at 5 requests.
+	// total never matches the cache, but an incremental pass stays at 6 requests.
 	e.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
 	before := apple.count()
 	run, err = e.SyncNow(ctx, ModeIncremental)
-	if err != nil || !run.OK || len(run.Capped) != 0 || apple.count()-before != 5 {
+	if err != nil || !run.OK || len(run.Capped) != 0 || apple.count()-before != 6 {
 		t.Fatalf("incremental after a capped full read = %+v, %d requests, %v", run, apple.count()-before, err)
 	}
 
@@ -134,10 +134,10 @@ func TestPlaylistOverItsTrackCapIsPartialAndTheRestSyncs(t *testing.T) {
 	}
 
 	// The next pass leaves the capped playlist alone: it did not change, so
-	// the pass costs the usual 5 requests and is ok.
+	// the pass costs the usual 6 requests and is ok.
 	before := apple.count()
 	run, err = e.SyncNow(ctx, ModeIncremental)
-	if err != nil || !run.OK || len(run.Capped) != 0 || apple.count()-before != 5 {
+	if err != nil || !run.OK || len(run.Capped) != 0 || apple.count()-before != 6 {
 		t.Fatalf("incremental = %+v, %d requests, %v", run, apple.count()-before, err)
 	}
 

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"cmp"
+	"fmt"
 	"strings"
 	"time"
 
@@ -287,6 +288,33 @@ func (a *App) videoPosterPlayButton(id string, hero bool, play func()) {
 	})
 }
 
+func (a *App) videoJobHit(j *store.Job) client.SearchHit {
+	if !j.IsMusicVideo() {
+		return client.SearchHit{}
+	}
+	id := j.ResourceID
+	var dur int
+	if it := videoItem(j); it != nil {
+		id = cmp.Or(id, it.AdamID)
+		dur = it.DurationMS
+	}
+	url := a.pageURL(nil, j)
+	if url == "" && id != "" {
+		sf := cmp.Or(j.Storefront, a.Store.SearchRegion(), "us")
+		url = fmt.Sprintf("https://music.apple.com/%s/music-video/%s", sf, id)
+	}
+	return client.SearchHit{
+		ID:             id,
+		Type:           "music-video",
+		Name:           j.Name(),
+		ArtistName:     j.By(),
+		ArtworkURL:     j.ArtworkURL,
+		ArtworkBgColor: j.ArtworkBgColor,
+		URL:            url,
+		DurationMS:     dur,
+	}
+}
+
 func videoStage(j *store.Job) string {
 	if j.Status == domain.JobQueued {
 		return locales.QueueStatusQueued()
@@ -380,12 +408,6 @@ func (a *App) videoPanel(accent func() s.Color) {
 						}
 					}
 					ui.Text(msg).Tooltip(v.reason).Style(s.TextColor(col), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1), s.Shrink(1))
-					button(buttonPlain, retryWord(a.Store.Detail()), nil).OnClick(func() {
-						if cur := a.Store.Detail(); cur != nil && cur.ID == v.id && cur.Status == v.status {
-							a.Store.Retry(v.id)
-							a.Sync()
-						}
-					})
 				})
 			case domain.JobCompleted:
 				ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {

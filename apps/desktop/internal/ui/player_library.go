@@ -49,20 +49,36 @@ func (a *App) appleTilePlay(kind string, item func() domain.AppleLibraryItem) {
 		return
 	}
 	ui.Show(func() bool {
+		it := item()
+		if kind == "music-videos" {
+			return p.CanPlayVideo() && ampapi.IsCatalogID(it.CatalogID)
+		}
 		if !p.Enabled() {
 			return false
 		}
-		it := item()
 		return kind == "albums" && ampapi.IsCatalogID(it.CatalogID) || kind == "playlists" && it.ID != ""
 	}, func() {
-		b := libraryPlayButton(locales.PlayerPlayAll()).Description(func() string {
+		label := locales.PlayerPlayAll()
+		if kind == "music-videos" {
+			label = locales.PlayerPlay()
+		}
+		b := libraryPlayButton(label).Description(func() string {
 			name, _ := appleTileMeta(kind, item())
 			return name
 		}).
 			Style(s.Left(8), s.Bottom(8), s.Width(tileControlSize), s.Height(tileControlSize), s.Radius(radiusFull))
 		b.OnClick(func() {
+			it := item()
+			if kind == "music-videos" {
+				if p.CanPlayVideo() {
+					if h, ok := a.appleHit(kind, it); ok {
+						a.playVideoHit(h)
+					}
+				}
+				return
+			}
 			if p.Enabled() {
-				a.playApplePage(a.applePage(kind, item()))
+				a.playApplePage(a.applePage(kind, it))
 			}
 		})
 		markLook{glass: true, interactive: true}.style(b)

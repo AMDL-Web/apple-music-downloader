@@ -2097,7 +2097,7 @@ paths:
           description: Which part of the library to list.
           schema:
             type: string
-            enum: [albums, songs, playlists, artists]
+            enum: [albums, songs, playlists, artists, music-videos]
         - name: sort
           in: query
           description: >-
@@ -2977,7 +2977,7 @@ paths:
             excluding appears_on), albums, singles, live, compilations or appears_on.
           schema:
             type: string
-            enum: [all, albums, singles, live, compilations, appears_on, raw]
+            enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
             default: all
         - name: limit
           in: query
@@ -6909,7 +6909,7 @@ components:
             each of its runs, so they apply after a retry or a restart recovery.
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, raw]
+          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
           default: all
           description: >-
             An artist link's releases by Apple Music native shelf: all (the four
@@ -7579,6 +7579,7 @@ components:
             songs: {type: integer}
             playlists: {type: integer}
             artists: {type: integer}
+            music-videos: {type: integer}
     AppleLibrarySyncProgress:
       type: object
       description: The sync under way; absent from AppleLibraryAccountStatus when none runs.
@@ -7649,7 +7650,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [albums, songs, playlists, artists]
+          enum: [albums, songs, playlists, artists, music-videos]
         items:
           type: array
           items:
@@ -7728,7 +7729,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [albums, songs, playlists]
+          enum: [albums, songs, playlists, music-videos]
           description: Which cached Apple library kind to scan and enqueue.
         account:
           type: string
@@ -7747,7 +7748,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [albums, songs, playlists]
+          enum: [albums, songs, playlists, music-videos]
         account:
           type: string
         q:
@@ -8635,7 +8636,7 @@ components:
               $ref: '#/components/schemas/AudioTraits'
             release_kind:
               type: string
-              enum: [albums, singles, live, compilations, appears_on]
+              enum: [albums, singles, live, compilations, appears_on, music_videos]
               description: Native Apple Music artist shelf this release belongs to, when read from an artist view.
     SearchPlaylist:
       allOf:
@@ -8673,7 +8674,7 @@ components:
       properties:
         id:
           type: string
-          enum: [albums, singles, live, compilations, appears_on]
+          enum: [albums, singles, live, compilations, appears_on, music_videos]
         label:
           type: string
         count:
@@ -8690,7 +8691,7 @@ components:
           $ref: '#/components/schemas/SearchArtist'
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, raw]
+          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
         primary_total:
           type: integer
           minimum: 0
@@ -9274,7 +9275,7 @@ components:
         paused: {type: boolean, description: Becomes paused records (the 1.x import).}
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, raw]
+          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
           description: An artist add's albums.
         overrides:
           $ref: '#/components/schemas/DownloadOverrides'
@@ -9379,7 +9380,7 @@ components:
           description: Each run the add queues starts next (priority 0).
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, raw]
+          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
           default: all
           description: >-
             An artist link's releases: all of them, albums (the full-length

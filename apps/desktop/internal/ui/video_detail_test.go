@@ -55,7 +55,7 @@ func TestVideoDetailKeepsPosterAndActivityWhenRunChanges(t *testing.T) {
 			Progress: domain.ItemProgress{Resolved: true, Download: 0.3}}},
 		Activity: []store.Activity{{At: time.Now(), Text: "Started run"}},
 	})
-	tt := stillTester(detailView(a), 1048, 800)
+	tt := stillTester(a.View, 1048, 800)
 	poster := videoBounds(t, tt, locales.AlbumArtworkLabel())
 	log := videoBounds(t, tt, "Started run")
 	if math.Abs(float64(poster.H-poster.W*9/16)) > 1 || poster.W < 400 {
@@ -111,7 +111,7 @@ func TestVideoInCollectionKeepsTrackTableAndSquareCover(t *testing.T) {
 	j.Items[0].Kind = "music-video"
 	j.Items[0].ArtworkURL = j.ArtworkURL
 	openFixture(a, j)
-	tt := stillTester(detailView(a), 1048, 800)
+	tt := stillTester(a.View, 1048, 800)
 	art := videoBounds(t, tt, locales.AlbumArtworkLabel())
 	if art.W != art.H {
 		t.Fatalf("MV child changed the collection cover: %+v", art)

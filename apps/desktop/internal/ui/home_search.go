@@ -1677,7 +1677,12 @@ func (a *App) artistView(width func() float32) {
 						}),
 					)
 					gridWrap.Children(func() {
-						a.tileGrid("album", func() []client.SearchHit {
+						arSnap := ui.Untrack(currentArtist)
+						gridGroup := "album"
+						if arSnap.Include == domain.ArtistIncludeMusicVideos {
+							gridGroup = "music-videos"
+						}
+						a.tileGrid(gridGroup, func() []client.SearchHit {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
 							_ = a.sig.revSearchUI.Get()
@@ -1698,10 +1703,10 @@ func (a *App) artistView(width func() float32) {
 							_ = a.sig.revSearchUI.Get()
 							ar := currentArtist()
 							if ar.Status == store.SearchLoading {
-								return tileColumns(width())
+								return groupColumns(gridGroup, width(), 0)
 							}
 							if len(ar.Albums.Items) == 0 && ar.Switching && a.waited(true, a.artistSlide.switchSent) {
-								return tileColumns(width())
+								return groupColumns(gridGroup, width(), 0)
 							}
 							return 0
 						}, width, true, nil)
@@ -2268,6 +2273,8 @@ func shelfCountText(include string, n int) string {
 		return locales.CountCompilations(n)
 	case domain.ArtistIncludeAppearsOn:
 		return locales.CountAppearances(n)
+	case domain.ArtistIncludeMusicVideos:
+		return locales.CountMusicVideos(n)
 	default:
 		return locales.CountReleases(n)
 	}
@@ -2302,6 +2309,8 @@ func artistActionLabel(include string) string {
 		return locales.ArtistDownloadCompilations()
 	case domain.ArtistIncludeAppearsOn:
 		return locales.ArtistDownloadAppearsOn()
+	case domain.ArtistIncludeMusicVideos:
+		return locales.ArtistDownloadMusicVideos()
 	default:
 		return locales.ArtistDownloadAll()
 	}
@@ -2421,6 +2430,14 @@ func artistConfirmCopy(d artistDownloadConfirm) (title, body, confirmBtn string)
 		}
 		body = locales.ArtistConfirmAppearsOnBody()
 		confirmBtn = locales.ArtistDownloadAppearsOn()
+	case domain.ArtistIncludeMusicVideos:
+		if d.count > 0 {
+			title = locales.ArtistConfirmCountTitle(shelfCountText(d.include, d.count), name)
+		} else {
+			title = locales.ArtistConfirmMusicVideosAllTitle(name)
+		}
+		body = locales.ArtistConfirmMusicVideosBody()
+		confirmBtn = locales.ArtistDownloadMusicVideos()
 	default:
 		if d.count > 0 {
 			title = locales.ArtistConfirmAllCountTitle(shelfCountText(domain.ArtistIncludeAll, d.count), name)

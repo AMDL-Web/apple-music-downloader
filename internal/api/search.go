@@ -400,17 +400,7 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 		s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "artist albums failed", "artist_id", id, "storefront", storefront)
 		return
 	}
-	allForInclude := disc.AlbumsFor(include)
-	var slice []applemusic.Collection
-	nextOffset := 0
-	if offset < len(allForInclude) {
-		end := min(offset+limit, len(allForInclude))
-		slice = allForInclude[offset:end]
-		if end < len(allForInclude) {
-			nextOffset = end
-		}
-	}
-	sections := make([]artistSection, 0, len(disc.Sections))
+	sections := make([]artistSection, 0, len(disc.Sections)+1)
 	for _, sec := range disc.Sections {
 		if len(sec.Albums) == 0 {
 			continue
@@ -420,6 +410,50 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 			Label: domain.ArtistSectionLabel(sec.ID),
 			Count: len(sec.Albums),
 		})
+	}
+	if len(disc.MusicVideos) > 0 {
+		sections = append(sections, artistSection{
+			ID:    domain.ArtistIncludeMusicVideos,
+			Label: domain.ArtistSectionLabel(domain.ArtistIncludeMusicVideos),
+			Count: len(disc.MusicVideos),
+		})
+	}
+	if include == domain.ArtistIncludeMusicVideos {
+		var slice []applemusic.Song
+		nextOffset := 0
+		if offset < len(disc.MusicVideos) {
+			end := min(offset+limit, len(disc.MusicVideos))
+			slice = disc.MusicVideos[offset:end]
+			if end < len(disc.MusicVideos) {
+				nextOffset = end
+			}
+		}
+		resp := artistAlbumsResponse{
+			Storefront:   storefront,
+			Artist:       artistHit(storefront, disc.Artist),
+			Include:      include,
+			PrimaryTotal: disc.PrimaryCount(),
+			Sections:     sections,
+			Albums:       hitGroup{Items: make([]*searchHit, 0, len(slice)), NextOffset: nextOffset},
+		}
+		for _, mv := range slice {
+			resp.Albums.Items = append(resp.Albums.Items, musicVideoHit(storefront, mv))
+		}
+		s.markAppleLibrary(r.Context(), storefront, applemusic.SearchArtists, []*searchHit{resp.Artist}, nil)
+		s.markAppleLibrary(r.Context(), storefront, applemusic.SearchMusicVideos, resp.Albums.Items, nil)
+		s.markResources(r.Context(), resp.Albums.Items)
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	allForInclude := disc.AlbumsFor(include)
+	var slice []applemusic.Collection
+	nextOffset := 0
+	if offset < len(allForInclude) {
+		end := min(offset+limit, len(allForInclude))
+		slice = allForInclude[offset:end]
+		if end < len(allForInclude) {
+			nextOffset = end
+		}
 	}
 	resp := artistAlbumsResponse{
 		Storefront:   storefront,

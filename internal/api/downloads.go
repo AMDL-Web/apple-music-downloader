@@ -24,7 +24,7 @@ const maxBatchSubmitURLs = 100
 // whitespace, commas, and semicolons (ASCII and full-width variants).
 var urlSplitPattern = regexp.MustCompile(`[\r\n\s,;，；]+`)
 
-const artistIncludeError = "include must be all, albums, singles, live, compilations, appears_on or raw"
+const artistIncludeError = "include must be all, albums, singles, live, compilations, appears_on, music_videos or raw"
 
 func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 	var req domain.DownloadRequest

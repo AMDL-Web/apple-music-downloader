@@ -61,11 +61,14 @@ video/index.m3u8
 		if resolved.OnCaptions == nil || len(decrypted) == 0 {
 			return
 		}
-		pkts, cerr := reader.Video.ExtractCC1(decrypted)
-		if cerr != nil || len(pkts) == 0 {
-			return
+		var cues []subtitles.Cue
+		if fragOrigin, ok := reader.Video.SegmentOrigin(decrypted); ok {
+			cues = ccCollector.ObserveOrigin(segIdx, reader.Video.SegmentStart(segIdx), fragOrigin)
 		}
-		if cues := ccCollector.Add(segIdx, pkts); len(cues) > 0 {
+		if pkts, cerr := reader.Video.ExtractCC1(decrypted); cerr == nil && len(pkts) > 0 {
+			cues = ccCollector.Add(segIdx, pkts)
+		}
+		if len(cues) > 0 {
 			resolved.OnCaptions(cues)
 		}
 	}

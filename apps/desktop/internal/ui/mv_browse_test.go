@@ -144,17 +144,24 @@ func TestVideoActiveMarkDoesNotOpenPreviousFailure(t *testing.T) {
 	run(func() bool { return a.Store.DetailID == next.ID })
 }
 
-func TestVideoLibraryGridUsesLocalFilesAndNoAppleActions(t *testing.T) {
+func TestAppleLibraryMusicVideosKeepsSyncBarAndWideTiles(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, run := demoOver(t, map[string]http.HandlerFunc{
-		"GET /api/v1/library/music-videos": func(w http.ResponseWriter, r *http.Request) {
-			items := make([]client.MusicVideoRecord, 30)
+		"GET /api/v1/apple-library/music-videos": func(w http.ResponseWriter, _ *http.Request) {
+			items := make([]domain.AppleLibraryItem, 6)
 			for i := range items {
-				items[i].MusicVideo = domain.MusicVideo{ID: fmt.Sprint(123 + i), Name: fmt.Sprintf("Clip %d", i), ArtistName: "Artist", DurationMS: 198000 + i*1000, Rollup: domain.Rollup{State: domain.RecordComplete, TracksWanted: 1, TracksDone: 1}}
+				items[i] = domain.AppleLibraryItem{
+					Kind:       "music-videos",
+					ID:         fmt.Sprintf("v.%d", i),
+					CatalogID:  fmt.Sprint(123 + i),
+					URL:        fmt.Sprintf("https://music.apple.com/jp/music-video/clip/%d", 123+i),
+					Name:       fmt.Sprintf("Clip %d", i),
+					ArtistName: "Artist",
+					DurationMS: 198000 + i*1000,
+				}
 			}
-			items[0].File = &domain.VideoFileSpec{QualityLabel: "720p", FileSize: 10000000}
-			testkit.Reply(w, http.StatusOK, client.MusicVideoRecords{Items: items, Total: len(items)})
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{Kind: "music-videos", Items: items, Total: len(items)})
 		},
 	})
 	run(func() bool { return a.Store.Loaded })
@@ -162,43 +169,37 @@ func TestVideoLibraryGridUsesLocalFilesAndNoAppleActions(t *testing.T) {
 	tt := stillTester(a.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
+	syncBefore := videoBounds(t, tt, locales.LibrarySyncNowLabel())
+
 	if err := tt.Click(locales.FieldGroupMusicVideos()); err != nil {
 		t.Fatal(err)
 	}
-	run(func() bool { return a.Store.Library.Videos.Status == store.SearchReady })
+	run(func() bool {
+		return a.Store.Library.AppleKind == "music-videos" && a.Store.Library.AppleStatus == store.SearchReady
+	})
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
-	first := videoBounds(t, tt, "Clip 0")
-	checkVideoPoster(t, first, videoBounds(t, tt, "3:18"), videoBounds(t, tt, locales.ActionMoreActions()))
-	if _, ok := tt.Find(locales.LibrarySyncNowLabel()); ok || tt.HasText("Clip 29") {
-		t.Fatal("local grid mounted Apple sync controls or offscreen rows")
+
+	// Switching to Music Videos must preserve the Apple sync header without shifting it.
+	syncAfter := videoBounds(t, tt, locales.LibrarySyncNowLabel())
+	if math.Abs(float64(syncAfter.Y-syncBefore.Y)) > 0.5 || math.Abs(float64(syncAfter.H-syncBefore.H)) > 0.5 {
+		t.Fatalf("Library header shifted on Music Videos tab: before=%+v after=%+v", syncBefore, syncAfter)
 	}
-	if !strings.Contains(strings.Join(tt.Texts(), "|"), "Artist · 720p") || !tt.HasText("Artist") {
-		t.Fatalf("saved specification or missing-spec byline incorrect: %q", tt.Texts())
+	art := videoBounds(t, tt, "Clip 0")
+	if math.Abs(float64(art.H-art.W*9/16)) > 1.5 {
+		t.Fatalf("expected 16:9 poster for Apple library music video: %+v", art)
 	}
-	st := a.appleListState("", "music-videos")
-	st.ScrollTo(0, st.MaxY())
-	tt.Frame()
-	videoBounds(t, tt, "Clip 29")
-	if err := tt.Click(locales.LibraryFilterDefault()); err != nil {
-		t.Fatal(err)
-	}
-	tt.Type("Clip")
-	tt.Advance(350 * time.Millisecond)
-	run(func() bool {
-		v := &a.Store.Library.Videos
-		return v.Query == "Clip" && v.Status == store.SearchReady
-	})
-	tt.Frame()
-	if st.Y() != 0 {
-		t.Errorf("new video query kept scroll offset %.1f", st.Y())
+	if !tt.HasText("Clip 0") || !tt.HasText("Artist") {
+		t.Fatalf("missing Apple library music video card text: %q", tt.Texts())
 	}
 	if err := tt.Click(locales.SearchGroupAlbums()); err != nil {
 		t.Fatal(err)
 	}
-	run(func() bool { return a.Store.Library.AppleStatus == store.SearchReady })
+	run(func() bool {
+		return a.Store.Library.AppleKind == "albums" && a.Store.Library.AppleStatus == store.SearchReady
+	})
 	tt.Frame()
-	if a.lib.filter != "" || a.Store.Library.Videos.Selected || tt.HasText("Clip 0") {
-		t.Fatalf("local search or tiles leaked into account library: %q", tt.Texts())
+	if tt.HasText("Clip 0") {
+		t.Fatalf("music videos leaked back into albums tab: %q", tt.Texts())
 	}
 }

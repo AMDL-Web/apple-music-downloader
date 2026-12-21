@@ -432,8 +432,15 @@ func (c *webMSEController) run() {
 		if len(vFrag) > 0 {
 			if c.onCaptions != nil {
 				if reader, ok := c.seg.(*mvstream.Reader); ok {
-					if pkts, cerr := reader.Video.ExtractCC1(vFrag); cerr == nil && len(pkts) > 0 {
-						if cues := c.cc.Add(nextIdx, pkts); len(cues) > 0 {
+					if vSegIdx, vSegStart, ok := reader.VideoSegmentAtTimeline(nextIdx); ok {
+						var cues []subtitles.Cue
+						if fragOrigin, hasOrigin := reader.Video.SegmentOrigin(vFrag); hasOrigin {
+							cues = c.cc.ObserveOrigin(vSegIdx, vSegStart, fragOrigin)
+						}
+						if pkts, cerr := reader.Video.ExtractCC1(vFrag); cerr == nil && len(pkts) > 0 {
+							cues = c.cc.Add(vSegIdx, pkts)
+						}
+						if len(cues) > 0 {
 							c.onCaptions(cues)
 						}
 					}

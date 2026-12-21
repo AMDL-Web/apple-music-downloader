@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -956,21 +957,61 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 	}
 	hc, finishRoute := d.beginHLSStreamTransfer(routeURI)
 	var downloadedBytes atomic.Int64
-	var completedSegs atomic.Int64
+	var fetchedBytes atomic.Int64
+	var fetchedSegs atomic.Int64
+	var maxSegFracBits atomic.Uint64
 	estTotal := estimateHLSStreamBytes(pl)
 	totalSegs := len(pl.Segments)
+	reportProgress := func() {
+		if onProgress == nil {
+			return
+		}
+		n := downloadedBytes.Load()
+		var segFrac float64
+		if totalSegs > 0 {
+			doneSegs := fetchedSegs.Load()
+			doneBytes := fetchedBytes.Load()
+			switch {
+			case doneSegs >= int64(totalSegs):
+				segFrac = 1
+			case doneSegs > 0 && doneBytes > 0:
+				avgSeg := float64(doneBytes) / float64(doneSegs)
+				inFlight := max(int64(0), n-doneBytes)
+				partial := min(float64(totalSegs-int(doneSegs))*0.95, float64(inFlight)/avgSeg)
+				segFrac = (float64(doneSegs) + partial) / float64(totalSegs)
+			case n > 0:
+				// Move smoothly before the very first segment finishes on large 4K streams.
+				segFrac = min(0.9, float64(n)/(8<<20)) / float64(totalSegs)
+			}
+		}
+		segFrac = clampFrac(segFrac)
+		// Keep reported fraction strictly monotonic across retries / estimate updates.
+		for {
+			prevBits := maxSegFracBits.Load()
+			prev := math.Float64frombits(prevBits)
+			if segFrac < prev {
+				segFrac = prev
+				break
+			}
+			if maxSegFracBits.CompareAndSwap(prevBits, math.Float64bits(segFrac)) {
+				break
+			}
+		}
+		onProgress(n, estTotal, segFrac)
+	}
 	reportBytes := func(delta int64) {
 		n := downloadedBytes.Add(delta)
 		if n < 0 {
-			n = 0
+			downloadedBytes.Store(0)
 		}
-		if onProgress != nil {
-			var segFrac float64
-			if totalSegs > 0 {
-				segFrac = float64(completedSegs.Load()) / float64(totalSegs)
-			}
-			onProgress(n, estTotal, segFrac)
+		reportProgress()
+	}
+	markSegFetched := func(segBytes int64) {
+		if segBytes > 0 {
+			fetchedBytes.Add(segBytes)
 		}
+		fetchedSegs.Add(1)
+		reportProgress()
 	}
 
 	var initBytes []byte
@@ -1021,17 +1062,16 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 			return
 		}
 		if totalSegs <= 1 {
-			for i, seg := range pl.Segments {
+			for _, seg := range pl.Segments {
 				segURL := mvstream.ResourceURL(playlistURL, seg.URI)
-				_, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, seg.ByteRange, mediaStallTimeout, reportBytes, func() (io.Writer, func(bool) error, error) {
+				n, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, seg.ByteRange, mediaStallTimeout, reportBytes, func() (io.Writer, func(bool) error, error) {
 					return pw, func(bool) error { return nil }, nil
 				})
 				if serr != nil {
 					_ = pw.CloseWithError(serr)
 					return
 				}
-				completedSegs.Store(int64(i + 1))
-				reportBytes(0)
+				markSegFetched(n)
 			}
 			return
 		}
@@ -1136,6 +1176,7 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 							slots[idx] <- hlsSegmentResult{err: serr}
 							return
 						}
+						markSegFetched(n)
 						if spilled {
 							memRelease()
 							slots[idx] <- hlsSegmentResult{path: segPath, size: n}
@@ -1173,6 +1214,7 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 						slots[idx] <- hlsSegmentResult{err: serr}
 						return
 					}
+					markSegFetched(n)
 					slots[idx] <- hlsSegmentResult{path: segPath, size: n}
 				}(i, seg)
 			}
@@ -1241,8 +1283,6 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 					return
 				}
 			}
-			completedSegs.Store(int64(i + 1))
-			reportBytes(0)
 		}
 	}()
 
@@ -1546,6 +1586,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		func(frac float64, doneBytes int64) {
 			set(domain.ItemDownloading, fmt.Sprintf("Downloading HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
 				p.Download = frac
+				p.Decrypt = frac * 0.9
 				p.DownloadBytes = doneBytes
 			})
 		},

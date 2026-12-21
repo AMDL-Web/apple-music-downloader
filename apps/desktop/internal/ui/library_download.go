@@ -19,6 +19,8 @@ func appleDownloadAllLabel(kind, q string) string {
 		return locales.LibraryDownloadAllSongs()
 	case "playlists":
 		return locales.LibraryDownloadAllPlaylists()
+	case "music-videos":
+		return locales.LibraryDownloadAllMusicVideos()
 	default:
 		return locales.LibraryDownloadAllAlbums()
 	}
@@ -30,6 +32,8 @@ func appleBulkTitle(kind string) string {
 		return locales.LibraryBulkTitleSongs()
 	case "playlists":
 		return locales.LibraryBulkTitlePlaylists()
+	case "music-videos":
+		return locales.LibraryBulkTitleMusicVideos()
 	default:
 		return locales.LibraryBulkTitleAlbums()
 	}

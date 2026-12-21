@@ -36,7 +36,7 @@ const (
 )
 
 // AppleKinds are the Apple library lists the Apple tab shows.
-var AppleKinds = []string{"albums", "songs", "playlists"}
+var AppleKinds = []string{"albums", "songs", "playlists", "music-videos"}
 
 // Record is one row of a record list: an album or a playlist record.
 type Record struct {
@@ -194,31 +194,18 @@ func (s *Store) CloseLibrary() {
 	}
 }
 
-// Kind identifies the displayed list without using the local video shelf
-// as an Apple account kind or changing the selected account.
+// Kind identifies the currently displayed Apple Music library list.
 func (l *Library) Kind() string {
-	if l.Videos.Selected {
-		return "music-videos"
-	}
 	return l.AppleKind
 }
 
-// SetAppleKind switches the library list. Only account kinds read Apple.
+// SetAppleKind switches the Apple Music library list.
 func (s *Store) SetAppleKind(kind string) {
 	l := &s.Library
 	if l.Kind() == kind {
 		return
 	}
-	l.Videos.Selected = kind == "music-videos"
-	if l.Videos.Selected {
-		if l.Videos.Query != "" {
-			l.Videos.Query = ""
-			l.Videos.clearResults()
-		}
-		s.markDirty(DirtyLibrary)
-		l.refresh(s)
-		return
-	}
+	l.Videos.Selected = false
 	l.AppleKind = kind
 	l.showApple()
 	s.markDirty(DirtyLibrary)

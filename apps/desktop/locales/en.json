@@ -677,6 +677,7 @@
   "artistDownloadLive": "Download Live",
   "artistDownloadCompilations": "Download Compilations",
   "artistDownloadAppearsOn": "Download Appears On",
+  "artistDownloadMusicVideos": "Download Music Videos",
   "artistDownloadAll": "Download All",
   "artistConfirmCountTitle": "Download {items} by {name}?",
   "@artistConfirmCountTitle": {
@@ -745,6 +746,15 @@
     }
   },
   "artistConfirmAppearsOnBody": "Queues only releases from Apple Music's Appears On shelf.",
+  "artistConfirmMusicVideosAllTitle": "Download every music video by {name}?",
+  "@artistConfirmMusicVideosAllTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "artistConfirmMusicVideosBody": "Queues all music videos by this artist from Apple Music.",
   "artistConfirmEverythingTitle": "Download everything by {name}?",
   "@artistConfirmEverythingTitle": {
     "placeholders": {
@@ -1455,6 +1465,7 @@
   "libraryFilterAlbums": "Filter albums…",
   "libraryFilterSongs": "Filter songs…",
   "libraryFilterPlaylists": "Filter playlists…",
+  "libraryFilterMusicVideos": "Filter music videos…",
   "libraryFilterDefault": "Filter library…",
   "libraryClearFilter": "Clear filter",
   "libraryAccountFallback": "Account {n}",
@@ -1471,10 +1482,12 @@
   "libraryDownloadAllAlbums": "Download all albums",
   "libraryDownloadAllSongs": "Download all songs",
   "libraryDownloadAllPlaylists": "Download all playlists",
+  "libraryDownloadAllMusicVideos": "Download all music videos",
   "libraryDownloadFiltered": "Download filtered",
   "libraryBulkTitleAlbums": "Download albums from library",
   "libraryBulkTitleSongs": "Download songs from library",
   "libraryBulkTitlePlaylists": "Download playlists from library",
+  "libraryBulkTitleMusicVideos": "Download music videos from library",
   "libraryBulkFilterScope": "Matching “{term}”",
   "@libraryBulkFilterScope": {
     "placeholders": {

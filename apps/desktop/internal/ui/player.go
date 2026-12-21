@@ -824,6 +824,25 @@ func (a *App) playerCollection(live bool) {
 	if a.Player == nil {
 		return
 	}
+	isStandaloneMV := func() (*store.Job, bool) {
+		if a.Store.Search.Album.ID != "" {
+			return nil, false
+		}
+		j := a.Store.Detail()
+		if !j.IsMusicVideo() {
+			return nil, false
+		}
+		vidID := j.ResourceID
+		if vidID == "" {
+			if it := videoItem(j); it != nil {
+				vidID = it.AdamID
+			}
+		}
+		if !ampapi.IsCatalogID(vidID) {
+			return nil, false
+		}
+		return j, true
+	}
 	ui.Show(func() bool {
 		if !a.Player.Enabled() && !a.Player.CanPlayVideo() {
 			return false
@@ -831,15 +850,22 @@ func (a *App) playerCollection(live bool) {
 		_ = a.sig.revAlbum.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		// Standalone music videos provide an independent play button on the 16:9 poster.
-		if a.Store.Search.Album.ID == "" && a.Store.Detail().IsMusicVideo() {
-			return false
+		if _, ok := isStandaloneMV(); ok {
+			return a.Player.CanPlayVideo()
 		}
 		index, id := a.firstPlayable()
 		return index >= 0 || id != ""
 	}, func() {
-		button(buttonOnArt, locales.PlayerPlayAll(), icPlayerPlay).Key("play-all").OnClick(func() {
+		label := locales.PlayerPlayAll()
+		if _, ok := isStandaloneMV(); ok {
+			label = locales.PlayerPlay()
+		}
+		button(buttonOnArt, label, icPlayerPlay).Key("play-all").OnClick(func() {
 			if !live || (!a.Player.Enabled() && !a.Player.CanPlayVideo()) {
+				return
+			}
+			if j, ok := isStandaloneMV(); ok {
+				a.playVideoJob(j)
 				return
 			}
 			if index, item := a.firstPlayable(); index >= 0 {

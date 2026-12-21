@@ -147,6 +147,22 @@ func (d *Downloader) ArtistAlbumIDs(ctx context.Context, storefront, artistID, i
 	return ids, nil
 }
 
+// ArtistMusicVideoIDs implements jobs.ArtistMusicVideosCatalog with the artist's
+// catalog music videos.
+func (d *Downloader) ArtistMusicVideoIDs(ctx context.Context, storefront, artistID string) ([]string, error) {
+	disc, err := d.catalog.ArtistDiscography(ctx, storefront, artistID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(disc.MusicVideos))
+	for _, mv := range disc.MusicVideos {
+		if mv.ID != "" {
+			ids = append(ids, mv.ID)
+		}
+	}
+	return ids, nil
+}
+
 // AlbumMetadataBatch implements jobs.JobMetadataBatchCatalog using AlbumsBatch
 // when the underlying catalog supports batch reads. Returned albums also warm
 // the catalog cache so workers claiming these runs reuse the read.

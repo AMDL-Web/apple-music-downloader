@@ -80,7 +80,12 @@ func (a *App) playerSlot(gap ui.Element) {
 					}).Style(
 						s.Width(s.Fill), s.AspectRatio(p.videoAspect), s.MaxHeight(220), s.MarginBottom(6),
 						s.Radius(radiusControl-2), s.Overflow(s.Clip),
-						s.Background(s.Hex("#0B0D12")), s.BorderWidth(1), s.BorderColor(lightCoverBorder()),
+						s.Background(func() s.Color {
+							if p.VideoFloating.Get() {
+								return s.Hex("#0B0D12")
+							}
+							return adaptiveInk.Wash
+						}), s.BorderWidth(1), s.BorderColor(lightCoverBorder()),
 						s.Cursor(s.CursorPointer),
 						s.Align(s.Center), s.Justify(s.Center),
 						s.When(p.present.Get, s.Opacity(0)),
@@ -95,10 +100,10 @@ func (a *App) playerSlot(gap ui.Element) {
 						ui.Show(func() bool { return !p.present.Get() && !p.VideoFloating.Get() }, func() {
 							ui.DynamicOn(p.mainVideo, func(vp *ui.VideoPlayer) {
 								if vp != nil {
-									ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+									ui.Video(vp).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
 								} else {
 									ui.Show(func() bool { return p.status.Get().Loading && p.status.Get().Failure == "" }, func() {
-										ui.Spinner().Style(s.FontSize(18), s.TextColor(deckWhite))
+										ui.Spinner().Style(s.FontSize(18), s.TextColor(adaptiveInk.Muted))
 									})
 								}
 							})
