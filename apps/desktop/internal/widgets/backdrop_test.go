@@ -286,3 +286,46 @@ func TestBackdropSkipsEmptyLayer(t *testing.T) {
 		t.Fatal("returning light missed its first frame")
 	}
 }
+
+// ShowBackdrop's returned Memo stays true while an outgoing screen's light is
+// easing out and clears once both discs reach alpha 0 so shadows above it
+// switch back to the 0-FBO solid path only after the backdrop is solid Ground.
+func TestShowBackdropLitMemoTracksEaseOut(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	lit := Backdrop{
+		Ground:   s.Hex("#f6f7fa"),
+		Light:    s.Hex("#223366"),
+		Deep:     s.Hex("#111b3a"),
+		Strength: 0.28,
+		Height:   120,
+	}
+	plain := Backdrop{
+		Ground:   lit.Ground,
+		Strength: 0.28,
+		Height:   120,
+	}
+	cur := ui.NewSignalFunc(lit, nil)
+	var litMemo *ui.Memo[bool]
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(lit.Ground)).Children(func() {
+			litMemo = ShowBackdrop(cur.Get)
+		})
+	}, 120, 120)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	if !litMemo.Get() {
+		t.Fatal("lit Memo was false on an initially lit backdrop")
+	}
+	cur.Set(plain)
+	tt.Advance(50 * time.Millisecond)
+	tt.Frame()
+	if !litMemo.Get() {
+		t.Fatal("lit Memo cleared prematurely while backdrop light was still easing out")
+	}
+	tt.Advance(2 * time.Second)
+	tt.Frame()
+	if litMemo.Get() {
+		t.Fatal("lit Memo remained true after backdrop ease-out finished")
+	}
+}

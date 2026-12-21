@@ -368,15 +368,18 @@ func (a *App) homeField(width func() float32) {
 
 	lift.Children(func() {
 		// Float32 dithered drop shadow behind the search box: 0-FBO against
-		// solid Ground when unlit, or backdropAt over wallpapers/radial glow.
+		// solid Ground when unlit, or backdropAt over wallpapers, radial glow
+		// (including outgoing Queue/Album backdrops easing out), or flights.
 		widgets.ShowSoftShadow(func() widgets.SoftShadow {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
 			_ = a.sig.revOmni.Get()
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
+			_ = a.sig.fly.Get()
 			ground := adaptiveInk.Ground
-			if ThemeHasWallpaper(a.activeThemeDef()) || a.homePalette().OK {
+			backdropLit := a.backdropLit != nil && a.backdropLit.Get()
+			if ThemeHasWallpaper(a.activeThemeDef()) || a.homePalette().OK || backdropLit || a.fly.moving {
 				ground = style.Transparent
 			}
 			return widgets.SoftShadow{
@@ -681,7 +684,7 @@ func (a *App) fieldKey(key ui.TextKey) bool {
 	return false
 }
 
-// clearField empties the field and keeps the keyboard in it.
+// clearField empties the field and keeps the keyboard in it on desktop.
 func (a *App) clearField() {
 	a.Store.SetOmniText("")
 	a.Store.OpenArtist("")
@@ -689,7 +692,9 @@ func (a *App) clearField() {
 	a.artistFly.reset()
 	a.searchSel = ""
 	a.searchKeyed = false
-	a.requestFieldFocus()
+	if a.autoFocusHome() {
+		a.requestFieldFocus()
+	}
 }
 
 // homeKeys are home's window keys, for when the keyboard is out of the

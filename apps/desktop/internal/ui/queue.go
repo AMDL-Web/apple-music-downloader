@@ -151,7 +151,7 @@ func (a *App) backdrop() {
 	a.mainBackdropShadow.Fn = func(host ui.Rect) widgets.BackdropShadow {
 		return a.heroCoverBackdropShadow(host, false)
 	}
-	widgets.ShowBackdrop(func() widgets.Backdrop {
+	lit := widgets.ShowBackdrop(func() widgets.Backdrop {
 		sc := a.sig.screen.Get()
 		flyRev := a.sig.fly.Get()
 		_ = a.sig.revThemes.Get()
@@ -219,6 +219,12 @@ func (a *App) backdrop() {
 		}
 		b.Flat = a.FlatBackdrop
 		return b
+	})
+	a.backdropLit = lit
+	ui.OnCleanup(func() {
+		if a.backdropLit == lit {
+			a.backdropLit = nil
+		}
 	})
 }
 
