@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,33 +42,65 @@ func splitVideoTarget(target string) (quality, streamID string) {
 	return t, ""
 }
 
+func isHLSStreamOption(s mvstream.StreamOption) bool {
+	return s.Protocol == "hls" || strings.HasPrefix(s.ID, "hls:")
+}
+
+func isLocalStreamOption(s mvstream.StreamOption) bool {
+	return s.Protocol == "local" || s.ID == "local" || strings.HasPrefix(s.ID, "local:")
+}
+
+func isClassicStreamOption(s mvstream.StreamOption) bool {
+	return s.Protocol == "classic" || strings.HasPrefix(s.ID, "classic:")
+}
+
 func mergeVideoStreams(existing, incoming []mvstream.StreamOption) []mvstream.StreamOption {
 	if len(incoming) == 0 {
 		return existing
 	}
-	if len(existing) <= len(incoming) {
-		// Preserve any already-discovered local/classic entries not in incoming.
-		seen := make(map[string]bool, len(incoming))
-		for _, s := range incoming {
+	incomingHasHLS := slices.ContainsFunc(incoming, isHLSStreamOption)
+	seen := make(map[string]bool, len(incoming)+len(existing))
+	for _, s := range incoming {
+		if s.ID != "" {
 			seen[s.ID] = true
 		}
-		out := make([]mvstream.StreamOption, 0, len(existing)+len(incoming))
-		for _, s := range existing {
-			if s.Protocol == "local" && !seen[s.ID] {
-				out = append(out, s)
-				seen[s.ID] = true
-			}
-		}
-		out = append(out, incoming...)
-		for _, s := range existing {
-			if s.Protocol != "local" && !seen[s.ID] {
-				out = append(out, s)
-				seen[s.ID] = true
-			}
-		}
-		return out
 	}
-	return existing
+	out := make([]mvstream.StreamOption, 0, len(existing)+len(incoming))
+	// Keep already-discovered local options at the front when absent from incoming.
+	for _, s := range existing {
+		if isLocalStreamOption(s) && s.ID != "" && !seen[s.ID] {
+			out = append(out, s)
+			seen[s.ID] = true
+		}
+	}
+	// Always adopt incoming options from the latest resolution/discovery.
+	addedIncoming := make(map[string]bool, len(incoming))
+	for _, s := range incoming {
+		if s.ID == "" || addedIncoming[s.ID] {
+			continue
+		}
+		addedIncoming[s.ID] = true
+		out = append(out, s)
+	}
+	// Preserve still-valid non-local options by protocol:
+	// - When incoming contains HLS items from the refreshed master playlist,
+	//   drop all previous hls: entries so expired signed URIs are never retained.
+	// - Preserve existing classic: entries (and existing hls: entries only when
+	//   incoming did not resolve HLS, e.g. switching to local/classic).
+	for _, s := range existing {
+		if s.ID == "" || seen[s.ID] || isLocalStreamOption(s) {
+			continue
+		}
+		if isHLSStreamOption(s) && incomingHasHLS {
+			continue
+		}
+		if !isClassicStreamOption(s) && !isHLSStreamOption(s) {
+			continue
+		}
+		out = append(out, s)
+		seen[s.ID] = true
+	}
+	return out
 }
 
 // videoSubtitleSession is the platform-independent subtitle & WebVTT origin

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -118,5 +119,73 @@ func TestSplitVideoTargetAndMergeVideoStreams(t *testing.T) {
 	merged := mergeVideoStreams(existing, incoming)
 	if len(merged) != 4 || merged[0].ID != "local" || merged[1].ID != "hls:2160" || merged[3].ID != "classic:1080p" {
 		t.Fatalf("unexpected merged streams: %+v", merged)
+	}
+
+	ids := func(opts []mvstream.StreamOption) []string {
+		out := make([]string, len(opts))
+		for i, o := range opts {
+			out[i] = o.ID
+		}
+		return out
+	}
+
+	// Shorter refreshed HLS list must replace stale HLS entries while retaining classic.
+	shorter := mergeVideoStreams(
+		[]mvstream.StreamOption{
+			{ID: "hls:old", Protocol: "hls"},
+			{ID: "classic:1080p", Protocol: "classic"},
+		},
+		[]mvstream.StreamOption{
+			{ID: "hls:new", Protocol: "hls"},
+		},
+	)
+	if got, want := ids(shorter), []string{"hls:new", "classic:1080p"}; !slices.Equal(got, want) {
+		t.Fatalf("shorter HLS refresh = %v, want %v", got, want)
+	}
+
+	// Equal-length HLS refresh must drop expired HLS entries instead of appending them.
+	equalLen := mergeVideoStreams(
+		[]mvstream.StreamOption{
+			{ID: "hls:old-2160", Protocol: "hls"},
+			{ID: "hls:old-1080", Protocol: "hls"},
+		},
+		[]mvstream.StreamOption{
+			{ID: "hls:new-2160", Protocol: "hls"},
+			{ID: "hls:new-1080", Protocol: "hls"},
+		},
+	)
+	if got, want := ids(equalLen), []string{"hls:new-2160", "hls:new-1080"}; !slices.Equal(got, want) {
+		t.Fatalf("equal-length HLS refresh = %v, want %v", got, want)
+	}
+
+	// Refreshing HLS with local + classic present keeps local first, replaces old HLS, keeps classic.
+	full := mergeVideoStreams(
+		[]mvstream.StreamOption{
+			{ID: "local", Protocol: "local"},
+			{ID: "hls:old-2160", Protocol: "hls"},
+			{ID: "hls:old-1080", Protocol: "hls"},
+			{ID: "classic:1080p", Protocol: "classic"},
+		},
+		[]mvstream.StreamOption{
+			{ID: "hls:new-1080", Protocol: "hls"},
+		},
+	)
+	if got, want := ids(full), []string{"local", "hls:new-1080", "classic:1080p"}; !slices.Equal(got, want) {
+		t.Fatalf("local+hls+classic refresh = %v, want %v", got, want)
+	}
+
+	// Non-HLS incoming (e.g. switching to local) preserves existing HLS and classic entries.
+	localSwitch := mergeVideoStreams(
+		[]mvstream.StreamOption{
+			{ID: "local", Protocol: "local"},
+			{ID: "hls:cur-1080", Protocol: "hls"},
+			{ID: "classic:1080p", Protocol: "classic"},
+		},
+		[]mvstream.StreamOption{
+			{ID: "local", Protocol: "local"},
+		},
+	)
+	if got, want := ids(localSwitch), []string{"local", "hls:cur-1080", "classic:1080p"}; !slices.Equal(got, want) {
+		t.Fatalf("local switch preserve = %v, want %v", got, want)
 	}
 }
