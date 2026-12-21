@@ -132,6 +132,31 @@ test('main.yml push runs strip the CI / caller prefix and ignore downstream deli
   assert.equal(inspect(mainPlanRunning, inProgress, 'main.yml').state, 'pending');
 });
 
+test('parallelCI skips redundant inner gates while main.yml push CI is pending, but still gates publication on full pass', () => {
+  const inProgress = { ...push, status: 'in_progress', conclusion: null };
+  const pending = inspect([{ ...success('Plan delivery') }, { ...success('CI / Tests'), status: 'in_progress', conclusion: null }], inProgress, 'main.yml');
+  const fullMain = inspect([success('Plan delivery'), ...fullChecks.map(name => success(`CI / ${name}`))], inProgress, 'main.yml');
+  const lightMain = inspect([success('Plan delivery'), success('CI / Build and test'), success('CI / Light checks')], inProgress, 'main.yml');
+  const failedMain = inspect([success('Plan delivery'), { ...success('CI / Tests'), conclusion: 'failure' }], inProgress, 'main.yml');
+
+  for (const prerelease of [false, true]) {
+    const opts = { sha, prerelease, mode: 'auto', parallelCI: true };
+    // Pending parallel push CI skips duplicate inner gates, then publication still requires full CI.
+    assert.equal(planRelease(pending, opts), false);
+    assert.throws(() => requireRelease(pending, opts), /pending/);
+    assert.doesNotThrow(() => requireRelease(fullMain, opts));
+    assert.throws(() => requireRelease(failedMain, opts), /failed/);
+
+    // Explicit Release-Gates: true still runs inner gates even in parallel mode.
+    assert.equal(planRelease(pending, { ...opts, mode: 'true' }), true);
+
+    // Light or missing push CI falls back to inner gates; failures abort immediately.
+    assert.equal(planRelease(lightMain, opts), true);
+    assert.equal(planRelease({ state: 'missing' }, opts), true);
+    assert.throws(() => planRelease(failedMain, opts), /failed/);
+  }
+});
+
 test('the reusable gate and push workflow use the same required checks', () => {
   const ci = readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8');
   for (const name of fullChecks) assert.ok(ci.includes('name: ' + name) || ci.includes("name: '" + name + "'"), name);
