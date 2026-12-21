@@ -884,7 +884,10 @@ func (a *App) startWebVideoTicker(seq uint64) {
 				return
 			case <-tk.C:
 				a.postNoSync(func() {
-					if a.player.videoSeq == seq && a.player.webVideo != nil && !a.quitting {
+					if a.player.videoTickStop != stop || a.quitting {
+						return
+					}
+					if a.player.videoSeq == seq && a.player.webVideo != nil {
 						subsActive := a.view != nil && a.view.Player != nil && a.view.Player.VideoSubtitleID.Peek() != ""
 						if !videoTickShouldPoll(subsActive, &subTick) {
 							return
@@ -1116,12 +1119,12 @@ func (a *App) startWebVideoSourceWithAudio(mq *mixedQueue, track listening.Track
 		a.player.videoCancel = nil
 		if sameTrack && prevVideo != nil && a.player.webVideo == prevVideo {
 			prevVideo.seq = seq
-			a.view.Player.VideoSwitching.Set(false)
-			a.view.Player.VideoSwitchFailed.Set(true)
-			if prevQuality != "" && a.view != nil && a.view.Player != nil {
-				a.view.Player.VideoQuality.Set(prevQuality)
-			}
 			if a.view != nil && a.view.Player != nil {
+				a.view.Player.VideoSwitching.Set(false)
+				a.view.Player.VideoSwitchFailed.Set(true)
+				if prevQuality != "" {
+					a.view.Player.VideoQuality.Set(prevQuality)
+				}
 				a.view.Player.VideoStreamID.Set(prevStreamID)
 				a.view.Player.VideoAudioGroup.Set(prevAudioGroup)
 			}
@@ -1129,6 +1132,7 @@ func (a *App) startWebVideoSourceWithAudio(mq *mixedQueue, track listening.Track
 			if prevVideo.vp != nil && a.player.videoWantPlaying {
 				prevVideo.vp.Play()
 			}
+			a.startWebVideoTicker(prevVideo.seq)
 			a.pollWebVideo(mq)
 			return
 		}
@@ -1537,6 +1541,24 @@ func (a *App) seekWebVideo(mq *mixedQueue, sec float64) {
 	a.syncPlayerSeekSnapshot(target.Seconds())
 }
 
+func (a *App) cancelWebVideoSwitch(mq *mixedQueue, wvp *webVideoPlayer) {
+	if a.player.videoCancel == nil {
+		return
+	}
+	a.player.videoCancel()
+	a.player.videoCancel = nil
+	a.player.videoSeq++
+	wvp.seq = a.player.videoSeq
+	if a.view != nil && a.view.Player != nil {
+		a.view.Player.VideoQuality.Set(wvp.resolved.Quality)
+		a.view.Player.VideoStreamID.Set(wvp.resolved.StreamID)
+		a.view.Player.VideoAudioGroup.Set(wvp.resolved.AudioGroup)
+		a.view.Player.VideoSwitching.Set(false)
+	}
+	a.startWebVideoTicker(wvp.seq)
+	a.pollWebVideo(mq)
+}
+
 func (a *App) switchVideoQuality(quality string) {
 	wvp := a.player.webVideo
 	mq := a.player.mixed
@@ -1547,16 +1569,7 @@ func (a *App) switchVideoQuality(quality string) {
 	same := (reqStreamID != "" && wvp.resolved.StreamID == reqStreamID) ||
 		(reqStreamID == "" && wvp.resolved.Quality == reqQuality)
 	if same {
-		if a.player.videoCancel != nil {
-			a.player.videoCancel()
-			a.player.videoCancel = nil
-			a.player.videoSeq++
-			wvp.seq = a.player.videoSeq
-			a.view.Player.VideoQuality.Set(wvp.resolved.Quality)
-			a.view.Player.VideoStreamID.Set(wvp.resolved.StreamID)
-			a.view.Player.VideoAudioGroup.Set(wvp.resolved.AudioGroup)
-			a.view.Player.VideoSwitching.Set(false)
-		}
+		a.cancelWebVideoSwitch(mq, wvp)
 		return
 	}
 	pos := wvp.pendingPos
@@ -1574,16 +1587,7 @@ func (a *App) switchVideoAudio(audioGroup string) {
 		return
 	}
 	if strings.EqualFold(wvp.resolved.AudioGroup, ag) {
-		if a.player.videoCancel != nil {
-			a.player.videoCancel()
-			a.player.videoCancel = nil
-			a.player.videoSeq++
-			wvp.seq = a.player.videoSeq
-			a.view.Player.VideoQuality.Set(wvp.resolved.Quality)
-			a.view.Player.VideoStreamID.Set(wvp.resolved.StreamID)
-			a.view.Player.VideoAudioGroup.Set(wvp.resolved.AudioGroup)
-			a.view.Player.VideoSwitching.Set(false)
-		}
+		a.cancelWebVideoSwitch(mq, wvp)
 		return
 	}
 	target := wvp.resolved.StreamID
