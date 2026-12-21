@@ -358,32 +358,36 @@ func (a *App) snapshotPanelMini() []panelMiniSnap {
 	s := a.Store
 	now := s.Now()
 	out := make([]panelMiniSnap, 0, panelMiniRows)
-	for _, j := range s.Jobs {
-		if len(out) == panelMiniRows {
-			break
+	appendJobs := func(list []*store.Job) {
+		for _, j := range list {
+			if len(out) == panelMiniRows {
+				return
+			}
+			if j == now {
+				continue
+			}
+			out = append(out, panelMiniSnap{
+				ID:          j.ID,
+				Title:       j.Title,
+				Type:        j.Type,
+				ArtistName:  j.ArtistName,
+				CuratorName: j.CuratorName,
+				Input:       j.Input,
+				ArtworkURL:  j.ArtworkURL,
+				BgColor:     j.ArtworkBgColor,
+				Text1:       j.ArtworkTextColor1,
+				Text2:       j.ArtworkTextColor2,
+				Text3:       j.ArtworkTextColor3,
+				Text4:       j.ArtworkTextColor4,
+				Status:      j.Status,
+				Done:        j.Done(),
+				TotalItems:  j.TotalItems,
+				Percent:     j.Percent(),
+			})
 		}
-		if j == now || (j.Status != domain.JobRunning && j.Status != domain.JobQueued) {
-			continue
-		}
-		out = append(out, panelMiniSnap{
-			ID:          j.ID,
-			Title:       j.Title,
-			Type:        j.Type,
-			ArtistName:  j.ArtistName,
-			CuratorName: j.CuratorName,
-			Input:       j.Input,
-			ArtworkURL:  j.ArtworkURL,
-			BgColor:     j.ArtworkBgColor,
-			Text1:       j.ArtworkTextColor1,
-			Text2:       j.ArtworkTextColor2,
-			Text3:       j.ArtworkTextColor3,
-			Text4:       j.ArtworkTextColor4,
-			Status:      j.Status,
-			Done:        j.Done(),
-			TotalItems:  j.TotalItems,
-			Percent:     j.Percent(),
-		})
 	}
+	appendJobs(s.RunningJobs())
+	appendJobs(s.Queued())
 	return out
 }
 

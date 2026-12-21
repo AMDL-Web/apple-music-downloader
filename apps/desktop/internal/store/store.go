@@ -231,6 +231,9 @@ type Store struct {
 	queuedVer           uint64
 	queuedValid         bool
 	queuedCache         []*Job
+	runningVer          uint64
+	runningValid        bool
+	runningCache        []*Job
 	nowVer              uint64
 	nowValid            bool
 	nowCache            *Job
@@ -279,6 +282,7 @@ func (s *Store) reset() {
 	s.queueVer++
 	s.finishedValid, s.finishedCache = false, nil
 	s.queuedValid, s.queuedCache = false, nil
+	s.runningValid, s.runningCache = false, nil
 	s.nowValid, s.nowCache = false, nil
 	s.batch = downloadBatch{}
 	s.notifyBatch = notifyBatch{}
