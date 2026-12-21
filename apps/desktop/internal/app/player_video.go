@@ -195,7 +195,6 @@ func (a *App) startVideoSourceWithAudio(mq *mixedQueue, track listening.Track, d
 			Volume:   a.playerVolume(),
 			Shuffle:  mq.order.Shuffle,
 			Repeat:   mq.order.Repeat,
-			Order:    mq.orderSlice(),
 		})
 	}
 
@@ -568,17 +567,20 @@ func (a *App) pushVideoStatus(vs *videoSession, mq *mixedQueue) {
 	if mq != nil {
 		st.Shuffle = mq.order.Shuffle
 		st.Repeat = mq.order.Repeat
-		st.Order = mq.orderSlice()
 	}
 	if vp := vs.player; vp != nil && vs.failure == "" {
 		if d := vp.Duration(); d > 0 {
 			st.Duration = d
 		}
 		st.Position = vp.Position()
+		if vs.pendingSeek > 0 && !vs.seekApplied && st.Position == 0 {
+			st.Position = vs.pendingSeek
+		}
 		st.Loading = !vp.Ready() || vp.Buffering()
 		st.Playing = vp.IsPlaying() && !vp.Ended()
 	} else if vs.failure == "" {
 		st.Loading = true
+		st.Position = vs.pendingSeek
 	}
 	a.pushMixedStatus(mq, st)
 }
@@ -602,13 +604,13 @@ func (a *App) handleVideoCommand(mq *mixedQueue, action string, value float64) b
 	switch action {
 	case "volume":
 		a.setPlayerVolume(value)
-		a.persistPlayerPrefs()
+		a.scheduleBrowserPlayerPrefsSave()
+		a.scheduleVolumeStateSave()
 		if vs.player != nil {
 			a.setVideoMix(vs)
-			a.pushVideoStatus(vs, mq)
-			return true
 		}
-		return false
+		a.pushVideoStatus(vs, mq)
+		return true
 
 	case "pause":
 		vs.wantPlaying = false
@@ -642,6 +644,7 @@ func (a *App) handleVideoCommand(mq *mixedQueue, action string, value float64) b
 			vs.seekApplied = false
 		}
 		a.pushVideoStatus(vs, mq)
+		a.syncPlayerSeekSnapshot(target.Seconds())
 		return true
 
 	case "previous":

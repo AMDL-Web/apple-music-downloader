@@ -322,6 +322,10 @@ func (p *Playback) StreamOverrides() map[int]playerstate.StreamSwitch {
 	return streamOverridesForTracks(p.original)
 }
 
+func (p *Playback) PreferredStream() playerstate.StreamSwitch {
+	return p.preferredStream
+}
+
 // DormantStart builds the queue and Start parameters needed to materialize a
 // live playback session from a restored dormant queue at displayIndex and pos.
 func (p *Playback) DormantStart(displayIndex int, pos time.Duration) ([]listening.Track, listening.Start, bool) {

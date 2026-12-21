@@ -114,7 +114,7 @@ func (a *App) loadInitialPlayerState() {
 }
 
 func (a *App) restorePlayerIfReady() {
-	if !a.canPersistPlayer() || a.view == nil || a.view.Player == nil || a.player.session != nil {
+	if !a.canPersistPlayer() || a.view == nil || a.view.Player == nil || a.hasActivePlayerSession() {
 		return
 	}
 	p := a.view.Player

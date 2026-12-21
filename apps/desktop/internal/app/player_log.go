@@ -11,6 +11,9 @@ import (
 // Record transitions, never the 4 Hz progress stream. Queue positions are
 // local to this run. Keep titles, IDs, file names and URLs out of diagnostics.
 func (a *App) logPlayback(before, st listening.Status) {
+	if a.log == nil {
+		return
+	}
 	if before.Index == st.Index && before.ID == st.ID && before.Playing == st.Playing &&
 		before.Loading == st.Loading && before.Starved == st.Starved && before.Ended == st.Ended &&
 		before.Failure == st.Failure && before.Local == st.Local && before.Codec == st.Codec {

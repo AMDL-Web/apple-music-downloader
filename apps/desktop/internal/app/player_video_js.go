@@ -940,12 +940,16 @@ func (a *App) pushWebVideoStatus(mq *mixedQueue) {
 				st.Duration = d
 			}
 			st.Position = wvp.vp.Position()
+			if wvp.pendingPos > 0 && !wvp.seekDone && st.Position == 0 {
+				st.Position = wvp.pendingPos
+			}
+		} else if a.player.videoFailure == "" {
+			st.Position = wvp.pendingPos
 		}
 	}
 	if mq != nil {
 		st.Shuffle = mq.order.Shuffle
 		st.Repeat = mq.order.Repeat
-		st.Order = mq.orderSlice()
 	}
 	a.pushMixedStatus(mq, st)
 }
@@ -969,15 +973,15 @@ func (a *App) handleVideoCommand(mq *mixedQueue, action string, value float64) b
 	switch action {
 	case "volume":
 		a.setPlayerVolume(value)
-		a.persistPlayerPrefs()
+		a.scheduleBrowserPlayerPrefsSave()
+		a.scheduleVolumeStateSave()
 		vol := a.playerVolume()
 		if wvp != nil && wvp.vp != nil {
 			wvp.vp.SetVolume(vol)
 			wvp.vp.SetMuted(vol <= 0)
-			a.pushWebVideoStatus(mq)
-			return true
 		}
-		return false
+		a.pushWebVideoStatus(mq)
+		return true
 	case "pause":
 		a.player.videoWantPlaying = false
 		if wvp != nil && wvp.vp != nil {
@@ -1520,6 +1524,7 @@ func (a *App) seekWebVideo(mq *mixedQueue, sec float64) {
 	}
 	wvp.vp.Seek(target)
 	a.pushWebVideoStatus(mq)
+	a.syncPlayerSeekSnapshot(target.Seconds())
 }
 
 func (a *App) switchVideoQuality(quality string) {

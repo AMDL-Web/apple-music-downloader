@@ -28,6 +28,7 @@ type playerHost struct {
 	lyricsCancel     context.CancelFunc
 	mediaArtCover    string
 	mediaArtCancel   context.CancelFunc
+	mediaUpdates     uint64
 	off              func()
 	volume           float64
 	hasInitialVolume bool
@@ -139,7 +140,7 @@ func (a *App) disconnectPlayer() <-chan struct{} {
 		return nil
 	}
 	p := a.view.Player
-	if p.Current().ID != "" || a.player.session != nil {
+	if p.Current().ID != "" || a.hasActivePlayerSession() {
 		a.syncPlayerSnapshot(true)
 	}
 	if a.quitting {
@@ -351,7 +352,7 @@ func (a *App) cancelDormantLyrics() {
 }
 
 func (a *App) loadDormantLyrics() {
-	if a.quitting || a.player.session != nil || a.player.library == nil || a.view == nil || a.view.Player == nil {
+	if a.quitting || a.hasActivePlayerSession() || a.player.library == nil || a.view == nil || a.view.Player == nil {
 		return
 	}
 	p := a.view.Player
@@ -359,7 +360,7 @@ func (a *App) loadDormantLyrics() {
 		return
 	}
 	t := p.Current()
-	if t.ID == "" {
+	if t.ID == "" || t.IsVideo {
 		return
 	}
 	a.cancelDormantLyrics()
@@ -497,30 +498,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 		}
 		err := lib.Play(ctx, start, controls, func(st listening.Status) {
 			post(func() {
-				before := p.State.Peek()
-				a.logPlayback(before, st)
-				if st.SwitchID == s.switchID && !st.Switching && p.SwitchingStream.Peek() != "" {
-					if st.SwitchFailure != "" {
-						a.log.Warn("player switch failed", "reason", playerFailureClass(st.SwitchFailure))
-					} else {
-						a.log.Debug("player switch complete", "slot", playerstate.SlotOfStatus(st), "position_ms", st.Position.Milliseconds())
-						if slot := playerstate.SlotOfStatus(st); slot != "" {
-							if p.RememberStream(playerstate.StreamSwitch{Slot: slot, LocalIndex: st.Signal.LocalIndex}) {
-								a.syncPlayerSnapshot(true)
-							}
-						}
-					}
-					p.SwitchingStream.Set("")
-				}
-				p.Update(st)
-				if a.player.off != nil && st.SelectionID == before.SelectionID {
-					a.updateMedia(before, st)
-				}
-				discrete := before.ID != st.ID || before.Index != st.Index ||
-					before.Playing != st.Playing || before.Shuffle != st.Shuffle ||
-					before.Repeat != st.Repeat || before.Ended != st.Ended ||
-					st.Order != nil
-				a.syncPlayerSnapshot(discrete)
+				a.commitAudioStatus(s, st)
 			})
 		}, func(id string, lines []listening.Line) {
 			post(func() {
@@ -560,6 +538,45 @@ func (a *App) failPlayback(err error) {
 		a.cancelMediaArtwork()
 		mygo.NowPlaying.Clear()
 	}
+}
+
+func (a *App) commitPlayerStatus(st listening.Status) {
+	a.commitAudioStatus(nil, st)
+}
+
+func (a *App) commitAudioStatus(s *session, st listening.Status) {
+	if a.view == nil || a.view.Player == nil {
+		return
+	}
+	p := a.view.Player
+	before := p.State.Peek()
+	a.logPlayback(before, st)
+	p.Update(st)
+	var remembered bool
+	if s != nil && st.SwitchID == s.switchID && !st.Switching && p.SwitchingStream.Peek() != "" {
+		if st.SwitchFailure != "" {
+			if a.log != nil {
+				a.log.Warn("player switch failed", "reason", playerFailureClass(st.SwitchFailure))
+			}
+		} else {
+			if a.log != nil {
+				a.log.Debug("player switch complete", "slot", playerstate.SlotOfStatus(st), "position_ms", st.Position.Milliseconds())
+			}
+			if slot := playerstate.SlotOfStatus(st); slot != "" {
+				remembered = p.RememberStream(playerstate.StreamSwitch{Slot: slot, LocalIndex: st.Signal.LocalIndex})
+			}
+		}
+		p.SwitchingStream.Set("")
+	}
+	if a.player.off != nil && st.SelectionID == before.SelectionID {
+		a.updateMedia(before, st)
+	}
+	discrete := remembered ||
+		before.ID != st.ID || before.Index != st.Index ||
+		before.Playing != st.Playing || before.Shuffle != st.Shuffle ||
+		before.Repeat != st.Repeat || before.Ended != st.Ended ||
+		st.Order != nil
+	a.syncPlayerSnapshot(discrete)
 }
 
 func (a *App) hasActivePlayerSession() bool {
