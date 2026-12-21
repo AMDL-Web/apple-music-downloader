@@ -1050,7 +1050,7 @@ func (a *App) ruleDialog() {
 		})
 
 		ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Wrap(true), style.Align(style.Center), style.BorderColor(adaptiveInk.Line), style.Dynamic(func() style.Attr {
-			if !wide() {
+			if a.isPhone() {
 				return style.Of(style.BorderWidth(1, 0, 0, 0), style.Padding(10, 0, 0, 0))
 			}
 			return style.Padding(2, 0, 0, 0)

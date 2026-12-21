@@ -707,7 +707,15 @@ func (a *App) accountCard(sv *store.Server, span int) ui.Element {
 			ui.Column().Style(style.Grow(1), style.Justify(style.Center), style.Gap(6)).Children(func() {
 				display(as.word, 30).TooltipTruncated().Style(style.SingleLine(true), style.Ellipsis("…"))
 				if as.hasWrapper && len(sv.Accounts) > 0 {
-					ui.Row().Style(style.Gap(12), style.Wrap(true)).Children(func() {
+					// The fixed-height card fits one desktop row or at most two
+					// phone rows. Keep each label shrinkable within its column.
+					row := ui.Row().Style(style.Gap(12))
+					if n := len(sv.Accounts); n > 2 {
+						row.Style(style.When(a.isPhone, style.Columns(style.Repeat((n+1)/2, style.Fr(1))), style.GapY(2)))
+					} else {
+						row.Style(style.When(a.isPhone, style.Wrap(true), style.GapY(2)))
+					}
+					row.Children(func() {
 						for _, acc := range sv.Accounts {
 							col := adaptiveInk.Faint
 							if acc.State == client.AccountActive {
