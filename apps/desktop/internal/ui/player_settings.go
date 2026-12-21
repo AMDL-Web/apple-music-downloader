@@ -36,6 +36,12 @@ func (a *App) playerSettings() {
 			settingsHeading(locales.PlayerLyrics())
 			a.playerLyricsSettings()
 		})
+		if p.NotchAvailable {
+			ui.Column().Style(s.Gap(8)).Children(func() {
+				settingsHeading(locales.PlayerNotchTitle())
+				a.playerNotchSettings()
+			})
+		}
 		if !p.HideCache {
 			a.playbackCache()
 		}
@@ -51,6 +57,10 @@ func (a *App) changePlayback(edit func(*mode.Settings)) {
 	prevLyricSize := a.Settings.LyricSize
 	a.set.draft.AudioPreferences = next.AudioPreferences
 	a.set.draft.LyricSize = next.LyricSize
+	a.set.draft.NotchPlayer = next.NotchPlayer
+	a.set.draft.NotchActivity = next.NotchActivity
+	a.set.draft.NotchVirtual = next.NotchVirtual
+	a.set.draft.NotchGreeted = next.NotchGreeted
 	a.Act.ApplySettings(next)
 	p := a.Player
 	if next.LyricSize != prevLyricSize && p != nil && p.lyricSizeRev != nil {
@@ -233,6 +243,39 @@ func (a *App) playerLyricsSettings() {
 			})
 			ui.Show(func() bool { return errSig.Get() != "" }, func() {
 				ui.Text(errSig.Get).Style(s.Padding(0, 0, 10, 0), s.FontSize(12), s.TextColor(adaptiveInk.Bad), s.LineHeight(1.45), a.revealMotion())
+			})
+		})
+	})
+}
+
+func (a *App) playerNotchSettings() {
+	notchOn := ui.NewSignal(a.Settings.NotchPlayer)
+	activityOn := ui.NewSignal(a.Settings.NotchActivity)
+	virtualOn := ui.NewSignal(a.Settings.NotchVirtual)
+	ui.Watch(func() [3]bool {
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
+		return [3]bool{a.Settings.NotchPlayer, a.Settings.NotchActivity, a.Settings.NotchVirtual}
+	}, func(v, _ [3]bool) {
+		notchOn.Set(v[0])
+		activityOn.Set(v[1])
+		virtualOn.Set(v[2])
+	})
+	settingsGroup("playback-notch", func() {
+		ui.Column().Children(func() {
+			settingsSwitch("player-notch", notchOn, locales.PlayerNotchShow(), locales.PlayerNotchShowHelp()).OnChange(func() {
+				on := notchOn.Peek()
+				a.changePlayback(func(next *mode.Settings) { next.NotchPlayer = on })
+			})
+			a.settingsChildren(notchOn.Get, func() {
+				settingsSwitch("player-notch-activity", activityOn, locales.PlayerNotchActivity(), locales.PlayerNotchActivityHelp()).OnChange(func() {
+					on := activityOn.Peek()
+					a.changePlayback(func(next *mode.Settings) { next.NotchActivity = on })
+				})
+				settingsSwitch("player-notch-virtual", virtualOn, locales.PlayerNotchVirtual(), locales.PlayerNotchVirtualHelp()).OnChange(func() {
+					on := virtualOn.Peek()
+					a.changePlayback(func(next *mode.Settings) { next.NotchVirtual = on })
+				})
 			})
 		})
 	})

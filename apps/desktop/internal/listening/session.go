@@ -150,6 +150,7 @@ func (h *sessionHeadTracker) close() {
 // and settings, so slider drags cannot fill the media key queue.
 type Controls struct {
 	BypassResolverCache func() bool // checked before each online resolution
+	SpectrumActive      bool        // initial audio spectrum capture state for visualizers
 	NoPrefetch          bool        // disable speculative next-track audio and lyrics lookahead
 	LyricLanguage       string      // catalog and sidecar lyrics
 	Commands            <-chan Command
@@ -211,6 +212,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		player.WithEngineOptions(
 			player.WithAudioStore(src),
 			player.WithFades(),
+			player.WithSpectrum(),
 			player.WithSpatialOutput(effectiveSpatialLayout(prefs)),
 			player.WithBinauralOptions(prefs.Spatial.BinauralOptions()),
 		),
@@ -223,6 +225,11 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		return err
 	}
 	engine := p.Engine()
+	engine.SetSpectrumActive(commands.SpectrumActive)
+	spectrumCtrl := &playerstate.SpectrumControl{
+		Levels:    engine.Levels,
+		SetActive: engine.SetSpectrumActive,
+	}
 	ht := &sessionHeadTracker{engine: engine, log: log}
 	spatialCtrl := &playerstate.SpatialControl{
 		Scene:          engine.SpatialScene,
@@ -497,6 +504,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		st := Status{
 			SeekTarget:  target,
 			Spatial:     spatialCtrl,
+			Spectrum:    spectrumCtrl,
 			SelectionID: selectionID,
 			PrefetchID:  s.PrefetchID,
 			ID:          s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing,

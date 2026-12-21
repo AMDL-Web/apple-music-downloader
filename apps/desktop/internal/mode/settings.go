@@ -57,6 +57,17 @@ type Settings struct {
 	// quality popover in display order (kept as a comparable string so Settings
 	// stays comparable).
 	QualityMenu string `json:"player_quality_menu,omitempty"`
+	// NotchPlayer shows the macOS mini player around the display's camera housing.
+	NotchPlayer bool `json:"notch_player,omitempty"`
+	// NotchActivity shows the cover and audio level wings beside the notch while
+	// music plays, which can cover adjacent menu bar icons.
+	NotchActivity bool `json:"notch_activity"`
+	// NotchVirtual keeps a virtual notch visible at the top of displays without
+	// a physical camera housing; when off, resting the pointer at top center opens it.
+	NotchVirtual bool `json:"notch_virtual,omitempty"`
+	// NotchGreeted records that the one-time first-playback notch greeting has
+	// already been shown on macOS.
+	NotchGreeted bool `json:"notch_greeted,omitempty"`
 	// AutoCheckUpdates checks for newer desktop releases in the background.
 	AutoCheckUpdates bool `json:"auto_check_updates"`
 	// AutoDownloadUpdates downloads and installs updates found in the
@@ -309,6 +320,7 @@ func LyricSizePercent(raw string) int {
 func DefaultSettings() Settings {
 	return Settings{
 		KeepAwake: true, Notify: true, Theme: "system", AutoCheckUpdates: true,
+		NotchActivity: true,
 		AudioPreferences: playerstate.AudioPreferences{
 			SoundCheck: true,
 			Spatial:    playerstate.SpatialPreferences{Dynamics: true},

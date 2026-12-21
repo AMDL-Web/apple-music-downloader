@@ -75,6 +75,7 @@ type Playback struct {
 	OnExpand                   func()
 	HideOutputDevice           bool
 	HideCache                  bool
+	NotchAvailable             bool
 	RemoteSource               *ui.Signal[bool]
 	slowConnection             *ui.Signal[bool]
 }
@@ -109,7 +110,7 @@ func equalPlaybackStatus(a, b listening.Status) bool {
 		a.Failure == b.Failure && a.SwitchID == b.SwitchID && a.Switching == b.Switching &&
 		a.SwitchFailure == b.SwitchFailure && a.Local == b.Local && a.Codec == b.Codec &&
 		a.Signal == b.Signal && a.DeviceUnavailable == b.DeviceUnavailable && a.PrefetchID == b.PrefetchID &&
-		a.Spatial == b.Spatial && a.SeekTarget == b.SeekTarget && a.Activity == b.Activity &&
+		a.Spatial == b.Spatial && a.Spectrum == b.Spectrum && a.SeekTarget == b.SeekTarget && a.Activity == b.Activity &&
 		a.Details == b.Details && slices.Equal(a.Order, b.Order)
 }
 
@@ -123,6 +124,13 @@ func (p *Playback) Enabled() bool { return p.Available.Get() }
 // Playing includes the pending transport intent during a track change.
 func (p *Playback) Playing() bool            { return p.playing.Get() }
 func (p *Playback) Current() listening.Track { return p.current.Get() }
+
+// Expand opens the fullscreen Now Playing overlay.
+func (p *Playback) Expand() {
+	if p != nil && p.expanded != nil {
+		p.expanded.Set(true)
+	}
+}
 
 func (p *Playback) Begin(q []listening.Track, start listening.Start) {
 	p.cancelPage()

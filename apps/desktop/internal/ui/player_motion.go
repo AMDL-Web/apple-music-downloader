@@ -304,18 +304,22 @@ var modeMotion = ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.CubicBe
 // The glass circle reflects playback state, not hover. Keep it centered
 // on the fixed hit target while only the glyph moves.
 func modeKey(key string, on func() bool, press func(), glyph func(*ui.Animated)) ui.Element {
+	return modeKeySized(key, 36, 18, on, press, glyph)
+}
+
+func modeKeySized(key string, size, glyphSize float32, on func() bool, press func(), glyph func(*ui.Animated)) ui.Element {
 	c := ui.Current()
 	selected := ui.NewAnimated(pick[float32](ui.Untrack(on), 1, 0), modeMotion)
 	ui.Watch(on, func(active, _ bool) {
 		selected.Animate(pick[float32](active, 1, 0), controlMotion(c, key, modeMotion))
 	})
-	b := transportKey(key, 36, press).Checked(on)
+	b := transportKey(key, size, press).Checked(on)
 	b.Children(func() {
 		ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
 			s.Radius(radiusFull), deckGlass, ui.LiveOpacity(selected.Get))
 		// Keep hover and motion on the same SVG. Scaling a layer of moving
 		// children would resample it twice until their last frame.
-		ui.Box().Style(s.Width(18), s.Height(18),
+		ui.Box().Style(s.Width(glyphSize), s.Height(glyphSize),
 			s.TextColor(func() s.Color { return deckWhite.Alpha(lerp(.76, 1, selected.Get())) })).
 			Children(func() { glyph(selected) })
 	})
@@ -323,20 +327,28 @@ func modeKey(key string, on func() bool, press func(), glyph func(*ui.Animated))
 }
 
 func (p *Playback) shuffleKey() {
+	p.shuffleKeySized("shuffle", 36, 18)
+}
+
+func (p *Playback) shuffleKeySized(key string, size, glyphSize float32) {
 	on := func() bool { return p.status.Get().Shuffle }
-	modeKey("shuffle", on, func() { p.Send("shuffle", onValue(!p.status.Peek().Shuffle)) }, func(selected *ui.Animated) {
+	modeKeySized(key, size, glyphSize, on, func() { p.Send("shuffle", onValue(!p.status.Peek().Shuffle)) }, func(selected *ui.Animated) {
 		// Separate the two paths briefly, then interlock them again.
 		for i, ic := range []*ui.SVG{icShuffleDown, icShuffleUp} {
-			ui.Icon(ic).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(18), transportHover(),
+			ui.Icon(ic).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(glyphSize), transportHover(),
 				ui.LivePose(func() s.Transform {
 					t := selected.Get()
-					return s.Transform{X: float32(1-2*i) * 6 * t * (1 - t)}
+					return s.Transform{X: float32(1-2*i) * (glyphSize / 3) * t * (1 - t)}
 				}))
 		}
 	}).Label(locales.PlayerShuffle())
 }
 
 func (p *Playback) repeatKey() {
+	p.repeatKeySized("repeat", 36, 18)
+}
+
+func (p *Playback) repeatKeySized(key string, size, glyphSize float32) {
 	c := ui.Current()
 	repeat := func() int { return p.status.Get().Repeat }
 	one := func() bool { return repeat() == 1 }
@@ -346,16 +358,16 @@ func (p *Playback) repeatKey() {
 	ui.Watch(repeat, func(_, _ int) {
 		turns.Animate(turns.Target()+1, controlMotion(c, "Repeat", modeMotion))
 	})
-	modeKey("repeat", func() bool { return repeat() != 0 }, func() {
+	modeKeySized(key, size, glyphSize, func() bool { return repeat() != 0 }, func() {
 		p.Send("repeat", float64((p.status.Peek().Repeat+2)%3))
 	}, func(selected *ui.Animated) {
 		mark := ui.AnimateTo(func() float32 { return pick[float32](one(), 1, 0) }, ctxSlowed(c, modeMotion))
-		arrows := ui.Box().Style(s.Width(18), s.Height(18), transportHover())
+		arrows := ui.Box().Style(s.Width(glyphSize), s.Height(glyphSize), transportHover())
 		arrows.Draw(func(paint *ui.Painter, r ui.Rect) {
 			drawRepeat(paint, r, turns.Peek(), deckWhite.Alpha(lerp(.76, 1, selected.Peek())))
 		})
 		ui.Effect(func() { _ = turns.Get(); _ = selected.Get(); arrows.Repaint() })
-		ui.Icon(icRepeatOne).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(18), transportHover(),
+		ui.Icon(icRepeatOne).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(glyphSize), transportHover(),
 			ui.LiveOpacity(mark.Get), ui.LivePose(func() s.Transform { return s.Transform{Scale: lerp(.5, 1, mark.Get())} }))
 	}).Label(func() string { return pick(one(), locales.PlayerRepeatOne(), locales.PlayerRepeat()) })
 }

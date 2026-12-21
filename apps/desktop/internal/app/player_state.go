@@ -131,7 +131,9 @@ func (a *App) restorePlayerIfReady() {
 		vol := a.playerVolume()
 		snap.Volume = &vol
 	}
-	p.Restore(snap)
+	if p.Restore(snap) {
+		a.syncNotchPlayback()
+	}
 }
 
 func (a *App) syncPlayerSnapshot(force bool) {
