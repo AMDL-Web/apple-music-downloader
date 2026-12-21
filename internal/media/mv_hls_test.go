@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,7 @@ import (
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 	"github.com/SyngUp/amcore-hiro-go/fairplay"
 	"github.com/SyngUp/amcore-hiro-go/hls"
@@ -2270,4 +2272,231 @@ type countingWebPlaybackLive struct {
 func (c *countingWebPlaybackLive) WebPlaybackMusicVideo(ctx context.Context, adamID string) (ampapi.WebPlaybackVideo, error) {
 	c.calls.Add(1)
 	return c.fakeFairPlayDRMLiveProvider.WebPlaybackMusicVideo(ctx, adamID)
+}
+
+func TestMultiSegmentHLSSingleSegmentShortReadRetryNoDuplicateOrProgressRegression(t *testing.T) {
+	t.Parallel()
+
+	plainPayload := bytes.Repeat([]byte("SINGLE-SEG-RETRY"), (hlsProgressStepBytes/16)+4096) // >256 KiB so progress fires mid-attempt
+	initBytes, segBytes := testBuildSyntheticFMP4("soun", "mp4a", 48000, 0, 0, plainPayload)
+	var segAttempts atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/init.mp4":
+			w.Header().Set("Content-Length", strconv.Itoa(len(initBytes)))
+			_, _ = w.Write(initBytes)
+		case "/seg1.m4s":
+			attempt := segAttempts.Add(1)
+			if attempt == 1 {
+				// Advertise full Content-Length, write >256 KiB (triggering mid-attempt
+				// progress callback), then abruptly close the TCP connection so
+				// mvstream.Stream sees a real short read (io.ErrUnexpectedEOF).
+				partialLen := hlsProgressStepBytes + 8192
+				hj, ok := w.(http.Hijacker)
+				if !ok {
+					http.Error(w, "no hijacker", http.StatusInternalServerError)
+					return
+				}
+				conn, bw, err := hj.Hijack()
+				if err != nil {
+					return
+				}
+				fmt.Fprintf(bw, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", len(segBytes))
+				_, _ = bw.Write(segBytes[:partialLen])
+				_ = bw.Flush()
+				_ = conn.Close()
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(segBytes)))
+			_, _ = w.Write(segBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Download.MaxAttempts = 3
+	d := newTestDownloader(&Downloader{
+		cfg:  cfg,
+		http: srv.Client(),
+	})
+
+	pl := hls.EncryptedMediaPlaylist{
+		InitURI: srv.URL + "/init.mp4",
+		Segments: []hls.Segment{
+			{URI: srv.URL + "/seg1.m4s"},
+		},
+	}
+
+	var (
+		progMu        sync.Mutex
+		doneSnapshots []int64
+		fracSnapshots []float64
+	)
+	dstPath := filepath.Join(t.TempDir(), "single-seg.mp4")
+	err := d.downloadAndDecryptMultiSegmentHLS(
+		t.Context(),
+		srv.URL+"/stream.m3u8",
+		pl,
+		nil, nil,
+		dstPath,
+		func(doneBytes, _ int64, segFrac float64) {
+			progMu.Lock()
+			doneSnapshots = append(doneSnapshots, doneBytes)
+			fracSnapshots = append(fracSnapshots, segFrac)
+			progMu.Unlock()
+		},
+	)
+	if err != nil {
+		t.Fatalf("downloadAndDecryptMultiSegmentHLS: %v", err)
+	}
+	if got := segAttempts.Load(); got != 2 {
+		t.Fatalf("segment attempts = %d, want 2", got)
+	}
+
+	gotOut, err := os.ReadFile(dstPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", dstPath, err)
+	}
+	wantOut := append(append([]byte(nil), initBytes...), segBytes...)
+	if !bytes.Equal(gotOut, wantOut) {
+		t.Fatalf("output mismatch after short-read retry: got %d bytes, want %d bytes", len(gotOut), len(wantOut))
+	}
+
+	if len(doneSnapshots) < 2 {
+		t.Fatalf("expected >=2 progress callbacks, got %v", doneSnapshots)
+	}
+	for i := 1; i < len(doneSnapshots); i++ {
+		if doneSnapshots[i] < doneSnapshots[i-1] {
+			t.Fatalf("progress bytes regressed at step %d: %d -> %d (all=%v)", i, doneSnapshots[i-1], doneSnapshots[i], doneSnapshots)
+		}
+		if fracSnapshots[i] < fracSnapshots[i-1] {
+			t.Fatalf("progress frac regressed at step %d: %.4f -> %.4f", i, fracSnapshots[i-1], fracSnapshots[i])
+		}
+	}
+	if last := doneSnapshots[len(doneSnapshots)-1]; last != int64(len(wantOut)) {
+		t.Fatalf("final doneBytes = %d, want %d", last, len(wantOut))
+	}
+}
+
+type countingMediaCDNSelector struct {
+	opened atomic.Int64
+	closed atomic.Int64
+}
+
+func (s *countingMediaCDNSelector) CurrentMediaCDNRoute() string { return "" }
+func (s *countingMediaCDNSelector) BeginMediaCDNPlaylist() (string, func(error)) {
+	return "", func(error) {}
+}
+func (s *countingMediaCDNSelector) BeginMediaCDNTransfer() (string, func(cdnhttp.DownloadResult, error)) {
+	s.opened.Add(1)
+	return "", func(cdnhttp.DownloadResult, error) {
+		s.closed.Add(1)
+	}
+}
+
+func TestSingleFileHLSResumeMkdirAllFailureNoCDNTransferLeak(t *testing.T) {
+	t.Parallel()
+
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sel := &countingMediaCDNSelector{}
+	d := newTestDownloader(&Downloader{
+		cfg: config.Default(),
+	})
+	d.SetMediaCDNSelector(sel)
+
+	err := d.downloadAndDecryptSingleFileHLSWithResume(
+		t.Context(),
+		hlsSingleFileSpec{
+			url:     "https://aod.itunes.apple.com/itunes-assets/test/video.mp4",
+			initLen: 64,
+		},
+		nil, nil,
+		filepath.Join(t.TempDir(), "out.mp4"),
+		hlsResumeSpec{dir: blocker, owner: "job-1", key: "video-key"},
+		nil,
+	)
+	if err == nil || !strings.Contains(err.Error(), "create hls resume dir") {
+		t.Fatalf("downloadAndDecryptSingleFileHLSWithResume err = %v, want create hls resume dir error", err)
+	}
+	if sel.opened.Load() != sel.closed.Load() {
+		t.Fatalf("CDN active transfer count leaked: opened=%d closed=%d", sel.opened.Load(), sel.closed.Load())
+	}
+}
+
+func TestVerifyMP4VideoContainerRejectsAudioLessWhenExpected(t *testing.T) {
+	t.Parallel()
+
+	// Build a minimal valid video-only MP4 (ftyp + moov[vide avc1 trak] + mdat)
+	// with valid sample tables pointing inside mdat and zero audio tracks.
+	videoPayload := bytes.Repeat([]byte{0x00, 0x00, 0x00, 0x04, 0x65, 0x88, 0x84, 0x21}, 8)
+
+	avc1Entry := make([]byte, 86)
+	binary.BigEndian.PutUint32(avc1Entry[0:4], uint32(len(avc1Entry)))
+	copy(avc1Entry[4:8], "avc1")
+	binary.BigEndian.PutUint16(avc1Entry[14:16], 1)    // data_reference_index
+	binary.BigEndian.PutUint16(avc1Entry[32:34], 1920) // width
+	binary.BigEndian.PutUint16(avc1Entry[34:36], 1080) // height
+
+	stsdBody := make([]byte, 8+len(avc1Entry))
+	binary.BigEndian.PutUint32(stsdBody[4:8], 1)
+	copy(stsdBody[8:], avc1Entry)
+	stsd := mp4Box("stsd", stsdBody)
+
+	stts := mp4Box("stts", make([]byte, 8))
+	stscBody := make([]byte, 20)
+	binary.BigEndian.PutUint32(stscBody[4:8], 1)   // entry_count
+	binary.BigEndian.PutUint32(stscBody[8:12], 1)  // first_chunk
+	binary.BigEndian.PutUint32(stscBody[12:16], 1) // samples_per_chunk
+	binary.BigEndian.PutUint32(stscBody[16:20], 1) // sample_description_index
+	stsc := mp4Box("stsc", stscBody)
+
+	stszBody := make([]byte, 16)
+	binary.BigEndian.PutUint32(stszBody[8:12], 1)                          // sample_count
+	binary.BigEndian.PutUint32(stszBody[12:16], uint32(len(videoPayload))) // sample_size[0]
+	stsz := mp4Box("stsz", stszBody)
+
+	buildVideoOnlyMP4 := func(chunkOffset uint32) []byte {
+		ftyp := mp4Box("ftyp", []byte("mp42\x00\x00\x00\x00mp42isom"))
+		stcoBody := make([]byte, 12)
+		binary.BigEndian.PutUint32(stcoBody[4:8], 1)
+		binary.BigEndian.PutUint32(stcoBody[8:12], chunkOffset)
+		stco := mp4Box("stco", stcoBody)
+
+		stbl := mp4Box("stbl", bytes.Join([][]byte{stsd, stts, stsc, stsz, stco}, nil))
+		minf := mp4Box("minf", stbl)
+		hdlrBody := make([]byte, 25)
+		copy(hdlrBody[8:12], "vide")
+		hdlr := mp4Box("hdlr", hdlrBody)
+		mdia := mp4Box("mdia", append(hdlr, minf...))
+		trak := mp4Box("trak", mdia)
+		moov := mp4Box("moov", trak)
+		mdat := mp4Box("mdat", videoPayload)
+		return bytes.Join([][]byte{ftyp, moov, mdat}, nil)
+	}
+
+	// First pass computes exact offset of mdat payload.
+	draft := buildVideoOnlyMP4(0)
+	mdatBodyOffset := uint32(len(draft) - len(videoPayload))
+	raw := buildVideoOnlyMP4(mdatBodyOffset)
+
+	path := filepath.Join(t.TempDir(), "video-only.mp4")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := verifyMP4VideoContainer(path, true); err == nil {
+		t.Fatal("verifyMP4VideoContainer(video-only, expectAudio=true) succeeded, want error")
+	} else if !strings.Contains(err.Error(), "no audio track") {
+		t.Fatalf("verifyMP4VideoContainer(video-only, expectAudio=true) err = %v, want no audio track error", err)
+	}
+	if _, err := verifyMP4VideoContainer(path, false); err != nil {
+		t.Fatalf("verifyMP4VideoContainer(video-only, expectAudio=false) = %v, want nil", err)
+	}
 }

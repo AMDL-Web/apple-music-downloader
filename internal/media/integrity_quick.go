@@ -118,8 +118,9 @@ func sampleInsideAnyBox(boxes []ammp4.BoxRange, loc ammp4.SampleLocation) bool {
 //   - Validates the video track's VisualSampleEntry via ammp4.ProbeVideoInfo.
 //   - Walks every video track's stbl (stsz/stsc/stco|co64) inside moov and
 //     confirms >0 video samples with every sample offset/length inside an mdat.
-//   - Optionally extracts the audio sample rate from the same open handle.
-func verifyMP4VideoContainer(path string, wantSampleRate bool) (int, error) {
+//   - When expectAudio is true, requires at least one valid audio track with a
+//     decodable AudioSampleEntry and returns its sample rate if available.
+func verifyMP4VideoContainer(path string, expectAudio bool) (int, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, err
@@ -139,6 +140,9 @@ func verifyMP4VideoContainer(path string, wantSampleRate bool) (int, error) {
 	}
 	if len(layout.Mdats) == 0 {
 		return 0, errors.New("mp4: missing mdat box")
+	}
+	if expectAudio && len(layout.Tracks) == 0 {
+		return 0, errors.New("mp4: no audio track")
 	}
 	for _, track := range layout.Tracks {
 		if len(track.Samples) == 0 {
@@ -166,8 +170,12 @@ func verifyMP4VideoContainer(path string, wantSampleRate bool) (int, error) {
 	}
 
 	var sampleRate int
-	if wantSampleRate {
-		if audioInfo, aerr := ammp4.ProbeAudioInfo(f, size); aerr == nil && audioInfo.SampleRate > 0 {
+	if expectAudio {
+		audioInfo, aerr := ammp4.ProbeAudioInfo(f, size)
+		if aerr != nil {
+			return 0, fmt.Errorf("mp4 audio header: %w", aerr)
+		}
+		if audioInfo.SampleRate > 0 {
 			sampleRate = audioInfo.SampleRate
 		}
 	}

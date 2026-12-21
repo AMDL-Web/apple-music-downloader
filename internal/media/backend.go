@@ -636,7 +636,7 @@ func (m realMedia) verify(ctx context.Context, staged stagedFile) error {
 
 func (m realMedia) verifyWithSampleRate(ctx context.Context, staged stagedFile, wantSampleRate bool) (int, error) {
 	if staged.isVideo {
-		return verifyMP4VideoContainer(staged.path, wantSampleRate)
+		return verifyMP4VideoContainer(staged.path, true)
 	}
 	if staged.inlineCheck != nil && staged.inlineCheck.verified {
 		if staged.inlineCheck.err != nil {
