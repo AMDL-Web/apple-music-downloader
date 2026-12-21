@@ -70,9 +70,12 @@ detector (`make race`) as parallel jobs, and the console's browser tests
 (`make console-e2e`) as a job of their own. `make help` lists the narrower targets, and
 `make dev` starts the API in simulate mode on `127.0.0.1:18080`, which needs no wrapper.
 
-The [CI workflow](.github/workflows/ci.yml) also checks release files, Docker and
+The [CI workflow](.github/workflows/ci.yml) (run directly on PRs and called by the
+unified [Main workflow](.github/workflows/main.yml) on every `main` push) also checks release files, Docker and
 upgrades on full runs. It selects Windows and browser tests by changed path
-on PRs. Every `main` push runs browser tests; every full push also tests Windows.
+on PRs. Every `main` push runs browser tests; every full push also tests Windows,
+and then automatically publishes the `main` Web Demo, deploys Pages when site files
+changed, or runs `release.yml` on `release: v...` commits.
 Unknown or capped file lists run everything.
 Register Windows-only tests in [the native test plan](.github/scripts/windows-tests.mjs);
 the same plan selects shared Go code for native testing.
@@ -157,7 +160,7 @@ follow [REVIEW.md](REVIEW.md); resolve every review thread before merging.
 Before a major upgrade, run the [media compatibility checklist](docs/media-compatibility.md)
 and record the tool versions, results and any untested cases.
 
-Maintainers cut releases from `main` by default via **auto-release** (`.github/workflows/auto-release.yml` -> `release.yml`), or manually via `workflow_dispatch` as a fallback:
+Maintainers cut releases from `main` by default via the unified **Main** pipeline (`.github/workflows/main.yml` -> `ci.yml` + `release.yml`), or manually via `workflow_dispatch` on `release.yml` as a fallback:
 
 - **Default trigger**: push a maintainer commit to `main` whose first line is `release: vX.Y.Z` (or `release: vX.Y.Z-rc.N`), or merge a Release PR with that exact title (Squash or Merge commit). Optional trailers (`Release-Draft`, `Release-Base`, `Release-Docker`, `Release-Full-Matrix`, `Release-Gates`) are accepted in the commit body or PR description. Stable auto-releases require a non-empty `.github/release-notes/<version>.md`; RC auto-releases forbid one. Keep prep-only commits prefixed with `docs(release): ...`.
 - **Stable releases (`vX.Y.Z`)**: reuse a completed full `main` push CI run

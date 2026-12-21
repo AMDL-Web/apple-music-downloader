@@ -111,9 +111,19 @@ test('direct release commits trigger stable and RC releases and ignore normal pu
     publish_docker: 'false',
     full_desktop_matrix: 'auto',
     draft: false,
+    force_full_ci: false,
     source: 'commit',
     prNumber: null,
   });
+
+  const defaultRc = resolveAutoRelease({
+    sha: SHA,
+    headCommitMessage: 'release: v2.6.7-rc.2',
+    actor: 'LYJW131',
+    fetchPullsForCommit: () => [],
+    readNotes: withNotes({}),
+  });
+  assert.equal(defaultRc.force_full_ci, true);
 });
 
 test('squash-merged and merge-commit Release PRs merge trailers with commit precedence', () => {
@@ -231,17 +241,27 @@ test('auto-release trigger commits are excluded from generated changelogs', () =
   assert.equal(categories.maintenance.length, 0);
 });
 
-test('release.yml and auto-release.yml keep workflow_call contract in sync', () => {
+test('main.yml, ci.yml, and release.yml keep the unified main pipeline contracts in sync', () => {
+  const mainYml = readFileSync(new URL('../workflows/main.yml', import.meta.url), 'utf8');
+  const ciYml = readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8');
   const releaseYml = readFileSync(new URL('../workflows/release.yml', import.meta.url), 'utf8');
-  const autoYml = readFileSync(new URL('../workflows/auto-release.yml', import.meta.url), 'utf8');
+
+  assert.match(mainYml, /uses:\s*\.\/\.github\/workflows\/ci\.yml/);
+  assert.match(mainYml, /uses:\s*\.\/\.github\/workflows\/release\.yml/);
+  assert.match(mainYml, /secrets:\s*inherit/);
+  assert.match(mainYml, /group:\s*amdl-web-demo-r2/);
+  assert.match(mainYml, /name:\s*github-pages/);
+  assert.match(mainYml, /context:\s*"Web Demo \/ demo\.amdl\.dev"/);
+  assert.match(mainYml, /context:\s*"Pages \/ amdl\.dev"/);
+  for (const perm of ['contents: write', 'actions: write', 'packages: write', 'deployments: write', 'statuses: write']) {
+    assert.ok(mainYml.includes(perm), `main.yml missing caller permission: ${perm}`);
+  }
+
+  assert.doesNotMatch(ciYml, /^\s*push:\s*$/m, 'ci.yml should not duplicate push: main now orchestrated by main.yml');
+  assert.match(ciYml, /^\s*force_full:/m, 'ci.yml must expose workflow_call input force_full');
 
   assert.match(releaseYml, /^\s*workflow_call:/m);
   assert.match(releaseYml, /^\s*workflow_dispatch:/m);
   assert.doesNotMatch(releaseYml, /github\.event\.inputs\./, 'release.yml must use inputs.* for workflow_call compatibility');
-
-  assert.match(autoYml, /uses:\s*\.\/\.github\/workflows\/release\.yml/);
-  assert.match(autoYml, /secrets:\s*inherit/);
-  for (const perm of ['contents: write', 'actions: write', 'packages: write', 'deployments: write', 'statuses: write']) {
-    assert.ok(autoYml.includes(perm), `auto-release.yml missing caller permission: ${perm}`);
-  }
+  assert.match(releaseYml, /context:\s*"Release \/ GitHub Release"/, 'release.yml must record Release commit status');
 });

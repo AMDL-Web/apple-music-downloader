@@ -5,7 +5,7 @@ When that file is non-empty, `.github/scripts/render-release-notes.mjs` publishe
 
 ## Triggering a release (default: auto-release)
 
-When authorized to cut a release, default to `.github/workflows/auto-release.yml` instead of manually dispatching `release.yml`:
+When authorized to cut a release, default to `.github/workflows/main.yml` instead of manually dispatching `release.yml`:
 
 - **Direct commit or Release PR**: land a maintainer commit on `main` whose first line matches `release: vX.Y.Z` (or `release: vX.Y.Z-rc.N`), or merge a PR with that exact title (both Squash and Merge commits are supported).
 - **Prep vs release**: keep prep-only commits/PRs prefixed with `docs(release): ...` so they never trigger a release early.
@@ -43,7 +43,7 @@ printf '%s\n' "$expected"
 ```
 
 Check the categories and entries. Only when authorized to release, trigger
-`auto-release.yml` with a signed release commit on `main` (add optional
+`main.yml` with a signed release commit on `main` (add optional
 `Release-*` trailers only when overriding defaults):
 
 ```bash
