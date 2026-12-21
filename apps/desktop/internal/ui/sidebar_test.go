@@ -151,11 +151,11 @@ func TestBrowserSelfHostedBrandingAndFirstRunSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText(locales.WebAppWispHelp()) || !tt.HasText(locales.WebAppLauncher()) || !tt.HasText(locales.WebAppClear()) {
+	if !tt.HasText(locales.WebAppLauncher()) || !tt.HasText(locales.WebAppClear()) {
 		t.Fatalf("expected self-hosted Web App settings copy: %q", tt.Texts())
 	}
-	if tt.HasText(locales.DemoWispHelp()) || tt.HasText(locales.SidebarDemoMode()) {
-		t.Fatalf("unexpected demo copy in self-hosted settings: %q", tt.Texts())
+	if tt.HasText(locales.DemoWispHelp()) || tt.HasText(locales.WebAppWispHelp()) || tt.HasText(locales.SidebarDemoMode()) {
+		t.Fatalf("unexpected demo or wisp help copy in self-hosted settings: %q", tt.Texts())
 	}
 }
 

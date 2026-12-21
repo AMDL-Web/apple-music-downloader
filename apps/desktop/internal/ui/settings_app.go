@@ -105,15 +105,7 @@ func (a *App) demoSettings(d *BrowserDemo) {
 				settingsSelect("demo-database", locales.DemoDatabase(), 250, f.demoDatabase, dbChoices).OnChange(edited)
 			})
 		}
-		settingsRow(locales.DemoWisp(), func() string {
-			if f.demoSaveError.Get() {
-				return locales.DemoSaveError()
-			}
-			if d.SelfHosted {
-				return locales.WebAppWispHelp()
-			}
-			return locales.DemoWispHelp()
-		}, func() {
+		settingsRow(locales.DemoWisp(), nil, func() {
 			ui.Row().Style(style.Dynamic(func() style.Attr {
 				if a.isPhone() {
 					return style.Of(style.Width(style.Fill))
@@ -127,6 +119,11 @@ func (a *App) demoSettings(d *BrowserDemo) {
 				in := field("demo-wisp", f.demoWisp, placeholder, true)
 				in.Label(locales.DemoWisp())
 				in.OnChange(edited)
+			})
+		})
+		ui.Show(f.demoSaveError.Get, func() {
+			ui.Row().Key("demo-save-err").Style(style.Padding(8, 0), style.Align(style.Center), a.revealMotion()).Children(func() {
+				ui.Text(locales.DemoSaveError()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
 			})
 		})
 		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Dynamic(func() style.Attr {
