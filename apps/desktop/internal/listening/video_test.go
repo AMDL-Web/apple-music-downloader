@@ -39,9 +39,12 @@ func TestVideoChoicesRefreshDownloadedSource(t *testing.T) {
 		if !req.DiscoverOnly {
 			t.Fatal("menu requested full playback")
 		}
+		if req.Account != "acc-jp" {
+			t.Fatalf("VideoChoices account = %q, want %q", req.Account, "acc-jp")
+		}
 		return mvstream.Result{Protocol: "hls", Quality: "2160p", Available: []string{"2160p", "1080p", "720p"}}, nil
 	}
-	track := Track{ID: "42", Storefront: "jp", IsVideo: true}
+	track := Track{ID: "42", Account: " acc-jp ", Storefront: "jp", IsVideo: true}
 	current := ResolvedVideo{Protocol: "classic", Available: []string{"720p"}}
 	check := func(want ...string) {
 		t.Helper()

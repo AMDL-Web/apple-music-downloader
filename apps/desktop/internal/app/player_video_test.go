@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"image"
 	"log/slog"
 	"testing"
@@ -13,6 +14,8 @@ import (
 
 	"amdl/apps/desktop/internal/listening"
 	appui "amdl/apps/desktop/internal/ui"
+	"amdl/internal/mvstream"
+	"amdl/internal/server"
 )
 
 func TestSwitchVideoKeepsActiveSessionUntilReplacement(t *testing.T) {
@@ -295,6 +298,46 @@ func TestVideoQualityKeepsOneAudioClockUntilTransportChange(t *testing.T) {
 	a.handleMixedCommand("pause", 0)
 	if original.ctx.Err() == nil || a.player.video.audio != nil || a.player.video.player.Playing() || a.player.video.player.Volume() != .3 {
 		t.Fatal("pause did not consolidate playback onto the selected source")
+	}
+}
+
+func TestNativeMVPlaybackForwardsTrackAccount(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	p := appui.NewPlayback()
+	p.Available.Set(true)
+	a := &App{
+		log:      slog.New(slog.DiscardHandler),
+		view:     &appui.App{Player: p},
+		headless: newHeadlessLoop(1280, 800, 1),
+	}
+	reqCh := make(chan mvstream.Request, 1)
+	var lib listening.Library
+	detach := lib.Attach(server.LocalLibrary{
+		ResolveVideo: func(_ context.Context, req mvstream.Request) (mvstream.Result, error) {
+			reqCh <- req
+			return mvstream.Result{}, errors.New("stop after capture")
+		},
+	})
+	defer detach()
+	a.player.library = &lib
+
+	track := listening.Track{
+		ID:         "1800447875",
+		Account:    " jp-secondary ",
+		Storefront: "jp",
+		IsVideo:    true,
+	}
+	a.playMixedQueue([]listening.Track{track}, listening.Start{Index: 0})
+	defer a.stopVideoSessionOnly()
+
+	select {
+	case req := <-reqCh:
+		if req.Account != "jp-secondary" || req.Storefront != "jp" || req.VideoID != "1800447875" {
+			t.Fatalf("ResolveVideo request = %+v, want Account=%q Storefront=%q VideoID=%q", req, "jp-secondary", "jp", "1800447875")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("native MV playback did not invoke ResolveVideo")
 	}
 }
 

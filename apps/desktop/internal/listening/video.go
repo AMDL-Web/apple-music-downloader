@@ -99,6 +99,7 @@ func (l *Library) VideoChoices(parent context.Context, track Track, current Reso
 			return current.Available, nil
 		}
 		res, err := b.ResolveVideo(ctx, mvstream.Request{
+			Account:      strings.TrimSpace(track.Account),
 			Storefront:   track.Storefront,
 			VideoID:      track.ID,
 			Enhanced:     true,

@@ -202,6 +202,7 @@ func (a *App) startVideoSourceWithAudio(mq *mixedQueue, track listening.Track, d
 	}
 	go func() {
 		resolved, err := lib.ResolveVideo(ctx, mvstream.Request{
+			Account:    strings.TrimSpace(track.Account),
 			Storefront: track.Storefront,
 			VideoID:    track.ID,
 			Quality:    reqQuality,
