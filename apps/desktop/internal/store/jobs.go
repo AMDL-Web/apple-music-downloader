@@ -422,6 +422,7 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		keep[j.ID] = j
 		s.Jobs = append(s.Jobs, j)
 	}
+	s.sortJobs()
 	for id, cancel := range s.followers {
 		if keep[id] == nil && id != s.DetailID {
 			cancel()
@@ -429,15 +430,22 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 			delete(s.histories, id)
 		}
 	}
+	var promotedDetail *Job
 	if s.DetailID != "" && keep[s.DetailID] == nil {
 		if cur := s.byID[s.DetailID]; cur != nil && cur.RecordOnly {
-			keep[s.DetailID] = cur
+			if real := s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID}); real != nil {
+				promotedDetail = real
+			} else {
+				keep[s.DetailID] = cur
+			}
 		}
 	}
 	s.byID = keep
 	s.batch.snapshot(keep, s.Count(TabActive))
 	s.notifyBatch.snapshot(keep, s.Count(TabActive), s.notified)
-	if s.DetailID != "" && keep[s.DetailID] == nil {
+	if promotedDetail != nil {
+		s.promoteRecordDetail(promotedDetail)
+	} else if s.DetailID != "" && keep[s.DetailID] == nil {
 		s.DetailID = ""
 	}
 	for id := range s.Selection {
@@ -445,7 +453,6 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 			delete(s.Selection, id)
 		}
 	}
-	s.sortJobs()
 	s.dirty.AllJobs = true
 	s.markDirty(DirtyJobStatus)
 	s.bumpJobs()
@@ -581,12 +588,7 @@ func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 		structural = upsertAffectsStructure(old, dj)
 	}
 	j.saveTerminalCounts(dj)
-	if dj.ResourceKind == domain.ResourceMusicVideo && dj.ResourceID != "" {
-		if synID := videoRecordJobID(dj.ResourceID); s.DetailID == synID {
-			delete(s.byID, synID)
-			s.OpenDetail(dj.ID)
-		}
-	}
+	s.promoteRecordDetail(j)
 	if s.pruneStaleTerminalItems(j, dj) {
 		structural = true
 	}
@@ -606,6 +608,22 @@ func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 	}
 	s.Queue.runFeed(s, j, false)
 	return j
+}
+
+// promoteRecordDetail hands off an open synthetic RecordOnly music-video
+// detail view to a real job for the same resource, dropping the synthetic
+// placeholder from s.byID and opening/following the real job.
+func (s *Store) promoteRecordDetail(j *Job) bool {
+	if j == nil || j.RecordOnly || j.ResourceKind != domain.ResourceMusicVideo || j.ResourceID == "" {
+		return false
+	}
+	synID := videoRecordJobID(j.ResourceID)
+	if s.DetailID != synID {
+		return false
+	}
+	delete(s.byID, synID)
+	s.OpenDetail(j.ID)
+	return true
 }
 
 func (j *Job) saveTerminalCounts(dj domain.Job) {
@@ -907,6 +925,7 @@ func itemMetaChanged(prev, next domain.JobItem) bool {
 		return true
 	}
 	if prev.Codec != next.Codec ||
+		prev.QualityLabel != next.QualityLabel ||
 		prev.BitDepth != next.BitDepth ||
 		prev.SampleRate != next.SampleRate ||
 		prev.Bitrate != next.Bitrate ||
