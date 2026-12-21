@@ -401,7 +401,8 @@ func TestVideoQualityPopoverMoreSubviewAudioTracksAndEscape(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
-	a, _ := newTestApp(remoteSettings())
+	a, act := newTestApp(remoteSettings())
+	a.Act = applyingActions{fakeActions: act, app: a}
 	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
@@ -486,7 +487,8 @@ func TestVideoCaptionsButtonAndOverlay(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
-	a, _ := newTestApp(remoteSettings())
+	a, act := newTestApp(remoteSettings())
+	a.Act = applyingActions{fakeActions: act, app: a}
 	p := NewPlayback()
 	p.Available.Set(true)
 	a.Player = p
@@ -512,7 +514,7 @@ func TestVideoCaptionsButtonAndOverlay(t *testing.T) {
 		tt.Advance(20 * time.Millisecond)
 	}
 
-	// Single CC track: clicking toggles captions directly and renders matching cue.
+	// Single CC track: clicking opens the captions popover (for track + timing offset).
 	p.VideoSubtitles.Set([]playerrpc.VideoSubtitleOption{
 		{ID: "cc:CC1", Language: "en", Name: "English (CC)", Kind: subtitles.KindCC},
 	})
@@ -522,7 +524,11 @@ func TestVideoCaptionsButtonAndOverlay(t *testing.T) {
 	tt.Frame()
 
 	if err := tt.Click(locales.PlayerCaptions()); err != nil {
-		t.Fatalf("click captions toggle: %v", err)
+		t.Fatalf("click captions popover: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("English (CC)"); err != nil {
+		t.Fatalf("click English (CC): %v; texts=%v", err, tt.Texts())
 	}
 	tt.Frame()
 	if selectedSub != "cc:CC1" {
@@ -532,6 +538,43 @@ func TestVideoCaptionsButtonAndOverlay(t *testing.T) {
 		t.Fatalf("expected active subtitle cue overlay at 14s; texts=%v", tt.Texts())
 	}
 	baseSub := videoBounds(t, tt, "♪ THIS AIN'T FOR THE BEST ♪")
+
+	// Player-level subtitle timing offset: delaying by +1.5s shifts 13s..16s -> 14.5s..17.5s,
+	// so at pos=14s the cue hides, and resetting brings it back immediately.
+	if err := tt.Click(locales.PlayerCaptions()); err != nil {
+		t.Fatalf("re-open captions popover: %v", err)
+	}
+	tt.Frame()
+	for range 15 {
+		if err := tt.Click(locales.PlayerCaptionsLater()); err != nil {
+			t.Fatalf("click later: %v", err)
+		}
+	}
+	tt.Frame()
+	if a.Settings.SubtitleOffsetMS != 1500 {
+		t.Fatalf("SubtitleOffsetMS = %d, want 1500", a.Settings.SubtitleOffsetMS)
+	}
+	if !tt.HasText("+1.5s") {
+		t.Fatalf("expected +1.5s offset label; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("♪ THIS AIN'T FOR THE BEST ♪"); ok {
+		t.Fatal("subtitle cue remained visible at 14s after +1.5s delay")
+	}
+	if err := tt.Click(locales.PlayerCaptionsReset()); err != nil {
+		t.Fatalf("click reset offset: %v", err)
+	}
+	tt.Frame()
+	if a.Settings.SubtitleOffsetMS != 0 {
+		t.Fatalf("SubtitleOffsetMS after reset = %d, want 0", a.Settings.SubtitleOffsetMS)
+	}
+	if _, ok := tt.Find("♪ THIS AIN'T FOR THE BEST ♪"); !ok {
+		t.Fatal("subtitle cue did not reappear after resetting offset to 0")
+	}
+	// Dismiss captions popover before scaling check.
+	if err := tt.Click(locales.PlayerCaptions()); err != nil {
+		t.Fatalf("close captions popover: %v", err)
+	}
+	tt.Frame()
 
 	// Subtitle overlay scales live with Settings.LyricSize (e.g. 150%).
 	a.Settings.LyricSize = "150"

@@ -18,18 +18,18 @@ func TestBrowserPlayerPrefsRoundTrip(t *testing.T) {
 		DeviceID:         "sink-1",
 	}
 	for _, volume := range []float64{0.42, 0} {
-		raw := encodeBrowserPlayerPrefs(prefs, "translation", "125", "hires,atmos-binaural,high", volume)
-		gotPrefs, gotLyric, gotSize, gotMenu, gotVol, ok := decodeBrowserPlayerPrefs(raw)
+		raw := encodeBrowserPlayerPrefs(prefs, "translation", "125", 900, "hires,atmos-binaural,high", volume)
+		gotPrefs, gotLyric, gotSize, gotSubOff, gotMenu, gotVol, ok := decodeBrowserPlayerPrefs(raw)
 		if !ok {
 			t.Fatal("decode failed")
 		}
-		if gotPrefs != prefs || gotLyric != "translation" || gotSize != "125" || gotMenu != "hires,atmos-binaural,high" || gotVol != volume {
-			t.Fatalf("roundtrip mismatch: prefs=%+v lyric=%q size=%q menu=%q vol=%v", gotPrefs, gotLyric, gotSize, gotMenu, gotVol)
+		if gotPrefs != prefs || gotLyric != "translation" || gotSize != "125" || gotSubOff != 900 || gotMenu != "hires,atmos-binaural,high" || gotVol != volume {
+			t.Fatalf("roundtrip mismatch: prefs=%+v lyric=%q size=%q subOff=%d menu=%q vol=%v", gotPrefs, gotLyric, gotSize, gotSubOff, gotMenu, gotVol)
 		}
 	}
-	raw := encodeBrowserPlayerPrefs(prefs, "", "350", "", 1)
-	_, _, gotSize, _, _, ok := decodeBrowserPlayerPrefs(raw)
-	if !ok || gotSize != "" {
-		t.Fatalf("expected out-of-range lyric size to normalize to standard, got %q (ok=%v)", gotSize, ok)
+	raw := encodeBrowserPlayerPrefs(prefs, "", "350", 99999, "", 1)
+	_, _, gotSize, gotSubOff, _, _, ok := decodeBrowserPlayerPrefs(raw)
+	if !ok || gotSize != "" || gotSubOff != 5000 {
+		t.Fatalf("expected out-of-range lyric size & subtitle offset to normalize, got size=%q subOff=%d (ok=%v)", gotSize, gotSubOff, ok)
 	}
 }

@@ -28,7 +28,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	s.ListeningHistory = true
 	s.Stream.Level, s.Stream.Atmos, s.Stream.Policy = "lossless", "headphones", "strict"
 	s.DeviceID, s.CrossfadeSeconds = "external", 6
-	s.CacheMiB, s.LyricDetail, s.LyricSize = -1, "translation", "125"
+	s.CacheMiB, s.LyricDetail, s.LyricSize, s.SubtitleOffsetMS = -1, "translation", "125", 900
 	s.ReleaseDateFull = true
 	if err := SaveSettings(dir, s); err != nil {
 		t.Fatal(err)
@@ -61,6 +61,9 @@ func TestSettingsRoundTrip(t *testing.T) {
 	}
 	if LyricSizePercent("108") != 108 || LyricSizePercent("") != 100 || LyricSizePercent("bogus") != 100 {
 		t.Fatalf("LyricSizePercent mismatch")
+	}
+	if NormalizeSubtitleOffsetMS(-9999) != SubtitleOffsetMinMS || NormalizeSubtitleOffsetMS(9999) != SubtitleOffsetMaxMS || NormalizeSubtitleOffsetMS(-300) != -300 {
+		t.Fatalf("NormalizeSubtitleOffsetMS mismatch")
 	}
 }
 

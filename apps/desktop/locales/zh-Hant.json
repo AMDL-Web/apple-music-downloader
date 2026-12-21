@@ -1564,5 +1564,9 @@
   "fieldMVSubtitleSRT": "SRT",
   "fieldMVSubtitleVTT": "WebVTT",
   "playerCaptions": "字幕",
-  "playerCaptionsOff": "關閉"
+  "playerCaptionsOff": "關閉",
+  "playerCaptionsOffset": "字幕偏移",
+  "playerCaptionsEarlier": "提前 0.1 秒",
+  "playerCaptionsLater": "延後 0.1 秒",
+  "playerCaptionsReset": "重設偏移"
 }

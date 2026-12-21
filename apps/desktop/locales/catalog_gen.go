@@ -18804,3 +18804,51 @@ func PlayerCaptionsOff() string {
 func (msgs Messages) PlayerCaptionsOff() string {
 	return Catalog.Format(msgs.locale, "playerCaptionsOff", nil)
 }
+
+// PlayerCaptionsOffset says "Timing"
+// in the language the app shows.
+func PlayerCaptionsOffset() string {
+	return Catalog.Say("playerCaptionsOffset", nil)
+}
+
+// PlayerCaptionsOffset says "Timing"
+// in the language of msgs.
+func (msgs Messages) PlayerCaptionsOffset() string {
+	return Catalog.Format(msgs.locale, "playerCaptionsOffset", nil)
+}
+
+// PlayerCaptionsEarlier says "Earlier 0.1s"
+// in the language the app shows.
+func PlayerCaptionsEarlier() string {
+	return Catalog.Say("playerCaptionsEarlier", nil)
+}
+
+// PlayerCaptionsEarlier says "Earlier 0.1s"
+// in the language of msgs.
+func (msgs Messages) PlayerCaptionsEarlier() string {
+	return Catalog.Format(msgs.locale, "playerCaptionsEarlier", nil)
+}
+
+// PlayerCaptionsLater says "Later 0.1s"
+// in the language the app shows.
+func PlayerCaptionsLater() string {
+	return Catalog.Say("playerCaptionsLater", nil)
+}
+
+// PlayerCaptionsLater says "Later 0.1s"
+// in the language of msgs.
+func (msgs Messages) PlayerCaptionsLater() string {
+	return Catalog.Format(msgs.locale, "playerCaptionsLater", nil)
+}
+
+// PlayerCaptionsReset says "Reset timing"
+// in the language the app shows.
+func PlayerCaptionsReset() string {
+	return Catalog.Say("playerCaptionsReset", nil)
+}
+
+// PlayerCaptionsReset says "Reset timing"
+// in the language of msgs.
+func (msgs Messages) PlayerCaptionsReset() string {
+	return Catalog.Format(msgs.locale, "playerCaptionsReset", nil)
+}

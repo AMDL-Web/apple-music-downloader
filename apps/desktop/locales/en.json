@@ -4242,5 +4242,9 @@
   "fieldMVSubtitleSRT": "SRT",
   "fieldMVSubtitleVTT": "WebVTT",
   "playerCaptions": "Subtitles",
-  "playerCaptionsOff": "Off"
+  "playerCaptionsOff": "Off",
+  "playerCaptionsOffset": "Timing",
+  "playerCaptionsEarlier": "Earlier 0.1s",
+  "playerCaptionsLater": "Later 0.1s",
+  "playerCaptionsReset": "Reset timing"
 }

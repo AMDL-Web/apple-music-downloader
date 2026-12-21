@@ -60,7 +60,7 @@ func (a *App) ApplySettings(s mode.Settings) {
 	}
 	// Browser standalone also has a data directory, but restores player
 	// preferences from the same browser storage as remote mode.
-	if s.AudioPreferences != prev.AudioPreferences || s.LyricDetail != prev.LyricDetail || s.LyricSize != prev.LyricSize || s.QualityMenu != prev.QualityMenu {
+	if s.AudioPreferences != prev.AudioPreferences || s.LyricDetail != prev.LyricDetail || s.LyricSize != prev.LyricSize || s.SubtitleOffsetMS != prev.SubtitleOffsetMS || s.QualityMenu != prev.QualityMenu {
 		a.persistPlayerPrefs()
 	}
 	if a.updater != nil && (s.AutoCheckUpdates != prev.AutoCheckUpdates ||

@@ -53,6 +53,10 @@ type Settings struct {
 	// string in [LyricSizeMin, LyricSizeMax] (e.g. "85", "108", "130"), or ""
 	// for the standard 100% size.
 	LyricSize string `json:"player_lyric_size,omitempty"`
+	// SubtitleOffsetMS stores the player-level MV subtitle timing offset in
+	// milliseconds within [SubtitleOffsetMinMS, SubtitleOffsetMaxMS]. Positive
+	// values delay subtitles (show later); negative values advance them.
+	SubtitleOffsetMS int `json:"player_subtitle_offset_ms,omitempty"`
 	// QualityMenu stores comma-separated pinned stream slots for the player
 	// quality popover in display order (kept as a comparable string so Settings
 	// stays comparable).
@@ -254,7 +258,24 @@ const (
 	LyricSizeStandard   = ""
 	LyricSizeLarge      = "115"
 	LyricSizeExtraLarge = "130"
+
+	// Player-level MV subtitle timing offset bounds and step in milliseconds.
+	SubtitleOffsetMinMS  = -5000
+	SubtitleOffsetMaxMS  = 5000
+	SubtitleOffsetStepMS = 100
 )
+
+// NormalizeSubtitleOffsetMS clamps a player-level subtitle timing offset to
+// [SubtitleOffsetMinMS, SubtitleOffsetMaxMS].
+func NormalizeSubtitleOffsetMS(ms int) int {
+	if ms < SubtitleOffsetMinMS {
+		return SubtitleOffsetMinMS
+	}
+	if ms > SubtitleOffsetMaxMS {
+		return SubtitleOffsetMaxMS
+	}
+	return ms
+}
 
 // ParseLyricSize parses a user-entered or persisted lyric size percentage
 // (50-200, optional trailing "%" or full-width "％", or empty for default 100%).
@@ -333,6 +354,7 @@ func LoadSettings(dir string) (Settings, error) {
 		s.LyricDetail = ""
 	}
 	s.LyricSize = NormalizeLyricSize(s.LyricSize)
+	s.SubtitleOffsetMS = NormalizeSubtitleOffsetMS(s.SubtitleOffsetMS)
 	if strings.TrimSpace(s.QualityMenu) != "" {
 		s.QualityMenu = playerstate.EncodeQualityMenu(playerstate.NormalizeQualityMenu(s.QualityMenu))
 	}

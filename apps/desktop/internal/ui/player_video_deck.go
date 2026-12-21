@@ -11,6 +11,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/playerrpc"
 )
@@ -1099,16 +1100,7 @@ func (a *App) videoCaptionsTool(open, qualityOpen *ui.Signal[bool]) ui.Element {
 
 	btn := deckTool("captions", locales.PlayerCaptions(), icCaptions, active, func() {
 		qualityOpen.Set(false)
-		subs := p.VideoSubtitles.Peek()
-		if len(subs) == 0 || p.SelectVideoSubtitle == nil {
-			return
-		}
-		if len(subs) == 1 {
-			if p.VideoSubtitleID.Peek() != "" {
-				p.SelectVideoSubtitle("")
-			} else {
-				p.SelectVideoSubtitle(subs[0].ID)
-			}
+		if len(p.VideoSubtitles.Peek()) == 0 {
 			return
 		}
 		open.Set(!open.Peek())
@@ -1117,7 +1109,7 @@ func (a *App) videoCaptionsTool(open, qualityOpen *ui.Signal[bool]) ui.Element {
 	ui.PopoverBase(btn, open, func(panel ui.Element) {
 		panel.Style(a.fadeMotion(fadeEnter))
 		card := ui.Column().Key("player-video-captions-menu").Style(
-			s.MinWidth(196), s.Padding(5), s.Gap(2), s.Radius(15),
+			s.MinWidth(220), s.Padding(5), s.Gap(2), s.Radius(15),
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
 			a.fadeMotion(fadeExit),
@@ -1156,10 +1148,101 @@ func (a *App) videoCaptionsTool(open, qualityOpen *ui.Signal[bool]) ui.Element {
 					})
 				}
 			})
+
+			ui.Box().Style(s.Height(1), s.Margin(3, 6), s.Background(deckWhite.Alpha(.10)))
+
+			offsetMS := func() int {
+				if p.subtitleOffsetRev != nil {
+					_ = p.subtitleOffsetRev.Get()
+				}
+				return mode.NormalizeSubtitleOffsetMS(a.Settings.SubtitleOffsetMS)
+			}
+			nudge := func(delta int) {
+				a.changePlayback(func(next *mode.Settings) {
+					next.SubtitleOffsetMS = mode.NormalizeSubtitleOffsetMS(next.SubtitleOffsetMS + delta)
+				})
+			}
+			resetOffset := func() {
+				if mode.NormalizeSubtitleOffsetMS(a.Settings.SubtitleOffsetMS) == 0 {
+					return
+				}
+				a.changePlayback(func(next *mode.Settings) {
+					next.SubtitleOffsetMS = 0
+				})
+			}
+			atMin := func() bool { return offsetMS() <= mode.SubtitleOffsetMinMS }
+			atMax := func() bool { return offsetMS() >= mode.SubtitleOffsetMaxMS }
+			isZero := func() bool { return offsetMS() == 0 }
+
+			stepBtn := func(key, label, glyph string, disabled func() bool, onClick func()) {
+				ui.ButtonBase().Key(key).Label(label).Disabled(disabled).OnClick(onClick).Style(
+					s.Width(24), s.Height(24), s.Radius(7), s.NoShrink(true),
+					s.Align(s.Center), s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(deckWhite.Alpha(.12))),
+					s.Pressed(s.Scale(.94), s.Background(deckWhite.Alpha(.16))),
+					s.When(disabled, s.Opacity(.32), s.Cursor(s.CursorDefault)),
+					ui.Animate(deckTouch),
+				).Children(func() {
+					ui.Text(glyph).Style(
+						s.FontSize(14), s.FontWeight(550), s.LineHeight(1),
+						s.TextColor(deckWhite), s.SingleLine(true),
+					)
+				})
+			}
+
+			ui.Row().Key("video-sub-offset-row").Style(
+				s.Width(s.Fill), s.Height(34), s.Padding(0, 8, 0, 10),
+				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+			).Children(func() {
+				ui.Text(locales.PlayerCaptionsOffset()).Style(
+					s.FontSize(12.5), s.FontWeight(500), s.TextColor(deckWhite.Alpha(.78)),
+					s.SingleLine(true),
+				)
+				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+					stepBtn("video-sub-offset-minus", locales.PlayerCaptionsEarlier(), "−", atMin, func() {
+						nudge(-mode.SubtitleOffsetStepMS)
+					})
+					ui.ButtonBase().Key("video-sub-offset-reset").Label(locales.PlayerCaptionsReset()).
+						Disabled(isZero).OnClick(resetOffset).Style(
+						s.Width(52), s.Height(24), s.Radius(7), s.NoShrink(true),
+						s.Align(s.Center), s.Justify(s.Center),
+						s.When(func() bool { return !isZero() }, s.Cursor(s.CursorPointer), s.Hover(s.Background(deckWhite.Alpha(.1)))),
+						s.Pressed(s.Scale(.96)),
+						ui.Animate(deckTouch),
+					).Children(func() {
+						monoFn(func() string { return formatSubtitleOffset(offsetMS()) }, 12).Style(
+							s.FontWeight(550), s.SingleLine(true), s.TextAlign(s.Center),
+							s.TextColor(func() s.Color {
+								if isZero() {
+									return deckMuted
+								}
+								return deckWhite
+							}),
+						)
+					})
+					stepBtn("video-sub-offset-plus", locales.PlayerCaptionsLater(), "+", atMax, func() {
+						nudge(mode.SubtitleOffsetStepMS)
+					})
+				})
+			})
 		})
 	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 14, EdgeMargin: 12})
 
 	return btn
+}
+
+func formatSubtitleOffset(ms int) string {
+	ms = mode.NormalizeSubtitleOffsetMS(ms)
+	if ms == 0 {
+		return "0.0s"
+	}
+	sign := "+"
+	if ms < 0 {
+		sign = "-"
+		ms = -ms
+	}
+	return fmt.Sprintf("%s%d.%ds", sign, ms/1000, (ms%1000)/100)
 }
 
 func (a *App) videoSubtitleOverlay(stageRight func() s.Length) {
@@ -1172,13 +1255,17 @@ func (a *App) videoSubtitleOverlay(stageRight func() s.Length) {
 		if len(cues) == 0 {
 			return ""
 		}
+		if p.subtitleOffsetRev != nil {
+			_ = p.subtitleOffsetRev.Get()
+		}
 		pos := p.State.Get().Position
 		if vp := p.Video.Get(); vp != nil && vp.Ready() {
 			if live := vp.Position(); live > 0 {
 				pos = live
 			}
 		}
-		return activeSubtitleCueText(cues, pos)
+		offset := time.Duration(mode.NormalizeSubtitleOffsetMS(a.Settings.SubtitleOffsetMS)) * time.Millisecond
+		return activeSubtitleCueText(cues, pos-offset)
 	}
 	ui.Show(func() bool { return activeText() != "" }, func() {
 		fontSize := func() float32 { return max(12, min(34, 17*a.lyricSizeScale())) }

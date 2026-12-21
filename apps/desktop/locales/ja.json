@@ -1564,5 +1564,9 @@
   "fieldMVSubtitleSRT": "SRT",
   "fieldMVSubtitleVTT": "WebVTT",
   "playerCaptions": "字幕",
-  "playerCaptionsOff": "オフ"
+  "playerCaptionsOff": "オフ",
+  "playerCaptionsOffset": "タイミング",
+  "playerCaptionsEarlier": "0.1秒早める",
+  "playerCaptionsLater": "0.1秒遅らせる",
+  "playerCaptionsReset": "オフセットをリセット"
 }
