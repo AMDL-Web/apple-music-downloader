@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -118,5 +119,139 @@ func TestAnEmptyGroupKeepsTheTabsAndTheWayBack(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Nothing found for “one last kiss”") {
 		t.Errorf("no group has hits: %q", tt.Texts())
+	}
+}
+
+// Switching from a lit Queue screen to an empty Home screen fades the album
+// backdrop out smoothly over ui.Smooth. While that backdrop is still fading,
+// Home's SoftShadow must composite over the live backdrop instead of punching
+// an opaque solid-Ground white/dark halo around the search box.
+func TestHomeShadowDoesNotPunchHaloOverFadingQueueBackdrop(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.FlatBackdrop = false
+	a.PageMotion = true
+	a.Screen = ScreenQueue
+	a.Store.Loaded = true
+	a.Store.Jobs = []*store.Job{{
+		Job: domain.Job{
+			ID:             "job-1",
+			Type:           "album",
+			Title:          "Datte Boku wa",
+			ArtistName:     "Hoshimachi Suisei",
+			Status:         domain.JobCompleted,
+			ArtworkBgColor: "#223366",
+		},
+	}}
+	tt := ui.NewTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetScale(1)
+	tt.Frame()
+
+	// Switch to Home and advance briefly so Queue's radial glow is still
+	// visibly easing out behind the search box.
+	a.Go(ScreenHome)
+	tt.Advance(50 * time.Millisecond)
+	tt.Frame()
+
+	fieldRect, ok := tt.Find(fieldLabel)
+	if !ok {
+		t.Fatalf("search field not found on Home: %q", tt.Texts())
+	}
+	img := tt.Image()
+	cx := int(fieldRect.X + fieldRect.W/2)
+	// Sample inside the shadow halo above the search box (where boxShadow > 0.0001
+	// would overwrite the fading backdrop with solid Ground #f6f7fa) vs just
+	// outside the halo above it.
+	insideY := int(fieldRect.Y) - 24
+	outsideY := int(fieldRect.Y) - 70
+	if insideY < 10 || outsideY < 10 {
+		t.Fatalf("unexpected field Y=%.1f", fieldRect.Y)
+	}
+	meanLuma := func(y int) float64 {
+		var sum float64
+		for dx := -10; dx <= 10; dx++ {
+			c := img.RGBAAt(cx+dx, y)
+			sum += 0.299*float64(c.R) + 0.587*float64(c.G) + 0.114*float64(c.B)
+		}
+		return sum / 21.0
+	}
+	inside := meanLuma(insideY)
+	outside := meanLuma(outsideY)
+	// A drop shadow may gently darken the backdrop, never brighten it into a
+	// pale halo above the fading album glow.
+	if inside > outside+1.5 {
+		t.Fatalf("white halo punched through fading backdrop: insideShadow(y=%d)=%.2f > outside(y=%d)=%.2f",
+			insideY, inside, outsideY, outside)
+	}
+}
+
+// Browser/WASM sessions skip automatic search-field focus when landing on or
+// navigating back to Home so mobile browsers do not pop up the on-screen
+// keyboard unprompted. Explicit actions (clicking the field or Cmd/Ctrl+L)
+// still focus the field.
+func TestBrowserSessionDoesNotAutoFocusHomeSearchField(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		name  string
+		setup func(*App)
+	}{
+		{name: "browser-console", setup: func(a *App) { a.BrowserConsole = true }},
+		{name: "browser-demo", setup: func(a *App) { a.BrowserDemo = &BrowserDemo{Label: "Demo"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(remoteSettings())
+			tc.setup(a)
+			a.Screen = ScreenQueue
+			tt := ui.NewTester(a.View, 1280, 800)
+			t.Cleanup(tt.Close)
+			tt.Frame()
+
+			// Navigating to Home must not auto-focus the search field.
+			a.Go(ScreenHome)
+			tt.Frame()
+			tt.Frame()
+			if tt.Focused(fieldLabel) {
+				t.Fatalf("%s: Go(ScreenHome) unexpectedly auto-focused search field", tc.name)
+			}
+
+			// Returning from Album Detail to Home via Back must not auto-focus.
+			a.push(ScreenAlbum)
+			tt.Frame()
+			a.Back()
+			tt.Frame()
+			tt.Frame()
+			if tt.Focused(fieldLabel) {
+				t.Fatalf("%s: Back() to Home unexpectedly auto-focused search field", tc.name)
+			}
+
+			// Explicit Cmd+L shortcut still focuses the field.
+			tt.Key(ui.Cmd, ui.KeyL)
+			tt.Frame()
+			if !tt.Focused(fieldLabel) {
+				t.Fatalf("%s: Cmd+L did not focus search field", tc.name)
+			}
+
+			// Navigating back to Home via Go clears focus again; tapping the
+			// search box directly focuses it.
+			a.Go(ScreenQueue)
+			tt.Frame()
+			a.Go(ScreenHome)
+			tt.Frame()
+			tt.Frame()
+			if tt.Focused(fieldLabel) {
+				t.Fatalf("%s: returning to Home auto-focused search field", tc.name)
+			}
+			if err := tt.Click(fieldLabel); err != nil {
+				t.Fatalf("%s: click search field: %v", tc.name, err)
+			}
+			tt.Frame()
+			if !tt.Focused(fieldLabel) {
+				t.Fatalf("%s: clicking search field did not focus it", tc.name)
+			}
+		})
 	}
 }

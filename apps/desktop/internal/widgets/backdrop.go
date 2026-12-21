@@ -107,7 +107,9 @@ func (b Backdrop) Show() {
 
 // ShowBackdrop builds a reactive backdrop whose state follows read, easing
 // between palettes and blending across flights without snapping or jumping.
-func ShowBackdrop(read func() Backdrop) {
+// The returned Memo reports live whether the backdrop is currently painting
+// non-ground pixels (glow discs or a hero shadow), including during ease-out.
+func ShowBackdrop(read func() Backdrop) *ui.Memo[bool] {
 	b0 := ui.Untrack(read)
 	rawLight0, rawDeep0 := b0.discs()
 	initH := b0.Height
@@ -215,6 +217,22 @@ func ShowBackdrop(read func() Backdrop) {
 				layerWall.Repaint()
 			}
 		}
+	})
+	return ui.NewMemo(func() bool {
+		b := read()
+		if b.Shadow != nil && b.Shadow.Fn != nil {
+			return true
+		}
+		if b.Flat {
+			return false
+		}
+		light := lightAnim.Get()
+		deep := deepAnim.Get()
+		if b.From != nil {
+			from, fromDeep := b.From.discs()
+			light, deep = premix(from, light, b.Mix), premix(fromDeep, deep, b.Mix)
+		}
+		return light.A > 0 || deep.A > 0
 	})
 }
 

@@ -6,6 +6,7 @@
 package ui
 
 import (
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -259,6 +260,7 @@ type App struct {
 	scrolledAt    time.Time
 	appliedThemes map[*ui.Context]appliedTheme
 	darkMemos     map[*ui.Context]*ui.Memo[bool]
+	backdropLit   *ui.Memo[bool]
 
 	albumList       *ui.ScrollState
 	albumListKey    string
@@ -495,9 +497,17 @@ func (a *App) tokensFor(c *ui.Context) *Tokens {
 	return a.rawTokens(c)
 }
 
+// autoFocusHome reports whether navigating into Home should automatically
+// focus the search field. Browser/WASM sessions skip automatic focus so mobile
+// browsers do not immediately pop up the on-screen keyboard on entry; explicit
+// actions (tapping the field or pressing Cmd/Ctrl+L) still focus it.
+func (a *App) autoFocusHome() bool {
+	return runtime.GOOS != "js" && !a.BrowserConsole && a.BrowserDemo == nil
+}
+
 // Go switches the main window to a screen, forgetting where Back would
-// return. Home puts the keyboard in its field.
-func (a *App) Go(s Screen) { a.goScreen(s, true) }
+// return. Home puts the keyboard in its field on desktop.
+func (a *App) Go(s Screen) { a.goScreen(s, a.autoFocusHome()) }
 
 func (a *App) goScreen(s Screen, focusHome bool) {
 	if s == ScreenSettings && a.sig.ctx != nil && a.Screen != ScreenSettings && a.Screen != ScreenSetup && a.settingsNeedsWarm() {
@@ -591,14 +601,18 @@ func (a *App) Back() {
 		if a.Screen == ScreenAlbum {
 			a.revealAlbum()
 		}
-		a.requestFieldFocus()
+		if a.autoFocusHome() {
+			a.requestFieldFocus()
+		} else {
+			a.focusField = false
+		}
 	}
 	a.Screen = to
 	a.Sync()
 }
 
 // FocusField shows home and puts the keyboard in its field.
-func (a *App) FocusField() { a.Go(ScreenHome) }
+func (a *App) FocusField() { a.goScreen(ScreenHome, true) }
 
 // PanelClosed forgets the tray panel's size, so the next one fits again.
 func (a *App) PanelClosed() {
