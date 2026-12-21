@@ -42,7 +42,7 @@ type Playback struct {
 	current                           *ui.Signal[listening.Track]
 	playing, expanded, present        *ui.Signal[bool]
 	pane                              *ui.Signal[playerPane]
-	portraitPane                      *ui.Signal[playerPane]
+	paneChosen                        *ui.Signal[bool]
 	lastDeckPane                      playerPane
 	origin                            ui.Element
 	origins                           []ui.Element
@@ -117,7 +117,7 @@ func NewPlayback() *Playback {
 		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playerstate.Details](nil),
 		State:  ui.NewSignalFunc(listening.Status{}, nil),
 		status: ui.NewSignalFunc(listening.Status{}, equalPlaybackStatus), current: ui.NewSignal(listening.Track{}),
-		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), portraitPane: ui.NewSignal(closedPane), lastDeckPane: lyricsPane,
+		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), paneChosen: ui.NewSignal(false), lastDeckPane: lyricsPane,
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
 		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""), lyricSizeRev: ui.NewSignal(uint64(0)), subtitleOffsetRev: ui.NewSignal(uint64(0)),
@@ -566,6 +566,7 @@ func (p *Playback) Clear() {
 	p.order.Set(nil)
 	p.expanded.Set(false)
 	p.pane.Set(lyricsPane)
+	p.paneChosen.Set(false)
 	p.lastDeckPane = lyricsPane
 	p.SwitchingStream.Set("")
 	if p.streamsCancel != nil {

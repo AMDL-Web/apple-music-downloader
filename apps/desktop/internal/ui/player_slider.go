@@ -131,14 +131,11 @@ func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 			return locales.PlayerMute()
 		}
 		color, control := adaptiveInk.Muted, volumeSlider
-		muteSize := float32(28)
+		winSize := ui.Current().Size()
 		if full {
 			color, control = deckWhite, deckVolume
-			if ui.Current().Size().Peek().Width < 700 {
-				muteSize = 36
-			}
 		}
-		mute = transportKey("mute", muteSize, func() {
+		mute = transportKey("mute", 28, func() {
 			if v := p.State.Peek().Volume; v > 0 {
 				p.beforeMute = v
 				p.Send("volume", 0)
@@ -149,7 +146,9 @@ func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 				}
 				p.Send("volume", v)
 			}
-		}).Label(label).Style(s.TextColor(color)).Children(func() { p.volumeIcon(17) })
+		}).Label(label).Style(s.TextColor(color),
+			s.When(func() bool { return full && narrowPlayer(winSize.Get()) }, s.Width(36), s.Height(36), s.Radius(18)),
+		).Children(func() { p.volumeIcon(17) })
 		volume, _, _ = p.playerSlider(control)
 	})
 	return mute, volume
@@ -265,7 +264,8 @@ func (p *Playback) playerSliderWith(kind playerSliderKind, layout func(mount fun
 		if kind == notchTimeline {
 			return s.Px(20)
 		}
-		if winSize.Get().Width < 700 || !c.Preferences().Hover() {
+		// Only the narrow layout reserves 40 DIP for the inline controls.
+		if narrowPlayer(winSize.Get()) {
 			return s.Px(40)
 		}
 		return s.Px(20)

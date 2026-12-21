@@ -697,7 +697,7 @@ func (a *App) toast() {
 					s.Attach(s.AnchorBottom, s.AnchorBottom),
 					s.Bottom(func() s.Length {
 						inset := a.overlayBottomInset()
-						if tk.dock {
+						if tk.dock && !a.playerExpanded() {
 							return s.Px(dockBottom + dockHeight + 12 + inset)
 						}
 						if inset > 0 {
