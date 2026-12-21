@@ -45,12 +45,12 @@ type StreamResult struct {
 // a finished job has nothing left to deliver, returns Status 204 and no error.
 func (c *Client) Stream(ctx context.Context, path, cursor string, open func(), fn func(Event)) (StreamResult, error) {
 	if c.StreamYield != nil {
-		return c.streamWithYield(ctx, path, cursor, open, fn, sseBrowserYieldBudget, c.StreamYield)
+		return c.streamWithYield(ctx, path, cursor, open, fn, sseBrowserYieldBudget, c.StreamYield, time.Now)
 	}
-	return c.streamWithYield(ctx, path, cursor, open, fn, 0, nil)
+	return c.streamWithYield(ctx, path, cursor, open, fn, 0, nil, nil)
 }
 
-func (c *Client) streamWithYield(ctx context.Context, path, cursor string, open func(), fn func(Event), yieldBudget time.Duration, yield func(context.Context)) (StreamResult, error) {
+func (c *Client) streamWithYield(ctx context.Context, path, cursor string, open func(), fn func(Event), yieldBudget time.Duration, yield func(context.Context), now func() time.Time) (StreamResult, error) {
 	res := StreamResult{LastID: cursor}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -94,9 +94,12 @@ func (c *Client) streamWithYield(ctx context.Context, path, cursor string, open 
 	var ev Event
 	var data strings.Builder
 	hasData := false
+	if now == nil {
+		now = time.Now
+	}
 	var lastYield time.Time
 	if yield != nil && yieldBudget > 0 {
-		lastYield = time.Now()
+		lastYield = now()
 	}
 	for sc.Scan() {
 		timer.Reset(watchdog)
@@ -109,12 +112,12 @@ func (c *Client) streamWithYield(ctx context.Context, path, cursor string, open 
 				}
 				res.Events++
 				fn(ev)
-				if yield != nil && yieldBudget > 0 && time.Since(lastYield) >= yieldBudget {
+				if yield != nil && yieldBudget > 0 && now().Sub(lastYield) >= yieldBudget {
 					yield(ctx)
 					if ctx.Err() != nil {
 						return res, streamErr(ctx, nil)
 					}
-					lastYield = time.Now()
+					lastYield = now()
 				}
 			}
 			ev, hasData = Event{}, false
