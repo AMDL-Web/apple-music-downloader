@@ -2,6 +2,7 @@
 
 <p align="center">
   <a href="https://amdl.dev"><img src="https://img.shields.io/badge/website-amdl.dev-111827" alt="Website"></a>
+  <a href="https://demo.amdl.dev"><img src="https://img.shields.io/badge/live_demo-demo.amdl.dev-2563EB" alt="Try Live Demo"></a>
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases"><img src="https://img.shields.io/github/v/release/AMDL-Web/apple-music-downloader?label=release" alt="Latest release"></a>
   <a href="https://github.com/AMDL-Web/apple-music-downloader/actions/workflows/main.yml"><img src="https://github.com/AMDL-Web/apple-music-downloader/actions/workflows/main.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/AMDL-Web/apple-music-downloader/pkgs/container/apple-music-downloader"><img src="https://img.shields.io/badge/ghcr.io-amd64%20%2B%20arm64-blue" alt="GHCR"></a>
@@ -22,6 +23,9 @@ Downloads songs, albums, music videos, playlists, artists, stations, and `isrc:`
 </p>
 <p align="center">
   <sub><a href="#linux-install">Linux CLI install</a> · <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest">All releases &amp; SHA256</a> · <a href="#docker-compose">Docker / NAS</a> · <a href="#cloudflare-web">Cloudflare Web</a></sub>
+</p>
+<p align="center">
+  <strong>Want to try it first?</strong> Open the live WebAssembly web demo at <a href="https://demo.amdl.dev"><strong>demo.amdl.dev</strong></a> — runs right in your browser with zero install.
 </p>
 
 <p align="center">
@@ -225,7 +229,7 @@ Runtime settings and webhooks live in SQLite (`amdl.db`) with optional partial o
 
 ## Limits
 
-- **Music video quality.** Within `download.music_video_quality`, downloads try all compatible Enhanced HLS tiers (`.mp4`, up to 4K) from highest to lowest using enabled devices. Built-in Classic FairPlay (`.m4v`, up to 1080p) is a last resort, even if it offers a higher resolution. This applies to standalone videos and videos in albums and playlists.
+- **Music video quality.** Built-in FairPlay already supports Enhanced HLS (`.mp4`) up to **1080p** (including HEVC, HDR / Dolby Vision, and Dolby Atmos / AC-3 / AAC), with Classic FairPlay (`.m4v`, up to 1080p SDR/AAC) as fallback when Enhanced HLS is unavailable. Only **4K (2160p)** requires an enabled PlayReady SL3000 or Widevine L1 credential. Within `download.music_video_quality`, downloads try compatible Enhanced HLS tiers from highest to lowest before falling back to Classic. This applies to standalone videos and videos in albums and playlists.
 - **Single user, no auth.** Every API endpoint is intentionally unauthenticated. Place access control in a reverse proxy or gateway in front of it.
 - **Radio has no fixed tracklist.** Curated and personalized stations resolve to whatever rolling tracks Apple offers right now; live broadcasts such as Apple Music 1 record a time-bounded `.m4a` clip controlled by `download.radio_duration_seconds` (default 30 s, 1–3600 s).
 - **Undocumented Apple catalog.** `amp-api.music.apple.com` serves Enhanced HLS manifests and motion covers with a scraped web token and may change without notice.

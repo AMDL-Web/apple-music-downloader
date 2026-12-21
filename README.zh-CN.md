@@ -2,6 +2,7 @@
 
 <p align="center">
   <a href="https://amdl.dev"><img src="https://img.shields.io/badge/website-amdl.dev-111827" alt="官网"></a>
+  <a href="https://demo.amdl.dev"><img src="https://img.shields.io/badge/live_demo-demo.amdl.dev-2563EB" alt="在线体验 Demo"></a>
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases"><img src="https://img.shields.io/github/v/release/AMDL-Web/apple-music-downloader?label=release" alt="最新版本"></a>
   <a href="https://github.com/AMDL-Web/apple-music-downloader/actions/workflows/main.yml"><img src="https://github.com/AMDL-Web/apple-music-downloader/actions/workflows/main.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/AMDL-Web/apple-music-downloader/pkgs/container/apple-music-downloader"><img src="https://img.shields.io/badge/ghcr.io-amd64%20%2B%20arm64-blue" alt="GHCR 容器镜像"></a>
@@ -23,6 +24,9 @@
 </p>
 <p align="center">
   <sub><a href="#linux-install">Linux 终端安装</a> · <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest">所有版本与 SHA256</a> · <a href="#docker-compose">Docker / NAS</a> · <a href="#cloudflare-web">Cloudflare 个人网页自托管</a></sub>
+</p>
+<p align="center">
+  <strong>想先体验一下？</strong> 可以先在 <a href="https://demo.amdl.dev"><strong>demo.amdl.dev</strong></a> 在线试试——完整 WebAssembly 网页版，免安装直接在浏览器运行。
 </p>
 
 <p align="center">
@@ -226,7 +230,7 @@ downloads/
 
 ## 已知限制
 
-- **音乐视频画质。** 独立 MV 和专辑、歌单内嵌的 MV 均在 `download.music_video_quality` 上限内，优先用已启用的兼容设备从高到低尝试增强 HLS（`.mp4`，最高 4K）。只有 HLS 不可用时才用内置 Classic FairPlay（`.m4v`，最高 1080p），即使后者有更高画质。
+- **音乐视频画质。** 内置 FairPlay 开箱即支持最高 **1080p** 的增强 HLS 流（`.mp4`，含 HEVC、HDR / 杜比视界与杜比全景声 / 杜比数字 / AAC 音轨），仅 **4K（2160p）** 需要额外导入已启用的 PlayReady SL3000 或 Widevine L1 密钥。独立 MV 与专辑、歌单内嵌 MV 均在 `download.music_video_quality` 上限内，优先从高到低尝试兼容的增强 HLS 档位，仅在增强 HLS 不可用时才回退内置 Classic FairPlay（`.m4v`，最高 1080p SDR/AAC）。
 - **单用户、无鉴权。** 所有 API 端点均为有意设计的开放接口，请在反向代理或网关层自行配置访问控制。
 - **电台无固定曲目表。** 点播与个性化电台解析返回的是 Apple 当前提供的滚动曲目列表；Apple Music 1 等直播电台按 `download.radio_duration_seconds`（默认 30 秒，支持 1–3600 秒）限时录制为 `.m4a` 片段。
 - **曲库接口无公开文档。** `amp-api.music.apple.com` 使用抓取的网页令牌提供 Enhanced HLS 清单与动态封面，可能随时变动。

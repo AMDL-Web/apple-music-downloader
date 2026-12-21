@@ -7318,8 +7318,10 @@ components:
               type: string
               enum: [hevc, h264]
               description: >-
-                Preferred video codec when external DRM credentials unlock HLS music
-                videos. Without external credentials, built-in Classic uses H.264.
+                Preferred video codec for Enhanced HLS music videos (built-in
+                FairPlay supports HEVC/H.264 up to 1080p; 4K requires an enabled
+                PlayReady SL3000 or Widevine L1 key and uses HEVC). Classic
+                fallback uses H.264.
             music_video_dynamic_range:
               type: string
               enum: [hdr, dv, sdr]

@@ -3,8 +3,12 @@
 > Type: reference
 
 Audio tracks (ALAC, Dolby Atmos, AC-3, AAC, HE-AAC, AAC Classic) use the pipeline below.
-Standalone Apple Music music videos (`music-video` links) download via Classic FairPlay
-(`.m4v`, up to 1080p HD) using streaming multi-track decryption (`amcore-hiro-go/classic`).
+Apple Music music videos (standalone `music-video` links and album/playlist-embedded MVs)
+download via Enhanced HLS (`.mp4`) — built-in FairPlay supports up to 1080p HEVC,
+HDR10/Dolby Vision, and Dolby Atmos/AC-3/AAC out of the box, while 4K (2160p) requires
+an enabled PlayReady SL3000 or Widevine L1 credential — with Classic FairPlay (`.m4v`,
+up to 1080p SDR/AAC via `amcore-hiro-go/classic`) as fallback when Enhanced HLS is
+unavailable.
 
 ## Stages
 
