@@ -8,7 +8,7 @@ import { html, useEffect, useRef, useState } from '../ui/preact.js';
 import { probeStorage, putConfig } from '../api.js';
 import { invalidateStatus } from '../ui/system-status.js';
 import { lyricsFileSwitch, lyricsExtrasMode, lyricsExtrasList } from '../lib/lyrics-settings.js';
-import { FIELD_GROUP_LABELS, sectionFields, fieldDisabled, fieldByKey, localAccountMissing } from '../lib/settings.js';
+import { FIELD_GROUP_LABELS, sectionFields, fieldDisabled, fieldByKey, localAccountMissing, LOCAL_ACCOUNT_REQUIRED, LOCAL_ACCOUNT_ONLY } from '../lib/settings.js';
 import { crossFieldWarningAction } from '../lib/settings-draft.js';
 import { SETTINGS_GROUPS } from '../lib/settings-sections.js';
 import { bytes, absTime } from '../lib/format.js';
@@ -59,13 +59,13 @@ function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = fal
       let field = f;
       if (f.key === 'download.media_cdn_auto' && form.valueOf(f.key) && form.mediaCDNStatus) {
         field = { ...f, help: mediaCDNHelp(form.mediaCDNStatus) };
-      } else if (noLocalAccount && (f.key === 'library_sync.enabled' || f.key === 'download.radio_duration_seconds')) {
-        field = { ...f, help: 'Requires a local account.' };
+      } else if (noLocalAccount && f.key === 'download.radio_duration_seconds') {
+        field = { ...f, help: LOCAL_ACCOUNT_REQUIRED };
       } else if (noLocalAccount && f.key === 'download.quality_priority' && Array.isArray(f.options)) {
         field = {
           ...f,
           options: f.options.map((o) =>
-            o.value === 'aac-classic' ? { ...o, dim: true, note: 'Local account only', hint: 'Requires a local account.' } : o,
+            o.value === 'aac-classic' ? { ...o, dim: true, note: LOCAL_ACCOUNT_ONLY, hint: LOCAL_ACCOUNT_REQUIRED } : o,
           ),
         };
       }
@@ -295,6 +295,16 @@ function StorageAdvicePanel({ sys, offline, dirty, storageSavedSeq, onReloaded }
   </div>`;
 }
 
+function LocalAccountSectionNotice({ show, onSignIn }) {
+  if (!show) return null;
+  return html`<${Notice} role="neutral" icon="info">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%">
+      <span>${LOCAL_ACCOUNT_REQUIRED}</span>
+      <${Button} variant="secondary" size="sm" onClick=${onSignIn}>Sign in</${Button}>
+    </div>
+  </${Notice}>`;
+}
+
 /** One sub-group of a section, under its heading. */
 function Group({ group, children }) {
   const titleId = `${groupDomId(group.id)}-title`;
@@ -379,7 +389,8 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
     case 'rules':
       return html`<${RulesPanel} rulesData=${st.rules && st.rules.data} offline=${offline} />`;
     case 'music_video':
-      return html`<${MusicVideoPanel} fields=${fields} cfg=${cfg} form=${form} failed=${failed} offline=${offline} />`;
+      return html`<${LocalAccountSectionNotice} show=${missingLocal} onSignIn=${() => app.navigate('#/settings/account')} />
+        <${MusicVideoPanel} fields=${fields} cfg=${cfg} form=${form} failed=${failed} offline=${offline} noLocalAccount=${missingLocal} />`;
     case 'quality': {
       const flacTool = findTool(st.upgrades && st.upgrades.data, TOOL_FLAC);
       const showPrompt =
@@ -435,9 +446,10 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
         ${block('failure')}
         ${block('network')}`;
     case 'library_sync':
-      return html`${block('automatic')}
-        <${SyncAccountLines} sync=${st.librarySync && st.librarySync.data} /><${SyncResetAction} sync=${st.librarySync && st.librarySync.data} disabled=${offline} />
-        ${block('updates', 'setting-columns', {}, html`<p class="field-help">${missingLocal ? 'Requires a local account.' : 'Set either interval to 0 to stop that schedule.'}</p>`)}`;
+      return html`<${LocalAccountSectionNotice} show=${missingLocal} onSignIn=${() => app.navigate('#/settings/account')} />
+        ${block('automatic')}
+        <${SyncAccountLines} sync=${st.librarySync && st.librarySync.data} /><${SyncResetAction} sync=${st.librarySync && st.librarySync.data} disabled=${offline || missingLocal} />
+        ${block('updates', 'setting-columns', {}, html`<p class="field-help">Set either interval to 0 to stop that schedule.</p>`)}`;
     case 'hooks': {
       return html`<${FactRows} section="hooks" system=${sys} pending=${sysPending} showKeys=${form.showKeys} />
         <${HooksPanel} hooks=${st.hooks && st.hooks.data} outcomes=${st.stats && st.stats.data ? st.stats.data.hooks : []} now=${now} offline=${offline} />`;

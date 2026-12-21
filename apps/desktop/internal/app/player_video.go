@@ -112,6 +112,7 @@ func (a *App) stopVideoSessionOnly() {
 	if a.view != nil && a.view.Player != nil {
 		a.view.Player.Video.Set(nil)
 		a.view.Player.VideoQuality.Set("")
+		a.view.Player.VideoFallbackReason.Set("")
 		a.view.Player.VideoQualities.Set(nil)
 		a.view.Player.VideoStreamID.Set("")
 		a.view.Player.VideoStreams.Set(nil)
@@ -369,6 +370,7 @@ func (a *App) publishVideo(vs *videoSession, mq *mixedQueue) {
 	}
 	p.Video.Set(vs.player)
 	p.VideoQuality.Set(vs.resolved.Quality)
+	p.VideoFallbackReason.Set(vs.resolved.FallbackReason)
 	p.VideoStreamID.Set(vs.resolved.StreamID)
 	p.VideoAudioGroup.Set(vs.resolved.AudioGroup)
 	if len(vs.resolved.Available) > 0 {
@@ -753,6 +755,7 @@ func (a *App) cancelVideoSwitch() {
 			a.setVideoMix(a.player.video)
 		}
 		a.view.Player.VideoQuality.Set(a.player.video.resolved.Quality)
+		a.view.Player.VideoFallbackReason.Set(a.player.video.resolved.FallbackReason)
 		a.view.Player.VideoStreamID.Set(a.player.video.resolved.StreamID)
 		a.view.Player.VideoAudioGroup.Set(a.player.video.resolved.AudioGroup)
 		a.view.Player.NextVideo.Set(nil)

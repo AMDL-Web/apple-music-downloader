@@ -3,9 +3,11 @@ package webplayer
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 
+	"amdl/internal/config"
 	"amdl/internal/mvstream"
 	"amdl/internal/wrapper"
 	"amdl/internal/wrapper/wrappertest"
@@ -144,8 +147,8 @@ func TestResolveVideoValidationAndPreviewFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveVideo fallback: %v", err)
 	}
-	if res.Protocol != "preview" || res.Quality != "preview" {
-		t.Fatalf("fallback res = %+v", res)
+	if res.Protocol != "preview" || res.Quality != "preview" || res.FallbackReason != "unavailable" {
+		t.Fatalf("fallback res = %+v, want preview/unavailable", res)
 	}
 
 	// Explicit Classic quality does not silently downgrade to preview.
@@ -343,5 +346,92 @@ func TestResolveVideoForegroundPlaybackBindingRefreshAndTelemetry(t *testing.T) 
 	}
 	if strings.Contains(logs, "secret123") {
 		t.Fatalf("resolve failure telemetry leaked URL query secret:\n%s", logs)
+	}
+}
+
+func TestResolveVideoPreviewFallbackReasonWithoutLocalAccount(t *testing.T) {
+	t.Parallel()
+
+	// 1. Remote-only wrapper (no local built-in account) degrades MV playback
+	// to preview with FallbackReason="account".
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/status" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{
+					"ready":   true,
+					"regions": []string{"jp"},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer remoteSrv.Close()
+
+	pool, err := wrapper.Open(t.TempDir(), wrapper.OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper: config.WrapperConfig{
+			Enabled: true,
+			Address: remoteSrv.URL,
+		},
+	})
+	if err != nil {
+		t.Fatalf("wrapper.Open: %v", err)
+	}
+	defer pool.Close()
+
+	svc := New(Config{
+		Pool: pool,
+		EnhancedVideo: func(ctx context.Context, _ VideoResolveRequest) (VideoResolveResult, error) {
+			if live := mvstream.LiveProviderFromContext(ctx); live != nil {
+				if _, err := live.WebPlaybackMusicVideo(ctx, "1800447875"); err != nil {
+					return VideoResolveResult{}, err
+				}
+			}
+			return VideoResolveResult{}, wrapper.ErrUnavailable
+		},
+		MusicVideoPreview: func(_ context.Context, _, _ string) (string, error) {
+			return "https://video-ssl.itunes.apple.com/preview.m4v", nil
+		},
+	})
+	defer svc.Close()
+
+	res, err := svc.ResolveVideo(t.Context(), VideoResolveRequest{
+		VideoID:    "1800447875",
+		Storefront: "jp",
+		Enhanced:   true,
+	})
+	if err != nil {
+		t.Fatalf("remote-only ResolveVideo: %v", err)
+	}
+	if res.Protocol != "preview" || res.Quality != "preview" || res.FallbackReason != "account" {
+		t.Fatalf("remote-only fallback = %+v, want preview with fallback_reason=account", res)
+	}
+
+	// 2. Signed-out pool (no local account, no remote wrapper) also reports account.
+	emptyPool, err := wrapper.Open(t.TempDir(), wrapper.OpenOptions{KeyCacheDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("wrapper.Open empty: %v", err)
+	}
+	defer emptyPool.Close()
+
+	emptySvc := New(Config{
+		Pool: emptyPool,
+		MusicVideoPreview: func(_ context.Context, _, _ string) (string, error) {
+			return "https://video-ssl.itunes.apple.com/preview.m4v", nil
+		},
+	})
+	defer emptySvc.Close()
+
+	res, err = emptySvc.ResolveVideo(t.Context(), VideoResolveRequest{
+		VideoID:    "1800447875",
+		Storefront: "jp",
+	})
+	if err != nil {
+		t.Fatalf("signed-out ResolveVideo: %v", err)
+	}
+	if res.Protocol != "preview" || res.Quality != "preview" || res.FallbackReason != "account" {
+		t.Fatalf("signed-out fallback = %+v, want preview with fallback_reason=account", res)
 	}
 }

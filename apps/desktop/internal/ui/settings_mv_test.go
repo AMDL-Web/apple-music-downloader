@@ -3,10 +3,12 @@ package ui
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 	"amdl/internal/drm"
 )
 
@@ -245,4 +247,94 @@ func fieldDef(key string) *configField {
 		}
 	}
 	return nil
+}
+
+func TestMusicVideoSettingsLockedWithoutLocalAccount(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.PickDRMFile = func(func(string, []byte, string)) {}
+	a.Store.Config.Values["download"] = map[string]any{
+		"music_video_quality":         "2160p",
+		"music_video_codec":           "hevc",
+		"music_video_dynamic_range":   "hdr",
+		"music_video_audio":           "aac",
+		"music_video_embed_subtitles": true,
+		"music_video_subtitle_files":  []any{"vtt"},
+		"music_video_path_format":     "music-videos/{ArtistName}/{SongName}",
+	}
+	a.Store.DRM.Loaded = true
+	a.Store.DRM.Credentials = []drm.Credential{
+		{ID: "k1", Kind: drm.KindPlayReady, Enabled: true, Name: "Key One", SecurityLevel: "SL3000", Status: drm.StatusVerified, MaxQuality: drm.Quality2160p},
+	}
+	a.Store.DRM.Capabilities = drm.ComputeCapabilities(a.Store.DRM.Credentials)
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Accounts = []client.Account{}
+	a.Store.Server.Wrapper = &client.WrapperStatus{
+		Ready:    true,
+		LoggedIn: true,
+		Remote:   &client.RemoteWrapperStatus{Configured: true, Active: true, Ready: true, Regions: []string{"jp"}},
+	}
+	a.Sync()
+	a.GoSettings("music_video")
+
+	tt := stillTester(a.View, 1280, 1600)
+	defer tt.Close()
+	for range 6 {
+		tt.Frame()
+	}
+
+	mvKeys := []string{
+		"download.music_video_quality",
+		"download.music_video_codec",
+		"download.music_video_dynamic_range",
+		"download.music_video_audio",
+		"download.music_video_embed_subtitles",
+		"download.music_video_subtitle_files",
+		"download.music_video_path_format",
+	}
+	for _, key := range mvKeys {
+		if !a.fieldOff(fieldDef(key)) {
+			t.Fatalf("%s: expected disabled without local account", key)
+		}
+	}
+	if !tt.HasText(locales.SettingsRequiresLocalAccount()) {
+		t.Fatalf("missing MV local-account notice %q", locales.SettingsRequiresLocalAccount())
+	}
+	for _, label := range []string{
+		locales.DrmPoolImport(),
+		locales.DrmPoolVerifyAll(),
+		locales.DrmActionVerify("Key One"),
+		locales.DrmActionRemove("Key One"),
+	} {
+		btn, ok := tt.AccessByRole(ui.RoleButton, label)
+		if !ok || !btn.Disabled {
+			t.Fatalf("DRM button %q = %+v (ok=%v), want disabled", label, btn, ok)
+		}
+	}
+
+	// Signing in with a local Apple account unlocks all MV settings and DRM controls in place.
+	a.Store.Server.Accounts = []client.Account{{ID: "jp-main", Region: "jp"}}
+	a.sig.revServer.Set(a.sig.revServer.Peek() + 1)
+	a.Sync()
+	tt.Frame()
+
+	if tt.HasText(locales.SettingsRequiresLocalAccount()) {
+		t.Fatal("MV local-account notice remained visible after local login")
+	}
+	for _, key := range []string{
+		"download.music_video_quality",
+		"download.music_video_dynamic_range",
+		"download.music_video_audio",
+		"download.music_video_embed_subtitles",
+		"download.music_video_subtitle_files",
+		"download.music_video_path_format",
+	} {
+		if a.fieldOff(fieldDef(key)) {
+			t.Fatalf("%s: expected enabled after local login", key)
+		}
+	}
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.DrmPoolImport()); !ok || btn.Disabled {
+		t.Fatalf("DRM import button after local login = %+v (ok=%v), want enabled", btn, ok)
+	}
 }

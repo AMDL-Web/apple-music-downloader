@@ -213,10 +213,11 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 			if quality == "best" && !explicitHLS && !explicitClassic && !req.DiscoverOnly {
 				if previewURL, perr := s.resolveVideoPreview(tracedCtx, storefront, videoID); perr == nil && previewURL != "" {
 					res := VideoResolveResult{
-						Protocol:   "preview",
-						Quality:    "preview",
-						MediaURL:   previewURL,
-						PreviewURL: previewURL,
+						Protocol:       "preview",
+						Quality:        "preview",
+						FallbackReason: "account",
+						MediaURL:       previewURL,
+						PreviewURL:     previewURL,
 					}
 					logResolved(res)
 					return res, nil
@@ -357,7 +358,8 @@ func classicStreamOptions(assets []amclassic.ClassicAsset) []playerrpc.VideoStre
 }
 
 func (s *Service) resolveClassicVideo(ctx context.Context, owner *playbackOwner, storefront, videoID, quality, limit, wantFlavor string, discoverOnly bool) (VideoResolveResult, error) {
-	tryPreview := func() (VideoResolveResult, bool) {
+	remoteOnly := owner != nil && owner.binding != nil && owner.binding.IsRemote()
+	tryPreview := func(reason string) (VideoResolveResult, bool) {
 		if discoverOnly {
 			return VideoResolveResult{}, false
 		}
@@ -366,10 +368,11 @@ func (s *Service) resolveClassicVideo(ctx context.Context, owner *playbackOwner,
 			return VideoResolveResult{}, false
 		}
 		return VideoResolveResult{
-			Protocol:   "preview",
-			Quality:    "preview",
-			MediaURL:   previewURL,
-			PreviewURL: previewURL,
+			Protocol:       "preview",
+			Quality:        "preview",
+			FallbackReason: reason,
+			MediaURL:       previewURL,
+			PreviewURL:     previewURL,
 		}, true
 	}
 
@@ -384,7 +387,11 @@ func (s *Service) resolveClassicVideo(ctx context.Context, owner *playbackOwner,
 		if quality == "best" {
 			cat := Category(classified)
 			if cat == "account" || cat == "quality" || cat == "unavailable" {
-				if res, ok := tryPreview(); ok {
+				reason := "unavailable"
+				if cat == "account" || remoteOnly {
+					reason = "account"
+				}
+				if res, ok := tryPreview(reason); ok {
 					return res, nil
 				}
 			}
@@ -393,7 +400,11 @@ func (s *Service) resolveClassicVideo(ctx context.Context, owner *playbackOwner,
 	}
 	if disp == nil || len(disp.Assets) == 0 {
 		if quality == "best" {
-			if res, ok := tryPreview(); ok {
+			reason := "unavailable"
+			if remoteOnly || (owner == nil && s.cfg.ClassicDispatch == nil) {
+				reason = "account"
+			}
+			if res, ok := tryPreview(reason); ok {
 				return res, nil
 			}
 		}
@@ -412,7 +423,7 @@ func (s *Service) resolveClassicVideo(ctx context.Context, owner *playbackOwner,
 	}
 	if len(videos) == 0 {
 		if quality == "best" && wantFlavor == "" {
-			if res, ok := tryPreview(); ok {
+			if res, ok := tryPreview("unavailable"); ok {
 				return res, nil
 			}
 		}

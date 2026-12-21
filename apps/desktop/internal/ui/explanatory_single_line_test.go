@@ -409,6 +409,9 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLine(stt, "settings-library-intervals", locales.FieldGroupSyncHint(), 12, 1.45)
 			assertOneLineInBox("settings-requires-local-account", locales.SettingsRequiresLocalAccount(), 420, 11.5, 1.45)
 			assertOneLineInBox("settings-local-account-only", locales.FieldLocalAccountOnly(), 240, 11.5, 1.45)
+			assertOneLineInBox("player-video-preview-account", locales.PlayerVideoPreviewAccount(), 560, 12, 1.45)
+			assertOneLineInBox("player-video-preview-browser", locales.PlayerVideoPreviewBrowser(), 560, 12, 1.45)
+			assertOneLineInBox("player-video-preview-unavailable", locales.PlayerVideoPreviewUnavailable(), 560, 12, 1.45)
 
 			origTools := sa.Store.Upgrades.Tools
 			sa.Store.Upgrades.Tools = []client.UpgradeTool{{ID: client.UpgradeToolALACToFLAC, State: client.UpgradeStateIdle}}

@@ -792,3 +792,77 @@ func TestVideoTitleBarArtistLinkNavigatesToArtistWithoutStoppingPlayback(t *test
 		t.Fatalf("SongCredits called %d times for MV, want 0", got)
 	}
 }
+
+func TestVideoPreviewNoticeAndQualityMenuSignIn(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	p.Available.Set(true)
+	p.Send = func(string, float64) {}
+	a.Player = p
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Accounts = []client.Account{}
+	a.Store.Server.Wrapper = &client.WrapperStatus{
+		Ready:    true,
+		LoggedIn: true,
+		Remote:   &client.RemoteWrapperStatus{Configured: true, Active: true, Ready: true, Regions: []string{"jp"}},
+	}
+	a.Sync()
+
+	track := listening.Track{ID: "1800447875", Title: "Idol", Artist: "YOASOBI", Storefront: "jp", Duration: 30 * time.Second, IsVideo: true}
+	p.Begin([]listening.Track{track}, listening.Start{Index: 0})
+	p.VideoQuality.Set("preview")
+	p.VideoFallbackReason.Set("account")
+	p.Update(listening.Status{ID: track.ID, Playing: true, Position: 5 * time.Second, Duration: 30 * time.Second})
+	p.expanded.Set(true)
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	// Preview notice pill is immediately shown with account explanation and Sign in CTA.
+	if _, ok := tt.Find(locales.PlayerVideoPreviewAccount()); !ok {
+		t.Fatalf("missing preview account notice %q; texts=%v", locales.PlayerVideoPreviewAccount(), tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerVideoPreviewSignIn()); !ok {
+		t.Fatalf("missing preview sign-in CTA %q; texts=%v", locales.PlayerVideoPreviewSignIn(), tt.Texts())
+	}
+
+	// Opening the Preview quality badge yields the floating notice and renders
+	// non-empty explanation + Sign in action inside the popover.
+	if err := tt.Click(locales.PlayerVideoQuality()); err != nil {
+		t.Fatalf("open preview quality menu: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(locales.PlayerVideoPreviewAccount()) {
+		t.Fatalf("preview quality popover missing explanation %q; texts=%v", locales.PlayerVideoPreviewAccount(), tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerVideoPreviewSignIn()); !ok {
+		t.Fatalf("preview quality popover missing sign-in action; texts=%v", tt.Texts())
+	}
+
+	// Clicking Sign in inside the popover collapses the player and opens Account settings.
+	if err := tt.Click(locales.PlayerVideoPreviewSignIn()); err != nil {
+		t.Fatalf("click sign in from preview menu: %v", err)
+	}
+	tt.Frame()
+	if p.expanded.Peek() {
+		t.Fatal("clicking Sign in did not collapse video player")
+	}
+	if a.Screen != ScreenSettings || a.set.page != "account" {
+		t.Fatalf("navigation target = screen:%v settings:%q, want ScreenSettings/account", a.Screen, a.set.page)
+	}
+
+	// Browser MSE fallback shows browser copy without a Sign in CTA.
+	p.VideoFallbackReason.Set("browser")
+	p.expanded.Set(true)
+	tt.Frame()
+	if _, ok := tt.Find(locales.PlayerVideoPreviewBrowser()); !ok {
+		t.Fatalf("missing browser preview notice %q", locales.PlayerVideoPreviewBrowser())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerVideoPreviewSignIn()); ok {
+		t.Fatal("browser preview fallback should not render Sign in CTA")
+	}
+}

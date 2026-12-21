@@ -812,6 +812,13 @@ test('localAccountMissing and fieldDisabled gate local-account-only fields in re
     'apple_library.sync_interval_minutes',
     'apple_library.full_sync_hours',
     'download.radio_duration_seconds',
+    'download.music_video_quality',
+    'download.music_video_codec',
+    'download.music_video_dynamic_range',
+    'download.music_video_audio',
+    'download.music_video_embed_subtitles',
+    'download.music_video_subtitle_files',
+    'download.music_video_path_format',
   ]) {
     assert.equal(fieldDisabled(key, v, { noLocalAccount: true }), true, key);
     assert.equal(fieldDisabled(key, v, { noLocalAccount: false }), false, key);
