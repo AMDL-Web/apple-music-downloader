@@ -2430,3 +2430,68 @@ func TestCapsuleSliderShaderGeometryAndSmoothHoverGrowth(t *testing.T) {
 		})
 	}
 }
+
+func TestPlayAllPresentWhileAlbumLoadingKeepsActionButtonsAnchored(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, hits := searchApp(t)
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+
+	// Open an undownloaded album into SearchLoading (tracks not yet returned, as when clicking from Library).
+	a.OpenAlbum(hits[1])
+	page := &a.Store.Search.Album
+	page.Status = store.SearchLoading
+	page.Album = client.Album{}
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	playLoading, ok := tt.Find(locales.PlayerPlayAll())
+	if !ok {
+		t.Fatal("Play all should already be mounted while album tracks are loading")
+	}
+	linkLoading, ok := tt.Find(locales.ActionCopyLink())
+	if !ok {
+		t.Fatal("Copy link button missing while loading")
+	}
+	dlLoading, ok := tt.Find(locales.TileDownloadItem(hits[1].Name))
+	if !ok {
+		t.Fatal("Download button missing while loading")
+	}
+
+	// Now tracks finish loading: buttons must stay pixel-locked with 0 horizontal shift.
+	page.Status = store.SearchReady
+	page.Album = client.Album{
+		ID:         page.ID,
+		Title:      hits[1].Name,
+		TrackCount: 2,
+		Tracks: []client.AlbumTrack{
+			{ID: "201", DiscNumber: 1, TrackNumber: 1, Name: "First"},
+			{ID: "202", DiscNumber: 1, TrackNumber: 2, Name: "Second"},
+		},
+	}
+	a.Sync()
+	tt.Frame()
+
+	playReady, ok := tt.Find(locales.PlayerPlayAll())
+	if !ok {
+		t.Fatal("Play all missing after album loaded")
+	}
+	linkReady, ok := tt.Find(locales.ActionCopyLink())
+	if !ok {
+		t.Fatal("Copy link missing after album loaded")
+	}
+	dlReady, ok := tt.Find(locales.TileDownloadItem(hits[1].Name))
+	if !ok {
+		t.Fatal("Download missing after album loaded")
+	}
+	if math.Abs(float64(linkLoading.X-linkReady.X)) > 0.5 ||
+		math.Abs(float64(playLoading.X-playReady.X)) > 0.5 ||
+		math.Abs(float64(dlLoading.X-dlReady.X)) > 0.5 {
+		t.Fatalf("action buttons shifted when album finished loading: link %.1f->%.1f, play %.1f->%.1f, download %.1f->%.1f",
+			linkLoading.X, linkReady.X, playLoading.X, playReady.X, dlLoading.X, dlReady.X)
+	}
+}
