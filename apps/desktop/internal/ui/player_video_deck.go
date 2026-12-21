@@ -580,47 +580,26 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 					ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
 				}
 			})
-			// Liquid Glass buffering indicator until the first frame is ready.
+			// Calm frameless slow-buffering hint (matching deckSlowNotice in the
+			// audio player — no center spinner ring during normal loads).
 			ui.Show(func() bool {
-				vp := p.Video.Get()
-				st := p.status.Get()
-				return !p.VideoFloating.Get() && st.Failure == "" && (vp == nil || !vp.Ready() || st.Loading)
+				return !p.VideoFloating.Get() && p.status.Get().Failure == ""
 			}, func() {
 				slowReveal := a.deckReveal(p.slow, 220*time.Millisecond, revealEase)
 				slowGone := func() bool { return !p.slow() && slowReveal() == 0 }
-				ui.Column().Style(
-					s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-					s.Align(s.Center), s.Justify(s.Center),
-				).PassThrough(true).Children(func() {
-					spin := ui.Box().Style(
-						s.Width(56), s.Height(56), s.Radius(28),
-						s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
-						s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
-						s.Align(s.Center), s.Justify(s.Center),
-						a.fadePresence(),
+				ui.Row().Key("player-video-slow-notice").
+					Hidden(slowGone).IgnoreInput(true).AccessHidden(slowGone).
+					Style(
+						s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+						s.Align(s.Center), s.Justify(s.Center), s.Gap(7),
+						ui.LiveOpacity(slowReveal),
+						ui.LivePose(func() s.Transform { return s.Transform{Y: (1 - slowReveal()) * 4} }),
+					).Children(func() {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(s.Hex("#f3b75e")))
+					ui.Text(locales.PlayerSlowBuffering).Style(
+						s.FontSize(12.5), s.FontWeight(500), s.LineHeight(1.4),
+						s.SingleLine(true), s.Ellipsis("…"), s.TextColor(s.Hex("#ffe3b3")),
 					)
-					a.deckPopoverSurface(spin)
-					spin.Children(func() {
-						ui.Spinner().Style(s.FontSize(24), s.TextColor(deckWhite))
-					})
-					// Zero-height anchor below the spinner so the slow-connection
-					// notice fades in without shifting the centered spinner.
-					ui.Box().Style(s.Width(280), s.Height(0)).PassThrough(true).Children(func() {
-						ui.Row().Key("player-video-slow-notice").
-							Hidden(slowGone).IgnoreInput(true).AccessHidden(slowGone).
-							Style(
-								s.Position(s.Absolute), s.Top(14), s.Left(0), s.Right(0), s.Height(20),
-								s.Align(s.Center), s.Justify(s.Center), s.Gap(7),
-								ui.LiveOpacity(slowReveal),
-								ui.LivePose(func() s.Transform { return s.Transform{Y: (1 - slowReveal()) * 4} }),
-							).Children(func() {
-							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(s.Hex("#f3b75e")))
-							ui.Text(locales.PlayerSlowBuffering).Style(
-								s.FontSize(12.5), s.FontWeight(500), s.LineHeight(1.4),
-								s.SingleLine(true), s.TextColor(deckWhite.Alpha(.86)),
-							)
-						})
-					})
 				})
 			})
 		})

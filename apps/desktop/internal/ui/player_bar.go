@@ -101,10 +101,6 @@ func (a *App) playerSlot(gap ui.Element) {
 							ui.DynamicOn(p.mainVideo, func(vp *ui.VideoPlayer) {
 								if vp != nil {
 									ui.Video(vp).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
-								} else {
-									ui.Show(func() bool { return p.status.Get().Loading && p.status.Get().Failure == "" }, func() {
-										ui.Spinner().Style(s.FontSize(18), s.TextColor(adaptiveInk.Muted))
-									})
 								}
 							})
 						})
