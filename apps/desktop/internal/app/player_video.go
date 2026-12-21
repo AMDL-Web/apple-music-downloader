@@ -497,6 +497,7 @@ func (a *App) pushVideoStatus(vs *videoSession, mq *mixedQueue) {
 		}
 		st.Loading = !vp.Ready() || vp.Buffering()
 		st.Playing = vp.IsPlaying() && !vp.Ended()
+		st.Ended = vp.Ended()
 	} else if vs.failure == "" {
 		st.Loading = true
 		st.Position = vs.pendingSeek

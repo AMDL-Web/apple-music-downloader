@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"image"
+	"io"
 	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/queue"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
@@ -339,6 +341,161 @@ func TestNativeMVPlaybackForwardsTrackAccount(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("native MV playback did not invoke ResolveVideo")
 	}
+}
+
+type finiteVideoFrames struct {
+	idx, total int
+	frameDur   time.Duration
+}
+
+func (f *finiteVideoFrames) Duration() time.Duration {
+	return time.Duration(f.total) * f.frameDur
+}
+
+func (f *finiteVideoFrames) Next() (ui.VideoFrame, error) {
+	if f.idx >= f.total {
+		return ui.VideoFrame{}, io.EOF
+	}
+	f.idx++
+	return ui.VideoFrame{Image: image.NewGray(image.Rect(0, 0, 4, 4)), Duration: f.frameDur}, nil
+}
+
+func (f *finiteVideoFrames) Rewind() error {
+	f.idx = 0
+	return nil
+}
+
+func TestNativeMVNaturalEndPropagatesEndedAndResetsSnapshotPosition(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	for _, tc := range []struct {
+		name   string
+		tracks []listening.Track
+		index  int
+	}{
+		{
+			name: "single MV",
+			tracks: []listening.Track{
+				{ID: "901", Title: "Solo MV", Storefront: "jp", Duration: 3 * time.Second, IsVideo: true},
+			},
+			index: 0,
+		},
+		{
+			name: "last MV in mixed queue",
+			tracks: []listening.Track{
+				{ID: "101", Title: "Song 1", Storefront: "jp", Duration: 3 * time.Minute},
+				{ID: "902", Title: "Final MV", Storefront: "jp", Duration: 3 * time.Second, IsVideo: true},
+			},
+			index: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			a := newStatefulTestApp(dataDir)
+			a.bindPlayer(&listening.Library{}, nil, false)
+			p := a.view.Player
+
+			vp, err := ui.NewVideoPlayer(&finiteVideoFrames{total: 3, frameDur: time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer vp.Close()
+
+			order := make([]int, len(tc.tracks))
+			for i := range order {
+				order[i] = i
+			}
+			mq := &mixedQueue{
+				tracks:       tc.tracks,
+				order:        queue.Order{Order: order, Repeat: queue.RepeatOff},
+				displayIndex: tc.index,
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			vs := &videoSession{
+				ctx:          ctx,
+				cancel:       cancel,
+				track:        tc.tracks[tc.index],
+				displayIndex: tc.index,
+				player:       vp,
+				wantPlaying:  true,
+				resolved:     listening.ResolvedVideo{Protocol: "hls", Quality: "1080p", Duration: 3 * time.Second},
+			}
+			a.player.mixed = mq
+			a.player.video = vs
+			p.Begin(tc.tracks, listening.Start{Index: tc.index, Order: order, Volume: 0.65})
+
+			// Mid-playback status records a non-zero position and Ended=false.
+			vp.Seek(1 * time.Second)
+			a.pollVideoSession(vs, mq)
+			if mid := p.State.Peek(); mid.Ended || mid.Position < time.Second {
+				t.Fatalf("mid-playback state = %+v, want Ended=false Position>=1s", mid)
+			}
+
+			// Natural end sets Ended=true on published Status and resets persisted snapshot position to 0.
+			vp.Seek(5 * time.Second)
+			if !vp.Ended() {
+				t.Fatal("expected finite video player to report Ended() after seeking past EOF")
+			}
+			a.pollVideoSession(vs, mq)
+			ended := p.State.Peek()
+			if !ended.Ended || ended.Playing {
+				t.Fatalf("natural end status = %+v, want Ended=true Playing=false", ended)
+			}
+			if snap := p.Snapshot(0.65); snap.PositionMS != 0 {
+				t.Fatalf("in-memory snapshot PositionMS after natural end = %d, want 0", snap.PositionMS)
+			}
+
+			a.quit()
+			raw := loadPlayerStateRaw(dataDir)
+			persisted, ok := listening.UnmarshalSnapshot(raw)
+			if !ok || persisted.PositionMS != 0 {
+				t.Fatalf("persisted snapshot after natural end = ok:%v posMS:%d, want ok:true posMS:0", ok, persisted.PositionMS)
+			}
+		})
+	}
+
+	t.Run("repeat one rewinds without leaving Ended true", func(t *testing.T) {
+		dataDir := t.TempDir()
+		a := newStatefulTestApp(dataDir)
+		defer a.quit()
+		a.bindPlayer(&listening.Library{}, nil, false)
+		p := a.view.Player
+
+		vp, err := ui.NewVideoPlayer(&finiteVideoFrames{total: 3, frameDur: time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer vp.Close()
+
+		track := listening.Track{ID: "903", Title: "Loop MV", Storefront: "jp", Duration: 3 * time.Second, IsVideo: true}
+		mq := &mixedQueue{
+			tracks:       []listening.Track{track},
+			order:        queue.Order{Order: []int{0}, Repeat: queue.RepeatOne},
+			displayIndex: 0,
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		vs := &videoSession{
+			ctx:          ctx,
+			cancel:       cancel,
+			track:        track,
+			displayIndex: 0,
+			player:       vp,
+			wantPlaying:  true,
+			resolved:     listening.ResolvedVideo{Protocol: "hls", Quality: "1080p", Duration: 3 * time.Second},
+		}
+		a.player.mixed = mq
+		a.player.video = vs
+		p.Begin([]listening.Track{track}, listening.Start{Index: 0, Order: []int{0}, Repeat: queue.RepeatOne, Volume: 0.65})
+
+		vp.Seek(5 * time.Second)
+		a.pollVideoSession(vs, mq)
+		if st := p.State.Peek(); st.Ended || vs.endedHandled {
+			t.Fatalf("repeat-one natural end left Ended=%v endedHandled=%v", st.Ended, vs.endedHandled)
+		}
+	})
 }
 
 // This test publishes to the process-wide Now Playing module.
