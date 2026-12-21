@@ -163,14 +163,18 @@ type Client struct {
 	remoteProbeAt      time.Time
 	oldRemotes         []*amwrapper.Client
 	maxRemoteParallel  int
+	httpClient         *http.Client
 
 	// Test seams (nil in production, where calls go to c.mgr / time.Now).
-	localAccountsFn         func() []amcore.AccountInfo
-	nativeM3U8Fn            func(ctx context.Context, adamID string) (string, error)
-	nativeClassicDispatchFn func(ctx context.Context, adamID string) (*amcore.ClassicDispatch, error)
-	nativeKeyFn             func(ctx context.Context, adamID, keyURI string) (SampleDecrypter, error)
-	nativeLyricsFn          func(ctx context.Context, adamID string, opts amcore.LyricsOptions) (string, error)
-	nowFn                   func() time.Time
+	localAccountsFn              func() []amcore.AccountInfo
+	nativeM3U8Fn                 func(ctx context.Context, adamID string) (string, error)
+	nativeClassicDispatchFn      func(ctx context.Context, adamID string) (*amcore.ClassicDispatch, error)
+	nativeKeyFn                  func(ctx context.Context, adamID, keyURI string) (SampleDecrypter, error)
+	nativeLyricsFn               func(ctx context.Context, adamID string, opts amcore.LyricsOptions) (string, error)
+	nativeWebPlaybackMVFn        func(ctx context.Context, adamID string) (ampapi.WebPlaybackVideo, error)
+	nativeAcquireDRMLicenseFn    func(ctx context.Context, adamID, keySystem, keyURI string, challenge []byte) ([]byte, error)
+	nativeAcquireFairPlayMVKeyFn func(ctx context.Context, adamID, keyURI string, opts amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error)
+	nowFn                        func() time.Time
 }
 
 func (c *Client) now() time.Time {
@@ -370,10 +374,25 @@ func (c *Client) accountLabelByID(id string) string {
 	return id
 }
 
+// isSessionExpiredError recognizes Apple Store / media-user-token session
+// expiry across both sentinel errors and wrapped SDK error text.
+func isSessionExpiredError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrSessionExpired) || errors.Is(err, amcore.ErrSessionExpired) || ampapi.IsUserTokenRejected(err) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "session expired") ||
+		strings.Contains(low, "media-user-token rejected") ||
+		strings.Contains(low, "mzfinance.notauthenticated")
+}
+
 // Normalize errors that have already crossed the wrapper adapter.
 func nativeOutcome(err error) error {
 	switch {
-	case errors.Is(err, ErrSessionExpired):
+	case isSessionExpiredError(err):
 		return amcore.ErrSessionExpired
 	case errors.Is(err, ErrDeviceLimitReached):
 		return amcore.ErrDeviceLimitReached
@@ -512,7 +531,10 @@ func Open(stateDir string, opts OpenOptions) (*Client, error) {
 	if opts.MigrateFrom != "" {
 		migrateLegacyHiroAccounts(opts.MigrateFrom, stateDir)
 	}
-	c := &Client{maxRemoteParallel: opts.MaxRemoteParallel}
+	c := &Client{
+		maxRemoteParallel: opts.MaxRemoteParallel,
+		httpClient:        opts.HTTPClient,
+	}
 	mgr, err := amcore.Open(stateDir, amcore.ManagerOptions{
 		KeyCacheDir:     opts.KeyCacheDir,
 		HTTPClient:      opts.HTTPClient,
@@ -1902,8 +1924,8 @@ func mapError(err error) error {
 		return fmt.Errorf("%w: %v", ErrNoToken, err)
 	case errors.Is(err, amwrapper.ErrWrapperResponse):
 		return fmt.Errorf("%w: %v", ErrWrapperResponse, err)
-	case errors.Is(err, amcore.ErrSessionExpired):
-		return fmt.Errorf("%w: %v", ErrSessionExpired, err)
+	case isSessionExpiredError(err):
+		return fmt.Errorf("%w: %w", ErrSessionExpired, err)
 	case errors.Is(err, amcore.ErrReauthRequired):
 		return fmt.Errorf("%w: %v", ErrReauthRequired, err)
 	case errors.Is(err, amcore.ErrDeviceLimitReached):

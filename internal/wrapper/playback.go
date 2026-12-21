@@ -401,6 +401,85 @@ func (b *PlaybackBinding) Reporter(ctx context.Context, transport http.RoundTrip
 	return b.local.Reporter(ctx, transport, onError)
 }
 
+func (b *PlaybackBinding) observeLocalOutcome(ctx context.Context, err error) {
+	if b != nil && b.local != nil && b.client != nil {
+		b.client.observeError(ctx, b.scope.AccountID, err)
+	}
+}
+
+// HasReadyAccount reports whether this foreground binding is backed by an
+// active local login capable of Apple Music video webPlayback and DRM calls.
+func (b *PlaybackBinding) HasReadyAccount() bool {
+	return b.Ready() && b.local != nil
+}
+
+// HTTPClient returns the HTTP client configured for this foreground binding.
+func (b *PlaybackBinding) HTTPClient() *http.Client {
+	if b != nil && b.local != nil {
+		if hc := b.local.HTTPClient(); hc != nil {
+			return hc
+		}
+	}
+	if b != nil && b.client != nil {
+		return b.client.HTTPClient()
+	}
+	return defaultDRMHTTPClient
+}
+
+// ClassicDispatch resolves Classic non-fragmented assets (.m4p/.m4v) pinned to
+// this bound local login. Decrypt-only remote bindings return nil, nil.
+func (b *PlaybackBinding) ClassicDispatch(ctx context.Context, adamID string) (*amcore.ClassicDispatch, error) {
+	if !b.Ready() {
+		return nil, ErrUnavailable
+	}
+	if b.local == nil {
+		return nil, nil
+	}
+	disp, err := b.local.ClassicDispatch(ctx, adamID)
+	b.observeLocalOutcome(ctx, err)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return disp, nil
+}
+
+// WebPlaybackMusicVideo resolves the multi-DRM HLS master playlist metadata
+// pinned to this bound local login.
+func (b *PlaybackBinding) WebPlaybackMusicVideo(ctx context.Context, adamID string) (ampapi.WebPlaybackVideo, error) {
+	if !b.Ready() || b.local == nil {
+		return ampapi.WebPlaybackVideo{}, ErrUnavailable
+	}
+	vid, err := b.local.WebPlaybackMusicVideo(ctx, adamID)
+	b.observeLocalOutcome(ctx, err)
+	if err != nil {
+		return ampapi.WebPlaybackVideo{}, mapError(err)
+	}
+	return vid, nil
+}
+
+// AcquireDRMLicense exchanges a PlayReady or Widevine license challenge pinned
+// strictly to this bound local login.
+func (b *PlaybackBinding) AcquireDRMLicense(ctx context.Context, adamID, keySystem, keyURI string, challenge []byte) ([]byte, error) {
+	if !b.Ready() || b.local == nil || b.client == nil {
+		return nil, ErrUnavailable
+	}
+	return b.client.AcquireDRMLicense(amcore.WithAccount(ctx, b.scope.AccountID), adamID, keySystem, keyURI, challenge)
+}
+
+// AcquireFairPlayMusicVideoKey acquires and unwraps a FairPlay content key
+// pinned strictly to this bound local login.
+func (b *PlaybackBinding) AcquireFairPlayMusicVideoKey(ctx context.Context, adamID, keyURI string, opts amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error) {
+	if !b.Ready() || b.local == nil {
+		return nil, ErrUnavailable
+	}
+	km, err := b.local.AcquireFairPlayMusicVideoKey(ctx, adamID, keyURI, opts)
+	b.observeLocalOutcome(ctx, err)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return km, nil
+}
+
 // remoteFairPlayEngine adapts a remote-backed PlaybackBinding to
 // amhelper.FairPlayEngine + InvalidateM3U8 without exposing Classic dispatch
 // interfaces that decrypt-only remote wrappers do not support.
