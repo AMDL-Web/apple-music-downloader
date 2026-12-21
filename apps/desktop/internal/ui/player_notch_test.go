@@ -288,3 +288,78 @@ func TestPlaybackSettingsHidesNotchWhenUnavailable(t *testing.T) {
 		t.Fatal("Notch Player settings must stay hidden when NotchAvailable=false")
 	}
 }
+
+func TestNotchSpringMotionMatchesRingo(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	settings := mode.DefaultSettings()
+	settings.NotchPlayer = true
+	settings.NotchActivity = true
+	a, _ := newTestApp(settings)
+	a.PageMotion = true
+	p := NewPlayback()
+	p.Available.Set(true)
+	p.NotchAvailable = true
+	a.Player = p
+
+	track := listening.Track{
+		ID:       "1697254090",
+		Title:    "春日影 (MyGO!!!!! ver.)",
+		Artist:   "MyGO!!!!!",
+		Duration: 255 * time.Second,
+	}
+	p.Begin([]listening.Track{track}, listening.Start{Index: 0})
+	p.Update(listening.Status{
+		ID:       track.ID,
+		Index:    0,
+		Playing:  true,
+		Position: 65 * time.Second,
+		Duration: 255 * time.Second,
+	})
+
+	n := &NotchState{W0: 185, H0: 32, Real: true, Activity: true}
+	tt := ui.NewTester(func() { a.NotchView(n) }, NotchFullW, NotchFullH)
+	defer tt.Close()
+	tt.Frame()
+
+	// Expand with Ringo's 520ms Bounce=0.22 spring: expanded controls glide
+	// in via LivePose(Y: (1-openAnim)*-10) and overshoot past their settled Y
+	// before settling, unlike a bounded CubicBezier.
+	n.Open = true
+	n.Bump()
+	var maxY float32
+	for range 60 {
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+		if r, ok := tt.Find(locales.PlayerPause()); ok && r.Y > maxY {
+			maxY = r.Y
+		}
+	}
+	settled, ok := tt.Find(locales.PlayerPause())
+	if !ok {
+		t.Fatal("Pause button not found after expand settled")
+	}
+	if maxY <= settled.Y+0.15 {
+		t.Fatalf("expected Ringo spring bounce overshoot > settled Y %.2f, got max Y %.2f", settled.Y, maxY)
+	}
+
+	// Retract: expanded content stays visible during early/mid retract (~96ms)
+	// under Ringo's spring + linear fade, instead of vanishing in the first ~60ms.
+	n.Open = false
+	n.Bump()
+	for range 6 { // ~96ms into retract
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+	}
+	if !tt.HasText(track.Title) {
+		t.Fatalf("expanded content unmounted too early during retract cross-fade")
+	}
+	for range 60 {
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+	}
+	if tt.HasText(track.Title) {
+		t.Fatalf("expanded content remained mounted after retract settled")
+	}
+}
