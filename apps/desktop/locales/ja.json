@@ -1298,6 +1298,7 @@
   "sidebarClassicConsole": "従来の Web コンソール",
   "sidebarDemoMode": "デモモード",
   "demoVersion": "更新チャンネル",
+  "demoDatabase": "ローカルデータベース",
   "demoWisp": "カスタム Wisp",
   "demoWispHelp": "空欄で共用 Wisp を使用します。",
   "demoSaveError": "wss:// のアドレスとブラウザの保存設定を確認してください。",

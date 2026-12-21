@@ -6,7 +6,20 @@ import { loadInstanceConfig } from "./config.mjs";
 import { renderStaticPages } from "./page.mjs";
 import { serveBuild } from "./router.mjs";
 import { channelHeads, channelOptions, checkIntervalMs, compareSemverTag, relay, resolveChannel, selectBuild } from "./public/versions.js";
-import { profileDatabase } from "./public/profile.js";
+import {
+  forgetDatabase,
+  formatDatabaseLabel,
+  isValidProfileDatabase,
+  listKnownDatabases,
+  nextProfileDatabase,
+  parseNewerSchemaError,
+  profileDatabase,
+  readSQLiteUserVersion,
+  recordBuildSchema,
+  rememberDatabase,
+  schemaDatabase,
+  selectDatabaseForBuild,
+} from "./public/profile.js";
 
 test("a new bundle reopens the last profile even after the old build retires", () => {
   const values = new Map();
@@ -18,6 +31,80 @@ test("a new bundle reopens the last profile even after the old build retires", (
   values.clear();
   assert.equal(profileDatabase(storage), "amdl-demo-shared");
   assert.equal(profileDatabase(storage, old), "amdl-demo-shared");
+});
+
+test("older builds get a dedicated per-schema database when shared DB has a newer schema", () => {
+  const values = new Map();
+  const storage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v) };
+  const olderBuild = "1".repeat(64);
+  const newerBuild = "2".repeat(64);
+
+  assert.deepEqual(
+    parseNewerSchemaError("backend stopped: open database: database schema version 17 is newer than this build supports (15); run a release at least as new"),
+    { dbVersion: 17, supportedVersion: 15 },
+  );
+  assert.equal(parseNewerSchemaError("sqlite3: disk I/O error"), null);
+  assert.equal(schemaDatabase(15), "amdl-demo-v15");
+  assert.equal(isValidProfileDatabase("amdl-demo-v15"), true);
+  assert.equal(isValidProfileDatabase("amdl-demo-shared"), true);
+  assert.equal(isValidProfileDatabase("amdl-demo-v0"), false);
+  assert.equal(isValidProfileDatabase("other-db"), false);
+
+  // Valid SQLite header with big-endian PRAGMA user_version = 17 at bytes 60..63.
+  const header = new Uint8Array(64);
+  const magic = "SQLite format 3\0";
+  for (let i = 0; i < magic.length; i++) header[i] = magic.charCodeAt(i);
+  new DataView(header.buffer).setUint32(60, 17, false);
+  assert.equal(readSQLiteUserVersion(header), 17);
+  assert.equal(readSQLiteUserVersion(new Uint8Array(64)), 0);
+
+  // Before recording max schema, build tries shared DB so upgrades migrate in place.
+  assert.deepEqual(selectDatabaseForBuild(storage, "", olderBuild, 17), {
+    database: "amdl-demo-shared",
+    isolated: false,
+  });
+
+  // Once build max schema (15) is known and shared DB is newer (17), route to amdl-demo-v15.
+  recordBuildSchema(storage, olderBuild, 15);
+  assert.deepEqual(selectDatabaseForBuild(storage, "", olderBuild, 17), {
+    database: "amdl-demo-v15",
+    isolated: true,
+  });
+
+  // Newer builds keep using the untouched shared DB.
+  assert.deepEqual(selectDatabaseForBuild(storage, "", newerBuild, 17), {
+    database: "amdl-demo-shared",
+    isolated: false,
+  });
+  // If shared DB is at or below 15, olderBuild still shares it.
+  assert.deepEqual(selectDatabaseForBuild(storage, "", olderBuild, 15), {
+    database: "amdl-demo-shared",
+    isolated: false,
+  });
+
+  // Named blank profiles and database list formatting.
+  assert.equal(nextProfileDatabase(["amdl-demo-shared"]), "amdl-demo-p1");
+  assert.equal(nextProfileDatabase(["amdl-demo-shared", "amdl-demo-p1", "amdl-demo-p3"]), "amdl-demo-p2");
+  rememberDatabase(storage, "amdl-demo-p1");
+  rememberDatabase(storage, "amdl-demo-v15");
+  assert.deepEqual(
+    listKnownDatabases(storage, ["amdl-demo-p2"], "amdl-demo-shared"),
+    ["amdl-demo-shared", "amdl-demo-p1", "amdl-demo-v15", "amdl-demo-p2"],
+  );
+  forgetDatabase(storage, "amdl-demo-p1");
+  assert.deepEqual(
+    listKnownDatabases(storage, [], "amdl-demo-shared"),
+    ["amdl-demo-shared", "amdl-demo-v15"],
+  );
+  const labels = { default: "Default database", profile: "Database" };
+  assert.equal(formatDatabaseLabel("amdl-demo-shared", 17, labels), "Default database · v17");
+  assert.equal(formatDatabaseLabel("amdl-demo-v15", 15, labels), "Schema v15");
+  assert.equal(formatDatabaseLabel("amdl-demo-p1", 0, labels), "Database #1");
+  assert.equal(formatDatabaseLabel("amdl-demo-p1", 17, labels), "Database #1 · v17");
+  assert.deepEqual(selectDatabaseForBuild(storage, "", newerBuild, 17, "amdl-demo-p1"), {
+    database: "amdl-demo-p1",
+    isolated: false,
+  });
 });
 
 const request = (path, headers = {}) => new Request("https://demo.amdl.dev" + path, { headers });

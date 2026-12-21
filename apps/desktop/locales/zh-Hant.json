@@ -1298,6 +1298,7 @@
   "sidebarClassicConsole": "傳統網頁主控台",
   "sidebarDemoMode": "Demo 模式",
   "demoVersion": "更新頻道",
+  "demoDatabase": "本機資料庫",
   "demoWisp": "自訂 Wisp",
   "demoWispHelp": "留空使用公用 Wisp。",
   "demoSaveError": "儲存失敗，請檢查 wss:// 位址和瀏覽器儲存空間。",

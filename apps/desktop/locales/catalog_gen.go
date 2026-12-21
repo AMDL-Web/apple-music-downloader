@@ -15601,6 +15601,18 @@ func (msgs Messages) DemoVersion() string {
 	return Catalog.Format(msgs.locale, "demoVersion", nil)
 }
 
+// DemoDatabase says "Local database"
+// in the language the app shows.
+func DemoDatabase() string {
+	return Catalog.Say("demoDatabase", nil)
+}
+
+// DemoDatabase says "Local database"
+// in the language of msgs.
+func (msgs Messages) DemoDatabase() string {
+	return Catalog.Format(msgs.locale, "demoDatabase", nil)
+}
+
 // DemoWisp says "Custom Wisp"
 // in the language the app shows.
 func DemoWisp() string {
