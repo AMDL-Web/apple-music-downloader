@@ -39,17 +39,17 @@ func TestQueueClickPrecedesDecoderAndRetiresWithPage(t *testing.T) {
 	p.Update(old)
 	for _, i := range []int{1, 2} {
 		p.Send("playAt", float64(i))
-		if p.Current() != tracks[i] || !p.State.Peek().Loading || p.State.Peek().Position != 0 {
+		if !p.Current().Equal(tracks[i]) || !p.State.Peek().Loading || p.State.Peek().Position != 0 {
 			t.Fatalf("waiting for the decoder to select occurrence %d: %+v", i, p.Current())
 		}
 	}
 	p.Update(old)
-	if p.Current() != tracks[2] {
+	if !p.Current().Equal(tracks[2]) {
 		t.Fatal("a queued tick restored the previous occurrence")
 	}
 	first, last := <-s.commands, <-s.commands
 	p.Update(listening.Status{SelectionID: first.SelectionID, ID: "2", Index: 1, Playing: true})
-	if p.Current() != tracks[2] {
+	if !p.Current().Equal(tracks[2]) {
 		t.Fatal("a superseded jump's reply replaced the last click")
 	}
 	p.Update(listening.Status{SelectionID: last.SelectionID, ID: "1", Index: 2, Playing: true, Repeat: 2})
@@ -57,15 +57,15 @@ func TestQueueClickPrecedesDecoderAndRetiresWithPage(t *testing.T) {
 		t.Fatal("the selected occurrence did not accept its own decoder result")
 	}
 	a.mediaCommand(mygo.MediaNext, 0)
-	if p.Current() != tracks[0] {
+	if !p.Current().Equal(tracks[0]) {
 		t.Fatal("media next did not immediately wrap to the first occurrence")
 	}
 	a.mediaCommand(mygo.MediaPrevious, 0)
-	if p.Current() != tracks[2] {
+	if !p.Current().Equal(tracks[2]) {
 		t.Fatal("media previous did not immediately wrap back")
 	}
 	p.Send("playAt", 1)
-	if p.Current() != tracks[2] {
+	if !p.Current().Equal(tracks[2]) {
 		t.Fatal("a rejected jump changed the cover while the command queue was full")
 	}
 	if _, err := p.PreparePage(); err != nil {
@@ -167,7 +167,7 @@ func TestPlayerRetryAfterSessionExit(t *testing.T) {
 	}
 	p.Resume()
 	if a.player.session == nil || a.player.session == first || !p.State.Peek().Loading ||
-		p.Current() != tracks[1] || !p.HasNext() || p.State.Peek().Volume != .42 {
+		!p.Current().Equal(tracks[1]) || !p.HasNext() || p.State.Peek().Volume != .42 {
 		t.Fatalf("retry did not reopen the selected occurrence: %+v", p.State.Peek())
 	}
 	late := awaitExit()

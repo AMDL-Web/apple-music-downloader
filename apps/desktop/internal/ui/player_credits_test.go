@@ -9,13 +9,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 func TestNowPlayingCreditsOpenExactCatalogPagesInSongStorefront(t *testing.T) {
@@ -228,5 +231,182 @@ func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
 				t.Errorf("mini player stop button did not appear on keyboard focus")
 			}
 		})
+	}
+}
+
+func TestNowPlayingSplitsMultipleCreditedArtists(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	credits := []ampapi.ArtistCredit{{ID: "11", Name: "A & B"}, {ID: "22", Name: "C"}}
+	var opened []string
+	var creditCalls atomic.Int32
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/artists/11/albums": func(w http.ResponseWriter, r *http.Request) {
+			opened = append(opened, "11:"+r.URL.Query().Get("storefront"))
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{Storefront: "jp", Artist: client.SearchHit{ID: "11", Name: "A & B", Type: "artist"}})
+		},
+		"GET /api/v1/artists/22/albums": func(w http.ResponseWriter, r *http.Request) {
+			opened = append(opened, "22:"+r.URL.Query().Get("storefront"))
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{Storefront: "jp", Artist: client.SearchHit{ID: "22", Name: "C", Type: "artist"}})
+		},
+	})
+	p := NewPlayback()
+	p.Available.Set(true)
+	p.SongCredits = func(_ context.Context, tr listening.Track) listening.Track {
+		creditCalls.Add(1)
+		tr.ArtistCredits = credits
+		return tr
+	}
+	a.Player = p
+	// Even with primary ArtistID set, missing ArtistCredits must still resolve.
+	track := listening.Track{
+		ID: "101", Title: "Collab",
+		Artist: "A & B & C", ArtistID: "11",
+		Album: "Shared Album", AlbumID: "1538286722",
+		Storefront: "jp",
+	}
+	p.Begin([]listening.Track{track}, listening.Start{})
+	p.Update(listening.Status{ID: track.ID, Playing: true, Position: 5 * time.Second})
+	p.expanded.Set(true)
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		tt.Frame()
+		if _, ok := tt.AccessByRole(ui.RoleLink, "C"); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expanded player did not split credits (calls=%d)", creditCalls.Load())
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleLink, " & "); ok {
+		t.Fatal("separator became a clickable link")
+	}
+	if err := tt.Click("A & B"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if p.expanded.Peek() || !p.Playing() || a.Screen != ScreenHome || a.Store.Search.Artist.ID != "11" {
+		t.Fatalf("first artist link failed: screen=%v artist=%s expanded=%v playing=%v", a.Screen, a.Store.Search.Artist.ID, p.expanded.Peek(), p.Playing())
+	}
+	run(func() bool { return a.Store.Search.Artist.Status == store.SearchReady })
+
+	p.expanded.Set(true)
+	tt.Frame()
+	if err := tt.Click("C"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if p.expanded.Peek() || !p.Playing() || a.Screen != ScreenHome || a.Store.Search.Artist.ID != "22" {
+		t.Fatalf("second artist link failed: screen=%v artist=%s expanded=%v playing=%v", a.Screen, a.Store.Search.Artist.ID, p.expanded.Peek(), p.Playing())
+	}
+	run(func() bool { return a.Store.Search.Artist.Status == store.SearchReady })
+	if len(opened) != 2 || opened[0] != "11:jp" || opened[1] != "22:jp" {
+		t.Fatalf("opened artists = %v, want [11:jp 22:jp]", opened)
+	}
+}
+
+func TestVideoDeckAndNotchSplitMultipleCreditedArtists(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	credits := []ampapi.ArtistCredit{{ID: "11", Name: "A & B"}, {ID: "22", Name: "C"}}
+	t.Run("video-deck", func(t *testing.T) {
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"GET /api/v1/artists/22/albums": func(w http.ResponseWriter, r *http.Request) {
+				testkit.Reply(w, http.StatusOK, client.ArtistAlbums{Storefront: "jp", Artist: client.SearchHit{ID: "22", Name: "C", Type: "artist"}})
+			},
+		})
+		p := NewPlayback()
+		p.Available.Set(true)
+		a.Player = p
+		mv := listening.Track{
+			ID: "901", Title: "Duet MV", Artist: "A & B & C", ArtistID: "11",
+			ArtistCredits: credits, Storefront: "jp", IsVideo: true,
+		}
+		p.Begin([]listening.Track{mv}, listening.Start{})
+		p.Update(listening.Status{ID: mv.ID, Playing: false, Duration: time.Minute})
+		p.expanded.Set(true)
+		tt := stillTester(a.View, 1280, 800)
+		defer tt.Close()
+		tt.Frame()
+		if _, ok := tt.AccessByRole(ui.RoleLink, "A & B"); !ok {
+			t.Fatal("video deck missing first artist link")
+		}
+		if _, ok := tt.AccessByRole(ui.RoleLink, "C"); !ok {
+			t.Fatal("video deck missing second artist link")
+		}
+		if err := tt.Click("C"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if p.expanded.Peek() || a.Screen != ScreenHome || a.Store.Search.Artist.ID != "22" {
+			t.Fatalf("video deck second artist opened %s (screen=%v)", a.Store.Search.Artist.ID, a.Screen)
+		}
+		run(func() bool { return a.Store.Search.Artist.Status == store.SearchReady })
+	})
+	t.Run("notch", func(t *testing.T) {
+		settings := mode.DefaultSettings()
+		settings.NotchPlayer = true
+		settings.NotchActivity = true
+		a, _ := newTestApp(settings)
+		p := NewPlayback()
+		p.Available.Set(true)
+		p.NotchAvailable = true
+		a.Player = p
+		track := listening.Track{
+			ID: "101", Title: "Collab", Artist: "A & B & C", ArtistID: "11",
+			ArtistCredits: credits, Storefront: "jp",
+		}
+		p.Begin([]listening.Track{track}, listening.Start{})
+		p.Update(listening.Status{ID: track.ID, Playing: true, Duration: time.Minute})
+		n := &NotchState{W0: 185, H0: 32, Real: true, Open: true, Activity: true, OnOpenMain: func(bool) {}}
+		tt := stillTester(func() { a.NotchView(n) }, NotchFullW, NotchFullH)
+		defer tt.Close()
+		tt.Frame()
+		if _, ok := tt.AccessByRole(ui.RoleLink, "A & B"); !ok {
+			t.Fatal("notch missing first artist link")
+		}
+		if _, ok := tt.AccessByRole(ui.RoleLink, "C"); !ok {
+			t.Fatal("notch missing second artist link")
+		}
+		if err := tt.Click("C"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if a.Store.Search.Artist.ID != "22" || a.Store.Search.Artist.Storefront != "jp" {
+			t.Fatalf("notch second artist opened %s in %s", a.Store.Search.Artist.ID, a.Store.Search.Artist.Storefront)
+		}
+	})
+}
+
+func TestJobBylineResolvesMusicVideoArtistCredits(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	credits := []client.ArtistCredit{{ID: "11", Name: "A & B"}, {ID: "22", Name: "C"}}
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"POST /api/v1/lookup": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.Lookup{
+				Type: "music-video", ID: "901", Storefront: "jp",
+				ArtistName: "A & B & C", ArtistCredits: credits,
+			})
+		},
+	})
+	a.PageMotion = false
+	a.Screen = ScreenQueue
+	run(func() bool { return a.Store.Loaded })
+	j := &store.Job{Job: domain.Job{
+		ID: "j-mv", Type: "music-video", ResourceKind: domain.ResourceMusicVideo, ResourceID: "901",
+		Input: "https://music.apple.com/jp/music-video/duet/901", Storefront: "jp",
+		Title: "Duet MV", ArtistName: "A & B & C", Status: domain.JobRunning,
+	}}
+	a.Store.Jobs = []*store.Job{j}
+	a.Sync()
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	waitForArtistLink(t, tt, "Open C")
+	if _, ok := tt.AccessByRole(ui.RoleLink, "Open A & B"); !ok {
+		t.Fatal("music video queue hero missing first artist link")
 	}
 }

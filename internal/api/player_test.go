@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -223,7 +224,7 @@ func TestPlayerRPC(t *testing.T) {
 	if fake.lyricsReq.Account != "jp-acct" || fake.lyricsReq.Storefront != "jp" {
 		t.Fatalf("lyrics target = %+v, want account=jp-acct storefront=jp", fake.lyricsReq)
 	}
-	if cr, err := p.SongCredits(ctx, "JP", "123"); err != nil || cr != fake.credits {
+	if cr, err := p.SongCredits(ctx, "JP", "123"); err != nil || !reflect.DeepEqual(cr, fake.credits) {
 		t.Fatalf("credits = %+v, err=%v", cr, err)
 	}
 	if motion, err := p.SongMotion(ctx, "jp", "123"); err != nil || motion != fake.motion {

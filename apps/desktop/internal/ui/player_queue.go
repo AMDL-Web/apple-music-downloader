@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strconv"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -12,9 +13,19 @@ import (
 	"amdl/internal/format"
 )
 
+type queueEntryKey struct {
+	index                                  int
+	entry, id, title, artist, album, cover string
+	duration                               time.Duration
+}
+
 type queueEntry struct {
 	index int
 	track listening.Track
+}
+
+func (e queueEntry) key() queueEntryKey {
+	return queueEntryKey{e.index, e.track.Entry, e.track.ID, e.track.Title, e.track.Artist, e.track.Album, e.track.Cover, e.track.Duration}
 }
 
 // Both views address occurrences, not catalog IDs: a song can be queued twice.
@@ -27,7 +38,7 @@ func (p *Playback) queueRows(pitch float32, index func() int, draw func(ui.Eleme
 		}
 		return items
 	}, nil)
-	rows := ui.List(list, func(e queueEntry) queueEntry { return e }, func(e queueEntry, _ ui.ListRow) {
+	rows := ui.List(list, queueEntry.key, func(e queueEntry, _ ui.ListRow) {
 		active := func() bool { return e.index == index() }
 		b := ui.ButtonBase().Key(fmt.Sprint("up-next-", e.index)).Label(e.track.Title).Group().Style(
 			s.Height(pitch), s.Width(s.Fill), s.Justify(s.Start), s.Align(s.Center),

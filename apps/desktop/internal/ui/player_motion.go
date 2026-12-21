@@ -9,7 +9,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 )
@@ -343,23 +342,27 @@ func (a *App) miniVideoPoster() {
 func (a *App) deckVideo() func() *ui.VideoPlayer {
 	p := a.Player
 	master := ui.NewSignal("")
-	ui.Watch(func() listening.Track {
+	type motionTrackKey struct {
+		id, storefront, motion string
+	}
+	ui.Watch(func() motionTrackKey {
 		if a.Motion == nil || a.NoMotion || ui.Current().Preferences().ReduceMotion {
-			return listening.Track{}
+			return motionTrackKey{}
 		}
 		// Check the global switch before using even a cached album URL.
 		if enabled, ok := a.configVal("catalog.motion_artwork_enabled").(bool); ok && !enabled {
-			return listening.Track{}
+			return motionTrackKey{}
 		}
-		return p.Current()
-	}, func(t, _ listening.Track) {
-		master.Set(t.Motion)
+		t := p.Current()
+		return motionTrackKey{id: t.ID, storefront: t.Storefront, motion: t.Motion}
+	}, func(t, _ motionTrackKey) {
+		master.Set(t.motion)
 		resolve := p.SongMotion
-		if t.Motion != "" || resolve == nil || t.Storefront == "" || t.ID == "" {
+		if t.motion != "" || resolve == nil || t.storefront == "" || t.id == "" {
 			return
 		}
 		read := ui.NewAsync[struct{}](nil, func(ctx context.Context, _ struct{}) (string, error) {
-			return resolve(ctx, t.Storefront, t.ID), nil
+			return resolve(ctx, t.storefront, t.id), nil
 		})
 		ui.Watch(read.Get, func(url, _ string) { master.Set(url) })
 	})

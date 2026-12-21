@@ -56,21 +56,22 @@ type albumResponse struct {
 // albumTrack is the AlbumTrack schema: one song of the album. The metadata
 // fields have the names and meaning of the SearchSong fields of the same name.
 type albumTrack struct {
-	ID                 string   `json:"id"`
-	Kind               string   `json:"kind,omitempty"`
-	URL                string   `json:"url"`
-	DiscNumber         int      `json:"disc_number"`
-	TrackNumber        int      `json:"track_number"`
-	Name               string   `json:"name"`
-	ArtistName         string   `json:"artist_name,omitempty"`
-	AlbumName          string   `json:"album_name,omitempty"`
-	ArtworkURL         string   `json:"artwork_url,omitempty"`
-	ArtworkBgColor     string   `json:"artwork_bg_color,omitempty"`
-	DurationMS         int      `json:"duration_ms,omitempty"`
-	ContentRating      string   `json:"content_rating,omitempty"`
-	AppleDigitalMaster bool     `json:"apple_digital_master,omitempty"`
-	AudioTraits        []string `json:"audio_traits,omitempty"`
-	HasLyrics          bool     `json:"has_lyrics,omitempty"`
+	ID                 string                    `json:"id"`
+	Kind               string                    `json:"kind,omitempty"`
+	URL                string                    `json:"url"`
+	DiscNumber         int                       `json:"disc_number"`
+	TrackNumber        int                       `json:"track_number"`
+	Name               string                    `json:"name"`
+	ArtistName         string                    `json:"artist_name,omitempty"`
+	ArtistCredits      []applemusic.ArtistCredit `json:"artist_credits,omitempty"`
+	AlbumName          string                    `json:"album_name,omitempty"`
+	ArtworkURL         string                    `json:"artwork_url,omitempty"`
+	ArtworkBgColor     string                    `json:"artwork_bg_color,omitempty"`
+	DurationMS         int                       `json:"duration_ms,omitempty"`
+	ContentRating      string                    `json:"content_rating,omitempty"`
+	AppleDigitalMaster bool                      `json:"apple_digital_master,omitempty"`
+	AudioTraits        []string                  `json:"audio_traits,omitempty"`
+	HasLyrics          bool                      `json:"has_lyrics,omitempty"`
 	// State is the main slot state the album's record keeps for the song;
 	// absent when the record does not list it, or there is no record.
 	State domain.AudioState `json:"state,omitempty"`
@@ -201,7 +202,8 @@ func newAlbumResponse(storefront, id string, album applemusic.Collection) albumR
 		track := albumTrack{
 			ID: song.ID, Kind: trackKind, URL: hitURL(urlType, storefront, song.ID, song.URL),
 			DiscNumber: disc, TrackNumber: song.TrackNumber, Name: song.Name, ArtistName: song.ArtistName,
-			DurationMS: song.DurationInMillis, ContentRating: song.ContentRating,
+			ArtistCredits: song.ArtistCredits,
+			DurationMS:    song.DurationInMillis, ContentRating: song.ContentRating,
 			AppleDigitalMaster: song.AppleDigitalMaster, AudioTraits: song.AudioTraits, HasLyrics: song.HasLyrics,
 		}
 		resp.Tracks = append(resp.Tracks, track)

@@ -172,7 +172,7 @@ func (a *App) playVideoHit(h client.SearchHit) {
 		return
 	}
 	t := listening.Track{
-		ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
+		ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, ArtistCredits: ampCredits(h.ArtistCredits), Album: h.AlbumName,
 		Cover: h.ArtworkURL, Background: h.ArtworkBgColor,
 		Storefront: firstNonEmptyStr(store.LinkStorefront(h.URL), a.Store.SearchRegion()),
 		Duration:   time.Duration(h.DurationMS) * time.Millisecond,
@@ -207,14 +207,23 @@ func (a *App) playVideoJob(j *store.Job) {
 			dur = time.Duration(r.DurationMS) * time.Millisecond
 		}
 	}
+	artistID := ampapi.ArtistIDFromURL(j.ArtistURL)
+	artistURL := j.ArtistURL
+	if artistID == "" {
+		if r := a.videoRecord(j); r != nil {
+			artistID = firstNonEmptyStr(r.ArtistID, ampapi.ArtistIDFromURL(r.ArtistURL))
+			artistURL = firstNonEmptyStr(artistURL, r.ArtistURL)
+		}
+	}
 	t := listening.Track{
 		Entry:      itemID,
 		ID:         vidID,
 		Title:      j.Name(),
 		Artist:     j.By(),
+		ArtistID:   artistID,
 		Cover:      j.ArtworkURL,
 		Background: j.ArtworkBgColor,
-		Storefront: firstNonEmptyStr(j.Storefront, a.Store.SearchRegion()),
+		Storefront: firstNonEmptyStr(j.Storefront, store.LinkStorefront(j.Input), store.LinkStorefront(artistURL), a.Store.SearchRegion()),
 		Duration:   dur,
 		Origin:     jobOrigin(j),
 		IsVideo:    true,

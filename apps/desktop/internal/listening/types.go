@@ -1,9 +1,11 @@
 package listening
 
 import (
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
 
 	"amdl/apps/desktop/internal/playerstate"
@@ -50,6 +52,7 @@ type Track struct {
 	ID, Title, Artist, Album, Cover string
 	Background, Motion              string
 	ArtistID, AlbumID, Storefront   string
+	ArtistCredits                   []ampapi.ArtistCredit
 	Account                         string
 	Duration                        time.Duration
 	Origin                          Origin
@@ -59,6 +62,29 @@ type Track struct {
 	// StreamOverride is a user-selected rendition for this queue occurrence.
 	// The zero value deliberately means "use the global playback default".
 	StreamOverride playerstate.StreamSwitch
+}
+
+// Equal reports whether t and o hold identical metadata and stream settings.
+func (t Track) Equal(o Track) bool {
+	return t.Entry == o.Entry &&
+		t.ID == o.ID &&
+		t.Title == o.Title &&
+		t.Artist == o.Artist &&
+		t.Album == o.Album &&
+		t.Cover == o.Cover &&
+		t.Background == o.Background &&
+		t.Motion == o.Motion &&
+		t.ArtistID == o.ArtistID &&
+		t.AlbumID == o.AlbumID &&
+		t.Storefront == o.Storefront &&
+		t.Account == o.Account &&
+		t.Duration == o.Duration &&
+		t.Origin == o.Origin &&
+		t.IsVideo == o.IsVideo &&
+		t.PreviewURL == o.PreviewURL &&
+		t.Atmos == o.Atmos &&
+		t.StreamOverride == o.StreamOverride &&
+		slices.Equal(t.ArtistCredits, o.ArtistCredits)
 }
 
 // Line retains the SDK's timing provenance (Sung) and syllables.

@@ -402,8 +402,8 @@ func (a *App) linkOpenAction(l *store.Link) func() {
 		}
 		hit := client.SearchHit{
 			Type: lk.Type, ID: lk.ID, Name: lk.Title, ArtistName: firstNonEmptyStr(lk.ArtistName, lk.CuratorName),
-			ArtistID: artistID,
-			URL:      l.URL, ArtworkURL: lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
+			ArtistID: artistID, ArtistCredits: lk.ArtistCredits,
+			URL: l.URL, ArtworkURL: lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
 			ArtworkTextColor1: lk.ArtworkTextColor1, ArtworkTextColor2: lk.ArtworkTextColor2,
 			ArtworkTextColor3: lk.ArtworkTextColor3, ArtworkTextColor4: lk.ArtworkTextColor4,
 			TrackCount: lk.TrackCount, ContentRating: lk.ContentRating, Resource: lk.Resource,
@@ -413,8 +413,9 @@ func (a *App) linkOpenAction(l *store.Link) func() {
 		if lk.Resource != nil && lk.Resource.Kind == domain.ResourceAlbum && lk.Resource.ID != "" {
 			hit := client.SearchHit{
 				Type: "album", ID: lk.Resource.ID, Name: lk.Title, ArtistName: lk.ArtistName,
-				ArtistID:   cmp.Or(lk.ArtistID, ampapi.ArtistIDFromURL(lk.ArtistURL)),
-				ArtworkURL: lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
+				ArtistID:      cmp.Or(lk.ArtistID, ampapi.ArtistIDFromURL(lk.ArtistURL)),
+				ArtistCredits: lk.ArtistCredits,
+				ArtworkURL:    lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
 				ArtworkTextColor1: lk.ArtworkTextColor1, ArtworkTextColor2: lk.ArtworkTextColor2,
 				ArtworkTextColor3: lk.ArtworkTextColor3, ArtworkTextColor4: lk.ArtworkTextColor4,
 				Resource: lk.Resource,

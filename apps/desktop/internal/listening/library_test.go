@@ -152,7 +152,7 @@ func TestSongCreditsRequireExactTrackAndKeepKnownIDs(t *testing.T) {
 		return song, nil
 	}})
 	defer detach()
-	if got := lib.SongCredits(t.Context(), original); got != original {
+	if got := lib.SongCredits(t.Context(), original); !got.Equal(original) {
 		t.Fatalf("different song with the same artist name supplied links: %+v", got)
 	}
 	song.ID = original.ID

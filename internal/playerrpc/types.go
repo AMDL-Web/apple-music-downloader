@@ -1,5 +1,9 @@
 package playerrpc
 
+import (
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
+)
+
 // ResolveRequest asks the server control plane to resolve a catalog song into a
 // direct Apple CDN HLS manifest and FairPlay content keys.
 type ResolveRequest struct {
@@ -189,10 +193,11 @@ type VideoResolveResult struct {
 
 // SongCredits carries clickable artist/album catalog links for Now Playing.
 type SongCredits struct {
-	ArtistID   string `json:"artist_id,omitempty"`
-	AlbumID    string `json:"album_id,omitempty"`
-	ArtistName string `json:"artist_name,omitempty"`
-	AlbumName  string `json:"album_name,omitempty"`
+	ArtistID      string                `json:"artist_id,omitempty"`
+	AlbumID       string                `json:"album_id,omitempty"`
+	ArtistName    string                `json:"artist_name,omitempty"`
+	AlbumName     string                `json:"album_name,omitempty"`
+	ArtistCredits []ampapi.ArtistCredit `json:"artist_credits,omitempty"`
 }
 
 // ActivityContainer identifies the Apple Music container a song is played from

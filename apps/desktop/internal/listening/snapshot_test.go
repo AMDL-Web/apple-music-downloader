@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
+
 	"amdl/apps/desktop/internal/playerstate"
 )
 
@@ -13,7 +15,7 @@ func TestSnapshotRoundTripPreservesShuffledOrderAndMetadata(t *testing.T) {
 	t.Parallel()
 	origin := Origin{Kind: OriginPlaylist, ID: "p.123", CatalogID: "pl.123", Version: "v1"}
 	tracks := []Track{
-		{Entry: "row-0", ID: "101", Title: "First", Artist: "A", Album: "Alb", Cover: "c1", Storefront: "jp", Account: "acc1", Duration: 3 * time.Minute, Origin: origin,
+		{Entry: "row-0", ID: "101", Title: "First", Artist: "A & B", ArtistCredits: []ampapi.ArtistCredit{{ID: "11", Name: "A"}, {ID: "22", Name: "B"}}, Album: "Alb", Cover: "c1", Storefront: "jp", Account: "acc1", Duration: 3 * time.Minute, Origin: origin,
 			Atmos:          AtmosAvailable,
 			StreamOverride: playerstate.StreamSwitch{Slot: playerstate.SlotAtmosEC3}},
 		{Entry: "row-1", ID: "202", Title: "Second", Artist: "B", Album: "Alb", Cover: "c2", Storefront: "jp", Account: "acc1", Duration: 4 * time.Minute, Origin: origin,
@@ -50,7 +52,7 @@ func TestSnapshotRoundTripPreservesShuffledOrderAndMetadata(t *testing.T) {
 	if !hasQueue {
 		t.Fatal("expected queue")
 	}
-	if !slices.Equal(gotTracks, tracks) {
+	if !slices.EqualFunc(gotTracks, tracks, Track.Equal) {
 		t.Fatalf("tracks mismatch:\ngot:  %+v\nwant: %+v", gotTracks, tracks)
 	}
 	if !slices.Equal(gotOrder, order) || gotIndex != 1 {

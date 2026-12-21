@@ -116,9 +116,11 @@ func NewPlayback() *Playback {
 		Available:  ui.NewSignal(false),
 		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playerstate.Details](nil),
 		State:  ui.NewSignalFunc(listening.Status{}, nil),
-		status: ui.NewSignalFunc(listening.Status{}, equalPlaybackStatus), current: ui.NewSignal(listening.Track{}),
+		status: ui.NewSignalFunc(listening.Status{}, equalPlaybackStatus), current: ui.NewSignalFunc(listening.Track{}, listening.Track.Equal),
 		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), paneChosen: ui.NewSignal(false), lastDeckPane: lyricsPane,
-		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
+		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), func(a, b []listening.Track) bool {
+			return slices.EqualFunc(a, b, listening.Track.Equal)
+		}),
 		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
 		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""), lyricSizeRev: ui.NewSignal(uint64(0)), subtitleOffsetRev: ui.NewSignal(uint64(0)),
 		streamsCache:        map[string][]playerstate.TrackStream{},
@@ -1019,14 +1021,21 @@ func (a *App) pageQueue(page *store.AlbumPage, index int, byAdam map[string]*dom
 				art, color = album.artwork, bg
 			}
 			artistID := ""
-			if t.ArtistName == "" && albumID != "" {
+			var artistCredits []ampapi.ArtistCredit
+			if len(t.ArtistCredits) > 0 {
+				artistCredits = ampCredits(t.ArtistCredits)
+				if len(t.ArtistCredits) == 1 && (t.ArtistName == "" || t.ArtistName == t.ArtistCredits[0].Name) {
+					artistID = t.ArtistCredits[0].ID
+				}
+			} else if albumID != "" && (t.ArtistName == "" || t.ArtistName == page.Album.ArtistName) {
 				artistID = firstNonEmptyStr(page.Album.ArtistID, page.Hit.ArtistID)
+				artistCredits = ampCredits(page.Album.ArtistCredits)
 			}
 			q = append(q, listening.Track{
 				Entry: albumEntry(page.ID, i), ID: t.ID, Title: t.Name, Artist: firstNonEmptyStr(t.ArtistName, album.artist),
 				Album: firstNonEmptyStr(t.AlbumName, album.title), Cover: art, Background: color, Motion: album.motion,
 				Storefront: firstNonEmptyStr(store.LinkStorefront(t.URL), sf), Account: page.From.Account,
-				AlbumID: songAlbumID(albumID, t.ID, t.URL), ArtistID: artistID,
+				AlbumID: songAlbumID(albumID, t.ID, t.URL), ArtistID: artistID, ArtistCredits: artistCredits,
 				Duration: time.Duration(t.DurationMS) * time.Millisecond, Origin: origin, IsVideo: t.Kind == "music-video",
 				Atmos: listening.AtmosHintFromTraits(t.AudioTraits),
 			})
@@ -1091,7 +1100,7 @@ func (a *App) canPlaySong(h client.SearchHit) bool {
 
 func (a *App) playSong(h client.SearchHit, account string) {
 	isVideo := h.Type == "music-video"
-	t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
+	t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, ArtistCredits: ampCredits(h.ArtistCredits), Album: h.AlbumName,
 		Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Account: account,
 		Storefront: firstNonEmptyStr(a.Store.PlaybackStorefront(h.URL, account), a.Store.SearchRegion()),
 		Duration:   time.Duration(h.DurationMS) * time.Millisecond, IsVideo: isVideo,

@@ -40,27 +40,28 @@ var catalogIDPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
 // metadata fields carry the names and meaning of the LookupResponse fields
 // of the same name.
 type searchHit struct {
-	ID                 string             `json:"id"`
-	Type               applemusic.URLType `json:"type"`
-	Name               string             `json:"name"`
-	URL                string             `json:"url"`
-	ArtworkURL         string             `json:"artwork_url,omitempty"`
-	ArtworkBgColor     string             `json:"artwork_bg_color,omitempty"`
-	ArtworkTextColor1  string             `json:"artwork_text_color1,omitempty"`
-	ArtworkTextColor2  string             `json:"artwork_text_color2,omitempty"`
-	ArtworkTextColor3  string             `json:"artwork_text_color3,omitempty"`
-	ArtworkTextColor4  string             `json:"artwork_text_color4,omitempty"`
-	ArtistName         string             `json:"artist_name,omitempty"`
-	ArtistID           string             `json:"artist_id,omitempty"`
-	AlbumName          string             `json:"album_name,omitempty"`
-	AlbumID            string             `json:"album_id,omitempty"`
-	ReleaseDate        string             `json:"release_date,omitempty"`
-	Genre              string             `json:"genre,omitempty"`
-	TrackCount         int                `json:"track_count,omitempty"`
-	DurationMS         int                `json:"duration_ms,omitempty"`
-	ContentRating      string             `json:"content_rating,omitempty"`
-	AppleDigitalMaster bool               `json:"apple_digital_master,omitempty"`
-	AudioTraits        []string           `json:"audio_traits,omitempty"`
+	ID                 string                    `json:"id"`
+	Type               applemusic.URLType        `json:"type"`
+	Name               string                    `json:"name"`
+	URL                string                    `json:"url"`
+	ArtworkURL         string                    `json:"artwork_url,omitempty"`
+	ArtworkBgColor     string                    `json:"artwork_bg_color,omitempty"`
+	ArtworkTextColor1  string                    `json:"artwork_text_color1,omitempty"`
+	ArtworkTextColor2  string                    `json:"artwork_text_color2,omitempty"`
+	ArtworkTextColor3  string                    `json:"artwork_text_color3,omitempty"`
+	ArtworkTextColor4  string                    `json:"artwork_text_color4,omitempty"`
+	ArtistName         string                    `json:"artist_name,omitempty"`
+	ArtistID           string                    `json:"artist_id,omitempty"`
+	ArtistCredits      []applemusic.ArtistCredit `json:"artist_credits,omitempty"`
+	AlbumName          string                    `json:"album_name,omitempty"`
+	AlbumID            string                    `json:"album_id,omitempty"`
+	ReleaseDate        string                    `json:"release_date,omitempty"`
+	Genre              string                    `json:"genre,omitempty"`
+	TrackCount         int                       `json:"track_count,omitempty"`
+	DurationMS         int                       `json:"duration_ms,omitempty"`
+	ContentRating      string                    `json:"content_rating,omitempty"`
+	AppleDigitalMaster bool                      `json:"apple_digital_master,omitempty"`
+	AudioTraits        []string                  `json:"audio_traits,omitempty"`
 	// ReleaseKind is the Apple Music artist shelf this release came from
 	// ("albums", "singles", "live", "compilations", "appears_on"), when read
 	// from an artist's native views.
@@ -128,7 +129,7 @@ func (h *searchHit) setArtwork(url string, colors applemusic.ArtworkColors) {
 func songHit(storefront string, song applemusic.Song) *searchHit {
 	h := &searchHit{
 		ID: song.ID, Type: applemusic.TypeSong, Name: song.Name, URL: hitURL(applemusic.TypeSong, storefront, song.ID, song.URL),
-		ArtistName: song.ArtistName, ArtistID: song.ArtistID, AlbumName: song.AlbumName, AlbumID: song.AlbumID, ReleaseDate: song.ReleaseDate,
+		ArtistName: song.ArtistName, ArtistID: song.ArtistID, ArtistCredits: song.ArtistCredits, AlbumName: song.AlbumName, AlbumID: song.AlbumID, ReleaseDate: song.ReleaseDate,
 		Genre: applemusic.PrimaryGenre(song.GenreNames), DurationMS: song.DurationInMillis,
 		ContentRating: song.ContentRating, AppleDigitalMaster: song.AppleDigitalMaster, AudioTraits: song.AudioTraits,
 	}
@@ -139,7 +140,7 @@ func songHit(storefront string, song applemusic.Song) *searchHit {
 func albumHit(storefront string, album applemusic.Collection) *searchHit {
 	h := &searchHit{
 		ID: album.ID, Type: applemusic.TypeAlbum, Name: album.Name, URL: hitURL(applemusic.TypeAlbum, storefront, album.ID, album.URL),
-		ArtistName: album.Artist, ArtistID: album.ArtistID, ReleaseDate: album.ReleaseDate, Genre: applemusic.PrimaryGenre(album.GenreNames),
+		ArtistName: album.Artist, ArtistID: album.ArtistID, ArtistCredits: album.ArtistCredits, ReleaseDate: album.ReleaseDate, Genre: applemusic.PrimaryGenre(album.GenreNames),
 		TrackCount: album.TrackCount, ContentRating: album.ContentRating, AppleDigitalMaster: album.AppleDigitalMaster,
 		AudioTraits: album.AudioTraits, ReleaseKind: album.ReleaseKind,
 	}
@@ -168,7 +169,7 @@ func artistHit(storefront string, artist applemusic.Artist) *searchHit {
 func musicVideoHit(storefront string, mv applemusic.Song) *searchHit {
 	h := &searchHit{
 		ID: mv.ID, Type: applemusic.TypeVideo, Name: mv.Name, URL: hitURL(applemusic.TypeVideo, storefront, mv.ID, mv.URL),
-		ArtistName: mv.ArtistName, ArtistID: mv.ArtistID, AlbumName: mv.AlbumName, AlbumID: mv.AlbumID, ReleaseDate: mv.ReleaseDate,
+		ArtistName: mv.ArtistName, ArtistID: mv.ArtistID, ArtistCredits: mv.ArtistCredits, AlbumName: mv.AlbumName, AlbumID: mv.AlbumID, ReleaseDate: mv.ReleaseDate,
 		Genre: applemusic.PrimaryGenre(mv.GenreNames), DurationMS: mv.DurationInMillis,
 		ContentRating: mv.ContentRating,
 	}
