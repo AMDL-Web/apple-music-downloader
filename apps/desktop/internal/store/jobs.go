@@ -524,8 +524,37 @@ func isStaleNonTerminalUpdate(cur, next domain.Job) bool {
 	return false
 }
 
+func upsertAffectsStructure(old, next domain.Job) bool {
+	if old.Status != domain.JobRunning || next.Status != domain.JobRunning {
+		return true
+	}
+	timePtrEq := func(a, b *time.Time) bool {
+		if a == nil || b == nil {
+			return a == b
+		}
+		return a.Equal(*b)
+	}
+	return old.QueueOrder != next.QueueOrder ||
+		!old.CreatedAt.Equal(next.CreatedAt) ||
+		!timePtrEq(old.StartedAt, next.StartedAt) ||
+		!timePtrEq(old.FinishedAt, next.FinishedAt) ||
+		old.ResourceKind != next.ResourceKind ||
+		old.ResourceID != next.ResourceID ||
+		old.Type != next.Type ||
+		old.Title != next.Title ||
+		old.ArtistName != next.ArtistName ||
+		old.CuratorName != next.CuratorName ||
+		old.ArtworkURL != next.ArtworkURL ||
+		old.MotionArtworkURL != next.MotionArtworkURL ||
+		old.Storefront != next.Storefront ||
+		old.Input != next.Input ||
+		old.Error != next.Error ||
+		old.TotalItems != next.TotalItems
+}
+
 func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 	j := s.byID[dj.ID]
+	structural := false
 	if j == nil {
 		j = &Job{seq: s.nextSeq}
 		s.nextSeq++
@@ -533,18 +562,27 @@ func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 		s.Jobs = append(s.Jobs, j)
 		j.Job = dj
 		s.sortJobs()
+		structural = true
 	} else {
 		if isStaleNonTerminalUpdate(j.Job, dj) {
 			return j
 		}
+		old := j.Job
 		j.Job = dj
+		structural = upsertAffectsStructure(old, dj)
 	}
 	j.saveTerminalCounts(dj)
-	s.pruneStaleTerminalItems(j, dj)
+	if s.pruneStaleTerminalItems(j, dj) {
+		structural = true
+	}
 	j.recompute(s.now())
 	s.markJobDirty(j.ID)
-	s.markDirty(DirtyJobStatus)
-	s.bumpJobs()
+	if structural {
+		s.markDirty(DirtyJobStatus)
+		s.bumpJobs()
+	} else {
+		s.bumpJobProgress()
+	}
 	s.noteStatus(j, fromDetail)
 	if j.Status == domain.JobRunning {
 		s.follow(j, false)
@@ -782,6 +820,7 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 	var now time.Time
 	itemsMutated := false
 	metaChanged := false
+	prevPhase := j.Phase()
 	for _, de := range batch {
 		e := de.ev
 		if text, kind, ok := describe(j, e); ok {
@@ -816,6 +855,7 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 			}
 			j.Job = *de.job
 			j.recompute(now)
+			prevPhase = j.Phase()
 			s.markJobDirty(id)
 			s.markDirty(DirtyJobStatus)
 			s.bumpJobs()
@@ -829,7 +869,10 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 			now = s.now()
 		}
 		j.finishRecomputeBatch(now)
-		if metaChanged {
+		// Non-terminal track stage changes wake per-job/per-item watchers;
+		// only escalate to global DirtyJobStatus on terminal/meta changes or
+		// when the aggregate job phase pill actually changes.
+		if metaChanged || j.Phase() != prevPhase {
 			s.markDirty(DirtyJobStatus)
 		}
 		if j.Status == domain.JobRunning {
@@ -840,9 +883,15 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 	}
 }
 
+func itemStatusIsTerminal(st domain.ItemStatus) bool {
+	return hotOutcomeRank[encodeHotStatus(st)] >= 0
+}
+
 func itemMetaChanged(prev, next domain.JobItem) bool {
-	if prev.Status != next.Status ||
-		prev.Codec != next.Codec ||
+	if prev.Status != next.Status && (itemStatusIsTerminal(prev.Status) || itemStatusIsTerminal(next.Status)) {
+		return true
+	}
+	if prev.Codec != next.Codec ||
 		prev.BitDepth != next.BitDepth ||
 		prev.SampleRate != next.SampleRate ||
 		prev.Bitrate != next.Bitrate ||

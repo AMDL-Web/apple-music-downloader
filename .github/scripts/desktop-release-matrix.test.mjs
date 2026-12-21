@@ -308,6 +308,7 @@ function populateStagedAssets(rootDir, version, plan, signedUpdates = true) {
     `amdl_${version}_windows_amd64.zip`,
     `amdl_${version}_windows_arm64.zip`,
     `amdl-wasm_${version}.tar.gz`,
+    `amdl-web_${version}.tar.gz`,
     'SHA256SUMS',
     'amdl.rb',
     'amdl.json',
@@ -398,8 +399,9 @@ test('without signed updates, staging accepts just the installers and CLI/WASM b
       if (variant === 'ok') {
         runStageScript(dir, version, plan, false);
         const staged = fs.readdirSync(path.join(dir, 'upload', 'packages'));
-        assert.equal(staged.length, 14); // 10 CLI/WASM files + DMG, EXE, DEB and Linux tarball
+        assert.equal(staged.length, 15); // 11 CLI/WASM/Web files + DMG, EXE, DEB and Linux tarball
         assert.ok(staged.includes(`amdl-wasm_${version}.tar.gz`));
+        assert.ok(staged.includes(`amdl-web_${version}.tar.gz`));
         continue;
       }
       if (variant === 'extra-binary') fs.writeFileSync(path.join(packages, 'extra.exe'), 'extra');

@@ -218,9 +218,6 @@ func (a *App) searchStage(width, bottom func() float32) {
 		ui.Show(func() bool {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
 			_ = a.sig.fly.Get()
 			return a.artistFly.showResults(q.Artist.ID != "") && q.Term != ""
@@ -239,9 +236,6 @@ func (a *App) searchStage(width, bottom func() float32) {
 		ui.Show(func() bool {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
 			_ = a.sig.fly.Get()
 			return a.artistFly.showArtist(q.Artist.ID != "")
@@ -382,9 +376,6 @@ func (a *App) resultsBody(width func() float32) {
 	mode := func() resultsMode {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revServer.Get()
 		_ = a.sig.revSearchUI.Get()
 		switch {
 		case q.Status == store.SearchFailed:
@@ -406,9 +397,6 @@ func (a *App) resultsBody(width func() float32) {
 		ui.LiveOpacity(func() float32 {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
 			if q.Stale && !q.Sent.IsZero() && a.waited(q.Status == store.SearchLoading, q.Sent) {
 				return 0.5
@@ -433,9 +421,6 @@ func (a *App) resultsBody(width func() float32) {
 				ui.DynamicOn(func() string {
 					_ = a.sig.revSearch.Get()
 					_ = a.sig.revArtist.Get()
-					_ = a.sig.revJobStatus.Get()
-					_ = a.sig.revRecords.Get()
-					_ = a.sig.revServer.Get()
 					_ = a.sig.revSearchUI.Get()
 					return q.Err
 				}, func(why string) {
@@ -448,9 +433,6 @@ func (a *App) resultsBody(width func() float32) {
 				ui.DynamicOn(func() string {
 					_ = a.sig.revSearch.Get()
 					_ = a.sig.revArtist.Get()
-					_ = a.sig.revJobStatus.Get()
-					_ = a.sig.revRecords.Get()
-					_ = a.sig.revServer.Get()
 					_ = a.sig.revSearchUI.Get()
 					return q.Term
 				}, func(term string) {
@@ -926,9 +908,6 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 	shownGroups := func() []string {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revServer.Get()
 		_ = a.sig.revSearchUI.Get()
 		focus := q.Focus
 		if q.Result == nil {
@@ -954,18 +933,12 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 		alone := func() bool {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
 			return q.Focus == g
 		}
 		hasResult := func() bool {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
 			return q.Result != nil
 		}
@@ -996,9 +969,6 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 		contentMode := func() groupContentMode {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
 			if q.Result == nil || !alone() {
 				return groupContentGrid
@@ -1013,9 +983,6 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 		hitsFn := func() []client.SearchHit {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
 			hg := store.HitGroup(q.Result, g)
 			if hg == nil || len(hg.Items) == 0 {
@@ -1032,9 +999,6 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 		wholeFn := func() bool {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
 			if !alone() {
 				return false
@@ -1046,9 +1010,6 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 		skelCountFn := func() int {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
 			w := width()
 			if q.Result == nil || alone() && q.More[g] == store.PageLoading {
@@ -1100,9 +1061,6 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 					ui.DynamicOn(func() string {
 						_ = a.sig.revSearch.Get()
 						_ = a.sig.revArtist.Get()
-						_ = a.sig.revJobStatus.Get()
-						_ = a.sig.revRecords.Get()
-						_ = a.sig.revServer.Get()
 						_ = a.sig.revSearchUI.Get()
 						return q.Term
 					}, func(term string) {
@@ -1113,9 +1071,6 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 			ui.Show(func() bool {
 				_ = a.sig.revSearch.Get()
 				_ = a.sig.revArtist.Get()
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revRecords.Get()
-				_ = a.sig.revServer.Get()
 				_ = a.sig.revSearchUI.Get()
 				if !alone() {
 					return false
@@ -1192,9 +1147,6 @@ func (a *App) groupMore(g string, width func() float32) {
 	ui.Effect(func() {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revServer.Get()
 		_ = a.sig.revSearchUI.Get()
 		_ = a.sig.fly.Get()
 		y, maxY := st.Y(), st.MaxY()
@@ -1211,9 +1163,6 @@ func (a *App) groupMore(g string, width func() float32) {
 	ui.Show(func() bool {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revServer.Get()
 		_ = a.sig.revSearchUI.Get()
 		return q.More[g] == store.PageFailed
 	}, func() {
@@ -1358,8 +1307,6 @@ func (a *App) regionRow() {
 	ui.Show(func() bool {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revSearchUI.Get()
 		return store.SearchTermStorefront(a.Store.Search.Term) == "" && len(a.Store.SearchRegions()) >= 2
@@ -1388,9 +1335,6 @@ func (a *App) groupPills(q *store.Search) {
 	ui.Watch(func() int {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revServer.Get()
 		_ = a.sig.revSearchUI.Get()
 		return max(slices.Index(groups, q.Focus), 0)
 	}, func(idx, _ int) {
@@ -1427,9 +1371,6 @@ func (a *App) groupPills(q *store.Search) {
 		focusRingWhen(seg, radiusFull, func() bool {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
 			return sel.Get() == idx && seg.Focused() && !seg.FocusVisible() && a.tabsKeyed
 		})
@@ -1445,9 +1386,6 @@ func (a *App) groupPills(q *store.Search) {
 	ui.Effect(func() {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revServer.Get()
 		_ = a.sig.revSearchUI.Get()
 		if a.focusTabs {
 			idx := max(slices.Index(groups, q.Focus), 0)
@@ -1549,9 +1487,6 @@ func (a *App) artistView(width func() float32) {
 		ui.DynamicOn(func() artistBackCopy {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
 			if s.Search.Term == "" {
 				if len(s.Omni.Links) > 0 {
@@ -1577,18 +1512,12 @@ func (a *App) artistView(width func() float32) {
 			focusRingWhen(back, radiusControl, func() bool {
 				_ = a.sig.revSearch.Get()
 				_ = a.sig.revArtist.Get()
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revRecords.Get()
-				_ = a.sig.revServer.Get()
 				_ = a.sig.revSearchUI.Get()
 				return back.Focused() && !back.FocusVisible() && a.backKeyed
 			})
 			ui.Effect(func() {
 				_ = a.sig.revSearch.Get()
 				_ = a.sig.revArtist.Get()
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revRecords.Get()
-				_ = a.sig.revServer.Get()
 				_ = a.sig.revSearchUI.Get()
 				if a.focusArtistBack && a.artistBack.Valid() {
 					a.focusArtistBack = false
@@ -1609,9 +1538,6 @@ func (a *App) artistView(width func() float32) {
 			cover := widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.revSearch.Get()
 				_ = a.sig.revArtist.Get()
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revRecords.Get()
-				_ = a.sig.revServer.Get()
 				_ = a.sig.revSearchUI.Get()
 				_ = a.sig.fly.Get()
 				h := currentArtist().Artist
@@ -1636,18 +1562,12 @@ func (a *App) artistView(width func() float32) {
 				ui.Text(func() string {
 					_ = a.sig.revSearch.Get()
 					_ = a.sig.revArtist.Get()
-					_ = a.sig.revJobStatus.Get()
-					_ = a.sig.revRecords.Get()
-					_ = a.sig.revServer.Get()
 					_ = a.sig.revSearchUI.Get()
 					return firstNonEmptyStr(currentArtist().Artist.Name, locales.ArtistDefaultName())
 				}).Style(nameStyle, style.SingleLine(true), style.Ellipsis("…"))
 				ui.Text(func() string {
 					_ = a.sig.revSearch.Get()
 					_ = a.sig.revArtist.Get()
-					_ = a.sig.revJobStatus.Get()
-					_ = a.sig.revRecords.Get()
-					_ = a.sig.revServer.Get()
 					_ = a.sig.revSearchUI.Get()
 					ar := currentArtist()
 					facts := []string{}
@@ -1663,9 +1583,6 @@ func (a *App) artistView(width func() float32) {
 			ui.DynamicOn(func() int {
 				_ = a.sig.revSearch.Get()
 				_ = a.sig.revArtist.Get()
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revRecords.Get()
-				_ = a.sig.revServer.Get()
 				_ = a.sig.revSearchUI.Get()
 				ar := currentArtist()
 				if ar.Status != store.SearchReady {
@@ -1692,9 +1609,6 @@ func (a *App) artistView(width func() float32) {
 	contentMode := func() artistContentMode {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revServer.Get()
 		_ = a.sig.revSearchUI.Get()
 		ar := currentArtist()
 		switch ar.Status {
@@ -1715,9 +1629,6 @@ func (a *App) artistView(width func() float32) {
 			ui.DynamicOn(func() string {
 				_ = a.sig.revSearch.Get()
 				_ = a.sig.revArtist.Get()
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revRecords.Get()
-				_ = a.sig.revServer.Get()
 				_ = a.sig.revSearchUI.Get()
 				return currentArtist().Err
 			}, func(why string) {
@@ -1730,9 +1641,6 @@ func (a *App) artistView(width func() float32) {
 			ui.DynamicOn(func() string {
 				_ = a.sig.revSearch.Get()
 				_ = a.sig.revArtist.Get()
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revRecords.Get()
-				_ = a.sig.revServer.Get()
 				_ = a.sig.revSearchUI.Get()
 				ar := currentArtist()
 				return activeArtistInclude(ar, artistShelfOptions(ar))
@@ -1750,9 +1658,6 @@ func (a *App) artistView(width func() float32) {
 						ui.LiveOpacity(func() float32 {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
-							_ = a.sig.revJobStatus.Get()
-							_ = a.sig.revRecords.Get()
-							_ = a.sig.revServer.Get()
 							_ = a.sig.revSearchUI.Get()
 							sliding, alpha, _ := a.artistSlide.slide.eval(a.PageMotion)
 							if sliding {
@@ -1775,9 +1680,6 @@ func (a *App) artistView(width func() float32) {
 						a.tileGrid("album", func() []client.SearchHit {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
-							_ = a.sig.revJobStatus.Get()
-							_ = a.sig.revRecords.Get()
-							_ = a.sig.revServer.Get()
 							_ = a.sig.revSearchUI.Get()
 							ar := currentArtist()
 							if ar.Status == store.SearchLoading {
@@ -1787,18 +1689,12 @@ func (a *App) artistView(width func() float32) {
 						}, func() bool {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
-							_ = a.sig.revJobStatus.Get()
-							_ = a.sig.revRecords.Get()
-							_ = a.sig.revServer.Get()
 							_ = a.sig.revSearchUI.Get()
 							ar := currentArtist()
 							return ar.Status != store.SearchLoading && ar.Albums.NextOffset == 0
 						}, func() int {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
-							_ = a.sig.revJobStatus.Get()
-							_ = a.sig.revRecords.Get()
-							_ = a.sig.revServer.Get()
 							_ = a.sig.revSearchUI.Get()
 							ar := currentArtist()
 							if ar.Status == store.SearchLoading {
@@ -1816,9 +1712,6 @@ func (a *App) artistView(width func() float32) {
 						ui.DynamicOn(func() moreKey {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
-							_ = a.sig.revJobStatus.Get()
-							_ = a.sig.revRecords.Get()
-							_ = a.sig.revServer.Get()
 							_ = a.sig.revSearchUI.Get()
 							ar := currentArtist()
 							return moreKey{more: ar.Albums.NextOffset > 0, st: ar.More}
@@ -1841,9 +1734,6 @@ func (a *App) artistShelfPills(currentArtist func() *store.ArtistPages) {
 	ui.DynamicOn(func() string {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revServer.Get()
 		_ = a.sig.revSearchUI.Get()
 		ar := currentArtist()
 		opts := artistShelfOptions(ar)
@@ -1879,9 +1769,6 @@ func (a *App) artistShelfPills(currentArtist func() *store.ArtistPages) {
 		ui.Watch(func() int {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
 			ar := currentArtist()
 			return indexFor(activeArtistInclude(ar, opts))
@@ -2437,7 +2324,6 @@ func (a *App) downloadAll(currentArtist func() *store.ArtistPages) {
 		_ = a.sig.revArtist.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revServer.Get()
 		_ = a.sig.revSearchUI.Get()
 		ar := currentArtist()
 		if m, _ := s.HitMark(ar.Artist); m == store.MarkActive {
@@ -2569,7 +2455,6 @@ func (a *App) artistConfirmDialog() {
 			style.Width(440), style.Padding(padCard), style.Gap(12),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
 			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.Text(title).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
 		ui.Text(body).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))

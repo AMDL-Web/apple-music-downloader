@@ -102,8 +102,12 @@ func (a *App) sidebar(vib ui.Reader[bool], side *ui.Animated) {
 					a.nowSlot()
 					a.upgradeProgressSlot()
 					a.updateSlot()
-					a.classicConsoleSlot()
-					a.serverCard()
+					if a.BrowserDemo != nil {
+						a.browserDemoCard()
+					} else {
+						a.classicConsoleSlot()
+						a.serverCard()
+					}
 				})
 			})
 		})
@@ -347,21 +351,26 @@ func (a *App) updateSlot() {
 	type updateKey struct {
 		title string
 		sub   string
+		demo  bool
 	}
 	readKey := func() (updateKey, bool) {
 		_ = a.sig.revUpdater.Get()
-		u := a.Updater
-		if u == nil || !u.HasPrompt() {
-			return updateKey{}, false
+		if u := a.Updater; u != nil && u.HasPrompt() {
+			title, sub := locales.SidebarUpdateAvailable(), ""
+			if u.State == updater.PhaseReadyToRestart {
+				title = locales.SidebarUpdateReady()
+				sub = locales.SidebarRestartForVersion(u.Installed)
+			} else if u.Available != nil {
+				sub = "v" + u.Available.Version
+			}
+			return updateKey{title: title, sub: sub}, true
 		}
-		title, sub := locales.SidebarUpdateAvailable(), ""
-		if u.State == updater.PhaseReadyToRestart {
-			title = locales.SidebarUpdateReady()
-			sub = locales.SidebarRestartForVersion(u.Installed)
-		} else if u.Available != nil {
-			sub = "v" + u.Available.Version
+		if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {
+			if upd := d.AvailableUpdate(); upd != nil && upd.Version != "" {
+				return updateKey{title: locales.SidebarUpdateAvailable(), sub: upd.Version, demo: true}, true
+			}
 		}
-		return updateKey{title: title, sub: sub}, true
+		return updateKey{}, false
 	}
 	ui.Show(func() bool {
 		_, ok := readKey()
@@ -387,7 +396,11 @@ func (a *App) updateSlot() {
 				card := ui.ButtonBase().Key("update-prompt").Style(style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
 				paintSideFill(card, adaptiveInk.AccentSoft, adaptiveInk.Track)
 				card.OnClick(func() {
-					a.GoSettings("updates")
+					if uk.demo {
+						a.GoSettings("connection")
+					} else {
+						a.GoSettings("updates")
+					}
 				})
 				card.OnHover(func(in bool) {
 					if in {
@@ -406,6 +419,40 @@ func (a *App) updateSlot() {
 					})
 				})
 			})
+		})
+	})
+}
+
+func (a *App) browserDemoCard() {
+	title := a.BrowserDemo.title()
+	card := ui.ButtonBase().Key("browser-demo").Label(title).Style(
+		style.Height(50), style.Padding(0, 10), style.Gap(10), style.Radius(radiusControl),
+		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+	)
+	paintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
+	card.OnClick(func() { a.GoSettings("connection") })
+	card.OnHover(func(in bool) {
+		if in {
+			a.warmSettings()
+		}
+	})
+	label := a.BrowserDemo.Label
+	if label != "" {
+		card.Tooltip(label)
+	}
+	card.Children(func() {
+		ui.Box().Style(
+			style.Width(30), style.Height(30), style.Radius(radiusInner),
+			style.Background(adaptiveInk.AccentSoft), style.Align(style.Center), style.Justify(style.Center),
+		).Children(func() {
+			ui.Icon(icSliders).Style(style.FontSize(15), style.TextColor(adaptiveInk.Accent))
+		})
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true))
+			if label != "" {
+				ui.Text(label).Style(style.FontSize(10.5), style.FontFeatures("tnum"),
+					style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+			}
 		})
 	})
 }

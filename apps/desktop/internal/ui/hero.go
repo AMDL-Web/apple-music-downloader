@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"runtime"
 	"time"
 	"unicode/utf8"
+	"weak"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -65,12 +67,45 @@ func (l heroLayout) artistHeight(c *ui.Context, artist string) float32 {
 	return max(float32(24), c.ShapeText(artist, style.Of(style.FontSize(heroArtist), style.SingleLine(true)), 0).Height)
 }
 
+// The queue prewarms the same measurements before collectionHero mounts.
+// MyGo performs both on the UI thread. Keep only a bounded set of scalar
+// results, without retaining the window or its text layouts.
+type heroMetricsKey struct {
+	window                weak.Pointer[ui.Context]
+	locale, font, display string
+	scale, zoom           float32
+	compact               bool
+}
+
+type heroTitleKey struct {
+	heroMetricsKey
+	title, artist string
+	width         float32
+}
+
+type heroTitleResult struct {
+	size    float32
+	wrapped string
+}
+
+var heroTitles = make(map[heroTitleKey]heroTitleResult)
+var heroBudgets = make(map[heroMetricsKey]float32)
+
+func (l heroLayout) metricsKey(c *ui.Context) heroMetricsKey {
+	return heroMetricsKey{weak.Make(c), c.Locale(), c.Theme().Font, activeUIFont, c.Scale().Get(), c.Zoom(), l.compact}
+}
+
 // titleHeightBudget returns the vertical room available for the title inside
 // l.cover after accounting for the platform's actual shaped heights of the
 // kicker, artist/tag row, stats band, and album progress bar.
 func (l heroLayout) titleHeightBudget(c *ui.Context, artist string) float32 {
-	kickerH := c.ShapeText("ALBUM", style.Of(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77)), 0).Height
+	// Artist fallback fonts can change the row height even in one locale.
 	artistH := l.artistHeight(c, artist)
+	key := l.metricsKey(c)
+	if h, ok := heroBudgets[key]; ok {
+		return h - artistH
+	}
+	kickerH := c.ShapeText("ALBUM", style.Of(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77)), 0).Height
 	statSize := float32(22)
 	if l.compact {
 		statSize = 18
@@ -78,8 +113,12 @@ func (l heroLayout) titleHeightBudget(c *ui.Context, artist string) float32 {
 	statValH := c.ShapeText("0:05", style.Of(metaStyle(statSize), style.FontWeight(600), style.SingleLine(true)), 0).Height
 	progTextH := c.ShapeText("40 / 40", style.Of(metaStyle(12), style.SingleLine(true)), 0).Height
 	bandH := (kickerH + 2 + statValH) + 12 + (8 + 5 + progTextH)
-	fixedH := kickerH + heroTopGap + heroTopGap + artistH + heroColGap + bandH
-	return l.cover - fixedH
+	fixedH := kickerH + heroTopGap + heroTopGap + heroColGap + bandH
+	if len(heroBudgets) >= 16 {
+		clear(heroBudgets)
+	}
+	heroBudgets[key] = l.cover - fixedH
+	return heroBudgets[key] - artistH
 }
 
 func (l heroLayout) titleSizeForWidth(c *ui.Context, title string) float32 {
@@ -102,6 +141,19 @@ func (l heroLayout) titleSizeForWidth(c *ui.Context, title string) float32 {
 // Reuse the final wrap instead of shaping it again on the click that
 // opens this page. Only shrink to fit the actual two-line height budget.
 func (l heroLayout) titleSize(c *ui.Context, title, artist string) (float32, string) {
+	key := heroTitleKey{l.metricsKey(c), title, artist, l.width}
+	if result, ok := heroTitles[key]; ok {
+		return result.size, result.wrapped
+	}
+	size, wrapped := l.measureTitle(c, title, artist)
+	if len(heroTitles) >= 64 {
+		clear(heroTitles)
+	}
+	heroTitles[key] = heroTitleResult{size, wrapped}
+	return size, wrapped
+}
+
+func (l heroLayout) measureTitle(c *ui.Context, title, artist string) (float32, string) {
 	size := l.titleSizeForWidth(c, title)
 	budget := l.titleHeightBudget(c, artist)
 	minSize := float32(20)
@@ -255,14 +307,17 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 								from := a.fly.partsFrom()
 								return unit((a.fly.q - from) / (1 - from))
 							}),
-						).Blur(func() float64 {
-							_ = a.sig.fly.Get()
-							if !a.tagFlies() || a.fly.growing() || a.fly.still || a.fly.grow {
-								return 0
-							}
-							from := a.fly.partsFrom()
-							return flightBlurRadius(unit((a.fly.q - from) / (1 - from)))
-						})
+						)
+						if runtime.GOOS != "js" {
+							rest.Blur(func() float64 {
+								_ = a.sig.fly.Get()
+								if !a.tagFlies() || a.fly.growing() || a.fly.still || a.fly.grow {
+									return 0
+								}
+								from := a.fly.partsFrom()
+								return flightBlurRadius(unit((a.fly.q - from) / (1 - from)))
+							})
+						}
 						rest.Children(func() {
 							ui.For(func() []string {
 								return spec().hints

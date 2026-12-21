@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/format"
@@ -50,6 +51,10 @@ func statusColumns(width float32) int {
 func (a *App) statusBoard(widthFn func() float32) {
 	c := ui.Current()
 	sv := &a.Store.Server
+	order := statusBoardOrder
+	if a.BrowserFiles != nil {
+		order = []string{"account", "quality", "files", "jobs", "library_sync", "logging"}
+	}
 	type boardLayoutKey struct {
 		ready        bool
 		cols         int
@@ -76,7 +81,7 @@ func (a *App) statusBoard(widthFn func() float32) {
 				if !lk.reduceMotion {
 					pulse = ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
 				}
-				for _, id := range statusBoardOrder {
+				for _, id := range order {
 					attrs := []style.Attr{
 						style.Height(statusCardHeight),
 						style.Radius(radiusTile),
@@ -94,7 +99,7 @@ func (a *App) statusBoard(widthFn func() float32) {
 				}
 				return
 			}
-			for _, domainID := range statusBoardOrder {
+			for _, domainID := range order {
 				id := domainID
 				span := statusBoardSpan(id, lk.cols, lk.narrow)
 				el := a.domainCard(id, span)
@@ -117,6 +122,18 @@ func (a *App) domainCard(id string, span int) ui.Element {
 	case "quality":
 		return a.downloadedCard(sv, span)
 	case "files":
+		if a.BrowserFiles != nil {
+			return statusCard("files", span, icDisk, locales.SettingsNavFiles(), func() {}, func() {
+				if s := a.set.browserFiles; s != nil {
+					ui.Text(func() string { return locales.BrowserFilesCount(s.Get().Count) }).
+						Style(style.FontSize(24), style.FontWeight(600), style.SingleLine(true))
+					ui.Spacer()
+					cardFootFn(func() string { return s.Get().help() })
+				} else {
+					cardFoot(locales.BrowserFilesUnavailable())
+				}
+			})
+		}
 		return a.filesCard(sv, span)
 	case "jobs":
 		return a.workersCard(sv, span)
@@ -218,7 +235,7 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 		ui.Row().Style(style.Gap(12), style.Grow(1), style.Align(style.Center)).Children(func() {
 			displayFn(func() string { return healthMemo.Get().word }, 30).TooltipTruncated().Style(
 				style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
-			planetFn(func() style.Color { return healthMemo.Get().glow })
+			a.planetFn(func() style.Color { return healthMemo.Get().glow })
 		})
 		cardFootFn(func() string { return healthMemo.Get().foot })
 	})
@@ -227,12 +244,12 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 // planetFn is the health card's glowing sphere, lit from the top left in
 // glowFn()'s color. It breathes slowly unless the system asks for less motion,
 // responding live to ReduceMotion preference changes.
-func planetFn(glowFn func() style.Color) {
+func (a *App) planetFn(glowFn func() style.Color) {
 	c := ui.Current()
 	deep := style.Hex("#05104b")
 	inset := style.BoxShadow{Spread: 1, Color: style.RGBA(255, 255, 255, 0.08), Inset: true}
 	ui.DynamicOn(func() bool {
-		return c.Preferences().ReduceMotion
+		return c.Preferences().ReduceMotion || a.sig.screen.Get() != ScreenSettings || a.playerExpanded() || a.scrollState("settings").Y() >= 320
 	}, func(reduced bool) {
 		var breathAnim *ui.Animated
 		if !reduced {
@@ -254,25 +271,46 @@ func planetFn(glowFn func() style.Color) {
 					{Color: mid, At: 0.75},
 					{Color: deep, At: 1},
 				}}),
-				style.Shadow(func() []style.BoxShadow {
-					b := float32(0.5)
-					if breathAnim != nil {
-						b = breathAnim.Get()
-					}
-					return []style.BoxShadow{
-						{Blur: 22 + 12*b, Color: glow.Alpha(0.25 + 0.15*b)},
-						inset,
-					}
-				}),
+				style.Shadow(inset),
 				style.BorderWidth(1), style.BorderColor(adaptiveInk.CoverBorder),
 			}
-			// The light's reflection, high on the left.
-			ui.Box().Style(attrs...).Children(func() {
-				ui.Box().Style(
-					style.Width(22), style.Height(19), style.Radius(radiusFull),
-					style.Background(style.RGBA(255, 255, 255, 0.55)),
-					style.Position(style.Absolute), style.Left(10), style.Top(7),
-				).Blur(6)
+			// Wrap the orb so its breathing ambient halo composites in float32
+			// with IGN dithering over the live card surface (preserving hover
+			// fill, borders, and wallpaper glass).
+			ui.Box().Style(style.Width(58), style.Height(58), style.NoShrink(true)).Children(func() {
+				haloFor := func(b float32) widgets.SoftShadow {
+					return widgets.SoftShadow{
+						Blur:   22 + 12*b,
+						Radius: 29,
+						Color:  glow.Alpha(0.25 + 0.15*b),
+						Ground: style.Transparent,
+						Pad:    64,
+					}
+				}
+				if breathAnim != nil {
+					widgets.ShowSoftShadow(func() widgets.SoftShadow {
+						return haloFor(breathAnim.Get())
+					})
+				} else {
+					widgets.ShowSoftShadowStatic(haloFor(0.5))
+				}
+				// The light's reflection, high on the left.
+				ui.Box().Style(attrs...).Children(func() {
+					ui.Box().Style(
+						style.Width(22), style.Height(19), style.Radius(radiusFull),
+						style.Position(style.Absolute), style.Left(10), style.Top(7),
+					).Draw(func(paint *ui.Painter, r ui.Rect) {
+						// A radial gradient keeps the reflection on the main pass. Blur
+						// would allocate a transient FBO on every breathing tick.
+						paint.FillRadialGradient(r, ui.RadialGradient{
+							Center: ui.Point{X: .5, Y: .5}, Radius: r.W / 2,
+							Stops: []ui.GradientStop{
+								{Color: style.RGBA(255, 255, 255, .55), At: 0},
+								{Color: style.RGBA(255, 255, 255, 0), At: 1},
+							},
+						}, r.H/2)
+					})
+				})
 			})
 		})
 	})

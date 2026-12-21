@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/player/audio"
+
 	"amdl/internal/buildinfo"
 	"amdl/internal/client"
 	"amdl/internal/config"
@@ -42,12 +44,54 @@ func newClientLogging(diskPath string) *logging.System {
 	return sys
 }
 
+func (a *App) clientDiagnosticMode() string {
+	switch {
+	case a.demo != nil:
+		return "demo"
+	case a.settings.Mode != "":
+		return string(a.settings.Mode)
+	case runtime.GOOS == "js":
+		return "wasm"
+	default:
+		return "standalone"
+	}
+}
+
+func (a *App) formatDesktopLogHeader() string {
+	info := buildinfo.Get()
+	var b strings.Builder
+	fmt.Fprintf(&b, "# AMDL Client Diagnostics\n")
+	fmt.Fprintf(&b, "# Version: %s (commit %s, built %s)\n", info.Version, info.Commit, info.BuildDate)
+	out := audio.Status()
+	outputDesc := "inactive"
+	if out.Backend != "" || out.SampleRate > 0 {
+		backend := out.Backend
+		if backend == "" {
+			backend = "default"
+		}
+		outputDesc = fmt.Sprintf("%s %dHz", backend, out.SampleRate)
+		if out.HardwareRate > 0 && out.HardwareRate != out.SampleRate {
+			outputDesc += fmt.Sprintf(" (hw %dHz)", out.HardwareRate)
+		}
+		if out.Format != "" {
+			outputDesc += " " + out.Format
+		}
+		if out.BitPerfect {
+			outputDesc += " bit-perfect"
+		}
+	}
+	fmt.Fprintf(&b, "# Runtime: %s %s/%s | Mode: %s | Output: %s\n",
+		runtime.Version(), runtime.GOOS, runtime.GOARCH, a.clientDiagnosticMode(), outputDesc)
+	return b.String()
+}
+
 func (a *App) formatDesktopLog(homeDir string) string {
 	if a.clientLogs == nil || a.clientLogs.Flight == nil {
 		return ""
 	}
 	entries := a.clientLogs.Flight.Snapshot(logging.Filter{})
 	var b strings.Builder
+	b.WriteString(a.formatDesktopLogHeader())
 	for _, e := range entries {
 		clean := logging.SanitizeEntry(e, homeDir)
 		b.WriteString(logging.FormatTextLine(clean))

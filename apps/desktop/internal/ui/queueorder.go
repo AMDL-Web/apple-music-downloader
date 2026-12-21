@@ -389,8 +389,12 @@ func (a *App) upNextRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 				ExitDuration: 90 * time.Millisecond,
 				ExitEase:     ui.EaseOut,
 			})
+			exitAttr := style.Exit(style.Opacity(0))
+			if runtime.GOOS != "js" {
+				exitAttr = style.Exit(style.Of(style.Opacity(0), style.Blur(4)))
+			}
 			return style.Of(
-				style.Exit(style.Of(style.Opacity(0), style.Blur(4))),
+				exitAttr,
 				ui.Animate(&tr),
 			)
 		}))

@@ -278,6 +278,11 @@ func (a *App) initView() error {
 		a.view.SwitchToClassicConsole = switchToClassicConsole
 		a.view.MarkWASMWelcomeSeen = saveBrowserWASMWelcomeVersion
 	}
+	if a.opts.BrowserStandalone {
+		a.view.BrowserDemo = browserDemoSettings(func() { a.postUpdater(func() {}) })
+		a.view.BrowserFiles = browserFileSettings()
+		a.view.MarkBrowserSetupDone = saveBrowserSetupDone
+	}
 	if a.opts.BrowserConsole || (runtime.GOOS == "js" && a.demo == nil) {
 		a.view.NotifyPermission = shell.BrowserNotificationPermission
 		a.view.RequestNotifyPermission = func(done func(shell.NotifyPermission)) {
@@ -381,6 +386,16 @@ func (a *App) applyInitialScreen() {
 			} else {
 				a.view.FocusField()
 			}
+			break
+		}
+		if shouldShowBrowserFirstSetup(
+			a.opts.BrowserStandalone,
+			a.view.BrowserDemo != nil,
+			a.demo != nil,
+			a.opts.Shots,
+			loadBrowserSetupDone(),
+		) {
+			a.view.OpenFirstSetup()
 			break
 		}
 		var legacy *mode.LegacyWrapper
@@ -841,10 +856,15 @@ func (a *App) postUpdater(fn func()) {
 }
 
 func (a *App) afterStoreDomainChange() {
+	const shellDomains = store.DirtySummary | store.DirtyJobStatus | store.DirtyJobs
+	var syncShell bool
+	if a.shell != nil && a.store != nil {
+		syncShell = a.store.DirtyMask()&shellDomains != 0
+	}
 	if a.view != nil {
 		a.view.SyncStore()
 	}
-	if a.shell != nil {
+	if syncShell {
 		a.shell.Sync(a.store.Summary())
 	}
 }

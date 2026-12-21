@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -119,18 +120,30 @@ func (a *App) dropZone() {
 	).PassThrough(true)
 	a.wallpaperScrimSurface(veil)
 	veil.Children(func() {
-		ui.Column().Key("drop-card").Style(
-			s.Width(360), s.MaxWidth(s.Percent(100)), s.Height(176), s.Gap(12),
-			s.Align(s.Center), s.Justify(s.Center), s.Radius(radiusCard),
-			s.Background(adaptiveInk.Raise), s.BorderWidth(1.5), s.BorderColor(adaptiveInk.Accent), s.BorderStyle(s.Dashed),
-			s.Shadow(s.BoxShadow{X: 0, Y: 24, Blur: 56, Spread: -12, Color: s.RGBA(0, 0, 0, 0.45)}),
+		wrap := ui.Box().Key("drop-card-wrap").Style(
+			s.Width(360), s.MaxWidth(s.Percent(100)), s.Height(176),
 			s.Enter(s.Opacity(0), s.Scale(0.96), s.Y(8)),
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true}),
-		).Children(func() {
-			ui.Box().Style(s.Width(44), s.Height(44), s.Radius(radiusFull), s.Background(adaptiveInk.AccentSoft), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Icon(icLink).Style(s.FontSize(22), s.TextColor(adaptiveInk.Accent))
+		)
+		wrap.Children(func() {
+			widgets.ShowSoftShadowStatic(widgets.SoftShadow{
+				OffsetY: 24,
+				Blur:    56,
+				Spread:  -12,
+				Radius:  radiusCard,
+				Color:   s.RGBA(0, 0, 0, 0.45),
+				Ground:  s.Transparent,
 			})
-			ui.Text(locales.HomeDropToDownload()).Style(s.FontSize(15), s.FontWeight(650))
+			ui.Column().Key("drop-card").Style(
+				s.Width(s.Fill), s.Height(s.Fill), s.Gap(12),
+				s.Align(s.Center), s.Justify(s.Center), s.Radius(radiusCard),
+				s.Background(adaptiveInk.Raise), s.BorderWidth(1.5), s.BorderColor(adaptiveInk.Accent), s.BorderStyle(s.Dashed),
+			).Children(func() {
+				ui.Box().Style(s.Width(44), s.Height(44), s.Radius(radiusFull), s.Background(adaptiveInk.AccentSoft), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Icon(icLink).Style(s.FontSize(22), s.TextColor(adaptiveInk.Accent))
+				})
+				ui.Text(locales.HomeDropToDownload()).Style(s.FontSize(15), s.FontWeight(650))
+			})
 		})
 	})
 }

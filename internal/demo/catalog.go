@@ -270,11 +270,16 @@ func cover(a *album, px int) []byte {
 		for x := range px {
 			u, v := float64(x)/float64(px), float64(y)/float64(px)
 			t := (u + v) / 2
-			c := mix(bg, darken(bg, 0.55), t)
+			// Light IGN dither keeps synthetic demo covers free of 8-bit
+			// diagonal bands even after slight GPU resampling (e.g. 512->496px)
+			// during GPU banding audits without altering the cover palette.
+			dot := float64(x)*0.06711056 + float64(y)*0.00583715
+			n := ((52.982919*(dot-math.Floor(dot)) - math.Floor(52.982919*(dot-math.Floor(dot)))) - 0.5) * 1.6
+			c := mixDither(bg, darken(bg, 0.55), t, n)
 			d := math.Hypot(u-cx, v-cy)
 			// A two-percent edge keeps the disc's rim smooth at every size.
 			if in := 1 - smooth(0.21, 0.23, d); in > 0 {
-				c = mix(c, fg, in)
+				c = mixDither(c, fg, in, n)
 			}
 			img.SetNRGBA(x, y, c)
 		}
@@ -292,8 +297,17 @@ func hexColor(s string) color.NRGBA {
 	return color.NRGBA{r, g, b, 255}
 }
 
-func mix(a, b color.NRGBA, t float64) color.NRGBA {
-	l := func(x, y uint8) uint8 { return uint8(float64(x) + (float64(y)-float64(x))*t + 0.5) }
+func mixDither(a, b color.NRGBA, t, dither float64) color.NRGBA {
+	l := func(x, y uint8) uint8 {
+		v := math.Round(float64(x) + (float64(y)-float64(x))*t + dither)
+		if v < 0 {
+			return 0
+		}
+		if v > 255 {
+			return 255
+		}
+		return uint8(v)
+	}
 	return color.NRGBA{l(a.R, b.R), l(a.G, b.G), l(a.B, b.B), 255}
 }
 

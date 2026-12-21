@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -74,13 +75,17 @@ func ControlTransport(maxParallel int) *http.Transport {
 	if maxParallel <= 0 {
 		maxParallel = 16
 	}
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	return &http.Transport{
-		DialContext:           wispClient.DialContext,
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+		DialContext: wispClient.DialContext,
+		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return wispClient.DialTLSContext(ctx, network, addr, tlsCfg)
+		},
+		TLSClientConfig:       tlsCfg,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          max(32, maxParallel*2),
 		MaxIdleConnsPerHost:   max(16, maxParallel),
-		IdleConnTimeout:       90 * time.Second,
+		IdleConnTimeout:       25 * time.Second,
 		TLSHandshakeTimeout:   20 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 	}

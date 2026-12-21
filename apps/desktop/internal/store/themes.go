@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"os"
 	"strings"
 
 	"amdl/internal/themes"
@@ -24,7 +25,11 @@ type ThemesState struct {
 }
 
 func defaultThemesState() ThemesState {
-	return ThemesState{Active: themes.Selection{ThemeID: "default"}}
+	themeID := "default"
+	if envTheme := strings.TrimSpace(os.Getenv("BROWSER_DEFAULT_THEME")); themes.IsBuiltin(envTheme) {
+		themeID = envTheme
+	}
+	return ThemesState{Active: themes.Selection{ThemeID: themeID}}
 }
 
 // CustomTheme finds a saved custom theme by id, or nil if absent.

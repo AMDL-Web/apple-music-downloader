@@ -13,6 +13,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
@@ -479,6 +480,74 @@ func TestNowPlayingBlocksInputToTheCoveredWindow(t *testing.T) {
 	tt.Key(0, ui.KeySpace)
 	if len(sends) != 1 || !tt.Focused(fieldLabel) {
 		t.Fatalf("player stole typing from the search field: %v", sends)
+	}
+}
+
+func TestNowPlayingTopBarDragsWindow(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenHome
+	p := NewPlayback()
+	a.Player = p
+	p.Available.Set(true)
+	p.Begin([]listening.Track{{ID: "101", Title: "Track"}}, listening.Start{})
+	p.Update(listening.Status{ID: "101", Playing: true, Duration: time.Minute, Volume: .4})
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78})
+	tt.Frame()
+	if err := tt.Click(locales.PlayerNow()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	topMid := ui.Point{X: 560, Y: 26}
+	tt.MoveTo(topMid)
+	tt.Frame()
+
+	for _, tc := range []struct {
+		name string
+		pane playerPane
+	}{
+		{"cover", closedPane},
+		{"lyrics", lyricsPane},
+		{"queue", queuePane},
+	} {
+		p.pane.Set(tc.pane)
+		tt.Frame()
+		if !tt.DragRegionAt(topMid) {
+			t.Fatalf("%s view: top bar at %v is not a window drag region", tc.name, topMid)
+		}
+		if tt.DragRegionAt(ui.Point{X: 560, Y: 200}) {
+			t.Fatalf("%s view: body below top bar unexpectedly drags the window", tc.name)
+		}
+		collapse, ok := tt.Find(locales.PlayerCollapse())
+		if !ok {
+			t.Fatalf("%s view: missing collapse button", tc.name)
+		}
+		if tt.DragRegionAt(collapse.Center()) {
+			t.Fatalf("%s view: visible collapse button became a drag region", tc.name)
+		}
+		vol, ok := tt.Find(locales.PlayerVolume())
+		if !ok {
+			t.Fatalf("%s view: missing volume control", tc.name)
+		}
+		if tt.DragRegionAt(vol.Center()) {
+			t.Fatalf("%s view: visible volume control became a drag region", tc.name)
+		}
+	}
+
+	dragsBefore := tt.WindowDrags()
+	tt.PressButton(topMid, 0, 1)
+	tt.ReleaseButton(topMid, 0)
+	if tt.WindowDrags() != dragsBefore+1 {
+		t.Fatalf("WindowDrags = %d, want %d after pressing empty top bar", tt.WindowDrags(), dragsBefore+1)
+	}
+
+	// Staying idle fades the edge controls out while keeping the top strip draggable.
+	tt.Advance(4 * time.Second)
+	if !tt.DragRegionAt(topMid) {
+		t.Fatal("top bar lost window drag region after edge controls faded out")
 	}
 }
 
@@ -2145,5 +2214,218 @@ func TestLibraryAlbumAndPlaylistPlaybackCarryAccountAndStorefront(t *testing.T) 
 	a.playAlbum(0)
 	if gotStart.Account != "jp-library" || gotStart.Storefront != "jp" {
 		t.Fatalf("library playlist start = %+v, want account=jp-library storefront=jp", gotStart)
+	}
+}
+
+func TestPlayerSlowConnectionNoticeAndGeometryStability(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(mode.DefaultSettings())
+	a.PageMotion = true
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	track := listening.Track{ID: "6817668876", Title: "Sakihokore", Artist: "YOASOBI", Album: "Sakihokore - Single", Duration: 247 * time.Second}
+	p.Begin([]listening.Track{track}, listening.Start{Volume: 0.65})
+	tt.Frame()
+
+	// Normal startup below threshold must not show the slow notice.
+	tt.Advance(2 * time.Second)
+	tt.Frame()
+	if tt.HasText(locales.PlayerSlowConnection()) {
+		t.Fatal("slow notice appeared prematurely during normal startup")
+	}
+
+	// Capture mini-player geometry before slow notice appears.
+	miniTitleBefore, ok := tt.Find(track.Title)
+	if !ok {
+		t.Fatalf("missing mini title: %v", tt.Texts())
+	}
+
+	// Staying in initial loading past slowOpenDelay triggers mini-player notice with 0px shift.
+	tt.Advance(2500 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText(locales.PlayerSlowConnection()) {
+		t.Fatalf("expected mini slow-connection notice after %v, texts=%v", slowOpenDelay, tt.Texts())
+	}
+	miniTitleAfter, _ := tt.Find(track.Title)
+	if miniTitleBefore != miniTitleAfter {
+		t.Fatalf("mini title shifted on slow notice: before=%+v after=%+v", miniTitleBefore, miniTitleAfter)
+	}
+
+	// Entering active playback clears the notice immediately.
+	playing := listening.Status{
+		ID: track.ID, Index: 0, Playing: true, Loading: false, Local: false,
+		Codec: "alac", Position: 5 * time.Second, Duration: track.Duration, Volume: 0.65,
+		Signal: playerstate.Signal{Quality: "hires", BitDepth: 24, SampleRate: 96000},
+	}
+	p.Update(playing)
+	tt.Frame()
+	if tt.HasText(locales.PlayerSlowConnection()) {
+		t.Fatal("slow notice did not clear when playback resumed")
+	}
+
+	// Expand Now Playing deck and record geometry before mid-playback rebuffer.
+	p.expanded.Set(true)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	baseU, baseW, baseSt, baseSW := len(tt.Untracked()), len(tt.OwnedWrites()), len(tt.StaticEffects()), len(tt.StoreWrites())
+	assertNoNewDiag := func(stage string) {
+		t.Helper()
+		if u := tt.Untracked(); len(u) > baseU {
+			t.Errorf("[%s] new Untracked diagnostics: %v", stage, u[baseU:])
+		}
+		if w := tt.OwnedWrites(); len(w) > baseW {
+			t.Errorf("[%s] new OwnedWrites diagnostics: %v", stage, w[baseW:])
+		}
+		if st := tt.StaticEffects(); len(st) > baseSt {
+			t.Errorf("[%s] new StaticEffects diagnostics: %v", stage, st[baseSt:])
+		}
+		if sw := tt.StoreWrites(); len(sw) > baseSW {
+			t.Errorf("[%s] new StoreWrites diagnostics: %v", stage, sw[baseSW:])
+		}
+	}
+	deckTitleBefore, ok := tt.Find(track.Title)
+	if !ok {
+		t.Fatalf("missing deck title: %v", tt.Texts())
+	}
+	badgeBefore, ok := tt.Find("ALAC 24-bit · 96 kHz")
+	if !ok {
+		t.Fatalf("missing quality badge before rebuffer: %v", tt.Texts())
+	}
+
+	// Mid-playback starvation triggers at slowRebufferDelay (2.5s) and keeps
+	// cover/title/quality badge geometry strictly locked (0px shift).
+	starved := playing
+	starved.Loading = true
+	p.Update(starved)
+	tt.Advance(1500 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText(locales.PlayerSlowBuffering()) {
+		t.Fatal("rebuffer notice appeared before slowRebufferDelay")
+	}
+	tt.Advance(1500 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText(locales.PlayerSlowBuffering()) {
+		t.Fatalf("expected expanded deck slow notice after %v, texts=%v", slowRebufferDelay, tt.Texts())
+	}
+	// Let reveal transition settle and verify zero geometry shift.
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	deckTitleAfter, _ := tt.Find(track.Title)
+	badgeAfter, ok := tt.Find("ALAC 24-bit · 96 kHz")
+	if !ok {
+		t.Fatal("quality badge disappeared during slow-connection notice")
+	}
+	if deckTitleBefore != deckTitleAfter {
+		t.Fatalf("deck title shifted during slow notice: before=%+v after=%+v", deckTitleBefore, deckTitleAfter)
+	}
+	if badgeBefore != badgeAfter {
+		t.Fatalf("quality badge shifted during slow notice: before=%+v after=%+v", badgeBefore, badgeAfter)
+	}
+
+	// Local playback must never show slow-connection notices.
+	localLoading := starved
+	localLoading.Local = true
+	p.Update(localLoading)
+	tt.Advance(5 * time.Second)
+	tt.Frame()
+	if tt.HasText(locales.PlayerSlowBuffering()) || tt.HasText(locales.PlayerSlowConnection()) {
+		t.Fatal("local track must not trigger slow-connection notice")
+	}
+
+	// Failure must take precedence over slow-connection notice.
+	p.Update(starved)
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	failed := starved
+	failed.Failure = "network"
+	failed.Loading = false
+	p.Update(failed)
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText(locales.PlayerSlowBuffering()) {
+		t.Fatal("slow notice lingered after playback failed")
+	}
+	assertNoNewDiag("slow-connection-lifecycle")
+}
+
+func TestCapsuleSliderShaderGeometryAndSmoothHoverGrowth(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	render := func(useShader bool, h, frac float32) *image.RGBA {
+		var vals *shader.Values
+		tt := ui.NewTester(func() {
+			ui.Box().Style(s.Width(200), s.Height(24)).Draw(func(p *ui.Painter, r ui.Rect) {
+				p.Fill(r, s.Hex("#000000"), 0)
+				box := ui.Rect{X: 10, Y: 0, W: 180, H: 24}
+				unfilled := s.RGBA(255, 255, 255, 0.25)
+				filled := s.RGBA(255, 255, 255, 0.90)
+				if useShader {
+					paintCapsuleSliderShader(p, &vals, box, h, frac, unfilled, filled)
+				} else {
+					paintCapsuleSlider(p, &vals, box, h, frac, unfilled, filled)
+				}
+			})
+		}, 200, 24)
+		defer tt.Close()
+		tt.SetScale(1)
+		tt.Frame()
+		return tt.Image()
+	}
+
+	for _, tc := range []struct {
+		name      string
+		useShader bool
+	}{
+		{"gpu-shader", true},
+		{"cpu-fallback", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. At 50% (cut at x = 10 + 90 = 100), left half is brightly filled, right half
+			// is translucent unfilled track, and outside the capsule is pure black.
+			img50 := render(tc.useShader, 6, 0.5)
+			left := img50.RGBAAt(50, 12).R
+			right := img50.RGBAAt(150, 12).R
+			outside := img50.RGBAAt(50, 2).R
+			if left < 220 {
+				t.Fatalf("filled left half luma = %d, want >= 220", left)
+			}
+			if right < 50 || right > 80 {
+				t.Fatalf("unfilled right half luma = %d, want ~64", right)
+			}
+			if outside != 0 {
+				t.Fatalf("outside capsule luma = %d, want 0", outside)
+			}
+
+			// 2. At 0%, zero filled pixels appear; at 100%, both ends are filled cleanly.
+			img0 := render(tc.useShader, 6, 0)
+			if got := img0.RGBAAt(13, 12).R; got > 80 {
+				t.Fatalf("0%% slider left cap luma = %d, want unfilled ~64", got)
+			}
+			img100 := render(tc.useShader, 6, 1)
+			if got := img100.RGBAAt(186, 12).R; got < 220 {
+				t.Fatalf("100%% slider right cap luma = %d, want filled >= 220", got)
+			}
+
+			// 3. Fractional hover height growth (4.0 -> 4.5 -> 5.0 -> 6.0) increases
+			// vertical edge coverage smoothly without snapping.
+			var prev uint8
+			for _, h := range []float32{4.0, 4.5, 5.0, 6.0} {
+				img := render(tc.useShader, h, 1)
+				edge := img.RGBAAt(100, 9).R // y=9.5 is 2.5 DIP above center y=12.0
+				if h > 4.0 && edge < prev {
+					t.Fatalf("hover growth height %.1f regressed edge coverage: %d < %d", h, edge, prev)
+				}
+				prev = edge
+			}
+			if prev < 180 {
+				t.Fatalf("at h=6.0 expected strong coverage at y=9.5, got %d", prev)
+			}
+		})
 	}
 }

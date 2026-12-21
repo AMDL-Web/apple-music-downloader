@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"syscall/js"
+
+	appui "amdl/apps/desktop/internal/ui"
 )
 
 const (
@@ -14,6 +16,7 @@ const (
 	browserFontKey            = "amdl:wasm:font"
 	browserNotifyKey          = "amdl:wasm:notify"
 	browserWelcomeVerKey      = "amdl:wasm:welcomeSeenVersion"
+	browserSetupDoneKey       = "amdl:wasm:setupDone"
 	browserPlayerPrefsKey     = "amdl:wasm:playerPrefs"
 	browserReleaseDateFullKey = "amdl:wasm:releaseDateFull"
 	consolePrefCookie         = "amdl_console"
@@ -53,6 +56,79 @@ func browserRemoteURL() string {
 		loc.Get("origin").String(),
 		os.Getenv("AMDL_WASM_CONSOLE") == "1",
 	)
+}
+
+// The public standalone host selects a build and route before starting Wasm.
+// Both stay fixed until reload; no JS reads are needed during rendering.
+func browserDemoSettings(onUpdate func()) *appui.BrowserDemo {
+	host := js.Global().Get("__amdlDemo")
+	if host.Type() != js.TypeObject || host.Get("apply").Type() != js.TypeFunction ||
+		host.Get("welcome").Type() != js.TypeFunction || host.Get("clear").Type() != js.TypeFunction {
+		return nil
+	}
+	versions := host.Get("versions")
+	if !js.Global().Get("Array").Call("isArray", versions).Bool() {
+		return nil
+	}
+	str := func(obj js.Value, key string) string {
+		if v := obj.Get(key); v.Type() == js.TypeString {
+			return strings.TrimSpace(v.String())
+		}
+		return ""
+	}
+	wisp := str(host, "wisp")
+	if strings.EqualFold(wisp, "disabled") {
+		wisp = ""
+	}
+	d := &appui.BrowserDemo{
+		SelfHosted:    strings.EqualFold(str(host, "mode"), "self-hosted"),
+		HasWrapperURL: str(host, "wrapperUrl") != "",
+		Label:         str(host, "label"), Current: str(host, "current"), Wisp: wisp,
+		AvailableUpdate: func() *appui.BrowserDemoUpdate {
+			u := host.Get("availableUpdate")
+			if u.Type() != js.TypeObject {
+				return nil
+			}
+			ver := str(u, "version")
+			if ver == "" {
+				return nil
+			}
+			return &appui.BrowserDemoUpdate{
+				ID:      str(u, "id"),
+				Version: ver,
+				Label:   str(u, "label"),
+			}
+		},
+		InstallUpdate: func() bool {
+			if host.Get("installUpdate").Type() != js.TypeFunction {
+				return false
+			}
+			return host.Call("installUpdate").Truthy()
+		},
+		Apply:   func(id, wisp string) bool { return host.Call("apply", id, wisp).Truthy() },
+		Welcome: func() { host.Call("welcome") },
+		Clear:   func() { host.Call("clear") },
+	}
+	if onUpdate != nil && host.Get("onUpdate").Type() == js.TypeFunction {
+		cb := js.FuncOf(func(js.Value, []js.Value) any {
+			onUpdate()
+			return nil
+		})
+		host.Call("onUpdate", cb)
+	}
+	for i := range versions.Length() {
+		v := versions.Index(i)
+		if v.Type() != js.TypeObject {
+			continue
+		}
+		if id := str(v, "id"); id != "" {
+			d.Versions = append(d.Versions, appui.BrowserDemoVersion{ID: id, Label: str(v, "label")})
+		}
+	}
+	if d.Current == "" || len(d.Versions) == 0 {
+		return nil
+	}
+	return d
 }
 
 func loadBrowserTheme() string {
@@ -144,6 +220,25 @@ func saveBrowserWASMWelcomeVersion(version string) {
 		return
 	}
 	storage.Call("setItem", browserWelcomeVerKey, v)
+}
+
+func loadBrowserSetupDone() bool {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return false
+	}
+	v := storage.Call("getItem", browserSetupDoneKey)
+	return v.Type() == js.TypeString && v.String() == "1"
+}
+
+func saveBrowserSetupDone() {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return
+	}
+	storage.Call("setItem", browserSetupDoneKey, "1")
 }
 
 func loadBrowserPlayerPrefs() string {

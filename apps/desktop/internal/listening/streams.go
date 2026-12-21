@@ -33,6 +33,19 @@ func playableLocalCodec(raw string) (string, bool) {
 	}
 }
 
+func localStreamQuality(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "aac-binaural", "he-binaural":
+		return playerstate.SlotAtmosBinaural
+	case "aac-downmix", "he-downmix":
+		return playerstate.SlotAtmosDownmix
+	case "he", "he-aac":
+		return playerstate.SlotEfficient
+	default:
+		return playerstate.SlotLocal
+	}
+}
+
 func (l *Library) localTrackStreams(parent context.Context, t Track) ([]playerstate.TrackStream, error) {
 	songID := t.ID
 	if !ampapi.IsCatalogID(songID) {
@@ -67,7 +80,7 @@ func (l *Library) localTrackStreams(parent context.Context, t Track) ([]playerst
 					BitDepth:   f.BitDepth,
 					SampleRate: f.SampleRate,
 					BitRate:    f.Bitrate,
-					Quality:    playerstate.SlotLocal,
+					Quality:    localStreamQuality(f.Codec),
 				})
 			}
 		}

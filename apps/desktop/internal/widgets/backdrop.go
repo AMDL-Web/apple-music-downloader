@@ -5,6 +5,31 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// BackdropShadow describes a large soft rounded-rectangle drop shadow (such as
+// a Hero cover shadow) composited in float32 inside the backdrop pass before a
+// single IGN dithered 8-bit quantization.
+type BackdropShadow struct {
+	// Rect is the shadow-casting box in the backdrop's local DIP coordinates.
+	Rect    ui.Rect
+	Radius  float32
+	OffsetX float32
+	OffsetY float32
+	Blur    float32
+	Spread  float32
+	Color   s.Color
+}
+
+func (sh BackdropShadow) active() bool {
+	return sh.Color.A > 0 && sh.Blur > 0.001 && sh.Rect.W+2*sh.Spread > 0 && sh.Rect.H+2*sh.Spread > 0
+}
+
+// BackdropShadowSource provides a comparable pointer hook to evaluate a
+// BackdropShadow at paint time (after layout finishes) without breaking
+// Backdrop's comparability for ui.Watch.
+type BackdropShadowSource struct {
+	Fn func(backdropBounds ui.Rect) BackdropShadow
+}
+
 // Backdrop lights a screen with an album's palette: two large blurred
 // discs behind the content, as MyGo 云音乐's backdrop does with a cover's
 // main color, drawn over the screen's ground (glow). A change of album
@@ -28,6 +53,12 @@ type Backdrop struct {
 	// which then shows without easing.
 	From *Backdrop
 	Mix  float32
+	// Shadow, when non-nil, evaluates an optional float32-composited shadow in
+	// backdrop-local DIP coordinates at paint time. Bump ShadowRev whenever
+	// shadow geometry or opacity changes so cached opaque backdrops repaint
+	// cleanly while steady frames stay 0-cost.
+	Shadow    *BackdropShadowSource
+	ShadowRev uint64
 	// Flat leaves the discs out: the layer is built and eases as ever, but
 	// draws nothing over the ground. The discs' shader is the costliest
 	// thing a frame draws on the CPU, as a headless Tester does, for tests
@@ -43,13 +74,31 @@ type backdropState struct {
 }
 
 type backdropPaint struct {
-	ground s.Color
-	light  s.Color
-	deep   s.Color
-	flat   bool
+	ground    s.Color
+	light     s.Color
+	deep      s.Color
+	flat      bool
+	hasShadow bool
+	shadowRev uint64
+	shadow    *BackdropShadowSource
 }
 
-func (b *backdropPaint) unlit() bool { return b.flat || b.light.A == 0 && b.deep.A == 0 }
+func (b *backdropPaint) unlit() bool {
+	if b.hasShadow {
+		return false
+	}
+	return b.flat || (b.light.A == 0 && b.deep.A == 0)
+}
+
+func (b *backdropPaint) equal(other backdropPaint) bool {
+	return b.ground == other.ground &&
+		b.light == other.light &&
+		b.deep == other.deep &&
+		b.flat == other.flat &&
+		b.hasShadow == other.hasShadow &&
+		b.shadowRev == other.shadowRev &&
+		b.shadow == other.shadow
+}
 
 // Show builds the backdrop as a layer under its parent's other children.
 func (b Backdrop) Show() {
@@ -124,16 +173,17 @@ func ShowBackdrop(read func() Backdrop) {
 		s.Height(func() s.Length { return s.Px(heightAnim.Get()) }),
 	).PassThrough(true)
 	var layerOpaque, layerWall ui.Element
+	hostBounds := func() ui.Rect { return host.Bounds() }
 	host.Children(func() {
 		ui.Show(opaqueGround.Get, func() {
 			layerWall = ui.Element{}
-			layerOpaque = ui.Box().Key("layer").Style(s.Width(s.Fill), s.Height(s.Fill)).Hidden(paint.unlit()).Cache().Draw(paint.drawGlow())
+			layerOpaque = ui.Box().Key("layer").Style(s.Width(s.Fill), s.Height(s.Fill)).Hidden(paint.unlit()).Cache().Draw(paint.drawGlow(hostBounds))
 		}, func() {
 			layerOpaque = ui.Element{}
 			// Over a wallpaper, render uncached so glowOverBackdrop reads the
 			// live wallpaper pixel via backdropAt and mixes in float32 without
 			// translucent 8-bit alpha banding.
-			layerWall = ui.Box().Key("layer-wall").Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(paint.drawGlowOverBackdrop())
+			layerWall = ui.Box().Key("layer-wall").Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(paint.drawGlowOverBackdrop(hostBounds))
 		})
 	})
 	ui.Effect(func() {
@@ -144,8 +194,16 @@ func ShowBackdrop(read func() Backdrop) {
 			from, fromDeep := b.From.discs()
 			light, deep = premix(from, light, b.Mix), premix(fromDeep, deep, b.Mix)
 		}
-		next := backdropPaint{ground: b.Ground, light: light, deep: deep, flat: b.Flat}
-		if *paint != next {
+		next := backdropPaint{
+			ground:    b.Ground,
+			light:     light,
+			deep:      deep,
+			flat:      b.Flat,
+			hasShadow: b.Shadow != nil && b.Shadow.Fn != nil,
+			shadowRev: b.ShadowRev,
+			shadow:    b.Shadow,
+		}
+		if !paint.equal(next) {
 			*paint = next
 			if layerOpaque.Valid() {
 				// Even an empty cached layer renders into a full-size bitmap.

@@ -11,6 +11,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
@@ -113,6 +114,10 @@ type settingsForm struct {
 	pageSig       *ui.Signal[string]
 	themeSig      *ui.Signal[int]
 	remoteURLSig  *ui.Signal[string]
+	demoVersion   *ui.Signal[string]
+	demoWisp      *ui.Signal[string]
+	demoSaveError *ui.Signal[bool]
+	browserFiles  *ui.Signal[BrowserFileStatus]
 	syncGuideOpen *ui.Signal[bool]
 	followTick    *ui.Signal[uint64]
 	secEls        map[string]ui.Element
@@ -334,6 +339,9 @@ func (a *App) settings() {
 	}
 	f.ensureSignals()
 
+	if a.BrowserFiles != nil && a.BrowserFiles.Watch != nil {
+		f.browserFiles = a.BrowserFiles.watchStatus()
+	}
 	width := a.settingsWidth
 	available := ui.NewMemo(a.settingsBackendAvailable)
 	var area, contentEl ui.Element
@@ -376,7 +384,25 @@ func settingsGroups(available func() bool, build func(settingsNavGroup)) {
 }
 
 func (a *App) showSettingsPage(p settingsPage) bool {
+	if a.BrowserFiles != nil {
+		// The in-page backend has no listener, native proxy/CDN routing,
+		// external processes, disk migrations or desktop updater.
+		switch p.id {
+		case "server", "network", "hooks", "migrations", "updates":
+			return false
+		case "connection":
+			return a.BrowserDemo != nil
+		}
+	}
 	return !(a.BrowserConsole && p.id == "updates" || p.id == "playback" && a.Player == nil)
+}
+
+// Keep the connection anchor for deep links and staged settings layout.
+func (a *App) settingsPageForHost(p settingsPage) settingsPage {
+	if a.BrowserDemo != nil && p.id == "connection" {
+		p.label, p.icon = a.BrowserDemo.title, icSliders
+	}
+	return p
 }
 
 func (a *App) settingsNavigation(available func() bool) {
@@ -396,6 +422,7 @@ func (a *App) settingsNavigation(available func() bool) {
 	ui.Column().Style(style.Width(settingsNavWidth), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0)).Children(func() {
 		ui.Text(locales.NavSettings()).Style(style.Padding(12, 20, 8, 20), style.FontSize(16), style.FontWeight(650))
 		nav := ui.ScrollView().Key("settings-nav").Style(style.Grow(1), style.MinHeight(0)).TrackScroll(navSt)
+		a.glassSurface(nav)
 		a.bindScrollbar(nav)
 		nav.Children(func() {
 			ui.Column().Style(style.Padding(4, 10, 12, 10), style.Gap(2)).Children(func() {
@@ -407,7 +434,7 @@ func (a *App) settingsNavigation(available func() bool) {
 					}
 					for _, p := range group.pages {
 						if a.showSettingsPage(p) {
-							a.settingsNavItem(pageSel, navExtent, idle.Get, p)
+							a.settingsNavItem(pageSel, navExtent, idle.Get, a.settingsPageForHost(p))
 						}
 					}
 				})
@@ -446,32 +473,44 @@ func (a *App) restartBar(width func() float32) {
 		return len(cf.PendingRestart) > 0 && !s.AutoRestart && !s.Server.Read.IsZero()
 	}, func() {
 		ui.Row().Key("restart-lane").Style(style.Position(style.Absolute), style.Left(settingsNavWidth), style.Right(0), style.Bottom(restartBarBottom), style.Justify(style.Center)).PassThrough(true).Children(func() {
-			bar := ui.Row().Key("restart-bar").Style(
+			ui.Box().Style(
 				style.Width(func() style.Length { return style.Px(min(width(), restartBarWidth)) }),
-				style.Height(restartBarHeight), style.Padding(7), style.PaddingStart(16), style.Gap(12),
-				style.Radius(radiusFull), style.Align(style.Center),
-				style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-				style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: -14, Color: style.RGBA(0, 0, 0, 0.4)}),
-			).Material(glass.Glass{})
-			bar.Children(func() {
-				ui.Text(func() string {
-					_ = a.sig.revConfig.Get()
-					names := strings.Join(pendingLabels(cf.PendingRestart), ", ")
-					return locales.SettingsRestartToApply(names)
-				}).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-				ui.DynamicOn(func() bool {
-					_ = a.sig.revConfig.Get()
-					return cf.Restarting
-				}, func(restarting bool) {
-					text := locales.ActionRestart()
-					if restarting {
-						text = locales.ActionRestarting()
-					}
-					buttonRoom(buttonPrimary, text, locales.ActionRestarting(), nil, restarting).OnClick(func() {
-						if !cf.Restarting {
-							s.RestartServer()
-							a.Sync()
+				style.Height(restartBarHeight),
+			).Children(func() {
+				widgets.ShowSoftShadowStatic(widgets.SoftShadow{
+					OffsetY: 18,
+					Blur:    40,
+					Spread:  -14,
+					Radius:  restartBarHeight / 2,
+					Color:   style.RGBA(0, 0, 0, 0.4),
+					Ground:  style.Transparent,
+				})
+				bar := ui.Row().Key("restart-bar").Style(
+					style.Width(style.Fill),
+					style.Height(style.Fill), style.Padding(7), style.PaddingStart(16), style.Gap(12),
+					style.Radius(radiusFull), style.Align(style.Center),
+					style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
+				).Material(glass.Glass{})
+				bar.Children(func() {
+					ui.Text(func() string {
+						_ = a.sig.revConfig.Get()
+						names := strings.Join(pendingLabels(cf.PendingRestart), ", ")
+						return locales.SettingsRestartToApply(names)
+					}).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					ui.DynamicOn(func() bool {
+						_ = a.sig.revConfig.Get()
+						return cf.Restarting
+					}, func(restarting bool) {
+						text := locales.ActionRestart()
+						if restarting {
+							text = locales.ActionRestarting()
 						}
+						buttonRoom(buttonPrimary, text, locales.ActionRestarting(), nil, restarting).OnClick(func() {
+							if !cf.Restarting {
+								s.RestartServer()
+								a.Sync()
+							}
+						})
 					})
 				})
 			})
@@ -572,7 +611,7 @@ func (a *App) settingsSections(width func() float32, available func() bool, sc s
 			if !a.showSettingsPage(page) {
 				continue
 			}
-			mount(page, func() {
+			mount(a.settingsPageForHost(page), func() {
 				switch page.id {
 				case "":
 					ui.Show(available, func() { a.statusBoard(width) }, a.settingsUnavailable)
@@ -643,11 +682,19 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 			delete(f.tops, p.id)
 		}
 	})
+	if p.id != "" && p.id != "connection" {
+		// Clip non-edge sections with a square hardware scissor so off-screen
+		// sections cache O(1) ink bounds and skip painting during scroll.
+		// NoShrink prevents flex-shrink rounding triggered by non-visible
+		// overflow. Leave Status board (planet outer glow) and Connection
+		// (edge-aligned mode cards and "Setup checks" focus rings) unclipped.
+		sec.Style(style.Overflow(style.Clip), style.NoShrink(true))
+	}
 	sec.Children(func() {
 		ui.Row().Style(style.Height(settingsHeadingHeight), style.Gap(10), style.Align(style.Center)).Children(func() {
 			ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
 			display(p.label(), 20).Role(ui.RoleHeading).Level(1).Style(style.SingleLine(true))
-			if p.id == "connection" && !a.BrowserConsole {
+			if p.id == "connection" && !a.BrowserConsole && a.BrowserDemo == nil {
 				ui.Show(func() bool {
 					_ = a.sig.appRuntime.Get()
 					return a.Settings.Mode != ""
@@ -668,9 +715,6 @@ func (f *settingsForm) refreshBounds(area, contentEl ui.Element) {
 	view := area.Bounds()
 	f.areaTop = view.Y
 	contentTop := contentEl.Bounds().Y
-	top := f.areaTop + settingsPinRoom - contentTop
-	nearest, furthest := float32(-1), float32(-math.MaxFloat32)
-	bottom := view.Y + view.H
 	for id, el := range f.secEls {
 		if !el.Valid() {
 			delete(f.tops, id)
@@ -681,14 +725,24 @@ func (f *settingsForm) refreshBounds(area, contentEl ui.Element) {
 			// settingsPinRoom below area's top), so f.tops[id] is directly the
 			// scroll Y that pins section id at settingsPinRoom.
 			f.tops[id] = b.Y - contentTop
-			if b.Y+b.H > view.Y && b.Y < bottom && b.Y > furthest {
-				furthest = b.Y
-				f.resume.last = id
-			}
-			if start := f.tops[id]; start <= top && start > nearest {
-				nearest = start
-				f.resume.first, f.resume.offset = id, top-start
-			}
+		} else {
+			delete(f.tops, id)
+		}
+	}
+}
+
+// Remember the visible range from content-relative measurements. Scroll
+// events never need to walk the element tree for window coordinates.
+func (f *settingsForm) rememberViewport(y, height float32) {
+	nearest, furthest := float32(-1), float32(-math.MaxFloat32)
+	for id, start := range f.tops {
+		if start <= y && start > nearest {
+			nearest = start
+			f.resume.first, f.resume.offset = id, y-start
+		}
+		if start+settingsPinRoom < y+height && start > furthest {
+			furthest = start
+			f.resume.last = id
 		}
 	}
 }
@@ -705,25 +759,32 @@ func (a *App) followSections(area, contentEl ui.Element) {
 	areaSize := area.Size()
 	contentSize := contentEl.Size()
 	ui.WatchFunc(func() struct{} {
-		_ = a.sig.screen.Get()
 		_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
-		_ = st.Y()
-		_ = st.MaxY()
-		_ = st.Scrolling()
 		_ = areaSize.Get()
 		_ = contentSize.Get()
 		for _, sz := range f.secSizes {
 			_ = sz.Get()
 		}
+		return struct{}{}
+	}, func(_, _ struct{}) {
+		f.refreshBounds(area, contentEl)
+		bumpSignal(f.followTick)
+	}, nil)
+
+	ui.WatchFunc(func() struct{} {
+		_ = a.sig.screen.Get()
+		_ = a.sig.appRuntime.Get()
+		_ = st.Y()
+		_ = st.MaxY()
+		_ = st.Scrolling()
 		_ = f.followTick.Get()
 		return struct{}{}
 	}, func(_, _ struct{}) {
 		if a.sig.screen.Peek() != ScreenSettings {
 			return
 		}
-		f.refreshBounds(area, contentEl)
 		yNow, maxY, scrolling := st.Y(), st.MaxY(), st.Scrolling()
+		f.rememberViewport(yNow, areaSize.Peek().Height)
 		down := a.Store.Server.Read.IsZero() && a.isUnreachable()
 		full := !down && !a.Store.Server.Read.IsZero()
 		if f.laid && full != f.full && f.page != "" && !f.pinSet {
@@ -893,6 +954,12 @@ func (a *App) navMark(page string) (*ui.SVG, style.Color) {
 	if page == "updates" {
 		_ = a.sig.revUpdater.Get()
 		if a.Updater != nil && a.Updater.HasPrompt() {
+			return icDown, adaptiveInk.Accent
+		}
+	}
+	if page == "connection" && a.BrowserDemo != nil && a.BrowserDemo.AvailableUpdate != nil {
+		_ = a.sig.revUpdater.Get()
+		if upd := a.BrowserDemo.AvailableUpdate(); upd != nil && upd.Version != "" {
 			return icDown, adaptiveInk.Accent
 		}
 	}

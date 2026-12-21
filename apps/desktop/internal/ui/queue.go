@@ -148,11 +148,16 @@ func (a *App) heroJob() *store.Job {
 // to the page's, over the whole column at once.
 func (a *App) backdrop() {
 	c := ui.Current()
+	a.mainBackdropShadow.Fn = func(host ui.Rect) widgets.BackdropShadow {
+		return a.heroCoverBackdropShadow(host, false)
+	}
 	widgets.ShowBackdrop(func() widgets.Backdrop {
 		sc := a.sig.screen.Get()
-		_ = a.sig.fly.Get()
+		flyRev := a.sig.fly.Get()
 		_ = a.sig.revThemes.Get()
 		_ = a.sig.revThemeDraft.Get()
+		heroRev := a.sig.revHeroShadow.Get()
+		_ = a.sig.mainSize.Get()
 		switch sc {
 		case ScreenHome:
 			_ = a.sig.revOmni.Get()
@@ -202,9 +207,132 @@ func (a *App) backdrop() {
 			// growSurface owns the settled Album backdrop over wallpaper.
 			b = paletteBackdrop(rk, Palette{}, false)
 		}
+		if a.hasHeroCoverShadow(sc, false) {
+			b.Shadow = &a.mainBackdropShadow
+			b.ShadowRev = heroRev
+			if a.fly.moving {
+				b.ShadowRev = heroRev*1315423911 ^ flyRev + 1
+			}
+			if b.ShadowRev == 0 {
+				b.ShadowRev = 1
+			}
+		}
 		b.Flat = a.FlatBackdrop
 		return b
 	})
+}
+
+func (a *App) hasHeroCoverShadow(sc Screen, forGrow bool) bool {
+	if forGrow {
+		return a.fly.coverEl.Valid()
+	}
+	f := &a.fly
+	if f.grow && (sc == ScreenAlbum || f.moving) {
+		// growSurface owns Album's shadow; keep Queue's shadow underneath only
+		// while flying over Queue.
+		return f.moving && f.under == ScreenQueue && a.queueHeroCoverEl.Valid()
+	}
+	if f.moving {
+		return f.coverEl.Valid() || (f.under == ScreenQueue && a.queueHeroCoverEl.Valid())
+	}
+	switch sc {
+	case ScreenQueue:
+		return a.queueHeroCoverEl.Valid()
+	case ScreenAlbum:
+		return f.coverEl.Valid()
+	default:
+		return false
+	}
+}
+
+func (a *App) heroCoverBackdropShadow(host ui.Rect, forGrow bool) widgets.BackdropShadow {
+	f := &a.fly
+	var box ui.Rect
+	var k, rad float32
+
+	fromAlbumCover := func() bool {
+		if !f.coverEl.Valid() {
+			return false
+		}
+		sb := f.coverEl.Bounds()
+		if sb.W <= 0 || sb.H <= 0 {
+			return false
+		}
+		if !f.moving || f.still {
+			box, k, rad = sb, 1, radiusCover
+			return true
+		}
+		if f.paired[partCover] == flies {
+			p := a.placeCover(f.coverEl)
+			if p.Scale <= 0 {
+				return false
+			}
+			box = ui.Rect{X: sb.X + p.X, Y: sb.Y + p.Y, W: sb.W * p.Scale, H: sb.H * p.Scale}
+			rad = p.Radius
+			if f.src[partCover].ok {
+				k = lerp(f.src[partCover].shadow, 1, unit(f.lead()))
+			} else {
+				k = 1
+			}
+			return k > 0.001
+		}
+		// Unpaired cover fade-in/out: follow the cover slot's opacity.
+		box, rad = sb, radiusCover
+		if f.lostAt > 0 && !f.grow {
+			k = unit(f.q / f.lostAt)
+		} else if f.growing() {
+			k = a.lateShown()
+		} else {
+			from := f.partsFrom()
+			k = unit((f.q - from) / (1 - from))
+		}
+		return k > 0.001
+	}
+
+	fromQueueCover := func() bool {
+		if !a.queueHeroCoverEl.Valid() {
+			return false
+		}
+		qb := a.queueHeroCoverEl.Bounds()
+		if qb.W <= 0 || qb.H <= 0 {
+			return false
+		}
+		box, k, rad = qb, 1, radiusCover
+		return true
+	}
+
+	ok := false
+	if forGrow {
+		ok = fromAlbumCover()
+	} else if f.grow && (a.Screen == ScreenAlbum || f.moving) {
+		if f.moving && f.under == ScreenQueue {
+			ok = fromQueueCover()
+		}
+	} else if f.moving {
+		ok = fromAlbumCover()
+		if !ok && f.under == ScreenQueue {
+			ok = fromQueueCover()
+			if ok {
+				k *= f.underShown()
+			}
+		}
+	} else if a.Screen == ScreenAlbum {
+		ok = fromAlbumCover()
+	} else if a.Screen == ScreenQueue {
+		ok = fromQueueCover()
+	}
+	if !ok || k <= 0.001 {
+		return widgets.BackdropShadow{}
+	}
+	box.X -= host.X
+	box.Y -= host.Y
+	return widgets.BackdropShadow{
+		Rect:    box,
+		Radius:  rad,
+		OffsetY: k * box.W / 8,
+		Blur:    k * box.W / 3,
+		Color:   style.RGBA(0, 0, 0, 0.45*k),
+	}
 }
 
 // screenBackdrop is the light of what s shows. The queue's reaches past
@@ -255,6 +383,9 @@ func paletteBackdrop(k *Tokens, pal Palette, home bool) widgets.Backdrop {
 	ground := k.Ground
 	if k.HasWallpaper {
 		ground = k.Ground.Alpha(0)
+		// On wallpaper themes the lower panel is translucent, so extend Album's
+		// backdrop band to backdropReach so the 248-DIP cover shadow never clips.
+		height = backdropReach
 	}
 	b := widgets.Backdrop{Ground: ground, Strength: strength, Height: height}
 	if k.BackdropMode == "off" {
@@ -996,15 +1127,11 @@ func (a *App) queueScreen(_ bool) {
 			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.revNowHandoff.Get()
 			_ = a.sig.revQueue.Get()
-			_ = a.sig.revRecords.Get()
-			if a.effectiveNowJob() != nil || len(s.Jobs) > 0 {
+			if a.effectiveNowJob() != nil || len(s.Jobs) > 0 || s.Counts.Total > 0 || len(s.Queue.Adds) > 0 {
 				return true
 			}
 			counts := s.QueueClearCounts()
 			if counts.Queued > 0 || counts.Running > 0 || counts.Pending > 0 || counts.Done > 0 || counts.Failed > 0 || counts.History > 0 {
-				return true
-			}
-			if len(s.Queue.Adds) > 0 {
 				return true
 			}
 			for _, t := range []store.Tab{store.TabAll, store.TabDone, store.TabFailed} {
@@ -1028,23 +1155,46 @@ func (a *App) queueScreen(_ bool) {
 				a.sig.tab.Set(int(store.TabAll))
 			}
 		})
+		initMask := float32(0)
+		if ui.Untrack(hasShowcase) {
+			initMask = 1
+		}
+		groundMask := ui.NewAnimated(initMask, ui.Animation{Duration: revealOutDuration, Ease: revealEase})
+		ui.Watch(hasShowcase, func(show, _ bool) {
+			target := float32(0)
+			dur := revealOutDuration
+			if show {
+				target = 1
+				dur = revealInDuration
+			}
+			if !a.PageMotion || c.Preferences().ReduceMotion {
+				groundMask.Jump(target)
+				return
+			}
+			groundMask.Animate(target, a.tune.slowed(ui.Animation{Duration: dur, Ease: revealEase}))
+		})
 		// Keep queue-header as a non-collapsing wrapper so header-ground-feather
-		// stays full-opacity and anchored to queue-stage's exact top edge on
-		// every frame — including mid-collapse on Clear All — while the single
-		// inner queue-header-body collapses showcase + toolbar together as one
-		// unit (zero double-slicing and zero sharp blue-to-ground line).
+		// stays anchored to queue-stage's exact top edge on every frame —
+		// including mid-collapse on Clear All — while groundMask dissolves both
+		// header-ground-feather and queue-stage's Ground mask in lockstep with
+		// the showcase so an empty or hero-less Queue never slices an outgoing
+		// backdrop at the title bar bottom.
 		ui.Column().Key("queue-header").Children(func() {
 			ui.Show(func() bool {
 				_ = a.sig.revThemes.Get()
 				_ = a.sig.revThemeDraft.Get()
-				return !c.PreparingGPU() && !ThemeHasWallpaper(a.activeThemeDef())
+				return !c.PreparingGPU() && !ThemeHasWallpaper(a.activeThemeDef()) && groundMask.Get() > 0.001
 			}, func() {
-				ui.Box().Key("header-ground-feather").Style(
+				featherEl := ui.Box().Key("header-ground-feather").Style(
 					style.Position(style.Absolute),
 					style.Left(0), style.Right(0), style.Bottom(0),
 					style.Height(queueGroundFeatherH),
 					style.MaxHeight(style.Percent(100)),
-				).PassThrough(true).Draw(widgets.GroundFeather(adaptiveInk.Ground))
+				).PassThrough(true).Draw(widgets.GroundFeatherAlpha(adaptiveInk.Ground, groundMask.Peek))
+				ui.Effect(func() {
+					_ = groundMask.Get()
+					featherEl.Repaint()
+				})
 			})
 
 			ui.Show(hasQueueContent, func() {
@@ -1182,16 +1332,25 @@ func (a *App) queueScreen(_ bool) {
 		})
 
 		qf := &a.qf
-		// Paint opaque Ground on the whole stage (not just queueList) so empty
-		// and failed filter tabs under an active hero backdrop never let the
-		// 560-DIP backdrop glow pop back out below the Queue bar's opaque bottom.
+		// Paint Ground on queue-stage only while a hero showcase (or its
+		// collapsing transition) is active so empty and failed filter tabs under
+		// a hero backdrop never leak the 560-DIP glow below the Queue toolbar,
+		// while an empty or hero-less Queue stays transparent so outgoing Home
+		// or Album backdrops fade smoothly across the full column.
 		stage := ui.Box().Key("queue-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip), style.Background(func() style.Color {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
 			if ThemeHasWallpaper(a.activeThemeDef()) {
 				return style.Transparent
 			}
-			return adaptiveInk.Ground
+			m := groundMask.Get()
+			if m <= 0.001 {
+				return style.Transparent
+			}
+			if m >= 0.999 {
+				return adaptiveInk.Ground
+			}
+			return adaptiveInk.Ground.Alpha(m)
 		}))
 		// Subtab <-> Subtab switches share the directional blur-out + 55 ms
 		// delayed crisp slide-in stage transition (like Search & Library);
@@ -1218,7 +1377,6 @@ func (a *App) queueScreen(_ bool) {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revNowHandoff.Get()
 				_ = a.sig.revQueue.Get()
-				_ = a.sig.revRecords.Get()
 				tab := store.Tab(a.sig.tab.Get())
 				hasLatest := a.effectiveNowJob() == nil && len(s.Finished()) > 0
 				st := a.queueTabSnapshot(tab, hasLatest).state
@@ -1427,16 +1585,9 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 		return out
 	}, slices.Equal)
 
-	// The list fades under the bar above it (fadeEdges), over the ground,
-	// not the backdrop behind the page.
-	area := ui.Box().Key("queue-area-"+key).Style(style.Grow(1), style.MinHeight(0), style.Background(func() style.Color {
-		_ = a.sig.revThemes.Get()
-		_ = a.sig.revThemeDraft.Get()
-		if ThemeHasWallpaper(a.activeThemeDef()) {
-			return style.Transparent
-		}
-		return adaptiveInk.Ground
-	}))
+	// The list fades under the bar above it (fadeEdges), letting queue-stage's
+	// ground mask (or transparent pass-through when unlit) own the backdrop cut.
+	area := ui.Box().Key("queue-area-"+key).Style(style.Grow(1), style.MinHeight(0))
 	qf.listGen = stageGen
 	qf.listArea = area
 	qf.listScroll = st
@@ -1641,7 +1792,7 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key(key).TrackScroll(st)
 		a.bindScrollbar(listEl)
 		a.watchScroll(key, st)
-		a.fadeEdges(listEl, st)
+		a.fadeEdgesSolid(key, listEl, st, func() style.Color { return adaptiveInk.Ground }, nil)
 		a.inScreen(ScreenQueue, func() { a.noteView(listEl) })
 		a.bindQueueDrop(listEl)
 		// The next page is read as the end of the list comes near.
@@ -1806,6 +1957,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 			// is as wide as its words.
 			ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
 				ui.DynamicOn(func() store.Phase {
+					_ = a.jobRev(jobID)
 					_ = a.sig.revJobStatus.Get()
 					return curJob().Phase()
 				}, func(_ store.Phase) {
@@ -1913,7 +2065,7 @@ func (a *App) jobMenu(m *ui.Menu, j *store.Job) { a.rowMenu(m, a.rowRecord(j), j
 // revealDir is the folder of j's tracks on this computer, or "" when they
 // are on another machine or nowhere yet.
 func (a *App) revealDir(j *store.Job) string {
-	if a.Settings.Mode != mode.Standalone {
+	if a.BrowserFiles != nil || a.Settings.Mode != mode.Standalone {
 		return ""
 	}
 	return savedDir(j)
@@ -1955,7 +2107,6 @@ func (a *App) deleteDialog() {
 		panel.Key("delete").Style(
 			style.Width(440), style.Padding(padCard), style.Gap(12), style.Radius(radiusCard),
 			style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.Text(locales.QueueDeleteTitle(clip(j.Name(), 48))).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
 		ui.Text(locales.QueueDeleteBody()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))

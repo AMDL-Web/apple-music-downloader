@@ -12,8 +12,8 @@ import (
 // local to this run. Keep titles, IDs, file names and URLs out of diagnostics.
 func (a *App) logPlayback(before, st listening.Status) {
 	if before.Index == st.Index && before.ID == st.ID && before.Playing == st.Playing &&
-		before.Loading == st.Loading && before.Ended == st.Ended && before.Failure == st.Failure &&
-		before.Local == st.Local && before.Codec == st.Codec {
+		before.Loading == st.Loading && before.Starved == st.Starved && before.Ended == st.Ended &&
+		before.Failure == st.Failure && before.Local == st.Local && before.Codec == st.Codec {
 		return
 	}
 	state := "paused"
@@ -22,24 +22,76 @@ func (a *App) logPlayback(before, st listening.Status) {
 		state = "failed"
 	case st.Ended:
 		state = "ended"
+	case st.Starved:
+		state = "buffering"
 	case st.Loading:
 		state = "loading"
 	case st.Playing:
 		state = "playing"
 	}
-	// Only known codec names may pass through.
-	codec := st.Codec
-	switch codec {
-	case "", "alac", "aac", "mp4a", "flac", "ec-3":
-	default:
-		codec = "other"
+	// Only known codec/quality/fallback tokens may pass through.
+	codec := playerCodecClass(st.Codec)
+	attrs := []any{
+		"queue", a.player.sequence,
+		"index", st.Index,
+		"position_ms", st.Position.Milliseconds(),
+		"state", state,
+		"local", st.Local,
+		"codec", codec,
+		"volume", st.Volume,
 	}
-	log := a.log.With("queue", a.player.sequence, "index", st.Index, "position_ms", st.Position.Milliseconds(), "state", state, "local", st.Local, "codec", codec, "volume", st.Volume)
+	if q := playerQualityClass(st.Signal.Quality); q != "" {
+		attrs = append(attrs, "quality", q)
+	}
+	if fb := playerFallbackClass(st.Signal.Fallback); fb != "" {
+		attrs = append(attrs, "fallback", fb)
+	}
+	if st.Signal.SampleRate > 0 {
+		attrs = append(attrs, "sample_rate", st.Signal.SampleRate)
+	}
+	if st.Signal.BitDepth > 0 {
+		attrs = append(attrs, "bit_depth", st.Signal.BitDepth)
+	}
+	if st.Signal.Cached {
+		attrs = append(attrs, "cached", true)
+	}
+	if !st.Local && st.Buffered > 0 {
+		pct := min(max(int(st.Buffered*100), 0), 100)
+		attrs = append(attrs, "buffered_pct", pct)
+	}
+	log := a.log.With(attrs...)
 	if st.Failure != "" {
 		log.Warn("player state", "reason", playerFailureClass(st.Failure))
 		return
 	}
 	log.Debug("player state")
+}
+
+func playerCodecClass(codec string) string {
+	switch codec {
+	case "", "alac", "aac", "mp4a", "flac", "ec-3", "ec3", "ac-3", "ac3":
+		return codec
+	default:
+		return "other"
+	}
+}
+
+func playerQualityClass(quality string) string {
+	switch quality {
+	case "", "hires", "lossless", "high", "standard", "atmos-ec3", "atmos-ac3", "local", "live":
+		return quality
+	default:
+		return "other"
+	}
+}
+
+func playerFallbackClass(reason string) string {
+	switch reason {
+	case "", "unavailable", "policy", "codec", "device", "quality", "network", "spatial":
+		return reason
+	default:
+		return "other"
+	}
 }
 
 func playerFailureClass(reason string) string {

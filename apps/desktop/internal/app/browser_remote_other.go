@@ -2,6 +2,11 @@
 
 package app
 
+import appui "amdl/apps/desktop/internal/ui"
+
+func browserDemoSettings(func()) *appui.BrowserDemo { return nil }
+func browserFileSettings() *appui.BrowserFiles      { return nil }
+
 func browserRemoteURL() string              { return "" }
 func browserDemoRequested() bool            { return false }
 func loadBrowserTheme() string              { return "" }
@@ -10,6 +15,8 @@ func loadBrowserNotify() (bool, bool)       { return false, false }
 func saveBrowserNotify(bool)                {}
 func loadBrowserWASMWelcomeVersion() string { return "" }
 func saveBrowserWASMWelcomeVersion(string)  {}
+func loadBrowserSetupDone() bool            { return false }
+func saveBrowserSetupDone()                 {}
 func loadBrowserPlayerPrefs() string        { return "" }
 func saveBrowserPlayerPrefs(string)         {}
 func loadBrowserReleaseDateFull() bool      { return false }

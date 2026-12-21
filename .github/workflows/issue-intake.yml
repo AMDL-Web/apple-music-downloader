@@ -22,7 +22,7 @@ name: Issue Intake
 
 on:
   issues:
-    types: [opened]
+    types: [opened, edited]
   issue_comment:
     types: [created, edited]
   pull_request:
@@ -170,12 +170,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Fetch release tags and clone pinned amcore-go read-only
+      - name: Fetch release tags and clone pinned amcore read-only
         run: |
           git fetch --tags --quiet
-          amcore_ver=$(node -e "import('node:fs').then(fs => { const m = fs.readFileSync('go.mod','utf8').match(/github\\.com\\/AMDL-Web\\/amcore-go\\s+(v[^\\s]+)/); process.stdout.write(m ? m[1] : ''); })")
-          if [ -n "$amcore_ver" ]; then
-            git clone --quiet --filter=blob:none --branch "$amcore_ver" --depth 1 https://github.com/AMDL-Web/amcore-go "$RUNNER_TEMP/amcore-go"
+          read -r amcore_repo amcore_ver < <(node -e "import('node:fs').then(fs => { const m = fs.readFileSync('go.mod','utf8').match(/github\\.com\\/(SyngUp\\/amcore-hiro-go|AMDL-Web\\/amcore-go)\\s+(v[^\\s]+)/); if (m) process.stdout.write(m[1] + ' ' + m[2]); })") || true
+          if [ -n "${amcore_repo:-}" ] && [ -n "${amcore_ver:-}" ]; then
+            git clone --quiet --filter=blob:none --branch "$amcore_ver" --depth 1 "https://github.com/${amcore_repo}" "$RUNNER_TEMP/amcore-go"
           fi
 
       - uses: actions/setup-node@v7

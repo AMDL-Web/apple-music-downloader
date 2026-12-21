@@ -57,7 +57,7 @@ func (p *Playback) space() {
 	}
 }
 
-func (p *Playback) active() bool { return p.Current().ID != "" || p.State.Get().Loading }
+func (p *Playback) active() bool { return p.Current().ID != "" || p.status.Get().Loading }
 
 func miniCard() ui.Element {
 	return ui.Column().Style(s.Radius(radiusControl), s.Background(adaptiveInk.Wash))
@@ -109,7 +109,7 @@ func (a *App) playerSlot(gap ui.Element) {
 					a.playerIdentity(38, true)
 					// Center the full close target on the title line, above Queue.
 					playerButton("stop", locales.PlayerStop(), icCross, func() { p.Send("stop", 0) }).
-						Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)))
+						Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)))
 				})
 				ui.Row().Style(s.Width(s.Fill)).Children(func() { p.playerSlider(miniTimeline) })
 				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
@@ -299,20 +299,24 @@ func (a *App) playerIdentity(size float32, hideCoverForVideo bool) {
 		ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
 			ui.Text(func() string { return p.Current().Title }).Style(s.Height(miniTitleHeight), s.FontSize(13), s.FontWeight(600), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"))
 			ui.Text(p.artistOrError).Style(s.Height(18), s.FontSize(11.5), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(adaptiveInk.Muted),
+				s.When(p.slow, s.TextColor(adaptiveInk.Warn)),
 				s.When(p.failed, s.TextColor(adaptiveInk.Bad)))
 		})
 	})
 }
 
-func (p *Playback) failed() bool { return p.State.Get().Failure != "" }
+func (p *Playback) failed() bool { return p.status.Get().Failure != "" }
 
 func (p *Playback) artistOrError() string {
-	switch p.State.Get().Failure {
+	switch p.status.Get().Failure {
 	case "quality":
 		return locales.PlayerUnavailable()
 	case "account":
 		return locales.PlayerAccount()
 	case "":
+		if p.slow() {
+			return locales.PlayerSlowConnection()
+		}
 		return p.Current().Artist
 	default:
 		return locales.PlayerFailed()

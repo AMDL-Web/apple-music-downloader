@@ -19,6 +19,7 @@ import (
 	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/fontpack"
@@ -170,9 +171,16 @@ type App struct {
 	// SwitchToClassicConsole switches a BrowserConsole session back to
 	// ../console/ and updates the server preference cookie.
 	SwitchToClassicConsole func()
+	// The public standalone browser host runs a real backend, unlike Demo.
+	BrowserDemo *BrowserDemo
+	// BrowserFiles replaces host path editors only for in-browser backends.
+	BrowserFiles *BrowserFiles
 	// MarkWASMWelcomeSeen records the current AMDL version in this browser's
 	// localStorage once the user dismisses the first-time WASM console welcome.
 	MarkWASMWelcomeSeen func(version string)
+	// MarkBrowserSetupDone records in localStorage that the self-hosted
+	// standalone browser app completed or skipped its first-run setup screen.
+	MarkBrowserSetupDone func()
 	// NotifyPermission reports the browser's HTML5 notification capability and
 	// permission state (nil on native desktop builds).
 	NotifyPermission func() shell.NotifyPermission
@@ -224,6 +232,11 @@ type App struct {
 	copiedAt         time.Time
 	// fly is the album page's way in and out.
 	fly flight
+	// queueHeroCoverEl tracks the mounted Queue hero cover so Backdrop can
+	// composite its soft drop shadow in float32 before dithering (0-FBO).
+	queueHeroCoverEl   ui.Element
+	mainBackdropShadow widgets.BackdropShadowSource
+	growBackdropShadow widgets.BackdropShadowSource
 	// tune is how the album page grows, which the tuning panel changes.
 	tune motionTune
 	// Tab is the queue's filter, and tabShown the one its list last read for.

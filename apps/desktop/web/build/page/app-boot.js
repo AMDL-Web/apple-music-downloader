@@ -23,6 +23,9 @@
     failedShown = true;
     var msg = String(err && err.message ? err.message : err);
     window.__amdlBackendError = msg;
+    if (window.__amdlDemo && typeof window.__amdlDemo.failed === "function") {
+      window.__amdlDemo.failed(err);
+    }
     if (titleEl) titleEl.textContent = "Could not start AMDL";
     if (trackEl) trackEl.hidden = true;
     if (detailEl) detailEl.textContent = "";
@@ -89,8 +92,11 @@
     }
   }
 
-  // ---- Resolve Wisp URL (query > localStorage > built-in default) ----
+  // ---- Resolve Wisp URL (demo settings win over query/localStorage/default) ----
   function resolveWispURL() {
+    if (window.__amdlDemo) {
+      return window.__amdlDemo.wisp || "";
+    }
     try {
       var search = typeof location !== "undefined" && location.search ? location.search : "";
       if (search) {
@@ -107,7 +113,7 @@
   }
 
   // ---- Short-lived IndexedDB meta helper (musicDirHandle only; never held open) ----
-  var IDB_NAME = "amdl-browser-app-fs";
+  var IDB_NAME = (window.__amdlDemo && window.__amdlDemo.database) || "amdl-browser-app-fs";
   var STORE_FILES = "files";
   var STORE_META = "meta";
   var META_MUSIC_DIR_HANDLE = "musicDirHandle";
@@ -233,11 +239,12 @@
     rejectBackendReady = reject;
   });
 
-  function sendToWorker(msg) {
+  function sendToWorker(msg, transfer) {
     if (port) {
-      port.postMessage(msg);
+      if (transfer && transfer.length) port.postMessage(msg, transfer);
+      else port.postMessage(msg);
     } else {
-      pendingPosts.push(msg);
+      pendingPosts.push([msg, transfer]);
     }
   }
 
@@ -306,13 +313,23 @@
   }
 
   window.__amdlBackendBridge = {
-    request: function (raw, onHead, onChunk, onDone, onError) {
+    request: function (raw, onHead, onChunk, onDone, onError, body) {
       if (workerFatal) {
         onError(workerFatal.message);
         return function () {};
       }
       var parsed = JSON.parse(raw);
       var id = String(nextReqId++);
+      var transfer = [];
+      var payloadBody = null;
+      if (body && body.byteLength > 0) {
+        payloadBody = body;
+        if (body.buffer && body.byteOffset === 0 && body.byteLength === body.buffer.byteLength) {
+          transfer.push(body.buffer);
+        }
+      } else if (parsed.body) {
+        payloadBody = parsed.body;
+      }
       inflight.set(id, { onHead: onHead, onChunk: onChunk, onDone: onDone, onError: onError });
       sendToWorker({
         type: "request",
@@ -321,8 +338,8 @@
         url: parsed.url,
         path: parsed.path,
         headers: parsed.headers || {},
-        body: parsed.body || null,
-      });
+        body: payloadBody,
+      }, transfer);
       return function () {
         if (inflight.delete(id)) {
           sendToWorker({ type: "cancel", id: id });
@@ -431,10 +448,18 @@
     port = channel.port1;
     port.onmessage = function (ev) { handleWorkerMessage(ev && ev.data); };
     port.start();
+    var demo = window.__amdlDemo;
     worker.postMessage({
       type: "connect",
       port: channel.port2,
       wisp: resolveWispURL(),
+      database: demo && demo.database ? demo.database : "",
+      cacheName: demo && demo.cacheName ? demo.cacheName : "",
+      backendCacheKey: demo && demo.backendCacheKey ? demo.backendCacheKey : "",
+      seedConfig: demo && demo.seedConfig ? JSON.stringify(demo.seedConfig) : "",
+      lowPressure: !!(demo && demo.lowPressure),
+      wrapperUrl: demo && typeof demo.wrapperUrl === "string" ? demo.wrapperUrl : "",
+      defaultTheme: demo && typeof demo.defaultTheme === "string" ? demo.defaultTheme : "",
       dirHandle: dir.handle || null,
       dirState: dir.state,
       dirSupported: dirSupported,
@@ -442,16 +467,29 @@
     var queued = pendingPosts;
     pendingPosts = [];
     for (var i = 0; i < queued.length; i++) {
-      port.postMessage(queued[i]);
+      var item = queued[i];
+      if (item[1] && item[1].length) port.postMessage(item[0], item[1]);
+      else port.postMessage(item[0]);
     }
   }).catch(failWorker);
 
   // Download & instantiate UI WASM in parallel with the Backend Worker.
   var go = new Go();
   go.env = {};
-  var wisp = resolveWispURL();
-  if (wisp) {
-    go.env.BROWSER_WISP_URL = wisp;
+  if (window.__amdlDemo) {
+    go.env.BROWSER_DEMO = "1";
+    go.env.BROWSER_WISP_URL = window.__amdlDemo.wisp || "";
+    if (window.__amdlDemo.lowPressure) {
+      go.env.BROWSER_LOW_PRESSURE = "1";
+    }
+    if (typeof window.__amdlDemo.defaultTheme === "string" && window.__amdlDemo.defaultTheme) {
+      go.env.BROWSER_DEFAULT_THEME = window.__amdlDemo.defaultTheme;
+    }
+    if (typeof window.__amdlDemo.defaultAtmos === "string" && window.__amdlDemo.defaultAtmos) {
+      go.env.BROWSER_DEFAULT_ATMOS = window.__amdlDemo.defaultAtmos;
+    }
+  } else if (defaultWispURL && defaultWispURL !== "{{WISP_URL}}") {
+    go.env.BROWSER_WISP_URL = defaultWispURL;
   }
 
   var uiPromise = loadAMDLWasm(go, wasmFile, rawSize, function (loaded, total, done) {

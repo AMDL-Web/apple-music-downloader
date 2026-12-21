@@ -93,22 +93,20 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	allowed := map[string]string{
-		"index.html":         "index.html",
-		manifest.LoaderFile:  manifest.LoaderFile,
-		manifest.BootJSFile:  manifest.BootJSFile,
-		manifest.BootCSSFile: manifest.BootCSSFile,
+	trustedName, ok := allowedAsset(manifest, name)
+	if !ok && m.customDir != "" {
+		// In --wasm-dir dev/preview mode, an in-place rebuild within the same
+		// mtime tick and byte length can change asset hashes without tripping
+		// os.Stat; force one reload before returning 404.
+		if dir2, manifest2, ok2 := m.reloadCustomBundle(); ok2 {
+			dir, manifest = dir2, manifest2
+			if name == manifest.WASMFile {
+				m.serveWASM(w, r, dir, manifest)
+				return
+			}
+			trustedName, ok = allowedAsset(manifest, name)
+		}
 	}
-	if manifest.ArtworkWorkerFile != "" {
-		allowed[manifest.ArtworkWorkerFile] = manifest.ArtworkWorkerFile
-	}
-	if manifest.WorkletJSFile != "" {
-		allowed[manifest.WorkletJSFile] = manifest.WorkletJSFile
-	}
-	if manifest.IconFile != "" {
-		allowed[manifest.IconFile] = manifest.IconFile
-	}
-	trustedName, ok := allowed[name]
 	if !ok {
 		h.Set("Cache-Control", "no-store")
 		http.Error(w, "not found", http.StatusNotFound)
@@ -141,6 +139,27 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256(body)
 	h.Set("ETag", `"`+hex.EncodeToString(sum[:16])+`"`)
 	http.ServeContent(w, r, trustedName, time.Time{}, strings.NewReader(string(body)))
+}
+
+func allowedAsset(manifest Manifest, name string) (string, bool) {
+	switch name {
+	case "index.html":
+		return "index.html", true
+	case manifest.LoaderFile:
+		return manifest.LoaderFile, name != ""
+	case manifest.BootJSFile:
+		return manifest.BootJSFile, name != ""
+	case manifest.BootCSSFile:
+		return manifest.BootCSSFile, name != ""
+	case manifest.ArtworkWorkerFile:
+		return manifest.ArtworkWorkerFile, name != ""
+	case manifest.WorkletJSFile:
+		return manifest.WorkletJSFile, name != ""
+	case manifest.IconFile:
+		return manifest.IconFile, name != ""
+	default:
+		return "", false
+	}
 }
 
 func (m *Manager) serveWASM(w http.ResponseWriter, r *http.Request, dir string, manifest Manifest) {

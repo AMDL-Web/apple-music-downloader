@@ -10,6 +10,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/player/spatial"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
@@ -26,21 +27,59 @@ func (a *App) spatialControl() *playerstate.SpatialControl {
 	if a.Player == nil {
 		return nil
 	}
-	return a.Player.State.Peek().Spatial
+	return a.Player.status.Peek().Spatial
 }
 
 func (a *App) spatialControlLive() *playerstate.SpatialControl {
 	if a.Player == nil {
 		return nil
 	}
-	return a.Player.State.Get().Spatial
+	return a.Player.status.Get().Spatial
 }
 
 func (a *App) isSpatialEC3Active() bool {
 	if a.Player == nil {
 		return false
 	}
-	st := a.Player.State.Get()
+	return isSpatialEC3Status(a.Player.status.Get())
+}
+
+func atmosEC3TargetFromStreams(streams []playerstate.TrackStream) (playerstate.StreamSwitch, bool) {
+	for _, item := range streams {
+		if item.Slot == playerstate.SlotAtmosEC3 ||
+			(item.Slot == playerstate.SlotLocal && playerstate.IsSpatialEC3(item.Quality, item.Codec)) {
+			return playerstate.StreamSwitch{
+				Slot:       item.Slot,
+				LocalIndex: item.LocalIndex,
+				AudioGroup: item.AudioGroup,
+			}, true
+		}
+	}
+	return playerstate.StreamSwitch{}, false
+}
+
+func (a *App) atmosEC3Target() (playerstate.StreamSwitch, bool) {
+	if a.Player == nil {
+		return playerstate.StreamSwitch{}, false
+	}
+	st := a.Player.status.Get()
+	return atmosEC3TargetFromStreams(a.Player.effectiveTrackStreams(st))
+}
+
+func (a *App) hasAtmosEC3Stream() bool {
+	_, ok := a.atmosEC3Target()
+	return ok
+}
+
+type spatialAvailability uint8
+
+const (
+	spatialUnavailable spatialAvailability = iota
+	spatialProbing
+	spatialAvailable
+)
+
+func isSpatialEC3Status(st listening.Status) bool {
 	if playerstate.IsSpatialEC3(st.Signal.Quality, st.Codec) {
 		return true
 	}
@@ -52,17 +91,90 @@ func (a *App) isSpatialEC3Active() bool {
 	return false
 }
 
-func (a *App) hasAtmosEC3Stream() bool {
-	if a.Player == nil {
-		return false
+func (a *App) evaluateSpatialAvailability(cur listening.Track, st listening.Status, streams []playerstate.TrackStream, resolved, failed string, loading bool) spatialAvailability {
+	p := a.Player
+	if p == nil {
+		return spatialUnavailable
 	}
-	st := a.Player.State.Get()
-	for _, item := range a.Player.effectiveTrackStreams(st) {
-		if item.Slot == playerstate.SlotAtmosEC3 {
-			return true
+	if isSpatialEC3Status(st) {
+		return spatialAvailable
+	}
+	key := trackStreamsKey(cur, st.ID)
+	if key == "" {
+		return spatialUnavailable
+	}
+	if _, ok := atmosEC3TargetFromStreams(streams); ok {
+		return spatialAvailable
+	}
+	if resolved == key {
+		return spatialUnavailable
+	}
+	hint := listening.AtmosUnknown
+	if cur.ID == st.ID || st.ID == "" {
+		hint = cur.Atmos
+	}
+	switch hint {
+	case listening.AtmosAvailable:
+		return spatialAvailable
+	case listening.AtmosAbsent:
+		return spatialUnavailable
+	default:
+		if st.Loading || loading || (p.TrackStreams != nil && failed != key) {
+			return spatialProbing
+		}
+		return spatialUnavailable
+	}
+}
+
+// spatialAvailability combines frame-0 catalog track traits with authoritative
+// stream inventory (including downloaded local EC-3 files) to decide whether
+// the active track can enter the interactive Dolby Atmos 3D stage.
+func (a *App) spatialAvailability() spatialAvailability {
+	p := a.Player
+	if p == nil {
+		return spatialUnavailable
+	}
+	st := p.status.Get()
+	return a.evaluateSpatialAvailability(
+		p.Current(),
+		st,
+		p.effectiveTrackStreams(st),
+		p.streamsResolved.Get(),
+		p.streamsFailed.Get(),
+		p.streamsLoading.Get(),
+	)
+}
+
+func (a *App) spatialAvailabilityPeek() spatialAvailability {
+	p := a.Player
+	if p == nil {
+		return spatialUnavailable
+	}
+	st := p.status.Peek()
+	var list []playerstate.TrackStream
+	if p.streamsSong == trackStreamsKey(p.current.Peek(), st.ID) {
+		list = p.streamsSig.Peek()
+	}
+	if cur, hasCur := currentStatusStream(st); hasCur {
+		found := false
+		for _, item := range list {
+			if item.Slot == cur.Slot && (cur.Slot != playerstate.SlotLocal || item.LocalIndex == cur.LocalIndex) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			list = append([]playerstate.TrackStream{cur}, list...)
 		}
 	}
-	return false
+	return a.evaluateSpatialAvailability(
+		p.current.Peek(),
+		st,
+		list,
+		p.streamsResolved.Peek(),
+		p.streamsFailed.Peek(),
+		p.streamsLoading.Peek(),
+	)
 }
 
 // spatialStage renders AMDL's native interactive Dolby Atmos 3D acoustic dome,
@@ -261,7 +373,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			syncFromCtrl(ctrl)
 			if cur := p.current.Peek(); cur.ID != "" {
 				a.ensureTrackStreams(cur)
-			} else if id := p.State.Peek().ID; id != "" {
+			} else if id := p.status.Peek().ID; id != "" {
 				a.ensureTrackStreams(listening.Track{ID: id})
 			}
 		} else {
@@ -272,14 +384,14 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			stage.walkKeys = [4]bool{}
 		}
 	})
-	// Automatically switch to the native Dolby Atmos EC-3 stream when entering
-	// the Spatial Stage on a stereo track that offers one, so the user doesn't
-	// have to click a second confirmation button.
+	// Automatically switch to the native Dolby Atmos EC-3 stream (local or
+	// online) when entering the Spatial Stage on a stereo track that offers
+	// one, so the user doesn't have to click a second confirmation button.
 	ui.Effect(func() {
 		active := p.pane.Get() == spatialPane && p.expanded.Get()
-		id := p.State.Get().ID
+		id := p.status.Get().ID
 		isEC3 := ec3Active()
-		canAtmos := hasAtmos()
+		target, canAtmos := a.atmosEC3Target()
 		switching := p.SwitchingStream.Get()
 		if !active || id == "" || isEC3 || !canAtmos || switching != "" || p.SwitchStream == nil {
 			return
@@ -288,7 +400,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			return
 		}
 		autoSwitchedID = id
-		p.SwitchStream(playerstate.StreamSwitch{Slot: playerstate.SlotAtmosEC3})
+		p.SwitchStream(target)
 	})
 	ui.Watch(a.spatialControlLive, func(ctrl, _ *playerstate.SpatialControl) {
 		active := p.pane.Peek() == spatialPane && p.expanded.Peek()
@@ -297,20 +409,23 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			syncFromCtrl(ctrl)
 		}
 	})
-	ui.Watch(func() string { return p.State.Get().ID }, func(nextID, prevID string) {
-		if nextID != prevID {
-			autoSwitchedID = ""
-			stage.resetTrails()
-			stage.mixSig.Set(spatial.ObjectMix{})
-			stage.hasSnap = false
-			stage.sceneActive.Set(false)
-			stage.objCount.Set(0)
-			if p.pane.Peek() == spatialPane && nextID != "" {
-				if cur := p.current.Peek(); cur.ID != "" {
-					a.ensureTrackStreams(cur)
-				} else {
-					a.ensureTrackStreams(listening.Track{ID: nextID})
-				}
+	lastSongID := p.status.Peek().ID
+	ui.Watch(func() string { return p.status.Get().ID }, func(nextID, _ string) {
+		if nextID == lastSongID {
+			return
+		}
+		lastSongID = nextID
+		autoSwitchedID = ""
+		stage.resetTrails()
+		stage.mixSig.Set(spatial.ObjectMix{})
+		stage.hasSnap = false
+		stage.sceneActive.Set(false)
+		stage.objCount.Set(0)
+		if p.pane.Peek() == spatialPane && nextID != "" {
+			if cur := p.current.Peek(); cur.ID != "" {
+				a.ensureTrackStreams(cur)
+			} else {
+				a.ensureTrackStreams(listening.Track{ID: nextID})
 			}
 		}
 	})
@@ -323,7 +438,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 		syncFromCtrl(ctrl)
 		if cur := p.current.Peek(); cur.ID != "" {
 			a.ensureTrackStreams(cur)
-		} else if id := p.State.Peek().ID; id != "" {
+		} else if id := p.status.Peek().ID; id != "" {
 			a.ensureTrackStreams(listening.Track{ID: id})
 		}
 	}
@@ -424,14 +539,72 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 	})
 
 	root.Children(func() {
+		// Defocus and subtly dim the idle 3D dome while EC-3 is not yet active
+		// so the foreground Liquid Glass prompt remains the sole sharp focal
+		// layer, then fade the prompt out before the dome finishes snapping
+		// back into full sharpness (zero double-sharp overlap).
+		promptDepth := a.deckReveal(func() bool { return !ec3Active() }, 260*time.Millisecond, revealEase)
+		promptVisible := ui.NewMemo(func() bool { return !ec3Active() || promptDepth() > 0.01 }).Get
+		promptPhase := func() float32 { return smoothstep(0.32, 1.0, promptDepth()) }
+		scrimOpacity := func() float32 {
+			op := float32(1)
+			if stageOpacity != nil {
+				op = stageOpacity()
+			}
+			return op * smoothstep(0.0, 0.85, promptDepth())
+		}
+		promptOpacity := func() float32 {
+			op := float32(1)
+			if stageOpacity != nil {
+				op = stageOpacity()
+			}
+			return op * promptPhase()
+		}
+		promptBlur := func() float64 {
+			if runtime.GOOS == "js" {
+				return 0
+			}
+			return float64((1 - promptPhase()) * 4)
+		}
+		canvasOpacity := func() float32 {
+			op := float32(1)
+			if stageOpacity != nil {
+				op = stageOpacity()
+			}
+			d := smoothstep(0.0, 0.85, promptDepth())
+			if d <= 0 {
+				return op
+			}
+			return op * (1 - 0.32*d)
+		}
+		canvasBlur := func() float64 {
+			b := float64(0)
+			if stageBlur != nil {
+				b = stageBlur()
+			}
+			if runtime.GOOS != "js" {
+				b += float64(smoothstep(0.0, 0.75, promptDepth())) * 4.5
+			}
+			return b
+		}
+		var promptBlurMix float32
+
 		// 1. Full-bleed 3D Acoustic Dome Canvas over AMDL's living albumLight.
 		// LivePose, LiveOpacity, and Blur live directly on canvas (not on a
 		// parent wrapper) so MyGo paints the fading canvas into its layer once
 		// and glides it as a single GPU quad blit per frame.
-		canvas := ui.Box().Key("spatial-canvas").Focusable().Blur(stageBlur).Style(
+		canvas := ui.Box().Key("spatial-canvas").Focusable().Style(
 			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-			s.Cursor(s.CursorGrab), ui.LivePose(stagePose), ui.LiveOpacity(stageOpacity),
+			s.Cursor(s.CursorGrab), ui.LivePose(stagePose), ui.LiveOpacity(canvasOpacity),
 		)
+		if runtime.GOOS != "js" {
+			canvas.Blur(canvasBlur)
+		} else {
+			ui.Effect(func() {
+				promptBlurMix = smoothstep(0.0, 0.75, promptDepth())
+				canvas.Repaint()
+			})
+		}
 		stage.canvasEl = canvas
 		canvas.Draw(func(paint *ui.Painter, r ui.Rect) {
 			ctrl := a.spatialControl()
@@ -442,14 +615,31 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			}
 			tracking := ctrl != nil && ctrl.HeadTrackActive != nil && ctrl.HeadTrackActive()
 			if tracking != headTrackOn.Peek() {
-				headTrackOn.Set(tracking)
+				c.Post(func() {
+					if tracking != headTrackOn.Peek() {
+						headTrackOn.Set(tracking)
+					}
+				})
 			}
 			playing := p.Playing()
+			stage.inPaint = true
 			stage.step(paint.Now(), snap, hasSnap, playing, tracking, pushPose, pushTuning)
-			if hasSnap != stage.sceneActive.Peek() {
-				stage.sceneActive.Set(hasSnap)
+			stage.inPaint = false
+			if stage.pendingPose != "" || stage.pendingStatus != "" || stage.pendingObjValid {
+				c.Post(stage.publishPending)
 			}
-			stage.paint(paint, r)
+			if hasSnap != stage.sceneActive.Peek() {
+				c.Post(func() {
+					if hasSnap != stage.sceneActive.Peek() {
+						stage.sceneActive.Set(hasSnap)
+					}
+				})
+			}
+			if runtime.GOOS == "js" || spatialBlurForceForTest {
+				stage.paintWithPromptBlur(paint, r, promptBlurMix)
+			} else {
+				stage.paint(paint, r)
+			}
 			// While the opacity ramp is active (0 < op < 0.99), keep the
 			// offscreen opacity layer cached across fade frames instead of
 			// dirtying it at 30/60 Hz; live playback resumes immediately once
@@ -462,7 +652,10 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			now := paint.Now()
 			mixNow := stage.mixSig.Peek()
 			hovNow := stage.hovered.Peek()
-			forceChips := mixNow != stage.lastChipMix || hovNow != stage.lastChipHover
+			prevHover := stage.lastChipHover
+			hoverChanged := hovNow != prevHover
+			mixChanged := mixNow != stage.lastChipMix
+			forceChips := mixChanged || hoverChanged
 			needAnim := stage.needsAnimation(playing)
 			if !fading && (forceChips || (needAnim && now.Sub(stage.lastChipPush) >= 50*time.Millisecond)) {
 				stage.lastChipPush = now
@@ -476,7 +669,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 					if stage.hasSnap && i < stage.lastSnap.Objects && stage.lastSnap.Object[i].IsLFE {
 						lvl = stage.lfeLevel
 					}
-					if forceChips || math.Abs(float64(lvl-stage.lastChipLevels[i])) >= 0.025 {
+					if spatialChipNeedsRepaint(i, hovNow, prevHover, hoverChanged, mixChanged, lvl, stage.lastChipLevels[i]) {
 						stage.lastChipLevels[i] = lvl
 						stage.chipEls[i].Repaint()
 					}
@@ -613,6 +806,37 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			return true
 		})
 
+		// Subtle radial depth scrim + stage-centered non-EC-3 prompt (absolute
+		// beneath top/bottom chrome so mounting the 16-channel ribbon never
+		// shifts the exiting glass prompt vertically, and controls stay crisp).
+		ui.Show(promptVisible, func() {
+			ui.Box().Key("spatial-prompt-scrim").PassThrough(true).AccessHidden(true).Style(
+				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+				ui.LiveOpacity(scrimOpacity),
+			).Draw(func(paint *ui.Painter, r ui.Rect) {
+				paint.FillRadialGradient(r, ui.RadialGradient{
+					Center: ui.Point{X: 0.5, Y: 0.5},
+					Radius: max(r.W, r.H) * 0.48,
+					Stops: []ui.GradientStop{
+						{At: 0, Color: s.RGBA(10, 12, 18, 0.24)},
+						{At: 0.65, Color: s.RGBA(10, 12, 18, 0.09)},
+						{At: 1, Color: s.RGBA(10, 12, 18, 0)},
+					},
+				}, 0)
+			})
+			promptOverlay := ui.Box().Key("spatial-prompt-overlay").PassThrough(ec3Active).IgnoreInput(ec3Active).AccessHidden(ec3Active).
+				Style(
+					s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+					s.Align(s.Center), s.Justify(s.Center), ui.LiveOpacity(promptOpacity),
+				)
+			if runtime.GOOS != "js" {
+				promptOverlay.Blur(promptBlur)
+			}
+			promptOverlay.Children(func() {
+				a.spatialNonEC3Prompt(ec3Active, hasAtmos)
+			})
+		})
+
 		// spatialEdgeChrome synchronizes Spatial Stage's own top and bottom bars
 		// with nowPlaying's persistent Collapse/Volume (start=.48, rise=-10) and
 		// Pane Switcher (start=.60, rise=+10) so closing or expanding the modal
@@ -620,10 +844,11 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 		// (travel == 1) crossfade cleanly via paneOpacity without vertical drift.
 		spatialEdgeChrome := func(el ui.Element, start, rise float32) ui.Element {
 			shown := func() float32 { return unit((travel.Get() - start) / (1 - start)) }
-			return el.Style(
+			el.Style(
 				ui.LiveOpacity(func() float32 { return shown() * paneOpacity() }),
 				s.Y(func() float32 { return (1 - shown()) * rise }),
-			).Blur(func() float64 { return float64((1 - shown()) * 4) })
+			)
+			return deckPartBlur(el, shown)
 		}
 
 		// 2. Top Floating Bar (Track cover+title+gold Atmos badge + Head Model;
@@ -689,12 +914,9 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			})
 		})
 
-		// 3. Center Overlay (shown only when current track is NOT playing EC-3 JOC).
-		ui.Box().PassThrough(ec3Active).Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), ui.LiveOpacity(stageOpacity)).Children(func() {
-			ui.Show(func() bool { return !ec3Active() }, func() {
-				a.spatialNonEC3Prompt(hasAtmos)
-			})
-		})
+		// 3. Open middle spacer keeping topChrome and bottomChrome pinned to
+		// the stage edges while allowing clicks to reach the canvas/overlay.
+		ui.Spacer().PassThrough(true)
 
 		// 4. Serene Bottom Dock: Slim 16-Channel Toggle Ribbon + Calm 60px Controls Row
 		// (exits in exact deckPart(.60, +10) lockstep with the persistent Pane Switcher).
@@ -731,30 +953,71 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 	})
 }
 
-func (a *App) spatialNonEC3Prompt(hasAtmos func() bool) {
+func (a *App) spatialNonEC3Prompt(ec3Active, hasAtmos func() bool) {
 	p := a.Player
-	switching := func() bool { return p.SwitchingStream.Get() == playerstate.SlotAtmosEC3 }
-	ui.Column().Style(s.Align(s.Center), s.Gap(14), s.Padding(0, 32)).Children(func() {
-		ui.Icon(icSpatial).Style(s.FontSize(34), s.TextColor(spatialGold.Alpha(0.88)))
-		ui.Text(func() string {
-			if p.streamsLoading.Get() || switching() {
-				return locales.PlayerSpatialLoading()
-			}
-			if hasAtmos() {
-				return locales.PlayerSpatialSwitchPrompt()
-			}
-			return locales.PlayerSpatialUnavailable()
-		}).Style(s.FontSize(14), s.TextColor(deckWhite.Alpha(0.88)), s.SingleLine(true))
-		ui.Show(func() bool { return hasAtmos() && !switching() }, func() {
+	switching := func() bool { return p.SwitchingStream.Get() != "" }
+	loading := func() bool { return p.streamsLoading.Get() || switching() }
+	// Freeze shape and text once EC-3 becomes active so the exiting glass
+	// surface fades out cleanly instead of morphing on its final frames.
+	var lastAction bool
+	var lastCopy string
+	showAction := ui.NewMemo(func() bool {
+		if ec3Active() {
+			return lastAction
+		}
+		lastAction = hasAtmos() && !loading()
+		return lastAction
+	}).Get
+	promptText := func() string {
+		if ec3Active() && lastCopy != "" {
+			return lastCopy
+		}
+		switch {
+		case loading():
+			lastCopy = locales.PlayerSpatialLoading()
+		case hasAtmos():
+			lastCopy = locales.PlayerSpatialSwitchPrompt()
+		default:
+			lastCopy = locales.PlayerSpatialUnavailable()
+		}
+		return lastCopy
+	}
+	ui.Show(func() bool { return !showAction() }, func() {
+		pill := ui.Row().Key("spatial-prompt-pill").Style(
+			s.Align(s.Center), s.Justify(s.Center), s.Gap(9),
+			s.Height(42), s.Padding(0, 18), s.Radius(21),
+			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
+			s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.RGBA(0, 0, 0, 0.36)}),
+		)
+		a.deckPopoverSurface(pill)
+		pill.Children(func() {
+			ui.Icon(icSpatial).Style(s.FontSize(17), s.TextColor(spatialGold))
+			ui.Text(promptText).Style(s.FontSize(13.5), s.FontWeight(550), s.TextColor(deckWhite.Alpha(0.92)), s.SingleLine(true))
+		})
+	})
+	ui.Show(showAction, func() {
+		card := ui.Column().Key("spatial-prompt-card").Style(
+			s.Align(s.Center), s.Gap(12),
+			s.Padding(20, 26), s.Radius(18),
+			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
+			s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.38)}),
+		)
+		a.deckPopoverSurface(card)
+		card.Children(func() {
+			ui.Icon(icSpatial).Style(s.FontSize(26), s.TextColor(spatialGold.Alpha(0.94)))
+			ui.Text(promptText).Style(s.FontSize(13.5), s.FontWeight(550), s.TextColor(deckWhite.Alpha(0.92)), s.SingleLine(true))
 			btn := ui.ButtonBase().Key("spatial-switch-atmos").Label(locales.PlayerSpatialSwitchAction()).
 				Disabled(switching).
 				OnClick(func() {
-					if p.SwitchStream != nil {
-						p.SwitchStream(playerstate.StreamSwitch{Slot: playerstate.SlotAtmosEC3})
+					if p.SwitchStream == nil {
+						return
+					}
+					if target, ok := a.atmosEC3Target(); ok {
+						p.SwitchStream(target)
 					}
 				}).
 				Style(
-					s.Height(34), s.Padding(0, 18), s.Radius(17),
+					s.Height(32), s.Padding(0, 16), s.Radius(16),
 					s.Background(deckWhite.Alpha(0.94)), s.Align(s.Center), s.Justify(s.Center),
 					s.Cursor(s.CursorPointer), s.Hover(s.Opacity(0.90)), s.Pressed(s.Scale(0.97)),
 					s.Disabled(s.Opacity(0.55)), ui.Animate(deckTouch),
@@ -821,7 +1084,8 @@ func (a *App) spatialTuningPopover(stage *spatialStageState, open *ui.Signal[boo
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.34)}),
 			a.fadeMotion(fadeExit),
-		).Material(deckPopoverGlass)
+		)
+		a.deckPopoverSurface(card)
 		card.Children(func() {
 			// Mode toggles row: Tour + Walk + Reset.
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -874,6 +1138,16 @@ func (a *App) spatialTuningPopover(stage *spatialStageState, open *ui.Signal[boo
 			)
 		})
 	}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 68, EdgeMargin: 16})
+}
+
+func spatialChipNeedsRepaint(i, hovNow, prevHover int, hoverChanged, mixChanged bool, lvl, prevLvl float32) bool {
+	if mixChanged {
+		return true
+	}
+	if hoverChanged && (i == hovNow || i == prevHover) {
+		return true
+	}
+	return math.Abs(float64(lvl-prevLvl)) >= 0.025
 }
 
 func spatialObjectsMask(count int) uint16 {
@@ -958,6 +1232,7 @@ func spatialPopoverSlider(key, label string, val *ui.Signal[float64], minV, maxV
 			}
 			return 0
 		}, ctxSlowed(ui.Current(), ui.Animation{Duration: 145 * time.Millisecond, Ease: ui.EaseOut}))
+		var sliderVals *shader.Values
 		track.Draw(func(paint *ui.Painter, r ui.Rect) {
 			k := touch.Peek()
 			if track.FocusVisible() {
@@ -966,21 +1241,8 @@ func spatialPopoverSlider(key, label string, val *ui.Signal[float64], minV, maxV
 			h := float32(4) + 2*k
 			r.X += inset
 			r.W = max(0, r.W-2*inset)
-			if r.W < h {
-				return
-			}
-			var rail ui.Path
-			y := r.Center().Y
-			rail.MoveTo(r.X+h/2, y).LineTo(r.X+r.W-h/2, y)
-			paint.StrokePath(&rail, h, deckWhite.Alpha(.26+.04*k))
 			frac := clamp32(float32((val.Peek()-minV)/(maxV-minV)), 0, 1)
-			if frac > 0 {
-				filled := r
-				filled.W *= frac
-				paint.Clip(filled, 0, func() {
-					paint.StrokePath(&rail, h, deckWhite.Alpha(.90+.10*min(1, k)))
-				})
-			}
+			paintCapsuleSlider(paint, &sliderVals, r, h, frac, deckWhite.Alpha(.26+.04*k), deckWhite.Alpha(.90+.10*min(1, k)))
 		})
 		ui.Effect(func() { _ = val.Get(); _ = touch.Get(); track.Repaint() })
 		ui.Text(func() string { return formatVal(val.Get()) }).Style(
@@ -1015,7 +1277,8 @@ func (a *App) spatialHeadModelPicker(headSig *ui.Signal[string], open *ui.Signal
 				s.Width(244), s.MaxHeight(340), s.Padding(5), s.Gap(2), s.Radius(14),
 				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 				s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: s.RGBA(0, 0, 0, 0.34)}),
-			).Material(deckPopoverGlass)
+			)
+			a.deckPopoverSurface(panel)
 			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(328)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
 					for _, m := range models {

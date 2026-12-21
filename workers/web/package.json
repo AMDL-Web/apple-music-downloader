@@ -1,0 +1,15 @@
+{
+  "name": "amdl-web-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "assets": "node -e \"const fs=require('node:fs');if(fs.existsSync('../../apps/desktop/icon.png'))fs.copyFileSync('../../apps/desktop/icon.png','public/icon.png')\"",
+    "test": "node --test config.test.mjs wisp.test.mjs router.test.mjs publish.test.mjs",
+    "build": "npm run assets && cf deploy --dry-run",
+    "deploy": "npm run assets && cf deploy"
+  },
+  "devDependencies": {
+    "cf": "^1.2.0",
+    "wrangler": "4.176.0"
+  }
+}

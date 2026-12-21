@@ -8,11 +8,217 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
+
+func TestBrowserDemoSidebarKeepsAppSettings(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	a.BrowserDemo = &BrowserDemo{
+		Label: "main ca6351cc · Wisp", Current: "build",
+		Versions: []BrowserDemoVersion{{"build", "main ca6351cc"}},
+		Welcome:  func() {}, Clear: func() {},
+	}
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	card, ok := tt.Find(locales.SidebarDemoMode())
+	if !ok || !tt.HasText(a.BrowserDemo.Label) || tt.HasText(locales.SidebarThisComputer()) {
+		t.Fatalf("unexpected demo footer: %q", tt.Texts())
+	}
+	a.Store.Conn.Phase = client.Offline
+	a.SyncStore()
+	tt.Frame()
+	if after, ok := tt.Find(locales.SidebarDemoMode()); !ok || after != card {
+		t.Fatalf("connection change moved demo card: %v -> %v", card, after)
+	}
+	if err := tt.Click(locales.SidebarDemoMode()); err != nil {
+		t.Fatal(err)
+	}
+	if a.Screen != ScreenSettings || a.set.page != "connection" {
+		t.Fatalf("demo click: screen=%v page=%s", a.Screen, a.set.page)
+	}
+}
+
+func TestBrowserDemoSidebarUpdatePromptOpensSettingsAndInstalls(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	var avail *BrowserDemoUpdate
+	installed := false
+	a.BrowserDemo = &BrowserDemo{
+		Label: "正式版 · v2.6.5", Current: "channel:stable",
+		Versions:        []BrowserDemoVersion{{"channel:stable", "正式版 · v2.6.5"}},
+		AvailableUpdate: func() *BrowserDemoUpdate { return avail },
+		InstallUpdate:   func() bool { installed = true; return true },
+		Welcome:         func() {}, Clear: func() {},
+	}
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	if tt.HasText(locales.SidebarUpdateAvailable()) {
+		t.Fatalf("update card shown before update exists: %q", tt.Texts())
+	}
+
+	avail = &BrowserDemoUpdate{ID: "new-id", Version: "v2.6.6", Label: "v2.6.6 · 22.57 MB"}
+	a.SyncUpdater()
+	tt.Frame()
+	if !tt.HasText(locales.SidebarUpdateAvailable()) || !tt.HasText("v2.6.6") {
+		t.Fatalf("missing demo sidebar update prompt: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.SidebarUpdateAvailable()); err != nil {
+		t.Fatal(err)
+	}
+	if a.Screen != ScreenSettings || a.set.page != "connection" {
+		t.Fatalf("update prompt click: screen=%v page=%s", a.Screen, a.set.page)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.UpdatesInstall()); err != nil {
+		t.Fatal(err)
+	}
+	if !installed {
+		t.Fatal("expected InstallUpdate callback to run")
+	}
+}
+
+func TestBrowserSelfHostedBrandingAndFirstRunSetup(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	setupDone := false
+	picked := false
+	a.MarkBrowserSetupDone = func() { setupDone = true }
+	a.BrowserDemo = &BrowserDemo{
+		SelfHosted: true,
+		Label:      "Stable · v2.6.5",
+		Current:    "channel:stable",
+		Versions:   []BrowserDemoVersion{{"channel:stable", "Stable · v2.6.5"}},
+		Welcome:    func() {},
+		Clear:      func() {},
+		Apply:      func(string, string) bool { return true },
+	}
+	a.BrowserFiles = &BrowserFiles{
+		Watch: func(func(BrowserFileStatus)) (BrowserFileStatus, func()) {
+			return BrowserFileStatus{Supported: true}, func() {}
+		},
+		Pick: func(done func(error)) {
+			picked = true
+			if done != nil {
+				done(nil)
+			}
+		},
+	}
+
+	// 1) Self-hosted first-run setup shows Apple ID sign-in and browser downloads folder, without remote AMDL server switch.
+	a.OpenFirstSetup()
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	if !tt.HasText(locales.SetupDownloads()) || !tt.HasText(locales.BrowserFilesChoose()) {
+		t.Fatalf("expected browser downloads folder picker in setup: %q", tt.Texts())
+	}
+	if tt.HasText(locales.SetupUseRemoteLink()) {
+		t.Fatalf("self-hosted browser setup should hide remote AMDL server link: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.BrowserFilesChoose()); err != nil {
+		t.Fatal(err)
+	}
+	if !picked {
+		t.Fatal("expected BrowserFiles.Pick to run from setup folder card")
+	}
+	if err := tt.Click(locales.SetupFinishLater()); err != nil {
+		t.Fatal(err)
+	}
+	if !setupDone || a.Screen != ScreenHome {
+		t.Fatalf("after Finish later: setupDone=%v screen=%v", setupDone, a.Screen)
+	}
+
+	// 2) Sidebar and Settings show production Web App labels instead of Demo Mode.
+	tt.Frame()
+	if !tt.HasText(locales.SidebarWebApp()) || tt.HasText(locales.SidebarDemoMode()) {
+		t.Fatalf("expected Web app sidebar label without Demo mode: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.SidebarWebApp()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(locales.WebAppWispHelp()) || !tt.HasText(locales.WebAppLauncher()) || !tt.HasText(locales.WebAppClear()) {
+		t.Fatalf("expected self-hosted Web App settings copy: %q", tt.Texts())
+	}
+	if tt.HasText(locales.DemoWispHelp()) || tt.HasText(locales.SidebarDemoMode()) {
+		t.Fatalf("unexpected demo copy in self-hosted settings: %q", tt.Texts())
+	}
+}
+
+func TestBrowserPresetWrapperFirstSetupAvoidsLoginFlashAndOffersSignIn(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	setupDone := false
+	a.MarkBrowserSetupDone = func() { setupDone = true }
+	a.BrowserDemo = &BrowserDemo{
+		SelfHosted:    false,
+		HasWrapperURL: true,
+		Label:         "Stable · v2.6.5",
+		Current:       "channel:stable",
+		Versions:      []BrowserDemoVersion{{"channel:stable", "Stable · v2.6.5"}},
+		Welcome:       func() {},
+		Clear:         func() {},
+	}
+	a.BrowserFiles = &BrowserFiles{
+		Watch: func(func(BrowserFileStatus)) (BrowserFileStatus, func()) {
+			return BrowserFileStatus{Supported: true}, func() {}
+		},
+	}
+
+	// 1) Before backend reports wrapper readiness, preset wrapperUrl shows checking card (no Apple ID form flash).
+	a.OpenFirstSetup()
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	if tt.HasText(locales.ActionLogIn()) {
+		t.Fatalf("preset wrapper setup should not flash login form while checking: %q", tt.Texts())
+	}
+
+	// 2) Once remote wrapper reports ready, shows Ready summary + big Open AMDL button + quiet own Apple ID link.
+	a.Store.Server.Wrapper = &client.WrapperStatus{
+		Ready: true, LoggedIn: true, LoginSupported: true, Regions: []string{"us", "jp"},
+		Remote: &client.RemoteWrapperStatus{
+			Configured: true, Active: true, Address: "https://wrapper-demo.amdl.dev",
+			Ready: true, Regions: []string{"us", "jp"},
+		},
+	}
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText(locales.ActionOpenAMDL()) || !tt.HasText(locales.SetupSignInOwnAppleIDLink()) {
+		t.Fatalf("expected Open AMDL CTA and own Apple ID link: %q", tt.Texts())
+	}
+
+	// 3) Clicking own Apple ID link reveals Apple ID sign-in form; Finish later still completes setup.
+	if err := tt.Click(locales.SetupSignInOwnAppleIDLink()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(locales.ActionLogIn()) {
+		t.Fatalf("expected Apple ID sign-in form after clicking own Apple ID link: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.SetupFinishLater()); err != nil {
+		t.Fatal(err)
+	}
+	if !setupDone || a.Screen != ScreenHome {
+		t.Fatalf("expected Finish later to mark setup done and enter Home: setupDone=%v screen=%v", setupDone, a.Screen)
+	}
+}
 
 func TestSidebarBatchKeepsCompletedAlbumsUntilIdle(t *testing.T) {
 	t.Parallel()

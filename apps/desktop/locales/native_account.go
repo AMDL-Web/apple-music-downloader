@@ -408,6 +408,15 @@ func SetupBackToAppleIDLink() string {
 	)
 }
 
+func SetupSignInOwnAppleIDLink() string {
+	return pickLang(
+		"Sign in with your own Apple ID",
+		"登录自己的 Apple ID",
+		"登入自己的 Apple ID",
+		"自分の Apple ID でサインイン",
+	)
+}
+
 func SetupRemoteWrapperTitle() string {
 	return pickLang("Connect Remote Wrapper", "连接远程 Wrapper", "連線至遠端 Wrapper", "リモート Wrapper に接続")
 }

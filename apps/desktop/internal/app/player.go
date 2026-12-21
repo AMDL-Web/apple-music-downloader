@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -69,9 +70,18 @@ func (a *App) setPlayerVolume(v float64) {
 }
 
 func (a *App) persistPlayerPrefs() {
-	if runtime.GOOS == "js" && a.demo == nil {
-		saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, a.settings.QualityMenu, a.playerVolume()))
+	if runtime.GOOS != "js" || a.demo != nil {
+		return
 	}
+	s := &a.player.state
+	s.mu.Lock()
+	if s.prefsTimer != nil {
+		s.prefsTimer.Stop()
+		s.prefsTimer = nil
+	}
+	s.prefsDirty = false
+	s.mu.Unlock()
+	saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, a.settings.LyricSize, a.settings.QualityMenu, a.playerVolume()))
 }
 
 func (a *App) initPlayer() {
@@ -206,7 +216,7 @@ func (a *App) sendPlayer(action string, value float64) {
 	if action == "volume" {
 		a.setPlayerVolume(value)
 		value = a.player.volume
-		a.persistPlayerPrefs()
+		a.scheduleBrowserPlayerPrefsSave()
 		s := a.player.session
 		if s == nil {
 			if a.view != nil && a.view.Player != nil {
@@ -449,7 +459,8 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	for i, t := range queue {
 		start.IDs[i] = t.ID
 	}
-	a.log.Debug("player start", "queue", a.player.sequence, "count", len(queue), "index", index, "shuffle", start.Shuffle, "repeat", start.Repeat, "match_rate", start.MatchRate, "sound_check", start.SoundCheck,
+	a.log.Debug("player start", "queue", a.player.sequence, "count", len(queue), "index", index, "start_pos_ms", start.Position.Milliseconds(),
+		"shuffle", start.Shuffle, "repeat", start.Repeat, "match_rate", start.MatchRate, "sound_check", start.SoundCheck,
 		"quality", start.Stream.Level, "policy", start.Stream.Policy, "atmos", start.Stream.Atmos, "crossfade", start.CrossfadeSeconds)
 	language := locales.Current()
 	if a.player.off == nil && a.headless == nil && a.preview == nil {
@@ -479,6 +490,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 		controls := listening.Controls{
 			Commands: s.commands, Volume: s.volume, Preferences: s.preferences, LyricLanguage: language,
 			BypassResolverCache: s.clearResolver.Load,
+			NoPrefetch:          os.Getenv("BROWSER_LOW_PRESSURE") == "1",
 		}
 		err := lib.Play(ctx, start, controls, func(st listening.Status) {
 			post(func() {

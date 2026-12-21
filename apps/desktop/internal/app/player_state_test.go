@@ -77,8 +77,12 @@ func TestPlayerStatePersistsAcrossRestartAndResumesAtSavedPosition(t *testing.T)
 		t.Fatal("restore must stay dormant without opening a live playback session")
 	}
 	st := p2.State.Peek()
+	// flushPlayerStateNow advances playing position by min(time.Since(at), 500ms)
+	// on quit, so allow up to 500ms of wall-clock drift while waiting for the
+	// async writer goroutine to drain under CI load.
 	if p2.Current().ID != "202" || p2.Playing() || st.Loading || st.Index != 1 ||
-		st.Position != 75*time.Second || st.Duration != 4*time.Minute ||
+		st.Position < 75*time.Second || st.Position > 75*time.Second+500*time.Millisecond ||
+		st.Duration != 4*time.Minute ||
 		st.Volume != 0.35 || !st.Shuffle || st.Repeat != 2 {
 		t.Fatalf("restored dormant state = track:%+v status:%+v", p2.Current(), st)
 	}
@@ -239,4 +243,94 @@ func TestPlayerStateDormantExpandLoadsLyrics(t *testing.T) {
 		t.Fatalf("dormant lyrics = %+v", lines)
 	}
 	a.quit()
+}
+
+func TestPlayerStateFastTickSkipsQueueCloneAndDrainsAsyncWriter(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	dataDir := t.TempDir()
+
+	a := newStatefulTestApp(dataDir)
+	a.bindPlayer(&listening.Library{}, nil, false)
+	p := a.view.Player
+	tracks := []listening.Track{
+		{ID: "101", Title: "One", Duration: 3 * time.Minute},
+		{ID: "202", Title: "Two", Duration: 4 * time.Minute},
+	}
+	p.Begin(tracks, listening.Start{Index: 0, Volume: 0.7})
+	p.Update(listening.Status{
+		ID: "101", Index: 0, Playing: true,
+		Position: 10 * time.Second, Duration: 3 * time.Minute,
+		Volume: 0.7,
+	})
+	a.syncPlayerSnapshot(true)
+
+	// Wait until the initial async save completes so subsequent ticks are non-due.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		a.player.state.mu.Lock()
+		written := !a.player.state.lastWrite.IsZero()
+		a.player.state.mu.Unlock()
+		if written {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("background writer did not flush initial snapshot")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	a.player.state.mu.Lock()
+	origPtr := &a.player.state.latest.Tracks[0]
+	a.player.state.mu.Unlock()
+
+	// Non-due periodic ticks update scalar position in place without cloning Tracks.
+	p.Update(listening.Status{
+		ID: "101", Index: 0, Playing: true,
+		Position: 25 * time.Second, Duration: 3 * time.Minute,
+		Volume: 0.7,
+	})
+	a.syncPlayerSnapshot(false)
+
+	a.player.state.mu.Lock()
+	afterPtr := &a.player.state.latest.Tracks[0]
+	afterPos := a.player.state.latest.PositionMS
+	a.player.state.mu.Unlock()
+	if afterPtr != origPtr {
+		t.Fatal("non-due periodic tick cloned queue Tracks slice")
+	}
+	if afterPos != 25000 {
+		t.Fatalf("non-due tick PositionMS = %d, want 25000", afterPos)
+	}
+
+	// Seek uses fast path and coalesced background writer; quit drains cleanly.
+	a.syncPlayerSeekSnapshot(42.5)
+	a.player.state.mu.Lock()
+	seekPtr := &a.player.state.latest.Tracks[0]
+	seekPos := a.player.state.latest.PositionMS
+	a.player.state.mu.Unlock()
+	if seekPtr != origPtr || seekPos != 42500 {
+		t.Fatalf("seek fast path: sameSlice=%v pos=%d", seekPtr == origPtr, seekPos)
+	}
+
+	// Track change triggers a fresh snapshot.
+	p.Update(listening.Status{
+		ID: "202", Index: 1, Playing: true,
+		Position: 0, Duration: 4 * time.Minute,
+		Volume: 0.7,
+	})
+	a.syncPlayerSnapshot(false)
+	a.player.state.mu.Lock()
+	changedPtr := &a.player.state.latest.Tracks[0]
+	a.player.state.mu.Unlock()
+	if changedPtr == origPtr {
+		t.Fatal("track change unexpectedly reused old snapshot slice")
+	}
+
+	a.quit()
+	raw := loadPlayerStateRaw(dataDir)
+	snap, ok := listening.UnmarshalSnapshot(raw)
+	if !ok || snap.Index != 1 {
+		t.Fatalf("persisted snapshot after quit drain = ok:%v index:%d", ok, snap.Index)
+	}
 }

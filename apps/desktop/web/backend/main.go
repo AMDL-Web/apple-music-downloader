@@ -51,8 +51,12 @@ func main() {
 		return nil
 	}))
 
-	browsernet.SetWispURL(os.Getenv("BROWSER_WISP_URL"))
-	browsernet.SetEnabled(true)
+	if rawWisp := strings.TrimSpace(os.Getenv("BROWSER_WISP_URL")); strings.EqualFold(rawWisp, "disabled") {
+		browsernet.SetEnabled(false)
+	} else {
+		browsernet.SetWispURL(rawWisp)
+		browsernet.SetEnabled(true)
+	}
 	go b.runServer()
 	select {}
 }
@@ -86,17 +90,34 @@ func (b *bridge) runServer() {
 		}
 	}
 
+	lowPressure := os.Getenv("BROWSER_LOW_PRESSURE") == "1"
+	parallelDownloads := "2"
+	if lowPressure {
+		parallelDownloads = "1"
+	}
+	initSeeds := []config.Seed{
+		{Key: "download.max_running_jobs", Value: "1"},
+		{Key: "download.max_parallel_downloads", Value: parallelDownloads},
+	}
+	if wrapperURL := strings.TrimSpace(os.Getenv("BROWSER_WRAPPER_URL")); wrapperURL != "" {
+		initSeeds = append(initSeeds,
+			config.Seed{Key: "wrapper.enabled", Value: "true"},
+			config.Seed{Key: "wrapper.address", Value: wrapperURL},
+		)
+	}
+
 	var readyOnce sync.Once
 	for {
 		err := server.Run(ctx, server.Options{
-			LocalMode:  true,
-			InProcOnly: true,
-			// Keep one job with two overlapping transfers on first launch;
-			// saved user choices still win on every subsequent startup.
-			Init: []config.Seed{
-				{Key: "download.max_running_jobs", Value: "1"},
-				{Key: "download.max_parallel_downloads", Value: "2"},
-			},
+			LocalMode:    true,
+			InProcOnly:   true,
+			LowPressure:  lowPressure,
+			DefaultTheme: strings.TrimSpace(os.Getenv("BROWSER_DEFAULT_THEME")),
+			// Keep one job with bounded transfers on first launch; optional
+			// hosted portable seedConfig overlays these on fresh DB init, and
+			// saved user choices always win on subsequent startups.
+			Init:              initSeeds,
+			SeedPortableJSON:  []byte(strings.TrimSpace(os.Getenv("BROWSER_SEED_CONFIG"))),
 			DatabasePath:      path.Join(dataDir, "amdl.db"),
 			LocalDownloadsDir: musicDir,
 			LocalTempDir:      tempDir,
@@ -188,6 +209,8 @@ func (b *bridge) serve(v js.Value) {
 	w.finish()
 }
 
+const responseCoalesceLimit = 16 << 10 // 16 KiB
+
 type responseWriter struct {
 	id     string
 	ctx    context.Context
@@ -195,6 +218,7 @@ type responseWriter struct {
 	status int
 	wrote  bool
 	closed bool
+	buf    []byte
 }
 
 func (w *responseWriter) Header() http.Header {
@@ -217,6 +241,14 @@ func (w *responseWriter) WriteHeader(status int) {
 	})
 }
 
+func (w *responseWriter) flushBuf() {
+	if len(w.buf) == 0 {
+		return
+	}
+	postBytes(w.id, "chunk", w.buf)
+	w.buf = w.buf[:0]
+}
+
 func (w *responseWriter) Write(p []byte) (int, error) {
 	if err := w.ctx.Err(); err != nil {
 		return 0, err
@@ -227,7 +259,14 @@ func (w *responseWriter) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	postBytes(w.id, "chunk", p)
+	if len(w.buf) == 0 && len(p) >= responseCoalesceLimit {
+		postBytes(w.id, "chunk", p)
+		return len(p), nil
+	}
+	w.buf = append(w.buf, p...)
+	if len(w.buf) >= responseCoalesceLimit {
+		w.flushBuf()
+	}
 	return len(p), nil
 }
 
@@ -235,6 +274,7 @@ func (w *responseWriter) Flush() {
 	if !w.wrote {
 		w.WriteHeader(http.StatusOK)
 	}
+	w.flushBuf()
 }
 
 func (w *responseWriter) finish() {
@@ -245,6 +285,7 @@ func (w *responseWriter) finish() {
 	if !w.wrote {
 		w.WriteHeader(http.StatusOK)
 	}
+	w.flushBuf()
 	postMessage(map[string]any{"type": "end", "id": w.id})
 }
 

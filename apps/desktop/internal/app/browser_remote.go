@@ -24,11 +24,14 @@ func (a *App) loadBrowserRemote() {
 	}
 	savedNotify, hasSavedNotify := loadBrowserNotify()
 	a.settings.Notify = resolveBrowserNotify(shell.BrowserNotificationPermission(), savedNotify, hasSavedNotify)
-	if prefs, lyricDetail, qualityMenu, vol, ok := decodeBrowserPlayerPrefs(loadBrowserPlayerPrefs()); ok {
+	if prefs, lyricDetail, lyricSize, qualityMenu, vol, ok := decodeBrowserPlayerPrefs(loadBrowserPlayerPrefs()); ok {
 		a.settings.AudioPreferences = prefs
 		a.settings.LyricDetail = lyricDetail
+		a.settings.LyricSize = lyricSize
 		a.settings.QualityMenu = qualityMenu
 		a.setPlayerVolume(vol)
+	} else if atmos := defaultBrowserAtmos(os.Getenv("BROWSER_DEFAULT_ATMOS")); atmos != "" {
+		a.settings.AudioPreferences.Stream.Atmos = atmos
 	}
 	a.settings.ReleaseDateFull = loadBrowserReleaseDateFull()
 	if a.opts.BrowserStandalone {
@@ -44,6 +47,18 @@ func (a *App) loadBrowserRemote() {
 	}
 	a.settings.V24UpgradeDismissed = true
 	a.settings.MarkReleaseWelcomeSeen(a.currentReleaseVersion())
+}
+
+// defaultBrowserAtmos validates the optional initial Dolby Atmos playback mode
+// injected by a browser host (such as demo.amdl.dev) before the user saves any
+// playback preferences in localStorage.
+func defaultBrowserAtmos(raw string) string {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "ec3", "headphones", "speakers":
+		return v
+	default:
+		return ""
+	}
 }
 
 // resolveBrowserNotify reconciles the browser's HTML5 Notification permission
@@ -105,6 +120,15 @@ func shouldShowWASMWelcome(browserConsole, demo bool, shots, seenVersion, curren
 		return false
 	}
 	return !isWASMWelcomeSeen(seenVersion, currentVersion)
+}
+
+// shouldShowBrowserFirstSetup reports whether a standalone browser session
+// (either self-hosted or hosted demo.amdl.dev) should open on the first-run
+// setup flow. Instances with a pre-filled wrapperUrl resolve straight to the
+// ready summary card ("Open AMDL" + downloads folder), while instances without
+// one land on Apple ID sign-in + downloads folder.
+func shouldShowBrowserFirstSetup(browserStandalone, hasBrowserHost, demo bool, shots string, setupDone bool) bool {
+	return browserStandalone && hasBrowserHost && !demo && shots == "" && !setupDone
 }
 
 // ResolveBrowserOptions applies browser-specific defaults to opts. In a

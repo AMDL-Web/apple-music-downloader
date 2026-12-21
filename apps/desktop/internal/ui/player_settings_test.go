@@ -88,10 +88,34 @@ func TestPlaybackSettingsPreserveConnectionDraftAndApplyToPlayer(t *testing.T) {
 	click("Desk")
 	click(locales.PlayerCache())
 	click("2 GiB")
+	// Choose a lyric size preset from the combo menu, then enter a custom
+	// percentage and confirm out-of-range values show a hint without saving.
+	comboBtn := comboPart(t, tt, ui.RolePopUpButton, locales.PlayerLyricSize())
+	tt.ClickAt(comboBtn.Bounds.Center())
+	tt.Advance(200 * time.Millisecond)
+	click(locales.PlayerLyricSizeLarge())
+	if a.Settings.LyricSize != mode.LyricSizeLarge {
+		t.Fatalf("preset lyric size not applied: %q", a.Settings.LyricSize)
+	}
+	comboInput := comboPart(t, tt, ui.RoleComboBox, locales.PlayerLyricSize())
+	tt.ClickAt(comboInput.Bounds.Center())
+	tt.Frame()
+	tt.Type("30")
+	tt.Key(0, ui.KeyEnter)
+	tt.Advance(200 * time.Millisecond)
+	if !tt.HasText(locales.PlayerLyricSizeHint()) || a.Settings.LyricSize != mode.LyricSizeLarge {
+		t.Fatalf("invalid lyric size did not show hint or overwrote value: %q", a.Settings.LyricSize)
+	}
+	tt.Type("108")
+	tt.Key(0, ui.KeyEnter)
+	tt.Advance(200 * time.Millisecond)
+	if tt.HasText(locales.PlayerLyricSizeHint()) {
+		t.Fatal("valid custom lyric size did not clear hint")
+	}
 	if live.DeviceID != "out-1" || live.Stream.Level != "lossless" || live.Stream.Policy != "strict" || live.SoundCheck || live.CacheBytes() != 2<<30 {
 		t.Fatalf("changes did not reach audio: %+v", live)
 	}
-	if act.applied == nil || act.applied.AudioPreferences != live || a.set.draft.AudioPreferences != live || act.applied.RemoteURL != "" || a.set.draft.RemoteURL != "http://pending.invalid" {
+	if act.applied == nil || act.applied.AudioPreferences != live || a.set.draft.AudioPreferences != live || act.applied.LyricSize != "108" || a.set.draft.LyricSize != "108" || act.applied.RemoteURL != "" || a.set.draft.RemoteURL != "http://pending.invalid" {
 		t.Fatalf("settings and pending edits diverged: saved=%+v draft=%+v", act.applied, a.set.draft)
 	}
 	if after, _ := tt.Find(locales.PlayerTransition()); before != after {
@@ -213,10 +237,14 @@ func testPlaybackQualityPicker(t *testing.T) {
 	// Advancing the animation clock does not schedule the stream query on Wasm.
 	synctest.Wait()
 	tt.Frame()
-	// Default outer menu includes Local, Hi-Res, Lossless, Atmos Spatial (EC-3), High;
-	// Data Saver and stereo AAC Atmos mixes stay tucked in "More codecs".
-	if _, ok := tt.Find(locales.PlayerHiRes()); !ok {
-		t.Fatal("missing Hi-Res in outer menu")
+	// Default outer menu includes Local, Lossless, Atmos Spatial (EC-3), High;
+	// online Hi-Res matches the downloaded 24/96 FLAC so it starts tucked in
+	// "More codecs" alongside Data Saver and stereo AAC Atmos mixes.
+	if _, ok := tt.Find(locales.PlayerHiRes()); ok {
+		t.Fatal("downloaded-matching Hi-Res should start tucked inside More codecs")
+	}
+	if _, ok := tt.Find(locales.PlayerLossless()); !ok {
+		t.Fatal("missing Lossless in outer menu")
 	}
 	if _, ok := tt.Find(locales.PlayerAtmosSpatial()); !ok {
 		t.Fatal("missing Atmos Spatial in outer menu")
@@ -235,16 +263,34 @@ func testPlaybackQualityPicker(t *testing.T) {
 	if _, ok := tt.Find(locales.PlayerMoreCodecs()); ok || !p.expanded.Peek() {
 		t.Fatal("escape should only dismiss quality popover")
 	}
-	// Open "More codecs" and promote Data Saver into the outer menu.
+	// Open "More codecs": Hi-Res sits under "In More" on this downloaded track.
 	click(quality)
 	click(locales.PlayerMoreCodecs())
-	if _, ok := tt.Find(locales.PlayerHiddenInMore()); !ok {
+	head, ok := tt.Find(locales.PlayerHiddenInMore())
+	if !ok {
 		t.Fatal("missing In More heading")
 	}
+	if hiResRow, ok := tt.Find(locales.PlayerHiRes()); !ok || hiResRow.Y <= head.Y {
+		t.Fatalf("Hi-Res should sit below In More heading (%v): %v", head, hiResRow)
+	}
+	// Promote Hi-Res for this track, then move it back without deleting it globally.
+	click(locales.PlayerPinToMenu(locales.PlayerHiRes()))
+	tt.Advance(400 * time.Millisecond)
+	click(locales.PlayerMoreCodecs())
+	if _, ok := tt.Find(locales.PlayerHiRes()); !ok {
+		t.Fatal("promoted Hi-Res missing from outer menu")
+	}
+	click(locales.PlayerMoreCodecs())
+	click(locales.PlayerMoveToMore(locales.PlayerHiRes()))
+	tt.Advance(400 * time.Millisecond)
+	if !slices.Contains(playerstate.NormalizeQualityMenu(a.Settings.QualityMenu), playerstate.SlotHiRes) {
+		t.Fatalf("unpinning revealed downloaded slot erased global Hi-Res default: %q", a.Settings.QualityMenu)
+	}
+	// Promote Data Saver into the outer menu.
 	click(locales.PlayerPinToMenu(locales.PlayerEfficient()))
 	tt.Advance(400 * time.Millisecond)
-	if !slices.Contains(playerstate.NormalizeQualityMenu(a.Settings.QualityMenu), playerstate.SlotEfficient) {
-		t.Fatalf("QualityMenu did not persist Data Saver: %q", a.Settings.QualityMenu)
+	if got := playerstate.NormalizeQualityMenu(a.Settings.QualityMenu); !slices.Contains(got, playerstate.SlotEfficient) || !slices.Contains(got, playerstate.SlotHiRes) {
+		t.Fatalf("QualityMenu did not persist Data Saver while preserving Hi-Res: %v", got)
 	}
 	// Return to outer menu and verify Data Saver is now shown directly.
 	click(locales.PlayerMoreCodecs())
@@ -252,16 +298,24 @@ func testPlaybackQualityPicker(t *testing.T) {
 		t.Fatal("promoted Data Saver missing from outer menu")
 	}
 
-	// Verify keyboard reorder (Alt+Up) persists new order and fallback keeps
-	// the currently playing stream visible even when all pinned slots are absent.
+	// Verify keyboard reorder (Alt+Up) persists new order while preserving
+	// downloaded-hidden Hi-Res, and fallback keeps the currently playing stream
+	// visible even when all pinned slots are absent (or tucked into More).
 	click(locales.PlayerMoreCodecs())
 	if err := tt.Focus(locales.PlayerEfficient()); err != nil {
 		t.Fatal(err)
 	}
 	tt.Key(ui.Alt, ui.KeyUp)
 	tt.Frame()
-	if got := playerstate.NormalizeQualityMenu(a.Settings.QualityMenu); got[len(got)-2] != playerstate.SlotEfficient {
-		t.Fatalf("Alt+Up did not move Data Saver up: %v", got)
+	if got := playerstate.NormalizeQualityMenu(a.Settings.QualityMenu); slices.Index(got, playerstate.SlotEfficient) != slices.Index(got, playerstate.SlotHigh)-1 || !slices.Contains(got, playerstate.SlotHiRes) {
+		t.Fatalf("Alt+Up did not move Data Saver before High while preserving Hi-Res: %v", got)
+	}
+	// Playing the online stream that matches the download keeps it visible.
+	p.Update(listening.Status{ID: "1", Playing: true, Local: false, Codec: "alac", Signal: playerstate.Signal{BitDepth: 24, SampleRate: 96000, Quality: "hires"}})
+	tt.Frame()
+	click(locales.PlayerMoreCodecs())
+	if _, ok := tt.Find(locales.PlayerHiRes()); !ok {
+		t.Fatal("outer menu omitted currently playing downloaded-matching stream")
 	}
 	// Pin only Hi-Res + Atmos, then switch to an AAC-only track: outer menu
 	// must still show the active High Quality stream as fallback.
@@ -279,6 +333,65 @@ func testPlaybackQualityPicker(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find(locales.PlayerHigh()); !ok {
 		t.Fatal("outer menu omitted currently playing stream when song lacks all pinned slots")
+	}
+}
+
+func TestPlaybackQualityPopoverStaysAnchoredOnPress(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	a.Player = p
+	p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{})
+	p.Update(listening.Status{ID: "1", Playing: true, Local: true, Codec: "alac", Signal: playerstate.Signal{BitDepth: 24, SampleRate: 48000}})
+	p.expanded.Set(true)
+	tt := ui.NewTester(a.View, 820, 560)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.Advance(time.Second)
+	const badge = "ALAC 24-bit · 48 kHz"
+	b, ok := tt.Find(badge)
+	if !ok {
+		t.Fatal("missing quality badge")
+	}
+	if err := tt.Click(badge); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	row, ok := tt.Find(locales.PlayerLocal())
+	if !ok {
+		t.Fatal("missing quality popover content")
+	}
+	baseY := row.Y
+	// Press and hold the trigger while deckTouch animates; the popover above
+	// must stay at the exact same Y coordinate.
+	tt.Press(b.Center(), 0)
+	for range 4 {
+		tt.Advance(45 * time.Millisecond)
+		if got, ok := tt.Find(locales.PlayerLocal()); !ok || got.Y != baseY {
+			t.Fatalf("popover shifted vertically while trigger pressed: %v -> %v", baseY, got.Y)
+		}
+	}
+	// Releasing on the trigger toggles the popover closed.
+	tt.Release(b.Center())
+	tt.Advance(250 * time.Millisecond)
+	if _, ok := tt.Find(locales.PlayerLocal()); ok {
+		t.Fatal("popover should close after clicking trigger again")
+	}
+	// Reopening from closed: popover stays pinned while the badge springs back from 0.97 to 1.0.
+	tt.Press(b.Center(), 0)
+	tt.Advance(80 * time.Millisecond)
+	tt.Release(b.Center())
+	tt.Frame()
+	openRow, ok := tt.Find(locales.PlayerLocal())
+	if !ok {
+		t.Fatal("popover did not reopen")
+	}
+	for range 4 {
+		tt.Advance(45 * time.Millisecond)
+		if got, ok := tt.Find(locales.PlayerLocal()); !ok || got.Y != openRow.Y {
+			t.Fatalf("popover shifted vertically while reopening: %v -> %v", openRow.Y, got.Y)
+		}
 	}
 }
 
@@ -516,6 +629,9 @@ func TestBrowserPlaybackSettingsHideDesktopCacheAndUnsupportedOutput(t *testing.
 	}
 	if _, ok := tt.Find(locales.PlayerTransition()); !ok {
 		t.Fatal("browser playback settings missing track transitions")
+	}
+	if _, ok := tt.Find(locales.PlayerLyricSize()); !ok {
+		t.Fatal("browser playback settings missing lyric text size")
 	}
 	if _, ok := tt.Find(locales.PlayerOutput()); ok {
 		t.Fatal("browser playback settings must hide output picker when setSinkId is unsupported")

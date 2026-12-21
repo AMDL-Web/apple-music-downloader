@@ -23,7 +23,119 @@ import (
 // button, since applying it connects again; the other mode opens the setup
 // screen.
 
+type BrowserDemoVersion struct{ ID, Label string }
+
+type BrowserDemoUpdate struct{ ID, Version, Label string }
+
+type BrowserDemo struct {
+	SelfHosted           bool
+	HasWrapperURL        bool
+	Label, Current, Wisp string
+	Versions             []BrowserDemoVersion
+	AvailableUpdate      func() *BrowserDemoUpdate
+	InstallUpdate        func() bool
+	Apply                func(id, wisp string) bool
+	Welcome, Clear       func()
+}
+
+func (d *BrowserDemo) title() string {
+	if d != nil && d.SelfHosted {
+		return locales.SidebarWebApp()
+	}
+	return locales.SidebarDemoMode()
+}
+
+func (a *App) demoSettings(d *BrowserDemo) {
+	f := &a.set
+	if f.demoVersion == nil {
+		f.demoVersion = ui.NewSignal(d.Current)
+		f.demoWisp = ui.NewSignal(d.Wisp)
+		f.demoSaveError = ui.NewSignal(false)
+	}
+	choices := make([]settingsChoice, 0, len(d.Versions))
+	for _, v := range d.Versions {
+		choices = append(choices, settingsChoice{v.ID, v.Label})
+	}
+	edited := func() { f.demoSaveError.Set(false) }
+	settingsGroup("browser-demo-settings", func() {
+		if d.AvailableUpdate != nil {
+			ui.Show(func() bool {
+				_ = a.sig.revUpdater.Get()
+				upd := d.AvailableUpdate()
+				return upd != nil && upd.Version != ""
+			}, func() {
+				ui.Column().Key("demo-update-wrap").Style(a.revealMotion()).Children(func() {
+					ui.DynamicOn(func() BrowserDemoUpdate {
+						_ = a.sig.revUpdater.Get()
+						if upd := d.AvailableUpdate(); upd != nil {
+							return *upd
+						}
+						return BrowserDemoUpdate{}
+					}, func(upd BrowserDemoUpdate) {
+						if upd.Version == "" {
+							return
+						}
+						help := upd.Label
+						if help == "" {
+							help = upd.Version
+						}
+						settingsRow(locales.SidebarUpdateAvailable(), func() string { return help }, func() {
+							button(buttonPrimary, locales.UpdatesInstall(), nil).OnClick(func() {
+								if d.InstallUpdate != nil {
+									f.demoSaveError.Set(!d.InstallUpdate())
+								}
+							})
+						})
+					})
+				})
+			})
+		}
+		settingsRow(locales.DemoVersion(), nil, func() {
+			settingsSelect("demo-version", locales.DemoVersion(), 250, f.demoVersion, choices).OnChange(edited)
+		})
+		settingsRow(locales.DemoWisp(), func() string {
+			if f.demoSaveError.Get() {
+				return locales.DemoSaveError()
+			}
+			if d.SelfHosted {
+				return locales.WebAppWispHelp()
+			}
+			return locales.DemoWispHelp()
+		}, func() {
+			ui.Row().Style(style.Width(250)).Children(func() {
+				placeholder := "wss://wisp.amdl.dev/wisp/"
+				if d.SelfHosted {
+					placeholder = "wss://example.com/wisp/"
+				}
+				in := field("demo-wisp", f.demoWisp, placeholder, true)
+				in.Label(locales.DemoWisp())
+				in.OnChange(edited)
+			})
+		})
+		ui.Row().Style(style.Height(settingsRowHeight), style.Align(style.Center), style.Gap(8)).Children(func() {
+			welcomeLabel := locales.DemoWelcome()
+			clearLabel := locales.DemoClear()
+			if d.SelfHosted {
+				welcomeLabel = locales.WebAppLauncher()
+				clearLabel = locales.WebAppClear()
+			}
+			button(buttonPlain, welcomeLabel, nil).OnClick(d.Welcome)
+			button(buttonPlain, clearLabel, nil).OnClick(d.Clear)
+			ui.Box().Style(style.Grow(1))
+			button(buttonPrimary, locales.DemoApply(), nil).Disabled(func() bool {
+				return f.demoVersion.Get() == d.Current && f.demoWisp.Get() == d.Wisp
+			}).OnClick(func() {
+				f.demoSaveError.Set(!d.Apply(f.demoVersion.Peek(), f.demoWisp.Peek()))
+			})
+		})
+	})
+}
+
 func (a *App) connectionSettings() {
+	if a.BrowserDemo != nil {
+		a.demoSettings(a.BrowserDemo)
+		return
+	}
 	if a.BrowserConsole {
 		settingsGroup("browser-connection", func() {
 			settingsRow(locales.SettingsModeRemote(), nil, func() {
@@ -298,7 +410,7 @@ func (a *App) appearancePreferences() {
 		ui.Show(func() bool {
 			_ = a.sig.revSettingsForm.Get()
 			_ = a.sig.appRuntime.Get()
-			return a.Settings.Mode == mode.Standalone
+			return a.BrowserFiles == nil && a.Settings.Mode == mode.Standalone
 		}, func() {
 			awakeSig := ui.NewSignal(a.Settings.KeepAwake)
 			ui.Watch(func() bool {

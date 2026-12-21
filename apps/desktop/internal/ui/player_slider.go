@@ -2,22 +2,118 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/playerstate"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
+
+// capsuleSliderShader draws a rounded capsule slider track and its played fill
+// in a single analytic SDF pass, avoiding per-frame CPU StrokePath rasterization
+// and shape-atlas churn while keeping fractional height growth smooth on hover.
+var capsuleSliderShader = widgets.MustPrepareShader(`package main
+
+var Rail vec4     // ax, bx, cy, radius (in box-local DIPs)
+var FillCut vec2  // cutX (in box-local DIPs), hasFill (>0.5)
+var Unfilled vec4 // straight sRGB RGBA
+var Filled vec4   // straight sRGB RGBA
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	px := 1.0 / max(pixelScale(), 1.0)
+	cx := clamp(pos.x, Rail.x, Rail.y)
+	dist := length(pos-vec2(cx, Rail.z)) - Rail.w
+	cov := clamp(0.5-dist/px, 0.0, 1.0)
+	if cov <= 0.0 {
+		return vec4(0.0)
+	}
+	ua := clamp(Unfilled.a*cov, 0.0, 1.0)
+	out := vec4(Unfilled.rgb*ua, ua)
+	if FillCut.y > 0.5 {
+		cutMask := clamp(0.5+(FillCut.x-pos.x)/px, 0.0, 1.0)
+		fa := clamp(Filled.a*cov*cutMask, 0.0, 1.0)
+		out = vec4(Filled.rgb*fa, fa) + out*(1.0-fa)
+	}
+	return out
+}
+`)
+
+var (
+	csRail     = capsuleSliderShader.Uniform("Rail")
+	csFillCut  = capsuleSliderShader.Uniform("FillCut")
+	csUnfilled = capsuleSliderShader.Uniform("Unfilled")
+	csFilled   = capsuleSliderShader.Uniform("Filled")
+)
+
+func paintCapsuleSlider(paint *ui.Painter, vals **shader.Values, r ui.Rect, h, frac float32, unfilled, filled s.Color) {
+	if r.W < h || h <= 0 {
+		return
+	}
+	if paint.Accelerated() {
+		paintCapsuleSliderShader(paint, vals, r, h, frac, unfilled, filled)
+		return
+	}
+	// Software/CPU renderers run fragment shaders in MyGo's Go interpreter
+	// (~17x slower than native CPU strokes); fall back to StrokePath there.
+	var rail ui.Path
+	y := r.Center().Y
+	rail.MoveTo(r.X+h/2, y).LineTo(r.X+r.W-h/2, y)
+	paint.StrokePath(&rail, h, unfilled)
+	if frac > 0 {
+		played := r
+		played.W *= clamp32(frac, 0, 1)
+		paint.Clip(played, 0, func() { paint.StrokePath(&rail, h, filled) })
+	}
+}
+
+func paintCapsuleSliderShader(paint *ui.Painter, vals **shader.Values, r ui.Rect, h, frac float32, unfilled, filled s.Color) {
+	sc := paint.Scale()
+	if sc <= 0 {
+		sc = 1
+	}
+	y := r.Center().Y
+	pad := float32(2)
+	x0 := float32(math.Floor(float64((r.X-pad)*sc))) / sc
+	y0 := float32(math.Floor(float64((y-h/2-pad)*sc))) / sc
+	x1 := float32(math.Ceil(float64((r.X+r.W+pad)*sc))) / sc
+	y1 := float32(math.Ceil(float64((y+h/2+pad)*sc))) / sc
+	box := ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+	if box.W <= 0 || box.H <= 0 {
+		return
+	}
+	if *vals == nil {
+		*vals = capsuleSliderShader.NewValues()
+	}
+	frac = clamp32(frac, 0, 1)
+	var cutX, hasFill float32
+	if frac > 0 {
+		hasFill = 1
+		if frac >= 1 {
+			cutX = box.W + 4
+		} else {
+			cutX = r.X + r.W*frac - box.X
+		}
+	}
+	(*vals).
+		Vec4(csRail, r.X+h/2-box.X, r.X+r.W-h/2-box.X, y-box.Y, h/2).
+		Vec2(csFillCut, cutX, hasFill).
+		Color(csUnfilled, unfilled).
+		Color(csFilled, filled)
+	capsuleSliderShader.Draw(paint, box, shader.Options{Values: *vals})
+}
 
 func (p *Playback) volumeIcon(size float32) {
 	ui.Box().Style(s.Width(size), s.Height(size)).Children(func() {
 		layer := s.Of(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(size))
 		ui.Icon(icSpeaker).Style(layer)
-		ui.Show(func() bool { return p.State.Get().Volume == 0 }, func() {
+		ui.Show(func() bool { return p.status.Get().Volume == 0 }, func() {
 			ui.Icon(icMuteMark).Style(layer, glyphHover(160*time.Millisecond, s.X(1)))
 		}, func() {
 			ui.Icon(icWaveNear).Style(layer, glyphHover(145*time.Millisecond, s.X(.75)))
@@ -29,7 +125,7 @@ func (p *Playback) volumeIcon(size float32) {
 func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 		label := func() string {
-			if p.State.Get().Volume == 0 {
+			if p.status.Get().Volume == 0 {
 				return locales.PlayerUnmute()
 			}
 			return locales.PlayerMute()
@@ -76,16 +172,15 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 	}
 	limit := ui.NewMemo(func() float64 {
 		if seek {
-			return p.State.Get().Duration.Seconds()
+			return p.status.Get().Duration.Seconds()
 		}
 		return 100
 	}).Get
 	read := func() float64 {
-		st := p.State.Get()
 		if seek {
-			return st.Position.Seconds()
+			return p.State.Get().Position.Seconds()
 		}
-		return st.Volume * 100
+		return p.status.Get().Volume * 100
 	}
 	at := ui.NewSignal(ui.Untrack(read))
 	var dragging bool
@@ -197,6 +292,7 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 			cancel()
 		}
 	}, nil)
+	var sliderVals *shader.Values
 	track.Draw(func(paint *ui.Painter, r ui.Rect) {
 		k := touch.Peek()
 		if track.FocusVisible() {
@@ -212,25 +308,16 @@ func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() strin
 			}
 			ink, unfilled = deckWhite.Alpha(.9+.1*min(1, k)), deckWhite.Alpha(.26+.04*k)
 		}
-		// Grow a single capsule around the centerline. Clip the played part
+		// Grow a single capsule around the centerline. Cut the played part
 		// at the exact pointer position, even within either rounded end.
 		h += 2 * k
 		r.X += inset
 		r.W = max(0, r.W-2*inset)
-		if r.W < h {
-			return
-		}
-		// Fill snaps both edges to pixels, which makes a two-DIP height
-		// change jump. A round stroke keeps fractional coverage as it grows.
-		var rail ui.Path
-		y := r.Center().Y
-		rail.MoveTo(r.X+h/2, y).LineTo(r.X+r.W-h/2, y)
-		paint.StrokePath(&rail, h, unfilled)
+		var frac float32
 		if maxV := limit(); maxV > 0 {
-			played := r
-			played.W *= unit(float32(at.Peek() / maxV))
-			paint.Clip(played, 0, func() { paint.StrokePath(&rail, h, ink) })
+			frac = unit(float32(at.Peek() / maxV))
 		}
+		paintCapsuleSlider(paint, &sliderVals, r, h, frac, unfilled, ink)
 	})
 	ui.Effect(func() { _ = at.Get(); _ = limit(); _ = touch.Get(); track.Repaint() })
 	return track, display, remaining

@@ -39,7 +39,7 @@ func (a *App) hero(initial *store.Job, compact bool) {
 	// The words line up with the cover at its top and its bottom: the names
 	// at the top, the bar at the bottom, the percent and the buttons as well.
 	ui.Row().Style(s.Padding(18, 28, 24, 28), s.Gap(28), s.Align(s.Stretch)).Children(func() {
-		a.heroCover(curJob, compact, func() ui.Element {
+		a.heroCover(curJob, size, compact, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.revJobStatus.Get()
 				j := curJob()
@@ -58,7 +58,7 @@ func (a *App) hero(initial *store.Job, compact bool) {
 					Wide:        initial.IsMusicVideo(),
 					Radius:      radiusCover,
 					Color:       1,
-					Shadow:      1,
+					Shadow:      0,
 					Video:       video,
 					HoldVideo:   a.holdMotion,
 				}
@@ -491,7 +491,7 @@ func (a *App) heroRateText(j *store.Job) string {
 // button does, lifting a little under the pointer; the cover flies to the
 // album page's. Another job's cover is another element, which takes
 // nothing over from this one, as its motion cover fading out.
-func (a *App) heroCover(curJob func() *store.Job, compact bool, show func() ui.Element) {
+func (a *App) heroCover(curJob func() *store.Job, size float32, compact bool, show func() ui.Element) {
 	j0 := curJob()
 	jobID := j0.ID
 	from := heroFrom(j0)
@@ -503,6 +503,17 @@ func (a *App) heroCover(curJob func() *store.Job, compact bool, show func() ui.E
 		s.Hover(s.Scale(1.02)),
 		ui.Animate(&ui.Transition{Pose: true, Animation: ui.Snappy}),
 	)
+	a.queueHeroCoverEl = b
+	coverSize := b.Size()
+	ui.Watch(coverSize.Get, func(_, _ ui.Size) {
+		bumpSignal(a.sig.revHeroShadow)
+	})
+	ui.OnCleanup(func() {
+		if a.queueHeroCoverEl == b {
+			a.queueHeroCoverEl = ui.Element{}
+			bumpSignal(a.sig.revHeroShadow)
+		}
+	})
 	b.OnClick(func() {
 		a.openingFrom(from)
 		a.OpenJob(jobID)

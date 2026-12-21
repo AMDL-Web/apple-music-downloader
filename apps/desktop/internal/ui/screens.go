@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"runtime"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -43,9 +45,9 @@ func (a *App) screens(page func() float32) {
 			l.Hidden(func() bool { return !showUnder() })
 			l.Style(ui.LiveOpacity(func() float32 {
 				_ = a.sig.fly.Get()
-				_ = a.sig.revThemes.Get()
-				_ = a.sig.revThemeDraft.Get()
 				if f.moving && !f.growing() {
+					_ = a.sig.revThemes.Get()
+					_ = a.sig.revThemeDraft.Get()
 					if ThemeHasWallpaper(a.activeThemeDef()) {
 						// Over a shared wallpaper stage, detailGround is translucent
 						// rather than opaque; clear the outgoing screen completely by
@@ -59,21 +61,23 @@ func (a *App) screens(page func() float32) {
 				}
 				return 1
 			}))
-			l.Blur(func() float64 {
-				_ = a.sig.fly.Get()
-				_ = a.sig.revThemes.Get()
-				_ = a.sig.revThemeDraft.Get()
-				if f.moving && !f.growing() && !f.out && !f.still && !f.grow {
-					op := f.underShown()
-					if ThemeHasWallpaper(a.activeThemeDef()) {
-						op = 1 - smoothstep(0, 0.5, f.cross())
+			if runtime.GOOS != "js" {
+				l.Blur(func() float64 {
+					_ = a.sig.fly.Get()
+					if f.moving && !f.growing() && !f.out && !f.still && !f.grow {
+						_ = a.sig.revThemes.Get()
+						_ = a.sig.revThemeDraft.Get()
+						op := f.underShown()
+						if ThemeHasWallpaper(a.activeThemeDef()) {
+							op = 1 - smoothstep(0, 0.5, f.cross())
+						}
+						if op > 0 && op < 1 {
+							return flightBlurRadius(op)
+						}
 					}
-					if op > 0 && op < 1 {
-						return flightBlurRadius(op)
-					}
-				}
-				return 0
-			})
+					return 0
+				})
+			}
 			l.Children(func() {
 				a.inScreen(u, func() { a.screen(u, page) })
 			})

@@ -159,7 +159,6 @@ func (a *App) downloadSheet() {
 		panel.Key("download").Style(
 			style.Width(420), style.Padding(padCard), style.Gap(16), style.Radius(radiusCard),
 			style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.DynamicOn(a.sig.downloadAsk.Get, func(d *downloadAsk) {
 			if d == nil {

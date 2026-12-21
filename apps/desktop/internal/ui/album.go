@@ -522,9 +522,13 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 			})
 		}).EstimatedRowHeight(trackRowHeight)
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("album").TrackScroll(st)
+		if a.PageMotion {
+			list.Overscan(0)
+			ui.AfterFrame(func() { list.Overscan(2) })
+		}
 		a.bindScrollbar(listEl)
 		a.watchScroll("album", st)
-		a.fadeEdges(listEl, st)
+		a.fadeEdgesSolid("album", listEl, st, detailGround, a.detailEdgeFadeOpacity)
 	})
 }
 
@@ -542,6 +546,8 @@ type albumLiveKey struct {
 type albumLiveCache struct {
 	key         albumLiveKey
 	jobID       string
+	itemLen     int
+	itemsPtr    *domain.JobItem
 	albumArtist string
 	albumMark   store.MarkState
 	listed      bool
@@ -553,6 +559,9 @@ func (c *albumLiveCache) refresh(a *App, key albumLiveKey) {
 		return
 	}
 	c.key = key
+	prevJobID := c.jobID
+	prevLen := c.itemLen
+	prevPtr := c.itemsPtr
 	s := a.Store
 	p := &s.Search.Album
 	c.albumArtist = p.Album.ArtistName
@@ -574,12 +583,22 @@ func (c *albumLiveCache) refresh(a *App, key albumLiveKey) {
 		}
 	}
 	c.listed = runListed(run, items)
-	if len(items) == 0 {
+	n := len(items)
+	var ptr *domain.JobItem
+	if n > 0 {
+		ptr = &items[0]
+	}
+	c.itemLen = n
+	c.itemsPtr = ptr
+	if n == 0 {
 		clear(c.byAdamID)
 		return
 	}
+	if prevJobID == c.jobID && prevLen == n && prevPtr == ptr && c.byAdamID != nil {
+		return
+	}
 	if c.byAdamID == nil {
-		c.byAdamID = make(map[string]int, len(items))
+		c.byAdamID = make(map[string]int, n)
 	} else {
 		clear(c.byAdamID)
 	}

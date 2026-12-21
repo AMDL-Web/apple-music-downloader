@@ -865,3 +865,66 @@ func TestBootstrapBackfillsClassicAACForExistingUsers(t *testing.T) {
 		}
 	})
 }
+
+func TestBootstrapSeedPortableJSON(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "amdl.db")
+
+	firstSeed := []byte(`{"schema":1,"config":{"catalog":{"default_storefront":"jp"},"download":{"quality_priority":["aac","aac-classic","alac"],"cover_format":"png"}}}`)
+	b1, err := bootstrapState(t.Context(), Options{
+		LocalMode:         true,
+		DatabasePath:      dbPath,
+		LocalDownloadsDir: filepath.Join(root, "music"),
+		LocalTempDir:      filepath.Join(root, "temp"),
+		Init: []config.Seed{
+			{Key: "download.max_running_jobs", Value: "1"},
+			{Key: "wrapper.enabled", Value: "true"},
+			{Key: "wrapper.address", Value: "https://wrapper-demo.amdl.dev"},
+		},
+		SeedPortableJSON: firstSeed,
+	}, discardBootLogger())
+	if err != nil {
+		t.Fatalf("first bootstrap with portable seed: %v", err)
+	}
+	if b1.cfg.Catalog.DefaultStorefront != "jp" || b1.cfg.Download.CoverFormat != "png" ||
+		!slices.Equal(b1.cfg.Download.QualityPriority, []string{"aac", "aac-classic", "alac"}) ||
+		b1.cfg.Download.MaxRunningJobs != 1 ||
+		!b1.cfg.Wrapper.Enabled || b1.cfg.Wrapper.Address != "https://wrapper-demo.amdl.dev" {
+		b1.store.Close()
+		t.Fatalf("seeded cfg = storefront:%q cover:%q quality:%v jobs:%d wrapper:%+v",
+			b1.cfg.Catalog.DefaultStorefront, b1.cfg.Download.CoverFormat,
+			b1.cfg.Download.QualityPriority, b1.cfg.Download.MaxRunningJobs, b1.cfg.Wrapper)
+	}
+	b1.store.Close()
+
+	// Subsequent boot with a different portable seed or init wrapper must never overwrite saved DB settings.
+	secondSeed := []byte(`{"schema":1,"config":{"catalog":{"default_storefront":"us"},"download":{"cover_format":"jpg"}}}`)
+	b2, err := bootstrapState(t.Context(), Options{
+		LocalMode:         true,
+		DatabasePath:      dbPath,
+		LocalDownloadsDir: filepath.Join(root, "music"),
+		LocalTempDir:      filepath.Join(root, "temp"),
+		Init:              []config.Seed{{Key: "wrapper.address", Value: "https://other.example.com"}},
+		SeedPortableJSON:  secondSeed,
+	}, discardBootLogger())
+	if err != nil {
+		t.Fatalf("second bootstrap: %v", err)
+	}
+	defer b2.store.Close()
+	if b2.cfg.Catalog.DefaultStorefront != "jp" || b2.cfg.Download.CoverFormat != "png" ||
+		b2.cfg.Wrapper.Address != "https://wrapper-demo.amdl.dev" {
+		t.Fatalf("second seed overwrote persisted DB: storefront=%q cover=%q wrapper=%q",
+			b2.cfg.Catalog.DefaultStorefront, b2.cfg.Download.CoverFormat, b2.cfg.Wrapper.Address)
+	}
+
+	// Non-portable / secret keys in portable seed must be rejected before opening/seeding DB.
+	badSeed := []byte(`{"schema":1,"config":{"wrapper":{"token":"secret"}}}`)
+	if _, err := bootstrapState(t.Context(), Options{
+		LocalMode:        true,
+		DatabasePath:     filepath.Join(t.TempDir(), "bad.db"),
+		SeedPortableJSON: badSeed,
+	}, discardBootLogger()); err == nil {
+		t.Fatal("expected secret-bearing portable seed to be rejected")
+	}
+}

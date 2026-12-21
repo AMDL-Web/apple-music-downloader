@@ -54,7 +54,30 @@ type SavedTrack struct {
 	Origin         Origin                   `json:"origin,omitzero"`
 	IsVideo        bool                     `json:"is_video,omitempty"`
 	PreviewURL     string                   `json:"preview_url,omitempty"`
+	Atmos          string                   `json:"atmos,omitempty"`
 	StreamOverride playerstate.StreamSwitch `json:"stream_override,omitzero"`
+}
+
+func encodeAtmosHint(h AtmosHint) string {
+	switch h {
+	case AtmosAvailable:
+		return "available"
+	case AtmosAbsent:
+		return "absent"
+	default:
+		return ""
+	}
+}
+
+func decodeAtmosHint(raw string) AtmosHint {
+	switch strings.TrimSpace(raw) {
+	case "available":
+		return AtmosAvailable
+	case "absent":
+		return AtmosAbsent
+	default:
+		return AtmosUnknown
+	}
 }
 
 // ValidOrder reports whether order is a permutation of 0..n-1.
@@ -167,6 +190,7 @@ func BuildSnapshot(original []Track, order []int, displayIndex int, st Status, b
 			DurationMS:     max(0, t.Duration.Milliseconds()),
 			IsVideo:        t.IsVideo,
 			PreviewURL:     t.PreviewURL,
+			Atmos:          encodeAtmosHint(t.Atmos),
 			StreamOverride: t.StreamOverride,
 		}
 		if t.Storefront != snap.Storefront {
@@ -263,6 +287,7 @@ func (s Snapshot) Normalized() (tracks []Track, order []int, index int, st Statu
 			Origin:         orig,
 			IsVideo:        raw.IsVideo,
 			PreviewURL:     raw.PreviewURL,
+			Atmos:          decodeAtmosHint(raw.Atmos),
 			StreamOverride: raw.StreamOverride,
 		})
 	}
@@ -428,7 +453,8 @@ func (s Snapshot) Equal(other Snapshot) bool {
 		s.DurationMS != other.DurationMS ||
 		s.Origin != other.Origin ||
 		s.Account != other.Account ||
-		s.Storefront != other.Storefront {
+		s.Storefront != other.Storefront ||
+		s.PreferredStream != other.PreferredStream {
 		return false
 	}
 	if (s.Volume == nil) != (other.Volume == nil) {

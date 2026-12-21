@@ -122,3 +122,111 @@ func TestNowPlayingRejectsLateSongCredits(t *testing.T) {
 		t.Fatal("a late response replaced the current album")
 	}
 }
+
+func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		name     string
+		artistID string
+		first    string
+	}{
+		{name: "album-first", artistID: "", first: "Burning - EP"},
+		{name: "artist-first", artistID: "573943518", first: "Hitsujibungaku"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(remoteSettings())
+			a.Art = nil
+			p := NewPlayback()
+			p.Available.Set(true)
+			a.Player = p
+			track := listening.Track{
+				ID: "101", Title: "Burning (Anime ver.)",
+				Artist: "Hitsujibungaku", ArtistID: tc.artistID,
+				Album: "Burning - EP", AlbumID: "1538286722",
+				Storefront: "jp",
+			}
+			p.Begin([]listening.Track{track}, listening.Start{})
+			p.Update(listening.Status{ID: track.ID, Playing: true, Duration: time.Minute})
+			tt := stillTester(a.View, 1280, 800)
+			defer tt.Close()
+			tt.SetScale(1)
+			tt.Frame()
+
+			if err := tt.Click(locales.PlayerNow()); err != nil {
+				t.Fatal(err)
+			}
+			// Move pointer away from credits so hover does not interfere.
+			tt.MoveTo(ui.Point{X: 12, Y: 12})
+			tt.Frame()
+
+			linkRect, ok := tt.Find(tc.first)
+			if !ok {
+				t.Fatalf("missing credit link %q", tc.first)
+			}
+			afterOpen := tt.Image()
+
+			// Clicking empty backdrop blurs the modal's initial focus target.
+			tt.ClickAt(ui.Point{X: 12, Y: 12})
+			tt.Frame()
+			afterBlur := tt.Image()
+
+			if diff := regionDiffPixels(afterOpen, afterBlur, linkRect); diff != 0 {
+				t.Errorf("%q changed by %d px after clicking elsewhere (stuck underline on modal focus)", tc.first, diff)
+			}
+
+			// Hovering the link must still highlight and underline it, then restore on leave.
+			if err := tt.Hover(tc.first); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			afterHover := tt.Image()
+			if diff := regionDiffPixels(afterBlur, afterHover, linkRect); diff == 0 {
+				t.Errorf("%q did not highlight/underline on hover", tc.first)
+			}
+			tt.MoveTo(ui.Point{X: 12, Y: 12})
+			tt.Frame()
+			afterLeave := tt.Image()
+			if diff := regionDiffPixels(afterBlur, afterLeave, linkRect); diff != 0 {
+				t.Errorf("%q did not clear hover state after pointer left (%d px diff)", tc.first, diff)
+			}
+
+			// Keyboard focus (FocusVisible) must still show the underline.
+			if err := tt.Focus(tc.first); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			afterKeyFocus := tt.Image()
+			inner := ui.Rect{X: linkRect.X + 4, Y: linkRect.Y + 4, W: max(1, linkRect.W-8), H: max(1, linkRect.H-6)}
+			if diff := regionDiffPixels(afterBlur, afterKeyFocus, inner); diff == 0 {
+				t.Errorf("%q did not underline on keyboard focus", tc.first)
+			}
+
+			// Collapsing back to the mini player via pointer must not leave the stop icon stuck visible.
+			if err := tt.Click(locales.PlayerCollapse()); err != nil {
+				t.Fatal(err)
+			}
+			tt.MoveTo(ui.Point{X: 600, Y: 400})
+			tt.Frame()
+			stopRect, ok := tt.Find(locales.PlayerStop())
+			if !ok {
+				t.Fatal("missing mini player stop button")
+			}
+			afterCollapse := tt.Image()
+			tt.ClickAt(ui.Point{X: 600, Y: 400})
+			tt.Frame()
+			afterMiniBlur := tt.Image()
+			if diff := regionDiffPixels(afterCollapse, afterMiniBlur, stopRect); diff != 0 {
+				t.Errorf("mini player stop button stayed visible by %d px after collapsing fullscreen player", diff)
+			}
+			if err := tt.Focus(locales.PlayerStop()); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			afterStopFocus := tt.Image()
+			if diff := regionDiffPixels(afterMiniBlur, afterStopFocus, stopRect); diff == 0 {
+				t.Errorf("mini player stop button did not appear on keyboard focus")
+			}
+		})
+	}
+}

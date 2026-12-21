@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/locales"
 )
 
@@ -36,10 +37,31 @@ const (
 func (p *Playback) togglePane(next playerPane) {
 	if p.pane.Peek() == next {
 		if next == spatialPane {
-			next = lyricsPane
+			next = p.lastDeckPane
+			if next == spatialPane {
+				next = lyricsPane
+			}
 		} else {
 			next = closedPane
 		}
+	}
+	if next != spatialPane {
+		p.lastDeckPane = next
+	}
+	p.pane.Set(next)
+	if p.OnPaneChange != nil {
+		p.OnPaneChange(paneName(next))
+	}
+}
+
+func (a *App) exitSpatialPane() {
+	p := a.Player
+	if p == nil || p.pane.Peek() != spatialPane {
+		return
+	}
+	next := p.lastDeckPane
+	if next == spatialPane {
+		next = lyricsPane
 	}
 	p.pane.Set(next)
 	if p.OnPaneChange != nil {
@@ -161,14 +183,77 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			var back, mute, volume, extra, spatialBtn, lyrics, queue ui.Element
 			detail, optionsOpen := ui.NewSignal(a.Settings.LyricDetail), ui.NewSignal(false)
 			isSpatial := func() bool { return p.pane.Get() == spatialPane }
-			// Remember the last non-spatial split state so entering or leaving
-			// Spatial Stage never slides the cover sideways mid-dissolve.
-			lastDeckSplit := ui.NewSignal(p.pane.Peek() == lyricsPane || p.pane.Peek() == queuePane)
+			// Remember the last non-spatial pane so entering, leaving, or auto-exiting
+			// Spatial Stage restores the user's previous view without sliding the cover
+			// sideways mid-dissolve.
+			if cur := p.pane.Peek(); cur != spatialPane {
+				p.lastDeckPane = cur
+			}
+			lastDeckSplit := ui.NewSignal(p.lastDeckPane == lyricsPane || p.lastDeckPane == queuePane)
 			ui.Watch(p.pane.Get, func(next, _ playerPane) {
 				if next != spatialPane {
+					p.lastDeckPane = next
 					lastDeckSplit.Set(next == lyricsPane || next == queuePane)
 				}
 			})
+
+			// Keep the active track's stream inventory synced while Now Playing is
+			// expanded so the Spatial Stage button knows whether an EC-3 rendition
+			// exists. Tracks whose catalog audioTraits positively omit Atmos skip
+			// the network probe unless the user opens the quality menu.
+			syncActiveStreams := func() {
+				if !p.expanded.Peek() {
+					return
+				}
+				cur := p.current.Peek()
+				st := p.State.Peek()
+				track := cur
+				if track.ID == "" {
+					track = listening.Track{ID: st.ID}
+				}
+				probe := track.ID != "" && track.Atmos != listening.AtmosAbsent
+				a.syncTrackStreams(track, probe)
+			}
+			type streamProbeKey struct {
+				expanded bool
+				key      string
+				atmos    listening.AtmosHint
+			}
+			ui.Watch(func() streamProbeKey {
+				cur := p.Current()
+				st := p.status.Get()
+				return streamProbeKey{
+					expanded: p.expanded.Get(),
+					key:      trackStreamsKey(cur, st.ID),
+					atmos:    cur.Atmos,
+				}
+			}, func(next, prev streamProbeKey) {
+				if next.expanded && next != prev {
+					syncActiveStreams()
+				}
+			})
+			syncActiveStreams()
+
+			spatialAvail := ui.NewMemo(a.spatialAvailability)
+			// If the user collapsed from Spatial Stage, skipped to a stereo-only
+			// track in the mini-player, and re-expanded, open straight into the
+			// previous non-spatial view instead of flashing the Spatial Stage.
+			if p.pane.Peek() == spatialPane && a.spatialAvailabilityPeek() == spatialUnavailable {
+				a.exitSpatialPane()
+			}
+			shouldExitSpatial := ui.NewMemo(func() bool {
+				return p.pane.Get() == spatialPane && p.expanded.Get() && spatialAvail.Get() == spatialUnavailable
+			})
+			ui.Watch(shouldExitSpatial.Get, func(exit, _ bool) {
+				if exit {
+					a.exitSpatialPane()
+				}
+			})
+			spatialBtnVisible := ui.NewMemo(func() bool {
+				av := spatialAvail.Get()
+				return av == spatialAvailable || (av == spatialProbing && isSpatial())
+			})
+			spatialBtnReveal := a.deckReveal(spatialBtnVisible.Get, 220*time.Millisecond, revealEase)
 			// Match split's exact 440 ms total duration so entering/leaving Spatial
 			// Stage shares the same calm cadence as opening/closing Lyrics or Queue.
 			// Drive spatialReveal linearly and apply per-phase easing below so neither
@@ -282,13 +367,22 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 				return s.Transform{X: -spatialSlide * easeInQuad(u)}
 			}
 
+			// Keep the top strip draggable across Now Playing without covering
+			// Spatial Stage's own header controls or inheriting head's idle fade.
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
+				s.Height(func() s.Length { return s.Px(header()) }),
+			).DragWindow()
+
 			// Regular split cover + lyrics/queue content (shares persistent top/bottom chrome).
 			deckLayer := ui.Box().
 				Hidden(func() bool { return deckOpacity() == 0 }).
 				IgnoreInput(isSpatial).AccessHidden(isSpatial).
-				Blur(deckBlur).
 				Style(s.Position(s.Absolute), s.Top(func() s.Length { return s.Px(header()) }), s.Left(0), s.Right(0), s.Bottom(bottom),
 					ui.LiveOpacity(deckOpacity), ui.LivePose(deckPose))
+			if runtime.GOOS != "js" {
+				deckLayer.Blur(deckBlur)
+			}
 			deckLayer.Children(func() {
 				ui.Column().Style(s.Position(s.Absolute), s.Left(left), s.Top(0), s.Bottom(0), s.Width(width), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 					// Only hide the sidebar mini-cover (p.present) while this deck
@@ -315,7 +409,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			// watchers or timers on Lyrics/Queue), while reusing spatialCache
 			// (domeCanvas FBO + shaped label cache) across switches within this
 			// modal session so re-entry needs zero FBO reallocation or redraws.
-			spatialCache := &spatialStageCache{}
+			spatialCache := &p.spatialCache
 			spatialMounted := ui.NewMemo(func() bool { return isSpatial() || spatialPaneOpacity() > 0 })
 			ui.Show(spatialMounted.Get, func() {
 				spatialLayer := ui.Box().
@@ -351,9 +445,29 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			)
 			deckPart(foot, travel, .6, 10).Children(func() {
 				extra = a.lyricOptions(detail, optionsOpen)
-				glassRow().Style(s.Gap(2)).Children(func() {
-					spatialBtn = deckTool("spatial", locales.PlayerSpatial(), icSpatial, isSpatial, func() { p.togglePane(spatialPane) })
-					lyrics = deckTool("lyrics", locales.PlayerLyrics(), icWords, func() bool { return p.pane.Get() == lyricsPane }, func() { p.togglePane(lyricsPane) })
+				glassRow().Children(func() {
+					const spatialSlotFull = float32(deckButton + 2)
+					spatialHidden := func() bool { return !spatialBtnVisible.Get() }
+					spatialGone := func() bool { return spatialHidden() && spatialBtnReveal() == 0 }
+					spatialSlotW := func() float32 {
+						target := float32(0)
+						if spatialBtnVisible.Get() {
+							target = spatialSlotFull
+						}
+						return snapAnimatedHeight(c, spatialBtnReveal()*spatialSlotFull, target)
+					}
+					ui.Row().
+						Hidden(spatialGone).IgnoreInput(spatialHidden).AccessHidden(spatialHidden).
+						Style(
+							s.Width(spatialSlotW), s.Height(deckButton), s.NoShrink(true),
+							s.Align(s.Center), s.Justify(s.Start), s.Overflow(s.Clip),
+						).Children(func() {
+						spatialBtn = deckTool("spatial", locales.PlayerSpatial(), icSpatial, isSpatial, func() { p.togglePane(spatialPane) }).
+							IgnoreInput(spatialHidden).AccessHidden(spatialHidden).
+							Style(ui.LiveOpacity(func() float32 { return smoothstep(0.25, 1.0, spatialBtnReveal()) }))
+					})
+					lyrics = deckTool("lyrics", locales.PlayerLyrics(), icWords, func() bool { return p.pane.Get() == lyricsPane }, func() { p.togglePane(lyricsPane) }).
+						Style(s.MarginEnd(2))
 					queue = deckTool("queue", locales.PlayerQueue(), icQueue, func() bool { return p.pane.Get() == queuePane }, func() { p.togglePane(queuePane) })
 				})
 			})
@@ -386,4 +500,30 @@ func (a *App) playingDeck(width func() float32) {
 		monoFn(remaining, 12).Style(clock, s.TextAlign(s.End))
 	})
 	ui.Box().Style(s.MarginTop(12), s.Width(s.Fill)).Children(func() { p.transport(true, 0) })
+	a.deckSlowNotice()
+}
+
+// deckSlowNotice anchors a frameless, single-line buffering hint below the
+// transport controls via a zero-height flow anchor so showing or hiding it
+// never shifts the centered cover, timeline, quality badge, or controls.
+func (a *App) deckSlowNotice() {
+	p := a.Player
+	slowReveal := a.deckReveal(p.slow, 220*time.Millisecond, revealEase)
+	gone := func() bool { return !p.slow() && slowReveal() == 0 }
+	ui.Box().Style(s.Width(s.Fill), s.Height(0)).PassThrough(true).Children(func() {
+		ui.Row().Key("player-slow-notice").
+			Hidden(gone).IgnoreInput(true).AccessHidden(gone).
+			Style(
+				s.Position(s.Absolute), s.Top(14), s.Left(0), s.Right(0), s.Height(20),
+				s.Align(s.Center), s.Justify(s.Center), s.Gap(7),
+				ui.LiveOpacity(slowReveal),
+				ui.LivePose(func() s.Transform { return s.Transform{Y: (1 - slowReveal()) * 4} }),
+			).Children(func() {
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(s.Hex("#f3b75e")))
+			ui.Text(locales.PlayerSlowBuffering).Style(
+				s.FontSize(12.5), s.FontWeight(500), s.LineHeight(1.4),
+				s.SingleLine(true), s.Ellipsis("…"), s.TextColor(s.Hex("#ffe3b3")),
+			)
+		})
+	})
 }

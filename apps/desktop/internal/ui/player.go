@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"strconv"
 	"time"
@@ -24,16 +25,24 @@ import (
 // Playback lives on the UI thread. Player ticks update only the transport;
 // track lists subscribe to the selected song and play/pause, not position.
 type Playback struct {
-	Available                         *ui.Signal[bool]
-	Inspecting                        *ui.Signal[bool]
-	Details                           *ui.Signal[*playerstate.Details]
-	Inspect                           func(string)
-	Configure                         func(playerstate.AudioPreferences)
-	State                             *ui.Signal[listening.Status]
+	Available  *ui.Signal[bool]
+	Inspecting *ui.Signal[bool]
+	Details    *ui.Signal[*playerstate.Details]
+	Inspect    func(string)
+	Configure  func(playerstate.AudioPreferences)
+	State      *ui.Signal[listening.Status]
+	// status carries the discrete transport state used by player chrome. State
+	// remains public and includes the decoder's high-frequency position ticks.
+	status                            *ui.Signal[listening.Status]
+	spatialCache                      spatialStageCache
+	light                             playerLightSnap
+	iconShadows                       map[coverShadowKey]*ui.Canvas
+	iconShadowBakes                   int
 	Lines                             *ui.Signal[[]listening.Line]
 	current                           *ui.Signal[listening.Track]
 	playing, expanded, present        *ui.Signal[bool]
 	pane                              *ui.Signal[playerPane]
+	lastDeckPane                      playerPane
 	origin                            ui.Element
 	videoOrigin                       ui.Element
 	beforeMute                        float64
@@ -52,18 +61,23 @@ type Playback struct {
 	SwitchingStream                   *ui.Signal[string]
 	badgeQuality                      *ui.Signal[qualityKey]
 	qualityMenu                       *ui.Signal[string]
+	lyricSizeRev                      *ui.Signal[uint64]
 	streamsCache                      map[string][]playerstate.TrackStream
 	streamsSig                        *ui.Signal[[]playerstate.TrackStream]
 	streamsLoading                    *ui.Signal[bool]
+	streamsResolved                   *ui.Signal[string]
+	streamsFailed                     *ui.Signal[string]
 	streamsSong                       string
 	streamsCancel                     context.CancelFunc
 	qualityOrder                      qualityOrderDrag
+	revealedDownloaded                map[string][]string
 	Send                              func(string, float64)
 	OnPaneChange                      func(string)
 	OnExpand                          func()
 	HideOutputDevice                  bool
 	HideCache                         bool
 	RemoteSource                      *ui.Signal[bool]
+	slowConnection                    *ui.Signal[bool]
 	Video                             *ui.Signal[*ui.VideoPlayer]
 	NextVideo                         *ui.Signal[*ui.VideoPlayer]
 	VideoSwitching, VideoSwitchFailed *ui.Signal[bool]
@@ -87,18 +101,26 @@ type Playback struct {
 	ToggleFullscreen                  func()
 }
 
+const (
+	slowOpenDelay     = 4 * time.Second
+	slowRebufferDelay = 2500 * time.Millisecond
+)
+
 func NewPlayback() *Playback {
 	return &Playback{
 		Available:  ui.NewSignal(false),
 		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playerstate.Details](nil),
-		State: ui.NewSignalFunc(listening.Status{}, nil), current: ui.NewSignal(listening.Track{}),
-		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane),
+		State:  ui.NewSignalFunc(listening.Status{}, nil),
+		status: ui.NewSignalFunc(listening.Status{}, equalPlaybackStatus), current: ui.NewSignal(listening.Track{}),
+		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), lastDeckPane: lyricsPane,
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
-		RemoteSource: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
-		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""),
+		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
+		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""), lyricSizeRev: ui.NewSignal(uint64(0)),
 		streamsCache:        map[string][]playerstate.TrackStream{},
 		streamsSig:          ui.NewSignalFunc([]playerstate.TrackStream(nil), nil),
 		streamsLoading:      ui.NewSignal(false),
+		streamsResolved:     ui.NewSignal(""),
+		streamsFailed:       ui.NewSignal(""),
 		Video:               ui.NewSignalFunc[*ui.VideoPlayer](nil, nil),
 		NextVideo:           ui.NewSignal[*ui.VideoPlayer](nil),
 		VideoSwitching:      ui.NewSignal(false),
@@ -116,6 +138,22 @@ func NewPlayback() *Playback {
 		VideoChoicesLoading: ui.NewSignal(false),
 		Fullscreen:          ui.NewSignal(false),
 	}
+}
+
+func equalPlaybackStatus(a, b listening.Status) bool {
+	return a.SelectionID == b.SelectionID && a.ID == b.ID && a.Index == b.Index &&
+		a.Playing == b.Playing && a.Loading == b.Loading && a.Ended == b.Ended &&
+		a.Duration == b.Duration && a.Volume == b.Volume && a.Shuffle == b.Shuffle && a.Repeat == b.Repeat &&
+		a.Failure == b.Failure && a.SwitchID == b.SwitchID && a.Switching == b.Switching &&
+		a.SwitchFailure == b.SwitchFailure && a.Local == b.Local && a.Codec == b.Codec &&
+		a.Signal == b.Signal && a.DeviceUnavailable == b.DeviceUnavailable && a.PrefetchID == b.PrefetchID &&
+		a.Spatial == b.Spatial && a.SeekTarget == b.SeekTarget && a.Activity == b.Activity &&
+		a.Details == b.Details && slices.Equal(a.Order, b.Order)
+}
+
+func (p *Playback) setState(st listening.Status) {
+	p.State.Set(st)
+	p.status.Set(st)
 }
 
 func (p *Playback) Enabled() bool      { return p.Available.Get() }
@@ -153,6 +191,7 @@ func (p *Playback) Begin(q []listening.Track, start listening.Start) {
 		p.Lines.Set(nil)
 	}
 	p.playing.Set(true)
+	p.clearSlowConnection()
 	var dur, pos time.Duration
 	if start.Position > 0 {
 		pos = start.Position
@@ -202,6 +241,9 @@ func (p *Playback) Restore(snap listening.Snapshot) bool {
 	}
 	if pane, ok := parsePaneName(snap.Pane); ok {
 		p.pane.Set(pane)
+		if pane != spatialPane {
+			p.lastDeckPane = pane
+		}
 	}
 	tracks, order, _, st, ok := snap.Normalized()
 	if !ok {
@@ -218,6 +260,7 @@ func (p *Playback) Restore(snap listening.Snapshot) bool {
 	p.Lines.Set(nil)
 	p.SwitchingStream.Set("")
 	p.playing.Set(false)
+	p.clearSlowConnection()
 	p.applyStatus(st)
 	return true
 }
@@ -343,7 +386,7 @@ func (p *Playback) DormantSeek(seconds float64) bool {
 	}
 	st.Position = pos
 	st.Ended = false
-	p.State.Set(st)
+	p.setState(st)
 	return true
 }
 
@@ -386,7 +429,7 @@ func (p *Playback) DormantRepeat(mode int) bool {
 		return false
 	}
 	st.Repeat = ((mode % 3) + 3) % 3
-	p.State.Set(st)
+	p.setState(st)
 	return true
 }
 
@@ -397,7 +440,7 @@ func (p *Playback) DormantVolume(volume float64) {
 		return
 	}
 	st.Volume = volume
-	p.State.Set(st)
+	p.setState(st)
 }
 
 // PreviewSelection runs only after the host accepts a jump. Use the SDK's
@@ -420,11 +463,12 @@ func (p *Playback) PreviewSelection(cmd listening.Command) {
 	if i < 0 || i >= len(q) {
 		// Previous on the first track seeks rather than changing songs.
 		st.SelectionID = cmd.SelectionID
-		p.State.Set(st)
+		p.setState(st)
 		return
 	}
 	p.playing.Set(true)
 	p.SwitchingStream.Set("")
+	p.clearSlowConnection()
 	p.applyStatus(listening.Status{SelectionID: cmd.SelectionID, ID: q[i].ID, Index: i, Loading: true,
 		Volume: st.Volume, Shuffle: st.Shuffle, Repeat: st.Repeat})
 }
@@ -478,7 +522,7 @@ func (p *Playback) applyStatus(st listening.Status) {
 	if st.Codec != "" || st.ID == "" || st.Failure != "" {
 		p.badgeQuality.Set(qualityKey{st.Codec, st.Signal.BitDepth, st.Signal.SampleRate, st.Signal.Bitrate})
 	}
-	p.State.Set(st)
+	p.setState(st)
 }
 
 // Keep each occurrence's source row and credits across shuffle, including
@@ -505,6 +549,7 @@ func (p *Playback) Clear() {
 	p.order.Set(nil)
 	p.expanded.Set(false)
 	p.pane.Set(lyricsPane)
+	p.lastDeckPane = lyricsPane
 	p.SwitchingStream.Set("")
 	if p.streamsCancel != nil {
 		p.streamsCancel()
@@ -514,6 +559,9 @@ func (p *Playback) Clear() {
 	clear(p.streamsCache)
 	p.streamsSig.Set(nil)
 	p.streamsLoading.Set(false)
+	p.streamsResolved.Set("")
+	p.streamsFailed.Set("")
+	p.clearSlowConnection()
 	p.Video.Set(nil)
 	p.NextVideo.Set(nil)
 	p.VideoSwitching.Set(false)
@@ -531,8 +579,95 @@ func (p *Playback) Clear() {
 	p.applyStatus(listening.Status{})
 }
 
+func (p *Playback) slow() bool {
+	return p != nil && p.slowConnection != nil && p.slowConnection.Get() && !p.failed()
+}
+
+func (p *Playback) clearSlowConnection() {
+	if p != nil && p.slowConnection != nil && p.slowConnection.Peek() {
+		p.slowConnection.Set(false)
+	}
+}
+
+// watchSlowPlayback arms a UI-thread timer while an online track remains in
+// initial loading or mid-playback buffering, clearing it immediately once
+// playback resumes, fails, switches tracks, or unmounts.
+func (a *App) watchSlowPlayback() {
+	p := a.Player
+	if p == nil || p.slowConnection == nil {
+		return
+	}
+	c := ui.Current()
+	type slowKey struct {
+		id       string
+		index    int
+		loading  bool
+		rebuffer bool
+		local    bool
+		failed   bool
+		intent   bool
+	}
+	read := func() slowKey {
+		st := p.status.Get()
+		return slowKey{
+			id:       st.ID,
+			index:    st.Index,
+			loading:  st.Loading,
+			rebuffer: st.Loading && st.Playing,
+			local:    st.Local,
+			failed:   st.Failure != "",
+			intent:   p.playing.Get(),
+		}
+	}
+	var cancel func()
+	var gen uint64
+	stop := func() {
+		gen++
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+	}
+	apply := func(k slowKey, trackChanged bool) {
+		want := k.loading && !k.local && !k.failed && k.intent
+		if !want {
+			stop()
+			p.clearSlowConnection()
+			return
+		}
+		if trackChanged {
+			stop()
+			p.clearSlowConnection()
+		} else if p.slowConnection.Peek() {
+			return
+		}
+		stop()
+		delay := slowOpenDelay
+		if k.rebuffer {
+			delay = slowRebufferDelay
+		}
+		myGen := gen
+		cancel = c.After(delay, func() {
+			if gen == myGen {
+				cancel = nil
+				p.slowConnection.Set(true)
+			}
+		})
+	}
+	ui.Watch(read, func(next, prev slowKey) {
+		apply(next, next.id != prev.id || next.index != prev.index)
+	})
+	if cur := ui.Untrack(read); cur.loading && !cur.local && !cur.failed && cur.intent && !p.slowConnection.Peek() {
+		apply(cur, false)
+	}
+	ui.OnCleanup(func() {
+		stop()
+		p.clearSlowConnection()
+	})
+}
+
 func (p *Playback) HasNext() bool {
-	st := p.State.Get()
+	st := p.status.Get()
 	return st.ID != "" && (st.Repeat == 2 || st.Index+1 < len(p.order.Get()))
 }
 
@@ -832,6 +967,7 @@ func (a *App) pageQueue(page *store.AlbumPage, index int, byAdam map[string]*dom
 				Storefront: firstNonEmptyStr(store.LinkStorefront(t.URL), sf), Account: page.From.Account,
 				AlbumID: songAlbumID(albumID, t.ID, t.URL), ArtistID: artistID,
 				Duration: time.Duration(t.DurationMS) * time.Millisecond, Origin: origin, IsVideo: t.Kind == "music-video",
+				Atmos: listening.AtmosHintFromTraits(t.AudioTraits),
 			})
 		}
 	}
@@ -897,7 +1033,8 @@ func (a *App) playSong(h client.SearchHit, account string) {
 	t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
 		Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Account: account,
 		Storefront: firstNonEmptyStr(a.Store.PlaybackStorefront(h.URL, account), a.Store.SearchRegion()),
-		Duration:   time.Duration(h.DurationMS) * time.Millisecond, IsVideo: isVideo}
+		Duration:   time.Duration(h.DurationMS) * time.Millisecond, IsVideo: isVideo,
+		Atmos:      listening.AtmosHintFromTraits(h.AudioTraits)}
 	t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
 	a.Player.play([]listening.Track{t}, 0)
 	if isVideo {
@@ -1007,12 +1144,28 @@ func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func
 		}
 		if entry == "" {
 			// Shadow the glyph, not the artwork or the exposed vinyl.
-			shadow := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0),
-				s.Top(1), s.Bottom(-1), s.Align(s.Center), s.Justify(s.Center)).Blur(1.65)
-			shadow.Children(func() {
-				ui.Icon(icon).Style(s.FontSize(iconSize+2), s.TextColor(s.RGBA(0, 0, 0, .85)))
-			})
-			follow(shadow)
+			// Desktop uses native hardware Element.Blur(1.65); js/wasm uses a
+			// pre-baked Gaussian canvas cache so cover hovers/sleeve tilts never
+			// allocate per-icon WebGL2 blur FBOs.
+			if runtime.GOOS != "js" {
+				shadow := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0),
+					s.Top(1), s.Bottom(-1), s.Align(s.Center), s.Justify(s.Center))
+				shadow.Blur(1.65)
+				shadow.Children(func() {
+					ui.Icon(icon).Style(s.FontSize(iconSize+2), s.TextColor(s.RGBA(0, 0, 0, 0.85)))
+				})
+				follow(shadow)
+			} else {
+				shadow := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0),
+					s.Top(1), s.Bottom(-1)).Draw(func(paint *ui.Painter, r ui.Rect) {
+					p.paintCoverIconShadow(paint, r, icon(), iconSize+2)
+				})
+				ui.Effect(func() {
+					_ = playing()
+					shadow.Repaint()
+				})
+				follow(shadow)
+			}
 		}
 		follow(ui.Icon(icon).Style(s.FontSize(iconSize), s.TextColor(iconColor)))
 	})

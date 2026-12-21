@@ -17,6 +17,8 @@ import {
   MAX_HOURLY_TRIGGERS,
   MAX_PUBLIC_REPLIES,
   REPO_FULL_NAME,
+  TRIAGE_MAX_COMMENTS_CHARS,
+  TRIAGE_MAX_ISSUE_BODY_CHARS,
   buildHideSpamTarget,
   cleanText,
   countBotReplies,
@@ -775,8 +777,8 @@ export async function runTriage({
       `Title: ${cut(cleanText(issue.title), 240)}`,
       '',
       'Issue Body:',
-      cut(cleanText(issue.body ?? '') || '(empty body)', 1200),
-      ...(annotatedComments ? ['', 'New Follow-up Comment(s):', cut(annotatedComments, 1800)] : []),
+      cut(cleanText(issue.body ?? '') || '(empty body)', TRIAGE_MAX_ISSUE_BODY_CHARS),
+      ...(annotatedComments ? ['', 'New Follow-up Comment(s):', cut(annotatedComments, TRIAGE_MAX_COMMENTS_CHARS)] : []),
     ].join('\n');
 
     const userPrompt = wrapUntrustedExternalInput(promptBody, { source: 'layer05-triage', event: eventName });
@@ -833,7 +835,7 @@ export async function runTriage({
             if (target) stageBNominated.push(target);
           }
 
-          // Stage B sends truncated comments (cut to 1800 chars), so every Stage B nomination
+          // Stage B sends truncated comments (cut to TRIAGE_MAX_COMMENTS_CHARS), so every Stage B nomination
           // MUST pass the dedicated full-text, non-conflicting security verifier before hide(SPAM).
           if (stageBNominated.length > 0) {
             const stageBVerify = await verifyDeterministicAttackTargets({

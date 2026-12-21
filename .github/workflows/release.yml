@@ -1,13 +1,50 @@
 name: Release
 
-# Cut a release manually via workflow_dispatch from main (or a chosen ref) with
-# an explicit version (e.g. "v2.2.0" or "v2.2.0-rc.3").
+# Cut a release automatically via auto-release.yml (workflow_call on a
+# maintainer `release: vX.Y.Z` / `release: vX.Y.Z-rc.N` commit or merged PR on
+# main) or manually via workflow_dispatch with an explicit version.
 #
 # Stable and RC both reuse a completed full push CI on this exact SHA or
 # call the same workflow in parallel with packaging. Revalidate just before
 # publishing. Only an RC with run_gates=false can fast-track pending CI.
 # RC defaults to the short desktop matrix and a versioned Docker image.
 on:
+  workflow_call:
+    inputs:
+      version:
+        description: 'Version to release (e.g. v2.2.0 or v2.2.0-rc.3)'
+        required: true
+        type: string
+      base_tag:
+        description: 'Base tag for the changelog (optional; defaults to latest release/tag)'
+        required: false
+        type: string
+        default: ''
+      run_gates:
+        description: 'CI on this commit (auto, true, or false; false allows pending/missing only on RC)'
+        required: false
+        type: string
+        default: auto
+      publish_docker:
+        description: 'Publish multi-arch Docker image (auto, true, or false; false skips prereleases only)'
+        required: false
+        type: string
+        default: auto
+      full_desktop_matrix:
+        description: 'Build full 6-platform desktop matrix (auto, true, or false; stable always builds full)'
+        required: false
+        type: string
+        default: auto
+      notes:
+        description: 'Optional release notes override when .github/release-notes/<version>.md does not exist'
+        required: false
+        type: string
+        default: ''
+      draft:
+        description: 'Keep the GitHub Release as a Draft (skips public publish, Homebrew/Scoop, Docker, and issue callbacks)'
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       version:
@@ -88,10 +125,10 @@ jobs:
       - name: Resolve version and release track
         id: meta
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version }}
-          INPUT_DRAFT: ${{ github.event.inputs.draft }}
-          INPUT_PUBLISH_DOCKER: ${{ github.event.inputs.publish_docker }}
-          INPUT_FULL_DESKTOP_MATRIX: ${{ github.event.inputs.full_desktop_matrix }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PUBLISH_DOCKER: ${{ inputs.publish_docker }}
+          INPUT_FULL_DESKTOP_MATRIX: ${{ inputs.full_desktop_matrix }}
           SOURCE_SHA: ${{ github.sha }}
         run: |
           set -eu
@@ -170,7 +207,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
-          INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
+          INPUT_RUN_GATES: ${{ inputs.run_gates }}
         run: node .github/scripts/resolve-release-gates.mjs
 
       - name: Resolve desktop release matrix
@@ -183,7 +220,7 @@ jobs:
       - name: Resolve base tag and verify new commits
         id: base
         env:
-          INPUT_BASE_TAG: ${{ github.event.inputs.base_tag }}
+          INPUT_BASE_TAG: ${{ inputs.base_tag }}
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -221,7 +258,7 @@ jobs:
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           PUBLISH_DOCKER: ${{ steps.meta.outputs.publish_docker }}
           FULL_DESKTOP_MATRIX: ${{ steps.meta.outputs.full_desktop_matrix }}
-          INPUT_NOTES: ${{ github.event.inputs.notes }}
+          INPUT_NOTES: ${{ inputs.notes }}
           REPO: ${{ github.repository }}
         run: |
           set -eu
@@ -281,6 +318,9 @@ jobs:
         with:
           node-version: '26'
 
+      - name: Install brotli for standalone web WASM archive
+        run: command -v brotli >/dev/null || (sudo apt-get update -qq && sudo apt-get install -yq --no-install-recommends brotli)
+
       - name: Build every platform
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -297,7 +337,7 @@ jobs:
         run: |
           set -eu
           ls -la dist
-          test "$(ls dist | wc -l)" -eq 10
+          test "$(ls dist | wc -l)" -eq 11
 
       - name: Upload CLI release files
         uses: actions/upload-artifact@v7
@@ -374,8 +414,8 @@ jobs:
 
           cp staged/cli-dist/* upload/packages/
           cli_count=$(find staged/cli-dist -maxdepth 1 -type f | wc -l)
-          if [ "$cli_count" -ne 10 ]; then
-            echo "::error::expected 10 CLI/WASM release files, got $cli_count"
+          if [ "$cli_count" -ne 11 ]; then
+            echo "::error::expected 11 CLI/WASM/Web release files, got $cli_count"
             exit 1
           fi
 
@@ -557,7 +597,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-          INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
+          INPUT_RUN_GATES: ${{ inputs.run_gates }}
           PASSED_SHA: ${{ needs.gates.outputs.passed_sha }}
         run: node .github/scripts/resolve-release-gates.mjs --publish
 
@@ -697,3 +737,91 @@ jobs:
             --mode release \
             --repo-dir "$GITHUB_WORKSPACE" \
             --tag "$VERSION"
+
+  # Publish the released standalone dual-WASM bundle (stable or rc) to the
+  # Cloudflare R2 archive backing demo.amdl.dev and purge edge-cached pages.
+  # Shares the amdl-web-demo-r2 concurrency group with web-demo.yml so all R2
+  # writes remain strictly serialized.
+  web_demo:
+    name: Publish web demo build
+    needs: [prepare, publish]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result == 'success' && needs.prepare.outputs.draft != 'true' && vars.WEB_DEMO_PUBLISH == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: amdl-web-demo-r2
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      deployments: write
+      statuses: write
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Install Cloudflare CLI (workers/web)
+        run: npm --prefix workers/web ci
+
+      - name: Download prebuilt CLI/Web release artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: cli-dist
+          path: dist
+
+      - name: Publish release bundle to demo R2 and purge edge cache
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::WEB_DEMO_PUBLISH is enabled, but CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is missing."
+            exit 1
+          fi
+          export PATH="$PWD/workers/web/node_modules/.bin:$PATH"
+          channel="stable"
+          if [ "$PRERELEASE" = "true" ]; then
+            channel="rc"
+          fi
+          extract_dir="$RUNNER_TEMP/amdl-web-release"
+          rm -rf "$extract_dir" && mkdir -p "$extract_dir"
+          tar -xzf "dist/amdl-web_${VERSION}.tar.gz" -C "$extract_dir"
+          node workers/web/publish.mjs --profile demo publish "$channel" "$extract_dir"
+          node workers/web/publish.mjs --profile demo cleanup --apply
+
+      - name: Record GitHub deployment and commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          head_sha=$(git rev-parse HEAD)
+          deploy_url="https://demo.amdl.dev/?version=${VERSION}"
+          dep_id=$(jq -n \
+            --arg ref "$head_sha" \
+            --arg desc "Publish ${VERSION} web demo build" \
+            '{ref: $ref, environment: "web-demo", auto_merge: false, required_contexts: [], description: $desc}' \
+            | gh api -X POST "repos/${REPO}/deployments" --input - --jq '.id')
+          jq -n \
+            --arg url "$deploy_url" \
+            --arg log "$RUN_URL" \
+            --arg desc "Live on demo.amdl.dev (${VERSION})" \
+            '{state: "success", environment: "web-demo", environment_url: $url, log_url: $log, description: $desc, auto_inactive: true}' \
+            | gh api -X POST "repos/${REPO}/deployments/${dep_id}/statuses" --input - >/dev/null
+          jq -n \
+            --arg url "$deploy_url" \
+            --arg desc "Deployed ${VERSION} build" \
+            '{state: "success", context: "Web Demo / demo.amdl.dev", target_url: $url, description: $desc}' \
+            | gh api -X POST "repos/${REPO}/statuses/${head_sha}" --input - >/dev/null

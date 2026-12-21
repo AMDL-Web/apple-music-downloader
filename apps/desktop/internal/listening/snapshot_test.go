@@ -14,8 +14,10 @@ func TestSnapshotRoundTripPreservesShuffledOrderAndMetadata(t *testing.T) {
 	origin := Origin{Kind: OriginPlaylist, ID: "p.123", CatalogID: "pl.123", Version: "v1"}
 	tracks := []Track{
 		{Entry: "row-0", ID: "101", Title: "First", Artist: "A", Album: "Alb", Cover: "c1", Storefront: "jp", Account: "acc1", Duration: 3 * time.Minute, Origin: origin,
+			Atmos:          AtmosAvailable,
 			StreamOverride: playerstate.StreamSwitch{Slot: playerstate.SlotAtmosEC3}},
-		{Entry: "row-1", ID: "202", Title: "Second", Artist: "B", Album: "Alb", Cover: "c2", Storefront: "jp", Account: "acc1", Duration: 4 * time.Minute, Origin: origin},
+		{Entry: "row-1", ID: "202", Title: "Second", Artist: "B", Album: "Alb", Cover: "c2", Storefront: "jp", Account: "acc1", Duration: 4 * time.Minute, Origin: origin,
+			Atmos: AtmosAbsent},
 		{Entry: "row-2", ID: "101", Title: "First (Live)", Artist: "A", Album: "Live", Cover: "c3", Storefront: "us", Account: "acc2", Duration: 5 * time.Minute, Origin: Origin{Kind: OriginAlbum, ID: "999"}},
 	}
 	order := []int{2, 0, 1}
@@ -64,6 +66,11 @@ func TestSnapshotRoundTripPreservesShuffledOrderAndMetadata(t *testing.T) {
 	}
 	if decoded.PreferredStream.Slot != playerstate.SlotAtmosEC3 {
 		t.Fatalf("preferred stream = %+v, want Atmos EC-3", decoded.PreferredStream)
+	}
+	differentPref := decoded
+	differentPref.PreferredStream = playerstate.StreamSwitch{Slot: playerstate.SlotHiRes}
+	if decoded.Equal(differentPref) {
+		t.Fatal("Equal ignored PreferredStream change")
 	}
 }
 

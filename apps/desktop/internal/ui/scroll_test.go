@@ -80,3 +80,118 @@ func TestScrollbarFadeFollowsFrames(t *testing.T) {
 		t.Fatal("thumb did not settle at the end of the fade")
 	}
 }
+
+// Regression test: on solid themes, album/activity scroll lists must keep using
+// lightweight solid scrims during album flights instead of falling back to the
+// full-viewport WebGL2 edgeFade ColorEffect FBO when a.fly.moving is true.
+func TestSolidDetailScrollEdgeFadeAvoidsEffectDuringFlight(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.EdgeFades = true
+
+	// At rest and during grow flights, solid scrims stay at full opacity.
+	if got := a.detailEdgeFadeOpacity(); got != 1 {
+		t.Fatalf("rest detailEdgeFadeOpacity = %v, want 1", got)
+	}
+	a.fly = flight{moving: true, grow: true, under: ScreenQueue, q: 0.4}
+	if got := a.detailEdgeFadeOpacity(); got != 1 {
+		t.Fatalf("growing detailEdgeFadeOpacity = %v, want 1", got)
+	}
+
+	// During Queue hero flight, scrim opacity fades smoothly with the lower
+	// panel's ground and light rather than snapping off/on at flight edges.
+	a.fly = flight{moving: true, under: ScreenQueue, q: 0.2}
+	if got := a.detailEdgeFadeOpacity(); got != 0 {
+		t.Fatalf("early open detailEdgeFadeOpacity = %v, want 0", got)
+	}
+	a.fly = flight{moving: true, under: ScreenQueue, q: 0.8}
+	if got := a.detailEdgeFadeOpacity(); got <= 0.5 || got >= 1 {
+		t.Fatalf("late open detailEdgeFadeOpacity = %v, want in (0.5, 1)", got)
+	}
+
+	// Verify scrollEffect with solid=true keeps sc.Effect(nil) while a.fly.moving
+	// is true on a solid theme, instead of toggling edgeFade FBO on.
+	st := ui.NewScrollState()
+	st.ScrollTo(0, 0)
+	var listEl ui.Element
+	tt := ui.NewTester(func() {
+		a.fly = flight{moving: true, under: ScreenQueue, q: 0.5}
+		ui.Box().Style(s.Width(200), s.Height(100)).Children(func() {
+			listEl = ui.Column().Style(s.Width(200), s.Height(100), s.Overflow(s.Scroll)).TrackScroll(st)
+			listEl.Children(func() {
+				ui.Box().Style(s.Width(200), s.Height(400), s.Background(s.RGB(200, 200, 200)))
+			})
+			a.fadeEdgesSolid("album", listEl, st, detailGround, a.detailEdgeFadeOpacity)
+		})
+	}, 200, 100)
+	defer tt.Close()
+	tt.SetDark(true)
+	tt.Frame()
+	if st.MaxY() <= 1 {
+		t.Fatalf("expected scrollable content, got MaxY=%v", st.MaxY())
+	}
+	// Because detailEdgeFadeOpacity is 0 at q=0.5 (light=0.5 -> smoothstep(0.5,1,0.5)=0)
+	// and edgeFade ColorEffect is NOT attached, the bottom edge pixel remains
+	// bright (200) instead of being faded to black by the offscreen edgeFade shader.
+	px := tt.Image().RGBAAt(100, 98)
+	if px.G < 180 {
+		t.Fatalf("solid list fell back to offscreen edgeFade ColorEffect during flight: bottom pixel=%v, want bright >=180", px)
+	}
+}
+
+// Switching dark <-> light theme must repaint solidScrollEdgeFade immediately
+// even though adaptiveInk.Ground keeps the same style.Custom token identity.
+func TestSolidScrollEdgeFadeUpdatesOnThemeSwitch(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.EdgeFades = true
+	a.Theme = "dark"
+	st := ui.NewScrollState()
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		a.ensureSignals()
+		ui.Effect(func() {
+			_ = a.sig.theme.Get()
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			a.syncTheme(c)
+		})
+		ui.OnCleanup(func() { a.forgetTheme(c) })
+		ui.Box().Style(s.Width(100), s.Height(100)).Children(func() {
+			listEl := ui.Column().Style(s.Width(100), s.Height(100), s.Overflow(s.Scroll)).TrackScroll(st)
+			listEl.Children(func() {
+				ui.Box().Style(s.Width(100), s.Height(400), s.Background(s.RGB(255, 0, 0)))
+			})
+			a.fadeEdgesSolid("test", listEl, st, func() s.Color { return adaptiveInk.Ground }, nil)
+		})
+	}, 100, 100)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Frame()
+	st.ScrollTo(0, scrollFade)
+	tt.Frame()
+	tt.Frame()
+	darkTop := tt.Image().RGBAAt(50, 0)
+	if darkTop.R > 40 || darkTop.G > 40 || darkTop.B > 50 {
+		t.Fatalf("expected dark ground at top edge, got %v", darkTop)
+	}
+
+	a.Theme = "light"
+	a.syncAppFields()
+	tt.Frame()
+	lightTop := tt.Image().RGBAAt(50, 0)
+	if lightTop.R < 220 || lightTop.G < 220 || lightTop.B < 220 {
+		t.Fatalf("expected light ground after theme switch, got %v (stale dark gradient?)", lightTop)
+	}
+
+	a.Theme = "dark"
+	a.syncAppFields()
+	tt.Frame()
+	darkAgain := tt.Image().RGBAAt(50, 0)
+	if darkAgain.R > 40 || darkAgain.G > 40 || darkAgain.B > 50 {
+		t.Fatalf("expected dark ground after switching back, got %v", darkAgain)
+	}
+}

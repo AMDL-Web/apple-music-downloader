@@ -159,6 +159,25 @@ func TestLoadBrowserRemoteSkipsDiskAndWelcome(t *testing.T) {
 	}
 }
 
+func TestLoadBrowserRemoteAppliesDefaultAtmos(t *testing.T) {
+	t.Setenv("BROWSER_DEFAULT_ATMOS", "EC3")
+	a := &App{
+		opts:    Options{BrowserStandalone: true},
+		updater: updater.New(func(func()) {}, updater.DemoDeps("2.6.0")),
+	}
+	defer a.updater.Close()
+	a.loadBrowserRemote()
+	if got := a.settings.AudioPreferences.Stream.Atmos; got != "ec3" {
+		t.Fatalf("default browser Atmos = %q, want ec3", got)
+	}
+
+	t.Setenv("BROWSER_DEFAULT_ATMOS", "invalid")
+	a.loadBrowserRemote()
+	if got := a.settings.AudioPreferences.Stream.Atmos; got != "" {
+		t.Fatalf("invalid browser Atmos = %q, want empty", got)
+	}
+}
+
 func TestShouldShowWASMWelcome(t *testing.T) {
 	t.Parallel()
 
@@ -187,6 +206,37 @@ func TestShouldShowWASMWelcome(t *testing.T) {
 			if got := shouldShowWASMWelcome(tc.browserConsole, tc.demo, tc.shots, tc.seenVersion, tc.currentVersion); got != tc.want {
 				t.Fatalf("shouldShowWASMWelcome(%v, %v, %q, %q, %q) = %v, want %v",
 					tc.browserConsole, tc.demo, tc.shots, tc.seenVersion, tc.currentVersion, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestShouldShowBrowserFirstSetup(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name              string
+		browserStandalone bool
+		hasBrowserHost    bool
+		demo              bool
+		shots             string
+		setupDone         bool
+		want              bool
+	}{
+		{name: "fresh browser standalone host opens setup", browserStandalone: true, hasBrowserHost: true, want: true},
+		{name: "completed browser standalone host skips setup", browserStandalone: true, hasBrowserHost: true, setupDone: true, want: false},
+		{name: "missing browser host skips setup", browserStandalone: true, hasBrowserHost: false, want: false},
+		{name: "in-memory demo skips setup", browserStandalone: true, hasBrowserHost: true, demo: true, want: false},
+		{name: "headless shots skip setup", browserStandalone: true, hasBrowserHost: true, shots: "/tmp/out", want: false},
+		{name: "non-standalone build skips browser setup", browserStandalone: false, hasBrowserHost: true, want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := shouldShowBrowserFirstSetup(tc.browserStandalone, tc.hasBrowserHost, tc.demo, tc.shots, tc.setupDone); got != tc.want {
+				t.Fatalf("shouldShowBrowserFirstSetup(%v, %v, %v, %q, %v) = %v, want %v",
+					tc.browserStandalone, tc.hasBrowserHost, tc.demo, tc.shots, tc.setupDone, got, tc.want)
 			}
 		})
 	}

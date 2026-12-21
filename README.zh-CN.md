@@ -13,7 +13,6 @@
 
 **最快的 Apple Music 下载器——纯 Go 零 CGO 引擎，零 FFmpeg、零外置 wrapper。**
 
-实测下载一首 Dolby Atmos 单曲仅 **0.99 秒**，无损 ALAC **仅 1.3 秒**，**24-bit/192 kHz Hi-Res 单曲仅 4.49 秒**。
 
 将单曲、专辑、歌单、艺人、电台及 `isrc:` 检索结果直接保存到本地磁盘（最高 24-bit/192 kHz 无损 ALAC、可选纯 Go 无损转 FLAC 与 Dolby Atmos）。一套纯 Go 引擎同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及覆盖 73 项能力的 4 工具渐进式 MCP 服务。
 
@@ -23,7 +22,7 @@
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/Windows_x64_Portable-.tar.gz-0369A1?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows x64 便携版 (.tar.gz)"></a>
 </p>
 <p align="center">
-  <sub>无需 Docker、QEMU 或 FFmpeg · <a href="#linux-install">Linux 终端安装</a> · <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest">所有版本与 SHA256</a> · <a href="#docker-compose">Docker / NAS</a></sub>
+  <sub><a href="#linux-install">Linux 终端安装</a> · <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest">所有版本与 SHA256</a> · <a href="#docker-compose">Docker / NAS</a> · <a href="#cloudflare-web">Cloudflare 个人网页自托管</a></sub>
 </p>
 
 <p align="center">
@@ -33,7 +32,7 @@
     <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL 桌面应用深浅色自适应界面预览：展示 5 秒完成 1.1 GB 40 首 24-bit/48 kHz ALAC 原声带实测下载结果、左下角迷你播放器、逐曲状态与双账号负载均衡活动日志">
   </picture>
   <br>
-  <sub>测试环境：2 Gbps 带宽，双账号跨区负载均衡（JP 22 · CN 20 次请求，总耗时 4.68 秒），左下角展示迷你播放条。</sub>
+  <sub>测试环境：2 Gbps 带宽，双账号跨区负载均衡（JP 22 · CN 20 次请求，总耗时 4.68 秒）</sub>
 </p>
 
 <p align="center">
@@ -55,16 +54,16 @@
   </picture>
 </p>
 
-- **能并行的全藏进下载时间：** 任务拿到元数据的 `T = 0 ms` 即异步**抢跑预热 5000px 封面**入缓存，首曲开写 `.m4a` 前即命中封面体积；同时 **FairPlay 密钥与歌词** 在后台并行拉取，解密与校验也**边下边跑**，下载结束时额外等待为 `0 ms`。
+- **能并行的全藏进下载时间：** 任务拿到元数据的 `T = 0 ms` 即异步**预热封面**入缓存，首曲开写 `.m4a` 前即命中封面体积；同时 **FairPlay 密钥与歌词** 在后台并行拉取，解密与校验等到密钥之后立即开始**边下边跑**，下载结束时额外等待为 `0 ms`。
 - **拉流吃满带宽：** ≥16 MiB 曲目自动 **4 路并发 Range 分段** + 慢节点尾部对冲，绕开单流限速与慢边缘卡顿，同时保留可断点续传的加密检查点。
-- **本地开销压进毫秒级，默认输出 faststart M4A：** 内置纯 Go 进程内引擎 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go)（无需外部 wrapper 或 QEMU）；核心的 **FairPlay AES 解密、ALAC 逐包扫描、Atmos CRC-16 校验** 全部手写零 CGO 的 `amd64` / `arm64` Plan 9 汇编（AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL）。纯 Go 流式封装时在文件头预留空间，标签放得下就能在 **faststart 布局（`ftyp → moov → mdat`）原地打标**，无需重写音频数据。剩余空间紧邻 `ilst`，方便兼容的外部标签工具复用。详见[历次实测数据](docs/benchmarks.md)。
+- **本地开销压进毫秒级，默认输出 faststart M4A：** 内置纯 Go 进程内引擎 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go)（无需外部 wrapper 或 QEMU）；核心的 **FairPlay AES 解密、ALAC 逐包扫描、Atmos CRC-16 校验** 全部手写零 CGO 的 `amd64` / `arm64` **Plan 9 汇编**（AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL）。纯 Go 流式封装时在文件头预留空间，标签放得下就能在 **faststart 布局（`ftyp → moov → mdat`）原地打标**，无需重写音频数据。剩余空间紧邻 `ilst`，方便兼容的外部标签工具复用。详见[历次实测数据](docs/benchmarks.md)。
 
 ## 其它亮点
 
-- **全规格音频、内置 FLAC、封面与歌词：** 支持无损 ALAC（最高 24-bit/192 kHz）、零 `ffmpeg` 的内置纯 Go 无损 ALAC → FLAC 转换（`download.lossless_format: "flac"` 与按需存量曲库迁移向导）、Dolby Atmos（`ec3` / `ac3`）、Classic AAC（`aac-classic`）与 AAC 兜底，支持最高 5000px 静态与动态封面，以及逐字同步的 `.lrc` / `.ttml` 歌词（含翻译与罗马音）。
+- **全规格音频、内置 FLAC、封面与歌词：** 支持无损 ALAC（最高 24-bit/192 kHz）、内置纯 Go 无损 ALAC → FLAC 转换、Dolby Atmos（`ec3` / `ac3`）、Classic AAC（`aac-classic`）与 AAC 兜底，支持最高 5000px 静态与动态封面，以及逐字同步的 `.lrc` / `.ttml` 歌词（含翻译与罗马音）。
 - **内置无损播放器、AI 辅助处理规则引擎与自定义主题：** 桌面端的本机模式、远程模式和按需安装的 `/wasm/` 控制台共用同一套 Go 播放引擎，在线播放时直连 Apple CDN；内置可视/JSON 双模处理规则引擎、预设、真实曲库预览、多语言 AI 起草/修错提示词、CLI/HTTP/MCP 保存前校验与规则包导入导出；支持自定义主题、16-bit 封面氛围模糊壁纸及桌面端一键安装 `amdl` CLI。
 - **纯 Go 进程内多账号引擎：** 基于 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在 macOS、Windows 与 Linux（`amd64` / `arm64`）全平台原生运行，直接用 Apple ID + 双重认证登录，无需外部 wrapper 进程、QEMU、Docker 或 Linux user namespaces。
-- **全自动资料库同步、钩子与诊断导出：** 支持 Apple Music 资料库自动同步、10 套常用 Webhook 预设（**Plex**、**Jellyfin**、**Emby**、**Navidrome**、**ntfy**、**Bark**、**Telegram**、**Discord**、**Slack**、**Gotify**，含防抖与系统告警）及自定义命令钩子，以及常驻飞行记录仪与一键脱敏诊断 ZIP 包导出。
+- **全自动资料库同步、钩子与诊断导出：** 支持 Apple Music 资料库自动同步、10 套常用 Webhook 预设（**Plex**、**Jellyfin**、**Emby**、**Navidrome**、**ntfy**、**Bark**、**Telegram**、**Discord**、**Slack**、**Gotify**，含防抖与系统告警）及自定义命令钩子，以及一键脱敏诊断 ZIP 包导出。
 
 <a id="web-console"></a>
 
@@ -75,7 +74,7 @@
 | 形态 | 目录 | 特性 | 文档 |
 | --- | --- | --- | --- |
 | **桌面应用** | `apps/desktop` | 原生 macOS / Windows / Linux 客户端（英 / 简 / 繁 / 日），macOS 已获 Apple Developer ID 签名与公证，内置无损播放器，支持自定义主题与壁纸、一键安装 CLI、单机或远程连接、托盘面板与 Ed25519 校验自动更新 | [桌面应用](docs/install.md#the-desktop-app) |
-| **网页控制台** | `apps/console` | 内嵌于 `amdl serve` 的免构建 Preact 前端（`/console/`，预压缩 gzip 仅 `476 KiB`），另提供按需安装的桌面级 Beta WASM 控制台（`/wasm/`，含纯 Go 播放器） | [部署指南](docs/deployment.md) |
+| **网页控制台与独立网页版** | `apps/console`、`workers/web` | 内嵌于 `amdl serve` 的免构建 Preact 前端（`/console/`，预压缩 gzip 仅 `476 KiB`）、按需安装的桌面级 Beta WASM 控制台（`/wasm/`，含纯 Go 播放器），以及可一键部署到个人 Cloudflare Workers 的独立网页版模板 | [部署指南](docs/deployment.md) · [Cloudflare 网页自托管](#cloudflare-web) |
 | **CLI 与 TUI** | `apps/amdl` | 面向脚本的 JSON 优先命令行（`amdl cli search "<任务>"`）、20 Hz 交互式终端界面（`amdl`）与开机后台服务（`amdl service install`） | [CLI 与 TUI](docs/cli.md) |
 | **REST / SSE API 与 MCP** | `internal/api` | 版本化 `/api/v1` REST + SSE（[OpenAPI](internal/api/openapi.yaml)），以及暴露 **4 个渐进式 MCP 工具**覆盖 73 项能力的 `amdl mcp` | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
@@ -85,9 +84,7 @@
 
 ### 1. 桌面应用（推荐 macOS / Windows 用户）
 
-本机与远程模式均可直接使用[内置播放器](docs/install.md#built-in-playback)。点击歌曲封面即可播放，也可以在专辑页选择「播放全部」。本机模式支持离线播放已下载的 ALAC、FLAC 与 AAC 曲目，在线播放需要 Apple Music 订阅。
-
-点击顶部对应平台徽章前往 [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) 下载安装包（macOS `.dmg` / Windows `setup.exe` / Windows 便携版 `.tar.gz`）。macOS 安装包（Apple Silicon / Intel）已使用 Apple Developer ID 签名并经 Apple 公证，开箱即可直接打开并支持 Ed25519 校验的应用内自动更新（Windows 安装包暂未代码签名，若触发 SmartScreen 提示请选择「更多信息 › 仍要运行」）。首次启动即可直接在应用内登录 Apple Music 账号——无需外部 wrapper、Docker、QEMU 或 `ffmpeg`。详见 [docs/install.md](docs/install.md#the-desktop-app)。
+点击顶部对应平台徽章前往 [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) 下载安装包（macOS `.dmg` / Windows `setup.exe` / Windows 便携版 `.tar.gz`）。macOS 安装包已经过 Apple 公证，支持 Ed25519 校验的应用内自动更新（Windows 安装包暂未代码签名，若触发 SmartScreen 提示请选择「更多信息 › 仍要运行」）。首次启动即可直接在应用内登录 Apple Music 账号。详见 [docs/install.md](docs/install.md#the-desktop-app)。
 
 <a id="linux-install"></a>
 
@@ -122,7 +119,30 @@ docker compose up -d
 
 打开 `http://localhost:18080/`，进入 **Settings › Account** 直接登录 Apple ID 即可（也可在控制台顶部横幅或设置中按需启用 `/wasm/` Beta 桌面控制台）。成品文件保存在 `./data/downloads`。完整 Docker、`PUID`/`PGID`、预览版镜像 tag、`/wasm/`、反向代理及 Cloudflare WARP 部署说明见 [docs/deployment.md](docs/deployment.md)。
 
-> **升级提示：** 从 `1.x` 升级前请先备份 SQLite 数据库并阅读 [docs/upgrading-to-2.0.md](docs/upgrading-to-2.0.md)。
+<a id="cloudflare-web"></a>
+
+### 4. Cloudflare Workers（一键部署个人自托管网页版）
+
+<p>
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/AMDL-Web/apple-music-downloader/tree/main/workers/web"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a>
+</p>
+
+点击上方按钮即可把完整的 AMDL 网页版一键部署到你自己的 Cloudflare 账号（**无需 VPS、无需 NAS、无需开通 R2，也无需任何本地命令行**），界面与纯 Go 后端全部以 WebAssembly 运行在浏览器中：
+
+- **完整正式版体验：** 首次打开像桌面端一样先登录 Apple ID 并选择本地下载文件夹（Chromium 系浏览器直写本地目录，其他浏览器按任务自动导出 ZIP），账号、密钥、设置与任务记录全部留在浏览器 IndexedDB。
+- **自动跟随正式版更新：** 默认跟随 AMDL 官方 `stable` 正式版发布节奏（由 Cloudflare 边缘缓存加速），发新版时侧栏自动提示一键更新。你的 Worker 运行完全独立的零知识同源 `/wisp/` 中继（仅放行 443 白名单，音频与封面仍直连 Apple CDN）。
+- **随时在 Cloudflare 控制台改配置：** 想切到预览版通道、修改标题/默认主题或添加自定义 Wisp 白名单，直接在 Worker 的 **Settings › Variables and Secrets** 添加变量即可立即生效：
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `AMDL_CHANNELS` | `stable` | 要跟随的更新通道，逗号分隔（支持 `stable`、`rc`、`main`，如 `stable,rc`）。 |
+| `AMDL_TITLE` | `AMDL` | 页面标签与启动页标题。 |
+| `AMDL_DEFAULT_THEME` | `album-glass` | 首次打开的默认内置主题（`default`、`apple-music`、`album-glass`、`oled`、`warm-vinyl`）。 |
+| `WISP_ALLOWED_HOSTS` | `*.apple.com,s.mzstatic.com` | 内置 `/wisp/` 中继 443 端口白名单（需转发自建远程 Wrapper 时追加对应域名）。 |
+| `WISP_ENABLED` | `true` | 设为 `false` 可关闭内置 `/wisp/` 端点（`WISP_URL` 可指定外部 `wss://` 中继）。 |
+| `AMDL_WRAPPER_URL` | *（留空）* | 可选无凭据远程 Wrapper 地址，仅在首次初始化浏览器库时预填一次。 |
+
+如需仅限本人访问，可在自定义域名外层套一层 **Cloudflare Access**。完整变量表、`seedConfig` 默认偏好以及完全脱离官方构建源的**私有 R2 自管模式**见 [workers/web/README.md](workers/web/README.md)。
 
 ## 架构与实测性能
 
@@ -165,6 +185,7 @@ downloads/
 | --- | --- |
 | [docs/install.md](docs/install.md) | 桌面应用、二进制安装脚本、Homebrew / Scoop、进程内账号登录与后台服务 |
 | [docs/deployment.md](docs/deployment.md) | Docker Compose、单容器 NAS/VPS 部署、Cloudflare WARP 元数据代理（`catalog.proxy`）、目录挂载、`PUID`/`PGID` 与反向代理 |
+| [workers/web/README.md](workers/web/README.md) | 一键部署个人 Cloudflare Workers 网页版模板、控制台变量配置、Cloudflare Access 私有化与可选 R2 自管模式 |
 | [docs/configuration.md](docs/configuration.md) | SQLite 运行时配置（`amdl.db`）、可选 `config.yaml` 局部覆写、`AMDL_*` 环境变量与热更新 / 重启键位 |
 | [docs/cli.md](docs/cli.md) | `amdl` 命令行 JSON 契约、退出码、20 Hz TUI 与 4 工具渐进式 MCP 服务 |
 | [docs/api.md](docs/api.md) | `/api/v1` curl 示例、作业覆盖参数、错误码与 SSE 断线续传（[OpenAPI](internal/api/openapi.yaml)） |

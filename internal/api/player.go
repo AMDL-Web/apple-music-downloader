@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
 	"github.com/SyngUp/amcore-hiro-go/schedule"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/logging"
 	"amdl/internal/playerrpc"
 	"amdl/internal/webplayer"
 )
@@ -152,12 +155,62 @@ func (s *Server) playerRPC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "params must be an object")
 		return
 	}
+	started := time.Now()
 	reply, err := call(s, r.Context(), req.Params)
+	elapsed := time.Since(started)
 	if err != nil {
+		status, category := classifyPlayerRPCError(err)
+		logging.FromContext(r.Context(), s.logger).Debug("player rpc failed",
+			"rpc_method", req.Method,
+			"duration_ms", elapsed.Milliseconds(),
+			"status", status,
+			"category", category,
+			"error", playback.RedactURLs(err),
+		)
 		writePlayerError(w, err)
 		return
 	}
+	if req.Method == string(playerrpc.Resolve) || elapsed >= time.Second {
+		attrs := []any{
+			"rpc_method", req.Method,
+			"duration_ms", elapsed.Milliseconds(),
+			"status", http.StatusOK,
+		}
+		if rr, ok := reply.(playerrpc.Reply[playerrpc.ResolveResult]); ok {
+			res := rr.Result
+			attrs = append(attrs,
+				"quality", res.Quality,
+				"requested_quality", res.RequestedQuality,
+				"fallback", res.FallbackReason,
+				"codec", res.Codec,
+				"sample_rate", res.SampleRate,
+				"bit_depth", res.BitDepth,
+				"bitrate", res.BitRate,
+				"segments", len(res.Segments),
+			)
+		}
+		logging.FromContext(r.Context(), s.logger).Debug("player rpc", attrs...)
+	}
 	writeJSON(w, http.StatusOK, reply)
+}
+
+func classifyPlayerRPCError(err error) (int, string) {
+	var invalid invalidPlayerParams
+	if errors.As(err, &invalid) {
+		return http.StatusBadRequest, "invalid_request"
+	}
+	if errors.Is(err, webplayer.ErrInvalidSongID) {
+		return http.StatusBadRequest, "invalid_song_id"
+	}
+	status, category := http.StatusBadGateway, "play"
+	var re *webplayer.ResolveError
+	if errors.As(err, &re) {
+		category = re.Category
+		if re.Status != 0 {
+			status = re.Status
+		}
+	}
+	return status, category
 }
 
 func writePlayerError(w http.ResponseWriter, err error) {

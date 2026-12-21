@@ -93,16 +93,18 @@ type Manager struct {
 	httpClient *http.Client
 	logger     *slog.Logger
 
-	mu               sync.Mutex
-	activeDir        string
-	activeManifest   Manifest
-	hasActive        bool
-	installedVersion string
-	downloading      bool
-	stage            string
-	downloadedBytes  int64
-	totalBytes       int64
-	lastErr          string
+	mu                 sync.Mutex
+	activeDir          string
+	activeManifest     Manifest
+	hasActive          bool
+	installedVersion   string
+	customManifestMod  time.Time
+	customManifestSize int64
+	downloading        bool
+	stage              string
+	downloadedBytes    int64
+	totalBytes         int64
+	lastErr            string
 
 	cancelMu sync.Mutex
 	cancel   context.CancelFunc
@@ -148,16 +150,48 @@ func (m *Manager) Close() {
 func (m *Manager) Ready() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.maybeRefreshCustomLocked()
 	return m.hasActive
 }
 
 func (m *Manager) activeBundle() (string, Manifest, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.maybeRefreshCustomLocked()
 	if !m.hasActive {
 		return "", Manifest{}, false
 	}
 	return m.activeDir, m.activeManifest, true
+}
+
+func (m *Manager) reloadCustomBundle() (string, Manifest, bool) {
+	if m.customDir == "" {
+		return "", Manifest{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.refreshLocked()
+	if !m.hasActive {
+		return "", Manifest{}, false
+	}
+	return m.activeDir, m.activeManifest, true
+}
+
+func (m *Manager) maybeRefreshCustomLocked() {
+	if m.customDir == "" {
+		return
+	}
+	info, err := os.Stat(filepath.Join(m.customDir, ManifestName))
+	if err != nil {
+		if m.hasActive {
+			m.refreshLocked()
+		}
+		return
+	}
+	if m.hasActive && info.ModTime().Equal(m.customManifestMod) && info.Size() == m.customManifestSize {
+		return
+	}
+	m.refreshLocked()
 }
 
 func (m *Manager) canInstallLocked() bool {
@@ -242,14 +276,21 @@ func (m *Manager) refreshLocked() {
 	m.activeDir = ""
 	m.activeManifest = Manifest{}
 	m.installedVersion = ""
+	m.customManifestMod = time.Time{}
+	m.customManifestSize = 0
 
 	if m.customDir != "" {
+		info, statErr := os.Stat(filepath.Join(m.customDir, ManifestName))
 		manifest, err := LoadManifest(m.customDir)
 		if err == nil {
 			m.activeDir = m.customDir
 			m.activeManifest = manifest
 			m.installedVersion = manifest.Version
 			m.hasActive = true
+			if statErr == nil {
+				m.customManifestMod = info.ModTime()
+				m.customManifestSize = info.Size()
+			}
 		}
 		return
 	}

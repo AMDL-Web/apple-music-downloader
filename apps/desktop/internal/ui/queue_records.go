@@ -79,14 +79,15 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 	}
 	from := a.recordFrom(ref)
 	ui.Watch(func() string {
-		_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revJobStatus.Get()
+		_ = a.recordRev(ref)
 		if ref.Kind == domain.ResourceMusicVideo && curRecord().VideoFile != nil {
 			return ""
 		}
-		if last := s.LastRun(ref); last != nil && last.Status == domain.JobCompleted {
-			return last.ID
+		if last := s.LastRun(ref); last != nil {
+			_ = a.jobRev(last.ID)
+			if last.Status == domain.JobCompleted {
+				return last.ID
+			}
 		}
 		return ""
 	}, func(id, _ string) {
@@ -98,8 +99,6 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 	})
 	row := ui.Row().Key(a.rowKey(from)).Style(stQueueRow).Focusable().Label(func() string {
 		_ = a.recordRev(ref)
-		_ = a.sig.revQueue.Get()
-		_ = a.sig.revJobStatus.Get()
 		return recordName(*curRecord())
 	})
 	a.paintRowHover(row, adaptiveInk.Track.Alpha(0.5), nil)
@@ -112,8 +111,6 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 	row.Children(func() {
 		cover := a.rowCover(func() rowCoverState {
 			_ = a.recordRev(ref)
-			_ = a.sig.revQueue.Get()
-			_ = a.sig.revJobStatus.Get()
 			r := curRecord()
 			pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
 			return rowCoverState{url: r.Artwork.URL, pal: pal, color: 1, dim: 0}
@@ -124,19 +121,13 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
 				_ = a.recordRev(ref)
-				_ = a.sig.revQueue.Get()
-				_ = a.sig.revJobStatus.Get()
 				return recordName(*curRecord())
 			}).Style(stRowTitle)
 			a.rowSubFn(func() string {
 				_ = a.recordRev(ref)
-				_ = a.sig.revQueue.Get()
-				_ = a.sig.revJobStatus.Get()
 				return a.recordSub(curRecord())
 			}, func() string {
 				_ = a.recordRev(ref)
-				_ = a.sig.revQueue.Get()
-				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revServer.Get()
 				return a.recordRegion(curRecord())
 			})
@@ -148,8 +139,6 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 				c := ui.Current()
 				widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
 					_ = a.recordRev(ref)
-					_ = a.sig.revQueue.Get()
-					_ = a.sig.revJobStatus.Get()
 					r := curRecord()
 					pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
 					al := a.countsAlbum(r.TracksDone, 0, r.TracksFailed+r.TracksGivenUp, 0, r.TracksWanted, failedOf(r) && r.TracksWanted == 0)
@@ -166,9 +155,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 				})
 				ui.Row().Children(func() {
 					monoFn(func() string {
-						_ = a.sig.revQueue.Get()
-						_ = a.sig.revRecords.Get()
-						_ = a.sig.revJobStatus.Get()
+						_ = a.recordRev(ref)
 						r := curRecord()
 						if r.TracksWanted > 0 {
 							return a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone}, func(n rowCountKey) string {
@@ -179,18 +166,22 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 					}, 11).Style(style.TextColor(adaptiveInk.Muted))
 					ui.Spacer()
 					metaTextFn(func() string {
-						_ = a.sig.revQueue.Get()
-						_ = a.sig.revRecords.Get()
-						_ = a.sig.revJobStatus.Get()
+						_ = a.recordRev(ref)
 						r := curRecord()
-						note, _ := a.recordNote(r, s.LastRun(ref))
+						last := s.LastRun(ref)
+						if last != nil {
+							_ = a.jobRev(last.ID)
+						}
+						note, _ := a.recordNote(r, last)
 						return note
 					}, 11).Style(style.TextColor(func() style.Color {
-						_ = a.sig.revQueue.Get()
-						_ = a.sig.revRecords.Get()
-						_ = a.sig.revJobStatus.Get()
+						_ = a.recordRev(ref)
 						r := curRecord()
-						_, col := a.recordNote(r, s.LastRun(ref))
+						last := s.LastRun(ref)
+						if last != nil {
+							_ = a.jobRev(last.ID)
+						}
+						_, col := a.recordNote(r, last)
 						return col
 					}), style.Ellipsis("…"))
 				})
@@ -199,9 +190,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 		ui.Show(func() bool { return !compact() }, func() {
 			ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
 				ui.DynamicOn(func() recordPillKey {
-					_ = a.sig.revQueue.Get()
-					_ = a.sig.revRecords.Get()
-					_ = a.sig.revJobStatus.Get()
+					_ = a.recordRev(ref)
 					r := *curRecord()
 					return recordPillKey{
 						active:     r.ActiveJobID != "",
@@ -578,6 +567,11 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 		run = s.LastRun(r.Ref)
 	}
 	if run != nil {
+		if files := a.BrowserFiles; files != nil && files.RetryZip != nil {
+			if retry := files.RetryZip(run.ID); retry != nil {
+				m.Item(locales.BrowserFilesZip()).OnClick(retry)
+			}
+		}
 		if dir := a.revealDir(run); dir != "" {
 			m.Item(revealLabel()).OnClick(func() {
 				a.Act.Reveal(dir)
@@ -625,7 +619,6 @@ func (a *App) removeDialog() {
 		panel.Key("remove").Style(
 			style.Width(440), style.Padding(padCard), style.Gap(12), style.Radius(radiusCard),
 			style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.Text(locales.RecordRemoveTitle(clip(recordName(*r), 48))).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
 		ui.Text(locales.RecordRemoveBody()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))

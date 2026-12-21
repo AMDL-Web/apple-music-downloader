@@ -499,3 +499,53 @@ func TestQueueAndActivityDoNotReadThroughEachOther(t *testing.T) {
 		}
 	}
 }
+
+// Regression test for c8c17cef: narrowing rowsShown(false) to a tiny slice of
+// f.cross() made the detail tracklist/activity log vanish in 1-2 frames.
+// Both opening and closing solid-theme Queue hero flights must span multiple
+// intermediate 60Hz frames strictly inside (0.05, 0.95).
+func TestQueueHeroFlightRowsFadeGradually(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.PageMotion, a.Theme = ScreenQueue, true, "dark"
+	seedLongArtistJob(a, domain.JobCompleted, true)
+	a.Store.SeedQueue(nil)
+	a.Sync()
+	tt := ui.NewTester(a.View, 1256, 752)
+	defer tt.Close()
+	tt.SetDark(true)
+	tt.Advance(time.Second)
+
+	countMid := func(label string, trigger func()) int {
+		t.Helper()
+		trigger()
+		a.Sync()
+		mid := 0
+		for range 45 {
+			tt.Frame()
+			if !a.fly.moving {
+				break
+			}
+			op := a.fly.rowsShown(false)
+			if op > 0.02 && op < 0.98 {
+				mid++
+			}
+		}
+		if a.fly.moving {
+			tt.Advance(time.Second)
+		}
+		if mid < 4 {
+			t.Errorf("%s: rowsShown(false) only spent %d frames in (0.02, 0.98), want >= 4", label, mid)
+		}
+		return mid
+	}
+
+	countMid("open", func() {
+		a.openingFrom(heroFrom(a.Store.Job("j-oshi")))
+		a.OpenJob("j-oshi")
+	})
+	countMid("close", func() {
+		a.Back()
+	})
+}

@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp/stream"
@@ -18,6 +21,7 @@ import (
 
 	"amdl/apps/desktop/internal/playerstate"
 	"amdl/internal/browsernet"
+	"amdl/internal/browserturn"
 	"amdl/internal/client"
 	"amdl/internal/playerrpc"
 )
@@ -28,6 +32,7 @@ type remoteBinding struct {
 	ctx        context.Context
 	users      sync.WaitGroup
 	directHTTP *http.Client
+	log        *slog.Logger
 }
 
 // AttachRemote binds the native or browser player to the same RPC service.
@@ -39,6 +44,7 @@ func (l *Library) AttachRemote(c *client.Client) func() {
 		scope:      "remote:" + strings.TrimRight(c.Base(), "/") + "/",
 		ctx:        ctx,
 		directHTTP: &http.Client{Transport: browsernet.DirectMediaTransport()},
+		log:        l.Log,
 	}
 	l.mu.Lock()
 	l.localLibrary = localLibrary{}
@@ -101,7 +107,9 @@ func (p *remoteBinding) resolve(ctx context.Context, target playbackTarget, r pl
 	if r.Policy.Mode == playback.Strict && playerstate.IsPlayableOnlineSlot(r.Quality) {
 		req.Slot = r.Quality
 	}
+	resolveStart := time.Now()
 	res, err := p.player.Resolve(ctx, req)
+	resolveMS := time.Since(resolveStart).Milliseconds()
 	if err != nil {
 		var apiErr *client.APIError
 		if errors.As(err, &apiErr) {
@@ -118,8 +126,12 @@ func (p *remoteBinding) resolve(ctx context.Context, target playbackTarget, r pl
 	// Reuse the Sound Check probe as the init range for indexed playback.
 	var loudness *ammp4.Loudness
 	var media stream.IndexedMedia
+	var probeMeta probeDiag
+	var probeMS int64
 	if res.MediaURL != "" {
-		media = p.probeDirectMedia(ctx, res)
+		probeStart := time.Now()
+		media, probeMeta = p.probeDirectMediaWithDiag(ctx, res)
+		probeMS = time.Since(probeStart).Milliseconds()
 		if l, ok := ammp4.ReadLoudness(media.Init.Data); ok {
 			loudness = &l
 		}
@@ -141,7 +153,30 @@ func (p *remoteBinding) resolve(ctx context.Context, target playbackTarget, r pl
 	media.Transform = func(ctx context.Context, w io.Writer, body io.Reader) error {
 		return p.writeAudio(ctx, w, body, req, res)
 	}
-	if open := media.OpenStream(); open != nil {
+	open := media.OpenStream()
+	if p.log != nil {
+		p.log.Debug("player resolve",
+			"mode", "remote",
+			"resolve_ms", resolveMS,
+			"probe_ms", probeMS,
+			"probe_status", probeMeta.status,
+			"indexed", open != nil,
+			"quality", sanitizeEnum(res.Quality),
+			"requested_quality", sanitizeEnum(res.RequestedQuality),
+			"fallback", sanitizeEnum(res.FallbackReason),
+			"codec", sanitizeEnum(res.Codec),
+			"sample_rate", res.SampleRate,
+			"bit_depth", res.BitDepth,
+			"bitrate", res.BitRate,
+			"total_bytes", media.Init.Total,
+			"segments", len(res.Segments),
+			"cdn_server", probeMeta.cdnServer,
+			"cache", probeMeta.cache,
+			"ahead", r.Ahead,
+			"refresh", refresh,
+		)
+	}
+	if open != nil {
 		meta.Open = open
 		return &meta, nil
 	}
@@ -171,7 +206,61 @@ type streamReader struct {
 
 func (r *streamReader) Close() error { r.cancel(); return r.PipeReader.Close() }
 
+type probeDiag struct {
+	status    int
+	cdnServer string
+	cache     string
+}
+
+func sanitizeCDNToken(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if len(raw) > 32 {
+		raw = raw[:32]
+	}
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			continue
+		}
+		return ""
+	}
+	return raw
+}
+
+func sanitizeCacheStatus(raw string) string {
+	upper := strings.ToUpper(strings.TrimSpace(raw))
+	switch {
+	case strings.HasPrefix(upper, "HIT"):
+		return "hit"
+	case strings.HasPrefix(upper, "MISS"):
+		return "miss"
+	default:
+		return ""
+	}
+}
+
+func sanitizeEnum(raw string) string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	if raw == "" || len(raw) > 24 {
+		return ""
+	}
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			continue
+		}
+		return "other"
+	}
+	return raw
+}
+
 func (p *remoteBinding) probeDirectMedia(ctx context.Context, res playerrpc.ResolveResult) stream.IndexedMedia {
+	media, _ := p.probeDirectMediaWithDiag(ctx, res)
+	return media
+}
+
+func (p *remoteBinding) probeDirectMediaWithDiag(ctx context.Context, res playerrpc.ResolveResult) (stream.IndexedMedia, probeDiag) {
 	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	end := int64(65535)
@@ -185,22 +274,27 @@ func (p *remoteBinding) probeDirectMedia(ctx context.Context, res playerrpc.Reso
 	rng := fmt.Sprintf("bytes=%d-%d", start, end)
 	resp, err := p.openUpstream(probeCtx, res.MediaURL, rng)
 	if err != nil {
-		return stream.IndexedMedia{}
+		return stream.IndexedMedia{}, probeDiag{}
 	}
 	defer resp.Body.Close()
+	diag := probeDiag{
+		status:    resp.StatusCode,
+		cdnServer: sanitizeCDNToken(resp.Header.Get("CDN-Server")),
+		cache:     sanitizeCacheStatus(resp.Header.Get("X-Cache")),
+	}
 	head, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 	if err != nil || len(head) == 0 {
-		return stream.IndexedMedia{}
+		return stream.IndexedMedia{}, diag
 	}
 	media := stream.IndexedMedia{Init: stream.Prefix{Data: head}}
 	prefix := stream.ResponsePrefix(resp, head)
 	if prefix == nil || start != 0 || res.InitRange == nil || int64(len(head)) != res.InitRange.Length {
-		return media
+		return media, diag
 	}
 	media.URL, media.Client, media.Init = res.MediaURL, p.directHTTP, *prefix
 	for _, seg := range res.Segments {
 		if seg.URI != "" && seg.URI != res.MediaURL {
-			return stream.IndexedMedia{Init: *prefix}
+			return stream.IndexedMedia{Init: *prefix}, diag
 		}
 		duration := seg.DurationSeconds
 		if duration == 0 {
@@ -208,7 +302,7 @@ func (p *remoteBinding) probeDirectMedia(ctx context.Context, res playerrpc.Reso
 		}
 		media.Segments = append(media.Segments, stream.MediaSegment{Offset: seg.Offset, Length: seg.Length, Duration: duration})
 	}
-	return media
+	return media, diag
 }
 
 func (p *remoteBinding) openUpstream(ctx context.Context, targetURL, rangeHeader string) (*http.Response, error) {
@@ -230,7 +324,63 @@ func (p *remoteBinding) openUpstream(ctx context.Context, targetURL, rangeHeader
 	return resp, nil
 }
 
+const browserDecryptYieldBudget = 2500 * time.Microsecond
+
+type turnYielder struct {
+	ctx    context.Context
+	budget time.Duration
+	yield  func(context.Context)
+	mu     sync.Mutex
+	last   time.Time
+}
+
+func newTurnYielder(ctx context.Context, budget time.Duration, yield func(context.Context)) *turnYielder {
+	return &turnYielder{
+		ctx:    ctx,
+		budget: budget,
+		yield:  yield,
+		last:   time.Now(),
+	}
+}
+
+func (y *turnYielder) maybeYield() {
+	if y == nil || y.yield == nil || y.budget <= 0 {
+		return
+	}
+	now := time.Now()
+	y.mu.Lock()
+	if now.Sub(y.last) < y.budget {
+		y.mu.Unlock()
+		return
+	}
+	y.last = now
+	y.mu.Unlock()
+	y.yield(y.ctx)
+	y.mu.Lock()
+	if after := time.Now(); after.After(y.last) {
+		y.last = after
+	}
+	y.mu.Unlock()
+}
+
+type yieldingDecrypter struct {
+	inner   ammp4.SampleDecrypter
+	yielder *turnYielder
+}
+
+func (d yieldingDecrypter) DecryptSample(sample []byte, enc ammp4.SampleEncryption) error {
+	err := d.inner.DecryptSample(sample, enc)
+	if err == nil {
+		d.yielder.maybeYield()
+	}
+	return err
+}
+
 func (p *remoteBinding) writeAudio(ctx context.Context, w io.Writer, body io.Reader, req playerrpc.ResolveRequest, res playerrpc.ResolveResult) error {
+	var yielder *turnYielder
+	if runtime.GOOS == "js" {
+		yielder = newTurnYielder(ctx, browserDecryptYieldBudget, browserturn.Yield)
+	}
 	var keyMu sync.Mutex
 	keyMaterials := append([]playerrpc.KeyMaterial(nil), res.Keys...)
 	keyOf := func(desc int, fresh bool) (ammp4.SampleDecrypter, error) {
@@ -268,16 +418,107 @@ func (p *remoteBinding) writeAudio(ctx context.Context, w io.Writer, body io.Rea
 		if err != nil {
 			return nil, err
 		}
-		return ammp4.NewFairPlayDecrypter(fpKey)
+		dec, err := ammp4.NewFairPlayDecrypter(fpKey)
+		if err != nil {
+			return nil, err
+		}
+		if yielder != nil {
+			return yieldingDecrypter{inner: dec, yielder: yielder}, nil
+		}
+		return dec, nil
 	}
 
-	return ammp4.DecryptStream(ctx, body, w, keyOf, ammp4.StreamOptions{
-		Mode:            ammp4.OutputRefragment,
-		OnFlush:         func() {}, // publish each fragment to the pipe immediately
+	started := time.Now()
+	cr := &countingReader{r: body}
+	var flushes int
+	var initMS, firstFragMS int64
+	err := ammp4.DecryptStream(ctx, cr, w, keyOf, ammp4.StreamOptions{
+		Mode: ammp4.OutputRefragment,
+		OnFlush: func() {
+			flushes++
+			elapsed := time.Since(started).Milliseconds()
+			if flushes == 1 {
+				initMS = elapsed
+			} else if flushes == 2 {
+				firstFragMS = elapsed
+				if p.log != nil {
+					p.log.Debug("player media ready",
+						"init_ms", initMS,
+						"first_fragment_ms", firstFragMS,
+						"bytes", cr.bytes.Load(),
+						"codec", sanitizeEnum(res.Codec),
+						"sample_rate", res.SampleRate,
+						"bit_depth", res.BitDepth,
+					)
+				}
+			}
+			if yielder != nil {
+				yielder.maybeYield()
+			}
+		},
 		DurationSeconds: float64(res.DurationMS) / 1000.0,
 		Check:           ammp4.PlausibilityChecker(res.Codec),
 		ALACRepair:      ammp4.ALACRepairConceal,
 	})
+	if p.log != nil {
+		elapsed := time.Since(started)
+		totalBytes := cr.bytes.Load()
+		var kbps int64
+		if ms := elapsed.Milliseconds(); ms > 0 && totalBytes > 0 {
+			kbps = (totalBytes * 8) / ms
+		}
+		if err != nil && ctx.Err() == nil {
+			p.log.Warn("player media failed",
+				"bytes", totalBytes,
+				"duration_ms", elapsed.Milliseconds(),
+				"kbps", kbps,
+				"first_fragment_ms", firstFragMS,
+				"reason", mediaErrorClass(err),
+			)
+		} else if elapsed >= 3*time.Second && totalBytes > 0 {
+			p.log.Debug("player media summary",
+				"bytes", totalBytes,
+				"duration_ms", elapsed.Milliseconds(),
+				"kbps", kbps,
+				"first_fragment_ms", firstFragMS,
+				"canceled", ctx.Err() != nil,
+			)
+		}
+	}
+	return err
+}
+
+type countingReader struct {
+	r     io.Reader
+	bytes atomic.Int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		c.bytes.Add(int64(n))
+	}
+	return n, err
+}
+
+func mediaErrorClass(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
+	case errors.Is(err, ammp4.ErrPlausibilityFailed):
+		return "plausibility"
+	default:
+		if d := playback.Diagnose(err); d.Code != "" {
+			return sanitizeEnum(d.Code)
+		}
+		return "other"
+	}
 }
 
 func (p *remoteBinding) openDirectEncryptedReader(ctx context.Context, res playerrpc.ResolveResult) (io.Reader, func(), error) {

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -620,16 +621,19 @@ func (a *App) styleArtistResults(el ui.Element) {
 			}
 			return f.resultsOpacity()
 		}),
-	).Blur(func() float64 {
-		_ = a.sig.fly.Get()
-		if !f.moving || f.still || f.out {
-			return 0
-		}
-		if !f.ready && a.Store.Search.Artist.ID == "" {
-			return 0
-		}
-		return flightBlurRadius(f.resultsOpacity())
-	})
+	)
+	if runtime.GOOS != "js" {
+		el.Blur(func() float64 {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.still || f.out {
+				return 0
+			}
+			if !f.ready && a.Store.Search.Artist.ID == "" {
+				return 0
+			}
+			return flightBlurRadius(f.resultsOpacity())
+		})
+	}
 }
 
 func (a *App) styleArtistView(el ui.Element) {
@@ -663,16 +667,19 @@ func (a *App) styleArtistView(el ui.Element) {
 			}
 			return style.Transform{Y: f.artistRise()}
 		}),
-	).Blur(func() float64 {
-		_ = a.sig.fly.Get()
-		if !f.moving || f.still {
-			return 0
-		}
-		if !f.ready && a.Store.Search.Artist.ID != "" {
-			return 0
-		}
-		return flightBlurRadius(f.artistOpacity())
-	})
+	)
+	if runtime.GOOS != "js" {
+		el.Blur(func() float64 {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.still {
+				return 0
+			}
+			if !f.ready && a.Store.Search.Artist.ID != "" {
+				return 0
+			}
+			return flightBlurRadius(f.artistOpacity())
+		})
+	}
 }
 
 func (a *App) artistFlySource(el ui.Element, from string, srcPx int) {

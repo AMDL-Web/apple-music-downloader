@@ -3,6 +3,7 @@ package listening
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"runtime"
 	"slices"
 	"sync"
@@ -24,6 +25,21 @@ func effectiveSpatialLayout(prefs playerstate.AudioPreferences) spatial.Layout {
 		return spatial.Binaural
 	}
 	return prefs.Spatial.Layout()
+}
+
+// renditionForSlot resolves a non-strict stream slot against the user's
+// configured playback stream. Standalone Atmos slots ("atmos-ec3",
+// "atmos-binaural", "atmos-downmix") keep the user's stereo fallback tier
+// (e.g. "hires+ec3") instead of collapsing to playback.SplitAsk's default
+// "high" (AAC-256) fallback when a following track lacks Dolby Atmos.
+func renditionForSlot(base playerstate.Stream, slot string) (string, playback.QualityPolicy) {
+	base = base.Normalized()
+	ask := slot
+	if playerstate.IsAtmos(slot) {
+		_, atmos := playback.SplitAsk(slot)
+		ask = playback.Ask(base.Level, atmos)
+	}
+	return ask, playback.QualityPolicy{Mode: playback.QualityMode(base.Policy)}
 }
 
 // streamOverrideForQueue applies the queue preference without turning a
@@ -50,6 +66,7 @@ func streamOverrideForQueue(index int, order []int, ids []string, overrides map[
 
 type sessionHeadTracker struct {
 	engine  *player.Engine
+	log     *slog.Logger
 	mu      sync.Mutex
 	tracker *headtrack.Tracker
 	closed  bool
@@ -61,22 +78,34 @@ func (h *sessionHeadTracker) setEnabled(on bool) error {
 	if !on {
 		err := h.engine.SetHeadTracker(nil)
 		h.stopLocked()
+		if err != nil && h.log != nil {
+			h.log.Warn("head tracking toggle failed", "enabled", false, "err", err)
+		}
 		return err
 	}
 	if h.closed {
 		return context.Canceled
 	}
 	if !headtrack.Supported() {
+		if h.log != nil {
+			h.log.Warn("head tracking toggle failed", "enabled", true, "err", headtrack.ErrUnsupported)
+		}
 		return headtrack.ErrUnsupported
 	}
 	if h.tracker == nil {
 		h.tracker = headtrack.New()
 	}
 	if err := h.tracker.Start(); err != nil {
+		if h.log != nil {
+			h.log.Warn("head tracking toggle failed", "enabled", true, "err", err)
+		}
 		return err
 	}
 	if err := h.engine.SetHeadTracker(h.tracker); err != nil {
 		h.tracker.Stop()
+		if h.log != nil {
+			h.log.Warn("head tracking toggle failed", "enabled", true, "err", err)
+		}
 		return err
 	}
 	return nil
@@ -118,6 +147,7 @@ func (h *sessionHeadTracker) close() {
 // and settings, so slider drags cannot fill the media key queue.
 type Controls struct {
 	BypassResolverCache func() bool // checked before each online resolution
+	NoPrefetch          bool        // disable speculative next-track audio and lyrics lookahead
 	LyricLanguage       string      // catalog and sidecar lyrics
 	Commands            <-chan Command
 	Volume              <-chan float64
@@ -126,7 +156,7 @@ type Controls struct {
 
 // execute borrows the bound session. Keep it valid through Close so the
 // SDK can deliver the last stop before the host retires this queue.
-func execute(ctx context.Context, session player.Session, start Start, commands Controls, report func(Status)) error {
+func execute(ctx context.Context, session player.Session, log *slog.Logger, start Start, commands Controls, report func(Status)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -144,33 +174,53 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 		sink = output
 		output.setHistory(prefs.ListeningHistory)
 	}
-	p, err := player.New(src,
+	playerOpts := []player.Option{
 		player.WithActivity(sink),
+		player.WithRetry(2, func(ev player.RetryEvent) {
+			if log == nil {
+				return
+			}
+			log.Warn("player transfer retry",
+				"attempt", ev.Attempt,
+				"offset_bytes", ev.Offset,
+				"reason", ev.Cause.Code,
+				"status", ev.Cause.Status,
+				"retryable", ev.Cause.Retryable,
+				"refresh", ev.Refresh,
+				"delay_ms", ev.Delay.Milliseconds(),
+			)
+		}),
 		player.WithQualityFor(func(song amsdk.Song) (string, playback.QualityPolicy) {
+			cur := stream.Load().(playerstate.Stream)
 			if ov := src.override.Load(); ov != nil && ov.song == song.CatalogID && playerstate.IsPlayableOnlineSlot(ov.sw.Slot) {
 				if ov.strict {
 					return ov.sw.Slot, playback.QualityPolicy{Mode: playback.Strict}
 				}
-				return ov.sw.Slot, playback.QualityPolicy{Mode: playback.QualityMode(prefs.Stream.Policy)}
+				return renditionForSlot(cur, ov.sw.Slot)
 			}
 			if ov := src.preference.Load(); ov != nil && playerstate.IsPlayableOnlineSlot(ov.sw.Slot) {
-				return ov.sw.Slot, playback.QualityPolicy{Mode: playback.QualityMode(prefs.Stream.Policy)}
+				return renditionForSlot(cur, ov.sw.Slot)
 			}
-			return stream.Load().(playerstate.Stream).Rendition()
+			return cur.Rendition()
 		}),
-		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds)*time.Second),
+		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds) * time.Second),
 		player.WithNext(func(i int, _ []amsdk.Song) int { return output.plan.Load().next(i) }),
 		player.WithEngineOptions(
 			player.WithAudioStore(src),
 			player.WithFades(),
 			player.WithSpatialOutput(effectiveSpatialLayout(prefs)),
 			player.WithBinauralOptions(prefs.Spatial.BinauralOptions()),
-		))
+		),
+	}
+	if commands.NoPrefetch {
+		playerOpts = append(playerOpts, player.WithoutPrefetch())
+	}
+	p, err := player.New(src, playerOpts...)
 	if err != nil {
 		return err
 	}
 	engine := p.Engine()
-	ht := &sessionHeadTracker{engine: engine}
+	ht := &sessionHeadTracker{engine: engine, log: log}
 	spatialCtrl := &playerstate.SpatialControl{
 		Scene:          engine.SpatialScene,
 		SetInteractive: engine.SetSpatialInteractive,
@@ -440,12 +490,14 @@ func execute(ctx context.Context, session player.Session, start Start, commands 
 				engine.PrepareSeek(token, pos)
 			}}
 		}
+		buffered, _ := p.Engine().Downloaded()
 		st := Status{
 			SeekTarget:  target,
 			Spatial:     spatialCtrl,
 			SelectionID: selectionID,
 			PrefetchID:  s.PrefetchID,
-			ID:          s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing, Loading: s.Loading || s.Starved,
+			ID:          s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing,
+			Loading: s.Loading || s.Starved, Starved: s.Starved, Buffered: buffered,
 			Ended: s.Ended, Position: s.Position, Duration: s.Duration, Volume: s.Volume,
 			Shuffle: q.shuffle, Repeat: int(s.Repeat),
 			Details: details, DeviceUnavailable: unavailable,

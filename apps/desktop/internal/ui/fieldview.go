@@ -197,6 +197,9 @@ func (a *App) fieldOff(f *configField) bool {
 // applies only while no account is known, so it shows only once the
 // accounts list is read and empty, together with the sign-in.
 func (a *App) fieldHidden(f *configField) bool {
+	if a.BrowserFiles != nil && f.key == "download.temp_dir" {
+		return true // Scratch storage belongs to the browser, not a host path.
+	}
 	if f.key == "catalog.default_storefront" {
 		sv := &a.Store.Server
 		return sv.Wrapper == nil || sv.Accounts == nil || len(sv.Accounts) > 0
@@ -246,10 +249,25 @@ func lockChip(src string) {
 
 // fieldRow is one field: its label, and its help where it has one, on the
 // left, the control on the right, or under them for the wide ones.
-func (a *App) fieldRow(f *configField)      { a.settingsFieldRow(f, false) }
+func (a *App) fieldRow(f *configField) {
+	if a.BrowserFiles != nil && f.key == "download.overwrite_existing" {
+		// Don't change the section's hidden mask: that would remount all
+		// file settings instead of animating just the dependent row.
+		a.settingsChildren(func() bool {
+			s := a.set.browserFiles
+			return s != nil && s.Get().Supported && s.Get().State == "granted"
+		}, func() { a.childFieldRow(f) })
+		return
+	}
+	a.settingsFieldRow(f, false)
+}
 func (a *App) childFieldRow(f *configField) { a.settingsFieldRow(f, true) }
 
 func (a *App) settingsFieldRow(f *configField, child bool) {
+	if a.BrowserFiles != nil && f.key == "download.downloads_dir" {
+		a.browserFilesRow(a.BrowserFiles)
+		return
+	}
 	c := ui.Current()
 	a.ensureSignals()
 	a.set.edit.init()
@@ -1097,7 +1115,6 @@ func (a *App) confirmDialog() {
 			style.Width(460), style.Padding(padCard), style.Gap(12),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
 			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.Text(pc.title).Style(style.FontSize(15), style.FontWeight(650))
 		ui.Text(pc.body).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))

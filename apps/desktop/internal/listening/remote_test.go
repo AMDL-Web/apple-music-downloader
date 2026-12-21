@@ -3,17 +3,21 @@
 package listening
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/apps/desktop/internal/playerstate"
@@ -32,6 +36,8 @@ func TestRemoteSessionResolvesDirectOnly(t *testing.T) {
 	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		directHits.Add(1)
 		w.Header().Set("Content-Type", "audio/mp4")
+		w.Header().Set("CDN-Server", "KSFTF")
+		w.Header().Set("X-Cache", "HIT KS-CLOUD")
 		w.WriteHeader(http.StatusPartialContent)
 		_, _ = w.Write([]byte("ftypisom"))
 	}))
@@ -71,7 +77,13 @@ func TestRemoteSessionResolvesDirectOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rb := &remoteBinding{ctx: t.Context(), player: c.Player(), directHTTP: cdn.Client()}
+	var logBuf bytes.Buffer
+	rb := &remoteBinding{
+		ctx:        t.Context(),
+		player:     c.Player(),
+		directHTTP: cdn.Client(),
+		log:        slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}
 	target := normalizeTarget("jp-acct", "JP")
 	session := &boundSession{
 		ctx: rb.ctx, allowed: map[string]bool{"1542953977": true},
@@ -94,6 +106,17 @@ func TestRemoteSessionResolvesDirectOnly(t *testing.T) {
 	}
 	if proxyHits.Load() != 0 {
 		t.Fatalf("expected 0 extra server hits, got %d", proxyHits.Load())
+	}
+	logged := logBuf.String()
+	for _, want := range []string{"player resolve", "resolve_ms=", "probe_ms=", "cdn_server=KSFTF", "cache=hit", "sample_rate=96000", "bit_depth=24"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("missing %q in resolve telemetry log: %s", want, logged)
+		}
+	}
+	for _, private := range []string{"1542953977", "track.m4a", cdn.URL} {
+		if strings.Contains(logged, private) {
+			t.Fatalf("leaked private value %q in resolve telemetry log: %s", private, logged)
+		}
 	}
 }
 
@@ -265,5 +288,52 @@ func TestRemoteResolveForbiddenMapsToAccountFailure(t *testing.T) {
 	_, err = rb.resolve(t.Context(), normalizeTarget("", "jp"), playback.Request{ID: "123456"}, false)
 	if got := playbackFailure(err); got != "account" {
 		t.Fatalf("playbackFailure(403) = %q, want account (err=%v)", got, err)
+	}
+}
+
+type noopSampleDecrypter struct{ err error }
+
+func (d noopSampleDecrypter) DecryptSample([]byte, ammp4.SampleEncryption) error { return d.err }
+
+func TestTurnYielderAndYieldingDecrypter(t *testing.T) {
+	t.Parallel()
+	var yields atomic.Int32
+	y := newTurnYielder(t.Context(), 5*time.Millisecond, func(context.Context) {
+		yields.Add(1)
+	})
+	dec := yieldingDecrypter{inner: noopSampleDecrypter{}, yielder: y}
+
+	// Within budget: no yield.
+	if err := dec.DecryptSample(nil, ammp4.SampleEncryption{}); err != nil {
+		t.Fatal(err)
+	}
+	if yields.Load() != 0 {
+		t.Fatalf("yielded prematurely: %d", yields.Load())
+	}
+
+	// Once budget elapses: yields exactly once and resets timer.
+	y.mu.Lock()
+	y.last = time.Now().Add(-10 * time.Millisecond)
+	y.mu.Unlock()
+	if err := dec.DecryptSample(nil, ammp4.SampleEncryption{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dec.DecryptSample(nil, ammp4.SampleEncryption{}); err != nil {
+		t.Fatal(err)
+	}
+	if yields.Load() != 1 {
+		t.Fatalf("yields = %d, want 1", yields.Load())
+	}
+
+	// Decryption errors skip yielding.
+	y.mu.Lock()
+	y.last = time.Now().Add(-10 * time.Millisecond)
+	y.mu.Unlock()
+	errDec := yieldingDecrypter{inner: noopSampleDecrypter{err: io.ErrUnexpectedEOF}, yielder: y}
+	if err := errDec.DecryptSample(nil, ammp4.SampleEncryption{}); err != io.ErrUnexpectedEOF {
+		t.Fatalf("err = %v, want io.ErrUnexpectedEOF", err)
+	}
+	if yields.Load() != 1 {
+		t.Fatalf("yielded on error: %d", yields.Load())
 	}
 }

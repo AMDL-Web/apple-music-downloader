@@ -1,7 +1,7 @@
 // The console and the standalone app both instantiate the download as it
 // streams. Keep the byte count out of the DOM until a frame can show it.
 async function loadAMDLWasm(go, wasmFile, rawSize, onProgress) {
-  const response = await fetch(wasmFile);
+  const response = await (globalThis.__amdlDemo?.loadWasm(wasmFile) ?? fetch(wasmFile));
   if (!response.ok) throw new Error("HTTP " + response.status + " loading " + wasmFile);
 
   const fill = onProgress ? null : document.getElementById("boot-fill");

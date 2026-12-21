@@ -189,8 +189,7 @@ func (a *App) Panel() {
 			failed int
 		}
 		ui.DynamicOn(func() chipsKey {
-			_ = a.sig.revJobs.Get()
-			_ = a.sig.revSummary.Get()
+			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.etaTick.Get()
 			sum := s.Summary()
 			if sum.Now == nil {
@@ -203,7 +202,7 @@ func (a *App) Panel() {
 			return chipsKey{
 				hasNow: true,
 				speed:  sp,
-				rem:    locales.FormatRemaining(sum.Now.RemainingAt(c.Now())),
+				rem:    locales.FormatRemaining(sum.Now.RemainingAt(c.Now()).Round(time.Second)),
 				qual:   jobQuality(sum.Now),
 				failed: sum.FailedToday,
 			}
@@ -280,6 +279,21 @@ func (a *App) Panel() {
 					return locales.PanelDownloadsFinished(completedTodayMemo.Get())
 				}, 10.5).Style(style.TextColor(adaptiveInk.Muted))
 			})
+			if files := a.BrowserFiles; files != nil && files.Watch != nil {
+				status := files.watchStatus()
+				smallCard("files", locales.BrowserFilesTitle(), func() {
+					ui.Text(func() string { return locales.BrowserFilesCount(status.Get().Count) }).
+						Style(displayStyle(22), style.SingleLine(true), style.Ellipsis("…"))
+					metaTextFn(func() string {
+						s := status.Get()
+						if s.State != "granted" && s.MirrorError == "" {
+							return locales.BrowserFilesZip()
+						}
+						return s.help()
+					}, 10.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+				})
+				return
+			}
 			ui.DynamicOn(diskMemo.Get, func(dk diskCardKey) {
 				title := locales.PanelDisk()
 				if dk.remote {

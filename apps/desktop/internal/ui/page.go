@@ -386,7 +386,7 @@ func (a *App) albumScreen(_ float32) {
 						}
 						master, _ := a.pageMotion()
 						video := a.motionPlayer(master)
-						tone, dim, shadow, border, videoFade, jump := a.flyCover()
+						tone, dim, _, border, videoFade, jump := a.flyCover()
 						return widgets.Cover{
 							ArtTemplate:  artwork,
 							ArtPx:        max(512, int(size*2)),
@@ -400,7 +400,7 @@ func (a *App) albumScreen(_ float32) {
 							Color:        tone,
 							Dim:          dim,
 							Jump:         jump,
-							Shadow:       shadow,
+							Shadow:       0,
 							Border:       border,
 							Video:        video,
 							VideoFadeOut: videoFade,
@@ -469,6 +469,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 		n    int
 		live bool
 	}
+	widthCache := &figWidthCache{}
 	figsMemo := ui.NewMemo(func() bandFigs {
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revAlbum.Get()
@@ -483,7 +484,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 		if p.ID == "" && j == nil {
 			return bandFigs{}
 		}
-		list := a.pageFigures(layoutFn(), p, j, albumOf(p))
+		list := a.pageFiguresWith(layoutFn(), p, j, albumOf(p), widthCache)
 		var out bandFigs
 		out.n = min(len(list), 4)
 		for idx := range out.n {
@@ -780,7 +781,73 @@ type figure struct {
 // and then what it made (its size, how long it took, its region). A run
 // adds only what is live while it works: the bytes moved, its speed and
 // the time it has left.
-func (a *App) pageFigures(l heroLayout, p *store.AlbumPage, j *store.Job, f albumFacts) []figure {
+type figWidthKey struct {
+	kind   uint8 // 0 release, 1 region
+	text   string
+	suffix string
+	size   float32
+	colW   float32
+	cjk    bool
+}
+
+type figWidthCache struct {
+	entries map[figWidthKey]bool
+}
+
+func (c *figWidthCache) fitsRelease(full, year, suffix string, size, colW float32) bool {
+	if colW <= 0 {
+		return false
+	}
+	k := figWidthKey{kind: 0, text: full, suffix: suffix, size: size, colW: colW, cjk: isCJK()}
+	if c != nil {
+		if ok, found := c.entries[k]; found {
+			return ok
+		}
+	}
+	st := style.Of(metaStyle(size), style.FontWeight(600), style.SingleLine(true))
+	fullW := max(
+		ui.ShapeText(full, st, 0).Width,
+		ui.ShapeText(year, st, 0).Width+ui.ShapeText(suffix, st, 0).Width,
+	)
+	fits := fullW <= colW
+	if c != nil {
+		if c.entries == nil {
+			c.entries = map[figWidthKey]bool{}
+		} else if len(c.entries) >= 32 {
+			clear(c.entries)
+		}
+		c.entries[k] = fits
+	}
+	return fits
+}
+
+func (c *figWidthCache) fitsRegion(name string, size, colW float32) bool {
+	if colW <= 0 {
+		return false
+	}
+	k := figWidthKey{kind: 1, text: name, size: size, colW: colW, cjk: isCJK()}
+	if c != nil {
+		if ok, found := c.entries[k]; found {
+			return ok
+		}
+	}
+	st := style.Of(style.FontSize(size), style.FontWeight(600))
+	if !k.cjk {
+		st = style.Of(style.Font(MonoFont), style.FontSize(size), style.FontWeight(600))
+	}
+	fits := ui.ShapeText(name, st, 0).Width <= colW
+	if c != nil {
+		if c.entries == nil {
+			c.entries = map[figWidthKey]bool{}
+		} else if len(c.entries) >= 32 {
+			clear(c.entries)
+		}
+		c.entries[k] = fits
+	}
+	return fits
+}
+
+func (a *App) pageFiguresWith(l heroLayout, p *store.AlbumPage, j *store.Job, f albumFacts, wc *figWidthCache) []figure {
 	c := a.uiCtx()
 	s := a.Store
 	size := func(n int64) figure {
@@ -796,7 +863,7 @@ func (a *App) pageFigures(l heroLayout, p *store.AlbumPage, j *store.Job, f albu
 		}
 		return figure{name: locales.AlbumFigureTotalTime(), value: format.Duration(d)}
 	}
-	where := a.regionFigure(l, a.pageRegion(p, j))
+	where := a.regionFigureWith(l, a.pageRegion(p, j), wc)
 	count := func(done, total int) figure {
 		if total <= 0 {
 			if done > 0 {
@@ -904,7 +971,7 @@ func (a *App) pageFigures(l heroLayout, p *store.AlbumPage, j *store.Job, f albu
 		}
 		return []figure{{name: locales.AlbumFigureArtists(), value: count}, length, where, n}
 	}
-	return []figure{a.releaseFigure(l, f.releaseDate), {name: locales.AlbumFigureGenre(), value: firstNonEmptyStr(f.genre, "—")}, length, n}
+	return []figure{a.releaseFigureWith(l, f.releaseDate, wc), {name: locales.AlbumFigureGenre(), value: firstNonEmptyStr(f.genre, "—")}, length, n}
 }
 
 // jobTracks is how many of a run's tracks are on disk and how many it
@@ -1097,13 +1164,13 @@ func (a *App) ToggleReleaseDateFormat() {
 	a.Sync()
 }
 
-// releaseFigure formats an album's release date as its four-digit year (YYYY)
+// releaseFigureWith formats an album's release date as its four-digit year (YYYY)
 // by default, expanding to dot-separated YYYY.MM.DD (or YYYY.MM when day is
 // absent) once toggled on while it fits the column. Only dates carrying
 // month/day detail that fit the current column act as toggles: collapsed years
 // show the full date directly on hover, expanded dates prompt to show year
 // only, and narrow fallbacks degrade cleanly to YYYY with a full-date tooltip.
-func (a *App) releaseFigure(l heroLayout, raw string) figure {
+func (a *App) releaseFigureWith(l heroLayout, raw string, wc *figWidthCache) figure {
 	full, year := releaseDateForms(raw)
 	if year == "" {
 		return figure{name: locales.AlbumFigureReleased(), value: "—"}
@@ -1117,12 +1184,7 @@ func (a *App) releaseFigure(l heroLayout, raw string) figure {
 		size = 18
 	}
 	colW := (band - 3*heroGap) / 4
-	st := style.Of(metaStyle(size), style.FontWeight(600), style.SingleLine(true))
-	fullW := max(
-		ui.ShapeText(full, st, 0).Width,
-		ui.ShapeText(year, st, 0).Width+ui.ShapeText(suffix, st, 0).Width,
-	)
-	if colW <= 0 || fullW > colW {
+	if !wc.fitsRelease(full, year, suffix, size, colW) {
 		return figure{name: locales.AlbumFigureReleased(), value: year, tooltip: full}
 	}
 	if a.Settings.ReleaseDateFull {
@@ -1142,10 +1204,10 @@ func (a *App) releaseFigure(l heroLayout, raw string) figure {
 	}
 }
 
-// regionFigure is the Region figure for storefront sf: its name where the
+// regionFigureWith is the Region figure for storefront sf: its name where the
 // name fits its column at the figure's size, else its code in capitals, and
 // "—" for none; never an ellipsis.
-func (a *App) regionFigure(l heroLayout, sf string) figure {
+func (a *App) regionFigureWith(l heroLayout, sf string, wc *figWidthCache) figure {
 	if sf == "" {
 		return figure{name: locales.AlbumFigureRegion(), value: "—"}
 	}
@@ -1154,11 +1216,8 @@ func (a *App) regionFigure(l heroLayout, sf string) figure {
 		size = 18
 	}
 	name := region.Name(sf)
-	st := style.Of(style.FontSize(size), style.FontWeight(600))
-	if !isCJK() {
-		st = style.Of(style.Font(MonoFont), style.FontSize(size), style.FontWeight(600))
-	}
-	if ui.ShapeText(name, st, 0).Width > (band-3*heroGap)/4 {
+	colW := (band - 3*heroGap) / 4
+	if !wc.fitsRegion(name, size, colW) {
 		name = strings.ToUpper(sf)
 	}
 	return figure{name: locales.AlbumFigureRegion(), value: name}
@@ -1312,6 +1371,15 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 			})
 		}
 	case domain.JobCompleted:
+		if files := a.BrowserFiles; files != nil && files.RetryZip != nil {
+			if retry := files.RetryZip(j.ID); retry != nil {
+				button(buttonOnArt, locales.BrowserFilesZip(), nil).OnClick(func() {
+					if live {
+						retry()
+					}
+				})
+			}
+		}
 		if p.ID != "" {
 			again()
 		}

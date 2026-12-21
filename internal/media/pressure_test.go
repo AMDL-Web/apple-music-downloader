@@ -873,12 +873,16 @@ func TestPressureFailedSegmentedChunkRetriesSuppressGate(t *testing.T) {
 
 	cancelCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	cancelHold := make(chan struct{})
 	var failOnce sync.Once
 	var failedRange string
 	cancelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rng := r.Header.Get("Range")
 		if rng == "" {
-			writeChunk0AndHold(w, r, cancelCtx.Done())
+			// Hold chunk 0 open until the client tears down the request on
+			// cancelCtx (or test teardown), never truncating the body on
+			// cancelCtx.Done() which can race into io.ErrUnexpectedEOF.
+			writeChunk0AndHold(w, r, cancelHold)
 			return
 		}
 		first := false
@@ -897,6 +901,7 @@ func TestPressureFailedSegmentedChunkRetriesSuppressGate(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer cancelSrv.Close()
+	defer close(cancelHold)
 
 	_, _, cancelRes, cancelErr := downloadToCheckpointWithStats(
 		cancelCtx,

@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"runtime"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -110,16 +109,24 @@ func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split, cover
 				phase += float32(dt.Seconds())
 			}
 			last = now
-			if runtime.GOOS == "js" {
-				// Slow ambient flow (Time*0.21) looks identical at 30 fps while
-				// preventing 120 Hz ProMotion displays from saturating the single
-				// WebAssembly main thread with full-screen shader passes.
+			if paint.Accelerated() {
 				paint.AnimationFrameRate(30)
 			} else {
 				paint.AnimationFrame()
 			}
 		}
 		v.Color(oldColor, from.color).Color(newColor, to.color).Float(clock, phase).Float(mix, blend.Peek())
+		p.light = playerLightSnap{
+			prev:     prev,
+			cur:      cur,
+			oldColor: from.color,
+			newColor: to.color,
+			phase:    phase,
+			blend:    blend.Peek(),
+			view:     r,
+			moving:   moving,
+			ready:    true,
+		}
 		// Match Cover.Shadow's vertical offset, blur (2 sigma) and opacity.
 		// Fade the shadow out completely when the cover layer is hidden (e.g.
 		// inside the full-stage Spatial view) so play/pause scale changes never
@@ -183,7 +190,8 @@ func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split, cover
 		layer.Repaint()
 	})
 	ui.Effect(func() {
-		moving = p.Playing() && !hidden.Get() && !a.NoMotion
+		// Spatial keeps the album colors behind its transparent canvas but needs no drift.
+		moving = p.Playing() && !hidden.Get() && !a.NoMotion && (p.pane.Get() != spatialPane || coverShadow() > 0)
 		last = time.Time{}
 		layer.Repaint()
 	})

@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 	"math"
-	"runtime"
 	"slices"
 	"strconv"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/player/spatial"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/apps/desktop/locales"
 )
@@ -322,17 +322,22 @@ type spatialDomeKey struct {
 }
 
 type spatialStageState struct {
-	firstPerson *ui.Signal[bool]
-	tour        *ui.Signal[bool]
-	walk        *ui.Signal[bool]
-	focus       *ui.Signal[float64]
-	height      *ui.Signal[float64]
-	hovered     *ui.Signal[int] // -1 = none
-	mixSig      *ui.Signal[spatial.ObjectMix]
-	poseText    *ui.Signal[string]
-	statusText  *ui.Signal[string]
-	sceneActive *ui.Signal[bool]
-	objCount    *ui.Signal[int]
+	firstPerson     *ui.Signal[bool]
+	tour            *ui.Signal[bool]
+	walk            *ui.Signal[bool]
+	focus           *ui.Signal[float64]
+	height          *ui.Signal[float64]
+	hovered         *ui.Signal[int] // -1 = none
+	mixSig          *ui.Signal[spatial.ObjectMix]
+	poseText        *ui.Signal[string]
+	statusText      *ui.Signal[string]
+	sceneActive     *ui.Signal[bool]
+	objCount        *ui.Signal[int]
+	inPaint         bool
+	pendingPose     string
+	pendingStatus   string
+	pendingObjCount int
+	pendingObjValid bool
 
 	// Camera & listener state (UI thread only)
 	camAz    float32
@@ -342,6 +347,7 @@ type spatialStageState struct {
 
 	yaw, pitch, roll float64
 	walkX, walkY     float32
+	promptBlur       spatialPromptBlurCache
 	walkKeys         [4]bool // W, A, S, D
 
 	// Live smoothed telemetry state
@@ -372,6 +378,10 @@ type spatialStageState struct {
 	textCacheScale float32
 	domeCanvas     *ui.Canvas
 	domeKey        spatialDomeKey
+	domeVals       *shader.Values
+	gimbalVals     *shader.Values
+	lineRects      []ui.Rect
+	lineData       []float32
 
 	// Zero-allocation reusable closure state for GPU-rotated line segments.
 	segPainter *ui.Painter
@@ -422,6 +432,8 @@ func newSpatialStageState(cache *spatialStageCache) *spatialStageState {
 		hits:          make([]spatialHitOrb, 0, spatial.MaxObjects),
 		drawItems:     make([]spatialDrawItem, 0, spatial.MaxObjects+13),
 		calloutIdx:    make([]int, 0, 4),
+		lineRects:     make([]ui.Rect, 0, 32),
+		lineData:      make([]float32, 0, 32*spatialSegStride),
 		cache:         cache,
 	}
 	if cache != nil {
@@ -526,11 +538,31 @@ func (st *spatialStageState) resetTrails() {
 }
 
 func (st *spatialStageState) updatePoseText() {
+	var text string
 	if st.walkX != 0 || st.walkY != 0 {
-		st.poseText.Set(fmt.Sprintf("%+.0f° · %+.0f° · (%+.1f, %+.1f)", st.yaw, st.pitch, st.walkX*spatialMixRadius, st.walkY*spatialMixRadius))
-		return
+		text = fmt.Sprintf("%+.0f° · %+.0f° · (%+.1f, %+.1f)", st.yaw, st.pitch, st.walkX*spatialMixRadius, st.walkY*spatialMixRadius)
+	} else {
+		text = fmt.Sprintf("%+.0f° · %+.0f°", st.yaw, st.pitch)
 	}
-	st.poseText.Set(fmt.Sprintf("%+.0f° · %+.0f°", st.yaw, st.pitch))
+	if st.inPaint {
+		st.pendingPose = text
+	} else {
+		st.poseText.Set(text)
+	}
+}
+
+func (st *spatialStageState) publishPending() {
+	if st.pendingPose != "" && st.pendingPose != st.poseText.Peek() {
+		st.poseText.Set(st.pendingPose)
+	}
+	if st.pendingStatus != "" && st.pendingStatus != st.statusText.Peek() {
+		st.statusText.Set(st.pendingStatus)
+	}
+	if st.pendingObjValid && st.pendingObjCount != st.objCount.Peek() {
+		st.objCount.Set(st.pendingObjCount)
+	}
+	st.pendingPose, st.pendingStatus = "", ""
+	st.pendingObjValid = false
 }
 
 func (st *spatialStageState) step(now time.Time, snap spatial.SceneSnapshot, hasSnap bool, playing bool, tracking bool, pushPose func(spatial.Orientation), pushTuning func()) {
@@ -595,7 +627,8 @@ func (st *spatialStageState) step(now time.Time, snap spatial.SceneSnapshot, has
 		st.lastSnapFrame = snap.Frame
 		st.hasSnap = true
 		if snap.Objects != st.objCount.Peek() {
-			st.objCount.Set(snap.Objects)
+			st.pendingObjCount = snap.Objects
+			st.pendingObjValid = true
 		}
 	}
 	if !st.hasSnap {
@@ -715,9 +748,9 @@ func (st *spatialStageState) step(now time.Time, snap spatial.SceneSnapshot, has
 		}
 		layoutTag := stringsUpperLayout(st.lastSnap.Layout)
 		if st.lastSnap.Head != "" && st.lastSnap.Layout == spatial.Binaural {
-			st.statusText.Set(fmt.Sprintf("Dolby Atmos · %d Obj · %s", activeObj, st.lastSnap.Head))
+			st.pendingStatus = fmt.Sprintf("Dolby Atmos · %d Obj · %s", activeObj, st.lastSnap.Head)
 		} else {
-			st.statusText.Set(fmt.Sprintf("Dolby Atmos · %d Obj · %s", activeObj, layoutTag))
+			st.pendingStatus = fmt.Sprintf("Dolby Atmos · %d Obj · %s", activeObj, layoutTag)
 		}
 	}
 }
@@ -761,10 +794,28 @@ func (st *spatialStageState) paint(paint *ui.Painter, r ui.Rect) {
 	cam := buildSpatialCamera(r, fpv, st.camAz, st.camPitch, st.camDist, st.fpvZoom, listener, orient)
 
 	paint.Clip(r, 0, func() {
-		st.paintAcousticDomeCached(paint, r, fpv, listener, orient)
-		st.paintLFERipples(paint, cam, listener)
-		if !fpv {
-			st.paintFocusField(paint, cam, listener, orient, float32(st.focus.Peek()))
+		if paint.Accelerated() {
+			// GPU path: render all dome rings, hemispherical meridian ribs,
+			// live LFE floor ripples, and directional Focus range arcs
+			// analytically in a single fragment pass (exact pure circles at
+			// any zoom, drag/tour cadence, or HiDPI scale with zero dome FBO).
+			if !fpv {
+				st.paintFocusFieldGlow(paint, cam, listener, orient, float32(st.focus.Peek()))
+			}
+			st.paintAcousticDomeShader(paint, r, cam, listener, orient, fpv)
+			st.paintAcousticDomeTicks(paint, cam, 1)
+			st.flushSegs(paint)
+			if !fpv {
+				st.paintFocusFieldRays(paint, cam, listener, orient, float32(st.focus.Peek()))
+			}
+		} else {
+			// Software fallback (headless tests / non-accelerated surfaces):
+			// retain full-subdivision rings without interactive decimation.
+			st.paintAcousticDomeCached(paint, r, fpv, listener, orient)
+			st.paintLFERipples(paint, cam, listener)
+			if !fpv {
+				st.paintFocusField(paint, cam, listener, orient, float32(st.focus.Peek()))
+			}
 		}
 		// Keep 3D studio monitors and floating sound objects strictly below the
 		// 60px top glass bar so foreground objects never collide with top pills.
@@ -782,18 +833,15 @@ func (st *spatialStageState) paint(paint *ui.Painter, r ui.Rect) {
 	})
 }
 
-// paintAcousticDomeCached renders the ~374-segment static acoustic dome into
-// an offscreen GPU Canvas whenever the viewport size or camera changes, turning
-// all steady-state frames into a single textured quad blit.
+// paintAcousticDomeCached renders the high-subdivision static acoustic dome
+// into an offscreen Canvas on software/headless renderers whenever the
+// viewport size or camera changes, turning steady-state frames into a single
+// textured blit. Accelerated GPU renderers bypass this FBO completely via
+// spatialDomeShader.
 func (st *spatialStageState) paintAcousticDomeCached(paint *ui.Painter, r ui.Rect, fpv bool, listener vec3, orient spatial.Orientation) {
 	sc := paint.Scale()
 	if sc <= 0 {
 		sc = 1
-	}
-	// On WebGL/Wasm, cap the static hairline dome FBO at 1.5x so 2x Retina
-	// viewports cut offscreen FBO allocation and fill work by ~44%.
-	if runtime.GOOS == "js" && sc > 1.5 {
-		sc = 1.5
 	}
 	wPx := max(1, int(math.Round(float64(r.W*sc))))
 	hPx := max(1, int(math.Round(float64(r.H*sc))))
@@ -830,9 +878,45 @@ func (st *spatialStageState) paintAcousticDomeCached(paint *ui.Painter, r ui.Rec
 	paint.Image(st.domeCanvas.Bitmap(), r, ui.FillBox)
 }
 
+// paintAcousticDomeTicks queues the 24 radial polar degree ticks along the
+// studio speaker ring on the floor plane (batched via DrawInstances on GPU).
+func (st *spatialStageState) paintAcousticDomeTicks(paint *ui.Painter, cam spatialCamera, strokeScale float32) {
+	for i := range 24 {
+		a := float64(i) * math.Pi / 12
+		ca, sa := float32(math.Cos(a)), float32(math.Sin(a))
+		major := i%6 == 0
+		inner := spatialSpeakerRadius - 0.11
+		outer := spatialSpeakerRadius + 0.11
+		col := s.RGBA(255, 255, 255, 0.16)
+		if major {
+			inner = spatialSpeakerRadius - 0.18
+			outer = spatialSpeakerRadius + 0.18
+			col = s.RGBA(255, 255, 255, 0.28)
+		}
+		if i == 6 { // +Y Front
+			col = spatialGold.Alpha(0.80)
+		}
+		if x0, y0, x1, y1, ok := clipSegment3D(cam, vec3{ca * inner, sa * inner, spatialFloorZ}, vec3{ca * outer, sa * outer, spatialFloorZ}); ok {
+			st.queueSeg(paint, x0, y0, x1, y1, 1.1*strokeScale, col)
+		}
+	}
+}
+
+// paintAcousticDomeLines draws both the radial ticks and the orthogonal floor
+// cross-axes for the software fallback path (GPU renders floor axes inside
+// spatialDomeShader).
+func (st *spatialStageState) paintAcousticDomeLines(paint *ui.Painter, cam spatialCamera, strokeScale float32) {
+	st.paintAcousticDomeTicks(paint, cam, strokeScale)
+	st.flushSegs(paint)
+
+	// Soft orthogonal cross-axis guidelines on floor.
+	axisCol := s.RGBA(255, 255, 255, 0.065)
+	st.paintLine3D(paint, cam, vec3{-3.25, 0, spatialFloorZ}, vec3{3.25, 0, spatialFloorZ}, strokeScale, axisCol)
+	st.paintLine3D(paint, cam, vec3{0, -3.25, spatialFloorZ}, vec3{0, 3.25, spatialFloorZ}, strokeScale, axisCol)
+}
+
 // paintAcousticDome draws AMDL's signature architectural acoustic polar stage
-// using 100% pure-GPU rotated quads (zero CPU path rasterization / glyph atlas
-// thrashing on WebAssembly) with true radial degree ticks and smooth dome ribs.
+// for the software fallback path using high-subdivision rotated quads.
 func (st *spatialStageState) paintAcousticDome(paint *ui.Painter, cam spatialCamera, strokeScale float32) {
 	drawHorizontalCircle := func(rad, z, width float32, col s.Color, segs int, dashed bool) {
 		w := width * strokeScale
@@ -859,51 +943,28 @@ func (st *spatialStageState) paintAcousticDome(paint *ui.Painter, cam spatialCam
 	}
 
 	// Concentric polar floor rings aligned to mix sphere & studio speaker perimeter.
-	// Subdivisions keep chord sagitta < 0.35 px (visually exact ellipses) while
-	// minimizing first-frame WebGL quad count inside domeCanvas.
-	drawHorizontalCircle(1.05, spatialFloorZ, 1.0, s.RGBA(255, 255, 255, 0.08), 56, false)
-	drawHorizontalCircle(spatialMixRadius, spatialFloorZ, 1.0, s.RGBA(255, 255, 255, 0.12), 64, false)
-	drawHorizontalCircle(spatialSpeakerRadius, spatialFloorZ, 1.25, s.RGBA(255, 255, 255, 0.22), 72, false)
-	drawHorizontalCircle(3.25, spatialFloorZ, 0.9, s.RGBA(255, 255, 255, 0.075), 72, false)
+	// High subdivision keeps chord sagitta < 0.1 px (visually exact ellipses).
+	drawHorizontalCircle(1.05, spatialFloorZ, 1.0, s.RGBA(255, 255, 255, 0.08), 96, false)
+	drawHorizontalCircle(spatialMixRadius, spatialFloorZ, 1.0, s.RGBA(255, 255, 255, 0.12), 120, false)
+	drawHorizontalCircle(spatialSpeakerRadius, spatialFloorZ, 1.25, s.RGBA(255, 255, 255, 0.22), 128, false)
+	drawHorizontalCircle(3.25, spatialFloorZ, 0.9, s.RGBA(255, 255, 255, 0.075), 144, false)
 
-	// True radial polar degree ticks along the studio speaker ring (every 15°).
-	for i := range 24 {
-		a := float64(i) * math.Pi / 12
-		ca, sa := float32(math.Cos(a)), float32(math.Sin(a))
-		major := i%6 == 0
-		inner := spatialSpeakerRadius - 0.11
-		outer := spatialSpeakerRadius + 0.11
-		col := s.RGBA(255, 255, 255, 0.16)
-		if major {
-			inner = spatialSpeakerRadius - 0.18
-			outer = spatialSpeakerRadius + 0.18
-			col = s.RGBA(255, 255, 255, 0.28)
-		}
-		if i == 6 { // +Y Front
-			col = spatialGold.Alpha(0.80)
-		}
-		st.paintLine3D(paint, cam, vec3{ca * inner, sa * inner, spatialFloorZ}, vec3{ca * outer, sa * outer, spatialFloorZ}, 1.1*strokeScale, col)
-	}
-
-	// Soft orthogonal cross-axis guidelines on floor.
-	axisCol := s.RGBA(255, 255, 255, 0.065)
-	st.paintLine3D(paint, cam, vec3{-3.25, 0, spatialFloorZ}, vec3{3.25, 0, spatialFloorZ}, strokeScale, axisCol)
-	st.paintLine3D(paint, cam, vec3{0, -3.25, spatialFloorZ}, vec3{0, 3.25, spatialFloorZ}, strokeScale, axisCol)
+	st.paintAcousticDomeLines(paint, cam, strokeScale)
 
 	// Elevated acoustic dome: ear-level speaker horizon ring, overhead coaxial
 	// dashed ring, and two graceful hemispherical meridian ribs meeting overhead.
 	m := spatialSpeakerRadius
-	drawHorizontalCircle(m, 0, 1.0, s.RGBA(255, 255, 255, 0.13), 64, false)
-	drawHorizontalCircle(spatialCeilingRadius, spatialCeilingZ, 1.0, s.RGBA(255, 255, 255, 0.13), 56, true)
+	drawHorizontalCircle(m, 0, 1.0, s.RGBA(255, 255, 255, 0.13), 128, false)
+	drawHorizontalCircle(spatialCeilingRadius, spatialCeilingZ, 1.0, s.RGBA(255, 255, 255, 0.13), 96, true)
 
 	// Hemispherical meridian arcs (Left-Right and Front-Back) on the true
 	// speaker sphere of radius m so 45° elevation height pods sit right on the dome.
 	drawMeridian := func(dir vec3, col s.Color) {
-		const arcSegs = 48
+		const arcSegs = 72
 		var prevX, prevY float32
 		var hasPrev bool
 		for i := range arcSegs + 1 {
-			t := float64(i) * math.Pi / arcSegs
+			t := float64(i) * math.Pi / float64(arcSegs)
 			horiz := float32(math.Cos(t)) * m
 			z := float32(math.Sin(t)) * m
 			sx, sy, _, _, ok := cam.project(vec3{dir.x * horiz, dir.y * horiz, z})
@@ -949,6 +1010,9 @@ func (st *spatialStageState) paintLFERipples(paint *ui.Painter, cam spatialCamer
 		return
 	}
 	lfe := st.lfeLevel
+	if lfe < 0.01 {
+		return
+	}
 	const segs = 80
 	drawRing := func(rad, width, alpha float32) {
 		col := spatialGold.Alpha(clamp32(alpha, 0, 1))
@@ -975,28 +1039,27 @@ func (st *spatialStageState) paintLFERipples(paint *ui.Painter, cam spatialCamer
 	}
 }
 
-func (st *spatialStageState) paintFocusField(paint *ui.Painter, cam spatialCamera, listener vec3, orient spatial.Orientation, focus float32) {
+func focusFieldParams(orient spatial.Orientation, focus float32) (flatFwd, flatRight vec3, length float32, halfAngle float64, tint s.Color) {
 	right, fwd, _ := listenerBasis(orient)
-	flatFwd := vec3{fwd.x, fwd.y, 0}.norm()
+	flatFwd = vec3{fwd.x, fwd.y, 0}.norm()
 	if flatFwd == (vec3{}) {
 		flatFwd = vec3{0, 1, 0}
 	}
-	flatRight := vec3{right.x, right.y, 0}.norm()
+	flatRight = vec3{right.x, right.y, 0}.norm()
 	if flatRight == (vec3{}) {
 		flatRight = vec3{1, 0, 0}
 	}
-	length := 1.65 + focus*1.60
-	halfAngle := float64(0.48 - focus*0.22)
-	ox, oy, _, _, ok := cam.project(listener)
-	if !ok {
-		return
-	}
-
-	tint := spatialIce
+	length = 1.65 + focus*1.60
+	halfAngle = float64(0.48 - focus*0.22)
+	tint = spatialIce
 	if focus > 0.05 {
 		tint = spatialIce.Mix(spatialGold, clamp32(focus*0.78, 0, 0.78))
 	}
-	// Pure-GPU directional listening glow + architectural acoustic beam boundaries.
+	return flatFwd, flatRight, length, halfAngle, tint
+}
+
+func (st *spatialStageState) paintFocusFieldGlow(paint *ui.Painter, cam spatialCamera, listener vec3, orient spatial.Orientation, focus float32) {
+	flatFwd, _, length, _, tint := focusFieldParams(orient, focus)
 	midPt := listener.add(flatFwd.mul(length * 0.48))
 	if mx, my, _, mscale, mok := cam.project(midPt); mok {
 		beamR := clamp32(length*0.44*mscale, 24, 170)
@@ -1010,6 +1073,14 @@ func (st *spatialStageState) paintFocusField(paint *ui.Painter, cam spatialCamer
 			Stops:  st.stops3[:],
 		}, beamR)
 	}
+}
+
+func (st *spatialStageState) paintFocusFieldRays(paint *ui.Painter, cam spatialCamera, listener vec3, orient spatial.Orientation, focus float32) {
+	flatFwd, flatRight, length, halfAngle, tint := focusFieldParams(orient, focus)
+	ox, oy, _, _, ok := cam.project(listener)
+	if !ok {
+		return
+	}
 	rayAlpha := float32(0.14) + focus*0.44
 	for _, sign := range [2]float64{-1, 1} {
 		a := sign * halfAngle
@@ -1019,7 +1090,17 @@ func (st *spatialStageState) paintFocusField(paint *ui.Painter, cam spatialCamer
 			st.paintSeg(paint, ox, oy, tx, ty, 1.0+focus*0.35, tint.Alpha(rayAlpha))
 		}
 	}
-	// Concentric directional range arcs when Focus is active.
+}
+
+func (st *spatialStageState) paintFocusField(paint *ui.Painter, cam spatialCamera, listener vec3, orient spatial.Orientation, focus float32) {
+	flatFwd, flatRight, length, halfAngle, tint := focusFieldParams(orient, focus)
+	if _, _, _, _, ok := cam.project(listener); !ok {
+		return
+	}
+	st.paintFocusFieldGlow(paint, cam, listener, orient, focus)
+	st.paintFocusFieldRays(paint, cam, listener, orient, focus)
+	// Concentric directional range arcs when Focus is active (software path;
+	// GPU path renders these analytically inside spatialDomeShader).
 	arcCount := 1
 	if focus > 0.15 {
 		arcCount = 3
@@ -1028,7 +1109,7 @@ func (st *spatialStageState) paintFocusField(paint *ui.Painter, cam spatialCamer
 		frac := float32(k+1) / float32(arcCount)
 		rad := length * (0.42 + 0.58*frac)
 		arcAlpha := (0.10 + focus*0.34) * (1.1 - 0.55*frac)
-		const steps = 36
+		const steps = 48
 		var prevX, prevY float32
 		var hasPrev bool
 		for i := range steps + 1 {
@@ -1234,8 +1315,12 @@ func (st *spatialStageState) paintListenerGimbal(paint *ui.Painter, cam spatialC
 	coreR := clamp32(0.24*scale, 6, 30)
 	const ringR = float32(0.40)
 
-	// Paint back/front half of the tilted 3D azimuth gimbal ring using GPU chords.
+	// Paint back/front half of the tilted 3D azimuth gimbal ring.
 	drawGimbalHalf := func(back bool) {
+		if paint.Accelerated() {
+			st.paintGimbalHalfShader(paint, cam, listener, up, sx, sy, depth, scale, ringR, back)
+			return
+		}
 		const segs = 64
 		col := s.RGBA(255, 255, 255, 0.34)
 		if back {
@@ -1311,8 +1396,9 @@ func (st *spatialStageState) paintListenerGimbal(paint *ui.Painter, cam spatialC
 			lx, ly, _, _, ok2 := cam.project(leftWing)
 			rx, ry, _, _, ok3 := cam.project(rightWing)
 			if ok1 && ok2 && ok3 {
-				st.paintSeg(paint, lx, ly, tx, ty, 2.2, spatialGold)
-				st.paintSeg(paint, rx, ry, tx, ty, 2.2, spatialGold)
+				st.queueSeg(paint, lx, ly, tx, ty, 2.2, spatialGold)
+				st.queueSeg(paint, rx, ry, tx, ty, 2.2, spatialGold)
+				st.flushSegs(paint)
 				paint.Fill(ui.Rect{X: tx - 2.5, Y: ty - 2.5, W: 5, H: 5}, spatialGold, 2.5)
 			}
 		case "zenith":
@@ -1529,10 +1615,13 @@ func (st *spatialStageState) paintObjectOrb(paint *ui.Painter, cam spatialCamera
 func (st *spatialStageState) paintOrbCallout(paint *ui.Painter, index int, sx, sy, sr float32, soloed bool) {
 	obj := st.lastSnap.Object[index]
 	anim := &st.orbs[index]
-	info := fmt.Sprintf("%s · %.0f dB", spatialChannelTitle(obj), anim.db)
-	tl := st.shapeText(paint, info, 11, 600, true)
-	pillW := tl.Width + 14
-	pillH := tl.Height + 6
+	title := st.shapeText(paint, spatialChannelTitle(obj), 11, 600, false)
+	// dB is deliberately quantized. The static channel title remains a stable
+	// cache entry while the live meter only replaces a tiny numeric layout.
+	db := float32(math.Round(float64(anim.db)/2) * 2)
+	level := st.shapeText(paint, fmt.Sprintf("%.0f dB", db), 11, 600, true)
+	pillW := title.Width + level.Width + 10 + 14
+	pillH := max(title.Height, level.Height) + 6
 	coreR := clamp32(sr*0.36, 3.6, 13.5)
 	px := sx - pillW/2
 	py := sy - (coreR + 10) - pillH - 6
@@ -1543,7 +1632,8 @@ func (st *spatialStageState) paintOrbCallout(paint *ui.Painter, index int, sx, s
 		borderCol = spatialGold.Alpha(0.85)
 	}
 	paint.Border(pill, borderCol, 1, pillH/2)
-	paint.Text(tl, px+7, py+3, deckWhite)
+	paint.Text(title, px+7, py+3, deckWhite)
+	paint.Text(level, px+7+title.Width+10, py+3, deckWhite)
 }
 
 func (st *spatialStageState) paintTrail(paint *ui.Painter, cam spatialCamera, anim *spatialOrbAnim, hue float32) {
@@ -1567,16 +1657,17 @@ func (st *spatialStageState) paintTrail(paint *ui.Painter, cam spatialCamera, an
 		if hasPrev {
 			frac := float32(i) / float32(n-1)
 			col := hslColor(hue, 0.62, 0.74, 0.30*frac*frac)
-			st.paintSeg(paint, prevX, prevY, sx, sy, 1.0+0.6*frac, col)
+			st.queueSeg(paint, prevX, prevY, sx, sy, 1.0+0.6*frac, col)
 		}
 		prevX, prevY, hasPrev = sx, sy, true
 	}
 	if hasPrev {
 		p := anim.trail[(oldest+n-1)%spatialTrailLen]
 		if sx, sy, _, _, ok := cam.project(p); ok {
-			st.paintSeg(paint, prevX, prevY, sx, sy, 1.6, hslColor(hue, 0.62, 0.76, 0.30))
+			st.queueSeg(paint, prevX, prevY, sx, sy, 1.6, hslColor(hue, 0.62, 0.76, 0.30))
 		}
 	}
+	st.flushSegs(paint)
 }
 
 func (st *spatialStageState) paintFirstPersonHUD(paint *ui.Painter, r ui.Rect) {
@@ -1735,17 +1826,18 @@ func (st *spatialStageState) paintFirstPersonEdgeIndicators(paint *ui.Painter, r
 		// The line points back into the playfield; the two short wings make the
 		// direction legible even when the marker sits on a busy album backdrop.
 		innerX, innerY := point.X-dirX*15, point.Y-dirY*15
-		st.paintSeg(paint, point.X, point.Y, innerX, innerY, 1.3, col.Alpha(0.78))
+		st.queueSeg(paint, point.X, point.Y, innerX, innerY, 1.3, col.Alpha(0.78))
 		sideX, sideY := -dirY, dirX
-		st.paintSeg(paint,
+		st.queueSeg(paint,
 			innerX+sideX*4.5, innerY+sideY*4.5,
 			point.X-dirX*2+sideX*0.8, point.Y-dirY*2+sideY*0.8,
 			1.2, col.Alpha(0.74))
-		st.paintSeg(paint,
+		st.queueSeg(paint,
 			innerX-sideX*4.5, innerY-sideY*4.5,
 			point.X-dirX*2-sideX*0.8, point.Y-dirY*2-sideY*0.8,
 			1.2, col.Alpha(0.74))
 	}
+	st.flushSegs(paint)
 }
 
 // paintPolySeg draws a butt-joined chord for smooth high-subdivision circles

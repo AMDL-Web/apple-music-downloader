@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "mode": "self-hosted",
+  "title": "AMDL",
+  "origin": "",
+  "zone": "",
+  "bucket": "",
+  "upstreamOrigin": "https://demo.amdl.dev",
+  "repoUrl": "",
+  "onboarding": "none",
+  "channels": ["stable"],
+  "lowPressure": false,
+  "wrapperUrl": "",
+  "defaultTheme": "album-glass",
+  "defaultAtmos": "",
+  "wisp": {
+    "enabled": true,
+    "url": "same-origin",
+    "allowedHosts": ["*.apple.com", "s.mzstatic.com"],
+    "allowedOrigins": ["same-origin"]
+  },
+  "seedConfig": null
+}
