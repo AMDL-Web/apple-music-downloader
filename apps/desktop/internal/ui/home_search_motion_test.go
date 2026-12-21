@@ -134,11 +134,10 @@ func assertTilesOneRowNoOverlap(t *testing.T, tt *ui.Tester, names []string, sta
 
 // Regression test for Overview <-> single-group vs single-group <-> single-group
 // search tab transitions:
-//   - Overview <-> Albums (5-column <-> 6-card snug) uses scoped shared-element
-//     glide without remounting searchGen: departing groups, headings, and extra
-//     tiles dissolve with fade + blur over searchSwitchOut (140 ms) instead of
-//     disappearing on frame 0, while the album row glides smoothly up/down on
-//     one row with zero horizontal overlap and zero wrap-and-fly jump;
+//   - Overview <-> Albums keeps identical 5-column tile width and X alignment
+//     (no snug column-count jump or ScaleContent text/badge stretch), with row 1
+//     gliding smoothly up/down while departing groups, headings, and extra rows
+//     dissolve with fade + blur over searchSwitchOut (140 ms);
 //   - Overview <-> Songs glides the shared Songs group smoothly up/down while
 //     dissolving departing Albums / extra song rows over searchSwitchOut;
 //   - Subtab <-> Subtab (Albums <-> Songs <-> Artists) slides and blurs the
@@ -165,7 +164,9 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	initialGen := a.searchSlide.gen
 
 	initialOverviewImg := testImage(t, tt)
-	// Overview -> Albums (snug 6-up single row, shared-element glide).
+	first5 := all6[:5]
+	// Overview -> Albums (consistent 5-column grid: row 1 glides up at constant
+	// width/X, 6th album enters on row 2 in near-extra).
 	if err := tt.Click("Albums"); err != nil {
 		t.Fatalf("click Albums: %v", err)
 	}
@@ -184,10 +185,14 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	var midAlbumY float32
 	for frame := range 35 {
 		tt.Advance(16 * time.Millisecond)
-		assertTilesOneRowNoOverlap(t, tt, all6, fmt.Sprintf("Overview->Albums frame %d", frame))
+		assertTilesOneRowNoOverlap(t, tt, first5, fmt.Sprintf("Overview->Albums frame %d", frame))
+		r0, _ := tt.Find(first5[0])
+		if math.Abs(float64(r0.W-overviewAlbum0.W)) > 0.5 || math.Abs(float64(r0.X-overviewAlbum0.X)) > 0.5 {
+			t.Fatalf("Overview->Albums frame %d: tile 0 shifted/resized to X=%.2f W=%.2f, want X=%.2f W=%.2f",
+				frame, r0.X, r0.W, overviewAlbum0.X, overviewAlbum0.W)
+		}
 		if frame == 1 {
-			r, _ := tt.Find(all6[0])
-			midAlbumY = r.Y
+			midAlbumY = r0.Y
 		}
 		if frame == 8 {
 			if _, ok := tt.Find("See all albums"); ok {
@@ -209,10 +214,16 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 		t.Fatalf("Overview -> Albums did not glide smoothly (frame1 Y=%.1f, overview=%.1f, settled=%.1f)", midAlbumY, overviewAlbum0.Y, settledAlbum0.Y)
 	}
 
-	// Albums -> Overview (back to 5-column single row, shared-element glide).
+	// Albums -> Overview (same 5-column grid; row 2 fades out over switchOut).
 	album6Rect, ok := tt.Find(all6[5])
 	if !ok {
 		t.Fatalf("settled Albums missing 6th album %q", all6[5])
+	}
+	if album6Rect.Y <= settledAlbum0.Y+settledAlbum0.H {
+		t.Fatalf("settled Albums 6th album %q did not wrap onto row 2 (y=%.1f vs row1 bottom=%.1f)", all6[5], album6Rect.Y, settledAlbum0.Y+settledAlbum0.H)
+	}
+	if math.Abs(float64(album6Rect.W-overviewAlbum0.W)) > 0.5 || math.Abs(float64(album6Rect.X-overviewAlbum0.X)) > 0.5 {
+		t.Fatalf("settled Albums 6th album rect=%v, want aligned with col 0 X=%.2f W=%.2f", album6Rect, overviewAlbum0.X, overviewAlbum0.W)
 	}
 	if err := tt.Click("Overview"); err != nil {
 		t.Fatalf("click Overview: %v", err)
@@ -224,14 +235,17 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	if a.searchSlide.gen != initialGen {
 		t.Fatalf("Albums -> Overview remounted searchGen (%d -> %d)", initialGen, a.searchSlide.gen)
 	}
-	first5 := all6[:5]
 	var backMidY float32
 	for frame := range 35 {
 		tt.Advance(16 * time.Millisecond)
 		assertTilesOneRowNoOverlap(t, tt, first5, fmt.Sprintf("Albums->Overview frame %d", frame))
+		r0, _ := tt.Find(first5[0])
+		if math.Abs(float64(r0.W-overviewAlbum0.W)) > 0.5 || math.Abs(float64(r0.X-overviewAlbum0.X)) > 0.5 {
+			t.Fatalf("Albums->Overview frame %d: tile 0 shifted/resized to X=%.2f W=%.2f, want X=%.2f W=%.2f",
+				frame, r0.X, r0.W, overviewAlbum0.X, overviewAlbum0.W)
+		}
 		if frame == 1 {
-			r, _ := tt.Find(first5[0])
-			backMidY = r.Y
+			backMidY = r0.Y
 		}
 	}
 	returnedOverviewImg := testImage(t, tt)
@@ -369,7 +383,10 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 		t.Fatalf("Artists -> Albums left overviewGlide active")
 	}
 	tt.Advance(250 * time.Millisecond)
-	assertTilesOneRowNoOverlap(t, tt, all6, "Artists->Albums settled")
+	assertTilesOneRowNoOverlap(t, tt, first5, "Artists->Albums settled")
+	if r6, ok := tt.Find(all6[5]); !ok || r6.Y <= settledAlbum0.Y+settledAlbum0.H || math.Abs(float64(r6.W-overviewAlbum0.W)) > 0.5 {
+		t.Fatalf("Artists->Albums settled 6th album = (%v, ok=%v), want row 2 with width %.2f", r6, ok, overviewAlbum0.W)
+	}
 
 	// Let overviewGlide auto-expire after an Overview switch.
 	if err := tt.Click("Overview"); err != nil {

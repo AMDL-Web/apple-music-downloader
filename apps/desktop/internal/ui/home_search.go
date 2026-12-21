@@ -65,10 +65,6 @@ type overviewGlideState struct {
 	cancel              func()
 	focusGroup          string
 	returningToOverview bool
-	snugGroup           string
-	snugFromCols        int
-	snugOldSize         float32
-	snugNewSize         float32
 }
 
 const overviewGlideWindow = 850 * time.Millisecond
@@ -80,7 +76,7 @@ func (a *App) overviewGlideActive() bool {
 	return a.sig.overviewGlide.Get()
 }
 
-func (a *App) beginOverviewGlide(focusGroup string, returningToOverview bool, snugGroup string, snugFromCols int, snugOldSize, snugNewSize float32) {
+func (a *App) beginOverviewGlide(focusGroup string, returningToOverview bool) {
 	a.ensureSignals()
 	if a.overviewGlide.cancel != nil {
 		a.overviewGlide.cancel()
@@ -100,10 +96,6 @@ func (a *App) beginOverviewGlide(focusGroup string, returningToOverview bool, sn
 	}
 	a.overviewGlide.focusGroup = focusGroup
 	a.overviewGlide.returningToOverview = returningToOverview
-	a.overviewGlide.snugGroup = snugGroup
-	a.overviewGlide.snugFromCols = snugFromCols
-	a.overviewGlide.snugOldSize = snugOldSize
-	a.overviewGlide.snugNewSize = snugNewSize
 	a.sig.overviewGlide.Set(true)
 	if c != nil {
 		a.overviewGlide.cancel = c.After(a.tune.scaleDuration(overviewGlideWindow), func() {
@@ -119,10 +111,6 @@ func (a *App) finishOverviewGlide(gen uint64) {
 	a.overviewGlide.cancel = nil
 	a.overviewGlide.focusGroup = ""
 	a.overviewGlide.returningToOverview = false
-	a.overviewGlide.snugGroup = ""
-	a.overviewGlide.snugFromCols = 0
-	a.overviewGlide.snugOldSize = 0
-	a.overviewGlide.snugNewSize = 0
 	if a.sig.ready && a.sig.overviewGlide.Peek() {
 		a.sig.overviewGlide.Set(false)
 	}
@@ -136,10 +124,6 @@ func (a *App) stopOverviewGlide() {
 	a.overviewGlide.gen++
 	a.overviewGlide.focusGroup = ""
 	a.overviewGlide.returningToOverview = false
-	a.overviewGlide.snugGroup = ""
-	a.overviewGlide.snugFromCols = 0
-	a.overviewGlide.snugOldSize = 0
-	a.overviewGlide.snugNewSize = 0
 	if a.sig.ready && a.sig.overviewGlide.Peek() {
 		a.sig.overviewGlide.Set(false)
 	}
@@ -605,16 +589,14 @@ var (
 		style.Exit(searchExitBlur),
 		ui.Animate(&titleMotionBothTransition),
 	)
-	// hitMotionTransition animates shared tiles/song cards in lockstep with
-	// switchGlide using ScaleContent so layout immediately receives final widths
-	// (preventing 6-up snug flex-wrap jumps and cover overflows). Overview tiles
-	// omit Exit so window resizes and sidebar slides drop columns at 0 ms.
+	// hitMotionTransition glides shared tiles/song cards in lockstep with
+	// switchGlide at constant column width across Overview <-> subtab switches.
+	// Overview tiles omit Exit so window resizes and sidebar slides drop columns
+	// at 0 ms.
 	hitMotionTransition = ui.Transition{
-		Animation:    switchGlide,
-		Position:     true,
-		Size:         true,
-		ScaleContent: true,
-		Opacity:      true,
+		Animation: switchGlide,
+		Position:  true,
+		Opacity:   true,
 	}
 	hitMotionAttr = style.Of(
 		style.Enter(style.Opacity(0)),
@@ -626,8 +608,6 @@ var (
 	hitMotionExitTransition = ui.Transition{
 		Animation:    switchGlide,
 		Position:     true,
-		Size:         true,
-		ScaleContent: true,
 		Opacity:      true,
 		ExitDuration: searchSwitchOut.Duration,
 		ExitEase:     searchSwitchOut.Ease,
@@ -843,33 +823,17 @@ func (a *App) groupHeadMotion(crossing bool) style.Attr {
 	})
 }
 
-func (a *App) hitMotion(enterX float32) style.Attr {
+func (a *App) hitMotion() style.Attr {
 	if !a.PageMotion {
 		return style.Attr{}
 	}
 	mountedFromLoad := a.fromSearchLoad()
-	var snugBase style.Attr
-	var snugTr ui.Transition
-	if enterX != 0 {
-		snugAnim := switchGlide
-		snugAnim.Delay = 35 * time.Millisecond
-		snugTr = hitMotionExitTransition
-		snugTr.Animation = snugAnim
-		snugBase = style.Of(
-			style.Enter(style.Of(style.Opacity(0), style.X(enterX))),
-			style.Exit(searchExitBlur),
-			ui.Animate(&snugTr),
-		)
-	}
 	return style.Dynamic(func() style.Attr {
 		_ = a.sig.revTune.Get()
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revSearchUI.Get()
 		inSubtab := a.Store.Search.Focus != ""
 		if a.overviewGlideActive() {
-			if enterX != 0 {
-				return a.scaledAttr(snugBase, snugTr, style.Enter(style.Of(style.Opacity(0), style.X(enterX))), style.Exit(searchExitBlur))
-			}
 			if inSubtab {
 				return a.scaledAttr(hitMotionExitAttr, hitMotionExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 			}
@@ -1004,16 +968,6 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 			n := focusedGroupCount(g, len(hg.Items), hasMore, width())
 			return hg.Items[:min(n, len(hg.Items))]
 		}
-		wholeFn := func() bool {
-			_ = a.sig.revSearch.Get()
-			_ = a.sig.revArtist.Get()
-			_ = a.sig.revSearchUI.Get()
-			if !alone() {
-				return false
-			}
-			hg := store.HitGroup(q.Result, g)
-			return hg != nil && hg.NextOffset == 0
-		}
 
 		skelCountFn := func() int {
 			_ = a.sig.revSearch.Get()
@@ -1070,7 +1024,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 			ui.DynamicOn(contentMode, func(cm groupContentMode) {
 				switch cm {
 				case groupContentGrid:
-					a.groupGrid(g, hitsFn, wholeFn, skelCountFn, width, stageExiting)
+					a.groupGrid(g, hitsFn, skelCountFn, width, stageExiting)
 				case groupContentEmpty:
 					ui.DynamicOn(func() string {
 						_ = a.sig.revSearch.Get()
@@ -1202,17 +1156,16 @@ func (a *App) groupMore(g string, width func() float32) {
 	})
 }
 
-// groupGrid lays a group's hits out: songs as cards, the rest as tiles,
-// whole when they are all the group has (tileGrid). It moves as its group
-// does when the title over it fades away.
-func (a *App) groupGrid(g string, hits func() []client.SearchHit, whole func() bool, skelCount func() int, width func() float32, stageExiting *ui.Signal[bool]) {
+// groupGrid lays a group's hits out: songs as cards, the rest as tiles. It
+// moves as its group does when the title over it fades away.
+func (a *App) groupGrid(g string, hits func() []client.SearchHit, skelCount func() int, width func() float32, stageExiting *ui.Signal[bool]) {
 	grid := ui.Column().Key("grid").Style(a.groupMotion())
 	grid.Children(func() {
 		if g == "songs" {
 			a.songGrid(hits, skelCount, width, false, stageExiting)
 			return
 		}
-		a.tileGrid(g, hits, whole, skelCount, width, false, stageExiting)
+		a.tileGrid(g, hits, skelCount, width, false, stageExiting)
 	})
 }
 
@@ -1280,22 +1233,7 @@ func (a *App) focusGroup(group string) {
 		if focusGroup == "" {
 			focusGroup = prev
 		}
-		var snugGroup string
-		var snugFromCols int
-		var snugOldSize, snugNewSize float32
-		if prev == "" && group != "" && group != "songs" && a.searchWidth > 0 {
-			if hg := store.HitGroup(a.Store.Search.Result, group); hg != nil && hg.NextOffset == 0 && len(hg.Items) > 0 {
-				oldCols := tileColumns(a.searchWidth)
-				newCols := tileGridColumns(a.searchWidth, len(hg.Items))
-				if newCols > oldCols {
-					snugGroup = group
-					snugFromCols = oldCols
-					snugOldSize = tileSize(a.searchWidth, 0)
-					snugNewSize = tileSize(a.searchWidth, len(hg.Items))
-				}
-			}
-		}
-		a.beginOverviewGlide(focusGroup, group == "", snugGroup, snugFromCols, snugOldSize, snugNewSize)
+		a.beginOverviewGlide(focusGroup, group == "")
 	} else {
 		a.stopOverviewGlide()
 	}
@@ -1771,12 +1709,6 @@ func (a *App) artistView(width func() float32) {
 								return nil
 							}
 							return ar.Albums.Items
-						}, func() bool {
-							_ = a.sig.revSearch.Get()
-							_ = a.sig.revArtist.Get()
-							_ = a.sig.revSearchUI.Get()
-							ar := currentArtist()
-							return ar.Status != store.SearchLoading && ar.Albums.NextOffset == 0
 						}, func() int {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
@@ -2026,11 +1958,7 @@ func (a *App) searchSections() []searchSection {
 		if len(items) == 0 {
 			return nil
 		}
-		count := 0
-		if q.Artist.Albums.NextOffset == 0 {
-			count = len(items)
-		}
-		return []searchSection{{items: items, cols: tileGridColumns(w, count)}}
+		return []searchSection{{items: items, cols: tileColumns(w)}}
 	}
 	if q.Result == nil {
 		return nil
@@ -2046,11 +1974,7 @@ func (a *App) searchSections() []searchSection {
 		}
 		cols := songColumns(w)
 		if q.Focus != "songs" {
-			count := 0
-			if hg.NextOffset == 0 {
-				count = len(items)
-			}
-			cols = tileGridColumns(w, count)
+			cols = tileColumns(w)
 		}
 		return []searchSection{{items: items, cols: cols}}
 	}

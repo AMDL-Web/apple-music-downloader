@@ -124,17 +124,18 @@ type previewTriggerResult struct {
 }
 
 type previewScene struct {
-	ID            string
-	Label         string
-	Description   string
-	WarmupFrames  int
-	NeedsSearch   bool
-	NeedsAlbum    bool
-	ThemeOverride string
-	PresetDefault string
-	Init          func(a *App) error
-	WarmupStep    func(a *App, frame int, rec *ui.Recorder) error
-	Trigger       func(a *App, rec *ui.Recorder) (previewTriggerResult, error)
+	ID              string
+	Label           string
+	Description     string
+	WarmupFrames    int
+	NeedsSearch     bool
+	NeedsAlbumsPage bool
+	NeedsAlbum      bool
+	ThemeOverride   string
+	PresetDefault   string
+	Init            func(a *App) error
+	WarmupStep      func(a *App, frame int, rec *ui.Recorder) error
+	Trigger         func(a *App, rec *ui.Recorder) (previewTriggerResult, error)
 }
 
 var previewSceneRegistry = []previewScene{
@@ -228,6 +229,54 @@ var previewSceneRegistry = []previewScene{
 			pt, err := rec.Click(hit.Name)
 			if err != nil {
 				return previewTriggerResult{}, fmt.Errorf("click search album %q: %w", hit.Name, err)
+			}
+			return previewTriggerResult{Click: pt, HasClick: true}, nil
+		},
+	},
+	{
+		ID:              "search-overview-to-albums",
+		Label:           "搜索概览 → 专辑分类",
+		Description:     "Switch Search from Overview to the Albums tab and verify consistent column width and glide",
+		WarmupFrames:    60,
+		NeedsSearch:     true,
+		NeedsAlbumsPage: true,
+		Init: func(a *App) error {
+			if _, ok := firstSearchAlbumHit(a); !ok {
+				return errors.New("search-overview-to-albums requires at least one album search result")
+			}
+			a.store.CloseDetail()
+			a.store.FocusGroup("")
+			a.view.Go(appui.ScreenHome)
+			return nil
+		},
+		Trigger: func(_ *App, rec *ui.Recorder) (previewTriggerResult, error) {
+			pt, err := rec.Click(locales.SearchGroupAlbums())
+			if err != nil {
+				return previewTriggerResult{}, fmt.Errorf("click Albums tab %q: %w", locales.SearchGroupAlbums(), err)
+			}
+			return previewTriggerResult{Click: pt, HasClick: true}, nil
+		},
+	},
+	{
+		ID:              "search-albums-to-overview",
+		Label:           "专辑分类 → 搜索概览",
+		Description:     "Return from the Search Albums tab to Overview with consistent column width",
+		WarmupFrames:    60,
+		NeedsSearch:     true,
+		NeedsAlbumsPage: true,
+		Init: func(a *App) error {
+			if _, ok := firstSearchAlbumHit(a); !ok {
+				return errors.New("search-albums-to-overview requires at least one album search result")
+			}
+			a.store.CloseDetail()
+			a.store.FocusGroup("albums")
+			a.view.Go(appui.ScreenHome)
+			return nil
+		},
+		Trigger: func(_ *App, rec *ui.Recorder) (previewTriggerResult, error) {
+			pt, err := rec.Click(locales.SearchOverview())
+			if err != nil {
+				return previewTriggerResult{}, fmt.Errorf("click Overview tab %q: %w", locales.SearchOverview(), err)
 			}
 			return previewTriggerResult{Click: pt, HasClick: true}, nil
 		},
@@ -791,9 +840,10 @@ func findReleaseDateButton(rec *ui.Recorder) (string, ui.Rect, bool) {
 // lazy artwork covers, job details, and optional catalog search results finish
 // loading before deterministic 60fps capture begins.
 func (a *App) warmPreviewData(scenes []previewScene, pxW, pxH int) error {
-	needsSearch, needsAlbum := false, false
+	needsSearch, needsAlbumsPage, needsAlbum := false, false, false
 	for _, sc := range scenes {
 		needsSearch = needsSearch || sc.NeedsSearch
+		needsAlbumsPage = needsAlbumsPage || sc.NeedsAlbumsPage
 		needsAlbum = needsAlbum || sc.NeedsAlbum
 	}
 	a.view.Go(appui.ScreenQueue)
@@ -829,11 +879,23 @@ func (a *App) warmPreviewData(scenes []previewScene, pxW, pxH int) error {
 	start := time.Now()
 	lastActivity := start
 	albumOpened := false
+	albumsPageRequested := false
 	var elapsed time.Duration
 	for time.Since(start) < maxWait {
 		var ran int
 		rec.Do(func() {
 			ran = a.preview.drain(a)
+			if needsAlbumsPage && !albumsPageRequested {
+				if hg := store.HitGroup(a.store.Search.Result, "albums"); hg != nil && len(hg.Items) > 0 {
+					a.store.FocusGroup("albums")
+					if hg.NextOffset > 0 {
+						a.store.MoreSearch("albums")
+					}
+					a.view.Sync()
+					albumsPageRequested = true
+					ran++
+				}
+			}
 			if needsAlbum && !albumOpened {
 				if hit, ok := firstSearchAlbumHit(a); ok {
 					a.view.OpenAlbum(hit)
@@ -855,6 +917,12 @@ func (a *App) warmPreviewData(scenes []previewScene, pxW, pxH int) error {
 		}
 		if needsSearch {
 			if _, ok := firstSearchAlbumHit(a); !ok {
+				ready = false
+			}
+		}
+		if needsAlbumsPage {
+			hg := store.HitGroup(a.store.Search.Result, "albums")
+			if !albumsPageRequested || hg == nil || a.store.Search.More["albums"] == store.PageLoading {
 				ready = false
 			}
 		}

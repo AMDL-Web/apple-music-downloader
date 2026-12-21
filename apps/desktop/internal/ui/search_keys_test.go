@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"image"
+	"math"
 	"testing"
 	"time"
 
@@ -200,7 +201,7 @@ func TestSearchGridHorizontalAndVerticalNavigation(t *testing.T) {
 	step(ui.KeyHome, "album:Album-0")
 }
 
-func TestSearchSingleGroupGridColumnsAndSnugRow(t *testing.T) {
+func TestSearchSingleGroupGridColumnsConsistentWithOverview(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	// 12 albums in Albums tab at 960 DIPs -> 5 cols (rows: 5, 5, 2).
@@ -270,9 +271,9 @@ func TestSearchSingleGroupGridColumnsAndSnugRow(t *testing.T) {
 		t.Fatalf("Down in Songs tab selected %q, want song:Song-6", a.searchSel)
 	}
 
-	// Whole group of 6 albums fits snug onto 1 row of 6 at 960 DIPs
-	// (tileFit(960, tileSnug) == 7), so Album-5 is still on row 0 and Up
-	// must move directly to the Albums tab.
+	// Whole group of 6 albums keeps the same 5-column layout as Overview at
+	// 960 DIPs (row 0 = 5, row 1 = 1), so Album-5 sits on row 1 col 0 and Up
+	// moves to Album-0 on row 0 before focusing the Albums tab.
 	a2, tt2 := gridSearchApp(6, 0, 0, 0)
 	a2.focusGroup("albums")
 	tt2.Frame()
@@ -285,8 +286,13 @@ func TestSearchSingleGroupGridColumnsAndSnugRow(t *testing.T) {
 	}
 	tt2.Key(0, ui.KeyUp)
 	tt2.Frame()
+	if a2.searchSel != "album:Album-0" {
+		t.Fatalf("Up from 6th tile on row 1 selected %q, want album:Album-0", a2.searchSel)
+	}
+	tt2.Key(0, ui.KeyUp)
+	tt2.Frame()
 	if !tt2.Focused("Albums") {
-		t.Fatalf("Up from snug 6th tile on row 0 did not focus Albums tab (searchSel=%q)", a2.searchSel)
+		t.Fatalf("Up from row 0 did not focus Albums tab (searchSel=%q)", a2.searchSel)
 	}
 }
 
@@ -563,7 +569,7 @@ func TestSearchEscapeUnwindAndRegionMenuIsolation(t *testing.T) {
 	}
 }
 
-func TestSearchSevenCompleteAlbumsStayOneRenderedRowAt960(t *testing.T) {
+func TestSearchSevenCompleteAlbumsKeepConsistentColumnsAt960(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	// Verify gridCellWidth never exceeds width under MyGo's left-to-right
@@ -587,35 +593,63 @@ func TestSearchSevenCompleteAlbumsStayOneRenderedRowAt960(t *testing.T) {
 		}
 	}
 
-	assertSingleRenderedRow := func(t *testing.T, tt *ui.Tester, labels []string) {
+	assertFiveColTwoRows := func(t *testing.T, tt *ui.Tester, labels []string, wantWidth float32) {
 		t.Helper()
 		first, ok := tt.Find(labels[0])
 		if !ok {
 			t.Fatalf("missing first tile %q", labels[0])
 		}
-		for _, lbl := range labels[1:] {
+		if wantWidth > 0 && math.Abs(float64(first.W-wantWidth)) > 0.5 {
+			t.Fatalf("first tile width = %.2f, want %.2f (matching Overview)", first.W, wantWidth)
+		}
+		for i, lbl := range labels[1:5] {
 			r, ok := tt.Find(lbl)
 			if !ok {
-				t.Fatalf("missing tile %q", lbl)
+				t.Fatalf("missing row-0 tile %q", lbl)
 			}
 			if r.Y != first.Y {
-				t.Fatalf("tile %q wrapped onto another row: y=%.2f, want %.2f (same row as %q)", lbl, r.Y, first.Y, labels[0])
+				t.Fatalf("row-0 tile %q wrapped: y=%.2f, want %.2f", lbl, r.Y, first.Y)
 			}
+			if math.Abs(float64(r.W-first.W)) > 0.5 {
+				t.Fatalf("row-0 tile[%d] %q width=%.2f, want %.2f", i+1, lbl, r.W, first.W)
+			}
+		}
+		row1First, ok := tt.Find(labels[5])
+		if !ok {
+			t.Fatalf("missing row-1 tile %q", labels[5])
+		}
+		if row1First.Y <= first.Y+first.H {
+			t.Fatalf("6th tile %q did not wrap to row 1: y=%.2f vs row0 bottom=%.2f", labels[5], row1First.Y, first.Y+first.H)
+		}
+		if math.Abs(float64(row1First.W-first.W)) > 0.5 || math.Abs(float64(row1First.X-first.X)) > 0.5 {
+			t.Fatalf("6th tile %q rect=%v, want aligned with row-0 col-0 X=%.2f W=%.2f", labels[5], row1First, first.X, first.W)
+		}
+		row1Second, ok := tt.Find(labels[6])
+		if !ok {
+			t.Fatalf("missing row-1 tile %q", labels[6])
+		}
+		if row1Second.Y != row1First.Y {
+			t.Fatalf("7th tile %q y=%.2f, want same row as 6th tile %.2f", labels[6], row1Second.Y, row1First.Y)
 		}
 	}
 
-	// 1. Focused Albums group with exactly 7 complete albums at 960 DIPs.
+	// 1. Focused Albums group with 7 complete albums at 960 DIPs keeps the same
+	// 5-column grid as Overview (5 on row 0, 2 on row 1).
 	a, tt := gridSearchApp(7, 0, 0, 0)
+	overviewFirst, ok := tt.Find("Album 0")
+	if !ok {
+		t.Fatal("Overview missing Album 0")
+	}
 	a.focusGroup("albums")
 	tt.Frame()
-	if a.searchWidth != 960 || tileGridColumns(a.searchWidth, 7) != 7 {
-		t.Fatalf("unexpected layout: width=%.1f cols=%d", a.searchWidth, tileGridColumns(a.searchWidth, 7))
+	if a.searchWidth != 960 || tileColumns(a.searchWidth) != 5 {
+		t.Fatalf("unexpected layout: width=%.1f cols=%d", a.searchWidth, tileColumns(a.searchWidth))
 	}
 	albumLabels := make([]string, 7)
 	for i := range albumLabels {
 		albumLabels[i] = fmt.Sprintf("Album %d", i)
 	}
-	assertSingleRenderedRow(t, tt, albumLabels)
+	assertFiveColTwoRows(t, tt, albumLabels, overviewFirst.W)
 
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
@@ -629,11 +663,16 @@ func TestSearchSevenCompleteAlbumsStayOneRenderedRowAt960(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyUp)
 	tt.Frame()
+	if a.searchSel != "album:Album-1" {
+		t.Fatalf("Up from 7th album (row 1 col 1) selected %q, want album:Album-1", a.searchSel)
+	}
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
 	if !tt.Focused("Albums") {
-		t.Fatalf("Up from 7th album on single row did not focus Albums tab (sel=%q)", a.searchSel)
+		t.Fatalf("Up from row 0 did not focus Albums tab (sel=%q)", a.searchSel)
 	}
 
-	// 2. Artist detail view with exactly 7 complete albums at 960 DIPs.
+	// 2. Artist detail view with 7 complete albums at 960 DIPs also keeps 5 columns.
 	a2, tt2 := gridSearchApp(2, 0, 0, 1)
 	releases := make([]client.SearchHit, 7)
 	releaseLabels := make([]string, 7)
@@ -651,7 +690,7 @@ func TestSearchSevenCompleteAlbumsStayOneRenderedRowAt960(t *testing.T) {
 	a2.Store.Search.Artist.Albums = client.HitGroup{Items: releases}
 	a2.Sync()
 	tt2.Frame()
-	assertSingleRenderedRow(t, tt2, releaseLabels)
+	assertFiveColTwoRows(t, tt2, releaseLabels, overviewFirst.W)
 
 	tt2.Key(0, ui.KeyDown)
 	tt2.Frame()
@@ -665,7 +704,12 @@ func TestSearchSevenCompleteAlbumsStayOneRenderedRowAt960(t *testing.T) {
 	}
 	tt2.Key(0, ui.KeyUp)
 	tt2.Frame()
+	if a2.searchSel != "album:aa-1" {
+		t.Fatalf("Up from 7th artist album (row 1 col 1) selected %q, want album:aa-1", a2.searchSel)
+	}
+	tt2.Key(0, ui.KeyUp)
+	tt2.Frame()
 	if !tt2.Focused("Back to the results") {
-		t.Fatalf("Up from 7th artist album on single row did not focus Results button (sel=%q)", a2.searchSel)
+		t.Fatalf("Up from row 0 in artist view did not focus Results button (sel=%q)", a2.searchSel)
 	}
 }

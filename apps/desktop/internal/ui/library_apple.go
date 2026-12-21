@@ -167,7 +167,7 @@ func (a *App) appleGridStageWith(stage func() appleStageKey, filter func() strin
 		n := 1 + int(height/appleSongRowHeight)
 		if next.kind != "songs" {
 			w := width - 2*libraryPadX
-			size = tileSize(w, 0)
+			size = tileSize(w)
 			cols = min(maxAppleGridCols, tileColumns(w))
 			n = (1 + int(height/(size+appleGridRowChrome))) * cols
 		}
@@ -842,7 +842,7 @@ func (a *App) appleReadingSkeleton(kind string) {
 				return
 			}
 			width := ui.Untrack(a.pageWidth) - 2*padX
-			cols, size := tileColumns(width), tileSize(width, 0)
+			cols, size := tileColumns(width), tileSize(width)
 			if cols <= 0 {
 				cols = 1
 			}
@@ -1184,7 +1184,7 @@ func appleGridEstimatedRowHeight(listWidth float32) float32 {
 	if w <= 0 {
 		return tileMin + appleGridRowChrome
 	}
-	return tileSize(w, 0) + appleGridRowChrome
+	return tileSize(w) + appleGridRowChrome
 }
 
 const maxAppleGridCols = 16
@@ -1213,7 +1213,7 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCac
 		return cols
 	})
 	tileSz := ui.NewMemo(func() float32 {
-		return tileSize(a.pageWidth()-2*a.libraryGutterX(), 0)
+		return tileSize(a.pageWidth() - 2*a.libraryGutterX())
 	})
 
 	rows := ui.NewMemoFunc(func() []appleGridRow {
