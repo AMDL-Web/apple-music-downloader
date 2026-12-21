@@ -227,7 +227,7 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, skelCount fun
 						return h
 					}
 					if key == "music-videos" {
-						a.videoSearchTile(h, liveHit, key+":"+it.key, sizeFn, withCardMotion)
+						a.videoSearchTile(h, liveHit, key+":"+it.key, sizeFn, inArtistLayer, withCardMotion)
 						return
 					}
 					a.hitTile(h, liveHit, key+":"+it.key, sizeFn, inArtistLayer, withCardMotion)
@@ -394,16 +394,18 @@ func videoSkeleton(slot int, size func() float32) {
 	})
 }
 
-func (a *App) videoSearchTile(h client.SearchHit, live func() client.SearchHit, key string, size func() float32, motion bool) {
+func (a *App) videoSearchTile(h client.SearchHit, live func() client.SearchHit, key string, size func() float32, inArtistLayer, motion bool) {
 	hk := a.hitKey(h)
 	card := ui.Column().Key(key).Style(
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(size()) }), mygostyle.Gap(videoCaptionGap),
 	)
-	if motion {
+	if motion && inArtistLayer {
+		card.Style(a.artistHitMotion())
+	} else if motion {
 		card.Style(a.hitMotion())
 	}
 	card.Children(func() {
-		selected := func() bool { return a.sig.searchSelIdx.Is(hk) && !a.sig.artistActive.Get() }
+		selected := func() bool { return a.sig.searchSelIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer }
 		click := func() { a.actOnVideo(ui.Untrack(live)) }
 		open := a.videoPoster(h, size, click)
 		focusRingWhen(open, videoRadius, func() bool { return selected() && a.keyedRing() })
