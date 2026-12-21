@@ -237,6 +237,7 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 		}
 		if req.Refresh {
 			owner.binding.InvalidateM3U8(dispatchCtx, videoID)
+			owner.binding.InvalidateWebPlaybackMusicVideo(dispatchCtx, videoID)
 		}
 	}
 	if storefront != "" {

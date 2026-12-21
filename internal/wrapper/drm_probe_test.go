@@ -3,13 +3,13 @@ package wrapper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
-	"slices"
-	"sync"
 	"testing"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/account"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/fairplay"
 )
@@ -51,128 +51,80 @@ func TestProbeAccountHonorsSelectorAndHealth(t *testing.T) {
 	check(amcore.WithRegion(t.Context(), "cn"), "acct-cn-alt", "cn")
 }
 
-func TestDRMSessionExpiredMapsObservesAndFailsOver(t *testing.T) {
+func TestDRMAdapterErrorMappingPreservesCanonicalSentinels(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		name string
-		err  error
-	}{
-		{name: "amcore_sentinel", err: amcore.ErrSessionExpired},
-		{name: "ampapi_401", err: ampapi.RequestError{StatusCode: http.StatusUnauthorized, Body: "expired"}},
-		{name: "sdk_text", err: errors.New("amcore: store session expired while renewing token")},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			now := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
-			var mu sync.Mutex
-			var expired []string
-			var seen []string
-
+	t.Run("session expired preserves account and amcore sentinels", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{name: "account_sentinel", err: fmt.Errorf("amcore: %w", account.ErrSessionExpired)},
+			{name: "amcore_sentinel", err: amcore.ErrSessionExpired},
+			{name: "ampapi_401", err: ampapi.RequestError{StatusCode: http.StatusUnauthorized, Body: "expired"}},
+		} {
 			c := &Client{
-				nowFn: func() time.Time { return now },
-				localAccountsFn: func() []amcore.AccountInfo {
-					return []amcore.AccountInfo{
-						{ID: "acct-jp-1", Name: "jp1@example.com", Region: "jp", Ready: true, Default: true},
-						{ID: "acct-jp-2", Name: "jp2@example.com", Region: "jp", Ready: true},
-					}
+				nativeWebPlaybackMVFn: func(context.Context, string) (ampapi.WebPlaybackVideo, error) {
+					return ampapi.WebPlaybackVideo{}, tc.err
 				},
 			}
-			c.SetSessionExpiredHandler(func(id string) {
-				mu.Lock()
-				expired = append(expired, id)
-				mu.Unlock()
-			})
-			c.nativeWebPlaybackMVFn = func(ctx context.Context, adamID string) (ampapi.WebPlaybackVideo, error) {
-				id := amcore.AccountFromContext(ctx)
-				mu.Lock()
-				seen = append(seen, id)
-				mu.Unlock()
-				if id == "acct-jp-1" {
-					return ampapi.WebPlaybackVideo{}, tc.err
-				}
-				return ampapi.WebPlaybackVideo{HLSPlaylistURL: "https://cdn.example/" + adamID + ".m3u8"}, nil
-			}
-
-			vid, err := c.WebPlaybackMusicVideo(amcore.WithRegion(t.Context(), "jp"), "12345")
-			if err != nil {
-				t.Fatalf("WebPlaybackMusicVideo failover err = %v", err)
-			}
-			if vid.HLSPlaylistURL != "https://cdn.example/12345.m3u8" {
-				t.Fatalf("unexpected playlist URL %q", vid.HLSPlaylistURL)
-			}
-			if !slices.Equal(seen, []string{"acct-jp-1", "acct-jp-2"}) {
-				t.Fatalf("seen accounts = %v, want [acct-jp-1 acct-jp-2]", seen)
-			}
-			if !slices.Equal(expired, []string{"acct-jp-1"}) {
-				t.Fatalf("expired callbacks = %v, want [acct-jp-1]", expired)
-			}
-			if !c.health.State("acct-jp-1").SessionExpired {
-				t.Fatal("acct-jp-1 should be marked SessionExpired in health state")
-			}
-
-			// When the remaining sibling also fails with session expiry, the returned
-			// error must map to ErrSessionExpired and mark acct-jp-2 expired too.
-			c.nativeAcquireDRMLicenseFn = func(ctx context.Context, _, _, _ string, _ []byte) ([]byte, error) {
-				return nil, tc.err
-			}
-			_, err = c.AcquireDRMLicense(amcore.WithRegion(t.Context(), "jp"), "12345", ampapi.KeySystemWidevine, "skd://k", []byte("ch"))
+			_, err := c.WebPlaybackMusicVideo(amcore.WithRegion(t.Context(), "jp"), "12345")
 			if !errors.Is(err, ErrSessionExpired) {
-				t.Fatalf("AcquireDRMLicense err = %v, want ErrSessionExpired", err)
+				t.Fatalf("%s: err = %v, want wrapper.ErrSessionExpired", tc.name, err)
 			}
-			if !c.health.State("acct-jp-2").SessionExpired {
-				t.Fatal("acct-jp-2 should be marked SessionExpired after license failure")
+			if errors.Is(tc.err, account.ErrSessionExpired) && (!errors.Is(err, account.ErrSessionExpired) || !errors.Is(err, amcore.ErrSessionExpired)) {
+				t.Fatalf("%s: err = %v, lost account/amcore.ErrSessionExpired chain", tc.name, err)
 			}
-		})
-	}
-}
+		}
+	})
 
-func TestDRMFairPlayKeyAndExplicitAccountNoFailover(t *testing.T) {
-	t.Parallel()
-	var seen []string
-	var expired []string
+	t.Run("device limit and regional unavailable chains preserved", func(t *testing.T) {
+		t.Parallel()
+		c := &Client{
+			nativeAcquireDRMLicenseFn: func(context.Context, string, string, string, []byte) ([]byte, error) {
+				return nil, fmt.Errorf("amcore: %w", amcore.ErrDeviceLimitReached)
+			},
+			nativeAcquireFairPlayMVKeyFn: func(context.Context, string, string, amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error) {
+				return nil, fmt.Errorf("amcore: %w", amcore.ErrRegionalUnavailable)
+			},
+		}
+		_, err := c.AcquireDRMLicense(amcore.WithRegion(t.Context(), "jp"), "123", ampapi.KeySystemWidevine, "skd://k", []byte("ch"))
+		if !errors.Is(err, ErrDeviceLimitReached) || !errors.Is(err, amcore.ErrDeviceLimitReached) {
+			t.Fatalf("AcquireDRMLicense err = %v, want wrapper + amcore ErrDeviceLimitReached", err)
+		}
+		_, err = c.AcquireFairPlayMusicVideoKey(amcore.WithRegion(t.Context(), "jp"), "123", "skd://mv", amcore.FairPlayMusicVideoKeyOptions{})
+		if !errors.Is(err, amcore.ErrRegionalUnavailable) {
+			t.Fatalf("AcquireFairPlayMusicVideoKey err = %v, want amcore.ErrRegionalUnavailable", err)
+		}
+	})
 
-	c := &Client{
-		localAccountsFn: func() []amcore.AccountInfo {
-			return []amcore.AccountInfo{
-				{ID: "acct-jp-1", Name: "jp1@example.com", Region: "jp", Ready: true, Default: true},
-				{ID: "acct-jp-2", Name: "jp2@example.com", Region: "jp", Ready: true},
-			}
-		},
-		nativeAcquireFairPlayMVKeyFn: func(ctx context.Context, _, keyURI string, _ amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error) {
-			id := amcore.AccountFromContext(ctx)
-			seen = append(seen, id)
-			if id == "acct-jp-1" {
-				return nil, errors.New("amcore: media-user-token rejected")
-			}
-			k, _ := fairplay.NewKey(make([]byte, 16), make([]byte, 16))
-			return &amcore.KeyMaterial{Key: k, KeyURI: keyURI}, nil
-		},
-	}
-	c.SetSessionExpiredHandler(func(id string) { expired = append(expired, id) })
-
-	// Explicit account selector must NOT fail over to sibling.
-	_, err := c.AcquireFairPlayMusicVideoKey(amcore.WithAccount(t.Context(), "acct-jp-1"), "123", "skd://mv", amcore.FairPlayMusicVideoKeyOptions{})
-	if !errors.Is(err, ErrSessionExpired) {
-		t.Fatalf("explicit AcquireFairPlayMusicVideoKey err = %v, want ErrSessionExpired", err)
-	}
-	if !slices.Equal(seen, []string{"acct-jp-1"}) {
-		t.Fatalf("explicit selector tried %v, want only [acct-jp-1]", seen)
-	}
-	if !slices.Equal(expired, []string{"acct-jp-1"}) {
-		t.Fatalf("expired = %v, want [acct-jp-1]", expired)
-	}
-
-	// Subsequent region call routes directly to healthy sibling acct-jp-2.
-	km, err := c.AcquireFairPlayMusicVideoKey(amcore.WithRegion(t.Context(), "jp"), "123", "skd://mv", amcore.FairPlayMusicVideoKeyOptions{})
-	if err != nil || km == nil || km.KeyURI != "skd://mv" {
-		t.Fatalf("region AcquireFairPlayMusicVideoKey = (%+v, %v)", km, err)
-	}
-	if !slices.Equal(seen, []string{"acct-jp-1", "acct-jp-2"}) {
-		t.Fatalf("seen = %v, want [acct-jp-1 acct-jp-2]", seen)
-	}
+	t.Run("context and arguments forward intact on success", func(t *testing.T) {
+		t.Parallel()
+		var gotRegion, gotAccount string
+		c := &Client{
+			nativeWebPlaybackMVFn: func(ctx context.Context, adamID string) (ampapi.WebPlaybackVideo, error) {
+				gotRegion = amcore.RegionFromContext(ctx)
+				return ampapi.WebPlaybackVideo{HLSPlaylistURL: "https://cdn.example/" + adamID + ".m3u8"}, nil
+			},
+			nativeAcquireFairPlayMVKeyFn: func(ctx context.Context, adamID, keyURI string, opts amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error) {
+				gotAccount = amcore.AccountFromContext(ctx)
+				k, _ := fairplay.NewKey(make([]byte, 16), make([]byte, 16))
+				return &amcore.KeyMaterial{Key: k, KeyURI: keyURI + ":" + adamID + ":" + opts.KeyServerURL}, nil
+			},
+		}
+		vid, err := c.WebPlaybackMusicVideo(amcore.WithRegion(t.Context(), "jp"), "999")
+		if err != nil || vid.HLSPlaylistURL != "https://cdn.example/999.m3u8" {
+			t.Fatalf("WebPlaybackMusicVideo = (%+v, %v)", vid, err)
+		}
+		km, err := c.AcquireFairPlayMusicVideoKey(amcore.WithAccount(t.Context(), "acct-1"), "999", "skd://mv", amcore.FairPlayMusicVideoKeyOptions{KeyServerURL: "https://lic.example"})
+		if err != nil || km == nil || km.KeyURI != "skd://mv:999:https://lic.example" {
+			t.Fatalf("AcquireFairPlayMusicVideoKey = (%+v, %v)", km, err)
+		}
+		if gotRegion != "jp" || gotAccount != "acct-1" {
+			t.Fatalf("forwarded ctx region=%q account=%q, want jp / acct-1", gotRegion, gotAccount)
+		}
+	})
 }
 
 func TestDRMHTTPClientUsesConfiguredOrBoundedDefault(t *testing.T) {

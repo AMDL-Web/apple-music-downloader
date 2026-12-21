@@ -401,12 +401,6 @@ func (b *PlaybackBinding) Reporter(ctx context.Context, transport http.RoundTrip
 	return b.local.Reporter(ctx, transport, onError)
 }
 
-func (b *PlaybackBinding) observeLocalOutcome(ctx context.Context, err error) {
-	if b != nil && b.local != nil && b.client != nil {
-		b.client.observeError(ctx, b.scope.AccountID, err)
-	}
-}
-
 // HasReadyAccount reports whether this foreground binding is backed by an
 // active local login capable of Apple Music video webPlayback and DRM calls.
 func (b *PlaybackBinding) HasReadyAccount() bool {
@@ -436,7 +430,6 @@ func (b *PlaybackBinding) ClassicDispatch(ctx context.Context, adamID string) (*
 		return nil, nil
 	}
 	disp, err := b.local.ClassicDispatch(ctx, adamID)
-	b.observeLocalOutcome(ctx, err)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -450,20 +443,31 @@ func (b *PlaybackBinding) WebPlaybackMusicVideo(ctx context.Context, adamID stri
 		return ampapi.WebPlaybackVideo{}, ErrUnavailable
 	}
 	vid, err := b.local.WebPlaybackMusicVideo(ctx, adamID)
-	b.observeLocalOutcome(ctx, err)
 	if err != nil {
 		return ampapi.WebPlaybackVideo{}, mapError(err)
 	}
 	return vid, nil
 }
 
+// InvalidateWebPlaybackMusicVideo evicts cached music-video webPlayback
+// metadata for adamID on this bound local login.
+func (b *PlaybackBinding) InvalidateWebPlaybackMusicVideo(ctx context.Context, adamID string) {
+	if b != nil && b.local != nil {
+		b.local.InvalidateWebPlaybackMusicVideo(ctx, adamID)
+	}
+}
+
 // AcquireDRMLicense exchanges a PlayReady or Widevine license challenge pinned
 // strictly to this bound local login.
 func (b *PlaybackBinding) AcquireDRMLicense(ctx context.Context, adamID, keySystem, keyURI string, challenge []byte) ([]byte, error) {
-	if !b.Ready() || b.local == nil || b.client == nil {
+	if !b.Ready() || b.local == nil {
 		return nil, ErrUnavailable
 	}
-	return b.client.AcquireDRMLicense(amcore.WithAccount(ctx, b.scope.AccountID), adamID, keySystem, keyURI, challenge)
+	raw, err := b.local.AcquireDRMLicense(ctx, adamID, keySystem, keyURI, challenge)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return raw, nil
 }
 
 // AcquireFairPlayMusicVideoKey acquires and unwraps a FairPlay content key
@@ -473,11 +477,18 @@ func (b *PlaybackBinding) AcquireFairPlayMusicVideoKey(ctx context.Context, adam
 		return nil, ErrUnavailable
 	}
 	km, err := b.local.AcquireFairPlayMusicVideoKey(ctx, adamID, keyURI, opts)
-	b.observeLocalOutcome(ctx, err)
 	if err != nil {
 		return nil, mapError(err)
 	}
 	return km, nil
+}
+
+// InvalidateMusicVideoKey evicts keyURI from this bound local login's
+// in-memory music-video FairPlay key cache.
+func (b *PlaybackBinding) InvalidateMusicVideoKey(keyURI string) {
+	if b != nil && b.local != nil {
+		b.local.InvalidateMusicVideoKey(keyURI)
+	}
 }
 
 // remoteFairPlayEngine adapts a remote-backed PlaybackBinding to

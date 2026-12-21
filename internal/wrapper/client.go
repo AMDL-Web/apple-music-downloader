@@ -375,18 +375,11 @@ func (c *Client) accountLabelByID(id string) string {
 }
 
 // isSessionExpiredError recognizes Apple Store / media-user-token session
-// expiry across both sentinel errors and wrapped SDK error text.
+// expiry via canonical sentinel errors and structured AMP API auth rejections.
 func isSessionExpiredError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, ErrSessionExpired) || errors.Is(err, amcore.ErrSessionExpired) || ampapi.IsUserTokenRejected(err) {
-		return true
-	}
-	low := strings.ToLower(err.Error())
-	return strings.Contains(low, "session expired") ||
-		strings.Contains(low, "media-user-token rejected") ||
-		strings.Contains(low, "mzfinance.notauthenticated")
+	return errors.Is(err, ErrSessionExpired) ||
+		errors.Is(err, amcore.ErrSessionExpired) ||
+		ampapi.IsUserTokenRejected(err)
 }
 
 // Normalize errors that have already crossed the wrapper adapter.
@@ -1929,7 +1922,7 @@ func mapError(err error) error {
 	case errors.Is(err, amcore.ErrReauthRequired):
 		return fmt.Errorf("%w: %v", ErrReauthRequired, err)
 	case errors.Is(err, amcore.ErrDeviceLimitReached):
-		return fmt.Errorf("%w: %v", ErrDeviceLimitReached, err)
+		return fmt.Errorf("%w: %w", ErrDeviceLimitReached, err)
 	case errors.Is(err, amcore.ErrCredentialsUnusable):
 		return fmt.Errorf("%w: %v", ErrCredentialsUnusable, err)
 	case errors.Is(err, amcore.ErrAuthenticationFailed):

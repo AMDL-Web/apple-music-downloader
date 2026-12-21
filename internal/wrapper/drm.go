@@ -2,7 +2,6 @@ package wrapper
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -68,117 +67,85 @@ func (c *Client) ProbeAccount(ctx context.Context) (context.Context, string) {
 	return ctx, ""
 }
 
-// runLocalDRMWithFailover executes a local-only MV webPlayback / DRM license
-// call with the same candidate priority, fault observation, session-expiry
-// circuit breaking, same-region failover, and error mapping used by audio.
-func runLocalDRMWithFailover[T any](
-	c *Client,
-	ctx context.Context,
-	localOp func(ctx context.Context) (T, error),
-) (T, error) {
-	var zero T
-	sel, regionOnly, candidates, explicit := c.localCandidatesForContext(ctx)
-	if len(candidates) == 0 {
-		v, err := localOp(ctx)
-		if !regionOnly && sel != "" {
-			c.observeError(ctx, sel, err)
-		}
-		if err != nil {
-			return zero, mapError(err)
-		}
-		return v, nil
-	}
-	var (
-		lastErr        error
-		failedAccounts []string
-		triedAny       bool
-	)
-	for _, id := range candidates {
-		if !explicit && c.isSchedulingExcluded(id) {
-			continue
-		}
-		triedAny = true
-		acctCtx := amcore.WithAccount(ctx, id)
-		v, err := localOp(acctCtx)
-		c.observeError(acctCtx, id, err)
-		if err == nil {
-			return v, nil
-		}
-		lastErr = err
-		if ctx != nil && ctx.Err() != nil {
-			return zero, mapError(err)
-		}
-		if isAccountFailoverError(err) {
-			if lbl := strings.TrimSpace(c.accountLabelByID(id)); lbl != "" {
-				failedAccounts = append(failedAccounts, lbl)
-			}
-		}
-		if explicit || !isAccountFailoverError(err) {
-			mapped := mapError(err)
-			if len(failedAccounts) > 0 && isAccountFailoverError(err) {
-				return zero, fmt.Errorf("account %s: %w", strings.Join(failedAccounts, ", "), mapped)
-			}
-			return zero, mapped
-		}
-	}
-	if !triedAny {
-		v, err := localOp(ctx)
-		if !regionOnly && sel != "" {
-			c.observeError(ctx, sel, err)
-		}
-		if err != nil {
-			return zero, mapError(err)
-		}
-		return v, nil
-	}
-	mapped := mapError(lastErr)
-	if len(failedAccounts) > 0 && isAccountFailoverError(lastErr) {
-		return zero, fmt.Errorf("account %s: %w", strings.Join(failedAccounts, ", "), mapped)
-	}
-	return zero, mapped
-}
-
 // WebPlaybackMusicVideo resolves the multi-DRM HLS master playlist metadata for
-// catalog music video adamID using an active signed-in local account.
+// catalog music video adamID via amcore.Manager's pooled routing, health
+// observation, bounded LRU cache, and singleflight.
 func (c *Client) WebPlaybackMusicVideo(ctx context.Context, adamID string) (ampapi.WebPlaybackVideo, error) {
 	if c == nil || (c.mgr == nil && c.nativeWebPlaybackMVFn == nil) {
 		return ampapi.WebPlaybackVideo{}, ErrUnavailable
 	}
-	return runLocalDRMWithFailover(c, ctx, func(callCtx context.Context) (ampapi.WebPlaybackVideo, error) {
-		if c.nativeWebPlaybackMVFn != nil {
-			return c.nativeWebPlaybackMVFn(callCtx, adamID)
-		}
-		return c.mgr.WebPlaybackMusicVideo(callCtx, adamID)
-	})
+	var (
+		vid ampapi.WebPlaybackVideo
+		err error
+	)
+	if c.nativeWebPlaybackMVFn != nil {
+		vid, err = c.nativeWebPlaybackMVFn(ctx, adamID)
+	} else {
+		vid, err = c.mgr.WebPlaybackMusicVideo(ctx, adamID)
+	}
+	if err != nil {
+		return ampapi.WebPlaybackVideo{}, mapError(err)
+	}
+	return vid, nil
+}
+
+// InvalidateWebPlaybackMusicVideo evicts cached music-video webPlayback
+// metadata for adamID on the underlying amcore.Manager.
+func (c *Client) InvalidateWebPlaybackMusicVideo(ctx context.Context, adamID string) {
+	if c != nil && c.mgr != nil {
+		c.mgr.InvalidateWebPlaybackMusicVideo(ctx, adamID)
+	}
 }
 
 // AcquireDRMLicense exchanges a PlayReady or Widevine license challenge against
-// Apple's acquireWebPlaybackLicense endpoint using an active signed-in account.
+// Apple's acquireWebPlaybackLicense endpoint via amcore.Manager's account pool.
 func (c *Client) AcquireDRMLicense(ctx context.Context, adamID, keySystem, keyURI string, challenge []byte) ([]byte, error) {
 	if c == nil || (c.mgr == nil && c.nativeAcquireDRMLicenseFn == nil) {
 		return nil, ErrUnavailable
 	}
-	return runLocalDRMWithFailover(c, ctx, func(callCtx context.Context) ([]byte, error) {
-		if c.nativeAcquireDRMLicenseFn != nil {
-			return c.nativeAcquireDRMLicenseFn(callCtx, adamID, keySystem, keyURI, challenge)
-		}
-		return c.mgr.AcquireDRMLicense(callCtx, adamID, keySystem, keyURI, challenge)
-	})
+	var (
+		raw []byte
+		err error
+	)
+	if c.nativeAcquireDRMLicenseFn != nil {
+		raw, err = c.nativeAcquireDRMLicenseFn(ctx, adamID, keySystem, keyURI, challenge)
+	} else {
+		raw, err = c.mgr.AcquireDRMLicense(ctx, adamID, keySystem, keyURI, challenge)
+	}
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return raw, nil
 }
 
 // AcquireFairPlayMusicVideoKey acquires and unwraps a built-in FairPlay content
 // key (including out-of-band ContentIV when present) for an enhanced-HLS music
-// video track using an active signed-in local account.
+// video track via amcore.Manager's pooled routing and bounded key cache.
 func (c *Client) AcquireFairPlayMusicVideoKey(ctx context.Context, adamID, keyURI string, opts amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error) {
 	if c == nil || (c.mgr == nil && c.nativeAcquireFairPlayMVKeyFn == nil) {
 		return nil, ErrUnavailable
 	}
-	return runLocalDRMWithFailover(c, ctx, func(callCtx context.Context) (*amcore.KeyMaterial, error) {
-		if c.nativeAcquireFairPlayMVKeyFn != nil {
-			return c.nativeAcquireFairPlayMVKeyFn(callCtx, adamID, keyURI, opts)
-		}
-		return c.mgr.AcquireFairPlayMusicVideoKey(callCtx, adamID, keyURI, opts)
-	})
+	var (
+		km  *amcore.KeyMaterial
+		err error
+	)
+	if c.nativeAcquireFairPlayMVKeyFn != nil {
+		km, err = c.nativeAcquireFairPlayMVKeyFn(ctx, adamID, keyURI, opts)
+	} else {
+		km, err = c.mgr.AcquireFairPlayMusicVideoKey(ctx, adamID, keyURI, opts)
+	}
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return km, nil
+}
+
+// InvalidateMusicVideoKey evicts keyURI from amcore.Manager's in-memory
+// music-video FairPlay key cache.
+func (c *Client) InvalidateMusicVideoKey(keyURI string) {
+	if c != nil && c.mgr != nil {
+		c.mgr.InvalidateMusicVideoKey(keyURI)
+	}
 }
 
 // HTTPClient returns a bounded HTTP client suitable for fetching Apple HLS
