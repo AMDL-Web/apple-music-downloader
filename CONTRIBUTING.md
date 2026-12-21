@@ -102,13 +102,15 @@ runner. Compare with `make cover COVER_EXEC=` to check the unsplit baseline.
 Use the merged `build/cover/coverage.out` for coverage, not an individual
 process's percentage. `make test` and targeted retries stay unsplit.
 
-With a local GPU and `motion-lint`, `make verify` and visual edits under
-`make verify-changed` also check five transitions and four static gradients.
-`make verify-gpu` requires the local setup instead of skipping it. Headless CI
-sets `AMDL_SKIP_UI_PIXEL_PROBES=1` on its `Tests` job so CPU software-raster
-pixel probes and golden stills run locally (`make verify` / `make verify-changed`
-on UI edits) while CI continues to run every desktop layout, geometry, routing,
-and reactive test.
+CPU and GPU tests are strictly separated with zero CPU software-raster fallback:
+every visual/pixel probe (`apps/desktop/internal/ui`, `widgets`, `artwork`,
+`golden`, `TestGPUMotion`, and `gpu-banding`) renders exclusively on a real
+hardware GPU and fails loudly when no hardware GPU is available. Headless cloud
+CI explicitly sets `AMDL_SKIP_GPU_TESTS=1` so cloud runners execute all CPU
+logic, layout, geometry, routing, reactive, and race tests while skipping GPU
+visual tests cleanly. Local `make test`, `make verify`, `make verify-gpu`, and
+`make verify-changed` (on UI/motion/theme edits) require and run the hardware
+GPU visual tests, enforced before push by the local `pre-push` stamp check.
 
 ## Tests
 

@@ -1,6 +1,7 @@
 package widgets
 
 import (
+	"amdl/apps/desktop/internal/testkit"
 	"bytes"
 	"image/color"
 	"math"
@@ -76,7 +77,7 @@ func TestStageBarPartialFillDoesNotInflateNarrowSegments(t *testing.T) {
 	}, width+padX*2, height)
 	tt.SetScale(1)
 	tt.Advance(2 * time.Second)
-	img := tt.Image()
+	img := testkit.RenderImage(t, tt)
 	at := func(x float32) color.RGBA { return img.RGBAAt(int(x), height/2) }
 
 	ws := stageSegmentWidths(width, gap, max(height, 4))
@@ -121,7 +122,7 @@ func TestShowStageBarEasesDiscreteProgressJumps(t *testing.T) {
 	tt.Advance(time.Second)
 
 	countRed := func() int {
-		img := tt.Image()
+		img := testkit.RenderImage(t, tt)
 		n := 0
 		for x := 10; x < 310; x++ {
 			if same(img.RGBAAt(x, 5), red) {
@@ -226,7 +227,7 @@ func TestProgressStripesFollowRefresh(t *testing.T) {
 			check(true)
 			tt.SetWindowHidden(true)
 			check(false)
-			paused := append([]byte(nil), tt.Image().Pix...)
+			paused := append([]byte(nil), testkit.RenderImage(t, tt).Pix...)
 			tt.Advance(2500 * time.Millisecond)
 			// Another part of the window may still need to settle while hidden.
 			before := tt.Stats().Painted
@@ -235,7 +236,7 @@ func TestProgressStripesFollowRefresh(t *testing.T) {
 				t.Error("hidden bar kept painting")
 			}
 			tt.SetWindowHidden(false)
-			if !bytes.Equal(paused, tt.Image().Pix) {
+			if !bytes.Equal(paused, testkit.RenderImage(t, tt).Pix) {
 				t.Error("stripes jumped across the time spent hidden")
 			}
 			check(true)
@@ -275,7 +276,7 @@ func TestStageStripeShaderMatchesDiagonalGeometry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tt0 := render(tc.useShader, 0)
 			defer tt0.Close()
-			img0 := tt0.Image()
+			img0 := testkit.RenderImage(t, tt0)
 
 			// Check 45° slant invariance: (x, y) and (x-4, y+4) share the same u = x+y.
 			litA := img0.RGBAAt(24, 0) // x=24.5, y=0.5 -> x+y = 25.0 = 2*11.3 + 2.4 (inside [0,4])
@@ -294,7 +295,7 @@ func TestStageStripeShaderMatchesDiagonalGeometry(t *testing.T) {
 			// Advancing shift by +5.0 must translate the stripe rightward by +5.0 px.
 			tt5 := render(tc.useShader, 5.0)
 			defer tt5.Close()
-			img5 := tt5.Image()
+			img5 := testkit.RenderImage(t, tt5)
 			litShifted := img5.RGBAAt(29, 0)  // x+y-5 = 25.0 (now inside stripe)
 			darkShifted := img5.RGBAAt(24, 0) // x+y-5 = 20.0 (now inside gap)
 			if litShifted != litA {

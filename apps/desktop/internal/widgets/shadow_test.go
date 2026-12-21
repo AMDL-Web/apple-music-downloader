@@ -1,6 +1,7 @@
 package widgets
 
 import (
+	"amdl/apps/desktop/internal/testkit"
 	"math"
 	"testing"
 
@@ -74,7 +75,7 @@ func TestBackdropShadowShowsNoSteps(t *testing.T) {
 			t.Cleanup(tt.Close)
 			tt.SetScale(1)
 			tt.Frame()
-			img := tt.Image()
+			img := testkit.RenderImage(t, tt)
 
 			// Moving rightward away from the shadow caster (x=230), the
 			// 5x5-averaged blue channel must rise smoothly from shadowed dark
@@ -146,7 +147,7 @@ func TestSoftShadowSolidAndBackdropCutout(t *testing.T) {
 			t.Cleanup(tt.Close)
 			tt.SetScale(1)
 			tt.Frame()
-			img := tt.Image()
+			img := testkit.RenderImage(t, tt)
 
 			// 1. Inside the caster rect (x=130..190, y=75..105), cutout must
 			// leave the underlying ground untouched.
