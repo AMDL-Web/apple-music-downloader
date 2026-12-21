@@ -12,8 +12,8 @@ import (
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
-	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
+	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 
 	"amdl/internal/mvstream"
 	"amdl/internal/wrapper"

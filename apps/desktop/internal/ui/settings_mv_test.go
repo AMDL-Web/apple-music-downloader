@@ -12,6 +12,7 @@ import (
 
 func TestMusicVideoFieldOffTracksDRMCapabilities(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a := settingsWindowApp()
 	a.Store.Config.Values["download"] = map[string]any{
 		"quality_priority":          []any{"alac", "aac"},
