@@ -161,3 +161,118 @@ func TestVideoInCollectionKeepsTrackTableAndSquareCover(t *testing.T) {
 		t.Fatalf("lost track order: %+v, %+v", first, second)
 	}
 }
+
+// TestVideoDetailOpensAndClosesWithPageMotion guards against a PageMotion=true
+// flight deadlock where standalone music-video detail pages omitted a flight
+// destination registration, leaving f.ready=false forever, the detail layer
+// invisible, and flightGuard blocking all clicks on the Queue screen.
+func TestVideoDetailOpensAndClosesWithPageMotion(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Settings.HideSidebar = true
+	a.PageMotion = true
+	a.Screen = ScreenQueue
+
+	now := time.Now()
+	mvJob := &store.Job{
+		Job: domain.Job{
+			ID:           "mv-job-1",
+			Type:         "music-video",
+			ResourceKind: domain.ResourceMusicVideo,
+			ResourceID:   "1440933869",
+			Title:        "Delicate",
+			ArtistName:   "Taylor Swift",
+			Status:       domain.JobCompleted,
+			TotalItems:   1,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+		Items: []domain.JobItem{{
+			ID:         "mv-item-1",
+			Kind:       "music-video",
+			Title:      "Delicate",
+			Status:     domain.ItemCompleted,
+			DurationMS: 234000,
+			Codec:      "hevc",
+			OutputPath: "/videos/Delicate.mp4",
+		}},
+		Activity: []store.Activity{
+			{At: now, Text: "Completed download"},
+			{At: now.Add(-time.Second), Text: "Saved subtitles"},
+			{At: now.Add(-2 * time.Second), Text: "Added to queue"},
+		},
+	}
+	a.Store.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{mvJob.Job}})
+	if got := a.Store.Job(mvJob.ID); got != nil {
+		got.Items = mvJob.Items
+		got.Activity = mvJob.Activity
+	}
+	a.Store.SeedQueue([]store.Record{{
+		Ref:        domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "1440933869"},
+		Name:       "Delicate",
+		By:         "Taylor Swift",
+		ActivityAt: now,
+		Rollup:     domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+		DurationMS: 234000,
+		VideoFile:  &domain.VideoFileSpec{LastJobID: mvJob.ID, QualityLabel: "1080p", Codec: "hevc", FileSize: 280_000_000},
+	}})
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	// Click the MV directly from the Queue screen (real user path).
+	if err := tt.Click("Delicate"); err != nil {
+		t.Fatalf("click MV on queue: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+
+	if a.Screen != ScreenAlbum {
+		t.Fatalf("expected ScreenAlbum after clicking MV, got %v", a.Screen)
+	}
+	if !a.fly.ready || a.fly.moving || a.fly.q < 0.99 {
+		t.Fatalf("standalone MV flight did not settle: ready=%v moving=%v q=%.3f", a.fly.ready, a.fly.moving, a.fly.q)
+	}
+	poster := videoBounds(t, tt, locales.AlbumArtworkLabel())
+	if poster.X != 0 || poster.Y != 0 || poster.W < 1200 {
+		t.Fatalf("standalone video theater = %+v, want full-bleed from (0,0)", poster)
+	}
+
+	// Verify controls inside the detail page are interactive (not blocked by flightGuard).
+	if err := tt.Click(locales.VideoLogShowAll(3)); err != nil {
+		t.Fatalf("detail page not interactive after open: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Added to queue"); !ok {
+		t.Fatal("expected expanded activity entry after click")
+	}
+
+	// Navigate Back via titlebar button and verify clean settle back to Queue.
+	if err := tt.Click(locales.NavQueue()); err != nil {
+		t.Fatalf("click Back to Queue: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+
+	if a.Screen != ScreenQueue {
+		t.Fatalf("expected ScreenQueue after Back, got %v", a.Screen)
+	}
+	if a.fly.moving || a.fly.q > 0.01 || a.fly.ready {
+		t.Fatalf("standalone MV close flight did not settle: ready=%v moving=%v q=%.3f", a.fly.ready, a.fly.moving, a.fly.q)
+	}
+
+	// Re-open the MV a second time to confirm flight state resets cleanly.
+	if err := tt.Click("Delicate"); err != nil {
+		t.Fatalf("re-click MV on queue: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+	if a.Screen != ScreenAlbum || !a.fly.ready || a.fly.moving {
+		t.Fatalf("re-open MV flight failed: screen=%v ready=%v moving=%v q=%.3f", a.Screen, a.fly.ready, a.fly.moving, a.fly.q)
+	}
+}

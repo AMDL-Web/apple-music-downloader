@@ -323,15 +323,9 @@ func (a *App) View() {
 							a.setupScreen()
 						})
 					}, func() {
-						bar := c.TitleBar()
 						ui.Box().Style(
 							s.Position(s.Absolute),
-							s.Top(func() s.Length {
-								if a.isStandaloneVideoScreen() {
-									return s.Px(0)
-								}
-								return s.Px(max(52, bar.Get().Height))
-							}),
+							s.Top(0),
 							s.Left(0), s.Right(0), s.Bottom(0),
 						).Children(func() { a.screens(pageWidth) })
 						a.titleBar(sideWidth, func() bool {

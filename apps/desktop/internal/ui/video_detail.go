@@ -29,13 +29,15 @@ func (a *App) isStandaloneVideoPage() bool {
 	return a.Store.Search.Album.ID == "" && a.Store.Detail().IsMusicVideo()
 }
 
-// isStandaloneVideoScreen reactively reports whether the active main screen is
-// the full-bleed standalone music-video detail view.
+// isStandaloneVideoScreen reactively reports whether the active (or
+// currently transitioning) album layer is the full-bleed standalone
+// music-video detail view.
 func (a *App) isStandaloneVideoScreen() bool {
 	_ = a.sig.screen.Get()
+	_ = a.sig.fly.Get()
 	_ = a.sig.revJobStatus.Get()
 	_ = a.sig.revAlbum.Get()
-	return a.sig.screen.Get() == ScreenAlbum && a.isStandaloneVideoPage()
+	return (a.sig.screen.Get() == ScreenAlbum || a.fly.moving) && a.isStandaloneVideoPage()
 }
 
 func (a *App) canPlayStandaloneVideo(j *store.Job) bool {
@@ -204,7 +206,16 @@ func (a *App) videoDetailScreen() {
 
 	scrollHost := ui.Box().Key("video-detail-host").Style(
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+		s.Background(func() s.Color {
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			if ThemeHasWallpaper(a.activeThemeDef()) {
+				return s.Transparent
+			}
+			return adaptiveInk.Ground
+		}),
 	)
+	a.flyStandalonePage(scrollHost)
 	scrollHost.Children(func() {
 		sc := ui.ScrollView().Key("video-detail-scroll").TrackScroll(st).Style(
 			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
