@@ -275,7 +275,7 @@ export async function verifyPullRequestGpuGate({
   allowed.add('lyjw131[bot]');
 
   const deadline = Date.now() + Math.max(0, pollTimeoutMs);
-  let lastReason = 'no status check attempted';
+  let lastReason;
   let attempt = 0;
 
   while (true) {
