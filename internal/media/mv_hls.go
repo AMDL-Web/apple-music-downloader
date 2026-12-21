@@ -1605,6 +1605,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		r.output.release()
 		return true, err
 	}
+	noteTransferStarted(ctx)
 
 	maxAttempts := r.maxAttempts()
 	fetchCap := clampAttempts(maxAttempts) - r.fetchRetriesUsed

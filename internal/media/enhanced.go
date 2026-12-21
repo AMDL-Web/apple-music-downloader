@@ -318,6 +318,7 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 		pressure.returnPermits(nil, releaseInFlight)
 		return selectedDownloadMedia{}, err
 	}
+	noteTransferStarted(ctx)
 	set(domain.ItemDownloading, fmt.Sprintf("Downloading %s encrypted media", codecName), startDownload)
 	cdnWatch = d.startCDNWatchdog(ctx, codecName)
 	dlSpan := logging.BeginPerfSpan(ctx, d.logger, "cdn_download", "codec", codec)

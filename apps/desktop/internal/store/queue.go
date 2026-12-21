@@ -16,6 +16,39 @@ type queueMove struct {
 	order []string
 }
 
+// RunningJobs returns the currently running jobs in start order (oldest started
+// first, newest started last), matching the console's run order so a queued
+// job promoted to running stays in place at the bottom of the running block
+// instead of leaping across other running jobs.
+func (s *Store) RunningJobs() []*Job {
+	if s.runningValid && s.runningVer == s.jobsVer {
+		return s.runningCache
+	}
+	var out []*Job
+	for _, j := range s.Jobs {
+		if j.Status == domain.JobRunning {
+			out = append(out, j)
+		}
+	}
+	sort.SliceStable(out, func(a, b int) bool { return startedBefore(out[a], out[b]) })
+	s.runningVer, s.runningValid, s.runningCache = s.jobsVer, true, out
+	return out
+}
+
+func startedBefore(a, b *Job) bool {
+	sa, sb := startedAt(a), startedAt(b)
+	if !sa.Equal(sb) {
+		return sa.Before(sb)
+	}
+	if runsBefore(a, b) {
+		return true
+	}
+	if runsBefore(b, a) {
+		return false
+	}
+	return a.seq < b.seq
+}
+
 // Queued returns the queued jobs in the order workers take them: the
 // lowest queue_order first. A move waiting for its answer already shows in
 // its new place.

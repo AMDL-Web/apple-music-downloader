@@ -13,7 +13,6 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
-	"amdl/internal/domain"
 )
 
 // queueRow is a job row's height in the queue. Up next places its rows by
@@ -38,9 +37,15 @@ func (a *App) queueRowHeightNow() float32 {
 	return queueRow
 }
 
-// queueSlide moves the rows of Up next as the codec list's do, but leaves
-// their colors to change at once on hover, as the queue's other rows do.
-var queueSlide = ui.Animate(&ui.Transition{Position: true, Animation: orderMotion})
+// queueRowMotion is a bounded, zero-overshoot glide for queue rows and Up next
+// height changes: keeping brisk tail velocity avoids the multi-frame quiet tail
+// and 1px snap of underdamped springs while keeping all sliding rows in
+// pixel-exact lockstep.
+var queueRowMotion = ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.CubicBezier(0.25, 0.1, 0.55, 0.92)}
+
+// queueSlide moves the drop slot of Up next in lockstep with its rows, while
+// leaving hover colors instant.
+var queueSlide = ui.Animate(&ui.Transition{Position: true, Animation: queueRowMotion})
 
 // queueHint tells assistive technology how the keyboard moves a queued job.
 func queueHint() string {
@@ -153,11 +158,7 @@ func placeJobWith(order []string, item string, y float32, running int, rowH floa
 
 func (a *App) upNextJobs() (running []*store.Job, order []string, byID map[string]*store.Job) {
 	s := a.Store
-	for _, j := range s.Jobs {
-		if j.Status == domain.JobRunning {
-			running = append(running, j)
-		}
-	}
+	running = s.RunningJobs()
 	queued := s.Queued()
 	order = make([]string, len(queued))
 	byID = make(map[string]*store.Job, len(queued))
@@ -240,13 +241,13 @@ func (a *App) upNext(compact func() bool) {
 			running, order, _ := a.upNextJobs()
 			return float32(len(running)+len(order)) * a.queueRowHeight()
 		}
-		boxH := ui.NewAnimated(ui.Untrack(targetBoxH), orderMotion)
+		boxH := ui.NewAnimated(ui.Untrack(targetBoxH), queueRowMotion)
 		ui.Watch(targetBoxH, func(h, _ float32) {
 			if !a.PageMotion || c.Preferences().ReduceMotion {
 				boxH.Jump(h)
 				return
 			}
-			boxH.Animate(h, ctxSlowed(c, orderMotion))
+			boxH.Animate(h, ctxSlowed(c, queueRowMotion))
 		})
 
 		box := ui.Box().Key("up-next-rows").Ref(&d.rows).Style(
@@ -319,9 +320,9 @@ func (a *App) upNextRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 
 	// Animate all vertical row motion (sibling slides, queued->running
 	// promotion, keyboard/menu moves, and drop/cancel landings) through one
-	// LivePose spring so layout transitions and landing offsets never double up.
-	animX := ui.NewAnimated(0, orderMotion)
-	animY := ui.NewAnimated(0, orderMotion)
+	// bounded LivePose track so rows never overshoot, cross, or double up.
+	animX := ui.NewAnimated(0, queueRowMotion)
+	animY := ui.NewAnimated(0, queueRowMotion)
 	prevTop := ui.Untrack(topMemo.Get)
 	var seenLandGen uint64
 	type queueRowAnimState struct {
@@ -346,7 +347,7 @@ func (a *App) upNextRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 				animY.Jump(0)
 				return
 			}
-			anim := ctxSlowed(c, orderMotion)
+			anim := ctxSlowed(c, queueRowMotion)
 			animX.Jump(d.land.X)
 			animY.Jump(d.land.Y)
 			animX.Animate(0, anim)
@@ -363,16 +364,13 @@ func (a *App) upNextRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 				return
 			}
 			animY.Jump(delta)
-			animY.Animate(0, ctxSlowed(c, orderMotion))
+			animY.Animate(0, ctxSlowed(c, queueRowMotion))
 		}
 	})
 
 	zIdxMemo := item.Select(func(st *upNextJobSnap) int {
 		if st.LandGen != 0 && st.LandAtNano != 0 && c.Now().Sub(time.Unix(0, st.LandAtNano)) < orderLanding {
 			return 2
-		}
-		if st.Running {
-			return 1
 		}
 		return 0
 	})
@@ -401,7 +399,12 @@ func (a *App) upNextRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 			}
 			return 1
 		}),
-		ui.LivePose(ui.AnimatedPose{X: animX, Y: animY}),
+		ui.LivePose(func() style.Transform {
+			return style.Transform{
+				X: snapAnimatedOffset(c, animX.Get()),
+				Y: snapAnimatedOffset(c, animY.Get()),
+			}
+		}),
 	}
 	if a.PageMotion {
 		rowAttrs = append(rowAttrs, style.Dynamic(func() style.Attr {
