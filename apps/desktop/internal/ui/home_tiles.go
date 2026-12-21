@@ -111,9 +111,8 @@ const (
 )
 
 type keyedHitKey struct {
-	key   string
-	url   string
-	index int
+	key string
+	url string
 }
 
 type indexedHit struct {

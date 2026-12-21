@@ -1034,7 +1034,7 @@ func (a *App) playSong(h client.SearchHit, account string) {
 		Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Account: account,
 		Storefront: firstNonEmptyStr(a.Store.PlaybackStorefront(h.URL, account), a.Store.SearchRegion()),
 		Duration:   time.Duration(h.DurationMS) * time.Millisecond, IsVideo: isVideo,
-		Atmos:      listening.AtmosHintFromTraits(h.AudioTraits)}
+		Atmos: listening.AtmosHintFromTraits(h.AudioTraits)}
 	t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
 	a.Player.play([]listening.Track{t}, 0)
 	if isVideo {

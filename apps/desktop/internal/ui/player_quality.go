@@ -667,6 +667,17 @@ func (p *Playback) effectiveTrackStreams(st listening.Status) []playerstate.Trac
 	return append([]playerstate.TrackStream{cur}, list...)
 }
 
+func goldTagText(text string) {
+	ui.Box().Children(func() {
+		tagText(text, s.Hex("#efc579"))
+		tagText(text, s.Hex("#fff4d1")).AccessHidden(true).PassThrough(true).
+			Style(s.Position(s.Absolute), s.Left(0), s.Top(0)).
+			Mask(ui.Mask{Image: ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
+				{At: 0, Color: s.Transparent}, {At: .55, Color: deckWhite}, {At: 1, Color: s.Transparent},
+			}}})
+	})
+}
+
 // deckPopoverGlass provides AMDL's unified translucent Liquid Glass material
 // for Now Playing and Spatial Stage popovers so they inherit the active cover
 // light or wallpaper theme naturally while blurring text behind them.
@@ -730,14 +741,7 @@ func (a *App) qualityBadge() {
 							tagText(b.text, deckMuted)
 							return
 						}
-						ui.Box().Children(func() {
-							tagText(b.text, s.Hex("#efc579"))
-							tagText(b.text, s.Hex("#fff4d1")).AccessHidden(true).PassThrough(true).
-								Style(s.Position(s.Absolute), s.Left(0), s.Top(0)).
-								Mask(ui.Mask{Image: ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
-									{At: 0, Color: s.Transparent}, {At: .55, Color: deckWhite}, {At: 1, Color: s.Transparent},
-								}}})
-						})
+						goldTagText(b.text)
 					})
 				})
 			})

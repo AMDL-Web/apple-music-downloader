@@ -75,20 +75,37 @@ func (b *binding) localVideo(ctx context.Context, id string) (ResolvedVideo, err
 		}
 		for _, path := range paths[id] {
 			if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-				return ResolvedVideo{
+				opt := mvstream.StreamOption{
+					ID:       "local",
+					Protocol: "local",
+					Label:    "Local · " + filepath.Base(path),
+					Quality:  "local",
+				}
+				rv := ResolvedVideo{
 					Protocol:  "local",
 					Quality:   "local",
 					StreamID:  "local",
 					LocalPath: path,
 					FileSize:  info.Size(),
 					Available: []string{"local"},
-					Streams: []mvstream.StreamOption{{
-						ID:       "local",
-						Protocol: "local",
-						Label:    "Local · " + filepath.Base(path),
-						Quality:  "local",
-					}},
-				}, nil
+				}
+				if probed, ok := probeLocalVideoFile(path, info.Size()); ok {
+					if probed.Quality != "" {
+						opt.Quality = probed.Quality
+					}
+					opt.Width = probed.Width
+					opt.Height = probed.Height
+					opt.VideoCodec = probed.VideoCodec
+					opt.VideoRange = probed.VideoRange
+					opt.FrameRate = probed.FrameRate
+					opt.Bandwidth = probed.Bandwidth
+					rv.Codec = probed.VideoCodec
+					if probed.Duration > 0 {
+						rv.Duration = probed.Duration
+					}
+				}
+				rv.Streams = []mvstream.StreamOption{opt}
+				return rv, nil
 			}
 		}
 	}

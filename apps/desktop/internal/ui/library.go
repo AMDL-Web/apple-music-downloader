@@ -223,7 +223,7 @@ func (a *App) videoLibrary() {
 		el := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("library-videos").TrackScroll(st)
 		a.bindScrollbar(el)
 		a.watchScroll("library-videos", st)
-		a.fadeEdges(el, st)
+		a.fadeEdgesSolid("library-videos", el, st, func() style.Color { return adaptiveInk.Ground }, nil)
 		a.noteView(el)
 		ui.Effect(func() {
 			if a.videoLibrarySelected() && v.Status == store.SearchReady && v.HasMore() && st.MaxY()-st.Y() < loadAhead+2*rowHeight(a.pageWidth()) {

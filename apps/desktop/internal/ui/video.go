@@ -423,15 +423,15 @@ func (a *App) videoPanel(accent func() s.Color) {
 func (a *App) videoRecordFacts(record func() *store.Record, compact func() bool) {
 	ui.Row().Style(s.Width(220), s.Align(s.Center)).Children(func() {
 		metaTextFn(func() string {
-			_ = a.sig.revQueue.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revJobStatus.Get()
 			r := record()
 			_ = a.recordRev(r.Ref)
 			if r.TracksMissing > 0 {
 				return locales.RecordStatusMissing()
 			}
 			last := a.Store.LastRun(r.Ref)
+			if last != nil {
+				_ = a.jobRev(last.ID)
+			}
 			if r.Failed() {
 				if last != nil && last.Error != "" {
 					return store.FriendlyDownloadError(last.Error)

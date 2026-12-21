@@ -97,7 +97,7 @@ func (a *App) playerSlot(gap ui.Element) {
 								if vp != nil {
 									ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
 								} else {
-									ui.Show(func() bool { return p.State.Get().Loading && p.State.Get().Failure == "" }, func() {
+									ui.Show(func() bool { return p.status.Get().Loading && p.status.Get().Failure == "" }, func() {
 										ui.Spinner().Style(s.FontSize(18), s.TextColor(deckWhite))
 									})
 								}

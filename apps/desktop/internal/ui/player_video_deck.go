@@ -73,33 +73,94 @@ func videoRangeBucket(opt playerrpc.VideoStreamOption) string {
 	}
 }
 
+func videoStreamTier(opt playerrpc.VideoStreamOption) string {
+	tier := strings.ToLower(strings.TrimSpace(opt.Quality))
+	if tier == "" || tier == "local" {
+		if opt.Height >= 2000 || opt.Width >= 3200 {
+			return "2160p"
+		}
+		if opt.Height >= 1000 || opt.Width >= 1600 {
+			return "1080p"
+		}
+		if opt.Height >= 680 || opt.Width >= 1100 {
+			return "720p"
+		}
+		if opt.Height >= 440 || opt.Width >= 700 {
+			return "480p"
+		}
+		if opt.Height > 0 {
+			return strconv.Itoa(opt.Height) + "p"
+		}
+		return ""
+	}
+	return tier
+}
+
+// videoStreamMediaSignature returns the protocol-independent media identity
+// ("<tier>|<codec>|<range>") used to match a downloaded local file against its
+// corresponding online stream, or "" when either tier or codec is unknown.
+func videoStreamMediaSignature(opt playerrpc.VideoStreamOption) string {
+	tier := videoStreamTier(opt)
+	codec := videoCodecFamily(opt.VideoCodec)
+	if tier == "" || codec == "" {
+		return ""
+	}
+	return tier + "|" + codec + "|" + videoRangeBucket(opt)
+}
+
 func videoStreamGroupKey(opt playerrpc.VideoStreamOption) string {
 	if opt.Protocol == "local" {
 		return "local"
 	}
-	tier := strings.ToLower(strings.TrimSpace(opt.Quality))
-	if tier == "" && opt.Height > 0 {
-		tier = strconv.Itoa(opt.Height) + "p"
-	}
-	return opt.Protocol + "|" + tier + "|" + videoCodecFamily(opt.VideoCodec) + "|" + videoRangeBucket(opt)
+	return opt.Protocol + "|" + videoStreamTier(opt) + "|" + videoCodecFamily(opt.VideoCodec) + "|" + videoRangeBucket(opt)
 }
 
-// partitionVideoStreams promotes the highest-bitrate stream for each distinct
-// (Protocol, Tier, Codec family, Dynamic range) group into primary, placing
-// lower-bitrate variants of the same group into extra ("More"). The active
-// stream is always kept visible in primary.
+// partitionVideoStreams builds the outer quality menu and the "More" overflow:
+//   - Local downloads stay in primary with their probed quality spec; any
+//     online stream matching a downloaded file's (tier, codec, dynamic range)
+//     is tucked into extra ("More") so the outer menu never duplicates it.
+//   - Classic streams are folded into extra ("More") whenever any non-classic
+//     stream (local or HLS) is present.
+//   - Remaining streams promote the highest-bitrate rendition for each distinct
+//     (Protocol, Tier, Codec family, Dynamic range) group into primary.
+//   - The currently active stream (activeID) is always kept visible in primary.
 func partitionVideoStreams(streams []playerrpc.VideoStreamOption, activeID string) (primary, extra []playerrpc.VideoStreamOption) {
 	if len(streams) == 0 {
 		return nil, nil
 	}
+	hasNonClassic := false
+	downloadedSigs := map[string]bool{}
+	for _, opt := range streams {
+		if opt.Protocol != "classic" {
+			hasNonClassic = true
+		}
+		if opt.Protocol == "local" {
+			if sig := videoStreamMediaSignature(opt); sig != "" {
+				downloadedSigs[sig] = true
+			}
+		}
+	}
+
+	promoted := make(map[int]bool, len(streams))
 	bestIdx := make(map[string]int, len(streams))
 	for i, opt := range streams {
+		if opt.Protocol == "local" {
+			promoted[i] = true
+			continue
+		}
+		if opt.Protocol == "classic" && hasNonClassic {
+			continue
+		}
+		if len(downloadedSigs) > 0 {
+			if sig := videoStreamMediaSignature(opt); sig != "" && downloadedSigs[sig] {
+				continue
+			}
+		}
 		k := videoStreamGroupKey(opt)
 		if prev, ok := bestIdx[k]; !ok || opt.Bandwidth > streams[prev].Bandwidth {
 			bestIdx[k] = i
 		}
 	}
-	promoted := make(map[int]bool, len(bestIdx)+1)
 	for _, idx := range bestIdx {
 		promoted[idx] = true
 	}
@@ -124,12 +185,47 @@ func partitionVideoStreams(streams []playerrpc.VideoStreamOption, activeID strin
 }
 
 func videoStreamTitleAndSpec(opt playerrpc.VideoStreamOption, detailed bool) (title, spec string) {
-	if opt.Protocol == "local" {
-		return locales.PlayerLocal(), ""
-	}
-	tier := videoQualityBadgeLabel(opt.Quality)
+	tierKey := videoStreamTier(opt)
 	rng := videoRangeBucket(opt)
 	codec := videoCodecFamily(opt.VideoCodec)
+
+	if opt.Protocol == "local" {
+		var specParts []string
+		if detailed && opt.Width > 0 && opt.Height > 0 {
+			specParts = append(specParts, fmt.Sprintf("%d×%d", opt.Width, opt.Height))
+		} else if tierKey != "" {
+			specParts = append(specParts, videoQualityBadgeLabel(tierKey))
+		}
+		switch rng {
+		case "DV":
+			specParts = append(specParts, "DV")
+		case "HDR":
+			specParts = append(specParts, "HDR")
+		case "HLG":
+			specParts = append(specParts, "HLG")
+		case "SDR":
+			if detailed && codec != "" {
+				specParts = append(specParts, "SDR")
+			}
+		}
+		if codec != "" {
+			specParts = append(specParts, codec)
+		}
+		if opt.FrameRate > 0 && (detailed || opt.FrameRate > 30.5) {
+			if opt.FrameRate-float64(int(opt.FrameRate)) < 0.05 {
+				specParts = append(specParts, fmt.Sprintf("%.0ffps", opt.FrameRate))
+			} else {
+				specParts = append(specParts, fmt.Sprintf("%.2ffps", opt.FrameRate))
+			}
+		}
+		if opt.Bandwidth >= 1_000_000 {
+			specParts = append(specParts, fmt.Sprintf("%.1fM", float64(opt.Bandwidth)/1_000_000))
+		} else if opt.Bandwidth >= 1_000 {
+			specParts = append(specParts, fmt.Sprintf("%dk", opt.Bandwidth/1_000))
+		}
+		return locales.PlayerLocal(), strings.Join(specParts, " · ")
+	}
+	tier := videoQualityBadgeLabel(opt.Quality)
 
 	var titleParts []string
 	if opt.Protocol == "classic" {
@@ -183,13 +279,16 @@ func videoStreamTriggerBadge(quality, streamID string, streams []playerrpc.Video
 	if streamID != "" {
 		for _, opt := range streams {
 			if opt.ID == streamID {
-				if opt.Protocol == "local" {
+				tierKey := videoStreamTier(opt)
+				if opt.Protocol == "local" && tierKey == "" && videoCodecFamily(opt.VideoCodec) == "" {
 					return locales.PlayerLocal(), false
 				}
-				tier := videoQualityBadgeLabel(opt.Quality)
+				tier := videoQualityBadgeLabel(tierKey)
+				if tierKey == "" {
+					tier = videoQualityBadgeLabel(opt.Quality)
+				}
 				rng := videoRangeBucket(opt)
-				q := strings.ToLower(strings.TrimSpace(opt.Quality))
-				gold := q == "2160p" || q == "4k" || rng == "DV" || rng == "HDR" || rng == "HLG"
+				gold := tierKey == "2160p" || tierKey == "4k" || rng == "DV" || rng == "HDR" || rng == "HLG"
 				switch rng {
 				case "DV":
 					return tier + " · DV", true
@@ -460,21 +559,43 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			// Liquid Glass buffering indicator until the first frame is ready.
 			ui.Show(func() bool {
 				vp := p.Video.Get()
-				st := p.State.Get()
+				st := p.status.Get()
 				return !p.VideoFloating.Get() && st.Failure == "" && (vp == nil || !vp.Ready() || st.Loading)
 			}, func() {
-				ui.Box().Style(
+				slowReveal := a.deckReveal(p.slow, 220*time.Millisecond, revealEase)
+				slowGone := func() bool { return !p.slow() && slowReveal() == 0 }
+				ui.Column().Style(
 					s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 					s.Align(s.Center), s.Justify(s.Center),
 				).PassThrough(true).Children(func() {
-					ui.Box().Style(
+					spin := ui.Box().Style(
 						s.Width(56), s.Height(56), s.Radius(28),
 						s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 						s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
 						s.Align(s.Center), s.Justify(s.Center),
 						a.fadePresence(),
-					).Material(deckPopoverGlass).Children(func() {
+					)
+					a.deckPopoverSurface(spin)
+					spin.Children(func() {
 						ui.Spinner().Style(s.FontSize(24), s.TextColor(deckWhite))
+					})
+					// Zero-height anchor below the spinner so the slow-connection
+					// notice fades in without shifting the centered spinner.
+					ui.Box().Style(s.Width(280), s.Height(0)).PassThrough(true).Children(func() {
+						ui.Row().Key("player-video-slow-notice").
+							Hidden(slowGone).IgnoreInput(true).AccessHidden(slowGone).
+							Style(
+								s.Position(s.Absolute), s.Top(14), s.Left(0), s.Right(0), s.Height(20),
+								s.Align(s.Center), s.Justify(s.Center), s.Gap(7),
+								ui.LiveOpacity(slowReveal),
+								ui.LivePose(func() s.Transform { return s.Transform{Y: (1 - slowReveal()) * 4} }),
+							).Children(func() {
+							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(s.Hex("#f3b75e")))
+							ui.Text(locales.PlayerSlowBuffering).Style(
+								s.FontSize(12.5), s.FontWeight(500), s.LineHeight(1.4),
+								s.SingleLine(true), s.TextColor(deckWhite.Alpha(.86)),
+							)
+						})
 					})
 				})
 			})
@@ -493,29 +614,40 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		})
 	})
 
+	// Persistent full-width top window drag strip (behind head's controls and
+	// independent of idle fade, matching audio Now Playing).
+	ui.Box().Key("player-video-drag-strip").Style(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
+		s.Height(func() s.Length { return s.Px(header()) }),
+	).DragWindow()
+
 	// Top-left floating bar: Liquid Glass collapse pill + title/artist pill.
-	head := ui.Row().Key("player-video-head").Style(
+	head := ui.Row().Key("player-video-head").PassThrough(true).Style(
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
 		s.Height(func() s.Length { return s.Px(header()) }),
 		s.PaddingStart(func() float32 { return max(20, bar.Get().Left+captionGap) }),
 		s.PaddingEnd(func() float32 { return max(20, bar.Get().Right+captionGap) }),
 		s.Align(s.Center), s.Gap(10),
-	).DragWindow()
+	)
 	deckPart(head, travel, .48, -10).Children(func() {
-		glassRow().Style(
+		collapsePill := glassRow().Style(
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
-		).Material(deckPopoverGlass).Children(func() {
+		)
+		a.deckPopoverSurface(collapsePill)
+		collapsePill.Children(func() {
 			back = deckTool("collapse", locales.PlayerCollapse(), icChevron, nil, exitOrCollapse)
 		})
 
-		ui.Row().Key("player-video-title-pill").Style(
+		titlePill := ui.Row().Key("player-video-title-pill").Style(
 			s.Height(deckCapsule), s.Radius(deckCapsule/2), s.Padding(0, 14, 0, 14),
 			s.Align(s.Center), s.Gap(6), s.Overflow(s.Clip),
 			s.MaxWidth(func() s.Length { return s.Px(min(540, max(180, c.Size().Get().Width-160))) }),
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
-		).Material(deckPopoverGlass).Children(func() {
+		)
+		a.deckPopoverSurface(titlePill)
+		titlePill.Children(func() {
 			ui.Text(func() string { return p.Current().Title }).Style(
 				s.FontSize(13.5), s.FontWeight(600), s.TextColor(deckWhite),
 				s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
@@ -543,12 +675,14 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		s.Justify(s.Center), s.Align(s.End),
 	).PassThrough(true)
 	deckPart(foot, travel, .6, 10).Children(func() {
-		ui.Column().Key("player-video-capsule").Style(
+		capsule := ui.Column().Key("player-video-capsule").Style(
 			s.Width(func() s.Length { return s.Px(capsuleWidth()) }),
 			s.Padding(10, 18, 10, 18), s.Gap(6), s.Radius(22),
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, .34)}),
-		).Material(deckPopoverGlass).Children(func() {
+		)
+		a.deckPopoverSurface(capsule)
+		capsule.Children(func() {
 			// Row 1: full-width seekable timeline + centered quality badge between timestamps
 			// (matching playingDeck's exact elapsed | qualityBadge | remaining rhythm).
 			var elapsed, remaining func() string
@@ -626,12 +760,14 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	ui.Show(p.VideoSwitchFailed.Get, func() {
 		ui.OnCleanup(c.After(3*time.Second, func() { p.VideoSwitchFailed.Set(false) }))
 		ui.Row().Style(s.Position(s.Absolute), s.Left(0), s.Right(stageRight), s.Bottom(124), s.Justify(s.Center)).PassThrough(true).Children(func() {
-			ui.Row().Style(
+			toast := ui.Row().Style(
 				s.Height(32), s.Padding(0, 14), s.Radius(16), s.Align(s.Center),
 				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
 				a.fadePresence(),
-			).Material(deckPopoverGlass).Children(func() {
+			)
+			a.deckPopoverSurface(toast)
+			toast.Children(func() {
 				ui.Text(locales.PlayerVideoUnavailable()).Style(s.FontSize(12), s.TextColor(deckWhite), s.SingleLine(true))
 			})
 		})
@@ -641,7 +777,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	// registering every interactive leaf so focus keeps chrome awake and faded
 	// buttons pass pointer hits cleanly to the video stage.
 	keepChrome := func() bool {
-		return qualityOpen.Get() || captionsOpen.Get() || queueOpen() || p.VideoSwitching.Get() || !p.Playing() || p.State.Get().Loading
+		return qualityOpen.Get() || captionsOpen.Get() || queueOpen() || p.VideoSwitching.Get() || !p.Playing() || p.status.Get().Loading
 	}
 	controls := make([]ui.Element, 0, 15)
 	controls = append(controls, back, mute, volume, sliderEl, queueBtn, fsBtn)
@@ -675,28 +811,28 @@ func (a *App) videoQualityBadge(open, moreOpen *ui.Signal[bool]) ui.Element {
 			p.LoadVideoChoices()
 		}
 		open.Set(!open.Peek())
-	}).Style(
+	}).Group().Style(
 		s.Height(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(s.CursorPointer), s.Pressed(s.Scale(.97)), ui.Animate(deckTouch),
+		s.Cursor(s.CursorPointer),
 		s.When(func() bool { return !hasAny() }, s.Opacity(0)),
 	).PassThrough(func() bool { return !hasAny() })
 	trigger.Children(func() {
-		ui.DynamicOn(func() badge {
-			lbl, gold := videoStreamTriggerBadge(p.VideoQuality.Get(), p.VideoStreamID.Get(), p.VideoStreams.Get())
-			return badge{text: lbl, gold: gold}
-		}, func(b badge) {
-			ui.Row().Style(stTagBase, s.When(p.VideoSwitching.Get, s.Opacity(.52))).Children(func() {
-				if !b.gold {
-					tagText(b.text, deckMuted)
-					return
-				}
-				ui.Box().Children(func() {
-					tagText(b.text, s.Hex("#efc579"))
-					tagText(b.text, s.Hex("#fff4d1")).AccessHidden(true).PassThrough(true).
-						Style(s.Position(s.Absolute), s.Left(0), s.Top(0)).
-						Mask(ui.Mask{Image: ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
-							{At: 0, Color: s.Transparent}, {At: .55, Color: deckWhite}, {At: 1, Color: s.Transparent},
-						}}})
+		// Scale the inner visual wrapper so PopoverBase's anchor (trigger)
+		// keeps untransformed bounds during press/release and never bobs.
+		ui.Box().Style(
+			s.Align(s.Center), s.Justify(s.Center),
+			s.GroupPressed(s.Scale(.97)), ui.Animate(deckTouch),
+		).Children(func() {
+			ui.DynamicOn(func() badge {
+				lbl, gold := videoStreamTriggerBadge(p.VideoQuality.Get(), p.VideoStreamID.Get(), p.VideoStreams.Get())
+				return badge{text: lbl, gold: gold}
+			}, func(b badge) {
+				ui.Row().Style(stTagBase, s.When(p.VideoSwitching.Get, s.Opacity(.52))).Children(func() {
+					if !b.gold {
+						tagText(b.text, deckMuted)
+						return
+					}
+					goldTagText(b.text)
 				})
 			})
 		})
@@ -709,7 +845,8 @@ func (a *App) videoQualityBadge(open, moreOpen *ui.Signal[bool]) ui.Element {
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
 			a.fadeMotion(fadeExit),
-		).Material(deckPopoverGlass)
+		)
+		a.deckPopoverSurface(card)
 		card.Children(func() {
 			ui.Show(moreOpen.Get, func() {
 				a.videoStreamMoreMenu(open, func() { moreOpen.Set(false) })
@@ -792,7 +929,7 @@ func (a *App) videoStreamOuterMenu(open *ui.Signal[bool], openMore func()) {
 				for _, opt := range primary {
 					item := opt
 					title, spec := videoStreamTitleAndSpec(item, false)
-					isActive := (ok.activeID != "" && ok.activeID == item.ID) || (ok.activeID == "" && strings.EqualFold(ok.activeQ, item.Quality))
+					isActive := (ok.activeID != "" && ok.activeID == item.ID) || (ok.activeID == "" && (strings.EqualFold(ok.activeQ, item.Quality) || (item.Protocol == "local" && strings.EqualFold(ok.activeQ, "local"))))
 					isSwitching := ok.switching && isActive
 					a.videoStreamRow("video-stream-"+item.ID, item.Protocol == "local", title, spec, isActive, isSwitching, func() {
 						open.Set(false)
@@ -909,7 +1046,7 @@ func (a *App) videoStreamMoreMenu(open *ui.Signal[bool], goBack func()) {
 					for _, opt := range streams {
 						item := opt
 						title, spec := videoStreamTitleAndSpec(item, true)
-						isActive := (mk.activeID != "" && mk.activeID == item.ID) || (mk.activeID == "" && strings.EqualFold(mk.activeQ, item.Quality))
+						isActive := (mk.activeID != "" && mk.activeID == item.ID) || (mk.activeID == "" && (strings.EqualFold(mk.activeQ, item.Quality) || (item.Protocol == "local" && strings.EqualFold(mk.activeQ, "local"))))
 						isSwitching := mk.switching && isActive
 						a.videoStreamRow("video-more-"+item.ID, item.Protocol == "local", title, spec, isActive, isSwitching, func() {
 							open.Set(false)
@@ -971,7 +1108,8 @@ func (a *App) videoCaptionsTool(open, qualityOpen *ui.Signal[bool]) ui.Element {
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
 			a.fadeMotion(fadeExit),
-		).Material(deckPopoverGlass)
+		)
+		a.deckPopoverSurface(card)
 		card.Children(func() {
 			type capKey struct {
 				sig    string
