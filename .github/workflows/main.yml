@@ -4,20 +4,22 @@ name: Main
 #   1. `plan` inspects the push head commit/PR via `.github/scripts/auto-release.mjs`
 #      to detect `release: vX.Y.Z` / `vX.Y.Z-rc.N` triggers (direct commit,
 #      squash-merged PR, or merge-commit PR), enforce maintainer authorization
-#      and release-notes policy, and force full CI on release commits.
-#   2. `ci` runs `.github/workflows/ci.yml` once on this exact SHA and reports
-#      whether website files changed (`pages`).
-#   3. After `ci` passes on this SHA, downstream jobs deliver automatically:
-#      - `web_demo`: builds and publishes the standalone dual-WASM `main` channel
-#        to `demo.amdl.dev` and records the `Web Demo / demo.amdl.dev` commit
-#        status + deployment (skipped on public release commits, where
-#        `release.yml` publishes the versioned `stable`/`rc` WASM bundle).
-#      - `pages_build` + `pages_deploy`: builds and deploys `amdl.dev` on GitHub
-#        Pages when site files changed, recording `Pages / amdl.dev` status.
-#      - `release`: calls `.github/workflows/release.yml` on release commits,
-#        reusing the just-completed full `ci` gate without running duplicate CI
-#        and recording `Release / GitHub Release` + `Web Demo / demo.amdl.dev`
-#        statuses and deployments directly on the commit.
+#      and release-notes policy, classify whether website files changed (`pages`),
+#      and force full CI on release commits.
+#   2. After `plan` succeeds, `ci` runs `.github/workflows/ci.yml` on this exact
+#      SHA IN PARALLEL with build/packaging jobs, while every external publish
+#      remains strictly gated on `ci` passing:
+#      - `web_demo_build` + `web_demo`: compiles the standalone dual-WASM `main`
+#        bundle alongside `ci`, then publishes to `demo.amdl.dev` only after `ci`
+#        succeeds (skipped on public release commits, where `release.yml`
+#        publishes the versioned `stable`/`rc` WASM bundle).
+#      - `pages_build` + `pages_deploy`: builds `amdl.dev` alongside `ci` when
+#        site files changed, then deploys to GitHub Pages only after `ci` passes.
+#      - `release`: calls `.github/workflows/release.yml` with `parallel_ci: true`
+#        so CLI/desktop packaging overlaps with `ci`, skips duplicate inner
+#        `gates`, and revalidates (polling if needed) that `ci` passed full
+#        checks on this exact SHA before publishing the GitHub Release,
+#        Homebrew/Scoop, Docker, Web Demo, and issue callbacks.
 #
 # Manual `workflow_dispatch` provides maintenance actions for the demo R2
 # archive and GitHub Pages (`publish-web-demo`, `purge-web-demo`,
@@ -69,6 +71,7 @@ jobs:
       full_desktop_matrix: ${{ steps.detect.outputs.full_desktop_matrix }}
       draft: ${{ steps.detect.outputs.draft }}
       force_full_ci: ${{ steps.detect.outputs.force_full_ci }}
+      pages: ${{ steps.paths.outputs.pages }}
     steps:
       - name: Checkout release scripts and notes
         uses: actions/checkout@v7
@@ -91,6 +94,22 @@ jobs:
           AUTO_RELEASE_ACTORS: ${{ vars.AUTO_RELEASE_ACTORS }}
         run: node .github/scripts/auto-release.mjs
 
+      - name: Classify website changes
+        id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.before }}
+          HEAD: ${{ github.sha }}
+        run: |
+          set -u
+          files=
+          if [ -n "$BASE" ] && [ "${BASE#0000000}" = "$BASE" ]; then
+            files=$(timeout 120 gh api --paginate "repos/$REPO/compare/$BASE...$HEAD?per_page=100" --jq '.files[] | .filename, (.previous_filename // empty)' 2>/dev/null) || files=
+          fi
+          [ -n "$files" ] || echo "the changed paths are unknown; website build will run"
+          printf '%s\n' "$files" | node .github/scripts/changed-paths.mjs
+
       - name: Carry over GPU Visual Gate status from merged PR
         env:
           GH_TOKEN: ${{ github.token }}
@@ -110,28 +129,90 @@ jobs:
     permissions:
       contents: read
 
+  # Build the main-branch standalone dual-WASM bundle in parallel with CI so
+  # publishing to Cloudflare R2 only waits on the upload step once CI is green.
+  web_demo_build:
+    name: Build main web demo
+    needs: [plan]
+    if: >-
+      ${{
+        !cancelled() &&
+        vars.WEB_DEMO_PUBLISH == 'true' &&
+        (
+          (github.event_name == 'workflow_dispatch' && inputs.action == 'publish-web-demo') ||
+          (github.event_name == 'push' &&
+           needs.plan.result == 'success' &&
+           (needs.plan.outputs.should_release != 'true' || needs.plan.outputs.draft == 'true'))
+        )
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Set up Go
+        uses: ./.github/actions/go
+        with:
+          name: dist
+          scope: dist
+
+      - name: Install brotli
+        run: command -v brotli >/dev/null || (sudo apt-get update -qq && sudo apt-get install -yq --no-install-recommends brotli)
+
+      - name: Build standalone dual-WASM bundle (main)
+        run: |
+          set -eu
+          head_sha=$(git rev-parse HEAD)
+          commit_date=$(git show -s --format=%cI HEAD)
+          out_dir="$RUNNER_TEMP/amdl-web-main"
+          rm -rf "$out_dir"
+          go run ./apps/desktop/web/build \
+            -mode app \
+            -brotli \
+            -out "$out_dir" \
+            -version main \
+            -commit "$head_sha" \
+            -build-date "$commit_date"
+
+      - name: Upload main web demo artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-demo-main
+          path: ${{ runner.temp }}/amdl-web-main
+          retention-days: 1
+          if-no-files-found: error
+
   # Publish verified main-branch standalone dual-WASM builds to the Cloudflare
   # R2 archive backing demo.amdl.dev, or run manual maintenance actions. Shares
   # the amdl-web-demo-r2 concurrency group with release.yml so all R2 writes
-  # remain strictly serialized.
+  # remain strictly serialized, while holding the lock only during upload.
   web_demo:
     name: Publish main web demo build
-    needs: [plan, ci]
+    needs: [plan, ci, web_demo_build]
     if: >-
       ${{
         !cancelled() &&
         vars.WEB_DEMO_PUBLISH == 'true' &&
         (
           (github.event_name == 'workflow_dispatch' &&
-           (inputs.action == 'publish-web-demo' || inputs.action == 'purge-web-demo' || inputs.action == 'cleanup-web-demo')) ||
+           ((inputs.action == 'publish-web-demo' && needs.web_demo_build.result == 'success') ||
+            inputs.action == 'purge-web-demo' ||
+            inputs.action == 'cleanup-web-demo')) ||
           (github.event_name == 'push' &&
            needs.plan.result == 'success' &&
            needs.ci.result == 'success' &&
+           needs.web_demo_build.result == 'success' &&
            (needs.plan.outputs.should_release != 'true' || needs.plan.outputs.draft == 'true'))
         )
       }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     concurrency:
       group: amdl-web-demo-r2
       cancel-in-progress: false
@@ -154,32 +235,12 @@ jobs:
       - name: Install Cloudflare CLI (workers/web)
         run: npm --prefix workers/web ci
 
-      - name: Set up Go
+      - name: Download prebuilt main web demo artifact
         if: ${{ github.event_name == 'push' || inputs.action == 'publish-web-demo' }}
-        uses: ./.github/actions/go
+        uses: actions/download-artifact@v8
         with:
-          name: dist
-          scope: dist
-
-      - name: Install brotli
-        if: ${{ github.event_name == 'push' || inputs.action == 'publish-web-demo' }}
-        run: command -v brotli >/dev/null || (sudo apt-get update -qq && sudo apt-get install -yq --no-install-recommends brotli)
-
-      - name: Build standalone dual-WASM bundle (main)
-        if: ${{ github.event_name == 'push' || inputs.action == 'publish-web-demo' }}
-        run: |
-          set -eu
-          head_sha=$(git rev-parse HEAD)
-          commit_date=$(git show -s --format=%cI HEAD)
-          out_dir="$RUNNER_TEMP/amdl-web-main"
-          rm -rf "$out_dir"
-          go run ./apps/desktop/web/build \
-            -mode app \
-            -brotli \
-            -out "$out_dir" \
-            -version main \
-            -commit "$head_sha" \
-            -build-date "$commit_date"
+          name: web-demo-main
+          path: ${{ runner.temp }}/amdl-web-main
 
       - name: Run demo archive action
         env:
@@ -238,11 +299,12 @@ jobs:
             '{state: "success", context: "Web Demo / demo.amdl.dev", target_url: $url, description: $desc}' \
             | gh api -X POST "repos/${REPO}/statuses/${head_sha}" --input - >/dev/null
 
-  # Build and publish the website (make site) to GitHub Pages whenever site
-  # files changed on main (or via manual workflow_dispatch deploy-pages).
+  # Build the website (make site) in parallel with CI whenever site files
+  # changed on main (or via manual workflow_dispatch deploy-pages), then deploy
+  # to GitHub Pages only after CI passes.
   pages_build:
     name: Build website
-    needs: [plan, ci]
+    needs: [plan]
     if: >-
       ${{
         !cancelled() &&
@@ -250,8 +312,7 @@ jobs:
           (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy-pages') ||
           (github.event_name == 'push' &&
            needs.plan.result == 'success' &&
-           needs.ci.result == 'success' &&
-           needs.ci.outputs.pages == 'true')
+           needs.plan.outputs.pages == 'true')
         )
       }}
     runs-on: ubuntu-latest
@@ -292,8 +353,13 @@ jobs:
 
   pages_deploy:
     name: Deploy website
-    needs: pages_build
-    if: needs.pages_build.result == 'success'
+    needs: [ci, pages_build]
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.pages_build.result == 'success' &&
+        (github.event_name == 'workflow_dispatch' || needs.ci.result == 'success')
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -330,13 +396,12 @@ jobs:
 
   release:
     name: Release
-    needs: [plan, ci]
+    needs: [plan]
     if: >-
       ${{
         !cancelled() &&
         github.event_name == 'push' &&
         needs.plan.result == 'success' &&
-        needs.ci.result == 'success' &&
         needs.plan.outputs.should_release == 'true'
       }}
     uses: ./.github/workflows/release.yml
@@ -354,3 +419,4 @@ jobs:
       publish_docker: ${{ needs.plan.outputs.publish_docker }}
       full_desktop_matrix: ${{ needs.plan.outputs.full_desktop_matrix }}
       draft: ${{ needs.plan.outputs.draft == 'true' }}
+      parallel_ci: true

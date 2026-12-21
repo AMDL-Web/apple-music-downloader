@@ -45,6 +45,11 @@ on:
         required: false
         type: boolean
         default: false
+      parallel_ci:
+        description: 'Caller (main.yml) is already running push CI in parallel on this commit; skip duplicate inner gates and wait for push CI before publishing'
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       version:
@@ -89,6 +94,11 @@ on:
         default: ''
       draft:
         description: 'Keep the GitHub Release as a Draft (skips public publish, Homebrew/Scoop, Docker, and issue callbacks)'
+        required: false
+        type: boolean
+        default: false
+      parallel_ci:
+        description: 'Caller (main.yml) is already running push CI in parallel on this commit; skip duplicate inner gates and wait for push CI before publishing'
         required: false
         type: boolean
         default: false
@@ -208,6 +218,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           INPUT_RUN_GATES: ${{ inputs.run_gates }}
+          PARALLEL_CI: ${{ inputs.parallel_ci }}
         run: node .github/scripts/resolve-release-gates.mjs
 
       - name: Resolve desktop release matrix
@@ -382,7 +393,7 @@ jobs:
          (needs.prepare.outputs.run_gates == 'false' && needs.gates.result == 'skipped'))
       }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       contents: read
       actions: read
@@ -603,6 +614,7 @@ jobs:
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
           INPUT_RUN_GATES: ${{ inputs.run_gates }}
           PASSED_SHA: ${{ needs.gates.outputs.passed_sha }}
+          PARALLEL_CI: ${{ inputs.parallel_ci }}
         run: node .github/scripts/resolve-release-gates.mjs --publish
 
       - name: Publish verified draft

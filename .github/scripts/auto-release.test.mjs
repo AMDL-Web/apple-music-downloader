@@ -262,6 +262,32 @@ test('main.yml, ci.yml, and release.yml keep the unified main pipeline contracts
 
   assert.match(releaseYml, /^\s*workflow_call:/m);
   assert.match(releaseYml, /^\s*workflow_dispatch:/m);
+  assert.match(releaseYml, /^\s*parallel_ci:/m, 'release.yml must accept parallel_ci workflow_call input');
+  assert.match(releaseYml, /PARALLEL_CI:\s*\$\{\{\s*inputs\.parallel_ci\s*\}\}/);
   assert.doesNotMatch(releaseYml, /github\.event\.inputs\./, 'release.yml must use inputs.* for workflow_call compatibility');
   assert.match(releaseYml, /context:\s*"Release \/ GitHub Release"/, 'release.yml must record Release commit status');
+
+  // Build and packaging jobs run in parallel with CI after plan, while every
+  // external publish remains gated on CI succeeding.
+  const webBuildIdx = mainYml.indexOf('\n  web_demo_build:\n');
+  const webPublishIdx = mainYml.indexOf('\n  web_demo:\n');
+  const pagesBuildIdx = mainYml.indexOf('\n  pages_build:\n');
+  const pagesDeployIdx = mainYml.indexOf('\n  pages_deploy:\n');
+  const releaseIdx = mainYml.indexOf('\n  release:\n');
+  assert.ok(webBuildIdx > 0 && webPublishIdx > webBuildIdx && pagesBuildIdx > webPublishIdx && pagesDeployIdx > pagesBuildIdx && releaseIdx > pagesDeployIdx);
+
+  const webBuildBlock = mainYml.slice(webBuildIdx, webPublishIdx);
+  const webPublishBlock = mainYml.slice(webPublishIdx, pagesBuildIdx);
+  const pagesBuildBlock = mainYml.slice(pagesBuildIdx, pagesDeployIdx);
+  const pagesDeployBlock = mainYml.slice(pagesDeployIdx, releaseIdx);
+  const releaseBlock = mainYml.slice(releaseIdx);
+
+  assert.match(webBuildBlock, /needs:\s*\[plan\]/);
+  assert.match(webPublishBlock, /needs:\s*\[plan,\s*ci,\s*web_demo_build\]/);
+  assert.match(webPublishBlock, /needs\.ci\.result == 'success'/);
+  assert.match(pagesBuildBlock, /needs:\s*\[plan\]/);
+  assert.match(pagesDeployBlock, /needs:\s*\[ci,\s*pages_build\]/);
+  assert.match(pagesDeployBlock, /needs\.ci\.result == 'success'/);
+  assert.match(releaseBlock, /needs:\s*\[plan\]/);
+  assert.match(releaseBlock, /parallel_ci:\s*true/);
 });
