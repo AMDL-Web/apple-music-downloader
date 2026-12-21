@@ -62,6 +62,8 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		// --- Element.Material (Liquid Glass backdrop capture + blur) ---
 		{"ui/home_links.go", "Element.Material"}:     1, // floating omnibox download dock (1 instance when links queued)
 		{"ui/home_tiles.go", "Element.Material"}:     2, // compact tile qualityHint pill & corner glass markLook
+		{"ui/layout_mode.go", "Element.Material"}:    1, // floating phone Liquid Glass bottom tab capsule (LayoutPhone only, 1 compact 60 DIP bar)
+		{"ui/player_bar.go", "Element.Material"}:     1, // floating phone Liquid Glass mini player capsule (LayoutPhone active playback only, 1 compact 56 DIP pill)
 		{"ui/player_quality.go", "Element.Material"}: 1, // deckPopoverSurface: guarded runtime.GOOS != "js" (frosted surface on js)
 		{"ui/settings.go", "Element.Material"}:       1, // floating pending-restart bar (rare, 1 instance)
 
@@ -80,6 +82,7 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		{"ui/player_queue.go", "fadeEdges"}: 1, // miniQueue over translucent sidebar card (tiny 180px height)
 		{"ui/home.go", "scrollArea"}:        2, // home-body links/too-long (edgeFade skipped on js flights)
 		{"ui/home_search.go", "scrollArea"}: 2, // home-body search & home-artist (edgeFade skipped on js flights)
+		{"ui/settings.go", "scrollArea"}:    2, // phone Settings index & drill-down detail scroll views (LayoutPhone only; desktop keeps scrollPane)
 		{"ui/settings.go", "scrollPane"}:    1, // settings uses solidScrollEdgeFade on solid themes, wallpaperGlass on wallpaper themes
 
 		// --- MustCompileBackdrop (backdrop-sampling fragment shaders) ---
