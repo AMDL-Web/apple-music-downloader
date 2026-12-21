@@ -25,6 +25,9 @@ func RemoteSongCredits(parent context.Context, player playerrpc.Service, t Track
 	if !ampapi.IsCatalogID(t.ArtistID) && ampapi.IsCatalogID(cr.ArtistID) {
 		t.ArtistID = cr.ArtistID
 	}
+	if len(t.ArtistCredits) == 0 && len(cr.ArtistCredits) > 0 {
+		t.ArtistCredits = cr.ArtistCredits
+	}
 	if !ampapi.IsCatalogID(t.AlbumID) && ampapi.IsCatalogID(cr.AlbumID) {
 		t.AlbumID = cr.AlbumID
 	}

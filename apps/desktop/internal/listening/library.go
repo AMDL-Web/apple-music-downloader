@@ -87,6 +87,9 @@ func (l *Library) localSongCredits(parent context.Context, t Track) Track {
 			t.ArtistID = ampapi.ArtistIDFromURL(song.ArtistURL)
 		}
 	}
+	if len(t.ArtistCredits) == 0 && len(song.ArtistCredits) > 0 {
+		t.ArtistCredits = song.ArtistCredits
+	}
 	if !ampapi.IsCatalogID(t.AlbumID) {
 		t.AlbumID = song.AlbumID
 	}

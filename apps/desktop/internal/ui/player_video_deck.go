@@ -7,12 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/subtitles"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -499,7 +497,16 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	}
 	root.OverlayShortcut(0, ui.KeyF, toggleFullscreen).OverlayShortcut(0, ui.KeyEscape, exitOrCollapse)
 
-	var back, mute, volume, sliderEl, qualityBtn, qualityToolBtn, ccBtn, queueBtn, pipBtn, fsBtn, surface, artistLink, previewSignInBtn ui.Element
+	var back, mute, volume, sliderEl, qualityBtn, qualityToolBtn, ccBtn, queueBtn, pipBtn, fsBtn, surface, previewSignInBtn ui.Element
+	var artistLinks []ui.Element
+	artistFocused := func() bool {
+		for _, el := range artistLinks {
+			if el.Valid() && el.FocusVisible() {
+				return true
+			}
+		}
+		return false
+	}
 	previewSignInHover := ui.NewSignal(false)
 	var transportBtns []ui.Element
 	var chromeShown *ui.Memo[bool]
@@ -724,40 +731,37 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			)
 			ui.Show(func() bool { return p.Current().Artist != "" && !p.failed() }, func() {
 				ui.Text("·").Style(s.FontSize(12.5), s.TextColor(deckWhite.Alpha(0.45)), s.NoShrink(true))
-				ui.DynamicOn(func() listening.Track {
-					t := p.Current()
-					return listening.Track{Artist: t.Artist, ArtistID: t.ArtistID, Storefront: t.Storefront}
-				}, func(t listening.Track) {
-					artistTextStyle := s.Of(s.FontSize(12.5), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
-					if !ampapi.IsCatalogID(t.ArtistID) {
-						ui.Text(t.Artist).Style(artistTextStyle, s.TextColor(deckMuted))
-						return
-					}
-					b := ui.ButtonBase().Key("player-video-artist").Role(ui.RoleLink).Label(t.Artist).
-						PassThrough(func() bool { return chromeShown != nil && !chromeShown.Get() }).
-						Style(
-							s.Shrink(1), s.MinWidth(0), s.Cursor(s.CursorPointer), s.TextColor(deckMuted),
-							s.Hover(s.TextColor(deckWhite), s.Underline(true)),
-							s.FocusVisible(s.Underline(true)),
-						).OnClick(func() {
-						qualityOpen.Set(false)
-						captionsOpen.Set(false)
-						if videoOwnedFS.Peek() && p.Fullscreen != nil && p.Fullscreen.Peek() && p.ToggleFullscreen != nil {
-							videoOwnedFS.Set(false)
-							p.ToggleFullscreen()
-						}
-						p.expanded.Set(false)
-						a.openArtistDirect(client.SearchHit{Type: "artist", ID: t.ArtistID, Name: t.Artist}, t.Storefront)
-					})
-					artistLink = b
-					ui.OnCleanup(func() {
-						if artistLink == b {
-							artistLink = ui.Element{}
-						}
-					})
-					b.Children(func() {
-						ui.Text(t.Artist).Style(artistTextStyle)
-					})
+				resolved := a.resolveTrackCredits(p.Current)
+				bylineMemo := ui.NewMemoFunc(func() artistByline {
+					return trackArtistByline(resolved())
+				}, artistByline.equal)
+				artistTextStyle := s.Of(s.FontSize(12.5), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+				ui.Dynamic(func() {
+					artistLinks = artistLinks[:0]
+					b := bylineMemo.Get()
+					a.playerArtistLinks("player-video-artist", b, artistTextStyle, s.Of(s.Shrink(1), s.MinWidth(0)), true,
+						func() bool { return chromeShown != nil && !chromeShown.Get() },
+						func(cr client.ArtistCredit) {
+							qualityOpen.Set(false)
+							captionsOpen.Set(false)
+							if videoOwnedFS.Peek() && p.Fullscreen != nil && p.Fullscreen.Peek() && p.ToggleFullscreen != nil {
+								videoOwnedFS.Set(false)
+								p.ToggleFullscreen()
+							}
+							p.expanded.Set(false)
+							a.openArtistDirect(client.SearchHit{Type: "artist", ID: cr.ID, Name: cr.Name}, b.storefront)
+						},
+						func(el ui.Element) {
+							artistLinks = append(artistLinks, el)
+							ui.OnCleanup(func() {
+								for i, x := range artistLinks {
+									if x == el {
+										artistLinks = append(artistLinks[:i], artistLinks[i+1:]...)
+										return
+									}
+								}
+							})
+						})
 				})
 			})
 			ui.Show(func() bool { return p.failed() }, func() {
@@ -915,7 +919,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	// registering every interactive leaf so focus keeps chrome awake and faded
 	// buttons pass pointer hits cleanly to the video stage.
 	keepChrome := func() bool {
-		return qualityOpen.Get() || qualityToolOpen.Get() || captionsOpen.Get() || queueOpen() || previewIntro.Get() || p.VideoSwitching.Get() || !p.Playing() || p.status.Get().Loading || (artistLink.Valid() && artistLink.FocusVisible()) || previewSignInHover.Get() || (previewSignInBtn.Valid() && previewSignInBtn.FocusVisible())
+		return qualityOpen.Get() || qualityToolOpen.Get() || captionsOpen.Get() || queueOpen() || previewIntro.Get() || p.VideoSwitching.Get() || !p.Playing() || p.status.Get().Loading || artistFocused() || previewSignInHover.Get() || (previewSignInBtn.Valid() && previewSignInBtn.FocusVisible())
 	}
 	controls := make([]ui.Element, 0, 16)
 	controls = append(controls, back, mute, volume, sliderEl, queueBtn, fsBtn)

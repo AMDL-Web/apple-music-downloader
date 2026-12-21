@@ -172,10 +172,11 @@ func (s *Service) SongCredits(ctx context.Context, storefront, songID string) (p
 		artistID = ampapi.ArtistIDFromURL(song.ArtistURL)
 	}
 	return playerrpc.SongCredits{
-		ArtistID:   artistID,
-		AlbumID:    song.AlbumID,
-		ArtistName: song.ArtistName,
-		AlbumName:  song.AlbumName,
+		ArtistID:      artistID,
+		AlbumID:       song.AlbumID,
+		ArtistName:    song.ArtistName,
+		AlbumName:     song.AlbumName,
+		ArtistCredits: song.ArtistCredits,
 	}, nil
 }
 

@@ -47,6 +47,7 @@ type SavedTrack struct {
 	Background     string                   `json:"bg,omitempty"`
 	Motion         string                   `json:"motion,omitempty"`
 	ArtistID       string                   `json:"artist_id,omitempty"`
+	ArtistCredits  []ampapi.ArtistCredit    `json:"artist_credits,omitempty"`
 	AlbumID        string                   `json:"album_id,omitempty"`
 	Storefront     string                   `json:"sf,omitempty"`
 	Account        string                   `json:"account,omitempty"`
@@ -186,6 +187,7 @@ func BuildSnapshot(original []Track, order []int, displayIndex int, st Status, b
 			Background:     t.Background,
 			Motion:         t.Motion,
 			ArtistID:       t.ArtistID,
+			ArtistCredits:  slices.Clone(t.ArtistCredits),
 			AlbumID:        t.AlbumID,
 			DurationMS:     max(0, t.Duration.Milliseconds()),
 			IsVideo:        t.IsVideo,
@@ -280,6 +282,7 @@ func (s Snapshot) Normalized() (tracks []Track, order []int, index int, st Statu
 			Background:     raw.Background,
 			Motion:         raw.Motion,
 			ArtistID:       raw.ArtistID,
+			ArtistCredits:  slices.Clone(raw.ArtistCredits),
 			AlbumID:        raw.AlbumID,
 			Storefront:     sf,
 			Account:        acc,
@@ -440,6 +443,29 @@ func (s Snapshot) AdvancePosition(delta time.Duration) Snapshot {
 	return s
 }
 
+// Equal reports whether a and b hold identical persisted track metadata.
+func (a SavedTrack) Equal(b SavedTrack) bool {
+	return a.Entry == b.Entry &&
+		a.ID == b.ID &&
+		a.Title == b.Title &&
+		a.Artist == b.Artist &&
+		a.Album == b.Album &&
+		a.Cover == b.Cover &&
+		a.Background == b.Background &&
+		a.Motion == b.Motion &&
+		a.ArtistID == b.ArtistID &&
+		a.AlbumID == b.AlbumID &&
+		a.Storefront == b.Storefront &&
+		a.Account == b.Account &&
+		a.DurationMS == b.DurationMS &&
+		a.Origin == b.Origin &&
+		a.IsVideo == b.IsVideo &&
+		a.PreviewURL == b.PreviewURL &&
+		a.Atmos == b.Atmos &&
+		a.StreamOverride == b.StreamOverride &&
+		slices.Equal(a.ArtistCredits, b.ArtistCredits)
+}
+
 // EqualContent reports whether two snapshots serialize identically, ignoring
 // nil vs empty slice differences where semantically equal.
 func (s Snapshot) Equal(other Snapshot) bool {
@@ -463,5 +489,5 @@ func (s Snapshot) Equal(other Snapshot) bool {
 	if s.Volume != nil && *s.Volume != *other.Volume {
 		return false
 	}
-	return slices.Equal(s.Order, other.Order) && slices.Equal(s.Tracks, other.Tracks)
+	return slices.Equal(s.Order, other.Order) && slices.EqualFunc(s.Tracks, other.Tracks, SavedTrack.Equal)
 }

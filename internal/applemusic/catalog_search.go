@@ -175,6 +175,19 @@ func resourceArtistNames(data []*ampapi.Resource) []string {
 	return names
 }
 
+func resourceArtistCredits(data []*ampapi.Resource) []ArtistCredit {
+	var credits []ArtistCredit
+	for _, r := range data {
+		if r == nil {
+			continue
+		}
+		if name := strings.TrimSpace(r.Attrs().Name); name != "" {
+			credits = append(credits, ArtistCredit{ID: r.ID, Name: name})
+		}
+	}
+	return credits
+}
+
 func mapSearchSong(raw *ampapi.Resource) Song {
 	a := raw.Attrs()
 	hasTimeSynced := a.HasTimeSyncedLyrics != nil && *a.HasTimeSyncedLyrics
@@ -193,6 +206,7 @@ func mapSearchSong(raw *ampapi.Resource) Song {
 		Name:               a.Name,
 		ArtistName:         a.ArtistName,
 		Artists:            resourceArtistNames(artistsData),
+		ArtistCredits:      resourceArtistCredits(artistsData),
 		AlbumName:          a.AlbumName,
 		ComposerName:       a.ComposerName,
 		GenreNames:         a.GenreNames,
@@ -247,6 +261,7 @@ func mapSearchAlbum(raw *ampapi.Resource) Collection {
 	a := raw.Attrs()
 	var artistID, artistArt, artistURL string
 	var artists []string
+	var credits []ArtistCredit
 	if rel := raw.Related("artists"); len(rel.Data) > 0 && rel.Data[0] != nil {
 		ar := rel.Data[0]
 		artistID = ar.ID
@@ -254,6 +269,7 @@ func mapSearchAlbum(raw *ampapi.Resource) Collection {
 			artistArt = ar.Attrs().Artwork.URL
 		}
 		artistURL = ar.Attrs().URL
+		credits = resourceArtistCredits(rel.Data)
 		if !a.IsCompilation {
 			artists = resourceArtistNames(rel.Data)
 		}
@@ -270,6 +286,7 @@ func mapSearchAlbum(raw *ampapi.Resource) Collection {
 		Name:               a.Name,
 		Artist:             a.ArtistName,
 		Artists:            artists,
+		ArtistCredits:      credits,
 		ArtworkURL:         artURL,
 		ArtworkColors:      a.Artwork.Colors(),
 		ArtistID:           artistID,

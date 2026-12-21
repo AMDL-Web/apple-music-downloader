@@ -8523,6 +8523,8 @@ components:
               enum: [music-video]
             artist_name: {type: string}
             artist_id: {type: string}
+            artist_credits:
+              $ref: '#/components/schemas/ArtistCredits'
             album_name: {type: string}
             album_id: {type: string}
             release_date: {type: string}
@@ -8591,6 +8593,8 @@ components:
             artist_id:
               type: string
               description: Primary Apple Music catalog artist id, when included by the catalog.
+            artist_credits:
+              $ref: '#/components/schemas/ArtistCredits'
             album_name: {type: string}
             album_id:
               type: string
@@ -8621,6 +8625,8 @@ components:
             artist_id:
               type: string
               description: Primary Apple Music catalog artist id, when included by the catalog.
+            artist_credits:
+              $ref: '#/components/schemas/ArtistCredits'
             release_date:
               type: string
               description: YYYY-MM-DD.
@@ -8884,6 +8890,8 @@ components:
         name:
           type: string
         artist_name: {type: string}
+        artist_credits:
+          $ref: '#/components/schemas/ArtistCredits'
         album_name:
           type: string
           description: The song's album on a playlist, when available.
@@ -10776,6 +10784,8 @@ components:
         album_id: {type: string}
         artist_name: {type: string}
         album_name: {type: string}
+        artist_credits:
+          $ref: '#/components/schemas/ArtistCredits'
     PlayerActivity:
       type: object
       additionalProperties: false

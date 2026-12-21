@@ -524,8 +524,8 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 								p.togglePortraitPane(portraitActivePane())
 							})
 							headIdentity.Children(func() {
-								ui.DynamicOn(func() listening.Track { return p.Current() }, func(cur listening.Track) {
-									a.playerCover(cur, 44)
+								ui.DynamicOn(func() string { return p.Current().Cover }, func(string) {
+									a.playerCover(p.current.Peek(), 44)
 								})
 								ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
 									ui.Text(func() string { return p.Current().Title }).Style(s.FontSize(14), s.FontWeight(650), s.SingleLine(true), s.Ellipsis("…"))

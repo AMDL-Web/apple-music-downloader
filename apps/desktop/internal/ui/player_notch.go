@@ -3,7 +3,6 @@ package ui
 import (
 	"time"
 
-	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -481,69 +480,51 @@ func (a *App) notchExpanded(n *NotchState, openAnim, wAnim *ui.Animated) {
 
 func (a *App) notchSubtitle(openMain func(expand bool)) {
 	p := a.Player
-	ui.DynamicOn(func() struct {
-		failed  bool
-		slow    bool
-		loading bool
-		playing bool
-		artist  string
-		id      string
-		sf      string
-	} {
+	resolved := a.resolveTrackCredits(p.Current)
+	bylineMemo := ui.NewMemoFunc(func() artistByline {
+		return trackArtistByline(resolved())
+	}, artistByline.equal)
+	type notchSubMode uint8
+	const (
+		notchSubArtist notchSubMode = iota
+		notchSubFailed
+		notchSubSlow
+		notchSubLoading
+	)
+	ui.DynamicOn(func() notchSubMode {
 		st := p.status.Get()
-		cur := p.Current()
-		return struct {
-			failed  bool
-			slow    bool
-			loading bool
-			playing bool
-			artist  string
-			id      string
-			sf      string
-		}{
-			failed:  p.failed(),
-			slow:    p.slow(),
-			loading: st.Loading,
-			playing: st.Playing,
-			artist:  cur.Artist,
-			id:      cur.ArtistID,
-			sf:      cur.Storefront,
-		}
-	}, func(sub struct {
-		failed  bool
-		slow    bool
-		loading bool
-		playing bool
-		artist  string
-		id      string
-		sf      string
-	}) {
-		textStyle := s.Of(s.FontSize(12.5), s.SingleLine(true), s.Ellipsis("…"))
 		switch {
-		case sub.failed:
-			ui.Text(p.artistOrError).Style(textStyle, s.TextColor(s.Hex("#ffe2d9")))
-		case sub.slow:
-			ui.Text(locales.PlayerSlowConnection()).Style(textStyle, s.TextColor(DarkTokens.Warn))
-		case sub.loading && !sub.playing:
-			ui.Text(locales.PlayerNotchBuffering()).Style(textStyle, s.TextColor(deckMuted))
-		case sub.artist == "":
-			ui.Text(" ").Style(textStyle, s.TextColor(deckMuted))
-		case ampapi.IsCatalogID(sub.id):
-			b := ui.ButtonBase().Key("notch-artist").Role(ui.RoleLink).Label(sub.artist).FocusRing(false).Style(
-				s.MinWidth(0), s.MaxWidth(s.Fill), s.AlignSelf(s.Start), s.Cursor(s.CursorPointer),
-				s.TextColor(deckMuted),
-				s.Hover(s.TextColor(deckWhite), s.Underline(true)),
-				s.FocusVisible(s.Underline(true)),
-			).OnClick(func() {
-				p.expanded.Set(false)
-				a.openArtistDirect(client.SearchHit{Type: "artist", ID: sub.id, Name: sub.artist}, sub.sf)
-				openMain(false)
-			})
-			b.Children(func() {
-				ui.Text(sub.artist).Style(textStyle, s.Shrink(1), s.MinWidth(0))
-			})
+		case p.failed():
+			return notchSubFailed
+		case p.slow():
+			return notchSubSlow
+		case st.Loading && !st.Playing:
+			return notchSubLoading
 		default:
-			ui.Text(sub.artist).Style(textStyle, s.TextColor(deckMuted))
+			return notchSubArtist
+		}
+	}, func(mode notchSubMode) {
+		textStyle := s.Of(s.FontSize(12.5), s.SingleLine(true), s.Ellipsis("…"))
+		switch mode {
+		case notchSubFailed:
+			ui.Text(p.artistOrError).Style(textStyle, s.TextColor(s.Hex("#ffe2d9")))
+		case notchSubSlow:
+			ui.Text(locales.PlayerSlowConnection()).Style(textStyle, s.TextColor(DarkTokens.Warn))
+		case notchSubLoading:
+			ui.Text(locales.PlayerNotchBuffering()).Style(textStyle, s.TextColor(deckMuted))
+		default:
+			ui.Dynamic(func() {
+				b := bylineMemo.Get()
+				if b.text == "" {
+					ui.Text(" ").Style(textStyle, s.TextColor(deckMuted))
+					return
+				}
+				a.playerArtistLinks("notch-artist", b, textStyle, s.Of(s.MinWidth(0), s.MaxWidth(s.Fill), s.AlignSelf(s.Start)), false, nil, func(cr client.ArtistCredit) {
+					p.expanded.Set(false)
+					a.openArtistDirect(client.SearchHit{Type: "artist", ID: cr.ID, Name: cr.Name}, b.storefront)
+					openMain(false)
+				}, nil)
+			})
 		}
 	})
 }

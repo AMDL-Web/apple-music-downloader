@@ -38,6 +38,8 @@ func TestAlbumAndPreviewPreserveIndividualArtistIDs(t *testing.T) {
 	album := sampleAlbum()
 	album.Artist = "A & B, C"
 	album.ArtistCredits = []applemusic.ArtistCredit{{ID: "42", Name: "A & B"}, {ID: "43", Name: "C"}}
+	album.Tracks[0].ArtistName = "A & B & C"
+	album.Tracks[0].ArtistCredits = album.ArtistCredits
 	s := newLookupServer(t, &fakeCatalog{t: t, album: album}, nil)
 	var detail client.Album
 	var preview client.Lookup
@@ -56,6 +58,11 @@ func TestAlbumAndPreviewPreserveIndividualArtistIDs(t *testing.T) {
 	want := []client.ArtistCredit{{ID: "42", Name: "A & B"}, {ID: "43", Name: "C"}}
 	if !reflect.DeepEqual(detail.ArtistCredits, want) || !reflect.DeepEqual(preview.ArtistCredits, want) {
 		t.Fatalf("detail %v, preview %v", detail.ArtistCredits, preview.ArtistCredits)
+	}
+	// sampleAlbum tracks are sorted by disc, then track number; disc 2 track 1 lands last.
+	last := detail.Tracks[len(detail.Tracks)-1]
+	if !reflect.DeepEqual(last.ArtistCredits, want) {
+		t.Fatalf("track artist_credits = %v, want %v", last.ArtistCredits, want)
 	}
 }
 

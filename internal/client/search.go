@@ -28,27 +28,28 @@ type SearchQuery struct {
 // schemas: the fields every hit has, then those of its type. URL submitted to POST
 // /api/v1/downloads downloads exactly that item.
 type SearchHit struct {
-	ID                 string   `json:"id"`
-	Type               string   `json:"type"`
-	Name               string   `json:"name"`
-	URL                string   `json:"url"`
-	ArtworkURL         string   `json:"artwork_url,omitempty"`
-	ArtworkBgColor     string   `json:"artwork_bg_color,omitempty"`
-	ArtworkTextColor1  string   `json:"artwork_text_color1,omitempty"`
-	ArtworkTextColor2  string   `json:"artwork_text_color2,omitempty"`
-	ArtworkTextColor3  string   `json:"artwork_text_color3,omitempty"`
-	ArtworkTextColor4  string   `json:"artwork_text_color4,omitempty"`
-	ArtistName         string   `json:"artist_name,omitempty"`
-	ArtistID           string   `json:"artist_id,omitempty"`
-	AlbumName          string   `json:"album_name,omitempty"`
-	AlbumID            string   `json:"album_id,omitempty"`
-	ReleaseDate        string   `json:"release_date,omitempty"`
-	Genre              string   `json:"genre,omitempty"`
-	TrackCount         int      `json:"track_count,omitempty"`
-	DurationMS         int      `json:"duration_ms,omitempty"`
-	ContentRating      string   `json:"content_rating,omitempty"`
-	AppleDigitalMaster bool     `json:"apple_digital_master,omitempty"`
-	AudioTraits        []string `json:"audio_traits,omitempty"`
+	ID                 string         `json:"id"`
+	Type               string         `json:"type"`
+	Name               string         `json:"name"`
+	URL                string         `json:"url"`
+	ArtworkURL         string         `json:"artwork_url,omitempty"`
+	ArtworkBgColor     string         `json:"artwork_bg_color,omitempty"`
+	ArtworkTextColor1  string         `json:"artwork_text_color1,omitempty"`
+	ArtworkTextColor2  string         `json:"artwork_text_color2,omitempty"`
+	ArtworkTextColor3  string         `json:"artwork_text_color3,omitempty"`
+	ArtworkTextColor4  string         `json:"artwork_text_color4,omitempty"`
+	ArtistName         string         `json:"artist_name,omitempty"`
+	ArtistID           string         `json:"artist_id,omitempty"`
+	ArtistCredits      []ArtistCredit `json:"artist_credits,omitempty"`
+	AlbumName          string         `json:"album_name,omitempty"`
+	AlbumID            string         `json:"album_id,omitempty"`
+	ReleaseDate        string         `json:"release_date,omitempty"`
+	Genre              string         `json:"genre,omitempty"`
+	TrackCount         int            `json:"track_count,omitempty"`
+	DurationMS         int            `json:"duration_ms,omitempty"`
+	ContentRating      string         `json:"content_rating,omitempty"`
+	AppleDigitalMaster bool           `json:"apple_digital_master,omitempty"`
+	AudioTraits        []string       `json:"audio_traits,omitempty"`
 	// ReleaseKind is the Apple Music artist shelf this release came from
 	// ("albums", "singles", "live", "compilations", "appears_on").
 	ReleaseKind string `json:"release_kind,omitempty"`
@@ -187,21 +188,22 @@ type Album struct {
 // job item that downloaded it; URL submitted to POST /api/v1/downloads
 // downloads that song alone.
 type AlbumTrack struct {
-	ID                 string   `json:"id"`
-	Kind               string   `json:"kind,omitempty"`
-	URL                string   `json:"url"`
-	DiscNumber         int      `json:"disc_number"`
-	TrackNumber        int      `json:"track_number"`
-	Name               string   `json:"name"`
-	ArtistName         string   `json:"artist_name,omitempty"`
-	AlbumName          string   `json:"album_name,omitempty"`
-	ArtworkURL         string   `json:"artwork_url,omitempty"`
-	ArtworkBgColor     string   `json:"artwork_bg_color,omitempty"`
-	DurationMS         int      `json:"duration_ms,omitempty"`
-	ContentRating      string   `json:"content_rating,omitempty"`
-	AppleDigitalMaster bool     `json:"apple_digital_master,omitempty"`
-	AudioTraits        []string `json:"audio_traits,omitempty"`
-	HasLyrics          bool     `json:"has_lyrics,omitempty"`
+	ID                 string         `json:"id"`
+	Kind               string         `json:"kind,omitempty"`
+	URL                string         `json:"url"`
+	DiscNumber         int            `json:"disc_number"`
+	TrackNumber        int            `json:"track_number"`
+	Name               string         `json:"name"`
+	ArtistName         string         `json:"artist_name,omitempty"`
+	ArtistCredits      []ArtistCredit `json:"artist_credits,omitempty"`
+	AlbumName          string         `json:"album_name,omitempty"`
+	ArtworkURL         string         `json:"artwork_url,omitempty"`
+	ArtworkBgColor     string         `json:"artwork_bg_color,omitempty"`
+	DurationMS         int            `json:"duration_ms,omitempty"`
+	ContentRating      string         `json:"content_rating,omitempty"`
+	AppleDigitalMaster bool           `json:"apple_digital_master,omitempty"`
+	AudioTraits        []string       `json:"audio_traits,omitempty"`
+	HasLyrics          bool           `json:"has_lyrics,omitempty"`
 	// State is the main slot state the album's record keeps for the song;
 	// empty when the record does not list it or there is no record.
 	State domain.AudioState `json:"state,omitempty"`
