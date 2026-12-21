@@ -53,7 +53,7 @@ func TestFloatingVideoCloseKeepsContrastUnderPointer(t *testing.T) {
 	box := videoBounds(t, tt, locales.ActionClose())
 	tt.MoveTo(box.Center())
 	tt.Advance(time.Second)
-	img := tt.Image()
+	img := testImage(t, tt)
 	bright, dark := 0, 0
 	for x := int(box.X); x < int(box.X+box.W); x++ {
 		for y := int(box.Y); y < int(box.Y+box.H); y++ {
@@ -102,7 +102,7 @@ func TestVideoReturnsToWideMiniPlayer(t *testing.T) {
 	mini := videoBounds(t, tt, locales.PlayerNow())
 	p.VideoFloating.Set(true)
 	advance(2)
-	if tt.Image().RGBAAt(int(mini.Center().X), int(mini.Center().Y)).G > 40 {
+	if testPixel(t, tt, int(mini.Center().X), int(mini.Center().Y)).G > 40 {
 		t.Error("sidebar still paints floating video")
 	}
 	p.VideoFloating.Set(false)
@@ -116,7 +116,7 @@ func TestVideoReturnsToWideMiniPlayer(t *testing.T) {
 	advance(32)
 	p.VideoFloating.Set(true)
 	advance(2)
-	if tt.Image().RGBAAt(640, 400).G > 40 {
+	if testPixel(t, tt, 640, 400).G > 40 {
 		t.Error("cinema still paints floating video")
 	}
 	p.VideoFloating.Set(false)
@@ -125,7 +125,7 @@ func TestVideoReturnsToWideMiniPlayer(t *testing.T) {
 		t.Fatal(err)
 	}
 	advance(8)
-	img := tt.Image()
+	img := testImage(t, tt)
 	var left, right int
 	for x := range img.Bounds().Dx() {
 		for y := range img.Bounds().Dy() {
