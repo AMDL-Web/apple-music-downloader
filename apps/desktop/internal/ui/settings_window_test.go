@@ -258,13 +258,13 @@ func TestSettingsAndSearchSegmentFirstPaint(t *testing.T) {
 	defer tt.Close()
 	shown.Set(true)
 	tt.Frame()
-	first := cloneRGBAForTest(tt.Image())
+	first := cloneRGBAForTest(testImage(t, tt))
 	tt.Frame()
 	for name, track := range map[string]ui.Element{"settings": choices, "search": a.tabsTrack} {
 		if !track.Valid() {
 			t.Fatalf("%s track missing", name)
 		}
-		if n := regionDiffPixels(first, tt.Image(), track.LayoutBounds()); n != 0 {
+		if n := regionDiffPixels(first, testImage(t, tt), track.LayoutBounds()); n != 0 {
 			t.Errorf("%s first frame changed %d pixels without input", name, n)
 		}
 	}
@@ -281,11 +281,11 @@ func TestSettingsDeepLinkFirstPaintEdges(t *testing.T) {
 	defer tt.Close()
 	a.GoSettings("updates")
 	tt.Frame()
-	first := cloneRGBAForTest(tt.Image())
+	first := cloneRGBAForTest(testImage(t, tt))
 	tt.Frame()
 	col := a.set.secEls["updates"].LayoutBounds()
 	edge := ui.Rect{X: col.X, Y: a.set.areaTop, W: col.W, H: scrollFade}
-	if n := regionDiffPixels(first, tt.Image(), edge); n != 0 {
+	if n := regionDiffPixels(first, testImage(t, tt), edge); n != 0 {
 		t.Errorf("first frame changed %d pixels at the scroll edge", n)
 	}
 }
@@ -533,10 +533,10 @@ func TestSettingsPinWhenContentShrinksDuringOpen(t *testing.T) {
 		if got := section.LayoutBounds(); math.Abs(float64(got.Y-before.Y)) > .5 {
 			t.Errorf("%s moved from %g to %g as the form shrank", id, before.Y, got.Y)
 		}
-		first := cloneRGBAForTest(tt.Image())
+		first := cloneRGBAForTest(testImage(t, tt))
 		tt.Advance(time.Second)
 		view := ui.Rect{X: before.X, Y: before.Y, W: before.W, H: height - before.Y}
-		if n := regionDiffPixels(first, tt.Image(), view); n > 0 {
+		if n := regionDiffPixels(first, testImage(t, tt), view); n > 0 {
 			t.Errorf("%s: %d pixels changed after the first updated frame", id, n)
 		}
 		tt.Close()
@@ -660,7 +660,7 @@ func TestSettingsGlideThumb(t *testing.T) {
 	}
 	for range 16 {
 		tt.Frame()
-		if settingsThumbVisible(a, tt) {
+		if settingsThumbVisible(t, a, tt) {
 			if a.set.opening != nil || !a.set.gliding {
 				t.Fatalf("first visible thumb: opening=%t gliding=%t", a.set.opening != nil, a.set.gliding)
 			}
@@ -690,14 +690,15 @@ func TestSettingsGestureAfterLastMount(t *testing.T) {
 		t.Fatal("expected the last mount during the glide")
 	}
 	tt.Wheel(ui.Point{X: 950, Y: 405}, 0, 48, true, 0)
-	if !settingsThumbVisible(a, tt) {
+	if !settingsThumbVisible(t, a, tt) {
 		t.Fatal("gesture immediately after the last mount lost its scrollbar")
 	}
 }
 
 // The gutter is flat. Sample the thumb's center against its edge.
-func settingsThumbVisible(a *App, tt *ui.Tester) bool {
-	img := tt.Image()
+func settingsThumbVisible(t testing.TB, a *App, tt *ui.Tester) bool {
+	t.Helper()
+	img := testImage(t, tt)
 	w := img.Bounds().Dx()
 	for y := int(a.set.areaTop) + 1; y < img.Bounds().Dy()-1; y++ {
 		x, edge := img.RGBAAt(w-scrollGutter/2, y), img.RGBAAt(w-scrollGutter, y)

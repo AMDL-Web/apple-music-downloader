@@ -36,45 +36,44 @@ func (f *configField) parseEdit(s string) (string, bool) {
 	return s, f.pattern == nil || f.pattern.MatchString(s)
 }
 
-// editableSelect shares one outline between an editor and a preset menu.
+// editableCombo shares one outline between a text input and a preset menu.
 // Unlike autocomplete, the menu only opens on the chevron or an arrow key:
 // typing a custom value and pressing Return must never accept a suggestion.
-func (a *App) editableSelect(f *configField, off func() bool) {
-	e, cf := &a.set.edit, &a.Store.Config
-	key, title := f.key, f.Label()
-	saved := func() string { return valueText(a.configVal(key)) }
-	choice := func() int { return f.preset(saved()) }
+type editableComboSpec struct {
+	key         string
+	title       string
+	placeholder string
+	unit        string
+	choices     []settingsChoice
+	off         func() bool
+	saved       func() string
+	shown       func(focused bool) string
+	showUnit    func(focused bool, text, saved string) bool
+	isDirty     func() (string, bool)
+	setDraft    func(string)
+	clearDraft  func()
+	parse       func(raw string) (string, bool)
+	onInvalid   func()
+	apply       func(val string)
+}
+
+func (a *App) editableCombo(spec editableComboSpec) {
+	off := spec.off
+	if off == nil {
+		off = func() bool { return false }
+	}
+	presetIndex := func(v string) int {
+		return slices.IndexFunc(spec.choices, func(ch settingsChoice) bool { return ch.value == v })
+	}
+	choice := func() int { return presetIndex(spec.saved()) }
 	selected := ui.NewSignal(ui.Untrack(choice))
 	ui.Watch(choice, func(i, _ int) { selected.Set(i) })
 	open := ui.NewSignal(false)
 	var in *ui.TextInputElement
 	var sel *ui.SelectParts[int]
-	// Display the localized preset at rest, but edit its actual code or
-	// template. A draft always wins over unrelated server refreshes.
 	shown := func() string {
-		_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.revConfig.Get()
-		if draft, ok := e.text[key]; ok {
-			return draft
-		}
-		if refused, ok := cf.Refused[key]; ok {
-			return valueText(refused)
-		}
-		v := saved()
-		if in == nil || !in.Focused() {
-			if i := f.preset(v); i >= 0 && f.options[i].labelFn != nil {
-				return f.options[i].Label()
-			}
-		}
-		if f.formatCustom != nil && v != "" {
-			return f.formatCustom(v)
-		}
-		if in == nil || !in.Focused() {
-			if i := f.preset(v); i >= 0 {
-				return f.options[i].Label()
-			}
-		}
-		return v
+		focused := in != nil && in.Focused()
+		return spec.shown(focused)
 	}
 	text := ui.NewSignal(ui.Untrack(shown))
 	box := ui.Row().Style(
@@ -95,26 +94,26 @@ func (a *App) editableSelect(f *configField, off func() bool) {
 		}),
 	)
 	box.Children(func() {
-		in = ui.TextInputBase(text).Placeholder(f.placeholder)
-		in.Key(key).Label(title).Role(ui.RoleComboBox).Expanded(open.Get).HasPopup(ui.PopupListBox).
+		in = ui.TextInputBase(text).Placeholder(spec.placeholder)
+		in.Key(spec.key).Label(spec.title).Role(ui.RoleComboBox).Expanded(open.Get).HasPopup(ui.PopupListBox).
 			Disabled(off).FocusRing(false).Style(style.MinWidth(0), style.Grow(1), style.Height(30),
 			style.Padding(0, fieldPadX), style.FontSize(12.5), style.Overflow(style.Clip))
-		if unit := f.Unit(); unit != "" {
+		if spec.unit != "" {
+			showUnit := spec.showUnit
+			if showUnit == nil {
+				showUnit = func(bool, string, string) bool { return true }
+			}
 			ui.Show(func() bool {
-				if in.Focused() {
-					return !isNamedCoverSize(text.Get())
-				}
-				v := saved()
-				return v != "" && !isNamedCoverSize(v)
+				return showUnit(in.Focused(), text.Get(), spec.saved())
 			}, func() {
-				ui.Text(unit).KeepFocus().Disabled(off).OnClick(func() { in.Focus() }).Style(
+				ui.Text(spec.unit).KeepFocus().Disabled(off).OnClick(func() { in.Focus() }).Style(
 					style.Padding(0, fieldUnitGap, 0, 0), style.Cursor(style.CursorText),
 					style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true),
 				)
 			})
 		}
 		sel = ui.SelectBaseOpen(selected, open)
-		sel.Trigger.Key(key+"-presets").Label(title).KeepFocus().Disabled(off).FocusRing(false).Style(
+		sel.Trigger.Key(spec.key+"-presets").Label(spec.title).KeepFocus().Disabled(off).FocusRing(false).Style(
 			style.Width(32), style.Height(30), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center),
 			style.Cursor(style.CursorPointer), style.Radius(0, radiusControl, radiusControl, 0),
 			style.Hover(style.Background(adaptiveInk.Wash)),
@@ -127,40 +126,24 @@ func (a *App) editableSelect(f *configField, off func() bool) {
 
 	ui.Watch(shown, func(v, _ string) { text.Set(v) })
 
-	clearDraft := func() {
-		delete(e.text, key)
-		delete(e.errs, key)
-		cf.ForgetRefusal(key)
-	}
-	apply := func(v string) {
-		clearDraft()
-		if !off() && v != valueText(cf.Value(key)) {
-			a.Store.SetConfig(key, v)
-		}
-		a.Sync()
-	}
 	commit := func() bool {
-		raw, dirty := e.text[key]
+		raw, dirty := spec.isDirty()
 		if !dirty {
 			return true
 		}
-		v, valid := f.parseEdit(raw)
+		v, valid := spec.parse(raw)
 		if !valid {
-			end := "."
-			if locales.IsCJK(locales.Current()) {
-				end = "。"
+			if spec.onInvalid != nil {
+				spec.onInvalid()
 			}
-			e.errs[key] = f.Hint() + end
-			a.Sync()
 			return false
 		}
-		apply(v)
+		spec.apply(v)
 		return true
 	}
 	in.OnChange(func() {
-		clearDraft()
-		e.text[key] = text.Peek()
-		a.Sync()
+		spec.clearDraft()
+		spec.setDraft(text.Peek())
 	})
 	leave := func() { sel.Trigger.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true}) }
 	in.OnSubmit(func() {
@@ -176,8 +159,7 @@ func (a *App) editableSelect(f *configField, off func() bool) {
 		}
 		switch k.Key {
 		case ui.KeyEscape:
-			clearDraft()
-			a.Sync()
+			spec.clearDraft()
 			leave()
 		case ui.KeyUp, ui.KeyDown:
 			open.Set(true)
@@ -210,12 +192,12 @@ func (a *App) editableSelect(f *configField, off func() bool) {
 		settingsSelectPanel(panel, panelW)
 		// The menu anchors to the arrow inside the one-pixel field border.
 		panel.Style(style.Translate(settingsMenuInset+1, 0))
-		for i, o := range f.options {
+		for i, ch := range spec.choices {
 			item := sel.Item(i).OnClick(func() {
-				apply(valueText(o.value))
+				spec.apply(ch.value)
 				leave()
 			})
-			settingsSelectItem(item, o.Label(), func() bool { return selected.Get() == i })
+			settingsSelectItem(item, ch.label, func() bool { return selected.Get() == i })
 		}
 		// OnClick also fires when the existing value is already custom.
 		item := sel.Item(-1).OnClick(func() {
@@ -227,4 +209,88 @@ func (a *App) editableSelect(f *configField, off func() bool) {
 		})
 		settingsSelectItem(item, locales.FieldCustom(), func() bool { return selected.Get() < 0 })
 	}, ui.Placement{Align: style.End, Offset: 5, EdgeMargin: settingsMenuInset + 1 + 4})
+}
+
+// editableSelect binds editableCombo to a backend configField.
+func (a *App) editableSelect(f *configField, off func() bool) {
+	e, cf := &a.set.edit, &a.Store.Config
+	key := f.key
+	saved := func() string { return valueText(a.configVal(key)) }
+	choices := make([]settingsChoice, len(f.options))
+	for i, o := range f.options {
+		choices[i] = settingsChoice{value: valueText(o.value), label: o.Label()}
+	}
+	clearDraft := func() {
+		delete(e.text, key)
+		delete(e.errs, key)
+		cf.ForgetRefusal(key)
+	}
+	a.editableCombo(editableComboSpec{
+		key:         key,
+		title:       f.Label(),
+		placeholder: f.placeholder,
+		unit:        f.Unit(),
+		choices:     choices,
+		off:         off,
+		saved:       saved,
+		shown: func(focused bool) string {
+			_ = a.sig.revSettingsForm.Get()
+			_ = a.sig.revConfig.Get()
+			if draft, ok := e.text[key]; ok {
+				return draft
+			}
+			if refused, ok := cf.Refused[key]; ok {
+				return valueText(refused)
+			}
+			v := saved()
+			if !focused {
+				if i := f.preset(v); i >= 0 && f.options[i].labelFn != nil {
+					return f.options[i].Label()
+				}
+			}
+			if f.formatCustom != nil && v != "" {
+				return f.formatCustom(v)
+			}
+			if !focused {
+				if i := f.preset(v); i >= 0 {
+					return f.options[i].Label()
+				}
+			}
+			return v
+		},
+		showUnit: func(focused bool, text, saved string) bool {
+			if focused {
+				return !isNamedCoverSize(text)
+			}
+			return saved != "" && !isNamedCoverSize(saved)
+		},
+		isDirty: func() (string, bool) {
+			raw, dirty := e.text[key]
+			return raw, dirty
+		},
+		setDraft: func(v string) {
+			e.text[key] = v
+			a.Sync()
+		},
+		clearDraft: func() {
+			clearDraft()
+			a.Sync()
+		},
+		parse: f.parseEdit,
+		onInvalid: func() {
+			end := "."
+			if locales.IsCJK(locales.Current()) {
+				end = "。"
+			}
+			e.errs[key] = f.Hint() + end
+			a.Sync()
+		},
+		apply: func(v string) {
+			clearDraft()
+			if !off() && v != valueText(cf.Value(key)) {
+				a.Store.SetConfig(key, v)
+			}
+			a.Sync()
+		},
+	})
 }

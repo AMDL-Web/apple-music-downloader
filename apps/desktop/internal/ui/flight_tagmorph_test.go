@@ -63,6 +63,7 @@ func TestTagSpanMatchesTagTextFont(t *testing.T) {
 // erasing the space in "44.1 kHz", and popping at every Open/Close handoff.
 func TestTagMorphPreservesTabularNumeralAlignment(t *testing.T) {
 	t.Parallel()
+	skipHeadlessPixelProbe(t)
 	ui.TakeTurn(t)
 
 	// Pick a font whose '1' width genuinely changes under "tnum", falling back
@@ -99,7 +100,7 @@ func TestTagMorphPreservesTabularNumeralAlignment(t *testing.T) {
 		}, 200, 40)
 		tt.SetScale(2)
 		tt.Frame()
-		return cloneRGBAForTest(tt.Image()), pillEl.Bounds().W
+		return cloneRGBAForTest(testImage(t, tt)), pillEl.Bounds().W
 	}
 
 	renderMorph := func(from, to string, tVal float32, boxW float32) *image.RGBA {
@@ -127,7 +128,7 @@ func TestTagMorphPreservesTabularNumeralAlignment(t *testing.T) {
 		}, 200, 40)
 		tt.SetScale(2)
 		tt.Frame()
-		return cloneRGBAForTest(tt.Image())
+		return cloneRGBAForTest(testImage(t, tt))
 	}
 
 	for _, tc := range []struct {
@@ -378,7 +379,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 			tt.Frame()
 
 			checkedOpen := false
-			var lastOpenImg = cloneRGBAForTest(tt.Image())
+			var lastOpenImg = cloneRGBAForTest(testImage(t, tt))
 			var dstTagBox ui.Rect
 			for step := range 50 {
 				tt.Advance(16 * time.Millisecond)
@@ -386,7 +387,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 					checkedOpen = true
 				}
 				if a.fly.moving && a.fly.paired[partTag] == morphs && a.fly.q > 0.96 {
-					lastOpenImg = cloneRGBAForTest(tt.Image())
+					lastOpenImg = cloneRGBAForTest(testImage(t, tt))
 					dstTagBox = a.fly.tag.box
 				}
 				if !a.fly.moving && a.fly.q == 1 {
@@ -400,7 +401,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 				t.Fatalf("open did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
 			}
 			if dstTagBox.W > 0 {
-				settledOpen := cloneRGBAForTest(tt.Image())
+				settledOpen := cloneRGBAForTest(testImage(t, tt))
 				mad, maxD := regionMAD(
 					lastOpenImg, settledOpen,
 					int(math.Floor(float64(dstTagBox.X)))-1, int(math.Ceil(float64(dstTagBox.X+dstTagBox.W)))+1,
@@ -417,7 +418,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 			tt.Frame()
 
 			checkedClose := false
-			var lastCloseImg = cloneRGBAForTest(tt.Image())
+			var lastCloseImg = cloneRGBAForTest(testImage(t, tt))
 			var srcTagBox ui.Rect
 			for step := range 60 {
 				tt.Advance(16 * time.Millisecond)
@@ -425,7 +426,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 					checkedClose = true
 				}
 				if a.fly.moving && a.fly.paired[partTag] == morphs && a.fly.q < 0.20 {
-					lastCloseImg = cloneRGBAForTest(tt.Image())
+					lastCloseImg = cloneRGBAForTest(testImage(t, tt))
 					srcTagBox = a.fly.src[partTag].box
 				}
 				if !a.fly.moving && a.fly.q == 0 {
@@ -439,7 +440,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 				t.Fatalf("close did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
 			}
 			if srcTagBox.W > 0 {
-				settledClose := cloneRGBAForTest(tt.Image())
+				settledClose := cloneRGBAForTest(testImage(t, tt))
 				mad, maxD := regionMAD(
 					lastCloseImg, settledClose,
 					int(math.Floor(float64(srcTagBox.X)))-1, int(math.Ceil(float64(srcTagBox.X+srcTagBox.W)))+1,
@@ -557,14 +558,14 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 	tt.Frame()
 
 	sawOpenFlight := false
-	var lastOpenImg = cloneRGBAForTest(tt.Image())
+	var lastOpenImg = cloneRGBAForTest(testImage(t, tt))
 	var openPillBox ui.Rect
 	for step := range 50 {
 		tt.Advance(16 * time.Millisecond)
 		if checkFlyingALAC("open", step) {
 			sawOpenFlight = true
 			if a.fly.q > 0.96 {
-				lastOpenImg = cloneRGBAForTest(tt.Image())
+				lastOpenImg = cloneRGBAForTest(testImage(t, tt))
 				openPillBox = a.fly.pills[partALAC].box
 			}
 		}
@@ -576,7 +577,7 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 		t.Fatal("expected partALAC to pair as flies during Open")
 	}
 	if openPillBox.W > 0 {
-		settled := cloneRGBAForTest(tt.Image())
+		settled := cloneRGBAForTest(testImage(t, tt))
 		mad, maxD := regionMAD(
 			lastOpenImg, settled,
 			int(math.Floor(float64(openPillBox.X)))-1, int(math.Ceil(float64(openPillBox.X+openPillBox.W)))+1,
@@ -593,14 +594,14 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 	tt.Frame()
 
 	sawCloseFlight := false
-	var lastCloseImg = cloneRGBAForTest(tt.Image())
+	var lastCloseImg = cloneRGBAForTest(testImage(t, tt))
 	var closePillBox ui.Rect
 	for step := range 60 {
 		tt.Advance(16 * time.Millisecond)
 		if checkFlyingALAC("close", step) {
 			sawCloseFlight = true
 			if a.fly.q < 0.20 {
-				lastCloseImg = cloneRGBAForTest(tt.Image())
+				lastCloseImg = cloneRGBAForTest(testImage(t, tt))
 				closePillBox = a.fly.src[partALAC].box
 			}
 		}
@@ -612,7 +613,7 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 		t.Fatal("expected partALAC to pair as flies during Close")
 	}
 	if closePillBox.W > 0 {
-		settled := cloneRGBAForTest(tt.Image())
+		settled := cloneRGBAForTest(testImage(t, tt))
 		mad, maxD := regionMAD(
 			lastCloseImg, settled,
 			int(math.Floor(float64(closePillBox.X)))-1, int(math.Ceil(float64(closePillBox.X+closePillBox.W)))+1,

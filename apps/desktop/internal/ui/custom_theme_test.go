@@ -81,7 +81,7 @@ func TestCustomThemeLiveSwitchAndWallpaperRender(t *testing.T) {
 	tt.Frame()
 
 	sampleGround := func() color.RGBA {
-		img := tt.Image()
+		img := testImage(t, tt)
 		return img.RGBAAt(1270, 20)
 	}
 
@@ -391,7 +391,7 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	for range 6 {
 		tt.Advance(100 * time.Millisecond)
 	}
-	redSettled := tt.Image().RGBAAt(sampleX, sampleY)
+	redSettled := testImage(t, tt).RGBAAt(sampleX, sampleY)
 	if redSettled.R <= redSettled.B+30 {
 		t.Fatalf("Album Glass on Queue did not render red cover backdrop after async decode: pixel=%v", redSettled)
 	}
@@ -404,10 +404,13 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	waitWallKey("album:" + rowJob.ArtworkURL)
 	drainArt()
 	tt.Frame()
+	// Sample every 32ms (~2 display frames) across the 460ms EaseInOut crossfade
+	// so phase offsets from async blur completion cannot straddle the steep
+	// midpoint on adjacent 80ms samples.
 	sawMidBlend := false
-	for range 7 {
-		tt.Advance(80 * time.Millisecond)
-		px := tt.Image().RGBAAt(sampleX, sampleY)
+	for range 18 {
+		tt.Advance(32 * time.Millisecond)
+		px := testImage(t, tt).RGBAAt(sampleX, sampleY)
 		if px.R > 35 && px.B > 35 {
 			diff := int(px.R) - int(px.B)
 			if diff < 0 {
@@ -419,9 +422,9 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 		}
 	}
 	if !sawMidBlend {
-		t.Fatalf("Album Glass cover switch hard-cut without intermediate crossfade frames (redSettled=%v, end=%v)", redSettled, tt.Image().RGBAAt(sampleX, sampleY))
+		t.Fatalf("Album Glass cover switch hard-cut without intermediate crossfade frames (redSettled=%v, end=%v)", redSettled, testImage(t, tt).RGBAAt(sampleX, sampleY))
 	}
-	blueSettled := tt.Image().RGBAAt(sampleX, sampleY)
+	blueSettled := testImage(t, tt).RGBAAt(sampleX, sampleY)
 	if blueSettled.B <= blueSettled.R+25 {
 		t.Fatalf("Album Glass did not settle on blue cover: %v", blueSettled)
 	}
@@ -429,14 +432,14 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	// Navigating Back (already cached red cover) must also crossfade smoothly rather than snap.
 	a.Back()
 	tt.Advance(16 * time.Millisecond)
-	backEarly := tt.Image().RGBAAt(sampleX, sampleY)
+	backEarly := testImage(t, tt).RGBAAt(sampleX, sampleY)
 	if backEarly.R > backEarly.B+20 {
 		t.Fatalf("Album Glass Back snapped immediately to red on frame 1 (%v) instead of crossfading from blue (%v)", backEarly, blueSettled)
 	}
 	for range 6 {
 		tt.Advance(100 * time.Millisecond)
 	}
-	backSettled := tt.Image().RGBAAt(sampleX, sampleY)
+	backSettled := testImage(t, tt).RGBAAt(sampleX, sampleY)
 	if backSettled.R <= backSettled.B+25 {
 		t.Fatalf("Album Glass Back did not settle back to red cover: %v", backSettled)
 	}
@@ -484,7 +487,7 @@ func TestBlurredWallpaperPreservesFractionalLevels(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.SetScale(1)
 	tt.Frame()
-	img := tt.Image()
+	img := testImage(t, tt)
 
 	// Measure column means in the interior ramp (x = 90..310 where edge clamp
 	// influence is negligible): fractional dithering must produce smoothly
@@ -920,7 +923,7 @@ func TestAlbumGlassUncachedAlbumUpdatesBackdropImmediately(t *testing.T) {
 	}
 	settleBackdrop()
 	const sampleX, sampleY = 340, 24
-	beforePx := tt.Image().RGBAAt(sampleX, sampleY)
+	beforePx := testImage(t, tt).RGBAAt(sampleX, sampleY)
 	if beforePx.R <= beforePx.B+20 {
 		t.Fatalf("expected red Search backdrop before clicking blue album, got %v", beforePx)
 	}
@@ -939,7 +942,7 @@ func TestAlbumGlassUncachedAlbumUpdatesBackdropImmediately(t *testing.T) {
 	if got := redundant256.Load(); got != 0 {
 		t.Fatalf("expected 0 redundant 256px HTTP fetches when tile cover is in RAM, got %d", got)
 	}
-	afterPx := tt.Image().RGBAAt(sampleX, sampleY)
+	afterPx := testImage(t, tt).RGBAAt(sampleX, sampleY)
 	if afterPx.B <= afterPx.R+20 {
 		t.Fatalf("Album Glass backdrop did not update promptly from Hit.ArtworkURL while SearchLoading: before=%v after=%v", beforePx, afterPx)
 	}
@@ -1260,7 +1263,7 @@ func TestWallpaperGlassTransmission(t *testing.T) {
 	for _, scale := range []int{1, 2} {
 		tt.SetScale(float32(scale))
 		tt.Frame()
-		im := tt.Image()
+		im := testImage(t, tt)
 		for region, tint := range []s.Color{k.SidebarBg, theme.Resolve(detailGround())} {
 			var prev float64
 			for i := range 8 {
@@ -1307,7 +1310,7 @@ func TestSharpWallpaperDimTransmission(t *testing.T) {
 	tt := ui.NewTester(a.wallpaperLayer, 128, 48)
 	t.Cleanup(tt.Close)
 	tt.Frame()
-	im := tt.Image()
+	im := testImage(t, tt)
 	var delta int
 	for y := range 48 {
 		for x := 8; x < 56; x++ {
@@ -1346,7 +1349,7 @@ func TestDialogWallpaperGlassTransmission(t *testing.T) {
 	for _, scale := range []int{1, 2} {
 		tt.SetScale(float32(scale))
 		tt.Frame()
-		im := tt.Image()
+		im := testImage(t, tt)
 		meanB := func(x0, y0, w, h int) float64 {
 			var sum int
 			for y := y0 * scale; y < (y0+h)*scale; y++ {
@@ -1404,7 +1407,7 @@ func TestSettingsWallpaperBlend(t *testing.T) {
 		for range 4 {
 			tt.Frame()
 		}
-		im := tt.Image()
+		im := testImage(t, tt)
 		k := int(scale)
 		blue := func(x, y int) float64 {
 			var sum int

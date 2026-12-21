@@ -19,9 +19,9 @@ const form = $("launcher");
 const query = new URLSearchParams(location.search);
 let builds = [], active = null, activeChannel = "", last = {}, running = false, updatePrompt = false;
 let slideIndex = 0, maxReached = 0, totalSlides = 4;
-let pageTitle = "AMDL Web", defaultWispSetting = "same-origin", seedConfig = null;
+let pageTitle = "AMDL", instanceMode = "self-hosted", defaultWispSetting = "same-origin", seedConfig = null;
 let configuredChannels = [...defaultChannels];
-let lowPressure = false, wrapperUrl = "", defaultTheme = "";
+let lowPressure = false, wrapperUrl = "", defaultTheme = "", defaultAtmos = "";
 let updateCheckIntervals = null;
 let availableUpdate = null, updateWatcherStarted = false, lastCheckAt = 0, checkingUpdate = false;
 const updateListeners = new Set();
@@ -46,7 +46,7 @@ function save(value) {
     last = value;
     return true;
   } catch (error) {
-    console.warn("Demo preferences unavailable", error);
+    console.warn("App preferences unavailable", error);
     return false;
   }
 }
@@ -306,7 +306,7 @@ async function loadWasm(file) {
 }
 
 function failed(error) {
-  console.error("AMDL Demo", error);
+  console.error(pageTitle, error);
   running = false;
   delete document.documentElement.dataset.demoBoot;
   unlockToFinal();
@@ -380,6 +380,7 @@ async function bootApp(database) {
     ? `${t(activeChannel)} · ${title(b)}` + (customWisp || wisp === "disabled" ? ` · ${wispNote}` : "")
     : `${title(b)} · ${wispNote}`;
   window.__amdlDemo = {
+    mode: instanceMode,
     wisp, database, loadWasm, failed,
     cacheName,
     backendCacheKey: b.split ? backendCacheKey(b) : "",
@@ -387,6 +388,7 @@ async function bootApp(database) {
     lowPressure,
     wrapperUrl,
     defaultTheme,
+    defaultAtmos,
     current: currentOption, apply, clear, welcome: () => leave("/?welcome"),
     versions: buildVersionChoices(),
     availableUpdate,
@@ -489,7 +491,7 @@ async function leave(url) {
     window.__amdlBackendBridge?.close();
     location.replace(url);
   } catch (error) {
-    console.error("Demo storage flush failed", error);
+    console.error("Storage flush failed", error);
     sessionStorage.removeItem("amdl:launch");
     sessionStorage.removeItem("amdl:clear");
     alert(t("failed"));
@@ -529,7 +531,7 @@ function expectedLatest() {
 }
 
 function clear() {
-  if (!confirm(t("confirm"))) return;
+  if (!confirm(t(instanceMode === "self-hosted" ? "confirmSelfHosted" : "confirm"))) return;
   try { sessionStorage.setItem("amdl:clear", window.__amdlDemo.database); }
   catch { alert(t("failed")); return; }
   leave("/?welcome");
@@ -545,11 +547,13 @@ form.onsubmit = event => {
 async function init() {
   const state = readStaticState();
   if (state?.title) pageTitle = state.title;
+  if (state?.mode) instanceMode = state.mode;
   if (state && Array.isArray(state.channels) && state.channels.length) configuredChannels = state.channels;
   if (state && typeof state.wispUrl === "string") defaultWispSetting = state.wispUrl;
   if (state && typeof state.lowPressure === "boolean") lowPressure = state.lowPressure;
   if (state && typeof state.wrapperUrl === "string") wrapperUrl = state.wrapperUrl;
   if (state && typeof state.defaultTheme === "string") defaultTheme = state.defaultTheme;
+  if (state && typeof state.defaultAtmos === "string") defaultAtmos = state.defaultAtmos;
   if (state && state.updateCheckIntervals && typeof state.updateCheckIntervals === "object") {
     updateCheckIntervals = state.updateCheckIntervals;
   }
@@ -574,6 +578,7 @@ async function init() {
         req.onblocked = () => { $("status").textContent = t("blocked"); };
       });
       await deleteBuildCache(last.id);
+      try { localStorage.removeItem("amdl:wasm:setupDone"); } catch { /* ignore */ }
       save({ channel: last.channel || "", wisp: last.wisp });
     });
   }

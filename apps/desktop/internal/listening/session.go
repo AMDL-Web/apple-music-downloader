@@ -3,6 +3,7 @@ package listening
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"runtime"
 	"slices"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
+	"github.com/SyngUp/amcore-hiro-go/eac3"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/player"
 	"github.com/SyngUp/amcore-hiro-go/player/audio"
@@ -25,6 +28,21 @@ func effectiveSpatialLayout(prefs playerstate.AudioPreferences) spatial.Layout {
 		return spatial.Binaural
 	}
 	return prefs.Spatial.Layout()
+}
+
+// renditionForSlot resolves a non-strict stream slot against the user's
+// configured playback stream. Standalone Atmos slots ("atmos-ec3",
+// "atmos-binaural", "atmos-downmix") keep the user's stereo fallback tier
+// (e.g. "hires+ec3") instead of collapsing to playback.SplitAsk's default
+// "high" (AAC-256) fallback when a following track lacks Dolby Atmos.
+func renditionForSlot(base playerstate.Stream, slot string) (string, playback.QualityPolicy) {
+	base = base.Normalized()
+	ask := slot
+	if playerstate.IsAtmos(slot) {
+		_, atmos := playback.SplitAsk(slot)
+		ask = playback.Ask(base.Level, atmos)
+	}
+	return ask, playback.QualityPolicy{Mode: playback.QualityMode(base.Policy)}
 }
 
 // streamOverrideForQueue applies the queue preference without turning a
@@ -51,6 +69,7 @@ func streamOverrideForQueue(index int, order []int, ids []string, overrides map[
 
 type sessionHeadTracker struct {
 	engine  *player.Engine
+	log     *slog.Logger
 	mu      sync.Mutex
 	tracker *headtrack.Tracker
 	closed  bool
@@ -62,22 +81,34 @@ func (h *sessionHeadTracker) setEnabled(on bool) error {
 	if !on {
 		err := h.engine.SetHeadTracker(nil)
 		h.stopLocked()
+		if err != nil && h.log != nil {
+			h.log.Warn("head tracking toggle failed", "enabled", false, "err", err)
+		}
 		return err
 	}
 	if h.closed {
 		return context.Canceled
 	}
 	if !headtrack.Supported() {
+		if h.log != nil {
+			h.log.Warn("head tracking toggle failed", "enabled", true, "err", headtrack.ErrUnsupported)
+		}
 		return headtrack.ErrUnsupported
 	}
 	if h.tracker == nil {
 		h.tracker = headtrack.New()
 	}
 	if err := h.tracker.Start(); err != nil {
+		if h.log != nil {
+			h.log.Warn("head tracking toggle failed", "enabled", true, "err", err)
+		}
 		return err
 	}
 	if err := h.engine.SetHeadTracker(h.tracker); err != nil {
 		h.tracker.Stop()
+		if h.log != nil {
+			h.log.Warn("head tracking toggle failed", "enabled", true, "err", err)
+		}
 		return err
 	}
 	return nil
@@ -163,16 +194,17 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			)
 		}),
 		player.WithQualityFor(func(song amsdk.Song) (string, playback.QualityPolicy) {
+			cur := stream.Load().(playerstate.Stream)
 			if ov := src.override.Load(); ov != nil && ov.song == song.CatalogID && playerstate.IsPlayableOnlineSlot(ov.sw.Slot) {
 				if ov.strict {
 					return ov.sw.Slot, playback.QualityPolicy{Mode: playback.Strict}
 				}
-				return ov.sw.Slot, playback.QualityPolicy{Mode: playback.QualityMode(prefs.Stream.Policy)}
+				return renditionForSlot(cur, ov.sw.Slot)
 			}
 			if ov := src.preference.Load(); ov != nil && playerstate.IsPlayableOnlineSlot(ov.sw.Slot) {
-				return ov.sw.Slot, playback.QualityPolicy{Mode: playback.QualityMode(prefs.Stream.Policy)}
+				return renditionForSlot(cur, ov.sw.Slot)
 			}
-			return stream.Load().(playerstate.Stream).Rendition()
+			return cur.Rendition()
 		}),
 		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds) * time.Second),
 		player.WithNext(func(i int, _ []amsdk.Song) int { return output.plan.Load().next(i) }),
@@ -191,7 +223,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		return err
 	}
 	engine := p.Engine()
-	ht := &sessionHeadTracker{engine: engine}
+	ht := &sessionHeadTracker{engine: engine, log: log}
 	spatialCtrl := &playerstate.SpatialControl{
 		Scene:          engine.SpatialScene,
 		SetInteractive: engine.SetSpatialInteractive,
@@ -476,7 +508,9 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		}
 		details = nil
 		if s.Failed || failure != nil {
-			st.Failure = playbackFailure(errors.Join(s.Err, failure))
+			joined := errors.Join(s.Err, failure)
+			st.Failure = playbackFailure(joined)
+			st.FailureDetail = playbackFailureDetail(joined)
 		}
 		path := p.Engine().SignalPath()
 		if path.TrackID == st.ID {
@@ -560,6 +594,31 @@ func playbackFailure(err error) string {
 		return d.Code
 	}
 	return "play"
+}
+
+// Closed-set diagnostic detail for client logs so spatial/decoder failures
+// stay distinguishable without leaking file paths or signed stream URLs.
+func playbackFailureDetail(err error) string {
+	switch {
+	case errors.Is(err, spatial.ErrInvalid):
+		return "spatial_invalid"
+	case errors.Is(err, spatial.ErrNoJOC):
+		return "spatial_no_joc"
+	case errors.Is(err, spatial.ErrUnsupported):
+		return "spatial_unsupported"
+	case errors.Is(err, eac3.ErrNoDolbyTrack), errors.Is(err, eac3.ErrBadConfig):
+		return "eac3_config"
+	case errors.Is(err, ammp4.ErrPlausibilityFailed):
+		return "plausibility"
+	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF):
+		return "eof"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return ""
+	}
 }
 
 func control(p *player.Player, c Command) error {

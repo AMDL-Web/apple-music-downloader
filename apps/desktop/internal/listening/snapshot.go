@@ -447,7 +447,8 @@ func (s Snapshot) Equal(other Snapshot) bool {
 		s.DurationMS != other.DurationMS ||
 		s.Origin != other.Origin ||
 		s.Account != other.Account ||
-		s.Storefront != other.Storefront {
+		s.Storefront != other.Storefront ||
+		s.PreferredStream != other.PreferredStream {
 		return false
 	}
 	if (s.Volume == nil) != (other.Volume == nil) {

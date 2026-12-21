@@ -48,7 +48,11 @@ test("build assets serve directly from R2 + edge cache without reading v1/index.
     put: async (key, res) => cache.set(key, res),
   }, { waitUntil() {} });
   const path = `/build/${id}/app.wasm`;
-  assert.equal((await get(path + ".br")).status, 404);
+  const rawBr = await get(path + ".br");
+  assert.equal(rawBr.status, 200);
+  assert.equal(rawBr.headers.get("Content-Type"), "application/octet-stream");
+  assert.equal(rawBr.headers.get("Content-Encoding"), null);
+  assert.deepEqual(brotliDecompressSync(await rawBr.arrayBuffer()), raw);
   for (const suffix of ["", "?again"]) {
     const res = await get(path + suffix);
     assert.equal(res.headers.get("Content-Encoding"), "br");
@@ -114,19 +118,22 @@ test("Worker renders 4-locale HTML from v1/index.json, caches without Vary, and 
   assert.match(firstHTML, /"lowPressure":false/);
   assert.match(firstHTML, /"wrapperUrl":"https:\/\/wrapper-demo\.amdl\.dev"/);
   assert.match(firstHTML, /"defaultTheme":"album-glass"/);
+  assert.match(firstHTML, /"defaultAtmos":"ec3"/);
   assert.match(firstHTML, /"channels":\["stable","rc","main"\]/);
   assert.match(firstHTML, /"max_parallel_downloads":3/);
   assert.equal((firstHTML.match(/<section class="slide/g) || []).length, 4);
   assert.match(firstHTML, /id="start" class="btn-primary" hidden disabled>/);
   assert.equal((firstHTML.match(/disabled aria-disabled="true"/g) || []).length, 3);
 
-  // Self-hosted profile renders single-step launch without 4-step walkthrough dots.
+  // Self-hosted profile renders single-step launch without 4-step walkthrough dots or demo branding.
   const selfHosted = loadInstanceConfig({ profile: "self-hosted" });
   const shPages = renderStaticPages(builds, selfHosted);
   const shHTML = shPages.get("zh-Hans");
   assert.equal((shHTML.match(/<section class="slide/g) || []).length, 1);
-  assert.match(shHTML, /<title>AMDL Web<\/title>/);
-  assert.match(shHTML, /id="github-link"/);
+  assert.match(shHTML, /<title>AMDL<\/title>/);
+  assert.match(shHTML, /"defaultAtmos":""/);
+  assert.doesNotMatch(shHTML, /id="github-link"/);
+  assert.doesNotMatch(shHTML, /demo\.amdl\.dev/);
   assert.match(shHTML, /v2\.6\.4/);
   assert.doesNotMatch(shHTML, /12345678/);
 
@@ -262,4 +269,79 @@ test("RC channel is shown in primary choices only when strictly ahead of latest 
   assert.equal(checkIntervalMs("stable"), 7_200_000);
   assert.equal(checkIntervalMs(""), 0);
   assert.equal(checkIntervalMs("main", { main: 300 }), 300_000);
+});
+
+test("upstream pull-through mode works without R2, caches pre-compressed wasm.br, and follows selected channels", async () => {
+  const stableId = "a".repeat(64);
+  const mainId = "b".repeat(64);
+  const rawWasm = Buffer.from("0061736d01000000", "hex");
+  const brWasm = brotliCompressSync(rawWasm);
+  const upstreamBuilds = [
+    { id: stableId, channel: "stable", version: "v2.6.5", commit: "12345678", date: "2026-12-20T12:00:00Z", bytes: brWasm.length, split: true },
+    { id: mainId, channel: "main", version: "main", commit: "abcdef12", date: "2026-12-20T18:00:00Z", bytes: brWasm.length, split: true },
+  ];
+  const calls = [];
+  const fetchFn = async url => {
+    calls.push(url);
+    if (url === "https://demo.amdl.dev/versions.json") {
+      return Response.json(upstreamBuilds);
+    }
+    if (url === `https://demo.amdl.dev/build/${stableId}/amdl-app.111111111111.wasm.br`) {
+      return new Response(brWasm, {
+        status: 200,
+        headers: { "Content-Type": "application/octet-stream", ETag: '"wasm-br-1"' },
+      });
+    }
+    if (url === `https://demo.amdl.dev/build/${mainId}/amdl-app.222222222222.wasm.br`) {
+      return new Response(null, { status: 404 });
+    }
+    if (url === `https://demo.amdl.dev/build/${mainId}/amdl-app.222222222222.wasm`) {
+      return new Response(rawWasm, {
+        status: 200,
+        headers: { "Content-Type": "application/wasm" },
+      });
+    }
+    return new Response(null, { status: 404 });
+  };
+
+  const selfHosted = loadInstanceConfig({ profile: "self-hosted" });
+  const cache = new Map();
+  const req = (path, headers = {}) => new Request("https://my-amdl.workers.dev" + path, { headers });
+  const get = (path, headers = {}) => serveBuild(req(path, headers), undefined, {
+    match: key => cache.get(key)?.clone(),
+    put: async (key, res) => cache.set(key, res),
+  }, { waitUntil() {} }, { instance: selfHosted, templateRev: "sh-up-1", fetchFn });
+
+  // 1) Homepage renders only stable channel with zero R2 and never leaks upstreamOrigin.
+  const home = await get("/", { "Accept-Language": "en-US" });
+  assert.equal(home.status, 200);
+  const html = await home.text();
+  assert.match(html, /<title>AMDL<\/title>/);
+  assert.match(html, /v2\.6\.5/);
+  assert.doesNotMatch(html, /abcdef12/);
+  assert.doesNotMatch(html, /demo\.amdl\.dev/);
+
+  // 2) /versions.json reuses cached upstream index and filters to stable.
+  const versions = await (await get("/versions.json")).json();
+  assert.equal(versions.length, 1);
+  assert.equal(versions[0].id, stableId);
+  assert.equal(versions[0].split, true);
+  assert.equal(calls.filter(u => u.endsWith("/versions.json")).length, 1);
+
+  // 3) WASM pull-through fetches raw .wasm.br, caches at edge, and serves Content-Encoding: br.
+  const wasm1 = await get(`/build/${stableId}/amdl-app.111111111111.wasm`);
+  assert.equal(wasm1.status, 200);
+  assert.equal(wasm1.headers.get("Content-Type"), "application/wasm");
+  assert.equal(wasm1.headers.get("Content-Encoding"), "br");
+  assert.deepEqual(brotliDecompressSync(await wasm1.arrayBuffer()), rawWasm);
+  const wasm2 = await get(`/build/${stableId}/amdl-app.111111111111.wasm`);
+  assert.equal(wasm2.headers.get("X-Demo-Cache"), "HIT");
+  assert.equal(calls.filter(u => u.includes("111111111111")).length, 1);
+
+  // 4) Fallback when an older upstream returns 404 for .wasm.br.
+  const fallback = await get(`/build/${mainId}/amdl-app.222222222222.wasm`);
+  assert.equal(fallback.status, 200);
+  assert.equal(fallback.headers.get("Content-Type"), "application/wasm");
+  assert.equal(fallback.headers.get("Content-Encoding"), null);
+  assert.deepEqual(Buffer.from(await fallback.arrayBuffer()), rawWasm);
 });

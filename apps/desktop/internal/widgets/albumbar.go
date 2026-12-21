@@ -3,6 +3,7 @@ package widgets
 import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/internal/domain"
 	"amdl/internal/progress"
@@ -134,6 +135,7 @@ type albumDraw struct {
 	p             *ui.Painter
 	r, cell       ui.Rect
 	span          float32
+	stripeVals    *shader.Values
 	fn            func(*ui.Painter, ui.Rect)
 	fillFn        func()
 }
@@ -161,8 +163,19 @@ func (d *albumDraw) draw(p *ui.Painter, r ui.Rect) {
 		p.Clip(r, radius, d.fillFn)
 	} else {
 		cell := d.span / float32(n)
+		liveEnd := r.X + d.span*min(d.live, 1)
+		doneEnd := r.X + d.span*min(d.done, 1)
+		th := p.Theme()
 		for i := range n {
-			d.cell = ui.Rect{X: r.X + float32(i)*cell, Y: r.Y, W: cell - albumCellGap, H: d.h}
+			c0 := r.X + float32(i)*cell
+			c1 := c0 + cell - albumCellGap
+			d.cell = ui.Rect{X: c0, Y: r.Y, W: cell - albumCellGap, H: d.h}
+			if !d.b.Resolving {
+				if col, ok := d.solidCellColor(th, r.X, c0, c1, liveEnd, doneEnd); ok {
+					p.Fill(d.cell, col, radius)
+					continue
+				}
+			}
 			p.Clip(d.cell, radius, d.fillFn)
 		}
 	}
@@ -172,13 +185,45 @@ func (d *albumDraw) draw(p *ui.Painter, r ui.Rect) {
 	}
 }
 
+// solidCellColor reports a single uniform color covering [c0, c1] so cells
+// that are completely empty or completely covered by one opaque outcome run
+// draw as plain rounded fills without per-cell rounded clips (which otherwise
+// split GPU instancing into one batch per track cell).
+func (d *albumDraw) solidCellColor(th *ui.Theme, originX, c0, c1, liveEnd, doneEnd float32) (style.Color, bool) {
+	if c0 >= doneEnd && (d.live <= 0 || c0 >= liveEnd) {
+		return d.b.Track, true
+	}
+	if c1 > doneEnd {
+		return style.Color{}, false
+	}
+	x := originX
+	for _, run := range d.b.Album.Runs {
+		w := min(d.span*float32(run.Share), doneEnd-x)
+		if w <= 0 {
+			break
+		}
+		x1 := x + w
+		if x <= c0 && c1 <= x1 {
+			col := d.b.outcome(run.Status)
+			if th.Resolve(col).A == 255 {
+				return col, true
+			}
+			return style.Color{}, false
+		}
+		if x1 > c0 {
+			return style.Color{}, false
+		}
+		x = x1
+	}
+	return style.Color{}, false
+}
+
 // fillCell fills d.cell, under its clip.
 func (d *albumDraw) fillCell() {
 	p, b, r, clip, h := d.p, &d.b, d.r, d.cell, d.h
 	p.Fill(clip, b.Track, 0)
 	if b.Resolving {
-		p.Fill(clip, b.Working.Alpha(0.45), 0)
-		stripes(p, clip, 0, d.phase.shift(p.Now(), d.reduce))
+		paintStripedFill(p, &d.stripeVals, clip, b.Working.Alpha(0.45), d.phase.shift(p.Now(), d.reduce))
 		return
 	}
 	if w := d.span * min(d.live, 1); w > 0 {

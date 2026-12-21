@@ -116,6 +116,17 @@ func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split, cover
 			}
 		}
 		v.Color(oldColor, from.color).Color(newColor, to.color).Float(clock, phase).Float(mix, blend.Peek())
+		p.light = playerLightSnap{
+			prev:     prev,
+			cur:      cur,
+			oldColor: from.color,
+			newColor: to.color,
+			phase:    phase,
+			blend:    blend.Peek(),
+			view:     r,
+			moving:   moving,
+			ready:    true,
+		}
 		// Match Cover.Shadow's vertical offset, blur (2 sigma) and opacity.
 		// Fade the shadow out completely when the cover layer is hidden (e.g.
 		// inside the full-stage Spatial view) so play/pause scale changes never

@@ -133,3 +133,94 @@ func TestShowAlbumBarEasesDiscreteProgressJumps(t *testing.T) {
 		t.Fatalf("expected smooth progressive fill widths start < early < mid < end, got start=%d early=%d mid=%d end=%d", startW, earlyW, midW, endW)
 	}
 }
+
+func TestAlbumBarSolidCellFastPathMatchesClippedFill(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	bar := AlbumBar{
+		Album: progress.Album{
+			Total: 8, Ticks: 8, Lit: 5, OnDisk: 4,
+			Done: 0.56, // splits cell 4 mid-cell
+			Live: 0.78, // splits cell 6 mid-cell
+			Runs: []progress.Run{
+				{Status: domain.ItemCompleted, Share: 0.25},
+				{Status: domain.ItemFailed, Share: 0.125},
+				{Status: domain.ItemSkipped, Share: 0.25},
+			},
+		},
+		Completed: toUI(green),
+		Skipped:   toUI(blue),
+		Failed:    toUI(red),
+		Cancelled: style.RGBA(180, 180, 180, 0.5), // translucent fallback check
+		Working:   toUI(red),
+		Live:      style.RGBA(255, 255, 255, 0.32),
+		Track:     toUI(grey),
+		Height:    8,
+	}
+	// Render bar with fast path vs reference clipped-per-cell rendering.
+	render := func(useFast bool) ([]uint8, int, int) {
+		tt := ui.NewTester(func() {
+			ui.Box().Style(style.Width(220), style.Height(8)).Draw(func(p *ui.Painter, r ui.Rect) {
+				d := newAlbumDraw()
+				d.b, d.h, d.live, d.done = bar, 8, float32(bar.Album.Live), float32(bar.Album.Done)
+				if useFast {
+					d.draw(p, r)
+					return
+				}
+				radius := min(d.h/2, 2.5)
+				d.p, d.r, d.span = p, r, r.W+albumCellGap
+				cell := d.span / float32(bar.Album.Ticks)
+				for i := range bar.Album.Ticks {
+					d.cell = ui.Rect{X: r.X + float32(i)*cell, Y: r.Y, W: cell - albumCellGap, H: d.h}
+					p.Clip(d.cell, radius, d.fillFn)
+				}
+				d.p = nil
+			})
+		}, 220, 8)
+		defer tt.Close()
+		tt.SetScale(2)
+		tt.Frame()
+		img := tt.Image()
+		return append([]uint8(nil), img.Pix...), img.Bounds().Dx(), img.Bounds().Dy()
+	}
+	got, w, h := render(true)
+	want, _, _ := render(false)
+	if len(got) != len(want) {
+		t.Fatalf("len mismatch: got %d want %d", len(got), len(want))
+	}
+	// Interior scanlines (away from the 2.5 DIP corner AA arc) must match
+	// pixel-for-pixel across solid runs, boundary splits, live fill, and empty track.
+	for y := 6; y < h-6; y++ {
+		for x := 0; x < w; x++ {
+			off := (y*w + x) * 4
+			for c := range 4 {
+				diff := int(got[off+c]) - int(want[off+c])
+				if diff < -2 || diff > 2 {
+					t.Fatalf("interior pixel (%d,%d) ch %d mismatch: got %d want %d", x, y, c, got[off+c], want[off+c])
+				}
+			}
+		}
+	}
+	// Verify solidCellColor classifies uniform cells vs mid-cell boundaries accurately.
+	d := newAlbumDraw()
+	d.b, d.h, d.live, d.done, d.span = bar, 8, float32(bar.Album.Live), float32(bar.Album.Done), 222
+	cell := d.span / 8
+	liveEnd := d.span * d.live
+	doneEnd := d.span * d.done
+	wantSolid := []bool{true, true, true, true, false, false, false, true}
+	tt := ui.NewTester(func() {
+		ui.Box().Style(style.Width(220), style.Height(8)).Draw(func(p *ui.Painter, r ui.Rect) {
+			th := p.Theme()
+			for i, expect := range wantSolid {
+				c0 := float32(i) * cell
+				c1 := c0 + cell - albumCellGap
+				_, ok := d.solidCellColor(th, 0, c0, c1, liveEnd, doneEnd)
+				if ok != expect {
+					t.Errorf("cell %d solid=%v, want %v", i, ok, expect)
+				}
+			}
+		})
+	}, 220, 8)
+	defer tt.Close()
+	tt.Frame()
+}

@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 )
 
@@ -399,24 +400,35 @@ func (a *App) homeField(width func() float32) {
 		}
 		return radiusCard
 	}
+	shadowOffY := ui.NewAnimated(14, ui.Snappy)
+	shadowBlur := ui.NewAnimated(36, ui.Snappy)
+	shadowSpread := ui.NewAnimated(-12, ui.Snappy)
+	shadowColor := ui.NewAnimatedColor(shade, ui.Snappy)
+	ui.Watch(over, func(on, _ bool) {
+		if on {
+			shadowOffY.Set(22)
+			shadowBlur.Set(48)
+			shadowSpread.Set(-10)
+			shadowColor.Set(deep)
+		} else {
+			shadowOffY.Set(14)
+			shadowBlur.Set(36)
+			shadowSpread.Set(-12)
+			shadowColor.Set(shade)
+		}
+	})
 
 	// Links dragged over the window land here: the field rises to them.
 	lift := ui.Box().Style(
 		style.Width(func() style.Length { return style.Px(width()) }),
 		style.Radius(boxRadius),
-		style.Shadow(func() style.BoxShadow {
-			if over() {
-				return style.BoxShadow{X: 0, Y: 22, Blur: 48, Spread: -10, Color: deep}
-			}
-			return style.BoxShadow{X: 0, Y: 14, Blur: 36, Spread: -12, Color: shade}
-		}),
 		style.Pose(func() style.Transform {
 			if over() {
 				return style.Transform{Y: -3, Scale: 1.01}
 			}
 			return style.Transform{}
 		}),
-		ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true, Shadow: true}),
+		ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true}),
 	).Group()
 
 	initH := ui.Untrack(baseFieldH)
@@ -426,6 +438,32 @@ func (a *App) homeField(width func() float32) {
 	heightAnim := ui.NewAnimated(initH, ui.Animation{Duration: heroGlide, Ease: ui.EaseOut})
 
 	lift.Children(func() {
+		// Float32 dithered drop shadow behind the search box: 0-FBO against
+		// solid Ground when unlit, or backdropAt over wallpapers, radial glow
+		// (including outgoing Queue/Album backdrops easing out), or flights.
+		widgets.ShowSoftShadow(func() widgets.SoftShadow {
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			_ = a.sig.revOmni.Get()
+			_ = a.sig.revSearch.Get()
+			_ = a.sig.revArtist.Get()
+			_ = a.sig.fly.Get()
+			ground := adaptiveInk.Ground
+			backdropLit := a.backdropLit != nil && a.backdropLit.Get()
+			if ThemeHasWallpaper(a.activeThemeDef()) || a.homePalette().OK || backdropLit || a.fly.moving {
+				ground = style.Transparent
+			}
+			return widgets.SoftShadow{
+				OffsetY: shadowOffY.Get(),
+				Blur:    shadowBlur.Get(),
+				Spread:  shadowSpread.Get(),
+				Radius:  boxRadius(),
+				Color:   shadowColor.Get(),
+				Ground:  ground,
+				Pad:     112,
+			}
+		})
+		const textY = float32(10)
 		box := ui.Row().Key("box").Style(
 			style.Width(style.Fill),
 			style.Height(func() style.Length { return style.Px(heightAnim.Get()) }),
@@ -770,7 +808,7 @@ func (a *App) fieldKey(key ui.TextKey) bool {
 	return false
 }
 
-// clearField empties the field and keeps the keyboard in it.
+// clearField empties the field and keeps the keyboard in it on desktop.
 func (a *App) clearField() {
 	a.Store.SetOmniText("")
 	a.Store.OpenArtist("")
@@ -778,7 +816,9 @@ func (a *App) clearField() {
 	a.artistFly.reset()
 	a.searchSel = ""
 	a.searchKeyed = false
-	a.requestFieldFocus()
+	if a.autoFocusHome() {
+		a.requestFieldFocus()
+	}
 }
 
 // homeKeys are home's window keys, for when the keyboard is out of the

@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 )
 
@@ -366,64 +367,76 @@ func (a *App) mobileTabBar() {
 			}),
 			style.Justify(style.Center),
 		).PassThrough(true).Children(func() {
-			bar = ui.Row().Key("mobile-tab-bar").Style(
+			ui.Box().Style(
 				style.Width(style.Fill),
 				style.MaxWidth(mobileTabBarMaxWidth),
 				style.Height(mobileTabBarHeight),
-				style.Padding(4),
-				style.Gap(2),
-				style.Align(style.Stretch),
-				style.Radius(radiusFull),
-				style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-				style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: -14, Color: style.RGBA(0, 0, 0, 0.4)}),
-			).Material(glass.Glass{})
-			ui.Effect(func() {
-				_ = phase.Get()
-				bar.Repaint()
-			})
-			bar.Draw(func(p *ui.Painter, at ui.Rect) {
-				t := phase.Peek()
-				if t >= 1 {
-					return
-				}
-				target := local(activeScreen.Peek())
-				if target.Empty() {
-					return
-				}
-				r := selectionBox(from, target, t)
-				r.X += at.X
-				r.Y += at.Y
-				p.Fill(r, adaptiveInk.Track, radiusFull)
-			})
-			bar.Children(func() {
-				a.mobileTabItem(navSel, still.Get, tabEls, ScreenHome, icHome, "mobile-tab-home", locales.NavHome(), nil, nil)
-				a.mobileTabItem(navSel, still.Get, tabEls, ScreenQueue, icQueue, "mobile-tab-queue", locales.NavQueue(), func() string {
-					_ = a.sig.revJobStatus.Get()
-					return countText(a.Store.Count(store.TabActive))
-				}, nil)
-				ui.Show(func() bool {
-					_ = a.sig.revServer.Get()
-					return a.Store != nil && a.Store.AppleLibraryOn()
-				}, func() {
-					a.mobileTabItem(navSel, still.Get, tabEls, ScreenLibrary, icShelf, "mobile-tab-library", locales.NavLibrary(), nil, nil)
+			).Children(func() {
+				widgets.ShowSoftShadowStatic(widgets.SoftShadow{
+					OffsetY: 18,
+					Blur:    40,
+					Spread:  -14,
+					Radius:  mobileTabBarHeight / 2,
+					Color:   style.RGBA(0, 0, 0, 0.4),
+					Ground:  style.Transparent,
 				})
-				a.mobileTabItem(navSel, still.Get, tabEls, ScreenSettings, icSettings, "mobile-tab-settings", locales.NavSettings(), nil, func() (style.Color, bool) {
-					_ = a.sig.revConn.Get()
-					_ = a.sig.revServer.Get()
-					_ = a.sig.revUpdater.Get()
-					_ = a.sig.appRuntime.Get()
-					if st := a.serverState(); st.tone != toneOK {
-						return st.fg, true
+				bar = ui.Row().Key("mobile-tab-bar").Style(
+					style.Width(style.Fill),
+					style.Height(style.Fill),
+					style.Padding(4),
+					style.Gap(2),
+					style.Align(style.Stretch),
+					style.Radius(radiusFull),
+					style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
+				).Material(glass.Glass{})
+				ui.Effect(func() {
+					_ = phase.Get()
+					bar.Repaint()
+				})
+				bar.Draw(func(p *ui.Painter, at ui.Rect) {
+					t := phase.Peek()
+					if t >= 1 {
+						return
 					}
-					if u := a.Updater; u != nil && u.HasPrompt() {
-						return adaptiveInk.Accent, true
+					target := local(activeScreen.Peek())
+					if target.Empty() {
+						return
 					}
-					if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {
-						if upd := d.AvailableUpdate(); upd != nil && upd.Version != "" {
+					r := selectionBox(from, target, t)
+					r.X += at.X
+					r.Y += at.Y
+					p.Fill(r, adaptiveInk.Track, radiusFull)
+				})
+				bar.Children(func() {
+					a.mobileTabItem(navSel, still.Get, tabEls, ScreenHome, icHome, "mobile-tab-home", locales.NavHome(), nil, nil)
+					a.mobileTabItem(navSel, still.Get, tabEls, ScreenQueue, icQueue, "mobile-tab-queue", locales.NavQueue(), func() string {
+						_ = a.sig.revJobStatus.Get()
+						return countText(a.Store.Count(store.TabActive))
+					}, nil)
+					ui.Show(func() bool {
+						_ = a.sig.revServer.Get()
+						return a.Store != nil && a.Store.AppleLibraryOn()
+					}, func() {
+						a.mobileTabItem(navSel, still.Get, tabEls, ScreenLibrary, icShelf, "mobile-tab-library", locales.NavLibrary(), nil, nil)
+					})
+					a.mobileTabItem(navSel, still.Get, tabEls, ScreenSettings, icSettings, "mobile-tab-settings", locales.NavSettings(), nil, func() (style.Color, bool) {
+						_ = a.sig.revConn.Get()
+						_ = a.sig.revServer.Get()
+						_ = a.sig.revUpdater.Get()
+						_ = a.sig.appRuntime.Get()
+						if st := a.serverState(); st.tone != toneOK {
+							return st.fg, true
+						}
+						if u := a.Updater; u != nil && u.HasPrompt() {
 							return adaptiveInk.Accent, true
 						}
-					}
-					return style.Color{}, false
+						if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {
+							if upd := d.AvailableUpdate(); upd != nil && upd.Version != "" {
+								return adaptiveInk.Accent, true
+							}
+						}
+						return style.Color{}, false
+					})
 				})
 			})
 		})

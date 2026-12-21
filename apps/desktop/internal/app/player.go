@@ -24,6 +24,8 @@ type playerHost struct {
 	lastDone         <-chan struct{} // serialize queue and idle inspection lifetimes
 	inspectCancel    context.CancelFunc
 	lyricsCancel     context.CancelFunc
+	mediaArtCover    string
+	mediaArtCancel   context.CancelFunc
 	off              func()
 	volume           float64
 	hasInitialVolume bool
@@ -79,7 +81,7 @@ func (a *App) persistPlayerPrefs() {
 	}
 	s.prefsDirty = false
 	s.mu.Unlock()
-	saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, a.settings.QualityMenu, a.playerVolume()))
+	saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, a.settings.LyricSize, a.settings.QualityMenu, a.playerVolume()))
 }
 
 func (a *App) initPlayer() {
@@ -187,6 +189,7 @@ func (a *App) preparePlaybackPage() (float64, error) {
 func (a *App) retirePlayback() {
 	a.endInspection()
 	a.cancelDormantLyrics()
+	a.cancelMediaArtwork()
 	if a.player.session != nil {
 		a.log.Debug("player stop", "queue", a.player.sequence)
 		a.player.session.cancel()
@@ -256,7 +259,7 @@ func (a *App) sendPlayer(action string, value float64) {
 				before := p.State.Peek()
 				p.PreviewSelection(cmd)
 				if a.player.off != nil {
-					updateMedia(p, before, p.State.Peek())
+					a.updateMedia(before, p.State.Peek())
 				}
 				a.syncPlayerSnapshot(true)
 			}
@@ -268,7 +271,7 @@ func (a *App) sendPlayer(action string, value float64) {
 			// Mirror the requested transport state for a second media key.
 			if a.player.off != nil && (action == "pause" || action == "resume") {
 				if st := a.view.Player.State.Peek(); st.Loading {
-					updateMedia(a.view.Player, listening.Status{}, st)
+					a.updateMedia(listening.Status{}, st)
 				}
 			}
 		default:
@@ -452,7 +455,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	if a.player.off != nil {
 		// Bind the new queue before waiting on the old session, account
 		// lookup or decoder. A key pressed now belongs to the new track.
-		updateMedia(p, listening.Status{}, p.State.Peek())
+		a.updateMedia(listening.Status{}, p.State.Peek())
 	}
 	go func() {
 		defer close(s.done)
@@ -494,7 +497,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 				}
 				p.Update(st)
 				if a.player.off != nil && st.SelectionID == before.SelectionID {
-					updateMedia(p, before, st)
+					a.updateMedia(before, st)
 				}
 				discrete := before.ID != st.ID || before.Index != st.Index ||
 					before.Playing != st.Playing || before.Shuffle != st.Shuffle ||
@@ -537,6 +540,7 @@ func (a *App) failPlayback(err error) {
 	st.Playing, st.Loading, st.Switching, st.Failure = false, false, false, "session"
 	p.Update(st)
 	if a.player.off != nil {
+		a.cancelMediaArtwork()
 		mygo.NowPlaying.Clear()
 	}
 }

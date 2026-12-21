@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { loadInstanceConfig, validateHostRule, validateInstanceConfig, validateOriginRule, validateSeedConfig } from "./config.mjs";
+import { selectDeployTool } from "./deploy.mjs";
+import { applyRuntimeEnvOverrides } from "./runtime-config.mjs";
 
 test("built-in self-hosted and demo profiles load with expected defaults", () => {
   const selfHosted = loadInstanceConfig({ profile: "self-hosted" });
   assert.equal(selfHosted.mode, "self-hosted");
+  assert.equal(selfHosted.title, "AMDL");
+  assert.equal(selfHosted.bucket, "");
+  assert.equal(selfHosted.upstreamOrigin, "https://demo.amdl.dev");
+  assert.equal(selfHosted.repoUrl, "");
   assert.equal(selfHosted.onboarding, "none");
   assert.deepEqual(selfHosted.channels, ["stable"]);
   assert.equal(selfHosted.wisp.enabled, true);
@@ -12,6 +19,7 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(selfHosted.lowPressure, false);
   assert.equal(selfHosted.wrapperUrl, "");
   assert.equal(selfHosted.defaultTheme, "album-glass");
+  assert.equal(selfHosted.defaultAtmos, "");
   assert.deepEqual(selfHosted.wisp.allowedHosts, ["*.apple.com", "s.mzstatic.com"]);
   assert.deepEqual(selfHosted.wisp.allowedOrigins, ["same-origin"]);
 
@@ -21,11 +29,13 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(demo.origin, "https://demo.amdl.dev");
   assert.equal(demo.zone, "amdl.dev");
   assert.equal(demo.bucket, "amdl-demo-builds");
+  assert.equal(demo.upstreamOrigin, "");
   assert.deepEqual(demo.channels, ["stable", "rc", "main"]);
   assert.equal(demo.wisp.url, "same-origin");
   assert.equal(demo.lowPressure, false);
   assert.equal(demo.wrapperUrl, "https://wrapper-demo.amdl.dev");
   assert.equal(demo.defaultTheme, "album-glass");
+  assert.equal(demo.defaultAtmos, "ec3");
   assert.equal(demo.seedConfig?.config?.download?.max_parallel_downloads, 3);
 });
 
@@ -126,9 +136,109 @@ test("origin and zone must be paired; disabled Wisp normalizes to explicit disab
   }
   assert.equal(validateInstanceConfig({ ...base, defaultTheme: "oled" }).defaultTheme, "oled");
   assert.throws(() => validateInstanceConfig({ ...base, defaultTheme: "nonexistent" }), /Unknown defaultTheme/);
+  assert.equal(validateInstanceConfig({ ...base, defaultAtmos: "EC3" }).defaultAtmos, "ec3");
+  assert.equal(validateInstanceConfig({ ...base, defaultAtmos: "" }).defaultAtmos, "");
+  assert.throws(() => validateInstanceConfig({ ...base, defaultAtmos: "dolby" }), /Unknown defaultAtmos/);
 
   const withIntervals = validateInstanceConfig({ ...base, updateCheckIntervals: { main: 300, stable: 3600 } });
   assert.deepEqual(withIntervals.updateCheckIntervals, { stable: 3600, rc: 1800, main: 300 });
   assert.throws(() => validateInstanceConfig({ ...base, updateCheckIntervals: { main: 30 } }), />= 60 seconds/);
   assert.throws(() => validateInstanceConfig({ ...base, updateCheckIntervals: { beta: 300 } }), /Unknown updateCheckIntervals channel/);
+
+  assert.throws(() => validateInstanceConfig({ ...base, bucket: "", upstreamOrigin: "" }), /requires bucket or upstreamOrigin/);
+  assert.throws(() => validateInstanceConfig({ ...base, bucket: "", upstreamOrigin: "https://demo.amdl.dev/path" }), /origin without path/);
+  const upstreamOnly = validateInstanceConfig({ ...base, bucket: "", upstreamOrigin: "https://demo.amdl.dev/" });
+  assert.equal(upstreamOnly.bucket, "");
+  assert.equal(upstreamOnly.upstreamOrigin, "https://demo.amdl.dev");
+});
+
+test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp safely", () => {
+  const base = loadInstanceConfig({ profile: "self-hosted" });
+  const unchanged = applyRuntimeEnvOverrides(base, {});
+  assert.equal(unchanged.overrideRev, "");
+  assert.deepEqual(unchanged.instance.channels, ["stable"]);
+
+  const overridden = applyRuntimeEnvOverrides(base, {
+    AMDL_TITLE: "My Music",
+    AMDL_CHANNELS: "stable, rc, invalid, rc",
+    AMDL_DEFAULT_THEME: "oled",
+    AMDL_DEFAULT_ATMOS: "ec3",
+    AMDL_UPSTREAM_ORIGIN: "https://mirror.example.com/",
+    AMDL_WRAPPER_URL: "https://wrapper.example.com/",
+    AMDL_LOW_PRESSURE: "true",
+    WISP_ENABLED: "false",
+    WISP_ALLOWED_HOSTS: "*.apple.com, wrapper.example.com",
+  });
+  assert.match(overridden.overrideRev, /^[a-f0-9]{8}$/);
+  assert.equal(overridden.instance.title, "My Music");
+  assert.deepEqual(overridden.instance.channels, ["stable", "rc"]);
+  assert.equal(overridden.instance.defaultTheme, "oled");
+  assert.equal(overridden.instance.defaultAtmos, "ec3");
+  assert.equal(overridden.instance.upstreamOrigin, "https://mirror.example.com");
+  assert.equal(overridden.instance.wrapperUrl, "https://wrapper.example.com");
+  assert.equal(overridden.instance.lowPressure, true);
+  assert.equal(overridden.instance.wisp.enabled, false);
+  assert.equal(overridden.instance.wisp.url, "disabled");
+  assert.deepEqual(overridden.instance.wisp.allowedHosts, ["*.apple.com", "wrapper.example.com"]);
+
+  // Invalid dashboard overrides are ignored rather than crashing requests.
+  const bad = applyRuntimeEnvOverrides(base, {
+    AMDL_DEFAULT_THEME: "nonexistent",
+    AMDL_DEFAULT_ATMOS: "bogus",
+    AMDL_UPSTREAM_ORIGIN: "ftp://bad.example.com",
+    AMDL_WRAPPER_URL: "https://user:pass@wrapper.example.com",
+    WISP_URL: "https://not-ws.example.com",
+  });
+  assert.equal(bad.overrideRev, "");
+  assert.equal(bad.instance.defaultTheme, "album-glass");
+  assert.equal(bad.instance.defaultAtmos, "");
+  assert.equal(bad.instance.upstreamOrigin, "https://demo.amdl.dev");
+  assert.equal(bad.instance.wrapperUrl, "");
+  assert.equal(bad.instance.wisp.url, "same-origin");
+});
+
+test("wrangler.jsonc and package.json stay valid for Deploy to Cloudflare and coexist with cf deploy", () => {
+  const wrangler = JSON.parse(readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8"));
+  const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+  const selfHosted = loadInstanceConfig({ profile: "self-hosted" });
+
+  assert.equal(wrangler.name, "amdl-web");
+  assert.equal(wrangler.main, "worker.mjs");
+  assert.equal(wrangler.assets?.directory, "./public");
+  assert.equal(wrangler.vars.AMDL_TITLE, selfHosted.title);
+  assert.equal(wrangler.vars.AMDL_CHANNELS, selfHosted.channels.join(","));
+  assert.equal(wrangler.vars.AMDL_DEFAULT_THEME, selfHosted.defaultTheme);
+  assert.equal(wrangler.vars.AMDL_UPSTREAM_ORIGIN, selfHosted.upstreamOrigin);
+  assert.equal(wrangler.vars.WISP_ENABLED, String(selfHosted.wisp.enabled));
+  assert.equal(wrangler.vars.WISP_ALLOWED_HOSTS, selfHosted.wisp.allowedHosts.join(","));
+  assert.equal(wrangler.vars.WISP_ALLOWED_ORIGINS, selfHosted.wisp.allowedOrigins.join(","));
+  assert.equal(wrangler.vars.PAGE_CACHE_TTL, "60");
+
+  // Every documented binding must match a wrangler.jsonc var and keep a non-empty description
+  // (empty metadata fields break Cloudflare's Deploy-to-Workers parser).
+  const bindingDocs = pkg.cloudflare?.bindings || {};
+  assert.deepEqual(Object.keys(bindingDocs).sort(), Object.keys(wrangler.vars).sort());
+  for (const [key, meta] of Object.entries(bindingDocs)) {
+    assert.equal(typeof meta.description, "string", `${key} description must be a string`);
+    assert.ok(meta.description.trim().length > 0, `${key} description must be non-empty`);
+  }
+  assert.equal(pkg.scripts?.build, undefined);
+  assert.equal(pkg.scripts?.deploy, "node deploy.mjs");
+
+  // Pure Wrangler deploys omit INSTANCE_CONFIG and must still default to self-hosted (never demo).
+  const fromWrangler = applyRuntimeEnvOverrides(undefined, wrangler.vars);
+  assert.equal(fromWrangler.instance.mode, "self-hosted");
+  assert.equal(fromWrangler.instance.onboarding, "none");
+  assert.equal(fromWrangler.instance.repoUrl, "");
+  assert.equal(fromWrangler.instance.title, "AMDL");
+  assert.deepEqual(fromWrangler.instance.channels, ["stable"]);
+  assert.equal(fromWrangler.instance.defaultTheme, "album-glass");
+  assert.equal(fromWrangler.instance.upstreamOrigin, "https://demo.amdl.dev");
+  assert.equal(fromWrangler.instance.wisp.enabled, true);
+  assert.equal(fromWrangler.instance.wisp.url, "same-origin");
+
+  // Deploy wrapper routes one-click deploys to Wrangler and profile/config deploys to cf.
+  assert.equal(selectDeployTool({}), "wrangler");
+  assert.equal(selectDeployTool({ AMDL_WEB_PROFILE: "demo" }), "cf");
+  assert.equal(selectDeployTool({ AMDL_WEB_CONFIG: "./my-instance.json" }), "cf");
 });

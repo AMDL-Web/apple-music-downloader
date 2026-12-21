@@ -236,7 +236,7 @@ func TestMyGoMigrationSettingsModeCardIconAndCommandBoxPadding(t *testing.T) {
 	}
 	// Check that the icon above the first modeCard's title sits near the left edge,
 	// NOT horizontally centered in the card.
-	img := dtt.Image()
+	img := testImage(t, dtt)
 	bg := img.RGBAAt(int(remoteTitle.X+remoteTitle.W+20), int(remoteTitle.Y-14))
 	cardWidth := standaloneTitle.X - remoteTitle.X - 16
 	leftHits, centerHits := 0, 0
@@ -343,7 +343,7 @@ func TestMyGoMigrationMidFlightBackLeavesScreenVisible(t *testing.T) {
 	if !tt.HasText("Queue") {
 		t.Errorf("Queue screen text missing after mid-flight Back")
 	}
-	img := tt.Image()
+	img := testImage(t, tt)
 	bg := img.RGBAAt(1270, 790)
 	nonBg := 0
 	for y := 120; y < 500; y += 8 {

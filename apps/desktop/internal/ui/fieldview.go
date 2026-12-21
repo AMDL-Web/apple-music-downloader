@@ -1120,7 +1120,6 @@ func (a *App) confirmDialog() {
 			style.Width(460), style.Padding(padCard), style.Gap(12),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
 			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.Text(pc.title).Style(style.FontSize(15), style.FontWeight(650))
 		ui.Text(pc.body).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))

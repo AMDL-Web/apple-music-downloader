@@ -7,6 +7,7 @@ export const DEFAULT_ALLOWED_HOSTS = Object.freeze(["*.apple.com", "s.mzstatic.c
 export const DEFAULT_ALLOWED_ORIGINS = Object.freeze(["same-origin"]);
 export const ALL_CHANNELS = Object.freeze(["stable", "rc", "main"]);
 export const BUILTIN_THEMES = Object.freeze(["default", "apple-music", "album-glass", "oled", "warm-vinyl"]);
+export const ATMOS_MODES = Object.freeze(["ec3", "headphones", "speakers"]);
 export const DEFAULT_UPDATE_CHECK_INTERVALS = Object.freeze({ stable: 7200, rc: 1800, main: 900 });
 
 // Keys that are host-bound, secret, or process-local and must never enter
@@ -107,9 +108,25 @@ export function validateInstanceConfig(raw) {
   }
   if (raw.schema !== 1) fail(`Unsupported instance config schema: ${raw.schema}`);
   const mode = raw.mode === "demo" ? "demo" : (raw.mode === "self-hosted" ? "self-hosted" : fail(`Invalid mode: ${raw.mode}`));
-  const title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : (mode === "demo" ? "AMDL Demo" : "AMDL Web");
+  const title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : (mode === "demo" ? "AMDL Demo" : "AMDL");
   const onboarding = raw.onboarding === "privacy" ? "privacy" : (raw.onboarding === "none" ? "none" : fail(`Invalid onboarding mode: ${raw.onboarding}`));
-  const bucket = typeof raw.bucket === "string" && raw.bucket.trim() ? raw.bucket.trim() : fail("Instance config requires bucket");
+  const bucket = typeof raw.bucket === "string" ? raw.bucket.trim() : "";
+  let upstreamOrigin = typeof raw.upstreamOrigin === "string" ? raw.upstreamOrigin.trim().replace(/\/+$/, "") : "";
+  if (upstreamOrigin) {
+    let parsed;
+    try {
+      parsed = new URL(upstreamOrigin);
+    } catch {
+      fail(`Invalid upstreamOrigin URL: ${upstreamOrigin}`);
+    }
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.username || parsed.password) {
+      fail(`upstreamOrigin must be an http(s) origin without path, query, hash, or credentials: ${upstreamOrigin}`);
+    }
+    upstreamOrigin = parsed.origin;
+  }
+  if (!bucket && !upstreamOrigin) {
+    fail("Instance config requires bucket or upstreamOrigin");
+  }
   const zone = typeof raw.zone === "string" ? raw.zone.trim() : "";
   let origin = typeof raw.origin === "string" ? raw.origin.trim().replace(/\/+$/, "") : "";
   if (origin) {
@@ -185,6 +202,10 @@ export function validateInstanceConfig(raw) {
   if (defaultTheme && !BUILTIN_THEMES.includes(defaultTheme)) {
     fail(`Unknown defaultTheme: ${defaultTheme}`);
   }
+  const defaultAtmos = typeof raw.defaultAtmos === "string" ? raw.defaultAtmos.trim().toLowerCase() : "";
+  if (defaultAtmos && !ATMOS_MODES.includes(defaultAtmos)) {
+    fail(`Unknown defaultAtmos: ${defaultAtmos}`);
+  }
   const updateCheckIntervals = { ...DEFAULT_UPDATE_CHECK_INTERVALS };
   if (raw.updateCheckIntervals !== undefined && raw.updateCheckIntervals !== null) {
     if (typeof raw.updateCheckIntervals !== "object" || Array.isArray(raw.updateCheckIntervals)) {
@@ -207,12 +228,14 @@ export function validateInstanceConfig(raw) {
     origin,
     zone,
     bucket,
+    upstreamOrigin,
     repoUrl,
     onboarding,
     channels,
     lowPressure,
     wrapperUrl,
     defaultTheme,
+    defaultAtmos,
     updateCheckIntervals,
     wisp: {
       enabled: wispEnabled,
@@ -237,9 +260,10 @@ export function loadInstanceConfig({ profile = "", configPath = "" } = {}) {
   const parsed = JSON.parse(readFileSync(file, "utf8"));
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     // Allow environment overrides for CI/maintenance without mutating profile JSON.
-    if (process.env.AMDL_WEB_BUCKET) parsed.bucket = process.env.AMDL_WEB_BUCKET.trim();
-    if (process.env.AMDL_WEB_ZONE) parsed.zone = process.env.AMDL_WEB_ZONE.trim();
-    if (process.env.AMDL_WEB_ORIGIN) parsed.origin = process.env.AMDL_WEB_ORIGIN.trim();
+    if (process.env.AMDL_WEB_BUCKET !== undefined) parsed.bucket = process.env.AMDL_WEB_BUCKET.trim();
+    if (process.env.AMDL_WEB_UPSTREAM_ORIGIN !== undefined) parsed.upstreamOrigin = process.env.AMDL_WEB_UPSTREAM_ORIGIN.trim();
+    if (process.env.AMDL_WEB_ZONE !== undefined) parsed.zone = process.env.AMDL_WEB_ZONE.trim();
+    if (process.env.AMDL_WEB_ORIGIN !== undefined) parsed.origin = process.env.AMDL_WEB_ORIGIN.trim();
   }
   return validateInstanceConfig(parsed);
 }

@@ -600,7 +600,7 @@ func TestTrackRowAdjacentNextLitBorderUpdatesUnderItemRev(t *testing.T) {
 	// Sample the 1px hairline seam between Track One and Track Two.
 	seamY := int((r1.Y+r1.H+r2.Y)/2) + 2
 	sampleSeam := func() [][3]uint8 {
-		img := tt.Image()
+		img := testImage(t, tt)
 		y0 := max(0, int(r1.Y+r1.H))
 		y1 := min(img.Bounds().Max.Y-1, int(r2.Y))
 		x := int(r1.X + 40)

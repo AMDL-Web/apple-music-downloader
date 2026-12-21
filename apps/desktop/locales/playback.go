@@ -309,6 +309,27 @@ func PlayerRateHelp() string {
 func PlayerLyricDetail() string {
 	return pickLang("Second lyric line", "歌词副行", "歌詞副行", "歌詞の補助表示")
 }
+func PlayerLyricSize() string {
+	return pickLang("Lyric text size", "歌词字号", "歌詞字號", "歌詞の文字サイズ")
+}
+func PlayerLyricSizeHelp() string {
+	return pickLang("50–200% of standard size; applies immediately.", "支持 50–200% 自由调节，修改后立即生效。", "支援 50–200% 自由調整，修改後立即生效。", "50〜200% の範囲で調整でき、即座に反映します。")
+}
+func PlayerLyricSizeHint() string {
+	return pickLang("Enter a percentage between 50 and 200.", "请输入 50–200 之间的整数百分比。", "請輸入 50–200 之間的整數百分比。", "50〜200 の整数パーセントを入力してください。")
+}
+func PlayerLyricSizeSmall() string {
+	return pickLang("Small · 85%", "较小 · 85%", "較小 · 85%", "小 · 85%")
+}
+func PlayerLyricSizeStandard() string {
+	return pickLang("Standard · 100%", "标准 · 100%", "標準 · 100%", "標準 · 100%")
+}
+func PlayerLyricSizeLarge() string {
+	return pickLang("Large · 115%", "较大 · 115%", "較大 · 115%", "大 · 115%")
+}
+func PlayerLyricSizeExtraLarge() string {
+	return pickLang("Extra Large · 130%", "特大 · 130%", "特大 · 130%", "特大 · 130%")
+}
 func PlayerTranslation() string {
 	return pickLang("Translation", "翻译", "翻譯", "翻訳")
 }

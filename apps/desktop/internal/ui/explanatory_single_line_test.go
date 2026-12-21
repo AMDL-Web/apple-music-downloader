@@ -479,6 +479,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"storage-move-dl":             locales.StorageMoveToDownloadsBody(),
 				"storage-untested":            locales.StorageUntestedBody(),
 				"settings-wasm-beta":          locales.SettingsWebConsoleBetaHelp(),
+				"settings-webapp-wisp":        locales.WebAppWispHelp(),
 				"settings-notify-web-granted": locales.SettingsNotifyWebGrantedHelp(),
 				"settings-notify-web-prompt":  locales.SettingsNotifyWebPromptHelp(),
 				"settings-notify-web-denied":  locales.SettingsNotifyWebDeniedHelp(),
@@ -591,9 +592,11 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				assertOneLineInBox(name, txt, 430, 12, 1.45)
 			}
 
-			// --- 9. Player Slow-Connection Notice ---
+			// --- 9. Player Slow-Connection Notice & Playback Settings Help ---
 			assertOneLineInBox("player-slow-mini", locales.PlayerSlowConnection(), 148, 11.5, 1.5)
 			assertOneLineInBox("player-slow-deck", locales.PlayerSlowBuffering(), 240, 12.5, 1.4)
+			assertOneLineInBox("player-lyric-size-help", locales.PlayerLyricSizeHelp(), 430, 12, 1.45)
+			assertOneLineInBox("player-lyric-size-hint", locales.PlayerLyricSizeHint(), 640, 12, 1.45)
 		})
 	}
 }

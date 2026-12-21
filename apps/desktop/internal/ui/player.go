@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"strconv"
 	"time"
@@ -32,6 +33,9 @@ type Playback struct {
 	// remains public and includes the decoder's high-frequency position ticks.
 	status                     *ui.Signal[listening.Status]
 	spatialCache               spatialStageCache
+	light                      playerLightSnap
+	iconShadows                map[coverShadowKey]*ui.Canvas
+	iconShadowBakes            int
 	Lines                      *ui.Signal[[]listening.Line]
 	current                    *ui.Signal[listening.Track]
 	playing, expanded, present *ui.Signal[bool]
@@ -56,6 +60,7 @@ type Playback struct {
 	SwitchingStream            *ui.Signal[string]
 	badgeQuality               *ui.Signal[qualityKey]
 	qualityMenu                *ui.Signal[string]
+	lyricSizeRev               *ui.Signal[uint64]
 	streamsCache               map[string][]playerstate.TrackStream
 	streamsSig                 *ui.Signal[[]playerstate.TrackStream]
 	streamsLoading             *ui.Signal[bool]
@@ -64,6 +69,7 @@ type Playback struct {
 	streamsSong                string
 	streamsCancel              context.CancelFunc
 	qualityOrder               qualityOrderDrag
+	revealedDownloaded         map[string][]string
 	Send                       func(string, float64)
 	OnPaneChange               func(string)
 	OnExpand                   func()
@@ -87,7 +93,7 @@ func NewPlayback() *Playback {
 		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), portraitPane: ui.NewSignal(closedPane), lastDeckPane: lyricsPane,
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
-		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""),
+		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""), lyricSizeRev: ui.NewSignal(uint64(0)),
 		streamsCache:    map[string][]playerstate.TrackStream{},
 		streamsSig:      ui.NewSignalFunc([]playerstate.TrackStream(nil), nil),
 		streamsLoading:  ui.NewSignal(false),
@@ -1033,12 +1039,28 @@ func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func
 		}
 		if entry == "" {
 			// Shadow the glyph, not the artwork or the exposed vinyl.
-			shadow := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0),
-				s.Top(1), s.Bottom(-1), s.Align(s.Center), s.Justify(s.Center)).Blur(1.65)
-			shadow.Children(func() {
-				ui.Icon(icon).Style(s.FontSize(iconSize+2), s.TextColor(s.RGBA(0, 0, 0, .85)))
-			})
-			follow(shadow)
+			// Desktop uses native hardware Element.Blur(1.65); js/wasm uses a
+			// pre-baked Gaussian canvas cache so cover hovers/sleeve tilts never
+			// allocate per-icon WebGL2 blur FBOs.
+			if runtime.GOOS != "js" {
+				shadow := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0),
+					s.Top(1), s.Bottom(-1), s.Align(s.Center), s.Justify(s.Center))
+				shadow.Blur(1.65)
+				shadow.Children(func() {
+					ui.Icon(icon).Style(s.FontSize(iconSize+2), s.TextColor(s.RGBA(0, 0, 0, 0.85)))
+				})
+				follow(shadow)
+			} else {
+				shadow := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0),
+					s.Top(1), s.Bottom(-1)).Draw(func(paint *ui.Painter, r ui.Rect) {
+					p.paintCoverIconShadow(paint, r, icon(), iconSize+2)
+				})
+				ui.Effect(func() {
+					_ = playing()
+					shadow.Repaint()
+				})
+				follow(shadow)
+			}
 		}
 		follow(ui.Icon(icon).Style(s.FontSize(iconSize), s.TextColor(iconColor)))
 	})

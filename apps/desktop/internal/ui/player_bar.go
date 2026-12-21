@@ -320,63 +320,75 @@ func (a *App) mobilePlayerBar() {
 			}),
 			s.Justify(s.Center),
 		).PassThrough(true).Children(func() {
-			bar := ui.Box().Key("mobile-player-bar").OnShortcut(0, ui.KeySpace, p.space).Style(
+			ui.Box().Style(
 				s.Width(s.Fill),
 				s.MaxWidth(mobileTabBarMaxWidth),
 				s.Height(mobilePlayerBarHeight),
-				s.Radius(radiusFull),
-				s.Overflow(s.Clip),
-				s.BorderWidth(1), s.BorderColor(adaptiveInk.Line),
-				s.Shadow(s.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: -14, Color: s.RGBA(0, 0, 0, 0.4)}),
-			).Material(glass.Glass{})
-			bar.Children(func() {
-				ui.Row().Style(
-					s.Width(s.Fill), s.Height(s.Fill),
-					s.Padding(0, 8, 0, 12), s.Gap(6), s.Align(s.Center),
-				).Children(func() {
-					a.playerIdentity(34)
-					ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-						toggle := transportKey("mobile-toggle", 40, p.toggle).Label(func() string {
-							if p.status.Get().Playing {
-								return locales.PlayerPause()
-							}
-							return locales.PlayerPlay()
-						}).Style(s.TextColor(adaptiveInk.Fg))
-						toggle.Children(func() {
-							ui.Icon(func() *ui.SVG {
+			).Children(func() {
+				widgets.ShowSoftShadowStatic(widgets.SoftShadow{
+					OffsetY: 18,
+					Blur:    40,
+					Spread:  -14,
+					Radius:  mobilePlayerBarHeight / 2,
+					Color:   s.RGBA(0, 0, 0, 0.4),
+					Ground:  s.Transparent,
+				})
+				bar := ui.Box().Key("mobile-player-bar").OnShortcut(0, ui.KeySpace, p.space).Style(
+					s.Width(s.Fill),
+					s.Height(s.Fill),
+					s.Radius(radiusFull),
+					s.Overflow(s.Clip),
+					s.BorderWidth(1), s.BorderColor(adaptiveInk.Line),
+				).Material(glass.Glass{})
+				bar.Children(func() {
+					ui.Row().Style(
+						s.Width(s.Fill), s.Height(s.Fill),
+						s.Padding(0, 8, 0, 12), s.Gap(6), s.Align(s.Center),
+					).Children(func() {
+						a.playerIdentity(34)
+						ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+							toggle := transportKey("mobile-toggle", 40, p.toggle).Label(func() string {
 								if p.status.Get().Playing {
-									return icPlayerPause
+									return locales.PlayerPause()
 								}
-								return icPlayerPlay
-							}).Style(s.FontSize(18))
-						})
-						next := transportKey("mobile-next", 40, func() { p.Send("next", 0) }).Label(locales.PlayerNext()).Style(s.TextColor(adaptiveInk.Muted))
-						next.Children(func() {
-							ui.Icon(icSkipRight).Style(s.FontSize(17))
+								return locales.PlayerPlay()
+							}).Style(s.TextColor(adaptiveInk.Fg))
+							toggle.Children(func() {
+								ui.Icon(func() *ui.SVG {
+									if p.status.Get().Playing {
+										return icPlayerPause
+									}
+									return icPlayerPlay
+								}).Style(s.FontSize(18))
+							})
+							next := transportKey("mobile-next", 40, func() { p.Send("next", 0) }).Label(locales.PlayerNext()).Style(s.TextColor(adaptiveInk.Muted))
+							next.Children(func() {
+								ui.Icon(icSkipRight).Style(s.FontSize(17))
+							})
 						})
 					})
-				})
-				// Subtle hairline progress indicator inset cleanly along the bottom arc
-				// without shifting the vertically centered cover and transport row.
-				ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(26), s.Right(26), s.Bottom(2), s.Height(2), s.Radius(1), s.Overflow(s.Clip), s.Background(adaptiveInk.Track)).Children(func() {
-					ui.Box().Style(
-						s.Height(2),
-						s.Radius(1),
-						s.Width(func() s.Length {
-							st := p.status.Get()
-							if st.Duration <= 0 {
-								return s.Percent(0)
-							}
-							frac := float32(st.Position) / float32(st.Duration)
-							if frac < 0 {
-								frac = 0
-							} else if frac > 1 {
-								frac = 1
-							}
-							return s.Percent(frac * 100)
-						}),
-						s.Background(adaptiveInk.Accent),
-					)
+					// Subtle hairline progress indicator inset cleanly along the bottom arc
+					// without shifting the vertically centered cover and transport row.
+					ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(26), s.Right(26), s.Bottom(2), s.Height(2), s.Radius(1), s.Overflow(s.Clip), s.Background(adaptiveInk.Track)).Children(func() {
+						ui.Box().Style(
+							s.Height(2),
+							s.Radius(1),
+							s.Width(func() s.Length {
+								st := p.status.Get()
+								if st.Duration <= 0 {
+									return s.Percent(0)
+								}
+								frac := float32(st.Position) / float32(st.Duration)
+								if frac < 0 {
+									frac = 0
+								} else if frac > 1 {
+									frac = 1
+								}
+								return s.Percent(frac * 100)
+							}),
+							s.Background(adaptiveInk.Accent),
+						)
+					})
 				})
 			})
 		})

@@ -365,7 +365,7 @@ func (a *App) albumScreen(_ float32) {
 						}
 						master, _ := a.pageMotion()
 						video := a.motionPlayer(master)
-						tone, dim, shadow, border, videoFade, jump := a.flyCover()
+						tone, dim, _, border, videoFade, jump := a.flyCover()
 						return widgets.Cover{
 							ArtTemplate:  artwork,
 							ArtPx:        512,
@@ -378,7 +378,7 @@ func (a *App) albumScreen(_ float32) {
 							Color:        tone,
 							Dim:          dim,
 							Jump:         jump,
-							Shadow:       shadow,
+							Shadow:       0,
 							Border:       border,
 							Video:        video,
 							VideoFadeOut: videoFade,
@@ -484,7 +484,7 @@ func (a *App) albumScreenMobile(c *ui.Context, layoutFn func() heroLayout, hcLiv
 							Size:        size,
 							Radius:      radiusCover,
 							Color:       1,
-							Shadow:      1,
+							Shadow:      0,
 							Video:       video,
 							HoldVideo:   holdMotion,
 						}

@@ -67,6 +67,11 @@ func TestSnapshotRoundTripPreservesShuffledOrderAndMetadata(t *testing.T) {
 	if decoded.PreferredStream.Slot != playerstate.SlotAtmosEC3 {
 		t.Fatalf("preferred stream = %+v, want Atmos EC-3", decoded.PreferredStream)
 	}
+	differentPref := decoded
+	differentPref.PreferredStream = playerstate.StreamSwitch{Slot: playerstate.SlotHiRes}
+	if decoded.Equal(differentPref) {
+		t.Fatal("Equal ignored PreferredStream change")
+	}
 }
 
 func TestSnapshotSkipsPreviewResetsEndedAndFixesCorruptOrder(t *testing.T) {

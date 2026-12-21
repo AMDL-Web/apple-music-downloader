@@ -499,177 +499,199 @@ func (a *App) dock(width func() float32) {
 		}),
 		style.Justify(style.Center),
 	).PassThrough(true).Children(func() {
-		bar := ui.Row().Key("dock").Style(
+		ui.Box().Style(
 			style.Width(func() style.Length { return style.Px(width()) }),
 			style.Dynamic(func() style.Attr {
 				if a.isPhone() {
-					return style.Of(
-						style.Height(mobileDockHeight),
-						style.Padding(mobileDockPad),
-						style.PaddingStart(10),
-						style.Gap(8),
-					)
+					return style.Height(mobileDockHeight)
 				}
-				return style.Of(
-					style.Height(dockHeight),
-					style.Padding(dockPad),
-					style.PaddingStart(14),
-					style.Gap(12),
-				)
+				return style.Height(dockHeight)
 			}),
-			style.Radius(radiusFull), style.Align(style.Center),
-			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: -14, Color: style.RGBA(0, 0, 0, 0.4)}),
-		).Material(glass.Glass{})
-		bar.Children(func() {
-			ui.Row().Style(style.NoShrink(true)).Children(func() {
-				ui.DynamicOn(func() [3]string {
-					_ = a.sig.revOmni.Get()
-					_ = a.sig.revJobStatus.Get()
-					_ = a.sig.revRecords.Get()
-					var urls [3]string
-					start := s.Startable()
-					for i := 0; i < len(start) && i < 3; i++ {
-						urls[i] = start[i].URL
-					}
-					return urls
-				}, func(urls [3]string) {
-					for i, u := range urls {
-						if u == "" {
-							break
-						}
-						idx := i
-						url := u
-						cv := widgets.ShowCover(func() widgets.Cover {
-							_ = a.sig.revOmni.Get()
-							_ = a.sig.revJobStatus.Get()
-							_ = a.sig.revRecords.Get()
-							var artURL, bg string
-							for _, l := range s.Omni.Links {
-								if l.URL == url {
-									artURL, bg = l.Lookup.ArtworkURL, l.Lookup.ArtworkBgColor
-									break
-								}
-							}
-							sz := float32(36)
-							if a.isPhone() {
-								sz = 28
-							}
-							pal := ParsePalette(bg, "", "", "", "")
-							return widgets.Cover{
-								ArtTemplate: artURL,
-								ArtPx:       72,
-								HoldArt:     a.holdArt,
-								ArtKey:      artKey,
-								Placeholder: pal.Bg,
-								Size:        sz,
-								Radius:      radiusControl,
-								Color:       1,
-							}
-						})
-						attrs := []style.Attr{style.BorderWidth(1.5), style.BorderColor(adaptiveInk.Raise)}
-						if idx > 0 {
-							attrs = append(attrs, style.Dynamic(func() style.Attr {
-								if a.isPhone() {
-									return style.Margin(0, 0, 0, -14)
-								}
-								return style.Margin(0, 0, 0, -12)
-							}))
-						}
-						cv.Style(attrs...)
-					}
-				})
+		).Children(func() {
+			widgets.ShowSoftShadow(func() widgets.SoftShadow {
+				h := float32(dockHeight)
+				if a.isPhone() {
+					h = mobileDockHeight
+				}
+				return widgets.SoftShadow{
+					OffsetY: 18,
+					Blur:    40,
+					Spread:  -14,
+					Radius:  h / 2,
+					Color:   style.RGBA(0, 0, 0, 0.4),
+					Ground:  style.Transparent,
+				}
 			})
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-				ui.Text(func() string {
-					_ = a.sig.revOmni.Get()
-					_ = a.sig.revJobStatus.Get()
-					_ = a.sig.revRecords.Get()
-					_, tracks, kinds, _ := a.dockStats()
-					return summaryText(kinds, tracks)
-				}).Style(style.FontSize(13.5), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"))
-				ui.Show(func() bool {
-					_ = a.sig.revOmni.Get()
-					_ = a.sig.revJobStatus.Get()
-					_ = a.sig.revRecords.Get()
-					_, _, _, notes := a.dockStats()
-					return len(notes) > 0
-				}, func() {
+			bar := ui.Row().Key("dock").Style(
+				style.Width(style.Fill),
+				style.Height(style.Fill),
+				style.Dynamic(func() style.Attr {
+					if a.isPhone() {
+						return style.Of(
+							style.Padding(mobileDockPad),
+							style.PaddingStart(10),
+							style.Gap(8),
+						)
+					}
+					return style.Of(
+						style.Padding(dockPad),
+						style.PaddingStart(14),
+						style.Gap(12),
+					)
+				}),
+				style.Radius(radiusFull), style.Align(style.Center),
+				style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
+			).Material(glass.Glass{})
+			bar.Children(func() {
+				ui.Row().Style(style.NoShrink(true)).Children(func() {
+					ui.DynamicOn(func() [3]string {
+						_ = a.sig.revOmni.Get()
+						_ = a.sig.revJobStatus.Get()
+						_ = a.sig.revRecords.Get()
+						var urls [3]string
+						start := s.Startable()
+						for i := 0; i < len(start) && i < 3; i++ {
+							urls[i] = start[i].URL
+						}
+						return urls
+					}, func(urls [3]string) {
+						for i, u := range urls {
+							if u == "" {
+								break
+							}
+							idx := i
+							url := u
+							cv := widgets.ShowCover(func() widgets.Cover {
+								_ = a.sig.revOmni.Get()
+								_ = a.sig.revJobStatus.Get()
+								_ = a.sig.revRecords.Get()
+								var artURL, bg string
+								for _, l := range s.Omni.Links {
+									if l.URL == url {
+										artURL, bg = l.Lookup.ArtworkURL, l.Lookup.ArtworkBgColor
+										break
+									}
+								}
+								sz := float32(36)
+								if a.isPhone() {
+									sz = 28
+								}
+								pal := ParsePalette(bg, "", "", "", "")
+								return widgets.Cover{
+									ArtTemplate: artURL,
+									ArtPx:       72,
+									HoldArt:     a.holdArt,
+									ArtKey:      artKey,
+									Placeholder: pal.Bg,
+									Size:        sz,
+									Radius:      radiusControl,
+									Color:       1,
+								}
+							})
+							attrs := []style.Attr{style.BorderWidth(1.5), style.BorderColor(adaptiveInk.Raise)}
+							if idx > 0 {
+								attrs = append(attrs, style.Dynamic(func() style.Attr {
+									if a.isPhone() {
+										return style.Margin(0, 0, 0, -14)
+									}
+									return style.Margin(0, 0, 0, -12)
+								}))
+							}
+							cv.Style(attrs...)
+						}
+					})
+				})
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 					ui.Text(func() string {
 						_ = a.sig.revOmni.Get()
 						_ = a.sig.revJobStatus.Get()
 						_ = a.sig.revRecords.Get()
+						_, tracks, kinds, _ := a.dockStats()
+						return summaryText(kinds, tracks)
+					}).Style(style.FontSize(13.5), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"))
+					ui.Show(func() bool {
+						_ = a.sig.revOmni.Get()
+						_ = a.sig.revJobStatus.Get()
+						_ = a.sig.revRecords.Get()
 						_, _, _, notes := a.dockStats()
-						return strings.Join(notes, " · ")
-					}).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+						return len(notes) > 0
+					}, func() {
+						ui.Text(func() string {
+							_ = a.sig.revOmni.Get()
+							_ = a.sig.revJobStatus.Get()
+							_ = a.sig.revRecords.Get()
+							_, _, _, notes := a.dockStats()
+							return strings.Join(notes, " · ")
+						}).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+					})
 				})
-			})
-			buttonText := func() string {
-				_ = a.sig.revOmni.Get()
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revRecords.Get()
-				start, _, kinds, _ := a.dockStats()
-				// A submit that answers within a frame shows no Starting… and no
-				// dimmed button.
-				if a.waited(s.Omni.Submitting, s.Omni.SubmitSince) {
-					return locales.LinkStarting()
-				}
-				if n := len(start); n > 0 {
-					return locales.LinkDownloadWithNoun(summaryNoun(kinds, n))
-				}
-				return locales.ActionDownload()
-			}
-			isReady := func() bool {
-				_ = a.sig.revOmni.Get()
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revRecords.Get()
-				wait := a.waited(s.Omni.Submitting, s.Omni.SubmitSince)
-				return len(s.Startable()) > 0 && !wait
-			}
-			// On desktop a minimum width keeps the button's edge still as its
-			// words change; on phone drop it so summary counts stay readable.
-			b := ui.ButtonBase().Key("go").Style(
-				style.NoShrink(true),
-				style.Dynamic(func() style.Attr {
-					if a.isPhone() {
-						return style.Of(
-							style.Height(mobileDockHeight-2*mobileDockPad),
-							style.MinWidth(0),
-							style.Padding(0, 14, 0, 14),
-							style.Gap(6),
-						)
+				buttonText := func() string {
+					_ = a.sig.revOmni.Get()
+					_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revRecords.Get()
+					start, _, kinds, _ := a.dockStats()
+					// A submit that answers within a frame shows no Starting… and no
+					// dimmed button.
+					if a.waited(s.Omni.Submitting, s.Omni.SubmitSince) {
+						return locales.LinkStarting()
 					}
-					return style.Of(
-						style.Height(dockHeight-2*dockPad),
-						style.MinWidth(180),
-						style.Padding(0, 20, 0, 20),
-						style.Gap(10),
-					)
-				}),
-				style.Radius(radiusFull),
-				style.Align(style.Center), style.Justify(style.Center),
-				style.Background(adaptiveInk.Pill), style.Cursor(style.CursorPointer),
-				style.Hover(style.Opacity(0.92)),
-				style.Disabled(style.Opacity(0.45)),
-			).Disabled(func() bool { return !isReady() }).DimDisabled(false).Label(buttonText)
-			b.OnClick(func() {
-				if !s.Omni.Submitting {
-					s.Submit()
-					a.Sync()
+					if n := len(start); n > 0 {
+						return locales.LinkDownloadWithNoun(summaryNoun(kinds, n))
+					}
+					return locales.ActionDownload()
 				}
-			})
-			b.Children(func() {
-				ui.Text(buttonText).Style(
+				isReady := func() bool {
+					_ = a.sig.revOmni.Get()
+					_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revRecords.Get()
+					wait := a.waited(s.Omni.Submitting, s.Omni.SubmitSince)
+					return len(s.Startable()) > 0 && !wait
+				}
+				// On desktop a minimum width keeps the button's edge still as its
+				// words change; on phone drop it so summary counts stay readable.
+				b := ui.ButtonBase().Key("go").Style(
+					style.NoShrink(true),
 					style.Dynamic(func() style.Attr {
 						if a.isPhone() {
-							return style.FontSize(13)
+							return style.Of(
+								style.Height(mobileDockHeight-2*mobileDockPad),
+								style.MinWidth(0),
+								style.Padding(0, 14, 0, 14),
+								style.Gap(6),
+							)
 						}
-						return style.FontSize(14)
+						return style.Of(
+							style.Height(dockHeight-2*dockPad),
+							style.MinWidth(180),
+							style.Padding(0, 20, 0, 20),
+							style.Gap(10),
+						)
 					}),
-					style.FontWeight(650), style.TextColor(adaptiveInk.PillInk), style.SingleLine(true),
-				)
-				ui.Show(func() bool { return !a.isTouch() }, func() {
-					mono(submitLabel, 11).Style(style.TextColor(adaptiveInk.PillInk.Alpha(0.6)))
+					style.Radius(radiusFull),
+					style.Align(style.Center), style.Justify(style.Center),
+					style.Background(adaptiveInk.Pill), style.Cursor(style.CursorPointer),
+					style.Hover(style.Opacity(0.92)),
+					style.Disabled(style.Opacity(0.45)),
+				).Disabled(func() bool { return !isReady() }).DimDisabled(false).Label(buttonText)
+				b.OnClick(func() {
+					if !s.Omni.Submitting {
+						s.Submit()
+						a.Sync()
+					}
+				})
+				b.Children(func() {
+					ui.Text(buttonText).Style(
+						style.Dynamic(func() style.Attr {
+							if a.isPhone() {
+								return style.FontSize(13)
+							}
+							return style.FontSize(14)
+						}),
+						style.FontWeight(650), style.TextColor(adaptiveInk.PillInk), style.SingleLine(true),
+					)
+					ui.Show(func() bool { return !a.isTouch() }, func() {
+						mono(submitLabel, 11).Style(style.TextColor(adaptiveInk.PillInk.Alpha(0.6)))
+					})
 				})
 			})
 		})

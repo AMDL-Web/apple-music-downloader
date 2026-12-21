@@ -432,13 +432,22 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			return s.Transform{X: -spatialSlide * easeInQuad(u)}
 		}
 
+		// Keep the top strip draggable across Now Playing without covering
+		// Spatial Stage's own header controls or inheriting head's idle fade.
+		ui.Box().Style(
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
+			s.Height(func() s.Length { return s.Px(header()) }),
+		).DragWindow()
+
 		// Regular split cover + lyrics/queue content (shares persistent top/bottom chrome).
 		deckLayer := ui.Box().
 			Hidden(func() bool { return deckOpacity() == 0 || narrow() }).
 			IgnoreInput(isSpatial).AccessHidden(isSpatial).
-			Blur(deckBlur).
 			Style(s.Position(s.Absolute), s.Top(func() s.Length { return s.Px(header()) }), s.Left(0), s.Right(0), s.Bottom(bottom),
 				ui.LiveOpacity(deckOpacity), ui.LivePose(deckPose))
+		if runtime.GOOS != "js" {
+			deckLayer.Blur(deckBlur)
+		}
 		deckLayer.Children(func() {
 			ui.Column().Style(s.Position(s.Absolute), s.Left(left), s.Top(0), s.Bottom(0), s.Width(width), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				// Only hide the sidebar mini-cover (p.present) while this deck

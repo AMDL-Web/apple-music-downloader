@@ -275,17 +275,32 @@ func (a *App) growSurface(sideWidth func() float32, page func() float32, tc *tit
 			}),
 		).Children(func() {
 			c := ui.Current()
+			a.growBackdropShadow.Fn = func(host ui.Rect) widgets.BackdropShadow {
+				return a.heroCoverBackdropShadow(host, true)
+			}
 			widgets.ShowBackdrop(func() widgets.Backdrop {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revAlbum.Get()
-				_ = a.sig.fly.Get()
+				flyRev := a.sig.fly.Get()
 				_ = a.sig.revThemes.Get()
 				_ = a.sig.revThemeDraft.Get()
+				heroRev := a.sig.revHeroShadow.Get()
+				_ = a.sig.mainSize.Get()
 				rk := a.rawTokens(c)
 				b := paletteBackdrop(rk, a.screenPalette(ScreenAlbum), false)
 				if f.growing() {
 					plain := paletteBackdrop(rk, Palette{}, false)
 					b.From, b.Mix = &plain, unit(f.q)
+				}
+				if a.hasHeroCoverShadow(ScreenAlbum, true) {
+					b.Shadow = &a.growBackdropShadow
+					b.ShadowRev = heroRev
+					if f.moving {
+						b.ShadowRev = heroRev*1315423911 ^ flyRev + 1
+					}
+					if b.ShadowRev == 0 {
+						b.ShadowRev = 1
+					}
 				}
 				b.Flat = a.FlatBackdrop
 				return b
@@ -321,16 +336,18 @@ func (a *App) growUnder(el ui.Element) {
 		}
 		return 1
 	}))
-	el.Blur(func() float64 {
-		_ = a.sig.fly.Get()
-		if runtime.GOOS == "js" || !f.growing() {
+	if runtime.GOOS != "js" {
+		el.Blur(func() float64 {
+			_ = a.sig.fly.Get()
+			if !f.growing() {
+				return 0
+			}
+			if t := unit(f.q); a.tune.Blur > 0 && t > 0 {
+				return float64(a.tune.Blur * t)
+			}
 			return 0
-		}
-		if t := unit(f.q); a.tune.Blur > 0 && t > 0 {
-			return float64(a.tune.Blur * t)
-		}
-		return 0
-	})
+		})
+	}
 }
 
 // growDim dims the screen under the growing page.

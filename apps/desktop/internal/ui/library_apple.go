@@ -1146,7 +1146,7 @@ func (a *App) appleSongsFor(acct string, curFilter func() string, filterCache *a
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("apple-" + key).TrackScroll(st)
 		a.bindScrollbar(listEl)
 		a.watchScroll("apple-"+key, st)
-		a.fadeEdges(listEl, st)
+		a.fadeEdgesSolid("apple-"+key, listEl, st, func() style.Color { return adaptiveInk.Ground }, nil)
 		a.inScreen(ScreenLibrary, func() { a.noteView(listEl) })
 	})
 }
@@ -1273,7 +1273,7 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCac
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("apple-" + key).TrackScroll(st)
 		a.bindScrollbar(listEl)
 		a.watchScroll("apple-"+key, st)
-		a.fadeEdges(listEl, st)
+		a.fadeEdgesSolid("apple-"+key, listEl, st, func() style.Color { return adaptiveInk.Ground }, nil)
 		a.inScreen(ScreenLibrary, func() { a.noteView(listEl) })
 	})
 }

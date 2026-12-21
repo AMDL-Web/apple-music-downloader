@@ -43,6 +43,7 @@ const chineseKeywords = {
 };
 
 const IGNORE_PREFIXES = /^(?:build|style|debug)\s*(?:\([^)]*\))*!?:\s*/;
+const RELEASE_TRIGGER_SUBJECT = /^release:\s+v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\s+\(#\d+\))?$/;
 
 // type, optional (scope), optional "!" marking a breaking change.
 const CONVENTIONAL_PREFIX = /^(?<prefix>\w+)(?:\((?<scope>[^)]+)\))?(?<breaking>!)?:\s*/;
@@ -131,7 +132,7 @@ function parseCategory(message, trailers = '', body = '') {
   if ((m && m.groups.breaking) || BREAKING_TRAILER.test(trailers || '') || BREAKING_TRAILER.test(body || '')) {
     return 'breaking';
   }
-  if (IGNORE_PREFIXES.test(message)) {
+  if (IGNORE_PREFIXES.test(message) || RELEASE_TRIGGER_SUBJECT.test(message.trim())) {
     return null;
   }
 

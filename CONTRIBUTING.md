@@ -70,9 +70,12 @@ detector (`make race`) as parallel jobs, and the console's browser tests
 (`make console-e2e`) as a job of their own. `make help` lists the narrower targets, and
 `make dev` starts the API in simulate mode on `127.0.0.1:18080`, which needs no wrapper.
 
-The [CI workflow](.github/workflows/ci.yml) also checks release files, Docker and
+The [CI workflow](.github/workflows/ci.yml) (run directly on PRs and called by the
+unified [Main workflow](.github/workflows/main.yml) on every `main` push) also checks release files, Docker and
 upgrades on full runs. It selects Windows and browser tests by changed path
-on PRs. Every `main` push runs browser tests; every full push also tests Windows.
+on PRs. Every `main` push runs browser tests; every full push also tests Windows,
+and then automatically publishes the `main` Web Demo, deploys Pages when site files
+changed, or runs `release.yml` on `release: v...` commits.
 Unknown or capped file lists run everything.
 Register Windows-only tests in [the native test plan](.github/scripts/windows-tests.mjs);
 the same plan selects shared Go code for native testing.
@@ -101,8 +104,11 @@ process's percentage. `make test` and targeted retries stay unsplit.
 
 With a local GPU and `motion-lint`, `make verify` and visual edits under
 `make verify-changed` also check five transitions and four static gradients.
-`make verify-gpu` requires the local setup instead of skipping it. CI needs
-no GPU; its CPU probes still check every sampled frame.
+`make verify-gpu` requires the local setup instead of skipping it. Headless CI
+sets `AMDL_SKIP_UI_PIXEL_PROBES=1` on its `Tests` job so CPU software-raster
+pixel probes and golden stills run locally (`make verify` / `make verify-changed`
+on UI edits) while CI continues to run every desktop layout, geometry, routing,
+and reactive test.
 
 ## Tests
 
@@ -157,9 +163,9 @@ follow [REVIEW.md](REVIEW.md); resolve every review thread before merging.
 Before a major upgrade, run the [media compatibility checklist](docs/media-compatibility.md)
 and record the tool versions, results and any untested cases.
 
-Maintainers cut releases from `main` by running the `Release` workflow manually
-(`workflow_dispatch`) with an explicit `vX.Y.Z` (or `vX.Y.Z-rc.N`) version:
+Maintainers cut releases from `main` by default via the unified **Main** pipeline (`.github/workflows/main.yml` -> `ci.yml` + `release.yml`), or manually via `workflow_dispatch` on `release.yml` as a fallback:
 
+- **Default trigger**: push a maintainer commit to `main` whose first line is `release: vX.Y.Z` (or `release: vX.Y.Z-rc.N`), or merge a Release PR with that exact title (Squash or Merge commit). Optional trailers (`Release-Draft`, `Release-Base`, `Release-Docker`, `Release-Full-Matrix`, `Release-Gates`) are accepted in the commit body or PR description. Stable auto-releases require a non-empty `.github/release-notes/<version>.md`; RC auto-releases forbid one. Keep prep-only commits prefixed with `docs(release): ...`.
 - **Stable releases (`vX.Y.Z`)**: reuse a completed full `main` push CI run
   on the exact release SHA, or call the full CI workflow alongside packaging
   (also after light-only changes or with `run_gates=true`). Recheck that SHA
@@ -167,11 +173,11 @@ Maintainers cut releases from `main` by running the `Release` workflow manually
   blocks publication. `run_gates=false` does not bypass this rule. Cross-build CLI and desktop packages from `github.sha`,
   verify every staged binary and signed update manifest on a draft release
   before publishing atomically, and publish the multi-arch image to GHCR.
-- **Prereleases / RCs (`vX.Y.Z-rc.N`)**: dispatch directly from `main` with no
+- **Prereleases / RCs (`vX.Y.Z-rc.N`)**: push `release: vX.Y.Z-rc.N` directly to `main` (or merge a matching PR) with no
   prep PR required (no need to bump `internal/api/openapi.yaml` unless the API
   changed). By default RCs use the same CI policy and publish a versioned
-  Docker image without moving `latest`. Set `publish_docker=false` to skip it.
-  Only an explicit `run_gates=false` allows an RC with light, pending or absent
+  Docker image without moving `latest`. Set `Release-Docker: false` (or `publish_docker=false` on manual dispatch) to skip it.
+  Only an explicit `Release-Gates: false` / `run_gates=false` allows an RC with light, pending or absent
   push CI; known failures still block it.
 
 Release candidates default to the generated changelog. Leave `notes` unset:

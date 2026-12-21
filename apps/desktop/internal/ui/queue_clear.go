@@ -124,7 +124,6 @@ func (a *App) clearDialog() {
 		panelAttrs := []s.Attr{
 			s.Width(440), s.Padding(padCard), s.Gap(12), s.Radius(radiusCard),
 			s.Background(adaptiveInk.Raise), s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),
-			s.Shadow(s.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: s.RGBA(0, 0, 0, 0.4)}),
 		}
 		if a.PageMotion {
 			c := ui.Current()

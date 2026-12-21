@@ -43,7 +43,7 @@ func TestSegmentWipeTracksInkAndReverses(t *testing.T) {
 	defer tt.Close()
 	tt.SetDark(true)
 	tt.Frame()
-	start := tt.Image()
+	start := testImage(t, tt)
 	mid, ok := tt.Find("Two")
 	if !ok {
 		t.Fatal("missing middle label")
@@ -52,7 +52,7 @@ func TestSegmentWipeTracksInkAndReverses(t *testing.T) {
 	tt.Advance(92 * time.Millisecond)
 	// The white capsule crossing an unselected word must contain dark
 	// lettering, not the muted gray or an interpolation on a timer.
-	img := tt.Image()
+	img := testImage(t, tt)
 	dark, light := 0, 0
 	for y := int(mid.Y); y < int(mid.Y+mid.H); y++ {
 		for x := int(mid.X); x < int(mid.X+mid.W); x++ {
@@ -70,19 +70,19 @@ func TestSegmentWipeTracksInkAndReverses(t *testing.T) {
 	sel.Set(0)
 	tt.Frame()
 	box := track.LayoutBounds()
-	if regionDiffPixels(start, tt.Image(), box) == 0 {
+	if regionDiffPixels(start, testImage(t, tt), box) == 0 {
 		t.Fatal("reversal snapped back instead of travelling")
 	}
 	tt.Advance(time.Second)
-	if n := regionDiffPixels(start, tt.Image(), box); n != 0 {
+	if n := regionDiffPixels(start, testImage(t, tt), box); n != 0 {
 		t.Fatalf("return left %d changed pixels", n)
 	}
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	sel.Set(2)
 	tt.Frame()
-	first := tt.Image()
+	first := testImage(t, tt)
 	tt.Advance(time.Second)
-	if regionDiffPixels(first, tt.Image(), box) != 0 || regionDiffPixels(start, first, box) == 0 {
+	if regionDiffPixels(first, testImage(t, tt), box) != 0 || regionDiffPixels(start, first, box) == 0 {
 		t.Fatal("reduced motion should select the final segment immediately")
 	}
 }
@@ -98,7 +98,7 @@ func TestSwitchStretchKeepsTargetOnReversal(t *testing.T) {
 	tt.Frame()
 	box := sw.LayoutBounds()
 	thumbWidth := func() int {
-		img := tt.Image()
+		img := testImage(t, tt)
 		w := 0
 		for x := int(box.X); x < int(box.X+box.W); x++ {
 			if col := img.RGBAAt(x, int(box.Y+box.H/2)); col.R > 240 && col.G > 240 && col.B > 240 {

@@ -32,6 +32,10 @@ func (a *App) playerSettings() {
 			settingsHeading(locales.SettingsPlaybackOutput())
 			a.playerOutputSettings()
 		})
+		ui.Column().Style(s.Gap(8)).Children(func() {
+			settingsHeading(locales.PlayerLyrics())
+			a.playerLyricsSettings()
+		})
 		if !p.HideCache {
 			a.playbackCache()
 		}
@@ -44,9 +48,14 @@ func (a *App) changePlayback(edit func(*mode.Settings)) {
 	next := a.Settings
 	edit(&next)
 	previous := a.Settings.AudioPreferences
+	prevLyricSize := a.Settings.LyricSize
 	a.set.draft.AudioPreferences = next.AudioPreferences
+	a.set.draft.LyricSize = next.LyricSize
 	a.Act.ApplySettings(next)
 	p := a.Player
+	if next.LyricSize != prevLyricSize && p != nil && p.lyricSizeRev != nil {
+		bumpSignal(p.lyricSizeRev)
+	}
 	if next.AudioPreferences != previous && p.Configure != nil {
 		p.Configure(next.AudioPreferences)
 	}
@@ -163,6 +172,69 @@ func (a *App) playerOutputSettings() {
 			a.playbackSwitch("rate", locales.PlayerRateTitle(), locales.PlayerRateHelp, prefs.MatchRate,
 				func(s *mode.Settings, v bool) { s.MatchRate = v })
 		}
+	})
+}
+
+func (a *App) playerLyricsSettings() {
+	settingsGroup("playback-lyrics", func() {
+		draft := ui.NewSignal("")
+		dirty := ui.NewSignal(false)
+		errSig := ui.NewSignal("")
+		saved := func() string {
+			if a.Player != nil && a.Player.lyricSizeRev != nil {
+				_ = a.Player.lyricSizeRev.Get()
+			}
+			_ = a.sig.revSettingsForm.Get()
+			return mode.NormalizeLyricSize(a.Settings.LyricSize)
+		}
+		ui.Column().Children(func() {
+			settingsRow(locales.PlayerLyricSize(), locales.PlayerLyricSizeHelp, func() {
+				a.editableCombo(editableComboSpec{
+					key:         "player-lyric-size",
+					title:       locales.PlayerLyricSize(),
+					placeholder: "100",
+					unit:        "%",
+					choices: []settingsChoice{
+						{mode.LyricSizeSmall, locales.PlayerLyricSizeSmall()},
+						{mode.LyricSizeStandard, locales.PlayerLyricSizeStandard()},
+						{mode.LyricSizeLarge, locales.PlayerLyricSizeLarge()},
+						{mode.LyricSizeExtraLarge, locales.PlayerLyricSizeExtraLarge()},
+					},
+					saved: saved,
+					shown: func(bool) string {
+						if dirty.Get() {
+							return draft.Get()
+						}
+						return strconv.Itoa(mode.LyricSizePercent(saved()))
+					},
+					isDirty: func() (string, bool) {
+						return draft.Peek(), dirty.Peek()
+					},
+					setDraft: func(v string) {
+						draft.Set(v)
+						dirty.Set(true)
+					},
+					clearDraft: func() {
+						dirty.Set(false)
+						draft.Set("")
+						errSig.Set("")
+					},
+					parse: mode.ParseLyricSize,
+					onInvalid: func() {
+						errSig.Set(locales.PlayerLyricSizeHint())
+					},
+					apply: func(v string) {
+						dirty.Set(false)
+						draft.Set("")
+						errSig.Set("")
+						a.changePlayback(func(next *mode.Settings) { next.LyricSize = mode.NormalizeLyricSize(v) })
+					},
+				})
+			})
+			ui.Show(func() bool { return errSig.Get() != "" }, func() {
+				ui.Text(errSig.Get).Style(s.Padding(0, 0, 10, 0), s.FontSize(12), s.TextColor(adaptiveInk.Bad), s.LineHeight(1.45), a.revealMotion())
+			})
+		})
 	})
 }
 

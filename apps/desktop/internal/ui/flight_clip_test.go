@@ -87,7 +87,7 @@ func TestMarkLookCopyDoneCheckSkipsUnderlyingGlyph(t *testing.T) {
 		}, 64, 64)
 		tt.SetScale(1)
 		tt.Frame()
-		return append([]byte(nil), tt.Image().Pix...)
+		return append([]byte(nil), testImage(t, tt).Pix...)
 	}
 
 	green := mygostyle.RGB(48, 209, 88)

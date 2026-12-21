@@ -1,5 +1,6 @@
 import { connect } from "cloudflare:sockets";
 import { serveBuild, unavailable } from "./router.mjs";
+import { applyRuntimeEnvOverrides } from "./runtime-config.mjs";
 import { WISP_PATHS, handleWisp } from "./wisp.mjs";
 
 function parseInstanceConfig(raw) {
@@ -22,10 +23,14 @@ export default {
     if (!["GET", "HEAD"].includes(request.method)) return unavailable(405);
     try {
       const ttl = Number(env.PAGE_CACHE_TTL);
+      const baseInstance = parseInstanceConfig(env.INSTANCE_CONFIG);
+      const { instance, overrideRev } = applyRuntimeEnvOverrides(baseInstance, env);
+      const baseRev = typeof env.TEMPLATE_REV === "string" ? env.TEMPLATE_REV.trim() : "";
+      const templateRev = overrideRev ? `${baseRev || "rt"}-${overrideRev}` : baseRev;
       return await serveBuild(request, env.BUILDS, caches.default, ctx, {
         pageCacheTTL: Number.isFinite(ttl) && ttl > 0 ? Math.floor(ttl) : 60,
-        instance: parseInstanceConfig(env.INSTANCE_CONFIG),
-        templateRev: typeof env.TEMPLATE_REV === "string" ? env.TEMPLATE_REV.trim() : "",
+        instance,
+        templateRev,
       });
     } catch (error) {
       console.error("Web asset unavailable", error.name, error.message);

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"runtime"
 	"time"
 	"unicode/utf8"
 	"weak"
@@ -301,14 +302,17 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 								from := a.fly.partsFrom()
 								return unit((a.fly.q - from) / (1 - from))
 							}),
-						).Blur(func() float64 {
-							_ = a.sig.fly.Get()
-							if !a.tagFlies() || a.fly.growing() || a.fly.still || a.fly.grow {
-								return 0
-							}
-							from := a.fly.partsFrom()
-							return flightBlurRadius(unit((a.fly.q - from) / (1 - from)))
-						})
+						)
+						if runtime.GOOS != "js" {
+							rest.Blur(func() float64 {
+								_ = a.sig.fly.Get()
+								if !a.tagFlies() || a.fly.growing() || a.fly.still || a.fly.grow {
+									return 0
+								}
+								from := a.fly.partsFrom()
+								return flightBlurRadius(unit((a.fly.q - from) / (1 - from)))
+							})
+						}
 						rest.Children(func() {
 							ui.For(func() []string {
 								return spec().hints

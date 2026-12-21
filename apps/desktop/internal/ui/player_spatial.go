@@ -10,6 +10,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/player/spatial"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
@@ -574,11 +575,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			if d <= 0 {
 				return op
 			}
-			dim := float32(0.32)
-			if runtime.GOOS == "js" {
-				dim = 0.48
-			}
-			return op * (1 - dim*d)
+			return op * (1 - 0.32*d)
 		}
 		canvasBlur := func() float64 {
 			b := float64(0)
@@ -590,15 +587,24 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 			}
 			return b
 		}
+		var promptBlurMix float32
 
 		// 1. Full-bleed 3D Acoustic Dome Canvas over AMDL's living albumLight.
 		// LivePose, LiveOpacity, and Blur live directly on canvas (not on a
 		// parent wrapper) so MyGo paints the fading canvas into its layer once
 		// and glides it as a single GPU quad blit per frame.
-		canvas := ui.Box().Key("spatial-canvas").Focusable().Blur(canvasBlur).Style(
+		canvas := ui.Box().Key("spatial-canvas").Focusable().Style(
 			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 			s.Cursor(s.CursorGrab), ui.LivePose(stagePose), ui.LiveOpacity(canvasOpacity),
 		)
+		if runtime.GOOS != "js" {
+			canvas.Blur(canvasBlur)
+		} else {
+			ui.Effect(func() {
+				promptBlurMix = smoothstep(0.0, 0.75, promptDepth())
+				canvas.Repaint()
+			})
+		}
 		stage.canvasEl = canvas
 		canvas.Draw(func(paint *ui.Painter, r ui.Rect) {
 			ctrl := a.spatialControl()
@@ -629,7 +635,11 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 					}
 				})
 			}
-			stage.paint(paint, r)
+			if runtime.GOOS == "js" || spatialBlurForceForTest {
+				stage.paintWithPromptBlur(paint, r, promptBlurMix)
+			} else {
+				stage.paint(paint, r)
+			}
 			// While the opacity ramp is active (0 < op < 0.99), keep the
 			// offscreen opacity layer cached across fade frames instead of
 			// dirtying it at 30/60 Hz; live playback resumes immediately once
@@ -814,11 +824,15 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 					},
 				}, 0)
 			})
-			ui.Box().Key("spatial-prompt-overlay").PassThrough(ec3Active).IgnoreInput(ec3Active).AccessHidden(ec3Active).
-				Blur(promptBlur).Style(
-				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-				s.Align(s.Center), s.Justify(s.Center), ui.LiveOpacity(promptOpacity),
-			).Children(func() {
+			promptOverlay := ui.Box().Key("spatial-prompt-overlay").PassThrough(ec3Active).IgnoreInput(ec3Active).AccessHidden(ec3Active).
+				Style(
+					s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+					s.Align(s.Center), s.Justify(s.Center), ui.LiveOpacity(promptOpacity),
+				)
+			if runtime.GOOS != "js" {
+				promptOverlay.Blur(promptBlur)
+			}
+			promptOverlay.Children(func() {
 				a.spatialNonEC3Prompt(ec3Active, hasAtmos)
 			})
 		})
@@ -1027,7 +1041,7 @@ func (a *App) spatialNonEC3Prompt(ec3Active, hasAtmos func() bool) {
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.RGBA(0, 0, 0, 0.36)}),
 		)
-		deckPopoverSurface(pill)
+		a.deckPopoverSurface(pill)
 		pill.Children(func() {
 			ui.Icon(icSpatial).Style(s.FontSize(17), s.TextColor(spatialGold))
 			ui.Text(promptText).Style(s.FontSize(13.5), s.FontWeight(550), s.TextColor(deckWhite.Alpha(0.92)), s.SingleLine(true))
@@ -1040,7 +1054,7 @@ func (a *App) spatialNonEC3Prompt(ec3Active, hasAtmos func() bool) {
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.38)}),
 		)
-		deckPopoverSurface(card)
+		a.deckPopoverSurface(card)
 		card.Children(func() {
 			ui.Icon(icSpatial).Style(s.FontSize(26), s.TextColor(spatialGold.Alpha(0.94)))
 			ui.Text(promptText).Style(s.FontSize(13.5), s.FontWeight(550), s.TextColor(deckWhite.Alpha(0.92)), s.SingleLine(true))
@@ -1138,7 +1152,7 @@ func (a *App) spatialTuningPopover(stage *spatialStageState, open *ui.Signal[boo
 			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.34)}),
 			a.fadeMotion(fadeExit),
 		)
-		deckPopoverSurface(card)
+		a.deckPopoverSurface(card)
 		card.Children(func() {
 			// Mode toggles row: Tour + Walk + (HeadTrack on narrow screens) + Reset.
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
@@ -1307,6 +1321,7 @@ func spatialPopoverSlider(key, label string, val *ui.Signal[float64], minV, maxV
 			}
 			return 0
 		}, ctxSlowed(ui.Current(), ui.Animation{Duration: 145 * time.Millisecond, Ease: ui.EaseOut}))
+		var sliderVals *shader.Values
 		track.Draw(func(paint *ui.Painter, r ui.Rect) {
 			k := touch.Peek()
 			if track.FocusVisible() {
@@ -1315,21 +1330,8 @@ func spatialPopoverSlider(key, label string, val *ui.Signal[float64], minV, maxV
 			h := float32(4) + 2*k
 			r.X += inset
 			r.W = max(0, r.W-2*inset)
-			if r.W < h {
-				return
-			}
-			var rail ui.Path
-			y := r.Center().Y
-			rail.MoveTo(r.X+h/2, y).LineTo(r.X+r.W-h/2, y)
-			paint.StrokePath(&rail, h, deckWhite.Alpha(.26+.04*k))
 			frac := clamp32(float32((val.Peek()-minV)/(maxV-minV)), 0, 1)
-			if frac > 0 {
-				filled := r
-				filled.W *= frac
-				paint.Clip(filled, 0, func() {
-					paint.StrokePath(&rail, h, deckWhite.Alpha(.90+.10*min(1, k)))
-				})
-			}
+			paintCapsuleSlider(paint, &sliderVals, r, h, frac, deckWhite.Alpha(.26+.04*k), deckWhite.Alpha(.90+.10*min(1, k)))
 		})
 		ui.Effect(func() { _ = val.Get(); _ = touch.Get(); track.Repaint() })
 		ui.Text(func() string { return formatVal(val.Get()) }).Style(
@@ -1365,7 +1367,7 @@ func (a *App) spatialHeadModelPicker(headSig *ui.Signal[string], open *ui.Signal
 				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 				s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: s.RGBA(0, 0, 0, 0.34)}),
 			)
-			deckPopoverSurface(panel)
+			a.deckPopoverSurface(panel)
 			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(328)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
 					for _, m := range models {

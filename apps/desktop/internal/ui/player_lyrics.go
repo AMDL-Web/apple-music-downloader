@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 )
@@ -42,12 +43,13 @@ func (a *App) syncedLyrics(travel *ui.Animated, detail func() string) {
 		first  *listening.Line
 		loaded bool
 		size   ui.Size
+		scale  float32
 	}
 	pane.Children(func() {
 		wait := a.lyricWait(c)
 		ui.DynamicOn(func() page {
 			lines := p.Lines.Get()
-			view := page{loaded: lines != nil, size: size.Get()}
+			view := page{loaded: lines != nil, size: size.Get(), scale: a.lyricSizeScale()}
 			if len(lines) > 0 {
 				view.first = &lines[0]
 			}
@@ -65,7 +67,7 @@ func (a *App) syncedLyrics(travel *ui.Animated, detail func() string) {
 				})
 				return
 			}
-			a.lyricPage(c, p.Lines.Peek(), view.size, detail, travel, reveal)
+			a.lyricPage(c, p.Lines.Peek(), view.size, view.scale, detail, travel, reveal)
 		})
 	})
 }
@@ -104,36 +106,62 @@ func (a *App) lyricWait(c *ui.Context) func() float32 {
 		}
 	})
 	ui.Show(func() bool { return wait.Get() > 0 }, func() {
-		blur := func() float64 {
-			if runtime.GOOS == "js" {
-				return 0
-			}
-			return float64(soft.Get())
-		}
-		ui.Box().PassThrough(true).Blur(blur).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+		var skelVals *shader.Values
+		prebaked := usePrebakedLyricBlur()
+		skeleton := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
 			ui.LiveOpacity(wait.Get)).Draw(func(paint *ui.Painter, r ui.Rect) {
 			if r.W < 50 || r.H < 50 {
 				return
 			}
-			font, pad, anchor := lyricMetrics(ui.Size{Width: r.W, Height: r.H})
-			pitch := font*1.32 + 2*pad
+			font, padX, padY, anchor := lyricMetrics(ui.Size{Width: r.W, Height: r.H}, lyricSizeScale(a.Settings.LyricSize))
+			pitch := font*1.32 + 2*padY
 			h := font * .56
+			sigma := soft.Peek()
 			for i, fraction := range [...]float32{.63, .81, .48, .71, .55} {
 				y := anchor + (float32(i)+.5)*pitch - h/2
 				if y+h > r.H {
 					break
 				}
-				bar := ui.Rect{X: r.X + pad, Y: r.Y + y, W: (r.W - 2*pad) * fraction, H: h}
-				paint.Fill(bar, deckWhite.Alpha(.20-.035*float32(i)), h/2)
+				bar := ui.Rect{X: r.X + padX, Y: r.Y + y, W: (r.W - 2*padX) * fraction, H: h}
+				col := deckWhite.Alpha(.20 - .035*float32(i))
+				if prebaked {
+					paintSoftSkeletonBar(paint, &skelVals, bar, sigma, col)
+				} else {
+					paint.Fill(bar, col, h/2)
+				}
 			}
 		})
+		if useNativeLyricBlur() {
+			skeleton.Blur(func() float64 { return float64(soft.Get()) })
+		} else if prebaked {
+			ui.Effect(func() { _ = soft.Get(); skeleton.Repaint() })
+		}
+		ui.Effect(func() { _ = a.lyricSizeScale(); skeleton.Repaint() })
 	})
 	return wait.Get
 }
 
-func lyricMetrics(size ui.Size) (font, pad, anchor float32) {
-	font = min(40, max(21, min(size.Width*.055, size.Height*.045)))
-	return font, font * .4, size.Height * .37
+func lyricSizeScale(raw string) float32 {
+	return float32(mode.LyricSizePercent(raw)) / 100
+}
+
+func (a *App) lyricSizeScale() float32 {
+	if a.Player != nil && a.Player.lyricSizeRev != nil {
+		_ = a.Player.lyricSizeRev.Get()
+	}
+	if a.sig.revSettingsForm != nil {
+		_ = a.sig.revSettingsForm.Get()
+	}
+	return lyricSizeScale(a.Settings.LyricSize)
+}
+
+func lyricMetrics(size ui.Size, scale float32) (font, padX, padY, anchor float32) {
+	if scale <= 0 {
+		scale = 1
+	}
+	base := min(48, max(24, min(size.Width*.064, size.Height*.052)))
+	font = max(14, min(base*scale, size.Width*.22))
+	return font, font * .4, font * .58, size.Height * .37
 }
 
 // Wrap between the first layout of the cover and the reveal of the pane.
@@ -206,11 +234,11 @@ func prepareLyricFacesWithBudget(c *ui.Context, lines []listening.Line, font, wi
 	return faces, ready.Get
 }
 
-func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, detail func() string, travel *ui.Animated, reveal s.Attr) {
+func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, scale float32, detail func() string, travel *ui.Animated, reveal s.Attr) {
 	p := a.Player
 	still := lyrics.IsStill(lines)
-	font, pad, anchor := lyricMetrics(size)
-	width := size.Width - 2*pad
+	font, padX, padY, anchor := lyricMetrics(size, scale)
+	width := size.Width - 2*padX
 	scroll := ui.NewScrollState()
 	list := ui.ScrollView().FractionalScroll().Key("lyrics").Style(s.Width(s.Fill), s.Height(s.Fill), reveal).TrackScroll(scroll)
 	fadeValues := edgeFade.NewValues()
@@ -234,7 +262,7 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 	// can straddle a physical pixel on the secondary line's baseline.
 	lineStep := func(v float32) float32 { return float32(math.Round(float64(v)*64)) / 64 }
 	anchor = lineStep(anchor)
-	pitch := func(height float32) float32 { return lineStep(height + 2*pad) }
+	pitch := func(height float32) float32 { return lineStep(height + 2*padY) }
 	active := ui.NewSignal(initial)
 	browse := ui.NewSignal(still)
 	var cancelBrowse func()
@@ -378,18 +406,26 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 						start := playerPaneStart + .035*float32(min(10, order))
 						return alpha.Get() * smoothstep(start, start+.10, k)
 					}
-					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(pad), s.Origin(0, 0),
+					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(padY, padX), s.Origin(0, 0),
 						ui.LivePose(func() s.Transform {
 							// Zoom around the original line, independent of the extra text.
 							z := zoom.Get()
-							return s.Transform{Scale: z, Y: rowLag.Get() + (1-z)*(pad+face.layout.Height/2)}
+							return s.Transform{Scale: z, Y: rowLag.Get() + (1-z)*(padY+face.layout.Height/2)}
 						})).PassThrough(true).Children(func() {
+						if usePrebakedLyricBlur() {
+							rowBlur := &lyricRowBlur{}
+							row := ui.Box().Style(s.Width(width), s.Height(height)).PassThrough(true)
+							row.Children(func() {
+								face.show(p, &clock, on, alpha, soft, opacity, mix, rowBlur)
+							})
+							return
+						}
 						row := ui.Box().Style(s.Width(width), s.Height(height), ui.LiveOpacity(opacity)).PassThrough(true)
-						if runtime.GOOS != "js" {
+						if useNativeLyricBlur() {
 							row.Blur(func() float64 { return math.Round(float64(soft.Get())*2) / 2 })
 						}
 						row.Children(func() {
-							face.show(p, &clock, on, alpha, mix)
+							face.show(p, &clock, on, alpha, soft, nil, mix, nil)
 						})
 					})
 				})
@@ -620,20 +656,28 @@ func shapeLyric(line listening.Line, font, width float32) lyricFace {
 	return f
 }
 
-func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha *ui.Animated, mix *ui.Memo[lyricMix]) {
+func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha, soft *ui.Animated, rowOpacity func() float32, mix *ui.Memo[lyricMix], rowBlur *lyricRowBlur) {
+	// Only one lyric row is active at a time (gated by ui.Show(on, ...)), so
+	// clipping sharp glyphs into a single native Blur layer stays lightweight
+	// on WebGL2 too and preserves the exact letter-hugging glow silhouette.
 	if len(f.spans) > 0 {
 		ui.Show(on, func() {
 			row := ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0))
-			if runtime.GOOS != "js" {
-				row.Blur(float64(f.font * .18))
-			}
+			row.Blur(float64(f.font * .18))
 			row.Children(func() {
 				halo := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(paint *ui.Painter, r ui.Rect) {
 					if paint.ReduceMotion() {
 						return
 					}
+					op := float32(1)
+					if rowOpacity != nil {
+						op = rowOpacity()
+						if op <= 0.004 {
+							return
+						}
+					}
 					pos := clock.position(paint.Now())
-					f.paint(paint, r, pos, 1, true)
+					f.paint(paint, r, pos, 1, op, true)
 					if clock.st.Playing && !clock.st.Loading && pos < f.spans[len(f.spans)-1].end+350*time.Millisecond {
 						paint.AnimationFrame()
 					}
@@ -641,6 +685,9 @@ func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha *u
 				ui.Effect(func() {
 					if p.pane.Get() == lyricsPane {
 						_ = p.State.Get()
+						if rowOpacity != nil {
+							_ = rowOpacity()
+						}
 						halo.Repaint()
 					}
 				})
@@ -648,6 +695,19 @@ func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha *u
 		})
 	}
 	text := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(paint *ui.Painter, r ui.Rect) {
+		op := float32(1)
+		if rowOpacity != nil {
+			op = rowOpacity()
+			if op <= 0.004 {
+				return
+			}
+		}
+		m := mix.Peek()
+		active := on()
+		if !active && rowBlur != nil {
+			rowBlur.paintDepth(paint, r, f, m, soft.Peek(), op)
+			return
+		}
 		pos := clock.position(paint.Now())
 		drawExtra := func(layout *ui.TextLayout, weight float32) {
 			if layout == nil || weight <= .5 {
@@ -656,25 +716,33 @@ func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha *u
 			// The row already moves as it reflows. Fade the second line
 			// at its final baseline so it never takes a last pixel step.
 			y := r.Y + f.layout.Height + f.font*.08
-			paint.Text(layout, r.X, y, deckWhite.Alpha(.78*(2*weight-1)))
+			paint.Text(layout, r.X, y, deckWhite.Alpha(.78*(2*weight-1)*op))
 		}
-		m := mix.Peek()
 		drawExtra(f.pronunciation, m.pronunciation)
 		drawExtra(f.translation, m.translation)
-		if !on() || len(f.spans) == 0 {
-			paint.Text(f.layout, r.X, r.Y, deckWhite)
+		if !active || len(f.spans) == 0 {
+			paint.Text(f.layout, r.X, r.Y, deckWhite.Alpha(op))
 			return
 		}
 		// Compensate for the row's fade so unsung syllables never flash
 		// darker during the first frame of a change of focus.
-		f.paint(paint, r, pos, min(1, .51/max(.01, alpha.Peek())), false)
+		f.paint(paint, r, pos, min(1, .51/max(.01, alpha.Peek())), op, false)
 		if clock.st.Playing && !clock.st.Loading && pos < f.spans[len(f.spans)-1].end+300*time.Millisecond {
 			paint.AnimationFrame()
 		}
 	})
 	ui.Effect(func() {
-		if on() && p.pane.Get() == lyricsPane {
+		active := on()
+		if active && p.pane.Get() == lyricsPane {
 			_ = p.State.Get()
+		}
+		if rowBlur != nil {
+			if !active {
+				_ = soft.Get()
+			}
+			if rowOpacity != nil {
+				_ = rowOpacity()
+			}
 		}
 		if f.pronunciation != nil || f.translation != nil {
 			_ = mix.Get()
@@ -698,7 +766,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 // before the first lyric reaches its highlighted syllable.
 func init() { syllableLight.PrepareGlyphs() }
 
-func (f lyricFace) paint(p *ui.Painter, r ui.Rect, now time.Duration, rest float32, halo bool) {
+func (f lyricFace) paint(p *ui.Painter, r ui.Rect, now time.Duration, rest, rowOpacity float32, halo bool) {
 	for i := 0; i < len(f.spans); i++ {
 		w := f.spans[i]
 		box := w.box
@@ -720,19 +788,19 @@ func (f lyricFace) paint(p *ui.Painter, r ui.Rect, now time.Duration, rest float
 		box.X += r.X
 		box.Y += r.Y
 		strength := unit(float32(w.end-w.start-380*time.Millisecond) / float32(750*time.Millisecond))
-		draw := func() { p.Text(f.layout, r.X, r.Y, deckWhite) }
+		draw := func() { p.Text(f.layout, r.X, r.Y, deckWhite.Alpha(rowOpacity)) }
 		paint := func() {
 			if halo {
-				box.W *= u
 				fade := 1 - unit(float32(now-w.end)/float32(350*time.Millisecond))
-				glow := (.38 + .25*strength) * fade * unit(4*u)
+				glow := (.38 + .25*strength) * fade * unit(4*u) * rowOpacity
+				box.W *= u
 				p.Clip(box, 0, func() { p.Text(f.layout, r.X, r.Y, deckWhite.Alpha(glow)) })
 				return
 			}
 			p.Clip(box, 0, func() {
 				switch {
 				case u <= 0:
-					p.Text(f.layout, r.X, r.Y, deckWhite.Alpha(rest))
+					p.Text(f.layout, r.X, r.Y, deckWhite.Alpha(rest*rowOpacity))
 				case u >= 1:
 					draw()
 				default:

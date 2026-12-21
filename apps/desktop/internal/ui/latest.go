@@ -77,7 +77,7 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 					Size:        size,
 					Radius:      radiusCover,
 					Color:       1,
-					Shadow:      1,
+					Shadow:      0,
 					Video:       video,
 					HoldVideo:   holdMotion,
 				}

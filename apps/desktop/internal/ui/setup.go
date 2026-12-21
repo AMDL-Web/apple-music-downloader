@@ -47,10 +47,13 @@ type setupForm struct {
 	// wrapper (wrapper-lite, native-lite, or multi-region relay) instead of
 	// signing into a local Apple ID.
 	remoteWrapperMode bool
-	rwAddr            string
-	rwToken           string
-	rwSaving          bool
-	rwErr             string
+	// forceSignIn lets a user whose remote wrapper is already connected opt
+	// into signing in with their own Apple ID from the setup ready screen.
+	forceSignIn bool
+	rwAddr      string
+	rwToken     string
+	rwSaving    bool
+	rwErr       string
 
 	// upgrade holds pre-2.4 local wrapper leftovers when the one-time v2.3 ->
 	// v2.4 migration guide is shown before starting the embedded backend.
@@ -194,6 +197,24 @@ func (a *App) OpenSetup(m mode.Kind) {
 	a.Store.CloseDetail()
 	a.Screen = ScreenSetup
 	a.Sync()
+}
+
+// OpenFirstSetup shows the first-launch standalone setup flow (Apple ID sign-in
+// and downloads folder) even when Settings.Mode is already Standalone, such as
+// a self-hosted standalone browser app on its first visit.
+func (a *App) OpenFirstSetup() {
+	a.OpenSetup(mode.Standalone)
+	a.su.first = true
+	a.Sync()
+}
+
+// finishFirstSetup leaves the first-run setup screen for Home and marks
+// browser standalone first-run setup complete when applicable.
+func (a *App) finishFirstSetup() {
+	if a.MarkBrowserSetupDone != nil {
+		a.MarkBrowserSetupDone()
+	}
+	a.Go(ScreenHome)
 }
 
 // closeSetup leaves the setup screen for where it was opened from, or home.
@@ -478,10 +499,11 @@ func setupFootnoteLink(key, label string, onClick func()) {
 func (a *App) setupModeFootnote() {
 	f := &a.su
 	type footKey struct {
-		mode          mode.Kind
-		kind          setupAccountKind
-		remoteWrapper bool
-		pipeline      bool
+		mode            mode.Kind
+		kind            setupAccountKind
+		remoteWrapper   bool
+		remoteOnlyReady bool
+		pipeline        bool
 	}
 	ui.DynamicOn(func() footKey {
 		_ = a.sig.revSetup.Get()
@@ -493,10 +515,15 @@ func (a *App) setupModeFootnote() {
 		if f.mode != mode.Remote {
 			kind = a.setupAccountMode()
 		}
+		w := a.Store.Server.Wrapper
+		remoteOnlyReady := kind == setupAccountReady &&
+			len(a.Store.Server.Accounts) == 0 &&
+			w != nil && w.Remote != nil && w.Remote.Active && w.Remote.Ready
 		return footKey{
-			mode:          f.mode,
-			kind:          kind,
-			remoteWrapper: kind == setupAccountCredentials && f.remoteWrapperMode,
+			mode:            f.mode,
+			kind:            kind,
+			remoteWrapper:   kind == setupAccountCredentials && f.remoteWrapperMode,
+			remoteOnlyReady: remoteOnlyReady,
 		}
 	}, func(fk footKey) {
 		if fk.pipeline || (fk.mode == mode.Remote && a.Demo) {
@@ -515,12 +542,23 @@ func (a *App) setupModeFootnote() {
 				},
 			})
 		} else {
+			if fk.remoteOnlyReady {
+				items = append(items, setupFootItem{
+					key:   "setup-signin-own-apple-id",
+					label: locales.SetupSignInOwnAppleIDLink(),
+					onClick: func() {
+						f.forceSignIn = true
+						f.remoteWrapperMode = false
+						a.Sync()
+					},
+				})
+			}
 			if fk.kind == setupAccountCredentials || fk.kind == setupAccountCode {
 				items = append(items, setupFootItem{
 					key:   "setup-finish-later",
 					label: locales.SetupFinishLater(),
 					onClick: func() {
-						a.Go(ScreenHome)
+						a.finishFirstSetup()
 					},
 				})
 			}
@@ -547,16 +585,21 @@ func (a *App) setupModeFootnote() {
 					})
 				}
 			}
-			items = append(items, setupFootItem{
-				key:   "setup-switch-" + string(mode.Remote),
-				label: locales.SetupUseRemoteLink(),
-				onClick: func() {
-					if f.mode != mode.Remote {
-						f.mode = mode.Remote
-						a.Sync()
-					}
-				},
-			})
+			if a.BrowserDemo == nil {
+				items = append(items, setupFootItem{
+					key:   "setup-switch-" + string(mode.Remote),
+					label: locales.SetupUseRemoteLink(),
+					onClick: func() {
+						if f.mode != mode.Remote {
+							f.mode = mode.Remote
+							a.Sync()
+						}
+					},
+				})
+			}
+		}
+		if len(items) == 0 {
+			return
 		}
 		ui.Row().Style(
 			style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center),

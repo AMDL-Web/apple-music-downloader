@@ -260,13 +260,14 @@ func (st *spatialStageState) paintStudioSpeaker(paint *ui.Painter, cam spatialCa
 			{3, 2, showFront || showBot, true},
 			{2, 0, showFront || showLeft, true},
 		}
-		// Draw hidden interior edges first, then crisp visible silhouette & front baffle.
+		// Draw hidden interior edges first, then crisp visible silhouette & front baffle,
+		// batched into a single DrawInstances call on accelerated GPU renderers.
 		for _, e := range edges {
 			if e.visible {
 				continue
 			}
 			a, b := corners[e.a], corners[e.b]
-			st.paintSeg(paint, a.x, a.y, b.x, b.y, 0.85, hiddenCol)
+			st.queueSeg(paint, a.x, a.y, b.x, b.y, 0.85, hiddenCol)
 		}
 		for _, e := range edges {
 			if !e.visible {
@@ -274,11 +275,12 @@ func (st *spatialStageState) paintStudioSpeaker(paint *ui.Painter, cam spatialCa
 			}
 			a, b := corners[e.a], corners[e.b]
 			if e.isFront {
-				st.paintSeg(paint, a.x, a.y, b.x, b.y, 1.45+level*0.45, frontCol)
+				st.queueSeg(paint, a.x, a.y, b.x, b.y, 1.45+level*0.45, frontCol)
 			} else {
-				st.paintSeg(paint, a.x, a.y, b.x, b.y, 1.10+level*0.20, visCol)
+				st.queueSeg(paint, a.x, a.y, b.x, b.y, 1.10+level*0.20, visCol)
 			}
 		}
+		st.flushSegs(paint)
 
 		// Unified single centered acoustic driver aperture on the front baffle.
 		if frontFacing {

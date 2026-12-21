@@ -1,0 +1,349 @@
+#!/usr/bin/env node
+// Decides whether a push to `main` (in `.github/workflows/main.yml`) should
+// trigger `release.yml` via `workflow_call`, enforces maintainer authorization
+// and release-notes policy, and parses optional `Release-*` trailers from the
+// commit or merged PR body.
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const VERSION_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+export const SUBJECT_RE = /^release:\s+(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s+\(#(\d+)\))?$/;
+export const MERGE_PR_RE = /^Merge pull request #(\d+) from /;
+export const DEFAULT_ALLOWED_ACTORS = ['LYJW131'];
+
+const TRI_STATE = new Set(['auto', 'true', 'false']);
+const BOOL_STATE = new Set(['true', 'false']);
+const TRAILER_RE = /^Release-(Draft|Base|Docker|Full-Matrix|Gates):\s*(.+?)\s*$/i;
+
+export function parseReleaseSubject(subject) {
+  const firstLine = String(subject || '').split(/\r?\n/, 1)[0].trim();
+  const match = SUBJECT_RE.exec(firstLine);
+  if (!match) return null;
+  return {
+    version: match[1],
+    prNumber: match[2] ? Number.parseInt(match[2], 10) : null,
+  };
+}
+
+export function parseAllowedActors(raw) {
+  const items = String(raw || '')
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const list = items.length > 0 ? items : DEFAULT_ALLOWED_ACTORS;
+  return new Set(list.map((s) => s.toLowerCase()));
+}
+
+function stripHtmlComments(text) {
+  let current = String(text || '');
+  while (current.includes('<!--')) {
+    let next = '';
+    let i = 0;
+    while (i < current.length) {
+      const start = current.indexOf('<!--', i);
+      if (start === -1) {
+        next += current.slice(i);
+        break;
+      }
+      next += current.slice(i, start);
+      const end = current.indexOf('-->', start + 4);
+      if (end === -1) break;
+      i = end + 3;
+    }
+    if (next.length >= current.length) break;
+    current = next;
+  }
+  return current;
+}
+
+function stripNonTrailerMarkdown(text) {
+  // Remove HTML comments and fenced code blocks so examples or templates in PR
+  // descriptions cannot accidentally flip release flags.
+  const withoutComments = stripHtmlComments(text);
+  const lines = withoutComments.split(/\r?\n/);
+  const kept = [];
+  let fence = null;
+  for (const line of lines) {
+    const trimmed = line.trimStart();
+    if (!fence) {
+      const open = /^(`{3,}|~{3,})/.exec(trimmed);
+      if (open) {
+        fence = open[1][0].repeat(open[1].length);
+        continue;
+      }
+      kept.push(line);
+    } else if (trimmed.startsWith(fence) && trimmed.slice(fence.length).trim() === '') {
+      fence = null;
+    }
+  }
+  return kept;
+}
+
+export function parseTrailers(text) {
+  const result = {};
+  for (const rawLine of stripNonTrailerMarkdown(text)) {
+    const line = rawLine.trimEnd();
+    const match = TRAILER_RE.exec(line);
+    if (!match) continue;
+    const key = match[1].toLowerCase();
+    const value = match[2].trim();
+    if (key === 'draft') {
+      const normalized = value.toLowerCase();
+      if (!BOOL_STATE.has(normalized)) {
+        throw new Error(`Invalid Release-Draft trailer "${value}": expected true or false.`);
+      }
+      result.draft = normalized === 'true';
+    } else if (key === 'base') {
+      if (!VERSION_RE.test(value)) {
+        throw new Error(`Invalid Release-Base trailer "${value}": expected vX.Y.Z (optional prerelease suffix).`);
+      }
+      result.base_tag = value;
+    } else if (key === 'docker') {
+      const normalized = value.toLowerCase();
+      if (!TRI_STATE.has(normalized)) {
+        throw new Error(`Invalid Release-Docker trailer "${value}": expected auto, true, or false.`);
+      }
+      result.publish_docker = normalized;
+    } else if (key === 'full-matrix') {
+      const normalized = value.toLowerCase();
+      if (!TRI_STATE.has(normalized)) {
+        throw new Error(`Invalid Release-Full-Matrix trailer "${value}": expected auto, true, or false.`);
+      }
+      result.full_desktop_matrix = normalized;
+    } else if (key === 'gates') {
+      const normalized = value.toLowerCase();
+      if (!TRI_STATE.has(normalized)) {
+        throw new Error(`Invalid Release-Gates trailer "${value}": expected auto, true, or false.`);
+      }
+      result.run_gates = normalized;
+    }
+  }
+  return result;
+}
+
+function defaultReadNotes(filePath) {
+  if (!existsSync(filePath)) return null;
+  return readFileSync(filePath, 'utf8');
+}
+
+export function checkReleaseNotesPolicy({
+  version,
+  notesDir = '.github/release-notes',
+  readNotes = defaultReadNotes,
+}) {
+  const prerelease = version.includes('-');
+  const notesPath = path.join(notesDir, `${version}.md`);
+  const content = readNotes(notesPath);
+  const hasNonEmptyNotes = typeof content === 'string' && content.trim().length > 0;
+
+  if (!prerelease && !hasNonEmptyNotes) {
+    throw new Error(
+      `Stable auto-release ${version} requires non-empty ${notesPath}; add curated bilingual release notes first or use manual workflow_dispatch.`
+    );
+  }
+  if (prerelease && hasNonEmptyNotes) {
+    throw new Error(
+      `RC auto-release ${version} forbids non-empty ${notesPath} because it replaces the generated changelog; remove the file or use manual workflow_dispatch for curated RC notes.`
+    );
+  }
+}
+
+function findMatchingMergedPR(pulls, sha, expectedNumber = null) {
+  if (!Array.isArray(pulls)) return null;
+  const merged = pulls.filter(
+    (pr) => pr && pr.merged_at && (!sha || !pr.merge_commit_sha || pr.merge_commit_sha === sha)
+  );
+  if (expectedNumber != null) {
+    return merged.find((pr) => pr.number === expectedNumber) || null;
+  }
+  return merged[0] || null;
+}
+
+export function resolveAutoRelease({
+  sha,
+  headCommitMessage,
+  actor,
+  forced = false,
+  allowedActorsRaw = '',
+  notesDir = '.github/release-notes',
+  fetchPull = null,
+  fetchPullsForCommit = null,
+  tagExists = () => false,
+  readNotes = defaultReadNotes,
+}) {
+  if (forced) {
+    return { shouldRelease: false, reason: 'forced push ignored' };
+  }
+
+  const message = String(headCommitMessage || '');
+  const firstNewline = message.indexOf('\n');
+  const subject = (firstNewline === -1 ? message : message.slice(0, firstNewline)).replace(/\r$/, '').trim();
+  const commitBody = firstNewline === -1 ? '' : message.slice(firstNewline + 1);
+
+  let version = null;
+  let source = null;
+  let prNumber = null;
+  let pr = null;
+
+  const subjectMatch = parseReleaseSubject(subject);
+  if (subjectMatch) {
+    version = subjectMatch.version;
+    source = 'commit';
+    prNumber = subjectMatch.prNumber;
+    if (prNumber != null && fetchPull) {
+      const candidate = fetchPull(prNumber);
+      if (candidate && candidate.merged_at && (!sha || !candidate.merge_commit_sha || candidate.merge_commit_sha === sha)) {
+        pr = candidate;
+      }
+    } else if (fetchPullsForCommit && sha) {
+      pr = findMatchingMergedPR(fetchPullsForCommit(sha), sha, prNumber);
+      if (pr) prNumber = pr.number;
+    }
+  } else {
+    const mergeMatch = MERGE_PR_RE.exec(subject);
+    if (!mergeMatch) {
+      return { shouldRelease: false, reason: 'head commit is not a release trigger' };
+    }
+    const mergedNum = Number.parseInt(mergeMatch[1], 10);
+    if (fetchPull) {
+      const candidate = fetchPull(mergedNum);
+      if (candidate && candidate.merged_at && (!sha || !candidate.merge_commit_sha || candidate.merge_commit_sha === sha)) {
+        pr = candidate;
+      }
+    } else if (fetchPullsForCommit && sha) {
+      pr = findMatchingMergedPR(fetchPullsForCommit(sha), sha, mergedNum);
+    }
+    if (!pr) {
+      return { shouldRelease: false, reason: `merge commit PR #${mergedNum} not found for commit` };
+    }
+    const titleMatch = parseReleaseSubject(pr.title);
+    if (!titleMatch) {
+      return { shouldRelease: false, reason: `merged PR #${pr.number} title is not a release trigger` };
+    }
+    version = titleMatch.version;
+    source = 'pull_request';
+    prNumber = pr.number;
+  }
+
+  const allowed = parseAllowedActors(allowedActorsRaw);
+  const actorLogin = String(actor || '').trim();
+  if (!actorLogin || !allowed.has(actorLogin.toLowerCase())) {
+    throw new Error(
+      `Unauthorized auto-release trigger for ${version}: actor "${actorLogin || 'unknown'}" is not in allowed maintainers.`
+    );
+  }
+  const mergedBy = pr?.merged_by?.login ? String(pr.merged_by.login).trim() : '';
+  if (pr && (!mergedBy || !allowed.has(mergedBy.toLowerCase()))) {
+    throw new Error(
+      `Unauthorized auto-release trigger for ${version}: PR #${pr.number} merged_by "${mergedBy || 'unknown'}" is not in allowed maintainers.`
+    );
+  }
+
+  const prTrailers = pr?.body ? parseTrailers(pr.body) : {};
+  const commitTrailers = parseTrailers(commitBody);
+  const mergedTrailers = { ...prTrailers, ...commitTrailers };
+
+  if (tagExists(version)) {
+    throw new Error(`Tag ${version} already exists; refusing duplicate auto-release.`);
+  }
+
+  checkReleaseNotesPolicy({ version, notesDir, readNotes });
+
+  const prerelease = version.includes('-');
+  const run_gates = mergedTrailers.run_gates ?? 'auto';
+  return {
+    shouldRelease: true,
+    version,
+    prerelease,
+    base_tag: mergedTrailers.base_tag ?? '',
+    run_gates,
+    publish_docker: mergedTrailers.publish_docker ?? 'auto',
+    full_desktop_matrix: mergedTrailers.full_desktop_matrix ?? 'auto',
+    draft: mergedTrailers.draft ?? false,
+    force_full_ci: !(prerelease && run_gates === 'false'),
+    source,
+    prNumber,
+  };
+}
+
+function ghApiJson(endpoint) {
+  return JSON.parse(
+    execFileSync('gh', ['api', endpoint], {
+      encoding: 'utf8',
+      timeout: 20000,
+      maxBuffer: 4 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  );
+}
+
+function gitTagExists(version) {
+  try {
+    execFileSync('git', ['ls-remote', '--exit-code', '--tags', 'origin', `refs/tags/${version}`], {
+      stdio: ['ignore', 'ignore', 'ignore'],
+      timeout: 20000,
+    });
+    return true;
+  } catch (err) {
+    if (err && err.status === 2) return false;
+    throw new Error(`Failed to check remote tag refs/tags/${version}: ${err.message}`);
+  }
+}
+
+function formatOutputs(res) {
+  if (!res.shouldRelease) {
+    return 'should_release=false\nforce_full_ci=false\n';
+  }
+  return [
+    'should_release=true',
+    `version=${res.version}`,
+    `prerelease=${res.prerelease}`,
+    `base_tag=${res.base_tag}`,
+    `run_gates=${res.run_gates}`,
+    `publish_docker=${res.publish_docker}`,
+    `full_desktop_matrix=${res.full_desktop_matrix}`,
+    `draft=${res.draft}`,
+    `force_full_ci=${res.force_full_ci}`,
+  ].join('\n') + '\n';
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const repo = process.env.GITHUB_REPOSITORY;
+  const sha = process.env.GITHUB_SHA;
+  const eventPath = process.env.GITHUB_EVENT_PATH;
+  const event = eventPath ? JSON.parse(readFileSync(eventPath, 'utf8')) : {};
+  const headCommitMessage = process.env.HEAD_COMMIT_MESSAGE ?? event.head_commit?.message ?? '';
+  const forced = process.env.PUSH_FORCED === 'true' || Boolean(event.forced);
+  const actor = process.env.GITHUB_ACTOR ?? '';
+  const allowedActorsRaw = process.env.AUTO_RELEASE_ACTORS ?? '';
+
+  try {
+    const res = resolveAutoRelease({
+      sha,
+      headCommitMessage,
+      actor,
+      forced,
+      allowedActorsRaw,
+      fetchPull: repo ? (num) => ghApiJson(`repos/${repo}/pulls/${num}`) : null,
+      fetchPullsForCommit: repo ? (commitSha) => ghApiJson(`repos/${repo}/commits/${commitSha}/pulls`) : null,
+      tagExists: gitTagExists,
+    });
+    const out = formatOutputs(res);
+    if (process.env.GITHUB_OUTPUT) {
+      appendFileSync(process.env.GITHUB_OUTPUT, out);
+    }
+    if (res.shouldRelease) {
+      console.log(
+        `Auto-release matched ${res.version} (source=${res.source}${res.prNumber ? ` #${res.prNumber}` : ''}, prerelease=${res.prerelease}, draft=${res.draft}, base_tag=${res.base_tag || 'auto'}, docker=${res.publish_docker}, full_matrix=${res.full_desktop_matrix}, gates=${res.run_gates})`
+      );
+    } else {
+      console.log(`Skipping auto-release: ${res.reason}`);
+    }
+    process.stdout.write(out);
+  } catch (err) {
+    console.error(`::error::${err.message}`);
+    process.exit(1);
+  }
+}

@@ -126,6 +126,8 @@ func (a *App) setupLocal() {
 			}
 		case kind == setupAccountCredentials && f.remoteWrapperMode:
 			title, sub = locales.SetupRemoteWrapperTitle(), locales.SetupRemoteWrapperSubtitle()
+		case (kind == setupAccountStarting || kind == setupAccountChecking) && a.BrowserDemo != nil && a.BrowserDemo.HasWrapperURL:
+			// Keep neutral welcome copy while probing a pre-filled remote wrapper.
 		case kind == setupAccountCredentials || kind == setupAccountCode || kind == setupAccountStarting || kind == setupAccountChecking || kind == setupAccountStartErr:
 			title, sub = locales.SetupSignInTitle(), locales.SetupSignInSubtitle()
 		}
@@ -172,13 +174,13 @@ func (a *App) setupLocalCTA(kind setupAccountKind) {
 		button(buttonPrimary, locales.ActionOpenAMDL(), nil).Style(
 			style.Width(style.Fill), style.Height(42), style.Radius(12),
 		).OnClick(func() {
-			a.Go(ScreenHome)
+			a.finishFirstSetup()
 		})
 	default:
 		button(buttonPlain, locales.SetupFinishLater(), nil).Style(
 			style.Width(style.Fill), style.Height(42), style.Radius(12),
 		).OnClick(func() {
-			a.Go(ScreenHome)
+			a.finishFirstSetup()
 		})
 	}
 }
@@ -215,22 +217,25 @@ func (a *App) setupAccountMode() setupAccountKind {
 	applied := a.Settings.Mode == mode.Standalone
 	w := a.Store.Server.Wrapper
 	l := &a.Store.Login
+	hasPresetWrapper := a.BrowserDemo != nil && a.BrowserDemo.HasWrapperURL
 	switch {
 	case !applied:
 		return setupAccountUnchecked
 	case a.Act.StartErr() != "":
 		return setupAccountStartErr
-	case w != nil && w.Ready && w.LoggedIn:
-		return setupAccountReady
 	case l.LoginID != "":
 		return setupAccountCode
+	case a.su.forceSignIn && len(a.Store.Server.Accounts) == 0:
+		return setupAccountCredentials
+	case w != nil && w.Ready && w.LoggedIn:
+		return setupAccountReady
 	case a.Act.Starting():
-		if a.su.first {
+		if a.su.first && !hasPresetWrapper {
 			return setupAccountCredentials
 		}
 		return setupAccountStarting
 	case w == nil || !w.Ready:
-		if a.su.first {
+		if a.su.first && !hasPresetWrapper {
 			return setupAccountCredentials
 		}
 		return setupAccountChecking
@@ -245,11 +250,19 @@ func (a *App) accountSummaryRow(kind setupAccountKind) {
 	case setupAccountUnchecked:
 		setupInfoRow("account", icPerson, adaptiveInk.AccentSoft, adaptiveInk.Accent, title, locales.SetupStartAccountHint(), false, nil)
 	case setupAccountStarting:
-		setupInfoRow("account", icPerson, adaptiveInk.Wash, adaptiveInk.Muted, title, locales.SetupStartingAMDL(), false, func() {
+		rowIc, rowTitle := icPerson, title
+		if a.BrowserDemo != nil && a.BrowserDemo.HasWrapperURL {
+			rowIc, rowTitle = icServer, locales.FieldGroupRemoteWrapper()
+		}
+		setupInfoRow("account", rowIc, adaptiveInk.Wash, adaptiveInk.Muted, rowTitle, locales.SetupStartingAMDL(), false, func() {
 			ui.Spinner().Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
 		})
 	case setupAccountChecking:
-		setupInfoRow("account", icPerson, adaptiveInk.Wash, adaptiveInk.Muted, title, locales.SetupStartingAMDL(), false, func() {
+		rowIc, rowTitle := icPerson, title
+		if a.BrowserDemo != nil && a.BrowserDemo.HasWrapperURL {
+			rowIc, rowTitle = icServer, locales.FieldGroupRemoteWrapper()
+		}
+		setupInfoRow("account", rowIc, adaptiveInk.Wash, adaptiveInk.Muted, rowTitle, locales.SetupStartingAMDL(), false, func() {
 			ui.Spinner().Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
 		})
 	case setupAccountStartErr:
@@ -747,8 +760,13 @@ func (a *App) setupFolderCard(appliedFn func() bool) {
 }
 
 // folderRow is where downloads go and the room left there, as the running
-// backend reports it.
+// backend reports it. In browser standalone mode it binds directly to the
+// browser's File System Access folder picker (or ZIP export fallback).
 func (a *App) folderRow(appliedFn func() bool) {
+	if a.BrowserFiles != nil {
+		a.browserSetupFolderRow(a.BrowserFiles)
+		return
+	}
 	title := locales.SetupDownloads()
 	type folderRowKey struct {
 		path  string
@@ -791,5 +809,87 @@ func (a *App) folderRow(appliedFn func() bool) {
 				})
 			})
 		})
+	})
+}
+
+func (a *App) browserSetupFolderRow(files *BrowserFiles) {
+	title := locales.SetupDownloads()
+	if files.Watch == nil {
+		setupInfoRow("folder", icDisk, adaptiveInk.Wash, adaptiveInk.Muted, title, locales.BrowserFilesUnavailable(), false, nil)
+		return
+	}
+	c := ui.Current()
+	status := files.watchStatus()
+	if files.operation == nil {
+		files.operation = ui.NewSignal(browserFileOperation{})
+	}
+	op := files.operation
+	busy := func() bool { return op.Get().busy }
+	run := func(action func(func(error))) func() {
+		return func() {
+			if action == nil || op.Peek().busy {
+				return
+			}
+			op.Set(browserFileOperation{busy: true})
+			action(func(err error) {
+				c.Post(func() {
+					var result browserFileOperation
+					if err != nil {
+						result.failure = err.Error()
+					}
+					op.Set(result)
+				})
+			})
+		}
+	}
+	type browserFolderKey struct {
+		supported bool
+		state     string
+		text      string
+		failed    bool
+	}
+	ui.DynamicOn(func() browserFolderKey {
+		s := status.Get()
+		o := op.Get()
+		failed := o.failure != "" || s.MirrorError != "" || s.ZipError != ""
+		text := s.help()
+		if o.failure != "" {
+			text = locales.BrowserFilesFailed()
+		}
+		return browserFolderKey{
+			supported: s.Supported,
+			state:     s.State,
+			text:      text,
+			failed:    failed,
+		}
+	}, func(fk browserFolderKey) {
+		wellBg, icColor := adaptiveInk.Wash, adaptiveInk.Muted
+		if fk.failed {
+			wellBg, icColor = adaptiveInk.BadSoft, adaptiveInk.Bad
+		} else if fk.state == "granted" {
+			wellBg, icColor = adaptiveInk.OKSoft, adaptiveInk.OK
+		}
+		var right func()
+		if fk.supported {
+			right = func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					if fk.state == "prompt" {
+						button(buttonPlain, locales.BrowserFilesResume(), nil).
+							Style(style.Height(30), style.Padding(0, 10)).
+							Disabled(busy).
+							OnClick(run(files.Resume))
+					}
+					label := locales.BrowserFilesChoose()
+					if fk.state == "granted" || fk.state == "prompt" {
+						label = locales.FieldConfirmFolderVerb()
+					}
+					buttonRooms(buttonGhost, label, nil, false, locales.BrowserFilesChoose(), locales.FieldConfirmFolderVerb()).
+						Style(style.Height(30), style.Padding(0, 10)).
+						Disabled(busy).
+						OnClick(run(files.Pick))
+				})
+			}
+		}
+		setupInfoRow("folder", icDisk, wellBg, icColor, title, fk.text, false, right)
 	})
 }

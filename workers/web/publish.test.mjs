@@ -299,7 +299,7 @@ test("publishRelease verifies SHA256SUMS, extracts archive, and publishes to sel
   const archiveBytes = readFileSync(archivePath);
   const goodHash = sha(archiveBytes);
 
-  const selfHosted = loadInstanceConfig({ profile: "self-hosted" });
+  const selfHosted = { ...loadInstanceConfig({ profile: "self-hosted" }), bucket: "amdl-web-builds", upstreamOrigin: "" };
   const objects = new Map();
   let purgeCalls = 0;
   function mockSpawn(bin, args, opts) {

@@ -339,7 +339,7 @@ func TestAlbumSingleDiscSkeletonRowGeometryAligned(t *testing.T) {
 
 	// Measure skeleton row 1 and row 2 bar centers in the title column (x=310..420)
 	// and verify they match real track row pitch (56 DIPs).
-	skelImg := cloneRGBAForTest(tt.Image())
+	skelImg := cloneRGBAForTest(testImage(t, tt))
 	rowCenterY := func(y0, y1 int) float64 {
 		bg := skelImg.RGBAAt(1000, 365)
 		var sumWY, sumW float64

@@ -93,7 +93,7 @@ func TestMotionDebuggerExactBoundedCaptureAndScrub(t *testing.T) {
 	if tt.HasText("Advanced") || tt.HasText("Bounce") || tt.HasText("Text from") {
 		t.Fatalf("legacy Advanced album-flight drawer should be removed")
 	}
-	overviewBefore := cloneRGBA(tt.Image())
+	overviewBefore := cloneRGBA(testImage(t, tt))
 
 	// Trigger Overview -> Albums and advance well past the 420ms transition
 	// while skeletons shimmer continuously.
@@ -128,7 +128,7 @@ func TestMotionDebuggerExactBoundedCaptureAndScrub(t *testing.T) {
 
 	// Scrub to start (0ms) -> enters frozen playback overlay showing Frame 0;
 	// verify stepping, playback, and returning to Live.
-	albumsSettled := cloneRGBA(tt.Image())
+	albumsSettled := cloneRGBA(testImage(t, tt))
 	row1Rect := ui.Rect{X: 260, Y: 120, W: 700, H: 210}
 	if diff := rectMeanAbsDiff(overviewBefore, albumsSettled, row1Rect); diff < 3 {
 		t.Fatalf("expected visible diff between Overview and settled Albums, got %.2f", diff)
@@ -139,7 +139,7 @@ func TestMotionDebuggerExactBoundedCaptureAndScrub(t *testing.T) {
 	if !r.viewing || r.cursor != 0 || r.currentAt() != 0 {
 		t.Fatalf("scrub(0): viewing=%v cursor=%d at=%v, want viewing=true cursor=0 at=0ms", r.viewing, r.cursor, r.currentAt())
 	}
-	scrub0Img := cloneRGBA(tt.Image())
+	scrub0Img := cloneRGBA(testImage(t, tt))
 	if diff := rectMeanAbsDiff(scrub0Img, overviewBefore, row1Rect); diff > 2 {
 		t.Fatalf("scrub(0) overlay should render Frame 0 (Overview), diff=%.2f", diff)
 	}
@@ -177,7 +177,7 @@ func TestMotionDebuggerExactBoundedCaptureAndScrub(t *testing.T) {
 	if r.viewing {
 		t.Fatalf("clicking Live button while viewing must exit viewing mode")
 	}
-	liveImg := cloneRGBA(tt.Image())
+	liveImg := cloneRGBA(testImage(t, tt))
 	if diff := rectMeanAbsDiff(liveImg, albumsSettled, row1Rect); diff > 2 {
 		t.Fatalf("returning to Live should restore settled Albums view, diff=%.2f", diff)
 	}
@@ -268,7 +268,7 @@ func TestMotionDebuggerUsesVectorSceneSnapshotsWithoutCapturePage(t *testing.T) 
 		t.Fatalf("expected >= 10 vector scene frames, got %d", len(r.frames))
 	}
 	w, h := ui.ImageSize(r.frames[0].img)
-	wantW, wantH := float32(tt.Image().Bounds().Dx()), float32(tt.Image().Bounds().Dy())
+	wantW, wantH := float32(testImage(t, tt).Bounds().Dx()), float32(testImage(t, tt).Bounds().Dy())
 	if w != wantW || h != wantH {
 		t.Fatalf("captured vector scene size = %.0fx%.0f, want full 2x Retina %.0fx%.0f", w, h, wantW, wantH)
 	}
@@ -319,7 +319,7 @@ func TestMotionDebuggerSnapshotPreservesEdgeFadeSearchOverview(t *testing.T) {
 
 	a.SetTuneOpen(true)
 	tt.Frame()
-	overviewBefore := cloneRGBA(tt.Image())
+	overviewBefore := cloneRGBA(testImage(t, tt))
 
 	// Open the first album from Search Overview so the album screen's shaders
 	// (coverClip, album edgeFade) overwrite the live scene's Words buffer.
@@ -333,7 +333,7 @@ func TestMotionDebuggerSnapshotPreservesEdgeFadeSearchOverview(t *testing.T) {
 	// and the Songs section below against overviewBefore.
 	a.scrubMotionToFrac(0)
 	tt.Frame()
-	scrub0 := cloneRGBA(tt.Image())
+	scrub0 := cloneRGBA(testImage(t, tt))
 
 	rightAlbums := ui.Rect{X: 700, Y: 140, W: 360, H: 220}
 	if diff := rectMeanAbsDiff(scrub0, overviewBefore, rightAlbums); diff > 2.5 {

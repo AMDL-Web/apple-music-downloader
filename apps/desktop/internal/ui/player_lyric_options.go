@@ -62,7 +62,7 @@ func (a *App) lyricOptions(detail *ui.Signal[string], open *ui.Signal[bool]) ui.
 			panel.Style(s.MinWidth(148), s.Padding(5), s.Gap(2), s.Radius(15),
 				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}))
-			deckPopoverSurface(panel)
+			a.deckPopoverSurface(panel)
 			for _, choice := range []settingsChoice{{"", locales.PlayerOff()}, {"pronunciation", locales.PlayerPronunciation()}, {"translation", locales.PlayerTranslation()}} {
 				item := sel.Item(choice.value).Label(choice.label).Disabled(func() bool { return !available(choice.value) })
 				item.Style(

@@ -13,6 +13,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
@@ -779,7 +780,7 @@ func (a *App) showSettingsPage(p settingsPage) bool {
 // Keep the connection anchor for deep links and staged settings layout.
 func (a *App) settingsPageForHost(p settingsPage) settingsPage {
 	if a.BrowserDemo != nil && p.id == "connection" {
-		p.label, p.icon = locales.SidebarDemoMode, icSliders
+		p.label, p.icon = a.BrowserDemo.title, icSliders
 	}
 	return p
 }
@@ -801,6 +802,7 @@ func (a *App) settingsNavigation(available func() bool) {
 	ui.Column().Style(style.Width(settingsNavWidth), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0)).Children(func() {
 		ui.Text(locales.NavSettings()).Style(style.Padding(12, 20, 8, 20), style.FontSize(16), style.FontWeight(650))
 		nav := ui.ScrollView().Key("settings-nav").Style(style.Grow(1), style.MinHeight(0)).TrackScroll(navSt)
+		a.glassSurface(nav)
 		a.bindScrollbar(nav)
 		nav.Children(func() {
 			ui.Column().Style(style.Padding(4, 10, 12, 10), style.Gap(2)).Children(func() {
@@ -860,37 +862,49 @@ func (a *App) restartBar(width func() float32) {
 			}),
 			style.Justify(style.Center),
 		).PassThrough(true).Children(func() {
-			bar := ui.Row().Key("restart-bar").Style(
+			ui.Box().Style(
 				style.Dynamic(func() style.Attr {
 					if a.isPhone() {
 						return style.Of(style.Width(style.Fill), style.MaxWidth(restartBarWidth))
 					}
 					return style.Of(style.Width(style.Px(min(width(), restartBarWidth))))
 				}),
-				style.Height(restartBarHeight), style.Padding(7), style.PaddingStart(16), style.Gap(12),
-				style.Radius(radiusFull), style.Align(style.Center),
-				style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-				style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: -14, Color: style.RGBA(0, 0, 0, 0.4)}),
-			).Material(glass.Glass{})
-			bar.Children(func() {
-				ui.Text(func() string {
-					_ = a.sig.revConfig.Get()
-					names := strings.Join(pendingLabels(cf.PendingRestart), ", ")
-					return locales.SettingsRestartToApply(names)
-				}).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-				ui.DynamicOn(func() bool {
-					_ = a.sig.revConfig.Get()
-					return cf.Restarting
-				}, func(restarting bool) {
-					text := locales.ActionRestart()
-					if restarting {
-						text = locales.ActionRestarting()
-					}
-					buttonRoom(buttonPrimary, text, locales.ActionRestarting(), nil, restarting).OnClick(func() {
-						if !cf.Restarting {
-							s.RestartServer()
-							a.Sync()
+				style.Height(restartBarHeight),
+			).Children(func() {
+				widgets.ShowSoftShadowStatic(widgets.SoftShadow{
+					OffsetY: 18,
+					Blur:    40,
+					Spread:  -14,
+					Radius:  restartBarHeight / 2,
+					Color:   style.RGBA(0, 0, 0, 0.4),
+					Ground:  style.Transparent,
+				})
+				bar := ui.Row().Key("restart-bar").Style(
+					style.Width(style.Fill),
+					style.Height(style.Fill), style.Padding(7), style.PaddingStart(16), style.Gap(12),
+					style.Radius(radiusFull), style.Align(style.Center),
+					style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
+				).Material(glass.Glass{})
+				bar.Children(func() {
+					ui.Text(func() string {
+						_ = a.sig.revConfig.Get()
+						names := strings.Join(pendingLabels(cf.PendingRestart), ", ")
+						return locales.SettingsRestartToApply(names)
+					}).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					ui.DynamicOn(func() bool {
+						_ = a.sig.revConfig.Get()
+						return cf.Restarting
+					}, func(restarting bool) {
+						text := locales.ActionRestart()
+						if restarting {
+							text = locales.ActionRestarting()
 						}
+						buttonRoom(buttonPrimary, text, locales.ActionRestarting(), nil, restarting).OnClick(func() {
+							if !cf.Restarting {
+								s.RestartServer()
+								a.Sync()
+							}
+						})
 					})
 				})
 			})

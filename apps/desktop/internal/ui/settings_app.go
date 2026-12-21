@@ -28,12 +28,21 @@ type BrowserDemoVersion struct{ ID, Label string }
 type BrowserDemoUpdate struct{ ID, Version, Label string }
 
 type BrowserDemo struct {
+	SelfHosted           bool
+	HasWrapperURL        bool
 	Label, Current, Wisp string
 	Versions             []BrowserDemoVersion
 	AvailableUpdate      func() *BrowserDemoUpdate
 	InstallUpdate        func() bool
 	Apply                func(id, wisp string) bool
 	Welcome, Clear       func()
+}
+
+func (d *BrowserDemo) title() string {
+	if d != nil && d.SelfHosted {
+		return locales.SidebarWebApp()
+	}
+	return locales.SidebarDemoMode()
 }
 
 func (a *App) demoSettings(d *BrowserDemo) {
@@ -88,6 +97,9 @@ func (a *App) demoSettings(d *BrowserDemo) {
 			if f.demoSaveError.Get() {
 				return locales.DemoSaveError()
 			}
+			if d.SelfHosted {
+				return locales.WebAppWispHelp()
+			}
 			return locales.DemoWispHelp()
 		}, func() {
 			ui.Row().Style(style.Dynamic(func() style.Attr {
@@ -96,14 +108,24 @@ func (a *App) demoSettings(d *BrowserDemo) {
 				}
 				return style.Of(style.Width(250))
 			})).Children(func() {
-				in := field("demo-wisp", f.demoWisp, "wss://wisp.amdl.dev/wisp/", true)
+				placeholder := "wss://wisp.amdl.dev/wisp/"
+				if d.SelfHosted {
+					placeholder = "wss://example.com/wisp/"
+				}
+				in := field("demo-wisp", f.demoWisp, placeholder, true)
 				in.Label(locales.DemoWisp())
 				in.OnChange(edited)
 			})
 		})
 		ui.Row().Style(style.MinHeight(settingsRowHeight), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
-			button(buttonPlain, locales.DemoWelcome(), nil).OnClick(d.Welcome)
-			button(buttonPlain, locales.DemoClear(), nil).OnClick(d.Clear)
+			welcomeLabel := locales.DemoWelcome()
+			clearLabel := locales.DemoClear()
+			if d.SelfHosted {
+				welcomeLabel = locales.WebAppLauncher()
+				clearLabel = locales.WebAppClear()
+			}
+			button(buttonPlain, welcomeLabel, nil).OnClick(d.Welcome)
+			button(buttonPlain, clearLabel, nil).OnClick(d.Clear)
 			ui.Box().Style(style.Grow(1))
 			button(buttonPrimary, locales.DemoApply(), nil).Disabled(func() bool {
 				return f.demoVersion.Get() == d.Current && f.demoWisp.Get() == d.Wisp

@@ -1,57 +1,176 @@
-# AMDL Web — Cloudflare Edge Self-Hosting Template
+# AMDL Web — Personal Cloudflare Self-Hosting Guide
 
-Deploy the full standalone AMDL browser client on Cloudflare Workers + R2 (**1 Worker + 1 private R2 bucket**, zero Durable Objects, zero server-side Apple API proxy).
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/AMDL-Web/apple-music-downloader/tree/main/workers/web)
 
-Built-in profiles:
-- **`profiles/self-hosted.json`** (default): concise single-step launch, tracks `stable` releases, built-in same-origin `/wisp/` relay.
-- **`profiles/demo.json`**: official `demo.amdl.dev` configuration with 4-step non-skippable privacy & relay walkthrough and `stable` / `rc` / `main` channels, also using built-in same-origin `/wisp/`.
+Deploy your own standalone AMDL browser app on your personal Cloudflare account in **one click** — zero VPS, zero NAS, zero R2 bucket required, zero Durable Objects, zero KV, and zero server-side Apple API proxy.
 
-## Architecture
+This template defaults to **`profiles/self-hosted.json`** (personal production web app with zero demo branding, first-run Apple ID + downloads folder setup, and automatic `stable` release tracking) and also powers the official `demo.amdl.dev` showcase (`profiles/demo.json`).
 
-- **Worker-side SSR + R2 WASM archive**: The Worker renders the 4-locale landing pages directly from `v1/index.json` in R2 using its deployed instance config, and caches rendered HTML at Cloudflare edge (`caches.default`) alongside immutable WASM bundles (`v1/<id>/*`).
-  - **Worker redeploys (Workers Builds)** automatically invalidate edge-cached homepage HTML via an injected `TEMPLATE_REV` digest header — zero extra purge API calls required.
-  - **WASM publishes (`publish.mjs`)** write only `v1/<id>/*` and `v1/index.json` to R2. When both `origin` and `zone` are configured, homepage HTML caches for 1 year (`PAGE_CACHE_TTL=31536000`) and `publish.mjs` actively purges edge cache on publish, revoke, or restore; otherwise (e.g. `workers.dev` without zone purge) pages default to a 60-second edge TTL (`PAGE_CACHE_TTL=60`).
-- **Built-in `/wisp/` relay**: Zero-knowledge stateless TCP-over-WebSocket relay running in the same Worker, enforcing configurable destination host allowlist (TCP 443 only; default `*.apple.com,s.mzstatic.com`) and `Origin` allowlist (default `same-origin`). Setting `wisp.enabled: false` disables the Worker endpoint and passes `"disabled"` to the browser runtime without falling back to any public relay.
-- **Single shared instance configuration**: Both Worker deployment (`cloudflare.config.ts`) and publishing (`publish.mjs`) load the exact same profile or JSON file (`AMDL_WEB_PROFILE` / `AMDL_WEB_CONFIG`), split into two layers:
-  1. **Shell / deployment config**: site title, onboarding mode (`none` | `privacy`), update channels (`stable`, `rc`, `main`), per-channel background update check intervals (`updateCheckIntervals`, seconds; defaults `stable: 7200`, `rc: 1800`, `main: 900`), `repoUrl`, R2 bucket, optional custom `origin` + `zone` pair, optional `lowPressure` mode (disables next-track audio/lyrics prefetch and caps download lookahead / remote wrapper concurrency to 1 for shared rate-limited relays), optional credential-free `wrapperUrl` (seeded once on fresh browser DB init), optional `defaultTheme` preset (defaults to `album-glass` in built-in profiles, applied only before the user picks a theme), and Wisp settings (`enabled`, `url`, `allowedHosts`, `allowedOrigins`).
-  2. **App seed config** (`seedConfig`): optional AMDL portable config export (`{ "schema": 1, "config": { ... } }`) injected into the shell and applied once on fresh browser DB initialization. Secrets and machine-local keys (`server.*`, `database.*`, `wrapper.*`, `catalog.proxy`, `download.downloads_dir`, `download.temp_dir`, `download.media_cdn_ip`, `logging.*`, `simulate.*`) are rejected at validation time.
+## How it works (privacy & architecture)
 
-## Quickstart (Self-Hosting)
+- **Browser-local UI & Go backend:** Both the AMDL desktop UI and pure-Go backend run inside your browser as WebAssembly (`amdl-app.*.wasm` + dedicated `amdl-backend.*.wasm` Web Worker).
+- **Local-only data & direct downloads:** Apple ID sessions, FairPlay keys, settings, and download history stay strictly in browser IndexedDB (never sent to Cloudflare). On first launch, the setup screen walks you through signing in with your Apple ID and selecting a local downloads folder (Chromium File System Access API; other browsers automatically download per-job ZIP archives).
+- **Automatic release tracking (zero R2 needed):** In the default one-click mode (`upstreamOrigin: "https://demo.amdl.dev"`, `bucket: ""`), your Worker fetches the live release index (`/versions.json`, cached 60 s at Cloudflare edge) and immutable pre-compressed `.wasm.br` bundles (cached 1 year at Cloudflare edge via `caches.default`). Whenever AMDL ships a new release on your selected channel(s), your browser prompts you in the sidebar to update with one click while keeping all IndexedDB data intact.
+- **Built-in zero-knowledge `/wisp/` relay:** A stateless Wisp v1 TCP-over-WebSocket relay runs inside your own Worker (in-memory only; 24 concurrent streams per WebSocket, 30-burst / 5/s connect rate limit, 120 s idle timeout). The browser terminates TLS 1.2/1.3 end-to-end inside WebAssembly against Apple Root CAs, so the Worker only forwards encrypted TCP bytes on port 443 (`*.apple.com` and `s.mzstatic.com` by default) and cannot read Apple IDs, passwords, 2FA codes, cookies, tokens, or FairPlay keys. Audio CDN segments and artwork fetch directly from the browser via HTTPS `fetch()`, bypassing the relay.
 
-1. Create a private R2 bucket (keep public `r2.dev` access disabled):
-   ```bash
-   cf r2 buckets create amdl-web-builds
-   ```
-2. Copy `profiles/self-hosted.json` to `my-instance.json` and customize as needed (set both `origin` and `zone` together for custom-domain active cache purge; append custom remote wrapper hostnames to `wisp.allowedHosts` to route them through the same-origin relay).
-3. Deploy the Worker using that instance config (or built-in `AMDL_WEB_PROFILE=self-hosted`):
-   ```bash
-   cd workers/web
-   AMDL_WEB_CONFIG=./my-instance.json npm run deploy
-   ```
-4. Publish a pre-built dual-WASM bundle from GitHub Releases (no local Go toolchain required):
-   ```bash
-   node workers/web/publish.mjs --config workers/web/my-instance.json publish-release latest
-   ```
-   Or publish a locally compiled `-mode app -brotli` bundle:
-   ```bash
-   node workers/web/publish.mjs --config workers/web/my-instance.json publish stable ./dist-app
-   ```
+## One-click deployment (recommended)
 
-## Maintenance Commands
+1. Click the **Deploy to Cloudflare** button above.
+2. Sign in to Cloudflare and authorize cloning `workers/web` into your GitHub/GitLab account.
+3. Optionally adjust the Worker name or setup variables (`AMDL_TITLE`, `AMDL_CHANNELS`, `AMDL_DEFAULT_THEME`, `WISP_*`, etc.) parsed from `wrangler.jsonc`, then click **Deploy**.
+4. Wait ~30 seconds for Workers Builds to finish `npm run deploy` (`wrangler deploy`), then open your `https://<your-worker>.<subdomain>.workers.dev` URL, click **Download & start**, and complete the first-run Apple ID and downloads folder setup.
+
+No R2 activation, credit card, local Go toolchain, or CLI is required.
+
+## Customizing in Cloudflare Dashboard (runtime variables)
+
+Your one-click deployment starts with clean `stable`-channel defaults from `wrangler.jsonc` (`AMDL`, `album-glass` theme, built-in same-origin `/wisp/`). You can customize variables during initial setup or anytime afterward under **Cloudflare Dashboard → Settings → Variables and Secrets** (changing any variable automatically invalidates edge-cached homepage HTML):
+
+| Variable | Default (`self-hosted`) | Description |
+| --- | --- | --- |
+| `AMDL_CHANNELS` | `stable` | Comma-separated update channels to follow (`stable`, `rc`, `main` — e.g. `stable,rc` or `stable,rc,main`). `rc` automatically resolves to the higher of `stable` and `rc`. |
+| `AMDL_TITLE` | `AMDL` | Browser tab `<title>` and launcher heading. |
+| `AMDL_DEFAULT_THEME` | `album-glass` | Initial built-in theme preset before the user picks one (`default`, `apple-music`, `album-glass`, `oled`, `warm-vinyl`). |
+| `AMDL_DEFAULT_ATMOS` | `""` | Initial Dolby Atmos playback mode before the user saves playback preferences (`""`/`off`, `ec3`, `headphones`, `speakers`). |
+| `AMDL_UPSTREAM_ORIGIN` | `https://demo.amdl.dev` | Upstream AMDL build origin (`http(s)://host`, no path). Set to `""` only when using your own bound `BUILDS` R2 bucket. |
+| `AMDL_WRAPPER_URL` | `""` | Optional credential-free `http(s)://` URL of a remote decryption wrapper seeded once on fresh browser DB init. |
+| `AMDL_REPO_URL` | `""` | Optional repository URL to display a GitHub link button on the launcher. |
+| `AMDL_ONBOARDING` | `none` | `"none"` (concise single-step launcher) or `"privacy"` (4-step walkthrough). |
+| `AMDL_LOW_PRESSURE` | `false` | Set `true` to disable next-track prefetch and cap download lookahead / remote wrapper concurrency to `1`. |
+| `WISP_ENABLED` | `true` | Set `false` to disable `/wisp/` (returns `404` and passes `"disabled"` to the browser unless `WISP_URL` is set). |
+| `WISP_URL` | `same-origin` | Override relay URL passed to the browser (`same-origin`, `disabled`, or `wss://...`). |
+| `WISP_ALLOWED_HOSTS` | `*.apple.com,s.mzstatic.com` | Outbound TCP port-443 destination allowlist for `/wisp/`. Append your remote wrapper hostname here if routing it through the same-origin relay. |
+| `WISP_ALLOWED_ORIGINS` | `same-origin` | Allowed `Origin` headers for `/wisp/` WebSocket upgrades (`same-origin`, exact `https://host[:port]`, or `*`). Keep `same-origin` for personal use. |
+| `PAGE_CACHE_TTL` | `60` | Edge HTML cache TTL in seconds (`31536000` when using a custom domain with active zone cache purge). |
+
+You can also customize by editing `profiles/self-hosted.json` directly in your cloned GitHub repository — Cloudflare Workers Builds will redeploy automatically on push.
+
+## Keeping a personal instance private
+
+Even on a public URL, your Worker stores zero user data and restricts `/wisp/` to `same-origin` and `*.apple.com` / `s.mzstatic.com`. To prevent anyone else from loading your site or consuming your Worker quota:
+
+1. Attach a **Custom Domain** under **Worker → Settings → Domains & Routes** (and disable `workers.dev` / Preview URLs).
+2. Protect that hostname with **Cloudflare Access** (Zero Trust → Access → Applications → Self-hosted) using an email OTP or IdP policy for your own account.
+3. Keep `WISP_ALLOWED_ORIGINS` set to `same-origin`.
+
+## Advanced: Self-managed private R2 archive (100% independent of `demo.amdl.dev`)
+
+If you prefer to store and verify every WASM bundle in your own private R2 bucket (no upstream fetches to `demo.amdl.dev`) or want to pre-seed portable app preferences via `seedConfig`, deploy with a local instance config JSON file:
+
+### 1. Install dependencies, authenticate, and create a private R2 bucket
+
+```bash
+cd workers/web
+npm ci
+npx cf auth login                                   # or export CLOUDFLARE_API_TOKEN & CLOUDFLARE_ACCOUNT_ID
+npx cf r2 buckets create --name amdl-web-builds     # keep public r2.dev access disabled
+```
+
+(When using a scoped `CLOUDFLARE_API_TOKEN`, grant **Workers Scripts: Edit**, **Workers R2 Storage: Edit**, and **Zone › Cache Purge: Purge** if configuring `origin` + `zone`.)
+
+### 2. Create `my-instance.json`
+
+Copy `profiles/self-hosted.json` to `my-instance.json`, set `bucket` to your R2 bucket name, and set `upstreamOrigin` to `""`:
+
+```json
+{
+  "schema": 1,
+  "mode": "self-hosted",
+  "title": "AMDL",
+  "origin": "https://amdl.example.com",
+  "zone": "example.com",
+  "bucket": "amdl-web-builds",
+  "upstreamOrigin": "",
+  "repoUrl": "",
+  "onboarding": "none",
+  "channels": ["stable"],
+  "updateCheckIntervals": {
+    "stable": 7200
+  },
+  "lowPressure": false,
+  "wrapperUrl": "",
+  "defaultTheme": "album-glass",
+  "wisp": {
+    "enabled": true,
+    "url": "same-origin",
+    "allowedHosts": ["*.apple.com", "s.mzstatic.com"],
+    "allowedOrigins": ["same-origin"]
+  },
+  "seedConfig": {
+    "schema": 1,
+    "config": {
+      "catalog": {
+        "default_storefront": "us",
+        "motion_artwork_enabled": true
+      },
+      "download": {
+        "quality_priority": ["alac", "aac"],
+        "cover_format": "jpg"
+      }
+    }
+  }
+}
+```
+
+### 3. Deploy the Worker and publish a GitHub Release bundle
+
+```bash
+AMDL_WEB_CONFIG=./my-instance.json npm run deploy
+PATH="$PWD/node_modules/.bin:$PATH" node publish.mjs --config ./my-instance.json publish-release latest
+```
+
+`publish-release` downloads `amdl-web_<version>.tar.gz` and `SHA256SUMS` from GitHub Releases (no local Go toolchain required), verifies SHA-256 and Brotli/WebAssembly integrity, uploads immutable assets to R2, and purges edge cache when both `origin` and `zone` are configured. You can also pass a specific tag (e.g. `v2.6.5` or `v2.6.5-rc.1`) or `--repo <owner/repo>`.
+
+### Instance config fields & `seedConfig` rules
+
+Both `workers/web/cloudflare.config.ts` and `workers/web/publish.mjs` validate the same JSON schema (`workers/web/config.mjs`):
+
+- **`bucket` / `upstreamOrigin`:** At least one must be set. When `bucket` is empty, `cloudflare.config.ts` omits the R2 binding entirely.
+- **`origin` & `zone`:** Must be set together (enables custom domain binding, disables `workers.dev`, sets `PAGE_CACHE_TTL=31536000`, and enables active edge cache purge) or both left `""` (`PAGE_CACHE_TTL=60`).
+- **`updateCheckIntervals`:** Optional per-channel background check intervals in seconds (integer `>= 60`; defaults `{ stable: 7200, rc: 1800, main: 900 }`).
+- **`seedConfig`:** Optional portable export (`{ "schema": 1, "config": { ... } }`) applied once on fresh browser DB init (never overwrites saved user settings). Allowed sections: `catalog`, `download`, `library_sync`, `apple_library`. Blocked keys/sections (`server`, `database`, `wrapper`, `simulate`, `logging`, `tools`, `catalog.proxy`, `download.downloads_dir`, `download.temp_dir`, `download.media_cdn_ip`, `download.artist_separator`) fail validation.
+- **Deploy-time env overrides:** `AMDL_WEB_CONFIG`, `AMDL_WEB_PROFILE`, `AMDL_WEB_WORKER`, `AMDL_WEB_DOMAIN`, `AMDL_WEB_BUCKET`, `AMDL_WEB_UPSTREAM_ORIGIN`, `AMDL_WEB_ORIGIN`, `AMDL_WEB_ZONE`, plus `GITHUB_TOKEN` for `publish-release`.
+
+### Build and publish locally from source
+
+```bash
+go run ./apps/desktop/web/build \
+  -mode app \
+  -brotli \
+  -out ./dist-app \
+  -version main \
+  -commit "$(git rev-parse HEAD)" \
+  -build-date "$(git show -s --format=%cI HEAD)"
+
+PATH="$PWD/workers/web/node_modules/.bin:$PATH" \
+  node workers/web/publish.mjs --config workers/web/my-instance.json publish main ./dist-app
+```
+
+### Maintenance commands (R2 mode)
+
+Run from `workers/web` with `PATH="$PWD/node_modules/.bin:$PATH"`:
 
 ```bash
 # Verify a local bundle offline
-node workers/web/publish.mjs check main ./dist-app
+node publish.mjs --config ./my-instance.json check main ../../dist-app
 
-# Purge edge-cached landing pages manually (when origin + zone are configured)
-node workers/web/publish.mjs --profile demo purge
+# Purge edge-cached landing pages manually (requires origin + zone)
+node publish.mjs --config ./my-instance.json purge
 
 # Revoke a build (deletes R2 objects, updates v1/index.json, purges edge cache)
-node workers/web/publish.mjs --profile demo revoke <build-id>
+node publish.mjs --config ./my-instance.json revoke <build-id>
+
+# Restore a recently retired build within the 7-day grace window
+node publish.mjs --config ./my-instance.json restore <build-id>
 
 # Dry-run or apply 7-day grace cleanup of retired main builds
-node workers/web/publish.mjs --profile demo cleanup [--apply]
+node publish.mjs --config ./my-instance.json cleanup [--apply]
 ```
+
+## Built-in profiles
+
+- **`profiles/self-hosted.json`** (default): personal production web app (`AMDL`, zero demo branding), single-step launch, tracks `stable` releases via `upstreamOrigin`, zero R2 required, `album-glass` default theme, built-in same-origin `/wisp/` relay.
+- **`profiles/demo.json`**: official `demo.amdl.dev` configuration backed by `amdl-demo-builds` R2 bucket with 4-step privacy & relay walkthrough, `stable` / `rc` / `main` channels, pre-filled demo wrapper URL, and `seedConfig`.
 
 ## Tests
 

@@ -1,13 +1,50 @@
 name: Release
 
-# Cut a release manually via workflow_dispatch from main (or a chosen ref) with
-# an explicit version (e.g. "v2.2.0" or "v2.2.0-rc.3").
+# Cut a release automatically via main.yml (workflow_call on a maintainer
+# `release: vX.Y.Z` / `release: vX.Y.Z-rc.N` commit or merged PR on main) or
+# manually via workflow_dispatch with an explicit version.
 #
-# Stable and RC both reuse a completed full push CI on this exact SHA or
+# Stable and RC both reuse a completed full main push CI on this exact SHA or
 # call the same workflow in parallel with packaging. Revalidate just before
 # publishing. Only an RC with run_gates=false can fast-track pending CI.
 # RC defaults to the short desktop matrix and a versioned Docker image.
 on:
+  workflow_call:
+    inputs:
+      version:
+        description: 'Version to release (e.g. v2.2.0 or v2.2.0-rc.3)'
+        required: true
+        type: string
+      base_tag:
+        description: 'Base tag for the changelog (optional; defaults to latest release/tag)'
+        required: false
+        type: string
+        default: ''
+      run_gates:
+        description: 'CI on this commit (auto, true, or false; false allows pending/missing only on RC)'
+        required: false
+        type: string
+        default: auto
+      publish_docker:
+        description: 'Publish multi-arch Docker image (auto, true, or false; false skips prereleases only)'
+        required: false
+        type: string
+        default: auto
+      full_desktop_matrix:
+        description: 'Build full 6-platform desktop matrix (auto, true, or false; stable always builds full)'
+        required: false
+        type: string
+        default: auto
+      notes:
+        description: 'Optional release notes override when .github/release-notes/<version>.md does not exist'
+        required: false
+        type: string
+        default: ''
+      draft:
+        description: 'Keep the GitHub Release as a Draft (skips public publish, Homebrew/Scoop, Docker, and issue callbacks)'
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       version:
@@ -88,10 +125,10 @@ jobs:
       - name: Resolve version and release track
         id: meta
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version }}
-          INPUT_DRAFT: ${{ github.event.inputs.draft }}
-          INPUT_PUBLISH_DOCKER: ${{ github.event.inputs.publish_docker }}
-          INPUT_FULL_DESKTOP_MATRIX: ${{ github.event.inputs.full_desktop_matrix }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PUBLISH_DOCKER: ${{ inputs.publish_docker }}
+          INPUT_FULL_DESKTOP_MATRIX: ${{ inputs.full_desktop_matrix }}
           SOURCE_SHA: ${{ github.sha }}
         run: |
           set -eu
@@ -170,7 +207,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
-          INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
+          INPUT_RUN_GATES: ${{ inputs.run_gates }}
         run: node .github/scripts/resolve-release-gates.mjs
 
       - name: Resolve desktop release matrix
@@ -183,7 +220,7 @@ jobs:
       - name: Resolve base tag and verify new commits
         id: base
         env:
-          INPUT_BASE_TAG: ${{ github.event.inputs.base_tag }}
+          INPUT_BASE_TAG: ${{ inputs.base_tag }}
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -221,7 +258,7 @@ jobs:
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           PUBLISH_DOCKER: ${{ steps.meta.outputs.publish_docker }}
           FULL_DESKTOP_MATRIX: ${{ steps.meta.outputs.full_desktop_matrix }}
-          INPUT_NOTES: ${{ github.event.inputs.notes }}
+          INPUT_NOTES: ${{ inputs.notes }}
           REPO: ${{ github.repository }}
         run: |
           set -eu
@@ -253,6 +290,8 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.run_gates == 'true'
     uses: ./.github/workflows/ci.yml
+    with:
+      force_full: true
     secrets:
       BLACKSMITH_ORG_TOKEN: ${{ secrets.BLACKSMITH_ORG_TOKEN }}
 
@@ -347,6 +386,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+      deployments: write
+      statuses: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -560,11 +601,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-          INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
+          INPUT_RUN_GATES: ${{ inputs.run_gates }}
           PASSED_SHA: ${{ needs.gates.outputs.passed_sha }}
         run: node .github/scripts/resolve-release-gates.mjs --publish
 
       - name: Publish verified draft
+        id: publish_release
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
@@ -572,13 +614,62 @@ jobs:
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
           DRAFT: ${{ needs.prepare.outputs.draft }}
         run: |
+          set -eu
           if [ "$DRAFT" = "true" ]; then
             echo "Keeping $VERSION as a Draft release (draft=true)."
+            release_url=$(gh release view "$VERSION" --repo "$REPO" --json url --jq '.url // empty' 2>/dev/null || true)
+            release_url="${release_url:-https://github.com/${REPO}/releases}"
           elif [ "$PRERELEASE" = "true" ]; then
             gh release edit "$VERSION" --repo "$REPO" --draft=false --prerelease --latest=false
+            release_url="https://github.com/${REPO}/releases/tag/${VERSION}"
           else
             gh release edit "$VERSION" --repo "$REPO" --draft=false --prerelease=false --latest
+            release_url="https://github.com/${REPO}/releases/tag/${VERSION}"
           fi
+          echo "release_url=$release_url" >> "$GITHUB_OUTPUT"
+
+      - name: Record GitHub Release deployment and commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
+          RELEASE_URL: ${{ steps.publish_release.outputs.release_url }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          release_url="${RELEASE_URL:-https://github.com/${REPO}/releases/tag/${VERSION}}"
+          if [ "$DRAFT" = "true" ]; then
+            desc="Draft ${VERSION} (not yet public)"
+          else
+            if [ "$PRERELEASE" = "true" ]; then
+              env_name="release-rc"
+              desc="Published ${VERSION} (RC)"
+            else
+              env_name="release"
+              desc="Published ${VERSION} (Stable)"
+            fi
+            dep_id=$(jq -n \
+              --arg ref "$HEAD_SHA" \
+              --arg env "$env_name" \
+              --arg desc "$desc" \
+              '{ref: $ref, environment: $env, auto_merge: false, required_contexts: [], description: $desc}' \
+              | gh api -X POST "repos/${REPO}/deployments" --input - --jq '.id')
+            jq -n \
+              --arg url "$release_url" \
+              --arg log "$RUN_URL" \
+              --arg env "$env_name" \
+              --arg desc "$desc" \
+              '{state: "success", environment: $env, environment_url: $url, log_url: $log, description: $desc, auto_inactive: true}' \
+              | gh api -X POST "repos/${REPO}/deployments/${dep_id}/statuses" --input - >/dev/null
+          fi
+          jq -n \
+            --arg url "$release_url" \
+            --arg desc "$desc" \
+            '{state: "success", context: "Release / GitHub Release", target_url: $url, description: $desc}' \
+            | gh api -X POST "repos/${REPO}/statuses/${HEAD_SHA}" --input - >/dev/null
 
   # Copy the formula and the manifest into AMDL-Web/homebrew-tap and
   # AMDL-Web/scoop-bucket using a short-lived lyjw131[bot] installation token
@@ -703,7 +794,7 @@ jobs:
 
   # Publish the released standalone dual-WASM bundle (stable or rc) to the
   # Cloudflare R2 archive backing demo.amdl.dev and purge edge-cached pages.
-  # Shares the amdl-web-demo-r2 concurrency group with web-demo.yml so all R2
+  # Shares the amdl-web-demo-r2 concurrency group with main.yml so all R2
   # writes remain strictly serialized.
   web_demo:
     name: Publish web demo build
@@ -785,6 +876,6 @@ jobs:
             | gh api -X POST "repos/${REPO}/deployments/${dep_id}/statuses" --input - >/dev/null
           jq -n \
             --arg url "$deploy_url" \
-            --arg desc "Deployed ${VERSION} build" \
+            --arg desc "Live on demo.amdl.dev (${VERSION})" \
             '{state: "success", context: "Web Demo / demo.amdl.dev", target_url: $url, description: $desc}' \
             | gh api -X POST "repos/${REPO}/statuses/${head_sha}" --input - >/dev/null

@@ -210,7 +210,7 @@ func (a *App) emptyQueue(quiet bool) {
 		}, func() {
 			display(locales.StateNothingDownloading(), 24)
 			button(buttonPrimary, locales.StateNewDownload(), nil).Style(style.Height(36), style.Padding(0, 16, 0, 16)).OnClick(func() {
-				a.FocusField()
+				a.Go(ScreenHome)
 			})
 		})
 	})

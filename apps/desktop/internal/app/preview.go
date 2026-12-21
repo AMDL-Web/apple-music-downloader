@@ -323,6 +323,27 @@ var previewSceneRegistry = []previewScene{
 		},
 	},
 	{
+		ID:           "queue-to-home",
+		Label:        "8. 队列 → 首页",
+		Description:  "Navigate from a lit Queue screen to Home via the sidebar while the album backdrop eases out",
+		WarmupFrames: 2,
+		Init: func(a *App) error {
+			if len(a.store.Jobs) == 0 {
+				return errors.New("queue-to-home requires at least one job in Queue")
+			}
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenQueue)
+			return nil
+		},
+		Trigger: func(_ *App, rec *ui.Recorder) (previewTriggerResult, error) {
+			pt, err := rec.Click(locales.NavHome())
+			if err != nil {
+				return previewTriggerResult{}, fmt.Errorf("click sidebar Home (%q): %w", locales.NavHome(), err)
+			}
+			return previewTriggerResult{Click: pt, HasClick: true}, nil
+		},
+	},
+	{
 		ID:            "banding-home",
 		Label:         "8. 色带门禁 · 首页与搜索栏（壁纸暗态）",
 		Description:   "Static wallpaper-dark Home render auditing sidebar, blurred wallpaper, and translucent search bar",
@@ -372,6 +393,75 @@ var previewSceneRegistry = []previewScene{
 		Init: func(a *App) error {
 			a.store.CloseDetail()
 			a.view.Go(appui.ScreenSettings)
+			return nil
+		},
+	},
+	{
+		ID:            "banding-queue-solid",
+		Label:         "12. 色带门禁 · 队列 Hero 封面投影（默认暗态）",
+		Description:   "Static default-dark Queue render auditing radial album backdrop and large Hero cover shadow",
+		WarmupFrames:  3,
+		ThemeOverride: "dark",
+		PresetDefault: "default",
+		Init: func(a *App) error {
+			if len(a.store.Jobs) == 0 {
+				return errors.New("banding-queue-solid requires at least one job in Queue")
+			}
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenQueue)
+			return nil
+		},
+	},
+	{
+		ID:            "banding-queue-wall",
+		Label:         "13. 色带门禁 · 队列 Hero 封面投影（壁纸暗态）",
+		Description:   "Static wallpaper-dark Queue render auditing blurred wallpaper, radial glow, and Hero cover shadow",
+		WarmupFrames:  3,
+		ThemeOverride: "dark",
+		PresetDefault: "album-glass",
+		Init: func(a *App) error {
+			if len(a.store.Jobs) == 0 {
+				return errors.New("banding-queue-wall requires at least one job in Queue")
+			}
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenQueue)
+			return nil
+		},
+	},
+	{
+		ID:            "banding-album-solid",
+		Label:         "14. 色带门禁 · 专辑详情 Hero 封面投影（默认暗态）",
+		Description:   "Static default-dark Album Detail render auditing radial backdrop and 248 DIP Hero cover shadow",
+		WarmupFrames:  50,
+		ThemeOverride: "dark",
+		PresetDefault: "default",
+		Init: func(a *App) error {
+			if len(a.store.Jobs) == 0 {
+				return errors.New("banding-album-solid requires at least one job in Queue")
+			}
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenQueue)
+			return nil
+		},
+		WarmupStep: func(_ *App, frame int, rec *ui.Recorder) error {
+			if frame == 2 {
+				if _, err := rec.Click(locales.ActionDetails()); err != nil {
+					return fmt.Errorf("warmup click Details (%q): %w", locales.ActionDetails(), err)
+				}
+			}
+			return nil
+		},
+	},
+	{
+		ID:            "banding-home-solid",
+		Label:         "15. 色带门禁 · 首页搜索栏大投影（默认暗态）",
+		Description:   "Static default-dark Home render auditing dark ground and omnibox drop shadow",
+		WarmupFrames:  3,
+		ThemeOverride: "dark",
+		PresetDefault: "default",
+		Init: func(a *App) error {
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenHome)
 			return nil
 		},
 	},
