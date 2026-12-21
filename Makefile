@@ -182,12 +182,14 @@ SCENES ?= all
 THEME ?= dark
 SCALE ?= 1
 LOCALE ?= en
-gpu-diff: ## Run hardware-GPU visual, layout, and accessibility diff against BASE (default: origin/main)
+IGNORE ?=
+gpu-diff: ## Run hardware-GPU visual, layout, accessibility, and coverage diff against BASE (default: origin/main)
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/gpu-visual-diff.mjs \
 		$(if $(SELF_ONLY),--self-only,--base "$(BASE)") \
 		$(if $(HEAD),--head "$(HEAD)",) \
 		$(if $(HEAD_DIR),--head-dir "$(HEAD_DIR)",) \
 		--scenes "$(SCENES)" --theme "$(THEME)" --scale "$(SCALE)" --locale "$(LOCALE)" \
+		$(if $(IGNORE),--ignore "$(IGNORE)",) \
 		$(if $(OUT),--out "$(OUT)",) \
 		$(if $(STRICT),--strict,) \
 		$(if $(STRICT_DESKTOP),--strict-desktop,)

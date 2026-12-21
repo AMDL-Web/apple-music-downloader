@@ -1,36 +1,17 @@
 #!/usr/bin/env node
-// Hardware-GPU Base-vs-Head Visual, Layout & Accessibility Diff Gate for AMDL.
+// Hardware-GPU Base-vs-Head Visual, Layout, Accessibility & Coverage Diff Gate for AMDL.
 //
-// Renders the deterministic desktop + responsive roundtrip scene matrix on the
-// local hardware GPU (Vulkan/Metal/D3D12) for both a base ref (default:
-// origin/main) and the current working tree (or another commit/worktree), then
-// compares:
+// Compiles Base and Head test binaries IN PARALLEL, renders the exhaustive
+// auto-discovering desktop + interactive-action + responsive-roundtrip matrix
+// sequentially on the local hardware GPU (zero GPU contention), and checks:
 //   1. Exact GPU pixels (with 3-up Base | Head | Diff PNG generation)
 //   2. Every visible control's DIP bounds & key text boxes (0.5 DIP precision)
-//   3. Full accessibility tree & rendered text list (catches a11y metadata loss)
-//   4. Same-revision narrow<->wide roundtrip self-parity & geometry invariants
-//      (window overflow, toast overlap, missing modal focus)
+//   3. Full accessibility tree & rendered text list + separated state-only counts
+//   4. Same-revision roundtrip & modal/scroll-return self-parity + geometry invariants
+//   5. Real Go compiler statement coverage (-coverprofile) + changed-line coverage
+//      audit (proving which touched UI lines actually executed on the GPU!)
 //
-// Zero checked-in golden PNGs to maintain. Zero external npm dependencies.
-//
-// Usage:
-//   node .github/scripts/gpu-visual-diff.mjs [options]
-//
-// Options:
-//   --base <ref>          Git ref to compare against (default: origin/main)
-//   --head <ref>          Compare a git ref instead of the current working tree
-//   --head-dir <path>     Run against another AMDL checkout/worktree directory
-//   --self-only           Skip base worktree; run invariants + roundtrip self-parity only
-//   --scenes <csv>        Comma-separated scene IDs, or "desktop", "mobile", "all" (default: all)
-//   --scale <num>         Render scale factor, e.g. 1 or 2 (default: 1)
-//   --out <dir>           Output directory for PNGs, 3-up diffs, summary.json, and report.html
-//   --strict              Exit 1 if any scene has pixel/layout/a11y diff or invariant failure
-//   --strict-desktop      Exit 1 if any "desktop" group scene differs (or any invariant fails)
-//   --channel-slack <n>   Per-channel RGBA tolerance 0..255 (default: 8)
-//   --pixel-slack <f>     Max allowed differing pixel ratio before flagging (default: 0.0005)
-//   --rect-tol <dip>      Max allowed DIP rect delta before flagging (default: 0.5)
-//   --json                Print machine-readable JSON summary to stdout
-//   --help                Show this help
+// Zero checked-in golden PNGs. Zero external npm dependencies.
 import { execFileSync, spawn } from 'node:child_process';
 import {
   copyFileSync,
@@ -169,8 +150,8 @@ export function encodePNG(width, height, rgba) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
+  ihdr[8] = 8;
+  ihdr[9] = 6;
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
@@ -178,7 +159,7 @@ export function encodePNG(width, height, rgba) {
   const stride = width * 4;
   const raw = Buffer.alloc(height * (stride + 1));
   for (let y = 0; y < height; y++) {
-    raw[y * (stride + 1)] = 0; // filter None
+    raw[y * (stride + 1)] = 0;
     rgba.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
   }
   const idat = deflateSync(raw, { level: 6 });
@@ -190,18 +171,30 @@ export function encodePNG(width, height, rgba) {
   ]);
 }
 
-// Compare two RGBA images and optionally synthesize a 3-up (Base | Head | Diff)
-// PNG when differences exceed pixelSlack.
 export function compareRGBAImages(baseImg, headImg, { channelSlack = 8, pixelSlack = 0.0005, renderDiff = true } = {}) {
   const sameDims = baseImg.width === headImg.width && baseImg.height === headImg.height;
+  // Fast path: identical raw RGBA buffers skip per-pixel loop completely!
+  if (sameDims && baseImg.data.equals(headImg.data)) {
+    return {
+      sameDims: true,
+      width: baseImg.width,
+      height: baseImg.height,
+      totalPixels: baseImg.width * baseImg.height,
+      diffPixels: 0,
+      diffRatio: 0,
+      maxChannelDelta: 0,
+      diffBBox: null,
+      changed: false,
+      triptychPNG: null,
+    };
+  }
+
   const w = Math.max(baseImg.width, headImg.width);
   const h = Math.max(baseImg.height, headImg.height);
   const total = w * h;
   let diffPixels = 0;
   let maxChannelDelta = 0;
   let minX = w, minY = h, maxX = -1, maxY = -1;
-
-  // Prepare diff overlay buffer only if we might write a 3-up image.
   const diffOverlay = renderDiff ? Buffer.alloc(w * h * 4) : null;
 
   for (let y = 0; y < h; y++) {
@@ -238,7 +231,6 @@ export function compareRGBAImages(baseImg, headImg, { channelSlack = 8, pixelSla
           diffOverlay[outIdx + 3] = 255;
         }
       } else if (diffOverlay) {
-        // Dimmed Head context so changed regions pop immediately.
         diffOverlay[outIdx] = (hr * 0.32) | 0;
         diffOverlay[outIdx + 1] = (hg * 0.32) | 0;
         diffOverlay[outIdx + 2] = (hb * 0.32) | 0;
@@ -253,7 +245,6 @@ export function compareRGBAImages(baseImg, headImg, { channelSlack = 8, pixelSla
 
   let triptychPNG = null;
   if (renderDiff && changed && diffOverlay) {
-    // Draw a 2px yellow bounding box around changed region on the diff pane.
     if (diffBBox) {
       const bx0 = Math.max(0, diffBBox.x - 2);
       const by0 = Math.max(0, diffBBox.y - 2);
@@ -280,7 +271,6 @@ export function compareRGBAImages(baseImg, headImg, { channelSlack = 8, pixelSla
     const outW = w * 3 + gap * 2;
     const outH = h;
     const out = Buffer.alloc(outW * outH * 4);
-    // Neutral dark divider gutter
     for (let i = 0; i < out.length; i += 4) {
       out[i] = 24;
       out[i + 1] = 24;
@@ -361,10 +351,7 @@ export function diffSceneMetadata(baseRec, headRec, { rectTol = 0.5 } = {}) {
           name: h.name,
           base: b.bounds,
           head: h.bounds,
-          dx,
-          dy,
-          dw,
-          dh,
+          dx, dy, dw, dh,
           maxDelta: Number(maxD.toFixed(1)),
         });
       }
@@ -388,7 +375,6 @@ export function diffSceneMetadata(baseRec, headRec, { rectTol = 0.5 } = {}) {
     }
   }
 
-  // Key text box precision diffs (catches 1-2 DIP text shift / line-height drift)
   const textBoxDiffs = [];
   const baseTB = new Map((baseRec.keyTextBoxes || []).map((t) => [t.text, t.bounds]));
   for (const ht of headRec.keyTextBoxes || []) {
@@ -405,7 +391,6 @@ export function diffSceneMetadata(baseRec, headRec, { rectTol = 0.5 } = {}) {
     }
   }
 
-  // Rendered text multiset diff (catches dropped metadata/labels)
   const countTexts = (arr) => {
     const m = new Map();
     for (const s of arr || []) m.set(s, (m.get(s) || 0) + 1);
@@ -448,7 +433,112 @@ export function diffSceneMetadata(baseRec, headRec, { rectTol = 0.5 } = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Font pinning & Go probe runner
+// Go Coverprofile Parser & Changed-Line Coverage Auditor
+// ---------------------------------------------------------------------------
+export function parseCoverProfile(text) {
+  const blocks = [];
+  const byFile = new Map();
+  let totalStmts = 0;
+  let coveredStmts = 0;
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('mode:')) continue;
+    const m = /^(.+?):(\d+)\.\d+,(\d+)\.\d+\s+(\d+)\s+(\d+)$/.exec(line);
+    if (!m) continue;
+    const file = m[1].replace(/^amdl\//, '');
+    const startLine = Number(m[2]);
+    const endLine = Number(m[3]);
+    const stmts = Number(m[4]);
+    const count = Number(m[5]);
+    blocks.push({ file, startLine, endLine, stmts, count });
+    totalStmts += stmts;
+    if (count > 0) coveredStmts += stmts;
+    if (!byFile.has(file)) byFile.set(file, { file, covered: 0, total: 0 });
+    const entry = byFile.get(file);
+    entry.total += stmts;
+    if (count > 0) entry.covered += stmts;
+  }
+  const files = [...byFile.values()]
+    .map((f) => ({ ...f, uncovered: f.total - f.covered, pct: f.total ? Number(((f.covered / f.total) * 100).toFixed(1)) : 100 }))
+    .sort((a, b) => b.uncovered - a.uncovered);
+  return {
+    totalStmts,
+    coveredStmts,
+    pct: totalStmts ? Number(((coveredStmts / totalStmts) * 100).toFixed(1)) : 0,
+    blocks,
+    files,
+  };
+}
+
+function collectChangedUiLines(repoDir, baseRef, headRef) {
+  try {
+    const args = headRef
+      ? ['diff', '-U0', `${baseRef}...${headRef}`, '--', 'apps/desktop/internal/ui']
+      : ['diff', '-U0', baseRef, '--', 'apps/desktop/internal/ui'];
+    const raw = execFileSync('git', args, {
+      cwd: repoDir,
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const touched = new Map(); // file -> Set<line>
+    let curFile = null;
+    for (const line of raw.split(/\r?\n/)) {
+      if (line.startsWith('+++ b/')) {
+        const f = line.slice(6).trim();
+        curFile = f.endsWith('_test.go') || !f.endsWith('.go') ? null : f;
+        continue;
+      }
+      if (!curFile) continue;
+      const hm = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (hm) {
+        const start = Number(hm[1]);
+        const count = hm[2] === undefined ? 1 : Number(hm[2]);
+        if (count > 0) {
+          if (!touched.has(curFile)) touched.set(curFile, new Set());
+          const set = touched.get(curFile);
+          for (let ln = start; ln < start + count; ln++) set.add(ln);
+        }
+      }
+    }
+    return touched;
+  } catch {
+    return new Map();
+  }
+}
+
+function auditChangedLineCoverage(cov, touchedByFile) {
+  let executableTouched = 0;
+  let coveredTouched = 0;
+  const uncoveredBlocks = [];
+  for (const blk of cov.blocks) {
+    const set = touchedByFile.get(blk.file);
+    if (!set) continue;
+    let overlaps = false;
+    for (let ln = blk.startLine; ln <= blk.endLine; ln++) {
+      if (set.has(ln)) {
+        overlaps = true;
+        break;
+      }
+    }
+    if (!overlaps) continue;
+    executableTouched += blk.stmts;
+    if (blk.count > 0) {
+      coveredTouched += blk.stmts;
+    } else {
+      uncoveredBlocks.push(`${blk.file}:${blk.startLine}-${blk.endLine} (${blk.stmts} stmts)`);
+    }
+  }
+  return {
+    executableTouched,
+    coveredTouched,
+    pct: executableTouched ? Number(((coveredTouched / executableTouched) * 100).toFixed(1)) : 100,
+    uncoveredBlocks,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Font pinning, parallel compilation & GPU runner
 // ---------------------------------------------------------------------------
 function createPinnedFontconfig(repoDir, tmpRoot) {
   const fontsDir = path.resolve(repoDir, 'apps/desktop/internal/ui/fonts');
@@ -490,7 +580,7 @@ function runCommandAsync(cmd, args, { cwd, env } = {}) {
   });
 }
 
-async function runProbeInDir(dir, outDir, { probeSource, scenes, theme, scale, locale, fontconfig }) {
+async function compileProbeBinary(dir, binPath, { probeSource, withCover = false }) {
   const targetProbe = path.join(dir, PROBE_REL_PATH);
   let injected = false;
   if (!existsSync(targetProbe)) {
@@ -502,37 +592,47 @@ async function runProbeInDir(dir, outDir, { probeSource, scenes, theme, scale, l
   }
 
   try {
-    const env = {
-      AMDL_GPU_DIFF_OUT: outDir,
-      AMDL_GPU_DIFF_SCALE: String(scale),
-      AMDL_GPU_DIFF_LOCALE: String(locale || 'en'),
-      AMDL_GPU_DIFF_THEME: String(theme || 'dark'),
-      TZ: 'UTC',
-    };
-    if (scenes && scenes !== 'all') env.AMDL_GPU_DIFF_SCENES = scenes;
-    if (fontconfig) env.FONTCONFIG_FILE = fontconfig;
-    // Never silently skip GPU tests inside gpu-visual-diff.
-    delete env.AMDL_SKIP_GPU_TESTS;
-
-    const res = await runCommandAsync(
-      GO_BIN,
-      ['test', ...GO_BUILD_FLAGS, '-count=1', '-run', PROBE_TEST_REGEX, './apps/desktop/internal/ui'],
-      { cwd: dir, env },
-    );
+    const args = ['test', ...GO_BUILD_FLAGS, '-c', '-o', binPath];
+    if (withCover) args.push('-cover');
+    args.push('./apps/desktop/internal/ui');
+    const res = await runCommandAsync(GO_BIN, args, { cwd: dir });
     if (res.code !== 0) {
-      throw new Error(`GPU probe failed in ${dir} (${(res.ms / 1000).toFixed(2)}s):\n${res.output.trim()}`);
+      throw new Error(`Compile GPU probe failed in ${dir} (${(res.ms / 1000).toFixed(2)}s):\n${res.output.trim()}`);
     }
-    const manifestPath = path.join(outDir, 'manifest.json');
-    if (!existsSync(manifestPath)) {
-      throw new Error(`GPU probe exited 0 in ${dir} but did not write manifest.json:\n${res.output.trim()}`);
-    }
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    return { manifest, wallMs: res.ms, injected };
+    return { compileMs: res.ms, injected };
   } finally {
     if (injected) {
       rmSync(targetProbe, { force: true });
     }
   }
+}
+
+async function executeProbeBinary(binPath, cwd, outDir, { scenes, theme, scale, locale, fontconfig, coverProfilePath }) {
+  const env = {
+    AMDL_GPU_DIFF_OUT: outDir,
+    AMDL_GPU_DIFF_SCALE: String(scale),
+    AMDL_GPU_DIFF_LOCALE: String(locale || 'en'),
+    AMDL_GPU_DIFF_THEME: String(theme || 'dark'),
+    TZ: 'UTC',
+  };
+  if (scenes && scenes !== 'all') env.AMDL_GPU_DIFF_SCENES = scenes;
+  if (fontconfig) env.FONTCONFIG_FILE = fontconfig;
+  delete env.AMDL_SKIP_GPU_TESTS;
+
+  const args = ['-test.count=1', `-test.run=${PROBE_TEST_REGEX}`];
+  if (coverProfilePath) args.push(`-test.coverprofile=${coverProfilePath}`);
+
+  const uiPkgDir = path.join(cwd, 'apps/desktop/internal/ui');
+  const res = await runCommandAsync(binPath, args, { cwd: uiPkgDir, env });
+  if (res.code !== 0) {
+    throw new Error(`GPU probe execution failed in ${cwd} (${(res.ms / 1000).toFixed(2)}s):\n${res.output.trim()}`);
+  }
+  const manifestPath = path.join(outDir, 'manifest.json');
+  if (!existsSync(manifestPath)) {
+    throw new Error(`GPU probe exited 0 in ${cwd} but did not write manifest.json:\n${res.output.trim()}`);
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  return { manifest, wallMs: res.ms };
 }
 
 function resolveGitRef(repoDir, ref) {
@@ -574,20 +674,31 @@ function escapeHTML(s) {
 }
 
 function buildHTMLReport(summary) {
+  const covBanner = summary.coverage
+    ? `<div class="cov-box">
+        <div><b>UI Coverage (Go compiler instrumentation):</b> <code>${summary.coverage.pct}%</code> (${summary.coverage.coveredStmts}/${summary.coverage.totalStmts} statements in <code>apps/desktop/internal/ui</code>)
+        ${summary.coverage.changedLines ? ` · <b>Changed UI lines executed on GPU:</b> <code>${summary.coverage.changedLines.pct}%</code> (${summary.coverage.changedLines.coveredTouched}/${summary.coverage.changedLines.executableTouched} touched stmts)` : ''}</div>
+      </div>`
+    : '';
+
   const rows = summary.scenes.map((sc) => {
-    const statusClass = sc.status === 'PASS' ? 'pass' : sc.status === 'CHANGED' ? 'changed' : 'fail';
+    const statusClass =
+      sc.status === 'PASS' ? 'pass' :
+      sc.status === 'NEW' ? 'new' :
+      sc.status === 'IGNORED' ? 'ignored' :
+      sc.status === 'CHANGED' ? 'changed' : 'fail';
     const pxInfo = sc.pixel
       ? `${(sc.pixel.diffRatio * 100).toFixed(3)}% (${sc.pixel.diffPixels} px)`
       : '—';
     const layoutInfo = sc.layout
-      ? `max ${sc.layout.maxRectDelta} DIP · moved=${sc.layout.movedNodes.length} +${sc.layout.addedNodes.length}/-${sc.layout.removedNodes.length}`
+      ? `max ${sc.layout.maxRectDelta} DIP · moved=${sc.layout.movedNodes.length} state=${sc.layout.stateChanges.length} +${sc.layout.addedNodes.length}/-${sc.layout.removedNodes.length}`
       : '—';
     const details = [];
     for (const iss of sc.issues || []) {
       details.push(`<div class="detail-item fail-txt">[${escapeHTML(iss.kind)}] ${escapeHTML(iss.message)}</div>`);
     }
     if (sc.selfParity && sc.selfParity.failed) {
-      details.push(`<div class="detail-item fail-txt">[self-parity vs ${escapeHTML(sc.selfParity.peer)}] px=${(sc.selfParity.pixel.diffRatio * 100).toFixed(3)}% (${sc.selfParity.pixel.diffPixels}px), maxRect=${sc.selfParity.layout.maxRectDelta} DIP</div>`);
+      details.push(`<div class="detail-item fail-txt">[self-parity vs ${escapeHTML(sc.selfParity.peer)}] px=${(sc.selfParity.pixel.diffRatio * 100).toFixed(3)}% (${sc.selfParity.pixel.diffPixels}px), maxRect=${sc.selfParity.layout.maxRectDelta} DIP, moved=${sc.selfParity.layout.movedNodes.length}, state=${sc.selfParity.layout.stateChanges.length}</div>`);
     }
     for (const m of (sc.layout?.movedNodes || []).slice(0, 6)) {
       details.push(`<div class="detail-item mono">moved ${escapeHTML(m.role)} "${escapeHTML(m.name)}": dx=${m.dx}, dy=${m.dy}, dw=${m.dw}, dh=${m.dh} DIP</div>`);
@@ -595,21 +706,21 @@ function buildHTMLReport(summary) {
     for (const tb of (sc.layout?.textBoxDiffs || []).slice(0, 6)) {
       details.push(`<div class="detail-item mono">text "${escapeHTML(tb.text)}": dx=${tb.dx}, dy=${tb.dy}, dw=${tb.dw}, dh=${tb.dh} DIP</div>`);
     }
+    for (const s of (sc.layout?.stateChanges || []).slice(0, 5)) {
+      details.push(`<div class="detail-item mono">state ${escapeHTML(s.role)} "${escapeHTML(s.name)}" .${escapeHTML(s.field)}: ${escapeHTML(s.base)} → ${escapeHTML(s.head)}</div>`);
+    }
     for (const n of (sc.layout?.removedNodes || []).slice(0, 5)) {
       details.push(`<div class="detail-item mono">-a11y ${escapeHTML(n.role)} "${escapeHTML(n.name)}"</div>`);
     }
     for (const n of (sc.layout?.addedNodes || []).slice(0, 5)) {
       details.push(`<div class="detail-item mono">+a11y ${escapeHTML(n.role)} "${escapeHTML(n.name)}"</div>`);
     }
-    for (const s of (sc.layout?.stateChanges || []).slice(0, 5)) {
-      details.push(`<div class="detail-item mono">state ${escapeHTML(s.role)} "${escapeHTML(s.name)}" .${escapeHTML(s.field)}: ${escapeHTML(s.base)} → ${escapeHTML(s.head)}</div>`);
-    }
 
     const diffImgBlock = sc.diffImage
       ? `<div class="diff-img-wrap"><div class="img-cap">Base (left) · Head (middle) · Diff highlight (right)</div><img src="${escapeHTML(sc.diffImage)}" alt="${escapeHTML(sc.id)} diff"/></div>`
       : '';
     const selfImgBlock = sc.selfParity?.diffImage
-      ? `<div class="diff-img-wrap"><div class="img-cap">Self-Parity: Fresh Desktop (left) · Roundtrip (middle) · Diff (right)</div><img src="${escapeHTML(sc.selfParity.diffImage)}" alt="${escapeHTML(sc.id)} self-parity diff"/></div>`
+      ? `<div class="diff-img-wrap"><div class="img-cap">Self-Parity: Fresh Reference (left) · Roundtrip/Return (middle) · Diff (right)</div><img src="${escapeHTML(sc.selfParity.diffImage)}" alt="${escapeHTML(sc.id)} self-parity diff"/></div>`
       : '';
 
     return `<section class="scene ${statusClass}">
@@ -617,6 +728,7 @@ function buildHTMLReport(summary) {
         <span class="badge ${statusClass}">${escapeHTML(sc.status)}</span>
         <span class="scene-id">${escapeHTML(sc.id)}</span>
         <span class="group">${escapeHTML(sc.group)}</span>
+        ${sc.kind ? `<span class="group">${escapeHTML(sc.kind)}</span>` : ''}
         <span class="metrics">px: ${pxInfo} · layout: ${layoutInfo}</span>
       </div>
       <div class="desc">${escapeHTML(sc.description)}</div>
@@ -634,13 +746,18 @@ function buildHTMLReport(summary) {
 <style>
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f1115; color: #e6e8ec; margin: 0; padding: 24px; line-height: 1.5; }
   h1 { font-size: 20px; margin: 0 0 6px; }
-  .meta { color: #9aa3b2; font-size: 13px; margin-bottom: 20px; }
+  .meta { color: #9aa3b2; font-size: 13px; margin-bottom: 12px; }
+  .cov-box { background: #171a21; border: 1px solid #2b3242; border-radius: 8px; padding: 10px 14px; font-size: 12.5px; margin-bottom: 18px; }
   .scene { background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
   .scene.fail { border-color: #ef4444; }
   .scene.changed { border-color: #f59e0b; }
-  .scene-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 4px; }
+  .scene.new { border-color: #38bdf8; }
+  .scene.ignored { opacity: 0.7; }
+  .scene-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
   .badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
   .badge.pass { background: rgba(34,197,94,0.16); color: #4ade80; }
+  .badge.new { background: rgba(56,189,248,0.16); color: #38bdf8; }
+  .badge.ignored { background: rgba(148,163,184,0.18); color: #94a3b8; }
   .badge.changed { background: rgba(245,158,11,0.18); color: #fbbf24; }
   .badge.fail { background: rgba(239,68,68,0.18); color: #f87171; }
   .scene-id { font-family: ui-monospace, monospace; font-weight: 600; font-size: 14px; }
@@ -657,11 +774,13 @@ function buildHTMLReport(summary) {
 </style>
 </head>
 <body>
-  <h1>AMDL Hardware GPU Visual &amp; Layout Diff Report</h1>
+  <h1>AMDL Hardware GPU Visual, Layout &amp; Coverage Diff Report</h1>
   <div class="meta">
-    Mode: <b>${escapeHTML(summary.mode)}</b> · Base: <code>${escapeHTML(summary.baseLabel)}</code> · Head: <code>${escapeHTML(summary.headLabel)}</code> · Scale: ${summary.scale}x ·
-    Total: ${summary.counts.total} (PASS: ${summary.counts.pass}, CHANGED: ${summary.counts.changed}, FAIL: ${summary.counts.fail}) · Elapsed: ${(summary.elapsedMs / 1000).toFixed(2)}s
+    Mode: <b>${escapeHTML(summary.mode)}</b> · Base: <code>${escapeHTML(summary.baseLabel)}</code> · Head: <code>${escapeHTML(summary.headLabel)}</code> · Theme: ${escapeHTML(summary.theme)} · Scale: ${summary.scale}x ·
+    Total: ${summary.counts.total} (PASS: ${summary.counts.pass}, NEW: ${summary.counts.new}, IGNORED: ${summary.counts.ignored}, CHANGED: ${summary.counts.changed}, FAIL: ${summary.counts.fail}) ·
+    Compile: ${(summary.timings.compileMs / 1000).toFixed(2)}s · GPU: ${(summary.timings.gpuHeadMs / 1000).toFixed(2)}s+${(summary.timings.gpuBaseMs / 1000).toFixed(2)}s · Diff: ${(summary.timings.diffMs / 1000).toFixed(2)}s · Wall: ${(summary.elapsedMs / 1000).toFixed(2)}s
   </div>
+  ${covBanner}
   ${rows}
 </body>
 </html>
@@ -672,19 +791,22 @@ function buildHTMLReport(summary) {
 // CLI argument parser & main driver
 // ---------------------------------------------------------------------------
 function printHelp() {
-  console.log(`AMDL Hardware-GPU Visual, Layout & Accessibility Diff Gate
-Compares rendered hardware-GPU pixels, 0.5 DIP control/text geometry, accessibility
-trees, and narrow<->wide roundtrip self-parity without checked-in golden PNGs.
+  console.log(`AMDL Hardware-GPU Visual, Layout, Accessibility & Coverage Diff Gate
+Automatically discovers all Settings sections and interactive controls (tabs,
+segments, switches, modals, hover, scroll, drags, focus, roundtrips), compiles
+Base & Head in parallel, renders on the local hardware GPU, and measures real
+Go compiler UI statement & changed-line coverage.
 
 Usage:
   make gpu-diff [BASE=origin/main] [SCENES=all] [THEME=dark] [SCALE=1] [LOCALE=en]
   node .github/scripts/gpu-visual-diff.mjs [options]
 
 Common workflows:
-  make gpu-diff                                    # Audit current branch vs origin/main
+  make gpu-diff                                    # Full auto-discovered matrix vs origin/main
   STRICT_DESKTOP=1 make gpu-diff                   # Fail on ANY desktop visual/layout/a11y diff
-  SELF_ONLY=1 make gpu-diff                        # Fast single-branch roundtrip + invariant check (~1s)
-  SCENES=player THEME=both SCALE=2 make gpu-diff   # Deep dual-theme @2x check on player scenes
+  THEME=both make gpu-diff                         # Exhaustive Dark + Light dual-theme sweep
+  SELF_ONLY=1 make gpu-diff                        # Single-branch invariants + roundtrips (~2s)
+  SCENES=player THEME=both SCALE=2 make gpu-diff   # Deep @2x dual-theme player audit
   node .github/scripts/gpu-visual-diff.mjs --list-scenes
 
 Options:
@@ -692,14 +814,16 @@ Options:
   --head <ref>          Compare a git ref instead of the current working tree
   --head-dir <path>     Run against another AMDL checkout/worktree directory (read-only)
   --self-only           Run single-revision invariants + roundtrip self-parity only
-  --scenes <csv>        Scene IDs, groups (desktop, mobile, all), or tags (core, player, settings, modals, roundtrip, spatial)
+  --scenes <csv>        Scene IDs, groups (desktop, mobile, all), or tags (core, player, settings, settings-auto, modals, actions, tabs, scroll, drag, hover, roundtrip, spatial)
+  --ignore <csv>        Comma-separated scene IDs or tags with intentional changes (downgraded to IGNORED)
   --theme <mode>        Theme to render: dark, light, or both (default: dark)
   --scale <num>         Render scale factor, e.g. 1 or 2 (default: 1)
-  --locale <lang>       Locale for rendered screens: en, zh-Hans, zh-Hant, ja (default: en)
-  --list-scenes         List all registered scenes, groups, tags, and self-parity peers
+  --locale <lang>       Locale: en, zh-Hans, zh-Hant, ja (default: en)
+  --no-coverage         Disable Go compiler -coverprofile measurement on Head
+  --list-scenes         List all registered suites & auto-discovered settings sections
   --out <dir>           Directory to keep PNGs, 3-up diffs, summary.json, and report.html
-  --strict              Exit 1 if any scene differs or fails an invariant
-  --strict-desktop      Exit 1 if any desktop scene differs or fails an invariant
+  --strict              Exit 1 if any non-ignored scene differs or fails an invariant
+  --strict-desktop      Exit 1 if any non-ignored desktop scene differs or fails an invariant
   --channel-slack <n>   Per-channel RGBA slack 0..255 (default: 8)
   --pixel-slack <f>     Max allowed differing pixel ratio (default: 0.0005)
   --rect-tol <dip>      Max allowed DIP rect delta (default: 0.5)
@@ -714,9 +838,11 @@ export function parseArgs(argv) {
     headDir: null,
     selfOnly: false,
     scenes: 'all',
+    ignore: [],
     theme: 'dark',
     scale: 1,
     locale: 'en',
+    coverage: true,
     listScenes: false,
     out: null,
     strict: false,
@@ -734,9 +860,11 @@ export function parseArgs(argv) {
     else if (a === '--head-dir') opts.headDir = path.resolve(argv[++i]);
     else if (a === '--self-only') opts.selfOnly = true;
     else if (a === '--scenes') opts.scenes = argv[++i];
+    else if (a === '--ignore') opts.ignore = String(argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--theme') opts.theme = argv[++i];
     else if (a === '--scale') opts.scale = Number(argv[++i]);
     else if (a === '--locale') opts.locale = argv[++i];
+    else if (a === '--no-coverage') opts.coverage = false;
     else if (a === '--list-scenes') opts.listScenes = true;
     else if (a === '--out') opts.out = path.resolve(argv[++i]);
     else if (a === '--strict') opts.strict = true;
@@ -749,6 +877,15 @@ export function parseArgs(argv) {
     else throw new Error(`Unknown option: ${a} (run with --help for usage)`);
   }
   return opts;
+}
+
+function isSceneIgnored(rec, ignoreSet) {
+  if (ignoreSet.size === 0) return false;
+  if (ignoreSet.has(rec.id) || ignoreSet.has(rec.group) || (rec.kind && ignoreSet.has(rec.kind))) return true;
+  for (const tg of rec.tags || []) {
+    if (ignoreSet.has(tg)) return true;
+  }
+  return false;
 }
 
 export async function runGpuVisualDiff(opts) {
@@ -771,7 +908,6 @@ export async function runGpuVisualDiff(opts) {
   try {
     const fontconfig = createPinnedFontconfig(headRepoDir, tmpWork) || createPinnedFontconfig(scriptRepoRoot, tmpWork);
 
-    // 1. Prepare Head target (either a git ref worktree or existing working tree)
     let headDir = headRepoDir;
     let headLabel = opts.headDir ? `worktree:${path.basename(opts.headDir)}` : 'working-tree';
     if (opts.head) {
@@ -782,7 +918,6 @@ export async function runGpuVisualDiff(opts) {
       headDir = headWorktree;
     }
 
-    // 2. Prepare Base target unless --self-only
     let baseDir = null;
     let baseLabel = 'none (self-only)';
     if (!opts.selfOnly) {
@@ -800,27 +935,43 @@ export async function runGpuVisualDiff(opts) {
     if (baseDir) mkdirSync(baseOut, { recursive: true });
     mkdirSync(diffOut, { recursive: true });
 
-    // 3. Run GPU probes (sequentially so the single Vulkan GPU stays 100% deterministic & contention-free)
-    const headRun = await runProbeInDir(headDir, headOut, {
-      probeSource,
+    // 1. PARALLEL compile of Head (+ optional Base) test binaries!
+    const compileStart = performance.now();
+    const headBin = path.join(tmpWork, 'ui-head.test');
+    const baseBin = path.join(tmpWork, 'ui-base.test');
+    const compileJobs = [
+      compileProbeBinary(headDir, headBin, { probeSource, withCover: opts.coverage }),
+    ];
+    if (baseDir) {
+      compileJobs.push(compileProbeBinary(baseDir, baseBin, { probeSource, withCover: false }));
+    }
+    await Promise.all(compileJobs);
+    const compileMs = performance.now() - compileStart;
+
+    // 2. SEQUENTIAL hardware GPU execution (zero Vulkan GPU contention!)
+    const coverProfilePath = opts.coverage ? path.join(tmpWork, 'head-ui.cov') : null;
+    const headRun = await executeProbeBinary(headBin, headDir, headOut, {
       scenes: opts.scenes,
       theme: opts.theme,
       scale: opts.scale,
       locale: opts.locale,
       fontconfig,
+      coverProfilePath,
     });
     const baseRun = baseDir
-      ? await runProbeInDir(baseDir, baseOut, {
-          probeSource,
+      ? await executeProbeBinary(baseBin, baseDir, baseOut, {
           scenes: opts.scenes,
           theme: opts.theme,
           scale: opts.scale,
           locale: opts.locale,
           fontconfig,
+          coverProfilePath: null,
         })
       : null;
 
-    // 4. Evaluate scenes: invariants + self-parity + base-vs-head diff
+    // 3. Diff phase (fast-path raw buffer identity + pixel/layout/a11y/self-parity)
+    const diffStart = performance.now();
+    const ignoreSet = new Set(opts.ignore || []);
     const headById = new Map(headRun.manifest.scenes.map((s) => [s.id, s]));
     const baseById = new Map((baseRun?.manifest.scenes || []).map((s) => [s.id, s]));
     const decodedHead = new Map();
@@ -838,6 +989,8 @@ export async function runGpuVisualDiff(opts) {
 
     for (const hRec of headRun.manifest.scenes) {
       const issues = [...(hRec.issues || [])];
+      const ignored = isSceneIgnored(hRec, ignoreSet);
+
       let selfParity = null;
       if (hRec.parityPeer && headById.has(hRec.parityPeer)) {
         const peerRec = headById.get(hRec.parityPeer);
@@ -872,6 +1025,7 @@ export async function runGpuVisualDiff(opts) {
       let layoutCmp = null;
       let diffImage = null;
       const bRec = baseById.get(hRec.id);
+      const isNewScene = Boolean(baseRun && !bRec);
       if (bRec) {
         const bImg = decodePNG(readFileSync(path.join(baseOut, `${bRec.id}.png`)));
         const hImg = getHeadImg(hRec.id);
@@ -899,9 +1053,14 @@ export async function runGpuVisualDiff(opts) {
 
       const hasInvariantFail = issues.length > 0 || Boolean(selfParity?.failed);
       const hasBaseDiff = Boolean(pixelCmp?.changed || layoutCmp?.changed);
-      const status = hasInvariantFail ? 'FAIL' : hasBaseDiff ? 'CHANGED' : 'PASS';
-      if (hasInvariantFail) anyFail = true;
-      if (hasBaseDiff) {
+      let status = 'PASS';
+      if (hasInvariantFail) status = 'FAIL';
+      else if (isNewScene) status = 'NEW';
+      else if (hasBaseDiff && ignored) status = 'IGNORED';
+      else if (hasBaseDiff) status = 'CHANGED';
+
+      if (status === 'FAIL') anyFail = true;
+      if (status === 'CHANGED') {
         anyChanged = true;
         if (hRec.group === 'desktop') anyDesktopChanged = true;
       }
@@ -909,6 +1068,8 @@ export async function runGpuVisualDiff(opts) {
       sceneResults.push({
         id: hRec.id,
         group: hRec.group,
+        kind: hRec.kind || 'screen',
+        tags: hRec.tags || [],
         description: hRec.description,
         status,
         renderMs: hRec.renderMs,
@@ -920,10 +1081,33 @@ export async function runGpuVisualDiff(opts) {
         diffImage,
       });
     }
+    const diffMs = performance.now() - diffStart;
+
+    // 4. Parse real Go compiler coverage + changed-line coverage audit
+    let coverage = null;
+    if (coverProfilePath && existsSync(coverProfilePath)) {
+      const parsed = parseCoverProfile(readFileSync(coverProfilePath, 'utf8'));
+      let changedLines = null;
+      if (!opts.selfOnly) {
+        const touched = collectChangedUiLines(headRepoDir, opts.base, opts.head);
+        if (touched.size > 0) {
+          changedLines = auditChangedLineCoverage(parsed, touched);
+        }
+      }
+      coverage = {
+        totalStmts: parsed.totalStmts,
+        coveredStmts: parsed.coveredStmts,
+        pct: parsed.pct,
+        topUncoveredFiles: parsed.files.slice(0, 10),
+        changedLines,
+      };
+    }
 
     const counts = {
       total: sceneResults.length,
       pass: sceneResults.filter((s) => s.status === 'PASS').length,
+      new: sceneResults.filter((s) => s.status === 'NEW').length,
+      ignored: sceneResults.filter((s) => s.status === 'IGNORED').length,
       changed: sceneResults.filter((s) => s.status === 'CHANGED').length,
       fail: sceneResults.filter((s) => s.status === 'FAIL').length,
     };
@@ -931,19 +1115,28 @@ export async function runGpuVisualDiff(opts) {
       mode: opts.selfOnly ? 'self-only' : 'base-vs-head',
       baseLabel,
       headLabel,
+      theme: opts.theme,
       scale: opts.scale,
+      locale: opts.locale,
       elapsedMs: Math.round(performance.now() - started),
+      timings: {
+        compileMs: Math.round(compileMs),
+        gpuHeadMs: Math.round(headRun.manifest.totalMs),
+        gpuBaseMs: baseRun ? Math.round(baseRun.manifest.totalMs) : 0,
+        diffMs: Math.round(diffMs),
+      },
       probeMs: {
         head: Math.round(headRun.manifest.totalMs),
         base: baseRun ? Math.round(baseRun.manifest.totalMs) : 0,
       },
+      coverage,
       outDir: outRoot,
       counts,
       scenes: sceneResults,
     };
 
     const shouldFail = anyFail || (opts.strict && anyChanged) || (opts.strictDesktop && anyDesktopChanged);
-    const keepArtifacts = keepOut || anyFail || anyChanged;
+    const keepArtifacts = keepOut || anyFail || anyChanged || counts.new > 0;
     if (keepArtifacts) {
       writeFileSync(path.join(outRoot, 'summary.json'), JSON.stringify(summary, null, 2) + '\n', 'utf8');
       writeFileSync(path.join(outRoot, 'report.html'), buildHTMLReport(summary), 'utf8');
@@ -961,26 +1154,43 @@ export async function runGpuVisualDiff(opts) {
 }
 
 function printHumanSummary(summary) {
-  console.log(`\ngpu-visual-diff (${summary.mode}) · Base: ${summary.baseLabel} · Head: ${summary.headLabel}`);
-  console.log(`  GPU render: head=${summary.probeMs.head}ms${summary.probeMs.base ? ` base=${summary.probeMs.base}ms` : ''} · total=${(summary.elapsedMs / 1000).toFixed(2)}s · scenes=${summary.counts.total} (PASS=${summary.counts.pass}, CHANGED=${summary.counts.changed}, FAIL=${summary.counts.fail})`);
+  console.log(`\ngpu-visual-diff (${summary.mode}) · Base: ${summary.baseLabel} · Head: ${summary.headLabel} · theme=${summary.theme} scale=${summary.scale}x locale=${summary.locale}`);
+  const t = summary.timings;
+  console.log(`  Timings: compile(parallel)=${(t.compileMs / 1000).toFixed(2)}s · GPU head=${t.gpuHeadMs}ms${t.gpuBaseMs ? ` base=${t.gpuBaseMs}ms` : ''} · diff=${t.diffMs}ms · total=${(summary.elapsedMs / 1000).toFixed(2)}s`);
+  console.log(`  Scenes:  total=${summary.counts.total} (PASS=${summary.counts.pass}, NEW=${summary.counts.new}, IGNORED=${summary.counts.ignored}, CHANGED=${summary.counts.changed}, FAIL=${summary.counts.fail})`);
+  if (summary.coverage) {
+    const cl = summary.coverage.changedLines;
+    const clTxt = cl ? ` · changed UI lines executed on GPU: ${cl.pct}% (${cl.coveredTouched}/${cl.executableTouched} stmts)` : '';
+    console.log(`  Coverage (Go compiler): ${summary.coverage.pct}% (${summary.coverage.coveredStmts}/${summary.coverage.totalStmts} stmts)${clTxt}`);
+  }
   console.log('');
   for (const sc of summary.scenes) {
-    const tag = sc.status === 'PASS' ? 'PASS   ' : sc.status === 'CHANGED' ? 'CHANGED' : 'FAIL   ';
+    if (sc.status === 'PASS' && summary.counts.total > 35) continue; // Keep terminal focused when running exhaustive 90+ matrix; full list in summary.json & report.html
+    const tag = sc.status.padEnd(7);
     const px = sc.pixel ? `px=${(sc.pixel.diffRatio * 100).toFixed(3)}% (${sc.pixel.diffPixels})` : 'px=—';
-    const lay = sc.layout ? `rectMax=${sc.layout.maxRectDelta}DIP moved=${sc.layout.movedNodes.length} +${sc.layout.addedNodes.length}/-${sc.layout.removedNodes.length}` : 'layout=—';
-    console.log(`  [${tag}] ${sc.id.padEnd(34)} (${sc.group.padEnd(7)}) ${px.padEnd(22)} ${lay}`);
+    const lay = sc.layout
+      ? `rectMax=${sc.layout.maxRectDelta}DIP moved=${sc.layout.movedNodes.length} state=${sc.layout.stateChanges.length} +${sc.layout.addedNodes.length}/-${sc.layout.removedNodes.length}`
+      : 'layout=—';
+    console.log(`  [${tag}] ${sc.id.padEnd(42)} (${sc.group.padEnd(7)}) ${px.padEnd(22)} ${lay}`);
     for (const iss of sc.issues || []) {
       console.log(`            ! [${iss.kind}] ${iss.message}`);
     }
     if (sc.selfParity?.failed) {
-      console.log(`            ! [self-parity vs ${sc.selfParity.peer}] px=${(sc.selfParity.pixel.diffRatio * 100).toFixed(3)}% (${sc.selfParity.pixel.diffPixels}px), rectMax=${sc.selfParity.layout.maxRectDelta}DIP, moved=${sc.selfParity.layout.movedNodes.length}, +${sc.selfParity.layout.addedNodes.length}/-${sc.selfParity.layout.removedNodes.length}`);
+      const sp = sc.selfParity;
+      console.log(`            ! [self-parity vs ${sp.peer}] px=${(sp.pixel.diffRatio * 100).toFixed(3)}% (${sp.pixel.diffPixels}px), rectMax=${sp.layout.maxRectDelta}DIP, moved=${sp.layout.movedNodes.length}, state=${sp.layout.stateChanges.length}, +${sp.layout.addedNodes.length}/-${sp.layout.removedNodes.length}`);
+      for (const st of sp.layout.stateChanges.slice(0, 3)) {
+        console.log(`              ~ state ${st.role} "${st.name}" .${st.field}: ${st.base} -> ${st.head}`);
+      }
     }
-    if (sc.layout?.changed) {
+    if (sc.layout?.changed && sc.status !== 'IGNORED') {
       for (const m of sc.layout.movedNodes.slice(0, 4)) {
         console.log(`            ~ moved ${m.role} "${m.name}": dx=${m.dx}, dy=${m.dy}, dw=${m.dw}, dh=${m.dh} DIP`);
       }
       for (const tb of sc.layout.textBoxDiffs.slice(0, 4)) {
         console.log(`            ~ text "${tb.text}": dx=${tb.dx}, dy=${tb.dy}, dw=${tb.dw}, dh=${tb.dh} DIP`);
+      }
+      for (const st of sc.layout.stateChanges.slice(0, 4)) {
+        console.log(`            ~ state ${st.role} "${st.name}" .${st.field}: ${st.base} -> ${st.head}`);
       }
       for (const r of sc.layout.removedNodes.slice(0, 3)) {
         console.log(`            - a11y ${r.role} "${r.name}"`);
@@ -988,16 +1198,16 @@ function printHumanSummary(summary) {
       for (const a of sc.layout.addedNodes.slice(0, 3)) {
         console.log(`            + a11y ${a.role} "${a.name}"`);
       }
-      for (const st of sc.layout.stateChanges.slice(0, 3)) {
-        console.log(`            ~ state ${st.role} "${st.name}" .${st.field}: ${st.base} -> ${st.head}`);
-      }
     }
+  }
+  if (summary.counts.pass > 0 && summary.counts.total > 35) {
+    console.log(`  (${summary.counts.pass} PASS scenes omitted from terminal output; full matrix in summary.json & report.html)`);
   }
   if (summary.outDir) {
     console.log(`\nArtifacts kept at: ${summary.outDir}`);
     console.log(`  HTML report:  ${path.join(summary.outDir, 'report.html')}`);
     console.log(`  JSON summary: ${path.join(summary.outDir, 'summary.json')}`);
-    const firstIssue = summary.scenes.find((s) => s.status !== 'PASS');
+    const firstIssue = summary.scenes.find((s) => s.status === 'FAIL' || s.status === 'CHANGED');
     if (firstIssue) {
       console.log(`  Next: inspect report.html, or zoom in at @2x with:`);
       console.log(`    SCENES=${firstIssue.id} SCALE=2 THEME=both make gpu-diff`);
@@ -1016,8 +1226,7 @@ async function listRegisteredScenes(repoDir) {
   }
   const line = res.output.split('\n').find((l) => l.includes('GPU_DIFF_SCENES_JSON:'));
   if (!line) throw new Error('GPU probe did not emit scene list JSON');
-  const scenes = JSON.parse(line.slice(line.indexOf('GPU_DIFF_SCENES_JSON:') + 'GPU_DIFF_SCENES_JSON:'.length));
-  return scenes;
+  return JSON.parse(line.slice(line.indexOf('GPU_DIFF_SCENES_JSON:') + 'GPU_DIFF_SCENES_JSON:'.length));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -1033,11 +1242,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       if (opts.json) {
         console.log(JSON.stringify(scenes, null, 2));
       } else {
-        console.log(`Registered GPU visual diff scenes (${scenes.length}):\n`);
+        console.log(`Registered GPU visual diff suites & auto-discovered settings (${scenes.length}):\n`);
         for (const sc of scenes) {
           const tags = (sc.tags || []).join(',');
           const peer = sc.parityPeer ? ` [peer=${sc.parityPeer}]` : '';
-          console.log(`  ${sc.id.padEnd(34)} ${sc.group.padEnd(8)} ${`${sc.width}x${sc.height}`.padEnd(10)} [${tags}]${peer}`);
+          console.log(`  ${sc.id.padEnd(36)} ${sc.group.padEnd(8)} ${(sc.kind || '').padEnd(14)} ${`${sc.width}x${sc.height}`.padEnd(10)} [${tags}]${peer}`);
           console.log(`    ${sc.description}`);
         }
       }

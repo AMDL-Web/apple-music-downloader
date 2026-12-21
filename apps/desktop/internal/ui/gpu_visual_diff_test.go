@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,7 +80,8 @@ type gpuDiffInvariantIssue struct {
 
 type gpuDiffSceneRecord struct {
 	ID           string                  `json:"id"`
-	Group        string                  `json:"group"` // "desktop" or "mobile"
+	Group        string                  `json:"group"`          // "desktop" or "mobile"
+	Kind         string                  `json:"kind,omitempty"` // "screen", "settings-auto", "action", "roundtrip"
 	Tags         []string                `json:"tags,omitempty"`
 	Description  string                  `json:"description"`
 	Width        float32                 `json:"width"`
@@ -106,58 +108,118 @@ type gpuDiffManifest struct {
 	Scenes        []gpuDiffSceneRecord `json:"scenes"`
 }
 
-type gpuDiffSceneSpec struct {
-	ID          string
-	Group       string
-	Tags        []string
-	Description string
-	Width       float32
-	Height      float32
-	Theme       string
-	ParityPeer  string
-	// KeyTexts are specific rendered text snippets whose exact DIP boxes are
-	// recorded in KeyTextBoxes for high-precision coordinate/line-height diffs.
-	KeyTexts []string
-	// ToastText, if non-empty, checks that the toast rectangle does not overlap
-	// any visible interactive control.
-	ToastText string
-	// CheckFocusedInputMargin, if true, verifies the focused text input has
-	// horizontal breathing room inside the window/modal and reports clipping.
+type gpuDiffCaptureOpts struct {
+	ID                      string
+	Group                   string
+	Kind                    string
+	Tags                    []string
+	Description             string
+	Width                   float32
+	Height                  float32
+	Theme                   string
+	ParityPeer              string
+	KeyTexts                []string
+	ToastText               string
 	CheckFocusedInputMargin bool
-	Run                     func(t *testing.T, theme string, scale float32) (*ui.Tester, func())
 }
 
-// TestGPUVisualDiffProbe renders the extensible desktop + responsive roundtrip
-// + mobile scene matrix on the real hardware GPU and writes PNG frames +
-// accessibility/layout JSON snapshots into AMDL_GPU_DIFF_OUT for
-// `.github/scripts/gpu-visual-diff.mjs` (`make gpu-diff`).
-//
-// When AMDL_GPU_DIFF_OUT is unset (and AMDL_GPU_DIFF_LIST != "1"), it skips
-// immediately so ordinary `go test` stays fast and side-effect free.
-func TestGPUVisualDiffProbe(t *testing.T) {
-	if strings.TrimSpace(os.Getenv(gpuDiffListEnv)) == "1" {
-		specs := gpuDiffSceneSpecs()
-		type entry struct {
-			ID          string   `json:"id"`
-			Group       string   `json:"group"`
-			Tags        []string `json:"tags,omitempty"`
-			Width       float32  `json:"width"`
-			Height      float32  `json:"height"`
-			ParityPeer  string   `json:"parityPeer,omitempty"`
-			Description string   `json:"description"`
+type gpuDiffSession struct {
+	t           *testing.T
+	outDir      string
+	scale       float32
+	themeSuffix string
+	filter      map[string]bool
+	records     []gpuDiffSceneRecord
+	seenIDs     map[string]bool
+}
+
+func (s *gpuDiffSession) matches(id, group string, tags []string) bool {
+	if len(s.filter) == 0 {
+		return true
+	}
+	if s.filter[id] || s.filter[group] {
+		return true
+	}
+	for _, tg := range tags {
+		if s.filter[tg] {
+			return true
 		}
-		list := make([]entry, 0, len(specs))
-		for _, sp := range specs {
-			list = append(list, entry{
-				ID:          sp.ID,
-				Group:       sp.Group,
-				Tags:        sp.Tags,
-				Width:       sp.Width,
-				Height:      sp.Height,
-				ParityPeer:  sp.ParityPeer,
-				Description: sp.Description,
+	}
+	return false
+}
+
+func (s *gpuDiffSession) capture(tt *ui.Tester, opts gpuDiffCaptureOpts) {
+	s.t.Helper()
+	id := opts.ID + s.themeSuffix
+	if s.seenIDs[id] {
+		return
+	}
+	peer := opts.ParityPeer
+	if peer != "" {
+		peer += s.themeSuffix
+	}
+	if !s.matches(opts.ID, opts.Group, opts.Tags) && !s.matches(id, opts.Group, opts.Tags) {
+		return
+	}
+	s.seenIDs[id] = true
+
+	t0 := time.Now()
+	img := testkit.RenderImage(s.t, tt)
+	pngName := id + ".png"
+	writeGPUDiffPNG(s.t, filepath.Join(s.outDir, pngName), img)
+
+	access := collectGPUDiffAccess(tt)
+	rec := gpuDiffSceneRecord{
+		ID:          id,
+		Group:       opts.Group,
+		Kind:        opts.Kind,
+		Tags:        opts.Tags,
+		Description: opts.Description,
+		Width:       opts.Width,
+		Height:      opts.Height,
+		Scale:       s.scale,
+		Theme:       opts.Theme,
+		Locale:      gpuDiffLocale(),
+		ParityPeer:  peer,
+		RenderMS:    float64(time.Since(t0).Microseconds()) / 1000.0,
+		PNG:         pngName,
+		Access:      access,
+		Texts:       tt.Texts(),
+		Untracked:   len(tt.Untracked()),
+	}
+	for _, txt := range opts.KeyTexts {
+		if r, ok := tt.Find(txt); ok {
+			rec.KeyTextBoxes = append(rec.KeyTextBoxes, gpuDiffTextBox{
+				Text:   txt,
+				Bounds: roundGPUDiffRect(r),
 			})
 		}
+	}
+	rec.Issues = evaluateGPUDiffInvariants(tt, opts, access)
+
+	raw, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		s.t.Fatalf("%s: marshal scene json: %v", id, err)
+	}
+	if err := os.WriteFile(filepath.Join(s.outDir, id+".json"), append(raw, '\n'), 0o644); err != nil {
+		s.t.Fatalf("%s: write scene json: %v", id, err)
+	}
+	s.records = append(s.records, rec)
+}
+
+// TestGPUVisualDiffProbe drives a deep, auto-discovering hardware-GPU matrix:
+//   - Dynamically discovers every Settings section from `settingsNav` (so new
+//     sections enter GPU diff automatically with zero test edits)
+//   - Automatically discovers and exercises interactive controls (tabs/segments,
+//     safe buttons/switches/popovers/modals, scroll down + top-return parity,
+//     slider & 3D canvas drags, hover states, keyboard Tab focus, and
+//     narrow<->wide roundtrip self-parity)
+//   - Deterministic artwork completion waits (no flaky frame guesses)
+//
+// When AMDL_GPU_DIFF_OUT is unset (and AMDL_GPU_DIFF_LIST != "1"), skips cleanly.
+func TestGPUVisualDiffProbe(t *testing.T) {
+	if strings.TrimSpace(os.Getenv(gpuDiffListEnv)) == "1" {
+		list := gpuDiffDescribeRegisteredSuites()
 		raw, err := json.Marshal(list)
 		if err != nil {
 			t.Fatalf("marshal scene list: %v", err)
@@ -188,32 +250,31 @@ func TestGPUVisualDiffProbe(t *testing.T) {
 		t.Fatalf("mkdir %s: %v", outDir, err)
 	}
 
-	specs := gpuDiffSceneSpecs()
 	started := time.Now()
 	manifest := gpuDiffManifest{
-		SchemaVersion: 1,
+		SchemaVersion: 2,
 		Scale:         scale,
 		Locale:        gpuDiffLocale(),
 		Theme:         strings.Join(themes, ","),
 	}
 
-	for _, spec := range specs {
-		if !gpuDiffMatchesFilter(spec, filter) {
-			continue
+	for _, th := range themes {
+		suffix := ""
+		if len(themes) > 1 {
+			suffix = "-" + th
 		}
-		for _, th := range themes {
-			s := spec
-			s.Theme = th
-			if len(themes) > 1 {
-				s.ID = spec.ID + "-" + th
-				if spec.ParityPeer != "" {
-					s.ParityPeer = spec.ParityPeer + "-" + th
-				}
-			}
-			rec := captureGPUDiffScene(t, outDir, s, scale)
-			manifest.Scenes = append(manifest.Scenes, rec)
+		sess := &gpuDiffSession{
+			t:           t,
+			outDir:      outDir,
+			scale:       scale,
+			themeSuffix: suffix,
+			filter:      filter,
+			seenIDs:     map[string]bool{},
 		}
+		runGPUDiffAllSuites(sess, th)
+		manifest.Scenes = append(manifest.Scenes, sess.records...)
 	}
+
 	if len(manifest.Scenes) == 0 {
 		t.Fatalf("no scenes matched %s=%q", gpuDiffScenesEnv, os.Getenv(gpuDiffScenesEnv))
 	}
@@ -226,6 +287,1061 @@ func TestGPUVisualDiffProbe(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(outDir, "manifest.json"), append(raw, '\n'), 0o644); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
+}
+
+type gpuDiffListEntry struct {
+	ID          string   `json:"id"`
+	Group       string   `json:"group"`
+	Kind        string   `json:"kind"`
+	Tags        []string `json:"tags,omitempty"`
+	Width       float32  `json:"width"`
+	Height      float32  `json:"height"`
+	ParityPeer  string   `json:"parityPeer,omitempty"`
+	Description string   `json:"description"`
+}
+
+func gpuDiffDescribeRegisteredSuites() []gpuDiffListEntry {
+	entries := []gpuDiffListEntry{
+		{ID: "home-idle-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "home"}, Width: 1280, Height: 800, Description: "Home idle + auto hover/nav action crawl"},
+		{ID: "home-links-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "home"}, Width: 1280, Height: 800, Description: "Home pasted link preview cards + dock + hover"},
+		{ID: "home-search-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "home", "search", "actions"}, Width: 1280, Height: 800, Description: "Search Overview + auto-click every discovered group tab + scroll"},
+		{ID: "queue-wall-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "queue", "actions"}, Width: 1280, Height: 800, Description: "Queue active hero + 20-album cover wall + auto-click every queue tab + scroll"},
+		{ID: "queue-sidebar-collapse-f1-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "queue", "motion"}, Width: 1280, Height: 800, Description: "Queue cover wall frame 1 during animated sidebar collapse"},
+		{ID: "album-detail-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "album", "actions"}, Width: 1280, Height: 800, Description: "Album detail + track hover + scroll down/top-return parity"},
+		{ID: "library-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "library", "actions"}, Width: 1280, Height: 800, Description: "Library view + auto-click every library segment/tab"},
+		{ID: "setup-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "setup", "actions"}, Width: 1280, Height: 800, Description: "First-run Setup welcome + interactive mode/control crawl"},
+		{ID: "settings-multi-account-1280", Group: "desktop", Kind: "screen", Tags: []string{"settings", "status"}, Width: 1280, Height: 800, Description: "Settings Status card with 4 configured accounts (1280 & 1440)"},
+		{ID: "settings-cdn-1048", Group: "desktop", Kind: "screen", Tags: []string{"settings", "network", "actions"}, Width: 1048, Height: 800, Description: "Settings CDN Optimizer at 1048 + 1440 + 1048->1440 self-parity + drawer toggle"},
+		{ID: "settings-hooks-modal-focus-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"}, Width: 1280, Height: 800, Description: "Hooks webhook modal + keyboard Tab focus + Esc close restore"},
+		{ID: "settings-rule-sheet-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"}, Width: 1280, Height: 800, Description: "Rule editor modal + preset click + Esc close restore"},
+		{ID: "player-deck-1280", Group: "desktop", Kind: "screen", Tags: []string{"player", "actions"}, Width: 1280, Height: 800, Description: "Fullscreen Player + closed-pane + lyrics/queue toggles + seek/volume drags + mute + 390->1280 roundtrips"},
+		{ID: "player-spatial-16ch-toast-1280", Group: "desktop", Kind: "screen", Tags: []string{"player", "spatial", "actions"}, Width: 1280, Height: 800, Description: "16-ch Atmos Spatial Stage + Toast + Orbit/FP toggle + Mute/Restore + 3D drag + tuning popover"},
+		{ID: "roundtrip-settings-account-1280", Group: "desktop", Kind: "roundtrip", Tags: []string{"settings", "account", "roundtrip"}, Width: 1280, Height: 800, ParityPeer: "settings-account-fresh-1280", Description: "Settings Account 1280->390->1280 roundtrip self-parity"},
+		{ID: "mobile-home-390", Group: "mobile", Kind: "screen", Tags: []string{"mobile", "actions"}, Width: 390, Height: 844, Description: "Mobile 390x844 shell + auto-click every bottom nav tab + mini player expand"},
+	}
+	// Dynamically append every section registered in settingsNav!
+	for _, grp := range settingsNav {
+		for _, pg := range grp.pages {
+			secID := pg.id
+			if secID == "" {
+				secID = "status"
+			}
+			entries = append(entries, gpuDiffListEntry{
+				ID:          "auto-settings-" + secID + "-1280",
+				Group:       "desktop",
+				Kind:        "settings-auto",
+				Tags:        []string{"settings", "settings-auto", secID},
+				Width:       1280,
+				Height:      800,
+				Description: fmt.Sprintf("Auto-discovered Settings section %q (+ safe control crawl)", secID),
+			})
+		}
+	}
+	return entries
+}
+
+// ---------------------------------------------------------------------------
+// Auto-Action Crawler (discovers & exercises tabs, safe buttons, scroll, drag)
+// ---------------------------------------------------------------------------
+var gpuDiffUnsafeActionKeywords = []string{
+	"delete", "remove", "clear", "reset", "quit", "exit", "sign out", "logout",
+	"uninstall", "reinstall", "restart", "open in", "reveal", "copy", "export",
+	"import", "download", "upgrade", "update now", "install", "check for update",
+	"retest", "benchmark", "test hook", "send a test", "sync now", "add account",
+}
+
+func gpuDiffSlug(s string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevDash = false
+		} else if !prevDash && b.Len() > 0 {
+			b.WriteByte('-')
+			prevDash = true
+		}
+		if b.Len() >= 28 {
+			break
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "unnamed"
+	}
+	return out
+}
+
+func gpuDiffIsSafeAutoClick(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "" {
+		return false
+	}
+	for _, kw := range gpuDiffUnsafeActionKeywords {
+		if strings.Contains(low, kw) {
+			return false
+		}
+	}
+	return true
+}
+
+// gpuDiffCrawlTabsAndSegments discovers every visible tab or segmented control
+// on the current screen, clicks each non-selected option in tree order, captures
+// its GPU frame + layout/a11y snapshot, and finally clicks back to the initial
+// selection so subsequent actions start from a clean state.
+func gpuDiffCrawlTabsAndSegments(sess *gpuDiffSession, tt *ui.Tester, prefix, group, theme string, w, h float32, tags []string, art *gpuDiffArtTracker) {
+	all := tt.AccessAll()
+	var targets []ui.AccessInfo
+	var initial *ui.AccessInfo
+	seen := map[string]bool{}
+	for i := range all {
+		info := all[i]
+		if info.Offscreen || info.Disabled || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
+			continue
+		}
+		if info.Role != ui.RoleTab && !info.Segment {
+			continue
+		}
+		if info.Name == "" || seen[info.Name] {
+			continue
+		}
+		seen[info.Name] = true
+		if info.Selected || info.Checked {
+			cp := info
+			if initial == nil {
+				initial = &cp
+			}
+			continue
+		}
+		targets = append(targets, info)
+	}
+	for _, info := range targets {
+		// Re-locate before clicking in case previous tab shifted coordinates.
+		cur, ok := tt.AccessByRole(info.Role, info.Name)
+		if !ok || cur.Offscreen || cur.Bounds.W <= 0 {
+			continue
+		}
+		tt.ClickAt(cur.Bounds.Center())
+		gpuDiffSettleWithArt(art, tt, 4)
+		slug := gpuDiffSlug(info.Name)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID:          fmt.Sprintf("%s-tab-%s", prefix, slug),
+			Group:       group,
+			Kind:        "action",
+			Tags:        append(slices.Clone(tags), "actions", "tabs"),
+			Description: fmt.Sprintf("%s: auto-clicked tab/segment %q", prefix, info.Name),
+			Width:       w,
+			Height:      h,
+			Theme:       theme,
+		})
+	}
+	if initial != nil {
+		if cur, ok := tt.AccessByRole(initial.Role, initial.Name); ok && !cur.Offscreen && cur.Bounds.W > 0 {
+			tt.ClickAt(cur.Bounds.Center())
+			gpuDiffSettleWithArt(art, tt, 4)
+		}
+	}
+}
+
+// gpuDiffCrawlScroll exercises real mouse-wheel scrolling down and back to top
+// on the primary content area, capturing the scrolled frame and checking that
+// returning to the top matches restPeer via self-parity!
+func gpuDiffCrawlScroll(sess *gpuDiffSession, tt *ui.Tester, prefix, restPeer, group, theme string, w, h float32, tags []string, scrollPt ui.Point) {
+	// Positive dy scrolls down in MyGo; negative dy scrolls back to top.
+	tt.Scroll(scrollPt, 0, 420)
+	gpuDiffSettle(tt, 4)
+	sess.capture(tt, gpuDiffCaptureOpts{
+		ID:          prefix + "-scrolled",
+		Group:       group,
+		Kind:        "action",
+		Tags:        append(slices.Clone(tags), "actions", "scroll"),
+		Description: fmt.Sprintf("%s: scrolled down via mouse wheel", prefix),
+		Width:       w,
+		Height:      h,
+		Theme:       theme,
+	})
+	tt.Scroll(scrollPt, 0, -1200)
+	// Let overlay scrollbars fade out cleanly so return-to-top matches rest pixel-for-pixel.
+	tt.Advance(1500 * time.Millisecond)
+	gpuDiffSettle(tt, 4)
+	sess.capture(tt, gpuDiffCaptureOpts{
+		ID:          prefix + "-scroll-return",
+		Group:       group,
+		Kind:        "roundtrip",
+		Tags:        append(slices.Clone(tags), "actions", "scroll", "roundtrip"),
+		Description: fmt.Sprintf("%s: scrolled back to top (self-parity vs %s)", prefix, restPeer),
+		Width:       w,
+		Height:      h,
+		Theme:       theme,
+		ParityPeer:  restPeer,
+	})
+}
+
+// gpuDiffCrawlDiscoveredControls discovers safe interactive switches, toggles,
+// checkboxes, and popup/disclosure buttons on a surface, exercises hover +
+// click + restore, and caps per-screen depth so any newly added control
+// automatically enters GPU coverage without runaway explosion.
+func gpuDiffCrawlDiscoveredControls(sess *gpuDiffSession, tt *ui.Tester, prefix, group, theme string, w, h float32, tags []string, maxControls int, minX float32) {
+	all := tt.AccessAll()
+	var candidates []ui.AccessInfo
+	seen := map[string]bool{}
+	for _, info := range all {
+		if info.Offscreen || info.Disabled || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
+			continue
+		}
+		if info.Bounds.X < minX || info.Name == "" || seen[info.Name] {
+			continue
+		}
+		if !gpuDiffIsSafeAutoClick(info.Name) {
+			continue
+		}
+		switch info.Role {
+		case ui.RoleSwitch, ui.RoleToggleButton, ui.RoleCheckBox, ui.RolePopUpButton, ui.RoleComboBox:
+			seen[info.Name] = true
+			candidates = append(candidates, info)
+		}
+		if len(candidates) >= maxControls {
+			break
+		}
+	}
+
+	for _, info := range candidates {
+		cur, ok := tt.AccessByRole(info.Role, info.Name)
+		if !ok || cur.Offscreen || cur.Bounds.W <= 0 {
+			continue
+		}
+		tt.MoveTo(cur.Bounds.Center())
+		gpuDiffSettle(tt, 2)
+		tt.ClickAt(cur.Bounds.Center())
+		gpuDiffSettle(tt, 3)
+		slug := gpuDiffSlug(info.Name)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID:          fmt.Sprintf("%s-act-%s", prefix, slug),
+			Group:       group,
+			Kind:        "action",
+			Tags:        append(slices.Clone(tags), "actions", "auto-control"),
+			Description: fmt.Sprintf("%s: auto-discovered %s %q clicked", prefix, gpuDiffRoleName(info.Role), info.Name),
+			Width:       w,
+			Height:      h,
+			Theme:       theme,
+		})
+		// Restore cleanly: Esc closes popups/menus; second click restores toggles/switches.
+		if info.Role == ui.RolePopUpButton || info.Role == ui.RoleComboBox {
+			tt.Key(0, ui.KeyEscape)
+		} else if cur2, ok := tt.AccessByRole(info.Role, info.Name); ok && !cur2.Offscreen {
+			tt.ClickAt(cur2.Bounds.Center())
+		}
+		gpuDiffSettle(tt, 3)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Full Exhaustive Suite Runner
+// ---------------------------------------------------------------------------
+func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
+	t := sess.t
+	scale := sess.scale
+
+	// 1. Home idle + sidebar hover
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Screen = ScreenHome
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "main-jp", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 4)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "home-idle-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "home"},
+			Description: "Desktop 1280x800 Home idle with sidebar and search input",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		// Hover sidebar Queue item to test real hover visual state.
+		if nav, ok := tt.AccessByRole(ui.RoleButton, locales.NavQueue()); ok && !nav.Offscreen {
+			tt.MoveTo(nav.Bounds.Center())
+			gpuDiffSettle(tt, 2)
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "home-idle-hover-nav-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "home", "actions", "hover"},
+				Description: "Desktop 1280x800 Home hovering Queue nav item",
+				Width:       1280, Height: 800, Theme: theme,
+			})
+		}
+		tt.Close()
+	}
+
+	// 2. Home pasted link preview cards + dock + hover
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Screen = ScreenHome
+		art, coverURL := gpuDiffAttachDeterministicArt(a)
+		s := a.Store
+		u1 := "https://music.apple.com/jp/album/meisekiha/1700000001"
+		u2 := "https://music.apple.com/jp/song/haruhikage/1700000002"
+		s.SetOmniText(u1 + "\n" + u2)
+		s.Omni.Links[0].State = store.LinkReady
+		s.Omni.Links[0].Lookup = client.Lookup{
+			Type: "album", ID: "1700000001", Title: "Meisekiha", ArtistName: "MyGO!!!!!",
+			ArtworkURL: coverURL, Storefront: "jp", TrackCount: 13,
+		}
+		s.Omni.Links[1].State = store.LinkReady
+		s.Omni.Links[1].Lookup = client.Lookup{
+			Type: "song", ID: "1700000002", Title: "Haruhikage", ArtistName: "MyGO!!!!!",
+			ArtworkURL: coverURL, Storefront: "jp", TrackCount: 1,
+			Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "9", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1, SongState: domain.AudioDone},
+		}
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettleWithArt(art, tt, 4)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "home-links-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "home"},
+			Description: "Desktop 1280x800 Home pasted link preview cards + dock (layout & a11y)",
+			Width:       1280, Height: 800, Theme: theme,
+			KeyTexts: []string{"Meisekiha", "MyGO!!!!!", "Ready", "In your library"},
+		})
+		if r, ok := tt.Find("Meisekiha"); ok {
+			tt.MoveTo(r.Center())
+			gpuDiffSettle(tt, 2)
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "home-links-hover-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "home", "actions", "hover"},
+				Description: "Desktop 1280x800 Home link preview card hover state",
+				Width:       1280, Height: 800, Theme: theme,
+			})
+		}
+		tt.Close()
+	}
+
+	// 3. Search Overview + auto-click EVERY group tab + scroll
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Screen = ScreenHome
+		art, coverURL := gpuDiffAttachDeterministicArt(a)
+		s := a.Store
+		s.SetOmniText("meisekiha")
+		s.WantSearch("meisekiha")
+		albums := make([]client.SearchHit, 0, 8)
+		for i := 1; i <= 8; i++ {
+			albums = append(albums, client.SearchHit{
+				Type: "album", ID: fmt.Sprintf("a%d", i),
+				Name: fmt.Sprintf("Album %d", i), ArtistName: "MyGO!!!!!",
+				ArtworkURL: coverURL, ReleaseDate: "2024-05-01", TrackCount: 12,
+			})
+		}
+		songs := make([]client.SearchHit, 0, 6)
+		for i := 1; i <= 6; i++ {
+			songs = append(songs, client.SearchHit{
+				Type: "song", ID: fmt.Sprintf("s%d", i),
+				Name: fmt.Sprintf("Song %d", i), ArtistName: "MyGO!!!!!",
+				AlbumName: "Meisekiha", ArtworkURL: coverURL,
+			})
+		}
+		s.Search.Result = &client.SearchResult{
+			Albums:    &client.HitGroup{Items: albums},
+			Artists:   &client.HitGroup{Items: []client.SearchHit{{Type: "artist", ID: "ar1", Name: "MyGO!!!!!", ArtworkURL: coverURL}}},
+			Songs:     &client.HitGroup{Items: songs},
+			Playlists: &client.HitGroup{Items: []client.SearchHit{{Type: "playlist", ID: "pl1", Name: "MyGO Essentials", ArtistName: "Apple Music", ArtworkURL: coverURL}}},
+		}
+		s.Search.Status = store.SearchReady
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettleWithArt(art, tt, 4)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "home-search-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "home", "search"},
+			Description: "Desktop 1280x800 Search Overview grid + group tabs",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		// Scroll down & back to top first (before clicking tabs moves keyboard focus), then click every Search tab!
+		gpuDiffCrawlScroll(sess, tt, "home-search-1280", "home-search-1280", "desktop", theme, 1280, 800, []string{"core", "home", "search"}, ui.Point{X: 760, Y: 420})
+		gpuDiffCrawlTabsAndSegments(sess, tt, "home-search-1280", "desktop", theme, 1280, 800, []string{"core", "home", "search"}, art)
+		tt.Close()
+	}
+
+	// 4. Queue active hero + 20-album cover wall + auto-click EVERY queue tab + scroll
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Screen = ScreenQueue
+		art, coverURL := gpuDiffAttachDeterministicArt(a)
+		gpuDiffPopulateQueueWall(a, coverURL, 20)
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettleWithArt(art, tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "queue-wall-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "queue"},
+			Description: "Desktop 1280x800 Queue active hero + 20 finished albums cover wall (deterministic art wait)",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		gpuDiffCrawlScroll(sess, tt, "queue-wall-1280", "queue-wall-1280", "desktop", theme, 1280, 800, []string{"core", "queue"}, ui.Point{X: 760, Y: 520})
+		gpuDiffCrawlTabsAndSegments(sess, tt, "queue-wall-1280", "desktop", theme, 1280, 800, []string{"core", "queue"}, art)
+		tt.Close()
+	}
+
+	// 5. Queue cover wall on exact frame 1 of animated sidebar collapse (20 albums avoids count-row threshold)
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Screen = ScreenQueue
+		art, coverURL := gpuDiffAttachDeterministicArt(a)
+		gpuDiffPopulateQueueWall(a, coverURL, 20)
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, false)
+		gpuDiffSettleWithArt(art, tt, 5)
+		if btn, ok := tt.AccessByRole(ui.RoleButton, locales.SidebarHide()); ok && !btn.Offscreen {
+			// ClickAt already advances the frame of the click; capture immediately
+			// while sidebar collapse animation is on frame 1 so pre-expanded covers
+			// cannot hide behind a completed 200ms animation.
+			tt.ClickAt(btn.Bounds.Center())
+			tt.Frame()
+		}
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "queue-sidebar-collapse-f1-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "queue", "motion"},
+			Description: "Desktop 1280x800 Queue cover wall frame 1 during animated sidebar collapse",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		tt.Close()
+	}
+
+	// 6. Album detail + hover track + scroll down & top-return parity
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		art, coverURL := gpuDiffAttachDeterministicArt(a)
+		job := domain.Job{
+			ID: "j-alb", Type: "album", Status: domain.JobRunning,
+			Title: "Meisekiha", ArtistName: "MyGO!!!!!", ArtworkURL: coverURL,
+			TotalItems: 12, CompletedItems: 6, CreatedAt: gpuDiffFixedNow.Add(-5 * time.Minute),
+		}
+		a.Store.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{job}})
+		held := a.Store.Job(job.ID)
+		items := make([]domain.JobItem, 0, 12)
+		for i := 1; i <= 12; i++ {
+			st := domain.ItemCompleted
+			var prog domain.ItemProgress
+			if i == 7 {
+				st = domain.ItemDownloading
+				prog = domain.ItemProgress{Download: 0.48}
+			} else if i > 7 {
+				st = domain.ItemQueued
+			}
+			items = append(items, domain.JobItem{
+				ID: fmt.Sprintf("t%d", i), Index: i,
+				Title: fmt.Sprintf("Track %02d — Haruhikage", i), Artist: "MyGO!!!!!",
+				Status: st, DurationMS: 220000 + i*4000, Progress: prog,
+			})
+		}
+		held.Items = items
+		held.Activity = []store.Activity{
+			{At: gpuDiffFixedNow.Add(-15 * time.Second), Text: "Track 6 saved · 48.2 MB", Kind: store.ActivityDone},
+			{At: gpuDiffFixedNow.Add(-5 * time.Second), Text: "Track 7 downloading ALAC 24-bit/96kHz", Kind: store.ActivityInfo},
+		}
+		a.OpenJob(job.ID)
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettleWithArt(art, tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "album-detail-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "album"},
+			Description: "Desktop 1280x800 Album detail with hero, 4-stat grid, 12 tracks & activity",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		if r, ok := tt.Find("Track 01 — Haruhikage"); ok {
+			tt.MoveTo(r.Center())
+			gpuDiffSettle(tt, 2)
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "album-detail-track-hover-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "album", "actions", "hover"},
+				Description: "Desktop 1280x800 Album detail track row hover state",
+				Width:       1280, Height: 800, Theme: theme,
+			})
+		}
+		gpuDiffCrawlScroll(sess, tt, "album-detail-1280", "album-detail-1280", "desktop", theme, 1280, 800, []string{"core", "album"}, ui.Point{X: 560, Y: 560})
+		tt.Close()
+	}
+
+	// 7. Library + auto-click every library tab
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp-primary", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
+		a.Go(ScreenLibrary)
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "library-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "library"},
+			Description: "Desktop 1280x800 Library view with synced account & filter bar",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		gpuDiffCrawlTabsAndSegments(sess, tt, "library-1280", "desktop", theme, 1280, 800, []string{"core", "library"}, nil)
+		tt.Close()
+	}
+
+	// 8. Setup welcome + auto-discovered controls
+	{
+		a, _ := newTestApp(mode.DefaultSettings())
+		a.Theme = theme
+		a.Go(ScreenSetup)
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "setup-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "setup"},
+			Description: "Desktop 1280x800 First-run Setup welcome screen",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		gpuDiffCrawlTabsAndSegments(sess, tt, "setup-1280", "desktop", theme, 1280, 800, []string{"core", "setup"}, nil)
+		tt.Close()
+	}
+
+	// 9. AUTO-DISCOVERY OF ALL SETTINGS SECTIONS (dynamically read from `settingsNav`!)
+	// Any new settings section or switch/tab/picker added in future PRs enters here automatically.
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true}
+		a.Store.Server.Accounts = []client.Account{
+			{ID: "a1", Name: "jp-primary-long-account@example.com", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive, Default: true},
+			{ID: "a2", Name: "us-alt-stream-account@example.com", Region: "us", Enabled: true, AppleLibrary: false, State: client.AccountActive, Position: 1},
+			{ID: "a3", Name: "cn-archive-lossless@example.com", Region: "cn", Enabled: true, AppleLibrary: true, State: client.AccountActive, Position: 2},
+			{ID: "a4", Name: "uk-atmos-binaural@example.com", Region: "gb", Enabled: false, AppleLibrary: false, State: client.AccountActive, Position: 3},
+		}
+		a.Store.Server.Hooks = &client.Hooks{
+			Enabled: true,
+			Entries: []client.HookEntry{{Name: "jellyfin", Type: "webhook", Enabled: true, Origin: "http://127.0.0.1:8096"}},
+		}
+		a.GoSettings("status")
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 6)
+
+		for _, grp := range settingsNav {
+			for _, pg := range grp.pages {
+				secID := pg.id
+				target := secID
+				if secID == "" {
+					secID = "status"
+					target = "status"
+				}
+				a.GoSettings(target)
+				gpuDiffSettle(tt, 5)
+				tags := []string{"settings", "settings-auto", secID}
+				var keyTexts []string
+				if secID == "status" {
+					keyTexts = []string{
+						"jp-primary-long-account@example.com",
+						"us-alt-stream-account@example.com",
+						"cn-archive-lossless@example.com",
+						"uk-atmos-binaural@example.com",
+					}
+				}
+				id := "auto-settings-" + secID + "-1280"
+				sess.capture(tt, gpuDiffCaptureOpts{
+					ID: id, Group: "desktop", Kind: "settings-auto", Tags: tags,
+					Description: fmt.Sprintf("Desktop 1280x800 auto-discovered Settings section %q", secID),
+					Width:       1280, Height: 800, Theme: theme, KeyTexts: keyTexts,
+				})
+				// Crawl up to 2 safe interactive switches/pickers/toggles inside each section (x > 420 skips sidebar & settings nav rail).
+				gpuDiffCrawlDiscoveredControls(sess, tt, id, "desktop", theme, 1280, 800, tags, 2, 420)
+			}
+		}
+		tt.Close()
+	}
+
+	// 10. Settings Status 4-account card at 1440x900 + Migrations at 1440x900
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true}
+		a.Store.Server.Accounts = []client.Account{
+			{ID: "a1", Name: "jp-primary-long-account@example.com", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive, Default: true},
+			{ID: "a2", Name: "us-alt-stream-account@example.com", Region: "us", Enabled: true, AppleLibrary: false, State: client.AccountActive, Position: 1},
+			{ID: "a3", Name: "cn-archive-lossless@example.com", Region: "cn", Enabled: true, AppleLibrary: true, State: client.AccountActive, Position: 2},
+			{ID: "a4", Name: "uk-atmos-binaural@example.com", Region: "gb", Enabled: false, AppleLibrary: false, State: client.AccountActive, Position: 3},
+		}
+		a.GoSettings("status")
+		tt := ui.NewTester(a.View, 1440, 900)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 6)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-multi-account-1440", Group: "desktop", Kind: "screen", Tags: []string{"settings", "status"},
+			Description: "Desktop 1440x900 Settings status card with 4 configured accounts",
+			Width:       1440, Height: 900, Theme: theme,
+		})
+		a.GoSettings("migrations")
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-migrations-1440", Group: "desktop", Kind: "screen", Tags: []string{"settings", "migrations"},
+			Description: "Desktop 1440x900 Settings Migrations section layout & line height",
+			Width:       1440, Height: 900, Theme: theme,
+		})
+		tt.Close()
+	}
+
+	// 11. Settings CDN Optimizer: 1048, 1440 fresh, 1048->1440 self-parity
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		gpuDiffPopulateCDNPresets(a)
+		a.GoSettings("network")
+		tt := ui.NewTester(a.View, 1440, 900)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 6)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-cdn-fresh-1440", Group: "desktop", Kind: "screen", Tags: []string{"settings", "network"},
+			Description: "Desktop 1440x900 Settings Network CDN Optimizer fresh mount (self-parity peer)",
+			Width:       1440, Height: 900, Theme: theme,
+		})
+		tt.Close()
+	}
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		gpuDiffPopulateCDNPresets(a)
+		a.GoSettings("network")
+		tt := ui.NewTester(a.View, 1048, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 6)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-cdn-1048", Group: "desktop", Kind: "screen", Tags: []string{"settings", "network"},
+			Description: "Desktop 1048x800 Settings Network CDN Optimizer preset grid",
+			Width:       1048, Height: 800, Theme: theme,
+		})
+		tt.Resize(1440, 900)
+		gpuDiffSettle(tt, 6)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-cdn-1048-to-1440", Group: "desktop", Kind: "roundtrip", Tags: []string{"settings", "network", "roundtrip"},
+			Description: "Desktop Settings CDN Optimizer mounted at 1048 then resized to 1440 (self-parity)",
+			Width:       1440, Height: 900, Theme: theme, ParityPeer: "settings-cdn-fresh-1440",
+		})
+		tt.Close()
+	}
+
+	// 12. Settings Hooks modal + keyboard Tab focus sweep + Esc close restore
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		a.Store.Server.Hooks = &client.Hooks{
+			Enabled: true,
+			Entries: []client.HookEntry{{Name: "jellyfin", Type: "webhook", Enabled: true, Origin: "http://127.0.0.1:8096"}},
+		}
+		a.GoSettings("hooks")
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-hooks-rest-1280", Group: "desktop", Kind: "screen", Tags: []string{"settings", "modals"},
+			Description: "Desktop 1280x800 Settings Hooks resting state (modal-close self-parity peer)",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		a.openHookSheet(&a.Store.Server.Hooks.Entries[0], "")
+		gpuDiffSettle(tt, 5)
+		for _, info := range tt.AccessAll() {
+			if info.Role == ui.RoleTextField && !info.Offscreen && info.Bounds.W > 0 {
+				tt.ClickAt(info.Bounds.Center())
+				break
+			}
+		}
+		tt.Key(0, ui.KeyTab)
+		gpuDiffSettle(tt, 3)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-hooks-modal-focus-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"},
+			Description: "Desktop 1280x800 Settings Hooks webhook modal with keyboard Tab focus",
+			Width:       1280, Height: 800, Theme: theme, CheckFocusedInputMargin: true,
+		})
+		tt.Key(0, ui.KeyEscape)
+		gpuDiffSettle(tt, 4)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-hooks-modal-closed-1280", Group: "desktop", Kind: "roundtrip", Tags: []string{"settings", "modals", "actions", "roundtrip"},
+			Description: "Desktop 1280x800 Settings Hooks after Esc closing modal (self-parity vs rest)",
+			Width:       1280, Height: 800, Theme: theme, ParityPeer: "settings-hooks-rest-1280",
+		})
+		tt.Close()
+	}
+
+	// 13. Settings Rule sheet modal (picker + Custom rule editor + Esc restore)
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		a.GoSettings("rules")
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-rules-rest-1280", Group: "desktop", Kind: "screen", Tags: []string{"settings", "modals"},
+			Description: "Desktop 1280x800 Settings Rules resting state (modal-close self-parity peer)",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		a.OpenRuleSheet("")
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-rule-sheet-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"},
+			Description: "Desktop 1280x800 Settings output rule preset picker modal",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		if btn, ok := tt.AccessByRole(ui.RoleButton, "Custom rule"); ok && !btn.Offscreen {
+			tt.ClickAt(btn.Bounds.Center())
+			gpuDiffSettle(tt, 5)
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "settings-rule-editor-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"},
+				Description: "Desktop 1280x800 Settings output rule full editor form",
+				Width:       1280, Height: 800, Theme: theme,
+			})
+		}
+		tt.Key(0, ui.KeyEscape)
+		gpuDiffSettle(tt, 4)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-rule-sheet-closed-1280", Group: "desktop", Kind: "roundtrip", Tags: []string{"settings", "modals", "actions", "roundtrip"},
+			Description: "Desktop 1280x800 Settings Rules after Esc closing modal (self-parity vs rest)",
+			Width:       1280, Height: 800, Theme: theme, ParityPeer: "settings-rules-rest-1280",
+		})
+		tt.Close()
+	}
+
+	// 14. Fullscreen Player: default, closed-pane, queue-pane, slider drags, mute click, 390->1280 & pane roundtrips
+	{
+		a, art, _ := gpuDiffNewPlayerApp(t, theme, false, false)
+		a.Player.expanded.Set(true)
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettleWithArt(art, tt, 6)
+		tt.MoveTo(ui.Point{X: 640, Y: 400})
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "player-deck-1280", Group: "desktop", Kind: "screen", Tags: []string{"player"},
+			Description: "Desktop 1280x800 Expanded Fullscreen Player (live glow, cover shadow, sliders)",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+
+		// Real pointer drag on Seek slider + Volume slider!
+		if seek, ok := tt.AccessByRole(ui.RoleSlider, locales.PlayerSeek()); ok && !seek.Offscreen {
+			from := ui.Point{X: seek.Bounds.X + seek.Bounds.W*0.25, Y: seek.Bounds.Center().Y}
+			to := ui.Point{X: seek.Bounds.X + seek.Bounds.W*0.65, Y: seek.Bounds.Center().Y}
+			tt.Drag(from, to)
+			gpuDiffSettle(tt, 3)
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "player-deck-seek-drag-1280", Group: "desktop", Kind: "action", Tags: []string{"player", "actions", "drag"},
+				Description: "Desktop 1280x800 Fullscreen Player after real pointer drag on Seek slider",
+				Width:       1280, Height: 800, Theme: theme,
+			})
+		}
+		if vol, ok := tt.AccessByRole(ui.RoleSlider, locales.PlayerVolume()); ok && !vol.Offscreen {
+			from := ui.Point{X: vol.Bounds.X + vol.Bounds.W*0.7, Y: vol.Bounds.Center().Y}
+			to := ui.Point{X: vol.Bounds.X + vol.Bounds.W*0.3, Y: vol.Bounds.Center().Y}
+			tt.Drag(from, to)
+			gpuDiffSettle(tt, 3)
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "player-deck-volume-drag-1280", Group: "desktop", Kind: "action", Tags: []string{"player", "actions", "drag"},
+				Description: "Desktop 1280x800 Fullscreen Player after real pointer drag on Volume slider",
+				Width:       1280, Height: 800, Theme: theme,
+			})
+		}
+
+		// Click Queue pane button to open Queue, then click again to establish true closed-pane peer!
+		if qBtn, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); ok && !qBtn.Offscreen {
+			tt.ClickAt(qBtn.Bounds.Center())
+			gpuDiffSettle(tt, 4)
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "player-deck-queue-open-1280", Group: "desktop", Kind: "action", Tags: []string{"player", "actions"},
+				Description: "Desktop 1280x800 Fullscreen Player with Queue pane open",
+				Width:       1280, Height: 800, Theme: theme,
+			})
+			// Close Queue pane cleanly so we get the exact desktop closed-pane reference!
+			if qBtn2, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); ok && !qBtn2.Offscreen {
+				tt.ClickAt(qBtn2.Bounds.Center())
+				gpuDiffSettle(tt, 4)
+			}
+		}
+		tt.Close()
+	}
+
+	// Clean fresh closed-pane desktop peer (no prior drag mutations!)
+	{
+		a, art, _ := gpuDiffNewPlayerApp(t, theme, false, false)
+		a.Player.expanded.Set(true)
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettleWithArt(art, tt, 6)
+		tt.MoveTo(ui.Point{X: 640, Y: 400})
+		gpuDiffSettle(tt, 4)
+		// Toggle Lyrics off (if default-open) to get true desktop centered-cover closed-pane state.
+		if lBtn, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerLyrics()); ok && !lBtn.Offscreen && lBtn.Checked {
+			tt.ClickAt(lBtn.Bounds.Center())
+			gpuDiffSettle(tt, 4)
+		}
+		tt.MoveTo(ui.Point{X: 640, Y: 400})
+		gpuDiffSettle(tt, 4)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "player-deck-closed-1280", Group: "desktop", Kind: "screen", Tags: []string{"player"},
+			Description: "Desktop 1280x800 Fullscreen Player with side pane closed (centered cover peer)",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		tt.Close()
+	}
+
+	// 15. Fullscreen Player mounted at 390 then widened to 1280 (self-parity vs player-deck-1280)
+	{
+		a, art, _ := gpuDiffNewPlayerApp(t, theme, false, false)
+		a.Player.expanded.Set(true)
+		tt := ui.NewTester(a.View, 390, 844)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettleWithArt(art, tt, 5)
+		tt.Resize(1280, 800)
+		gpuDiffSettleWithArt(art, tt, 6)
+		tt.MoveTo(ui.Point{X: 640, Y: 400})
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "roundtrip-player-deck-1280", Group: "desktop", Kind: "roundtrip", Tags: []string{"player", "roundtrip"},
+			Description: "Desktop 1280x800 Fullscreen Player mounted at 390x844 then widened to 1280x800 (self-parity)",
+			Width:       1280, Height: 800, Theme: theme, ParityPeer: "player-deck-1280",
+		})
+		tt.Close()
+	}
+
+	// 16. Fullscreen Player pane state after closing queue on 390 and widening (self-parity vs player-deck-closed-1280!)
+	{
+		a, art, _ := gpuDiffNewPlayerApp(t, theme, false, false)
+		a.Player.expanded.Set(true)
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettleWithArt(art, tt, 5)
+		tt.MoveTo(ui.Point{X: 640, Y: 400})
+		gpuDiffSettle(tt, 4)
+		if btn, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); ok && !btn.Offscreen {
+			tt.ClickAt(btn.Bounds.Center())
+			gpuDiffSettle(tt, 4)
+		}
+		tt.Resize(390, 844)
+		gpuDiffSettle(tt, 5)
+		if btn, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); ok && !btn.Offscreen {
+			tt.ClickAt(btn.Bounds.Center())
+			gpuDiffSettle(tt, 5)
+		}
+		tt.Resize(1280, 800)
+		gpuDiffSettleWithArt(art, tt, 6)
+		tt.MoveTo(ui.Point{X: 640, Y: 400})
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "roundtrip-player-panes-1280", Group: "desktop", Kind: "roundtrip", Tags: []string{"player", "roundtrip"},
+			Description: "Desktop 1280x800 Fullscreen Player after closing Queue on 390 and widening (self-parity vs closed-pane)",
+			Width:       1280, Height: 800, Theme: theme, ParityPeer: "player-deck-closed-1280",
+		})
+		tt.Close()
+	}
+
+	// 17. Dolby Atmos 16-ch Spatial Stage + Toast + Orbit/FP toggle + Mute All/Restore + 3D Drag + Tuning popover
+	{
+		a, art, _ := gpuDiffNewPlayerApp(t, theme, true, true)
+		a.Player.expanded.Set(true)
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettleWithArt(art, tt, 5)
+		tt.MoveTo(ui.Point{X: 640, Y: 400})
+		gpuDiffSettle(tt, 4)
+		if err := tt.Click(locales.PlayerSpatial()); err != nil {
+			t.Fatalf("open spatial stage: %v", err)
+		}
+		gpuDiffSettle(tt, 5)
+		a.Store.Notice = store.Notice{Text: "Spatial mix copied", At: a.uiCtx().Now()}
+		a.Sync()
+		gpuDiffSettle(tt, 4)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "player-spatial-16ch-toast-1280", Group: "desktop", Kind: "screen", Tags: []string{"player", "spatial"},
+			Description: "Desktop 1280x800 Dolby Atmos 16-channel Spatial Stage with active Toast",
+			Width:       1280, Height: 800, Theme: theme, ToastText: "Spatial mix copied",
+		})
+		// Clear toast and exercise real Spatial controls: Mute All, Orbit/First-Person segments, and 3D stage drag!
+		a.Store.Notice = store.Notice{}
+		a.Sync()
+		gpuDiffSettle(tt, 2)
+		if mute, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerSpatialMuteAll()); ok && !mute.Offscreen {
+			tt.ClickAt(mute.Bounds.Center())
+			gpuDiffSettle(tt, 3)
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "player-spatial-mute-all-1280", Group: "desktop", Kind: "action", Tags: []string{"player", "spatial", "actions"},
+				Description: "Desktop 1280x800 Spatial Stage after clicking Mute all",
+				Width:       1280, Height: 800, Theme: theme,
+			})
+			if rest, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerSpatialRestoreAll()); ok && !rest.Offscreen {
+				tt.ClickAt(rest.Bounds.Center())
+				gpuDiffSettle(tt, 3)
+			}
+		}
+		gpuDiffCrawlTabsAndSegments(sess, tt, "player-spatial-1280", "desktop", theme, 1280, 800, []string{"player", "spatial"}, nil)
+		// Drag 3D stage viewport to verify interactive orbit camera rotation.
+		tt.Drag(ui.Point{X: 640, Y: 360}, ui.Point{X: 760, Y: 310})
+		gpuDiffSettle(tt, 4)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "player-spatial-drag-orbit-1280", Group: "desktop", Kind: "action", Tags: []string{"player", "spatial", "actions", "drag"},
+			Description: "Desktop 1280x800 Spatial Stage after real 3D orbit pointer drag",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		tt.Close()
+	}
+
+	// 18. Settings Account fresh + 1280->390->1280 roundtrip self-parity
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp-primary", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
+		a.GoSettings("account")
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 6)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-account-fresh-1280", Group: "desktop", Kind: "screen", Tags: []string{"settings", "account"},
+			Description: "Desktop 1280x800 Settings Account section fresh mount (self-parity peer)",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		tt.Close()
+	}
+	{
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp-primary", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
+		a.GoSettings("account")
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 5)
+		tt.Resize(390, 844)
+		gpuDiffSettle(tt, 5)
+		tt.Resize(1280, 800)
+		gpuDiffSettle(tt, 6)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "roundtrip-settings-account-1280", Group: "desktop", Kind: "roundtrip", Tags: []string{"settings", "account", "roundtrip"},
+			Description: "Desktop 1280x800 Settings Account section after 1280->390->1280 roundtrip (self-parity)",
+			Width:       1280, Height: 800, Theme: theme, ParityPeer: "settings-account-fresh-1280",
+		})
+		tt.Close()
+	}
+
+	// 19. Mobile 390x844 shell + auto-click every bottom nav tab + mini player expand
+	{
+		a, art, _ := gpuDiffNewPlayerApp(t, theme, true, false)
+		a.Screen = ScreenHome
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp-primary", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
+		tt := ui.NewTester(a.View, 390, 844)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettleWithArt(art, tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "mobile-home-390", Group: "mobile", Kind: "screen", Tags: []string{"mobile", "home"},
+			Description: "Mobile 390x844 Home with floating Liquid Glass tab bar & mini player",
+			Width:       390, Height: 844, Theme: theme,
+		})
+		for _, nav := range []struct {
+			id, lbl string
+		}{
+			{"queue", locales.NavQueue()},
+			{"library", locales.NavLibrary()},
+			{"settings", locales.NavSettings()},
+		} {
+			if btn, ok := tt.AccessByRole(ui.RoleButton, nav.lbl); ok && !btn.Offscreen {
+				tt.ClickAt(btn.Bounds.Center())
+				gpuDiffSettle(tt, 4)
+				sess.capture(tt, gpuDiffCaptureOpts{
+					ID: "mobile-nav-" + nav.id + "-390", Group: "mobile", Kind: "action", Tags: []string{"mobile", "actions"},
+					Description: fmt.Sprintf("Mobile 390x844 navigated to %s via bottom capsule", nav.id),
+					Width:       390, Height: 844, Theme: theme,
+				})
+			}
+		}
+		tt.Close()
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Artwork Tracker, Invariants & Helpers
+// ---------------------------------------------------------------------------
+type gpuDiffArtTracker struct {
+	post     chan func()
+	inFlight atomic.Int32
+}
+
+func gpuDiffAttachDeterministicArt(a *App) (*gpuDiffArtTracker, string) {
+	pngBytes := gpuDiffDeterministicCoverPNG()
+	tr := &gpuDiffArtTracker{post: make(chan func(), 256)}
+	a.Art = artwork.NewWith(func(fn func()) {
+		tr.post <- func() {
+			defer tr.inFlight.Add(-1)
+			fn()
+		}
+	}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		tr.inFlight.Add(1)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"image/png"}},
+			Body:       io.NopCloser(bytes.NewReader(pngBytes)),
+		}, nil
+	}))
+	return tr, "https://example.test/gpu-diff-cover/{w}x{h}bb.png"
+}
+
+// gpuDiffSettleWithArt deterministically drains every started cover decode and
+// waits until zero requests remain in flight across two consecutive settled
+// frames (no blind frame countdown flakes).
+func gpuDiffSettleWithArt(art *gpuDiffArtTracker, tt *ui.Tester, minFrames int) {
+	if art == nil {
+		gpuDiffSettle(tt, minFrames)
+		return
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	quietFrames := 0
+	for i := 0; i < 120; i++ {
+		drainedAny := false
+		for {
+			select {
+			case fn := <-art.post:
+				fn()
+				drainedAny = true
+			default:
+				goto stepFrame
+			}
+		}
+	stepFrame:
+		tt.Frame()
+		tt.Advance(25 * time.Millisecond)
+		if i+1 >= minFrames && !drainedAny && art.inFlight.Load() <= 0 {
+			quietFrames++
+			if quietFrames >= 2 {
+				tt.Frame()
+				return
+			}
+		} else {
+			quietFrames = 0
+		}
+		if time.Now().After(deadline) {
+			tt.Frame()
+			return
+		}
+		if art.inFlight.Load() > 0 {
+			select {
+			case fn := <-art.post:
+				fn()
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}
+	tt.Frame()
 }
 
 func parseGPUDiffSceneFilter(raw string) map[string]bool {
@@ -256,72 +1372,6 @@ func parseGPUDiffThemes(raw string) []string {
 	}
 }
 
-func gpuDiffMatchesFilter(spec gpuDiffSceneSpec, filter map[string]bool) bool {
-	if len(filter) == 0 {
-		return true
-	}
-	if filter[spec.ID] || filter[spec.Group] {
-		return true
-	}
-	for _, tag := range spec.Tags {
-		if filter[tag] {
-			return true
-		}
-	}
-	return false
-}
-
-func captureGPUDiffScene(t *testing.T, outDir string, spec gpuDiffSceneSpec, scale float32) gpuDiffSceneRecord {
-	t.Helper()
-	t0 := time.Now()
-	tt, cleanup := spec.Run(t, spec.Theme, scale)
-	if cleanup != nil {
-		defer cleanup()
-	}
-	defer tt.Close()
-
-	img := testkit.RenderImage(t, tt)
-	pngName := spec.ID + ".png"
-	writeGPUDiffPNG(t, filepath.Join(outDir, pngName), img)
-
-	rec := gpuDiffSceneRecord{
-		ID:          spec.ID,
-		Group:       spec.Group,
-		Tags:        spec.Tags,
-		Description: spec.Description,
-		Width:       spec.Width,
-		Height:      spec.Height,
-		Scale:       scale,
-		Theme:       spec.Theme,
-		Locale:      gpuDiffLocale(),
-		ParityPeer:  spec.ParityPeer,
-		RenderMS:    float64(time.Since(t0).Microseconds()) / 1000.0,
-		PNG:         pngName,
-		Access:      collectGPUDiffAccess(tt),
-		Texts:       tt.Texts(),
-		Untracked:   len(tt.Untracked()),
-	}
-
-	for _, txt := range spec.KeyTexts {
-		if r, ok := tt.Find(txt); ok {
-			rec.KeyTextBoxes = append(rec.KeyTextBoxes, gpuDiffTextBox{
-				Text:   txt,
-				Bounds: roundGPUDiffRect(r),
-			})
-		}
-	}
-	rec.Issues = evaluateGPUDiffInvariants(tt, spec, rec.Access)
-
-	raw, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		t.Fatalf("%s: marshal scene json: %v", spec.ID, err)
-	}
-	if err := os.WriteFile(filepath.Join(outDir, spec.ID+".json"), append(raw, '\n'), 0o644); err != nil {
-		t.Fatalf("%s: write scene json: %v", spec.ID, err)
-	}
-	return rec
-}
-
 func roundGPUDiffRect(r ui.Rect) gpuDiffRect {
 	round1 := func(v float32) float32 { return float32(math.Round(float64(v)*10) / 10) }
 	return gpuDiffRect{
@@ -345,6 +1395,8 @@ func gpuDiffInteractiveRole(r ui.AccessRole) bool {
 
 func gpuDiffRoleName(r ui.AccessRole) string {
 	switch r {
+	case ui.RoleGroup:
+		return "group"
 	case ui.RoleButton:
 		return "button"
 	case ui.RoleToggleButton:
@@ -375,18 +1427,16 @@ func gpuDiffRoleName(r ui.AccessRole) string {
 		return "list"
 	case ui.RoleListItem:
 		return "listitem"
+	case ui.RoleScroll:
+		return "scroll"
+	case ui.RoleImage:
+		return "image"
 	case ui.RoleDialog:
 		return "dialog"
 	case ui.RoleHeading:
 		return "heading"
 	case ui.RoleRegion:
 		return "region"
-	case ui.RoleGroup:
-		return "group"
-	case ui.RoleScroll:
-		return "scroll"
-	case ui.RoleImage:
-		return "image"
 	case ui.RoleProgress:
 		return "progress"
 	case ui.RoleText:
@@ -420,27 +1470,24 @@ func collectGPUDiffAccess(tt *ui.Tester) []gpuDiffAccessNode {
 	return nodes
 }
 
-func evaluateGPUDiffInvariants(tt *ui.Tester, spec gpuDiffSceneSpec, nodes []gpuDiffAccessNode) []gpuDiffInvariantIssue {
+func evaluateGPUDiffInvariants(tt *ui.Tester, opts gpuDiffCaptureOpts, nodes []gpuDiffAccessNode) []gpuDiffInvariantIssue {
 	var issues []gpuDiffInvariantIssue
 
-	// 1. No visible control should extend outside the window bounds.
 	const eps = 1.5
 	for _, n := range nodes {
 		b := n.Bounds
-		if b.X < -eps || b.Y < -eps || b.X+b.W > spec.Width+eps || b.Y+b.H > spec.Height+eps {
+		if b.X < -eps || b.Y < -eps || b.X+b.W > opts.Width+eps || b.Y+b.H > opts.Height+eps {
 			bb := b
 			issues = append(issues, gpuDiffInvariantIssue{
 				Kind:    "window-overflow",
-				Message: fmt.Sprintf("control %s %q extends outside %.0fx%.0f (rect=%.1f,%.1f %.1fx%.1f)", n.Role, n.Name, spec.Width, spec.Height, b.X, b.Y, b.W, b.H),
+				Message: fmt.Sprintf("control %s %q extends outside %.0fx%.0f (rect=%.1f,%.1f %.1fx%.1f)", n.Role, n.Name, opts.Width, opts.Height, b.X, b.Y, b.W, b.H),
 				Bounds:  &bb,
 			})
 		}
 	}
 
-	// 2. When a toast is active, its rendered box must not overlap interactive controls.
-	if spec.ToastText != "" {
-		if toastRect, ok := tt.Find(spec.ToastText); ok && toastRect.W > 0 && toastRect.H > 0 {
-			// Toast pill pads around its text label (at least ~10 DIP vertically / 14 horizontally).
+	if opts.ToastText != "" {
+		if toastRect, ok := tt.Find(opts.ToastText); ok && toastRect.W > 0 && toastRect.H > 0 {
 			expanded := ui.Rect{
 				X: toastRect.X - 14,
 				Y: toastRect.Y - 8,
@@ -451,7 +1498,7 @@ func evaluateGPUDiffInvariants(tt *ui.Tester, spec gpuDiffSceneSpec, nodes []gpu
 				if info.Offscreen || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
 					continue
 				}
-				if !gpuDiffInteractiveRole(info.Role) || info.Name == spec.ToastText {
+				if !gpuDiffInteractiveRole(info.Role) || info.Name == opts.ToastText {
 					continue
 				}
 				nb := info.Bounds
@@ -459,7 +1506,7 @@ func evaluateGPUDiffInvariants(tt *ui.Tester, spec gpuDiffSceneSpec, nodes []gpu
 					bb := roundGPUDiffRect(nb)
 					issues = append(issues, gpuDiffInvariantIssue{
 						Kind:    "toast-overlap",
-						Message: fmt.Sprintf("toast %q (y=%.1f..%.1f) overlaps %s %q (y=%.1f..%.1f)", spec.ToastText, expanded.Y, expanded.Y+expanded.H, gpuDiffRoleName(info.Role), info.Name, nb.Y, nb.Y+nb.H),
+						Message: fmt.Sprintf("toast %q (y=%.1f..%.1f) overlaps %s %q (y=%.1f..%.1f)", opts.ToastText, expanded.Y, expanded.Y+expanded.H, gpuDiffRoleName(info.Role), info.Name, nb.Y, nb.Y+nb.H),
 						Bounds:  &bb,
 					})
 				}
@@ -467,8 +1514,7 @@ func evaluateGPUDiffInvariants(tt *ui.Tester, spec gpuDiffSceneSpec, nodes []gpu
 		}
 	}
 
-	// 3. When checking a focused input inside a modal, make sure the focus target exists.
-	if spec.CheckFocusedInputMargin {
+	if opts.CheckFocusedInputMargin {
 		foundFocus := false
 		for _, n := range nodes {
 			if n.Focused {
@@ -506,8 +1552,6 @@ func gpuDiffDeterministicCoverPNG() []byte {
 	raw := image.NewRGBA(image.Rect(0, 0, 96, 96))
 	for y := range 96 {
 		for x := range 96 {
-			// Smooth diagonal gradient + crisp center medallion so artwork,
-			// backdrop glow shaders, and cover drop shadows render deterministically.
 			r := uint8(35 + (x*165)/96)
 			g := uint8(55 + (y*120)/96)
 			b := uint8(195 - (x*95)/96)
@@ -523,40 +1567,6 @@ func gpuDiffDeterministicCoverPNG() []byte {
 		panic(err)
 	}
 	return buf.Bytes()
-}
-
-func gpuDiffAttachDeterministicArt(a *App) (chan func(), string) {
-	pngBytes := gpuDiffDeterministicCoverPNG()
-	artPost := make(chan func(), 64)
-	a.Art = artwork.NewWith(func(fn func()) {
-		select {
-		case artPost <- fn:
-		default:
-		}
-	}, roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"image/png"}},
-			Body:       io.NopCloser(bytes.NewReader(pngBytes)),
-		}, nil
-	}))
-	return artPost, "https://example.test/gpu-diff-cover/{w}x{h}bb.png"
-}
-
-func gpuDiffDrainArt(artPost chan func(), tt *ui.Tester, frames int) {
-	for range frames {
-		for {
-			select {
-			case fn := <-artPost:
-				fn()
-			default:
-				goto drained
-			}
-		}
-	drained:
-		tt.Frame()
-		tt.Advance(25 * time.Millisecond)
-	}
 }
 
 func gpuDiffLocale() string {
@@ -619,16 +1629,9 @@ func gpuDiffSpatial16Snapshot(mix spatial.ObjectMix, tuning spatial.Tuning, orie
 	}
 	for i, b := range beds {
 		o := spatial.SceneObject{
-			Index:  i,
-			Bed:    b.name,
-			IsLFE:  b.lfe,
-			Active: true,
-			X:      b.x,
-			Y:      b.y,
-			Z:      b.z,
-			Gain:   1,
-			RMS:    0.26 + float32(i%4)*0.04,
-			Peak:   0.46 + float32(i%3)*0.06,
+			Index: i, Bed: b.name, IsLFE: b.lfe, Active: true,
+			X: b.x, Y: b.y, Z: b.z, Gain: 1,
+			RMS: 0.26 + float32(i%4)*0.04, Peak: 0.46 + float32(i%3)*0.06,
 		}
 		o.Soloed = mix.Soloed(i)
 		o.Muted = mix.Muted(i)
@@ -638,14 +1641,9 @@ func gpuDiffSpatial16Snapshot(mix spatial.ObjectMix, tuning spatial.Tuning, orie
 	for i := 10; i < 16; i++ {
 		angle := float64(i-10) * math.Pi / 3.0
 		o := spatial.SceneObject{
-			Index:  i,
-			Active: true,
-			X:      float32(0.75 * math.Cos(angle)),
-			Y:      float32(0.75 * math.Sin(angle)),
-			Z:      0.45 + float32((i-10)%3)*0.2,
-			Gain:   1,
-			RMS:    0.30 + float32((i-10)%3)*0.05,
-			Peak:   0.54 + float32((i-10)%3)*0.05,
+			Index: i, Active: true,
+			X: float32(0.75 * math.Cos(angle)), Y: float32(0.75 * math.Sin(angle)), Z: 0.45 + float32((i-10)%3)*0.2,
+			Gain: 1, RMS: 0.30 + float32((i-10)%3)*0.05, Peak: 0.54 + float32((i-10)%3)*0.05,
 		}
 		o.Soloed = mix.Soloed(i)
 		o.Muted = mix.Muted(i)
@@ -655,7 +1653,7 @@ func gpuDiffSpatial16Snapshot(mix spatial.ObjectMix, tuning spatial.Tuning, orie
 	return snap
 }
 
-func gpuDiffNewPlayerApp(t *testing.T, theme string, flatBackdrop bool, withSpatial16 bool) (*App, chan func(), string) {
+func gpuDiffNewPlayerApp(t *testing.T, theme string, flatBackdrop bool, withSpatial16 bool) (*App, *gpuDiffArtTracker, string) {
 	t.Helper()
 	prefs := mode.DefaultSettings()
 	prefs.Mode = mode.Standalone
@@ -663,9 +1661,20 @@ func gpuDiffNewPlayerApp(t *testing.T, theme string, flatBackdrop bool, withSpat
 	a.Act = applyingActions{fakeActions: act, app: a}
 	a.Theme = theme
 	a.FlatBackdrop = flatBackdrop
-	artPost, coverURL := gpuDiffAttachDeterministicArt(a)
+	art, coverURL := gpuDiffAttachDeterministicArt(a)
 
 	p := NewPlayback()
+	p.Send = func(cmd string, val float64) {
+		st := p.State.Peek()
+		switch cmd {
+		case "seek":
+			st.Position = time.Duration(val * float64(time.Second))
+			p.Update(st)
+		case "volume":
+			st.Volume = val
+			p.Update(st)
+		}
+	}
 	a.Player = p
 	p.Available.Set(true)
 
@@ -716,7 +1725,7 @@ func gpuDiffNewPlayerApp(t *testing.T, theme string, flatBackdrop bool, withSpat
 		Signal:   sig,
 		Spatial:  spatialCtrl,
 	})
-	return a, artPost, coverURL
+	return a, art, coverURL
 }
 
 func gpuDiffPopulateCDNPresets(a *App) {
@@ -751,8 +1760,8 @@ func gpuDiffPopulateCDNPresets(a *App) {
 	}
 }
 
-func gpuDiffPopulateQueueWall(a *App, coverURL string) {
-	jobs := make([]domain.Job, 0, 9)
+func gpuDiffPopulateQueueWall(a *App, coverURL string, completedCount int) {
+	jobs := make([]domain.Job, 0, completedCount+1)
 	jobs = append(jobs, domain.Job{
 		ID:             "j-now",
 		Type:           "album",
@@ -764,7 +1773,7 @@ func gpuDiffPopulateQueueWall(a *App, coverURL string) {
 		CompletedItems: 6,
 		CreatedAt:      gpuDiffFixedNow.Add(-2 * time.Minute),
 	})
-	for i := 1; i <= 14; i++ {
+	for i := 1; i <= completedCount; i++ {
 		fin := gpuDiffFixedNow.Add(-time.Duration(i) * time.Hour)
 		jobs = append(jobs, domain.Job{
 			ID:             fmt.Sprintf("j-done-%d", i),
@@ -780,7 +1789,7 @@ func gpuDiffPopulateQueueWall(a *App, coverURL string) {
 		})
 	}
 	a.Store.ApplySnapshot(client.DownloadList{
-		StatusCounts: domain.JobStatusCounts{Running: 1, Completed: 14, Total: 15},
+		StatusCounts: domain.JobStatusCounts{Running: 1, Completed: completedCount, Total: completedCount + 1},
 		Downloads:    jobs,
 	})
 	a.Store.Job("j-now").Items = []domain.JobItem{
@@ -790,601 +1799,3 @@ func gpuDiffPopulateQueueWall(a *App, coverURL string) {
 	}
 	a.Sync()
 }
-
-func gpuDiffSceneSpecs() []gpuDiffSceneSpec {
-	return []gpuDiffSceneSpec{
-		// 1. Home idle
-		{
-			ID:          "home-idle-1280",
-			Tags:        []string{"core", "home"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Home idle with sidebar and search input",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Screen = ScreenHome
-				a.Store.Server.Read = gpuDiffFixedNow
-				a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "main-jp", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffSettle(tt, 4)
-				return tt, nil
-			},
-		},
-
-		// 2. Pasted links preview cards + dock (layout + a11y metadata)
-		{
-			ID:          "home-links-1280",
-			Tags:        []string{"core", "home"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Home pasted link preview cards + dock (layout & a11y)",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			KeyTexts:    []string{"Meisekiha", "MyGO!!!!!", "Ready", "In your library"},
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Screen = ScreenHome
-				artPost, coverURL := gpuDiffAttachDeterministicArt(a)
-				s := a.Store
-				u1 := "https://music.apple.com/jp/album/meisekiha/1700000001"
-				u2 := "https://music.apple.com/jp/song/haruhikage/1700000002"
-				s.SetOmniText(u1 + "\n" + u2)
-				s.Omni.Links[0].State = store.LinkReady
-				s.Omni.Links[0].Lookup = client.Lookup{
-					Type: "album", ID: "1700000001", Title: "Meisekiha", ArtistName: "MyGO!!!!!",
-					ArtworkURL: coverURL, Storefront: "jp", TrackCount: 13,
-				}
-				s.Omni.Links[1].State = store.LinkReady
-				s.Omni.Links[1].Lookup = client.Lookup{
-					Type: "song", ID: "1700000002", Title: "Haruhikage", ArtistName: "MyGO!!!!!",
-					ArtworkURL: coverURL, Storefront: "jp", TrackCount: 1,
-					Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "9", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1, SongState: domain.AudioDone},
-				}
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffDrainArt(artPost, tt, 5)
-				return tt, nil
-			},
-		},
-
-		// 3. Search overview
-		{
-			ID:          "home-search-1280",
-			Tags:        []string{"core", "home", "search"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Search Overview grid + group tabs",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Screen = ScreenHome
-				artPost, coverURL := gpuDiffAttachDeterministicArt(a)
-				s := a.Store
-				s.SetOmniText("meisekiha")
-				s.WantSearch("meisekiha")
-				albums := make([]client.SearchHit, 0, 5)
-				for i := 1; i <= 5; i++ {
-					albums = append(albums, client.SearchHit{
-						Type: "album", ID: fmt.Sprintf("a%d", i),
-						Name: fmt.Sprintf("Album %d", i), ArtistName: "MyGO!!!!!",
-						ArtworkURL: coverURL, ReleaseDate: "2024-05-01", TrackCount: 12,
-					})
-				}
-				s.Search.Result = &client.SearchResult{
-					Albums:  &client.HitGroup{Items: albums},
-					Artists: &client.HitGroup{Items: []client.SearchHit{{Type: "artist", ID: "ar1", Name: "MyGO!!!!!", ArtworkURL: coverURL}}},
-					Songs:   &client.HitGroup{Items: []client.SearchHit{{Type: "song", ID: "s1", Name: "Haruhikage", ArtistName: "MyGO!!!!!", AlbumName: "Meisekiha", ArtworkURL: coverURL}}},
-				}
-				s.Search.Status = store.SearchReady
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffDrainArt(artPost, tt, 5)
-				return tt, nil
-			},
-		},
-
-		// 4. Queue active hero + cover wall
-		{
-			ID:          "queue-wall-1280",
-			Tags:        []string{"core", "queue"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Queue active hero + 8 finished albums cover wall",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Screen = ScreenQueue
-				artPost, coverURL := gpuDiffAttachDeterministicArt(a)
-				gpuDiffPopulateQueueWall(a, coverURL)
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffDrainArt(artPost, tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 5. Queue cover wall on frame 1 of animated sidebar collapse
-		{
-			ID:          "queue-sidebar-collapse-f1-1280",
-			Tags:        []string{"core", "queue", "motion"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Queue cover wall frame 1 during animated sidebar collapse",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Screen = ScreenQueue
-				artPost, coverURL := gpuDiffAttachDeterministicArt(a)
-				gpuDiffPopulateQueueWall(a, coverURL)
-				tt := ui.NewTester(a.View, 1280, 800)
-				// Keep motion enabled so the 200ms sidebar collapse animation runs.
-				gpuDiffConfigureTester(tt, theme, scale, false)
-				gpuDiffDrainArt(artPost, tt, 6)
-				if btn, ok := tt.AccessByRole(ui.RoleButton, locales.SidebarHide()); ok && !btn.Offscreen {
-					tt.ClickAt(btn.Bounds.Center())
-					tt.Frame()
-					tt.Advance(16 * time.Millisecond)
-					tt.Frame()
-				}
-				return tt, nil
-			},
-		},
-
-		// 6. Album detail
-		{
-			ID:          "album-detail-1280",
-			Tags:        []string{"core", "album"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Album detail with hero, 4-stat grid, tracks & activity",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				artPost, coverURL := gpuDiffAttachDeterministicArt(a)
-				job := domain.Job{
-					ID: "j-alb", Type: "album", Status: domain.JobRunning,
-					Title: "Meisekiha", ArtistName: "MyGO!!!!!", ArtworkURL: coverURL,
-					TotalItems: 4, CompletedItems: 2, CreatedAt: gpuDiffFixedNow.Add(-5 * time.Minute),
-				}
-				a.Store.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{job}})
-				held := a.Store.Job(job.ID)
-				held.Items = []domain.JobItem{
-					{ID: "t1", Index: 1, Title: "Mayoiuta", Artist: "MyGO!!!!!", Status: domain.ItemCompleted, DurationMS: 212000},
-					{ID: "t2", Index: 2, Title: "Haruhikage", Artist: "MyGO!!!!!", Status: domain.ItemCompleted, DurationMS: 245000},
-					{ID: "t3", Index: 3, Title: "Hekitenbansou", Artist: "MyGO!!!!!", Status: domain.ItemDownloading, DurationMS: 230000, Progress: domain.ItemProgress{Download: 0.48}},
-					{ID: "t4", Index: 4, Title: "Shiori", Artist: "MyGO!!!!!", Status: domain.ItemQueued, DurationMS: 254000},
-				}
-				held.Activity = []store.Activity{
-					{At: gpuDiffFixedNow.Add(-15 * time.Second), Text: "Track 2 saved · 48.2 MB", Kind: store.ActivityDone},
-					{At: gpuDiffFixedNow.Add(-5 * time.Second), Text: "Track 3 downloading ALAC 24-bit/96kHz", Kind: store.ActivityInfo},
-				}
-				a.OpenJob(job.ID)
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffDrainArt(artPost, tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 6b. Library screen
-		{
-			ID:          "library-1280",
-			Tags:        []string{"core", "library"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Library view with synced account & filter bar",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Store.Conn.Phase = client.Live
-				a.Store.Server.Read = gpuDiffFixedNow
-				a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp-primary", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
-				a.Go(ScreenLibrary)
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffSettle(tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 6c. Setup welcome screen
-		{
-			ID:          "setup-1280",
-			Tags:        []string{"core", "setup"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 First-run Setup welcome screen",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(mode.DefaultSettings())
-				a.Theme = theme
-				a.Go(ScreenSetup)
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffSettle(tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 7. Settings home with 4 accounts (catches multi-account card vertical overflow)
-		{
-			ID:          "settings-multi-account-1280",
-			Tags:        []string{"settings", "status"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Settings system status card with 4 configured accounts",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			KeyTexts:    []string{"jp-primary-long-account@example.com", "us-alt-stream-account@example.com", "cn-archive-lossless@example.com", "uk-atmos-binaural@example.com"},
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Store.Conn.Phase = client.Live
-				a.Store.Server.Read = gpuDiffFixedNow
-				a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true}
-				a.Store.Server.Accounts = []client.Account{
-					{ID: "a1", Name: "jp-primary-long-account@example.com", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive, Default: true},
-					{ID: "a2", Name: "us-alt-stream-account@example.com", Region: "us", Enabled: true, AppleLibrary: false, State: client.AccountActive, Position: 1},
-					{ID: "a3", Name: "cn-archive-lossless@example.com", Region: "cn", Enabled: true, AppleLibrary: true, State: client.AccountActive, Position: 2},
-					{ID: "a4", Name: "uk-atmos-binaural@example.com", Region: "gb", Enabled: false, AppleLibrary: false, State: client.AccountActive, Position: 3},
-				}
-				a.GoSettings("status")
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffSettle(tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 8. Settings Migrations at 1440x900 (catches explanatory line-height shifts)
-		{
-			ID:          "settings-migrations-1440",
-			Tags:        []string{"settings", "migrations"},
-			Group:       "desktop",
-			Description: "Desktop 1440x900 Settings Migrations section layout & line height",
-			Width:       1440,
-			Height:      900,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Store.Conn.Phase = client.Live
-				a.Store.Server.Read = gpuDiffFixedNow
-				a.GoSettings("migrations")
-				tt := ui.NewTester(a.View, 1440, 900)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffSettle(tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 9. Settings CDN Optimizer at compact 1048x800
-		{
-			ID:          "settings-cdn-1048",
-			Tags:        []string{"settings", "network"},
-			Group:       "desktop",
-			Description: "Desktop 1048x800 Settings Network CDN Optimizer preset grid",
-			Width:       1048,
-			Height:      800,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Store.Server.Read = gpuDiffFixedNow
-				gpuDiffPopulateCDNPresets(a)
-				a.GoSettings("network")
-				tt := ui.NewTester(a.View, 1048, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffSettle(tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 10. Settings CDN Optimizer resized 1048 -> 1440 (catches frozen column count)
-		{
-			ID:          "settings-cdn-1048-to-1440",
-			Tags:        []string{"settings", "network", "roundtrip"},
-			Group:       "desktop",
-			Description: "Desktop Settings Network CDN Optimizer mounted at 1048x800 then resized to 1440x900",
-			Width:       1440,
-			Height:      900,
-			Theme:       "dark",
-			ParityPeer:  "settings-cdn-fresh-1440",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Store.Server.Read = gpuDiffFixedNow
-				gpuDiffPopulateCDNPresets(a)
-				a.GoSettings("network")
-				tt := ui.NewTester(a.View, 1048, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffSettle(tt, 5)
-				tt.Resize(1440, 900)
-				gpuDiffSettle(tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 11. Settings CDN Optimizer fresh at 1440x900 (self-parity reference for scene 10)
-		{
-			ID:          "settings-cdn-fresh-1440",
-			Tags:        []string{"settings", "network"},
-			Group:       "desktop",
-			Description: "Desktop 1440x900 Settings Network CDN Optimizer fresh mount (self-parity peer)",
-			Width:       1440,
-			Height:      900,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Store.Server.Read = gpuDiffFixedNow
-				gpuDiffPopulateCDNPresets(a)
-				a.GoSettings("network")
-				tt := ui.NewTester(a.View, 1440, 900)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffSettle(tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 12. Settings Hooks modal with focused input (catches focus-ring clip & input shrink)
-		{
-			ID:                      "settings-hooks-modal-focus-1280",
-			Tags:                    []string{"settings", "modals"},
-			Group:                   "desktop",
-			Description:             "Desktop 1280x800 Settings Hooks webhook modal with focused input",
-			Width:                   1280,
-			Height:                  800,
-			Theme:                   "dark",
-			CheckFocusedInputMargin: true,
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Store.Server.Read = gpuDiffFixedNow
-				a.Store.Server.Hooks = &client.Hooks{
-					Enabled: true,
-					Entries: []client.HookEntry{{Name: "jellyfin", Type: "webhook", Enabled: true, Origin: "http://127.0.0.1:8096"}},
-				}
-				a.GoSettings("hooks")
-				a.openHookSheet(&a.Store.Server.Hooks.Entries[0], "")
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffSettle(tt, 5)
-				// Focus a modal text input via keyboard Tab so :focus-visible paints the blue ring.
-				for _, info := range tt.AccessAll() {
-					if info.Role == ui.RoleTextField && !info.Offscreen && info.Bounds.W > 0 {
-						tt.ClickAt(info.Bounds.Center())
-						break
-					}
-				}
-				tt.Key(0, ui.KeyTab)
-				gpuDiffSettle(tt, 3)
-				return tt, nil
-			},
-		},
-
-		// 13. Settings Rule sheet modal
-		{
-			ID:          "settings-rule-sheet-1280",
-			Tags:        []string{"settings", "modals"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Settings output rule editor modal sheet",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Store.Server.Read = gpuDiffFixedNow
-				a.GoSettings("rules")
-				a.OpenRuleSheet("")
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffSettle(tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 14. Expanded Fullscreen Player (live glow backdrop + cover shadow + sliders + mute button)
-		{
-			ID:          "player-deck-1280",
-			Tags:        []string{"player"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Expanded Fullscreen Player (glow backdrop, cover shadow, sliders)",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, artPost, _ := gpuDiffNewPlayerApp(t, theme, false, false)
-				a.Player.expanded.Set(true)
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffDrainArt(artPost, tt, 8)
-				tt.MoveTo(ui.Point{X: 640, Y: 400})
-				gpuDiffSettle(tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 15. Expanded Fullscreen Player mounted narrow (390) then widened to 1280 (self-parity peer of scene 14)
-		{
-			ID:          "roundtrip-player-deck-1280",
-			Tags:        []string{"player", "roundtrip"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Fullscreen Player expanded at 390x844 then widened to 1280x800 (self-parity)",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			ParityPeer:  "player-deck-1280",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, artPost, _ := gpuDiffNewPlayerApp(t, theme, false, false)
-				a.Player.expanded.Set(true)
-				// Mount directly at phone width first so mount-time Peek/closure bugs surface on widen!
-				tt := ui.NewTester(a.View, 390, 844)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffDrainArt(artPost, tt, 6)
-				tt.Resize(1280, 800)
-				gpuDiffDrainArt(artPost, tt, 8)
-				tt.MoveTo(ui.Point{X: 640, Y: 400})
-				gpuDiffSettle(tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 16. Fullscreen Player Queue/Lyrics pane state across narrow->wide roundtrip
-		{
-			ID:          "roundtrip-player-panes-1280",
-			Tags:        []string{"player", "roundtrip"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Fullscreen Player pane state after closing queue on 390 and widening",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			ParityPeer:  "player-deck-1280",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, artPost, _ := gpuDiffNewPlayerApp(t, theme, false, false)
-				a.Player.expanded.Set(true)
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffDrainArt(artPost, tt, 6)
-				tt.MoveTo(ui.Point{X: 640, Y: 400})
-				gpuDiffSettle(tt, 4)
-				// Open Queue on desktop, shrink to 390, toggle Queue off on 390, widen back to 1280.
-				if btn, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); ok && !btn.Offscreen {
-					tt.ClickAt(btn.Bounds.Center())
-					gpuDiffSettle(tt, 4)
-				}
-				tt.Resize(390, 844)
-				gpuDiffSettle(tt, 5)
-				if btn, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); ok && !btn.Offscreen {
-					tt.ClickAt(btn.Bounds.Center())
-					gpuDiffSettle(tt, 5)
-				}
-				tt.Resize(1280, 800)
-				gpuDiffDrainArt(artPost, tt, 6)
-				tt.MoveTo(ui.Point{X: 640, Y: 400})
-				gpuDiffSettle(tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 17. Dolby Atmos 3D Spatial Stage with full 16-channel ribbon + active Toast
-		{
-			ID:          "player-spatial-16ch-toast-1280",
-			Tags:        []string{"player", "spatial"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Dolby Atmos 16-channel Spatial Stage with active Toast",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			ToastText:   "Spatial mix copied",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, artPost, _ := gpuDiffNewPlayerApp(t, theme, true, true)
-				a.Player.expanded.Set(true)
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffDrainArt(artPost, tt, 6)
-				tt.MoveTo(ui.Point{X: 640, Y: 400})
-				gpuDiffSettle(tt, 4)
-				if err := tt.Click(locales.PlayerSpatial()); err != nil {
-					t.Fatalf("open spatial stage: %v", err)
-				}
-				gpuDiffSettle(tt, 6)
-				// Trigger an active toast to verify clearance above the 16-channel ribbon.
-				a.Store.Notice = store.Notice{Text: "Spatial mix copied", At: a.uiCtx().Now()}
-				a.Sync()
-				gpuDiffSettle(tt, 4)
-				return tt, nil
-			},
-		},
-
-		// 18. Settings fresh at account section (self-parity reference for scene 19)
-		{
-			ID:          "settings-account-fresh-1280",
-			Tags:        []string{"settings", "account"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Settings Account section fresh mount (self-parity peer)",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Store.Server.Read = gpuDiffFixedNow
-				a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp-primary", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
-				a.GoSettings("account")
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffSettle(tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 19. Settings section preservation across 1280 -> 390 -> 1280 roundtrip
-		{
-			ID:          "roundtrip-settings-account-1280",
-			Tags:        []string{"settings", "account", "roundtrip"},
-			Group:       "desktop",
-			Description: "Desktop 1280x800 Settings Account section after 1280->390->1280 roundtrip (self-parity)",
-			Width:       1280,
-			Height:      800,
-			Theme:       "dark",
-			ParityPeer:  "settings-account-fresh-1280",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, _ := newTestApp(remoteSettings())
-				a.Theme = theme
-				a.Store.Server.Read = gpuDiffFixedNow
-				a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp-primary", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
-				a.GoSettings("account")
-				tt := ui.NewTester(a.View, 1280, 800)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffSettle(tt, 5)
-				tt.Resize(390, 844)
-				gpuDiffSettle(tt, 5)
-				tt.Resize(1280, 800)
-				gpuDiffSettle(tt, 6)
-				return tt, nil
-			},
-		},
-
-		// 20. Mobile 390x844 anchor (ensures desktop fixes never silently break mobile)
-		{
-			ID:          "mobile-home-390",
-			Tags:        []string{"mobile", "home"},
-			Group:       "mobile",
-			Description: "Mobile 390x844 Home with floating Liquid Glass tab bar & mini player",
-			Width:       390,
-			Height:      844,
-			Theme:       "dark",
-			Run: func(t *testing.T, theme string, scale float32) (*ui.Tester, func()) {
-				a, artPost, _ := gpuDiffNewPlayerApp(t, theme, true, false)
-				a.Screen = ScreenHome
-				a.Store.Server.Read = gpuDiffFixedNow
-				a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp-primary", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
-				tt := ui.NewTester(a.View, 390, 844)
-				gpuDiffConfigureTester(tt, theme, scale, true)
-				gpuDiffDrainArt(artPost, tt, 6)
-				return tt, nil
-			},
-		},
-	}
-}
-
-// Keep slices import used for deterministic helpers when expanded.
-var _ = slices.Sort[[]string]

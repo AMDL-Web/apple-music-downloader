@@ -7,6 +7,7 @@ import {
   diffSceneMetadata,
   encodePNG,
   parseArgs,
+  parseCoverProfile,
 } from './gpu-visual-diff.mjs';
 
 function makeSolidImage(w, h, [r, g, b, a = 255]) {
@@ -108,9 +109,11 @@ test('parseArgs handles flags and defaults cleanly', () => {
     '--head', '2325d395',
     '--strict-desktop',
     '--scenes', 'desktop',
+    '--ignore', 'settings-cdn-1048,mobile',
     '--theme', 'both',
     '--locale', 'zh-Hans',
     '--scale', '2',
+    '--no-coverage',
     '--list-scenes',
     '--json',
   ]);
@@ -118,9 +121,25 @@ test('parseArgs handles flags and defaults cleanly', () => {
   assert.equal(custom.head, '2325d395');
   assert.equal(custom.strictDesktop, true);
   assert.equal(custom.scenes, 'desktop');
+  assert.deepEqual(custom.ignore, ['settings-cdn-1048', 'mobile']);
   assert.equal(custom.theme, 'both');
   assert.equal(custom.locale, 'zh-Hans');
   assert.equal(custom.scale, 2);
+  assert.equal(custom.coverage, false);
   assert.equal(custom.listScenes, true);
   assert.equal(custom.json, true);
+});
+
+test('parseCoverProfile aggregates statement coverage accurately', () => {
+  const cov = parseCoverProfile([
+    'mode: set',
+    'amdl/apps/desktop/internal/ui/a.go:10.1,15.2 4 1',
+    'amdl/apps/desktop/internal/ui/a.go:20.1,25.2 6 0',
+    'amdl/apps/desktop/internal/ui/b.go:5.1,9.2 10 2',
+  ].join('\n'));
+  assert.equal(cov.totalStmts, 20);
+  assert.equal(cov.coveredStmts, 14);
+  assert.equal(cov.pct, 70);
+  assert.equal(cov.files[0].file, 'apps/desktop/internal/ui/a.go');
+  assert.equal(cov.files[0].uncovered, 6);
 });
