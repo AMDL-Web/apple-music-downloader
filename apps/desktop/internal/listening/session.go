@@ -3,6 +3,7 @@ package listening
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"runtime"
 	"slices"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
+	"github.com/SyngUp/amcore-hiro-go/eac3"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/player"
 	"github.com/SyngUp/amcore-hiro-go/player/audio"
@@ -505,7 +508,9 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		}
 		details = nil
 		if s.Failed || failure != nil {
-			st.Failure = playbackFailure(errors.Join(s.Err, failure))
+			joined := errors.Join(s.Err, failure)
+			st.Failure = playbackFailure(joined)
+			st.FailureDetail = playbackFailureDetail(joined)
 		}
 		path := p.Engine().SignalPath()
 		if path.TrackID == st.ID {
@@ -589,6 +594,31 @@ func playbackFailure(err error) string {
 		return d.Code
 	}
 	return "play"
+}
+
+// Closed-set diagnostic detail for client logs so spatial/decoder failures
+// stay distinguishable without leaking file paths or signed stream URLs.
+func playbackFailureDetail(err error) string {
+	switch {
+	case errors.Is(err, spatial.ErrInvalid):
+		return "spatial_invalid"
+	case errors.Is(err, spatial.ErrNoJOC):
+		return "spatial_no_joc"
+	case errors.Is(err, spatial.ErrUnsupported):
+		return "spatial_unsupported"
+	case errors.Is(err, eac3.ErrNoDolbyTrack), errors.Is(err, eac3.ErrBadConfig):
+		return "eac3_config"
+	case errors.Is(err, ammp4.ErrPlausibilityFailed):
+		return "plausibility"
+	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF):
+		return "eof"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return ""
+	}
 }
 
 func control(p *player.Player, c Command) error {
