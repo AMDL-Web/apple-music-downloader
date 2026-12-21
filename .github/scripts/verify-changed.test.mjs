@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 
 import {
   buildPackageGraph,
+  computeUiGpuFingerprintFromEntries,
+  computeWorkingTreeUiGpuFingerprint,
+  gitBlobSha1,
+  isUiGpuStampFile,
   needsWaitExample,
   parseGoListJson,
   planVerification,
@@ -129,4 +134,48 @@ test('global build/gate files and unknown change sets fall back to full make ver
   assert.equal(planVerification([], SAMPLE_GRAPH, { resolveGlob, unknownChanges: true }).mode, 'full');
   assert.equal(planVerification(['docs/guide.md'], SAMPLE_GRAPH, { resolveGlob, forceFull: true }).mode, 'full');
   assert.equal(planVerification([], SAMPLE_GRAPH, { resolveGlob }).mode, 'noop');
+});
+
+test('UI/GPU stamp file filter covers production UI/motion/theme/preview and gpu_motion_test only', () => {
+  for (const f of [
+    'apps/desktop/internal/ui/home.go',
+    'apps/desktop/internal/motion/spring.go',
+    'apps/desktop/internal/widgets/backdrop.go',
+    'apps/desktop/internal/app/preview.go',
+    'apps/desktop/internal/app/gpu_motion_test.go',
+    'apps/desktop/locales/en.json',
+    'internal/themes/palette.go',
+  ]) {
+    assert.equal(isUiGpuStampFile(f), true, f);
+  }
+  for (const f of [
+    'apps/desktop/internal/ui/home_test.go',
+    'apps/desktop/internal/golden/golden_test.go',
+    'internal/api/server.go',
+    'README.md',
+  ]) {
+    assert.equal(isUiGpuStampFile(f), false, f);
+  }
+});
+
+test('working-tree UI/GPU fingerprint matches committed git ls-tree blob hashes identically', () => {
+  const worktreeFp = computeWorkingTreeUiGpuFingerprint(process.cwd());
+  assert.ok(worktreeFp && /^[a-f0-9]{64}$/.test(worktreeFp));
+
+  assert.equal(gitBlobSha1(Buffer.from('hello\n')), 'ce013625030ba8dba906f756967f9e9ca394464a');
+
+  // Verify the working tree matches HEAD's ls-tree when clean on UI paths.
+  const raw = execFileSync('git', ['ls-tree', '-r', '-z', 'HEAD'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  const entries = [];
+  for (const rec of raw.split('\0')) {
+    if (!rec) continue;
+    const tab = rec.indexOf('\t');
+    if (tab === -1) continue;
+    const meta = rec.slice(0, tab).split(' ');
+    const rel = rec.slice(tab + 1);
+    if (meta[1] === 'blob' && isUiGpuStampFile(rel)) {
+      entries.push({ path: rel, blobSha: meta[2] });
+    }
+  }
+  assert.equal(worktreeFp, computeUiGpuFingerprintFromEntries(entries));
 });

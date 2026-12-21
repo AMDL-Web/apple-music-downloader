@@ -13,7 +13,8 @@
 //   node .github/scripts/verify-changed.mjs [--base <ref>] [--dry-run] [--all]
 //   node .github/scripts/verify-changed.mjs --files a.go,b.md --dry-run
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, globSync, lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, globSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,6 +54,99 @@ const UI_RENDER_TRIGGER_PATTERNS = [
   /^apps\/desktop\/internal\/mode\//,
   /^internal\/(themes|demo|fontpack)\//,
 ];
+
+// Production UI / motion / rendering / theme / preview paths (plus the hardware
+// GPU motion test itself) covered by the local pre-push GPU verification stamp.
+export const UI_GPU_STAMP_PATTERNS = [
+  /^apps\/desktop\/internal\/(ui|widgets|motion|artwork|testkit|mode)\//,
+  /^apps\/desktop\/internal\/app\/(?:preview[^/]*|gpu_motion_test)\.go$/,
+  /^apps\/desktop\/locales\//,
+  /^internal\/themes\//,
+];
+
+export const UI_GPU_STAMP_FILENAME = 'amdl-ui-visual-stamps.json';
+
+export function isUiGpuStampFile(file) {
+  const rel = String(file || '').trim().replaceAll('\\', '/').replace(/^\.\//, '');
+  if (!rel) return false;
+  if (rel.endsWith('_test.go') && rel !== 'apps/desktop/internal/app/gpu_motion_test.go') {
+    return false;
+  }
+  return UI_GPU_STAMP_PATTERNS.some((re) => re.test(rel));
+}
+
+export function gitBlobSha1(buf) {
+  return createHash('sha1')
+    .update(`blob ${buf.length}\0`)
+    .update(buf)
+    .digest('hex');
+}
+
+export function computeUiGpuFingerprintFromEntries(entries) {
+  const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const h = createHash('sha256');
+  for (const { path: rel, blobSha } of sorted) {
+    h.update(`${rel}\0${blobSha}\n`);
+  }
+  return h.digest('hex');
+}
+
+export function computeWorkingTreeUiGpuFingerprint(cwd = process.cwd()) {
+  let raw = '';
+  try {
+    raw = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+      cwd,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    return null;
+  }
+  const files = raw.split('\0').filter((f) => isUiGpuStampFile(f));
+  const entries = [];
+  for (const rel of files) {
+    const abs = path.join(cwd, rel);
+    if (!existsSync(abs)) continue;
+    try {
+      const st = lstatSync(abs);
+      if (!st.isFile()) continue;
+      entries.push({ path: rel, blobSha: gitBlobSha1(readFileSync(abs)) });
+    } catch {
+      return null;
+    }
+  }
+  return computeUiGpuFingerprintFromEntries(entries);
+}
+
+export function recordUiGpuVerificationStamp(mode, cwd = process.cwd()) {
+  try {
+    const fingerprint = computeWorkingTreeUiGpuFingerprint(cwd);
+    if (!fingerprint) return false;
+    const commonDirRaw = execFileSync('git', ['rev-parse', '--git-common-dir'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (!commonDirRaw) return false;
+    const stampPath = path.resolve(cwd, commonDirRaw, UI_GPU_STAMP_FILENAME);
+    let stamps = [];
+    if (existsSync(stampPath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(stampPath, 'utf8'));
+        if (Array.isArray(parsed?.stamps)) stamps = parsed.stamps;
+      } catch {}
+    }
+    const next = [
+      { fingerprint, mode, at: new Date().toISOString() },
+      ...stamps.filter((s) => s && s.fingerprint && s.fingerprint !== fingerprint),
+    ].slice(0, 32);
+    writeFileSync(stampPath, JSON.stringify({ version: 1, stamps: next }, null, 2) + '\n', 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // Non-Go / cross-package data files mapped directly to the Go packages that
 // load or validate them.
@@ -614,6 +708,7 @@ async function verifyGPU(required) {
   }
   rmSync(outDir, { recursive: true, force: true });
   console.log(`  ok gpu-banding (8 GPU scenes @2x, ${(r.ms / 1000).toFixed(2)}s)`);
+  recordUiGpuVerificationStamp(required ? 'verify-gpu' : 'verify-auto');
   return 0;
 }
 
