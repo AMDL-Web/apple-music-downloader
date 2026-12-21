@@ -136,6 +136,28 @@ func TestNowIsTheLatestStartedRunningJob(t *testing.T) {
 	}
 }
 
+func TestRunningJobsOrdersByStartTimeAscending(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	t1, t2, t3 := at(1), at(2), at(3)
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{
+		{ID: "r3", Status: domain.JobRunning, StartedAt: &t3, CreatedAt: at(30)},
+		{ID: "r2", Status: domain.JobRunning, StartedAt: &t2, CreatedAt: at(20)},
+		{ID: "r1", Status: domain.JobRunning, StartedAt: &t1, CreatedAt: at(10)},
+		{ID: "q1", Status: domain.JobQueued, CreatedAt: at(40)},
+	}})
+	run := s.RunningJobs()
+	want := []string{"r1", "r2", "r3"}
+	if len(run) != len(want) {
+		t.Fatalf("RunningJobs() len = %d, want %d", len(run), len(want))
+	}
+	for i, w := range want {
+		if run[i].ID != w {
+			t.Fatalf("RunningJobs()[%d] = %q, want %q (oldest started first)", i, run[i].ID, w)
+		}
+	}
+}
+
 func TestSummaryCountsToday(t *testing.T) {
 	t.Parallel()
 	s, _ := newTestStore(t)

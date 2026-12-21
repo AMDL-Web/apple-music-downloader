@@ -227,10 +227,18 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		d.albumRG = newAlbumReplayGainCollector()
 	}
 	log := logging.FromContext(ctx, d.logger)
+	var completion *jobCompletionTracker
+	if plan.Scope == jobs.ScopeAudio {
+		completion, ctx = attachJobCompletionTracker(ctx, len(runs))
+	}
 	runErr := runTrackTasksBounded(ctx, log, len(runs), make([]bool, len(runs)), d.trackLookaheadLimit(), false, func(trackCtx context.Context, i int) error {
 		// Don't retain a completed run's enriched song and lyrics through
 		// the plan slice until the slowest track finishes.
-		defer func() { runs[i] = nil }()
+		defer func() {
+			completion.markFinished(i)
+			runs[i] = nil
+		}()
+		trackCtx = completion.withTrack(trackCtx, i)
 		err := d.runLogged(trackCtx, runs[i])
 		if errors.As(err, new(slotUnavailableError)) {
 			// Not offered is an outcome, not a failure of the run.

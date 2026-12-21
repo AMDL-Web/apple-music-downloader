@@ -241,7 +241,7 @@ func (a *App) recentWall(compact func() bool, holdWhile func() bool) {
 		if !mk.show {
 			return
 		}
-		ui.Row().Style(s.Gap(wallGap), s.Dynamic(func() s.Attr {
+		ui.Row().Key("recent-wall").Style(a.revealMotion(), s.Gap(wallGap), s.Dynamic(func() s.Attr {
 			pad := padX()
 			return s.Padding(2, pad, 14, pad)
 		})).Children(func() {

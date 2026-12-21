@@ -177,8 +177,8 @@ func derivedCacheSnapshot(s *Store) string {
 	}
 	sum := s.Summary()
 	sum.Now = nil
-	return fmt.Sprintf("fin=%v q=%v now=%q sum=%+v rows=[%s|%s|%s]",
-		jobIDs(s.Finished()), jobIDs(s.Queued()), nowID, sum,
+	return fmt.Sprintf("fin=%v run=%v q=%v now=%q sum=%+v rows=[%s|%s|%s]",
+		jobIDs(s.Finished()), jobIDs(s.RunningJobs()), jobIDs(s.Queued()), nowID, sum,
 		rowKeys(TabAll), rowKeys(TabDone), rowKeys(TabFailed))
 }
 
@@ -189,6 +189,7 @@ func assertDerivedCachesFresh(t *testing.T, label string, s *Store) {
 	t.Helper()
 	cached := derivedCacheSnapshot(s)
 	s.finishedValid = false
+	s.runningValid = false
 	s.queuedValid = false
 	s.nowValid = false
 	s.summaryBaseValid = false

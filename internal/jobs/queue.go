@@ -187,7 +187,7 @@ func (m *Manager) dispatch(ctx context.Context) {
 		}
 		backoff = 0
 		if ok {
-			m.workerWG.Go(func() { m.run(claim.ctx, claim.cancel, claim.job) })
+			m.workerWG.Go(func() { m.run(claim.ctx, claim.cancel, claim.job, claim.claimSeq) })
 			continue
 		}
 		select {
@@ -201,9 +201,10 @@ func (m *Manager) dispatch(ctx context.Context) {
 // claimed is a job a worker has marked running, with the context it runs
 // under and that context's cancel, already registered in m.cancels.
 type claimed struct {
-	job    domain.Job
-	ctx    context.Context
-	cancel context.CancelCauseFunc
+	job      domain.Job
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
+	claimSeq int64
 }
 
 // claimNext marks the first claimable queued job in run order running and
@@ -245,7 +246,8 @@ func (m *Manager) claimNext(parent context.Context) (claimed, bool, error) {
 		ctx, cancel := context.WithCancelCause(parent)
 		m.cancels[id] = cancel
 		m.waiting.remove(id)
-		return claimed{job: job, ctx: ctx, cancel: cancel}, true, nil
+		m.claimSeq++
+		return claimed{job: job, ctx: ctx, cancel: cancel, claimSeq: m.claimSeq}, true, nil
 	}
 }
 

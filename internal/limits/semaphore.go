@@ -17,9 +17,24 @@ const BackgroundPriority int64 = schedule.BackgroundPriority
 // are granted by primary priority, subpriority, then FIFO arrival order.
 type Semaphore = schedule.Semaphore
 
+// PriorityPromoter allows an active job's waiters queued inside shared
+// Semaphores and RequestGates to dynamically raise their priority in place.
+type PriorityPromoter = schedule.PriorityPromoter
+
 // NewSemaphore returns a Semaphore admitting up to limit concurrent holders.
 func NewSemaphore(limit int) *Semaphore {
 	return schedule.NewSemaphore(limit)
+}
+
+// NewPriorityPromoter wraps parent with a mutable priority promoter cell.
+func NewPriorityPromoter(parent context.Context) (*PriorityPromoter, context.Context) {
+	return schedule.NewPriorityPromoter(parent)
+}
+
+// InheritPriority copies priority, subpriority, and any PriorityPromoter from
+// src onto dst without inheriting cancellation.
+func InheritPriority(dst, src context.Context) context.Context {
+	return schedule.InheritPriority(dst, src)
 }
 
 // WithPriority tags ctx so every pool Acquire made through it competes at the

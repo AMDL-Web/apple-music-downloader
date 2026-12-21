@@ -590,9 +590,12 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		d.albumRG = newAlbumReplayGainCollector()
 	}
 	log := logging.FromContext(ctx, d.logger)
+	completion, ctx := attachJobCompletionTracker(ctx, len(order))
 	runErr := runTrackTasksBounded(ctx, log, len(order), make([]bool, len(order)), d.trackLookaheadLimit(), false, func(trackCtx context.Context, pos int) error {
+		defer completion.markFinished(pos)
 		i := order[pos]
 		trackCtx = limits.WithSubpriority(trackCtx, int64(i))
+		trackCtx = completion.withTrack(trackCtx, pos)
 		run := d.newTrackRun(job, items[i], tracks[i], targets[i], metadata, reporter)
 		run.standaloneCoversHandled = true
 		err := d.runLogged(trackCtx, run)

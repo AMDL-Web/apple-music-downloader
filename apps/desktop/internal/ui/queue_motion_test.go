@@ -549,3 +549,191 @@ func TestQueueHeroFlightRowsFadeGradually(t *testing.T) {
 		a.Back()
 	})
 }
+
+// Regression test for parallel-download queue completion motion: with 3 running
+// jobs and 12 queued jobs, finishing a running job and promoting the first
+// queued job 32ms later must slide rows monotonically upward with zero crossing,
+// zero direction reversal, zero overshoot, and zero tail-pause jumps.
+func TestQueueParallelCompletionSlidesMonotonicallyWithoutCrossing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		finishIdx int
+		anchored  string // running job that stays at slot 0 (empty when slot 0 finishes)
+	}{
+		{name: "firstRunningFinishes", finishIdx: 0},
+		{name: "middleRunningFinishes", finishIdx: 1, anchored: "j-01"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ui.TakeTurn(t)
+			a, _ := newTestApp(remoteSettings())
+			a.Theme = "dark"
+			a.PageMotion = true
+			a.FlatBackdrop = true
+			a.EdgeFades = false
+			a.Screen = ScreenQueue
+			a.Tab = int(store.TabAll)
+
+			base := time.Date(2026, 12, 22, 2, 0, 0, 0, time.UTC)
+			priorFin := base.Add(-time.Minute)
+			downloads := make([]domain.Job, 0, 16)
+			downloads = append(downloads, domain.Job{
+				ID: "j-prior-done", Type: "album", Status: domain.JobCompleted,
+				ResourceKind: domain.ResourceAlbum, ResourceID: "alb-prior",
+				Title: "Prior Album", ArtistName: "Artist", Storefront: "jp",
+				ArtworkBgColor: "283048", TotalItems: 8, CompletedItems: 8,
+				CreatedAt: priorFin, UpdatedAt: priorFin, FinishedAt: &priorFin,
+			})
+			for i := range 15 {
+				createdAt := base.Add(time.Duration(i+1) * time.Second)
+				j := domain.Job{
+					ID: fmt.Sprintf("j-%02d", i+1), Type: "album",
+					ResourceKind: domain.ResourceAlbum, ResourceID: fmt.Sprintf("alb-%02d", i+1),
+					Title: fmt.Sprintf("Album %02d", i+1), ArtistName: "Artist", Storefront: "jp",
+					ArtworkBgColor: "283048", TotalItems: 10,
+					CreatedAt: createdAt, UpdatedAt: createdAt,
+				}
+				if i < 3 {
+					st := createdAt
+					j.Status = domain.JobRunning
+					j.StartedAt = &st
+					j.CompletedItems = 5
+				} else {
+					qo := int64((i - 2) * 1000)
+					j.Status = domain.JobQueued
+					j.QueueOrder = &qo
+				}
+				downloads = append(downloads, j)
+			}
+			a.Store.ApplySnapshot(client.DownloadList{
+				StatusCounts: domain.JobStatusCounts{Running: 3, Queued: 12, Completed: 1, Total: 16},
+				Downloads:    downloads,
+			})
+			a.Store.SeedQueue(nil)
+			a.Sync()
+
+			tt := ui.NewTester(a.View, 1280, 900)
+			tt.SetScale(1)
+			tt.SetDark(true)
+			defer tt.Close()
+			for range 12 {
+				tt.Advance(20 * time.Millisecond)
+			}
+
+			findY := func(jobID string) float32 {
+				t.Helper()
+				from := "row:" + jobID
+				for _, reg := range a.fly.sources {
+					if reg.part == partCover && reg.from == from && reg.el.Valid() {
+						return reg.el.Bounds().Y
+					}
+				}
+				t.Fatalf("missing mounted queue row cover for %q", jobID)
+				return 0
+			}
+
+			initial := map[string]float32{}
+			tracked := []string{"j-01", "j-02", "j-03", "j-04", "j-05"}
+			for _, id := range tracked {
+				initial[id] = findY(id)
+			}
+			if !(initial["j-01"] < initial["j-02"] && initial["j-02"] < initial["j-03"] && initial["j-03"] < initial["j-04"]) {
+				t.Fatalf("initial order not oldest-started-first: %v", initial)
+			}
+
+			// Step 1: Finish the selected running job (downloads[0] is j-prior-done).
+			fin := base.Add(30 * time.Second)
+			doneJob := downloads[1+tc.finishIdx]
+			doneJob.Status = domain.JobCompleted
+			doneJob.CompletedItems = doneJob.TotalItems
+			doneJob.UpdatedAt = fin
+			doneJob.FinishedAt = &fin
+			downloads[1+tc.finishIdx] = doneJob
+			a.Store.ApplySnapshot(client.DownloadList{
+				StatusCounts: domain.JobStatusCounts{Running: 2, Queued: 12, Completed: 2, Total: 16},
+				Downloads:    downloads,
+			})
+			a.Sync()
+
+			survivors := make([]string, 0, len(tracked)-1)
+			for i, title := range tracked {
+				if i != tc.finishIdx {
+					survivors = append(survivors, title)
+				}
+			}
+			prevY := make(map[string]float32, len(survivors))
+			for _, title := range survivors {
+				prevY[title] = initial[title]
+			}
+			moved := map[string]bool{}
+			settledAt := map[string]int{}
+
+			for frame := 1; frame <= 36; frame++ {
+				if frame == 3 {
+					// Step 2: 32ms later, Album 04 promotes from Queued -> Running.
+					st := fin.Add(32 * time.Millisecond)
+					prom := downloads[4]
+					prom.Status = domain.JobRunning
+					prom.StartedAt = &st
+					prom.UpdatedAt = st
+					prom.QueueOrder = nil
+					downloads[4] = prom
+					a.Store.ApplySnapshot(client.DownloadList{
+						StatusCounts: domain.JobStatusCounts{Running: 3, Queued: 11, Completed: 2, Total: 16},
+						Downloads:    downloads,
+					})
+					a.Sync()
+				}
+				tt.Frame()
+				for _, title := range survivors {
+					y := findY(title)
+					if title == tc.anchored {
+						if math.Abs(float64(y-initial[title])) > 0.5 {
+							t.Fatalf("frame %d: anchored row %q moved from %.1f to %.1f", frame, title, initial[title], y)
+						}
+					} else {
+						// Must move strictly upward (never reverse downward or overshoot).
+						if y > prevY[title]+0.5 {
+							t.Fatalf("frame %d: row %q reversed downward (%.1f -> %.1f)", frame, title, prevY[title], y)
+						}
+						if y < prevY[title]-0.5 {
+							moved[title] = true
+						}
+						if math.Abs(float64(y-(initial[title]-queueRow))) <= 0.5 {
+							if _, ok := settledAt[title]; !ok {
+								settledAt[title] = frame
+							}
+						} else if first, ok := settledAt[title]; ok {
+							t.Fatalf("frame %d: row %q moved again after settling at frame %d (Y=%.1f, want %.1f)",
+								frame, title, first, y, initial[title]-queueRow)
+						}
+					}
+					prevY[title] = y
+				}
+				// Verify strict vertical ordering on every single frame (no crossing!).
+				for i := 1; i < len(survivors); i++ {
+					if prevY[survivors[i]] <= prevY[survivors[i-1]]+10 {
+						t.Fatalf("frame %d: rows crossed/overlapped: %s=%.1f, %s=%.1f",
+							frame, survivors[i-1], prevY[survivors[i-1]], survivors[i], prevY[survivors[i]])
+					}
+				}
+			}
+
+			// Final settled positions: every row below finished shifted up exactly 1 slot,
+			// and Album 04 remained at slot 2 (bottom of the 3-row running block).
+			for _, title := range survivors {
+				want := initial[title] - queueRow
+				if title == tc.anchored {
+					want = initial[title]
+				}
+				if math.Abs(float64(prevY[title]-want)) > 1.0 {
+					t.Fatalf("settled %q Y=%.1f, want %.1f", title, prevY[title], want)
+				}
+				if title != tc.anchored && !moved[title] {
+					t.Fatalf("row %q never animated smoothly upward", title)
+				}
+			}
+		})
+	}
+}

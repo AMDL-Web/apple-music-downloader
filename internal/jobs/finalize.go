@@ -185,16 +185,17 @@ func (m *Manager) deleteJobUnpublished(ctx context.Context, jobID string) (domai
 // record run whose record was paused, removed or found gone while the run
 // waited ends cancelled without processing; any other record run settles its
 // slots when it ends (settleRecordRun) and wakes the picker.
-func (m *Manager) run(ctx context.Context, cancel context.CancelCauseFunc, job domain.Job) {
+func (m *Manager) run(ctx context.Context, cancel context.CancelCauseFunc, job domain.Job, claimSeq int64) {
 	jobID := job.ID
 	started := time.Now()
 	jobLogger := m.logger.With("job_id", job.ID, "job_type", job.Type, "storefront", job.Storefront)
 	ctx = logging.NewContext(ctx, jobLogger)
-	// Rank every pool acquire this job makes by its submission time, so when
-	// the process-wide pools are contended the oldest unfinished job drains
-	// first instead of interleaving with later ones. Recovered jobs keep their
-	// original CreatedAt and therefore their place in line across restarts.
-	ctx = limits.WithPriority(ctx, job.CreatedAt.UnixNano())
+	// Rank every pool acquire this job makes by its monotonic claim sequence
+	// (reflecting QueueOrder, including user reordering and recovery front-
+	// placement) so batch-submitted jobs sharing CreatedAt never tie and
+	// interleave. The media pipeline dynamically promotes nearly-finished jobs
+	// into the finishing-tail priority band as their remaining tracks drain.
+	ctx = limits.WithPriority(ctx, limits.JobNormalPriority(claimSeq))
 	jobLogger.Info("job started")
 
 	defer func() {

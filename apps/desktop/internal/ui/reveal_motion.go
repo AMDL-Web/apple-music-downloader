@@ -111,3 +111,19 @@ func snapAnimatedHeight(c *ui.Context, current, target float32) float32 {
 	snappedDelta := float32(math.Round(float64((current-target)*px))) / px
 	return max(0, target+snappedDelta)
 }
+
+// snapAnimatedOffset aligns a signed translation offset to whole physical
+// pixels so gliding sibling rows advance in pixel lockstep without sub-pixel
+// shimmer or tail-pause 1px snaps.
+func snapAnimatedOffset(c *ui.Context, current float32) float32 {
+	if current == 0 {
+		return 0
+	}
+	px := float32(1)
+	if c != nil {
+		if s := c.Scale().Get() * c.Zoom(); s > 0 {
+			px = s
+		}
+	}
+	return float32(math.Round(float64(current*px))) / px
+}

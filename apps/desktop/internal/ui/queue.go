@@ -721,7 +721,7 @@ func (a *App) stopQueueGlide() {
 	qf.glide.firstShared = -1
 	qf.glide.lastShared = -1
 	if a.PageMotion && qf.listEl != nil && qf.listEl.Valid() {
-		qf.listEl.MoveAnimation(a.tune.slowed(orderMotion))
+		qf.listEl.MoveAnimation(a.tune.slowed(queueRowMotion))
 	}
 }
 
@@ -929,11 +929,7 @@ func (a *App) queueTabSnapshot(tab store.Tab, hasLatest bool) queueSnap {
 	// below follow, newest activity first.
 	var running, queued []*store.Job
 	if tab == store.TabAll || tab == store.TabActive {
-		for _, j := range s.Jobs {
-			if j.Status == domain.JobRunning {
-				running = append(running, j)
-			}
-		}
+		running = s.RunningJobs()
 		queued = s.Queued()
 	}
 	rows, more := s.QueueRows(tab)
@@ -1733,7 +1729,7 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 						handledFinished = true
 						if !ui.Untrack(func() bool { return c.Preferences().ReduceMotion }) {
 							if ent.collapse {
-								tr := a.tune.slowedTransition(ui.Transition{Animation: orderMotion, Opacity: true})
+								tr := a.tune.slowedTransition(ui.Transition{Animation: queueRowMotion, Opacity: true})
 								lr.Element().Style(
 									style.Enter(style.Of(style.Opacity(0), style.Collapse(true))),
 									ui.Animate(&tr),
@@ -1806,7 +1802,7 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 				if qf.glide.active {
 					list.MoveAnimation(a.tune.slowed(switchGlide))
 				} else {
-					list.MoveAnimation(a.tune.slowed(orderMotion))
+					list.MoveAnimation(a.tune.slowed(queueRowMotion))
 				}
 			})
 		}
