@@ -11,7 +11,7 @@ require (
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/Eyevinn/mp4ff v0.64.0
 	github.com/SyngUp/amcore-hiro-go v1.25.1
-	github.com/SyngUp/amcore-hiro-go/player v1.11.4
+	github.com/SyngUp/amcore-hiro-go/player v1.11.5
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2

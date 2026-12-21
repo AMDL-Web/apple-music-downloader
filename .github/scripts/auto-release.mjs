@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Decides whether a push to `main` should trigger `release.yml` via
-// `workflow_call`, enforces maintainer authorization and release-notes policy,
-// and parses optional `Release-*` trailers from the commit or merged PR body.
+// Decides whether a push to `main` (in `.github/workflows/main.yml`) should
+// trigger `release.yml` via `workflow_call`, enforces maintainer authorization
+// and release-notes policy, and parses optional `Release-*` trailers from the
+// commit or merged PR body.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -250,15 +251,18 @@ export function resolveAutoRelease({
 
   checkReleaseNotesPolicy({ version, notesDir, readNotes });
 
+  const prerelease = version.includes('-');
+  const run_gates = mergedTrailers.run_gates ?? 'auto';
   return {
     shouldRelease: true,
     version,
-    prerelease: version.includes('-'),
+    prerelease,
     base_tag: mergedTrailers.base_tag ?? '',
-    run_gates: mergedTrailers.run_gates ?? 'auto',
+    run_gates,
     publish_docker: mergedTrailers.publish_docker ?? 'auto',
     full_desktop_matrix: mergedTrailers.full_desktop_matrix ?? 'auto',
     draft: mergedTrailers.draft ?? false,
+    force_full_ci: !(prerelease && run_gates === 'false'),
     source,
     prNumber,
   };
@@ -290,7 +294,7 @@ function gitTagExists(version) {
 
 function formatOutputs(res) {
   if (!res.shouldRelease) {
-    return 'should_release=false\n';
+    return 'should_release=false\nforce_full_ci=false\n';
   }
   return [
     'should_release=true',
@@ -301,6 +305,7 @@ function formatOutputs(res) {
     `publish_docker=${res.publish_docker}`,
     `full_desktop_matrix=${res.full_desktop_matrix}`,
     `draft=${res.draft}`,
+    `force_full_ci=${res.force_full_ci}`,
   ].join('\n') + '\n';
 }
 

@@ -3,9 +3,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"log/slog"
+	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +17,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/playerstate"
 	appui "amdl/apps/desktop/internal/ui"
@@ -259,10 +264,14 @@ func TestPlaybackLogDistinguishesBufferingAndSanitizesFormat(t *testing.T) {
 	starved.Starved = true
 	starved.Signal.Quality = "https://secret.example/bad"
 	starved.Signal.Fallback = "secret-reason"
+	spatialFail := listening.Status{ID: "987654321", Failure: "play", FailureDetail: "spatial_invalid"}
+	untrustedFail := listening.Status{ID: "987654321", Failure: "device", FailureDetail: "/private/leak"}
 
 	a.logPlayback(listening.Status{}, opening)
 	a.logPlayback(opening, playing)
 	a.logPlayback(playing, starved)
+	a.logPlayback(starved, spatialFail)
+	a.logPlayback(spatialFail, untrustedFail)
 
 	trace := a.formatDesktopLog("")
 	for _, want := range []string{
@@ -276,12 +285,16 @@ func TestPlaybackLogDistinguishesBufferingAndSanitizesFormat(t *testing.T) {
 		"buffered_pct=12",
 		"quality=other",
 		"fallback=other",
+		"detail=spatial_invalid",
+		"reason=play",
+		"detail=other",
+		"reason=device",
 	} {
 		if !strings.Contains(trace, want) {
 			t.Errorf("missing %q in desktop.log:\n%s", want, trace)
 		}
 	}
-	for _, secret := range []string{"987654321", "secret.example", "secret-reason"} {
+	for _, secret := range []string{"987654321", "secret.example", "secret-reason", "/private/leak"} {
 		if strings.Contains(trace, secret) {
 			t.Fatalf("leaked %q in desktop.log:\n%s", secret, trace)
 		}
@@ -356,4 +369,61 @@ func TestRemoteToggleDuringLoad(t *testing.T) {
 	check(mygo.PlaybackPaused)
 	a.mediaCommand(mygo.MediaPlay, 0)
 	check(mygo.PlaybackPlaying)
+}
+
+func TestBrowserMediaArtworkURLs(t *testing.T) {
+	t.Parallel()
+	tmpl := "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/aa/bb/cover.jpg/{w}x{h}bb.jpg"
+	got := browserMediaArtwork(tmpl)
+	want := []mediaArtworkItem{
+		{Src: "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/aa/bb/cover.jpg/256x256bb.jpg", Sizes: "256x256", Type: "image/jpeg"},
+		{Src: "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/aa/bb/cover.jpg/512x512bb.jpg", Sizes: "512x512", Type: "image/jpeg"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("template artwork = %+v, want %+v", got, want)
+	}
+
+	fixed := "https://is1-ssl.mzstatic.com/image/thumb/cover.png?l=zh-Hans"
+	if got := browserMediaArtwork(fixed); !slices.Equal(got, []mediaArtworkItem{{Src: fixed, Type: "image/png"}}) {
+		t.Fatalf("fixed artwork = %+v", got)
+	}
+
+	for _, bad := range []string{"", "blob:https://demo.amdl.dev/123", "/local/cover.jpg", "data:image/png;base64,AAAA"} {
+		if got := browserMediaArtwork(bad); len(got) != 0 {
+			t.Errorf("browserMediaArtwork(%q) = %+v, want nil", bad, got)
+		}
+	}
+}
+
+type staticTransport struct{ body []byte }
+
+func (s staticTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+		Body:       io.NopCloser(bytes.NewReader(s.body)),
+	}, nil
+}
+
+// This test publishes to the process-wide Now Playing module.
+func TestNowPlayingIncludesArtworkBytes(t *testing.T) {
+	defer mygo.NowPlaying.Clear()
+	ui.TakeTurn(t)
+	jpegStub := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0xff, 0xd9}
+	cover := "https://is1-ssl.mzstatic.com/image/thumb/Music/cover/{w}x{h}bb.jpg"
+	art := artwork.NewWith(func(fn func()) { fn() }, staticTransport{body: jpegStub})
+	if _, err := art.FetchBytes(t.Context(), cover, 256); err != nil {
+		t.Fatal(err)
+	}
+	p := appui.NewPlayback()
+	a := &App{view: &appui.App{Player: p, Art: art}, log: slog.New(slog.DiscardHandler)}
+	p.Begin([]listening.Track{{ID: "1", Title: "Hitoshizuku", Artist: "MyGO!!!!!", Album: "Meisekiha", Cover: cover, Duration: 3 * time.Minute}}, listening.Start{})
+	a.updateMedia(listening.Status{}, p.State.Peek())
+	info, ok := mygo.NowPlaying.Info()
+	if !ok {
+		t.Fatal("NowPlaying not active")
+	}
+	if !bytes.Equal(info.Artwork, jpegStub) {
+		t.Fatalf("NowPlaying.Artwork = %x, want %x", info.Artwork, jpegStub)
+	}
 }

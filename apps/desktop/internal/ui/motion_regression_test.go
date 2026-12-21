@@ -166,7 +166,7 @@ func TestMotionM1SharedElementFlightTrajectory(t *testing.T) {
 					if d.Made != 0 {
 						t.Errorf("open frame %d (q=%.3f): Made=%d (want 0 during flight)", frame, f.q, d.Made)
 					}
-					img := tt.Image()
+					img := testImage(t, tt)
 					if ghostRed := countRedPixels(img, 0, 80, 0, 80); ghostRed > 0 {
 						t.Errorf("open frame %d (q=%.3f): stuck (0,0) ghost cover red pixels=%d", frame, f.q, ghostRed)
 					}
@@ -189,7 +189,7 @@ func TestMotionM1SharedElementFlightTrajectory(t *testing.T) {
 				tt.Advance(16 * time.Millisecond)
 			}
 			tt.Frame()
-			settledImg := cloneRGBAForTest(tt.Image())
+			settledImg := cloneRGBAForTest(testImage(t, tt))
 
 			// Badge handoff check (#333): compare last flight frame vs settled frame
 			// around the quality badge region on MyGO!!!!! run.
@@ -226,7 +226,7 @@ func TestMotionM1SharedElementFlightTrajectory(t *testing.T) {
 						t.Errorf("close frame %d (q=%.3f): Made=%d (want 0 during close flight)", frame, f.q, d.Made)
 					}
 				}
-				img := tt.Image()
+				img := testImage(t, tt)
 				if ghostRed := countRedPixels(img, 0, 80, 0, 80); ghostRed > 0 {
 					t.Errorf("close frame %d (q=%.3f): stuck (0,0) ghost cover red pixels=%d", frame, f.q, ghostRed)
 				}
@@ -267,7 +267,7 @@ func TestMotionM1SharedElementFlightTrajectory(t *testing.T) {
 			if !tt.HasText("Flight Trajectory Album") || !tt.HasText("Details") {
 				t.Fatalf("mid-flight Back left Queue missing expected copy: %q", tt.Texts())
 			}
-			img := tt.Image()
+			img := testImage(t, tt)
 			bg := img.RGBAAt(1270, 790)
 			nonBg := regionDistinctPixels(img, ui.Rect{X: 240, Y: 40, W: 900, H: 400}, bg, 24)
 			if nonBg < 15000 {
@@ -421,7 +421,7 @@ func TestMotionM3DocumentFlowBannersMonotonic(t *testing.T) {
 				// Verify actual painted banner text pixels remain visible on exit
 				// frame 1 (MyGo excludes exiting nodes from a11y Texts(), so pixel
 				// sampling is the ground truth against blank-flash regressions).
-				img := tt.Image()
+				img := testImage(t, tt)
 				bg := img.RGBAAt(max(0, int(exitCopyRect.X)-2), max(0, int(exitCopyRect.Y)-2))
 				if ink := regionDistinctPixels(img, exitCopyRect, bg, 24); ink < 25 {
 					t.Errorf("%s: exit frame 1 flashed blank (painted pixels=%d < 25 in %+v)", label, ink, exitCopyRect)
@@ -605,7 +605,7 @@ func TestMotionM4RightHandleDragAndEscCancelPhysics(t *testing.T) {
 		}
 
 		// Verify floating ghost pixels are visibly rendered under pointer.
-		img := tt.Image()
+		img := testImage(t, tt)
 		gLeft := int(x1 - a.set.order.grabX)
 		gTop := int(y1 - a.set.order.grabY)
 		bright := 0
@@ -696,7 +696,7 @@ func TestMotionM4RightHandleDragAndEscCancelPhysics(t *testing.T) {
 			tt.Advance(16 * time.Millisecond)
 		}
 		// Verify ghost pixels visible under cursor.
-		img := tt.Image()
+		img := testImage(t, tt)
 		gLeft := int(x1 - a.qd.grabX)
 		gTop := int(y1 - a.qd.grabY)
 		refBg := img.RGBAAt(max(0, gLeft-8), max(0, gTop+4))
@@ -1057,7 +1057,7 @@ func TestLayer5ExportMotionContactSheets(t *testing.T) {
 		settleTester(tt)
 
 		var frames []*image.RGBA
-		frames = append(frames, cloneRGBAForTest(tt.Image())) // t=0 rest Queue
+		frames = append(frames, cloneRGBAForTest(testImage(t, tt))) // t=0 rest Queue
 		a.openingFrom(heroFrom(now))
 		a.OpenJob(now.ID)
 		tt.Frame()
@@ -1066,7 +1066,7 @@ func TestLayer5ExportMotionContactSheets(t *testing.T) {
 			for range step {
 				tt.Advance(16 * time.Millisecond)
 			}
-			frames = append(frames, cloneRGBAForTest(tt.Image()))
+			frames = append(frames, cloneRGBAForTest(testImage(t, tt)))
 		}
 		tt.Close()
 		writeContactSheet(t, filepath.Join(dir, "motion-m1-flight-contact.png"), frames)
@@ -1076,26 +1076,26 @@ func TestLayer5ExportMotionContactSheets(t *testing.T) {
 	{
 		_, tt, _, _ := searchMotionFixture(t)
 		var frames []*image.RGBA
-		frames = append(frames, cloneRGBAForTest(tt.Image()))
+		frames = append(frames, cloneRGBAForTest(testImage(t, tt)))
 		_ = tt.Click("Albums")
 		for range 3 {
 			tt.Advance(16 * time.Millisecond)
 		}
-		frames = append(frames, cloneRGBAForTest(tt.Image()))
+		frames = append(frames, cloneRGBAForTest(testImage(t, tt)))
 		for range 8 {
 			tt.Advance(16 * time.Millisecond)
 		}
-		frames = append(frames, cloneRGBAForTest(tt.Image()))
+		frames = append(frames, cloneRGBAForTest(testImage(t, tt)))
 		_ = tt.Click("Songs")
 		for range 6 {
 			tt.Advance(16 * time.Millisecond)
 		}
-		frames = append(frames, cloneRGBAForTest(tt.Image()))
+		frames = append(frames, cloneRGBAForTest(testImage(t, tt)))
 		_ = tt.Click("Overview")
 		for range 8 {
 			tt.Advance(16 * time.Millisecond)
 		}
-		frames = append(frames, cloneRGBAForTest(tt.Image()))
+		frames = append(frames, cloneRGBAForTest(testImage(t, tt)))
 		tt.Close()
 		writeContactSheet(t, filepath.Join(dir, "motion-m2-search-tabs-contact.png"), frames)
 	}
@@ -1128,7 +1128,7 @@ func TestLayer5ExportMotionContactSheets(t *testing.T) {
 		settleTester(tt)
 
 		var frames []*image.RGBA
-		frames = append(frames, cloneRGBAForTest(tt.Image()))
+		frames = append(frames, cloneRGBAForTest(testImage(t, tt)))
 		s.Conn.Phase = client.Live
 		a.Sync()
 		tt.Frame()
@@ -1136,7 +1136,7 @@ func TestLayer5ExportMotionContactSheets(t *testing.T) {
 			for range steps {
 				tt.Advance(16 * time.Millisecond)
 			}
-			frames = append(frames, cloneRGBAForTest(tt.Image()))
+			frames = append(frames, cloneRGBAForTest(testImage(t, tt)))
 		}
 		tt.Close()
 		writeContactSheet(t, filepath.Join(dir, "motion-m3-banner-collapse-contact.png"), frames)
@@ -1158,7 +1158,7 @@ func TestLayer5ExportMotionContactSheets(t *testing.T) {
 			tt.Advance(16 * time.Millisecond)
 		}
 		var frames []*image.RGBA
-		frames = append(frames, cloneRGBAForTest(tt.Image()))
+		frames = append(frames, cloneRGBAForTest(testImage(t, tt)))
 		rAlac, _ := tt.Find("ALAC (lossless)")
 		rAc3, _ := tt.Find("Dolby Digital (AC-3)")
 		rowRight := a.set.order.box.Bounds().X + a.set.order.box.Bounds().W - 18
@@ -1168,23 +1168,23 @@ func TestLayer5ExportMotionContactSheets(t *testing.T) {
 		tt.Advance(16 * time.Millisecond)
 		tt.MoveTo(ui.Point{X: x0, Y: y0 + 24})
 		tt.Advance(16 * time.Millisecond)
-		frames = append(frames, cloneRGBAForTest(tt.Image()))
+		frames = append(frames, cloneRGBAForTest(testImage(t, tt)))
 		tt.MoveTo(ui.Point{X: x1, Y: y1})
 		for range 8 {
 			tt.Advance(16 * time.Millisecond)
 		}
-		frames = append(frames, cloneRGBAForTest(tt.Image()))
+		frames = append(frames, cloneRGBAForTest(testImage(t, tt)))
 		tt.Key(0, ui.KeyEscape)
 		tt.Frame()
 		tt.Release(ui.Point{X: x1, Y: y1})
 		for range 3 {
 			tt.Advance(16 * time.Millisecond)
 		}
-		frames = append(frames, cloneRGBAForTest(tt.Image()))
+		frames = append(frames, cloneRGBAForTest(testImage(t, tt)))
 		for range 16 {
 			tt.Advance(16 * time.Millisecond)
 		}
-		frames = append(frames, cloneRGBAForTest(tt.Image()))
+		frames = append(frames, cloneRGBAForTest(testImage(t, tt)))
 		tt.Close()
 		writeContactSheet(t, filepath.Join(dir, "motion-m4-drag-cancel-contact.png"), frames)
 	}
@@ -1227,13 +1227,13 @@ func TestLayer5ExportMotionContactSheets(t *testing.T) {
 		tt.SetLocale("zh-Hans")
 		tt.Frame()
 		tt.Frame()
-		lightImg := cloneRGBAForTest(tt.Image())
+		lightImg := cloneRGBAForTest(testImage(t, tt))
 		a.Theme = "dark"
 		a.Sync()
 		tt.SetDark(true)
 		tt.Frame()
 		tt.Frame()
-		darkImg := cloneRGBAForTest(tt.Image())
+		darkImg := cloneRGBAForTest(testImage(t, tt))
 		tt.SetLocale("")
 		tt.Close()
 		writeContactSheet(t, filepath.Join(dir, "still-cjk-extreme-white-light-dark.png"), []*image.RGBA{lightImg, darkImg})

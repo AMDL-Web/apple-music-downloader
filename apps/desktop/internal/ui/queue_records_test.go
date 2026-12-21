@@ -114,7 +114,7 @@ func TestTheQueuesFirstFrameHoldsItsCountsAndRows(t *testing.T) {
 	s := a.Store
 	run(func() bool { return s.Loaded })
 	tt := stillTester(a.View, 1280, 1400)
-	first := snapFrame(tt)
+	first := snapFrame(t, tt)
 	for _, want := range []string{"Done · 2", "Failed · 1", "Earlier", "Tidal Rooms"} {
 		if !tt.HasText(want) {
 			t.Errorf("the first frame has no %q: %q", want, tt.Texts())
@@ -124,7 +124,7 @@ func TestTheQueuesFirstFrameHoldsItsCountsAndRows(t *testing.T) {
 		t.Errorf("loaded before the queue's reads landed")
 	}
 	tt.Frame()
-	if d := snapFrame(tt).layoutDiffers(first); d != "" {
+	if d := snapFrame(t, tt).layoutDiffers(first); d != "" {
 		t.Errorf("the frame after the first differs: %s", d)
 	}
 }

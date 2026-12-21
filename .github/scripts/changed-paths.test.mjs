@@ -42,8 +42,29 @@ test('the console browser tests run for the console, the API spec and the CI fil
 });
 
 test('an unknown change list runs every job', () => {
-  assert.deepEqual(classify([]), { go: true, windows_os: true, console: true });
-  assert.deepEqual(classify(['', '\n']), { go: true, windows_os: true, console: true });
+  assert.deepEqual(classify([]), { go: true, windows_os: true, console: true, pages: true });
+  assert.deepEqual(classify(['', '\n']), { go: true, windows_os: true, console: true, pages: true });
+});
+
+test('pages runs only when website, Makefile, or main.yml changes, even when forceFull is set', () => {
+  for (const f of ['apps/site/build.mjs', 'apps/site/content/en.json', 'Makefile', '.github/workflows/main.yml']) {
+    assert.equal(classify([f]).pages, true, f);
+  }
+  for (const f of ['README.md', 'internal/jobs/jobs.go', '.github/release-notes/v2.6.7.md', '.github/workflows/ci.yml']) {
+    assert.equal(classify([f]).pages, false, f);
+  }
+  assert.deepEqual(classify(['.github/release-notes/v2.6.7.md'], 'push', { forceFull: true }), {
+    go: true,
+    windows_os: true,
+    console: true,
+    pages: false,
+  });
+  assert.deepEqual(classify(['apps/site/build.mjs'], 'push', { forceFull: true }), {
+    go: true,
+    windows_os: true,
+    console: true,
+    pages: true,
+  });
 });
 
 test('the windows OS boundary tests run only for Windows/OS-boundary paths', () => {
@@ -51,7 +72,7 @@ test('the windows OS boundary tests run only for Windows/OS-boundary paths', () 
     'internal/sysproc/execfile.go', 'internal/local/lock.go', 'internal/hooks/dispatcher.go',
     'internal/hooks/testdata/input.json', 'apps/amdl/internal/service/testdata/service.conf',
     'internal/api/storage_info.go', 'internal/api/storage_probe.go', 'apps/amdl/internal/service/service.go',
-    'go.mod', '.github/workflows/ci.yml']) {
+    'go.mod', '.github/workflows/ci.yml', '.github/workflows/main.yml']) {
     assert.equal(classify([f]).windows_os, true, f);
   }
   for (const f of ['README.md', 'internal/jobs/jobs.go', 'apps/desktop/internal/ui/home.go', 'apps/console/static/app.js']) {
@@ -85,7 +106,7 @@ test('light files that Go tests read are light, not Go changes', () => {
 
 test('anything else, embedded Markdown included, runs the Go jobs', () => {
   for (const f of ['internal/jobs/jobs.go', 'apps/amdl/skill/SKILL.md', 'configs/config.example.yaml', 'Makefile', 'go.mod',
-    '.github/workflows/ci.yml', 'deploy/server/Dockerfile', 'tools/upgradecheck/run.sh', 'apps/desktop/internal/ui/x.go']) {
+    '.github/workflows/ci.yml', '.github/workflows/main.yml', 'deploy/server/Dockerfile', 'tools/upgradecheck/run.sh', 'apps/desktop/internal/ui/x.go']) {
     assert.equal(classify([f]).go, true, f);
   }
   assert.equal(classify(['docs/api.md', 'internal/jobs/jobs.go']).go, true);

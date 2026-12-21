@@ -6,12 +6,13 @@ const day = 86400000;
 const goJob = /^(?:Tests|Race detector(?: \([a-z0-9 /]+\))?)$/i;
 const pkg = /^amdl(?:\/[A-Za-z0-9_-]+)+$/;
 const test = /^Test[A-Za-z0-9_]{0,180}$/;
+const stripCI = name => String(name || '').replace(/^CI \/ /, '');
 
 // First-pass PR timings need only the check metadata, not annotations or logs.
 const query = `query($ids: [ID!]!, $warnings: Boolean!) {
   nodes(ids: $ids) { ... on CheckSuite {
     id
-    checkRuns(first: 30, filterBy: { checkType: ALL }) {
+    checkRuns(first: 50, filterBy: { checkType: ALL }) {
       totalCount nodes {
         name conclusion startedAt completedAt
         annotations(first: 10) @include(if: $warnings) { totalCount nodes { annotationLevel title message } }
@@ -81,7 +82,7 @@ function readWarnings(run, suite) {
   if (!checks) return;
   run.suiteRead = checks.totalCount === checks.nodes.length;
   for (const { name, annotations } of checks.nodes) {
-    if (!goJob.test(name)) continue;
+    if (!goJob.test(stripCI(name))) continue;
     if (!annotations || annotations.totalCount !== annotations.nodes.length) run.suiteRead = false;
     for (const a of annotations?.nodes ?? []) {
       if (a.annotationLevel !== 'WARNING' || a.title !== 'Flaky test on main') continue;
@@ -135,14 +136,16 @@ async function readFailures(api, run) {
   if (!data || data.jobs.length !== data.total_count) return;
   run.jobsRead = true;
   for (const job of data.jobs) {
-    if (job.name === 'Build and test' || job.conclusion !== 'failure') continue;
+    const ciName = stripCI(job.name);
+    if (ciName === 'Build and test' || job.conclusion !== 'failure') continue;
+    if (run.main && run.workflow === 'main.yml' && !String(job.name || '').startsWith('CI / ')) continue;
     if (run.red) {
       if (job.run_attempt !== run.run_attempt) continue;
     } else if (!data.jobs.some(j => j.name === job.name && j.run_attempt > job.run_attempt && j.conclusion === 'success')) {
       continue;
     }
     const step = job.steps?.find(s => s.conclusion === 'failure');
-    if (goJob.test(job.name) && step?.name === 'Test') {
+    if (goJob.test(ciName) && step?.name === 'Test') {
       const log = await api.read(`actions/jobs/${job.id}/steps/${step.number}/logs`);
       run.failures.push(readLog(run, log));
     } else if (isSetupFailure(step?.name)) {
@@ -161,9 +164,11 @@ const raceGroups = ['api', 'other'];
 
 function readRace(run, checks) {
   if (!checks || checks.totalCount !== checks.nodes.length) return;
-  const jobs = checks.nodes.filter(j => j.name.startsWith('Race detector'));
+  const jobs = checks.nodes
+    .map(j => ({ ...j, ciName: stripCI(j.name) }))
+    .filter(j => j.ciName.startsWith('Race detector'));
   if (jobs.every(j => j.conclusion === 'SKIPPED') &&
-      (jobs.length || checks.nodes.some(j => j.name === 'Light checks' && j.conclusion === 'SUCCESS'))) {
+      (jobs.length || checks.nodes.some(j => stripCI(j.name) === 'Light checks' && j.conclusion === 'SUCCESS'))) {
     run.race = null; // Light CI; distinguish it from missing or partial data.
     return;
   }
@@ -171,7 +176,7 @@ function readRace(run, checks) {
   const pairs = {};
   for (const group of raceGroups) {
     pairs[group] = [1, 2].map(i => {
-      const job = jobs.find(j => j.name === `Race detector (${group} ${i}/2)`);
+      const job = jobs.find(j => j.ciName === `Race detector (${group} ${i}/2)`);
       if (job?.conclusion !== 'SUCCESS') return NaN;
       return (Date.parse(job.completedAt) - Date.parse(job.startedAt)) / 1000;
     });
@@ -198,26 +203,39 @@ export async function collect(api, now = Date.now()) {
   const created = [now - 30 * day, now].map(t => new Date(t).toISOString().split('.')[0] + 'Z').join('..');
   // GitHub caps filtered workflow searches at 1,000 results. Split by event
   // (combined traffic already exceeds the cap), and expose any remaining gap.
-  for (const event of ['pull_request', 'push']) {
+  // Main pushes moved from ci.yml into main.yml; query both so the 30-day
+  // rolling window stays continuous across the migration.
+  for (const [event, workflows] of [['pull_request', ['ci.yml']], ['push', ['main.yml', 'ci.yml']]]) {
     const params = new URLSearchParams({ event, created, per_page: 100, exclude_pull_requests: true });
     if (event === 'push') params.set('branch', 'main');
     const start = runs.size;
-    let total;
-    for (let page = 1; page <= 10; page++) {
-      const data = await api.read(`actions/workflows/ci.yml/runs?${params}&page=${page}`);
-      if (!data) break;
-      total ??= data.total_count;
-      for (const r of data.workflow_runs) {
-        runs.set(r.id, {
-          id: r.id, time: Date.parse(r.created_at), main: event === 'push', suite: r.check_suite_node_id,
-          conclusion: r.conclusion, run_attempt: r.run_attempt, red: r.conclusion === 'failure',
-          rerun: event === 'pull_request' && r.conclusion === 'success' && r.run_attempt > 1,
-          recovered: new Set(), unresolved: new Set(), failures: [],
-        });
+    let total = 0;
+    let anyTotal = false;
+    let missingTotal = false;
+    for (const workflow of workflows) {
+      let wfTotal;
+      for (let page = 1; page <= 10; page++) {
+        const data = await api.read(`actions/workflows/${workflow}/runs?${params}&page=${page}`);
+        if (!data) break;
+        wfTotal ??= data.total_count;
+        for (const r of data.workflow_runs) {
+          runs.set(r.id, {
+            id: r.id, workflow, time: Date.parse(r.created_at), main: event === 'push', suite: r.check_suite_node_id,
+            conclusion: r.conclusion, run_attempt: r.run_attempt, red: r.conclusion === 'failure',
+            rerun: event === 'pull_request' && r.conclusion === 'success' && r.run_attempt > 1,
+            recovered: new Set(), unresolved: new Set(), failures: [],
+          });
+        }
+        if (page * 100 >= wfTotal) break;
       }
-      if (page * 100 >= total) break;
+      if (wfTotal === undefined) {
+        missingTotal = true;
+      } else {
+        anyTotal = true;
+        total += wfTotal;
+      }
     }
-    coverage.push({ count: runs.size - start, total });
+    coverage.push({ count: runs.size - start, total: anyTotal && !missingTotal ? total : undefined });
   }
   const all = [...runs.values()].sort((a, b) => b.time - a.time);
   const main = all.filter(r => r.main && (r.red || r.conclusion === 'success'));
@@ -270,7 +288,7 @@ export function render({ all, now, coverage, api }, repo) {
     'Still-red counts use the final attempt only. Cancelled runs, setup failures and crash/race diagnostics never rank.',
   ];
   if (coverage.some(c => c.count !== c.total) || api.errors || api.stopped) {
-    lines.push('', '**Partial data** — missing or truncated API results. Limits: 1,000 runs/event, 30 checks/suite, 10 annotations/check, 100 jobs/run, 1 MiB/log.');
+    lines.push('', '**Partial data** — missing or truncated API results. Limits: 1,000 runs/event, 50 checks/suite, 10 annotations/check, 100 jobs/run, 1 MiB/log.');
   }
   for (const days of [7, 30]) {
     const runs = all.filter(r => r.time >= now - days * day);

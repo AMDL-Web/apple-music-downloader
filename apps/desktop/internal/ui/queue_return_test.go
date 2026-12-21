@@ -165,7 +165,7 @@ func TestQueueReturnRevealsToolbarOnce(t *testing.T) {
 			continue
 		}
 		frames++
-		img := tt.Image()
+		img := testImage(t, tt)
 		// The selected tab brightens as it comes into view. Allow a few
 		// levels of noise from the backdrop and antialiasing.
 		light := 0
@@ -219,7 +219,7 @@ func TestQueueSingleHeroReturnDoesNotFlashActiveTabOnLanding(t *testing.T) {
 		t.Fatal("missing queue tabs")
 	}
 	pillTopLuma := func() float64 {
-		img := tt.Image()
+		img := testImage(t, tt)
 		// Sample the upper portion of the bright active "All" pill directly
 		// beneath the hero cover where its drop shadow used to darken it.
 		x0, x1 := int(tab.X)+4, max(int(tab.X)+5, int(tab.X+tab.W)-4)

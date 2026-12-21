@@ -117,14 +117,14 @@ func TestQueueFilterCapsuleOverviewGlideVsSubtabStageSwitch(t *testing.T) {
 		t.Fatalf("expected %q below %q in All: upNext=%.1f done=%.1f", doneTitle, activeTitle, allActiveRect.Y, allDoneRect.Y)
 	}
 	initialGen := a.qf.stageGen
-	initialAllImg := tt.Image()
+	initialAllImg := testImage(t, tt)
 
 	// 1. All -> Done: shared completed rows glide UP while Up next + Earlier
 	// dissolve smoothly behind them via the single-layer departing blur ghost.
 	if err := tt.Click(tabDoneLabel); err != nil {
 		t.Fatalf("click Done: %v", err)
 	}
-	adFirstFrameImg := tt.Image()
+	adFirstFrameImg := testImage(t, tt)
 	if a.qf.stageGen != initialGen {
 		t.Fatalf("All -> Done remounted stageGen (%d -> %d)", initialGen, a.qf.stageGen)
 	}
@@ -141,7 +141,7 @@ func TestQueueFilterCapsuleOverviewGlideVsSubtabStageSwitch(t *testing.T) {
 			midUpY = queueRowBounds(t, a, doneKey).Y
 		}
 	}
-	settledDoneImg := tt.Image()
+	settledDoneImg := testImage(t, tt)
 	settledDoneRect := queueRowBounds(t, a, doneKey)
 	if settledDoneRect.Y >= allDoneRect.Y-80 {
 		t.Fatalf("All -> Done did not move %q up: all=%.1f done=%.1f", doneTitle, allDoneRect.Y, settledDoneRect.Y)
@@ -164,7 +164,7 @@ func TestQueueFilterCapsuleOverviewGlideVsSubtabStageSwitch(t *testing.T) {
 	if err := tt.Click(tabActiveLabel); err != nil {
 		t.Fatalf("click Active from Done: %v", err)
 	}
-	daFirstFrameImg := tt.Image()
+	daFirstFrameImg := testImage(t, tt)
 	if a.qf.stageGen != initialGen+1 {
 		t.Fatalf("Done -> Active stageGen = %d, want %d", a.qf.stageGen, initialGen+1)
 	}
@@ -177,7 +177,7 @@ func TestQueueFilterCapsuleOverviewGlideVsSubtabStageSwitch(t *testing.T) {
 	for range 30 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	settledActiveImg := tt.Image()
+	settledActiveImg := testImage(t, tt)
 	if _, stillThere := a.qf.rowEls[doneKey]; stillThere {
 		t.Fatalf("Done -> Active: outgoing %q still mounted after settle", doneTitle)
 	}
@@ -472,13 +472,13 @@ func TestQueueRowDoesNotFlashOnOpen(t *testing.T) {
 	ui.TakeTurn(t)
 	a, tt, _, _ := queueMotionFixture(t)
 	r := queueRowBounds(t, a, "rec:album:alb-done-1")
-	before := cloneRGBAForTest(tt.Image())
+	before := cloneRGBAForTest(testImage(t, tt))
 	tt.ClickAt(ui.Point{X: r.X + 41, Y: r.Y + r.H/2})
 	if a.Screen != ScreenAlbum || !a.fly.grow {
 		t.Fatal("did not open the queue row")
 	}
 	x, y := int(r.X+r.W*.47), int(r.Y)
-	if mad, _ := regionMAD(before, tt.Image(), x, x+60, y+5, y+35); mad > 1 {
+	if mad, _ := regionMAD(before, testImage(t, tt), x, x+60, y+5, y+35); mad > 1 {
 		t.Fatalf("the click lit a previously dark row: mean channel change %.2f", mad)
 	}
 }

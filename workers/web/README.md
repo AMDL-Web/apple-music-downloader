@@ -17,14 +17,14 @@ This template defaults to **`profiles/self-hosted.json`** (personal production w
 
 1. Click the **Deploy to Cloudflare** button above.
 2. Sign in to Cloudflare and authorize cloning `workers/web` into your GitHub/GitLab account.
-3. Wait ~30 seconds for Workers Builds to finish `npx cf build` and `npx cf deploy --prebuilt`.
-4. Open your deployed `https://<your-worker>.<subdomain>.workers.dev` URL, click **Download & start**, and complete the first-run Apple ID and downloads folder setup.
+3. Optionally adjust the Worker name or setup variables (`AMDL_TITLE`, `AMDL_CHANNELS`, `AMDL_DEFAULT_THEME`, `WISP_*`, etc.) parsed from `wrangler.jsonc`, then click **Deploy**.
+4. Wait ~30 seconds for Workers Builds to finish `npm run deploy` (`wrangler deploy`), then open your `https://<your-worker>.<subdomain>.workers.dev` URL, click **Download & start**, and complete the first-run Apple ID and downloads folder setup.
 
 No R2 activation, credit card, local Go toolchain, or CLI is required.
 
 ## Customizing in Cloudflare Dashboard (runtime variables)
 
-Because Cloudflare's `cf` Deploy button skips setup-page variable prompts, your one-click deployment starts with clean `stable`-channel defaults (`AMDL`, `album-glass` theme, built-in same-origin `/wisp/`). To customize anything afterward without touching Git or CLI, open your Worker in **Cloudflare Dashboard → Settings → Variables and Secrets** and add any of these plain-text variables (changing any variable automatically invalidates edge-cached homepage HTML):
+Your one-click deployment starts with clean `stable`-channel defaults from `wrangler.jsonc` (`AMDL`, `album-glass` theme, built-in same-origin `/wisp/`). You can customize variables during initial setup or anytime afterward under **Cloudflare Dashboard → Settings → Variables and Secrets** (changing any variable automatically invalidates edge-cached homepage HTML):
 
 | Variable | Default (`self-hosted`) | Description |
 | --- | --- | --- |

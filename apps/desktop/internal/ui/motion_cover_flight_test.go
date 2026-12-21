@@ -160,8 +160,9 @@ func openMotionAlbumAndSettle(t *testing.T, a *App, tt *ui.Tester, alb client.Se
 	tt.Advance(600 * time.Millisecond)
 }
 
-func sampleFlyingCoverCenter(a *App, tt *ui.Tester, fallback ui.Rect) color.RGBA {
-	img := tt.Image()
+func sampleFlyingCoverCenter(tb testing.TB, a *App, tt *ui.Tester, fallback ui.Rect) color.RGBA {
+	tb.Helper()
+	img := testImage(tb, tt)
 	var r ui.Rect
 	if a.fly.moving && a.fly.src[partCover].ok && a.fly.cover.W > 0 {
 		t := unit(a.fly.lead())
@@ -196,7 +197,7 @@ func TestMotionCoverCrossfadesToStaticCardOnCollapseAndReopen(t *testing.T) {
 	if dstRect.W <= 0 {
 		t.Fatalf("album cover bounds invalid: %+v", dstRect)
 	}
-	before := tt.Image().RGBAAt(int(dstRect.X+dstRect.W/2), int(dstRect.Y+dstRect.H/2))
+	before := testImage(t, tt).RGBAAt(int(dstRect.X+dstRect.W/2), int(dstRect.Y+dstRect.H/2))
 	if before.R < 200 || before.B > 60 {
 		t.Fatalf("settled album cover pixel = %v, want full red motion video", before)
 	}
@@ -213,7 +214,7 @@ func TestMotionCoverCrossfadesToStaticCardOnCollapseAndReopen(t *testing.T) {
 		if !a.fly.moving {
 			break
 		}
-		px := sampleFlyingCoverCenter(a, tt, srcRect)
+		px := sampleFlyingCoverCenter(t, a, tt, srcRect)
 		if px.R > 60 && px.R < 190 && px.B > 60 && px.B < 190 {
 			sawBlended = true
 		}
@@ -229,7 +230,7 @@ func TestMotionCoverCrossfadesToStaticCardOnCollapseAndReopen(t *testing.T) {
 	if !hasLastMoving {
 		t.Fatalf("collapse flight recorded no moving frames")
 	}
-	landedPx := tt.Image().RGBAAt(int(srcRect.X+srcRect.W/2), int(srcRect.Y+srcRect.H/2))
+	landedPx := testImage(t, tt).RGBAAt(int(srcRect.X+srcRect.W/2), int(srcRect.Y+srcRect.H/2))
 	if landedPx.B < 200 || landedPx.R > 50 {
 		t.Fatalf("landed static card pixel = %v, want blue still", landedPx)
 	}
@@ -266,7 +267,7 @@ func TestMotionCoverCrossfadesToStaticCardOnCollapseAndReopen(t *testing.T) {
 		if !a.fly.ready {
 			continue
 		}
-		px := sampleFlyingCoverCenter(a, tt, srcRect)
+		px := sampleFlyingCoverCenter(t, a, tt, srcRect)
 		if !checkedTakeoff && a.fly.q < 0.08 {
 			checkedTakeoff = true
 			if px.R > 60 || px.B < 180 {
@@ -280,7 +281,7 @@ func TestMotionCoverCrossfadesToStaticCardOnCollapseAndReopen(t *testing.T) {
 	if !sawOpenBlend {
 		t.Fatalf("cached reopen flight never showed an intermediate still-to-video crossfade frame")
 	}
-	finalPx := tt.Image().RGBAAt(int(dstRect.X+dstRect.W/2), int(dstRect.Y+dstRect.H/2))
+	finalPx := testImage(t, tt).RGBAAt(int(dstRect.X+dstRect.W/2), int(dstRect.Y+dstRect.H/2))
 	if finalPx.R < 200 || finalPx.B > 60 {
 		t.Fatalf("reopened album cover pixel = %v, want full red motion video", finalPx)
 	}
@@ -311,13 +312,13 @@ func TestMotionCoverMidFlightReopenContinuesSmoothly(t *testing.T) {
 	if preReverseFade <= 0.1 || preReverseFade >= 0.9 {
 		t.Fatalf("expected mid-collapse fade in (0.1, 0.9), got %.3f (q=%.3f)", preReverseFade, a.fly.q)
 	}
-	prePx := sampleFlyingCoverCenter(a, tt, srcRect)
+	prePx := sampleFlyingCoverCenter(t, a, tt, srcRect)
 
 	a.reopen()
 	a.Sync()
 	tt.Advance(16 * time.Millisecond)
 	_, _, _, _, postReverseFade, _ := a.flyCover()
-	postPx := sampleFlyingCoverCenter(a, tt, srcRect)
+	postPx := sampleFlyingCoverCenter(t, a, tt, srcRect)
 	if math.Abs(float64(postReverseFade-preReverseFade)) > 0.25 {
 		t.Fatalf("mid-flight reopen jumped videoFade from %.3f to %.3f", preReverseFade, postReverseFade)
 	}
@@ -335,7 +336,7 @@ func TestMotionCoverMidFlightReopenContinuesSmoothly(t *testing.T) {
 		t.Fatalf("mid-flight reopen did not settle on album screen: screen=%v moving=%v", a.Screen, a.fly.moving)
 	}
 	tt.Advance(600 * time.Millisecond)
-	finalPx := tt.Image().RGBAAt(int(dstRect.X+dstRect.W/2), int(dstRect.Y+dstRect.H/2))
+	finalPx := testImage(t, tt).RGBAAt(int(dstRect.X+dstRect.W/2), int(dstRect.Y+dstRect.H/2))
 	if finalPx.R < 200 || finalPx.B > 60 {
 		t.Fatalf("settled reopened album pixel = %v, want full red motion video", finalPx)
 	}

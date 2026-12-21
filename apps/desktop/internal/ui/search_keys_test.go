@@ -73,7 +73,7 @@ func TestTabLeavesOneFocusRing(t *testing.T) {
 	results := image.Rect(0, int(edge.Y+edge.H)+8, 1280, 800)
 	shot := func(r image.Rectangle) []byte {
 		tt.Frame()
-		img := tt.Image()
+		img := testImage(t, tt)
 		return bytes.Clone(img.SubImage(r).(*image.RGBA).Pix)
 	}
 	fieldRinged := shot(fieldRect)

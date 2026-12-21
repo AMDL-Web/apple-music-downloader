@@ -61,6 +61,10 @@ func (a *App) logPlayback(before, st listening.Status) {
 	}
 	log := a.log.With(attrs...)
 	if st.Failure != "" {
+		if detail := playerFailureDetailClass(st.FailureDetail); detail != "" {
+			log.Warn("player state", "reason", playerFailureClass(st.Failure), "detail", detail)
+			return
+		}
 		log.Warn("player state", "reason", playerFailureClass(st.Failure))
 		return
 	}
@@ -101,6 +105,17 @@ func playerFailureClass(reason string) string {
 		return reason
 	default:
 		return "unknown"
+	}
+}
+
+func playerFailureDetailClass(detail string) string {
+	switch detail {
+	case "":
+		return ""
+	case "spatial_invalid", "spatial_no_joc", "spatial_unsupported", "eac3_config", "plausibility", "eof", "timeout", "canceled":
+		return detail
+	default:
+		return "other"
 	}
 }
 

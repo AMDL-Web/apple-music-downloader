@@ -1,0 +1,348 @@
+name: Main
+
+# Unified CI, continuous delivery, and release pipeline for every push to `main`:
+#   1. `plan` inspects the push head commit/PR via `.github/scripts/auto-release.mjs`
+#      to detect `release: vX.Y.Z` / `vX.Y.Z-rc.N` triggers (direct commit,
+#      squash-merged PR, or merge-commit PR), enforce maintainer authorization
+#      and release-notes policy, and force full CI on release commits.
+#   2. `ci` runs `.github/workflows/ci.yml` once on this exact SHA and reports
+#      whether website files changed (`pages`).
+#   3. After `ci` passes on this SHA, downstream jobs deliver automatically:
+#      - `web_demo`: builds and publishes the standalone dual-WASM `main` channel
+#        to `demo.amdl.dev` and records the `Web Demo / demo.amdl.dev` commit
+#        status + deployment (skipped on public release commits, where
+#        `release.yml` publishes the versioned `stable`/`rc` WASM bundle).
+#      - `pages_build` + `pages_deploy`: builds and deploys `amdl.dev` on GitHub
+#        Pages when site files changed, recording `Pages / amdl.dev` status.
+#      - `release`: calls `.github/workflows/release.yml` on release commits,
+#        reusing the just-completed full `ci` gate without running duplicate CI
+#        and recording `Release / GitHub Release` + `Web Demo / demo.amdl.dev`
+#        statuses and deployments directly on the commit.
+#
+# Manual `workflow_dispatch` provides maintenance actions for the demo R2
+# archive and GitHub Pages (`publish-web-demo`, `purge-web-demo`,
+# `cleanup-web-demo`, `deploy-pages`). Manual release overrides remain on
+# `.github/workflows/release.yml`.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Maintenance action to run on main
+        required: true
+        type: choice
+        default: publish-web-demo
+        options:
+          - publish-web-demo
+          - purge-web-demo
+          - cleanup-web-demo
+          - deploy-pages
+
+# Every push to main gets its own group so each commit keeps its full CI and
+# delivery record without being cancelled by newer pushes.
+concurrency:
+  group: main-${{ github.event_name == 'push' && github.sha || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan delivery
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      should_release: ${{ steps.detect.outputs.should_release }}
+      version: ${{ steps.detect.outputs.version }}
+      prerelease: ${{ steps.detect.outputs.prerelease }}
+      base_tag: ${{ steps.detect.outputs.base_tag }}
+      run_gates: ${{ steps.detect.outputs.run_gates }}
+      publish_docker: ${{ steps.detect.outputs.publish_docker }}
+      full_desktop_matrix: ${{ steps.detect.outputs.full_desktop_matrix }}
+      draft: ${{ steps.detect.outputs.draft }}
+      force_full_ci: ${{ steps.detect.outputs.force_full_ci }}
+    steps:
+      - name: Checkout release scripts and notes
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          sparse-checkout: |
+            .github/scripts
+            .github/release-notes
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Parse release trigger and validate guards
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTO_RELEASE_ACTORS: ${{ vars.AUTO_RELEASE_ACTORS }}
+        run: node .github/scripts/auto-release.mjs
+
+  ci:
+    name: CI
+    needs: plan
+    if: github.event_name == 'push' && needs.plan.result == 'success'
+    uses: ./.github/workflows/ci.yml
+    with:
+      force_full: ${{ needs.plan.outputs.force_full_ci == 'true' }}
+    secrets:
+      BLACKSMITH_ORG_TOKEN: ${{ secrets.BLACKSMITH_ORG_TOKEN }}
+    permissions:
+      contents: read
+
+  # Publish verified main-branch standalone dual-WASM builds to the Cloudflare
+  # R2 archive backing demo.amdl.dev, or run manual maintenance actions. Shares
+  # the amdl-web-demo-r2 concurrency group with release.yml so all R2 writes
+  # remain strictly serialized.
+  web_demo:
+    name: Publish main web demo build
+    needs: [plan, ci]
+    if: >-
+      ${{
+        !cancelled() &&
+        vars.WEB_DEMO_PUBLISH == 'true' &&
+        (
+          (github.event_name == 'workflow_dispatch' &&
+           (inputs.action == 'publish-web-demo' || inputs.action == 'purge-web-demo' || inputs.action == 'cleanup-web-demo')) ||
+          (github.event_name == 'push' &&
+           needs.plan.result == 'success' &&
+           needs.ci.result == 'success' &&
+           (needs.plan.outputs.should_release != 'true' || needs.plan.outputs.draft == 'true'))
+        )
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: amdl-web-demo-r2
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      deployments: write
+      statuses: write
+    steps:
+      - name: Checkout verified commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Install Cloudflare CLI (workers/web)
+        run: npm --prefix workers/web ci
+
+      - name: Set up Go
+        if: ${{ github.event_name == 'push' || inputs.action == 'publish-web-demo' }}
+        uses: ./.github/actions/go
+        with:
+          name: dist
+          scope: dist
+
+      - name: Install brotli
+        if: ${{ github.event_name == 'push' || inputs.action == 'publish-web-demo' }}
+        run: command -v brotli >/dev/null || (sudo apt-get update -qq && sudo apt-get install -yq --no-install-recommends brotli)
+
+      - name: Build standalone dual-WASM bundle (main)
+        if: ${{ github.event_name == 'push' || inputs.action == 'publish-web-demo' }}
+        run: |
+          set -eu
+          head_sha=$(git rev-parse HEAD)
+          commit_date=$(git show -s --format=%cI HEAD)
+          out_dir="$RUNNER_TEMP/amdl-web-main"
+          rm -rf "$out_dir"
+          go run ./apps/desktop/web/build \
+            -mode app \
+            -brotli \
+            -out "$out_dir" \
+            -version main \
+            -commit "$head_sha" \
+            -build-date "$commit_date"
+
+      - name: Run demo archive action
+        env:
+          ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'publish-web-demo' }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::WEB_DEMO_PUBLISH is enabled, but CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is missing."
+            exit 1
+          fi
+          export PATH="$PWD/workers/web/node_modules/.bin:$PATH"
+          case "$ACTION" in
+            publish-web-demo)
+              node workers/web/publish.mjs --profile demo publish main "$RUNNER_TEMP/amdl-web-main"
+              node workers/web/publish.mjs --profile demo cleanup --apply
+              ;;
+            purge-web-demo)
+              node workers/web/publish.mjs --profile demo purge
+              ;;
+            cleanup-web-demo)
+              node workers/web/publish.mjs --profile demo cleanup --apply
+              ;;
+            *)
+              echo "::error::Unknown action: $ACTION"
+              exit 1
+              ;;
+          esac
+
+      - name: Record GitHub deployment and commit status
+        if: ${{ github.event_name == 'push' || inputs.action == 'publish-web-demo' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          head_sha=$(git rev-parse HEAD)
+          short_sha=${head_sha:0:8}
+          deploy_url="https://demo.amdl.dev/?commit=${short_sha}"
+          dep_id=$(jq -n \
+            --arg ref "$head_sha" \
+            --arg desc "Publish main web demo build (${short_sha})" \
+            '{ref: $ref, environment: "web-demo", auto_merge: false, required_contexts: [], description: $desc}' \
+            | gh api -X POST "repos/${REPO}/deployments" --input - --jq '.id')
+          jq -n \
+            --arg url "$deploy_url" \
+            --arg log "$RUN_URL" \
+            --arg desc "Live on demo.amdl.dev (main · ${short_sha})" \
+            '{state: "success", environment: "web-demo", environment_url: $url, log_url: $log, description: $desc, auto_inactive: true}' \
+            | gh api -X POST "repos/${REPO}/deployments/${dep_id}/statuses" --input - >/dev/null
+          jq -n \
+            --arg url "$deploy_url" \
+            --arg desc "Live on demo.amdl.dev (main · ${short_sha})" \
+            '{state: "success", context: "Web Demo / demo.amdl.dev", target_url: $url, description: $desc}' \
+            | gh api -X POST "repos/${REPO}/statuses/${head_sha}" --input - >/dev/null
+
+  # Build and publish the website (make site) to GitHub Pages whenever site
+  # files changed on main (or via manual workflow_dispatch deploy-pages).
+  pages_build:
+    name: Build website
+    needs: [plan, ci]
+    if: >-
+      ${{
+        !cancelled() &&
+        (
+          (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy-pages') ||
+          (github.event_name == 'push' &&
+           needs.plan.result == 'success' &&
+           needs.ci.result == 'success' &&
+           needs.ci.outputs.pages == 'true')
+        )
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      # The page's install commands and repository links follow build.mjs#REF,
+      # so a page must be built from the branch it points at.
+      - name: Check the site describes this branch
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: node --input-type=module -e "import { REF } from './apps/site/build.mjs'; if (REF !== process.env.BRANCH) { console.error('apps/site/build.mjs#REF is ' + REF + ', not ' + process.env.BRANCH); process.exit(1); }"
+
+      # og.mjs draws the Open Graph card with the runner's Chrome; Inter is
+      # the card's typeface.
+      - name: Install the card's font
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends fonts-inter
+
+      - name: Build
+        run: make site SITE_OUT=_site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  pages_deploy:
+    name: Deploy website
+    needs: pages_build
+    if: needs.pages_build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      statuses: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v5
+
+      - name: Record GitHub commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          set -eu
+          short_sha=${HEAD_SHA:0:8}
+          target_url="${PAGE_URL:-https://amdl.dev/}"
+          jq -n \
+            --arg url "$target_url" \
+            --arg desc "Deployed website (${short_sha})" \
+            '{state: "success", context: "Pages / amdl.dev", target_url: $url, description: $desc}' \
+            | gh api -X POST "repos/${REPO}/statuses/${HEAD_SHA}" --input - >/dev/null
+
+  release:
+    name: Release
+    needs: [plan, ci]
+    if: >-
+      ${{
+        !cancelled() &&
+        github.event_name == 'push' &&
+        needs.plan.result == 'success' &&
+        needs.ci.result == 'success' &&
+        needs.plan.outputs.should_release == 'true'
+      }}
+    uses: ./.github/workflows/release.yml
+    secrets: inherit
+    permissions:
+      contents: write
+      actions: write
+      packages: write
+      deployments: write
+      statuses: write
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      base_tag: ${{ needs.plan.outputs.base_tag }}
+      run_gates: ${{ needs.plan.outputs.run_gates }}
+      publish_docker: ${{ needs.plan.outputs.publish_docker }}
+      full_desktop_matrix: ${{ needs.plan.outputs.full_desktop_matrix }}
+      draft: ${{ needs.plan.outputs.draft == 'true' }}

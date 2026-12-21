@@ -3,10 +3,14 @@ package listening
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/eac3"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/player"
 	"github.com/SyngUp/amcore-hiro-go/player/spatial"
@@ -253,5 +257,26 @@ func TestExecuteRestoresSavedOrderAndInitialPosition(t *testing.T) {
 			t.Fatal("missing next status")
 		}
 		break
+	}
+}
+
+func TestPlaybackFailureDetailClassifiesDecoderErrors(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("OAMD: %w: truncated field at bit 585", spatial.ErrInvalid), "spatial_invalid"},
+		{spatial.ErrNoJOC, "spatial_no_joc"},
+		{fmt.Errorf("ISF: %w", spatial.ErrUnsupported), "spatial_unsupported"},
+		{eac3.ErrBadConfig, "eac3_config"},
+		{ammp4.ErrPlausibilityFailed, "plausibility"},
+		{io.ErrUnexpectedEOF, "eof"},
+		{errors.New("unclassified /private/path"), ""},
+	}
+	for _, tc := range cases {
+		if got := playbackFailureDetail(tc.err); got != tc.want {
+			t.Errorf("playbackFailureDetail(%v) = %q, want %q", tc.err, got, tc.want)
+		}
 	}
 }

@@ -40,7 +40,7 @@ func TestPlaybackMiniUsesTilePixelsOnFirstFrame(t *testing.T) {
 	// Don't deliver the separate mini artwork request or advance animations.
 	tt.Frame()
 	center := p.origin.Bounds().Center()
-	if px := tt.Image().RGBAAt(int(center.X), int(center.Y)); px.R < 200 || px.B > 60 {
+	if px := testImage(t, tt).RGBAAt(int(center.X), int(center.Y)); px.R < 200 || px.B > 60 {
 		t.Fatalf("first mini frame didn't reuse the tile: %v", px)
 	}
 }
@@ -67,7 +67,7 @@ func TestPlaybackCoverShadowFadesWithoutSteps(t *testing.T) {
 	// Moving the cover to the center exposes the same patch of the still
 	// background. Average each column so that a dithered step is fractional.
 	profile := func() [][3]float64 {
-		img := tt.Image()
+		img := testImage(t, tt)
 		cols := make([][3]float64, int(cover.W/4))
 		y := int(cover.Center().Y)
 		for i := range cols {
@@ -138,7 +138,7 @@ func TestPlaybackDeckShowsAlbumVideoInBothLayouts(t *testing.T) {
 		if !ok {
 			t.Fatal("missing cover")
 		}
-		px := sampleFlyingCoverCenter(a, tt, bounds)
+		px := sampleFlyingCoverCenter(t, a, tt, bounds)
 		if red := px.R > 190 && px.G < 70 && px.B < 80; red != want {
 			t.Fatalf("cover at %+v = %v, want video %t", bounds, px, want)
 		}

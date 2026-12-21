@@ -1,6 +1,7 @@
-// Scope reuse to CI's own push run on main, never a PR, benchmark, Release
-// or third-party status with the same display name. The final check happens
-// after staging: prepare's snapshot is not permission to publish.
+// Scope reuse to the main push CI gate (running inside main.yml, or legacy
+// ci.yml push runs on older commits), never a PR, benchmark, Release or
+// third-party status with the same display name. The final check happens after
+// staging: prepare's snapshot is not permission to publish.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +15,9 @@ export const fullChecks = [
   'Release files', 'Upgrade check', 'Docker build', 'Console browser tests', 'Windows OS tests',
 ];
 
+const ciJobNames = new Set([...fullChecks, 'Light checks']);
+const stripCI = name => String(name || '').replace(/^CI \/ /, '');
+
 function get(path) {
   return JSON.parse(execFileSync('gh', ['api', path], {
     encoding: 'utf8', timeout: 20000, maxBuffer: 4 * 1024 * 1024,
@@ -21,36 +25,74 @@ function get(path) {
   }));
 }
 
+function findPushRun(api, sha, read) {
+  for (const workflow of ['main.yml', 'ci.yml']) {
+    let runs;
+    try {
+      runs = read(`${api}/workflows/${workflow}/runs?branch=main&event=push&head_sha=${sha}&per_page=100`);
+    } catch {
+      if (workflow === 'main.yml') continue;
+      return { state: 'unknown' };
+    }
+    if (!runs || runs.total_count !== runs.workflow_runs.length) return { state: 'unknown' };
+    if (runs.total_count > 0) {
+      return { workflow, run: runs.workflow_runs.sort((a, b) => b.id - a.id)[0] };
+    }
+  }
+  return { state: 'missing' };
+}
+
 export function inspectPush(repo, sha, read = get) {
   const unknown = { state: 'unknown' };
   if (!repo || !sha) return unknown;
   const api = `repos/${repo}/actions`;
   try {
-    const runs = read(`${api}/workflows/ci.yml/runs?branch=main&event=push&head_sha=${sha}&per_page=100`);
-    if (runs.total_count !== runs.workflow_runs.length) return unknown;
-    if (!runs.total_count) return { state: 'missing' };
-    const run = runs.workflow_runs.sort((a, b) => b.id - a.id)[0];
+    const found = findPushRun(api, sha, read);
+    if (!found.run) return found;
+    const { workflow, run } = found;
     if (run.event !== 'push' || run.head_branch !== 'main' || run.head_sha !== sha) return unknown;
     const data = read(`${api}/runs/${run.id}/jobs?filter=latest&per_page=100`);
     const jobs = data.jobs;
     if (jobs.length !== data.total_count || jobs.some(j => j.run_id !== run.id || j.head_sha !== sha)) return unknown;
 
+    // Inside main.yml, CI jobs live under the `CI / ` caller prefix alongside
+    // downstream delivery and release jobs. Scope gate inspection to CI jobs
+    // only so an in-progress Release (or a downstream Pages/Web Demo failure)
+    // never masks or blocks a verified CI phase.
+    const ciJobs = workflow === 'main.yml'
+      ? jobs
+          .filter(j => String(j.name || '').startsWith('CI / ') && ciJobNames.has(stripCI(j.name)))
+          .map(j => ({ ...j, ciName: stripCI(j.name) }))
+      : jobs.map(j => ({ ...j, ciName: j.name }));
+
     // Prefer the underlying failure when the aggregate also failed. A job
     // can already be red while the enclosing run is still in progress.
-    const blocked = jobs.filter(j => j.conclusion && !['skipped', 'success'].includes(j.conclusion));
-    const failures = blocked.filter(j => j.name !== 'Build and test');
+    const blocked = ciJobs.filter(j => j.conclusion && !['skipped', 'success'].includes(j.conclusion));
+    const failures = blocked.filter(j => j.ciName !== 'Build and test');
     if (failures.length) {
       if (failures.every(j => j.conclusion === 'cancelled')) return { state: 'cancelled' };
       const infra = failures.every(j => j.steps?.some(s => s.conclusion === 'failure' && isSetupFailure(s.name)));
-      return { state: infra ? 'infrastructure' : 'failed', jobs: failures.map(j => j.name) };
+      return { state: infra ? 'infrastructure' : 'failed', jobs: failures.map(j => j.ciName) };
     }
     if (blocked.length) return { state: 'failed', jobs: ['Build and test'] };
+
+    const ciComplete = ciJobs.length > 0 &&
+      ciJobs.every(j => j.status === 'completed' && ['skipped', 'success'].includes(j.conclusion));
+    const passed = name => ciJobs.some(j => j.ciName === name && j.status === 'completed' && j.conclusion === 'success');
+
+    if (workflow === 'main.yml') {
+      if (ciComplete && passed('Build and test')) {
+        if (passed('Light checks')) return { state: 'light' };
+        if (fullChecks.every(passed)) return { state: 'full' };
+      }
+      if (run.status !== 'completed') return { state: 'pending' };
+      if (run.conclusion !== 'success') return { state: run.conclusion === 'cancelled' ? 'cancelled' : 'failed' };
+      return unknown;
+    }
+
     if (run.status !== 'completed') return { state: 'pending' };
     if (run.conclusion !== 'success') return { state: run.conclusion === 'cancelled' ? 'cancelled' : 'failed' };
-    if (jobs.some(j => j.status !== 'completed' || !['skipped', 'success'].includes(j.conclusion))) return unknown;
-
-    const passed = name => jobs.some(j => j.name === name && j.conclusion === 'success');
-    if (!passed('Build and test')) return unknown;
+    if (!ciComplete || !passed('Build and test')) return unknown;
     if (passed('Light checks')) return { state: 'light' };
     if (fullChecks.every(passed)) return { state: 'full' };
     return unknown;

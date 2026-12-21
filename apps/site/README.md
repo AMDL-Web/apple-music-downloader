@@ -136,9 +136,9 @@ formats card, the desktop and console mocks and the Open Graph card.
 
 ## Publishing
 
-GitHub Pages serves the site, built by `.github/workflows/pages.yml`. A push to the
+GitHub Pages serves the site, built by `.github/workflows/main.yml`. A push to the
 branch in `build.mjs#REF` that touches the site, the Makefile or the workflow runs `make site` (see [Build and preview](#build-and-preview))
-and deploys the result; `gh workflow run pages.yml --ref <branch>` runs it by hand. The
+after CI passes and deploys the result; `gh workflow run main.yml --ref <branch> -f action=deploy-pages` runs it by hand. The
 workflow refuses a branch other than the one `REF` names, so the page's install commands
 and repository links point at the branch it was built from. The `github-pages`
 environment lets `main` deploy:
@@ -165,8 +165,8 @@ Enforce HTTPS setting stay off.
 The site always follows `main` (`build.mjs#REF = 'main'`). After a PR that touches
 `apps/site/**` merges to `main`:
 
-1. **Watch the Pages workflow.**
-   `gh run list --workflow pages.yml --branch main --limit 1`, then
+1. **Watch the Main workflow.**
+   `gh run list --workflow main.yml --branch main --limit 1`, then
    `timeout 900 gh run watch <run-id> --exit-status`; afterwards
    `curl -sI https://amdl.dev/en/` answers `200`.
 2. **Check the page's links.** Every link into the repository on the live page (the docs,

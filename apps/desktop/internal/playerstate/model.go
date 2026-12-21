@@ -123,6 +123,7 @@ type Status struct {
 	Buffered          float64
 	Ended             bool
 	Failure           string
+	FailureDetail     string // closed-set diagnostic class for logs, never shown verbatim in UI
 	SwitchID          uint64
 	Switching         bool
 	SwitchFailure     string // non-fatal; the original stream is still active
