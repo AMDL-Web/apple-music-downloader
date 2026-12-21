@@ -340,7 +340,6 @@
   "recordQueueCouldNotRead": "キューを読み込めませんでした",
   "latestDownload": "最新のダウンロード",
   "latestDownloadFinished": "最新のダウンロード · {when} に完了",
-  "latestDownloadedCount": "{count} 件ダウンロード済み",
   "albumDiscNumber": "ディスク {disc}",
   "albumTracksLabel": "トラック",
   "albumArtworkLabel": "アートワーク",

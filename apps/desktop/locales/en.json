@@ -1084,14 +1084,6 @@
       }
     }
   },
-  "latestDownloadedCount": "{count} downloaded",
-  "@latestDownloadedCount": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "albumDiscNumber": "Disc {disc}",
   "@albumDiscNumber": {
     "placeholders": {

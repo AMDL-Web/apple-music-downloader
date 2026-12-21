@@ -66,15 +66,15 @@ func TestQueueShowsTheLatestDownloadUntilOneRuns(t *testing.T) {
 	s.Jobs = append(s.Jobs, again)
 	s.InvalidateJobs()
 	tt := stillTester(a.View, 1280, 800)
-	for _, want := range []string{"LATEST DOWNLOAD · FINISHED " + strings.ToUpper(dayClock(later, now)), "Newest Album", "Older Album", "12 downloaded"} {
+	for _, want := range []string{"LATEST DOWNLOAD · FINISHED " + strings.ToUpper(dayClock(later, now)), "Newest Album", "Older Album"} {
 		if !tt.HasText(want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
 		}
 	}
-	// The count says how many there are and goes nowhere.
-	tab := a.Tab
-	if err := tt.Click("12 downloaded"); err == nil && a.Tab != tab {
-		t.Errorf("the wall's count opened tab %d", a.Tab)
+	// A larger history than the visible covers must not insert a summary row.
+	hero := a.queueHeroCoverEl.Bounds()
+	if cover, ok := tt.Find("Older Album"); !ok || cover.Y-hero.Y-hero.H != 26 {
+		t.Errorf("unexpected spacing between latest download %v and wall %v", hero, cover)
 	}
 	a.Tab = int(store.TabActive)
 	a.Sync()

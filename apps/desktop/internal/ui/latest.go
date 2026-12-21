@@ -175,9 +175,6 @@ func (a *App) recentWall(compact func() bool, holdWhile func() bool) {
 	c := ui.Current()
 	winSize := c.Size()
 	padX := func() float32 { return pick[float32](a.isPhone(), 16, 28) }
-	slots := func(width, size float32) int {
-		return max(1, int((width-2*padX()+wallGap)/(size+wallGap)))
-	}
 	maxCoverSlots := ui.NewMemo(func() int {
 		size := float32(wallTile)
 		if compact() {
@@ -191,22 +188,17 @@ func (a *App) recentWall(compact func() bool, holdWhile func() bool) {
 				w -= sidebarWidth
 			}
 		}
-		return slots(w, size)
+		return max(1, int((w-2*padX()+wallGap)/(size+wallGap)))
 	})
 	type wallSnap struct {
-		jobs           []*store.Job
-		size           float32
-		countThreshold int
+		jobs []*store.Job
+		size float32
 	}
 	wallInfo := func() wallSnap {
 		finished := a.Store.Finished()
-		var hero *store.Job
-		if a.effectiveNowJob() == nil && len(finished) > 0 {
-			hero = finished[0]
-		}
 		seen := map[string]bool{}
-		if hero != nil {
-			seen[coverKey(hero)] = true
+		if a.effectiveNowJob() == nil && len(finished) > 0 {
+			seen[coverKey(finished[0])] = true
 		}
 		var jobs []*store.Job
 		for _, j := range finished {
@@ -223,16 +215,7 @@ func (a *App) recentWall(compact func() bool, holdWhile func() bool) {
 			size = wallCompact
 		}
 		n := min(len(jobs), maxCoverSlots.Get())
-		// Extra covers can appear as the sidebar slides away. Keep the
-		// caption tied to the open layout so the wall doesn't move vertically.
-		threshold := n
-		if w := winSize.Get().Width; w >= sidebarFits {
-			threshold = min(len(jobs), slots(w-sidebarWidth, size))
-		}
-		if hero != nil {
-			threshold++
-		}
-		return wallSnap{jobs: jobs[:n], size: size, countThreshold: threshold}
+		return wallSnap{jobs: jobs[:n], size: size}
 	}
 
 	type wallMountKey struct {
@@ -258,51 +241,27 @@ func (a *App) recentWall(compact func() bool, holdWhile func() bool) {
 		if !mk.show {
 			return
 		}
-		doneCount := func() int {
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revQueue.Get()
-			if a.Store.Queue.Summary != nil {
-				return a.Store.QueueCount(store.TabDone)
-			}
-			return a.Store.Count(store.TabDone)
-		}
-		ui.Column().Style(s.Dynamic(func() s.Attr {
+		ui.Row().Style(s.Gap(wallGap), s.Dynamic(func() s.Attr {
 			pad := padX()
-			return s.Padding(0, pad, 10, pad)
-		}), s.Gap(8)).Children(func() {
-			ui.Show(func() bool {
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revNowHandoff.Get()
-				_ = a.sig.revQueue.Get()
-				_ = maxCoverSlots.Get()
-				return doneCount() > wallInfo().countThreshold
-			}, func() {
-				ui.Row().Style(a.revealMotion()).Children(func() {
-					ui.Spacer()
-					metaTextFn(func() string {
-						return locales.LatestDownloadedCount(doneCount())
-					}, 11).Style(s.TextColor(adaptiveInk.Muted))
+			return s.Padding(2, pad, 14, pad)
+		})).Children(func() {
+			wallStore := ui.NewStore(makeWallJobSnaps(ui.Untrack(func() []*store.Job { return wallInfo().jobs })))
+			ui.Watch(func() [3]uint64 {
+				return [3]uint64{a.sig.revJobStatus.Get(), a.sig.revNowHandoff.Get(), uint64(maxCoverSlots.Get())}
+			}, func(_, _ [3]uint64) {
+				ws := wallInfo()
+				if len(ws.jobs) == 0 && holdWhile != nil && holdWhile() {
+					// Preserve the last covers while the parent showcase
+					// collapses out on Clear All.
+					return
+				}
+				fresh := makeWallJobSnaps(ws.jobs)
+				wallStore.Update(func(dst *[]wallJobSnap) {
+					ui.Reconcile(dst, fresh, func(st wallJobSnap) string { return st.ID })
 				})
 			})
-			ui.Row().Style(s.Gap(wallGap), s.Padding(2, 0, 4, 0)).Children(func() {
-				wallStore := ui.NewStore(makeWallJobSnaps(ui.Untrack(func() []*store.Job { return wallInfo().jobs })))
-				ui.Watch(func() [3]uint64 {
-					return [3]uint64{a.sig.revJobStatus.Get(), a.sig.revNowHandoff.Get(), uint64(maxCoverSlots.Get())}
-				}, func(_, _ [3]uint64) {
-					ws := wallInfo()
-					if len(ws.jobs) == 0 && holdWhile != nil && holdWhile() {
-						// Preserve the last covers while the parent showcase
-						// collapses out on Clear All.
-						return
-					}
-					fresh := makeWallJobSnaps(ws.jobs)
-					wallStore.Update(func(dst *[]wallJobSnap) {
-						ui.Reconcile(dst, fresh, func(st wallJobSnap) string { return st.ID })
-					})
-				})
-				ui.ForStore(wallStore, func(st wallJobSnap) string { return st.ID }, func(item *ui.Store[wallJobSnap]) {
-					a.wallCover(item, mk.size)
-				})
+			ui.ForStore(wallStore, func(st wallJobSnap) string { return st.ID }, func(item *ui.Store[wallJobSnap]) {
+				a.wallCover(item, mk.size)
 			})
 		})
 	})

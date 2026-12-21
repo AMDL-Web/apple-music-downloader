@@ -76,7 +76,7 @@ func TestRecentWallFitsWhileSidebarSlides(t *testing.T) {
 	}
 }
 
-func TestRecentWallCountStaysPutWhenLastCoverFits(t *testing.T) {
+func TestRecentWallSpacingWhenLastCoverFits(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	// One more finished album than fits beside the open sidebar.
@@ -99,17 +99,20 @@ func TestRecentWallCountStaysPutWhenLastCoverFits(t *testing.T) {
 			defer tt.Close()
 			tt.Advance(500 * time.Millisecond)
 			first, ok := tt.Find(jobs[1].Title)
-			count := locales.LatestDownloadedCount(tc.done)
-			if !ok || first.H != wallTile || !tt.HasText(count) {
-				t.Fatalf("missing first cover or count: %v", first)
+			if !ok || first.H != wallTile {
+				t.Fatalf("missing first cover: %v", first)
+			}
+			hero := a.queueHeroCoverEl.Bounds()
+			if gap := first.Y - hero.Y - hero.H; gap != 26 {
+				t.Fatalf("hero to wall gap = %g, want 24 DIP hero padding plus 2 DIP wall inset", gap)
 			}
 			for range 2 {
 				a.ToggleSidebar()
 				for frame := range 20 {
 					tt.Frame()
 					b, ok := tt.Find(jobs[1].Title)
-					if !ok || b.Y != first.Y || !tt.HasText(count) {
-						t.Fatalf("frame %d: count or cover moved, first %v, now %v", frame, first, b)
+					if !ok || b.Y != first.Y {
+						t.Fatalf("frame %d: cover moved vertically, first %v, now %v", frame, first, b)
 					}
 				}
 			}
