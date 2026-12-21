@@ -220,6 +220,50 @@ func TestBrowserPresetWrapperFirstSetupAvoidsLoginFlashAndOffersSignIn(t *testin
 	}
 }
 
+func TestBrowserDemoSettingsDatabaseSelectorAppliesChoice(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	var appliedID, appliedWisp, appliedDB string
+	a.BrowserDemo = &BrowserDemo{
+		Label:    "main · 4d07101c",
+		Current:  "channel:main",
+		Database: "amdl-demo-shared",
+		Versions: []BrowserDemoVersion{
+			{"channel:stable", "Stable · v2.6.7"},
+			{"channel:main", "main · 4d07101c"},
+		},
+		Databases: []BrowserDemoVersion{
+			{"amdl-demo-shared", "Default database · v17"},
+			{"amdl-demo-v15", "Schema v15"},
+			{"__new__", "New blank database"},
+		},
+		ApplyDatabase: func(id, wisp, db string) bool {
+			appliedID, appliedWisp, appliedDB = id, wisp, db
+			return true
+		},
+		Welcome: func() {},
+		Clear:   func() {},
+	}
+	a.GoSettings("connection")
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	if !tt.HasText(locales.DemoDatabase()) || !tt.HasText("Default database · v17") {
+		t.Fatalf("expected local database row in demo settings: %q", tt.Texts())
+	}
+	a.set.demoDatabase.Set("__new__")
+	tt.Frame()
+	if err := tt.Click(locales.DemoApply()); err != nil {
+		t.Fatal(err)
+	}
+	if appliedID != "channel:main" || appliedWisp != "" || appliedDB != "__new__" {
+		t.Fatalf("ApplyDatabase(%q, %q, %q), want channel:main / '' / __new__", appliedID, appliedWisp, appliedDB)
+	}
+}
+
 func TestSidebarBatchKeepsCompletedAlbumsUntilIdle(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

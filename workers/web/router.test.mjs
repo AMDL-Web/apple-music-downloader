@@ -7,11 +7,16 @@ import { renderStaticPages } from "./page.mjs";
 import { serveBuild } from "./router.mjs";
 import { channelHeads, channelOptions, checkIntervalMs, compareSemverTag, relay, resolveChannel, selectBuild } from "./public/versions.js";
 import {
+  forgetDatabase,
+  formatDatabaseLabel,
   isValidProfileDatabase,
+  listKnownDatabases,
+  nextProfileDatabase,
   parseNewerSchemaError,
   profileDatabase,
   readSQLiteUserVersion,
   recordBuildSchema,
+  rememberDatabase,
   schemaDatabase,
   selectDatabaseForBuild,
 } from "./public/profile.js";
@@ -74,6 +79,30 @@ test("older builds get a dedicated per-schema database when shared DB has a newe
   // If shared DB is at or below 15, olderBuild still shares it.
   assert.deepEqual(selectDatabaseForBuild(storage, "", olderBuild, 15), {
     database: "amdl-demo-shared",
+    isolated: false,
+  });
+
+  // Named blank profiles and database list formatting.
+  assert.equal(nextProfileDatabase(["amdl-demo-shared"]), "amdl-demo-p1");
+  assert.equal(nextProfileDatabase(["amdl-demo-shared", "amdl-demo-p1", "amdl-demo-p3"]), "amdl-demo-p2");
+  rememberDatabase(storage, "amdl-demo-p1");
+  rememberDatabase(storage, "amdl-demo-v15");
+  assert.deepEqual(
+    listKnownDatabases(storage, ["amdl-demo-p2"], "amdl-demo-shared"),
+    ["amdl-demo-shared", "amdl-demo-p1", "amdl-demo-v15", "amdl-demo-p2"],
+  );
+  forgetDatabase(storage, "amdl-demo-p1");
+  assert.deepEqual(
+    listKnownDatabases(storage, [], "amdl-demo-shared"),
+    ["amdl-demo-shared", "amdl-demo-v15"],
+  );
+  const labels = { default: "Default database", profile: "Database" };
+  assert.equal(formatDatabaseLabel("amdl-demo-shared", 17, labels), "Default database · v17");
+  assert.equal(formatDatabaseLabel("amdl-demo-v15", 15, labels), "Schema v15");
+  assert.equal(formatDatabaseLabel("amdl-demo-p1", 0, labels), "Database #1");
+  assert.equal(formatDatabaseLabel("amdl-demo-p1", 17, labels), "Database #1 · v17");
+  assert.deepEqual(selectDatabaseForBuild(storage, "", newerBuild, 17, "amdl-demo-p1"), {
+    database: "amdl-demo-p1",
     isolated: false,
   });
 });

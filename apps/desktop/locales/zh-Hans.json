@@ -1298,6 +1298,7 @@
   "sidebarClassicConsole": "传统网页控制台",
   "sidebarDemoMode": "Demo 模式",
   "demoVersion": "更新渠道",
+  "demoDatabase": "本地数据库",
   "demoWisp": "自定义 Wisp",
   "demoWispHelp": "留空使用公用 Wisp。",
   "demoSaveError": "保存失败，请检查 wss:// 地址和浏览器存储。",

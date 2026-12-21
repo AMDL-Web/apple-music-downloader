@@ -117,6 +117,7 @@ type settingsForm struct {
 	themeSig      *ui.Signal[int]
 	remoteURLSig  *ui.Signal[string]
 	demoVersion   *ui.Signal[string]
+	demoDatabase  *ui.Signal[string]
 	demoWisp      *ui.Signal[string]
 	demoSaveError *ui.Signal[bool]
 	browserFiles  *ui.Signal[BrowserFileStatus]

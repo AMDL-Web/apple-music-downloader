@@ -28,14 +28,16 @@ type BrowserDemoVersion struct{ ID, Label string }
 type BrowserDemoUpdate struct{ ID, Version, Label string }
 
 type BrowserDemo struct {
-	SelfHosted           bool
-	HasWrapperURL        bool
-	Label, Current, Wisp string
-	Versions             []BrowserDemoVersion
-	AvailableUpdate      func() *BrowserDemoUpdate
-	InstallUpdate        func() bool
-	Apply                func(id, wisp string) bool
-	Welcome, Clear       func()
+	SelfHosted                     bool
+	HasWrapperURL                  bool
+	Label, Current, Wisp, Database string
+	Versions                       []BrowserDemoVersion
+	Databases                      []BrowserDemoVersion
+	AvailableUpdate                func() *BrowserDemoUpdate
+	InstallUpdate                  func() bool
+	Apply                          func(id, wisp string) bool
+	ApplyDatabase                  func(id, wisp, database string) bool
+	Welcome, Clear                 func()
 }
 
 func (d *BrowserDemo) title() string {
@@ -49,12 +51,17 @@ func (a *App) demoSettings(d *BrowserDemo) {
 	f := &a.set
 	if f.demoVersion == nil {
 		f.demoVersion = ui.NewSignal(d.Current)
+		f.demoDatabase = ui.NewSignal(d.Database)
 		f.demoWisp = ui.NewSignal(d.Wisp)
 		f.demoSaveError = ui.NewSignal(false)
 	}
 	choices := make([]settingsChoice, 0, len(d.Versions))
 	for _, v := range d.Versions {
 		choices = append(choices, settingsChoice{v.ID, v.Label})
+	}
+	dbChoices := make([]settingsChoice, 0, len(d.Databases))
+	for _, db := range d.Databases {
+		dbChoices = append(dbChoices, settingsChoice{db.ID, db.Label})
 	}
 	edited := func() { f.demoSaveError.Set(false) }
 	settingsGroup("browser-demo-settings", func() {
@@ -93,6 +100,11 @@ func (a *App) demoSettings(d *BrowserDemo) {
 		settingsRow(locales.DemoVersion(), nil, func() {
 			settingsSelect("demo-version", locales.DemoVersion(), 250, f.demoVersion, choices).OnChange(edited)
 		})
+		if len(dbChoices) > 0 {
+			settingsRow(locales.DemoDatabase(), nil, func() {
+				settingsSelect("demo-database", locales.DemoDatabase(), 250, f.demoDatabase, dbChoices).OnChange(edited)
+			})
+		}
 		settingsRow(locales.DemoWisp(), func() string {
 			if f.demoSaveError.Get() {
 				return locales.DemoSaveError()
@@ -128,9 +140,15 @@ func (a *App) demoSettings(d *BrowserDemo) {
 			button(buttonPlain, clearLabel, nil).OnClick(d.Clear)
 			ui.Box().Style(style.Grow(1))
 			button(buttonPrimary, locales.DemoApply(), nil).Disabled(func() bool {
-				return f.demoVersion.Get() == d.Current && f.demoWisp.Get() == d.Wisp
+				return f.demoVersion.Get() == d.Current && f.demoDatabase.Get() == d.Database && f.demoWisp.Get() == d.Wisp
 			}).OnClick(func() {
-				f.demoSaveError.Set(!d.Apply(f.demoVersion.Peek(), f.demoWisp.Peek()))
+				var ok bool
+				if d.ApplyDatabase != nil {
+					ok = d.ApplyDatabase(f.demoVersion.Peek(), f.demoWisp.Peek(), f.demoDatabase.Peek())
+				} else if d.Apply != nil {
+					ok = d.Apply(f.demoVersion.Peek(), f.demoWisp.Peek())
+				}
+				f.demoSaveError.Set(!ok)
 			})
 		})
 	})

@@ -3800,6 +3800,7 @@
   "sidebarClassicConsole": "Classic web console",
   "sidebarDemoMode": "Demo mode",
   "demoVersion": "Update channel",
+  "demoDatabase": "Local database",
   "demoWisp": "Custom Wisp",
   "demoWispHelp": "Leave blank to use the public Wisp.",
   "demoSaveError": "Check the wss:// address and browser storage.",
