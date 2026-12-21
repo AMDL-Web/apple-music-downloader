@@ -327,6 +327,7 @@ type musicVideoQualitySpec struct {
 }
 
 var musicVideoQualitySpecs = []musicVideoQualitySpec{
+	{id: "2160p", label: "4K (2160p)"},
 	{id: "1080p", label: "1080p HD"},
 	{id: "720p", label: "720p HD"},
 	{id: "480p", label: "480p SD"},
@@ -370,7 +371,136 @@ func (d *Downloader) queryMusicVideoQuality(ctx context.Context, parsed applemus
 	}, nil
 }
 
+type hlsMVTierProbe struct {
+	best        hls.VideoVariant
+	hasBest     bool
+	dolbyVision bool
+	hdr10       bool
+	hlg         bool
+	sdr         bool
+	hevc        bool
+	h264        bool
+}
+
+func hlsMVVariantRank(v hls.VideoVariant) (drRank, codecRank, pixels, bw int) {
+	switch {
+	case v.IsDolbyVision():
+		drRank = 3
+	case v.IsHDR():
+		drRank = 2
+	default:
+		drRank = 1
+	}
+	if v.IsHEVC() {
+		codecRank = 2
+	} else {
+		codecRank = 1
+	}
+	return drRank, codecRank, v.Width * v.Height, v.Bandwidth
+}
+
+func hlsMVVariantBetter(cand, cur hls.VideoVariant) bool {
+	cDR, cCodec, cPix, cBW := hlsMVVariantRank(cand)
+	bDR, bCodec, bPix, bBW := hlsMVVariantRank(cur)
+	if cDR != bDR {
+		return cDR > bDR
+	}
+	if cCodec != bCodec {
+		return cCodec > bCodec
+	}
+	if cPix != bPix {
+		return cPix > bPix
+	}
+	return cBW > bBW
+}
+
+func hlsMVAudioSummary(master *hls.MasterPlaylist) (label string, channels int) {
+	if master == nil {
+		return "", 0
+	}
+	opts := rawHLSAudioOptions(master, false)
+	var hasAtmos, hasAC3, hasAAC bool
+	for _, opt := range opts {
+		low := strings.ToLower(opt.Label + " " + opt.Codec + " " + opt.GroupID)
+		switch {
+		case strings.Contains(low, "atmos") || strings.Contains(low, "ec-3"):
+			hasAtmos = true
+		case strings.Contains(low, "5.1") || strings.Contains(low, "ac-3") || strings.Contains(low, "ac3"):
+			hasAC3 = true
+		default:
+			hasAAC = true
+		}
+	}
+	switch {
+	case hasAtmos:
+		return "Dolby Atmos", 16
+	case hasAC3:
+		return "Dolby Digital 5.1", 6
+	case hasAAC:
+		return "AAC", 2
+	default:
+		return "", 0
+	}
+}
+
 func (d *Downloader) queryMusicVideoOptions(ctx context.Context, storefront string, song *applemusic.Song) ([]QualityOption, error) {
+	var (
+		hlsMaster *hls.MasterPlaylist
+		hlsByTier map[string]*hlsMVTierProbe
+		hlsErr    error
+	)
+	if !d.cfg.Simulate.Enabled && d.drmLive != nil && d.drmLive.HasReadyAccount() {
+		master, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (*hls.MasterPlaylist, error) {
+			md, merr := d.loadMVMaster(amcore.WithRegion(ctx, storefront), song.ID, nil)
+			if merr != nil {
+				return nil, merr
+			}
+			return md.Playlist, nil
+		}, nil)
+		if err != nil {
+			if ctx.Err() != nil || isAccountFatalError(err) {
+				return nil, fmt.Errorf("probe hls music video %s: %w", song.ID, err)
+			}
+			hlsErr = err
+			logging.FromContext(ctx, d.logger).Debug("quality probe hls music video unavailable", "song_id", song.ID, "error", err)
+		} else if master != nil {
+			hlsMaster = master
+			hlsByTier = make(map[string]*hlsMVTierProbe, len(musicVideoQualitySpecs))
+			for _, v := range master.Variants {
+				if !v.IsVideo() || strings.TrimSpace(v.URI) == "" {
+					continue
+				}
+				tier := hlsVideoTierLabel(v.EffectiveHeight())
+				entry := hlsByTier[tier]
+				if entry == nil {
+					entry = &hlsMVTierProbe{}
+					hlsByTier[tier] = entry
+				}
+				if !entry.hasBest || hlsMVVariantBetter(v, entry.best) {
+					entry.best = v
+					entry.hasBest = true
+				}
+				switch {
+				case v.IsDolbyVision():
+					entry.dolbyVision = true
+				case v.IsHDR():
+					if strings.EqualFold(strings.TrimSpace(v.VideoRange), "HLG") {
+						entry.hlg = true
+					} else {
+						entry.hdr10 = true
+					}
+				default:
+					entry.sdr = true
+				}
+				if v.IsHEVC() {
+					entry.hevc = true
+				} else if v.IsAVC() {
+					entry.h264 = true
+				}
+			}
+		}
+	}
+
 	type describedAsset struct {
 		asset amclassic.ClassicAsset
 		desc  amclassic.AssetDescription
@@ -381,7 +511,10 @@ func (d *Downloader) queryMusicVideoOptions(ctx context.Context, storefront stri
 			return resolver.ClassicDispatch(amcore.WithRegion(ctx, storefront), song.ID)
 		}, nil)
 		if err != nil && !errors.Is(err, amcore.ErrNoClassicAssets) && !errors.Is(err, wrapper.ErrUnavailable) && !errors.Is(err, wrapper.ErrNoToken) {
-			return nil, fmt.Errorf("dispatch music video %s: %w", song.ID, err)
+			if ctx.Err() != nil || isAccountFatalError(err) || len(hlsByTier) == 0 {
+				return nil, fmt.Errorf("dispatch music video %s: %w", song.ID, err)
+			}
+			logging.FromContext(ctx, d.logger).Debug("quality probe classic music video unavailable", "song_id", song.ID, "error", err)
 		}
 		if disp != nil {
 			for _, asset := range disp.Assets {
@@ -400,21 +533,77 @@ func (d *Downloader) queryMusicVideoOptions(ctx context.Context, storefront stri
 			}
 		}
 	}
+	if len(hlsByTier) == 0 && len(byTier) == 0 && hlsErr != nil && !errors.Is(hlsErr, amcore.ErrRegionalUnavailable) && !errors.Is(hlsErr, wrapper.ErrUnavailable) && !errors.Is(hlsErr, wrapper.ErrNoToken) {
+		logging.FromContext(ctx, d.logger).Debug("quality probe music video found neither hls nor classic assets", "song_id", song.ID, "hls_error", hlsErr)
+	}
 
+	audioLabel, audioChannels := hlsMVAudioSummary(hlsMaster)
 	options := make([]QualityOption, 0, len(musicVideoQualitySpecs))
 	for _, spec := range musicVideoQualitySpecs {
 		opt := QualityOption{
 			ID:    spec.id,
 			Label: spec.label,
 		}
-		if entry, ok := byTier[spec.id]; ok {
-			desc := entry.desc
+		hlsEntry, hasHLS := hlsByTier[spec.id]
+		classicEntry, hasClassic := byTier[spec.id]
+		switch {
+		case hasHLS && hlsEntry.hasBest:
+			v := hlsEntry.best
 			opt.Available = true
-			opt.CodecID = classicCodecID(entry.asset)
+			opt.Codec = hlsVideoCodecLabel(v.Codecs)
+			vc, _ := mvCodecs(hlsMaster, v, v.Audio)
+			opt.CodecID = firstNonEmpty(vc, v.Codecs)
+			opt.Channels = audioChannels
+			if v.Width > 0 && v.Height > 0 {
+				opt.Resolution = fmt.Sprintf("%dx%d", v.Width, v.Height)
+			} else if hasClassic {
+				opt.Resolution = classicEntry.desc.Resolution
+			}
+			opt.Bitrate = v.Bandwidth
+			if hasClassic {
+				opt.FileSize = classicEntry.desc.FileSize
+				opt.SampleRate = classicEntry.asset.SampleRate()
+			}
+			var parts []string
+			if opt.Resolution != "" {
+				parts = append(parts, opt.Resolution)
+			}
+			if hlsEntry.dolbyVision {
+				parts = append(parts, "Dolby Vision")
+			}
+			if hlsEntry.hdr10 {
+				parts = append(parts, "HDR10")
+			}
+			if hlsEntry.hlg {
+				parts = append(parts, "HLG")
+			}
+			if !hlsEntry.dolbyVision && !hlsEntry.hdr10 && !hlsEntry.hlg && hlsEntry.sdr {
+				parts = append(parts, "SDR")
+			}
+			if hlsEntry.hevc {
+				parts = append(parts, "HEVC")
+			}
+			if hlsEntry.h264 {
+				parts = append(parts, "H.264")
+			}
+			if audioLabel != "" {
+				parts = append(parts, audioLabel)
+			}
+			if opt.Bitrate > 0 {
+				parts = append(parts, fmt.Sprintf("%d kbps", opt.Bitrate/1000))
+			}
+			if opt.FileSize > 0 {
+				parts = append(parts, fmt.Sprintf("%.1f MB", float64(opt.FileSize)/(1024*1024)))
+			}
+			opt.Description = strings.Join(parts, " | ")
+		case hasClassic:
+			desc := classicEntry.desc
+			opt.Available = true
+			opt.CodecID = classicCodecID(classicEntry.asset)
 			opt.Resolution = desc.Resolution
 			opt.FileSize = desc.FileSize
-			opt.SampleRate = entry.asset.SampleRate()
-			opt.Bitrate = entry.asset.BitRate()
+			opt.SampleRate = classicEntry.asset.SampleRate()
+			opt.Bitrate = classicEntry.asset.BitRate()
 			var parts []string
 			if opt.Resolution != "" {
 				parts = append(parts, opt.Resolution)
