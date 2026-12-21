@@ -199,14 +199,15 @@ test("Worker renders 4-locale HTML from v1/index.json, caches without Vary, and 
   assert.match(firstHTML, /前往 GitHub/);
   assert.match(firstHTML, /12345678/);
   assert.match(firstHTML, /v2\.6\.4/);
-  assert.match(firstHTML, /19\.01 MB/);
+  assert.match(firstHTML, /21\.77 MB/);
+  assert.match(firstHTML, new RegExp(`<input type="radio" name="build" value="${latestId}" data-channel="main" checked>`));
   assert.match(firstHTML, /零 Cookie/);
   assert.match(firstHTML, /wrapper-demo\.amdl\.dev/);
   assert.match(firstHTML, /"lowPressure":false/);
   assert.match(firstHTML, /"wrapperUrl":"https:\/\/wrapper-demo\.amdl\.dev"/);
   assert.match(firstHTML, /"defaultTheme":"album-glass"/);
   assert.match(firstHTML, /"defaultAtmos":"ec3"/);
-  assert.match(firstHTML, /"channels":\["stable","rc","main"\]/);
+  assert.match(firstHTML, /"channels":\["main","stable","rc"\]/);
   assert.match(firstHTML, /"max_parallel_downloads":3/);
   assert.equal((firstHTML.match(/<section class="slide/g) || []).length, 4);
   assert.match(firstHTML, /id="start" class="btn-primary" hidden disabled>/);
@@ -255,12 +256,12 @@ test("Worker renders 4-locale HTML from v1/index.json, caches without Vary, and 
   assert.match(enHTML, /Zero cookies/);
   assert.equal(indexReads, 3);
 
-  // 5) /versions.json orders stable > rc > main, marks split bundles, and respects instance channels.
+  // 5) /versions.json respects instance channel order (demo: main > stable > rc), marks split bundles, and filters self-hosted.
   const list = await (await get("/versions.json")).json();
   assert.equal(list.length, 3);
-  assert.equal(list[0].id, stableId);
-  assert.equal(list[1].id, latestId);
-  assert.equal(list[1].split, true);
+  assert.equal(list[0].id, latestId);
+  assert.equal(list[0].split, true);
+  assert.equal(list[1].id, stableId);
   assert.equal(list[2].id, prevId);
   assert.equal(list[2].split, false);
 
