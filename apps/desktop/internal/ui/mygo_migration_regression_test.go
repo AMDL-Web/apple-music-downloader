@@ -313,6 +313,7 @@ func TestMyGoMigrationMidFlightBackLeavesScreenVisible(t *testing.T) {
 	run(func() bool { return a.Store.Loaded })
 
 	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
 	a.Go(ScreenQueue)
 	tt.Frame()
 	tt.Advance(400 * time.Millisecond)
@@ -327,6 +328,9 @@ func TestMyGoMigrationMidFlightBackLeavesScreenVisible(t *testing.T) {
 	tt.Advance(80 * time.Millisecond) // mid-flight!
 	tt.Frame()
 
+	if !a.fly.moving || a.fly.q <= 0 || a.fly.q >= 1 {
+		t.Fatalf("expected a live transition before interruption: moving=%t q=%.2f", a.fly.moving, a.fly.q)
+	}
 	// Immediately go Back mid-flight.
 	a.Back()
 	tt.Frame()
@@ -343,19 +347,21 @@ func TestMyGoMigrationMidFlightBackLeavesScreenVisible(t *testing.T) {
 	if !tt.HasText("Queue") {
 		t.Errorf("Queue screen text missing after mid-flight Back")
 	}
-	img := testImage(t, tt)
-	bg := img.RGBAAt(1270, 790)
-	nonBg := 0
-	for y := 120; y < 500; y += 8 {
-		for x := 300; x < 1200; x += 8 {
-			if img.RGBAAt(x, y) != bg {
-				nonBg++
+	t.Run("queue-pixels", func(t *testing.T) {
+		img := testImage(t, tt)
+		bg := img.RGBAAt(1270, 790)
+		nonBg := 0
+		for y := 120; y < 500; y += 8 {
+			for x := 300; x < 1200; x += 8 {
+				if img.RGBAAt(x, y) != bg {
+					nonBg++
+				}
 			}
 		}
-	}
-	if nonBg < 50 {
-		t.Errorf("Queue screen appears blank after mid-flight Back (nonBg=%d)", nonBg)
-	}
+		if nonBg < 50 {
+			t.Errorf("Queue screen appears blank after mid-flight Back (nonBg=%d)", nonBg)
+		}
+	})
 }
 
 // TestMyGoMigrationGrowSurfaceAndHeroStabilityOnResize verifies that toggling
@@ -413,15 +419,21 @@ func TestMyGoMigrationThemeToggleDuringFlightDoesNotFreeze(t *testing.T) {
 
 	a, run := demoApp(t)
 	a.PageMotion = true
+	a.Theme = "dark"
 	run(func() bool { return a.Store.Loaded })
 
 	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetDark(true)
 	a.Go(ScreenQueue)
 	tt.Frame()
 	a.OpenJob(a.Store.Jobs[0].ID)
 	tt.Frame()
 	tt.Advance(80 * time.Millisecond) // mid-flight
 
+	if !a.fly.moving || a.fly.q <= 0 || a.fly.q >= 1 {
+		t.Fatalf("expected a live transition before interruption: moving=%t q=%.2f", a.fly.moving, a.fly.q)
+	}
 	// Flip theme mid-flight.
 	a.Theme = "light"
 	a.Sync()
@@ -606,8 +618,18 @@ func TestMyGoMigrationToastDismissesAtFourSecondsAndLoadingStateReacts(t *testin
 	if !tt.HasText("Copied to clipboard") {
 		t.Fatal("toast did not appear")
 	}
-	tt.Advance(4 * time.Second)
+	// Advance itself finishes with a frame. Sample the last visible
+	// frame and then step exactly onto the deadline.
+	const frame = 16 * time.Millisecond
+	deadline := a.Store.Notice.At.Add(4 * time.Second)
+	tt.Advance(deadline.Sub(a.uiCtx().Now()) - 2*frame)
+	if !tt.HasText("Copied to clipboard") {
+		t.Fatal("toast disappeared before 4s")
+	}
 	tt.Frame()
+	if now := a.uiCtx().Now(); !now.Equal(deadline) {
+		t.Fatalf("toast probe missed the deadline by %s", now.Sub(deadline))
+	}
 	if tt.HasText("Copied to clipboard") {
 		t.Errorf("toast still visible at exact 4s mark")
 	}

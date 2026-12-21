@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -62,6 +61,9 @@ func TestAlbumSwitchCachedUpdatesTrackMetaAndResetsScroll(t *testing.T) {
 	a.albumListState(a.albumListKey).ScrollTo(0, 300)
 	tt.Frame()
 
+	if y := a.albumListState(a.albumListKey).Y(); y <= 0 {
+		t.Fatal("Album A never scrolled before the switch")
+	}
 	// Switch directly to cached Album B without leaving ScreenAlbum.
 	p.ID, p.Hit, p.Status = hitB.ID, hitB, store.SearchReady
 	p.Album = client.Album{ID: hitB.ID, Title: hitB.Name, ArtistName: "Artist", DiscCount: 1, Tracks: tracksB}
@@ -195,14 +197,16 @@ func TestAlbumPageRegionFigureUpdatesWhenAccountsLoad(t *testing.T) {
 	tt := stillTester(a.View, 1280, 800)
 	tt.Frame()
 
+	if !hasTextSequence(tt, "REGION", "—") {
+		t.Fatal("missing region placeholder before accounts loaded")
+	}
 	s.Server.Accounts = []client.Account{
 		{ID: "acc-jp", Region: "jp", Enabled: true, State: client.AccountActive, Default: true},
 	}
 	a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer | store.DirtySearch})
 	tt.Frame()
 
-	joined := strings.Join(tt.Texts(), " | ")
-	if !strings.Contains(joined, "Japan") && !strings.Contains(joined, "JP") {
+	if got := valueUnder(t, tt, "REGION"); got != "Japan" && got != "JP" {
 		t.Fatalf("Album page Region figure did not update after DirtyServer|DirtySearch flush; texts=%v", tt.Texts())
 	}
 }

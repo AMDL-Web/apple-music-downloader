@@ -246,16 +246,25 @@ func TestSettingsThemeSelectorSettlesWithTheForm(t *testing.T) {
 	if !ok {
 		t.Fatal("dark appearance option missing")
 	}
+	if a.Settings.Theme != "system" {
+		t.Fatalf("starting theme = %q, want system", a.Settings.Theme)
+	}
 	tt.ClickAt(choice.Center())
 	// After the form closes, its selection pill must not creep a last
 	// pixel at a time. Include the rounded ends outside the text bounds.
 	tt.Advance(280 * time.Millisecond)
-	strip := ui.Rect{X: choice.X - 16, Y: choice.Y - 8, W: choice.W + 32, H: choice.H + 16}
-	settled := cloneRGBAForTest(testImage(t, tt))
-	tt.Advance(500 * time.Millisecond)
-	if diff := regionDiffPixels(settled, testImage(t, tt), strip); diff > 0 {
-		t.Errorf("%d pixels on the selected segment moved after the form had settled", diff)
+	if a.Settings.Theme != "dark" {
+		t.Fatalf("selected theme = %q, want dark", a.Settings.Theme)
 	}
+	strip := ui.Rect{X: choice.X - 16, Y: choice.Y - 8, W: choice.W + 32, H: choice.H + 16}
+	t.Run("settled-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		settled := cloneRGBAForTest(testImage(t, tt))
+		tt.Advance(500 * time.Millisecond)
+		if diff := regionDiffPixels(t, settled, testImage(t, tt), strip); diff > 0 {
+			t.Errorf("%d pixels on the selected segment moved after the form had settled", diff)
+		}
+	})
 }
 
 // Both ways of opening the editor should offer cancellation in place.
@@ -382,7 +391,7 @@ func TestSettingsFLACNotesSettleWithVerification(t *testing.T) {
 	for frame := range 20 {
 		tt.Advance(time.Second/60 - 16*time.Millisecond)
 		cur := testImage(t, tt)
-		if regionDiffPixels(last, cur, area) == 0 {
+		if regionDiffPixels(t, last, cur, area) == 0 {
 			settled = moving
 		} else {
 			if settled {
@@ -427,17 +436,17 @@ func TestSettingsDependentDividerFadesWithRows(t *testing.T) {
 	mid := cloneRGBAForTest(testImage(t, tt))
 	tt.Advance(revealInDuration)
 	open := cloneRGBAForTest(testImage(t, tt))
-	if regionDiffPixels(closed, open, strip) == 0 {
+	if regionDiffPixels(t, closed, open, strip) == 0 {
 		t.Fatal("no divider above expanded settings")
 	}
-	if regionDiffPixels(mid, open, strip) == 0 || regionDiffPixels(mid, closed, strip) == 0 {
+	if regionDiffPixels(t, mid, open, strip) == 0 || regionDiffPixels(t, mid, closed, strip) == 0 {
 		t.Fatal("divider did not fade in with the controls")
 	}
 	download["embed_cover"] = false
 	a.Sync()
 	tt.Frame()
 	tt.Advance(revealOutDuration / 3)
-	if cur := testImage(t, tt); regionDiffPixels(cur, closed, strip) == 0 || regionDiffPixels(cur, open, strip) == 0 {
+	if cur := testImage(t, tt); regionDiffPixels(t, cur, closed, strip) == 0 || regionDiffPixels(t, cur, open, strip) == 0 {
 		t.Fatal("divider did not fade out with the controls")
 	}
 }
@@ -600,7 +609,7 @@ func TestSettingsUpdatesAtScrollEnd(t *testing.T) {
 	toggle()
 	for i := range 19 {
 		tt.Advance(time.Second / 60)
-		if n := regionDiffPixels(before, testImage(t, tt), label); n != 0 {
+		if n := regionDiffPixels(t, before, testImage(t, tt), label); n != 0 {
 			t.Fatalf("closing frame %d: prerelease label changed by %d pixels", i, n)
 		}
 	}

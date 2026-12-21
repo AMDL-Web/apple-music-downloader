@@ -146,7 +146,7 @@ func TestTagMorphPreservesTabularNumeralAlignment(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			want, boxW := renderSingle(tc.label)
 			got := renderMorph(tc.from, tc.to, tc.tVal, boxW)
-			mad, maxD := regionMAD(want, got, 18, int(math.Ceil(float64(10+boxW)*2))+2, 18, 58)
+			mad, maxD := regionMAD(t, want, got, 18, int(math.Ceil(float64(10+boxW)*2))+2, 18, 58)
 			if mad > 0.5 || maxD > 12 {
 				t.Fatalf("%s (%q) diverged from real single-string tag: MAD=%.3f max=%d", tc.name, tc.label, mad, maxD)
 			}
@@ -402,7 +402,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 			}
 			if dstTagBox.W > 0 {
 				settledOpen := cloneRGBAForTest(testImage(t, tt))
-				mad, maxD := regionMAD(
+				mad, maxD := regionMAD(t,
 					lastOpenImg, settledOpen,
 					int(math.Floor(float64(dstTagBox.X)))-1, int(math.Ceil(float64(dstTagBox.X+dstTagBox.W)))+1,
 					int(math.Floor(float64(dstTagBox.Y)))-1, int(math.Ceil(float64(dstTagBox.Y+dstTagBox.H)))+1,
@@ -441,7 +441,7 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 			}
 			if srcTagBox.W > 0 {
 				settledClose := cloneRGBAForTest(testImage(t, tt))
-				mad, maxD := regionMAD(
+				mad, maxD := regionMAD(t,
 					lastCloseImg, settledClose,
 					int(math.Floor(float64(srcTagBox.X)))-1, int(math.Ceil(float64(srcTagBox.X+srcTagBox.W)))+1,
 					int(math.Floor(float64(srcTagBox.Y)))-1, int(math.Ceil(float64(srcTagBox.Y+srcTagBox.H)))+1,
@@ -578,7 +578,7 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 	}
 	if openPillBox.W > 0 {
 		settled := cloneRGBAForTest(testImage(t, tt))
-		mad, maxD := regionMAD(
+		mad, maxD := regionMAD(t,
 			lastOpenImg, settled,
 			int(math.Floor(float64(openPillBox.X)))-1, int(math.Ceil(float64(openPillBox.X+openPillBox.W)))+1,
 			int(math.Floor(float64(openPillBox.Y)))-1, int(math.Ceil(float64(openPillBox.Y+openPillBox.H)))+1,
@@ -614,7 +614,7 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 	}
 	if closePillBox.W > 0 {
 		settled := cloneRGBAForTest(testImage(t, tt))
-		mad, maxD := regionMAD(
+		mad, maxD := regionMAD(t,
 			lastCloseImg, settled,
 			int(math.Floor(float64(closePillBox.X)))-1, int(math.Ceil(float64(closePillBox.X+closePillBox.W)))+1,
 			int(math.Floor(float64(closePillBox.Y)))-1, int(math.Ceil(float64(closePillBox.Y+closePillBox.H)))+1,

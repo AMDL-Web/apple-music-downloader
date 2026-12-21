@@ -174,7 +174,8 @@ func TestFollowUpRunUsesFullAlbumTrackCount(t *testing.T) {
 	a.Screen = ScreenAlbum
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.Frame()
-	if !tt.HasText("4") {
+	defer tt.Close()
+	if !hasTextSequence(tt, "TRACKS", "4") {
 		t.Errorf("expected full album track count 4 on completed follow-up detail page: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("Remove from amdl"); !ok {

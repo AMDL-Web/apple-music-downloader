@@ -18,6 +18,7 @@ import (
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -232,13 +233,21 @@ func TestVideoDetailOpensAndClosesWithPageMotion(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
+	settleFlight := func(action string) {
+		t.Helper()
+		tt.Advance(80 * time.Millisecond)
+		if !a.fly.moving || a.fly.q <= 0 || a.fly.q >= 1 {
+			t.Fatalf("%s did not animate: moving=%v q=%.3f", action, a.fly.moving, a.fly.q)
+		}
+		tt.Advance(720 * time.Millisecond)
+		tt.Frame()
+	}
 	// Click the MV directly from the Queue screen (real user path).
 	if err := tt.Click("Delicate"); err != nil {
 		t.Fatalf("click MV on queue: %v", err)
 	}
 	tt.Frame()
-	tt.Advance(800 * time.Millisecond)
-	tt.Frame()
+	settleFlight("open")
 
 	if a.Screen != ScreenAlbum {
 		t.Fatalf("expected ScreenAlbum after clicking MV, got %v", a.Screen)
@@ -265,8 +274,7 @@ func TestVideoDetailOpensAndClosesWithPageMotion(t *testing.T) {
 		t.Fatalf("click Back to Queue: %v", err)
 	}
 	tt.Frame()
-	tt.Advance(800 * time.Millisecond)
-	tt.Frame()
+	settleFlight("back")
 
 	if a.Screen != ScreenQueue {
 		t.Fatalf("expected ScreenQueue after Back, got %v", a.Screen)
@@ -280,8 +288,7 @@ func TestVideoDetailOpensAndClosesWithPageMotion(t *testing.T) {
 		t.Fatalf("re-click MV on queue: %v", err)
 	}
 	tt.Frame()
-	tt.Advance(800 * time.Millisecond)
-	tt.Frame()
+	settleFlight("reopen")
 	if a.Screen != ScreenAlbum || !a.fly.ready || a.fly.moving {
 		t.Fatalf("re-open MV flight failed: screen=%v ready=%v moving=%v q=%.3f", a.Screen, a.fly.ready, a.fly.moving, a.fly.q)
 	}
@@ -314,25 +321,14 @@ func TestVideoDetailDossierFillsViewportAndActivityStacksVertically(t *testing.T
 	if err := png.Encode(&pngBuf, im); err != nil {
 		t.Fatal(err)
 	}
-	artPosted := make(chan func(), 32)
-	a.Art = artwork.NewWith(func(fn func()) { artPosted <- fn }, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	art := testkit.NewThread(t)
+	a.Art = artwork.NewWith(art.Post, roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"image/png"}},
 			Body:       io.NopCloser(bytes.NewReader(pngBuf.Bytes())),
 		}, nil
 	}))
-	drainArt := func() {
-		for {
-			select {
-			case fn := <-artPosted:
-				fn()
-			default:
-				return
-			}
-		}
-	}
-
 	ref := domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "1896549228"}
 	now := time.Now()
 	artURL := "https://example.test/mv-poster/{w}x{h}bb.png"
@@ -373,26 +369,11 @@ func TestVideoDetailDossierFillsViewportAndActivityStacksVertically(t *testing.T
 	tt := stillTester(a.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
-	for range 20 {
-		drainArt()
-		tt.Frame()
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	// 1. video-dossier must stretch all the way to the bottom of the 800px viewport
-	// (no raw wallpaper horizontal seam below the activity log).
-	img := testImage(t, tt)
+	art.Until(func() bool { return a.Art.Peek(artURL, 640) != nil })
+	tt.Frame()
 	first := videoBounds(t, tt, "Completed")
 	second := videoBounds(t, tt, "Music video saved · 163.9 MB")
-	midDossierPx := img.RGBAAt(int(first.X+20), int(second.Y+40))
-	bottomPx := img.RGBAAt(int(first.X+20), 790)
-	if math.Abs(float64(midDossierPx.R)-float64(bottomPx.R)) > 18 ||
-		math.Abs(float64(midDossierPx.G)-float64(bottomPx.G)) > 18 ||
-		math.Abs(float64(midDossierPx.B)-float64(bottomPx.B)) > 18 {
-		t.Fatalf("video-dossier background stopped before viewport bottom (seam detected): mid=%v bottom=%v", midDossierPx, bottomPx)
-	}
-
-	// 2. Activity log entries must stack vertically at the same X coordinate.
+	// Activity log entries must stack vertically at the same X coordinate.
 	if math.Abs(float64(first.X-second.X)) > 1 {
 		t.Fatalf("activity entries not vertically aligned: first=%+v second=%+v", first, second)
 	}
@@ -400,15 +381,30 @@ func TestVideoDetailDossierFillsViewportAndActivityStacksVertically(t *testing.T
 		t.Fatalf("second activity entry not below first: first=%+v second=%+v", first, second)
 	}
 
-	// 3. Sidebar mini-video renders the green poster artwork instead of a gray box.
+	// Sidebar mini-video renders the green poster artwork instead of a gray box.
 	if !a.Player.videoOrigin.Valid() {
 		t.Fatal("player-mini-video origin not mounted")
 	}
 	mb := a.Player.videoOrigin.Bounds()
-	px := img.RGBAAt(int(mb.X+mb.W/2), int(mb.Y+mb.H/2))
-	if px.G <= px.R+40 || px.G <= px.B+40 {
-		t.Fatalf("sidebar mini-video did not render poster artwork when paused: center pixel=%v", px)
+	if mb.W <= 0 || mb.H <= 0 {
+		t.Fatalf("empty mini-video frame: %v", mb)
 	}
+	t.Run("dossier-and-poster-pixels", func(t *testing.T) {
+		img := testImage(t, tt)
+		// The dossier must reach the bottom without a raw wallpaper seam.
+		midDossierPx := img.RGBAAt(int(first.X+20), int(second.Y+40))
+		bottomPx := img.RGBAAt(int(first.X+20), 790)
+		if math.Abs(float64(midDossierPx.R)-float64(bottomPx.R)) > 18 ||
+			math.Abs(float64(midDossierPx.G)-float64(bottomPx.G)) > 18 ||
+			math.Abs(float64(midDossierPx.B)-float64(bottomPx.B)) > 18 {
+			t.Fatalf("video-dossier background stopped before viewport bottom (seam detected): mid=%v bottom=%v", midDossierPx, bottomPx)
+		}
+
+		px := img.RGBAAt(int(mb.X+mb.W/2), int(mb.Y+mb.H/2))
+		if int(px.G)-int(px.R) <= 40 || int(px.G)-int(px.B) <= 40 {
+			t.Fatalf("sidebar mini-video did not render poster artwork when paused: center pixel=%v", px)
+		}
+	})
 }
 
 func TestClickingZeroRunMusicVideoRecordInQueueOpensDetail(t *testing.T) {

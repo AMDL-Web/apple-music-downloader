@@ -515,10 +515,16 @@ func TestVideoQualityPopoverMoreSubviewAudioTracksAndEscape(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if !tt.HasText(locales.PlayerMoreCodecs()) {
+		t.Fatal("quality menu missing before Escape")
+	}
 	tt.Key(0, ui.KeyEscape)
 	for range 15 {
 		tt.Frame()
 		tt.Advance(20 * time.Millisecond)
+	}
+	if tt.HasText(locales.PlayerMoreCodecs()) {
+		t.Fatal("quality menu remained open after Escape")
 	}
 	if !p.expanded.Peek() {
 		t.Fatal("Escape collapsed the video player instead of only dismissing the open quality popover")
@@ -826,7 +832,8 @@ func TestVideoPreviewNoticeAndQualityMenuSignIn(t *testing.T) {
 	if _, ok := tt.Find(locales.PlayerVideoPreviewAccount()); !ok {
 		t.Fatalf("missing preview account notice %q; texts=%v", locales.PlayerVideoPreviewAccount(), tt.Texts())
 	}
-	if _, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerVideoPreviewSignIn()); !ok {
+	intro, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerVideoPreviewSignIn())
+	if !ok || intro.Offscreen {
 		t.Fatalf("missing preview sign-in CTA %q; texts=%v", locales.PlayerVideoPreviewSignIn(), tt.Texts())
 	}
 
@@ -839,14 +846,13 @@ func TestVideoPreviewNoticeAndQualityMenuSignIn(t *testing.T) {
 	if !tt.HasText(locales.PlayerVideoPreviewAccount()) {
 		t.Fatalf("preview quality popover missing explanation %q; texts=%v", locales.PlayerVideoPreviewAccount(), tt.Texts())
 	}
-	if _, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerVideoPreviewSignIn()); !ok {
+	menu, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerVideoPreviewSignIn())
+	if !ok || menu.Offscreen || menu.Bounds == intro.Bounds {
 		t.Fatalf("preview quality popover missing sign-in action; texts=%v", tt.Texts())
 	}
 
 	// Clicking Sign in inside the popover collapses the player and opens Account settings.
-	if err := tt.Click(locales.PlayerVideoPreviewSignIn()); err != nil {
-		t.Fatalf("click sign in from preview menu: %v", err)
-	}
+	tt.ClickAt(menu.Bounds.Center())
 	tt.Frame()
 	if p.expanded.Peek() {
 		t.Fatal("clicking Sign in did not collapse video player")

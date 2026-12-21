@@ -197,6 +197,7 @@ func TestSettingsEarlyWheelReversal(t *testing.T) {
 	defer tt.Close()
 	target := a.set.secEls["connection"]
 	before := target.LayoutBounds().Y
+	start, turn := before, before
 	for i := range 9 {
 		dy := float32(-48)
 		if i >= 5 {
@@ -207,7 +208,13 @@ func TestSettingsEarlyWheelReversal(t *testing.T) {
 		if i >= 5 && y > before+.5 {
 			t.Errorf("old momentum after reversal: %g to %g", before, y)
 		}
+		if i == 4 {
+			turn = y
+		}
 		before = y
+	}
+	if turn <= start+.5 || before >= turn-.5 {
+		t.Fatalf("wheel did not move in both directions: %g -> %g -> %g", start, turn, before)
 	}
 }
 
@@ -264,7 +271,7 @@ func TestSettingsAndSearchSegmentFirstPaint(t *testing.T) {
 		if !track.Valid() {
 			t.Fatalf("%s track missing", name)
 		}
-		if n := regionDiffPixels(first, testImage(t, tt), track.LayoutBounds()); n != 0 {
+		if n := regionDiffPixels(t, first, testImage(t, tt), track.LayoutBounds()); n != 0 {
 			t.Errorf("%s first frame changed %d pixels without input", name, n)
 		}
 	}
@@ -285,7 +292,7 @@ func TestSettingsDeepLinkFirstPaintEdges(t *testing.T) {
 	tt.Frame()
 	col := a.set.secEls["updates"].LayoutBounds()
 	edge := ui.Rect{X: col.X, Y: a.set.areaTop, W: col.W, H: scrollFade}
-	if n := regionDiffPixels(first, testImage(t, tt), edge); n != 0 {
+	if n := regionDiffPixels(t, first, testImage(t, tt), edge); n != 0 {
 		t.Errorf("first frame changed %d pixels at the scroll edge", n)
 	}
 }
@@ -536,7 +543,7 @@ func TestSettingsPinWhenContentShrinksDuringOpen(t *testing.T) {
 		first := cloneRGBAForTest(testImage(t, tt))
 		tt.Advance(time.Second)
 		view := ui.Rect{X: before.X, Y: before.Y, W: before.W, H: height - before.Y}
-		if n := regionDiffPixels(first, testImage(t, tt), view); n > 0 {
+		if n := regionDiffPixels(t, first, testImage(t, tt), view); n > 0 {
 			t.Errorf("%s: %d pixels changed after the first updated frame", id, n)
 		}
 		tt.Close()

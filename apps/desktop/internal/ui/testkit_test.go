@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,6 +27,17 @@ func skipHeadlessPixelProbe(t testing.TB) {
 	testkit.RequireGPU(t)
 }
 
+// hasTextSequence scopes a repeated value (a number or status) to its label.
+func hasTextSequence(tt *ui.Tester, want ...string) bool {
+	texts := tt.Texts()
+	for i := range texts {
+		if len(texts)-i >= len(want) && slices.Equal(texts[i:i+len(want)], want) {
+			return true
+		}
+	}
+	return false
+}
+
 func testImage(t testing.TB, tt *ui.Tester) *image.RGBA {
 	t.Helper()
 	return testkit.RenderImage(t, tt)
@@ -39,6 +51,20 @@ func testPixel(t testing.TB, tt *ui.Tester, x, y int) color.RGBA {
 func testRegion(t testing.TB, tt *ui.Tester, rect image.Rectangle) *image.RGBA {
 	t.Helper()
 	return testkit.RenderRegion(t, tt, rect)
+}
+
+// captureFrameForPixelCheck keeps the interaction running without a GPU.
+// Read the result only inside a pixel subtest that requires the GPU.
+func captureFrameForPixelCheck(t testing.TB, tt *ui.Tester) *image.RGBA {
+	t.Helper()
+	if os.Getenv(testkit.SkipGPUTestsEnv) == "1" {
+		return nil
+	}
+	img := testImage(t, tt)
+	if img.Bounds().Empty() {
+		t.Fatal("empty GPU frame")
+	}
+	return img
 }
 
 // captureForPixelCheck records a frame without skipping the surrounding

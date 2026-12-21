@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -89,41 +90,51 @@ func TestNowPlayingCreditsOpenExactCatalogPagesInSongStorefront(t *testing.T) {
 func TestNowPlayingRejectsLateSongCredits(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	a, _ := newTestApp(remoteSettings())
-	p := NewPlayback()
-	p.Available.Set(true)
-	a.Player = p
-	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"motion_artwork_enabled": false}}
-	started := make(chan context.Context, 1)
-	p.SongCredits = func(ctx context.Context, track listening.Track) listening.Track {
-		started <- ctx
-		<-ctx.Done()
-		track.AlbumID = "444"
-		return track
-	}
-	p.Begin([]listening.Track{{ID: "101", Title: "First", Album: "No ID", Storefront: "jp"}, {ID: "102", Title: "Second", Album: "New", Artist: "New artist", ArtistID: "200", AlbumID: "333", Storefront: "us"}}, listening.Start{})
-	p.expanded.Set(true)
-	tt := stillTester(a.View, 1100, 720)
-	defer tt.Close()
-	tt.Frame()
-	var first context.Context
-	select {
-	case first = <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("cover opt-out suppressed link lookup")
-	}
-	if _, ok := tt.AccessByRole(ui.RoleLink, "No ID"); ok {
-		t.Fatal("unknown album linked by name")
-	}
-	p.Update(listening.Status{Index: 1, ID: "102"})
-	tt.Frame()
-	if first.Err() == nil {
-		t.Fatal("skip did not cancel the old song lookup")
-	}
-	tt.Advance(time.Second)
-	if _, ok := tt.AccessByRole(ui.RoleLink, "New"); !ok {
-		t.Fatal("a late response replaced the current album")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		a, _ := newTestApp(remoteSettings())
+		p := NewPlayback()
+		p.Available.Set(true)
+		a.Player = p
+		a.Store.Config.Values = map[string]any{"catalog": map[string]any{"motion_artwork_enabled": false}}
+		started := make(chan context.Context, 1)
+		p.SongCredits = func(ctx context.Context, track listening.Track) listening.Track {
+			started <- ctx
+			<-ctx.Done()
+			track.AlbumID = "444"
+			return track
+		}
+		p.Begin([]listening.Track{{ID: "101", Title: "First", Album: "No ID", Storefront: "jp"}, {ID: "102", Title: "Second", Album: "New", Artist: "New artist", ArtistID: "200", AlbumID: "333", Storefront: "us"}}, listening.Start{})
+		p.expanded.Set(true)
+		tt := stillTester(a.View, 1100, 720)
+		defer tt.Close()
+		tt.Frame()
+		var first context.Context
+		select {
+		case first = <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("cover opt-out suppressed link lookup")
+		}
+		if _, ok := tt.AccessByRole(ui.RoleLink, "No ID"); ok {
+			t.Fatal("unknown album linked by name")
+		}
+		p.Update(listening.Status{Index: 1, ID: "102"})
+		tt.Frame()
+		if first.Err() == nil {
+			t.Fatal("skip did not cancel the old song lookup")
+		}
+		synctest.Wait()
+		tt.Advance(time.Second)
+		if _, ok := tt.AccessByRole(ui.RoleLink, "New"); !ok {
+			t.Fatal("a late response replaced the current album")
+		}
+		if err := tt.Click("New"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if a.Screen != ScreenAlbum || a.Store.Search.Album.ID != "333" {
+			t.Fatalf("late lookup changed album link: screen=%v album=%q", a.Screen, a.Store.Search.Album.ID)
+		}
+	})
 }
 
 func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
@@ -174,7 +185,7 @@ func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
 			tt.Frame()
 			afterBlur := testImage(t, tt)
 
-			if diff := regionDiffPixels(afterOpen, afterBlur, linkRect); diff != 0 {
+			if diff := regionDiffPixels(t, afterOpen, afterBlur, linkRect); diff != 0 {
 				t.Errorf("%q changed by %d px after clicking elsewhere (stuck underline on modal focus)", tc.first, diff)
 			}
 
@@ -184,13 +195,13 @@ func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
 			}
 			tt.Frame()
 			afterHover := testImage(t, tt)
-			if diff := regionDiffPixels(afterBlur, afterHover, linkRect); diff == 0 {
+			if diff := regionDiffPixels(t, afterBlur, afterHover, linkRect); diff == 0 {
 				t.Errorf("%q did not highlight/underline on hover", tc.first)
 			}
 			tt.MoveTo(ui.Point{X: 12, Y: 12})
 			tt.Frame()
 			afterLeave := testImage(t, tt)
-			if diff := regionDiffPixels(afterBlur, afterLeave, linkRect); diff != 0 {
+			if diff := regionDiffPixels(t, afterBlur, afterLeave, linkRect); diff != 0 {
 				t.Errorf("%q did not clear hover state after pointer left (%d px diff)", tc.first, diff)
 			}
 
@@ -201,7 +212,7 @@ func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
 			tt.Frame()
 			afterKeyFocus := testImage(t, tt)
 			inner := ui.Rect{X: linkRect.X + 4, Y: linkRect.Y + 4, W: max(1, linkRect.W-8), H: max(1, linkRect.H-6)}
-			if diff := regionDiffPixels(afterBlur, afterKeyFocus, inner); diff == 0 {
+			if diff := regionDiffPixels(t, afterBlur, afterKeyFocus, inner); diff == 0 {
 				t.Errorf("%q did not underline on keyboard focus", tc.first)
 			}
 
@@ -219,7 +230,7 @@ func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
 			tt.ClickAt(ui.Point{X: 600, Y: 400})
 			tt.Frame()
 			afterMiniBlur := testImage(t, tt)
-			if diff := regionDiffPixels(afterCollapse, afterMiniBlur, stopRect); diff != 0 {
+			if diff := regionDiffPixels(t, afterCollapse, afterMiniBlur, stopRect); diff != 0 {
 				t.Errorf("mini player stop button stayed visible by %d px after collapsing fullscreen player", diff)
 			}
 			if err := tt.Focus(locales.PlayerStop()); err != nil {
@@ -227,7 +238,7 @@ func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
 			}
 			tt.Frame()
 			afterStopFocus := testImage(t, tt)
-			if diff := regionDiffPixels(afterMiniBlur, afterStopFocus, stopRect); diff == 0 {
+			if diff := regionDiffPixels(t, afterMiniBlur, afterStopFocus, stopRect); diff == 0 {
 				t.Errorf("mini player stop button did not appear on keyboard focus")
 			}
 		})

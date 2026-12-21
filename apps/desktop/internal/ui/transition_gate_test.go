@@ -387,10 +387,10 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 				}
 			}
 			for name, r := range regions {
-				if regionDiffPixels(frame1Img, midImg, r) == 0 {
+				if regionDiffPixels(t, frame1Img, midImg, r) == 0 {
 					t.Errorf("%s did not begin fading in by +96ms mid-flight", name)
 				}
-				if regionDiffPixels(midImg, settledImg, r) == 0 {
+				if regionDiffPixels(t, midImg, settledImg, r) == 0 {
 					t.Errorf("%s snapped immediately instead of continuing to fade after +96ms", name)
 				}
 			}

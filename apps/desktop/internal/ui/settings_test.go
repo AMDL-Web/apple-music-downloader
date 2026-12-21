@@ -201,13 +201,30 @@ func TestRefusedChangeStaysInItsField(t *testing.T) {
 func TestTemporaryFolderAppliesWithoutAsking(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	_, tt := filesApp(t)
+	a, run := demoApp(t)
+	a.GoSettings("files")
+	tt := stillTester(a.View, 1280, 1600)
+	defer tt.Close()
+	run(func() bool { return a.Store.Config.Values != nil })
+	settleTester(tt)
+	const key = "download.temp_dir"
+	if a.Store.Config.Value(key) == "/amdl" {
+		t.Fatal("temporary folder already set to /amdl")
+	}
 	clickFieldOf(t, tt, "Temporary folder")
+	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type("/amdl")
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	if tt.HasText("Change the downloads folder?") || tt.HasText("Apply…") {
 		t.Errorf("the temporary folder asked first: %q", tt.Texts())
+	}
+	if got := a.Store.Config.Value(key); got != "/amdl" || !a.Store.Config.Saving[key] {
+		t.Fatalf("Enter did not submit temporary folder: value=%v saving=%v", got, a.Store.Config.Saving[key])
+	}
+	run(func() bool { return !a.Store.Config.Saving[key] })
+	if got := a.Store.Config.Value(key); got != "/amdl" {
+		t.Fatalf("temporary folder after save = %v, want /amdl", got)
 	}
 }
 

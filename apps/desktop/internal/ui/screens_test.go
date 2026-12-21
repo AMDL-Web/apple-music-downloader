@@ -168,6 +168,10 @@ func TestQueueOpensOnAllAndTheHeroCoverOpensTheJob(t *testing.T) {
 		})
 		a.Store.SeedQueue(nil)
 		tt := ui.NewTester(a.View, 1280, 800)
+		defer tt.Close()
+		if a.Tab != int(store.TabAll) {
+			t.Fatalf("%s: default tab %d, want All", status, a.Tab)
+		}
 		all, ok := tt.Find("All")
 		active, ok2 := tt.Find("Active · 1")
 		if !ok || !ok2 || all.X >= active.X {

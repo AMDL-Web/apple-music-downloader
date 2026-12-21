@@ -223,6 +223,9 @@ func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
 	}
 	tt.Frame()
 	s6a := statsDelta(before, tt.Stats())
+	if a.set.page != "appearance" {
+		t.Fatalf("nav click did not select Appearance: %q", a.set.page)
+	}
 	t.Logf("S6a Settings nav click: Made=%d Bindings=%d Restyled=%d Painted=%d",
 		s6a.Made, s6a.Bindings, s6a.Restyled, s6a.Painted)
 	if s6a.Made != 0 {
@@ -259,8 +262,12 @@ func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
 	before = tt.Stats()
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
+	firstSel := a.searchSel
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
+	if firstSel == "" || !a.searchKeyed || a.searchSel == "" || firstSel == a.searchSel {
+		t.Fatalf("two Down keys did not move the search selection: %q -> %q", firstSel, a.searchSel)
+	}
 	s6b := statsDelta(before, tt.Stats())
 	t.Logf("S6b HomeSearch 2x ArrowDown: Made=%d Bindings=%d Restyled=%d Painted=%d",
 		s6b.Made, s6b.Bindings, s6b.Restyled, s6b.Painted)

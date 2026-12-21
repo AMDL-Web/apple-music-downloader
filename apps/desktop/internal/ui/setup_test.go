@@ -12,6 +12,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
 )
 
@@ -165,8 +166,8 @@ func TestSetupLocalPollsImmediatelyOnClientConnect(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	posted := make(chan func(), 64)
-	post := func(fn func()) { posted <- fn }
+	th := testkit.NewThread(t)
+	post := th.Post
 	s := mode.DefaultSettings()
 	s.Mode = mode.Standalone
 	act := &fakeActions{}
@@ -175,6 +176,7 @@ func TestSetupLocalPollsImmediatelyOnClientConnect(t *testing.T) {
 	defer a.Store.Close()
 	a.OpenSetup(mode.Standalone)
 	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
 
 	// Render once while Store.Client() is nil (embedded backend still starting).
 	if a.Store.Server.Wrapper != nil {
@@ -185,22 +187,18 @@ func TestSetupLocalPollsImmediatelyOnClientConnect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("client.New: %v", err)
 	}
+	// Keep the virtual clock before the first periodic poll. A slow
+	// HTTP response must not be confused with a delayed request.
+	connected := a.uiCtx().Now()
 	a.Store.Connect(cl)
 	a.Sync()
 	tt.Frame()
-
-	// Expect WatchServerWithin to fire right away on client attach without waiting serverEvery (2s).
-	deadline := time.After(500 * time.Millisecond)
-	for a.Store.Server.Wrapper == nil || !a.Store.Server.Wrapper.Ready {
-		select {
-		case fn := <-posted:
-			fn()
-			a.Sync()
-			tt.Frame()
-		case <-deadline:
-			t.Fatalf("setupLocal did not poll server immediately after Connect (wrapper=%+v)", a.Store.Server.Wrapper)
-		}
+	th.Until(func() bool { return a.Store.Server.Wrapper != nil && a.Store.Server.Wrapper.Ready })
+	if elapsed := a.uiCtx().Now().Sub(connected); elapsed >= serverEvery {
+		t.Fatalf("setup waited until the periodic poll: %s", elapsed)
 	}
+	a.Sync()
+	tt.Frame()
 	if !tt.HasText("Apple ID") || !tt.HasText("Password") {
 		t.Fatalf("sign-in form did not appear immediately after ready: %q", tt.Texts())
 	}
@@ -216,18 +214,29 @@ func TestSetupSignInFooterSingleRowAndHeightSpring(t *testing.T) {
 	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: false, LoginSupported: true}
 
 	tt := ui.NewTester(a.View, 820, 620)
+	defer tt.Close()
 	const step = time.Second / 60
 	for range 4 {
 		tt.Advance(step)
 		tt.Frame()
 	}
 
-	// All three footer links appear together on Apple ID sign-in.
-	for _, want := range []string{"Finish later", "Add decrypt-only remote wrapper", "Connect to remote AMDL server"} {
-		if !tt.HasText(want) {
-			t.Fatalf("missing footer link %q in %q", want, tt.Texts())
+	footerY := func(middle string) float32 {
+		t.Helper()
+		first, ok := tt.Find("Finish later")
+		if !ok || first.H <= 0 {
+			t.Fatal("missing Finish later in footer")
 		}
+		y := first.Center().Y
+		for _, label := range []string{middle, "Connect to remote AMDL server"} {
+			r, ok := tt.Find(label)
+			if !ok || r.H <= 0 || abs32(r.Center().Y-y) > 1 {
+				t.Fatalf("footer link %q at %v, want same row as %v", label, r, first)
+			}
+		}
+		return y
 	}
+	footerY("Add decrypt-only remote wrapper")
 
 	// Switch to Remote Wrapper: Back link moves into the same footer row.
 	if err := tt.Click("Add decrypt-only remote wrapper"); err != nil {
@@ -237,11 +246,8 @@ func TestSetupSignInFooterSingleRowAndHeightSpring(t *testing.T) {
 		tt.Advance(step)
 		tt.Frame()
 	}
-	for _, want := range []string{"Finish later", "Sign in with Apple ID instead", "Connect to remote AMDL server"} {
-		if !tt.HasText(want) {
-			t.Fatalf("missing remote-wrapper footer link %q in %q", want, tt.Texts())
-		}
-	}
+	const back = "Sign in with Apple ID instead"
+	footerY(back)
 
 	// Successful probe shows latency inside the Test button without expanding an error row.
 	a.su.rwAddr = "https://wrapper.example.com"
@@ -265,6 +271,7 @@ func TestSetupSignInFooterSingleRowAndHeightSpring(t *testing.T) {
 		tt.Frame()
 	}
 
+	before := footerY(back)
 	// Failed probe tints Test button red and expands the error line below Connect via spring.
 	a.Store.Config.Probes[setupRemoteWrapperProbeKey] = store.NetworkProbe{
 		Value:     "https://wrapper.example.com",
@@ -277,9 +284,16 @@ func TestSetupSignInFooterSingleRowAndHeightSpring(t *testing.T) {
 	if !tt.HasText("Failed") || !tt.HasText("dial tcp: connection refused") {
 		t.Fatalf("probe failure not rendered on button and bottom slot: %q", tt.Texts())
 	}
+	tt.Frame()
+	tt.Frame()
+	mid := footerY(back)
 	for range 24 {
 		tt.Advance(step)
 		tt.Frame()
+	}
+
+	if end := footerY(back); mid <= before || mid >= end {
+		t.Fatalf("footer did not animate down for the error: %.2f -> %.2f -> %.2f", before, mid, end)
 	}
 
 	// Returning via footer link restores Apple ID sign-in cleanly.

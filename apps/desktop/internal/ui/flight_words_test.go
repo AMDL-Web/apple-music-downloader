@@ -182,7 +182,7 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 	tt.Frame()
 	if a.fly.moving && a.fly.travel() <= 0 {
 		openStartImg := cloneRGBAForTest(testImage(t, tt))
-		if mad, maxD := regionMAD(settledBeforeOpen, openStartImg, hx0, hx1, hy0, hy1); mad > 0.5 || maxD > 12 {
+		if mad, maxD := regionMAD(t, settledBeforeOpen, openStartImg, hx0, hx1, hy0, hy1); mad > 0.5 || maxD > 12 {
 			t.Errorf("Open frame-0 title popped immediately on Open click: MAD=%.3f max=%d", mad, maxD)
 		}
 	}
@@ -227,18 +227,18 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 	// bucket/settle shake) and match the settled native Detail Page title.
 	tx0, tx1, ty0, ty1 := pxBox(dstTitleBox)
 	for i := 1; i < len(openTailFrames); i++ {
-		mad, maxD := regionMAD(openTailFrames[i-1], openTailFrames[i], tx0, tx1, ty0, ty1)
+		mad, maxD := regionMAD(t, openTailFrames[i-1], openTailFrames[i], tx0, tx1, ty0, ty1)
 		if mad > 0.5 || maxD > 12 {
 			t.Errorf("Open tail frame %d->%d title jittered while stationary at travel==1: MAD=%.3f max=%d", i-1, i, mad, maxD)
 		}
 	}
 	lastOpenMoving := openTailFrames[len(openTailFrames)-1]
-	if mad, maxD := regionMAD(lastOpenMoving, settledOpen, tx0, tx1, ty0, ty1); mad > 0.5 || maxD > 12 {
+	if mad, maxD := regionMAD(t, lastOpenMoving, settledOpen, tx0, tx1, ty0, ty1); mad > 0.5 || maxD > 12 {
 		t.Errorf("Open settle title popped on unmount: MAD=%.3f max=%d", mad, maxD)
 	}
 	if dstTagBox.W > 0 {
 		gx0, gx1, gy0, gy1 := pxBox(dstTagBox)
-		if mad, maxD := regionMAD(lastOpenMoving, settledOpen, gx0, gx1, gy0, gy1); mad > 1.0 || maxD > 18 {
+		if mad, maxD := regionMAD(t, lastOpenMoving, settledOpen, gx0, gx1, gy0, gy1); mad > 1.0 || maxD > 18 {
 			t.Errorf("Open settle quality tag popped on unmount: MAD=%.3f max=%d", mad, maxD)
 		}
 	}
@@ -250,7 +250,7 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 	tt.Frame()
 	if a.fly.moving && a.fly.travel() >= 1 {
 		closeStartImg := cloneRGBAForTest(testImage(t, tt))
-		if mad, maxD := regionMAD(settledOpen, closeStartImg, tx0, tx1, ty0, ty1); mad > 0.5 || maxD > 12 {
+		if mad, maxD := regionMAD(t, settledOpen, closeStartImg, tx0, tx1, ty0, ty1); mad > 0.5 || maxD > 12 {
 			t.Errorf("Close frame-0 title popped immediately on Back click: MAD=%.3f max=%d", mad, maxD)
 		}
 	}
@@ -279,19 +279,19 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 		t.Fatalf("expected wordMorph title to hand back to source-size chunks before Close settled (src=%v tail=%d)", sawSrcClose, len(closeTailFrames))
 	}
 	for i := 1; i < len(closeTailFrames); i++ {
-		mad, maxD := regionMAD(closeTailFrames[i-1], closeTailFrames[i], hx0, hx1, hy0, hy1)
+		mad, maxD := regionMAD(t, closeTailFrames[i-1], closeTailFrames[i], hx0, hx1, hy0, hy1)
 		if mad > 0.5 || maxD > 12 {
 			t.Errorf("Close tail frame %d->%d title jittered while stationary at travel==0: MAD=%.3f max=%d", i-1, i, mad, maxD)
 		}
 	}
 	settledClose := cloneRGBAForTest(testImage(t, tt))
 	lastCloseMoving := closeTailFrames[len(closeTailFrames)-1]
-	if mad, maxD := regionMAD(lastCloseMoving, settledClose, hx0, hx1, hy0, hy1); mad > 0.5 || maxD > 12 {
+	if mad, maxD := regionMAD(t, lastCloseMoving, settledClose, hx0, hx1, hy0, hy1); mad > 0.5 || maxD > 12 {
 		t.Errorf("Close settle title popped on unmount: MAD=%.3f max=%d", mad, maxD)
 	}
 	if srcTagBox.W > 0 {
 		gx0, gx1, gy0, gy1 := pxBox(srcTagBox)
-		if mad, maxD := regionMAD(lastCloseMoving, settledClose, gx0, gx1, gy0, gy1); mad > 1.0 || maxD > 18 {
+		if mad, maxD := regionMAD(t, lastCloseMoving, settledClose, gx0, gx1, gy0, gy1); mad > 1.0 || maxD > 18 {
 			t.Errorf("Close settle quality tag popped on unmount: MAD=%.3f max=%d", mad, maxD)
 		}
 	}

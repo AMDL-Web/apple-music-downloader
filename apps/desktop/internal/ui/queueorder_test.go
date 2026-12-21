@@ -28,9 +28,9 @@ func queueApp(t *testing.T) (*App, func(until func() bool)) {
 	a.Store.SetOmniText("https://music.apple.com/us/album/salt-static/920004\nhttps://music.apple.com/us/album/tidal-rooms/920002")
 	run(func() bool { return len(a.Store.Startable()) == 2 })
 	a.Store.Submit()
-	// The feed can list the new jobs before the submit's own answer comes;
-	// that answer's notice, landing later, would cover a test's own.
-	run(func() bool { return len(a.Store.Queued()) == 3 && a.Store.Notice.Text == "2 downloads started" })
+	// The feed may arrive before Submit finishes. Wait for both so a late
+	// notice cannot cover the next action. Its translated wording varies.
+	run(func() bool { return len(a.Store.Queued()) == 3 && !a.Store.Omni.Submitting })
 	return a, run
 }
 
@@ -128,6 +128,10 @@ func TestAQueueDragGivenUpMovesNothing(t *testing.T) {
 	q := a.Store.Queued()
 	before := queuedIDs(a)
 	drag(t, tt, q[0].Name(), q[2].Name())
+	want := []string{before[1], before[2], before[0]}
+	if a.qd.item != before[0] || !slices.Equal(a.qd.order, want) {
+		t.Fatalf("before Escape: dragging %q with preview %v, want first job moved to end %v", a.qd.item, a.qd.order, want)
+	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	x, y := center(t, tt, q[1].Name())
@@ -210,7 +214,12 @@ func TestAMoveTheQueueOutranRollsBack(t *testing.T) {
 	run(func() bool { return strings.Contains(a.Store.Notice.Text, "queue changed") })
 	// The screen is back to the backend's order; the job that started
 	// leaves it as the feed reports it.
-	got := slices.DeleteFunc(queuedIDs(a), func(id string) bool { return id == started.ID })
+	got := queuedIDs(a)
+	// Before the next feed update the job is still queued at its old
+	// position. After that update it must have left the queue entirely.
+	if job := a.Store.Job(started.ID); job != nil && job.Status == domain.JobQueued {
+		before = append([]string{started.ID}, before...)
+	}
 	if !slices.Equal(got, before) {
 		t.Errorf("after job_not_queued, Up next shows %v, want %v", got, before)
 	}

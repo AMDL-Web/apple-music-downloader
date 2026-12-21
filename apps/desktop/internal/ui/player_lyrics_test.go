@@ -533,14 +533,14 @@ func TestPrepareLyricFacesResumesPumpAcrossProgressUpdates(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	if !ready() {
-		shaped := 0
-		for _, f := range faces {
-			if f.layout != nil {
-				shaped++
-			}
+	shaped := 0
+	for _, f := range faces {
+		if f.layout != nil {
+			shaped++
 		}
-		t.Fatalf("prepareLyricFaces stalled with ready=false (%d/%d lines shaped)", shaped, len(lines))
+	}
+	if !ready() || shaped != len(lines) {
+		t.Fatalf("ready=%v with %d/%d lines shaped", ready(), shaped, len(lines))
 	}
 }
 

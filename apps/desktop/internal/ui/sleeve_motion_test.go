@@ -48,12 +48,12 @@ func TestSongSleeveHoverReturnsWithoutMovingActions(t *testing.T) {
 	tt.Advance(90 * time.Millisecond)
 	mid := cloneRGBA(testImage(t, tt))
 	tt.Advance(time.Second)
-	if bounds() != rest || regionDiffPixels(mid, testImage(t, tt), sleeve) == 0 {
+	if bounds() != rest || regionDiffPixels(t, mid, testImage(t, tt), sleeve) == 0 {
 		t.Fatal("hover should animate the sleeve without moving the title or actions")
 	}
 	tt.MoveTo(off)
 	tt.Advance(time.Second)
-	if regionDiffPixels(original, testImage(t, tt), sleeve) != 0 {
+	if regionDiffPixels(t, original, testImage(t, tt), sleeve) != 0 {
 		t.Fatal("leaving the row did not restore the original cover")
 	}
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
@@ -61,7 +61,7 @@ func TestSongSleeveHoverReturnsWithoutMovingActions(t *testing.T) {
 	tt.Frame()
 	first := cloneRGBA(testImage(t, tt))
 	tt.Advance(time.Second)
-	if regionDiffPixels(first, testImage(t, tt), sleeve) != 0 {
+	if regionDiffPixels(t, first, testImage(t, tt), sleeve) != 0 {
 		t.Fatal("sleeve moved with reduced motion enabled")
 	}
 }

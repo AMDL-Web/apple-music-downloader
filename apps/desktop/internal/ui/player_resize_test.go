@@ -196,6 +196,9 @@ func TestPortraitPaneReleasesMiniCover(t *testing.T) {
 	}
 	p.togglePortraitPane(spatialPane)
 	mobileSettleFrames(tt, 4)
+	if p.portraitActivePane() != spatialPane {
+		t.Fatalf("spatial pane did not open: %v", p.portraitActivePane())
+	}
 	a.exitSpatialPane()
 	mobileSettleFrames(tt, 4)
 	if !p.present.Peek() || p.portraitActivePane() != closedPane {

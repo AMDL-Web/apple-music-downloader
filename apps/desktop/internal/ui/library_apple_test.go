@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"net/http"
 	"slices"
 	"strconv"
@@ -192,8 +193,8 @@ func TestAnAppleTileInTheQueueOpensItsAlbum(t *testing.T) {
 	}
 	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Advance(500 * time.Millisecond)
-	if a.Screen != ScreenAlbum {
-		t.Errorf("a click on the queued mark left screen %v, want the album's page", a.Screen)
+	if it.CatalogID == "" || a.Screen != ScreenAlbum || s.Search.Album.ID != it.CatalogID {
+		t.Errorf("queued tile opened screen %v album %q, want album %q", a.Screen, s.Search.Album.ID, it.CatalogID)
 	}
 }
 
@@ -418,6 +419,10 @@ func TestLibraryScrollStateIsScopedPerAccount(t *testing.T) {
 
 	tt.Scroll(ui.Point{X: 700, Y: 500}, 0, 120)
 	tt.Frame()
+	anchor, ok := tt.Find("CN Playlist 005")
+	if !ok {
+		t.Fatal("missing CN playlist anchor after scrolling")
+	}
 	cnKey := "apple-" + appleListKey("cn", "playlists")
 	jpKey := "apple-" + appleListKey("jp", "playlists")
 	if got := a.scrolls[cnKey].Y(); abs32(got-120) > 1 {
@@ -439,7 +444,14 @@ func TestLibraryScrollStateIsScopedPerAccount(t *testing.T) {
 	if err := tt.Click("China"); err != nil {
 		t.Fatal(err)
 	}
+	if s.Library.AppleAccount != "cn" {
+		t.Fatalf("did not switch back to CN, got %q", s.Library.AppleAccount)
+	}
+	run(func() bool { return s.Library.AppleStatus == store.SearchReady })
 	tt.Frame()
+	if restored, ok := tt.Find("CN Playlist 005"); !ok || abs32(restored.Y-anchor.Y) > 1 || tt.HasText("JP Playlist 000") {
+		t.Fatalf("restored CN playlist at %+v, want %+v", restored, anchor)
+	}
 	if got := a.scrolls[cnKey].Y(); abs32(got-120) > 1 {
 		t.Errorf("CN playlists lost its scroll offset after switching back: got %.1f, want 120", got)
 	}
@@ -930,7 +942,8 @@ func TestLibraryCapsuleSwitchUsesSharedStageMotion(t *testing.T) {
 	// Open motion debugger and switch Songs -> Albums (cached, dir = -1).
 	a.SetTuneOpen(true)
 	tt.Frame()
-	songsBefore := cloneRGBA(testImage(t, tt))
+	stageBounds := image.Rect(250, 120, 890, 400)
+	songsBefore := captureForPixelCheck(t, tt, stageBounds)
 	if err := tt.Click(locales.SearchGroupAlbums()); err != nil {
 		t.Fatalf("click Albums: %v in %q", err, tt.Texts())
 	}
@@ -946,23 +959,26 @@ func TestLibraryCapsuleSwitchUsesSharedStageMotion(t *testing.T) {
 	// settled Albums at 0ms, and already visibly different from resting Songs).
 	tt.Frame()
 	tt.Frame()
-	midExitImg := cloneRGBA(testImage(t, tt))
+	midExitImg := captureForPixelCheck(t, tt, stageBounds)
 
 	// After 360ms+ the exit completes, only Albums remains, and the debugger clip seals.
 	for range 30 {
 		tt.Frame()
 	}
-	albumsSettled := cloneRGBA(testImage(t, tt))
+	albumsSettled := captureForPixelCheck(t, tt, stageBounds)
 	if tt.HasText("CN Library Song") || !tt.HasText("CN Library Album") {
 		t.Fatalf("expected Songs view to unmount cleanly after switch settles, got %q", tt.Texts())
 	}
-	stageRect := ui.Rect{X: 250, Y: 120, W: 640, H: 280}
-	if diff := rectMeanAbsDiff(midExitImg, songsBefore, stageRect); diff < 0.3 {
-		t.Fatalf("expected departing Songs view to already start fading/blurring at ~32ms, diff=%.3f", diff)
-	}
-	if diff := rectMeanAbsDiff(midExitImg, albumsSettled, stageRect); diff < 1.0 {
-		t.Fatalf("expected ~32ms frame to still show dissolving Songs before Albums enters at 55ms (not hard-cut), diff=%.3f", diff)
-	}
+	stageRect := ui.Rect{X: float32(stageBounds.Min.X), Y: float32(stageBounds.Min.Y), W: float32(stageBounds.Dx()), H: float32(stageBounds.Dy())}
+	t.Run("songs-to-albums-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		if diff := rectMeanAbsDiff(t, midExitImg, songsBefore, stageRect); diff < 0.3 {
+			t.Fatalf("expected departing Songs view to already start fading/blurring at ~32ms, diff=%.3f", diff)
+		}
+		if diff := rectMeanAbsDiff(t, midExitImg, albumsSettled, stageRect); diff < 1.0 {
+			t.Fatalf("expected ~32ms frame to still show dissolving Songs before Albums enters at 55ms (not hard-cut), diff=%.3f", diff)
+		}
+	})
 	if a.tune.rec.recording || a.tune.rec.duration != stageSwitchCaptureWindow {
 		t.Fatalf("Library switch clip: recording=%v duration=%v, want false & %v", a.tune.rec.recording, a.tune.rec.duration, stageSwitchCaptureWindow)
 	}
@@ -976,6 +992,9 @@ func TestLibraryCapsuleSwitchUsesSharedStageMotion(t *testing.T) {
 	tt.Frame()
 	if err := tt.Click(locales.SearchGroupSongs()); err != nil {
 		t.Fatalf("click Songs (with filter): %v", err)
+	}
+	if a.lib.filter != "" {
+		t.Fatalf("switch kept filter %q", a.lib.filter)
 	}
 	if a.lib.slideDir != 1 {
 		t.Fatalf("Albums -> Songs with filter cleared slideDir = %d, want +1", a.lib.slideDir)
@@ -1207,6 +1226,9 @@ func TestColdBrowserGridAbandonsStalePreparation(t *testing.T) {
 		filter.Set("")
 		stage.Set(grid)
 		tt.Frame()
+		if shown() != reading {
+			t.Fatalf("grid was not preparing before interruption: %+v", shown())
+		}
 	}
 	begin()
 	filter.Set("no such album")

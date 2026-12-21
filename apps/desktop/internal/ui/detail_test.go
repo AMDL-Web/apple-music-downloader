@@ -276,11 +276,25 @@ func TestDetailActivityListVirtualizesManyEvents(t *testing.T) {
 	}
 	openFixture(a, j)
 	tt := stillTester(detailView(a), 1280, 800)
+	defer tt.Close()
 	if !tt.HasText("Event number 000") {
 		t.Fatalf("first activity row missing: %q", tt.Texts())
 	}
 	if tt.HasText("Event number 499") {
 		t.Errorf("offscreen activity row 499 was built; activity list is not virtualized")
+	}
+	// A permanently truncated list would also pass the first-screen check.
+	a.activityList.ScrollTo(0, a.activityList.MaxY())
+	for range 3 {
+		tt.Frame()
+	}
+	if !tt.HasText("Event number 499") || tt.HasText("Event number 000") {
+		t.Fatal("last activity did not replace the first after scrolling to the end")
+	}
+	a.activityList.ScrollTo(0, 0)
+	tt.Frame()
+	if !tt.HasText("Event number 000") || tt.HasText("Event number 499") {
+		t.Fatal("first activity did not return after scrolling back")
 	}
 }
 

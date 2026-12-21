@@ -202,7 +202,7 @@ func TestTouchPreferenceUpdatesMountedActions(t *testing.T) {
 	defer tt.Close()
 	tt.MoveTo(ui.Point{X: 900, Y: 400})
 	tt.Advance(300 * time.Millisecond)
-	rest := testImage(t, tt)
+	rest := captureFrameForPixelCheck(t, tt)
 	for _, touch := range []bool{true, false} {
 		tt.SetPreferences(ui.Preferences{NoHover: touch, ReduceMotion: true})
 		tt.Advance(300 * time.Millisecond)
@@ -214,11 +214,13 @@ func TestTouchPreferenceUpdatesMountedActions(t *testing.T) {
 		if !ok || move.Bounds.W != want || move.Bounds.H != want {
 			t.Errorf("touch %t: move button %v", touch, move.Bounds)
 		}
-		now := testImage(t, tt)
-		for _, r := range []ui.Rect{{W: 44, H: 44}, {Y: 54, W: 90, H: 90}, {Y: 154, W: 140, H: 80}} {
-			if (regionDiffPixels(rest, now, r) > 0) != touch {
-				t.Errorf("touch %t: play visibility stale in %v", touch, r)
+		t.Run(fmt.Sprintf("touch-%t-pixels", touch), func(t *testing.T) {
+			now := testImage(t, tt)
+			for _, r := range []ui.Rect{{W: 44, H: 44}, {Y: 54, W: 90, H: 90}, {Y: 154, W: 140, H: 80}} {
+				if (regionDiffPixels(t, rest, now, r) > 0) != touch {
+					t.Errorf("touch %t: play visibility stale in %v", touch, r)
+				}
 			}
-		}
+		})
 	}
 }

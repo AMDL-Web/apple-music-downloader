@@ -23,6 +23,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/playerstate"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
@@ -446,34 +447,39 @@ func TestSpatialExplanatoryTextsSingleLineAllLocales(t *testing.T) {
 			setTestLocale(t, loc)
 			cases := []struct {
 				name string
-				text string
+				text func() string
 				maxW float32
 				size float32
 			}{
-				{"atmos-help", locales.PlayerAtmosHelp(), 640, 12},
-				{"spatial-output-help", locales.PlayerSpatialOutputHelp(), 640, 12},
-				{"spatial-loading", locales.PlayerSpatialLoading(), 900, 14},
-				{"spatial-switch-prompt", locales.PlayerSpatialSwitchPrompt(), 900, 14},
-				{"spatial-unavailable", locales.PlayerSpatialUnavailable(), 900, 14},
-				{"spatial-hint", locales.PlayerSpatialHint(), 1200, 11},
+				{"atmos-help", locales.PlayerAtmosHelp, 640, 12},
+				{"spatial-output-help", locales.PlayerSpatialOutputHelp, 640, 12},
+				{"spatial-loading", locales.PlayerSpatialLoading, 900, 14},
+				{"spatial-switch-prompt", locales.PlayerSpatialSwitchPrompt, 900, 14},
+				{"spatial-unavailable", locales.PlayerSpatialUnavailable, 900, 14},
+				{"spatial-hint", locales.PlayerSpatialHint, 1200, 11},
+			}
+			// Resolve copy while this tester owns the requested locale.
+			// Building the strings before SetLocale reads the previous case.
+			tt := stillTester(func() {
+				ui.Column().Children(func() {
+					for _, tc := range cases {
+						ui.Box().Style(style.Width(tc.maxW)).Children(func() {
+							ui.Text(tc.text()).Style(style.FontSize(tc.size), style.LineHeight(1.4))
+						})
+					}
+				})
+			}, 1280, 360)
+			defer tt.Close()
+			defer tt.SetLocale("")
+			tt.SetLocale(loc)
+			if got := locales.Current(); got != loc {
+				t.Fatalf("active locale %q, want %q", got, loc)
 			}
 			for _, tc := range cases {
-				var h float32
-				tt := stillTester(func() {
-					el := ui.Box().Style(style.Width(tc.maxW)).Children(func() {
-						ui.Text(tc.text).Style(style.FontSize(tc.size), style.LineHeight(1.4))
-					})
-					ui.Effect(func() {
-						if sz := el.Size().Get(); sz.Height > 0 {
-							h = sz.Height
-						}
-					})
-				}, 1280, 100)
-				tt.SetLocale(loc)
-				tt.Frame()
-				tt.Close()
-				if h > tc.size*1.4*1.45 {
-					t.Errorf("[%s] %s wrapped past 1 line (h=%.1f): %q", loc, tc.name, h, tc.text)
+				want := tc.text()
+				r, ok := tt.Find(want)
+				if want == "" || !ok || r.W <= 0 || r.H <= 0 || r.H > tc.size*1.4*1.45 || r.W > tc.maxW+1 {
+					t.Errorf("[%s] %s: expected one visible line within %.0f, got %v for %q", loc, tc.name, tc.maxW, r, want)
 				}
 			}
 		})
@@ -503,13 +509,8 @@ func TestSpatialCollapseKeepsMiniCoverContinuous(t *testing.T) {
 	a, _ := newTestApp(prefs)
 	a.Theme = "dark"
 	a.PageMotion = true
-	artPost := make(chan func(), 16)
-	a.Art = artwork.NewWith(func(fn func()) {
-		select {
-		case artPost <- fn:
-		default:
-		}
-	}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	art := testkit.NewThread(t)
+	a.Art = artwork.NewWith(art.Post, roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"image/png"}},
@@ -545,19 +546,9 @@ func TestSpatialCollapseKeepsMiniCoverContinuous(t *testing.T) {
 
 	tt := ui.NewTesterWith(a.View, 1120, 720, ui.TesterOptions{Dark: true})
 	defer tt.Close()
-	for range 8 {
-		time.Sleep(10 * time.Millisecond)
-		for {
-			select {
-			case fn := <-artPost:
-				fn()
-			default:
-				goto drained
-			}
-		}
-	drained:
-		tt.Frame()
-	}
+	tt.Frame()
+	art.Until(func() bool { return a.Art.Peek(p.Current().Cover, 76) != nil })
+	tt.Frame()
 	tt.Advance(200 * time.Millisecond)
 
 	// Record the mini-cover bounds at rest and verify green artwork is rendered.
@@ -580,15 +571,17 @@ func TestSpatialCollapseKeepsMiniCoverContinuous(t *testing.T) {
 			}
 		}
 		if n == 0 {
-			return 0
+			t.Fatalf("mini-cover measurement is empty at %v", r)
 		}
 		return sum / float64(n)
 	}
-	baseGreen := meanGreenExcess(testImage(t, tt), origin)
-	if baseGreen < 150 {
-		t.Fatalf("expected vivid green mini cover at rest, got mean G-R=%.1f in %+v", baseGreen, origin)
+	green := func() float64 {
+		if img := captureFrameForPixelCheck(t, tt); img != nil {
+			return meanGreenExcess(img, origin)
+		}
+		return 0
 	}
-
+	baseGreen := green()
 	// Expand into regular Lyrics deck: deckCover owns the visual slot (p.present = true).
 	if err := tt.Click(locales.PlayerNow()); err != nil {
 		t.Fatalf("expand player: %v", err)
@@ -616,29 +609,38 @@ func TestSpatialCollapseKeepsMiniCoverContinuous(t *testing.T) {
 	if err := tt.Click(locales.PlayerCollapse()); err != nil {
 		t.Fatalf("collapse from spatial stage: %v", err)
 	}
-	var prevGreen float64
-	var maxJump float64
-	var midSteps int
-	for i := range 32 {
+	var samples [32]float64
+	for i := range samples {
 		tt.Frame()
 		if p.present.Peek() {
 			t.Fatalf("frame %d: p.present must stay false during collapse from Spatial Stage", i)
 		}
-		g := meanGreenExcess(testImage(t, tt), origin)
-		if g > baseGreen*0.10 && g < baseGreen*0.88 {
-			midSteps++
+		samples[i] = green()
+	}
+	t.Run("collapse-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		if baseGreen < 150 {
+			t.Fatalf("expected vivid green mini cover at rest, got mean G-R=%.1f in %+v", baseGreen, origin)
 		}
-		if g-prevGreen > maxJump {
-			maxJump = g - prevGreen
+		var prevGreen, maxJump float64
+		var midSteps int
+		for _, g := range samples {
+			if g > baseGreen*0.10 && g < baseGreen*0.88 {
+				midSteps++
+			}
+			if g-prevGreen > maxJump {
+				maxJump = g - prevGreen
+			}
+			prevGreen = g
 		}
-		prevGreen = g
-	}
-	if prevGreen < baseGreen*0.92 {
-		t.Fatalf("mini cover did not recover after collapse: got %.1f, want ~%.1f", prevGreen, baseGreen)
-	}
-	if midSteps < 3 || maxJump > baseGreen*0.55 {
-		t.Fatalf("mini cover hard-popped instead of fading smoothly (midSteps=%d, maxJump=%.1f, baseGreen=%.1f)", midSteps, maxJump, baseGreen)
-	}
+		if prevGreen < baseGreen*0.92 {
+			t.Fatalf("mini cover did not recover after collapse: got %.1f, want ~%.1f", prevGreen, baseGreen)
+		}
+		if midSteps < 3 || maxJump > baseGreen*0.55 {
+			t.Fatalf("mini cover hard-popped instead of fading smoothly (midSteps=%d, maxJump=%.1f, baseGreen=%.1f)", midSteps, maxJump, baseGreen)
+		}
+
+	})
 
 	// Re-expand directly into Spatial Stage: p.present stays false and Spatial Stage mounts cleanly.
 	if err := tt.Click(locales.PlayerNow()); err != nil {
@@ -1235,9 +1237,9 @@ func TestSpatialInteractiveDragDoesNotDecimateRingsOrDropFocus(t *testing.T) {
 	ui.TakeTurn(t)
 
 	const w, h = 640, 400
-	render := func(interactive bool) *image.RGBA {
+	render := func(interactive bool, focus float64) *image.RGBA {
 		st := newSpatialStageState(nil)
-		st.focus.Set(0.75)
+		st.focus.Set(focus)
 		st.lfeLevel = 0.60
 		st.camAz = 0.35
 		st.camPitch = 0.46
@@ -1257,8 +1259,11 @@ func TestSpatialInteractiveDragDoesNotDecimateRingsOrDropFocus(t *testing.T) {
 		return testImage(t, tt)
 	}
 
-	idle := render(false)
-	active := render(true)
+	idle := render(false, .75)
+	if unfocused := render(false, 0); bytes.Equal(idle.Pix, unfocused.Pix) {
+		t.Fatal("focus did not change the spatial stage before dragging")
+	}
+	active := render(true, .75)
 	if !bytes.Equal(idle.Pix, active.Pix) {
 		var diff int
 		for i := 0; i < len(idle.Pix); i += 4 {

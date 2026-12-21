@@ -14,13 +14,23 @@ func TestSelectionEdgesStayInsideUnequalStops(t *testing.T) {
 	for _, pair := range [][2]ui.Rect{{short, long}, {long, short}, {selectionBox(short, long, .4), short}} {
 		from, to := pair[0], pair[1]
 		prev := from
+		leftMoves, rightMoves := 0, 0
 		for i := 1; i <= 60; i++ {
 			r := selectionBox(from, to, selectionEase(float32(i)/60))
 			between := func(v, a, b float32) bool { return min(a, b)-.001 <= v && v <= max(a, b)+.001 }
 			if !between(r.X, prev.X, to.X) || !between(r.X+r.W, prev.X+prev.W, to.X+to.W) {
 				t.Fatalf("edge crossed or reversed on frame %d: %v -> %v -> %v", i, prev, r, to)
 			}
+			if abs32(r.X-prev.X) > .001 && abs32(r.X-to.X) > .001 {
+				leftMoves++
+			}
+			if abs32(r.X+r.W-prev.X-prev.W) > .001 && abs32(r.X+r.W-to.X-to.W) > .001 {
+				rightMoves++
+			}
 			prev = r
+		}
+		if prev != to || leftMoves < 2 || rightMoves < 2 {
+			t.Fatalf("selection %v -> %v ended at %v with %d/%d intermediate edge positions", from, to, prev, leftMoves, rightMoves)
 		}
 	}
 }
@@ -70,11 +80,11 @@ func TestSegmentWipeTracksInkAndReverses(t *testing.T) {
 	sel.Set(0)
 	tt.Frame()
 	box := track.LayoutBounds()
-	if regionDiffPixels(start, testImage(t, tt), box) == 0 {
+	if regionDiffPixels(t, start, testImage(t, tt), box) == 0 {
 		t.Fatal("reversal snapped back instead of travelling")
 	}
 	tt.Advance(time.Second)
-	if n := regionDiffPixels(start, testImage(t, tt), box); n != 0 {
+	if n := regionDiffPixels(t, start, testImage(t, tt), box); n != 0 {
 		t.Fatalf("return left %d changed pixels", n)
 	}
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
@@ -82,7 +92,7 @@ func TestSegmentWipeTracksInkAndReverses(t *testing.T) {
 	tt.Frame()
 	first := testImage(t, tt)
 	tt.Advance(time.Second)
-	if regionDiffPixels(first, testImage(t, tt), box) != 0 || regionDiffPixels(start, first, box) == 0 {
+	if regionDiffPixels(t, first, testImage(t, tt), box) != 0 || regionDiffPixels(t, start, first, box) == 0 {
 		t.Fatal("reduced motion should select the final segment immediately")
 	}
 }

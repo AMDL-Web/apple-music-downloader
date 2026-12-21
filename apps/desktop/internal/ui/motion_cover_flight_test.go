@@ -445,18 +445,20 @@ func TestMotionCoverQueueHeroFlightMatchesSourceVideoState(t *testing.T) {
 			a.Sync()
 
 			var maxFade float32
+			samples := 0
 			for range 60 {
 				tt.Advance(16 * time.Millisecond)
 				if !a.fly.moving {
 					break
 				}
+				samples++
 				_, _, _, _, vf, _ := a.flyCover()
 				if vf > maxFade {
 					maxFade = vf
 				}
 			}
-			if a.fly.moving {
-				t.Fatalf("hero collapse did not settle: q=%.3f", a.fly.q)
+			if samples < 2 || a.fly.moving || a.Screen != ScreenQueue {
+				t.Fatalf("hero collapse sampled %d frames, ended on screen %v at q=%.3f", samples, a.Screen, a.fly.q)
 			}
 			if tc.wantFadePeak && maxFade < 0.9 {
 				t.Fatalf("compact hero collapse max videoFade = %.3f, want >= 0.9", maxFade)

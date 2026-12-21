@@ -93,7 +93,7 @@ func TestMotionDebuggerExactBoundedCaptureAndScrub(t *testing.T) {
 	if tt.HasText("Advanced") || tt.HasText("Bounce") || tt.HasText("Text from") {
 		t.Fatalf("legacy Advanced album-flight drawer should be removed")
 	}
-	overviewBefore := cloneRGBA(testImage(t, tt))
+	overviewBefore := captureFrameForPixelCheck(t, tt)
 
 	// Trigger Overview -> Albums and advance well past the 420ms transition
 	// while skeletons shimmer continuously.
@@ -128,21 +128,27 @@ func TestMotionDebuggerExactBoundedCaptureAndScrub(t *testing.T) {
 
 	// Scrub to start (0ms) -> enters frozen playback overlay showing Frame 0;
 	// verify stepping, playback, and returning to Live.
-	albumsSettled := cloneRGBA(testImage(t, tt))
+	albumsSettled := captureFrameForPixelCheck(t, tt)
 	row1Rect := ui.Rect{X: 260, Y: 120, W: 700, H: 210}
-	if diff := rectMeanAbsDiff(overviewBefore, albumsSettled, row1Rect); diff < 3 {
-		t.Fatalf("expected visible diff between Overview and settled Albums, got %.2f", diff)
-	}
+	t.Run("transition-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		if diff := rectMeanAbsDiff(t, overviewBefore, albumsSettled, row1Rect); diff < 3 {
+			t.Fatalf("expected visible diff between Overview and settled Albums, got %.2f", diff)
+		}
+	})
 
 	a.scrubMotionToFrac(0)
 	tt.Frame()
 	if !r.viewing || r.cursor != 0 || r.currentAt() != 0 {
 		t.Fatalf("scrub(0): viewing=%v cursor=%d at=%v, want viewing=true cursor=0 at=0ms", r.viewing, r.cursor, r.currentAt())
 	}
-	scrub0Img := cloneRGBA(testImage(t, tt))
-	if diff := rectMeanAbsDiff(scrub0Img, overviewBefore, row1Rect); diff > 2 {
-		t.Fatalf("scrub(0) overlay should render Frame 0 (Overview), diff=%.2f", diff)
-	}
+	scrub0Img := captureFrameForPixelCheck(t, tt)
+	t.Run("scrub-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		if diff := rectMeanAbsDiff(t, scrub0Img, overviewBefore, row1Rect); diff > 2 {
+			t.Fatalf("scrub(0) overlay should render Frame 0 (Overview), diff=%.2f", diff)
+		}
+	})
 
 	a.stepMotionFrame(1)
 	if r.cursor != 1 || r.currentAt() <= 0 {
@@ -177,10 +183,13 @@ func TestMotionDebuggerExactBoundedCaptureAndScrub(t *testing.T) {
 	if r.viewing {
 		t.Fatalf("clicking Live button while viewing must exit viewing mode")
 	}
-	liveImg := cloneRGBA(testImage(t, tt))
-	if diff := rectMeanAbsDiff(liveImg, albumsSettled, row1Rect); diff > 2 {
-		t.Fatalf("returning to Live should restore settled Albums view, diff=%.2f", diff)
-	}
+	liveImg := captureFrameForPixelCheck(t, tt)
+	t.Run("live-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		if diff := rectMeanAbsDiff(t, liveImg, albumsSettled, row1Rect); diff > 2 {
+			t.Fatalf("returning to Live should restore settled Albums view, diff=%.2f", diff)
+		}
+	})
 
 	// Subtab -> Subtab (Albums -> Songs) captures an exact 360ms clip.
 	a.focusGroup("songs")
@@ -268,7 +277,9 @@ func TestMotionDebuggerUsesVectorSceneSnapshotsWithoutCapturePage(t *testing.T) 
 		t.Fatalf("expected >= 10 vector scene frames, got %d", len(r.frames))
 	}
 	w, h := ui.ImageSize(r.frames[0].img)
-	wantW, wantH := float32(testImage(t, tt).Bounds().Dx()), float32(testImage(t, tt).Bounds().Dy())
+	// The fixture is 1280x800 DIP. A vector snapshot exposes its
+	// device size without rasterizing the live scene.
+	const wantW, wantH float32 = 1280 * 2, 800 * 2
 	if w != wantW || h != wantH {
 		t.Fatalf("captured vector scene size = %.0fx%.0f, want full 2x Retina %.0fx%.0f", w, h, wantW, wantH)
 	}
@@ -319,7 +330,7 @@ func TestMotionDebuggerSnapshotPreservesEdgeFadeSearchOverview(t *testing.T) {
 
 	a.SetTuneOpen(true)
 	tt.Frame()
-	overviewBefore := cloneRGBA(testImage(t, tt))
+	overviewBefore := captureFrameForPixelCheck(t, tt)
 
 	// Open the first album from Search Overview so the album screen's shaders
 	// (coverClip, album edgeFade) overwrite the live scene's Words buffer.
@@ -329,18 +340,27 @@ func TestMotionDebuggerSnapshotPreservesEdgeFadeSearchOverview(t *testing.T) {
 		tt.Frame()
 	}
 
+	r := &a.tune.rec
+	if a.Screen != ScreenAlbum || len(r.frames) < 2 || r.isRecording() {
+		t.Fatalf("expected finished album capture, screen=%v frames=%d recording=%v", a.Screen, len(r.frames), r.isRecording())
+	}
 	// Scrub back to frame 0 and compare both the right half of the album row
 	// and the Songs section below against overviewBefore.
 	a.scrubMotionToFrac(0)
 	tt.Frame()
-	scrub0 := cloneRGBA(testImage(t, tt))
+	if !r.viewing || r.cursor != 0 || r.currentAt() != 0 {
+		t.Fatalf("scrub did not return to frame zero: viewing=%v cursor=%d time=%v", r.viewing, r.cursor, r.currentAt())
+	}
+	t.Run("scrub-pixels", func(t *testing.T) {
+		scrub0 := testImage(t, tt)
 
-	rightAlbums := ui.Rect{X: 700, Y: 140, W: 360, H: 220}
-	if diff := rectMeanAbsDiff(scrub0, overviewBefore, rightAlbums); diff > 2.5 {
-		t.Fatalf("scrub(0) right album tiles drifted from overviewBefore: diff=%.2f", diff)
-	}
-	songsArea := ui.Rect{X: 260, Y: 440, W: 600, H: 220}
-	if diff := rectMeanAbsDiff(scrub0, overviewBefore, songsArea); diff > 2.5 {
-		t.Fatalf("scrub(0) songs section drifted from overviewBefore: diff=%.2f", diff)
-	}
+		rightAlbums := ui.Rect{X: 700, Y: 140, W: 360, H: 220}
+		if diff := rectMeanAbsDiff(t, scrub0, overviewBefore, rightAlbums); diff > 2.5 {
+			t.Fatalf("scrub(0) right album tiles drifted from overviewBefore: diff=%.2f", diff)
+		}
+		songsArea := ui.Rect{X: 260, Y: 440, W: 600, H: 220}
+		if diff := rectMeanAbsDiff(t, scrub0, overviewBefore, songsArea); diff > 2.5 {
+			t.Fatalf("scrub(0) songs section drifted from overviewBefore: diff=%.2f", diff)
+		}
+	})
 }

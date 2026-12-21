@@ -297,6 +297,10 @@ func TestSidebarBatchKeepsCompletedAlbumsUntilIdle(t *testing.T) {
 		t.Fatalf("batch opened screen %v tab %d", a.Screen, a.Tab)
 	}
 	show(domain.JobStatusCounts{})
+	tt.Advance(time.Second)
+	if tt.HasText("Downloading now") || tt.HasText("60%") {
+		t.Fatal("previous batch survived an idle queue")
+	}
 	single := domain.Job{ID: "c", Type: "album", Status: domain.JobRunning, TotalItems: 3}
 	show(domain.JobStatusCounts{Running: 1, Total: 1}, single)
 	if err := tt.Click("Downloading now"); err != nil || a.Store.DetailID != single.ID {

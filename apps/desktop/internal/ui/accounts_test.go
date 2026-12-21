@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"image"
 	"net/http"
 	"strings"
 	"sync"
@@ -430,60 +431,73 @@ func TestAccountInlineLoginDividerFadesOutBeforeUnmount(t *testing.T) {
 	a.Sync()
 
 	tt := ui.NewTester(a.View, 1100, 820)
+	defer tt.Close()
 	tt.SetScale(1)
 	tt.SetDark(false)
 	for range 6 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	closedImg := cloneRGBAForTest(testImage(t, tt))
-
-	// Expand inline login drawer.
+	// The status board above the form repeats the account names offscreen.
+	// Anchor the hairline to the two account switches and the row pitch.
+	first, ok1 := tt.AccessByRole(ui.RoleSwitch, "Auto-download for a@icloud.com · United States")
+	last, ok2 := tt.AccessByRole(ui.RoleSwitch, "Auto-download for b@icloud.com · Japan")
+	pitch := last.Bounds.Center().Y - first.Bounds.Center().Y
+	if !ok1 || !ok2 || first.Offscreen || last.Offscreen || pitch <= 0 {
+		t.Fatalf("expected two visible account rows, got %v and %v", first.Bounds, last.Bounds)
+	}
+	x, y := int(last.Bounds.X), int(last.Bounds.Center().Y+pitch/2)
+	strip := image.Rect(x-120, y-1, x, y+2)
+	closed := captureForPixelCheck(t, tt, strip)
 	if err := tt.Click("Add account"); err != nil {
 		t.Fatal(err)
 	}
-	for range 40 {
-		tt.Advance(16 * time.Millisecond)
+	tt.Advance(time.Second)
+	if !tt.HasText("Cancel sign-in") || !tt.HasExactText("Log in") {
+		t.Fatalf("expected expanded login drawer: %q", tt.Texts())
 	}
-	if !tt.HasText("Cancel sign-in") {
-		t.Fatalf("expected Cancel sign-in after expanding drawer: %q", tt.Texts())
-	}
-	rowRect, ok := tt.Find("b@icloud.com · Japan")
-	if !ok {
-		t.Fatalf("missing second account row: %q", tt.Texts())
-	}
+	opened := captureForPixelCheck(t, tt, strip)
 
-	// Collapse via Cancel sign-in: the horizontal hairline below the last
-	// account row must fade out well before the drawer unmounts (never sitting
-	// at full opacity near the bottom of the card and popping out at the end).
 	if err := tt.Click("Cancel sign-in"); err != nil {
 		t.Fatal(err)
 	}
-	// After ~240ms of the 280ms spring, drawerProg is well below 0.12 so the
-	// top hairline must already match the fully closed card's background.
-	for range 15 {
-		tt.Advance(16 * time.Millisecond)
+	// Frame advances by 16ms. At 240ms the drawer is still mounted,
+	// but its divider should already match the closed background.
+	for range 5 {
+		tt.Frame()
 	}
-	lateCloseImg := cloneRGBAForTest(testImage(t, tt))
-	// Advance until completely unmounted and settled.
-	for range 30 {
-		tt.Advance(16 * time.Millisecond)
+	mid := captureForPixelCheck(t, tt, strip)
+	for range 10 {
+		tt.Frame()
 	}
-	settledImg := cloneRGBAForTest(testImage(t, tt))
-
-	// Sample the horizontal band directly below the second account row where
-	// the old outer Dividers rule used to linger at full opacity.
-	y0 := int(rowRect.Y + rowRect.H + 8)
-	y1 := y0 + 18
-	x0 := int(rowRect.X)
-	x1 := x0 + 260
-	_, maxLate := regionMAD(lateCloseImg, settledImg, x0, x1, y0, y1)
-	if maxLate > 8 {
-		t.Fatalf("inline login divider lingered near unmount: max pixel diff between late close and settled = %d (want <= 8)", maxLate)
+	if !tt.HasExactText("Log in") || !tt.HasText("Add account") {
+		t.Fatal("expected the closing drawer to remain mounted at the late sample")
 	}
-	_, maxClosed := regionMAD(closedImg, settledImg, x0, x1, y0, y1)
-	if maxClosed > 2 {
-		t.Fatalf("settled closed card diverged from initial closed card: max pixel diff = %d", maxClosed)
+	late := captureForPixelCheck(t, tt, strip)
+	tt.Advance(time.Second)
+	if tt.HasExactText("Log in") || !tt.HasText("Add account") {
+		t.Fatal("login drawer did not unmount after cancellation")
 	}
+	t.Run("pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		settled := testRegion(t, tt, strip)
+		maxDiff := func(img *image.RGBA) int {
+			_, d := regionMAD(t, img, settled, strip.Min.X, strip.Max.X, strip.Min.Y, strip.Max.Y)
+			return d
+		}
+		openedDiff, midDiff, lateDiff := maxDiff(opened), maxDiff(mid), maxDiff(late)
+		if d := maxDiff(closed); d > 2 {
+			t.Fatalf("closed account card changed after cancellation: max diff %d", d)
+		}
+		if openedDiff <= 8 {
+			t.Fatalf("no visible divider in the expanded login drawer at %v: max diff %d", strip, openedDiff)
+		}
+		if lateDiff > 8 {
+			t.Fatalf("login divider lingered near unmount at %v: max diff %d", strip, lateDiff)
+		}
+		if midDiff <= lateDiff || midDiff >= openedDiff {
+			t.Fatalf("expected intermediate divider opacity at %v, got diffs %d, %d, %d", strip, openedDiff, midDiff, lateDiff)
+		}
+	})
 }
 
 func TestAddAccountClearsPreviousLoginEmailWhileLogInAgainPrefills(t *testing.T) {

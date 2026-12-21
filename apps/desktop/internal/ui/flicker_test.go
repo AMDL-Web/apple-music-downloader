@@ -33,16 +33,21 @@ type frameSnap struct {
 	pixels [sha256.Size]byte
 }
 
-// snapFrame takes tt's last frame. Rects are those of the first element
+// snapLayout takes tt's last frame. Rects are those of the first element
 // showing each text, so two elements with one text count as one.
-func snapFrame(t testing.TB, tt *ui.Tester) frameSnap {
-	t.Helper()
+func snapLayout(tt *ui.Tester) frameSnap {
 	s := frameSnap{texts: tt.Texts(), rects: map[string]ui.Rect{}}
 	for _, x := range s.texts {
 		if r, ok := tt.Find(x); ok {
 			s.rects[x] = r
 		}
 	}
+	return s
+}
+
+func snapFrame(t testing.TB, tt *ui.Tester) frameSnap {
+	t.Helper()
+	s := snapLayout(tt)
 	s.pixels = sha256.Sum256(testImage(t, tt).Pix)
 	return s
 }
@@ -126,18 +131,30 @@ func noFlash(t *testing.T, tt *ui.Tester, click string, answer func()) (before, 
 // act takes and what names.
 func noFlashOn(t *testing.T, tt *ui.Tester, what string, act, answer func()) (before, mid, after frameSnap) {
 	t.Helper()
+	sample := func() frameSnap {
+		s := snapLayout(tt)
+		if img := captureFrameForPixelCheck(t, tt); img != nil {
+			s.pixels = sha256.Sum256(img.Pix)
+		}
+		return s
+	}
 	tt.Frame()
-	before = snapFrame(t, tt)
+	before = sample()
 	act()
 	tt.Frame()
-	mid = snapFrame(t, tt)
+	mid = sample()
 	answer()
 	tt.Frame()
-	after = snapFrame(t, tt)
-	d1, d2 := mid.differs(before), mid.differs(after)
-	if d1 != "" && d2 != "" {
-		t.Errorf("%s flashes: the frame before its answer is neither the one before (%s) nor the one after the answer (%s)", what, d1, d2)
+	after = sample()
+	if d1, d2 := mid.layoutDiffers(before), mid.layoutDiffers(after); d1 != "" && d2 != "" {
+		t.Errorf("%s flashes: layout before reply differs from both initial (%s) and final (%s) frames", what, d1, d2)
 	}
+	t.Run("no-flash-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		if d1, d2 := mid.differs(before), mid.differs(after); d1 != "" && d2 != "" {
+			t.Errorf("%s flashes: frame before reply differs from both initial (%s) and final (%s) frames", what, d1, d2)
+		}
+	})
 	return before, mid, after
 }
 
@@ -149,7 +166,7 @@ func restOn(t testing.TB, tt *ui.Tester, text string) frameSnap {
 		tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	}
 	tt.Frame()
-	return snapFrame(t, tt)
+	return snapLayout(tt)
 }
 
 // fakeAmdl is a backend whose every answer is ready at once.
@@ -229,7 +246,7 @@ func TestWaitingStatesShowOnlyOnceTheRequestIsSlow(t *testing.T) {
 			}
 			// Click runs one frame (+16ms) and Advance ends with one (+16ms).
 			tt.Advance(statusDelay - 2*16*time.Millisecond - time.Millisecond)
-			if d := snapFrame(t, tt).layoutDiffers(before); d != "" || tt.HasText(tc.word) {
+			if d := snapLayout(tt).layoutDiffers(before); d != "" || tt.HasText(tc.word) {
 				t.Fatalf("before statusDelay the screen changed (%s)", d)
 			}
 			tt.Advance(2 * time.Millisecond)

@@ -1179,8 +1179,12 @@ func (rt staticArtRT) RoundTrip(*http.Request) (*http.Response, error) {
 	}, nil
 }
 
-func regionMAD(aImg, bImg *image.RGBA, x0, x1, y0, y1 int) (mad float64, maxDiff int) {
-	b := aImg.Bounds()
+func regionMAD(t testing.TB, aImg, bImg *image.RGBA, x0, x1, y0, y1 int) (mad float64, maxDiff int) {
+	t.Helper()
+	b := aImg.Bounds().Intersect(bImg.Bounds())
+	if x0 >= x1 || y0 >= y1 || image.Rect(x0, y0, x1, y1).Intersect(b).Empty() {
+		t.Fatalf("no pixels to compare at (%d,%d)-(%d,%d) inside %v and %v", x0, y0, x1, y1, aImg.Bounds(), bImg.Bounds())
+	}
 	x0 = max(x0, b.Min.X)
 	x1 = min(x1, b.Max.X)
 	y0 = max(y0, b.Min.Y)
@@ -1201,9 +1205,6 @@ func regionMAD(aImg, bImg *image.RGBA, x0, x1, y0, y1 int) (mad float64, maxDiff
 			}
 			count += 3
 		}
-	}
-	if count == 0 {
-		return 0, 0
 	}
 	return float64(sum) / float64(count), maxDiff
 }

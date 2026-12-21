@@ -197,6 +197,7 @@ func TestMusicVideoSettingsRenderAndLocaleSingleLine(t *testing.T) {
 			tt := ui.NewTester(a.View, 1280, 800)
 			defer tt.Close()
 			setTestLocale(t, tag)
+			defer tt.SetLocale("")
 			tt.SetLocale(tag)
 
 			a.GoSettings("music_video")

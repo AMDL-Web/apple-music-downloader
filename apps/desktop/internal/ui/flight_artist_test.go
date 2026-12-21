@@ -212,7 +212,7 @@ func checkLongArtistFlight(t *testing.T, width, scale float32) {
 	rest := testImage(t, tt)
 	check := func(phase string, im *image.RGBA) {
 		t.Helper()
-		mad, peak := regionMAD(im, rest, int(artist.X*scale), int((artist.X+artist.W)*scale), int(artist.Y*scale), int((artist.Y+artist.H)*scale))
+		mad, peak := regionMAD(t, im, rest, int(artist.X*scale), int((artist.X+artist.W)*scale), int(artist.Y*scale), int((artist.Y+artist.H)*scale))
 		if mad > 1.5 || peak > 24 {
 			t.Errorf("%s: truncated artist changed at rest (MAD=%.2f peak=%d)", phase, mad, peak)
 		}
@@ -723,7 +723,7 @@ func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T
 	if !ok {
 		t.Fatalf("missing album page artist in %q", tt.Texts())
 	}
-	openMAD, openMax := regionMAD(
+	openMAD, openMax := regionMAD(t,
 		lastOpenMoving, settledOpen,
 		int(math.Floor(float64(dstArtistBox.X)))-2, int(math.Ceil(float64(dstArtistBox.X+dstArtistBox.W)))+2,
 		int(math.Floor(float64(dstArtistBox.Y)))-2, int(math.Ceil(float64(dstArtistBox.Y+dstArtistBox.H)))+2,
@@ -759,7 +759,7 @@ func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T
 		t.Fatalf("expected untruncated artist to switch back to source copy mid-flight on Close (copy=%v snap=%v)", sawCopyClose, lastCloseMoving != nil)
 	}
 	settledClose := cloneRGBAForTest(testImage(t, tt))
-	closeMAD, closeMax := regionMAD(
+	closeMAD, closeMax := regionMAD(t,
 		lastCloseMoving, settledClose,
 		int(math.Floor(float64(srcArtistBox.X)))-2, int(math.Ceil(float64(srcArtistBox.X+srcArtistBox.W)))+2,
 		int(math.Floor(float64(srcArtistBox.Y)))-2, int(math.Ceil(float64(srcArtistBox.Y+srcArtistBox.H)))+2,

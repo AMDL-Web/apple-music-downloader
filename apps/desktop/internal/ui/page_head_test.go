@@ -468,7 +468,7 @@ func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 				"TRACKS stat": tracksStatRect,
 			}
 			for label, r := range steadyRegions {
-				if d := regionDiffPixels(beforeSnap, midSnap, r); d != 0 {
+				if d := regionDiffPixels(t, beforeSnap, midSnap, r); d != 0 {
 					t.Errorf("existing %s flickered/changed pixels (%d) across SearchReady at 60ms", label, d)
 				}
 			}
@@ -481,7 +481,7 @@ func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 			earlyNew := cloneRGBAForTest(midSnap)
 			tt.Advance(500 * time.Millisecond)
 			tt.Frame()
-			if regionDiffPixels(earlyNew, testImage(t, tt), newRect) == 0 {
+			if regionDiffPixels(t, earlyNew, testImage(t, tt), newRect) == 0 {
 				t.Errorf("newly resolved %q tag snapped immediately instead of fading in", tc.newTag)
 			}
 		})
@@ -494,9 +494,14 @@ func cloneRGBAForTest(src *image.RGBA) *image.RGBA {
 	return dst
 }
 
-func regionDiffPixels(a, b *image.RGBA, r ui.Rect) int {
-	x0, y0 := max(int(r.X)-2, a.Rect.Min.X), max(int(r.Y)-2, a.Rect.Min.Y)
-	x1, y1 := min(int(r.X+r.W)+2, a.Rect.Max.X), min(int(r.Y+r.H)+2, a.Rect.Max.Y)
+func regionDiffPixels(t testing.TB, a, b *image.RGBA, r ui.Rect) int {
+	t.Helper()
+	bnds := a.Bounds().Intersect(b.Bounds())
+	x0, y0 := max(int(r.X)-2, bnds.Min.X), max(int(r.Y)-2, bnds.Min.Y)
+	x1, y1 := min(int(r.X+r.W)+2, bnds.Max.X), min(int(r.Y+r.H)+2, bnds.Max.Y)
+	if r.W <= 0 || r.H <= 0 || x0 >= x1 || y0 >= y1 {
+		t.Fatalf("no pixels to compare at %v inside %v and %v", r, a.Bounds(), b.Bounds())
+	}
 	diffs := 0
 	for y := y0; y < y1; y++ {
 		for x := x0; x < x1; x++ {
