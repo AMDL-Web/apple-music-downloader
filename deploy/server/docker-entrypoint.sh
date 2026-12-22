@@ -69,9 +69,11 @@ own_tree() {
     [ -d "$1" ] || return 0
     root="$1"
     set --
-    for m in $(awk -v d="$root/" 'index($5, d) == 1 { print $5 }' /proc/self/mountinfo); do
-        set -- "$@" -path "$m" -prune -o
-    done
+    while IFS=' ' read -r _ _ _ _ m _; do
+        case "$m" in
+            "$root"/*) set -- "$@" -path "$m" -prune -o ;;
+        esac
+    done < /proc/self/mountinfo
     find "$root" -xdev "$@" \( ! -user "$PUID" -o ! -group "$PGID" \) \
         -exec chown -h "$PUID:$PGID" {} +
 }

@@ -2,6 +2,9 @@ package db
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -235,5 +238,230 @@ func TestAnAddMovesThePinOfARecordNotInItsStorefront(t *testing.T) {
 		if album.PinnedStorefront != want {
 			t.Errorf("album %s pinned %q, want %q", id, album.PinnedStorefront, want)
 		}
+	}
+}
+
+func TestListRecordsByIDs(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	ctx := context.Background()
+	t0 := mustTime(t, "2026-11-01T10:00:00Z")
+
+	// Empty slices return empty maps without error.
+	if got, err := store.ListAlbumsByIDs(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("ListAlbumsByIDs(nil) = %+v, %v", got, err)
+	}
+	if got, err := store.ListPlaylistsByIDs(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("ListPlaylistsByIDs(nil) = %+v, %v", got, err)
+	}
+	if got, err := store.ListMusicVideosByIDs(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("ListMusicVideosByIDs(nil) = %+v, %v", got, err)
+	}
+
+	// Seed 520 albums (crossing the 500-ID chunk boundary), plus playlists and
+	// music videos with active runs, finished runs, and done video files.
+	const totalAlbums = 520
+	albumIDs := make([]string, 0, totalAlbums+2)
+	for i := 0; i < totalAlbums; i++ {
+		id := fmt.Sprintf("alb-%03d", i)
+		_, err := store.AddAlbum(ctx, AlbumAdd{ID: id, WantedAll: true, Source: domain.SourceManual, Now: t0.Add(time.Duration(i) * time.Second)})
+		must(t, err)
+		albumIDs = append(albumIDs, id)
+	}
+	// Active run on alb-000, finished run on alb-515.
+	must(t, store.CreateJob(ctx, domain.Job{
+		ID: "run-alb-active", Input: "album|us|alb-000", Type: "album", Status: domain.JobRunning,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "alb-000",
+		CreatedAt: t0, UpdatedAt: t0.Add(2 * time.Hour),
+	}))
+	finishedAt := t0.Add(3 * time.Hour)
+	must(t, store.CreateJob(ctx, domain.Job{
+		ID: "run-alb-done", Input: "album|us|alb-515", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "alb-515",
+		CreatedAt: t0, UpdatedAt: finishedAt.Add(time.Minute), FinishedAt: &finishedAt,
+	}))
+
+	_, err := store.AddPlaylist(ctx, PlaylistAdd{ID: "pl-1", Source: domain.SourceManual, Now: t0})
+	must(t, err)
+	must(t, store.CreateJob(ctx, domain.Job{
+		ID: "run-pl-queued", Input: "playlist|us|pl-1", Type: "playlist", Status: domain.JobQueued,
+		ResourceKind: domain.ResourcePlaylist, ResourceID: "pl-1",
+		CreatedAt: t0, UpdatedAt: t0.Add(90 * time.Minute),
+	}))
+
+	_, err = store.AddMusicVideo(ctx, MusicVideoAdd{ID: "mv-1", Source: domain.SourceManual, Now: t0})
+	must(t, err)
+	mvSlot := mainSlot(domain.ResourceMusicVideo, "mv-1", "mv-1")
+	must(t, store.ClaimPath(ctx, mvSlot, "/music/mv-1.mp4", "run-mv-1", t0.Add(time.Minute)))
+	must(t, store.MarkFileDone(ctx, mvSlot, FileOutcome{Codec: "h264", QualityLabel: "1080p", FileSize: 12345, RunID: "run-mv-1", Now: t0.Add(time.Minute)}))
+
+	// Query albums with duplicates and missing IDs across chunks, plus exact
+	// 500/501/512 chunk boundaries.
+	for _, n := range []int{500, 501, 512} {
+		bounded, err := store.ListAlbumsByIDs(ctx, albumIDs[:n])
+		must(t, err)
+		if len(bounded) != n {
+			t.Fatalf("len(ListAlbumsByIDs[:%d]) = %d, want %d", n, len(bounded), n)
+		}
+		lastID := albumIDs[n-1]
+		if _, ok := bounded[lastID]; !ok {
+			t.Fatalf("ListAlbumsByIDs[:%d] missing boundary id %s", n, lastID)
+		}
+	}
+	albQuery := append([]string{"missing-alb"}, albumIDs...)
+	albQuery = append(albQuery, "alb-000", "alb-519")
+	gotAlbums, err := store.ListAlbumsByIDs(ctx, albQuery)
+	must(t, err)
+	if len(gotAlbums) != totalAlbums {
+		t.Fatalf("len(ListAlbumsByIDs) = %d, want %d", len(gotAlbums), totalAlbums)
+	}
+	if _, ok := gotAlbums["missing-alb"]; ok {
+		t.Fatal("missing-alb unexpectedly present")
+	}
+	for _, id := range []string{"alb-000", "alb-001", "alb-499", "alb-500", "alb-515", "alb-519"} {
+		wantRec, err := store.GetAlbum(ctx, id)
+		must(t, err)
+		wantActive, _, err := store.ActiveRunID(ctx, domain.ResourceAlbum, id)
+		must(t, err)
+		wantActivity, err := store.RecordActivity(ctx, domain.ResourceAlbum, id)
+		must(t, err)
+		got := gotAlbums[id]
+		if !reflect.DeepEqual(got.Record, wantRec) || got.ActiveJobID != wantActive || !got.ActivityAt.Equal(wantActivity) {
+			t.Fatalf("ListAlbumsByIDs[%s] = (%+v, active=%q, at=%v), want (%+v, active=%q, at=%v)",
+				id, got.Record, got.ActiveJobID, got.ActivityAt, wantRec, wantActive, wantActivity)
+		}
+	}
+
+	gotPlaylists, err := store.ListPlaylistsByIDs(ctx, []string{"pl-1", "missing-pl", "pl-1"})
+	must(t, err)
+	if len(gotPlaylists) != 1 {
+		t.Fatalf("len(ListPlaylistsByIDs) = %d, want 1", len(gotPlaylists))
+	}
+	wantPL, err := store.GetPlaylist(ctx, "pl-1")
+	must(t, err)
+	wantPLActive, _, err := store.ActiveRunID(ctx, domain.ResourcePlaylist, "pl-1")
+	must(t, err)
+	wantPLActivity, err := store.RecordActivity(ctx, domain.ResourcePlaylist, "pl-1")
+	must(t, err)
+	if got := gotPlaylists["pl-1"]; !reflect.DeepEqual(got.Record, wantPL) || got.ActiveJobID != wantPLActive || !got.ActivityAt.Equal(wantPLActivity) {
+		t.Fatalf("ListPlaylistsByIDs[pl-1] = %+v, want rec=%+v active=%q at=%v", got, wantPL, wantPLActive, wantPLActivity)
+	}
+
+	gotMVs, err := store.ListMusicVideosByIDs(ctx, []string{"mv-1", "missing-mv"})
+	must(t, err)
+	if len(gotMVs) != 1 {
+		t.Fatalf("len(ListMusicVideosByIDs) = %d, want 1", len(gotMVs))
+	}
+	wantMV, err := store.GetMusicVideo(ctx, "mv-1")
+	must(t, err)
+	wantMVActive, _, err := store.ActiveRunID(ctx, domain.ResourceMusicVideo, "mv-1")
+	must(t, err)
+	wantMVActivity, err := store.RecordActivity(ctx, domain.ResourceMusicVideo, "mv-1")
+	must(t, err)
+	if got := gotMVs["mv-1"]; !reflect.DeepEqual(got.Record, wantMV) || got.ActiveJobID != wantMVActive || !got.ActivityAt.Equal(wantMVActivity) {
+		t.Fatalf("ListMusicVideosByIDs[mv-1] = %+v, want rec=%+v active=%q at=%v", got, wantMV, wantMVActive, wantMVActivity)
+	}
+}
+
+func TestListRecordsByIDsIsolatesCorruptJSON(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	ctx := context.Background()
+	t0 := mustTime(t, "2026-11-01T10:00:00Z")
+
+	// Seed 512 albums so corrupt rows land in both chunk 1 (index 1) and
+	// chunk 2 (index 500), plus healthy and corrupt playlists and music videos.
+	const totalAlbums = 512
+	albumIDs := make([]string, totalAlbums)
+	for i := 0; i < totalAlbums; i++ {
+		id := fmt.Sprintf("c-alb-%03d", i)
+		_, err := store.AddAlbum(ctx, AlbumAdd{ID: id, WantedAll: true, Source: domain.SourceManual, Now: t0})
+		must(t, err)
+		albumIDs[i] = id
+	}
+	for _, id := range []string{"c-pl-ok", "c-pl-bad"} {
+		_, err := store.AddPlaylist(ctx, PlaylistAdd{ID: id, Source: domain.SourceManual, Now: t0})
+		must(t, err)
+	}
+	for _, id := range []string{"c-mv-ok", "c-mv-bad"} {
+		_, err := store.AddMusicVideo(ctx, MusicVideoAdd{ID: id, Source: domain.SourceManual, Now: t0})
+		must(t, err)
+	}
+
+	// Corrupt artwork in chunk 1 and overrides in chunk 2.
+	_, err := store.db.ExecContext(ctx, `UPDATE albums SET artwork = '{not-json' WHERE id = ?`, "c-alb-001")
+	must(t, err)
+	_, err = store.db.ExecContext(ctx, `UPDATE albums SET overrides = '{not-json' WHERE id = ?`, "c-alb-500")
+	must(t, err)
+	_, err = store.db.ExecContext(ctx, `UPDATE playlists SET overrides = '{not-json' WHERE id = ?`, "c-pl-bad")
+	must(t, err)
+	_, err = store.db.ExecContext(ctx, `UPDATE music_videos SET artwork = '{not-json' WHERE id = ?`, "c-mv-bad")
+	must(t, err)
+
+	// Exact 500 boundary: only chunk-1 corrupt album is in scope.
+	got500, err := store.ListAlbumsByIDs(ctx, albumIDs[:500])
+	var corrupt500 *CorruptRecordsError
+	if !errors.As(err, &corrupt500) {
+		t.Fatalf("ListAlbumsByIDs[:500] err = %v, want *CorruptRecordsError", err)
+	}
+	if len(got500) != 499 || !corrupt500.Has("c-alb-001") || corrupt500.Has("c-alb-500") {
+		t.Fatalf("ListAlbumsByIDs[:500] len=%d corrupt=%v, want 499 healthy and only c-alb-001 corrupt", len(got500), corrupt500.Errors)
+	}
+	if !errors.Is(err, ErrCorruptArtwork) {
+		t.Fatalf("ListAlbumsByIDs[:500] err = %v, want ErrCorruptArtwork", err)
+	}
+
+	// Crossing into chunk 2 (501 and 512): both corrupt albums are isolated and
+	// all remaining healthy albums from both chunks are returned.
+	for _, n := range []int{501, 512} {
+		got, err := store.ListAlbumsByIDs(ctx, albumIDs[:n])
+		var corrupt *CorruptRecordsError
+		if !errors.As(err, &corrupt) {
+			t.Fatalf("ListAlbumsByIDs[:%d] err = %v, want *CorruptRecordsError", n, err)
+		}
+		if len(got) != n-2 {
+			t.Fatalf("ListAlbumsByIDs[:%d] healthy len = %d, want %d", n, len(got), n-2)
+		}
+		if !corrupt.Has("c-alb-001") || !corrupt.Has("c-alb-500") || corrupt.Has("c-alb-000") || corrupt.Has("missing") {
+			t.Fatalf("ListAlbumsByIDs[:%d] corrupt set = %v", n, corrupt.Errors)
+		}
+		if !errors.Is(err, ErrCorruptArtwork) || !errors.Is(err, ErrCorruptOverrides) {
+			t.Fatalf("ListAlbumsByIDs[:%d] err = %v, want both ErrCorruptArtwork and ErrCorruptOverrides", n, err)
+		}
+		if _, ok := got["c-alb-000"]; !ok {
+			t.Fatalf("ListAlbumsByIDs[:%d] missing healthy chunk-1 album c-alb-000", n)
+		}
+		if n == 512 {
+			if _, ok := got["c-alb-511"]; !ok {
+				t.Fatal("ListAlbumsByIDs[:512] missing healthy chunk-2 album c-alb-511")
+			}
+		}
+	}
+
+	gotPL, err := store.ListPlaylistsByIDs(ctx, []string{"c-pl-ok", "c-pl-bad", "c-pl-missing"})
+	var corruptPL *CorruptRecordsError
+	if !errors.As(err, &corruptPL) || !errors.Is(err, ErrCorruptOverrides) {
+		t.Fatalf("ListPlaylistsByIDs err = %v, want *CorruptRecordsError wrapping ErrCorruptOverrides", err)
+	}
+	if len(gotPL) != 1 || gotPL["c-pl-ok"].Record.ID != "c-pl-ok" || !corruptPL.Has("c-pl-bad") || corruptPL.Has("c-pl-missing") {
+		t.Fatalf("ListPlaylistsByIDs = %+v, corrupt=%v", gotPL, corruptPL.Errors)
+	}
+
+	gotMV, err := store.ListMusicVideosByIDs(ctx, []string{"c-mv-ok", "c-mv-bad", "c-mv-missing"})
+	var corruptMV *CorruptRecordsError
+	if !errors.As(err, &corruptMV) || !errors.Is(err, ErrCorruptArtwork) {
+		t.Fatalf("ListMusicVideosByIDs err = %v, want *CorruptRecordsError wrapping ErrCorruptArtwork", err)
+	}
+	if len(gotMV) != 1 || gotMV["c-mv-ok"].Record.ID != "c-mv-ok" || !corruptMV.Has("c-mv-bad") || corruptMV.Has("c-mv-missing") {
+		t.Fatalf("ListMusicVideosByIDs = %+v, corrupt=%v", gotMV, corruptMV.Errors)
+	}
+
+	// Genuine DB/context errors are NOT wrapped as CorruptRecordsError and return nil.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	gotCanceled, err := store.ListAlbumsByIDs(canceled, albumIDs[:10])
+	var corruptCanceled *CorruptRecordsError
+	if !errors.Is(err, context.Canceled) || errors.As(err, &corruptCanceled) || gotCanceled != nil {
+		t.Fatalf("ListAlbumsByIDs(canceled) = (%v, %v), want (nil, context.Canceled)", gotCanceled, err)
 	}
 }

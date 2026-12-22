@@ -470,10 +470,14 @@ func (a *App) snapshotAppRuntime() appRuntimeSnap {
 func (a *App) Sync() {
 	a.ensureSignals()
 	if a.Store != nil {
-		_ = a.Store.TakeDirty()
+		if delta := a.Store.TakeDirty(); delta.Reset && a.dropping != "" && a.Store.ConnGen() != a.dropConnGen {
+			a.clearDropState()
+		}
 		if a.Screen == ScreenAlbum {
 			a.followAlbumJob()
-			_ = a.Store.TakeDirty()
+			if delta := a.Store.TakeDirty(); delta.Reset && a.dropping != "" && a.Store.ConnGen() != a.dropConnGen {
+				a.clearDropState()
+			}
 		}
 	}
 	a.batch(func() {
@@ -508,6 +512,9 @@ func (a *App) SyncStore() {
 	delta := a.Store.TakeDirty()
 	if delta.Empty() {
 		return
+	}
+	if delta.Reset && a.dropping != "" && a.Store.ConnGen() != a.dropConnGen {
+		a.clearDropState()
 	}
 	if a.Screen == ScreenAlbum && (delta.Domains&(store.DirtyJobs|store.DirtyJobStatus|store.DirtyRecords|store.DirtyAlbum) != 0) {
 		a.followAlbumJob()

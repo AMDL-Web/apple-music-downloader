@@ -50,6 +50,31 @@ on:
         required: false
         type: boolean
         default: false
+    secrets:
+      BLACKSMITH_ORG_TOKEN:
+        required: false
+      BOT_PRIVATE_KEY:
+        required: false
+      CLOUDFLARE_API_TOKEN:
+        required: false
+      CLOUDFLARE_ACCOUNT_ID:
+        required: false
+      MACOS_RUNNER_PROBE_TOKEN:
+        required: false
+      MYGO_UPDATER_PRIVATE_KEY:
+        required: false
+      MACOS_SIGNING_IDENTITY:
+        required: false
+      MACOS_CERTIFICATE:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_NOTARY_KEY:
+        required: false
+      APPLE_NOTARY_KEY_ID:
+        required: false
+      APPLE_NOTARY_ISSUER_ID:
+        required: false
   workflow_dispatch:
     inputs:
       version:
@@ -142,9 +167,9 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
         run: |
           set -eu
-          PATTERN='v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
+          PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
           VERSION="$INPUT_VERSION"
-          if ! printf '%s' "$VERSION" | grep -qxE "$PATTERN"; then
+          if [[ ! "$VERSION" =~ $PATTERN ]]; then
             echo "::error::Version input \"$VERSION\" is not vX.Y.Z (an optional suffix like -rc.1 is allowed)."
             exit 1
           fi
@@ -350,7 +375,7 @@ jobs:
         run: |
           set -eu
           ls -la dist
-          test "$(ls dist | wc -l)" -eq 11
+          test "$(find dist -mindepth 1 -maxdepth 1 | wc -l)" -eq 11
 
       - name: Upload CLI release files
         uses: actions/upload-artifact@v7
@@ -365,16 +390,23 @@ jobs:
     name: Build desktop app
     needs: prepare
     uses: ./.github/workflows/desktop.yml
-    secrets: inherit
     permissions:
-      contents: write
+      contents: read
       actions: write
     with:
       version: ${{ needs.prepare.outputs.version }}
       commit: ${{ needs.prepare.outputs.commit }}
       build_date: ${{ needs.prepare.outputs.build_date }}
-      upload: false
       full_desktop_matrix: ${{ needs.prepare.outputs.full_desktop_matrix == 'true' }}
+    secrets:
+      MACOS_RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+      APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+      APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
 
   # Create a Draft release as lyjw131[bot], verify every staged CLI, desktop,
   # and signed-update artifact, upload packages first and update-*.json
@@ -437,13 +469,14 @@ jobs:
           # Ensure staged desktop artifacts match the exact planned directories
           # (6 platforms for stable; linux/amd64, windows/amd64, darwin/arm64 for RC).
           staged_desktop_dirs=$(find staged -mindepth 1 -maxdepth 1 -type d -name 'desktop-*' -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')
-          expected_desktop_dirs=$(printf '%s\n' $DESKTOP_ARTIFACT_DIRS | sort | tr '\n' ' ' | sed 's/ $//')
+          read -ra desktop_dirs <<< "$DESKTOP_ARTIFACT_DIRS"
+          expected_desktop_dirs=$(printf '%s\n' "${desktop_dirs[@]}" | sort | tr '\n' ' ' | sed 's/ $//')
           if [ "$staged_desktop_dirs" != "$expected_desktop_dirs" ]; then
             echo "::error::staged desktop artifact dirs ($staged_desktop_dirs) != expected ($expected_desktop_dirs)"
             exit 1
           fi
 
-          for os_dir in $DESKTOP_ARTIFACT_DIRS; do
+          for os_dir in "${desktop_dirs[@]}"; do
             for pkg in "staged/$os_dir/packages/"*; do
               case "${pkg##*/}" in
                 amdl-desktop-*.dmg|amdl-desktop-setup-*.exe|amdl-desktop_*_*.deb|amdl-desktop-*.tar.gz|amdl-desktop-*.delta)
@@ -503,6 +536,8 @@ jobs:
                 echo "::error::missing signed update manifest $manifest"
                 exit 1
               fi
+              # JS template literals inside single-quoted node -e script.
+              # shellcheck disable=SC2016
               node -e '
                 const fs = require("node:fs");
                 const path = require("node:path");

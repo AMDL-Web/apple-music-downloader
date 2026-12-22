@@ -57,6 +57,16 @@ func (r QueueRow) Key() string {
 	return "run:" + r.Run.ID
 }
 
+// streamKey uniquely identifies a row within its dedicated queueStream without
+// allocating a composite string: each record stream holds a single ResourceKind
+// (keyed by Ref.ID) and streamStations holds runs (keyed by Run.ID).
+func (r QueueRow) streamKey() string {
+	if r.Record != nil {
+		return r.Record.Ref.ID
+	}
+	return r.Run.ID
+}
+
 // at is the row's place in the order: a record's last activity, a run's
 // last update, as the backend orders them.
 func (r QueueRow) at() time.Time {
@@ -70,6 +80,7 @@ func (r QueueRow) at() time.Time {
 // first.
 type queueStream struct {
 	items []QueueRow
+	index map[string]int
 	total int
 	// want is how many items a fresh read keeps: the pages read so far.
 	want int
@@ -88,6 +99,97 @@ func (st *queueStream) last() time.Time {
 
 func (st *queueStream) sort() {
 	sort.SliceStable(st.items, func(a, b int) bool { return st.items[a].at().After(st.items[b].at()) })
+}
+
+func (st *queueStream) rebuildIndex() {
+	if len(st.items) == 0 {
+		clear(st.index)
+		return
+	}
+	if st.index == nil {
+		st.index = make(map[string]int, len(st.items))
+	} else {
+		clear(st.index)
+	}
+	for i, r := range st.items {
+		st.index[r.streamKey()] = i
+	}
+}
+
+func (st *queueStream) removeAt(at int) {
+	key := st.items[at].streamKey()
+	copy(st.items[at:], st.items[at+1:])
+	st.items[len(st.items)-1] = QueueRow{}
+	st.items = st.items[:len(st.items)-1]
+	delete(st.index, key)
+	for k := at; k < len(st.items); k++ {
+		st.index[st.items[k].streamKey()] = k
+	}
+}
+
+func (st *queueStream) insertAt(dst int, row QueueRow) {
+	st.items = append(st.items, QueueRow{})
+	copy(st.items[dst+1:], st.items[dst:])
+	st.items[dst] = row
+	if st.index == nil {
+		st.index = make(map[string]int, len(st.items))
+	}
+	for k := dst; k < len(st.items); k++ {
+		st.index[st.items[k].streamKey()] = k
+	}
+}
+
+// insertSorted inserts row into the descending-sorted stream using binary
+// search and in-place shifting. When beforeEqual is true, row is placed before
+// existing equal-timestamp rows (matching prepend + sort.SliceStable); when
+// false, row is placed after existing equal-timestamp rows (matching append +
+// sort.SliceStable).
+func (st *queueStream) insertSorted(row QueueRow, beforeEqual bool) {
+	at := row.at()
+	var dst int
+	if beforeEqual {
+		dst = sort.Search(len(st.items), func(k int) bool { return !st.items[k].at().After(at) })
+	} else {
+		dst = sort.Search(len(st.items), func(k int) bool { return st.items[k].at().Before(at) })
+	}
+	st.insertAt(dst, row)
+}
+
+// repositionAt moves st.items[at] to its exact sort.SliceStable position after
+// its timestamp changed, shifting only the affected range and updating
+// st.index. Returns true if the element's index changed.
+func (st *queueStream) repositionAt(at int) bool {
+	row := st.items[at]
+	rowAt := row.at()
+	switch {
+	case at > 0 && rowAt.After(st.items[at-1].at()):
+		// Moving earlier (toward index 0): stay after existing items with equal timestamp.
+		dst := sort.Search(at, func(k int) bool { return st.items[k].at().Before(rowAt) })
+		if dst == at {
+			return false
+		}
+		copy(st.items[dst+1:at+1], st.items[dst:at])
+		st.items[dst] = row
+		for k := dst; k <= at; k++ {
+			st.index[st.items[k].streamKey()] = k
+		}
+		return true
+	case at+1 < len(st.items) && st.items[at+1].at().After(rowAt):
+		// Moving later (toward end): stay before existing items with equal timestamp.
+		off := sort.Search(len(st.items)-at-1, func(k int) bool { return !st.items[at+1+k].at().After(rowAt) })
+		dst := at + off
+		if dst == at {
+			return false
+		}
+		copy(st.items[at:dst], st.items[at+1:dst+1])
+		st.items[dst] = row
+		for k := at; k <= dst; k++ {
+			st.index[st.items[k].streamKey()] = k
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 // tabList is what one tab lists below Up next, as last read.
@@ -399,7 +501,11 @@ func (s *Store) applyClearedHistory(scope string) {
 				}
 				kept = append(kept, row)
 			}
+			clear(st.items[len(kept):])
 			st.items = kept
+			if dropped > 0 {
+				st.rebuildIndex()
+			}
 			if scope == "all" || (scope == "completed" && t == TabDone) || (scope == "failed" && t == TabFailed) {
 				st.total = len(st.items)
 			} else {
@@ -488,7 +594,7 @@ func (s *Store) QueueRows(t Tab) (rows []QueueRow, more bool) {
 	if t == TabActive {
 		return nil, false
 	}
-	if ce := &s.queueRowsCache[t]; ce.valid && ce.jobsVer == s.jobsVer && ce.queueVer == s.queueVer {
+	if ce := &s.queueRowsCache[t]; ce.valid && ce.jobsVer == s.jobsVer && ce.queueVer == s.tabQueueVer[t] {
 		return ce.rows, ce.more
 	}
 	l := &s.Queue.tabs[t]
@@ -502,26 +608,119 @@ func (s *Store) QueueRows(t Tab) (rows []QueueRow, more bool) {
 			}
 		}
 	}
+
+	var end [streamCount]int
+	totalCap := 0
 	for i := range l.streams {
-		for _, r := range l.streams[i].items {
-			if r.at().Before(edge) {
+		items := l.streams[i].items
+		if edge.IsZero() {
+			end[i] = len(items)
+		} else {
+			end[i] = sort.Search(len(items), func(k int) bool { return items[k].at().Before(edge) })
+		}
+		totalCap += end[i]
+	}
+
+	// If a live station run in s.byID has a newer/different UpdatedAt than the
+	// stream snapshot that breaks descending order within streamStations, sort
+	// only the eligible station rows so the four-way merge stays exact.
+	var stationRows []QueueRow
+	useStationBuf := false
+	if n := end[streamStations]; n > 0 && len(s.byID) > 0 {
+		items := l.streams[streamStations].items[:n]
+		var prevAt time.Time
+		hasPrev := false
+		for _, r := range items {
+			if live := s.byID[r.Run.ID]; live != nil {
+				r.Run = live
+			}
+			if t == TabAll && !r.Run.Status.IsTerminal() {
+				continue
+			}
+			at := r.at()
+			if hasPrev && at.After(prevAt) {
+				useStationBuf = true
 				break
 			}
-			if r.Run != nil {
+			prevAt, hasPrev = at, true
+		}
+		if useStationBuf {
+			stationRows = make([]QueueRow, 0, n)
+			for _, r := range items {
 				if live := s.byID[r.Run.ID]; live != nil {
 					r.Run = live
 				}
 				if t == TabAll && !r.Run.Status.IsTerminal() {
 					continue
 				}
-			} else if t == TabAll && s.LiveRun(r.Record) != nil {
-				continue
+				stationRows = append(stationRows, r)
 			}
-			rows = append(rows, r)
+			sort.SliceStable(stationRows, func(a, b int) bool { return stationRows[a].at().After(stationRows[b].at()) })
 		}
 	}
-	sort.SliceStable(rows, func(a, b int) bool { return rows[a].at().After(rows[b].at()) })
-	s.queueRowsCache[t] = queueRowsCacheEntry{jobsVer: s.jobsVer, queueVer: s.queueVer, rows: rows, more: more, valid: true}
+
+	if totalCap > 0 {
+		rows = make([]QueueRow, 0, totalCap)
+		var pos [streamCount]int
+		var head [streamCount]QueueRow
+		var has [streamCount]bool
+		advance := func(i int) {
+			if i == streamStations && useStationBuf {
+				if pos[i] < len(stationRows) {
+					head[i] = stationRows[pos[i]]
+					pos[i]++
+					has[i] = true
+				} else {
+					has[i] = false
+				}
+				return
+			}
+			items := l.streams[i].items
+			limit := end[i]
+			for pos[i] < limit {
+				r := items[pos[i]]
+				pos[i]++
+				if r.Run != nil {
+					if live := s.byID[r.Run.ID]; live != nil {
+						r.Run = live
+					}
+					if t == TabAll && !r.Run.Status.IsTerminal() {
+						continue
+					}
+				} else if t == TabAll && s.LiveRun(r.Record) != nil {
+					continue
+				}
+				head[i] = r
+				has[i] = true
+				return
+			}
+			has[i] = false
+		}
+		for i := range streamCount {
+			advance(i)
+		}
+		for {
+			best := -1
+			var bestAt time.Time
+			for i := range streamCount {
+				if !has[i] {
+					continue
+				}
+				at := head[i].at()
+				if best < 0 || at.After(bestAt) {
+					best = i
+					bestAt = at
+				}
+			}
+			if best < 0 {
+				break
+			}
+			rows = append(rows, head[best])
+			advance(best)
+		}
+	}
+
+	s.queueRowsCache[t] = queueRowsCacheEntry{jobsVer: s.jobsVer, queueVer: s.tabQueueVer[t], rows: rows, more: more, valid: true}
 	return rows, more
 }
 
@@ -555,10 +754,9 @@ func (q *QueueList) Find(ref domain.ResourceRef) *Record {
 // live feed snapshot.
 func (q *QueueList) FindRun(id string) *Job {
 	for t := range q.tabs {
-		for _, r := range q.tabs[t].streams[streamStations].items {
-			if r.Run != nil && r.Run.ID == id {
-				return r.Run
-			}
+		st := &q.tabs[t].streams[streamStations]
+		if at, ok := st.index[id]; ok {
+			return st.items[at].Run
 		}
 	}
 	return nil
@@ -844,7 +1042,7 @@ func (s *Store) MoreQueue(t Tab) {
 		items, total, err := readStream(ctx, c, pick, t, offset, queuePage)
 		s.postIf(ctx, func() {
 			l.applyMore(view, pick, offset, items, total, err)
-			s.bumpQueue()
+			s.bumpQueueTab(t, true)
 		})
 	}()
 }
@@ -865,13 +1063,17 @@ func (l *tabList) applyMore(view, i, offset int, items []QueueRow, total int, er
 	if len(st.items) != offset {
 		return
 	}
-	seen := map[string]bool{}
-	for _, r := range st.items {
-		seen[r.Key()] = true
+	if len(st.items) > 0 && len(st.index) != len(st.items) {
+		st.rebuildIndex()
+	}
+	if st.index == nil && len(items) > 0 {
+		st.index = make(map[string]int, len(st.items)+len(items))
 	}
 	added := 0
 	for _, r := range items {
-		if !seen[r.Key()] {
+		k := r.streamKey()
+		if _, exists := st.index[k]; !exists {
+			st.index[k] = len(st.items)
 			st.items = append(st.items, r)
 			added++
 		}
@@ -946,7 +1148,7 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 					l.views[i]++
 				}
 				l.read, l.Status, l.Err = true, SearchReady, ""
-				s.bumpQueue()
+				s.bumpQueueTab(t, true)
 			}
 			s.noteLoaded()
 			if l.again {
@@ -984,6 +1186,7 @@ func (s *Store) SeedQueue(records []Record) {
 		for i := range l.streams {
 			st := &l.streams[i]
 			st.sort()
+			st.rebuildIndex()
 			st.total = len(st.items)
 			if t == TabAll {
 				q.history += st.total
@@ -1018,6 +1221,7 @@ func readStreamPages(ctx context.Context, c *client.Client, i int, t Tab, want i
 			break
 		}
 	}
+	st.rebuildIndex()
 	return st, nil
 }
 
@@ -1195,41 +1399,46 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 		return
 	}
 	i := recordStreamIndex(r.Ref.Kind)
+	key := r.Ref.ID
 	moved := false
+	anyStructural := false
 	for t := TabAll; t <= TabFailed; t++ {
 		l := &q.tabs[t]
 		if t == TabActive || !l.read {
 			continue
 		}
 		st := &l.streams[i]
-		at := -1
-		for k, row := range st.items {
-			if row.Record.Ref == r.Ref {
-				at = k
-				break
-			}
-		}
+		at, ok := st.index[key]
 		belongs := recordOnTab(r, t)
 		switch {
-		case at >= 0 && belongs:
+		case ok && belongs:
 			was := *st.items[at].Record
-			rec := r
-			st.items[at].Record = &rec
-			st.sort()
+			*st.items[at].Record = r
+			atChanged := !r.ActivityAt.Equal(was.ActivityAt)
+			if atChanged {
+				st.repositionAt(at)
+				s.bumpQueueTab(t, false)
+				anyStructural = true
+			}
 			moved = moved || was.State != r.State || failedOf(was) != failedOf(r)
-		case at >= 0:
-			st.items = append(st.items[:at], st.items[at+1:]...)
+		case ok:
+			st.removeAt(at)
 			st.total = max(0, st.total-1)
 			moved = true
+			s.bumpQueueTab(t, true)
+			anyStructural = true
 		case belongs && (st.ended() || !r.ActivityAt.Before(st.last())):
 			rec := r
-			st.items = append(st.items, QueueRow{Record: &rec})
+			st.insertSorted(QueueRow{Record: &rec}, false)
 			st.total++
-			st.sort()
 			moved = true
+			s.bumpQueueTab(t, true)
+			anyStructural = true
 		}
 	}
-	s.bumpQueue()
+	if !anyStructural {
+		s.markDirty(DirtyQueue)
+	}
 	if moved {
 		q.count(s)
 	}
@@ -1238,40 +1447,56 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 // runFeed puts a run of no record the feed sent into every tab's list, as
 // recordFeed does a record, and drops a deleted one (gone).
 func (q *QueueList) runFeed(s *Store, j *Job, gone bool) {
+	q.runFeedWith(s, j, gone, false, time.Time{})
+}
+
+func (q *QueueList) runFeedWith(s *Store, j *Job, gone, hadPrev bool, prevUpdatedAt time.Time) {
 	if !q.open || j.ResourceID != "" {
 		return
 	}
+	key := j.ID
 	moved := false
+	anyStructural := false
 	for t := TabAll; t <= TabFailed; t++ {
 		l := &q.tabs[t]
 		if t == TabActive || !l.read {
 			continue
 		}
 		st := &l.streams[streamStations]
-		at := -1
-		for k, row := range st.items {
-			if row.Run.ID == j.ID {
-				at = k
-				break
-			}
-		}
+		at, ok := st.index[key]
 		belongs := !gone && runOnTab(j, t)
 		switch {
-		case at >= 0 && belongs:
-			st.items[at].Run = j
-			st.sort()
-		case at >= 0:
-			st.items = append(st.items[:at], st.items[at+1:]...)
+		case ok && belongs:
+			oldRun := st.items[at].Run
+			var atChanged bool
+			if oldRun != j {
+				atChanged = !j.UpdatedAt.Equal(oldRun.UpdatedAt)
+				st.items[at].Run = j
+			} else if hadPrev {
+				atChanged = !j.UpdatedAt.Equal(prevUpdatedAt)
+			}
+			repositioned := st.repositionAt(at)
+			if atChanged || repositioned {
+				s.bumpQueueTab(t, false)
+				anyStructural = true
+			}
+		case ok:
+			st.removeAt(at)
 			st.total = max(0, st.total-1)
 			moved = true
+			s.bumpQueueTab(t, false)
+			anyStructural = true
 		case belongs:
-			st.items = append([]QueueRow{{Run: j}}, st.items...)
+			st.insertSorted(QueueRow{Run: j}, true)
 			st.total++
-			st.sort()
 			moved = true
+			s.bumpQueueTab(t, false)
+			anyStructural = true
 		}
 	}
-	s.bumpQueue()
+	if !anyStructural {
+		s.markDirty(DirtyQueue)
+	}
 	if moved || gone || j.Status.IsTerminal() {
 		q.count(s)
 	}
@@ -1280,11 +1505,10 @@ func (q *QueueList) runFeed(s *Store, j *Job, gone bool) {
 // runGone drops a deleted run of no record the store held only in a list.
 func (q *QueueList) runGone(s *Store, id string) {
 	for t := range q.tabs {
-		for _, r := range q.tabs[t].streams[streamStations].items {
-			if r.Run.ID == id {
-				q.runFeed(s, r.Run, true)
-				return
-			}
+		st := &q.tabs[t].streams[streamStations]
+		if at, ok := st.index[id]; ok {
+			q.runFeed(s, st.items[at].Run, true)
+			return
 		}
 	}
 }
@@ -1292,16 +1516,12 @@ func (q *QueueList) runGone(s *Store, id string) {
 // dropRecord takes a removed record out of every tab's list.
 func (q *QueueList) dropRecord(ref domain.ResourceRef) {
 	q.byRefValid = false
+	i := recordStreamIndex(ref.Kind)
 	for t := range q.tabs {
-		for i := range q.tabs[t].streams[:streamStations] {
-			st := &q.tabs[t].streams[i]
-			for k, r := range st.items {
-				if r.Record.Ref == ref {
-					st.items = append(st.items[:k], st.items[k+1:]...)
-					st.total = max(0, st.total-1)
-					break
-				}
-			}
+		st := &q.tabs[t].streams[i]
+		if at, ok := st.index[ref.ID]; ok {
+			st.removeAt(at)
+			st.total = max(0, st.total-1)
 		}
 	}
 }

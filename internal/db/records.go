@@ -101,10 +101,10 @@ func scanAlbum(row jobScanner) (domain.Album, error) {
 		return domain.Album{}, err
 	}
 	if a.Artwork, err = decodeArtwork(artwork); err != nil {
-		return domain.Album{}, fmt.Errorf("album %s: %w", a.ID, err)
+		return domain.Album{ID: a.ID}, fmt.Errorf("album %s: %w", a.ID, err)
 	}
 	if a.Overrides, err = decodeOverrides(overrides); err != nil {
-		return domain.Album{}, fmt.Errorf("album %s: %w", a.ID, err)
+		return domain.Album{ID: a.ID}, fmt.Errorf("album %s: %w", a.ID, err)
 	}
 	a.CatalogState = domain.CatalogState(catalogState)
 	a.CoverState, a.ArtistCoverState = domain.CoverState(cover), domain.CoverState(artist)
@@ -139,10 +139,10 @@ func scanPlaylist(row jobScanner) (domain.Playlist, error) {
 		return domain.Playlist{}, err
 	}
 	if p.Artwork, err = decodeArtwork(artwork); err != nil {
-		return domain.Playlist{}, fmt.Errorf("playlist %s: %w", p.ID, err)
+		return domain.Playlist{ID: p.ID}, fmt.Errorf("playlist %s: %w", p.ID, err)
 	}
 	if p.Overrides, err = decodeOverrides(overrides); err != nil {
-		return domain.Playlist{}, fmt.Errorf("playlist %s: %w", p.ID, err)
+		return domain.Playlist{ID: p.ID}, fmt.Errorf("playlist %s: %w", p.ID, err)
 	}
 	p.CatalogState = domain.CatalogState(catalogState)
 	p.CoverState = domain.CoverState(cover)
@@ -200,10 +200,10 @@ func scanMusicVideo(row jobScanner) (domain.MusicVideo, error) {
 	}
 	mv.File = file.spec()
 	if mv.Artwork, err = decodeArtwork(artwork); err != nil {
-		return domain.MusicVideo{}, fmt.Errorf("music-video %s: %w", mv.ID, err)
+		return domain.MusicVideo{ID: mv.ID}, fmt.Errorf("music-video %s: %w", mv.ID, err)
 	}
 	if mv.Overrides, err = decodeOverrides(overrides); err != nil {
-		return domain.MusicVideo{}, fmt.Errorf("music-video %s: %w", mv.ID, err)
+		return domain.MusicVideo{ID: mv.ID}, fmt.Errorf("music-video %s: %w", mv.ID, err)
 	}
 	mv.CatalogState = domain.CatalogState(catalogState)
 	mv.State = domain.RecordState(state)
@@ -357,13 +357,16 @@ func (s *Store) ListEligibleRecords(ctx context.Context, now time.Time) ([]Recor
 	return out, rows.Err()
 }
 
+// ErrCorruptArtwork reports a stored artwork column that does not decode.
+var ErrCorruptArtwork = errors.New("decode artwork")
+
 func decodeArtwork(raw string) (domain.Artwork, error) {
 	var a domain.Artwork
 	if strings.TrimSpace(raw) == "" {
 		return a, nil
 	}
 	if err := json.Unmarshal([]byte(raw), &a); err != nil {
-		return a, fmt.Errorf("decode artwork: %w", err)
+		return a, fmt.Errorf("%w: %w", ErrCorruptArtwork, err)
 	}
 	return a, nil
 }

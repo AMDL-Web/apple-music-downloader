@@ -252,20 +252,24 @@ test('desktop.yml and release.yml wire desktop-release-matrix outputs consistent
   );
 });
 
-function extractReleaseScript(stepName) {
-  const releaseYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8');
-  const start = releaseYml.indexOf(`- name: ${stepName}`);
-  assert.ok(start > 0, `${stepName} step not found in release.yml`);
-  const runIdx = releaseYml.indexOf('        run: |\n', start);
+function extractWorkflowStepScript(relPath, stepName) {
+  const yml = fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+  const start = yml.indexOf(`- name: ${stepName}`);
+  assert.ok(start > 0, `${stepName} step not found in ${relPath}`);
+  const runIdx = yml.indexOf('        run: |\n', start);
   assert.ok(runIdx > start, `run block not found in ${stepName}`);
   const bodyStart = runIdx + '        run: |\n'.length;
-  const nextStepIdx = releaseYml.indexOf('\n      - name: ', bodyStart);
-  assert.ok(nextStepIdx > bodyStart, `next step marker not found after ${stepName}`);
-  return releaseYml
-    .slice(bodyStart, nextStepIdx)
+  const nextStepIdx = yml.indexOf('\n      - name: ', bodyStart);
+  const bodyEnd = nextStepIdx > bodyStart ? nextStepIdx : yml.length;
+  return yml
+    .slice(bodyStart, bodyEnd)
     .split('\n')
     .map((line) => (line.startsWith('          ') ? line.slice(10) : line))
     .join('\n');
+}
+
+function extractReleaseScript(stepName) {
+  return extractWorkflowStepScript('.github/workflows/release.yml', stepName);
 }
 
 test('release.yml publishes Docker by default without expanding the RC desktop matrix', (t) => {
@@ -388,6 +392,26 @@ function runStageScript(rootDir, version, plan, signedUpdates = true) {
   });
 }
 
+function runDesktopUploadStageScript(rootDir, version, plan, signedUpdates = true) {
+  const script = extractWorkflowStepScript('.github/workflows/desktop-upload.yml', 'Stage and verify desktop assets');
+  execFileSync('bash', ['-c', script], {
+    cwd: rootDir,
+    env: {
+      ...process.env,
+      VERSION: version,
+      SIGNED_UPDATES: String(signedUpdates),
+      DESKTOP_ARTIFACT_DIRS: plan.artifactDirs.join(' '),
+      DESKTOP_UPDATE_TARGETS: plan.updateTargets.join(' '),
+      EXPECTED_DMG: String(plan.expectedCounts.dmg),
+      EXPECTED_EXE: String(plan.expectedCounts.exe),
+      EXPECTED_LINUX_TGZ: String(plan.expectedCounts.linuxTarGz),
+      EXPECTED_LINUX_DEB: String(plan.expectedCounts.linuxDeb),
+      EXPECTED_MANIFESTS: String(plan.expectedCounts.manifests),
+    },
+    stdio: 'pipe',
+  });
+}
+
 test('without signed updates, staging accepts just the installers and CLI/WASM but rejects an unexpected binary or wrong arch', () => {
   const version = 'v2.5.4-rc.1';
   const plan = resolveDesktopReleasePlan(version);
@@ -490,5 +514,122 @@ test('Dockerfile.prebuilt runtime stage stays in sync with deploy/server/Dockerf
   ]) {
     assert.ok(full.includes(directive), `Dockerfile missing expected runtime directive: ${directive}`);
     assert.ok(prebuilt.includes(directive), `Dockerfile.prebuilt missing expected runtime directive: ${directive}`);
+  }
+});
+
+test('desktop and release workflows enforce least-privilege permissions and explicit secret scoping', () => {
+  const desktopBuildAction = fs.readFileSync(path.join(repoRoot, '.github/actions/desktop-build/action.yml'), 'utf8');
+  const desktopYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop.yml'), 'utf8');
+  const macosRaceYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop-macos-race.yml'), 'utf8');
+  const macosWorkerYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop-macos-worker.yml'), 'utf8');
+  const desktopUploadYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop-upload.yml'), 'utf8');
+  const releaseYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8');
+  const mainYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/main.yml'), 'utf8');
+  const dockerYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/docker-publish.yml'), 'utf8');
+
+  // desktop-build action must not upload to GitHub Releases or expose an upload input,
+  // and none of its callers may pass the removed upload input.
+  assert.doesNotMatch(desktopBuildAction, /gh release upload/);
+  assert.doesNotMatch(desktopBuildAction, /^\s{2}upload:/m);
+  for (const [name, content] of [
+    ['desktop.yml', desktopYml],
+    ['desktop-macos-race.yml', macosRaceYml],
+    ['desktop-macos-worker.yml', macosWorkerYml],
+  ]) {
+    assert.doesNotMatch(content, /^\s+upload:\s/m, `${name} must not pass removed upload input to desktop-build`);
+  }
+
+  // Build and automated release workflows must contain zero contents: write and zero secrets: inherit.
+  for (const [name, content] of [
+    ['desktop.yml', desktopYml],
+    ['desktop-macos-race.yml', macosRaceYml],
+    ['desktop-macos-worker.yml', macosWorkerYml],
+    ['release.yml', releaseYml],
+    ['main.yml', mainYml],
+  ]) {
+    assert.doesNotMatch(content, /^\s+contents:\s*write\b/m, `${name} must not declare contents: write`);
+    assert.doesNotMatch(content, /secrets:\s*inherit/, `${name} must not use secrets: inherit`);
+  }
+
+  // desktop.yml declares explicit optional secrets for the 8 desktop secrets only.
+  const desktopSecrets = [
+    'MACOS_RUNNER_PROBE_TOKEN',
+    'MYGO_UPDATER_PRIVATE_KEY',
+    'MACOS_SIGNING_IDENTITY',
+    'MACOS_CERTIFICATE',
+    'MACOS_CERTIFICATE_PASSWORD',
+    'APPLE_NOTARY_KEY',
+    'APPLE_NOTARY_KEY_ID',
+    'APPLE_NOTARY_ISSUER_ID',
+  ];
+  for (const secret of desktopSecrets) {
+    assert.match(desktopYml, new RegExp(`^\\s{6}${secret}:`, 'm'), `desktop.yml missing secret declaration ${secret}`);
+    assert.match(releaseYml, new RegExp(`${secret}:\\s*\\$\\{\\{\\s*secrets\\.${secret}\\s*\\}\\}`), `release.yml missing explicit desktop secret ${secret}`);
+    assert.match(desktopUploadYml, new RegExp(`${secret}:\\s*\\$\\{\\{\\s*secrets\\.${secret}\\s*\\}\\}`), `desktop-upload.yml missing explicit desktop secret ${secret}`);
+  }
+
+  // desktop-upload.yml is workflow_dispatch-only, calls desktop.yml read-only, and isolates contents: write to upload.
+  assert.match(desktopUploadYml, /^on:\n  workflow_dispatch:/m);
+  assert.doesNotMatch(desktopUploadYml, /workflow_call:|push:|pull_request:/);
+  assert.doesNotMatch(desktopUploadYml, /secrets:\s*inherit/);
+  const buildIdx = desktopUploadYml.indexOf('\n  build:\n');
+  const uploadIdx = desktopUploadYml.indexOf('\n  upload:\n');
+  assert.ok(buildIdx > 0 && uploadIdx > buildIdx, 'desktop-upload.yml must define build and upload jobs');
+  const buildBlock = desktopUploadYml.slice(buildIdx, uploadIdx);
+  const uploadBlock = desktopUploadYml.slice(uploadIdx);
+  assert.match(buildBlock, /uses:\s*\.\/\.github\/workflows\/desktop\.yml/);
+  assert.match(buildBlock, /contents:\s*read/);
+  assert.match(buildBlock, /actions:\s*write/);
+  assert.doesNotMatch(buildBlock, /contents:\s*write/);
+  assert.match(uploadBlock, /needs:\s*build/);
+  assert.match(uploadBlock, /contents:\s*write/);
+  assert.match(uploadBlock, /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
+  assert.doesNotMatch(uploadBlock, /BOT_PRIVATE_KEY/);
+  const pkgUploadPos = uploadBlock.indexOf('gh release upload "$VERSION" "${packages[@]}"');
+  const manifestUploadPos = uploadBlock.indexOf('gh release upload "$VERSION" "${manifests[@]}"');
+  assert.ok(pkgUploadPos > 0 && manifestUploadPos > pkgUploadPos, 'desktop-upload.yml must upload packages before manifests');
+
+  // docker-publish.yml declares contents: read at workflow level and packages: write only on publish.
+  const dockerJobsIdx = dockerYml.indexOf('\njobs:\n');
+  assert.ok(dockerJobsIdx > 0);
+  const dockerTop = dockerYml.slice(0, dockerJobsIdx);
+  const dockerPublish = dockerYml.slice(dockerJobsIdx);
+  assert.match(dockerTop, /permissions:\n  contents:\s*read\b/);
+  assert.doesNotMatch(dockerTop, /packages:\s*write/);
+  assert.match(dockerPublish, /packages:\s*write/);
+});
+
+test('desktop-upload.yml stage step validates per-platform installers and signed manifests', () => {
+  const version = 'v2.5.4-rc.1';
+  const plan = resolveDesktopReleasePlan(version);
+
+  for (const variant of ['ok-signed', 'ok-unsigned', 'extra-binary', 'wrong-arch', 'missing-manifest']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-desktop-upload-stage-'));
+    try {
+      const signed = variant !== 'ok-unsigned';
+      populateStagedAssets(dir, version, plan, signed);
+      fs.rmSync(path.join(dir, 'staged', 'cli-dist'), { recursive: true, force: true });
+      const winPkgs = path.join(dir, 'staged', 'desktop-Windows-amd64', 'packages');
+      if (variant === 'ok-signed' || variant === 'ok-unsigned') {
+        runDesktopUploadStageScript(dir, version, plan, signed);
+        const manifests = fs.readdirSync(path.join(dir, 'upload', 'manifests')).sort();
+        assert.deepEqual(
+          manifests,
+          signed ? ['update-darwin-arm64.json', 'update-linux-amd64.json', 'update-windows-amd64.json'] : [],
+        );
+        continue;
+      }
+      if (variant === 'extra-binary') {
+        fs.writeFileSync(path.join(winPkgs, 'extra.exe'), 'extra');
+      } else if (variant === 'wrong-arch') {
+        const exe = fs.readdirSync(winPkgs).find((f) => f.endsWith('.exe'));
+        fs.renameSync(path.join(winPkgs, exe), path.join(winPkgs, exe.replace('amd64', 'arm64')));
+      } else if (variant === 'missing-manifest') {
+        fs.rmSync(path.join(dir, 'staged', 'desktop-Windows-amd64', 'manifests', 'update-windows-amd64.json'));
+      }
+      assert.throws(() => runDesktopUploadStageScript(dir, version, plan, signed), variant);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 });

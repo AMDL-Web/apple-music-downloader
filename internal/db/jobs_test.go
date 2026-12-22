@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -385,5 +386,118 @@ func TestQueueOneOffArbitratesOnlyTheActiveKey(t *testing.T) {
 	}
 	if n, dup, err := store.QueueOneOff(t.Context(), job); err != nil || n != 2*QueueOrderGap || dup != "" {
 		t.Fatalf("resubmit: order=%d existing=%s err=%v", n, dup, err)
+	}
+}
+
+func TestGetJobsByIDs(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+
+	// Empty slice returns empty map without error.
+	empty, err := store.GetJobsByIDs(ctx, nil)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("GetJobsByIDs(nil) = %+v, %v; want empty map", empty, err)
+	}
+
+	// Create 520 jobs (crossing the 500-ID chunk boundary) with items on the
+	// first and last jobs plus one job with corrupt overrides.
+	const totalJobs = 520
+	ids := make([]string, 0, totalJobs+2)
+	for i := 0; i < totalJobs; i++ {
+		id := fmt.Sprintf("job-%03d", i)
+		job := domain.Job{
+			ID:           id,
+			Input:        fmt.Sprintf("album|us|%d", i),
+			Type:         "album",
+			Storefront:   "us",
+			Title:        fmt.Sprintf("Title %d", i),
+			CanonicalKey: fmt.Sprintf("album:us:%d", i),
+			Status:       domain.JobCompleted,
+			TotalItems:   2,
+			CreatedAt:    now.Add(time.Duration(i) * time.Second),
+			UpdatedAt:    now.Add(time.Duration(i) * time.Second),
+		}
+		if err := store.CreateJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	// Populate items on jobs in both chunks (index 0 and index 515).
+	for _, tc := range []struct {
+		jobID  string
+		status domain.ItemStatus
+	}{
+		{"job-000", domain.ItemCompleted},
+		{"job-000", domain.ItemFailed},
+		{"job-515", domain.ItemSkipped},
+		{"job-515", domain.ItemCancelled},
+	} {
+		if err := store.CreateItem(ctx, domain.JobItem{
+			ID:        tc.jobID + "-" + string(tc.status),
+			JobID:     tc.jobID,
+			Index:     1,
+			Status:    tc.status,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Corrupt overrides on job-001; GetJobsByIDs must still return it for display.
+	if _, err := store.db.ExecContext(ctx, `UPDATE runs SET overrides = '{not-json' WHERE id = ?`, "job-001"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify exact 500/501/512 chunk boundaries.
+	for _, n := range []int{500, 501, 512} {
+		bounded, err := store.GetJobsByIDs(ctx, ids[:n])
+		if err != nil {
+			t.Fatalf("GetJobsByIDs[:%d]: %v", n, err)
+		}
+		if len(bounded) != n {
+			t.Fatalf("len(GetJobsByIDs[:%d]) = %d, want %d", n, len(bounded), n)
+		}
+		if _, ok := bounded[ids[n-1]]; !ok {
+			t.Fatalf("GetJobsByIDs[:%d] missing boundary id %s", n, ids[n-1])
+		}
+	}
+
+	// Include missing IDs and duplicates across chunk boundaries.
+	queryIDs := append([]string{"missing-before"}, ids...)
+	queryIDs = append(queryIDs, "job-000", "missing-after")
+
+	got, err := store.GetJobsByIDs(ctx, queryIDs)
+	if err != nil {
+		t.Fatalf("GetJobsByIDs: %v", err)
+	}
+	if len(got) != totalJobs {
+		t.Fatalf("len(GetJobsByIDs) = %d, want %d", len(got), totalJobs)
+	}
+	if _, ok := got["missing-before"]; ok {
+		t.Fatal("missing-before unexpectedly present")
+	}
+	if _, ok := got["missing-after"]; ok {
+		t.Fatal("missing-after unexpectedly present")
+	}
+
+	// Spot-check exact parity with GetJob across both chunks and corrupt overrides.
+	for _, id := range []string{"job-000", "job-001", "job-499", "job-500", "job-515", "job-519"} {
+		single, singleErr := store.GetJob(ctx, id)
+		if id == "job-001" {
+			if !errors.Is(singleErr, ErrCorruptOverrides) {
+				t.Fatalf("GetJob(%s) err = %v, want ErrCorruptOverrides", id, singleErr)
+			}
+		} else if singleErr != nil {
+			t.Fatalf("GetJob(%s): %v", id, singleErr)
+		}
+		batchJob, ok := got[id]
+		if !ok {
+			t.Fatalf("GetJobsByIDs missing %s", id)
+		}
+		if !reflect.DeepEqual(batchJob, single) {
+			t.Fatalf("GetJobsByIDs[%s] = %+v, want %+v", id, batchJob, single)
+		}
 	}
 }
