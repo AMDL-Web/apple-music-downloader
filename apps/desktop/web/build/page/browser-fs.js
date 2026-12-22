@@ -914,6 +914,7 @@
       ch.port1.onmessage = function () {
         var list = waiters;
         waiters = [];
+        if (typeof ch.port1.unref === "function") ch.port1.unref();
         for (var i = 0; i < list.length; i++) list[i]();
       };
       if (typeof ch.port1.start === "function") ch.port1.start();
@@ -922,7 +923,10 @@
       return function () {
         return new Promise(function (resolve) {
           waiters.push(resolve);
-          if (waiters.length === 1) ch.port2.postMessage(null);
+          if (waiters.length === 1) {
+            if (typeof ch.port1.ref === "function") ch.port1.ref();
+            ch.port2.postMessage(null);
+          }
         });
       };
     }

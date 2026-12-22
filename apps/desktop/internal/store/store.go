@@ -225,6 +225,7 @@ type Store struct {
 	jobsVer             uint64
 	progressVer         uint64
 	queueVer            uint64
+	tabQueueVer         [TabFailed + 1]uint64
 	finishedVer         uint64
 	finishedValid       bool
 	finishedCache       []*Job
@@ -280,6 +281,9 @@ func (s *Store) reset() {
 	s.jobsVer++
 	s.progressVer++
 	s.queueVer++
+	for t := range s.tabQueueVer {
+		s.tabQueueVer[t]++
+	}
 	s.finishedValid, s.finishedCache = false, nil
 	s.queuedValid, s.queuedCache = false, nil
 	s.runningValid, s.runningCache = false, nil
@@ -333,7 +337,19 @@ func (s *Store) InvalidateJobs() {
 
 func (s *Store) bumpQueue() {
 	s.queueVer++
+	for t := range s.tabQueueVer {
+		s.tabQueueVer[t]++
+	}
 	s.Queue.byRefValid = false
+	s.markDirty(DirtyQueue)
+}
+
+func (s *Store) bumpQueueTab(t Tab, invalidateByRef bool) {
+	s.queueVer++
+	s.tabQueueVer[t]++
+	if invalidateByRef {
+		s.Queue.byRefValid = false
+	}
 	s.markDirty(DirtyQueue)
 }
 
