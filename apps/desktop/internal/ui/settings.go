@@ -2,7 +2,6 @@ package ui
 
 import (
 	"math"
-	"slices"
 	"strings"
 	"time"
 
@@ -545,9 +544,7 @@ func (a *App) mobileSettingsUtilityCard() {
 				style.Pressed(style.Background(adaptiveInk.TrackPressed)),
 			)
 			srv.OnClick(func() {
-				if slices.ContainsFunc(a.Store.Server.Accounts, func(acc client.Account) bool {
-					return acc.DeviceLimitReached || acc.NeedsLogin
-				}) {
+				if activeAccountIssue(a.Store.Server.Accounts) != accountIssueNone {
 					a.setMobileSettingsSection("account")
 					return
 				}

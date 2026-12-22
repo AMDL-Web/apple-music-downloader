@@ -7,9 +7,10 @@ GO ?= go
 # -trimpath lets build, vet, and pure-memory test cache entries stay portable
 # across separate git worktrees on the same machine.
 GO_BUILD_FLAGS ?= -trimpath
-# ci.yml runs `make vuln` and `make lint`, so these are the only version pins.
+# ci.yml runs `make vuln`, `make lint`, and `make lint-workflows`, so these are the only version pins.
 GOVULNCHECK_VERSION ?= v1.9.0
 STATICCHECK_VERSION ?= v0.8.2
+ACTIONLINT_VERSION ?= v1.7.12
 # Package directories, which leaves out dot-directories such as nested
 # worktrees that `gofmt -l .` would descend into.
 GO_DIRS = $(shell $(GO) list -e -f '{{.Dir}}' ./... | sed 's|^$(CURDIR)/||')
@@ -27,7 +28,7 @@ DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
 DOCKER_IMAGE ?= amdl-backend:dev
 
-.PHONY: help build run dev fmt fmt-check vet vet-native vet-cross ci-checks i18n-check tui-web wasm-console desktop-web-app test test-short cover race lint vuln node-test verify verify-gpu verify-gpu-publish verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
+.PHONY: help build run dev fmt fmt-check vet vet-native vet-cross ci-checks i18n-check tui-web wasm-console desktop-web-app test test-short cover race lint lint-workflows lint-shell vuln node-test verify verify-gpu verify-gpu-publish verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-13s %s\n", $$1, $$2 }'
@@ -156,6 +157,16 @@ race: ## Run the Go tests under the race detector (set RACE_SHARD=1/2, api:1/2, 
 lint: ## Run staticcheck (checks in staticcheck.conf)
 	$(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) ./...
 
+lint-workflows: ## Lint GitHub Actions workflows and local actions with actionlint (+ inline shellcheck)
+	@command -v shellcheck >/dev/null 2>&1 || { echo "lint-workflows: shellcheck is not installed; install shellcheck (e.g. brew install shellcheck or apt-get install shellcheck)" >&2; exit 1; }
+	$(GO) run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
+
+lint-shell: ## Lint all tracked shell scripts with shellcheck
+	@command -v shellcheck >/dev/null 2>&1 || { echo "lint-shell: shellcheck is not installed; install shellcheck (e.g. brew install shellcheck or apt-get install shellcheck)" >&2; exit 1; }
+	@files="$$(git ls-files '*.sh')"; \
+	if [ -z "$$files" ]; then echo "lint-shell: no tracked *.sh files found" >&2; exit 1; fi; \
+	git ls-files -z '*.sh' | xargs -0 shellcheck --severity=style
+
 vuln: ## Scan dependencies with govulncheck
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
@@ -169,7 +180,7 @@ i18n-check: ## Check desktop i18n catalogs for missing keys and placeholder mism
 
 # The developer subset omits packaging, the browser build and the vulnerability scan.
 COMMON_CHECKS = vet i18n-check lint
-verify: fmt-check $(COMMON_CHECKS) test node-test ## Run local checks, including GPU tests when available
+verify: fmt-check $(COMMON_CHECKS) test node-test lint-workflows lint-shell ## Run local checks, including GPU tests when available
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu-auto
 
 .PHONY: verify-gpu verify-gpu-publish gpu-diff
@@ -204,7 +215,7 @@ verify-gpu-publish: ## Verify hardware GPU checks (if needed) and publish "GPU V
 
 .PHONY: ci-go-checks
 ci-go-checks: fmt-check build $(COMMON_CHECKS) tui-web vuln
-ci-checks: ci-go-checks node-test ## Full checks excluding Go test and race
+ci-checks: ci-go-checks node-test lint-workflows lint-shell ## Full checks excluding Go test and race
 
 # Change-scoped local gate for ordinary edits: inspects changed files against
 # VERIFY_BASE (default: origin/main) plus the working tree and runs only the
@@ -213,7 +224,7 @@ ci-checks: ci-go-checks node-test ## Full checks excluding Go test and race
 VERIFY_BASE ?=
 verify-changed: ## Run only the verify checks affected by changes relative to origin/main
 	@command -v node >/dev/null 2>&1 || { echo "verify-changed: node is not installed; run make verify instead" >&2; exit 1; }
-	GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" STATICCHECK_VERSION="$(STATICCHECK_VERSION)" \
+	GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" STATICCHECK_VERSION="$(STATICCHECK_VERSION)" ACTIONLINT_VERSION="$(ACTIONLINT_VERSION)" \
 		node .github/scripts/verify-changed.mjs $(if $(VERIFY_BASE),--base "$(VERIFY_BASE)",)
 
 check: ci-checks test race ## Local counterpart to the parallel core CI jobs

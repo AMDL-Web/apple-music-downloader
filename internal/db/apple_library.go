@@ -375,6 +375,39 @@ func (s *Store) ListAppleLibrary(ctx context.Context, q AppleLibraryQuery) ([]do
 	return items, total, rows.Err()
 }
 
+const appleLibraryScanQuery = `SELECT item_id, catalog_id, url, name, artist_name, album_name
+	FROM apple_library_items
+	WHERE account_id=? AND kind=?
+	ORDER BY add_order DESC, name COLLATE NOCASE ASC, item_id ASC`
+
+// ScanAppleLibrary streams all cached rows for an account's kind in a single
+// read transaction ordered by add_order DESC, name COLLATE NOCASE ASC, item_id
+// ASC, projecting only the columns needed for bulk download filtering and
+// submission. Callers must not issue nested Store queries from fn so 1-conn
+// SQLite pools (in-memory or non-WAL builds) cannot deadlock.
+func (s *Store) ScanAppleLibrary(ctx context.Context, accountID, kind string, fn func(domain.AppleLibraryItem) error) error {
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, appleLibraryScanQuery, accountID, kind)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		it := domain.AppleLibraryItem{Kind: kind}
+		if err := rows.Scan(&it.ID, &it.CatalogID, &it.URL, &it.Name, &it.ArtistName, &it.AlbumName); err != nil {
+			return err
+		}
+		if err := fn(it); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 // AppleLibraryPlaylistStates returns the track-list bookkeeping of every
 // playlist cached for an account.
 func (s *Store) AppleLibraryPlaylistStates(ctx context.Context, accountID string) ([]AppleLibraryPlaylistState, error) {

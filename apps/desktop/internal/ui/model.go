@@ -351,10 +351,13 @@ type App struct {
 	qd queueDrag
 	// linkOver is set while links dragged from another app are over the
 	// window; dropping is the dropped link being looked up since
-	// dropSince.
-	linkOver  bool
-	dropping  string
-	dropSince time.Time
+	// dropSince, tracked by monotonic request id dropSeq and store
+	// connection generation dropConnGen.
+	linkOver    bool
+	dropping    string
+	dropSince   time.Time
+	dropSeq     uint64
+	dropConnGen uint64
 	// hookAsk is the hook sheet that is up, or nil.
 	hookAsk *hookSheet
 	// ruleAsk is the processing-rule sheet that is up, or nil.

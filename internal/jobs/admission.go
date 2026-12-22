@@ -3,7 +3,7 @@ package jobs
 import "sync"
 
 // SetDownloadWindow enables slot-aware admission. Call before Start. The
-// callback must only read a snapshot: it runs under mu and must not wait
+// callback must only read a snapshot: it runs under stateMu and must not wait
 // for a permit or call back into the manager. Without a media window the
 // worker ceiling alone applies.
 func (m *Manager) SetDownloadWindow(window func() int) {
@@ -17,6 +17,7 @@ func (m *Manager) SetDownloadWindow(window func() int) {
 // these probes (also one-offs and non-audio resets), not for known slots.
 const planLookahead = 3
 
+// Caller holds stateMu.
 func (m *Manager) canClaimLocked() bool {
 	active := len(m.cancels)
 	if active >= m.workers {
@@ -47,8 +48,8 @@ func (m *Manager) canClaimLocked() bool {
 }
 
 func (m *Manager) plannedAudio(runID string, slots int) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
 	if m.remaining != nil && m.cancels[runID] != nil {
 		m.remaining[runID] = slots
 		m.wake.broadcast()
@@ -60,9 +61,9 @@ func (m *Manager) plannedAudio(runID string, slots int) {
 // embedded cover or lyrics enrichment). The returned function restores demand
 // at most once.
 func (m *Manager) PauseSlotTransfer(runID string) func() {
-	m.mu.Lock()
+	m.stateMu.Lock()
 	if m.remaining == nil || m.cancels[runID] == nil {
-		m.mu.Unlock()
+		m.stateMu.Unlock()
 		return func() {}
 	}
 	if m.pausedSlots == nil {
@@ -70,13 +71,13 @@ func (m *Manager) PauseSlotTransfer(runID string) func() {
 	}
 	m.pausedSlots[runID]++
 	m.wake.broadcast()
-	m.mu.Unlock()
+	m.stateMu.Unlock()
 	return sync.OnceFunc(func() {
-		m.mu.Lock()
+		m.stateMu.Lock()
 		if m.pausedSlots[runID] > 0 {
 			m.pausedSlots[runID]--
 		}
-		m.mu.Unlock()
+		m.stateMu.Unlock()
 	})
 }
 
@@ -86,8 +87,8 @@ func (m *Manager) slotFinished(runID string, err error) {
 	if err != nil {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
 	if m.remaining[runID] > 0 {
 		m.remaining[runID]--
 		m.wake.broadcast()

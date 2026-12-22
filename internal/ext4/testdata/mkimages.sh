@@ -104,4 +104,4 @@ dir=$(tree nofile)
 rm "$dir/MUSIC_TOKEN"
 mk nofile 8M "$std" -b 4096 -N 2048 -d "$dir"; finish nofile
 
-echo "wrote $(ls "$out"/*.img.gz | wc -l) images to $out"
+echo "wrote $(find "$out" -maxdepth 1 -name '*.img.gz' | wc -l) images to $out"

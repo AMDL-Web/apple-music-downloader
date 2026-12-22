@@ -15,10 +15,10 @@ on:
       version:
         required: true
         type: string
-      upload:
+      source_ref:
         required: false
-        type: boolean
-        default: false
+        type: string
+        default: ''
       commit:
         required: false
         type: string
@@ -65,7 +65,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
-      contents: write
+      contents: read
       actions: write
     outputs:
       fallback_direct: ${{ steps.race.outputs.fallback_direct }}
@@ -91,7 +91,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WORKER_WORKFLOW: desktop-macos-worker.yml
           DISPATCH_REF: ${{ github.ref_name }}
-          CHECKOUT_REF: ${{ inputs.upload && inputs.version || github.sha }}
+          CHECKOUT_REF: ${{ inputs.source_ref || github.sha }}
           VERSION: ${{ inputs.version }}
           COMMIT: ${{ inputs.commit }}
           BUILD_DATE: ${{ inputs.build_date }}
@@ -149,24 +149,6 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
-      - name: Upload winning macOS packages to release
-        if: steps.race.outputs.fallback_direct != 'true' && inputs.upload
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -eu
-          gh release upload "$VERSION" apps/desktop/out/packages/* --clobber --repo "$GITHUB_REPOSITORY"
-          manifests=()
-          if [ -d apps/desktop/out/manifests ]; then
-            for m in apps/desktop/out/manifests/*.json; do
-              if [ -f "$m" ]; then manifests+=("$m"); fi
-            done
-          fi
-          if [ "${#manifests[@]}" -gt 0 ]; then
-            gh release upload "$VERSION" "${manifests[@]}" --clobber --repo "$GITHUB_REPOSITORY"
-          fi
-
   build:
     name: macOS (${{ inputs.arch }} hosted)
     needs: race
@@ -174,7 +156,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 35
     permissions:
-      contents: write
+      contents: read
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
@@ -192,9 +174,9 @@ jobs:
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
+          source-ref: ${{ inputs.source_ref }}
           cache-scope: desktop-macOS-hosted-${{ inputs.arch }}
           artifact-name: desktop-macOS-${{ inputs.arch }}
-          upload: ${{ inputs.upload }}
           gh-token: ${{ github.token }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}

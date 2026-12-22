@@ -95,8 +95,8 @@ func (m *Manager) SubmitBatchWith(ctx context.Context, urls []string, overrides 
 	}
 
 	// Serialize adds with Retry and other submits. Each admission below also
-	// holds m.mu, so a worker cannot claim a run before its job_queued event
-	// and hook.
+	// holds coordMu, so a worker cannot claim a run before its job_queued
+	// event and hook.
 	m.submitMu.Lock()
 	defer m.submitMu.Unlock()
 
@@ -218,8 +218,8 @@ func (m *Manager) addPlaylist(ctx context.Context, add db.PlaylistAdd) (AddOutco
 			m.recordChanged(ctx, domain.ResourcePlaylist, add.ID)
 		}
 	}()
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.coordMu.Lock()
+	defer m.coordMu.Unlock()
 	if _, err := m.store.AddPlaylist(ctx, add); err != nil {
 		return "", domain.Job{}, err
 	}
@@ -238,8 +238,8 @@ func (m *Manager) addMusicVideo(ctx context.Context, add db.MusicVideoAdd) (AddO
 			m.recordChanged(ctx, domain.ResourceMusicVideo, add.ID)
 		}
 	}()
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.coordMu.Lock()
+	defer m.coordMu.Unlock()
 	if _, err := m.store.AddMusicVideo(ctx, add); err != nil {
 		return "", domain.Job{}, err
 	}
@@ -309,9 +309,12 @@ func (m *Manager) duplicateOrFull(ctx context.Context, url, key string) domain.S
 // submitOneOff queues a station or a library playlist without a record.
 // The partial unique index arbitrates duplicates before any events fire.
 func (m *Manager) submitOneOff(ctx context.Context, url, key string, valid ValidationResult, overrides *config.DownloadOverrides, now time.Time) domain.SubmitResult {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.waiting.admitted() >= m.capacity {
+	m.coordMu.Lock()
+	defer m.coordMu.Unlock()
+	m.stateMu.Lock()
+	full := m.waiting.admitted() >= m.capacity
+	m.stateMu.Unlock()
+	if full {
 		return m.duplicateOrFull(ctx, url, key)
 	}
 	job := domain.Job{
@@ -372,14 +375,16 @@ func (m *Manager) RetryRun(ctx context.Context, jobID string) (RecordDownloadRes
 		if err := m.store.SetPaused(ctx, job.ResourceKind, job.ResourceID, false, now); err != nil {
 			return RecordDownloadResult{}, err
 		}
-		m.mu.Lock()
-		defer m.mu.Unlock()
+		m.coordMu.Lock()
+		defer m.coordMu.Unlock()
 		if _, found, err := m.store.ActiveRunID(ctx, job.ResourceKind, job.ResourceID); err != nil {
 			return RecordDownloadResult{}, err
 		} else if found {
 			return RecordDownloadResult{}, db.ErrDuplicateActive
 		}
+		m.stateMu.Lock()
 		delete(m.backoff, recordKey{job.ResourceKind, job.ResourceID})
+		m.stateMu.Unlock()
 		if _, err := m.store.ResetFiles(ctx, db.FileReset{
 			Kind: job.ResourceKind, ID: job.ResourceID, States: []domain.AudioState{domain.AudioFailed, domain.AudioGivenUp, domain.AudioMissing}, Now: now,
 		}); err != nil {

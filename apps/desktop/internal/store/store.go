@@ -209,6 +209,7 @@ type Store struct {
 	everLive        bool
 
 	nextSeq   int
+	connGen   uint64
 	followers map[string]context.CancelFunc
 	// histories names the jobs whose follower read their events from the
 	// first one, for the activity log.
@@ -225,6 +226,7 @@ type Store struct {
 	jobsVer             uint64
 	progressVer         uint64
 	queueVer            uint64
+	tabQueueVer         [TabFailed + 1]uint64
 	finishedVer         uint64
 	finishedValid       bool
 	finishedCache       []*Job
@@ -280,6 +282,9 @@ func (s *Store) reset() {
 	s.jobsVer++
 	s.progressVer++
 	s.queueVer++
+	for t := range s.tabQueueVer {
+		s.tabQueueVer[t]++
+	}
 	s.finishedValid, s.finishedCache = false, nil
 	s.queuedValid, s.queuedCache = false, nil
 	s.runningValid, s.runningCache = false, nil
@@ -307,6 +312,7 @@ func (s *Store) reset() {
 	s.Records.reset()
 	s.Queue.reset()
 	s.Library.reset()
+	s.connGen++
 	s.dirty = DirtyDelta{Domains: DirtyAll, AllJobs: true, Reset: true}
 }
 
@@ -333,7 +339,19 @@ func (s *Store) InvalidateJobs() {
 
 func (s *Store) bumpQueue() {
 	s.queueVer++
+	for t := range s.tabQueueVer {
+		s.tabQueueVer[t]++
+	}
 	s.Queue.byRefValid = false
+	s.markDirty(DirtyQueue)
+}
+
+func (s *Store) bumpQueueTab(t Tab, invalidateByRef bool) {
+	s.queueVer++
+	s.tabQueueVer[t]++
+	if invalidateByRef {
+		s.Queue.byRefValid = false
+	}
 	s.markDirty(DirtyQueue)
 }
 
@@ -359,6 +377,10 @@ func (s *Store) SetNotifier(n Notifier) { s.notifier = n }
 
 // Client returns the backend the store follows, or nil.
 func (s *Store) Client() *client.Client { return s.client }
+
+// ConnGen returns a monotonic counter incremented each time the store resets
+// its backend connection via Connect or Close.
+func (s *Store) ConnGen() uint64 { return s.connGen }
 
 // Connect starts following c, dropping everything known about the previous
 // backend. A nil c only disconnects.
