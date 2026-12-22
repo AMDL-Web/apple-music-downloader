@@ -16,6 +16,24 @@ type Values struct {
 	ReleaseDate, UPC, Copyright, RecordLabel                   string
 	SongNumber, DiscNumber, DiscCount, TrackNumber, TrackCount int
 	PlaylistName, PlaylistID, Quality, Codec                   string
+	AppleDigitalMaster                                         bool
+	ContentRating                                              string
+}
+
+// FormatTag formats Apple Music's Apple Digital Master and content rating
+// markers for the {Tag} path variable ("[M]", "[E]", "[C]", space-joined).
+func FormatTag(appleDigitalMaster bool, contentRating string) string {
+	var parts []string
+	if appleDigitalMaster {
+		parts = append(parts, "[M]")
+	}
+	switch strings.ToLower(strings.TrimSpace(contentRating)) {
+	case "explicit":
+		parts = append(parts, "[E]")
+	case "clean":
+		parts = append(parts, "[C]")
+	}
+	return strings.Join(parts, " ")
 }
 
 func (v *Values) Lookup(key string) (string, bool) {
@@ -26,7 +44,7 @@ func (v *Values) Lookup(key string) (string, bool) {
 		return strconv.Itoa(max(1, v.SongNumber)), true
 	case "SongName":
 		return v.Name, true
-	case "ArtistName", "UrlArtistName":
+	case "ArtistName":
 		return v.ArtistName, true
 	case "ArtistId":
 		return v.ArtistID, true
@@ -76,7 +94,7 @@ func (v *Values) Lookup(key string) (string, bool) {
 	case "Codec":
 		return strings.ToUpper(v.Codec), true
 	case "Tag":
-		return "", true
+		return FormatTag(v.AppleDigitalMaster, v.ContentRating), true
 	default:
 		return "", false
 	}

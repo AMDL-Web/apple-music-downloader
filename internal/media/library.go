@@ -105,7 +105,15 @@ func albumSongNumbers(tracks []applemusic.Song) []int {
 // validateLibraryFormat). An album summary has them too, so a folder is known
 // without reading the album's tracks.
 func albumTemplateSong(album applemusic.Collection) applemusic.Song {
-	return applemusic.Song{AlbumName: album.Name, AlbumArtist: album.Artist, AlbumArtists: album.Artists, AlbumID: album.ID, AlbumRelease: album.ReleaseDate}
+	return applemusic.Song{
+		AlbumName:          album.Name,
+		AlbumArtist:        album.Artist,
+		AlbumArtists:       album.Artists,
+		AlbumID:            album.ID,
+		AlbumRelease:       album.ReleaseDate,
+		AppleDigitalMaster: album.AppleDigitalMaster,
+		ContentRating:      album.ContentRating,
+	}
 }
 
 // libraryFoldersFor expands the folder segments of the library template for
@@ -227,7 +235,8 @@ func libraryCoverDirsFor(cfg config.Config, album applemusic.Collection, albumFo
 func trackAlbum(song applemusic.Song) applemusic.Collection {
 	return applemusic.Collection{
 		ID: song.AlbumID, Name: song.AlbumName, Artist: firstNonEmpty(song.AlbumArtist, song.ArtistName), Artists: song.AlbumArtists,
-		ReleaseDate: firstNonEmpty(song.AlbumRelease, song.ReleaseDate),
+		ReleaseDate:        firstNonEmpty(song.AlbumRelease, song.ReleaseDate),
+		AppleDigitalMaster: song.AppleDigitalMaster, ContentRating: song.ContentRating,
 	}
 }
 

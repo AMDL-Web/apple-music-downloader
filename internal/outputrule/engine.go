@@ -751,6 +751,7 @@ func (pipeline *Pipeline) evaluate(in PreviewInput) PreviewResult {
 			ID: in.SongID, ArtistID: in.ArtistID, SongNumber: in.SongNumber, TrackNumber: in.TrackNumber, TrackCount: in.TrackCount, DiscNumber: in.DiscNumber, DiscCount: max(in.DiscNumber, in.DiscCount),
 			Name: m.Title, AlbumName: m.Album, AlbumID: in.AlbumID, ArtistName: m.Artist, AlbumArtist: m.AlbumArtist, AlbumArtists: m.AlbumArtists,
 			ReleaseDate: in.ReleaseDate, Codec: in.Codec, Quality: in.Quality, UPC: in.UPC, Copyright: in.Copyright, RecordLabel: in.RecordLabel,
+			AppleDigitalMaster: in.AppleDigitalMaster, ContentRating: in.ContentRating,
 		}
 		folders := pathformat.LibraryFolders(segments[:len(segments)-1], suffix, values.Lookup)
 		values.ReleaseDate = defaultIfEmpty(in.ReleaseDate, trackDate)

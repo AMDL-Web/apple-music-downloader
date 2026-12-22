@@ -1288,6 +1288,22 @@ func TestTemplateDraftPreviewAndVariableInsertion(t *testing.T) {
 	}
 }
 
+func TestTemplatePreviewTagAndCollectionIDs(t *testing.T) {
+	t.Parallel()
+	if got := templatePreview("download.library_path_format", "library/{AlbumArtist}/{AlbumName} {Tag}/{SongNumber:02d}. {SongName} {Tag}", "alac"); got != "library/Frank Ocean/Blonde [M] [E]/01. Nikes [M] [E].m4a" {
+		t.Fatalf("library {Tag} preview = %q", got)
+	}
+	if got := templatePreview("download.playlist_path_format", "playlists/{PlaylistName} ({PlaylistId})/{SongNumber:02d}. {SongName}", "alac"); got != "playlists/Summer Mix (pl.u-sample)/01. Nikes.m4a" {
+		t.Fatalf("playlist {PlaylistId} preview = %q", got)
+	}
+	if got := templatePreview("download.station_path_format", "stations/{StationName} ({StationId})/{SongNumber:02d}. {SongName}", "alac"); got != "stations/Frank Ocean Radio (ra.sample)/01. Nikes.m4a" {
+		t.Fatalf("station {StationId} preview = %q", got)
+	}
+	if got := templatePreview("download.library_path_format", "{UrlArtistName}/{AlbumName}/{SongNumber:02d}. {SongName}", "alac"); got != "{UrlArtistName}/Blonde/01. Nikes.m4a" {
+		t.Fatalf("retired {UrlArtistName} preview = %q", got)
+	}
+}
+
 func TestSettingsEmbeddedTags(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
