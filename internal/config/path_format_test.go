@@ -113,6 +113,9 @@ func TestValidateLibraryPathFormat(t *testing.T) {
 		"{AlbumName} {Unknown}/{SongNumber}", // unknown variables stay literal
 		"{AlbumArtist}/{AlbumName}/{SongNumber}. {SongName} {Codec}",
 		"{AlbumArtist}/{AlbumName}/{SongNumber}. {SongName} [{Codec} {Quality}]",
+		"{AlbumArtist}/{AlbumName} {Tag}/{SongNumber:02d}. {SongName} {Tag}",
+		"{AlbumArtist}/{AlbumName} {Tag}/{SongNumber:02d}. {SongName}",
+		"{UrlArtistName}/{AlbumName}/{SongNumber:02d}. {SongName}", // retired variable stays literal
 	}
 	for _, format := range accepted {
 		cfg := Default()
@@ -125,13 +128,11 @@ func TestValidateLibraryPathFormat(t *testing.T) {
 		"{SongNumber:02d}. {SongName}":                             "at least one folder",
 		"{AlbumArtist}/{SongNumber:02d}. {SongName}":               "{AlbumName} or {AlbumId}",
 		"{ArtistName}/{AlbumName}/{SongNumber:02d}. {SongName}":    "use {AlbumArtist}",
-		"{UrlArtistName}/{AlbumName}/{SongNumber:02d}. {SongName}": "use {AlbumArtist}",
 		"{AlbumArtist}/{AlbumName} [{ArtistId}]/{SongNumber}":      "use {AlbumArtist}",
 		"{AlbumArtist}/{AlbumName}/Disc {DiscNumber}/{SongNumber}": "{DiscNumber}",
 		"{AlbumArtist}/{AlbumName} [{Quality}]/{SongNumber}":       "{Quality}",
 		"{AlbumArtist}/{AlbumName} [{Codec}]/{SongNumber}":         "{Codec}",
 		"{AlbumArtist}/{AlbumName}/{SongNumber} [{Quality}]":       "{Quality} without {Codec}",
-		"{AlbumArtist}/{AlbumName}/{SongNumber}{Tag}":              "{Tag}",
 		"{AlbumArtist}/{AlbumName}/{SongNumber} {PlaylistName}":    "{PlaylistName}",
 		"{AlbumArtist}/{AlbumName}/{SongNumber} {StationId}":       "{StationId}",
 		"{AlbumArtist}/{AlbumName}/{TrackNumber:02d}. {SongName}":  "{SongNumber}, or both",
@@ -201,6 +202,7 @@ func TestValidateDiscFolderFormat(t *testing.T) {
 		`CD\{DiscNumber}`:                          "path separators",
 		"CD{DiscNumber:03d}":                       ":02d",
 		"CD {AlbumName} {DiscNumber}":              "{AlbumName}",
+		"CD {Tag} {DiscNumber}":                    "{Tag}",
 		"CD {SongNumber} {DiscNumber}":             "{SongNumber}",
 		"CD {ReleaseDate:YYYY.MM.DD} {DiscNumber}": ":02d",
 		"CD:{DiscNumber}":                          "reserved filename characters",

@@ -161,6 +161,7 @@ func (ctx pathTemplateContext) values() pathformat.Values {
 		ReleaseDate: firstNonEmpty(s.AlbumRelease, s.ReleaseDate), UPC: s.UPC, Copyright: s.Copyright, RecordLabel: s.RecordLabel,
 		SongNumber: ctx.collectionIndex, DiscNumber: s.DiscNumber, DiscCount: s.DiscCount, TrackNumber: s.TrackNumber, TrackCount: s.TrackCount,
 		PlaylistName: ctx.playlistName, PlaylistID: ctx.playlistID, Quality: ctx.quality, Codec: ctx.codec,
+		AppleDigitalMaster: s.AppleDigitalMaster, ContentRating: s.ContentRating,
 	}
 }
 

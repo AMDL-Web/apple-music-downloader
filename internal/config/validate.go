@@ -140,13 +140,13 @@ var templateVariablePattern = regexp.MustCompile(`\{([A-Za-z]+)(?::[^}]*)?\}`)
 // album list) carries, so a library folder named only by them is known
 // without reading the album's tracks. Every track of an album shares them.
 var albumVariables = map[string]bool{
-	"AlbumArtist": true, "PrimaryAlbumArtist": true, "AlbumName": true, "AlbumId": true, "ReleaseDate": true, "ReleaseYear": true,
+	"AlbumArtist": true, "PrimaryAlbumArtist": true, "AlbumName": true, "AlbumId": true, "ReleaseDate": true, "ReleaseYear": true, "Tag": true,
 }
 
 // trackVariables are the per-track variables internal/media expands. A
 // library folder cannot use them: the tracks of one album would scatter.
 var trackVariables = map[string]bool{
-	"SongId": true, "SongNumber": true, "SongName": true, "ArtistName": true, "UrlArtistName": true,
+	"SongId": true, "SongNumber": true, "SongName": true, "ArtistName": true,
 	"ArtistId": true, "UPC": true, "Copyright": true, "RecordLabel": true, "DiscNumber": true,
 	"DiscCount": true, "TrackNumber": true, "TrackCount": true,
 }
@@ -154,7 +154,7 @@ var trackVariables = map[string]bool{
 // collectionVariables only mean something for a playlist or a station. A
 // library track copy is the same file whichever collection asked for it.
 var collectionVariables = map[string]bool{
-	"Tag": true, "PlaylistName": true, "PlaylistId": true, "StationName": true, "StationId": true,
+	"PlaylistName": true, "PlaylistId": true, "StationName": true, "StationId": true,
 }
 
 // qualityVariables name what one codec attempt landed. A library file name
@@ -191,10 +191,10 @@ func validateLibraryFormat(key, format string, hasDiscFolder bool) error {
 			switch {
 			case albumVariables[name]:
 				namesAlbum = namesAlbum || name == "AlbumName" || name == "AlbumId"
-			case name == "ArtistName" || name == "UrlArtistName" || name == "ArtistId":
+			case name == "ArtistName" || name == "ArtistId":
 				return fmt.Errorf("%s folder %q uses {%s}: a track's artist can differ from its album's, so use {AlbumArtist} or {PrimaryAlbumArtist}", key, segment, name)
 			case trackVariables[name] || collectionVariables[name] || qualityVariables[name]:
-				return fmt.Errorf("%s folder %q uses {%s}: folders can use only {AlbumArtist}, {PrimaryAlbumArtist}, {AlbumName}, {AlbumId}, {ReleaseDate} and {ReleaseYear}", key, segment, name)
+				return fmt.Errorf("%s folder %q uses {%s}: folders can use only {AlbumArtist}, {PrimaryAlbumArtist}, {AlbumName}, {AlbumId}, {ReleaseDate}, {ReleaseYear} and {Tag}", key, segment, name)
 			}
 		}
 	}

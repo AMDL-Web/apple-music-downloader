@@ -245,6 +245,20 @@ func TestPreview(t *testing.T) {
 	if !slices.Contains(res.ChangedTags, "ALBUM") || !slices.Contains(res.ChangedTags, "ALBUMSORT") {
 		t.Fatalf("ChangedTags missing ALBUM/ALBUMSORT: %v", res.ChangedTags)
 	}
+
+	tagPreview, err := Preview(nil, PreviewInput{
+		LibraryPathFormat: "library/{AlbumArtist}/{AlbumName} {Tag}/{SongNumber:02d}. {SongName} {Tag}",
+		Sample: Sample{
+			Title: "Nikes", Album: "Blonde", AlbumArtist: "Frank Ocean",
+			SongNumber: 1, AppleDigitalMaster: true, ContentRating: "explicit",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Preview with {Tag}: %v", err)
+	}
+	if tagPreview.BeforeAlbumFolder != "library/Frank Ocean/Blonde [M] [E]" || tagPreview.BeforeTrackFile != "01. Nikes [M] [E].m4a" {
+		t.Fatalf("Preview with {Tag} = folder %q file %q, want Blonde [M] [E] / 01. Nikes [M] [E].m4a", tagPreview.BeforeAlbumFolder, tagPreview.BeforeTrackFile)
+	}
 }
 
 func TestValidationAndPreviewEdgeCases(t *testing.T) {

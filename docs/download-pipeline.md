@@ -466,7 +466,9 @@ track list (`internal/media#libraryTrackPath`).
   `{SongNumber}`, or both `{DiscNumber}` and
   `{TrackNumber}`: `{TrackNumber}` alone repeats `01, 02, …` once per disc, and two
   identically titled tracks on different discs would share a path.
-- `{Tag}` and the playlist and station variables are rejected; `{Codec}` (and `{Quality}`
+- `{Tag}` expands Apple Digital Master (`[M]`) and content rating (`[E]` / `[C]`),
+  space-joined when both apply — using album metadata in folder segments and track metadata
+  in the file name. Playlist and station variables are rejected; `{Codec}` (and `{Quality}`
   only alongside `{Codec}`) are allowed in the file name only, never in folder segments, so
   every quality of an album shares its folder.
 - A single song job reads the song's album to find its position; that read is required,
