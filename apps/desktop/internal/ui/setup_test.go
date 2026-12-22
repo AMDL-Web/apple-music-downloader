@@ -534,9 +534,17 @@ func TestSetupInlineStartupStatusAndQueuedLogin(t *testing.T) {
 	act.starting = false
 	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: false, LoginSupported: true}
 	a.Sync()
+	if a.su.pendingSubmit != setupPendingLogin {
+		t.Fatalf("flushPendingSetupSubmit ran re-entrantly inside WatchFunc: pending=%v", a.su.pendingSubmit)
+	}
+	// Second Sync before the posted flush runs must not double-schedule StartLogin.
+	a.Sync()
 	tt.Frame()
 
 	th.Until(func() bool { return loginCalls.Load() == 1 })
+	if loginCalls.Load() != 1 {
+		t.Fatalf("loginCalls = %d, want 1", loginCalls.Load())
+	}
 	if gotUser.Load() != "me@icloud.com" || gotPass.Load() != "secret-pass2" {
 		t.Fatalf("queued login sent (%v, %v), want (me@icloud.com, secret-pass2)", gotUser.Load(), gotPass.Load())
 	}

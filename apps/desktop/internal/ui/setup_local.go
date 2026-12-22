@@ -45,7 +45,10 @@ func (a *App) setupLocal() {
 	})
 	pollTick := ui.NewSignal(uint64(0))
 	var cancelPoll func()
+	mounted := true
+	flushScheduled := false
 	ui.OnCleanup(func() {
+		mounted = false
 		if cancelPoll != nil {
 			cancelPoll()
 		}
@@ -108,7 +111,16 @@ func (a *App) setupLocal() {
 	}, func(_, _ struct{}) {
 		f.login.settle(a.Store.Login)
 		f.login.syncSignals()
-		a.flushPendingSetupSubmit()
+		if f.pendingSubmit != setupPendingNone && !flushScheduled {
+			flushScheduled = true
+			c.Post(func() {
+				flushScheduled = false
+				if !mounted {
+					return
+				}
+				a.flushPendingSetupSubmit()
+			})
+		}
 	}, nil)
 
 	a.setupHeroFn(false, func() (string, string) {
@@ -487,13 +499,9 @@ func (a *App) setupSignInCard() {
 				ui.LiveOpacity(func() float32 { return contentFade.Get() }),
 			).Children(func() {
 				ui.Show(startingFn, func() {
-					ui.Row().Key("setup-startup-status").Style(
+					insetRow("setup-startup-status",
 						style.Width(style.Fill),
-						style.Align(style.Center),
 						style.Gap(8),
-						style.Padding(8, 10),
-						style.Radius(radiusControl),
-						style.Background(adaptiveInk.Wash),
 						style.BorderWidth(1),
 						style.BorderColor(adaptiveInk.Line),
 						a.revealMotion(),
