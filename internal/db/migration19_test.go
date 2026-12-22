@@ -210,8 +210,226 @@ func TestMigrateTo19BackfillsActivityAtAndIdempotency(t *testing.T) {
 	if leftover != 0 {
 		t.Fatalf("leftover temp tables after migrateTo19 = %d, want 0", leftover)
 	}
+	// Verify idempotent re-open on the already-v19 database.
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(path)
+	if err != nil {
+		t.Fatalf("reopen v19: %v", err)
+	}
+	defer store.Close()
+	if ver := userVersion(t, store.db); ver != latestSchemaVersion() {
+		t.Fatalf("reopened user_version = %d, want %d", ver, latestSchemaVersion())
+	}
 	for _, kind := range []domain.ResourceKind{domain.ResourceAlbum, domain.ResourcePlaylist, domain.ResourceMusicVideo} {
 		assertActivityMatchesLegacy(t, store, kind)
+	}
+}
+
+func TestMigrate17To18To19PreservesBothMigrations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base := mustTime(t, "2026-11-01T10:00:00Z")
+	path := filepath.Join(t.TempDir(), "v17-to-v19.db")
+
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	raw.SetMaxOpenConns(1)
+	if err := migrateWith(ctx, raw, 17, migrationEnv{now: base}); err != nil {
+		raw.Close()
+		t.Fatalf("migrate to 17: %v", err)
+	}
+	ts := func(d time.Duration) string { return formatTime(base.Add(d)) }
+	for _, st := range []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO apple_library_items
+			(account_id, kind, item_id, catalog_id, url, name, artist_name, album_name, add_order, updated_at)
+			VALUES ('acc-1', 'songs', 'i.1', '1001', 'https://music.apple.com/us/song/1001', 'Alpha', 'Artist', 'Album', 10, ?)`, []any{ts(0)}},
+		{`INSERT INTO albums(id, name, artist_name, added_at, updated_at) VALUES('alb-17', 'Alb17', 'A', ?, ?)`, []any{ts(1 * time.Minute), ts(1 * time.Minute)}},
+		{`INSERT INTO runs(id, input, type, storefront, status, total_items, created_at, updated_at, finished_at, resource_kind, resource_id)
+			VALUES('r-17', 'u', 'album', 'us', 'completed', 1, ?, ?, ?, 'album', 'alb-17')`, []any{ts(5 * time.Minute), ts(9 * time.Minute), ts(8 * time.Minute)}},
+	} {
+		if _, err := raw.ExecContext(ctx, st.q, st.args...); err != nil {
+			raw.Close()
+			t.Fatalf("seed v17: %v", err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open(v17): %v", err)
+	}
+	if ver := userVersion(t, store.db); ver != 19 {
+		store.Close()
+		t.Fatalf("user_version = %d, want 19", ver)
+	}
+	plan := explainPlan(t, store.db, appleLibraryScanQuery, "acc-1", "songs")
+	if !strings.Contains(plan, "idx_apple_library_items_order") || strings.Contains(strings.ToUpper(plan), "USE TEMP B-TREE FOR ORDER BY") {
+		store.Close()
+		t.Fatalf("v18 apple_library_items order index missing after 17->18->19:\n%s", plan)
+	}
+	assertActivityMatchesLegacy(t, store, domain.ResourceAlbum)
+	at, err := store.RecordActivity(ctx, domain.ResourceAlbum, "alb-17")
+	must(t, err)
+	if !at.Equal(base.Add(8 * time.Minute)) {
+		store.Close()
+		t.Fatalf("alb-17 activity_at = %v, want %v", at, base.Add(8*time.Minute))
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-open must be a clean no-op at v19.
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.Close()
+	if ver := userVersion(t, reopened.db); ver != 19 {
+		t.Fatalf("reopened user_version = %d, want 19", ver)
+	}
+	assertActivityMatchesLegacy(t, reopened, domain.ResourceAlbum)
+}
+
+// Delayed record creation must initialize activity_at from pre-existing runs
+// (such as historical stopped/paused runs kept across migration 8 while a
+// pending add awaits resolution) across all three record tables, matching the
+// exact COALESCE(MAX(COALESCE(finished_at, updated_at)), added_at) semantics.
+func TestUpsertRecordInitializesActivityAtFromHistoricalRuns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openStore(t)
+	if ver := userVersion(t, store.db); ver != 19 {
+		t.Fatalf("fresh user_version = %d, want 19", ver)
+	}
+	t0 := mustTime(t, "2026-11-01T10:00:00Z")
+
+	// Pre-existing paused/stopped runs (finished_at IS NULL) created BEFORE the
+	// record rows exist: both earlier than added_at (typical 1.x pending add)
+	// and later than added_at, plus a multi-run case where finished_at < updated_at.
+	pausedOlder := t0.Add(-30 * time.Minute)
+	pausedNewer := t0.Add(45 * time.Minute)
+	finEarlier := t0.Add(20 * time.Minute)
+	finUpdatedLater := t0.Add(50 * time.Minute)
+
+	preRuns := []domain.Job{
+		// Album with a pre-existing paused/cancelled run whose updated_at is earlier than added_at.
+		{
+			ID: "hist-alb-paused", Input: "u", Type: "album", Status: domain.JobCancelled,
+			ResourceKind: domain.ResourceAlbum, ResourceID: "alb-paused",
+			CreatedAt: pausedOlder.Add(-time.Minute), UpdatedAt: pausedOlder,
+		},
+		// Album with multiple pre-existing runs: a finished run (finished_at=20m, updated_at=50m)
+		// and a cancelled run without finished_at (updated_at=45m) -> 45m wins.
+		{
+			ID: "hist-alb-fin", Input: "u", Type: "album", Status: domain.JobFailed,
+			ResourceKind: domain.ResourceAlbum, ResourceID: "alb-multi",
+			CreatedAt: t0, UpdatedAt: finUpdatedLater, FinishedAt: &finEarlier,
+		},
+		{
+			ID: "hist-alb-multi-paused", Input: "u", Type: "album", Status: domain.JobCancelled,
+			ResourceKind: domain.ResourceAlbum, ResourceID: "alb-multi",
+			CreatedAt: t0, UpdatedAt: pausedNewer,
+		},
+		// Playlist with a pre-existing cancelled run (finished_at IS NULL).
+		{
+			ID: "hist-pl-paused", Input: "u", Type: "playlist", Status: domain.JobCancelled,
+			ResourceKind: domain.ResourcePlaylist, ResourceID: "pl-paused",
+			CreatedAt: pausedOlder.Add(-time.Minute), UpdatedAt: pausedOlder,
+		},
+		// Music video with a pre-existing cancelled run (finished_at IS NULL).
+		{
+			ID: "hist-mv-paused", Input: "u", Type: "music-video", Status: domain.JobCancelled,
+			ResourceKind: domain.ResourceMusicVideo, ResourceID: "mv-paused",
+			CreatedAt: pausedNewer.Add(-time.Minute), UpdatedAt: pausedNewer,
+		},
+		// Same resource_id under a different resource_kind must NOT leak across tables.
+		{
+			ID: "hist-other-kind", Input: "u", Type: "album", Status: domain.JobCancelled,
+			ResourceKind: domain.ResourceAlbum, ResourceID: "shared-id",
+			CreatedAt: pausedNewer, UpdatedAt: pausedNewer,
+		},
+		// Detached run (NULL resource_kind/resource_id) must be ignored.
+		{
+			ID: "hist-detached", Input: "u", Type: "album", Status: domain.JobCancelled,
+			CreatedAt: t0.Add(2 * time.Hour), UpdatedAt: t0.Add(2 * time.Hour),
+		},
+	}
+	for _, j := range preRuns {
+		must(t, store.CreateJob(ctx, j))
+	}
+
+	// Now create the records later; no run trigger fires because the runs stay untouched.
+	_, err := store.AddAlbum(ctx, AlbumAdd{ID: "alb-paused", WantedAll: true, Source: domain.SourceManual, Now: t0})
+	must(t, err)
+	_, err = store.AddAlbum(ctx, AlbumAdd{ID: "alb-multi", WantedAll: true, Source: domain.SourceManual, Now: t0})
+	must(t, err)
+	_, err = store.AddPlaylist(ctx, PlaylistAdd{ID: "pl-paused", Source: domain.SourceManual, Now: t0})
+	must(t, err)
+	_, err = store.AddMusicVideo(ctx, MusicVideoAdd{ID: "mv-paused", Source: domain.SourceManual, Now: t0})
+	must(t, err)
+	_, err = store.AddMusicVideo(ctx, MusicVideoAdd{ID: "shared-id", Source: domain.SourceManual, Now: t0})
+	must(t, err)
+
+	// Re-adding (ON CONFLICT DO UPDATE) later must not overwrite activity_at.
+	_, err = store.AddAlbum(ctx, AlbumAdd{ID: "alb-paused", WantedAll: true, Source: domain.SourceManual, Now: t0.Add(time.Hour)})
+	must(t, err)
+
+	for _, kind := range []domain.ResourceKind{domain.ResourceAlbum, domain.ResourcePlaylist, domain.ResourceMusicVideo} {
+		assertActivityMatchesLegacy(t, store, kind)
+	}
+
+	// Verify exact expected timestamps via RecordActivity and List*ByIDs.
+	gotAlbs, err := store.ListAlbumsByIDs(ctx, []string{"alb-paused", "alb-multi"})
+	must(t, err)
+	if !gotAlbs["alb-paused"].ActivityAt.Equal(pausedOlder) {
+		t.Fatalf("alb-paused ActivityAt = %v, want pre-existing paused run updated_at %v", gotAlbs["alb-paused"].ActivityAt, pausedOlder)
+	}
+	if !gotAlbs["alb-multi"].ActivityAt.Equal(pausedNewer) {
+		t.Fatalf("alb-multi ActivityAt = %v, want %v", gotAlbs["alb-multi"].ActivityAt, pausedNewer)
+	}
+
+	gotPLs, err := store.ListPlaylistsByIDs(ctx, []string{"pl-paused"})
+	must(t, err)
+	if !gotPLs["pl-paused"].ActivityAt.Equal(pausedOlder) {
+		t.Fatalf("pl-paused ActivityAt = %v, want %v", gotPLs["pl-paused"].ActivityAt, pausedOlder)
+	}
+
+	gotMVs, err := store.ListMusicVideosByIDs(ctx, []string{"mv-paused", "shared-id"})
+	must(t, err)
+	if !gotMVs["mv-paused"].ActivityAt.Equal(pausedNewer) {
+		t.Fatalf("mv-paused ActivityAt = %v, want %v", gotMVs["mv-paused"].ActivityAt, pausedNewer)
+	}
+	if !gotMVs["shared-id"].ActivityAt.Equal(t0) {
+		t.Fatalf("shared-id music_video ActivityAt = %v, want added_at %v (album run must not leak)", gotMVs["shared-id"].ActivityAt, t0)
+	}
+
+	// End-to-end check on the real migration 8 fixture: album/2 has historical
+	// run j-running preserved across migrations 7 -> 19 before album/2 exists.
+	migratedStore, err := Open(create7Database(t))
+	must(t, err)
+	defer migratedStore.Close()
+	jRunning, err := migratedStore.GetJob(ctx, "j-running")
+	must(t, err)
+	_, err = migratedStore.AddAlbum(ctx, AlbumAdd{ID: "2", WantedAll: true, Source: domain.SourceManual, Now: t0.Add(24 * time.Hour)})
+	must(t, err)
+	assertActivityMatchesLegacy(t, migratedStore, domain.ResourceAlbum)
+	gotAlb2, err := migratedStore.RecordActivity(ctx, domain.ResourceAlbum, "2")
+	must(t, err)
+	wantAlb2 := jRunning.UpdatedAt
+	if jRunning.FinishedAt != nil {
+		wantAlb2 = *jRunning.FinishedAt
+	}
+	if !gotAlb2.Equal(wantAlb2) {
+		t.Fatalf("migrated album/2 ActivityAt = %v, want j-running timestamp %v", gotAlb2, wantAlb2)
 	}
 }
 
@@ -425,24 +643,40 @@ func TestSortActivityQueryPlanUsesIndex(t *testing.T) {
 		})
 	}
 
-	// Verify the trigger subquery uses the covering partial index idx_runs_resource_activity.
-	rows, err := store.readDB.QueryContext(ctx, `EXPLAIN QUERY PLAN SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'album' AND a.resource_id = 'rec-1'`)
-	must(t, err)
-	defer rows.Close()
-	var subDetails []string
-	usedCovering := false
-	for rows.Next() {
-		var id, parent, notused int
-		var detail string
-		must(t, rows.Scan(&id, &parent, &notused, &detail))
-		subDetails = append(subDetails, detail)
-		if strings.Contains(detail, "idx_runs_resource_activity") && strings.Contains(strings.ToUpper(detail), "COVERING INDEX") {
-			usedCovering = true
+	// Verify the trigger and upsertRecord subqueries use the covering partial index idx_runs_resource_activity.
+	for _, sub := range []struct {
+		name  string
+		query string
+		args  []any
+	}{
+		{
+			name:  "trigger-literal",
+			query: `EXPLAIN QUERY PLAN SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'album' AND a.resource_id = 'rec-1'`,
+		},
+		{
+			name:  "upsert-parameterized",
+			query: `EXPLAIN QUERY PLAN SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = ? AND a.resource_id = ?`,
+			args:  []any{"album", "rec-1"},
+		},
+	} {
+		rows, err := store.readDB.QueryContext(ctx, sub.query, sub.args...)
+		must(t, err)
+		var subDetails []string
+		usedCovering := false
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			must(t, rows.Scan(&id, &parent, &notused, &detail))
+			subDetails = append(subDetails, detail)
+			if strings.Contains(detail, "idx_runs_resource_activity") && strings.Contains(strings.ToUpper(detail), "COVERING INDEX") {
+				usedCovering = true
+			}
 		}
-	}
-	must(t, rows.Err())
-	if !usedCovering {
-		t.Errorf("trigger MAX(COALESCE(finished_at, updated_at)) subquery did not use COVERING INDEX idx_runs_resource_activity: %v", subDetails)
+		must(t, rows.Err())
+		rows.Close()
+		if !usedCovering {
+			t.Errorf("%s MAX(COALESCE(finished_at, updated_at)) subquery did not use COVERING INDEX idx_runs_resource_activity: %v", sub.name, subDetails)
+		}
 	}
 }
 

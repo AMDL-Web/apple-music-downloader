@@ -163,14 +163,15 @@ func upsertRecord(ctx context.Context, tx *sql.Tx, kind domain.ResourceKind, id 
 	}
 	stamp := formatTime(now)
 	newPaused := paused != nil && *paused
-	_, err = tx.ExecContext(ctx, `INSERT INTO `+table+`(id, paused, priority, overrides, pinned_storefront, added_at, updated_at, activity_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+	_, err = tx.ExecContext(ctx, `INSERT INTO `+table+`(id, paused, priority, overrides, pinned_storefront, added_at, updated_at, activity_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = ? AND a.resource_id = ?), ?))
 		ON CONFLICT(id) DO UPDATE SET
 			paused = CASE WHEN ? THEN excluded.paused ELSE paused END,
 			priority = MIN(priority, excluded.priority),
 			overrides = CASE WHEN ? AND tracks_done = 0 THEN excluded.overrides ELSE overrides END,
 			pinned_storefront = CASE WHEN excluded.pinned_storefront <> '' AND catalog_state <> 'ok' THEN excluded.pinned_storefront ELSE pinned_storefront END,
 			updated_at = excluded.updated_at`,
-		id, newPaused, priority, encoded, strings.ToLower(pin), stamp, stamp, stamp,
+		id, newPaused, priority, encoded, strings.ToLower(pin), stamp, stamp, string(kind), id, stamp,
 		paused != nil, source == domain.SourceManual)
 	if err != nil {
 		return fmt.Errorf("add %s %s: %w", kind, id, err)
