@@ -2,12 +2,18 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
 
@@ -175,5 +181,115 @@ func TestHookFieldFocusRingSurvivesScrollClip(t *testing.T) {
 		if int(px.B)-int(px.R) < 40 {
 			t.Errorf("no blue focus ring at x=%d outside %v: %v", x, r, px)
 		}
+	}
+}
+
+func TestHooksLoadErrorShowsNoticeAndRetries(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var (
+		mu      sync.Mutex
+		failing = true
+	)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/hooks": func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			fail := failing
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if fail {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]any{"code": "internal_error", "message": "hooks store read failed"},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(client.Hooks{
+				Enabled: true,
+				Entries: []client.HookEntry{
+					{Name: "jellyfin", Type: "webhook", Enabled: true, Preset: "jellyfin", Origin: "http://jellyfin.local", Events: []string{"job_finished"}},
+				},
+			})
+		},
+	})
+	a.GoSettings("hooks")
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+
+	run(func() bool { return !a.Store.Server.Read.IsZero() && a.Store.Server.HooksErr != "" })
+	for range 4 {
+		tt.Frame()
+	}
+
+	if !tt.HasText("hooks store read failed") {
+		t.Fatalf("missing hook-load-err notice text in %q", tt.Texts())
+	}
+	if _, ok := tt.Find(locales.ActionRetry()); !ok {
+		t.Fatalf("missing Retry button on hook-load-err notice in %q", tt.Texts())
+	}
+
+	// Recover backend and click Retry to load hooks and clear the notice.
+	mu.Lock()
+	failing = false
+	mu.Unlock()
+	if err := tt.Click(locales.ActionRetry()); err != nil {
+		t.Fatalf("click Retry: %v", err)
+	}
+	tt.Frame()
+	run(func() bool { return a.Store.Server.Hooks != nil && a.Store.Server.HooksErr == "" })
+	for range 4 {
+		tt.Frame()
+	}
+	if tt.HasText("hooks store read failed") {
+		t.Fatalf("hook-load-err notice remained visible after recovery: %q", tt.Texts())
+	}
+	if !tt.HasText("jellyfin") {
+		t.Fatalf("expected recovered hook row jellyfin in %q", tt.Texts())
+	}
+}
+
+func TestHookErrorTooltipsOnRowAndSheetFooter(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := hooksApp(t)
+	defer tt.Close()
+
+	// 1. Webhook test failure subtitle attaches a tooltip with the full error message.
+	const longTestErr = "POST http://jellyfin.local:8096/Library/Refresh failed with HTTP 502 Bad Gateway: upstream proxy connection reset by peer"
+	if a.Store.HookTests == nil {
+		a.Store.HookTests = map[string]store.HookTest{}
+	}
+	a.Store.HookTests["jellyfin"] = store.HookTest{
+		HookTest: client.HookTest{Succeeded: false, Error: longTestErr},
+		At:       a.uiCtx().Now(),
+	}
+	a.Sync()
+	tt.Frame()
+
+	wantRowErr := locales.HookTestFailed(longTestErr)
+	if err := tt.Hover(wantRowErr); err != nil {
+		t.Fatalf("hover webhook test error subtitle: %v in %q", err, tt.Texts())
+	}
+	tt.Advance(700 * time.Millisecond)
+	tip, ok := tt.AccessByRole(ui.RoleTooltip, "")
+	if !ok || tip.Name != wantRowErr {
+		t.Fatalf("webhook row test error tooltip = (%v, %q), want %q", ok, tip.Name, wantRowErr)
+	}
+
+	// 2. Hook Sheet footer save error attaches a tooltip with the full d.err text.
+	const longSaveErr = "webhook validation failed: endpoint URL contains an invalid host and missing required authorization token header"
+	a.OpenHookSheet("ntfy")
+	a.hookAsk.err = longSaveErr
+	a.Sync()
+	tt.Frame()
+
+	if err := tt.Hover(longSaveErr); err != nil {
+		t.Fatalf("hover hook sheet footer error: %v in %q", err, tt.Texts())
+	}
+	tt.Advance(700 * time.Millisecond)
+	tip, ok = tt.AccessByRole(ui.RoleTooltip, "")
+	if !ok || tip.Name != longSaveErr {
+		t.Fatalf("hook sheet footer error tooltip = (%v, %q), want %q", ok, tip.Name, longSaveErr)
 	}
 }

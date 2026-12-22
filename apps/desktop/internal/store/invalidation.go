@@ -298,6 +298,7 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 			gotStats       *client.Stats
 			gotSync        *client.LibrarySync
 			gotHooks       *client.Hooks
+			gotHooksErr    string
 			gotPresets     []client.HookPreset
 			gotRules       *client.Rules
 			gotRulesErr    string
@@ -368,6 +369,8 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 			read(func(ctx context.Context) {
 				if v, err := c.Hooks(ctx); err == nil {
 					gotHooks = &v
+				} else {
+					gotHooksErr = Reason(err)
 				}
 			})
 		}
@@ -473,7 +476,13 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 				sv.Sync = gotSync
 			}
 			if readHooks && hooksRev == s.hookRevision {
-				sv.Hooks = gotHooks
+				if gotHooks != nil {
+					sv.Hooks = gotHooks
+					sv.HooksErr = ""
+				} else if gotHooksErr != "" {
+					// Preserve last known Hooks on transient failure and surface the error.
+					sv.HooksErr = gotHooksErr
+				}
 			}
 			if needPresets && gotPresets != nil {
 				sv.HookPresets = gotPresets

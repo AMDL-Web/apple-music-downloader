@@ -134,6 +134,23 @@ func (a *App) hookList() {
 	ui.Show(func() bool {
 		_ = a.sig.revHooks.Get()
 		_ = a.sig.revServer.Get()
+		return a.Store.Server.Hooks == nil && a.Store.Server.HooksErr != ""
+	}, func() {
+		settingsNoticeRow("hook-load-err", func() {
+			ui.Text(func() string {
+				_ = a.sig.revHooks.Get()
+				_ = a.sig.revServer.Get()
+				return a.Store.Server.HooksErr
+			}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			button(buttonPlain, locales.ActionRetry(), icSync).OnClick(func() {
+				a.Store.RefreshHooks()
+				a.Sync()
+			})
+		}, a.revealMotion())
+	})
+	ui.Show(func() bool {
+		_ = a.sig.revHooks.Get()
+		_ = a.sig.revServer.Get()
 		return a.Store.Server.Hooks != nil
 	}, func() {
 		initOn := false
@@ -212,6 +229,7 @@ func (a *App) hookRow(item *ui.Store[hookSnap]) {
 	type hookSubKey struct {
 		sub string
 		col style.Color
+		tip string
 	}
 	subSnapMemo := item.Select(func(h *hookSnap) hookSnap { return *h })
 	type hookChipsKey struct {
@@ -268,10 +286,13 @@ func (a *App) hookRow(item *ui.Store[hookSnap]) {
 			)
 			ui.DynamicOn(func() hookSubKey {
 				h := subSnapMemo.Get()
-				sub, col := a.hookSubtitleSnap(h, h.Type != "webhook")
-				return hookSubKey{sub: sub, col: col}
+				sub, col, tip := a.hookSubtitleSnap(h, h.Type != "webhook")
+				return hookSubKey{sub: sub, col: col, tip: tip}
 			}, func(sk hookSubKey) {
-				metaText(sk.sub, 11).Style(style.TextColor(sk.col), style.SingleLine(true), style.Ellipsis("…"))
+				t := metaText(sk.sub, 11).Style(style.TextColor(sk.col), style.SingleLine(true), style.Ellipsis("…"))
+				if sk.tip != "" {
+					t.Tooltip(sk.tip)
+				}
 			})
 		})
 	}
@@ -364,13 +385,13 @@ func (a *App) webhookControls(name string, item *ui.Store[hookSnap]) {
 
 // hookSubtitleSnap is the line under a hook's name: how its last test went for
 // a while after it, else what it calls.
-func (a *App) hookSubtitleSnap(h hookSnap, command bool) (string, style.Color) {
+func (a *App) hookSubtitleSnap(h hookSnap, command bool) (string, style.Color, string) {
 	c := a.uiCtx()
 	if h.TestHas {
 		at := time.Unix(0, h.TestAtNano)
 		switch {
 		case h.TestRunning && a.waited(true, at):
-			return locales.HookSendingTest(), adaptiveInk.Muted
+			return locales.HookSendingTest(), adaptiveInk.Muted, ""
 		case !h.TestRunning && c.Now().Sub(at) < hookTestShown:
 			_ = waitedTick.Get()
 			cancel := c.After(hookTestShown-c.Now().Sub(at), func() {
@@ -378,13 +399,14 @@ func (a *App) hookSubtitleSnap(h hookSnap, command bool) (string, style.Color) {
 			})
 			ui.OnCleanup(cancel)
 			if h.TestSucceeded {
-				return locales.HookTestSent(), adaptiveInk.OK
+				return locales.HookTestSent(), adaptiveInk.OK, ""
 			}
-			return locales.HookTestFailed(h.TestErr), adaptiveInk.Bad
+			msg := locales.HookTestFailed(h.TestErr)
+			return msg, adaptiveInk.Bad, msg
 		}
 	}
 	if command {
-		return locales.HookCommand(), adaptiveInk.Muted
+		return locales.HookCommand(), adaptiveInk.Muted, ""
 	}
 	host := strings.TrimPrefix(strings.TrimPrefix(h.Origin, "https://"), "http://")
 	pKind, pName := "custom", locales.HookCustom()
@@ -392,9 +414,9 @@ func (a *App) hookSubtitleSnap(h hookSnap, command bool) (string, style.Color) {
 		pKind, pName = h.PresetKind, h.PresetName
 	}
 	if strings.EqualFold(h.Name, pName) || pKind == "custom" {
-		return host, adaptiveInk.Muted
+		return host, adaptiveInk.Muted, ""
 	}
-	return pName + " · " + host, adaptiveInk.Muted
+	return pName + " · " + host, adaptiveInk.Muted, ""
 }
 
 // findPreset is the backend's preset with id.
@@ -725,6 +747,9 @@ func (a *App) hookDialog() {
 			// The reason a save failed sits beside the buttons, so it
 			// grows nothing.
 			ui.Text(func() string {
+				_ = a.sig.revHookForm.Get()
+				return d.err
+			}).Tooltip(func() string {
 				_ = a.sig.revHookForm.Get()
 				return d.err
 			}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.MaxLines(2), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))

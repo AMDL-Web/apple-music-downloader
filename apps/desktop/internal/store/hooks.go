@@ -36,6 +36,11 @@ func (s *Store) finishHookWrite(name string, seq uint64) bool {
 	return true
 }
 
+// RefreshHooks triggers an immediate re-read of hooks from the backend.
+func (s *Store) RefreshHooks() {
+	s.refreshServerDomains(DomainHooks)
+}
+
 // SetHooksEnabled sets hooks.yaml's master switch.
 func (s *Store) SetHooksEnabled(on bool) {
 	c, ctx := s.client, s.ctx
@@ -64,6 +69,7 @@ func (s *Store) SetHooksEnabled(on bool) {
 				h.Entries = current.Entries
 			}
 			s.Server.Hooks = &h
+			s.Server.HooksErr = ""
 			s.markDirty(DirtyHooks | DirtyServer)
 		})
 	}()
@@ -92,6 +98,7 @@ func (s *Store) PutHook(name string, w client.HookWrite, done func(reason string
 				h = &client.Hooks{}
 				s.Server.Hooks = h
 			}
+			s.Server.HooksErr = ""
 			if i := slices.IndexFunc(h.Entries, func(x client.HookEntry) bool { return x.Name == name }); i >= 0 {
 				h.Entries[i] = e
 			} else {
@@ -139,6 +146,7 @@ func (s *Store) DeleteHook(name string) {
 			if h := s.Server.Hooks; h != nil {
 				h.Entries = slices.DeleteFunc(h.Entries, func(x client.HookEntry) bool { return x.Name == name })
 			}
+			s.Server.HooksErr = ""
 			delete(s.HookTests, name)
 			s.markDirty(DirtyHooks | DirtyServer)
 			s.setNotice(locales.StoreDeletedItem(name), false)
