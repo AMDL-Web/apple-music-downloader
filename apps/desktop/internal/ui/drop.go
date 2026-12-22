@@ -79,18 +79,25 @@ func (a *App) dropLinks(now time.Time, d transfer.Data) {
 	case 0:
 	case 1:
 		url := links[0]
-		a.dropping, a.dropSince = url, now
-		a.Store.LookupOne(url, func(l client.Lookup) {
-			if a.dropping != url {
-				return // another drop came since
+		a.dropSeq++
+		seq := a.dropSeq
+		a.setDropState(url, now)
+		if !a.Store.LookupOne(url, func(l client.Lookup, err error) {
+			if a.dropSeq != seq {
+				return // another drop or store reset came since
 			}
-			a.dropping = ""
+			a.clearDropState()
+			if err != nil {
+				return
+			}
 			if a.Screen == ScreenSetup {
 				a.Sync()
 				return
 			}
 			a.openOrDownload(lookupHit(url, l, a.Store.ResourceFor(l)))
-		})
+		}) {
+			a.clearDropState()
+		}
 	default:
 		var urls []string
 		for _, l := range a.Store.Omni.Links {
@@ -99,6 +106,29 @@ func (a *App) dropLinks(now time.Time, d transfer.Data) {
 		a.Go(ScreenHome)
 		a.Store.SetOmniText(strings.Join(append(urls, links...), "\n"))
 	}
+}
+
+func (a *App) setDropState(url string, now time.Time) {
+	a.dropping, a.dropSince = url, now
+	if a.Store != nil {
+		a.dropConnGen = a.Store.ConnGen()
+	}
+	a.ensureSignals()
+	a.sig.dropping.Set(url)
+	var dropNano int64
+	if !now.IsZero() {
+		dropNano = now.UnixNano()
+	}
+	a.sig.dropSinceNano.Set(dropNano)
+}
+
+func (a *App) clearDropState() {
+	a.dropSeq++
+	a.dropping = ""
+	a.dropSince = time.Time{}
+	a.ensureSignals()
+	a.sig.dropping.Set("")
+	a.sig.dropSinceNano.Set(0)
 }
 
 // droppedText is the text of a drop: its links and its plain text.

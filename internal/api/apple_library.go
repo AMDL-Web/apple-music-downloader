@@ -19,6 +19,7 @@ import (
 // an empty account is the default account.
 type AppleLibraryService interface {
 	List(ctx context.Context, account string, q applelibrary.Query) (applelibrary.Page, error)
+	Scan(ctx context.Context, account, kind string, fn func(domain.AppleLibraryItem) error) error
 	PlaylistTracks(ctx context.Context, account, playlistID string) (applelibrary.Tracks, error)
 	Trigger(ctx context.Context, account, mode string) (applelibrary.AccountStatus, error)
 	Status(ctx context.Context) applelibrary.SetStatus
@@ -30,9 +31,10 @@ type AppleLibraryService interface {
 }
 
 const (
-	appleLibraryDefaultLimit = 50
-	appleLibraryMaxLimit     = 200
-	appleLibraryMaxQRunes    = 200
+	appleLibraryDefaultLimit  = 50
+	appleLibraryMaxLimit      = 200
+	appleLibraryMaxQRunes     = 200
+	appleLibraryMarkChunkSize = 500
 )
 
 // appleLibraryList answers GET /apple-library/{kind}.
@@ -258,60 +260,47 @@ func (s *Server) appleLibraryDownload(w http.ResponseWriter, r *http.Request) {
 	// Match q in Go with Unicode case folding (matching desktop filterAppleItems)
 	// rather than SQLite's ASCII-only LIKE, and preserve internal whitespace.
 	needle := strings.ToLower(text)
+	var matched []domain.AppleLibraryItem
+	if err := s.appleLibrary.Scan(ctx, account, kind, func(it domain.AppleLibraryItem) error {
+		if needle == "" || appleLibraryItemMatches(it, needle) {
+			matched = append(matched, it)
+		}
+		return nil
+	}); err != nil {
+		writeAppleLibraryError(w, err, "list apple library for download")
+		return
+	}
+
+	resp.Total = len(matched)
 	var candidates []string
 	seenURLs := map[string]bool{}
-	for offset := 0; ; {
-		page, err := s.appleLibrary.List(ctx, account, applelibrary.Query{
-			Kind: kind, Sort: "added", Desc: true, Limit: appleLibraryMaxLimit, Offset: offset,
-		})
-		if err != nil {
-			writeAppleLibraryError(w, err, "list apple library for download")
-			return
-		}
-		if len(page.Items) == 0 {
-			break
-		}
-		matched := page.Items
-		if needle != "" {
-			matched = matched[:0]
-			for _, it := range page.Items {
-				if appleLibraryItemMatches(it, needle) {
-					matched = append(matched, it)
-				}
+	for start := 0; start < len(matched); start += appleLibraryMarkChunkSize {
+		chunk := matched[start:min(start+appleLibraryMarkChunkSize, len(matched))]
+		s.markAppleLibraryItems(ctx, kind, chunk)
+		for _, it := range chunk {
+			u := strings.TrimSpace(it.URL)
+			if u == "" {
+				resp.SkippedUnavailable++
+				continue
 			}
-		}
-		if len(matched) > 0 {
-			resp.Total += len(matched)
-			s.markAppleLibraryItems(ctx, kind, matched)
-			for _, it := range matched {
-				u := strings.TrimSpace(it.URL)
-				if u == "" {
-					resp.SkippedUnavailable++
-					continue
-				}
-				if pendingSongs[it.CatalogID] {
-					resp.SkippedActive++
-					continue
-				}
-				switch classifyAppleLibraryItem(kind, it.Resource) {
-				case appleItemDownloaded:
-					resp.SkippedDownloaded++
-					continue
-				case appleItemActive:
-					resp.SkippedActive++
-					continue
-				}
-				if seenURLs[u] {
-					resp.SkippedActive++
-					continue
-				}
-				seenURLs[u] = true
-				candidates = append(candidates, u)
+			if pendingSongs[it.CatalogID] {
+				resp.SkippedActive++
+				continue
 			}
-		}
-		offset += len(page.Items)
-		if offset >= page.Total {
-			break
+			switch classifyAppleLibraryItem(kind, it.Resource) {
+			case appleItemDownloaded:
+				resp.SkippedDownloaded++
+				continue
+			case appleItemActive:
+				resp.SkippedActive++
+				continue
+			}
+			if seenURLs[u] {
+				resp.SkippedActive++
+				continue
+			}
+			seenURLs[u] = true
+			candidates = append(candidates, u)
 		}
 	}
 	resp.Eligible = len(candidates)

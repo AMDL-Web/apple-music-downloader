@@ -683,11 +683,14 @@ func (a *App) toast() {
 				_ = tick.Get()
 				dropping := a.waited(a.dropping != "", a.dropSince)
 				n := a.Store.Notice
+				activeNotice := n.Text != "" && c.Now().Sub(n.At) < 4*time.Second
+				showErr := activeNotice && n.Error
+				showDropping := dropping && !showErr
 				text := n.Text
-				if dropping {
+				if showDropping {
 					text = locales.ToastLookingUpLink()
 				}
-				return toastKey{text: text, err: n.Error && !dropping, dropping: dropping, dock: a.dockShown()}
+				return toastKey{text: text, err: showErr, dropping: showDropping, dock: a.dockShown()}
 			}, func(tk toastKey) {
 				ic, col := icCheck, adaptiveInk.ToastOK
 				if tk.err {

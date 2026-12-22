@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -332,6 +331,7 @@ func (a *App) serverState() serverStatus {
 	default:
 		st.host, st.word, st.tone = locales.SidebarNotConnected(), locales.SidebarSetUp(), toneBad
 	}
+	issue := activeAccountIssue(a.Store.Server.Accounts)
 	switch {
 	case st.tone == toneBad:
 	case a.Act.StartErr() != "":
@@ -342,9 +342,9 @@ func (a *App) serverState() serverStatus {
 		st.word, st.tone = locales.SidebarOffline(), toneBad
 	case a.Store.Conn.Phase == client.Connecting:
 		st.word, st.tone = locales.SidebarConnecting(), toneWait
-	case slices.ContainsFunc(a.Store.Server.Accounts, func(acc client.Account) bool { return acc.DeviceLimitReached }):
+	case issue == accountIssueDeviceLimit:
 		st.word, st.tone = locales.SidebarAccountDeviceLimit(), toneWait
-	case slices.ContainsFunc(a.Store.Server.Accounts, func(acc client.Account) bool { return acc.NeedsLogin }):
+	case issue == accountIssueNeedsLogin:
 		st.word, st.tone = locales.SidebarAccountNeedsLogin(), toneWait
 	case a.Store.Server.Health != nil && a.Store.Server.Health.Status != "ok":
 		st.word, st.tone = locales.SidebarCheck(), toneWait
@@ -509,9 +509,7 @@ func (a *App) serverCard() {
 		Label(locales.SidebarConnectionSettings())
 	paintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
 	card.OnClick(func() {
-		if slices.ContainsFunc(a.Store.Server.Accounts, func(acc client.Account) bool {
-			return acc.DeviceLimitReached || acc.NeedsLogin
-		}) {
+		if activeAccountIssue(a.Store.Server.Accounts) != accountIssueNone {
 			a.GoSettings("account")
 			return
 		}

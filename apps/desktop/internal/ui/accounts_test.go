@@ -608,3 +608,115 @@ func TestDeviceLimitAndNeedsLoginGuideToManageDevices(t *testing.T) {
 		t.Fatalf("openAccountDevicesForJob -> section=%q slots=%+v, want account & open a2", a.set.page, a.Store.DeviceSlots)
 	}
 }
+
+func TestInactiveAndDisabledAccountsIgnoredInNavigationWarnings(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	setup := func(accts []client.Account, w, h float32) (*App, *ui.Tester) {
+		a, _ := newTestApp(remoteSettings())
+		a.GoSettings("status")
+		sv := &a.Store.Server
+		sv.Read = time.Now()
+		sv.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: len(accts) > 0, LoginSupported: true, Regions: []string{"us"}}
+		sv.Accounts = accts
+		a.Store.Conn.Phase = client.Live
+		a.Sync()
+		tt := ui.NewTester(a.View, w, h)
+		tt.SetReduceMotion(true)
+		tt.Frame()
+		return a, tt
+	}
+
+	t.Run("disabled active account does not warn or route to account", func(t *testing.T) {
+		accts := []client.Account{
+			{ID: "a1", Name: "a@icloud.com", Region: "us", Enabled: true, State: client.AccountActive},
+			{ID: "a2", Name: "b@icloud.com", Region: "jp", Enabled: false, State: client.AccountActive, DeviceLimitReached: true, NeedsLogin: true},
+		}
+		a, tt := setup(accts, 1280, 800)
+		if st := a.serverState(); st.tone != toneOK {
+			t.Fatalf("serverState() = %+v, want toneOK for disabled account", st)
+		}
+		if tt.HasText("Device limit reached") || tt.HasText("Account needs login") {
+			t.Fatalf("disabled account should not render sidebar warning: %q", tt.Texts())
+		}
+		a.GoSettings("account")
+		tt.Frame()
+		if err := tt.Click("Connection settings"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if a.set.page == "account" {
+			t.Fatalf("clicking desktop server card with only disabled-account issue opened %q, want normal connection/status settings", a.set.page)
+		}
+
+		// Phone utility server row should route to "connection", not "account".
+		pa, ptt := setup(accts, 390, 844)
+		pa.GoSettings("")
+		ptt.Frame()
+		if err := ptt.Click("Connection settings"); err != nil {
+			t.Fatal(err)
+		}
+		ptt.Frame()
+		if got := pa.sig.mobileSettingsSection.Peek(); got != "connection" {
+			t.Fatalf("clicking mobile-util-server with only disabled-account issue opened %q, want connection", got)
+		}
+	})
+
+	t.Run("non-active enabled account does not warn or route to account", func(t *testing.T) {
+		accts := []client.Account{
+			{ID: "a1", Name: "a@icloud.com", Region: "us", Enabled: true, State: client.AccountActive},
+			{ID: "a3", Name: "c@icloud.com", Region: "gb", Enabled: true, State: client.AccountMissing, DeviceLimitReached: true, NeedsLogin: true},
+		}
+		a, tt := setup(accts, 1280, 800)
+		if st := a.serverState(); st.tone != toneOK {
+			t.Fatalf("serverState() = %+v, want toneOK for non-active account", st)
+		}
+		if tt.HasText("Device limit reached") || tt.HasText("Account needs login") {
+			t.Fatalf("non-active account should not render sidebar warning: %q", tt.Texts())
+		}
+		a.GoSettings("account")
+		tt.Frame()
+		if err := tt.Click("Connection settings"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if a.set.page == "account" {
+			t.Fatalf("clicking desktop server card with only non-active account issue opened %q, want normal connection/status settings", a.set.page)
+		}
+	})
+
+	t.Run("mixed list prefers active enabled NeedsLogin over disabled DeviceLimitReached", func(t *testing.T) {
+		accts := []client.Account{
+			{ID: "a1", Name: "a@icloud.com", Region: "us", Enabled: false, State: client.AccountActive, DeviceLimitReached: true},
+			{ID: "a2", Name: "b@icloud.com", Region: "jp", Enabled: true, State: client.AccountActive, NeedsLogin: true},
+		}
+		a, tt := setup(accts, 1280, 800)
+		st := a.serverState()
+		if st.tone != toneWait || st.word != "Account needs login" {
+			t.Fatalf("serverState() = %+v, want toneWait with Account needs login", st)
+		}
+		if tt.HasText("Device limit reached") || !tt.HasText("Account needs login") {
+			t.Fatalf("expected NeedsLogin warning and no DeviceLimit warning: %q", tt.Texts())
+		}
+		if err := tt.Click("Connection settings"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if a.set.page != "account" {
+			t.Fatalf("clicking desktop server card with active NeedsLogin opened %q, want account", a.set.page)
+		}
+
+		// Phone utility server row should route to "account".
+		pa, ptt := setup(accts, 390, 844)
+		pa.GoSettings("")
+		ptt.Frame()
+		if err := ptt.Click("Connection settings"); err != nil {
+			t.Fatal(err)
+		}
+		ptt.Frame()
+		if got := pa.sig.mobileSettingsSection.Peek(); got != "account" {
+			t.Fatalf("clicking mobile-util-server with active NeedsLogin opened %q, want account", got)
+		}
+	})
+}
