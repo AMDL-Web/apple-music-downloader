@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -155,7 +156,10 @@ func TestCredstoreHeldExplicitEnvFailFastConflictsAndLoosePermWarn(t *testing.T)
 		t.Fatal("conflicting STORAGE=file and KEY succeeded, want error")
 	}
 
-	// Loose 0644 permission on key file succeeds AND logs a warning.
+	// Loose 0644 permission on key file succeeds AND logs a warning on Unix.
+	if err := os.Chmod(keyPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	st, err := credstore.Open(credstore.OpenOptions{
@@ -167,7 +171,7 @@ func TestCredstoreHeldExplicitEnvFailFastConflictsAndLoosePermWarn(t *testing.T)
 		t.Fatalf("Open(0644 key file): %v", err)
 	}
 	defer st.Close()
-	if !strings.Contains(strings.ToLower(logBuf.String()), "perm") && !strings.Contains(logBuf.String(), "0600") {
+	if runtime.GOOS != "windows" && !strings.Contains(strings.ToLower(logBuf.String()), "perm") && !strings.Contains(logBuf.String(), "0600") {
 		t.Fatalf("expected loose-permission warning log, got: %q", logBuf.String())
 	}
 }
