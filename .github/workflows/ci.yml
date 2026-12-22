@@ -181,6 +181,10 @@ jobs:
           package-manager-cache: false
       - name: Script tests
         run: make node-test
+      - name: Lint workflows
+        run: make lint-workflows
+      - name: Lint shell scripts
+        run: make lint-shell
 
   # Every Go test (`make test`: unit, integration and the amdl end-to-end
   # scripts) with a coverage summary on the run page (display only: no
@@ -349,6 +353,12 @@ jobs:
 
       - name: Script tests
         run: make node-test
+
+      - name: Lint workflows
+        run: make lint-workflows
+
+      - name: Lint shell scripts
+        run: make lint-shell
 
   # Path-select on PRs. A full main push must qualify for release reuse
   # even when a transitive dependency, not a Windows file, changed.

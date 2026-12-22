@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -605,4 +606,372 @@ func TestApplySnapshotPromotesRecordOnlyVideoDetailToRealJob(t *testing.T) {
 	if s.Job(syn.ID) != nil {
 		t.Fatalf("synthetic job %q was not evicted from s.byID", syn.ID)
 	}
+}
+
+func assertQueueStreamIndexMatches(t *testing.T, label string, q *QueueList) {
+	t.Helper()
+	for tab := TabAll; tab <= TabFailed; tab++ {
+		if tab == TabActive {
+			continue
+		}
+		for sIdx := range q.tabs[tab].streams {
+			st := &q.tabs[tab].streams[sIdx]
+			if len(st.index) != len(st.items) {
+				t.Fatalf("%s: tab=%d stream=%d len(index)=%d != len(items)=%d", label, tab, sIdx, len(st.index), len(st.items))
+			}
+			for i, row := range st.items {
+				k := row.streamKey()
+				got, ok := st.index[k]
+				if !ok || got != i {
+					t.Fatalf("%s: tab=%d stream=%d index[%q]=(%d,%v), want (%d,true)", label, tab, sIdx, k, got, ok, i)
+				}
+			}
+		}
+	}
+}
+
+func TestQueueStreamIndexInvariant(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+
+	// 1. SeedQueue + recordFeed + runFeed + runGone + dropRecord + applyClearedHistory.
+	s := New(func(fn func()) { fn() }, nil)
+	s.SetClock(func() time.Time { return t0 })
+	s.ApplySnapshot(client.DownloadList{
+		Downloads: []domain.Job{
+			{ID: "st-1", Type: "station", Status: domain.JobCompleted, UpdatedAt: t0.Add(-2 * time.Minute)},
+			{ID: "st-2", Type: "station", Status: domain.JobFailed, UpdatedAt: t0.Add(-4 * time.Minute)},
+		},
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Failed: 1, Total: 2},
+	})
+	recA := Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a1"}, Name: "A1", ActivityAt: t0.Add(-time.Minute), Rollup: domain.Rollup{State: domain.RecordComplete}}
+	recB := Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a2"}, Name: "A2", ActivityAt: t0.Add(-3 * time.Minute), Rollup: domain.Rollup{State: domain.RecordPartial, TracksFailed: 1}}
+	recP := Record{Ref: domain.ResourceRef{Kind: domain.ResourcePlaylist, ID: "p1"}, Name: "P1", ActivityAt: t0.Add(-5 * time.Minute), Rollup: domain.Rollup{State: domain.RecordComplete}}
+	s.SeedQueue([]Record{recA, recB, recP})
+	assertQueueStreamIndexMatches(t, "SeedQueue", &s.Queue)
+	if got := s.Queue.FindRun("st-1"); got == nil || got.ID != "st-1" {
+		t.Fatalf("FindRun(st-1) = %v, want st-1", got)
+	}
+
+	// recordFeed: insert, progress update, move earlier, move later, tab transition.
+	recNew := Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a3"}, Name: "A3", ActivityAt: t0.Add(-2 * time.Minute), Rollup: domain.Rollup{State: domain.RecordComplete}}
+	s.Queue.recordFeed(s, recNew)
+	assertQueueStreamIndexMatches(t, "recordFeed insert", &s.Queue)
+
+	recNew.TracksDone = 5
+	s.Queue.recordFeed(s, recNew)
+	assertQueueStreamIndexMatches(t, "recordFeed progress", &s.Queue)
+
+	recNew.ActivityAt = t0.Add(time.Minute)
+	s.Queue.recordFeed(s, recNew)
+	assertQueueStreamIndexMatches(t, "recordFeed move earlier", &s.Queue)
+
+	recNew.ActivityAt = t0.Add(-10 * time.Minute)
+	s.Queue.recordFeed(s, recNew)
+	assertQueueStreamIndexMatches(t, "recordFeed move later", &s.Queue)
+
+	recNew.State = domain.RecordPartial
+	s.Queue.recordFeed(s, recNew)
+	assertQueueStreamIndexMatches(t, "recordFeed leave TabDone", &s.Queue)
+
+	// runFeed: insert, update, move earlier, move later, remove.
+	st3 := &Job{Job: domain.Job{ID: "st-3", Type: "station", Status: domain.JobCompleted, UpdatedAt: t0.Add(-3 * time.Minute)}}
+	s.Queue.runFeed(s, st3, false)
+	assertQueueStreamIndexMatches(t, "runFeed insert", &s.Queue)
+	if got := s.Queue.FindRun("st-3"); got == nil || got.ID != "st-3" {
+		t.Fatalf("FindRun(st-3) = %v, want st-3", got)
+	}
+
+	st3.UpdatedAt = t0.Add(2 * time.Minute)
+	s.Queue.runFeed(s, st3, false)
+	assertQueueStreamIndexMatches(t, "runFeed move earlier", &s.Queue)
+
+	st3.UpdatedAt = t0.Add(-20 * time.Minute)
+	s.Queue.runFeed(s, st3, false)
+	assertQueueStreamIndexMatches(t, "runFeed move later", &s.Queue)
+
+	// runGone drops a run held only in queue streams.
+	s.Queue.runGone(s, "st-3")
+	assertQueueStreamIndexMatches(t, "runGone", &s.Queue)
+	if got := s.Queue.FindRun("st-3"); got != nil {
+		t.Fatalf("FindRun(st-3) after runGone = %v, want nil", got)
+	}
+
+	// dropRecord removes record from all tabs.
+	s.Queue.dropRecord(recA.Ref)
+	assertQueueStreamIndexMatches(t, "dropRecord", &s.Queue)
+
+	// applyClearedHistory (ClearHistory) prunes completed items and rebuilds index.
+	s.applyClearedHistory("completed")
+	assertQueueStreamIndexMatches(t, "ClearHistory completed", &s.Queue)
+
+	// 2. readTab (OpenQueue) and applyMore (MoreQueue).
+	f := &queueFake{reads: map[string]int{}}
+	for i := range 130 {
+		a := client.AlbumRecord{ActivityAt: t0.Add(-time.Duration(i) * time.Minute)}
+		a.ID, a.Name, a.State = fmt.Sprintf("fa-%03d", i), fmt.Sprintf("Album %d", i), domain.RecordComplete
+		f.albums = append(f.albums, a)
+	}
+	f.stations = []domain.Job{{ID: "fst-1", Type: "station", Status: domain.JobCompleted, UpdatedAt: t0.Add(-5 * time.Minute)}}
+	sLive, settle := live(t, f)
+	sLive.OpenQueue(TabAll)
+	settle(func() bool { return sLive.Queue.Ready() })
+	assertQueueStreamIndexMatches(t, "readTab", &sLive.Queue)
+
+	sLive.MoreQueue(TabAll)
+	settle(func() bool {
+		return sLive.Queue.List(TabAll).More == PageIdle && len(sLive.Queue.tabs[TabAll].streams[streamAlbums].items) == 130
+	})
+	assertQueueStreamIndexMatches(t, "applyMore", &sLive.Queue)
+	if got := sLive.Queue.FindRun("fst-1"); got == nil || got.ID != "fst-1" {
+		t.Fatalf("FindRun(fst-1) after readTab = %v, want fst-1", got)
+	}
+}
+
+func TestQueueOrderingMatchesSliceStableOnEqualTimestamps(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	tHi := t0.Add(time.Minute)
+	tMid := t0
+	tLo := t0.Add(-time.Minute)
+
+	rowKeys := func(rows []QueueRow) []string {
+		out := make([]string, len(rows))
+		for i, r := range rows {
+			out[i] = r.Key()
+		}
+		return out
+	}
+
+	// Reference concat + sort.SliceStable helper matching the original QueueRows logic.
+	refQueueRows := func(s *Store, tab Tab) []string {
+		l := &s.Queue.tabs[tab]
+		var rows []QueueRow
+		for i := range l.streams {
+			for _, r := range l.streams[i].items {
+				if r.Run != nil {
+					if live := s.byID[r.Run.ID]; live != nil {
+						r.Run = live
+					}
+					if tab == TabAll && !r.Run.Status.IsTerminal() {
+						continue
+					}
+				} else if tab == TabAll && s.LiveRun(r.Record) != nil {
+					continue
+				}
+				rows = append(rows, r)
+			}
+		}
+		sort.SliceStable(rows, func(a, b int) bool { return rows[a].at().After(rows[b].at()) })
+		return rowKeys(rows)
+	}
+
+	s := New(func(fn func()) { fn() }, nil)
+	s.SetClock(func() time.Time { return t0 })
+	s.ApplySnapshot(client.DownloadList{
+		Downloads: []domain.Job{
+			{ID: "st-a", Type: "station", Status: domain.JobCompleted, UpdatedAt: tMid},
+			{ID: "st-b", Type: "station", Status: domain.JobCompleted, UpdatedAt: tMid},
+			{ID: "st-lo", Type: "station", Status: domain.JobCompleted, UpdatedAt: tLo},
+		},
+		StatusCounts: domain.JobStatusCounts{Completed: 3, Total: 3},
+	})
+	s.SeedQueue([]Record{
+		{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a1"}, ActivityAt: tMid, Rollup: domain.Rollup{State: domain.RecordComplete}},
+		{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a2"}, ActivityAt: tMid, Rollup: domain.Rollup{State: domain.RecordComplete}},
+		{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a3"}, ActivityAt: tLo, Rollup: domain.Rollup{State: domain.RecordComplete}},
+		{Ref: domain.ResourceRef{Kind: domain.ResourcePlaylist, ID: "p1"}, ActivityAt: tMid, Rollup: domain.Rollup{State: domain.RecordComplete}},
+		{Ref: domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "mv1"}, ActivityAt: tMid, Rollup: domain.Rollup{State: domain.RecordComplete}},
+	})
+
+	// 1. Four-way merge tie-breaking across all 4 streams at tMid.
+	got, _ := s.QueueRows(TabAll)
+	want := refQueueRows(s, TabAll)
+	if fmt.Sprint(rowKeys(got)) != fmt.Sprint(want) {
+		t.Fatalf("four-way merge equal-timestamp order:\n  got:  %v\n  want: %v", rowKeys(got), want)
+	}
+
+	// 2. recordFeed insert at equal timestamp (append-stable: after a1, a2).
+	s.Queue.recordFeed(s, Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a-ins"}, ActivityAt: tMid, Rollup: domain.Rollup{State: domain.RecordComplete}})
+	albItems := rowKeys(s.Queue.tabs[TabAll].streams[streamAlbums].items)
+	if fmt.Sprint(albItems) != "[album:a1 album:a2 album:a-ins album:a3]" {
+		t.Fatalf("recordFeed equal-timestamp insert = %v, want [album:a1 album:a2 album:a-ins album:a3]", albItems)
+	}
+
+	// 3. recordFeed update moving earlier to equal timestamp (after existing equal items).
+	s.Queue.recordFeed(s, Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a3"}, ActivityAt: tMid, Rollup: domain.Rollup{State: domain.RecordComplete}})
+	albItems = rowKeys(s.Queue.tabs[TabAll].streams[streamAlbums].items)
+	if fmt.Sprint(albItems) != "[album:a1 album:a2 album:a-ins album:a3]" {
+		t.Fatalf("recordFeed move earlier to equal = %v, want [album:a1 album:a2 album:a-ins album:a3]", albItems)
+	}
+
+	// 4. recordFeed update moving a1 to tHi then back down to tMid (before existing equal items).
+	s.Queue.recordFeed(s, Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a1"}, ActivityAt: tHi, Rollup: domain.Rollup{State: domain.RecordComplete}})
+	s.Queue.recordFeed(s, Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a1"}, ActivityAt: tMid, Rollup: domain.Rollup{State: domain.RecordComplete}})
+	albItems = rowKeys(s.Queue.tabs[TabAll].streams[streamAlbums].items)
+	if fmt.Sprint(albItems) != "[album:a1 album:a2 album:a-ins album:a3]" {
+		t.Fatalf("recordFeed move later to equal = %v, want [album:a1 album:a2 album:a-ins album:a3]", albItems)
+	}
+
+	// 5. runFeed insert at equal timestamp (prepend-stable: before st-a, st-b).
+	stIns := &Job{Job: domain.Job{ID: "st-ins", Type: "station", Status: domain.JobCompleted, UpdatedAt: tMid}}
+	s.Queue.runFeed(s, stIns, false)
+	stItems := rowKeys(s.Queue.tabs[TabAll].streams[streamStations].items)
+	if fmt.Sprint(stItems) != "[run:st-ins run:st-a run:st-b run:st-lo]" {
+		t.Fatalf("runFeed equal-timestamp insert = %v, want [run:st-ins run:st-a run:st-b run:st-lo]", stItems)
+	}
+
+	// 6. Live station override in s.byID with newer UpdatedAt than stream snapshot.
+	// Simulate a stream snapshot with older UpdatedAt for st-lo while s.byID holds a newer live run.
+	snapLo := &Job{Job: domain.Job{ID: "st-lo", Type: "station", Status: domain.JobCompleted, UpdatedAt: tLo}}
+	stStream := &s.Queue.tabs[TabAll].streams[streamStations]
+	stStream.items[stStream.index["st-lo"]].Run = snapLo
+	s.byID["st-lo"].UpdatedAt = tHi
+	s.InvalidateJobs()
+
+	got, _ = s.QueueRows(TabAll)
+	want = refQueueRows(s, TabAll)
+	if fmt.Sprint(rowKeys(got)) != fmt.Sprint(want) {
+		t.Fatalf("four-way merge with newer live station override:\n  got:  %v\n  want: %v", rowKeys(got), want)
+	}
+	if len(got) == 0 || got[0].Key() != "run:st-lo" {
+		t.Fatalf("expected live station run:st-lo with newer UpdatedAt at index 0, got %v", rowKeys(got))
+	}
+	assertQueueStreamIndexMatches(t, "equal-timestamp test", &s.Queue)
+}
+
+func TestQueueProgressOnlyUpdatesKeepCachesHot(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	s := New(func(fn func()) { fn() }, nil)
+	s.SetClock(func() time.Time { return t0 })
+
+	s.ApplySnapshot(client.DownloadList{
+		Downloads: []domain.Job{
+			{ID: "st-run", Type: "station", Status: domain.JobRunning, TotalItems: 10, CompletedItems: 2, CreatedAt: t0, UpdatedAt: t0},
+			{ID: "st-done", Type: "station", Status: domain.JobCompleted, TotalItems: 5, CompletedItems: 5, CreatedAt: t0.Add(-2 * time.Minute), UpdatedAt: t0.Add(-2 * time.Minute)},
+		},
+		StatusCounts: domain.JobStatusCounts{Running: 1, Completed: 1, Total: 2},
+	})
+	alb := Record{
+		Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-1"},
+		Name:       "Album 1",
+		ActivityAt: t0.Add(-time.Minute),
+		Rollup:     domain.Rollup{State: domain.RecordPartial, TracksDone: 3, TracksWanted: 10},
+	}
+	doneAlb := Record{
+		Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-done"},
+		Name:       "Album Done",
+		ActivityAt: t0.Add(-3 * time.Minute),
+		Rollup:     domain.Rollup{State: domain.RecordComplete, TracksDone: 8, TracksWanted: 8},
+	}
+	failAlb := Record{
+		Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-fail"},
+		Name:       "Album Fail",
+		ActivityAt: t0.Add(-4 * time.Minute),
+		Rollup:     domain.Rollup{State: domain.RecordPartial, TracksDone: 1, TracksWanted: 8, TracksFailed: 1},
+	}
+	s.SeedQueue([]Record{alb, doneAlb, failAlb})
+	// Seed initial record mark so putMark sees a progress-only delta on resource_updated.
+	s.putMark(*alb.Mark())
+
+	// Warm QueueRows for all tabs and byRef cache.
+	allRows1, _ := s.QueueRows(TabAll)
+	_, _ = s.QueueRows(TabDone)
+	_, _ = s.QueueRows(TabFailed)
+	if got := s.Queue.Find(alb.Ref); got == nil || got.TracksDone != 3 {
+		t.Fatalf("Find(alb-1) = %+v, want TracksDone=3", got)
+	}
+	_ = s.TakeDirty()
+	queueVerBefore := s.queueVer
+	jobsVerBefore := s.jobsVer
+
+	// 1. Progress-only resource_updated (same ActivityAt, same state/membership, TracksDone 3 -> 4).
+	albNext := client.AlbumRecord{
+		Album: domain.Album{
+			ID:     "alb-1",
+			Name:   "Album 1",
+			Rollup: domain.Rollup{State: domain.RecordPartial, TracksDone: 4, TracksWanted: 10},
+		},
+		ActivityAt: alb.ActivityAt,
+	}
+	s.applyMessage(domain.DownloadFeedMessage{
+		Type:         "resource_updated",
+		ResourceKind: domain.ResourceAlbum,
+		ResourceID:   "alb-1",
+		Resource:     albNext,
+		StatusCounts: s.Counts,
+	})
+	if s.queueVer != queueVerBefore {
+		t.Fatalf("progress-only resource_updated advanced queueVer from %d to %d", queueVerBefore, s.queueVer)
+	}
+	if s.jobsVer != jobsVerBefore {
+		t.Fatalf("progress-only resource_updated advanced jobsVer from %d to %d", jobsVerBefore, s.jobsVer)
+	}
+	if !s.Queue.byRefValid {
+		t.Fatalf("progress-only resource_updated invalidated byRefValid")
+	}
+	if s.DirtyMask()&DirtyQueue == 0 {
+		t.Fatalf("progress-only resource_updated did not set DirtyQueue")
+	}
+	allRows2, _ := s.QueueRows(TabAll)
+	if &allRows1[0] != &allRows2[0] {
+		t.Fatalf("QueueRows(TabAll) rebuilt on progress-only resource_updated")
+	}
+	if got := s.Queue.Find(alb.Ref); got == nil || got.TracksDone != 4 {
+		t.Fatalf("in-place record update not visible via Find: %+v", got)
+	}
+	assertDerivedCachesFresh(t, "after progress-only resource_updated", s)
+
+	// Re-capture cached slices after assertDerivedCachesFresh (which forces a cold rebuild).
+	allRows2, _ = s.QueueRows(TabAll)
+
+	// 2. Progress-only download_upserted for running station (same UpdatedAt, same status, CompletedItems 2 -> 3).
+	_ = s.TakeDirty()
+	stNext := s.Job("st-run").Job
+	stNext.CompletedItems = 3
+	s.applyMessage(domain.DownloadFeedMessage{
+		Type:         "download_upserted",
+		Job:          &stNext,
+		StatusCounts: s.Counts,
+	})
+	if s.queueVer != queueVerBefore {
+		t.Fatalf("progress-only download_upserted advanced queueVer from %d to %d", queueVerBefore, s.queueVer)
+	}
+	if s.jobsVer != jobsVerBefore {
+		t.Fatalf("progress-only download_upserted advanced jobsVer from %d to %d", jobsVerBefore, s.jobsVer)
+	}
+	if s.DirtyMask()&DirtyQueue == 0 {
+		t.Fatalf("progress-only download_upserted did not set DirtyQueue")
+	}
+	allRows3, _ := s.QueueRows(TabAll)
+	if &allRows2[0] != &allRows3[0] {
+		t.Fatalf("QueueRows(TabAll) rebuilt on progress-only download_upserted")
+	}
+	assertDerivedCachesFresh(t, "after progress-only download_upserted", s)
+
+	// Re-capture cached slices after assertDerivedCachesFresh.
+	allRows3, _ = s.QueueRows(TabAll)
+	doneRows1, _ := s.QueueRows(TabDone)
+	failRows1, _ := s.QueueRows(TabFailed)
+
+	// 3. Selective tab invalidation: moving a record into TabDone (ActivityAt unchanged)
+	// must NOT invalidate TabFailed or TabAll.
+	albDone := alb
+	albDone.State = domain.RecordComplete
+	albDone.TracksDone = 10
+	s.Queue.recordFeed(s, albDone)
+	allRows4, _ := s.QueueRows(TabAll)
+	doneRows2, _ := s.QueueRows(TabDone)
+	failRows2, _ := s.QueueRows(TabFailed)
+	if &failRows1[0] != &failRows2[0] {
+		t.Fatalf("QueueRows(TabFailed) rebuilt when only TabDone membership changed")
+	}
+	if &allRows3[0] != &allRows4[0] {
+		t.Fatalf("QueueRows(TabAll) rebuilt when only TabDone membership changed")
+	}
+	if len(doneRows2) != len(doneRows1)+1 {
+		t.Fatalf("QueueRows(TabDone) len = %d, want %d", len(doneRows2), len(doneRows1)+1)
+	}
+	assertDerivedCachesFresh(t, "after selective TabDone membership change", s)
 }

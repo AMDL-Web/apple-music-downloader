@@ -10,10 +10,11 @@ name: Desktop
 #   - Prereleases / RCs (vX.Y.Z-rc.N): narrowed 3-platform matrix
 #     (darwin/arm64, windows/amd64, linux/amd64).
 #
-# release.yml calls this in parallel with the release gates (with upload=false,
-# building github.sha), then verifies and uploads all platform artifacts
-# atomically in its publish job. Run by hand via workflow_dispatch to rehearse
-# (upload=false) or upload directly to an existing release tag (upload=true).
+# release.yml calls this in parallel with the release gates (building
+# github.sha), then verifies and uploads all platform artifacts atomically in
+# its publish job. Run by hand via workflow_dispatch to rehearse a read-only
+# build; to build and upload directly to an existing release tag, run
+# desktop-upload.yml.
 #
 # macOS runner routing (per-arch parallel race):
 #   1. prepare resolves the target matrix for inputs.version and checks whether
@@ -27,8 +28,8 @@ name: Desktop
 #      amdl-macos].
 #   3. Whichever worker finishes first with a verified desktop-macOS-<arch>
 #      artifact wins; macos cancels the slower run immediately (even if still
-#      queued), attaches the winning desktop-macOS-<arch> artifact to this run,
-#      and performs the single authoritative release upload when upload=true.
+#      queued) and attaches the winning desktop-macOS-<arch> artifact to this
+#      run.
 #   4. If the self-hosted runner is offline, disabled, on a fork, missing the
 #      probe token, or worker dispatch is unavailable, desktop-macos-race.yml
 #      runs directly on macos-latest without dispatch overhead.
@@ -38,10 +39,11 @@ on:
       version:
         required: true
         type: string
-      upload:
+      source_ref:
+        description: 'Optional git ref (SHA or tag) to check out before building'
         required: false
-        type: boolean
-        default: true
+        type: string
+        default: ''
       commit:
         description: 'Optional short commit SHA stamped into buildinfo'
         required: false
@@ -57,17 +59,29 @@ on:
         required: false
         type: boolean
         default: false
+    secrets:
+      MACOS_RUNNER_PROBE_TOKEN:
+        required: false
+      MYGO_UPDATER_PRIVATE_KEY:
+        required: false
+      MACOS_SIGNING_IDENTITY:
+        required: false
+      MACOS_CERTIFICATE:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_NOTARY_KEY:
+        required: false
+      APPLE_NOTARY_KEY_ID:
+        required: false
+      APPLE_NOTARY_ISSUER_ID:
+        required: false
   workflow_dispatch:
     inputs:
       version:
         description: 'Version to stamp (e.g. v2.2.0-rc.1)'
         required: true
         type: string
-      upload:
-        description: 'Upload to the existing GitHub Release of that version, built from its tag'
-        required: false
-        type: boolean
-        default: false
       full_desktop_matrix:
         description: 'Build the full 6-platform desktop matrix even for prereleases/RCs'
         required: false
@@ -149,7 +163,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}
@@ -170,9 +184,9 @@ jobs:
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
+          source-ref: ${{ inputs.source_ref }}
           cache-scope: ${{ matrix.cache_scope }}
           artifact-name: ${{ matrix.artifact_name }}
-          upload: ${{ inputs.upload }}
           gh-token: ${{ github.token }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
@@ -182,7 +196,7 @@ jobs:
     needs: prepare
     if: ${{ needs.prepare.result == 'success' }}
     permissions:
-      contents: write
+      contents: read
       actions: write
     strategy:
       fail-fast: false
@@ -192,7 +206,7 @@ jobs:
     with:
       arch: ${{ matrix.arch }}
       version: ${{ inputs.version }}
-      upload: ${{ inputs.upload }}
+      source_ref: ${{ inputs.source_ref }}
       commit: ${{ inputs.commit }}
       build_date: ${{ inputs.build_date }}
       use_worker: ${{ needs.prepare.outputs.use_worker == 'true' }}

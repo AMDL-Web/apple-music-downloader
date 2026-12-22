@@ -98,6 +98,8 @@ jobs:
           git commit -s -m "$title"
           git push --force-with-lease origin "$branch"
           existing=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+          # Literal Markdown backticks in PR body.
+          # shellcheck disable=SC2016
           body=$(printf 'Automated sync to released `SyngUp/amcore-hiro-go` semver tag:\n- `github.com/SyngUp/amcore-hiro-go` -> `%s`\n' "$ROOT_TAG")
           if [ -n "$existing" ]; then
             gh pr edit "$existing" --title "$title" --body "$body"

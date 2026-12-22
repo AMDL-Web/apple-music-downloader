@@ -264,9 +264,11 @@ jobs:
           if [ -n "$src_primary" ] && [ -f "$src_primary" ]; then
             mv "$src_primary" "$RUNNER_TEMP/gcp-adc.json"
             chmod 600 "$RUNNER_TEMP/gcp-adc.json"
-            echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/gcp-adc.json" >> "$GITHUB_ENV"
-            echo "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=$RUNNER_TEMP/gcp-adc.json" >> "$GITHUB_ENV"
-            echo "GOOGLE_GHA_CREDS_PATH=$RUNNER_TEMP/gcp-adc.json" >> "$GITHUB_ENV"
+            {
+              echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/gcp-adc.json"
+              echo "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=$RUNNER_TEMP/gcp-adc.json"
+              echo "GOOGLE_GHA_CREDS_PATH=$RUNNER_TEMP/gcp-adc.json"
+            } >> "$GITHUB_ENV"
           fi
           if [ -n "$FALLBACK_ADC_SRC" ] && [ -f "$FALLBACK_ADC_SRC" ]; then
             mv "$FALLBACK_ADC_SRC" "$RUNNER_TEMP/gcp-adc-fallback.json"
@@ -508,7 +510,7 @@ jobs:
             echo "::error::Provide either issue_number or release_tag, not both."
             exit 1
           fi
-          if ! printf '%s' "$INPUT_RELEASE_TAG" | grep -qxE 'v[0-9A-Za-z._-]+'; then
+          if [[ ! "$INPUT_RELEASE_TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
             echo "::error::release_tag \"$INPUT_RELEASE_TAG\" is not a valid tag name (expected vX.Y.Z)."
             exit 1
           fi
