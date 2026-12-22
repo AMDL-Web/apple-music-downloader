@@ -1,42 +1,68 @@
-# AMDL
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./apps/desktop/internal/brand/assets/mark-dark.png">
+    <img src="./apps/desktop/internal/brand/assets/mark-light.png" width="96" height="96" alt="">
+  </picture>
+  <br>
+  AMDL
+</h1>
 
 <p align="center">
-  <a href="https://amdl.dev"><img src="https://img.shields.io/badge/website-amdl.dev-111827" alt="Website"></a>
-  <a href="https://demo.amdl.dev"><img src="https://img.shields.io/badge/live_demo-demo.amdl.dev-2563EB" alt="Try Live Demo"></a>
-  <a href="https://github.com/AMDL-Web/apple-music-downloader/releases"><img src="https://img.shields.io/github/v/release/AMDL-Web/apple-music-downloader?label=release" alt="Latest release"></a>
-  <a href="https://github.com/AMDL-Web/apple-music-downloader/actions/workflows/main.yml"><img src="https://github.com/AMDL-Web/apple-music-downloader/actions/workflows/main.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/AMDL-Web/apple-music-downloader/pkgs/container/apple-music-downloader"><img src="https://img.shields.io/badge/ghcr.io-amd64%20%2B%20arm64-blue" alt="GHCR"></a>
-  <img src="https://img.shields.io/github/go-mod/go-version/AMDL-Web/apple-music-downloader" alt="Go version">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-green" alt="AGPL-3.0"></a>
+  <strong>Build a local library from Apple Music.</strong><br>
+  Download lossless ALAC or FLAC with cover art, tags, and synced lyrics.
 </p>
 
-<p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
-
-**The fastest Apple Music downloader — pure Go, zero CGO, zero FFmpeg, zero external wrapper.**
-
-Downloads songs, albums, music videos, playlists, artists, stations, and `isrc:` lookups directly to local disk (up to 24-bit/192 kHz Lossless ALAC, optional pure-Go lossless FLAC conversion, Dolby Atmos, and up to 4K/HDR/Dolby Vision/Atmos HLS Music Videos). One pure-Go engine powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 4-tool progressive-disclosure MCP server covering 73 capabilities.
-
 <p align="center">
-  <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Apple Silicon (.dmg)"></a>
-  <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/Windows_x64-setup.exe-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 (setup.exe)"></a>
-  <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/Windows_x64_Portable-.tar.gz-0369A1?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Portable (.tar.gz)"></a>
+  <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/github/v/release/AMDL-Web/apple-music-downloader?label=Release&amp;logo=github&amp;logoColor=white&amp;labelColor=24292F&amp;color=D63863" alt="Latest stable release"></a>
+  <a href="https://github.com/AMDL-Web/apple-music-downloader/releases"><img src="https://img.shields.io/github/downloads/AMDL-Web/apple-music-downloader/total?label=Downloads&amp;labelColor=24292F&amp;color=B46A05" alt="Total GitHub release downloads"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/AMDL-Web/apple-music-downloader?labelColor=24292F&amp;color=087CB8" alt="Go version"></a>
+  <a href="https://github.com/AMDL-Web/apple-music-downloader/actions/workflows/main.yml"><img src="https://img.shields.io/github/actions/workflow/status/AMDL-Web/apple-music-downloader/main.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white&amp;labelColor=24292F" alt="Main workflow status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-7460D8?labelColor=24292F" alt="AGPL-3.0 license"></a>
 </p>
+
 <p align="center">
-  <sub><a href="#linux-install">Linux CLI install</a> · <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest">All releases &amp; SHA256</a> · <a href="#docker-compose">Docker / NAS</a> · <a href="#cloudflare-web">Cloudflare Web</a></sub>
-</p>
-<p align="center">
-  <strong>Want to try it first?</strong> Open <a href="https://demo.amdl.dev"><strong>demo.amdl.dev</strong></a> — full WebAssembly demo, runs in your browser.
+  <sub>
+    <a href="#quick-start">Download</a> ·
+    <a href="https://demo.amdl.dev">Live demo</a> ·
+    <a href="docs/README.md">Docs</a> ·
+    <a href="https://amdl.dev">Website</a> ·
+    <a href="README.zh-CN.md">简体中文</a>
+  </sub>
 </p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-hero-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-hero-light.webp">
-    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL Desktop App in Album Glass theme showing a completed 48-track 16-bit/44.1 kHz ALAC soundtrack download (649.5 MB in 6 seconds) with active sidebar Music Video mini-player, per-track status, 2-account cross-region load-balancing activity log, and adaptive dark and light themes">
+    <img src="./docs/assets/desktop-hero-light.webp" width="100%" alt="AMDL Desktop showing a completed soundtrack download, individual track status, and a music video playing in the sidebar">
   </picture>
   <br>
-  <sub>2 Gbps link · 2-account load balancing (JP 39 · CN 10, 6.34 s) — Album Glass with live MV mini-player</sub>
+  <sub>48 ALAC tracks · 649.5 MB in 6.34 s · Two accounts on a 2 Gbps connection</sub>
 </p>
+
+## Quick start
+
+Downloads require an active **Apple Music subscription**. The desktop app includes the download engine.
+
+| [Stable desktop](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) | x64 | ARM64 |
+| --- | --- | --- |
+| **Windows** | [Installer .exe](https://amdl.dev/dl/win-x64) · [Portable .tar.gz](https://amdl.dev/dl/win-x64-portable) | [Installer .exe](https://amdl.dev/dl/win-arm64) · [Portable .tar.gz](https://amdl.dev/dl/win-arm64-portable) |
+| **macOS** | [Intel .dmg](https://amdl.dev/dl/mac-intel) | [Apple Silicon .dmg](https://amdl.dev/dl/mac-arm64) |
+| **Linux** | [.deb](https://amdl.dev/dl/deb-x64) · [.tar.gz](https://amdl.dev/dl/linux-x64) | [.deb](https://amdl.dev/dl/deb-arm64) · [.tar.gz](https://amdl.dev/dl/linux-arm64) |
+
+1. Download a package from the table. Choose x64 for most Windows PCs or Apple Silicon for M-series Macs.
+2. Open the app, sign in with your Apple ID, and choose a folder for your music.
+3. Paste an album or playlist link on the Home screen, or search for a song. Select **Download**.
+
+[Desktop setup](docs/install.md#the-desktop-app) · [Linux CLI](#linux-install) · [Docker / NAS](#docker-compose) · [Cloudflare Workers](#cloudflare-web)
+
+<a id="other-highlights"></a>
+
+## Highlights
+
+- **Music and videos.** Download lossless ALAC up to 24-bit/192 kHz, convert to FLAC, or choose Dolby Atmos or AAC. Music videos support HDR, Dolby Vision, and captions. [4K has additional requirements](#limits).
+- **Artwork and lyrics.** Save cover art up to 5000 px or download animated artwork. Embed lyrics or save `.lrc` and `.ttml` files with word timing, translations, and romanization.
+- **Library organization.** Download songs, albums, playlists, artist catalogs, and stations. Use `isrc:` to find a specific recording. Preview custom [naming and tagging rules](docs/processing-rules.md) on tracks in your library.
+- **Automatic sync.** With [library sync](docs/automation.md#library-sync) enabled, adding a song to your Apple Music library on your phone prompts AMDL to download the whole album.
 
 <table>
   <tr>
@@ -44,12 +70,12 @@ Downloads songs, albums, music videos, playlists, artists, stations, and `isrc:`
       <!-- Recapture at 1920×1200: YOASOBI アイドル, 13.80 s (天才的なアイドル lit, 様 dim), all three corner controls hidden. -->
       <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL Desktop playing YOASOBI’s アイドル in 24-bit/96 kHz ALAC, with word-synced lyrics beside the cover art">
       <br>
-      <sub>Lossless player with word-synced lyrics &amp; glow</sub>
+      <sub>Lossless playback with word-synced lyrics</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/assets/desktop-player-spatial.webp" width="100%" alt="AMDL Desktop Dolby Atmos Spatial Stage in Orbit view playing Hitsujibungaku’s Burning with 15 live decoded audio objects, 3D speaker layout, and per-object spectrum ribbon">
       <br>
-      <sub>Dolby Atmos Spatial Stage with live 3D tracking</sub>
+      <sub>Live 3D view of Dolby Atmos audio objects</sub>
     </td>
   </tr>
   <tr>
@@ -60,7 +86,7 @@ Downloads songs, albums, music videos, playlists, artists, stations, and `isrc:`
         <img src="./docs/assets/desktop-queue-dark.webp" width="100%" alt="AMDL Desktop Queue screen in Album Glass theme showing recent completed Hi-Res ALAC downloads and the active sidebar audio mini-player">
       </picture>
       <br>
-      <sub>Album Glass queue, cover strip &amp; sync mini-player</sub>
+      <sub>Download queue and mini-player</sub>
     </td>
     <td width="50%" align="center">
       <picture>
@@ -69,60 +95,33 @@ Downloads songs, albums, music videos, playlists, artists, stations, and `isrc:`
         <img src="./docs/assets/desktop-mv-detail-dark.webp" width="100%" alt="AMDL Desktop full-bleed 16:9 Music Video download detail theater showing YOASOBI’s 祝福 alongside a live sidebar Music Video mini-player">
       </picture>
       <br>
-      <sub>16:9 Music Video theater &amp; live sidebar mini-video</sub>
+      <sub>Widescreen music videos and sidebar playback</sub>
     </td>
   </tr>
 </table>
-
-## Why it's so fast
-
-**The core idea is to push every local cost outside necessary network transfers close to zero, and hide the remaining requests behind the download via parallelism — so total download speed depends almost entirely on your bandwidth.**
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/download-pipeline-speed-en-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/download-pipeline-speed-en-light.svg">
-    <img src="./docs/assets/download-pipeline-speed-en-dark.svg" width="100%" alt="AMDL parallel download pipeline trace: 245.1 MiB Hotel California in 4.49 s and Dolby Atmos Blinding Lights in 0.99 s (median of 3 clean runs), with T=0ms cover prefetch warming the head free slot, lyrics, FairPlay key prefetch, and live decrypt+verify all overlapping CDN transfer and only 3.5–5.5 ms of zero-copy faststart tagging and commit">
-  </picture>
-</p>
-
-- **Everything parallelizable hides behind CDN transfer:** At job `T = 0 ms` right after metadata resolves, **artwork prefetches into memory** so track 1 already knows the cover size before opening `.m4a`; meanwhile **FairPlay keys and lyrics** fetch concurrently in the background, and decryption and verification start immediately once keys arrive, running **live as chunks download** with `0 ms` extra wait when the download finishes.
-- **Saturate your bandwidth:** Tracks ≥16 MiB automatically use **4-stream concurrent Range transfers** with slow-edge tail hedging, bypassing single-stream throttling and stall spikes while preserving resumable encrypted checkpoints.
-- **Millisecond local overhead & streaming-ready M4A:** In-process pure-Go engine via [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) (no external wrapper or QEMU); hot paths for **FairPlay AES decryption, ALAC packet scanning, and Atmos CRC-16 verification** are hand-written zero-CGO `amd64` / `arm64` **Plan 9 assembly** (AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL). Pure-Go M4A muxing reserves space at the front and tags **faststart files (`ftyp → moov → mdat`) in place** without rewriting `mdat` when the tags fit. Remaining space sits beside `ilst` for compatible tag editors. See [historical benchmarks](docs/benchmarks.md).
-
-## Other highlights
-
-- **Full-fidelity audio, Music Videos, optional FLAC, artwork & lyrics:** Lossless ALAC (up to 24-bit/192 kHz), built-in pure-Go lossless ALAC → FLAC conversion, Dolby Atmos (`ec3` / `ac3`), Classic AAC (`aac-classic`) & AAC fallback, Classic `.m4v` and up to **4K / HDR / Dolby Vision / Dolby Atmos HLS `.mp4` Music Videos** with closed captions, up to 5000px static & motion artwork, and word-synced `.lrc` / `.ttml` lyrics (with translations and romanization).
-- **Built-in lossless & MV playback, AI-assisted processing rules & custom themes:** The desktop app (local or remote) and the WebAssembly web console at `/wasm/` share the same Go audio/video playback engine (with Dolby Atmos Spatial Stage, word-synced lyrics, and 16:9 cinema MV playback) and stream directly from Apple’s CDN. Other features include visual/JSON processing rules with presets, real-library preview, localized AI prompt/error-fix export, pre-save CLI/HTTP/MCP validation, and rule bundles; custom themes, 16-bit blurred wallpapers, and one-click `amdl` CLI installation from Desktop.
-- **In-process multi-account native engine:** Built directly on [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) across macOS, Windows, and Linux (`amd64` / `arm64`) — sign in directly with Apple ID + 2FA with zero external wrapper daemon, QEMU, Docker, or Linux user namespaces.
-- **Hands-free automation & diagnostics:** Automated Apple Music library sync, 10 built-in webhook presets (**Plex**, **Jellyfin**, **Emby**, **Navidrome**, **ntfy**, **Bark**, **Telegram**, **Discord**, **Slack**, **Gotify**) with debouncing, system alerts, and custom exec hooks, plus one-click sanitized diagnostic ZIP export.
 
 <a id="web-console"></a>
 
 ## Four ways to use one engine
 
-Every surface talks to the same Go core (`internal/`) over `/api/v1` REST and Server-Sent Events:
+AMDL’s pure-Go engine supports multiple accounts and two-factor authentication. It runs without FFmpeg or an external wrapper.
 
-| Surface | Directory | What you get | Guide |
-| --- | --- | --- | --- |
-| **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), macOS Developer ID signed & notarized, built-in lossless player, custom themes & wallpapers, one-click CLI install, standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
-| **Web Console & Standalone Web** | `apps/console`, `workers/web` | On-demand WebAssembly Web Console at `/wasm/` with pure-Go lossless & MV playback, plus the zero-build classic Preact console embedded at `/console/` (`476 KiB` pre-compressed gzip, kept in maintenance mode) and a one-click Cloudflare Workers personal web app template | [Deployment](docs/deployment.md) · [Cloudflare Web](#cloudflare-web) |
-| **CLI & TUI** | `apps/amdl` | JSON-first CLI for scripts (`amdl cli search "<task>"`), 20 Hz interactive terminal UI (`amdl`), login background service (`amdl service install`) | [CLI & TUI](docs/cli.md) |
-| **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 73 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
+| Interface | What you can do | Guide |
+| --- | --- | --- |
+| **Desktop app** | Download locally or on a remote server, play lossless music and videos, and customize themes and wallpapers. Available in English, Simplified and Traditional Chinese, and Japanese. | [Desktop](docs/install.md#the-desktop-app) |
+| **Web console** | Open the classic console at `/console/` or enable the WebAssembly app at `/wasm/` for built-in playback. | [Deployment](docs/deployment.md) · [Standalone web app](#cloudflare-web) |
+| **CLI & TUI** | Run `amdl` for an interactive terminal or use `amdl cli` for JSON output in scripts. | [CLI & TUI](docs/cli.md) |
+| **API & MCP** | Track jobs over `/api/v1` and SSE, or connect an AI assistant through `amdl mcp`. | [API](docs/api.md) · [OpenAPI](internal/api/openapi.yaml) · [MCP](docs/cli.md#mcp-server) |
 
-## Quick start
+## More ways to install
 
-You need an active Apple Music subscription. Pick whichever setup fits your machine:
-
-### 1. Desktop app (recommended for macOS / Windows)
-
-Click a download badge above to grab the package for your platform from [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) (macOS `.dmg` / Windows `setup.exe` / Windows portable `.tar.gz`). macOS builds are notarized by Apple and support Ed25519-verified in-app auto-updates (Windows installers are not signed yet; choose *More info › Run anyway* on SmartScreen). On first launch, sign straight into your Apple Music account in-app. See [docs/install.md](docs/install.md#the-desktop-app).
+Find other versions and `SHA256SUMS` on [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases). The desktop app supports in-app updates. The macOS builds are notarized by Apple. Windows installers are unsigned, and a portable `.tar.gz` is also available. See the [desktop installation guide](docs/install.md#the-desktop-app) for system requirements and package names.
 
 <a id="linux-install"></a>
 
-### 2. Linux (recommended via terminal)
+### Linux CLI
 
-Single-binary CLI, embedded web console, and login background service (automatically verifies `SHA256SUMS`):
+Install the CLI and embedded web console, enable the background service, and sign in. The installer checks the download against `SHA256SUMS`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/main/deploy/install/install.sh | sh
@@ -130,40 +129,37 @@ amdl service install
 amdl wrapper login
 ```
 
-For the Linux desktop GUI, download the `.deb` package (Debian / Ubuntu) from [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) and install via terminal:
-
-```bash
-sudo apt install ./amdl-desktop_<version>_amd64.deb
-```
-
-On other distros, unpack `amdl-desktop-<version>-linux-<arch>.tar.gz` (`amd64` or `arm64`) and run `amdl-desktop` (requires GTK 4.14+, with in-app delta auto-updates). PowerShell, Homebrew, Scoop, simulate mode (`make dev`, no Apple ID required), and running from source (`go run ./apps/amdl serve`): [docs/install.md](docs/install.md).
+You can also install the CLI via [Homebrew, Scoop, or PowerShell](docs/install.md#install-the-binary). If you already have the desktop app, install its bundled CLI from **Settings › General › Command-line tool**.
 
 <a id="docker-compose"></a>
 
-### 3. Docker Compose (NAS / server)
+### Docker Compose (NAS / server)
 
-Copy [`deploy/docker-compose.yml`](deploy/docker-compose.yml) to an empty directory, create `./data/downloads` first so Docker does not auto-create it as `root:root`, and start the container:
+Copy [`deploy/docker-compose.yml`](deploy/docker-compose.yml) into an empty directory. Create the downloads folder before starting the [container](https://github.com/AMDL-Web/apple-music-downloader/pkgs/container/apple-music-downloader) so Docker doesn’t create it as `root`.
 
 ```bash
 mkdir -p data/downloads
 docker compose up -d
 ```
 
-Open `http://localhost:18080/`, go to **Settings › Account**, and sign in directly with your Apple ID (you can switch to the WebAssembly desktop-grade Web Console at `/wasm/` from the Console banner or Settings; the classic `/console/` remains available under maintenance). Finished files land in `./data/downloads`. Full Docker, `PUID`/`PGID`, prerelease tag, `/wasm/`, reverse-proxy, and Cloudflare WARP options: [docs/deployment.md](docs/deployment.md).
+Open <http://localhost:18080/console/> and sign in under **Settings › Account**. Files go to `./data/downloads`. See the [deployment guide](docs/deployment.md) for permissions, reverse proxies, and network settings.
 
 <a id="cloudflare-web"></a>
 
-### 4. Cloudflare Workers (one-click personal web app)
+### Cloudflare Workers personal web app
 
 <p>
   <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/AMDL-Web/apple-music-downloader/tree/main/workers/web"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a>
 </p>
 
-Deploy your own standalone AMDL browser app on your personal Cloudflare account in one click (**no VPS, no NAS, no R2 bucket, and no CLI required**). Both the UI and pure-Go backend run locally inside your browser via WebAssembly:
+Deploy AMDL to your Cloudflare account without a VPS, NAS, or R2 bucket. Both the interface and the Go backend run in your browser via WebAssembly. Chromium browsers can write directly to a local folder. Other browsers download one ZIP per job.
 
-- **Full personal app experience:** On first launch, sign in to your Apple Music account and pick a local downloads folder (Chromium File System Access API, or automatic per-job ZIPs in other browsers) just like the desktop app — sessions, keys, settings, and history stay strictly in browser IndexedDB.
-- **Follows AMDL releases automatically:** Defaults to the `stable` release channel via edge-cached upstream delivery, showing one-click sidebar update prompts whenever a new AMDL version ships. Your Worker runs its own isolated, zero-knowledge same-origin `/wisp/` relay (port 443 allowlist only; audio and cover art fetch directly from Apple’s CDN).
-- **Customize anytime in Cloudflare Dashboard:** To follow prereleases or tweak settings after deploying, add plain variables under your Worker’s **Settings › Variables and Secrets** (takes effect immediately, no CLI needed):
+The app follows stable releases by default. See the [self-hosting guide](workers/web/README.md) for update channels, themes, Cloudflare Access, and optional private R2 storage.
+
+<details>
+<summary>Common Cloudflare settings</summary>
+
+Change these variables under **Settings › Variables and Secrets** in your Worker.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -174,7 +170,45 @@ Deploy your own standalone AMDL browser app on your personal Cloudflare account 
 | `WISP_ENABLED` | `true` | Set `false` to disable the built-in `/wisp/` endpoint (`WISP_URL` sets an external `wss://` relay). |
 | `AMDL_WRAPPER_URL` | *(empty)* | Optional credential-free remote wrapper URL seeded once on fresh browser DB init. |
 
-To keep a personal custom-domain instance private, place **Cloudflare Access** in front of it. Full variable reference, `seedConfig` defaults, and the optional **self-managed private R2 bucket** mode (100% independent of `demo.amdl.dev` via `publish.mjs`): [workers/web/README.md](workers/web/README.md).
+</details>
+
+## Library layout & automation
+
+AMDL groups tracks by album artist and album. Song, album, and artist downloads share one deduplicated library. Playlists and stations get separate folders. The [default paths](docs/download-pipeline.md#output-paths) below start at `download.downloads_dir` (`./data/downloads` in Docker).
+
+```text
+downloads/
+├── library/{AlbumArtist}/{AlbumName}/
+│   ├── cover.jpg
+│   └── 01. {SongName}.m4a        # or .flac (lossless_format=flac) + optional .lrc / .ttml and CD1/ disc subfolders
+├── playlists/{PlaylistName}/
+└── stations/{StationName}/
+```
+
+- **Files and tags.** Use `download.disc_folder_format` to split multi-disc albums into folders and `download.disabled_tags` to omit tags. Customize file names and tags with [processing rules](docs/processing-rules.md) or the [guide for AI agents](docs/processing-rules-ai.md).
+- **Lyrics and volume.** Set timing and extra lines for `.lrc` files separately from embedded lyrics. [ReplayGain](docs/download-pipeline.md#replaygain) is off by default. In `album` mode, completing a partial album updates tags on previously downloaded stereo tracks of the same quality.
+- **Automation.** [Built-in webhooks](docs/automation.md) refresh Plex, Jellyfin, Emby, and Navidrome. Send notifications via ntfy, Bark, Telegram, Discord, Slack, or Gotify. You can also [run your own commands](configs/hooks.example.yaml).
+
+## Why it's so fast
+
+While tracks download, AMDL verifies the audio and fetches artwork and lyrics in parallel. In a [four-album benchmark](docs/hiro-benchmarks.md) capped at 55 MB/s, **74 tracks (3.94 GiB) took 77.39 seconds**. The theoretical minimum was 76.96 seconds.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/download-pipeline-speed-en-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/download-pipeline-speed-en-light.svg">
+    <img src="./docs/assets/download-pipeline-speed-en-dark.svg" width="100%" alt="AMDL parallel download pipeline trace: 245.1 MiB Hotel California in 4.49 s and Dolby Atmos Blinding Lights in 0.99 s (median of 3 clean runs), with T=0ms cover prefetch warming the head free slot, lyrics, FairPlay key prefetch, and live decrypt+verify all overlapping CDN transfer and only 3.5–5.5 ms of zero-copy faststart tagging and commit">
+  </picture>
+</p>
+
+<details>
+<summary>Download pipeline and file layout</summary>
+
+- **Everything parallelizable hides behind CDN transfer:** At job `T = 0 ms` right after metadata resolves, **artwork prefetches into memory** so track 1 already knows the cover size before opening `.m4a`; meanwhile **FairPlay keys and lyrics** fetch concurrently in the background, and decryption and verification start immediately once keys arrive, running **live as chunks download** with `0 ms` extra wait when the download finishes.
+- **Saturate your bandwidth:** Tracks ≥16 MiB automatically use **4-stream concurrent Range transfers** with slow-edge tail hedging, bypassing single-stream throttling and stall spikes while preserving resumable encrypted checkpoints.
+- **Millisecond local overhead & streaming-ready M4A:** In-process pure-Go engine via [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) (no external wrapper or QEMU); hot paths for **FairPlay AES decryption, ALAC packet scanning, and Atmos CRC-16 verification** are hand-written zero-CGO `amd64` / `arm64` **Plan 9 assembly** (AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL). Pure-Go M4A muxing reserves space at the front and tags **faststart files (`ftyp → moov → mdat`) in place** without rewriting `mdat` when the tags fit. Remaining space sits beside `ilst` for compatible tag editors. See [historical benchmarks](docs/benchmarks.md).
+
+</details>
 
 ## Architecture & verified performance
 
@@ -184,7 +218,10 @@ To keep a personal custom-domain instance private, place **Cloudflare Access** i
 
 AMDL runs Apple Music provisioning, FairPlay key acquisition, and hardware-accelerated AES-128-CBC decryption natively in-process via [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) and streams samples directly into the pure-Go progressive M4A muxer so no whole-track plaintext ever touches disk. See [docs/architecture.md](docs/architecture.md) and [docs/download-pipeline.md](docs/download-pipeline.md) for the full track statechart, concurrency pools, and codec fallback chain.
 
-Measured performance summary (full methodology, hardware provenance, and historical baselines in [docs/benchmarks.md](docs/benchmarks.md)):
+<details>
+<summary>Benchmark results and comparisons with earlier versions</summary>
+
+The [benchmark report](docs/benchmarks.md) gives the hardware, methodology, and historical baselines.
 
 | Area | Measured result |
 | --- | --- |
@@ -194,38 +231,18 @@ Measured performance summary (full methodology, hardware provenance, and histori
 | **SQLite Schema v10 (133k rows)** | `43.1 ms` atomic migration; `canonical_key` `58.00 → 0.68 ms` (**85.3×**), `ListJobs` top 50 `479 → 17.5 µs` (**27.4×**), `MilestonesAfter(95k)` **5.7×**, per-track WAL commits **-50%** |
 | **Clients & I/O** | Web Console gzip `1,254 → 419 KiB` (**-66.6%**), Desktop tray hide frees up to **384 MiB** & `<= 3 allocs/row`, TUI ANSI **-4.7% to -18.5%** |
 
-## Library layout & automation
-
-You can omit individual M4A and FLAC tags with `download.disabled_tags` and configure `.lrc` timing and extra lines separately from embedded lyrics. [ReplayGain](docs/download-pipeline.md#replaygain) is off by default. In `album` mode, completing a partial album also updates the tags of previously downloaded stereo tracks of the same quality.
-
-Songs, albums, and artists converge into one deduplicated library under `download.downloads_dir` (`./data/downloads` in Docker), with optional multi-disc folders (`download.disc_folder_format`), [processing rules for names and tags](docs/processing-rules.md) with [a guide for AI agents](docs/processing-rules-ai.md), standalone covers, and `.lrc` / `.ttml` sidecars:
-
-```text
-downloads/
-├── library/{PrimaryAlbumArtist}/{AlbumName}/
-│   ├── cover.jpg
-│   └── 01. {SongName}.m4a        # or .flac (lossless_format=flac) + optional .lrc / .ttml and CD1/ disc subfolders
-├── playlists/{PlaylistName}/
-└── stations/{StationName}/
-```
-
-Runtime settings and webhooks live in SQLite (`amdl.db`) with optional partial overrides in `configs/config.yaml` (full reference in [`configs/config.example.yaml`](configs/config.example.yaml), [docs/configuration.md](docs/configuration.md), and [docs/download-pipeline.md#output-paths](docs/download-pipeline.md#output-paths)). Trigger media-server refreshes or notifications on job and system events with 10 built-in webhook presets or optional exec hooks ([`configs/hooks.example.yaml`](configs/hooks.example.yaml)), or auto-download newly added Apple Music library songs via **Library sync** ([docs/automation.md](docs/automation.md)).
+</details>
 
 ## Documentation
 
-| Page | Covers |
+| Topic | Guides |
 | --- | --- |
-| [docs/install.md](docs/install.md) | Desktop app, binary install scripts, Homebrew / Scoop, in-process account login, background service |
-| [docs/deployment.md](docs/deployment.md) | Docker Compose, single-container NAS/VPS image, Cloudflare WARP `catalog.proxy`, mounts, `PUID`/`PGID`, reverse proxies |
-| [workers/web/README.md](workers/web/README.md) | One-click Cloudflare Workers personal web app template, runtime variables, Cloudflare Access privacy setup, and optional self-managed R2 archive |
-| [docs/configuration.md](docs/configuration.md) | SQLite runtime config (`amdl.db`), optional `config.yaml` overrides, `AMDL_*` env vars, live vs restart keys |
-| [docs/cli.md](docs/cli.md) | `amdl` CLI JSON contracts, exit codes, 20 Hz TUI, and 4-tool progressive-disclosure MCP server |
-| [docs/api.md](docs/api.md) | `/api/v1` curl examples, job overrides, error codes, SSE resumption ([OpenAPI](internal/api/openapi.yaml)) |
-| [docs/architecture.md](docs/architecture.md) | Process lifecycle, package boundaries, storage, [repository layout](docs/architecture.md#repository-layout), and [reading map](docs/architecture.md#reading-map) |
-| [docs/download-pipeline.md](docs/download-pipeline.md) | Track statechart, pure-Go mux & verify, adaptive Range, concurrency pools, lyrics, output paths |
-| [docs/automation.md](docs/automation.md) | Job & system hooks (10 built-in presets + exec) and Apple Music library sync |
-| [docs/benchmarks.md](docs/benchmarks.md) | Verified performance benchmarks and historical v2.0 / v1.x snapshots |
-| [docs/README.md](docs/README.md) | Complete index of all documentation pages |
+| Installation | [Desktop and CLI](docs/install.md) · [Docker and NAS](docs/deployment.md) · [Cloudflare Workers](workers/web/README.md) |
+| Library setup | [Configuration](docs/configuration.md) · [Example config](configs/config.example.yaml) · [Processing rules](docs/processing-rules-examples.md) · [Automation](docs/automation.md) |
+| Integration | [CLI](docs/cli.md) · [MCP](docs/cli.md#mcp-server) · [REST and SSE](docs/api.md) · [OpenAPI](internal/api/openapi.yaml) |
+| Development | [Repository layout](docs/architecture.md#repository-layout) · [Reading map](docs/architecture.md#reading-map) · [Download pipeline](docs/download-pipeline.md) · [Benchmarks](docs/benchmarks.md) |
+
+[Browse all documentation](docs/README.md)
 
 ## Limits
 

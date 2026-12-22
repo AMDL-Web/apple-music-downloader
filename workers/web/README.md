@@ -172,6 +172,23 @@ node publish.mjs --config ./my-instance.json cleanup [--apply]
 - **`profiles/self-hosted.json`** (default): personal production web app (`AMDL`, zero demo branding), single-step launch, tracks `stable` releases via `upstreamOrigin`, zero R2 required, `album-glass` default theme, built-in same-origin `/wisp/` relay.
 - **`profiles/demo.json`**: official `demo.amdl.dev` configuration backed by `amdl-demo-builds` R2 bucket with 4-step privacy & relay walkthrough, `main` (default) / `stable` / `rc` channels, pre-filled demo wrapper URL, and `seedConfig`.
 
+### Desktop download links on amdl.dev
+
+The official `amdl-demo` deployment also handles `amdl.dev/dl/*` for the
+[desktop download table](../../README.md#quick-start). The rest of the site
+stays on GitHub Pages. Personal deployments do not register this route.
+
+The Worker uses a HEAD request to read GitHub's latest stable tag, then
+redirects to the versioned release asset. GitHub serves the file. If the
+lookup fails or returns an unexpected tag, the browser opens the latest
+release page. Unknown package names return 404.
+
+When changing the package names or adding shortcuts, update both READMEs
+and the router together. Check the route with
+`AMDL_WEB_PROFILE=demo npm run dry-run` from this directory. After deploying
+the Worker, verify that `curl -fsSIL https://amdl.dev/dl/win-x64` ends at the
+expected GitHub attachment before publishing the new links.
+
 ## Tests
 
 ```bash

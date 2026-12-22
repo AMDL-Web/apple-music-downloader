@@ -75,6 +75,42 @@ export const pageHeaders = {
 export const unavailable = (status = 404) =>
   new Response(null, { status, headers: { "Cache-Control": "no-store" } });
 
+const releases = "https://github.com/AMDL-Web/apple-music-downloader/releases";
+const desktopPackages = new Map();
+for (const [cpu, arch] of [["x64", "amd64"], ["arm64", "arm64"]]) {
+  desktopPackages.set(`win-${cpu}`, v => `amdl-desktop-setup-${v}-${arch}.exe`);
+  desktopPackages.set(`win-${cpu}-portable`, v => `amdl-desktop-${v}-windows-${arch}.tar.gz`);
+  desktopPackages.set(cpu === "x64" ? "mac-intel" : "mac-arm64", v => `amdl-desktop-${v}-${arch}.dmg`);
+  desktopPackages.set(`deb-${cpu}`, v => `amdl-desktop_${v}_${arch}.deb`);
+  desktopPackages.set(`linux-${cpu}`, v => `amdl-desktop-${v}-linux-${arch}.tar.gz`);
+}
+
+// The asset names include the version, so GitHub's latest/download/<name>
+// cannot address them. Read only the tag redirect and let GitHub serve the file.
+async function desktopDownload(slug, fetchFn) {
+  const filename = desktopPackages.get(slug);
+  if (!filename) return unavailable();
+  const latest = `${releases}/latest`;
+  const redirect = location => new Response(null, {
+    status: 302, headers: { Location: location, "Cache-Control": "no-store" },
+  });
+  try {
+    const response = await fetchFn(latest, {
+      method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(5000),
+    });
+    const prefix = `${releases}/tag/v`;
+    const location = response.headers.get("Location") || "";
+    const version = location.startsWith(prefix) && location.slice(prefix.length);
+    if (response.status === 302 && version && /^\d+\.\d+\.\d+$/.test(version)) {
+      return redirect(`${releases}/download/v${version}/${filename(version)}`);
+    }
+    console.warn("Unexpected GitHub latest release redirect", response.status);
+  } catch (error) {
+    console.warn("Could not resolve the latest desktop release", error.message);
+  }
+  return redirect(latest);
+}
+
 async function readLiveIndex(bucket, { upstreamOrigin = "", fetchFn = fetch, cache, requestOrigin = "", ctx } = {}) {
   if (bucket) {
     const obj = await bucket.get("v1/index.json");
@@ -135,6 +171,11 @@ export async function serveBuild(request, bucket, cache, ctx, options = {}) {
   const telemetryEnv = options.env || null;
   const startedAt = Date.now();
   const url = new URL(request.url);
+
+  if (url.pathname.startsWith("/dl/")) {
+    if (url.origin !== "https://amdl.dev" || instance?.mode !== "demo") return unavailable();
+    return desktopDownload(url.pathname.slice(4), fetchFn);
+  }
 
   if (url.pathname === "/" || url.pathname === "/index.html") {
     const lang = pickLocaleTag(request.headers.get("Accept-Language") || "");
