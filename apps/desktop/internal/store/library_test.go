@@ -1215,6 +1215,343 @@ func TestTabSwitchSkipsRedundantReadWhenCacheMatchesStatus(t *testing.T) {
 	mu.Unlock()
 }
 
+// Reconciling inline marks clears stale Library.Marks, Library.Kept, and
+// Records.marks entries when the server returns Resource == nil (such as after
+// ClearHistory with SkippedActive > 0 or an external delete) without clobbering
+// still-present or unrelated resources.
+func TestMergeAppleItemMarksClearsStaleNilResourcesWithoutClobberingOthers(t *testing.T) {
+	t.Parallel()
+	var (
+		mu      sync.Mutex
+		cleared bool
+	)
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/apple-library/status":
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{
+				{AccountID: "us", Default: true, Enabled: true, Available: true, Counts: map[string]int{"albums": 3}},
+			}})
+		case r.URL.Path == "/api/v1/apple-library/albums":
+			mu.Lock()
+			isCleared := cleared
+			mu.Unlock()
+			alb1 := domain.AppleLibraryItem{
+				Kind: "albums", ID: "l.a1", CatalogID: "alb1", URL: "https://music.apple.com/us/album/a/alb1", Name: "Deleted Album",
+			}
+			shared := domain.AppleLibraryItem{
+				Kind: "albums", ID: "l.sh", CatalogID: "shared-id", URL: "https://music.apple.com/us/album/s/shared-id", Name: "Shared ID Album",
+			}
+			if !isCleared {
+				alb1.Resource = &domain.ResourceMark{
+					Kind: domain.ResourceAlbum, ID: "alb1", State: domain.RecordComplete, TracksDone: 10, TracksWanted: 10, WantedAll: true,
+				}
+				shared.Resource = &domain.ResourceMark{
+					Kind: domain.ResourceAlbum, ID: "shared-id", State: domain.RecordComplete, TracksDone: 4, TracksWanted: 4, WantedAll: true,
+				}
+			}
+			alb2 := domain.AppleLibraryItem{
+				Kind: "albums", ID: "l.a2", CatalogID: "alb2", URL: "https://music.apple.com/us/album/b/alb2", Name: "Active Album",
+				Resource: &domain.ResourceMark{
+					Kind: domain.ResourceAlbum, ID: "alb2", State: domain.RecordNone, ActiveJobID: "job-active", TracksWanted: 8,
+				},
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{
+				Kind: "albums", Total: 3, Items: []domain.AppleLibraryItem{alb1, alb2, shared},
+			})
+		case r.URL.Path == "/api/v1/downloads/clear" && r.Method == http.MethodPost:
+			mu.Lock()
+			cleared = true
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(client.ClearDownloadsResult{
+				RemovedRecords: 2,
+				SkippedActive:  1,
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		}
+	})
+
+	s, settle := live(t, mux)
+	l := &s.Library
+	// Seed an unrelated playlist and a playlist sharing "shared-id".
+	l.Kept["pl-unrelated"] = true
+	l.Marks[domain.ResourceRef{Kind: domain.ResourcePlaylist, ID: "pl-unrelated"}] = &domain.ResourceMark{
+		Kind: domain.ResourcePlaylist, ID: "pl-unrelated", State: domain.RecordComplete, TracksDone: 5, TracksWanted: 5,
+	}
+	l.Kept["shared-id"] = true
+	l.Marks[domain.ResourceRef{Kind: domain.ResourcePlaylist, ID: "shared-id"}] = &domain.ResourceMark{
+		Kind: domain.ResourcePlaylist, ID: "shared-id", State: domain.RecordComplete, TracksDone: 3, TracksWanted: 3,
+	}
+
+	s.OpenLibrary()
+	settle(func() bool { return l.AppleStatus == SearchReady && !l.appleReading && l.Kept["alb1"] && l.Kept["alb2"] })
+	// Also simulate an earlier SSE mark for alb1 before ClearHistory ran.
+	s.putMark(domain.ResourceMark{
+		Kind: domain.ResourceAlbum, ID: "alb1", State: domain.RecordComplete, TracksDone: 10, TracksWanted: 10, WantedAll: true,
+	})
+
+	// ClearHistory reports SkippedActive > 0 so applyClearedHistory is skipped
+	// and readApple must reconcile deleted inline marks against the server.
+	s.ClearHistory("all")
+	settle(func() bool { return !l.appleReading && l.Mark(domain.ResourceAlbum, "alb1") == nil })
+
+	if l.Kept["alb1"] {
+		t.Fatalf("stale Kept[alb1] survived nil inline mark")
+	}
+	if m := s.RecordMark(domain.ResourceAlbum, "alb1"); m != nil {
+		t.Fatalf("stale Records.marks[alb1] survived nil inline mark: %+v", m)
+	}
+	if l.Mark(domain.ResourceAlbum, "alb2") == nil || !l.Kept["alb2"] {
+		t.Fatalf("active album mark was cleared unexpectedly: mark=%+v kept=%v", l.Mark(domain.ResourceAlbum, "alb2"), l.Kept["alb2"])
+	}
+	if l.Mark(domain.ResourcePlaylist, "pl-unrelated") == nil || !l.Kept["pl-unrelated"] {
+		t.Fatalf("unrelated playlist mark was clobbered")
+	}
+	if l.Mark(domain.ResourceAlbum, "shared-id") != nil {
+		t.Fatalf("deleted album mark for shared-id was not cleared")
+	}
+	if l.Mark(domain.ResourcePlaylist, "shared-id") == nil || !l.Kept["shared-id"] {
+		t.Fatalf("other resource kind sharing shared-id was clobbered: mark=%+v kept=%v", l.Mark(domain.ResourcePlaylist, "shared-id"), l.Kept["shared-id"])
+	}
+}
+
+// When a backend Apple Library sync completes while a 1-page refreshSyncPreview
+// is in flight (so status flips Current == nil and Counts[kind] == 400 while
+// only 200 items were fetched), the preview tracks the actual fetched count and
+// immediately triggers a full refresh to load all 400 items.
+func TestRefreshSyncPreviewCompletesFullListWhenSyncFinishesInFlight(t *testing.T) {
+	t.Parallel()
+	const total = 400
+	previewPage0Done := make(chan struct{})
+	var page0Once sync.Once
+	var (
+		mu        sync.Mutex
+		count     = 0
+		syncing   = true
+		inPreview = false
+	)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/apple-library/status":
+			mu.Lock()
+			waitPreview := inPreview && syncing && count == total
+			mu.Unlock()
+			if waitPreview {
+				// Wait for the speculative page-0 preview read to finish, then
+				// flip sync to completed before answering readApple's status.
+				select {
+				case <-previewPage0Done:
+				case <-r.Context().Done():
+					return
+				}
+				mu.Lock()
+				syncing = false
+				inPreview = false
+				mu.Unlock()
+			}
+			mu.Lock()
+			n, run := count, syncing
+			mu.Unlock()
+			entry := client.AppleLibraryAccountStatus{
+				AccountID: "cn", Default: true, Enabled: true, Available: true, State: "idle",
+				Counts: map[string]int{"albums": n},
+			}
+			if run {
+				entry.State = "running"
+				entry.Current = &client.AppleLibraryProgress{
+					ID: "als_race", Mode: "full", Trigger: "manual", Phase: "lists", Kind: "albums",
+					ItemsRead: map[string]int{"albums": n}, Totals: map[string]int{"albums": total},
+				}
+			} else {
+				entry.LastFullSyncAt = &now
+				entry.LastSync = &client.AppleLibraryRun{ID: "als_race", OK: true, FinishedAt: &now}
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{entry}})
+		case "/api/v1/apple-library/albums":
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			mu.Lock()
+			n := count
+			markPreviewDone := inPreview && offset == 0 && n == total
+			mu.Unlock()
+			end := min(offset+limit, n)
+			items := make([]domain.AppleLibraryItem, 0, max(0, end-offset))
+			for i := offset; i < end; i++ {
+				items = append(items, domain.AppleLibraryItem{Kind: "albums", ID: fmt.Sprintf("l.albums%d", i)})
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{
+				Kind: "albums", Items: items, Total: n, Offset: offset, SyncedAt: &now,
+			})
+			if markPreviewDone {
+				page0Once.Do(func() { close(previewPage0Done) })
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	s, settle := live(t, mux)
+	l := &s.Library
+	s.OpenLibrary()
+	settle(func() bool { return l.AppleStatus == SearchReady && l.AppleSyncing() && !l.appleReading })
+
+	// Advance server to 400 items while still syncing; PollAppleSync triggers
+	// refreshSyncPreview, during which sync finishes before status returns.
+	mu.Lock()
+	count = total
+	mu.Unlock()
+	// First status inside PollAppleSync sees syncing=true, count=400; enable the
+	// preview-race gate right after PollAppleSync would start refreshSyncPreview.
+	// Calling refreshSyncPreview directly after setting inPreview exercises the
+	// exact race deterministically without timing assumptions.
+	mu.Lock()
+	inPreview = true
+	mu.Unlock()
+	l.refreshSyncPreview(s)
+
+	settle(func() bool {
+		return !l.appleReading && l.AppleStatus == SearchReady && len(l.Apple.Items) == total
+	})
+	if err := inOrder(l.Apple.Items, "albums"); err != nil {
+		t.Fatalf("after preview-completion race refresh: %v", err)
+	}
+	if l.AppleLoadingMore {
+		t.Fatalf("AppleLoadingMore remained true after full refresh")
+	}
+	if l.AppleSyncing() {
+		t.Fatalf("AppleSyncing remained true after sync finished")
+	}
+	if got := l.appleSyncedCount["cn\x00albums"]; got != total {
+		t.Fatalf("appleSyncedCount = %d, want %d", got, total)
+	}
+}
+
+// Local record downloads and deletions occurring while the user is on another
+// tab invalidate appleCacheFresh() so switching back to Songs refreshes inline
+// server marks instead of serving stale cached Resource values.
+func TestCrossTabRecordMutationInvalidatesCachedAppleSongs(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Second)
+	const (
+		albumID = "alb-cross"
+		songID  = "song-cross"
+		songURL = "https://music.apple.com/us/song/x/" + songID
+	)
+	var (
+		mu         sync.Mutex
+		downloaded = false
+		songsReads = 0
+	)
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		done := downloaded
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/apple-library/status":
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{{
+				AccountID: "us", Default: true, Enabled: true, Available: true, State: "idle",
+				LastFullSyncAt: &now,
+				LastSync:       &client.AppleLibraryRun{ID: "run-1", OK: true, FinishedAt: &now},
+				Counts:         map[string]int{"albums": 1, "songs": 1},
+			}}})
+		case "/api/v1/apple-library/albums":
+			item := domain.AppleLibraryItem{
+				Kind: "albums", ID: "l.alb1", CatalogID: albumID,
+				URL: "https://music.apple.com/us/album/x/" + albumID, Name: "Cross Album",
+			}
+			if done {
+				item.Resource = &domain.ResourceMark{
+					Kind: domain.ResourceAlbum, ID: albumID, State: domain.RecordComplete,
+					TracksDone: 1, TracksWanted: 1, WantedAll: true,
+				}
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{
+				Kind: "albums", Total: 1, SyncedAt: &now, Items: []domain.AppleLibraryItem{item},
+			})
+		case "/api/v1/apple-library/songs":
+			mu.Lock()
+			songsReads++
+			mu.Unlock()
+			item := domain.AppleLibraryItem{
+				Kind: "songs", ID: "i.s1", CatalogID: songID, URL: songURL, Name: "Cross Song",
+			}
+			if done {
+				item.Resource = &domain.ResourceMark{
+					Kind: domain.ResourceAlbum, ID: albumID, State: domain.RecordComplete,
+					TracksDone: 1, TracksWanted: 1, WantedAll: true, SongState: domain.AudioDone,
+				}
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{
+				Kind: "songs", Total: 1, SyncedAt: &now, Items: []domain.AppleLibraryItem{item},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	s, settle := live(t, mux)
+	l := &s.Library
+	s.OpenLibrary()
+	settle(func() bool { return l.AppleStatus == SearchReady && !l.appleReading && l.Apple.Kind == "albums" })
+
+	// 1. Visit Songs (caches song with Resource == nil).
+	s.SetAppleKind("songs")
+	settle(func() bool { return l.AppleStatus == SearchReady && !l.appleReading && l.Apple.Kind == "songs" })
+	if got := s.AppleSongMark(l.Apple.Items[0]); got != MarkNone {
+		t.Fatalf("initial AppleSongMark = %v, want MarkNone", got)
+	}
+
+	// 2. Switch to Albums and simulate downloading the album while off Songs.
+	s.SetAppleKind("albums")
+	if l.appleReading {
+		t.Fatalf("unchanged albums cache should have stayed fresh")
+	}
+	mu.Lock()
+	downloaded = true
+	mu.Unlock()
+	s.putMark(domain.ResourceMark{
+		Kind: domain.ResourceAlbum, ID: albumID, State: domain.RecordComplete,
+		TracksDone: 1, TracksWanted: 1, WantedAll: true,
+	})
+
+	// 3. Switch back to Songs: cache must be invalidated so inline marks refresh.
+	s.SetAppleKind("songs")
+	if !l.appleReading {
+		t.Fatalf("switching back to Songs after cross-tab download skipped refresh")
+	}
+	settle(func() bool { return !l.appleReading && s.AppleSongMark(l.Apple.Items[0]) == MarkDone })
+
+	// 4. With no further mutations, switching away and back reuses fresh Songs cache.
+	s.SetAppleKind("albums")
+	settle(func() bool { return !l.appleReading && l.Apple.Kind == "albums" })
+	mu.Lock()
+	readsBeforeReuse := songsReads
+	mu.Unlock()
+	s.SetAppleKind("songs")
+	if l.appleReading {
+		t.Fatalf("switching back to Songs with no new mutations started redundant read")
+	}
+	mu.Lock()
+	if songsReads != readsBeforeReuse {
+		t.Fatalf("songs reads = %d, want %d", songsReads, readsBeforeReuse)
+	}
+	mu.Unlock()
+
+	// 5. Switch to Albums and delete the record: switching back to Songs refreshes again.
+	s.SetAppleKind("albums")
+	mu.Lock()
+	downloaded = false
+	mu.Unlock()
+	s.forgetRecord(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: albumID})
+	s.SetAppleKind("songs")
+	if !l.appleReading {
+		t.Fatalf("switching back to Songs after cross-tab delete skipped refresh")
+	}
+	settle(func() bool { return !l.appleReading && s.AppleSongMark(l.Apple.Items[0]) == MarkNone })
+}
+
 func BenchmarkReadApple10k(b *testing.B) {
 	const (
 		total    = applePage * applePages // 10,000 items (50 pages)

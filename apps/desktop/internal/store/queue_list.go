@@ -1183,6 +1183,7 @@ func (s *Store) recordsChanged() {
 			}
 		}
 	}
+	s.Library.markGen++
 	s.Library.refresh(s)
 }
 

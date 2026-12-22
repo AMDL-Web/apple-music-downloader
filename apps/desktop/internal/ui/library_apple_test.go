@@ -1325,6 +1325,7 @@ func TestAppleLibraryInlineMarkBadgesAcrossAllKinds(t *testing.T) {
 					{
 						Kind: "albums", ID: "l.kept", CatalogID: "a5", URL: "https://music.apple.com/us/album/kept/a5",
 						Name: "Kept Album", ArtistName: "Artist", TrackCount: 6,
+						Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "a5", State: domain.RecordNone},
 					},
 				},
 			})
@@ -1391,7 +1392,6 @@ func TestAppleLibraryInlineMarkBadgesAcrossAllKinds(t *testing.T) {
 	mu.Lock()
 	libraryReqs = 0
 	mu.Unlock()
-	s.Library.Kept["a5"] = true
 	a.Go(ScreenLibrary)
 	tt := stillTester(a.View, 1280, 800)
 	run(func() bool { return s.Library.AppleStatus == store.SearchReady && s.Library.Apple.Kind == "albums" })
