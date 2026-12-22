@@ -21,6 +21,12 @@ const wispAllowedOrigins = process.env.WISP_ALLOWED_ORIGINS ?? cfg.wisp.allowedO
 // Cache Purge is configured (both origin and zone set); otherwise bound to 60s
 // so subsequent WASM publishes propagate cleanly without manual purge.
 const pageCacheTTL = process.env.PAGE_CACHE_TTL ?? (cfg.origin && cfg.zone ? "31536000" : "60");
+const analyticsDataset =
+  process.env.AMDL_WEB_ANALYTICS_DATASET !== undefined
+    ? process.env.AMDL_WEB_ANALYTICS_DATASET.trim()
+    : cfg.mode === "demo"
+      ? "amdl_demo_telemetry"
+      : "";
 
 const runtimeConfig = {
   schema: cfg.schema,
@@ -57,8 +63,19 @@ export default defineConfig({
     entrypoint,
     compatibilityDate: "2026-11-04",
     ...(domain ? { domains: [domain], workersDev: false, previewUrls: false } : {}),
+    observability: {
+      enabled: true,
+      headSamplingRate: 1,
+      logs: {
+        enabled: true,
+        headSamplingRate: 1,
+        invocationLogs: true,
+        persist: true,
+      },
+    },
     env: {
       ...(cfg.bucket ? { BUILDS: bindings.r2({ name: cfg.bucket }) } : {}),
+      ...(analyticsDataset ? { DEMO_AE: bindings.analyticsEngineDataset({ name: analyticsDataset }) } : {}),
       WISP_ENABLED: bindings.text(wispEnabled),
       WISP_ALLOWED_HOSTS: bindings.text(wispAllowedHosts),
       WISP_ALLOWED_ORIGINS: bindings.text(wispAllowedOrigins),
