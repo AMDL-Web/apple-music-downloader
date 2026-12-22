@@ -512,15 +512,15 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 
 			// --- 6. Confirmation Dialogs, Device Sheet, Library & Artist Dialogs ---
 			for name, txt := range map[string]string{
-				"confirm-folder":      locales.FieldConfirmFolderBody(),
-				"confirm-names":       locales.FieldConfirmNamesBody(),
-				"confirm-move-temp":   locales.StorageConfirmMoveBody(),
+				"confirm-folder":           locales.FieldConfirmFolderBody(),
+				"confirm-names":            locales.FieldConfirmNamesBody(),
+				"confirm-move-temp":        locales.StorageConfirmMoveBody(),
 				"account-remove":           locales.AccountRemoveBody(),
 				"account-export-warning":   locales.AccountExportBody(),
 				"account-import-overwrite": locales.AccountImportOverwriteBody(),
 				"account-reset-locked":     locales.AccountResetLockedBody(),
 				"account-sync-reset":       locales.AccountSyncResetAccountBody("demo@example.com"),
-				"library-bulk-albums": locales.LibraryBulkAlbumsNote(),
+				"library-bulk-albums":      locales.LibraryBulkAlbumsNote(),
 			} {
 				assertOneLineInBox(name, txt, 428, 12.5, 1.45)
 			}

@@ -39,13 +39,13 @@ func RunProcess(args []string, opts Options) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := internalcli.Run(ctx, args, internalcli.IO{
-		Stdin:         os.Stdin,
-		Stdout:        os.Stdout,
-		Stderr:        os.Stderr,
-		OutTTY:        internalcli.IsTerminal(os.Stdout),
-		ErrTTY:        internalcli.IsTerminal(os.Stderr),
-		InTTY:         internalcli.IsTerminal(os.Stdin),
-		ReadSecret:    internalcli.TerminalSecret(os.Stdin),
+		Stdin:           os.Stdin,
+		Stdout:          os.Stdout,
+		Stderr:          os.Stderr,
+		OutTTY:          internalcli.IsTerminal(os.Stdout),
+		ErrTTY:          internalcli.IsTerminal(os.Stderr),
+		InTTY:           internalcli.IsTerminal(os.Stdin),
+		ReadSecret:      internalcli.TerminalSecret(os.Stdin),
 		Executable:      opts.Executable,
 		ExePrefixArgs:   opts.ExePrefixArgs,
 		CredentialVault: opts.CredentialVault,

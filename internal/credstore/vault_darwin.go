@@ -61,10 +61,10 @@ type darwinSecurityAPI struct {
 	cfBooleanTrue    uintptr
 
 	// Security functions
-	secItemCopyMatching      uintptr
-	secItemAdd               uintptr
-	secItemDelete            uintptr
-	secCopyErrorMessageStr   uintptr
+	secItemCopyMatching    uintptr
+	secItemAdd             uintptr
+	secItemDelete          uintptr
+	secCopyErrorMessageStr uintptr
 
 	// Security constants (CFStringRef)
 	kSecClass                                     uintptr
@@ -132,17 +132,17 @@ var loadDarwinSecurity = sync.OnceValue(func() *darwinSecurityAPI {
 		secItemDelete:          sym(secLib, "SecItemDelete"),
 		secCopyErrorMessageStr: sym(secLib, "SecCopyErrorMessageString"),
 
-		kSecClass:                                     cfConst(secLib, "kSecClass"),
-		kSecClassGenericPassword:                      cfConst(secLib, "kSecClassGenericPassword"),
-		kSecAttrService:                               cfConst(secLib, "kSecAttrService"),
-		kSecAttrAccount:                               cfConst(secLib, "kSecAttrAccount"),
-		kSecAttrLabel:                                 cfConst(secLib, "kSecAttrLabel"),
-		kSecValueData:                                 cfConst(secLib, "kSecValueData"),
-		kSecReturnData:                                cfConst(secLib, "kSecReturnData"),
-		kSecMatchLimit:                                cfConst(secLib, "kSecMatchLimit"),
-		kSecMatchLimitOne:                             cfConst(secLib, "kSecMatchLimitOne"),
-		kSecUseDataProtectionKeychain:                 cfConst(secLib, "kSecUseDataProtectionKeychain"),
-		kSecAttrAccessible:                            cfConst(secLib, "kSecAttrAccessible"),
+		kSecClass:                     cfConst(secLib, "kSecClass"),
+		kSecClassGenericPassword:      cfConst(secLib, "kSecClassGenericPassword"),
+		kSecAttrService:               cfConst(secLib, "kSecAttrService"),
+		kSecAttrAccount:               cfConst(secLib, "kSecAttrAccount"),
+		kSecAttrLabel:                 cfConst(secLib, "kSecAttrLabel"),
+		kSecValueData:                 cfConst(secLib, "kSecValueData"),
+		kSecReturnData:                cfConst(secLib, "kSecReturnData"),
+		kSecMatchLimit:                cfConst(secLib, "kSecMatchLimit"),
+		kSecMatchLimitOne:             cfConst(secLib, "kSecMatchLimitOne"),
+		kSecUseDataProtectionKeychain: cfConst(secLib, "kSecUseDataProtectionKeychain"),
+		kSecAttrAccessible:            cfConst(secLib, "kSecAttrAccessible"),
 		kSecAttrAccessibleAfterFirstUnlockThisDevOnly: cfConst(secLib, "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly"),
 	}
 	if firstErr != nil {

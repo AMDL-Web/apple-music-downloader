@@ -18,14 +18,14 @@ import (
 )
 
 type stubVault struct {
-	mu        sync.Mutex
-	mode      ProtectionMode
-	items     map[string][]byte
-	getFn     func(key string) ([]byte, error)
-	createFn  func(key string, value []byte) error
-	gets      int
-	creates   int
-	deletes   int
+	mu       sync.Mutex
+	mode     ProtectionMode
+	items    map[string][]byte
+	getFn    func(key string) ([]byte, error)
+	createFn func(key string, value []byte) error
+	gets     int
+	creates  int
+	deletes  int
 }
 
 func newStubVault(mode ProtectionMode) *stubVault {

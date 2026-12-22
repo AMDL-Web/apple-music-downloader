@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/egoist/mygo"
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/egoist/mygo"
 
 	"amdl/apps/desktop/internal/listening"
 	appui "amdl/apps/desktop/internal/ui"
