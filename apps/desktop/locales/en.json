@@ -6,6 +6,7 @@
   "actionDone": "Done",
   "actionDelete": "Delete",
   "actionRemove": "Remove",
+  "actionDiscard": "Discard",
   "actionRetry": "Retry",
   "actionTryAgain": "Try again",
   "actionPause": "Pause",
@@ -1785,6 +1786,17 @@
   "settingsThemeCustomBadge": "Custom",
   "settingsThemeContrastOK": "Contrast {ratio}:1",
   "settingsThemeContrastLow": "Low contrast {ratio}:1",
+  "settingsThemeDeleteTitle": "Delete “{name}”?",
+  "@settingsThemeDeleteTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsThemeDeleteBody": "This custom theme is permanently removed from your gallery.",
+  "settingsThemeDiscardTitle": "Discard unsaved theme changes?",
+  "settingsThemeDiscardBody": "Your edits in Theme Studio have not been saved yet.",
   "settingsLanguageLabel": "Language",
   "settingsLanguageSystem": "Follow system",
   "settingsFontLabel": "Interface font",
@@ -4184,6 +4196,15 @@
       }
     }
   },
+  "drmDeleteTitle": "Delete “{name}”?",
+  "@drmDeleteTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "drmDeleteBody": "Removed permanently; re-import the file to use it again.",
   "settingsRequiresLocalAccount": "Requires a local account.",
   "fieldLocalAccountOnly": "Local account only",
   "settingsPortableConfigTitle": "Portable configuration",

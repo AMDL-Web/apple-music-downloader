@@ -1,7 +1,10 @@
 package ui
 
 import (
+	"encoding/json"
+	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -345,5 +348,102 @@ func TestMusicVideoSettingsLockedWithoutLocalAccount(t *testing.T) {
 	}
 	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.DrmPoolImport()); !ok || btn.Disabled {
 		t.Fatalf("DRM import button after local login = %+v (ok=%v), want enabled", btn, ok)
+	}
+}
+
+func TestDRMDeleteConfirmation(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var deleteCalls atomic.Int32
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"DELETE /api/v1/drm/credentials/k1": func(w http.ResponseWriter, _ *http.Request) {
+			deleteCalls.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		},
+		"GET /api/v1/drm/credentials": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if deleteCalls.Load() > 0 {
+				_ = json.NewEncoder(w).Encode(drm.Snapshot{})
+				return
+			}
+			creds := []drm.Credential{
+				{ID: "k1", Kind: drm.KindPlayReady, Enabled: true, Name: "EXPRESSLUCK M53", SecurityLevel: "SL3000", Status: drm.StatusVerified, MaxQuality: drm.Quality2160p},
+			}
+			_ = json.NewEncoder(w).Encode(drm.Snapshot{
+				Credentials:  creds,
+				Capabilities: drm.ComputeCapabilities(creds),
+			})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Accounts = []client.Account{{ID: "jp-main", Region: "jp"}}
+	a.Store.Config.Values = map[string]any{
+		"download": map[string]any{
+			"quality_priority":          []any{"alac", "aac"},
+			"music_video_quality":       "2160p",
+			"music_video_codec":         "hevc",
+			"music_video_dynamic_range": "hdr",
+			"music_video_audio":         "aac",
+		},
+	}
+	a.Store.DRM.Loaded = true
+	a.Store.DRM.Credentials = []drm.Credential{
+		{ID: "k1", Kind: drm.KindPlayReady, Enabled: true, Name: "EXPRESSLUCK M53", SecurityLevel: "SL3000", Status: drm.StatusVerified, MaxQuality: drm.Quality2160p},
+	}
+	a.Store.DRM.Capabilities = drm.ComputeCapabilities(a.Store.DRM.Credentials)
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	a.GoSettings("music_video")
+	for range 6 {
+		tt.Frame()
+	}
+
+	// Clicking the trash icon opens the danger confirmation dialog without deleting yet.
+	if err := tt.Click(locales.DrmActionRemove("EXPRESSLUCK M53")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	pc := a.set.edit.confirm
+	if pc == nil || !pc.open || !pc.danger {
+		t.Fatalf("expected open danger confirm dialog, got %+v", pc)
+	}
+	if pc.title != locales.DrmDeleteTitle("EXPRESSLUCK M53") {
+		t.Fatalf("confirm title = %q, want %q", pc.title, locales.DrmDeleteTitle("EXPRESSLUCK M53"))
+	}
+	if !tt.HasText(locales.DrmDeleteTitle("EXPRESSLUCK M53")) || !tt.HasText(locales.DrmDeleteBody()) {
+		t.Fatal("confirm dialog title/body not visible")
+	}
+	if deleteCalls.Load() != 0 || len(a.Store.DRM.Credentials) != 1 {
+		t.Fatalf("credential deleted before confirmation: calls=%d creds=%d", deleteCalls.Load(), len(a.Store.DRM.Credentials))
+	}
+
+	// Cancel closes the dialog and leaves the credential untouched.
+	if err := tt.Click(locales.ActionCancel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.set.edit.confirm != nil {
+		t.Fatalf("confirm dialog still open after Cancel: %+v", a.set.edit.confirm)
+	}
+	if deleteCalls.Load() != 0 || len(a.Store.DRM.Credentials) != 1 {
+		t.Fatalf("credential changed after Cancel: calls=%d creds=%d", deleteCalls.Load(), len(a.Store.DRM.Credentials))
+	}
+
+	// Confirming Delete removes the credential.
+	if err := tt.Click(locales.DrmActionRemove("EXPRESSLUCK M53")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.ActionDelete()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	run(func() bool { return deleteCalls.Load() == 1 && len(a.Store.DRM.Credentials) == 0 })
+	if a.set.edit.confirm != nil {
+		t.Fatalf("confirm dialog still open after Delete: %+v", a.set.edit.confirm)
 	}
 }

@@ -610,8 +610,18 @@ func (a *App) drmOrderField() {
 			)
 			del.OnClick(func() {
 				if !delOff() {
-					a.Store.DeleteDRMCredential(id)
-					a.Sync()
+					name := credOf(id).Name
+					a.openConfirm(&pendingChange{
+						open:   true,
+						danger: true,
+						verb:   locales.ActionDelete(),
+						title:  locales.DrmDeleteTitle(name),
+						body:   locales.DrmDeleteBody(),
+						apply: func() {
+							a.Store.DeleteDRMCredential(id)
+							a.Sync()
+						},
+					})
 				}
 			})
 			del.Children(func() {

@@ -1461,3 +1461,197 @@ func TestSettingsWallpaperBlend(t *testing.T) {
 		}
 	}
 }
+
+func TestThemeStudioDeleteAndDirtyDraftConfirmation(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, run := demoApp(t)
+	run(func() bool { return a.Store.Loaded })
+	a.Theme = "dark"
+
+	custom := themes.Theme{
+		Version: 1, ID: "midnight-studio", Name: "Midnight Studio",
+		Backdrop: "adaptive", SidebarMaterial: "auto",
+		Dark:  &themes.Colors{Ground: "#10131c", Surface: "#181d2b", Fg: "#f2f5ff", Muted: "#9aa5c4", Accent: "#60a5fa"},
+		Light: &themes.Colors{Ground: "#f7f9fc", Surface: "#ffffff", Fg: "#151a26", Muted: "#5c667d", Accent: "#2563eb"},
+	}
+	saved := false
+	a.Store.SaveCustomTheme(custom, true, func(_ themes.Theme, err error) {
+		if err != nil {
+			t.Errorf("SaveCustomTheme: %v", err)
+		}
+		saved = true
+	})
+	run(func() bool { return saved })
+
+	a.Store.Server.Read = time.Now()
+	a.GoSettings("appearance")
+	tt := stillTester(a.View, 1280, 1400)
+	t.Cleanup(tt.Close)
+	for range 6 {
+		tt.Frame()
+	}
+
+	// 1. Clean draft: clicking a preset card closes Theme Studio and switches immediately with no dialog.
+	a.openThemeEditor(&custom, false, a.uiCtx())
+	tt.Frame()
+	if a.themeEd.isDirty() {
+		t.Fatal("freshly opened theme draft should not be dirty")
+	}
+	if err := tt.Click("Midnight OLED"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.set.edit.confirm != nil {
+		t.Fatalf("clean draft preset click opened confirm dialog: %+v", a.set.edit.confirm)
+	}
+	if a.themeEd.open {
+		t.Fatal("clean draft preset click should close Theme Studio")
+	}
+	if got := a.activeThemeSelection().ThemeID; got != "oled" {
+		t.Fatalf("active theme = %q, want oled", got)
+	}
+
+	// 2. Dirty draft: clicking a preset card prompts before discarding; Cancel preserves edits.
+	a.openThemeEditor(&custom, false, a.uiCtx())
+	tt.Frame()
+	a.themeEd.draft.Name = "Midnight Edited"
+	a.themeEd.draft.Dark.Accent = "#f472b6"
+	bumpSignal(a.sig.revThemeDraft)
+	tt.Frame()
+	if !a.themeEd.isDirty() {
+		t.Fatal("modified theme draft should be dirty")
+	}
+	if err := tt.Click("Warm Vinyl"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.set.edit.confirm == nil || !a.set.edit.confirm.open {
+		t.Fatal("dirty draft preset click should open discard confirmation dialog")
+	}
+	if !tt.HasText(locales.SettingsThemeDiscardTitle()) || !tt.HasText(locales.SettingsThemeDiscardBody()) {
+		t.Fatal("discard confirmation title/body not visible")
+	}
+	if !a.themeEd.open || a.activeThemeSelection().ThemeID == "warm-vinyl" {
+		t.Fatal("preset switch applied before discard confirmation")
+	}
+
+	// Cancel keeps Theme Studio open and preserves edits.
+	if err := tt.Click(locales.ActionCancel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.set.edit.confirm != nil {
+		t.Fatalf("confirm dialog still open after Cancel: %+v", a.set.edit.confirm)
+	}
+	if !a.themeEd.open || a.themeEd.draft.Name != "Midnight Edited" || a.themeEd.draft.Dark.Accent != "#f472b6" {
+		t.Fatalf("Cancel did not preserve edits: open=%v name=%q accent=%q", a.themeEd.open, a.themeEd.draft.Name, a.themeEd.draft.Dark.Accent)
+	}
+
+	// Confirming Discard closes Theme Studio and switches to Warm Vinyl.
+	if err := tt.Click("Warm Vinyl"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.ActionDiscard()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.themeEd.open {
+		t.Fatal("Theme Studio stayed open after Discard")
+	}
+	if got := a.activeThemeSelection().ThemeID; got != "warm-vinyl" {
+		t.Fatalf("active theme after Discard = %q, want warm-vinyl", got)
+	}
+
+	// 2b. Clean vs dirty Cancel button in Theme Studio.
+	a.openThemeEditor(&custom, false, a.uiCtx())
+	tt.Frame()
+	if err := tt.Click(locales.ActionCancel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.set.edit.confirm != nil || a.themeEd.open {
+		t.Fatalf("clean Cancel should close immediately without dialog: confirm=%+v open=%v", a.set.edit.confirm, a.themeEd.open)
+	}
+	a.openThemeEditor(&custom, false, a.uiCtx())
+	a.themeEd.draft.Name = "Unsaved Rename"
+	bumpSignal(a.sig.revThemeDraft)
+	tt.Frame()
+	if err := tt.Click(locales.ActionCancel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.set.edit.confirm == nil || !a.set.edit.confirm.open || !a.themeEd.open {
+		t.Fatalf("dirty Cancel should open discard dialog while keeping editor open: confirm=%+v open=%v", a.set.edit.confirm, a.themeEd.open)
+	}
+	if err := tt.Click(locales.ActionDiscard()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.themeEd.open {
+		t.Fatal("Theme Studio stayed open after confirming Discard on Cancel")
+	}
+
+	hasCustomTheme := func(id string) bool {
+		for _, ct := range a.Store.Themes.Custom {
+			if ct.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 3. Delete custom theme: prompts with danger dialog naming the theme; Cancel keeps editor open; Delete removes it.
+	a.openThemeEditor(&custom, false, a.uiCtx())
+	a.themeEd.draft.Dark.Accent = "#38bdf8"
+	bumpSignal(a.sig.revThemeDraft)
+	tt.Frame()
+
+	// Click the Theme Studio footer Delete button.
+	if err := tt.Click(locales.ActionDelete()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	pc := a.set.edit.confirm
+	if pc == nil || !pc.open || !pc.danger {
+		t.Fatalf("expected open danger confirm dialog for theme delete, got %+v", pc)
+	}
+	if pc.title != locales.SettingsThemeDeleteTitle("Midnight Studio") {
+		t.Fatalf("delete confirm title = %q, want %q", pc.title, locales.SettingsThemeDeleteTitle("Midnight Studio"))
+	}
+	if !a.themeEd.open {
+		t.Fatal("Theme Studio closed before confirming delete")
+	}
+	if !hasCustomTheme("midnight-studio") {
+		t.Fatal("custom theme deleted before confirmation")
+	}
+
+	// Cancel keeps Theme Studio open and edits intact.
+	if err := tt.Click(locales.ActionCancel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.themeEd.open || a.themeEd.draft.Dark.Accent != "#38bdf8" {
+		t.Fatalf("Cancel on delete did not preserve editor state: open=%v accent=%q", a.themeEd.open, a.themeEd.draft.Dark.Accent)
+	}
+
+	// Confirming Delete closes Theme Studio and deletes the custom theme.
+	if err := tt.Click(locales.ActionDelete()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.set.edit.confirm == nil {
+		t.Fatal("expected confirm dialog to reopen on Delete")
+	}
+	// Click the confirmation dialog's Delete button (the dialog sits above the page).
+	if err := tt.Click(locales.ActionDelete()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	run(func() bool { return !hasCustomTheme("midnight-studio") })
+	if a.themeEd.open {
+		t.Fatal("Theme Studio stayed open after confirming delete")
+	}
+}

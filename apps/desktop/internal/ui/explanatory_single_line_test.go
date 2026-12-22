@@ -532,6 +532,9 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"library-reason-notoken":  locales.LibraryReasonNoToken(),
 				"library-reason-refused":  locales.LibraryReasonTokenRefused(),
 				"rule-delete":             locales.RuleDeleteBody(),
+				"drm-delete":              locales.DrmDeleteBody(),
+				"theme-delete":            locales.SettingsThemeDeleteBody(),
+				"theme-discard":           locales.SettingsThemeDiscardBody(),
 			} {
 				assertOneLineInBox(name, txt, 428, 12.5, 1.45)
 			}
