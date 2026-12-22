@@ -73,7 +73,16 @@ jobs:
     steps:
       - name: Resolve tag
         id: ref
-        run: echo "tag=${{ inputs.tag || github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
+        shell: bash
+        env:
+          RAW_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          set -eu
+          if [[ ! "$RAW_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            printf '::error::Tag input %q is not vX.Y.Z (an optional suffix like -pre.1 or -rc.1 is allowed).\n' "$RAW_TAG"
+            exit 1
+          fi
+          printf 'tag=%s\n' "$RAW_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Checkout tag
         uses: actions/checkout@v7

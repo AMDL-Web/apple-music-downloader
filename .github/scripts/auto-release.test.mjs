@@ -283,6 +283,13 @@ test('main.yml, ci.yml, and release.yml keep the unified main pipeline contracts
   const releaseBlock = mainYml.slice(releaseIdx);
 
   assert.match(webBuildBlock, /needs:\s*\[plan\]/);
+  const webBuildGoStep = webBuildBlock.match(/uses:\s*\.\/\.github\/actions\/go[\s\S]*?(?=\n\s+- name:|$)/)?.[0] ?? '';
+  assert.ok(webBuildGoStep, 'web_demo_build must use ./.github/actions/go');
+  assert.match(
+    webBuildGoStep,
+    /^\s+save:\s*'false'\s*$/m,
+    "web_demo_build must pass save: 'false' to ./.github/actions/go so it does not claim the daily dist cache key"
+  );
   assert.match(webPublishBlock, /needs:\s*\[plan,\s*ci,\s*web_demo_build\]/);
   assert.match(webPublishBlock, /needs\.ci\.result == 'success'/);
   assert.match(pagesBuildBlock, /needs:\s*\[plan\]/);

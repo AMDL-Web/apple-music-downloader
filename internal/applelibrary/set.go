@@ -210,6 +210,15 @@ func (s *Set) List(ctx context.Context, account string, q Query) (Page, error) {
 	return e.List(ctx, q)
 }
 
+// Scan streams every cached item of one kind of an account's cache in a single pass.
+func (s *Set) Scan(ctx context.Context, account, kind string, fn func(domain.AppleLibraryItem) error) error {
+	e, err := s.engine(ctx, account)
+	if err != nil {
+		return err
+	}
+	return e.Scan(ctx, kind, fn)
+}
+
 // PlaylistTracks returns the tracks of a playlist in an account's cache.
 func (s *Set) PlaylistTracks(ctx context.Context, account, playlistID string) (Tracks, error) {
 	e, err := s.engine(ctx, account)
