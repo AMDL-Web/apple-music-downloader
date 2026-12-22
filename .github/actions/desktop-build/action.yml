@@ -387,6 +387,14 @@ runs:
                 echo "::error::$dmg is missing NSMotionUsageDescription in Info.plist"
                 exit 1
               fi
+              if [ ! -f "$WORK/mnt/.background.tiff" ]; then
+                echo "::error::$dmg is missing hidden HiDPI .background.tiff"
+                exit 1
+              fi
+              if ! grep -Fqa 'backgroundImageAlias' "$WORK/mnt/.DS_Store"; then
+                echo "::error::$dmg .DS_Store is missing backgroundImageAlias"
+                exit 1
+              fi
               hdiutil detach "$WORK/mnt" >/dev/null
               rmdir "$WORK/mnt"
               if [ "$SIGNED_UPDATES" = "true" ]; then
