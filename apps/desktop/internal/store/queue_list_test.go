@@ -510,8 +510,16 @@ func TestLoadVideoRunFallsBackToRecordDetailWhenRunHistoryCleared(t *testing.T) 
 	}
 
 	var got *Job
-	s.LoadVideoRun(&rec, func(j *Job) { got = j })
-	settle(func() bool { return got != nil })
+	s.LoadVideoRun(&rec, func(j *Job) {
+		if j == nil {
+			t.Fatal("cleared run did not fall back to the music video record")
+		}
+		// Open immediately as the queue does. A feed snapshot can discard
+		// a record-only job between this callback and the next UI turn.
+		got = j
+		s.OpenDetail(j.ID)
+	})
+	settle(func() bool { return got != nil && s.snapshotIn })
 
 	mu.Lock()
 	gotDetailCalls := detailCalls
@@ -525,8 +533,7 @@ func TestLoadVideoRunFallsBackToRecordDetailWhenRunHistoryCleared(t *testing.T) 
 	if len(got.Items) != 1 || got.Items[0].OutputPath != "/videos/YOASOBI/Hero.m4v" || got.Items[0].QualityLabel != "2160p" {
 		t.Fatalf("synthetic MV job items = %+v", got.Items)
 	}
-	// Opening detail on a RecordOnly job must survive ApplySnapshot and stay out of Jobs.
-	s.OpenDetail(got.ID)
+	// An open RecordOnly detail must survive another snapshot and stay out of Jobs.
 	s.ApplySnapshot(client.DownloadList{})
 	if s.Detail() == nil || s.Detail().ID != got.ID || len(s.Jobs) != 0 {
 		t.Fatalf("after ApplySnapshot: Detail=%v len(Jobs)=%d", s.Detail(), len(s.Jobs))
