@@ -76,7 +76,7 @@ jobs:
         run: echo "tag=${{ inputs.tag || github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout tag
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.ref.outputs.tag }}
           fetch-depth: 1
@@ -99,13 +99,13 @@ jobs:
       # but the runtime stage (alpine + apk) runs on the target platform, so
       # arm64 needs QEMU emulation.
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
       - name: Set up Docker Buildx
         id: buildx
         continue-on-error: true
         timeout-minutes: 3
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
           buildkitd-config-inline: |
@@ -115,10 +115,10 @@ jobs:
       - name: Retry Docker Buildx via Docker Hub
         if: steps.buildx.outcome == 'failure'
         timeout-minutes: 3
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Log in to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -131,7 +131,7 @@ jobs:
       # their exact version tag (e.g. 2.2.0-pre.1).
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ghcr.io/${{ github.repository }}
           flavor: |
@@ -146,7 +146,7 @@ jobs:
 
       - name: Download prebuilt CLI binaries
         if: inputs.prebuilt_artifact != ''
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ inputs.prebuilt_artifact }}
           path: prebuilt-archives
@@ -190,7 +190,7 @@ jobs:
       # deploy/server/Dockerfile.
       - name: Build and push (prebuilt binaries)
         if: inputs.prebuilt_artifact != ''
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: deploy/server/Dockerfile.prebuilt
@@ -203,7 +203,7 @@ jobs:
 
       - name: Build and push
         if: inputs.prebuilt_artifact == ''
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: deploy/server/Dockerfile

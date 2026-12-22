@@ -28,4 +28,6 @@
 //     internal/applemusic/doc.go.
 //   - hookpreset_test.go: balanced hook-preset grid sizing and desktop/console
 //     preset kind parity.
+//   - workflows_test.go: every external GitHub Actions uses: reference in
+//     .github/workflows/ and .github/actions/ pins a 40-character commit SHA.
 package repocheck
