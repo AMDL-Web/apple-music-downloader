@@ -439,7 +439,7 @@ func (a *App) notchExpanded(n *NotchState, openAnim, wAnim *ui.Animated) {
 			a.Act.ShowWindow()
 		}
 	}
-	col := ui.Column().Key("notch-expanded").OnShortcut(0, ui.KeySpace, p.space).Style(
+	col := ui.Column().Key("notch-expanded").Style(
 		s.Position(s.Absolute),
 		s.Top(func() float32 { _ = n.rev.Get(); return n.H0 + 6 }),
 		s.Left(func() float32 { return (max(0, wAnim.Get()) - NotchOpenW) / 2 }),
@@ -542,7 +542,7 @@ func (a *App) notchTransport() {
 			}
 			return locales.PlayerPlay()
 		}
-		toggle := transportKey("notch-toggle", 42, p.toggle).Label(label).KeyShortcuts(0, ui.KeySpace).FocusRing(false)
+		toggle := transportKey("notch-toggle", 42, p.toggle).Label(label).FocusRing(false)
 		toggle.Children(func() {
 			p.transportIcon(25, deckWhite)
 		})

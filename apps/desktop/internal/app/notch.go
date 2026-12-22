@@ -84,8 +84,11 @@ func newNotchHost(a *App) *notchHost {
 	n.winW, n.winH = st.CompactFrameSize()
 	n.place()
 	n.win = mygo.NewWindow(mygo.WindowOptions{
-		Title:         locales.PlayerNotchMiniTitle(),
-		Panel:         true,
+		Title: locales.PlayerNotchMiniTitle(),
+		Panel: true,
+		// ShowInactive alone still lets a click take the keyboard before
+		// the main window returns from a different Space.
+		DisableFocus:  true,
 		Hidden:        true,
 		Frameless:     true,
 		Transparent:   true,
@@ -97,7 +100,7 @@ func newNotchHost(a *App) *notchHost {
 		Height:        int(n.winH),
 		Content:       ui.View(func() { a.view.NotchView(st) }),
 	})
-	// Escape and the like close a panel: this one stays until the app quits.
+	// Keep the panel alive until the app quits.
 	n.win.OnClose(func(e *mygo.CloseEvent) {
 		if !a.quitting && !n.closed {
 			e.PreventDefault()
