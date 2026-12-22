@@ -1652,7 +1652,7 @@ func (a *App) artistView(width func() float32) {
 		case store.SearchLoading:
 			return artistContentGrid
 		}
-		if len(ar.Albums.Items) == 0 && !ar.Switching {
+		if len(ar.Albums.Items) == 0 && ar.Albums.NextOffset == 0 && ar.More == store.PageIdle && !ar.Switching {
 			return artistContentEmpty
 		}
 		return artistContentGrid
@@ -1718,43 +1718,57 @@ func (a *App) artistView(width func() float32) {
 					)
 					gridWrap.Children(func() {
 						gridGroup := key.group
+						syncArtistCount := func(w float32) {
+							ar := &q.Artist
+							if ar.ID == "" || ar.Status != store.SearchReady || ar.Switching || len(ar.Albums.Items) == 0 {
+								ar.SetShownCount(0)
+								return
+							}
+							ar.SetShownCount(focusedGroupCount(gridGroup, len(ar.Albums.Items), artistHasMore(ar), w))
+						}
+						syncArtistCount(ui.Untrack(width))
+						ui.Effect(func() {
+							_ = a.sig.revSearch.Get()
+							_ = a.sig.revArtist.Get()
+							_ = a.sig.revSearchUI.Get()
+							syncArtistCount(width())
+						})
+
 						a.tileGrid(gridGroup, func() []client.SearchHit {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
 							_ = a.sig.revSearchUI.Get()
 							ar := currentArtist()
-							if ar.Status == store.SearchLoading {
+							if ar.Status == store.SearchLoading || len(ar.Albums.Items) == 0 {
 								return nil
 							}
-							return ar.Albums.Items
+							n := focusedGroupCount(gridGroup, len(ar.Albums.Items), artistHasMore(ar), width())
+							return ar.Albums.Items[:min(n, len(ar.Albums.Items))]
 						}, func() int {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
 							_ = a.sig.revSearchUI.Get()
 							ar := currentArtist()
+							w := width()
 							if ar.Status == store.SearchLoading {
-								return groupColumns(gridGroup, width())
+								return groupColumns(gridGroup, w)
 							}
 							if len(ar.Albums.Items) == 0 && ar.Switching && a.waited(true, a.artistSlide.switchSent) {
-								return groupColumns(gridGroup, width())
+								return groupColumns(gridGroup, w)
+							}
+							if artistHasMore(ar) {
+								return skeletonMoreRows(gridGroup) * groupColumns(gridGroup, w)
 							}
 							return 0
 						}, width, true, nil)
-						type moreKey struct {
-							more bool
-							st   store.PageState
-						}
-						ui.DynamicOn(func() moreKey {
+						ui.Show(func() bool {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
 							_ = a.sig.revSearchUI.Get()
 							ar := currentArtist()
-							return moreKey{more: ar.Albums.NextOffset > 0, st: ar.More}
-						}, func(mk moreKey) {
-							morePage("artist", mk.more, mk.st, func() {
-								s.MoreArtist()
-								a.Sync()
-							})
+							return ar.Status == store.SearchReady && !ar.Switching && (ar.More == store.PageFailed || ar.Albums.NextOffset > 0)
+						}, func() {
+							a.artistMore(gridGroup, width)
 						})
 					})
 				})
@@ -1973,6 +1987,9 @@ func (a *App) searchSections() []searchSection {
 	w := a.resultsWidth()
 	if q.Artist.ID != "" {
 		items := q.Artist.Albums.Items
+		if n := q.Artist.ShownCount; n > 0 && n < len(items) {
+			items = items[:n]
+		}
 		if len(items) == 0 {
 			return nil
 		}
@@ -2532,26 +2549,80 @@ func (a *App) artistConfirmDialog() {
 	})
 }
 
-// morePage is a group's "Show more", its loading line or its retry, one
-// height in every state.
-func morePage(key string, more bool, st store.PageState, load func()) {
-	if !more {
-		return
+func artistHasMore(ar *store.ArtistPages) bool {
+	return ar.Status == store.SearchReady && !ar.Switching && ar.Albums.NextOffset > 0 && ar.More != store.PageFailed
+}
+
+// artistMore drives automatic pagination under an open artist's release grid
+// (counting the inline skeleton rows in lookahead) and renders only the retry
+// row if loading the next page fails; trailing skeleton placeholders live
+// directly inside tileGrid so they crossfade in place.
+func (a *App) artistMore(gridGroup string, width func() float32) {
+	c := ui.Current()
+	s := a.Store
+	q := &s.Search
+	st := a.scrollState("home-artist")
+
+	type artistLaidKey struct {
+		id, include string
+		n           int
 	}
-	ui.Row().Key(key+"-more").Style(style.Height(30), style.Gap(10), style.Align(style.Center)).Children(func() {
-		switch st {
-		case store.PageLoading:
-			ui.Text(locales.SearchLoadingMore()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
-		case store.PageFailed:
+	// Track the artist shelf + item count that a presented frame has laid out.
+	// MyGo batches ui.AfterFrame together with ScrollState.MaxY updates in
+	// afterPresent, so gating on laid avoids evaluating a stale pre-layout MaxY
+	// on initial mount or immediately after a new page appends items.
+	laid := ui.NewSignal(artistLaidKey{n: -1})
+	ui.AfterFrame(func() {
+		ar := &q.Artist
+		if ar.ID == "" || ar.Status != store.SearchReady || ar.Switching {
+			return
+		}
+		cur := artistLaidKey{id: ar.ID, include: ar.Include, n: len(ar.Albums.Items)}
+		if laid.Peek() != cur {
+			laid.Set(cur)
+		}
+	})
+
+	ui.Effect(func() {
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revArtist.Get()
+		_ = a.sig.revSearchUI.Get()
+		_ = a.sig.fly.Get()
+		y, maxY := st.Y(), st.MaxY()
+		settled := laid.Get()
+		ar := &q.Artist
+		if ar.ID == "" || ar.Status != store.SearchReady || ar.Switching || ar.Albums.NextOffset == 0 || ar.More != store.PageIdle || a.artistFly.moving {
+			return
+		}
+		if settled != (artistLaidKey{id: ar.ID, include: ar.Include, n: len(ar.Albums.Items)}) {
+			return
+		}
+		if maxY-y < loadAhead+skeletonMoreHeight(gridGroup, ui.Untrack(width)) {
+			s.MoreArtist()
+			if ar.More == store.PageLoading {
+				c.After(0, a.Sync)
+			}
+		}
+	})
+
+	ui.Show(func() bool {
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revArtist.Get()
+		_ = a.sig.revSearchUI.Get()
+		ar := &q.Artist
+		return ar.ID != "" && !ar.Switching && ar.More == store.PageFailed
+	}, func() {
+		ui.Row().Key("artist-more-failed").Style(
+			style.Height(groupRow), style.Gap(10),
+			style.Justify(style.Center), style.Align(style.Center),
+			a.overviewMotionAttr(titleMotionEnterAttr, titleMotionEnterTransition, style.Enter(style.Opacity(0))),
+		).Children(func() {
 			ui.Text(locales.SearchCouldNotLoadMore()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
 			button(buttonGhost, locales.ActionTryAgain(), nil).OnClick(func() {
-				load()
+				s.MoreArtist()
+				a.Sync()
 			})
-		default:
-			button(buttonGhost, locales.ActionShowMore(), nil).OnClick(func() {
-				load()
-			})
-		}
+		})
 	})
 }
 

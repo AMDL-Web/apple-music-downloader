@@ -14,13 +14,13 @@
 
 import { html, useState, useRef, useLayoutEffect } from '../ui/preact.js';
 import { artPalette, paletteStyle, artWidths } from '../lib/format.js';
-import { shownHits, hasMore, nextStop, hitKey, SEARCH_GROUPS, SEARCH_FIRST, SEARCH_MAX_TERM } from '../lib/search.js';
+import { shownHits, hasMore, groupFoot, nextStop, hitKey, SEARCH_GROUPS, SEARCH_FIRST, SEARCH_MAX_TERM } from '../lib/search.js';
 import { shortError } from '../lib/lookup.js';
 import { Card, Button, Icon, Artwork, Skeleton, Notice, Segmented } from '../ui/components.js';
 import { MenuButton } from '../ui/menu.js';
 import { AlbumTile, searchTile, SkeletonTiles } from './download-tiles.js';
 import { HitRow, SkeletonHits } from './download-songs.js';
-import { GroupView } from './download-search-group.js';
+import { GroupView, SearchFoot, useAutoLoadMore } from './download-search-group.js';
 import { useLate } from '../ui/hooks.js';
 
 const ARTIST_ART = artWidths(120);
@@ -82,20 +82,6 @@ function FailNote({ what, error, onRetry }) {
   </div>`;
 }
 
-/** Show more under an artist's albums, its loading state, or its failure with Retry. */
-function MoreRow({ state, label, onMore }) {
-  if (state === 'error') {
-    return html`<div class="new-search-more">
-      <span class="status-text" data-role="warning"><${Icon} name="triangle-alert" size="sm" /><span>Couldn't load more</span></span>
-      <${Button} size="sm" icon="rotate" onClick=${onMore}>Retry</${Button}>
-    </div>`;
-  }
-  return html`<div class="new-search-more">
-    <${Button} size="sm" icon="chevron-down" className="new-search-more-btn" disabled=${state === 'loading'} aria-busy=${state === 'loading' ? 'true' : undefined} onClick=${onMore}
-      >${state === 'loading' ? 'Loading…' : label}</${Button}>
-  </div>`;
-}
-
 // Hits are keyed by position: a new term's hits take the places the last
 // term's had, in place, instead of the old ones moving to new places.
 // A section shows its first SEARCH_FIRST hits, also after pages were read
@@ -146,6 +132,10 @@ function ArtistView({ artist, hit, backLabel = 'Results', row, onBack, onMore, o
   const hasAppearsOn = opts.some((o) => o.id === 'appears_on');
   const primaryLabel = artistActionLabel(curInclude, curCount);
   const menuItems = menuOpts.map((o) => ({ id: o.id, label: artistMenuLabel(o) }));
+  const items = artist.albums && Array.isArray(artist.albums.items) ? artist.albums.items : [];
+  const foot = artist.status === 'ready' && !artist.switching ? groupFoot(artist.albums, artist.more) : '';
+  const footRef = useRef(null);
+  useAutoLoadMore(footRef, foot === 'wait', onMore, [artist.id, curInclude, items.length]);
   return html`<div class="new-artist">
     <div class=${palette ? 'new-artist-head has-palette' : 'new-artist-head'} style=${paletteStyle(palette)}>
       <${Button} variant="ghost" size="sm" icon="chevron-left" className="new-artist-back" data-hit-primary onClick=${onBack}>${backLabel}</${Button}>
@@ -193,10 +183,10 @@ function ArtistView({ artist, hit, backLabel = 'Results', row, onBack, onMore, o
       ? html`<${FailNote} what="Couldn't load the albums" error=${artist.error} onRetry=${onRetry} />`
       : artist.status === 'ready'
         ? html`<ul class=${artist.switching ? 'wall new-wall is-switching' : 'wall new-wall'} data-kind="album" aria-label=${`Albums by ${name}`}>
-            ${artist.albums.items.map((a) => html`<${AlbumTile} key=${hitKey(a)} hit=${a} row=${row} />`)}
+            ${items.map((a) => html`<${AlbumTile} key=${hitKey(a)} hit=${a} row=${row} />`)}
           </ul>
-          ${artist.albums.items.length === 0 ? html`<p class="new-search-note">Apple Music lists no releases in this shelf for this artist.</p>` : null}
-          ${artist.albums.next_offset ? html`<${MoreRow} state=${artist.more} label="Show more albums" onMore=${onMore} />` : null}`
+          ${items.length === 0 && !foot ? html`<p class="new-search-note">Apple Music lists no releases in this shelf for this artist.</p>` : null}
+          ${foot ? html`<${SearchFoot} state=${foot} footRef=${footRef} onRetry=${onMore} />` : null}`
         : html`<${SkeletonTiles} n=${SEARCH_FIRST} kind="album" />`}
   </div>`;
 }
