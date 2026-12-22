@@ -19405,13 +19405,13 @@ func (msgs Messages) TagAlbumArtistsLabel() string {
 	return Catalog.Format(msgs.locale, "tagAlbumArtistsLabel", nil)
 }
 
-// TagAlbumArtistsTip says "All album artists"
+// TagAlbumArtistsTip says "Multi-value album artists"
 // in the language the app shows.
 func TagAlbumArtistsTip() string {
 	return Catalog.Say("tagAlbumArtistsTip", nil)
 }
 
-// TagAlbumArtistsTip says "All album artists"
+// TagAlbumArtistsTip says "Multi-value album artists"
 // in the language of msgs.
 func (msgs Messages) TagAlbumArtistsTip() string {
 	return Catalog.Format(msgs.locale, "tagAlbumArtistsTip", nil)

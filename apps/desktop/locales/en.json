@@ -4300,7 +4300,7 @@
   "tagArtistsLabel": "All artists",
   "tagArtistsTip": "Multi-value list of track artists",
   "tagAlbumArtistsLabel": "All album artists",
-  "tagAlbumArtistsTip": "All album artists",
+  "tagAlbumArtistsTip": "Multi-value album artists",
   "tagISRCLabel": "ISRC",
   "tagISRCTip": "International Standard Recording Code",
   "tagUPCLabel": "UPC",

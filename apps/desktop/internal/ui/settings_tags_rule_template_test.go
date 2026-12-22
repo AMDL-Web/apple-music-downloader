@@ -40,6 +40,9 @@ func TestEmbeddedTagLabelsAndTooltips(t *testing.T) {
 				if strings.TrimSpace(tip) == "" {
 					t.Errorf("[%s] embeddedTagMeta(%q) tooltip description is empty", loc, key)
 				}
+				if strings.EqualFold(strings.TrimSpace(lbl), strings.TrimSpace(tip)) {
+					t.Errorf("[%s] embeddedTagMeta(%q) tooltip %q duplicates label %q", loc, key, tip, lbl)
+				}
 				fullTip := embeddedTagTooltip(key)
 				if !strings.Contains(fullTip, key) {
 					t.Errorf("[%s] embeddedTagTooltip(%q) = %q, must include raw Vorbis key", loc, key, fullTip)
