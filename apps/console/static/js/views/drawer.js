@@ -6,7 +6,7 @@
 // drawer-detail.js (snapshot and stream), drawer-tracks.js (tracks),
 // drawer-info.js (failure notice, files, Details).
 
-import { html, useState, useEffect, useRef } from '../ui/preact.js';
+import { html, useState, useEffect, useRef, useMemo, useCallback } from '../ui/preact.js';
 import { cancelDownload, retryDownload, deleteDownload, deleteRecord } from '../api.js';
 import {
   jobTitle,
@@ -125,6 +125,9 @@ export function JobDrawer({ jobId, onClose }) {
     if (close && (!active || active === document.body)) close.focus({ preventScroll: true });
   }, [gone]);
 
+  const handleChanged = useCallback(() => reopen(true), [reopen]);
+  const handleDelete = useCallback(() => setDeleting('ask'), []);
+
   return html`<div class="drawer-host">
     <div class="scrim" onClick=${onClose}></div>
     <aside
@@ -153,8 +156,8 @@ export function JobDrawer({ jobId, onClose }) {
                   detail=${detail}
                   stale=${stale}
                   streamEnded=${streamEnded}
-                  onChanged=${() => reopen(true)}
-                  onDelete=${() => setDeleting('ask')}
+                  onChanged=${handleChanged}
+                  onDelete=${handleDelete}
                   onDetailsOpen=${requestHistory}
                   app=${app}
                 />`}
@@ -195,9 +198,26 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
     : [typeLabel(job.type), job.release_date ? job.release_date.slice(0, 4) : '', job.genre, job.storefront ? job.storefront.toUpperCase() : '']
         .filter(Boolean)
         .join(' · ');
-  const summary = video ? '' : drawerSummary(items);
-  const note = codecNote(items);
-  const summaryTitle = note && note.text ? `${summary}. ${note.label}: ${note.text}` : summary;
+  const { summary, summaryTitle, hasConfirmedALACDamage, allConfirmedALACUntouched, hasALACPatchedOnly, fbSummary } = useMemo(() => {
+    const nextSummary = video ? '' : drawerSummary(items);
+    const note = codecNote(items);
+    const nextSummaryTitle = note && note.text ? `${nextSummary}. ${note.label}: ${note.text}` : nextSummary;
+    const alacViews = items.map((it) => alacDamageView(it.alac_damage, it.sample_rate)).filter(Boolean);
+    const confirmedALACViews = alacViews.filter((v) => v.confirmedEscape);
+    const confirmedDamage = confirmedALACViews.length > 0;
+    const allUntouched = confirmedDamage && confirmedALACViews.every((v) => v.untouched);
+    const patchedOnly = !confirmedDamage && alacViews.length > 0;
+    const fallback = fallbackSummary(items.filter((it) => it.status === 'completed').map((it) => it.codec_fallback));
+    return {
+      summary: nextSummary,
+      summaryTitle: nextSummaryTitle,
+      hasConfirmedALACDamage: confirmedDamage,
+      allConfirmedALACUntouched: allUntouched,
+      hasALACPatchedOnly: patchedOnly,
+      fbSummary: fallback,
+    };
+  }, [items, video]);
+  const statusView = useMemo(() => jobStatusView(job, items), [job, items]);
   const live = !isTerminal(job.status) && !streamEnded;
   // Once this drawer has shown the job live, finished tracks keep their stage
   // row, so the list does not shrink under the reader as each one completes.
@@ -206,13 +226,6 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
   if (live) seenLive.current.on = true;
   // A finished job with no tracks (a link that never resolved) has nothing to list.
   const tracks = items.length > 0 || !isTerminal(job.status);
-
-  const alacViews = items.map((it) => alacDamageView(it.alac_damage, it.sample_rate)).filter(Boolean);
-  const confirmedALACViews = alacViews.filter((v) => v.confirmedEscape);
-  const hasConfirmedALACDamage = confirmedALACViews.length > 0;
-  const allConfirmedALACUntouched = hasConfirmedALACDamage && confirmedALACViews.every((v) => v.untouched);
-  const hasALACPatchedOnly = !hasConfirmedALACDamage && alacViews.length > 0;
-  const fbSummary = fallbackSummary(items.filter((it) => it.status === 'completed').map((it) => it.codec_fallback));
   const actions = html`<${Actions} job=${job} app=${app} onChanged=${onChanged} onDelete=${onDelete} />`;
   return html`<div class="drawer-body" data-stale=${stale ? '' : undefined} inert=${stale || undefined} aria-busy=${stale ? 'true' : undefined}>
     <header class=${video ? 'drawer-head video-head' : 'drawer-head'} style=${paletteStyle(palette)}>
@@ -233,7 +246,7 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
         ${meta ? html`<p class="drawer-meta">${meta}</p>` : null}
         ${summary ? html`<p class="drawer-meta drawer-summary" title=${summaryTitle}>${summary}</p>` : null}
         <div class="drawer-badges">
-          <${Badge} view=${jobStatusView(job, items)} />
+          <${Badge} view=${statusView} />
           ${hasConfirmedALACDamage
             ? html`<span class="badge" data-role="warning" title=${allConfirmedALACUntouched ? 'Apple Music server-side ALAC escape-frame tail damage detected; kept untouched as configured (not bit-perfect lossless)' : 'Apple Music server-side ALAC escape-frame tail damage detected (not bit-perfect lossless)'}><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC source damaged</span></span>`
             : hasALACPatchedOnly
