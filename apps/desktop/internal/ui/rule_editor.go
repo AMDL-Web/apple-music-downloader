@@ -14,97 +14,108 @@ import (
 )
 
 func ruleConditionLabel(key string) string {
-	switch key {
-	case "album":
-		return locales.RuleAlbumTitle()
-	case "title":
-		return locales.RuleTrackTitle()
-	case "artist":
-		return locales.RuleFieldArtist()
-	case "album_artist":
-		return locales.RuleFieldAlbumArtist()
-	case "genre":
-		return locales.RuleGenre()
-	case "genres":
-		return locales.RuleGenres()
-	case "audio_traits":
-		return locales.RuleAudioTraits()
-	case "release_date":
-		return locales.RuleDate()
-	case "release_year":
-		return locales.RuleYear()
-	case "album_id":
-		return "Album ID"
-	case "artist_count":
-		return locales.RuleArtistCount()
-	case "album_artist_count":
-		return locales.RuleAlbumArtistCount()
-	case "is_compilation":
-		return locales.RuleCompilation()
-	case "album_track_count":
-		return locales.RuleAlbumTrackCount()
-	case "content_rating":
-		return locales.RuleContentRating()
-	case "apple_digital_master":
-		return "Apple Digital Master"
-	case "has_lyrics":
-		return locales.RuleHasLyrics()
-	case "track_number":
-		return locales.RuleTrackNumber()
-	case "track_count":
-		return locales.RuleTrackCount()
-	case "disc_number":
-		return locales.RuleDiscNumber()
-	case "disc_count":
-		return locales.RuleDiscCount()
-	case "codec":
-		return locales.RuleCodec()
-	case "quality":
-		return locales.RuleQuality()
-	case "alac_status":
-		return locales.RuleALACStatus()
-	case "alac_broken":
-		return "ALACBROKEN"
-	case "bad_frames":
-		return locales.RuleBadFrames()
-	case "bit_depth":
-		return locales.RuleBitDepth()
-	case "sample_rate":
-		return locales.RuleRate()
-	case "label":
-		return locales.RuleLabel()
-	case "composer":
-		return locales.RuleComposer()
-	case "eq":
-		return locales.RuleOpEqual()
-	case "ne":
-		return locales.RuleOpNotEqual()
-	case "in":
-		return locales.RuleOpIn()
-	case "not_in":
-		return locales.RuleOpNotIn()
-	case "contains":
-		return locales.RuleOpContains()
-	case "prefix":
-		return locales.RuleOpPrefix()
-	case "suffix":
-		return locales.RuleOpSuffix()
-	case "regex":
-		return locales.RuleModeRegex()
-	case "empty":
-		return locales.RuleOpEmpty()
-	case "not_empty":
-		return locales.RuleOpNotEmpty()
-	case "gt":
-		return locales.RuleOpGreater()
-	case "ge":
-		return locales.RuleOpGreaterEqual()
-	case "lt":
-		return locales.RuleOpLess()
-	case "le":
-		return locales.RuleOpLessEqual()
+	if label, ok := ruleConditionLabelLookup(key); ok {
+		return label
 	}
 	return strings.ToUpper(key)
+}
+
+func ruleConditionLabelLookup(key string) (string, bool) {
+	switch key {
+	case "album":
+		return locales.RuleAlbumTitle(), true
+	case "title":
+		return locales.RuleTrackTitle(), true
+	case "artist":
+		return locales.RuleFieldArtist(), true
+	case "album_artist":
+		return locales.RuleFieldAlbumArtist(), true
+	case "genre":
+		return locales.RuleGenre(), true
+	case "genres":
+		return locales.RuleGenres(), true
+	case "audio_traits":
+		return locales.RuleAudioTraits(), true
+	case "release_date":
+		return locales.RuleDate(), true
+	case "release_year":
+		return locales.RuleYear(), true
+	case "album_id":
+		return locales.RuleAlbumID(), true
+	case "artist_count":
+		return locales.RuleArtistCount(), true
+	case "album_artist_count":
+		return locales.RuleAlbumArtistCount(), true
+	case "is_compilation":
+		return locales.RuleCompilation(), true
+	case "album_track_count":
+		return locales.RuleAlbumTrackCount(), true
+	case "content_rating":
+		return locales.RuleContentRating(), true
+	case "apple_digital_master":
+		return locales.RuleAppleDigitalMaster(), true
+	case "has_lyrics":
+		return locales.RuleHasLyrics(), true
+	case "track_number":
+		return locales.RuleTrackNumber(), true
+	case "track_count":
+		return locales.RuleTrackCount(), true
+	case "disc_number":
+		return locales.RuleDiscNumber(), true
+	case "disc_count":
+		return locales.RuleDiscCount(), true
+	case "codec":
+		return locales.RuleCodec(), true
+	case "quality":
+		return locales.RuleQuality(), true
+	case "alac_status":
+		return locales.RuleALACStatus(), true
+	case "alac_broken":
+		return locales.RuleALACBroken(), true
+	case "bad_frames":
+		return locales.RuleBadFrames(), true
+	case "bit_depth":
+		return locales.RuleBitDepth(), true
+	case "sample_rate":
+		return locales.RuleRate(), true
+	case "label":
+		return locales.RuleLabel(), true
+	case "isrc":
+		return locales.RuleISRC(), true
+	case "upc":
+		return locales.RuleUPC(), true
+	case "composer":
+		return locales.RuleComposer(), true
+	case "eq":
+		return locales.RuleOpEqual(), true
+	case "ne":
+		return locales.RuleOpNotEqual(), true
+	case "in":
+		return locales.RuleOpIn(), true
+	case "not_in":
+		return locales.RuleOpNotIn(), true
+	case "contains":
+		return locales.RuleOpContains(), true
+	case "prefix":
+		return locales.RuleOpPrefix(), true
+	case "suffix":
+		return locales.RuleOpSuffix(), true
+	case "regex":
+		return locales.RuleModeRegex(), true
+	case "empty":
+		return locales.RuleOpEmpty(), true
+	case "not_empty":
+		return locales.RuleOpNotEmpty(), true
+	case "gt":
+		return locales.RuleOpGreater(), true
+	case "ge":
+		return locales.RuleOpGreaterEqual(), true
+	case "lt":
+		return locales.RuleOpLess(), true
+	case "le":
+		return locales.RuleOpLessEqual(), true
+	}
+	return "", false
 }
 
 var (

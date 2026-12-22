@@ -40,9 +40,10 @@ const (
 // option is a value a select, list or set offers. Numbers are float64, as
 // JSON decodes the configuration.
 type option struct {
-	value   any
-	label   string
-	labelFn func() string
+	value     any
+	label     string
+	labelFn   func() string
+	tooltipFn func() string
 }
 
 func (o option) Label() string {
@@ -50,6 +51,13 @@ func (o option) Label() string {
 		return o.labelFn()
 	}
 	return o.label
+}
+
+func (o option) Tooltip() string {
+	if o.tooltipFn != nil {
+		return o.tooltipFn()
+	}
+	return ""
 }
 
 // configField is one runtime key in Settings.
@@ -159,7 +167,12 @@ func tagOptions() []option {
 		if key == alacBrokenTagName {
 			continue // This diagnostic belongs with the integrity controls.
 		}
-		options = append(options, option{value: key, label: key})
+		k := key
+		options = append(options, option{
+			value:     k,
+			labelFn:   func() string { return embeddedTagLabel(k) },
+			tooltipFn: func() string { return embeddedTagTooltip(k) },
+		})
 	}
 	return options
 }

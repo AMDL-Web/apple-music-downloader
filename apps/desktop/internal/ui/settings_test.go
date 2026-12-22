@@ -1309,7 +1309,9 @@ func TestSettingsEmbeddedTags(t *testing.T) {
 	if disclosure || diagnostic {
 		t.Fatal("the tag grid should have neither a disclosure button nor a diagnostic checkbox")
 	}
-	before, ok := tt.Find("TITLESORT")
+	titleSortLabel := embeddedTagLabel("TITLESORT")
+	artistSortLabel := embeddedTagLabel("ARTISTSORT")
+	before, ok := tt.Find(titleSortLabel)
 	if !ok {
 		t.Fatal("missing title sort control on initial render")
 	}
@@ -1332,8 +1334,8 @@ func TestSettingsEmbeddedTags(t *testing.T) {
 			tt.Frame()
 		}
 	}
-	click("ARTISTSORT", "ARTISTSORT")
-	if after, ok := tt.Find("TITLESORT"); !ok || after != before {
+	click(artistSortLabel, "ARTISTSORT")
+	if after, ok := tt.Find(titleSortLabel); !ok || after != before {
 		t.Fatalf("checkbox moved from %v to %v", before, after)
 	}
 	visit("quality")
@@ -1348,8 +1350,8 @@ func TestSettingsEmbeddedTags(t *testing.T) {
 	if !tt.HasText("28 / 29") {
 		t.Fatal("diagnostic tag affected the regular tag count")
 	}
-	click("TITLESORT", "TITLESORT", "ARTISTSORT", alacBrokenTagName)
-	click("ARTISTSORT", "TITLESORT", alacBrokenTagName)
+	click(titleSortLabel, "TITLESORT", "ARTISTSORT", alacBrokenTagName)
+	click(artistSortLabel, "TITLESORT", alacBrokenTagName)
 	visit("quality")
 	click(marker, "TITLESORT")
 	click(locales.FieldCheckIntegrityLabel(), "TITLESORT")
@@ -1361,11 +1363,11 @@ func TestSettingsEmbeddedTags(t *testing.T) {
 		t.Fatal("re-enabling verification lost the marker preference")
 	}
 	visit("files")
-	click("TITLESORT")
+	click(titleSortLabel)
 	a.Store.Config.LockedKeys = map[string]string{key: "env"}
 	a.Sync()
 	tt.Frame()
-	if tag, ok := tt.AccessByRole(ui.RoleButton, "TITLESORT"); !ok || !tag.Disabled {
+	if tag, ok := tt.AccessByRole(ui.RoleButton, titleSortLabel); !ok || !tag.Disabled {
 		t.Fatal("the backend lock did not disable the grid")
 	}
 	visit("quality")

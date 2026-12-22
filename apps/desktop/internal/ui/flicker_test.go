@@ -391,8 +391,9 @@ func TestSettingsMultiControlKeysDoNotFlashWhileSaving(t *testing.T) {
 			tt.Frame()
 		}
 		const key = "download.disabled_tags"
+		albumArtistSortLabel := embeddedTagLabel("ALBUMARTISTSORT")
 		for _, want := range []string{"[ALBUMARTISTSORT]", "[]"} {
-			noFlash(t, tt, "ALBUMARTISTSORT", func() {
+			noFlash(t, tt, albumArtistSortLabel, func() {
 				until(func() bool { return !a.Store.Config.Saving[key] })
 			})
 			if got := valueText(a.Store.Config.Value(key)); got != want {

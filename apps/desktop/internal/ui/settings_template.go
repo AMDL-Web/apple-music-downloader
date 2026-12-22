@@ -22,18 +22,15 @@ var exampleTrack = map[string]string{
 	"Quality": "16-bit/44 kHz", "Tag": "",
 }
 
-func templatePreview(key, pattern, lossless string) string {
-	if pattern == "" {
-		return "—"
-	}
+func templateExampleLookup(key, lossless string) func(string) (string, bool) {
 	isVideo := key == "download.music_video_path_format"
-	codec, ext := "ALAC", ".m4a"
+	codec := "ALAC"
 	if isVideo {
-		codec, ext = "H264", ".m4v"
+		codec = "H264"
 	} else if lossless == "flac" {
-		codec, ext = "FLAC", ".flac"
+		codec = "FLAC"
 	}
-	lookup := func(name string) (string, bool) {
+	return func(name string) (string, bool) {
 		switch name {
 		case "Codec":
 			return codec, true
@@ -55,6 +52,41 @@ func templatePreview(key, pattern, lossless string) string {
 		v, ok := exampleTrack[name]
 		return v, ok
 	}
+}
+
+func templateVariableSample(key, token, lossless string) string {
+	lookup := templateExampleLookup(key, lossless)
+	sample := pathformat.Expand(token, func(name string) (string, bool) {
+		switch name {
+		case "PlaylistId":
+			if key == "download.playlist_path_format" {
+				return "pl.u-a1b2c3d4", true
+			}
+		case "StationId":
+			if key == "download.station_path_format" {
+				return "ra.123456789", true
+			}
+		}
+		return lookup(name)
+	})
+	if sample == token {
+		return ""
+	}
+	return sample
+}
+
+func templatePreview(key, pattern, lossless string) string {
+	if pattern == "" {
+		return "—"
+	}
+	isVideo := key == "download.music_video_path_format"
+	ext := ".m4a"
+	if isVideo {
+		ext = ".m4v"
+	} else if lossless == "flac" {
+		ext = ".flac"
+	}
+	lookup := templateExampleLookup(key, lossless)
 	parts := strings.Split(pattern, "/")
 	for i, part := range parts {
 		parts[i] = pathformat.Clean(pathformat.Expand(part, lookup))
@@ -85,10 +117,15 @@ func (a *App) templateExample(f *configField) {
 func (a *App) templateVariables(f *configField, in *ui.TextInputElement, off func() bool) {
 	b := button(buttonPlain, locales.FieldVariables(), icPlus).Key("variables-" + f.key).Label(locales.FieldVariables() + " · " + f.Label()).Disabled(off).Style(style.Height(32))
 	b.PopoverMenuButton(func(m *ui.Menu) {
+		lossless := valueText(a.configVal("download.lossless_format"))
 		add := func(menu *ui.Menu, names ...string) {
 			for _, name := range names {
 				token := "{" + name + "}"
-				menu.Item(token).OnClick(func() {
+				item := menu.Item(token)
+				if sample := templateVariableSample(f.key, token, lossless); sample != "" {
+					item.Trailing(sample)
+				}
+				item.OnClick(func() {
 					if off() {
 						return
 					}

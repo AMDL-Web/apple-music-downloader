@@ -18948,3 +18948,783 @@ func VideoActivityCount(count int) string {
 func (msgs Messages) VideoActivityCount(count int) string {
 	return Catalog.Format(msgs.locale, "videoActivityCount", map[string]any{"count": count})
 }
+
+// RuleAlbumID says "Album ID"
+// in the language the app shows.
+func RuleAlbumID() string {
+	return Catalog.Say("ruleAlbumID", nil)
+}
+
+// RuleAlbumID says "Album ID"
+// in the language of msgs.
+func (msgs Messages) RuleAlbumID() string {
+	return Catalog.Format(msgs.locale, "ruleAlbumID", nil)
+}
+
+// RuleAppleDigitalMaster says "Apple Digital Master"
+// in the language the app shows.
+func RuleAppleDigitalMaster() string {
+	return Catalog.Say("ruleAppleDigitalMaster", nil)
+}
+
+// RuleAppleDigitalMaster says "Apple Digital Master"
+// in the language of msgs.
+func (msgs Messages) RuleAppleDigitalMaster() string {
+	return Catalog.Format(msgs.locale, "ruleAppleDigitalMaster", nil)
+}
+
+// RuleALACBroken says "Damaged ALAC"
+// in the language the app shows.
+func RuleALACBroken() string {
+	return Catalog.Say("ruleALACBroken", nil)
+}
+
+// RuleALACBroken says "Damaged ALAC"
+// in the language of msgs.
+func (msgs Messages) RuleALACBroken() string {
+	return Catalog.Format(msgs.locale, "ruleALACBroken", nil)
+}
+
+// RuleISRC says "ISRC"
+// in the language the app shows.
+func RuleISRC() string {
+	return Catalog.Say("ruleISRC", nil)
+}
+
+// RuleISRC says "ISRC"
+// in the language of msgs.
+func (msgs Messages) RuleISRC() string {
+	return Catalog.Format(msgs.locale, "ruleISRC", nil)
+}
+
+// RuleUPC says "UPC"
+// in the language the app shows.
+func RuleUPC() string {
+	return Catalog.Say("ruleUPC", nil)
+}
+
+// RuleUPC says "UPC"
+// in the language of msgs.
+func (msgs Messages) RuleUPC() string {
+	return Catalog.Format(msgs.locale, "ruleUPC", nil)
+}
+
+// TagTitleLabel says "Track title"
+// in the language the app shows.
+func TagTitleLabel() string {
+	return Catalog.Say("tagTitleLabel", nil)
+}
+
+// TagTitleLabel says "Track title"
+// in the language of msgs.
+func (msgs Messages) TagTitleLabel() string {
+	return Catalog.Format(msgs.locale, "tagTitleLabel", nil)
+}
+
+// TagTitleTip says "Name of the track"
+// in the language the app shows.
+func TagTitleTip() string {
+	return Catalog.Say("tagTitleTip", nil)
+}
+
+// TagTitleTip says "Name of the track"
+// in the language of msgs.
+func (msgs Messages) TagTitleTip() string {
+	return Catalog.Format(msgs.locale, "tagTitleTip", nil)
+}
+
+// TagArtistLabel says "Track artist"
+// in the language the app shows.
+func TagArtistLabel() string {
+	return Catalog.Say("tagArtistLabel", nil)
+}
+
+// TagArtistLabel says "Track artist"
+// in the language of msgs.
+func (msgs Messages) TagArtistLabel() string {
+	return Catalog.Format(msgs.locale, "tagArtistLabel", nil)
+}
+
+// TagArtistTip says "Performing artist of the track"
+// in the language the app shows.
+func TagArtistTip() string {
+	return Catalog.Say("tagArtistTip", nil)
+}
+
+// TagArtistTip says "Performing artist of the track"
+// in the language of msgs.
+func (msgs Messages) TagArtistTip() string {
+	return Catalog.Format(msgs.locale, "tagArtistTip", nil)
+}
+
+// TagAlbumLabel says "Album title"
+// in the language the app shows.
+func TagAlbumLabel() string {
+	return Catalog.Say("tagAlbumLabel", nil)
+}
+
+// TagAlbumLabel says "Album title"
+// in the language of msgs.
+func (msgs Messages) TagAlbumLabel() string {
+	return Catalog.Format(msgs.locale, "tagAlbumLabel", nil)
+}
+
+// TagAlbumTip says "Name of the album"
+// in the language the app shows.
+func TagAlbumTip() string {
+	return Catalog.Say("tagAlbumTip", nil)
+}
+
+// TagAlbumTip says "Name of the album"
+// in the language of msgs.
+func (msgs Messages) TagAlbumTip() string {
+	return Catalog.Format(msgs.locale, "tagAlbumTip", nil)
+}
+
+// TagAlbumArtistLabel says "Album artist"
+// in the language the app shows.
+func TagAlbumArtistLabel() string {
+	return Catalog.Say("tagAlbumArtistLabel", nil)
+}
+
+// TagAlbumArtistLabel says "Album artist"
+// in the language of msgs.
+func (msgs Messages) TagAlbumArtistLabel() string {
+	return Catalog.Format(msgs.locale, "tagAlbumArtistLabel", nil)
+}
+
+// TagAlbumArtistTip says "Primary artist of the album"
+// in the language the app shows.
+func TagAlbumArtistTip() string {
+	return Catalog.Say("tagAlbumArtistTip", nil)
+}
+
+// TagAlbumArtistTip says "Primary artist of the album"
+// in the language of msgs.
+func (msgs Messages) TagAlbumArtistTip() string {
+	return Catalog.Format(msgs.locale, "tagAlbumArtistTip", nil)
+}
+
+// TagComposerLabel says "Composer"
+// in the language the app shows.
+func TagComposerLabel() string {
+	return Catalog.Say("tagComposerLabel", nil)
+}
+
+// TagComposerLabel says "Composer"
+// in the language of msgs.
+func (msgs Messages) TagComposerLabel() string {
+	return Catalog.Format(msgs.locale, "tagComposerLabel", nil)
+}
+
+// TagComposerTip says "Writer or composer of the track"
+// in the language the app shows.
+func TagComposerTip() string {
+	return Catalog.Say("tagComposerTip", nil)
+}
+
+// TagComposerTip says "Writer or composer of the track"
+// in the language of msgs.
+func (msgs Messages) TagComposerTip() string {
+	return Catalog.Format(msgs.locale, "tagComposerTip", nil)
+}
+
+// TagGenreLabel says "Genre"
+// in the language the app shows.
+func TagGenreLabel() string {
+	return Catalog.Say("tagGenreLabel", nil)
+}
+
+// TagGenreLabel says "Genre"
+// in the language of msgs.
+func (msgs Messages) TagGenreLabel() string {
+	return Catalog.Format(msgs.locale, "tagGenreLabel", nil)
+}
+
+// TagGenreTip says "Musical genre classification"
+// in the language the app shows.
+func TagGenreTip() string {
+	return Catalog.Say("tagGenreTip", nil)
+}
+
+// TagGenreTip says "Musical genre classification"
+// in the language of msgs.
+func (msgs Messages) TagGenreTip() string {
+	return Catalog.Format(msgs.locale, "tagGenreTip", nil)
+}
+
+// TagTrackNumberLabel says "Track number"
+// in the language the app shows.
+func TagTrackNumberLabel() string {
+	return Catalog.Say("tagTrackNumberLabel", nil)
+}
+
+// TagTrackNumberLabel says "Track number"
+// in the language of msgs.
+func (msgs Messages) TagTrackNumberLabel() string {
+	return Catalog.Format(msgs.locale, "tagTrackNumberLabel", nil)
+}
+
+// TagTrackNumberTip says "Track position on its disc"
+// in the language the app shows.
+func TagTrackNumberTip() string {
+	return Catalog.Say("tagTrackNumberTip", nil)
+}
+
+// TagTrackNumberTip says "Track position on its disc"
+// in the language of msgs.
+func (msgs Messages) TagTrackNumberTip() string {
+	return Catalog.Format(msgs.locale, "tagTrackNumberTip", nil)
+}
+
+// TagTrackTotalLabel says "Track count"
+// in the language the app shows.
+func TagTrackTotalLabel() string {
+	return Catalog.Say("tagTrackTotalLabel", nil)
+}
+
+// TagTrackTotalLabel says "Track count"
+// in the language of msgs.
+func (msgs Messages) TagTrackTotalLabel() string {
+	return Catalog.Format(msgs.locale, "tagTrackTotalLabel", nil)
+}
+
+// TagTrackTotalTip says "Total tracks on the disc"
+// in the language the app shows.
+func TagTrackTotalTip() string {
+	return Catalog.Say("tagTrackTotalTip", nil)
+}
+
+// TagTrackTotalTip says "Total tracks on the disc"
+// in the language of msgs.
+func (msgs Messages) TagTrackTotalTip() string {
+	return Catalog.Format(msgs.locale, "tagTrackTotalTip", nil)
+}
+
+// TagDiscNumberLabel says "Disc number"
+// in the language the app shows.
+func TagDiscNumberLabel() string {
+	return Catalog.Say("tagDiscNumberLabel", nil)
+}
+
+// TagDiscNumberLabel says "Disc number"
+// in the language of msgs.
+func (msgs Messages) TagDiscNumberLabel() string {
+	return Catalog.Format(msgs.locale, "tagDiscNumberLabel", nil)
+}
+
+// TagDiscNumberTip says "Disc number in the release"
+// in the language the app shows.
+func TagDiscNumberTip() string {
+	return Catalog.Say("tagDiscNumberTip", nil)
+}
+
+// TagDiscNumberTip says "Disc number in the release"
+// in the language of msgs.
+func (msgs Messages) TagDiscNumberTip() string {
+	return Catalog.Format(msgs.locale, "tagDiscNumberTip", nil)
+}
+
+// TagDiscTotalLabel says "Disc count"
+// in the language the app shows.
+func TagDiscTotalLabel() string {
+	return Catalog.Say("tagDiscTotalLabel", nil)
+}
+
+// TagDiscTotalLabel says "Disc count"
+// in the language of msgs.
+func (msgs Messages) TagDiscTotalLabel() string {
+	return Catalog.Format(msgs.locale, "tagDiscTotalLabel", nil)
+}
+
+// TagDiscTotalTip says "Total discs in the release"
+// in the language the app shows.
+func TagDiscTotalTip() string {
+	return Catalog.Say("tagDiscTotalTip", nil)
+}
+
+// TagDiscTotalTip says "Total discs in the release"
+// in the language of msgs.
+func (msgs Messages) TagDiscTotalTip() string {
+	return Catalog.Format(msgs.locale, "tagDiscTotalTip", nil)
+}
+
+// TagDateLabel says "Release date"
+// in the language the app shows.
+func TagDateLabel() string {
+	return Catalog.Say("tagDateLabel", nil)
+}
+
+// TagDateLabel says "Release date"
+// in the language of msgs.
+func (msgs Messages) TagDateLabel() string {
+	return Catalog.Format(msgs.locale, "tagDateLabel", nil)
+}
+
+// TagDateTip says "Release date of the track"
+// in the language the app shows.
+func TagDateTip() string {
+	return Catalog.Say("tagDateTip", nil)
+}
+
+// TagDateTip says "Release date of the track"
+// in the language of msgs.
+func (msgs Messages) TagDateTip() string {
+	return Catalog.Format(msgs.locale, "tagDateTip", nil)
+}
+
+// TagReleaseTimeLabel says "Release timestamp"
+// in the language the app shows.
+func TagReleaseTimeLabel() string {
+	return Catalog.Say("tagReleaseTimeLabel", nil)
+}
+
+// TagReleaseTimeLabel says "Release timestamp"
+// in the language of msgs.
+func (msgs Messages) TagReleaseTimeLabel() string {
+	return Catalog.Format(msgs.locale, "tagReleaseTimeLabel", nil)
+}
+
+// TagReleaseTimeTip says "Full ISO release date and time"
+// in the language the app shows.
+func TagReleaseTimeTip() string {
+	return Catalog.Say("tagReleaseTimeTip", nil)
+}
+
+// TagReleaseTimeTip says "Full ISO release date and time"
+// in the language of msgs.
+func (msgs Messages) TagReleaseTimeTip() string {
+	return Catalog.Format(msgs.locale, "tagReleaseTimeTip", nil)
+}
+
+// TagLabelLabel says "Record label"
+// in the language the app shows.
+func TagLabelLabel() string {
+	return Catalog.Say("tagLabelLabel", nil)
+}
+
+// TagLabelLabel says "Record label"
+// in the language of msgs.
+func (msgs Messages) TagLabelLabel() string {
+	return Catalog.Format(msgs.locale, "tagLabelLabel", nil)
+}
+
+// TagLabelTip says "Record label for the release"
+// in the language the app shows.
+func TagLabelTip() string {
+	return Catalog.Say("tagLabelTip", nil)
+}
+
+// TagLabelTip says "Record label for the release"
+// in the language of msgs.
+func (msgs Messages) TagLabelTip() string {
+	return Catalog.Format(msgs.locale, "tagLabelTip", nil)
+}
+
+// TagPublisherLabel says "Publisher"
+// in the language the app shows.
+func TagPublisherLabel() string {
+	return Catalog.Say("tagPublisherLabel", nil)
+}
+
+// TagPublisherLabel says "Publisher"
+// in the language of msgs.
+func (msgs Messages) TagPublisherLabel() string {
+	return Catalog.Format(msgs.locale, "tagPublisherLabel", nil)
+}
+
+// TagPublisherTip says "Publisher of the release"
+// in the language the app shows.
+func TagPublisherTip() string {
+	return Catalog.Say("tagPublisherTip", nil)
+}
+
+// TagPublisherTip says "Publisher of the release"
+// in the language of msgs.
+func (msgs Messages) TagPublisherTip() string {
+	return Catalog.Format(msgs.locale, "tagPublisherTip", nil)
+}
+
+// TagPerformerLabel says "Performer"
+// in the language the app shows.
+func TagPerformerLabel() string {
+	return Catalog.Say("tagPerformerLabel", nil)
+}
+
+// TagPerformerLabel says "Performer"
+// in the language of msgs.
+func (msgs Messages) TagPerformerLabel() string {
+	return Catalog.Format(msgs.locale, "tagPerformerLabel", nil)
+}
+
+// TagPerformerTip says "Credited track performer"
+// in the language the app shows.
+func TagPerformerTip() string {
+	return Catalog.Say("tagPerformerTip", nil)
+}
+
+// TagPerformerTip says "Credited track performer"
+// in the language of msgs.
+func (msgs Messages) TagPerformerTip() string {
+	return Catalog.Format(msgs.locale, "tagPerformerTip", nil)
+}
+
+// TagArtistsLabel says "All artists"
+// in the language the app shows.
+func TagArtistsLabel() string {
+	return Catalog.Say("tagArtistsLabel", nil)
+}
+
+// TagArtistsLabel says "All artists"
+// in the language of msgs.
+func (msgs Messages) TagArtistsLabel() string {
+	return Catalog.Format(msgs.locale, "tagArtistsLabel", nil)
+}
+
+// TagArtistsTip says "Multi-value list of track artists"
+// in the language the app shows.
+func TagArtistsTip() string {
+	return Catalog.Say("tagArtistsTip", nil)
+}
+
+// TagArtistsTip says "Multi-value list of track artists"
+// in the language of msgs.
+func (msgs Messages) TagArtistsTip() string {
+	return Catalog.Format(msgs.locale, "tagArtistsTip", nil)
+}
+
+// TagAlbumArtistsLabel says "All album artists"
+// in the language the app shows.
+func TagAlbumArtistsLabel() string {
+	return Catalog.Say("tagAlbumArtistsLabel", nil)
+}
+
+// TagAlbumArtistsLabel says "All album artists"
+// in the language of msgs.
+func (msgs Messages) TagAlbumArtistsLabel() string {
+	return Catalog.Format(msgs.locale, "tagAlbumArtistsLabel", nil)
+}
+
+// TagAlbumArtistsTip says "All album artists"
+// in the language the app shows.
+func TagAlbumArtistsTip() string {
+	return Catalog.Say("tagAlbumArtistsTip", nil)
+}
+
+// TagAlbumArtistsTip says "All album artists"
+// in the language of msgs.
+func (msgs Messages) TagAlbumArtistsTip() string {
+	return Catalog.Format(msgs.locale, "tagAlbumArtistsTip", nil)
+}
+
+// TagISRCLabel says "ISRC"
+// in the language the app shows.
+func TagISRCLabel() string {
+	return Catalog.Say("tagISRCLabel", nil)
+}
+
+// TagISRCLabel says "ISRC"
+// in the language of msgs.
+func (msgs Messages) TagISRCLabel() string {
+	return Catalog.Format(msgs.locale, "tagISRCLabel", nil)
+}
+
+// TagISRCTip says "International Standard Recording Code"
+// in the language the app shows.
+func TagISRCTip() string {
+	return Catalog.Say("tagISRCTip", nil)
+}
+
+// TagISRCTip says "International Standard Recording Code"
+// in the language of msgs.
+func (msgs Messages) TagISRCTip() string {
+	return Catalog.Format(msgs.locale, "tagISRCTip", nil)
+}
+
+// TagUPCLabel says "UPC"
+// in the language the app shows.
+func TagUPCLabel() string {
+	return Catalog.Say("tagUPCLabel", nil)
+}
+
+// TagUPCLabel says "UPC"
+// in the language of msgs.
+func (msgs Messages) TagUPCLabel() string {
+	return Catalog.Format(msgs.locale, "tagUPCLabel", nil)
+}
+
+// TagUPCTip says "Universal Product Code for the release"
+// in the language the app shows.
+func TagUPCTip() string {
+	return Catalog.Say("tagUPCTip", nil)
+}
+
+// TagUPCTip says "Universal Product Code for the release"
+// in the language of msgs.
+func (msgs Messages) TagUPCTip() string {
+	return Catalog.Format(msgs.locale, "tagUPCTip", nil)
+}
+
+// TagCopyrightLabel says "Copyright"
+// in the language the app shows.
+func TagCopyrightLabel() string {
+	return Catalog.Say("tagCopyrightLabel", nil)
+}
+
+// TagCopyrightLabel says "Copyright"
+// in the language of msgs.
+func (msgs Messages) TagCopyrightLabel() string {
+	return Catalog.Format(msgs.locale, "tagCopyrightLabel", nil)
+}
+
+// TagCopyrightTip says "Recording copyright notice"
+// in the language the app shows.
+func TagCopyrightTip() string {
+	return Catalog.Say("tagCopyrightTip", nil)
+}
+
+// TagCopyrightTip says "Recording copyright notice"
+// in the language of msgs.
+func (msgs Messages) TagCopyrightTip() string {
+	return Catalog.Format(msgs.locale, "tagCopyrightTip", nil)
+}
+
+// TagTitleSortLabel says "Title sort"
+// in the language the app shows.
+func TagTitleSortLabel() string {
+	return Catalog.Say("tagTitleSortLabel", nil)
+}
+
+// TagTitleSortLabel says "Title sort"
+// in the language of msgs.
+func (msgs Messages) TagTitleSortLabel() string {
+	return Catalog.Format(msgs.locale, "tagTitleSortLabel", nil)
+}
+
+// TagTitleSortTip says "Sort key for the track title"
+// in the language the app shows.
+func TagTitleSortTip() string {
+	return Catalog.Say("tagTitleSortTip", nil)
+}
+
+// TagTitleSortTip says "Sort key for the track title"
+// in the language of msgs.
+func (msgs Messages) TagTitleSortTip() string {
+	return Catalog.Format(msgs.locale, "tagTitleSortTip", nil)
+}
+
+// TagArtistSortLabel says "Artist sort"
+// in the language the app shows.
+func TagArtistSortLabel() string {
+	return Catalog.Say("tagArtistSortLabel", nil)
+}
+
+// TagArtistSortLabel says "Artist sort"
+// in the language of msgs.
+func (msgs Messages) TagArtistSortLabel() string {
+	return Catalog.Format(msgs.locale, "tagArtistSortLabel", nil)
+}
+
+// TagArtistSortTip says "Sort key for the track artist"
+// in the language the app shows.
+func TagArtistSortTip() string {
+	return Catalog.Say("tagArtistSortTip", nil)
+}
+
+// TagArtistSortTip says "Sort key for the track artist"
+// in the language of msgs.
+func (msgs Messages) TagArtistSortTip() string {
+	return Catalog.Format(msgs.locale, "tagArtistSortTip", nil)
+}
+
+// TagAlbumSortLabel says "Album sort"
+// in the language the app shows.
+func TagAlbumSortLabel() string {
+	return Catalog.Say("tagAlbumSortLabel", nil)
+}
+
+// TagAlbumSortLabel says "Album sort"
+// in the language of msgs.
+func (msgs Messages) TagAlbumSortLabel() string {
+	return Catalog.Format(msgs.locale, "tagAlbumSortLabel", nil)
+}
+
+// TagAlbumSortTip says "Sort key for the album title"
+// in the language the app shows.
+func TagAlbumSortTip() string {
+	return Catalog.Say("tagAlbumSortTip", nil)
+}
+
+// TagAlbumSortTip says "Sort key for the album title"
+// in the language of msgs.
+func (msgs Messages) TagAlbumSortTip() string {
+	return Catalog.Format(msgs.locale, "tagAlbumSortTip", nil)
+}
+
+// TagAlbumArtistSortLabel says "Album artist sort"
+// in the language the app shows.
+func TagAlbumArtistSortLabel() string {
+	return Catalog.Say("tagAlbumArtistSortLabel", nil)
+}
+
+// TagAlbumArtistSortLabel says "Album artist sort"
+// in the language of msgs.
+func (msgs Messages) TagAlbumArtistSortLabel() string {
+	return Catalog.Format(msgs.locale, "tagAlbumArtistSortLabel", nil)
+}
+
+// TagAlbumArtistSortTip says "Album artist sort key"
+// in the language the app shows.
+func TagAlbumArtistSortTip() string {
+	return Catalog.Say("tagAlbumArtistSortTip", nil)
+}
+
+// TagAlbumArtistSortTip says "Album artist sort key"
+// in the language of msgs.
+func (msgs Messages) TagAlbumArtistSortTip() string {
+	return Catalog.Format(msgs.locale, "tagAlbumArtistSortTip", nil)
+}
+
+// TagComposerSortLabel says "Composer sort"
+// in the language the app shows.
+func TagComposerSortLabel() string {
+	return Catalog.Say("tagComposerSortLabel", nil)
+}
+
+// TagComposerSortLabel says "Composer sort"
+// in the language of msgs.
+func (msgs Messages) TagComposerSortLabel() string {
+	return Catalog.Format(msgs.locale, "tagComposerSortLabel", nil)
+}
+
+// TagComposerSortTip says "Sort key for the composer"
+// in the language the app shows.
+func TagComposerSortTip() string {
+	return Catalog.Say("tagComposerSortTip", nil)
+}
+
+// TagComposerSortTip says "Sort key for the composer"
+// in the language of msgs.
+func (msgs Messages) TagComposerSortTip() string {
+	return Catalog.Format(msgs.locale, "tagComposerSortTip", nil)
+}
+
+// TagITunesAlbumIDLabel says "Apple album ID"
+// in the language the app shows.
+func TagITunesAlbumIDLabel() string {
+	return Catalog.Say("tagITunesAlbumIDLabel", nil)
+}
+
+// TagITunesAlbumIDLabel says "Apple album ID"
+// in the language of msgs.
+func (msgs Messages) TagITunesAlbumIDLabel() string {
+	return Catalog.Format(msgs.locale, "tagITunesAlbumIDLabel", nil)
+}
+
+// TagITunesAlbumIDTip says "Apple Music album ID"
+// in the language the app shows.
+func TagITunesAlbumIDTip() string {
+	return Catalog.Say("tagITunesAlbumIDTip", nil)
+}
+
+// TagITunesAlbumIDTip says "Apple Music album ID"
+// in the language of msgs.
+func (msgs Messages) TagITunesAlbumIDTip() string {
+	return Catalog.Format(msgs.locale, "tagITunesAlbumIDTip", nil)
+}
+
+// TagITunesArtistIDLabel says "Apple artist ID"
+// in the language the app shows.
+func TagITunesArtistIDLabel() string {
+	return Catalog.Say("tagITunesArtistIDLabel", nil)
+}
+
+// TagITunesArtistIDLabel says "Apple artist ID"
+// in the language of msgs.
+func (msgs Messages) TagITunesArtistIDLabel() string {
+	return Catalog.Format(msgs.locale, "tagITunesArtistIDLabel", nil)
+}
+
+// TagITunesArtistIDTip says "Apple Music artist ID"
+// in the language the app shows.
+func TagITunesArtistIDTip() string {
+	return Catalog.Say("tagITunesArtistIDTip", nil)
+}
+
+// TagITunesArtistIDTip says "Apple Music artist ID"
+// in the language of msgs.
+func (msgs Messages) TagITunesArtistIDTip() string {
+	return Catalog.Format(msgs.locale, "tagITunesArtistIDTip", nil)
+}
+
+// TagITunesCatalogIDLabel says "Apple track ID"
+// in the language the app shows.
+func TagITunesCatalogIDLabel() string {
+	return Catalog.Say("tagITunesCatalogIDLabel", nil)
+}
+
+// TagITunesCatalogIDLabel says "Apple track ID"
+// in the language of msgs.
+func (msgs Messages) TagITunesCatalogIDLabel() string {
+	return Catalog.Format(msgs.locale, "tagITunesCatalogIDLabel", nil)
+}
+
+// TagITunesCatalogIDTip says "Apple Music track ID"
+// in the language the app shows.
+func TagITunesCatalogIDTip() string {
+	return Catalog.Say("tagITunesCatalogIDTip", nil)
+}
+
+// TagITunesCatalogIDTip says "Apple Music track ID"
+// in the language of msgs.
+func (msgs Messages) TagITunesCatalogIDTip() string {
+	return Catalog.Format(msgs.locale, "tagITunesCatalogIDTip", nil)
+}
+
+// TagITunesAdvisoryLabel says "Content advisory"
+// in the language the app shows.
+func TagITunesAdvisoryLabel() string {
+	return Catalog.Say("tagITunesAdvisoryLabel", nil)
+}
+
+// TagITunesAdvisoryLabel says "Content advisory"
+// in the language of msgs.
+func (msgs Messages) TagITunesAdvisoryLabel() string {
+	return Catalog.Format(msgs.locale, "tagITunesAdvisoryLabel", nil)
+}
+
+// TagITunesAdvisoryTip says "Explicit or clean rating"
+// in the language the app shows.
+func TagITunesAdvisoryTip() string {
+	return Catalog.Say("tagITunesAdvisoryTip", nil)
+}
+
+// TagITunesAdvisoryTip says "Explicit or clean rating"
+// in the language of msgs.
+func (msgs Messages) TagITunesAdvisoryTip() string {
+	return Catalog.Format(msgs.locale, "tagITunesAdvisoryTip", nil)
+}
+
+// TagALACBrokenLabel says "Damaged ALAC"
+// in the language the app shows.
+func TagALACBrokenLabel() string {
+	return Catalog.Say("tagALACBrokenLabel", nil)
+}
+
+// TagALACBrokenLabel says "Damaged ALAC"
+// in the language of msgs.
+func (msgs Messages) TagALACBrokenLabel() string {
+	return Catalog.Format(msgs.locale, "tagALACBrokenLabel", nil)
+}
+
+// TagALACBrokenTip says "Marks damaged ALAC source"
+// in the language the app shows.
+func TagALACBrokenTip() string {
+	return Catalog.Say("tagALACBrokenTip", nil)
+}
+
+// TagALACBrokenTip says "Marks damaged ALAC source"
+// in the language of msgs.
+func (msgs Messages) TagALACBrokenTip() string {
+	return Catalog.Format(msgs.locale, "tagALACBrokenTip", nil)
+}

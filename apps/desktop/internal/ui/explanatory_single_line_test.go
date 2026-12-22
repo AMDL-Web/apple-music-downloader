@@ -10,6 +10,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/config"
 )
 
 // TestExplanatoryTextSingleLine enforces the UI constraint that every
@@ -584,6 +585,11 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("player-notch-virtual-help", locales.PlayerNotchVirtualHelp(), 620, 12, 1.45)
 			assertOneLineInBox("player-notch-greet-hint", locales.PlayerNotchGreetHint(), 240, 11.5, 1.4)
 			assertOneLineInBox("player-notch-greet-top-hint", locales.PlayerNotchGreetTopHint(), 240, 11.5, 1.4)
+
+			// --- 10. Embedded Tag Tooltips (mygo tooltip MaxWidth(320) - 2*8 padding = 304 DIP) ---
+			for _, tag := range config.EmbeddedTagNames() {
+				assertOneLineInBox("tag-tooltip:"+tag, embeddedTagTooltip(tag), 304, 13, 1.4)
+			}
 
 			var maxWidth float32
 			for _, b := range boxes {
