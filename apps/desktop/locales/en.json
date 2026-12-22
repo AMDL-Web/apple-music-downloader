@@ -550,6 +550,7 @@
   "linkLookingUp": "Looking up…",
   "linkNotSupported": "Not supported",
   "linkNotFound": "Not found",
+  "linkLookupFailed": "Lookup failed",
   "linkAlreadyRunning": "Already running",
   "linkInYourLibrary": "In your library",
   "linkRefused": "Refused",

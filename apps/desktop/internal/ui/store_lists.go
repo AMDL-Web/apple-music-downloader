@@ -73,6 +73,7 @@ type omniLinkSnap struct {
 	URL           string
 	State         store.LinkState
 	Err           string
+	ErrCode       string
 	LookupType    string
 	LookupID      string
 	Title         string
@@ -326,6 +327,7 @@ func (a *App) snapshotOmniLinks() []omniLinkSnap {
 			URL:           l.URL,
 			State:         l.State,
 			Err:           l.Err,
+			ErrCode:       l.ErrCode,
 			LookupType:    lk.Type,
 			LookupID:      lk.ID,
 			Title:         lk.Title,

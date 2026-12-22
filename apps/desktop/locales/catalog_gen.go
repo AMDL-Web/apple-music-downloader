@@ -2425,6 +2425,18 @@ func (msgs Messages) LinkNotFound() string {
 	return Catalog.Format(msgs.locale, "linkNotFound", nil)
 }
 
+// LinkLookupFailed says "Lookup failed"
+// in the language the app shows.
+func LinkLookupFailed() string {
+	return Catalog.Say("linkLookupFailed", nil)
+}
+
+// LinkLookupFailed says "Lookup failed"
+// in the language of msgs.
+func (msgs Messages) LinkLookupFailed() string {
+	return Catalog.Format(msgs.locale, "linkLookupFailed", nil)
+}
+
 // LinkAlreadyRunning says "Already running"
 // in the language the app shows.
 func LinkAlreadyRunning() string {

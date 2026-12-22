@@ -200,6 +200,7 @@
   "linkLookingUp": "検索中…",
   "linkNotSupported": "非対応",
   "linkNotFound": "見つかりません",
+  "linkLookupFailed": "取得失敗",
   "linkAlreadyRunning": "実行中",
   "linkInYourLibrary": "ライブラリ内",
   "linkRefused": "拒否されました",

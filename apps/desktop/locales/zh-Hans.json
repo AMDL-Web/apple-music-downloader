@@ -200,6 +200,7 @@
   "linkLookingUp": "解析中…",
   "linkNotSupported": "不支持",
   "linkNotFound": "未找到",
+  "linkLookupFailed": "解析失败",
   "linkAlreadyRunning": "已在下载",
   "linkInYourLibrary": "已在资料库中",
   "linkRefused": "已拒绝",

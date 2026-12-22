@@ -363,6 +363,10 @@ func (s *Store) Client() *client.Client { return s.client }
 // Connect starts following c, dropping everything known about the previous
 // backend. A nil c only disconnects.
 func (s *Store) Connect(c *client.Client) {
+	var pendingText string
+	if s.client == nil && c != nil {
+		pendingText = s.Omni.Text
+	}
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -378,6 +382,9 @@ func (s *Store) Connect(c *client.Client) {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	ctx := s.ctx
 	s.LoadThemes()
+	if pendingText != "" {
+		s.SetOmniText(pendingText)
+	}
 	go func() {
 		batcher := newSSEBatcher[decodedFeedMsg](sseCoalesceInterval, func(batch []decodedFeedMsg) {
 			s.postIf(ctx, func() {
@@ -474,6 +481,7 @@ func (s *Store) setConn(st client.ConnState) {
 			s.refreshServer()
 			s.WatchServer()
 		}
+		s.requeuePendingLinks()
 	}
 }
 
