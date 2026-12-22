@@ -70,4 +70,16 @@ test('buildConfig omits updates block when no updater key is configured and rest
     'string',
   );
   assert.ok(cfg.macos.infoPlist.NSMotionUsageDescription.trim().length > 0);
+  assert.equal('entitlements' in cfg.macos, false);
+  assert.equal('provisioningProfile' in cfg.macos, false);
+});
+
+test('buildConfig wires optional MACOS_ENTITLEMENTS and MACOS_PROVISIONING_PROFILE', () => {
+  const cfg = buildConfig({
+    DESKTOP_VERSION: '2.8.0',
+    MACOS_ENTITLEMENTS: 'macos/entitlements.plist',
+    MACOS_PROVISIONING_PROFILE: '/tmp/amdl.provisionprofile',
+  });
+  assert.equal(cfg.macos.entitlements, 'macos/entitlements.plist');
+  assert.equal(cfg.macos.provisioningProfile, '/tmp/amdl.provisionprofile');
 });

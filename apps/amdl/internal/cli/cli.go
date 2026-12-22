@@ -22,6 +22,7 @@ import (
 
 	"amdl/internal/capability"
 	"amdl/internal/client"
+	"amdl/internal/credstore"
 	"amdl/internal/local"
 )
 
@@ -42,6 +43,9 @@ type IO struct {
 	// a multi-call desktop binary rather than a standalone amdl binary or amdl
 	// symlink (for example []string{"--cli"}).
 	ExePrefixArgs []string
+	// CredentialVault optionally provides the OS credential vault for local
+	// backends (injected by the desktop multi-call binary).
+	CredentialVault credstore.Vault
 }
 
 // env is one command's run: its IO, the global flags and the server.
