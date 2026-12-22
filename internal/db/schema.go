@@ -46,6 +46,7 @@ var migrations = []migrationStep{
 	{14, 15, migrateTo15}, // output_rules table for built-in synchronous processing rules
 	{15, 16, migrateTo16}, // music_videos records + tracks/playlist_tracks.kind for embedded music videos
 	{16, 17, migrateTo17}, // run_items.quality_label + tracks/playlist_tracks.artwork_url for embedded music videos
+	{17, 18, migrateTo18}, // materialized and indexed activity_at on albums, playlists, and music_videos with runs triggers
 }
 
 // latestSchemaVersion is the user_version a database has after Open.

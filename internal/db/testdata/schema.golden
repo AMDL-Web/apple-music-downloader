@@ -1,3 +1,4 @@
+index idx_albums_activity_at on albums(activity_at DESC, id) unique=0 origin=c
 index idx_albums_added_at on albums(added_at DESC) unique=0 origin=c
 index idx_albums_pick on albums(paused, priority) unique=0 origin=c
 index idx_albums_state on albums(state, added_at) unique=0 origin=c
@@ -9,10 +10,12 @@ index idx_files_album_path_fold on files(owner_kind, path_fold) unique=0 origin=
 index idx_files_due on files(audio_state, next_attempt_at) unique=0 origin=c
 index idx_files_path on files(path) unique=1 origin=c WHERE path <> ''
 index idx_files_path_fold on files(path_fold) unique=0 origin=c WHERE path_fold <> ''
+index idx_music_videos_activity_at on music_videos(activity_at DESC, id) unique=0 origin=c
 index idx_music_videos_pick on music_videos(paused, priority) unique=0 origin=c
 index idx_music_videos_state on music_videos(state, added_at) unique=0 origin=c
 index idx_pending_adds_catalog on pending_adds(kind, catalog_id) unique=1 origin=c
 index idx_playlist_tracks_song on playlist_tracks(song_id) unique=0 origin=c
+index idx_playlists_activity_at on playlists(activity_at DESC, id) unique=0 origin=c
 index idx_playlists_added_at on playlists(added_at DESC) unique=0 origin=c
 index idx_playlists_pick on playlists(paused, priority) unique=0 origin=c
 index idx_playlists_state on playlists(state, added_at) unique=0 origin=c
@@ -27,6 +30,7 @@ index idx_runs_canonical_key on runs(canonical_key) unique=0 origin=c
 index idx_runs_created on runs(created_at DESC) unique=0 origin=c
 index idx_runs_queued_order on runs(priority, queue_order) unique=0 origin=c WHERE status = 'queued'
 index idx_runs_resource on runs(resource_kind, resource_id, created_at) unique=0 origin=c WHERE resource_id IS NOT NULL
+index idx_runs_resource_activity on runs(resource_kind, resource_id, <expr> DESC) unique=0 origin=c WHERE resource_id IS NOT NULL
 index idx_runs_scope_lyrics on runs(id) unique=0 origin=c WHERE scope = 'lyrics'
 index idx_runs_status_created on runs(status, created_at DESC) unique=0 origin=c
 index idx_tracks_song on tracks(song_id) unique=0 origin=c
@@ -75,6 +79,7 @@ table albums
   column completed_at TEXT notnull=0 default=NULL pk=0
   column updated_at TEXT notnull=1 default=NULL pk=0
   column pinned_storefront TEXT notnull=1 default='' pk=0
+  column activity_at TEXT notnull=1 default='' pk=0
   constraint pk(id)
 table apple_library_items
   column account_id TEXT notnull=1 default='' pk=1
@@ -206,6 +211,7 @@ table music_videos
   column refreshed_at TEXT notnull=0 default=NULL pk=0
   column completed_at TEXT notnull=0 default=NULL pk=0
   column updated_at TEXT notnull=1 default=NULL pk=0
+  column activity_at TEXT notnull=1 default='' pk=0
   constraint pk(id)
 table output_rules
   column id TEXT notnull=0 default=NULL pk=1
@@ -266,6 +272,7 @@ table playlists
   column completed_at TEXT notnull=0 default=NULL pk=0
   column updated_at TEXT notnull=1 default=NULL pk=0
   column pinned_storefront TEXT notnull=1 default='' pk=0
+  column activity_at TEXT notnull=1 default='' pk=0
   constraint pk(id)
 table resource_sources
   column resource_kind TEXT notnull=1 default=NULL pk=1
@@ -399,3 +406,6 @@ table webhook_hooks
   column entry_json TEXT notnull=1 default=NULL pk=0
   column updated_at TEXT notnull=1 default=NULL pk=0
   constraint pk(name)
+trigger trg_runs_activity_after_delete: CREATE TRIGGER trg_runs_activity_after_delete AFTER DELETE ON runs WHEN OLD.resource_id IS NOT NULL BEGIN UPDATE albums SET activity_at = COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'album' AND a.resource_id = OLD.resource_id), added_at) WHERE OLD.resource_kind = 'album' AND id = OLD.resource_id; UPDATE playlists SET activity_at = COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'playlist' AND a.resource_id = OLD.resource_id), added_at) WHERE OLD.resource_kind = 'playlist' AND id = OLD.resource_id; UPDATE music_videos SET activity_at = COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'music-video' AND a.resource_id = OLD.resource_id), added_at) WHERE OLD.resource_kind = 'music-video' AND id = OLD.resource_id; END
+trigger trg_runs_activity_after_insert: CREATE TRIGGER trg_runs_activity_after_insert AFTER INSERT ON runs WHEN NEW.resource_id IS NOT NULL BEGIN UPDATE albums SET activity_at = COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'album' AND a.resource_id = NEW.resource_id), added_at) WHERE NEW.resource_kind = 'album' AND id = NEW.resource_id; UPDATE playlists SET activity_at = COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'playlist' AND a.resource_id = NEW.resource_id), added_at) WHERE NEW.resource_kind = 'playlist' AND id = NEW.resource_id; UPDATE music_videos SET activity_at = COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'music-video' AND a.resource_id = NEW.resource_id), added_at) WHERE NEW.resource_kind = 'music-video' AND id = NEW.resource_id; END
+trigger trg_runs_activity_after_update: CREATE TRIGGER trg_runs_activity_after_update AFTER UPDATE OF finished_at, updated_at, resource_kind, resource_id ON runs WHEN OLD.resource_id IS NOT NULL OR NEW.resource_id IS NOT NULL BEGIN UPDATE albums SET activity_at = COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'album' AND a.resource_id = OLD.resource_id), added_at) WHERE OLD.resource_kind = 'album' AND OLD.resource_id IS NOT NULL AND (NEW.resource_kind IS NOT OLD.resource_kind OR NEW.resource_id IS NOT OLD.resource_id) AND id = OLD.resource_id; UPDATE playlists SET activity_at = COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'playlist' AND a.resource_id = OLD.resource_id), added_at) WHERE OLD.resource_kind = 'playlist' AND OLD.resource_id IS NOT NULL AND (NEW.resource_kind IS NOT OLD.resource_kind OR NEW.resource_id IS NOT OLD.resource_id) AND id = OLD.resource_id; UPDATE music_videos SET activity_at = COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'music-video' AND a.resource_id = OLD.resource_id), added_at) WHERE OLD.resource_kind = 'music-video' AND OLD.resource_id IS NOT NULL AND (NEW.resource_kind IS NOT OLD.resource_kind OR NEW.resource_id IS NOT OLD.resource_id) AND id = OLD.resource_id; UPDATE albums SET activity_at = COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'album' AND a.resource_id = NEW.resource_id), added_at) WHERE NEW.resource_kind = 'album' AND NEW.resource_id IS NOT NULL AND id = NEW.resource_id; UPDATE playlists SET activity_at = COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'playlist' AND a.resource_id = NEW.resource_id), added_at) WHERE NEW.resource_kind = 'playlist' AND NEW.resource_id IS NOT NULL AND id = NEW.resource_id; UPDATE music_videos SET activity_at = COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = 'music-video' AND a.resource_id = NEW.resource_id), added_at) WHERE NEW.resource_kind = 'music-video' AND NEW.resource_id IS NOT NULL AND id = NEW.resource_id; END
