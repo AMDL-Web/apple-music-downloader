@@ -137,11 +137,16 @@ func (a *App) hookList() {
 		return a.Store.Server.Hooks == nil && a.Store.Server.HooksErr != ""
 	}, func() {
 		settingsNoticeRow("hook-load-err", func() {
-			ui.Text(func() string {
+			reason := func() string {
 				_ = a.sig.revHooks.Get()
 				_ = a.sig.revServer.Get()
 				return a.Store.Server.HooksErr
-			}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			}
+			ui.Text(reason).Tooltip(reason).Style(
+				style.FontSize(12.5), style.TextColor(adaptiveInk.Bad),
+				style.Grow(1), style.Shrink(1), style.MinWidth(0),
+				style.SingleLine(true), style.Ellipsis("…"),
+			)
 			button(buttonPlain, locales.ActionRetry(), icSync).OnClick(func() {
 				a.Store.RefreshHooks()
 				a.Sync()
