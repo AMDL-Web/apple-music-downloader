@@ -434,6 +434,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			for name, txt := range map[string]string{
 				"setup-welcome":       locales.SetupWelcomeSubtitle(),
 				"setup-signin":        locales.SetupSignInSubtitle(),
+				"setup-start-err":     locales.SetupStartErrSubtitle(),
 				"setup-ready":         locales.SetupReadySubtitle(),
 				"setup-remote":        locales.SetupRemoteSubtitle(),
 				"setup-remotewrapper": locales.SetupRemoteWrapperSubtitle(),
@@ -441,6 +442,9 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			} {
 				assertOneLineInBox(name, txt, 440, 13, 1.5)
 			}
+			// Inline startup status strip inside setupSignInCard (~370px text room) and Test button waiting hint.
+			assertOneLineInBox("setup-starting-inline", locales.SetupStartingAMDL(), 370, 12, 1.4)
+			assertOneLineInBox("setup-waiting-backend", locales.SetupWaitingForBackend(), 370, 12, 1.4)
 
 			// --- 4. Sync Guide Dialog (428px inner, fs 12.5 / 11.5) ---
 			assertOneLineInBox("sync-guide-how", locales.SyncGuideHowItWorks(), 428, 12.5, 1.45)

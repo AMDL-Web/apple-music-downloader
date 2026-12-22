@@ -1,8 +1,12 @@
 package ui
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +17,7 @@ import (
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
 
@@ -115,8 +120,11 @@ func TestFirstLaunchSetupShowsSignInImmediatelyWhileStarting(t *testing.T) {
 	if !a.su.first {
 		t.Fatalf("expected first=true on initial empty mode")
 	}
-	if tt.HasText("Start") {
+	if slices.Contains(tt.Texts(), "Start") {
 		t.Fatalf("first launch should not show Start button: %q", tt.Texts())
+	}
+	if !tt.HasText("Starting AMDL") {
+		t.Fatalf("first launch missing inline Starting AMDL status while starting: %q", tt.Texts())
 	}
 	if !tt.HasText("Apple ID") || !tt.HasText("Password") || !tt.HasText("Log in") {
 		t.Fatalf("first launch missing direct sign-in inputs while starting: %q", tt.Texts())
@@ -414,5 +422,270 @@ func TestSetupUpgradeScreenKeepConfigSkipsToHome(t *testing.T) {
 	tt.Frame()
 	if act.legacySkipCalls != 1 || a.su.upgrade != nil || a.Screen != ScreenHome {
 		t.Fatalf("keep did not dismiss to home: skips=%d upgrade=%v screen=%v", act.legacySkipCalls, a.su.upgrade, a.Screen)
+	}
+}
+
+func TestSetupInlineStartupStatusAndQueuedLogin(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var loginCalls atomic.Int32
+	var gotUser, gotPass atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/wrapper/login":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotUser.Store(body["username"])
+			gotPass.Store(body["password"])
+			loginCalls.Add(1)
+			_, _ = w.Write([]byte(`{"status":"2fa_required","login_id":"login-1"}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	th := testkit.NewThread(t)
+	s := mode.DefaultSettings()
+	act := &fakeActions{starting: true}
+	a := &App{Store: store.New(th.Post, nil), Art: artwork.New(th.Post), Settings: s, Act: act, Theme: "dark", FlatBackdrop: true}
+	defer a.Store.Close()
+	a.OpenSetup("")
+	a.Settings.Mode = mode.Standalone
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	// Inline startup status strip appears while starting on both Apple ID and remote wrapper faces.
+	if !tt.HasText("Starting AMDL") {
+		t.Fatalf("expected inline Starting AMDL indicator on sign-in card: %q", tt.Texts())
+	}
+	if err := tt.Click("Add decrypt-only remote wrapper"); err != nil {
+		t.Fatalf("switch to remote wrapper: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Starting AMDL") {
+		t.Fatalf("expected inline Starting AMDL indicator on remote wrapper card: %q", tt.Texts())
+	}
+	if err := tt.Click("Sign in with Apple ID instead"); err != nil {
+		t.Fatalf("switch back to Apple ID: %v", err)
+	}
+	tt.Frame()
+
+	// Type credentials while backend is still starting and click Log in -> queued state with Cancel.
+	if err := tt.Click("Apple ID"); err != nil {
+		t.Fatalf("focus Apple ID: %v", err)
+	}
+	tt.Type("me@icloud.com")
+	if err := tt.Click("Password"); err != nil {
+		t.Fatalf("focus Password: %v", err)
+	}
+	tt.Type("secret-pass")
+	tt.Frame()
+
+	if err := tt.Click("Log in"); err != nil {
+		t.Fatalf("click Log in while starting: %v", err)
+	}
+	tt.Frame()
+	if a.su.pendingSubmit != setupPendingLogin {
+		t.Fatalf("pendingSubmit = %v, want setupPendingLogin", a.su.pendingSubmit)
+	}
+	if !tt.HasText("Starting…") || !tt.HasText("Cancel") {
+		t.Fatalf("expected queued waiting state with Cancel: %q", tt.Texts())
+	}
+
+	// Clicking Cancel clears the queued submission.
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	tt.Frame()
+	if a.su.pendingSubmit != setupPendingNone || !tt.HasText("Log in") {
+		t.Fatalf("Cancel did not clear pending submit: pending=%v texts=%q", a.su.pendingSubmit, tt.Texts())
+	}
+
+	// Pressing Enter queues again; editing credentials clears the queue.
+	if err := tt.Click("Password"); err != nil {
+		t.Fatalf("focus Password for Enter: %v", err)
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.su.pendingSubmit != setupPendingLogin {
+		t.Fatalf("Enter did not queue login: pending=%v", a.su.pendingSubmit)
+	}
+	tt.Type("2")
+	tt.Frame()
+	if a.su.pendingSubmit != setupPendingNone {
+		t.Fatalf("editing Password did not clear pending login: pending=%v", a.su.pendingSubmit)
+	}
+
+	// Queue again via Enter, then become ready -> StartLogin fires automatically.
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.su.pendingSubmit != setupPendingLogin {
+		t.Fatalf("second Enter did not queue login: pending=%v", a.su.pendingSubmit)
+	}
+
+	cl, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	a.Store.Connect(cl)
+	act.starting = false
+	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: false, LoginSupported: true}
+	a.Sync()
+	tt.Frame()
+
+	th.Until(func() bool { return loginCalls.Load() == 1 })
+	if gotUser.Load() != "me@icloud.com" || gotPass.Load() != "secret-pass2" {
+		t.Fatalf("queued login sent (%v, %v), want (me@icloud.com, secret-pass2)", gotUser.Load(), gotPass.Load())
+	}
+	if tt.HasText("Starting AMDL") {
+		t.Fatalf("inline Starting AMDL strip should hide once ready: %q", tt.Texts())
+	}
+}
+
+func TestSetupQueuedRemoteWrapperConnectAndClearing(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var configPuts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/config" && r.Method == http.MethodPut {
+			configPuts.Add(1)
+			_, _ = w.Write([]byte(`{"wrapper":{"address":"https://rw.example.com","enabled":true}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	th := testkit.NewThread(t)
+	s := mode.DefaultSettings()
+	act := &fakeActions{starting: true}
+	a := &App{Store: store.New(th.Post, nil), Art: artwork.New(th.Post), Settings: s, Act: act, Theme: "dark", FlatBackdrop: true}
+	defer a.Store.Close()
+	a.OpenSetup("")
+	a.Settings.Mode = mode.Standalone
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	if err := tt.Click("Add decrypt-only remote wrapper"); err != nil {
+		t.Fatalf("switch to remote wrapper: %v", err)
+	}
+	tt.Frame()
+
+	if err := tt.Click("https://wrapper.example.com"); err != nil {
+		t.Fatalf("focus wrapper URL: %v", err)
+	}
+	tt.Type("https://rw.example.com")
+	tt.Frame()
+
+	// Queue via Connect button, then switch to Apple ID -> pending submit must clear.
+	if err := tt.Click("Connect"); err != nil {
+		t.Fatalf("click Connect while starting: %v", err)
+	}
+	tt.Frame()
+	if a.su.pendingSubmit != setupPendingRemoteWrapper || !tt.HasText("Starting…") || !tt.HasText("Cancel") {
+		t.Fatalf("expected queued remote wrapper state: pending=%v texts=%q", a.su.pendingSubmit, tt.Texts())
+	}
+	if err := tt.Click("Sign in with Apple ID instead"); err != nil {
+		t.Fatalf("switch back to Apple ID: %v", err)
+	}
+	tt.Frame()
+	if a.su.pendingSubmit != setupPendingNone {
+		t.Fatalf("mode switch did not clear pending remote wrapper: %v", a.su.pendingSubmit)
+	}
+
+	// Switch back, queue via Enter, hit startup error -> pending submit must clear.
+	if err := tt.Click("Add decrypt-only remote wrapper"); err != nil {
+		t.Fatalf("switch to remote wrapper again: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("https://wrapper.example.com"); err != nil {
+		t.Fatalf("focus wrapper URL again: %v", err)
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.su.pendingSubmit != setupPendingRemoteWrapper {
+		t.Fatalf("Enter did not queue remote wrapper: %v", a.su.pendingSubmit)
+	}
+	act.starting = false
+	act.startErr = "backend exited"
+	a.Sync()
+	tt.Frame()
+	if a.su.pendingSubmit != setupPendingNone {
+		t.Fatalf("startup error did not clear pending remote wrapper: %v", a.su.pendingSubmit)
+	}
+
+	// Recover to starting, queue again, then become ready -> SetRemoteWrapper fires automatically.
+	act.startErr = ""
+	act.starting = true
+	a.Sync()
+	tt.Frame()
+	if err := tt.Click("Connect"); err != nil {
+		t.Fatalf("click Connect after restart: %v", err)
+	}
+	tt.Frame()
+	if a.su.pendingSubmit != setupPendingRemoteWrapper {
+		t.Fatalf("Connect did not queue remote wrapper: %v", a.su.pendingSubmit)
+	}
+
+	cl, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	a.Store.Connect(cl)
+	act.starting = false
+	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: false, LoginSupported: true}
+	a.Sync()
+	tt.Frame()
+
+	th.Until(func() bool { return configPuts.Load() == 1 })
+}
+
+func TestSetupStartErrHeroWrapsLongErrorAndCopiesClipboard(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	s := mode.DefaultSettings()
+	a, act := newTestApp(s)
+	a.OpenSetup("")
+	a.Settings.Mode = mode.Standalone
+	longErr := strings.Repeat("listen tcp 127.0.0.1:18080: address already in use — ", 4) + "check running processes"
+	act.starting = false
+	act.startErr = longErr
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	// Dedicated startup error hero copy replaces sign-in copy.
+	if !tt.HasText(locales.SetupStartErrTitle()) || !tt.HasText(locales.SetupStartErrSubtitle()) {
+		t.Fatalf("missing startup error hero copy: %q", tt.Texts())
+	}
+	if tt.HasText(locales.SetupSignInTitle()) || tt.HasText(locales.SetupSignInSubtitle()) {
+		t.Fatalf("startup error screen must not keep sign-in hero copy: %q", tt.Texts())
+	}
+
+	// Long error text wraps across multiple lines without single-line clipping.
+	r, ok := tt.Find(longErr)
+	if !ok {
+		t.Fatalf("long startup error text not rendered: %q", tt.Texts())
+	}
+	if r.H < 30 {
+		t.Fatalf("expected multi-line wrapped startup error (h >= 30), got h=%.1f w=%.1f", r.H, r.W)
+	}
+
+	// Copy button copies full StartErr to clipboard and shows Copied feedback.
+	if err := tt.Click("Copy"); err != nil {
+		t.Fatalf("click Copy: %v", err)
+	}
+	tt.Frame()
+	if tt.Clipboard() != longErr {
+		t.Fatalf("clipboard = %q, want %q", tt.Clipboard(), longErr)
+	}
+	if !tt.HasText("Copied") {
+		t.Fatalf("expected Copied feedback after Copy click: %q", tt.Texts())
 	}
 }

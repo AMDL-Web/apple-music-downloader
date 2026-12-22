@@ -29,6 +29,16 @@ const (
 // in.
 const statusLine = 17
 
+// setupPendingSubmit tracks an early form submission queued while the embedded
+// local backend is still starting.
+type setupPendingSubmit uint8
+
+const (
+	setupPendingNone setupPendingSubmit = iota
+	setupPendingLogin
+	setupPendingRemoteWrapper
+)
+
 // setupForm is what the setup screen holds between frames.
 type setupForm struct {
 	// first is set on the first launch, which has nowhere to go back to;
@@ -42,6 +52,13 @@ type setupForm struct {
 	// serverFrom is when the test of serverAddr that is running began.
 	serverFrom time.Time
 	login      loginForm
+
+	// pendingSubmit queues an early Log in or Connect submission made while
+	// the embedded backend is still starting, and flushes it once ready.
+	pendingSubmit setupPendingSubmit
+	// startErrCopiedAt records when the startup error Copy button succeeded so
+	// its label can briefly show Copied.
+	startErrCopiedAt time.Time
 
 	// remoteWrapperMode flips the sign-in card in place to connect a remote
 	// wrapper (wrapper-lite, native-lite, or multi-region relay) instead of
@@ -102,6 +119,10 @@ func coverModeFromIndex(idx int) string {
 	default:
 		return "all_jpeg"
 	}
+}
+
+func (f *setupForm) clearPendingSubmit() {
+	f.pendingSubmit = setupPendingNone
 }
 
 func (f *setupForm) ensureSignals() {
@@ -184,6 +205,7 @@ func (a *App) OpenFirstSetup() {
 // finishFirstSetup leaves the first-run setup screen for Home and marks
 // browser standalone first-run setup complete when applicable.
 func (a *App) finishFirstSetup() {
+	a.su.clearPendingSubmit()
 	if a.MarkBrowserSetupDone != nil {
 		a.MarkBrowserSetupDone()
 	}
@@ -192,6 +214,7 @@ func (a *App) finishFirstSetup() {
 
 // closeSetup leaves the setup screen for where it was opened from, or home.
 func (a *App) closeSetup() {
+	a.su.clearPendingSubmit()
 	back := a.su.back
 	if a.su.first || a.Settings.Mode == "" {
 		back = ScreenHome
@@ -540,6 +563,7 @@ func (a *App) setupModeFootnote() {
 						onClick: func() {
 							f.remoteWrapperMode = false
 							f.rwErr = ""
+							f.clearPendingSubmit()
 							a.Sync()
 						},
 					})
@@ -550,6 +574,7 @@ func (a *App) setupModeFootnote() {
 						onClick: func() {
 							f.remoteWrapperMode = true
 							f.rwErr = ""
+							f.clearPendingSubmit()
 							a.Sync()
 						},
 					})
@@ -562,6 +587,7 @@ func (a *App) setupModeFootnote() {
 					onClick: func() {
 						if f.mode != mode.Remote {
 							f.mode = mode.Remote
+							f.clearPendingSubmit()
 							a.Sync()
 						}
 					},

@@ -108,6 +108,7 @@ func (a *App) setupLocal() {
 	}, func(_, _ struct{}) {
 		f.login.settle(a.Store.Login)
 		f.login.syncSignals()
+		a.flushPendingSetupSubmit()
 	}, nil)
 
 	a.setupHeroFn(false, func() (string, string) {
@@ -124,11 +125,13 @@ func (a *App) setupLocal() {
 			if w := a.Store.Server.Wrapper; len(a.Store.Server.Accounts) == 0 && w != nil && w.Remote != nil && w.Remote.Active && w.Remote.Ready {
 				sub = locales.SetupReadyRemoteWrapperSubtitle()
 			}
+		case kind == setupAccountStartErr:
+			title, sub = locales.SetupStartErrTitle(), locales.SetupStartErrSubtitle()
 		case kind == setupAccountCredentials && f.remoteWrapperMode:
 			title, sub = locales.SetupRemoteWrapperTitle(), locales.SetupRemoteWrapperSubtitle()
 		case (kind == setupAccountStarting || kind == setupAccountChecking) && a.BrowserDemo != nil && a.BrowserDemo.HasWrapperURL:
 			// Keep neutral welcome copy while probing a pre-filled remote wrapper.
-		case kind == setupAccountCredentials || kind == setupAccountCode || kind == setupAccountStarting || kind == setupAccountChecking || kind == setupAccountStartErr:
+		case kind == setupAccountCredentials || kind == setupAccountCode || kind == setupAccountStarting || kind == setupAccountChecking:
 			title, sub = locales.SetupSignInTitle(), locales.SetupSignInSubtitle()
 		}
 		return title, sub
@@ -213,6 +216,60 @@ func (a *App) localBackendReady() bool {
 	return !a.Act.Starting() && a.Act.StartErr() == "" && w != nil && w.Ready
 }
 
+func (a *App) startSetupLogin(u, p string) {
+	a.su.clearPendingSubmit()
+	a.Store.StartLogin(u, p)
+	a.su.login.sent = true
+	a.Sync()
+}
+
+func (a *App) startRemoteWrapperConnect(addr, tok string) {
+	f := &a.su
+	f.clearPendingSubmit()
+	f.rwSaving = true
+	f.rwErr = ""
+	a.Store.SetRemoteWrapper(addr, tok, func(errMsg string) {
+		f.rwSaving = false
+		f.rwErr = errMsg
+		a.Sync()
+	})
+	a.Sync()
+}
+
+func (a *App) flushPendingSetupSubmit() {
+	f := &a.su
+	pending := f.pendingSubmit
+	if pending == setupPendingNone {
+		return
+	}
+	if a.Act.StartErr() != "" || a.setupAccountMode() != setupAccountCredentials {
+		f.clearPendingSubmit()
+		a.Sync()
+		return
+	}
+	if !a.localBackendReady() {
+		return
+	}
+	switch pending {
+	case setupPendingLogin:
+		u, p := f.login.user, f.login.pass
+		if f.remoteWrapperMode || u == "" || p == "" || a.Store.Login.Busy {
+			f.clearPendingSubmit()
+			a.Sync()
+			return
+		}
+		a.startSetupLogin(u, p)
+	case setupPendingRemoteWrapper:
+		addr, tok := strings.TrimSpace(f.rwAddr), strings.TrimSpace(f.rwToken)
+		if !f.remoteWrapperMode || addr == "" || f.rwSaving {
+			f.clearPendingSubmit()
+			a.Sync()
+			return
+		}
+		a.startRemoteWrapperConnect(addr, tok)
+	}
+}
+
 func (a *App) setupAccountMode() setupAccountKind {
 	applied := a.Settings.Mode == mode.Standalone
 	w := a.Store.Server.Wrapper
@@ -266,16 +323,72 @@ func (a *App) accountSummaryRow(kind setupAccountKind) {
 			ui.Spinner().Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
 		})
 	case setupAccountStartErr:
+		c := ui.Current()
 		ui.Dynamic(func() {
 			_ = a.sig.revSetup.Get()
 			_ = a.sig.revServer.Get()
 			_ = a.sig.revLogin.Get()
 			_ = a.sig.revConfig.Get()
 			_ = a.sig.appRuntime.Get()
-			setupInfoRow("account", icWarn, adaptiveInk.BadSoft, adaptiveInk.Bad, "AMDL", a.Act.StartErr(), false, func() {
-				button(buttonPlain, locales.ActionRestart(), nil).Style(style.Height(30)).OnClick(func() {
-					a.Act.Reconnect()
-					a.Sync()
+			errText := a.Act.StartErr()
+			restarting := a.Act.Starting()
+			restartLabel := locales.ActionRestart()
+			if restarting {
+				restartLabel = locales.ActionRestarting()
+			}
+			copyLabel := locales.ActionCopy()
+			if !a.su.startErrCopiedAt.IsZero() {
+				copyLabel = locales.ActionCopied()
+			}
+			ui.Row().Key("account").Style(
+				style.MinHeight(64), style.Padding(14, 16, 14, 16),
+				style.Gap(14), style.Align(style.Start),
+			).Children(func() {
+				iconWell(36, adaptiveInk.BadSoft).Children(func() {
+					ui.Icon(icWarn).Style(style.FontSize(16), style.TextColor(adaptiveInk.Bad))
+				})
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(10)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+						ui.Text("AMDL").Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+						if errText != "" {
+							ui.Text(errText).Style(
+								style.Width(style.Fill),
+								style.FontSize(12),
+								style.TextColor(adaptiveInk.Muted),
+								style.LineHeight(1.45),
+							)
+						}
+					})
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+						buttonRooms(buttonPlain, restartLabel, nil, restarting, locales.ActionRestart(), locales.ActionRestarting()).
+							Style(style.Height(30)).
+							OnClick(func() {
+								a.Act.Reconnect()
+								a.Sync()
+							})
+						buttonRooms(buttonPlain, copyLabel, nil, errText == "", locales.ActionCopy(), locales.ActionCopied()).
+							Style(style.Height(30)).
+							OnClick(func() {
+								msg := a.Act.StartErr()
+								if msg == "" {
+									return
+								}
+								ui.Current().WriteClipboardThen(msg, func(err error) {
+									if err != nil {
+										return
+									}
+									now := c.Now()
+									a.su.startErrCopiedAt = now
+									a.Sync()
+									c.After(1500*time.Millisecond, func() {
+										if a.su.startErrCopiedAt.Equal(now) {
+											a.su.startErrCopiedAt = time.Time{}
+											a.Sync()
+										}
+									})
+								})
+							})
+					})
 				})
 			})
 		})
@@ -348,6 +461,15 @@ func (a *App) setupSignInCard() {
 		}
 	})
 
+	startingFn := func() bool {
+		_ = a.sig.revSetup.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revLogin.Get()
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.appRuntime.Get()
+		return !a.localBackendReady()
+	}
+
 	card().Key("account").Style(
 		style.Padding(0), style.Gap(0), style.Radius(radiusTile),
 		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
@@ -364,6 +486,28 @@ func (a *App) setupSignInCard() {
 				style.Gap(12),
 				ui.LiveOpacity(func() float32 { return contentFade.Get() }),
 			).Children(func() {
+				ui.Show(startingFn, func() {
+					ui.Row().Key("setup-startup-status").Style(
+						style.Width(style.Fill),
+						style.Align(style.Center),
+						style.Gap(8),
+						style.Padding(8, 10),
+						style.Radius(radiusControl),
+						style.Background(adaptiveInk.Wash),
+						style.BorderWidth(1),
+						style.BorderColor(adaptiveInk.Line),
+						a.revealMotion(),
+					).Children(func() {
+						ui.Spinner().Style(style.FontSize(13), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
+						ui.Text(locales.SetupStartingAMDL()).Style(
+							style.FontSize(12),
+							style.FontWeight(500),
+							style.TextColor(adaptiveInk.Muted),
+							style.SingleLine(true),
+							style.Ellipsis("…"),
+						)
+					})
+				})
 				ui.DynamicOn(faceFn, func(face signInCardFace) {
 					switch face {
 					case signInFaceCode:
@@ -401,29 +545,33 @@ func (a *App) setupCredentials() {
 		_ = a.sig.appRuntime.Get()
 		return a.waited(l.Busy, l.Since)
 	}
-	readyFn := func() bool {
+	queuedFn := func() bool {
 		_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
 		_ = a.sig.appRuntime.Get()
-		return a.localBackendReady()
+		return a.su.pendingSubmit == setupPendingLogin
 	}
 	submit := func() {
 		u, p := f.userSig.Peek(), f.passSig.Peek()
 		f.user, f.pass = u, p
-		if u == "" || p == "" || l.Busy || !a.localBackendReady() {
+		if u == "" || p == "" || l.Busy {
 			return
 		}
-		a.Store.StartLogin(u, p)
-		f.sent = true
-		a.Sync()
+		if !a.localBackendReady() {
+			a.su.pendingSubmit = setupPendingLogin
+			a.Sync()
+			return
+		}
+		a.startSetupLogin(u, p)
 	}
 	ui.Column().Style(style.Gap(10)).Children(func() {
 		userBox, user := fieldBox("setup-apple-id", f.userSig, locales.AccountAppleID(), false)
 		userBox.Style(style.Height(38), style.Width(style.Fill))
 		user.OnChange(func() {
 			f.user = f.userSig.Peek()
+			a.su.clearPendingSubmit()
 			a.Sync()
 		}).OnSubmit(submit)
 		user.Disabled(waitFn)
@@ -432,22 +580,41 @@ func (a *App) setupCredentials() {
 		box.Style(style.Height(38), style.Width(style.Fill))
 		pass.Password(true).OnChange(func() {
 			f.pass = f.passSig.Peek()
+			a.su.clearPendingSubmit()
 			a.Sync()
 		}).OnSubmit(submit)
 		pass.Disabled(waitFn)
 
 		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Padding(4, 0, 0, 0)).Children(func() {
-			ui.DynamicOn(waitFn, func(wait bool) {
+			ui.DynamicOn(func() int {
+				if waitFn() {
+					return 2
+				}
+				if queuedFn() {
+					return 1
+				}
+				return 0
+			}, func(state int) {
 				text := locales.ActionLogIn()
-				if wait {
+				switch state {
+				case 1:
+					text = locales.SetupStartingEllipsis()
+				case 2:
 					text = locales.ActionLoggingIn()
 				}
-				button(buttonPrimary, text, nil).Disabled(func() bool {
-					return f.userSig.Get() == "" || f.passSig.Get() == "" || waitFn() || !readyFn()
+				buttonRooms(buttonPrimary, text, nil, false,
+					locales.ActionLogIn(), locales.SetupStartingEllipsis(), locales.ActionLoggingIn(),
+				).Disabled(func() bool {
+					return f.userSig.Get() == "" || f.passSig.Get() == "" || waitFn() || queuedFn()
 				}).Style(style.Grow(1), style.Height(40), style.Radius(radiusControl)).OnClick(submit)
 			})
-			ui.Show(waitFn, func() {
+			ui.Show(func() bool { return waitFn() || queuedFn() }, func() {
 				button(buttonPlain, locales.ActionCancel(), nil).Style(style.Height(40), style.Radius(radiusControl)).OnClick(func() {
+					if a.su.pendingSubmit == setupPendingLogin {
+						a.su.clearPendingSubmit()
+						a.Sync()
+						return
+					}
 					a.Store.CancelLogin()
 					a.Sync()
 				})
@@ -478,6 +645,14 @@ func (a *App) setupRemoteWrapper() {
 		_ = a.sig.appRuntime.Get()
 		return a.localBackendReady()
 	}
+	queuedFn := func() bool {
+		_ = a.sig.revSetup.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revLogin.Get()
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.appRuntime.Get()
+		return f.pendingSubmit == setupPendingRemoteWrapper
+	}
 	runTest := func() {
 		addr := strings.TrimSpace(f.rwAddrSig.Peek())
 		tok := strings.TrimSpace(f.rwTokenSig.Peek())
@@ -493,17 +668,16 @@ func (a *App) setupRemoteWrapper() {
 		addr := strings.TrimSpace(f.rwAddrSig.Peek())
 		tok := strings.TrimSpace(f.rwTokenSig.Peek())
 		f.rwAddr, f.rwToken = addr, tok
-		if addr == "" || f.rwSaving || !a.localBackendReady() {
+		if addr == "" || f.rwSaving {
 			return
 		}
-		f.rwSaving = true
-		f.rwErr = ""
-		a.Store.SetRemoteWrapper(addr, tok, func(errMsg string) {
-			f.rwSaving = false
-			f.rwErr = errMsg
+		if !a.localBackendReady() {
+			f.pendingSubmit = setupPendingRemoteWrapper
+			f.rwErr = ""
 			a.Sync()
-		})
-		a.Sync()
+			return
+		}
+		a.startRemoteWrapperConnect(addr, tok)
 	}
 	type rwTestVisual struct {
 		state   int // 0=idle, 1=testing, 2=ok, 3=fail
@@ -545,6 +719,7 @@ func (a *App) setupRemoteWrapper() {
 			urlIn.OnChange(func() {
 				f.rwAddr = f.rwAddrSig.Peek()
 				f.rwErr = ""
+				f.clearPendingSubmit()
 				cf.ClearProbe(setupRemoteWrapperProbeKey)
 				a.Sync()
 			}).OnSubmit(submit)
@@ -602,6 +777,9 @@ func (a *App) setupRemoteWrapper() {
 			testBtn := ui.ButtonBase().Key("setup-rw-test").Label(locales.ActionTest()).Style(testAttrs...).Disabled(func() bool {
 				return strings.TrimSpace(f.rwAddrSig.Get()) == "" || busyFn() || testVisualFn().state == 1 || !readyFn()
 			}).Tooltip(func() string {
+				if !readyFn() {
+					return locales.SetupWaitingForBackend()
+				}
 				v := testVisualFn()
 				switch v.state {
 				case 2:
@@ -652,20 +830,40 @@ func (a *App) setupRemoteWrapper() {
 		tokIn.OnChange(func() {
 			f.rwToken = f.rwTokenSig.Peek()
 			f.rwErr = ""
+			f.clearPendingSubmit()
 			cf.ClearProbe(setupRemoteWrapperProbeKey)
 			a.Sync()
 		}).OnSubmit(submit)
 		tokIn.Disabled(busyFn)
 
-		ui.Row().Style(style.Width(style.Fill), style.Padding(4, 0, 0, 0)).Children(func() {
-			ui.DynamicOn(busyFn, func(saving bool) {
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Width(style.Fill), style.Padding(4, 0, 0, 0)).Children(func() {
+			ui.DynamicOn(func() int {
+				if busyFn() {
+					return 2
+				}
+				if queuedFn() {
+					return 1
+				}
+				return 0
+			}, func(state int) {
 				text := locales.ActionConnect()
-				if saving {
+				switch state {
+				case 1:
+					text = locales.SetupStartingEllipsis()
+				case 2:
 					text = locales.ActionConnecting()
 				}
-				button(buttonPrimary, text, nil).Disabled(func() bool {
-					return strings.TrimSpace(f.rwAddrSig.Get()) == "" || saving || !readyFn()
-				}).Style(style.Width(style.Fill), style.Height(40), style.Radius(radiusControl)).OnClick(submit)
+				buttonRooms(buttonPrimary, text, nil, false,
+					locales.ActionConnect(), locales.SetupStartingEllipsis(), locales.ActionConnecting(),
+				).Disabled(func() bool {
+					return strings.TrimSpace(f.rwAddrSig.Get()) == "" || busyFn() || queuedFn()
+				}).Style(style.Grow(1), style.Height(40), style.Radius(radiusControl)).OnClick(submit)
+			})
+			ui.Show(queuedFn, func() {
+				button(buttonPlain, locales.ActionCancel(), nil).Style(style.Height(40), style.Radius(radiusControl)).OnClick(func() {
+					f.clearPendingSubmit()
+					a.Sync()
+				})
 			})
 		})
 

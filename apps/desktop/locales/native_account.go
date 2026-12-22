@@ -305,6 +305,36 @@ func SetupSignInSubtitle() string {
 	)
 }
 
+func SetupStartErrTitle() string {
+	return pickLang("AMDL couldn’t start", "AMDL 启动失败", "AMDL 啟動失敗", "AMDL を起動できませんでした")
+}
+
+func SetupStartErrSubtitle() string {
+	return pickLang(
+		"Review the error below, then restart or copy details.",
+		"请查看下方报错信息，然后重试启动或复制详情。",
+		"請查看下方錯誤訊息，然後重新啟動或複製詳情。",
+		"下のエラーを確認し、再起動するか内容をコピーしてください。",
+	)
+}
+
+func SetupStartingEllipsis() string {
+	return pickLang("Starting…", "正在启动…", "正在啟動…", "起動中…")
+}
+
+func SetupWaitingForBackend() string {
+	return pickLang(
+		"Waiting for AMDL to start",
+		"等待 AMDL 启动完成",
+		"等待 AMDL 啟動完成",
+		"AMDL の起動を待機中",
+	)
+}
+
+func ActionCopy() string {
+	return pickLang("Copy", "复制", "複製", "コピー")
+}
+
 func SetupReadyTitle() string {
 	return pickLang("You’re all set", "一切就绪", "一切就緒", "準備が整いました")
 }

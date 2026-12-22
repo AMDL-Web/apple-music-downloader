@@ -56,6 +56,10 @@ func TestButtonRoomsSymmetricAcrossLocales(t *testing.T) {
 				{"font-pack-download", []string{locales.ActionDownload(), locales.SettingsFontDownloading(), locales.ActionRetry()}},
 				{"export-config", []string{locales.ActionExportConfig(), locales.ActionExportingConfig()}},
 				{"import-config", []string{locales.ActionImportConfig(), locales.ActionImportingConfig()}},
+				{"setup-login", []string{locales.ActionLogIn(), locales.SetupStartingEllipsis(), locales.ActionLoggingIn()}},
+				{"setup-connect", []string{locales.ActionConnect(), locales.SetupStartingEllipsis(), locales.ActionConnecting()}},
+				{"setup-restart", []string{locales.ActionRestart(), locales.ActionRestarting()}},
+				{"setup-copy", []string{locales.ActionCopy(), locales.ActionCopied()}},
 			}
 
 			for _, p := range pairs {
