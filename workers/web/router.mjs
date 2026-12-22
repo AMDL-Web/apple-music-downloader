@@ -159,7 +159,7 @@ export async function serveBuild(request, bucket, cache, ctx, options = {}) {
         });
         return unavailable(503);
       }
-      const html = renderStaticPage(localeIndex, idx.live, instance);
+      const html = renderStaticPage(localeIndex, idx.live, instance, { requestOrigin: url.origin });
       byteLen = new TextEncoder().encode(html).byteLength;
       // Store without Vary in caches.default so exact-URL Zone Purge matches cleanly.
       const storeHeaders = new Headers({

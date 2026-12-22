@@ -433,3 +433,51 @@ test("upstream pull-through mode works without R2, caches pre-compressed wasm.br
   assert.equal(fallback.headers.get("Content-Encoding"), null);
   assert.deepEqual(Buffer.from(await fallback.arrayBuffer()), rawWasm);
 });
+
+test("SSR homepage emits localized Open Graph & Twitter card metadata and ships 1200x630 og.png", async () => {
+  const demo = loadInstanceConfig({ profile: "demo" });
+  const pages = renderStaticPages([], demo);
+
+  const enHtml = pages.get("en");
+  assert.match(enHtml, /<meta property="og:title" content="AMDL Demo — Try AMDL in your browser">/);
+  assert.match(enHtml, /<meta property="og:description" content="[^"]*WebAssembly[^"]*">/);
+  assert.match(enHtml, /<meta property="og:url" content="https:\/\/demo\.amdl\.dev\/">/);
+  assert.match(enHtml, /<meta property="og:image" content="https:\/\/demo\.amdl\.dev\/og\.png">/);
+  assert.match(enHtml, /<meta property="og:image:width" content="1200">/);
+  assert.match(enHtml, /<meta property="og:image:height" content="630">/);
+  assert.match(enHtml, /<meta property="og:locale" content="en_US">/);
+  assert.match(enHtml, /<meta name="twitter:card" content="summary_large_image">/);
+  assert.match(enHtml, /<meta name="twitter:image" content="https:\/\/demo\.amdl\.dev\/og\.png">/);
+
+  const zhHtml = pages.get("zh-Hans");
+  assert.match(zhHtml, /<meta property="og:title" content="AMDL Demo — 在浏览器里体验 AMDL">/);
+  assert.match(zhHtml, /<meta property="og:locale" content="zh_CN">/);
+
+  // Self-hosted instances derive absolute og:image from request origin without leaking demo.amdl.dev.
+  const selfHosted = loadInstanceConfig({ profile: "self-hosted" });
+  const cache = new Map();
+  const res = await serveBuild(
+    new Request("https://my-amdl.example.com/", { headers: { "Accept-Language": "en-US" } }),
+    undefined,
+    { match: k => cache.get(k)?.clone(), put: async (k, v) => cache.set(k, v) },
+    { waitUntil() {} },
+    {
+      instance: selfHosted,
+      templateRev: "og-sh-1",
+      fetchFn: async () => Response.json([]),
+    },
+  );
+  assert.equal(res.status, 200);
+  const shHtml = await res.text();
+  assert.match(shHtml, /<meta property="og:title" content="AMDL">/);
+  assert.match(shHtml, /<meta property="og:url" content="https:\/\/my-amdl\.example\.com\/">/);
+  assert.match(shHtml, /<meta property="og:image" content="https:\/\/my-amdl\.example\.com\/og\.png">/);
+  assert.doesNotMatch(shHtml, /demo\.amdl\.dev/);
+
+  // Committed static asset public/og.png is a valid 1200x630 PNG.
+  const ogBuf = readFileSync(new URL("./public/og.png", import.meta.url));
+  assert.equal(ogBuf.toString("ascii", 1, 4), "PNG");
+  assert.equal(ogBuf.toString("ascii", 12, 16), "IHDR");
+  assert.equal(ogBuf.readUInt32BE(16), 1200);
+  assert.equal(ogBuf.readUInt32BE(20), 630);
+});

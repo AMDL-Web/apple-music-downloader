@@ -189,7 +189,25 @@ function renderGithubLink(repoUrl, t) {
   </a>`;
 }
 
-export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INSTANCE) {
+const OG_LOCALES = Object.freeze({
+  "zh-Hans": "zh_CN",
+  "zh-Hant": "zh_TW",
+  ja: "ja_JP",
+  en: "en_US",
+});
+
+function normalizeOrigin(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return "";
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+    return u.origin;
+  } catch {
+    return "";
+  }
+}
+
+export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INSTANCE, options = {}) {
   const cfg = { ...DEFAULT_INSTANCE, ...(instance || {}), wisp: { ...DEFAULT_INSTANCE.wisp, ...(instance?.wisp || {}) } };
   const lang = locales[localeIndex] || "en";
   const t = translator(localeIndex);
@@ -334,6 +352,44 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
     seedConfig: cfg.seedConfig || null,
   };
 
+  const siteOrigin = normalizeOrigin(cfg.origin) || normalizeOrigin(options?.requestOrigin);
+  const ogLocale = OG_LOCALES[lang] || "en_US";
+  const isDemoBranding = cfg.mode === "demo" || isPrivacyWalkthrough;
+  const ogTitle = isDemoBranding
+    ? (cfg.title && cfg.title !== "AMDL Demo" ? `${cfg.title} — ${t("title")}` : t("ogDemoTitle"))
+    : (cfg.title || t("selfHostedTitle"));
+  const ogDescription = isDemoBranding ? t("ogDemoDesc") : t("ogSelfHostedDesc");
+  const ogAlt = isDemoBranding ? t("ogDemoAlt") : t("ogSelfHostedAlt");
+  const ogImageUrl = siteOrigin ? `${siteOrigin}/og.png` : "";
+  const canonicalUrl = siteOrigin ? `${siteOrigin}/` : "";
+  const socialMetaTags = [
+    `<meta name="description" content="${escapeHTML(ogDescription)}">`,
+    `<meta name="color-scheme" content="light dark">`,
+    `<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7fa">`,
+    `<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111219">`,
+    ...(canonicalUrl ? [`<link rel="canonical" href="${escapeHTML(canonicalUrl)}">`] : []),
+    `<meta property="og:type" content="website">`,
+    `<meta property="og:site_name" content="${escapeHTML(cfg.title || "AMDL")}">`,
+    `<meta property="og:title" content="${escapeHTML(ogTitle)}">`,
+    `<meta property="og:description" content="${escapeHTML(ogDescription)}">`,
+    `<meta property="og:locale" content="${escapeHTML(ogLocale)}">`,
+    ...(canonicalUrl ? [`<meta property="og:url" content="${escapeHTML(canonicalUrl)}">`] : []),
+    ...(ogImageUrl ? [
+      `<meta property="og:image" content="${escapeHTML(ogImageUrl)}">`,
+      `<meta property="og:image:type" content="image/png">`,
+      `<meta property="og:image:width" content="1200">`,
+      `<meta property="og:image:height" content="630">`,
+      `<meta property="og:image:alt" content="${escapeHTML(ogAlt)}">`,
+    ] : []),
+    `<meta name="twitter:card" content="summary_large_image">`,
+    `<meta name="twitter:title" content="${escapeHTML(ogTitle)}">`,
+    `<meta name="twitter:description" content="${escapeHTML(ogDescription)}">`,
+    ...(ogImageUrl ? [
+      `<meta name="twitter:image" content="${escapeHTML(ogImageUrl)}">`,
+      `<meta name="twitter:image:alt" content="${escapeHTML(ogAlt)}">`,
+    ] : []),
+  ].join("\n  ");
+
   return `<!doctype html>
 <html lang="${escapeHTML(lang)}">
 <head>
@@ -341,6 +397,7 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>${escapeHTML(cfg.title)}</title>
+  ${socialMetaTags}
   <link rel="icon" href="/icon.png">
   <link rel="stylesheet" href="/demo.css">
   <script id="demo-state" type="application/json">${escapeJSON(state)}</script>
