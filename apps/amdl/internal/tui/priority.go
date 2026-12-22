@@ -9,21 +9,40 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
+	"amdl/internal/config"
 )
 
-// codecs are the qualities download.quality_priority takes, in the desktop
-// app's words (apps/desktop/internal/ui#configFields).
-var codecs = []struct{ id, label string }{
-	{"alac", "ALAC (lossless)"}, {"ec3", "Dolby Atmos (E-AC-3)"}, {"ac3", "Dolby Digital (AC-3)"},
-	{"aac", "AAC (Enhanced HLS)"}, {"aac-classic", "AAC Classic (M4P)"}, {"he", "HE-AAC (Efficient)"}, {"aac-binaural", "AAC binaural"}, {"aac-downmix", "AAC Dolby downmix"},
+// codecLabels maps download.quality_priority codec IDs to display labels,
+// matching the desktop app's words (apps/desktop/internal/ui/fields.go).
+var codecLabels = map[string]string{
+	"alac":         "ALAC (lossless)",
+	"ec3":          "Dolby Atmos (E-AC-3)",
+	"ac3":          "Dolby Digital (AC-3)",
+	"aac":          "AAC (Enhanced HLS)",
+	"aac-classic":  "AAC Classic (M4P)",
+	"he":           "HE-AAC (Efficient)",
+	"xhe":          "xHE-AAC (USAC)",
+	"aac-binaural": "AAC binaural",
+	"aac-downmix":  "AAC Dolby downmix",
+	"he-binaural":  "HE-AAC binaural",
+	"he-downmix":   "HE-AAC Dolby downmix",
+}
+
+func codecLabel(id string) string {
+	if label, ok := codecLabels[id]; ok {
+		return label
+	}
+	return id
 }
 
 // priorityEdit is the /quality panel: the qualities the server tries, in
 // order, and the ones it does not.
 type priorityEdit struct {
 	on     []string
+	extra  []string // unrecognized codec IDs returned by the server
 	cursor int
-	last   bool // the last quality on was turned off, which is refused
+	last   bool // the last quality on was turned off, or saving an empty list was refused
 }
 
 type priorityMsg struct {
@@ -32,12 +51,18 @@ type priorityMsg struct {
 	err      error
 }
 
-// rows are the qualities on, in order, then the rest in codecs' order.
+// rows are the qualities on, in order, then the rest in config.Codecs' order,
+// followed by any unrecognized server IDs that were turned off.
 func (p *priorityEdit) rows() []string {
 	rows := slices.Clone(p.on)
-	for _, c := range codecs {
-		if !slices.Contains(p.on, c.id) {
-			rows = append(rows, c.id)
+	for _, id := range config.Codecs {
+		if !slices.Contains(p.on, id) {
+			rows = append(rows, id)
+		}
+	}
+	for _, id := range p.extra {
+		if !slices.Contains(p.on, id) {
+			rows = append(rows, id)
 		}
 	}
 	return rows
@@ -64,8 +89,12 @@ func (m *model) onPriority(msg priorityMsg) tea.Cmd {
 	}
 	p := &priorityEdit{}
 	for _, c := range msg.priority {
-		if slices.ContainsFunc(codecs, func(k struct{ id, label string }) bool { return k.id == c }) && !slices.Contains(p.on, c) {
-			p.on = append(p.on, c)
+		if strings.TrimSpace(c) == "" || slices.Contains(p.on, c) {
+			continue
+		}
+		p.on = append(p.on, c)
+		if !slices.Contains(config.Codecs, c) {
+			p.extra = append(p.extra, c)
 		}
 	}
 	m.priority, m.panel = p, panelPriority
@@ -122,8 +151,16 @@ func (m *model) priorityKey(key string) (tea.Cmd, bool) {
 		} else {
 			p.on = append(p.on, c)
 		}
-		p.cursor = slices.Index(p.rows(), c)
+		if idx := slices.Index(p.rows(), c); idx >= 0 {
+			p.cursor = idx
+		} else if n := len(p.rows()); n > 0 {
+			p.cursor = min(p.cursor, n-1)
+		}
 	case "enter":
+		if len(p.on) == 0 {
+			p.last = true
+			return nil, true
+		}
 		return m.savePriority(slices.Clone(p.on)), true
 	case "esc":
 		m.priority, m.panel = nil, panelNone
@@ -161,7 +198,7 @@ func (m *model) priorityView(w, room int) string {
 			mark = "▸ "
 		}
 		box, order := rs.s(t.dim).Render("○ "), rs.s(t.dim).Render("   ")
-		label := codecs[slices.IndexFunc(codecs, func(k struct{ id, label string }) bool { return k.id == c })].label
+		label := codecLabel(c)
 		name := rs.s(t.dim).Render(label)
 		if k := slices.Index(p.on, c); k >= 0 {
 			box, order, name = rs.s(t.accent).Render("● "), rs.s(t.dim).Render(pad(strconv.Itoa(k+1), 3)), rs.bold(t.fg).Render(label)

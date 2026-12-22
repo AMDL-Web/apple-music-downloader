@@ -786,3 +786,142 @@ func BenchmarkStoreJobItemLookup(b *testing.B) {
 		})
 	}
 }
+
+func seedDeepQueueBenchmarkStore(b *testing.B, perStream int) (*Store, time.Time, Record, *Job) {
+	b.Helper()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	s := New(func(fn func()) { fn() }, nil)
+	s.SetClock(func() time.Time { return now })
+
+	records := make([]Record, 0, perStream*3)
+	downloads := make([]domain.Job, 0, perStream)
+	for i := range perStream {
+		base := now.Add(-time.Duration(i*4+1) * time.Second)
+		albState := domain.RecordComplete
+		if i%5 == 0 {
+			albState = domain.RecordPartial
+		}
+		alb := Record{
+			Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: fmt.Sprintf("alb-%04d", i)},
+			Name:       fmt.Sprintf("Album %04d", i),
+			ActivityAt: base,
+			Rollup:     domain.Rollup{State: albState, TracksDone: 10, TracksWanted: 10},
+		}
+		if i%7 == 0 {
+			alb.TracksFailed = 1
+		}
+		records = append(records, alb)
+
+		pl := Record{
+			Ref:        domain.ResourceRef{Kind: domain.ResourcePlaylist, ID: fmt.Sprintf("pl-%04d", i)},
+			Name:       fmt.Sprintf("Playlist %04d", i),
+			ActivityAt: base.Add(-time.Second),
+			Rollup:     domain.Rollup{State: domain.RecordComplete, TracksDone: 20, TracksWanted: 20},
+		}
+		records = append(records, pl)
+
+		mv := Record{
+			Ref:        domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: fmt.Sprintf("mv-%04d", i)},
+			Name:       fmt.Sprintf("Music Video %04d", i),
+			ActivityAt: base.Add(-2 * time.Second),
+			Rollup:     domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+		}
+		records = append(records, mv)
+
+		stStatus := domain.JobCompleted
+		if i == 0 {
+			stStatus = domain.JobRunning
+		} else if i%9 == 0 {
+			stStatus = domain.JobFailed
+		}
+		downloads = append(downloads, domain.Job{
+			ID:             fmt.Sprintf("st-%04d", i),
+			Type:           "station",
+			Title:          fmt.Sprintf("Station %04d", i),
+			Status:         stStatus,
+			TotalItems:     20,
+			CompletedItems: 10,
+			CreatedAt:      base.Add(-3 * time.Second),
+			UpdatedAt:      base.Add(-3 * time.Second),
+		})
+	}
+	s.ApplySnapshot(client.DownloadList{
+		Downloads: downloads,
+		StatusCounts: domain.JobStatusCounts{
+			Running:   1,
+			Completed: perStream - 1,
+			Total:     perStream,
+		},
+	})
+	s.SeedQueue(records)
+	// Warm caches across all tabs.
+	_, _ = s.QueueRows(TabAll)
+	_, _ = s.QueueRows(TabDone)
+	_, _ = s.QueueRows(TabFailed)
+	_ = s.Queue.Find(records[0].Ref)
+
+	targetRec := records[perStream/2*3] // mid-stream album record
+	targetRun := s.Job("st-0000")
+	return s, now, targetRec, targetRun
+}
+
+func BenchmarkQueueRecordFeedProgressOnly1200(b *testing.B) {
+	s, _, rec, _ := seedDeepQueueBenchmarkStore(b, 300)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		rec.TracksDone = i % 10
+		s.Queue.recordFeed(s, rec)
+		_, _ = s.QueueRows(TabAll)
+	}
+}
+
+func BenchmarkQueueRecordFeedActivityMove1200(b *testing.B) {
+	s, now, rec, _ := seedDeepQueueBenchmarkStore(b, 300)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		rec.ActivityAt = now.Add(time.Duration(i+1) * time.Millisecond)
+		s.Queue.recordFeed(s, rec)
+	}
+}
+
+func BenchmarkQueueRunFeedProgressOnly1200(b *testing.B) {
+	s, _, _, run := seedDeepQueueBenchmarkStore(b, 300)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		run.CompletedItems = i % 20
+		s.Queue.runFeed(s, run, false)
+		_, _ = s.QueueRows(TabAll)
+	}
+}
+
+func BenchmarkQueueRunFeedInsert1200(b *testing.B) {
+	s, now, _, _ := seedDeepQueueBenchmarkStore(b, 300)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		j := &Job{Job: domain.Job{
+			ID:        fmt.Sprintf("st-new-%d", i),
+			Type:      "station",
+			Status:    domain.JobCompleted,
+			UpdatedAt: now.Add(-time.Duration(i%1000) * time.Second),
+		}}
+		s.Queue.runFeed(s, j, false)
+		s.Queue.runFeed(s, j, true)
+	}
+}
+
+func BenchmarkQueueRowsMerge1200(b *testing.B) {
+	s, _, _, _ := seedDeepQueueBenchmarkStore(b, 300)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		s.queueRowsCache[TabAll].valid = false
+		rows, _ := s.QueueRows(TabAll)
+		if len(rows) < 1000 {
+			b.Fatalf("rows = %d, want >= 1000", len(rows))
+		}
+	}
+}

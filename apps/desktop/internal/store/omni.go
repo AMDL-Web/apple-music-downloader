@@ -228,23 +228,26 @@ func parseLink(u string) (typ, id string, ok bool) {
 }
 
 // LookupOne previews url apart from the field, as a link dropped on the
-// window, and hands the preview to then on the UI thread; a failure is the
-// notice.
-func (s *Store) LookupOne(url string, then func(client.Lookup)) {
+// window, and hands the outcome to then on the UI thread. It reports whether
+// a lookup was started (false when disconnected). A failure also sets the
+// store notice before calling then.
+func (s *Store) LookupOne(url string, then func(client.Lookup, error)) bool {
 	c, ctx := s.client, s.ctx
 	if c == nil {
-		return
+		return false
 	}
 	go func() {
 		res, err := c.Lookup(ctx, url)
 		s.postIf(ctx, func() {
 			if err != nil {
 				s.setNotice(err.Error(), true)
-				return
 			}
-			then(res)
+			if then != nil {
+				then(res, err)
+			}
 		})
 	}()
+	return true
 }
 
 // ResourceFor is the record mark of what a preview names, with the

@@ -2,7 +2,7 @@ index idx_albums_added_at on albums(added_at DESC) unique=0 origin=c
 index idx_albums_pick on albums(paused, priority) unique=0 origin=c
 index idx_albums_state on albums(state, added_at) unique=0 origin=c
 index idx_apple_library_items_catalog on apple_library_items(account_id, kind, catalog_id) unique=0 origin=c WHERE catalog_id <> ''
-index idx_apple_library_items_order on apple_library_items(account_id, kind, add_order) unique=0 origin=c
+index idx_apple_library_items_order on apple_library_items(account_id, kind, add_order DESC, name COLLATE NOCASE, item_id) unique=0 origin=c
 index idx_apple_library_items_seen on apple_library_items(account_id, kind, seen_run) unique=0 origin=c
 index idx_check_runs_scope_finished on check_runs(scope, finished_at) unique=0 origin=c WHERE aborted_reason = '' AND finished_at IS NOT NULL
 index idx_files_album_path_fold on files(owner_kind, path_fold) unique=0 origin=c WHERE path_fold <> ''
