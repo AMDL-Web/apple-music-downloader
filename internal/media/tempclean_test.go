@@ -72,6 +72,19 @@ func TestCleanupStaleResumeKeepsLiveOwners(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Simulate an orphaned detached trash folder left behind if the process
+	// crashed between DetachRecordArtifacts and os.RemoveAll.
+	orphanedOwner := resumeOwnerDir(dir, "album:4")
+	if err := os.MkdirAll(orphanedOwner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orphanedOwner, "resume-track.mp4"), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cleanup := detachResumeOwner(dir, "album:4"); cleanup == nil {
+		t.Fatal("detachResumeOwner returned nil for existing directory")
+	}
+
 	CleanupStaleResume(dir, []string{"album:1", "album:3"}, nil)
 	if _, err := os.Stat(filepath.Join(liveWithFile, "resume-track.mp4")); err != nil {
 		t.Errorf("a live record's checkpoints went: %v", err)
@@ -81,5 +94,12 @@ func TestCleanupStaleResumeKeepsLiveOwners(t *testing.T) {
 	}
 	if _, err := os.Stat(gone); !os.IsNotExist(err) {
 		t.Errorf("a deleted or completed record's checkpoints stay: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(liveWithFile) {
+		t.Errorf("remaining temp entries = %v, want only live owner %q", entries, filepath.Base(liveWithFile))
 	}
 }

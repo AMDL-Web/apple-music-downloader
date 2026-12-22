@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -95,6 +97,146 @@ func TestDeleteRecordCleanupDoesNotBlockInMemoryState(t *testing.T) {
 	}
 	if got := cleaner.called.Load(); got != 1 {
 		t.Fatalf("CleanupRecordArtifacts called %d times, want 1", got)
+	}
+}
+
+type blockingRecordDetacher struct {
+	keyedProcessor
+	tempDir string
+	entered chan struct{}
+	release chan struct{}
+	seq     atomic.Int64
+}
+
+func (d *blockingRecordDetacher) ownerDir(kind domain.ResourceKind, id string) string {
+	return filepath.Join(d.tempDir, fmt.Sprintf("resume-%s-%s", kind, id))
+}
+
+func (d *blockingRecordDetacher) DetachRecordArtifacts(kind domain.ResourceKind, id string) func() {
+	src := d.ownerDir(kind, id)
+	dst := filepath.Join(d.tempDir, fmt.Sprintf("resume-trash-%d", d.seq.Add(1)))
+	if err := os.Rename(src, dst); err != nil {
+		return nil
+	}
+	return func() {
+		select {
+		case d.entered <- struct{}{}:
+		default:
+		}
+		<-d.release
+		_ = os.RemoveAll(dst)
+	}
+}
+
+// TestDeleteRecordDetachedCleanupPreservesConcurrentReadd guards against the
+// race where DeleteRecord releases coordMu before removing the deterministic
+// resume directory: a concurrent re-add of the same (kind, id) must succeed
+// immediately and keep its newly created resume files when the older deletion's
+// lock-free os.RemoveAll runs.
+func TestDeleteRecordDetachedCleanupPreservesConcurrentReadd(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := dbtest.Open(t)
+	tempDir := t.TempDir()
+	detacher := &blockingRecordDetacher{
+		tempDir: tempDir,
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	m := NewManager(store, events.NewHub(), detacher, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	const albumID = "alb_readd_race"
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{
+		ID: albumID, WantedAll: true, Source: domain.SourceManual, Now: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("AddAlbum: %v", err)
+	}
+
+	ownerDir := detacher.ownerDir(domain.ResourceAlbum, albumID)
+	if err := os.MkdirAll(ownerDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	oldCheckpoint := filepath.Join(ownerDir, "old-checkpoint.mp4")
+	if err := os.WriteFile(oldCheckpoint, []byte("old-bytes"), 0o600); err != nil {
+		t.Fatalf("WriteFile old: %v", err)
+	}
+
+	var deleteErr error
+	deleteDone := make(chan struct{})
+	go func() {
+		defer close(deleteDone)
+		deleteErr = m.DeleteRecord(ctx, domain.ResourceAlbum, albumID)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-detacher.release:
+		default:
+			close(detacher.release)
+		}
+		<-deleteDone
+	})
+
+	select {
+	case <-detacher.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for detached cleanup closure to start")
+	}
+
+	// While the old deletion's os.RemoveAll is paused outside coordMu, re-add
+	// the exact same (kind, id) and simulate its new run writing fresh resume
+	// checkpoints at the deterministic owner path.
+	readdDone := make(chan map[string]AddOutcome, 1)
+	readdErrCh := make(chan error, 1)
+	go func() {
+		out, err := m.AddAlbums(ctx, domain.SourceManual, "us", []string{albumID})
+		if err != nil {
+			readdErrCh <- err
+			return
+		}
+		readdDone <- out
+	}()
+	select {
+	case err := <-readdErrCh:
+		t.Fatalf("concurrent AddAlbums failed: %v", err)
+	case out := <-readdDone:
+		if out[albumID] != AddQueued {
+			t.Fatalf("AddAlbums outcome = %q, want %q", out[albumID], AddQueued)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("concurrent AddAlbums blocked while detached cleanup ran outside coordMu")
+	}
+
+	if err := os.MkdirAll(ownerDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll new: %v", err)
+	}
+	newCheckpoint := filepath.Join(ownerDir, "new-checkpoint.mp4")
+	if err := os.WriteFile(newCheckpoint, []byte("new-bytes"), 0o600); err != nil {
+		t.Fatalf("WriteFile new: %v", err)
+	}
+
+	// Let the older deletion finish its lock-free os.RemoveAll.
+	close(detacher.release)
+	<-deleteDone
+	if deleteErr != nil {
+		t.Fatalf("DeleteRecord: %v", deleteErr)
+	}
+
+	got, err := os.ReadFile(newCheckpoint)
+	if err != nil {
+		t.Fatalf("new checkpoint deleted by old cleanup: %v", err)
+	}
+	if string(got) != "new-bytes" {
+		t.Fatalf("new checkpoint content = %q, want %q", got, "new-bytes")
+	}
+	if _, err := os.Stat(oldCheckpoint); !os.IsNotExist(err) {
+		t.Fatalf("old checkpoint still present: %v", err)
+	}
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatalf("ReadDir tempDir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(ownerDir) {
+		t.Fatalf("tempDir entries after cleanup = %v, want only %q", entries, filepath.Base(ownerDir))
 	}
 }
 

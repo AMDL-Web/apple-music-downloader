@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1086,5 +1088,162 @@ func TestHookRunPopulatesMusicVideoISRC(t *testing.T) {
 	payload := hooks.BuildPayload("job_completed", job, items, rc)
 	if len(payload.Items) != 1 || payload.Items[0].ISRC != "JPU902302999" {
 		t.Fatalf("hook payload items = %+v, want ISRC=JPU902302999", payload.Items)
+	}
+}
+
+type blockingArtifactCleaner struct {
+	keyedProcessor
+	mu      sync.Mutex
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *blockingArtifactCleaner) reset() (entered <-chan struct{}, release func()) {
+	p.mu.Lock()
+	e := make(chan struct{}, 1)
+	r := make(chan struct{})
+	p.entered = e
+	p.release = r
+	p.mu.Unlock()
+	var once sync.Once
+	return e, func() { once.Do(func() { close(r) }) }
+}
+
+func (p *blockingArtifactCleaner) CleanupJobArtifacts(domain.Job) {
+	p.mu.Lock()
+	e := p.entered
+	r := p.release
+	p.mu.Unlock()
+	if e != nil {
+		select {
+		case e <- struct{}{}:
+		default:
+		}
+	}
+	if r != nil {
+		<-r
+	}
+}
+
+// TestQueuedCancelSetsFinalizeInFlightBeforeTerminalVisible guards the window
+// between persistTerminal committing JobCancelled / waking hub subscribers and
+// hook handoff completing: FinalizeInFlight must already be true the instant
+// either the terminal DB status or the hub wake becomes visible.
+func TestQueuedCancelSetsFinalizeInFlightBeforeTerminalVisible(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := dbtest.Open(t)
+	hub := events.NewHub()
+	cleaner := &blockingArtifactCleaner{}
+	manager := NewManager(store, hub, cleaner, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	const rounds = 32
+	for i := range rounds {
+		jobID := fmt.Sprintf("job-queued-cancel-%d", i)
+		now := time.Now().UTC()
+		if err := store.CreateJob(ctx, domain.Job{
+			ID:           jobID,
+			Input:        fmt.Sprintf("station|us|%d", i),
+			Type:         "station",
+			CanonicalKey: fmt.Sprintf("station:us:%d", i),
+			Status:       domain.JobQueued,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}); err != nil {
+			t.Fatalf("round %d CreateJob: %v", i, err)
+		}
+
+		entered, release := cleaner.reset()
+		wake, unsubscribe := hub.Subscribe(jobID)
+
+		var (
+			hubSawFalse    atomic.Bool
+			pollerSawFalse atomic.Bool
+			wg             sync.WaitGroup
+		)
+		stopPoller := make(chan struct{})
+
+		// Observer 1: checks FinalizeInFlight the instant hub.Publish wakes
+		// per-job SSE subscribers from inside persistTerminal.
+		wg.Go(func() {
+			select {
+			case <-wake:
+				if !manager.FinalizeInFlight(jobID) {
+					hubSawFalse.Store(true)
+				}
+			case <-stopPoller:
+			}
+		})
+
+		// Observer 2: polls SQLite status continuously and checks
+		// FinalizeInFlight the instant the row reads terminal.
+		wg.Go(func() {
+			for {
+				status, err := store.GetJobStatus(ctx, jobID)
+				if err == nil && status.IsTerminal() {
+					if !manager.FinalizeInFlight(jobID) {
+						pollerSawFalse.Store(true)
+					}
+					return
+				}
+				select {
+				case <-stopPoller:
+					return
+				default:
+				}
+			}
+		})
+
+		cancelErr := make(chan error, 1)
+		go func() {
+			cancelErr <- manager.Cancel(ctx, jobID)
+		}()
+
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			release()
+			close(stopPoller)
+			unsubscribe()
+			t.Fatalf("round %d: timed out waiting for CleanupJobArtifacts", i)
+		}
+
+		// Wait for both observers to see the terminal state / hub wake while
+		// stopRun is still paused before clearing m.finalizing[jobID].
+		obsDone := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(obsDone)
+		}()
+		select {
+		case <-obsDone:
+		case <-time.After(5 * time.Second):
+			close(stopPoller)
+			release()
+			unsubscribe()
+			t.Fatalf("round %d: observers did not observe terminal state in time", i)
+		}
+
+		if !manager.FinalizeInFlight(jobID) {
+			release()
+			unsubscribe()
+			t.Fatalf("round %d: FinalizeInFlight = false while paused before hook dispatch", i)
+		}
+
+		release()
+		unsubscribe()
+
+		if err := <-cancelErr; err != nil {
+			t.Fatalf("round %d: Cancel error = %v", i, err)
+		}
+		if hubSawFalse.Load() {
+			t.Fatalf("round %d: FinalizeInFlight was false when hub.Publish woke SSE subscriber", i)
+		}
+		if pollerSawFalse.Load() {
+			t.Fatalf("round %d: FinalizeInFlight was false when terminal status became visible in store", i)
+		}
+		if manager.FinalizeInFlight(jobID) {
+			t.Fatalf("round %d: FinalizeInFlight still true after Cancel returned", i)
+		}
 	}
 }

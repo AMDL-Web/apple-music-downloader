@@ -18,6 +18,16 @@ type RecordCleaner interface {
 	CleanupRecordArtifacts(kind domain.ResourceKind, id string)
 }
 
+// RecordArtifactDetacher is an optional processor capability that atomically
+// moves a record's deterministic resume directory to a unique trash path while
+// the manager still holds coordMu, returning a cleanup closure that removes
+// the detached directory lock-free after coordMu is released. Returning nil
+// means no post-lock cleanup is needed (either nothing existed or a fallback
+// removed it in place).
+type RecordArtifactDetacher interface {
+	DetachRecordArtifacts(kind domain.ResourceKind, id string) func()
+}
+
 // DeleteRecord removes a record from amdl: its tracks, slots, runs and
 // resume checkpoints go, a tombstone stays, and its files are kept. Each
 // deleted run is published as job_deleted, as Delete does. A record with a
@@ -63,9 +73,18 @@ func (m *Manager) deleteRecordUnpublished(ctx context.Context, kind domain.Resou
 	m.stateMu.Lock()
 	delete(m.backoff, recordKey{kind, id})
 	m.stateMu.Unlock()
-	m.coordMu.Unlock()
-	if cleaner, ok := m.processor.(RecordCleaner); ok {
+	var cleanupRecord func()
+	if detacher, ok := m.processor.(RecordArtifactDetacher); ok {
+		cleanupRecord = detacher.DetachRecordArtifacts(kind, id)
+	} else if cleaner, ok := m.processor.(RecordCleaner); ok {
+		// Processors without atomic detach clean up under coordMu (with
+		// stateMu released) so a concurrent re-add of the same record cannot
+		// race with removal of its deterministic resume directory.
 		cleaner.CleanupRecordArtifacts(kind, id)
+	}
+	m.coordMu.Unlock()
+	if cleanupRecord != nil {
+		cleanupRecord()
 	}
 	if cleaner, ok := m.processor.(ArtifactCleaner); ok {
 		for _, run := range runs {

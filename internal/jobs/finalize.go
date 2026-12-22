@@ -110,18 +110,23 @@ func (m *Manager) stopRun(ctx context.Context, jobID string, cause error) error 
 	job.Status = domain.JobCancelled
 	job.Error = cancelledError(cause)
 	job.UpdatedAt = now
+	// Mark the finalize sequence in flight before persisting the terminal
+	// status and publishing its event: FinalizeInFlight only acquires stateMu,
+	// so any reader (such as per-job SSE eventsExhausted or GET /downloads/{id})
+	// that observes the committed terminal state or hub wake must already see
+	// FinalizeInFlight == true until hook handoff completes.
+	m.stateMu.Lock()
+	m.finalizing[jobID] = true
+	m.stateMu.Unlock()
 	job, persistErr := m.persistTerminal(ctx, job, domain.EventJobCancelled, "job cancelled")
+	m.stateMu.Lock()
 	if persistErr == nil {
-		// Mark the finalize sequence in flight before releasing coordMu: the
-		// status row (and its terminal event, written atomically alongside
-		// it) now say cancelled, but hook dispatch below still reads the
-		// job's rows. Delete must not remove them in that window.
-		m.stateMu.Lock()
-		m.finalizing[jobID] = true
 		m.waiting.remove(jobID)
 		delete(m.unclaimable, jobID)
-		m.stateMu.Unlock()
+	} else {
+		delete(m.finalizing, jobID)
 	}
+	m.stateMu.Unlock()
 	m.coordMu.Unlock()
 
 	// Only report success and dispatch hooks once the terminal status is

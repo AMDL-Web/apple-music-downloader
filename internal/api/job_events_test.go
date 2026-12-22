@@ -479,3 +479,113 @@ func TestQueuedHookAppearsPendingInDetailAndFollowJobReceivesOutcome(t *testing.
 		t.Fatal("FollowJob exited without receiving hook_succeeded for queued hook")
 	}
 }
+
+// TestQueuedCancelSSEDeliversHookOutcome verifies that cancelling a queued job
+// keeps an open per-job SSE stream alive across persistTerminal -> hook
+// dispatch so post-cancel hook events are delivered before the stream closes.
+func TestQueuedCancelSSEDeliversHookOutcome(t *testing.T) {
+	t.Parallel()
+	hookHit := make(chan struct{}, 1)
+	hookRelease := make(chan struct{})
+	hookServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case hookHit <- struct{}{}:
+		default:
+		}
+		<-hookRelease
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer hookServer.Close()
+
+	store := openStore(t)
+	hub := events.NewHub()
+	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
+	dispatcher := hooks.NewDispatcher(hooks.Config{Enabled: true, Entries: []hooks.Entry{{
+		Name: "on-cancel", Type: "webhook", Events: []string{"job_cancelled"}, URL: hookServer.URL,
+	}}}, manager.Event, slog.Default())
+	manager.SetHooks(dispatcher)
+	defer dispatcher.Shutdown(context.Background())
+
+	server := newServer(t, Deps{Store: store, Hub: hub, Manager: manager})
+	ts := newHTTPServer(t, server.Routes())
+	defer ts.Close()
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+	job := domain.Job{
+		ID: "queued-cancel-sse", Input: "station|us|99", Type: "station",
+		CanonicalKey: "station:us:99", Status: domain.JobQueued,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := store.CreateJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Event(ctx, domain.Event{JobID: job.ID, Type: domain.EventJobQueued, Message: "job queued"}); err != nil {
+		t.Fatal(err)
+	}
+
+	streamCtx, cancelStream := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelStream()
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, ts.URL+"/api/v1/downloads/"+job.ID+"/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+
+	reader := bufio.NewReader(resp.Body)
+	readEventType := func() (string, error) {
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return "", err
+			}
+			if value, ok := strings.CutPrefix(line, "event: "); ok {
+				return strings.TrimSpace(value), nil
+			}
+		}
+	}
+	if got, err := readEventType(); err != nil || got != "job_queued" {
+		t.Fatalf("first event = (%q, %v), want (job_queued, nil)", got, err)
+	}
+
+	if err := manager.Cancel(ctx, job.ID); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	select {
+	case <-hookHit:
+	case <-time.After(3 * time.Second):
+		t.Fatal("job_cancelled webhook was not invoked")
+	}
+	close(hookRelease)
+
+	var seen []string
+	for {
+		ev, err := readEventType()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read SSE stream after cancel: %v (seen=%v)", err, seen)
+		}
+		seen = append(seen, ev)
+	}
+	hasCancelled, hasHookSucceeded := false, false
+	for _, ev := range seen {
+		if ev == "job_cancelled" {
+			hasCancelled = true
+		}
+		if ev == "hook_succeeded" {
+			hasHookSucceeded = true
+		}
+	}
+	if !hasCancelled || !hasHookSucceeded {
+		t.Fatalf("SSE events after queued cancel = %v, want both job_cancelled and hook_succeeded", seen)
+	}
+}
