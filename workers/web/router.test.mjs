@@ -109,6 +109,72 @@ test("older builds get a dedicated per-schema database when shared DB has a newe
 
 const request = (path, headers = {}) => new Request("https://demo.amdl.dev" + path, { headers });
 
+const releases = "https://github.com/AMDL-Web/apple-music-downloader/releases";
+const downloadRequest = (slug, method = "GET") => new Request(`https://amdl.dev/dl/${slug}`, { method });
+
+test("both READMEs link to the correct stable desktop packages without proxying the binaries", async () => {
+  const expected = new Map([
+    ["win-x64", "amdl-desktop-setup-2.10.3-amd64.exe"],
+    ["win-x64-portable", "amdl-desktop-2.10.3-windows-amd64.tar.gz"],
+    ["win-arm64", "amdl-desktop-setup-2.10.3-arm64.exe"],
+    ["win-arm64-portable", "amdl-desktop-2.10.3-windows-arm64.tar.gz"],
+    ["mac-arm64", "amdl-desktop-2.10.3-arm64.dmg"],
+    ["mac-intel", "amdl-desktop-2.10.3-amd64.dmg"],
+    ["linux-x64", "amdl-desktop-2.10.3-linux-amd64.tar.gz"],
+    ["linux-arm64", "amdl-desktop-2.10.3-linux-arm64.tar.gz"],
+    ["deb-x64", "amdl-desktop_2.10.3_amd64.deb"],
+    ["deb-arm64", "amdl-desktop_2.10.3_arm64.deb"],
+  ]);
+  for (const file of ["README.md", "README.zh-CN.md"]) {
+    const readme = readFileSync(new URL("../../" + file, import.meta.url), "utf8");
+    const links = readme.matchAll(/https:\/\/amdl\.dev\/dl\/([^"\s)]+)/g);
+    assert.deepEqual(new Set(Array.from(links, m => m[1])), new Set(expected.keys()), file);
+  }
+  const instance = loadInstanceConfig({ profile: "demo" });
+  const fetchFn = async (url, init) => {
+    assert.equal(url, releases + "/latest");
+    assert.equal(init.method, "HEAD");
+    assert.equal(init.redirect, "manual");
+    return Response.redirect(releases + "/tag/v2.10.3", 302);
+  };
+  for (const [slug, filename] of expected) {
+    const res = await serveBuild(downloadRequest(slug), null, null, null, { instance, fetchFn });
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get("Location"), releases + "/download/v2.10.3/" + filename);
+    assert.equal(res.headers.get("Cache-Control"), "no-store");
+    assert.equal(res.body, null);
+  }
+});
+
+test("desktop downloads fall back to the release page when the stable tag is unavailable", async () => {
+  const instance = loadInstanceConfig({ profile: "demo" });
+  for (const fetchFn of [
+    async () => Response.redirect(releases + "/tag/v3.0.0-rc.1", 302),
+    async () => Response.redirect("https://example.org/tag/v3.0.0", 302),
+    async () => new Response(null, { status: 503 }),
+    async () => { throw new Error("offline"); },
+  ]) {
+    const res = await serveBuild(downloadRequest("win-x64", "HEAD"), null, null, null, { instance, fetchFn });
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get("Location"), releases + "/latest");
+  }
+});
+
+test("unknown shortcuts, the demo host and self-hosted deployments never look up a release", async () => {
+  let calls = 0;
+  const fetchFn = async () => { calls++; };
+  for (const [req, mode] of [
+    [downloadRequest("unknown"), "demo"],
+    [downloadRequest("win-x64/extra"), "demo"],
+    [request("/dl/mac-arm64"), "demo"],
+    [downloadRequest("mac-arm64"), "self-hosted"],
+  ]) {
+    const res = await serveBuild(req, null, null, null, { instance: { mode }, fetchFn });
+    assert.equal(res.status, 404);
+  }
+  assert.equal(calls, 0);
+});
+
 test("non-asset routes never access the bucket or the edge cache", async () => {
   for (const path of ["/catalog/v1/storefronts", "/wisp/", "/v1/index.json", "/api/v1/"]) {
     assert.equal((await serveBuild(request(path))).status, 404);

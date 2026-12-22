@@ -129,7 +129,7 @@ uninstalling the app leaves in place.
 
 The desktop binary also includes the full `amdl` command-line tool, so installing
 the desktop app does not require downloading a second CLI binary. Open
-**Settings › Appearance › Command-line tool** (or **AMDL › Install Command-Line Tool…**
+**Settings › General › Command-line tool** (or **AMDL › Install Command-Line Tool…**
 in the macOS menu bar) to wire `amdl` into `PATH` without overwriting existing
 installations:
 

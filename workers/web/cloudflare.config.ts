@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bindings, defineConfig } from "cf/config";
+import { bindings, defineConfig, triggers } from "cf/config";
 import { loadInstanceConfig } from "./config.mjs";
 import * as entrypoint from "./worker.mjs" with { type: "cf-worker" };
 
@@ -14,6 +14,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const cfg = loadInstanceConfig();
 const name = process.env.AMDL_WEB_WORKER || (cfg.mode === "demo" ? "amdl-demo" : "amdl-web");
 const domain = process.env.AMDL_WEB_DOMAIN || (cfg.origin ? new URL(cfg.origin).host : "");
+// Only the official deployment owns a path on the main website.
+const official = cfg.mode === "demo" && name === "amdl-demo" && domain === "demo.amdl.dev" && cfg.zone === "amdl.dev";
 const wispEnabled = process.env.WISP_ENABLED ?? String(cfg.wisp.enabled);
 const wispAllowedHosts = process.env.WISP_ALLOWED_HOSTS ?? cfg.wisp.allowedHosts.join(",");
 const wispAllowedOrigins = process.env.WISP_ALLOWED_ORIGINS ?? cfg.wisp.allowedOrigins.join(",");
@@ -63,6 +65,7 @@ export default defineConfig({
     entrypoint,
     compatibilityDate: "2026-11-04",
     ...(domain ? { domains: [domain], workersDev: false, previewUrls: false } : {}),
+    ...(official ? { triggers: [triggers.fetch({ pattern: "amdl.dev/dl/*", zone: cfg.zone })] } : {}),
     observability: {
       enabled: true,
       headSamplingRate: 1,
