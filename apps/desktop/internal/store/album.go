@@ -415,6 +415,37 @@ func (s *Store) JobItems(id string) []domain.JobItem {
 	return p.items[id]
 }
 
+// JobItem returns the single track itemID of job jobID and its index in
+// JobItems(jobID). Live jobs resolve in O(1) via store.Job's itemIdx map;
+// cached album-screen items fall back to scanning p.items[jobID] without
+// changing fetch behavior.
+func (s *Store) JobItem(jobID, itemID string) (domain.JobItem, int, bool) {
+	if jobID == "" || itemID == "" {
+		return domain.JobItem{}, -1, false
+	}
+	if j := s.byID[jobID]; j != nil {
+		s.WantTracks(j)
+		j.ensureHotSynced()
+		if idx, ok := j.itemIdx[itemID]; ok {
+			if idx >= 0 && idx < len(j.Items) && j.Items[idx].ID == itemID {
+				return j.Items[idx], idx, true
+			}
+			j.rebuildHot()
+			if idx, ok := j.itemIdx[itemID]; ok && idx >= 0 && idx < len(j.Items) && j.Items[idx].ID == itemID {
+				return j.Items[idx], idx, true
+			}
+		}
+		return domain.JobItem{}, -1, false
+	}
+	items := s.JobItems(jobID)
+	for i := range items {
+		if items[i].ID == itemID {
+			return items[i], i, true
+		}
+	}
+	return domain.JobItem{}, -1, false
+}
+
 // TrackHit is the hit that downloads track alone, as a song found by search
 // would.
 func TrackHit(t client.AlbumTrack) client.SearchHit {

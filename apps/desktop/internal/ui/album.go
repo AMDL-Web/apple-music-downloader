@@ -1155,6 +1155,7 @@ func (a *App) pageTracksMobile(accent func() style.Color) {
 					}, r.key, r.trackIdx, accent)
 				})
 			case "items":
+				jobID := tk.id
 				itemIDs := ui.NewMemoFunc(func() []string {
 					_ = a.sig.revJobStatus.Get()
 					j := s.Detail()
@@ -1169,18 +1170,14 @@ func (a *App) pageTracksMobile(accent func() style.Color) {
 					return ids
 				}, slices.Equal)
 				lookupItem := func(id string) domain.JobItem {
-					if j := s.Detail(); j != nil {
-						for _, it := range s.JobItems(j.ID) {
-							if it.ID == id {
-								return it
-							}
-						}
+					if it, _, ok := s.JobItem(jobID, id); ok {
+						return it
 					}
 					return domain.JobItem{ID: id}
 				}
 				ui.For(itemIDs.Get, func(id string) string { return id }, func(id string) {
 					initial := ui.Untrack(func() domain.JobItem { return lookupItem(id) })
-					a.trackRowMobile(initial, accent)
+					a.trackRowMobile(jobID, initial, accent)
 				})
 			case "failed":
 				searchFailed(s.Search.Album.Err, func() {

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -640,4 +641,124 @@ func TestPageArtistAllowsMusicVideoJob(t *testing.T) {
 	if len(got.credits) != 1 || got.credits[0].ID != "1490256993" || got.credits[0].Name != "YOASOBI" || got.storefront != "jp" {
 		t.Fatalf("jobByline(music-video) = %+v, want artist 1490256993 in jp", got)
 	}
+}
+
+// Regression test: on a 1,000-track mobile job detail screen, a single-item
+// status transition (which bumps revJobStatus globally) must wake only that
+// track's memoized trackRowMobile bindings and leave all 999 unrelated rows idle.
+func TestMobileTrackRowSingleItemStatusTickDoesNotRecomputeUnrelatedRows(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	const totalTracks = 1000
+	now := time.Now()
+	started := now.Add(-2 * time.Minute)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Settings.HideSidebar = true
+
+	dj := domain.Job{
+		ID:             "mobile-big-job",
+		Type:           "playlist",
+		Status:         domain.JobRunning,
+		Title:          "Mega Playlist 1000",
+		ArtistName:     "Various Artists",
+		TotalItems:     totalTracks,
+		CompletedItems: 400,
+		CreatedAt:      started,
+		StartedAt:      &started,
+	}
+	items := make([]domain.JobItem, totalTracks)
+	for i := range totalTracks {
+		st := domain.ItemQueued
+		var prog domain.ItemProgress
+		switch {
+		case i < 400:
+			st = domain.ItemCompleted
+			prog = domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 1, Remuxed: true, Verified: true, Tagged: true, Saved: true}
+		case i == 400 || i == 401:
+			st = domain.ItemDownloading
+			prog = domain.ItemProgress{Resolved: true, Download: 0.35}
+		}
+		items[i] = domain.JobItem{
+			ID:         fmt.Sprintf("m-it-%04d", i),
+			JobID:      dj.ID,
+			Index:      i + 1,
+			Title:      fmt.Sprintf("Mobile Track %04d", i+1),
+			DurationMS: 210_000,
+			Status:     st,
+			Progress:   prog,
+		}
+	}
+	a.Store.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{dj}})
+	held := a.Store.Job(dj.ID)
+	held.Items = items
+	a.OpenJob(dj.ID)
+
+	// Phone viewport (390x844) mounts albumScreenMobile -> pageTracksMobile -> trackRowMobile.
+	tt := stillTester(a.View, 390, 844)
+	if got := len(a.sig.itemRevs); got != totalTracks {
+		t.Fatalf("expected %d mounted mobile trackRow itemRevs, got %d", totalTracks, got)
+	}
+	_ = a.Store.TakeDirty()
+	tt.Frame()
+
+	// 1. Non-terminal progress tick on track 401: only that row should evaluate.
+	progItem := held.Items[401]
+	progItem.Progress.Download = 0.72
+	progPayload, err := json.Marshal(progItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeProg := tt.Stats()
+	a.Store.ApplyEvent(dj.ID, domain.Event{
+		ID:        10,
+		JobID:     dj.ID,
+		ItemID:    progItem.ID,
+		Type:      domain.EventItemProgress,
+		Payload:   progPayload,
+		CreatedAt: now,
+	})
+	a.SyncStore()
+	tt.Frame()
+	dProg := statsDelta(beforeProg, tt.Stats())
+	t.Logf("N=%d progress tick: Bindings=%d Made=%d", totalTracks, dProg.Bindings, dProg.Made)
+	if dProg.Made != 0 {
+		t.Errorf("single-item progress tick rebuilt %d elements (want 0)", dProg.Made)
+	}
+	if dProg.Bindings > 60 {
+		t.Errorf("single-item progress tick woke %d bindings across %d mobile rows (want <= 60; unrelated rows must stay idle)", dProg.Bindings, totalTracks)
+	}
+
+	// 2. Status transition on track 400 (ItemDownloading -> ItemCompleted), which
+	// escalates to global DirtyJobStatus / revJobStatus: unrelated 999 rows must
+	// still remain idle because trackRowMobile subscribes only to itemRev.
+	doneItem := held.Items[400]
+	doneItem.Status = domain.ItemCompleted
+	doneItem.Progress = domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 1, Remuxed: true, Verified: true, Tagged: true, Saved: true}
+	donePayload, err := json.Marshal(doneItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeStatus := tt.Stats()
+	a.Store.ApplyEvent(dj.ID, domain.Event{
+		ID:        11,
+		JobID:     dj.ID,
+		ItemID:    doneItem.ID,
+		Type:      domain.EventItemCompleted,
+		Payload:   donePayload,
+		CreatedAt: now.Add(time.Second),
+	})
+	a.SyncStore()
+	tt.Frame()
+	dStatus := statsDelta(beforeStatus, tt.Stats())
+	t.Logf("N=%d status transition: Bindings=%d Made=%d", totalTracks, dStatus.Bindings, dStatus.Made)
+	if dStatus.Bindings > 100 {
+		t.Errorf("single-item status transition woke %d bindings across %d mobile rows (want <= 100; unrelated rows must stay idle)", dStatus.Bindings, totalTracks)
+	}
+	gotItem, idx, ok := a.Store.JobItem(dj.ID, doneItem.ID)
+	if !ok || idx != 400 || gotItem.Status != domain.ItemCompleted {
+		t.Fatalf("Store.JobItem after status tick = (%+v, %d, %v), want Completed at idx 400", gotItem, idx, ok)
+	}
+	assertZeroDiagnostics(t, tt, "mobile-single-item-status-tick")
 }
