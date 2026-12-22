@@ -30,6 +30,7 @@ import (
 	"amdl/internal/browserturn"
 	"amdl/internal/buildinfo"
 	"amdl/internal/config"
+	"amdl/internal/credstore"
 	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/drm"
@@ -49,6 +50,7 @@ import (
 	"amdl/internal/webplayer"
 	"amdl/internal/wrapper"
 
+	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	"github.com/SyngUp/amcore-hiro-go/playback"
@@ -67,6 +69,10 @@ type LocalLibrary struct {
 	CaptureVideoPolicy   func() func() bool
 	Hints                *playback.HintStore
 	NewPlaybackTransport func() *cdnhttp.EdgeTransport
+	// In-process account credential helpers (never exposed over HTTP).
+	ExportAccountFiles func(selector string) (amcore.AccountFiles, error)
+	ImportAccountFiles func(ctx context.Context, files amcore.AccountFiles, overwrite bool) (amcore.AccountInfo, error)
+	ResetLockedAccount func(ctx context.Context, selector string) error
 }
 
 // AttachLocal returns a release function called before the backend closes.
@@ -128,6 +134,12 @@ type Options struct {
 	// LegacyAccountsDir optionally points to an earlier local Hiro state
 	// directory whose accounts are copied once into AccountsDir if empty.
 	LegacyAccountsDir string
+	// CredentialVault optionally provides the OS credential store holding the
+	// master key that protects local Apple Music account credentials at rest.
+	CredentialVault credstore.Vault
+	// DisableCredentialVault forces file_0600 storage without touching
+	// CredentialVault (used for isolated test data directories).
+	DisableCredentialVault bool
 	// OnHandler, when non-nil, receives the live HTTP handler once the server
 	// is ready to serve and nil as soon as shutdown starts (before HTTP drain).
 	// Requests sent to that handler share the server's base context, EndStreams
@@ -317,13 +329,31 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if opts.LowPressure {
 		maxRemoteParallel = 1
 	}
+	credStore, err := credstore.Open(credstore.OpenOptions{
+		StateDir:     accountsDir,
+		Vault:        opts.CredentialVault,
+		DisableVault: opts.DisableCredentialVault,
+		Env:          os.Environ(),
+		Logger:       logSystem.Logger.With("component", "credstore"),
+	})
+	if err != nil {
+		return fmt.Errorf("open credential store: %w", err)
+	}
+	defer closeLogged(logger, "close credential store", credStore.Close)
+	credStatus := credStore.Status()
+	var storageCodec amcore.StorageCodec
+	if credStatus.Encrypted {
+		storageCodec = credStore.Codec()
+	}
 	wrapperClient, err := wrapper.Open(accountsDir, wrapper.OpenOptions{
-		KeyCacheDir:       keysDir,
-		MigrateFrom:       strings.TrimSpace(opts.LegacyAccountsDir),
-		HTTPClient:        nativeHTTP,
-		AMPClient:         sharedAMP,
-		Wrapper:           cfg.Wrapper,
-		MaxRemoteParallel: maxRemoteParallel,
+		KeyCacheDir:          keysDir,
+		MigrateFrom:          strings.TrimSpace(opts.LegacyAccountsDir),
+		HTTPClient:           nativeHTTP,
+		AMPClient:            sharedAMP,
+		Wrapper:              cfg.Wrapper,
+		MaxRemoteParallel:    maxRemoteParallel,
+		StorageCodec:         storageCodec,
+		CredentialProtection: &credStatus,
 	})
 	if err != nil {
 		return fmt.Errorf("open native Apple Music engine: %w", err)
@@ -649,6 +679,31 @@ func Run(ctx context.Context, opts Options) (err error) {
 				return func() bool { return prefs == videoPrefs() && slices.Equal(devices, drmStore.Snapshot().Credentials) }
 			},
 			Hints: hints, NewPlaybackTransport: downloader.NewPlaybackTransport,
+			ExportAccountFiles: wrapperClient.ExportAccountFiles,
+			ImportAccountFiles: func(callCtx context.Context, files amcore.AccountFiles, overwrite bool) (amcore.AccountInfo, error) {
+				info, err := wrapperClient.ImportAccountFiles(callCtx, files, overwrite)
+				if err != nil {
+					return amcore.AccountInfo{}, err
+				}
+				if info.ID != "" {
+					tokens.RefreshAccount(info.ID)
+				}
+				if err := accountService.Discover(callCtx); err != nil {
+					accountService.Nudge()
+				}
+				hub.Invalidate(domain.StateWrapper, domain.StateAccounts, domain.StateSystem)
+				return info, nil
+			},
+			ResetLockedAccount: func(callCtx context.Context, selector string) error {
+				if err := wrapperClient.ResetLockedAccount(selector); err != nil {
+					return err
+				}
+				if err := accountService.Discover(callCtx); err != nil {
+					accountService.Nudge()
+				}
+				hub.Invalidate(domain.StateWrapper, domain.StateAccounts, domain.StateSystem)
+				return nil
+			},
 		})
 	}
 	serveErr := make(chan error, 1)

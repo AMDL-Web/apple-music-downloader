@@ -22,6 +22,7 @@ import (
 	"amdl/configs"
 	"amdl/internal/buildinfo"
 	"amdl/internal/config"
+	"amdl/internal/credstore"
 	"amdl/internal/db"
 	"amdl/internal/server"
 )
@@ -87,6 +88,12 @@ type Backend struct {
 	WASMBaseURL string
 	// AttachLocal is for in-process consumers only (server.Options.AttachLocal).
 	AttachLocal server.AttachLocal
+	// CredentialVault optionally provides the OS credential store holding the
+	// master key that protects local account credentials at rest.
+	CredentialVault credstore.Vault
+	// DisableCredentialVault forces file_0600 storage without touching
+	// CredentialVault (used for isolated test data directories).
+	DisableCredentialVault bool
 }
 
 // ConfigPath is the legacy embedded backend config.yaml path.
@@ -539,10 +546,12 @@ func (b Backend) run(ctx context.Context, ln net.Listener, logOut io.Writer, onH
 			Console:           b.Console,
 			WASMDir:           b.WASMDir,
 			WASMBaseURL:       b.WASMBaseURL,
-			AccountsDir:       b.Dirs.AccountsDir(),
-			LegacyAccountsDir: filepath.Join(b.Dirs.Data, "wrapper", "hiro"),
-			OnHandler:         onHandler,
-			AttachLocal:       b.AttachLocal,
+			AccountsDir:            b.Dirs.AccountsDir(),
+			LegacyAccountsDir:      filepath.Join(b.Dirs.Data, "wrapper", "hiro"),
+			CredentialVault:        b.CredentialVault,
+			DisableCredentialVault: b.DisableCredentialVault,
+			OnHandler:              onHandler,
+			AttachLocal:            b.AttachLocal,
 		})
 		if !errors.Is(err, server.ErrRestart) {
 			return err

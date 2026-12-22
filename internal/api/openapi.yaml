@@ -4991,6 +4991,11 @@ components:
           description: >-
             An active account that recently hit Apple's 10-device authorization
             limit (3058) and needs an unused device slot unbound.
+        locked:
+          type: boolean
+          description: >-
+            An active account whose encrypted on-disk credentials cannot be
+            unlocked with the current master key (distinct from needs_login).
         media_user_token:
           description: Omitted from account listings when the source is not cached. Read the selected account's media-user-token endpoint for details.
           $ref: '#/components/schemas/AccountToken'
@@ -5091,6 +5096,8 @@ components:
           type: boolean
           description: >-
             Whether POST /wrapper/login and POST /wrapper/logout are supported.
+        credential_protection:
+          $ref: '#/components/schemas/CredentialProtection'
         remote:
           $ref: '#/components/schemas/RemoteWrapperStatus'
         managed:
@@ -5099,6 +5106,22 @@ components:
           type: boolean
           description: >-
             Whether wrapper.token is configured for a remote wrapper.
+    CredentialProtection:
+      type: object
+      required: [mode, encrypted]
+      properties:
+        mode:
+          type: string
+          enum:
+            - macos_keychain_data_protection
+            - windows_credential_manager
+            - linux_secret_service
+            - env_key
+            - file_0600
+        encrypted:
+          type: boolean
+        degraded_reason:
+          type: string
     RemoteWrapperStatus:
       type: object
       required: [configured, active, ready, regions]

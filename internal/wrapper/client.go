@@ -145,7 +145,8 @@ type Status struct {
 // Client wraps an in-process *amcore.Manager together with an optional
 // decrypt-only remote wrapper (*amwrapper.Client).
 type Client struct {
-	mgr *amcore.Manager
+	mgr            *amcore.Manager
+	credProtection *credstore.Status
 
 	stateMu             sync.RWMutex
 	health              amcore.AccountHealth
@@ -535,12 +536,17 @@ func Open(stateDir string, opts OpenOptions) (*Client, error) {
 		maxRemoteParallel: opts.MaxRemoteParallel,
 		httpClient:        opts.HTTPClient,
 	}
+	if opts.CredentialProtection != nil {
+		cp := *opts.CredentialProtection
+		c.credProtection = &cp
+	}
 	mgr, err := amcore.Open(stateDir, amcore.ManagerOptions{
 		KeyCacheDir:     opts.KeyCacheDir,
 		HTTPClient:      opts.HTTPClient,
 		AMPClient:       opts.AMPClient,
 		CrossRegionMode: amcore.CrossRegionEAFP,
 		Health:          &c.health,
+		StorageCodec:    opts.StorageCodec,
 		OnAccountOutcome: func(accountID string, err error) {
 			c.observeError(context.Background(), accountID, err)
 		},
@@ -1261,7 +1267,7 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	localRegions := make([]string, 0, len(accts))
 	seenRegions := make(map[string]struct{}, len(accts))
 	for _, a := range accts {
-		if c.isSchedulingExcluded(a.ID) {
+		if a.Locked || c.isSchedulingExcluded(a.ID) {
 			continue
 		}
 		reg := strings.ToLower(strings.TrimSpace(a.Region))
@@ -1275,27 +1281,50 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	}
 	instances := make([]Instance, 0, len(accts))
 	now := c.now()
+	hasReadyLocal := false
 	for _, a := range accts {
+		if a.Locked {
+			instances = append(instances, Instance{
+				ID:         a.ID,
+				Name:       a.Name,
+				Region:     a.Region,
+				Ready:      false,
+				Locked:     true,
+				NeedsLogin: false,
+			})
+			continue
+		}
 		state := c.health.State(a.ID)
 		expired := state.SessionExpired
 		deviceLimited := now.Before(state.DeviceLimitUntil)
+		ready := a.Ready && !expired && !deviceLimited
+		if ready {
+			hasReadyLocal = true
+		}
 		instances = append(instances, Instance{
 			ID:                 a.ID,
 			Name:               a.Name,
 			Region:             a.Region,
-			Ready:              a.Ready && !expired && !deviceLimited,
+			Ready:              ready,
 			NeedsLogin:         expired || !a.Ready,
 			DeviceLimitReached: deviceLimited,
 		})
 	}
 
+	var credProt *credstore.Status
+	if c.credProtection != nil {
+		cp := *c.credProtection
+		credProt = &cp
+	}
+
 	out := Status{
-		Ready:          true,
-		LoggedIn:       len(accts) > 0,
-		Regions:        append([]string{}, localRegions...),
-		LoginSupported: true,
-		Instances:      instances,
-		Listed:         true,
+		Ready:                true,
+		LoggedIn:             hasReadyLocal,
+		Regions:              append([]string{}, localRegions...),
+		LoginSupported:       true,
+		CredentialProtection: credProt,
+		Instances:            instances,
+		Listed:               true,
 	}
 
 	if rc != nil {
@@ -1494,23 +1523,50 @@ func (c *Client) LogoutAccount(_ context.Context, id string) error {
 	return mapError(c.mgr.RemoveAccount(id))
 }
 
-var errCredentialNotImplemented = errors.New("credential export/import not implemented")
-
 // ExportAccountFiles returns validated plaintext account files for in-process
 // desktop export. Never exposed over unauthenticated HTTP.
 func (c *Client) ExportAccountFiles(selector string) (amcore.AccountFiles, error) {
-	return amcore.AccountFiles{}, errCredentialNotImplemented
+	if c == nil || c.mgr == nil {
+		return amcore.AccountFiles{}, ErrUnavailable
+	}
+	files, err := c.mgr.ExportAccountFiles(selector)
+	if err != nil {
+		return amcore.AccountFiles{}, mapError(err)
+	}
+	return files, nil
 }
 
 // ImportAccountFiles imports validated plaintext account files in-process.
 func (c *Client) ImportAccountFiles(ctx context.Context, files amcore.AccountFiles, overwrite bool) (amcore.AccountInfo, error) {
-	return amcore.AccountInfo{}, errCredentialNotImplemented
+	if c == nil || c.mgr == nil {
+		return amcore.AccountInfo{}, ErrUnavailable
+	}
+	info, err := c.mgr.ImportAccountFiles(ctx, files, overwrite)
+	if err != nil {
+		return amcore.AccountInfo{}, mapError(err)
+	}
+	if info.ID != "" {
+		c.clearAccountFailures(info.ID)
+	}
+	if info.Name != "" {
+		c.clearAccountFailures(info.Name)
+	}
+	c.playbackChanged()
+	return info, nil
 }
 
 // ResetLockedAccount explicitly removes confirmed credential files of a locked
 // account so the user can sign in again.
 func (c *Client) ResetLockedAccount(selector string) error {
-	return errCredentialNotImplemented
+	if c == nil || c.mgr == nil {
+		return ErrUnavailable
+	}
+	if err := c.mgr.ResetLockedAccount(selector); err != nil {
+		return mapError(err)
+	}
+	c.clearAccountFailures(selector)
+	c.playbackChanged()
+	return nil
 }
 
 // MusicToken mints or returns a cached media-user-token for instance (empty
@@ -1967,6 +2023,10 @@ func mapError(err error) error {
 		return fmt.Errorf("%w: %v", ErrLoginSessionNotFound, err)
 	case errors.Is(err, amcore.ErrAccountNotFound):
 		return fmt.Errorf("%w: %v", ErrAccountNotFound, err)
+	case errors.Is(err, amcore.ErrCredentialLocked):
+		return fmt.Errorf("%w: %v", ErrCredentialLocked, err)
+	case errors.Is(err, amcore.ErrAccountExists):
+		return fmt.Errorf("%w: %v", ErrAccountExists, err)
 	case errors.Is(err, amcore.ErrNoAccount):
 		return fmt.Errorf("%w: %v", ErrNoToken, err)
 	case errors.Is(err, amcore.ErrUnauthorized):
