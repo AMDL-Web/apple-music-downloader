@@ -69,12 +69,14 @@ export function albumProgress(jobStatus, items) {
   const total = list.length;
   const finished = list
     .filter((it) => OUTCOMES[it.status])
+    .map((it) => ({ it, t: finishTime(it) }))
     .sort(
       (a, b) =>
-        finishTime(a) - finishTime(b) ||
-        OUTCOME_RANK[a.status] - OUTCOME_RANK[b.status] ||
-        (a.index || 0) - (b.index || 0),
-    );
+        a.t - b.t ||
+        OUTCOME_RANK[a.it.status] - OUTCOME_RANK[b.it.status] ||
+        (a.it.index || 0) - (b.it.index || 0),
+    )
+    .map((e) => e.it);
   const mean = total ? list.reduce((sum, it) => sum + itemFraction(it), 0) / total : 0;
   const working = finished.length < total;
   const overall = jobStatus === 'completed' ? 1 : working ? Math.min(mean, 0.99) : mean;

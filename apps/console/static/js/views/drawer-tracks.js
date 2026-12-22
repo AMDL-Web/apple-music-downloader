@@ -2,7 +2,7 @@
 // its artist, codec chip and status with stage meters appear only when they
 // say something (lib/jobview.js trackView).
 
-import { html, useEffect, useState } from '../ui/preact.js';
+import { html, memo, useEffect, useMemo, useState } from '../ui/preact.js';
 import { trackLength, bytes, codecMeaning, errorSummary } from '../lib/format.js';
 import { albumCodec, trackView, trackNote, stagePercent } from '../lib/jobview.js';
 import { itemStatusView, jobWaitSummary, isTerminal, isPausedRun, alacDamageView, codecFallbackView } from '../lib/status.js';
@@ -12,6 +12,8 @@ import { StatusText, StageTrack, Icon, Chip, Artwork } from '../ui/components.js
 import { videoStill } from '../lib/music-video.js';
 
 const OUTCOME_WORDS = { completed: 'saved', skipped_existing: 'already on disk', unavailable: 'not offered', failed: 'failed', cancelled: 'cancelled' };
+
+const isWaitingItem = (it) => Boolean(it && it.wait_notice && !isTerminal(it.status));
 
 /**
  * The album bar, after the AMDL iOS app (lib/album-progress.js): a solid fill
@@ -36,17 +38,20 @@ function useWaitClock(active) {
 }
 
 export function AlbumProgress({ job, items }) {
-  const hasWait = Array.isArray(items) && items.some((it) => it && it.wait_notice && !isTerminal(it.status));
+  const hasWait = useMemo(() => Array.isArray(items) && items.some(isWaitingItem), [items]);
   const now = useWaitClock(hasWait && job.status === 'running');
   const wait = job.status === 'running' ? jobWaitSummary(items, now) : null;
-  const p = albumProgress(job.status, items);
+  const p = useMemo(() => albumProgress(job.status, items), [job.status, items]);
   const rate = useJobRate(job, items);
   const speed = [rate.avg, rate.left].filter(Boolean).join(' · ');
   const resolving = p.total === 0;
   // A run that failed, was cancelled or put nothing on disk drops its percent: 100% would read as done.
   const short = isTerminal(job.status) && (job.status !== 'completed' || (p.total > 0 && p.onDisk === 0));
-  const counts = {};
-  for (const it of items) if (OUTCOME_WORDS[it.status]) counts[it.status] = (counts[it.status] || 0) + 1;
+  const counts = useMemo(() => {
+    const out = {};
+    for (const it of items) if (OUTCOME_WORDS[it.status]) out[it.status] = (out[it.status] || 0) + 1;
+    return out;
+  }, [items]);
   const extra = Object.keys(OUTCOME_WORDS)
     .filter((k) => k !== 'completed' && counts[k])
     .map((k) => `${counts[k]} ${k === 'cancelled' && isPausedRun(job) ? 'paused' : OUTCOME_WORDS[k]}`);
@@ -80,49 +85,62 @@ export function AlbumProgress({ job, items }) {
   </div>`;
 }
 
+export const TrackRow = memo(function TrackRow({ item: it, albumArtist, mode, parentArt, keepStatus, paused, now }) {
+  const v = paused && it.status === 'cancelled' ? { icon: 'pause', role: 'neutral', label: 'Paused' } : itemStatusView(it, now);
+  const t = trackView(it, albumArtist, mode, keepStatus);
+  const dmg = it.status === 'completed' ? alacDamageView(it.alac_damage, it.sample_rate) : null;
+  const fb = it.status === 'completed' ? codecFallbackView(it.codec_fallback) : null;
+  const waitNote = v.wait ? v.wait.text : '';
+  const note = waitNote || ((it.status === 'failed' && it.error) || (paused && it.status === 'cancelled') ? '' : trackNote(it, v.label));
+  const noteTitle = v.wait ? v.wait.detail : note;
+  const pct = it.file_size > 0 ? '' : stagePercent(it);
+  const hasNoteRow = Boolean((it.status === 'failed' && it.error) || dmg || fb);
+  return html`<li class="track" data-row tabindex="-1" data-status=${it.status} data-detail=${t.status ? '' : undefined} data-warn=${dmg || fb || v.wait ? '' : undefined}>
+    <span class="track-index num">${it.index}</span>
+    <${TrackIdentity} title=${it.title} artist=${t.artist} video=${it.kind === 'music-video'} still=${videoStill(it, parentArt)} />
+    <span class="track-codec">${t.codec ? html`<${Chip} title=${codecMeaning(it) || undefined}>${t.codec}</${Chip}>` : null}</span>
+    <span class="track-len num">${trackLength(it.duration_ms)}</span>
+    <span class="track-size num">${it.file_size > 0 ? bytes(it.file_size) : pct ? html`<span class="track-pct">${pct}</span>` : ''}</span>
+    ${t.status
+      ? html`<span class="track-stages"><${StageTrack} item=${it} /></span>
+          <span class="track-status">
+            <${StatusText} view=${v} />
+            ${v.retry ? html`<span class="badge" data-role="warning"><${Icon} name="rotate" size="sm" /><span class="badge-label">${v.retry}</span></span>` : null}
+            ${note ? html`<span class="track-note" data-role=${v.wait ? 'warning' : undefined} title=${noteTitle}>${note}</span>` : null}
+          </span>`
+      : null}
+    ${hasNoteRow
+      ? html`<div class="track-notes">
+          ${it.status === 'failed' && it.error ? html`<p class="track-error" title=${it.error}>${errorSummary(it.error)}</p>` : null}
+          ${dmg ? html`<p class="track-warn"><${Icon} name="triangle-alert" size="sm" /><span>${dmg.detail}</span></p>` : null}
+          ${fb
+            ? fb.isDowngrade
+              ? html`<p class="track-warn"><${Icon} name="triangle-alert" size="sm" /><span>${fb.detail}</span></p>`
+              : html`<p class="track-fallback-info"><${Icon} name="info" size="sm" /><span>${fb.detail}</span></p>`
+            : null}
+        </div>`
+      : null}
+  </li>`;
+});
+
 /** `paused`: the run ended because its record was paused, so its stopped tracks read Paused. */
 export function TrackList({ items, albumArtist, parentArt, keepStatus, paused = false }) {
-  const hasWait = Array.isArray(items) && items.some((it) => it && it.wait_notice && !isTerminal(it.status));
+  const hasWait = useMemo(() => Array.isArray(items) && items.some(isWaitingItem), [items]);
   const now = useWaitClock(hasWait);
-  const mode = albumCodec(items);
+  const mode = useMemo(() => albumCodec(items), [items]);
   return html`<ol class="tracks">
-    ${items.map((it) => {
-      const v = paused && it.status === 'cancelled' ? { icon: 'pause', role: 'neutral', label: 'Paused' } : itemStatusView(it, now);
-      const t = trackView(it, albumArtist, mode, keepStatus);
-      const dmg = it.status === 'completed' ? alacDamageView(it.alac_damage, it.sample_rate) : null;
-      const fb = it.status === 'completed' ? codecFallbackView(it.codec_fallback) : null;
-      const waitNote = v.wait ? v.wait.text : '';
-      const note = waitNote || ((it.status === 'failed' && it.error) || (paused && it.status === 'cancelled') ? '' : trackNote(it, v.label));
-      const noteTitle = v.wait ? v.wait.detail : note;
-      const pct = it.file_size > 0 ? '' : stagePercent(it);
-      const hasNoteRow = Boolean((it.status === 'failed' && it.error) || dmg || fb);
-      return html`<li key=${it.id} class="track" data-row tabindex="-1" data-status=${it.status} data-detail=${t.status ? '' : undefined} data-warn=${dmg || fb || v.wait ? '' : undefined}>
-        <span class="track-index num">${it.index}</span>
-        <${TrackIdentity} title=${it.title} artist=${t.artist} video=${it.kind === 'music-video'} still=${videoStill(it, parentArt)} />
-        <span class="track-codec">${t.codec ? html`<${Chip} title=${codecMeaning(it) || undefined}>${t.codec}</${Chip}>` : null}</span>
-        <span class="track-len num">${trackLength(it.duration_ms)}</span>
-        <span class="track-size num">${it.file_size > 0 ? bytes(it.file_size) : pct ? html`<span class="track-pct">${pct}</span>` : ''}</span>
-        ${t.status
-          ? html`<span class="track-stages"><${StageTrack} item=${it} /></span>
-              <span class="track-status">
-                <${StatusText} view=${v} />
-                ${v.retry ? html`<span class="badge" data-role="warning"><${Icon} name="rotate" size="sm" /><span class="badge-label">${v.retry}</span></span>` : null}
-                ${note ? html`<span class="track-note" data-role=${v.wait ? 'warning' : undefined} title=${noteTitle}>${note}</span>` : null}
-              </span>`
-          : null}
-        ${hasNoteRow
-          ? html`<div class="track-notes">
-              ${it.status === 'failed' && it.error ? html`<p class="track-error" title=${it.error}>${errorSummary(it.error)}</p>` : null}
-              ${dmg ? html`<p class="track-warn"><${Icon} name="triangle-alert" size="sm" /><span>${dmg.detail}</span></p>` : null}
-              ${fb
-                ? fb.isDowngrade
-                  ? html`<p class="track-warn"><${Icon} name="triangle-alert" size="sm" /><span>${fb.detail}</span></p>`
-                  : html`<p class="track-fallback-info"><${Icon} name="info" size="sm" /><span>${fb.detail}</span></p>`
-                : null}
-            </div>`
-          : null}
-      </li>`;
-    })}
+    ${items.map(
+      (it) => html`<${TrackRow}
+        key=${it.id}
+        item=${it}
+        albumArtist=${albumArtist}
+        mode=${mode}
+        parentArt=${parentArt}
+        keepStatus=${keepStatus}
+        paused=${paused}
+        now=${isWaitingItem(it) ? now : 0}
+      />`,
+    )}
   </ol>`;
 }
 

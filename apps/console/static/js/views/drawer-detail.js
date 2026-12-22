@@ -28,19 +28,22 @@ export function useDrawerDetail({ jobId, app }) {
   const streamEndedRef = useRef(streamEnded);
   streamEndedRef.current = streamEnded;
 
-  const refetch = () =>
-    getDownload(jobId).then(
-      (body) => {
-        if (jobIdRef.current !== jobId) return null;
-        setError(null);
-        setDetail((d) => (d && d.job && body.job && d.job.id === body.job.id ? mergeSnapshot(d, body) : detailFromSnapshot(body)));
-        return body;
-      },
-      (err) => {
-        if (jobIdRef.current === jobId) setError(err);
-        return null;
-      },
-    );
+  const refetch = useCallback(
+    () =>
+      getDownload(jobId).then(
+        (body) => {
+          if (jobIdRef.current !== jobId) return null;
+          setError(null);
+          setDetail((d) => (d && d.job && body.job && d.job.id === body.job.id ? mergeSnapshot(d, body) : detailFromSnapshot(body)));
+          return body;
+        },
+        (err) => {
+          if (jobIdRef.current === jobId) setError(err);
+          return null;
+        },
+      ),
+    [jobId],
+  );
 
   // Switching to another job keeps the one shown until the new snapshot
   // replaces it whole, so the drawer never empties or grows back between
@@ -109,17 +112,20 @@ export function useDrawerDetail({ jobId, app }) {
   // One reopen at a time: the feed can deliver several upserts (and the
   // drawer's own Retry its own) before the reopened stream renders.
   const reopening = useRef(false);
-  const reopen = (always) => {
-    if (reopening.current) return;
-    reopening.current = true;
-    refetch().then((body) => {
-      reopening.current = false;
-      if (always || (body && body.job && !isTerminal(body.job.status))) {
-        setStreamActive(true);
-        setStreamKey((k) => k + 1);
-      }
-    });
-  };
+  const reopen = useCallback(
+    (always) => {
+      if (reopening.current) return;
+      reopening.current = true;
+      refetch().then((body) => {
+        reopening.current = false;
+        if (always || (body && body.job && !isTerminal(body.job.status))) {
+          setStreamActive(true);
+          setStreamKey((k) => k + 1);
+        }
+      });
+    },
+    [refetch],
+  );
   useEffect(
     () =>
       app.subscribeFeed((batch) => {

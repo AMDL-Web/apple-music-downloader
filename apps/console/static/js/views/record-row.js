@@ -2,7 +2,7 @@
 // badge and its last activity (when one of its runs last changed), as a
 // job row is drawn (the .job-row frame), linking to the record's drawer.
 
-import { html } from '../ui/preact.js';
+import { html, memo } from '../ui/preact.js';
 import { artPalette, paletteStyle, artWidths } from '../lib/format.js';
 import { recordTitle, recordSub, recordArt, recordPalette, recordView } from '../lib/records.js';
 import { Artwork, Badge, RelTime, Icon } from '../ui/components.js';
@@ -18,7 +18,7 @@ const VIDEO_ART = artWidths(80);
  * runStatus (its active run's status, where the list knows it), region
  * (a region tag leading the second line, views/region-tag.js).
  */
-export function RecordRow({ kind, record, href, selected, onSelect, bare = false, runStatus = '', region = '' }) {
+export const RecordRow = memo(function RecordRow({ kind, record, href, selected, onSelect, bare = false, runStatus = '', region = '' }) {
   const palette = artPalette(recordPalette(record));
   const { view, flags } = recordView(record, runStatus);
   const video = kind === 'music-videos';
@@ -57,4 +57,4 @@ export function RecordRow({ kind, record, href, selected, onSelect, bare = false
     <span class="job-updated"><${RelTime} value=${record.activity_at || record.updated_at} /></span>
     <span class="job-chevron"><${Icon} name="chevron-right" /></span>
   </a>`;
-}
+});

@@ -1,7 +1,7 @@
 // One job row for every list that shows jobs (Queue, Overview, New download's
 // Submitted list), and the feed reducer those lists share.
 
-import { html } from '../ui/preact.js';
+import { html, memo } from '../ui/preact.js';
 import { artPalette, paletteStyle, jobFacts, artWidths } from '../lib/format.js';
 
 import { videoFile, videoSpecs } from '../lib/music-video.js';
@@ -13,25 +13,9 @@ import { RegionTag } from './region-tag.js';
 const ROW_ART = artWidths(40, 44, 48);
 const VIDEO_ART = artWidths(80);
 
-/**
- * One job in a list: artwork, title and a second line, progress while it
- * runs, status, last update. The row carries the job's status (data-status)
- * and Apple palette (--art-bg, --art-t1..t3) for the skin; .job-facts is
- * hidden unless the skin shows it. Only a queued or running job draws
- * progress (data-progress on|off; lib/jobview.js rowView says the rest): a
- * finished one counts its tracks in the second line, and a plain completed
- * job shows its status as an icon alone. A failed job shows what went wrong
- * on a line of its own. Selection is opt-in (the Queue's selection mode; the
- * Overview passes neither prop): `selected` sets data-selected, and with
- * `onSelect` a plain click selects instead of opening the drawer
- * (Cmd/Ctrl-click still opens). `also` adds a word to the second line (a
- * record's run of another quality names it: "AAC"); `region` leads it with
- * a region tag (views/region-tag.js), where the list shows one.
- */
-export function JobRow({ job, record, href, selected, onSelect, also = '', region = '' }) {
-  const app = useApp();
+const JobRowInner = memo(function JobRowInner({ job, record, href, selected, onSelect, also = '', region = '', defaultStorefront = '' }) {
   // With a region tag the second line does not say the storefront again.
-  const v = rowView(job, region ? job.storefront : app && app.defaultStorefront, record);
+  const v = rowView(job, region ? job.storefront : defaultStorefront, record);
   const video = job.type === 'music-video';
   const specs = video ? videoSpecs(videoFile(record, job)) : '';
   const sub = [v.sub, also].filter(Boolean).join(' · ');
@@ -79,7 +63,35 @@ export function JobRow({ job, record, href, selected, onSelect, also = '', regio
     <span class="job-updated"><${RelTime} value=${job.updated_at} /></span>
     <span class="job-chevron"><${Icon} name="chevron-right" /></span>
   </a>`;
+});
+
+function JobRowWithApp(props) {
+  const app = useApp();
+  return html`<${JobRowInner} ...${props} defaultStorefront=${(app && app.defaultStorefront) || ''} />`;
 }
+
+/**
+ * One job in a list: artwork, title and a second line, progress while it
+ * runs, status, last update. The row carries the job's status (data-status)
+ * and Apple palette (--art-bg, --art-t1..t3) for the skin; .job-facts is
+ * hidden unless the skin shows it. Only a queued or running job draws
+ * progress (data-progress on|off; lib/jobview.js rowView says the rest): a
+ * finished one counts its tracks in the second line, and a plain completed
+ * job shows its status as an icon alone. A failed job shows what went wrong
+ * on a line of its own. Selection is opt-in (the Queue's selection mode; the
+ * Overview passes neither prop): `selected` sets data-selected, and with
+ * `onSelect` a plain click selects instead of opening the drawer
+ * (Cmd/Ctrl-click still opens). `also` adds a word to the second line (a
+ * record's run of another quality names it: "AAC"); `region` leads it with
+ * a region tag (views/region-tag.js), where the list shows one.
+ * Callers that pass `defaultStorefront` avoid subscribing to AppContext.
+ */
+export const JobRow = memo(function JobRow(props) {
+  if (props.defaultStorefront !== undefined) {
+    return html`<${JobRowInner} ...${props} />`;
+  }
+  return html`<${JobRowWithApp} ...${props} />`;
+});
 
 /** Applies a batch of feed messages to a filtered job list. */
 export function applyFeedToList(jobs, batch, filter, opts) {

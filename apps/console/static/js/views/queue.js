@@ -7,7 +7,7 @@
 // nears its end. Done heads with the disk check, Failed with the adds that
 // could not be read. Each row has a "…" menu; a selection mode acts on many.
 
-import { html, useState, useEffect, useRef } from '../ui/preact.js';
+import { html, useState, useEffect, useRef, useMemo, useCallback } from '../ui/preact.js';
 import { count } from '../lib/format.js';
 import { buildHash, queueFilters, rememberQueue } from '../lib/route.js';
 import { toggleId, setIds, rangeIds, selectionState } from '../lib/selection.js';
@@ -139,25 +139,31 @@ export function QueuePage({ route }) {
 
   // The live part: running runs first by start, then the queue in run
   // order (a held row at its slot), filtered as the list is.
-  const live = arrange([], [...upnext.running, ...upnext.queue]).filter((j) => liveMatches(j, filters));
+  const live = useMemo(
+    () => arrange([], [...upnext.running, ...upnext.queue]).filter((j) => liveMatches(j, { tab: filters.tab, type: filters.type, q: filters.q })),
+    [upnext.running, upnext.queue, filters.tab, filters.type, filters.q],
+  );
   upnext.seeJobs(live);
   const order = useQueueDrag({ app, rows: live, list: listRef, on: ordered && !selecting && !bulk.run, upnext });
   slide.current = order.beforeFeed;
-  const liveOrdered = ordered ? inQueueOrder(live, order.ids) : live;
-  const liveById = new Map([...upnext.running, ...upnext.queue].map((j) => [j.id, j]));
+  const liveOrdered = useMemo(() => (ordered ? inQueueOrder(live, order.ids) : live), [ordered, live, order.ids]);
+  const liveById = useMemo(() => new Map([...upnext.running, ...upnext.queue].map((j) => [j.id, j])), [upnext.running, upnext.queue]);
 
-  const merged = mergeStreams(streams.streams);
-  const byKey = new Map(merged.rows.map((r) => [r.id, r.record]));
-  const head = grouped ? liveOrdered.map((j) => liveRow(j, byKey)) : [];
+  const merged = useMemo(() => mergeStreams(streams.streams), [streams.streams]);
+  const byKey = useMemo(() => new Map(merged.rows.map((r) => [r.id, r.record])), [merged]);
+  const head = useMemo(() => (grouped ? liveOrdered.map((j) => liveRow(j, byKey)) : []), [grouped, liveOrdered, byKey]);
   // A record whose run is under way draws that run; one in the live part shows there only.
-  const rest =
-    filters.tab === 'active'
-      ? []
-      : withoutLive(merged.rows, grouped ? live : []).map((r) => {
-          const run = r.record && r.record.active_job_id && liveById.get(r.record.active_job_id);
-          return run ? { ...r, live: run } : r;
-        });
-  const fresh = [...head, ...rest];
+  const rest = useMemo(
+    () =>
+      filters.tab === 'active'
+        ? []
+        : withoutLive(merged.rows, grouped ? live : []).map((r) => {
+            const run = r.record && r.record.active_job_id && liveById.get(r.record.active_job_id);
+            return run ? { ...r, live: run } : r;
+          }),
+    [filters.tab, merged, grouped, live, liveById],
+  );
+  const fresh = useMemo(() => [...head, ...rest], [head, rest]);
   // Failed's adds head its list: they are known before the list is drawn, so it does not move under them.
   const ready = upnext.ready && (filters.tab === 'active' || (!streams.loading && streams.key === listKey)) && (filters.tab !== 'failed' || facts.addsKnown);
   // Another view's rows stay drawn until this one answers: a quick answer never flashes the skeleton.
@@ -166,7 +172,10 @@ export function QueuePage({ route }) {
   drawn.current = rows;
   useMoreNearEnd(listRef, merged.next, Boolean(streams.more) || !ready, () => streams.readMore(merged.next));
   // What the view holds in all: every stream's total and the live part, a live record counted once.
-  const total = Object.values(streams.streams).reduce((n, s) => n + s.total, 0) + head.length - (merged.rows.length - rest.length);
+  const total = useMemo(
+    () => Object.values(streams.streams).reduce((n, s) => n + s.total, 0) + head.length - (merged.rows.length - rest.length),
+    [streams.streams, head.length, merged.rows.length, rest.length],
+  );
 
   // A run that finishes leaves Active at once; its toast (Open) says where it went.
   useWatchShown(app, filters.tab === 'active' ? live.map((j) => j.id) : []);
@@ -177,33 +186,33 @@ export function QueuePage({ route }) {
     setSelected((s) => (s.size === 0 ? s : new Set()));
     anchor.current = null;
   }, [filters.tab]);
-  const toggle = (id, range) => {
+  const toggle = useCallback((id, range) => {
     const from = anchor.current;
     anchor.current = id;
     setSelected((s) => {
       const on = !s.has(id);
       return range && from ? setIds(s, rangeIds(rowsRef.current, from, id), on) : toggleId(s, id, on);
     });
-  };
+  }, []);
   const leaveSelection = () => {
     setSelecting(false);
     setSelected(new Set());
     anchor.current = null;
   };
-  const chosen = rows.filter((r) => selected.has(r.id));
-  const plan = rowPlan(chosen);
+  const chosen = useMemo(() => rows.filter((r) => selected.has(r.id)), [rows, selected]);
+  const plan = useMemo(() => rowPlan(chosen), [chosen]);
 
   // An action that may take a row out of the list (a menu's, Retry, a bulk
   // run): until a moment after, focus that falls to the body moves to the
   // "…" of the row after it, else to the selection controls.
   const rescueUntil = useRef(0);
   const rescueTo = useRef(null);
-  const onLeaving = (id) => {
+  const onLeaving = useCallback((id) => {
     const li = document.querySelector(`.page-queue li[data-row-key="${CSS.escape(id)}"]`);
     const next = li && (li.nextElementSibling || li.previousElementSibling);
     rescueTo.current = next ? next.getAttribute('data-row-key') : null;
     rescueUntil.current = Date.now() + 3000;
-  };
+  }, []);
   useEffect(() => {
     if (Date.now() > rescueUntil.current) return;
     const active = document.activeElement;
@@ -224,7 +233,11 @@ export function QueuePage({ route }) {
   // Failed: Retry all resets every failed, given-up and missing track of the
   // records and retries the failed station runs shown (not a link Apple has nothing at).
   const [retrying, setRetrying] = useState(false);
-  const stationRetries = rest.filter((r) => r.kind === 'station' && r.job.status === 'failed' && !isNotFound(r.job.error));
+  const stationRetries = useMemo(
+    () => rest.filter((r) => r.kind === 'station' && r.job.status === 'failed' && !isNotFound(r.job.error)),
+    [rest],
+  );
+  const handleRetryRow = useCallback((row) => retryRow(app, row, resetRecord), [app]);
   const retryAll = async () => {
     setRetrying(true);
     const [recs, runs] = await Promise.allSettled([
@@ -311,7 +324,8 @@ export function QueuePage({ route }) {
           grouped=${grouped}
           busy=${Boolean(bulk.run)}
           onLeaving=${onLeaving}
-          onRetry=${(row) => retryRow(app, row, resetRecord)}
+          onRetry=${handleRetryRow}
+          defaultStorefront=${app.defaultStorefront || ''}
         />
       </ul>`,
       streams.more ? html`<div key="more" class="queue-more" aria-hidden="true"><${SkeletonJobRows} n=${2} /></div>` : null,
