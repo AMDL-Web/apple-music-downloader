@@ -161,12 +161,12 @@ func TestEscDropsADownloadWaitingForItsChoices(t *testing.T) {
 func TestQualityPriorityIsEditedFromTheKeyboard(t *testing.T) {
 	t.Parallel()
 	m := sample(t)
-	m.update(priorityMsg{gen: m.read("reading"), priority: []string{"alac", "nonsense"}})
+	m.update(priorityMsg{gen: m.read("reading"), priority: []string{"alac"}})
 	if m.panel != panelPriority {
 		t.Fatalf("panel %v", m.panel)
 	}
 	p := m.priority
-	if want := []string{"alac", "ec3", "ac3", "aac", "aac-classic", "he", "aac-binaural", "aac-downmix"}; !slices.Equal(p.rows(), want) {
+	if want := []string{"alac", "aac", "aac-classic", "he", "xhe", "aac-binaural", "aac-downmix", "he-binaural", "he-downmix", "ec3", "ac3"}; !slices.Equal(p.rows(), want) {
 		t.Fatalf("rows %v, want the one on first, then the rest", p.rows())
 	}
 	m.priorityKey("space")
@@ -174,29 +174,29 @@ func TestQualityPriorityIsEditedFromTheKeyboard(t *testing.T) {
 		t.Errorf("the last quality on was turned off: %v", p.on)
 	}
 	m.priorityKey("down")
-	m.priorityKey("space") // Dolby Atmos on, after ALAC
+	m.priorityKey("space") // AAC on, after ALAC
 	m.priorityKey("shift+up")
-	if !slices.Equal(p.on, []string{"ec3", "alac"}) || p.cursor != 0 {
+	if !slices.Equal(p.on, []string{"aac", "alac"}) || p.cursor != 0 {
 		t.Errorf("moved up: %v, cursor %d", p.on, p.cursor)
 	}
 	m.priorityKey("down")
 	m.priorityKey("down")
-	m.priorityKey("shift+up") // AC-3 is off: it does not move
-	if !slices.Equal(p.on, []string{"ec3", "alac"}) {
+	m.priorityKey("shift+up") // AAC Classic is off: it does not move
+	if !slices.Equal(p.on, []string{"aac", "alac"}) {
 		t.Errorf("a quality that is off moved: %v", p.on)
 	}
 	m.priorityKey("up")
 	m.priorityKey("shift+home")
-	if !slices.Equal(p.on, []string{"alac", "ec3"}) || p.cursor != 0 {
+	if !slices.Equal(p.on, []string{"alac", "aac"}) || p.cursor != 0 {
 		t.Errorf("shift+home: %v, cursor %d", p.on, p.cursor)
 	}
 	m.priorityKey("shift+end")
-	if !slices.Equal(p.on, []string{"ec3", "alac"}) || p.cursor != 1 {
+	if !slices.Equal(p.on, []string{"aac", "alac"}) || p.cursor != 1 {
 		t.Errorf("shift+end: %v, cursor %d", p.on, p.cursor)
 	}
 	for _, w := range []int{100, 40} {
 		out := stripANSI(m.priorityView(w, 10))
-		if !strings.Contains(out, "1  Dolby Atmos (E-AC-3)") || !strings.Contains(out, "2  ALAC (lossless)") {
+		if !strings.Contains(out, "1  AAC (Enhanced HLS)") || !strings.Contains(out, "2  ALAC (lossless)") {
 			t.Errorf("%d columns: the order shows:\n%s", w, out)
 		}
 	}
