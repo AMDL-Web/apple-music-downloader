@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -484,6 +485,149 @@ func TestAppleLibraryDownloadValidation(t *testing.T) {
 			t.Errorf("body %s: status = %d, want 400 (%s)", body, rec.Code, rec.Body)
 		}
 	}
+}
+
+type countingAppleLibrary struct {
+	*applelibrary.Set
+	listCalls atomic.Int64
+	scanCalls atomic.Int64
+}
+
+func (c *countingAppleLibrary) List(ctx context.Context, account string, q applelibrary.Query) (applelibrary.Page, error) {
+	c.listCalls.Add(1)
+	return c.Set.List(ctx, account, q)
+}
+
+func (c *countingAppleLibrary) Scan(ctx context.Context, account, kind string, fn func(domain.AppleLibraryItem) error) error {
+	c.scanCalls.Add(1)
+	return c.Set.Scan(ctx, account, kind, fn)
+}
+
+func TestAppleLibraryDownloadSinglePassScanMultiPage(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Catalog.DefaultStorefront = "us"
+	cfgStore := config.NewStore(cfg)
+	tokens := tokenOf(mutToken)
+	deps := fillDeps(t, Deps{Config: cfgStore, Tokens: tokens})
+	set := applelibrary.NewSet(cfgStore, tokens, &pagedApple{}, deps.Store, deps.Accounts, quietLogger)
+	spy := &countingAppleLibrary{Set: set}
+	deps.AppleLibrary = spy
+	server := newServer(t, deps)
+
+	ctx := context.Background()
+	account := tokens.DefaultAccount()
+	const totalSongs = 1050 // spans >5 old 200-item pages and >2 500-item mark chunks
+	items := make([]domain.AppleLibraryItem, totalSongs)
+	for i := range totalSongs {
+		catID := fmt.Sprintf("%d", 10000+i)
+		u := fmt.Sprintf("https://music.apple.com/us/song/%s", catID)
+		switch i {
+		case 0, 1:
+			// Unavailable: no catalog URL.
+			catID, u = "", ""
+		case 2:
+			// Duplicate URL of index 3.
+			catID = fmt.Sprintf("%d", 10000+3)
+			u = fmt.Sprintf("https://music.apple.com/us/song/%s", catID)
+		}
+		items[i] = domain.AppleLibraryItem{
+			ID:         fmt.Sprintf("i.%04d", i),
+			CatalogID:  catID,
+			URL:        u,
+			Name:       fmt.Sprintf("Track %04d", i),
+			ArtistName: "Artist",
+			AlbumName:  "Album",
+			AddOrder:   int64(totalSongs - i),
+		}
+	}
+	if _, err := server.store.UpsertAppleLibraryItems(ctx, account, string(applemusic.LibrarySongs), items, "run-1", true); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	// Mark 2 songs (indices 10 and 600, in different 500-item chunks) as downloaded,
+	// 1 song (index 20) as active on an album run, and 1 song (index 700) as pending.
+	if _, err := server.store.AddAlbum(ctx, db.AlbumAdd{ID: "alb-done", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{ID: "alb-done", Name: "Done Album", ArtistName: "Artist", ReleaseTrackCount: 2},
+		Tracks: []domain.Track{
+			{SongID: "10010", Name: "Track 0010", DiscNumber: 1, TrackNumber: 1, SongNumber: 1},
+			{SongID: "10600", Name: "Track 0600", DiscNumber: 1, TrackNumber: 2, SongNumber: 2},
+		},
+		Storefront: "us",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, songID := range []string{"10010", "10600"} {
+		slot := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-done", SongID: songID, Slot: domain.SlotMain}
+		if err := server.store.ClaimPath(ctx, slot, "/music/"+songID+".m4a", "run-done", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := server.store.MarkFileDone(ctx, slot, db.FileOutcome{Codec: "alac", RunID: "run-done", Now: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := server.store.AddAlbum(ctx, db.AlbumAdd{ID: "alb-active", WantedAll: false, SongIDs: []string{"10020"}, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album:      domain.Album{ID: "alb-active", Name: "Active Album", ArtistName: "Artist", ReleaseTrackCount: 1},
+		Tracks:     []domain.Track{{SongID: "10020", Name: "Track 0020", DiscNumber: 1, TrackNumber: 1, SongNumber: 1}},
+		Storefront: "us",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.store.CreateJob(ctx, domain.Job{
+		ID: "job-active", Type: "album", Status: domain.JobRunning,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "alb-active", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingSong, CatalogID: "10700", Source: domain.SourceManual, State: domain.PendingAddPending, AddedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := server.Routes()
+	// 1050 total: 2 unavailable (0,1), 2 downloaded (10,600), 3 active (20 active job, 700 pending, 2 duplicate URL) -> 1043 eligible.
+	rec := requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"songs","preview":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview = %d %s", rec.Code, rec.Body)
+	}
+	got := decodeBody(t, rec.Body.Bytes())
+	if got["total"] != float64(1050) || got["eligible"] != float64(1043) || got["queued"] != float64(0) ||
+		got["skipped_downloaded"] != float64(2) || got["skipped_active"] != float64(3) || got["skipped_unavailable"] != float64(2) {
+		t.Fatalf("preview counts = %v", got)
+	}
+	if spy.listCalls.Load() != 0 || spy.scanCalls.Load() != 1 {
+		t.Fatalf("preview called List=%d Scan=%d, want List=0 Scan=1", spy.listCalls.Load(), spy.scanCalls.Load())
+	}
+
+	// Confirm enqueues all 1043 eligible songs in a single scan without calling List.
+	rec = requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"songs"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("confirm = %d %s", rec.Code, rec.Body)
+	}
+	got = decodeBody(t, rec.Body.Bytes())
+	if got["total"] != float64(1050) || got["eligible"] != float64(1043) || got["queued"] != float64(1043) ||
+		got["skipped_downloaded"] != float64(2) || got["skipped_active"] != float64(3) || got["skipped_unavailable"] != float64(2) ||
+		got["failed"] != float64(0) {
+		t.Fatalf("confirm counts = %v", got)
+	}
+	if spy.listCalls.Load() != 0 || spy.scanCalls.Load() != 2 {
+		t.Fatalf("after confirm List=%d Scan=%d, want List=0 Scan=2", spy.listCalls.Load(), spy.scanCalls.Load())
+	}
+
+	// Unavailable library without a token still returns 503 apple_library_unavailable.
+	unavailServer, _, _ := newAppleLibraryServer(t, "")
+	rec = requestJSON(t, unavailServer.Routes(), http.MethodPost, "/api/v1/apple-library/download", `{"kind":"songs","preview":true}`)
+	assertErrorCode(t, rec, http.StatusServiceUnavailable, CodeAppleLibraryUnavailable)
 }
 
 func TestPublicSearchDoesNotWaitForColdLogin(t *testing.T) {

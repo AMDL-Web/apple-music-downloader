@@ -195,7 +195,7 @@ fi
 T_CAP_START="$(now_ms)"
 if [[ -n "$BASE_REF" ]]; then
   BEFORE_DIR="$OUT_DIR/before"
-  if ! "$BEFORE_BIN" -help 2>&1 | grep -q -- '-preview '; then
+  if ! grep -q -- '-preview ' < <("$BEFORE_BIN" -help 2>&1); then
     echo "ui-preview: base ref ${BASE_REF} (${BASE_SHORT}) does not support -preview yet; pass --before-dir <dir> or compare against a base with -preview." >&2
     exit 2
   fi

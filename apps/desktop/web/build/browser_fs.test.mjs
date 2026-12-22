@@ -742,3 +742,32 @@ test("granted directory mode skips background ZIP Blob prebuilding and still exp
   assert.equal(entries[0].crc, zlib.crc32(payload) >>> 0);
   assert.deepEqual(entries[0].payload, payload);
 });
+
+test("finishJob settles cleanly when MessageChannel yield fires during ZIP prep", async () => {
+  const posted = [];
+  let now = 0;
+  const { fs, api } = loadBrowserFS({
+    MessageChannel,
+    performance: { now() { now += 20; return now; } },
+    __amdlWorkerPost(msg) { posted.push(msg); },
+  });
+  await api.ready;
+  api.setMusicDirectory(null, "none", true);
+
+  const filePath = "/amdl/music/yield-test.m4a";
+  const payload = makePatternBytes(600 * 1024, 0x33445566);
+  const fd = await callAsync(fs.open, filePath, fs.constants.O_CREAT | fs.constants.O_RDWR, 0o644);
+  fs.writeSync(fd, payload);
+  await callAsync(fs.close, fd);
+
+  api.finishJob("yield-job", "Yield", [filePath]);
+  await api.flush();
+
+  const zipMsg = posted.find(m => m.type === "fs-zip-ready" && m.id === "yield-job");
+  assert.ok(zipMsg);
+  const entries = parseStoreZip(await zipMsg.blob.arrayBuffer());
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].size, payload.byteLength);
+  assert.equal(entries[0].crc, zlib.crc32(payload) >>> 0);
+  assert.deepEqual(entries[0].payload, payload);
+});

@@ -11,8 +11,14 @@
 # candidate's per-user files land there. tools/upgradecheck/run.sh calls this
 # after its other scenarios; upgradecheck_test.go runs it against fake candidates.
 set -uo pipefail
-[ $# -eq 2 ] && [ -x "$1" ] && [ -d "$2" ] || { echo "usage: legacy-guest.sh <candidate-amdl> <work-dir>" >&2; exit 2; }
-[ -n "${HOME:-}" ] && [ -n "${XDG_CONFIG_HOME:-}" ] || { echo "legacy-guest.sh: HOME and XDG_CONFIG_HOME must be set to a throwaway directory" >&2; exit 2; }
+if [ $# -ne 2 ] || [ ! -x "$1" ] || [ ! -d "$2" ]; then
+	echo "usage: legacy-guest.sh <candidate-amdl> <work-dir>" >&2
+	exit 2
+fi
+if [ -z "${HOME:-}" ] || [ -z "${XDG_CONFIG_HOME:-}" ]; then
+	echo "legacy-guest.sh: HOME and XDG_CONFIG_HOME must be set to a throwaway directory" >&2
+	exit 2
+fi
 new=$1
 d=$2
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -53,7 +59,7 @@ esac
 if grep -q '"managed"' "$d/legacy-status.json" 2>/dev/null; then problems+=("wrapper status reports a managed guest it cannot run"); fi
 [ "$(sha "$w/data.img")" = "$disk" ] || problems+=("the account disk changed")
 [ "$(sha "$w/installed.json")" = "$record" ] || problems+=("installed.json changed, so the app cannot show the update")
-if ls "$w" | grep -q '^data-lite-'; then problems+=("the account disk was moved aside"); fi
+if compgen -G "$w/data-lite-*" >/dev/null; then problems+=("the account disk was moved aside"); fi
 [ ! -e "$w/state.json" ] || problems+=("a guest was started (state.json)")
 [ -z "$(pgrep -P "$pid" || true)" ] || problems+=("the backend started a guest process")
 if [ ${#problems[@]} -eq 0 ]; then

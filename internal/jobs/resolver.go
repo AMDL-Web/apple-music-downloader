@@ -265,8 +265,8 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 	case domain.PendingAlbum:
 		return album(row.CatalogID, true, nil, row.Source)
 	case domain.PendingPlaylist:
-		m.mu.Lock()
-		defer m.mu.Unlock()
+		m.coordMu.Lock()
+		defer m.coordMu.Unlock()
 		if _, err := m.store.AddPlaylist(ctx, db.PlaylistAdd{
 			ID: row.CatalogID, Source: row.Source, Priority: row.Priority, Overrides: row.Overrides, Paused: paused,
 			Storefront: row.Storefront, Now: now,
@@ -324,7 +324,7 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 				return fmt.Errorf("read the music videos of artist %s in storefront %s: %w", row.CatalogID, sf, err)
 			}
 			for _, id := range mvIDs {
-				m.mu.Lock()
+				m.coordMu.Lock()
 				_, addErr := m.store.AddMusicVideo(ctx, db.MusicVideoAdd{
 					ID: id, Source: source, Priority: row.Priority, Overrides: row.Overrides, Paused: paused,
 					Storefront: row.Storefront, Now: now,
@@ -333,7 +333,7 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 				if addErr == nil {
 					_, job, addErr = m.afterAddLocked(ctx, domain.ResourceMusicVideo, id, triggerFor(source), now, nil)
 				}
-				m.mu.Unlock()
+				m.coordMu.Unlock()
 				if addErr != nil {
 					return addErr
 				}

@@ -28,8 +28,16 @@ type Manager struct {
 	hub       *events.Hub
 	processor Processor
 	logger    *slog.Logger
-	mu        sync.Mutex
-	submitMu  sync.Mutex
+	// Lock order: submitMu -> coordMu -> stateMu (never reverse).
+	// coordMu serializes store-level transitions that must not interleave with
+	// each other (claims, queued cancels, moves, deletes, record adds, resets,
+	// recovery). stateMu is a leaf lock guarding pure in-memory fields
+	// (cancels, finalizing, waiting, unclaimable, remaining, pausedSlots,
+	// claimSeq, backoff, prefetchTried) and is never held across SQLite
+	// queries, disk I/O, hub publication, or hook dispatch.
+	coordMu  sync.Mutex
+	stateMu  sync.Mutex
+	submitMu sync.Mutex
 	// cancels holds each running job's cancel; the cause says why it stopped
 	// (context.Canceled, ErrPaused).
 	cancels map[string]context.CancelCauseFunc
@@ -43,7 +51,7 @@ type Manager struct {
 	// downloadWindow is sampled at claim time. remaining holds only active
 	// audio runs that have finished planning, and pausedSlots counts planned
 	// slots currently parked on non-transfer network waits (cover/lyrics),
-	// both guarded by mu. claimSeq assigns each claimed run a strictly
+	// both guarded by stateMu. claimSeq assigns each claimed run a strictly
 	// increasing queue-order sequence so batch-submitted runs never tie on
 	// CreatedAt in shared download pools.
 	downloadWindow func() int
@@ -60,13 +68,13 @@ type Manager struct {
 	// run).
 	active atomic.Int32
 
-	// waiting is the set of queued jobs, guarded by mu. The store holds their
-	// run order; this set counts them for admission and QueueStats.
+	// waiting is the set of queued jobs, guarded by stateMu. The store holds
+	// their run order; this set counts them for admission and QueueStats.
 	waiting waitList
 	// unclaimable holds queued jobs a worker failed to load or mark running,
-	// guarded by mu. Workers pass over them until Cancel or Retry, or the next
-	// start, so one bad row cannot stall the queue behind it. Such a job stays
-	// queued and keeps its place in waiting (and its admission slot).
+	// guarded by stateMu. Workers pass over them until Cancel or Retry, or the
+	// next start, so one bad row cannot stall the queue behind it. Such a job
+	// stays queued and keeps its place in waiting (and its admission slot).
 	unclaimable map[string]bool
 	// wake tells the dispatcher that a job may have become claimable.
 	wake signal
@@ -77,11 +85,11 @@ type Manager struct {
 	resolveWake  signal
 	prefetchWake signal
 	// prefetchTried records queued job IDs whose metadata prefetch was already
-	// attempted in this manager session, guarded by mu, so failing lookups do
-	// not spin-retry before a worker claims the run.
+	// attempted in this manager session, guarded by stateMu, so failing
+	// lookups do not spin-retry before a worker claims the run.
 	prefetchTried map[string]bool
 	// backoff holds records the picker passes over after a failed run with no
-	// slot to carry the failure, guarded by mu (noteRecordRunEnd).
+	// slot to carry the failure, guarded by stateMu (noteRecordRunEnd).
 	backoff map[recordKey]recordBackoff
 	// check is the running or last disk check (StartCheck).
 	check   checkState
@@ -251,8 +259,8 @@ func (m *Manager) FinalizeInFlight(jobID string) bool {
 	if m == nil {
 		return false
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
 	return m.cancels[jobID] != nil || m.finalizing[jobID]
 }
 

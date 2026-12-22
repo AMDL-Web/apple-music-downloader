@@ -189,8 +189,8 @@ func (m *Manager) selectPrefetchCandidates(queued []domain.Job) (todo []domain.J
 	for _, j := range queued {
 		live[j.ID] = struct{}{}
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
 	for id := range m.prefetchTried {
 		if _, inQueued := live[id]; inQueued {
 			continue
@@ -213,12 +213,12 @@ func (m *Manager) selectPrefetchCandidates(queued []domain.Job) (todo []domain.J
 }
 
 func (m *Manager) markPrefetchTried(jobID string) {
-	m.mu.Lock()
+	m.stateMu.Lock()
 	if m.prefetchTried == nil {
 		m.prefetchTried = map[string]bool{}
 	}
 	m.prefetchTried[jobID] = true
-	m.mu.Unlock()
+	m.stateMu.Unlock()
 }
 
 func (m *Manager) prefetchTarget(ctx context.Context, job domain.Job) (JobMetadataTarget, bool) {
@@ -319,8 +319,8 @@ func (m *Manager) applyPrefetchedMetadata(ctx context.Context, job domain.Job, m
 	if meta.Title == "" && meta.ArtworkURL == "" {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.coordMu.Lock()
+	defer m.coordMu.Unlock()
 	applied, err := m.store.SetJobPreviewMetadata(ctx, job.ID, meta)
 	if err != nil {
 		if ctx.Err() == nil {

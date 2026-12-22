@@ -152,9 +152,11 @@ jobs:
           if [ -n "$src_primary" ] && [ -f "$src_primary" ]; then
             mv "$src_primary" "$RUNNER_TEMP/gcp-adc.json"
             chmod 600 "$RUNNER_TEMP/gcp-adc.json"
-            echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/gcp-adc.json" >> "$GITHUB_ENV"
-            echo "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=$RUNNER_TEMP/gcp-adc.json" >> "$GITHUB_ENV"
-            echo "GOOGLE_GHA_CREDS_PATH=$RUNNER_TEMP/gcp-adc.json" >> "$GITHUB_ENV"
+            {
+              echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/gcp-adc.json"
+              echo "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=$RUNNER_TEMP/gcp-adc.json"
+              echo "GOOGLE_GHA_CREDS_PATH=$RUNNER_TEMP/gcp-adc.json"
+            } >> "$GITHUB_ENV"
           fi
           if [ -n "$FALLBACK_ADC_SRC" ] && [ -f "$FALLBACK_ADC_SRC" ]; then
             mv "$FALLBACK_ADC_SRC" "$RUNNER_TEMP/gcp-adc-fallback.json"

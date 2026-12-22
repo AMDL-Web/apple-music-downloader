@@ -571,6 +571,8 @@ func upsertAffectsStructure(old, next domain.Job) bool {
 func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 	j := s.byID[dj.ID]
 	structural := false
+	var prevUpdatedAt time.Time
+	hadPrev := false
 	if j == nil {
 		j = &Job{seq: s.nextSeq}
 		s.nextSeq++
@@ -584,6 +586,8 @@ func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 			return j
 		}
 		old := j.Job
+		prevUpdatedAt = old.UpdatedAt
+		hadPrev = true
 		j.Job = dj
 		structural = upsertAffectsStructure(old, dj)
 	}
@@ -606,7 +610,7 @@ func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 	} else {
 		s.unfollowUnlessNeeded(j.ID)
 	}
-	s.Queue.runFeed(s, j, false)
+	s.Queue.runFeedWith(s, j, false, hadPrev, prevUpdatedAt)
 	return j
 }
 
