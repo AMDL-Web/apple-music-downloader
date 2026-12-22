@@ -16,13 +16,11 @@ import (
 // Record list filters, as GET /library/{kind} takes them: a state, and a
 // flag.
 const (
-	FilterComplete   = "complete"
-	FilterFailed     = "failed"
-	FilterGivenUp    = "given_up"
-	FilterMissing    = "missing"
-	FilterPaused     = "paused"
-	appleMarkPages   = 10
-	appleMarkPerPage = 500
+	FilterComplete = "complete"
+	FilterFailed   = "failed"
+	FilterGivenUp  = "given_up"
+	FilterMissing  = "missing"
+	FilterPaused   = "paused"
 	// applePage is a read of the Apple library list, the most the API
 	// gives at once, and applePages the most reads of one list.
 	applePage  = 200
@@ -125,6 +123,14 @@ type Library struct {
 	// appleSyncedCount tracks the latest item count read per account+kind so
 	// sync status polls can trigger progressive list refreshes as rows land.
 	appleSyncedCount map[string]int
+	// appleReadRun, appleReadFullAt, and appleReadMarkGen record the
+	// AppleLibraryStatus sync markers and local record-mutation generation
+	// observed when each account+kind list was read so tab switches can reuse
+	// complete, unchanged caches without serving stale inline marks.
+	appleReadRun     map[string]string
+	appleReadFullAt  map[string]*time.Time
+	appleReadMarkGen map[string]uint64
+	markGen          uint64
 	// autoSynced records account IDs for which the Library screen already
 	// auto-triggered an initial sync when switching to an empty, never-synced copy.
 	autoSynced map[string]bool
@@ -152,7 +158,12 @@ type Library struct {
 	songReading map[string]int
 	// inFlightSongMarks buffers song marks learned from resource_updated while
 	// a readApple pass is in flight so that older read never overwrites them.
-	inFlightSongMarks map[string]domain.ResourceMark
+	inFlightSongMarks    map[string]domain.ResourceMark
+	inFlightSongMarksGen int
+	// inFlightRecords records refs added or updated via putMark/noteSubmitted
+	// while a readApple pass is in flight so a stale response carrying
+	// Resource == nil never clears their newly learned marks or keeps.
+	inFlightRecords map[domain.ResourceRef]bool
 }
 
 // AppleBulkDownload holds the preview and confirmation state for downloading
@@ -206,6 +217,11 @@ func (s *Store) SetAppleKind(kind string) {
 	l.AppleKind = kind
 	l.showApple()
 	s.markDirty(DirtyLibrary)
+	if l.appleCacheFresh() {
+		l.gen++
+		l.stopRead()
+		return
+	}
 	l.refresh(s)
 }
 
@@ -238,6 +254,56 @@ func (l *Library) showApple() {
 		return
 	}
 	l.Apple, l.AppleStatus = client.AppleLibraryPage{}, SearchIdle
+}
+
+// appleCacheFresh reports whether appleRead already holds a complete list for
+// the active account and kind whose SyncedAt/sync markers, server
+// Counts[kind], and local record-mutation generation match current state.
+func (l *Library) appleCacheFresh() bool {
+	if l.AppleAccount == "" {
+		return false
+	}
+	key := l.AppleAccount + "\x00" + l.AppleKind
+	page, ok := l.appleRead[key]
+	if !ok || page.SyncedAt == nil {
+		return false
+	}
+	if readMarkGen, ok := l.appleReadMarkGen[key]; !ok || readMarkGen != l.markGen {
+		return false
+	}
+	entry := l.AppleEntry()
+	if entry == nil || entry.Current != nil || entry.Counts == nil {
+		return false
+	}
+	serverCount, hasCount := entry.Counts[l.AppleKind]
+	if !hasCount || page.Total != serverCount {
+		return false
+	}
+	if len(page.Items) < min(page.Total, applePage*applePages) {
+		return false
+	}
+	if entry.LastFullSyncAt == nil && entry.LastSync == nil {
+		return false
+	}
+	if entry.LastFullSyncAt != nil {
+		if readFullAt := l.appleReadFullAt[key]; readFullAt != nil {
+			if !readFullAt.Equal(*entry.LastFullSyncAt) {
+				return false
+			}
+		} else if !page.SyncedAt.Equal(*entry.LastFullSyncAt) {
+			return false
+		}
+	}
+	if entry.LastSync != nil {
+		if entry.LastSync.ID != "" {
+			if l.appleReadRun[key] != entry.LastSync.ID {
+				return false
+			}
+		} else if entry.LastSync.FinishedAt != nil && !page.SyncedAt.Equal(*entry.LastSync.FinishedAt) {
+			return false
+		}
+	}
+	return true
 }
 
 // AppleAccounts are the status entries of the accounts whose Apple library
@@ -286,6 +352,21 @@ func (l *Library) reconcileAccountStatus(st client.AppleLibraryStatus) bool {
 	for k := range l.appleSyncedCount {
 		if acct, _, ok := cutNull(k); ok && acct != "" && !present[acct] {
 			delete(l.appleSyncedCount, k)
+		}
+	}
+	for k := range l.appleReadRun {
+		if acct, _, ok := cutNull(k); ok && acct != "" && !present[acct] {
+			delete(l.appleReadRun, k)
+		}
+	}
+	for k := range l.appleReadFullAt {
+		if acct, _, ok := cutNull(k); ok && acct != "" && !present[acct] {
+			delete(l.appleReadFullAt, k)
+		}
+	}
+	for k := range l.appleReadMarkGen {
+		if acct, _, ok := cutNull(k); ok && acct != "" && !present[acct] {
+			delete(l.appleReadMarkGen, k)
 		}
 	}
 
@@ -361,6 +442,11 @@ func (s *Store) SetAppleAccount(id string) {
 	l.AppleAccount = id
 	l.showApple()
 	s.markDirty(DirtyLibrary)
+	if l.appleCacheFresh() {
+		l.gen++
+		l.stopRead()
+		return
+	}
 	l.refresh(s)
 }
 
@@ -373,7 +459,17 @@ func (l *Library) Mark(kind domain.ResourceKind, catalogID string) *domain.Resou
 
 // recordMoved notes that amdl keeps record ref, marking its Apple item.
 func (l *Library) recordMoved(ref domain.ResourceRef) {
+	if l.Kept == nil {
+		l.Kept = map[string]bool{}
+	}
 	l.Kept[ref.ID] = true
+	l.markGen++
+	if l.appleReading {
+		if l.inFlightRecords == nil {
+			l.inFlightRecords = map[domain.ResourceRef]bool{}
+		}
+		l.inFlightRecords[ref] = true
+	}
 }
 
 // AppleSongMark is how an Apple Music library song stands in amdl's records:
@@ -499,6 +595,7 @@ func (s *Store) applyAppleSongStates(ref domain.ResourceRef, gen int, states map
 			}
 			l.inFlightSongMarks[songID] = m
 		}
+		l.inFlightSongMarksGen++
 	}
 	changed := false
 	if l.AppleKind == "songs" {
@@ -623,6 +720,8 @@ func (s *Store) mergeInFlightSongMarks(items []domain.AppleLibraryItem) {
 // recordForgotten drops stale song marks and Added entries tied to a deleted
 // record so Library tiles and song rows return cleanly to Add.
 func (l *Library) recordForgotten(ref domain.ResourceRef) {
+	l.markGen++
+	delete(l.inFlightRecords, ref)
 	if ref.Kind == domain.ResourceAlbum {
 		if l.songReadGen != nil {
 			l.songReadGen[ref.ID]++
@@ -679,6 +778,109 @@ func (l *Library) recordForgotten(ref domain.ResourceRef) {
 	}
 }
 
+func appleResourceKind(kind string) (domain.ResourceKind, bool) {
+	switch kind {
+	case "albums":
+		return domain.ResourceAlbum, true
+	case "playlists":
+		return domain.ResourcePlaylist, true
+	case "music-videos":
+		return domain.ResourceMusicVideo, true
+	default:
+		return "", false
+	}
+}
+
+func (s *Store) hasOtherKeptKind(ref domain.ResourceRef) bool {
+	l := &s.Library
+	for _, k := range []domain.ResourceKind{domain.ResourceAlbum, domain.ResourcePlaylist, domain.ResourceMusicVideo} {
+		if k == ref.Kind {
+			continue
+		}
+		other := domain.ResourceRef{Kind: k, ID: ref.ID}
+		if l.Marks[other] != nil {
+			return true
+		}
+		if _, ok := s.Records.marks[other]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeAppleItemMarks reconciles Library.Marks and Library.Kept against inline
+// server ResourceMark values on newly arrived Apple library items: non-nil
+// marks populate them while preserving newer SSE/noteSubmitted entries, and
+// nil marks clear stale entries for items whose records were removed unless
+// the record arrived while this read was in flight.
+func (s *Store) mergeAppleItemMarks(kind string, items []domain.AppleLibraryItem) {
+	l := &s.Library
+	if l.Kept == nil {
+		l.Kept = map[string]bool{}
+	}
+	if l.Marks == nil {
+		l.Marks = map[domain.ResourceRef]*domain.ResourceMark{}
+	}
+	dirtyLib := false
+	for _, it := range items {
+		if it.Resource == nil {
+			rk, ok := appleResourceKind(cmp.Or(it.Kind, kind))
+			if !ok || it.CatalogID == "" {
+				continue
+			}
+			ref := domain.ResourceRef{Kind: rk, ID: it.CatalogID}
+			if l.inFlightRecords[ref] {
+				continue
+			}
+			if _, had := l.Marks[ref]; had {
+				delete(l.Marks, ref)
+				dirtyLib = true
+			}
+			if _, had := s.Records.marks[ref]; had {
+				delete(s.Records.marks, ref)
+				s.markRecordDirty(ref)
+			}
+			if l.Kept[ref.ID] && !s.hasOtherKeptKind(ref) {
+				delete(l.Kept, ref.ID)
+				dirtyLib = true
+			}
+			continue
+		}
+		ref := domain.ResourceRef{Kind: it.Resource.Kind, ID: it.Resource.ID}
+		if ref.Kind == "" || ref.ID == "" {
+			continue
+		}
+		if s.Records.gone[ref] {
+			if _, ok := s.Records.marks[ref]; !ok {
+				continue
+			}
+		}
+		if !l.Kept[ref.ID] {
+			l.Kept[ref.ID] = true
+			dirtyLib = true
+		}
+		if fresh, ok := s.Records.marks[ref]; ok {
+			cp := fresh
+			cp.SongState = ""
+			l.Marks[ref] = &cp
+			dirtyLib = true
+			continue
+		}
+		if it.Resource.SongState == "" {
+			l.Marks[ref] = it.Resource
+			dirtyLib = true
+			continue
+		}
+		cp := *it.Resource
+		cp.SongState = ""
+		l.Marks[ref] = &cp
+		dirtyLib = true
+	}
+	if dirtyLib {
+		s.markDirty(DirtyLibrary)
+	}
+}
+
 // refresh reads the selected list again, keeping what it shows until the
 // answer.
 func (l *Library) refresh(s *Store) {
@@ -686,7 +888,18 @@ func (l *Library) refresh(s *Store) {
 		return
 	}
 	l.gen++
-	l.readApple(s, l.gen)
+	l.readApple(s, l.gen, applePages)
+}
+
+// refreshSyncPreview reads only the first page while an Apple library sync is
+// actively running so newly added items appear without crawling all 50 pages
+// on every poll tick.
+func (l *Library) refreshSyncPreview(s *Store) {
+	if !l.open || s.client == nil {
+		return
+	}
+	l.gen++
+	l.readApple(s, l.gen, 1)
 }
 
 // readRecords reads a page of the records of kind.
@@ -742,6 +955,7 @@ func (l *Library) stopRead() {
 	}
 	l.appleReading = false
 	l.AppleLoadingMore = false
+	l.inFlightRecords = nil
 }
 
 // A removed account may have no enabled replacement. Use the same fallback
@@ -762,17 +976,21 @@ func appleListAccount(st client.AppleLibraryStatus, current string) (id string, 
 	return "", true
 }
 
-// readApple reads the Apple tab's list, its sync status and the ids of
-// every record, which mark the items amdl keeps. Status is posted as soon as
-// it arrives so an active sync shows immediately, and multi-page lists stream
-// progressively batch by batch instead of stalling until the final page.
-func (l *Library) readApple(s *Store, gen int) {
+// readApple reads the Apple tab's list and its sync status, populating record
+// marks from the inline ResourceMark values returned on each AppleLibraryItem.
+// Status is posted as soon as it arrives so an active sync shows immediately,
+// and multi-page lists stream append-only batches onto a UI-owned slice instead
+// of cloning the accumulated slice on every batch.
+func (l *Library) readApple(s *Store, gen, maxPages int) {
 	l.stopRead()
 	c, kind, account := s.client, l.AppleKind, l.AppleAccount
+	startMarkGen := l.markGen
 	ctx, cancel := context.WithCancel(s.ctx)
 	l.cancelRead = cancel
 	l.appleReading = true
 	l.inFlightSongMarks = nil
+	l.inFlightSongMarksGen = 0
+	l.inFlightRecords = nil
 	l.AppleReadSince = s.now()
 	if l.AppleStatus != SearchReady {
 		l.AppleLoadingMore = len(l.Apple.Items) > 0 && len(l.Apple.Items) < l.Apple.Total
@@ -780,29 +998,102 @@ func (l *Library) readApple(s *Store, gen int) {
 	}
 	s.markDirty(DirtyLibrary)
 	go func() {
-		var albums, plists, mvs []Record
-		var wg sync.WaitGroup
-		wg.Go(func() { albums = readAllRecords(ctx, c, domain.ResourceAlbum) })
-		wg.Go(func() { plists = readAllRecords(ctx, c, domain.ResourcePlaylist) })
-		wg.Go(func() { mvs = readAllRecords(ctx, c, domain.ResourceMusicVideo) })
+		// UI-goroutine-only accumulator state; accessed strictly inside s.postIf.
+		var (
+			accAccount    string
+			accPage       client.AppleLibraryPage
+			acc           []domain.AppleLibraryItem
+			mergedSongGen int
+		)
 
-		publish := func(id string, part client.AppleLibraryPage) {
-			s.postIf(ctx, func() {
-				// Keep the larger displayed list until the full refresh arrives.
-				if l.gen != gen || l.AppleAccount != id || l.AppleKind != kind || len(part.Items) < len(l.Apple.Items) {
-					return
-				}
-				if kind == "songs" {
-					s.mergeInFlightSongMarks(part.Items)
-				}
-				l.Apple = part
-				l.rememberApple(id+"\x00"+kind, part)
-				l.AppleErr = ""
-				l.AppleLoadingMore = len(part.Items) < part.Total
+		publishAcc := func(id string, final bool) {
+			n := len(acc)
+			if !final && (l.AppleAccount != id || n == 0 || n < len(l.Apple.Items)) {
+				return
+			}
+			pub := accPage
+			if n > 0 {
+				pub.Items = acc[:n:n]
+			} else {
+				pub.Items = acc
+			}
+			l.Apple = pub
+			l.rememberApple(id+"\x00"+kind, pub)
+			l.AppleErr = ""
+			limit := min(pub.Total, applePage*maxPages)
+			if final {
+				l.AppleLoadingMore = false
+				l.AppleStatus = SearchReady
+			} else {
+				l.AppleLoadingMore = n < limit
 				if !l.AppleLoadingMore {
 					l.AppleStatus = SearchReady
 				}
-				s.markDirty(DirtyLibrary)
+			}
+			s.markDirty(DirtyLibrary)
+		}
+
+		beginPage := func(id string, first client.AppleLibraryPage) {
+			s.postIf(ctx, func() {
+				if l.gen != gen || l.AppleKind != kind {
+					return
+				}
+				capHint := min(first.Total, applePage*maxPages)
+				if capHint < len(first.Items) {
+					capHint = len(first.Items)
+				}
+				accAccount = id
+				accPage = first
+				if len(first.Items) > 0 {
+					acc = make([]domain.AppleLibraryItem, len(first.Items), capHint)
+					copy(acc, first.Items)
+				} else {
+					acc = first.Items
+				}
+				s.mergeAppleItemMarks(kind, acc)
+				if kind == "songs" {
+					s.mergeInFlightSongMarks(acc)
+					mergedSongGen = l.inFlightSongMarksGen
+					for _, it := range acc {
+						if it.Resource != nil {
+							s.pruneAppleAdded(it.URL, it.Resource)
+						}
+					}
+				}
+				publishAcc(id, false)
+			})
+		}
+
+		appendBatch := func(id string, chunks [][]domain.AppleLibraryItem) {
+			if len(chunks) == 0 {
+				return
+			}
+			s.postIf(ctx, func() {
+				if l.gen != gen || l.AppleKind != kind || accAccount != id {
+					return
+				}
+				start := len(acc)
+				for _, chunk := range chunks {
+					acc = append(acc, chunk...)
+				}
+				added := acc[start:]
+				if len(added) == 0 {
+					return
+				}
+				s.mergeAppleItemMarks(kind, added)
+				if kind == "songs" {
+					if l.inFlightSongMarksGen != mergedSongGen {
+						s.mergeInFlightSongMarks(acc[:start])
+						mergedSongGen = l.inFlightSongMarksGen
+					}
+					s.mergeInFlightSongMarks(added)
+					for _, it := range added {
+						if it.Resource != nil {
+							s.pruneAppleAdded(it.URL, it.Resource)
+						}
+					}
+				}
+				publishAcc(id, false)
 			})
 		}
 
@@ -816,10 +1107,8 @@ func (l *Library) readApple(s *Store, gen int) {
 			id := account
 			first.Go(func() {
 				page, err = c.AppleLibrary(firstCtx, kind, client.AppleLibraryQuery{Limit: applePage, Account: id})
-				if err == nil && len(page.Items) > 0 {
-					partial := page
-					partial.Items = slices.Clone(page.Items)
-					publish(id, partial)
+				if err == nil {
+					beginPage(id, page)
 				}
 			})
 		}
@@ -845,31 +1134,16 @@ func (l *Library) readApple(s *Store, gen int) {
 		} else if ctx.Err() == nil && (account == "" || resolved != account) {
 			account = resolved
 			page, err = c.AppleLibrary(ctx, kind, client.AppleLibraryQuery{Limit: applePage, Account: account})
-			if err == nil && len(page.Items) > 0 && len(page.Items) < page.Total {
-				partial := page
-				partial.Items = slices.Clone(page.Items)
-				publish(account, partial)
+			if err == nil {
+				beginPage(account, page)
 			}
 		}
 		if err == nil && ctx.Err() == nil {
-			page, err = readAppleRemaining(ctx, c, kind, account, page, func(part client.AppleLibraryPage) { publish(account, part) })
+			err = readAppleRemaining(ctx, c, kind, account, page, maxPages, func(chunks [][]domain.AppleLibraryItem) {
+				appendBatch(account, chunks)
+			})
 		}
-		wg.Wait()
 
-		kept := make(map[string]bool, len(albums)+len(plists)+len(mvs))
-		marks := make(map[domain.ResourceRef]*domain.ResourceMark, len(albums)+len(plists)+len(mvs))
-		for _, r := range albums {
-			kept[r.Ref.ID] = true
-			marks[r.Ref] = r.Mark()
-		}
-		for _, r := range plists {
-			kept[r.Ref.ID] = true
-			marks[r.Ref] = r.Mark()
-		}
-		for _, r := range mvs {
-			kept[r.Ref.ID] = true
-			marks[r.Ref] = r.Mark()
-		}
 		s.postIf(ctx, func() {
 			if l.gen != gen {
 				return
@@ -880,12 +1154,6 @@ func (l *Library) readApple(s *Store, gen int) {
 				l.refresh(s)
 				return
 			}
-			// A record the store learned of while the read was out may be
-			// newer than the read's lists: the read never takes its keep away.
-			for ref := range s.Records.marks {
-				kept[ref.ID] = true
-			}
-			l.Kept, l.Marks = kept, marks
 			if err != nil {
 				l.inFlightSongMarks = nil
 				l.Apple = client.AppleLibraryPage{}
@@ -893,24 +1161,57 @@ func (l *Library) readApple(s *Store, gen int) {
 				s.markDirty(DirtyLibrary)
 				return
 			}
-			if kind == "songs" {
-				s.mergeInFlightSongMarks(page.Items)
-				for _, it := range page.Items {
+			if kind == "songs" && l.inFlightSongMarksGen != mergedSongGen {
+				s.mergeInFlightSongMarks(acc)
+				for _, it := range acc {
 					if it.Resource != nil {
 						s.pruneAppleAdded(it.URL, it.Resource)
 					}
 				}
 			}
 			l.inFlightSongMarks = nil
-			l.AppleStatus, l.AppleErr, l.Apple = SearchReady, "", page
-			s.markDirty(DirtyLibrary)
+			publishAcc(account, true)
 			key := account + "\x00" + kind
-			l.rememberApple(key, page)
 			if l.appleSyncedCount == nil {
 				l.appleSyncedCount = map[string]int{}
 			}
-			l.appleSyncedCount[key] = max(page.Total, len(page.Items))
-			if stErr == nil && len(page.Items) == 0 && page.SyncedAt == nil {
+			if maxPages < applePages {
+				l.appleSyncedCount[key] = len(l.Apple.Items)
+			} else {
+				l.appleSyncedCount[key] = max(l.Apple.Total, len(l.Apple.Items))
+			}
+			entry := l.AppleEntry()
+			if maxPages < applePages && entry != nil && entry.Current == nil {
+				expected := l.Apple.Total
+				if entry.Counts != nil {
+					expected = max(expected, entry.Counts[kind])
+				}
+				if len(l.Apple.Items) < min(expected, applePage*applePages) {
+					l.AppleStatus = SearchLoading
+					l.refresh(s)
+					return
+				}
+			}
+			if entry != nil && entry.Current == nil && len(l.Apple.Items) >= min(l.Apple.Total, applePage*applePages) {
+				if l.appleReadRun == nil {
+					l.appleReadRun = map[string]string{}
+				}
+				if l.appleReadFullAt == nil {
+					l.appleReadFullAt = map[string]*time.Time{}
+				}
+				if l.appleReadMarkGen == nil {
+					l.appleReadMarkGen = map[string]uint64{}
+				}
+				l.appleReadRun[key] = appleSyncRunID(entry)
+				l.appleReadMarkGen[key] = startMarkGen
+				if entry.LastFullSyncAt != nil {
+					t := *entry.LastFullSyncAt
+					l.appleReadFullAt[key] = &t
+				} else {
+					delete(l.appleReadFullAt, key)
+				}
+			}
+			if stErr == nil && len(l.Apple.Items) == 0 && l.Apple.SyncedAt == nil {
 				s.maybeAutoSyncApple()
 			}
 		})
@@ -968,53 +1269,17 @@ func (s *Store) maybeAutoSyncApple() {
 	}()
 }
 
-// readAllRecords reads up to appleMarkPages of records of kind, fetching
-// remaining pages after page 0 concurrently in batches of 4.
-func readAllRecords(ctx context.Context, c *client.Client, kind domain.ResourceKind) []Record {
-	first, total, err := readRecords(ctx, c, kind, client.RecordQuery{Limit: appleMarkPerPage, Offset: 0})
-	if err != nil || len(first) == 0 || len(first) >= total {
-		return first
+// readAppleRemaining reads remaining pages of the Apple library's list of
+// kind, up to maxPages total pages, fetching concurrently in batches of 4
+// while preserving strict offset order and emitting only each newly fetched
+// batch slice via onBatch.
+func readAppleRemaining(ctx context.Context, c *client.Client, kind, account string, first client.AppleLibraryPage, maxPages int, onBatch func([][]domain.AppleLibraryItem)) error {
+	if len(first.Items) == 0 || len(first.Items) >= first.Total || maxPages <= 1 {
+		return nil
 	}
-	step := len(first)
-	pages := min(appleMarkPages, (total+step-1)/step)
-	out := make([]Record, 0, min(total, pages*step))
-	out = append(out, first...)
-	for base := 1; base < pages; base += 4 {
-		end := min(pages, base+4)
-		batch := make([][]Record, end-base)
-		errs := make([]error, end-base)
-		var wg sync.WaitGroup
-		for p := base; p < end; p++ {
-			wg.Add(1)
-			go func(p, idx int) {
-				defer wg.Done()
-				rows, _, rerr := readRecords(ctx, c, kind, client.RecordQuery{Limit: appleMarkPerPage, Offset: p * step})
-				batch[idx], errs[idx] = rows, rerr
-			}(p, p-base)
-		}
-		wg.Wait()
-		for i, rows := range batch {
-			out = append(out, rows...)
-			if errs[i] != nil {
-				return out
-			}
-		}
-	}
-	return out
-}
-
-// readAppleRemaining reads all of the Apple library's list of kind, up to
-// applePages of them, fetching remaining pages concurrently in batches of 4
-// while preserving strict offset order and delivering partial progress via
-// onPartial as each further batch completes.
-func readAppleRemaining(ctx context.Context, c *client.Client, kind, account string, page client.AppleLibraryPage, onPartial func(client.AppleLibraryPage)) (client.AppleLibraryPage, error) {
-	if len(page.Items) == 0 || len(page.Items) >= page.Total {
-		return page, nil
-	}
-	step := len(page.Items)
-	pages := min(applePages, (page.Total+step-1)/step)
-	items := make([]domain.AppleLibraryItem, len(page.Items), min(page.Total, pages*step))
-	copy(items, page.Items)
+	step := len(first.Items)
+	pages := min(maxPages, (first.Total+step-1)/step)
+	received := len(first.Items)
 	for base := 1; base < pages; base += 4 {
 		end := min(pages, base+4)
 		batch := make([]client.AppleLibraryPage, end-base)
@@ -1029,33 +1294,47 @@ func readAppleRemaining(ctx context.Context, c *client.Client, kind, account str
 			}(p, p-base)
 		}
 		wg.Wait()
+		var (
+			batchLen int
+			valid    int
+			batchErr error
+			short    bool
+		)
 		for i, more := range batch {
 			if errs[i] != nil {
-				page.Items = items
-				return page, errs[i]
+				batchErr = errs[i]
+				break
 			}
 			if len(more.Items) == 0 {
-				page.Items = items
-				return page, nil
+				short = true
+				break
 			}
-			items = append(items, more.Items...)
+			batchLen += len(more.Items)
+			valid = i + 1
 		}
-		if len(items) >= page.Total {
+		if batchErr != nil {
+			return batchErr
+		}
+		if batchLen > 0 && onBatch != nil {
+			chunks := make([][]domain.AppleLibraryItem, valid)
+			for i := range valid {
+				chunks[i] = batch[i].Items
+			}
+			onBatch(chunks)
+			received += batchLen
+		}
+		if short || received >= first.Total {
 			break
 		}
-		if onPartial != nil && end < pages {
-			partial := page
-			partial.Items = slices.Clone(items)
-			onPartial(partial)
-		}
 	}
-	page.Items = items
-	return page, nil
+	return nil
 }
 
 // PollAppleSync refreshes Apple library sync status while the Library screen is
-// open and triggers a progressive list refresh whenever a running sync writes
-// new items for the current kind or finishes.
+// open. While a sync is actively running, it bounds in-progress refreshes to a
+// single-page preview until the first page is populated so large libraries do
+// not restart 50-page offset-0 crawls every 1,500 ms, then runs one full
+// refresh when the sync finishes or a new run completes.
 func (s *Store) PollAppleSync() {
 	l := &s.Library
 	if !l.open || s.client == nil || l.syncPolling {
@@ -1094,8 +1373,12 @@ func (s *Store) PollAppleSync() {
 			serverCount := curEntry.Counts[l.AppleKind]
 			lastCount := max(l.appleSyncedCount[key], len(l.Apple.Items))
 			completedNewRun := curRunID != "" && curRunID != prevRunID
-			if serverCount > lastCount || (wasSyncing && !nowSyncing) || completedNewRun {
+			if (wasSyncing && !nowSyncing) || completedNewRun || (!nowSyncing && serverCount > lastCount) {
 				l.refresh(s)
+				return
+			}
+			if nowSyncing && serverCount > lastCount && len(l.Apple.Items) < applePage {
+				l.refreshSyncPreview(s)
 			}
 		})
 	}()
@@ -1237,6 +1520,9 @@ func (s *Store) ConfirmAppleBulkDownload() {
 				s.setNotice(locales.StoreLibraryBulkQueuedFailed(bulkKindCount(res.Kind, res.Queued), res.Failed), true)
 			default:
 				s.setNotice(locales.StoreLibraryBulkQueued(bulkKindCount(res.Kind, res.Queued)), false)
+			}
+			if res.Queued > 0 {
+				s.Library.markGen++
 			}
 			s.Library.refresh(s)
 		})

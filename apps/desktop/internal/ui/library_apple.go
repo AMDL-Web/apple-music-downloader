@@ -948,11 +948,26 @@ type appleFilterCache struct {
 func (c *appleFilterCache) ensure(rev uint64, items []domain.AppleLibraryItem) []appleLowerEntry {
 	n := len(items)
 	if n == 0 {
+		c.rev, c.n, c.ptr, c.firstID, c.lastID, c.entries = rev, 0, nil, "", "", nil
 		return nil
 	}
 	firstID, lastID := items[0].ID, items[n-1].ID
 	ptr := &items[0]
-	if c.rev == rev && c.n == n && c.ptr == ptr && c.firstID == firstID && c.lastID == lastID && len(c.entries) == n {
+	if c.n == n && c.ptr == ptr && c.firstID == firstID && c.lastID == lastID && len(c.entries) == n {
+		c.rev = rev
+		return c.entries
+	}
+	if c.n > 0 && n > c.n && c.ptr == ptr && c.firstID == firstID && len(c.entries) == c.n && items[c.n-1].ID == c.lastID {
+		c.entries = slices.Grow(c.entries, n-c.n)
+		c.entries = c.entries[:n]
+		for i := c.n; i < n; i++ {
+			c.entries[i] = appleLowerEntry{
+				name:   strings.ToLower(items[i].Name),
+				artist: strings.ToLower(items[i].ArtistName),
+				album:  strings.ToLower(items[i].AlbumName),
+			}
+		}
+		c.rev, c.n, c.lastID = rev, n, lastID
 		return c.entries
 	}
 	entries := make([]appleLowerEntry, n)
