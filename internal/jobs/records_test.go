@@ -444,6 +444,42 @@ func (c *hookCatalog) ArtistAlbumIDs(_ context.Context, _, _ string, include str
 	return c.onArtist(include), nil
 }
 
+type contentRatingCatalog struct {
+	fakeCatalog
+	ratings []string
+}
+
+func (c *contentRatingCatalog) ArtistAlbumIDsWithContentRating(ctx context.Context, storefront, artistID, include, contentRating string) ([]string, error) {
+	c.ratings = append(c.ratings, contentRating)
+	return c.ArtistAlbumIDs(ctx, storefront, artistID, include)
+}
+
+func TestResolverPassesTheArtistsContentRating(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.MaxAttempts = 1
+	m, store := newRecordManager(t, keyedProcessor{}, cfg)
+	ctx := context.Background()
+	catalog := &contentRatingCatalog{
+		fakeCatalog: fakeCatalog{artistAlbums: map[string][]string{"12": {"1201"}}},
+	}
+	m.SetCatalog(catalog)
+	resp := m.SubmitBatchWith(ctx, []string{"artist|us|12"}, nil, SubmitOptions{
+		ArtistInclude: domain.ArtistIncludeAlbums,
+		ContentRating: domain.ContentRatingClean,
+	})
+	if resp.Accepted != 1 {
+		t.Fatalf("add = %+v, want accepted", resp)
+	}
+	m.resolvePending(ctx)
+	if !slices.Equal(catalog.ratings, []string{domain.ContentRatingClean}) {
+		t.Fatalf("ratings = %v, want [%q]", catalog.ratings, domain.ContentRatingClean)
+	}
+	if _, err := store.GetAlbum(ctx, "1201"); err != nil {
+		t.Fatalf("album 1201 = %v, want a record", err)
+	}
+}
+
 // A second submit with another include arriving while the resolver is reading
 // the artist is preserved: the first pass keeps the unresolved complement
 // pending and the next pass resolves it.

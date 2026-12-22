@@ -139,6 +139,10 @@ type CatalogConfig struct {
 	MaxParallelRequests int    `yaml:"max_parallel_requests" json:"max_parallel_requests"`
 	TokenCacheTTLHours  int    `yaml:"token_cache_ttl_hours" json:"token_cache_ttl_hours"`
 	AlbumTrackURLMode   string `yaml:"album_track_url_mode" json:"album_track_url_mode"`
+	// ContentRatingPreference prefers "explicit" or "clean" editions when
+	// duplicate explicit and clean releases exist in search, artist browsing,
+	// and artist downloads. "both" (the default) keeps all editions.
+	ContentRatingPreference string `yaml:"content_rating_preference" json:"content_rating_preference"`
 	// MotionArtworkEnabled controls the out-of-band animated-cover lookup. It
 	// is the only feature that talks to amp-api purely for decoration, and it
 	// costs one undocumented-endpoint request plus a scraped web-player token
@@ -415,11 +419,12 @@ func Default() Config {
 		Wrapper:  WrapperConfig{Enabled: true, Address: "", Token: "", TimeoutSeconds: 30},
 		Catalog: CatalogConfig{
 			DefaultStorefront: "cn", Language: "",
-			MaxParallelRequests:  16,
-			TokenCacheTTLHours:   12,
-			AlbumTrackURLMode:    "song",
-			MotionArtworkEnabled: true,
-			Proxy:                "",
+			MaxParallelRequests:     16,
+			TokenCacheTTLHours:      12,
+			AlbumTrackURLMode:       "song",
+			ContentRatingPreference: "both",
+			MotionArtworkEnabled:    true,
+			Proxy:                   "",
 		},
 		Download: DownloadConfig{
 			QualityPriority: []string{"alac", "aac", "aac-classic"}, CodecAlternative: true,

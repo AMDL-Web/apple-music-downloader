@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -226,6 +227,11 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
 		return
 	}
+	contentRating, err := s.parseContentRating(q)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
+		return
+	}
 	if parsedISRC, isISRC, err := applemusic.ParseISRC(term); isISRC {
 		if err != nil {
 			writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
@@ -252,16 +258,17 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		resp := searchResponse{Term: term, Storefront: storefront}
+		filteredSongs := filterSongsByContentRating(songs, contentRating)
 		for _, t := range types {
 			group := &hitGroup{Items: []*searchHit{}}
 			switch t {
 			case applemusic.SearchSongs:
-				if offset < len(songs) {
-					end := min(offset+limit, len(songs))
-					for _, song := range songs[offset:end] {
+				if offset < len(filteredSongs) {
+					end := min(offset+limit, len(filteredSongs))
+					for _, song := range filteredSongs[offset:end] {
 						group.Items = append(group.Items, songHit(storefront, song))
 					}
-					if end < len(songs) {
+					if end < len(filteredSongs) {
 						group.NextOffset = end
 					}
 				}
@@ -309,12 +316,12 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		group := &hitGroup{Items: []*searchHit{}, NextOffset: res.NextOffset[t]}
 		switch t {
 		case applemusic.SearchSongs:
-			for _, song := range res.Songs {
+			for _, song := range filterSongsByContentRating(res.Songs, contentRating) {
 				group.Items = append(group.Items, songHit(storefront, song))
 			}
 			resp.Songs = group
 		case applemusic.SearchAlbums:
-			for _, album := range res.Albums {
+			for _, album := range filterCollectionsByContentRating(res.Albums, contentRating, "") {
 				group.Items = append(group.Items, albumHit(storefront, album))
 			}
 			resp.Albums = group
@@ -329,7 +336,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			}
 			resp.Artists = group
 		case applemusic.SearchMusicVideos:
-			for _, mv := range res.MusicVideos {
+			for _, mv := range filterSongsByContentRating(res.MusicVideos, contentRating) {
 				group.Items = append(group.Items, musicVideoHit(storefront, mv))
 			}
 			resp.MusicVideos = group
@@ -368,6 +375,11 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
 		return
 	}
+	contentRating, err := s.parseContentRating(q)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 	defer cancel()
 	if include == domain.ArtistIncludeRaw {
@@ -381,13 +393,14 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 			s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "artist albums failed", "artist_id", id, "storefront", storefront)
 			return
 		}
+		albums := filterCollectionsByContentRating(page.Albums, contentRating, artist.Name)
 		resp := artistAlbumsResponse{
 			Storefront: storefront,
 			Artist:     artistHit(storefront, artist),
 			Include:    include,
-			Albums:     hitGroup{Items: make([]*searchHit, 0, len(page.Albums)), NextOffset: page.NextOffset},
+			Albums:     hitGroup{Items: make([]*searchHit, 0, len(albums)), NextOffset: page.NextOffset},
 		}
-		for _, album := range page.Albums {
+		for _, album := range albums {
 			resp.Albums.Items = append(resp.Albums.Items, albumHit(storefront, album))
 		}
 		s.markAppleLibrary(r.Context(), storefront, applemusic.SearchArtists, []*searchHit{resp.Artist}, nil)
@@ -401,6 +414,9 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 		s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "artist albums failed", "artist_id", id, "storefront", storefront)
 		return
 	}
+	disc = filterDiscographyByContentRating(disc, contentRating)
+	primaryAlbums := filterCollectionsByContentRating(disc.AlbumsFor(domain.ArtistIncludeAll), contentRating, disc.Artist.Name)
+	primaryTotal := len(primaryAlbums)
 	sections := make([]artistSection, 0, len(disc.Sections)+1)
 	for _, sec := range disc.Sections {
 		if len(sec.Albums) == 0 {
@@ -433,7 +449,7 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 			Storefront:   storefront,
 			Artist:       artistHit(storefront, disc.Artist),
 			Include:      include,
-			PrimaryTotal: disc.PrimaryCount(),
+			PrimaryTotal: primaryTotal,
 			Sections:     sections,
 			Albums:       hitGroup{Items: make([]*searchHit, 0, len(slice)), NextOffset: nextOffset},
 		}
@@ -447,6 +463,9 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	allForInclude := disc.AlbumsFor(include)
+	if include == domain.ArtistIncludeAll {
+		allForInclude = primaryAlbums
+	}
 	var slice []applemusic.Collection
 	nextOffset := 0
 	if offset < len(allForInclude) {
@@ -460,7 +479,7 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 		Storefront:   storefront,
 		Artist:       artistHit(storefront, disc.Artist),
 		Include:      include,
-		PrimaryTotal: disc.PrimaryCount(),
+		PrimaryTotal: primaryTotal,
 		Sections:     sections,
 		Albums:       hitGroup{Items: make([]*searchHit, 0, len(slice)), NextOffset: nextOffset},
 	}
@@ -478,6 +497,56 @@ func (s *Server) artistDiscography(ctx context.Context, storefront, id string) (
 	return s.artistCache.Do(ctx, key, artistCacheTTL, func(applemusic.ArtistDiscography) int64 { return 1 }, func(fetch context.Context) (applemusic.ArtistDiscography, error) {
 		return s.catalog.ArtistDiscography(fetch, storefront, id)
 	})
+}
+
+func (s *Server) parseContentRating(q url.Values) (string, error) {
+	raw := strings.TrimSpace(q.Get("content_rating"))
+	if raw == "" {
+		pref, ok := domain.ParseContentRatingPreference(s.currentConfig().Catalog.ContentRatingPreference)
+		if !ok {
+			return domain.ContentRatingBoth, nil
+		}
+		return pref, nil
+	}
+	pref, ok := domain.ParseContentRatingPreference(raw)
+	if !ok {
+		return "", errors.New(contentRatingError)
+	}
+	return pref, nil
+}
+
+func filterSongsByContentRating(songs []applemusic.Song, pref string) []applemusic.Song {
+	return domain.FilterByContentRating(songs, pref, func(s applemusic.Song) (string, string, string) {
+		return s.Name, s.ArtistName, s.ContentRating
+	})
+}
+
+func filterCollectionsByContentRating(albums []applemusic.Collection, pref, fallbackArtist string) []applemusic.Collection {
+	return domain.FilterByContentRating(albums, pref, func(a applemusic.Collection) (string, string, string) {
+		artist := a.Artist
+		if artist == "" {
+			artist = fallbackArtist
+		}
+		return a.Name, artist, a.ContentRating
+	})
+}
+
+func filterDiscographyByContentRating(disc applemusic.ArtistDiscography, pref string) applemusic.ArtistDiscography {
+	if pref == "" || pref == domain.ContentRatingBoth {
+		return disc
+	}
+	out := applemusic.ArtistDiscography{
+		Artist:      disc.Artist,
+		Sections:    make([]applemusic.ArtistSection, len(disc.Sections)),
+		MusicVideos: filterSongsByContentRating(disc.MusicVideos, pref),
+	}
+	for i, sec := range disc.Sections {
+		out.Sections[i] = applemusic.ArtistSection{
+			ID:     sec.ID,
+			Albums: filterCollectionsByContentRating(sec.Albums, pref, disc.Artist.Name),
+		}
+	}
+	return out
 }
 
 // parseSearchTypes reads types, a subset of songs, albums, playlists and

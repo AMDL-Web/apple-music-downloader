@@ -255,6 +255,11 @@ func (c Config) Validate() error {
 	if c.Catalog.AlbumTrackURLMode != "song" && c.Catalog.AlbumTrackURLMode != "album" {
 		return fmt.Errorf("catalog.album_track_url_mode must be song or album")
 	}
+	switch c.Catalog.ContentRatingPreference {
+	case "both", "explicit", "clean":
+	default:
+		return fmt.Errorf("catalog.content_rating_preference must be both, explicit, or clean")
+	}
 	if _, err := ParseCatalogProxy(c.Catalog.Proxy); err != nil {
 		return err
 	}

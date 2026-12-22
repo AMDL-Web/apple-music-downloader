@@ -104,6 +104,10 @@ catalog:
   # and config reload; no restart is required.
   # enum: song, album. song means album URLs containing ?i= are single-song tasks; album downloads the full album.
   album_track_url_mode: "song"
+  # enum: both, explicit, clean. Preferred edition when duplicate explicit and clean releases exist in search,
+  # artist browsing, and artist downloads. Single-edition and unrated releases are always kept. Default: "both".
+  # Runtime-mutable through PUT /api/v1/config and config reload; no restart is required.
+  content_rating_preference: "both"
   # bool: true/false. Whether to look up Apple Music animated album covers (attributes.editorialVideo) and
   # expose them on jobs and on GET /api/v1/albums/{id} as motion_artwork_url / motion_artwork_tall_url plus
   # each variant's palette.

@@ -74,7 +74,7 @@ func TestMutableViewHasRuntimeAndRestartKeys(t *testing.T) {
 		t.Fatalf("download section = %v", view["download"])
 	}
 	catalog, _ := view["catalog"].(map[string]any)
-	if catalog["default_storefront"] != "cn" || catalog["language"] != "" || catalog["proxy"] != "" || len(catalog) != 7 {
+	if catalog["default_storefront"] != "cn" || catalog["language"] != "" || catalog["proxy"] != "" || catalog["content_rating_preference"] != "both" || len(catalog) != 8 {
 		t.Fatalf("catalog section = %v", view["catalog"])
 	}
 	logging, _ := view["logging"].(map[string]any)

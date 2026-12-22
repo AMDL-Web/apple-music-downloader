@@ -65,6 +65,7 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 	// config.yaml / CLI / API but are intentionally hidden from the UI.
 	for _, hidden := range []string{
 		"wrapper.timeout_seconds",
+		"catalog.content_rating_preference",
 		"catalog.token_cache_ttl_hours",
 		"download.flac_compression_level",
 		"download.progress_event_interval_ms",

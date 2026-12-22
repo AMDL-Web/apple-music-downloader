@@ -189,3 +189,67 @@ func TestDownloaderJobMetadataAndBatch(t *testing.T) {
 		t.Fatalf("batch metadata = %+v", batch)
 	}
 }
+
+func TestArtistAlbumIDsContentRatingPreference(t *testing.T) {
+	t.Parallel()
+	cat := fakeDownloaderCatalog{
+		artistAlbums: applemusic.ArtistAlbums{
+			Artist: applemusic.Artist{ID: "1", Name: "Ado"},
+			Albums: []applemusic.Collection{
+				{ID: "10-exp", Name: "Zanmu", ContentRating: "explicit"},
+				{ID: "10-clean", Name: "Zanmu", ContentRating: "clean"},
+				{ID: "11-unrated", Name: "Acoustic"},
+			},
+		},
+		artistDiscography: applemusic.ArtistDiscography{
+			Artist: applemusic.Artist{ID: "1", Name: "Ado"},
+			Sections: []applemusic.ArtistSection{
+				{ID: domain.ArtistIncludeAlbums, Albums: []applemusic.Collection{
+					{ID: "10-exp", Name: "Zanmu", ContentRating: "explicit", ReleaseDate: "2024-07-10"},
+					{ID: "10-clean", Name: "Zanmu", ContentRating: "clean", ReleaseDate: "2024-07-10"},
+					{ID: "11-unrated", Name: "Acoustic", ReleaseDate: "2024-05-01"},
+					{ID: "12-only-exp", Name: "Raw", ContentRating: "explicit", ReleaseDate: "2023-01-01"},
+				}},
+			},
+		},
+	}
+
+	d := &Downloader{catalog: cat}
+	d.cfg.Catalog.ContentRatingPreference = domain.ContentRatingExplicit
+
+	// Default ArtistAlbumIDs uses cfg.Catalog.ContentRatingPreference ("explicit").
+	got, err := d.ArtistAlbumIDs(context.Background(), "us", "1", domain.ArtistIncludeAlbums)
+	if err != nil {
+		t.Fatalf("ArtistAlbumIDs(explicit cfg): %v", err)
+	}
+	if want := []string{"10-exp", "11-unrated", "12-only-exp"}; !slices.Equal(got, want) {
+		t.Errorf("ArtistAlbumIDs(explicit cfg) = %v, want %v", got, want)
+	}
+
+	// Per-request clean override keeps clean duplicate, unrated, and single-edition explicit.
+	got, err = d.ArtistAlbumIDsWithContentRating(context.Background(), "us", "1", domain.ArtistIncludeAlbums, domain.ContentRatingClean)
+	if err != nil {
+		t.Fatalf("ArtistAlbumIDsWithContentRating(clean): %v", err)
+	}
+	if want := []string{"10-clean", "11-unrated", "12-only-exp"}; !slices.Equal(got, want) {
+		t.Errorf("ArtistAlbumIDsWithContentRating(clean) = %v, want %v", got, want)
+	}
+
+	// Per-request both override overrides cfg "explicit".
+	got, err = d.ArtistAlbumIDsWithContentRating(context.Background(), "us", "1", domain.ArtistIncludeAlbums, domain.ContentRatingBoth)
+	if err != nil {
+		t.Fatalf("ArtistAlbumIDsWithContentRating(both): %v", err)
+	}
+	if want := []string{"10-exp", "10-clean", "11-unrated", "12-only-exp"}; !slices.Equal(got, want) {
+		t.Errorf("ArtistAlbumIDsWithContentRating(both) = %v, want %v", got, want)
+	}
+
+	// Raw include also respects content rating preference.
+	got, err = d.ArtistAlbumIDsWithContentRating(context.Background(), "us", "1", domain.ArtistIncludeRaw, domain.ContentRatingClean)
+	if err != nil {
+		t.Fatalf("ArtistAlbumIDsWithContentRating(raw, clean): %v", err)
+	}
+	if want := []string{"10-clean", "11-unrated"}; !slices.Equal(got, want) {
+		t.Errorf("ArtistAlbumIDsWithContentRating(raw, clean) = %v, want %v", got, want)
+	}
+}

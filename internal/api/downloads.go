@@ -25,6 +25,7 @@ const maxBatchSubmitURLs = 100
 var urlSplitPattern = regexp.MustCompile(`[\r\n\s,;，；]+`)
 
 const artistIncludeError = "include must be all, albums, singles, live, compilations, appears_on, music_videos or raw"
+const contentRatingError = "content_rating must be both, explicit, or clean"
 
 func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 	var req domain.DownloadRequest
@@ -39,7 +40,15 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, artistIncludeError)
 		return
 	}
-	s.submit(w, r, req.URLs, req.Overrides, jobs.SubmitOptions{ArtistInclude: include}, false)
+	var contentRating string
+	if strings.TrimSpace(req.ContentRating) != "" {
+		contentRating, ok = domain.ParseContentRatingPreference(req.ContentRating)
+		if !ok {
+			writeError(w, http.StatusBadRequest, CodeInvalidRequest, contentRatingError)
+			return
+		}
+	}
+	s.submit(w, r, req.URLs, req.Overrides, jobs.SubmitOptions{ArtistInclude: include, ContentRating: contentRating}, false)
 }
 
 // submit adds the links of POST /downloads and POST /library/add. With now,

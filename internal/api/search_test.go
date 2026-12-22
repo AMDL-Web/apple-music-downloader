@@ -352,3 +352,164 @@ func TestConcurrentArtistPagesShareOneSnapshot(t *testing.T) {
 		}
 	})
 }
+
+func TestSearchContentRatingFiltering(t *testing.T) {
+	t.Parallel()
+	catalog := &fakeCatalog{
+		t: t,
+		search: &applemusic.SearchResults{
+			Songs: []applemusic.Song{
+				{ID: "s-exp", Name: "Track One", ArtistName: "Artist", ContentRating: "explicit"},
+				{ID: "s-clean", Name: "Track One", ArtistName: "Artist", ContentRating: "clean"},
+				{ID: "s-unrated", Name: "Instrumental", ArtistName: "Artist", ContentRating: ""},
+			},
+			Albums: []applemusic.Collection{
+				{ID: "a-exp", Name: "Main Album", Artist: "Artist", ContentRating: "explicit"},
+				{ID: "a-clean", Name: "Main Album", Artist: "Artist", ContentRating: "clean"},
+				{ID: "a-only-clean", Name: "Clean Only", Artist: "Artist", ContentRating: "clean"},
+				{ID: "a-unrated", Name: "Unrated Album", Artist: "Artist", ContentRating: ""},
+			},
+			NextOffset: map[applemusic.SearchType]int{
+				applemusic.SearchSongs:  10,
+				applemusic.SearchAlbums: 10,
+			},
+		},
+	}
+	server := newLookupServer(t, catalog, func(c *config.Config) {
+		c.Catalog.DefaultStorefront = "us"
+		c.Catalog.ContentRatingPreference = domain.ContentRatingExplicit
+	})
+
+	itemIDs := func(t *testing.T, body []byte, group string) ([]string, float64) {
+		t.Helper()
+		got := decodeBody(t, body)
+		g := got[group].(map[string]any)
+		rawItems := g["items"].([]any)
+		ids := make([]string, 0, len(rawItems))
+		for _, raw := range rawItems {
+			ids = append(ids, raw.(map[string]any)["id"].(string))
+		}
+		next, _ := g["next_offset"].(float64)
+		return ids, next
+	}
+
+	// Falls back to catalog.content_rating_preference ("explicit") and preserves NextOffset.
+	rec := requestJSON(t, server, http.MethodGet, "/api/v1/search?term=test&types=songs,albums", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	if ids, next := itemIDs(t, rec.Body.Bytes(), "albums"); !reflect.DeepEqual(ids, []string{"a-exp", "a-only-clean", "a-unrated"}) || next != 10 {
+		t.Fatalf("explicit config albums = %v next=%v, want [a-exp a-only-clean a-unrated] next=10", ids, next)
+	}
+	if ids, next := itemIDs(t, rec.Body.Bytes(), "songs"); !reflect.DeepEqual(ids, []string{"s-exp", "s-unrated"}) || next != 10 {
+		t.Fatalf("explicit config songs = %v next=%v, want [s-exp s-unrated] next=10", ids, next)
+	}
+
+	// Per-request query override: clean.
+	recClean := requestJSON(t, server, http.MethodGet, "/api/v1/search?term=test&types=albums&content_rating=clean", "")
+	if recClean.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", recClean.Code, recClean.Body.String())
+	}
+	if ids, next := itemIDs(t, recClean.Body.Bytes(), "albums"); !reflect.DeepEqual(ids, []string{"a-clean", "a-only-clean", "a-unrated"}) || next != 10 {
+		t.Fatalf("clean override albums = %v next=%v, want [a-clean a-only-clean a-unrated] next=10", ids, next)
+	}
+
+	// Per-request query override: both overrides config "explicit".
+	recBoth := requestJSON(t, server, http.MethodGet, "/api/v1/search?term=test&types=albums&content_rating=both", "")
+	if recBoth.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", recBoth.Code, recBoth.Body.String())
+	}
+	if ids, _ := itemIDs(t, recBoth.Body.Bytes(), "albums"); !reflect.DeepEqual(ids, []string{"a-exp", "a-clean", "a-only-clean", "a-unrated"}) {
+		t.Fatalf("both override albums = %v", ids)
+	}
+
+	// Invalid content_rating returns 400.
+	recBad := requestJSON(t, server, http.MethodGet, "/api/v1/search?term=test&content_rating=pg", "")
+	assertErrorCode(t, recBad, http.StatusBadRequest, CodeInvalidRequest)
+}
+
+func TestArtistAlbumsContentRatingFiltering(t *testing.T) {
+	t.Parallel()
+	catalog := &fakeCatalog{
+		t: t,
+		discography: &applemusic.ArtistDiscography{
+			Artist: applemusic.Artist{ID: "42", Name: "Artist"},
+			Sections: []applemusic.ArtistSection{
+				{ID: domain.ArtistIncludeAlbums, Albums: []applemusic.Collection{
+					{ID: "al-exp", Name: "Deluxe", Artist: "Artist", ContentRating: "explicit", ReleaseDate: "2025-01-01"},
+					{ID: "al-clean", Name: "Deluxe", Artist: "Artist", ContentRating: "clean", ReleaseDate: "2025-01-01"},
+					{ID: "al-unrated", Name: "Acoustic", Artist: "Artist", ContentRating: "", ReleaseDate: "2024-01-01"},
+				}},
+				{ID: domain.ArtistIncludeSingles, Albums: []applemusic.Collection{
+					{ID: "sg-exp", Name: "Lead", Artist: "Artist", ContentRating: "explicit", ReleaseDate: "2025-02-01"},
+					{ID: "sg-clean", Name: "Lead", Artist: "Artist", ContentRating: "clean", ReleaseDate: "2025-02-01"},
+					{ID: "sg-only-exp", Name: "B-Side", Artist: "Artist", ContentRating: "explicit", ReleaseDate: "2023-01-01"},
+				}},
+			},
+		},
+	}
+	server := newLookupServer(t, catalog, func(c *config.Config) {
+		c.Catalog.DefaultStorefront = "us"
+		c.Catalog.ContentRatingPreference = domain.ContentRatingClean
+	})
+
+	// Default config ("clean") filters duplicate explicit editions and recomputes counts + PrimaryTotal.
+	rec := requestJSON(t, server, http.MethodGet, "/api/v1/artists/42/albums", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	got := decodeBody(t, rec.Body.Bytes())
+	if got["primary_total"] != float64(4) {
+		t.Fatalf("primary_total = %v, want 4", got["primary_total"])
+	}
+	sections := got["sections"].([]any)
+	if len(sections) != 2 || sections[0].(map[string]any)["count"] != float64(2) || sections[1].(map[string]any)["count"] != float64(2) {
+		t.Fatalf("sections = %v, want counts 2 and 2", sections)
+	}
+	rawItems := got["albums"].(map[string]any)["items"].([]any)
+	var ids []string
+	for _, raw := range rawItems {
+		ids = append(ids, raw.(map[string]any)["id"].(string))
+	}
+	if !reflect.DeepEqual(ids, []string{"sg-clean", "al-clean", "al-unrated", "sg-only-exp"}) {
+		t.Fatalf("clean artist albums = %v", ids)
+	}
+
+	// Explicit override keeps explicit duplicates and still keeps unrated.
+	recExp := requestJSON(t, server, http.MethodGet, "/api/v1/artists/42/albums?include=albums&content_rating=explicit", "")
+	if recExp.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", recExp.Code, recExp.Body.String())
+	}
+	rawExpItems := decodeBody(t, recExp.Body.Bytes())["albums"].(map[string]any)["items"].([]any)
+	ids = nil
+	for _, raw := range rawExpItems {
+		ids = append(ids, raw.(map[string]any)["id"].(string))
+	}
+	if !reflect.DeepEqual(ids, []string{"al-exp", "al-unrated"}) {
+		t.Fatalf("explicit albums = %v, want [al-exp al-unrated]", ids)
+	}
+
+	// Both override keeps all 6 primary releases.
+	recBoth := requestJSON(t, server, http.MethodGet, "/api/v1/artists/42/albums?content_rating=both", "")
+	if recBoth.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", recBoth.Code, recBoth.Body.String())
+	}
+	if decodeBody(t, recBoth.Body.Bytes())["primary_total"] != float64(6) {
+		t.Fatalf("both primary_total = %v, want 6", decodeBody(t, recBoth.Body.Bytes())["primary_total"])
+	}
+
+	// Invalid content_rating returns 400.
+	recBad := requestJSON(t, server, http.MethodGet, "/api/v1/artists/42/albums?content_rating=invalid", "")
+	assertErrorCode(t, recBad, http.StatusBadRequest, CodeInvalidRequest)
+}
+
+func TestDownloadAndLibraryAddValidateContentRating(t *testing.T) {
+	t.Parallel()
+	server := newLookupServer(t, &fakeCatalog{t: t}, nil)
+
+	recDL := requestJSON(t, server, http.MethodPost, "/api/v1/downloads", `{"urls":["https://music.apple.com/us/artist/example/42"],"content_rating":"pg"}`)
+	assertErrorCode(t, recDL, http.StatusBadRequest, CodeInvalidRequest)
+
+	recLib := requestJSON(t, server, http.MethodPost, "/api/v1/library/add", `{"urls":["https://music.apple.com/us/artist/example/42"],"content_rating":"pg"}`)
+	assertErrorCode(t, recLib, http.StatusBadRequest, CodeInvalidRequest)
+}

@@ -694,6 +694,7 @@ export const FIELDS = [
 export const NOT_EDITED = {
   'download.artist_separator': 'migrated to Processing rules; the legacy key is read-only',
   'wrapper.timeout_seconds': 'remote wrapper HTTP timeout in seconds (set in config.yaml)',
+  'catalog.content_rating_preference': 'catalog content rating preference for search and artist downloads (set in config.yaml or API)',
   'catalog.token_cache_ttl_hours': 'internal developer token cache TTL (set in config.yaml)',
   'download.flac_compression_level': 'FLAC encoder effort level 0-8 (defaults to 5; set in config.yaml or API)',
   'download.progress_event_interval_ms': 'internal SSE progress throttling interval (set in config.yaml)',

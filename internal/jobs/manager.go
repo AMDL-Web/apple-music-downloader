@@ -103,6 +103,11 @@ type Manager struct {
 	liveNoticeMu sync.RWMutex
 	liveNotices  map[string]liveWaitEntry
 
+	// artistRatings holds transient per-request content_rating overrides for
+	// pending artist adds keyed by artist catalog ID.
+	artistRatingMu sync.Mutex
+	artistRatings  map[string]string
+
 	// lifecycle makes worker shutdown observable. In particular, callers must
 	// not close the store or processor dependencies until Shutdown/Wait says
 	// every worker (including an in-flight ProcessJob) has returned.

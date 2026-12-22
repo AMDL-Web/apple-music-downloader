@@ -6,6 +6,7 @@
     },
     "catalog": {
       "album_track_url_mode": "song",
+      "content_rating_preference": "both",
       "default_storefront": "cn",
       "language": "",
       "max_parallel_requests": 16,

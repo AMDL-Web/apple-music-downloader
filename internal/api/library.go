@@ -392,6 +392,9 @@ type libraryAddRequest struct {
 	Now bool `json:"now,omitempty"`
 	// Include picks an artist link's albums: all, albums or singles.
 	Include string `json:"include,omitempty"`
+	// ContentRating optionally overrides catalog.content_rating_preference
+	// ("both", "explicit", or "clean") when expanding artist links.
+	ContentRating string `json:"content_rating,omitempty"`
 }
 
 // addToLibrary answers POST /library/add: POST /downloads with codecs, now
@@ -406,6 +409,14 @@ func (s *Server) addToLibrary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, artistIncludeError)
 		return
 	}
+	var contentRating string
+	if strings.TrimSpace(req.ContentRating) != "" {
+		contentRating, ok = domain.ParseContentRatingPreference(req.ContentRating)
+		if !ok {
+			writeError(w, http.StatusBadRequest, CodeInvalidRequest, contentRatingError)
+			return
+		}
+	}
 	if len(req.Codecs) > 0 {
 		for _, c := range req.Codecs {
 			if !slices.Contains(config.Codecs, c) {
@@ -419,7 +430,7 @@ func (s *Server) addToLibrary(w http.ResponseWriter, r *http.Request) {
 		codecs := req.Codecs
 		req.Overrides.QualityPriority = &codecs
 	}
-	s.submit(w, r, req.URLs, req.Overrides, jobs.SubmitOptions{ArtistInclude: include}, req.Now)
+	s.submit(w, r, req.URLs, req.Overrides, jobs.SubmitOptions{ArtistInclude: include, ContentRating: contentRating}, req.Now)
 }
 
 // listPending answers GET /library/pending.

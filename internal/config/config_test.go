@@ -502,6 +502,8 @@ func TestLoadRejects(t *testing.T) {
 		{"logging level", "logging:\n  level: trace\n", "logging"},
 		{"logging all disabled", "logging:\n  console: false\n  buffer_size: 0\n", "logging"},
 		{"explicit empty value", "catalog:\n  album_track_url_mode: \"\"\n", "album_track_url_mode"},
+		{"explicit empty content_rating_preference", "catalog:\n  content_rating_preference: \"\"\n", "content_rating_preference"},
+		{"unknown content_rating_preference", "catalog:\n  content_rating_preference: pg\n", "content_rating_preference"},
 		// 2.0 removed developer-token signing. A config that still sets one of
 		// its keys fails startup instead of being silently ignored, so an
 		// install that relied on the signed token notices the change.
@@ -715,6 +717,30 @@ func TestValidateCatalogLanguage(t *testing.T) {
 		cfg.Catalog.Language = invalid
 		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "catalog.language") {
 			t.Errorf("Validate() with catalog.language=%q error = %v, want catalog.language error", invalid, err)
+		}
+	}
+}
+
+func TestValidateCatalogContentRatingPreference(t *testing.T) {
+	t.Parallel()
+	if got := Default().Catalog.ContentRatingPreference; got != "both" {
+		t.Fatalf("default catalog.content_rating_preference = %q, want both", got)
+	}
+	if AppliesOnRestart("catalog.content_rating_preference") {
+		t.Fatal("catalog.content_rating_preference must be runtime-mutable, not restart-only")
+	}
+	for _, valid := range []string{"both", "explicit", "clean"} {
+		cfg := Default()
+		cfg.Catalog.ContentRatingPreference = valid
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Validate() rejected catalog.content_rating_preference=%q: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"", "Explicit", "CLEAN", "pg", "explicit "} {
+		cfg := Default()
+		cfg.Catalog.ContentRatingPreference = invalid
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "catalog.content_rating_preference") {
+			t.Errorf("Validate() with catalog.content_rating_preference=%q error = %v, want catalog.content_rating_preference error", invalid, err)
 		}
 	}
 }

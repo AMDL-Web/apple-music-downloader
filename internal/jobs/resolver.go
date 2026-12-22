@@ -171,6 +171,8 @@ func (m *Manager) resolveOne(ctx context.Context, row domain.PendingAdd) {
 			}
 			if remaining {
 				m.resolveWake.broadcast()
+			} else if row.Kind == domain.PendingArtist {
+				m.clearArtistContentRating(row.CatalogID)
 			}
 			m.pickWake.broadcast()
 			return
@@ -343,7 +345,16 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 			}
 			return nil
 		}
-		albumIDs, err := catalog.ArtistAlbumIDs(ctx, sf, row.CatalogID, include)
+		var albumIDs []string
+		contentRating := m.artistContentRating(row.CatalogID)
+		type artistContentRatingCatalog interface {
+			ArtistAlbumIDsWithContentRating(ctx context.Context, storefront, artistID, include, contentRating string) ([]string, error)
+		}
+		if crCat, ok := catalog.(artistContentRatingCatalog); ok {
+			albumIDs, err = crCat.ArtistAlbumIDsWithContentRating(ctx, sf, row.CatalogID, include, contentRating)
+		} else {
+			albumIDs, err = catalog.ArtistAlbumIDs(ctx, sf, row.CatalogID, include)
+		}
 		if err != nil {
 			return fmt.Errorf("read the albums of artist %s in storefront %s: %w", row.CatalogID, sf, err)
 		}
@@ -368,6 +379,37 @@ func (m *Manager) AddPending(ctx context.Context, p domain.PendingAdd) (domain.P
 	}
 	m.resolveWake.broadcast()
 	return stored, nil
+}
+
+func (m *Manager) recordArtistContentRating(artistID, pref string) {
+	if artistID == "" {
+		return
+	}
+	m.artistRatingMu.Lock()
+	defer m.artistRatingMu.Unlock()
+	if pref == "" {
+		return
+	}
+	if m.artistRatings == nil {
+		m.artistRatings = map[string]string{}
+	}
+	if existing, ok := m.artistRatings[artistID]; ok && existing != "" && existing != pref {
+		m.artistRatings[artistID] = domain.ContentRatingBoth
+		return
+	}
+	m.artistRatings[artistID] = pref
+}
+
+func (m *Manager) artistContentRating(artistID string) string {
+	m.artistRatingMu.Lock()
+	defer m.artistRatingMu.Unlock()
+	return m.artistRatings[artistID]
+}
+
+func (m *Manager) clearArtistContentRating(artistID string) {
+	m.artistRatingMu.Lock()
+	defer m.artistRatingMu.Unlock()
+	delete(m.artistRatings, artistID)
 }
 
 // AddPendingBatch stores all adds in one transaction and wakes the resolver once.

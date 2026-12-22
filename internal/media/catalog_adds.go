@@ -124,13 +124,34 @@ func (d *Downloader) SongAlbumIDs(ctx context.Context, storefront string, songID
 // /artists/{id}/albums relationship directly (alternate editions and guest
 // credits included).
 func (d *Downloader) ArtistAlbumIDs(ctx context.Context, storefront, artistID, include string) ([]string, error) {
+	return d.ArtistAlbumIDsWithContentRating(ctx, storefront, artistID, include, "")
+}
+
+// ArtistAlbumIDsWithContentRating resolves an artist's album IDs applying
+// contentRating when non-empty, or the live catalog.content_rating_preference
+// config setting otherwise.
+func (d *Downloader) ArtistAlbumIDsWithContentRating(ctx context.Context, storefront, artistID, include, contentRating string) ([]string, error) {
+	pref := contentRating
+	if pref == "" {
+		pref = d.baseConfig().Catalog.ContentRatingPreference
+	}
+	filterAlbums := func(albums []applemusic.Collection, fallbackArtist string) []applemusic.Collection {
+		return domain.FilterByContentRating(albums, pref, func(a applemusic.Collection) (string, string, string) {
+			artist := a.Artist
+			if artist == "" {
+				artist = fallbackArtist
+			}
+			return a.Name, artist, a.ContentRating
+		})
+	}
 	if include == domain.ArtistIncludeRaw {
 		artist, err := d.catalog.ArtistAlbums(ctx, storefront, artistID)
 		if err != nil {
 			return nil, err
 		}
-		ids := make([]string, 0, len(artist.Albums))
-		for _, album := range artist.Albums {
+		albums := filterAlbums(artist.Albums, artist.Artist.Name)
+		ids := make([]string, 0, len(albums))
+		for _, album := range albums {
 			ids = append(ids, album.ID)
 		}
 		return ids, nil
@@ -139,7 +160,7 @@ func (d *Downloader) ArtistAlbumIDs(ctx context.Context, storefront, artistID, i
 	if err != nil {
 		return nil, err
 	}
-	albums := disc.AlbumsFor(include)
+	albums := filterAlbums(disc.AlbumsFor(include), disc.Artist.Name)
 	ids := make([]string, 0, len(albums))
 	for _, album := range albums {
 		ids = append(ids, album.ID)

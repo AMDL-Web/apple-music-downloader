@@ -34,6 +34,8 @@ func classOf(key string) keyClass {
 	switch key {
 	case "logging.level", "logging.access_log",
 		"catalog.album_track_url_mode",
+		// Read from the live snapshot by search, artist browsing, and artist downloads.
+		"catalog.content_rating_preference",
 		// Read per job when the input resolves, so flipping it takes effect on
 		// newly started jobs without a restart.
 		"catalog.motion_artwork_enabled",

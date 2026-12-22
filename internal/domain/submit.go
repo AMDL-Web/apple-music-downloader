@@ -16,6 +16,9 @@ type DownloadRequest struct {
 	// (full-length albums) or "singles" (singles and EPs). It is ignored for
 	// every other link type.
 	Include string `json:"include,omitempty"`
+	// ContentRating optionally overrides catalog.content_rating_preference
+	// ("both", "explicit", or "clean") when expanding artist links.
+	ContentRating string `json:"content_rating,omitempty"`
 }
 
 // MoveRequest is the body of POST /api/v1/downloads/{job_id}/move: where the

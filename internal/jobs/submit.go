@@ -59,6 +59,10 @@ type SubmitOptions struct {
 	// (the default), domain.ArtistIncludeAlbums or
 	// domain.ArtistIncludeSingles.
 	ArtistInclude string
+	// ContentRating optionally overrides catalog.content_rating_preference
+	// ("both", "explicit", or "clean") for artist link expansion. Empty uses
+	// the live catalog.content_rating_preference setting.
+	ContentRating string
 }
 
 // SubmitBatchWith is SubmitBatch with options.
@@ -158,6 +162,7 @@ func (m *Manager) submitOne(ctx context.Context, url, key string, valid Validati
 		}
 		return m.pendingResult(ctx, url, domain.PendingAdd{Kind: domain.PendingSong, CatalogID: valid.ID, Source: domain.SourceManual, Overrides: overrides, Storefront: pin, AddedAt: now})
 	case "artist":
+		m.recordArtistContentRating(valid.ID, opts.ContentRating)
 		return m.pendingResult(ctx, url, domain.PendingAdd{Kind: domain.PendingArtist, CatalogID: valid.ID, Source: domain.SourceManual, Include: opts.ArtistInclude, Overrides: overrides, Storefront: pin, AddedAt: now})
 	case string(domain.ResourcePlaylist):
 		if strings.HasPrefix(valid.ID, "pl.") {

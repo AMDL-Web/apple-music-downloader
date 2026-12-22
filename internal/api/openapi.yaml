@@ -2904,6 +2904,14 @@ paths:
             maximum: 50
             default: 10
         - $ref: '#/components/parameters/BrowseOffset'
+        - name: content_rating
+          in: query
+          description: >-
+            Preferred edition when duplicate explicit and clean releases exist:
+            both, explicit, or clean. Defaults to catalog.content_rating_preference.
+          schema:
+            type: string
+            enum: [both, explicit, clean]
       responses:
         '200':
           description: The hits, one group per requested type.
@@ -2988,6 +2996,14 @@ paths:
             maximum: 100
             default: 25
         - $ref: '#/components/parameters/BrowseOffset'
+        - name: content_rating
+          in: query
+          description: >-
+            Preferred edition when duplicate explicit and clean releases exist:
+            both, explicit, or clean. Defaults to catalog.content_rating_preference.
+          schema:
+            type: string
+            enum: [both, explicit, clean]
       responses:
         '200':
           description: The artist and a page of its albums.
@@ -6915,6 +6931,12 @@ components:
             An artist link's releases by Apple Music native shelf: all (the four
             primary shelves excluding appears_on), albums, singles, live,
             compilations or appears_on. Ignored for every other link type.
+        content_rating:
+          type: string
+          enum: [both, explicit, clean]
+          description: >-
+            Optional per-request override for catalog.content_rating_preference
+            when expanding artist links (both, explicit, or clean).
     DownloadOverrides:
       type: object
       additionalProperties: false
@@ -7022,6 +7044,13 @@ components:
             album_track_url_mode:
               type: string
               enum: [song, album]
+            content_rating_preference:
+              type: string
+              enum: [both, explicit, clean]
+              description: >-
+                Preferred edition when duplicate explicit and clean releases exist
+                in search, artist browsing, and artist downloads (default both).
+                Single-edition and unrated releases are always kept.
             motion_artwork_enabled:
               type: boolean
               description: >-
@@ -9397,6 +9426,12 @@ components:
             An artist link's releases: all of them, albums (the full-length
             albums, leaving singles and EPs out) or singles (only the singles
             and EPs).
+        content_rating:
+          type: string
+          enum: [both, explicit, clean]
+          description: >-
+            Optional per-request override for catalog.content_rating_preference
+            when expanding artist links (both, explicit, or clean).
     RecordDownloadRequest:
       type: object
       additionalProperties: false

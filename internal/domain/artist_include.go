@@ -1,5 +1,7 @@
 package domain
 
+import "strings"
+
 // The values of DownloadRequest.Include: which of an artist link's releases
 // the request adds, matching Apple Music's native artist shelves.
 const (
@@ -83,4 +85,100 @@ func ParseArtistInclude(include string) (string, bool) {
 func ValidArtistInclude(include string) bool {
 	_, ok := ParseArtistInclude(include)
 	return ok
+}
+
+// The values of catalog.content_rating_preference and per-request
+// content_rating filters.
+const (
+	ContentRatingBoth     = "both"
+	ContentRatingExplicit = "explicit"
+	ContentRatingClean    = "clean"
+)
+
+// ParseContentRatingPreference normalizes pref into a canonical content rating
+// preference (mapping "" to ContentRatingBoth) and reports false for
+// unsupported values.
+func ParseContentRatingPreference(pref string) (string, bool) {
+	p := strings.ToLower(strings.TrimSpace(pref))
+	if p == "" {
+		return ContentRatingBoth, true
+	}
+	switch p {
+	case ContentRatingBoth, ContentRatingExplicit, ContentRatingClean:
+		return p, true
+	}
+	return "", false
+}
+
+// ValidContentRatingPreference reports whether pref is a supported content
+// rating preference or "" for the default.
+func ValidContentRatingPreference(pref string) bool {
+	_, ok := ParseContentRatingPreference(pref)
+	return ok
+}
+
+type contentRatingGroupKey struct {
+	title  string
+	artist string
+}
+
+func normalizeContentRatingPart(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// FilterByContentRating filters items according to pref ("both", "explicit", or
+// "clean"). Items are grouped by normalized title and artist; when a group
+// contains both "explicit" and "clean" editions, only the preferred edition is
+// kept (unrated items in the group are also kept). Single-edition releases and
+// unrated releases are always kept, and item order is preserved.
+func FilterByContentRating[T any](items []T, pref string, meta func(T) (title, artist, rating string)) []T {
+	normPref, ok := ParseContentRatingPreference(pref)
+	if !ok || normPref == ContentRatingBoth || len(items) <= 1 {
+		return items
+	}
+	type flags struct {
+		hasExplicit bool
+		hasClean    bool
+	}
+	groups := make(map[contentRatingGroupKey]flags, len(items))
+	keys := make([]contentRatingGroupKey, len(items))
+	ratings := make([]string, len(items))
+	for i, item := range items {
+		title, artist, rating := meta(item)
+		key := contentRatingGroupKey{
+			title:  normalizeContentRatingPart(title),
+			artist: normalizeContentRatingPart(artist),
+		}
+		r := strings.ToLower(strings.TrimSpace(rating))
+		keys[i] = key
+		ratings[i] = r
+		if key.title == "" {
+			continue
+		}
+		f := groups[key]
+		switch r {
+		case ContentRatingExplicit:
+			f.hasExplicit = true
+		case ContentRatingClean:
+			f.hasClean = true
+		}
+		groups[key] = f
+	}
+	out := make([]T, 0, len(items))
+	for i, item := range items {
+		key := keys[i]
+		if key.title != "" {
+			f := groups[key]
+			if f.hasExplicit && f.hasClean {
+				if normPref == ContentRatingExplicit && ratings[i] == ContentRatingClean {
+					continue
+				}
+				if normPref == ContentRatingClean && ratings[i] == ContentRatingExplicit {
+					continue
+				}
+			}
+		}
+		out = append(out, item)
+	}
+	return out
 }
