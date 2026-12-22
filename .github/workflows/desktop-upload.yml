@@ -158,8 +158,10 @@ jobs:
               echo "::error::expected $EXPECTED_MANIFESTS signed update manifests, got $manifest_count"
               exit 1
             fi
-            gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > upload/release-notes.md || true
-            if [ -s upload/release-notes.md ]; then
+            if [ -n "${GITHUB_REPOSITORY:-}" ] && command -v gh >/dev/null 2>&1; then
+              gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > upload/release-notes.md || true
+            fi
+            if [ -s upload/release-notes.md ] && [ -f .github/scripts/inject-manifest-notes.mjs ]; then
               node .github/scripts/inject-manifest-notes.mjs \
                 --version "$VERSION" \
                 --notes-file upload/release-notes.md \
