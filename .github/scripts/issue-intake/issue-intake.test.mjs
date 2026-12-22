@@ -1245,7 +1245,7 @@ test('workflows: issue-intake and do-not-merge guard upstream job results and bu
   assert.ok(relPublishIdx > 0 && relPackagingIdx > relPublishIdx && relDockerIdx > relPackagingIdx);
   const relPublishBlock = releaseYml.slice(relPublishIdx, relPackagingIdx);
   assert.match(relPublishBlock, /permissions:\n\s+contents:\s*read\b/);
-  assert.match(relPublishBlock, /uses:\s*actions\/create-github-app-token@v3/);
+  assert.match(relPublishBlock, /uses:\s*actions\/create-github-app-token@[0-9a-f]{40}\b/);
   assert.match(relPublishBlock, /client-id:\s*Iv23liSmKTDKh0bxIfzB/);
   assert.match(relPublishBlock, /private-key:\s*\$\{\{\s*secrets\.BOT_PRIVATE_KEY\s*\}\}/);
   assert.match(relPublishBlock, /permission-contents:\s*write/);

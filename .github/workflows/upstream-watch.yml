@@ -52,13 +52,13 @@ jobs:
       work_count: ${{ steps.discover.outputs.work_count }}
     steps:
       - name: Checkout trusted main branch
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "26"
 
@@ -101,7 +101,7 @@ jobs:
         id: vertex_token
         if: ${{ steps.discover.outputs.has_work == 'true' && vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
         continue-on-error: true
-        uses: google-github-actions/auth@v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
@@ -114,7 +114,7 @@ jobs:
         id: vertex_token_fallback
         if: ${{ steps.discover.outputs.has_work == 'true' && vars.GCP_FALLBACK_WIF_PROVIDER != '' && vars.GCP_FALLBACK_SERVICE_ACCOUNT != '' }}
         continue-on-error: true
-        uses: google-github-actions/auth@v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_FALLBACK_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_FALLBACK_SERVICE_ACCOUNT }}
@@ -126,7 +126,7 @@ jobs:
       - name: Authenticate to Vertex AI via keyless OIDC ADC (for Pi SDK)
         id: gcp_adc_primary
         if: ${{ steps.discover.outputs.has_work == 'true' && vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
-        uses: google-github-actions/auth@v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
@@ -135,7 +135,7 @@ jobs:
         id: gcp_adc_fallback
         if: ${{ steps.discover.outputs.has_work == 'true' && vars.GCP_FALLBACK_WIF_PROVIDER != '' && vars.GCP_FALLBACK_SERVICE_ACCOUNT != '' }}
         continue-on-error: true
-        uses: google-github-actions/auth@v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_FALLBACK_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_FALLBACK_SERVICE_ACCOUNT }}
@@ -193,7 +193,7 @@ jobs:
 
       - name: Upload audited upstream watch outcomes
         if: ${{ steps.discover.outputs.has_work == 'true' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: upstream-watch-outcomes-${{ github.run_id }}
           path: ${{ runner.temp }}/upstream-watch/outcomes.json
@@ -211,18 +211,18 @@ jobs:
       issues: read
     steps:
       - name: Checkout trusted main branch
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "26"
 
       - name: Download audited outcomes artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: upstream-watch-outcomes-${{ github.run_id }}
           path: ${{ runner.temp }}/upstream-watch
@@ -230,7 +230,7 @@ jobs:
       - name: Mint minimal lyjw131[bot] token (issues:write only)
         id: app
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run == true) }}
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           client-id: Iv23liSmKTDKh0bxIfzB
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
