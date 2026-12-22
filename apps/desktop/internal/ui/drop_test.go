@@ -1,13 +1,12 @@
 package ui
 
 import (
-	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/transfer"
@@ -16,6 +15,7 @@ import (
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/demo"
 )
 
 func TestADroppedLinkDownloadsAsAHitDoes(t *testing.T) {
@@ -307,96 +307,54 @@ func TestRapidConsecutiveDropsIgnoreStaleCompletion(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
-	type reqGate struct {
-		started chan struct{}
-		release chan bool // true = error, false = ok
-	}
-	gates := make([]reqGate, 4)
-	for i := range gates {
-		gates[i] = reqGate{
-			started: make(chan struct{}, 1),
-			release: make(chan bool, 1),
-		}
-	}
-	var mu sync.Mutex
-	reqIdx := 0
-
-	a, run := demoOver(t, map[string]http.HandlerFunc{
-		"POST /api/v1/lookup": func(w http.ResponseWriter, r *http.Request) {
-			var body struct {
-				URL string `json:"url"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			idx := reqIdx
-			reqIdx++
-			mu.Unlock()
-			g := gates[idx]
-			g.started <- struct{}{}
-			select {
-			case fail := <-g.release:
-				w.Header().Set("Content-Type", "application/json")
-				if fail {
-					w.WriteHeader(http.StatusInternalServerError)
-					_, _ = w.Write([]byte(`{"error":{"code":"lookup_failed","message":"stale lookup failed"}}`))
-					return
+	synctest.Test(t, func(t *testing.T) {
+		requests := make(chan chan struct{}, 2)
+		rt := testkit.Override(demo.New(time.Now).Transport(), map[string]http.HandlerFunc{
+			"POST /api/v1/lookup": func(w http.ResponseWriter, r *http.Request) {
+				release := make(chan struct{})
+				requests <- release
+				select {
+				case <-release:
+					testkit.Fail(w, http.StatusGatewayTimeout, "upstream_timeout", "lookup timed out")
+				case <-r.Context().Done():
 				}
-				_ = json.NewEncoder(w).Encode(client.Lookup{
-					Type:  "album",
-					ID:    "920004",
-					Title: "Salt Static",
-				})
-			case <-r.Context().Done():
+			},
+		})
+		a, th := threadAppOn(t, remoteSettings(), testkit.Client(t, demo.Address, rt), rt)
+		th.Until(func() bool { return a.Store.Loaded })
+		const link = "https://music.apple.com/us/album/first-drop/920001"
+		for _, latest := range []string{"https://music.apple.com/us/album/second-drop/920004", link} {
+			a.Store.RuleNotice("saved", false)
+			a.dropLinks(time.Now(), transfer.TextData(link))
+			first := <-requests
+			a.dropLinks(time.Now(), transfer.TextData(latest))
+			second := <-requests
+			close(first)
+			synctest.Wait()
+			th.Drain()
+			if a.dropping != latest || a.Store.Notice.Text != "saved" {
+				t.Errorf("stale failure changed active drop or notice: dropping=%q notice=%+v", a.dropping, a.Store.Notice)
 			}
-		},
+			close(second)
+			th.Until(func() bool { return a.dropping == "" })
+			if !a.Store.Notice.Error || !strings.Contains(a.Store.Notice.Text, "lookup timed out") || a.sig.dropping.Peek() != "" {
+				t.Fatalf("latest failure did not replace the loading state: %+v", a.Store.Notice)
+			}
+		}
+		// Field drops supersede the previous single-link lookup too.
+		for _, text := range []string{"isrc:USUM71703861", link + "\nhttps://music.apple.com/us/album/second-drop/920004"} {
+			a.Store.RuleNotice("saved", false)
+			a.dropLinks(time.Now(), transfer.TextData(link))
+			first := <-requests
+			a.dropLinks(time.Now(), transfer.TextData(text))
+			close(first)
+			synctest.Wait()
+			th.Drain()
+			if a.dropping != "" || a.Store.Notice.Text != "saved" {
+				t.Fatalf("field drop %q did not supersede the lookup: %+v", text, a.Store.Notice)
+			}
+		}
 	})
-	run(func() bool { return a.Store.Loaded })
-
-	link1 := "https://music.apple.com/us/album/first-drop/920001"
-	link2 := "https://music.apple.com/us/album/second-drop/920004"
-
-	// Case 1: rapid consecutive drops of different links.
-	a.dropLinks(time.Now(), transfer.TextData(link1))
-	<-gates[0].started
-	a.dropLinks(time.Now(), transfer.TextData(link2))
-	<-gates[1].started
-
-	// Stale first request fails while second is still in flight.
-	gates[0].release <- true
-	run(func() bool {
-		return a.Store.Notice.Error && strings.Contains(a.Store.Notice.Text, "stale lookup failed")
-	})
-	if a.dropping != link2 {
-		t.Fatalf("stale first drop cleared active drop: got dropping=%q, want %q", a.dropping, link2)
-	}
-
-	// Latest request completes and clears drop state.
-	gates[1].release <- true
-	run(func() bool { return a.dropping == "" })
-	if a.sig.dropping != nil && a.sig.dropping.Peek() != "" {
-		t.Fatalf("expected sig.dropping cleared after latest drop completed, got %q", a.sig.dropping.Peek())
-	}
-
-	// Case 2: rapid consecutive drops of the exact same link.
-	a.dropLinks(time.Now(), transfer.TextData(link1))
-	<-gates[2].started
-	a.dropLinks(time.Now(), transfer.TextData(link1))
-	<-gates[3].started
-
-	// Stale third request finishes with error; monotonic counter must ignore it
-	// even though the URL string matches link1.
-	gates[2].release <- true
-	run(func() bool { return a.Store.Notice.Error })
-	if a.dropping != link1 {
-		t.Fatalf("stale same-URL drop cleared active drop: got dropping=%q, want %q", a.dropping, link1)
-	}
-
-	// Latest fourth request completes and clears drop state.
-	gates[3].release <- true
-	run(func() bool { return a.dropping == "" })
-	if a.sig.dropping != nil && a.sig.dropping.Peek() != "" {
-		t.Fatalf("expected sig.dropping cleared after latest same-URL drop completed, got %q", a.sig.dropping.Peek())
-	}
 }
 
 func TestToastErrorNoticeNotHiddenByStaleDropState(t *testing.T) {

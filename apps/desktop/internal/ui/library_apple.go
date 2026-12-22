@@ -1773,7 +1773,6 @@ func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 	it := ui.Untrack(curItem)
 	subFn := func() string { return appleSongSubtitle(curItem()) }
 	current := func() bool { return a.appleSongCurrent(curItem()) }
-	playing := func() bool { return current() && a.Player != nil && a.Player.playing.Get() }
 	renderArtwork := func(showOverlay bool) {
 		ui.Box().Style(style.Width(40), style.Height(40), style.NoShrink(true)).Children(func() {
 			widgets.Cover{
@@ -1794,21 +1793,6 @@ func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 			})
 			if showOverlay {
 				a.appleSongPlay(curItem)
-			} else {
-				ui.Show(current, func() {
-					ui.Box().Key("apple-song-active").PassThrough(true).Style(
-						style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(style.Fill), style.Height(style.Fill),
-						style.Align(style.Center), style.Justify(style.Center),
-						style.Radius(radiusInner), style.Background(style.RGBA(0, 0, 0, .42)),
-					).Children(func() {
-						ui.Icon(func() *ui.SVG {
-							if playing() {
-								return icPlayerPause
-							}
-							return icPlayerPlay
-						}).Style(style.FontSize(17), style.TextColor(deckWhite))
-					})
-				})
 			}
 		})
 	}
@@ -1840,20 +1824,12 @@ func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 	).Children(func() {
 		ui.DynamicOn(a.isPhone, func(phone bool) {
 			if phone {
-				// On phone, tapping anywhere on the cover + title area plays or
-				// toggles the song directly instead of stamping a permanent dark
-				// play overlay across inactive 40x40 covers.
+				// The cover and title share a single play target on phones.
 				playable := func() bool {
 					return a.Player != nil && a.canPlaySong(appleSongHit(curItem()))
 				}
-				active := func() bool {
-					return a.Player != nil && a.Player.Enabled() && current()
-				}
 				stateLabel := func() string {
-					if active() && a.Player.playing.Get() {
-						return locales.PlayerPause()
-					}
-					if active() || playable() {
+					if playable() {
 						return locales.PlayerPlay()
 					}
 					return ""
@@ -1867,23 +1843,16 @@ func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 						style.Align(style.Center), style.Justify(style.Start),
 						style.Radius(radiusControl),
 						style.Cursor(func() style.CursorShape {
-							if active() || playable() {
+							if playable() {
 								return style.CursorPointer
 							}
 							return style.CursorDefault
 						}),
-						style.When(func() bool { return active() || playable() }, style.Pressed(style.Background(adaptiveInk.TrackPressed))),
+						style.When(playable, style.Pressed(style.Background(adaptiveInk.TrackPressed))),
 					)
 				btn.OnClick(func() {
-					if a.Player == nil || !a.Player.Enabled() {
-						return
-					}
 					cur := curItem()
-					if current() {
-						a.Player.toggle()
-						return
-					}
-					if a.canPlaySong(appleSongHit(cur)) {
+					if a.Player != nil && a.canPlaySong(appleSongHit(cur)) {
 						a.playAppleLibrarySong(cur)
 					}
 				})

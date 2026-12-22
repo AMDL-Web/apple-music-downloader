@@ -188,6 +188,7 @@ func TestHooksLoadErrorShowsNoticeAndRetries(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
+	const reason = `Get "https://music.example.com/services/apple-music-downloader/remote/api/v1/hooks": tls: failed to verify certificate: x509: certificate signed by unknown authority`
 	var (
 		mu      sync.Mutex
 		failing = true
@@ -201,7 +202,7 @@ func TestHooksLoadErrorShowsNoticeAndRetries(t *testing.T) {
 			if fail {
 				w.WriteHeader(http.StatusInternalServerError)
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"error": map[string]any{"code": "internal_error", "message": "hooks store read failed"},
+					"error": map[string]any{"code": "internal_error", "message": reason},
 				})
 				return
 			}
@@ -222,11 +223,29 @@ func TestHooksLoadErrorShowsNoticeAndRetries(t *testing.T) {
 		tt.Frame()
 	}
 
-	if !tt.HasText("hooks store read failed") {
-		t.Fatalf("missing hook-load-err notice text in %q", tt.Texts())
-	}
 	if _, ok := tt.Find(locales.ActionRetry()); !ok {
 		t.Fatalf("missing Retry button on hook-load-err notice in %q", tt.Texts())
+	}
+
+	long, ok := tt.Find(reason)
+	if !ok {
+		t.Fatal("missing hook load error")
+	}
+	if err := tt.Hover(reason); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(700 * time.Millisecond)
+	if tip, ok := tt.AccessByRole(ui.RoleTooltip, ""); !ok || tip.Name != reason {
+		t.Error("hover did not reveal the full load error")
+	}
+	tt.MoveTo(ui.Point{X: 10, Y: 400})
+	tt.Advance(300 * time.Millisecond)
+	a.Store.Server.HooksErr = "Timeout"
+	a.Sync()
+	tt.Frame()
+	short, ok := tt.Find("Timeout")
+	if !ok || long.H != short.H {
+		t.Errorf("load error should stay on one line: long=%v short=%v", long, short)
 	}
 
 	// Recover backend and click Retry to load hooks and clear the notice.
@@ -241,7 +260,7 @@ func TestHooksLoadErrorShowsNoticeAndRetries(t *testing.T) {
 	for range 4 {
 		tt.Frame()
 	}
-	if tt.HasText("hooks store read failed") {
+	if tt.HasText("Timeout") {
 		t.Fatalf("hook-load-err notice remained visible after recovery: %q", tt.Texts())
 	}
 	if !tt.HasText("jellyfin") {

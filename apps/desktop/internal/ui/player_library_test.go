@@ -119,23 +119,6 @@ func TestAppleLibraryPlaysWithoutOpeningDetails(t *testing.T) {
 				tt.MoveTo(play.Center())
 				tt.Advance(300 * time.Millisecond)
 				states = append(states, playShots{playing, awayShot, captureForPixelCheck(t, tt, bounds)})
-				if kind == "songs" {
-					wantLabel := locales.PlayerPlay()
-					wantCmd := "resume"
-					if playing {
-						wantLabel = locales.PlayerPause()
-						wantCmd = "pause"
-					}
-					if _, ok := tt.Find(wantLabel); !ok {
-						t.Fatalf("playing=%t: expected active song label %q", playing, wantLabel)
-					}
-					tt.ClickAt(play.Center())
-					run(func() bool { return command != "" || starts > 1 || a.Store.Notice.Error })
-					if command != wantCmd || starts != 1 || p.State.Peek().Position != time.Minute {
-						t.Fatalf("playing=%t: expected toggle %q without restart, got command=%q starts=%d pos=%v", playing, wantCmd, command, starts, p.State.Peek().Position)
-					}
-					continue
-				}
 				tt.ClickAt(play.Center())
 				run(func() bool { return starts == i+2 || command != "" || a.Store.Notice.Error })
 				if command != "" || starts != i+2 || p.State.Peek().Position != 0 {
@@ -148,12 +131,6 @@ func TestAppleLibraryPlaysWithoutOpeningDetails(t *testing.T) {
 					t.Fatal("hover did not reveal the play button")
 				}
 				for _, state := range states {
-					if kind == "songs" {
-						if bytes.Equal(rest.Pix, state.rest.Pix) {
-							t.Errorf("playing=%t: active song control did not stay visible when pointer left", state.playing)
-						}
-						continue
-					}
 					if !bytes.Equal(rest.Pix, state.rest.Pix) {
 						t.Errorf("playing=%t: library play control lingered after the pointer left", state.playing)
 					}
@@ -166,7 +143,7 @@ func TestAppleLibraryPlaysWithoutOpeningDetails(t *testing.T) {
 	}
 }
 
-func TestAppleLibrarySongsQueueFilteredAndToggle(t *testing.T) {
+func TestAppleLibrarySongsQueueFilteredAndRestart(t *testing.T) {
 	t.Parallel()
 	songs := []domain.AppleLibraryItem{
 		{ID: "i.local", Kind: "songs", Name: "Echo Unplayable", ArtistName: "Mira", AlbumName: "Demo"},
@@ -266,25 +243,19 @@ func TestAppleLibrarySongsQueueFilteredAndToggle(t *testing.T) {
 				t.Fatal("duplicate catalog song with different library ID was falsely marked active")
 			}
 
-			// Mark playing at 45s and click/tap active row -> pause without restarting.
-			p.Update(listening.Status{ID: "1003", Index: 1, Playing: true, Position: 45 * time.Second})
-			tt.Frame()
-			clickSong("Echo Two", locales.PlayerPause())
-			if starts != 1 || len(cmds) != 1 || cmds[0] != "pause" || p.State.Peek().Position != 45*time.Second {
-				t.Fatalf("active click did not pause in place: starts=%d cmds=%v pos=%v", starts, cmds, p.State.Peek().Position)
-			}
-
-			// Mark paused at 45s and click/tap active row -> resume without restarting.
-			p.Update(listening.Status{ID: "1003", Index: 1, Playing: false, Position: 45 * time.Second})
-			tt.Frame()
-			clickSong("Echo Two", locales.PlayerPlay())
-			if starts != 1 || len(cmds) != 2 || cmds[1] != "resume" || p.State.Peek().Position != 45*time.Second {
-				t.Fatalf("paused active click did not resume in place: starts=%d cmds=%v pos=%v", starts, cmds, p.State.Peek().Position)
+			// Song shortcuts always start the selection, even on the current row.
+			for i, playing := range []bool{true, false} {
+				p.Update(listening.Status{ID: "1003", Index: 1, Playing: playing, Position: 45 * time.Second})
+				tt.Frame()
+				clickSong("Echo Two", locales.PlayerPlay())
+				if starts != i+2 || len(cmds) != 0 || p.State.Peek().Position != 0 || p.State.Peek().Index != 1 {
+					t.Fatalf("playing=%t: shortcut starts=%d cmds=%v state=%+v", playing, starts, cmds, p.State.Peek())
+				}
 			}
 
 			// Clicking a different song starts a new queue at its index.
 			clickSong("Echo One", locales.PlayerPlay())
-			if starts != 2 || p.State.Peek().Index != 0 || p.Current().Entry != p.original[0].Entry {
+			if starts != 4 || p.State.Peek().Index != 0 || p.Current().Entry != p.original[0].Entry {
 				t.Fatalf("switching to Echo One failed: starts=%d index=%d current=%+v", starts, p.State.Peek().Index, p.Current())
 			}
 		})
