@@ -510,7 +510,7 @@ jobs:
             echo "::error::Provide either issue_number or release_tag, not both."
             exit 1
           fi
-          if ! printf '%s' "$INPUT_RELEASE_TAG" | grep -qxE 'v[0-9A-Za-z._-]+'; then
+          if [[ ! "$INPUT_RELEASE_TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
             echo "::error::release_tag \"$INPUT_RELEASE_TAG\" is not a valid tag name (expected vX.Y.Z)."
             exit 1
           fi

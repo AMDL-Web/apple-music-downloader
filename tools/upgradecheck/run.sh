@@ -98,7 +98,7 @@ stop
 # SQLite-era releases (>= v2.5.0-rc.1) store runtime settings in amdl.db and
 # write only a minimal bootstrap config.yaml, which must stay untouched.
 legacy_config=0
-if [ -f "$d/srv/configs/config.yaml" ] && head -n 1 "$d/srv/configs/config.yaml" | grep -Eq '^(# Configuration example\.|# Managed by the amdl backend:|# Written by the AMDL clients)'; then
+if [ -f "$d/srv/configs/config.yaml" ] && grep -Eq '^(# Configuration example\.|# Managed by the amdl backend:|# Written by the AMDL clients)' < <(head -n 1 "$d/srv/configs/config.yaml"); then
 	legacy_config=1
 fi
 if serve "$new" "$d/new-serve.log"; then
@@ -123,15 +123,15 @@ if serve "$new" "$d/new-serve.log"; then
 		echo "FAIL: expected hooks.yaml.migrated backup after upgrade"
 		fail=1
 		stop
-	elif ! printf '%s' "$cfg_json" | grep -q '"persisted":true' || ! printf '%s' "$cfg_json" | grep -q '"max_attempts":5'; then
+	elif ! grep -q '"persisted":true' <<< "$cfg_json" || ! grep -q '"max_attempts":5' <<< "$cfg_json"; then
 		echo "FAIL: migrated config did not preserve download.max_attempts=5: $cfg_json"
 		fail=1
 		stop
-	elif printf '%s' "$cfg_json" | grep -q '"locked_keys"'; then
+	elif grep -q '"locked_keys"' <<< "$cfg_json"; then
 		echo "FAIL: migrated server config unexpectedly locked keys: $cfg_json"
 		fail=1
 		stop
-	elif ! printf '%s' "$hooks_json" | grep -q '"upgrade-webhook"'; then
+	elif ! grep -q '"upgrade-webhook"' <<< "$hooks_json"; then
 		echo "FAIL: migrated hooks did not preserve upgrade-webhook: $hooks_json"
 		fail=1
 		stop
@@ -141,7 +141,7 @@ if serve "$new" "$d/new-serve.log"; then
 		stop
 		if serve "$new" "$d/new-serve-2.log"; then
 			cfg_json2=$(curl -fsS "$url/api/v1/config")
-			if printf '%s' "$cfg_json2" | grep -q '"level":"debug"'; then
+			if grep -q '"level":"debug"' <<< "$cfg_json2"; then
 				if [ "$legacy_config" -eq 1 ]; then
 					echo "ok: SQLite config + webhook migration and restart persistence"
 				else
@@ -164,7 +164,7 @@ fi
 # Pre-2.4 releases required --wrapper on embedded runs; 2.4+ dropped the flag.
 export HOME=$d/home XDG_CONFIG_HOME=$d/home/.config XDG_CACHE_HOME=$d/home/.cache
 old_embedded=("$old" --server embedded)
-if "$old" system get --help 2>&1 | grep -q -- '--wrapper'; then
+if grep -q -- '--wrapper' < <("$old" system get --help 2>&1); then
 	old_embedded+=(--wrapper http://127.0.0.1:9)
 fi
 "${old_embedded[@]}" system get >/dev/null ||
