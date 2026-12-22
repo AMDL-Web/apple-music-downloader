@@ -79,25 +79,40 @@ jobs:
           pattern: 'desktop-*'
           path: staged
 
-      - name: Upload desktop packages and manifests to release
+      - name: Stage and verify desktop assets
         env:
-          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+          SIGNED_UPDATES: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY != '' }}
           DESKTOP_ARTIFACT_DIRS: ${{ steps.desktop_plan.outputs.artifact_dirs }}
+          DESKTOP_UPDATE_TARGETS: ${{ steps.desktop_plan.outputs.update_targets }}
+          EXPECTED_DMG: ${{ steps.desktop_plan.outputs.expected_dmg }}
+          EXPECTED_EXE: ${{ steps.desktop_plan.outputs.expected_exe }}
+          EXPECTED_LINUX_TGZ: ${{ steps.desktop_plan.outputs.expected_linux_tgz }}
+          EXPECTED_LINUX_DEB: ${{ steps.desktop_plan.outputs.expected_linux_deb }}
+          EXPECTED_MANIFESTS: ${{ steps.desktop_plan.outputs.expected_manifests }}
         run: |
           set -eu
           mkdir -p upload/packages upload/manifests
 
+          read -r -a expected_dirs <<< "$DESKTOP_ARTIFACT_DIRS"
           staged_desktop_dirs=$(find staged -mindepth 1 -maxdepth 1 -type d -name 'desktop-*' -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')
-          expected_desktop_dirs=$(printf '%s\n' $DESKTOP_ARTIFACT_DIRS | sort | tr '\n' ' ' | sed 's/ $//')
+          expected_desktop_dirs=$(printf '%s\n' "${expected_dirs[@]}" | sort | tr '\n' ' ' | sed 's/ $//')
           if [ "$staged_desktop_dirs" != "$expected_desktop_dirs" ]; then
             echo "::error::staged desktop artifact dirs ($staged_desktop_dirs) != expected ($expected_desktop_dirs)"
             exit 1
           fi
 
-          for os_dir in $DESKTOP_ARTIFACT_DIRS; do
+          for os_dir in "${expected_dirs[@]}"; do
             for pkg in "staged/$os_dir/packages/"*; do
-              if [ -f "$pkg" ]; then cp "$pkg" upload/packages/; fi
+              case "${pkg##*/}" in
+                amdl-desktop-*.dmg|amdl-desktop-setup-*.exe|amdl-desktop_*_*.deb|amdl-desktop-*.tar.gz|amdl-desktop-*.delta)
+                  cp "$pkg" upload/packages/
+                  ;;
+                *)
+                  echo "::error::unexpected desktop package $pkg"
+                  exit 1
+                  ;;
+              esac
             done
             if [ -d "staged/$os_dir/manifests" ]; then
               for m in "staged/$os_dir/manifests/"*.json; do
@@ -106,6 +121,80 @@ jobs:
             fi
           done
 
+          # Verify expected desktop installers are present for every planned
+          # target and total counts match.
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*.dmg' | wc -l)" -eq "$EXPECTED_DMG"
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-setup-*.exe' | wc -l)" -eq "$EXPECTED_EXE"
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*-linux-*.tar.gz' | wc -l)" -eq "$EXPECTED_LINUX_TGZ"
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop_*_*.deb' | wc -l)" -eq "$EXPECTED_LINUX_DEB"
+          read -r -a targets <<< "$DESKTOP_UPDATE_TARGETS"
+          for target in "${targets[@]}"; do
+            os="${target%-*}"
+            arch="${target#*-}"
+            case "$os" in
+              darwin)
+                test "$(find upload/packages -maxdepth 1 -name "amdl-desktop-*-${arch}.dmg" | wc -l)" -eq 1
+                ;;
+              windows)
+                test "$(find upload/packages -maxdepth 1 -name "amdl-desktop-setup-*-${arch}.exe" | wc -l)" -eq 1
+                ;;
+              linux)
+                test "$(find upload/packages -maxdepth 1 -name "amdl-desktop-*-linux-${arch}.tar.gz" | wc -l)" -eq 1
+                test "$(find upload/packages -maxdepth 1 -name "amdl-desktop_*_${arch}.deb" | wc -l)" -eq 1
+                ;;
+              *)
+                echo "::error::unexpected desktop target $target"
+                exit 1
+                ;;
+            esac
+          done
+
+          if [ "$SIGNED_UPDATES" = "true" ]; then
+            expected_ver="${VERSION#v}"
+            manifest_count=$(find upload/manifests -maxdepth 1 -name 'update-*.json' | wc -l)
+            if [ "$manifest_count" -ne "$EXPECTED_MANIFESTS" ]; then
+              echo "::error::expected $EXPECTED_MANIFESTS signed update manifests, got $manifest_count"
+              exit 1
+            fi
+            for target in "${targets[@]}"; do
+              manifest="upload/manifests/update-${target}.json"
+              if [ ! -f "$manifest" ]; then
+                echo "::error::missing signed update manifest $manifest"
+                exit 1
+              fi
+              node - "$manifest" "$expected_ver" upload/packages <<'EOF'
+                const fs = require("node:fs");
+                const path = require("node:path");
+                const m = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+                const wantVer = process.argv[3];
+                const pkgDir = process.argv[4];
+                const gotVer = String(m.version || "").replace(/^v/, "");
+                if (gotVer !== wantVer) throw new Error(`manifest version ${gotVer} != ${wantVer}`);
+                if (!m.signature || typeof m.signature !== "string") throw new Error("manifest missing signature");
+                const urls = [];
+                if (m.url) urls.push(m.url);
+                if (Array.isArray(m.deltas)) {
+                  for (const d of m.deltas) {
+                    if (d && d.url) urls.push(d.url);
+                  }
+                }
+                if (urls.length === 0) throw new Error("manifest lists no download URL");
+                for (const u of urls) {
+                  const base = path.basename(new URL(u, "https://example.invalid/").pathname);
+                  if (!fs.existsSync(path.join(pkgDir, base))) {
+                    throw new Error(`manifest references missing asset ${base}`);
+                  }
+                }
+          EOF
+            done
+          fi
+
+      - name: Upload desktop packages and manifests to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
           packages=()
           for p in upload/packages/*; do
             if [ -f "$p" ]; then packages+=("$p"); fi

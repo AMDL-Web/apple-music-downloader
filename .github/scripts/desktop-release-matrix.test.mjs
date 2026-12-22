@@ -252,20 +252,24 @@ test('desktop.yml and release.yml wire desktop-release-matrix outputs consistent
   );
 });
 
-function extractReleaseScript(stepName) {
-  const releaseYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8');
-  const start = releaseYml.indexOf(`- name: ${stepName}`);
-  assert.ok(start > 0, `${stepName} step not found in release.yml`);
-  const runIdx = releaseYml.indexOf('        run: |\n', start);
+function extractWorkflowStepScript(relPath, stepName) {
+  const yml = fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+  const start = yml.indexOf(`- name: ${stepName}`);
+  assert.ok(start > 0, `${stepName} step not found in ${relPath}`);
+  const runIdx = yml.indexOf('        run: |\n', start);
   assert.ok(runIdx > start, `run block not found in ${stepName}`);
   const bodyStart = runIdx + '        run: |\n'.length;
-  const nextStepIdx = releaseYml.indexOf('\n      - name: ', bodyStart);
-  assert.ok(nextStepIdx > bodyStart, `next step marker not found after ${stepName}`);
-  return releaseYml
-    .slice(bodyStart, nextStepIdx)
+  const nextStepIdx = yml.indexOf('\n      - name: ', bodyStart);
+  const bodyEnd = nextStepIdx > bodyStart ? nextStepIdx : yml.length;
+  return yml
+    .slice(bodyStart, bodyEnd)
     .split('\n')
     .map((line) => (line.startsWith('          ') ? line.slice(10) : line))
     .join('\n');
+}
+
+function extractReleaseScript(stepName) {
+  return extractWorkflowStepScript('.github/workflows/release.yml', stepName);
 }
 
 test('release.yml publishes Docker by default without expanding the RC desktop matrix', (t) => {
@@ -370,6 +374,26 @@ function populateStagedAssets(rootDir, version, plan, signedUpdates = true) {
 
 function runStageScript(rootDir, version, plan, signedUpdates = true) {
   const script = extractReleaseScript('Stage and verify all release assets');
+  execFileSync('bash', ['-c', script], {
+    cwd: rootDir,
+    env: {
+      ...process.env,
+      VERSION: version,
+      SIGNED_UPDATES: String(signedUpdates),
+      DESKTOP_ARTIFACT_DIRS: plan.artifactDirs.join(' '),
+      DESKTOP_UPDATE_TARGETS: plan.updateTargets.join(' '),
+      EXPECTED_DMG: String(plan.expectedCounts.dmg),
+      EXPECTED_EXE: String(plan.expectedCounts.exe),
+      EXPECTED_LINUX_TGZ: String(plan.expectedCounts.linuxTarGz),
+      EXPECTED_LINUX_DEB: String(plan.expectedCounts.linuxDeb),
+      EXPECTED_MANIFESTS: String(plan.expectedCounts.manifests),
+    },
+    stdio: 'pipe',
+  });
+}
+
+function runDesktopUploadStageScript(rootDir, version, plan, signedUpdates = true) {
+  const script = extractWorkflowStepScript('.github/workflows/desktop-upload.yml', 'Stage and verify desktop assets');
   execFileSync('bash', ['-c', script], {
     cwd: rootDir,
     env: {
@@ -497,19 +521,29 @@ test('desktop and release workflows enforce least-privilege permissions and expl
   const desktopBuildAction = fs.readFileSync(path.join(repoRoot, '.github/actions/desktop-build/action.yml'), 'utf8');
   const desktopYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop.yml'), 'utf8');
   const macosRaceYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop-macos-race.yml'), 'utf8');
+  const macosWorkerYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop-macos-worker.yml'), 'utf8');
   const desktopUploadYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop-upload.yml'), 'utf8');
   const releaseYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8');
   const mainYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/main.yml'), 'utf8');
   const dockerYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/docker-publish.yml'), 'utf8');
 
-  // desktop-build action must not upload to GitHub Releases or expose an upload input.
+  // desktop-build action must not upload to GitHub Releases or expose an upload input,
+  // and none of its callers may pass the removed upload input.
   assert.doesNotMatch(desktopBuildAction, /gh release upload/);
   assert.doesNotMatch(desktopBuildAction, /^\s{2}upload:/m);
+  for (const [name, content] of [
+    ['desktop.yml', desktopYml],
+    ['desktop-macos-race.yml', macosRaceYml],
+    ['desktop-macos-worker.yml', macosWorkerYml],
+  ]) {
+    assert.doesNotMatch(content, /^\s+upload:\s/m, `${name} must not pass removed upload input to desktop-build`);
+  }
 
   // Build and automated release workflows must contain zero contents: write and zero secrets: inherit.
   for (const [name, content] of [
     ['desktop.yml', desktopYml],
     ['desktop-macos-race.yml', macosRaceYml],
+    ['desktop-macos-worker.yml', macosWorkerYml],
     ['release.yml', releaseYml],
     ['main.yml', mainYml],
   ]) {
@@ -563,4 +597,39 @@ test('desktop and release workflows enforce least-privilege permissions and expl
   assert.match(dockerTop, /permissions:\n  contents:\s*read\b/);
   assert.doesNotMatch(dockerTop, /packages:\s*write/);
   assert.match(dockerPublish, /packages:\s*write/);
+});
+
+test('desktop-upload.yml stage step validates per-platform installers and signed manifests', () => {
+  const version = 'v2.5.4-rc.1';
+  const plan = resolveDesktopReleasePlan(version);
+
+  for (const variant of ['ok-signed', 'ok-unsigned', 'extra-binary', 'wrong-arch', 'missing-manifest']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-desktop-upload-stage-'));
+    try {
+      const signed = variant !== 'ok-unsigned';
+      populateStagedAssets(dir, version, plan, signed);
+      fs.rmSync(path.join(dir, 'staged', 'cli-dist'), { recursive: true, force: true });
+      const winPkgs = path.join(dir, 'staged', 'desktop-Windows-amd64', 'packages');
+      if (variant === 'ok-signed' || variant === 'ok-unsigned') {
+        runDesktopUploadStageScript(dir, version, plan, signed);
+        const manifests = fs.readdirSync(path.join(dir, 'upload', 'manifests')).sort();
+        assert.deepEqual(
+          manifests,
+          signed ? ['update-darwin-arm64.json', 'update-linux-amd64.json', 'update-windows-amd64.json'] : [],
+        );
+        continue;
+      }
+      if (variant === 'extra-binary') {
+        fs.writeFileSync(path.join(winPkgs, 'extra.exe'), 'extra');
+      } else if (variant === 'wrong-arch') {
+        const exe = fs.readdirSync(winPkgs).find((f) => f.endsWith('.exe'));
+        fs.renameSync(path.join(winPkgs, exe), path.join(winPkgs, exe.replace('amd64', 'arm64')));
+      } else if (variant === 'missing-manifest') {
+        fs.rmSync(path.join(dir, 'staged', 'desktop-Windows-amd64', 'manifests', 'update-windows-amd64.json'));
+      }
+      assert.throws(() => runDesktopUploadStageScript(dir, version, plan, signed), variant);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });

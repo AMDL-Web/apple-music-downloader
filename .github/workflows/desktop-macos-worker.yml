@@ -81,7 +81,6 @@ jobs:
           cache-scope: ${{ inputs.arch == 'all' && 'desktop-macOS-avrea' || format('desktop-macOS-avrea-{0}', inputs.arch) }}
           artifact-name: ${{ inputs.arch == 'all' && 'desktop-macOS' || format('desktop-macOS-{0}', inputs.arch) }}
           artifact-retention-days: '1'
-          upload: 'false'
           gh-token: ${{ github.token }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
@@ -118,7 +117,6 @@ jobs:
           cache-scope: ${{ inputs.arch == 'all' && 'desktop-macOS-hosted' || format('desktop-macOS-hosted-{0}', inputs.arch) }}
           artifact-name: ${{ inputs.arch == 'all' && 'desktop-macOS' || format('desktop-macOS-{0}', inputs.arch) }}
           artifact-retention-days: '1'
-          upload: 'false'
           gh-token: ${{ github.token }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
@@ -155,7 +153,6 @@ jobs:
           cache-scope: ${{ inputs.arch == 'all' && 'desktop-macOS-selfhosted' || format('desktop-macOS-selfhosted-{0}', inputs.arch) }}
           artifact-name: ${{ inputs.arch == 'all' && 'desktop-macOS' || format('desktop-macOS-{0}', inputs.arch) }}
           artifact-retention-days: '1'
-          upload: 'false'
           gh-token: ${{ github.token }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
