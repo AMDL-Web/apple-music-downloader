@@ -245,6 +245,20 @@ func TestItemProgressChunked(t *testing.T) {
 		}
 	}
 
+	// Verify exact 500/501/512 chunk boundaries.
+	for _, n := range []int{500, 501, 512} {
+		bounded, err := store.ItemProgress(ctx, ids[:n])
+		if err != nil {
+			t.Fatalf("ItemProgress[:%d]: %v", n, err)
+		}
+		if len(bounded) != n {
+			t.Fatalf("len(ItemProgress[:%d]) = %d, want %d", n, len(bounded), n)
+		}
+		if len(bounded[ids[n-1]]) != 1 {
+			t.Fatalf("ItemProgress[:%d] missing boundary id %s", n, ids[n-1])
+		}
+	}
+
 	// Include duplicate IDs across chunk boundaries and missing IDs.
 	queryIDs := append([]string{"missing-1"}, ids...)
 	queryIDs = append(queryIDs, "prog-job-000", "prog-job-519", "missing-2")

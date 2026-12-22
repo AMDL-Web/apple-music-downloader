@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -797,6 +798,192 @@ func TestDownloadsFeedMixedPageBatchParity(t *testing.T) {
 			if w.typ == "resource_deleted" && msg.Resource != nil {
 				t.Fatalf("frame[%d] resource_deleted has non-nil Resource: %+v", i, msg.Resource)
 			}
+		}
+	}
+}
+
+// TestDownloadsFeedCorruptRecordDoesNotStallPage guards against a single
+// record with corrupt artwork or overrides JSON aborting the batch record
+// lookup and permanently stalling the SSE drain cursor. Healthy terminal jobs
+// on the same page must still be delivered, jobs referencing corrupt records
+// must still emit download_upserted (skipping resource_updated), corrupt
+// record_changed events must neither stall nor emit a false resource_deleted,
+// and the cursor must advance past the page.
+func TestDownloadsFeedCorruptRecordDoesNotStallPage(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "corrupt_feed.db")
+	store, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	ctx := context.Background()
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+
+	for _, id := range []string{"alb-ok", "alb-bad-art"} {
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: id, WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.AddPlaylist(ctx, db.PlaylistAdd{ID: "pl-bad-ovr", Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"mv-ok", "mv-bad-art"} {
+		if _, err := store.AddMusicVideo(ctx, db.MusicVideoAdd{ID: id, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	if _, err := raw.ExecContext(ctx, `UPDATE albums SET artwork = '{broken' WHERE id = ?`, "alb-bad-art"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.ExecContext(ctx, `UPDATE playlists SET overrides = '{broken' WHERE id = ?`, "pl-bad-ovr"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.ExecContext(ctx, `UPDATE music_videos SET artwork = '{broken' WHERE id = ?`, "mv-bad-art"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, j := range []domain.Job{
+		{ID: "job-ok-1", Input: "album|us|alb-ok", Type: "album", CanonicalKey: "album:alb-ok", Status: domain.JobCompleted, ResourceKind: domain.ResourceAlbum, ResourceID: "alb-ok", CreatedAt: now, UpdatedAt: now},
+		{ID: "job-bad-art", Input: "album|us|alb-bad-art", Type: "album", CanonicalKey: "album:alb-bad-art", Status: domain.JobCompleted, ResourceKind: domain.ResourceAlbum, ResourceID: "alb-bad-art", CreatedAt: now, UpdatedAt: now},
+		{ID: "job-bad-ovr", Input: "playlist|us|pl-bad-ovr", Type: "playlist", CanonicalKey: "playlist:pl-bad-ovr", Status: domain.JobCompleted, ResourceKind: domain.ResourcePlaylist, ResourceID: "pl-bad-ovr", CreatedAt: now, UpdatedAt: now},
+		{ID: "job-ok-2", Input: "music-video|us|mv-ok", Type: "music-video", CanonicalKey: "mv:mv-ok", Status: domain.JobCompleted, ResourceKind: domain.ResourceMusicVideo, ResourceID: "mv-ok", CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := store.CreateJob(ctx, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	evOK1, err := store.AddEvent(ctx, domain.Event{JobID: "job-ok-1", Type: domain.EventJobFinished})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evBadArt, err := store.AddEvent(ctx, domain.Event{JobID: "job-bad-art", Type: domain.EventJobFinished})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evBadOvr, err := store.AddEvent(ctx, domain.Event{JobID: "job-bad-ovr", Type: domain.EventJobFinished})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mvBadPayload, _ := json.Marshal(domain.RecordChange{ResourceKind: domain.ResourceMusicVideo, ResourceID: "mv-bad-art"})
+	if _, err := store.AddEvent(ctx, domain.Event{Type: domain.EventRecordChanged, Payload: mvBadPayload}); err != nil {
+		t.Fatal(err)
+	}
+	albGonePayload, _ := json.Marshal(domain.RecordChange{ResourceKind: domain.ResourceAlbum, ResourceID: "alb-missing"})
+	evAlbGone, err := store.AddEvent(ctx, domain.Event{Type: domain.EventRecordChanged, Payload: albGonePayload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evOK2, err := store.AddEvent(ctx, domain.Event{JobID: "job-ok-2", Type: domain.EventJobFinished})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Trailing corrupt record_changed at the end of the page must still advance
+	// the cursor past itself so subsequent wakes only drain newer events.
+	albBadTailPayload, _ := json.Marshal(domain.RecordChange{ResourceKind: domain.ResourceAlbum, ResourceID: "alb-bad-art"})
+	if _, err := store.AddEvent(ctx, domain.Event{Type: domain.EventRecordChanged, Payload: albBadTailPayload}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Expected page-1 frames (7):
+	// 1-2: job-ok-1 (download_upserted + resource_updated alb-ok)
+	// 3:   job-bad-art (download_upserted only; corrupt artwork skipped)
+	// 4:   job-bad-ovr (download_upserted only; corrupt overrides skipped)
+	// --:  record_changed mv-bad-art (skipped; neither stalls nor emits resource_deleted)
+	// 5:   record_changed alb-missing (resource_deleted)
+	// 6-7: job-ok-2 (download_upserted + resource_updated mv-ok)
+	// Plus 1 follow-up frame on wake (job-next, proving cursor advanced): 8 total.
+	const page1Frames = 7
+	const totalFrames = 8
+
+	hub := events.NewHub()
+	server := newServer(t, Deps{Store: store, Hub: hub, Manager: jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)})
+	runCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	wake := make(chan struct{}, 1)
+	page1Done := make(chan struct{}, 1)
+	sink := &recordingSink{onSend: func(n int) {
+		if n == page1Frames {
+			select {
+			case page1Done <- struct{}{}:
+			default:
+			}
+		}
+		if n >= totalFrames {
+			cancel()
+		}
+	}}
+
+	var evNextID atomic.Int64
+	go func() {
+		select {
+		case <-page1Done:
+		case <-runCtx.Done():
+			return
+		}
+		if err := store.CreateJob(ctx, domain.Job{
+			ID: "job-next", Input: "song|us|99", Type: "song", CanonicalKey: "song:99",
+			Status: domain.JobCompleted, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Error(err)
+			cancel()
+			return
+		}
+		ev, err := store.AddEvent(ctx, domain.Event{JobID: "job-next", Type: domain.EventJobFinished})
+		if err != nil {
+			t.Error(err)
+			cancel()
+			return
+		}
+		evNextID.Store(ev.ID)
+		wake <- struct{}{}
+	}()
+
+	server.runDownloadsFeed(runCtx, sink, 0, wake, nil, streamTicks{})
+
+	if len(sink.frames) != totalFrames {
+		t.Fatalf("frames = %d, want %d (cursor stalled on corrupt record)", len(sink.frames), totalFrames)
+	}
+
+	type frameExpect struct {
+		typ     string
+		eventID int64
+		jobID   string
+		resKind domain.ResourceKind
+		resID   string
+	}
+	want := []frameExpect{
+		{"download_upserted", evOK1.ID, "job-ok-1", "", ""},
+		{"resource_updated", evOK1.ID, "", domain.ResourceAlbum, "alb-ok"},
+		{"download_upserted", evBadArt.ID, "job-bad-art", "", ""},
+		{"download_upserted", evBadOvr.ID, "job-bad-ovr", "", ""},
+		{"resource_deleted", evAlbGone.ID, "", domain.ResourceAlbum, "alb-missing"},
+		{"download_upserted", evOK2.ID, "job-ok-2", "", ""},
+		{"resource_updated", evOK2.ID, "", domain.ResourceMusicVideo, "mv-ok"},
+		{"download_upserted", evNextID.Load(), "job-next", "", ""},
+	}
+	for i, w := range want {
+		var msg domain.DownloadFeedMessage
+		if err := json.Unmarshal(sink.frames[i].data, &msg); err != nil {
+			t.Fatalf("frame[%d] unmarshal: %v", i, err)
+		}
+		if msg.Type != w.typ || msg.EventID != w.eventID {
+			t.Fatalf("frame[%d] = (type=%q, event_id=%d), want (%q, %d)", i, msg.Type, msg.EventID, w.typ, w.eventID)
+		}
+		if w.jobID != "" && (msg.Job == nil || msg.Job.ID != w.jobID) {
+			t.Fatalf("frame[%d] job = %+v, want %q", i, msg.Job, w.jobID)
+		}
+		if w.resKind != "" && (msg.ResourceKind != w.resKind || msg.ResourceID != w.resID) {
+			t.Fatalf("frame[%d] resource = (%q, %q), want (%q, %q)", i, msg.ResourceKind, msg.ResourceID, w.resKind, w.resID)
 		}
 	}
 }

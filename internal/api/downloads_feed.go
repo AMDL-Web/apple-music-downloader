@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -180,26 +181,41 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 				}
 			}
 			var (
-				albums    map[string]db.RecordListItem[domain.Album]
-				playlists map[string]db.RecordListItem[domain.Playlist]
-				videos    map[string]db.RecordListItem[domain.MusicVideo]
+				albums           map[string]db.RecordListItem[domain.Album]
+				playlists        map[string]db.RecordListItem[domain.Playlist]
+				videos           map[string]db.RecordListItem[domain.MusicVideo]
+				corruptAlbums    *db.CorruptRecordsError
+				corruptPlaylists *db.CorruptRecordsError
+				corruptVideos    *db.CorruptRecordsError
 			)
 			if len(albumIDs) > 0 {
 				albums, err = s.store.ListAlbumsByIDs(ctx, albumIDs)
-				if err != nil {
+				if err != nil && !errors.As(err, &corruptAlbums) {
 					return nil
 				}
 			}
 			if len(playlistIDs) > 0 {
 				playlists, err = s.store.ListPlaylistsByIDs(ctx, playlistIDs)
-				if err != nil {
+				if err != nil && !errors.As(err, &corruptPlaylists) {
 					return nil
 				}
 			}
 			if len(videoIDs) > 0 {
 				videos, err = s.store.ListMusicVideosByIDs(ctx, videoIDs)
-				if err != nil {
+				if err != nil && !errors.As(err, &corruptVideos) {
 					return nil
+				}
+			}
+			isCorruptRecord := func(kind domain.ResourceKind, id string) bool {
+				switch kind {
+				case domain.ResourceAlbum:
+					return corruptAlbums.Has(id)
+				case domain.ResourcePlaylist:
+					return corruptPlaylists.Has(id)
+				case domain.ResourceMusicVideo:
+					return corruptVideos.Has(id)
+				default:
+					return false
 				}
 			}
 			buildRecordMsg := func(kind domain.ResourceKind, id string, eventID int64) (domain.DownloadFeedMessage, bool) {
@@ -235,6 +251,12 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 				for _, jobID := range order {
 					pending := latest[jobID]
 					if pending.record != nil {
+						if isCorruptRecord(pending.record.ResourceKind, pending.record.ResourceID) {
+							// Skip an unreadable record without stalling the
+							// feed or falsely advertising it as deleted.
+							lastID = pending.eventID
+							continue
+						}
 						msg, _ := buildRecordMsg(pending.record.ResourceKind, pending.record.ResourceID, pending.eventID)
 						if err := writeWith(emit, msg); err != nil {
 							return err

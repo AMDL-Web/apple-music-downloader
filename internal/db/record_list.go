@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -123,8 +124,64 @@ func (s *Store) ListMusicVideos(ctx context.Context, f RecordFilter) ([]RecordLi
 	return listRecords(ctx, s, domain.ResourceMusicVideo, musicVideoColumns, f, scanMusicVideo)
 }
 
+// CorruptRecordsError reports per-record JSON decode failures (corrupt artwork
+// or overrides columns) encountered during a batch lookup. The returned map
+// still contains every healthy record found across all chunks; callers that
+// can tolerate unreadable records (such as the SSE overview feed) may inspect
+// Errors via errors.As while treating any other error as a genuine store/IO
+// failure.
+type CorruptRecordsError struct {
+	Kind   domain.ResourceKind
+	Errors map[string]error
+}
+
+func (e *CorruptRecordsError) Error() string {
+	if e == nil || len(e.Errors) == 0 {
+		return "corrupt records"
+	}
+	ids := make([]string, 0, len(e.Errors))
+	for id := range e.Errors {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return fmt.Sprintf("corrupt %s records (%d): %v", e.Kind, len(ids), e.Errors[ids[0]])
+}
+
+// Unwrap exposes the per-record decode errors for errors.Is and errors.As.
+func (e *CorruptRecordsError) Unwrap() []error {
+	if e == nil || len(e.Errors) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(e.Errors))
+	for id := range e.Errors {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	errs := make([]error, len(ids))
+	for i, id := range ids {
+		errs[i] = e.Errors[id]
+	}
+	return errs
+}
+
+// Has reports whether id existed in the batch query but failed JSON decoding.
+func (e *CorruptRecordsError) Has(id string) bool {
+	if e == nil {
+		return false
+	}
+	_, ok := e.Errors[id]
+	return ok
+}
+
+func isRecordDecodeErr(err error) bool {
+	return errors.Is(err, ErrCorruptArtwork) || errors.Is(err, ErrCorruptOverrides)
+}
+
 // ListAlbumsByIDs returns the album records among ids with their ActiveJobID
-// and ActivityAt, keyed by id; missing ids are omitted.
+// and ActivityAt, keyed by id; missing ids are omitted. Records whose artwork
+// or overrides JSON fails to decode are skipped and reported together in a
+// *CorruptRecordsError while healthy records across all chunks are still
+// returned.
 func (s *Store) ListAlbumsByIDs(ctx context.Context, ids []string) (map[string]RecordListItem[domain.Album], error) {
 	return listRecordsByIDs(ctx, s, domain.ResourceAlbum, albumColumns, ids, scanAlbum, func(a domain.Album) string { return a.ID })
 }
@@ -159,6 +216,7 @@ func listRecordsByIDs[T any](ctx context.Context, s *Store, kind domain.Resource
 		COALESCE((SELECT j.id FROM runs j WHERE j.resource_kind = '` + string(kind) + `' AND j.resource_id = r.id AND j.status IN ('queued','running') LIMIT 1), ''),
 		` + activitySQL(kind) + ` AS activity_at
 		FROM ` + from + ` WHERE r.id IN (`
+	var corrupt map[string]error
 	const chunk = 500
 	for start := 0; start < len(ids); start += chunk {
 		batch := ids[start:min(start+chunk, len(ids))]
@@ -177,6 +235,13 @@ func listRecordsByIDs[T any](ctx context.Context, s *Store, kind domain.Resource
 				return rows.Scan(append(dest, &item.ActiveJobID, &activity)...)
 			}))
 			if err != nil {
+				if isRecordDecodeErr(err) {
+					if corrupt == nil {
+						corrupt = make(map[string]error)
+					}
+					corrupt[idOf(item.Record)] = err
+					continue
+				}
 				rows.Close()
 				return nil, err
 			}
@@ -188,6 +253,9 @@ func listRecordsByIDs[T any](ctx context.Context, s *Store, kind domain.Resource
 			return nil, err
 		}
 		rows.Close()
+	}
+	if len(corrupt) > 0 {
+		return out, &CorruptRecordsError{Kind: kind, Errors: corrupt}
 	}
 	return out, nil
 }

@@ -450,6 +450,20 @@ func TestGetJobsByIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Verify exact 500/501/512 chunk boundaries.
+	for _, n := range []int{500, 501, 512} {
+		bounded, err := store.GetJobsByIDs(ctx, ids[:n])
+		if err != nil {
+			t.Fatalf("GetJobsByIDs[:%d]: %v", n, err)
+		}
+		if len(bounded) != n {
+			t.Fatalf("len(GetJobsByIDs[:%d]) = %d, want %d", n, len(bounded), n)
+		}
+		if _, ok := bounded[ids[n-1]]; !ok {
+			t.Fatalf("GetJobsByIDs[:%d] missing boundary id %s", n, ids[n-1])
+		}
+	}
+
 	// Include missing IDs and duplicates across chunk boundaries.
 	queryIDs := append([]string{"missing-before"}, ids...)
 	queryIDs = append(queryIDs, "job-000", "missing-after")
