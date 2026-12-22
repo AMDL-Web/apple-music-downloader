@@ -177,14 +177,23 @@ type RemoteWrapperStatus struct {
 	Error       string   `json:"error,omitempty"`
 }
 
+// CredentialProtection summarizes how the backend protects local account
+// credentials at rest.
+type CredentialProtection struct {
+	Mode           string `json:"mode"`
+	Encrypted      bool   `json:"encrypted"`
+	DegradedReason string `json:"degraded_reason,omitempty"`
+}
+
 // WrapperStatus is the WrapperStatus schema.
 type WrapperStatus struct {
-	Ready          bool                 `json:"ready"`
-	LoggedIn       bool                 `json:"logged_in"`
-	Regions        []string             `json:"regions"`
-	LoginSupported bool                 `json:"login_supported"`
-	TokenSet       bool                 `json:"token_set,omitempty"`
-	Remote         *RemoteWrapperStatus `json:"remote,omitempty"`
+	Ready                bool                  `json:"ready"`
+	LoggedIn             bool                  `json:"logged_in"`
+	Regions              []string              `json:"regions"`
+	LoginSupported       bool                  `json:"login_supported"`
+	TokenSet             bool                  `json:"token_set,omitempty"`
+	CredentialProtection *CredentialProtection `json:"credential_protection,omitempty"`
+	Remote               *RemoteWrapperStatus  `json:"remote,omitempty"`
 }
 
 // DownloadList is the DownloadList schema.

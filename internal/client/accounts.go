@@ -35,6 +35,9 @@ type Account struct {
 	// DeviceLimitReached is an active account that recently hit Apple's
 	// 10-device slot limit (3058) and needs an unused device unbound.
 	DeviceLimitReached bool `json:"device_limit_reached,omitempty"`
+	// Locked reports that the account's encrypted credentials cannot be
+	// unlocked with the current master key.
+	Locked bool `json:"locked,omitempty"`
 }
 
 // UnmarshalJSON defaults Enabled to true when an older server omits the

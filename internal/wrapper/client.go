@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"amdl/internal/config"
+	"amdl/internal/credstore"
 	"amdl/internal/logging"
 
 	"github.com/SyngUp/amcore-hiro-go"
@@ -47,6 +48,8 @@ var (
 	ErrSessionExpired       = errors.New("session expired")
 	ErrReauthRequired       = errors.New("fresh authentication required")
 	ErrDeviceLimitReached   = errors.New("device slot limit reached")
+	ErrCredentialLocked     = errors.New("account credentials are locked")
+	ErrAccountExists        = errors.New("account already exists")
 )
 
 const (
@@ -69,6 +72,7 @@ type Instance struct {
 	Name               string `json:"name"`
 	Region             string `json:"region"`
 	Ready              bool   `json:"ready"`
+	Locked             bool   `json:"locked,omitempty"`
 	NeedsLogin         bool   `json:"needs_login,omitempty"`
 	DeviceLimitReached bool   `json:"device_limit_reached,omitempty"`
 }
@@ -127,14 +131,15 @@ type RemoteStatus struct {
 // Status is the engine's account and region state as GET /api/v1/wrapper/status
 // returns it. Regions is never nil, so it encodes as [] when empty.
 type Status struct {
-	Ready          bool          `json:"ready"`
-	LoggedIn       bool          `json:"logged_in"`
-	Regions        []string      `json:"regions"`
-	LoginSupported bool          `json:"login_supported"`
-	Remote         *RemoteStatus `json:"remote,omitempty"`
-	Instances      []Instance    `json:"-"`
-	Listed         bool          `json:"-"`
-	Name           string        `json:"-"`
+	Ready                bool              `json:"ready"`
+	LoggedIn             bool              `json:"logged_in"`
+	Regions              []string          `json:"regions"`
+	LoginSupported       bool              `json:"login_supported"`
+	CredentialProtection *credstore.Status `json:"credential_protection,omitempty"`
+	Remote               *RemoteStatus     `json:"remote,omitempty"`
+	Instances            []Instance        `json:"-"`
+	Listed               bool              `json:"-"`
+	Name                 string            `json:"-"`
 }
 
 // Client wraps an in-process *amcore.Manager together with an optional
@@ -431,12 +436,14 @@ func (c *Client) observeError(ctx context.Context, selector string, err error) {
 // OpenOptions configures Open for the in-process native Apple Music engine and
 // optional remote wrapper compatibility backend.
 type OpenOptions struct {
-	KeyCacheDir       string
-	MigrateFrom       string
-	HTTPClient        *http.Client
-	AMPClient         *ampapi.Client
-	Wrapper           config.WrapperConfig
-	MaxRemoteParallel int
+	KeyCacheDir          string
+	MigrateFrom          string
+	HTTPClient           *http.Client
+	AMPClient            *ampapi.Client
+	Wrapper              config.WrapperConfig
+	MaxRemoteParallel    int
+	StorageCodec         amcore.StorageCodec
+	CredentialProtection *credstore.Status
 }
 
 // PlaybackRouteObserver receives pooled playback routing events (same-region
@@ -1485,6 +1492,25 @@ func (c *Client) LogoutAccount(_ context.Context, id string) error {
 	}
 	c.clearAccountFailures(id)
 	return mapError(c.mgr.RemoveAccount(id))
+}
+
+var errCredentialNotImplemented = errors.New("credential export/import not implemented")
+
+// ExportAccountFiles returns validated plaintext account files for in-process
+// desktop export. Never exposed over unauthenticated HTTP.
+func (c *Client) ExportAccountFiles(selector string) (amcore.AccountFiles, error) {
+	return amcore.AccountFiles{}, errCredentialNotImplemented
+}
+
+// ImportAccountFiles imports validated plaintext account files in-process.
+func (c *Client) ImportAccountFiles(ctx context.Context, files amcore.AccountFiles, overwrite bool) (amcore.AccountInfo, error) {
+	return amcore.AccountInfo{}, errCredentialNotImplemented
+}
+
+// ResetLockedAccount explicitly removes confirmed credential files of a locked
+// account so the user can sign in again.
+func (c *Client) ResetLockedAccount(selector string) error {
+	return errCredentialNotImplemented
 }
 
 // MusicToken mints or returns a cached media-user-token for instance (empty
