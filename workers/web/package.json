@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "assets": "node -e \"const fs=require('node:fs');if(fs.existsSync('../../apps/desktop/icon.png'))fs.copyFileSync('../../apps/desktop/icon.png','public/icon.png')\"",
-    "test": "node --test config.test.mjs wisp.test.mjs router.test.mjs publish.test.mjs",
+    "test": "node --test config.test.mjs wisp.test.mjs router.test.mjs publish.test.mjs telemetry.test.mjs",
     "dry-run": "node deploy.mjs --dry-run",
     "deploy": "node deploy.mjs"
   },

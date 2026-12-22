@@ -167,15 +167,19 @@ export const PRIVATE_ADDRESS = /\b(?:127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d
 
 // ---- content security policy -----------------------------------------------
 
-// Every script and stylesheet is inline, so the policy allows exactly those by
-// hash and nothing from anywhere else.
+// Every inline script and stylesheet is pinned by hash; Cloudflare Web
+// Analytics (RUM) beacon is explicitly allowed without adding any third-party
+// tag to the static HTML itself.
+const CF_RUM_SCRIPT = 'https://static.cloudflareinsights.com';
+const CF_RUM_CONNECT = 'https://cloudflareinsights.com';
 const sha = (text) => `'sha256-${crypto.createHash('sha256').update(text, 'utf8').digest('base64')}'`;
 export function csp({ scripts, styles }) {
   return [
     "default-src 'none'",
-    `script-src ${scripts.map(sha).join(' ')}`,
+    `script-src ${[...scripts.map(sha), CF_RUM_SCRIPT].join(' ')}`,
     `style-src ${styles.map(sha).join(' ')}`,
     "img-src 'self'",
+    `connect-src 'self' ${CF_RUM_CONNECT}`,
     "base-uri 'none'",
     "form-action 'none'",
   ].join('; ');

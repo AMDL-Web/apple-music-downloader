@@ -127,21 +127,22 @@ describe('built site', () => {
     }
   });
 
-  // The policy allows the page's own inline scripts and styles by hash, and
-  // nothing else: no style attributes, no handlers, no other host.
-  test('the Content-Security-Policy covers exactly the inline scripts and styles', () => {
+  // The policy allows the page's own inline scripts and styles by hash plus
+  // Cloudflare Web Analytics (RUM), and nothing else: no unsafe-*, no wildcards.
+  test('the Content-Security-Policy covers exactly the inline scripts, styles, and Cloudflare RUM', () => {
     const hash = (t) => `'sha256-${crypto.createHash('sha256').update(t, 'utf8').digest('base64')}'`;
     for (const [page, html] of Object.entries(pages)) {
       const policy = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html)?.[1];
       assert.ok(policy, `${page} has no policy`);
       const rules = Object.fromEntries(policy.split('; ').map((r) => [r.split(' ')[0], r.split(' ').slice(1)]));
       assert.deepEqual(rules['default-src'], ["'none'"]);
-      assert.doesNotMatch(policy, /unsafe-|https?:|\*/);
+      assert.doesNotMatch(policy, /unsafe-|\*/);
       const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => hash(m[1]));
       const styles = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => hash(m[1]));
       assert.ok(scripts.length && styles.length);
-      assert.deepEqual(rules['script-src'].sort(), scripts.sort(), `${page}: script hashes`);
+      assert.deepEqual(rules['script-src'].sort(), [...scripts, 'https://static.cloudflareinsights.com'].sort(), `${page}: script hashes + RUM`);
       assert.deepEqual(rules['style-src'].sort(), [...new Set(styles)].sort(), `${page}: style hashes`);
+      assert.deepEqual(rules['connect-src'], ["'self'", 'https://cloudflareinsights.com'], `${page}: connect-src`);
       assert.doesNotMatch(html, /\sstyle="/, `${page} has a style attribute`);
       assert.doesNotMatch(html, /\son[a-z]+="/, `${page} has an inline handler`);
       assert.doesNotMatch(html, /javascript:/, `${page} has a javascript: URL`);

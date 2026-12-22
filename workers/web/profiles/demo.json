@@ -10,7 +10,7 @@
   "onboarding": "privacy",
   "channels": ["main", "stable", "rc"],
   "lowPressure": false,
-  "wrapperUrl": "https://wrapper-demo.amdl.dev",
+  "wrapperUrl": "https://demo.amdl.dev/wrapper",
   "defaultTheme": "album-glass",
   "defaultAtmos": "ec3",
   "wisp": {

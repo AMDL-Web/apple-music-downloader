@@ -33,7 +33,7 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.deepEqual(demo.channels, ["main", "stable", "rc"]);
   assert.equal(demo.wisp.url, "same-origin");
   assert.equal(demo.lowPressure, false);
-  assert.equal(demo.wrapperUrl, "https://wrapper-demo.amdl.dev");
+  assert.equal(demo.wrapperUrl, "https://demo.amdl.dev/wrapper");
   assert.equal(demo.defaultTheme, "album-glass");
   assert.equal(demo.defaultAtmos, "ec3");
   assert.equal(demo.seedConfig?.config?.download?.max_parallel_downloads, 3);

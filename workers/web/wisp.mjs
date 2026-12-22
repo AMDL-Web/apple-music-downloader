@@ -2,6 +2,8 @@
 // Enforces configurable destination host allowlist (TCP 443 only) and Origin
 // allowlist (same-origin by default) with zero persistent storage.
 
+import { classifyWispHostCategory, recordWispTelemetry } from "./telemetry.mjs";
+
 const INITIAL_BUFFER_SIZE = 128;
 const MAX_CONCURRENT_STREAMS = 24;
 const CONNECT_BURST = 30;
@@ -102,9 +104,11 @@ export function resolveWispConfig(env = {}) {
 export async function handleWisp(request, env = {}, runtime = {}) {
   const cfg = resolveWispConfig(env);
   if (!cfg.enabled) {
+    recordWispTelemetry(env, request, { eventType: "wisp_reject", reason: "disabled" });
     return new Response("Not Found\n", { status: 404, headers: { "Cache-Control": "no-store" } });
   }
   if (request.method !== "GET" && request.method !== "HEAD") {
+    recordWispTelemetry(env, request, { eventType: "wisp_reject", reason: "method_denied" });
     return new Response("Method Not Allowed\n", { status: 405, headers: { "Cache-Control": "no-store" } });
   }
 
@@ -121,12 +125,14 @@ export async function handleWisp(request, env = {}, runtime = {}) {
 
   const originHeader = request.headers.get("Origin") || "";
   if (!isOriginAllowed(originHeader, url.origin, cfg.allowedOrigins)) {
+    recordWispTelemetry(env, request, { eventType: "wisp_reject", reason: "origin_denied" });
     return new Response("Forbidden Origin\n", { status: 403, headers: { "Cache-Control": "no-store" } });
   }
 
   const connectFn = runtime.connect;
   const PairCtor = runtime.WebSocketPair || globalThis.WebSocketPair;
   if (typeof connectFn !== "function" || typeof PairCtor !== "function") {
+    recordWispTelemetry(env, request, { eventType: "wisp_reject", reason: "runtime_unavailable" });
     return new Response("Wisp runtime unavailable\n", { status: 503, headers: { "Cache-Control": "no-store" } });
   }
 
@@ -134,6 +140,17 @@ export async function handleWisp(request, env = {}, runtime = {}) {
   const [client, server] = Object.values(pair);
   server.binaryType = "arraybuffer";
   server.accept();
+
+  const sessionStartedAt = Date.now();
+  const hostsSeen = new Set();
+  let streamsOpened = 0;
+  let streamsBlocked = 0;
+  let streamsTimeout = 0;
+  let streamsFailed = 0;
+  let bytesUp = 0;
+  let bytesDown = 0;
+  let maxConcurrentStreams = 0;
+  let sessionReported = false;
 
   const safeSend = data => {
     try {
@@ -160,9 +177,25 @@ export async function handleWisp(request, env = {}, runtime = {}) {
     return true;
   };
 
-  const closeAll = () => {
+  const finishSession = (reason, closeCode = "") => {
     for (const st of streams.values()) st.close();
     streams.clear();
+    if (sessionReported) return;
+    sessionReported = true;
+    recordWispTelemetry(env, request, {
+      eventType: "wisp_session",
+      reason,
+      hostCategory: classifyWispHostCategory(hostsSeen),
+      closeCode,
+      durationMs: Date.now() - sessionStartedAt,
+      streamsOpened,
+      streamsBlocked,
+      streamsTimeout,
+      streamsFailed,
+      bytesUp,
+      bytesDown,
+      maxConcurrentStreams,
+    });
   };
 
   const handleFrame = async raw => {
@@ -188,6 +221,7 @@ export async function handleWisp(request, env = {}, runtime = {}) {
         return;
       }
       if (!isHostAllowed(host, port, cfg.allowedHosts) || streams.size >= MAX_CONCURRENT_STREAMS || !consumeConnectToken()) {
+        streamsBlocked += 1;
         safeSend(packet(PACKET_CLOSE, streamId, new Uint8Array([CLOSE_BLOCKED])));
         return;
       }
@@ -209,6 +243,7 @@ export async function handleWisp(request, env = {}, runtime = {}) {
           if (idleTimer !== undefined) clearTimeout(idleTimer);
           idleTimer = setTimeout(() => {
             if (streams.delete(streamId)) {
+              streamsTimeout += 1;
               safeSend(packet(PACKET_CLOSE, streamId, new Uint8Array([CLOSE_TIMEOUT])));
               closeSocket();
             }
@@ -217,6 +252,9 @@ export async function handleWisp(request, env = {}, runtime = {}) {
 
         const active = { writer, touch, close: closeSocket, credits: INITIAL_BUFFER_SIZE };
         streams.set(streamId, active);
+        streamsOpened += 1;
+        hostsSeen.add(host);
+        if (streams.size > maxConcurrentStreams) maxConcurrentStreams = streams.size;
         touch();
 
         void (async () => {
@@ -226,6 +264,7 @@ export async function handleWisp(request, env = {}, runtime = {}) {
               const { value, done } = await reader.read();
               if (done) break;
               if (value && value.byteLength > 0) {
+                bytesDown += value.byteLength;
                 touch();
                 if (!safeSend(packet(PACKET_DATA, streamId, value))) break;
               }
@@ -240,6 +279,7 @@ export async function handleWisp(request, env = {}, runtime = {}) {
           }
         })();
       } catch {
+        streamsFailed += 1;
         safeSend(packet(PACKET_CLOSE, streamId, new Uint8Array([CLOSE_UNREACHABLE])));
       }
       return;
@@ -251,7 +291,9 @@ export async function handleWisp(request, env = {}, runtime = {}) {
       st.touch();
       try {
         await st.writer.write(payload);
+        bytesUp += payload.byteLength;
       } catch {
+        streamsFailed += 1;
         if (streams.delete(streamId)) {
           st.close();
           safeSend(packet(PACKET_CLOSE, streamId, new Uint8Array([CLOSE_UNEXPECTED])));
@@ -279,8 +321,13 @@ export async function handleWisp(request, env = {}, runtime = {}) {
   server.addEventListener("message", ev => {
     queue = queue.then(() => handleFrame(ev.data)).catch(() => {});
   });
-  server.addEventListener("close", closeAll);
-  server.addEventListener("error", closeAll);
+  server.addEventListener("close", ev => {
+    const code = ev && typeof ev.code === "number" ? String(ev.code) : "";
+    finishSession("normal", code);
+  });
+  server.addEventListener("error", () => {
+    finishSession("error");
+  });
 
   return new Response(null, { status: 101, webSocket: client });
 }
