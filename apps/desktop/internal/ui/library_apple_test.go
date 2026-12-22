@@ -1515,3 +1515,86 @@ func BenchmarkAppleFilterCacheProgressiveAppend(b *testing.B) {
 		}
 	}
 }
+
+func TestAppleUnavailableViewRetryAndAccountSettings(t *testing.T) {
+	t.Parallel()
+	t.Run("transient_fetch_error_retries", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		var mu sync.Mutex
+		calls := 0
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"GET /api/v1/apple-library/albums": func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				calls++
+				n := calls
+				mu.Unlock()
+				if n == 1 {
+					http.Error(w, "temporary upstream failure", http.StatusInternalServerError)
+					return
+				}
+				testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+					Kind:  "albums",
+					Total: 1,
+					Items: []domain.AppleLibraryItem{{ID: "l.recovered", Kind: "albums", CatalogID: "9001", Name: "Recovered Album"}},
+				})
+			},
+		})
+		run(func() bool { return a.Store.Loaded })
+		a.Go(ScreenLibrary)
+		tt := stillTester(a.View, 1280, 800)
+		defer tt.Close()
+		run(func() bool { return a.Store.Library.AppleStatus == store.SearchFailed })
+		tt.Frame()
+		if _, ok := tt.Find(locales.LibraryOpenAccountSettings()); ok {
+			t.Fatal("transient fetch error should not show Open Account Settings")
+		}
+		if err := tt.Click(locales.ActionTryAgain()); err != nil {
+			t.Fatalf("missing Try Again button on transient fetch error: %v in %q", err, tt.Texts())
+		}
+		run(func() bool {
+			return a.Store.Library.AppleStatus == store.SearchReady && len(a.Store.Library.Apple.Items) == 1
+		})
+		tt.Frame()
+		if !tt.HasText("Recovered Album") {
+			t.Fatalf("retry did not render recovered album: %q", tt.Texts())
+		}
+		mu.Lock()
+		gotCalls := calls
+		mu.Unlock()
+		if gotCalls < 2 {
+			t.Fatalf("expected fresh readApple request after retry, got %d calls", gotCalls)
+		}
+	})
+
+	for _, reason := range []string{"disabled", "no_token", "token_refused"} {
+		t.Run("account_reason_"+reason, func(t *testing.T) {
+			t.Parallel()
+			ui.TakeTurn(t)
+			a, run := demoOver(t, map[string]http.HandlerFunc{
+				"GET /api/v1/apple-library/status": func(w http.ResponseWriter, _ *http.Request) {
+					testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{
+						Accounts: []client.AppleLibraryAccountStatus{{
+							AccountID: "demo", Default: true, Enabled: false, Available: false, Reason: reason,
+						}},
+					})
+				},
+				"GET /api/v1/apple-library/albums": func(w http.ResponseWriter, _ *http.Request) {
+					http.Error(w, reason, http.StatusServiceUnavailable)
+				},
+			})
+			run(func() bool { return a.Store.Loaded })
+			a.Go(ScreenLibrary)
+			tt := stillTester(a.View, 1280, 800)
+			defer tt.Close()
+			run(func() bool { return a.Store.Library.AppleStatus == store.SearchFailed })
+			tt.Frame()
+			if _, ok := tt.Find(locales.LibraryOpenAccountSettings()); !ok {
+				t.Fatalf("reason %q missing Open Account Settings button: %q", reason, tt.Texts())
+			}
+			if _, ok := tt.Find(locales.ActionTryAgain()); ok {
+				t.Fatalf("reason %q should not show Try Again button", reason)
+			}
+		})
+	}
+}

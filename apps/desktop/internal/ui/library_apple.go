@@ -348,7 +348,7 @@ func (a *App) appleList() {
 	}
 	appleSig := ui.NewSignal(f.apple)
 	filterSig := ui.NewSignal(f.filter)
-	lastSyncedFilter := f.filter
+	f.lastSyncedFilter = f.filter
 	f.appleSig = appleSig
 	f.filterSig = filterSig
 	ui.OnCleanup(func() {
@@ -357,6 +357,7 @@ func (a *App) appleList() {
 		}
 		if f.filterSig == filterSig {
 			f.filterSig = nil
+			f.lastSyncedFilter = f.filter
 		}
 	})
 
@@ -369,8 +370,8 @@ func (a *App) appleList() {
 		if appleSig.Peek() != f.apple {
 			appleSig.Set(f.apple)
 		}
-		if f.filter != lastSyncedFilter {
-			lastSyncedFilter = f.filter
+		if f.filter != f.lastSyncedFilter {
+			f.lastSyncedFilter = f.filter
 			if filterSig.Peek() != f.filter {
 				filterSig.Set(f.filter)
 			}
@@ -394,7 +395,7 @@ func (a *App) appleList() {
 		f.apple = next
 		a.beginAppleStageSwitch(switchDir(prev, next), appleKindDebugName(prevKind)+" → "+appleKindDebugName(wantKind))
 		f.filter = ""
-		lastSyncedFilter = ""
+		f.lastSyncedFilter = ""
 		filterSig.Set("")
 		s.SetAppleKind(wantKind)
 		a.Sync()
@@ -402,12 +403,12 @@ func (a *App) appleList() {
 
 	// Mirror user filter input into f.filter synchronously.
 	ui.Watch(filterSig.Get, func(v, _ string) {
-		if v != lastSyncedFilter {
+		if v != f.lastSyncedFilter {
 			f.slideDir = 0
 			f.slideAt = time.Time{}
 		}
 		f.filter = v
-		lastSyncedFilter = v
+		f.lastSyncedFilter = v
 	})
 
 	// Poll sync status while a backend Apple library sync pass is running so
@@ -452,10 +453,7 @@ func (a *App) appleList() {
 	curFilter := func() string {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revLibraryUI.Get()
-		if f.filter != lastSyncedFilter {
-			return f.filter
-		}
-		return filterSig.Get()
+		return f.currentFilter(true)
 	}
 
 	curState := func() string {
@@ -891,6 +889,13 @@ func (a *App) appleUnavailableView() {
 			ui.Box().Style(style.Padding(4, 0, 0, 0)).Children(func() {
 				button(buttonPlain, locales.LibraryOpenAccountSettings(), icSettings).OnClick(func() {
 					a.GoSettings("account")
+				})
+			})
+		} else {
+			ui.Box().Style(style.Padding(4, 0, 0, 0)).Children(func() {
+				button(buttonPlain, locales.ActionTryAgain(), icSync).OnClick(func() {
+					a.Store.RetryAppleLibrary()
+					a.Sync()
 				})
 			})
 		}
@@ -1767,6 +1772,8 @@ func appleSongSubtitle(cur domain.AppleLibraryItem) string {
 func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 	it := ui.Untrack(curItem)
 	subFn := func() string { return appleSongSubtitle(curItem()) }
+	current := func() bool { return a.appleSongCurrent(curItem()) }
+	playing := func() bool { return current() && a.Player != nil && a.Player.playing.Get() }
 	renderArtwork := func(showOverlay bool) {
 		ui.Box().Style(style.Width(40), style.Height(40), style.NoShrink(true)).Children(func() {
 			widgets.Cover{
@@ -1787,12 +1794,35 @@ func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 			})
 			if showOverlay {
 				a.appleSongPlay(curItem)
+			} else {
+				ui.Show(current, func() {
+					ui.Box().Key("apple-song-active").PassThrough(true).Style(
+						style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(style.Fill), style.Height(style.Fill),
+						style.Align(style.Center), style.Justify(style.Center),
+						style.Radius(radiusInner), style.Background(style.RGBA(0, 0, 0, .42)),
+					).Children(func() {
+						ui.Icon(func() *ui.SVG {
+							if playing() {
+								return icPlayerPause
+							}
+							return icPlayerPlay
+						}).Style(style.FontSize(17), style.TextColor(deckWhite))
+					})
+				})
 			}
 		})
 	}
 	renderMeta := func() {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(func() string { return curItem().Name }).Style(appleSongTitle)
+			ui.Text(func() string { return curItem().Name }).Style(
+				appleSongTitle,
+				style.TextColor(func() style.Color {
+					if current() {
+						return adaptiveInk.Accent
+					}
+					return adaptiveInk.Fg
+				}),
+			)
 			ui.Show(func() bool { return subFn() != "" }, func() {
 				ui.Text(subFn).Style(appleTileSubtitle, style.TextColor(adaptiveInk.Muted))
 			})
@@ -1810,36 +1840,51 @@ func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 	).Children(func() {
 		ui.DynamicOn(a.isPhone, func(phone bool) {
 			if phone {
-				// On phone, tapping anywhere on the cover + title area plays
-				// the song directly instead of stamping a permanent dark play
-				// overlay across the small 40x40 artwork.
-				songHit := func() client.SearchHit {
-					cur := curItem()
-					return client.SearchHit{
-						Type: "song", ID: cur.CatalogID, Name: cur.Name, URL: cur.URL, Resource: cur.Resource,
-						ArtistName: cur.ArtistName, AlbumName: cur.AlbumName, ArtworkURL: cur.ArtworkURL, DurationMS: cur.DurationMS,
-					}
-				}
+				// On phone, tapping anywhere on the cover + title area plays or
+				// toggles the song directly instead of stamping a permanent dark
+				// play overlay across inactive 40x40 covers.
 				playable := func() bool {
-					return a.Player != nil && a.canPlaySong(songHit())
+					return a.Player != nil && a.canPlaySong(appleSongHit(curItem()))
 				}
-				btn := ui.ButtonBase().Key("apple-song-play-"+it.ID).Label(func() string { return curItem().Name }).Style(
-					style.Grow(1), style.Shrink(1), style.MinWidth(0),
-					style.MinHeight(48), style.Padding(4, 4), style.Gap(12),
-					style.Align(style.Center), style.Justify(style.Start),
-					style.Radius(radiusControl),
-					style.Cursor(func() style.CursorShape {
-						if playable() {
-							return style.CursorPointer
-						}
-						return style.CursorDefault
-					}),
-					style.When(playable, style.Pressed(style.Background(adaptiveInk.TrackPressed))),
-				)
+				active := func() bool {
+					return a.Player != nil && a.Player.Enabled() && current()
+				}
+				stateLabel := func() string {
+					if active() && a.Player.playing.Get() {
+						return locales.PlayerPause()
+					}
+					if active() || playable() {
+						return locales.PlayerPlay()
+					}
+					return ""
+				}
+				btn := ui.ButtonBase().Key("apple-song-play-"+it.ID).
+					Label(func() string { return curItem().Name }).
+					Description(stateLabel).
+					Style(
+						style.Grow(1), style.Shrink(1), style.MinWidth(0),
+						style.MinHeight(48), style.Padding(4, 4), style.Gap(12),
+						style.Align(style.Center), style.Justify(style.Start),
+						style.Radius(radiusControl),
+						style.Cursor(func() style.CursorShape {
+							if active() || playable() {
+								return style.CursorPointer
+							}
+							return style.CursorDefault
+						}),
+						style.When(func() bool { return active() || playable() }, style.Pressed(style.Background(adaptiveInk.TrackPressed))),
+					)
 				btn.OnClick(func() {
-					h := songHit()
-					if a.Player != nil && a.canPlaySong(h) {
-						a.playSong(h, a.appleLibraryAccount())
+					if a.Player == nil || !a.Player.Enabled() {
+						return
+					}
+					cur := curItem()
+					if current() {
+						a.Player.toggle()
+						return
+					}
+					if a.canPlaySong(appleSongHit(cur)) {
+						a.playAppleLibrarySong(cur)
 					}
 				})
 				btn.Children(func() {

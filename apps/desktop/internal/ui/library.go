@@ -13,11 +13,12 @@ import (
 // libraryForm is the Library screen's own state: its Apple list as the
 // segmented control holds it.
 type libraryForm struct {
-	apple     int
-	filter    string
-	appleSig  *ui.Signal[int]
-	filterSig *ui.Signal[string]
-	bulkOpen  *ui.Signal[bool]
+	apple            int
+	filter           string
+	lastSyncedFilter string
+	appleSig         *ui.Signal[int]
+	filterSig        *ui.Signal[string]
+	bulkOpen         *ui.Signal[bool]
 	// slideDir and slideAt track the active directional capsule switch for
 	// apple-stage's shared blur-out / crisp-slide-in stage transition.
 	slideDir int
@@ -34,10 +35,28 @@ func (f *libraryForm) ensureSignals() {
 	}
 	if f.filterSig == nil {
 		f.filterSig = ui.NewSignal(f.filter)
+		f.lastSyncedFilter = f.filter
 	}
 	if f.bulkOpen == nil {
 		f.bulkOpen = ui.NewSignal(false)
 	}
+}
+
+// currentFilter returns the active Apple library filter query, keeping
+// external plain-field mutations (including clears) in sync with filterSig.
+func (f *libraryForm) currentFilter(track bool) string {
+	var sigVal string
+	if f.filterSig != nil {
+		if track {
+			sigVal = f.filterSig.Get()
+		} else {
+			sigVal = f.filterSig.Peek()
+		}
+	}
+	if f.filter != f.lastSyncedFilter || f.filterSig == nil {
+		return f.filter
+	}
+	return sigVal
 }
 
 // libraryScreen shows the signed-in Apple Music account library lists.
