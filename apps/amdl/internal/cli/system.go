@@ -459,10 +459,11 @@ func serveLocal(e *env, background bool, listen string, withConsole bool, wasmDi
 		return err
 	}
 	b := local.Backend{
-		Dirs:        dirs,
-		LogOutput:   os.Stdout,
-		WASMDir:     or(wasmDir, e.Getenv("AMDL_WASM_DIR")),
-		WASMBaseURL: e.Getenv("AMDL_WASM_BASE_URL"),
+		Dirs:            dirs,
+		LogOutput:       os.Stdout,
+		WASMDir:         or(wasmDir, e.Getenv("AMDL_WASM_DIR")),
+		WASMBaseURL:     e.Getenv("AMDL_WASM_BASE_URL"),
+		CredentialVault: e.CredentialVault,
 	}
 	if withConsole {
 		b.Console = console.Handler()

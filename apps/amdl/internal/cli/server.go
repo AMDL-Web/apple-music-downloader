@@ -241,7 +241,7 @@ func (e *env) embed() (target, error) {
 		return target{URL: defaultURL, Name: "embedded"}, nil
 	}
 	e.note("starting the backend in this process (%s)", dirs.ServerDir())
-	r, err := local.Backend{Dirs: dirs}.Start()
+	r, err := local.Backend{Dirs: dirs, CredentialVault: e.CredentialVault}.Start()
 	if errors.Is(err, local.ErrBusy) {
 		// Another process holds the data directory and writes the runtime
 		// file once its backend answers.

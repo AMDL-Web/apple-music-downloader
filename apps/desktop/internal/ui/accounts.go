@@ -28,24 +28,31 @@ const (
 	accountIssueNone accountIssue = iota
 	accountIssueNeedsLogin
 	accountIssueDeviceLimit
+	accountIssueLocked
 )
 
 // activeAccountIssue returns the highest-priority warning across active,
-// enabled accounts (device limit before needs-login), skipping disabled or
-// non-active entries so navigation badges, click routing, and Account settings
-// stay consistent.
+// enabled accounts (locked, then device limit, then needs-login), skipping
+// disabled or non-active entries so navigation badges, click routing, and
+// Account settings stay consistent.
 func activeAccountIssue(accounts []client.Account) accountIssue {
-	var hasNeedsLogin bool
+	var hasDeviceLimit, hasNeedsLogin bool
 	for _, acc := range accounts {
 		if acc.State != client.AccountActive || !acc.Enabled {
 			continue
 		}
+		if acc.Locked {
+			return accountIssueLocked
+		}
 		if acc.DeviceLimitReached {
-			return accountIssueDeviceLimit
+			hasDeviceLimit = true
 		}
 		if acc.NeedsLogin {
 			hasNeedsLogin = true
 		}
+	}
+	if hasDeviceLimit {
+		return accountIssueDeviceLimit
 	}
 	if hasNeedsLogin {
 		return accountIssueNeedsLogin
@@ -134,8 +141,7 @@ func (a *App) accountList(canToggleAdd func() bool) {
 		if w == nil {
 			return false
 		}
-		st := accountState(w, sv.WrapperErr)
-		adding := f.adding && w.LoginSupported && !st.signIn
+		adding := f.adding && w.LoginSupported
 		return adding || l.LoginID != "" || l.Err != ""
 	}
 	isAdding := func() bool {
@@ -146,8 +152,7 @@ func (a *App) accountList(canToggleAdd func() bool) {
 		if w == nil {
 			return false
 		}
-		st := accountState(w, sv.WrapperErr)
-		return (f.adding && w.LoginSupported && !st.signIn) || l.LoginID != ""
+		return (f.adding && w.LoginSupported) || l.LoginID != ""
 	}
 
 	initOpen := ui.Untrack(inlineOpen)
@@ -191,6 +196,15 @@ func (a *App) accountList(canToggleAdd func() bool) {
 							})
 						})
 					})
+					ui.Show(func() bool {
+						_ = a.sig.revServer.Get()
+						_ = a.sig.appRuntime.Get()
+						return a.canManageLocalCredentials()
+					}, func() {
+						button(buttonPlain, locales.AccountImportCredentialsEllipsis(), nil).Key("account-import-btn").OnClick(func() {
+							a.startAccountBundleImport()
+						})
+					})
 					ui.Show(func() bool { return !a.isPhone() }, func() {
 						ui.Spacer()
 						for _, h := range []struct{ title, tip string }{
@@ -221,7 +235,10 @@ func (a *App) accountList(canToggleAdd func() bool) {
 					return
 				}
 				msg := locales.AccountNoticeNeedsLogin()
-				if kind == accountIssueDeviceLimit {
+				switch kind {
+				case accountIssueLocked:
+					msg = locales.AccountNoticeLocked()
+				case accountIssueDeviceLimit:
 					msg = locales.AccountNoticeDeviceLimit()
 				}
 				ui.Row().Key("account-issue-hint").Style(
@@ -316,7 +333,7 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 	initAcc := item.Peek()
 	id := initAcc.ID
 	canCheckSub := func(acc accountSnap) bool {
-		return acc.State == client.AccountActive && acc.Enabled && !acc.NeedsLogin
+		return acc.State == client.AccountActive && acc.Enabled && !acc.NeedsLogin && !acc.Locked
 	}
 	if canCheckSub(initAcc) {
 		ui.Current().Post(func() {
@@ -339,7 +356,8 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 		appleSig.Set(v[0] && v[2])
 	})
 	enabledMemo := item.Select(func(acc *accountSnap) bool { return acc.Enabled })
-	subDisabled := func() bool { return !enabledMemo.Get() }
+	lockedMemo := item.Select(func(acc *accountSnap) bool { return acc.State == client.AccountActive && acc.Locked })
+	subDisabled := func() bool { return !enabledMemo.Get() || lockedMemo.Get() }
 	disabledBadgeMemo := item.Select(func(acc *accountSnap) bool {
 		return acc.State == client.AccountActive && !acc.Enabled
 	})
@@ -347,6 +365,7 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 	type accStatusSnap struct {
 		state              string
 		enabled            bool
+		locked             bool
 		deviceLimitReached bool
 		needsLogin         bool
 	}
@@ -354,6 +373,7 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 		return accStatusSnap{
 			state:              acc.State,
 			enabled:            acc.Enabled,
+			locked:             acc.Locked,
 			deviceLimitReached: acc.DeviceLimitReached,
 			needsLogin:         acc.NeedsLogin,
 		}
@@ -377,9 +397,9 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 		}{kind: acc.SubKind, expNano: acc.SubExpiresNano}
 	})
 	manageMemo := item.Select(func(acc *accountSnap) bool {
-		return acc.State == client.AccountActive && acc.Enabled && (acc.DeviceLimitReached || acc.NeedsLogin)
+		return acc.State == client.AccountActive && acc.Enabled && !acc.Locked && (acc.DeviceLimitReached || acc.NeedsLogin)
 	})
-	reloginMemo := item.Select(func(acc *accountSnap) bool { return acc.Enabled && acc.NeedsLogin })
+	reloginMemo := item.Select(func(acc *accountSnap) bool { return acc.Enabled && !acc.Locked && acc.NeedsLogin })
 
 	renderStatusDot := func(statusFn func() (style.Color, string, style.Color)) {
 		stateText := func() string {
@@ -415,6 +435,46 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 			})
 			ui.Show(disabledBadgeMemo.Get, func() {
 				chip(locales.AccountStatusDisabled(), adaptiveInk.Faint).Style(style.NoShrink(true), style.Background(adaptiveInk.Wash))
+			})
+			ui.Show(lockedMemo.Get, func() {
+				chip(locales.AccountStatusLocked(), adaptiveInk.Warn).Style(style.NoShrink(true))
+			})
+			ui.Show(func() bool {
+				_ = a.sig.appRuntime.Get()
+				return lockedMemo.Get() && a.canManageLocalCredentials()
+			}, func() {
+				button(buttonPlain, locales.AccountResetAndSignIn(), nil).Label(func() string {
+					return locales.AccountResetAndSignInFor(labelMemo.Get())
+				}).OnClick(func() {
+					acc := item.Peek()
+					name := accountSnapLabel(acc)
+					appleID := acc.Name
+					a.openConfirm(&pendingChange{
+						open:   true,
+						danger: true,
+						verb:   locales.AccountResetConfirmVerb(),
+						title:  locales.AccountResetLockedTitle(name),
+						body:   locales.AccountResetLockedBody(),
+						apply: func() {
+							a.Act.ResetLockedAccount(id, func(errText string) {
+								if errText != "" {
+									a.Store.AccountNotice(errText, true)
+									a.Sync()
+									return
+								}
+								a.set.login.ensureSignals()
+								a.set.login.adding = true
+								a.set.login.user = appleID
+								a.set.login.pass = ""
+								a.set.login.code = ""
+								a.set.login.userSig.Set(appleID)
+								a.set.login.passSig.Set("")
+								a.set.login.codeSig.Set("")
+								a.Sync()
+							})
+						},
+					})
+				})
 			})
 			ui.DynamicOn(subInfoMemo.Get, func(sub struct {
 				kind    uint8
@@ -529,27 +589,51 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 					a.Sync()
 				})
 			}
-			if acc.Enabled && !first {
+			if acc.Enabled && !first && !acc.Locked {
 				m.Item(locales.AccountMakeDefault()).OnClick(func() {
 					s.SetDefaultAccount(id)
 					a.Sync()
 				})
 			}
-			m.Separator()
-			if acc.State == client.AccountActive {
+			if acc.State == client.AccountActive && !acc.Locked {
+				m.Separator()
 				m.Item(locales.AccountManageDevicesEllipsis()).OnClick(func() {
 					s.OpenDeviceSlots(id, name, acc.Name)
 					a.Sync()
 				})
-				m.Separator()
+				if a.canManageLocalCredentials() {
+					m.Item(locales.AccountExportCredentialsEllipsis()).OnClick(func() {
+						a.openConfirm(&pendingChange{
+							open:   true,
+							danger: true,
+							verb:   locales.ActionExport(),
+							title:  locales.AccountExportTitle(name),
+							body:   locales.AccountExportBody(),
+							apply: func() {
+								a.Act.ExportAccountBundle(id, acc.Name, func(savedName, errText string) {
+									switch {
+									case errText != "":
+										a.Store.AccountNotice(errText, true)
+									case savedName != "":
+										a.Store.AccountNotice(locales.AccountExportSaved(savedName), false)
+									}
+									a.Sync()
+								})
+							},
+						})
+					})
+				}
 			}
-			m.Item(locales.AccountRemoveEllipsis()).OnClick(func() {
-				a.openConfirm(&pendingChange{open: true, danger: true, verb: locales.ActionRemove(),
-					title: locales.AccountRemoveTitle(name),
-					body:  locales.AccountRemoveBody(),
-					apply: func() { s.DeleteAccount(id, name) },
+			if !acc.Locked {
+				m.Separator()
+				m.Item(locales.AccountRemoveEllipsis()).OnClick(func() {
+					a.openConfirm(&pendingChange{open: true, danger: true, verb: locales.ActionRemove(),
+						title: locales.AccountRemoveTitle(name),
+						body:  locales.AccountRemoveBody(),
+						apply: func() { s.DeleteAccount(id, name) },
+					})
 				})
-			})
+			}
 		}).Label(func() string {
 			return locales.AccountMoreActionsFor(labelMemo.Get())
 		})
@@ -560,6 +644,8 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 		switch {
 		case st.state != client.AccountActive:
 			dot, state, fg = adaptiveInk.Faint, locales.AccountStatusMissing(), adaptiveInk.Muted
+		case st.locked:
+			dot, state = adaptiveInk.Warn, locales.AccountStatusLocked()
 		case !st.enabled:
 			dot, state, fg = adaptiveInk.Faint, locales.AccountStatusDisabled(), adaptiveInk.Muted
 		case st.deviceLimitReached:

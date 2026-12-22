@@ -11,6 +11,7 @@ import (
 
 	amdlcli "amdl/apps/amdl/cli"
 	"amdl/apps/desktop/internal/cliinstall"
+	"amdl/apps/desktop/internal/credvault"
 )
 
 const (
@@ -41,7 +42,8 @@ func maybeRunCLI() (bool, int) {
 	attachParentConsole()
 	exe, prefix := resolveCLIExecutable(runtime.GOOS, os.Args[0], os.Getenv(envCLIExe), os.Executable)
 	opts := amdlcli.Options{
-		ExePrefixArgs: prefix,
+		ExePrefixArgs:   prefix,
+		CredentialVault: credvault.New(),
 	}
 	if exe != "" {
 		opts.Executable = func() (string, error) { return exe, nil }

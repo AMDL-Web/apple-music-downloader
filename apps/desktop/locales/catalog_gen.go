@@ -19236,3 +19236,339 @@ func UpdatesNotesMultiVersion(count string) string {
 func (msgs Messages) UpdatesNotesMultiVersion(count string) string {
 	return Catalog.Format(msgs.locale, "updatesNotesMultiVersion", map[string]any{"count": count})
 }
+
+// AccountProtectionKeychain says "Credentials encrypted with macOS Keychain"
+// in the language the app shows.
+func AccountProtectionKeychain() string {
+	return Catalog.Say("accountProtectionKeychain", nil)
+}
+
+// AccountProtectionKeychain says "Credentials encrypted with macOS Keychain"
+// in the language of msgs.
+func (msgs Messages) AccountProtectionKeychain() string {
+	return Catalog.Format(msgs.locale, "accountProtectionKeychain", nil)
+}
+
+// AccountProtectionWinCred says "Credentials encrypted with Windows Credential Manager"
+// in the language the app shows.
+func AccountProtectionWinCred() string {
+	return Catalog.Say("accountProtectionWinCred", nil)
+}
+
+// AccountProtectionWinCred says "Credentials encrypted with Windows Credential Manager"
+// in the language of msgs.
+func (msgs Messages) AccountProtectionWinCred() string {
+	return Catalog.Format(msgs.locale, "accountProtectionWinCred", nil)
+}
+
+// AccountProtectionLinuxKeyring says "Credentials encrypted with system keyring"
+// in the language the app shows.
+func AccountProtectionLinuxKeyring() string {
+	return Catalog.Say("accountProtectionLinuxKeyring", nil)
+}
+
+// AccountProtectionLinuxKeyring says "Credentials encrypted with system keyring"
+// in the language of msgs.
+func (msgs Messages) AccountProtectionLinuxKeyring() string {
+	return Catalog.Format(msgs.locale, "accountProtectionLinuxKeyring", nil)
+}
+
+// AccountProtectionEnvKey says "Credentials encrypted with environment key"
+// in the language the app shows.
+func AccountProtectionEnvKey() string {
+	return Catalog.Say("accountProtectionEnvKey", nil)
+}
+
+// AccountProtectionEnvKey says "Credentials encrypted with environment key"
+// in the language of msgs.
+func (msgs Messages) AccountProtectionEnvKey() string {
+	return Catalog.Format(msgs.locale, "accountProtectionEnvKey", nil)
+}
+
+// AccountProtectionFile says "Credentials stored in local files (0600)"
+// in the language the app shows.
+func AccountProtectionFile() string {
+	return Catalog.Say("accountProtectionFile", nil)
+}
+
+// AccountProtectionFile says "Credentials stored in local files (0600)"
+// in the language of msgs.
+func (msgs Messages) AccountProtectionFile() string {
+	return Catalog.Format(msgs.locale, "accountProtectionFile", nil)
+}
+
+// AccountProtectionFileUnsupported says "Local files (0600) · system vault unavailable"
+// in the language the app shows.
+func AccountProtectionFileUnsupported() string {
+	return Catalog.Say("accountProtectionFileUnsupported", nil)
+}
+
+// AccountProtectionFileUnsupported says "Local files (0600) · system vault unavailable"
+// in the language of msgs.
+func (msgs Messages) AccountProtectionFileUnsupported() string {
+	return Catalog.Format(msgs.locale, "accountProtectionFileUnsupported", nil)
+}
+
+// AccountProtectionFileCanceled says "Local files (0600) · keyring unlock canceled"
+// in the language the app shows.
+func AccountProtectionFileCanceled() string {
+	return Catalog.Say("accountProtectionFileCanceled", nil)
+}
+
+// AccountProtectionFileCanceled says "Local files (0600) · keyring unlock canceled"
+// in the language of msgs.
+func (msgs Messages) AccountProtectionFileCanceled() string {
+	return Catalog.Format(msgs.locale, "accountProtectionFileCanceled", nil)
+}
+
+// AccountProtectionFileDegraded says "Local files (0600) · keyring unavailable"
+// in the language the app shows.
+func AccountProtectionFileDegraded() string {
+	return Catalog.Say("accountProtectionFileDegraded", nil)
+}
+
+// AccountProtectionFileDegraded says "Local files (0600) · keyring unavailable"
+// in the language of msgs.
+func (msgs Messages) AccountProtectionFileDegraded() string {
+	return Catalog.Format(msgs.locale, "accountProtectionFileDegraded", nil)
+}
+
+// AccountStatusLocked says "Credentials locked"
+// in the language the app shows.
+func AccountStatusLocked() string {
+	return Catalog.Say("accountStatusLocked", nil)
+}
+
+// AccountStatusLocked says "Credentials locked"
+// in the language of msgs.
+func (msgs Messages) AccountStatusLocked() string {
+	return Catalog.Format(msgs.locale, "accountStatusLocked", nil)
+}
+
+// AccountNoticeLocked says "Locked credentials cannot be unlocked with the current key. Reset and sign in again."
+// in the language the app shows.
+func AccountNoticeLocked() string {
+	return Catalog.Say("accountNoticeLocked", nil)
+}
+
+// AccountNoticeLocked says "Locked credentials cannot be unlocked with the current key. Reset and sign in again."
+// in the language of msgs.
+func (msgs Messages) AccountNoticeLocked() string {
+	return Catalog.Format(msgs.locale, "accountNoticeLocked", nil)
+}
+
+// SidebarAccountLocked says "Credentials locked"
+// in the language the app shows.
+func SidebarAccountLocked() string {
+	return Catalog.Say("sidebarAccountLocked", nil)
+}
+
+// SidebarAccountLocked says "Credentials locked"
+// in the language of msgs.
+func (msgs Messages) SidebarAccountLocked() string {
+	return Catalog.Format(msgs.locale, "sidebarAccountLocked", nil)
+}
+
+// AccountResetAndSignIn says "Reset & sign in"
+// in the language the app shows.
+func AccountResetAndSignIn() string {
+	return Catalog.Say("accountResetAndSignIn", nil)
+}
+
+// AccountResetAndSignIn says "Reset & sign in"
+// in the language of msgs.
+func (msgs Messages) AccountResetAndSignIn() string {
+	return Catalog.Format(msgs.locale, "accountResetAndSignIn", nil)
+}
+
+// AccountResetAndSignInFor says "Reset locked credentials for {name}"
+// in the language the app shows.
+func AccountResetAndSignInFor(name string) string {
+	return Catalog.Say("accountResetAndSignInFor", map[string]any{"name": name})
+}
+
+// AccountResetAndSignInFor says "Reset locked credentials for {name}"
+// in the language of msgs.
+func (msgs Messages) AccountResetAndSignInFor(name string) string {
+	return Catalog.Format(msgs.locale, "accountResetAndSignInFor", map[string]any{"name": name})
+}
+
+// AccountResetConfirmVerb says "Reset"
+// in the language the app shows.
+func AccountResetConfirmVerb() string {
+	return Catalog.Say("accountResetConfirmVerb", nil)
+}
+
+// AccountResetConfirmVerb says "Reset"
+// in the language of msgs.
+func (msgs Messages) AccountResetConfirmVerb() string {
+	return Catalog.Format(msgs.locale, "accountResetConfirmVerb", nil)
+}
+
+// AccountResetLockedTitle says "Reset credentials for {name}?"
+// in the language the app shows.
+func AccountResetLockedTitle(name string) string {
+	return Catalog.Say("accountResetLockedTitle", map[string]any{"name": name})
+}
+
+// AccountResetLockedTitle says "Reset credentials for {name}?"
+// in the language of msgs.
+func (msgs Messages) AccountResetLockedTitle(name string) string {
+	return Catalog.Format(msgs.locale, "accountResetLockedTitle", map[string]any{"name": name})
+}
+
+// AccountResetLockedBody says "Removes the locked credential files so you can sign in again."
+// in the language the app shows.
+func AccountResetLockedBody() string {
+	return Catalog.Say("accountResetLockedBody", nil)
+}
+
+// AccountResetLockedBody says "Removes the locked credential files so you can sign in again."
+// in the language of msgs.
+func (msgs Messages) AccountResetLockedBody() string {
+	return Catalog.Format(msgs.locale, "accountResetLockedBody", nil)
+}
+
+// AccountExportCredentialsEllipsis says "Export credentials…"
+// in the language the app shows.
+func AccountExportCredentialsEllipsis() string {
+	return Catalog.Say("accountExportCredentialsEllipsis", nil)
+}
+
+// AccountExportCredentialsEllipsis says "Export credentials…"
+// in the language of msgs.
+func (msgs Messages) AccountExportCredentialsEllipsis() string {
+	return Catalog.Format(msgs.locale, "accountExportCredentialsEllipsis", nil)
+}
+
+// AccountImportCredentialsEllipsis says "Import credentials…"
+// in the language the app shows.
+func AccountImportCredentialsEllipsis() string {
+	return Catalog.Say("accountImportCredentialsEllipsis", nil)
+}
+
+// AccountImportCredentialsEllipsis says "Import credentials…"
+// in the language of msgs.
+func (msgs Messages) AccountImportCredentialsEllipsis() string {
+	return Catalog.Format(msgs.locale, "accountImportCredentialsEllipsis", nil)
+}
+
+// ActionExport says "Export"
+// in the language the app shows.
+func ActionExport() string {
+	return Catalog.Say("actionExport", nil)
+}
+
+// ActionExport says "Export"
+// in the language of msgs.
+func (msgs Messages) ActionExport() string {
+	return Catalog.Format(msgs.locale, "actionExport", nil)
+}
+
+// ActionOverwrite says "Overwrite"
+// in the language the app shows.
+func ActionOverwrite() string {
+	return Catalog.Say("actionOverwrite", nil)
+}
+
+// ActionOverwrite says "Overwrite"
+// in the language of msgs.
+func (msgs Messages) ActionOverwrite() string {
+	return Catalog.Format(msgs.locale, "actionOverwrite", nil)
+}
+
+// AccountExportTitle says "Export credentials for {name}?"
+// in the language the app shows.
+func AccountExportTitle(name string) string {
+	return Catalog.Say("accountExportTitle", map[string]any{"name": name})
+}
+
+// AccountExportTitle says "Export credentials for {name}?"
+// in the language of msgs.
+func (msgs Messages) AccountExportTitle(name string) string {
+	return Catalog.Format(msgs.locale, "accountExportTitle", map[string]any{"name": name})
+}
+
+// AccountExportBody says "The ZIP contains unencrypted login credentials. Keep it private."
+// in the language the app shows.
+func AccountExportBody() string {
+	return Catalog.Say("accountExportBody", nil)
+}
+
+// AccountExportBody says "The ZIP contains unencrypted login credentials. Keep it private."
+// in the language of msgs.
+func (msgs Messages) AccountExportBody() string {
+	return Catalog.Format(msgs.locale, "accountExportBody", nil)
+}
+
+// AccountExportSaved says "Exported credentials to {name}"
+// in the language the app shows.
+func AccountExportSaved(name string) string {
+	return Catalog.Say("accountExportSaved", map[string]any{"name": name})
+}
+
+// AccountExportSaved says "Exported credentials to {name}"
+// in the language of msgs.
+func (msgs Messages) AccountExportSaved(name string) string {
+	return Catalog.Format(msgs.locale, "accountExportSaved", map[string]any{"name": name})
+}
+
+// AccountImportOverwriteTitle says "Overwrite existing account?"
+// in the language the app shows.
+func AccountImportOverwriteTitle() string {
+	return Catalog.Say("accountImportOverwriteTitle", nil)
+}
+
+// AccountImportOverwriteTitle says "Overwrite existing account?"
+// in the language of msgs.
+func (msgs Messages) AccountImportOverwriteTitle() string {
+	return Catalog.Format(msgs.locale, "accountImportOverwriteTitle", nil)
+}
+
+// AccountImportOverwriteBody says "This replaces the saved credentials for this account."
+// in the language the app shows.
+func AccountImportOverwriteBody() string {
+	return Catalog.Say("accountImportOverwriteBody", nil)
+}
+
+// AccountImportOverwriteBody says "This replaces the saved credentials for this account."
+// in the language of msgs.
+func (msgs Messages) AccountImportOverwriteBody() string {
+	return Catalog.Format(msgs.locale, "accountImportOverwriteBody", nil)
+}
+
+// AccountImportSuccess says "Imported account {name}"
+// in the language the app shows.
+func AccountImportSuccess(name string) string {
+	return Catalog.Say("accountImportSuccess", map[string]any{"name": name})
+}
+
+// AccountImportSuccess says "Imported account {name}"
+// in the language of msgs.
+func (msgs Messages) AccountImportSuccess(name string) string {
+	return Catalog.Format(msgs.locale, "accountImportSuccess", map[string]any{"name": name})
+}
+
+// DialogExportCredentials says "Export account credentials"
+// in the language the app shows.
+func DialogExportCredentials() string {
+	return Catalog.Say("dialogExportCredentials", nil)
+}
+
+// DialogExportCredentials says "Export account credentials"
+// in the language of msgs.
+func (msgs Messages) DialogExportCredentials() string {
+	return Catalog.Format(msgs.locale, "dialogExportCredentials", nil)
+}
+
+// DialogImportCredentials says "Import account credentials"
+// in the language the app shows.
+func DialogImportCredentials() string {
+	return Catalog.Say("dialogImportCredentials", nil)
+}
+
+// DialogImportCredentials says "Import account credentials"
+// in the language of msgs.
+func (msgs Messages) DialogImportCredentials() string {
+	return Catalog.Format(msgs.locale, "dialogImportCredentials", nil)
+}

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"amdl/internal/config"
+	"amdl/internal/credstore"
 	"amdl/internal/logging"
 
 	"github.com/SyngUp/amcore-hiro-go"
@@ -47,6 +48,8 @@ var (
 	ErrSessionExpired       = errors.New("session expired")
 	ErrReauthRequired       = errors.New("fresh authentication required")
 	ErrDeviceLimitReached   = errors.New("device slot limit reached")
+	ErrCredentialLocked     = errors.New("account credentials are locked")
+	ErrAccountExists        = errors.New("account already exists")
 )
 
 const (
@@ -69,6 +72,7 @@ type Instance struct {
 	Name               string `json:"name"`
 	Region             string `json:"region"`
 	Ready              bool   `json:"ready"`
+	Locked             bool   `json:"locked,omitempty"`
 	NeedsLogin         bool   `json:"needs_login,omitempty"`
 	DeviceLimitReached bool   `json:"device_limit_reached,omitempty"`
 }
@@ -127,20 +131,22 @@ type RemoteStatus struct {
 // Status is the engine's account and region state as GET /api/v1/wrapper/status
 // returns it. Regions is never nil, so it encodes as [] when empty.
 type Status struct {
-	Ready          bool          `json:"ready"`
-	LoggedIn       bool          `json:"logged_in"`
-	Regions        []string      `json:"regions"`
-	LoginSupported bool          `json:"login_supported"`
-	Remote         *RemoteStatus `json:"remote,omitempty"`
-	Instances      []Instance    `json:"-"`
-	Listed         bool          `json:"-"`
-	Name           string        `json:"-"`
+	Ready                bool              `json:"ready"`
+	LoggedIn             bool              `json:"logged_in"`
+	Regions              []string          `json:"regions"`
+	LoginSupported       bool              `json:"login_supported"`
+	CredentialProtection *credstore.Status `json:"credential_protection,omitempty"`
+	Remote               *RemoteStatus     `json:"remote,omitempty"`
+	Instances            []Instance        `json:"-"`
+	Listed               bool              `json:"-"`
+	Name                 string            `json:"-"`
 }
 
 // Client wraps an in-process *amcore.Manager together with an optional
 // decrypt-only remote wrapper (*amwrapper.Client).
 type Client struct {
-	mgr *amcore.Manager
+	mgr            *amcore.Manager
+	credProtection *credstore.Status
 
 	stateMu             sync.RWMutex
 	health              amcore.AccountHealth
@@ -431,12 +437,14 @@ func (c *Client) observeError(ctx context.Context, selector string, err error) {
 // OpenOptions configures Open for the in-process native Apple Music engine and
 // optional remote wrapper compatibility backend.
 type OpenOptions struct {
-	KeyCacheDir       string
-	MigrateFrom       string
-	HTTPClient        *http.Client
-	AMPClient         *ampapi.Client
-	Wrapper           config.WrapperConfig
-	MaxRemoteParallel int
+	KeyCacheDir          string
+	MigrateFrom          string
+	HTTPClient           *http.Client
+	AMPClient            *ampapi.Client
+	Wrapper              config.WrapperConfig
+	MaxRemoteParallel    int
+	StorageCodec         amcore.StorageCodec
+	CredentialProtection *credstore.Status
 }
 
 // PlaybackRouteObserver receives pooled playback routing events (same-region
@@ -528,12 +536,17 @@ func Open(stateDir string, opts OpenOptions) (*Client, error) {
 		maxRemoteParallel: opts.MaxRemoteParallel,
 		httpClient:        opts.HTTPClient,
 	}
+	if opts.CredentialProtection != nil {
+		cp := *opts.CredentialProtection
+		c.credProtection = &cp
+	}
 	mgr, err := amcore.Open(stateDir, amcore.ManagerOptions{
 		KeyCacheDir:     opts.KeyCacheDir,
 		HTTPClient:      opts.HTTPClient,
 		AMPClient:       opts.AMPClient,
 		CrossRegionMode: amcore.CrossRegionEAFP,
 		Health:          &c.health,
+		StorageCodec:    opts.StorageCodec,
 		OnAccountOutcome: func(accountID string, err error) {
 			c.observeError(context.Background(), accountID, err)
 		},
@@ -704,6 +717,21 @@ func (c *Client) HasReadyLocalAccount(selector string) bool {
 		}
 	}
 	return false
+}
+
+// LockedAccountIDs returns the IDs of local accounts whose encrypted on-disk
+// credentials could not be unlocked at startup (in-memory read, zero network I/O).
+func (c *Client) LockedAccountIDs() []string {
+	if c == nil {
+		return nil
+	}
+	var ids []string
+	for _, a := range c.localAccounts() {
+		if a.Locked && a.ID != "" {
+			ids = append(ids, a.ID)
+		}
+	}
+	return ids
 }
 
 // SetPlaybackChangeHandler notifies the embedded player after a scheduling
@@ -1254,7 +1282,7 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	localRegions := make([]string, 0, len(accts))
 	seenRegions := make(map[string]struct{}, len(accts))
 	for _, a := range accts {
-		if c.isSchedulingExcluded(a.ID) {
+		if a.Locked || c.isSchedulingExcluded(a.ID) {
 			continue
 		}
 		reg := strings.ToLower(strings.TrimSpace(a.Region))
@@ -1268,27 +1296,50 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	}
 	instances := make([]Instance, 0, len(accts))
 	now := c.now()
+	hasReadyLocal := false
 	for _, a := range accts {
+		if a.Locked {
+			instances = append(instances, Instance{
+				ID:         a.ID,
+				Name:       a.Name,
+				Region:     a.Region,
+				Ready:      false,
+				Locked:     true,
+				NeedsLogin: false,
+			})
+			continue
+		}
 		state := c.health.State(a.ID)
 		expired := state.SessionExpired
 		deviceLimited := now.Before(state.DeviceLimitUntil)
+		ready := a.Ready && !expired && !deviceLimited
+		if ready {
+			hasReadyLocal = true
+		}
 		instances = append(instances, Instance{
 			ID:                 a.ID,
 			Name:               a.Name,
 			Region:             a.Region,
-			Ready:              a.Ready && !expired && !deviceLimited,
+			Ready:              ready,
 			NeedsLogin:         expired || !a.Ready,
 			DeviceLimitReached: deviceLimited,
 		})
 	}
 
+	var credProt *credstore.Status
+	if c.credProtection != nil {
+		cp := *c.credProtection
+		credProt = &cp
+	}
+
 	out := Status{
-		Ready:          true,
-		LoggedIn:       len(accts) > 0,
-		Regions:        append([]string{}, localRegions...),
-		LoginSupported: true,
-		Instances:      instances,
-		Listed:         true,
+		Ready:                true,
+		LoggedIn:             hasReadyLocal,
+		Regions:              append([]string{}, localRegions...),
+		LoginSupported:       true,
+		CredentialProtection: credProt,
+		Instances:            instances,
+		Listed:               true,
 	}
 
 	if rc != nil {
@@ -1485,6 +1536,52 @@ func (c *Client) LogoutAccount(_ context.Context, id string) error {
 	}
 	c.clearAccountFailures(id)
 	return mapError(c.mgr.RemoveAccount(id))
+}
+
+// ExportAccountFiles returns validated plaintext account files for in-process
+// desktop export. Never exposed over unauthenticated HTTP.
+func (c *Client) ExportAccountFiles(selector string) (amcore.AccountFiles, error) {
+	if c == nil || c.mgr == nil {
+		return amcore.AccountFiles{}, ErrUnavailable
+	}
+	files, err := c.mgr.ExportAccountFiles(selector)
+	if err != nil {
+		return amcore.AccountFiles{}, mapError(err)
+	}
+	return files, nil
+}
+
+// ImportAccountFiles imports validated plaintext account files in-process.
+func (c *Client) ImportAccountFiles(ctx context.Context, files amcore.AccountFiles, overwrite bool) (amcore.AccountInfo, error) {
+	if c == nil || c.mgr == nil {
+		return amcore.AccountInfo{}, ErrUnavailable
+	}
+	info, err := c.mgr.ImportAccountFiles(ctx, files, overwrite)
+	if err != nil {
+		return amcore.AccountInfo{}, mapError(err)
+	}
+	if info.ID != "" {
+		c.clearAccountFailures(info.ID)
+	}
+	if info.Name != "" {
+		c.clearAccountFailures(info.Name)
+	}
+	c.playbackChanged()
+	return info, nil
+}
+
+// ResetLockedAccount explicitly removes confirmed credential files of a locked
+// account so the user can sign in again.
+func (c *Client) ResetLockedAccount(selector string) error {
+	if c == nil || c.mgr == nil {
+		return ErrUnavailable
+	}
+	if err := c.mgr.ResetLockedAccount(selector); err != nil {
+		return mapError(err)
+	}
+	c.clearAccountFailures(selector)
+	c.playbackChanged()
+	return nil
 }
 
 // MusicToken mints or returns a cached media-user-token for instance (empty
@@ -1941,6 +2038,10 @@ func mapError(err error) error {
 		return fmt.Errorf("%w: %v", ErrLoginSessionNotFound, err)
 	case errors.Is(err, amcore.ErrAccountNotFound):
 		return fmt.Errorf("%w: %v", ErrAccountNotFound, err)
+	case errors.Is(err, amcore.ErrCredentialLocked):
+		return fmt.Errorf("%w: %v", ErrCredentialLocked, err)
+	case errors.Is(err, amcore.ErrAccountExists):
+		return fmt.Errorf("%w: %v", ErrAccountExists, err)
 	case errors.Is(err, amcore.ErrNoAccount):
 		return fmt.Errorf("%w: %v", ErrNoToken, err)
 	case errors.Is(err, amcore.ErrUnauthorized):

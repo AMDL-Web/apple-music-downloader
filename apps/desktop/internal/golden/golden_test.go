@@ -666,6 +666,10 @@ func (actions) SkipLegacyWrapper()                     {}
 func (actions) ExportRuleJSON(string, string, func(bool, error))                   {}
 func (actions) ExportPortableConfig(func(string, string))                          {}
 func (actions) ImportPortableConfig(func(client.ConfigImportResult, bool, string)) {}
+func (actions) CanManageLocalCredentials() bool                                    { return false }
+func (actions) ExportAccountBundle(string, string, func(string, string))           {}
+func (actions) ImportAccountBundle(func(appui.AccountImportResult))                {}
+func (actions) ResetLockedAccount(string, func(string))                            {}
 func (actions) CLIStatus() cliinstall.Status {
 	return cliinstall.Status{State: cliinstall.StateNotInstalled}
 }

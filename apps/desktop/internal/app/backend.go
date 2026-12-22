@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"amdl/apps/desktop/internal/credvault"
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/internal/client"
@@ -76,7 +77,11 @@ func (a *App) clearLegacyWrapper(ctx context.Context) error {
 
 // localBackend is the backend standalone mode runs, from the settings.
 func (a *App) localBackend() local.Backend {
-	return local.Backend{Dirs: a.localDirs()}
+	return local.Backend{
+		Dirs:                   a.localDirs(),
+		CredentialVault:        credvault.New(),
+		DisableCredentialVault: a.opts.DataDir != "",
+	}
 }
 
 // startOrAttach returns this computer's backend: another process's, named by

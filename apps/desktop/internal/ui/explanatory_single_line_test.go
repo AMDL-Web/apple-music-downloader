@@ -452,6 +452,19 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("remote-wrapper-paused-detail", locales.RemoteWrapperPausedDetail(), 520, 11.5, 1.45)
 			assertOneLineInBox("account-notice-limit", locales.AccountNoticeDeviceLimit(), 742, 12, 1.45)
 			assertOneLineInBox("account-notice-login", locales.AccountNoticeNeedsLogin(), 742, 12, 1.45)
+			assertOneLineInBox("account-notice-locked", locales.AccountNoticeLocked(), 742, 12, 1.45)
+			for name, txt := range map[string]string{
+				"account-prot-keychain":    locales.AccountProtectionKeychain(),
+				"account-prot-wincred":     locales.AccountProtectionWinCred(),
+				"account-prot-linux":       locales.AccountProtectionLinuxKeyring(),
+				"account-prot-env":         locales.AccountProtectionEnvKey(),
+				"account-prot-file":        locales.AccountProtectionFile(),
+				"account-prot-unsupported": locales.AccountProtectionFileUnsupported(),
+				"account-prot-canceled":    locales.AccountProtectionFileCanceled(),
+				"account-prot-degraded":    locales.AccountProtectionFileDegraded(),
+			} {
+				assertOneLineInBox(name, txt, 720, 12.5, 1.45)
+			}
 			for name, txt := range map[string]string{
 				"storage-same-disk":           locales.StorageSameDiskBody(),
 				"storage-same-fs":             locales.StorageSameFSBody(),
@@ -499,12 +512,15 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 
 			// --- 6. Confirmation Dialogs, Device Sheet, Library & Artist Dialogs ---
 			for name, txt := range map[string]string{
-				"confirm-folder":      locales.FieldConfirmFolderBody(),
-				"confirm-names":       locales.FieldConfirmNamesBody(),
-				"confirm-move-temp":   locales.StorageConfirmMoveBody(),
-				"account-remove":      locales.AccountRemoveBody(),
-				"account-sync-reset":  locales.AccountSyncResetAccountBody("demo@example.com"),
-				"library-bulk-albums": locales.LibraryBulkAlbumsNote(),
+				"confirm-folder":           locales.FieldConfirmFolderBody(),
+				"confirm-names":            locales.FieldConfirmNamesBody(),
+				"confirm-move-temp":        locales.StorageConfirmMoveBody(),
+				"account-remove":           locales.AccountRemoveBody(),
+				"account-export-warning":   locales.AccountExportBody(),
+				"account-import-overwrite": locales.AccountImportOverwriteBody(),
+				"account-reset-locked":     locales.AccountResetLockedBody(),
+				"account-sync-reset":       locales.AccountSyncResetAccountBody("demo@example.com"),
+				"library-bulk-albums":      locales.LibraryBulkAlbumsNote(),
 			} {
 				assertOneLineInBox(name, txt, 428, 12.5, 1.45)
 			}

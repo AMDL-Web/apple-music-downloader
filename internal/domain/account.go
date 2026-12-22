@@ -52,4 +52,7 @@ type Account struct {
 	// 10-device authorization limit (3058) and is temporarily avoided until
 	// a device slot is unbound or cooldown elapses.
 	DeviceLimitReached bool `json:"device_limit_reached,omitempty"`
+	// Locked is an active account whose encrypted on-disk credentials cannot be
+	// unlocked with the current master key (distinct from NeedsLogin).
+	Locked bool `json:"locked,omitempty"`
 }

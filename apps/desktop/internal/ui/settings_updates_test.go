@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -294,9 +295,16 @@ func TestSettingsUpdatesBreakingRequiresReviewAndManualInstall(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	var installed atomic.Bool
+	installedCh := make(chan struct{}, 1)
+	posted := make(chan func(), 16)
 	a, _ := newTestApp(remoteSettings())
 	a.Settings.AutoDownloadUpdates = true
-	u := updater.New(func(fn func()) { fn() }, updater.Deps{
+	u := updater.New(func(fn func()) {
+		select {
+		case posted <- fn:
+		default:
+		}
+	}, updater.Deps{
 		Enabled:        func() bool { return true },
 		CurrentVersion: func() string { return "2.7.0" },
 	})
@@ -321,6 +329,10 @@ Major breaking upgrade.
 		ReleaseURL: "https://example.test/v3.0.0",
 		Install: func(context.Context, func(int64, int64)) error {
 			installed.Store(true)
+			select {
+			case installedCh <- struct{}{}:
+			default:
+			}
 			return nil
 		},
 	}
@@ -353,8 +365,18 @@ Major breaking upgrade.
 	if err := tt.Click("Install manually"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	if !installed.Load() {
+	select {
+	case <-installedCh:
+	case <-time.After(2 * time.Second):
 		t.Fatal("clicking Install manually did not start installation")
+	}
+	for {
+		select {
+		case fn := <-posted:
+			fn()
+		default:
+			tt.Frame()
+			return
+		}
 	}
 }

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  MyGo passes macos.entitlements directly to `codesign --entitlements` without
+  Xcode $(AppIdentifierPrefix) expansion, so the Apple Team ID prefix must be
+  expanded here. Forks signed with another Apple Team ID should pass a custom
+  entitlements plist via MACOS_ENTITLEMENTS.
+-->
+<plist version="1.0">
+<dict>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>2VTXNMR2GL.me.lyjw.amdl</string>
+	</array>
+</dict>
+</plist>

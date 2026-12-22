@@ -342,6 +342,8 @@ func (a *App) serverState() serverStatus {
 		st.word, st.tone = locales.SidebarOffline(), toneBad
 	case a.Store.Conn.Phase == client.Connecting:
 		st.word, st.tone = locales.SidebarConnecting(), toneWait
+	case issue == accountIssueLocked:
+		st.word, st.tone = locales.SidebarAccountLocked(), toneWait
 	case issue == accountIssueDeviceLimit:
 		st.word, st.tone = locales.SidebarAccountDeviceLimit(), toneWait
 	case issue == accountIssueNeedsLogin:

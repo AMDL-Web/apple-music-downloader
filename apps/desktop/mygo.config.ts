@@ -53,6 +53,9 @@ export function buildConfig(
     ? resolveUpdaterDeltas(version, env)
     : undefined;
 
+  const macosEntitlements = env.MACOS_ENTITLEMENTS?.trim() || "";
+  const macosProvisioningProfile =
+    env.MACOS_PROVISIONING_PROFILE?.trim() || "";
   const macosSigningIdentity = env.MACOS_SIGNING_IDENTITY?.trim() || "";
   const macosNotaryProfile = env.MACOS_NOTARY_PROFILE?.trim() || "";
   const macosNotaryKeychain = env.NOTARY_KEYCHAIN?.trim() || "";
@@ -63,6 +66,10 @@ export function buildConfig(
       NSMotionUsageDescription:
         "AMDL uses headphone motion sensors for Spatial Audio head tracking.",
     },
+    ...(macosEntitlements ? { entitlements: macosEntitlements } : {}),
+    ...(macosProvisioningProfile
+      ? { provisioningProfile: macosProvisioningProfile }
+      : {}),
     ...(macosSigningIdentity ? { signingIdentity: macosSigningIdentity } : {}),
     ...(macosNotaryProfile
       ? {

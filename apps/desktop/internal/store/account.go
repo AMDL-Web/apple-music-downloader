@@ -584,3 +584,14 @@ func (s *Store) RemoveDeviceSlot(guid, name string) {
 		})
 	}()
 }
+
+// RefreshAccounts triggers an immediate re-read of accounts and wrapper status.
+func (s *Store) RefreshAccounts() {
+	s.refreshServerDomains(DomainAccounts | DomainWrapper | DomainSystem)
+}
+
+// AccountNotice shares local credential export, import, or reset feedback with
+// the main window.
+func (s *Store) AccountNotice(text string, failed bool) {
+	s.setNotice(text, failed)
+}

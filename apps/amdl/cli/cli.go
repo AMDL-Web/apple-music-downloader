@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	internalcli "amdl/apps/amdl/internal/cli"
+	"amdl/internal/credstore"
 )
 
 // Options configures a CLI invocation backed by the process's stdio.
@@ -22,6 +23,9 @@ type Options struct {
 	// a multi-call desktop binary rather than a standalone amdl command or
 	// symlink (for example []string{"--cli"}).
 	ExePrefixArgs []string
+	// CredentialVault optionally provides the OS credential vault for local
+	// embedded/service backends (injected by the desktop multi-call binary).
+	CredentialVault credstore.Vault
 }
 
 // RunProcess runs one amdl command against os.Stdin/os.Stdout/os.Stderr with
@@ -35,15 +39,16 @@ func RunProcess(args []string, opts Options) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := internalcli.Run(ctx, args, internalcli.IO{
-		Stdin:         os.Stdin,
-		Stdout:        os.Stdout,
-		Stderr:        os.Stderr,
-		OutTTY:        internalcli.IsTerminal(os.Stdout),
-		ErrTTY:        internalcli.IsTerminal(os.Stderr),
-		InTTY:         internalcli.IsTerminal(os.Stdin),
-		ReadSecret:    internalcli.TerminalSecret(os.Stdin),
-		Executable:    opts.Executable,
-		ExePrefixArgs: opts.ExePrefixArgs,
+		Stdin:           os.Stdin,
+		Stdout:          os.Stdout,
+		Stderr:          os.Stderr,
+		OutTTY:          internalcli.IsTerminal(os.Stdout),
+		ErrTTY:          internalcli.IsTerminal(os.Stderr),
+		InTTY:           internalcli.IsTerminal(os.Stdin),
+		ReadSecret:      internalcli.TerminalSecret(os.Stdin),
+		Executable:      opts.Executable,
+		ExePrefixArgs:   opts.ExePrefixArgs,
+		CredentialVault: opts.CredentialVault,
 	})
 	stop()
 	return code

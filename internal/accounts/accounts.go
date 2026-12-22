@@ -60,6 +60,13 @@ type accountSchedulingSyncer interface {
 	SetSchedulingExcluded(ids []string)
 }
 
+// lockedAccountLister is optionally implemented by *wrapper.Client so Load can
+// synchronously seed locked account IDs before HTTP serving or background jobs
+// start, preventing a startup race where locked accounts appear active.
+type lockedAccountLister interface {
+	LockedAccountIDs() []string
+}
+
 // errNotReady is a discovery that found the wrapper not ready; it is tried
 // again soon.
 var errNotReady = errors.New("the Apple Music engine is not ready; accounts will be read again shortly")
@@ -104,6 +111,9 @@ type Service struct {
 	// deviceLimited are the accounts that recently hit Apple's 10-device
 	// authorization limit (3058) (domain.Account.DeviceLimitReached).
 	deviceLimited map[string]bool
+	// locked are the accounts whose encrypted credentials cannot be unlocked
+	// with the active master key (domain.Account.Locked).
+	locked map[string]bool
 	// extraRegions and remoteReady track remote wrapper storefront state from
 	// the last discovery so remote region changes emit SSE invalidations even
 	// when the local SQLite account list is unchanged.
@@ -159,15 +169,30 @@ func (s *Service) changed() {
 
 // Load hands the stored accounts to the token provider and native engine, so
 // tokens, storefronts and default-account priority are known before the first
-// discovery answers.
+// discovery answers. Locked local account IDs are seeded synchronously from
+// the native engine so locked accounts never transiently appear unlocked or
+// active before the first async discovery completes.
 func (s *Service) Load(ctx context.Context) error {
+	if lister, ok := s.wrapper.(lockedAccountLister); ok && lister != nil {
+		ids := lister.LockedAccountIDs()
+		s.lmu.Lock()
+		seeded := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if id != "" {
+				seeded[id] = true
+			}
+		}
+		s.locked = seeded
+		s.lmu.Unlock()
+	}
 	accounts, err := s.store.ListAccounts(ctx)
 	if err != nil {
 		return err
 	}
 	if len(accounts) > 0 {
-		s.tokens.SetAccounts(providerAccounts(accounts))
-		s.syncWrapperOrder(accounts)
+		locked := s.lockedSnapshot()
+		s.tokens.SetAccounts(providerAccountsWithLocked(accounts, locked))
+		s.syncWrapperOrder(accounts, locked)
 	}
 	return nil
 }
@@ -234,10 +259,15 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	d := db.AccountDiscovery{Complete: true, AdoptLibrarySync: cfg.LibrarySync.Enabled}
 	signedOut := map[string]bool{}
 	deviceLimited := map[string]bool{}
+	locked := map[string]bool{}
 	switch {
 	case status.Listed:
 		for _, in := range status.Instances {
 			d.Seen = append(d.Seen, db.SeenAccount{ID: in.ID, Name: in.Name, Region: in.Region})
+			if in.Locked {
+				locked[in.ID] = true
+				continue
+			}
 			// Mark an account as needing login if the engine reports an expired
 			// session or if a wrapper-manager dropped its region.
 			if in.NeedsLogin || (!in.Ready && in.Region == "") {
@@ -262,8 +292,8 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.tokens.SetAccounts(providerAccounts(after))
-	s.syncWrapperOrder(after)
+	s.tokens.SetAccounts(providerAccountsWithLocked(after, locked))
+	s.syncWrapperOrder(after, locked)
 	var extraRegions []string
 	remoteReady := status.Remote != nil && status.Remote.Active && status.Remote.Ready
 	if remoteReady {
@@ -281,10 +311,12 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	s.lmu.Lock()
 	was := s.signedOut
 	wasLimited := s.deviceLimited
+	wasLocked := s.locked
 	wasRegions := s.extraRegions
 	wasRemoteReady := s.remoteReady
 	s.signedOut = signedOut
 	s.deviceLimited = deviceLimited
+	s.locked = locked
 	s.extraRegions = slices.Clone(extraRegions)
 	s.remoteReady = remoteReady
 	s.lmu.Unlock()
@@ -326,7 +358,7 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 			DeviceLimitReached: devLimit,
 		})
 	}
-	if !sameAccounts(before, after) || !maps.Equal(was, signedOut) || !maps.Equal(wasLimited, deviceLimited) || wasRemoteReady != remoteReady || !slices.Equal(wasRegions, extraRegions) {
+	if !sameAccounts(before, after) || !maps.Equal(was, signedOut) || !maps.Equal(wasLimited, deviceLimited) || !maps.Equal(wasLocked, locked) || wasRemoteReady != remoteReady || !slices.Equal(wasRegions, extraRegions) {
 		s.changed()
 	}
 	s.emitAlerts(alerts)
@@ -360,14 +392,24 @@ func (s *Service) List(ctx context.Context) ([]domain.Account, error) {
 	return list, nil
 }
 
-// withLogin attaches live NeedsLogin and DeviceLimitReached flags from the
-// last discovery.
+// withLogin attaches live Locked, NeedsLogin, and DeviceLimitReached flags from
+// the last discovery.
 func (s *Service) withLogin(a domain.Account) domain.Account {
 	s.lmu.Lock()
 	defer s.lmu.Unlock()
-	a.NeedsLogin = a.State == domain.AccountActive && s.signedOut[a.ID]
-	a.DeviceLimitReached = a.State == domain.AccountActive && s.deviceLimited[a.ID]
+	a.Locked = a.State == domain.AccountActive && s.locked[a.ID]
+	a.NeedsLogin = a.State == domain.AccountActive && !a.Locked && s.signedOut[a.ID]
+	a.DeviceLimitReached = a.State == domain.AccountActive && !a.Locked && s.deviceLimited[a.ID]
 	return a
+}
+
+func (s *Service) lockedSnapshot() map[string]bool {
+	s.lmu.Lock()
+	defer s.lmu.Unlock()
+	if len(s.locked) == 0 {
+		return nil
+	}
+	return maps.Clone(s.locked)
 }
 
 // Update changes an account's switches or position (db.AccountPatch).
@@ -432,16 +474,17 @@ func (s *Service) pushLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.tokens.SetAccounts(providerAccounts(accounts))
-	s.syncWrapperOrder(accounts)
+	locked := s.lockedSnapshot()
+	s.tokens.SetAccounts(providerAccountsWithLocked(accounts, locked))
+	s.syncWrapperOrder(accounts, locked)
 	return nil
 }
 
-func (s *Service) syncWrapperOrder(accounts []domain.Account) {
+func (s *Service) syncWrapperOrder(accounts []domain.Account, locked map[string]bool) {
 	if syncer, ok := s.wrapper.(accountPrioritySyncer); ok && syncer != nil {
 		ids := make([]string, 0, len(accounts))
 		for _, a := range accounts {
-			if a.State == domain.AccountActive && a.Enabled && a.ID != "" {
+			if a.State == domain.AccountActive && a.Enabled && a.ID != "" && !locked[a.ID] {
 				ids = append(ids, a.ID)
 			}
 		}
@@ -459,9 +502,20 @@ func (s *Service) syncWrapperOrder(accounts []domain.Account) {
 }
 
 func providerAccounts(accounts []domain.Account) []usertoken.Account {
+	return providerAccountsWithLocked(accounts, nil)
+}
+
+func providerAccountsWithLocked(accounts []domain.Account, locked map[string]bool) []usertoken.Account {
 	out := make([]usertoken.Account, 0, len(accounts))
 	for _, a := range accounts {
-		out = append(out, usertoken.Account{ID: a.ID, Region: a.Region, Position: a.Position, Active: a.State == domain.AccountActive && a.Enabled, Disabled: !a.Enabled})
+		isLocked := a.Locked || locked[a.ID]
+		out = append(out, usertoken.Account{
+			ID:       a.ID,
+			Region:   a.Region,
+			Position: a.Position,
+			Active:   a.State == domain.AccountActive && a.Enabled && !isLocked,
+			Disabled: !a.Enabled || isLocked,
+		})
 	}
 	return out
 }
