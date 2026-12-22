@@ -31,6 +31,8 @@ const (
 	defaultDiskQueueCapacity = 2048
 	defaultDiskBufferBytes   = 64 << 10
 	defaultDiskFlushInterval = 500 * time.Millisecond
+	defaultDiskRetryInitial  = 250 * time.Millisecond
+	defaultDiskRetryMax      = 30 * time.Second
 	maxWriterDrainBatch      = 256
 )
 
@@ -55,6 +57,9 @@ type flightInternals struct {
 	queueCapacity int
 	bufferBytes   int
 	flushInterval time.Duration
+	retryInitial  time.Duration
+	retryMax      time.Duration
+	now           func() time.Time
 }
 
 // FlightRecorder is AMDL's always-on troubleshooting black box: it captures
@@ -81,13 +86,19 @@ type FlightRecorder struct {
 
 	// Writer-owned fields: initialized synchronously in NewFlightRecorder and
 	// exclusively accessed by writerLoop thereafter.
-	openDisk      diskOpenFunc
-	diskBufSize   int
-	flushInterval time.Duration
-	diskFile      diskFile
-	diskBuf       *bufio.Writer
-	diskSize      int64
-	closeErr      error // written by writerLoop before closing doneCh
+	openDisk        diskOpenFunc
+	now             func() time.Time
+	diskBufSize     int
+	flushInterval   time.Duration
+	retryInitial    time.Duration
+	retryMax        time.Duration
+	diskFile        diskFile
+	diskBuf         *bufio.Writer
+	diskSize        int64
+	bufferedEntries uint64
+	retryDelay      time.Duration
+	nextRetryAt     time.Time
+	closeErr        error // written by writerLoop before closing doneCh
 }
 
 // NewFlightRecorder constructs a FlightRecorder. When DiskPath is non-empty
@@ -126,6 +137,21 @@ func newFlightRecorder(opts FlightOptions, internals flightInternals) *FlightRec
 	if flushInterval <= 0 {
 		flushInterval = defaultDiskFlushInterval
 	}
+	retryInitial := internals.retryInitial
+	if retryInitial <= 0 {
+		retryInitial = defaultDiskRetryInitial
+	}
+	retryMax := internals.retryMax
+	if retryMax <= 0 {
+		retryMax = defaultDiskRetryMax
+	}
+	if retryMax < retryInitial {
+		retryMax = retryInitial
+	}
+	nowFn := internals.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 
 	debugLimit, infoLimit := queueLimits(queueCap)
 
@@ -137,8 +163,11 @@ func newFlightRecorder(opts FlightOptions, internals flightInternals) *FlightRec
 		debugLimit:    debugLimit,
 		infoLimit:     infoLimit,
 		openDisk:      openDisk,
+		now:           nowFn,
 		diskBufSize:   bufBytes,
 		flushInterval: flushInterval,
+		retryInitial:  retryInitial,
+		retryMax:      retryMax,
 	}
 	if fr.diskPath != "" {
 		f, size, err := fr.openDisk(fr.diskPath)
@@ -204,9 +233,13 @@ func (fr *FlightRecorder) setDiskErr(err error) {
 	fr.diskErr.Store(&err)
 }
 
-// DroppedDiskEntries returns the number of entries dropped from the async disk
-// write queue due to queue saturation. Dropped entries are still recorded in
-// the in-memory flight/error rings.
+func (fr *FlightRecorder) clearDiskErr() {
+	fr.diskErr.Store(nil)
+}
+
+// DroppedDiskEntries returns the number of entries dropped before reaching disk
+// (due to queue saturation or disk write/rotation errors). Dropped entries are
+// still recorded in the in-memory flight/error rings.
 func (fr *FlightRecorder) DroppedDiskEntries() uint64 {
 	if fr == nil {
 		return 0
@@ -315,41 +348,6 @@ func (fr *FlightRecorder) writerLoop() {
 	ticker := time.NewTicker(fr.flushInterval)
 	defer ticker.Stop()
 
-	flushBuf := func() {
-		if fr.diskBuf == nil || fr.diskBuf.Buffered() == 0 {
-			return
-		}
-		if err := fr.diskBuf.Flush(); err != nil {
-			fr.setDiskErr(err)
-		}
-	}
-
-	writeEntry := func(entry Entry) {
-		if fr.diskFile == nil || fr.diskBuf == nil {
-			return
-		}
-		raw, err := json.Marshal(entry)
-		if err != nil {
-			return
-		}
-		raw = append(raw, '\n')
-		if fr.diskSize+int64(len(raw)) > fr.diskMax && fr.diskSize > 0 {
-			if err := fr.rotateWriter(); err != nil {
-				fr.setDiskErr(err)
-				return
-			}
-		}
-		n, err := fr.diskBuf.Write(raw)
-		if err != nil {
-			fr.setDiskErr(err)
-			return
-		}
-		fr.diskSize += int64(n)
-		if entry.Level == "warn" || entry.Level == "error" {
-			flushBuf()
-		}
-	}
-
 	for {
 		select {
 		case entry, ok := <-fr.diskCh:
@@ -357,7 +355,7 @@ func (fr *FlightRecorder) writerLoop() {
 				fr.closeWriterFile()
 				return
 			}
-			writeEntry(entry)
+			fr.writeEntry(entry)
 			for range maxWriterDrainBatch {
 				select {
 				case next, ok := <-fr.diskCh:
@@ -365,13 +363,13 @@ func (fr *FlightRecorder) writerLoop() {
 						fr.closeWriterFile()
 						return
 					}
-					writeEntry(next)
+					fr.writeEntry(next)
 				default:
 					goto batchDone
 				}
 			}
 		batchDone:
-			flushBuf()
+			fr.flushWriter()
 
 		case ack := <-fr.flushCh:
 			pending := len(fr.diskCh)
@@ -383,18 +381,137 @@ func (fr *FlightRecorder) writerLoop() {
 						close(ack)
 						return
 					}
-					writeEntry(next)
+					fr.writeEntry(next)
 				default:
 					goto flushReady
 				}
 			}
 		flushReady:
-			flushBuf()
+			fr.flushWriter()
 			close(ack)
 
 		case <-ticker.C:
-			flushBuf()
+			fr.flushWriter()
 		}
+	}
+}
+
+func (fr *FlightRecorder) advanceBackoff() {
+	if fr.retryDelay <= 0 {
+		fr.retryDelay = fr.retryInitial
+	} else if fr.retryDelay >= fr.retryMax/2 {
+		fr.retryDelay = fr.retryMax
+	} else {
+		fr.retryDelay *= 2
+	}
+	fr.nextRetryAt = fr.now().Add(fr.retryDelay)
+}
+
+func (fr *FlightRecorder) onDiskFlushSuccess() {
+	if fr.retryDelay != 0 {
+		fr.retryDelay = 0
+		fr.nextRetryAt = time.Time{}
+	}
+	if fr.diskErr.Load() != nil {
+		fr.clearDiskErr()
+	}
+}
+
+func (fr *FlightRecorder) handleDiskError(err error) {
+	fr.setDiskErr(err)
+	if fr.bufferedEntries > 0 {
+		fr.diskDropped.Add(fr.bufferedEntries)
+		fr.bufferedEntries = 0
+	}
+	if fr.diskFile != nil {
+		_ = fr.diskFile.Close()
+		fr.diskFile = nil
+	}
+	if fr.diskBuf != nil {
+		// Clear bufio.Writer's latched error and drop any reference to the closed file
+		// while retaining the backing slice for reuse after reopen.
+		fr.diskBuf.Reset(nil)
+	}
+	fr.diskSize = 0
+	fr.advanceBackoff()
+}
+
+func (fr *FlightRecorder) ensureDiskReady() bool {
+	if fr.diskFile != nil && fr.diskBuf != nil {
+		return true
+	}
+	if !fr.nextRetryAt.IsZero() && fr.now().Before(fr.nextRetryAt) {
+		return false
+	}
+	f, size, err := fr.openDisk(fr.diskPath)
+	if err != nil {
+		fr.handleDiskError(err)
+		return false
+	}
+	fr.diskFile = f
+	fr.diskSize = size
+	if fr.diskBuf != nil {
+		fr.diskBuf.Reset(f)
+	} else {
+		fr.diskBuf = bufio.NewWriterSize(f, fr.diskBufSize)
+	}
+	return true
+}
+
+func (fr *FlightRecorder) flushWriter() bool {
+	if fr.diskFile == nil || fr.diskBuf == nil || fr.diskBuf.Buffered() == 0 {
+		return true
+	}
+	if err := fr.diskBuf.Flush(); err != nil {
+		fr.handleDiskError(err)
+		return false
+	}
+	fr.bufferedEntries = 0
+	fr.onDiskFlushSuccess()
+	return true
+}
+
+func (fr *FlightRecorder) writeEntry(entry Entry) {
+	if !fr.ensureDiskReady() {
+		fr.diskDropped.Add(1)
+		return
+	}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		fr.diskDropped.Add(1)
+		return
+	}
+	raw = append(raw, '\n')
+	if fr.diskSize+int64(len(raw)) > fr.diskMax && fr.diskSize > 0 {
+		if err := fr.rotateWriter(); err != nil {
+			fr.handleDiskError(err)
+			fr.diskDropped.Add(1)
+			return
+		}
+	}
+	// Flush buffered entries before a write that would overflow the buffer so
+	// buffered entry accounting stays exact and records are not split across flushes.
+	if fr.diskBuf.Buffered() > 0 && len(raw) > fr.diskBuf.Available() {
+		if !fr.flushWriter() {
+			fr.diskDropped.Add(1)
+			return
+		}
+	}
+	n, err := fr.diskBuf.Write(raw)
+	if err != nil {
+		fr.handleDiskError(err)
+		fr.diskDropped.Add(1)
+		return
+	}
+	fr.diskSize += int64(n)
+	if fr.diskBuf.Buffered() == 0 {
+		// Entry exceeded buffer size and was written directly to diskFile.
+		fr.onDiskFlushSuccess()
+		return
+	}
+	fr.bufferedEntries++
+	if entry.Level == "warn" || entry.Level == "error" || fr.retryDelay > 0 {
+		fr.flushWriter()
 	}
 }
 
@@ -403,24 +520,20 @@ func (fr *FlightRecorder) rotateWriter() error {
 		if err := fr.diskBuf.Flush(); err != nil {
 			return err
 		}
+		fr.bufferedEntries = 0
 	}
 	if fr.diskFile != nil {
 		_ = fr.diskFile.Close()
 		fr.diskFile = nil
 	}
+	if fr.diskBuf != nil {
+		fr.diskBuf.Reset(nil)
+	}
+	fr.diskSize = 0
+
 	backup := fr.diskPath + ".1"
 	_ = os.Remove(backup)
 	if err := os.Rename(fr.diskPath, backup); err != nil && !os.IsNotExist(err) {
-		// Reopen current file if rotation fails so we don't drop writes.
-		if f, size, openErr := fr.openDisk(fr.diskPath); openErr == nil {
-			fr.diskFile = f
-			fr.diskSize = size
-			if fr.diskBuf != nil {
-				fr.diskBuf.Reset(f)
-			} else {
-				fr.diskBuf = bufio.NewWriterSize(f, fr.diskBufSize)
-			}
-		}
 		return err
 	}
 	f, size, err := fr.openDisk(fr.diskPath)
@@ -445,7 +558,14 @@ func (fr *FlightRecorder) closeWriterFile() {
 	if fr.diskBuf != nil && fr.diskBuf.Buffered() > 0 {
 		if err := fr.diskBuf.Flush(); err != nil {
 			fr.setDiskErr(err)
+			if fr.bufferedEntries > 0 {
+				fr.diskDropped.Add(fr.bufferedEntries)
+				fr.bufferedEntries = 0
+			}
 			firstErr = err
+		} else {
+			fr.bufferedEntries = 0
+			fr.onDiskFlushSuccess()
 		}
 	}
 	if err := fr.diskFile.Sync(); err != nil && firstErr == nil {

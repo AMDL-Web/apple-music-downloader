@@ -573,6 +573,327 @@ func TestFlightRecorderBackgroundWriteErrorReported(t *testing.T) {
 	if got := fr.DiskError(); !errors.Is(got, wantErr) {
 		t.Fatalf("DiskError() = %v, want %v", got, wantErr)
 	}
+	if got := fr.DroppedDiskEntries(); got != 1 {
+		t.Fatalf("DroppedDiskEntries() = %d, want 1", got)
+	}
+}
+
+func TestFlightRecorderRecoversFromTransientWriteErrorWithBackoff(t *testing.T) {
+	t.Parallel()
+
+	diskPath := filepath.Join(t.TempDir(), "diagnostics.jsonl")
+	errDiskFull := errors.New("simulated ENOSPC")
+
+	var clockNS atomic.Int64
+	baseTime := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	clockNS.Store(baseTime.UnixNano())
+	nowFn := func() time.Time { return time.Unix(0, clockNS.Load()).UTC() }
+	advance := func(d time.Duration) { clockNS.Add(int64(d)) }
+
+	var failWrites atomic.Bool
+	var opens, writes atomic.Int64
+
+	fr := newFlightRecorder(FlightOptions{
+		DiskPath:       diskPath,
+		DiskMaxBytes:   1 << 20,
+		FlightCapacity: 64,
+		ErrorCapacity:  16,
+	}, flightInternals{
+		openDisk: func(path string) (diskFile, int64, error) {
+			opens.Add(1)
+			raw, size, err := defaultOpenDisk(path)
+			if err != nil {
+				return nil, 0, err
+			}
+			return &testDiskFile{
+				File:   raw.(*os.File),
+				writes: &writes,
+				onWrite: func(_ []byte) error {
+					if failWrites.Load() {
+						return errDiskFull
+					}
+					return nil
+				},
+			}, size, nil
+		},
+		bufferBytes:   4096, // keep entries buffered so Flush() exercises bufio.Writer error latching
+		flushInterval: time.Hour,
+		retryInitial:  100 * time.Millisecond,
+		retryMax:      400 * time.Millisecond,
+		now:           nowFn,
+	})
+	if err := fr.DiskError(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Baseline healthy write.
+	fr.Append(Entry{Time: baseTime, Level: "info", Message: "before-outage"})
+	fr.flushDisk()
+	if err := fr.DiskError(); err != nil {
+		t.Fatalf("unexpected DiskError before outage: %v", err)
+	}
+	if got := fr.DroppedDiskEntries(); got != 0 {
+		t.Fatalf("DroppedDiskEntries() = %d, want 0", got)
+	}
+
+	// 2. Transient disk-full failure on Flush(); bufio.Writer must be reset instead of latching forever.
+	failWrites.Store(true)
+	fr.Append(Entry{Time: baseTime.Add(time.Second), Level: "debug", Message: "lost-1"})
+	fr.Append(Entry{Time: baseTime.Add(2 * time.Second), Level: "debug", Message: "lost-2"})
+	fr.flushDisk()
+
+	if got := fr.DiskError(); !errors.Is(got, errDiskFull) {
+		t.Fatalf("DiskError() = %v, want %v", got, errDiskFull)
+	}
+	if got := fr.DroppedDiskEntries(); got != 2 {
+		t.Fatalf("DroppedDiskEntries() = %d, want 2", got)
+	}
+
+	// 3. Within initial 100ms backoff: entries drop without touching disk.
+	opensAfterFail := opens.Load()
+	writesAfterFail := writes.Load()
+	advance(50 * time.Millisecond)
+	fr.Append(Entry{Time: baseTime.Add(3 * time.Second), Level: "info", Message: "dropped-in-backoff-1"})
+	fr.flushDisk()
+	if opens.Load() != opensAfterFail || writes.Load() != writesAfterFail {
+		t.Fatalf("expected no disk retry within backoff (opens %d->%d, writes %d->%d)",
+			opensAfterFail, opens.Load(), writesAfterFail, writes.Load())
+	}
+	if got := fr.DroppedDiskEntries(); got != 3 {
+		t.Fatalf("DroppedDiskEntries() = %d, want 3", got)
+	}
+
+	// 4. Advance past 100ms backoff while still failing: retries once, fails, doubles backoff to 200ms.
+	advance(50 * time.Millisecond)
+	fr.Append(Entry{Time: baseTime.Add(4 * time.Second), Level: "info", Message: "retry-still-full-1"})
+	fr.flushDisk()
+	if opens.Load() != opensAfterFail+1 {
+		t.Fatalf("opens = %d, want %d after initial backoff", opens.Load(), opensAfterFail+1)
+	}
+	if got := fr.DroppedDiskEntries(); got != 4 {
+		t.Fatalf("DroppedDiskEntries() = %d, want 4", got)
+	}
+
+	// 150ms < 200ms doubled backoff: must not retry yet.
+	opensBeforeDoubled := opens.Load()
+	advance(150 * time.Millisecond)
+	fr.Append(Entry{Time: baseTime.Add(5 * time.Second), Level: "info", Message: "dropped-in-doubled-backoff"})
+	fr.flushDisk()
+	if opens.Load() != opensBeforeDoubled {
+		t.Fatalf("retried before doubled backoff elapsed: opens = %d, want %d", opens.Load(), opensBeforeDoubled)
+	}
+	if got := fr.DroppedDiskEntries(); got != 5 {
+		t.Fatalf("DroppedDiskEntries() = %d, want 5", got)
+	}
+
+	// Advance past 200ms (fails -> 400ms cap), then past 400ms (fails -> stays capped at 400ms).
+	advance(50 * time.Millisecond)
+	fr.Append(Entry{Time: baseTime.Add(6 * time.Second), Level: "info", Message: "retry-still-full-2"})
+	fr.flushDisk()
+	advance(400 * time.Millisecond)
+	fr.Append(Entry{Time: baseTime.Add(7 * time.Second), Level: "info", Message: "retry-still-full-3"})
+	fr.flushDisk()
+	if got := fr.DroppedDiskEntries(); got != 7 {
+		t.Fatalf("DroppedDiskEntries() = %d, want 7", got)
+	}
+
+	// 5. Space returns! Advance by retryMax (400ms, confirming cap) and verify full recovery.
+	failWrites.Store(false)
+	advance(400 * time.Millisecond)
+	fr.Append(Entry{Time: baseTime.Add(8 * time.Second), Level: "debug", Message: "after-recovery-1"})
+	fr.Append(Entry{Time: baseTime.Add(9 * time.Second), Level: "info", Message: "after-recovery-2"})
+	fr.flushDisk()
+
+	if err := fr.DiskError(); err != nil {
+		t.Fatalf("DiskError() after recovery = %v, want nil", err)
+	}
+	if got := fr.DroppedDiskEntries(); got != 7 {
+		t.Fatalf("DroppedDiskEntries() after recovery = %d, want 7", got)
+	}
+
+	if err := fr.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	select {
+	case <-fr.doneCh:
+	default:
+		t.Fatal("writer goroutine did not exit after Close()")
+	}
+
+	diskEntries := readJSONLFile(diskPath)
+	seen := make(map[string]bool, len(diskEntries))
+	for _, e := range diskEntries {
+		seen[e.Message] = true
+	}
+	for _, want := range []string{"before-outage", "after-recovery-1", "after-recovery-2"} {
+		if !seen[want] {
+			t.Fatalf("expected %q on disk after recovery, got %#v", want, diskEntries)
+		}
+	}
+	if seen["lost-1"] || seen["lost-2"] {
+		t.Fatalf("failed outage entries unexpectedly present on disk: %#v", diskEntries)
+	}
+}
+
+func TestFlightRecorderRecoversFromRotateFlushAndReopenErrors(t *testing.T) {
+	t.Parallel()
+
+	diskPath := filepath.Join(t.TempDir(), "diagnostics.jsonl")
+	errFlush := errors.New("simulated rotate flush error")
+	errOpen := errors.New("simulated rotate reopen error")
+
+	var clockNS atomic.Int64
+	baseTime := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	clockNS.Store(baseTime.UnixNano())
+	nowFn := func() time.Time { return time.Unix(0, clockNS.Load()).UTC() }
+	advance := func(d time.Duration) { clockNS.Add(int64(d)) }
+
+	gate := make(chan struct{})
+	firstWriteStarted := make(chan struct{})
+	var gateOnce sync.Once
+	var failWrites atomic.Bool
+	var failOpenCall atomic.Int64 // fail when open count equals this value (>0)
+	var openCount atomic.Int64
+
+	fr := newFlightRecorder(FlightOptions{
+		DiskPath:       diskPath,
+		DiskMaxBytes:   300,
+		FlightCapacity: 64,
+		ErrorCapacity:  16,
+	}, flightInternals{
+		openDisk: func(path string) (diskFile, int64, error) {
+			n := openCount.Add(1)
+			if target := failOpenCall.Load(); target > 0 && n == target {
+				return nil, 0, errOpen
+			}
+			raw, size, err := defaultOpenDisk(path)
+			if err != nil {
+				return nil, 0, err
+			}
+			return &testDiskFile{
+				File: raw.(*os.File),
+				onWrite: func(_ []byte) error {
+					var firstWrite bool
+					gateOnce.Do(func() {
+						firstWrite = true
+						close(firstWriteStarted)
+						<-gate
+					})
+					if firstWrite {
+						return nil
+					}
+					if failWrites.Load() {
+						return errFlush
+					}
+					return nil
+				},
+			}, size, nil
+		},
+		bufferBytes:   4096,
+		flushInterval: time.Hour,
+		retryInitial:  50 * time.Millisecond,
+		retryMax:      200 * time.Millisecond,
+		now:           nowFn,
+	})
+	if err := fr.DiskError(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Write initial entry and pause writer on gate so we can batch two entries where the second
+	// triggers rotateWriter() while diskBuf.Buffered() > 0.
+	fr.Append(Entry{Time: baseTime, Level: "warn", Message: "pre-rotate-persisted"})
+	select {
+	case <-firstWriteStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial write")
+	}
+
+	fr.Append(Entry{
+		Time:       baseTime.Add(time.Second),
+		Level:      "debug",
+		Message:    "buffered-before-rotate",
+		Attributes: map[string]any{"pad": strings.Repeat("a", 60)},
+	})
+	fr.Append(Entry{
+		Time:       baseTime.Add(2 * time.Second),
+		Level:      "debug",
+		Message:    "triggers-rotate-flush-err",
+		Attributes: map[string]any{"pad": strings.Repeat("b", 120)},
+	})
+	failWrites.Store(true)
+	close(gate)
+	fr.flushDisk()
+
+	if got := fr.DiskError(); !errors.Is(got, errFlush) {
+		t.Fatalf("DiskError() after rotate flush error = %v, want %v", got, errFlush)
+	}
+	if got := fr.DroppedDiskEntries(); got != 2 {
+		t.Fatalf("DroppedDiskEntries() after rotate flush error = %d, want 2", got)
+	}
+
+	// 2. Allow writes and the first reopen (open #2) to succeed, but fail rotateWriter's reopen (open #3).
+	failWrites.Store(false)
+	failOpenCall.Store(openCount.Load() + 2)
+	advance(50 * time.Millisecond)
+	fr.Append(Entry{
+		Time:       baseTime.Add(3 * time.Second),
+		Level:      "debug",
+		Message:    "triggers-rotate-reopen-err",
+		Attributes: map[string]any{"pad": strings.Repeat("c", 220)},
+	})
+	fr.flushDisk()
+
+	if got := fr.DiskError(); !errors.Is(got, errOpen) {
+		t.Fatalf("DiskError() after rotate reopen error = %v, want %v", got, errOpen)
+	}
+	if got := fr.DroppedDiskEntries(); got != 3 {
+		t.Fatalf("DroppedDiskEntries() after rotate reopen error = %d, want 3", got)
+	}
+	if _, err := os.Stat(diskPath + ".1"); err != nil {
+		t.Fatalf("expected rotated backup %s.1 after flush recovered: %v", diskPath, err)
+	}
+
+	// 3. Entry arriving while diskFile is nil and within backoff is accounted for, not silently dropped.
+	fr.Append(Entry{Time: baseTime.Add(4 * time.Second), Level: "info", Message: "dropped-while-nil"})
+	fr.flushDisk()
+	if got := fr.DroppedDiskEntries(); got != 4 {
+		t.Fatalf("DroppedDiskEntries() while diskFile nil = %d, want 4", got)
+	}
+
+	// 4. Advance past doubled backoff (100ms) with openDisk healthy again: must reopen and persist.
+	failOpenCall.Store(0)
+	advance(100 * time.Millisecond)
+	fr.Append(Entry{Time: baseTime.Add(5 * time.Second), Level: "info", Message: "recovered-after-rotate"})
+	fr.flushDisk()
+
+	if err := fr.DiskError(); err != nil {
+		t.Fatalf("DiskError() after rotate recovery = %v, want nil", err)
+	}
+	if got := fr.DroppedDiskEntries(); got != 4 {
+		t.Fatalf("DroppedDiskEntries() after rotate recovery = %d, want 4", got)
+	}
+
+	if err := fr.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	backupEntries := readJSONLFile(diskPath + ".1")
+	activeEntries := readJSONLFile(diskPath)
+	var sawBackup, sawRecovered bool
+	for _, e := range backupEntries {
+		if e.Message == "pre-rotate-persisted" {
+			sawBackup = true
+		}
+	}
+	for _, e := range activeEntries {
+		if e.Message == "recovered-after-rotate" {
+			sawRecovered = true
+		}
+	}
+	if !sawBackup || !sawRecovered {
+		t.Fatalf("expected pre-rotate in .1 (%v) and post-recovery in active (%v); backup=%#v active=%#v",
+			sawBackup, sawRecovered, backupEntries, activeEntries)
+	}
 }
 
 func BenchmarkFlightRecorderAppendParallel(b *testing.B) {
