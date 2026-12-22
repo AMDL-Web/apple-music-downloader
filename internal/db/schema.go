@@ -47,6 +47,7 @@ var migrations = []migrationStep{
 	{15, 16, migrateTo16}, // music_videos records + tracks/playlist_tracks.kind for embedded music videos
 	{16, 17, migrateTo17}, // run_items.quality_label + tracks/playlist_tracks.artwork_url for embedded music videos
 	{17, 18, migrateTo18}, // composite ordering index on apple_library_items(account_id, kind, add_order DESC, name COLLATE NOCASE ASC, item_id ASC)
+	{18, 19, migrateTo19}, // materialized and indexed activity_at on albums, playlists, and music_videos with runs triggers
 }
 
 // latestSchemaVersion is the user_version a database has after Open.

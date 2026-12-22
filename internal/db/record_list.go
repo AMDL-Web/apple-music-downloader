@@ -88,12 +88,6 @@ type RecordListItem[T any] struct {
 	ActivityAt time.Time
 }
 
-// activitySQL is a record r's ActivityAt, of kind.
-func activitySQL(kind domain.ResourceKind) string {
-	return `COALESCE((SELECT MAX(COALESCE(a.finished_at, a.updated_at)) FROM runs a WHERE a.resource_kind = '` + string(kind) +
-		`' AND a.resource_id = r.id), r.added_at)`
-}
-
 // RecordActivity is the ActivityAt of record kind id.
 func (s *Store) RecordActivity(ctx context.Context, kind domain.ResourceKind, id string) (time.Time, error) {
 	table, err := recordTable(kind)
@@ -101,7 +95,7 @@ func (s *Store) RecordActivity(ctx context.Context, kind domain.ResourceKind, id
 		return time.Time{}, err
 	}
 	var at string
-	err = s.readDB.QueryRowContext(ctx, `SELECT `+activitySQL(kind)+` FROM `+table+` r WHERE r.id = ?`, id).Scan(&at)
+	err = s.readDB.QueryRowContext(ctx, `SELECT r.activity_at FROM `+table+` r WHERE r.id = ?`, id).Scan(&at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, ErrRecordNotFound
 	}
@@ -214,7 +208,7 @@ func listRecordsByIDs[T any](ctx context.Context, s *Store, kind domain.Resource
 	}
 	selectPrefix := `SELECT ` + projection + `,
 		COALESCE((SELECT j.id FROM runs j WHERE j.resource_kind = '` + string(kind) + `' AND j.resource_id = r.id AND j.status IN ('queued','running') LIMIT 1), ''),
-		` + activitySQL(kind) + ` AS activity_at
+		r.activity_at
 		FROM ` + from + ` WHERE r.id IN (`
 	var corrupt map[string]error
 	const chunk = 500
@@ -311,24 +305,11 @@ func listRecords[T any](ctx context.Context, s *Store, kind domain.ResourceKind,
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` r`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	order, err := recordOrder(kind, f.Sort)
+	query, queryArgs, err := listRecordsQuery(kind, table, columns, f, where, args)
 	if err != nil {
 		return nil, 0, err
 	}
-	projection, from := qualifyColumns("r.", columns), table+" r"
-	if kind == domain.ResourceMusicVideo {
-		projection += videoFileColumns
-		from += videoFileJoin
-	}
-	query := `SELECT ` + projection + `,
-		COALESCE((SELECT j.id FROM runs j WHERE j.resource_kind = '` + string(kind) + `' AND j.resource_id = r.id AND j.status IN ('queued','running') LIMIT 1), ''),
-		` + activitySQL(kind) + ` AS activity_at
-		FROM ` + from + where + ` ORDER BY ` + order
-	if f.Limit > 0 {
-		query += ` LIMIT ? OFFSET ?`
-		args = append(args, f.Limit, f.Offset)
-	}
-	rows, err := tx.QueryContext(ctx, query, args...)
+	rows, err := tx.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -347,6 +328,27 @@ func listRecords[T any](ctx context.Context, s *Store, kind domain.ResourceKind,
 		out = append(out, item)
 	}
 	return out, total, rows.Err()
+}
+
+func listRecordsQuery(kind domain.ResourceKind, table, columns string, f RecordFilter, where string, args []any) (string, []any, error) {
+	order, err := recordOrder(kind, f.Sort)
+	if err != nil {
+		return "", nil, err
+	}
+	projection, from := qualifyColumns("r.", columns), table+" r"
+	if kind == domain.ResourceMusicVideo {
+		projection += videoFileColumns
+		from += videoFileJoin
+	}
+	query := `SELECT ` + projection + `,
+		COALESCE((SELECT j.id FROM runs j WHERE j.resource_kind = '` + string(kind) + `' AND j.resource_id = r.id AND j.status IN ('queued','running') LIMIT 1), ''),
+		r.activity_at
+		FROM ` + from + where + ` ORDER BY ` + order
+	if f.Limit > 0 {
+		query += ` LIMIT ? OFFSET ?`
+		args = append(args, f.Limit, f.Offset)
+	}
+	return query, args, nil
 }
 
 // qualifyColumns qualifies each column of a comma-separated list.
@@ -426,7 +428,7 @@ func recordOrder(kind domain.ResourceKind, sort RecordSort) (string, error) {
 		}
 		return `r.release_date DESC, r.id`, nil
 	case SortActivity:
-		return `activity_at DESC, r.id`, nil
+		return `r.activity_at DESC, r.id`, nil
 	}
 	return "", fmt.Errorf("unknown record sort %q", sort)
 }
