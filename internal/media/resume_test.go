@@ -160,6 +160,87 @@ func TestCleanupJobArtifactsUsesConfiguredTempDir(t *testing.T) {
 	}
 }
 
+func TestDetachRecordArtifactsPreservesConcurrentReadd(t *testing.T) {
+	t.Parallel()
+
+	t.Run("re-added record keeps fresh checkpoints when old cleanup runs", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		cfg := config.Default()
+		cfg.Download.TempDir = filepath.Join(root, "temp")
+		downloader := newTestDownloader(&Downloader{store: config.NewStore(cfg)})
+
+		owner := recordResumeOwner(domain.ResourceAlbum, "alb-readd")
+		oldPath, oldMeta := mustResumePaths(t, cfg.Download.TempDir, owner, "track-1")
+		if err := os.WriteFile(oldPath, []byte("old-audio"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(oldMeta, []byte(`{"version":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		cleanup := downloader.DetachRecordArtifacts(domain.ResourceAlbum, "alb-readd")
+		if cleanup == nil {
+			t.Fatal("DetachRecordArtifacts returned nil for existing resume directory")
+		}
+		ownerDir := resumeOwnerDir(cfg.Download.TempDir, owner)
+		if _, err := os.Stat(ownerDir); !os.IsNotExist(err) {
+			t.Fatalf("deterministic owner dir should be vacated immediately after detach, stat err = %v", err)
+		}
+
+		// Simulate the same (kind, id) being re-added and creating fresh
+		// checkpoints before the old deletion's lock-free cleanup runs.
+		newPath, newMeta := mustResumePaths(t, cfg.Download.TempDir, owner, "track-1")
+		if err := os.WriteFile(newPath, []byte("new-audio"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(newMeta, []byte(`{"version":2}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		cleanup()
+
+		assertFileBytes(t, newPath, []byte("new-audio"))
+		assertFileBytes(t, newMeta, []byte(`{"version":2}`))
+		entries, err := os.ReadDir(cfg.Download.TempDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Name() != filepath.Base(ownerDir) {
+			t.Fatalf("temp dir entries after cleanup = %v, want only %q", entries, filepath.Base(ownerDir))
+		}
+	})
+
+	t.Run("missing directory returns nil", func(t *testing.T) {
+		t.Parallel()
+		cfg := config.Default()
+		cfg.Download.TempDir = t.TempDir()
+		downloader := newTestDownloader(&Downloader{store: config.NewStore(cfg)})
+		if cleanup := downloader.DetachRecordArtifacts(domain.ResourceAlbum, "does-not-exist"); cleanup != nil {
+			t.Fatal("DetachRecordArtifacts returned non-nil closure for missing directory")
+		}
+	})
+
+	t.Run("rename failure falls back to in-place removal", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		owner := recordResumeOwner(domain.ResourceAlbum, "alb-fallback")
+		path, _ := mustResumePaths(t, dir, owner, "track-1")
+		if err := os.WriteFile(path, []byte("stale"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cleanup := detachResumeOwnerWith(dir, owner, func(oldPath, newPath string) error {
+			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: os.ErrPermission}
+		})
+		if cleanup != nil {
+			t.Fatal("detachResumeOwnerWith returned non-nil closure after rename failure fallback")
+		}
+		if _, err := os.Stat(resumeOwnerDir(dir, owner)); !os.IsNotExist(err) {
+			t.Fatalf("fallback did not remove owner dir in place: %v", err)
+		}
+	})
+}
+
 const testResumeOwner = "job-test"
 
 // An interrupted transfer resumes from its checkpoint with a validated range

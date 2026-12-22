@@ -204,14 +204,14 @@ func (m *Manager) awaitRunsEnd(ctx context.Context, jobIDs []string) {
 	defer tick.Stop()
 	for {
 		busy := false
-		m.mu.Lock()
+		m.stateMu.Lock()
 		for _, id := range jobIDs {
 			if m.cancels[id] != nil || m.finalizing[id] || m.hooks.Pending(id) {
 				busy = true
 				break
 			}
 		}
-		m.mu.Unlock()
+		m.stateMu.Unlock()
 		if !busy {
 			return
 		}
