@@ -438,10 +438,8 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 	}, slices.Equal)
 	lookupItem := func(id string) domain.JobItem {
 		if j := a.Store.Detail(); j != nil {
-			for _, it := range a.Store.JobItems(j.ID) {
-				if it.ID == id {
-					return it
-				}
+			if it, _, ok := a.Store.JobItem(j.ID, id); ok {
+				return it
 			}
 		}
 		return domain.JobItem{ID: id}
@@ -511,14 +509,12 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 			}
 			return j.ID, items[idx], nextID, nextLit
 		}
-		for i := range items {
-			if items[i].ID == itemID {
-				if i+1 < len(items) {
-					nextID = items[i+1].ID
-					nextLit = trackLit(&items[i+1])
-				}
-				return j.ID, items[i], nextID, nextLit
+		if found, idx, ok := a.Store.JobItem(j.ID, itemID); ok {
+			if idx+1 < len(items) {
+				nextID = items[idx+1].ID
+				nextLit = trackLit(&items[idx+1])
 			}
+			return j.ID, found, nextID, nextLit
 		}
 		return j.ID, initial, "", false
 	}
@@ -1019,32 +1015,77 @@ func mobileStageBar(itemFn func() *domain.JobItem, accent func() s.Color) {
 
 // trackRowMobile renders one job item row for phone Album Detail inside the
 // unified vertical ScrollView.
-func (a *App) trackRowMobile(initial domain.JobItem, accent func() s.Color) {
+func (a *App) trackRowMobile(jobID string, initial domain.JobItem, accent func() s.Color) {
 	itemID := initial.ID
-	findItem := func() (jobID string, it domain.JobItem) {
-		j := a.Store.Detail()
-		if j == nil {
-			return "", initial
-		}
-		items := a.Store.JobItems(j.ID)
-		for i := range items {
-			if items[i].ID == itemID {
-				return j.ID, items[i]
-			}
-		}
-		return j.ID, initial
+	if jobID == "" {
+		jobID = initial.JobID
+	}
+	if jobID == "" {
+		jobID = a.detailJobID()
 	}
 	subSelf := func() domain.JobItem {
-		_ = a.sig.revJobStatus.Get()
-		jobID, it := findItem()
 		if jobID != "" {
 			_ = a.itemRev(jobID, itemID)
+			if it, _, ok := a.Store.JobItem(jobID, itemID); ok {
+				return it
+			}
 		}
-		return it
+		return initial
 	}
-	canPlay := func() bool {
+	type trackRowMobileMeta struct {
+		bgKind     uint8 // 0 none, 1 lit, 2 wait
+		index      int
+		title      string
+		duration   string
+		restricted bool
+		running    bool
+		subCol     uint8 // 0 muted, 1 warn, 2 bad
+		state      trackStateDisp
+	}
+	metaMemo := ui.NewMemo(func() trackRowMobileMeta {
 		it := subSelf()
-		return a.Player != nil && a.Player.Enabled() && ampapi.IsCatalogID(initial.AdamID) && !jobItemRightsRestricted(&it)
+		var bg uint8
+		if itemWaitActive(&it) != nil {
+			bg = 2
+		} else if trackLit(&it) {
+			bg = 1
+		}
+		var subCol uint8
+		if itemWaitActive(&it) != nil {
+			subCol = 1
+		} else if it.Status == domain.ItemFailed {
+			subCol = 2
+		}
+		return trackRowMobileMeta{
+			bgKind:     bg,
+			index:      it.Index,
+			title:      it.Title,
+			duration:   a.songLength(it.DurationMS),
+			restricted: jobItemRightsRestricted(&it),
+			running:    itemRunning(&it),
+			subCol:     subCol,
+			state:      trackStateDisplay(&it),
+		}
+	})
+	subTextMemo := ui.NewMemo(func() string {
+		_ = a.sig.etaTick.Get()
+		it := subSelf()
+		return a.trackSubText(&it)
+	})
+	bgMemo := ui.NewMemo(func() uint8 { return metaMemo.Get().bgKind })
+	idxMemo := ui.NewMemo(func() int { return metaMemo.Get().index })
+	titleMemo := ui.NewMemo(func() string { return metaMemo.Get().title })
+	durMemo := ui.NewMemo(func() string { return metaMemo.Get().duration })
+	restrictedMemo := ui.NewMemo(func() bool { return metaMemo.Get().restricted })
+	runningMemo := ui.NewMemo(func() bool { return metaMemo.Get().running })
+	subColMemo := ui.NewMemo(func() uint8 { return metaMemo.Get().subCol })
+	stateMemo := ui.NewMemo(func() trackStateDisp { return metaMemo.Get().state })
+	stateIcMemo := ui.NewMemo(func() *ui.SVG { return stateMemo.Get().ic })
+	stateTextMemo := ui.NewMemo(func() string { return stateMemo.Get().text })
+	stateColMemo := ui.NewMemo(func() s.Color { return stateMemo.Get().col })
+
+	canPlay := func() bool {
+		return a.Player != nil && a.Player.Enabled() && ampapi.IsCatalogID(initial.AdamID) && !restrictedMemo.Get()
 	}
 	isCurrent := func() bool {
 		if a.Player == nil {
@@ -1066,17 +1107,17 @@ func (a *App) trackRowMobile(initial domain.JobItem, accent func() s.Color) {
 			s.Align(s.Center),
 			s.Radius(radiusControl),
 			s.Background(func() s.Color {
-				it := subSelf()
-				if itemWaitActive(&it) != nil {
+				switch bgMemo.Get() {
+				case 2:
 					return adaptiveInk.WarnSoft.Alpha(0.55)
-				}
-				if trackLit(&it) {
+				case 1:
 					return adaptiveInk.AccentSoft.Alpha(0.45)
+				default:
+					return s.Transparent
 				}
-				return s.Transparent
 			}),
 		).Children(func() {
-			rowBtn := ui.ButtonBase().Key("play-item-"+itemID).Label(func() string { return subSelf().Title }).Style(
+			rowBtn := ui.ButtonBase().Key("play-item-"+itemID).Label(titleMemo.Get).Style(
 				s.Grow(1), s.Shrink(1), s.MinWidth(0),
 				s.MinHeight(46), s.Padding(trackPadY-2, 4),
 				s.Gap(10), s.Align(s.Center), s.Justify(s.Start),
@@ -1101,7 +1142,7 @@ func (a *App) trackRowMobile(initial domain.JobItem, accent func() s.Color) {
 			})
 			rowBtn.Children(func() {
 				monoFn(func() string {
-					return fmt.Sprint(subSelf().Index)
+					return fmt.Sprint(idxMemo.Get())
 				}, 12).Style(
 					s.TextColor(func() s.Color {
 						if isCurrent() {
@@ -1118,64 +1159,50 @@ func (a *App) trackRowMobile(initial domain.JobItem, accent func() s.Color) {
 					s.Width(trackNumberMobile), s.NoShrink(true), s.TextAlign(s.Center),
 				)
 				ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MinHeight(trackNamesHeight), s.Gap(3), s.Justify(s.Center)).Children(func() {
-					ui.Text(func() string { return subSelf().Title }).Style(
+					ui.Text(titleMemo.Get).Style(
 						s.FontSize(13.5), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"),
 						s.TextColor(func() s.Color {
 							if isCurrent() {
 								return adaptiveInk.Accent
 							}
-							it := subSelf()
-							if jobItemRightsRestricted(&it) {
+							if restrictedMemo.Get() {
 								return adaptiveInk.Muted
 							}
 							return adaptiveInk.Fg
 						}),
 					)
-					subText := func() string {
-						_ = a.sig.etaTick.Get()
-						it := subSelf()
-						return a.trackSubText(&it)
-					}
-					ui.Show(func() bool { return subText() != "" }, func() {
-						metaTextFn(subText, 11).Style(
+					ui.Show(func() bool { return subTextMemo.Get() != "" }, func() {
+						metaTextFn(subTextMemo.Get, 11).Style(
 							s.TextColor(func() s.Color {
-								it := subSelf()
-								if itemWaitActive(&it) != nil {
+								switch subColMemo.Get() {
+								case 1:
 									return adaptiveInk.Warn
-								}
-								if it.Status == domain.ItemFailed {
+								case 2:
 									return adaptiveInk.Bad
+								default:
+									return adaptiveInk.Muted
 								}
-								return adaptiveInk.Muted
 							}),
 							s.SingleLine(true), s.Ellipsis("…"),
 						)
 					})
-					ui.Show(func() bool {
-						it := subSelf()
-						return itemRunning(&it)
-					}, func() {
+					ui.Show(runningMemo.Get, func() {
 						mobileStageBar(func() *domain.JobItem {
 							it := subSelf()
 							return &it
 						}, accent)
 					})
 				})
-				dur := func() string { return a.songLength(subSelf().DurationMS) }
-				ui.Show(func() bool { return dur() != "" }, func() {
-					monoFn(dur, 11.5).Style(s.TextColor(adaptiveInk.Muted), s.NoShrink(true))
+				ui.Show(func() bool { return durMemo.Get() != "" }, func() {
+					monoFn(durMemo.Get, 11.5).Style(s.TextColor(adaptiveInk.Muted), s.NoShrink(true))
 				})
 			})
-			disp := func() trackStateDisp {
-				it := subSelf()
-				return trackStateDisplay(&it)
-			}
 			ui.Box().Style(s.Width(24), s.Height(38), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).
-				Tooltip(func() string { return disp().text }).
+				Tooltip(stateTextMemo.Get).
 				Children(func() {
-					ui.Icon(func() *ui.SVG { return disp().ic }).Style(
+					ui.Icon(stateIcMemo.Get).Style(
 						s.FontSize(14),
-						s.TextColor(func() s.Color { return disp().col }),
+						s.TextColor(stateColMemo.Get),
 					)
 				})
 		})

@@ -717,3 +717,72 @@ func BenchmarkMassOSTQueue3000Albums(b *testing.B) {
 		step++
 	}
 }
+
+// BenchmarkStoreJobItemLookup compares linear scanning Store.JobItems(jobID)
+// against indexed O(1) Store.JobItem(jobID, itemID) at N = 100, 1,000, and 2,000.
+func BenchmarkStoreJobItemLookup(b *testing.B) {
+	for _, n := range []int{100, 1000, 2000} {
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
+			now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+			s := New(func(fn func()) { fn() }, nil)
+			s.SetClock(func() time.Time { return now })
+			dj := domain.Job{
+				ID:         "job-bench",
+				Type:       "playlist",
+				Status:     domain.JobRunning,
+				TotalItems: n,
+				CreatedAt:  now,
+			}
+			s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{dj}})
+			items := make([]domain.JobItem, n)
+			ids := make([]string, n)
+			for i := range n {
+				id := fmt.Sprintf("it-%04d", i)
+				ids[i] = id
+				items[i] = domain.JobItem{
+					ID:     id,
+					JobID:  dj.ID,
+					Index:  i + 1,
+					Title:  fmt.Sprintf("Track %04d", i+1),
+					Status: domain.ItemQueued,
+				}
+			}
+			s.applyDetail(dj.ID, client.DownloadDetail{
+				Job:         dj,
+				Items:       items,
+				EventCursor: 1,
+			})
+
+			b.Run("LinearScan", func(b *testing.B) {
+				b.ReportAllocs()
+				i := 0
+				for b.Loop() {
+					want := ids[i%n]
+					i++
+					var found bool
+					for _, it := range s.JobItems(dj.ID) {
+						if it.ID == want {
+							found = true
+							break
+						}
+					}
+					if !found {
+						b.Fatalf("missing item %q", want)
+					}
+				}
+			})
+
+			b.Run("Indexed", func(b *testing.B) {
+				b.ReportAllocs()
+				i := 0
+				for b.Loop() {
+					want := ids[i%n]
+					i++
+					if _, _, ok := s.JobItem(dj.ID, want); !ok {
+						b.Fatalf("missing item %q", want)
+					}
+				}
+			})
+		})
+	}
+}

@@ -930,3 +930,95 @@ func TestTerminalUpsertDropsStaleMidRunItems(t *testing.T) {
 	}
 	assertDerivedCachesFresh(t, "after CloseDetail terminal reconciliation", s)
 }
+
+func TestStoreJobItem(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+
+	dj := domain.Job{
+		ID:         "job-lookup",
+		Type:       "playlist",
+		Status:     domain.JobRunning,
+		TotalItems: 3,
+		CreatedAt:  now,
+	}
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{dj}})
+	s.applyDetail(dj.ID, client.DownloadDetail{
+		Job: dj,
+		Items: []domain.JobItem{
+			{ID: "it-1", JobID: dj.ID, Index: 1, Title: "First", Status: domain.ItemCompleted},
+			{ID: "it-2", JobID: dj.ID, Index: 2, Title: "Second", Status: domain.ItemDownloading},
+			{ID: "it-3", JobID: dj.ID, Index: 3, Title: "Third", Status: domain.ItemQueued},
+		},
+		EventCursor: 1,
+	})
+
+	// Empty and missing lookups.
+	if _, idx, ok := s.JobItem("", "it-1"); ok || idx != -1 {
+		t.Fatalf("JobItem empty jobID = (%d, %v), want (-1, false)", idx, ok)
+	}
+	if _, idx, ok := s.JobItem(dj.ID, ""); ok || idx != -1 {
+		t.Fatalf("JobItem empty itemID = (%d, %v), want (-1, false)", idx, ok)
+	}
+	if _, idx, ok := s.JobItem("missing-job", "it-1"); ok || idx != -1 {
+		t.Fatalf("JobItem missing job = (%d, %v), want (-1, false)", idx, ok)
+	}
+	if _, idx, ok := s.JobItem(dj.ID, "missing-item"); ok || idx != -1 {
+		t.Fatalf("JobItem missing item = (%d, %v), want (-1, false)", idx, ok)
+	}
+
+	// Indexed O(1) lookup on live job.
+	for wantIdx, wantID := range []string{"it-1", "it-2", "it-3"} {
+		got, idx, ok := s.JobItem(dj.ID, wantID)
+		if !ok || idx != wantIdx || got.ID != wantID {
+			t.Fatalf("JobItem(%q, %q) = (%+v, %d, %v), want index %d", dj.ID, wantID, got, idx, ok, wantIdx)
+		}
+	}
+
+	// Direct in-place field mutation on j.Items.
+	j := s.Job(dj.ID)
+	j.Items[1].Status = domain.ItemCompleted
+	j.Items[1].Title = "Second Updated"
+	got, idx, ok := s.JobItem(dj.ID, "it-2")
+	if !ok || idx != 1 || got.Status != domain.ItemCompleted || got.Title != "Second Updated" {
+		t.Fatalf("after in-place mutation: JobItem = (%+v, %d, %v)", got, idx, ok)
+	}
+
+	// Direct slice replacement on j.Items (ensureHotSynced must rebuild itemIdx).
+	j.Items = []domain.JobItem{
+		{ID: "it-3", JobID: dj.ID, Index: 1, Title: "Third Moved"},
+		{ID: "it-4", JobID: dj.ID, Index: 2, Title: "Fourth Added"},
+	}
+	if _, idx, ok := s.JobItem(dj.ID, "it-1"); ok || idx != -1 {
+		t.Fatalf("stale it-1 found after slice replacement: (%d, %v)", idx, ok)
+	}
+	got, idx, ok = s.JobItem(dj.ID, "it-3")
+	if !ok || idx != 0 || got.Title != "Third Moved" {
+		t.Fatalf("after slice replacement it-3 = (%+v, %d, %v), want idx 0", got, idx, ok)
+	}
+	got, idx, ok = s.JobItem(dj.ID, "it-4")
+	if !ok || idx != 1 || got.Title != "Fourth Added" {
+		t.Fatalf("after slice replacement it-4 = (%+v, %d, %v), want idx 1", got, idx, ok)
+	}
+
+	// Direct in-place ID swap (same len & backing array).
+	j.Items[0].ID, j.Items[1].ID = j.Items[1].ID, j.Items[0].ID
+	got, idx, ok = s.JobItem(dj.ID, "it-3")
+	if !ok || idx != 1 || got.ID != "it-3" {
+		t.Fatalf("after in-place ID swap it-3 = (%+v, %d, %v), want idx 1", got, idx, ok)
+	}
+
+	// Cached album-screen items when job is not in s.byID.
+	s.Search.Album.items["cached-job"] = []domain.JobItem{
+		{ID: "c-1", Index: 1, Title: "Cached One"},
+		{ID: "c-2", Index: 2, Title: "Cached Two"},
+	}
+	got, idx, ok = s.JobItem("cached-job", "c-2")
+	if !ok || idx != 1 || got.Title != "Cached Two" {
+		t.Fatalf("cached album job item = (%+v, %d, %v), want idx 1", got, idx, ok)
+	}
+	if _, idx, ok := s.JobItem("cached-job", "c-missing"); ok || idx != -1 {
+		t.Fatalf("cached album missing item = (%d, %v), want (-1, false)", idx, ok)
+	}
+}
