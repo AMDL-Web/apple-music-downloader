@@ -47,13 +47,7 @@ func appleSongEntry(account string, it domain.AppleLibraryItem) string {
 }
 
 func (a *App) appleFilterQuery() string {
-	if q := strings.TrimSpace(a.lib.filter); q != "" {
-		return q
-	}
-	if a.lib.filterSig != nil {
-		return strings.TrimSpace(a.lib.filterSig.Peek())
-	}
-	return ""
+	return strings.TrimSpace(a.lib.currentFilter(false))
 }
 
 func (a *App) appleSongTrack(it domain.AppleLibraryItem, account string) listening.Track {
@@ -74,6 +68,9 @@ func (a *App) appleSongTrack(it domain.AppleLibraryItem, account string) listeni
 }
 
 func (a *App) appleSongQueue(selected domain.AppleLibraryItem) ([]listening.Track, int) {
+	if a.Player == nil || !a.Player.Enabled() {
+		return nil, -1
+	}
 	account := a.appleLibraryAccount()
 	items := filterAppleItems(a.Store.Library.Apple.Items, a.appleFilterQuery())
 	q := make([]listening.Track, 0, len(items))
@@ -103,7 +100,7 @@ func (a *App) playAppleLibrarySong(selected domain.AppleLibraryItem) {
 }
 
 func (a *App) appleSongCurrent(it domain.AppleLibraryItem) bool {
-	if a.Player == nil || it.CatalogID == "" {
+	if a.Player == nil || !a.Player.Enabled() || it.CatalogID == "" {
 		return false
 	}
 	cur := a.Player.Current()

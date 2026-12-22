@@ -348,7 +348,7 @@ func (a *App) appleList() {
 	}
 	appleSig := ui.NewSignal(f.apple)
 	filterSig := ui.NewSignal(f.filter)
-	lastSyncedFilter := f.filter
+	f.lastSyncedFilter = f.filter
 	f.appleSig = appleSig
 	f.filterSig = filterSig
 	ui.OnCleanup(func() {
@@ -357,6 +357,7 @@ func (a *App) appleList() {
 		}
 		if f.filterSig == filterSig {
 			f.filterSig = nil
+			f.lastSyncedFilter = f.filter
 		}
 	})
 
@@ -369,8 +370,8 @@ func (a *App) appleList() {
 		if appleSig.Peek() != f.apple {
 			appleSig.Set(f.apple)
 		}
-		if f.filter != lastSyncedFilter {
-			lastSyncedFilter = f.filter
+		if f.filter != f.lastSyncedFilter {
+			f.lastSyncedFilter = f.filter
 			if filterSig.Peek() != f.filter {
 				filterSig.Set(f.filter)
 			}
@@ -394,7 +395,7 @@ func (a *App) appleList() {
 		f.apple = next
 		a.beginAppleStageSwitch(switchDir(prev, next), appleKindDebugName(prevKind)+" → "+appleKindDebugName(wantKind))
 		f.filter = ""
-		lastSyncedFilter = ""
+		f.lastSyncedFilter = ""
 		filterSig.Set("")
 		s.SetAppleKind(wantKind)
 		a.Sync()
@@ -402,12 +403,12 @@ func (a *App) appleList() {
 
 	// Mirror user filter input into f.filter synchronously.
 	ui.Watch(filterSig.Get, func(v, _ string) {
-		if v != lastSyncedFilter {
+		if v != f.lastSyncedFilter {
 			f.slideDir = 0
 			f.slideAt = time.Time{}
 		}
 		f.filter = v
-		lastSyncedFilter = v
+		f.lastSyncedFilter = v
 	})
 
 	// Poll sync status while a backend Apple library sync pass is running so
@@ -452,10 +453,7 @@ func (a *App) appleList() {
 	curFilter := func() string {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revLibraryUI.Get()
-		if f.filter != lastSyncedFilter {
-			return f.filter
-		}
-		return filterSig.Get()
+		return f.currentFilter(true)
 	}
 
 	curState := func() string {
@@ -1833,11 +1831,14 @@ func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 				playable := func() bool {
 					return a.Player != nil && a.canPlaySong(appleSongHit(curItem()))
 				}
+				active := func() bool {
+					return a.Player != nil && a.Player.Enabled() && current()
+				}
 				stateLabel := func() string {
-					if playing() {
+					if active() && a.Player.playing.Get() {
 						return locales.PlayerPause()
 					}
-					if current() || playable() {
+					if active() || playable() {
 						return locales.PlayerPlay()
 					}
 					return ""
@@ -1851,20 +1852,23 @@ func (a *App) appleRow(curItem func() domain.AppleLibraryItem) {
 						style.Align(style.Center), style.Justify(style.Start),
 						style.Radius(radiusControl),
 						style.Cursor(func() style.CursorShape {
-							if playable() {
+							if active() || playable() {
 								return style.CursorPointer
 							}
 							return style.CursorDefault
 						}),
-						style.When(playable, style.Pressed(style.Background(adaptiveInk.TrackPressed))),
+						style.When(func() bool { return active() || playable() }, style.Pressed(style.Background(adaptiveInk.TrackPressed))),
 					)
 				btn.OnClick(func() {
+					if a.Player == nil || !a.Player.Enabled() {
+						return
+					}
 					cur := curItem()
 					if current() {
 						a.Player.toggle()
 						return
 					}
-					if a.Player != nil && a.canPlaySong(appleSongHit(cur)) {
+					if a.canPlaySong(appleSongHit(cur)) {
 						a.playAppleLibrarySong(cur)
 					}
 				})
