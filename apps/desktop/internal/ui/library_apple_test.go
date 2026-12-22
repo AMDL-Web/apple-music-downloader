@@ -1259,3 +1259,259 @@ func TestColdBrowserGridAbandonsStalePreparation(t *testing.T) {
 		t.Fatal("an old grid obscured an offline error")
 	}
 }
+
+// Inline server ResourceMark values render downloaded, partial, active, paused,
+// and kept badges across all four Apple library kinds without any GET /library/*
+// sweeps.
+func TestAppleLibraryInlineMarkBadgesAcrossAllKinds(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var (
+		mu          sync.Mutex
+		libraryReqs int
+	)
+	now := time.Now().UTC().Truncate(time.Second)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/library/albums": func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			libraryReqs++
+			mu.Unlock()
+			http.Error(w, "unexpected", http.StatusInternalServerError)
+		},
+		"GET /api/v1/library/playlists": func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			libraryReqs++
+			mu.Unlock()
+			http.Error(w, "unexpected", http.StatusInternalServerError)
+		},
+		"GET /api/v1/library/music-videos": func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			libraryReqs++
+			mu.Unlock()
+			http.Error(w, "unexpected", http.StatusInternalServerError)
+		},
+		"GET /api/v1/apple-library/status": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{{
+				AccountID: "us", Name: "user@example.com", Region: "us", Default: true, Enabled: true, Available: true, State: "idle",
+				LastFullSyncAt: &now, LastSync: &client.AppleLibraryRun{ID: "r1", OK: true, FinishedAt: &now},
+				Counts: map[string]int{"albums": 5, "songs": 3, "playlists": 2, "music-videos": 2},
+			}}})
+		},
+		"GET /api/v1/apple-library/albums": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+				Kind: "albums", Total: 5, SyncedAt: &now,
+				Items: []domain.AppleLibraryItem{
+					{
+						Kind: "albums", ID: "l.done", CatalogID: "a1", URL: "https://music.apple.com/us/album/done/a1",
+						Name: "Done Album", ArtistName: "Artist", TrackCount: 6,
+						Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "a1", State: domain.RecordComplete, TracksDone: 6, TracksWanted: 6, WantedAll: true},
+					},
+					{
+						Kind: "albums", ID: "l.part", CatalogID: "a2", URL: "https://music.apple.com/us/album/part/a2",
+						Name: "Partial Album", ArtistName: "Artist", TrackCount: 6,
+						Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "a2", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1, WantedAll: false},
+					},
+					{
+						Kind: "albums", ID: "l.act", CatalogID: "a3", URL: "https://music.apple.com/us/album/act/a3",
+						Name: "Active Album", ArtistName: "Artist", TrackCount: 6,
+						Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "a3", State: domain.RecordNone, ActiveJobID: "job-a3", TracksWanted: 6, WantedAll: true},
+					},
+					{
+						Kind: "albums", ID: "l.pau", CatalogID: "a4", URL: "https://music.apple.com/us/album/pau/a4",
+						Name: "Paused Album", ArtistName: "Artist", TrackCount: 6,
+						Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "a4", State: domain.RecordNone, Paused: true, TracksWanted: 6, WantedAll: true},
+					},
+					{
+						Kind: "albums", ID: "l.kept", CatalogID: "a5", URL: "https://music.apple.com/us/album/kept/a5",
+						Name: "Kept Album", ArtistName: "Artist", TrackCount: 6,
+					},
+				},
+			})
+		},
+		"GET /api/v1/apple-library/songs": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+				Kind: "songs", Total: 3, SyncedAt: &now,
+				Items: []domain.AppleLibraryItem{
+					{
+						Kind: "songs", ID: "i.s1", CatalogID: "s1", URL: "https://music.apple.com/us/song/s1/s1",
+						Name: "Done Song", ArtistName: "Artist", AlbumName: "Done Album",
+						Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "a1", State: domain.RecordComplete, SongState: domain.AudioDone},
+					},
+					{
+						Kind: "songs", ID: "i.s2", CatalogID: "s2", URL: "https://music.apple.com/us/song/s2/s2",
+						Name: "Active Song", ArtistName: "Artist", AlbumName: "Active Album",
+						Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "a3", State: domain.RecordNone, ActiveJobID: "job-a3", SongState: domain.AudioRunning},
+					},
+					{
+						Kind: "songs", ID: "i.s3", CatalogID: "s3", URL: "https://music.apple.com/us/song/s3/s3",
+						Name: "Paused Song", ArtistName: "Artist", AlbumName: "Paused Album",
+						Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "a4", State: domain.RecordNone, Paused: true, SongState: domain.AudioPending},
+					},
+				},
+			})
+		},
+		"GET /api/v1/apple-library/playlists": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+				Kind: "playlists", Total: 2, SyncedAt: &now,
+				Items: []domain.AppleLibraryItem{
+					{
+						Kind: "playlists", ID: "p.1", CatalogID: "pl.1", URL: "https://music.apple.com/us/playlist/done/pl.1",
+						Name: "Done Playlist", ArtistName: "Curator", TrackCount: 10,
+						Resource: &domain.ResourceMark{Kind: domain.ResourcePlaylist, ID: "pl.1", State: domain.RecordComplete, TracksDone: 10, TracksWanted: 10, WantedAll: true},
+					},
+					{
+						Kind: "playlists", ID: "p.2", CatalogID: "pl.2", URL: "https://music.apple.com/us/playlist/paused/pl.2",
+						Name: "Paused Playlist", ArtistName: "Curator", TrackCount: 10,
+						Resource: &domain.ResourceMark{Kind: domain.ResourcePlaylist, ID: "pl.2", State: domain.RecordNone, Paused: true, TracksWanted: 10, WantedAll: true},
+					},
+				},
+			})
+		},
+		"GET /api/v1/apple-library/music-videos": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+				Kind: "music-videos", Total: 2, SyncedAt: &now,
+				Items: []domain.AppleLibraryItem{
+					{
+						Kind: "music-videos", ID: "mv.1", CatalogID: "mv1", URL: "https://music.apple.com/us/music-video/done/mv1",
+						Name: "Done Video", ArtistName: "Artist",
+						Resource: &domain.ResourceMark{Kind: domain.ResourceMusicVideo, ID: "mv1", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1, WantedAll: true},
+					},
+					{
+						Kind: "music-videos", ID: "mv.2", CatalogID: "mv2", URL: "https://music.apple.com/us/music-video/act/mv2",
+						Name: "Active Video", ArtistName: "Artist",
+						Resource: &domain.ResourceMark{Kind: domain.ResourceMusicVideo, ID: "mv2", State: domain.RecordNone, ActiveJobID: "job-mv2", TracksWanted: 1, WantedAll: true},
+					},
+				},
+			})
+		},
+	})
+	s := a.Store
+	run(func() bool { return s.Loaded })
+	mu.Lock()
+	libraryReqs = 0
+	mu.Unlock()
+	s.Library.Kept["a5"] = true
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	run(func() bool { return s.Library.AppleStatus == store.SearchReady && s.Library.Apple.Kind == "albums" })
+	tt.Frame()
+
+	for _, want := range []string{
+		"Done Album is in your library: download again",
+		"Partial Album: 1 of 6 tracks downloaded, download the rest",
+		"Active Album is in the queue",
+		"Paused Album is paused: resume",
+		"In Library: open it",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("albums missing badge %q in %q", want, tt.Texts())
+		}
+	}
+
+	a.AppleKind("songs")
+	run(func() bool { return s.Library.AppleStatus == store.SearchReady && s.Library.Apple.Kind == "songs" })
+	tt.Frame()
+	if !tt.HasText(locales.LibraryInLibraryBadge()) || !tt.HasText(locales.TileInQueue()) || !tt.HasText(locales.TilePaused()) {
+		t.Errorf("songs missing expected badges in %q", tt.Texts())
+	}
+
+	a.AppleKind("playlists")
+	run(func() bool { return s.Library.AppleStatus == store.SearchReady && s.Library.Apple.Kind == "playlists" })
+	tt.Frame()
+	for _, want := range []string{
+		"Done Playlist is in your library: download again",
+		"Paused Playlist is paused: resume",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("playlists missing badge %q in %q", want, tt.Texts())
+		}
+	}
+
+	a.AppleKind("music-videos")
+	run(func() bool {
+		return s.Library.AppleStatus == store.SearchReady && s.Library.Apple.Kind == "music-videos"
+	})
+	tt.Frame()
+	for _, want := range []string{
+		"Done Video is in your library: download again",
+		"Active Video is in the queue",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("music-videos missing badge %q in %q", want, tt.Texts())
+		}
+	}
+
+	mu.Lock()
+	reqs := libraryReqs
+	mu.Unlock()
+	if reqs != 0 {
+		t.Fatalf("unexpected %d GET /library/* requests", reqs)
+	}
+}
+
+func TestAppleFilterCacheIncrementalAppend(t *testing.T) {
+	t.Parallel()
+	backing := make([]domain.AppleLibraryItem, 6)
+	for i := range backing {
+		backing[i] = domain.AppleLibraryItem{
+			ID:         fmt.Sprintf("l.%d", i),
+			Name:       fmt.Sprintf("Album %d", i),
+			ArtistName: fmt.Sprintf("Artist %d", i),
+			AlbumName:  fmt.Sprintf("Collection %d", i),
+		}
+	}
+	var c appleFilterCache
+	e1 := c.ensure(1, backing[:2:2])
+	if len(e1) != 2 || e1[1].name != "album 1" {
+		t.Fatalf("initial ensure = %+v", e1)
+	}
+	// Mutate prefix in-place ONLY in test to prove append-only path does NOT re-lowercase [0:2].
+	backing[0].Name = "SHOULD NOT BE RE-LOWERCASED"
+	e2 := c.ensure(2, backing[:6:6])
+	if len(e2) != 6 || e2[0].name != "album 0" || e2[5].name != "album 5" {
+		t.Fatalf("incremental append rebuilt prefix or missed tail: e2[0]=%+v e2[5]=%+v", e2[0], e2[5])
+	}
+	// Replacing with a new slice must trigger a full rebuild.
+	replaced := slices.Clone(backing[:3])
+	replaced[0].Name = "Fresh Name"
+	e3 := c.ensure(3, replaced)
+	if len(e3) != 3 || e3[0].name != "fresh name" {
+		t.Fatalf("replaced slice did not rebuild: %+v", e3)
+	}
+}
+
+func BenchmarkAppleFilterCacheProgressiveAppend(b *testing.B) {
+	const (
+		total     = 10000
+		firstPage = 200
+		batchSize = 800
+	)
+	backing := make([]domain.AppleLibraryItem, total)
+	for i := range total {
+		backing[i] = domain.AppleLibraryItem{
+			ID:         fmt.Sprintf("l.albums%d", i),
+			CatalogID:  strconv.Itoa(1000000 + i),
+			Name:       fmt.Sprintf("Album Title Number %05d (Deluxe Edition)", i),
+			ArtistName: fmt.Sprintf("Artist Name %03d", i%250),
+			AlbumName:  fmt.Sprintf("Album Collection %04d", i%500),
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		var cache appleFilterCache
+		var rev uint64
+		for n := firstPage; n <= total; {
+			rev++
+			entries := cache.ensure(rev, backing[:n:n])
+			if len(entries) != n {
+				b.Fatalf("len(entries) = %d, want %d", len(entries), n)
+			}
+			if n == total {
+				break
+			}
+			n = min(total, n+batchSize)
+		}
+	}
+}
