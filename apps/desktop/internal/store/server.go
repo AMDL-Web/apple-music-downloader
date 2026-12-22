@@ -36,6 +36,9 @@ type Server struct {
 	Stats    *client.Stats
 	Sync     *client.LibrarySync
 	Hooks    *client.Hooks
+	// HooksErr records why GET /api/v1/hooks failed, without discarding the last
+	// successfully loaded Hooks snapshot.
+	HooksErr string
 	// HookPresets are the services a webhook can be built for, read once
 	// per connection: they change only with the backend's version.
 	HookPresets []client.HookPreset
