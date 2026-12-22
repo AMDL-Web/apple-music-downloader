@@ -10,12 +10,12 @@ import (
 	"amdl/apps/desktop/locales"
 )
 
-// syncMenu installs the macOS menu bar whenever the sidebar's state, UI
-// language, or CLI install state changes: the application menu (About, Check
-// for Updates, Settings, Command-Line Tool, Services, Hide/Quit), Edit, View
-// (Hide/Show Sidebar under Control-Command-S above Enter Full Screen), and
-// Window. Elsewhere the window draws no menu bar and the view's own shortcuts
-// handle Settings and toggling the sidebar.
+// syncMenu installs the macOS menu bar whenever the sidebar's state, setup
+// containment, UI language, or CLI install state changes: the application menu
+// (About, Check for Updates, Settings, Command-Line Tool, Services, Hide/Quit),
+// Edit, View (Hide/Show Sidebar under Control-Command-S above Enter Full
+// Screen), and Window. Elsewhere the window draws no menu bar and the view's
+// own shortcuts handle Settings and toggling the sidebar.
 func (a *App) syncMenu() {
 	if runtime.GOOS != "darwin" {
 		return
@@ -24,11 +24,29 @@ func (a *App) syncMenu() {
 	loc := locales.Current()
 	cliState := a.cliStatus.State
 	cliBusy := a.cliBusy
-	if a.menuSet && shown == a.menuSidebar && loc == a.menuLocale && cliState == a.menuCLIState && cliBusy == a.menuCLIBusy {
+	setupBlocked := a.view.SetupBlocksNavigation()
+	inSetup := a.view.Screen == appui.ScreenSetup
+	if a.menuSet &&
+		shown == a.menuSidebar &&
+		loc == a.menuLocale &&
+		cliState == a.menuCLIState &&
+		cliBusy == a.menuCLIBusy &&
+		setupBlocked == a.menuSetupBlocked &&
+		inSetup == a.menuInSetup {
 		return
 	}
-	a.menuSet, a.menuSidebar, a.menuLocale, a.menuCLIState, a.menuCLIBusy = true, shown, loc, cliState, cliBusy
+	a.menuSet = true
+	a.menuSidebar = shown
+	a.menuLocale = loc
+	a.menuCLIState = cliState
+	a.menuCLIBusy = cliBusy
+	a.menuSetupBlocked = setupBlocked
+	a.menuInSetup = inSetup
 
+	mygo.App.SetMenu(mygo.NewMenu(a.buildMenuItems(shown, cliBusy, setupBlocked, inSetup)))
+}
+
+func (a *App) buildMenuItems(shown, cliBusy, setupBlocked, inSetup bool) []*mygo.MenuItem {
 	sidebarLabel := locales.SidebarMenuShow()
 	if shown {
 		sidebarLabel = locales.SidebarMenuHide()
@@ -40,12 +58,18 @@ func (a *App) syncMenu() {
 
 	openSettings := func(*mygo.MenuItem, *mygo.Window) {
 		a.post(func() {
+			if a.view.SetupBlocksNavigation() {
+				return
+			}
 			a.ShowWindow()
 			a.view.Go(appui.ScreenSettings)
 		})
 	}
 	checkUpdates := func(*mygo.MenuItem, *mygo.Window) {
 		a.post(func() {
+			if a.view.SetupBlocksNavigation() {
+				return
+			}
 			a.ShowWindow()
 			a.view.GoSettings("updates")
 			if a.updater != nil && a.updater.CanCheck() {
@@ -86,9 +110,9 @@ func (a *App) syncMenu() {
 
 	appItems := []*mygo.MenuItem{
 		{Role: mygo.RoleAbout},
-		{Label: locales.MenuCheckForUpdates(), Click: checkUpdates},
+		{Label: locales.MenuCheckForUpdates(), Disabled: setupBlocked, Click: checkUpdates},
 		mygo.Separator(),
-		{Label: locales.MenuSettings(), Accelerator: "Cmd+,", Click: openSettings},
+		{Label: locales.MenuSettings(), Accelerator: "Cmd+,", Disabled: setupBlocked, Click: openSettings},
 	}
 	if a.demo == nil && !a.opts.BrowserConsole {
 		appItems = append(appItems, &mygo.MenuItem{
@@ -108,14 +132,14 @@ func (a *App) syncMenu() {
 		&mygo.MenuItem{Role: mygo.RoleQuit},
 	)
 
-	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+	return []*mygo.MenuItem{
 		{Label: "AMDL", Submenu: appItems},
 		{Role: mygo.RoleEditMenu},
 		{Label: locales.SidebarMenuView(), Submenu: []*mygo.MenuItem{
-			{Label: sidebarLabel, Accelerator: "Ctrl+Cmd+S", Click: toggleSidebar},
+			{Label: sidebarLabel, Accelerator: "Ctrl+Cmd+S", Disabled: inSetup, Click: toggleSidebar},
 			mygo.Separator(),
 			{Role: mygo.RoleToggleFullScreen},
 		}},
 		{Role: mygo.RoleWindowMenu},
-	}))
+	}
 }

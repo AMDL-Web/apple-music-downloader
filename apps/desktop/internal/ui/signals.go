@@ -114,6 +114,7 @@ type appSignals struct {
 	revLibrary     *ui.Signal[uint64]
 	revServer      *ui.Signal[uint64]
 	noLocalAccount *ui.Signal[bool]
+	setupBlocks    *ui.Signal[bool]
 	revConfig      *ui.Signal[uint64]
 	revLogin       *ui.Signal[uint64]
 	revHooks       *ui.Signal[uint64]
@@ -246,6 +247,7 @@ func (a *App) ensureSignals() {
 	a.sig.revLibrary = ui.NewSignal(uint64(1))
 	a.sig.revServer = ui.NewSignal(uint64(1))
 	a.sig.noLocalAccount = ui.NewSignal(a.computeLocalAccountMissing())
+	a.sig.setupBlocks = ui.NewSignal(a.SetupBlocksNavigation())
 	a.sig.revConfig = ui.NewSignal(uint64(1))
 	a.sig.revLogin = ui.NewSignal(uint64(1))
 	a.sig.revHooks = ui.NewSignal(uint64(1))
@@ -525,6 +527,7 @@ func (a *App) SyncStore() {
 // SyncSetup wakes views observing setup.Flow state.
 func (a *App) SyncSetup() {
 	a.ensureSignals()
+	a.sig.setupBlocks.Set(a.SetupBlocksNavigation())
 	bumpSignal(a.sig.revSetup)
 }
 
@@ -571,6 +574,7 @@ func (a *App) syncAppFields() {
 	a.sig.opaque.Set(a.Opaque)
 	a.sig.edgeFades.Set(a.EdgeFades)
 	a.sig.sidebar.Set(a.SidebarShown())
+	a.sig.setupBlocks.Set(a.SetupBlocksNavigation())
 	a.sig.linkOver.Set(a.linkOver)
 	a.sig.deleteOpen.Set(a.deleteOpen)
 	a.sig.removeOpen.Set(a.removeOpen)
@@ -655,6 +659,7 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		if mask&store.DirtyServer != 0 {
 			bumpSignal(a.sig.revServer)
 			a.sig.noLocalAccount.Set(a.computeLocalAccountMissing())
+			a.sig.setupBlocks.Set(a.SetupBlocksNavigation())
 		}
 		if mask&store.DirtyConfig != 0 {
 			bumpSignal(a.sig.revConfig)

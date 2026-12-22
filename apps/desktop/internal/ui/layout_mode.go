@@ -204,6 +204,9 @@ func (a *App) closeSidebarDrawer() {
 }
 
 func (a *App) sidebarToggleAction() {
+	if a.Screen == ScreenSetup {
+		return
+	}
 	switch a.layoutMode() {
 	case LayoutPhone:
 		// Phone uses the bottom tab bar instead of a sidebar.

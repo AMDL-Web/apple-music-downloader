@@ -514,6 +514,13 @@ func (a *App) autoFocusHome() bool {
 func (a *App) Go(s Screen) { a.goScreen(s, a.autoFocusHome()) }
 
 func (a *App) goScreen(s Screen, focusHome bool) {
+	if a.SetupBlocksNavigation() {
+		return
+	}
+	a.goScreenAllowed(s, focusHome)
+}
+
+func (a *App) goScreenAllowed(s Screen, focusHome bool) {
 	if s == ScreenSettings && a.sig.ctx != nil && a.Screen != ScreenSettings && a.Screen != ScreenSetup && a.settingsNeedsWarm() {
 		if a.Settings.Mode == "" && !a.set.pinSet {
 			a.showSection("connection")
@@ -555,6 +562,9 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 // push shows s, which Back leaves for the screen shown now. Setup is left
 // behind: Back never returns to it.
 func (a *App) push(s Screen) {
+	if a.SetupBlocksNavigation() {
+		return
+	}
 	a.closeSidebarDrawer()
 	a.cancelSettingsWarm()
 	if a.Screen == ScreenHome && s != ScreenHome {

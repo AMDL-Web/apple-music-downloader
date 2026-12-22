@@ -146,7 +146,7 @@ func (a *App) applyDemoScenario(name string) {
 		return
 	case "home":
 		a.view.DemoActiveScenario = "home"
-		a.view.Go(appui.ScreenQueue)
+		a.view.LeaveUpgradeGuide()
 		return
 	case "legacy":
 		a.demo.SetUpgradeScenario("ready")
