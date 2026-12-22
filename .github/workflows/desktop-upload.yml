@@ -52,12 +52,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Checkout desktop release matrix script
+      - name: Checkout desktop release scripts and notes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
-          sparse-checkout: .github/scripts/desktop-release-matrix.mjs
-          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/scripts
+            .github/release-notes
           fetch-depth: 1
           persist-credentials: false
 
@@ -81,6 +82,7 @@ jobs:
 
       - name: Stage and verify desktop assets
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           SIGNED_UPDATES: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY != '' }}
           DESKTOP_ARTIFACT_DIRS: ${{ steps.desktop_plan.outputs.artifact_dirs }}
@@ -155,6 +157,14 @@ jobs:
             if [ "$manifest_count" -ne "$EXPECTED_MANIFESTS" ]; then
               echo "::error::expected $EXPECTED_MANIFESTS signed update manifests, got $manifest_count"
               exit 1
+            fi
+            gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > upload/release-notes.md || true
+            if [ -s upload/release-notes.md ]; then
+              node .github/scripts/inject-manifest-notes.mjs \
+                --version "$VERSION" \
+                --notes-file upload/release-notes.md \
+                --notes-dir .github/release-notes \
+                --manifests-dir upload/manifests
             fi
             for target in "${targets[@]}"; do
               manifest="upload/manifests/update-${target}.json"

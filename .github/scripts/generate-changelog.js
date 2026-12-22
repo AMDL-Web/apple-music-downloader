@@ -400,12 +400,41 @@ function generateSkeletonMd(classifiedData, tagName, latest, repoUrl = getGitHub
   const compare = latest && repoUrl
     ? ` · [Full Changelog](${repoUrl}/compare/${latest}...${endTag})`
     : '';
-  const allItems = SECTIONS.flatMap((s) => (categories[s.key] || []).map((item) => ({ section: s.key, ...item })));
-  const bullets = allItems.length > 0
-    ? allItems.map((i) => `- <!-- [${i.section}] --> ${i.message}`).join('\n')
-    : '- <!-- Summarize the main user-visible change -->';
+  const hasBreaking = (categories.breaking || []).length > 0;
+  const level = hasBreaking ? 'breaking' : 'standard';
+
+  const renderTier = (keys, heading, placeholder) => {
+    const items = keys.flatMap((k) => (categories[k] || []).map((item) => ({ section: k, ...item })));
+    if (items.length === 0 && !placeholder) return [];
+    const bullets = items.length > 0
+      ? items.map((i) => `- <!-- [${i.section}] --> ${i.message}`)
+      : [placeholder];
+    return [`### ${heading}`, '', ...bullets, ''];
+  };
+
+  const enSections = [
+    ...renderTier(['breaking'], 'Breaking Changes', hasBreaking ? '- <!-- Describe what broke and required user action -->' : null),
+    ...renderTier([], 'Upgrade & Migration', null),
+    ...renderTier(['feat'], 'New Features', !hasBreaking && (categories.feat || []).length === 0 ? '- <!-- Summarize key new capabilities -->' : null),
+    ...renderTier(['improved'], 'Improvements', null),
+    ...renderTier(['fix'], 'Fixes', null),
+  ];
+
+  const zhSections = [
+    ...renderTier(['breaking'], '破坏性改动', hasBreaking ? '- <!-- 说明破坏性改动及用户需要采取的操作 -->' : null),
+    ...renderTier([], '升级与迁移', null),
+    ...renderTier(['feat'], '新功能', !hasBreaking && (categories.feat || []).length === 0 ? '- <!-- 概括本版本核心新功能 -->' : null),
+    ...renderTier(['improved'], '优化与改进', null),
+    ...renderTier(['fix'], '问题修复', null),
+  ];
 
   return [
+    '---',
+    `level: ${level} # standard | important | breaking`,
+    'summary:',
+    '  en: "One-line summary of this release."',
+    '  zh-Hans: "一句话概括本版本的核心变化。"',
+    '---',
     `# ${endTag}`,
     '',
     `[English](#english) · [简体中文](#简体中文)${compare}`,
@@ -414,10 +443,7 @@ function generateSkeletonMd(classifiedData, tagName, latest, repoUrl = getGitHub
     '',
     '<!-- 1-2 plain sentences describing what this release changes for users. -->',
     '',
-    '### Highlights',
-    '',
-    bullets,
-    '',
+    ...enSections,
     contributors.length > 0 ? `**Contributors:** ${contributors.join(', ')}` : '',
     '',
     '---',
@@ -426,10 +452,7 @@ function generateSkeletonMd(classifiedData, tagName, latest, repoUrl = getGitHub
     '',
     '<!-- 用 1–2 句自然语言概括本版本给用户带来的核心变化。 -->',
     '',
-    '### 重点变化',
-    '',
-    bullets,
-    '',
+    ...zhSections,
     contributors.length > 0 ? `**贡献者：** ${contributors.join('、')}` : '',
     '',
   ].filter((line, idx, arr) => !(line === '' && arr[idx - 1] === '')).join('\n');
