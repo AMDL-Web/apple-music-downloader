@@ -47,9 +47,9 @@ func (m *Manager) Cancel(ctx context.Context, jobID string) error {
 // paused record, context.Canceled for a user cancel. A paused record's run
 // keeps its scratch for the resumed run.
 func (m *Manager) stopRun(ctx context.Context, jobID string, cause error) error {
-	m.mu.Lock()
+	m.stateMu.Lock()
 	if cancel := m.cancels[jobID]; cancel != nil {
-		m.mu.Unlock()
+		m.stateMu.Unlock()
 		// The job is actively running under a worker. Cancelling its context
 		// is enough: run() observes ctx.Err() once ProcessJob returns and
 		// finalizes the job (status, event, hook dispatch) exactly once.
@@ -59,24 +59,32 @@ func (m *Manager) stopRun(ctx context.Context, jobID string, cause error) error 
 		logging.FromContext(ctx, m.logger).Info("job cancellation requested", "job_id", jobID, "cause", cause.Error())
 		return nil
 	}
+	m.stateMu.Unlock()
 
-	// The job is not running under a worker. Read and write its terminal
-	// status while still holding m.mu: run()'s startup claim takes the same
-	// lock and performs its status-check + mark-running under it, so this
-	// critical section is mutually exclusive with a worker claiming the job.
-	// Without this, a worker could observe "queued" and mark the job running
-	// in the window between our map read and status write, resurrecting a
-	// job we just cancelled.
+	// The job was not running under a worker. Acquire coordMu (which run()'s
+	// startup claim also takes) and re-check m.cancels in case claimNext
+	// claimed the job in the window before coordMu was acquired.
+	m.coordMu.Lock()
+	m.stateMu.Lock()
+	if cancel := m.cancels[jobID]; cancel != nil {
+		m.stateMu.Unlock()
+		m.coordMu.Unlock()
+		cancel(cause)
+		logging.FromContext(ctx, m.logger).Info("job cancellation requested", "job_id", jobID, "cause", cause.Error())
+		return nil
+	}
+	m.stateMu.Unlock()
+
 	job, err := m.store.GetJob(ctx, jobID)
 	if err != nil {
-		m.mu.Unlock()
+		m.coordMu.Unlock()
 		if errors.Is(err, sql.ErrNoRows) {
 			return db.ErrJobNotFound
 		}
 		return err
 	}
 	if job.Status.IsTerminal() {
-		m.mu.Unlock()
+		m.coordMu.Unlock()
 		if job.Status == domain.JobCancelled {
 			return nil
 		}
@@ -92,11 +100,11 @@ func (m *Manager) stopRun(ctx context.Context, jobID string, cause error) error 
 	// terminal event and hook payload include them.
 	now := time.Now().UTC()
 	if err := m.store.CancelUnfinishedItems(ctx, jobID, cancelledItemMessage, now); err != nil {
-		m.mu.Unlock()
+		m.coordMu.Unlock()
 		return fmt.Errorf("cancel unfinished items of job %s: %w", jobID, err)
 	}
 	if job, err = m.store.GetJob(ctx, jobID); err != nil {
-		m.mu.Unlock()
+		m.coordMu.Unlock()
 		return fmt.Errorf("reload cancelled job %s: %w", jobID, err)
 	}
 	job.Status = domain.JobCancelled
@@ -104,15 +112,17 @@ func (m *Manager) stopRun(ctx context.Context, jobID string, cause error) error 
 	job.UpdatedAt = now
 	job, persistErr := m.persistTerminal(ctx, job, domain.EventJobCancelled, "job cancelled")
 	if persistErr == nil {
-		// Mark the finalize sequence in flight before releasing m.mu: the
+		// Mark the finalize sequence in flight before releasing coordMu: the
 		// status row (and its terminal event, written atomically alongside
 		// it) now say cancelled, but hook dispatch below still reads the
 		// job's rows. Delete must not remove them in that window.
+		m.stateMu.Lock()
 		m.finalizing[jobID] = true
 		m.waiting.remove(jobID)
 		delete(m.unclaimable, jobID)
+		m.stateMu.Unlock()
 	}
-	m.mu.Unlock()
+	m.coordMu.Unlock()
 
 	// Only report success and dispatch hooks once the terminal status is
 	// durably persisted.
@@ -123,9 +133,9 @@ func (m *Manager) stopRun(ctx context.Context, jobID string, cause error) error 
 		cleaner.CleanupJobArtifacts(job)
 	}
 	m.dispatchHooks(ctx, job)
-	m.mu.Lock()
+	m.stateMu.Lock()
 	delete(m.finalizing, jobID)
-	m.mu.Unlock()
+	m.stateMu.Unlock()
 	m.wakeStreams(jobID)
 	logging.FromContext(ctx, m.logger).Info("queued job cancelled", "job_id", jobID)
 	return nil
@@ -135,7 +145,7 @@ func (m *Manager) stopRun(ctx context.Context, jobID string, cause error) error 
 // refuses while the job is running, finalizing, or still executing a hook:
 // deleting earlier would orphan late hook events and make an active per-job
 // stream impossible to exhaust cleanly. The check and delete both happen
-// under m.mu, which run()'s claim and Cancel's queued path also hold, so a job
+// under coordMu, which run()'s claim and Cancel's queued path also hold, so a job
 // cannot start (or finish) finalizing between the check and the delete.
 func (m *Manager) Delete(ctx context.Context, jobID string) error {
 	deleted, err := m.deleteJobUnpublished(ctx, jobID)
@@ -152,9 +162,12 @@ func (m *Manager) Delete(ctx context.Context, jobID string) error {
 // deleteJobUnpublished removes a terminal job and returns its persisted
 // tombstone event without waking overview SSE subscribers yet.
 func (m *Manager) deleteJobUnpublished(ctx context.Context, jobID string) (domain.Event, error) {
-	m.mu.Lock()
-	if m.cancels[jobID] != nil || m.finalizing[jobID] || m.hooks.Pending(jobID) {
-		m.mu.Unlock()
+	m.coordMu.Lock()
+	m.stateMu.Lock()
+	busy := m.cancels[jobID] != nil || m.finalizing[jobID] || m.hooks.Pending(jobID)
+	m.stateMu.Unlock()
+	if busy {
+		m.coordMu.Unlock()
 		return domain.Event{}, db.ErrJobNotTerminal
 	}
 	// The full row is only needed to locate leftover artifacts. A terminal row
@@ -163,11 +176,11 @@ func (m *Manager) deleteJobUnpublished(ctx context.Context, jobID string) (domai
 	// to deleting without artifact cleanup instead of wedging the job forever.
 	job, jobErr := m.store.GetJob(ctx, jobID)
 	if jobErr != nil && errors.Is(jobErr, sql.ErrNoRows) {
-		m.mu.Unlock()
+		m.coordMu.Unlock()
 		return domain.Event{}, db.ErrJobNotFound
 	}
 	deleted, err := m.store.DeleteJob(ctx, jobID)
-	m.mu.Unlock()
+	m.coordMu.Unlock()
 	if err != nil {
 		return domain.Event{}, err
 	}
@@ -200,11 +213,11 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelCauseFunc, job d
 
 	defer func() {
 		cancel(nil)
-		m.mu.Lock()
+		m.stateMu.Lock()
 		delete(m.cancels, jobID)
 		delete(m.remaining, jobID)
 		delete(m.pausedSlots, jobID)
-		m.mu.Unlock()
+		m.stateMu.Unlock()
 		m.wake.broadcast()
 		m.wakeStreams(jobID)
 		if job.ResourceID != "" {
@@ -457,7 +470,7 @@ func (m *Manager) persistTerminal(ctx context.Context, job domain.Job, eventType
 
 // dispatchHooks fires any post-download hooks subscribed to job's terminal
 // status. Must be called only after persistTerminal has durably committed the
-// terminal status and its event, and never while holding m.mu (Dispatch is
+// terminal status and its event, and never while holding coordMu or stateMu (Dispatch is
 // non-blocking, but the store read here should not extend the lock).
 func (m *Manager) dispatchHooks(ctx context.Context, job domain.Job) {
 	hookEvent := hookEventForStatus(job.Status)

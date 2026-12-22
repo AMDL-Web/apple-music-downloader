@@ -67,7 +67,7 @@ func (m *Manager) pickOnce(ctx context.Context) {
 }
 
 // pickRecords queues a run for each record of a list ListEligibleRecords
-// read before m.mu, rechecking each under a per-record lock so long picker
+// read before coordMu, rechecking each under a per-record lock so long picker
 // passes never stall concurrent API operations (Cancel, Move, Delete).
 func (m *Manager) pickRecords(ctx context.Context, refs []db.RecordRef, now time.Time) {
 	for _, ref := range refs {
@@ -81,15 +81,19 @@ func (m *Manager) pickRecords(ctx context.Context, refs []db.RecordRef, now time
 }
 
 func (m *Manager) pickOne(ctx context.Context, ref db.RecordRef, now time.Time) (queueFull bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.waiting.admitted() >= m.capacity {
+	m.coordMu.Lock()
+	defer m.coordMu.Unlock()
+	m.stateMu.Lock()
+	full := m.waiting.admitted() >= m.capacity
+	b, held := m.backoff[recordKey{ref.Kind, ref.ID}]
+	m.stateMu.Unlock()
+	if full {
 		return true
 	}
-	if b, held := m.backoff[recordKey{ref.Kind, ref.ID}]; held && (b.givenUp || now.Before(b.until)) {
+	if held && (b.givenUp || now.Before(b.until)) {
 		return false
 	}
-	// The list was read before m.mu: a Pause since then has stopped the
+	// The list was read before coordMu: a Pause since then has stopped the
 	// record's run, so without this check the record would get a new one.
 	if st, err := m.recordStatus(ctx, ref.Kind, ref.ID); err != nil || st.paused || st.catalog != domain.CatalogOK {
 		return false
@@ -133,8 +137,8 @@ func (m *Manager) pickTrigger(ctx context.Context, ref db.RecordRef) domain.RunT
 // soon as the last one ended.
 func (m *Manager) noteRecordRunEnd(job domain.Job, settledFailures int, unresolved bool) {
 	key := recordKey{job.ResourceKind, job.ResourceID}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
 	runLevel := job.Status == domain.JobFailed && settledFailures == 0 && job.FailedItems == 0
 	if !runLevel && !unresolved {
 		delete(m.backoff, key)

@@ -40,28 +40,33 @@ func (m *Manager) DeleteRecord(ctx context.Context, kind domain.ResourceKind, id
 // overview SSE subscribers yet so bulk operations (ClearDownloads, ClearQueue)
 // can publish the whole batch atomically at the end.
 func (m *Manager) deleteRecordUnpublished(ctx context.Context, kind domain.ResourceKind, id string) ([]domain.Event, error) {
-	m.mu.Lock()
+	m.coordMu.Lock()
 	runs, err := m.store.RecordRuns(ctx, kind, id)
 	if err != nil {
-		m.mu.Unlock()
+		m.coordMu.Unlock()
 		return nil, err
 	}
+	m.stateMu.Lock()
 	for _, run := range runs {
 		if m.cancels[run.ID] != nil || m.finalizing[run.ID] || m.hooks.Pending(run.ID) {
-			m.mu.Unlock()
+			m.stateMu.Unlock()
+			m.coordMu.Unlock()
 			return nil, db.ErrRunActive
 		}
 	}
+	m.stateMu.Unlock()
 	tombstones, err := m.store.DeleteRecord(ctx, kind, id, time.Now().UTC())
 	if err != nil {
-		m.mu.Unlock()
+		m.coordMu.Unlock()
 		return nil, err
 	}
+	m.stateMu.Lock()
 	delete(m.backoff, recordKey{kind, id})
+	m.stateMu.Unlock()
+	m.coordMu.Unlock()
 	if cleaner, ok := m.processor.(RecordCleaner); ok {
 		cleaner.CleanupRecordArtifacts(kind, id)
 	}
-	m.mu.Unlock()
 	if cleaner, ok := m.processor.(ArtifactCleaner); ok {
 		for _, run := range runs {
 			cleaner.CleanupJobArtifacts(run)
@@ -106,19 +111,19 @@ func (m *Manager) DownloadRecord(ctx context.Context, r RecordDownload) (RecordD
 			return RecordDownloadResult{}, err
 		}
 	}
-	m.mu.Lock()
+	m.coordMu.Lock()
 	if err := m.store.SetPaused(ctx, r.Kind, r.ID, false, now); err != nil {
-		m.mu.Unlock()
+		m.coordMu.Unlock()
 		return RecordDownloadResult{}, err
 	}
 	if r.Codec == "" {
 		if err := m.rearmLocked(ctx, r.Kind, r.ID, r.SongIDs, now); err != nil {
-			m.mu.Unlock()
+			m.coordMu.Unlock()
 			return RecordDownloadResult{}, err
 		}
 	}
 	outcome, job, err := m.afterAddLocked(ctx, r.Kind, r.ID, domain.TriggerManual, now)
-	m.mu.Unlock()
+	m.coordMu.Unlock()
 	if err != nil {
 		return RecordDownloadResult{}, err
 	}

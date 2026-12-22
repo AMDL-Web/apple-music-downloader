@@ -26,9 +26,9 @@ func (m *Manager) QueueStats() QueueStats {
 	if m == nil {
 		return QueueStats{}
 	}
-	m.mu.Lock()
+	m.stateMu.Lock()
 	depth, backlog := m.waiting.admitted(), m.waiting.recovered
-	m.mu.Unlock()
+	m.stateMu.Unlock()
 	return QueueStats{
 		Workers:         m.workers,
 		Active:          int(m.active.Load()),

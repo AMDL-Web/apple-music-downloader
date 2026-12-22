@@ -369,9 +369,9 @@ func TestDeleteRefusesActiveAndFinalizingJobs(t *testing.T) {
 
 	// Finalize-in-flight (Cancel's queued path): status row already reads
 	// terminal but the marker must still refuse deletion.
-	manager.mu.Lock()
+	manager.stateMu.Lock()
 	manager.finalizing["job_finalizing"] = true
-	manager.mu.Unlock()
+	manager.stateMu.Unlock()
 	if err := manager.Delete(ctx, "job_finalizing"); !errors.Is(err, db.ErrJobNotTerminal) {
 		t.Fatalf("Delete(finalizing) error = %v, want ErrJobNotTerminal", err)
 	}
