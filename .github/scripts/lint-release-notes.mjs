@@ -126,14 +126,37 @@ function allowedHeadingsList(locale) {
 }
 
 function hasNonEmptyContent(lines, start, end) {
+  let inComment = false;
   for (let i = start; i < end; i++) {
-    const trimmed = lines[i].trim();
-    if (!trimmed) continue;
-    if (/^---+$/.test(trimmed)) continue;
-    if (/^<!--.*-->$/.test(trimmed)) continue;
-    return true;
+    let text = lines[i].trim();
+    if (!text) continue;
+    if (inComment) {
+      const closeIdx = text.indexOf('-->');
+      if (closeIdx === -1) continue;
+      inComment = false;
+      text = text.slice(closeIdx + 3).trim();
+      if (!text) continue;
+    }
+    while (text.includes('<!--')) {
+      const openIdx = text.indexOf('<!--');
+      const closeIdx = text.indexOf('-->', openIdx + 4);
+      if (closeIdx === -1) {
+        text = text.slice(0, openIdx).trim();
+        inComment = true;
+        break;
+      }
+      text = (text.slice(0, openIdx) + text.slice(closeIdx + 3)).trim();
+    }
+    if (text && !/^---+$/.test(text)) {
+      return true;
+    }
   }
   return false;
+}
+
+function isAllowedSystemComment(trimmedFromOpen) {
+  const inner = trimmedFromOpen.slice(4).trimStart();
+  return inner.startsWith('amdl-release:') || inner.startsWith('amdl-downloads-footer');
 }
 
 /**
@@ -191,14 +214,31 @@ function lintReleaseNotesContent(rawText, { version = '', filePath = '' } = {}) 
   const lines = body.split('\n');
   const unfenced = stripFencedBlocks(lines);
 
-  // Reject leftover HTML draft comments and placeholder tokens outside code blocks.
+  // Reject leftover single- or multi-line HTML draft comments and placeholder
+  // tokens outside fenced code blocks (without regex-based HTML matching).
+  let inDraftComment = false;
   for (const { line, index } of unfenced) {
-    const commentMatch = line.match(/<!--([\s\S]*?)-->/);
-    if (commentMatch) {
-      const trimmed = line.trim();
-      if (!/^<!--\s*amdl-(?:release:|downloads-footer\s*-->)/.test(trimmed)) {
-        errors.push(`Line ${index + 1}: remove draft HTML comment before committing (${trimmed.slice(0, 60)}).`);
+    let cursor = 0;
+    while (cursor < line.length) {
+      if (inDraftComment) {
+        const closeIdx = line.indexOf('-->', cursor);
+        if (closeIdx === -1) break;
+        inDraftComment = false;
+        cursor = closeIdx + 3;
+        continue;
       }
+      const openIdx = line.indexOf('<!--', cursor);
+      if (openIdx === -1) break;
+      const fromOpen = line.slice(openIdx);
+      if (!isAllowedSystemComment(fromOpen)) {
+        errors.push(`Line ${index + 1}: remove draft HTML comment before committing (${line.trim().slice(0, 60)}).`);
+      }
+      const closeIdx = line.indexOf('-->', openIdx + 4);
+      if (closeIdx === -1) {
+        inDraftComment = true;
+        break;
+      }
+      cursor = closeIdx + 3;
     }
     if (PLACEHOLDER_TOKEN_RE.test(line)) {
       errors.push(`Line ${index + 1}: remove placeholder marker (${line.trim().slice(0, 60)}).`);

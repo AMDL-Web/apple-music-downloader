@@ -162,6 +162,15 @@ test('lintReleaseNotesContent rejects placeholders, draft comments, empty sectio
   assert.match(r1.errors.join('\n'), /remove draft HTML comment/i);
   assert.match(r1.errors.join('\n'), /remove placeholder marker/i);
 
+  const withMultilineCommentOnlySection = VALID_BREAKING.replace(
+    '- Fixed tray icon scaling (#703).',
+    '<!--\n  draft note spanning\n  multiple lines\n-->'
+  );
+  const rMulti = lintReleaseNotesContent(withMultilineCommentOnlySection, { version: 'v2.8.0' });
+  assert.equal(rMulti.ok, false);
+  assert.match(rMulti.errors.join('\n'), /remove draft HTML comment/i);
+  assert.match(rMulti.errors.join('\n'), /section "### Fixes".*is empty/i);
+
   const badImportant = `---
 level: important
 summary:
