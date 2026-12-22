@@ -656,3 +656,14 @@ test('selectMacOSRunner defaults to Avrea with fallback on official repo and hon
   assert.equal(avreaPlusSelfHosted.worker_runners, 'avrea,self-hosted');
   assert.equal(avreaPlusSelfHosted.fallback_on_unavailable, 'true');
 });
+
+test('desktop.yml allows Avrea/self-hosted runner selection for main push reusable workflow calls', () => {
+  const desktopYml = readFileSync(new URL('../workflows/desktop.yml', import.meta.url), 'utf8');
+  const match = desktopYml.match(/^\s*IS_ALLOWED_EVENT:\s*\$\{\{\s*(.+?)\s*\}\}\s*$/m);
+  assert.ok(match, 'desktop.yml must define IS_ALLOWED_EVENT');
+  const expr = match[1];
+  // Reusable workflows invoked from main.yml on push keep github.event_name == 'push'.
+  assert.match(expr, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(expr, /github\.event_name == 'workflow_dispatch'/);
+  assert.match(expr, /github\.event_name == 'workflow_call'/);
+});

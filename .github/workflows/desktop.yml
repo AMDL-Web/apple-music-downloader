@@ -136,7 +136,7 @@ jobs:
           AVREA_MACOS_ENABLED: ${{ vars.AVREA_MACOS_ENABLED }}
           MACOS_SELF_HOSTED_ENABLED: ${{ vars.MACOS_SELF_HOSTED_ENABLED }}
           IS_OFFICIAL_REPO: ${{ github.repository == 'AMDL-Web/apple-music-downloader' }}
-          IS_ALLOWED_EVENT: ${{ github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' }}
+          IS_ALLOWED_EVENT: ${{ github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
           HAS_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN != '' }}
           MACOS_RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
         run: |
