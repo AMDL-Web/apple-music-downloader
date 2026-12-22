@@ -584,6 +584,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("player-notch-virtual-help", locales.PlayerNotchVirtualHelp(), 620, 12, 1.45)
 			assertOneLineInBox("player-notch-greet-hint", locales.PlayerNotchGreetHint(), 240, 11.5, 1.4)
 			assertOneLineInBox("player-notch-greet-top-hint", locales.PlayerNotchGreetTopHint(), 240, 11.5, 1.4)
+			assertOneLineInBox("video-missing-row", locales.RecordStatusMissing(), 420, 12.5, 1.4)
 
 			var maxWidth float32
 			for _, b := range boxes {

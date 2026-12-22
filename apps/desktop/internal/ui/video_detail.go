@@ -509,21 +509,22 @@ func (a *App) videoPlayPill(readJob func() *store.Job) {
 }
 
 type videoDossierKey struct {
-	id           string
-	status       domain.JobStatus
-	quality      string
-	codec        string
-	fileSize     int64
-	elapsedSec   int64
-	sf           string
-	path         string
-	saved        bool
-	missing      bool
-	reason       string
-	revealDir    string
-	accountIssue store.AccountIssueKind
-	accountName  string
-	playable     bool
+	id            string
+	status        domain.JobStatus
+	quality       string
+	codec         string
+	fileSize      int64
+	elapsedSec    int64
+	sf            string
+	path          string
+	saved         bool
+	missing       bool
+	canRedownload bool
+	reason        string
+	revealDir     string
+	accountIssue  store.AccountIssueKind
+	accountName   string
+	playable      bool
 }
 
 func (a *App) videoDossierBody(readJob func() *store.Job, copiedPath *ui.Signal[bool], triggerCopyPath func(string)) {
@@ -564,6 +565,7 @@ func (a *App) videoDossierBody(readJob func() *store.Job, copiedPath *ui.Signal[
 		if j.Status == domain.JobCompleted {
 			if r != nil && r.TracksMissing > 0 {
 				k.missing = true
+				k.canRedownload = r.Ref.ID != "" || a.videoJobHit(j).URL != ""
 				k.reason = locales.RecordStatusMissing()
 			} else {
 				f := videoFile(r, j)
@@ -644,17 +646,7 @@ func (a *App) videoCompletedDossier(c *ui.Context, k videoDossierKey, readJob fu
 
 	// Missing-file warning or unified saved-file row
 	if k.missing {
-		inlineBanner("video-missing-row", bannerWarn,
-			s.Padding(12, 14), s.Gap(12),
-			s.BorderWidth(1), s.BorderColor(adaptiveInk.Warn.Alpha(0.28)),
-			a.revealMotion(),
-		).Children(func() {
-			ui.Icon(icWarn).Style(s.FontSize(14), s.TextColor(adaptiveInk.Warn), s.NoShrink(true))
-			ui.Text(k.reason).Style(
-				s.FontSize(12.5), s.FontWeight(500), s.TextColor(adaptiveInk.Warn),
-				s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
-			)
-		})
+		a.videoMissingRow(k, readJob)
 		return
 	}
 
@@ -716,6 +708,88 @@ func (a *App) videoCompletedDossier(c *ui.Context, k videoDossierKey, readJob fu
 			}
 		})
 	})
+}
+
+func (a *App) videoMissingRow(k videoDossierKey, readJob func() *store.Job) (banner, btn ui.Element) {
+	banner = inlineBanner("video-missing-row", bannerWarn,
+		s.Padding(12, 12, 12, 14), s.Gap(12),
+		s.BorderWidth(1), s.BorderColor(adaptiveInk.Warn.Alpha(0.28)),
+		a.revealMotion(),
+	)
+	banner.Children(func() {
+		ui.Icon(icWarn).Style(s.FontSize(14), s.TextColor(adaptiveInk.Warn), s.NoShrink(true))
+		ui.Text(k.reason).Style(
+			s.FontSize(12.5), s.FontWeight(500), s.TextColor(adaptiveInk.Warn),
+			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
+		)
+		if k.canRedownload {
+			var hitKey string
+			if j := ui.Untrack(readJob); j != nil {
+				hitKey = store.HitKey(a.videoJobHit(j))
+			}
+			isBusy := func() bool {
+				_ = a.sig.revSearch.Get()
+				if hitKey == "" || hitKey == ":" {
+					return false
+				}
+				_, busy := a.Store.Search.Starting[hitKey]
+				return busy
+			}
+			btn = ui.ButtonBase().Key("video-redownload-primary").Label(locales.ActionDownloadAgain()).Style(
+				s.Height(34), s.Padding(0, 16, 0, 16), s.Gap(6),
+				s.Radius(radiusFull), s.Align(s.Center), s.Justify(s.Center),
+				s.Cursor(s.CursorPointer), s.NoShrink(true),
+				s.Background(adaptiveInk.Accent),
+				s.Opacity(func() float32 {
+					if isBusy() {
+						return 0.55
+					}
+					return 1
+				}),
+				s.Hover(s.Opacity(0.92)),
+				s.Pressed(s.Scale(0.97)),
+			).OnClick(func() {
+				if cur := a.Store.Detail(); cur != nil {
+					a.redownloadMissingVideo(cur)
+				}
+			})
+			btn.Children(func() {
+				ui.Text(locales.ActionDownloadAgain()).Style(
+					s.FontSize(12.5), s.FontWeight(650), s.TextColor(adaptiveInk.AccentInk), s.SingleLine(true),
+				)
+			})
+		}
+	})
+	return banner, btn
+}
+
+// redownloadMissingVideo immediately resets a missing standalone music video
+// record via Store.Reset, falling back to hit-based downloadAgain when no
+// cached library record reference is available. Duplicate triggers while a
+// start is already in progress are ignored.
+func (a *App) redownloadMissingVideo(j *store.Job) bool {
+	if !j.IsMusicVideo() {
+		return false
+	}
+	h := a.videoJobHit(j)
+	if key := store.HitKey(h); key != ":" {
+		if _, busy := a.Store.Search.Starting[key]; busy {
+			return false
+		}
+	}
+	if j.ResourceID != "" {
+		ref := domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: j.ResourceID}
+		if r := a.Store.Queue.Find(ref); r != nil && r.Ref.ID != "" {
+			a.Store.Reset(r.Ref, nil, nil, cmp.Or(r.Name, j.Name()))
+			a.Sync()
+			return true
+		}
+	}
+	if h.URL != "" {
+		a.downloadAgain(h)
+		return true
+	}
+	return false
 }
 
 type videoStageSnap struct {

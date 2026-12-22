@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -436,6 +437,18 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 	if c == nil {
 		return
 	}
+	var startKey string
+	if len(songs) == 0 && ref.Valid() {
+		startKey = string(ref.Kind) + ":" + ref.ID
+		if s.Search.Starting == nil {
+			s.Search.Starting = map[string]time.Time{}
+		}
+		if _, on := s.Search.Starting[startKey]; on {
+			return
+		}
+		s.Search.Starting[startKey] = s.now()
+		s.markDirty(DirtySearch)
+	}
 	r := client.RecordReset{What: "audio", Songs: songs}
 	if codecs != nil {
 		r.Slot, r.Codecs = domain.SlotMain, codecs
@@ -443,6 +456,10 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 	go func() {
 		job, err := c.ResetRecord(ctx, ref.Kind, ref.ID, r)
 		s.postIf(ctx, func() {
+			if startKey != "" {
+				delete(s.Search.Starting, startKey)
+				s.markDirty(DirtySearch)
+			}
 			switch {
 			case err != nil:
 				s.setNotice(err.Error(), true)
@@ -452,6 +469,11 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 				mark.Kind, mark.ID, mark.ActiveJobID = ref.Kind, ref.ID, job.ID
 				s.Records.marks[ref] = mark
 				s.markRecordDirty(ref)
+				if len(songs) == 0 {
+					if cur := s.Detail(); cur != nil && cur.IsMusicVideo() && cur.ResourceKind == ref.Kind && cur.ResourceID == ref.ID && cur.ID != job.ID && cur.Status.IsTerminal() {
+						s.OpenDetail(job.ID)
+					}
+				}
 				s.bumpJobs()
 				for _, songID := range songs {
 					if songID != "" {

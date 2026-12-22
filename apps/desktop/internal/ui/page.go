@@ -1491,6 +1491,32 @@ func (a *App) regionFigureWith(l heroLayout, sf string, wc *figWidthCache) figur
 	return figure{name: locales.AlbumFigureRegion(), value: name}
 }
 
+// pageActionHit resolves the SearchHit used by album/job action bars so
+// desktop pageActions, titleActionsBar, and phone pageActionsMobile treat
+// standalone music videos identically.
+func (a *App) pageActionHit(p *store.AlbumPage, j *store.Job) client.SearchHit {
+	if j == nil {
+		return a.albumPageHit(p)
+	}
+	if p.ID == "" && j.IsMusicVideo() {
+		return a.videoJobHit(j)
+	}
+	ch := p.Hit
+	if p.Status == store.SearchReady && len(ch.AudioTraits) == 0 && len(p.Album.AudioTraits) > 0 {
+		ch.AudioTraits = p.Album.AudioTraits
+	}
+	return ch
+}
+
+// canRedownloadCompletedJob reports whether a completed job page can offer the
+// "Download again" action on both desktop and phone viewports.
+func canRedownloadCompletedJob(p *store.AlbumPage, j *store.Job, h client.SearchHit) bool {
+	if j == nil || j.Status != domain.JobCompleted {
+		return false
+	}
+	return p.ID != "" || (j.IsMusicVideo() && h.URL != "")
+}
+
 // pageActions are what the record's state lets be done, at the title bar's
 // end, as a toolbar's: a download of it, or the rest of it, or a download
 // again once it is whole; and, while a run of it is in the store, that
@@ -1499,25 +1525,9 @@ func (a *App) regionFigureWith(l heroLayout, sf string, wc *figWidthCache) figur
 func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColors], live bool) {
 	c := ui.Current()
 	s := a.Store
-	h := p.Hit
-	if j == nil {
-		h = a.albumPageHit(p)
-	} else if p.ID == "" && j.IsMusicVideo() {
-		h = a.videoJobHit(j)
-	}
+	h := a.pageActionHit(p, j)
 	curHit := func() client.SearchHit {
-		p, j := &s.Search.Album, s.Detail()
-		if j == nil {
-			return a.albumPageHit(p)
-		}
-		if p.ID == "" && j.IsMusicVideo() {
-			return a.videoJobHit(j)
-		}
-		ch := p.Hit
-		if p.Status == store.SearchReady && len(ch.AudioTraits) == 0 && len(p.Album.AudioTraits) > 0 {
-			ch.AudioTraits = p.Album.AudioTraits
-		}
-		return ch
+		return a.pageActionHit(&s.Search.Album, s.Detail())
 	}
 	standaloneMV := p.ID == "" && j != nil && j.IsMusicVideo()
 	topBtn := func(text string, ic *ui.SVG, off bool) ui.Element {
@@ -1664,7 +1674,7 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 				})
 			}
 		}
-		if p.ID != "" || (j.IsMusicVideo() && h.URL != "") {
+		if canRedownloadCompletedJob(p, j, h) {
 			again()
 		}
 	}
@@ -1724,12 +1734,7 @@ func (a *App) titleActionsBar(liveFn func() bool) {
 		if p.ID == "" && j == nil {
 			return actionsKey{}
 		}
-		h := p.Hit
-		if j == nil {
-			h = a.albumPageHit(p)
-		} else if p.ID == "" && j.IsMusicVideo() {
-			h = a.videoJobHit(j)
-		}
+		h := a.pageActionHit(p, j)
 		link := a.pageURL(p, j)
 		copied := link != "" && a.copiedURL == link && !a.copiedAt.IsZero() && c.Now().Sub(a.copiedAt) < 1500*time.Millisecond
 		since, starting := s.Search.Starting[store.HitKey(h)]
@@ -1989,20 +1994,9 @@ func (a *App) pageHeroActionsMobile(hcLive *heroColorsLive) {
 func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, _ *ui.Memo[heroColors], live bool) {
 	c := ui.Current()
 	s := a.Store
-	h := p.Hit
-	if j == nil {
-		h = a.albumPageHit(p)
-	}
+	h := a.pageActionHit(p, j)
 	curHit := func() client.SearchHit {
-		p, j := &s.Search.Album, s.Detail()
-		if j == nil {
-			return a.albumPageHit(p)
-		}
-		ch := p.Hit
-		if p.Status == store.SearchReady && len(ch.AudioTraits) == 0 && len(p.Album.AudioTraits) > 0 {
-			ch.AudioTraits = p.Album.AudioTraits
-		}
-		return ch
+		return a.pageActionHit(&s.Search.Album, s.Detail())
 	}
 	downloadLive := func(forceAgain bool) func() {
 		return func() {
@@ -2024,7 +2018,7 @@ func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, _ *ui.Memo[her
 	// Secondary actions tucked into a comfortable 38×38 overflow popover menu.
 	link := a.pageURL(p, j)
 	canAgain := (j == nil && h.URL != "" && func() bool { mark, _ := s.HitMark(h); return mark == store.MarkDone }()) ||
-		(j != nil && j.Status == domain.JobCompleted && p.ID != "")
+		canRedownloadCompletedJob(p, j, h)
 	hasReveal := j != nil && a.revealDir(j) != ""
 	var issue store.AccountIssueKind
 	var acctName string

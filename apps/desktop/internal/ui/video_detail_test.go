@@ -9,7 +9,9 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -468,5 +470,288 @@ func TestClickingZeroRunMusicVideoRecordInQueueOpensDetail(t *testing.T) {
 	}
 	if _, ok := tt.Find(locales.ActionCopyPath()); !ok {
 		t.Fatalf("zero-run MV detail missing Copy path action: %s", text)
+	}
+}
+
+func TestVideoMissingBannerInlineRedownload(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var resetCalls atomic.Int32
+	gate := make(chan struct{})
+	started := make(chan struct{}, 2)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/library/music-videos/mv-miss/reset":
+			resetCalls.Add(1)
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-gate
+			testkit.Reply(w, http.StatusOK, map[string]any{
+				"job": domain.Job{
+					ID:           "job-mv-recovery",
+					Type:         "music-video",
+					ResourceKind: domain.ResourceMusicVideo,
+					ResourceID:   "mv-miss",
+					Storefront:   "us",
+					Title:        "Missing Clip",
+					ArtistName:   "Artist",
+					Status:       domain.JobQueued,
+					TotalItems:   1,
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job-mv-done":
+			testkit.Reply(w, http.StatusOK, client.DownloadDetail{
+				Job: domain.Job{
+					ID:           "job-mv-done",
+					Type:         "music-video",
+					ResourceKind: domain.ResourceMusicVideo,
+					ResourceID:   "mv-miss",
+					Storefront:   "us",
+					Title:        "Missing Clip",
+					ArtistName:   "Artist",
+					Status:       domain.JobCompleted,
+					TotalItems:   1,
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job-mv-recovery":
+			testkit.Reply(w, http.StatusOK, client.DownloadDetail{
+				Job: domain.Job{
+					ID:           "job-mv-recovery",
+					Type:         "music-video",
+					ResourceKind: domain.ResourceMusicVideo,
+					ResourceID:   "mv-miss",
+					Storefront:   "us",
+					Title:        "Missing Clip",
+					ArtistName:   "Artist",
+					Status:       domain.JobQueued,
+					TotalItems:   1,
+				},
+			})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/events"):
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	posted := make(chan func(), 64)
+	a, _ := newTestApp(remoteSettings())
+	a.Store = store.New(func(fn func()) { posted <- fn }, nil)
+	cli, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	a.Store.Connect(cli)
+	defer a.Store.Connect(nil)
+	a.Settings.HideSidebar = true
+
+	run := func(cond func() bool) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for !cond() {
+			select {
+			case fn := <-posted:
+				fn()
+			case <-deadline:
+				t.Fatalf("timed out waiting for store condition (detailID=%q, starting=%v, notice=%+v)", a.Store.DetailID, a.Store.Search.Starting, a.Store.Notice)
+			}
+		}
+	}
+
+	ref := domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "mv-miss"}
+	job := &store.Job{
+		Job: domain.Job{
+			ID:           "job-mv-done",
+			Type:         "music-video",
+			ResourceKind: ref.Kind,
+			ResourceID:   ref.ID,
+			Storefront:   "us",
+			Title:        "Missing Clip",
+			ArtistName:   "Artist",
+			Status:       domain.JobCompleted,
+			TotalItems:   1,
+		},
+		Items: []domain.JobItem{{
+			ID:         "item-mv-miss",
+			Kind:       "music-video",
+			AdamID:     ref.ID,
+			Title:      "Missing Clip",
+			Status:     domain.ItemCompleted,
+			DurationMS: 210000,
+		}},
+	}
+	a.Store.SeedQueue([]store.Record{{
+		Ref:        ref,
+		Name:       "Missing Clip",
+		By:         "Artist",
+		Storefront: "us",
+		Rollup: domain.Rollup{
+			State:         domain.RecordComplete,
+			TracksWanted:  1,
+			TracksDone:    1,
+			TracksMissing: 1,
+		},
+		ActivityAt: time.Now(),
+	}})
+	// Verify phone viewport renders the inline redownload button inside video-missing-row.
+	openFixture(a, job)
+	phoneTT := stillTester(a.View, 390, 844)
+	for range 2 {
+		phoneTT.Frame()
+	}
+	phoneMissing := videoBounds(t, phoneTT, locales.RecordStatusMissing())
+	var phoneInlineBtn ui.Rect
+	for _, info := range phoneTT.AccessAll() {
+		if info.Role == ui.RoleButton && info.Name == locales.ActionDownloadAgain() &&
+			math.Abs(float64(info.Bounds.Center().Y-phoneMissing.Center().Y)) < 20 {
+			phoneInlineBtn = info.Bounds
+			break
+		}
+	}
+	phoneTT.Close()
+	if phoneInlineBtn.Empty() {
+		t.Fatalf("[phone] expected inline %q button inside video-missing-row aligned with %q (y=%.1f)", locales.ActionDownloadAgain(), locales.RecordStatusMissing(), phoneMissing.Center().Y)
+	}
+
+	// Verify desktop viewport renders the inline button, guards rapid duplicate clicks,
+	// triggers Store.Reset directly without confirmation dialog, and transitions into queued recovery.
+	openFixture(a, job)
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	missingRect := videoBounds(t, tt, locales.RecordStatusMissing())
+	var inlineBtn ui.Rect
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleButton && info.Name == locales.ActionDownloadAgain() &&
+			math.Abs(float64(info.Bounds.Center().Y-missingRect.Center().Y)) < 20 {
+			inlineBtn = info.Bounds
+			break
+		}
+	}
+	if inlineBtn.Empty() {
+		t.Fatalf("[desktop] expected inline %q button inside video-missing-row aligned with %q (y=%.1f)", locales.ActionDownloadAgain(), locales.RecordStatusMissing(), missingRect.Center().Y)
+	}
+
+	// Click twice rapidly while the reset RPC is still blocked to verify duplicate-submission guard.
+	tt.ClickAt(inlineBtn.Center())
+	tt.Frame()
+	<-started
+	tt.ClickAt(inlineBtn.Center())
+	tt.Frame()
+	if a.asking != nil && a.asking.open {
+		t.Fatalf("expected direct Store.Reset without confirmation dialog, but downloadSheet opened")
+	}
+
+	close(gate)
+	run(func() bool { return len(a.Store.Search.Starting) == 0 && a.Store.DetailID == "job-mv-recovery" })
+
+	if got := resetCalls.Load(); got != 1 {
+		t.Fatalf("reset endpoint called %d times, want 1", got)
+	}
+	if cur := a.Store.Detail(); cur == nil || cur.ID != "job-mv-recovery" || cur.Status != domain.JobQueued {
+		t.Fatalf("detail after reset = %+v, want job-mv-recovery queued", cur)
+	}
+	a.Sync()
+	tt.Frame()
+	if _, ok := tt.Find(locales.QueueStatusQueued()); !ok {
+		t.Fatalf("expected detail UI to transition to %q after reset; texts=%q", locales.QueueStatusQueued(), tt.Texts())
+	}
+
+	// Fallback: when a completed standalone MV has no cached library record, redownloadMissingVideo
+	// falls back to hit-based downloadAgain and still respects the in-flight Starting guard.
+	noRecJob := &store.Job{
+		Job: domain.Job{
+			ID:           "job-mv-norec",
+			Type:         "music-video",
+			ResourceKind: domain.ResourceMusicVideo,
+			ResourceID:   "mv-norec",
+			Storefront:   "us",
+			Title:        "Uncached Clip",
+			ArtistName:   "Artist",
+			Status:       domain.JobCompleted,
+			TotalItems:   1,
+		},
+	}
+	a.Store.Search.Starting[store.HitKey(a.videoJobHit(noRecJob))] = time.Now()
+	if a.redownloadMissingVideo(noRecJob) {
+		t.Fatalf("expected redownloadMissingVideo to ignore click while Starting guard is active")
+	}
+	if a.asking != nil && a.asking.open {
+		t.Fatalf("downloadAgain should not open while Starting guard is active")
+	}
+	delete(a.Store.Search.Starting, store.HitKey(a.videoJobHit(noRecJob)))
+	if !a.redownloadMissingVideo(noRecJob) {
+		t.Fatalf("expected redownloadMissingVideo to fall back to downloadAgain when no record exists")
+	}
+	if a.asking == nil || !a.asking.open || a.asking.hit.Type != "music-video" || a.asking.hit.URL == "" {
+		t.Fatalf("fallback downloadAgain state = %+v, want open sheet with music-video URL", a.asking)
+	}
+}
+
+func TestPhoneOverflowMenuIncludesStandaloneVideoRedownload(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Settings.HideSidebar = true
+	ref := domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "159000777"}
+	openFixture(a, &store.Job{
+		Job: domain.Job{
+			ID:           "job-mv-phone",
+			Type:         "music-video",
+			ResourceKind: ref.Kind,
+			ResourceID:   ref.ID,
+			Storefront:   "jp",
+			Title:        "Phone MV",
+			ArtistName:   "Artist",
+			Status:       domain.JobCompleted,
+			TotalItems:   1,
+		},
+		Items: []domain.JobItem{{
+			ID:         "item-mv-phone",
+			Kind:       "music-video",
+			AdamID:     ref.ID,
+			Title:      "Phone MV",
+			Status:     domain.ItemCompleted,
+			DurationMS: 185000,
+			OutputPath: "/videos/Phone MV.m4v",
+		}},
+	})
+
+	tt := stillTester(a.View, 390, 844)
+	defer tt.Close()
+	for range 3 {
+		tt.Frame()
+	}
+
+	more, ok := tt.Find(locales.ActionMoreActions())
+	if !ok || more.Empty() {
+		t.Fatalf("phone overflow button %q not found", locales.ActionMoreActions())
+	}
+	tt.ClickAt(more.Center())
+	tt.Frame()
+
+	againRect, ok := tt.Find(locales.ActionDownloadAgain())
+	if !ok {
+		t.Fatalf("phone overflow menu missing %q for completed standalone MV; texts=%q", locales.ActionDownloadAgain(), tt.Texts())
+	}
+	tt.ClickAt(againRect.Center())
+	tt.Frame()
+
+	if a.asking == nil || !a.asking.open {
+		t.Fatalf("expected downloadAgain sheet to open for standalone MV")
+	}
+	if a.asking.hit.Type != "music-video" || a.asking.hit.URL == "" {
+		t.Fatalf("downloadAgain hit = %+v, want music-video with non-empty URL", a.asking.hit)
 	}
 }

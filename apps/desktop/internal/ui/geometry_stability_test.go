@@ -547,6 +547,49 @@ func TestConcentricCapsuleInsets(t *testing.T) {
 		assertConcentricTrailingInset(t, "videoPreviewNoticePill", outer, inner)
 	})
 
+	t.Run("video-missing-row keeps equal 3-sided trailing visual insets including 1px border", func(t *testing.T) {
+		a, _ := newTestApp(remoteSettings())
+		a.Settings.HideSidebar = true
+		ref := domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: "mv-concentric"}
+		a.Store.SeedQueue([]store.Record{{
+			Ref: ref, Name: "Concentric Clip", By: "Artist", Storefront: "us",
+			Rollup: domain.Rollup{State: domain.RecordComplete, TracksWanted: 1, TracksDone: 1, TracksMissing: 1},
+		}})
+		openFixture(a, &store.Job{
+			Job: domain.Job{
+				ID: "job-mv-concentric", Type: "music-video",
+				ResourceKind: ref.Kind, ResourceID: ref.ID,
+				Storefront: "us", Title: "Concentric Clip", ArtistName: "Artist",
+				Status: domain.JobCompleted, TotalItems: 1,
+			},
+			Items: []domain.JobItem{{
+				ID: "item-mv-concentric", Kind: "music-video", AdamID: ref.ID,
+				Title: "Concentric Clip", Status: domain.ItemCompleted, DurationMS: 200000,
+			}},
+		})
+		k := videoDossierKey{
+			id:            "job-mv-concentric",
+			status:        domain.JobCompleted,
+			missing:       true,
+			canRedownload: true,
+			reason:        locales.RecordStatusMissing(),
+		}
+		var banner, btn ui.Element
+		tt := stillTester(func() {
+			ui.Column().Style(style.Width(760)).Children(func() {
+				banner, btn = a.videoMissingRow(k, a.Store.Detail)
+			})
+		}, 820, 140)
+		tt.Frame()
+		outer, inner := banner.LayoutBounds(), btn.LayoutBounds()
+		tt.Close()
+
+		if math.Abs(float64(inner.H-34)) > 0.5 {
+			t.Fatalf("video-missing-row redownload button height = %.1f, want 34", inner.H)
+		}
+		assertConcentricTrailingInset(t, "video-missing-row", outer, inner)
+	})
+
 	t.Run("rejects border-overflow, asymmetric padding, and uncompensated icon well", func(t *testing.T) {
 		// 1. Border + padding overflow: 58 - 2*1 (border) - 2*4 (padding) = 48 < MinHeight(50).
 		var overflowOuter, overflowChild ui.Element
