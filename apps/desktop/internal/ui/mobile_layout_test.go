@@ -1159,3 +1159,219 @@ func TestPlayerSpatialRibbonDesktopCenteredAndSliderHeight(t *testing.T) {
 	}
 	assertNoHorizontalOverflowAccess(t, tt, "spatial-ribbon-mobile", 390)
 }
+
+// TestMobilePlayerBarLiveProgressAndToggle verifies that mobilePlayerBar binds
+// its hairline progress indicator to live p.State position ticks (including
+// clamping and zero-duration / track-transition resets) and binds mobile-toggle
+// to p.Playing() so loading, pausing during load, and load failures stay in
+// sync with p.toggle.
+func TestMobilePlayerBarLiveProgressAndToggle(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Accounts = []client.Account{{Enabled: true, AppleLibrary: true}}
+	a.Screen = ScreenHome
+
+	p := NewPlayback()
+	var sent []string
+	p.Send = func(cmd string, _ float64) { sent = append(sent, cmd) }
+	a.Player = p
+	p.Available.Set(true)
+	tracks := []listening.Track{
+		{ID: "t1", Title: "Track One", Artist: "Artist", Duration: 180 * time.Second},
+		{ID: "t2", Title: "Track Two", Artist: "Artist", Duration: 200 * time.Second},
+	}
+	p.Begin(tracks, listening.Start{Index: 0})
+
+	// Start in loading state: decoder reports Playing=false while applyStatus
+	// sets p.playing=true so transport controls can pause before playback starts.
+	p.Update(listening.Status{
+		ID:       "t1",
+		Index:    0,
+		Loading:  true,
+		Playing:  false,
+		Duration: 180 * time.Second,
+	})
+
+	tt := stillTester(a.View, 390, 844)
+	defer tt.Close()
+	tt.SetScale(1)
+	mobileSettleFrames(tt, 4)
+
+	mobileToggle := func() (label string, bounds ui.Rect, ok bool) {
+		t.Helper()
+		nextInfo, okN := tt.AccessByRole(ui.RoleButton, locales.PlayerNext())
+		if !okN || nextInfo.Offscreen {
+			return "", ui.Rect{}, false
+		}
+		for _, lbl := range []string{locales.PlayerPause(), locales.PlayerPlay()} {
+			if info, okB := tt.AccessByRole(ui.RoleButton, lbl); okB && !info.Offscreen &&
+				math.Abs(float64(info.Bounds.Center().Y-nextInfo.Bounds.Center().Y)) <= 12 {
+				return lbl, info.Bounds, true
+			}
+		}
+		return "", ui.Rect{}, false
+	}
+
+	progressWidths := func() (trackW, fillW float32) {
+		t.Helper()
+		mini, okM := mobileMiniPlayerRect(tt)
+		if !okM {
+			t.Fatal("mobile-player-bar missing")
+		}
+		var hasTrack bool
+		var trackX, trackY float32
+		for _, op := range tt.Scene().Ops {
+			if op.Kind != 0 || op.Rect.W <= 0 || math.Abs(float64(op.Rect.H-2)) > 0.5 {
+				continue
+			}
+			if op.Rect.Y < mini.Y+mini.H-8 || op.Rect.Y > mini.Y+mini.H+2 {
+				continue
+			}
+			if !hasTrack {
+				if op.Rect.W >= 100 {
+					hasTrack = true
+					trackX, trackY, trackW = op.Rect.X, op.Rect.Y, op.Rect.W
+				}
+				continue
+			}
+			if math.Abs(float64(op.Rect.X-trackX)) <= 0.5 && math.Abs(float64(op.Rect.Y-trackY)) <= 0.5 {
+				fillW = op.Rect.W
+			}
+		}
+		if !hasTrack {
+			t.Fatal("mobile-player-bar hairline progress track not found in scene")
+		}
+		return trackW, fillW
+	}
+
+	// 1. While loading (Loading=true, Playing=false), mobile-toggle must show Pause.
+	lbl, toggleBounds, ok := mobileToggle()
+	if !ok {
+		t.Fatal("mobile-toggle button missing while loading")
+	}
+	if lbl != locales.PlayerPause() {
+		t.Errorf("mobile-toggle label while loading = %q, want %q", lbl, locales.PlayerPause())
+	}
+
+	// 2. Tapping mobile-toggle during loading pauses playback and switches label to Play.
+	tt.ClickAt(toggleBounds.Center())
+	mobileSettleFrames(tt, 2)
+	if p.Playing() {
+		t.Errorf("expected p.Playing()=false after tapping mobile-toggle during loading")
+	}
+	if len(sent) != 1 || sent[0] != "pause" {
+		t.Errorf("sent commands after tapping mobile-toggle during load = %v, want [pause]", sent)
+	}
+	if lbl, _, ok := mobileToggle(); !ok || lbl != locales.PlayerPlay() {
+		t.Errorf("mobile-toggle label after pausing during load = %q (ok=%v), want %q", lbl, ok, locales.PlayerPlay())
+	}
+
+	// 3. Starting playback and advancing Position-only ticks (suppressed on p.status,
+	// emitted only on p.State) must update the hairline progress bar width.
+	p.Update(listening.Status{
+		ID:       "t1",
+		Index:    0,
+		Loading:  false,
+		Playing:  true,
+		Position: 0,
+		Duration: 180 * time.Second,
+	})
+	mobileSettleFrames(tt, 2)
+	trackW, fill0 := progressWidths()
+	if fill0 > 0.5 {
+		t.Errorf("expected 0%% progress fill at 0s, got %.2f / %.2f", fill0, trackW)
+	}
+
+	p.Update(listening.Status{
+		ID:       "t1",
+		Index:    0,
+		Loading:  false,
+		Playing:  true,
+		Position: 45 * time.Second,
+		Duration: 180 * time.Second,
+	})
+	mobileSettleFrames(tt, 2)
+	_, fill25 := progressWidths()
+	want25 := trackW * 0.25
+	if math.Abs(float64(fill25-want25)) > 1.5 {
+		t.Errorf("progress fill at 45s/180s = %.2f, want ~%.2f (25%% of %.2f)", fill25, want25, trackW)
+	}
+
+	p.Update(listening.Status{
+		ID:       "t1",
+		Index:    0,
+		Loading:  false,
+		Playing:  true,
+		Position: 135 * time.Second,
+		Duration: 180 * time.Second,
+	})
+	mobileSettleFrames(tt, 2)
+	_, fill75 := progressWidths()
+	want75 := trackW * 0.75
+	if math.Abs(float64(fill75-want75)) > 1.5 {
+		t.Errorf("progress fill at 135s/180s = %.2f, want ~%.2f (75%% of %.2f)", fill75, want75, trackW)
+	}
+
+	// 4. Clamping edge cases: Position > Duration -> 100%, Position < 0 -> 0%, Duration <= 0 -> 0%.
+	p.Update(listening.Status{
+		ID:       "t1",
+		Index:    0,
+		Playing:  true,
+		Position: 240 * time.Second,
+		Duration: 180 * time.Second,
+	})
+	mobileSettleFrames(tt, 2)
+	_, fillOver := progressWidths()
+	if math.Abs(float64(fillOver-trackW)) > 1.5 {
+		t.Errorf("progress fill for Position > Duration = %.2f, want clamped %.2f", fillOver, trackW)
+	}
+
+	p.Update(listening.Status{
+		ID:       "t1",
+		Index:    0,
+		Playing:  true,
+		Position: -5 * time.Second,
+		Duration: 180 * time.Second,
+	})
+	mobileSettleFrames(tt, 2)
+	_, fillNeg := progressWidths()
+	if fillNeg > 0.5 {
+		t.Errorf("progress fill for negative Position = %.2f, want 0", fillNeg)
+	}
+
+	// Track transition with zero duration resets progress to 0% and shows Pause while loading.
+	p.Update(listening.Status{
+		ID:       "t2",
+		Index:    1,
+		Loading:  true,
+		Playing:  false,
+		Position: 0,
+		Duration: 0,
+	})
+	mobileSettleFrames(tt, 2)
+	_, fillZero := progressWidths()
+	if fillZero > 0.5 {
+		t.Errorf("progress fill during track transition = %.2f, want 0", fillZero)
+	}
+	if lbl, _, ok := mobileToggle(); !ok || lbl != locales.PlayerPause() {
+		t.Errorf("mobile-toggle label during track transition load = %q (ok=%v), want %q", lbl, ok, locales.PlayerPause())
+	}
+
+	// 5. Track load failure returns mobile-toggle to Play.
+	p.Update(listening.Status{
+		ID:      "t2",
+		Index:   1,
+		Loading: false,
+		Playing: false,
+		Failure: "stream unavailable",
+	})
+	mobileSettleFrames(tt, 2)
+	if lbl, _, ok := mobileToggle(); !ok || lbl != locales.PlayerPlay() {
+		t.Errorf("mobile-toggle label after load failure = %q (ok=%v), want %q", lbl, ok, locales.PlayerPlay())
+	}
+
+	assertZeroUntracked(t, tt, "mobile-player-live-signals")
+}

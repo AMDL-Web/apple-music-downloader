@@ -383,14 +383,14 @@ func (a *App) mobilePlayerBar() {
 						a.playerIdentity(34, false)
 						ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
 							toggle := transportKey("mobile-toggle", 40, p.toggle).Label(func() string {
-								if p.status.Get().Playing {
+								if p.Playing() {
 									return locales.PlayerPause()
 								}
 								return locales.PlayerPlay()
 							}).Style(s.TextColor(adaptiveInk.Fg))
 							toggle.Children(func() {
 								ui.Icon(func() *ui.SVG {
-									if p.status.Get().Playing {
+									if p.Playing() {
 										return icPlayerPause
 									}
 									return icPlayerPlay
@@ -409,7 +409,7 @@ func (a *App) mobilePlayerBar() {
 							s.Height(2),
 							s.Radius(1),
 							s.Width(func() s.Length {
-								st := p.status.Get()
+								st := p.State.Get()
 								if st.Duration <= 0 {
 									return s.Percent(0)
 								}
