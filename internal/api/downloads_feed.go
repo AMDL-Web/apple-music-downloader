@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,16 +112,152 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 			// Send in ascending per-job cursor order so Last-Event-ID only moves
 			// forward and a mid-page disconnect never skips a later message.
 			sort.Slice(order, func(i, j int) bool { return latest[order[i]].eventID < latest[order[j]].eventID })
-			var retryPage bool
+
+			// Pre-fetch all jobs, item progress, and library records needed for
+			// this page in bounded batch queries before emitting SSE frames.
+			var jobIDs []string
+			for _, key := range order {
+				pending := latest[key]
+				if pending.record == nil && !pending.deleted {
+					jobIDs = append(jobIDs, key)
+				}
+			}
+			var jobSnaps map[string]*domain.Job
+			if len(jobIDs) > 0 {
+				jobsByID, err := s.store.GetJobsByIDs(ctx, jobIDs)
+				if err != nil {
+					return nil // transient error: retry this page on the next wake without advancing lastID
+				}
+				if len(jobsByID) > 0 {
+					loaded := make([]domain.Job, 0, len(jobsByID))
+					for _, job := range jobsByID {
+						loaded = append(loaded, job)
+					}
+					if err := s.fillProgress(ctx, loaded); err != nil {
+						return nil
+					}
+					jobSnaps = make(map[string]*domain.Job, len(loaded))
+					for i := range loaded {
+						jobSnaps[loaded[i].ID] = &loaded[i]
+					}
+				}
+			}
+			var (
+				albumIDs, playlistIDs, videoIDs []string
+				seenAlbums                      = map[string]struct{}{}
+				seenPlaylists                   = map[string]struct{}{}
+				seenVideos                      = map[string]struct{}{}
+			)
+			addRecord := func(kind domain.ResourceKind, id string) {
+				if id == "" {
+					return
+				}
+				switch kind {
+				case domain.ResourceAlbum:
+					if _, ok := seenAlbums[id]; !ok {
+						seenAlbums[id] = struct{}{}
+						albumIDs = append(albumIDs, id)
+					}
+				case domain.ResourcePlaylist:
+					if _, ok := seenPlaylists[id]; !ok {
+						seenPlaylists[id] = struct{}{}
+						playlistIDs = append(playlistIDs, id)
+					}
+				case domain.ResourceMusicVideo:
+					if _, ok := seenVideos[id]; !ok {
+						seenVideos[id] = struct{}{}
+						videoIDs = append(videoIDs, id)
+					}
+				}
+			}
+			for _, key := range order {
+				pending := latest[key]
+				if pending.record != nil {
+					addRecord(pending.record.ResourceKind, pending.record.ResourceID)
+				} else if !pending.deleted {
+					if snap, ok := jobSnaps[key]; ok {
+						addRecord(snap.ResourceKind, snap.ResourceID)
+					}
+				}
+			}
+			var (
+				albums           map[string]db.RecordListItem[domain.Album]
+				playlists        map[string]db.RecordListItem[domain.Playlist]
+				videos           map[string]db.RecordListItem[domain.MusicVideo]
+				corruptAlbums    *db.CorruptRecordsError
+				corruptPlaylists *db.CorruptRecordsError
+				corruptVideos    *db.CorruptRecordsError
+			)
+			if len(albumIDs) > 0 {
+				albums, err = s.store.ListAlbumsByIDs(ctx, albumIDs)
+				if err != nil && !errors.As(err, &corruptAlbums) {
+					return nil
+				}
+			}
+			if len(playlistIDs) > 0 {
+				playlists, err = s.store.ListPlaylistsByIDs(ctx, playlistIDs)
+				if err != nil && !errors.As(err, &corruptPlaylists) {
+					return nil
+				}
+			}
+			if len(videoIDs) > 0 {
+				videos, err = s.store.ListMusicVideosByIDs(ctx, videoIDs)
+				if err != nil && !errors.As(err, &corruptVideos) {
+					return nil
+				}
+			}
+			isCorruptRecord := func(kind domain.ResourceKind, id string) bool {
+				switch kind {
+				case domain.ResourceAlbum:
+					return corruptAlbums.Has(id)
+				case domain.ResourcePlaylist:
+					return corruptPlaylists.Has(id)
+				case domain.ResourceMusicVideo:
+					return corruptVideos.Has(id)
+				default:
+					return false
+				}
+			}
+			buildRecordMsg := func(kind domain.ResourceKind, id string, eventID int64) (domain.DownloadFeedMessage, bool) {
+				msg := domain.DownloadFeedMessage{
+					Type:         "resource_updated",
+					ResourceKind: kind,
+					ResourceID:   id,
+					EventID:      eventID,
+					StatusCounts: statusCounts,
+				}
+				switch kind {
+				case domain.ResourceAlbum:
+					if item, ok := albums[id]; ok {
+						msg.Resource = albumResource{Album: item.Record, ActiveJobID: item.ActiveJobID, ActivityAt: item.ActivityAt}
+						return msg, true
+					}
+				case domain.ResourcePlaylist:
+					if item, ok := playlists[id]; ok {
+						msg.Resource = playlistResource{Playlist: item.Record, ActiveJobID: item.ActiveJobID, ActivityAt: item.ActivityAt}
+						return msg, true
+					}
+				case domain.ResourceMusicVideo:
+					if item, ok := videos[id]; ok {
+						msg.Resource = musicVideoResource{MusicVideo: item.Record, ActiveJobID: item.ActiveJobID, ActivityAt: item.ActivityAt}
+						return msg, true
+					}
+				}
+				msg.Type = "resource_deleted"
+				return msg, false
+			}
+
 			batchErr := sendSSEBatch(sink, func(emit func(id, name string, data []byte) error) error {
 				for _, jobID := range order {
 					pending := latest[jobID]
 					if pending.record != nil {
-						msg, err := s.recordMessage(ctx, pending.record.ResourceKind, pending.record.ResourceID, pending.eventID, statusCounts)
-						if err != nil {
-							retryPage = true
-							return nil // as for a job snapshot: retry this page on the next wake
+						if isCorruptRecord(pending.record.ResourceKind, pending.record.ResourceID) {
+							// Skip an unreadable record without stalling the
+							// feed or falsely advertising it as deleted.
+							lastID = pending.eventID
+							continue
 						}
+						msg, _ := buildRecordMsg(pending.record.ResourceKind, pending.record.ResourceID, pending.eventID)
 						if err := writeWith(emit, msg); err != nil {
 							return err
 						}
@@ -136,8 +271,8 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 						lastID = pending.eventID
 						continue
 					}
-					snap, err := s.jobSnapshot(ctx, jobID)
-					if errors.Is(err, sql.ErrNoRows) {
+					snap, ok := jobSnaps[jobID]
+					if !ok {
 						// The job is gone although its latest event here is not the
 						// tombstone: the tombstone is in a later page, or an event was
 						// filed after it (a motion artwork lookup racing the delete).
@@ -149,19 +284,14 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 						lastID = pending.eventID
 						continue
 					}
-					if err != nil {
-						// A transient store error must not advance the cursor past a
-						// milestone that may never repeat (e.g. job_finished). Stop
-						// this round; the next wake or tick retries the same page.
-						retryPage = true
-						return nil
-					}
 					if err := writeWith(emit, domain.DownloadFeedMessage{Type: "download_upserted", Job: snap, EventID: pending.eventID, StatusCounts: statusCounts}); err != nil {
 						return err
 					}
-					if msg, ok := s.resourceMessage(ctx, snap, pending.eventID, statusCounts); ok {
-						if err := writeWith(emit, msg); err != nil {
-							return err
+					if snap.ResourceID != "" {
+						if msg, ok := buildRecordMsg(snap.ResourceKind, snap.ResourceID, pending.eventID); ok {
+							if err := writeWith(emit, msg); err != nil {
+								return err
+							}
 						}
 					}
 					lastID = pending.eventID
@@ -170,9 +300,6 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 			})
 			if batchErr != nil {
 				return batchErr
-			}
-			if retryPage {
-				return nil
 			}
 			if len(events) < streamEventPageSize {
 				return nil
@@ -331,72 +458,4 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 			}
 		}
 	}
-}
-
-// resourceMessage is the resource_updated message that follows a record
-// run's download_upserted: the record as GET /library/{kind} lists it. A
-// station's run, or a record gone or unreadable, sends none.
-func (s *Server) resourceMessage(ctx context.Context, job *domain.Job, eventID int64, counts domain.JobStatusCounts) (domain.DownloadFeedMessage, bool) {
-	if job == nil || job.ResourceID == "" {
-		return domain.DownloadFeedMessage{}, false
-	}
-	msg, err := s.recordMessage(ctx, job.ResourceKind, job.ResourceID, eventID, counts)
-	if err != nil || msg.Type != "resource_updated" {
-		return msg, false
-	}
-	return msg, true
-}
-
-// recordMessage is the message for a record's record_changed: resource_updated
-// with the record as GET /library/{kind} lists it, or resource_deleted when
-// it is gone.
-func (s *Server) recordMessage(ctx context.Context, kind domain.ResourceKind, id string, eventID int64, counts domain.JobStatusCounts) (domain.DownloadFeedMessage, error) {
-	msg := domain.DownloadFeedMessage{Type: "resource_updated", ResourceKind: kind, ResourceID: id, EventID: eventID, StatusCounts: counts}
-	var err error
-	switch kind {
-	case domain.ResourceAlbum:
-		var a domain.Album
-		if a, err = s.store.GetAlbum(ctx, id); err == nil {
-			msg.Resource = albumResource{Album: a}
-		}
-	case domain.ResourcePlaylist:
-		var p domain.Playlist
-		if p, err = s.store.GetPlaylist(ctx, id); err == nil {
-			msg.Resource = playlistResource{Playlist: p}
-		}
-	case domain.ResourceMusicVideo:
-		var mv domain.MusicVideo
-		if mv, err = s.store.GetMusicVideo(ctx, id); err == nil {
-			msg.Resource = musicVideoResource{MusicVideo: mv}
-		}
-	default:
-		return msg, fmt.Errorf("unknown record kind %q", kind)
-	}
-	if errors.Is(err, db.ErrRecordNotFound) {
-		msg.Type = "resource_deleted"
-		return msg, nil
-	}
-	if err != nil {
-		return msg, err
-	}
-	active, _, err := s.store.ActiveRunID(ctx, kind, id)
-	if err != nil {
-		return msg, err
-	}
-	activity, err := s.store.RecordActivity(ctx, kind, id)
-	if err != nil {
-		return msg, err
-	}
-	switch r := msg.Resource.(type) {
-	case albumResource:
-		r.ActiveJobID, r.ActivityAt = active, activity
-		msg.Resource = r
-	case playlistResource:
-		r.ActiveJobID, r.ActivityAt = active, activity
-		msg.Resource = r
-	case musicVideoResource:
-		r.ActiveJobID, r.ActivityAt = active, activity
-		msg.Resource = r
-	}
-	return msg, nil
 }
