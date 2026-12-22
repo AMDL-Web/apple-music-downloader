@@ -253,10 +253,7 @@ test("handleWisp emits reject telemetry and aggregated session summary without r
   assert.equal(points.length, 2);
   const summary = points[1];
   assert.deepEqual(summary.indexes, ["wisp_session"]);
-  assert.equal(summary.blobs[1], "normal");
-  assert.equal(summary.blobs[2], "apple");
-  assert.equal(summary.blobs[3], "1000");
-  assert.equal(summary.blobs.join("|").includes("music.apple.com"), false);
+  assert.deepEqual(summary.blobs, ["wisp_session", "normal", "apple", "1000", "NRT", "JP", ""]);
   assert.equal(summary.doubles[1], 1); // streamsOpened
   assert.equal(summary.doubles[2], 1); // streamsBlocked
   assert.equal(summary.doubles[5], 3); // bytesUp
