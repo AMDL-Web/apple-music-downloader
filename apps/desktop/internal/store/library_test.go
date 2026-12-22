@@ -1284,7 +1284,9 @@ func TestMergeAppleItemMarksClearsStaleNilResourcesWithoutClobberingOthers(t *te
 	}
 
 	s.OpenLibrary()
-	settle(func() bool { return l.AppleStatus == SearchReady && !l.appleReading && l.Kept["alb1"] && l.Kept["alb2"] })
+	settle(func() bool {
+		return l.AppleStatus == SearchReady && !l.appleReading && l.Kept["alb1"] && l.Kept["alb2"]
+	})
 	// Also simulate an earlier SSE mark for alb1 before ClearHistory ran.
 	s.putMark(domain.ResourceMark{
 		Kind: domain.ResourceAlbum, ID: "alb1", State: domain.RecordComplete, TracksDone: 10, TracksWanted: 10, WantedAll: true,
