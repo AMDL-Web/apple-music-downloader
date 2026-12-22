@@ -237,6 +237,9 @@ func (a *App) SidebarShown() bool {
 // ToggleSidebar opens or closes the sidebar, and keeps the choice for the
 // next launch.
 func (a *App) ToggleSidebar() {
+	if a.Screen == ScreenSetup {
+		return
+	}
 	if a.SidebarShown() {
 		a.Settings.HideSidebar, a.openNarrow = true, false
 	} else {

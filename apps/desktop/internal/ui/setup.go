@@ -181,13 +181,29 @@ func (a *App) OpenFirstSetup() {
 	a.Sync()
 }
 
+// SetupBlocksNavigation reports whether ScreenSetup currently blocks external
+// navigation (first-run setup or a locked upgrade wizard).
+func (a *App) SetupBlocksNavigation() bool {
+	if a.Screen != ScreenSetup {
+		return false
+	}
+	return a.su.first || a.Settings.Mode == "" || a.upgradeWizardLocked()
+}
+
+// leaveSetup exits ScreenSetup after an authorized setup completion or
+// dismissal hook has run.
+func (a *App) leaveSetup(s Screen) {
+	a.su.first = false
+	a.goScreenAllowed(s, a.autoFocusHome())
+}
+
 // finishFirstSetup leaves the first-run setup screen for Home and marks
 // browser standalone first-run setup complete when applicable.
 func (a *App) finishFirstSetup() {
 	if a.MarkBrowserSetupDone != nil {
 		a.MarkBrowserSetupDone()
 	}
-	a.Go(ScreenHome)
+	a.leaveSetup(ScreenHome)
 }
 
 // closeSetup leaves the setup screen for where it was opened from, or home.
@@ -196,7 +212,7 @@ func (a *App) closeSetup() {
 	if a.su.first || a.Settings.Mode == "" {
 		back = ScreenHome
 	}
-	a.Go(back)
+	a.leaveSetup(back)
 }
 
 func (a *App) setupScreen() {
@@ -212,7 +228,7 @@ func (a *App) setupScreen() {
 				return
 			}
 		}
-		if !f.first {
+		if !f.first && !a.upgradeWizardLocked() {
 			a.closeSetup()
 		}
 	})

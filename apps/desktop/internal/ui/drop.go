@@ -22,23 +22,36 @@ var linkDrop = transfer.DropOptions{Formats: []transfer.Format{transfer.URIList,
 
 // linkTarget makes root take links dropped from another app: linkOver says
 // a drag is over it, and a drop goes to dropLinks. Files dragged from
-// Finder come as a URI list too, and are no links.
+// Finder come as a URI list too, and are no links. ScreenSetup suppresses
+// link drags and drops so first-run setup, locked upgrade guides, and
+// re-opened setup never start downloads or mutate home's field underneath.
 func (a *App) linkTarget(root ui.Element) {
 	c := ui.Current()
+	a.ensureSignals()
+	onDrop := func(d transfer.Drop) {
+		a.linkOver = false
+		a.ensureSignals()
+		a.sig.linkOver.Set(false)
+		if a.Screen == ScreenSetup {
+			return
+		}
+		a.dropLinks(c.Now(), d.Data)
+		a.Sync()
+	}
 	root.OnDataDragOver(func(offer transfer.Offer, over bool) {
-		next := over && !slices.Contains(offer.Formats, transfer.FileList)
+		next := over && a.Screen != ScreenSetup && !slices.Contains(offer.Formats, transfer.FileList)
 		if a.linkOver != next {
 			a.linkOver = next
 			a.ensureSignals()
 			a.sig.linkOver.Set(next)
 		}
 	})
-	root.OnDataDrop(linkDrop, func(d transfer.Drop) {
-		a.linkOver = false
-		a.ensureSignals()
-		a.sig.linkOver.Set(false)
-		a.dropLinks(c.Now(), d.Data)
-		a.Sync()
+	ui.Effect(func() {
+		if a.sig.screen.Get() == ScreenSetup {
+			root.OnDataDrop(transfer.DropOptions{}, nil)
+			return
+		}
+		root.OnDataDrop(linkDrop, onDrop)
 	})
 }
 
@@ -48,6 +61,9 @@ func (a *App) linkTarget(root ui.Element) {
 // same questions; several go to home's field, to start from its dock;
 // anything else is ignored.
 func (a *App) dropLinks(now time.Time, d transfer.Data) {
+	if a.Screen == ScreenSetup {
+		return
+	}
 	text := droppedText(d)
 	if parsed, ok := store.StandaloneISRC(text); ok {
 		a.Go(ScreenHome)
@@ -68,6 +84,10 @@ func (a *App) dropLinks(now time.Time, d transfer.Data) {
 			}
 			a.clearDropState()
 			if err != nil {
+				return
+			}
+			if a.Screen == ScreenSetup {
+				a.Sync()
 				return
 			}
 			a.openOrDownload(lookupHit(url, l, a.Store.ResourceFor(l)))
