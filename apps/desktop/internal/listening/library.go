@@ -62,6 +62,54 @@ func (l *Library) acquire() *binding {
 	return l.b
 }
 
+// ExportAccountFiles returns validated plaintext account files from the
+// embedded backend in-process (never exposed over HTTP).
+func (l *Library) ExportAccountFiles(selector string) (amcore.AccountFiles, error) {
+	b := l.acquire()
+	if b == nil {
+		return amcore.AccountFiles{}, errors.New("embedded backend unavailable")
+	}
+	defer b.users.Done()
+	if b.ExportAccountFiles == nil {
+		return amcore.AccountFiles{}, errors.New("credential export unavailable")
+	}
+	return b.ExportAccountFiles(selector)
+}
+
+// ImportAccountFiles imports validated plaintext account files into the
+// embedded backend in-process.
+func (l *Library) ImportAccountFiles(parent context.Context, files amcore.AccountFiles, overwrite bool) (amcore.AccountInfo, error) {
+	b := l.acquire()
+	if b == nil {
+		return amcore.AccountInfo{}, errors.New("embedded backend unavailable")
+	}
+	defer b.users.Done()
+	if b.ImportAccountFiles == nil {
+		return amcore.AccountInfo{}, errors.New("credential import unavailable")
+	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	defer context.AfterFunc(b.ctx, cancel)()
+	return b.ImportAccountFiles(ctx, files, overwrite)
+}
+
+// ResetLockedAccount removes confirmed credential files of a locked account on
+// the embedded backend in-process so the user can sign in again.
+func (l *Library) ResetLockedAccount(parent context.Context, selector string) error {
+	b := l.acquire()
+	if b == nil {
+		return errors.New("embedded backend unavailable")
+	}
+	defer b.users.Done()
+	if b.ResetLockedAccount == nil {
+		return errors.New("locked account reset unavailable")
+	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	defer context.AfterFunc(b.ctx, cancel)()
+	return b.ResetLockedAccount(ctx, selector)
+}
+
 func (l *Library) localSongCredits(parent context.Context, t Track) Track {
 	b := l.acquire()
 	if b == nil {

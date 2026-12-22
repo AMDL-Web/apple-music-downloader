@@ -4283,5 +4283,68 @@
         "type": "int"
       }
     }
-  }
+  },
+  "accountProtectionKeychain": "Credentials encrypted with macOS Keychain",
+  "accountProtectionWinCred": "Credentials encrypted with Windows Credential Manager",
+  "accountProtectionLinuxKeyring": "Credentials encrypted with system keyring",
+  "accountProtectionEnvKey": "Credentials encrypted with environment key",
+  "accountProtectionFile": "Credentials stored in local files (0600)",
+  "accountProtectionFileUnsupported": "Local files (0600) · system vault unavailable",
+  "accountProtectionFileCanceled": "Local files (0600) · keyring unlock canceled",
+  "accountProtectionFileDegraded": "Local files (0600) · keyring unavailable",
+  "accountStatusLocked": "Credentials locked",
+  "accountNoticeLocked": "Locked credentials cannot be unlocked with the current key. Reset and sign in again.",
+  "sidebarAccountLocked": "Credentials locked",
+  "accountResetAndSignIn": "Reset & sign in",
+  "accountResetAndSignInFor": "Reset locked credentials for {name}",
+  "@accountResetAndSignInFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "accountResetConfirmVerb": "Reset",
+  "accountResetLockedTitle": "Reset credentials for {name}?",
+  "@accountResetLockedTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "accountResetLockedBody": "Removes the locked credential files so you can sign in again.",
+  "accountExportCredentialsEllipsis": "Export credentials…",
+  "accountImportCredentialsEllipsis": "Import credentials…",
+  "actionExport": "Export",
+  "actionOverwrite": "Overwrite",
+  "accountExportTitle": "Export credentials for {name}?",
+  "@accountExportTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "accountExportBody": "The ZIP contains unencrypted login credentials. Keep it private.",
+  "accountExportSaved": "Exported credentials to {name}",
+  "@accountExportSaved": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "accountImportOverwriteTitle": "Overwrite existing account?",
+  "accountImportOverwriteBody": "This replaces the saved credentials for this account.",
+  "accountImportSuccess": "Imported account {name}",
+  "@accountImportSuccess": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dialogExportCredentials": "Export account credentials",
+  "dialogImportCredentials": "Import account credentials"
 }

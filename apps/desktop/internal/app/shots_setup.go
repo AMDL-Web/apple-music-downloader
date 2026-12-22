@@ -36,6 +36,10 @@ func (shotActions) ExportRuleJSON(string, string, func(bool, error)) {}
 func (shotActions) ExportDiagnostics(func(string, string))                             {}
 func (shotActions) ExportPortableConfig(func(string, string))                          {}
 func (shotActions) ImportPortableConfig(func(client.ConfigImportResult, bool, string)) {}
+func (shotActions) CanManageLocalCredentials() bool                                    { return false }
+func (shotActions) ExportAccountBundle(string, string, func(string, string))           {}
+func (shotActions) ImportAccountBundle(func(appui.AccountImportResult))                {}
+func (shotActions) ResetLockedAccount(string, func(string))                            {}
 func (shotActions) ShowWindow()                                                        {}
 func (shotActions) FitPanel(float32)                                                   {}
 func (s shotActions) Starting() bool                                                   { return s.starting }

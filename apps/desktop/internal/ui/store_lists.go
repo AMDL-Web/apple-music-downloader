@@ -50,6 +50,7 @@ type accountSnap struct {
 	AppleLibrary       bool
 	NeedsLogin         bool
 	DeviceLimitReached bool
+	Locked             bool
 	SubKind            uint8
 	SubExpiresNano     int64
 }
@@ -288,6 +289,7 @@ func (a *App) snapshotAccounts() []accountSnap {
 			AppleLibrary:       acc.AppleLibrary,
 			NeedsLogin:         acc.NeedsLogin,
 			DeviceLimitReached: acc.DeviceLimitReached,
+			Locked:             acc.Locked,
 			SubKind:            subKind,
 			SubExpiresNano:     expNano,
 		}

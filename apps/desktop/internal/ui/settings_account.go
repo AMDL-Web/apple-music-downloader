@@ -6,9 +6,11 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/region"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/credstore"
 )
 
 // loginForm is what the Account section's form holds between frames. The
@@ -118,8 +120,7 @@ func (a *App) accountSession() {
 			if w == nil {
 				return false
 			}
-			st := accountState(w, sv.WrapperErr)
-			return w.LoginSupported && !st.signIn
+			return w.LoginSupported
 		})
 	})
 
@@ -169,8 +170,110 @@ func (a *App) accountSession() {
 			})
 		})
 	})
+	a.accountProtectionIndicator()
 	a.logoutDialog()
 	a.deviceSlotsDialog()
+}
+
+func (a *App) canManageLocalCredentials() bool {
+	return a.Act != nil && a.Act.CanManageLocalCredentials()
+}
+
+func (a *App) startAccountBundleImport() {
+	if !a.canManageLocalCredentials() {
+		return
+	}
+	var handle func(res AccountImportResult)
+	handle = func(res AccountImportResult) {
+		switch {
+		case res.Cancelled:
+			return
+		case res.Err != "":
+			a.Store.AccountNotice(res.Err, true)
+			a.Sync()
+		case res.Exists && res.RetryOverwrite != nil:
+			retry := res.RetryOverwrite
+			a.openConfirm(&pendingChange{
+				open:   true,
+				danger: true,
+				verb:   locales.ActionOverwrite(),
+				title:  locales.AccountImportOverwriteTitle(),
+				body:   locales.AccountImportOverwriteBody(),
+				apply: func() {
+					retry(handle)
+				},
+			})
+		default:
+			lbl := region.Label(res.AccountName, res.Region, res.AccountID)
+			a.Store.AccountNotice(locales.AccountImportSuccess(lbl), false)
+			a.Sync()
+		}
+	}
+	a.Act.ImportAccountBundle(handle)
+}
+
+type protectionBadgeSnap struct {
+	present        bool
+	mode           string
+	encrypted      bool
+	degradedReason string
+}
+
+func credentialProtectionCopy(mode string, encrypted bool, degradedReason string) (text string, iconColor style.Color) {
+	if encrypted {
+		switch credstore.ProtectionMode(mode) {
+		case credstore.ModeKeychainDataProtection:
+			return locales.AccountProtectionKeychain(), adaptiveInk.OK
+		case credstore.ModeWindowsCredManager:
+			return locales.AccountProtectionWinCred(), adaptiveInk.OK
+		case credstore.ModeLinuxSecretService:
+			return locales.AccountProtectionLinuxKeyring(), adaptiveInk.OK
+		case credstore.ModeEnvKey:
+			return locales.AccountProtectionEnvKey(), adaptiveInk.OK
+		}
+	}
+	switch degradedReason {
+	case "":
+		return locales.AccountProtectionFile(), adaptiveInk.Muted
+	case "vault_unsupported":
+		return locales.AccountProtectionFileUnsupported(), adaptiveInk.Warn
+	case "vault_canceled":
+		return locales.AccountProtectionFileCanceled(), adaptiveInk.Warn
+	default:
+		return locales.AccountProtectionFileDegraded(), adaptiveInk.Warn
+	}
+}
+
+// accountProtectionIndicator renders a read-only single-line credential
+// protection status row inside Settings → Account (no toggle).
+func (a *App) accountProtectionIndicator() {
+	ui.DynamicOn(func() protectionBadgeSnap {
+		_ = a.sig.revServer.Get()
+		w := a.Store.Server.Wrapper
+		if w == nil || w.CredentialProtection == nil {
+			return protectionBadgeSnap{}
+		}
+		cp := w.CredentialProtection
+		return protectionBadgeSnap{
+			present:        true,
+			mode:           cp.Mode,
+			encrypted:      cp.Encrypted,
+			degradedReason: cp.DegradedReason,
+		}
+	}, func(snap protectionBadgeSnap) {
+		if !snap.present {
+			return
+		}
+		text, icCol := credentialProtectionCopy(snap.mode, snap.encrypted, snap.degradedReason)
+		settingsNoticeRow("account-credential-protection", func() {
+			ui.Icon(icLock).Style(style.FontSize(14), style.TextColor(icCol), style.NoShrink(true))
+			ui.Text(text).TooltipTruncated().Style(
+				style.Grow(1), style.Shrink(1), style.MinWidth(0),
+				style.FontSize(12.5), style.TextColor(adaptiveInk.Muted),
+				style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"),
+			)
+		})
+	})
 }
 
 func (a *App) cancelAccountAdd() {
@@ -203,8 +306,7 @@ func (a *App) accountInlineLoginBody() {
 		if w == nil {
 			return lastMode
 		}
-		st := accountState(w, sv.WrapperErr)
-		adding := f.adding && w.LoginSupported && !st.signIn
+		adding := f.adding && w.LoginSupported
 		var m loginCardMode
 		switch {
 		case l.LoginID != "":
@@ -256,7 +358,17 @@ func (a *App) credentials(another bool) {
 		a.Sync()
 	}
 	if !another {
-		ui.Text(locales.AccountLoginPrompt()).Style(style.FontSize(13), style.FontWeight(600))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+			ui.Text(locales.AccountLoginPrompt()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			ui.Show(func() bool {
+				_ = a.sig.appRuntime.Get()
+				return a.canManageLocalCredentials()
+			}, func() {
+				button(buttonPlain, locales.AccountImportCredentialsEllipsis(), nil).Key("account-empty-import-btn").Style(style.NoShrink(true)).OnClick(func() {
+					a.startAccountBundleImport()
+				})
+			})
+		})
 	}
 	ui.Row().Style(style.Gap(8), style.Dynamic(func() style.Attr {
 		if a.isPhone() {
