@@ -97,6 +97,18 @@ func (msgs Messages) ActionRemove() string {
 	return Catalog.Format(msgs.locale, "actionRemove", nil)
 }
 
+// ActionDiscard says "Discard"
+// in the language the app shows.
+func ActionDiscard() string {
+	return Catalog.Say("actionDiscard", nil)
+}
+
+// ActionDiscard says "Discard"
+// in the language of msgs.
+func (msgs Messages) ActionDiscard() string {
+	return Catalog.Format(msgs.locale, "actionDiscard", nil)
+}
+
 // ActionRetry says "Retry"
 // in the language the app shows.
 func ActionRetry() string {
@@ -7427,6 +7439,54 @@ func SettingsThemeContrastLow(ratio string) string {
 // in the language of msgs.
 func (msgs Messages) SettingsThemeContrastLow(ratio string) string {
 	return Catalog.Format(msgs.locale, "settingsThemeContrastLow", map[string]any{"ratio": ratio})
+}
+
+// SettingsThemeDeleteTitle says "Delete “{name}”?"
+// in the language the app shows.
+func SettingsThemeDeleteTitle(name string) string {
+	return Catalog.Say("settingsThemeDeleteTitle", map[string]any{"name": name})
+}
+
+// SettingsThemeDeleteTitle says "Delete “{name}”?"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeDeleteTitle(name string) string {
+	return Catalog.Format(msgs.locale, "settingsThemeDeleteTitle", map[string]any{"name": name})
+}
+
+// SettingsThemeDeleteBody says "This custom theme is permanently removed from your gallery."
+// in the language the app shows.
+func SettingsThemeDeleteBody() string {
+	return Catalog.Say("settingsThemeDeleteBody", nil)
+}
+
+// SettingsThemeDeleteBody says "This custom theme is permanently removed from your gallery."
+// in the language of msgs.
+func (msgs Messages) SettingsThemeDeleteBody() string {
+	return Catalog.Format(msgs.locale, "settingsThemeDeleteBody", nil)
+}
+
+// SettingsThemeDiscardTitle says "Discard unsaved theme changes?"
+// in the language the app shows.
+func SettingsThemeDiscardTitle() string {
+	return Catalog.Say("settingsThemeDiscardTitle", nil)
+}
+
+// SettingsThemeDiscardTitle says "Discard unsaved theme changes?"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeDiscardTitle() string {
+	return Catalog.Format(msgs.locale, "settingsThemeDiscardTitle", nil)
+}
+
+// SettingsThemeDiscardBody says "Your edits in Theme Studio have not been saved yet."
+// in the language the app shows.
+func SettingsThemeDiscardBody() string {
+	return Catalog.Say("settingsThemeDiscardBody", nil)
+}
+
+// SettingsThemeDiscardBody says "Your edits in Theme Studio have not been saved yet."
+// in the language of msgs.
+func (msgs Messages) SettingsThemeDiscardBody() string {
+	return Catalog.Format(msgs.locale, "settingsThemeDiscardBody", nil)
 }
 
 // SettingsLanguageLabel says "Language"
@@ -18539,6 +18599,30 @@ func DrmActionRemove(name string) string {
 // in the language of msgs.
 func (msgs Messages) DrmActionRemove(name string) string {
 	return Catalog.Format(msgs.locale, "drmActionRemove", map[string]any{"name": name})
+}
+
+// DrmDeleteTitle says "Delete “{name}”?"
+// in the language the app shows.
+func DrmDeleteTitle(name string) string {
+	return Catalog.Say("drmDeleteTitle", map[string]any{"name": name})
+}
+
+// DrmDeleteTitle says "Delete “{name}”?"
+// in the language of msgs.
+func (msgs Messages) DrmDeleteTitle(name string) string {
+	return Catalog.Format(msgs.locale, "drmDeleteTitle", map[string]any{"name": name})
+}
+
+// DrmDeleteBody says "Removed permanently; re-import the file to use it again."
+// in the language the app shows.
+func DrmDeleteBody() string {
+	return Catalog.Say("drmDeleteBody", nil)
+}
+
+// DrmDeleteBody says "Removed permanently; re-import the file to use it again."
+// in the language of msgs.
+func (msgs Messages) DrmDeleteBody() string {
+	return Catalog.Format(msgs.locale, "drmDeleteBody", nil)
 }
 
 // SettingsRequiresLocalAccount says "Requires a local account."

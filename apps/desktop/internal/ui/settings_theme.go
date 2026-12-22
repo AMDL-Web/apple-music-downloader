@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ type themeEditorState struct {
 	creating        bool // opened from New instead of Customize
 	editingExisting bool
 	draft           themes.Theme
+	initialDraft    themes.Theme
 	previewSide     string // "dark" or "light"
 	showAdvanced    bool
 	uploading       bool
@@ -243,7 +245,27 @@ func (a *App) openThemeEditor(base *themes.Theme, asNew bool, c *ui.Context) {
 		osAccent = ui.Untrack(func() style.Color { return c.Preferences().Accent })
 	}
 	ed.syncSignalsFromDraft(osAccent)
+	ed.initialDraft = ed.draft.Clone()
 	bumpSignal(a.sig.revThemeDraft)
+}
+
+func (ed *themeEditorState) isDirty() bool {
+	return ed != nil && ed.open && !reflect.DeepEqual(ed.draft, ed.initialDraft)
+}
+
+func (a *App) confirmDiscardThemeDraft(onDiscard func()) {
+	if !a.themeEd.isDirty() {
+		onDiscard()
+		return
+	}
+	a.openConfirm(&pendingChange{
+		open:   true,
+		danger: true,
+		verb:   locales.ActionDiscard(),
+		title:  locales.SettingsThemeDiscardTitle(),
+		body:   locales.SettingsThemeDiscardBody(),
+		apply:  onDiscard,
+	})
 }
 
 func (a *App) closeThemeEditor() {
@@ -251,6 +273,7 @@ func (a *App) closeThemeEditor() {
 		return
 	}
 	a.themeEd.open = false
+	a.themeEd.initialDraft = themes.Theme{}
 	a.themeEd.previewSide = ""
 	a.themeEd.statusMsg = ""
 	a.themeEd.statusErr = false
@@ -402,7 +425,7 @@ func (a *App) themeSettingsBlock() {
 					}
 					buttonRooms(buttonPlain, text, glyph, editing && !cancel, label, locales.ActionCancel()).OnClick(func() {
 						if cancel {
-							a.closeThemeEditor()
+							a.confirmDiscardThemeDraft(a.closeThemeEditor)
 							return
 						}
 						base := BuiltinThemeByID("default")
@@ -490,15 +513,18 @@ func (a *App) themePresetCard(th *themes.Theme, c *ui.Context) {
 		style.Hover(style.BorderColor(adaptiveInk.Accent)),
 	)
 	card.OnClick(func() {
-		if a.themeEd != nil && a.themeEd.open {
-			a.closeThemeEditor()
+		applyPreset := func() {
+			if a.themeEd != nil && a.themeEd.open {
+				a.closeThemeEditor()
+			}
+			if a.Store != nil {
+				sel := a.activeThemeSelection()
+				sel.ThemeID = id
+				a.Store.SetActiveTheme(sel)
+			}
+			a.Sync()
 		}
-		if a.Store != nil {
-			sel := a.activeThemeSelection()
-			sel.ThemeID = id
-			a.Store.SetActiveTheme(sel)
-		}
-		a.Sync()
+		a.confirmDiscardThemeDraft(applyPreset)
 	})
 	card.Children(func() {
 		// Real miniature AMDL preview rendered inside reactive ui.Themed so
@@ -951,21 +977,37 @@ func (a *App) themeStudio(c *ui.Context) {
 			if ed.editingExisting {
 				button(buttonGhost, locales.ActionDelete(), icTrash).Style(style.TextColor(adaptiveInk.Bad)).OnClick(func() {
 					id := ed.draft.ID
-					a.closeThemeEditor()
-					if a.Store != nil {
-						a.Store.DeleteCustomTheme(id, func(err error) {
-							if err != nil {
-								ed.statusMsg = err.Error()
-								ed.statusErr = true
-								bumpSignal(a.sig.revThemeDraft)
-							}
-						})
+					name := strings.TrimSpace(ed.initialDraft.Name)
+					if name == "" {
+						name = strings.TrimSpace(ed.draft.Name)
 					}
+					if name == "" {
+						name = id
+					}
+					a.openConfirm(&pendingChange{
+						open:   true,
+						danger: true,
+						verb:   locales.ActionDelete(),
+						title:  locales.SettingsThemeDeleteTitle(name),
+						body:   locales.SettingsThemeDeleteBody(),
+						apply: func() {
+							a.closeThemeEditor()
+							if a.Store != nil {
+								a.Store.DeleteCustomTheme(id, func(err error) {
+									if err != nil {
+										ed.statusMsg = err.Error()
+										ed.statusErr = true
+										bumpSignal(a.sig.revThemeDraft)
+									}
+								})
+							}
+						},
+					})
 				})
 			}
 			ui.Spacer()
 			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
-				a.closeThemeEditor()
+				a.confirmDiscardThemeDraft(a.closeThemeEditor)
 			})
 			button(buttonPrimary, locales.ActionSave(), nil).OnClick(func() {
 				a.saveThemeEditorDraft()
