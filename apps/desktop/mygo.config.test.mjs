@@ -67,6 +67,7 @@ test('buildConfig omits updates block when no updater key is configured and rest
   assert.deepEqual(cfg.linux.formats, ['deb']);
   assert.equal(cfg.windows.installerInclude, 'windows/installer.nsh');
   assert.equal(cfg.macos.icon, 'AppIcon.icon');
+  assert.equal(cfg.macos.dmgBackground, 'dmg-background.png');
   assert.equal(
     typeof cfg.macos?.infoPlist?.NSMotionUsageDescription,
     'string',
