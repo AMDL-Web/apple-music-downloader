@@ -22,6 +22,37 @@ const accountSwitchWidth = 104
 // its id when the backend knows neither yet.
 func accountLabel(a client.Account) string { return region.Label(a.Name, a.Region, a.ID) }
 
+type accountIssue uint8
+
+const (
+	accountIssueNone accountIssue = iota
+	accountIssueNeedsLogin
+	accountIssueDeviceLimit
+)
+
+// activeAccountIssue returns the highest-priority warning across active,
+// enabled accounts (device limit before needs-login), skipping disabled or
+// non-active entries so navigation badges, click routing, and Account settings
+// stay consistent.
+func activeAccountIssue(accounts []client.Account) accountIssue {
+	var hasNeedsLogin bool
+	for _, acc := range accounts {
+		if acc.State != client.AccountActive || !acc.Enabled {
+			continue
+		}
+		if acc.DeviceLimitReached {
+			return accountIssueDeviceLimit
+		}
+		if acc.NeedsLogin {
+			hasNeedsLogin = true
+		}
+	}
+	if hasNeedsLogin {
+		return accountIssueNeedsLogin
+	}
+	return accountIssueNone
+}
+
 // openAccountDevicesForJob jumps to Settings → Account and opens the Manage
 // Devices modal for the account implicated by a failed download (when one can
 // be identified), so the user can unbind unused devices or re-authenticate and
@@ -182,30 +213,15 @@ func (a *App) accountList(canToggleAdd func() bool) {
 					})
 				})
 			})
-			ui.DynamicOn(func() string {
+			ui.DynamicOn(func() accountIssue {
 				_ = a.sig.revServer.Get()
-				var hasNeedsLogin bool
-				for _, acc := range a.Store.Server.Accounts {
-					if acc.State != client.AccountActive || !acc.Enabled {
-						continue
-					}
-					if acc.DeviceLimitReached {
-						return "device_limit"
-					}
-					if acc.NeedsLogin {
-						hasNeedsLogin = true
-					}
-				}
-				if hasNeedsLogin {
-					return "needs_login"
-				}
-				return ""
-			}, func(kind string) {
-				if kind == "" {
+				return activeAccountIssue(a.Store.Server.Accounts)
+			}, func(kind accountIssue) {
+				if kind == accountIssueNone {
 					return
 				}
 				msg := locales.AccountNoticeNeedsLogin()
-				if kind == "device_limit" {
+				if kind == accountIssueDeviceLimit {
 					msg = locales.AccountNoticeDeviceLimit()
 				}
 				ui.Row().Key("account-issue-hint").Style(
