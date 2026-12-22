@@ -510,20 +510,45 @@ func (e *Engine) List(ctx context.Context, q Query) (Page, error) {
 	}
 	state := e.kindState(ctx, q.Kind)
 	if state.FullAt == nil && total == 0 && q.Q == "" {
-		st := e.Status(ctx)
-		if counts := st.Counts; counts["albums"]+counts["songs"]+counts["playlists"]+counts["artists"] == 0 {
-			if !st.Available {
-				return Page{}, UnavailableError{Reason: st.Reason}
-			}
-			if st.TokenPending && e.token(ctx) == "" {
-				if err := ctx.Err(); err != nil {
-					return Page{}, err
-				}
-				return Page{}, UnavailableError{Reason: ReasonNoToken}
-			}
+		if err := e.unavailableWhenEmpty(ctx); err != nil {
+			return Page{}, err
 		}
 	}
 	return Page{Kind: q.Kind, Items: items, Total: total, Offset: q.Offset, SyncedAt: state.FullAt}, nil
+}
+
+// Scan streams every cached item of kind in newest-first order in a single
+// read transaction. When zero rows are yielded and the kind has never
+// completed a full sync, it checks whether the library is unavailable.
+func (e *Engine) Scan(ctx context.Context, kind string, fn func(domain.AppleLibraryItem) error) error {
+	var count int
+	err := e.store.ScanAppleLibrary(ctx, e.account, kind, func(it domain.AppleLibraryItem) error {
+		count++
+		return fn(it)
+	})
+	if err != nil {
+		return err
+	}
+	if count == 0 && e.kindState(ctx, kind).FullAt == nil {
+		return e.unavailableWhenEmpty(ctx)
+	}
+	return nil
+}
+
+func (e *Engine) unavailableWhenEmpty(ctx context.Context) error {
+	st := e.Status(ctx)
+	if counts := st.Counts; counts["albums"]+counts["songs"]+counts["playlists"]+counts["artists"] == 0 {
+		if !st.Available {
+			return UnavailableError{Reason: st.Reason}
+		}
+		if st.TokenPending && e.token(ctx) == "" {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return UnavailableError{Reason: ReasonNoToken}
+		}
+	}
+	return nil
 }
 
 // PlaylistTracks returns a cached playlist's tracks in order.
