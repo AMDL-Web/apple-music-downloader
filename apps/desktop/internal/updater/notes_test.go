@@ -276,3 +276,92 @@ summary:
 		t.Fatalf("fallback frontmatter summary = %+v", en)
 	}
 }
+
+func TestParseReleaseNotesMatchesAllCanonicalHeadings(t *testing.T) {
+	t.Parallel()
+	doc := `---
+level: breaking
+summary:
+  en: Full canonical tier check.
+  zh-Hans: 全部 6 个标准分级小节校验。
+---
+# v9.9.9
+
+## English
+
+### Breaking Changes
+
+- Breaking item.
+
+### Upgrade & Migration
+
+- Migration item.
+
+### Security
+
+- Security item.
+
+### New Features
+
+- Feature item.
+
+### Improvements
+
+- Improvement item.
+
+### Fixes
+
+- Fix item.
+
+---
+
+## 简体中文
+
+### 破坏性改动
+
+- 破坏性条目。
+
+### 升级与迁移
+
+- 升级迁移条目。
+
+### 安全更新
+
+- 安全条目。
+
+### 新功能
+
+- 新功能条目。
+
+### 优化与改进
+
+- 优化条目。
+
+### 问题修复
+
+- 修复条目。
+`
+	parsed := ParseReleaseNotes("v9.9.9", doc)
+	want := []ChangeKind{
+		ChangeBreaking,
+		ChangeMigration,
+		ChangeSecurity,
+		ChangeFeatures,
+		ChangeImprovements,
+		ChangeFixes,
+	}
+	if parsed.Level != LevelBreaking || !parsed.RequiresManualInstall() {
+		t.Fatalf("parsed level=%q manual=%v, want breaking + manual", parsed.Level, parsed.RequiresManualInstall())
+	}
+	for _, locKey := range []string{"en", "zh-Hans"} {
+		loc := parsed.Locales[locKey]
+		if loc == nil || len(loc.Sections) != len(want) {
+			t.Fatalf("[%s] got %+v, want %d sections", locKey, loc, len(want))
+		}
+		for i, k := range want {
+			if loc.Sections[i].Kind != k {
+				t.Errorf("[%s] section[%d] (%q) = %q, want %q", locKey, i, loc.Sections[i].Title, loc.Sections[i].Kind, k)
+			}
+		}
+	}
+}

@@ -8,7 +8,7 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { validateStructuredNotes } from './render-release-notes.mjs';
+import { lintReleaseNotesContent } from './lint-release-notes.mjs';
 
 export const VERSION_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 export const SUBJECT_RE = /^release:\s+(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s+\(#(\d+)\))?$/;
@@ -146,7 +146,12 @@ export function checkReleaseNotesPolicy({
     );
   }
   if (!prerelease && hasNonEmptyNotes) {
-    validateStructuredNotes(content, { requireFrontmatter: true });
+    const lint = lintReleaseNotesContent(content, { version, filePath: notesPath });
+    if (!lint.ok) {
+      throw new Error(
+        `Stable auto-release ${version} failed structured release-notes lint (${notesPath}):\n- ${lint.errors.join('\n- ')}`
+      );
+    }
   }
   if (prerelease && hasNonEmptyNotes) {
     throw new Error(

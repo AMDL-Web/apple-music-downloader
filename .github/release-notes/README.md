@@ -120,18 +120,33 @@ Every new curated stable release note (`.github/release-notes/<version>.md`) sta
 | `important` | Major releases with automatic DB/config migrations or notable default changes worth reading. | Highlights upgrade notes in-app; still respects **Download updates automatically**. |
 | `breaking` | Highest severity: breaking API/config/CLI/storage changes or incompatible upgrades. | **Overrides and disables automatic installation** (`auto_install: false`), surfaces a prominent breaking-update warning, and requires reviewing the release notes in-app before manually installing. |
 
-Validation rules enforced by `render-release-notes.mjs` and `auto-release.mjs`:
+Validation rules enforced by `make lint-release-notes` (PR CI `ci.yml`, `make verify-changed`, `tools/repocheck`, `render-release-notes.mjs`, and `auto-release.mjs` for every file newer than `v2.7.0`):
 
-- Stable auto-releases require YAML frontmatter with `level: standard | important | breaking`.
-- `level: breaking` forbids `auto_install: true` and requires non-empty `### Breaking Changes` and `### 破坏性改动` sections (when bilingual).
-- Conversely, any release note with a non-empty `### Breaking Changes` / `### 破坏性改动` section must declare `level: breaking` (RC changelogs automatically elevate to `breaking` when breaking commits are present).
+- YAML frontmatter is required with `level: standard | important | breaking` and non-placeholder bilingual `summary.en` + `summary.zh-Hans`.
+- Both `## English` and `## 简体中文` sections are required (in that order), with matching `# vX.Y.Z` title heading.
+- **Strict canonical section whitelist**: every `###` subsection must be one of the 6 canonical headings below, in severity order, without duplicates, and aligned across EN and ZH (free-form thematic `###` headings are rejected so desktop classification stays deterministic).
+- `level: breaking` forbids `auto_install: true` and requires non-empty `### Breaking Changes` + `### 破坏性改动`; any release note with a breaking section must declare `level: breaking`.
+- `level: important` requires `### Upgrade & Migration` / `### 升级与迁移`, `### Security` / `### 安全更新`, or `auto_install: false`.
+- No empty sections, hand-written `Packages & Install` tables, or leftover draft HTML comments / `TODO` / `TBD` / `FIXME` / `vX.Y.Z` placeholders.
+
+### Authoring workflow (3 steps)
+
+1. **Generate a commit-backed skeleton** instead of writing from scratch:
+   ```bash
+   make release-notes-draft VERSION=v2.8.0        # optional: BASE=v2.7.0
+   ```
+2. **Edit `.github/release-notes/v2.8.0.md`**: set accurate `level` and bilingual `summary`, group all user-facing changes strictly under the 6 canonical EN/ZH headings, and delete the draft checklist comment and empty sections.
+3. **Validate locally before committing** (also gated automatically in PR CI and `tools/repocheck`):
+   ```bash
+   make lint-release-notes
+   ```
 
 ### Canonical section hierarchy
 
-Organize changes under clear severity/change tiers (omit empty tiers) instead of arbitrary prose headings:
+Organize changes under these exact severity/change tiers (omit empty tiers); arbitrary thematic headings are disallowed for releases newer than `v2.7.0`:
 
 - **English (`## English`)**: `### Breaking Changes` → `### Upgrade & Migration` → `### Security` → `### New Features` → `### Improvements` → `### Fixes`
-- **Simplified Chinese (`## 简体中文`)**: `### 破坏性改动` → `### 升级与迁移` → `### 安全修复` → `### 新功能` → `### 优化与改进` → `### 问题修复`
+- **Simplified Chinese (`## 简体中文`)**: `### 破坏性改动` → `### 升级与迁移` → `### 安全更新` → `### 新功能` → `### 优化与改进` → `### 问题修复`
 
 ```markdown
 ---

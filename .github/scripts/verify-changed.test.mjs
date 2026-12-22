@@ -81,7 +81,13 @@ test('workflow and shell script edits trigger workflow and shell linting in ligh
   const wfPlan = planVerification(['.github/workflows/issue-intake.yml'], SAMPLE_GRAPH, { resolveGlob });
   assert.equal(wfPlan.mode, 'light');
   assert.equal(wfPlan.lintWorkflows, true);
+  assert.equal(wfPlan.lintReleaseNotes, false);
   assert.deepEqual(wfPlan.lintShellFiles, []);
+
+  const notesPlan = planVerification(['.github/release-notes/v2.8.0.md'], SAMPLE_GRAPH, { resolveGlob });
+  assert.equal(notesPlan.mode, 'light');
+  assert.equal(notesPlan.lintReleaseNotes, true);
+  assert.deepEqual(notesPlan.testRunPkgs, ['./tools/repocheck']);
 
   const lightShellPlan = planVerification(['.claude/hooks/session-start.sh', 'apps/console/e2e/docker.sh'], SAMPLE_GRAPH, { resolveGlob });
   assert.equal(lightShellPlan.mode, 'light');

@@ -58,7 +58,9 @@ Options:
   -wh, --with-hash               append short commit hash links
   -wc, --with-commitizen         keep the Conventional Commits prefix
   --output-only                  print the changelog to stdout without writing CHANGELOG.md
-  --skeleton                     print a bilingual release-notes drafting skeleton to stdout
+  --skeleton                     generate a structured bilingual release-notes drafting skeleton
+  --out <path>                   write --skeleton or changelog output to <path>
+  --force                        allow --out to overwrite an existing file
   -h, --help                     show this help
 `;
 
@@ -73,6 +75,8 @@ function parseArgs(args) {
   let withCommitizen = false;
   let outputOnly = false;
   let skeleton = false;
+  let outPath = null;
+  let force = false;
   let help = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -94,6 +98,10 @@ function parseArgs(args) {
       outputOnly = true;
     } else if (arg === '--skeleton') {
       skeleton = true;
+    } else if (arg === '--out') {
+      outPath = value();
+    } else if (arg === '--force') {
+      force = true;
     } else if (arg === '--help' || arg === '-h') {
       help = true;
     } else {
@@ -101,7 +109,7 @@ function parseArgs(args) {
     }
   }
 
-  return { tagName, latest, withHash, withCommitizen, outputOnly, skeleton, help };
+  return { tagName, latest, withHash, withCommitizen, outputOnly, skeleton, outPath, force, help };
 }
 
 function callGit(args, trim = true, cwd = undefined) {
@@ -415,6 +423,7 @@ function generateSkeletonMd(classifiedData, tagName, latest, repoUrl = getGitHub
   const enSections = [
     ...renderTier(['breaking'], 'Breaking Changes', hasBreaking ? '- <!-- Describe what broke and required user action -->' : null),
     ...renderTier([], 'Upgrade & Migration', null),
+    ...renderTier([], 'Security', null),
     ...renderTier(['feat'], 'New Features', !hasBreaking && (categories.feat || []).length === 0 ? '- <!-- Summarize key new capabilities -->' : null),
     ...renderTier(['improved'], 'Improvements', null),
     ...renderTier(['fix'], 'Fixes', null),
@@ -423,6 +432,7 @@ function generateSkeletonMd(classifiedData, tagName, latest, repoUrl = getGitHub
   const zhSections = [
     ...renderTier(['breaking'], '破坏性改动', hasBreaking ? '- <!-- 说明破坏性改动及用户需要采取的操作 -->' : null),
     ...renderTier([], '升级与迁移', null),
+    ...renderTier([], '安全更新', null),
     ...renderTier(['feat'], '新功能', !hasBreaking && (categories.feat || []).length === 0 ? '- <!-- 概括本版本核心新功能 -->' : null),
     ...renderTier(['improved'], '优化与改进', null),
     ...renderTier(['fix'], '问题修复', null),
@@ -436,6 +446,11 @@ function generateSkeletonMd(classifiedData, tagName, latest, repoUrl = getGitHub
     '  zh-Hans: "一句话概括本版本的核心变化。"',
     '---',
     `# ${endTag}`,
+    '',
+    '<!-- DRAFT CHECKLIST (remove this comment before committing):',
+    '  1. Replace summary.en / summary.zh-Hans and set level: standard | important | breaking.',
+    '  2. Use ONLY canonical headings in order: Breaking Changes / Upgrade & Migration / Security / New Features / Improvements / Fixes (and Chinese counterparts).',
+    '  3. Keep EN and ZH section tiers aligned, remove all draft comments, and run `make lint-release-notes`. -->',
     '',
     `[English](#english) · [简体中文](#简体中文)${compare}`,
     '',
@@ -479,7 +494,7 @@ function main() {
     console.log(USAGE);
     return;
   }
-  const { tagName, latest, withHash, withCommitizen, outputOnly, skeleton } = options;
+  const { tagName, latest, withHash, withCommitizen, outputOnly, skeleton, outPath, force } = options;
 
   const resolvedLatest = latest || getLatestTag();
   const resolvedTagName = tagName || getCurrentTag();
@@ -496,13 +511,25 @@ function main() {
     if (!outputOnly && !skeleton) {
       console.log('⚠️  No commits found');
     }
-    return;
+    if (!skeleton) return;
   }
 
   const grouped = classifyCommits(commits, withCommitizen);
   const markdown = skeleton
     ? generateSkeletonMd(grouped, resolvedTagName, resolvedLatest)
     : generateMd(grouped, resolvedTagName, resolvedLatest, withHash);
+
+  if (outPath) {
+    if (fs.existsSync(outPath) && !force) {
+      console.error(`Refusing to overwrite existing file: ${outPath} (pass --force to overwrite)`);
+      process.exit(1);
+    }
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, markdown, 'utf8');
+    console.log(`Wrote release notes draft to ${outPath}`);
+    console.log('Next: edit the draft, remove all <!-- ... --> comments, then run `make lint-release-notes`.');
+    return;
+  }
 
   if (outputOnly || skeleton) {
     process.stdout.write(markdown);

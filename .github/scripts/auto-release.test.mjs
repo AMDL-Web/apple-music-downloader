@@ -69,9 +69,31 @@ test('parseTrailers supports all five overrides, ignores fenced code & HTML comm
   assert.throws(() => parseTrailers('Release-Gates: skip'), /Invalid Release-Gates/);
 });
 
+const sampleStructuredNotes = (ver = 'v2.6.7', level = 'standard') => `---
+level: ${level}
+summary:
+  en: Routine maintenance release.
+  zh-Hans: 常规维护更新。
+---
+# ${ver}
+
+## English
+
+### Fixes
+
+- Minor fix.
+
+---
+
+## 简体中文
+
+### 问题修复
+
+- 小修复。
+`;
+
 test('checkReleaseNotesPolicy requires structured frontmatter for stable and forbids non-empty notes for RC', () => {
-  const validStable = '---\nlevel: standard\n---\n## English\n\n### Fixes\n\n- Hi\n';
-  const stableNotes = withNotes({ '.github/release-notes/v2.6.7.md': validStable });
+  const stableNotes = withNotes({ '.github/release-notes/v2.6.7.md': sampleStructuredNotes('v2.6.7') });
   assert.doesNotThrow(() => checkReleaseNotesPolicy({ version: 'v2.6.7', readNotes: stableNotes }));
   assert.throws(
     () => checkReleaseNotesPolicy({ version: 'v2.6.7', readNotes: withNotes({ '.github/release-notes/v2.6.7.md': '## English\nHi\n' }) }),
@@ -81,9 +103,19 @@ test('checkReleaseNotesPolicy requires structured frontmatter for stable and for
     () =>
       checkReleaseNotesPolicy({
         version: 'v2.6.7',
-        readNotes: withNotes({ '.github/release-notes/v2.6.7.md': '---\nlevel: breaking\n---\n## English\n\n### Fixes\n\n- Hi\n' }),
+        readNotes: withNotes({ '.github/release-notes/v2.6.7.md': sampleStructuredNotes('v2.6.7', 'breaking') }),
       }),
     /Breaking Changes/
+  );
+  assert.throws(
+    () =>
+      checkReleaseNotesPolicy({
+        version: 'v2.6.7',
+        readNotes: withNotes({
+          '.github/release-notes/v2.6.7.md': sampleStructuredNotes('v2.6.7').replace('### Fixes', '### Random Theme'),
+        }),
+      }),
+    /disallowed section heading/i
   );
   assert.throws(() => checkReleaseNotesPolicy({ version: 'v2.6.7', readNotes: withNotes({}) }), /requires non-empty/);
   assert.throws(
@@ -148,7 +180,7 @@ test('squash-merged and merge-commit Release PRs merge trailers with commit prec
     merge_commit_sha: SHA,
     merged_by: { login: 'LYJW131' },
   };
-  const notes = withNotes({ '.github/release-notes/v2.6.7.md': '---\nlevel: standard\n---\n## English\nNotes\n' });
+  const notes = withNotes({ '.github/release-notes/v2.6.7.md': sampleStructuredNotes('v2.6.7') });
 
   const squashed = resolveAutoRelease({
     sha: SHA,
@@ -186,7 +218,7 @@ test('squash-merged and merge-commit Release PRs merge trailers with commit prec
 });
 
 test('enforces maintainer whitelist, duplicate tag rejection, and forced push ignore', () => {
-  const notes = withNotes({ '.github/release-notes/v2.6.7.md': '---\nlevel: standard\n---\n## English\nNotes\n' });
+  const notes = withNotes({ '.github/release-notes/v2.6.7.md': sampleStructuredNotes('v2.6.7') });
   assert.deepEqual([...parseAllowedActors('')], ['lyjw131']);
   assert.deepEqual([...parseAllowedActors('LYJW131, alice')], ['lyjw131', 'alice']);
 
