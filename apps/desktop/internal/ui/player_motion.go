@@ -185,6 +185,9 @@ func (a *App) deckEdgeFadeState(root ui.Element, menuOpen func() bool, controls 
 		awake.Set(false)
 	}
 	wake := func() {
+		if hidden.Peek() {
+			return
+		}
 		deadline = c.Now().Add(idle)
 		if cancel == nil {
 			cancel = c.After(idle, expire)
@@ -199,13 +202,22 @@ func (a *App) deckEdgeFadeState(root ui.Element, menuOpen func() bool, controls 
 		awake.Set(false)
 	}
 	ui.OnCleanup(sleep)
+	// Crossing Spaces from the notch can expose the player before it
+	// becomes key. Discard activity on blur, but let a fresh mouse move
+	// over the visible player wake it without requiring keyboard focus.
+	ui.Effect(func() {
+		on, out := active.Get(), hidden.Get()
+		if !on || out {
+			sleep()
+		}
+	})
 	var last ui.Point
 	root.OnHover(func(in bool) {
 		inside = in
-		if in {
-			wake()
-		} else {
+		if !in {
 			sleep()
+		} else if active.Peek() {
+			wake()
 		}
 	}).OnPointerMove(func(x, y float32) {
 		// MyGo also replays the current position when modifiers change.
@@ -219,10 +231,16 @@ func (a *App) deckEdgeFadeState(root ui.Element, menuOpen func() bool, controls 
 	// A press can outlive the timeout or leave the window during a volume
 	// drag. Only keyboard focus, not a previous mouse click, pins the rows.
 	shown := ui.NewMemo(func() bool {
-		if !active.Get() || hidden.Get() {
+		if hidden.Get() {
 			return false
 		}
-		if awake.Get() || held.Get() || menuOpen() || !c.Preferences().Hover() {
+		if awake.Get() {
+			return true
+		}
+		if !active.Get() {
+			return false
+		}
+		if held.Get() || menuOpen() || !c.Preferences().Hover() {
 			return true
 		}
 		for _, el := range controls {
@@ -235,7 +253,7 @@ func (a *App) deckEdgeFadeState(root ui.Element, menuOpen func() bool, controls 
 	for _, el := range controls {
 		el.PassThrough(func() bool { return !shown.Get() }).OnPress(func(down bool) {
 			held.Set(down)
-			if !down && inside {
+			if !down && inside && active.Peek() {
 				wake()
 			}
 		})

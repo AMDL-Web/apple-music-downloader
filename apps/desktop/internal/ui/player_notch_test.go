@@ -13,6 +13,57 @@ import (
 	"amdl/apps/desktop/locales"
 )
 
+func TestNotchCoverOpensPlayerWithWakeableControls(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback()
+	a.Player = p
+	p.Available.Set(true)
+	p.Begin([]listening.Track{{ID: "101", Title: "Song"}}, listening.Start{})
+	p.Update(listening.Status{ID: "101", Playing: true, Duration: time.Minute})
+	main := stillTester(a.View, 1120, 720)
+	defer main.Close()
+	main.Frame()
+	main.SetWindowActive(false)
+	main.SetWindowHidden(true)
+	n := &NotchState{Real: true, Open: true, OnOpenMain: func(expand bool) {
+		if expand {
+			p.Expand()
+		}
+	}}
+	panel := stillTester(func() { a.NotchView(n) }, NotchFullW, NotchFullH)
+	defer panel.Close()
+	panel.SetWindowActive(false)
+	panel.Frame()
+	if err := panel.Click(locales.PlayerNotchOpenNowPlaying()); err != nil {
+		t.Fatal(err)
+	}
+	main.Frame()
+	main.MoveTo(ui.Point{X: 210, Y: 320})
+	main.SetWindowHidden(false)
+	main.Frame()
+	if err := main.Click(locales.PlayerCollapse()); err == nil {
+		t.Fatal("motion while hidden carried over to the restored window")
+	}
+	// The main window has returned from another Space. It can receive
+	// mouse moves before it gains keyboard focus.
+	main.MoveTo(ui.Point{X: 220, Y: 320})
+	main.Frame()
+	if err := main.Click(locales.PlayerQueue()); err != nil {
+		t.Fatalf("pointer motion without keyboard focus did not wake the queue button: %v", err)
+	}
+	main.Advance(4 * time.Second)
+	if err := main.Click(locales.PlayerCollapse()); err == nil {
+		t.Fatal("controls stayed awake after idle")
+	}
+	main.MoveTo(ui.Point{X: 230, Y: 320})
+	main.Frame()
+	if err := main.Click(locales.PlayerCollapse()); err != nil || p.expanded.Peek() {
+		t.Fatalf("moving over the restored player did not allow collapse: %v", err)
+	}
+}
+
 func TestNotchViewStatesAndAMDLControls(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
