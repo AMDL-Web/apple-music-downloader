@@ -134,7 +134,13 @@
   :root:not([data-theme="light"]) #shelf-shadow .d1 { flood-opacity: 0.35; }
   :root:not([data-theme="light"]) #shelf-shadow .d2 { flood-opacity: 0.45; }
   :root:not([data-theme="light"]) .shelf-floor { fill: #000000; fill-opacity: 0.35; }
-  :root:not([data-theme="light"]) .mark-ring { stroke-opacity: 0.2; }
+  :root:not([data-theme="light"]) .mark-bg { fill: #181a20; }
+  :root:not([data-theme="light"]) .mark-ring { stroke: #ffffff; stroke-opacity: 0.16; }
+  :root:not([data-theme="light"]) .mark-b1 { fill: #ff4d79; }
+  :root:not([data-theme="light"]) .mark-b2 { fill: #ffc71a; }
+  :root:not([data-theme="light"]) .mark-b3 { fill: #26c2ff; }
+  :root:not([data-theme="light"]) .mark-b4 { fill: #2ae37b; }
+  :root:not([data-theme="light"]) .mark-b5 { fill: #8d80ff; }
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -179,7 +185,13 @@
 :root[data-theme="dark"] #shelf-shadow .d1 { flood-opacity: 0.35; }
 :root[data-theme="dark"] #shelf-shadow .d2 { flood-opacity: 0.45; }
 :root[data-theme="dark"] .shelf-floor { fill: #000000; fill-opacity: 0.35; }
-:root[data-theme="dark"] .mark-ring { stroke-opacity: 0.2; }
+:root[data-theme="dark"] .mark-bg { fill: #181a20; }
+:root[data-theme="dark"] .mark-ring { stroke: #ffffff; stroke-opacity: 0.16; }
+:root[data-theme="dark"] .mark-b1 { fill: #ff4d79; }
+:root[data-theme="dark"] .mark-b2 { fill: #ffc71a; }
+:root[data-theme="dark"] .mark-b3 { fill: #26c2ff; }
+:root[data-theme="dark"] .mark-b4 { fill: #2ae37b; }
+:root[data-theme="dark"] .mark-b5 { fill: #8d80ff; }
 
 /* ---- base ---------------------------------------------------------------- */
 
@@ -265,6 +277,13 @@ svg { flex: none; }
 .top-in { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 72px; }
 .brand { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); font: 600 19px/1 var(--font-display); letter-spacing: -0.02em; text-decoration: none; }
 .brand .mark { display: block; }
+.mark-bg { fill: #f7f8fb; }
+.mark-ring { stroke: #0f172a; stroke-opacity: 0.14; }
+.mark-b1 { fill: #ff3b6b; }
+.mark-b2 { fill: #ffb000; }
+.mark-b3 { fill: #00a6ff; }
+.mark-b4 { fill: #12c964; }
+.mark-b5 { fill: #7a6bff; }
 .ver-tag { padding: 3px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--surface-ink); font: 500 11.5px/1 var(--font-mono); letter-spacing: 0; }
 .top-right { display: flex; align-items: center; gap: 8px; }
 .top-nav { display: flex; }

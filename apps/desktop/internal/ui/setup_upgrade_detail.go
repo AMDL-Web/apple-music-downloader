@@ -210,24 +210,7 @@ func upgradePipelineHeader(showIcon bool, kicker, title, subtitle string) {
 func upgradePipelineHeaderWithAction(showIcon bool, kicker, title, subtitle string, right func()) {
 	ui.Column().Style(style.Width(style.Fill), style.Gap(9)).Children(func() {
 		if showIcon {
-			rim := adaptiveInk.SetupIconRim
-			ui.Box().Style(
-				style.Width(44), style.Height(44), style.Radius(radiusMenu),
-				style.Background(style.Hex("#0a0a0a")),
-				style.BorderWidth(1), style.BorderColor(rim),
-				style.Align(style.Center), style.Justify(style.Center),
-				style.Margin(0, 0, 4, 0),
-			).Children(func() {
-				ui.Row().Style(style.Height(24), style.Gap(3), style.Align(style.End)).Children(func() {
-					bar := func(h float32, col style.Color) {
-						ui.Box().Style(style.Width(5), style.Height(h), style.Radius(radiusFull), style.Background(col))
-					}
-					bar(14, style.Hex("#ff4f79"))
-					bar(24, style.Hex("#ffaa33"))
-					bar(11, style.Hex("#32d583"))
-					bar(19, style.Hex("#7c8cff"))
-				})
-			})
+			appBrandMark(44, 1, style.Margin(0, 0, 4, 0))
 		}
 		if kicker != "" {
 			ui.Text(kicker).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Accent))
@@ -334,30 +317,14 @@ func upgradeAiryFactListCompact(facts []upgradeAiryFact, gap, padY float32) {
 	})
 }
 
-// upgradeMiniAppMark draws a crisp 18x18 miniature of AMDL's four-bar spectrum
-// icon for inline use inside architecture flow nodes.
+// upgradeMiniAppMark draws a crisp 20x20 miniature of AMDL's adaptive five-mark
+// app icon for inline use inside architecture flow nodes.
 func upgradeMiniAppMark(muted bool) {
 	op := float32(1)
 	if muted {
 		op = 0.55
 	}
-	ui.Box().Style(
-		style.Width(20), style.Height(20), style.Radius(5.5), style.NoShrink(true),
-		style.Background(style.Hex("#0a0a0a")),
-		style.BorderWidth(1), style.BorderColor(adaptiveInk.SetupIconRim),
-		style.Align(style.Center), style.Justify(style.Center),
-		style.Opacity(op),
-	).Children(func() {
-		ui.Row().Style(style.Height(11), style.Gap(1.5), style.Align(style.End)).Children(func() {
-			bar := func(h float32, col style.Color) {
-				ui.Box().Style(style.Width(2.2), style.Height(h), style.Radius(radiusFull), style.Background(col))
-			}
-			bar(6.5, style.Hex("#ff4f79"))
-			bar(11, style.Hex("#ffaa33"))
-			bar(5, style.Hex("#32d583"))
-			bar(8.8, style.Hex("#7c8cff"))
-		})
-	})
+	appBrandMark(20, op)
 }
 
 // upgradeFlowConnector draws a crisp horizontal hairline connector with an

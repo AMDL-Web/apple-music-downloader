@@ -37,7 +37,7 @@ func TestTemplateTrayIcon(t *testing.T) {
 		t.Fatal("template icon has no inked pixels")
 	}
 
-	// Corners must stay transparent (no opaque box around the bars).
+	// Corners must stay transparent (no opaque box around the marks).
 	for _, pt := range [][2]int{{0, 0}, {35, 0}, {0, 35}, {35, 35}} {
 		c := color.NRGBAModel.Convert(img.At(pt[0], pt[1])).(color.NRGBA)
 		if c.A != 0 {
@@ -45,17 +45,18 @@ func TestTemplateTrayIcon(t *testing.T) {
 		}
 	}
 
-	// Scan the shared bottom row of the bars and confirm 4 distinct bars separated by gaps.
-	rowY := 27
+	// Scan across the middle band of the five exclamation stems and confirm
+	// 5 distinct strokes separated by clear gaps.
+	rowY := 19
 	var runs [][2]int
 	inBar := false
 	start := 0
 	for x := 0; x < 36; x++ {
 		a := color.NRGBAModel.Convert(img.At(x, rowY)).(color.NRGBA).A
-		if a >= 128 && !inBar {
+		if a >= 96 && !inBar {
 			inBar = true
 			start = x
-		} else if a < 128 && inBar {
+		} else if a < 96 && inBar {
 			inBar = false
 			runs = append(runs, [2]int{start, x - 1})
 		}
@@ -63,64 +64,54 @@ func TestTemplateTrayIcon(t *testing.T) {
 	if inBar {
 		runs = append(runs, [2]int{start, 35})
 	}
-	if len(runs) != 4 {
-		t.Fatalf("detected %d bars at y=%d (%v), want 4 distinct bars", len(runs), rowY, runs)
-	}
-
-	// Measure each bar's inked height at its horizontal center: Bar2 > Bar4 > Bar1 > Bar3.
-	heights := make([]int, 4)
-	for i, run := range runs {
-		cx := (run[0] + run[1]) / 2
-		for y := 0; y < 36; y++ {
-			if color.NRGBAModel.Convert(img.At(cx, y)).(color.NRGBA).A >= 128 {
-				heights[i]++
-			}
-		}
-	}
-	if !(heights[1] > heights[3] && heights[3] > heights[0] && heights[0] > heights[2]) {
-		t.Fatalf("bar heights = %v, want bar2 > bar4 > bar1 > bar3", heights)
+	if len(runs) != 5 {
+		t.Fatalf("detected %d strokes at y=%d (%v), want 5 distinct exclamation stems", len(runs), rowY, runs)
 	}
 }
 
-func TestColorTrayIcon(t *testing.T) {
+func TestColorTrayIconThemes(t *testing.T) {
 	t.Parallel()
 
-	data := ColorTrayIcon(64)
-	img, err := png.Decode(bytes.NewReader(data))
-	if err != nil {
-		t.Fatalf("decode color PNG: %v", err)
-	}
-	b := img.Bounds()
-	if b.Dx() != 64 || b.Dy() != 64 {
-		t.Fatalf("size = %dx%d, want 64x64", b.Dx(), b.Dy())
+	lightData := ColorTrayIcon(64)
+	darkData := ColorTrayIconForTheme(64, true)
+	if bytes.Equal(lightData, darkData) {
+		t.Fatal("light and dark color tray icons must differ")
 	}
 
-	// Outer corners stay transparent outside the rounded square.
-	for _, pt := range [][2]int{{0, 0}, {63, 0}, {0, 63}, {63, 63}} {
-		if a := color.NRGBAModel.Convert(img.At(pt[0], pt[1])).(color.NRGBA).A; a != 0 {
-			t.Errorf("corner (%d,%d) alpha = %d, want 0", pt[0], pt[1], a)
+	for _, tc := range []struct {
+		name     string
+		data     []byte
+		wantDark bool
+	}{
+		{"light", lightData, false},
+		{"dark", darkData, true},
+	} {
+		img, err := png.Decode(bytes.NewReader(tc.data))
+		if err != nil {
+			t.Fatalf("%s: decode PNG: %v", tc.name, err)
 		}
-	}
+		b := img.Bounds()
+		if b.Dx() != 64 || b.Dy() != 64 {
+			t.Fatalf("%s: size = %dx%d, want 64x64", tc.name, b.Dx(), b.Dy())
+		}
 
-	// Verify dark background pixel inside top area of rounded square.
-	bg := color.NRGBAModel.Convert(img.At(32, 8)).(color.NRGBA)
-	if bg != markBG {
-		t.Errorf("background pixel (32,8) = %+v, want %+v", bg, markBG)
-	}
+		// Outer corners stay transparent outside the squircle.
+		for _, pt := range [][2]int{{0, 0}, {63, 0}, {0, 63}, {63, 63}} {
+			if a := color.NRGBAModel.Convert(img.At(pt[0], pt[1])).(color.NRGBA).A; a != 0 {
+				t.Errorf("%s: corner (%d,%d) alpha = %d, want 0", tc.name, pt[0], pt[1], a)
+			}
+		}
 
-	// Verify each bar's center pixel carries the official AMDL accent color.
-	const (
-		grid = 32.0
-		fit  = 0.94
-	)
-	scale := 64.0 * fit / grid
-	pad := (64.0 - grid*scale) / 2
-	for i, bar := range markBars {
-		cx := int(pad + (bar.x+bar.w/2)*scale)
-		cy := int(pad + (bar.y+bar.h/2)*scale)
-		got := color.NRGBAModel.Convert(img.At(cx, cy)).(color.NRGBA)
-		if got != bar.col {
-			t.Errorf("bar %d at (%d,%d) = %+v, want %+v", i+1, cx, cy, got, bar.col)
+		// Check top background pixel inside the squircle reflects light vs dark ground.
+		bg := color.NRGBAModel.Convert(img.At(32, 6)).(color.NRGBA)
+		if bg.A < 250 {
+			t.Fatalf("%s: background pixel (32,6) alpha = %d, want opaque", tc.name, bg.A)
+		}
+		if tc.wantDark && (bg.R > 60 || bg.G > 60 || bg.B > 70) {
+			t.Errorf("%s: background pixel (32,6) = %+v, want dark anodized ground", tc.name, bg)
+		}
+		if !tc.wantDark && (bg.R < 235 || bg.G < 235 || bg.B < 235) {
+			t.Errorf("%s: background pixel (32,6) = %+v, want white ceramic ground", tc.name, bg)
 		}
 	}
 }
@@ -128,7 +119,7 @@ func TestColorTrayIcon(t *testing.T) {
 func TestPlatformIcons(t *testing.T) {
 	t.Parallel()
 
-	macIcon, macTemplate := trayIconForOS("darwin")
+	macIcon, macTemplate := trayIconForOS("darwin", false)
 	if !macTemplate {
 		t.Error("darwin tray icon must be a template image")
 	}
@@ -137,22 +128,62 @@ func TestPlatformIcons(t *testing.T) {
 	}
 
 	for _, goos := range []string{"windows", "linux"} {
-		icon, tmpl := trayIconForOS(goos)
-		if tmpl {
-			t.Errorf("%s tray icon must be non-template color image", goos)
-		}
-		if cfg, err := png.DecodeConfig(bytes.NewReader(icon)); err != nil || cfg.Width != 64 || cfg.Height != 64 {
-			t.Errorf("%s tray icon = %dx%d (err=%v), want 64x64", goos, cfg.Width, cfg.Height, err)
+		for _, dark := range []bool{false, true} {
+			icon, tmpl := trayIconForOS(goos, dark)
+			if tmpl {
+				t.Errorf("%s (dark=%v) tray icon must be non-template color image", goos, dark)
+			}
+			if cfg, err := png.DecodeConfig(bytes.NewReader(icon)); err != nil || cfg.Width != 64 || cfg.Height != 64 {
+				t.Errorf("%s (dark=%v) tray icon = %dx%d (err=%v), want 64x64", goos, dark, cfg.Width, cfg.Height, err)
+			}
 		}
 	}
 
-	winNotify := notificationIconForOS("windows")
-	if cfg, err := png.DecodeConfig(bytes.NewReader(winNotify)); err != nil || cfg.Width != 128 || cfg.Height != 128 {
-		t.Errorf("windows notification icon = %dx%d (err=%v), want 128x128", cfg.Width, cfg.Height, err)
-	}
-	for _, goos := range []string{"darwin", "linux"} {
-		if img := notificationIconForOS(goos); img != nil {
-			t.Errorf("%s notification icon should be nil (uses app bundle icon), got %d bytes", goos, len(img))
+	for _, dark := range []bool{false, true} {
+		winNotify := notificationIconForOS("windows", dark)
+		if cfg, err := png.DecodeConfig(bytes.NewReader(winNotify)); err != nil || cfg.Width != 128 || cfg.Height != 128 {
+			t.Errorf("windows (dark=%v) notification icon = %dx%d (err=%v), want 128x128", dark, cfg.Width, cfg.Height, err)
 		}
+		for _, goos := range []string{"darwin", "linux"} {
+			if img := notificationIconForOS(goos, dark); img != nil {
+				t.Errorf("%s notification icon should be nil (uses app bundle icon), got %d bytes", goos, len(img))
+			}
+		}
+	}
+}
+
+func TestShellSetDarkUpdatesColorTrayOnly(t *testing.T) {
+	t.Parallel()
+
+	for _, goos := range []string{"windows", "linux"} {
+		s := newShell(Options{}, goos)
+		var calls int
+		var lastPNG []byte
+		var lastTmpl bool
+		s.setTrayIcon = func(png []byte, tmpl bool) {
+			calls++
+			lastPNG = png
+			lastTmpl = tmpl
+		}
+		s.SetDark(false) // unchanged from initial false
+		if calls != 0 {
+			t.Fatalf("%s: unchanged SetDark(false) fired %d tray updates, want 0", goos, calls)
+		}
+		s.SetDark(true)
+		if calls != 1 || lastTmpl || !bytes.Equal(lastPNG, ColorTrayIconForTheme(64, true)) {
+			t.Fatalf("%s: SetDark(true) calls=%d tmpl=%v matchedDark=%v", goos, calls, lastTmpl, bytes.Equal(lastPNG, ColorTrayIconForTheme(64, true)))
+		}
+		s.SetDark(false)
+		if calls != 2 || lastTmpl || !bytes.Equal(lastPNG, ColorTrayIconForTheme(64, false)) {
+			t.Fatalf("%s: SetDark(false) calls=%d tmpl=%v matchedLight=%v", goos, calls, lastTmpl, bytes.Equal(lastPNG, ColorTrayIconForTheme(64, false)))
+		}
+	}
+
+	mac := newShell(Options{}, "darwin")
+	macCalls := 0
+	mac.setTrayIcon = func([]byte, bool) { macCalls++ }
+	mac.SetDark(true)
+	if macCalls != 0 {
+		t.Fatalf("darwin: template tray icon must not be replaced on SetDark, got %d calls", macCalls)
 	}
 }

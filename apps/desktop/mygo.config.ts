@@ -57,6 +57,7 @@ export function buildConfig(
   const macosNotaryProfile = env.MACOS_NOTARY_PROFILE?.trim() || "";
   const macosNotaryKeychain = env.NOTARY_KEYCHAIN?.trim() || "";
   const macosConfig = {
+    icon: "AppIcon.icon",
     infoPlist: {
       // Required by macOS TCC for CoreMotion CMHeadphoneMotionManager; without
       // it headtrack.Tracker.Start refuses to start (and TCC would SIGABRT).

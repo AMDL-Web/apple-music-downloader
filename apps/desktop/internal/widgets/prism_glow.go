@@ -6,13 +6,16 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
+
+	"amdl/apps/desktop/internal/brand"
 )
 
-// prismGlow renders an asymmetric, slowly flowing four-color ambient mesh
-// using AMDL's signature icon spectrum (coral rose, periwinkle indigo, warm
-// amber gold, mint emerald). A low-frequency domain warp turns the soft
-// Gaussian light pools into organic liquid folds, evaluated in floating point
-// and dithered once so dark grounds stay completely free of 8-bit banding.
+// prismGlow renders an asymmetric, slowly flowing five-color ambient mesh
+// using AMDL's signature five-member MyGO!!!!! icon spectrum (coral rose, warm
+// amber gold, sky blue, emerald mint, twilight violet). A low-frequency domain
+// warp turns the soft Gaussian light pools into organic liquid folds,
+// evaluated in floating point and dithered once so dark grounds stay
+// completely free of 8-bit banding.
 var prismGlow = MustCompileBackdrop(`package main
 
 var Ground vec4
@@ -20,6 +23,7 @@ var C0 vec4
 var C1 vec4
 var C2 vec4
 var C3 vec4
+var C4 vec4
 
 var Size vec2
 var Time float
@@ -40,42 +44,49 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	wuv.x += 0.065*sin(uv.y*3.1 + t*0.85) + 0.032*cos(uv.x*2.4 - t*0.62)
 	wuv.y += 0.060*cos(uv.x*2.8 - t*0.73) + 0.030*sin(uv.y*3.6 + t*0.51)
 
-	// Four asymmetric, incommensurate drifting orbits — deliberately off-corner
+	// Five asymmetric, incommensurate drifting orbits — deliberately off-corner
 	// and varied in scale & aspect so colors sweep across and blend naturally.
 	pRose := vec2(
-		0.30 + 0.16*sin(t*0.71 + 0.6) + 0.06*cos(t*0.33),
-		0.24 + 0.13*cos(t*0.57 + 1.1),
-	)
-	pIndigo := vec2(
-		0.73 + 0.15*cos(t*0.53 + 2.0),
-		0.34 + 0.17*sin(t*0.47 + 0.4),
+		0.24 + 0.14*sin(t*0.71 + 0.6) + 0.05*cos(t*0.33),
+		0.24 + 0.12*cos(t*0.57 + 1.1),
 	)
 	pAmber := vec2(
-		0.42 + 0.19*cos(t*0.43 + 3.4),
-		0.76 + 0.12*sin(t*0.61 + 0.9),
+		0.36 + 0.17*cos(t*0.43 + 3.4),
+		0.78 + 0.11*sin(t*0.61 + 0.9),
+	)
+	pSky := vec2(
+		0.52 + 0.15*sin(t*0.59 + 1.7),
+		0.30 + 0.14*cos(t*0.41 + 2.8),
 	)
 	pMint := vec2(
-		0.68 + 0.16*sin(t*0.49 + 4.7),
-		0.72 + 0.15*cos(t*0.39 + 2.2),
+		0.68 + 0.15*sin(t*0.49 + 4.7),
+		0.74 + 0.14*cos(t*0.39 + 2.2),
+	)
+	pIndigo := vec2(
+		0.78 + 0.13*cos(t*0.53 + 2.0),
+		0.34 + 0.16*sin(t*0.47 + 0.4),
 	)
 
-	rRose := vec2(0.44+0.05*sin(t*0.41), 0.38+0.04*cos(t*0.37))
-	rIndigo := vec2(0.48+0.05*cos(t*0.35), 0.46+0.05*sin(t*0.29))
-	rAmber := vec2(0.40+0.04*sin(t*0.47), 0.34+0.04*cos(t*0.43))
-	rMint := vec2(0.42+0.05*cos(t*0.31), 0.40+0.04*sin(t*0.53))
+	rRose := vec2(0.42+0.05*sin(t*0.41), 0.36+0.04*cos(t*0.37))
+	rAmber := vec2(0.38+0.04*sin(t*0.47), 0.32+0.04*cos(t*0.43))
+	rSky := vec2(0.46+0.05*cos(t*0.33), 0.40+0.04*sin(t*0.45))
+	rMint := vec2(0.40+0.05*cos(t*0.31), 0.38+0.04*sin(t*0.53))
+	rIndigo := vec2(0.46+0.05*cos(t*0.35), 0.44+0.05*sin(t*0.29))
 
 	mRose := C0.a * softBlob(wuv, pRose, rRose)
-	mIndigo := C1.a * softBlob(wuv, pIndigo, rIndigo)
-	mAmber := C2.a * softBlob(wuv, pAmber, rAmber)
+	mAmber := C1.a * softBlob(wuv, pAmber, rAmber)
+	mSky := C2.a * softBlob(wuv, pSky, rSky)
 	mMint := C3.a * softBlob(wuv, pMint, rMint)
+	mIndigo := C4.a * softBlob(wuv, pIndigo, rIndigo)
 
-	// Softly blend all four light fields over Ground without washing out the
+	// Softly blend all five light fields over Ground without washing out the
 	// center card contrast.
 	c := Ground.rgb
 	c = mix(c, C0.rgb, mRose)
-	c = mix(c, C1.rgb, mIndigo)
-	c = mix(c, C2.rgb, mAmber)
+	c = mix(c, C1.rgb, mAmber)
+	c = mix(c, C2.rgb, mSky)
 	c = mix(c, C3.rgb, mMint)
+	c = mix(c, C4.rgb, mIndigo)
 
 	return finishBackdrop(vec4(c, 1), dst.xy)
 }
@@ -87,19 +98,21 @@ var (
 	prismC1     = prismGlow.Uniform("C1")
 	prismC2     = prismGlow.Uniform("C2")
 	prismC3     = prismGlow.Uniform("C3")
+	prismC4     = prismGlow.Uniform("C4")
 	prismSize   = prismGlow.Uniform("Size")
 	prismTime   = prismGlow.Uniform("Time")
 )
 
-// AMDL icon spectrum colors sampled directly from apps/desktop/icon.png.
+// AMDL icon spectrum colors sourced from brand (MyGO!!!!! five-member palette).
 var (
-	IconRose   = s.Hex("#fb7185")
-	IconAmber  = s.Hex("#fbbf24")
-	IconMint   = s.Hex("#34d399")
-	IconIndigo = s.Hex("#818cf8")
+	IconRose   = brand.IconRose
+	IconAmber  = brand.IconAmber
+	IconSky    = brand.IconSky
+	IconMint   = brand.IconMint
+	IconIndigo = brand.IconIndigo
 )
 
-// ShowPrismBackdrop renders an asymmetric, slowly flowing four-color ambient
+// ShowPrismBackdrop renders an asymmetric, slowly flowing five-color ambient
 // wash over ground using AMDL's icon palette. Motion pauses automatically when
 // the window is hidden or macOS Reduce Motion is enabled, and light/dark tint
 // weights follow the painter's active theme live without rebuilding the node.
@@ -121,13 +134,16 @@ func ShowPrismBackdrop(ground s.Color, flat bool) {
 		if r.W <= 0 || r.H <= 0 {
 			return
 		}
-		aRose, aIndigo, aAmber, aMint := float32(0.18), float32(0.20), float32(0.12), float32(0.15)
+		aRose, aAmber, aSky, aMint, aIndigo := float32(0.15), float32(0.10), float32(0.16), float32(0.12), float32(0.17)
 		if !p.Theme().Dark {
-			aRose, aIndigo, aAmber, aMint = 0.13, 0.14, 0.11, 0.11
+			aRose, aAmber, aSky, aMint, aIndigo = 0.11, 0.09, 0.12, 0.09, 0.12
 		}
 		v.Color(prismGround, ground)
-		v.Color(prismC0, IconRose.Alpha(aRose)).Color(prismC1, IconIndigo.Alpha(aIndigo))
-		v.Color(prismC2, IconAmber.Alpha(aAmber)).Color(prismC3, IconMint.Alpha(aMint))
+		v.Color(prismC0, IconRose.Alpha(aRose)).
+			Color(prismC1, IconAmber.Alpha(aAmber)).
+			Color(prismC2, IconSky.Alpha(aSky)).
+			Color(prismC3, IconMint.Alpha(aMint)).
+			Color(prismC4, IconIndigo.Alpha(aIndigo))
 		v.Vec2(prismSize, r.W, r.H).Float(prismTime, phase)
 		prismGlow.Draw(p, r, shader.Options{Values: v})
 	})
