@@ -455,7 +455,10 @@ export function renderPage(c, ctx) {
     `<meta property="og:title" content="${esc(c.meta.title)}">`,
     `<meta property="og:description" content="${esc(c.meta.description)}">`,
     `<meta property="og:locale" content="${lang.og}">`,
+    `<meta property="og:locale:alternate" content="${other.og}">`,
     `<meta name="twitter:card" content="summary_large_image">`,
+    `<meta name="twitter:title" content="${esc(c.meta.title)}">`,
+    `<meta name="twitter:description" content="${esc(c.meta.description)}">`,
   ];
   if (base) {
     head.push(
@@ -464,7 +467,12 @@ export function renderPage(c, ctx) {
       `<link rel="alternate" hreflang="x-default" href="${base}">`,
       `<meta property="og:url" content="${url(lang.code)}">`,
       `<meta property="og:image" content="${base}og.png">`,
+      `<meta property="og:image:type" content="image/png">`,
+      `<meta property="og:image:width" content="1200">`,
+      `<meta property="og:image:height" content="630">`,
       `<meta property="og:image:alt" content="${esc(c.meta.ogAlt)}">`,
+      `<meta name="twitter:image" content="${base}og.png">`,
+      `<meta name="twitter:image:alt" content="${esc(c.meta.ogAlt)}">`,
     );
   }
   head.push(`<script>${HEAD_SCRIPT}</script>`, `<style>${ctx.css}</style>`, NOSCRIPT_TABS.html);
@@ -499,20 +507,47 @@ ${footer(c, other)}
 const ROOT_SCRIPT = `(function(){var l;try{l=localStorage.getItem(${JSON.stringify(LANG_KEY)})}catch(e){}if(l!=="en"&&l!=="zh-CN"){l="en";var a=navigator.languages||[navigator.language||""];for(var i=0;i<a.length;i++){var s=String(a[i]).toLowerCase();if(s.indexOf("zh")===0){l="zh-CN";break}if(s.indexOf("en")===0)break}}location.replace(l+"/"+location.hash)})()`;
 const ROOT_STYLE = 'body{font:16px/1.6 system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#fffdf7;color:#172723}@media(prefers-color-scheme:dark){body{background:#0e1412;color:#e6ece8}}a{color:inherit;margin:0 .75em}';
 
-export function renderRoot(base) {
-  const links = base ? LANGS.map((l) => `<link rel="alternate" hreflang="${l.code}" href="${base}${l.code}/">`).join('\n') : '';
+export function renderRoot(base, c = loadContent('en')) {
+  const head = [
+    `<meta charset="utf-8">`,
+    `<meta http-equiv="Content-Security-Policy" content="${csp({ scripts: [ROOT_SCRIPT], styles: [ROOT_STYLE] })}">`,
+    `<meta name="viewport" content="width=device-width, initial-scale=1">`,
+    `<title>${esc(c.meta.title)}</title>`,
+    `<meta name="description" content="${esc(c.meta.description)}">`,
+    `<meta name="color-scheme" content="light dark">`,
+    `<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fffdf7">`,
+    `<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e1412">`,
+    `<link rel="icon" href="favicon.svg" type="image/svg+xml">`,
+    `<meta property="og:type" content="website">`,
+    `<meta property="og:site_name" content="AMDL">`,
+    `<meta property="og:title" content="${esc(c.meta.title)}">`,
+    `<meta property="og:description" content="${esc(c.meta.description)}">`,
+    `<meta property="og:locale" content="en_US">`,
+    `<meta property="og:locale:alternate" content="zh_CN">`,
+    `<meta name="twitter:card" content="summary_large_image">`,
+    `<meta name="twitter:title" content="${esc(c.meta.title)}">`,
+    `<meta name="twitter:description" content="${esc(c.meta.description)}">`,
+  ];
+  if (base) {
+    head.push(
+      `<link rel="canonical" href="${base}">`,
+      ...LANGS.map((l) => `<link rel="alternate" hreflang="${l.code}" href="${base}${l.code}/">`),
+      `<link rel="alternate" hreflang="x-default" href="${base}">`,
+      `<meta property="og:url" content="${base}">`,
+      `<meta property="og:image" content="${base}og.png">`,
+      `<meta property="og:image:type" content="image/png">`,
+      `<meta property="og:image:width" content="1200">`,
+      `<meta property="og:image:height" content="630">`,
+      `<meta property="og:image:alt" content="${esc(c.meta.ogAlt)}">`,
+      `<meta name="twitter:image" content="${base}og.png">`,
+      `<meta name="twitter:image:alt" content="${esc(c.meta.ogAlt)}">`,
+    );
+  }
+  head.push(`<script>${ROOT_SCRIPT}</script>`, `<style>${ROOT_STYLE}</style>`);
   return `<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="${csp({ scripts: [ROOT_SCRIPT], styles: [ROOT_STYLE] })}">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AMDL</title>
-${links}
-${base ? `<link rel="alternate" hreflang="x-default" href="${base}">` : ''}
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script>${ROOT_SCRIPT}</script>
-<style>${ROOT_STYLE}</style>
+${head.join('\n')}
 </head>
 <body>
 <p><a href="en/" hreflang="en">English</a><a href="zh-CN/" hreflang="zh-CN" lang="zh-CN">简体中文</a></p>

@@ -97,8 +97,17 @@ describe('built site', () => {
     }
   });
 
-  test('the root page offers every language', () => {
-    for (const lang of LANGS) assert.match(pages['index.html'], new RegExp(`href="${lang.code}/"`));
+  test('the root page offers every language and carries Open Graph & Twitter card metadata', () => {
+    const root = pages['index.html'];
+    for (const lang of LANGS) assert.match(root, new RegExp(`href="${lang.code}/"`));
+    assert.match(root, /<meta property="og:title" content="AMDL — Self-hosted Apple Music downloader">/);
+    assert.match(root, /<meta property="og:description" content="[^"]+">/);
+    assert.match(root, /<meta property="og:url" content="https:\/\/example\.org\/amdl\/">/);
+    assert.match(root, /<meta property="og:image" content="https:\/\/example\.org\/amdl\/og\.png">/);
+    assert.match(root, /<meta property="og:image:width" content="1200">/);
+    assert.match(root, /<meta property="og:image:height" content="630">/);
+    assert.match(root, /<meta name="twitter:card" content="summary_large_image">/);
+    assert.match(root, /<meta name="twitter:image" content="https:\/\/example\.org\/amdl\/og\.png">/);
   });
 
   test('every local link and anchor resolves', () => {

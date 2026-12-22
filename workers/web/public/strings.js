@@ -24,6 +24,38 @@ const strings = {
     "Run AMDL directly in your browser with local-only data.",
   ],
 
+  // Social preview metadata (Open Graph / Twitter Card)
+  ogDemoTitle: [
+    "AMDL Demo — 在浏览器里体验 AMDL",
+    "AMDL Demo — 在瀏覽器裡體驗 AMDL",
+    "AMDL Demo — ブラウザで AMDL を試す",
+    "AMDL Demo — Try AMDL in your browser",
+  ],
+  ogDemoDesc: [
+    "免安装，在浏览器内通过 WebAssembly 运行完整 AMDL 桌面界面：数据纯本地留存，支持端到端加密中继。",
+    "免安裝，在瀏覽器內透過 WebAssembly 運行完整 AMDL 桌面介面：資料純本機留存，支援端對端加密中繼。",
+    "インストール不要。WebAssembly で完全な AMDL デスクトップ UI をブラウザ上で実行。データはローカル完結、E2E 暗号化リレー対応。",
+    "Run the full AMDL desktop UI directly in your browser via WebAssembly — zero install, local-only data, and end-to-end encrypted relay.",
+  ],
+  ogDemoAlt: [
+    "AMDL Demo 预览卡片：在浏览器里免安装运行纯本地双 WebAssembly 架构的 AMDL。",
+    "AMDL Demo 預覽卡片：在瀏覽器裡免安裝運行純本機雙 WebAssembly 架構的 AMDL。",
+    "AMDL Demo プレビューカード：ローカル完結の WebAssembly 構成でブラウザ上から AMDL を体験。",
+    "AMDL Demo preview card: try the full AMDL desktop UI in your browser via WebAssembly with local-only data.",
+  ],
+  ogSelfHostedDesc: [
+    "在浏览器中通过 WebAssembly 运行 AMDL，免安装，账号与下载数据全部留在本地。",
+    "在瀏覽器中透過 WebAssembly 運行 AMDL，免安裝，帳號與下載資料全部留在本機。",
+    "インストール不要でブラウザ上から AMDL を起動。アカウントとデータはすべてローカル完結。",
+    "Run AMDL directly in your browser via WebAssembly — zero install and local-only data.",
+  ],
+  ogSelfHostedAlt: [
+    "AMDL 网页版：在浏览器里运行的纯本地 WebAssembly 应用。",
+    "AMDL 網頁版：在瀏覽器裡運行的純本機 WebAssembly 應用。",
+    "AMDL Web アプリ：ローカル完結でブラウザ上から動作する WebAssembly アプリ。",
+    "AMDL browser app running locally in WebAssembly.",
+  ],
+
   // Page 1 · Overview
   title: ["在浏览器里体验 AMDL", "在瀏覽器裡體驗 AMDL", "ブラウザで AMDL を試す", "Try AMDL in your browser"],
   lead1: [
