@@ -203,7 +203,7 @@ const pad = (s, n) => s + sp(Math.max(0, n - [...s].length));
 // A run of text in a class; the logo's blocks are drawn as boxes so the bars
 // stay solid in any font.
 function run([cls, s]) {
-  if (cls === 'b1' || cls === 'b2' || cls === 'b3' || cls === 'b4') {
+  if (cls === 'b1' || cls === 'b2' || cls === 'b3' || cls === 'b4' || cls === 'b5') {
     if (/^[█▄]+$/.test(s)) return `<span class="t-${cls}">${[...s].map((ch) => (ch === '█' ? '<i class="blk"></i>' : '<i class="blk half"></i>')).join('')}</span>`;
   }
   if (!cls) return esc(s);
@@ -211,9 +211,10 @@ function run([cls, s]) {
 }
 const tline = (runs, sel = false) => (sel ? `<span class="t-sel">${runs.map(run).join('')}</span>` : runs.map(run).join(''));
 
-const LOGO1 = [['', sp(3)], ['b2', '██'], ['', sp(4)], ['b4', '▄▄'], ['', sp(3)], ['bold', 'amdl'], ['dim', ' 2.6.2']];
-const LOGO3 = [['b1', '██'], ['', ' '], ['b2', '██'], ['', ' '], ['b3', '██'], ['', ' '], ['b4', '██'], ['', sp(3)], ['dim', '/volume1/music · 1.2 TB free']];
-const logo2 = (tail) => [['b1', '██'], ['', ' '], ['b2', '██'], ['', ' '], ['b3', '▄▄'], ['', ' '], ['b4', '██'], ['', sp(3)], ['dim', tail]];
+// Matches apps/amdl/internal/tui/header.go: 5 bars at half-row heights [3, 5, 6, 4, 5].
+const LOGO1 = [['', sp(3)], ['b2', '▄▄'], ['', ' '], ['b3', '██'], ['', sp(4)], ['b5', '▄▄'], ['', sp(3)], ['bold', 'amdl'], ['dim', ' 2.6.2']];
+const LOGO3 = [['b1', '██'], ['', ' '], ['b2', '██'], ['', ' '], ['b3', '██'], ['', ' '], ['b4', '██'], ['', ' '], ['b5', '██'], ['', sp(3)], ['dim', '/volume1/music · 1.2 TB free']];
+const logo2 = (tail) => [['b1', '▄▄'], ['', ' '], ['b2', '██'], ['', ' '], ['b3', '██'], ['', ' '], ['b4', '██'], ['', ' '], ['b5', '██'], ['', sp(3)], ['dim', tail]];
 const COUNTS = [['dim', '  128 saved · '], ['bad', '2 failed']];
 // A search row's facts, from the catalog.
 const albumFacts = (key) => {

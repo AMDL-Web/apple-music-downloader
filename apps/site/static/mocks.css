@@ -52,10 +52,11 @@
   --tui-skip: #a3a19a;
   --tui-ok: #4f7a34;
   --tui-bad: #b8442a;
-  --tui-b1: #e11d48;
-  --tui-b2: #d97706;
-  --tui-b3: #059669;
-  --tui-b4: #4f46e5;
+  --tui-b1: #ff3b6b;
+  --tui-b2: #e89800;
+  --tui-b3: #00a6ff;
+  --tui-b4: #12c964;
+  --tui-b5: #7a6bff;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -103,10 +104,11 @@
     --tui-skip: #6b6a64;
     --tui-ok: #9cc27a;
     --tui-bad: #f2836b;
-    --tui-b1: #fb7185;
-    --tui-b2: #fbbf24;
-    --tui-b3: #34d399;
-    --tui-b4: #818cf8;
+    --tui-b1: #ff4d79;
+    --tui-b2: #ffc71a;
+    --tui-b3: #26c2ff;
+    --tui-b4: #2ae37b;
+    --tui-b5: #8d80ff;
   }
 }
 :root[data-theme="dark"] {
@@ -154,10 +156,11 @@
   --tui-skip: #6b6a64;
   --tui-ok: #9cc27a;
   --tui-bad: #f2836b;
-  --tui-b1: #fb7185;
-  --tui-b2: #fbbf24;
-  --tui-b3: #34d399;
-  --tui-b4: #818cf8;
+  --tui-b1: #ff4d79;
+  --tui-b2: #ffc71a;
+  --tui-b3: #26c2ff;
+  --tui-b4: #2ae37b;
+  --tui-b5: #8d80ff;
 }
 
 .mock { position: relative; flex: none; text-align: left; letter-spacing: 0; }
@@ -369,6 +372,7 @@
 .t-b2 { color: var(--tui-b2); }
 .t-b3 { color: var(--tui-b3); }
 .t-b4 { color: var(--tui-b4); }
+.t-b5 { color: var(--tui-b5); }
 .t-bold { color: var(--tui-fg); font-weight: 700; }
 .t-u { text-decoration: underline; text-underline-offset: 2px; }
 .t-sel { background: var(--tui-sel); }

@@ -317,7 +317,6 @@ var magicRadiusRatchet = map[string]int{
 	"player_spatial.go":       7, // Spatial 3D Liquid Glass popover/controls
 	"player_video_deck.go":    9, // cinema floating video deck & PiP buttons
 	"settings_theme.go":       1, // miniature wireframe theme preview card
-	"setup_upgrade_detail.go": 1, // 20x20 miniature app-mark icon corner
 }
 
 // TestDesktopUIPrimitiveSurfaceGate enforces reusing canonical surface

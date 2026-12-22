@@ -17,7 +17,7 @@ type theme struct {
 	bg, fg, dim, faint, sel color.Color
 	accent, ok, bad, warn   color.Color
 	skipped                 color.Color
-	bars                    [4]color.Color
+	bars                    [5]color.Color
 }
 
 // newTheme picks the palette for the terminal's background; bg is the color
@@ -27,14 +27,14 @@ func newTheme(dark bool, bg color.Color) theme {
 	if dark {
 		t = theme{dark: true,
 			bg: hex("1c1b19"), fg: hex("e8e6dc"), dim: hex("8a8880"), faint: hex("45443f"), sel: hex("2c2b28"),
-			accent: hex("fb7185"), ok: hex("9cc27a"), bad: hex("f2836b"), warn: hex("e0b060"), skipped: hex("6b6a64"),
-			// The four bars of favicon.svg.
-			bars: [4]color.Color{hex("fb7185"), hex("fbbf24"), hex("34d399"), hex("818cf8")}}
+			accent: hex("ff4d79"), ok: hex("9cc27a"), bad: hex("f2836b"), warn: hex("e0b060"), skipped: hex("6b6a64"),
+			// The five vivid MyGO!!!!! bars (Tomori sky blue centered).
+			bars: [5]color.Color{hex("ff4d79"), hex("ffc71a"), hex("26c2ff"), hex("2ae37b"), hex("8d80ff")}}
 	} else {
 		t = theme{
 			bg: hex("faf9f5"), fg: hex("141413"), dim: hex("6f6d66"), faint: hex("cfccc2"), sel: hex("ebe9e1"),
-			accent: hex("e11d48"), ok: hex("4f7a34"), bad: hex("b8442a"), warn: hex("9a6512"), skipped: hex("a3a19a"),
-			bars: [4]color.Color{hex("e11d48"), hex("d97706"), hex("059669"), hex("4f46e5")}}
+			accent: hex("ff3b6b"), ok: hex("4f7a34"), bad: hex("b8442a"), warn: hex("9a6512"), skipped: hex("a3a19a"),
+			bars: [5]color.Color{hex("ff3b6b"), hex("e89800"), hex("00a6ff"), hex("12c964"), hex("7a6bff")}}
 	}
 	if bg != nil {
 		t.bg = bg

@@ -13,12 +13,12 @@ import (
 	"amdl/internal/format"
 )
 
-// logoHeights are favicon.svg's four bars, bottom-aligned at heights
-// 12 : 18 : 9 : 15, in half rows of a three-row logo.
-var logoHeights = [4]int{4, 6, 3, 5}
+// logoHeights are the five MyGO!!!!! bars (Tomori centered tallest),
+// bottom-aligned at heights 3 : 5 : 6 : 4 : 5, in half rows of a three-row logo.
+var logoHeights = [5]int{3, 5, 6, 4, 5}
 
-// logoWidth is four two-cell bars with a cell between them.
-const logoWidth = 11
+// logoWidth is five two-cell bars with a cell between them.
+const logoWidth = 14
 
 // logo draws the bars with full and lower-half blocks, so their heights read
 // without color.

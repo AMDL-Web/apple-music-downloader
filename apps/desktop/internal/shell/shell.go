@@ -58,7 +58,10 @@ type Options struct {
 	// OnPermissionChange runs on the UI thread when browser notification
 	// permission changes while the page is open (js/wasm only).
 	OnPermissionChange func(NotifyPermission)
-	Log                *slog.Logger
+	// InitialDark sets the initial dark/light appearance used for non-template
+	// tray and toast notification icons on Windows and Linux.
+	InitialDark bool
+	Log         *slog.Logger
 }
 
 // Shell owns the tray icon and the other system surfaces. Use it on the UI
@@ -93,8 +96,10 @@ type Shell struct {
 
 	nowFunc     func() time.Time
 	setTrayText func(title, tip string)
+	setTrayIcon func(png []byte, template bool)
 	setBadge    func(int)
 
+	dark          bool
 	shownTitle    string
 	shownTip      string
 	shownLocale   string
@@ -126,7 +131,8 @@ func New(opts Options) *Shell {
 	s.offClick = mygo.App.OnNotificationClick(s.handleNotificationClick)
 
 	s.menu = s.buildMenu()
-	icon, template := trayIconForOS(s.goos)
+	s.dark = opts.InitialDark
+	icon, template := trayIconForOS(s.goos, s.dark)
 	topts := mygo.TrayOptions{
 		ID:             "amdl",
 		Icon:           icon,
@@ -143,6 +149,9 @@ func New(opts Options) *Shell {
 		return s
 	}
 	s.tray = tray
+	s.setTrayIcon = func(png []byte, tmpl bool) {
+		_ = tray.SetIcon(png, tmpl)
+	}
 	s.destroyTray = tray.Destroy
 	if s.goos != "linux" {
 		// A tray with a menu sends clicks to the menu, so the menu is set
@@ -192,6 +201,22 @@ func (s *Shell) RebuildMenu() {
 	if s.tray != nil && runtime.GOOS == "linux" {
 		s.tray.SetMenu(s.menu)
 	}
+}
+
+// SetDark switches the tray icon and future Windows toast icons between AMDL's
+// light (Apple Ceramic) and dark (Anodized Matte) variants. On macOS the menu
+// bar uses a monochrome template image that AppKit adapts automatically, so
+// SetDark only updates the stored flag there.
+func (s *Shell) SetDark(dark bool) {
+	if s.dark == dark {
+		return
+	}
+	s.dark = dark
+	if s.goos == "darwin" || s.goos == "js" || s.setTrayIcon == nil {
+		return
+	}
+	icon, tmpl := trayIconForOS(s.goos, dark)
+	s.setTrayIcon(icon, tmpl)
 }
 
 // Tray is the tray icon, or nil without one.
@@ -352,7 +377,7 @@ func (s *Shell) BatchFinished(summary store.BatchSummary) {
 			Title: title,
 			Body:  body,
 			Group: "downloads",
-			Image: notificationIconForOS(s.goos),
+			Image: notificationIconForOS(s.goos, s.dark),
 		},
 		jobID: jobID,
 	}

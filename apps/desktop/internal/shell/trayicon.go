@@ -7,80 +7,151 @@ import (
 	"image/png"
 	"math"
 	"sync"
+
+	"amdl/apps/desktop/internal/brand"
 )
 
-// AMDL's official mark geometry in its 32×32 design grid (matching
-// apps/desktop/icon.png and apps/site/static/favicon.svg): four bottom-aligned
-// capsule equalizer bars over a dark rounded square.
-type barSpec struct {
-	x, y, w, h float64
-	col        color.NRGBA
+// AMDL's official G4 mark geometry in its 256×256 design grid (matching
+// apps/desktop/icon.png, apps/desktop/AppIcon.icon, and apps/site/static/favicon.svg):
+// five tapered slanted exclamation marks (!!!!!) rising along a melodic arc.
+type markBarSpec struct {
+	cx, dotCy float64
+	h         float64
+	angDeg    float64
+	r1, r2    float64
+	rDot      float64
+	gap       float64
 }
 
-var (
-	markBG   = color.NRGBA{R: 0x0a, G: 0x0a, B: 0x0a, A: 0xff}
-	markBars = [4]barSpec{
-		{x: 6.5, y: 13, w: 4, h: 12, col: color.NRGBA{R: 0xfb, G: 0x71, B: 0x85, A: 0xff}},
-		{x: 11.8, y: 7, w: 4, h: 18, col: color.NRGBA{R: 0xfb, G: 0xbf, B: 0x24, A: 0xff}},
-		{x: 17.1, y: 16, w: 4, h: 9, col: color.NRGBA{R: 0x34, G: 0xd3, B: 0x99, A: 0xff}},
-		{x: 22.4, y: 10, w: 4, h: 15, col: color.NRGBA{R: 0x81, G: 0x8c, B: 0xf8, A: 0xff}},
-	}
-)
+const markOffsetX = -2.0
+
+var markBars = [5]markBarSpec{
+	{cx: 48, dotCy: 205, h: 66, angDeg: 6, r1: 11.2, r2: 6.8, rDot: 9.6, gap: 13},
+	{cx: 85, dotCy: 191, h: 94, angDeg: 10, r1: 11.6, r2: 7.0, rDot: 9.8, gap: 13},
+	{cx: 124, dotCy: 183, h: 106, angDeg: 7, r1: 12.0, r2: 7.2, rDot: 10.0, gap: 13},
+	{cx: 162, dotCy: 197, h: 84, angDeg: 12, r1: 11.0, r2: 6.8, rDot: 9.5, gap: 13},
+	{cx: 197, dotCy: 181, h: 76, angDeg: 9, r1: 11.4, r2: 7.0, rDot: 9.7, gap: 13},
+}
 
 var (
 	trayTemplateOnce sync.Once
 	trayTemplateData []byte
 
-	trayColorOnce sync.Once
-	trayColorData []byte
+	trayColorLightOnce sync.Once
+	trayColorLightData []byte
+	trayColorDarkOnce  sync.Once
+	trayColorDarkData  []byte
 
-	notifyIconOnce sync.Once
-	notifyIconData []byte
+	notifyLightOnce sync.Once
+	notifyLightData []byte
+	notifyDarkOnce  sync.Once
+	notifyDarkData  []byte
 )
 
-// TemplateTrayIcon renders AMDL's four equalizer bars as a monochrome template
-// PNG (black with alpha on transparent) for the macOS menu bar. size is in
-// pixels; 36 suits an 18-point menu bar item on a 2× Retina display.
+// TemplateTrayIcon renders AMDL's five tapered slanted exclamation marks as a
+// monochrome template PNG (black with alpha on transparent) for the macOS menu
+// bar. size is in pixels; 36 suits an 18-point menu bar item on a 2× Retina
+// display.
 func TemplateTrayIcon(size int) []byte {
-	// Align the 4 bars and 3 gaps onto the 36px (18pt @2x) pixel grid while
-	// keeping AMDL's exact 4:6:3:5 height ratios and ~3:1 bar-to-gap ratio:
-	// margin 3px, bar width 6px, gap 2px => 3 + 4*6 + 3*2 + 3 = 36px.
-	// Vertical span is [5, 31] (26px ≈ 13pt tall inside 18pt, centered).
+	// Tight optical crop around the five G4 marks inside the 256×256 design grid
+	// with extra stem-to-dot separation so dots stay distinct at 18pt.
 	const (
-		base   = 36.0
-		margin = 3.0
-		barW   = 6.0
-		pitch  = 8.0
-		yBot   = 31.0
-		maxH   = 26.0
-		gridH  = 18.0 // tallest bar height in the 32×32 design grid
+		cropX0 = 24.0
+		cropY0 = 38.0
+		cropW  = 208.0
+		cropH  = 182.0
+		fit    = 0.88
+		ss     = 16
 	)
-	s := float64(size) / base
 
-	type rect struct{ x0, y0, x1, y1, r float64 }
-	bars := make([]rect, len(markBars))
-	for i, b := range markBars {
-		x0 := (margin + float64(i)*pitch) * s
-		x1 := x0 + barW*s
-		h := (b.h / gridH) * maxH * s
-		y1 := yBot * s
-		y0 := y1 - h
-		bars[i] = rect{x0: x0, y0: y0, x1: x1, y1: y1, r: (x1 - x0) / 2}
+	type preparedBar struct {
+		cx, dotCy    float64
+		cosA, sinA   float64
+		rDot2        float64
+		y1, y2       float64
+		r1, r2       float64
+		r1Sq, r2Sq   float64
+		tanY1, tanY2 float64
+		tanHW1       float64
+		tanHW2       float64
 	}
 
-	const ss = 16
+	bars := make([]preparedBar, len(markBars))
+	for i, b := range markBars {
+		rad := b.angDeg * math.Pi / 180
+		gap := b.gap + 3.0
+		h := b.h * 0.94
+		rDot := b.rDot + 0.6
+		stemBot := b.dotCy - rDot - gap
+		yTop := stemBot - h
+		y1 := yTop + b.r1
+		y2 := stemBot - b.r2
+		d := y2 - y1
+		sinT := math.Min(0.95, (b.r1-b.r2)/math.Max(1, d))
+		cosT := math.Sqrt(1 - sinT*sinT)
+		bars[i] = preparedBar{
+			cx:     b.cx + markOffsetX,
+			dotCy:  b.dotCy,
+			cosA:   math.Cos(rad),
+			sinA:   math.Sin(rad),
+			rDot2:  rDot * rDot,
+			y1:     y1,
+			y2:     y2,
+			r1:     b.r1,
+			r2:     b.r2,
+			r1Sq:   b.r1 * b.r1,
+			r2Sq:   b.r2 * b.r2,
+			tanY1:  y1 + b.r1*sinT,
+			tanY2:  y2 + b.r2*sinT,
+			tanHW1: b.r1 * cosT,
+			tanHW2: b.r2 * cosT,
+		}
+	}
+
+	scale := float64(size) * fit / math.Max(cropW, cropH)
+	padX := (float64(size) - cropW*scale) / 2
+	padY := (float64(size) - cropH*scale) / 2
+
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
 			hits := 0
 			for sy := 0; sy < ss; sy++ {
-				py := float64(y) + (float64(sy)+0.5)/ss
+				gy := cropY0 + (float64(y)+(float64(sy)+0.5)/ss-padY)/scale
 				for sx := 0; sx < ss; sx++ {
-					px := float64(x) + (float64(sx)+0.5)/ss
+					gx := cropX0 + (float64(x)+(float64(sx)+0.5)/ss-padX)/scale
 					for _, b := range bars {
-						if inRoundedRect(px, py, b.x0, b.y0, b.x1, b.y1, b.r) {
+						// Rotate sample into bar's unrotated local frame around (cx, dotCy).
+						rx := gx - b.cx
+						ry := gy - b.dotCy
+						lx := rx*b.cosA + ry*b.sinA
+						ly := -rx*b.sinA + ry*b.cosA + b.dotCy
+
+						// Circular dot check.
+						ddy := ly - b.dotCy
+						if lx*lx+ddy*ddy <= b.rDot2 {
 							hits++
 							break
+						}
+						// Top / bottom semicircle caps of tapered stem.
+						d1 := ly - b.y1
+						if lx*lx+d1*d1 <= b.r1Sq {
+							hits++
+							break
+						}
+						d2 := ly - b.y2
+						if lx*lx+d2*d2 <= b.r2Sq {
+							hits++
+							break
+						}
+						// Tangent trapezoid body between the two end-caps.
+						if ly >= b.tanY1 && ly <= b.tanY2 {
+							t := (ly - b.tanY1) / (b.tanY2 - b.tanY1)
+							hw := b.tanHW1 + t*(b.tanHW2-b.tanHW1)
+							if math.Abs(lx) <= hw {
+								hits++
+								break
+							}
 						}
 					}
 				}
@@ -95,88 +166,97 @@ func TemplateTrayIcon(size int) []byte {
 	return encodePNG(img)
 }
 
-// ColorTrayIcon renders AMDL's full-color rounded-square app icon as a PNG for
-// Windows and Linux notification areas and Windows toast notifications.
+// ColorTrayIcon renders AMDL's default (light ceramic) full-color squircle app
+// icon as a PNG for Windows and Linux notification areas and Windows toasts.
 func ColorTrayIcon(size int) []byte {
-	const (
-		grid = 32.0
-		fit  = 0.94
-		ss   = 8
-	)
-	scale := float64(size) * fit / grid
-	pad := (float64(size) - grid*scale) / 2
+	return ColorTrayIconForTheme(size, false)
+}
 
-	bgX0, bgY0 := pad, pad
-	bgX1, bgY1 := pad+grid*scale, pad+grid*scale
-	bgR := 8.0 * scale
-
-	type barRect struct {
-		x0, y0, x1, y1, r float64
-		col               color.NRGBA
+// ColorTrayIconForTheme renders AMDL's light (Apple Ceramic) or dark (Anodized
+// Matte) full-color squircle app icon at size×size pixels.
+func ColorTrayIconForTheme(size int, dark bool) []byte {
+	srcImg, err := png.Decode(bytes.NewReader(brand.MarkPNG(dark)))
+	if err != nil {
+		return nil
 	}
-	bars := make([]barRect, len(markBars))
-	for i, b := range markBars {
-		x0 := pad + b.x*scale
-		y0 := pad + b.y*scale
-		x1 := pad + (b.x+b.w)*scale
-		y1 := pad + (b.y+b.h)*scale
-		bars[i] = barRect{x0: x0, y0: y0, x1: x1, y1: y1, r: (x1 - x0) / 2, col: b.col}
+	return encodePNG(downsampleArea(srcImg, size, size))
+}
+
+// downsampleArea resamples src into a dstW×dstH NRGBA image using premultiplied
+// area-averaging so integer reductions (e.g. 256→64, 256→128) are exact and
+// arbitrary sizes remain crisp without haloing on transparent edges.
+func downsampleArea(src image.Image, dstW, dstH int) *image.NRGBA {
+	sb := src.Bounds()
+	srcW, srcH := sb.Dx(), sb.Dy()
+	dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
+	if srcW == 0 || srcH == 0 || dstW == 0 || dstH == 0 {
+		return dst
 	}
 
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
-			var rSum, gSum, bSum float64
-			hits := 0
-			for sy := 0; sy < ss; sy++ {
-				py := float64(y) + (float64(sy)+0.5)/ss
-				for sx := 0; sx < ss; sx++ {
-					px := float64(x) + (float64(sx)+0.5)/ss
-					if !inRoundedRect(px, py, bgX0, bgY0, bgX1, bgY1, bgR) {
+	scaleX := float64(srcW) / float64(dstW)
+	scaleY := float64(srcH) / float64(dstH)
+
+	for y := 0; y < dstH; y++ {
+		sy0 := float64(y) * scaleY
+		sy1 := float64(y+1) * scaleY
+		iy0 := int(math.Floor(sy0))
+		iy1 := int(math.Ceil(sy1))
+		if iy1 > srcH {
+			iy1 = srcH
+		}
+		for x := 0; x < dstW; x++ {
+			sx0 := float64(x) * scaleX
+			sx1 := float64(x+1) * scaleX
+			ix0 := int(math.Floor(sx0))
+			ix1 := int(math.Ceil(sx1))
+			if ix1 > srcW {
+				ix1 = srcW
+			}
+
+			var rSum, gSum, bSum, aSum, wSum float64
+			for iy := iy0; iy < iy1; iy++ {
+				wy := math.Min(sy1, float64(iy+1)) - math.Max(sy0, float64(iy))
+				if wy <= 0 {
+					continue
+				}
+				for ix := ix0; ix < ix1; ix++ {
+					wx := math.Min(sx1, float64(ix+1)) - math.Max(sx0, float64(ix))
+					if wx <= 0 {
 						continue
 					}
-					c := markBG
-					for _, b := range bars {
-						if inRoundedRect(px, py, b.x0, b.y0, b.x1, b.y1, b.r) {
-							c = b.col
-							break
-						}
-					}
-					rSum += float64(c.R)
-					gSum += float64(c.G)
-					bSum += float64(c.B)
-					hits++
+					w := wx * wy
+					c := color.NRGBAModel.Convert(src.At(sb.Min.X+ix, sb.Min.Y+iy)).(color.NRGBA)
+					af := float64(c.A) / 255.0
+					rSum += float64(c.R) * af * w
+					gSum += float64(c.G) * af * w
+					bSum += float64(c.B) * af * w
+					aSum += af * w
+					wSum += w
 				}
 			}
-			if hits == 0 {
+			if wSum == 0 || aSum <= 0 {
 				continue
 			}
-			h := float64(hits)
-			img.SetNRGBA(x, y, color.NRGBA{
-				R: uint8(math.Round(rSum / h)),
-				G: uint8(math.Round(gSum / h)),
-				B: uint8(math.Round(bSum / h)),
-				A: uint8(math.Round(h * 255 / (ss * ss))),
+			outA := aSum / wSum
+			dst.SetNRGBA(x, y, color.NRGBA{
+				R: uint8(math.Round(clamp255(rSum / aSum))),
+				G: uint8(math.Round(clamp255(gSum / aSum))),
+				B: uint8(math.Round(clamp255(bSum / aSum))),
+				A: uint8(math.Round(clamp255(outA * 255.0))),
 			})
 		}
 	}
-	return encodePNG(img)
+	return dst
 }
 
-func inRoundedRect(px, py, x0, y0, x1, y1, r float64) bool {
-	if px < x0 || px > x1 || py < y0 || py > y1 {
-		return false
+func clamp255(v float64) float64 {
+	if v < 0 {
+		return 0
 	}
-	cx := (x0 + x1) / 2
-	cy := (y0 + y1) / 2
-	hx := (x1 - x0) / 2
-	hy := (y1 - y0) / 2
-	dx := math.Abs(px-cx) - (hx - r)
-	dy := math.Abs(py-cy) - (hy - r)
-	if dx <= 0 || dy <= 0 {
-		return true
+	if v > 255 {
+		return 255
 	}
-	return dx*dx+dy*dy <= r*r
+	return v
 }
 
 func encodePNG(img image.Image) []byte {
@@ -185,25 +265,37 @@ func encodePNG(img image.Image) []byte {
 	return buf.Bytes()
 }
 
-func trayIconForOS(goos string) (pngBytes []byte, template bool) {
+func trayIconForOS(goos string, dark bool) (pngBytes []byte, template bool) {
 	if goos == "darwin" {
 		trayTemplateOnce.Do(func() {
 			trayTemplateData = TemplateTrayIcon(36)
 		})
 		return trayTemplateData, true
 	}
-	trayColorOnce.Do(func() {
-		trayColorData = ColorTrayIcon(64)
+	if dark {
+		trayColorDarkOnce.Do(func() {
+			trayColorDarkData = ColorTrayIconForTheme(64, true)
+		})
+		return trayColorDarkData, false
+	}
+	trayColorLightOnce.Do(func() {
+		trayColorLightData = ColorTrayIconForTheme(64, false)
 	})
-	return trayColorData, false
+	return trayColorLightData, false
 }
 
-func notificationIconForOS(goos string) []byte {
+func notificationIconForOS(goos string, dark bool) []byte {
 	if goos != "windows" {
 		return nil
 	}
-	notifyIconOnce.Do(func() {
-		notifyIconData = ColorTrayIcon(128)
+	if dark {
+		notifyDarkOnce.Do(func() {
+			notifyDarkData = ColorTrayIconForTheme(128, true)
+		})
+		return notifyDarkData
+	}
+	notifyLightOnce.Do(func() {
+		notifyLightData = ColorTrayIconForTheme(128, false)
 	})
-	return notifyIconData
+	return notifyLightData
 }
