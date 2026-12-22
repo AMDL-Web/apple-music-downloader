@@ -624,7 +624,7 @@ func (a *App) mediaCDNOptimizerHeader(off func() bool) {
 		isOff     bool
 		tip       string
 	}
-	ui.Row().Style(style.MinHeight(28), style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {
+	ui.Row().Style(style.MinHeight(28), style.Gap(10), style.Align(style.Center), style.AlignContent(style.Center), style.Wrap(true)).Children(func() {
 		ui.DynamicOn(func() headerKey {
 			_ = a.sig.revConfig.Get()
 			_ = a.sig.revSettingsForm.Get()
@@ -888,7 +888,7 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 					snap := &a.Store.Config.MediaCDNOptimize.Snapshot
 					return toggleKey{count: len(snap.Nodes), otherCount: len(snap.Alternatives), open: a.set.cdnOptNodesOpen, otherOpen: a.set.cdnOptAlternativesOpen}
 				}, func(tk toggleKey) {
-					ui.Row().Style(style.MinHeight(26), style.Align(style.Center), style.Gap(18), style.Wrap(true)).Children(func() {
+					ui.Row().Style(style.MinHeight(26), style.Align(style.Center), style.AlignContent(style.Center), style.Gap(18), style.Wrap(true)).Children(func() {
 						if tk.otherCount > 0 {
 							mediaCDNToggle("cdn-alternatives-toggle", locales.CdnOptAlternativesToggle(tk.otherCount), tk.otherOpen, func() {
 								a.set.cdnOptAlternativesOpen = !a.set.cdnOptAlternativesOpen

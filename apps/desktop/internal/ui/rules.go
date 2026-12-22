@@ -471,7 +471,7 @@ func (a *App) rulesList() {
 		ui.Column().Key("rule-section").Style(style.Gap(10)).Children(func() {
 
 			settingsGroup("rule-list", func() {
-				ui.Row().Key("rule-head-row").Style(style.Gap(12), style.Padding(10, 0), style.MinHeight(46), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.Row().Key("rule-head-row").Style(style.Gap(12), style.Padding(10, 0), style.MinHeight(46), style.Align(style.Center), style.AlignContent(style.Center), style.Wrap(true)).Children(func() {
 					ui.Text(locales.RuleSectionIntro()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.Grow(1), style.MinWidth(0), style.Shrink(1))
 					ui.Show(func() bool {
 						_ = a.sig.revRules.Get()

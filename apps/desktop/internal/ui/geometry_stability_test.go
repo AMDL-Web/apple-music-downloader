@@ -635,3 +635,100 @@ func TestConcentricCapsuleInsets(t *testing.T) {
 		}
 	})
 }
+
+// checkVerticalCentering verifies that a single-row card/notice container
+// vertically centers its inner content with equal top and bottom visual insets
+// within tol DIPs.
+func checkVerticalCentering(outer, content ui.Rect, tol float32) error {
+	if outer.Empty() || content.Empty() {
+		return fmt.Errorf("empty layout bounds: outer=%v content=%v", outer, content)
+	}
+	top := content.Y - outer.Y
+	bottom := (outer.Y + outer.H) - (content.Y + content.H)
+	if top <= 0 || bottom <= 0 {
+		return fmt.Errorf("non-positive vertical insets: top=%.2f bottom=%.2f (outer=%v content=%v)", top, bottom, outer, content)
+	}
+	if diff := float32(math.Abs(float64(top - bottom))); diff > tol {
+		return fmt.Errorf("unequal vertical insets (tol=%.2f, diff=%.2f): top=%.2f bottom=%.2f (outer=%v content=%v)",
+			tol, diff, top, bottom, outer, content)
+	}
+	return nil
+}
+
+func assertVerticalCentering(t testing.TB, name string, outer, content ui.Rect) {
+	t.Helper()
+	if err := checkVerticalCentering(outer, content, 1.0); err != nil {
+		t.Errorf("%s: %v", name, err)
+	}
+}
+
+func TestSingleRowCardVerticalCentering(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	t.Run("settingsNoticeRow centers single-line icon and text vertically", func(t *testing.T) {
+		var cardEl, iconEl, textEl ui.Element
+		tt := stillTester(func() {
+			ui.Column().Style(style.Width(680)).Children(func() {
+				cardEl = settingsNoticeRow("guard-notice-row", func() {
+					iconEl = ui.Icon(icLock).Style(style.FontSize(14), style.TextColor(adaptiveInk.OK), style.NoShrink(true))
+					textEl = ui.Text("Credentials encrypted with environment key").Style(
+						style.Grow(1), style.Shrink(1), style.MinWidth(0),
+						style.FontSize(12.5), style.TextColor(adaptiveInk.Muted),
+						style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"),
+					)
+				})
+			})
+		}, 720, 140)
+		tt.Frame()
+		outer, icR, txR := cardEl.LayoutBounds(), iconEl.LayoutBounds(), textEl.LayoutBounds()
+		tt.Close()
+
+		assertVerticalCentering(t, "settingsNoticeRow icon", outer, icR)
+		assertVerticalCentering(t, "settingsNoticeRow text", outer, txR)
+	})
+
+	t.Run("settingsNoticeRow with trailing button stays vertically centered", func(t *testing.T) {
+		var cardEl, textEl, btnEl ui.Element
+		tt := stillTester(func() {
+			ui.Column().Style(style.Width(680)).Children(func() {
+				cardEl = settingsNoticeRow("guard-notice-action", func() {
+					textEl = ui.Text("Sign in to a local Apple Music account to configure this section.").Style(
+						style.Grow(1), style.Shrink(1), style.MinWidth(0),
+						style.FontSize(13), style.SingleLine(true), style.Ellipsis("…"),
+					)
+					btnEl = button(buttonPlain, "Sign in", nil).Style(style.NoShrink(true))
+				})
+			})
+		}, 720, 140)
+		tt.Frame()
+		outer, txR, btnR := cardEl.LayoutBounds(), textEl.LayoutBounds(), btnEl.LayoutBounds()
+		tt.Close()
+
+		assertVerticalCentering(t, "settingsNoticeRow action text", outer, txR)
+		assertVerticalCentering(t, "settingsNoticeRow action button", outer, btnR)
+	})
+
+	t.Run("rejects top-pinned wrapped row missing AlignContent", func(t *testing.T) {
+		var outerEl, textEl ui.Element
+		tt := stillTester(func() {
+			ui.Column().Style(style.Width(680)).Children(func() {
+				outerEl = settingsNoticeCard("guard-bad-wrap").Children(func() {
+					ui.Row().Style(
+						style.Width(style.Fill), style.Padding(8, 0), style.MinHeight(settingsRowHeight),
+						style.Gap(12), style.Align(style.Center), style.Wrap(true),
+					).Children(func() {
+						textEl = ui.Text("Top-pinned line").Style(style.FontSize(12.5), style.LineHeight(1.45))
+					})
+				})
+			})
+		}, 720, 140)
+		tt.Frame()
+		outer, txR := outerEl.LayoutBounds(), textEl.LayoutBounds()
+		tt.Close()
+
+		if err := checkVerticalCentering(outer, txR, 1.0); err == nil {
+			t.Errorf("expected top-pinned wrapped row without AlignContent to fail vertical centering check, got nil (outer=%v text=%v)", outer, txR)
+		}
+	})
+}

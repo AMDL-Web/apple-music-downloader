@@ -241,7 +241,7 @@ func (a *App) ruleSection(title string, build func()) {
 			if a.isDesktop() {
 				return style.Height(40)
 			}
-			return style.Of(style.MinHeight(40), style.Wrap(true))
+			return style.Of(style.MinHeight(40), style.AlignContent(style.Center), style.Wrap(true))
 		}),
 	).Children(func() {
 		ui.Text(title).Style(style.FontSize(13), style.FontWeight(650), style.Grow(1))

@@ -661,3 +661,217 @@ func good() {
 		t.Fatalf("findBareStyledContainers = %v, want [4 8]", hits)
 	}
 }
+
+type wrappedRowFlags struct {
+	hasWrapTrue     bool
+	hasCrossHeight  bool
+	hasAlignCenter  bool
+	hasAlignContent bool
+	line            int
+}
+
+func (f wrappedRowFlags) isUnbalancedWrappedRow() bool {
+	return f.hasWrapTrue && f.hasCrossHeight && f.hasAlignCenter && !f.hasAlignContent
+}
+
+func inspectWrappedRowStyleArgs(args []ast.Expr, flags *wrappedRowFlags) {
+	for _, arg := range args {
+		ast.Inspect(arg, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			switch sel.Sel.Name {
+			case "Wrap":
+				if len(call.Args) == 1 {
+					if id, ok := call.Args[0].(*ast.Ident); ok && id.Name == "true" {
+						flags.hasWrapTrue = true
+					}
+				}
+			case "Height", "MinHeight":
+				flags.hasCrossHeight = true
+			case "Align":
+				for _, a := range call.Args {
+					if s, ok := a.(*ast.SelectorExpr); ok && s.Sel.Name == "Center" {
+						flags.hasAlignCenter = true
+					}
+				}
+			case "AlignContent":
+				flags.hasAlignContent = true
+			}
+			return true
+		})
+	}
+}
+
+func rootRawRowLine(fset *token.FileSet, expr ast.Expr) (int, bool) {
+	cur := expr
+	for {
+		call, ok := cur.(*ast.CallExpr)
+		if !ok {
+			return 0, false
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return 0, false
+		}
+		if id, ok := sel.X.(*ast.Ident); ok && id.Name == "ui" {
+			if sel.Sel.Name == "Row" {
+				return fset.Position(call.Pos()).Line, true
+			}
+			return 0, false
+		}
+		cur = sel.X
+	}
+}
+
+func collectChainWrappedRowFlags(expr ast.Expr, flags *wrappedRowFlags) {
+	cur := expr
+	for {
+		call, ok := cur.(*ast.CallExpr)
+		if !ok {
+			return
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return
+		}
+		if sel.Sel.Name == "Style" {
+			inspectWrappedRowStyleArgs(call.Args, flags)
+		}
+		cur = sel.X
+	}
+}
+
+func findUnbalancedWrappedRows(fset *token.FileSet, f *ast.File) []int {
+	var hits []int
+	seenLines := map[int]bool{}
+	record := func(line int) {
+		if line > 0 && !seenLines[line] {
+			seenLines[line] = true
+			hits = append(hits, line)
+		}
+	}
+
+	for _, decl := range f.Decls {
+		fd, ok := decl.(*ast.FuncDecl)
+		if !ok || fd.Body == nil {
+			continue
+		}
+		varFlags := map[string]*wrappedRowFlags{}
+
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.AssignStmt:
+				if len(node.Lhs) == 1 && len(node.Rhs) == 1 {
+					if id, ok := node.Lhs[0].(*ast.Ident); ok && id.Name != "_" {
+						if line, ok := rootRawRowLine(fset, node.Rhs[0]); ok {
+							fl := &wrappedRowFlags{line: line}
+							collectChainWrappedRowFlags(node.Rhs[0], fl)
+							varFlags[id.Name] = fl
+						}
+					}
+				}
+			case *ast.CallExpr:
+				sel, ok := node.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Style" {
+					return true
+				}
+				if line, ok := rootRawRowLine(fset, sel.X); ok {
+					fl := wrappedRowFlags{line: line}
+					collectChainWrappedRowFlags(node, &fl)
+					if fl.isUnbalancedWrappedRow() {
+						record(line)
+					}
+					return true
+				}
+				if id := rootIdent(sel.X); id != "" {
+					if fl, ok := varFlags[id]; ok {
+						inspectWrappedRowStyleArgs(node.Args, fl)
+					}
+				}
+			}
+			return true
+		})
+
+		for _, fl := range varFlags {
+			if fl.isUnbalancedWrappedRow() {
+				record(fl.line)
+			}
+		}
+	}
+
+	sort.Ints(hits)
+	return hits
+}
+
+// TestDesktopWrappedRowAlignContentGate prevents a recurring MyGo flex layout
+// bug where a ui.Row with MinHeight/Height + Align(Center) + Wrap(true) omits
+// AlignContent(...): in MyGo's multi-line flex path, an unset AlignContent
+// pins the single line to the top edge instead of vertically centering it.
+func TestDesktopWrappedRowAlignContentGate(t *testing.T) {
+	t.Parallel()
+	only := repocheckOnlyFiles()
+	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
+	entries, err := os.ReadDir(uiDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", uiDir, err)
+	}
+
+	fset := token.NewFileSet()
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if len(only) > 0 && !only[name] {
+			continue
+		}
+		path := filepath.Join(uiDir, name)
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		hits := findUnbalancedWrappedRows(fset, f)
+		for _, line := range hits {
+			t.Errorf(
+				"%s:%d: ui.Row combines Height/MinHeight + Align(Center) + Wrap(true) without AlignContent(...); "+
+					"MyGo pins wrapped lines to the top edge unless style.AlignContent(style.Center) is set (or Wrap(true) is removed)",
+				name, line,
+			)
+		}
+	}
+}
+
+func TestDesktopWrappedRowAlignContentGateDetector(t *testing.T) {
+	t.Parallel()
+	const sample = `package ui
+
+func bad() {
+	ui.Row().Style(style.MinHeight(48), style.Align(style.Center), style.Wrap(true))
+	row := ui.Row().Style(style.Align(style.Center))
+	row.Style(style.Dynamic(func() style.Attr {
+		return style.Of(style.MinHeight(40), style.Wrap(true))
+	}))
+}
+
+func good() {
+	ui.Row().Style(style.MinHeight(48), style.Align(style.Center), style.AlignContent(style.Center), style.Wrap(true))
+	ui.Row().Style(style.MinHeight(48), style.Align(style.Center))
+	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true))
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "sample.go", sample, 0)
+	if err != nil {
+		t.Fatalf("parse sample: %v", err)
+	}
+	hits := findUnbalancedWrappedRows(fset, f)
+	if len(hits) != 2 || hits[0] != 4 || hits[1] != 5 {
+		t.Fatalf("findUnbalancedWrappedRows = %v, want [4 5]", hits)
+	}
+}
