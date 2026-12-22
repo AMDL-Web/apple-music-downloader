@@ -108,11 +108,113 @@ Verify all five external delivery channels before closing the release:
    build cleanly.
 5. **Issue callbacks**: `release.yml`'s `issue_release_callback` job succeeded.
 
+## Structured Format & Impact Levels
+
+Every new curated stable release note (`.github/release-notes/<version>.md`) starts with YAML frontmatter declaring the release's impact level and optional bilingual one-line summary. `render-release-notes.mjs` strips the raw YAML block from the GitHub Release body, emits a machine-readable `<!-- amdl-release: {...} -->` header comment, and `inject-manifest-notes.mjs` embeds the structured notes (plus recent release history) into each signed `update-*.json` manifest so AMDL Desktop renders release notes in-app and enforces update policies.
+
+### Impact levels (`level`)
+
+| Level | Meaning | Desktop Updater Behavior |
+| --- | --- | --- |
+| `standard` | Routine features, improvements, and bug fixes without breaking changes. | Respects the user's **Download updates automatically** setting. |
+| `important` | Major releases with automatic DB/config migrations or notable default changes worth reading. | Highlights upgrade notes in-app; still respects **Download updates automatically**. |
+| `breaking` | Highest severity: breaking API/config/CLI/storage changes or incompatible upgrades. | **Overrides and disables automatic installation** (`auto_install: false`), surfaces a prominent breaking-update warning, and requires reviewing the release notes in-app before manually installing. |
+
+Validation rules enforced by `make lint-release-notes` (PR CI `ci.yml`, `make verify-changed`, `tools/repocheck`, `render-release-notes.mjs`, and `auto-release.mjs` for every file newer than `v2.7.0`):
+
+- YAML frontmatter is required with `level: standard | important | breaking` and non-placeholder bilingual `summary.en` + `summary.zh-Hans`.
+- Both `## English` and `## 简体中文` sections are required (in that order), with matching `# vX.Y.Z` title heading.
+- **Strict canonical section whitelist**: every `###` subsection must be one of the 6 canonical headings below, in severity order, without duplicates, and aligned across EN and ZH (free-form thematic `###` headings are rejected so desktop classification stays deterministic).
+- `level: breaking` forbids `auto_install: true` and requires non-empty `### Breaking Changes` + `### 破坏性改动`; any release note with a breaking section must declare `level: breaking`.
+- `level: important` requires `### Upgrade & Migration` / `### 升级与迁移`, `### Security` / `### 安全更新`, or `auto_install: false`.
+- No empty sections, hand-written `Packages & Install` tables, or leftover draft HTML comments / `TODO` / `TBD` / `FIXME` / `vX.Y.Z` placeholders.
+
+### Authoring workflow (3 steps)
+
+1. **Generate a commit-backed skeleton** instead of writing from scratch:
+   ```bash
+   make release-notes-draft VERSION=v2.8.0        # optional: BASE=v2.7.0
+   ```
+2. **Edit `.github/release-notes/v2.8.0.md`**: set accurate `level` and bilingual `summary`, group all user-facing changes strictly under the 6 canonical EN/ZH headings, and delete the draft checklist comment and empty sections.
+3. **Validate locally before committing** (also gated automatically in PR CI and `tools/repocheck`):
+   ```bash
+   make lint-release-notes
+   ```
+
+### Canonical section hierarchy
+
+Organize changes under these exact severity/change tiers (omit empty tiers); arbitrary thematic headings are disallowed for releases newer than `v2.7.0`:
+
+- **English (`## English`)**: `### Breaking Changes` → `### Upgrade & Migration` → `### Security` → `### New Features` → `### Improvements` → `### Fixes`
+- **Simplified Chinese (`## 简体中文`)**: `### 破坏性改动` → `### 升级与迁移` → `### 安全更新` → `### 新功能` → `### 优化与改进` → `### 问题修复`
+
+```markdown
+---
+level: breaking # standard | important | breaking
+summary:
+  en: One-line summary of what changed.
+  zh-Hans: 一句话概括本版本的核心变化。
+---
+# v2.8.0
+
+[English](#english) · [简体中文](#简体中文) · [Full Changelog](https://github.com/AMDL-Web/apple-music-downloader/compare/v2.7.0...v2.8.0)
+
+## English
+
+Short intro paragraph explaining the release at a glance.
+
+### Breaking Changes
+
+- **Change title:** What broke and what action users must take.
+
+### Upgrade & Migration
+
+- **SQLite / config migration:** Backup and rollback steps.
+
+### New Features
+
+- ...
+
+### Improvements
+
+- ...
+
+### Fixes
+
+- ...
+
+---
+
+## 简体中文
+
+简短概述本版本的核心变化。
+
+### 破坏性改动
+
+- **改动标题：** 受影响行为以及用户需要采取的操作。
+
+### 升级与迁移
+
+- **数据库 / 配置迁移：** 自动备份与回退方式。
+
+### 新功能
+
+- ...
+
+### 优化与改进
+
+- ...
+
+### 问题修复
+
+- ...
+```
+
 ## Writing Style
 
 - **Bilingual by default**: write both **English** (`## English`) and **Simplified Chinese** (`## 简体中文`), separated by `---`, with a top quick-jump & compare bar:
   `[English](#english) · [简体中文](#简体中文) · [Full Changelog](https://github.com/AMDL-Web/apple-music-downloader/compare/<prev>...<version>)`
-- **User-first, not commit-dump**: lead with 1–2 plain sentences explaining what actually changes for someone using AMDL. Group related PRs into a coherent theme instead of reciting every commit or internal CI tweak.
+- **User-first, tiered by impact**: lead with 1–2 plain sentences explaining what actually changes for someone using AMDL, then place every item in its proper tier (`Breaking Changes`, `Upgrade & Migration`, `Security`, `New Features`, `Improvements`, `Fixes`) instead of dumping commits or burying breaking changes inside prose.
 - **Idiomatically written in both languages**: convey the same facts and upgrade notes in natural English and natural Chinese rather than literal word-for-word translation.
-- **No boilerplate footer duplication**: omit the Packages & Install / Docker footer unless a release needs custom wording—`render-release-notes.mjs` injects it automatically.
-- **Optional drafting skeleton**: run `node .github/scripts/generate-changelog.js --tag vX.Y.Z --base vPrev --skeleton` to seed a new file with grouped commits and contributors.
+- **No boilerplate footer duplication**: omit the Packages & Install / Docker footer unless a release needs custom wording—`render-release-notes.mjs` injects it automatically (and `inject-manifest-notes.mjs` strips it from desktop in-app manifests).
+- **Optional drafting skeleton**: run `node .github/scripts/generate-changelog.js --tag vX.Y.Z --base vPrev --skeleton` to seed a new file with YAML frontmatter, tiered headings, grouped commits, and contributors.

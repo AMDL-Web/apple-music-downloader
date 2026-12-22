@@ -28,7 +28,7 @@ DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
 DOCKER_IMAGE ?= amdl-backend:dev
 
-.PHONY: help build run dev fmt fmt-check vet vet-native vet-cross ci-checks i18n-check tui-web wasm-console desktop-web-app test test-short cover race lint lint-workflows lint-shell vuln node-test verify verify-gpu verify-gpu-publish verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
+.PHONY: help build run dev fmt fmt-check vet vet-native vet-cross ci-checks i18n-check tui-web wasm-console desktop-web-app test test-short cover race lint lint-workflows lint-shell lint-release-notes release-notes-draft vuln node-test verify verify-gpu verify-gpu-publish verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-13s %s\n", $$1, $$2 }'
@@ -167,6 +167,15 @@ lint-shell: ## Lint all tracked shell scripts with shellcheck
 	if [ -z "$$files" ]; then echo "lint-shell: no tracked *.sh files found" >&2; exit 1; fi; \
 	git ls-files -z '*.sh' | xargs -0 shellcheck --severity=style
 
+lint-release-notes: ## Lint structured curated release notes in .github/release-notes/ (> v2.7.0)
+	@command -v node >/dev/null 2>&1 || { echo "lint-release-notes: node is not installed; install Node.js 26 or newer (CI uses 26)" >&2; exit 1; }
+	node .github/scripts/lint-release-notes.mjs
+
+release-notes-draft: ## Generate a structured bilingual release-notes skeleton (VERSION=vX.Y.Z [BASE=vA.B.C])
+	@command -v node >/dev/null 2>&1 || { echo "release-notes-draft: node is not installed; install Node.js 26 or newer (CI uses 26)" >&2; exit 1; }
+	@case "$(VERSION)" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "usage: make release-notes-draft VERSION=vX.Y.Z [BASE=vA.B.C]" >&2; exit 2 ;; esac
+	node .github/scripts/generate-changelog.js --skeleton --tag "$(VERSION)" $(if $(BASE),--base "$(BASE)",) --out ".github/release-notes/$(VERSION).md"
+
 vuln: ## Scan dependencies with govulncheck
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
@@ -180,7 +189,7 @@ i18n-check: ## Check desktop i18n catalogs for missing keys and placeholder mism
 
 # The developer subset omits packaging, the browser build and the vulnerability scan.
 COMMON_CHECKS = vet i18n-check lint
-verify: fmt-check $(COMMON_CHECKS) test node-test lint-workflows lint-shell ## Run local checks, including GPU tests when available
+verify: fmt-check $(COMMON_CHECKS) test node-test lint-workflows lint-shell lint-release-notes ## Run local checks, including GPU tests when available
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu-auto
 
 .PHONY: verify-gpu verify-gpu-publish gpu-diff
@@ -215,7 +224,7 @@ verify-gpu-publish: ## Verify hardware GPU checks (if needed) and publish "GPU V
 
 .PHONY: ci-go-checks
 ci-go-checks: fmt-check build $(COMMON_CHECKS) tui-web vuln
-ci-checks: ci-go-checks node-test lint-workflows lint-shell ## Full checks excluding Go test and race
+ci-checks: ci-go-checks node-test lint-workflows lint-shell lint-release-notes ## Full checks excluding Go test and race
 
 # Change-scoped local gate for ordinary edits: inspects changed files against
 # VERIFY_BASE (default: origin/main) plus the working tree and runs only the

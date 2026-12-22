@@ -1584,5 +1584,21 @@
   "videoStageSave": "保存",
   "videoLogShowAll": "展开全部（{count}）",
   "videoLogCollapse": "收起",
-  "videoActivityCount": "运行记录（{count} 条）"
+  "videoActivityCount": "运行记录（{count} 条）",
+  "sidebarBreakingUpdate": "破坏性更新",
+  "updatesLevelBreaking": "破坏性更新",
+  "updatesLevelImportant": "重要更新",
+  "updatesLevelStandard": "常规更新",
+  "updatesAvailableBreaking": "v{version} 包含破坏性改动 · 请先查看再手动安装",
+  "updatesAvailableBreakingAutoPaused": "v{version} 包含破坏性改动 · 已暂停自动安装",
+  "updatesAvailableImportant": "发现新版本 v{version} · 包含升级注意事项",
+  "updatesReviewAndInstall": "查看并安装",
+  "updatesInstallManually": "确认并手动安装",
+  "updatesBreakingBannerAutoPaused": "此版本包含破坏性改动，已覆盖自动安装设置；请确认后手动安装。",
+  "updatesBreakingBanner": "此版本包含破坏性改动，请在安装前仔细阅读以下变更说明。",
+  "updatesManualInstallBannerAutoPaused": "此版本已暂停自动安装；请查阅更新日志后手动安装。",
+  "updatesNotesEmpty": "暂时无法在应用内加载更新日志，请前往 GitHub 查看完整变更。",
+  "updatesViewOnGitHub": "在 GitHub 查看",
+  "updatesOpenOnGitHub": "前往 GitHub 下载",
+  "updatesNotesMultiVersion": "包含 {count} 个版本的更新"
 }

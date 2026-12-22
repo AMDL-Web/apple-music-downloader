@@ -61,7 +61,26 @@ func testSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 		CurrentVersion: func() string { return "2.1.2" },
 		Check: func(context.Context) (*updater.Release, error) {
 			return &updater.Release{
-				Version:    "2.2.0",
+				Version: "2.2.0",
+				Notes: `<!-- amdl-release: {"schema":1,"version":"v2.2.0","level":"standard","auto_install":true} -->
+## English
+
+AMDL 2.2.0 improves playback.
+
+### New Features
+
+- Faster queue downloads (#123).
+
+---
+
+## 简体中文
+
+AMDL 2.2.0 优化了播放体验。
+
+### 新功能
+
+- 更快的队列下载（#123）。
+`,
 				ReleaseURL: "https://github.com/AMDL-Web/apple-music-downloader/releases/tag/v2.2.0",
 				Install: func(_ context.Context, progress func(downloaded, total int64)) error {
 					progress(2<<20, 4<<20)
@@ -95,12 +114,36 @@ func testSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 	if !tt.HasText("v2.2.0 is available") || !tt.HasText("Update available") {
 		t.Fatalf("expected available status and sidebar prompt: %q", tt.Texts())
 	}
+	// Clicking Release notes renders structured notes in-app instead of jumping straight to GitHub.
 	if err := tt.Click("Release notes"); err != nil {
 		t.Fatal(err)
 	}
-	if act.openedURL != "https://github.com/AMDL-Web/apple-music-downloader/releases/tag/v2.2.0" {
-		t.Fatalf("Release notes opened %q", act.openedURL)
+	tt.Frame()
+	if act.openedURL != "" {
+		t.Fatalf("Release notes should open in-app dialog, not browser URL %q", act.openedURL)
 	}
+	if !tt.HasText("AMDL v2.2.0") || !tt.HasText("New Features") {
+		t.Fatalf("expected structured in-app release notes dialog: %q", tt.Texts())
+	}
+	// Bilingual language toggle switches content in-app.
+	if err := tt.Click("简体中文"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("新功能") {
+		t.Fatalf("expected zh-Hans section after toggling language: %q", tt.Texts())
+	}
+	// Secondary View on GitHub opens the release page.
+	if err := tt.Click("View on GitHub"); err != nil {
+		t.Fatal(err)
+	}
+	if act.openedURL != "https://github.com/AMDL-Web/apple-music-downloader/releases/tag/v2.2.0" {
+		t.Fatalf("View on GitHub opened %q", act.openedURL)
+	}
+	if err := tt.Click("Close"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 
 	if err := tt.Click("Install update"); err != nil {
 		t.Fatal(err)
@@ -229,13 +272,89 @@ func TestSettingsUpdatesReadOnlyInstallOpensRelease(t *testing.T) {
 		tt.Frame()
 	}
 
-	if tt.HasText("Install update") || !tt.HasText("Open release") {
-		t.Fatalf("read-only install should show Open release, not Install update: %q", tt.Texts())
+	if tt.HasText("Install update") || !tt.HasText("Release notes") {
+		t.Fatalf("read-only install should show Release notes, not Install update: %q", tt.Texts())
 	}
-	if err := tt.Click("Open release"); err != nil {
+	if err := tt.Click("Release notes"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if act.openedURL != "" {
+		t.Fatalf("read-only Release notes should open in-app dialog first, got URL %q", act.openedURL)
+	}
+	if err := tt.Click("Open on GitHub"); err != nil {
 		t.Fatal(err)
 	}
 	if act.openedURL != "https://example.test/v2.2.0" {
-		t.Fatalf("Open release opened %q", act.openedURL)
+		t.Fatalf("Open on GitHub opened %q", act.openedURL)
+	}
+}
+
+func TestSettingsUpdatesBreakingRequiresReviewAndManualInstall(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	var installed atomic.Bool
+	a, _ := newTestApp(remoteSettings())
+	a.Settings.AutoDownloadUpdates = true
+	u := updater.New(func(fn func()) { fn() }, updater.Deps{
+		Enabled:        func() bool { return true },
+		CurrentVersion: func() string { return "2.7.0" },
+	})
+	t.Cleanup(u.Close)
+	u.ApplyPreferences(updater.Preferences{AutoCheck: true, AutoDownload: true})
+	u.State = updater.PhaseAvailable
+	u.Available = &updater.Release{
+		Version: "3.0.0",
+		Notes: `<!-- amdl-release: {"schema":1,"version":"v3.0.0","level":"breaking","auto_install":false} -->
+## English
+
+Major breaking upgrade.
+
+### Breaking Changes
+
+- Removed legacy config v1 keys (#700).
+
+### Upgrade & Migration
+
+- Back up config.yaml before upgrading.
+`,
+		ReleaseURL: "https://example.test/v3.0.0",
+		Install: func(context.Context, func(int64, int64)) error {
+			installed.Store(true)
+			return nil
+		},
+	}
+	u.AutoInstallBlocked = true
+	a.Updater = u
+	a.GoSettings("updates")
+	tt := stillTester(a.View, 1280, 900)
+	for range 4 {
+		tt.Frame()
+	}
+
+	if tt.HasText("Install update") {
+		t.Fatalf("breaking update must not offer a blind Install update button: %q", tt.Texts())
+	}
+	if !tt.HasText("Breaking update") || !tt.HasText("Review & install") || !tt.HasText("auto-install paused") {
+		t.Fatalf("expected breaking prompt, Review & install, and auto-install paused notice: %q", tt.Texts())
+	}
+
+	if err := tt.Click("Review & install"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("Breaking Changes") || !tt.HasText("Auto-install paused for this breaking update. Review and install manually.") {
+		t.Fatalf("expected breaking changes section and paused banner inside dialog: %q", tt.Texts())
+	}
+	if installed.Load() {
+		t.Fatal("opening release notes must not trigger install automatically")
+	}
+
+	if err := tt.Click("Install manually"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !installed.Load() {
+		t.Fatal("clicking Install manually did not start installation")
 	}
 }

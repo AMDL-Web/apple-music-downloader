@@ -285,6 +285,10 @@ function isWorkflowLintFile(f) {
   return /^\.github\/(workflows|actions)\//.test(f) || /^\.github\/actionlint\.ya?ml$/.test(f);
 }
 
+function isReleaseNotesLintFile(f) {
+  return /^\.github\/release-notes\//.test(f) || /^\.github\/scripts\/(?:lint|render)-release-notes\.mjs$/.test(f);
+}
+
 // Pure planning function: returns an explicit verification plan for `files`.
 export function planVerification(rawFiles, graph, opts = {}) {
   const files = normalizeFiles(rawFiles);
@@ -310,6 +314,7 @@ export function planVerification(rawFiles, graph, opts = {}) {
   const ciClass = classify(files);
   const lintWorkflows = files.some(isWorkflowLintFile);
   const lintShellFiles = files.filter((f) => f.endsWith('.sh'));
+  const lintReleaseNotes = files.some(isReleaseNotesLintFile);
 
   // Pure light-only changes (docs, website, console, issue-intake, .claude).
   if (!ciClass.go) {
@@ -338,6 +343,7 @@ export function planVerification(rawFiles, graph, opts = {}) {
       lintPkgs: [],
       lintWorkflows,
       lintShellFiles,
+      lintReleaseNotes,
       testRunPkgs: goTestPkgs,
       testCompileOnlyPkgs: [],
       nodeTestFiles: nodeSelection.files,
@@ -423,6 +429,7 @@ export function planVerification(rawFiles, graph, opts = {}) {
     lintPkgs: affectedSpecs,
     lintWorkflows,
     lintShellFiles,
+    lintReleaseNotes,
     testRunPkgs: Array.from(testRunSet).sort(),
     testCompileOnlyPkgs: Array.from(testCompileOnlySet).sort(),
     nodeTestFiles: nodeSelection.files,
@@ -635,6 +642,15 @@ async function runPlan(plan) {
       return 1;
     }
     console.log(`  ok lint-shell (${existingShell.length} files, ${(r.ms / 1000).toFixed(2)}s)`);
+  }
+  if (plan.lintReleaseNotes) {
+    const r = await runCommand('lint-release-notes', 'node', ['.github/scripts/lint-release-notes.mjs'], { capture: true });
+    if (r.code !== 0) {
+      console.error(`FAIL lint-release-notes (${(r.ms / 1000).toFixed(2)}s):`);
+      if (r.output.trim()) console.error(r.output.trim());
+      return 1;
+    }
+    console.log(`  ok lint-release-notes (${(r.ms / 1000).toFixed(2)}s)`);
   }
 
   console.log(`verify-changed: passed in ${((performance.now() - start) / 1000).toFixed(2)}s`);

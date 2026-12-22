@@ -18,21 +18,24 @@ import (
 func (a *App) updatesSettings() {
 	c := ui.Current()
 	type updateCardKey struct {
-		hasUpdater bool
-		version    string
-		state      updater.Phase
-		slow       bool
-		justNow    bool
-		checkedAt  int64
-		availVer   string
-		hasInstall bool
-		canInstall bool
-		canCheck   bool
-		demo       bool
-		isDev      bool
-		skipped    bool
-		installed  string
-		errMsg     string
+		hasUpdater  bool
+		version     string
+		state       updater.Phase
+		slow        bool
+		justNow     bool
+		checkedAt   int64
+		availVer    string
+		hasInstall  bool
+		canInstall  bool
+		canCheck    bool
+		demo        bool
+		isDev       bool
+		skipped     bool
+		level       updater.ReleaseLevel
+		manualOnly  bool
+		autoBlocked bool
+		installed   string
+		errMsg      string
 	}
 	settingsCard().Key("update-row").Style(style.Padding(0), style.Gap(0)).Children(func() {
 		ui.DynamicOn(func() updateCardKey {
@@ -60,6 +63,9 @@ func (a *App) updatesSettings() {
 			if cur.Available != nil {
 				uk.availVer = cur.Available.Version
 				uk.hasInstall = cur.Available.Install != nil
+				uk.level = cur.Available.EffectiveLevel()
+				uk.manualOnly = cur.Available.RequiresManualInstall()
+				uk.autoBlocked = cur.AutoInstallBlocked || (a.Settings.AutoDownloadUpdates && cur.CanInstall && uk.manualOnly)
 			}
 			if uk.availVer != "" {
 				uk.skipped = strings.TrimPrefix(strings.TrimSpace(a.Settings.SkippedVersion), "v") == uk.availVer
@@ -277,34 +283,58 @@ func (a *App) updateStatusCard(u *updater.Updater) {
 	case updater.PhaseAvailable:
 		rel := u.Available
 		ver := ""
+		level := updater.LevelStandard
+		manualOnly := false
 		if rel != nil {
 			ver = rel.Version
+			level = rel.EffectiveLevel()
+			manualOnly = rel.RequiresManualInstall()
 		}
 		skipped := ver != "" && strings.TrimPrefix(strings.TrimSpace(a.Settings.SkippedVersion), "v") == ver
+		autoBlocked := u.AutoInstallBlocked || (a.Settings.AutoDownloadUpdates && u.CanInstall && manualOnly)
 		var status string
 		switch {
 		case skipped && !u.CanInstall:
 			status = locales.UpdatesAvailableSkippedManual(ver)
 		case skipped:
 			status = locales.UpdatesAvailableSkipped(ver)
+		case level == updater.LevelBreaking && autoBlocked:
+			status = locales.UpdatesAvailableBreakingAutoPaused(ver)
+		case level == updater.LevelBreaking:
+			status = locales.UpdatesAvailableBreaking(ver)
 		case !u.CanInstall:
 			status = locales.UpdatesAvailableManual(ver)
+		case level == updater.LevelImportant:
+			status = locales.UpdatesAvailableImportant(ver)
 		default:
 			status = locales.UpdatesAvailable(ver)
 		}
-		updateRow(updateGlyphNew, title, status, func() {
+		glyph := updateGlyphNew
+		var badge func()
+		switch level {
+		case updater.LevelBreaking:
+			glyph = updateGlyphWarn
+			badge = func() { releaseLevelPill(updater.LevelBreaking) }
+		case updater.LevelImportant:
+			badge = func() { releaseLevelPill(updater.LevelImportant) }
+		}
+		updateRowBadge(glyph, title, badge, status, func() {
 			if u.CanInstall && rel != nil && rel.Install != nil {
-				button(buttonPrimary, locales.UpdatesInstall(), nil).OnClick(func() {
-					u.Install()
-					a.Sync()
-				})
-				button(buttonPlain, locales.ActionReleaseNotes(), nil).OnClick(func() {
-					a.Act.OpenURL(u.ReleaseURL())
-				})
+				if manualOnly {
+					btn := button(buttonPrimary, locales.UpdatesReviewAndInstall(), icWarn)
+					if level == updater.LevelBreaking {
+						btn.Style(style.Background(adaptiveInk.Bad))
+					}
+					btn.OnClick(a.OpenUpdateNotes)
+				} else {
+					button(buttonPrimary, locales.UpdatesInstall(), nil).OnClick(func() {
+						u.Install()
+						a.Sync()
+					})
+					button(buttonPlain, locales.ActionReleaseNotes(), nil).OnClick(a.OpenUpdateNotes)
+				}
 			} else {
-				button(buttonPrimary, locales.ActionOpenRelease(), nil).OnClick(func() {
-					a.Act.OpenURL(u.ReleaseURL())
-				})
+				button(buttonPrimary, locales.ActionReleaseNotes(), nil).OnClick(a.OpenUpdateNotes)
 			}
 			if ver != "" && !skipped {
 				button(buttonGhost, locales.ActionSkip(), nil).OnClick(func() {
@@ -342,6 +372,9 @@ func (a *App) updateStatusCard(u *updater.Updater) {
 				u.Restart()
 				a.Sync()
 			})
+			if u.Available != nil {
+				button(buttonPlain, locales.ActionReleaseNotes(), nil).OnClick(a.OpenUpdateNotes)
+			}
 		})
 
 	case updater.PhaseFailed:
@@ -401,18 +434,27 @@ const (
 	updateGlyphSpin
 	updateGlyphOK
 	updateGlyphNew
+	updateGlyphWarn
 	updateGlyphBad
 )
 
 func updateRow(kind updateGlyphKind, title, status string, action func()) {
+	updateRowBadge(kind, title, nil, status, action)
+}
+
+func updateRowBadge(kind updateGlyphKind, title string, badge func(), status string, action func()) {
 	var statusFn func() string
 	if status != "" {
 		statusFn = func() string { return status }
 	}
-	updateRowFn(kind, title, statusFn, action)
+	updateRowFnBadge(kind, title, badge, statusFn, action)
 }
 
 func updateRowFn(kind updateGlyphKind, title string, statusFn func() string, action func()) {
+	updateRowFnBadge(kind, title, nil, statusFn, action)
+}
+
+func updateRowFnBadge(kind updateGlyphKind, title string, badge func(), statusFn func() string, action func()) {
 	renderGlyph := func() {
 		box := ui.Box().Style(style.Width(20), style.Height(20), style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
 		switch kind {
@@ -423,6 +465,10 @@ func updateRowFn(kind updateGlyphKind, title string, statusFn func() string, act
 		case updateGlyphNew:
 			box.Style(style.Background(adaptiveInk.Accent)).Children(func() {
 				ui.Icon(icDown).Style(style.FontSize(12), style.TextColor(adaptiveInk.AccentInk))
+			})
+		case updateGlyphWarn:
+			box.Style(style.Background(adaptiveInk.Bad)).Children(func() {
+				ui.Icon(icWarn).Style(style.FontSize(12), style.TextColor(adaptiveInk.Raise))
 			})
 		case updateGlyphBad:
 			box.Style(style.Background(adaptiveInk.Bad)).Children(func() {
@@ -438,7 +484,14 @@ func updateRowFn(kind updateGlyphKind, title string, statusFn func() string, act
 	}
 	renderText := func(wrap bool) {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(!wrap))
+			if badge != nil {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(wrap)).Children(func() {
+					ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(!wrap))
+					badge()
+				})
+			} else {
+				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(!wrap))
+			}
 			if statusFn != nil {
 				attrs := []style.Attr{style.FontSize(12), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.4)}
 				if kind != updateGlyphBad && !wrap {

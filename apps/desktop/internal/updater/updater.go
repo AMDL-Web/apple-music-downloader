@@ -49,11 +49,41 @@ type Preferences struct {
 type Release struct {
 	Version    string
 	Notes      string
+	Parsed     *ParsedReleaseNotes
 	Date       time.Time
 	ReleaseURL string
 	// Install downloads and applies the update in place; nil when the
 	// running build cannot update itself (for example a .deb package).
 	Install func(ctx context.Context, progress func(downloaded, total int64)) error
+}
+
+// ParsedNotes returns the structured release notes for r, parsing r.Notes on
+// demand when r.Parsed has not been populated yet.
+func (r *Release) ParsedNotes() *ParsedReleaseNotes {
+	if r == nil {
+		return nil
+	}
+	if r.Parsed == nil {
+		r.Parsed = ParseReleaseNotes(r.Version, r.Notes)
+	}
+	return r.Parsed
+}
+
+// EffectiveLevel returns the highest impact tier of r.
+func (r *Release) EffectiveLevel() ReleaseLevel {
+	if r == nil {
+		return LevelStandard
+	}
+	return r.ParsedNotes().Level
+}
+
+// RequiresManualInstall reports whether r disables automatic background
+// installation (for example because it contains breaking changes).
+func (r *Release) RequiresManualInstall() bool {
+	if r == nil {
+		return false
+	}
+	return r.ParsedNotes().RequiresManualInstall()
 }
 
 // Deps are the external capabilities Updater reaches through, replaced in
@@ -112,11 +142,28 @@ func SystemDeps() Deps {
 			if err != nil || up == nil {
 				return nil, err
 			}
+			notes := up.Notes
+			relURL := ReleaseURL(DefaultRepo, up.Version)
+			if strings.TrimSpace(notes) == "" {
+				notesCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+				body, htmlURL, ferr := FetchGitHubReleaseNotes(notesCtx, hc, DefaultGitHubAPI, DefaultRepo, up.Version)
+				cancel()
+				if ferr == nil {
+					if strings.TrimSpace(body) != "" {
+						notes = body
+					}
+					if htmlURL != "" {
+						relURL = htmlURL
+					}
+				}
+			}
+			ver := strings.TrimPrefix(strings.TrimSpace(up.Version), "v")
 			return &Release{
-				Version:    strings.TrimPrefix(strings.TrimSpace(up.Version), "v"),
-				Notes:      up.Notes,
+				Version:    ver,
+				Notes:      notes,
+				Parsed:     ParseReleaseNotes(ver, notes),
 				Date:       up.Date,
-				ReleaseURL: ReleaseURL(DefaultRepo, up.Version),
+				ReleaseURL: relURL,
 				Install:    up.Install,
 			}, nil
 		},
@@ -154,19 +201,20 @@ type Updater struct {
 	deps Deps
 
 	// UI-thread state.
-	State        Phase
-	Current      string
-	CanInstall   bool
-	Demo         bool
-	Available    *Release
-	Installed    string
-	Downloaded   int64
-	Total        int64
-	CheckedAt    time.Time
-	CheckedSince time.Time
-	Err          string
-	Manual       bool
-	Prefs        Preferences
+	State              Phase
+	Current            string
+	CanInstall         bool
+	Demo               bool
+	Available          *Release
+	AutoInstallBlocked bool
+	Installed          string
+	Downloaded         int64
+	Total              int64
+	CheckedAt          time.Time
+	CheckedSince       time.Time
+	Err                string
+	Manual             bool
+	Prefs              Preferences
 
 	mu           sync.Mutex
 	closed       bool
@@ -259,6 +307,32 @@ func (u *Updater) HasPrompt() bool {
 	return u.State == PhaseAvailable && u.Available != nil && !u.isSkipped(u.Available.Version)
 }
 
+// ReleaseLevel returns the impact level of the currently available release.
+func (u *Updater) ReleaseLevel() ReleaseLevel {
+	if u == nil || u.Available == nil {
+		return LevelStandard
+	}
+	return u.Available.EffectiveLevel()
+}
+
+// IsBreakingUpdate reports whether an unskipped breaking update is awaiting
+// user review and manual installation.
+func (u *Updater) IsBreakingUpdate() bool {
+	if u == nil || u.State != PhaseAvailable || u.Available == nil || u.isSkipped(u.Available.Version) {
+		return false
+	}
+	return u.Available.EffectiveLevel() == LevelBreaking
+}
+
+// RequiresManualInstall reports whether the available update overrides
+// AutoDownload and requires explicit user installation.
+func (u *Updater) RequiresManualInstall() bool {
+	if u == nil || u.State != PhaseAvailable || u.Available == nil {
+		return false
+	}
+	return u.Available.RequiresManualInstall()
+}
+
 func (u *Updater) isSkipped(ver string) bool {
 	s := strings.TrimPrefix(strings.TrimSpace(u.Prefs.SkippedVersion), "v")
 	v := strings.TrimPrefix(strings.TrimSpace(ver), "v")
@@ -307,9 +381,11 @@ func (u *Updater) ApplyPreferences(p Preferences) {
 		if u.State == PhaseUpToDate || u.State == PhaseAvailable || u.State == PhaseFailed {
 			u.State = PhaseIdle
 			u.Available = nil
+			u.AutoInstallBlocked = false
 			u.Err = ""
 		}
 	}
+	u.syncAutoInstallBlocked()
 	u.mu.Lock()
 	started := u.started && !u.closed
 	autoChecked := u.autoChecked
@@ -388,6 +464,7 @@ func (u *Updater) Cancel() {
 	} else {
 		u.State = PhaseIdle
 	}
+	u.syncAutoInstallBlocked()
 	if u.Prefs.AutoCheck && u.CanCheck() {
 		u.schedule(u.deps.CheckInterval)
 	}
@@ -506,6 +583,7 @@ func (u *Updater) finishCheck(manual bool, rel *Release, err error) {
 
 	if rel == nil {
 		u.Available = nil
+		u.AutoInstallBlocked = false
 		u.State = PhaseUpToDate
 		if u.Prefs.AutoCheck && u.CanCheck() {
 			u.schedule(u.deps.CheckInterval)
@@ -513,15 +591,18 @@ func (u *Updater) finishCheck(manual bool, rel *Release, err error) {
 		return
 	}
 
-	// Normalize URL and version.
+	// Normalize URL, version, and structured release notes.
 	rel.Version = strings.TrimPrefix(strings.TrimSpace(rel.Version), "v")
 	if rel.ReleaseURL == "" {
 		rel.ReleaseURL = ReleaseURL(u.deps.Repo, rel.Version)
 	}
+	rel.Parsed = ParseReleaseNotes(rel.Version, rel.Notes)
 	u.Available = rel
 
+	manualOnly := rel.RequiresManualInstall()
 	if !manual && u.isSkipped(rel.Version) {
 		u.State = PhaseAvailable
+		u.syncAutoInstallBlocked()
 		if u.Prefs.AutoCheck && u.CanCheck() {
 			u.schedule(u.deps.CheckInterval)
 		}
@@ -529,13 +610,24 @@ func (u *Updater) finishCheck(manual bool, rel *Release, err error) {
 	}
 
 	u.State = PhaseAvailable
-	if !manual && u.Prefs.AutoDownload && u.CanInstall && rel.Install != nil {
+	u.syncAutoInstallBlocked()
+	// Breaking / manual-only updates override AutoDownload so users review
+	// what changed and explicitly trigger installation.
+	if !manual && u.Prefs.AutoDownload && u.CanInstall && rel.Install != nil && !manualOnly {
 		u.beginInstall(rel)
 		return
 	}
 	if u.Prefs.AutoCheck && u.CanCheck() {
 		u.schedule(u.deps.CheckInterval)
 	}
+}
+
+func (u *Updater) syncAutoInstallBlocked() {
+	u.AutoInstallBlocked = u.State == PhaseAvailable &&
+		u.Available != nil &&
+		u.CanInstall &&
+		u.Prefs.AutoDownload &&
+		u.Available.RequiresManualInstall()
 }
 
 func (u *Updater) beginInstall(rel *Release) {
@@ -556,6 +648,7 @@ func (u *Updater) beginInstall(rel *Release) {
 	}
 
 	u.State = PhaseDownloading
+	u.AutoInstallBlocked = false
 	u.Downloaded, u.Total = 0, 0
 	u.Err = ""
 	u.stopTimer()
@@ -583,6 +676,7 @@ func (u *Updater) beginInstall(rel *Release) {
 				if errors.Is(err, context.Canceled) {
 					u.Downloaded, u.Total = 0, 0
 					u.State = PhaseAvailable
+					u.syncAutoInstallBlocked()
 					if u.Prefs.AutoCheck && u.CanCheck() {
 						u.schedule(u.deps.CheckInterval)
 					}

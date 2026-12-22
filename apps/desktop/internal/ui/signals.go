@@ -217,6 +217,7 @@ type appSignals struct {
 	hookOpen          *ui.Signal[bool]
 	ruleOpen          *ui.Signal[bool]
 	tuneOpen          *ui.Signal[bool]
+	updateNotesOpen   *ui.Signal[bool]
 
 	fieldTxt      *ui.Signal[string]
 	searchSel     *ui.Signal[string]
@@ -317,6 +318,7 @@ func (a *App) ensureSignals() {
 	a.sig.hookOpen = ui.NewSignal(a.hookAsk != nil && a.hookAsk.open)
 	a.sig.ruleOpen = ui.NewSignal(a.ruleAsk != nil && a.ruleAsk.open)
 	a.sig.tuneOpen = ui.NewSignal(a.tune.open)
+	a.sig.updateNotesOpen = ui.NewSignal(a.updateNotesOpen)
 
 	txt := a.fieldTxt
 	if a.Store != nil && txt == "" {
@@ -594,6 +596,7 @@ func (a *App) syncAppFields() {
 	a.sig.hookOpen.Set(a.hookAsk != nil && a.hookAsk.open)
 	a.sig.ruleOpen.Set(a.ruleAsk != nil && a.ruleAsk.open)
 	a.sig.tuneOpen.Set(a.tune.open)
+	a.sig.updateNotesOpen.Set(a.updateNotesOpen)
 	a.sig.appRuntime.Set(a.snapshotAppRuntime())
 	a.sig.copiedURL.Set(a.copiedURL)
 	a.sig.dropping.Set(a.dropping)
