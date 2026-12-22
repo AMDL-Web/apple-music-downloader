@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   buildConfig,
   isPrereleaseVersion,
@@ -83,4 +84,20 @@ test('buildConfig wires optional MACOS_ENTITLEMENTS and MACOS_PROVISIONING_PROFI
   });
   assert.equal(cfg.macos.entitlements, 'macos/entitlements.plist');
   assert.equal(cfg.macos.provisioningProfile, '/tmp/amdl.provisionprofile');
+});
+
+test('macos/entitlements.plist is valid XML 1.0 without forbidden double-hyphen in comments', () => {
+  const raw = fs.readFileSync(
+    new URL('./macos/entitlements.plist', import.meta.url),
+    'utf8',
+  );
+  for (const match of raw.matchAll(/<!--([\s\S]*?)-->/g)) {
+    assert.equal(
+      match[1].includes('--'),
+      false,
+      `XML comment in macos/entitlements.plist must not contain "--": ${match[0]}`,
+    );
+  }
+  assert.match(raw, /<key>keychain-access-groups<\/key>/);
+  assert.match(raw, /<string>2VTXNMR2GL\.me\.lyjw\.amdl<\/string>/);
 });
