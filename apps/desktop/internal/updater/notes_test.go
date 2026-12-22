@@ -365,3 +365,69 @@ summary:
 		}
 	}
 }
+
+func TestParseReleaseNotesSocialLeadFormat(t *testing.T) {
+	t.Parallel()
+	// Matches the rendered GitHub Release body produced by render-release-notes.mjs:
+	// no `# vX.Y.Z`, concise English lead before the nav bar and `## English`,
+	// and mirrored Chinese summary under `## 简体中文`.
+	raw := `<!-- amdl-release: {"schema":1,"version":"v2.7.2","level":"important","auto_install":true,"summary":{"en":"Encrypts credentials with OS keychains and speeds up playback.","zh-Hans":"新增系统钥匙串凭据加密并提升播放性能。"}} -->
+Encrypts credentials with OS keychains and speeds up playback.
+
+[English](#english) · [简体中文](#简体中文) · [Full Changelog](https://github.com/AMDL-Web/apple-music-downloader/compare/v2.7.1...v2.7.2)
+
+## English
+
+### Security
+
+- OS keychain encryption (#691).
+
+<!-- amdl-downloads-footer -->
+### Packages & Install
+
+| Target | Packages |
+| --- | --- |
+| macOS | dmg |
+
+---
+
+## 简体中文
+
+新增系统钥匙串凭据加密并提升播放性能。
+
+### 安全更新
+
+- 系统钥匙串凭据加密（#691）。
+
+### 安装包与说明
+
+| 平台 | 安装包 |
+| --- | --- |
+| macOS | dmg |
+`
+	// Also verify manifest form (downloads footer stripped by inject-manifest-notes.mjs).
+	manifestNotes := strings.Split(raw, "<!-- amdl-downloads-footer -->")[0] + "\n---\n\n" +
+		strings.Split(strings.Split(raw, "\n---\n\n")[1], "\n### 安装包与说明")[0]
+
+	parsed := ParseReleaseNotes("v2.7.2", manifestNotes)
+	if parsed.Level != LevelImportant || !parsed.AutoInstall {
+		t.Fatalf("level=%q autoInstall=%v, want important + true", parsed.Level, parsed.AutoInstall)
+	}
+	if parsed.CompareURL != "https://github.com/AMDL-Web/apple-music-downloader/compare/v2.7.1...v2.7.2" {
+		t.Fatalf("CompareURL = %q", parsed.CompareURL)
+	}
+	en := parsed.ForLocale("en")
+	if en == nil || en.Summary != "Encrypts credentials with OS keychains and speeds up playback." {
+		t.Fatalf("en = %+v", en)
+	}
+	if len(en.Sections) != 1 || en.Sections[0].Kind != ChangeSecurity {
+		t.Fatalf("en.Sections = %+v", en.Sections)
+	}
+	zh := parsed.ForLocale("zh-Hans")
+	if zh == nil || zh.Summary != "新增系统钥匙串凭据加密并提升播放性能。" {
+		t.Fatalf("zh = %+v", zh)
+	}
+	if len(zh.Sections) != 1 || zh.Sections[0].Kind != ChangeSecurity {
+		t.Fatalf("zh.Sections = %+v", zh.Sections)
+	}
+}

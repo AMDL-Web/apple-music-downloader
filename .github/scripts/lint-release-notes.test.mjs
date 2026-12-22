@@ -104,6 +104,41 @@ summary:
   assert.equal(impRes.ok, true, impRes.errors.join('\n'));
   assert.equal(impRes.meta.level, 'important');
   assert.equal(impRes.meta.autoInstall, true);
+
+  // New canonical format omits `# vX.Y.Z` (GitHub Release title shows `AMDL vX.Y.Z`).
+  const noH1 = `---
+level: standard
+summary:
+  en: Faster downloads and smoother desktop playback.
+  zh-Hans: 下载提速并优化桌面端播放体验。
+---
+[English](#english) · [简体中文](#简体中文) · [Full Changelog](https://github.com/AMDL-Web/apple-music-downloader/compare/v2.8.1...v2.8.2)
+
+## English
+
+### Fixes
+
+- Fixed stream switch stall.
+
+---
+
+## 简体中文
+
+### 问题修复
+
+- 修复切换音质卡顿。
+`;
+  const noH1Res = lintReleaseNotesContent(noH1, { version: 'v2.8.2' });
+  assert.equal(noH1Res.ok, true, noH1Res.errors.join('\n'));
+
+  // Overly long summary.en is rejected so OpenGraph social cards stay readable.
+  const longSummary = noH1.replace(
+    'Faster downloads and smoother desktop playback.',
+    'A'.repeat(245)
+  );
+  const longRes = lintReleaseNotesContent(longSummary, { version: 'v2.8.2' });
+  assert.equal(longRes.ok, false);
+  assert.match(longRes.errors.join('\n'), /summary\.en.*too long/i);
 });
 
 test('lintReleaseNotesContent rejects custom non-canonical headings, wrong order, and bilingual drift', () => {

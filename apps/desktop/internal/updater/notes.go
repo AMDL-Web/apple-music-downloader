@@ -201,7 +201,7 @@ const (
 var (
 	metaCommentRe     = regexp.MustCompile(`(?m)^\s*<!--\s*amdl-release:\s*(\{.*?\})\s*-->\s*$`)
 	fullChangelogRe   = regexp.MustCompile(`\[[^\]]*Full Changelog[^\]]*\]\((https?://[^)\s]+)\)`)
-	bilingualNavRe    = regexp.MustCompile(`(?i)\[English\]\(#english\)`)
+	bilingualNavRe    = regexp.MustCompile(`(?i)\[(?:English|简体中文)\]\(#(?:english|简体中文)\)`)
 	headingRe         = regexp.MustCompile(`^(#{1,6})\s+(.+?)\s*#*\s*$`)
 	footerHeadingRe   = regexp.MustCompile(`(?i)^#{2,3}\s+(packages\s*&\s*install|安装包与说明|desktop\s+app|桌面端|downloads?|下载说明)\b`)
 	upgradeQuoteHead  = regexp.MustCompile(`(?i)^>\s*(\*\*|__)?\s*(upgrade\s+notes|migration\s+notes|从\s*` + "`?" + `v?[\d.x]+` + "`?" + `\s*升级说明|升级说明|迁移说明)`)
