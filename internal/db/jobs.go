@@ -299,6 +299,74 @@ func (s *Store) GetJob(ctx context.Context, id string) (domain.Job, error) {
 	return jobs[0], scanErr
 }
 
+// uniqueStrings returns ids with duplicates removed while preserving first-seen
+// order.
+func uniqueStrings(ids []string) []string {
+	if len(ids) <= 1 {
+		return ids
+	}
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+// GetJobsByIDs returns the jobs matching ids keyed by job ID, omitting missing
+// IDs. It runs in a single read-only transaction, chunking queries at 500 IDs,
+// tolerating ErrCorruptOverrides for display (like queryJobsPage), and filling
+// item counts once per chunk.
+func (s *Store) GetJobsByIDs(ctx context.Context, ids []string) (map[string]domain.Job, error) {
+	ids = uniqueStrings(ids)
+	out := make(map[string]domain.Job, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	const chunk = 500
+	for start := 0; start < len(ids); start += chunk {
+		batch := ids[start:min(start+chunk, len(ids))]
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.id IN (`+placeholders(len(batch))+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		chunkJobs := make([]domain.Job, 0, len(batch))
+		for rows.Next() {
+			job, scanErr := scanJobBase(rows)
+			if scanErr != nil && !errors.Is(scanErr, ErrCorruptOverrides) {
+				rows.Close()
+				return nil, scanErr
+			}
+			chunkJobs = append(chunkJobs, job)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+		if err := fillJobItemCounts(ctx, tx, chunkJobs); err != nil {
+			return nil, err
+		}
+		for _, job := range chunkJobs {
+			out[job.ID] = job
+		}
+	}
+	return out, nil
+}
+
 // GetJobStatus returns only the persisted status of job id (or sql.ErrNoRows),
 // avoiding item-count scans and JSON override decoding on SSE wake hot paths.
 func (s *Store) GetJobStatus(ctx context.Context, id string) (domain.JobStatus, error) {

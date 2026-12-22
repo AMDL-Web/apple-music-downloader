@@ -4,12 +4,20 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+
+	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/jobs"
@@ -620,5 +628,434 @@ func TestDownloadsFeedDeliversInvalidationDuringSubscribeWindow(t *testing.T) {
 	}
 	if msg.Type != "state_invalidated" || msg.Invalidation == nil || msg.Invalidation.Domain != domain.StateAccounts || msg.Invalidation.Rev != 1 {
 		t.Fatalf("frame = %+v, want state_invalidated accounts@1", msg)
+	}
+}
+
+// TestDownloadsFeedMixedPageBatchParity verifies that a single batched drain
+// page containing mixed job upserts (across album, playlist, music-video, and
+// missing-record jobs), explicit job deletions, missing-row tombstones, and
+// record_changed upserts/deletes emits the exact expected SSE frames, cursors,
+// status counts, and payloads.
+func TestDownloadsFeedMixedPageBatchParity(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	hub := events.NewHub()
+	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
+	server := newServer(t, Deps{Store: store, Hub: hub, Manager: manager})
+
+	ctx := context.Background()
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb-1", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddPlaylist(ctx, db.PlaylistAdd{ID: "pl-1", Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddMusicVideo(ctx, db.MusicVideoAdd{ID: "mv-1", Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Jobs: album (running with item), playlist (completed), music-video (queued),
+	// and a job pointing to a non-existent record (resource_updated must be silently omitted).
+	for _, j := range []domain.Job{
+		{ID: "job-alb", Input: "album|us|alb-1", Type: "album", CanonicalKey: "album:alb-1", Status: domain.JobRunning, ResourceKind: domain.ResourceAlbum, ResourceID: "alb-1", TotalItems: 2, CreatedAt: now, UpdatedAt: now},
+		{ID: "job-pl", Input: "playlist|us|pl-1", Type: "playlist", CanonicalKey: "playlist:pl-1", Status: domain.JobCompleted, ResourceKind: domain.ResourcePlaylist, ResourceID: "pl-1", CreatedAt: now, UpdatedAt: now},
+		{ID: "job-mv", Input: "music-video|us|mv-1", Type: "music-video", CanonicalKey: "mv:mv-1", Status: domain.JobQueued, ResourceKind: domain.ResourceMusicVideo, ResourceID: "mv-1", CreatedAt: now, UpdatedAt: now},
+		{ID: "job-orphan-rec", Input: "album|us|alb-gone", Type: "album", CanonicalKey: "album:alb-gone", Status: domain.JobCompleted, ResourceKind: domain.ResourceAlbum, ResourceID: "alb-gone", CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := store.CreateJob(ctx, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.CreateItem(ctx, domain.JobItem{
+		ID: "item-1", JobID: "job-alb", Index: 1, Status: domain.ItemCompleted,
+		Progress: domain.ItemProgress{Download: 1, Decrypt: 1, Resolved: true, Remuxed: true, Verified: true, Tagged: true, Saved: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Emit milestones in deterministic order:
+	evAlb, err := store.AddEvent(ctx, domain.Event{JobID: "job-alb", Type: domain.EventJobStarted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evDel, err := store.AddEvent(ctx, domain.Event{JobID: "job-tombstone", Type: domain.EventJobDeleted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evMissingRow, err := store.AddEvent(ctx, domain.Event{JobID: "job-missing-row", Type: domain.EventJobFinished})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evPL, err := store.AddEvent(ctx, domain.Event{JobID: "job-pl", Type: domain.EventJobFinished})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evMV, err := store.AddEvent(ctx, domain.Event{JobID: "job-mv", Type: domain.EventJobQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evOrphanRec, err := store.AddEvent(ctx, domain.Event{JobID: "job-orphan-rec", Type: domain.EventJobFinished})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plChange, _ := json.Marshal(domain.RecordChange{ResourceKind: domain.ResourcePlaylist, ResourceID: "pl-1"})
+	evRecUpd, err := store.AddEvent(ctx, domain.Event{Type: domain.EventRecordChanged, Payload: plChange})
+	if err != nil {
+		t.Fatal(err)
+	}
+	albGone, _ := json.Marshal(domain.RecordChange{ResourceKind: domain.ResourceAlbum, ResourceID: "alb-deleted"})
+	evRecDel, err := store.AddEvent(ctx, domain.Event{Type: domain.EventRecordChanged, Payload: albGone})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Expected frames (11 total):
+	// 1-2: job-alb (download_upserted + resource_updated alb-1)
+	// 3:   job-tombstone (download_deleted)
+	// 4:   job-missing-row (download_deleted fallback)
+	// 5-6: job-pl (download_upserted + resource_updated pl-1)
+	// 7-8: job-mv (download_upserted + resource_updated mv-1)
+	// 9:   job-orphan-rec (download_upserted only; missing record silently omitted)
+	// 10:  record_changed pl-1 (resource_updated)
+	// 11:  record_changed alb-deleted (resource_deleted)
+	const wantFrames = 11
+	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	sink := &recordingSink{onSend: func(n int) {
+		if n >= wantFrames {
+			cancel()
+		}
+	}}
+	server.runDownloadsFeed(runCtx, sink, 0, make(chan struct{}), nil, streamTicks{})
+
+	if len(sink.frames) != wantFrames {
+		t.Fatalf("frames = %d, want %d", len(sink.frames), wantFrames)
+	}
+
+	wantCounts := domain.JobStatusCounts{Queued: 1, Running: 1, Completed: 2, Total: 4}
+	type frameExpect struct {
+		typ     string
+		eventID int64
+		jobID   string
+		resKind domain.ResourceKind
+		resID   string
+	}
+	want := []frameExpect{
+		{"download_upserted", evAlb.ID, "job-alb", "", ""},
+		{"resource_updated", evAlb.ID, "", domain.ResourceAlbum, "alb-1"},
+		{"download_deleted", evDel.ID, "job-tombstone", "", ""},
+		{"download_deleted", evMissingRow.ID, "job-missing-row", "", ""},
+		{"download_upserted", evPL.ID, "job-pl", "", ""},
+		{"resource_updated", evPL.ID, "", domain.ResourcePlaylist, "pl-1"},
+		{"download_upserted", evMV.ID, "job-mv", "", ""},
+		{"resource_updated", evMV.ID, "", domain.ResourceMusicVideo, "mv-1"},
+		{"download_upserted", evOrphanRec.ID, "job-orphan-rec", "", ""},
+		{"resource_updated", evRecUpd.ID, "", domain.ResourcePlaylist, "pl-1"},
+		{"resource_deleted", evRecDel.ID, "", domain.ResourceAlbum, "alb-deleted"},
+	}
+
+	for i, w := range want {
+		frame := sink.frames[i]
+		if frame.name != w.typ || frame.id != strconv.FormatInt(w.eventID, 10) {
+			t.Fatalf("frame[%d] header = (event=%q, id=%q), want (%q, %d)", i, frame.name, frame.id, w.typ, w.eventID)
+		}
+		var msg domain.DownloadFeedMessage
+		if err := json.Unmarshal(frame.data, &msg); err != nil {
+			t.Fatalf("frame[%d] unmarshal: %v", i, err)
+		}
+		if msg.Type != w.typ || msg.EventID != w.eventID || msg.StatusCounts != wantCounts {
+			t.Fatalf("frame[%d] = (type=%q, event_id=%d, counts=%+v), want (%q, %d, %+v)",
+				i, msg.Type, msg.EventID, msg.StatusCounts, w.typ, w.eventID, wantCounts)
+		}
+		if w.typ == "download_upserted" {
+			if msg.Job == nil || msg.Job.ID != w.jobID {
+				t.Fatalf("frame[%d] job = %+v, want %s", i, msg.Job, w.jobID)
+			}
+			// Verify exact parity with single-item jobSnapshot.
+			single, err := server.jobSnapshot(ctx, w.jobID)
+			if err != nil {
+				t.Fatalf("jobSnapshot(%s): %v", w.jobID, err)
+			}
+			singleJSON, _ := json.Marshal(single)
+			gotJSON, _ := json.Marshal(msg.Job)
+			if !reflect.DeepEqual(gotJSON, singleJSON) {
+				t.Fatalf("frame[%d] job JSON mismatch:\ngot:  %s\nwant: %s", i, gotJSON, singleJSON)
+			}
+		}
+		if w.typ == "download_deleted" && msg.JobID != w.jobID {
+			t.Fatalf("frame[%d] job_id = %q, want %q", i, msg.JobID, w.jobID)
+		}
+		if w.resKind != "" {
+			if msg.ResourceKind != w.resKind || msg.ResourceID != w.resID {
+				t.Fatalf("frame[%d] resource = (%q, %q), want (%q, %q)", i, msg.ResourceKind, msg.ResourceID, w.resKind, w.resID)
+			}
+			if w.typ == "resource_updated" && msg.Resource == nil {
+				t.Fatalf("frame[%d] resource_updated has nil Resource", i)
+			}
+			if w.typ == "resource_deleted" && msg.Resource != nil {
+				t.Fatalf("frame[%d] resource_deleted has non-nil Resource: %+v", i, msg.Resource)
+			}
+		}
+	}
+}
+
+// TestDownloadsFeedDrainQueryCountBounded guards against per-item SQLite query
+// fan-out inside drain(): draining 120 mixed job and record milestones across
+// all three record kinds must issue a bounded constant number of SQLite
+// queries rather than scaling linearly with item count.
+func TestDownloadsFeedDrainQueryCountBounded(t *testing.T) {
+	// Not parallel: installs a sqlite connection hook scoped to this test's DB path.
+	dbPath := filepath.Join(t.TempDir(), "query_count.db")
+	target := filepath.ToSlash(dbPath)
+	var (
+		counting    atomic.Bool
+		selectCount atomic.Int64
+	)
+	sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, dsn string) error {
+		if !strings.Contains(dsn, target) {
+			return nil
+		}
+		reg, ok := conn.(sqlite.AuthorizerRegisterer)
+		if !ok {
+			return nil
+		}
+		return reg.RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, _, _, _, _ string) sqlite.AuthorizerReturnCode {
+			if counting.Load() && action == sqlite.AuthorizerActionCode(sqlite3.SQLITE_SELECT) {
+				selectCount.Add(1)
+			}
+			return sqlite.AuthorizerReturnCode(sqlite3.SQLITE_OK)
+		})
+	})
+
+	store, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	ctx := context.Background()
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+
+	drainCount := func(n int) int64 {
+		// Seed n new mixed milestones: jobs across album/playlist/music-video + record_changed.
+		var expectedFrames int
+		startID, err := store.LatestGlobalEventID(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < n; i++ {
+			suffix := fmt.Sprintf("%d-%d", startID, i)
+			var kind domain.ResourceKind
+			switch i % 3 {
+			case 0:
+				kind = domain.ResourceAlbum
+				if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "a-" + suffix, WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+					t.Fatal(err)
+				}
+			case 1:
+				kind = domain.ResourcePlaylist
+				if _, err := store.AddPlaylist(ctx, db.PlaylistAdd{ID: "p-" + suffix, Source: domain.SourceManual, Now: now}); err != nil {
+					t.Fatal(err)
+				}
+			case 2:
+				kind = domain.ResourceMusicVideo
+				if _, err := store.AddMusicVideo(ctx, db.MusicVideoAdd{ID: "m-" + suffix, Source: domain.SourceManual, Now: now}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resID := map[domain.ResourceKind]string{
+				domain.ResourceAlbum:      "a-" + suffix,
+				domain.ResourcePlaylist:   "p-" + suffix,
+				domain.ResourceMusicVideo: "m-" + suffix,
+			}[kind]
+			if i%4 == 0 {
+				payload, _ := json.Marshal(domain.RecordChange{ResourceKind: kind, ResourceID: resID})
+				if _, err := store.AddEvent(ctx, domain.Event{Type: domain.EventRecordChanged, Payload: payload}); err != nil {
+					t.Fatal(err)
+				}
+				expectedFrames++
+				continue
+			}
+			jobID := "j-" + suffix
+			if err := store.CreateJob(ctx, domain.Job{
+				ID: jobID, Input: string(kind) + "|us|" + resID, Type: string(kind), CanonicalKey: string(kind) + ":" + resID,
+				Status: domain.JobRunning, ResourceKind: kind, ResourceID: resID, CreatedAt: now, UpdatedAt: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.CreateItem(ctx, domain.JobItem{ID: "it-" + suffix, JobID: jobID, Index: 1, Status: domain.ItemCompleted}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.AddEvent(ctx, domain.Event{JobID: jobID, Type: domain.EventJobStarted}); err != nil {
+				t.Fatal(err)
+			}
+			expectedFrames += 2
+		}
+
+		hub := events.NewHub()
+		server := &Server{store: store, hub: hub, manager: jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)}
+		runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		sink := &recordingSink{onSend: func(count int) {
+			if count >= expectedFrames {
+				cancel()
+			}
+		}}
+		selectCount.Store(0)
+		counting.Store(true)
+		server.runDownloadsFeed(runCtx, sink, startID, make(chan struct{}), nil, streamTicks{})
+		counting.Store(false)
+		if len(sink.frames) != expectedFrames {
+			t.Fatalf("n=%d: sent %d frames, want %d", n, len(sink.frames), expectedFrames)
+		}
+		return selectCount.Load()
+	}
+
+	small := drainCount(24)
+	large := drainCount(120)
+	// A mixed page executes at most 8 top-level SQLite queries (events, status
+	// counts, runs, run_items counts, run_items progress, and 1 per record kind).
+	// Because SQLITE_SELECT also fires for correlated scalar subqueries (2 per
+	// record kind) and IN-list planning, the authorizer sees a small constant
+	// count (15) independent of item count N (vs. 600+ before batching).
+	if small != large {
+		t.Fatalf("SQLite SELECT count scaled with page size: n=24 -> %d, n=120 -> %d (want constant)", small, large)
+	}
+	if large > 16 {
+		t.Fatalf("n=120 drained with %d SQLITE_SELECT authorizations, want <= 16 (<= 8 top-level queries)", large)
+	}
+}
+
+// BenchmarkDownloadsFeedDrain measures draining one full mixed page of job
+// milestones (with associated album/playlist/music-video records and items)
+// and record_changed events through runDownloadsFeed.
+func BenchmarkDownloadsFeedDrain(b *testing.B) {
+	for _, n := range []int{256, 512} {
+		b.Run(fmt.Sprintf("items=%d", n), func(b *testing.B) {
+			store, err := db.Open(filepath.Join(b.TempDir(), "bench.db"))
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() { _ = store.Close() })
+
+			ctx := context.Background()
+			now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+			var expectedFrames int
+
+			// Seed a mixed burst of n milestones:
+			// - 60% jobs backed by album/playlist/music-video records (emit download_upserted + resource_updated)
+			// - 20% record_changed events across all three kinds (emit resource_updated)
+			// - 20% deleted job tombstones (emit download_deleted)
+			for i := 0; i < n; i++ {
+				switch i % 5 {
+				case 0, 1, 2:
+					var kind domain.ResourceKind
+					resID := fmt.Sprintf("rec-%d", i)
+					switch i % 3 {
+					case 0:
+						kind = domain.ResourceAlbum
+						if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: resID, WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+							b.Fatal(err)
+						}
+					case 1:
+						kind = domain.ResourcePlaylist
+						if _, err := store.AddPlaylist(ctx, db.PlaylistAdd{ID: resID, Source: domain.SourceManual, Now: now}); err != nil {
+							b.Fatal(err)
+						}
+					case 2:
+						kind = domain.ResourceMusicVideo
+						if _, err := store.AddMusicVideo(ctx, db.MusicVideoAdd{ID: resID, Source: domain.SourceManual, Now: now}); err != nil {
+							b.Fatal(err)
+						}
+					}
+					jobID := fmt.Sprintf("job-%d", i)
+					job := domain.Job{
+						ID:           jobID,
+						Input:        string(kind) + "|us|" + resID,
+						Type:         string(kind),
+						CanonicalKey: string(kind) + ":" + resID,
+						Status:       domain.JobRunning,
+						ResourceKind: kind,
+						ResourceID:   resID,
+						CreatedAt:    now,
+						UpdatedAt:    now,
+					}
+					if err := store.CreateJob(ctx, job); err != nil {
+						b.Fatal(err)
+					}
+					if err := store.CreateItem(ctx, domain.JobItem{
+						ID:       fmt.Sprintf("item-%d", i),
+						JobID:    jobID,
+						Index:    1,
+						Status:   domain.ItemCompleted,
+						Progress: domain.ItemProgress{Download: 1, Decrypt: 1, Resolved: true, Remuxed: true, Verified: true, Tagged: true, Saved: true},
+					}); err != nil {
+						b.Fatal(err)
+					}
+					if _, err := store.AddEvent(ctx, domain.Event{JobID: jobID, Type: domain.EventJobStarted}); err != nil {
+						b.Fatal(err)
+					}
+					expectedFrames += 2 // download_upserted + resource_updated
+				case 3:
+					var kind domain.ResourceKind
+					resID := fmt.Sprintf("chg-%d", i)
+					switch i % 3 {
+					case 0:
+						kind = domain.ResourceAlbum
+						if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: resID, WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+							b.Fatal(err)
+						}
+					case 1:
+						kind = domain.ResourcePlaylist
+						if _, err := store.AddPlaylist(ctx, db.PlaylistAdd{ID: resID, Source: domain.SourceManual, Now: now}); err != nil {
+							b.Fatal(err)
+						}
+					case 2:
+						kind = domain.ResourceMusicVideo
+						if _, err := store.AddMusicVideo(ctx, db.MusicVideoAdd{ID: resID, Source: domain.SourceManual, Now: now}); err != nil {
+							b.Fatal(err)
+						}
+					}
+					payload, _ := json.Marshal(domain.RecordChange{ResourceKind: kind, ResourceID: resID})
+					if _, err := store.AddEvent(ctx, domain.Event{Type: domain.EventRecordChanged, Payload: payload}); err != nil {
+						b.Fatal(err)
+					}
+					expectedFrames++
+				case 4:
+					if _, err := store.AddEvent(ctx, domain.Event{JobID: fmt.Sprintf("del-%d", i), Type: domain.EventJobDeleted}); err != nil {
+						b.Fatal(err)
+					}
+					expectedFrames++
+				}
+			}
+
+			hub := events.NewHub()
+			manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
+			server := &Server{
+				store:   store,
+				hub:     hub,
+				manager: manager,
+			}
+
+			wake := make(chan struct{})
+			b.ResetTimer()
+			for b.Loop() {
+				runCtx, cancel := context.WithCancel(ctx)
+				frames := 0
+				sink := &recordingSink{onSend: func(count int) {
+					frames = count
+					if count >= expectedFrames {
+						cancel()
+					}
+				}}
+				server.runDownloadsFeed(runCtx, sink, 0, wake, nil, streamTicks{})
+				cancel()
+				if frames != expectedFrames {
+					b.Fatalf("sent %d frames, want %d", frames, expectedFrames)
+				}
+			}
+		})
 	}
 }

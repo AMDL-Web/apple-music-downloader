@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -209,5 +211,61 @@ func TestUpdateItemAndGroupedEventSyncEmbeddedVideoArtwork(t *testing.T) {
 	plTracks, err := store.ListPlaylistTracks(ctx, "pl.mv")
 	if err != nil || len(plTracks) != 1 || plTracks[0].ArtworkURL != itemPL1.ArtworkURL {
 		t.Fatalf("playlist tracks artwork not synced: %+v (err=%v), want %q", plTracks, err, itemPL1.ArtworkURL)
+	}
+}
+
+func TestItemProgressChunked(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+
+	// Empty slice returns empty map without error.
+	empty, err := store.ItemProgress(ctx, nil)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("ItemProgress(nil) = %+v, %v; want empty map", empty, err)
+	}
+
+	// Create 520 jobs with one item each to cross the 500-ID chunk boundary.
+	const totalJobs = 520
+	ids := make([]string, 0, totalJobs+2)
+	for i := 0; i < totalJobs; i++ {
+		jobID := fmt.Sprintf("prog-job-%03d", i)
+		ids = append(ids, jobID)
+		if err := store.CreateItem(ctx, domain.JobItem{
+			ID:        fmt.Sprintf("prog-item-%03d", i),
+			JobID:     jobID,
+			Index:     1,
+			Status:    domain.ItemDownloading,
+			Progress:  domain.ItemProgress{Download: float64(i%10) / 10, Decrypt: 0.25, Resolved: true},
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Include duplicate IDs across chunk boundaries and missing IDs.
+	queryIDs := append([]string{"missing-1"}, ids...)
+	queryIDs = append(queryIDs, "prog-job-000", "prog-job-519", "missing-2")
+
+	got, err := store.ItemProgress(ctx, queryIDs)
+	if err != nil {
+		t.Fatalf("ItemProgress: %v", err)
+	}
+	if len(got) != totalJobs {
+		t.Fatalf("len(ItemProgress) = %d, want %d", len(got), totalJobs)
+	}
+	for _, id := range []string{"prog-job-000", "prog-job-499", "prog-job-500", "prog-job-519"} {
+		single, err := store.ItemProgress(ctx, []string{id})
+		if err != nil {
+			t.Fatalf("ItemProgress(%s): %v", id, err)
+		}
+		if len(got[id]) != 1 {
+			t.Fatalf("ItemProgress[%s] len = %d, want 1 (duplicate chunk append?)", id, len(got[id]))
+		}
+		if !reflect.DeepEqual(got[id], single[id]) {
+			t.Fatalf("ItemProgress[%s] = %+v, want %+v", id, got[id], single[id])
+		}
 	}
 }

@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -235,5 +237,115 @@ func TestAnAddMovesThePinOfARecordNotInItsStorefront(t *testing.T) {
 		if album.PinnedStorefront != want {
 			t.Errorf("album %s pinned %q, want %q", id, album.PinnedStorefront, want)
 		}
+	}
+}
+
+func TestListRecordsByIDs(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	ctx := context.Background()
+	t0 := mustTime(t, "2026-11-01T10:00:00Z")
+
+	// Empty slices return empty maps without error.
+	if got, err := store.ListAlbumsByIDs(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("ListAlbumsByIDs(nil) = %+v, %v", got, err)
+	}
+	if got, err := store.ListPlaylistsByIDs(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("ListPlaylistsByIDs(nil) = %+v, %v", got, err)
+	}
+	if got, err := store.ListMusicVideosByIDs(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("ListMusicVideosByIDs(nil) = %+v, %v", got, err)
+	}
+
+	// Seed 520 albums (crossing the 500-ID chunk boundary), plus playlists and
+	// music videos with active runs, finished runs, and done video files.
+	const totalAlbums = 520
+	albumIDs := make([]string, 0, totalAlbums+2)
+	for i := 0; i < totalAlbums; i++ {
+		id := fmt.Sprintf("alb-%03d", i)
+		_, err := store.AddAlbum(ctx, AlbumAdd{ID: id, WantedAll: true, Source: domain.SourceManual, Now: t0.Add(time.Duration(i) * time.Second)})
+		must(t, err)
+		albumIDs = append(albumIDs, id)
+	}
+	// Active run on alb-000, finished run on alb-515.
+	must(t, store.CreateJob(ctx, domain.Job{
+		ID: "run-alb-active", Input: "album|us|alb-000", Type: "album", Status: domain.JobRunning,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "alb-000",
+		CreatedAt: t0, UpdatedAt: t0.Add(2 * time.Hour),
+	}))
+	finishedAt := t0.Add(3 * time.Hour)
+	must(t, store.CreateJob(ctx, domain.Job{
+		ID: "run-alb-done", Input: "album|us|alb-515", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "alb-515",
+		CreatedAt: t0, UpdatedAt: finishedAt.Add(time.Minute), FinishedAt: &finishedAt,
+	}))
+
+	_, err := store.AddPlaylist(ctx, PlaylistAdd{ID: "pl-1", Source: domain.SourceManual, Now: t0})
+	must(t, err)
+	must(t, store.CreateJob(ctx, domain.Job{
+		ID: "run-pl-queued", Input: "playlist|us|pl-1", Type: "playlist", Status: domain.JobQueued,
+		ResourceKind: domain.ResourcePlaylist, ResourceID: "pl-1",
+		CreatedAt: t0, UpdatedAt: t0.Add(90 * time.Minute),
+	}))
+
+	_, err = store.AddMusicVideo(ctx, MusicVideoAdd{ID: "mv-1", Source: domain.SourceManual, Now: t0})
+	must(t, err)
+	mvSlot := mainSlot(domain.ResourceMusicVideo, "mv-1", "mv-1")
+	must(t, store.ClaimPath(ctx, mvSlot, "/music/mv-1.mp4", "run-mv-1", t0.Add(time.Minute)))
+	must(t, store.MarkFileDone(ctx, mvSlot, FileOutcome{Codec: "h264", QualityLabel: "1080p", FileSize: 12345, RunID: "run-mv-1", Now: t0.Add(time.Minute)}))
+
+	// Query albums with duplicates and missing IDs across chunks.
+	albQuery := append([]string{"missing-alb"}, albumIDs...)
+	albQuery = append(albQuery, "alb-000", "alb-519")
+	gotAlbums, err := store.ListAlbumsByIDs(ctx, albQuery)
+	must(t, err)
+	if len(gotAlbums) != totalAlbums {
+		t.Fatalf("len(ListAlbumsByIDs) = %d, want %d", len(gotAlbums), totalAlbums)
+	}
+	if _, ok := gotAlbums["missing-alb"]; ok {
+		t.Fatal("missing-alb unexpectedly present")
+	}
+	for _, id := range []string{"alb-000", "alb-001", "alb-499", "alb-500", "alb-515", "alb-519"} {
+		wantRec, err := store.GetAlbum(ctx, id)
+		must(t, err)
+		wantActive, _, err := store.ActiveRunID(ctx, domain.ResourceAlbum, id)
+		must(t, err)
+		wantActivity, err := store.RecordActivity(ctx, domain.ResourceAlbum, id)
+		must(t, err)
+		got := gotAlbums[id]
+		if !reflect.DeepEqual(got.Record, wantRec) || got.ActiveJobID != wantActive || !got.ActivityAt.Equal(wantActivity) {
+			t.Fatalf("ListAlbumsByIDs[%s] = (%+v, active=%q, at=%v), want (%+v, active=%q, at=%v)",
+				id, got.Record, got.ActiveJobID, got.ActivityAt, wantRec, wantActive, wantActivity)
+		}
+	}
+
+	gotPlaylists, err := store.ListPlaylistsByIDs(ctx, []string{"pl-1", "missing-pl", "pl-1"})
+	must(t, err)
+	if len(gotPlaylists) != 1 {
+		t.Fatalf("len(ListPlaylistsByIDs) = %d, want 1", len(gotPlaylists))
+	}
+	wantPL, err := store.GetPlaylist(ctx, "pl-1")
+	must(t, err)
+	wantPLActive, _, err := store.ActiveRunID(ctx, domain.ResourcePlaylist, "pl-1")
+	must(t, err)
+	wantPLActivity, err := store.RecordActivity(ctx, domain.ResourcePlaylist, "pl-1")
+	must(t, err)
+	if got := gotPlaylists["pl-1"]; !reflect.DeepEqual(got.Record, wantPL) || got.ActiveJobID != wantPLActive || !got.ActivityAt.Equal(wantPLActivity) {
+		t.Fatalf("ListPlaylistsByIDs[pl-1] = %+v, want rec=%+v active=%q at=%v", got, wantPL, wantPLActive, wantPLActivity)
+	}
+
+	gotMVs, err := store.ListMusicVideosByIDs(ctx, []string{"mv-1", "missing-mv"})
+	must(t, err)
+	if len(gotMVs) != 1 {
+		t.Fatalf("len(ListMusicVideosByIDs) = %d, want 1", len(gotMVs))
+	}
+	wantMV, err := store.GetMusicVideo(ctx, "mv-1")
+	must(t, err)
+	wantMVActive, _, err := store.ActiveRunID(ctx, domain.ResourceMusicVideo, "mv-1")
+	must(t, err)
+	wantMVActivity, err := store.RecordActivity(ctx, domain.ResourceMusicVideo, "mv-1")
+	must(t, err)
+	if got := gotMVs["mv-1"]; !reflect.DeepEqual(got.Record, wantMV) || got.ActiveJobID != wantMVActive || !got.ActivityAt.Equal(wantMVActivity) {
+		t.Fatalf("ListMusicVideosByIDs[mv-1] = %+v, want rec=%+v active=%q at=%v", got, wantMV, wantMVActive, wantMVActivity)
 	}
 }

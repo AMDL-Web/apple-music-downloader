@@ -123,6 +123,75 @@ func (s *Store) ListMusicVideos(ctx context.Context, f RecordFilter) ([]RecordLi
 	return listRecords(ctx, s, domain.ResourceMusicVideo, musicVideoColumns, f, scanMusicVideo)
 }
 
+// ListAlbumsByIDs returns the album records among ids with their ActiveJobID
+// and ActivityAt, keyed by id; missing ids are omitted.
+func (s *Store) ListAlbumsByIDs(ctx context.Context, ids []string) (map[string]RecordListItem[domain.Album], error) {
+	return listRecordsByIDs(ctx, s, domain.ResourceAlbum, albumColumns, ids, scanAlbum, func(a domain.Album) string { return a.ID })
+}
+
+// ListPlaylistsByIDs is ListAlbumsByIDs for playlist records.
+func (s *Store) ListPlaylistsByIDs(ctx context.Context, ids []string) (map[string]RecordListItem[domain.Playlist], error) {
+	return listRecordsByIDs(ctx, s, domain.ResourcePlaylist, playlistColumns, ids, scanPlaylist, func(p domain.Playlist) string { return p.ID })
+}
+
+// ListMusicVideosByIDs is ListAlbumsByIDs for music-video records.
+func (s *Store) ListMusicVideosByIDs(ctx context.Context, ids []string) (map[string]RecordListItem[domain.MusicVideo], error) {
+	return listRecordsByIDs(ctx, s, domain.ResourceMusicVideo, musicVideoColumns, ids, scanMusicVideo, func(mv domain.MusicVideo) string { return mv.ID })
+}
+
+func listRecordsByIDs[T any](ctx context.Context, s *Store, kind domain.ResourceKind, columns string, ids []string,
+	scan func(jobScanner) (T, error), idOf func(T) string) (map[string]RecordListItem[T], error) {
+	ids = uniqueStrings(ids)
+	out := make(map[string]RecordListItem[T], len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	table, err := recordTable(kind)
+	if err != nil {
+		return nil, err
+	}
+	projection, from := qualifyColumns("r.", columns), table+" r"
+	if kind == domain.ResourceMusicVideo {
+		projection += videoFileColumns
+		from += videoFileJoin
+	}
+	selectPrefix := `SELECT ` + projection + `,
+		COALESCE((SELECT j.id FROM runs j WHERE j.resource_kind = '` + string(kind) + `' AND j.resource_id = r.id AND j.status IN ('queued','running') LIMIT 1), ''),
+		` + activitySQL(kind) + ` AS activity_at
+		FROM ` + from + ` WHERE r.id IN (`
+	const chunk = 500
+	for start := 0; start < len(ids); start += chunk {
+		batch := ids[start:min(start+chunk, len(ids))]
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		rows, err := s.readDB.QueryContext(ctx, selectPrefix+placeholders(len(batch))+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var item RecordListItem[T]
+			var activity string
+			item.Record, err = scan(scannerFunc(func(dest ...any) error {
+				return rows.Scan(append(dest, &item.ActiveJobID, &activity)...)
+			}))
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			item.ActivityAt = parseTime(activity)
+			out[idOf(item.Record)] = item
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
 // ListRecordIDs returns only the ids of records of kind matching f, skipping
 // COUNT(*), ActiveJobID/ActivityAt subqueries and JSON artwork/override decoding.
 func (s *Store) ListRecordIDs(ctx context.Context, kind domain.ResourceKind, f RecordFilter) ([]string, error) {
