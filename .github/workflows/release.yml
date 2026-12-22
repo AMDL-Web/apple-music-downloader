@@ -50,6 +50,31 @@ on:
         required: false
         type: boolean
         default: false
+    secrets:
+      BLACKSMITH_ORG_TOKEN:
+        required: false
+      BOT_PRIVATE_KEY:
+        required: false
+      CLOUDFLARE_API_TOKEN:
+        required: false
+      CLOUDFLARE_ACCOUNT_ID:
+        required: false
+      MACOS_RUNNER_PROBE_TOKEN:
+        required: false
+      MYGO_UPDATER_PRIVATE_KEY:
+        required: false
+      MACOS_SIGNING_IDENTITY:
+        required: false
+      MACOS_CERTIFICATE:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_NOTARY_KEY:
+        required: false
+      APPLE_NOTARY_KEY_ID:
+        required: false
+      APPLE_NOTARY_ISSUER_ID:
+        required: false
   workflow_dispatch:
     inputs:
       version:
@@ -365,16 +390,23 @@ jobs:
     name: Build desktop app
     needs: prepare
     uses: ./.github/workflows/desktop.yml
-    secrets: inherit
     permissions:
-      contents: write
+      contents: read
       actions: write
     with:
       version: ${{ needs.prepare.outputs.version }}
       commit: ${{ needs.prepare.outputs.commit }}
       build_date: ${{ needs.prepare.outputs.build_date }}
-      upload: false
       full_desktop_matrix: ${{ needs.prepare.outputs.full_desktop_matrix == 'true' }}
+    secrets:
+      MACOS_RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+      APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+      APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
 
   # Create a Draft release as lyjw131[bot], verify every staged CLI, desktop,
   # and signed-update artifact, upload packages first and update-*.json

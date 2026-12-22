@@ -1,8 +1,7 @@
 name: Build and verify desktop packages
 description: >-
-  Builds desktop packages, verifies code signatures, uploads workflow
-  artifacts, and optionally uploads desktop packages to an existing GitHub
-  Release for one target OS (macOS, Windows, or Linux).
+  Builds desktop packages, verifies code signatures, and uploads workflow
+  artifacts for one target OS (macOS, Windows, or Linux).
 
 inputs:
   target-os:
@@ -29,7 +28,7 @@ inputs:
     required: false
     default: ''
   source-ref:
-    description: 'Optional git ref (SHA or tag) to check out before building; defaults to inputs.version when upload=true'
+    description: 'Optional git ref (SHA or tag) to check out before building'
     required: false
     default: ''
   cache-scope:
@@ -44,12 +43,8 @@ inputs:
     description: 'Optional retention days for the uploaded workflow artifact (0 uses repository default)'
     required: false
     default: '0'
-  upload:
-    description: 'Upload directly to an existing GitHub Release tag when true'
-    required: false
-    default: 'false'
   gh-token:
-    description: 'GitHub token for release upload and Go downloads'
+    description: 'Read-only GitHub token for make desktop and Go downloads'
     required: true
   mygo-updater-public-key:
     description: 'Public key for signed desktop updater manifests'
@@ -86,7 +81,7 @@ inputs:
 
 outputs:
   built:
-    description: '"true" once packaging, verification, and artifact/release uploads complete cleanly'
+    description: '"true" once packaging, verification, and artifact uploads complete cleanly'
     value: ${{ steps.done.outputs.built }}
 
 runs:
@@ -104,10 +99,10 @@ runs:
         fi
 
     - name: Checkout target source
-      if: inputs.source-ref != '' || inputs.upload == 'true'
+      if: inputs.source-ref != ''
       uses: actions/checkout@v7
       with:
-        ref: ${{ inputs.source-ref || inputs.version }}
+        ref: ${{ inputs.source-ref }}
         fetch-depth: 1
 
     - name: Set up Go
@@ -432,25 +427,6 @@ runs:
         retention-days: ${{ inputs.artifact-retention-days }}
         overwrite: true
         if-no-files-found: error
-
-    - name: Upload to the release
-      if: inputs.upload == 'true'
-      shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.gh-token }}
-        VERSION: ${{ inputs.version }}
-      run: |
-        set -eu
-        gh release upload "$VERSION" apps/desktop/out/packages/* --clobber --repo "$GITHUB_REPOSITORY"
-        manifests=()
-        for m in apps/desktop/out/manifests/*.json; do
-          if [ -f "$m" ]; then manifests+=("$m"); fi
-        done
-        if [ "${#manifests[@]}" -gt 0 ]; then
-          # Upload manifests last so installed apps never read a manifest
-          # whose archive or delta is still uploading.
-          gh release upload "$VERSION" "${manifests[@]}" --clobber --repo "$GITHUB_REPOSITORY"
-        fi
 
     - name: Clean up macOS signing keychain
       if: always() && inputs.target-os == 'macOS' && steps.macos-sign.outputs.keychain != ''
