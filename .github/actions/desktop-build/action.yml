@@ -66,6 +66,10 @@ inputs:
     description: 'Password for the Developer ID Application .p12 certificate'
     required: false
     default: ''
+  macos-provisioning-profile:
+    description: 'Base64-encoded Developer ID .provisionprofile for restricted entitlements (Data Protection Keychain)'
+    required: false
+    default: ''
   apple-notary-key:
     description: 'Base64-encoded App Store Connect API .p8 key for notarization'
     required: false
@@ -141,6 +145,7 @@ runs:
         MACOS_SIGNING_IDENTITY: ${{ inputs.macos-signing-identity }}
         MACOS_CERTIFICATE: ${{ inputs.macos-certificate }}
         MACOS_CERTIFICATE_PASSWORD: ${{ inputs.macos-certificate-password }}
+        MACOS_PROVISIONING_PROFILE: ${{ inputs.macos-provisioning-profile }}
         APPLE_NOTARY_KEY: ${{ inputs.apple-notary-key }}
         APPLE_NOTARY_KEY_ID: ${{ inputs.apple-notary-key-id }}
         APPLE_NOTARY_ISSUER_ID: ${{ inputs.apple-notary-issuer-id }}
@@ -231,6 +236,14 @@ runs:
           --keychain "$keychain"
         rm -f "$p8"
 
+        if [ -n "${MACOS_PROVISIONING_PROFILE:-}" ]; then
+          prov="$sign_dir/amdl.provisionprofile"
+          printf '%s' "$MACOS_PROVISIONING_PROFILE" | tr -d '\r\n ' | openssl base64 -d -A > "$prov"
+          chmod 600 "$prov"
+          echo "provisioning_profile=$prov" >> "$GITHUB_OUTPUT"
+          echo "entitlements=macos/entitlements.plist" >> "$GITHUB_OUTPUT"
+        fi
+
         echo "enabled=true" >> "$GITHUB_OUTPUT"
 
     - name: Package
@@ -244,6 +257,8 @@ runs:
         MYGO_UPDATER_PUBLIC_KEY: ${{ inputs.mygo-updater-public-key }}
         MYGO_UPDATER_PRIVATE_KEY: ${{ inputs.mygo-updater-private-key }}
         MACOS_SIGNING_IDENTITY: ${{ steps.macos-sign.outputs.enabled == 'true' && inputs.macos-signing-identity || '' }}
+        MACOS_ENTITLEMENTS: ${{ steps.macos-sign.outputs.enabled == 'true' && steps.macos-sign.outputs.entitlements || '' }}
+        MACOS_PROVISIONING_PROFILE: ${{ steps.macos-sign.outputs.enabled == 'true' && steps.macos-sign.outputs.provisioning_profile || '' }}
         MACOS_NOTARY_PROFILE: ${{ steps.macos-sign.outputs.enabled == 'true' && steps.macos-sign.outputs.profile || '' }}
         NOTARY_KEYCHAIN: ${{ steps.macos-sign.outputs.enabled == 'true' && steps.macos-sign.outputs.keychain || '' }}
       run: |
@@ -311,6 +326,7 @@ runs:
         PLATFORMS: ${{ inputs.platforms }}
         SIGNED_UPDATES: ${{ inputs.mygo-updater-private-key != '' }}
         MACOS_SIGNED: ${{ steps.macos-sign.outputs.enabled == 'true' }}
+        MACOS_PROVISIONING_ENABLED: ${{ steps.macos-sign.outputs.provisioning_profile != '' }}
       run: |
         set -eu
         WORK=$(mktemp -d)
@@ -352,6 +368,16 @@ runs:
                 spctl -a -vv -t exec "$app"
                 xcrun stapler validate "$app"
                 xcrun stapler validate "$dmg"
+                if [ "$MACOS_PROVISIONING_ENABLED" = "true" ]; then
+                  if [ ! -f "$app/Contents/embedded.provisionprofile" ]; then
+                    echo "::error::$dmg is missing Contents/embedded.provisionprofile"
+                    exit 1
+                  fi
+                  if ! codesign -d --entitlements :- "$app" 2>/dev/null | grep -Fq 'keychain-access-groups'; then
+                    echo "::error::$dmg is missing keychain-access-groups entitlement"
+                    exit 1
+                  fi
+                fi
               fi
               if [ -e "$app/Contents/Resources/bin/ffmpeg" ]; then
                 echo "::error::$dmg unexpectedly bundles ffmpeg"
