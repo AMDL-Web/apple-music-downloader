@@ -492,3 +492,75 @@ test('Dockerfile.prebuilt runtime stage stays in sync with deploy/server/Dockerf
     assert.ok(prebuilt.includes(directive), `Dockerfile.prebuilt missing expected runtime directive: ${directive}`);
   }
 });
+
+test('desktop and release workflows enforce least-privilege permissions and explicit secret scoping', () => {
+  const desktopBuildAction = fs.readFileSync(path.join(repoRoot, '.github/actions/desktop-build/action.yml'), 'utf8');
+  const desktopYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop.yml'), 'utf8');
+  const macosRaceYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop-macos-race.yml'), 'utf8');
+  const desktopUploadYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop-upload.yml'), 'utf8');
+  const releaseYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8');
+  const mainYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/main.yml'), 'utf8');
+  const dockerYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/docker-publish.yml'), 'utf8');
+
+  // desktop-build action must not upload to GitHub Releases or expose an upload input.
+  assert.doesNotMatch(desktopBuildAction, /gh release upload/);
+  assert.doesNotMatch(desktopBuildAction, /^\s{2}upload:/m);
+
+  // Build and automated release workflows must contain zero contents: write and zero secrets: inherit.
+  for (const [name, content] of [
+    ['desktop.yml', desktopYml],
+    ['desktop-macos-race.yml', macosRaceYml],
+    ['release.yml', releaseYml],
+    ['main.yml', mainYml],
+  ]) {
+    assert.doesNotMatch(content, /^\s+contents:\s*write\b/m, `${name} must not declare contents: write`);
+    assert.doesNotMatch(content, /secrets:\s*inherit/, `${name} must not use secrets: inherit`);
+  }
+
+  // desktop.yml declares explicit optional secrets for the 8 desktop secrets only.
+  const desktopSecrets = [
+    'MACOS_RUNNER_PROBE_TOKEN',
+    'MYGO_UPDATER_PRIVATE_KEY',
+    'MACOS_SIGNING_IDENTITY',
+    'MACOS_CERTIFICATE',
+    'MACOS_CERTIFICATE_PASSWORD',
+    'APPLE_NOTARY_KEY',
+    'APPLE_NOTARY_KEY_ID',
+    'APPLE_NOTARY_ISSUER_ID',
+  ];
+  for (const secret of desktopSecrets) {
+    assert.match(desktopYml, new RegExp(`^\\s{6}${secret}:`, 'm'), `desktop.yml missing secret declaration ${secret}`);
+    assert.match(releaseYml, new RegExp(`${secret}:\\s*\\$\\{\\{\\s*secrets\\.${secret}\\s*\\}\\}`), `release.yml missing explicit desktop secret ${secret}`);
+    assert.match(desktopUploadYml, new RegExp(`${secret}:\\s*\\$\\{\\{\\s*secrets\\.${secret}\\s*\\}\\}`), `desktop-upload.yml missing explicit desktop secret ${secret}`);
+  }
+
+  // desktop-upload.yml is workflow_dispatch-only, calls desktop.yml read-only, and isolates contents: write to upload.
+  assert.match(desktopUploadYml, /^on:\n  workflow_dispatch:/m);
+  assert.doesNotMatch(desktopUploadYml, /workflow_call:|push:|pull_request:/);
+  assert.doesNotMatch(desktopUploadYml, /secrets:\s*inherit/);
+  const buildIdx = desktopUploadYml.indexOf('\n  build:\n');
+  const uploadIdx = desktopUploadYml.indexOf('\n  upload:\n');
+  assert.ok(buildIdx > 0 && uploadIdx > buildIdx, 'desktop-upload.yml must define build and upload jobs');
+  const buildBlock = desktopUploadYml.slice(buildIdx, uploadIdx);
+  const uploadBlock = desktopUploadYml.slice(uploadIdx);
+  assert.match(buildBlock, /uses:\s*\.\/\.github\/workflows\/desktop\.yml/);
+  assert.match(buildBlock, /contents:\s*read/);
+  assert.match(buildBlock, /actions:\s*write/);
+  assert.doesNotMatch(buildBlock, /contents:\s*write/);
+  assert.match(uploadBlock, /needs:\s*build/);
+  assert.match(uploadBlock, /contents:\s*write/);
+  assert.match(uploadBlock, /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
+  assert.doesNotMatch(uploadBlock, /BOT_PRIVATE_KEY/);
+  const pkgUploadPos = uploadBlock.indexOf('gh release upload "$VERSION" "${packages[@]}"');
+  const manifestUploadPos = uploadBlock.indexOf('gh release upload "$VERSION" "${manifests[@]}"');
+  assert.ok(pkgUploadPos > 0 && manifestUploadPos > pkgUploadPos, 'desktop-upload.yml must upload packages before manifests');
+
+  // docker-publish.yml declares contents: read at workflow level and packages: write only on publish.
+  const dockerJobsIdx = dockerYml.indexOf('\njobs:\n');
+  assert.ok(dockerJobsIdx > 0);
+  const dockerTop = dockerYml.slice(0, dockerJobsIdx);
+  const dockerPublish = dockerYml.slice(dockerJobsIdx);
+  assert.match(dockerTop, /permissions:\n  contents:\s*read\b/);
+  assert.doesNotMatch(dockerTop, /packages:\s*write/);
+  assert.match(dockerPublish, /packages:\s*write/);
+});

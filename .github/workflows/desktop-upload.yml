@@ -1,0 +1,129 @@
+name: Desktop Release Upload
+
+# Manually build desktop packages for an existing GitHub Release tag using the
+# read-only desktop.yml workflow, then upload the staged packages and signed
+# update-*.json manifests to that release from an isolated post-build job.
+#
+# Uses GITHUB_TOKEN with contents: write scoped strictly to the upload job so
+# build runners never receive contents: write and forks can run this workflow
+# without BOT_PRIVATE_KEY.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Existing release tag to build and upload desktop packages to (e.g. v2.2.0-rc.1)'
+        required: true
+        type: string
+      full_desktop_matrix:
+        description: 'Build the full 6-platform desktop matrix even for prereleases/RCs'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build desktop packages
+    uses: ./.github/workflows/desktop.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      version: ${{ inputs.version }}
+      source_ref: ${{ inputs.version }}
+      full_desktop_matrix: ${{ inputs.full_desktop_matrix }}
+    secrets:
+      MACOS_RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+      APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+      APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+
+  upload:
+    name: Upload desktop packages to release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout desktop release matrix script
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts/desktop-release-matrix.mjs
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Resolve desktop release matrix
+        id: desktop_plan
+        env:
+          VERSION: ${{ inputs.version }}
+          FULL_DESKTOP_MATRIX: ${{ inputs.full_desktop_matrix }}
+        run: node .github/scripts/desktop-release-matrix.mjs
+
+      - name: Download desktop artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: 'desktop-*'
+          path: staged
+
+      - name: Upload desktop packages and manifests to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          DESKTOP_ARTIFACT_DIRS: ${{ steps.desktop_plan.outputs.artifact_dirs }}
+        run: |
+          set -eu
+          mkdir -p upload/packages upload/manifests
+
+          staged_desktop_dirs=$(find staged -mindepth 1 -maxdepth 1 -type d -name 'desktop-*' -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')
+          expected_desktop_dirs=$(printf '%s\n' $DESKTOP_ARTIFACT_DIRS | sort | tr '\n' ' ' | sed 's/ $//')
+          if [ "$staged_desktop_dirs" != "$expected_desktop_dirs" ]; then
+            echo "::error::staged desktop artifact dirs ($staged_desktop_dirs) != expected ($expected_desktop_dirs)"
+            exit 1
+          fi
+
+          for os_dir in $DESKTOP_ARTIFACT_DIRS; do
+            for pkg in "staged/$os_dir/packages/"*; do
+              if [ -f "$pkg" ]; then cp "$pkg" upload/packages/; fi
+            done
+            if [ -d "staged/$os_dir/manifests" ]; then
+              for m in "staged/$os_dir/manifests/"*.json; do
+                if [ -f "$m" ]; then cp "$m" upload/manifests/; fi
+              done
+            fi
+          done
+
+          packages=()
+          for p in upload/packages/*; do
+            if [ -f "$p" ]; then packages+=("$p"); fi
+          done
+          if [ "${#packages[@]}" -eq 0 ]; then
+            echo "::error::no desktop packages staged for upload"
+            exit 1
+          fi
+
+          # Upload installers, update archives, and deltas first.
+          gh release upload "$VERSION" "${packages[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+
+          # Upload update-*.json manifests last so installed apps never read a
+          # manifest whose archive or delta is still uploading.
+          manifests=()
+          for m in upload/manifests/update-*.json; do
+            if [ -f "$m" ]; then manifests+=("$m"); fi
+          done
+          if [ "${#manifests[@]}" -gt 0 ]; then
+            gh release upload "$VERSION" "${manifests[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          fi

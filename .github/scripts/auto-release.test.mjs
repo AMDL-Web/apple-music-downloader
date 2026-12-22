@@ -248,12 +248,13 @@ test('main.yml, ci.yml, and release.yml keep the unified main pipeline contracts
 
   assert.match(mainYml, /uses:\s*\.\/\.github\/workflows\/ci\.yml/);
   assert.match(mainYml, /uses:\s*\.\/\.github\/workflows\/release\.yml/);
-  assert.match(mainYml, /secrets:\s*inherit/);
+  assert.doesNotMatch(mainYml, /secrets:\s*inherit/, 'main.yml must not use secrets: inherit');
+  assert.doesNotMatch(mainYml, /^\s+contents:\s*write\b/m, 'main.yml must not grant contents: write');
   assert.match(mainYml, /group:\s*amdl-web-demo-r2/);
   assert.match(mainYml, /name:\s*github-pages/);
   assert.match(mainYml, /context:\s*"Web Demo \/ demo\.amdl\.dev"/);
   assert.match(mainYml, /context:\s*"Pages \/ amdl\.dev"/);
-  for (const perm of ['contents: write', 'actions: write', 'packages: write', 'deployments: write', 'statuses: write']) {
+  for (const perm of ['contents: read', 'actions: write', 'packages: write', 'deployments: write', 'statuses: write']) {
     assert.ok(mainYml.includes(perm), `main.yml missing caller permission: ${perm}`);
   }
 
