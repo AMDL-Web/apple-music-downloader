@@ -44,7 +44,7 @@ url=http://127.0.0.1:$port
 fail=0
 pids=()
 # Invoked indirectly via EXIT trap below.
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 cleanup() {
 	local p
 	for p in "${pids[@]:-}"; do
