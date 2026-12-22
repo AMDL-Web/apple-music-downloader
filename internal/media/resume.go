@@ -3,8 +3,11 @@ package media
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
+
+	"amdl/internal/ids"
 
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
@@ -58,6 +61,37 @@ func cleanupResumeOwner(dir, owner string) {
 		return
 	}
 	_ = os.RemoveAll(resumeOwnerDir(dir, owner))
+}
+
+// detachResumeOwner atomically moves owner's deterministic resume directory to
+// a unique sibling trash path under dir and returns a closure that removes the
+// detached directory outside any lock. The trash path keeps resumeOwnerPrefix
+// so CleanupStaleResume reclaims it if the process crashes before the returned
+// closure runs. If nothing exists at the owner path, it returns nil. If rename
+// fails for any other reason, it falls back to removing the directory in place
+// before returning nil so a concurrent re-add of the same owner cannot race
+// with the removal.
+func detachResumeOwner(dir, owner string) func() {
+	return detachResumeOwnerWith(dir, owner, renameReplace)
+}
+
+func detachResumeOwnerWith(dir, owner string, rename func(oldPath, newPath string) error) func() {
+	if dir == "" || owner == "" {
+		return nil
+	}
+	src := resumeOwnerDir(dir, owner)
+	dst := filepath.Join(dir, resumeOwnerPrefix+ids.NewID("trash"))
+	err := rename(src, dst)
+	if err == nil {
+		return func() {
+			_ = os.RemoveAll(dst)
+		}
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	_ = os.RemoveAll(src)
+	return nil
 }
 
 // cleanupEmptyResumeOwner removes the owner's resume directory only when it is

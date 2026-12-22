@@ -84,7 +84,7 @@ func (m *Manager) RecordPin(ctx context.Context, kind domain.ResourceKind, id st
 // and hook, wait list, worker wake. The run takes the record's priority class
 // and overrides. It returns the run and whether it is new; an existing active
 // run comes back with false. ErrQueueFull leaves the record to the picker.
-// Caller holds m.mu.
+// Caller holds coordMu.
 func (m *Manager) queueRecordRunLocked(ctx context.Context, kind domain.ResourceKind, id string, trigger domain.RunTrigger, plan *Plan) (domain.Job, bool, error) {
 	if active, found, err := m.store.ActiveRunID(ctx, kind, id); err != nil {
 		return domain.Job{}, false, err
@@ -92,7 +92,10 @@ func (m *Manager) queueRecordRunLocked(ctx context.Context, kind domain.Resource
 		job, err := m.store.GetJob(ctx, active)
 		return job, false, err
 	}
-	if m.waiting.admitted() >= m.capacity {
+	m.stateMu.Lock()
+	full := m.waiting.admitted() >= m.capacity
+	m.stateMu.Unlock()
+	if full {
 		return domain.Job{}, false, ErrQueueFull
 	}
 	rec, err := m.recordStatus(ctx, kind, id)
@@ -133,14 +136,27 @@ func (m *Manager) queueRecordRunLocked(ctx context.Context, kind domain.Resource
 }
 
 // admittedLocked announces a run just inserted as queued: job_queued event
-// and hook, wait list, worker wake. Caller holds m.mu, so a worker cannot
-// claim the run before its job_queued hook is dispatched.
+// and hook, wait list, worker wake. Caller holds coordMu (not stateMu), so a
+// worker cannot claim the run before its job_queued event is persisted and
+// its hook is dispatched.
 func (m *Manager) admittedLocked(ctx context.Context, job domain.Job) {
 	// Best effort once the row is committed: the run must still join the wait
 	// list, or it would sit queued until restart.
 	message := "job queued"
-	if err := m.Event(ctx, domain.Event{JobID: job.ID, Type: domain.EventJobQueued, Message: message, Payload: domain.MarshalEventPayload(job, map[string]any{"message": message})}); err != nil {
+	stored, err := m.store.AddEvent(ctx, domain.Event{
+		JobID:   job.ID,
+		Type:    domain.EventJobQueued,
+		Message: message,
+		Payload: domain.MarshalEventPayload(job, map[string]any{"message": message}),
+	})
+	if err != nil {
 		logging.FromContext(ctx, m.logger).Error("record job_queued event", "job_id", job.ID, "error", err)
+	}
+	m.stateMu.Lock()
+	m.waiting.add(job.ID, false)
+	m.stateMu.Unlock()
+	if err == nil {
+		m.hub.Publish(stored)
 	}
 	// Ordering between the job_queued hook and a later terminal hook is best
 	// effort only: both are independent async deliveries. Skip hookRun DB
@@ -148,7 +164,6 @@ func (m *Manager) admittedLocked(ctx context.Context, job domain.Job) {
 	if m.hooks.WouldDispatch(string(domain.EventJobQueued), job) {
 		m.hooks.DispatchRun(string(domain.EventJobQueued), job, nil, m.hookRun(ctx, job, nil))
 	}
-	m.waiting.add(job.ID, false)
 	m.wake.broadcast()
 	if job.Title == "" {
 		m.prefetchWake.broadcast()
@@ -221,8 +236,8 @@ func (m *Manager) addAlbum(ctx context.Context, add db.AlbumAdd, trigger domain.
 			m.recordChanged(ctx, domain.ResourceAlbum, add.ID)
 		}
 	}()
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.coordMu.Lock()
+	defer m.coordMu.Unlock()
 	before, err := m.store.GetAlbum(ctx, add.ID)
 	if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
 		return "", domain.Job{}, err
@@ -252,7 +267,7 @@ func (m *Manager) addAlbum(ctx context.Context, add db.AlbumAdd, trigger domain.
 // user asked to download again pending, as a retry does, so the add queues a
 // run for them instead of leaving them to the retry schedule or to a reset.
 // songIDs limits it to those tracks. A record with an active run is left as
-// is: the add reports that run. Caller holds m.mu.
+// is: the add reports that run. Caller holds coordMu.
 func (m *Manager) rearmLocked(ctx context.Context, kind domain.ResourceKind, id string, songIDs []string, now time.Time) error {
 	_, err := m.store.ResetFiles(ctx, db.FileReset{
 		Kind: kind, ID: id, SongIDs: songIDs,
@@ -265,9 +280,11 @@ func (m *Manager) rearmLocked(ctx context.Context, kind domain.ResourceKind, id 
 }
 
 // afterAddLocked queues a run for a record just added when it needs one and
-// is not paused. Caller holds m.mu.
+// is not paused. Caller holds coordMu.
 func (m *Manager) afterAddLocked(ctx context.Context, kind domain.ResourceKind, id string, trigger domain.RunTrigger, now time.Time) (AddOutcome, domain.Job, error) {
+	m.stateMu.Lock()
 	delete(m.backoff, recordKey{kind, id})
+	m.stateMu.Unlock()
 	rec, err := m.recordStatus(ctx, kind, id)
 	if err != nil {
 		return "", domain.Job{}, err
@@ -314,7 +331,7 @@ func (m *Manager) afterAddLocked(ctx context.Context, kind domain.ResourceKind, 
 // recatalogLocked clears a record's not_in_storefront or gone mark when the
 // user asks for it again: only a run's read can find it again, and the mark
 // kept every run from starting. A run whose read still finds nothing marks
-// it again. Caller holds m.mu.
+// it again. Caller holds coordMu.
 func (m *Manager) recatalogLocked(ctx context.Context, kind domain.ResourceKind, id string, state domain.CatalogState, now time.Time) (domain.CatalogState, error) {
 	if state == domain.CatalogOK {
 		return state, nil
@@ -375,9 +392,9 @@ func (m *Manager) awaitRunEnd(ctx context.Context, jobID string) {
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		m.mu.Lock()
+		m.stateMu.Lock()
 		busy := m.cancels[jobID] != nil || m.finalizing[jobID] || m.hooks.Pending(jobID)
-		m.mu.Unlock()
+		m.stateMu.Unlock()
 		if !busy {
 			return
 		}
@@ -400,9 +417,9 @@ func (m *Manager) Resume(ctx context.Context, kind domain.ResourceKind, id strin
 		return err
 	}
 	defer m.recordChanged(ctx, kind, id)
-	m.mu.Lock()
+	m.coordMu.Lock()
 	_, _, err := m.afterAddLocked(ctx, kind, id, domain.TriggerManual, now)
-	m.mu.Unlock()
+	m.coordMu.Unlock()
 	m.pickWake.broadcast()
 	return err
 }
@@ -460,14 +477,16 @@ func (m *Manager) Reset(ctx context.Context, r ResetRequest) (ResetResult, error
 
 func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error) {
 	now := time.Now().UTC()
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.coordMu.Lock()
+	defer m.coordMu.Unlock()
 	if _, found, err := m.store.ActiveRunID(ctx, r.Kind, r.ID); err != nil {
 		return ResetResult{}, err
 	} else if found {
 		return ResetResult{}, db.ErrRunActive
 	}
+	m.stateMu.Lock()
 	delete(m.backoff, recordKey{r.Kind, r.ID})
+	m.stateMu.Unlock()
 	var result ResetResult
 	var plan *Plan
 	switch r.What {
@@ -535,19 +554,22 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 // DownloadNow moves a queued run to the front of the run order with the
 // highest priority class (domain.PriorityNow).
 func (m *Manager) DownloadNow(ctx context.Context, jobID string) (domain.Job, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.coordMu.Lock()
 	job, err := m.store.GetJob(ctx, jobID)
 	if err != nil {
+		m.coordMu.Unlock()
 		return domain.Job{}, err
 	}
 	if job.Status != domain.JobQueued {
+		m.coordMu.Unlock()
 		return domain.Job{}, fmt.Errorf("%w: %s", db.ErrJobNotQueued, jobID)
 	}
 	if err := m.store.SetRunPriority(ctx, jobID, domain.PriorityNow); err != nil {
+		m.coordMu.Unlock()
 		return domain.Job{}, err
 	}
 	moved, events, err := m.store.MoveQueuedJob(ctx, jobID, db.Placement{Edge: db.EdgeFirst})
+	m.coordMu.Unlock()
 	if err != nil {
 		return domain.Job{}, err
 	}
@@ -561,7 +583,7 @@ func (m *Manager) DownloadNow(ctx context.Context, jobID string) (domain.Job, er
 // called (tests).
 // recordChanged tells the overview feed that a record changed outside its
 // runs (domain.EventRecordChanged). The change itself is already stored, so
-// a failed write is logged, not returned. Call it without m.mu held.
+// a failed write is logged, not returned. Call it without coordMu or stateMu held.
 func (m *Manager) recordChanged(ctx context.Context, kind domain.ResourceKind, id string) {
 	ev, err := m.store.AddRecordChange(context.WithoutCancel(ctx), kind, id)
 	if err != nil {
@@ -574,7 +596,7 @@ func (m *Manager) recordChanged(ctx context.Context, kind domain.ResourceKind, i
 }
 
 // recordsChanged records record_changed events for all refs in one transaction
-// and publishes them to the hub. Call it without m.mu held.
+// and publishes them to the hub. Call it without coordMu or stateMu held.
 func (m *Manager) recordsChanged(ctx context.Context, refs []domain.ResourceRef) {
 	if len(refs) == 0 {
 		return

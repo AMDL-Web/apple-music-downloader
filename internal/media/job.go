@@ -265,6 +265,14 @@ func (d *Downloader) CleanupRecordArtifacts(kind domain.ResourceKind, id string)
 	cleanupResumeOwner(d.baseConfig().Download.TempDir, recordResumeOwner(kind, id))
 }
 
+// DetachRecordArtifacts implements jobs.RecordArtifactDetacher: it atomically
+// moves the record's deterministic resume directory to a unique trash path so
+// the manager can release coordMu before running os.RemoveAll without racing a
+// concurrent re-add of the same record.
+func (d *Downloader) DetachRecordArtifacts(kind domain.ResourceKind, id string) func() {
+	return detachResumeOwner(d.baseConfig().Download.TempDir, recordResumeOwner(kind, id))
+}
+
 // resumeOwner owns a run's resume checkpoints: the record for a record run, so
 // they outlive a pause, a failed run and a restart and the record's next run
 // resumes them; the run itself for a one-off run.
