@@ -575,6 +575,9 @@ func (a *App) PanelOpened() {
 }
 
 func (a *App) syncAppFields() {
+	if a.Screen == ScreenSetup && a.linkOver {
+		a.linkOver = false
+	}
 	a.sig.screen.Set(a.Screen)
 	a.sig.tab.Set(a.Tab)
 	a.sig.theme.Set(a.effectiveTheme())

@@ -48,10 +48,6 @@ func (a *App) linkTarget(root ui.Element) {
 	})
 	ui.Effect(func() {
 		if a.sig.screen.Get() == ScreenSetup {
-			if a.linkOver {
-				a.linkOver = false
-				a.sig.linkOver.Set(false)
-			}
 			root.OnDataDrop(transfer.DropOptions{}, nil)
 			return
 		}
