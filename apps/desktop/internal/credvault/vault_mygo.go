@@ -28,6 +28,8 @@ func (v *mygoVault) Mode() credstore.ProtectionMode {
 	return credstore.ModeLinuxSecretService
 }
 
+func (v *mygoVault) Scope() string { return v.service }
+
 func (v *mygoVault) Get(key string) ([]byte, error) {
 	b, err := mygo.Secrets.Service(v.service).Get(key)
 	if err != nil {

@@ -35,13 +35,13 @@ func NewDarwinDataProtectionVault(service string) Vault {
 }
 
 func (v *darwinDPVault) Mode() ProtectionMode { return ModeKeychainDataProtection }
+func (v *darwinDPVault) Scope() string        { return v.service }
 
 type darwinSecurityAPI struct {
 	err error
 
 	// CoreFoundation functions
 	cfRelease                     uintptr
-	cfGetRetainCount              uintptr
 	cfDictCreateMutable           uintptr
 	cfDictSetValue                uintptr
 	cfStringCreateWithBytes       uintptr
@@ -53,7 +53,6 @@ type darwinSecurityAPI struct {
 	cfDataGetLength               uintptr
 	cfDataGetBytePtr              uintptr
 	cfDataGetMutableBytePtr       uintptr
-	mallocSize                    uintptr
 
 	// CoreFoundation constants
 	cfKeyCallBacks   uintptr
@@ -109,7 +108,6 @@ var loadDarwinSecurity = sync.OnceValue(func() *darwinSecurityAPI {
 
 	api := &darwinSecurityAPI{
 		cfRelease:                     sym(cfLib, "CFRelease"),
-		cfGetRetainCount:              sym(cfLib, "CFGetRetainCount"),
 		cfDictCreateMutable:           sym(cfLib, "CFDictionaryCreateMutable"),
 		cfDictSetValue:                sym(cfLib, "CFDictionarySetValue"),
 		cfStringCreateWithBytes:       sym(cfLib, "CFStringCreateWithBytes"),
@@ -121,7 +119,6 @@ var loadDarwinSecurity = sync.OnceValue(func() *darwinSecurityAPI {
 		cfDataGetLength:               sym(cfLib, "CFDataGetLength"),
 		cfDataGetBytePtr:              sym(cfLib, "CFDataGetBytePtr"),
 		cfDataGetMutableBytePtr:       sym(cfLib, "CFDataGetMutableBytePtr"),
-		mallocSize:                    sym(purego.RTLD_DEFAULT, "malloc_size"),
 
 		cfKeyCallBacks:   sym(cfLib, "kCFTypeDictionaryKeyCallBacks"),
 		cfValueCallBacks: sym(cfLib, "kCFTypeDictionaryValueCallBacks"),
@@ -215,24 +212,6 @@ func (api *darwinSecurityAPI) wipeMutableData(d uintptr) {
 	clear(unsafe.Slice(*(**byte)(unsafe.Pointer(&p)), n))
 }
 
-func (api *darwinSecurityAPI) wipeReadData(d uintptr) {
-	if d == 0 {
-		return
-	}
-	if rc, _, _ := purego.SyscallN(api.cfGetRetainCount, d); rc != 1 {
-		return
-	}
-	n, _, _ := purego.SyscallN(api.cfDataGetLength, d)
-	p, _, _ := purego.SyscallN(api.cfDataGetBytePtr, d)
-	if n == 0 || p == 0 {
-		return
-	}
-	size, _, _ := purego.SyscallN(api.mallocSize, d)
-	if size > 0 && p >= d && p-d <= size && n <= size-(p-d) {
-		clear(unsafe.Slice(*(**byte)(unsafe.Pointer(&p)), n))
-	}
-}
-
 func (api *darwinSecurityAPI) newDataProtectionQuery(service, key string) (uintptr, error) {
 	dict, _, _ := purego.SyscallN(api.cfDictCreateMutable, 0, 8, api.cfKeyCallBacks, api.cfValueCallBacks)
 	if dict == 0 {
@@ -317,10 +296,7 @@ func (v *darwinDPVault) Get(key string) ([]byte, error) {
 	if out == 0 {
 		return nil, errors.New("credstore: keychain read returned empty result")
 	}
-	defer func() {
-		api.wipeReadData(out)
-		api.release(out)
-	}()
+	defer api.release(out)
 
 	n, _, _ := purego.SyscallN(api.cfDataGetLength, out)
 	if n == 0 {

@@ -12,7 +12,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/account"
 )
@@ -181,23 +183,31 @@ func TestEnvKeyFormatsConflictsAndPermWarning(t *testing.T) {
 		t.Fatalf("b64 env store failed to open raw file ciphertext: %v", err)
 	}
 
-	// 2. Conflicting env combinations must fail fast.
+	// 2. Conflicting or explicitly empty env vars must fail fast.
 	for name, env := range map[string][]string{
-		"key_file + key":         {"AMDL_CREDENTIALS_KEY_FILE=" + rawPath, "AMDL_CREDENTIALS_KEY=" + hex.EncodeToString(key)},
-		"storage=file + key":     {"AMDL_CREDENTIAL_STORAGE=file", "AMDL_CREDENTIALS_KEY=" + hex.EncodeToString(key)},
-		"storage=file + file":    {"AMDL_CREDENTIAL_STORAGE=file", "AMDL_CREDENTIALS_KEY_FILE=" + rawPath},
-		"unknown storage":        {"AMDL_CREDENTIAL_STORAGE=magic"},
-		"invalid env key length": {"AMDL_CREDENTIALS_KEY=deadbeef"},
+		"key_file + key":          {"AMDL_CREDENTIALS_KEY_FILE=" + rawPath, "AMDL_CREDENTIALS_KEY=" + hex.EncodeToString(key)},
+		"storage=file + key":      {"AMDL_CREDENTIAL_STORAGE=file", "AMDL_CREDENTIALS_KEY=" + hex.EncodeToString(key)},
+		"storage=file + file":     {"AMDL_CREDENTIAL_STORAGE=file", "AMDL_CREDENTIALS_KEY_FILE=" + rawPath},
+		"unknown storage":         {"AMDL_CREDENTIAL_STORAGE=magic"},
+		"invalid env key length":  {"AMDL_CREDENTIALS_KEY=deadbeef"},
+		"empty env key":           {"AMDL_CREDENTIALS_KEY="},
+		"whitespace env key":      {"AMDL_CREDENTIALS_KEY=   "},
+		"empty env key file":      {"AMDL_CREDENTIALS_KEY_FILE="},
+		"whitespace env key file": {"AMDL_CREDENTIALS_KEY_FILE= \t "},
+		"empty storage":           {"AMDL_CREDENTIAL_STORAGE="},
 	} {
 		if _, err := Open(OpenOptions{StateDir: t.TempDir(), Env: env}); err == nil {
 			t.Errorf("%s: Open succeeded, want fail-fast error", name)
 		}
 	}
 
-	// 3. Broad file mode warning on Unix.
+	// 3. Broad file mode warning on Unix (explicit Chmod guards against strict umask).
 	if runtime.GOOS != "windows" {
 		broadPath := filepath.Join(t.TempDir(), "broad.key")
-		if err := os.WriteFile(broadPath, key, 0o644); err != nil {
+		if err := os.WriteFile(broadPath, key, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(broadPath, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		var logBuf bytes.Buffer
@@ -275,5 +285,123 @@ func TestVaultDegradationNeverOverwritesAndHandlesCreateRace(t *testing.T) {
 				t.Fatalf("vault.Create called %d times on %s, must be 0", v.creates, tc.name)
 			}
 		})
+	}
+}
+
+func TestTruncatedEnvelopeRejectedAsCorruptInActiveAndDegradedModes(t *testing.T) {
+	t.Parallel()
+	key := bytes.Repeat([]byte{0x6B}, 32)
+	active, err := Open(OpenOptions{
+		StateDir: t.TempDir(),
+		Env:      []string{"AMDL_CREDENTIALS_KEY=" + hex.EncodeToString(key)},
+	})
+	if err != nil {
+		t.Fatalf("Open(active): %v", err)
+	}
+	defer active.Close()
+
+	degraded, err := Open(OpenOptions{
+		StateDir: t.TempDir(),
+		Env:      []string{"AMDL_CREDENTIAL_STORAGE=file"},
+	})
+	if err != nil {
+		t.Fatalf("Open(degraded): %v", err)
+	}
+	defer degraded.Close()
+
+	sealed, err := active.Codec().Seal(account.PurposeSession, []byte(`{"dsid":"123"}`))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+
+	corrupted := map[string][]byte{
+		"missing_last_byte": sealed[:len(sealed)-1],
+		"half_truncated":    sealed[:len(sealed)/2],
+		"broken_syntax":     []byte(`{"$amdl_enc":1,"alg":"aes-256-gcm",`),
+	}
+	for modeName, st := range map[string]*Store{"active": active, "degraded": degraded} {
+		for caseName, raw := range corrupted {
+			if _, err := st.Codec().Open(account.PurposeSession, raw); !errors.Is(err, account.ErrCredentialCorrupt) {
+				t.Errorf("%s/%s: Open err = %v, want ErrCredentialCorrupt", modeName, caseName, err)
+			}
+		}
+	}
+}
+
+type scopedStubVault struct {
+	*stubVault
+	scope string
+}
+
+func (v *scopedStubVault) Scope() string { return v.scope }
+
+func TestSharedVaultScopeSerializesAcrossDistinctStateDirs(t *testing.T) {
+	t.Parallel()
+	scope := "test-scope-" + t.Name()
+	var inCritical atomic.Int32
+	var maxConcurrent atomic.Int32
+	base := newStubVault(ModeLinuxSecretService)
+	base.getFn = func(key string) ([]byte, error) {
+		cur := inCritical.Add(1)
+		for {
+			prev := maxConcurrent.Load()
+			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+		inCritical.Add(-1)
+		base.mu.Lock()
+		defer base.mu.Unlock()
+		b, ok := base.items[key]
+		if !ok {
+			return nil, ErrSecretNotFound
+		}
+		return append([]byte(nil), b...), nil
+	}
+	// Simulate a non-atomic Set-like Create (as on OS stores without CAS) to prove
+	// the shared vault file lock prevents overwrites across distinct StateDirs.
+	base.createFn = func(key string, value []byte) error {
+		time.Sleep(15 * time.Millisecond)
+		base.mu.Lock()
+		defer base.mu.Unlock()
+		base.items[key] = append([]byte(nil), value...)
+		return nil
+	}
+	v := &scopedStubVault{stubVault: base, scope: scope}
+
+	const workers = 4
+	stores := make([]*Store, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range workers {
+		dir := t.TempDir() // distinct StateDir per worker!
+		wg.Add(1)
+		go func(idx int, stateDir string) {
+			defer wg.Done()
+			<-start
+			stores[idx], errs[idx] = Open(OpenOptions{StateDir: stateDir, Vault: v})
+		}(i, dir)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("worker %d Open: %v", i, err)
+		}
+		defer stores[i].Close()
+	}
+	if maxConcurrent.Load() != 1 {
+		t.Fatalf("max concurrent vault access across distinct StateDirs = %d, want 1", maxConcurrent.Load())
+	}
+	if base.creates != 1 {
+		t.Fatalf("vault.Create called %d times across distinct StateDirs, want 1", base.creates)
+	}
+	for i := 1; i < workers; i++ {
+		if stores[i].kid != stores[0].kid {
+			t.Fatalf("worker %d KID %q != worker 0 KID %q", i, stores[i].kid, stores[0].kid)
+		}
 	}
 }

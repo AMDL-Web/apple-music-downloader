@@ -70,6 +70,13 @@ type Vault interface {
 	Delete(key string) error
 }
 
+// VaultScopeProvider may optionally be implemented by a shared OS Vault to
+// report its keyring namespace (for example, service identifier) so
+// cross-process locking serializes KEK creation across distinct StateDir paths.
+type VaultScopeProvider interface {
+	Scope() string
+}
+
 // OpenOptions configures [Open].
 type OpenOptions struct {
 	StateDir     string
@@ -101,28 +108,34 @@ type aeadEnvelope struct {
 // Open resolves the credential protection mode (env key file / env key / OS
 // vault / file_0600 fallback) under a cross-process lock in StateDir.
 func Open(opts OpenOptions) (*Store, error) {
-	keyFile, keyVal, storage := parseCredentialEnv(opts.Env)
+	keyFile, hasKeyFile, keyVal, hasKeyVal, storage, hasStorage := parseCredentialEnv(opts.Env)
 
-	if keyFile != "" && keyVal != "" {
+	if hasKeyFile && hasKeyVal {
 		return nil, fmt.Errorf("credstore: %s and %s cannot both be set", envCredentialsKeyFile, envCredentialsKey)
 	}
-	if storage != "" {
+	if hasStorage {
 		if storage != "file" {
 			return nil, fmt.Errorf("credstore: unsupported %s value %q (supported: file)", envCredentialStorage, storage)
 		}
-		if keyFile != "" || keyVal != "" {
+		if hasKeyFile || hasKeyVal {
 			return nil, fmt.Errorf("credstore: %s=file cannot be combined with %s or %s", envCredentialStorage, envCredentialsKeyFile, envCredentialsKey)
 		}
 		return &Store{status: Status{Mode: ModeFile0600}}, nil
 	}
-	if keyFile != "" {
+	if hasKeyFile {
+		if keyFile == "" {
+			return nil, fmt.Errorf("credstore: %s is set but empty", envCredentialsKeyFile)
+		}
 		kek, err := loadKeyFile(keyFile, opts.Logger)
 		if err != nil {
 			return nil, err
 		}
 		return newEncryptedStore(ModeEnvKey, kek)
 	}
-	if keyVal != "" {
+	if hasKeyVal {
+		if keyVal == "" {
+			return nil, fmt.Errorf("credstore: %s is set but empty", envCredentialsKey)
+		}
 		kek, err := parseEncodedKey(keyVal)
 		if err != nil {
 			return nil, fmt.Errorf("credstore: invalid %s: %w", envCredentialsKey, err)
@@ -137,7 +150,12 @@ func Open(opts OpenOptions) (*Store, error) {
 }
 
 func openWithVault(opts OpenOptions) (*Store, error) {
-	unlock, err := acquireStoreLock(opts.StateDir)
+	keyName := strings.TrimSpace(opts.KeyName)
+	if keyName == "" {
+		keyName = DefaultKeyName
+	}
+
+	unlock, err := acquireVaultLocks(opts.StateDir, opts.Vault, keyName)
 	if err != nil {
 		if opts.Logger != nil {
 			opts.Logger.Warn("credential store lock unavailable; degrading to file_0600", "error", err)
@@ -145,11 +163,6 @@ func openWithVault(opts OpenOptions) (*Store, error) {
 		return &Store{status: Status{Mode: ModeFile0600, DegradedReason: "vault_unavailable"}}, nil
 	}
 	defer unlock()
-
-	keyName := strings.TrimSpace(opts.KeyName)
-	if keyName == "" {
-		keyName = DefaultKeyName
-	}
 
 	kek, err := opts.Vault.Get(keyName)
 	if err == nil {
@@ -264,7 +277,7 @@ func buildAAD(purpose, kid string) []byte {
 	return b
 }
 
-func parseCredentialEnv(environ []string) (keyFile, keyVal, storage string) {
+func parseCredentialEnv(environ []string) (keyFile string, hasKeyFile bool, keyVal string, hasKeyVal bool, storage string, hasStorage bool) {
 	ci := runtime.GOOS == "windows"
 	for _, kv := range environ {
 		name, val, ok := strings.Cut(kv, "=")
@@ -277,13 +290,16 @@ func parseCredentialEnv(environ []string) (keyFile, keyVal, storage string) {
 		switch name {
 		case envCredentialsKeyFile:
 			keyFile = strings.TrimSpace(val)
+			hasKeyFile = true
 		case envCredentialsKey:
 			keyVal = strings.TrimSpace(val)
+			hasKeyVal = true
 		case envCredentialStorage:
 			storage = strings.ToLower(strings.TrimSpace(val))
+			hasStorage = true
 		}
 	}
-	return keyFile, keyVal, storage
+	return keyFile, hasKeyFile, keyVal, hasKeyVal, storage, hasStorage
 }
 
 func loadKeyFile(path string, logger *slog.Logger) ([]byte, error) {
@@ -330,15 +346,64 @@ func parseEncodedKey(raw string) ([]byte, error) {
 	return nil, fmt.Errorf("expected 32 raw bytes, 64-char hex, or base64 encoding of 32 bytes")
 }
 
-func acquireStoreLock(stateDir string) (func(), error) {
-	dir := strings.TrimSpace(stateDir)
-	if dir == "" {
-		return func() {}, nil
+func acquireVaultLocks(stateDir string, vault Vault, keyName string) (func(), error) {
+	var unlocks []func()
+	releaseAll := func() {
+		for i := len(unlocks) - 1; i >= 0; i-- {
+			unlocks[i]()
+		}
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+
+	// When a shared OS vault exposes its namespace scope (service name), take
+	// a host-wide lock keyed by (mode, scope, keyName) first so processes with
+	// different StateDir paths still serialize first-boot Get -> Create.
+	if sp, ok := vault.(VaultScopeProvider); ok && sp != nil {
+		if scope := strings.TrimSpace(sp.Scope()); scope != "" {
+			lockPath, err := sharedVaultLockPath(vault.Mode(), scope, keyName)
+			if err != nil {
+				return nil, err
+			}
+			u, err := acquireLockAt(lockPath)
+			if err != nil {
+				return nil, err
+			}
+			unlocks = append(unlocks, u)
+		}
+	}
+
+	if dir := strings.TrimSpace(stateDir); dir != "" {
+		u, err := acquireLockAt(filepath.Join(dir, "credstore.lock"))
+		if err != nil {
+			releaseAll()
+			return nil, err
+		}
+		unlocks = append(unlocks, u)
+	}
+
+	return releaseAll, nil
+}
+
+func sharedVaultLockPath(mode ProtectionMode, scope, keyName string) (string, error) {
+	h := sha256.New()
+	_, _ = h.Write([]byte(string(mode)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(scope))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(keyName))
+	tag := hex.EncodeToString(h.Sum(nil)[:16])
+
+	baseDir, err := os.UserCacheDir()
+	if err == nil && strings.TrimSpace(baseDir) != "" {
+		return filepath.Join(baseDir, "AMDL", "locks", "credstore-"+tag+".lock"), nil
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("amdl-credstore-%d", os.Getuid()), "credstore-"+tag+".lock"), nil
+}
+
+func acquireLockAt(lockPath string) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "credstore.lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -426,6 +491,9 @@ func (c *storeCodec) Seal(purpose string, plaintext []byte) ([]byte, error) {
 
 func (c *storeCodec) Open(purpose string, raw []byte) ([]byte, error) {
 	if !account.IsEncryptedEnvelope(raw) {
+		if hasMalformedEnvelopeMarker(raw) {
+			return nil, fmt.Errorf("%w: truncated or malformed encrypted envelope", account.ErrCredentialCorrupt)
+		}
 		return bytes.Clone(raw), nil
 	}
 
@@ -471,4 +539,18 @@ func (c *storeCodec) Open(purpose string, raw []byte) ([]byte, error) {
 		return nil, fmt.Errorf("%w: authentication failed", account.ErrCredentialCorrupt)
 	}
 	return plain, nil
+}
+
+// hasMalformedEnvelopeMarker detects truncated or syntactically broken JSON
+// payloads carrying the "$amdl_enc" envelope marker so they are never treated
+// as plaintext and silently overwritten.
+func hasMalformedEnvelopeMarker(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
+	if json.Valid(trimmed) {
+		return false
+	}
+	return bytes.Contains(trimmed, []byte(`"$amdl_enc"`))
 }

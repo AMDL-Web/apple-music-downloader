@@ -133,12 +133,14 @@ func TestAccountCredentialProtectionReadOnlyAndLocalActions(t *testing.T) {
 		t.Fatalf("ExportAccountBundle selector = %q, want a1", exportedSelector)
 	}
 
-	// Locked account menu must NOT offer Export credentials….
+	// Locked account menu must hide Make default, Manage devices, Export credentials, and Remove….
 	if err := tt.Click("More actions for locked@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if tt.HasText("Export credentials…") {
-		t.Fatalf("locked account menu unexpectedly offered Export credentials…: %q", tt.Texts())
+	for _, forbidden := range []string{"Export credentials…", "Make default", "Manage devices…", "Remove…"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("locked account menu unexpectedly offered %q: %q", forbidden, tt.Texts())
+		}
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()

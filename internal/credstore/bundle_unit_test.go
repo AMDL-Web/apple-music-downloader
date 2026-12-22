@@ -43,12 +43,20 @@ func TestBundleSecurityRejections(t *testing.T) {
 	sess := []byte(`{"dsid":"1"}`)
 	enc := []byte(`{"$amdl_enc":1,"alg":"aes-256-gcm","kid":"abc","nonce":"AAAAAAAAAAAAAAAA","ct":"AAAAAAAAAAAAAAAAAAAAAA=="}`)
 
-	// Pack rejects empty or encrypted inputs.
+	// Pack rejects empty or encrypted inputs, and rejects combined uncompressed size > MaxBundleZipBytes.
 	if _, err := PackAccountBundle(amcore.AccountFiles{DeviceJSON: dev}); err == nil {
 		t.Error("PackAccountBundle accepted missing session.json")
 	}
 	if _, err := PackAccountBundle(amcore.AccountFiles{DeviceJSON: enc, SessionJSON: sess}); err == nil {
 		t.Error("PackAccountBundle accepted encrypted device.json")
+	}
+	chunk800K := bytes.Repeat([]byte("a"), 800<<10)
+	if _, err := PackAccountBundle(amcore.AccountFiles{
+		DeviceJSON:   chunk800K,
+		SessionJSON:  chunk800K,
+		IdentityJSON: chunk800K,
+	}); err == nil {
+		t.Error("PackAccountBundle accepted combined uncompressed payload exceeding MaxBundleZipBytes")
 	}
 
 	// Symlink entry rejected.

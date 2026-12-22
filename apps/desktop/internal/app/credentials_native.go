@@ -38,6 +38,11 @@ func (a *App) ExportAccountBundle(selector, defaultName string, done func(savedN
 		return
 	}
 	gen := a.gen
+	bindingID := a.localPlayer.BindingID()
+	if bindingID == 0 {
+		done("", listening.ErrBackendChanged.Error())
+		return
+	}
 	title := locales.DialogExportCredentials()
 	filename := credentialExportFilename(defaultName, selector)
 
@@ -63,11 +68,11 @@ func (a *App) ExportAccountBundle(selector, defaultName string, done func(savedN
 				lp = a.localPlayer
 			}
 		}) || lp == nil {
-			a.post(func() { done("", "embedded backend changed or stopped") })
+			a.post(func() { done("", listening.ErrBackendChanged.Error()) })
 			return
 		}
 
-		files, err := lp.ExportAccountFiles(selector)
+		files, err := lp.ExportAccountFiles(bindingID, selector)
 		if err != nil {
 			a.post(func() { done("", err.Error()) })
 			return
@@ -88,7 +93,7 @@ func (a *App) ExportAccountBundle(selector, defaultName string, done func(savedN
 // ImportAccountBundle opens a native file picker (allowing one .zip bundle or
 // multiple raw .json credential files) off the UI thread without holding a
 // backend borrow, unpacks and validates the files, and imports them in-process
-// after re-checking the backend generation.
+// after re-checking both backend generation and binding ID.
 func (a *App) ImportAccountBundle(done func(res appui.AccountImportResult)) {
 	if done == nil {
 		return
@@ -98,6 +103,11 @@ func (a *App) ImportAccountBundle(done func(res appui.AccountImportResult)) {
 		return
 	}
 	gen := a.gen
+	bindingID := a.localPlayer.BindingID()
+	if bindingID == 0 {
+		done(appui.AccountImportResult{Err: listening.ErrBackendChanged.Error()})
+		return
+	}
 	title := locales.DialogImportCredentials()
 
 	go func() {
@@ -123,22 +133,22 @@ func (a *App) ImportAccountBundle(done func(res appui.AccountImportResult)) {
 			a.post(func() { done(appui.AccountImportResult{Err: err.Error()}) })
 			return
 		}
-		a.runAccountBundleImport(gen, files, false, done)
+		a.runAccountBundleImport(gen, bindingID, files, false, done)
 	}()
 }
 
-func (a *App) runAccountBundleImport(gen int, files amcore.AccountFiles, overwrite bool, done func(appui.AccountImportResult)) {
+func (a *App) runAccountBundleImport(gen int, bindingID uint64, files amcore.AccountFiles, overwrite bool, done func(appui.AccountImportResult)) {
 	var lp *listening.Library
 	if !a.runOnMain(func() {
 		if gen == a.gen && !a.quitting && a.backend != nil && a.localPlayer != nil && a.demo == nil {
 			lp = a.localPlayer
 		}
 	}) || lp == nil {
-		a.post(func() { done(appui.AccountImportResult{Err: "embedded backend changed or stopped"}) })
+		a.post(func() { done(appui.AccountImportResult{Err: listening.ErrBackendChanged.Error()}) })
 		return
 	}
 
-	info, err := lp.ImportAccountFiles(context.Background(), files, overwrite)
+	info, err := lp.ImportAccountFiles(context.Background(), bindingID, files, overwrite)
 	if err != nil {
 		if !overwrite && errors.Is(err, wrapper.ErrAccountExists) {
 			a.post(func() {
@@ -148,7 +158,7 @@ func (a *App) runAccountBundleImport(gen int, files amcore.AccountFiles, overwri
 						if nextDone == nil {
 							return
 						}
-						go a.runAccountBundleImport(gen, files, true, nextDone)
+						go a.runAccountBundleImport(gen, bindingID, files, true, nextDone)
 					},
 				})
 			})
@@ -180,10 +190,15 @@ func (a *App) ResetLockedAccount(selector string, done func(errText string)) {
 		return
 	}
 	gen := a.gen
+	bindingID := a.localPlayer.BindingID()
+	if bindingID == 0 {
+		done(listening.ErrBackendChanged.Error())
+		return
+	}
 	lp := a.localPlayer
 
 	go func() {
-		err := lp.ResetLockedAccount(context.Background(), selector)
+		err := lp.ResetLockedAccount(context.Background(), bindingID, selector)
 		a.post(func() {
 			if gen != a.gen || a.quitting {
 				return
@@ -221,18 +236,40 @@ func credentialExportFilename(name, selector string) string {
 	return "amdl-account-" + safe + ".zip"
 }
 
-func writePrivateFile(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+// writePrivateFile writes data atomically into path via a 0600 (and on Windows,
+// owner-only DACL) temporary file in the destination directory, so symlinks at
+// path are replaced rather than followed and partial exports are never left
+// behind on failure.
+func writePrivateFile(path string, data []byte) (retErr error) {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".amdl-cred-export-*.tmp")
 	if err != nil {
 		return err
 	}
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
+	tmpPath := tmp.Name()
+	defer func() {
+		if retErr != nil {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
+	if err := restrictPrivateFileACL(tmpPath); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	return f.Close()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }

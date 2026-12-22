@@ -338,6 +338,10 @@ func validatePlaintextBundleFiles(files amcore.AccountFiles) error {
 	if len(files.DeviceJSON) > MaxBundleFileBytes || len(files.SessionJSON) > MaxBundleFileBytes || len(files.IdentityJSON) > MaxBundleFileBytes {
 		return fmt.Errorf("credstore: credential file exceeds %d byte limit", MaxBundleFileBytes)
 	}
+	totalUncompressed := int64(len(files.DeviceJSON)) + int64(len(files.SessionJSON)) + int64(len(files.IdentityJSON))
+	if totalUncompressed > MaxBundleZipBytes {
+		return fmt.Errorf("credstore: credential bundle uncompressed size exceeds %d byte limit", MaxBundleZipBytes)
+	}
 	if account.IsEncryptedEnvelope(files.DeviceJSON) || account.IsEncryptedEnvelope(files.SessionJSON) ||
 		(len(files.IdentityJSON) > 0 && account.IsEncryptedEnvelope(files.IdentityJSON)) {
 		return errors.New("credstore: credential bundle must contain plaintext JSON, not encrypted envelopes")

@@ -60,6 +60,13 @@ type accountSchedulingSyncer interface {
 	SetSchedulingExcluded(ids []string)
 }
 
+// lockedAccountLister is optionally implemented by *wrapper.Client so Load can
+// synchronously seed locked account IDs before HTTP serving or background jobs
+// start, preventing a startup race where locked accounts appear active.
+type lockedAccountLister interface {
+	LockedAccountIDs() []string
+}
+
 // errNotReady is a discovery that found the wrapper not ready; it is tried
 // again soon.
 var errNotReady = errors.New("the Apple Music engine is not ready; accounts will be read again shortly")
@@ -162,8 +169,22 @@ func (s *Service) changed() {
 
 // Load hands the stored accounts to the token provider and native engine, so
 // tokens, storefronts and default-account priority are known before the first
-// discovery answers.
+// discovery answers. Locked local account IDs are seeded synchronously from
+// the native engine so locked accounts never transiently appear unlocked or
+// active before the first async discovery completes.
 func (s *Service) Load(ctx context.Context) error {
+	if lister, ok := s.wrapper.(lockedAccountLister); ok && lister != nil {
+		ids := lister.LockedAccountIDs()
+		s.lmu.Lock()
+		seeded := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if id != "" {
+				seeded[id] = true
+			}
+		}
+		s.locked = seeded
+		s.lmu.Unlock()
+	}
 	accounts, err := s.store.ListAccounts(ctx)
 	if err != nil {
 		return err
@@ -493,7 +514,7 @@ func providerAccountsWithLocked(accounts []domain.Account, locked map[string]boo
 			Region:   a.Region,
 			Position: a.Position,
 			Active:   a.State == domain.AccountActive && a.Enabled && !isLocked,
-			Disabled: !a.Enabled,
+			Disabled: !a.Enabled || isLocked,
 		})
 	}
 	return out

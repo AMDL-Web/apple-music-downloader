@@ -19,10 +19,18 @@ import (
 	"amdl/internal/server"
 )
 
-type localLibrary struct{ b *binding }
+// ErrBackendChanged is returned when an in-process credential operation targets
+// a backend binding that has since detached or restarted in place.
+var ErrBackendChanged = errors.New("embedded backend changed or restarted")
+
+type localLibrary struct {
+	b      *binding
+	nextID uint64
+}
 
 type binding struct {
 	server.LocalLibrary
+	id            uint64
 	ctx           context.Context
 	users         sync.WaitGroup
 	online        onlineSource
@@ -32,8 +40,12 @@ type binding struct {
 func (l *Library) Attach(services server.LocalLibrary) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &binding{ctx: ctx, LocalLibrary: services}
-	b.Pool.SetPlaybackChangeHandler(b.recheck)
+	if b.Pool != nil {
+		b.Pool.SetPlaybackChangeHandler(b.recheck)
+	}
 	l.mu.Lock()
+	l.nextID++
+	b.id = l.nextID
 	l.b = b
 	l.mu.Unlock()
 	return func() {
@@ -44,30 +56,58 @@ func (l *Library) Attach(services server.LocalLibrary) func() {
 		}
 		l.mu.Unlock()
 		cancel()
-		b.Pool.SetPlaybackChangeHandler(nil)
+		if b.Pool != nil {
+			b.Pool.SetPlaybackChangeHandler(nil)
+		}
 		b.online.close()
 		b.users.Wait()
 	}
 }
 
+// BindingID returns the monotonic generation of the currently attached embedded
+// backend binding, or 0 when no embedded backend is attached.
+func (l *Library) BindingID() uint64 {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.b == nil {
+		return 0
+	}
+	return l.b.id
+}
+
 func (l *Library) acquire() *binding {
+	return l.acquireBinding(0)
+}
+
+func (l *Library) acquireBinding(expected uint64) *binding {
 	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.b != nil {
-		l.b.users.Add(1)
+	if l.b == nil {
+		return nil
 	}
+	if expected != 0 && l.b.id != expected {
+		return nil
+	}
+	l.b.users.Add(1)
 	return l.b
 }
 
 // ExportAccountFiles returns validated plaintext account files from the
-// embedded backend in-process (never exposed over HTTP).
-func (l *Library) ExportAccountFiles(selector string) (amcore.AccountFiles, error) {
-	b := l.acquire()
+// embedded backend in-process (never exposed over HTTP), atomically verifying
+// that the attached backend binding still matches expectedBinding.
+func (l *Library) ExportAccountFiles(expectedBinding uint64, selector string) (amcore.AccountFiles, error) {
+	if expectedBinding == 0 {
+		return amcore.AccountFiles{}, ErrBackendChanged
+	}
+	b := l.acquireBinding(expectedBinding)
 	if b == nil {
-		return amcore.AccountFiles{}, errors.New("embedded backend unavailable")
+		return amcore.AccountFiles{}, ErrBackendChanged
 	}
 	defer b.users.Done()
 	if b.ExportAccountFiles == nil {
@@ -77,11 +117,15 @@ func (l *Library) ExportAccountFiles(selector string) (amcore.AccountFiles, erro
 }
 
 // ImportAccountFiles imports validated plaintext account files into the
-// embedded backend in-process.
-func (l *Library) ImportAccountFiles(parent context.Context, files amcore.AccountFiles, overwrite bool) (amcore.AccountInfo, error) {
-	b := l.acquire()
+// embedded backend in-process, atomically verifying that the attached backend
+// binding still matches expectedBinding.
+func (l *Library) ImportAccountFiles(parent context.Context, expectedBinding uint64, files amcore.AccountFiles, overwrite bool) (amcore.AccountInfo, error) {
+	if expectedBinding == 0 {
+		return amcore.AccountInfo{}, ErrBackendChanged
+	}
+	b := l.acquireBinding(expectedBinding)
 	if b == nil {
-		return amcore.AccountInfo{}, errors.New("embedded backend unavailable")
+		return amcore.AccountInfo{}, ErrBackendChanged
 	}
 	defer b.users.Done()
 	if b.ImportAccountFiles == nil {
@@ -94,11 +138,15 @@ func (l *Library) ImportAccountFiles(parent context.Context, files amcore.Accoun
 }
 
 // ResetLockedAccount removes confirmed credential files of a locked account on
-// the embedded backend in-process so the user can sign in again.
-func (l *Library) ResetLockedAccount(parent context.Context, selector string) error {
-	b := l.acquire()
+// the embedded backend in-process so the user can sign in again, atomically
+// verifying that the attached backend binding still matches expectedBinding.
+func (l *Library) ResetLockedAccount(parent context.Context, expectedBinding uint64, selector string) error {
+	if expectedBinding == 0 {
+		return ErrBackendChanged
+	}
+	b := l.acquireBinding(expectedBinding)
 	if b == nil {
-		return errors.New("embedded backend unavailable")
+		return ErrBackendChanged
 	}
 	defer b.users.Done()
 	if b.ResetLockedAccount == nil {

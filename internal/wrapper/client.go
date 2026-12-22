@@ -719,6 +719,21 @@ func (c *Client) HasReadyLocalAccount(selector string) bool {
 	return false
 }
 
+// LockedAccountIDs returns the IDs of local accounts whose encrypted on-disk
+// credentials could not be unlocked at startup (in-memory read, zero network I/O).
+func (c *Client) LockedAccountIDs() []string {
+	if c == nil {
+		return nil
+	}
+	var ids []string
+	for _, a := range c.localAccounts() {
+		if a.Locked && a.ID != "" {
+			ids = append(ids, a.ID)
+		}
+	}
+	return ids
+}
+
 // SetPlaybackChangeHandler notifies the embedded player after a scheduling
 // change. The handler may consult the pool again, outside the state lock.
 func (c *Client) SetPlaybackChangeHandler(f func()) {

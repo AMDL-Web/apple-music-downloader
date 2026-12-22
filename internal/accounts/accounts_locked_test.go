@@ -3,6 +3,7 @@ package accounts
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"amdl/internal/config"
@@ -10,6 +11,13 @@ import (
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
 )
+
+type lockedListerWrapper struct {
+	*fakeWrapper
+	lockedIDs []string
+}
+
+func (w *lockedListerWrapper) LockedAccountIDs() []string { return w.lockedIDs }
 
 func TestLockedAccountsSeparateFromNeedsLoginAndExcludedFromTokens(t *testing.T) {
 	t.Parallel()
@@ -63,10 +71,22 @@ func TestLockedAccountsSeparateFromNeedsLoginAndExcludedFromTokens(t *testing.T)
 		t.Fatal("jp-locked missing from List()")
 	}
 
-	// Token provider must never attempt to mint a token for the locked account
-	// while still serving the unlocked one.
+	// Token provider must never attempt to mint a token OR serve manual tokens
+	// (override or fallback) for the locked account while still serving unlocked ones.
+	if err := tokens.LoadManual(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tokens.SetManual("jp-locked", strings.Repeat("M", 64), usertoken.ManualOverride); err != nil {
+		t.Fatal(err)
+	}
 	if tok := tokens.AccountContext(ctx, config.Default(), "jp-locked"); tok.Value != "" {
-		t.Fatalf("locked account unexpectedly returned token %+v", tok)
+		t.Fatalf("locked account unexpectedly returned token (override) %+v", tok)
+	}
+	if _, err := tokens.SetManual("jp-locked", strings.Repeat("F", 64), usertoken.ManualFallback); err != nil {
+		t.Fatal(err)
+	}
+	if tok := tokens.AccountContext(ctx, config.Default(), "jp-locked"); tok.Value != "" {
+		t.Fatalf("locked account unexpectedly returned token (fallback) %+v", tok)
 	}
 	if len(minted) != 0 {
 		t.Fatalf("usertoken.Provider attempted to mint token for locked account: %v", minted)
@@ -76,6 +96,39 @@ func TestLockedAccountsSeparateFromNeedsLoginAndExcludedFromTokens(t *testing.T)
 	}
 	if len(w.orders) == 0 || len(w.orders[len(w.orders)-1]) != 1 || w.orders[len(w.orders)-1][0] != "us-ready" {
 		t.Fatalf("SetAccountOrder included locked account: %v", w.orders)
+	}
+
+	// On restart with an existing SQLite DB, Load() must seed locked IDs
+	// synchronously from LockedAccountIDs() BEFORE any Discover() runs.
+	tokensBoot := usertoken.New()
+	if err := tokensBoot.LoadManual(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tokensBoot.SetManual("jp-locked", strings.Repeat("B", 64), usertoken.ManualOverride); err != nil {
+		t.Fatal(err)
+	}
+	bootMinted := 0
+	tokensBoot.UseNative(usertoken.NativeSource{
+		Fetch: func(_ context.Context, _ string, _ bool) (wrapper.TokenReply, error) {
+			bootMinted++
+			return wrapper.TokenReply{MusicToken: "MUT_SHOULD_NOT_MINT", Region: "jp"}, nil
+		},
+	})
+	bootSvc := New(store, &lockedListerWrapper{fakeWrapper: w, lockedIDs: []string{"jp-locked"}}, tokensBoot, config.Default, slog.Default())
+	if err := bootSvc.Load(ctx); err != nil {
+		t.Fatalf("Load(startup): %v", err)
+	}
+	bootList, err := bootSvc.List(ctx)
+	if err != nil {
+		t.Fatalf("List(before Discover): %v", err)
+	}
+	for _, a := range bootList {
+		if a.ID == "jp-locked" && !a.Locked {
+			t.Fatal("Load() did not synchronously mark jp-locked as Locked before first Discover")
+		}
+	}
+	if tok := tokensBoot.AccountContext(ctx, config.Default(), "jp-locked"); tok.Value != "" || bootMinted != 0 {
+		t.Fatalf("locked account served token before first Discover: tok=%+v minted=%d", tok, bootMinted)
 	}
 
 	// Even when the ONLY account is locked, usertoken.Provider must not mint for it.

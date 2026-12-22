@@ -589,14 +589,14 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 					a.Sync()
 				})
 			}
-			if acc.Enabled && !first {
+			if acc.Enabled && !first && !acc.Locked {
 				m.Item(locales.AccountMakeDefault()).OnClick(func() {
 					s.SetDefaultAccount(id)
 					a.Sync()
 				})
 			}
-			m.Separator()
 			if acc.State == client.AccountActive && !acc.Locked {
+				m.Separator()
 				m.Item(locales.AccountManageDevicesEllipsis()).OnClick(func() {
 					s.OpenDeviceSlots(id, name, acc.Name)
 					a.Sync()
@@ -623,15 +623,17 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 						})
 					})
 				}
-				m.Separator()
 			}
-			m.Item(locales.AccountRemoveEllipsis()).OnClick(func() {
-				a.openConfirm(&pendingChange{open: true, danger: true, verb: locales.ActionRemove(),
-					title: locales.AccountRemoveTitle(name),
-					body:  locales.AccountRemoveBody(),
-					apply: func() { s.DeleteAccount(id, name) },
+			if !acc.Locked {
+				m.Separator()
+				m.Item(locales.AccountRemoveEllipsis()).OnClick(func() {
+					a.openConfirm(&pendingChange{open: true, danger: true, verb: locales.ActionRemove(),
+						title: locales.AccountRemoveTitle(name),
+						body:  locales.AccountRemoveBody(),
+						apply: func() { s.DeleteAccount(id, name) },
+					})
 				})
-			})
+			}
 		}).Label(func() string {
 			return locales.AccountMoreActionsFor(labelMemo.Get())
 		})
