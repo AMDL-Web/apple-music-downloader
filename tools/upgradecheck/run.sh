@@ -9,7 +9,10 @@
 # Usage: tools/upgradecheck/run.sh <previous-version> <candidate-amdl>
 # Needs gh, curl and a Linux or macOS host; downloads the previous release.
 set -euo pipefail
-[ $# -eq 2 ] && [ -x "$2" ] || { echo "usage: run.sh <previous-version> <candidate-amdl>" >&2; exit 2; }
+if [ $# -ne 2 ] || [ ! -x "$2" ]; then
+	echo "usage: run.sh <previous-version> <candidate-amdl>" >&2
+	exit 2
+fi
 prev=$1
 new=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -40,7 +43,15 @@ port=${UPGRADECHECK_PORT:-$((20000 + RANDOM % 20000))}
 url=http://127.0.0.1:$port
 fail=0
 pids=()
-trap 'for p in "${pids[@]:-}"; do kill "$p" 2>/dev/null || true; done' EXIT
+# Invoked indirectly via EXIT trap below.
+# shellcheck disable=SC2317
+cleanup() {
+	local p
+	for p in "${pids[@]:-}"; do
+		kill "$p" 2>/dev/null || true
+	done
+}
+trap cleanup EXIT
 
 # serve <binary> <log>: starts a server in $d/srv and waits up to 30 s for it.
 serve() {
@@ -53,7 +64,11 @@ serve() {
 	done
 	return 1
 }
-stop() { kill "${pids[-1]}" && wait "${pids[-1]}" 2>/dev/null || true; }
+stop() {
+	if kill "${pids[-1]}" 2>/dev/null; then
+		wait "${pids[-1]}" 2>/dev/null || true
+	fi
+}
 
 mkdir -p "$d/srv"
 serve "$old" "$d/old-serve.log" || { echo "FAIL: $prev did not start; see $d/old-serve.log"; exit 1; }
@@ -87,8 +102,12 @@ if [ -f "$d/srv/configs/config.yaml" ] && head -n 1 "$d/srv/configs/config.yaml"
 	legacy_config=1
 fi
 if serve "$new" "$d/new-serve.log"; then
-	"$new" --server "$url" download https://music.apple.com/us/album/1524443761 --wait --timeout 5m >/dev/null &&
-		echo "ok: server install" || { echo "FAIL: server install starts, a download fails"; fail=1; }
+	if "$new" --server "$url" download https://music.apple.com/us/album/1524443761 --wait --timeout 5m >/dev/null; then
+		echo "ok: server install"
+	else
+		echo "FAIL: server install starts, a download fails"
+		fail=1
+	fi
 	# Verify config + hooks state after upgrade with appropriate backup semantics and no unexpected locked keys.
 	cfg_json=$(curl -fsS "$url/api/v1/config")
 	hooks_json=$(curl -fsS "$url/api/v1/hooks")
