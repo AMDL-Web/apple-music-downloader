@@ -925,3 +925,47 @@ func TestAppleAccountSwitchCancelsEarlierList(t *testing.T) {
 		t.Fatal("wrong account shown")
 	}
 }
+
+func TestRetryAppleLibraryReloadsAfterFailure(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	attempts := 0
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/apple-library/status":
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{{
+				AccountID: "us", Default: true, Enabled: true, Available: true, State: "idle",
+			}}})
+		case "/api/v1/apple-library/albums":
+			mu.Lock()
+			attempts++
+			n := attempts
+			mu.Unlock()
+			if n == 1 {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]any{"code": "internal", "message": "transient error"},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{
+				Kind:  "albums",
+				Total: 1,
+				Items: []domain.AppleLibraryItem{{ID: "l.ok", Kind: "albums", Name: "Recovered"}},
+			})
+		default:
+			_, _ = w.Write([]byte(`{"items":[],"total":0}`))
+		}
+	}))
+	l := &s.Library
+	s.OpenLibrary()
+	settle(func() bool { return l.AppleStatus == SearchFailed && !l.appleReading })
+	if l.AppleErr == "" {
+		t.Fatal("expected AppleErr to be populated on failure")
+	}
+	s.RetryAppleLibrary()
+	settle(func() bool { return l.AppleStatus == SearchReady && !l.appleReading })
+	if l.AppleErr != "" || len(l.Apple.Items) != 1 || l.Apple.Items[0].Name != "Recovered" {
+		t.Fatalf("RetryAppleLibrary did not recover: status=%v err=%q items=%+v", l.AppleStatus, l.AppleErr, l.Apple.Items)
+	}
+}

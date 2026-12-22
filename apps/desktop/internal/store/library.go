@@ -183,6 +183,12 @@ func (s *Store) OpenLibrary() {
 	s.Library.refresh(s)
 }
 
+// RetryAppleLibrary reloads the active Apple Music library list after a
+// transient fetch failure.
+func (s *Store) RetryAppleLibrary() {
+	s.OpenLibrary()
+}
+
 // CloseLibrary stops the Library screen from following its list.
 func (s *Store) CloseLibrary() {
 	if s.Library.open {

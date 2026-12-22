@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -30,20 +31,132 @@ func (a *App) libraryPlayButton(label string) ui.Element {
 	)
 }
 
+func appleSongHit(it domain.AppleLibraryItem) client.SearchHit {
+	return client.SearchHit{
+		Type: "song", ID: it.CatalogID, Name: it.Name, URL: it.URL, Resource: it.Resource,
+		ArtistName: it.ArtistName, AlbumName: it.AlbumName, ArtworkURL: it.ArtworkURL, DurationMS: it.DurationMS,
+	}
+}
+
+func appleSongEntry(account string, it domain.AppleLibraryItem) string {
+	id := firstNonEmptyStr(it.ID, it.CatalogID)
+	if id == "" {
+		return ""
+	}
+	return "apple-song:" + account + ":" + id
+}
+
+func (a *App) appleFilterQuery() string {
+	if q := strings.TrimSpace(a.lib.filter); q != "" {
+		return q
+	}
+	if a.lib.filterSig != nil {
+		return strings.TrimSpace(a.lib.filterSig.Peek())
+	}
+	return ""
+}
+
+func (a *App) appleSongTrack(it domain.AppleLibraryItem, account string) listening.Track {
+	h := appleSongHit(it)
+	t := listening.Track{
+		Entry:      appleSongEntry(account, it),
+		ID:         h.ID,
+		Title:      h.Name,
+		Artist:     h.ArtistName,
+		Album:      h.AlbumName,
+		Cover:      h.ArtworkURL,
+		Account:    account,
+		Storefront: firstNonEmptyStr(a.Store.PlaybackStorefront(h.URL, account), a.Store.SearchRegion()),
+		Duration:   time.Duration(h.DurationMS) * time.Millisecond,
+	}
+	t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
+	return t
+}
+
+func (a *App) appleSongQueue(selected domain.AppleLibraryItem) ([]listening.Track, int) {
+	account := a.appleLibraryAccount()
+	items := filterAppleItems(a.Store.Library.Apple.Items, a.appleFilterQuery())
+	q := make([]listening.Track, 0, len(items))
+	start := -1
+	selEntry := appleSongEntry(account, selected)
+	for _, it := range items {
+		if !a.canPlaySong(appleSongHit(it)) {
+			continue
+		}
+		if start < 0 && appleSongEntry(account, it) == selEntry {
+			start = len(q)
+		}
+		q = append(q, a.appleSongTrack(it, account))
+	}
+	if start < 0 && a.canPlaySong(appleSongHit(selected)) {
+		return []listening.Track{a.appleSongTrack(selected, account)}, 0
+	}
+	return q, start
+}
+
+func (a *App) playAppleLibrarySong(selected domain.AppleLibraryItem) {
+	if a.Player == nil {
+		return
+	}
+	q, idx := a.appleSongQueue(selected)
+	a.Player.play(q, idx)
+}
+
+func (a *App) appleSongCurrent(it domain.AppleLibraryItem) bool {
+	if a.Player == nil || it.CatalogID == "" {
+		return false
+	}
+	cur := a.Player.Current()
+	if cur.ID == "" || cur.ID != it.CatalogID {
+		return false
+	}
+	entry := appleSongEntry(a.appleLibraryAccount(), it)
+	return entry == "" || cur.Entry == entry
+}
+
 func (a *App) appleSongPlay(item func() domain.AppleLibraryItem) {
 	if a.Player == nil {
 		return
 	}
 	ui.DynamicOn(item, func(it domain.AppleLibraryItem) {
-		h := client.SearchHit{
-			Type: "song", ID: it.CatalogID, Name: it.Name, URL: it.URL, Resource: it.Resource,
-			ArtistName: it.ArtistName, AlbumName: it.AlbumName, ArtworkURL: it.ArtworkURL, DurationMS: it.DurationMS,
-		}
+		h := appleSongHit(it)
 		ui.Show(func() bool { return a.canPlaySong(h) }, func() {
-			a.libraryPlayButton(locales.PlayerPlay()).Description(h.Name).OnClick(func() { a.playSong(h, a.appleLibraryAccount()) }).
-				Style(s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Radius(radiusInner),
-					s.Background(s.RGBA(0, 0, 0, .35))).Children(func() {
-				ui.Icon(icPlayerPlay).Style(s.FontSize(17), s.TextColor(deckWhite))
+			current := func() bool { return a.appleSongCurrent(it) }
+			playing := func() bool { return current() && a.Player.playing.Get() }
+			label := func() string {
+				if playing() {
+					return locales.PlayerPause()
+				}
+				return locales.PlayerPlay()
+			}
+			icon := func() *ui.SVG {
+				if playing() {
+					return icPlayerPause
+				}
+				return icPlayerPlay
+			}
+			ui.ButtonBase().Key("library-play").Label(label).Description(h.Name).OnClick(func() {
+				if current() {
+					a.Player.toggle()
+					return
+				}
+				a.playAppleLibrarySong(it)
+			}).Style(
+				s.Position(s.Absolute), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Radius(radiusInner),
+				s.Background(s.RGBA(0, 0, 0, .35)),
+				s.Dynamic(func() s.Attr {
+					if current() {
+						return s.Opacity(1)
+					}
+					if a.isTouch() {
+						return s.Opacity(.88)
+					}
+					return s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)))
+				}),
+				ui.Animate(&ui.Transition{Animation: ctxSlowed(ui.Current(), ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}), Opacity: true}),
+			).Children(func() {
+				ui.Icon(icon).Style(s.FontSize(17), s.TextColor(deckWhite))
 			})
 		})
 	})
