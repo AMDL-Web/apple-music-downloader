@@ -533,6 +533,7 @@ func (j *Job) ensureHotSynced() {
 func (j *Job) rebuildHot() {
 	n := len(j.Items)
 	j.hotAgg = hotAgg{}
+	j.albumOK = false
 	j.runsDirty = true
 	j.indexDirty = false
 	j.hotValid = true

@@ -1001,6 +1001,9 @@ func TestStoreJobItem(t *testing.T) {
 	if !ok || idx != 1 || got.Title != "Fourth Added" {
 		t.Fatalf("after slice replacement it-4 = (%+v, %d, %v), want idx 1", got, idx, ok)
 	}
+	if alb := j.Album(); alb.Total != 2 {
+		t.Fatalf("after JobItem rebuildHot, j.Album().Total = %d, want 2 (stale album cache exposed)", alb.Total)
+	}
 
 	// Direct in-place ID swap (same len & backing array).
 	j.Items[0].ID, j.Items[1].ID = j.Items[1].ID, j.Items[0].ID
