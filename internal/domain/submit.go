@@ -1,8 +1,16 @@
 package domain
 
 import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
 	"amdl/internal/config"
 )
+
+const maxTrackSelectionCount = 10000
 
 type DownloadRequest struct {
 	URLs []string `json:"urls"`
@@ -16,6 +24,82 @@ type DownloadRequest struct {
 	// (full-length albums) or "singles" (singles and EPs). It is ignored for
 	// every other link type.
 	Include string `json:"include,omitempty"`
+	// Tracks optionally selects 1-based track positions for album and playlist
+	// links. It is ignored for single-song, artist, music-video, and station
+	// links.
+	Tracks []int `json:"tracks,omitempty"`
+}
+
+// ParseTrackSelection parses a comma-separated list of 1-based track numbers
+// and inclusive ranges such as "1,3,5-7", returning sorted, deduplicated
+// positive track indices.
+func ParseTrackSelection(spec string) ([]int, error) {
+	if strings.TrimSpace(spec) == "" {
+		return nil, errors.New("track selection is empty")
+	}
+	var out []int
+	for _, raw := range strings.Split(spec, ",") {
+		part := strings.TrimSpace(raw)
+		if part == "" {
+			return nil, fmt.Errorf("empty track entry in %q", spec)
+		}
+		if strings.Contains(part, "-") {
+			bounds := strings.Split(part, "-")
+			if len(bounds) != 2 {
+				return nil, fmt.Errorf("invalid track range %q", part)
+			}
+			startStr, endStr := strings.TrimSpace(bounds[0]), strings.TrimSpace(bounds[1])
+			if startStr == "" || endStr == "" {
+				return nil, fmt.Errorf("invalid track range %q", part)
+			}
+			start, err := strconv.Atoi(startStr)
+			if err != nil || start < 1 {
+				return nil, fmt.Errorf("invalid track number %q: must be a positive integer", startStr)
+			}
+			end, err := strconv.Atoi(endStr)
+			if err != nil || end < 1 {
+				return nil, fmt.Errorf("invalid track number %q: must be a positive integer", endStr)
+			}
+			if start > end {
+				return nil, fmt.Errorf("reversed track range %q", part)
+			}
+			span := end - start + 1
+			if len(out)+span > maxTrackSelectionCount {
+				return nil, fmt.Errorf("track selection exceeds %d tracks", maxTrackSelectionCount)
+			}
+			for i := start; i <= end; i++ {
+				out = append(out, i)
+			}
+			continue
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 1 {
+			return nil, fmt.Errorf("invalid track number %q: must be a positive integer", part)
+		}
+		if len(out)+1 > maxTrackSelectionCount {
+			return nil, fmt.Errorf("track selection exceeds %d tracks", maxTrackSelectionCount)
+		}
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+// NormalizeTrackIndices validates that every track index is a positive 1-based
+// integer and returns a sorted, deduplicated copy (or nil when empty).
+func NormalizeTrackIndices(tracks []int) ([]int, error) {
+	if len(tracks) == 0 {
+		return nil, nil
+	}
+	out := make([]int, len(tracks))
+	for i, n := range tracks {
+		if n < 1 {
+			return nil, fmt.Errorf("tracks must contain positive integers, got %d", n)
+		}
+		out[i] = n
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // MoveRequest is the body of POST /api/v1/downloads/{job_id}/move: where the

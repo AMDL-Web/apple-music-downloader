@@ -4,6 +4,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -95,6 +97,15 @@ func TestCommandsSendTheirRequests(t *testing.T) {
 			want: []string{`POST /api/v1/downloads {"include":"music_videos","urls":["https://music.apple.com/us/artist/x/1"]}`}},
 		// Refused before anything is sent.
 		{args: []string{"download", "https://music.apple.com/us/artist/x/1", "--include", "eps"}},
+		// --tracks parses 1-based indices and ranges, sorted and deduplicated.
+		{args: []string{"download", "https://music.apple.com/us/album/x/1", "--tracks", "5-7,1,3,5"}, answer: pending,
+			want: []string{`POST /api/v1/downloads {"tracks":[1,3,5,6,7],"urls":["https://music.apple.com/us/album/x/1"]}`}},
+		// Invalid --tracks syntax is refused before anything is sent.
+		{args: []string{"download", "https://music.apple.com/us/album/x/1", "--tracks", "5-3"}, code: exitInput},
+		{args: []string{"download", "https://music.apple.com/us/album/x/1", "--tracks", "0"}, code: exitInput},
+		{args: []string{"download", "https://music.apple.com/us/album/x/1", "--tracks", "-1"}, code: exitInput},
+		{args: []string{"download", "https://music.apple.com/us/album/x/1", "--tracks", "1,,2"}, code: exitInput},
+		{args: []string{"download", "https://music.apple.com/us/album/x/1", "--tracks", "abc"}, code: exitInput},
 		{args: []string{"library", "check", "--kind", "albums", "--id", "1"},
 			want: []string{`POST /api/v1/library/check {"id":"1","kind":"albums"}`}},
 		// An account named by region, Apple ID or id reaches the route as
@@ -222,6 +233,86 @@ func TestSystemTestNetworkSavedConfigAndTokenStdin(t *testing.T) {
 			mu.Unlock()
 			if got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDownloadBatchFileAndStdinComments(t *testing.T) {
+	const accepted = `{"accepted":2,"rejected":0,"results":[{"url":"https://music.apple.com/us/album/a/1","status":"pending"},{"url":"https://music.apple.com/us/album/b/2","status":"pending"}]}`
+	dir := t.TempDir()
+	batchPath := filepath.Join(dir, "urls.txt")
+	content := "\uFEFF# Favorites\n" +
+		"  https://music.apple.com/us/album/a/1  # inline comment\n" +
+		"\n" +
+		"   # indented comment\n" +
+		"https://music.apple.com/us/album/b/2\thttps://music.apple.com/us/album/c/3 # two on one line\n"
+	if err := os.WriteFile(batchPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	commentOnlyPath := filepath.Join(dir, "empty.txt")
+	if err := os.WriteFile(commentOnlyPath, []byte("# only comments\n\n   # and blanks\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		stdin string
+		args  []string
+		want  []string
+		code  int
+	}{
+		{
+			name: "long --file flag with comments and --tracks",
+			args: []string{"download", "--file", batchPath, "--tracks", "1,3-4"},
+			want: []string{`POST /api/v1/downloads {"tracks":[1,3,4],"urls":["https://music.apple.com/us/album/a/1","https://music.apple.com/us/album/b/2","https://music.apple.com/us/album/c/3"]}`},
+		},
+		{
+			name: "short -f flag",
+			args: []string{"download", "-f", batchPath},
+			want: []string{`POST /api/v1/downloads {"urls":["https://music.apple.com/us/album/a/1","https://music.apple.com/us/album/b/2","https://music.apple.com/us/album/c/3"]}`},
+		},
+		{
+			name:  "stdin positional dash strips comments",
+			stdin: "# header\nhttps://music.apple.com/us/album/a/1 # note\n\nhttps://music.apple.com/us/album/b/2\n",
+			args:  []string{"download", "-"},
+			want:  []string{`POST /api/v1/downloads {"urls":["https://music.apple.com/us/album/a/1","https://music.apple.com/us/album/b/2"]}`},
+		},
+		{
+			name:  "-f dash reads stdin with comment stripping",
+			stdin: "# comment\nhttps://music.apple.com/us/album/a/1\n",
+			args:  []string{"download", "-f", "-"},
+			want:  []string{`POST /api/v1/downloads {"urls":["https://music.apple.com/us/album/a/1"]}`},
+		},
+		{
+			name: "comment-only file rejected",
+			args: []string{"download", "-f", commentOnlyPath},
+			code: exitInput,
+		},
+		{
+			name:  "comment-only stdin rejected",
+			stdin: "# nothing here\n   \n",
+			args:  []string{"download", "-"},
+			code:  exitInput,
+		},
+		{
+			name: "missing file rejected",
+			args: []string{"download", "-f", filepath.Join(dir, "missing.txt")},
+			code: exitInput,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, seen := recordingServer(t, accepted)
+			r := run(t, srv, tc.stdin, tc.args...)
+			if tc.code != 0 {
+				if r.code != tc.code {
+					t.Fatalf("exit %d, want %d (stderr %s)", r.code, tc.code, r.stderr)
+				}
+			} else if r.code != exitOK {
+				t.Fatalf("exit %d, stderr %s", r.code, r.stderr)
+			}
+			if got := seen(); strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+				t.Errorf("requests\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
 			}
 		})
 	}

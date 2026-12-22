@@ -242,7 +242,7 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 		outcome, job, err := m.addAlbum(ctx, db.AlbumAdd{
 			ID: id, WantedAll: wantedAll, SongIDs: songIDs, Source: source, Priority: row.Priority,
 			Overrides: row.Overrides, Paused: paused, Storefront: row.Storefront, Now: now,
-		}, triggerFor(source))
+		}, triggerFor(source), nil)
 		if job.ID != "" && resolvedJobID == "" {
 			resolvedJobID = job.ID
 		}
@@ -273,7 +273,7 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 		}); err != nil {
 			return err
 		}
-		_, job, err := m.afterAddLocked(ctx, domain.ResourcePlaylist, row.CatalogID, trigger, now)
+		_, job, err := m.afterAddLocked(ctx, domain.ResourcePlaylist, row.CatalogID, trigger, now, nil)
 		if job.ID != "" {
 			resolvedJobID = job.ID
 		}
@@ -331,7 +331,7 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 				})
 				var job domain.Job
 				if addErr == nil {
-					_, job, addErr = m.afterAddLocked(ctx, domain.ResourceMusicVideo, id, triggerFor(source), now)
+					_, job, addErr = m.afterAddLocked(ctx, domain.ResourceMusicVideo, id, triggerFor(source), now, nil)
 				}
 				m.mu.Unlock()
 				if addErr != nil {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -69,17 +70,28 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 	bitDepth := fs.Int("max-bit-depth", 0, "highest ALAC bit depth (download.alac_max_bit_depth)")
 	videoQuality := fs.String("video-quality", "", "maximum music video resolution: 2160p, 1080p, 720p, 480p or sd (download.music_video_quality)")
 	include := fs.String("include", "", "an artist link's releases: all (default), albums, singles, live, compilations, appears_on, music_videos or raw")
+	var batchFile string
+	fs.StringVar(&batchFile, "file", "", "read URLs from a text file, one or more per line ('#' starts a comment; '-' reads stdin)")
+	fs.StringVar(&batchFile, "f", "", "shorthand for --file")
+	tracks := fs.String("tracks", "", "1-based album or playlist track numbers or ranges to download, such as 1,3,5-7")
 	wait := fs.Bool("wait", false, "wait until every job finishes and print them")
 	watch := fs.Bool("watch", false, "stream the jobs' events as NDJSON until they finish")
 	timeout := fs.Duration("timeout", 2*time.Hour, "how long --wait or --watch waits for all the jobs together, as a duration such as 90s, 20m or 2h (default 2h); 0 only looks once")
 	interval := fs.Duration("progress-interval", 2*time.Second, "with --watch, the least time between two item_progress lines of one track; 0 prints all")
 	return func(e *env, args []string) error {
-		urls, err := readURLs(e, args)
+		urls, err := readURLs(e, args, batchFile)
 		if err != nil {
 			return err
 		}
 		if !domain.ValidArtistInclude(*include) {
 			return usageErr("--include must be all, albums, singles, live, compilations, appears_on, music_videos or raw")
+		}
+		var trackIndices []int
+		if *tracks != "" {
+			trackIndices, err = domain.ParseTrackSelection(*tracks)
+			if err != nil {
+				return usageErr("invalid --tracks: %v", err)
+			}
 		}
 		overrides := map[string]any{}
 		if *codecs != "" {
@@ -103,6 +115,9 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		}
 		if *include != "" {
 			body["include"] = *include
+		}
+		if len(trackIndices) > 0 {
+			body["tracks"] = trackIndices
 		}
 		req := capability.Request{Method: http.MethodPost, Path: "/api/v1/downloads", Body: body}
 		if e.dry {
@@ -251,24 +266,72 @@ func notInStorefront(msg string) bool {
 		strings.Contains(msg, "has no ") && strings.Contains(msg, "in storefront")
 }
 
-// readURLs takes the links from the arguments, or one or more per line from
-// stdin when the only argument is "-".
-func readURLs(e *env, args []string) ([]string, error) {
-	if len(args) == 1 && args[0] == "-" {
-		var urls []string
-		sc := bufio.NewScanner(e.Stdin)
-		for sc.Scan() {
-			urls = append(urls, strings.Fields(sc.Text())...)
+// readURLs takes the links from the arguments, from batchFile (--file / -f),
+// or from stdin when batchFile or the only argument is "-". Lines from a file
+// or stdin have '#' comments stripped, whitespace trimmed, and blank lines
+// skipped.
+func readURLs(e *env, args []string, batchFile string) ([]string, error) {
+	var urls []string
+	readStdin := false
+	if batchFile != "" {
+		var (
+			fromFile []string
+			err      error
+		)
+		if batchFile == "-" {
+			readStdin = true
+			fromFile, err = scanURLs(e.Stdin)
+		} else {
+			f, openErr := os.Open(batchFile)
+			if openErr != nil {
+				return nil, usageErr("read --file %s: %v", batchFile, openErr)
+			}
+			fromFile, err = scanURLs(f)
+			_ = f.Close()
 		}
-		if err := sc.Err(); err != nil {
+		if err != nil {
 			return nil, err
 		}
-		args = urls
+		urls = append(urls, fromFile...)
 	}
-	if len(args) == 0 {
-		return nil, usageErr("no link given; usage: amdl download <url>... (or - to read them from stdin)")
+	if len(args) == 1 && args[0] == "-" {
+		if !readStdin {
+			fromStdin, err := scanURLs(e.Stdin)
+			if err != nil {
+				return nil, err
+			}
+			urls = append(urls, fromStdin...)
+		}
+	} else {
+		urls = append(urls, args...)
 	}
-	return args, nil
+	if len(urls) == 0 {
+		return nil, usageErr("no link given; usage: amdl download <url>... (or -f <file>, or - to read them from stdin)")
+	}
+	return urls, nil
+}
+
+// scanURLs reads URLs line by line, stripping '#' comments, trimming
+// whitespace, and skipping blank lines.
+func scanURLs(r io.Reader) ([]string, error) {
+	var urls []string
+	sc := bufio.NewScanner(r)
+	first := true
+	for sc.Scan() {
+		line := sc.Text()
+		if first {
+			line = strings.TrimPrefix(line, "\uFEFF")
+			first = false
+		}
+		if i := strings.IndexByte(line, '#'); i >= 0 {
+			line = line[:i]
+		}
+		urls = append(urls, strings.Fields(line)...)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return urls, nil
 }
 
 // pendingURLs are the links a submission answered pending: read into records

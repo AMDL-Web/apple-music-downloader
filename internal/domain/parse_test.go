@@ -1,6 +1,9 @@
 package domain
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestParseResourceKindPlural(t *testing.T) {
 	t.Parallel()
@@ -105,5 +108,48 @@ func TestParseDomainEnums(t *testing.T) {
 	}
 	if _, ok := ParseArtistInclude("bogus"); ok {
 		t.Fatal("ParseArtistInclude accepted bogus")
+	}
+}
+
+func TestParseTrackSelection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		spec string
+		want []int
+	}{
+		{"1", []int{1}},
+		{"1,3,5-7", []int{1, 3, 5, 6, 7}},
+		{" 5 - 7 , 1 , 3 , 5 ", []int{1, 3, 5, 6, 7}},
+		{"4-4", []int{4}},
+	} {
+		got, err := ParseTrackSelection(tc.spec)
+		if err != nil {
+			t.Errorf("ParseTrackSelection(%q) unexpected error: %v", tc.spec, err)
+			continue
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("ParseTrackSelection(%q) = %v, want %v", tc.spec, got, tc.want)
+		}
+	}
+	for _, bad := range []string{"", "   ", "0", "-1", "0-3", "5-3", "1,,2", ",1", "1,", "1-2-3", "1-", "-3", "abc", "1-abc"} {
+		if got, err := ParseTrackSelection(bad); err == nil {
+			t.Errorf("ParseTrackSelection(%q) = %v, want error", bad, got)
+		}
+	}
+}
+
+func TestNormalizeTrackIndices(t *testing.T) {
+	t.Parallel()
+	if got, err := NormalizeTrackIndices(nil); err != nil || got != nil {
+		t.Fatalf("NormalizeTrackIndices(nil) = (%v, %v), want (nil, nil)", got, err)
+	}
+	got, err := NormalizeTrackIndices([]int{5, 1, 3, 1})
+	if err != nil || !slices.Equal(got, []int{1, 3, 5}) {
+		t.Fatalf("NormalizeTrackIndices([5 1 3 1]) = (%v, %v), want ([1 3 5], nil)", got, err)
+	}
+	for _, bad := range [][]int{{0}, {1, -2}} {
+		if _, err := NormalizeTrackIndices(bad); err == nil {
+			t.Errorf("NormalizeTrackIndices(%v) succeeded, want error", bad)
+		}
 	}
 }

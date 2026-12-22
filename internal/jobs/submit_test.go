@@ -371,3 +371,139 @@ func TestFullBatchStillReportsExistingOneOffAndOneEvent(t *testing.T) {
 		t.Fatalf("waiting=%d", m.waiting.admitted())
 	}
 }
+
+func TestSubmitBatchWithTrackIndicesAlbumAndPlaylist(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m := newTestManager(t)
+	now := time.Now().UTC()
+
+	// Album with 5 tracks, selecting positions 1, 3, and out-of-range 99.
+	resp := m.SubmitBatchWith(ctx, []string{"album|us|501"}, nil, SubmitOptions{TrackIndices: []int{1, 3, 99}})
+	if resp.Accepted != 1 || resp.Results[0].Job == nil {
+		t.Fatalf("album submit = %+v, want 1 accepted job", resp)
+	}
+	albumJob := *resp.Results[0].Job
+	if err := m.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{ID: "501", Name: "Five Tracks", ReleaseTrackCount: 5},
+		Tracks: []domain.Track{
+			{SongID: "s1", TrackNumber: 1, SongNumber: 1, Name: "One"},
+			{SongID: "s2", TrackNumber: 2, SongNumber: 2, Name: "Two"},
+			{SongID: "s3", TrackNumber: 3, SongNumber: 3, Name: "Three"},
+			{SongID: "s4", TrackNumber: 4, SongNumber: 4, Name: "Four"},
+			{SongID: "s5", TrackNumber: 5, SongNumber: 5, Name: "Five"},
+		},
+		Storefront: "us",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	albumPlan, err := m.PlanRun(ctx, albumJob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(albumPlan.Slots) != 2 || albumPlan.Slots[0].Position != 1 || albumPlan.Slots[1].Position != 3 {
+		t.Fatalf("albumPlan.Slots = %+v, want positions [1, 3]", albumPlan.Slots)
+	}
+	for _, slot := range albumPlan.Slots {
+		if err := m.SlotDone(ctx, albumJob.ID, slot.FileKey, db.FileOutcome{Codec: "alac", Path: "/tmp/" + slot.SongID + ".m4a", Now: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	albumJob.Status = domain.JobCompleted
+	if err := m.store.UpdateJob(ctx, albumJob); err != nil {
+		t.Fatal(err)
+	}
+	// Unselected album tracks must not be left due for the background picker.
+	if needs, err := m.store.RecordNeedsRun(ctx, domain.ResourceAlbum, "501", now); err != nil || needs {
+		t.Fatalf("album RecordNeedsRun = (%v, %v), want (false, nil)", needs, err)
+	}
+	if eligible, err := m.store.ListEligibleRecords(ctx, now); err != nil || len(eligible) != 0 {
+		t.Fatalf("ListEligibleRecords after album = (%+v, %v), want empty", eligible, err)
+	}
+
+	// Submitting another track subset on the already-resolved album downloads only that subset.
+	resp2 := m.SubmitBatchWith(ctx, []string{"album|us|501"}, nil, SubmitOptions{TrackIndices: []int{4}})
+	if resp2.Accepted != 1 || resp2.Results[0].Job == nil {
+		t.Fatalf("second album submit = %+v, want 1 accepted job", resp2)
+	}
+	albumPlan2, err := m.PlanRun(ctx, *resp2.Results[0].Job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(albumPlan2.Slots) != 1 || albumPlan2.Slots[0].Position != 4 {
+		t.Fatalf("albumPlan2.Slots = %+v, want position [4]", albumPlan2.Slots)
+	}
+
+	// Playlist with 5 tracks, selecting positions 2, 4, and out-of-range 99.
+	plResp := m.SubmitBatchWith(ctx, []string{"playlist|us|pl.502"}, nil, SubmitOptions{TrackIndices: []int{2, 4, 99}})
+	if plResp.Accepted != 1 || plResp.Results[0].Job == nil {
+		t.Fatalf("playlist submit = %+v, want 1 accepted job", plResp)
+	}
+	plJob := *plResp.Results[0].Job
+	if err := m.ApplyPlaylistRead(ctx, db.PlaylistRead{
+		Playlist: domain.Playlist{ID: "pl.502", Name: "Mix"},
+		Tracks: []domain.PlaylistTrack{
+			{SongID: "p1", Position: 1, Name: "P1"},
+			{SongID: "p2", Position: 2, Name: "P2"},
+			{SongID: "p3", Position: 3, Name: "P3"},
+			{SongID: "p4", Position: 4, Name: "P4"},
+			{SongID: "p5", Position: 5, Name: "P5"},
+		},
+		Storefront: "us",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plPlan, err := m.PlanRun(ctx, plJob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plPlan.Slots) != 2 || plPlan.Slots[0].Position != 2 || plPlan.Slots[1].Position != 4 {
+		t.Fatalf("plPlan.Slots = %+v, want positions [2, 4]", plPlan.Slots)
+	}
+	for _, slot := range plPlan.Slots {
+		if err := m.SlotDone(ctx, plJob.ID, slot.FileKey, db.FileOutcome{Codec: "alac", Path: "/tmp/" + slot.SongID + ".m4a", Now: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plJob.Status = domain.JobCompleted
+	if err := m.store.UpdateJob(ctx, plJob); err != nil {
+		t.Fatal(err)
+	}
+	// Unselected playlist tracks must not be left due for the background picker.
+	if needs, err := m.store.RecordNeedsRun(ctx, domain.ResourcePlaylist, "pl.502", now); err != nil || needs {
+		t.Fatalf("playlist RecordNeedsRun = (%v, %v), want (false, nil)", needs, err)
+	}
+}
+
+func TestSubmitBatchWithTrackIndicesIgnoredForNonContainerKinds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m := newTestManager(t)
+
+	resp := m.SubmitBatchWith(ctx, []string{
+		"song|us|901",
+		"artist|us|902",
+		"music-video|us|903",
+	}, nil, SubmitOptions{TrackIndices: []int{2, 3}})
+	if resp.Accepted != 3 {
+		t.Fatalf("resp = %+v, want 3 accepted", resp)
+	}
+	// Music video job must not carry TrackIndices in its plan.
+	mvJob := resp.Results[2].Job
+	if mvJob == nil {
+		t.Fatalf("music-video result = %+v, want queued job", resp.Results[2])
+	}
+	stored, err := m.store.GetJob(ctx, mvJob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ParsePlan(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.TrackIndices) != 0 {
+		t.Fatalf("music-video plan.TrackIndices = %v, want empty", plan.TrackIndices)
+	}
+}

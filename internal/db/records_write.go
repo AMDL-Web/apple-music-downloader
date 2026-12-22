@@ -110,6 +110,59 @@ func (s *Store) AddAlbum(ctx context.Context, add AlbumAdd) (domain.Album, error
 	})
 }
 
+// WantAlbumTracksByPosition marks album tracks whose song_number is in
+// positions as wanted, ensures pending main slots for newly wanted available
+// tracks, and recomputes the album's rollup. Out-of-range positions are ignored.
+func (s *Store) WantAlbumTracksByPosition(ctx context.Context, albumID string, positions []int, now time.Time) (domain.Album, error) {
+	if len(positions) == 0 {
+		return s.GetAlbum(ctx, albumID)
+	}
+	return withTx(ctx, s.db, func(tx *sql.Tx) (domain.Album, error) {
+		args := make([]any, 0, len(positions)+1)
+		args = append(args, albumID)
+		for _, pos := range positions {
+			args = append(args, pos)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tracks SET wanted = 1 WHERE album_id = ? AND song_number IN (`+placeholders(len(positions))+`)`, args...); err != nil {
+			return domain.Album{}, fmt.Errorf("want album %s tracks by position: %w", albumID, err)
+		}
+		if err := ensureMainSlots(ctx, tx, domain.ResourceAlbum, albumID, formatTime(now)); err != nil {
+			return domain.Album{}, err
+		}
+		if err := recomputeRollup(ctx, tx, domain.ResourceAlbum, albumID, now); err != nil {
+			return domain.Album{}, err
+		}
+		return getAlbum(ctx, tx, albumID)
+	})
+}
+
+// DropUnselectedPendingPlaylistSlots removes never-completed pending file slots
+// of playlist tracks whose position is not in keepPositions, so the background
+// picker does not re-queue unselected tracks after a track-filtered run.
+func (s *Store) DropUnselectedPendingPlaylistSlots(ctx context.Context, playlistID string, keepPositions []int) error {
+	if len(keepPositions) == 0 {
+		return nil
+	}
+	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		args := make([]any, 0, len(keepPositions)+2)
+		args = append(args, playlistID, playlistID)
+		for _, pos := range keepPositions {
+			args = append(args, pos)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM files
+			WHERE owner_kind = 'playlist' AND owner_id = ?
+				AND audio_state = 'pending' AND completed_at IS NULL
+				AND song_id NOT IN (
+					SELECT song_id FROM playlist_tracks
+					WHERE playlist_id = ? AND removed_at IS NULL AND position IN (`+placeholders(len(keepPositions))+`)
+				)`, args...); err != nil {
+			return struct{}{}, fmt.Errorf("drop unselected pending slots of playlist %s: %w", playlistID, err)
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
 // AddPlaylist creates or updates a playlist record, as AddAlbum does.
 func (s *Store) AddPlaylist(ctx context.Context, add PlaylistAdd) (domain.Playlist, error) {
 	return withTx(ctx, s.db, func(tx *sql.Tx) (domain.Playlist, error) {

@@ -490,3 +490,42 @@ func TestCancelMissingJobIsNotFound(t *testing.T) {
 	}
 	assertErrorCode(t, requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads/clear", `{"scope":"bogus"}`), http.StatusBadRequest, "invalid_scope")
 }
+
+func TestCreateDownloadTracksValidationAndPlan(t *testing.T) {
+	t.Parallel()
+	server := newServer(t, Deps{})
+	routes := server.Routes()
+
+	for _, body := range []string{
+		`{"urls":["album|us|1"],"tracks":[0]}`,
+		`{"urls":["album|us|1"],"tracks":[1,-2]}`,
+	} {
+		recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads", body)
+		assertErrorCode(t, recorder, http.StatusBadRequest, CodeInvalidRequest)
+	}
+
+	recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads", `{"urls":["album|us|101"],"tracks":[5,1,3,1]}`)
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var resp domain.BatchSubmitResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Accepted != 1 || len(resp.Results) != 1 || resp.Results[0].Job == nil {
+		t.Fatalf("resp = %+v, want 1 accepted album job", resp)
+	}
+	stored, err := server.store.GetJob(context.Background(), resp.Results[0].Job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan struct {
+		TrackIndices []int `json:"track_indices"`
+	}
+	if err := json.Unmarshal([]byte(stored.Plan), &plan); err != nil {
+		t.Fatalf("unmarshal plan %q: %v", stored.Plan, err)
+	}
+	if len(plan.TrackIndices) != 3 || plan.TrackIndices[0] != 1 || plan.TrackIndices[1] != 3 || plan.TrackIndices[2] != 5 {
+		t.Fatalf("plan.TrackIndices = %v, want [1 3 5]", plan.TrackIndices)
+	}
+}

@@ -39,7 +39,12 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, artistIncludeError)
 		return
 	}
-	s.submit(w, r, req.URLs, req.Overrides, jobs.SubmitOptions{ArtistInclude: include}, false)
+	tracks, err := domain.NormalizeTrackIndices(req.Tracks)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
+		return
+	}
+	s.submit(w, r, req.URLs, req.Overrides, jobs.SubmitOptions{ArtistInclude: include, TrackIndices: tracks}, false)
 }
 
 // submit adds the links of POST /downloads and POST /library/add. With now,

@@ -59,6 +59,10 @@ type SubmitOptions struct {
 	// (the default), domain.ArtistIncludeAlbums or
 	// domain.ArtistIncludeSingles.
 	ArtistInclude string
+	// TrackIndices optionally selects 1-based track positions for album and
+	// playlist links. Ignored for single-song, artist, music-video, and
+	// station links.
+	TrackIndices []int
 }
 
 // SubmitBatchWith is SubmitBatch with options.
@@ -136,9 +140,13 @@ func (m *Manager) submitOne(ctx context.Context, url, key string, valid Validati
 	pin := m.pinFor(valid.Storefront)
 	switch valid.Type {
 	case string(domain.ResourceAlbum):
+		var plan *Plan
+		if len(opts.TrackIndices) > 0 {
+			plan = &Plan{TrackIndices: append([]int(nil), opts.TrackIndices...)}
+		}
 		return addResult(url, domain.ResourceAlbum, valid.ID)(m.addAlbum(ctx, db.AlbumAdd{
-			ID: valid.ID, WantedAll: true, Source: domain.SourceManual, Overrides: overrides, Paused: &resume, Storefront: pin, Now: now,
-		}, domain.TriggerManual))
+			ID: valid.ID, WantedAll: len(opts.TrackIndices) == 0, Source: domain.SourceManual, Overrides: overrides, Paused: &resume, Storefront: pin, Now: now,
+		}, domain.TriggerManual, plan))
 	case "song":
 		albumID := valid.AlbumID
 		if albumID == "" {
@@ -154,16 +162,20 @@ func (m *Manager) submitOne(ctx context.Context, url, key string, valid Validati
 		if albumID != "" {
 			return addResult(url, domain.ResourceAlbum, albumID)(m.addAlbum(ctx, db.AlbumAdd{
 				ID: albumID, SongIDs: []string{valid.ID}, Source: domain.SourceManual, Overrides: overrides, Paused: &resume, Storefront: pin, Now: now,
-			}, domain.TriggerManual))
+			}, domain.TriggerManual, nil))
 		}
 		return m.pendingResult(ctx, url, domain.PendingAdd{Kind: domain.PendingSong, CatalogID: valid.ID, Source: domain.SourceManual, Overrides: overrides, Storefront: pin, AddedAt: now})
 	case "artist":
 		return m.pendingResult(ctx, url, domain.PendingAdd{Kind: domain.PendingArtist, CatalogID: valid.ID, Source: domain.SourceManual, Include: opts.ArtistInclude, Overrides: overrides, Storefront: pin, AddedAt: now})
 	case string(domain.ResourcePlaylist):
 		if strings.HasPrefix(valid.ID, "pl.") {
+			var plan *Plan
+			if len(opts.TrackIndices) > 0 {
+				plan = &Plan{TrackIndices: append([]int(nil), opts.TrackIndices...)}
+			}
 			return addResult(url, domain.ResourcePlaylist, valid.ID)(m.addPlaylist(ctx, db.PlaylistAdd{
 				ID: valid.ID, Source: domain.SourceManual, Overrides: overrides, Paused: &resume, Storefront: pin, Now: now,
-			}))
+			}, plan))
 		}
 		if result, ok := m.addLibraryPlaylist(ctx, url, valid.ID, overrides, now); ok {
 			return result
@@ -211,7 +223,7 @@ func (m *Manager) pendingResult(ctx context.Context, url string, p domain.Pendin
 }
 
 // addPlaylist stores a catalog playlist add and queues its run when needed.
-func (m *Manager) addPlaylist(ctx context.Context, add db.PlaylistAdd) (AddOutcome, domain.Job, error) {
+func (m *Manager) addPlaylist(ctx context.Context, add db.PlaylistAdd, plan *Plan) (AddOutcome, domain.Job, error) {
 	changed := false
 	defer func() {
 		if changed {
@@ -227,7 +239,7 @@ func (m *Manager) addPlaylist(ctx context.Context, add db.PlaylistAdd) (AddOutco
 	if err := m.rearmLocked(ctx, domain.ResourcePlaylist, add.ID, nil, add.Now); err != nil {
 		return "", domain.Job{}, err
 	}
-	return m.afterAddLocked(ctx, domain.ResourcePlaylist, add.ID, domain.TriggerManual, add.Now)
+	return m.afterAddLocked(ctx, domain.ResourcePlaylist, add.ID, domain.TriggerManual, add.Now, plan)
 }
 
 // addMusicVideo stores a catalog music-video add and queues its run when needed.
@@ -247,7 +259,7 @@ func (m *Manager) addMusicVideo(ctx context.Context, add db.MusicVideoAdd) (AddO
 	if err := m.rearmLocked(ctx, domain.ResourceMusicVideo, add.ID, nil, add.Now); err != nil {
 		return "", domain.Job{}, err
 	}
-	return m.afterAddLocked(ctx, domain.ResourceMusicVideo, add.ID, domain.TriggerManual, add.Now)
+	return m.afterAddLocked(ctx, domain.ResourceMusicVideo, add.ID, domain.TriggerManual, add.Now, nil)
 }
 
 // addLibraryPlaylist adds the songs of a playlist without a catalog id one
@@ -385,7 +397,7 @@ func (m *Manager) RetryRun(ctx context.Context, jobID string) (RecordDownloadRes
 		}); err != nil {
 			return RecordDownloadResult{}, err
 		}
-		outcome, run, err := m.afterAddLocked(ctx, job.ResourceKind, job.ResourceID, domain.TriggerReset, now)
+		outcome, run, err := m.afterAddLocked(ctx, job.ResourceKind, job.ResourceID, domain.TriggerReset, now, nil)
 		switch {
 		case err != nil:
 			return RecordDownloadResult{}, err

@@ -196,7 +196,7 @@ func (m *Manager) AddAlbums(ctx context.Context, source domain.RecordSource, sto
 			out[id] = AddTombstoned
 			continue
 		}
-		outcome, _, err := m.addAlbum(ctx, db.AlbumAdd{ID: id, WantedAll: true, Source: source, Priority: priority, Storefront: storefront}, trigger)
+		outcome, _, err := m.addAlbum(ctx, db.AlbumAdd{ID: id, WantedAll: true, Source: source, Priority: priority, Storefront: storefront}, trigger, nil)
 		if err != nil {
 			return out, fmt.Errorf("add album %s: %w", id, err)
 		}
@@ -211,7 +211,7 @@ func (m *Manager) AddAlbums(ctx context.Context, source domain.RecordSource, sto
 // the add, and the picker queues a run for the new tracks once it ends. A
 // queued audio run plans when it starts and takes them, so the add reports
 // it as AddQueued.
-func (m *Manager) addAlbum(ctx context.Context, add db.AlbumAdd, trigger domain.RunTrigger) (AddOutcome, domain.Job, error) {
+func (m *Manager) addAlbum(ctx context.Context, add db.AlbumAdd, trigger domain.RunTrigger, plan *Plan) (AddOutcome, domain.Job, error) {
 	if add.Now.IsZero() {
 		add.Now = time.Now().UTC()
 	}
@@ -231,13 +231,19 @@ func (m *Manager) addAlbum(ctx context.Context, add db.AlbumAdd, trigger domain.
 	if err != nil {
 		return "", domain.Job{}, err
 	}
+	if plan != nil && len(plan.TrackIndices) > 0 {
+		after, err = m.store.WantAlbumTracksByPosition(ctx, add.ID, plan.TrackIndices, add.Now)
+		if err != nil {
+			return "", domain.Job{}, err
+		}
+	}
 	changed = true
 	if trigger == domain.TriggerManual {
 		if err := m.rearmLocked(ctx, domain.ResourceAlbum, add.ID, add.SongIDs, add.Now); err != nil {
 			return "", domain.Job{}, err
 		}
 	}
-	outcome, job, err := m.afterAddLocked(ctx, domain.ResourceAlbum, add.ID, trigger, add.Now)
+	outcome, job, err := m.afterAddLocked(ctx, domain.ResourceAlbum, add.ID, trigger, add.Now, plan)
 	widened := after.TracksWanted > before.TracksWanted || (after.WantedAll && !before.WantedAll)
 	if err != nil || outcome != AddActive || !widened {
 		return outcome, job, err
@@ -266,7 +272,7 @@ func (m *Manager) rearmLocked(ctx context.Context, kind domain.ResourceKind, id 
 
 // afterAddLocked queues a run for a record just added when it needs one and
 // is not paused. Caller holds m.mu.
-func (m *Manager) afterAddLocked(ctx context.Context, kind domain.ResourceKind, id string, trigger domain.RunTrigger, now time.Time) (AddOutcome, domain.Job, error) {
+func (m *Manager) afterAddLocked(ctx context.Context, kind domain.ResourceKind, id string, trigger domain.RunTrigger, now time.Time, plan *Plan) (AddOutcome, domain.Job, error) {
 	delete(m.backoff, recordKey{kind, id})
 	rec, err := m.recordStatus(ctx, kind, id)
 	if err != nil {
@@ -297,7 +303,7 @@ func (m *Manager) afterAddLocked(ctx context.Context, kind domain.ResourceKind, 
 		}
 		return AddRecorded, domain.Job{}, nil
 	}
-	job, created, err := m.queueRecordRunLocked(ctx, kind, id, trigger, nil)
+	job, created, err := m.queueRecordRunLocked(ctx, kind, id, trigger, plan)
 	if errors.Is(err, ErrQueueFull) {
 		m.pickWake.broadcast()
 		return AddRecorded, domain.Job{}, nil
@@ -401,7 +407,7 @@ func (m *Manager) Resume(ctx context.Context, kind domain.ResourceKind, id strin
 	}
 	defer m.recordChanged(ctx, kind, id)
 	m.mu.Lock()
-	_, _, err := m.afterAddLocked(ctx, kind, id, domain.TriggerManual, now)
+	_, _, err := m.afterAddLocked(ctx, kind, id, domain.TriggerManual, now, nil)
 	m.mu.Unlock()
 	m.pickWake.broadcast()
 	return err

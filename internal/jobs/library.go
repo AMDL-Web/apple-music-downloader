@@ -117,7 +117,7 @@ func (m *Manager) DownloadRecord(ctx context.Context, r RecordDownload) (RecordD
 			return RecordDownloadResult{}, err
 		}
 	}
-	outcome, job, err := m.afterAddLocked(ctx, r.Kind, r.ID, domain.TriggerManual, now)
+	outcome, job, err := m.afterAddLocked(ctx, r.Kind, r.ID, domain.TriggerManual, now, nil)
 	m.mu.Unlock()
 	if err != nil {
 		return RecordDownloadResult{}, err

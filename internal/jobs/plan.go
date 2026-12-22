@@ -35,8 +35,11 @@ type Plan struct {
 	Scope RunScope `json:"scope,omitempty"`
 	// SongIDs limits a lyrics or covers run to these songs; empty is every
 	// song of the record.
-	SongIDs []string      `json:"song_ids,omitempty"`
-	Slots   []PlannedSlot `json:"slots"`
+	SongIDs []string `json:"song_ids,omitempty"`
+	// TrackIndices limits an album or playlist audio run to these 1-based
+	// track positions; empty downloads all due tracks.
+	TrackIndices []int         `json:"track_indices,omitempty"`
+	Slots        []PlannedSlot `json:"slots"`
 	// Planned is false until PlanRun ran for this run.
 	Planned bool `json:"planned"`
 }
@@ -209,8 +212,22 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 	var due []db.PlanSlot
 	switch plan.Scope {
 	case ScopeAudio:
+		trackFiltered := len(plan.TrackIndices) > 0 && (job.ResourceKind == domain.ResourceAlbum || job.ResourceKind == domain.ResourcePlaylist)
+		if trackFiltered && job.ResourceKind == domain.ResourceAlbum {
+			if _, err := m.store.WantAlbumTracksByPosition(ctx, job.ResourceID, plan.TrackIndices, now); err != nil {
+				return Plan{}, err
+			}
+		}
 		if due, err = m.store.DueSlots(ctx, job.ResourceKind, job.ResourceID, now); err != nil {
 			return Plan{}, err
+		}
+		if trackFiltered {
+			due = filterSlotsByPosition(due, plan.TrackIndices)
+			if job.ResourceKind == domain.ResourcePlaylist {
+				if err := m.store.DropUnselectedPendingPlaylistSlots(ctx, job.ResourceID, plan.TrackIndices); err != nil {
+					return Plan{}, err
+				}
+			}
 		}
 	case ScopeLyrics:
 		if due, err = m.doneSlots(ctx, job.ResourceKind, job.ResourceID, plan.SongIDs); err != nil {
@@ -285,6 +302,20 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 		m.plannedAudio(job.ID, len(plan.Slots))
 	}
 	return plan, nil
+}
+
+func filterSlotsByPosition(slots []db.PlanSlot, positions []int) []db.PlanSlot {
+	selected := make(map[int]bool, len(positions))
+	for _, pos := range positions {
+		selected[pos] = true
+	}
+	out := make([]db.PlanSlot, 0, len(slots))
+	for _, slot := range slots {
+		if selected[slot.Position] {
+			out = append(out, slot)
+		}
+	}
+	return out
 }
 
 // settleUnplannedItems readies a recovered run's items for its new plan:
