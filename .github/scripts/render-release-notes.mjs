@@ -27,6 +27,8 @@ import {
 const FOOTER_MARKER = '<!-- amdl-downloads-footer -->';
 const RELEASE_META_PREFIX = '<!-- amdl-release: ';
 const RELEASE_META_RE = /^<!--\s*amdl-release:\s*(\{[^\n]*\})\s*-->\s*\n?/;
+const LEADING_VERSION_H1_RE = /^#\s+v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\s*$/;
+const NAV_BAR_LINE_RE = /^(?:\[(?:English|简体中文|Full Changelog)\]\([^)]+\)(?:\s*·\s*)?)+$/i;
 const DEFAULT_REPO = 'AMDL-Web/apple-music-downloader';
 const VALID_LEVELS = new Set(['standard', 'important', 'breaking']);
 
@@ -596,6 +598,91 @@ function injectBilingualDownloads(body, footerOpts) {
   return out.join('\n').trimEnd() + '\n';
 }
 
+function stripLeadingVersionHeading(body) {
+  const lines = String(body || '').replace(/\r\n/g, '\n').split('\n');
+  let i = 0;
+  while (i < lines.length && lines[i].trim() === '') i++;
+  if (i < lines.length && LEADING_VERSION_H1_RE.test(lines[i].trim())) {
+    i++;
+    while (i < lines.length && lines[i].trim() === '') i++;
+    return lines.slice(i).join('\n').trim();
+  }
+  return lines.join('\n').trim();
+}
+
+function hasPreambleProse(lines, endLine) {
+  let inComment = false;
+  for (let i = 0; i < endLine; i++) {
+    let text = lines[i].trim();
+    if (!text) continue;
+    if (inComment) {
+      const end = text.indexOf('-->');
+      if (end === -1) continue;
+      inComment = false;
+      text = text.slice(end + 3).trim();
+      if (!text) continue;
+    }
+    while (text.includes('<!--')) {
+      const s = text.indexOf('<!--');
+      const e = text.indexOf('-->', s + 4);
+      if (e === -1) {
+        text = text.slice(0, s).trim();
+        inComment = true;
+        break;
+      }
+      text = (text.slice(0, s) + text.slice(e + 3)).trim();
+    }
+    if (!text || /^---+$/.test(text) || /^#/.test(text) || NAV_BAR_LINE_RE.test(text)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function formatBodyForSocialPreview(rawBody, summary) {
+  let body = stripLeadingVersionHeading(rawBody);
+  if (!summary || typeof summary !== 'object') {
+    return body;
+  }
+
+  let lines = body.split('\n');
+  let headings = findHeadings(lines);
+  const firstH2 = headings.find((h) => h.level === 2);
+
+  // Place concise English summary at the very top of the rendered release body
+  // so GitHub OpenGraph cards and social previews lead with real release info
+  // instead of redundant headings or language jump bars.
+  const enSummary = typeof summary.en === 'string' ? summary.en.trim() : '';
+  if (enSummary) {
+    const preambleEnd = firstH2 ? firstH2.index : lines.length;
+    if (!hasPreambleProse(lines, preambleEnd)) {
+      body = `${enSummary}\n\n${body}`.trim();
+      lines = body.split('\n');
+      headings = findHeadings(lines);
+    }
+  }
+
+  // Mirror the concise Chinese summary under `## 简体中文` when the author did
+  // not write a separate Chinese intro paragraph, avoiding duplicate authoring.
+  const zhSummary = typeof summary['zh-Hans'] === 'string' ? summary['zh-Hans'].trim() : '';
+  if (zhSummary) {
+    const zhPos = headings.findIndex((h) => h.level === 2 && h.title === '简体中文');
+    if (zhPos !== -1) {
+      const zhHeading = headings[zhPos];
+      const nextHeading = headings[zhPos + 1];
+      const introEnd = nextHeading ? nextHeading.index : lines.length;
+      if (!sectionContentNotEmpty(lines, zhHeading.index + 1, introEnd)) {
+        const out = [...lines];
+        out.splice(zhHeading.index + 1, 0, '', zhSummary);
+        body = out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+      }
+    }
+  }
+
+  return body;
+}
+
 function renderReleaseNotes({
   version,
   baseTag = null,
@@ -622,7 +709,14 @@ function renderReleaseNotes({
   if (!raw) {
     const resolvedCommits = commits ?? getCommits(baseTag || null);
     const classified = classifyCommits(resolvedCommits, false);
-    raw = generateMd(classified, version, baseTag || null, false, `https://github.com/${repo}`).trim();
+    raw = generateMd(
+      classified,
+      version,
+      baseTag || null,
+      false,
+      `https://github.com/${repo}`,
+      { includeTitle: false },
+    ).trim();
   }
 
   const structured = validateStructuredNotes(raw);
@@ -633,7 +727,7 @@ function renderReleaseNotes({
     summary: structured.summary,
   });
 
-  let body = structured.body;
+  let body = formatBodyForSocialPreview(structured.body, structured.summary);
   if (!hasDownloadsFooter(body, { checkLegacyHeadings: fromRepoFile })) {
     const footerOpts = { version, prerelease, docker, fullDesktopMatrix, repo };
     const injected = injectBilingualDownloads(body, footerOpts);

@@ -213,6 +213,12 @@ test('renderReleaseNotes parses YAML frontmatter, emits machine-readable metadat
   });
   assert.ok(body.includes('### Breaking Changes'));
   assert.ok(body.includes('### Packages & Install'));
+  assert.doesNotMatch(body, /^# v3\.0\.0/m, 'strips redundant top version heading for clean social cards');
+  assert.ok(
+    body.startsWith('Removes legacy config keys.\n\n## English'),
+    `expected English summary lead at top of rendered body, got:\n${body.slice(0, 120)}`
+  );
+  assert.match(body, /## 简体中文\n\n移除旧版配置项。\n\n### 破坏性改动/);
 
   // Stripping downloads footer preserves structured sections & metadata.
   const stripped = stripDownloadsFooter(rendered);
@@ -254,4 +260,82 @@ test('validateStructuredNotes rejects inconsistent breaking metadata and auto-el
   const rc = validateStructuredNotes('# v2.8.0-rc.1\n\n## Breaking Changes\n\n- **api**: drop legacy endpoint (#700)\n');
   assert.equal(rc.level, 'breaking');
   assert.equal(rc.autoInstall, false);
+});
+
+test('renderReleaseNotes leads with concise English summary for curated notes and omits version H1 for RC changelogs', () => {
+  const curatedNoH1 = [
+    '---',
+    'level: standard',
+    'summary:',
+    '  en: Faster downloads and smoother desktop playback.',
+    '  zh-Hans: 下载提速并优化桌面端播放流畅度。',
+    '---',
+    '[English](#english) · [简体中文](#简体中文) · [Full Changelog](https://github.com/AMDL-Web/apple-music-downloader/compare/v2.7.1...v2.7.2)',
+    '',
+    '## English',
+    '',
+    '### Fixes',
+    '',
+    '- Fixed stall on stream switch (#710).',
+    '',
+    '---',
+    '',
+    '## 简体中文',
+    '',
+    '### 问题修复',
+    '',
+    '- 修复切换音质时的卡顿问题（#710）。',
+  ].join('\n');
+
+  const rendered = renderReleaseNotes({
+    version: 'v2.7.2',
+    prerelease: false,
+    docker: true,
+    notesText: curatedNoH1,
+    notesDir: '/nonexistent-notes-dir',
+    repo: 'AMDL-Web/apple-music-downloader',
+  });
+  const { body } = parseReleaseMetadataComment(rendered);
+  assert.ok(
+    body.startsWith('Faster downloads and smoother desktop playback.\n\n[English](#english)'),
+    'top lead placed immediately before nav bar for OpenGraph preview'
+  );
+  assert.match(body, /## 简体中文\n\n下载提速并优化桌面端播放流畅度。\n\n### 问题修复/);
+  assert.equal(
+    renderReleaseNotes({
+      version: 'v2.7.2',
+      prerelease: false,
+      docker: true,
+      notesText: rendered,
+      notesDir: '/nonexistent-notes-dir',
+      repo: 'AMDL-Web/apple-music-downloader',
+    }),
+    rendered,
+    're-rendering curated social-lead output must be idempotent'
+  );
+
+  // Auto-generated RC changelog omits `# vX.Y.Z` and starts directly with sections.
+  const rcRendered = renderReleaseNotes({
+    version: 'v2.7.2-rc.1',
+    baseTag: 'v2.7.1',
+    prerelease: true,
+    docker: false,
+    notesDir: '/nonexistent-notes-dir',
+    repo: 'AMDL-Web/apple-music-downloader',
+    commits: [
+      {
+        hash: 'abcdef1234567890',
+        author: 'LYJW131',
+        email: '1+LYJW131@users.noreply.github.com',
+        message: 'fix(desktop): prevent queue stutter (#711)',
+        trailers: '',
+        body: '',
+        coAuthors: [],
+      },
+    ],
+  });
+  const { body: rcBody } = parseReleaseMetadataComment(rcRendered);
+  assert.doesNotMatch(rcBody, /^# v2\.7\.2-rc\.1/m);
+  assert.ok(rcBody.startsWith('## Fixes\n\n- **desktop**: prevent queue stutter (#711)'));
+  assert.ok(rcBody.includes('[Full Changelog](https://github.com/AMDL-Web/apple-music-downloader/compare/v2.7.1...v2.7.2-rc.1)'));
 });

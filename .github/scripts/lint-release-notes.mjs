@@ -6,8 +6,9 @@
 // Every new curated release note (> v2.7.0, or any file passed explicitly on
 // the CLI) must pass all structural rules:
 //   - Valid YAML frontmatter declaring `level: standard | important | breaking`
-//     and non-placeholder bilingual `summary.en` + `summary.zh-Hans`.
-//   - Top heading `# vX.Y.Z` matching the filename version (when known).
+//     and concise bilingual `summary.en` + `summary.zh-Hans`.
+//   - Optional top heading `# vX.Y.Z` (if present, must match filename version;
+//     omitted by default because GitHub Release title displays `AMDL vX.Y.Z`).
 //   - Both `## English` and `## 简体中文` blocks (and no extra H2 blocks).
 //   - Every `###` subsection strictly within the 6 canonical tiered headings,
 //     in severity order, without duplicates, and matching across EN and ZH.
@@ -44,6 +45,9 @@ const PLACEHOLDER_SUMMARIES = new Set([
   'one-line summary of this release.',
   '一句话概括本版本的核心变化。',
 ]);
+
+const MAX_SUMMARY_EN_CHARS = 240;
+const MAX_SUMMARY_ZH_CHARS = 120;
 
 const PLACEHOLDER_TOKEN_RE = /\b(?:TODO|TBD|FIXME)\b|vX\.Y\.Z/;
 
@@ -192,18 +196,28 @@ function lintReleaseNotesContent(rawText, { version = '', filePath = '' } = {}) 
   const meta = parsedFm.meta || {};
   const body = parsedFm.body;
 
-  // Frontmatter bilingual summary checks.
+  // Frontmatter bilingual summary checks (summary.en is rendered as the top
+  // social-preview lead on GitHub Releases, so keep it concise plain prose).
   const enSum = String(meta?.summary?.en || '').trim();
   const zhSum = String(meta?.summary?.['zh-Hans'] || '').trim();
   if (!enSum) {
     errors.push('Frontmatter must include non-empty `summary.en`.');
   } else if (PLACEHOLDER_SUMMARIES.has(enSum.toLowerCase())) {
     errors.push('Frontmatter `summary.en` still contains the default skeleton placeholder.');
+  } else {
+    if (enSum.length > MAX_SUMMARY_EN_CHARS) {
+      errors.push(`Frontmatter \`summary.en\` is too long (${enSum.length} chars; keep <= ${MAX_SUMMARY_EN_CHARS} chars, ideally <= 180 for clean social preview cards).`);
+    }
+    if (/^#/.test(enSum)) {
+      errors.push('Frontmatter `summary.en` must be plain prose, not a Markdown heading.');
+    }
   }
   if (!zhSum) {
     errors.push('Frontmatter must include non-empty `summary.zh-Hans`.');
   } else if (PLACEHOLDER_SUMMARIES.has(zhSum.toLowerCase())) {
     errors.push('Frontmatter `summary.zh-Hans` still contains the default skeleton placeholder.');
+  } else if (zhSum.length > MAX_SUMMARY_ZH_CHARS) {
+    errors.push(`Frontmatter \`summary.zh-Hans\` is too long (${zhSum.length} chars; keep <= ${MAX_SUMMARY_ZH_CHARS} chars).`);
   }
 
   // Reject hand-written downloads footer (CI appends it automatically).
@@ -245,12 +259,11 @@ function lintReleaseNotesContent(rawText, { version = '', filePath = '' } = {}) 
     }
   }
 
-  // Check top-level `# vX.Y.Z` heading.
+  // Optional top-level `# vX.Y.Z` heading: omitted by default (GitHub Release
+  // title already shows `AMDL vX.Y.Z`), but validated when present.
   const expectedVer = version ? (version.startsWith('v') ? version : `v${version}`) : '';
   const h1 = unfenced.find(({ line }) => /^# /.test(line));
-  if (!h1) {
-    errors.push(`Missing top-level release title heading (\`# ${expectedVer || 'vX.Y.Z'}\`).`);
-  } else if (expectedVer && h1.line.trim() !== `# ${expectedVer}`) {
+  if (h1 && expectedVer && h1.line.trim() !== `# ${expectedVer}`) {
     errors.push(`Top-level heading "${h1.line.trim()}" does not match filename version "# ${expectedVer}".`);
   }
 

@@ -620,7 +620,7 @@ jobs:
             fi
             echo "Reusing matching draft for $VERSION ($SOURCE_SHA)"
             gh release edit "$VERSION" --repo "$REPO" \
-              --title "Release $VERSION" \
+              --title "AMDL $VERSION" \
               --notes-file staged/release-notes/release-notes.md
           else
             create_args=(
@@ -628,7 +628,7 @@ jobs:
               --repo "$REPO"
               --draft
               --target "$SOURCE_SHA"
-              --title "Release $VERSION"
+              --title "AMDL $VERSION"
               --notes-file staged/release-notes/release-notes.md
             )
             if [ "$PRERELEASE" = "true" ]; then

@@ -121,8 +121,8 @@ Every new curated stable release note (`.github/release-notes/<version>.md`) sta
 
 Validation rules enforced by `make lint-release-notes` (PR CI `ci.yml`, `make verify-changed`, `tools/repocheck`, `render-release-notes.mjs`, and `auto-release.mjs` for every file newer than `v2.7.0`):
 
-- YAML frontmatter is required with `level: standard | important | breaking` and non-placeholder bilingual `summary.en` + `summary.zh-Hans`.
-- Both `## English` and `## 简体中文` sections are required (in that order), with matching `# vX.Y.Z` title heading.
+- YAML frontmatter is required with `level: standard | important | breaking` and concise bilingual `summary.en` (<= 240 chars, ideally <= 180 chars plain prose — rendered as the top social-preview lead on GitHub Releases) + `summary.zh-Hans` (<= 120 chars).
+- Both `## English` and `## 简体中文` sections are required (in that order). Omit `# vX.Y.Z` at the top because GitHub Release title already displays `AMDL vX.Y.Z` (if present, `# vX.Y.Z` must match the filename version and is stripped automatically during rendering).
 - **Strict canonical section whitelist**: every `###` subsection must be one of the 6 canonical headings below, in severity order, without duplicates, and aligned across EN and ZH (free-form thematic `###` headings are rejected so desktop classification stays deterministic).
 - `level: breaking` forbids `auto_install: true` and requires non-empty `### Breaking Changes` + `### 破坏性改动`; any release note with a breaking section must declare `level: breaking`.
 - `level: important` requires `### Upgrade & Migration` / `### 升级与迁移`, `### Security` / `### 安全更新`, or `auto_install: false`.
@@ -151,16 +151,12 @@ Organize changes under these exact severity/change tiers (omit empty tiers); arb
 ---
 level: breaking # standard | important | breaking
 summary:
-  en: One-line summary of what changed.
+  en: Concise plain-English release summary (ideally <= 180 chars for clean social preview cards).
   zh-Hans: 一句话概括本版本的核心变化。
 ---
-# v2.8.0
-
 [English](#english) · [简体中文](#简体中文) · [Full Changelog](https://github.com/AMDL-Web/apple-music-downloader/compare/v2.7.0...v2.8.0)
 
 ## English
-
-Short intro paragraph explaining the release at a glance.
 
 ### Breaking Changes
 
@@ -186,8 +182,6 @@ Short intro paragraph explaining the release at a glance.
 
 ## 简体中文
 
-简短概述本版本的核心变化。
-
 ### 破坏性改动
 
 - **改动标题：** 受影响行为以及用户需要采取的操作。
@@ -211,7 +205,8 @@ Short intro paragraph explaining the release at a glance.
 
 ## Writing Style
 
-- **Bilingual by default**: write both **English** (`## English`) and **Simplified Chinese** (`## 简体中文`), separated by `---`, with a top quick-jump & compare bar:
+- **Clean social preview cards (OpenGraph)**: GitHub Releases are titled `AMDL vX.Y.Z` (so `<title>` / `og:title` renders as `Release AMDL vX.Y.Z`). `render-release-notes.mjs` strips any leading `# vX.Y.Z`, places `summary.en` as the very first paragraph above the quick-jump bar (so OpenGraph cards and chat previews show real release highlights instead of repeated titles or headings), and mirrors `summary.zh-Hans` under `## 简体中文` when no separate Chinese intro paragraph is written.
+- **Bilingual by default**: write both **English** (`## English`) and **Simplified Chinese** (`## 简体中文`), separated by `---`, with a quick-jump & compare bar:
   `[English](#english) · [简体中文](#简体中文) · [Full Changelog](https://github.com/AMDL-Web/apple-music-downloader/compare/<prev>...<version>)`
 - **User-first, tiered by impact**: lead with 1–2 plain sentences explaining what actually changes for someone using AMDL, then place every item in its proper tier (`Breaking Changes`, `Upgrade & Migration`, `Security`, `New Features`, `Improvements`, `Fixes`) instead of dumping commits or burying breaking changes inside prose.
 - **Idiomatically written in both languages**: convey the same facts and upgrade notes in natural English and natural Chinese rather than literal word-for-word translation.
