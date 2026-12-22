@@ -45,7 +45,7 @@ runs:
   steps:
     - name: Restore Blacksmith CLI cache
       if: inputs.org-token != '' && inputs.enabled != 'false' && inputs.is-fork != 'true'
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.local/share/blacksmith-cli
         key: blacksmith-cli-v1-${{ runner.os }}-${{ runner.arch }}

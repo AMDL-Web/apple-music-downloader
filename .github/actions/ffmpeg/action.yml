@@ -51,7 +51,7 @@ runs:
     - name: Restore cached ffmpeg .deb archives
       id: restore
       if: inputs.phase == 'start'
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ steps.os.outputs.deb_dir }}
         key: apt-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.os.outputs.codename }}-${{ steps.os.outputs.week }}
@@ -164,7 +164,7 @@ runs:
 
     - name: Save ffmpeg .deb cache
       if: inputs.phase == 'wait' && steps.os.outputs.should_save == 'true' && steps.wait.outputs.need_save == 'true'
-      uses: actions/cache/save@v6
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       continue-on-error: true
       with:
         path: ${{ steps.os.outputs.deb_dir }}

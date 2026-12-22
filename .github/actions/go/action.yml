@@ -57,7 +57,7 @@ runs:
   using: composite
   steps:
     - name: Set up Go
-      uses: actions/setup-go@v7
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
       with:
         go-version-file: go.mod
         cache: false
@@ -106,7 +106,7 @@ runs:
 
     - name: Cache Go modules
       if: steps.meta.outputs.should_save == 'true'
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ steps.meta.outputs.gomodcache }}
         key: go-mod-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.mod-scope }}-${{ steps.meta.outputs.mod_hash }}
@@ -116,7 +116,7 @@ runs:
     - name: Restore Go modules
       id: modules
       if: steps.meta.outputs.should_save != 'true'
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ steps.meta.outputs.gomodcache }}
         key: go-mod-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.mod-scope }}-${{ steps.meta.outputs.mod_hash }}
@@ -125,7 +125,7 @@ runs:
 
     - name: Cache Go build
       if: inputs.build-cache != 'false' && steps.meta.outputs.should_save == 'true'
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ steps.meta.outputs.gocache }}
         key: ${{ steps.meta.outputs.build_key }}
@@ -134,7 +134,7 @@ runs:
     - name: Restore Go build
       id: build
       if: inputs.build-cache != 'false' && steps.meta.outputs.should_save != 'true'
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ steps.meta.outputs.gocache }}
         key: ${{ steps.meta.outputs.build_key }}
@@ -142,7 +142,7 @@ runs:
 
     - name: Cache extra Go tool directories
       if: inputs.extra-cache-paths != '' && steps.meta.outputs.should_save == 'true'
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ inputs.extra-cache-paths }}
         key: go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-${{ steps.meta.outputs.day }}
@@ -152,7 +152,7 @@ runs:
 
     - name: Restore extra Go tool directories
       if: inputs.extra-cache-paths != '' && steps.meta.outputs.should_save != 'true'
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ inputs.extra-cache-paths }}
         key: go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-${{ steps.meta.outputs.day }}

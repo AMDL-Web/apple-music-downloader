@@ -218,7 +218,7 @@ jobs:
           echo "Preparing $VERSION (prerelease=$PRERELEASE, publish_docker=$PUBLISH_DOCKER, full_desktop_matrix=$FULL_DESKTOP_MATRIX, sha=$SOURCE_SHA)"
 
       - name: Checkout source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
@@ -233,7 +233,7 @@ jobs:
           fi
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26'
 
@@ -316,7 +316,7 @@ jobs:
           cat release-notes.md
 
       - name: Upload rendered release notes
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-notes
           path: release-notes.md
@@ -340,7 +340,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
@@ -352,7 +352,7 @@ jobs:
           scope: dist
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26'
 
@@ -378,7 +378,7 @@ jobs:
           test "$(find dist -mindepth 1 -maxdepth 1 | wc -l)" -eq 11
 
       - name: Upload CLI release files
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cli-dist
           path: dist
@@ -432,14 +432,14 @@ jobs:
       deployments: write
       statuses: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts
           persist-credentials: false
 
       - name: Download release artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: '!*.dockerbuild'
           path: staged
@@ -572,7 +572,7 @@ jobs:
 
       - name: Mint minimal lyjw131[bot] token (contents:write)
         id: app
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           client-id: Iv23liSmKTDKh0bxIfzB
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
@@ -732,7 +732,7 @@ jobs:
     steps:
       - name: Mint minimal lyjw131[bot] token (contents:write on tap & bucket)
         id: app
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           client-id: Iv23liSmKTDKh0bxIfzB
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
@@ -805,7 +805,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout trusted main with full history and tags
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           fetch-depth: 0
@@ -814,13 +814,13 @@ jobs:
       - name: Fetch release tags
         run: git fetch --tags --quiet
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26'
 
       - name: Mint minimal lyjw131[bot] token (issues:write, pull_requests:read)
         id: app
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           client-id: Iv23liSmKTDKh0bxIfzB
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
@@ -858,13 +858,13 @@ jobs:
       statuses: write
     steps:
       - name: Checkout source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26'
 
@@ -872,7 +872,7 @@ jobs:
         run: npm --prefix workers/web ci
 
       - name: Download prebuilt CLI/Web release artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: cli-dist
           path: dist

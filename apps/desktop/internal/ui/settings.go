@@ -236,6 +236,13 @@ var themeNames = []string{"system", "light", "dark"}
 
 // GoSettings opens Settings at page.
 func (a *App) GoSettings(page string) {
+	if a.SetupBlocksNavigation() {
+		return
+	}
+	a.goSettingsAllowed(page)
+}
+
+func (a *App) goSettingsAllowed(page string) {
 	a.showSection(page)
 	target := page
 	if target == "status" {
@@ -249,7 +256,7 @@ func (a *App) GoSettings(page string) {
 	}
 	a.mobileSettingsPending = target
 	a.setMobileSettingsSection(target)
-	a.Go(ScreenSettings)
+	a.goScreenAllowed(ScreenSettings, a.autoFocusHome())
 }
 
 // showSection brings section id to the top of Settings' page and holds it

@@ -4,11 +4,3 @@ self-hosted-runner:
   labels:
     - avrea-macos-latest-8-vcpu
     - amdl-macos
-
-paths:
-  # actions/create-github-app-token@v3 accepts `client-id` in place of `app-id`,
-  # but actionlint's bundled popular_actions metadata has not caught up yet.
-  .github/workflows/{amcore-sync,issue-intake,release,upstream-watch}.yml:
-    ignore:
-      - '^missing input "app-id" which is required by action "actions/create-github-app-token@v3"\.'
-      - '^input "client-id" is not defined in action "actions/create-github-app-token@v3"\.'

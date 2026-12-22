@@ -62,6 +62,9 @@ func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
 // playlist's with its songs, else the run's own page. Back returns to the
 // screen it was opened from.
 func (a *App) OpenJob(id string) {
+	if a.SetupBlocksNavigation() {
+		return
+	}
 	s := a.Store
 	a.openedByJob = true
 	a.fromLibraryAlbum = false

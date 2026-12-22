@@ -273,7 +273,8 @@ func (a *App) finishWelcomeToSettings(section string) {
 	a.su.upgradeWelcomeFlow = false
 	a.su.upgradeTools = false
 	a.su.upgradeStep = 0
-	a.GoSettings(section)
+	a.su.first = false
+	a.goSettingsAllowed(section)
 }
 
 func (a *App) welcomeOpenMVSettingsButton(key string) {
@@ -570,7 +571,7 @@ func (a *App) setupLegacyPipelineStage() {
 			f.upgrade = nil
 			f.upgradeErr = ""
 			f.upgradeStages = nil
-			a.Go(ScreenHome)
+			a.leaveSetup(ScreenHome)
 		}
 		if nk.step == 0 {
 			canBack := f.upgradeStageIdx > 0
@@ -645,6 +646,9 @@ func (a *App) triggerLegacyWrapperCleanup() {
 }
 
 func (a *App) upgradeTool(id string) *client.UpgradeTool {
+	if a.Store == nil {
+		return nil
+	}
 	if id != "" {
 		if t := a.Store.Upgrades.Tool(id); t != nil {
 			return t
@@ -679,6 +683,11 @@ func (a *App) dismissUpgradeClient(id string) {
 	a.Act.ApplySettings(s)
 }
 
+// LeaveUpgradeGuide clears upgrade pipeline state and exits ScreenSetup.
+func (a *App) LeaveUpgradeGuide() {
+	a.leaveUpgradeGuide()
+}
+
 func (a *App) leaveUpgradeGuide() {
 	a.su.upgrade = nil
 	a.su.upgradeStages = nil
@@ -688,13 +697,13 @@ func (a *App) leaveUpgradeGuide() {
 	a.su.upgradeStep = 0
 	if a.su.first || a.su.back == ScreenSetup {
 		if a.Demo {
-			a.Go(ScreenQueue)
+			a.leaveSetup(ScreenQueue)
 		} else {
-			a.Go(ScreenHome)
+			a.leaveSetup(ScreenHome)
 		}
 		return
 	}
-	a.Go(a.su.back)
+	a.leaveSetup(a.su.back)
 }
 
 func (a *App) setupToolPipelineStage(toolID string) {

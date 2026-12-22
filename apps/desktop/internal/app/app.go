@@ -144,11 +144,13 @@ type App struct {
 	quitting       bool
 	quitCh         chan struct{}
 	// menuSet is set once the menu bar is installed, with the sidebar's
-	// state, locale, and CLI install state its items name (syncMenu).
-	menuSet, menuSidebar bool
-	menuLocale           string
-	menuCLIState         cliinstall.State
-	menuCLIBusy          bool
+	// state, setup containment, locale, and CLI install state its items name
+	// (syncMenu).
+	menuSet, menuSidebar          bool
+	menuSetupBlocked, menuInSetup bool
+	menuLocale                    string
+	menuCLIState                  cliinstall.State
+	menuCLIBusy                   bool
 	// cliStatus is the cached desktop-bundled `amdl` CLI install status.
 	cliStatus cliinstall.Status
 	cliBusy   bool

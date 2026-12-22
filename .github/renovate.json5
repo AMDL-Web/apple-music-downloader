@@ -72,8 +72,9 @@
     },
     {
       // Labeled github-actions, matching the CI category in .github/release.yml.
-      description: "Actions are mostly tagged by major version only (v6 → v7), so splitting by update type achieves nothing; group them all into one PR",
+      description: "Pin external GitHub Actions to 40-character commit SHAs and group digest and version updates into one PR",
       matchManagers: ["github-actions"],
+      pinDigests: true,
       groupName: "github actions",
       semanticCommitType: "ci",
       labels: ["github-actions"],
