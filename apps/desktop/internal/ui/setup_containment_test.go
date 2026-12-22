@@ -1,12 +1,17 @@
 package ui
 
 import (
+	"net/http"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -286,4 +291,174 @@ func TestSetupAuthorizedExitsRunHooksAndLeaveSetup(t *testing.T) {
 			t.Fatalf("expected WatchChrome to fire when upgrade wizard became locked (calls=%d, before=%d)", calls, before)
 		}
 	})
+}
+
+func TestSetupContainmentIgnoresLinkDragsAndDrops(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	const (
+		singleLink = "https://music.apple.com/us/album/salt-static/920004"
+		secondLink = "https://music.apple.com/us/album/tidal-rooms/920002"
+	)
+
+	var (
+		lookupCalls atomic.Int32
+		submitCalls atomic.Int32
+		searchCalls atomic.Int32
+	)
+	lookupStarted := make(chan struct{}, 1)
+	lookupRelease := make(chan struct{})
+	var gateLookup atomic.Bool
+
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"POST /api/v1/lookup": func(w http.ResponseWriter, r *http.Request) {
+			lookupCalls.Add(1)
+			if gateLookup.Load() {
+				select {
+				case lookupStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-lookupRelease:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			testkit.Reply(w, http.StatusOK, client.Lookup{
+				Type:  "album",
+				ID:    "920004",
+				Title: "Salt Static",
+			})
+		},
+		"POST /api/v1/downloads": func(w http.ResponseWriter, _ *http.Request) {
+			submitCalls.Add(1)
+			testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
+				Accepted: 1,
+				Results:  []domain.SubmitResult{{URL: singleLink, Status: domain.SubmitAccepted, Job: &domain.Job{ID: "job-drop"}}},
+			})
+		},
+		"GET /api/v1/search": func(w http.ResponseWriter, r *http.Request) {
+			searchCalls.Add(1)
+			testkit.Reply(w, http.StatusOK, client.SearchResult{Term: r.URL.Query().Get("term"), Storefront: "us"})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	singleData := transfer.TextData(singleLink)
+	isrcData := transfer.TextData("  isrc:us-um7-17-03861 ")
+	multiData := transfer.TextData(singleLink + "\n" + secondLink)
+	center := ui.Point{X: 640, Y: 400}
+
+	assertIgnored := func(t *testing.T, label string) {
+		t.Helper()
+		tt.Frame()
+		if a.Screen != ScreenSetup {
+			t.Fatalf("%s: expected ScreenSetup before drop, got %v", label, a.Screen)
+		}
+
+		for _, tc := range []struct {
+			name string
+			data transfer.Data
+		}{
+			{"single link", singleData},
+			{"standalone ISRC", isrcData},
+			{"multi-link", multiData},
+		} {
+			if took := tt.DragData(center, tc.data, transfer.Copy); took {
+				t.Fatalf("%s (%s): DragData accepted link over ScreenSetup", label, tc.name)
+			}
+			tt.Frame()
+			if a.linkOver || a.sig.linkOver.Peek() {
+				t.Fatalf("%s (%s): DragData set linkOver during ScreenSetup", label, tc.name)
+			}
+			tt.DragDataOut()
+
+			if op := tt.DropData(center, tc.data, transfer.Copy); op != transfer.None {
+				t.Fatalf("%s (%s): DropData returned %v during ScreenSetup, want None", label, tc.name, op)
+			}
+			a.dropLinks(time.Now(), tc.data)
+			tt.Frame()
+
+			if a.Screen != ScreenSetup {
+				t.Fatalf("%s (%s): drop escaped ScreenSetup to %v", label, tc.name, a.Screen)
+			}
+			if a.dropping != "" {
+				t.Fatalf("%s (%s): drop started lookup %q during ScreenSetup", label, tc.name, a.dropping)
+			}
+			if a.asking != nil {
+				t.Fatalf("%s (%s): drop opened download confirmation during ScreenSetup", label, tc.name)
+			}
+			if a.Store.Omni.Text != "" || len(a.Store.Omni.Links) != 0 || a.Store.Omni.Query() != "" {
+				t.Fatalf("%s (%s): drop mutated Omni during ScreenSetup (text=%q links=%d query=%q)",
+					label, tc.name, a.Store.Omni.Text, len(a.Store.Omni.Links), a.Store.Omni.Query())
+			}
+		}
+
+		if lookupCalls.Load() != 0 || submitCalls.Load() != 0 || searchCalls.Load() != 0 {
+			t.Fatalf("%s: drop triggered backend calls during ScreenSetup (lookup=%d submit=%d search=%d)",
+				label, lookupCalls.Load(), submitCalls.Load(), searchCalls.Load())
+		}
+	}
+
+	// 1. First-run setup blocks link drags/drops.
+	a.OpenFirstSetup()
+	assertIgnored(t, "first-run setup")
+
+	// 2. Locked upgrade guide blocks link drags/drops.
+	a.Store.Upgrades.Loaded = true
+	a.Store.Upgrades.Tools = []client.UpgradeTool{{
+		ID:    client.UpgradeToolFaststartM4A,
+		State: client.UpgradeStateRunning,
+	}}
+	a.OpenUpgradeToolGuide(client.UpgradeToolFaststartM4A, false)
+	assertIgnored(t, "locked upgrade guide")
+
+	// 3. Unlocked re-opened setup also suppresses link drags/drops (no dropZone UI).
+	a.Store.Upgrades.Tools[0].State = client.UpgradeStateIdle
+	a.OpenSetup(mode.Remote)
+	assertIgnored(t, "re-opened setup")
+
+	// 4. Leaving setup restores window link drags/drops cleanly.
+	a.closeSetup()
+	tt.Frame()
+	if a.Screen == ScreenSetup {
+		t.Fatalf("expected closeSetup to leave ScreenSetup")
+	}
+	if took := tt.DragData(center, singleData, transfer.Copy); !took || !a.linkOver {
+		t.Fatalf("after leaving setup: expected DragData to accept link (took=%v linkOver=%v)", took, a.linkOver)
+	}
+	tt.DragDataOut()
+	if op := tt.DropData(center, multiData, transfer.Copy); op == transfer.None {
+		t.Fatalf("after leaving setup: expected DropData to accept multi-link drop")
+	}
+	if a.Screen != ScreenHome || len(a.Store.Omni.Links) != 2 {
+		t.Fatalf("after leaving setup: got screen=%v links=%d, want ScreenHome with 2 links", a.Screen, len(a.Store.Omni.Links))
+	}
+
+	// 5. An in-flight single-link lookup that finishes after entering ScreenSetup
+	// clears dropping without triggering openOrDownload or submitting a download.
+	a.Store.SetOmniText("")
+	submitCalls.Store(0)
+	gateLookup.Store(true)
+	a.dropLinks(time.Now(), singleData)
+	select {
+	case <-lookupStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for in-flight LookupOne request")
+	}
+	a.OpenFirstSetup()
+	tt.Frame()
+	close(lookupRelease)
+	run(func() bool { return a.dropping == "" })
+	tt.Frame()
+	if a.Screen != ScreenSetup {
+		t.Fatalf("in-flight lookup escaped ScreenSetup to %v", a.Screen)
+	}
+	if a.asking != nil || submitCalls.Load() != 0 {
+		t.Fatalf("in-flight lookup triggered openOrDownload during ScreenSetup (asking=%v submit=%d)", a.asking, submitCalls.Load())
+	}
 }
