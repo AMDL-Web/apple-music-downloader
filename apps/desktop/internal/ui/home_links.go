@@ -72,6 +72,7 @@ const (
 	linkPillNotConnected = iota
 	linkPillLookingUp
 	linkPillUnsupported
+	linkPillNotFound
 	linkPillFailed
 	linkPillRunning
 	linkPillHeld
@@ -130,6 +131,7 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 	}
 	explicitMemo := item.Select(func(l *omniLinkSnap) bool { return l.ContentRating == "explicit" })
 	refusedMemo := item.Select(func(l *omniLinkSnap) string { return l.Refused })
+	failedMemo := item.Select(func(l *omniLinkSnap) bool { return l.State == store.LinkFailed })
 	pillKeyMemo := item.Select(func(l *omniLinkSnap) linkPillKey {
 		switch {
 		case l.State == store.LinkPending && !l.HasClient:
@@ -138,6 +140,8 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 			return linkPillKey{kind: linkPillLookingUp}
 		case l.State == store.LinkUnsupported:
 			return linkPillKey{kind: linkPillUnsupported}
+		case l.State == store.LinkFailed && l.ErrCode == "catalog_not_found":
+			return linkPillKey{kind: linkPillNotFound}
 		case l.State == store.LinkFailed:
 			return linkPillKey{kind: linkPillFailed}
 		case l.Running:
@@ -160,8 +164,10 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 				pill(pillWait, nil, locales.LinkLookingUp())
 			case linkPillUnsupported:
 				pill(pillBad, icCross, locales.LinkNotSupported())
-			case linkPillFailed:
+			case linkPillNotFound:
 				pill(pillBad, icCross, locales.LinkNotFound())
+			case linkPillFailed:
+				pill(pillBad, icCross, locales.LinkLookupFailed())
 			case linkPillRunning:
 				if pk.openable && !inButton {
 					ui.ButtonBase().Key("open-running").Style(style.Radius(radiusInner), style.Cursor(style.CursorPointer)).
@@ -336,6 +342,28 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 		})
 
 		ui.Show(func() bool { return !a.isPhone() }, func() { renderPill(false) })
+
+		ui.Show(failedMemo.Get, func() {
+			ui.ButtonBase().Key("retry").Style(
+				style.Dynamic(func() style.Attr {
+					sz := float32(28)
+					if a.isPhone() {
+						sz = 40
+					}
+					return style.Of(style.Width(sz), style.Height(sz))
+				}),
+				style.NoShrink(true),
+				style.Radius(radiusFull),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.Hover(style.Background(adaptiveInk.Track)),
+				style.Cursor(style.CursorPointer),
+			).Label(locales.ActionRetry).Tooltip(locales.ActionRetry).OnClick(func() {
+				a.Store.RetryLink(url)
+				a.Sync()
+			}).Children(func() {
+				ui.Icon(icSync).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted))
+			})
+		})
 
 		ui.ButtonBase().Key("remove").Style(
 			style.Dynamic(func() style.Attr {

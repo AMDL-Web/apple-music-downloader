@@ -57,7 +57,7 @@ func domainFingerprints(s *Store) map[DirtyDomain]string {
 	}
 	linksSnap := make([]string, len(s.Omni.Links))
 	for i, l := range s.Omni.Links {
-		linksSnap[i] = fmt.Sprintf("%s:%d:%s:%s", l.URL, l.State, l.Lookup.ID, l.Err)
+		linksSnap[i] = fmt.Sprintf("%s:%d:%s:%s:%s", l.URL, l.State, l.Lookup.ID, l.Err, l.ErrCode)
 	}
 	return map[DirtyDomain]string{
 		DirtyJobs: fmt.Sprintf("loaded=%v detail=%q sel=%s counts=%+v move=%v jobs=%s",

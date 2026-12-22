@@ -63,6 +63,11 @@ type Link struct {
 	Lookup client.Lookup
 	// Err says why the preview failed.
 	Err string
+	// ErrCode is the backend API error code when the preview failed (e.g.
+	// "catalog_not_found", "upstream_timeout"), or "" for transport errors.
+	ErrCode string
+
+	lookingUp bool
 }
 
 // linkPattern finds Apple Music links and isrc: tokens in pasted text.
@@ -140,9 +145,16 @@ func (s *Store) SetOmniText(text string) {
 	if _, singleISRC := StandaloneISRC(text); !singleISRC {
 		for _, u := range FindLinks(text) {
 			l := o.cache[u]
-			if l == nil {
+			if l == nil || l.State == LinkFailed {
 				l = &Link{URL: u}
-				o.cache[u] = l
+				if s.client != nil {
+					if o.cache == nil {
+						o.cache = map[string]*Link{}
+					}
+					o.cache[u] = l
+				}
+				fresh = append(fresh, l)
+			} else if l.State == LinkPending && !l.lookingUp {
 				fresh = append(fresh, l)
 			}
 			o.Links = append(o.Links, l)
@@ -153,32 +165,80 @@ func (s *Store) SetOmniText(text string) {
 	}
 	o.gen++
 	gen, c, ctx := o.gen, s.client, s.ctx
-	time.AfterFunc(lookupDelay, func() {
+	s.after(lookupDelay, func() {
 		s.postIf(ctx, func() {
 			if s.Omni.gen != gen {
 				return // the text changed again; that change looks them up
 			}
-			for _, l := range fresh {
-				s.lookup(ctx, c, l)
+			for _, l := range s.Omni.Links {
+				if l.State == LinkPending {
+					s.lookup(ctx, c, l)
+				}
 			}
 		})
 	})
 }
 
-func (s *Store) lookup(ctx context.Context, c *client.Client, l *Link) {
-	if l.State != LinkPending {
+// RetryLink resets a failed link matching url to LinkPending, clears Err, and
+// starts a fresh lookup immediately without waiting for lookupDelay.
+func (s *Store) RetryLink(url string) {
+	if s.client == nil || s.ctx == nil {
 		return
 	}
+	for _, l := range s.Omni.Links {
+		if l.URL != url || l.State != LinkFailed {
+			continue
+		}
+		l.State = LinkPending
+		l.Err = ""
+		l.ErrCode = ""
+		if s.Omni.cache[l.URL] == l {
+			delete(s.Omni.cache, l.URL)
+		}
+		s.markDirty(DirtyOmni)
+		s.lookup(s.ctx, s.client, l)
+		return
+	}
+}
+
+func (s *Store) requeuePendingLinks() {
+	if s.client == nil || s.ctx == nil {
+		return
+	}
+	for _, l := range s.Omni.Links {
+		if l.State == LinkPending {
+			s.lookup(s.ctx, s.client, l)
+		}
+	}
+}
+
+func (s *Store) lookup(ctx context.Context, c *client.Client, l *Link) {
+	if l.State != LinkPending || l.lookingUp {
+		return
+	}
+	l.lookingUp = true
 	go func() {
 		res, err := c.Lookup(ctx, l.URL)
 		s.postIf(ctx, func() {
+			l.lookingUp = false
 			switch {
 			case err == nil:
-				l.State, l.Lookup = LinkReady, res
+				l.State, l.Lookup, l.Err, l.ErrCode = LinkReady, res, "", ""
+				if s.Omni.cache == nil {
+					s.Omni.cache = map[string]*Link{}
+				}
+				s.Omni.cache[l.URL] = l
 			case client.ErrorCode(err) == "invalid_request":
-				l.State, l.Err = LinkUnsupported, Reason(err)
+				l.State, l.Err, l.ErrCode = LinkUnsupported, Reason(err), "invalid_request"
+				if s.Omni.cache == nil {
+					s.Omni.cache = map[string]*Link{}
+				}
+				s.Omni.cache[l.URL] = l
 			default:
-				l.State, l.Err = LinkFailed, Reason(err)
+				l.State, l.Err, l.ErrCode = LinkFailed, Reason(err), client.ErrorCode(err)
+				if s.Omni.cache[l.URL] == l {
+					delete(s.Omni.cache, l.URL)
+				}
 			}
 			s.markDirty(DirtyOmni)
 		})
