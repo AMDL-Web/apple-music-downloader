@@ -126,6 +126,10 @@ type ArtistPages struct {
 	Albums       client.HitGroup
 	Err          string
 	More         PageState
+	// ShownCount is how many releases of the open artist are currently rendered
+	// while more pages remain (SetShownCount), holding back a trailing partial
+	// row until the next page arrives.
+	ShownCount int
 
 	gen    int
 	key    string
@@ -469,12 +473,26 @@ func (q *Search) SetFocusedCount(group string, n int) {
 	q.FocusedCount[group] = n
 }
 
+// SetShownCount records how many releases of the open artist are currently
+// shown (0 means all loaded releases).
+func (a *ArtistPages) SetShownCount(n int) {
+	if n <= 0 {
+		a.ShownCount = 0
+		return
+	}
+	a.ShownCount = n
+}
+
 // ShownHits are the hits in the order the rows show them and the arrow keys
 // move through: the open artist's albums, else the focused group's hits,
 // else the overview's of every group.
 func (q *Search) ShownHits() []client.SearchHit {
 	if q.Artist.ID != "" {
-		return q.Artist.Albums.Items
+		items := q.Artist.Albums.Items
+		if n := q.Artist.ShownCount; n > 0 && n < len(items) {
+			return items[:n]
+		}
+		return items
 	}
 	if q.Result == nil {
 		return nil
@@ -598,7 +616,7 @@ func (s *Store) openShelf(id, storefront, include string, h client.SearchHit, sw
 			}
 			a.key, a.readAt = key, e.readAt
 			a.ID, a.Storefront, a.Include, a.PrimaryTotal, a.Sections = id, storefront, include, e.PrimaryTotal, e.Sections
-			a.Status, a.Switching, a.Artist, a.Albums, a.Err, a.More = SearchReady, false, artist, e.Albums, "", PageIdle
+			a.Status, a.Switching, a.Artist, a.Albums, a.Err, a.More, a.ShownCount = SearchReady, false, artist, e.Albums, "", PageIdle, 0
 			s.markDirty(DirtyArtist)
 			if age >= artistFreshFor && s.client != nil {
 				s.readArtistPage(0)
@@ -632,7 +650,7 @@ func (s *Store) firstArtistPage(id, storefront, include string, h client.SearchH
 	if switching {
 		a.Switching = true
 	} else {
-		a.Status, a.Switching, a.PrimaryTotal, a.Sections, a.Albums = SearchLoading, false, 0, nil, client.HitGroup{}
+		a.Status, a.Switching, a.PrimaryTotal, a.Sections, a.Albums, a.ShownCount = SearchLoading, false, 0, nil, client.HitGroup{}, 0
 	}
 	s.markDirty(DirtyArtist)
 	if s.client == nil {
@@ -725,7 +743,7 @@ func (s *Store) applyArtist(gen int, id, storefront, include string, r client.Ar
 		if !a.Switching || r.PrimaryTotal > 0 || len(r.Sections) > 0 {
 			a.PrimaryTotal = r.PrimaryTotal
 		}
-		a.Status, a.Switching, a.Artist, a.Albums = SearchReady, false, artist, *appendPage(nil, &r.Albums)
+		a.Status, a.Switching, a.Artist, a.Albums, a.ShownCount = SearchReady, false, artist, *appendPage(nil, &r.Albums), 0
 	}
 	s.markDirty(DirtyArtist)
 	r.Artist, r.Include, r.PrimaryTotal, r.Sections, r.Albums = a.Artist, include, a.PrimaryTotal, a.Sections, a.Albums
