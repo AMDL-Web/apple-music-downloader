@@ -96,7 +96,7 @@ func settingsNoticeRow(key any, body func(), extra ...style.Attr) ui.Element {
 	return settingsNoticeCard(key, extra...).Children(func() {
 		ui.Row().Style(
 			style.Width(style.Fill), style.Padding(8, 0), style.MinHeight(settingsRowHeight),
-			style.Gap(12), style.Align(style.Center), style.Wrap(true),
+			style.Gap(12), style.Align(style.Center), style.AlignContent(style.Center), style.Wrap(true),
 		).Children(body)
 	})
 }

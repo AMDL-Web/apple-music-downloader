@@ -128,7 +128,7 @@ func (a *App) demoSettings(d *BrowserDemo) {
 		})
 		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Dynamic(func() style.Attr {
 			if a.isPhone() {
-				return style.Of(style.Padding(10, 0), style.MinHeight(settingsRowHeight), style.Wrap(true))
+				return style.Of(style.Padding(10, 0), style.MinHeight(settingsRowHeight), style.AlignContent(style.Center), style.Wrap(true))
 			}
 			return style.Of(style.Height(settingsRowHeight))
 		})).Children(func() {
@@ -568,7 +568,7 @@ func (a *App) fontSettingRow() {
 			settingsRow(locales.SettingsFontLabel(), func() string {
 				return fontPackHelpCopy(readStatus())
 			}, func() {
-				ui.Row().Style(style.Gap(8), style.MinHeight(32), style.Align(style.Center), style.Wrap(true), style.Dynamic(func() style.Attr {
+				ui.Row().Style(style.Gap(8), style.MinHeight(32), style.Align(style.Center), style.AlignContent(style.Center), style.Wrap(true), style.Dynamic(func() style.Attr {
 					if a.isPhone() {
 						return style.Of(style.Width(style.Fill))
 					}
