@@ -3,20 +3,22 @@
 Curated release notes live in `.github/release-notes/<version>.md` (for example `v2.6.6.md`).
 When that file is non-empty, `.github/scripts/render-release-notes.mjs` publishes it as the GitHub Release body and injects separate English (**Packages & Install**) and Simplified Chinese (**安装包与说明**) sections automatically (placed inside `## English` / `## 简体中文` when both headings exist, or appended cleanly separated at the bottom otherwise).
 
-## Triggering a release (default: auto-release)
+## Triggering a release
 
-When authorized to cut a release, default to `.github/workflows/main.yml` instead of manually dispatching `release.yml`:
+Choose the trigger path based on whether the release itself carries a real commit on `main`:
 
-- **Direct commit or Release PR**: land a maintainer commit on `main` whose first line matches `release: vX.Y.Z` (or `release: vX.Y.Z-rc.N`), or merge a PR with that exact title (both Squash and Merge commits are supported).
+- **With real changes (e.g. curated stable release notes PR or a real fix/doc commit)**: land a maintainer commit on `main` whose first line matches `release: vX.Y.Z` (or `release: vX.Y.Z-rc.N`), or merge a PR with that exact title (both Squash and Merge commits are supported) to trigger `.github/workflows/main.yml` automatically.
+- **No-change release / RC cut (default for RCs)**: **never push a `--allow-empty` commit to `main`** just to trigger a release. Dispatch `release.yml` directly on the target `main` commit instead:
+  `gh workflow run release.yml --ref main -f version=vX.Y.Z-rc.N -f base_tag=vPrev`
 - **Prep vs release**: keep prep-only commits/PRs prefixed with `docs(release): ...` so they never trigger a release early.
 - **Notes policy guard**: stable auto-releases **require** a non-empty `.github/release-notes/<version>.md`; RC auto-releases **forbid** one (so the generated changelog is never accidentally replaced).
-- **Optional trailers** (commit body or PR description; commit body overrides PR description):
+- **Optional trailers** (commit body or PR description when using `main.yml` auto-release; commit body overrides PR description):
   - `Release-Draft: true|false`
   - `Release-Base: vX.Y.Z`
   - `Release-Docker: auto|true|false`
   - `Release-Full-Matrix: auto|true|false`
   - `Release-Gates: auto|true|false`
-- **Manual fallback**: `gh workflow run release.yml --ref main ...` remains available for explicitly curated RCs, one-off `notes` overrides, or manual re-runs.
+- **Manual dispatch**: `gh workflow run release.yml --ref main ...` is the standard path for no-change RCs, explicitly curated RCs, one-off `notes` overrides, or re-runs.
 
 ## Release candidates
 
@@ -42,17 +44,14 @@ expected=$(node .github/scripts/render-release-notes.mjs --version "$version" \
 printf '%s\n' "$expected"
 ```
 
-Check the categories and entries. Only when authorized to release, trigger
-`main.yml` with a signed release commit on `main` (add optional
-`Release-*` trailers only when overriding defaults):
+Check the categories and entries. Only when authorized to release, dispatch `release.yml` directly on `main` (never push an empty commit just to cut an RC):
 
 ```bash
 test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)"
-git commit --allow-empty -s -m "release: $version" -m "Release-Base: $base"
-git push origin HEAD:main
+gh workflow run release.yml --ref main -f "version=$version" -f "base_tag=$base"
 ```
 
-(Manual fallback if needed: `gh workflow run release.yml --ref main -f "version=$version" -f "base_tag=$base"`.)
+(Only when landing a real change alongside an RC—never `--allow-empty`—use a `release: $version` commit/PR on `main` with optional `Release-*` trailers.)
 
 After publication, compare the public body, not just the artifacts, from the
 same shell and checkout:
