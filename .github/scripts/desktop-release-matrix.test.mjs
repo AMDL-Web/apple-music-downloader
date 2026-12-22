@@ -565,13 +565,14 @@ test('desktop and release workflows enforce least-privilege permissions and expl
     assert.doesNotMatch(content, /secrets:\s*inherit/, `${name} must not use secrets: inherit`);
   }
 
-  // desktop.yml declares explicit optional secrets for the 8 desktop secrets only.
+  // desktop.yml declares explicit optional secrets for the 9 desktop secrets only.
   const desktopSecrets = [
     'MACOS_RUNNER_PROBE_TOKEN',
     'MYGO_UPDATER_PRIVATE_KEY',
     'MACOS_SIGNING_IDENTITY',
     'MACOS_CERTIFICATE',
     'MACOS_CERTIFICATE_PASSWORD',
+    'MACOS_PROVISIONING_PROFILE',
     'APPLE_NOTARY_KEY',
     'APPLE_NOTARY_KEY_ID',
     'APPLE_NOTARY_ISSUER_ID',

@@ -87,6 +87,7 @@ jobs:
           macos-signing-identity: ${{ secrets.MACOS_SIGNING_IDENTITY }}
           macos-certificate: ${{ secrets.MACOS_CERTIFICATE }}
           macos-certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          macos-provisioning-profile: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
           apple-notary-key: ${{ secrets.APPLE_NOTARY_KEY }}
           apple-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           apple-notary-issuer-id: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
@@ -123,6 +124,7 @@ jobs:
           macos-signing-identity: ${{ secrets.MACOS_SIGNING_IDENTITY }}
           macos-certificate: ${{ secrets.MACOS_CERTIFICATE }}
           macos-certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          macos-provisioning-profile: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
           apple-notary-key: ${{ secrets.APPLE_NOTARY_KEY }}
           apple-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           apple-notary-issuer-id: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
@@ -159,6 +161,7 @@ jobs:
           macos-signing-identity: ${{ secrets.MACOS_SIGNING_IDENTITY }}
           macos-certificate: ${{ secrets.MACOS_CERTIFICATE }}
           macos-certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          macos-provisioning-profile: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
           apple-notary-key: ${{ secrets.APPLE_NOTARY_KEY }}
           apple-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           apple-notary-issuer-id: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
