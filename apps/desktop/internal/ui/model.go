@@ -388,6 +388,8 @@ type App struct {
 	hookAsk *hookSheet
 	// ruleAsk is the processing-rule sheet that is up, or nil.
 	ruleAsk *ruleSheet
+	// updateNotesOpen shows the in-app structured release notes dialog.
+	updateNotesOpen bool
 	// nowShown is the job the sidebar's now card shows, kept while the
 	// card closes after it.
 	nowShown *store.Job

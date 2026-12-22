@@ -273,7 +273,7 @@ test('malformed motion output preserves the diagnostic and cannot pass without a
 
 test('publishing without a stamp runs hardware verification just once and propagates failure', (t) => {
   const { root, binDir } = createFakeRepo(t);
-  for (const file of ['gpu-visual-gate.mjs', 'auto-release.mjs']) {
+  for (const file of ['gpu-visual-gate.mjs', 'auto-release.mjs', 'lint-release-notes.mjs', 'render-release-notes.mjs', 'generate-changelog.js']) {
     writeFileSync(join(binDir, file), readFileSync(new URL(file, import.meta.url)));
   }
   writeFileSync(join(binDir, 'verify-changed.mjs'), `

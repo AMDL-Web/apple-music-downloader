@@ -276,6 +276,8 @@ test('templateUnknownVars', () => {
   assert.deepEqual(templateUnknownVars('library/{PrimaryAlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}'), []);
   assert.deepEqual(templateUnknownVars('library/{AlbumArtist}/{ReleaseDate:YYYY.MM.DD} - {AlbumName}/{SongNumber:02d}. {SongName}'), []);
   assert.deepEqual(templateUnknownVars('library/{AlbumArtist}/{ReleaseDate:YYMMDD}/{ReleaseDate:YYYY_MM_DD}/{ReleaseDate:YYYY.MM}/{SongNumber:02d}. {SongName}'), []);
+  assert.deepEqual(templateUnknownVars('library/{AlbumArtist}/{AlbumName} {Tag}/{SongNumber:02d}. {SongName} {Tag}'), []);
+  assert.deepEqual(templateUnknownVars('{UrlArtistName}/{SongName}'), ['{UrlArtistName}']);
   assert.deepEqual(templateUnknownVars('{Foo}/{SongName:02d}/{TrackNumber:2}/{Foo}'), ['{Foo}', '{SongName:02d}', '{TrackNumber:2}']);
   assert.deepEqual(templateUnknownVars('{TrackNumber:03d}'), ['{TrackNumber:03d}'], 'the backend pads only with :02d');
   assert.deepEqual(
@@ -317,6 +319,11 @@ test('templateExample builds the sample track path the way the backend does', ()
   assert.equal(ex('download.playlist_path_format'), 'playlists/Summer Mix/01. Nikes.m4a');
   assert.equal(ex('download.station_path_format'), 'stations/Frank Ocean Radio/01. Nikes.m4a');
   assert.equal(ex('download.music_video_path_format'), 'music-videos/Frank Ocean/Nikes.m4v');
+  assert.equal(
+    templateExample('library/{AlbumArtist}/{AlbumName} {Tag}/{SongNumber:02d}. {SongName} {Tag}'),
+    'library/Frank Ocean/Blonde [M] [E]/01. Nikes [M] [E].m4a',
+  );
+  assert.equal(templateExample('{UrlArtistName}/{SongName}'), '{UrlArtistName}/Nikes.m4a');
   // Unknown variables stay; reserved characters become "_" per segment; an
   // empty segment is "_"; Codec is upper case; invalid specs stay literal.
   assert.equal(templateExample('a/{Foo}/{Quality}/{AlbumName} [{Codec}]/{TrackNumber:03d} {SongName}'), 'a/{Foo}/16-bit_44 kHz/Blonde [ALAC]/{TrackNumber_03d} Nikes.m4a');

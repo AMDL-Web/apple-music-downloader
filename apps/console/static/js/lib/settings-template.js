@@ -15,7 +15,6 @@ export const TEMPLATE_VARIABLES = [
   ['DiscCount', 'Number of discs'],
   ['SongId', 'Apple song id'],
   ['ArtistName', 'Track artist; library folders use AlbumArtist'],
-  ['UrlArtistName', 'Same as ArtistName'],
   ['ArtistId', 'Apple artist id'],
   ['AlbumName', 'Album title'],
   ['AlbumId', 'Apple album id'],
@@ -32,7 +31,7 @@ export const TEMPLATE_VARIABLES = [
   ['StationId', 'Apple station id'],
   ['Quality', 'Quality label of the chosen codec'],
   ['Codec', 'Chosen codec'],
-  ['Tag', 'Always empty; accepted so older templates still parse'],
+  ['Tag', 'Apple Digital Master and content rating tags ([M], [E], [C])'],
 ];
 
 /**
@@ -171,7 +170,6 @@ const SAMPLE = {
   SongName: 'Nikes',
   SongId: '1000000001',
   ArtistName: 'Frank Ocean',
-  UrlArtistName: 'Frank Ocean',
   ArtistId: '1000000002',
   AlbumName: 'Blonde',
   AlbumId: '1146195596',
@@ -188,7 +186,7 @@ const SAMPLE = {
   TrackCount: '17',
   Quality: '16-bit/44 kHz',
   Codec: 'ALAC',
-  Tag: '',
+  Tag: '[M] [E]',
 };
 const COLLECTIONS = {
   playlist: { PlaylistName: 'Summer Mix', PlaylistId: 'pl.u-sample' },

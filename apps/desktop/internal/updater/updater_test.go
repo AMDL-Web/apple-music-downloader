@@ -671,3 +671,121 @@ func TestDevBuildSkipsChecksAndExplainsOnManualCheck(t *testing.T) {
 		}
 	})
 }
+
+func TestBreakingUpdateOverridesAutoDownload(t *testing.T) {
+	t.Parallel()
+	var installs atomic.Int32
+	breakingNotes := `<!-- amdl-release: {"schema":1,"version":"v3.0.0","level":"breaking","auto_install":false} -->
+## English
+
+### Breaking Changes
+
+- Removed legacy config v1.
+`
+	h := newHarness(t, Deps{
+		Enabled:        func() bool { return true },
+		CurrentVersion: func() string { return "2.7.0" },
+		FirstDelay:     5 * time.Millisecond,
+		CheckInterval:  time.Hour,
+		Check: func(context.Context) (*Release, error) {
+			return &Release{
+				Version: "3.0.0",
+				Notes:   breakingNotes,
+				Install: func(context.Context, func(int64, int64)) error {
+					installs.Add(1)
+					return nil
+				},
+			}, nil
+		},
+	})
+
+	h.onUI(func(u *Updater) {
+		u.ApplyPreferences(Preferences{
+			AutoCheck:    true,
+			AutoDownload: true,
+		})
+		u.Start()
+	})
+	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseAvailable })
+
+	h.onUI(func(u *Updater) {
+		if installs.Load() != 0 {
+			t.Fatalf("breaking update must not auto-install when AutoDownload is true (got %d)", installs.Load())
+		}
+		if !u.AutoInstallBlocked || !u.IsBreakingUpdate() || !u.RequiresManualInstall() {
+			t.Fatalf("expected AutoInstallBlocked=true, IsBreakingUpdate=true; got blocked=%v breaking=%v manual=%v",
+				u.AutoInstallBlocked, u.IsBreakingUpdate(), u.RequiresManualInstall())
+		}
+		if u.ReleaseLevel() != LevelBreaking {
+			t.Fatalf("ReleaseLevel = %q, want breaking", u.ReleaseLevel())
+		}
+		// Toggling AutoDownload off clears AutoInstallBlocked without losing the breaking flag.
+		u.ApplyPreferences(Preferences{AutoCheck: true, AutoDownload: false})
+		if u.AutoInstallBlocked || !u.IsBreakingUpdate() {
+			t.Fatalf("after AutoDownload=false: blocked=%v breaking=%v", u.AutoInstallBlocked, u.IsBreakingUpdate())
+		}
+		// Manual install still works once the user confirms.
+		u.Install()
+	})
+	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseReadyToRestart })
+	if installs.Load() != 1 {
+		t.Fatalf("manual install count = %d, want 1", installs.Load())
+	}
+}
+
+func TestImportantNonBreakingUpdateStillAutoDownloads(t *testing.T) {
+	t.Parallel()
+	var installs atomic.Int32
+	notes := `<!-- amdl-release: {"schema":1,"version":"v2.8.0","level":"important","auto_install":true} -->
+## English
+
+### Upgrade & Migration
+
+- Automatic database schema upgrade with backup.
+`
+	h := newHarness(t, Deps{
+		Enabled:        func() bool { return true },
+		CurrentVersion: func() string { return "2.7.0" },
+		FirstDelay:     5 * time.Millisecond,
+		CheckInterval:  time.Hour,
+		Check: func(context.Context) (*Release, error) {
+			return &Release{
+				Version: "2.8.0",
+				Notes:   notes,
+				Install: func(context.Context, func(int64, int64)) error {
+					installs.Add(1)
+					return nil
+				},
+			}, nil
+		},
+	})
+
+	h.onUI(func(u *Updater) {
+		u.ApplyPreferences(Preferences{AutoCheck: true, AutoDownload: true})
+		u.Start()
+	})
+	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseReadyToRestart })
+	if installs.Load() != 1 {
+		t.Fatalf("expected important update with auto_install=true to auto-download, got %d", installs.Load())
+	}
+}
+
+func TestFetchGitHubReleaseNotes(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/org/app/releases/tags/v2.8.0" {
+			fmt.Fprint(w, `{"tag_name":"v2.8.0","html_url":"https://github.com/org/app/releases/tag/v2.8.0","body":"## English\n\n### New Features\n\n- Hello"}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	body, htmlURL, err := FetchGitHubReleaseNotes(context.Background(), srv.Client(), srv.URL, "org/app", "2.8.0")
+	if err != nil {
+		t.Fatalf("FetchGitHubReleaseNotes: %v", err)
+	}
+	if !strings.Contains(body, "New Features") || htmlURL != "https://github.com/org/app/releases/tag/v2.8.0" {
+		t.Fatalf("got body=%q url=%q", body, htmlURL)
+	}
+}

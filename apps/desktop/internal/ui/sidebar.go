@@ -366,21 +366,28 @@ func (a *App) serverState() serverStatus {
 // restart. Clicking opens Settings → Updates.
 func (a *App) updateSlot() {
 	type updateKey struct {
-		title string
-		sub   string
-		demo  bool
+		title     string
+		sub       string
+		breaking  bool
+		available bool
+		demo      bool
 	}
 	readKey := func() (updateKey, bool) {
 		_ = a.sig.revUpdater.Get()
 		if u := a.Updater; u != nil && u.HasPrompt() {
 			title, sub := locales.SidebarUpdateAvailable(), ""
+			breaking := u.IsBreakingUpdate()
+			available := u.State == updater.PhaseAvailable && u.Available != nil
 			if u.State == updater.PhaseReadyToRestart {
 				title = locales.SidebarUpdateReady()
 				sub = locales.SidebarRestartForVersion(u.Installed)
 			} else if u.Available != nil {
+				if breaking {
+					title = locales.SidebarBreakingUpdate()
+				}
 				sub = "v" + u.Available.Version
 			}
-			return updateKey{title: title, sub: sub}, true
+			return updateKey{title: title, sub: sub, breaking: breaking, available: available}, true
 		}
 		if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {
 			if upd := d.AvailableUpdate(); upd != nil && upd.Version != "" {
@@ -410,13 +417,20 @@ func (a *App) updateSlot() {
 				if uk.title == "" {
 					return
 				}
+				softBg, badgeBg, iconFg, subFg, ic := adaptiveInk.AccentSoft, adaptiveInk.Accent, adaptiveInk.AccentInk, adaptiveInk.Accent, icDown
+				if uk.breaking {
+					softBg, badgeBg, iconFg, subFg, ic = adaptiveInk.BadSoft, adaptiveInk.Bad, adaptiveInk.Raise, adaptiveInk.Bad, icWarn
+				}
 				card := ui.ButtonBase().Key("update-prompt").Style(style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
-				paintSideFill(card, adaptiveInk.AccentSoft, adaptiveInk.Track)
+				paintSideFill(card, softBg, adaptiveInk.Track)
 				card.OnClick(func() {
 					if uk.demo {
 						a.GoSettings("connection")
 					} else {
 						a.GoSettings("updates")
+						if uk.available {
+							a.OpenUpdateNotes()
+						}
 					}
 				})
 				card.OnHover(func(in bool) {
@@ -425,13 +439,13 @@ func (a *App) updateSlot() {
 					}
 				})
 				card.Children(func() {
-					ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(adaptiveInk.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-						ui.Icon(icDown).Style(style.FontSize(15), style.TextColor(adaptiveInk.AccentInk))
+					ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(badgeBg), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Icon(ic).Style(style.FontSize(15), style.TextColor(iconFg))
 					})
 					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Text(uk.title).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 						if uk.sub != "" {
-							metaText(uk.sub, 10.5).Style(style.TextColor(adaptiveInk.Accent), style.SingleLine(true), style.Ellipsis("…"))
+							metaText(uk.sub, 10.5).Style(style.TextColor(subFg), style.SingleLine(true), style.Ellipsis("…"))
 						}
 					})
 				})

@@ -439,6 +439,9 @@ func (a *App) mobileTabBar() {
 							return st.fg, true
 						}
 						if u := a.Updater; u != nil && u.HasPrompt() {
+							if u.IsBreakingUpdate() {
+								return adaptiveInk.Bad, true
+							}
 							return adaptiveInk.Accent, true
 						}
 						if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {

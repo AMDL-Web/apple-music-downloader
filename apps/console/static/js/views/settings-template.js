@@ -117,7 +117,7 @@ export function TemplateControl({ field, id, value, losslessFormat, invalid, des
               : '"/" starts a folder; ".flac" or ".m4a" is added to the last part.'}
           </p>
           <div class="template-chips">
-            ${TEMPLATE_VARIABLES.filter(([name]) => name !== 'Tag').map(
+            ${TEMPLATE_VARIABLES.map(
               ([name, what]) => html`<button
                 key=${name}
                 type="button"

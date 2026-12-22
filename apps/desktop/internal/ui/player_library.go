@@ -118,42 +118,13 @@ func (a *App) appleSongPlay(item func() domain.AppleLibraryItem) {
 	ui.DynamicOn(item, func(it domain.AppleLibraryItem) {
 		h := appleSongHit(it)
 		ui.Show(func() bool { return a.canPlaySong(h) }, func() {
-			current := func() bool { return a.appleSongCurrent(it) }
-			playing := func() bool { return current() && a.Player.playing.Get() }
-			label := func() string {
-				if playing() {
-					return locales.PlayerPause()
-				}
-				return locales.PlayerPlay()
-			}
-			icon := func() *ui.SVG {
-				if playing() {
-					return icPlayerPause
-				}
-				return icPlayerPlay
-			}
-			ui.ButtonBase().Key("library-play").Label(label).Description(h.Name).OnClick(func() {
-				if current() {
-					a.Player.toggle()
-					return
-				}
+			a.libraryPlayButton(locales.PlayerPlay()).Description(h.Name).OnClick(func() {
 				a.playAppleLibrarySong(it)
 			}).Style(
-				s.Position(s.Absolute), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 				s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Radius(radiusInner),
 				s.Background(s.RGBA(0, 0, 0, .35)),
-				s.Dynamic(func() s.Attr {
-					if current() {
-						return s.Opacity(1)
-					}
-					if a.isTouch() {
-						return s.Opacity(.88)
-					}
-					return s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)))
-				}),
-				ui.Animate(&ui.Transition{Animation: ctxSlowed(ui.Current(), ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}), Opacity: true}),
 			).Children(func() {
-				ui.Icon(icon).Style(s.FontSize(17), s.TextColor(deckWhite))
+				ui.Icon(icPlayerPlay).Style(s.FontSize(17), s.TextColor(deckWhite))
 			})
 		})
 	})

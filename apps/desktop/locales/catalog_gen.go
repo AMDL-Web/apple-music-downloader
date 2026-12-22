@@ -19045,6 +19045,198 @@ func (msgs Messages) VideoActivityCount(count int) string {
 	return Catalog.Format(msgs.locale, "videoActivityCount", map[string]any{"count": count})
 }
 
+// SidebarBreakingUpdate says "Breaking update"
+// in the language the app shows.
+func SidebarBreakingUpdate() string {
+	return Catalog.Say("sidebarBreakingUpdate", nil)
+}
+
+// SidebarBreakingUpdate says "Breaking update"
+// in the language of msgs.
+func (msgs Messages) SidebarBreakingUpdate() string {
+	return Catalog.Format(msgs.locale, "sidebarBreakingUpdate", nil)
+}
+
+// UpdatesLevelBreaking says "Breaking"
+// in the language the app shows.
+func UpdatesLevelBreaking() string {
+	return Catalog.Say("updatesLevelBreaking", nil)
+}
+
+// UpdatesLevelBreaking says "Breaking"
+// in the language of msgs.
+func (msgs Messages) UpdatesLevelBreaking() string {
+	return Catalog.Format(msgs.locale, "updatesLevelBreaking", nil)
+}
+
+// UpdatesLevelImportant says "Important"
+// in the language the app shows.
+func UpdatesLevelImportant() string {
+	return Catalog.Say("updatesLevelImportant", nil)
+}
+
+// UpdatesLevelImportant says "Important"
+// in the language of msgs.
+func (msgs Messages) UpdatesLevelImportant() string {
+	return Catalog.Format(msgs.locale, "updatesLevelImportant", nil)
+}
+
+// UpdatesLevelStandard says "Update"
+// in the language the app shows.
+func UpdatesLevelStandard() string {
+	return Catalog.Say("updatesLevelStandard", nil)
+}
+
+// UpdatesLevelStandard says "Update"
+// in the language of msgs.
+func (msgs Messages) UpdatesLevelStandard() string {
+	return Catalog.Format(msgs.locale, "updatesLevelStandard", nil)
+}
+
+// UpdatesAvailableBreaking says "v{version} has breaking changes · review before installing"
+// in the language the app shows.
+func UpdatesAvailableBreaking(version string) string {
+	return Catalog.Say("updatesAvailableBreaking", map[string]any{"version": version})
+}
+
+// UpdatesAvailableBreaking says "v{version} has breaking changes · review before installing"
+// in the language of msgs.
+func (msgs Messages) UpdatesAvailableBreaking(version string) string {
+	return Catalog.Format(msgs.locale, "updatesAvailableBreaking", map[string]any{"version": version})
+}
+
+// UpdatesAvailableBreakingAutoPaused says "v{version} has breaking changes · auto-install paused"
+// in the language the app shows.
+func UpdatesAvailableBreakingAutoPaused(version string) string {
+	return Catalog.Say("updatesAvailableBreakingAutoPaused", map[string]any{"version": version})
+}
+
+// UpdatesAvailableBreakingAutoPaused says "v{version} has breaking changes · auto-install paused"
+// in the language of msgs.
+func (msgs Messages) UpdatesAvailableBreakingAutoPaused(version string) string {
+	return Catalog.Format(msgs.locale, "updatesAvailableBreakingAutoPaused", map[string]any{"version": version})
+}
+
+// UpdatesAvailableImportant says "v{version} is available · includes upgrade notes"
+// in the language the app shows.
+func UpdatesAvailableImportant(version string) string {
+	return Catalog.Say("updatesAvailableImportant", map[string]any{"version": version})
+}
+
+// UpdatesAvailableImportant says "v{version} is available · includes upgrade notes"
+// in the language of msgs.
+func (msgs Messages) UpdatesAvailableImportant(version string) string {
+	return Catalog.Format(msgs.locale, "updatesAvailableImportant", map[string]any{"version": version})
+}
+
+// UpdatesReviewAndInstall says "Review & install"
+// in the language the app shows.
+func UpdatesReviewAndInstall() string {
+	return Catalog.Say("updatesReviewAndInstall", nil)
+}
+
+// UpdatesReviewAndInstall says "Review & install"
+// in the language of msgs.
+func (msgs Messages) UpdatesReviewAndInstall() string {
+	return Catalog.Format(msgs.locale, "updatesReviewAndInstall", nil)
+}
+
+// UpdatesInstallManually says "Install manually"
+// in the language the app shows.
+func UpdatesInstallManually() string {
+	return Catalog.Say("updatesInstallManually", nil)
+}
+
+// UpdatesInstallManually says "Install manually"
+// in the language of msgs.
+func (msgs Messages) UpdatesInstallManually() string {
+	return Catalog.Format(msgs.locale, "updatesInstallManually", nil)
+}
+
+// UpdatesBreakingBannerAutoPaused says "Auto-install paused for this breaking update. Review and install manually."
+// in the language the app shows.
+func UpdatesBreakingBannerAutoPaused() string {
+	return Catalog.Say("updatesBreakingBannerAutoPaused", nil)
+}
+
+// UpdatesBreakingBannerAutoPaused says "Auto-install paused for this breaking update. Review and install manually."
+// in the language of msgs.
+func (msgs Messages) UpdatesBreakingBannerAutoPaused() string {
+	return Catalog.Format(msgs.locale, "updatesBreakingBannerAutoPaused", nil)
+}
+
+// UpdatesBreakingBanner says "This release includes breaking changes. Review them before installing."
+// in the language the app shows.
+func UpdatesBreakingBanner() string {
+	return Catalog.Say("updatesBreakingBanner", nil)
+}
+
+// UpdatesBreakingBanner says "This release includes breaking changes. Review them before installing."
+// in the language of msgs.
+func (msgs Messages) UpdatesBreakingBanner() string {
+	return Catalog.Format(msgs.locale, "updatesBreakingBanner", nil)
+}
+
+// UpdatesManualInstallBannerAutoPaused says "Auto-install paused for this release. Review notes and install manually."
+// in the language the app shows.
+func UpdatesManualInstallBannerAutoPaused() string {
+	return Catalog.Say("updatesManualInstallBannerAutoPaused", nil)
+}
+
+// UpdatesManualInstallBannerAutoPaused says "Auto-install paused for this release. Review notes and install manually."
+// in the language of msgs.
+func (msgs Messages) UpdatesManualInstallBannerAutoPaused() string {
+	return Catalog.Format(msgs.locale, "updatesManualInstallBannerAutoPaused", nil)
+}
+
+// UpdatesNotesEmpty says "Release notes are unavailable. Open GitHub to read the full changelog."
+// in the language the app shows.
+func UpdatesNotesEmpty() string {
+	return Catalog.Say("updatesNotesEmpty", nil)
+}
+
+// UpdatesNotesEmpty says "Release notes are unavailable. Open GitHub to read the full changelog."
+// in the language of msgs.
+func (msgs Messages) UpdatesNotesEmpty() string {
+	return Catalog.Format(msgs.locale, "updatesNotesEmpty", nil)
+}
+
+// UpdatesViewOnGitHub says "View on GitHub"
+// in the language the app shows.
+func UpdatesViewOnGitHub() string {
+	return Catalog.Say("updatesViewOnGitHub", nil)
+}
+
+// UpdatesViewOnGitHub says "View on GitHub"
+// in the language of msgs.
+func (msgs Messages) UpdatesViewOnGitHub() string {
+	return Catalog.Format(msgs.locale, "updatesViewOnGitHub", nil)
+}
+
+// UpdatesOpenOnGitHub says "Open on GitHub"
+// in the language the app shows.
+func UpdatesOpenOnGitHub() string {
+	return Catalog.Say("updatesOpenOnGitHub", nil)
+}
+
+// UpdatesOpenOnGitHub says "Open on GitHub"
+// in the language of msgs.
+func (msgs Messages) UpdatesOpenOnGitHub() string {
+	return Catalog.Format(msgs.locale, "updatesOpenOnGitHub", nil)
+}
+
+// UpdatesNotesMultiVersion says "Includes {count} releases"
+// in the language the app shows.
+func UpdatesNotesMultiVersion(count string) string {
+	return Catalog.Say("updatesNotesMultiVersion", map[string]any{"count": count})
+}
+
+// UpdatesNotesMultiVersion says "Includes {count} releases"
+// in the language of msgs.
+func (msgs Messages) UpdatesNotesMultiVersion(count string) string {
+	return Catalog.Format(msgs.locale, "updatesNotesMultiVersion", map[string]any{"count": count})
+}
+
 // AccountProtectionKeychain says "Credentials encrypted with macOS Keychain"
 // in the language the app shows.
 func AccountProtectionKeychain() string {

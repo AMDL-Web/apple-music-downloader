@@ -66,6 +66,7 @@ func (a *App) dropLinks(now time.Time, d transfer.Data) {
 	}
 	text := droppedText(d)
 	if parsed, ok := store.StandaloneISRC(text); ok {
+		a.clearDropState()
 		a.Go(ScreenHome)
 		a.Store.SetOmniText(parsed.Canonical())
 		return
@@ -84,6 +85,7 @@ func (a *App) dropLinks(now time.Time, d transfer.Data) {
 			}
 			a.clearDropState()
 			if err != nil {
+				a.Store.LookupError(err)
 				return
 			}
 			if a.Screen == ScreenSetup {
@@ -95,6 +97,7 @@ func (a *App) dropLinks(now time.Time, d transfer.Data) {
 			a.clearDropState()
 		}
 	default:
+		a.clearDropState()
 		var urls []string
 		for _, l := range a.Store.Omni.Links {
 			urls = append(urls, l.URL)

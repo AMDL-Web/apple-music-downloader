@@ -14,12 +14,12 @@ import (
 // downloads, so editing the example never requires a catalog request.
 var exampleTrack = map[string]string{
 	"SongName": "Nikes", "SongId": "1146195597", "SongNumber": "1",
-	"ArtistName": "Frank Ocean", "UrlArtistName": "Frank Ocean", "ArtistId": "442122051",
+	"ArtistName": "Frank Ocean", "ArtistId": "442122051",
 	"AlbumName": "Blonde", "AlbumId": "1146195596", "AlbumArtist": "Frank Ocean", "PrimaryAlbumArtist": "Frank Ocean",
 	"ReleaseDate": "2016-08-20", "ReleaseYear": "2016", "UPC": "842812106966",
 	"Copyright": "℗ 2016 Boys Don’t Cry", "RecordLabel": "Boys Don’t Cry",
 	"DiscNumber": "1", "DiscCount": "1", "TrackNumber": "1", "TrackCount": "17",
-	"Quality": "16-bit/44 kHz", "Tag": "",
+	"Quality": "16-bit/44 kHz", "Tag": "[M] [E]",
 }
 
 func templatePreview(key, pattern, lossless string) string {
@@ -41,15 +41,25 @@ func templatePreview(key, pattern, lossless string) string {
 			if isVideo {
 				return "1080p", true
 			}
-		case "PlaylistName", "StationName":
-			switch key {
-			case "download.playlist_path_format":
+		case "PlaylistName":
+			if key == "download.playlist_path_format" {
 				return "Summer Mix", true
-			case "download.station_path_format":
+			}
+			return "", true
+		case "StationName":
+			if key == "download.station_path_format" {
 				return "Frank Ocean Radio", true
 			}
 			return "", true
-		case "PlaylistId", "StationId":
+		case "PlaylistId":
+			if key == "download.playlist_path_format" {
+				return "pl.u-sample", true
+			}
+			return "", true
+		case "StationId":
+			if key == "download.station_path_format" {
+				return "ra.sample", true
+			}
 			return "", true
 		}
 		v, ok := exampleTrack[name]
@@ -104,7 +114,7 @@ func (a *App) templateVariables(f *configField, in *ui.TextInputElement, off fun
 		if f.key == "download.station_path_format" {
 			add(m, "StationName", "StationId")
 		}
-		add(m, "SongName", "SongNumber:02d", "ArtistName", "AlbumName", "AlbumArtist", "ReleaseYear", "Codec", "Quality")
+		add(m, "SongName", "SongNumber:02d", "ArtistName", "AlbumName", "AlbumArtist", "ReleaseYear", "Codec", "Quality", "Tag")
 		m.Submenu(locales.ActionMoreActions(), func(sub *ui.Menu) {
 			add(sub, "SongNumber", "TrackNumber", "TrackNumber:02d", "TrackCount", "DiscNumber", "DiscCount", "PrimaryAlbumArtist", "ReleaseDate", "ReleaseDate:YYYY.MM.DD", "RecordLabel", "Copyright", "UPC", "SongId", "AlbumId", "ArtistId")
 		})

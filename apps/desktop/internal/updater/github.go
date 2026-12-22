@@ -224,6 +224,39 @@ func hasDesktopAssetForTarget(assets []githubAsset, goos, goarch string) bool {
 	return false
 }
 
+// FetchGitHubReleaseNotes fetches the markdown body and HTML URL for a tagged
+// GitHub release (e.g. "2.7.0" -> tag "v2.7.0"). Used as a best-effort fallback
+// when a signed update manifest has no embedded release notes.
+func FetchGitHubReleaseNotes(ctx context.Context, hc *http.Client, apiBase, repo, version string) (body, htmlURL string, err error) {
+	v := strings.TrimPrefix(strings.TrimSpace(version), "v")
+	if v == "" {
+		return "", "", nil
+	}
+	if hc == nil {
+		hc = &http.Client{Timeout: checkTimeout}
+	}
+	if apiBase == "" {
+		apiBase = DefaultGitHubAPI
+	}
+	if repo == "" {
+		repo = DefaultRepo
+	}
+	apiBase = strings.TrimSuffix(apiBase, "/")
+	rawURL := fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBase, repo, url.PathEscape("v"+v))
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", "", err
+	}
+	if err := requireHTTPSOrLoopback(u); err != nil {
+		return "", "", err
+	}
+	var r githubRelease
+	if err := getGitHubJSON(ctx, hc, rawURL, &r); err != nil {
+		return "", "", err
+	}
+	return r.Body, r.HTMLURL, nil
+}
+
 // CheckGitHubRelease checks GitHub Releases for a version newer than current
 // that ships desktop assets for the running OS/architecture, without requiring
 // an installed signing key or writable install directory. The returned Release

@@ -408,6 +408,7 @@ func (a *App) View() {
 	a.downloadSheet()
 	a.hookDialog()
 	a.ruleDialog()
+	a.updateNotesDialog()
 	a.toast()
 	a.tunePanel()
 	a.scrollbars()

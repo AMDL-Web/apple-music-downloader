@@ -106,6 +106,15 @@ func TestTrackMetadataResolverDoesNotLeakIsCompilationAcrossAlbums(t *testing.T)
 		t.Fatalf("cross-album merge leaked IsCompilation=true from %s onto %s", initialComp.AlbumID, freshStd.AlbumID)
 	}
 
+	// AppleDigitalMaster from initial metadata must not be dropped when a refresh omits it.
+	admMerged := mergeResolvedSong(
+		applemusic.Song{ID: "song-2", Name: "Track"},
+		applemusic.Song{ID: "song-2", AppleDigitalMaster: true, ContentRating: "explicit"},
+	)
+	if !admMerged.AppleDigitalMaster || admMerged.ContentRating != "explicit" {
+		t.Fatalf("mergeResolvedSong dropped ADM/rating: adm=%v rating=%q", admMerged.AppleDigitalMaster, admMerged.ContentRating)
+	}
+
 	// Direction 2: album download of standard album B where SongMetadata returned compilation A.
 	catalog := fakeDownloaderCatalog{
 		calls: &callLog{},

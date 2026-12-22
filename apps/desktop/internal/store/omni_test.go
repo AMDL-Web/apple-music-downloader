@@ -178,7 +178,12 @@ func TestOmniRetryLinkResetsAndResolvesImmediately(t *testing.T) {
 		t.Fatalf("after RetryLink: Err=%q ErrCode=%q, want both empty", l.Err, l.ErrCode)
 	}
 
+	// Editing unrelated text must not detach an in-flight retry.
+	s.SetOmniText("  " + url)
 	close(gate)
+	if s.Omni.Links[0] != l {
+		t.Fatal("editing the field replaced the in-flight retry")
+	}
 	settle(func() bool {
 		return len(s.Omni.Links) == 1 && s.Omni.Links[0].State == LinkReady
 	})
@@ -238,5 +243,11 @@ func TestOmniLookupRecordsCatalogNotFoundVsTransientErrorCodes(t *testing.T) {
 	}
 	if got := s.Omni.Links[1].ErrCode; got != "upstream_rate_limited" {
 		t.Errorf("429 link ErrCode = %q, want upstream_rate_limited", got)
+	}
+
+	// Removing the other card must not implicitly retry a URL still in the field.
+	s.SetOmniText(rateURL)
+	if len(s.Omni.Links) != 1 || s.Omni.Links[0].State != LinkFailed || s.Omni.Links[0].ErrCode != "upstream_rate_limited" {
+		t.Fatal("removing a sibling discarded the remaining card's rate limit error")
 	}
 }

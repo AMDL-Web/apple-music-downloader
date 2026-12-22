@@ -604,6 +604,25 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("player-notch-greet-hint", locales.PlayerNotchGreetHint(), 240, 11.5, 1.4)
 			assertOneLineInBox("player-notch-greet-top-hint", locales.PlayerNotchGreetTopHint(), 240, 11.5, 1.4)
 
+			// --- 10. Structured Update Notices & Release Notes Dialog Banners ---
+			// Inside the 640 DIP release notes dialog (640 - 40 pad - 24 banner pad - 25 icon+gap = 551 DIP).
+			for name, txt := range map[string]string{
+				"updates-breaking-banner-paused": locales.UpdatesBreakingBannerAutoPaused(),
+				"updates-breaking-banner":        locales.UpdatesBreakingBanner(),
+				"updates-manual-banner-paused":   locales.UpdatesManualInstallBannerAutoPaused(),
+				"updates-notes-empty":            locales.UpdatesNotesEmpty(),
+			} {
+				assertOneLineInBox(name, txt, 550, 12.5, 1.45)
+			}
+			// Settings -> Updates status line (~430 DIP left of buttons on 1280 DIP desktop).
+			for name, txt := range map[string]string{
+				"updates-avail-breaking":        locales.UpdatesAvailableBreaking("3.0.0"),
+				"updates-avail-breaking-paused": locales.UpdatesAvailableBreakingAutoPaused("3.0.0"),
+				"updates-avail-important":       locales.UpdatesAvailableImportant("2.8.0"),
+			} {
+				assertOneLineInBox(name, txt, 430, 12, 1.4)
+			}
+
 			var maxWidth float32
 			for _, b := range boxes {
 				maxWidth = max(maxWidth, b.width)

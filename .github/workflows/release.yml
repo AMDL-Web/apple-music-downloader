@@ -435,8 +435,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            .github/release-notes
           persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
 
       - name: Download release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -530,6 +537,11 @@ jobs:
               echo "::error::expected $EXPECTED_MANIFESTS signed update manifests, got $manifest_count"
               exit 1
             fi
+            node .github/scripts/inject-manifest-notes.mjs \
+              --version "$VERSION" \
+              --notes-file staged/release-notes/release-notes.md \
+              --notes-dir .github/release-notes \
+              --manifests-dir upload/manifests
             for target in "${targets[@]}"; do
               manifest="upload/manifests/update-${target}.json"
               if [ ! -f "$manifest" ]; then

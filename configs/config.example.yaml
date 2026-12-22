@@ -234,19 +234,21 @@ download:
   # Folder segments may use only literal text and the album's own values: {AlbumArtist},
   # {PrimaryAlbumArtist} (first credited album artist from Apple Music's artist list, falling back
   # to {AlbumArtist} for compilations such as Various Artists), {AlbumName}, {AlbumId},
-  # {ReleaseDate} (YYYY-MM-DD, or formatted via {ReleaseDate:YYYY.MM.DD} etc.) and {ReleaseYear}, and at least one folder must name {AlbumName} or
-  # {AlbumId}, so one album is exactly one folder. Use {AlbumArtist} or {PrimaryAlbumArtist}, not
-  # {ArtistName}, in folders: a track's artist can differ from its album's.
+  # {ReleaseDate} (YYYY-MM-DD, or formatted via {ReleaseDate:YYYY.MM.DD} etc.), {ReleaseYear}, and
+  # {Tag} (album-level Apple Digital Master / content rating tags: "[M]", "[E]", "[C]", space-joined).
+  # At least one folder must name {AlbumName} or {AlbumId}, so one album is exactly one folder. Use
+  # {AlbumArtist} or {PrimaryAlbumArtist}, not {ArtistName}, in folders: a track's artist can differ
+  # from its album's.
   # The file name may use those and the track's values: {SongNumber}, {SongName}, {SongId},
   # {ArtistName} (the track's performer; useful on compilations such as
-  # "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}";
-  # {UrlArtistName} is an alias), {ArtistId}, {DiscNumber},
-  # {DiscCount}, {TrackNumber}, {TrackCount}, {UPC}, {Copyright}, {RecordLabel}. It must
+  # "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}"),
+  # {ArtistId}, {DiscNumber}, {DiscCount}, {TrackNumber}, {TrackCount}, {UPC}, {Copyright},
+  # {RecordLabel}, and {Tag} (track-level "[M]", "[E]", "[C]", space-joined). It must
   # contain {SongNumber}, both {DiscNumber} and {TrackNumber}, or {TrackNumber} alone when
   # disc_folder_format is set, so two tracks of an album never share a name. The file name may also use {Codec} (for example "ALAC") and {Quality}
   # (for example "24-bit_96 kHz"), but {Quality} only together with {Codec}: aac and
   # aac-binaural share "256Kbps". Folders may not use them: every quality of an album shares
-  # its folder. {Tag} and the playlist and station variables are rejected.
+  # its folder. Playlist and station variables are rejected.
   # Another quality of a track that is already downloaded is saved next to it with a suffix,
   # for example "01. Song [AAC 256Kbps].m4a", unless the file name names {Codec}; media
   # servers list both files as two tracks.
@@ -262,7 +264,7 @@ download:
   # not part of the library. Variables: everything listed for library_path_format, without
   # its folder and file-name restrictions, plus {PlaylistName}, {PlaylistId}, {Quality}
   # (for example "24-bit_96 kHz" or "256Kbps"), {Codec} (for example "ALAC") and {Tag}
-  # (always empty, accepted so templates that use it still parse). {SongNumber} is the
+  # (Apple Digital Master / content rating tags: "[M]", "[E]", "[C]", space-joined). {SongNumber} is the
   # 1-based position in the playlist. In folder segments {ArtistName} is the track's artist.
   # Another quality of a playlist track is saved next to it with the library's quality suffix
   # unless the template names {Quality} or {Codec}.
@@ -344,8 +346,8 @@ download:
   save_album_cover: true
   # bool: true saves standalone artist cover files when available; false skips them.
   # The cover is written into the deepest directory segment of the task's path template
-  # that references {ArtistName}, {UrlArtistName}, {AlbumArtist}, or {ArtistId};
-  # if no directory segment references the artist, the artist cover is skipped.
+  # that references {AlbumArtist} or {PrimaryAlbumArtist};
+  # if no directory segment references the album artist, the artist cover is skipped.
   save_artist_cover: true
   # bool: true saves standalone playlist cover files for playlist downloads; false skips them.
   save_playlist_cover: true

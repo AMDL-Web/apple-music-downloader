@@ -302,6 +302,20 @@ test('release.yml publishes Docker by default without expanding the RC desktop m
 function populateStagedAssets(rootDir, version, plan, signedUpdates = true) {
   const ver = version.replace(/^v/, '');
   const debVer = ver.replace('-', '~');
+  const repoGithub = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  fs.mkdirSync(path.join(rootDir, '.github'), { recursive: true });
+  for (const sub of ['scripts', 'release-notes']) {
+    const dest = path.join(rootDir, '.github', sub);
+    if (!fs.existsSync(dest)) {
+      fs.symlinkSync(path.join(repoGithub, sub), dest);
+    }
+  }
+  const notesDir = path.join(rootDir, 'staged', 'release-notes');
+  fs.mkdirSync(notesDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(notesDir, 'release-notes.md'),
+    `<!-- amdl-release: {"schema":1,"version":"${version}","level":"standard","auto_install":true} -->\n## English\n\n### Fixes\n\n- Test fix.\n`,
+  );
   const cliDir = path.join(rootDir, 'staged', 'cli-dist');
   fs.mkdirSync(cliDir, { recursive: true });
   for (const f of [

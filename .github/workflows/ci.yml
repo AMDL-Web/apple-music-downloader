@@ -186,6 +186,9 @@ jobs:
       - name: Lint shell scripts
         run: make lint-shell
 
+      - name: Lint release notes
+        run: make lint-release-notes
+
   # Every Go test (`make test`: unit, integration and the amdl end-to-end
   # scripts) with a coverage summary on the run page (display only: no
   # threshold, and it never fails a run), and the same tests under the race
@@ -359,6 +362,9 @@ jobs:
 
       - name: Lint shell scripts
         run: make lint-shell
+
+      - name: Lint release notes
+        run: make lint-release-notes
 
   # Path-select on PRs. A full main push must qualify for release reuse
   # even when a transitive dependency, not a Windows file, changed.

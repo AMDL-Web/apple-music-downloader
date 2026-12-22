@@ -510,22 +510,29 @@ func (a *App) mobileSettingsIndex(available func() bool) {
 
 func (a *App) mobileSettingsUtilityCard() {
 	type utilUpdateKey struct {
-		show  bool
-		title string
-		sub   string
-		demo  bool
+		show      bool
+		title     string
+		sub       string
+		breaking  bool
+		available bool
+		demo      bool
 	}
 	readUpdate := func() utilUpdateKey {
 		_ = a.sig.revUpdater.Get()
 		if u := a.Updater; u != nil && u.HasPrompt() {
 			title, sub := locales.SidebarUpdateAvailable(), ""
+			breaking := u.IsBreakingUpdate()
+			available := u.State == updater.PhaseAvailable && u.Available != nil
 			if u.State == updater.PhaseReadyToRestart {
 				title = locales.SidebarUpdateReady()
 				sub = locales.SidebarRestartForVersion(u.Installed)
 			} else if u.Available != nil {
+				if breaking {
+					title = locales.SidebarBreakingUpdate()
+				}
 				sub = "v" + u.Available.Version
 			}
-			return utilUpdateKey{show: true, title: title, sub: sub}
+			return utilUpdateKey{show: true, title: title, sub: sub, breaking: breaking, available: available}
 		}
 		if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {
 			if upd := d.AvailableUpdate(); upd != nil && upd.Version != "" {
@@ -586,10 +593,14 @@ func (a *App) mobileSettingsUtilityCard() {
 					if !uk.show {
 						return
 					}
+					softBg, badgeBg, iconFg, accentFg, ic := adaptiveInk.AccentSoft, adaptiveInk.Accent, adaptiveInk.AccentInk, adaptiveInk.Accent, icDown
+					if uk.breaking {
+						softBg, badgeBg, iconFg, accentFg, ic = adaptiveInk.BadSoft, adaptiveInk.Bad, adaptiveInk.Raise, adaptiveInk.Bad, icWarn
+					}
 					upd := ui.ButtonBase().Key("mobile-util-update").Label(uk.title).Style(
 						style.Width(style.Fill), style.MinHeight(52), style.Padding(9, 14), style.Gap(12),
 						style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
-						style.Background(adaptiveInk.AccentSoft),
+						style.Background(softBg),
 						style.Hover(style.Background(adaptiveInk.Track)),
 						style.Pressed(style.Background(adaptiveInk.TrackPressed)),
 					)
@@ -598,22 +609,25 @@ func (a *App) mobileSettingsUtilityCard() {
 							a.setMobileSettingsSection("connection")
 						} else {
 							a.setMobileSettingsSection("updates")
+							if uk.available {
+								a.OpenUpdateNotes()
+							}
 						}
 					})
 					upd.Children(func() {
 						ui.Box().Style(
 							style.Width(32), style.Height(32), style.Radius(radiusInner), style.NoShrink(true),
-							style.Background(adaptiveInk.Accent), style.Align(style.Center), style.Justify(style.Center),
+							style.Background(badgeBg), style.Align(style.Center), style.Justify(style.Center),
 						).Children(func() {
-							ui.Icon(icDown).Style(style.FontSize(15), style.TextColor(adaptiveInk.AccentInk))
+							ui.Icon(ic).Style(style.FontSize(15), style.TextColor(iconFg))
 						})
 						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 							ui.Text(uk.title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 							if uk.sub != "" {
-								metaText(uk.sub, 11.5).Style(style.TextColor(adaptiveInk.Accent), style.SingleLine(true), style.Ellipsis("…"))
+								metaText(uk.sub, 11.5).Style(style.TextColor(accentFg), style.SingleLine(true), style.Ellipsis("…"))
 							}
 						})
-						ui.Icon(icForward).Style(style.FontSize(13), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
+						ui.Icon(icForward).Style(style.FontSize(13), style.TextColor(accentFg), style.NoShrink(true))
 					})
 				})
 			})
@@ -1358,6 +1372,9 @@ func (a *App) navMark(page string) (*ui.SVG, style.Color) {
 	if page == "updates" {
 		_ = a.sig.revUpdater.Get()
 		if a.Updater != nil && a.Updater.HasPrompt() {
+			if a.Updater.IsBreakingUpdate() {
+				return icWarn, adaptiveInk.Bad
+			}
 			return icDown, adaptiveInk.Accent
 		}
 	}

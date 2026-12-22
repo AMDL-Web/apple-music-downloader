@@ -148,6 +148,7 @@ func TestTemplatePathsGolden(t *testing.T) {
 		AlbumName: "Album X", AlbumID: "album-123", AlbumArtist: "Album Artist",
 		AlbumRelease: "2024-05-17", ReleaseDate: "2024-05-18", Copyright: "2024 Label", RecordLabel: "Label Co",
 		UPC: "012345678901", DiscNumber: 1, DiscCount: 2, TrackNumber: 3, TrackCount: 12,
+		AppleDigitalMaster: true, ContentRating: "explicit",
 	}
 	// "The Greatest Showman: Reimagined (Deluxe Edition)": disc two repeats
 	// disc one's titles in order. Apple orders the album's tracks disc by
@@ -230,8 +231,8 @@ func TestTemplatePathsGolden(t *testing.T) {
 			}},
 
 		{name: "compatibility metadata variables",
-			playlist: "lists/{UrlArtistName} [{ArtistId}]/{ReleaseYear} - {AlbumName} ({AlbumId}) [{UPC}] {RecordLabel} {Copyright}/{DiscNumber:02d}-{TrackNumber:02d} of {DiscCount}-{TrackCount} {AlbumArtist} - {SongName} [{Codec}] [{Quality}] {UnknownVar}",
-			want:     "downloads/lists/Track Artist [artist-123]/2024 - Album X (album-123) [012345678901] Label Co 2024 Label/01-03 of 2-12 Album Artist - Track One [ALAC] [24-bit_96 kHz] {UnknownVar}.m4a",
+			playlist: "lists/{ArtistName} [{ArtistId}]/{ReleaseYear} - {AlbumName} ({AlbumId}) [{UPC}] {RecordLabel} {Copyright}/{DiscNumber:02d}-{TrackNumber:02d} of {DiscCount}-{TrackCount} {AlbumArtist} - {SongName} {Tag} [{Codec}] [{Quality}] {UrlArtistName} {UnknownVar}",
+			want:     "downloads/lists/Track Artist [artist-123]/2024 - Album X (album-123) [012345678901] Label Co 2024 Label/01-03 of 2-12 Album Artist - Track One [M] [E] [ALAC] [24-bit_96 kHz] {UrlArtistName} {UnknownVar}.m4a",
 			path: func(cfg config.Config) string {
 				return outputPath(cfg, compat, applemusic.TypePlaylist, 1, "", "", "alac", "24-bit/96 kHz")
 			}},
@@ -305,6 +306,58 @@ func TestTemplatePathsGolden(t *testing.T) {
 			want: "downloads/lists/{ReleaseDate_02d} Track One.m4a",
 			path: func(cfg config.Config) string {
 				return outputPath(cfg, compat, applemusic.TypePlaylist, 1, "List", "pl.1", "", "")
+			}},
+		{name: "library Tag uses album metadata in folder and track metadata in file",
+			library: "library/{AlbumArtist}/{AlbumName} {Tag}/{SongNumber:02d}. {SongName} {Tag}",
+			want:    "downloads/library/Frank Ocean/Blonde [M] [E]/01. Nikes [M] [E].m4a",
+			path: func(cfg config.Config) string {
+				album := applemusic.Collection{
+					ID: "a1", Name: "Blonde", Artist: "Frank Ocean",
+					AppleDigitalMaster: true, ContentRating: "explicit",
+					Tracks: []applemusic.Song{
+						{ID: "s1", Name: "Nikes", AppleDigitalMaster: true, ContentRating: "explicit", TrackNumber: 1},
+					},
+				}
+				return libraryTrackPath(cfg, libraryPlacement{Album: album, Index: 1, Number: 1})
+			}},
+		{name: "library Tag keeps album folder independent of clean or unrated track",
+			library: "library/{AlbumArtist}/{AlbumName} {Tag}/{SongNumber:02d}. {SongName} {Tag}",
+			want:    "downloads/library/Frank Ocean/Blonde [M] [E]/02. Ivy.m4a",
+			path: func(cfg config.Config) string {
+				album := applemusic.Collection{
+					ID: "a1", Name: "Blonde", Artist: "Frank Ocean",
+					AppleDigitalMaster: true, ContentRating: "explicit",
+					Tracks: []applemusic.Song{
+						{ID: "s1", Name: "Nikes", AppleDigitalMaster: true, ContentRating: "explicit", TrackNumber: 1},
+						{ID: "s2", Name: "Ivy", TrackNumber: 2},
+					},
+				}
+				return libraryTrackPath(cfg, libraryPlacement{Album: album, Index: 2, Number: 2})
+			}},
+		{name: "library Tag clean album and empty Tag trims cleanly before collision suffix",
+			library: "library/{AlbumArtist}/{AlbumName} {Tag}/{SongNumber:02d}. {SongName} {Tag}",
+			want:    "downloads/library/Frank Ocean/Blonde [C] [a2]/01. Nikes [C].m4a",
+			path: func(cfg config.Config) string {
+				album := applemusic.Collection{
+					ID: "a2", Name: "Blonde", Artist: "Frank Ocean",
+					ContentRating: "clean",
+					Tracks: []applemusic.Song{
+						{ID: "s1", Name: "Nikes", ContentRating: "clean", TrackNumber: 1},
+					},
+				}
+				return libraryTrackPath(cfg, libraryPlacement{Album: album, Index: 1, Number: 1, AlbumFolderSuffix: " [a2]"})
+			}},
+		{name: "library empty Tag trims cleanly before collision suffix",
+			library: "library/{AlbumArtist}/{AlbumName} {Tag}/{SongNumber:02d}. {SongName} {Tag}",
+			want:    "downloads/library/Frank Ocean/Blonde [a3]/01. Nikes.m4a",
+			path: func(cfg config.Config) string {
+				album := applemusic.Collection{
+					ID: "a3", Name: "Blonde", Artist: "Frank Ocean",
+					Tracks: []applemusic.Song{
+						{ID: "s1", Name: "Nikes", TrackNumber: 1},
+					},
+				}
+				return libraryTrackPath(cfg, libraryPlacement{Album: album, Index: 1, Number: 1, AlbumFolderSuffix: " [a3]"})
 			}},
 	}
 	for _, tt := range tests {
