@@ -877,8 +877,8 @@ func TestQueueProgressOnlyUpdatesKeepCachesHot(t *testing.T) {
 
 	// Warm QueueRows for all tabs and byRef cache.
 	allRows1, _ := s.QueueRows(TabAll)
-	doneRows1, _ := s.QueueRows(TabDone)
-	failRows1, _ := s.QueueRows(TabFailed)
+	_, _ = s.QueueRows(TabDone)
+	_, _ = s.QueueRows(TabFailed)
 	if got := s.Queue.Find(alb.Ref); got == nil || got.TracksDone != 3 {
 		t.Fatalf("Find(alb-1) = %+v, want TracksDone=3", got)
 	}
@@ -952,8 +952,8 @@ func TestQueueProgressOnlyUpdatesKeepCachesHot(t *testing.T) {
 
 	// Re-capture cached slices after assertDerivedCachesFresh.
 	allRows3, _ = s.QueueRows(TabAll)
-	doneRows1, _ = s.QueueRows(TabDone)
-	failRows1, _ = s.QueueRows(TabFailed)
+	doneRows1, _ := s.QueueRows(TabDone)
+	failRows1, _ := s.QueueRows(TabFailed)
 
 	// 3. Selective tab invalidation: moving a record into TabDone (ActivityAt unchanged)
 	// must NOT invalidate TabFailed or TabAll.
