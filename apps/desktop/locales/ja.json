@@ -1584,5 +1584,21 @@
   "videoStageSave": "保存",
   "videoLogShowAll": "すべて表示（{count}）",
   "videoLogCollapse": "折りたたむ",
-  "videoActivityCount": "アクティビティ（{count} 件）"
+  "videoActivityCount": "アクティビティ（{count} 件）",
+  "sidebarBreakingUpdate": "破壊的変更あり",
+  "updatesLevelBreaking": "破壊的変更",
+  "updatesLevelImportant": "重要",
+  "updatesLevelStandard": "通常更新",
+  "updatesAvailableBreaking": "v{version} に破壊的変更あり · 内容を確認して手動で更新",
+  "updatesAvailableBreakingAutoPaused": "v{version} に破壊的変更あり · 自動インストールを一時停止",
+  "updatesAvailableImportant": "v{version} が利用可能 · アップグレード時の注意点あり",
+  "updatesReviewAndInstall": "確認してインストール",
+  "updatesInstallManually": "手動でインストール",
+  "updatesBreakingBannerAutoPaused": "破壊的変更のため自動インストールを停止しました。確認後に手動更新してください。",
+  "updatesBreakingBanner": "このリリースには破壊的変更が含まれます。更新前に内容をご確認ください。",
+  "updatesManualInstallBannerAutoPaused": "このリリースは自動インストールを停止しています。確認後に手動更新してください。",
+  "updatesNotesEmpty": "リリースノートを読み込めませんでした。GitHub で変更履歴を確認してください。",
+  "updatesViewOnGitHub": "GitHub で見る",
+  "updatesOpenOnGitHub": "GitHub で開く",
+  "updatesNotesMultiVersion": "{count} 件のリリースを含む"
 }
