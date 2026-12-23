@@ -199,6 +199,65 @@ var previewSceneRegistry = []previewScene{
 		},
 	},
 	{
+		ID:            "queue-wall-to-detail",
+		Label:         "队列最近封面墙 → 详情",
+		Description:   "Click a Queue recentWall cover under Album Glass wallpaper to capture the flight into Job Detail",
+		WarmupFrames:  4,
+		PresetDefault: "album-glass",
+		Init: func(a *App) error {
+			if _, ok := firstRecentWallJob(a); !ok {
+				return errors.New("queue-wall-to-detail requires at least two distinct finished jobs in Queue")
+			}
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenQueue)
+			return nil
+		},
+		Trigger: func(a *App, rec *ui.Recorder) (previewTriggerResult, error) {
+			pt, err := clickRecentWallTile(a, rec)
+			if err != nil {
+				return previewTriggerResult{}, err
+			}
+			return previewTriggerResult{Click: pt, HasClick: true}, nil
+		},
+	},
+	{
+		ID:            "detail-to-queue-wall",
+		Label:         "详情 → 队列最近封面墙",
+		Description:   "Open a Queue recentWall cover under Album Glass wallpaper during warmup, settle, then click Back to capture the return flight",
+		WarmupFrames:  90,
+		PresetDefault: "album-glass",
+		Init: func(a *App) error {
+			if _, ok := firstRecentWallJob(a); !ok {
+				return errors.New("detail-to-queue-wall requires at least two distinct finished jobs in Queue")
+			}
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenQueue)
+			return nil
+		},
+		WarmupStep: func(a *App, frame int, rec *ui.Recorder) error {
+			if frame == 2 {
+				if _, err := clickRecentWallTile(a, rec); err != nil {
+					return fmt.Errorf("warmup click recentWall cover: %w", err)
+				}
+			}
+			return nil
+		},
+		Trigger: func(_ *App, rec *ui.Recorder) (previewTriggerResult, error) {
+			for _, rect := range rec.FindAll(locales.NavQueue()) {
+				if rect.W > 0 && rect.H > 0 && rect.Y < 80 {
+					pt := rect.Center()
+					rec.ClickAt(pt)
+					return previewTriggerResult{Click: pt, HasClick: true}, nil
+				}
+			}
+			pt, err := rec.Click(locales.ActionBack())
+			if err != nil {
+				return previewTriggerResult{}, fmt.Errorf("click topbar back button (%q / %q): %w", locales.NavQueue(), locales.ActionBack(), err)
+			}
+			return previewTriggerResult{Click: pt, HasClick: true}, nil
+		},
+	},
+	{
 		ID:           "search-to-album",
 		Label:        "3. 搜索结果 → 专辑详情",
 		Description:  "Search Apple Music on Home, then click the first real album result card into Album Detail",
@@ -804,6 +863,36 @@ func firstSearchAlbumHit(a *App) (client.SearchHit, bool) {
 		}
 	}
 	return client.SearchHit{}, false
+}
+
+func firstRecentWallJob(a *App) (*store.Job, bool) {
+	finished := a.store.Finished()
+	if len(finished) < 2 {
+		return nil, false
+	}
+	heroKey := finished[0].Type + "\x00" + finished[0].Name() + "\x00" + finished[0].By()
+	for _, j := range finished[1:] {
+		key := j.Type + "\x00" + j.Name() + "\x00" + j.By()
+		if key != heroKey {
+			return j, true
+		}
+	}
+	return nil, false
+}
+
+func clickRecentWallTile(a *App, rec *ui.Recorder) (ui.Point, error) {
+	j, ok := firstRecentWallJob(a)
+	if !ok {
+		return ui.Point{}, errors.New("queue recentWall requires at least two distinct finished jobs")
+	}
+	for _, rect := range rec.FindAll(j.Name()) {
+		if rect.W >= 40 && rect.W <= 80 && rect.H >= 40 && rect.H <= 80 && rect.Y >= 240 && rect.Y <= 440 {
+			pt := rect.Center()
+			rec.ClickAt(pt)
+			return pt, nil
+		}
+	}
+	return ui.Point{}, fmt.Errorf("find recentWall cover %q", j.Name())
 }
 
 func isReleaseDateText(s string) bool {

@@ -23,11 +23,34 @@ func (sh BackdropShadow) active() bool {
 	return sh.Color.A > 0 && sh.Blur > 0.001 && sh.Rect.W+2*sh.Spread > 0 && sh.Rect.H+2*sh.Spread > 0
 }
 
-// BackdropShadowSource provides a comparable pointer hook to evaluate a
-// BackdropShadow at paint time (after layout finishes) without breaking
+// BackdropShadowSource provides a comparable pointer hook to evaluate up to
+// two BackdropShadows at paint time (after layout finishes) without breaking
 // Backdrop's comparability for ui.Watch.
+//
+// When PairFn is set, its two shadows are composited back-to-front in a single
+// float32 pass (slot 0 underneath, e.g. Queue's resting hero cover shadow;
+// slot 1 on top, e.g. Album Detail's flying cover shadow). Otherwise Fn is
+// evaluated as a single shadow.
 type BackdropShadowSource struct {
-	Fn func(backdropBounds ui.Rect) BackdropShadow
+	Fn     func(backdropBounds ui.Rect) BackdropShadow
+	PairFn func(backdropBounds ui.Rect) [2]BackdropShadow
+}
+
+func (s *BackdropShadowSource) hasSource() bool {
+	return s != nil && (s.PairFn != nil || s.Fn != nil)
+}
+
+func (s *BackdropShadowSource) eval(bounds ui.Rect) [2]BackdropShadow {
+	if s == nil {
+		return [2]BackdropShadow{}
+	}
+	if s.PairFn != nil {
+		return s.PairFn(bounds)
+	}
+	if s.Fn != nil {
+		return [2]BackdropShadow{s.Fn(bounds)}
+	}
+	return [2]BackdropShadow{}
 }
 
 // Backdrop lights a screen with an album's palette: two large blurred
@@ -208,7 +231,7 @@ func ShowBackdrop(read func() Backdrop) *ui.Memo[bool] {
 			light:     light,
 			deep:      deep,
 			flat:      b.Flat,
-			hasShadow: b.Shadow != nil && b.Shadow.Fn != nil,
+			hasShadow: b.Shadow.hasSource(),
 			shadowRev: b.ShadowRev,
 			shadow:    b.Shadow,
 		}
@@ -227,7 +250,7 @@ func ShowBackdrop(read func() Backdrop) *ui.Memo[bool] {
 	})
 	return ui.NewMemo(func() bool {
 		b := read()
-		if b.Shadow != nil && b.Shadow.Fn != nil {
+		if b.Shadow.hasSource() {
 			return true
 		}
 		if b.Flat {

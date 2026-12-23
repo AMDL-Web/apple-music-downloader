@@ -148,8 +148,8 @@ func (a *App) heroJob() *store.Job {
 // to the page's, over the whole column at once.
 func (a *App) backdrop() {
 	c := ui.Current()
-	a.mainBackdropShadow.Fn = func(host ui.Rect) widgets.BackdropShadow {
-		return a.heroCoverBackdropShadow(host, false)
+	a.mainBackdropShadow.PairFn = func(host ui.Rect) [2]widgets.BackdropShadow {
+		return a.heroCoverBackdropShadows(host, false)
 	}
 	lit := widgets.ShowBackdrop(func() widgets.Backdrop {
 		sc := a.sig.screen.Get()
@@ -251,83 +251,8 @@ func (a *App) hasHeroCoverShadow(sc Screen, forGrow bool) bool {
 	}
 }
 
-func (a *App) heroCoverBackdropShadow(host ui.Rect, forGrow bool) widgets.BackdropShadow {
-	f := &a.fly
-	var box ui.Rect
-	var k, rad float32
-
-	fromAlbumCover := func() bool {
-		if !f.coverEl.Valid() {
-			return false
-		}
-		sb := f.coverEl.Bounds()
-		if sb.W <= 0 || sb.H <= 0 {
-			return false
-		}
-		if !f.moving || f.still {
-			box, k, rad = sb, 1, radiusCover
-			return true
-		}
-		if f.paired[partCover] == flies {
-			p := a.placeCover(f.coverEl)
-			if p.Scale <= 0 {
-				return false
-			}
-			box = ui.Rect{X: sb.X + p.X, Y: sb.Y + p.Y, W: sb.W * p.Scale, H: sb.H * p.Scale}
-			rad = p.Radius
-			if f.src[partCover].ok {
-				k = lerp(f.src[partCover].shadow, 1, unit(f.lead()))
-			} else {
-				k = 1
-			}
-			return k > 0.001
-		}
-		// Unpaired cover fade-in/out: follow the cover slot's opacity.
-		box, rad = sb, radiusCover
-		if f.lostAt > 0 && !f.grow {
-			k = unit(f.q / f.lostAt)
-		} else if f.growing() {
-			k = a.lateShown()
-		} else {
-			from := f.partsFrom()
-			k = unit((f.q - from) / (1 - from))
-		}
-		return k > 0.001
-	}
-
-	fromQueueCover := func() bool {
-		if !a.queueHeroCoverEl.Valid() {
-			return false
-		}
-		qb := a.queueHeroCoverEl.Bounds()
-		if qb.W <= 0 || qb.H <= 0 {
-			return false
-		}
-		box, k, rad = qb, 1, radiusCover
-		return true
-	}
-
-	ok := false
-	if forGrow {
-		ok = fromAlbumCover()
-	} else if f.grow && (a.Screen == ScreenAlbum || f.moving) {
-		if f.moving && f.under == ScreenQueue {
-			ok = fromQueueCover()
-		}
-	} else if f.moving {
-		ok = fromAlbumCover()
-		if !ok && f.under == ScreenQueue {
-			ok = fromQueueCover()
-			if ok {
-				k *= f.underShown()
-			}
-		}
-	} else if a.Screen == ScreenAlbum {
-		ok = fromAlbumCover()
-	} else if a.Screen == ScreenQueue {
-		ok = fromQueueCover()
-	}
-	if !ok || k <= 0.001 {
+func makeHeroBackdropShadow(host, box ui.Rect, rad, elev, opacity float32) widgets.BackdropShadow {
+	if box.W <= 0 || box.H <= 0 || elev <= 0.001 || opacity <= 0.001 {
 		return widgets.BackdropShadow{}
 	}
 	box.X -= host.X
@@ -335,10 +260,95 @@ func (a *App) heroCoverBackdropShadow(host ui.Rect, forGrow bool) widgets.Backdr
 	return widgets.BackdropShadow{
 		Rect:    box,
 		Radius:  rad,
-		OffsetY: k * box.W / 8,
-		Blur:    k * box.W / 3,
-		Color:   style.RGBA(0, 0, 0, 0.45*k),
+		OffsetY: elev * box.W / 8,
+		Blur:    elev * box.W / 3,
+		Color:   style.RGBA(0, 0, 0, 0.45*elev*opacity),
 	}
+}
+
+func (a *App) heroCoverBackdropShadows(host ui.Rect, forGrow bool) [2]widgets.BackdropShadow {
+	f := &a.fly
+
+	fromAlbumCover := func() widgets.BackdropShadow {
+		if !f.coverEl.Valid() {
+			return widgets.BackdropShadow{}
+		}
+		if f.moving && !f.ready {
+			return widgets.BackdropShadow{}
+		}
+		sb := f.coverEl.Bounds()
+		if sb.W <= 0 || sb.H <= 0 {
+			return widgets.BackdropShadow{}
+		}
+		if !f.moving {
+			return makeHeroBackdropShadow(host, sb, radiusCover, 1, 1)
+		}
+		if !f.still && f.paired[partCover] == flies {
+			p := a.placeCover(f.coverEl)
+			if p.Scale <= 0 {
+				return widgets.BackdropShadow{}
+			}
+			box := ui.Rect{X: sb.X + p.X, Y: sb.Y + p.Y, W: sb.W * p.Scale, H: sb.H * p.Scale}
+			elev := float32(1)
+			if f.src[partCover].ok {
+				elev = lerp(f.src[partCover].shadow, 1, unit(f.lead()))
+			}
+			op := float32(1)
+			if f.lostAt > 0 && !f.grow {
+				op = unit(f.q / f.lostAt)
+			}
+			return makeHeroBackdropShadow(host, box, p.Radius, elev, op)
+		}
+		// Unpaired cover (or Reduce Motion crossfade): fade shadow alpha in
+		// place at full resting elevation so it stays locked to the cover.
+		var op float32
+		if f.lostAt > 0 && !f.grow {
+			op = unit(f.q / f.lostAt)
+		} else if f.growing() {
+			op = a.lateShown()
+		} else {
+			from := f.partsFrom()
+			op = unit((f.q - from) / (1 - from))
+		}
+		return makeHeroBackdropShadow(host, sb, radiusCover, 1, op)
+	}
+
+	fromQueueCover := func(opacity float32) widgets.BackdropShadow {
+		if opacity <= 0.001 || !a.queueHeroCoverEl.Valid() {
+			return widgets.BackdropShadow{}
+		}
+		qb := a.queueHeroCoverEl.Bounds()
+		if qb.W <= 0 || qb.H <= 0 {
+			return widgets.BackdropShadow{}
+		}
+		return makeHeroBackdropShadow(host, qb, radiusCover, 1, opacity)
+	}
+
+	var out [2]widgets.BackdropShadow
+	if forGrow {
+		out[0] = fromAlbumCover()
+		return out
+	}
+	if f.grow && (a.Screen == ScreenAlbum || f.moving) {
+		if f.moving && f.under == ScreenQueue {
+			out[0] = fromQueueCover(1)
+		}
+		return out
+	}
+	if f.moving {
+		if f.under == ScreenQueue && !f.queueHeroCoverHidden() {
+			wallpaper := ui.Untrack(func() bool { return ThemeHasWallpaper(a.activeThemeDef()) })
+			out[0] = fromQueueCover(f.underLayerOpacity(wallpaper))
+		}
+		out[1] = fromAlbumCover()
+		return out
+	}
+	if a.Screen == ScreenAlbum {
+		out[0] = fromAlbumCover()
+	} else if a.Screen == ScreenQueue {
+		out[0] = fromQueueCover(1)
+	}
+	return out
 }
 
 // screenBackdrop is the light of what s shows. The queue's reaches past

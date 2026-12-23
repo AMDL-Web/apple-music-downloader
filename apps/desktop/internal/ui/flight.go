@@ -1020,6 +1020,36 @@ func (f *flight) cross() float32 {
 // underShown is how much the screen under the page shows (cross).
 func (f *flight) underShown() float32 { return unit(2 * (1 - f.cross())) }
 
+// underLayerOpacity is the live opacity of the screen mounted under ScreenAlbum
+// during a non-grow flight, shared by screens.go and Queue's hero backdrop shadow.
+func (f *flight) underLayerOpacity(wallpaper bool) float32 {
+	if !f.moving || f.growing() {
+		return 1
+	}
+	if wallpaper {
+		// Over a shared wallpaper stage, detailGround is translucent rather
+		// than opaque; clear the outgoing screen completely by cross=0.5 before
+		// incoming track rows fade in across [0.5, 1] so two sharp lists never
+		// overlap (U-03).
+		return 1 - smoothstep(0, 0.5, f.cross())
+	}
+	return f.underShown()
+}
+
+// queueHeroCoverHidden reports whether Queue's own hero cover element is
+// currently hidden because ScreenAlbum's flying cover has taken over its slot.
+func (f *flight) queueHeroCoverHidden() bool {
+	if !f.moving || f.still || !f.ready || !strings.HasPrefix(f.from, "hero:") {
+		return false
+	}
+	for _, reg := range f.sources {
+		if reg.part == partCover && reg.from == f.from && reg.hidden {
+			return true
+		}
+	}
+	return false
+}
+
 // partsFrom is the q from which the page's own parts show (flyFade).
 func (f *flight) partsFrom() float32 {
 	if f.out {

@@ -97,11 +97,15 @@ var LightDisc vec3
 var DeepDisc vec3
 var Sigma float
 
-// Optional float32-composited drop shadow (e.g. Hero cover shadow) blended
-// inside the same backdrop pass before dithering.
+// Optional float32-composited drop shadows (e.g. Queue + Album Hero cover
+// shadows during cross-screen flights) blended inside the same backdrop pass
+// before dithering.
 var ShadowRect vec4
 var ShadowParams vec2 // x = sigma (blur / 2), y = corner radius
 var ShadowColor vec4
+var Shadow2Rect vec4
+var Shadow2Params vec2
+var Shadow2Color vec4
 
 // cover is how much of a disc's color shows at p once blurred: half the
 // complementary error function of the distance from its edge, after
@@ -135,6 +139,10 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		sa := ShadowColor.a * boxShadow(pos, ShadowRect, ShadowParams.x, ShadowParams.y)
 		c = mix(c, ShadowColor.rgb, sa)
 	}
+	if Shadow2Color.a > 0.001 && Shadow2Params.x > 0.001 {
+		sa2 := Shadow2Color.a * boxShadow(pos, Shadow2Rect, Shadow2Params.x, Shadow2Params.y)
+		c = mix(c, Shadow2Color.rgb, sa2)
+	}
 	return finishBackdrop(vec4(c, 1), dst.xy)
 }
 ` + backdropOutput)
@@ -152,6 +160,10 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	if ShadowColor.a > 0.001 && ShadowParams.x > 0.001 {
 		sa = ShadowColor.a * boxShadow(pos, ShadowRect, ShadowParams.x, ShadowParams.y)
 	}
+	sa2 := 0.0
+	if Shadow2Color.a > 0.001 && Shadow2Params.x > 0.001 {
+		sa2 = Shadow2Color.a * boxShadow(pos, Shadow2Rect, Shadow2Params.x, Shadow2Params.y)
+	}
 	bg := backdropAt(pos)
 	if bg.a < 1 {
 		rgb := Light.rgb * la
@@ -160,34 +172,43 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		a = da + a * (1.0 - da)
 		rgb = ShadowColor.rgb * sa + rgb * (1.0 - sa)
 		a = sa + a * (1.0 - sa)
+		rgb = Shadow2Color.rgb * sa2 + rgb * (1.0 - sa2)
+		a = sa2 + a * (1.0 - sa2)
 		return finishBackdrop(vec4(rgb, a), dst.xy)
 	}
 	c := mix(bg.rgb, Light.rgb, la)
 	c = mix(c, Deep.rgb, da)
 	c = mix(c, ShadowColor.rgb, sa)
+	c = mix(c, Shadow2Color.rgb, sa2)
 	return finishBackdrop(vec4(c, 1), dst.xy)
 }
 `)
 
 var (
-	glowGround       = glow.Uniform("Ground")
-	glowLight        = glow.Uniform("Light")
-	glowDeep         = glow.Uniform("Deep")
-	glowLightDisc    = glow.Uniform("LightDisc")
-	glowDeepDisc     = glow.Uniform("DeepDisc")
-	glowSigma        = glow.Uniform("Sigma")
-	glowShadowRect   = glow.Uniform("ShadowRect")
-	glowShadowParams = glow.Uniform("ShadowParams")
-	glowShadowColor  = glow.Uniform("ShadowColor")
+	glowGround        = glow.Uniform("Ground")
+	glowLight         = glow.Uniform("Light")
+	glowDeep          = glow.Uniform("Deep")
+	glowLightDisc     = glow.Uniform("LightDisc")
+	glowDeepDisc      = glow.Uniform("DeepDisc")
+	glowSigma         = glow.Uniform("Sigma")
+	glowShadowRect    = glow.Uniform("ShadowRect")
+	glowShadowParams  = glow.Uniform("ShadowParams")
+	glowShadowColor   = glow.Uniform("ShadowColor")
+	glowShadow2Rect   = glow.Uniform("Shadow2Rect")
+	glowShadow2Params = glow.Uniform("Shadow2Params")
+	glowShadow2Color  = glow.Uniform("Shadow2Color")
 
-	glowBGLLight        = glowOverBackdrop.Uniform("Light")
-	glowBGLDeep         = glowOverBackdrop.Uniform("Deep")
-	glowBGLLightDisc    = glowOverBackdrop.Uniform("LightDisc")
-	glowBGLDeepDisc     = glowOverBackdrop.Uniform("DeepDisc")
-	glowBGLSigma        = glowOverBackdrop.Uniform("Sigma")
-	glowBGLShadowRect   = glowOverBackdrop.Uniform("ShadowRect")
-	glowBGLShadowParams = glowOverBackdrop.Uniform("ShadowParams")
-	glowBGLShadowColor  = glowOverBackdrop.Uniform("ShadowColor")
+	glowBGLLight         = glowOverBackdrop.Uniform("Light")
+	glowBGLDeep          = glowOverBackdrop.Uniform("Deep")
+	glowBGLLightDisc     = glowOverBackdrop.Uniform("LightDisc")
+	glowBGLDeepDisc      = glowOverBackdrop.Uniform("DeepDisc")
+	glowBGLSigma         = glowOverBackdrop.Uniform("Sigma")
+	glowBGLShadowRect    = glowOverBackdrop.Uniform("ShadowRect")
+	glowBGLShadowParams  = glowOverBackdrop.Uniform("ShadowParams")
+	glowBGLShadowColor   = glowOverBackdrop.Uniform("ShadowColor")
+	glowBGLShadow2Rect   = glowOverBackdrop.Uniform("Shadow2Rect")
+	glowBGLShadow2Params = glowOverBackdrop.Uniform("Shadow2Params")
+	glowBGLShadow2Color  = glowOverBackdrop.Uniform("Shadow2Color")
 )
 
 // The discs, as the backdrop has always drawn them: the light one's center
@@ -238,6 +259,23 @@ func drawFlatBackdropShadow(p *ui.Painter, r ui.Rect, sh BackdropShadow, ground 
 	drawSoftShadowRect(p, sub, cast, soft, solidVals, bgVals)
 }
 
+func drawFlatBackdropShadows(p *ui.Painter, r ui.Rect, pair [2]BackdropShadow, ground s.Color, solidVals, bgVals *shader.Values) {
+	drew := false
+	for _, sh := range pair {
+		if !sh.active() {
+			continue
+		}
+		g := ground
+		if drew {
+			// Composite the second shadow over the first via backdropAt so
+			// overlapping halos combine instead of overwriting the first pass.
+			g = s.Transparent
+		}
+		drawFlatBackdropShadow(p, r, sh, g, solidVals, bgVals)
+		drew = true
+	}
+}
+
 // Keep the uniforms on the layer while its palette animates. Values.Color
 // resolves themed colors against the painter's active theme at draw time.
 func (b *backdropPaint) drawGlow(host func() ui.Rect) func(*ui.Painter, ui.Rect) {
@@ -249,17 +287,15 @@ func (b *backdropPaint) drawGlow(host func() ui.Rect) func(*ui.Painter, ui.Rect)
 		if b.unlit() {
 			return
 		}
-		var sh BackdropShadow
-		if b.shadow != nil && b.shadow.Fn != nil {
-			sh = b.shadow.Fn(host())
-		}
+		pair := b.shadow.eval(host())
 		if b.flat {
-			drawFlatBackdropShadow(p, r, sh, b.ground, solidVals, bgVals)
+			drawFlatBackdropShadows(p, r, pair, b.ground, solidVals, bgVals)
 			return
 		}
 		v.Color(glowGround, b.ground).Color(glowLight, b.light).Color(glowDeep, b.deep)
 		v.Vec3(glowDeepDisc, r.W-deepRight, deepY, deepR)
-		setBackdropShadowUniforms(v, glowShadowRect, glowShadowParams, glowShadowColor, sh)
+		setBackdropShadowUniforms(v, glowShadowRect, glowShadowParams, glowShadowColor, pair[0])
+		setBackdropShadowUniforms(v, glowShadow2Rect, glowShadow2Params, glowShadow2Color, pair[1])
 		glow.Draw(p, r, shader.Options{Values: v})
 	}
 }
@@ -273,17 +309,15 @@ func (b *backdropPaint) drawGlowOverBackdrop(host func() ui.Rect) func(*ui.Paint
 		if b.unlit() {
 			return
 		}
-		var sh BackdropShadow
-		if b.shadow != nil && b.shadow.Fn != nil {
-			sh = b.shadow.Fn(host())
-		}
+		pair := b.shadow.eval(host())
 		if b.flat {
-			drawFlatBackdropShadow(p, r, sh, s.Transparent, solidVals, bgVals)
+			drawFlatBackdropShadows(p, r, pair, s.Transparent, solidVals, bgVals)
 			return
 		}
 		v.Color(glowBGLLight, b.light).Color(glowBGLDeep, b.deep)
 		v.Vec3(glowBGLDeepDisc, r.W-deepRight, deepY, deepR)
-		setBackdropShadowUniforms(v, glowBGLShadowRect, glowBGLShadowParams, glowBGLShadowColor, sh)
+		setBackdropShadowUniforms(v, glowBGLShadowRect, glowBGLShadowParams, glowBGLShadowColor, pair[0])
+		setBackdropShadowUniforms(v, glowBGLShadow2Rect, glowBGLShadow2Params, glowBGLShadow2Color, pair[1])
 		glowOverBackdrop.Draw(p, r, shader.Options{Values: v})
 	}
 }
