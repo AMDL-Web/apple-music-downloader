@@ -1030,7 +1030,7 @@ func (a *App) ruleDialog() {
 							return
 						}
 						dialogScroll("rule-sheet-scroll", style.Shrink(1), style.MinHeight(0), style.MinWidth(0), style.Grow(1)).Children(func() {
-							ui.Column().Children(func() { a.ruleForm(d) })
+							ui.Column().Style(style.Padding(3, 4, 3, 3)).Children(func() { a.ruleForm(d) })
 						})
 					})
 					a.ruleLivePreview(d, split, validation.Get)
