@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1021,6 +1022,14 @@ func TestRecoverUnfinishedVolatileAlbumRequeuesOnlyLostOutputs(t *testing.T) {
 	after.SetVolatileOutputs(true)
 	if _, err := after.RecoverUnfinished(ctx); err != nil {
 		t.Fatal(err)
+	}
+	recorded, err := store.ListEventsAfterLimit(ctx, run.ID, 0, 0)
+	if err != nil || len(recorded) == 0 || recorded[len(recorded)-1].Type != domain.EventJobRecovered {
+		t.Fatalf("missing recovery event: %v", err)
+	}
+	var snapshot domain.Job
+	if err := json.Unmarshal(recorded[len(recorded)-1].Payload, &snapshot); err != nil || snapshot.CompletedItems != 2 {
+		t.Fatalf("recovery reported %d completed items, want 2: %v", snapshot.CompletedItems, err)
 	}
 	plan, err := after.PlanRun(ctx, *run)
 	if err != nil || len(plan.Slots) != 2 || plan.Slots[0].ItemID != items[1].ID || plan.Slots[1].ItemID != items[2].ID {

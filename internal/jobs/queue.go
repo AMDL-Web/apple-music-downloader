@@ -116,8 +116,8 @@ func (m *Manager) RecoverUnfinished(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	if m.volatileOutputs {
-		for _, job := range jobs {
-			if err := m.recoverLostOutputs(ctx, job); err != nil {
+		for i := range jobs {
+			if err := m.recoverLostOutputs(ctx, &jobs[i]); err != nil {
 				return 0, err
 			}
 		}
@@ -173,11 +173,11 @@ func (m *Manager) RecoverUnfinished(ctx context.Context) (int, error) {
 
 // A ZIP-only browser persists the run in IndexedDB, but not the session's
 // files. Never mistake another run's download history for this run's ZIP.
-func (m *Manager) recoverLostOutputs(ctx context.Context, job domain.Job) error {
+func (m *Manager) recoverLostOutputs(ctx context.Context, job *domain.Job) error {
 	if job.CompletedItems+job.SkippedItems == 0 || m.config().Simulate.Enabled {
 		return nil
 	}
-	plan, err := ParsePlan(job)
+	plan, err := ParsePlan(*job)
 	if err != nil || plan.Scope != ScopeAudio {
 		return nil // Leave invalid plans to the normal run error path.
 	}
@@ -200,7 +200,12 @@ func (m *Manager) recoverLostOutputs(ctx context.Context, job domain.Job) error 
 		return nil
 	}
 	m.logger.Info("rebuilding lost outputs for interrupted delivery", "job_id", job.ID, "items", len(lost))
-	return m.store.RequeueLostOutputs(ctx, job, lost, time.Now().UTC())
+	if err := m.store.RequeueLostOutputs(ctx, *job, lost, time.Now().UTC()); err != nil {
+		return err
+	}
+	// Report the actual counts: a newer owner may have kept a slot.
+	*job, err = m.store.GetJob(ctx, job.ID)
+	return err
 }
 
 // dispatch serializes claims, not processing. A batch of ready slots wakes

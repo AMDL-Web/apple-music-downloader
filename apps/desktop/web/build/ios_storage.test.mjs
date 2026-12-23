@@ -163,7 +163,10 @@ function scratch(failure) {
   const state = { files, stale, writes: 0, closes: 0, opens: 0 };
   const dir = {
     keys: () => files.keys(),
-    async removeEntry(name) { files.delete(name); },
+    async removeEntry(name) {
+      if (name === stale && failure === "busy") throw new DOMException("busy", "NoModificationAllowedError");
+      files.delete(name);
+    },
     async getFileHandle(name) {
       files.add(name);
       const parts = [];
@@ -251,6 +254,35 @@ test("OPFS backing is anonymous, exclusive across tabs and used directly by ZIP 
   assert.ok(stats.copied < 4096);
   assert.equal(zips.length, 2);
   for (const zip of zips) checkZip(zip, [[track, bytes]]);
+});
+
+test("a worker can use OPFS again after the previous tab releases its lock", async () => {
+  const storage = scratch();
+  storage.locked = true;
+  const { api, save, warm, stats, zips } = await worker(storage.navigator);
+  const bytes = payload();
+  await save(track, bytes);
+  await warm();
+  assert.equal(stats.copied, bytes.length);
+  storage.locked = false;
+  await save(second, bytes);
+  await warm();
+  assert.equal(storage.closes, 1);
+  assert.equal(stats.copied, bytes.length);
+  api.finishJob("job", "Album", [track, second]);
+  await api.flush();
+  checkZip(zips[0], [[track, bytes], [second, bytes]]);
+});
+
+test("an undeletable stale scratch file does not force new tracks into memory", async () => {
+  const storage = scratch("busy");
+  const { save, warm, stats } = await worker(storage.navigator);
+  await save(track, payload());
+  await warm();
+  assert.ok(storage.files.has(storage.stale));
+  assert.ok(stats.warning);
+  assert.equal(storage.closes, 1);
+  assert.equal(stats.copied, 0);
 });
 
 for (const failure of ["quota", "short"]) {

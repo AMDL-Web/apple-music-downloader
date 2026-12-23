@@ -1002,7 +1002,12 @@
     var key = "amdl-zip-scratch-v1";
     return new Promise(function (resolve, reject) {
       navigator.locks.request(key, { ifAvailable: true }, async function (lock) {
-        if (!lock) return resolve(null);
+        if (!lock) {
+          // A previous worker can still be exiting during a reload. Let
+          // the next track try again without blocking this ZIP on a tab.
+          zipScratch = null;
+          return resolve(null);
+        }
         var root = await navigator.storage.getDirectory();
         var dir = await root.getDirectoryHandle(key, { create: true });
         if (typeof dir.removeEntry !== "function") return resolve(null);
@@ -1010,7 +1015,8 @@
         var cutoff = Date.now() - 3600000;
         for await (var name of dir.keys()) {
           if (/^\d{13}-[0-9a-f-]{36}\.tmp$/.test(name) && Number(name.slice(0, 13)) < cutoff) {
-            await dir.removeEntry(name);
+            try { await dir.removeEntry(name); }
+            catch (error) { console.warn("AMDL ZIP scratch cleanup deferred", error); }
           }
         }
         resolve(dir);
@@ -1019,12 +1025,16 @@
     });
   }
 
-  var zipScratch = Promise.resolve().then(openZipScratch).catch(function (error) {
-    console.warn("AMDL ZIP scratch unavailable; using Blobs", error);
-    return null;
-  });
+  function requestZipScratch() {
+    return Promise.resolve().then(openZipScratch).catch(function (error) {
+      console.warn("AMDL ZIP scratch unavailable; using Blobs", error);
+      return null;
+    });
+  }
+  var zipScratch = requestZipScratch();
 
   async function storeTrack(data, budgetRef) {
+    if (!zipScratch) zipScratch = requestZipScratch();
     var dir = await zipScratch;
     if (!dir) return null;
     try {
@@ -1032,8 +1042,10 @@
       var file = await dir.getFileHandle(name, { create: true });
       var handle = await file.createSyncAccessHandle();
       try {
+        var offset = 0;
         for (var chunk of data.chunks()) {
-          if (handle.write(chunk) !== chunk.length) throw makeErr("EIO", "short OPFS write");
+          if (handle.write(chunk, { at: offset }) !== chunk.length) throw makeErr("EIO", "short OPFS write");
+          offset += chunk.length;
           if (nowMs() - budgetRef.t >= ZIP_PREP_SLICE_MS) {
             await yieldZipTask();
             budgetRef.t = nowMs();
