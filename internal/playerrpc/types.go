@@ -71,6 +71,7 @@ type ResolveResult struct {
 	SampleRate       int           `json:"sample_rate,omitempty"`
 	BitRate          int           `json:"bitrate,omitempty"`
 	DurationMS       int64         `json:"duration_ms,omitempty"`
+	DurationSeconds  float64       `json:"duration_seconds,omitempty"` // unrounded EXTINF total so refragmented mdhd avoids ms-rounding drift
 	Quality          string        `json:"quality,omitempty"`
 	RequestedQuality string        `json:"requested_quality,omitempty"`
 	FallbackReason   string        `json:"fallback_reason,omitempty"`
