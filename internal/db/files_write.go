@@ -639,6 +639,52 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 	})
 }
 
+// RequeueLostOutputs repairs the two sides of a previously completed
+// download at startup: the run item and, for record runs, its file slot.
+// A later owner of the slot must never be reset by an older run.
+func (s *Store) RequeueLostOutputs(ctx context.Context, job domain.Job, lost []domain.JobItem, now time.Time) error {
+	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		var change rollupChange
+		if job.ResourceID != "" {
+			songs := make([]string, 0, len(lost))
+			for _, item := range lost {
+				songs = append(songs, item.AdamID)
+			}
+			var err error
+			change, err = captureRollup(ctx, tx, job.ResourceKind, job.ResourceID, songs)
+			if err != nil {
+				return struct{}{}, err
+			}
+		}
+		for _, item := range lost {
+			if job.ResourceID != "" {
+				// If the interruption fell between the item update and
+				// MarkFileDone, RecoverRunningFiles already made it pending.
+				res, err := tx.ExecContext(ctx, `UPDATE files SET audio_state='pending', updated_at=?
+					WHERE last_run_id=? AND audio_state IN ('done','pending') AND `+fileKeyWhere,
+					formatTime(now), job.ID, job.ResourceKind, job.ResourceID, item.AdamID, item.Slot)
+				if err != nil {
+					return struct{}{}, err
+				}
+				if n, err := res.RowsAffected(); err != nil {
+					return struct{}{}, err
+				} else if n == 0 {
+					continue
+				}
+			}
+			if _, err := tx.ExecContext(ctx, resetItemsSQL+` WHERE job_id=? AND id=? AND status IN (?,?)`,
+				string(domain.ItemQueued), formatTime(now), job.ID, item.ID, string(domain.ItemCompleted), string(domain.ItemSkipped)); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if job.ResourceID != "" {
+			return struct{}{}, change.apply(ctx, tx, now)
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
 // RecoverRunningFiles sets every running slot back to pending, without
 // counting a failure or changing any rollup flag. Startup runs it
 // before recovering runs: a slot left running would never be picked again.

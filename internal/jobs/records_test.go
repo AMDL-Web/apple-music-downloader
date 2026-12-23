@@ -2,9 +2,11 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -976,6 +978,67 @@ func TestRecoverUnfinishedReleasesRunningSlots(t *testing.T) {
 	}
 	if f := fileState(t, store, "100", "1", domain.SlotMain); f.AudioState != domain.AudioPending || f.Failures != 0 {
 		t.Fatalf("slot = %+v, want pending without a failure", f)
+	}
+}
+
+func TestRecoverUnfinishedVolatileAlbumRequeuesOnlyLostOutputs(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1", "2", "3", "4"}}
+	m, store := newRecordManager(t, p, config.Default())
+	run := m.SubmitBatch(ctx, []string{"album|us|100"}, nil).Results[0].Job
+	if err := p.ProcessJob(ctx, *run, m); err != nil {
+		t.Fatal(err)
+	}
+	items, err := store.ListItems(ctx, run.ID)
+	if err != nil || len(items) != 4 {
+		t.Fatalf("items: %v, %v", items, err)
+	}
+	for i := range items {
+		item := &items[i]
+		item.Status = domain.ItemCompleted
+		item.OutputPath = filepath.Join(p.dir, "100", item.AdamID+"-main.m4a")
+		if err := m.UpdateItem(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(items[0].OutputPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(items[0].OutputPath, []byte("still available"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The worker can die after the terminal item update but before reportSlot.
+	slots := p.lastPlan().Slots
+	if err := m.ClaimSlot(ctx, run.ID, slots[2].FileKey, items[2].OutputPath); err != nil {
+		t.Fatal(err)
+	}
+	// A newer owner of the same slot is outside the interrupted delivery.
+	if err := m.SlotDone(ctx, "later-run", slots[3].FileKey, db.FileOutcome{Codec: "alac"}); err != nil {
+		t.Fatal(err)
+	}
+	after := NewManager(store, events.NewHub(), p, 1, slog.Default())
+	after.SetConfig(config.Default)
+	after.SetVolatileOutputs(true)
+	if _, err := after.RecoverUnfinished(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := store.ListEventsAfterLimit(ctx, run.ID, 0, 0)
+	if err != nil || len(recorded) == 0 || recorded[len(recorded)-1].Type != domain.EventJobRecovered {
+		t.Fatalf("missing recovery event: %v", err)
+	}
+	var snapshot domain.Job
+	if err := json.Unmarshal(recorded[len(recorded)-1].Payload, &snapshot); err != nil || snapshot.CompletedItems != 2 {
+		t.Fatalf("recovery reported %d completed items, want 2: %v", snapshot.CompletedItems, err)
+	}
+	plan, err := after.PlanRun(ctx, *run)
+	if err != nil || len(plan.Slots) != 2 || plan.Slots[0].ItemID != items[1].ID || plan.Slots[1].ItemID != items[2].ID {
+		t.Fatalf("recovered plan: %+v, %v", plan, err)
+	}
+	recovered, err := store.ListItems(ctx, run.ID)
+	if err != nil || len(recovered) != 4 || !recovered[0].Finished() || !recovered[3].Finished() ||
+		recovered[1].Status != domain.ItemQueued || recovered[2].Status != domain.ItemQueued {
+		t.Fatalf("recovered items: %+v, %v", recovered, err)
 	}
 }
 

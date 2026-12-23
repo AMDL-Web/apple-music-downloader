@@ -34,6 +34,22 @@ function loadBrowserFS(overrides = {}) {
   return { fs: sandbox.fs, process: sandbox.process, api: sandbox.__amdlFS };
 }
 
+test("worker bounds scratch buffers across temporary writes and reads, never during database I/O", async () => {
+  let collections = 0;
+  const { fs, api } = loadBrowserFS({ __amdlCollectFileBuffers() { collections++; } });
+  await api.ready;
+  const buf = new Uint8Array(256 * 1024);
+  for (const path of ["/amdl/test.db", "/amdl/temp/download", "/amdl/music/song.part"]) {
+    const fd = await callAsync(fs.open, path, 66, 0o644);
+    for (let i = 0; i < 64; i++) {
+      await callAsync(fs.write, fd, buf, 0, buf.length, 0);
+      await callAsync(fs.read, fd, buf, 0, buf.length, 0);
+    }
+    await callAsync(fs.close, fd);
+    assert.equal(collections, path.endsWith(".db") ? 0 : path.endsWith("download") ? 1 : 2);
+  }
+});
+
 function folderFS(createWritable) {
   const files = new Map();
   const folder = {
@@ -144,7 +160,7 @@ test("append growth is bounded and sparse, truncated and overwritten ranges read
       if (typeof args[0] === "number") allocated += args[0];
     }
   }
-  const { fs, api } = loadBrowserFS({ Uint8Array: BufferView });
+  const { fs, api } = loadBrowserFS({ Uint8Array: BufferView, __amdlDeferZipBlobs: true });
   await api.ready;
   const fd = await callAsync(fs.open, "/amdl/temp/track", fs.constants.O_CREAT | fs.constants.O_RDWR, 0o644);
   const buf = new Uint8Array(32768).fill(42);
@@ -153,7 +169,7 @@ test("append growth is bounded and sparse, truncated and overwritten ranges read
     else await callAsync(fs.write, fd, buf, 0, buf.length, null);
   }
   const size = 64 * buf.length;
-  assert.ok(allocated < 4 * size, `allocated ${allocated} for ${size} bytes`);
+  assert.ok(allocated < 1.25 * size, `allocated ${allocated} for ${size} bytes`);
   await callAsync(fs.ftruncate, fd, size / 2 + 1);
   await callAsync(fs.ftruncate, fd, size + 1);
   await callAsync(fs.write, fd, new Uint8Array([7, 8]), 0, 2, size - 1);
@@ -690,6 +706,42 @@ test("iPhone ZIP warm-up and retries do not pin a second copy of completed track
     assert.equal(entry.crc, zlib.crc32(payload) >>> 0);
     assert.deepEqual(entry.payload, payload);
   }
+});
+
+test("iOS ZIP retries reuse completed media instead of copying the album again", async () => {
+  const posted = [];
+  const bytes = makePatternBytes(8 * 1024 * 1024 + 37, 11);
+  let fromArrays = 0;
+  class TestBlob extends Blob {
+    constructor(parts, opts) {
+      super(parts, opts);
+      for (const part of parts) if (ArrayBuffer.isView(part)) fromArrays += part.byteLength;
+    }
+  }
+  const { fs, api } = loadBrowserFS({
+    __amdlDeferZipBlobs: true,
+    __amdlWorkerPost(msg) { posted.push(msg); },
+    Blob: TestBlob,
+    FileReaderSync: class {
+      readAsArrayBuffer() { throw new Error("ZIP should not read back immutable file data"); }
+    },
+  });
+  await api.ready;
+  const file = "/amdl/music/large.m4a";
+  const fd = await callAsync(fs.open, file, 66, 0o644);
+  fs.writeSync(fd, bytes);
+  await callAsync(fs.close, fd);
+  api.finishJob("album", "Album", [file]);
+  await api.flush();
+  api.downloadJob("album");
+  await api.flush();
+  assert.equal(posted.length, 2);
+  for (const { blob } of posted) {
+    const [entry] = parseStoreZip(await blob.arrayBuffer());
+    assert.equal(entry.crc, zlib.crc32(bytes) >>> 0);
+    assert.deepEqual(entry.payload, bytes);
+  }
+  assert.ok(fromArrays < bytes.length + 4096, `materialized ${fromArrays} bytes from arrays`);
 });
 
 test("truncate and sparse writes invalidate cached CRCs and Blobs cleanly", async () => {
