@@ -60,10 +60,9 @@ type Manager struct {
 	claimSeq       int64
 	// capacity is how many submitted or retried jobs may wait for a worker
 	// (queueCapacity; tests lower it).
-	capacity        int
-	hooks           *hooks.Dispatcher
-	onCompleted     func(domain.Job, []domain.JobItem)
-	volatileOutputs bool
+	capacity    int
+	hooks       *hooks.Dispatcher
+	onCompleted func(domain.Job, []domain.JobItem)
 	// active counts jobs currently in ProcessJob. It gates the post-job memory
 	// scavenge so only the last-finishing job of a busy burst triggers it (see
 	// run).
@@ -214,10 +213,6 @@ func (m *Manager) SetHooks(d *hooks.Dispatcher) {
 func (m *Manager) SetOnCompleted(fn func(domain.Job, []domain.JobItem)) {
 	m.onCompleted = fn
 }
-
-// SetVolatileOutputs tells recovery that a host restart can discard files
-// before the host has delivered the finished run. Set before recovery.
-func (m *Manager) SetVolatileOutputs(on bool) { m.volatileOutputs = on }
 
 // wakeStreams tells the job's event streams that it may have nothing left
 // to deliver: its worker or finalize sequence, or its last hook, has just

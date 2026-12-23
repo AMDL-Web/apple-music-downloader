@@ -490,13 +490,6 @@
     return;
   }
 
-  // The UI and the backend share a single WebKit content process budget.
-  // Detect desktop-mode iPads here: only the page has touch points.
-  var nav = globalThis.navigator || {};
-  var ua = nav.userAgent || "";
-  var ios = /iPhone|iPad|iPod|Macintosh.*Mobile\//.test(ua) ||
-    (/Macintosh/.test(ua) && nav.maxTouchPoints > 1);
-  var lowPressure = ios || !!window.__amdlDemo?.lowPressure;
   loadSavedDirectory().then(function (dir) {
     if (!worker || workerFatal) return;
     fsStatus = Object.assign({}, fsStatus, {
@@ -508,16 +501,20 @@
     port.onmessage = function (ev) { handleWorkerMessage(ev && ev.data); };
     port.start();
     var demo = window.__amdlDemo;
+    // Desktop-mode iPads identify as Macs. Only the page has touch points.
+    var nav = globalThis.navigator || {};
+    var ua = nav.userAgent || "";
     worker.postMessage({
       type: "connect",
       port: channel.port2,
-      ios: ios,
+      deferZipBlobs: /iPhone|iPad|iPod|Macintosh.*Mobile\//.test(ua) ||
+        (/Macintosh/.test(ua) && nav.maxTouchPoints > 1),
       wisp: resolveWispURL(),
       database: demo && demo.database ? demo.database : "",
       cacheName: demo && demo.cacheName ? demo.cacheName : "",
       backendCacheKey: demo && demo.backendCacheKey ? demo.backendCacheKey : "",
       seedConfig: demo && demo.seedConfig ? JSON.stringify(demo.seedConfig) : "",
-      lowPressure: lowPressure,
+      lowPressure: !!(demo && demo.lowPressure),
       wrapperUrl: demo && typeof demo.wrapperUrl === "string" ? demo.wrapperUrl : "",
       defaultTheme: demo && typeof demo.defaultTheme === "string" ? demo.defaultTheme : "",
       dirHandle: dir.handle || null,
@@ -536,10 +533,12 @@
   // Download & instantiate UI WASM in parallel with the Backend Worker.
   var go = new Go();
   go.env = {};
-  if (lowPressure) go.env.BROWSER_LOW_PRESSURE = "1";
   if (window.__amdlDemo) {
     go.env.BROWSER_DEMO = "1";
     go.env.BROWSER_WISP_URL = window.__amdlDemo.wisp || "";
+    if (window.__amdlDemo.lowPressure) {
+      go.env.BROWSER_LOW_PRESSURE = "1";
+    }
     if (typeof window.__amdlDemo.defaultTheme === "string" && window.__amdlDemo.defaultTheme) {
       go.env.BROWSER_DEFAULT_THEME = window.__amdlDemo.defaultTheme;
     }

@@ -96,18 +96,9 @@
   // On iOS, retaining Blob segments alongside the readable VFS pages keeps
   // another album's worth of data in WebKit even after the download URL expires.
   var cacheZipBlobs = !globalThis.__amdlDeferZipBlobs;
-  var blobReader = null;
-  if (!cacheZipBlobs && typeof window === "undefined" &&
-      typeof SharedWorkerGlobalScope === "undefined" && typeof FileReaderSync === "function") {
-    try { blobReader = new FileReaderSync(); }
-    catch (error) { console.warn("AMDL synchronous Blob reads unavailable", error); }
-  }
   var shared = new WeakSet();
   class FileData {
     constructor() {
-      // Once sealed, pages contains only writes over the immutable backing.
-      this.backing = null;
-      this.zipView = null;
       this.pages = [];
       this.byteLength = 0;
       this.pageCRCs = [];
@@ -123,7 +114,6 @@
     }
 
     write(src, pos) {
-      this.zipView = null;
       var prevLen = this.byteLength;
       if (src.length && pos > prevLen && prevLen % PAGE !== 0) {
         this.invalidatePage(Math.floor(prevLen / PAGE));
@@ -136,15 +126,8 @@
         var index = Math.floor(pos / PAGE), off = pos % PAGE;
         var n = Math.min(PAGE - off, src.length - i);
         var page = this.pages[index];
-        if (!page && this.backing && index * PAGE < this.backing.size &&
-            (off || n < Math.min(PAGE, this.backing.size - pos))) {
-          page = this.pages[index] = this.pageSlice(index);
-        }
         if (!page || page.length < off + n || shared.has(page)) {
           var cap = Math.max(4096, off + n, page ? page.length * 2 : 0);
-          // Once a sequential mobile download crosses its first page, skip
-          // the 32/64/128 KiB copies on every subsequent page.
-          if (!cacheZipBlobs && !page && index > 0 && !off && pos === prevLen + i) cap = PAGE;
           var next = new Uint8Array(Math.min(PAGE, cap));
           if (page) next.set(page);
           page = this.pages[index] = next;
@@ -161,12 +144,6 @@
       for (var i = 0; i < length;) {
         var page = this.pages[Math.floor(pos / PAGE)], off = pos % PAGE;
         var n = Math.min(PAGE - off, length - i);
-        if (!page && this.backing && pos < this.backing.size) {
-          var end = Math.min(pos + n, this.backing.size);
-          page = new Uint8Array(blobReader.readAsArrayBuffer(this.backing.slice(pos, end)));
-          if (page.length !== end - pos) throw makeErr("EIO", "short Blob read");
-          off = 0;
-        }
         var available = page ? Math.min(n, Math.max(0, page.length - off)) : 0;
         if (available) dst.set(page.subarray(off, off + available), offset + i);
         if (available < n) dst.fill(0, offset + i + available, offset + i + n);
@@ -176,12 +153,8 @@
     }
 
     truncate(length) {
-      this.zipView = null;
       var prevLen = this.byteLength;
       if (length < prevLen) {
-        if (this.backing && length < this.backing.size) {
-          this.backing = length ? this.backing.slice(0, length) : null;
-        }
         var newPages = Math.ceil(length / PAGE);
         this.pages.length = newPages;
         var last = newPages - 1;
@@ -220,7 +193,6 @@
     snapshot() {
       var copy = new FileData();
       copy.byteLength = this.byteLength;
-      copy.backing = this.backing;
       copy.pages = this.pages.slice();
       copy.pageCRCs = this.pageCRCs.slice();
       copy.pageCRCLens = this.pageCRCLens.slice();
@@ -237,7 +209,7 @@
       var page = this.pages[index];
       if (page && page.length >= n) return page.subarray(0, n);
       var padded = new Uint8Array(n);
-      this.read(padded, 0, n, start);
+      if (page) padded.set(page);
       return padded;
     }
 
@@ -259,18 +231,8 @@
   // browser task during sustained media I/O, not during SQLite transactions.
   var ioStart = 0, ioBytes = 0;
   function finishIO(entry, n, callback) {
-    if (!isUnder(entry.path, MUSIC_PREFIX) && !isUnder(entry.path, "/amdl/temp")) {
-      return callback(null, n);
-    }
-    // Bound the lifetime of syscall/fs_js scratch arrays, not the files.
-    // The dedicated backend worker has no window and a separate Go heap.
-    if (typeof window === "undefined" && globalThis.__amdlCollectFileBuffers) {
-      ioBytes += n;
-      if (ioBytes >= 32 * 1024 * 1024) {
-        ioBytes = 0;
-        globalThis.__amdlCollectFileBuffers();
-      }
-    } else if (typeof window !== "undefined" && typeof performance !== "undefined") {
+    if (typeof window !== "undefined" && typeof performance !== "undefined" &&
+        (isUnder(entry.path, MUSIC_PREFIX) || isUnder(entry.path, "/amdl/temp"))) {
       var now = performance.now();
       if (!ioBytes) ioStart = now;
       ioBytes += n;
@@ -991,80 +953,6 @@
   var zipPrepRunning = false;
   var zipUrgentCount = 0;
 
-  // OPFS Files may outlive their paths in the VFS (links, old snapshots,
-  // posted ZIPs). Never overwrite or unlink them during the worker's lifetime.
-  // Only the worker holding this origin-wide lock may use the scratch folder.
-  // Other tabs and browsers without Web Locks use ordinary Blobs.
-  async function openZipScratch() {
-    if (!blobReader || musicDirState === "granted" || !globalThis.navigator?.locks?.request ||
-        !navigator.storage?.getDirectory || !globalThis.crypto?.randomUUID) return null;
-    if (globalThis.FileSystemFileHandle && !FileSystemFileHandle.prototype.createSyncAccessHandle) return null;
-    var key = "amdl-zip-scratch-v1";
-    return new Promise(function (resolve, reject) {
-      navigator.locks.request(key, { ifAvailable: true }, async function (lock) {
-        if (!lock) {
-          // A previous worker can still be exiting during a reload. Let
-          // the next track try again without blocking this ZIP on a tab.
-          zipScratch = null;
-          return resolve(null);
-        }
-        var root = await navigator.storage.getDirectory();
-        var dir = await root.getDirectoryHandle(key, { create: true });
-        if (typeof dir.removeEntry !== "function") return resolve(null);
-        // Allow a grace period for downloads handed off to the browser.
-        var cutoff = Date.now() - 3600000;
-        for await (var name of dir.keys()) {
-          if (/^\d{13}-[0-9a-f-]{36}\.tmp$/.test(name) && Number(name.slice(0, 13)) < cutoff) {
-            try { await dir.removeEntry(name); }
-            catch (error) { console.warn("AMDL ZIP scratch cleanup deferred", error); }
-          }
-        }
-        resolve(dir);
-        return new Promise(function () {}); // Released when this worker exits.
-      }).catch(reject);
-    });
-  }
-
-  function requestZipScratch() {
-    return Promise.resolve().then(openZipScratch).catch(function (error) {
-      console.warn("AMDL ZIP scratch unavailable; using Blobs", error);
-      return null;
-    });
-  }
-  var zipScratch = requestZipScratch();
-
-  async function storeTrack(data, budgetRef) {
-    if (!zipScratch) zipScratch = requestZipScratch();
-    var dir = await zipScratch;
-    if (!dir) return null;
-    try {
-      var name = Date.now() + "-" + crypto.randomUUID() + ".tmp";
-      var file = await dir.getFileHandle(name, { create: true });
-      var handle = await file.createSyncAccessHandle();
-      try {
-        var offset = 0;
-        for (var chunk of data.chunks()) {
-          if (handle.write(chunk, { at: offset }) !== chunk.length) throw makeErr("EIO", "short OPFS write");
-          offset += chunk.length;
-          if (nowMs() - budgetRef.t >= ZIP_PREP_SLICE_MS) {
-            await yieldZipTask();
-            budgetRef.t = nowMs();
-          }
-        }
-        handle.flush();
-      } finally {
-        handle.close();
-      }
-      var blob = await file.getFile();
-      if (blob.size !== data.byteLength) throw makeErr("EIO", "incomplete OPFS file");
-      return blob;
-    } catch (error) {
-      console.warn("AMDL ZIP scratch write failed; using Blobs", error);
-      if (file) await dir.removeEntry(name).catch(() => {}); // Retry stale cleanup next launch.
-      return null;
-    }
-  }
-
   function ensurePageCRC(data, index) {
     var start = index * PAGE;
     var expectedLen = Math.min(PAGE, data.byteLength - start);
@@ -1092,15 +980,7 @@
     var endPage = Math.min(pageCount, firstPage + BLOB_SEG_PAGES);
     var parts = [];
     for (var p = firstPage; p < endPage; p++) {
-      if (!data.pages[p] && data.backing && p * PAGE < data.backing.size) {
-        var start = p * PAGE;
-        while (p + 1 < endPage && !data.pages[p + 1]) p++;
-        var end = Math.min((p + 1) * PAGE, data.byteLength);
-        parts.push(data.backing.slice(start, end));
-        if (end > data.backing.size) parts.push(new Uint8Array(end - data.backing.size));
-      } else {
-        parts.push(data.pageSlice(p));
-      }
+      parts.push(data.pageSlice(p));
     }
     var blob = new Blob(parts);
     data.blobSegments[segIndex] = blob;
@@ -1110,7 +990,7 @@
 
   function mirrorPageCRC(live, snap, index, crc, len) {
     if (!live || live === snap || live.byteLength !== snap.byteLength) return;
-    if (live.backing !== snap.backing || live.pages[index] !== snap.pages[index]) return;
+    if (live.pages[index] !== snap.pages[index]) return;
     live.pageCRCs[index] = crc;
     live.pageCRCLens[index] = len;
   }
@@ -1148,13 +1028,6 @@
   async function prepareFileData(data, shouldAbort, budgetRef, mirrorTo) {
     var crc = await prepareFileCRC(data, shouldAbort, budgetRef, mirrorTo);
     if (crc === null) return null;
-    if (data.backing && !data.pages.length && data.backing.size === data.byteLength) {
-      return { crc: crc, blobs: [data.backing] };
-    }
-    if (canSeal(data) && !data.backing) {
-      var file = await storeTrack(data, budgetRef);
-      if (file) return { crc: crc, blobs: [file] };
-    }
     var segCount = Math.ceil(data.byteLength / (PAGE * BLOB_SEG_PAGES));
     var blobs = [];
     for (var s = 0; s < segCount; s++) {
@@ -1173,45 +1046,6 @@
       }
     }
     return { crc: crc, blobs: blobs };
-  }
-
-  function canSeal(data) {
-    return blobReader && data.byteLength >= PAGE * BLOB_SEG_PAGES;
-  }
-
-  // The job captures its version synchronously, even when delivery is queued.
-  // Background prep and immediate exports share that version until the next
-  // mutation. Never install a delayed result over a newer write or truncate.
-  function zipSnapshot(live) {
-    if (!canSeal(live)) return live.snapshot();
-    if (!live.zipView) live.zipView = live.snapshot();
-    return live.zipView;
-  }
-
-  async function sealTrack(data, live, budgetRef) {
-    var prepared = await prepareFileData(data, null, budgetRef);
-    var blob = prepared.blobs.length === 1 ? prepared.blobs[0] : new Blob(prepared.blobs);
-    data.backing = blob;
-    data.pages = [];
-    data.blobSegments = [];
-    if (live.zipView === data) {
-      live.backing = blob;
-      live.pages = [];
-      live.pageCRCs = data.pageCRCs.slice();
-      live.pageCRCLens = data.pageCRCLens.slice();
-    }
-    return { crc: prepared.crc, blobs: [blob] };
-  }
-
-  function prepareEntry(data, live, budgetRef) {
-    if (!canSeal(data)) return prepareFileData(data, null, budgetRef, live);
-    if (!data.sealed) {
-      data.sealed = sealTrack(data, live, budgetRef).catch(function (error) {
-        data.sealed = null;
-        throw error;
-      });
-    }
-    return data.sealed;
   }
 
   function scheduleMicrotask(fn) {
@@ -1242,11 +1076,7 @@
         zipPrepQueue.delete(path);
         var node = nodes.get(path);
         if (!musicOutput(path, node)) continue;
-        if (canSeal(node.data)) {
-          await prepareEntry(zipSnapshot(node.data), node.data, budgetRef);
-          continue;
-        }
-        // Without synchronous Blob reads, retain pages and warm only CRCs on iOS.
+        // Always warm CRCs. On iOS build Blobs only on the export snapshot.
         var prepare = cacheZipBlobs ? prepareFileData : prepareFileCRC;
         var res = await prepare(
           node.data,
@@ -1288,7 +1118,7 @@
         if (nameBytes.length > 65535 || offset + size + 30 + nameBytes.length > 0xffffffff) {
           throw new Error("Files exceed ZIP32 limits");
         }
-        var prepared = await prepareEntry(data, entries[i].live, budgetRef);
+        var prepared = await prepareFileData(data, null, budgetRef, entries[i].live);
         var crc = prepared.crc;
 
         var lh = new Uint8Array(30 + nameBytes.byteLength);
@@ -1524,11 +1354,7 @@
         return callback(null, 0);
       }
       var n = Math.min(length, data.byteLength - pos);
-      try {
-        data.read(buffer, offset, n, pos);
-      } catch (error) {
-        return callback(makeErr("EIO", String(error)));
-      }
+      data.read(buffer, offset, n, pos);
       if (position === null || position === undefined) {
         entry.pos = pos + n;
       }
@@ -1554,11 +1380,7 @@
         pos = entry.pos;
       }
       var end = pos + src.byteLength;
-      try {
-        entry.node.data.write(src, pos);
-      } catch (error) {
-        return callback(makeErr("EIO", String(error)));
-      }
+      entry.node.data.write(src, pos);
       if (position === null || position === undefined) {
         entry.pos = end;
       }
@@ -2009,7 +1831,7 @@
     if (!job || job.busy) return;
     var entries = job.paths.filter(path => musicOutput(path, nodes.get(path))).map(path => {
       var live = nodes.get(path).data;
-      return { name: path.slice(MUSIC_PREFIX.length + 1), data: zipSnapshot(live), live: live };
+      return { name: path.slice(MUSIC_PREFIX.length + 1), data: live.snapshot(), live: live };
     });
     if (!entries.length) return;
     job.busy = true;

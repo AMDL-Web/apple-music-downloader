@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"runtime"
 	"strings"
 	"sync"
 	"syscall/js"
@@ -38,14 +37,6 @@ type bridge struct {
 }
 
 func main() {
-	if os.Getenv("BROWSER_CONSTRAINED_MEMORY") == "1" {
-		// syscall/fs_js allocates a fresh JS buffer per read and write. Go
-		// accounts only for its handle; collect on external I/O pressure too.
-		js.Global().Set("__amdlCollectFileBuffers", js.FuncOf(func(js.Value, []js.Value) any {
-			runtime.GC()
-			return nil
-		}))
-	}
 	b := &bridge{ready: make(chan struct{}), reqs: make(map[string]requestState)}
 	js.Global().Set("amdlBackendRequest", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if len(args) > 0 {
@@ -132,7 +123,6 @@ func (b *bridge) runServer() {
 			LocalTempDir:      tempDir,
 			LogOutput:         os.Stdout,
 			OnCompleted:       browserJobFinished,
-			VolatileOutputs:   os.Getenv("BROWSER_CONSTRAINED_MEMORY") == "1",
 			OnHandler: func(h http.Handler) {
 				b.mu.Lock()
 				b.handler = h

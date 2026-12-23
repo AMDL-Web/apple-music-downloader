@@ -397,9 +397,8 @@ test("app-boot.js forwards defaultTheme and defaultAtmos from __amdlDemo into UI
   assert.equal(capturedEnv.env.BROWSER_DEFAULT_ATMOS, "ec3");
 });
 
-function createAppBootHarness({ showDirectoryPicker, navigator, demo } = {}) {
+function createAppBootHarness({ showDirectoryPicker, navigator } = {}) {
   const posted = [];
-  const ui = {};
   const docListeners = new Map();
   class FakePort {
     start() {}
@@ -418,13 +417,9 @@ function createAppBootHarness({ showDirectoryPicker, navigator, demo } = {}) {
   }
   const page = {
     navigator,
-    Go: class {
-      constructor() { ui.go = this; }
-      run() { return Promise.resolve(); }
-    },
+    Go: class { run() { return Promise.resolve(); } },
     fetch: async () => new Response(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)),
     window: {
-      __amdlDemo: demo,
       showDirectoryPicker,
       addEventListener() {},
     },
@@ -445,43 +440,19 @@ function createAppBootHarness({ showDirectoryPicker, navigator, demo } = {}) {
     Uint8Array, ReadableStream, TransformStream, WebAssembly, Response, Headers, URL,
   };
   vm.runInNewContext(source("load-wasm.js") + "\n" + source("app-boot.js"), page);
-  return { page, posted, docListeners, ui };
+  return { page, posted, docListeners };
 }
 
-test("iOS bounds playback and download pressure together without changing macOS defaults", async () => {
+test("ZIP preparation distinguishes desktop-mode iOS from macOS before worker startup", async () => {
   const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Safari/605.1.15";
-  for (const [userAgent, maxTouchPoints, ios, demo] of [
-    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148", 5, true, { lowPressure: false }],
-    [mac, 5, true, undefined],
-    [mac, 0, false, undefined],
-    [mac, 0, false, { lowPressure: true }],
+  for (const [userAgent, maxTouchPoints, expected] of [
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148", 5, true],
+    [mac, 5, true],
+    [mac, 0, false],
   ]) {
-    const { posted, ui } = createAppBootHarness({ navigator: { userAgent, maxTouchPoints }, demo });
+    const { posted } = createAppBootHarness({ navigator: { userAgent, maxTouchPoints } });
     await setImmediate();
-    const connect = posted.find(({ msg }) => msg.type === "connect").msg;
-    const lowPressure = ios || !!demo?.lowPressure;
-    assert.equal(ui.go.env.BROWSER_LOW_PRESSURE, lowPressure ? "1" : undefined);
-    const started = Promise.withResolvers();
-    const worker = {
-      importScripts() {},
-      Go: class { run() { started.resolve(this.env); return Promise.resolve(); } },
-      fetch: async () => new Response(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0), {
-        headers: { "Content-Type": "application/wasm" },
-      }),
-      Headers, Response, WebAssembly, setTimeout,
-    };
-    worker.self = worker;
-    connect.port.postMessage = msg => {
-      if (msg.type === "fatal") started.reject(new Error(msg.error));
-    };
-    vm.runInNewContext(source("backend-worker.js"), worker);
-    worker.onmessage({ data: connect });
-    const env = await started.promise;
-    assert.equal(worker.__amdlDeferZipBlobs, ios);
-    assert.equal(env.BROWSER_CONSTRAINED_MEMORY, ios ? "1" : undefined);
-    assert.equal(env.BROWSER_LOW_PRESSURE, lowPressure ? "1" : undefined);
-    assert.equal(env.AMDL_DOWNLOAD_MAX_PARALLEL_DOWNLOADS, ios ? "1" : undefined);
-    assert.equal(env.AMDL_DOWNLOAD_MAX_RUNNING_JOBS, ios ? "1" : undefined);
+    assert.equal(posted.find(({ msg }) => msg.type === "connect").msg.deferZipBlobs, expected);
   }
 });
 

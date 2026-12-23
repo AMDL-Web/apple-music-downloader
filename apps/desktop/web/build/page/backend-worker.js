@@ -144,7 +144,7 @@
     if (cfg.database) {
       self.__amdlDemo = { database: cfg.database };
     }
-    self.__amdlDeferZipBlobs = !!cfg.ios;
+    self.__amdlDeferZipBlobs = !!cfg.deferZipBlobs;
     importScripts("{{BROWSER_FS_FILE}}", "{{LOADER_FILE}}");
     if (self.__amdlFS) {
       self.__amdlFS.onChange(function (snap) {
@@ -160,13 +160,6 @@
     if (wisp) go.env.BROWSER_WISP_URL = wisp;
     if (cfg.seedConfig) go.env.BROWSER_SEED_CONFIG = cfg.seedConfig;
     if (cfg.lowPressure) go.env.BROWSER_LOW_PRESSURE = "1";
-    if (cfg.ios) {
-      // Seeds only affect new profiles. Bound existing profiles as well
-      // without overwriting their saved desktop concurrency settings.
-      go.env.AMDL_DOWNLOAD_MAX_RUNNING_JOBS = "1";
-      go.env.AMDL_DOWNLOAD_MAX_PARALLEL_DOWNLOADS = "1";
-      go.env.BROWSER_CONSTRAINED_MEMORY = "1";
-    }
     if (cfg.wrapperUrl) go.env.BROWSER_WRAPPER_URL = cfg.wrapperUrl;
     if (cfg.defaultTheme) go.env.BROWSER_DEFAULT_THEME = cfg.defaultTheme;
 
