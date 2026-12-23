@@ -3165,6 +3165,73 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/recognize:
+    post:
+      tags: [Search]
+      summary: Recognize a track from client-generated Shazam acoustic signatures
+      operationId: recognizeSignatures
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecognizeRequest'
+      responses:
+        '200':
+          description: Recognition outcome with optional Apple Music catalog enrichment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecognizeResponse'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '502':
+          description: upstream_error
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+  /api/v1/recognize/file:
+    post:
+      tags: [Search]
+      summary: Recognize a track from an uploaded audio clip up to 64 MiB
+      operationId: recognizeFile
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                storefront: {type: string}
+                file: {type: string, format: binary}
+      responses:
+        '200':
+          description: Recognition outcome with optional Apple Music catalog enrichment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecognizeResponse'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '413':
+          description: request_too_large
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '502':
+          description: upstream_error
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
   /api/v1/search:
     get:
       tags: [Search]
@@ -11915,3 +11982,50 @@ components:
             $ref: '#/components/schemas/DRMCredential'
         capabilities:
           $ref: '#/components/schemas/DRMCapabilities'
+    RecognizeSignature:
+      type: object
+      required: [uri]
+      properties:
+        uri: {type: string}
+        sample_ms: {type: integer}
+        start_sec: {type: number}
+    RecognizeRequest:
+      type: object
+      required: [signatures]
+      properties:
+        storefront: {type: string}
+        signatures:
+          type: array
+          minItems: 1
+          maxItems: 5
+          items:
+            $ref: '#/components/schemas/RecognizeSignature'
+    RecognizeMatch:
+      type: object
+      required: [matched]
+      properties:
+        matched: {type: boolean}
+        shazam_key: {type: string}
+        title: {type: string}
+        artist: {type: string}
+        album: {type: string}
+        isrc: {type: string}
+        apple_music_id: {type: string}
+        cover_url: {type: string}
+        offset_sec: {type: number}
+        window_start_sec: {type: number}
+        retry_ms: {type: integer}
+    RecognizeResponse:
+      type: object
+      required: [matched, match]
+      properties:
+        matched: {type: boolean}
+        storefront: {type: string}
+        match:
+          $ref: '#/components/schemas/RecognizeMatch'
+        song:
+          $ref: '#/components/schemas/SearchSong'
+        editions:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchSong'

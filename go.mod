@@ -22,6 +22,7 @@ require (
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/rogpeppe/go-internal v1.16.0
 	github.com/tphakala/go-flac v1.5.0
+	github.com/tphakala/go-mp3 v0.4.0
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261216131220-24b868333c62
 	golang.org/x/image v0.48.0
 	golang.org/x/sys v0.51.0
@@ -56,7 +57,6 @@ require (
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/tphakala/go-aac v0.7.1 // indirect
-	github.com/tphakala/go-mp3 v0.4.0 // indirect
 	github.com/tphakala/simd v1.16.0 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
