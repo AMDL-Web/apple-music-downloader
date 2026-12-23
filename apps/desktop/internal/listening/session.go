@@ -152,7 +152,6 @@ type Controls struct {
 	BypassResolverCache func() bool // checked before each online resolution
 	EnableSpectrum      bool        // configure the audio engine with lazy FFT spectrum support
 	SpectrumActive      bool        // initial audio spectrum capture state for visualizers
-	NoPrefetch          bool        // disable speculative next-track audio and lyrics lookahead
 	LyricLanguage       string      // catalog and sidecar lyrics
 	Commands            <-chan Command
 	Volume              <-chan float64
@@ -220,9 +219,6 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds) * time.Second),
 		player.WithNext(func(i int, _ []amsdk.Song) int { return output.plan.Load().next(i) }),
 		player.WithEngineOptions(engineOpts...),
-	}
-	if commands.NoPrefetch {
-		playerOpts = append(playerOpts, player.WithoutPrefetch())
 	}
 	p, err := player.New(src, playerOpts...)
 	if err != nil {

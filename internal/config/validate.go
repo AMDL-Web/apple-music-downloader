@@ -619,7 +619,10 @@ func RedactProxyURL(raw string) string {
 	return cp.String()
 }
 
-const maxWrapperTimeoutSeconds = 600
+const (
+	maxWrapperTimeoutSeconds    = 600
+	maxWrapperRequestsPerSecond = 1000
+)
 
 // NormalizeWrapperConfig trims wrapper fields and splits any embedded URL
 // userinfo (such as "https://<key>@wrapper.example.com") into Token when Token
@@ -673,6 +676,9 @@ func RedactWrapperAddress(raw string) string {
 func validateWrapperConfig(w WrapperConfig) error {
 	if w.TimeoutSeconds < 0 || w.TimeoutSeconds > maxWrapperTimeoutSeconds {
 		return fmt.Errorf("wrapper.timeout_seconds must be between 0 and %d", maxWrapperTimeoutSeconds)
+	}
+	if w.MaxRequestsPerSecond < 0 || w.MaxRequestsPerSecond > maxWrapperRequestsPerSecond {
+		return fmt.Errorf("wrapper.max_requests_per_second must be between 0 and %d", maxWrapperRequestsPerSecond)
 	}
 	addr := strings.TrimSpace(w.Address)
 	if addr == "" {

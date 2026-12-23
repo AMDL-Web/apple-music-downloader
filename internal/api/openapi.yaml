@@ -7040,6 +7040,14 @@ components:
               minimum: 0
               maximum: 600
               description: Per-request timeout in seconds for remote decryption backend HTTP calls (0 defaults to 30).
+            max_requests_per_second:
+              type: integer
+              minimum: 0
+              maximum: 1000
+              description: >-
+                Total outgoing HTTP requests per second cap across all remote decryption
+                backend endpoints (default 5; 0 disables rate limiting). Applies in place
+                without restarting or clearing caches.
         catalog:
           type: object
           properties:

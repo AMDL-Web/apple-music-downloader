@@ -210,6 +210,8 @@ var configFields = []configField{
 	{key: "wrapper.address", section: "account", group: "Remote wrapper", kind: fieldText, labelFn: locales.FieldWrapperAddressLabel,
 		placeholder: "https://wrapper.example.com", probeTarget: "remote_wrapper"},
 	{key: "wrapper.token", section: "account", group: "Remote wrapper", kind: fieldToken, labelFn: locales.FieldRemoteWrapperTokenLabel},
+	{key: "wrapper.max_requests_per_second", section: "account", group: "Remote wrapper", kind: fieldNumber, labelFn: locales.FieldWrapperRateLimitLabel,
+		helpFn: locales.FieldWrapperRateLimitHelp, min: 0, max: 1000, unitFn: locales.FieldUnitReqPerSec},
 
 	{key: "download.quality_priority", section: "quality", kind: fieldList, labelFn: locales.FieldQualityPriorityLabel,
 		min: 1, options: []option{

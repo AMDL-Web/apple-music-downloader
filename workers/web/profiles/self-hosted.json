@@ -9,8 +9,8 @@
   "repoUrl": "",
   "onboarding": "none",
   "channels": ["stable"],
-  "lowPressure": false,
   "wrapperUrl": "",
+  "wrapperRateLimit": null,
   "defaultTheme": "album-glass",
   "defaultAtmos": "",
   "wisp": {

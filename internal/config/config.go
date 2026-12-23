@@ -117,6 +117,10 @@ type WrapperConfig struct {
 	Token string `yaml:"token" json:"token"`
 	// TimeoutSeconds bounds one remote wrapper HTTP request (defaults to 30).
 	TimeoutSeconds int `yaml:"timeout_seconds" json:"timeout_seconds"`
+	// MaxRequestsPerSecond caps total outgoing HTTP requests per second across
+	// all endpoints of the remote decryption backend (0 disables rate limiting;
+	// defaults to 5). Runtime-mutable; applies in place without restarting.
+	MaxRequestsPerSecond int `yaml:"max_requests_per_second" json:"max_requests_per_second"`
 }
 
 // Timeout bounds one remote wrapper HTTP request; values <= 0 fall back to 30s.
@@ -412,7 +416,7 @@ func Default() Config {
 		Server:   ServerConfig{Listen: "127.0.0.1:18080"},
 		Database: DatabaseConfig{Path: "data/db/amdl.db"},
 		Logging:  LoggingConfig{Level: "info", Console: true, AccessLog: false, BufferSize: 2000},
-		Wrapper:  WrapperConfig{Enabled: true, Address: "", Token: "", TimeoutSeconds: 30},
+		Wrapper:  WrapperConfig{Enabled: true, Address: "", Token: "", TimeoutSeconds: 30, MaxRequestsPerSecond: 5},
 		Catalog: CatalogConfig{
 			DefaultStorefront: "cn", Language: "",
 			MaxParallelRequests:  16,

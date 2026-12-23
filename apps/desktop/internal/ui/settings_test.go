@@ -831,12 +831,15 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 		t.Fatalf("pausing must preserve address and token: addr=%q tok=%q",
 			valueText(a.configVal("wrapper.address")), valueText(a.configVal("wrapper.token")))
 	}
-	if tt.HasText(locales.FieldWrapperAddressLabel()) || tt.HasText(locales.FieldRemoteWrapperTokenLabel()) {
+	if tt.HasText(locales.FieldWrapperAddressLabel()) || tt.HasText(locales.FieldRemoteWrapperTokenLabel()) || tt.HasText(locales.FieldWrapperRateLimitLabel()) {
 		t.Fatal("paused connection still shows its fields")
 	}
 	toggleEnabled(true)
 	if after, ok := tt.Find(locales.FieldWrapperAddressLabel()); !ok || after != beforeAddr {
 		t.Fatalf("wrapper address not restored: %v -> %v", beforeAddr, after)
+	}
+	if !tt.HasText(locales.FieldWrapperRateLimitLabel()) {
+		t.Fatal("connected remote wrapper missing rate limit field")
 	}
 	a.Store.Server.Wrapper.Remote = nil
 	a.Store.Config.Values["wrapper"].(map[string]any)["enabled"] = false
@@ -844,6 +847,9 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText(locales.FieldWrapperAddressLabel()) || !tt.HasText(locales.FieldRemoteWrapperTokenLabel()) {
 		t.Fatal("cannot configure first remote connection")
+	}
+	if tt.HasText(locales.FieldWrapperRateLimitLabel()) {
+		t.Fatal("unconfigured remote wrapper must hide rate limit field")
 	}
 	// The server can report the connection while the user is already typing
 	// the token. Adding the status row must not recreate the inputs.
@@ -858,6 +864,9 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 	tt.Frame()
 	if !tt.Focused(locales.FieldRemoteWrapperTokenLabel()) {
 		t.Fatal("new wrapper status stole focus from token input")
+	}
+	if !tt.HasText(locales.FieldWrapperRateLimitLabel()) {
+		t.Fatal("connected remote wrapper did not reveal rate limit field")
 	}
 }
 

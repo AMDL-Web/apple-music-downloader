@@ -718,3 +718,24 @@ func TestValidateCatalogLanguage(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateWrapperMaxRequestsPerSecond(t *testing.T) {
+	t.Parallel()
+	if got := Default().Wrapper.MaxRequestsPerSecond; got != 5 {
+		t.Fatalf("default wrapper.max_requests_per_second = %d, want 5", got)
+	}
+	for _, valid := range []int{0, 1, 5, 50, 1000} {
+		cfg := Default()
+		cfg.Wrapper.MaxRequestsPerSecond = valid
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Validate() rejected wrapper.max_requests_per_second=%d: %v", valid, err)
+		}
+	}
+	for _, invalid := range []int{-1, 1001} {
+		cfg := Default()
+		cfg.Wrapper.MaxRequestsPerSecond = invalid
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "wrapper.max_requests_per_second") {
+			t.Errorf("Validate() with wrapper.max_requests_per_second=%d error = %v, want wrapper.max_requests_per_second error", invalid, err)
+		}
+	}
+}

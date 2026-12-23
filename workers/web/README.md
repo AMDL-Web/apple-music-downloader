@@ -36,7 +36,7 @@ Your one-click deployment starts with clean `stable`-channel defaults from `wran
 | `AMDL_WRAPPER_URL` | `""` | Optional credential-free `http(s)://` URL of a remote decryption wrapper seeded once on fresh browser DB init. |
 | `AMDL_REPO_URL` | `""` | Optional repository URL to display a GitHub link button on the launcher. |
 | `AMDL_ONBOARDING` | `none` | `"none"` (concise single-step launcher) or `"privacy"` (4-step walkthrough). |
-| `AMDL_LOW_PRESSURE` | `false` | Set `true` to disable next-track prefetch and cap download lookahead / remote wrapper concurrency to `1`. |
+| `AMDL_WRAPPER_RATE_LIMIT` | `""` | Optional total requests/second limit (`0`–`1000`, `0` = unlimited) for the remote decryption backend, seeded once on fresh browser DB init (AMDL defaults to `5`). |
 | `WISP_ENABLED` | `true` | Set `false` to disable `/wisp/` (returns `404` and passes `"disabled"` to the browser unless `WISP_URL` is set). |
 | `WISP_URL` | `same-origin` | Override relay URL passed to the browser (`same-origin`, `disabled`, or `wss://...`). |
 | `WISP_ALLOWED_HOSTS` | `*.apple.com,s.mzstatic.com` | Outbound TCP port-443 destination allowlist for `/wisp/`. Append your remote wrapper hostname here if routing it through the same-origin relay. |
@@ -87,8 +87,8 @@ Copy `profiles/self-hosted.json` to `my-instance.json`, set `bucket` to your R2 
   "updateCheckIntervals": {
     "stable": 7200
   },
-  "lowPressure": false,
   "wrapperUrl": "",
+  "wrapperRateLimit": null,
   "defaultTheme": "album-glass",
   "wisp": {
     "enabled": true,

@@ -149,7 +149,7 @@ test('fieldDisabled separates MUT-only fields from MV fields when mvSupported is
 test('console user-facing copy unifies on remote decryption backend without decrypt-only wording', () => {
   assert.doesNotMatch(FIELD_GROUP_LABELS.wrapper, /wrapper/i);
   assert.match(FIELD_GROUP_LABELS.wrapper, /remote decryption backend/i);
-  for (const key of ['wrapper.enabled', 'wrapper.address', 'wrapper.token']) {
+  for (const key of ['wrapper.enabled', 'wrapper.address', 'wrapper.token', 'wrapper.max_requests_per_second']) {
     const f = FIELDS.find((x) => x.key === key);
     assert.ok(f, key);
     assert.doesNotMatch(f.label, /wrapper/i, key);

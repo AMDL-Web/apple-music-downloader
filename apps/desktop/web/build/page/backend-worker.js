@@ -159,8 +159,8 @@
     var wisp = cfg.wisp || (DEFAULT_WISP_URL !== "{{WISP_URL}}" ? DEFAULT_WISP_URL : "");
     if (wisp) go.env.BROWSER_WISP_URL = wisp;
     if (cfg.seedConfig) go.env.BROWSER_SEED_CONFIG = cfg.seedConfig;
-    if (cfg.lowPressure) go.env.BROWSER_LOW_PRESSURE = "1";
     if (cfg.wrapperUrl) go.env.BROWSER_WRAPPER_URL = cfg.wrapperUrl;
+    if (typeof cfg.wrapperRateLimit === "number") go.env.BROWSER_WRAPPER_RATE_LIMIT = String(cfg.wrapperRateLimit);
     if (cfg.defaultTheme) go.env.BROWSER_DEFAULT_THEME = cfg.defaultTheme;
 
     var fsReady = self.__amdlFS && self.__amdlFS.ready ? self.__amdlFS.ready : Promise.resolve();

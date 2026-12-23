@@ -249,7 +249,17 @@ func (a *App) remoteWrapperFields(fields []*configField) {
 			ui.Show(configured, settingsChildGuide)
 			settingsRows(func() {
 				for _, f := range fields {
-					if f.key != "wrapper.enabled" {
+					switch f.key {
+					case "wrapper.enabled":
+						continue
+					case "wrapper.max_requests_per_second":
+						rateField := f
+						ui.Show(configured, func() {
+							ui.Column().Style(a.settingsReveal()).Children(func() {
+								a.fieldRow(rateField)
+							})
+						})
+					default:
 						a.fieldRow(f)
 					}
 				}

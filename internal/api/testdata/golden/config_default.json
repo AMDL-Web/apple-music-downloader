@@ -86,6 +86,7 @@
     "wrapper": {
       "address": "",
       "enabled": true,
+      "max_requests_per_second": 5,
       "timeout_seconds": 30,
       "token": ""
     }

@@ -143,14 +143,17 @@ export function applyRuntimeEnvOverrides(baseInstance, env = {}) {
       changed.push(["wrapperUrl", parsed]);
     }
   }
-  if (typeof env.AMDL_LOW_PRESSURE === "string" && env.AMDL_LOW_PRESSURE.trim()) {
-    const val = env.AMDL_LOW_PRESSURE.trim().toLowerCase();
-    if (val === "true" || val === "1") {
-      next.lowPressure = true;
-      changed.push(["lowPressure", "1"]);
-    } else if (val === "false" || val === "0") {
-      next.lowPressure = false;
-      changed.push(["lowPressure", "0"]);
+  if (typeof env.AMDL_WRAPPER_RATE_LIMIT === "string") {
+    const raw = env.AMDL_WRAPPER_RATE_LIMIT.trim();
+    if (raw === "") {
+      next.wrapperRateLimit = null;
+      changed.push(["wrapperRateLimit", ""]);
+    } else if (/^\d+$/.test(raw)) {
+      const n = Number(raw);
+      if (Number.isInteger(n) && n >= 0 && n <= 1000) {
+        next.wrapperRateLimit = n;
+        changed.push(["wrapperRateLimit", String(n)]);
+      }
     }
   }
   if (typeof env.AMDL_UPSTREAM_ORIGIN === "string") {

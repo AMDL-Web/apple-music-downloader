@@ -184,7 +184,13 @@ export function validateInstanceConfig(raw) {
   }
   const allowedHosts = (Array.isArray(wispRaw.allowedHosts) ? wispRaw.allowedHosts : DEFAULT_ALLOWED_HOSTS).map(validateHostRule);
   const allowedOrigins = (Array.isArray(wispRaw.allowedOrigins) ? wispRaw.allowedOrigins : DEFAULT_ALLOWED_ORIGINS).map(validateOriginRule);
-  const lowPressure = raw.lowPressure === true;
+  let wrapperRateLimit = null;
+  if (raw.wrapperRateLimit !== undefined && raw.wrapperRateLimit !== null) {
+    if (!Number.isInteger(raw.wrapperRateLimit) || raw.wrapperRateLimit < 0 || raw.wrapperRateLimit > 1000) {
+      fail(`wrapperRateLimit must be an integer between 0 and 1000: ${raw.wrapperRateLimit}`);
+    }
+    wrapperRateLimit = raw.wrapperRateLimit;
+  }
   let wrapperUrl = typeof raw.wrapperUrl === "string" ? raw.wrapperUrl.trim().replace(/\/+$/, "") : "";
   if (wrapperUrl) {
     let parsed;
@@ -232,8 +238,8 @@ export function validateInstanceConfig(raw) {
     repoUrl,
     onboarding,
     channels,
-    lowPressure,
     wrapperUrl,
+    wrapperRateLimit,
     defaultTheme,
     defaultAtmos,
     updateCheckIntervals,
