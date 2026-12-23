@@ -22,6 +22,9 @@
   "seedConfig": {
     "schema": 1,
     "config": {
+      "catalog": {
+        "default_storefront": "jp"
+      },
       "download": {
         "max_parallel_downloads": 3
       }

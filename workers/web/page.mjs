@@ -230,6 +230,8 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
     if (!cfg.wrapperUrl) return "";
     try { return new URL(cfg.wrapperUrl).host; } catch { return ""; }
   })();
+  const ov3Title = wrapperHost ? t("ovTitle3Proxy") : t("ovTitle3");
+  const ov3Body = wrapperHost ? t("ovBody3Proxy") : t("ovBody3");
   const dep2Title = wrapperHost ? t("depTitle2Proxy") : t("depTitle2");
   const dep2Body = wrapperHost ? t("depBody2Proxy", wrapperHost) : t("depBody2");
 
@@ -265,7 +267,7 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
           <div class="fact-list is-airy">
             ${renderFact("note", "accent", t("ovTitle1"), t("ovBody1"))}
             ${renderFact("laptop", "ok", t("ovTitle2"), t("ovBody2"))}
-            ${renderFact("lock", "warn", t("ovTitle3"), t("ovBody3"))}
+            ${renderFact(wrapperHost ? "bolt" : "lock", "warn", ov3Title, ov3Body)}
           </div>
         </div>
       </section>

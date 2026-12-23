@@ -36,6 +36,7 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(demo.wrapperUrl, "https://demo.amdl.dev/wrapper");
   assert.equal(demo.defaultTheme, "album-glass");
   assert.equal(demo.defaultAtmos, "ec3");
+  assert.equal(demo.seedConfig?.config?.catalog?.default_storefront, "jp");
   assert.equal(demo.seedConfig?.config?.download?.max_parallel_downloads, 3);
 });
 

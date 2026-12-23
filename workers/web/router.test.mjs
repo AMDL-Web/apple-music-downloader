@@ -274,7 +274,10 @@ test("Worker renders 4-locale HTML from v1/index.json, caches without Vary, and 
   assert.match(firstHTML, /"defaultTheme":"album-glass"/);
   assert.match(firstHTML, /"defaultAtmos":"ec3"/);
   assert.match(firstHTML, /"channels":\["main","stable","rc"\]/);
+  assert.match(firstHTML, /"default_storefront":"jp"/);
   assert.match(firstHTML, /"max_parallel_downloads":3/);
+  assert.match(firstHTML, /免登录即刻体验/);
+  assert.match(firstHTML, /共享演示解密后端/);
   assert.equal((firstHTML.match(/<section class="slide/g) || []).length, 4);
   assert.match(firstHTML, /id="start" class="btn-primary" hidden disabled>/);
   assert.equal((firstHTML.match(/disabled aria-disabled="true"/g) || []).length, 3);
