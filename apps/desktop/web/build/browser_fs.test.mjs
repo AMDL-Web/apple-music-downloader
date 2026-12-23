@@ -692,6 +692,42 @@ test("iPhone ZIP warm-up and retries do not pin a second copy of completed track
   }
 });
 
+test("iOS ZIP retries reuse completed media instead of copying the album again", async () => {
+  const posted = [];
+  const bytes = makePatternBytes(8 * 1024 * 1024 + 37, 11);
+  let fromArrays = 0;
+  class TestBlob extends Blob {
+    constructor(parts, opts) {
+      super(parts, opts);
+      for (const part of parts) if (ArrayBuffer.isView(part)) fromArrays += part.byteLength;
+    }
+  }
+  const { fs, api } = loadBrowserFS({
+    __amdlDeferZipBlobs: true,
+    __amdlWorkerPost(msg) { posted.push(msg); },
+    Blob: TestBlob,
+    FileReaderSync: class {
+      readAsArrayBuffer() { throw new Error("ZIP should not read back immutable file data"); }
+    },
+  });
+  await api.ready;
+  const file = "/amdl/music/large.m4a";
+  const fd = await callAsync(fs.open, file, 66, 0o644);
+  fs.writeSync(fd, bytes);
+  await callAsync(fs.close, fd);
+  api.finishJob("album", "Album", [file]);
+  await api.flush();
+  api.downloadJob("album");
+  await api.flush();
+  assert.equal(posted.length, 2);
+  for (const { blob } of posted) {
+    const [entry] = parseStoreZip(await blob.arrayBuffer());
+    assert.equal(entry.crc, zlib.crc32(bytes) >>> 0);
+    assert.deepEqual(entry.payload, bytes);
+  }
+  assert.ok(fromArrays < bytes.length + 4096, `materialized ${fromArrays} bytes from arrays`);
+});
+
 test("truncate and sparse writes invalidate cached CRCs and Blobs cleanly", async () => {
   const posted = [];
   const { fs, api } = loadBrowserFS({
