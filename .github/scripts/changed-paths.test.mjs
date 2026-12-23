@@ -70,11 +70,11 @@ test('gpu_visual runs only when desktop UI/motion/rendering/theme paths change',
   }
 });
 
-test('pages runs only when website, Makefile, or main.yml changes, even when forceFull is set', () => {
-  for (const f of ['apps/site/build.mjs', 'apps/site/content/en.json', 'Makefile', '.github/workflows/main.yml']) {
+test('pages runs only when website, shared screenshots, Makefile, or main.yml changes, even when forceFull is set', () => {
+  for (const f of ['apps/site/build.mjs', 'apps/site/content/en.json', 'docs/assets/desktop-player.webp', 'Makefile', '.github/workflows/main.yml']) {
     assert.equal(classify([f]).pages, true, f);
   }
-  for (const f of ['README.md', 'internal/jobs/jobs.go', '.github/release-notes/v2.6.7.md', '.github/workflows/ci.yml']) {
+  for (const f of ['README.md', 'docs/assets/architecture.svg', 'internal/jobs/jobs.go', '.github/release-notes/v2.6.7.md', '.github/workflows/ci.yml']) {
     assert.equal(classify([f]).pages, false, f);
   }
   assert.deepEqual(classify(['.github/release-notes/v2.6.7.md'], 'push', { forceFull: true }), {

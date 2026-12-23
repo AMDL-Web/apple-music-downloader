@@ -4,29 +4,29 @@
 <meta charset="utf-8">
 <style>
 * { box-sizing: border-box; }
-body { position: relative; overflow: hidden; width: 1200px; height: 630px; margin: 0; background: #fffdf7; color: #172723; font-family: "Inter", "Geist", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
-.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
-.brand { position: absolute; left: 72px; top: 56px; display: flex; align-items: center; gap: 14px; font-size: 30px; font-weight: 700; letter-spacing: -0.025em; }
-.brand svg { width: 40px; height: 40px; }
-.text { position: absolute; left: 72px; top: 124px; bottom: 92px; width: 580px; display: flex; flex-direction: column; justify-content: center; }
-.kicker { align-self: flex-start; padding: 7px 14px; border-radius: 999px; background: #e8effb; color: #233f60; font-size: 16px; font-weight: 600; letter-spacing: 0.005em; }
-h1 { margin: 24px 0 0; font-size: 62px; font-weight: 700; line-height: 1.08; letter-spacing: -0.04em; white-space: nowrap; }
-h1 span { display: block; color: #004aad; }
-.sub { margin: 22px 0 0; font-size: 20px; line-height: 1.45; color: #4a5d57; max-width: 540px; font-weight: 450; }
-.sleeve { position: absolute; display: block; border-radius: 6px; filter: drop-shadow(0 2px 3px rgba(23, 39, 35, .15)) drop-shadow(0 18px 20px rgba(23, 39, 35, .20)); }
-.og-tidal { left: 696px; top: 158px; width: 226px; height: 226px; transform: rotate(-7deg); }
-.og-tide { left: 942px; top: 170px; width: 226px; height: 226px; transform: rotate(7deg); }
-.og-glass { left: 786px; top: 138px; width: 300px; height: 300px; }
-.rule { position: absolute; left: 72px; right: 72px; top: 542px; height: 1px; background: #dce4db; }
-.foot { position: absolute; left: 72px; right: 72px; top: 560px; display: flex; justify-content: space-between; align-items: center; font-size: 16px; color: #566963; }
-.foot-host { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-weight: 600; color: #172723; }
+body {
+  width: 1200px; height: 630px; margin: 0; overflow: hidden;
+  display: flex; align-items: center; padding-inline: 68px;
+  color: #faf9f6; background: radial-gradient(ellipse at 72% 40%, #3d2521, transparent 43%),
+    radial-gradient(ellipse at 88% 80%, #193339, transparent 42%), #101112;
+  font: 600 25px/1.3 Inter, Arial, sans-serif;
+}
+{{styles}}
+.brand { display: flex; align-items: center; gap: 12px; letter-spacing: -.04em; }
+.brand svg { width: 44px; height: 44px; }
+.text { flex: 1; }
+h1 { margin: 42px 0; font-size: 76px; letter-spacing: -.068em; line-height: 1.04; }
+.stop { color: #ff815f; }
+.art { width: 503px; }
+.domain { font-size: 22px; color: #c4c3c0; }
 </style>
 </head>
 <body>
-<div class="rule"></div>
-<div class="foot"><span class="foot-host">amdl.dev</span><span>Desktop · Web · TUI · CLI · MCP</span></div>
-<div class="brand"><svg viewBox="0 0 256 256"><defs><clipPath id="sq"><path d="M128 0 L176 0 C214 0 229.5 3.8 240.8 15.2 C252.2 26.5 256 42 256 80 L256 176 C256 214 252.2 229.5 240.8 240.8 C229.5 252.2 214 256 176 256 L80 256 C42 256 26.5 252.2 15.2 240.8 C3.8 229.5 0 214 0 176 L0 80 C0 42 3.8 26.5 15.2 15.2 C26.5 3.8 42 0 80 0 Z"/></clipPath><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fff"/><stop offset="100%" stop-color="#f2f3f7"/></linearGradient></defs><g clip-path="url(#sq)"><rect width="256" height="256" fill="url(#bg)"/><g transform="translate(-2 0)"><g transform="rotate(6 48 205)" fill="#ff3b6b"><path d="M36.85 128.63A11.20 11.20 0 1 1 59.15 128.63L54.77 176.22A6.80 6.80 0 0 1 41.23 176.22Z"/><circle cx="48" cy="205" r="9.6"/></g><g transform="rotate(10 85 191)" fill="#ffb000"><path d="M73.42 86.51A11.60 11.60 0 1 1 96.58 86.51L91.99 161.63A7.00 7.00 0 0 1 78.01 161.63Z"/><circle cx="85" cy="191" r="9.8"/></g><g transform="rotate(7 124 183)" fill="#00a6ff"><path d="M112.02 66.66A12.00 12.00 0 1 1 135.98 66.66L131.19 153.20A7.20 7.20 0 0 1 116.81 153.20Z"/><circle cx="124" cy="183" r="10"/></g><g transform="rotate(12 162 197)" fill="#12c964"><path d="M151.02 102.20A11.00 11.00 0 1 1 172.98 102.20L168.79 168.13A6.80 6.80 0 0 1 155.21 168.13Z"/><circle cx="162" cy="197" r="9.5"/></g><g transform="rotate(9 197 181)" fill="#7a6bff"><path d="M185.63 94.57A11.40 11.40 0 1 1 208.37 94.57L203.98 151.83A7.00 7.00 0 0 1 190.02 151.83Z"/><circle cx="197" cy="181" r="9.7"/></g></g></g><path d="M128 2 L176 2 C213 2 228.3 5.7 239.3 16.7 C250.3 27.7 254 43 254 80 L254 176 C254 213 250.3 228.3 239.3 239.3 C228.3 250.3 213 254 176 254 L80 254 C43 254 27.7 250.3 16.7 239.3 C5.7 228.3 2 213 2 176 L2 80 C2 43 5.7 27.7 16.7 16.7 C27.7 5.7 43 2 80 2 Z" fill="none" stroke="#0f172a" stroke-opacity=".12" stroke-width="4"/></svg>AMDL</div>
-<div class="text"><div class="kicker">{{kicker}}</div><h1>{{title}}</h1><p class="sub">Pure-Go Apple Music downloader for ALAC, FLAC, Dolby Atmos &amp; AAC — no external wrapper or FFmpeg.</p></div>
-{{covers}}
+  <div class="text">
+    <div class="brand">{{mark}}AMDL</div>
+    <h1>{{title}}</h1>
+    <div class="domain">amdl.dev</div>
+  </div>
+  {{art}}
 </body>
 </html>
