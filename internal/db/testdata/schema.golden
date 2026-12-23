@@ -108,6 +108,7 @@ table apple_library_items
   column tracks_version TEXT notnull=1 default='' pk=0
   column tracks_read_at TEXT notnull=1 default='' pk=0
   column updated_at TEXT notnull=1 default=NULL pk=0
+  column uploaded INTEGER notnull=1 default=0 pk=0
   constraint pk(account_id, kind, item_id)
 table apple_library_meta
   column account_id TEXT notnull=1 default='' pk=1
@@ -126,6 +127,7 @@ table apple_library_playlist_tracks
   column album_name TEXT notnull=1 default='' pk=0
   column duration_ms INTEGER notnull=1 default=0 pk=0
   column artwork_url TEXT notnull=1 default='' pk=0
+  column uploaded INTEGER notnull=1 default=0 pk=0
   constraint pk(account_id, playlist_id, position)
 table check_runs autoincrement
   column id INTEGER notnull=0 default=NULL pk=1

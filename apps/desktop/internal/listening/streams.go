@@ -21,6 +21,8 @@ func playableLocalCodec(raw string) (string, bool) {
 		return "alac", true
 	case "flac":
 		return "flac", true
+	case "mp3":
+		return "mp3", true
 	case "ec3", "ec-3":
 		return "ec3", true
 	case "ac3", "ac-3":
@@ -48,7 +50,7 @@ func localStreamQuality(raw string) string {
 
 func (l *Library) localTrackStreams(parent context.Context, t Track) ([]playerstate.TrackStream, error) {
 	songID := t.ID
-	if !ampapi.IsCatalogID(songID) {
+	if !isPlayableSongID(songID) {
 		return nil, nil
 	}
 	b := l.acquire()
@@ -88,6 +90,34 @@ func (l *Library) localTrackStreams(parent context.Context, t Track) ([]playerst
 
 	binding, edge, err := b.selectStreamBinding(ctx, t)
 	if err != nil || binding == nil {
+		return out, nil
+	}
+	if ampapi.IsLibrarySongID(songID) {
+		info, uerr := binding.UploadAsset(ctx, songID)
+		if uerr != nil {
+			if len(out) > 0 {
+				return out, nil
+			}
+			return nil, uerr
+		}
+		br := info.BitRate
+		if br <= 0 {
+			br = 256000
+		}
+		codec := "aac"
+		switch info.FileExtension {
+		case "flac":
+			codec = "flac"
+		case "mp3":
+			codec = "mp3"
+		}
+		out = append(out, playerstate.TrackStream{
+			Slot:       "high",
+			Codec:      codec,
+			Quality:    "high",
+			SampleRate: info.SampleRate,
+			BitRate:    br,
+		})
 		return out, nil
 	}
 

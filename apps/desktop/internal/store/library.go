@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
+
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -626,14 +628,32 @@ func (s *Store) applyAppleSongStates(ref domain.ResourceRef, gen int, states map
 	}
 }
 
+func appleItemRecordID(kind string, it domain.AppleLibraryItem) string {
+	if it.CatalogID != "" {
+		return it.CatalogID
+	}
+	switch kind {
+	case "songs":
+		if it.Uploaded && ampapi.IsLibrarySongID(it.ID) {
+			return it.ID
+		}
+	case "albums":
+		if ampapi.IsLibraryAlbumID(it.ID) {
+			return it.ID
+		}
+	}
+	return ""
+}
+
 func (s *Store) patchAppleSongItems(items []domain.AppleLibraryItem, ref domain.ResourceRef, base domain.ResourceMark, states map[string]domain.AudioState) ([]domain.AppleLibraryItem, bool) {
 	var out []domain.AppleLibraryItem
 	changed := false
 	for i, it := range items {
-		if it.CatalogID == "" {
+		songID := appleItemRecordID("songs", it)
+		if songID == "" {
 			continue
 		}
-		state, matched := states[it.CatalogID]
+		state, matched := states[songID]
 		var nextRes *domain.ResourceMark
 		update := false
 		if matched {
@@ -699,10 +719,11 @@ func (s *Store) mergeInFlightSongMarks(items []domain.AppleLibraryItem) {
 		return
 	}
 	for i, it := range items {
-		if it.CatalogID == "" {
+		songID := appleItemRecordID("songs", it)
+		if songID == "" {
 			continue
 		}
-		m, ok := l.inFlightSongMarks[it.CatalogID]
+		m, ok := l.inFlightSongMarks[songID]
 		if !ok {
 			continue
 		}
@@ -747,7 +768,7 @@ func (l *Library) recordForgotten(ref domain.ResourceRef) {
 			case "songs":
 				matched = it.Resource != nil && it.Resource.Kind == ref.Kind && it.Resource.ID == ref.ID
 			case "albums":
-				matched = ref.Kind == domain.ResourceAlbum && it.CatalogID == ref.ID
+				matched = ref.Kind == domain.ResourceAlbum && appleItemRecordID("albums", it) == ref.ID
 			case "playlists":
 				matched = ref.Kind == domain.ResourcePlaylist && it.CatalogID == ref.ID
 			case "music-videos":
@@ -830,11 +851,13 @@ func (s *Store) mergeAppleItemMarks(kind string, items []domain.AppleLibraryItem
 	dirtyLib := false
 	for _, it := range items {
 		if it.Resource == nil {
-			rk, ok := appleResourceKind(cmp.Or(it.Kind, kind))
-			if !ok || it.CatalogID == "" {
+			k := cmp.Or(it.Kind, kind)
+			rk, ok := appleResourceKind(k)
+			recID := appleItemRecordID(k, it)
+			if !ok || recID == "" {
 				continue
 			}
-			ref := domain.ResourceRef{Kind: rk, ID: it.CatalogID}
+			ref := domain.ResourceRef{Kind: rk, ID: recID}
 			if l.inFlightRecords[ref] {
 				continue
 			}

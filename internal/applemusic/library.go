@@ -1,13 +1,19 @@
 package applemusic
 
 import (
+	"cmp"
 	"context"
 
 	"amdl/internal/usertoken"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/ampapi/library"
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
 )
+
+// UploadAssetInfo describes an unencrypted blobstore asset and its Apple
+// metadata returned by webPlayback for an uploaded library song (i.*).
+type UploadAssetInfo = ampapi.UploadAssetInfo
 
 // SDK operations install their own renewal hook. Capture the credential per
 // operation so a late rejection of an earlier page cannot evict a newer one.
@@ -53,4 +59,107 @@ func (c *CatalogClient) LibraryAlbumsCatalogURLs(ctx context.Context, mediaUserT
 		return nil, cleanAMPAPIError(err)
 	}
 	return out, nil
+}
+
+// LibrarySongMetadata fetches a single library song (i.*) and maps it to a Song.
+func (c *CatalogClient) LibrarySongMetadata(ctx context.Context, mediaUserToken, librarySongID string) (Song, error) {
+	ls, err := c.data(ctx, mediaUserToken).Library().Song(ctx, librarySongID)
+	if err != nil {
+		return Song{}, cleanAMPAPIError(err)
+	}
+	var genres []string
+	if ls.Genre != "" {
+		genres = []string{ls.Genre}
+	}
+	return Song{
+		ID:                        cmp.Or(ls.CatalogID, ls.ID),
+		Name:                      ls.Name,
+		ArtistName:                ls.ArtistName,
+		AlbumName:                 ls.AlbumName,
+		AlbumID:                   ls.LibraryAlbumID,
+		AlbumArtist:               cmp.Or(ls.AlbumArtist, ls.ArtistName),
+		ArtworkURL:                ls.ArtworkURL,
+		Uploaded:                  ls.Uploaded,
+		Unavailable:               !ls.Uploaded && ls.CatalogID == "",
+		GenreNames:                genres,
+		PrimaryGenre:              ls.Genre,
+		ReleaseDate:               ls.ReleaseDate,
+		TrackNumber:               ls.TrackNumber,
+		DiscNumber:                ls.DiscNumber,
+		DurationInMillis:          int(ls.DurationMS),
+		ExtendedAssetURLsResolved: true,
+	}, nil
+}
+
+// LibraryAlbum fetches a library album (l.*) and all of its tracks, mapping
+// uploaded tracks to their library song IDs (i.*) and paired tracks to their
+// catalog IDs. Withdrawn tracks (neither uploaded nor catalog-paired) carry
+// DurationInMillis == 0 so downstream marks them unavailable.
+func (c *CatalogClient) LibraryAlbum(ctx context.Context, mediaUserToken, libraryAlbumID string) (Collection, error) {
+	detail, err := c.data(ctx, mediaUserToken).Library().Album(ctx, libraryAlbumID)
+	if err != nil {
+		return Collection{}, cleanAMPAPIError(err)
+	}
+	var albumGenres []string
+	if detail.Genre != "" {
+		albumGenres = []string{detail.Genre}
+	}
+	col := Collection{
+		ID:            detail.ID,
+		Name:          detail.Name,
+		Artist:        detail.ArtistName,
+		ArtworkURL:    detail.ArtworkURL,
+		ArtworkColors: detail.ArtworkColors,
+		ReleaseDate:   detail.ReleaseDate,
+		GenreNames:    albumGenres,
+		TrackCount:    detail.TrackCount,
+		Tracks:        make([]Song, 0, len(detail.Tracks)),
+	}
+	for _, it := range detail.Tracks {
+		id := cmp.Or(it.CatalogID, it.ID)
+		var genres []string
+		if g := cmp.Or(it.Genre, detail.Genre); g != "" {
+			genres = []string{g}
+		}
+		var kind URLType
+		if it.IsVideo {
+			kind = TypeVideo
+		}
+		col.Tracks = append(col.Tracks, Song{
+			ID:                        id,
+			Kind:                      kind,
+			Name:                      it.Name,
+			ArtistName:                cmp.Or(it.ArtistName, detail.ArtistName),
+			AlbumName:                 cmp.Or(it.AlbumName, detail.Name),
+			AlbumID:                   detail.ID,
+			AlbumArtist:               detail.ArtistName,
+			ArtworkURL:                cmp.Or(it.ArtworkURL, detail.ArtworkURL),
+			ArtworkColors:             it.ArtworkColors,
+			Uploaded:                  it.Uploaded,
+			Unavailable:               !it.Uploaded && it.CatalogID == "",
+			AlbumArtworkURL:           detail.ArtworkURL,
+			AlbumArtworkColors:        detail.ArtworkColors,
+			GenreNames:                genres,
+			PrimaryGenre:              cmp.Or(it.Genre, detail.Genre),
+			ReleaseDate:               cmp.Or(it.ReleaseDate, detail.ReleaseDate),
+			AlbumRelease:              detail.ReleaseDate,
+			TrackNumber:               it.TrackNumber,
+			TrackCount:                detail.TrackCount,
+			DiscNumber:                it.DiscNumber,
+			DurationInMillis:          int(it.DurationMS),
+			URL:                       it.CatalogURL,
+			ExtendedAssetURLsResolved: it.Uploaded || it.CatalogID == "",
+		})
+	}
+	return col, nil
+}
+
+// UploadAssetInfo fetches the unencrypted blobstore URL and Apple metadata for
+// an uploaded library song (i.*).
+func (c *CatalogClient) UploadAssetInfo(ctx context.Context, mediaUserToken, librarySongID string) (UploadAssetInfo, error) {
+	info, err := c.api.UploadAssetInfo(ctx, mediaUserToken, librarySongID)
+	if err != nil {
+		return UploadAssetInfo{}, cleanAMPAPIError(err)
+	}
+	return info, nil
 }

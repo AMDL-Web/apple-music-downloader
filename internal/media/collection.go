@@ -51,7 +51,15 @@ func (d *Downloader) resolveCollection(ctx context.Context, parsed applemusic.Pa
 			ArtworkColors: colors,
 		}, nil
 	case applemusic.TypeAlbum:
-		album, err := d.catalog.Album(ctx, parsed.Storefront, parsed.ID)
+		var (
+			album applemusic.Collection
+			err   error
+		)
+		if applemusic.IsLibraryAlbumID(parsed.ID) {
+			album, err = d.readLibraryAlbum(ctx, parsed.Storefront, parsed.ID)
+		} else {
+			album, err = d.catalog.Album(ctx, parsed.Storefront, parsed.ID)
+		}
 		if err != nil {
 			return resolvedCollection{}, err
 		}
@@ -159,7 +167,15 @@ func musicVideoCollection(song applemusic.Song) resolvedCollection {
 // position for its library path. Without place (quality queries), SongMetadata
 // already carries everything needed so the extra album round-trip is skipped.
 func (d *Downloader) resolveSong(ctx context.Context, storefront, id string, place bool) (applemusic.Song, []libraryPlacement, error) {
-	song, err := d.catalog.SongMetadata(ctx, storefront, id)
+	var (
+		song applemusic.Song
+		err  error
+	)
+	if applemusic.IsLibrarySongID(id) {
+		song, err = d.readLibrarySong(ctx, storefront, id)
+	} else {
+		song, err = d.catalog.SongMetadata(ctx, storefront, id)
+	}
 	if err != nil {
 		return applemusic.Song{}, nil, err
 	}
@@ -169,7 +185,12 @@ func (d *Downloader) resolveSong(ctx context.Context, storefront, id string, pla
 	if song.AlbumID == "" {
 		return applemusic.Song{}, nil, placementError{fmt.Sprintf("song %s has no album to place it in", song.ID)}
 	}
-	album, err := d.catalog.Album(ctx, storefront, song.AlbumID)
+	var album applemusic.Collection
+	if applemusic.IsLibraryAlbumID(song.AlbumID) {
+		album, err = d.readLibraryAlbum(ctx, storefront, song.AlbumID)
+	} else {
+		album, err = d.catalog.Album(ctx, storefront, song.AlbumID)
+	}
 	if err != nil {
 		return applemusic.Song{}, nil, fmt.Errorf("read album %s to place song %s: %w", song.AlbumID, song.ID, err)
 	}

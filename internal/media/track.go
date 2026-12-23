@@ -380,7 +380,7 @@ func (t trackTarget) earlySkipPathForCodec(cfg config.Config, initial applemusic
 }
 
 func (r *trackRun) earlySkipPath() (string, bool) {
-	if r.isMusicVideo() {
+	if r.isMusicVideo() || applemusic.IsLibrarySongID(r.initial.ID) {
 		return "", false
 	}
 	prefCodec := ""
@@ -454,6 +454,9 @@ func (r *trackRun) process(ctx context.Context) error {
 	}
 	if r.isMusicVideo() {
 		return r.runMusicVideo(ctx, set)
+	}
+	if applemusic.IsLibrarySongID(r.song.ID) {
+		return r.runUploaded(ctx, set)
 	}
 	codecs, err := r.slotCodecs()
 	if err != nil {
@@ -663,6 +666,12 @@ func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishSt
 // song is a confirmed unstreamable placeholder (no playable duration and no
 // enhanced HLS manifest, matching amcore's isConfirmedPlaceholderCatalog).
 func isCatalogStreamingPlaceholder(song applemusic.Song) bool {
+	if song.Unavailable {
+		return true
+	}
+	if applemusic.IsLibrarySongID(song.ID) {
+		return false
+	}
 	return song.ExtendedAssetURLsResolved && song.DurationInMillis <= 0 && strings.TrimSpace(song.EnhancedHLS) == ""
 }
 

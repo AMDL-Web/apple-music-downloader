@@ -80,6 +80,7 @@ type Downloader struct {
 	albumDirChecker      AlbumDirChecker
 	albumDirClaims       *albumDirRegistry
 	filePathOwnerChecker FilePathOwnerChecker
+	libraryOwnerLookup   LibraryOwnerLookup
 	mvPathClaims         *mvPathRegistry
 
 	// Per-job suppression for standalone cover paths that were already handled

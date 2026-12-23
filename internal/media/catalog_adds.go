@@ -87,7 +87,15 @@ func (d *Downloader) otherStorefronts(storefront string) []string {
 
 // SongAlbumID implements jobs.Catalog with the song's required metadata read.
 func (d *Downloader) SongAlbumID(ctx context.Context, storefront, songID string) (string, error) {
-	song, err := d.catalog.SongMetadata(ctx, storefront, songID)
+	var (
+		song applemusic.Song
+		err  error
+	)
+	if applemusic.IsLibrarySongID(songID) {
+		song, err = d.readLibrarySong(ctx, storefront, songID)
+	} else {
+		song, err = d.catalog.SongMetadata(ctx, storefront, songID)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -98,13 +106,23 @@ func (d *Downloader) SongAlbumID(ctx context.Context, storefront, songID string)
 }
 
 // SongAlbumIDs implements jobs.SongAlbumBatchCatalog using SongsBatch when the
-// underlying catalog supports batch reads.
+// underlying catalog supports batch reads. Library song IDs (i.*) are omitted
+// so the resolver resolves them individually via the user's library API.
 func (d *Downloader) SongAlbumIDs(ctx context.Context, storefront string, songIDs []string) (map[string]string, error) {
 	bc, ok := d.catalog.(songBatchCatalog)
 	if !ok {
 		return nil, nil
 	}
-	songs, err := bc.SongsBatch(ctx, storefront, songIDs)
+	catalogIDs := make([]string, 0, len(songIDs))
+	for _, id := range songIDs {
+		if !applemusic.IsLibrarySongID(id) {
+			catalogIDs = append(catalogIDs, id)
+		}
+	}
+	if len(catalogIDs) == 0 {
+		return nil, nil
+	}
+	songs, err := bc.SongsBatch(ctx, storefront, catalogIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +189,16 @@ func (d *Downloader) AlbumMetadataBatch(ctx context.Context, storefront string, 
 	if !ok {
 		return nil, nil
 	}
-	albums, err := bc.AlbumsBatch(ctx, storefront, albumIDs)
+	catalogIDs := make([]string, 0, len(albumIDs))
+	for _, id := range albumIDs {
+		if !applemusic.IsLibraryAlbumID(id) {
+			catalogIDs = append(catalogIDs, id)
+		}
+	}
+	if len(catalogIDs) == 0 {
+		return nil, nil
+	}
+	albums, err := bc.AlbumsBatch(ctx, storefront, catalogIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -199,10 +226,16 @@ func (d *Downloader) JobMetadata(ctx context.Context, target jobs.JobMetadataTar
 	}
 	switch target.Kind {
 	case string(domain.ResourceAlbum):
-		album, err := d.catalog.Album(ctx, sf, target.ID)
+		readAlbum := func(storefront string) (applemusic.Collection, error) {
+			if applemusic.IsLibraryAlbumID(target.ID) {
+				return d.readLibraryAlbum(ctx, storefront, target.ID)
+			}
+			return d.catalog.Album(ctx, storefront, target.ID)
+		}
+		album, err := readAlbum(sf)
 		if err != nil && ctx.Err() == nil && isCatalogNotFound(err) {
 			for _, other := range d.otherStorefronts(sf) {
-				found, otherErr := d.catalog.Album(ctx, other, target.ID)
+				found, otherErr := readAlbum(other)
 				if otherErr != nil {
 					continue
 				}

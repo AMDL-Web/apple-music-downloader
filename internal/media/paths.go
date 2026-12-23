@@ -33,14 +33,17 @@ func outputCodecAndExt(cfg config.DownloadConfig, streamCodec string) (outCodec,
 	if c == "flac" || (c == "alac" && cfg.LosslessFormat == config.LosslessFormatFLAC) {
 		return "flac", ".flac"
 	}
+	if c == "mp3" {
+		return "mp3", ".mp3"
+	}
 	return streamCodec, ".m4a"
 }
 
-// stripAudioExt strips a trailing ".m4a", ".flac", or ".m4v" extension
+// stripAudioExt strips a trailing ".m4a", ".flac", ".mp3", or ".m4v" extension
 // (case-insensitive) from path.
 func stripAudioExt(path string) string {
 	ext := filepath.Ext(path)
-	if strings.EqualFold(ext, ".m4a") || strings.EqualFold(ext, ".flac") || strings.EqualFold(ext, ".m4v") {
+	if strings.EqualFold(ext, ".m4a") || strings.EqualFold(ext, ".flac") || strings.EqualFold(ext, ".mp3") || strings.EqualFold(ext, ".m4v") {
 		return path[:len(path)-len(ext)]
 	}
 	return path

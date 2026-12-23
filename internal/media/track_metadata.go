@@ -168,6 +168,9 @@ func canReuseResolvedTrack(initial applemusic.Song, collectionType applemusic.UR
 	if strings.TrimSpace(initial.Name) == "" {
 		return false
 	}
+	if applemusic.IsLibrarySongID(initial.ID) {
+		return true
+	}
 	if initial.IsMusicVideo() || collectionType == applemusic.TypeVideo {
 		switch collectionType {
 		case applemusic.TypeVideo:
@@ -194,7 +197,7 @@ func (r *trackMetadataResolver) collectPrefetchSongIDs(tracks []applemusic.Song,
 	ids := make([]string, 0, len(tracks))
 	seen := make(map[string]struct{}, len(tracks))
 	for _, t := range tracks {
-		if t.ID == "" || t.IsMusicVideo() || canReuseResolvedTrack(t, collectionType) {
+		if t.ID == "" || t.IsMusicVideo() || applemusic.IsLibrarySongID(t.ID) || canReuseResolvedTrack(t, collectionType) {
 			continue
 		}
 		if _, cached := r.songs[t.ID]; cached {
@@ -574,11 +577,17 @@ func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Son
 		// second metadata limiter here or a track could hold one global resource
 		// while waiting for another.
 		var err error
-		song, err = r.downloader.catalog.SongMetadata(ctx, r.storefront, initial.ID)
+		if applemusic.IsLibrarySongID(initial.ID) {
+			song, err = r.downloader.readLibrarySong(ctx, r.storefront, initial.ID)
+		} else {
+			song, err = r.downloader.catalog.SongMetadata(ctx, r.storefront, initial.ID)
+			if err == nil {
+				r.downloader.noteTargetCatalogTracks(r.storefront, []applemusic.Song{song})
+			}
+		}
 		if err != nil {
 			return applemusic.Song{}, err
 		}
-		r.downloader.noteTargetCatalogTracks(r.storefront, []applemusic.Song{song})
 	}
 	song = mergeResolvedSong(song, initial)
 	if collectionType == applemusic.TypeAlbum || collectionType == applemusic.TypeArtist {
@@ -641,7 +650,11 @@ func (r *trackMetadataResolver) album(ctx context.Context, albumID string) (appl
 			r.mu.Unlock()
 		}()
 
-		pending.album, pending.err = r.downloader.catalog.Album(ctx, r.storefront, albumID)
+		if applemusic.IsLibraryAlbumID(albumID) {
+			pending.album, pending.err = r.downloader.readLibraryAlbum(ctx, r.storefront, albumID)
+		} else {
+			pending.album, pending.err = r.downloader.catalog.Album(ctx, r.storefront, albumID)
+		}
 		r.mu.Lock()
 		if pending.err != nil && r.albums[albumID] == pending {
 			// Do not retain transient failures for the whole job. Concurrent callers

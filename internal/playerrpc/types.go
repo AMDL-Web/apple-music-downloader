@@ -75,6 +75,7 @@ type ResolveResult struct {
 	RequestedQuality string        `json:"requested_quality,omitempty"`
 	FallbackReason   string        `json:"fallback_reason,omitempty"`
 	MediaURL         string        `json:"media_url,omitempty"`
+	Direct           bool          `json:"direct,omitempty"`
 	InitRange        *ByteRange    `json:"init_range,omitempty"`
 	Segments         []Segment     `json:"segments,omitempty"`
 	Keys             []KeyMaterial `json:"keys,omitempty"`

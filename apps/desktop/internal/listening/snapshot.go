@@ -139,15 +139,15 @@ func BuildSnapshot(original []Track, order []int, displayIndex int, st Status, b
 		displayIndex = 0
 	}
 	cur := original[effOrder[displayIndex]]
-	if !ampapi.IsCatalogID(cur.ID) {
+	if !isPlayableSongID(cur.ID) {
 		return snap
 	}
 
-	// Filter out any non-catalog entries while keeping order and index coherent.
+	// Filter out any non-playable entries while keeping order and index coherent.
 	remap := make([]int, len(original))
 	filtered := make([]Track, 0, len(original))
 	for i, t := range original {
-		if !ampapi.IsCatalogID(t.ID) {
+		if !isPlayableSongID(t.ID) {
 			remap[i] = -1
 			continue
 		}
@@ -255,7 +255,7 @@ func (s Snapshot) Normalized() (tracks []Track, order []int, index int, st Statu
 	remap := make([]int, len(s.Tracks))
 	tracks = make([]Track, 0, len(s.Tracks))
 	for i, raw := range s.Tracks {
-		if !ampapi.IsCatalogID(raw.ID) {
+		if !isPlayableSongID(raw.ID) {
 			remap[i] = -1
 			continue
 		}
