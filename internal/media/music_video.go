@@ -594,7 +594,7 @@ func (r *trackRun) classicVideoCandidates(ctx context.Context, set publishStage)
 	}
 	var videos []amclassic.ClassicAsset
 	for _, a := range disp.Assets {
-		if a.IsVideo() && strings.TrimSpace(a.URL) != "" && len(a.Sinfs) > 0 {
+		if a.IsVideo() && strings.TrimSpace(a.URL) != "" && a.HasKeyMaterial() {
 			videos = append(videos, a)
 		}
 	}

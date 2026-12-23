@@ -68,7 +68,7 @@ export function resultView(result) {
   if (code === 'decryptor_unavailable' && UNREACHABLE.test(err.message || '')) {
     return {
       status: r.status || 'invalid', code, role: 'danger', icon: 'circle-x', label: 'Decryptor unreachable',
-      message: 'The backend cannot reach the decryption backend; check account status or remote wrapper settings',
+      message: 'The backend cannot reach the decryption backend; check account status or remote decryption backend settings',
       detail: summarizeError(err.message) || '', retry: true, existingJobId: '', storefronts: [],
     };
   }

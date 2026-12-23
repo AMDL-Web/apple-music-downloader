@@ -911,7 +911,7 @@ func (a *App) orderField(f *configField, locked func() bool) {
 			return v
 		},
 		rowOpacity: func(v string, pos func() (bool, int, []string, []string)) float32 {
-			if v == "aac-classic" && a.localAccountMissing() {
+			if v == "aac-classic" && !a.classicSupported() {
 				return 0.5
 			}
 			if use, i, _, _ := pos(); use && i > 0 && a.configVal("download.codec_alternative") == false {
@@ -931,7 +931,7 @@ func (a *App) orderField(f *configField, locked func() bool) {
 				s.Grow(1), s.Shrink(1), s.SingleLine(true), s.Ellipsis("…"),
 			)
 			if v == "aac-classic" {
-				ui.Show(a.localAccountMissing, func() {
+				ui.Show(a.classicMissing, func() {
 					ui.Text(locales.FieldLocalAccountOnly()).Tooltip(locales.SettingsRequiresLocalAccount()).Style(
 						s.FontSize(11.5), s.TextColor(adaptiveInk.Faint),
 						s.SingleLine(true), s.NoShrink(true),

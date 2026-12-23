@@ -163,18 +163,31 @@ type MediaCDNOptimizeSnapshot struct {
 	Nodes            []MediaCDNNodeResult `json:"nodes"`
 }
 
-// RemoteWrapperStatus describes the optional remote wrapper connection
-// (SyngUp/wrapper lite, multi-region wrapper-manager relay, or native-lite).
+// RemoteCapabilities mirrors the optional extended capabilities advertised by
+// a remote decryption backend.
+type RemoteCapabilities struct {
+	Key             bool     `json:"key"`
+	KeyFormats      []string `json:"key_formats,omitempty"`
+	WebPlayback     bool     `json:"web_playback,omitempty"`
+	License         bool     `json:"license,omitempty"`
+	LicenseDRMTypes []string `json:"license_drm_types,omitempty"`
+	MVFairPlayKey   bool     `json:"mv_fairplay_key,omitempty"`
+	Classic         bool     `json:"classic,omitempty"`
+}
+
+// RemoteWrapperStatus describes the optional remote decryption backend
+// (SyngUp/wrapper lite, multi-region Hiro Manager relay, or native-lite).
 type RemoteWrapperStatus struct {
-	Configured  bool     `json:"configured"`
-	Active      bool     `json:"active"`
-	Address     string   `json:"address,omitempty"`
-	Ready       bool     `json:"ready"`
-	Regions     []string `json:"regions,omitempty"`
-	ClientCount int      `json:"client_count,omitempty"`
-	Degraded    int      `json:"degraded,omitempty"`
-	CompactKey  bool     `json:"compact_key,omitempty"`
-	Error       string   `json:"error,omitempty"`
+	Configured   bool                `json:"configured"`
+	Active       bool                `json:"active"`
+	Address      string              `json:"address,omitempty"`
+	Ready        bool                `json:"ready"`
+	Regions      []string            `json:"regions,omitempty"`
+	ClientCount  int                 `json:"client_count,omitempty"`
+	Degraded     int                 `json:"degraded,omitempty"`
+	CompactKey   bool                `json:"compact_key,omitempty"`
+	Capabilities *RemoteCapabilities `json:"capabilities,omitempty"`
+	Error        string              `json:"error,omitempty"`
 }
 
 // CredentialProtection summarizes how the backend protects local account

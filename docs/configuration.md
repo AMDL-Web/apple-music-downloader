@@ -77,14 +77,14 @@ When upgrading from an earlier release that kept settings in `configs/config.yam
 
 <a id="wrapper"></a>
 
-## Native Apple Music engine, accounts, and optional remote wrapper
+## Native Apple Music engine, accounts, and optional remote decryption backend
 
 AMDL embeds [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) directly in-process
 (`internal/wrapper#Open`), so no external wrapper daemon is required. An optional
-decrypt-only remote wrapper (`wrapper.enabled`, `wrapper.address`, `wrapper.token`, `wrapper.timeout_seconds`)
-remains supported (`wrapper-lite`, multi-region relays, or `native-lite`) as a
-runtime-mutable fallback with local-first storefront routing — leave `wrapper.address`
-empty to use the built-in engine exclusively. Retired keys from earlier 2.x releases
+remote decryption backend (`wrapper.enabled`, `wrapper.address`, `wrapper.token`, `wrapper.timeout_seconds`)
+remains supported (Hiro Manager with extended capabilities, legacy `wrapper-lite`, multi-region relays,
+or `native-lite`) as a runtime-mutable fallback with local-first storefront routing — leave
+`wrapper.address` empty to use the built-in engine exclusively. Retired keys from earlier 2.x releases
 (`wrapper.data_dir`, `wrapper.login_timeout_seconds`) are dropped with a startup warning.
 
 - **Account state & key cache**: In `amdl serve` / Docker, signed-in Apple Music accounts

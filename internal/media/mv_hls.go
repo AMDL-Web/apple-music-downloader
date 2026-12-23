@@ -41,8 +41,42 @@ type fairPlayMVKeyProvider interface {
 	AcquireFairPlayMusicVideoKey(ctx context.Context, adamID, keyURI string, opts amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error)
 }
 
-func (d *Downloader) fairPlayProvider() (fairPlayMVKeyProvider, bool) {
-	return d.fairPlayProviderFor(context.Background())
+type fairPlayCapabilityProvider interface {
+	SupportsFairPlayMV() bool
+}
+
+type drmLicenseCapabilityProvider interface {
+	SupportsDRMLicense(keySystem string) bool
+}
+
+type remoteStatusPreparer interface {
+	PrepareRemoteStatus(ctx context.Context)
+}
+
+func prepareLiveRemoteStatus(ctx context.Context, live drm.LiveProvider) {
+	if prep, ok := live.(remoteStatusPreparer); ok && live != nil {
+		prep.PrepareRemoteStatus(ctx)
+	}
+}
+
+func liveSupportsFairPlayMV(live drm.LiveProvider) bool {
+	if live == nil {
+		return false
+	}
+	if capProv, ok := live.(fairPlayCapabilityProvider); ok {
+		return capProv.SupportsFairPlayMV()
+	}
+	return live.HasReadyAccount()
+}
+
+func liveSupportsDRMLicense(live drm.LiveProvider, keySystem string) bool {
+	if live == nil {
+		return false
+	}
+	if capProv, ok := live.(drmLicenseCapabilityProvider); ok {
+		return capProv.SupportsDRMLicense(keySystem)
+	}
+	return live.HasReadyAccount()
 }
 
 func (d *Downloader) fairPlayProviderFor(ctx context.Context) (fairPlayMVKeyProvider, bool) {
@@ -50,16 +84,12 @@ func (d *Downloader) fairPlayProviderFor(ctx context.Context) (fairPlayMVKeyProv
 	if live == nil {
 		return nil, false
 	}
+	prepareLiveRemoteStatus(ctx, live)
 	fp, ok := live.(fairPlayMVKeyProvider)
-	if !ok || !live.HasReadyAccount() {
+	if !ok || !liveSupportsFairPlayMV(live) {
 		return nil, false
 	}
 	return fp, true
-}
-
-func (d *Downloader) builtInFairPlayAvailable() bool {
-	_, ok := d.fairPlayProvider()
-	return ok
 }
 
 func (d *Downloader) builtInFairPlayAvailableFor(ctx context.Context) bool {
@@ -188,7 +218,7 @@ func acquireAudioKey(
 	keyCache := mvstream.KeyCacheFromContext(ctx)
 	tryFairPlay := func() ([]byte, []byte, error) {
 		fp, ok := live.(fairPlayMVKeyProvider)
-		if !ok || live == nil || !live.HasReadyAccount() {
+		if !ok || !liveSupportsFairPlayMV(live) {
 			return nil, nil, nil
 		}
 		fpKey, ok := pl.KeyFor(hls.FairPlayKeyFormat)
@@ -1460,19 +1490,32 @@ func hlsMusicVideoQualityLabel(v hls.VideoVariant, a hls.MediaRendition) string 
 	return label
 }
 
-func (d *Downloader) activeDRMDevices() ([]drm.LoadedDevice, drm.Capabilities) {
-	if d == nil || d.drmStore == nil || d.drmLive == nil {
+func filterDRMDevicesForLive(devs []drm.LoadedDevice, live drm.LiveProvider) ([]drm.LoadedDevice, drm.Capabilities) {
+	if len(devs) == 0 || live == nil {
 		return nil, drm.Capabilities{}
 	}
-	devs := d.drmStore.LoadEnabledDevices()
-	if len(devs) == 0 {
+	filtered := make([]drm.LoadedDevice, 0, len(devs))
+	creds := make([]drm.Credential, 0, len(devs))
+	for _, dev := range devs {
+		if !liveSupportsDRMLicense(live, dev.Credential.Kind.KeySystem()) {
+			continue
+		}
+		filtered = append(filtered, dev)
+		creds = append(creds, dev.Credential)
+	}
+	if len(filtered) == 0 {
 		return nil, drm.Capabilities{}
 	}
-	creds := make([]drm.Credential, len(devs))
-	for i, dev := range devs {
-		creds[i] = dev.Credential
+	return filtered, drm.ComputeCapabilities(creds)
+}
+
+func (d *Downloader) activeDRMDevicesFor(ctx context.Context) ([]drm.LoadedDevice, drm.Capabilities) {
+	live := d.liveProvider(ctx)
+	if d == nil || d.drmStore == nil || live == nil {
+		return nil, drm.Capabilities{}
 	}
-	return devs, drm.ComputeCapabilities(creds)
+	prepareLiveRemoteStatus(ctx, live)
+	return filterDRMDevicesForLive(d.drmStore.LoadEnabledDevices(), live)
 }
 
 type hlsVideoSource struct {
@@ -1483,8 +1526,8 @@ type hlsVideoSource struct {
 
 func (r *trackRun) hlsVideoCandidates(ctx context.Context, set publishStage) (hlsVideoSource, []musicVideoCandidate, error) {
 	d := r.d
-	devs, caps := d.activeDRMDevices()
-	allowFairPlay := d.builtInFairPlayAvailable()
+	devs, caps := d.activeDRMDevicesFor(ctx)
+	allowFairPlay := d.builtInFairPlayAvailableFor(ctx)
 	if !caps.HasEnabled && !allowFairPlay {
 		return hlsVideoSource{}, nil, nil
 	}

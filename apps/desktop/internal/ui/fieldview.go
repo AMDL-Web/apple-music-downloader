@@ -14,6 +14,7 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/config"
+	"amdl/internal/drm"
 )
 
 // fieldEdit is what Settings remembers about the fields between frames.
@@ -124,25 +125,132 @@ func strs(v any) []string {
 	return out
 }
 
+func isUsableLocalAccount(a client.Account) bool {
+	if a.State == client.AccountMissing || a.Locked || a.NeedsLogin || a.DeviceLimitReached {
+		return false
+	}
+	if a.State == client.AccountActive && !a.Enabled {
+		return false
+	}
+	return true
+}
+
 // computeLocalAccountMissing reports whether the backend has answered
-// wrapper/account state and currently has no signed-in local Apple account
-// (signed out or using a decrypt-only remote wrapper).
+// wrapper/account state and currently has no usable local Apple account.
 func (a *App) computeLocalAccountMissing() bool {
 	if a.Store == nil {
 		return false
 	}
 	sv := &a.Store.Server
+	if sv.Accounts != nil {
+		for _, acct := range sv.Accounts {
+			if isUsableLocalAccount(acct) {
+				return false
+			}
+		}
+		return true
+	}
 	if sv.Wrapper == nil {
 		return false
 	}
-	if len(sv.Accounts) > 0 {
-		return false
-	}
-	if sv.Accounts != nil {
-		return true
-	}
 	remoteActive := sv.Wrapper.Remote != nil && sv.Wrapper.Remote.Active
 	return !sv.Wrapper.LoggedIn || remoteActive
+}
+
+func (a *App) remoteCaps() *client.RemoteCapabilities {
+	if a.Store == nil {
+		return nil
+	}
+	w := a.Store.Server.Wrapper
+	if w == nil || w.Remote == nil || !w.Remote.Active || !w.Remote.Ready || w.Remote.Capabilities == nil {
+		return nil
+	}
+	return w.Remote.Capabilities
+}
+
+func remoteCapsSupportsLicenseType(caps *client.RemoteCapabilities, kind drm.Kind) bool {
+	if caps == nil || !caps.License {
+		return false
+	}
+	want := ""
+	switch kind {
+	case drm.KindPlayReady:
+		want = "pr"
+	case drm.KindWidevine:
+		want = "wv"
+	default:
+		return false
+	}
+	for _, dt := range caps.LicenseDRMTypes {
+		v := strings.ToLower(strings.TrimSpace(dt))
+		if v == want || (want == "pr" && v == "com.microsoft.playready") || (want == "wv" && v == "com.widevine.alpha") {
+			return true
+		}
+	}
+	return false
+}
+
+func remoteCapsSupportsLicense(caps *client.RemoteCapabilities) bool {
+	return remoteCapsSupportsLicenseType(caps, drm.KindWidevine) || remoteCapsSupportsLicenseType(caps, drm.KindPlayReady)
+}
+
+func (a *App) drmKindSupported(kind drm.Kind) bool {
+	if !a.localAccountMissing() {
+		return true
+	}
+	caps := a.remoteCaps()
+	return caps != nil && caps.WebPlayback && remoteCapsSupportsLicenseType(caps, kind)
+}
+
+func (a *App) effectiveDRMCaps() (hasEnabled, can4K bool) {
+	if a.Store == nil || !a.drmPoolSupported() {
+		return false, false
+	}
+	if !a.localAccountMissing() {
+		return a.Store.DRM.Capabilities.HasEnabled, a.Store.DRM.Capabilities.Can4K
+	}
+	// Subscribe to server revisions so live license_drm_types changes update 4K eligibility.
+	_ = a.sig.revServer.Get()
+	if len(a.Store.DRM.Credentials) == 0 {
+		return a.Store.DRM.Capabilities.HasEnabled, a.Store.DRM.Capabilities.Can4K
+	}
+	for _, c := range a.Store.DRM.Credentials {
+		if !c.Enabled || c.Status == drm.StatusRejected || !a.drmKindSupported(c.Kind) {
+			continue
+		}
+		hasEnabled = true
+		if c.MaxQuality == drm.Quality2160p {
+			can4K = true
+		}
+	}
+	return hasEnabled, can4K
+}
+
+func (a *App) computeClassicSupported() bool {
+	if !a.computeLocalAccountMissing() {
+		return true
+	}
+	caps := a.remoteCaps()
+	return caps != nil && caps.Classic
+}
+
+func (a *App) computeMVSupported() bool {
+	if !a.computeLocalAccountMissing() {
+		return true
+	}
+	caps := a.remoteCaps()
+	if caps == nil {
+		return false
+	}
+	return caps.Classic || (caps.WebPlayback && (caps.MVFairPlayKey || remoteCapsSupportsLicense(caps)))
+}
+
+func (a *App) computeDRMPoolSupported() bool {
+	if !a.computeLocalAccountMissing() {
+		return true
+	}
+	caps := a.remoteCaps()
+	return caps != nil && caps.WebPlayback && remoteCapsSupportsLicense(caps)
 }
 
 // localAccountMissing subscribes to the root-owned noLocalAccount signal so
@@ -153,6 +261,27 @@ func (a *App) localAccountMissing() bool {
 	return a.sig.noLocalAccount.Get()
 }
 
+func (a *App) classicSupported() bool {
+	a.ensureSignals()
+	return a.sig.classicCapable.Get()
+}
+
+func (a *App) classicMissing() bool { return !a.classicSupported() }
+
+func (a *App) mvSupported() bool {
+	a.ensureSignals()
+	return a.sig.mvCapable.Get()
+}
+
+func (a *App) mvMissing() bool { return !a.mvSupported() }
+
+func (a *App) drmPoolSupported() bool {
+	a.ensureSignals()
+	return a.sig.drmPoolCapable.Get()
+}
+
+func (a *App) drmPoolMissing() bool { return !a.drmPoolSupported() }
+
 // fieldOff reports when a prerequisite is missing. A dependent group hides
 // its children together, while standalone controls stay visible and dim.
 func (a *App) fieldOff(f *configField) bool {
@@ -160,10 +289,13 @@ func (a *App) fieldOff(f *configField) bool {
 		on, _ := a.configVal("download.check_integrity").(bool)
 		return !on
 	}
-	if f.section == "library_sync" || f.section == "music_video" || f.key == "download.radio_duration_seconds" {
+	if f.section == "library_sync" || f.key == "download.radio_duration_seconds" {
 		if a.localAccountMissing() {
 			return true
 		}
+	}
+	if f.section == "music_video" && !a.mvSupported() {
+		return true
 	}
 	switch f.key {
 	case "download.alac_max_sample_rate", "download.alac_max_bit_depth", "download.lossless_format":
@@ -777,7 +909,7 @@ func (a *App) selectField(f *configField, off func() bool) {
 			sel := ui.SelectBase(curSig)
 			trigger = settingsSelectRichOptions(f.key, f.Label(), width, curSig, sel, func() []settingsRichChoice {
 				_ = a.sig.revDRM.Get()
-				can4K := a.Store.DRM.Capabilities.Can4K
+				_, can4K := a.effectiveDRMCaps()
 				out := make([]settingsRichChoice, 0, len(f.options))
 				for _, o := range f.options {
 					v := valueText(o.value)

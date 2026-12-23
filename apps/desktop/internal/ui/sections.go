@@ -66,9 +66,13 @@ type sectionFieldsKey struct {
 
 // localAccountSectionNotice renders the shared top-of-section notice for
 // settings sections that require a signed-in local Apple account (e.g.
-// Library sync and Music videos), paired with a direct Sign in shortcut.
+// Library sync), paired with a direct Sign in shortcut.
 func (a *App) localAccountSectionNotice(key string) {
-	ui.Show(a.localAccountMissing, func() {
+	a.sectionAccountNotice(key, a.localAccountMissing)
+}
+
+func (a *App) sectionAccountNotice(key string, show func() bool) {
+	ui.Show(show, func() {
 		settingsNoticeRow(key, func() {
 			ui.Icon(icInfo).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
 			ui.Text(locales.SettingsRequiresLocalAccount()).TooltipTruncated().Style(
@@ -266,6 +270,7 @@ func (a *App) remoteWrapperStatusRow() {
 		clientCount int
 		degraded    int
 		compactKey  bool
+		capsSummary string
 		errText     string
 		toggleErr   string
 	}
@@ -289,6 +294,18 @@ func (a *App) remoteWrapperStatusRow() {
 		} else if len(regions) > 0 {
 			preview = strings.Join(regions, ", ")
 		}
+		var capTokens []string
+		if r.Ready && r.Capabilities != nil {
+			if r.Capabilities.WebPlayback && (r.Capabilities.MVFairPlayKey || remoteCapsSupportsLicense(r.Capabilities)) {
+				capTokens = append(capTokens, "MV")
+			}
+			if r.Capabilities.WebPlayback && remoteCapsSupportsLicense(r.Capabilities) {
+				capTokens = append(capTokens, "DRM")
+			}
+			if r.Capabilities.Classic {
+				capTokens = append(capTokens, "Classic")
+			}
+		}
 		enabled := a.remoteWrapperEnabled()
 		return rwStatusKey{
 			show:        true,
@@ -300,6 +317,7 @@ func (a *App) remoteWrapperStatusRow() {
 			clientCount: r.ClientCount,
 			degraded:    r.Degraded,
 			compactKey:  r.CompactKey,
+			capsSummary: strings.Join(capTokens, " · "),
 			errText:     r.Error,
 			toggleErr:   a.Store.Config.Failed["wrapper.enabled"],
 		}
@@ -435,6 +453,9 @@ func (a *App) remoteWrapperStatusRow() {
 									}
 									if rk.clientCount > 0 {
 										meta = append(meta, locales.RemoteWrapperNodes(rk.clientCount, rk.degraded))
+									}
+									if rk.capsSummary != "" {
+										meta = append(meta, rk.capsSummary)
 									}
 									if len(meta) > 0 {
 										ui.Text("· "+strings.Join(meta, " · ")).Style(

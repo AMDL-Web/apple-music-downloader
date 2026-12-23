@@ -449,6 +449,9 @@ func (d *Downloader) queryMusicVideoOptions(ctx context.Context, storefront stri
 		hlsByTier map[string]*hlsMVTierProbe
 		hlsErr    error
 	)
+	if !d.cfg.Simulate.Enabled && d.drmLive != nil {
+		prepareLiveRemoteStatus(ctx, d.drmLive)
+	}
 	if !d.cfg.Simulate.Enabled && d.drmLive != nil && d.drmLive.HasReadyAccount() {
 		master, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (*hls.MasterPlaylist, error) {
 			md, merr := d.loadMVMaster(amcore.WithRegion(ctx, storefront), song.ID, nil)
@@ -518,7 +521,7 @@ func (d *Downloader) queryMusicVideoOptions(ctx context.Context, storefront stri
 		}
 		if disp != nil {
 			for _, asset := range disp.Assets {
-				if !asset.IsVideo() || strings.TrimSpace(asset.URL) == "" || len(asset.Sinfs) == 0 {
+				if !asset.IsVideo() || strings.TrimSpace(asset.URL) == "" || !asset.HasKeyMaterial() {
 					continue
 				}
 				desc := amclassic.DescribeClassicAsset(asset)

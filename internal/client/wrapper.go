@@ -8,7 +8,7 @@ func (w WrapperStatus) Problem() (what, fix string) {
 		return "the Apple Music engine is not ready", "amdl wrapper status"
 	case !w.LoggedIn:
 		if w.Remote != nil && w.Remote.Configured && w.Remote.Error != "" {
-			return "the remote wrapper is unreachable: " + w.Remote.Error, "check wrapper.address and wrapper.token"
+			return "the remote decryption backend is unreachable: " + w.Remote.Error, "check wrapper.address and wrapper.token"
 		}
 		return "no Apple ID is signed in", "amdl wrapper login"
 	}

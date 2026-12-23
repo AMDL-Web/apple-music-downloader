@@ -37,8 +37,18 @@ function kindLabel(cred) {
   return cred.security_level ? `${k} · ${cred.security_level}` : k;
 }
 
-export function MusicVideoPanel({ fields, cfg, form, failed, offline, noLocalAccount = false }) {
-  const drmDisabled = offline || noLocalAccount;
+export function MusicVideoPanel({
+  fields,
+  cfg,
+  form,
+  failed,
+  offline,
+  noLocalAccount = false,
+  mvSupported = !noLocalAccount,
+  drmPoolSupported = !noLocalAccount,
+  drmKindSupported = () => drmPoolSupported,
+}) {
+  const drmDisabled = offline || !drmPoolSupported;
   const [snap, setSnap] = useState({
     max_credentials: 10,
     credentials: [],
@@ -97,8 +107,11 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline, noLocalAcc
 
   const creds = Array.isArray(snap.credentials) ? snap.credentials : [];
   const caps = snap.capabilities || { has_enabled: false, can_4k: false };
-  const hasKey = Boolean(caps.has_enabled);
-  const can4K = Boolean(caps.can_4k);
+  const activeCreds = drmPoolSupported
+    ? creds.filter((c) => c && c.enabled && c.status !== 'rejected' && drmKindSupported(c.kind))
+    : [];
+  const hasKey = drmPoolSupported && (creds.length > 0 ? activeCreds.length > 0 : Boolean(caps.has_enabled));
+  const can4K = drmPoolSupported && (creds.length > 0 ? activeCreds.some((c) => c.max_quality === '2160p') : Boolean(caps.can_4k));
   const maxCreds = snap.max_credentials || 10;
 
   const byId = new Map(creds.map((c) => [c.id, c]));
@@ -301,7 +314,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline, noLocalAcc
   };
 
   const isFieldOff = (f) => {
-    if (noLocalAccount) {
+    if (!mvSupported) {
       return true;
     }
     if (f.key === 'download.music_video_codec') {
@@ -310,7 +323,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline, noLocalAcc
     if (f.key === 'download.music_video_dynamic_range') {
       return effectiveCodec() === 'h264';
     }
-    return fieldDisabled(f.key, form.valueOf, { noLocalAccount });
+    return fieldDisabled(f.key, form.valueOf, { noLocalAccount, mvSupported });
   };
 
   const { used, unused } = sort.lists;
@@ -414,7 +427,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline, noLocalAcc
                       warning=${form.warnings[f.key]}
                       showKeys=${form.showKeys}
                       lockedBy=${lockedBy}
-                      disabled=${fieldDisabled(f.key, form.valueOf, { noLocalAccount }) || Boolean(lockedBy)}
+                      disabled=${fieldDisabled(f.key, form.valueOf, { noLocalAccount, mvSupported }) || Boolean(lockedBy)}
                       onChange=${(v) => form.setValue(f.key, v)}
                       onRevert=${() => form.revert(f.key)}
                     />`;
@@ -442,6 +455,9 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline, noLocalAcc
         </div>
       </div>
       <p class="field-help">Stored privately on backend; excluded from config and logs.</p>
+      ${mvSupported && !drmPoolSupported
+        ? html`<p class="field-help">External DRM keys require a local account or a license-capable remote decryption backend.</p>`
+        : null}
       ${err ? html`<${ErrorNote} title="DRM credential error" error=${{ message: err }} />` : null}
       ${!loaded
         ? html`<${SkeletonRows} n=${2} kind="line" />`
@@ -485,7 +501,7 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline, noLocalAcc
                       warning=${form.warnings[f.key]}
                       showKeys=${form.showKeys}
                       lockedBy=${lockedBy}
-                      disabled=${fieldDisabled(f.key, form.valueOf, { noLocalAccount }) || Boolean(lockedBy)}
+                      disabled=${fieldDisabled(f.key, form.valueOf, { noLocalAccount, mvSupported }) || Boolean(lockedBy)}
                       onChange=${(v) => form.setValue(f.key, v)}
                       onRevert=${() => form.revert(f.key)}
                     />`;

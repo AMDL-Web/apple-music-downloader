@@ -84,14 +84,14 @@ func TestSetupRemoteWrapperCardToggle(t *testing.T) {
 	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: false, LoginSupported: true}
 	a.Sync()
 	tt.Frame()
-	if !tt.HasText("Add decrypt-only remote wrapper") {
+	if !tt.HasText("Add remote decryption backend") {
 		t.Fatalf("credentials card missing remote wrapper toggle: %q", tt.Texts())
 	}
-	if err := tt.Click("Add decrypt-only remote wrapper"); err != nil {
+	if err := tt.Click("Add remote decryption backend"); err != nil {
 		t.Fatalf("click remote wrapper toggle: %v", err)
 	}
 	tt.Frame()
-	if !a.su.remoteWrapperMode || !tt.HasText("Connect Remote Wrapper") || !tt.HasText("Sign in with Apple ID instead") {
+	if !a.su.remoteWrapperMode || !tt.HasText("Connect Remote Decryption Backend") || !tt.HasText("Sign in with Apple ID instead") {
 		t.Fatalf("remote wrapper card not shown: mode=%v texts=%q", a.su.remoteWrapperMode, tt.Texts())
 	}
 	if err := tt.Click("Sign in with Apple ID instead"); err != nil {
@@ -236,10 +236,10 @@ func TestSetupSignInFooterSingleRowAndHeightSpring(t *testing.T) {
 		}
 		return y
 	}
-	footerY("Add decrypt-only remote wrapper")
+	footerY("Add remote decryption backend")
 
-	// Switch to Remote Wrapper: Back link moves into the same footer row.
-	if err := tt.Click("Add decrypt-only remote wrapper"); err != nil {
+	// Switch to Remote Decryption Backend: Back link moves into the same footer row.
+	if err := tt.Click("Add remote decryption backend"); err != nil {
 		t.Fatalf("click remote wrapper link: %v", err)
 	}
 	for range 24 {
@@ -304,7 +304,7 @@ func TestSetupSignInFooterSingleRowAndHeightSpring(t *testing.T) {
 		tt.Advance(step)
 		tt.Frame()
 	}
-	if a.su.remoteWrapperMode || !tt.HasText("Add decrypt-only remote wrapper") {
+	if a.su.remoteWrapperMode || !tt.HasText("Add remote decryption backend") {
 		t.Fatalf("expected return to Apple ID sign-in, mode=%v texts=%q", a.su.remoteWrapperMode, tt.Texts())
 	}
 }

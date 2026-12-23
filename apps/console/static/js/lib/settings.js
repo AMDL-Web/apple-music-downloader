@@ -101,7 +101,7 @@ export const FIELDS = [
     section: 'account',
     group: 'wrapper',
     type: 'switch',
-    label: 'Enable remote wrapper',
+    label: 'Enable remote decryption backend',
     help: 'Turn off to pause remote decryption while keeping the URL and token.',
     defaultValue: true,
   },
@@ -110,8 +110,8 @@ export const FIELDS = [
     section: 'account',
     group: 'wrapper',
     type: 'text',
-    label: 'Remote wrapper URL',
-    help: 'Optional decrypt-only remote wrapper. Leave blank to use built-in decryption.',
+    label: 'Remote decryption backend URL',
+    help: 'Optional remote decryption backend. Leave blank to use built-in decryption.',
     placeholder: 'https://wrapper.example.com',
     probeTarget: 'remote_wrapper',
     defaultValue: '',
@@ -121,7 +121,7 @@ export const FIELDS = [
     section: 'account',
     group: 'wrapper',
     type: 'token',
-    label: 'Remote wrapper token',
+    label: 'Remote decryption backend token',
     defaultValue: '',
   },
   // Quality
@@ -693,7 +693,7 @@ export const FIELDS = [
  */
 export const NOT_EDITED = {
   'download.artist_separator': 'migrated to Processing rules; the legacy key is read-only',
-  'wrapper.timeout_seconds': 'remote wrapper HTTP timeout in seconds (set in config.yaml)',
+  'wrapper.timeout_seconds': 'remote decryption backend HTTP timeout in seconds (set in config.yaml)',
   'catalog.token_cache_ttl_hours': 'internal developer token cache TTL (set in config.yaml)',
   'download.flac_compression_level': 'FLAC encoder effort level 0-8 (defaults to 5; set in config.yaml or API)',
   'download.progress_event_interval_ms': 'internal SSE progress throttling interval (set in config.yaml)',
@@ -708,7 +708,7 @@ export const NOT_EDITED = {
 /** Display titles for visual sub-groups inside Settings sections. */
 export const FIELD_GROUP_LABELS = {
   catalog: 'Catalog preferences',
-  wrapper: 'Remote wrapper',
+  wrapper: 'Remote decryption backend',
   codecs: 'Codec priority',
   lossless: 'Lossless audio',
   integrity: 'File verification',
@@ -769,6 +769,9 @@ const LOCAL_ACCOUNT_ONLY_KEYS = new Set([
   'apple_library.sync_interval_minutes',
   'apple_library.full_sync_hours',
   'download.radio_duration_seconds',
+]);
+
+const MUSIC_VIDEO_KEYS = new Set([
   'download.music_video_quality',
   'download.music_video_codec',
   'download.music_video_dynamic_range',
@@ -778,19 +781,86 @@ const LOCAL_ACCOUNT_ONLY_KEYS = new Set([
   'download.music_video_path_format',
 ]);
 
-/** True once wrapper/account state has loaded and no local Apple account is signed in. */
+function isUsableLocalAccount(a) {
+  return Boolean(
+    a &&
+      a.state !== 'missing' &&
+      !a.locked &&
+      !a.needs_login &&
+      !a.device_limit_reached &&
+      a.enabled !== false,
+  );
+}
+
+function remoteSupportsDRMType(caps, kind) {
+  if (!caps || !caps.license || !Array.isArray(caps.license_drm_types)) return false;
+  const k = String(kind || '').trim().toLowerCase();
+  const want = k === 'playready' || k === 'pr' ? 'pr' : k === 'widevine' || k === 'wv' ? 'wv' : '';
+  if (!want) return false;
+  return caps.license_drm_types.some((t) => {
+    const v = String(t || '').trim().toLowerCase();
+    return v === want || (want === 'pr' && v === 'com.microsoft.playready') || (want === 'wv' && v === 'com.widevine.alpha');
+  });
+}
+
+function remoteHasLicense(caps) {
+  return remoteSupportsDRMType(caps, 'widevine') || remoteSupportsDRMType(caps, 'playready');
+}
+
+/** True once wrapper/account state has loaded and no usable local Apple account is signed in. */
 export function localAccountMissing(st) {
+  const accounts = st && st.accounts && st.accounts.data && st.accounts.data.accounts;
+  if (Array.isArray(accounts)) return !accounts.some(isUsableLocalAccount);
   const wrapper = st && st.wrapper && st.wrapper.data;
   if (!wrapper) return false;
-  const accounts = st && st.accounts && st.accounts.data && st.accounts.data.accounts;
-  if (Array.isArray(accounts)) return accounts.length === 0;
   return !wrapper.logged_in || Boolean(wrapper.remote && wrapper.remote.active);
 }
 
+/** Active, ready remote decryption backend capabilities, or null when unavailable/legacy. */
+export function remoteCapabilities(st) {
+  const remote = st && st.wrapper && st.wrapper.data && st.wrapper.data.remote;
+  if (!remote || !remote.active || !remote.ready || !remote.capabilities) return null;
+  return remote.capabilities;
+}
+
+/** True when DRM license acquisition is supported for a specific credential kind ('playready' | 'widevine'). */
+export function supportsDRMKind(st, kind) {
+  if (!localAccountMissing(st)) return true;
+  const caps = remoteCapabilities(st);
+  return Boolean(caps && caps.web_playback && remoteSupportsDRMType(caps, kind));
+}
+
+/** True when AAC Classic is supported by a usable local account or active remote backend. */
+export function supportsClassic(st) {
+  if (!localAccountMissing(st)) return true;
+  const caps = remoteCapabilities(st);
+  return Boolean(caps && caps.classic);
+}
+
+/** True when music-video download/playback settings are supported locally or remotely. */
+export function supportsMusicVideo(st) {
+  if (!localAccountMissing(st)) return true;
+  const caps = remoteCapabilities(st);
+  return Boolean(caps && (caps.classic || (caps.web_playback && (caps.mv_fairplay_key || remoteHasLicense(caps)))));
+}
+
+/** True when PlayReady/Widevine DRM credential pool verification & license exchange are supported. */
+export function supportsDRMPool(st) {
+  if (!localAccountMissing(st)) return true;
+  const caps = remoteCapabilities(st);
+  return Boolean(caps && caps.web_playback && remoteHasLicense(caps));
+}
+
 /** Whether the field of `key` takes no input under the values `valueOf` gives (the draft over the base). */
-export const fieldDisabled = (key, valueOf, opts = {}) =>
-  (Boolean(opts && opts.noLocalAccount) && LOCAL_ACCOUNT_ONLY_KEYS.has(key)) ||
-  (Object.hasOwn(REQUIRES, key) && !REQUIRES[key](valueOf));
+export const fieldDisabled = (key, valueOf, opts = {}) => {
+  const noLocal = Boolean(opts && opts.noLocalAccount);
+  const mvUnsupported = opts && Object.hasOwn(opts, 'mvSupported') ? !opts.mvSupported : noLocal;
+  return (
+    (noLocal && LOCAL_ACCOUNT_ONLY_KEYS.has(key)) ||
+    (mvUnsupported && MUSIC_VIDEO_KEYS.has(key)) ||
+    (Object.hasOwn(REQUIRES, key) && !REQUIRES[key](valueOf))
+  );
+};
 export const sectionFields = (id) => FIELDS.filter((f) => f.section === id);
 
 /** A value as the page words it: On/Off, an option's label, a list of labels, a number with its unit. */

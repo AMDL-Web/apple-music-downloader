@@ -52,6 +52,12 @@ func newTestDownloader(lit *Downloader) *Downloader {
 	if lit.mp4 != nil {
 		d.mp4 = lit.mp4
 	}
+	if lit.drmStore != nil {
+		d.drmStore = lit.drmStore
+	}
+	if lit.drmLive != nil {
+		d.drmLive = lit.drmLive
+	}
 	d.covers = lit.covers
 	d.standaloneCoverState = lit.standaloneCoverState
 	for _, pool := range []struct{ dst, src **limits.Semaphore }{
