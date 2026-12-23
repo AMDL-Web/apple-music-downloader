@@ -3,6 +3,8 @@ package ui
 import (
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"amdl/apps/desktop/internal/listening"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -10,6 +12,7 @@ import (
 
 func TestUploadedSongsAndLibraryAlbumsPlayableAndDownloadable(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := demoApp(t)
 	a.ensureSignals()
 	a.Player = NewPlayback()

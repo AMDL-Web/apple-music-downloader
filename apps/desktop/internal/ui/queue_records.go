@@ -652,6 +652,11 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 		})
 	}
 	if r != nil && !live && r.TracksDone > 0 {
+		// A row synthesized from a historical run retains its terminal job ID.
+		if (r.ActiveJobID == "" || j != nil && r.ActiveJobID == j.ID) && s.LiveRun(r) == nil &&
+			r.Ref.Valid() && r.Ref.Kind != domain.ResourceMusicVideo && a.canOpenCloud() {
+			m.Item(locales.CloudRecord()).OnClick(func() { a.openCloud("", r) })
+		}
 		m.Item(locales.ActionDownloadAgain()).OnClick(func() {
 			s.Reset(r.Ref, nil, nil, name)
 			a.Sync()

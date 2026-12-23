@@ -384,3 +384,106 @@
   gap: var(--s-2);
   padding-top: var(--s-1);
 }
+
+/* Cloud library. Keep the account and tab controls above the scrolling body. */
+.overlay-host:has(> .cloud-dialog) {
+  align-items: center;
+  padding: var(--s-4);
+}
+
+.sheet.cloud-dialog {
+  width: min(560px, 100%);
+  max-height: 90dvh;
+  gap: var(--s-3);
+  font-size: var(--fs-13);
+}
+
+.cloud-dialog > .seg {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.cloud-content,
+.cloud-info,
+.cloud-file {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  min-width: 0;
+}
+
+.cloud-dialog > .cloud-content {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.cloud-content > * {
+  flex: none;
+}
+
+.cloud-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+
+.cloud-row .select {
+  max-width: 65%;
+}
+
+.cloud-info,
+.cloud-row .field-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cloud-info {
+  gap: var(--s-1);
+}
+
+.cloud-file {
+  align-items: center;
+  padding: var(--s-4);
+  background: var(--bg-surface);
+  border-radius: var(--r-control);
+  gap: var(--s-2);
+}
+
+.cloud-truncate {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cloud-dialog .mono {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+}
+
+.cloud-item {
+  padding-block: var(--s-3);
+  border-bottom: var(--row-divider);
+}
+
+.cloud-item [data-role="danger"] {
+  color: var(--danger-text);
+}
+
+.cloud-warning {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows var(--dur-base) var(--ease-out), margin-block-start var(--dur-base) var(--ease-out);
+}
+
+.cloud-warning[aria-hidden="true"] {
+  grid-template-rows: 0fr;
+  margin-block-start: calc(-1 * var(--s-3));
+}
+
+.cloud-warning > div {
+  overflow: hidden;
+}

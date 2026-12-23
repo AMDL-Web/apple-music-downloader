@@ -1530,6 +1530,16 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 		return buttonOff(buttonOnArt, text, ic, off)
 	}
 	if link := a.pageURL(p, j); link != "" {
+		if !standaloneMV {
+			ui.Show(a.cloudAvailable, func() {
+				label := locales.CloudFromPage()
+				button(buttonOnArt, "", icUpload).Label(label).Tooltip(label).OnClick(func() {
+					if live {
+						a.openCloud(link, nil)
+					}
+				})
+			})
+		}
 		copied := a.copiedURL == link && !a.copiedAt.IsZero() && c.Now().Sub(a.copiedAt) < 1500*time.Millisecond
 		ic, lbl := icLink, locales.ActionCopyLink()
 		if copied {

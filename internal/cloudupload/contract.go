@@ -20,7 +20,7 @@ import (
 
 // MaxUploadFileBytes is the streaming upload limit enforced for HTTP multipart
 // uploads (matching Apple's 200 MiB per-song limit).
-const MaxUploadFileBytes int64 = 200 << 20
+const MaxUploadFileBytes = domain.MaxCloudUploadFileBytes
 
 // MaxUploadArtworkBytes limits a separate artwork file before decoding.
 const MaxUploadArtworkBytes int64 = 32 << 20

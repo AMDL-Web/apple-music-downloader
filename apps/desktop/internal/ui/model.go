@@ -162,7 +162,8 @@ type AccountImportResult struct {
 // App is the main window's view and the state of its screens. Use it on the
 // UI thread.
 type App struct {
-	sig appSignals
+	cloud *cloudForm
+	sig   appSignals
 
 	Store *store.Store
 	Art   *artwork.Cache

@@ -66,7 +66,10 @@ async function request(method, path, query, opts = {}) {
   }
   const headers = { Accept: 'application/json' };
   const init = { method, headers, cache: 'no-store', signal: controller.signal };
-  if (rawBody !== undefined) {
+  if (payload instanceof FormData) {
+    // The browser supplies the multipart boundary.
+    init.body = payload;
+  } else if (rawBody !== undefined) {
     headers['Content-Type'] = 'application/json';
     init.body = rawBody;
   } else if (payload !== undefined) {
@@ -353,4 +356,31 @@ export function parseData(ev) {
   } catch {
     return null;
   }
+}
+
+// Cloud library. Job IDs are opaque, account-scoped by the jobs listing.
+export const listCloudLibraryTracks = (accountId, uploadedOnly = true) =>
+  request('GET', '/api/v1/cloud-library/tracks', { account_id: accountId, uploaded_only: uploadedOnly }, { timeoutMs: QUALITY_TIMEOUT_MS });
+export const editCloudLibraryTracks = (body) => request('PATCH', '/api/v1/cloud-library/tracks', undefined, { body });
+export const deleteCloudLibraryTracks = (body) => request('DELETE', '/api/v1/cloud-library/tracks', undefined, { body });
+export const createCloudLibraryUpload = (body) => request('POST', '/api/v1/cloud-library/uploads', undefined, { body });
+export const previewCloudLibraryTransfer = (body) =>
+  request('POST', '/api/v1/cloud-library/transfers/preview', undefined, { body, timeoutMs: QUALITY_TIMEOUT_MS });
+export const createCloudLibraryTransfer = (body) =>
+  request('POST', '/api/v1/cloud-library/transfers', undefined, { body, timeoutMs: QUALITY_TIMEOUT_MS });
+export const listCloudLibraryJobs = (query) => request('GET', '/api/v1/cloud-library/jobs', query);
+export const getCloudLibraryJob = (id) => request('GET', `/api/v1/cloud-library/jobs/${encodeURIComponent(id)}`);
+export const deleteCloudLibraryJob = (id) => request('DELETE', `/api/v1/cloud-library/jobs/${encodeURIComponent(id)}`);
+export const cancelCloudLibraryJob = (id) => request('POST', `/api/v1/cloud-library/jobs/${encodeURIComponent(id)}/cancel`);
+export const retryCloudLibraryJob = (id) => request('POST', `/api/v1/cloud-library/jobs/${encodeURIComponent(id)}/retry`);
+
+export function uploadCloudLibraryFile({ accountId, file, filename, allowDuplicate, strictMp4Padding, metadata, artwork }) {
+  const body = new FormData();
+  body.append('account_id', accountId);
+  if (allowDuplicate != null) body.append('allow_duplicate', String(allowDuplicate));
+  if (strictMp4Padding != null) body.append('strict_mp4_padding', String(strictMp4Padding));
+  if (metadata != null) body.append('metadata', JSON.stringify(metadata));
+  if (artwork) body.append('artwork', artwork);
+  body.append('file', file, filename || file.name || 'audio');
+  return request('POST', '/api/v1/cloud-library/uploads/file', undefined, { body, timeoutMs: 600000 });
 }

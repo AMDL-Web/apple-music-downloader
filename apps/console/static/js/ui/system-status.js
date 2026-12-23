@@ -12,8 +12,22 @@ import { useEffect, useRef, useState } from './preact.js';
 import { getHealth, getSystem, getWrapperStatus, getAccounts, getLibrarySync, getHooks, getRules, getStats, getConfig, listLogs, listUpgrades } from '../api.js';
 import { createStatusStore } from '../lib/status-store.js';
 import { STATS_DAYS, createErrorLogsReader } from '../lib/sysdata.js';
+import { eligibleCloudAccounts } from '../lib/cloud-library.js';
 
 export { STATS_DAYS };
+
+export function useCloudAccounts() {
+  const { accounts } = useStatus(['accounts']);
+  return eligibleCloudAccounts(accounts?.data);
+}
+
+// Per-account cloud job lists are scoped to an open dialog. Reconcile them
+// even on a short reconnect that does not advance the feed epoch.
+const reconnectListeners = new Set();
+export function onStatusReconnect(fn) {
+  reconnectListeners.add(fn);
+  return () => reconnectListeners.delete(fn);
+}
 
 /** Backend state_invalidated domain name -> status-store key(s). */
 export const DOMAIN_STATUS_KEYS = Object.freeze({
@@ -119,6 +133,7 @@ export function invalidateDomains(domains) {
 export const invalidateAllStatus = () => {
   errorLogs.reset();
   store.invalidate(ALL_STATUS_KEYS);
+  for (const refresh of reconnectListeners) refresh();
 };
 /** Stores an answer of the same GET read elsewhere. */
 export const primeStatus = (key, data) => store.prime(key, data);

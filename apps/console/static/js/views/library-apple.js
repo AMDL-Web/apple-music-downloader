@@ -6,6 +6,8 @@
 // link (Favourite Songs, an unshared own playlist) opens its tracks, each added
 // on its own. An artist opens its albums in New download.
 
+import { CloudLibraryDialog } from './cloud-library-dialog.js';
+import { useCloudAccounts } from '../ui/system-status.js';
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { defaultAppleAccount } from '../lib/accounts.js';
 import {
@@ -146,6 +148,8 @@ export function useAppleStatus(app) {
 
 export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   const app = useApp();
+  const accounts = useCloudAccounts();
+  const [cloudOpen, setCloudOpen] = useState(false);
   const kind = filters.kind;
   const [ids, reloadIds] = useRecordIds(app);
   const [page, setPage] = useState({ items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' });
@@ -213,6 +217,7 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
           <span>${syncing ? 'Syncing…' : last && last.finished_at ? html`Synced <${RelTime} value=${last.finished_at} />${last.ok ? '' : ' · failed'}` : 'Not synced yet'}</span>
         </span>
         <span class="library-check-actions">
+          ${accounts.length > 0 && html`<${Button} size="sm" icon="upload" onClick=${() => setCloudOpen(true)}>Upload to cloud</${Button}>`}
           ${canBulk
             ? html`<${Button} variant="secondary" size="sm" icon="download" onClick=${() => setBulkOpen(true)}>${appleBulkButtonLabel(kind, filters.q)}</${Button}>`
             : null}
@@ -220,6 +225,7 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
         </span>
       </div>
     </div>
+    ${cloudOpen && html`<${CloudLibraryDialog} accounts=${accounts} initialId=${st?.account_id} onClose=${() => setCloudOpen(false)} />`}
     ${bulkOpen
       ? html`<${AppleBulkDownloadDialog}
           kind=${kind}

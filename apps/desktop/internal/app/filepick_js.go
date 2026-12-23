@@ -5,6 +5,7 @@ package app
 import (
 	"syscall/js"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/drm"
 	"amdl/internal/themes"
 )
@@ -87,6 +88,19 @@ func (a *App) pickImageFile(done func(name, contentType string, data []byte, err
 }
 
 func (a *App) pickDRMFile(done func(name string, data []byte, err string)) {
+	a.pickBinaryFile(".prd,.wvd", "failed to read credential file", func(_ string, size int64) string {
+		if size > int64(drm.MaxFileBytes) {
+			return drm.ErrTooLarge.Error()
+		}
+		return ""
+	}, done)
+}
+
+func (a *App) pickAudioFile(done func(string, []byte, string)) {
+	a.pickBinaryFile(".m4a,.mp3,.flac", locales.CloudReadFailed(), validateAudioFile, done)
+}
+
+func (a *App) pickBinaryFile(accept, readFailed string, validate func(string, int64) string, done func(string, []byte, string)) {
 	if done == nil {
 		return
 	}
@@ -97,7 +111,7 @@ func (a *App) pickDRMFile(done func(name string, data []byte, err string)) {
 	}
 	input := doc.Call("createElement", "input")
 	input.Set("type", "file")
-	input.Set("accept", ".prd,.wvd")
+	input.Set("accept", accept)
 	input.Get("style").Set("display", "none")
 
 	var onChange, onCancel js.Func
@@ -120,10 +134,10 @@ func (a *App) pickDRMFile(done func(name string, data []byte, err string)) {
 		}
 		file := files.Index(0)
 		name := file.Get("name").String()
-		size := file.Get("size").Int()
+		size := int64(file.Get("size").Float())
 		cleanup()
-		if size > drm.MaxFileBytes {
-			go a.post(func() { done("", nil, drm.ErrTooLarge.Error()) })
+		if msg := validate(name, size); msg != "" {
+			go a.post(func() { done("", nil, msg) })
 			return nil
 		}
 		var onLoad, onErr js.Func
@@ -142,7 +156,7 @@ func (a *App) pickDRMFile(done func(name string, data []byte, err string)) {
 		onErr = js.FuncOf(func(_ js.Value, args []js.Value) any {
 			onLoad.Release()
 			onErr.Release()
-			msg := "failed to read credential file"
+			msg := readFailed
 			if len(args) > 0 && !args[0].IsUndefined() && !args[0].IsNull() {
 				msg = args[0].Call("toString").String()
 			}

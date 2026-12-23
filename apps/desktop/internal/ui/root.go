@@ -402,6 +402,7 @@ func (a *App) View() {
 		a.queueDragGhost()
 		a.playerOverlay(shell)
 	})
+	a.cloudDialog()
 	a.deleteDialog()
 	a.removeDialog()
 	a.clearDialog()
