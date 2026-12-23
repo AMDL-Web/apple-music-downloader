@@ -75,6 +75,10 @@ wrapper:
   # integer seconds: per-request HTTP timeout for remote decryption backend calls (1-600; 0 uses default 30s).
   # Runtime-mutable; no restart is required.
   timeout_seconds: 30
+  # integer requests/second: total outgoing request rate cap across all remote decryption backend endpoints
+  # (/status, /m3u8, /key, /lyrics, /webplayback, /license, /classic). 0 disables rate limiting; valid range: 0-1000.
+  # Default: 5. Runtime-mutable; applies in place without restarting or clearing caches.
+  max_requests_per_second: 5
 
 catalog:
   # string: Apple Music storefront code, for example "us", "cn", "jp", used only while no account is signed in:

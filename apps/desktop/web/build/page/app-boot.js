@@ -514,8 +514,8 @@
       cacheName: demo && demo.cacheName ? demo.cacheName : "",
       backendCacheKey: demo && demo.backendCacheKey ? demo.backendCacheKey : "",
       seedConfig: demo && demo.seedConfig ? JSON.stringify(demo.seedConfig) : "",
-      lowPressure: !!(demo && demo.lowPressure),
       wrapperUrl: demo && typeof demo.wrapperUrl === "string" ? demo.wrapperUrl : "",
+      wrapperRateLimit: demo && typeof demo.wrapperRateLimit === "number" ? demo.wrapperRateLimit : null,
       defaultTheme: demo && typeof demo.defaultTheme === "string" ? demo.defaultTheme : "",
       dirHandle: dir.handle || null,
       dirState: dir.state,
@@ -536,9 +536,6 @@
   if (window.__amdlDemo) {
     go.env.BROWSER_DEMO = "1";
     go.env.BROWSER_WISP_URL = window.__amdlDemo.wisp || "";
-    if (window.__amdlDemo.lowPressure) {
-      go.env.BROWSER_LOW_PRESSURE = "1";
-    }
     if (typeof window.__amdlDemo.defaultTheme === "string" && window.__amdlDemo.defaultTheme) {
       go.env.BROWSER_DEFAULT_THEME = window.__amdlDemo.defaultTheme;
     }

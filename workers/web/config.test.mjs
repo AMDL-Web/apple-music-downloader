@@ -16,8 +16,8 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.deepEqual(selfHosted.channels, ["stable"]);
   assert.equal(selfHosted.wisp.enabled, true);
   assert.equal(selfHosted.wisp.url, "same-origin");
-  assert.equal(selfHosted.lowPressure, false);
   assert.equal(selfHosted.wrapperUrl, "");
+  assert.equal(selfHosted.wrapperRateLimit, null);
   assert.equal(selfHosted.defaultTheme, "album-glass");
   assert.equal(selfHosted.defaultAtmos, "");
   assert.deepEqual(selfHosted.wisp.allowedHosts, ["*.apple.com", "s.mzstatic.com"]);
@@ -32,8 +32,8 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(demo.upstreamOrigin, "");
   assert.deepEqual(demo.channels, ["main", "stable", "rc"]);
   assert.equal(demo.wisp.url, "same-origin");
-  assert.equal(demo.lowPressure, false);
   assert.equal(demo.wrapperUrl, "https://demo.amdl.dev/wrapper");
+  assert.equal(demo.wrapperRateLimit, 5);
   assert.equal(demo.defaultTheme, "album-glass");
   assert.equal(demo.defaultAtmos, "ec3");
   assert.equal(demo.seedConfig?.config?.catalog?.default_storefront, "jp");
@@ -123,9 +123,13 @@ test("origin and zone must be paired; disabled Wisp normalizes to explicit disab
 
   assert.throws(() => validateInstanceConfig({ ...base, wisp: { enabled: false, url: "same-origin" } }), /cannot be "same-origin"/);
 
-  const withWrapper = validateInstanceConfig({ ...base, lowPressure: true, wrapperUrl: "https://wrapper-demo.amdl.dev/" });
-  assert.equal(withWrapper.lowPressure, true);
+  const withWrapper = validateInstanceConfig({ ...base, wrapperRateLimit: 5, wrapperUrl: "https://wrapper-demo.amdl.dev/" });
+  assert.equal(withWrapper.wrapperRateLimit, 5);
   assert.equal(withWrapper.wrapperUrl, "https://wrapper-demo.amdl.dev");
+  assert.equal(validateInstanceConfig({ ...base, wrapperRateLimit: 0 }).wrapperRateLimit, 0);
+  for (const bad of [-1, 1001, 2.5, "5", true]) {
+    assert.throws(() => validateInstanceConfig({ ...base, wrapperRateLimit: bad }), /wrapperRateLimit/);
+  }
   for (const bad of [
     "https://secret@wrapper.example.com",
     "https://user:pass@wrapper.example.com",
@@ -166,7 +170,7 @@ test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp
     AMDL_DEFAULT_ATMOS: "ec3",
     AMDL_UPSTREAM_ORIGIN: "https://mirror.example.com/",
     AMDL_WRAPPER_URL: "https://wrapper.example.com/",
-    AMDL_LOW_PRESSURE: "true",
+    AMDL_WRAPPER_RATE_LIMIT: "12",
     WISP_ENABLED: "false",
     WISP_ALLOWED_HOSTS: "*.apple.com, wrapper.example.com",
   });
@@ -177,7 +181,7 @@ test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp
   assert.equal(overridden.instance.defaultAtmos, "ec3");
   assert.equal(overridden.instance.upstreamOrigin, "https://mirror.example.com");
   assert.equal(overridden.instance.wrapperUrl, "https://wrapper.example.com");
-  assert.equal(overridden.instance.lowPressure, true);
+  assert.equal(overridden.instance.wrapperRateLimit, 12);
   assert.equal(overridden.instance.wisp.enabled, false);
   assert.equal(overridden.instance.wisp.url, "disabled");
   assert.deepEqual(overridden.instance.wisp.allowedHosts, ["*.apple.com", "wrapper.example.com"]);
@@ -188,6 +192,7 @@ test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp
     AMDL_DEFAULT_ATMOS: "bogus",
     AMDL_UPSTREAM_ORIGIN: "ftp://bad.example.com",
     AMDL_WRAPPER_URL: "https://user:pass@wrapper.example.com",
+    AMDL_WRAPPER_RATE_LIMIT: "9999",
     WISP_URL: "https://not-ws.example.com",
   });
   assert.equal(bad.overrideRev, "");

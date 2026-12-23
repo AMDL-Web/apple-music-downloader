@@ -34,7 +34,7 @@ let builds = [], active = null, activeChannel = "", last = {}, running = false, 
 let slideIndex = 0, maxReached = 0, totalSlides = 4;
 let pageTitle = "AMDL", instanceMode = "self-hosted", defaultWispSetting = "same-origin", seedConfig = null;
 let configuredChannels = [...defaultChannels];
-let lowPressure = false, wrapperUrl = "", defaultTheme = "", defaultAtmos = "";
+let wrapperUrl = "", wrapperRateLimit = null, defaultTheme = "", defaultAtmos = "";
 let updateCheckIntervals = null;
 let availableUpdate = null, updateWatcherStarted = false, lastCheckAt = 0, checkingUpdate = false;
 let activeDatabase = "", pendingSchemaFallback = "", pendingDatabase = "";
@@ -483,8 +483,8 @@ async function bootApp(database) {
     cacheName,
     backendCacheKey: b.split ? backendCacheKey(b) : "",
     seedConfig,
-    lowPressure,
     wrapperUrl,
+    wrapperRateLimit,
     defaultTheme,
     defaultAtmos,
     current: currentOption, apply, clear, welcome: () => leave("/?welcome"),
@@ -665,8 +665,8 @@ async function init() {
   if (state?.mode) instanceMode = state.mode;
   if (state && Array.isArray(state.channels) && state.channels.length) configuredChannels = state.channels;
   if (state && typeof state.wispUrl === "string") defaultWispSetting = state.wispUrl;
-  if (state && typeof state.lowPressure === "boolean") lowPressure = state.lowPressure;
   if (state && typeof state.wrapperUrl === "string") wrapperUrl = state.wrapperUrl;
+  if (state && typeof state.wrapperRateLimit === "number") wrapperRateLimit = state.wrapperRateLimit;
   if (state && typeof state.defaultTheme === "string") defaultTheme = state.defaultTheme;
   if (state && typeof state.defaultAtmos === "string") defaultAtmos = state.defaultAtmos;
   if (state && state.updateCheckIntervals && typeof state.updateCheckIntervals === "object") {

@@ -66,7 +66,7 @@ func TestMutableViewHasRuntimeAndRestartKeys(t *testing.T) {
 		t.Fatal("view has the tools section")
 	}
 	wrapperView, ok := view["wrapper"].(map[string]any)
-	if !ok || wrapperView["address"] != "" || wrapperView["enabled"] != true || len(wrapperView) != 4 {
+	if !ok || wrapperView["address"] != "" || wrapperView["enabled"] != true || wrapperView["max_requests_per_second"] != 5 || len(wrapperView) != 5 {
 		t.Fatalf("wrapper section = %v", view["wrapper"])
 	}
 	download, _ := view["download"].(map[string]any)

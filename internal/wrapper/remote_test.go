@@ -262,3 +262,70 @@ func TestHybridRoutesRemoteRegionsFirstAndLocalForUncovered(t *testing.T) {
 		t.Fatal("expected UsesRemoteFor(jp) == false after clearing wrapper.address")
 	}
 }
+
+func TestConfigureRemoteRateLimitAppliesAndUpdatesInPlace(t *testing.T) {
+	t.Parallel()
+
+	var m3u8Calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/status":
+			_, _ = w.Write([]byte(`{"code":0,"msg":"SUCCESS","data":{"ready":true,"regions":["jp"]}}`))
+		case "/m3u8":
+			m3u8Calls++
+			_, _ = w.Write([]byte(`{"code":0,"msg":"SUCCESS","data":{"m3u8":"https://cdn.example/master.m3u8"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	baseCfg := config.WrapperConfig{
+		Enabled:              true,
+		Address:              srv.URL,
+		TimeoutSeconds:       30,
+		MaxRequestsPerSecond: 5,
+	}
+	c, err := Open(t.TempDir(), OpenOptions{Wrapper: baseCfg})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer c.Close()
+
+	ctx := context.Background()
+	binding, _, err := c.BindPlayback(ctx, "", "jp")
+	if err != nil || binding == nil || !binding.IsRemote() {
+		t.Fatalf("BindPlayback = (%v, %v), want active remote binding", binding, err)
+	}
+	if _, rc := c.remoteSnapshot(); rc == nil || rc.RateLimit() != 5 {
+		t.Fatalf("initial remote RateLimit = %v, want 5", rc)
+	}
+	if _, err := c.M3U8(amcore.WithRegion(ctx, "jp"), "42"); err != nil {
+		t.Fatalf("M3U8: %v", err)
+	}
+	_, beforeRC := c.remoteSnapshot()
+
+	// Updating only MaxRequestsPerSecond updates the existing remote client in
+	// place without cancelling playback bindings or dropping cached M3U8s.
+	updated := baseCfg
+	updated.MaxRequestsPerSecond = 0
+	if err := c.ConfigureRemote(updated); err != nil {
+		t.Fatalf("ConfigureRemote(rate=0): %v", err)
+	}
+	_, afterRC := c.remoteSnapshot()
+	if afterRC != beforeRC {
+		t.Fatal("ConfigureRemote replaced remote client on rate-limit-only change")
+	}
+	if afterRC.RateLimit() != 0 {
+		t.Fatalf("updated remote RateLimit = %v, want 0", afterRC.RateLimit())
+	}
+	if !binding.Ready() {
+		t.Fatal("rate-limit-only ConfigureRemote cancelled active PlaybackBinding")
+	}
+	if _, err := c.M3U8(amcore.WithRegion(ctx, "jp"), "42"); err != nil {
+		t.Fatalf("cached M3U8: %v", err)
+	}
+	if m3u8Calls != 1 {
+		t.Fatalf("m3u8Calls = %d, want 1 (in-memory M3U8 cache preserved)", m3u8Calls)
+	}
+}

@@ -124,6 +124,18 @@ export const FIELDS = [
     label: 'Remote decryption backend token',
     defaultValue: '',
   },
+  {
+    key: 'wrapper.max_requests_per_second',
+    section: 'account',
+    group: 'wrapper',
+    type: 'number',
+    label: 'Request rate limit',
+    help: 'Total requests per second across all endpoints. Set 0 for unlimited.',
+    min: 0,
+    max: 1000,
+    unit: 'req/s',
+    defaultValue: 5,
+  },
   // Quality
   {
     key: 'download.quality_priority',
@@ -741,6 +753,7 @@ const usesLyricsDefault = (override) => (v) => v('download.embed_lyrics') === tr
 // never hidden, so the section keeps its height when a switch flips.
 const REQUIRES = {
   'wrapper.enabled': (v) => String(v('wrapper.address') || '').trim() !== '',
+  'wrapper.max_requests_per_second': (v) => String(v('wrapper.address') || '').trim() !== '' && v('wrapper.enabled') !== false,
   'download.alac_escape_repair': (v) => v('download.check_integrity') === true,
   'library_sync.interval_minutes': (v) => v('library_sync.enabled') === true,
   'download.alac_max_sample_rate': (v) => has(v('download.quality_priority'), 'alac'),

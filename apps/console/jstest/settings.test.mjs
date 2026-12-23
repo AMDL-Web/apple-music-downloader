@@ -105,6 +105,9 @@ test('dependent fields are disabled, never hidden, while what they need is off',
   const at = (values) => (k) => values[k];
   assert.equal(fieldDisabled('wrapper.enabled', at({ 'wrapper.address': '' })), true);
   assert.equal(fieldDisabled('wrapper.enabled', at({ 'wrapper.address': 'https://wrapper.example.com' })), false);
+  assert.equal(fieldDisabled('wrapper.max_requests_per_second', at({ 'wrapper.address': '', 'wrapper.enabled': true })), true);
+  assert.equal(fieldDisabled('wrapper.max_requests_per_second', at({ 'wrapper.address': 'https://wrapper.example.com', 'wrapper.enabled': false })), true);
+  assert.equal(fieldDisabled('wrapper.max_requests_per_second', at({ 'wrapper.address': 'https://wrapper.example.com', 'wrapper.enabled': true })), false);
   assert.equal(fieldDisabled('download.alac_max_bit_depth', at({ 'download.quality_priority': ['ec3', 'aac'] })), true);
   assert.equal(fieldDisabled('download.alac_max_bit_depth', at({ 'download.quality_priority': ['ec3', 'alac'] })), false);
   assert.equal(fieldDisabled('download.alac_escape_repair', at({ 'download.check_integrity': false })), true);

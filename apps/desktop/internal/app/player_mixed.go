@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"os"
 	"slices"
 	"time"
 
@@ -317,7 +316,6 @@ func (a *App) startAudioRunInMixed(mq *mixedQueue, displayIndex int, resumePos t
 		controls := listening.Controls{
 			Commands: s.commands, Volume: s.volume, Preferences: s.preferences, LyricLanguage: language,
 			BypassResolverCache: s.clearResolver.Load,
-			NoPrefetch:          os.Getenv("BROWSER_LOW_PRESSURE") == "1",
 		}
 		var advanced bool
 		err := lib.Play(ctx, start, controls, func(st listening.Status) {

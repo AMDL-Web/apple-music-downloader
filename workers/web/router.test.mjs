@@ -269,8 +269,8 @@ test("Worker renders 4-locale HTML from v1/index.json, caches without Vary, and 
   assert.match(firstHTML, new RegExp(`<input type="radio" name="build" value="${latestId}" data-channel="main" checked>`));
   assert.match(firstHTML, /零 Cookie/);
   assert.match(firstHTML, /demo\.amdl\.dev\/wrapper/);
-  assert.match(firstHTML, /"lowPressure":false/);
   assert.match(firstHTML, /"wrapperUrl":"https:\/\/demo\.amdl\.dev\/wrapper"/);
+  assert.match(firstHTML, /"wrapperRateLimit":5/);
   assert.match(firstHTML, /"defaultTheme":"album-glass"/);
   assert.match(firstHTML, /"defaultAtmos":"ec3"/);
   assert.match(firstHTML, /"channels":\["main","stable","rc"\]/);

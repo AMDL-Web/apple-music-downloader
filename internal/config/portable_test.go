@@ -13,24 +13,25 @@ func TestIsPortableKeyAccountsForEveryConfigField(t *testing.T) {
 	t.Parallel()
 
 	wantExcluded := map[string]bool{
-		"server.listen":             true,
-		"database.path":             true,
-		"logging.level":             true,
-		"logging.console":           true,
-		"logging.access_log":        true,
-		"logging.buffer_size":       true,
-		"wrapper.enabled":           true,
-		"wrapper.address":           true,
-		"wrapper.token":             true,
-		"wrapper.timeout_seconds":   true,
-		"catalog.proxy":             true,
-		"download.downloads_dir":    true,
-		"download.temp_dir":         true,
-		"download.media_cdn_ip":     true,
-		"download.artist_separator": true,
-		"simulate.enabled":          true,
-		"simulate.min_speed_kbps":   true,
-		"simulate.max_speed_kbps":   true,
+		"server.listen":                   true,
+		"database.path":                   true,
+		"logging.level":                   true,
+		"logging.console":                 true,
+		"logging.access_log":              true,
+		"logging.buffer_size":             true,
+		"wrapper.enabled":                 true,
+		"wrapper.address":                 true,
+		"wrapper.token":                   true,
+		"wrapper.timeout_seconds":         true,
+		"wrapper.max_requests_per_second": true,
+		"catalog.proxy":                   true,
+		"download.downloads_dir":          true,
+		"download.temp_dir":               true,
+		"download.media_cdn_ip":           true,
+		"download.artist_separator":       true,
+		"simulate.enabled":                true,
+		"simulate.min_speed_kbps":         true,
+		"simulate.max_speed_kbps":         true,
 	}
 
 	seen := map[string]bool{}
@@ -70,6 +71,7 @@ func TestPortableExportNeverIncludesSecretsOrMachinePaths(t *testing.T) {
 	cfg.Wrapper.Address = "https://relay.internal:8443"
 	cfg.Wrapper.Token = "super-secret-wrapper-token"
 	cfg.Wrapper.TimeoutSeconds = 45
+	cfg.Wrapper.MaxRequestsPerSecond = 12
 	cfg.Catalog.Proxy = "socks5://user:super-secret-proxy-pass@127.0.0.1:1080"
 	cfg.Catalog.DefaultStorefront = "jp"
 	cfg.Catalog.Language = "ja-JP"

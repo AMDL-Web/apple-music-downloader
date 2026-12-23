@@ -356,6 +356,23 @@ func FieldRemoteWrapperTokenLabel() string {
 	return pickLang("Access token", "访问密钥（Token）", "存取金鑰（Token）", "アクセストークン")
 }
 
+func FieldWrapperRateLimitLabel() string {
+	return pickLang("Request rate limit", "请求速率上限", "請求速率上限", "リクエスト速度上限")
+}
+
+func FieldWrapperRateLimitHelp() string {
+	return pickLang(
+		"Total requests per second across all endpoints. Set 0 for unlimited.",
+		"远程解密器全端点总请求速率上限，设为 0 则不限制。",
+		"遠端解密器全端點總請求速率上限，設為 0 則不限制。",
+		"全エンドポイント合計の上限。0 で無制限。",
+	)
+}
+
+func FieldUnitReqPerSec() string {
+	return pickLang("req/s", "次/秒", "次/秒", "回/秒")
+}
+
 func RemoteWrapperConnected() string {
 	return pickLang("Connected", "已连接", "已連線", "接続済み")
 }

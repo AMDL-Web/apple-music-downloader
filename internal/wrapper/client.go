@@ -190,7 +190,6 @@ type Client struct {
 	remoteStatusSeq    atomic.Uint64
 	remoteProbeAt      time.Time
 	oldRemotes         []*amwrapper.Client
-	maxRemoteParallel  int
 	httpClient         *http.Client
 
 	// Test seams (nil in production, where calls go to c.mgr / time.Now).
@@ -464,7 +463,6 @@ type OpenOptions struct {
 	HTTPClient           *http.Client
 	AMPClient            *ampapi.Client
 	Wrapper              config.WrapperConfig
-	MaxRemoteParallel    int
 	StorageCodec         amcore.StorageCodec
 	CredentialProtection *credstore.Status
 }
@@ -555,8 +553,7 @@ func Open(stateDir string, opts OpenOptions) (*Client, error) {
 		migrateLegacyHiroAccounts(opts.MigrateFrom, stateDir)
 	}
 	c := &Client{
-		maxRemoteParallel: opts.MaxRemoteParallel,
-		httpClient:        opts.HTTPClient,
+		httpClient: opts.HTTPClient,
 	}
 	if opts.CredentialProtection != nil {
 		cp := *opts.CredentialProtection
@@ -593,6 +590,8 @@ func NewFromManager(mgr *amcore.Manager) *Client {
 }
 
 // ConfigureRemote applies cfg at runtime without restarting the backend.
+// Changing only MaxRequestsPerSecond updates the active remote client's rate
+// limiter in place without discarding caches or interrupting playback.
 // Previously active remote clients are retired cleanly on Close so in-flight
 // track requests are never aborted mid-flight.
 func (c *Client) ConfigureRemote(cfg config.WrapperConfig) error {
@@ -600,21 +599,33 @@ func (c *Client) ConfigureRemote(cfg config.WrapperConfig) error {
 		return nil
 	}
 	norm := config.NormalizeWrapperConfig(cfg)
+	c.remoteMu.Lock()
+	if c.remote != nil && norm.Address != "" && norm.Enabled &&
+		c.remoteCfg.Enabled == norm.Enabled &&
+		c.remoteCfg.Address == norm.Address &&
+		c.remoteCfg.Token == norm.Token &&
+		c.remoteCfg.TimeoutSeconds == norm.TimeoutSeconds &&
+		c.remoteCfg.MaxRequestsPerSecond != norm.MaxRequestsPerSecond {
+		c.remoteCfg = norm
+		rc := c.remote
+		c.remoteMu.Unlock()
+		rc.SetRateLimit(float64(norm.MaxRequestsPerSecond))
+		return nil
+	}
+	c.remoteMu.Unlock()
+
 	var nextRemote *amwrapper.Client
 	if norm.Address != "" && norm.Enabled {
 		var ks amwrapper.KeyStore
 		if c.mgr != nil {
 			ks = c.mgr.KeyStore()
 		}
-		dataLimit := config.MaxParallelWrapperRequests
-		if c.maxRemoteParallel > 0 {
-			dataLimit = c.maxRemoteParallel
-		}
 		rc, err := amwrapper.NewClient(amwrapper.Config{
 			Address:   norm.Address,
 			Token:     norm.Token,
 			Timeout:   norm.Timeout(),
-			DataLimit: dataLimit,
+			DataLimit: config.MaxParallelWrapperRequests,
+			RateLimit: float64(norm.MaxRequestsPerSecond),
 			KeyStore:  ks,
 		})
 		if err != nil {
@@ -2278,10 +2289,6 @@ func mapError(err error) error {
 	switch {
 	case errors.Is(err, amwrapper.ErrUnauthorized):
 		return fmt.Errorf("%w: %v", ErrUnauthorized, err)
-	case errors.Is(err, amwrapper.ErrTokenUnsupported):
-		return fmt.Errorf("%w: %v", ErrTokenUnsupported, err)
-	case errors.Is(err, amwrapper.ErrNoToken):
-		return fmt.Errorf("%w: %v", ErrNoToken, err)
 	case errors.Is(err, amwrapper.ErrWrapperResponse):
 		return fmt.Errorf("%w: %v", ErrWrapperResponse, err)
 	case isSessionExpiredError(err):
