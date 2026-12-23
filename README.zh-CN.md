@@ -22,24 +22,9 @@
 </p>
 
 <p align="center">
-  <a href="https://amdl.dev/dl/mac-arm64">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/download-mac-dark.svg">
-      <img src="./docs/assets/download-mac-light.svg" width="200" height="40" alt="Download the macOS DMG for Apple Silicon">
-    </picture>
-  </a>
-  <a href="https://demo.amdl.dev">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/demo-en.svg">
-      <img src="./docs/assets/demo-en-light.svg" width="185" height="40" alt="Try AMDL online">
-    </picture>
-  </a>
-  <a href="https://amdl.dev/dl/win-x64">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/download-windows-dark.svg">
-      <img src="./docs/assets/download-windows-light.svg" width="200" height="40" alt="Download the Windows x64 installer">
-    </picture>
-  </a>
+  <a href="https://amdl.dev/dl/mac-arm64"><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/download-mac-dark.svg"><img src="./docs/assets/download-mac-light.svg" width="200" height="40" alt="Download the macOS DMG for Apple Silicon"></picture></a>
+  <a href="https://demo.amdl.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/demo-en.svg"><img src="./docs/assets/demo-en-light.svg" width="185" height="40" alt="Try AMDL online"></picture></a>
+  <a href="https://amdl.dev/dl/win-x64"><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/download-windows-dark.svg"><img src="./docs/assets/download-windows-light.svg" width="200" height="40" alt="Download the Windows x64 installer"></picture></a>
   <br>
   <sub>
     <a href="#快速开始">全部下载</a> ·
