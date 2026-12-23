@@ -103,8 +103,10 @@ func TestPlayerPanesRoundTrip(t *testing.T) {
 	resize(1280, 800)
 	click(locales.PlayerLyrics())
 	resize(390, 844)
+	const lyricSample = "Lyric line 07 across the full portrait mobile stage"
+	mobileSettleText(tt, lyricSample, 120)
 	l, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerLyrics())
-	if !ok || !l.Checked || !tt.HasText("Lyric line 07 across the full portrait mobile stage") {
+	if !ok || !l.Checked || !tt.HasText(lyricSample) {
 		t.Errorf("lyrics selection and content disagree: %+v", l)
 	}
 }

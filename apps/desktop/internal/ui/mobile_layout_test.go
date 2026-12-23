@@ -29,6 +29,19 @@ func mobileSettleFrames(tt *ui.Tester, n int) {
 	}
 }
 
+// mobileSettleText advances frames until want appears or maxFrames elapses.
+// Lyrics shaping budgets 1.5 ms of wall time per frame, so loaded or
+// coverage-instrumented runners may need extra frames to mount the list.
+func mobileSettleText(tt *ui.Tester, want string, maxFrames int) bool {
+	for range maxFrames {
+		if tt.HasText(want) {
+			return true
+		}
+		tt.Frame()
+	}
+	return tt.HasText(want)
+}
+
 func mobileTabBarTop(t *testing.T, tt *ui.Tester, winH float32) (top float32, found bool) {
 	t.Helper()
 	var minY float32 = math.MaxFloat32
@@ -898,6 +911,7 @@ func TestMobilePlayerMiniBarFullscreenAndOrigin(t *testing.T) {
 		}
 	}
 	lyricSample := "Lyric line 07 across the full portrait mobile stage"
+	mobileSettleText(tt, lyricSample, 120)
 	if lr, ok := tt.Find(lyricSample); !ok {
 		t.Errorf("portrait Lyrics missing %q (texts=%q)", lyricSample, tt.Texts())
 	} else if lr.W < 300 {
