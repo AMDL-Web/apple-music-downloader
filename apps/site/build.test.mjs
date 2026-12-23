@@ -176,6 +176,16 @@ describe('built site', () => {
         checkPosition(distance * 1.5, 1);
         checkPosition(distance * .5, 0);
       }
+      // Apply the fallback stylesheet and hit-test the links in the panels
+      // it reveals. A visible link can still inherit pointer-events: none.
+      feature.classList.remove('pinned');
+      document.head.insertAdjacentHTML('beforeend', document.querySelector('noscript').textContent);
+      for (const link of all('.chapters .panel a')) {
+        link.scrollIntoView({ block: 'center', behavior: 'instant' });
+        const rect = bounds(link);
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        if (hit?.closest('a') !== link) failures.push('unreachable fallback link: ' + link.href);
+      }
       document.body.textContent = failures.length ? failures.join(', ') : 'layout passed';
     })`;
     const hash = crypto.createHash('sha256').update(probe).digest('base64');

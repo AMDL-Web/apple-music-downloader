@@ -25,7 +25,7 @@
 /* Keep all chapters in the sizing grid, but paint just one. The copy
    stays sharp even if the next wheel event arrives during an animation. */
 .chapters .panel { grid-area: 2 / 1; align-content: center; }
-.chapters .panel[hidden] { display: block; visibility: hidden; pointer-events: none; }
+.chapters .panel[hidden] { display: block; visibility: hidden; }
 .chapters.back { --enter: -10px; }
 @media(prefers-reduced-motion:no-preference) {
   .pinned .panel:not([hidden]) .illustration { animation: settle .26s var(--ease); }
