@@ -2041,7 +2041,7 @@
   },
   "browserFilesHint": "Without a folder, each finished job downloads as a ZIP.",
   "browserFilesZipOnly": "This browser automatically downloads a ZIP per finished job.",
-  "browserFilesPrompt": "Automatic ZIP downloads until you allow access to {folder}",
+  "browserFilesPrompt": "{folder} · Allow access again; ZIP until then",
   "@browserFilesPrompt": {
     "placeholders": {
       "folder": {
@@ -2049,6 +2049,15 @@
       }
     }
   },
+  "browserFilesPromptBannerTitle": "Allow access to {folder}",
+  "@browserFilesPromptBannerTitle": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
+  "browserFilesPromptBannerBody": "Re-allow after reopen; ZIP until then.",
   "browserFilesWriting": "Saving to {folder}",
   "@browserFilesWriting": {
     "placeholders": {

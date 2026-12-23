@@ -385,7 +385,7 @@ func (a *App) settings() {
 	f.ensureSignals()
 
 	if a.BrowserFiles != nil && a.BrowserFiles.Watch != nil {
-		f.browserFiles = a.BrowserFiles.watchStatus()
+		f.browserFiles = a.BrowserFiles.sharedStatus()
 	}
 	width := a.settingsWidth
 	available := ui.NewMemo(a.settingsBackendAvailable)
@@ -633,6 +633,45 @@ func (a *App) mobileSettingsUtilityCard() {
 					})
 				})
 			})
+
+			// Browser folder permission recovery row (e.g. Android Chromium resets
+			// File System Access grants between sessions).
+			if files := a.BrowserFiles; files != nil && files.Watch != nil {
+				c := ui.Current()
+				bfStatus := files.sharedStatus()
+				op, _ := files.ensureState()
+				resume := files.runAction(c, files.Resume)
+				ui.Show(func() bool {
+					s := bfStatus.Get()
+					return s.Supported && s.State == "prompt"
+				}, func() {
+					row := ui.ButtonBase().Key("mobile-util-browser-files").Label(locales.BrowserFilesResume()).Style(
+						style.Width(style.Fill), style.MinHeight(52), style.Padding(9, 14), style.Gap(12),
+						style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+						style.Background(adaptiveInk.WarnSoft),
+						style.Hover(style.Background(adaptiveInk.Track)),
+						style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+					).Disabled(func() bool { return op.Get().busy })
+					row.OnClick(resume)
+					row.Children(func() {
+						ui.Box().Style(
+							style.Width(32), style.Height(32), style.Radius(radiusInner), style.NoShrink(true),
+							style.Background(adaptiveInk.Warn), style.Align(style.Center), style.Justify(style.Center),
+						).Children(func() {
+							ui.Icon(icDisk).Style(style.FontSize(15), style.TextColor(adaptiveInk.Raise))
+						})
+						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(func() string { return locales.BrowserFilesPromptBannerTitle(bfStatus.Get().Name) }).Style(
+								style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"),
+							)
+							ui.Text(locales.BrowserFilesPromptBannerBody()).Style(
+								style.FontSize(11.5), style.TextColor(adaptiveInk.Warn), style.SingleLine(true), style.Ellipsis("…"),
+							)
+						})
+						ui.Icon(icForward).Style(style.FontSize(13), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+					})
+				})
+			}
 
 			// Browser demo mode row.
 			if a.BrowserDemo != nil {
@@ -1384,6 +1423,17 @@ func (a *App) navMark(page string) (*ui.SVG, style.Color) {
 		_ = a.sig.revUpdater.Get()
 		if upd := a.BrowserDemo.AvailableUpdate(); upd != nil && upd.Version != "" {
 			return icDown, adaptiveInk.Accent
+		}
+	}
+	if page == "files" {
+		if st := a.browserFilesStatus(); st != nil {
+			s := st.Get()
+			if s.MirrorError != "" || s.ZipError != "" {
+				return icCross, adaptiveInk.Bad
+			}
+			if s.Supported && s.State == "prompt" {
+				return icWarn, adaptiveInk.Warn
+			}
 		}
 	}
 	_ = a.sig.revConfig.Get()

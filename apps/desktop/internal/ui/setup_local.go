@@ -819,28 +819,11 @@ func (a *App) browserSetupFolderRow(files *BrowserFiles) {
 		return
 	}
 	c := ui.Current()
-	status := files.watchStatus()
-	if files.operation == nil {
-		files.operation = ui.NewSignal(browserFileOperation{})
-	}
-	op := files.operation
+	status := files.sharedStatus()
+	op, _ := files.ensureState()
 	busy := func() bool { return op.Get().busy }
 	run := func(action func(func(error))) func() {
-		return func() {
-			if action == nil || op.Peek().busy {
-				return
-			}
-			op.Set(browserFileOperation{busy: true})
-			action(func(err error) {
-				c.Post(func() {
-					var result browserFileOperation
-					if err != nil {
-						result.failure = err.Error()
-					}
-					op.Set(result)
-				})
-			})
-		}
+		return files.runAction(c, action)
 	}
 	type browserFolderKey struct {
 		supported bool
@@ -873,12 +856,6 @@ func (a *App) browserSetupFolderRow(files *BrowserFiles) {
 		if fk.supported {
 			right = func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					if fk.state == "prompt" {
-						button(buttonPlain, locales.BrowserFilesResume(), nil).
-							Style(style.Height(30), style.Padding(0, 10)).
-							Disabled(busy).
-							OnClick(run(files.Resume))
-					}
 					label := locales.BrowserFilesChoose()
 					if fk.state == "granted" || fk.state == "prompt" {
 						label = locales.FieldConfirmFolderVerb()
@@ -887,6 +864,12 @@ func (a *App) browserSetupFolderRow(files *BrowserFiles) {
 						Style(style.Height(30), style.Padding(0, 10)).
 						Disabled(busy).
 						OnClick(run(files.Pick))
+					if fk.state == "prompt" {
+						button(buttonPrimary, locales.BrowserFilesResume(), nil).
+							Style(style.Height(30), style.Padding(0, 10)).
+							Disabled(busy).
+							OnClick(run(files.Resume))
+					}
 				})
 			}
 		}

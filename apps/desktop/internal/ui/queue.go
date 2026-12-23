@@ -1019,6 +1019,7 @@ func (a *App) queueScreen(_ bool) {
 	}, func() {
 		a.offlineBanner()
 	})
+	a.browserFilesPromptBanner()
 
 	// Open queue and track tab switches (including clicks on the segmented control).
 	ui.Watch(func() [2]int {

@@ -484,6 +484,10 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"settings-notify-web-denied":  locales.SettingsNotifyWebDeniedHelp(),
 				"settings-notify-web-insec":   locales.SettingsNotifyWebInsecureHelp(),
 				"settings-notify-web-unsup":   locales.SettingsNotifyWebUnsupportedHelp(),
+				"browser-files-hint":          locales.BrowserFilesHint(),
+				"browser-files-zip-only":      locales.BrowserFilesZipOnly(),
+				"browser-files-prompt":        locales.BrowserFilesPrompt("AMDL"),
+				"browser-files-banner-body":   locales.BrowserFilesPromptBannerBody(),
 			} {
 				assertOneLineInBox(name, txt, 738, 12, 1.45)
 			}
