@@ -224,6 +224,10 @@ type App struct {
 	// PickDRMFile opens a native or browser file chooser for PlayReady (.prd)
 	// or Widevine (.wvd) device credentials and invokes done on the UI thread.
 	PickDRMFile func(done func(name string, data []byte, err string))
+	// PickAudioFile opens a native or browser file chooser for M4A/MP3/FLAC
+	// audio files to upload to Apple Music Cloud Library and invokes done on
+	// the UI thread.
+	PickAudioFile func(done func(name string, data []byte, err string))
 	// DemoScenario, when non-nil in interactive demo / WASM builds (never in
 	// -shots or tests), handles switching upgrade guide showcase scenarios.
 	DemoScenario func(name string)
