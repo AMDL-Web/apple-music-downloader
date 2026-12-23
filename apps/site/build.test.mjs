@@ -202,6 +202,43 @@ describe('built site', () => {
     }
   });
 
+  test('mobile browser chrome can expand and retract during a chapter', { skip: !chrome && 'no Chrome here' }, () => {
+    // Use a same-origin frame so the viewport can change mid-scroll in --dump-dom.
+    const file = path.join(out, 'en', 'resize.html');
+    const src = JSON.stringify(pages['en/index.html']).replaceAll('<', '\\u003c');
+    fs.writeFileSync(file, `<iframe width="390" height="664"></iframe><script>
+      const frame = document.querySelector('iframe');
+      frame.onload = () => {
+        const w = frame.contentWindow;
+        const doc = w.document;
+        const stage = doc.querySelector('.stage');
+        const files = doc.getElementById('tab-feature-files');
+        const errors = [];
+        files.click();
+        w.scrollBy({ top: 90, behavior: 'instant' });
+        const position = w.scrollY;
+        files.click();
+        if (w.scrollY !== position) errors.push('reselect moved the page');
+        for (const height of [710, 720, 750, 805, 720, 664]) {
+          frame.height = height;
+          frame.getBoundingClientRect();
+          w.dispatchEvent(new w.Event('resize'));
+          const rect = stage.getBoundingClientRect();
+          if (rect.top < 0 || rect.bottom > height + 1 || files.getAttribute('aria-selected') !== 'true') {
+            errors.push('lost chapter at ' + height);
+          }
+        }
+        document.body.textContent = errors.join(', ') || 'resize passed';
+      };
+      frame.srcdoc = ${src};
+    </script>`);
+    const result = execFileSync(chrome, [
+      '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
+      `--user-data-dir=${path.join(out, 'profile')}`, '--dump-dom', pathToFileURL(file).href,
+    ], { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] });
+    assert.equal(result.match(/<body>([\s\S]*?)<\/body>/)?.[1].slice(0, 200), 'resize passed');
+  });
+
   test('each language page declares its language and links the other', () => {
     for (const lang of LANGS) {
       const html = pages[`${lang.code}/index.html`];

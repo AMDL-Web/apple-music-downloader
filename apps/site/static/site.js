@@ -78,7 +78,10 @@
   function measureFeatures() {
     const space = innerHeight - stage.offsetHeight;
     const pin = Math.max(0, Math.floor(space / 2));
-    stride = reduced.matches || space < 0 ? 0 : Math.round(Math.max(400, Math.min(800, innerHeight * .8)));
+    // A phone's address bar can change innerHeight mid-gesture. Keep chapter
+    // boundaries a fixed distance apart in the single-column layout.
+    const interval = innerWidth <= 760 ? 600 : Math.round(Math.max(400, Math.min(800, innerHeight * .8)));
+    stride = reduced.matches || space < 0 ? 0 : interval;
     feature.classList.toggle('pinned', !!stride);
     feature.style.setProperty('--pin', (stride ? pin : 0) + 'px');
     feature.style.setProperty('--travel', stride * (last + 1) + 'px');
@@ -122,7 +125,7 @@
       if (chapters) {
         current = tabs.indexOf(tab);
         chapters.classList.toggle('back', previous > current);
-        if (stride && !scrolling) {
+        if (stride && !scrolling && previous !== current) {
           // Jump directly to the requested chapter without playing the ones in between.
           scrollTo({ top: boundary + stride * (current + .5), behavior: 'instant' });
           updateFeatures();
