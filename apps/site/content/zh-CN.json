@@ -282,7 +282,7 @@
     "terminal": "命令行和终端界面",
     "hooks": "自动化钩子",
     "agents": {
-      "tools": "全部 73 项 MCP 能力",
+      "tools": "全部 84 项 MCP 能力",
       "groups": {
         "catalog": "曲库与音质",
         "jobs": "下载任务",

@@ -280,18 +280,19 @@ func IsOverviewMilestone(eventType EventType) bool {
 type StateDomain string
 
 const (
-	StateAccounts    StateDomain = "accounts"
-	StateConfig      StateDomain = "config"
-	StateWrapper     StateDomain = "wrapper"
-	StateLibrarySync StateDomain = "library_sync"
-	StateHooks       StateDomain = "hooks"
-	StateRules       StateDomain = "rules"
-	StateStats       StateDomain = "stats"
-	StateLogs        StateDomain = "logs"
-	StateSystem      StateDomain = "system"
-	StateUpgrades    StateDomain = "upgrades"
-	StateThemes      StateDomain = "themes"
-	StateDRM         StateDomain = "drm"
+	StateAccounts     StateDomain = "accounts"
+	StateConfig       StateDomain = "config"
+	StateWrapper      StateDomain = "wrapper"
+	StateLibrarySync  StateDomain = "library_sync"
+	StateHooks        StateDomain = "hooks"
+	StateRules        StateDomain = "rules"
+	StateStats        StateDomain = "stats"
+	StateLogs         StateDomain = "logs"
+	StateSystem       StateDomain = "system"
+	StateUpgrades     StateDomain = "upgrades"
+	StateThemes       StateDomain = "themes"
+	StateDRM          StateDomain = "drm"
+	StateCloudLibrary StateDomain = "cloud_library"
 )
 
 // StateDomains is every control-plane invalidation domain the backend emits.
@@ -309,6 +310,7 @@ var StateDomains = []StateDomain{
 	StateUpgrades,
 	StateThemes,
 	StateDRM,
+	StateCloudLibrary,
 }
 
 // StateInvalidation is the payload of a state_invalidated feed message: the

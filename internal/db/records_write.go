@@ -17,10 +17,14 @@ import (
 // would race with: reset and delete. Pause the record first.
 var ErrRunActive = errors.New("record has an active run")
 
+// ErrAlbumExists prevents a create-only request from changing existing overrides.
+var ErrAlbumExists = errors.New("album record already exists")
+
 // AlbumAdd is one add of an album record: an album link, a search hit, the
 // library monitor, an artist link, or a song whose album is known.
 type AlbumAdd struct {
-	ID string
+	CreateOnly bool
+	ID         string
 	// WantedAll marks the whole album wanted; otherwise only SongIDs are.
 	WantedAll bool
 	// SongIDs are tracks wanted one by one. A song not yet in the track list
@@ -75,6 +79,13 @@ type MusicVideoAdd struct {
 // unresolved when it is new; ApplyAlbumRead resolves it.
 func (s *Store) AddAlbum(ctx context.Context, add AlbumAdd) (domain.Album, error) {
 	return withTx(ctx, s.db, func(tx *sql.Tx) (domain.Album, error) {
+		if add.CreateOnly {
+			if _, err := getAlbum(ctx, tx, add.ID); err == nil {
+				return domain.Album{}, ErrAlbumExists
+			} else if !errors.Is(err, ErrRecordNotFound) {
+				return domain.Album{}, err
+			}
+		}
 		if err := upsertRecord(ctx, tx, domain.ResourceAlbum, add.ID, add.Source, add.Priority, add.Overrides, add.Paused, add.Storefront, add.Now); err != nil {
 			return domain.Album{}, err
 		}

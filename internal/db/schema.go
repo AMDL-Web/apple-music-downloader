@@ -49,6 +49,7 @@ var migrations = []migrationStep{
 	{17, 18, migrateTo18}, // composite ordering index on apple_library_items(account_id, kind, add_order DESC, name COLLATE NOCASE ASC, item_id ASC)
 	{18, 19, migrateTo19}, // materialized and indexed activity_at on albums, playlists, and music_videos with runs triggers
 	{19, 20, migrateTo20}, // uploaded flag on apple_library_items and apple_library_playlist_tracks
+	{20, 21, migrateTo21}, // cloud library jobs, account identity and dedupe ledger
 }
 
 // latestSchemaVersion is the user_version a database has after Open.

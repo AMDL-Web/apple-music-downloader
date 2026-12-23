@@ -34,7 +34,7 @@ write it lists the offending keys, on a failed `POST /lookup` it holds the parse
 | 401 | `authentication_failed`, `session_expired`, `reauth_required` |
 | 404 | `route_not_found`, `job_not_found`, `login_not_found`, `account_not_found`, `catalog_not_found`, `hook_not_found`, `resource_not_found` (no record or pending add) |
 | 405 | `method_not_allowed`, with an `Allow` header |
-| 409 | `job_active`, `job_not_retryable`, `job_not_cancellable`, `job_not_queued`, `duplicate_active`, `already_logged_in`, `login_pending`, `account_limit_reached`, `device_limit_reached`, `hook_read_only`, `apple_library_sync_running`, `run_active`, `main_not_done`, `quality_present`, `check_running` |
+| 409 | `job_active`, `job_not_retryable`, `job_not_cancellable`, `job_not_queued`, `duplicate_active`, `already_logged_in`, `login_pending`, `account_limit_reached`, `device_limit_reached`, `hook_read_only`, `apple_library_sync_running`, `run_active`, `main_not_done`, `quality_present`, `check_running`, `manual_token_forbidden`, `no_source_account` |
 | 413 | `request_too_large` (JSON bodies are capped at 1 MiB, except rule check and import which allow 2 MiB plus 1 KiB for escaping and framing) |
 | 422 | `invalid_overrides`, `config_key_not_mutable`, `invalid_config`, `invalid_hook`, `invalid_hooks_file`, `no_urls_accepted` |
 | 429 | `upstream_rate_limited` (Apple returned 429; forwards `Retry-After`) |
@@ -706,7 +706,7 @@ event_id, status_counts}`, after a `record_changed` of a record that is gone) an
 `check_updated` (`{type, check, event_id, status_counts}`, a disk check that
 started, moved on or ended; no event, so it carries the `event_id` already reached), and
 `state_invalidated` (`{type, invalidation: {domain, rev}, event_id, status_counts}`, a
-control-plane invalidation beacon for `accounts`, `config`, `wrapper`, `library_sync`,
+control-plane invalidation beacon for `cloud_library`, `accounts`, `config`, `wrapper`, `library_sync`,
 `hooks`, `stats`, `logs`, `system`, or `upgrades`; no persisted event, so it carries the
 `event_id` already reached and clients refresh only the affected endpoint(s) they display,
 invalidating cached control-plane state on reconnect);
@@ -1195,6 +1195,41 @@ Clears one account's anchor (`account` is optional; absent is the default accoun
 `404 account_not_found`). The answer is `account`, `cleared` and the new `status`. The next pass re-anchors to the library **as it stands then** and
 submits **nothing** — this is "forget history", not "replay history". To re-download an
 album, `POST /api/v1/downloads` it. See [automation.md](automation.md).
+
+## Cloud library
+
+Use the exact `account_id` from `GET /api/v1/accounts`. These endpoints access the
+account's live cloud library through its native session. They reject region and email
+aliases. AMP writes require a native token and reject manual overrides.
+
+| Under `/api/v1/cloud-library` | Operation |
+| --- | --- |
+| `GET /tracks?account_id=…` | List tracks and the current revision. Set `uploaded_only=true` to limit the results to uploads. |
+| `PATCH /tracks` | Submit `account_id` and `edits`, each identifying a `cloud_id` and the fields to change. |
+| `DELETE /tracks` | Submit `account_id`, numeric `cloud_ids` and a mode of `everywhere` or `honor_user_setting`. |
+| `POST /uploads` | Queue server-side `paths` or a `library` selection with `kind`, `id` and optional `song_ids`. |
+| `POST /uploads/file` | Stream one audio file up to 200 MiB with multipart fields `account_id` and `file`. |
+| `POST /transfers/preview` | Send `account_id` and an Apple Music `url` for a read-only per-track plan. |
+| `POST /transfers` | Start the transfer with the same request. The source storefront must have an active account. |
+| `GET /jobs`, `GET /jobs/{job_id}` | List local cloud jobs or read one with its track outcomes. |
+| `POST /jobs/{job_id}/cancel`, `POST /jobs/{job_id}/retry` | Cancel an active job or resume a failed or cancelled one. |
+| `DELETE /jobs/{job_id}` | Remove a finished job and any staged files. The tracks remain on Apple Music. |
+
+Multipart uploads also accept `strict_mp4_padding` and `allow_duplicate` as `true` or
+`false`, a `metadata` JSON string up to 64 KiB (for example `{"title":"Track title"}`),
+and an `artwork` JPEG or PNG file up to 32 MiB. Oversized metadata, audio or artwork
+returns 413. Padding defaults to on for AAC in MP4 and off for other formats.
+
+Uploads, transfers and retries return 202 with the job. Failed and cancelled multipart
+uploads retain the staged audio and artwork for retries. Success or deleting the job
+removes both files.
+
+Transfers prefer playable catalog matches in the target region. By default, missing
+tracks use `strict_aac` and `temp_only`. Use `local_copy: keep_local` to reuse or save a
+local copy. Check the item's reason for a fallback to temporary storage. Direct
+`lossless_alac` uploads are unofficial and may be incompatible with some clients.
+Choose either `target_playlist_id` or `create_playlist_name` to append tracks in source
+order. A retry checks existing playlist membership and reconciles unconfirmed uploads.
 
 ## Apple library
 

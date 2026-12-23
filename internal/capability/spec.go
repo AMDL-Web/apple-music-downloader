@@ -365,3 +365,15 @@ func scalar(v any) string {
 	}
 	return fmt.Sprint(v)
 }
+
+// ExactAccount reports operations where translating an alias would change
+// the target of a cloud library read or mutation.
+func (o Operation) ExactAccount() bool {
+	return strings.HasPrefix(o.Path, "/api/v1/cloud-library/")
+}
+
+// IntegerArray distinguishes numeric IDs from string lists on the wire.
+func (f Field) IntegerArray() bool {
+	items, _ := f.Schema["items"].(map[string]any)
+	return f.Schema["type"] == "array" && items["type"] == "integer"
+}

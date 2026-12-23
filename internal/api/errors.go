@@ -40,14 +40,16 @@ const (
 	// 405
 	CodeMethodNotAllowed ErrorCode = "method_not_allowed"
 	// 409
-	CodeRuleAlreadyExists ErrorCode = "rule_already_exists"
-	CodeJobActive         ErrorCode = "job_active"
-	CodeJobNotRetryable   ErrorCode = "job_not_retryable"
-	CodeJobNotCancellable ErrorCode = "job_not_cancellable"
-	CodeJobNotQueued      ErrorCode = "job_not_queued"
-	CodeDuplicateActive   ErrorCode = "duplicate_active"
-	CodeAlreadyLoggedIn   ErrorCode = "already_logged_in"
-	CodeLoginPending      ErrorCode = "login_pending"
+	CodeRuleAlreadyExists    ErrorCode = "rule_already_exists"
+	CodeJobActive            ErrorCode = "job_active"
+	CodeJobNotRetryable      ErrorCode = "job_not_retryable"
+	CodeJobNotCancellable    ErrorCode = "job_not_cancellable"
+	CodeManualTokenForbidden ErrorCode = "manual_token_forbidden"
+	CodeNoSourceAccount      ErrorCode = "no_source_account"
+	CodeJobNotQueued         ErrorCode = "job_not_queued"
+	CodeDuplicateActive      ErrorCode = "duplicate_active"
+	CodeAlreadyLoggedIn      ErrorCode = "already_logged_in"
+	CodeLoginPending         ErrorCode = "login_pending"
 	// CodeAccountLimit: the wrapper holds its most accounts (10).
 	CodeAccountLimit ErrorCode = "account_limit_reached"
 	// CodeDeviceLimitReached: Apple's 10-device slot limit (3058) was hit.

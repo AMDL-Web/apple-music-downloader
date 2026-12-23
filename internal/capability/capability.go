@@ -182,6 +182,17 @@ var All = []Capability{
 		Summary:     "Forget an account's library watcher anchor (--account an id, Apple ID or region; the default account without it); the next pass re-anchors and submits nothing",
 		ToolSummary: "Forget an account's library watcher anchor (account: an id from list_accounts, or a region; omit for the default account); the next pass re-anchors without submitting historical albums",
 		Examples:    []string{"amdl library sync reset --account jp"}},
+	{Command: "cloud tracks", Tool: "list_cloud_library_tracks", Group: "apple", Ops: []string{"listCloudLibraryTracks"}, Safety: Read, Summary: "List cloud library tracks for an exact account ID"},
+	{Command: "cloud edit", Tool: "edit_cloud_library_tracks", Group: "apple", Ops: []string{"editCloudLibraryTracks"}, Safety: Write, Summary: "Edit metadata on cloud library tracks"},
+	{Command: "cloud delete", Tool: "delete_cloud_library_tracks", Group: "apple", Ops: []string{"deleteCloudLibraryTracks"}, Safety: Destructive, Summary: "Delete tracks from an Apple Music cloud library"},
+	{Command: "cloud upload", Tool: "create_cloud_library_upload", Group: "apple", Ops: []string{"createCloudLibraryUpload"}, Safety: Write, Summary: "Upload audio from server paths or local library records"},
+	{Command: "cloud transfer-preview", Tool: "preview_cloud_library_transfer", Group: "apple", Ops: []string{"previewCloudLibraryTransfer"}, Safety: Read, Args: []string{"url"}, Summary: "Preview cross-region catalog matches and uploads without writing"},
+	{Command: "cloud transfer", Tool: "create_cloud_library_transfer", Group: "apple", Ops: []string{"createCloudLibraryTransfer"}, Safety: Write, Args: []string{"url"}, Summary: "Transfer an Apple Music link to the specified account"},
+	{Command: "cloud jobs", Tool: "list_cloud_library_jobs", Group: "apple", Ops: []string{"listCloudLibraryJobs"}, Safety: Read, Summary: "List local cloud upload and transfer jobs"},
+	{Command: "cloud job", Tool: "get_cloud_library_job", Group: "apple", Ops: []string{"getCloudLibraryJob"}, Safety: Read, Args: []string{"job_id"}, Summary: "Show the state of each track in a cloud job"},
+	{Command: "cloud delete-job", Tool: "delete_cloud_library_job", Group: "apple", Ops: []string{"deleteCloudLibraryJob"}, Safety: Destructive, Args: []string{"job_id"}, Summary: "Delete a finished cloud job and its staged files"},
+	{Command: "cloud cancel", Tool: "cancel_cloud_library_job", Group: "apple", Ops: []string{"cancelCloudLibraryJob"}, Safety: Write, Args: []string{"job_id"}, Summary: "Cancel a queued or running cloud job"},
+	{Command: "cloud retry", Tool: "retry_cloud_library_job", Group: "apple", Ops: []string{"retryCloudLibraryJob"}, Safety: Write, Args: []string{"job_id"}, Summary: "Resume a cloud upload or transfer from its last saved track"},
 	{Command: "apple-library list", Tool: "list_apple_library", Group: "apple", Ops: []string{"listAppleLibrary"}, Safety: Read, Args: []string{"kind"},
 		Summary:     "List the albums, songs, playlists or artists in your Apple Music account library, from the local copy",
 		ToolSummary: "List one kind (albums, songs, playlists or artists) of an Apple Music account's library from amdl's local copy: {kind, items: [{id, catalog_id, url, name, artist_name, ...}], total, offset, synced_at}; account (an id from list_accounts, or a region) picks the account, the default without it; submit an item's url to start_download",
@@ -375,6 +386,7 @@ var All = []Capability{
 
 // NotExposed lists the operations no capability calls, with the reason.
 var NotExposed = map[string]string{
+	"uploadCloudLibraryFile": "Streaming multipart binary input is available through the HTTP client.",
 	"getMediaCDNOptimize":    "interactive Settings UI polling endpoint for the inline media CDN edge optimizer",
 	"startMediaCDNOptimize":  "interactive Settings UI action for discovering and benchmarking media CDN edges",
 	"cancelMediaCDNOptimize": "interactive Settings UI cancel helper paired with startMediaCDNOptimize",

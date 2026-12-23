@@ -63,6 +63,8 @@ func TestCommandsSendTheirRequests(t *testing.T) {
 		errCode string
 		stderr  string
 	}{
+		{args: []string{"cloud", "delete", "--account-id", "jp", "--cloud-ids", "2,42", "--mode", "everywhere", "--yes"}, want: []string{`DELETE /api/v1/cloud-library/tracks {"account_id":"jp","cloud_ids":[2,42],"mode":"everywhere"}`}},
+		{args: []string{"cloud", "edit", "--account-id", "jp", "--edits", `[{"cloud_id":42,"title":"Title"}]`}, want: []string{`PATCH /api/v1/cloud-library/tracks {"account_id":"jp","edits":[{"cloud_id":42,"title":"Title"}]}`}},
 		{args: []string{"search", "igor tyler", "--types", "albums", "--limit", "3"},
 			want: []string{"GET /api/v1/search?limit=3&term=igor+tyler&types=albums"}},
 		// --storefront reaches the catalog routes; without it the default

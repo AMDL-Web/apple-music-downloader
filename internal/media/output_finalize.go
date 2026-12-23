@@ -536,6 +536,9 @@ func (d *Downloader) recordALACDamage(ctx context.Context, out trackOutput, dmg 
 	}
 	cp := dmg.Clone()
 	out.item.ALACDamage = cp
+	if out.reporter == nil {
+		return
+	}
 	extra := map[string]any{
 		"patched_packets":       cp.PatchedPackets,
 		"damaged_escape_frames": cp.DamagedEscapeFrames,
