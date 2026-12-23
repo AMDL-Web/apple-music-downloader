@@ -227,8 +227,11 @@ func TestDesktopRulePickerFooterGap(t *testing.T) {
 			continue
 		}
 		picker, ok := tt.AccessByRole(ui.RoleScroll, "")
-		if !ok || abs32(cancel.Bounds.Y-picker.Bounds.Y-picker.Bounds.H-18) > .5 {
-			t.Errorf("%g: picker %v to footer %v, want 16 DIP gap plus 2 DIP inset", w, picker.Bounds, cancel.Bounds)
+		// dialogScroll expands the scroll clip box by dialogFocusRingBleed on each side
+		// without moving the inner preset cards.
+		pickerContentBottom := picker.Bounds.Y + picker.Bounds.H - dialogFocusRingBleed
+		if !ok || abs32(cancel.Bounds.Y-pickerContentBottom-18) > .5 {
+			t.Errorf("%g: picker %v (content bottom %.1f) to footer %v, want 16 DIP gap plus 2 DIP inset", w, picker.Bounds, pickerContentBottom, cancel.Bounds)
 		}
 	}
 }

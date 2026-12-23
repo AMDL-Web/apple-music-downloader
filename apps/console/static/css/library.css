@@ -417,6 +417,8 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  margin: -4px;
+  padding: 4px;
 }
 
 .cloud-content > * {

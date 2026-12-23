@@ -907,6 +907,7 @@ Options:
   --locale <lang>       Locale: en, zh-Hans, zh-Hant, ja (default: en)
   --no-coverage         Disable Go compiler -coverprofile measurement on Head
   --min-diff-coverage <p> Fail if changed UI executable lines covered on GPU < p% (0..100)
+  --min-diff-stmts <n>  Minimum touched UI statements before --min-diff-coverage enforces (default: 0)
   --list-scenes         List all registered suites & auto-discovered settings sections
   --out <dir>           Directory to keep PNGs, 3-up diffs, summary.json, and report.html
   --strict              Exit 1 if any non-ignored scene differs or fails an invariant
@@ -931,6 +932,7 @@ export function parseArgs(argv) {
     locale: 'en',
     coverage: true,
     minDiffCoverage: null,
+    minDiffStmts: 0,
     listScenes: false,
     out: null,
     strict: false,
@@ -954,6 +956,7 @@ export function parseArgs(argv) {
     else if (a === '--locale') opts.locale = argv[++i];
     else if (a === '--no-coverage') opts.coverage = false;
     else if (a === '--min-diff-coverage') opts.minDiffCoverage = Number(argv[++i]);
+    else if (a === '--min-diff-stmts') opts.minDiffStmts = Number(argv[++i]);
     else if (a === '--list-scenes') opts.listScenes = true;
     else if (a === '--out') opts.out = path.resolve(argv[++i]);
     else if (a === '--strict') opts.strict = true;
@@ -966,6 +969,27 @@ export function parseArgs(argv) {
     else throw new Error(`Unknown option: ${a} (run with --help for usage)`);
   }
   return opts;
+}
+
+export function evaluateDiffCoverageGate(changedLines, { minDiffCoverage = null, minDiffStmts = 0 } = {}) {
+  if (minDiffCoverage == null || !Number.isFinite(minDiffCoverage) || minDiffCoverage <= 0) {
+    return { failed: false, reason: null };
+  }
+  if (!changedLines || changedLines.executableTouched <= 0) {
+    return { failed: false, reason: null };
+  }
+  const minStmts = Number.isFinite(minDiffStmts) && minDiffStmts > 0 ? minDiffStmts : 0;
+  if (changedLines.executableTouched < minStmts) {
+    return { failed: false, reason: null };
+  }
+  if (changedLines.pct >= minDiffCoverage) {
+    return { failed: false, reason: null };
+  }
+  const thresholdNote = minStmts > 0 ? ` (min ${minDiffCoverage}% when >= ${minStmts} touched stmts)` : ` (min ${minDiffCoverage}%)`;
+  return {
+    failed: true,
+    reason: `changed UI lines covered on GPU = ${changedLines.pct}% (${changedLines.coveredTouched}/${changedLines.executableTouched} stmts)${thresholdNote} — add or extend scenes in apps/desktop/internal/ui/gpu_visual_diff_suites_test.go so new/changed desktop UI executes on the hardware GPU.`,
+  };
 }
 
 export function matchSceneIgnore(rec, ignoreSet, matchedIgnores) {
@@ -1239,12 +1263,11 @@ export async function runGpuVisualDiff(opts) {
       };
     }
 
-    const diffCovFailed = Boolean(
-      opts.minDiffCoverage != null &&
-      coverage?.changedLines &&
-      coverage.changedLines.executableTouched > 0 &&
-      coverage.changedLines.pct < opts.minDiffCoverage,
-    );
+    const diffCovGate = evaluateDiffCoverageGate(coverage?.changedLines, {
+      minDiffCoverage: opts.minDiffCoverage,
+      minDiffStmts: opts.minDiffStmts,
+    });
+    const diffCovFailed = diffCovGate.failed;
 
     const counts = {
       total: sceneResults.length,
@@ -1278,6 +1301,7 @@ export async function runGpuVisualDiff(opts) {
         base: baseRun ? Math.round(baseRun.manifest.totalMs) : 0,
       },
       coverage,
+      diffCovGate,
       outDir: outRoot,
       counts,
       scenes: sceneResults,
@@ -1329,6 +1353,9 @@ function printHumanSummary(summary) {
         console.log(`    - ${blk}`);
       }
     }
+  }
+  if (summary.diffCovGate?.failed) {
+    console.log(`  FAIL [diff-coverage] ${summary.diffCovGate.reason}`);
   }
   console.log('');
   for (const sc of summary.scenes) {

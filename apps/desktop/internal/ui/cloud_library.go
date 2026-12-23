@@ -129,7 +129,7 @@ func (a *App) cloudDialog() {
 			if p.b == nil {
 				return
 			}
-			ui.ScrollView().Key("cloud-body").Style(style.Width(style.Fill), style.Shrink(1), style.MinHeight(0)).Children(func() {
+			dialogScroll("cloud-body", style.Shrink(1), style.MinHeight(0)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
 					switch p.tab {
 					case cloudUpload:

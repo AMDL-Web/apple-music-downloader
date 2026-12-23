@@ -597,7 +597,7 @@ func (a *App) deviceSlotsDialog() {
 			case ds.List != nil && len(ds.List.Slots) == 0:
 				ui.Text(locales.AccountDevicesEmpty()).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.Padding(12, 0))
 			case ds.List != nil:
-				ui.ScrollView().Style(style.MaxHeight(320)).Children(func() {
+				dialogScroll("account-devices-scroll", style.MaxHeight(320)).Children(func() {
 					ui.Column().Style(style.Gap(6)).Children(func() {
 						for _, slot := range ds.List.Slots {
 							sl := slot

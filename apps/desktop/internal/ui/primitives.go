@@ -34,6 +34,7 @@ import (
 //     button / buttonOff / buttonRoom / buttonRooms  parts.go
 //     pill / tag / regionTag              parts.go
 //     a.dialogBase(openSig, build)        scroll.go             float wallpaperGlass modal container (never ui.Dialog directly)
+//     dialogScroll(key, extra...)         scroll.go             dialog/sheet/popover ScrollView with 3 DIP outward focus-ring bleed (never bare ui.ScrollView)
 //     a.glassSurface(el)                  theme.go              wallpaper translucent surface treatment
 //     a.revealMotion / a.settingsReveal   settings_controls.go  in-flow smooth reveal/collapse motion
 //

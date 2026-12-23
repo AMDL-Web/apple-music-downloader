@@ -6,6 +6,7 @@ import {
   decodePNG,
   diffSceneMetadata,
   encodePNG,
+  evaluateDiffCoverageGate,
   matchSceneIgnore,
   parseArgs,
   parseCoverProfile,
@@ -180,5 +181,36 @@ test('resolveCompilePair gracefully degrades to Head-only when old Base fails to
   assert.equal(bothOk.baseFallback, null);
 
   const headFail = { status: 'rejected', reason: new Error('Head syntax error') };
+  assert.equal(headFail.status, 'rejected');
   assert.throws(() => resolveCompilePair(headFail, ok), /Head syntax error/);
+});
+
+test('evaluateDiffCoverageGate blocks unexercised new UI dialogs while ignoring tiny edits below minDiffStmts', () => {
+  // Negative example: new 250-statement dialog with 0% GPU coverage fails.
+  const missedDialog = evaluateDiffCoverageGate(
+    { executableTouched: 250, coveredTouched: 0, pct: 0 },
+    { minDiffCoverage: 20, minDiffStmts: 20 },
+  );
+  assert.equal(missedDialog.failed, true);
+  assert.match(missedDialog.reason, /gpu_visual_diff_suites_test\.go/);
+
+  // Small 8-statement error-path edit below minDiffStmts does not false-positive.
+  const tinyEdit = evaluateDiffCoverageGate(
+    { executableTouched: 8, coveredTouched: 0, pct: 0 },
+    { minDiffCoverage: 20, minDiffStmts: 20 },
+  );
+  assert.equal(tinyEdit.failed, false);
+
+  // Adequately covered UI change passes.
+  const covered = evaluateDiffCoverageGate(
+    { executableTouched: 250, coveredTouched: 180, pct: 72 },
+    { minDiffCoverage: 20, minDiffStmts: 20 },
+  );
+  assert.equal(covered.failed, false);
+
+  // Disabled gate (0 or null) passes.
+  assert.equal(
+    evaluateDiffCoverageGate({ executableTouched: 250, coveredTouched: 0, pct: 0 }, { minDiffCoverage: 0, minDiffStmts: 20 }).failed,
+    false,
+  );
 });

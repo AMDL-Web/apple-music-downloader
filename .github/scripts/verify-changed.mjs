@@ -660,6 +660,29 @@ async function runPlan(plan) {
   return 0;
 }
 
+export const DEFAULT_GPU_DIFF_MIN_COVERAGE = 20;
+export const DEFAULT_GPU_DIFF_MIN_STMTS = 20;
+
+export function buildGpuVisualDiffArgs(diffScript, {
+  baseRef = null,
+  minDiffCoverage = DEFAULT_GPU_DIFF_MIN_COVERAGE,
+  minDiffStmts = DEFAULT_GPU_DIFF_MIN_STMTS,
+} = {}) {
+  const diffArgs = [diffScript, '--scenes', 'desktop'];
+  if (baseRef) {
+    diffArgs.push('--base', baseRef);
+    if (Number.isFinite(minDiffCoverage) && minDiffCoverage > 0) {
+      diffArgs.push('--min-diff-coverage', String(minDiffCoverage));
+      if (Number.isFinite(minDiffStmts) && minDiffStmts > 0) {
+        diffArgs.push('--min-diff-stmts', String(minDiffStmts));
+      }
+    }
+  } else {
+    diffArgs.push('--self-only');
+  }
+  return diffArgs;
+}
+
 export function parseGpuVisualDiffSummary(output) {
   const text = String(output || '');
   const lines = text.split('\n');
@@ -827,12 +850,15 @@ export async function runVerifyGpu(required, opts = {}) {
   let diffComplete = false;
   let diffParsed = null;
   if (diffScript && existsSync(diffScript)) {
-    const diffArgs = [diffScript, '--scenes', 'desktop'];
-    if (baseRef) {
-      diffArgs.push('--base', baseRef);
-    } else {
-      diffArgs.push('--self-only');
-    }
+    const minCovEnv = process.env.AMDL_GPU_DIFF_MIN_COV;
+    const minDiffCoverage = minCovEnv !== undefined && minCovEnv !== ''
+      ? Number(minCovEnv)
+      : DEFAULT_GPU_DIFF_MIN_COVERAGE;
+    const diffArgs = buildGpuVisualDiffArgs(diffScript, {
+      baseRef,
+      minDiffCoverage,
+      minDiffStmts: DEFAULT_GPU_DIFF_MIN_STMTS,
+    });
     const gd = await runCmd('gpu-visual-diff', process.execPath, diffArgs, { capture: true });
     if (gd.code !== 0) {
       invalidatePriorPass();
