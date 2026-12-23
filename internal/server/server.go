@@ -72,6 +72,7 @@ type LocalLibrary struct {
 	// In-process account credential helpers (never exposed over HTTP).
 	ExportAccountFiles func(selector string) (amcore.AccountFiles, error)
 	ImportAccountFiles func(ctx context.Context, files amcore.AccountFiles, overwrite bool) (amcore.AccountInfo, error)
+	ImportWrapperDir   func(ctx context.Context, srcDir string, overwrite bool) (amcore.WrapperImportResult, error)
 	ResetLockedAccount func(ctx context.Context, selector string) error
 }
 
@@ -693,6 +694,20 @@ func Run(ctx context.Context, opts Options) (err error) {
 				}
 				hub.Invalidate(domain.StateWrapper, domain.StateAccounts, domain.StateSystem)
 				return info, nil
+			},
+			ImportWrapperDir: func(callCtx context.Context, srcDir string, overwrite bool) (amcore.WrapperImportResult, error) {
+				res, err := wrapperClient.ImportWrapperDir(callCtx, srcDir, overwrite)
+				if err != nil {
+					return amcore.WrapperImportResult{}, err
+				}
+				if res.Account.ID != "" {
+					tokens.RefreshAccount(res.Account.ID)
+				}
+				if err := accountService.Discover(callCtx); err != nil {
+					accountService.Nudge()
+				}
+				hub.Invalidate(domain.StateWrapper, domain.StateAccounts, domain.StateSystem)
+				return res, nil
 			},
 			ResetLockedAccount: func(callCtx context.Context, selector string) error {
 				if err := wrapperClient.ResetLockedAccount(selector); err != nil {

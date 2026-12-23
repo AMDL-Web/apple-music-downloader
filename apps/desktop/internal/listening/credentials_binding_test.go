@@ -31,6 +31,10 @@ func TestBindingIDRejectsStaleCredentialOpsAcrossInPlaceRestart(t *testing.T) {
 				calls++
 				return amcore.AccountInfo{ID: "acct-1", Ready: true}, nil
 			},
+			ImportWrapperDir: func(context.Context, string, bool) (amcore.WrapperImportResult, error) {
+				calls++
+				return amcore.WrapperImportResult{Account: amcore.AccountInfo{ID: "acct-1", Ready: true}}, nil
+			},
 			ResetLockedAccount: func(context.Context, string) error {
 				calls++
 				return nil
@@ -65,6 +69,9 @@ func TestBindingIDRejectsStaleCredentialOpsAcrossInPlaceRestart(t *testing.T) {
 		if _, err := lib.ImportAccountFiles(t.Context(), badID, amcore.AccountFiles{}, true); !errors.Is(err, ErrBackendChanged) {
 			t.Errorf("ImportAccountFiles(%d) err = %v, want ErrBackendChanged", badID, err)
 		}
+		if _, err := lib.ImportWrapperDir(t.Context(), badID, "/tmp/wrapper", true); !errors.Is(err, ErrBackendChanged) {
+			t.Errorf("ImportWrapperDir(%d) err = %v, want ErrBackendChanged", badID, err)
+		}
 		if err := lib.ResetLockedAccount(t.Context(), badID, "acct-1"); !errors.Is(err, ErrBackendChanged) {
 			t.Errorf("ResetLockedAccount(%d) err = %v, want ErrBackendChanged", badID, err)
 		}
@@ -80,10 +87,13 @@ func TestBindingIDRejectsStaleCredentialOpsAcrossInPlaceRestart(t *testing.T) {
 	if _, err := lib.ImportAccountFiles(t.Context(), id2, amcore.AccountFiles{}, false); err != nil {
 		t.Fatalf("ImportAccountFiles(id2): %v", err)
 	}
+	if _, err := lib.ImportWrapperDir(t.Context(), id2, "/tmp/wrapper", false); err != nil {
+		t.Fatalf("ImportWrapperDir(id2): %v", err)
+	}
 	if err := lib.ResetLockedAccount(t.Context(), id2, "acct-1"); err != nil {
 		t.Fatalf("ResetLockedAccount(id2): %v", err)
 	}
-	if calls != 3 {
-		t.Fatalf("current binding invoked %d callbacks, want 3", calls)
+	if calls != 4 {
+		t.Fatalf("current binding invoked %d callbacks, want 4", calls)
 	}
 }

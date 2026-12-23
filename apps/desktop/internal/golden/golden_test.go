@@ -669,6 +669,7 @@ func (actions) ImportPortableConfig(func(client.ConfigImportResult, bool, string
 func (actions) CanManageLocalCredentials() bool                                    { return false }
 func (actions) ExportAccountBundle(string, string, func(string, string))           {}
 func (actions) ImportAccountBundle(func(appui.AccountImportResult))                {}
+func (actions) ImportWrapperDir(func(appui.AccountImportResult))                   {}
 func (actions) ResetLockedAccount(string, func(string))                            {}
 func (actions) CLIStatus() cliinstall.Status {
 	return cliinstall.Status{State: cliinstall.StateNotInstalled}

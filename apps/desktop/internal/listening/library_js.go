@@ -34,6 +34,9 @@ func (*Library) ExportAccountFiles(uint64, string) (amcore.AccountFiles, error) 
 func (*Library) ImportAccountFiles(context.Context, uint64, amcore.AccountFiles, bool) (amcore.AccountInfo, error) {
 	return amcore.AccountInfo{}, errors.ErrUnsupported
 }
+func (*Library) ImportWrapperDir(context.Context, uint64, string, bool) (amcore.WrapperImportResult, error) {
+	return amcore.WrapperImportResult{}, errors.ErrUnsupported
+}
 func (*Library) ResetLockedAccount(context.Context, uint64, string) error {
 	return errors.ErrUnsupported
 }

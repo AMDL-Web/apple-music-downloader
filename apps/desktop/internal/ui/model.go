@@ -107,6 +107,9 @@ type Actions interface {
 	// ImportAccountBundle opens a native file picker (.zip or raw .json files)
 	// and imports the account in-process.
 	ImportAccountBundle(done func(res AccountImportResult))
+	// ImportWrapperDir opens a native folder picker for a legacy Wrapper or
+	// Native Lite data directory and imports the account in-process.
+	ImportWrapperDir(done func(res AccountImportResult))
 	// ResetLockedAccount explicitly removes confirmed credential files for a
 	// locked account in-process so the user can sign in again.
 	ResetLockedAccount(selector string, done func(errText string))
@@ -151,6 +154,7 @@ type AccountImportResult struct {
 	AccountID      string
 	AccountName    string
 	Region         string
+	Warnings       []string
 	Err            string
 	RetryOverwrite func(done func(AccountImportResult))
 }

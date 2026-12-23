@@ -18,6 +18,12 @@ func (a *App) ImportAccountBundle(done func(res appui.AccountImportResult)) {
 	}
 }
 
+func (a *App) ImportWrapperDir(done func(res appui.AccountImportResult)) {
+	if done != nil {
+		done(appui.AccountImportResult{Err: "local wrapper import is unavailable in the browser"})
+	}
+}
+
 func (a *App) ResetLockedAccount(_ string, done func(errText string)) {
 	if done != nil {
 		done("local credential reset is unavailable in the browser")
