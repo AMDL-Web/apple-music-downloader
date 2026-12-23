@@ -771,3 +771,43 @@ test("finishJob settles cleanly when MessageChannel yield fires during ZIP prep"
   assert.equal(entries[0].crc, zlib.crc32(payload) >>> 0);
   assert.deepEqual(entries[0].payload, payload);
 });
+
+test("browser-fs syncs permission revocation on visibilitychange and falls back on stale handles", async () => {
+  let perm = "granted";
+  let picks = 0;
+  const listeners = new Map();
+  const stale = {
+    name: "AMDL",
+    async queryPermission() { return perm; },
+    async requestPermission() { throw new Error("NotFoundError"); },
+  };
+  const fresh = {
+    name: "AMDL-Fresh",
+    async queryPermission() { return "granted"; },
+    async requestPermission() { return "granted"; },
+  };
+  const doc = {
+    visibilityState: "visible",
+    addEventListener(type, fn) { listeners.set(type, fn); },
+  };
+  const { api } = loadBrowserFS({
+    window: {
+      showDirectoryPicker: async () => (++picks === 1 ? stale : fresh),
+      addEventListener() {},
+    },
+    document: doc,
+  });
+  await api.ready;
+  await api.pickMusicDirectory();
+  assert.equal(api.getStatus().dirState, "granted");
+
+  perm = "prompt";
+  listeners.get("visibilitychange")();
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(api.getStatus().dirState, "prompt");
+
+  await api.resumeMusicDirectory();
+  assert.equal(picks, 2);
+  assert.equal(api.getStatus().dirState, "granted");
+  assert.equal(api.getStatus().dirName, "AMDL-Fresh");
+});

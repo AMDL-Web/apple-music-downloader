@@ -223,6 +223,7 @@ func (a *App) View() {
 	})
 	a.registerDarkMemo(c)
 	a.bindNowHandoff(c)
+	a.bindBrowserFiles()
 
 	shown := func() bool {
 		return a.sidebarPushOpen()

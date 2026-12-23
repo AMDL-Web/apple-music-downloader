@@ -676,7 +676,11 @@
       saveBackground();
     });
     document.addEventListener("visibilitychange", function () {
-      if (document.visibilityState === "hidden") saveBackground();
+      if (document.visibilityState === "hidden") {
+        saveBackground();
+      } else if (document.visibilityState === "visible") {
+        refreshDirectoryPermission();
+      }
     });
   }
 
@@ -1716,7 +1720,7 @@
 
   async function pickMusicDirectory() {
     if (typeof window === "undefined" || typeof window.showDirectoryPicker !== "function") {
-      throw new Error("Local directory writing requires a Chromium desktop browser");
+      throw new Error("Local directory writing is not supported in this browser");
     }
     var handle = await window.showDirectoryPicker({ id: "amdl-music", mode: "readwrite" });
     await rememberDirectory(handle);
@@ -1726,11 +1730,53 @@
     return syncDirectory();
   }
 
+  function refreshDirectoryPermission() {
+    var handle = musicDirHandle;
+    if (!handle || typeof handle.queryPermission !== "function") return;
+    Promise.resolve()
+      .then(function () { return handle.queryPermission({ mode: "readwrite" }); })
+      .then(function (perm) {
+        if (handle !== musicDirHandle) return;
+        var nextState = perm === "granted" ? "granted" : "prompt";
+        if (nextState === musicDirState) return;
+        musicDirState = nextState;
+        if (nextState === "granted") {
+          syncDirectory();
+          return;
+        }
+        emitChange();
+      })
+      .catch(function () {
+        if (handle !== musicDirHandle || musicDirState === "prompt") return;
+        musicDirState = "prompt";
+        emitChange();
+      });
+  }
+
   async function resumeMusicDirectory() {
-    if (!musicDirHandle || typeof musicDirHandle.requestPermission !== "function") {
+    var handle = musicDirHandle;
+    if (!handle || typeof handle.requestPermission !== "function") {
       return pickMusicDirectory();
     }
-    var perm = await musicDirHandle.requestPermission({ mode: "readwrite" });
+    if (typeof handle.queryPermission === "function") {
+      var current = "";
+      try {
+        current = await handle.queryPermission({ mode: "readwrite" });
+      } catch (_) {
+        return pickMusicDirectory();
+      }
+      if (current === "denied") {
+        return pickMusicDirectory();
+      }
+    }
+    var perm;
+    try {
+      perm = await handle.requestPermission({ mode: "readwrite" });
+    } catch (err) {
+      if (err && err.name === "AbortError") throw err;
+      return pickMusicDirectory();
+    }
+    if (handle !== musicDirHandle) return getStatus();
     musicDirState = perm === "granted" ? "granted" : "prompt";
     if (musicDirState === "granted") {
       return syncDirectory();

@@ -8653,16 +8653,40 @@ func (msgs Messages) BrowserFilesZipOnly() string {
 	return Catalog.Format(msgs.locale, "browserFilesZipOnly", nil)
 }
 
-// BrowserFilesPrompt says "Automatic ZIP downloads until you allow access to {folder}"
+// BrowserFilesPrompt says "{folder} · Allow access again; ZIP until then"
 // in the language the app shows.
 func BrowserFilesPrompt(folder string) string {
 	return Catalog.Say("browserFilesPrompt", map[string]any{"folder": folder})
 }
 
-// BrowserFilesPrompt says "Automatic ZIP downloads until you allow access to {folder}"
+// BrowserFilesPrompt says "{folder} · Allow access again; ZIP until then"
 // in the language of msgs.
 func (msgs Messages) BrowserFilesPrompt(folder string) string {
 	return Catalog.Format(msgs.locale, "browserFilesPrompt", map[string]any{"folder": folder})
+}
+
+// BrowserFilesPromptBannerTitle says "Allow access to {folder}"
+// in the language the app shows.
+func BrowserFilesPromptBannerTitle(folder string) string {
+	return Catalog.Say("browserFilesPromptBannerTitle", map[string]any{"folder": folder})
+}
+
+// BrowserFilesPromptBannerTitle says "Allow access to {folder}"
+// in the language of msgs.
+func (msgs Messages) BrowserFilesPromptBannerTitle(folder string) string {
+	return Catalog.Format(msgs.locale, "browserFilesPromptBannerTitle", map[string]any{"folder": folder})
+}
+
+// BrowserFilesPromptBannerBody says "Re-allow after reopen; ZIP until then."
+// in the language the app shows.
+func BrowserFilesPromptBannerBody() string {
+	return Catalog.Say("browserFilesPromptBannerBody", nil)
+}
+
+// BrowserFilesPromptBannerBody says "Re-allow after reopen; ZIP until then."
+// in the language of msgs.
+func (msgs Messages) BrowserFilesPromptBannerBody() string {
+	return Catalog.Format(msgs.locale, "browserFilesPromptBannerBody", nil)
 }
 
 // BrowserFilesWriting says "Saving to {folder}"

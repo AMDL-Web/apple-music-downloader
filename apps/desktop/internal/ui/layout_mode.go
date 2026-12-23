@@ -449,6 +449,15 @@ func (a *App) mobileTabBar() {
 								return adaptiveInk.Accent, true
 							}
 						}
+						if st := a.browserFilesStatus(); st != nil {
+							s := st.Get()
+							if s.MirrorError != "" || s.ZipError != "" {
+								return adaptiveInk.Bad, true
+							}
+							if s.Supported && s.State == "prompt" {
+								return adaptiveInk.Warn, true
+							}
+						}
 						return style.Color{}, false
 					})
 				})

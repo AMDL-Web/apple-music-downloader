@@ -367,23 +367,46 @@
     },
     pickMusicDirectory: async function () {
       if (!dirSupported) {
-        throw new Error("Local directory writing requires a Chromium desktop browser");
+        throw new Error("Local directory writing is not supported in this browser");
       }
       var handle = await window.showDirectoryPicker({ id: "amdl-music", mode: "readwrite" });
       await saveDirectoryHandle(handle);
       musicDirHandle = handle;
-      updateFSStatus(Object.assign({}, fsStatus, { dirState: "granted", dirName: handle.name || "" }));
+      updateFSStatus(Object.assign({}, fsStatus, { dirState: "granted", dirName: handle.name || "", mirrorError: "" }));
       sendToWorker({ type: "fs-set-dir", handle: handle, state: "granted", supported: true });
       return fsStatus;
     },
     resumeMusicDirectory: async function () {
-      if (!musicDirHandle || typeof musicDirHandle.requestPermission !== "function") {
+      var handle = musicDirHandle;
+      if (!handle || typeof handle.requestPermission !== "function") {
         return window.__amdlFS.pickMusicDirectory();
       }
-      var perm = await musicDirHandle.requestPermission({ mode: "readwrite" });
+      if (typeof handle.queryPermission === "function") {
+        var current = "";
+        try {
+          current = await handle.queryPermission({ mode: "readwrite" });
+        } catch (_) {
+          return window.__amdlFS.pickMusicDirectory();
+        }
+        if (current === "denied") {
+          return window.__amdlFS.pickMusicDirectory();
+        }
+      }
+      var perm;
+      try {
+        perm = await handle.requestPermission({ mode: "readwrite" });
+      } catch (err) {
+        if (err && err.name === "AbortError") throw err;
+        return window.__amdlFS.pickMusicDirectory();
+      }
+      if (handle !== musicDirHandle) return fsStatus;
       var state = perm === "granted" ? "granted" : "prompt";
-      updateFSStatus(Object.assign({}, fsStatus, { dirState: state, dirName: musicDirHandle.name || "" }));
-      sendToWorker({ type: "fs-set-dir", handle: musicDirHandle, state: state, supported: true });
+      updateFSStatus(Object.assign({}, fsStatus, {
+        dirState: state,
+        dirName: handle.name || "",
+        mirrorError: state === "granted" ? "" : fsStatus.mirrorError,
+      }));
+      sendToWorker({ type: "fs-set-dir", handle: handle, state: state, supported: true });
       return fsStatus;
     },
     forgetMusicDirectory: async function () {
@@ -406,6 +429,33 @@
     },
   };
 
+  function refreshDirectoryPermission() {
+    var handle = musicDirHandle;
+    if (!dirSupported || !handle || typeof handle.queryPermission !== "function") return;
+    Promise.resolve()
+      .then(function () { return handle.queryPermission({ mode: "readwrite" }); })
+      .then(function (perm) {
+        if (handle !== musicDirHandle) return;
+        var nextState = perm === "granted" ? "granted" : "prompt";
+        if (nextState === fsStatus.dirState) return;
+        updateFSStatus(Object.assign({}, fsStatus, {
+          dirState: nextState,
+          dirName: handle.name || "",
+          mirrorError: nextState === "granted" ? "" : fsStatus.mirrorError,
+        }));
+        sendToWorker({ type: "fs-set-dir", handle: handle, state: nextState, supported: true });
+      })
+      .catch(function () {
+        if (handle !== musicDirHandle) return;
+        if (fsStatus.dirState === "prompt") return;
+        updateFSStatus(Object.assign({}, fsStatus, {
+          dirState: "prompt",
+          dirName: handle.name || "",
+        }));
+        sendToWorker({ type: "fs-set-dir", handle: handle, state: "prompt", supported: true });
+      });
+  }
+
   if (typeof window.addEventListener === "function") {
     window.addEventListener("pagehide", function () {
       sendToWorker({ type: "fs-save-bg" });
@@ -415,6 +465,8 @@
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "hidden") {
         sendToWorker({ type: "fs-save-bg" });
+      } else if (document.visibilityState === "visible") {
+        refreshDirectoryPermission();
       }
     });
   }

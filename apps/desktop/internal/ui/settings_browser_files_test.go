@@ -93,10 +93,11 @@ func TestBrowserFilesReplacePathsAndFollowPermissions(t *testing.T) {
 	}
 	a.Go(ScreenQueue)
 	tt.Frame()
-	if watches != 0 {
-		t.Fatalf("subscriptions after leaving Settings: %d", watches)
+	if watches != 1 {
+		t.Fatalf("expected single shared window subscription after leaving Settings: %d", watches)
 	}
 	state = BrowserFileStatus{State: "unsupported", Count: 1}
+	update(state)
 	a.GoSettings("files")
 	tt.Frame()
 	if watches != 1 || !tt.HasText(locales.BrowserFilesFailed()) {
@@ -104,6 +105,10 @@ func TestBrowserFilesReplacePathsAndFollowPermissions(t *testing.T) {
 	}
 	if tt.HasText(locales.FieldOverwriteLabel()) || tt.HasText(locales.BrowserFilesChoose()) || tt.HasText(locales.BrowserFilesZip()) {
 		t.Fatal("ZIP-only host showed folder controls or manual export")
+	}
+	tt.Close()
+	if watches != 0 {
+		t.Fatalf("subscriptions after closing window: %d", watches)
 	}
 }
 
@@ -200,7 +205,7 @@ func TestBrowserFileActionsFitNarrowSettings(t *testing.T) {
 			tt.SetLocale(loc)
 			tt.Frame()
 			left := float32(padCard)
-			for _, label := range []string{locales.BrowserFilesForget(), locales.BrowserFilesResume(), locales.FieldConfirmFolderVerb()} {
+			for _, label := range []string{locales.BrowserFilesForget(), locales.FieldConfirmFolderVerb(), locales.BrowserFilesResume()} {
 				r, ok := tt.Find(label)
 				if !ok || r.X < left || r.X+r.W > 320-padCard {
 					t.Fatalf("button %q missing, overlapping or clipped: %+v; left=%.1f", label, r, left)
@@ -208,5 +213,85 @@ func TestBrowserFileActionsFitNarrowSettings(t *testing.T) {
 				left = r.X + r.W
 			}
 		})
+	}
+}
+
+func TestBrowserFilesPromptBannerAndMobileUtilityRecovery(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(mode.Settings{Mode: mode.Standalone})
+	a.Store.Server.Read = time.Now()
+	state := BrowserFileStatus{Supported: true, State: "prompt", Name: "AMDL"}
+	var push func(BrowserFileStatus)
+	var resumes int
+	a.BrowserFiles = &BrowserFiles{
+		Watch: func(change func(BrowserFileStatus)) (BrowserFileStatus, func()) {
+			push = change
+			return state, func() {}
+		},
+		Resume: func(done func(error)) {
+			resumes++
+			state.State = "granted"
+			push(state)
+			done(nil)
+		},
+	}
+
+	// 1. Phone Queue shows 1-tap re-authorize banner; dismissing hides it until
+	// permissions leave and re-enter "prompt" (e.g. background revocation).
+	a.Go(ScreenQueue)
+	tt := stillTester(a.View, 390, 844)
+	defer tt.Close()
+	tt.Frame()
+	wantTitle := locales.BrowserFilesPromptBannerTitle("AMDL")
+	if !tt.HasText(wantTitle) || !tt.HasText(locales.BrowserFilesResume()) {
+		t.Fatalf("expected queue prompt banner on phone: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.ActionClose()); err != nil {
+		t.Fatalf("dismiss queue prompt banner: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText(wantTitle) {
+		t.Fatalf("prompt banner remained visible after dismiss: %q", tt.Texts())
+	}
+	state.State = "granted"
+	push(state)
+	tt.Frame()
+	state.State = "prompt"
+	push(state)
+	tt.Frame()
+	if !tt.HasText(wantTitle) {
+		t.Fatalf("prompt banner did not reappear after new prompt cycle: %q", tt.Texts())
+	}
+
+	// 2. Mobile Settings index surfaces a 1-tap recovery row and warns on "files".
+	a.GoSettings("")
+	tt.Frame()
+	if !tt.HasText(wantTitle) {
+		t.Fatalf("expected mobile settings recovery row: %q", tt.Texts())
+	}
+	if ic, _ := a.navMark("files"); ic != icWarn {
+		t.Fatalf("navMark(files) = %v, want icWarn during prompt", ic)
+	}
+	if err := tt.Click(wantTitle); err != nil {
+		t.Fatalf("tap mobile settings recovery row: %v", err)
+	}
+	tt.Frame()
+	if resumes != 1 {
+		t.Fatalf("resumes = %d, want 1", resumes)
+	}
+	if tt.HasText(wantTitle) {
+		t.Fatalf("mobile settings recovery row stayed visible after grant: %q", tt.Texts())
+	}
+	if ic, _ := a.navMark("files"); ic != nil {
+		t.Fatalf("navMark(files) = %v, want nil after grant", ic)
+	}
+
+	// 3. MirrorError surfaces icCross on "files".
+	state.MirrorError = "NotAllowedError"
+	push(state)
+	tt.Frame()
+	if ic, _ := a.navMark("files"); ic != icCross {
+		t.Fatalf("navMark(files) = %v, want icCross on mirror error", ic)
 	}
 }

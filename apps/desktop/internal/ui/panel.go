@@ -280,7 +280,7 @@ func (a *App) Panel() {
 				}, 10.5).Style(style.TextColor(adaptiveInk.Muted))
 			})
 			if files := a.BrowserFiles; files != nil && files.Watch != nil {
-				status := files.watchStatus()
+				status := files.sharedStatus()
 				smallCard("files", locales.BrowserFilesTitle(), func() {
 					ui.Text(func() string { return locales.BrowserFilesCount(status.Get().Count) }).
 						Style(displayStyle(22), style.SingleLine(true), style.Ellipsis("…"))
