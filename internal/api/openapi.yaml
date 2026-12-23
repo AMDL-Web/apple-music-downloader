@@ -2428,6 +2428,42 @@ paths:
           $ref: '#/components/responses/AccountNotFound'
         '503':
           $ref: '#/components/responses/AppleLibraryUnavailable'
+  /api/v1/apple-library/albums/{album_id}:
+    get:
+      tags: [Apple library]
+      summary: Read a personal Apple library album and its tracks
+      description: >-
+        Reads a library-only album (l.…), including user-uploaded iCloud songs,
+        from the account's Apple Music library using its media-user-token.
+      operationId: getAppleLibraryAlbum
+      parameters:
+        - name: album_id
+          in: path
+          required: true
+          description: The library album id (l.…), the id of an AppleLibraryItem.
+          schema:
+            type: string
+            maxLength: 64
+        - name: account
+          in: query
+          description: >-
+            The account (Account.id) whose library to read; absent reads the
+            default account's. An unknown id is 404 account_not_found.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The library album and its tracks.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlbumResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/AccountNotFound'
+        '503':
+          $ref: '#/components/responses/AppleLibraryUnavailable'
   /api/v1/apple-library/playlists/{playlist_id}/tracks:
     get:
       tags: [Apple library]
@@ -8321,6 +8357,9 @@ components:
           type: string
           enum: [favorites, own, editorial, replay, shared]
           description: Playlists. favorites is Favorite Songs; shared is someone else's playlist.
+        uploaded:
+          type: boolean
+          description: Songs. True when the item is a user-uploaded iCloud song without a catalog counterpart.
         version_hash:
           type: string
           description: Playlists. Apple's playParams.versionHash when present.
@@ -8413,6 +8452,9 @@ components:
         album_name: {type: string}
         duration_ms: {type: integer}
         artwork_url: {type: string}
+        uploaded:
+          type: boolean
+          description: True when the playlist track is a user-uploaded iCloud song without a catalog counterpart.
     NetworkTestResponse:
       type: object
       additionalProperties: false

@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -956,7 +955,7 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 				style.Width(trackNumber), style.TextAlign(style.Center),
 			)
 			if initial.Kind != "music-video" {
-				a.playerNumber(n, initial.ID, trackIdx, "", func() bool { return !restrictedMemo.Get() })
+				a.playerNumber(n, initial.ID, trackIdx, "", func() bool { return isPlayableAlbumTrack(curTrack()) && !restrictedMemo.Get() })
 			} else {
 				a.embeddedVideoPlayable(initial.ArtworkURL, s.Search.Album.Album.ArtworkURL, initial.ID, trackIdx, "", func() bool { return !restrictedMemo.Get() })
 			}
@@ -1358,7 +1357,7 @@ func (a *App) trackLineMobile(live *albumLiveCache, initial client.AlbumTrack, c
 	dur := a.songLength(initial.DurationMS)
 
 	canPlay := func() bool {
-		return a.Player != nil && a.Player.Enabled() && ampapi.IsCatalogID(initial.ID) && !metaMemo.Get().restricted
+		return a.Player != nil && a.Player.Enabled() && isPlayableAlbumTrack(curTrack()) && !metaMemo.Get().restricted
 	}
 	entry := albumEntry(a.Store.Search.Album.ID, trackIdx)
 	isCurrent := func() bool {

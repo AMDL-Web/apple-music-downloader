@@ -158,7 +158,7 @@ func (r *trackRun) adoptExisting(ctx context.Context, outPath string, size int64
 
 // sampleEntryKinds is the audio/video sample entry type of each codec's file.
 var sampleEntryKinds = map[string]string{
-	"alac": "alac", "flac": "flac", "ec3": "ec-3", "ac3": "ac-3",
+	"alac": "alac", "flac": "flac", "mp3": "mp3", "ec3": "ec-3", "ac3": "ac-3",
 	"aac": "mp4a", "aac-classic": "mp4a", "he": "mp4a", "xhe": "mp4a", "aac-binaural": "mp4a", "aac-downmix": "mp4a", "he-binaural": "mp4a", "he-downmix": "mp4a",
 	"h264": "avc1", "hevc": "hvc1",
 }
@@ -179,6 +179,8 @@ func adoptedCodec(entry, selected string) (codec string, same bool) {
 	switch entry {
 	case "alac":
 		return "alac", false
+	case "mp3":
+		return "mp3", false
 	case "ec-3":
 		return "ec3", false
 	case "ac-3":
@@ -348,7 +350,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		embedded = lyrics.embedded
 	}
 	convertToFLAC := out.codec == "alac" && d.cfg.Download.LosslessFormat == config.LosslessFormatFLAC
-	alreadyFLAC := convertToFLAC && out.staged.codec == "flac"
+	alreadyFLAC := out.staged.codec == "flac"
 	outCodec := out.codec
 	staged := out.staged
 	var cleanupFLAC func()

@@ -461,6 +461,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	downloader.SetRules(rulesManager)
 	downloader.SetAlbumDirChecker(store)
+	downloader.SetLibraryOwnerLookup(store)
 	upgradeManager := upgrade.NewManager(
 		store,
 		logSystem.Logger.With("component", "upgrade"),

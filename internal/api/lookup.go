@@ -261,13 +261,51 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL) (
 	var resp lookupResponse
 	switch parsed.Type {
 	case applemusic.TypeSong:
-		song, err := s.catalog.SongMetadata(ctx, parsed.Storefront, parsed.ID)
+		var (
+			song applemusic.Song
+			err  error
+		)
+		if applemusic.IsLibrarySongID(parsed.ID) {
+			reader, ok := s.catalog.(interface {
+				LibrarySongMetadata(ctx context.Context, mediaUserToken, librarySongID string) (applemusic.Song, error)
+			})
+			if !ok || s.tokens == nil {
+				return resp, notDownloadableError{"library song preview requires a signed-in account"}
+			}
+			pass := s.tokens.BeginPass(ctx, s.tokens.AccountFor(parsed.Storefront))
+			if pass == nil {
+				return resp, notDownloadableError{"library song preview requires a media-user-token"}
+			}
+			callCtx, release := pass.Bind(ctx)
+			song, err = reader.LibrarySongMetadata(callCtx, pass.Initial(), parsed.ID)
+			release()
+		} else {
+			song, err = s.catalog.SongMetadata(ctx, parsed.Storefront, parsed.ID)
+		}
 		if err != nil {
 			return resp, err
 		}
 		resp = songLookupResponse(song)
 	case applemusic.TypeAlbum:
-		album, err := s.catalog.Album(ctx, parsed.Storefront, parsed.ID)
+		var (
+			album applemusic.Collection
+			err   error
+		)
+		if applemusic.IsLibraryAlbumID(parsed.ID) {
+			reader, ok := s.catalog.(libraryAlbumReader)
+			if !ok || s.tokens == nil {
+				return resp, notDownloadableError{"library album preview requires a signed-in account"}
+			}
+			pass := s.tokens.BeginPass(ctx, s.tokens.AccountFor(parsed.Storefront))
+			if pass == nil {
+				return resp, notDownloadableError{"library album preview requires a media-user-token"}
+			}
+			callCtx, release := pass.Bind(ctx)
+			album, err = reader.LibraryAlbum(callCtx, pass.Initial(), parsed.ID)
+			release()
+		} else {
+			album, err = s.catalog.Album(ctx, parsed.Storefront, parsed.ID)
+		}
 		if err != nil {
 			return resp, err
 		}

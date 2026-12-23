@@ -576,6 +576,22 @@ func (b *PlaybackBinding) ClassicDispatch(ctx context.Context, adamID string) (*
 	return classicReplyToDispatch(reply, b.scope.AccountID), nil
 }
 
+// UploadAsset resolves the unencrypted blobstore asset URL and Apple metadata
+// for an uploaded library song (i.*) pinned to this bound local login.
+func (b *PlaybackBinding) UploadAsset(ctx context.Context, libraryID string) (ampapi.UploadAssetInfo, error) {
+	if !b.Ready() {
+		return ampapi.UploadAssetInfo{}, ErrUnavailable
+	}
+	if b.local != nil {
+		info, err := b.local.UploadAsset(ctx, libraryID)
+		if err != nil {
+			return ampapi.UploadAssetInfo{}, mapError(err)
+		}
+		return info, nil
+	}
+	return ampapi.UploadAssetInfo{}, ErrUnavailable
+}
+
 // WebPlaybackMusicVideo resolves the multi-DRM HLS master playlist metadata
 // pinned to this bound local login or capable remote decryption backend.
 func (b *PlaybackBinding) WebPlaybackMusicVideo(ctx context.Context, adamID string) (ampapi.WebPlaybackVideo, error) {

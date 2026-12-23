@@ -344,6 +344,9 @@ func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *
 	}
 	read := func(storefront string) (applemusic.Collection, error) {
 		if parsed.Type == applemusic.TypeAlbum {
+			if applemusic.IsLibraryAlbumID(parsed.ID) {
+				return d.readLibraryAlbum(ctx, storefront, parsed.ID)
+			}
 			return d.catalog.Album(ctx, storefront, parsed.ID)
 		}
 		return d.catalog.Playlist(ctx, storefront, parsed.ID, d.tokens.PlaylistCoverTokenWait(ctx, storefront, parsed.ID))
@@ -353,7 +356,7 @@ func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *
 	}, func(failure retryFailure) {
 		d.emitRetryEvent(ctx, reporter, job.ID, nil, "resolve_tracks", "", failure)
 	})
-	if err != nil && ctx.Err() == nil && isCatalogNotFound(err) {
+	if err != nil && ctx.Err() == nil && isCatalogNotFound(err) && !applemusic.IsLibraryAlbumID(parsed.ID) {
 		for _, other := range d.otherStorefronts(parsed.Storefront) {
 			if d.validateStorefront(ctx, other, "another account's storefront") != nil {
 				continue

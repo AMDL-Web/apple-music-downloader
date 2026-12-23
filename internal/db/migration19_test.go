@@ -287,7 +287,7 @@ func TestMigrate17To18To19PreservesBothMigrations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Re-open must be a clean no-op at v19.
+	// Re-open must be a clean no-op at latest schema version.
 	reopened, err := Open(path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)

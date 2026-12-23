@@ -131,7 +131,7 @@ func (s *Service) Lyrics(ctx context.Context, req playerrpc.LyricsRequest) ([]ly
 		}
 	}
 	var fallback func(context.Context, string) (string, error)
-	if s.cfg.Pool != nil {
+	if s.cfg.Pool != nil && ampapi.IsCatalogID(songID) {
 		fallback = func(callCtx context.Context, id string) (string, error) {
 			owner, _, err := s.selectAccount(callCtx, req.Account, req.Storefront)
 			if err != nil || owner == nil {

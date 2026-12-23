@@ -44,6 +44,7 @@ type LibraryItem struct {
 	VersionHash  string
 	CanEdit      bool
 	CanDelete    bool
+	Uploaded     bool
 }
 
 // LibraryPage is one page of a library listing. Total is Apple's meta.total
@@ -101,6 +102,7 @@ func mapLibraryPage(p library.Page) LibraryPage {
 			VersionHash:  it.VersionHash,
 			CanEdit:      it.CanEdit,
 			CanDelete:    it.CanDelete,
+			Uploaded:     it.Uploaded,
 		})
 	}
 	return LibraryPage{

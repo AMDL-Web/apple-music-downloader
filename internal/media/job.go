@@ -33,7 +33,7 @@ type crossRegionPeerWarmer interface {
 }
 
 func isTargetCatalogAttestable(t applemusic.Song) bool {
-	return t.ID != "" && (t.ExtendedAssetURLsResolved || strings.TrimSpace(t.EnhancedHLS) != "")
+	return t.ID != "" && !applemusic.IsLibrarySongID(t.ID) && (t.ExtendedAssetURLsResolved || strings.TrimSpace(t.EnhancedHLS) != "")
 }
 
 func tracksToAMPSongs(tracks []applemusic.Song) []ampapi.Song {

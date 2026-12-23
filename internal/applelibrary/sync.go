@@ -691,7 +691,7 @@ func (p *passRun) playlistTracks(ctx context.Context, st db.AppleLibraryPlaylist
 			tracks = append(tracks, domain.AppleLibraryTrack{
 				Position: len(tracks), SongID: raw.ID, CatalogID: raw.CatalogID, URL: p.link(applemusic.LibrarySongs, raw),
 				Name: raw.Name, ArtistName: raw.ArtistName, AlbumName: raw.AlbumName, DurationMS: raw.DurationMS,
-				ArtworkURL: raw.ArtworkURL,
+				ArtworkURL: raw.ArtworkURL, Uploaded: raw.Uploaded,
 			})
 		}
 		offset += len(page.Items)
@@ -712,6 +712,7 @@ func (p *passRun) item(kind applemusic.LibraryKind, raw applemusic.LibraryItem) 
 		ArtistName: raw.ArtistName, AlbumName: raw.AlbumName, ArtworkURL: raw.ArtworkURL, Genre: raw.Genre,
 		ReleaseDate: raw.ReleaseDate, TrackCount: raw.TrackCount, DurationMS: raw.DurationMS,
 		TrackNumber: raw.TrackNumber, DiscNumber: raw.DiscNumber, DateAdded: raw.DateAdded,
+		Uploaded: raw.Uploaded,
 	}
 	if kind == applemusic.LibraryPlaylists {
 		it.Description, it.LastModified, it.VersionHash = raw.Description, raw.LastModified, raw.VersionHash
@@ -724,11 +725,26 @@ func (p *passRun) item(kind applemusic.LibraryKind, raw applemusic.LibraryItem) 
 	return it
 }
 
-// link is the catalog link a download of the item takes, "" without a
-// catalog counterpart. Apple's own album and artist pages are used as they
-// are, without the query; song and playlist links are built.
+// link is the music.apple.com link a download of the item takes: the catalog
+// link when paired, a library-song link for user-uploaded iCloud songs (i.*),
+// or a library-album link for non-empty library-only albums (l.*). Items with
+// no playable/downloadable counterpart (withdrawn tracks, unshared playlists)
+// return "".
 func (p *passRun) link(kind applemusic.LibraryKind, raw applemusic.LibraryItem) string {
 	if raw.CatalogID == "" {
+		if p.storefront == "" {
+			return ""
+		}
+		switch kind {
+		case applemusic.LibrarySongs:
+			if raw.Uploaded && applemusic.IsLibrarySongID(raw.ID) {
+				return fmt.Sprintf("https://music.apple.com/%s/song/%s", p.storefront, url.PathEscape(raw.ID))
+			}
+		case applemusic.LibraryAlbums:
+			if applemusic.IsLibraryAlbumID(raw.ID) && raw.TrackCount > 0 {
+				return fmt.Sprintf("https://music.apple.com/%s/album/%s", p.storefront, url.PathEscape(raw.ID))
+			}
+		}
 		return ""
 	}
 	if raw.CatalogURL != "" {

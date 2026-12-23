@@ -137,6 +137,7 @@ func library(n int, albumOf map[int]string) ([]applemusic.LibrarySong, map[strin
 		}
 		songs = append(songs, applemusic.LibrarySong{
 			ID:             fmt.Sprintf("i.song%d", i),
+			CatalogID:      fmt.Sprintf("%d", 1000+i),
 			Name:           fmt.Sprintf("song %d", i),
 			LibraryAlbumID: album,
 			AlbumName:      album,

@@ -1,6 +1,7 @@
 package listening
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -146,6 +147,10 @@ func (h *sessionHeadTracker) close() {
 	h.stopLocked()
 }
 
+func songTrackID(s amsdk.Song) string {
+	return cmp.Or(s.CatalogID, s.LibraryID)
+}
+
 // Controls keeps transport commands independent from the latest volume
 // and settings, so slider drags cannot fill the media key queue.
 type Controls struct {
@@ -205,7 +210,8 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		}),
 		player.WithQualityFor(func(song amsdk.Song) (string, playback.QualityPolicy) {
 			cur := stream.Load().(playerstate.Stream)
-			if ov := src.override.Load(); ov != nil && ov.song == song.CatalogID && playerstate.IsPlayableOnlineSlot(ov.sw.Slot) {
+			sid := songTrackID(song)
+			if ov := src.override.Load(); ov != nil && ov.song == sid && playerstate.IsPlayableOnlineSlot(ov.sw.Slot) {
 				if ov.strict {
 					return ov.sw.Slot, playback.QualityPolicy{Mode: playback.Strict}
 				}
@@ -413,7 +419,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			if s.Token == 0 || s.Failed {
 				// Only a failed or not-yet-open selection has no live voice.
 				overrides[occurrence] = target
-				playAt(index, 0, &streamOverride{song: s.Song.CatalogID, sw: target, strict: true})
+				playAt(index, 0, &streamOverride{song: songTrackID(s.Song), sw: target, strict: true})
 				return nil
 			}
 			quality, policy := prefs.Stream.Rendition()
@@ -491,11 +497,12 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		if s.Index < 0 {
 			return s.Err
 		}
-		if lastSongID != "" && s.Song.CatalogID != lastSongID {
+		curID := songTrackID(s.Song)
+		if lastSongID != "" && curID != lastSongID {
 			src.override.Store(nil)
 			engine.SetSpatialObjectMix(spatial.ObjectMix{})
 		}
-		lastSongID = s.Song.CatalogID
+		lastSongID = curID
 		if token := s.Token; token == 0 {
 			target = nil
 		} else if target == nil || target.Token != token {
@@ -510,7 +517,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			Spectrum:    spectrumCtrl,
 			SelectionID: selectionID,
 			PrefetchID:  s.PrefetchID,
-			ID:          s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing,
+			ID:          curID, Index: q.index(s.Index), Playing: s.Playing,
 			Loading: s.Loading || s.Starved, Starved: s.Starved, Buffered: buffered,
 			Ended: s.Ended, Position: s.Position, Duration: s.Duration, Volume: s.Volume,
 			Shuffle: q.shuffle, Repeat: int(s.Repeat),
@@ -566,7 +573,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		case err := <-switched:
 			if err == nil && pendingOverride != nil {
 				overrides[pendingOccurrence] = *pendingOverride
-				src.override.Store(&streamOverride{song: s.Song.CatalogID, sw: *pendingOverride})
+				src.override.Store(&streamOverride{song: songTrackID(s.Song), sw: *pendingOverride})
 				target := *pendingOverride
 				preferred = &target
 				src.preference.Store(&streamOverride{sw: *pendingOverride})

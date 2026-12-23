@@ -249,9 +249,11 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   </div>`;
 }
 
-/** The item's catalog record id when amdl keeps one: an album's, catalog playlist's or music video's. */
-const recordOf = (it, kind, ids) =>
-  it.catalog_id && (kind === 'albums' || kind === 'playlists' || kind === 'music-videos') && ids.has(it.catalog_id) ? it.catalog_id : '';
+/** The item's record id when amdl keeps one: an album's (catalog or library l.*), catalog playlist's or music video's. */
+const recordOf = (it, kind, ids) => {
+  const id = it.catalog_id || (kind === 'albums' && it.id && it.id.startsWith('l.') ? it.id : '');
+  return id && (kind === 'albums' || kind === 'playlists' || kind === 'music-videos') && ids.has(id) ? id : '';
+};
 
 function AppleRow({ it, kind, ids, sent, add, open, onOpen }) {
   const rec = recordOf(it, kind, ids);

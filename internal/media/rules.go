@@ -93,6 +93,18 @@ func (d *Downloader) SetRules(mgr *outputrule.Manager) {
 	d.rules = mgr
 }
 
+// LibraryOwnerLookup resolves which signed-in account owns a cached Apple
+// Music library item (e.g. an uploaded song i.* or library album l.*).
+type LibraryOwnerLookup interface {
+	AppleLibraryItemOwner(ctx context.Context, kind, itemID string) (accountID string, found bool, err error)
+}
+
+// SetLibraryOwnerLookup attaches the cached Apple library owner lookup so
+// personal library reads/downloads stay pinned to their owning account.
+func (d *Downloader) SetLibraryOwnerLookup(lookup LibraryOwnerLookup) {
+	d.libraryOwnerLookup = lookup
+}
+
 // SetAlbumDirChecker attaches the database-backed folder ownership checker
 // used for automatic [AlbumId] collision disambiguation.
 func (d *Downloader) SetAlbumDirChecker(checker AlbumDirChecker) {

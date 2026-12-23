@@ -190,3 +190,83 @@ func TestSoftShadowSolidAndBackdropCutout(t *testing.T) {
 		})
 	}
 }
+
+// TestBackdropDualShadowPair verifies that BackdropShadowSource.PairFn
+// composites two simultaneous shadows back-to-front in a single pass for
+// solid, wallpaper (transparent ground), and FlatBackdrop paths without
+// either shadow suppressing or overwriting the other.
+func TestBackdropDualShadowPair(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	ground := s.RGB(210, 214, 224)
+	pairSrc := &BackdropShadowSource{
+		PairFn: func(bounds ui.Rect) [2]BackdropShadow {
+			return [2]BackdropShadow{
+				{
+					Rect:    ui.Rect{X: 30 - bounds.X, Y: 40 - bounds.Y, W: 80, H: 80},
+					OffsetY: 10,
+					Blur:    28,
+					Radius:  10,
+					Color:   s.RGBA(0, 0, 0, 0.45),
+				},
+				{
+					Rect:    ui.Rect{X: 210 - bounds.X, Y: 40 - bounds.Y, W: 80, H: 80},
+					OffsetY: 10,
+					Blur:    28,
+					Radius:  10,
+					Color:   s.RGBA(0, 0, 0, 0.45),
+				},
+			}
+		},
+	}
+
+	for _, tc := range []struct {
+		name   string
+		ground s.Color
+		flat   bool
+	}{
+		{name: "solid-glow", ground: ground, flat: false},
+		{name: "wallpaper-backdrop", ground: s.Transparent, flat: false},
+		{name: "flat-solid", ground: ground, flat: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := Backdrop{
+				Ground: tc.ground,
+				Height: 200,
+				Shadow: pairSrc,
+				Flat:   tc.flat,
+			}
+			tt := ui.NewTester(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(ground)).Children(func() {
+					b.Show()
+				})
+			}, 340, 200)
+			t.Cleanup(tt.Close)
+			tt.SetScale(1)
+			tt.Frame()
+			img := testkit.RenderImage(t, tt)
+
+			meanB := func(x0, y0, x1, y1 int) float64 {
+				var sum float64
+				var n int
+				for y := y0; y < y1; y++ {
+					for x := x0; x < x1; x++ {
+						sum += float64(img.RGBAAt(x, y).B)
+						n++
+					}
+				}
+				return sum / float64(n)
+			}
+			leftShadow := meanB(45, 122, 95, 134)
+			rightShadow := meanB(225, 122, 275, 134)
+			farClear := meanB(155, 165, 185, 185)
+			if farClear-leftShadow < 10 {
+				t.Fatalf("slot-0 shadow missing: left=%.2f clear=%.2f", leftShadow, farClear)
+			}
+			if farClear-rightShadow < 10 {
+				t.Fatalf("slot-1 shadow missing: right=%.2f clear=%.2f", rightShadow, farClear)
+			}
+		})
+	}
+}

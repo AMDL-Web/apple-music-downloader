@@ -73,10 +73,14 @@ func (l *Library) TrackStreams(parent context.Context, t Track) ([]playerstate.T
 	return l.localTrackStreams(parent, t)
 }
 
+func isPlayableSongID(id string) bool {
+	return ampapi.IsCatalogID(id) || ampapi.IsLibrarySongID(id)
+}
+
 // SongLyrics fetches lyrics for a single track without starting a playback
 // session, used when expanding a restored paused track.
 func (l *Library) SongLyrics(parent context.Context, t Track, language string) ([]Line, error) {
-	if !ampapi.IsCatalogID(t.ID) {
+	if !isPlayableSongID(t.ID) {
 		return nil, nil
 	}
 	if rb := l.acquireRemote(); rb != nil {
@@ -95,7 +99,7 @@ func (l *Library) Play(parent context.Context, start Start, commands Controls, r
 	session := &boundSession{log: l.Log, allowed: make(map[string]bool, len(start.IDs))}
 	unique := make([]string, 0, len(start.IDs))
 	for _, id := range start.IDs {
-		if !ampapi.IsCatalogID(id) {
+		if !isPlayableSongID(id) {
 			return errors.New("invalid song ID")
 		}
 		if !session.allowed[id] {
@@ -140,7 +144,7 @@ func (l *Library) Play(parent context.Context, start Start, commands Controls, r
 	defer func() { cancel(); wait() }()
 	return execute(ctx, session, l.Log, start, commands, func(st Status) {
 		if e := st.Activity; e != nil {
-			if session.record != nil && session.allowed[e.ID] {
+			if session.record != nil && session.allowed[e.ID] && ampapi.IsCatalogID(e.ID) {
 				ev := *e
 				ev.Origin = start.Origin
 				session.record(ev)
@@ -195,7 +199,11 @@ func (s *boundSession) Resolve(ctx context.Context, req playback.Request) (*play
 	if s.resolve == nil {
 		return nil, errNoAccount
 	}
-	req.Kind = playback.KindCatalog
+	if ampapi.IsLibrarySongID(req.ID) {
+		req.Kind = playback.KindUpload
+	} else {
+		req.Kind = playback.KindCatalog
+	}
 	_, refresh := s.refresh.LoadAndDelete(rendition{req.ID, req.Quality, req.Policy})
 	st, err := s.resolve(ctx, req, refresh)
 	if err != nil {

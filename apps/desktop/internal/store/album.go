@@ -69,11 +69,10 @@ func newAlbumPage() AlbumPage {
 }
 
 // PageSource is where the album screen reads its songs: the catalog, the
-// zero value, or Playlist, a playlist of Account's Apple library copy (""
-// is the default account's), whose own songs, name and cover the page
-// shows, whether or not the catalog has it. Version is Apple's optional
-// playParams.versionHash when present.
-type PageSource struct{ Playlist, Account, Version string }
+// zero value; Playlist, a playlist of Account's Apple library copy; or
+// LibraryAlbum, a library-only album (l.*) of Account's Apple library copy.
+// Version is Apple's optional playParams.versionHash when present.
+type PageSource struct{ Playlist, LibraryAlbum, Account, Version string }
 
 // OpenAlbum shows h, an album or playlist hit, on the album screen and
 // reads its songs from the catalog, from the cache when they were read
@@ -82,6 +81,9 @@ func (s *Store) OpenAlbum(h client.SearchHit) { s.OpenAlbumFrom(h, PageSource{})
 
 // OpenAlbumFrom is OpenAlbum reading the songs from from.
 func (s *Store) OpenAlbumFrom(h client.SearchHit, from PageSource) {
+	if from.LibraryAlbum == "" && from.Playlist == "" && ampapi.IsLibraryAlbumID(h.ID) {
+		from.LibraryAlbum = h.ID
+	}
 	p := &s.Search.Album
 	sf := s.PlaybackStorefront(h.URL, from.Account)
 	key := s.albumCacheKey(h, sf, from)
@@ -109,7 +111,7 @@ func (s *Store) OpenAlbumFrom(h client.SearchHit, from PageSource) {
 		// Only a successful catalog album pinned to its own storefront
 		// can remain visible for one more interval during a refresh.
 		revalidate := age >= albumFreshFor && age < 2*albumFreshFor &&
-			sf != "" && from.Playlist == "" && p.Kind() == domain.ResourceAlbum && len(e.album.Tracks) > 0
+			sf != "" && from.Playlist == "" && from.LibraryAlbum == "" && p.Kind() == domain.ResourceAlbum && len(e.album.Tracks) > 0
 		if age < albumFreshFor || revalidate {
 			p.Status, p.Album = SearchReady, e.album
 			if p.Hit.Resource == nil {
@@ -309,13 +311,19 @@ func (s *Store) ReadPlaybackPage(h client.SearchHit, from PageSource, done func(
 func (s *Store) PlaybackError(message string) { s.setNotice(message, true) }
 
 // pageRead is the read of the page's songs: the album's, the playlist's,
-// or a playlist's in the Apple library copy.
+// a library-only album's, or a playlist's in the Apple library copy.
 func (s *Store) pageRead(p *AlbumPage) func(ctx context.Context, id, storefront string) (client.Album, error) {
 	if from := p.From; from.Playlist != "" {
 		c, h := s.client, p.Hit
 		return func(ctx context.Context, _, _ string) (client.Album, error) {
 			t, err := c.AppleLibraryPlaylistTracks(ctx, from.Playlist, from.Account)
 			return libraryAlbum(h, t), err
+		}
+	}
+	if from := p.From; from.LibraryAlbum != "" {
+		c := s.client
+		return func(ctx context.Context, _, _ string) (client.Album, error) {
+			return c.AppleLibraryAlbum(ctx, from.LibraryAlbum, from.Account)
 		}
 	}
 	if p.Kind() == domain.ResourcePlaylist {
@@ -326,15 +334,20 @@ func (s *Store) pageRead(p *AlbumPage) func(ctx context.Context, id, storefront 
 
 // libraryAlbum is a library playlist's tracks as the album screen shows a
 // playlist: h's name, curator and cover over the tracks in their order,
-// each the catalog song it is, or with no link when the catalog has none.
+// each the catalog song or uploaded library song it is, or unavailable when
+// the track has neither a catalog counterpart nor an uploaded asset.
 func libraryAlbum(h client.SearchHit, t client.AppleLibraryTracks) client.Album {
 	a := client.Album{ID: h.ID, URL: h.URL, Title: h.Name, ArtistName: h.ArtistName, ArtworkURL: h.ArtworkURL, TrackCount: len(t.Items)}
 	if len(t.Items) > 0 {
 		a.DiscCount = 1
 	}
 	for i, it := range t.Items {
-		a.Tracks = append(a.Tracks, client.AlbumTrack{ID: cmp.Or(it.CatalogID, it.SongID), URL: it.URL, DiscNumber: 1, TrackNumber: i + 1,
-			Name: it.Name, ArtistName: it.ArtistName, AlbumName: it.AlbumName, ArtworkURL: it.ArtworkURL, DurationMS: it.DurationMS})
+		track := client.AlbumTrack{ID: cmp.Or(it.CatalogID, it.SongID), URL: it.URL, DiscNumber: 1, TrackNumber: i + 1,
+			Name: it.Name, ArtistName: it.ArtistName, AlbumName: it.AlbumName, ArtworkURL: it.ArtworkURL, DurationMS: it.DurationMS}
+		if it.CatalogID == "" && !it.Uploaded {
+			track.URL = ""
+		}
+		a.Tracks = append(a.Tracks, track)
 	}
 	return a
 }
@@ -344,6 +357,9 @@ func libraryAlbum(h client.SearchHit, t client.AppleLibraryTracks) client.Album 
 func (s *Store) albumCacheKey(h client.SearchHit, sf string, from PageSource) string {
 	if from.Playlist != "" {
 		return "library:" + cmp.Or(from.Account, s.browseOwner("")) + ":" + albumKey("", from.Playlist)
+	}
+	if from.LibraryAlbum != "" {
+		return "library-album:" + cmp.Or(from.Account, s.browseOwner("")) + ":" + albumKey("", from.LibraryAlbum)
 	}
 	scope := sf
 	if sf == "" {
@@ -363,7 +379,7 @@ func (s *Store) applyAlbum(gen int, id string, a client.Album, err error) {
 		p.cancel = nil
 	}
 	if p.key != s.albumCacheKey(p.Hit, p.Storefront, p.From) {
-		if p.From.Playlist != "" {
+		if p.From.Playlist != "" || p.From.LibraryAlbum != "" {
 			s.CloseAlbum()
 		} else {
 			s.OpenAlbumFrom(p.Hit, p.From)
