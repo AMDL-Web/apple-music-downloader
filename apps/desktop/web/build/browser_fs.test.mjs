@@ -659,7 +659,7 @@ test("iPhone ZIP warm-up and retries do not pin a second copy of completed track
   let segmentBytes = 0;
   const posted = [];
   const { fs, api } = loadBrowserFS({
-    navigator: { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148" },
+    __amdlDeferZipBlobs: true,
     queueMicrotask(fn) { microtasks.push(fn); },
     Blob: class extends Blob {
       constructor(parts, opts) {

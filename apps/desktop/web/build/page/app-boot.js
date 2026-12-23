@@ -501,9 +501,14 @@
     port.onmessage = function (ev) { handleWorkerMessage(ev && ev.data); };
     port.start();
     var demo = window.__amdlDemo;
+    // Desktop-mode iPads identify as Macs. Only the page has touch points.
+    var nav = globalThis.navigator || {};
+    var ua = nav.userAgent || "";
     worker.postMessage({
       type: "connect",
       port: channel.port2,
+      deferZipBlobs: /iPhone|iPad|iPod|Macintosh.*Mobile\//.test(ua) ||
+        (/Macintosh/.test(ua) && nav.maxTouchPoints > 1),
       wisp: resolveWispURL(),
       database: demo && demo.database ? demo.database : "",
       cacheName: demo && demo.cacheName ? demo.cacheName : "",

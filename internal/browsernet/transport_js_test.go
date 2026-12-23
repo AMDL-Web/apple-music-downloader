@@ -5,18 +5,38 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"runtime"
 	"syscall/js"
 	"testing"
 	"time"
 )
 
+func setupMediaReader(t *testing.T) {
+	t.Helper()
+	g := js.Global()
+	for _, api := range []string{"ReadableStream", "Response", "Headers", "AbortController"} {
+		if !g.Get(api).Truthy() {
+			t.Skipf("missing %s", api)
+		}
+	}
+	// go_js_wasm_exec runs in Node without the browser bundle's loader.
+	if !g.Get("AMDLMediaReader").Truthy() && g.Get("require").Truthy() {
+		path, err := filepath.Abs("../../apps/desktop/web/build/page/media-reader.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.Call("require", path)
+	}
+	if !g.Get("AMDLMediaReader").Truthy() {
+		t.Fatal("load the bundled Wasm loader or page/media-reader.js first")
+	}
+}
+
 // WebKit can deliver tens of MiB in a single read, even when the caller
 // only wants a short probe. Leave ample slack for the Wasm test harness.
 func TestDirectMediaLargeFetchChunk(t *testing.T) {
-	if !js.Global().Get("document").Truthy() {
-		t.Skip("requires a browser Fetch implementation")
-	}
+	setupMediaReader(t)
 	const size = 16 << 20
 	chunk := js.Global().Get("Uint8Array").New(size)
 	chunk.SetIndex(0, 17)
@@ -27,7 +47,12 @@ func TestDirectMediaLargeFetchChunk(t *testing.T) {
 		return nil
 	})
 	defer start.Release()
-	stream := js.Global().Get("ReadableStream").New(map[string]any{"start": start})
+	// A byte stream transfers ownership at enqueue, so the fixture's Go
+	// handle cannot itself pin the chunk while measuring reader retention.
+	stream := js.Global().Get("ReadableStream").New(map[string]any{"type": "bytes", "start": start})
+	if chunk.Length() != 0 {
+		t.Fatal("fixture kept the Fetch buffer")
+	}
 	response := js.Global().Get("Response").New(stream, map[string]any{
 		"status": 206, "headers": map[string]any{"Content-Length": "16777216", "Content-Range": "bytes 0-16777215/20000000"},
 	})
@@ -67,12 +92,9 @@ func TestDirectMediaLargeFetchChunk(t *testing.T) {
 	}
 }
 
-// Run in a real browser. Go intentionally disables the Fetch transport in Node.
 // The response never ends: waiting for arrayBuffer instead of streaming hangs.
 func TestDirectMediaStartsBeforeEOF(t *testing.T) {
-	if !js.Global().Get("document").Truthy() {
-		t.Skip("requires a browser Fetch implementation")
-	}
+	setupMediaReader(t)
 	original := js.Global().Get("fetch")
 	defer js.Global().Set("fetch", original)
 	canceled := make(chan struct{})

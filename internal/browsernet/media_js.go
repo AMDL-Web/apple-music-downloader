@@ -15,7 +15,7 @@ import (
 
 // net/http's Wasm streamReader copies an entire Fetch chunk to a new Go
 // slice before serving even a one-byte read. WebKit can deliver tens of MiB
-// at once. Keep the unread tail in JS and copy only into the caller's buffer.
+// at once. Keep the unread tail entirely outside Go's JS handle table.
 func directBrowserFetch(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	if err := ctx.Err(); err != nil {
@@ -78,7 +78,7 @@ func directBrowserFetch(req *http.Request) (*http.Response, error) {
 		res.ContentLength = n
 	}
 	if stream := raw.Get("body"); stream.Truthy() {
-		b := &mediaBody{reader: stream.Call("getReader")}
+		b := &mediaBody{reader: g.Get("AMDLMediaReader").New(stream)}
 		b.close = sync.OnceValue(func() error { return b.cancel(ctx.Err()) })
 		b.stop = context.AfterFunc(ctx, func() { _ = b.close() })
 		res.Body = b
@@ -112,48 +112,42 @@ type mediaBody struct {
 	stop   func() bool
 	close  func() error
 	mu     sync.Mutex
-	chunk  js.Value
-	offset int
 	err    error
 }
+
+// Share a bounded staging buffer across requests. Never hold this lock
+// while waiting for the network, only across the two synchronous copies.
+var (
+	mediaCopyMu sync.Mutex
+	mediaBuffer = js.Global().Get("Uint8Array").New(64 << 10)
+)
 
 func (b *mediaBody) Read(dst []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for !b.chunk.Truthy() && b.err == nil {
-		if len(dst) == 0 {
-			return 0, nil
+	for len(dst) > 0 && b.err == nil {
+		mediaCopyMu.Lock()
+		n := b.reader.Call("copy", mediaBuffer, len(dst)).Int()
+		if n > 0 {
+			js.CopyBytesToGo(dst[:n], mediaBuffer)
+		}
+		mediaCopyMu.Unlock()
+		if n > 0 {
+			return n, nil
 		}
 		b.mu.Unlock() // Close must be able to cancel a pending read.
-		next, err := awaitFetch(b.reader.Call("read"))
+		more, err := awaitFetch(b.reader.Call("fill"))
 		b.mu.Lock()
 		if b.err != nil { // Close raced the pending read.
 			return 0, b.err
 		}
-		switch {
-		case err != nil:
+		if err != nil {
 			b.err = err
-		case next.Get("done").Bool():
+		} else if !more.Bool() {
 			b.err = io.EOF
-		default:
-			if chunk := next.Get("value"); chunk.Length() > 0 {
-				b.chunk = chunk
-			}
 		}
 	}
-	if b.err != nil {
-		return 0, b.err
-	}
-	src := b.chunk
-	if b.offset != 0 {
-		src = src.Call("subarray", b.offset, b.offset+len(dst))
-	}
-	n := js.CopyBytesToGo(dst, src)
-	b.offset += n
-	if b.offset == b.chunk.Length() {
-		b.chunk, b.offset = js.Undefined(), 0
-	}
-	return n, nil
+	return 0, b.err
 }
 
 func (b *mediaBody) cancel(cause error) error {
@@ -165,7 +159,7 @@ func (b *mediaBody) cancel(cause error) error {
 	if cause == nil {
 		cause = io.ErrClosedPipe
 	}
-	b.chunk, b.err = js.Undefined(), cause
+	b.err = cause
 	b.mu.Unlock()
 	_, err := awaitFetch(b.reader.Call("cancel"))
 	return err

@@ -95,7 +95,7 @@
   var BLOB_SEG_PAGES = 16; // 4 MiB per cached Blob segment
   // On iOS, retaining Blob segments alongside the readable VFS pages keeps
   // another album's worth of data in WebKit even after the download URL expires.
-  var cacheZipBlobs = !/iPhone|iPad|iPod|Macintosh.*Mobile\//.test(globalThis.navigator?.userAgent || "");
+  var cacheZipBlobs = !globalThis.__amdlDeferZipBlobs;
   var shared = new WeakSet();
   class FileData {
     constructor() {

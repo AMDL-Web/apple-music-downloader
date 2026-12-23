@@ -167,6 +167,12 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	if err != nil {
 		return fmt.Errorf("read wasm_exec.js: %w", err)
 	}
+	// Both UI entry points and the standalone backend worker load this file.
+	mediaReader, err := pageAssets.ReadFile("page/media-reader.js")
+	if err != nil {
+		return err
+	}
+	loaderBytes = append(append(loaderBytes, '\n', ';'), mediaReader...)
 	loaderFile := hashedName("wasm_exec", ".js", loaderBytes)
 
 	bootSrc := "page/boot.js"
