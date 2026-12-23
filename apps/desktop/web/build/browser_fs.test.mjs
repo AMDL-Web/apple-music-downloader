@@ -160,7 +160,7 @@ test("append growth is bounded and sparse, truncated and overwritten ranges read
       if (typeof args[0] === "number") allocated += args[0];
     }
   }
-  const { fs, api } = loadBrowserFS({ Uint8Array: BufferView });
+  const { fs, api } = loadBrowserFS({ Uint8Array: BufferView, __amdlDeferZipBlobs: true });
   await api.ready;
   const fd = await callAsync(fs.open, "/amdl/temp/track", fs.constants.O_CREAT | fs.constants.O_RDWR, 0o644);
   const buf = new Uint8Array(32768).fill(42);
@@ -169,7 +169,7 @@ test("append growth is bounded and sparse, truncated and overwritten ranges read
     else await callAsync(fs.write, fd, buf, 0, buf.length, null);
   }
   const size = 64 * buf.length;
-  assert.ok(allocated < 4 * size, `allocated ${allocated} for ${size} bytes`);
+  assert.ok(allocated < 1.25 * size, `allocated ${allocated} for ${size} bytes`);
   await callAsync(fs.ftruncate, fd, size / 2 + 1);
   await callAsync(fs.ftruncate, fd, size + 1);
   await callAsync(fs.write, fd, new Uint8Array([7, 8]), 0, 2, size - 1);

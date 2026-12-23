@@ -142,6 +142,9 @@
         }
         if (!page || page.length < off + n || shared.has(page)) {
           var cap = Math.max(4096, off + n, page ? page.length * 2 : 0);
+          // Once a sequential mobile download crosses its first page, skip
+          // the 32/64/128 KiB copies on every subsequent page.
+          if (!cacheZipBlobs && !page && index > 0 && !off && pos === prevLen + i) cap = PAGE;
           var next = new Uint8Array(Math.min(PAGE, cap));
           if (page) next.set(page);
           page = this.pages[index] = next;
@@ -995,6 +998,7 @@
   async function openZipScratch() {
     if (!blobReader || musicDirState === "granted" || !globalThis.navigator?.locks?.request ||
         !navigator.storage?.getDirectory || !globalThis.crypto?.randomUUID) return null;
+    if (globalThis.FileSystemFileHandle && !FileSystemFileHandle.prototype.createSyncAccessHandle) return null;
     var key = "amdl-zip-scratch-v1";
     return new Promise(function (resolve, reject) {
       navigator.locks.request(key, { ifAvailable: true }, async function (lock) {
