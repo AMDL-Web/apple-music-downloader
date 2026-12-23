@@ -351,3 +351,153 @@ func TestWispClientDialTLSRetriesHalfOpenSession(t *testing.T) {
 		t.Fatalf("wsDials after cert error = %d, want 2 (no retry)", got)
 	}
 }
+
+func TestWispClientDialTLSRetriesSilentlyStalledHalfOpenSession(t *testing.T) {
+	t.Parallel()
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer tlsSrv.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(tlsSrv.Certificate())
+	tlsAddr := strings.TrimPrefix(tlsSrv.URL, "https://")
+
+	var wsDials atomic.Int32
+	var firstConnStreams atomic.Int32
+	var firstClosed atomic.Bool
+
+	client := NewWispClient(
+		func() string { return "wss://wisp.test/wisp/" },
+		func(_ context.Context, _ string, onMsg func([]byte), onClose func(error)) (WSConn, error) {
+			dialNum := wsDials.Add(1)
+			var (
+				mu     sync.Mutex
+				upConn = map[uint32]net.Conn{}
+			)
+			var srv *fakeWispServer
+			srv = &fakeWispServer{
+				onClient: onMsg,
+				onClose: func(err error) {
+					if dialNum == 1 {
+						firstClosed.Store(true)
+					}
+					onClose(err)
+				},
+				onFrame: func(typ byte, streamID uint32, payload []byte, _ func(byte, uint32, []byte)) {
+					switch typ {
+					case wispPacketConnect:
+						// Model a silently blackholed half-open WebSocket: stream 2
+						// receives neither ServerHello nor a WebSocket close event.
+						if dialNum == 1 && firstConnStreams.Add(1) == 2 {
+							return
+						}
+						raw, err := net.Dial("tcp", tlsAddr)
+						if err != nil {
+							srv.sendToClient(wispPacketClose, streamID, []byte{wispCloseUnreachable})
+							return
+						}
+						mu.Lock()
+						upConn[streamID] = raw
+						mu.Unlock()
+						go func() {
+							defer raw.Close()
+							buf := make([]byte, 8192)
+							for {
+								n, rerr := raw.Read(buf)
+								if n > 0 {
+									srv.sendToClient(wispPacketData, streamID, buf[:n])
+								}
+								if rerr != nil {
+									srv.sendToClient(wispPacketClose, streamID, []byte{wispCloseVoluntary})
+									return
+								}
+							}
+						}()
+					case wispPacketData:
+						mu.Lock()
+						raw := upConn[streamID]
+						mu.Unlock()
+						if raw != nil {
+							_, _ = raw.Write(payload)
+						}
+					case wispPacketClose:
+						mu.Lock()
+						raw := upConn[streamID]
+						delete(upConn, streamID)
+						mu.Unlock()
+						if raw != nil {
+							_ = raw.Close()
+						}
+					}
+				},
+			}
+			go func() {
+				var c [4]byte
+				binary.LittleEndian.PutUint32(c[:], 32)
+				srv.sendToClient(wispPacketContinue, 0, c[:])
+			}()
+			return srv, nil
+		},
+	)
+	client.idleDelay = 5 * time.Second
+	client.reusedTLSProbe = 80 * time.Millisecond
+	client.dialRetryDelay = time.Millisecond
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	baseTLS := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	c1, err := client.DialTLSContext(ctx, "tcp", tlsAddr, baseTLS)
+	if err != nil {
+		t.Fatalf("first DialTLSContext: %v", err)
+	}
+	_ = c1.Close()
+
+	// Stream 2 reuses session #1, stalls silently past reusedTLSProbe, must evict
+	// session #1, and succeed on session #2 well before parent ctx expires.
+	c2, err := client.DialTLSContext(ctx, "tcp", tlsAddr, baseTLS)
+	if err != nil {
+		t.Fatalf("second DialTLSContext after silent stall: %v", err)
+	}
+	_ = c2.Close()
+
+	if got := wsDials.Load(); got != 2 {
+		t.Fatalf("wsDials = %d, want 2", got)
+	}
+	if !firstClosed.Load() {
+		t.Fatal("stalled half-open session #1 was not closed and evicted")
+	}
+}
+
+func TestWispClientRetriesTransientInitialConnectError(t *testing.T) {
+	t.Parallel()
+
+	var dials atomic.Int32
+	client := NewWispClient(
+		func() string { return "wss://wisp.test/wisp/" },
+		func(_ context.Context, _ string, onMsg func([]byte), onClose func(error)) (WSConn, error) {
+			if dials.Add(1) == 1 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			srv := &fakeWispServer{onClient: onMsg, onClose: onClose}
+			go func() {
+				var c [4]byte
+				binary.LittleEndian.PutUint32(c[:], 16)
+				srv.sendToClient(wispPacketContinue, 0, c[:])
+			}()
+			return srv, nil
+		},
+	)
+	client.dialRetryDelay = time.Millisecond
+
+	conn, err := client.DialContext(t.Context(), "tcp", "amp-api.music.apple.com:443")
+	if err != nil {
+		t.Fatalf("DialContext after transient first connect error: %v", err)
+	}
+	_ = conn.Close()
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("dials = %d, want 2", got)
+	}
+}

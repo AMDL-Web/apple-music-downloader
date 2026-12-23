@@ -237,6 +237,8 @@ func writePlayerError(w http.ResponseWriter, err error) {
 		code = CodeAuthenticationFailed
 	case "rateLimited":
 		code = CodeUpstreamRateLimited
+	case "timeout":
+		code = CodeUpstreamTimeout
 	case "quality", "unavailable":
 		code = CodeFeatureUnavailable
 	}

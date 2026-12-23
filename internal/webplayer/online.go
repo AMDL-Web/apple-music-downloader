@@ -87,8 +87,8 @@ func (s *Service) recheckAccount() {
 func (s *Service) newOwnerHTTPClient() (*cdnhttp.EdgeTransport, *http.Client) {
 	var edge *cdnhttp.EdgeTransport
 	hc := &http.Client{Timeout: 30 * time.Second}
-	if ct := browsernet.ControlTransport(8); ct != nil {
-		hc.Transport = ct
+	if pt := browsernet.PlaylistRoundTripper(8); pt != nil {
+		hc.Transport = pt
 	} else if s.cfg.NewPlaybackTransport != nil {
 		edge = s.cfg.NewPlaybackTransport()
 		hc.Transport = edge
