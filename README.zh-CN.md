@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://demo.amdl.dev"><strong>▶︎&nbsp;在浏览器中体验 AMDL</strong></a>
+  <a href="https://demo.amdl.dev"><img src="./docs/assets/demo-zh.svg" width="176" height="40" alt="在线体验 AMDL"></a>
   <br>
   <sub>
     <a href="#快速开始">下载桌面版</a> ·
