@@ -10,8 +10,8 @@ require (
 	charm.land/bubbletea/v2 v2.2.0
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/Eyevinn/mp4ff v0.64.0
-	github.com/SyngUp/amcore-hiro-go v1.30.0
-	github.com/SyngUp/amcore-hiro-go/player v1.11.6
+	github.com/SyngUp/amcore-hiro-go v1.32.0
+	github.com/SyngUp/amcore-hiro-go/player v1.12.0
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2
@@ -56,6 +56,7 @@ require (
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/tphakala/go-aac v0.7.1 // indirect
+	github.com/tphakala/go-mp3 v0.4.0 // indirect
 	github.com/tphakala/simd v1.16.0 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
