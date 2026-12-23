@@ -22,6 +22,7 @@ type ThemesState struct {
 	Custom    []themes.Theme
 	Rev       uint64
 	dirty     bool
+	writeGen  uint64
 }
 
 func defaultThemesState() ThemesState {
@@ -48,6 +49,7 @@ func (s *Store) LoadThemes() {
 		return
 	}
 	c, ctx := s.client, s.ctx
+	gen := s.Themes.writeGen
 	s.Themes.Loading = true
 	s.Themes.dirty = false
 	s.markDirty(DirtyThemes)
@@ -58,6 +60,14 @@ func (s *Store) LoadThemes() {
 			if err != nil {
 				s.Themes.Err = err.Error()
 				s.markDirty(DirtyThemes)
+				return
+			}
+			// Drop snapshots captured before or during a local theme mutation
+			// so a slower GET /api/v1/themes never overwrites newer state.
+			if gen != s.Themes.writeGen {
+				if s.Themes.dirty || !s.Themes.Loaded {
+					s.LoadThemes()
+				}
 				return
 			}
 			s.Themes.Loaded = true
@@ -86,6 +96,7 @@ func (s *Store) SetActiveTheme(sel themes.Selection) {
 	s.Themes.Active = sel
 	s.Themes.Err = ""
 	s.Themes.Rev++
+	s.Themes.writeGen++
 	s.markDirty(DirtyThemes)
 	if s.client == nil {
 		return
@@ -100,12 +111,14 @@ func (s *Store) SetActiveTheme(sel themes.Selection) {
 				s.Themes.Active = prev
 				s.Themes.Err = err.Error()
 				s.Themes.Rev++
+				s.Themes.writeGen++
 				s.markDirty(DirtyThemes)
 				return
 			}
 			s.Themes.Active = saved
 			s.Themes.Err = ""
 			s.Themes.Rev++
+			s.Themes.writeGen++
 			s.markDirty(DirtyThemes)
 		})
 	}()
@@ -131,6 +144,7 @@ func (s *Store) SaveCustomTheme(t themes.Theme, activate bool, done func(themes.
 	baseSel := s.Themes.Active
 	s.Themes.Saving = true
 	s.Themes.Err = ""
+	s.Themes.writeGen++
 	s.markDirty(DirtyThemes)
 	go func() {
 		saved, err := c.PutTheme(ctx, t.ID, t)
@@ -146,6 +160,7 @@ func (s *Store) SaveCustomTheme(t themes.Theme, activate bool, done func(themes.
 				s.upsertCustomThemeLocal(saved)
 				s.Themes.Active = sel
 				s.Themes.Rev++
+				s.Themes.writeGen++
 				s.markDirty(DirtyThemes)
 				if done != nil {
 					done(saved, nil)
@@ -166,6 +181,7 @@ func (s *Store) SaveCustomTheme(t themes.Theme, activate bool, done func(themes.
 			s.Themes.Err = ""
 			s.upsertCustomThemeLocal(saved)
 			s.Themes.Rev++
+			s.Themes.writeGen++
 			s.markDirty(DirtyThemes)
 			if done != nil {
 				done(saved, nil)
@@ -188,6 +204,7 @@ func (s *Store) DeleteCustomTheme(id string, done func(error)) {
 	c, ctx := s.client, s.ctx
 	s.Themes.Saving = true
 	s.Themes.Err = ""
+	s.Themes.writeGen++
 	s.markDirty(DirtyThemes)
 	go func() {
 		err := c.DeleteTheme(ctx, id)
@@ -204,6 +221,7 @@ func (s *Store) DeleteCustomTheme(id string, done func(error)) {
 			s.Themes.Err = ""
 			s.removeCustomThemeLocal(id)
 			s.Themes.Rev++
+			s.Themes.writeGen++
 			s.markDirty(DirtyThemes)
 			if done != nil {
 				done(nil)

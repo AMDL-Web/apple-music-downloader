@@ -80,18 +80,27 @@ func (m *Manager) pickRecords(ctx context.Context, refs []db.RecordRef, now time
 	}
 }
 
+func (m *Manager) recordHeldLocked(key recordKey, now time.Time) bool {
+	b, held := m.backoff[key]
+	return held && (b.givenUp || now.Before(b.until))
+}
+
 func (m *Manager) pickOne(ctx context.Context, ref db.RecordRef, now time.Time) (queueFull bool) {
+	key := recordKey{ref.Kind, ref.ID}
 	m.coordMu.Lock()
 	defer m.coordMu.Unlock()
 	m.stateMu.Lock()
 	full := m.waiting.admitted() >= m.capacity
-	b, held := m.backoff[recordKey{ref.Kind, ref.ID}]
+	held := m.recordHeldLocked(key, now)
 	m.stateMu.Unlock()
 	if full {
 		return true
 	}
-	if held && (b.givenUp || now.Before(b.until)) {
+	if held {
 		return false
+	}
+	if m.beforePickRecheck != nil {
+		m.beforePickRecheck()
 	}
 	// The list was read before coordMu: a Pause since then has stopped the
 	// record's run, so without this check the record would get a new one.
@@ -101,6 +110,16 @@ func (m *Manager) pickOne(ctx context.Context, ref db.RecordRef, now time.Time) 
 	// A run that ended since may have done the work the list saw, so
 	// without this check the record would get an empty run.
 	if needs, err := m.store.RecordNeedsRun(ctx, ref.Kind, ref.ID, now); err != nil || !needs {
+		return false
+	}
+	// run() notes record backoff before persisting the terminal job row,
+	// without holding coordMu. Re-check under stateMu after RecordNeedsRun so
+	// a run that finalized between our fast-path read and the DB check cannot
+	// have its hold bypassed.
+	m.stateMu.Lock()
+	held = m.recordHeldLocked(key, now)
+	m.stateMu.Unlock()
+	if held {
 		return false
 	}
 	job, created, err := m.queueRecordRunLocked(ctx, ref.Kind, ref.ID, m.pickTrigger(ctx, ref), nil)

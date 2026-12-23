@@ -631,6 +631,59 @@ func TestUnresolvedRecordBacksOffAfterAFailedRun(t *testing.T) {
 	}
 }
 
+// A picker pass that read the empty backoff map before a run finalized must
+// re-check backoff after RecordNeedsRun observes the terminal state so the
+// failed run's hold is never bypassed.
+func TestPickOneRechecksBackoffAfterRunFinalizes(t *testing.T) {
+	t.Parallel()
+	hold := make(chan struct{})
+	started := make(chan struct{}, 1)
+	p := &blockingFailProcessor{hold: hold, started: started}
+	m, store := newRecordManager(t, p, config.Default())
+	startManager(t, m)
+	ctx := context.Background()
+
+	run := m.SubmitBatch(ctx, []string{"album|us|100"}, nil).Results[0].Job
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for run to start")
+	}
+
+	var once sync.Once
+	m.beforePickRecheck = func() {
+		once.Do(func() {
+			close(hold)
+			if done := waitTerminal(t, m, run.ID); done.Status != domain.JobFailed {
+				t.Errorf("run = %s, want failed", done.Status)
+			}
+		})
+	}
+	m.pickOne(ctx, db.RecordRef{Kind: domain.ResourceAlbum, ID: "100", Priority: domain.PriorityManual}, time.Now().UTC())
+	if runs := runsOf(t, store, domain.ResourceAlbum, "100"); len(runs) != 1 {
+		t.Fatalf("runs = %d, want 1 (backoff must hold the record)", len(runs))
+	}
+}
+
+type blockingFailProcessor struct {
+	keyedProcessor
+	hold    chan struct{}
+	started chan struct{}
+}
+
+func (p *blockingFailProcessor) ProcessJob(ctx context.Context, _ domain.Job, _ Reporter) error {
+	select {
+	case p.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-p.hold:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return errors.New("catalog 503")
+}
+
 type resolveFailsProcessor struct{ keyedProcessor }
 
 func (resolveFailsProcessor) ProcessJob(context.Context, domain.Job, Reporter) error {

@@ -128,12 +128,30 @@ func TestExternal(t *testing.T) {
 }
 
 // Reuse the host Go build cache while isolating test-result cache entries via
-// TEST_RUN_NONCE so tests avoid cold stdlib rebuilds.
+// TEST_RUN_NONCE so tests avoid cold stdlib rebuilds. On CI where Script tests
+// run with a cold GOCACHE in parallel with cover-ui.test.mjs, pre-warming
+// stdlib once avoids three parallel `go test -trimpath` subprocesses redundantly
+// compiling the standard library under CPU contention.
+let stdlibWarmed = false;
+function warmStdlibOnce(root) {
+  if (stdlibWarmed) return;
+  const res = spawnSync('go', ['build', '-trimpath', 'testing', 'fmt', 'os', 'strings'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 180000,
+    env: { ...process.env, GOWORK: 'off' },
+  });
+  assert.equal(res.error, undefined, `stdlib warm-up errored/timed out: ${res.error}`);
+  assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
+  stdlibWarmed = true;
+}
+
 function runMakeTest(root, extraEnv = {}, makeArgs = []) {
+  warmStdlibOnce(root);
   return spawnSync('make', ['test', ...makeArgs], {
     cwd: root,
     encoding: 'utf8',
-    timeout: 60000,
+    timeout: 180000,
     env: { ...process.env, GOWORK: 'off', ...extraEnv },
   });
 }

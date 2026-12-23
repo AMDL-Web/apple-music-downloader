@@ -194,3 +194,102 @@ func TestSaveCustomThemeActivateDoesNotRaceWithLoadThemes(t *testing.T) {
 
 	drainUntil(func() bool { return saved && !s.Themes.Loading && s.Themes.Active.ThemeID == "race-check" })
 }
+
+// A stale GET /api/v1/themes response captured before SaveCustomTheme activated
+// a custom theme must not overwrite Themes.Active when it arrives on the UI
+// thread after SaveCustomTheme's completion callback (even without SSE).
+func TestStaleLoadThemesDoesNotOverwriteSaveCustomThemeActivation(t *testing.T) {
+	t.Parallel()
+	b := demo.New(func() time.Time { return time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC) })
+	base := b.Transport()
+
+	var (
+		mu          sync.Mutex
+		gateGet     bool
+		getCaptured chan struct{}
+		releaseGet  chan struct{}
+	)
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := base.RoundTrip(req)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		hold := gateGet && req.Method == http.MethodGet && req.URL.Path == "/api/v1/themes"
+		capCh, relCh := getCaptured, releaseGet
+		if hold {
+			gateGet = false
+		}
+		mu.Unlock()
+		if hold {
+			close(capCh)
+			<-relCh
+		}
+		return resp, nil
+	})
+
+	c, err := client.NewWith(demo.Address, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan func(), 128)
+	s := New(func(fn func()) { ch <- fn }, nil)
+	t.Cleanup(func() { s.Connect(nil) })
+	s.Connect(c)
+
+	drainUntil := func(cond func() bool) {
+		t.Helper()
+		deadline := time.After(4 * time.Second)
+		for !cond() {
+			select {
+			case fn := <-ch:
+				fn()
+			case <-deadline:
+				t.Fatal("timed out waiting for theme operation")
+			}
+		}
+	}
+	drainUntil(func() bool { return s.Themes.Loaded })
+
+	capCh, relCh := make(chan struct{}), make(chan struct{})
+	mu.Lock()
+	getCaptured, releaseGet = capCh, relCh
+	gateGet = true
+	mu.Unlock()
+
+	// Start LoadThemes so it captures the pre-activation snapshot ("default"),
+	// then hold its response while SaveCustomTheme activates "stale-guard".
+	s.LoadThemes()
+	select {
+	case <-capCh:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for GET /api/v1/themes")
+	}
+
+	saved := false
+	s.SaveCustomTheme(themes.Theme{
+		Version: themes.SchemaVersion,
+		ID:      "stale-guard",
+		Name:    "Stale Guard",
+		Dark: &themes.Colors{
+			Ground:  "#0c1018",
+			Surface: "#141b28",
+			Fg:      "#edf2fc",
+			Muted:   "#98a4bc",
+			Accent:  "#38bdf8",
+		},
+	}, true, func(_ themes.Theme, err error) {
+		if err != nil {
+			t.Errorf("SaveCustomTheme failed: %v", err)
+		}
+		saved = true
+	})
+	drainUntil(func() bool { return saved && s.Themes.Active.ThemeID == "stale-guard" })
+
+	// Release the stale GET response after SaveCustomTheme already settled.
+	close(relCh)
+	drainUntil(func() bool { return !s.Themes.Loading })
+	if got := s.Themes.Active.ThemeID; got != "stale-guard" {
+		t.Fatalf("stale LoadThemes overwrote active theme: got %q, want %q", got, "stale-guard")
+	}
+}
