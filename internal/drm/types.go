@@ -3,6 +3,7 @@ package drm
 import (
 	"errors"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playready"
 	"github.com/SyngUp/amcore-hiro-go/widevine"
@@ -31,6 +32,17 @@ func (k Kind) KeyFormat() string {
 		return hls.PlayReadyKeyFormat
 	case KindWidevine:
 		return hls.WidevineKeyFormat
+	default:
+		return ""
+	}
+}
+
+func (k Kind) KeySystem() string {
+	switch k {
+	case KindPlayReady:
+		return ampapi.KeySystemPlayReady
+	case KindWidevine:
+		return ampapi.KeySystemWidevine
 	default:
 		return ""
 	}

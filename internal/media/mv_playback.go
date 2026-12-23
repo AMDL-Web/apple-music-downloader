@@ -486,8 +486,15 @@ func rawHLSAudioOptions(master *hls.MasterPlaylist, aacOnly bool) []mvstream.Aud
 func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, cfg config.DownloadConfig) (mvstream.Result, error) {
 	live := d.liveProvider(ctx)
 	var caps drm.Capabilities
-	if d != nil && d.drmStore != nil && live != nil && live.HasReadyAccount() {
-		caps = d.drmStore.Snapshot().Capabilities
+	if d != nil && d.drmStore != nil && live != nil {
+		snap := d.drmStore.Snapshot()
+		filtered := make([]drm.Credential, 0, len(snap.Credentials))
+		for _, c := range snap.Credentials {
+			if liveSupportsDRMLicense(live, c.Kind.KeySystem()) {
+				filtered = append(filtered, c)
+			}
+		}
+		caps = drm.ComputeCapabilities(filtered)
 	}
 	allowFairPlay := d.builtInFairPlayAvailableFor(ctx)
 	if !caps.HasEnabled && !allowFairPlay {
@@ -562,10 +569,7 @@ func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, 
 	if len(candidates) == 0 {
 		return mvstream.Result{Available: available, Streams: rawStreams, AudioTracks: audioTracks, QualityLimit: cfg.MusicVideoQuality}, hls.ErrNoVariants
 	}
-	var devs []drm.LoadedDevice
-	if d.drmStore != nil {
-		devs = d.drmStore.LoadEnabledDevices()
-	}
+	devs, _ := d.activeDRMDevicesFor(ctx)
 	var lastErr error = hls.ErrNoVariants
 	for _, v := range candidates {
 		if err := ctx.Err(); err != nil {

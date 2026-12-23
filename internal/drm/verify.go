@@ -85,10 +85,24 @@ func (s *Store) cachedProbe(key probeKey) (id string, exact bool) {
 	return "", false
 }
 
+type licenseCapabilityProvider interface {
+	SupportsDRMLicense(keySystem string) bool
+}
+
+func liveSupportsLicense(live LiveProvider, keySystem string) bool {
+	if live == nil {
+		return false
+	}
+	if capProv, ok := live.(licenseCapabilityProvider); ok {
+		return capProv.SupportsDRMLicense(keySystem)
+	}
+	return live.HasReadyAccount()
+}
+
 func (s *Store) probeCredentialLive(ctx context.Context, live ProbeProvider, parsed *parsedCredential) verifyOutcome {
 	meta := parsed.meta
 	local := verifyOutcome{status: StatusLocalOK, maxQ: meta.MaxQuality, detail: localOKDetail(meta.Kind)}
-	if live == nil || !live.HasReadyAccount() {
+	if live == nil || !liveSupportsLicense(live, meta.Kind.KeySystem()) {
 		return local
 	}
 	local.incomplete = true

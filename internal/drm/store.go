@@ -192,7 +192,7 @@ func (s *Store) Import(ctx context.Context, fileName string, raw []byte, autoVer
 	meta := parsed.meta
 	s.mu.Unlock()
 
-	if autoVerify && live != nil && live.HasReadyAccount() {
+	if autoVerify && live != nil && liveSupportsLicense(live, parsed.meta.Kind.KeySystem()) {
 		outcome := s.probeCredentialLive(ctx, live, parsed)
 		updated, aerr := s.applyOutcome(id, outcome)
 		if aerr != nil {
@@ -424,7 +424,7 @@ func (s *Store) applyOutcomeLocked(id string, out verifyOutcome) (Credential, er
 		return Credential{}, ErrNotFound
 	}
 	c := s.creds[idx]
-	if (out.status == StatusLocalOK || out.status == StatusError) && (c.Status == StatusVerified || c.Status == StatusRejected) {
+	if ((out.status == StatusLocalOK && out.incomplete) || out.status == StatusError) && (c.Status == StatusVerified || c.Status == StatusRejected) {
 		// A transient failure or an empty chart cannot overturn online evidence.
 		c.VerifyIncomplete = true
 		if out.status == StatusError {

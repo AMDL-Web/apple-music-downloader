@@ -72,6 +72,9 @@ func (s *Service) recheckAccount() {
 		var sel wrapper.PlaybackSelection
 		if owner.binding.IsRemote() {
 			sel = s.cfg.Pool.SelectPlayback("", owner.binding.Scope().Storefront)
+			if !owner.binding.Matches(sel) {
+				sel = s.cfg.Pool.SelectVideoPlayback("", owner.binding.Scope().Storefront)
+			}
 		} else {
 			sel = s.cfg.Pool.SelectPlayback(id, "")
 		}
@@ -94,6 +97,14 @@ func (s *Service) newOwnerHTTPClient() (*cdnhttp.EdgeTransport, *http.Client) {
 }
 
 func (s *Service) selectAccount(ctx context.Context, account, storefront string) (*playbackOwner, string, error) {
+	return s.selectAccountFor(ctx, account, storefront, false)
+}
+
+func (s *Service) selectVideoAccount(ctx context.Context, account, storefront string) (*playbackOwner, string, error) {
+	return s.selectAccountFor(ctx, account, storefront, true)
+}
+
+func (s *Service) selectAccountFor(ctx context.Context, account, storefront string, video bool) (*playbackOwner, string, error) {
 	if s.cfg.Pool == nil {
 		return nil, "", nil
 	}
@@ -105,7 +116,11 @@ func (s *Service) selectAccount(ctx context.Context, account, storefront string)
 	if err := s.ctx.Err(); err != nil {
 		return nil, "", err
 	}
-	sel := s.cfg.Pool.SelectPlayback(account, storefront)
+	pick := s.cfg.Pool.SelectPlayback
+	if video {
+		pick = s.cfg.Pool.SelectVideoPlayback
+	}
+	sel := pick(account, storefront)
 	if !sel.Valid() {
 		return nil, "", nil
 	}
@@ -133,7 +148,7 @@ func (s *Service) selectAccount(ctx context.Context, account, storefront string)
 	}
 	o.owners[sel.AccountID] = owner
 	context.AfterFunc(ownerCtx, s.recheckAccount)
-	if cur := s.cfg.Pool.SelectPlayback(account, storefront); !bound.Matches(cur) || owner.ctx.Err() != nil {
+	if cur := pick(account, storefront); !bound.Matches(cur) || owner.ctx.Err() != nil {
 		o.revokeOwnerLocked(sel.AccountID)
 		return nil, "", errors.New("webplayer: playback account changed")
 	}

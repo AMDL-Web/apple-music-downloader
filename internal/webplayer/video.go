@@ -203,7 +203,7 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 	account := strings.TrimSpace(req.Account)
 	var owner *playbackOwner
 	if s.cfg.Pool != nil {
-		selectedOwner, boundSF, err := s.selectAccount(tracedCtx, req.Account, storefront)
+		selectedOwner, boundSF, err := s.selectVideoAccount(tracedCtx, req.Account, storefront)
 		if err != nil {
 			classified := &ResolveError{Category: "account", Status: http.StatusServiceUnavailable, Err: err}
 			logFailed("account", classified)
@@ -244,7 +244,7 @@ func (s *Service) ResolveVideo(ctx context.Context, req VideoResolveRequest) (Vi
 	if storefront != "" {
 		dispatchCtx = amcore.WithRegion(dispatchCtx, storefront)
 	}
-	if account != "" {
+	if account != "" && (owner == nil || owner.binding == nil || !owner.binding.IsRemote()) {
 		dispatchCtx = amcore.WithAccount(dispatchCtx, account)
 	}
 
@@ -358,7 +358,7 @@ func classicStreamOptions(assets []amclassic.ClassicAsset) []playerrpc.VideoStre
 }
 
 func (s *Service) resolveClassicVideo(ctx context.Context, owner *playbackOwner, storefront, videoID, quality, limit, wantFlavor string, discoverOnly bool) (VideoResolveResult, error) {
-	remoteOnly := owner != nil && owner.binding != nil && owner.binding.IsRemote()
+	lacksVideoCapability := owner != nil && owner.binding != nil && !owner.binding.SupportsMV() && !owner.binding.CanClassic(ctx)
 	tryPreview := func(reason string) (VideoResolveResult, bool) {
 		if discoverOnly {
 			return VideoResolveResult{}, false
@@ -388,7 +388,7 @@ func (s *Service) resolveClassicVideo(ctx context.Context, owner *playbackOwner,
 			cat := Category(classified)
 			if cat == "account" || cat == "quality" || cat == "unavailable" {
 				reason := "unavailable"
-				if cat == "account" || remoteOnly {
+				if cat == "account" || lacksVideoCapability {
 					reason = "account"
 				}
 				if res, ok := tryPreview(reason); ok {
@@ -401,7 +401,7 @@ func (s *Service) resolveClassicVideo(ctx context.Context, owner *playbackOwner,
 	if disp == nil || len(disp.Assets) == 0 {
 		if quality == "best" {
 			reason := "unavailable"
-			if remoteOnly || (owner == nil && s.cfg.ClassicDispatch == nil) {
+			if lacksVideoCapability || (owner == nil && s.cfg.ClassicDispatch == nil) {
 				reason = "account"
 			}
 			if res, ok := tryPreview(reason); ok {
@@ -417,7 +417,7 @@ func (s *Service) resolveClassicVideo(ctx context.Context, owner *playbackOwner,
 		if wantFlavor == "" && !discoverOnly && capRank > 0 && slices.Index(videoTiers, classicVideoQualityTier(a.Flavor)) < capRank {
 			continue
 		}
-		if a.IsVideo() && strings.TrimSpace(a.URL) != "" && len(a.Sinfs) > 0 {
+		if a.IsVideo() && strings.TrimSpace(a.URL) != "" && a.HasKeyMaterial() {
 			videos = append(videos, a)
 		}
 	}

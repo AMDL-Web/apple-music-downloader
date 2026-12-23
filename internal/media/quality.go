@@ -518,7 +518,7 @@ func (d *Downloader) queryMusicVideoOptions(ctx context.Context, storefront stri
 		}
 		if disp != nil {
 			for _, asset := range disp.Assets {
-				if !asset.IsVideo() || strings.TrimSpace(asset.URL) == "" || len(asset.Sinfs) == 0 {
+				if !asset.IsVideo() || strings.TrimSpace(asset.URL) == "" || !asset.HasKeyMaterial() {
 					continue
 				}
 				desc := amclassic.DescribeClassicAsset(asset)
