@@ -686,6 +686,7 @@ func (st *wispStream) Read(p []byte) (int, error) {
 			head := st.readBuf[0]
 			n := copy(p, head)
 			if n == len(head) {
+				st.readBuf[0] = nil // Don't pin consumed frames in the queue's backing array.
 				st.readBuf = st.readBuf[1:]
 			} else {
 				st.readBuf[0] = head[n:]

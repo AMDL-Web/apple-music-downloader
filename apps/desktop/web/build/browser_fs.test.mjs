@@ -654,6 +654,44 @@ test("multi-segment incremental CRC/Blob prep matches zlib.crc32 and reuses unto
   }
 });
 
+test("iPhone ZIP warm-up and retries do not pin a second copy of completed tracks", async () => {
+  const microtasks = [];
+  let segmentBytes = 0;
+  const posted = [];
+  const { fs, api } = loadBrowserFS({
+    navigator: { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148" },
+    queueMicrotask(fn) { microtasks.push(fn); },
+    Blob: class extends Blob {
+      constructor(parts, opts) {
+        super(parts, opts);
+        if (!this.type) segmentBytes += this.size;
+      }
+    },
+    __amdlWorkerPost(msg) { posted.push(msg); },
+  });
+  await api.ready;
+  const path = "/amdl/music/track.m4a";
+  const payload = makePatternBytes(4 * 1024 * 1024 + 37, 7);
+  const fd = await callAsync(fs.open, path, fs.constants.O_CREAT | fs.constants.O_RDWR, 0o644);
+  fs.writeSync(fd, payload);
+  await callAsync(fs.close, fd);
+  for (const run of microtasks) await run();
+  assert.equal(segmentBytes, 0, "background prep should only hash pages");
+
+  api.finishJob("phone", "Album", [path]);
+  await api.flush();
+  assert.equal(segmentBytes, payload.length);
+  api.downloadJob("phone");
+  await api.flush();
+  assert.equal(segmentBytes, 2 * payload.length, "retry must not reuse live file Blobs");
+  assert.equal(posted.length, 2);
+  for (const msg of posted) {
+    const [entry] = parseStoreZip(await msg.blob.arrayBuffer());
+    assert.equal(entry.crc, zlib.crc32(payload) >>> 0);
+    assert.deepEqual(entry.payload, payload);
+  }
+});
+
 test("truncate and sparse writes invalidate cached CRCs and Blobs cleanly", async () => {
   const posted = [];
   const { fs, api } = loadBrowserFS({

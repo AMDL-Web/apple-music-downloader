@@ -93,6 +93,9 @@
   // Keep the last page small for sidecars, and materialize holes only on read.
   var PAGE = 256 * 1024;
   var BLOB_SEG_PAGES = 16; // 4 MiB per cached Blob segment
+  // On iOS, retaining Blob segments alongside the readable VFS pages keeps
+  // another album's worth of data in WebKit even after the download URL expires.
+  var cacheZipBlobs = !/iPhone|iPad|iPod|Macintosh.*Mobile\//.test(globalThis.navigator?.userAgent || "");
   var shared = new WeakSet();
   class FileData {
     constructor() {
@@ -1003,7 +1006,7 @@
     live.blobSegLens[segIndex] = segLen;
   }
 
-  async function prepareFileData(data, shouldAbort, budgetRef, mirrorTo) {
+  async function prepareFileCRC(data, shouldAbort, budgetRef, mirrorTo) {
     var pageCount = Math.ceil(data.byteLength / PAGE);
     var crc = 0;
     for (var p = 0; p < pageCount; p++) {
@@ -1019,7 +1022,13 @@
         budgetRef.t = nowMs();
       }
     }
-    var segCount = Math.ceil(pageCount / BLOB_SEG_PAGES);
+    return crc >>> 0;
+  }
+
+  async function prepareFileData(data, shouldAbort, budgetRef, mirrorTo) {
+    var crc = await prepareFileCRC(data, shouldAbort, budgetRef, mirrorTo);
+    if (crc === null) return null;
+    var segCount = Math.ceil(data.byteLength / (PAGE * BLOB_SEG_PAGES));
     var blobs = [];
     for (var s = 0; s < segCount; s++) {
       if (shouldAbort && shouldAbort()) return null;
@@ -1028,7 +1037,7 @@
       var hadBlob = data.blobSegments[s] !== undefined && data.blobSegLens[s] === segLen;
       var segBlob = ensureBlobSegment(data, s);
       if (segBlob) {
-        if (!hadBlob) mirrorBlobSegment(mirrorTo, data, s, segBlob, segLen);
+        if (cacheZipBlobs && !hadBlob) mirrorBlobSegment(mirrorTo, data, s, segBlob, segLen);
         blobs.push(segBlob);
       }
       if (!hadBlob && nowMs() - budgetRef.t >= ZIP_PREP_SLICE_MS) {
@@ -1036,7 +1045,7 @@
         budgetRef.t = nowMs();
       }
     }
-    return { crc: crc >>> 0, blobs: blobs };
+    return { crc: crc, blobs: blobs };
   }
 
   function scheduleMicrotask(fn) {
@@ -1067,7 +1076,9 @@
         zipPrepQueue.delete(path);
         var node = nodes.get(path);
         if (!musicOutput(path, node)) continue;
-        var res = await prepareFileData(
+        // Always warm CRCs. On iOS build Blobs only on the export snapshot.
+        var prepare = cacheZipBlobs ? prepareFileData : prepareFileCRC;
+        var res = await prepare(
           node.data,
           function () {
             return zipUrgentCount > 0 || musicDirState === "granted" || nodes.get(path) !== node || !!node.writers;
