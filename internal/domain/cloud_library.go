@@ -113,6 +113,7 @@ type CloudUploadRequest struct {
 	StrictMP4Padding      *bool                     `json:"strict_mp4_padding,omitempty"`
 	AllowDuplicate        bool                      `json:"allow_duplicate,omitempty"`
 	Metadata              *CloudMetadataOverride    `json:"metadata,omitempty"`
+	DisplayName           string                    `json:"-"`
 	CleanupPathsAfterDone bool                      `json:"-"`
 }
 

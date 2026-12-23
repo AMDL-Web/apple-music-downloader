@@ -9,6 +9,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/internal/client"
 	"amdl/internal/domain"
 )
 
@@ -64,6 +65,41 @@ func TestCloudRecordMenuAndUpload(t *testing.T) {
 	tt.Frame()
 	if a.Store.Cloud != nil || a.cloud != nil {
 		t.Fatal("cloud panel still subscribed after Escape")
+	}
+	assertNoTesterDiagnostics(t, tt)
+}
+
+func TestCloudTargetDropdownSyncsWithAccountSwitch(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	longAccounts := []client.Account{
+		{ID: "jp", Name: "long-japan-account@example.com", Region: "jp", Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive},
+		{ID: "us", Name: "long-united-states-account@example.com", Region: "us", Default: false, Enabled: true, AppleLibrary: true, State: client.AccountActive},
+	}
+	a, run := demoOver(t, cloudAcceptanceBaseRoutes(longAccounts, nil))
+	a.PickAudioFile = func(func(string, []byte, string)) {}
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool {
+		tt.Frame()
+		return len(a.Store.CloudAccounts()) == 2 && tt.HasText("Upload to cloud")
+	})
+	tt.Frame()
+
+	if err := tt.Click("Upload to cloud"); err != nil {
+		t.Fatalf("open cloud dialog: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("long-japan-account@example.com · JP") {
+		t.Fatalf("expected initial JP target in dropdown, got %q", tt.Texts())
+	}
+
+	a.Store.OpenCloudLibrary("us")
+	a.SyncStore()
+	tt.Frame()
+	if !tt.HasText("long-united-states-account@example.com · US") {
+		t.Fatalf("dropdown did not sync after switching target account to US: %q", tt.Texts())
 	}
 	assertNoTesterDiagnostics(t, tt)
 }

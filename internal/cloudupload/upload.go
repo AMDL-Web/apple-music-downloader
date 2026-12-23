@@ -78,7 +78,11 @@ func (s *Service) StartUpload(ctx context.Context, r UploadRequest) (JobDetail, 
 		if err := validateFile(i.LocalPath, r.StrictMP4Padding); err != nil {
 			return JobDetail{}, err
 		}
-		i.Title = filepath.Base(i.LocalPath)
+		if len(j.Items) == 1 && strings.TrimSpace(r.DisplayName) != "" {
+			i.Title = strings.TrimSpace(r.DisplayName)
+		} else {
+			i.Title = filepath.Base(i.LocalPath)
+		}
 	}
 	j.Title = j.Items[0].Title
 	return s.enqueue(ctx, j, jobInput{Metadata: r.Metadata, ArtworkPath: r.ArtworkPath, Cleanup: r.CleanupPathsAfterDone})

@@ -78,6 +78,9 @@ func TestCloudFileStagingAndRetryThroughClient(t *testing.T) {
 	if len(j.Items) != 1 || filepath.Dir(j.Items[0].LocalPath) != cfg.Download.TempDir {
 		t.Fatalf("staging path: %+v", j)
 	}
+	if j.Title != "a.flac" || j.Items[0].Title != "a.flac" {
+		t.Fatalf("multipart upload title leaked temp filename: job=%q item=%q, want a.flac", j.Title, j.Items[0].Title)
+	}
 	if err = c.DeleteCloudLibraryJob(ctx, j.ID); err == nil {
 		t.Fatal("deleted queued upload")
 	}

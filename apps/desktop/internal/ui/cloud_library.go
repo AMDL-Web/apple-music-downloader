@@ -199,12 +199,37 @@ func (a *App) cloudTarget(f *cloudForm) {
 				cloudTitle(labels[0])
 			case len(accounts) == 2 && len(labels[0])+len(labels[1]) <= 42 && !a.isPhoneNow():
 				sel := ui.NewSignal(selected)
+				ui.Watch(func() string {
+					_ = a.sig.revCloud.Get()
+					if s.Cloud != nil {
+						return s.Cloud.AccountID
+					}
+					return ""
+				}, func(id, _ string) {
+					for i, acc := range accounts {
+						if acc.ID == id && sel.Peek() != i {
+							sel.Set(i)
+							return
+						}
+					}
+				})
 				ui.Watch(sel.Get, func(i, _ int) { change(accounts[i].ID) })
 				segmented("cloud-account", sel, labels, nil)
 			default:
 				sel := ui.NewSignal(accounts[selected].ID)
+				ui.Watch(func() string {
+					_ = a.sig.revCloud.Get()
+					if s.Cloud != nil {
+						return s.Cloud.AccountID
+					}
+					return ""
+				}, func(id, _ string) {
+					if id != "" && sel.Peek() != id {
+						sel.Set(id)
+					}
+				})
 				ui.Watch(sel.Get, func(id, _ string) { change(id) })
-				settingsSelect("cloud-account", locales.CloudTarget(), -2, sel, choices)
+				settingsSelect("cloud-account", locales.CloudTarget(), 300, sel, choices)
 			}
 		})
 	})
@@ -360,18 +385,25 @@ func cloudSummary(p *domain.CloudTransferPreview) {
 		})
 		s := p.Summary
 		for _, row := range []struct {
-			label string
-			n     int
+			label      string
+			n          int
+			actionable bool
 		}{
-			{locales.CloudCatalog(), s.CatalogAdd},
-			{locales.CloudMissing(), s.Upload},
-			{locales.CloudReuse(), s.ReuseExisting},
-			{locales.CloudUnavailable(), s.Unavailable},
+			{locales.CloudCatalog(), s.CatalogAdd, true},
+			{locales.CloudMissing(), s.Upload, true},
+			{locales.CloudReuse(), s.ReuseExisting, false},
+			{locales.CloudUnavailable(), s.Unavailable, false},
 		} {
 			ui.Row().Style(style.Align(style.Center)).Children(func() {
-				cloudNote(row.label)
+				lbl := cloudNote(row.label)
 				ui.Spacer()
-				mono(strconv.Itoa(row.n), 12.5)
+				val := mono(strconv.Itoa(row.n), 12.5)
+				if row.actionable && row.n > 0 {
+					lbl.Style(style.FontWeight(600), style.TextColor(adaptiveInk.Fg))
+					val.Style(style.FontWeight(600), style.TextColor(adaptiveInk.Accent))
+				} else {
+					val.Style(style.TextColor(adaptiveInk.Muted))
+				}
 			})
 		}
 	})
