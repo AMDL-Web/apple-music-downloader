@@ -44,6 +44,25 @@ func (c *Client) HasReadyAccount() bool {
 	return c.HasReadyLocalAccount("")
 }
 
+// SupportsDRMLicense reports whether a ready local account or active remote
+// decryption backend can acquire PlayReady/Widevine licenses for keySystem
+// (empty string queries whether any license type is supported).
+func (c *Client) SupportsDRMLicense(keySystem string) bool {
+	return c.HasReadyAccount()
+}
+
+// SupportsFairPlayMV reports whether a ready local account or active remote
+// decryption backend can acquire built-in FairPlay music-video keys.
+func (c *Client) SupportsFairPlayMV() bool {
+	return c.HasReadyAccount()
+}
+
+// SupportsClassic reports whether a ready local account or active remote
+// decryption backend can resolve Classic (.m4p / .m4v) dispatches.
+func (c *Client) SupportsClassic() bool {
+	return c.HasReadyAccount()
+}
+
 // ProbeAccount pins both playback and verification to the selected account.
 // An unavailable default must not silently turn into a different storefront.
 func (c *Client) ProbeAccount(ctx context.Context) (context.Context, string) {

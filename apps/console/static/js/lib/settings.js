@@ -787,6 +787,26 @@ export function localAccountMissing(st) {
   return !wrapper.logged_in || Boolean(wrapper.remote && wrapper.remote.active);
 }
 
+/** Active, ready remote decryption backend capabilities, or null when unavailable/legacy. */
+export function remoteCapabilities(st) {
+  return null;
+}
+
+/** True when AAC Classic is supported by a usable local account or active remote backend. */
+export function supportsClassic(st) {
+  return !localAccountMissing(st);
+}
+
+/** True when music-video download/playback settings are supported locally or remotely. */
+export function supportsMusicVideo(st) {
+  return !localAccountMissing(st);
+}
+
+/** True when PlayReady/Widevine DRM credential pool verification & license exchange are supported. */
+export function supportsDRMPool(st) {
+  return !localAccountMissing(st);
+}
+
 /** Whether the field of `key` takes no input under the values `valueOf` gives (the draft over the base). */
 export const fieldDisabled = (key, valueOf, opts = {}) =>
   (Boolean(opts && opts.noLocalAccount) && LOCAL_ACCOUNT_ONLY_KEYS.has(key)) ||

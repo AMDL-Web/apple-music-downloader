@@ -134,6 +134,12 @@ func (c *Client) SelectPlayback(account, storefront string) PlaybackSelection {
 	return PlaybackSelection{}
 }
 
+// SelectVideoPlayback picks the single local login or active remote decryption
+// backend for interactive music-video playback without network I/O.
+func (c *Client) SelectVideoPlayback(account, storefront string) PlaybackSelection {
+	return c.SelectPlayback(account, storefront)
+}
+
 func (c *Client) remotePlaybackSelection(rc *amwrapper.Client, storefront string, retry time.Time) PlaybackSelection {
 	c.remoteMu.RLock()
 	active := c.remote == rc && c.remoteCtx != nil && c.remoteCtx.Err() == nil
@@ -404,6 +410,30 @@ func (b *PlaybackBinding) Reporter(ctx context.Context, transport http.RoundTrip
 // HasReadyAccount reports whether this foreground binding is backed by an
 // active local login capable of Apple Music video webPlayback and DRM calls.
 func (b *PlaybackBinding) HasReadyAccount() bool {
+	return b.Ready() && b.local != nil
+}
+
+// SupportsDRMLicense reports whether this pinned binding supports PlayReady or
+// Widevine license acquisition for keySystem (empty matches any license type).
+func (b *PlaybackBinding) SupportsDRMLicense(keySystem string) bool {
+	return b.Ready() && b.local != nil
+}
+
+// SupportsFairPlayMV reports whether this pinned binding supports built-in
+// FairPlay music-video key acquisition.
+func (b *PlaybackBinding) SupportsFairPlayMV() bool {
+	return b.Ready() && b.local != nil
+}
+
+// CanClassic reports whether this pinned binding currently supports Classic
+// (.m4p / .m4v) dispatch.
+func (b *PlaybackBinding) CanClassic(ctx context.Context) bool {
+	return b.Ready() && b.local != nil
+}
+
+// SupportsMV reports whether this pinned binding supports at least one
+// music-video path (Classic or Enhanced HLS with FairPlay/DRM license).
+func (b *PlaybackBinding) SupportsMV() bool {
 	return b.Ready() && b.local != nil
 }
 

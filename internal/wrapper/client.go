@@ -115,17 +115,30 @@ func (e *ReplyError) Error() string {
 	return fmt.Sprintf("upstream status %d", e.Code)
 }
 
-// RemoteStatus summarizes the configured remote wrapper compatibility backend.
+// RemoteCapabilities mirrors the capability flags advertised by a remote
+// decryption backend's /status endpoint. Legacy wrapper-lite backends omit it.
+type RemoteCapabilities struct {
+	Key             bool     `json:"key"`
+	KeyFormats      []string `json:"key_formats,omitempty"`
+	WebPlayback     bool     `json:"web_playback,omitempty"`
+	License         bool     `json:"license,omitempty"`
+	LicenseDRMTypes []string `json:"license_drm_types,omitempty"`
+	MVFairPlayKey   bool     `json:"mv_fairplay_key,omitempty"`
+	Classic         bool     `json:"classic,omitempty"`
+}
+
+// RemoteStatus summarizes the configured remote decryption backend.
 type RemoteStatus struct {
-	Configured  bool     `json:"configured"`
-	Active      bool     `json:"active"`
-	Address     string   `json:"address,omitempty"`
-	Ready       bool     `json:"ready"`
-	Regions     []string `json:"regions"`
-	ClientCount int      `json:"client_count,omitempty"`
-	Degraded    int      `json:"degraded,omitempty"`
-	CompactKey  bool     `json:"compact_key,omitempty"`
-	Error       string   `json:"error,omitempty"`
+	Configured   bool                `json:"configured"`
+	Active       bool                `json:"active"`
+	Address      string              `json:"address,omitempty"`
+	Ready        bool                `json:"ready"`
+	Regions      []string            `json:"regions"`
+	ClientCount  int                 `json:"client_count,omitempty"`
+	Degraded     int                 `json:"degraded,omitempty"`
+	CompactKey   bool                `json:"compact_key,omitempty"`
+	Capabilities *RemoteCapabilities `json:"capabilities,omitempty"`
+	Error        string              `json:"error,omitempty"`
 }
 
 // Status is the engine's account and region state as GET /api/v1/wrapper/status
