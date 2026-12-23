@@ -227,6 +227,7 @@ func (s *Server) cloudFile(w http.ResponseWriter, r *http.Request) {
 			staged = append(staged, path)
 			if name == "file" {
 				req.Paths = []string{path}
+				req.DisplayName = filepath.Base(part.FileName())
 			} else {
 				req.ArtworkPath = path
 			}

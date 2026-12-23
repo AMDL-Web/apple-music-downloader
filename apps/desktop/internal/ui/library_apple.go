@@ -49,6 +49,18 @@ func (a *App) appleSyncBar(compact func() bool) {
 			return lastSynced
 		}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), a.fadePresence())
 	})
+	ui.Show(a.cloudAvailable, func() {
+		ui.DynamicOn(a.isPhone, func(phone bool) {
+			label := locales.CloudOpen()
+			var btn ui.Element
+			if phone {
+				btn = button(buttonPlain, "", icUpload).Label(label).Tooltip(label).Style(style.Width(38), style.Height(38), style.Padding(0))
+			} else {
+				btn = button(buttonPlain, label, icUpload)
+			}
+			btn.OnClick(func() { a.openCloud("", nil) })
+		})
+	})
 	a.appleDownloadAllButton()
 	ui.DynamicOn(func() struct {
 		syncing bool

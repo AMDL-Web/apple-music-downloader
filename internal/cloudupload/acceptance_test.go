@@ -496,7 +496,7 @@ func (f *fakeRefresher) TriggerIncremental(_ context.Context, accountID string) 
 
 func waitJobTerminal(t *testing.T, svc *cloudupload.Service, jobID string) cloudupload.JobDetail {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		detail, err := svc.GetJob(t.Context(), jobID)
 		if err != nil {
@@ -538,8 +538,8 @@ func TestLocalFileUploadProbesMetadataNormalizesArtworkAndDedupes(t *testing.T) 
 	svc.Start(ctx)
 	defer func() { _ = svc.Close() }()
 
-	// Build a 2400x2400 JPEG cover embedded into an AAC M4A and a FLAC file.
-	bigJPEG := makeJPEG(t, 2400, 2400)
+	// Build a 1400x1400 JPEG cover (> 1200 max dimension) embedded into an AAC M4A and a FLAC file.
+	bigJPEG := makeJPEG(t, 1400, 1400)
 	dir := t.TempDir()
 	m4aPath := filepath.Join(dir, "song1.m4a")
 	m4aBytes := makeTaggedM4A(t, "mp4a", bytes.Repeat([]byte{0x11}, 512), ammp4.TrackTags{

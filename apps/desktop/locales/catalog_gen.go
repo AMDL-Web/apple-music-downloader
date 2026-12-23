@@ -19596,3 +19596,459 @@ func DialogImportCredentials() string {
 func (msgs Messages) DialogImportCredentials() string {
 	return Catalog.Format(msgs.locale, "dialogImportCredentials", nil)
 }
+
+// CloudTitle says "Cloud library"
+// in the language the app shows.
+func CloudTitle() string {
+	return Catalog.Say("cloudTitle", nil)
+}
+
+// CloudTitle says "Cloud library"
+// in the language of msgs.
+func (msgs Messages) CloudTitle() string {
+	return Catalog.Format(msgs.locale, "cloudTitle", nil)
+}
+
+// CloudOpen says "Upload to cloud"
+// in the language the app shows.
+func CloudOpen() string {
+	return Catalog.Say("cloudOpen", nil)
+}
+
+// CloudOpen says "Upload to cloud"
+// in the language of msgs.
+func (msgs Messages) CloudOpen() string {
+	return Catalog.Format(msgs.locale, "cloudOpen", nil)
+}
+
+// CloudRecord says "Upload to cloud…"
+// in the language the app shows.
+func CloudRecord() string {
+	return Catalog.Say("cloudRecord", nil)
+}
+
+// CloudRecord says "Upload to cloud…"
+// in the language of msgs.
+func (msgs Messages) CloudRecord() string {
+	return Catalog.Format(msgs.locale, "cloudRecord", nil)
+}
+
+// CloudFromPage says "Transfer to cloud"
+// in the language the app shows.
+func CloudFromPage() string {
+	return Catalog.Say("cloudFromPage", nil)
+}
+
+// CloudFromPage says "Transfer to cloud"
+// in the language of msgs.
+func (msgs Messages) CloudFromPage() string {
+	return Catalog.Format(msgs.locale, "cloudFromPage", nil)
+}
+
+// CloudTarget says "Target account"
+// in the language the app shows.
+func CloudTarget() string {
+	return Catalog.Say("cloudTarget", nil)
+}
+
+// CloudTarget says "Target account"
+// in the language of msgs.
+func (msgs Messages) CloudTarget() string {
+	return Catalog.Format(msgs.locale, "cloudTarget", nil)
+}
+
+// CloudUpload says "Upload"
+// in the language the app shows.
+func CloudUpload() string {
+	return Catalog.Say("cloudUpload", nil)
+}
+
+// CloudUpload says "Upload"
+// in the language of msgs.
+func (msgs Messages) CloudUpload() string {
+	return Catalog.Format(msgs.locale, "cloudUpload", nil)
+}
+
+// CloudTransfer says "Transfer"
+// in the language the app shows.
+func CloudTransfer() string {
+	return Catalog.Say("cloudTransfer", nil)
+}
+
+// CloudTransfer says "Transfer"
+// in the language of msgs.
+func (msgs Messages) CloudTransfer() string {
+	return Catalog.Format(msgs.locale, "cloudTransfer", nil)
+}
+
+// CloudUploaded says "Uploaded"
+// in the language the app shows.
+func CloudUploaded() string {
+	return Catalog.Say("cloudUploaded", nil)
+}
+
+// CloudUploaded says "Uploaded"
+// in the language of msgs.
+func (msgs Messages) CloudUploaded() string {
+	return Catalog.Format(msgs.locale, "cloudUploaded", nil)
+}
+
+// CloudChoose says "Choose audio file"
+// in the language the app shows.
+func CloudChoose() string {
+	return Catalog.Say("cloudChoose", nil)
+}
+
+// CloudChoose says "Choose audio file"
+// in the language of msgs.
+func (msgs Messages) CloudChoose() string {
+	return Catalog.Format(msgs.locale, "cloudChoose", nil)
+}
+
+// CloudFormats says "M4A, MP3, FLAC · max 200 MiB"
+// in the language the app shows.
+func CloudFormats() string {
+	return Catalog.Say("cloudFormats", nil)
+}
+
+// CloudFormats says "M4A, MP3, FLAC · max 200 MiB"
+// in the language of msgs.
+func (msgs Messages) CloudFormats() string {
+	return Catalog.Format(msgs.locale, "cloudFormats", nil)
+}
+
+// CloudInvalidFile says "Choose an M4A, MP3 or FLAC file up to 200 MiB."
+// in the language the app shows.
+func CloudInvalidFile() string {
+	return Catalog.Say("cloudInvalidFile", nil)
+}
+
+// CloudInvalidFile says "Choose an M4A, MP3 or FLAC file up to 200 MiB."
+// in the language of msgs.
+func (msgs Messages) CloudInvalidFile() string {
+	return Catalog.Format(msgs.locale, "cloudInvalidFile", nil)
+}
+
+// CloudReadFailed says "Couldn’t read the audio file."
+// in the language the app shows.
+func CloudReadFailed() string {
+	return Catalog.Say("cloudReadFailed", nil)
+}
+
+// CloudReadFailed says "Couldn’t read the audio file."
+// in the language of msgs.
+func (msgs Messages) CloudReadFailed() string {
+	return Catalog.Format(msgs.locale, "cloudReadFailed", nil)
+}
+
+// CloudDuplicate says "Allow duplicate upload"
+// in the language the app shows.
+func CloudDuplicate() string {
+	return Catalog.Say("cloudDuplicate", nil)
+}
+
+// CloudDuplicate says "Allow duplicate upload"
+// in the language of msgs.
+func (msgs Messages) CloudDuplicate() string {
+	return Catalog.Format(msgs.locale, "cloudDuplicate", nil)
+}
+
+// CloudStartUpload says "Start upload"
+// in the language the app shows.
+func CloudStartUpload() string {
+	return Catalog.Say("cloudStartUpload", nil)
+}
+
+// CloudStartUpload says "Start upload"
+// in the language of msgs.
+func (msgs Messages) CloudStartUpload() string {
+	return Catalog.Format(msgs.locale, "cloudStartUpload", nil)
+}
+
+// CloudUploading says "Uploading…"
+// in the language the app shows.
+func CloudUploading() string {
+	return Catalog.Say("cloudUploading", nil)
+}
+
+// CloudUploading says "Uploading…"
+// in the language of msgs.
+func (msgs Messages) CloudUploading() string {
+	return Catalog.Format(msgs.locale, "cloudUploading", nil)
+}
+
+// CloudLink says "Apple Music link"
+// in the language the app shows.
+func CloudLink() string {
+	return Catalog.Say("cloudLink", nil)
+}
+
+// CloudLink says "Apple Music link"
+// in the language of msgs.
+func (msgs Messages) CloudLink() string {
+	return Catalog.Format(msgs.locale, "cloudLink", nil)
+}
+
+// CloudPreview says "Preview"
+// in the language the app shows.
+func CloudPreview() string {
+	return Catalog.Say("cloudPreview", nil)
+}
+
+// CloudPreview says "Preview"
+// in the language of msgs.
+func (msgs Messages) CloudPreview() string {
+	return Catalog.Format(msgs.locale, "cloudPreview", nil)
+}
+
+// CloudChecking says "Checking…"
+// in the language the app shows.
+func CloudChecking() string {
+	return Catalog.Say("cloudChecking", nil)
+}
+
+// CloudChecking says "Checking…"
+// in the language of msgs.
+func (msgs Messages) CloudChecking() string {
+	return Catalog.Format(msgs.locale, "cloudChecking", nil)
+}
+
+// CloudQuality says "Audio quality"
+// in the language the app shows.
+func CloudQuality() string {
+	return Catalog.Say("cloudQuality", nil)
+}
+
+// CloudQuality says "Audio quality"
+// in the language of msgs.
+func (msgs Messages) CloudQuality() string {
+	return Catalog.Format(msgs.locale, "cloudQuality", nil)
+}
+
+// CloudLocal says "Local files"
+// in the language the app shows.
+func CloudLocal() string {
+	return Catalog.Say("cloudLocal", nil)
+}
+
+// CloudLocal says "Local files"
+// in the language of msgs.
+func (msgs Messages) CloudLocal() string {
+	return Catalog.Format(msgs.locale, "cloudLocal", nil)
+}
+
+// CloudTemp says "Temp only"
+// in the language the app shows.
+func CloudTemp() string {
+	return Catalog.Say("cloudTemp", nil)
+}
+
+// CloudTemp says "Temp only"
+// in the language of msgs.
+func (msgs Messages) CloudTemp() string {
+	return Catalog.Format(msgs.locale, "cloudTemp", nil)
+}
+
+// CloudKeep says "Keep in library"
+// in the language the app shows.
+func CloudKeep() string {
+	return Catalog.Say("cloudKeep", nil)
+}
+
+// CloudKeep says "Keep in library"
+// in the language of msgs.
+func (msgs Messages) CloudKeep() string {
+	return Catalog.Format(msgs.locale, "cloudKeep", nil)
+}
+
+// CloudPlaylist says "Playlist name (optional)"
+// in the language the app shows.
+func CloudPlaylist() string {
+	return Catalog.Say("cloudPlaylist", nil)
+}
+
+// CloudPlaylist says "Playlist name (optional)"
+// in the language of msgs.
+func (msgs Messages) CloudPlaylist() string {
+	return Catalog.Format(msgs.locale, "cloudPlaylist", nil)
+}
+
+// CloudAlacWarning says "Some devices may not play uploaded ALAC files."
+// in the language the app shows.
+func CloudAlacWarning() string {
+	return Catalog.Say("cloudAlacWarning", nil)
+}
+
+// CloudAlacWarning says "Some devices may not play uploaded ALAC files."
+// in the language of msgs.
+func (msgs Messages) CloudAlacWarning() string {
+	return Catalog.Format(msgs.locale, "cloudAlacWarning", nil)
+}
+
+// CloudCatalog says "Add from catalog"
+// in the language the app shows.
+func CloudCatalog() string {
+	return Catalog.Say("cloudCatalog", nil)
+}
+
+// CloudCatalog says "Add from catalog"
+// in the language of msgs.
+func (msgs Messages) CloudCatalog() string {
+	return Catalog.Format(msgs.locale, "cloudCatalog", nil)
+}
+
+// CloudMissing says "Download & upload"
+// in the language the app shows.
+func CloudMissing() string {
+	return Catalog.Say("cloudMissing", nil)
+}
+
+// CloudMissing says "Download & upload"
+// in the language of msgs.
+func (msgs Messages) CloudMissing() string {
+	return Catalog.Format(msgs.locale, "cloudMissing", nil)
+}
+
+// CloudReuse says "Reuse existing"
+// in the language the app shows.
+func CloudReuse() string {
+	return Catalog.Say("cloudReuse", nil)
+}
+
+// CloudReuse says "Reuse existing"
+// in the language of msgs.
+func (msgs Messages) CloudReuse() string {
+	return Catalog.Format(msgs.locale, "cloudReuse", nil)
+}
+
+// CloudUnavailable says "Unavailable"
+// in the language the app shows.
+func CloudUnavailable() string {
+	return Catalog.Say("cloudUnavailable", nil)
+}
+
+// CloudUnavailable says "Unavailable"
+// in the language of msgs.
+func (msgs Messages) CloudUnavailable() string {
+	return Catalog.Format(msgs.locale, "cloudUnavailable", nil)
+}
+
+// CloudStartTransfer says "Start transfer"
+// in the language the app shows.
+func CloudStartTransfer() string {
+	return Catalog.Say("cloudStartTransfer", nil)
+}
+
+// CloudStartTransfer says "Start transfer"
+// in the language of msgs.
+func (msgs Messages) CloudStartTransfer() string {
+	return Catalog.Format(msgs.locale, "cloudStartTransfer", nil)
+}
+
+// CloudStarting says "Starting…"
+// in the language the app shows.
+func CloudStarting() string {
+	return Catalog.Say("cloudStarting", nil)
+}
+
+// CloudStarting says "Starting…"
+// in the language of msgs.
+func (msgs Messages) CloudStarting() string {
+	return Catalog.Format(msgs.locale, "cloudStarting", nil)
+}
+
+// CloudNoJobs says "No cloud jobs yet"
+// in the language the app shows.
+func CloudNoJobs() string {
+	return Catalog.Say("cloudNoJobs", nil)
+}
+
+// CloudNoJobs says "No cloud jobs yet"
+// in the language of msgs.
+func (msgs Messages) CloudNoJobs() string {
+	return Catalog.Format(msgs.locale, "cloudNoJobs", nil)
+}
+
+// CloudNoTracks says "No uploaded tracks"
+// in the language the app shows.
+func CloudNoTracks() string {
+	return Catalog.Say("cloudNoTracks", nil)
+}
+
+// CloudNoTracks says "No uploaded tracks"
+// in the language of msgs.
+func (msgs Messages) CloudNoTracks() string {
+	return Catalog.Format(msgs.locale, "cloudNoTracks", nil)
+}
+
+// CloudRunning says "Running"
+// in the language the app shows.
+func CloudRunning() string {
+	return Catalog.Say("cloudRunning", nil)
+}
+
+// CloudRunning says "Running"
+// in the language of msgs.
+func (msgs Messages) CloudRunning() string {
+	return Catalog.Format(msgs.locale, "cloudRunning", nil)
+}
+
+// CloudCompleted says "Completed"
+// in the language the app shows.
+func CloudCompleted() string {
+	return Catalog.Say("cloudCompleted", nil)
+}
+
+// CloudCompleted says "Completed"
+// in the language of msgs.
+func (msgs Messages) CloudCompleted() string {
+	return Catalog.Format(msgs.locale, "cloudCompleted", nil)
+}
+
+// CloudRename says "Rename"
+// in the language the app shows.
+func CloudRename() string {
+	return Catalog.Say("cloudRename", nil)
+}
+
+// CloudRename says "Rename"
+// in the language of msgs.
+func (msgs Messages) CloudRename() string {
+	return Catalog.Format(msgs.locale, "cloudRename", nil)
+}
+
+// CloudTrackTitle says "Track title"
+// in the language the app shows.
+func CloudTrackTitle() string {
+	return Catalog.Say("cloudTrackTitle", nil)
+}
+
+// CloudTrackTitle says "Track title"
+// in the language of msgs.
+func (msgs Messages) CloudTrackTitle() string {
+	return Catalog.Format(msgs.locale, "cloudTrackTitle", nil)
+}
+
+// CloudConfirmDelete says "Confirm delete"
+// in the language the app shows.
+func CloudConfirmDelete() string {
+	return Catalog.Say("cloudConfirmDelete", nil)
+}
+
+// CloudConfirmDelete says "Confirm delete"
+// in the language of msgs.
+func (msgs Messages) CloudConfirmDelete() string {
+	return Catalog.Format(msgs.locale, "cloudConfirmDelete", nil)
+}
+
+// CloudDeleteWarning says "Remove from all devices?"
+// in the language the app shows.
+func CloudDeleteWarning() string {
+	return Catalog.Say("cloudDeleteWarning", nil)
+}
+
+// CloudDeleteWarning says "Remove from all devices?"
+// in the language of msgs.
+func (msgs Messages) CloudDeleteWarning() string {
+	return Catalog.Format(msgs.locale, "cloudDeleteWarning", nil)
+}

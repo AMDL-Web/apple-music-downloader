@@ -2,6 +2,10 @@ package domain
 
 import "time"
 
+// MaxCloudUploadFileBytes is the multipart audio limit shared by the client
+// file pickers and the server. The Wasm client cannot import the DB service.
+const MaxCloudUploadFileBytes int64 = 200 << 20
+
 // CloudQualityMode selects the audio acquisition / upload compliance strategy.
 type CloudQualityMode string
 
@@ -109,6 +113,7 @@ type CloudUploadRequest struct {
 	StrictMP4Padding      *bool                     `json:"strict_mp4_padding,omitempty"`
 	AllowDuplicate        bool                      `json:"allow_duplicate,omitempty"`
 	Metadata              *CloudMetadataOverride    `json:"metadata,omitempty"`
+	DisplayName           string                    `json:"-"`
 	CleanupPathsAfterDone bool                      `json:"-"`
 }
 

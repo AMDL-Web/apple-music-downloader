@@ -98,6 +98,12 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				boxes = append(boxes, boxCase{where, text, boxW, size, lh, getRef(size, lh)})
 			}
 
+			// Cloud dialog (560 DIP), allowing for card and notice padding.
+			for _, text := range []string{locales.CloudFormats(), locales.CloudInvalidFile(), locales.CloudReadFailed(), locales.CloudAlacWarning(), locales.CloudNoJobs(), locales.CloudNoTracks()} {
+				assertOneLineInBox("Cloud library", text, 480, 12.5, 1.4)
+			}
+			assertOneLineInBox("Cloud delete", locales.CloudDeleteWarning(), 250, 12.5, 1.4)
+
 			// --- 1. Upgrade Wizards (Faststart M4A & Legacy Wrapper) ---
 			s := mode.DefaultSettings()
 			s.Mode = mode.Standalone

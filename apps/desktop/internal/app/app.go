@@ -278,6 +278,7 @@ func (a *App) initView() error {
 		Act:            a,
 		PickImageFile:  a.pickImageFile,
 		PickDRMFile:    a.pickDRMFile,
+		PickAudioFile:  a.pickAudioFile,
 		Theme:          a.opts.Theme,
 		Demo:           a.demo != nil,
 		BrowserConsole: a.opts.BrowserConsole,

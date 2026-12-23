@@ -10,6 +10,8 @@
 // resource_updated, resource_deleted and check_updated; what it changes it
 // tells the app at once (recordsChanged), ahead of the feed.
 
+import { CloudLibraryDialog } from './cloud-library-dialog.js';
+import { useCloudAccounts } from '../ui/system-status.js';
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { getRecord, pauseRecord, resumeRecord, resetRecord, deleteRecord, downloadRecord, listDownloads } from '../api.js';
 import { artPalette, paletteStyle, artWidths, trackLength, count } from '../lib/format.js';
@@ -92,6 +94,10 @@ export function RecordDrawer({ record: ref, onClose }) {
   const { kind, id } = ref;
   const [{ record, runs, error }, reload] = useRecord(app, kind, id);
   const panel = useRef(null);
+  const accounts = useCloudAccounts();
+  const [cloud, setCloud] = useState(null);
+  const canUpload = accounts.length > 0 && (kind === 'albums' || kind === 'playlists') &&
+    record?.id === id && !record.active_job_id && record.tracks_done > 0;
 
   useEffect(() => {
     const el = panel.current;
@@ -131,13 +137,14 @@ export function RecordDrawer({ record: ref, onClose }) {
             ? html`<${ErrorNote} title="Couldn't load this record" error=${error} onRetry=${reload} />`
             : !record
               ? html`<h2 id="drawer-title" class="sr-only">Loading</h2><${SkeletonRows} n=${8} kind="track" />`
-              : html`<${RecordBody} kind=${kind} record=${record} runs=${runs} reload=${reload} onClose=${onClose} />`}
+              : html`<${RecordBody} upload=${canUpload ? () => setCloud({ kind, id, name: recordTitle(record) }) : null} kind=${kind} record=${record} runs=${runs} reload=${reload} onClose=${onClose} />`}
       </div>
     </aside>
+    ${cloud && cloud.kind === kind && cloud.id === id && html`<${CloudLibraryDialog} accounts=${accounts} record=${cloud} onClose=${() => setCloud(null)} />`}
   </div>`;
 }
 
-function RecordBody({ kind, record, runs, reload, onClose }) {
+function RecordBody({ kind, record, runs, reload, onClose, upload }) {
   const app = useApp();
   const palette = artPalette(recordPalette(record));
   const run = record.active_job_id ? runs.find((j) => j.id === record.active_job_id) : null;
@@ -281,6 +288,7 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
           : null}
       </div>
       <div class="drawer-actions-row">
+        ${upload && html`<${Button} icon="upload" disabled=${Boolean(busy)} onClick=${upload}>Upload to cloud</${Button}>`}
         ${removeButton}
       </div>
     </div>
