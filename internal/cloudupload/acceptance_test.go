@@ -106,7 +106,7 @@ func makeMinimalFLAC(t *testing.T, title, artist, album string, coverJPEG []byte
 	binary.BigEndian.PutUint16(si[0:2], 4096)
 	binary.BigEndian.PutUint16(si[2:4], 4096)
 	sr := uint64(44100)
-	ch := uint64(1)  // 2 - 1
+	ch := uint64(1)   // 2 - 1
 	bps := uint64(15) // 16 - 1
 	samples := uint64(441000)
 	packed := (sr << 44) | (ch << 41) | (bps << 36) | samples
