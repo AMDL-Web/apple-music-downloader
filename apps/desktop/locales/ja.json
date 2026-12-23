@@ -1668,5 +1668,22 @@
   "cloudRename": "名前を変更",
   "cloudTrackTitle": "曲名",
   "cloudConfirmDelete": "削除する",
-  "cloudDeleteWarning": "すべての端末から削除しますか？"
+  "cloudDeleteWarning": "すべての端末から削除しますか？",
+  "navRecognize": "曲認識",
+  "recognizeDropTitle": "音声クリップをドロップまたは選択",
+  "recognizeDropHint": "M4A・MP3・FLAC・WAV・動画（3秒以上）",
+  "recognizePickFile": "音声ファイルを選択",
+  "recognizeChooseAnother": "別のファイル",
+  "recognizeDecoding": "フィンガープリント抽出中…",
+  "recognizeMatching": "カタログを照合中…",
+  "recognizeNoMatchTitle": "一致する曲が見つかりません",
+  "recognizeNoMatchHint": "5〜12秒のボーカルやサビ部分でお試しください",
+  "recognizeMatchedAt": "{time} 付近で一致",
+  "recognizeOpenAlbum": "アルバムを開く",
+  "recognizeSearchCatalog": "カタログで検索",
+  "recognizeOtherEditions": "その他のバージョン",
+  "recognizeHistory": "最近の認識履歴",
+  "recognizePlay": "試聴",
+  "recognizeInvalidFile": "非対応の形式、または 64 MiB を超えています",
+  "recognizeClearHistory": "クリア"
 }

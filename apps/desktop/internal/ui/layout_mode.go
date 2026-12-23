@@ -430,6 +430,7 @@ func (a *App) mobileTabBar() {
 					}, func() {
 						a.mobileTabItem(navSel, still.Get, tabEls, ScreenLibrary, icShelf, "mobile-tab-library", locales.NavLibrary(), nil, nil)
 					})
+					a.mobileTabItem(navSel, still.Get, tabEls, ScreenRecognize, icRecognize, "mobile-tab-recognize", locales.NavRecognize(), nil, nil)
 					a.mobileTabItem(navSel, still.Get, tabEls, ScreenSettings, icSettings, "mobile-tab-settings", locales.NavSettings(), nil, func() (style.Color, bool) {
 						_ = a.sig.revConn.Get()
 						_ = a.sig.revServer.Get()

@@ -20052,3 +20052,207 @@ func CloudDeleteWarning() string {
 func (msgs Messages) CloudDeleteWarning() string {
 	return Catalog.Format(msgs.locale, "cloudDeleteWarning", nil)
 }
+
+// NavRecognize says "Recognize"
+// in the language the app shows.
+func NavRecognize() string {
+	return Catalog.Say("navRecognize", nil)
+}
+
+// NavRecognize says "Recognize"
+// in the language of msgs.
+func (msgs Messages) NavRecognize() string {
+	return Catalog.Format(msgs.locale, "navRecognize", nil)
+}
+
+// RecognizeDropTitle says "Drop an audio clip or pick a file"
+// in the language the app shows.
+func RecognizeDropTitle() string {
+	return Catalog.Say("recognizeDropTitle", nil)
+}
+
+// RecognizeDropTitle says "Drop an audio clip or pick a file"
+// in the language of msgs.
+func (msgs Messages) RecognizeDropTitle() string {
+	return Catalog.Format(msgs.locale, "recognizeDropTitle", nil)
+}
+
+// RecognizeDropHint says "M4A, MP3, FLAC, WAV, or video clips (3s+)"
+// in the language the app shows.
+func RecognizeDropHint() string {
+	return Catalog.Say("recognizeDropHint", nil)
+}
+
+// RecognizeDropHint says "M4A, MP3, FLAC, WAV, or video clips (3s+)"
+// in the language of msgs.
+func (msgs Messages) RecognizeDropHint() string {
+	return Catalog.Format(msgs.locale, "recognizeDropHint", nil)
+}
+
+// RecognizePickFile says "Choose audio file"
+// in the language the app shows.
+func RecognizePickFile() string {
+	return Catalog.Say("recognizePickFile", nil)
+}
+
+// RecognizePickFile says "Choose audio file"
+// in the language of msgs.
+func (msgs Messages) RecognizePickFile() string {
+	return Catalog.Format(msgs.locale, "recognizePickFile", nil)
+}
+
+// RecognizeChooseAnother says "Try another"
+// in the language the app shows.
+func RecognizeChooseAnother() string {
+	return Catalog.Say("recognizeChooseAnother", nil)
+}
+
+// RecognizeChooseAnother says "Try another"
+// in the language of msgs.
+func (msgs Messages) RecognizeChooseAnother() string {
+	return Catalog.Format(msgs.locale, "recognizeChooseAnother", nil)
+}
+
+// RecognizeDecoding says "Extracting fingerprint…"
+// in the language the app shows.
+func RecognizeDecoding() string {
+	return Catalog.Say("recognizeDecoding", nil)
+}
+
+// RecognizeDecoding says "Extracting fingerprint…"
+// in the language of msgs.
+func (msgs Messages) RecognizeDecoding() string {
+	return Catalog.Format(msgs.locale, "recognizeDecoding", nil)
+}
+
+// RecognizeMatching says "Matching catalog…"
+// in the language the app shows.
+func RecognizeMatching() string {
+	return Catalog.Say("recognizeMatching", nil)
+}
+
+// RecognizeMatching says "Matching catalog…"
+// in the language of msgs.
+func (msgs Messages) RecognizeMatching() string {
+	return Catalog.Format(msgs.locale, "recognizeMatching", nil)
+}
+
+// RecognizeNoMatchTitle says "No matching song found"
+// in the language the app shows.
+func RecognizeNoMatchTitle() string {
+	return Catalog.Say("recognizeNoMatchTitle", nil)
+}
+
+// RecognizeNoMatchTitle says "No matching song found"
+// in the language of msgs.
+func (msgs Messages) RecognizeNoMatchTitle() string {
+	return Catalog.Format(msgs.locale, "recognizeNoMatchTitle", nil)
+}
+
+// RecognizeNoMatchHint says "Try a clearer 5–12s vocal or chorus clip"
+// in the language the app shows.
+func RecognizeNoMatchHint() string {
+	return Catalog.Say("recognizeNoMatchHint", nil)
+}
+
+// RecognizeNoMatchHint says "Try a clearer 5–12s vocal or chorus clip"
+// in the language of msgs.
+func (msgs Messages) RecognizeNoMatchHint() string {
+	return Catalog.Format(msgs.locale, "recognizeNoMatchHint", nil)
+}
+
+// RecognizeMatchedAt says "Matched at {time}"
+// in the language the app shows.
+func RecognizeMatchedAt(time_ string) string {
+	return Catalog.Say("recognizeMatchedAt", map[string]any{"time": time_})
+}
+
+// RecognizeMatchedAt says "Matched at {time}"
+// in the language of msgs.
+func (msgs Messages) RecognizeMatchedAt(time_ string) string {
+	return Catalog.Format(msgs.locale, "recognizeMatchedAt", map[string]any{"time": time_})
+}
+
+// RecognizeOpenAlbum says "Open album"
+// in the language the app shows.
+func RecognizeOpenAlbum() string {
+	return Catalog.Say("recognizeOpenAlbum", nil)
+}
+
+// RecognizeOpenAlbum says "Open album"
+// in the language of msgs.
+func (msgs Messages) RecognizeOpenAlbum() string {
+	return Catalog.Format(msgs.locale, "recognizeOpenAlbum", nil)
+}
+
+// RecognizeSearchCatalog says "Search catalog"
+// in the language the app shows.
+func RecognizeSearchCatalog() string {
+	return Catalog.Say("recognizeSearchCatalog", nil)
+}
+
+// RecognizeSearchCatalog says "Search catalog"
+// in the language of msgs.
+func (msgs Messages) RecognizeSearchCatalog() string {
+	return Catalog.Format(msgs.locale, "recognizeSearchCatalog", nil)
+}
+
+// RecognizeOtherEditions says "Other editions"
+// in the language the app shows.
+func RecognizeOtherEditions() string {
+	return Catalog.Say("recognizeOtherEditions", nil)
+}
+
+// RecognizeOtherEditions says "Other editions"
+// in the language of msgs.
+func (msgs Messages) RecognizeOtherEditions() string {
+	return Catalog.Format(msgs.locale, "recognizeOtherEditions", nil)
+}
+
+// RecognizeHistory says "Recent matches"
+// in the language the app shows.
+func RecognizeHistory() string {
+	return Catalog.Say("recognizeHistory", nil)
+}
+
+// RecognizeHistory says "Recent matches"
+// in the language of msgs.
+func (msgs Messages) RecognizeHistory() string {
+	return Catalog.Format(msgs.locale, "recognizeHistory", nil)
+}
+
+// RecognizePlay says "Preview"
+// in the language the app shows.
+func RecognizePlay() string {
+	return Catalog.Say("recognizePlay", nil)
+}
+
+// RecognizePlay says "Preview"
+// in the language of msgs.
+func (msgs Messages) RecognizePlay() string {
+	return Catalog.Format(msgs.locale, "recognizePlay", nil)
+}
+
+// RecognizeInvalidFile says "Unsupported audio clip or file exceeds 64 MiB"
+// in the language the app shows.
+func RecognizeInvalidFile() string {
+	return Catalog.Say("recognizeInvalidFile", nil)
+}
+
+// RecognizeInvalidFile says "Unsupported audio clip or file exceeds 64 MiB"
+// in the language of msgs.
+func (msgs Messages) RecognizeInvalidFile() string {
+	return Catalog.Format(msgs.locale, "recognizeInvalidFile", nil)
+}
+
+// RecognizeClearHistory says "Clear"
+// in the language the app shows.
+func RecognizeClearHistory() string {
+	return Catalog.Say("recognizeClearHistory", nil)
+}
+
+// RecognizeClearHistory says "Clear"
+// in the language of msgs.
+func (msgs Messages) RecognizeClearHistory() string {
+	return Catalog.Format(msgs.locale, "recognizeClearHistory", nil)
+}

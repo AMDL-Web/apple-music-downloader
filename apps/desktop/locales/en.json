@@ -4457,5 +4457,22 @@
   "cloudRename": "Rename",
   "cloudTrackTitle": "Track title",
   "cloudConfirmDelete": "Confirm delete",
-  "cloudDeleteWarning": "Remove from all devices?"
+  "cloudDeleteWarning": "Remove from all devices?",
+  "navRecognize": "Recognize",
+  "recognizeDropTitle": "Drop an audio clip or pick a file",
+  "recognizeDropHint": "M4A, MP3, FLAC, WAV, or video clips (3s+)",
+  "recognizePickFile": "Choose audio file",
+  "recognizeChooseAnother": "Try another",
+  "recognizeDecoding": "Extracting fingerprint…",
+  "recognizeMatching": "Matching catalog…",
+  "recognizeNoMatchTitle": "No matching song found",
+  "recognizeNoMatchHint": "Try a clearer 5–12s vocal or chorus clip",
+  "recognizeMatchedAt": "Matched at {time}",
+  "recognizeOpenAlbum": "Open album",
+  "recognizeSearchCatalog": "Search catalog",
+  "recognizeOtherEditions": "Other editions",
+  "recognizeHistory": "Recent matches",
+  "recognizePlay": "Preview",
+  "recognizeInvalidFile": "Unsupported audio clip or file exceeds 64 MiB",
+  "recognizeClearHistory": "Clear"
 }

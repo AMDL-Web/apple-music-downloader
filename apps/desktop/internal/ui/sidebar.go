@@ -95,6 +95,7 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 					a.navItem(navSel, ScreenLibrary, icShelf, "library", locales.NavLibrary(), nil)
 				})
 			})
+			a.navItem(navSel, ScreenRecognize, icRecognize, "recognize", locales.NavRecognize(), nil)
 			a.navItem(navSel, ScreenSettings, icSettings, "settings", locales.NavSettings(), nil)
 		})
 		// Let this gap contract at minimum height when a download,

@@ -127,6 +127,7 @@ type appSignals struct {
 	revThemes      *ui.Signal[uint64]
 	revDRM         *ui.Signal[uint64]
 	revCloud       *ui.Signal[uint64]
+	revRecognize   *ui.Signal[uint64]
 	cloudOpen      *ui.Signal[bool]
 
 	// Non-store domain revisions: Setup, Updater, and scoped per-feature UI
@@ -266,6 +267,7 @@ func (a *App) ensureSignals() {
 	a.sig.revThemes = ui.NewSignal(uint64(1))
 	a.sig.revDRM = ui.NewSignal(uint64(1))
 	a.sig.revCloud = ui.NewSignal(uint64(1))
+	a.sig.revRecognize = ui.NewSignal(uint64(1))
 	a.sig.cloudOpen = ui.NewSignal(false)
 	a.sig.revSetup = ui.NewSignal(uint64(1))
 	a.sig.revUpdater = ui.NewSignal(uint64(1))
@@ -715,6 +717,9 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		}
 		if mask&store.DirtyCloudLibrary != 0 {
 			bumpSignal(a.sig.revCloud)
+		}
+		if mask&store.DirtyRecognize != 0 {
+			bumpSignal(a.sig.revRecognize)
 		}
 		if mask&store.DirtyDRM != 0 {
 			bumpSignal(a.sig.revDRM)

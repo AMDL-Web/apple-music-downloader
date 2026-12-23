@@ -42,6 +42,8 @@ const (
 	ScreenSetup
 	// ScreenLibrary is amdl's records and the Apple Music library.
 	ScreenLibrary
+	// ScreenRecognize identifies songs from audio clips.
+	ScreenRecognize
 )
 
 // Actions are what the screens ask of the app around them.
@@ -229,6 +231,14 @@ type App struct {
 	// audio files to upload to Apple Music Cloud Library and invokes done on
 	// the UI thread.
 	PickAudioFile func(done func(name string, data []byte, err string))
+	// PickRecognizeFile opens a native or browser file chooser for audio/video
+	// clips to recognize and invokes done on the UI thread.
+	PickRecognizeFile func(done func(name string, data []byte, err string))
+	// ReadRecognizePath reads a local dropped file path off the UI thread.
+	ReadRecognizePath func(path string, done func(name string, data []byte, err string))
+	// DecodeRecognizeAudio optionally decodes audio to 16 kHz mono PCM on the
+	// client (used in browser Wasm to avoid uploading raw audio files).
+	DecodeRecognizeAudio func(name string, data []byte, done func(pcm []int16, err string))
 	// DemoScenario, when non-nil in interactive demo / WASM builds (never in
 	// -shots or tests), handles switching upgrade guide showcase scenarios.
 	DemoScenario func(name string)

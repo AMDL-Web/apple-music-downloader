@@ -1668,5 +1668,22 @@
   "cloudRename": "重命名",
   "cloudTrackTitle": "曲目标题",
   "cloudConfirmDelete": "确认删除",
-  "cloudDeleteWarning": "从所有设备删除？"
+  "cloudDeleteWarning": "从所有设备删除？",
+  "navRecognize": "识曲",
+  "recognizeDropTitle": "拖入音频片段或选择本地文件",
+  "recognizeDropHint": "支持 M4A、MP3、FLAC、WAV 及视频片段（至少 3 秒）",
+  "recognizePickFile": "选择音频文件",
+  "recognizeChooseAnother": "换一段",
+  "recognizeDecoding": "正在提取声纹…",
+  "recognizeMatching": "正在匹配曲库…",
+  "recognizeNoMatchTitle": "未识别到匹配曲目",
+  "recognizeNoMatchHint": "请换一段 5–12 秒人声或副歌更清晰的片段",
+  "recognizeMatchedAt": "命中于 {time}",
+  "recognizeOpenAlbum": "打开专辑",
+  "recognizeSearchCatalog": "在曲库中搜索",
+  "recognizeOtherEditions": "其他版本",
+  "recognizeHistory": "最近识别",
+  "recognizePlay": "试听",
+  "recognizeInvalidFile": "不支持的音频格式或文件超过 64 MiB",
+  "recognizeClearHistory": "清空"
 }

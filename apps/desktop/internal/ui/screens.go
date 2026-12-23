@@ -168,6 +168,8 @@ func (a *App) screen(s Screen, page func() float32) {
 		a.queueScreen(a.compact)
 	case ScreenLibrary:
 		a.libraryScreen(a.compact)
+	case ScreenRecognize:
+		a.recognizeScreen()
 	default:
 		a.home(page)
 	}
