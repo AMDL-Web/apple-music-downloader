@@ -16,14 +16,16 @@
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/github/v/release/AMDL-Web/apple-music-downloader?label=Release&amp;logo=github&amp;logoColor=white&amp;labelColor=24292F&amp;color=D63863" alt="最新稳定版"></a>
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases"><img src="https://img.shields.io/github/downloads/AMDL-Web/apple-music-downloader/total?label=Downloads&amp;labelColor=24292F&amp;color=B46A05" alt="GitHub Releases 累计下载量"></a>
   <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/AMDL-Web/apple-music-downloader?labelColor=24292F&amp;color=087CB8" alt="Go 版本"></a>
+  <a href="https://mygo.run/zh"><img src="https://img.shields.io/badge/UI-MyGo-007F89?labelColor=24292F" alt="桌面端 UI 框架 MyGo"></a>
   <a href="https://github.com/AMDL-Web/apple-music-downloader/actions/workflows/main.yml"><img src="https://img.shields.io/github/actions/workflow/status/AMDL-Web/apple-music-downloader/main.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white&amp;labelColor=24292F" alt="主分支构建状态"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-7460D8?labelColor=24292F" alt="AGPL-3.0 许可证"></a>
 </p>
 
 <p align="center">
+  <a href="https://demo.amdl.dev"><strong>▶︎&nbsp;在浏览器中体验 AMDL</strong></a>
+  <br>
   <sub>
-    <a href="#快速开始">下载</a> ·
-    <a href="https://demo.amdl.dev">在线体验</a> ·
+    <a href="#快速开始">下载桌面版</a> ·
     <a href="docs/README.md">文档</a> ·
     <a href="https://amdl.dev">官网</a> ·
     <a href="README.md">English</a>
